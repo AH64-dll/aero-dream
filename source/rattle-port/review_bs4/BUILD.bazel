@@ -1,0 +1,2 @@
+load("@rattle//bazel:rules.bzl","rattle_binary")
+rattle_binary(name="review_bs4",deps=["@rattle//library/std","//composition","//renderer","//session","//simulation","//wire"],cc_deps=["//:crypto","//:gl","//:egl","//:sdl2"],proved=False,tags=["manual"],visibility=["//visibility:private"])

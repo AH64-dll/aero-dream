@@ -1,0 +1,6 @@
+#![dialect(Rust)]
+pub mod lobby;
+pub mod document;
+pub mod water;
+mod water_legacy;
+mod assets;

@@ -1,0 +1,60 @@
+#![dialect(Rust)]
+// Capability-specific roots implement exactly the operations their package imports.
+// This crate does not know what SDL, EGL, an editor, a worker or a scorer is.
+use std::path::{Path,PathBuf};use std::io::Write;
+use composition::Boot;use content::Manifest;use kernel::state::{Runtime,Snapshot,parse_actions};use wire::Value as J;
+pub type R<T>=Result<T,String>;
+pub trait Mode{
+ fn desktop(&self)->bool;fn renders(&self)->bool;
+ fn rehearsal(&mut self,b:&Boot,args:&[String])->R<()>;
+ fn adventure(&mut self,b:&Boot,args:&[String])->R<()>;
+ fn import(&mut self,b:&Boot,args:&[String])->R<()>;
+ fn play(&mut self,b:&Boot,m:&Manifest,r:&mut Runtime,args:&[String])->R<()>;
+ fn start_capture(&mut self,b:&Boot)->R<()>;
+ fn capture(&mut self,b:&Boot,m:&Manifest,s:&Snapshot,content:&str,path:&str)->R<()>;
+}
+pub fn field(k:&str,v:J)->(String,J){(k.to_string(),v)}
+pub fn num(n:impl ToString)->J{J::Number(n.to_string())}
+pub fn txt(s:&str)->J{J::Text(s.to_string())}
+pub fn object(mut rows:Vec<(String,J)>)->J{rows.sort_by(|a,b|a.0.cmp(&b.0));J::Object(rows)}
+pub fn json(v:&J)->R<String>{String::from_utf8(wire::encode(v,usize::MAX).map_err(|_|"JSON output failed")?).map_err(|e|e.to_string())}
+pub fn fresh(p:&str)->R<std::fs::File>{std::fs::OpenOptions::new().create_new(true).write(true).open(p).map_err(|e|e.to_string())}
+pub fn text_file(p:&str,cap:u64)->R<String>{String::from_utf8(storage::read_capped(Path::new(p),cap)?).map_err(|e|e.to_string())}
+const HELP:&str="Aero Dream | standalone test game\n  aero-dream slot-history DIR\n  aero-dream adventure [--settings JSON | --preferences JSON] [--slot DIR [--recover N]] [--size WIDTHxHEIGHT] [--present auto|direct|copy] [--msaa 0|2|4|8] [--air-quality legacy|low|standard|enhanced] [--vsync] [--uncapped] [--trace NEW.csv] [--save NEW] [--load FILE] [--record NEW.csv] [--replay CSV --stop TICK] [--reduced-motion]\n  aero-dream adventure-demo [--input CSV] [--render --out NEWDIR] [--reduced-motion] [--load FILE] [--until TICK] [--save NEW]\n  aero-dream play [--record NEW.tsv | --replay TSV] [--stop TICK]  (calibration lobby, graphical build)\n  aero-dream demo [--input TSV] [--ticks N] [--save NEW] [--load FILE] [--trace NEW] [--capture NEW.ppm --at TICK]\n  aero-dream inspect  (startup graph and content count)\n  aero-dream import-standalone-v2 OLD_RAW.json NEW_SAVE.json  (supported standalone v2 saves only)";
+pub fn entry(mode:&mut impl Mode){if let Err(e)=run(mode){eprintln!("aero-app: {e}");std::process::exit(2);}}
+fn run(mode:&mut impl Mode)->R<()>{
+ let mut argv=Vec::new();for word in std::env::args_os().skip(1){argv.push(word.into_string().map_err(|_|"command arguments must be UTF-8")?)}
+ let verb=argv.first().map(String::as_str).unwrap_or(if mode.desktop(){"adventure"}else{"demo"});let args=argv.get(1..).unwrap_or(&[]);
+ if matches!(verb,"-h"|"--help"|"help"){println!("{HELP}");return Ok(())}
+ if verb=="adventure"&&!mode.desktop(){return Err("use aero_app for interactive play or adventure-demo for recorded input".into())}
+ let b=Boot::open(false)?;
+ match verb{
+ "slot-history"=>{if args.len()!=1{return Err("usage: slot-history DIR".into())}println!("{}",json(&J::List(progress::history(Path::new(&args[0]),&b.campaign,&b.layout)?))?);return Ok(())},
+ "import-standalone-v2"=>return mode.import(&b,args),"adventure-demo"=>return mode.rehearsal(&b,args),"adventure"=>return mode.adventure(&b,args),_=>{}
+ }
+ let(m,mut r)=b.startup(mode.renders())?;
+ if verb=="inspect"{println!("{} content records; startup={:?}",m.records().count(),kernel::modules::resolve(&kernel::modules::profile(mode.renders())));return Ok(())}
+ if verb=="play"{if !mode.desktop(){return Err("desktop renderer not compiled; build with --features desktop".into())}return mode.play(&b,&m,&mut r,args)}
+ if verb!="demo"{return Err(format!("unknown player command {verb}"))}
+ let(mut ticks,mut script,mut save,mut load,mut trace,mut capture,mut at)=(95u64,None,None,None,None,None,None);
+ let mut seen=std::collections::BTreeSet::new();for pair in args.chunks(2){let k=pair[0].as_str();
+ if pair.len()!=2{return Err(format!("missing value: {k}"))}if !seen.insert(k){return Err(format!("duplicate option {k}"))}
+ let v=pair[1].as_str();match k{"--input"=>script=Some(v),"--save"=>save=Some(v),"--load"=>load=Some(v),"--trace"=>trace=Some(v),"--capture"=>capture=Some(v),"--ticks"=>ticks=v.parse::<u64>().map_err(|e|e.to_string())?,"--at"=>at=Some(v.parse::<u64>().map_err(|e|e.to_string())?),_=>return Err(format!("unknown option {k}"))}}
+ if ticks==0||ticks>100000{return Err("ticks must be 1..100000".into())}if at.is_some()&&capture.is_none(){return Err("--at requires --capture".into())}
+ let paths:Vec<PathBuf>=[save,trace,capture].into_iter().flatten().map(PathBuf::from).collect();storage::preflight_distinct(&paths)?;
+ if let Some(p)=load{r.restore(&storage::read_capped(Path::new(p),2000000)?).map_err(|e|e.to_string())?}
+ if script.is_some()||load.is_none(){let text=match script{Some(p)=>text_file(p,1000000)?,None=>b.text("scenarios/lobby-normal.tsv")?.into()};for e in parse_actions(&text).map_err(|e|e.to_string())?{r.schedule(e).map_err(|e|e.to_string())?}}
+ let first=r.world.view().tick;let last=first.checked_add(ticks).filter(|v|*v<u64::MAX-1).ok_or("simulation tick range exhausted")?;
+ let at=at.unwrap_or(last);if capture.is_some()&&(at<=first||at>last){return Err("capture tick outside run".into())}
+ if capture.is_some(){if !mode.renders(){return Err("headless build cannot produce visual evidence; use aero_app_graphical or aero_app".into())}mode.start_capture(&b)?}
+ let content=composition::hash(m.encode().as_bytes())?;let mut log=trace.map(fresh).transpose()?;let mut count=0u64;
+ for _ in 0..ticks{let snap=r.tick().map_err(|e|e.to_string())?;count+=snap.events.len()as u64;let st=&snap.state;
+  if let Some(file)=&mut log{let events=snap.events.iter().map(|e|object(vec![field("ord",num(e.ordinal)),field("kind",txt(&format!("{:?}",e.event)))])).collect();
+   let row=object(vec![field("tick",num(st.tick)),field("x_mm",num(st.x_mm)),field("z_mm",num(st.z_mm)),field("facing",num(st.facing)),field("valve",J::Bool(st.valve)),field("hp",num(st.target_hp)),field("stage",st.stage.map(num).unwrap_or(J::Null)),field("hash",txt(&snap.hash)),field("events",J::List(events))]);
+   writeln!(file,"{}",json(&row)?).map_err(|e|e.to_string())?;
+  }
+  if let Some(path)=capture{if st.tick==at{mode.capture(&b,&m,&snap,&content,path)?}}
+ }
+ if let Some(path)=save{storage::write_save_new(Path::new(path),&r.checkpoint().map_err(|e|e.to_string())?,&b.ids.session)?.report()}
+ let v=r.world.view();println!("{}",json(&object(vec![field("mode",txt("ordinary scripted input (not independent discovery)")),field("tick",num(v.tick)),field("x_mm",num(v.x_mm)),field("z_mm",num(v.z_mm)),field("hp",num(v.target_hp)),field("valve",J::Bool(v.valve)),field("event_count",num(count)),field("hash",txt(&r.hash().map_err(|e|e.to_string())?))]))?);Ok(())
+}

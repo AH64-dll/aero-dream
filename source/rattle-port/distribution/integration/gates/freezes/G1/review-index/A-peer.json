@@ -1,0 +1,26 @@
+{
+  "gate": "G1",
+  "candidate": "cda9dd5a1bf43efbffd908a764a8ed46788dc269",
+  "seat": "A",
+  "by": "F",
+  "verdict": "accept",
+  "kind": "index of local owner/independent review; not digital signatures",
+  "evidence": [
+    {
+      "path": "evidence/F-receipt.md",
+      "sha256": "884fcfcd0f70a154d6d441d86256a42cc4544c0ee492ba7a4d6fc8ca0d213d9b"
+    },
+    {
+      "path": "evidence/F-scores.json",
+      "sha256": "ca4c71aa0bef012ab357f575f4d1cd4a8e8c654972b03cec0ba2b99174798a41"
+    },
+    {
+      "path": "evidence/F-paired-six.log",
+      "sha256": "0ea8eb7c3b2b8c0e80b241b8fd1e3a6b651dbc16eb1989d17fe9fed60773f3be"
+    },
+    {
+      "path": "evidence/F-restores.log",
+      "sha256": "ec81ed5a799ade3b8d26468f6a8d22eac884b5bba1dfe06b198f4326e23d8229"
+    }
+  ]
+}

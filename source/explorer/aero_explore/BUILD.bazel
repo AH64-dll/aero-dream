@@ -1,0 +1,2 @@
+load("@rattle//bazel:rules.bzl","rattle_binary")
+rattle_binary(name="aero_explore",srcs=["src/main.rt","src/nav.rt","src/render.rt"],deps=["@rattle//library/std","//composition","//content","//platform","//presentation","//renderer","//scene","//storage","//wire"],cc_deps=["//:crypto","//:egl","//:gl","//:sdl2"],proved=False)

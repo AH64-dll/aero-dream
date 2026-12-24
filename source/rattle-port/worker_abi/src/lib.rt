@@ -1,0 +1,4 @@
+#![dialect(Rust)]
+// Default standalone private fixture library. No dynamic extension point exists in player binaries.
+const POLICY:u32=0;const DESCRIPTOR:u64=(1u64<<48)|(1u64<<32)|(20u64<<16)|1;
+mod batch;mod descriptor;

@@ -1,0 +1,188 @@
+#![dialect(Rust)]
+// Local, immutable-revision Studio backend. py/Tk owns UI; stdin never accepts a path.
+use simulation::adventure::{Adventure,AdventureEvent,AdventureRules,AdventureInput,CampaignAssets,parse_adventure_input};
+use std::collections::{BTreeMap,BTreeSet};
+use std::io::{self,BufRead,Write};
+use wire::Value as V;
+mod project;mod edits;pub mod scenes;
+pub type R<T>=Result<T,String>;
+pub trait Host{
+ fn build(&self)->&str;
+ fn frames(&self)->bool;
+ fn frame(&mut self,w:&Adventure,at:usize,pixels:bool,before:bool,reduced:bool,input:&str,revision:u64)->R<V>;
+ fn playtest(&self,w:Adventure,revision:u64)->R<()>;
+}
+fn t(s:&str)->V{V::Text(s.into())}
+fn n(v:u64)->V{V::Number(v.to_string())}
+fn arr(xs:&[&str])->V{V::List(xs.iter().map(|s|t(s)).collect())}
+fn obj(rows:Vec<(&str,V)>)->V{let mut a:Vec<(String,V)>=rows.into_iter().map(|(k,v)|(k.to_string(),v)).collect();a.sort_by(|x,y|x.0.cmp(&y.0));V::Object(a)}
+fn digest(raw:&[u8])->R<String>{digest::sha256(raw).map_err(|_|"digest unavailable".into())}
+fn known(v:&V,keys:&[&str])->R<()>{
+    let pairs=v.object().map_err(|_|"invalid-request")?;
+    for (i,(k,_)) in pairs.iter().enumerate(){if !keys.contains(&k.as_str())||pairs[..i].iter().any(|(q,_)|q==k){return Err("invalid-request".into());}}
+    Ok(())
+}
+fn req<'a>(v:&'a V,k:&str)->R<&'a V>{v.required(k).map_err(|_|"invalid-request".into())}
+fn opt<'a>(v:&'a V,k:&str)->R<Option<&'a V>>{Ok(match v.field(k).map_err(|_|"invalid-request")?{None|Some(V::Null)=>None,Some(x)=>Some(x)})}
+fn text<'a>(v:&'a V)->R<&'a str>{v.text().map_err(|_|"invalid-request".into())}
+fn num(v:&V)->R<u64>{v.u64().map_err(|_|"invalid-request".into())}
+fn usize_(v:&V)->R<usize>{usize::try_from(num(v)?).map_err(|_|"invalid-request".into())}
+fn default_list<'a>(v:&'a V,k:&str)->R<&'a[V]>{match v.field(k).map_err(|_|"invalid-request")?{None=>Ok(&[]),Some(x)=>x.list().map_err(|_|"invalid-request".into())}}
+fn flag(v:&V,k:&str)->R<bool>{match v.field(k).map_err(|_|"invalid-request")?{None=>Ok(false),Some(x)=>x.boolean().map_err(|_|"invalid-request".into())}}
+// Typed Serde records accept their declared positional order; only explicitly
+// defaulted trailing fields may be omitted in the sequence representation.
+fn positional(v:&V,keys:&[&str],min:usize)->R<Option<V>>{
+    let len=match v{V::List(a) if (min..=keys.len()).contains(&a.len())=>a.len(),V::List(_)=>return Err("invalid-request".into()),_=>keys.len()};
+    wire::positional_record(v,&keys[..len]).map_err(|_|"invalid-request".into())
+}
+// The tagged decoder buffers all content, including ignored unit fields.
+// Validate their numeric domain without collapsing duplicate fields.
+fn finite_content(v:&V)->bool{
+    match v{V::Number(_)=>v.f64().is_ok(),V::List(a)=>a.iter().all(finite_content),
+        V::Object(a)=>a.iter().all(|(_,x)|finite_content(x)),_=>true}
+}
+struct Check{kind:String,count:usize,subject:Option<String>}
+fn decode_checks(v:&[V])->R<Vec<Check>>{
+    let keys=&["kind","count","subject"];
+    let mut out=Vec::new();
+    for row in v{
+        let projected=positional(row,keys,2)?;let row=projected.as_ref().unwrap_or(row);known(row,keys)?;
+        out.push(Check{kind:text(req(row,"kind")?)?.into(),count:usize_(req(row,"count")?)?,
+            subject:opt(row,"subject")?.map(|v|text(v).map(str::to_string)).transpose()?});
+    }
+    Ok(out)
+}
+struct Run{rules:AdventureRules,checkpoints:Vec<Vec<u8>>,events:Vec<AdventureEvent>,final_hash:String}
+impl Run{
+    fn build(assets:&CampaignAssets,inputs:&[AdventureInput],rules:AdventureRules)->R<Self>{
+        rules.check_placement_conflicts(assets)?;let mut w=Adventure::new(assets);let rev=w.active_rules().0;
+        w.commit_rules(rev,rules.clone())?;let mut checkpoints=vec![w.checkpoint()?];let mut events=Vec::new();
+        for (i,&cmd) in inputs.iter().enumerate(){
+            events.extend(w.step(cmd)?);
+            if (i+1)%120==0{let bytes=w.checkpoint()?;w=Adventure::restore(assets,&bytes)?;checkpoints.push(bytes);}
+        }
+        Ok(Self{rules,checkpoints,events,final_hash:digest(&w.checkpoint()?)?})
+    }
+    fn at(&self,assets:&CampaignAssets,inputs:&[AdventureInput],tick:usize)->R<Adventure>{
+        if tick>inputs.len(){return Err("tick-out-of-range".into());}
+        let i=tick/120;let mut w=Adventure::restore(assets,self.checkpoints.get(i).ok_or("missing checkpoint")?)?;
+        for &cmd in &inputs[i*120..tick]{w.step(cmd)?;}Ok(w)
+    }
+    fn check(&self,checks:&[Check])->R<V>{
+        if checks.len()>32{return Err("check-budget".into());}
+        let mut values=Vec::new();for c in checks{
+            let k=c.kind.as_str();let want=c.count;let s=c.subject.as_deref();
+            if !Adventure::EVENT_KINDS.contains(&k)||k.len()>64||s.is_some_and(|x|x.len()>64){return Err("invalid-event".into());}
+            let found=self.events.iter().filter(|e|e.kind==k&&s.is_none_or(|id|id==e.subject)).count();
+            if found!=want{return Err(format!("{k} expected {want} observed {found}"));}values.push(n(found as u64));
+        }Ok(V::List(values))
+    }
+}
+struct Lab{project:Option<project::Project>,bookmarks:BTreeMap<String,usize>,revision:u64,
+    inputs:Vec<AdventureInput>,input_hash:String,current:Run,undo:Vec<AdventureRules>,redo:Vec<AdventureRules>}
+impl Lab{
+    fn require(&self,base:u64)->R<()>{
+        if base!=self.revision{return Err("stale-base".into());}if let Some(p)=&self.project{p.require(base)?;}Ok(())
+    }
+    fn apply(&mut self,next:Run,undo:Vec<AdventureRules>,redo:Vec<AdventureRules>)->R<()>{
+        let rev=self.revision.checked_add(1).ok_or("revision exhausted")?;
+        if let Some(p)=&mut self.project{p.save(rev,&self.input_hash,&next,&undo,&redo,&self.bookmarks)?;}
+        self.revision=rev;self.current=next;self.undo=undo;self.redo=redo;Ok(())
+    }
+    fn marks(&self)->V{V::Object(self.bookmarks.iter().map(|(k,v)|(k.clone(),n(*v as u64))).collect())}
+    fn request(&mut self,host:&mut impl Host,assets:&CampaignAssets,v:&V)->R<V>{
+        if !finite_content(v){return Err("invalid-request".into());}
+        // An internally tagged Serde enum accepts the name first in a
+        // sequence. Its unit map visitor ignores everything except the tag.
+        let tag=text(match v{V::List(a)=>a.first().ok_or("invalid-request")?,_=>req(v,"op")?})?;
+        let (keys,min,unit)=match tag{
+            "help"|"bookmarks"|"rules"|"export"=>(&["op"][..],1,true),
+            "bookmark"=>(&["op","base","name","at"][..],4,false),
+            "deps"=>(&["op","id"][..],1,false),"scene"=>(&["op","at","kind"][..],3,false),
+            "events"=>(&["op","from","kind"][..],3,false),"verify"=>(&["op","checks"][..],2,false),
+            "trial"=>(&["op","base","set","moves","checks","commit"][..],2,false),
+            "undo"|"redo"=>(&["op","base"][..],2,false),
+            "frame" if host.frames()=>(&["op","at","pixels","before","reduced"][..],2,false),
+            _=>return Err("invalid-request".into())
+        };
+        let projected=positional(v,keys,min)?;let v=projected.as_ref().unwrap_or(v);
+        if !unit{known(v,keys)?;}
+        match tag{
+            "help"=>{Ok(obj(vec![("v",n(1)),("ticks",n(self.inputs.len() as u64)),("input",t(&self.input_hash)),("build",t(host.build())),
+                ("commands",arr(&["rules","deps","scene","events","trial","verify","undo","redo","export","bookmarks","bookmark"])),
+                ("persistent",V::Bool(self.project.is_some())),("undo",n(self.undo.len() as u64)),("redo",n(self.redo.len() as u64)),
+                ("frame",V::Bool(host.frames())),("events",arr(Adventure::EVENT_KINDS)),("history_limit",n(32)),
+                ("example",wire::parse(br#"{"op":"trial","base":1,"moves":[{"id":"bell","x_mm":-2050,"z_mm":-2400,"snap_mm":50}],"checks":[{"kind":"stamp","count":1}],"commit":false}"#,4096).map(|mut x|{if let V::Object(rows)=&mut x{for(k,val)in rows{if k=="base"{*val=n(self.revision);}}}x}).map_err(|_|"example declaration")?)]))}
+            "bookmarks"=>Ok(self.marks()),
+            "bookmark"=>{let base=num(req(v,"base")?)?;let name=text(req(v,"name")?)?;
+                let at=opt(v,"at")?.map(usize_).transpose()?;self.require(base)?;
+                if !project::valid_name(name){return Err("invalid bookmark name".into());}let mut next=self.bookmarks.clone();
+                if let Some(tick)=at{if tick>self.inputs.len(){return Err("tick-out-of-range".into());}next.insert(name.into(),tick);}
+                else{next.remove(name);}
+                if next.len()>32||next==self.bookmarks{return Err("bookmark limit or no change".into());}
+                let rev=base.checked_add(1).ok_or("revision exhausted")?;
+                if let Some(p)=&mut self.project{p.save(rev,&self.input_hash,&self.current,&self.undo,&self.redo,&next)?;}
+                self.revision=rev;self.bookmarks=next;Ok(self.marks())}
+            "rules"=>Ok(self.current.rules.to_value()),
+            "deps"=>edits::dependencies(self,assets,opt(v,"id")?.map(text).transpose()?),
+            "scene"=>{let at=usize_(req(v,"at")?)?;let kind=opt(v,"kind")?.map(text).transpose()?;
+                let w=self.current.at(assets,&self.inputs,at)?;let list=w.objects().iter().filter(|o|kind.is_none_or(|k|k==o.kind)).map(|o|o.to_value()).collect();
+                Ok(obj(vec![("state",w.view().to_value()),("objects_mm",V::List(list)),("checkpoint",t(&digest(&w.checkpoint()?)?))]))}
+            "events"=>{let start=opt(v,"from")?.map(usize_).transpose()?.unwrap_or(0);let kind=opt(v,"kind")?.map(text).transpose()?;
+                let mut rows=Vec::new();let mut next=V::Null;
+                for (i,e) in self.current.events.iter().enumerate().skip(start){if kind.is_some_and(|k|k!=e.kind){continue;}if rows.len()==24{next=n(i as u64);break;}rows.push(e.to_value());}
+                Ok(obj(vec![("rows",V::List(rows)),("next",next)]))}
+            "verify"=>{let checks=decode_checks(req(v,"checks")?.list().map_err(|_|"invalid-request")?)?;
+                let checked=self.current.check(&checks)?;
+                let mut w=Adventure::new(assets);let rev=w.active_rules().0;w.commit_rules(rev,self.current.rules.clone())?;
+                let mut events=Vec::new();for &i in &self.inputs{events.extend(w.step(i)?);}
+                if events!=self.current.events||digest(&w.checkpoint()?)?!=self.current.final_hash{return Err("replay-diverged".into());}
+                Ok(obj(vec![("uninterrupted_matches",V::Bool(true)),("events",edits::count_value(&events)),("checked",checked),("final",w.view().to_value()),("hash",t(&self.current.final_hash))]))}
+            "trial"=>edits::trial(self,assets,v),
+            "undo"|"redo"=>{self.require(num(req(v,"base")?)?)?;let mut undo=self.undo.clone();let mut redo=self.redo.clone();
+                let rules=if tag=="undo"{let r=undo.pop().ok_or("empty-history")?;redo.push(self.current.rules.clone());r}
+                    else{let r=redo.pop().ok_or("empty-history")?;undo.push(self.current.rules.clone());r};
+                let run=Run::build(assets,&self.inputs,rules)?;self.apply(run,undo,redo)?;Ok(obj(vec![("hash",t(&self.current.final_hash))]))}
+            "export"=>Ok(V::List(vec![obj(vec![("before_tick",n(1)),("expected_revision",n(u64::from(Adventure::new(assets).active_rules().0))),("rules",self.current.rules.to_value())])])),
+            "frame"=>{let at=usize_(req(v,"at")?)?;let pixels=flag(v,"pixels")?;let before=flag(v,"before")?;let reduced=flag(v,"reduced")?;
+                self.require(self.revision)?;let w=if before{Run::build(assets,&self.inputs,self.undo.last().ok_or("empty-history")?.clone())?.at(assets,&self.inputs,at)?}else{self.current.at(assets,&self.inputs,at)?};
+                host.frame(&w,at,pixels,before,reduced,&self.input_hash,self.revision)}
+            _=>Err("invalid-request".into())
+        }
+    }
+}
+fn loop_stdio(lab:&mut Lab,host:&mut impl Host,assets:&CampaignAssets)->R<()>{
+    let mut stdin=io::stdin().lock();let mut stdout=io::stdout().lock();
+    loop{
+        let mut line=Vec::new();let mut over=false;
+        loop{
+            let buf=stdin.fill_buf().map_err(|e|e.to_string())?;if buf.is_empty(){break;}
+            let newline=buf.iter().position(|&c|c==10);let size=newline.map_or(buf.len(),|p|p+1);
+            if !over{if size>16384-line.len(){over=true;}else{line.extend_from_slice(&buf[..size]);}}
+            stdin.consume(size);if newline.is_some(){break;}
+        }
+        if line.is_empty()&&!over{break;}
+        let response=if over{Err("request-too-large".into())}else{
+            wire::parse(&line,16384).map_err(|_|"invalid-request".into()).and_then(|request|lab.request(host,assets,&request))
+        };
+        let v=match response{Ok(result)=>obj(vec![("ok",V::Bool(true)),("result",result),("revision",n(lab.revision))]),
+            Err(error)=>obj(vec![("ok",V::Bool(false)),("error",t(&error)),("revision",n(lab.revision))])};
+        let bytes=wire::encode(&project::sorted(&v),8*1024*1024).map_err(|_|"response encoding")?;
+        stdout.write_all(&bytes).and_then(|_|stdout.write_all(b"\n")).and_then(|_|stdout.flush()).map_err(|e|e.to_string())?;
+    }Ok(())
+}
+pub fn launch(boot:&composition::Boot,host:&mut impl Host,desktop:bool)->R<()>{
+ use std::path::{Path,PathBuf};
+ let mut args=std::env::args_os().skip(1).peekable();
+ let play=if desktop&&args.peek().is_some_and(|s|s=="--playtest"){args.next();let r=args.next().and_then(|v|v.to_str()?.parse::<u64>().ok()).ok_or("expected project revision")?;
+   let at=args.next().and_then(|v|v.to_str()?.parse::<usize>().ok()).ok_or("expected replay tick")?;Some((r,at))}else{None};
+ let dir=if args.peek().is_some_and(|s|s=="--project"){args.next();Some(PathBuf::from(args.next().ok_or("expected project directory")?))}else{None};
+ let bytes=match args.next(){Some(p)=>storage::read_capped(Path::new(&p),2000000)?,None=>boot.root.read("fixtures/gameplay/adventure/scripted-normal.csv").map_err(|_|"missing route")?};
+ let rules=match args.next(){Some(p)=>{let raw=storage::read_capped(Path::new(&p),8192)?;AdventureRules::from_value(&wire::parse(&raw,8192).map_err(|_|"invalid rules")?).map_err(|_|"invalid rules")?},None=>boot.campaign.authored()};
+ if args.next().is_some(){return Err("usage: aero-lab [--project DIR] [INPUT.csv [RULES.json]]".into());}
+ let inputs=parse_adventure_input(std::str::from_utf8(&bytes).map_err(|_|"input encoding")?)?;let current=Run::build(&boot.campaign,&inputs,rules)?;
+ let mut lab=Lab{project:None,bookmarks:BTreeMap::new(),revision:1,inputs,input_hash:digest(&bytes)?,current,undo:Vec::new(),redo:Vec::new()};
+ if let Some(path)=dir{let pr=project::Project::open(&path,boot.text("fixtures/gameplay/adventure/rooms.csv")?,&boot.ids.session,&boot.campaign,&mut lab)?;lab.project=Some(pr);}
+ if let Some((r,at))=play{lab.require(r)?;let w=lab.current.at(&boot.campaign,&lab.inputs,at)?;eprintln!("Playtest r{r} / tick {at} / state {}",digest(&w.checkpoint()?)?);return host.playtest(w,r);}
+ loop_stdio(&mut lab,host,&boot.campaign)
+}

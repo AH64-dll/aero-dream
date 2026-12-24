@@ -1,0 +1,14 @@
+#![dialect(Rust)]
+use renderer::OfflineRenderer;use presentation::*;
+fn run()->Result<(),String>{
+    let boot=composition::Boot::open(true)?;let create=||OfflineRenderer::new(128,72,&boot.root);let mut a=create()?;
+    let s=SceneView{tag:example_tag(),camera:PlayerCamera::new([0.;3],[0.,0.,-1.],60.),sky:[0.11,0.19,0.27],shapes:vec![Shape::cube("lab.test",[0.,0.,-5.],[3.,3.,0.55],[65,149,166],Material::Tile)],prompt:None};
+    let original=a.render(&s)?;let mut b=create()?;let mut staged=s.clone();b.prepare_overlay(2,0.3,None)?;let t=b.commit_overlay().ok_or("no stage")?;
+    staged.tag.shader=t.shader_sha256;staged.tag.generation=2;let altered=b.render(&staged)?;if altered.pixels==original.pixels{return Err("fault fixture no effect".into())}
+    drop(a);if b.render(&staged)?.pixels!=altered.pixels{return Err("dropping prior owner destroyed new resource".into())}
+    let mut c=create()?;if c.render(&s)?.pixels!=original.pixels{return Err("rollback candidate differs".into())}
+    b.render(&staged)?;drop(c);if b.render(&staged)?.pixels!=altered.pixels{return Err("aborting staged device destroyed committed device".into())}
+    let mut d=create()?;let old=d.render(&s)?;drop(b);if d.render(&s)?.pixels!=old.pixels{return Err("post-rollback old resource was lost".into())}
+    println!("two-live-renderers=true drop-previous=true abort-staged=true drop-committed-after-rollback=true all-post-drop-reads-byte-identical=true driver={}",d.driver);Ok(())
+}
+fn main(){if let Err(e)=run(){eprintln!("{e}");std::process::exit(1);}}

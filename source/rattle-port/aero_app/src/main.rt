@@ -1,0 +1,3 @@
+#![dialect(Rust)]
+// No route to an author reader in this shipping executable.
+fn main(){desktop_mode::entry(None);}

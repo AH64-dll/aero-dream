@@ -1,0 +1,2 @@
+#![dialect(Rust)]
+pub mod publication;pub use publication::{Published,preflight_distinct,preflight_output,read_capped,write_save_new};

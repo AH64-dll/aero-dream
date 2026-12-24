@@ -1,0 +1,105 @@
+   Compiling proc-macro2 v1.0.107
+   Compiling version_check v0.9.5
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling serde_core v1.0.228
+   Compiling typenum v1.20.1
+   Compiling serde_json v1.0.145
+   Compiling serde v1.0.228
+   Compiling memchr v2.8.4
+   Compiling ryu v1.0.23
+   Compiling itoa v1.0.19
+   Compiling cpufeatures v0.2.17
+   Compiling cfg-if v1.0.5
+   Compiling generic-array v0.14.7
+   Compiling syn v2.0.119
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling digest v0.10.7
+   Compiling sha2 v0.10.9
+   Compiling serde_derive v1.0.228
+   Compiling aero-contracts v0.1.0 (/tmp/aero-D-G1-wO6Retef/contracts)
+   Compiling aero-content v0.1.0 (/tmp/aero-D-G1-wO6Retef/content)
+   Compiling aero-simulation v0.1.0 (/tmp/aero-D-G1-wO6Retef/simulation)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 9.62s
+     Running unittests src/lib.rs (/workspace/scratch/bc0f2aea89ea/aero-engine/target/debug/deps/aero_simulation-546e638e70a7c670)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/adventure.rs (/workspace/scratch/bc0f2aea89ea/aero-engine/target/debug/deps/adventure-089d74c137eedc79)
+
+running 6 tests
+test airborne_glide_and_ground_slide_change_real_displacement_not_input_only ... ok
+test author_radius_and_failed_update_are_atomic ... ok
+test input_and_save_negative_no_injected_state ... ok
+test reachable_water_goes_under_and_returns_above_visible_waterplane_and_restores ... ok
+test blinded_input_with_author_change_visible_on_next_window_only ... ok
+test public_route_crosses_three_verses_and_preserves_reward ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/k3.rs (/workspace/scratch/bc0f2aea89ea/aero-engine/target/debug/deps/k3-ef2af3a7855f5307)
+
+running 10 tests
+test historical_four_toys_no_opening_and_generation_dedup ... ok
+test all_384_authorized_vectors ... ok
+test attack_revision_pin_and_restart_only_new_swing ... ok
+test missing_collision_refusal_and_replay ... ok
+test live_rules_use_real_manifest_and_are_pinned ... ok
+test malformed_batches_are_atomic ... ok
+test actual_k2_transform_controls_contact_and_rejects_unsupported_rotation ... ok
+test ordinary_wall_and_range ... ok
+test ordinary_miss_interrupt_and_once_only ... ok
+test full_checkpoint_mid_action_and_negative_restore ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+   Doc-tests aero_simulation
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Compiling aero-content v0.1.0 (/tmp/aero-D-G1-wO6Retef/content)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.46s
+   Compiling aero-app v0.1.0 (/tmp/aero-D-G1-wO6Retef/app)
+   Compiling aero-kernel v0.1.0 (/tmp/aero-D-G1-wO6Retef/kernel)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.41s
+{
+  "scope": "engine ordinary input, scripted not discovery, no visual attestation",
+  "runs": 100,
+  "trace_sha256": "cd7300efd2b7272ff22288939c4178b1e219c23e07dafc624489493259c90d04",
+  "independent_end_hashes": 1,
+  "tick63_restore_matches_64_to_95": true,
+  "remote_use_refused": 1,
+  "blocked_first_tick": 11,
+  "valve_tick": 59,
+  "single_contact_tick": 66,
+  "negative_miss_and_interrupt_no_damage": true
+}
+first digest=df5ccfb98673b791e87acef8ca20e7096aff3c9a8cb9e55167189a2f76729ff3 hits=0 written=31 repaired=0 payload_write_bytes=11723 existing_checked_bytes=0 unchanged digest=df5ccfb98673b791e87acef8ca20e7096aff3c9a8cb9e55167189a2f76729ff3 hits=31 written=0 repaired=0 payload_write_bytes=0 existing_checked_bytes=11723 move_valve digest=981dd043cb89bf10c50b9d5db3dfd4b6ccd5308efd25f2df855fca3e14ecaa5a hits=26 written=5 repaired=0 payload_write_bytes=3367 existing_checked_bytes=8358 objects ['lobby', 'lobby.valve', 'lobby.valve.collider', 'lobby.valve.pose', 'lobby.valve.trigger']
+     Locking 24 packages to latest compatible versions
+    Blocking waiting for file lock on artifact directory
+   Compiling version_check v0.9.5
+   Compiling unicode-ident v1.0.27
+   Compiling serde_core v1.0.228
+   Compiling serde_json v1.0.145
+   Compiling serde v1.0.228
+   Compiling proc-macro2 v1.0.107
+   Compiling generic-array v0.14.7
+   Compiling quote v1.0.47
+   Compiling syn v2.0.119
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
+   Compiling digest v0.10.7
+   Compiling sha2 v0.10.9
+   Compiling serde_derive v1.0.228
+   Compiling aero-contracts v0.1.0 (/tmp/aero-D-G1-wO6Retef/contracts)
+   Compiling aero-content v0.1.0 (/tmp/aero-D-G1-wO6Retef/content)
+   Compiling aero-simulation v0.1.0 (/tmp/aero-D-G1-wO6Retef/simulation)
+   Compiling d-cooker-peer v0.0.0 (/tmp/tmpro0k98rl)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 19.47s
+     Running `/workspace/scratch/bc0f2aea89ea/aero-engine/target/debug/d-cooker-peer /tmp/tmpro0k98rl/cache`
+D->B cold 31 writes, warm 0 writes, canceled=canceled. Successful moved pillar z=-2.5m gave actual stop z=-2000mm vs old -1000mm, old source preserved and runnable. Changed writes 4, retained hits 27.

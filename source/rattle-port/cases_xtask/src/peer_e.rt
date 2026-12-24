@@ -1,0 +1,15 @@
+#![dialect(Rust)]
+use dev::{Envelope,Session,Role,Op,Action,Reply,Sandbox};
+fn request(id:u64,session:u64,op:Op)->Envelope{Envelope{protocol:1,id,session,op,claimed:None}}
+pub fn authority_and_retained_state()->bool{
+ let mut w=Sandbox::default();let mut p=Session::attach(3,Role::Player);let mut a=Session::attach(4,Role::Author);
+ if p.handle(&mut w,request(1,3,Op::Input{action:Action::Right,down:true}))!=Ok(Reply::Intent)||p.held().count()!=1{return false}
+ if p.handle(&mut w,request(2,3,Op::Audit))!=Err("forbidden")||p.handle(&mut w,request(2,4,Op::Observe))!=Err("wrong-session")||w.revision!=1{return false}
+ p.focused(false);if p.held().count()!=0{return false}
+ let mut m=request(5,4,Op::Discover{topic:"fog".into(),cursor:0,limit:1});let want=a.handle(&mut w,m.clone());
+ if !matches!(&want,Ok(Reply::Page(_)))||a.handle(&mut w,m.clone())!=want{return false}
+ m.op=Op::Observe;if a.handle(&mut w,m)!=Err("forbidden"){return false}
+ let mut next=request(6,4,Op::Inspect("lobby.fog/density".into()));next.protocol=2;
+ a.handle(&mut w,next)==Err("unsupported-version")&&w.revision==1
+}
+#[cfg(test)] mod carried { #[test] fn authority_and_retained_state(){assert!(super::authority_and_retained_state());} }

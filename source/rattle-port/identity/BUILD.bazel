@@ -1,0 +1,2 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+rattle_library(name="identity", deps=["@rattle//library/std","//digest"], visibility=["//visibility:public"])

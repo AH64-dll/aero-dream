@@ -1,0 +1,29 @@
+{
+  "candidate": "20292a96711f312773356d724b56fa08774083e5",
+  "binary_sha256": "d59321bf9e89041f8476d15a44e19e79394e285a8056b92d3c4c7f699f7e2277",
+  "standalone": true,
+  "gates": {
+    "G0": "accepted: contract fixture",
+    "G1": "accepted: integration scoped to fixed ordinary inputs, not blind discovery",
+    "G2": "accepted: controlled data/rule transactions and adversarial controls",
+    "G3": "technical study delivered; full human validation incomplete",
+    "G4": "REVISE; retain Godot as production reference"
+  },
+  "full_gate_pass": false,
+  "study_disposition": "REVISE",
+  "decision_to_migrate": false,
+  "fresh_agent_comparisons": {
+    "planned": 180,
+    "completed": 0,
+    "tokens": null,
+    "economic_speedup": null
+  },
+  "required_outstanding": [
+    "No uninformed agent or human play discovery under a fresh, blinded protocol. The six implementation agents already knew the fixtures.",
+    "Actual listening on speakers and an independent human aesthetic/temporal judgment for NB3/BS2 absent.",
+    "No connected physical RTX 4050 Victus/dGPU run, thermal history, 1080p display/VRAM measurements or comparison across matched renderers.",
+    "Zero eligible fresh-context, budgeted and token-metered coding trials out of 180 planned. Fewer than 20 matched editing tasks available today in G+.",
+    "No established 2x end-to-end speed, token advantage, maintenance break-even or production migration/go decision."
+  ],
+  "review": "Local peer records, no cryptographic person/model attestation."
+}

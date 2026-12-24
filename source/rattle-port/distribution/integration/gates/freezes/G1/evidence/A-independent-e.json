@@ -1,0 +1,1102 @@
+{
+  "status": "pass",
+  "scope": "fixed normal-input playback, not discovery or terminal outcome oracle",
+  "expect": "pixels",
+  "requests_each": 95,
+  "cli": {
+    "wire_in": 5600,
+    "wire_out": 664624,
+    "images": [
+      {
+        "tick": "0",
+        "sha256": "77832979f6a282224b3c2ee94f56c34f5923a1857e9c93cd468f340771ca57ad",
+        "bytes": 98129,
+        "origin": "offscreen"
+      },
+      {
+        "tick": "18",
+        "sha256": "b6a1baf276b4dc03eaa3686db339ea3650638d74e89470cb208ebb9706d4197c",
+        "bytes": 98129,
+        "origin": "offscreen"
+      },
+      {
+        "tick": "59",
+        "sha256": "c18ab5a3d2ecde6c08a8d65520e132114c92e9b0d73eb08fb706b1a1687eff50",
+        "bytes": 98129,
+        "origin": "offscreen"
+      },
+      {
+        "tick": "66",
+        "sha256": "d72a9205f7e120315fe9d239fd51ce0f4012ae4bd896d0f8adc9cdcf3a6ac761",
+        "bytes": 98129,
+        "origin": "offscreen"
+      },
+      {
+        "tick": "80",
+        "sha256": "426f0317f66276f78d6f2f1771f607c2dcbbb32b7f2a4eb24f4a870c964cfdbc",
+        "bytes": 98129,
+        "origin": "offscreen"
+      }
+    ]
+  },
+  "mcp": {
+    "wire_in": 14397,
+    "wire_out": 676110,
+    "images": [
+      {
+        "tick": "0",
+        "sha256": "77832979f6a282224b3c2ee94f56c34f5923a1857e9c93cd468f340771ca57ad",
+        "bytes": 98129,
+        "origin": "offscreen"
+      },
+      {
+        "tick": "18",
+        "sha256": "b6a1baf276b4dc03eaa3686db339ea3650638d74e89470cb208ebb9706d4197c",
+        "bytes": 98129,
+        "origin": "offscreen"
+      },
+      {
+        "tick": "59",
+        "sha256": "c18ab5a3d2ecde6c08a8d65520e132114c92e9b0d73eb08fb706b1a1687eff50",
+        "bytes": 98129,
+        "origin": "offscreen"
+      },
+      {
+        "tick": "66",
+        "sha256": "d72a9205f7e120315fe9d239fd51ce0f4012ae4bd896d0f8adc9cdcf3a6ac761",
+        "bytes": 98129,
+        "origin": "offscreen"
+      },
+      {
+        "tick": "80",
+        "sha256": "426f0317f66276f78d6f2f1771f607c2dcbbb32b7f2a4eb24f4a870c964cfdbc",
+        "bytes": 98129,
+        "origin": "offscreen"
+      }
+    ]
+  },
+  "raw_sessions": {
+    "cli": [
+      "d8cbc8bd25db12f21e3a2be3f24d20c85f1c4fa44e56470bc4ebec1f20ec7a7f"
+    ],
+    "mcp": [
+      "1e0a543baeb8b6f62703e85c246b350d2061ddf9a8fcf05c3016c30f7ab6ef31"
+    ]
+  },
+  "normalized_responses": [
+    {
+      "id": 1,
+      "result": {
+        "entries": [
+          "discover",
+          "hold",
+          "step",
+          "release"
+        ],
+        "next_cursor": 4,
+        "truncated": true
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "code": "forbidden",
+      "id": 2,
+      "status": "error",
+      "v": 1
+    },
+    {
+      "id": 3,
+      "result": {
+        "byte_count": 98129,
+        "camera": "player",
+        "context": {
+          "build": "7dbe09d44620d8080d58bb5de4abe1aa78c2c135f209330d5159b75704330dd2",
+          "content": "0593299f6a5f638e24533eba4d8c181a49889f16ba2fc3136beb1b95f34edb92",
+          "generation": 1,
+          "rule": "rules-1",
+          "session": "<bound-session>",
+          "shader": "bc61f11a4595acc1d3120e1852e9c5c67e093d3b19f6faa5a43b35cb3f99b558"
+        },
+        "generation": "1",
+        "mime": "image/png",
+        "origin": "offscreen",
+        "proof": "completed-frame",
+        "seq": "0",
+        "tick": "0",
+        "truncated": false,
+        "image_sha256": "77832979f6a282224b3c2ee94f56c34f5923a1857e9c93cd468f340771ca57ad"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 4,
+      "result": {
+        "input": "latched",
+        "proof": "intent_only"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 5,
+      "result": {
+        "proof": "intent_only",
+        "seq": "1",
+        "tick": "1"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 6,
+      "result": {
+        "proof": "intent_only",
+        "seq": "2",
+        "tick": "2"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 7,
+      "result": {
+        "proof": "intent_only",
+        "seq": "3",
+        "tick": "3"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 8,
+      "result": {
+        "proof": "intent_only",
+        "seq": "4",
+        "tick": "4"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 9,
+      "result": {
+        "proof": "intent_only",
+        "seq": "5",
+        "tick": "5"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 10,
+      "result": {
+        "proof": "intent_only",
+        "seq": "6",
+        "tick": "6"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 11,
+      "result": {
+        "proof": "intent_only",
+        "seq": "7",
+        "tick": "7"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 12,
+      "result": {
+        "proof": "intent_only",
+        "seq": "8",
+        "tick": "8"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 13,
+      "result": {
+        "proof": "intent_only",
+        "seq": "9",
+        "tick": "9"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 14,
+      "result": {
+        "proof": "intent_only",
+        "seq": "10",
+        "tick": "10"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 15,
+      "result": {
+        "proof": "intent_only",
+        "seq": "11",
+        "tick": "11"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 16,
+      "result": {
+        "proof": "intent_only",
+        "seq": "12",
+        "tick": "12"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 17,
+      "result": {
+        "proof": "intent_only",
+        "seq": "13",
+        "tick": "13"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 18,
+      "result": {
+        "proof": "intent_only",
+        "seq": "14",
+        "tick": "14"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 19,
+      "result": {
+        "proof": "intent_only",
+        "seq": "15",
+        "tick": "15"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 20,
+      "result": {
+        "proof": "intent_only",
+        "seq": "16",
+        "tick": "16"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 21,
+      "result": {
+        "proof": "intent_only",
+        "seq": "17",
+        "tick": "17"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 22,
+      "result": {
+        "proof": "intent_only",
+        "seq": "18",
+        "tick": "18"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 23,
+      "result": {
+        "byte_count": 98129,
+        "camera": "player",
+        "context": {
+          "build": "7dbe09d44620d8080d58bb5de4abe1aa78c2c135f209330d5159b75704330dd2",
+          "content": "0593299f6a5f638e24533eba4d8c181a49889f16ba2fc3136beb1b95f34edb92",
+          "generation": 1,
+          "rule": "rules-1",
+          "session": "<bound-session>",
+          "shader": "bc61f11a4595acc1d3120e1852e9c5c67e093d3b19f6faa5a43b35cb3f99b558"
+        },
+        "generation": "1",
+        "mime": "image/png",
+        "origin": "offscreen",
+        "proof": "completed-frame",
+        "seq": "18",
+        "tick": "18",
+        "truncated": false,
+        "image_sha256": "b6a1baf276b4dc03eaa3686db339ea3650638d74e89470cb208ebb9706d4197c"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 24,
+      "result": {
+        "input": "latched",
+        "proof": "intent_only"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 25,
+      "result": {
+        "input": "latched",
+        "proof": "intent_only"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 26,
+      "result": {
+        "proof": "intent_only",
+        "seq": "19",
+        "tick": "19"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 27,
+      "result": {
+        "proof": "intent_only",
+        "seq": "20",
+        "tick": "20"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 28,
+      "result": {
+        "proof": "intent_only",
+        "seq": "21",
+        "tick": "21"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 29,
+      "result": {
+        "proof": "intent_only",
+        "seq": "22",
+        "tick": "22"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 30,
+      "result": {
+        "proof": "intent_only",
+        "seq": "23",
+        "tick": "23"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 31,
+      "result": {
+        "proof": "intent_only",
+        "seq": "24",
+        "tick": "24"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 32,
+      "result": {
+        "proof": "intent_only",
+        "seq": "25",
+        "tick": "25"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 33,
+      "result": {
+        "proof": "intent_only",
+        "seq": "26",
+        "tick": "26"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 34,
+      "result": {
+        "proof": "intent_only",
+        "seq": "27",
+        "tick": "27"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 35,
+      "result": {
+        "proof": "intent_only",
+        "seq": "28",
+        "tick": "28"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 36,
+      "result": {
+        "proof": "intent_only",
+        "seq": "29",
+        "tick": "29"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 37,
+      "result": {
+        "proof": "intent_only",
+        "seq": "30",
+        "tick": "30"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 38,
+      "result": {
+        "proof": "intent_only",
+        "seq": "31",
+        "tick": "31"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 39,
+      "result": {
+        "proof": "intent_only",
+        "seq": "32",
+        "tick": "32"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 40,
+      "result": {
+        "proof": "intent_only",
+        "seq": "33",
+        "tick": "33"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 41,
+      "result": {
+        "proof": "intent_only",
+        "seq": "34",
+        "tick": "34"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 42,
+      "result": {
+        "proof": "intent_only",
+        "seq": "35",
+        "tick": "35"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 43,
+      "result": {
+        "proof": "intent_only",
+        "seq": "36",
+        "tick": "36"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 44,
+      "result": {
+        "proof": "intent_only",
+        "seq": "37",
+        "tick": "37"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 45,
+      "result": {
+        "proof": "intent_only",
+        "seq": "38",
+        "tick": "38"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 46,
+      "result": {
+        "input": "latched",
+        "proof": "intent_only"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 47,
+      "result": {
+        "input": "latched",
+        "proof": "intent_only"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 48,
+      "result": {
+        "proof": "intent_only",
+        "seq": "39",
+        "tick": "39"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 49,
+      "result": {
+        "proof": "intent_only",
+        "seq": "40",
+        "tick": "40"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 50,
+      "result": {
+        "proof": "intent_only",
+        "seq": "41",
+        "tick": "41"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 51,
+      "result": {
+        "proof": "intent_only",
+        "seq": "42",
+        "tick": "42"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 52,
+      "result": {
+        "proof": "intent_only",
+        "seq": "43",
+        "tick": "43"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 53,
+      "result": {
+        "proof": "intent_only",
+        "seq": "44",
+        "tick": "44"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 54,
+      "result": {
+        "proof": "intent_only",
+        "seq": "45",
+        "tick": "45"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 55,
+      "result": {
+        "proof": "intent_only",
+        "seq": "46",
+        "tick": "46"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 56,
+      "result": {
+        "proof": "intent_only",
+        "seq": "47",
+        "tick": "47"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 57,
+      "result": {
+        "proof": "intent_only",
+        "seq": "48",
+        "tick": "48"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 58,
+      "result": {
+        "proof": "intent_only",
+        "seq": "49",
+        "tick": "49"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 59,
+      "result": {
+        "proof": "intent_only",
+        "seq": "50",
+        "tick": "50"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 60,
+      "result": {
+        "proof": "intent_only",
+        "seq": "51",
+        "tick": "51"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 61,
+      "result": {
+        "proof": "intent_only",
+        "seq": "52",
+        "tick": "52"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 62,
+      "result": {
+        "proof": "intent_only",
+        "seq": "53",
+        "tick": "53"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 63,
+      "result": {
+        "proof": "intent_only",
+        "seq": "54",
+        "tick": "54"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 64,
+      "result": {
+        "proof": "intent_only",
+        "seq": "55",
+        "tick": "55"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 65,
+      "result": {
+        "proof": "intent_only",
+        "seq": "56",
+        "tick": "56"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 66,
+      "result": {
+        "proof": "intent_only",
+        "seq": "57",
+        "tick": "57"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 67,
+      "result": {
+        "proof": "intent_only",
+        "seq": "58",
+        "tick": "58"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 68,
+      "result": {
+        "input": "latched",
+        "proof": "intent_only"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 69,
+      "result": {
+        "proof": "intent_only",
+        "seq": "59",
+        "tick": "59"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 70,
+      "result": {
+        "byte_count": 98129,
+        "camera": "player",
+        "context": {
+          "build": "7dbe09d44620d8080d58bb5de4abe1aa78c2c135f209330d5159b75704330dd2",
+          "content": "0593299f6a5f638e24533eba4d8c181a49889f16ba2fc3136beb1b95f34edb92",
+          "generation": 1,
+          "rule": "rules-1",
+          "session": "<bound-session>",
+          "shader": "bc61f11a4595acc1d3120e1852e9c5c67e093d3b19f6faa5a43b35cb3f99b558"
+        },
+        "generation": "1",
+        "mime": "image/png",
+        "origin": "offscreen",
+        "proof": "completed-frame",
+        "seq": "59",
+        "tick": "59",
+        "truncated": false,
+        "image_sha256": "c18ab5a3d2ecde6c08a8d65520e132114c92e9b0d73eb08fb706b1a1687eff50"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 71,
+      "result": {
+        "proof": "intent_only",
+        "seq": "60",
+        "tick": "60"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 72,
+      "result": {
+        "proof": "intent_only",
+        "seq": "61",
+        "tick": "61"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 73,
+      "result": {
+        "proof": "intent_only",
+        "seq": "62",
+        "tick": "62"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 74,
+      "result": {
+        "proof": "intent_only",
+        "seq": "63",
+        "tick": "63"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 75,
+      "result": {
+        "proof": "intent_only",
+        "seq": "64",
+        "tick": "64"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 76,
+      "result": {
+        "proof": "intent_only",
+        "seq": "65",
+        "tick": "65"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 77,
+      "result": {
+        "proof": "intent_only",
+        "seq": "66",
+        "tick": "66"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 78,
+      "result": {
+        "byte_count": 98129,
+        "camera": "player",
+        "context": {
+          "build": "7dbe09d44620d8080d58bb5de4abe1aa78c2c135f209330d5159b75704330dd2",
+          "content": "0593299f6a5f638e24533eba4d8c181a49889f16ba2fc3136beb1b95f34edb92",
+          "generation": 1,
+          "rule": "rules-1",
+          "session": "<bound-session>",
+          "shader": "bc61f11a4595acc1d3120e1852e9c5c67e093d3b19f6faa5a43b35cb3f99b558"
+        },
+        "generation": "1",
+        "mime": "image/png",
+        "origin": "offscreen",
+        "proof": "completed-frame",
+        "seq": "66",
+        "tick": "66",
+        "truncated": false,
+        "image_sha256": "d72a9205f7e120315fe9d239fd51ce0f4012ae4bd896d0f8adc9cdcf3a6ac761"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 79,
+      "result": {
+        "proof": "intent_only",
+        "seq": "67",
+        "tick": "67"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 80,
+      "result": {
+        "proof": "intent_only",
+        "seq": "68",
+        "tick": "68"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 81,
+      "result": {
+        "proof": "intent_only",
+        "seq": "69",
+        "tick": "69"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 82,
+      "result": {
+        "proof": "intent_only",
+        "seq": "70",
+        "tick": "70"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 83,
+      "result": {
+        "proof": "intent_only",
+        "seq": "71",
+        "tick": "71"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 84,
+      "result": {
+        "proof": "intent_only",
+        "seq": "72",
+        "tick": "72"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 85,
+      "result": {
+        "proof": "intent_only",
+        "seq": "73",
+        "tick": "73"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 86,
+      "result": {
+        "proof": "intent_only",
+        "seq": "74",
+        "tick": "74"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 87,
+      "result": {
+        "proof": "intent_only",
+        "seq": "75",
+        "tick": "75"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 88,
+      "result": {
+        "proof": "intent_only",
+        "seq": "76",
+        "tick": "76"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 89,
+      "result": {
+        "proof": "intent_only",
+        "seq": "77",
+        "tick": "77"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 90,
+      "result": {
+        "proof": "intent_only",
+        "seq": "78",
+        "tick": "78"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 91,
+      "result": {
+        "proof": "intent_only",
+        "seq": "79",
+        "tick": "79"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 92,
+      "result": {
+        "proof": "intent_only",
+        "seq": "80",
+        "tick": "80"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 93,
+      "result": {
+        "byte_count": 98129,
+        "camera": "player",
+        "context": {
+          "build": "7dbe09d44620d8080d58bb5de4abe1aa78c2c135f209330d5159b75704330dd2",
+          "content": "0593299f6a5f638e24533eba4d8c181a49889f16ba2fc3136beb1b95f34edb92",
+          "generation": 1,
+          "rule": "rules-1",
+          "session": "<bound-session>",
+          "shader": "bc61f11a4595acc1d3120e1852e9c5c67e093d3b19f6faa5a43b35cb3f99b558"
+        },
+        "generation": "1",
+        "mime": "image/png",
+        "origin": "offscreen",
+        "proof": "completed-frame",
+        "seq": "80",
+        "tick": "80",
+        "truncated": false,
+        "image_sha256": "426f0317f66276f78d6f2f1771f607c2dcbbb32b7f2a4eb24f4a870c964cfdbc"
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "id": 94,
+      "result": {
+        "released": true
+      },
+      "status": "ok",
+      "v": 1
+    },
+    {
+      "code": "forbidden",
+      "id": 95,
+      "status": "error",
+      "v": 1
+    }
+  ]
+}

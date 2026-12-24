@@ -1,0 +1,60 @@
+#![dialect(Rust)]
+use crate::gl::*;
+use crate::sky::{Atmosphere,AirQuality};
+use std::rc::Rc;
+#[derive(Clone,PartialEq,Debug)]
+pub struct OverlayStamp{pub generation:u64,pub shader_sha256:String,pub density:f32}
+struct Resource {scene:i32,depth:i32,density:i32,tint:i32,air_mix:i32,tex:[Texture;2],vao:Vao,p:Program,vert:String,src:String,sha:String}
+impl Resource{
+    fn link(vert:&str,source:&str)->Result<Self,String>{
+        let mut b=vert.as_bytes().to_vec();b.push(0);b.extend_from_slice(source.as_bytes());
+        let sha=digest::sha256(&b).map_err(|e|format!("fog digest: {e:?}"))?;
+        let p=Program::link(vert,source,"shaders/fog-present.frag driver compile: ","fog pipeline link: ")?;
+        let scene=p.loc("u_scene");let depth=p.loc("u_depth");let density=p.loc("u_density");
+        for (name,loc) in [("u_scene",scene),("u_depth",depth),("u_density",density)] {if loc<0{return Err(format!("fog pipeline interface missing uniform {name}"))}}
+        let tint=p.loc("u_air_color");let air_mix=p.loc("u_air_mix");
+        let vao=Vao::new()?;let tex=[Texture::new()?,Texture::new()?];
+        Ok(Self{scene,depth,density,tint,air_mix,tex,vao,p,vert:vert.to_string(),src:source.to_string(),sha})
+    }
+    fn draw(&self,w:u32,h:u32,density:f32,air:&Atmosphere,far:f32)->Result<(),String>{
+        unsafe{
+            for (i,fmt) in [RGBA8,0x81a6].into_iter().enumerate(){
+                glActiveTexture(TEX0+i as u32);glBindTexture(TEX,self.tex[i].0);nearest();
+                glTexParameteri(TEX,0x2802,0x812f);glTexParameteri(TEX,0x2803,0x812f);
+                glCopyTexImage2D(TEX,0,fmt,0,0,w as i32,h as i32,0);
+            }
+            full_view(w,h);glDisable(DEPTH);glDepthMask(0);glUseProgram(self.p.0);self.p.scalar("u_camera_far",far);
+            glUniform1i(self.scene,0);glUniform1i(self.depth,1);glUniform1f(self.density,density);
+            // Optional uniforms may be inactive in previously authored fragments (-1 is a GL no-op).
+            let [r,g,b]=air.fog_color;glUniform3f(self.tint,r,g,b);glUniform1f(self.air_mix,if air.quality==AirQuality::Legacy{0.0}else{air.haze});
+            glBindVertexArray(self.vao.0);glDrawArrays(TRI,0,3);glBindVertexArray(0);glUseProgram(0);glDepthMask(1);
+            for i in [1u32,0]{glActiveTexture(TEX0+i);glBindTexture(TEX,0);}
+            let err=glGetError();if err!=0{return Err(format!("K4 overlay GPU pass failed GL 0x{err:x}"))}
+        }
+        Ok(())
+    }
+}
+pub struct Stage {pub stamp:OverlayStamp,resource:Rc<Resource>}
+impl Stage{
+    pub fn draw(&self,w:u32,h:u32)->Result<(),String>{self.draw_profile(w,h,&Atmosphere::for_zone(-1,AirQuality::Legacy))}
+    pub fn draw_profile(&self,w:u32,h:u32,a:&Atmosphere)->Result<(),String>{self.draw_range(w,h,a,120.)}
+    pub fn draw_range(&self,w:u32,h:u32,a:&Atmosphere,far:f32)->Result<(),String>{self.resource.draw(w,h,self.stamp.density,a,far)}
+}
+#[derive(Default)]
+pub struct Pipeline{pub active:Option<Stage>,pub staged:Option<Stage>}
+impl Pipeline{
+    pub fn prepare(&mut self,vert:&str,source:&str,generation:u64,density:f32)->Result<OverlayStamp,String>{
+        self.staged=None;
+        if generation==0||self.active.as_ref().is_some_and(|s|generation<=s.stamp.generation){
+            return Err("K4 stale shader generation; retain active".into())
+        }
+        if !(density>=0.0&&density<=1.0)||source.len()>32*1024{return Err("K4 invalid fog density/source budget; retain active".into())}
+        let r=match &self.active {Some(s) if s.resource.vert.as_str()==vert&&s.resource.src.as_str()==source=>Rc::clone(&s.resource),_=>Rc::new(Resource::link(vert,source)?)};
+        let stamp=OverlayStamp{generation,shader_sha256:r.sha.clone(),density};
+        self.staged=Some(Stage{resource:r,stamp:stamp.clone()});Ok(stamp)
+    }
+    pub fn abort(&mut self){self.staged=None;}
+    pub fn commit(&mut self)->Option<OverlayStamp>{
+        let staged=self.staged.take()?;let stamp=staged.stamp.clone();self.active=Some(staged);Some(stamp)
+    }
+}

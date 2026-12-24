@@ -1,0 +1,2 @@
+load("@rattle//bazel:rules.bzl","rattle_library")
+rattle_library(name="author_edits",deps=["@rattle//library/std","//session_core","//simulation","//storage","//wire"],visibility=["//aero_app_dev:__pkg__","//aero_app_dev_graphical:__pkg__","//aero_app_dev_headless:__pkg__"])

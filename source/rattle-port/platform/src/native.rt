@@ -1,0 +1,61 @@
+// Linux x86-64 SDL2. This unit deliberately has no dependencies on simulation/rendering.
+// The native API sees 64 bytes of 8-aligned event storage, never an event union by value.
+use std::ffi::{c_void,c_char};
+pub type Handle = *mut c_void;
+#[repr(C)]
+pub struct EventBuffer { pub words: [u64;8] }
+#[repr(C)]
+pub struct AudioSpec {
+    pub freq:i32, pub format:u16, pub channels:u8, pub silence:u8,
+    pub samples:u16, pub padding:u16, pub size:u32,
+    pub callback: Option<extern "C" fn(Handle,*mut u8,i32)>, pub userdata:Handle,
+}
+unsafe extern "C" {
+    pub fn SDL_Init(flags:u32)->i32;
+    pub fn SDL_InitSubSystem(flags:u32)->i32;
+    pub fn SDL_QuitSubSystem(flags:u32);
+    pub fn SDL_GetError()->*const c_char;
+    pub fn SDL_GetCurrentVideoDriver()->*const c_char;
+    pub fn SDL_CreateWindow(title:*const c_char,x:i32,y:i32,w:i32,h:i32,flags:u32)->Handle;
+    pub fn SDL_DestroyWindow(w:Handle);
+    pub fn SDL_GetWindowID(w:Handle)->u32;
+    pub fn SDL_GetWindowFlags(w:Handle)->u32;
+    pub fn SDL_SetWindowTitle(w:Handle,title:*const c_char);
+    pub fn SDL_PollEvent(e:*mut EventBuffer)->i32;
+    pub fn SDL_GetScancodeName(sc:i32)->*const c_char;
+    pub fn SDL_GL_SetAttribute(attr:i32,value:i32)->i32;
+    pub fn SDL_GL_ResetAttributes();
+    pub fn SDL_GL_GetAttribute(attr:i32,value:*mut i32)->i32;
+    pub fn SDL_GL_CreateContext(w:Handle)->Handle;
+    pub fn SDL_GL_DeleteContext(ctx:Handle);
+    pub fn SDL_GL_MakeCurrent(w:Handle,ctx:Handle)->i32;
+    pub fn SDL_GL_GetCurrentContext()->Handle;
+    pub fn SDL_GL_SetSwapInterval(interval:i32)->i32;
+    pub fn SDL_GL_GetSwapInterval()->i32;
+    pub fn SDL_GL_GetDrawableSize(w:Handle,x:*mut i32,y:*mut i32);
+    pub fn SDL_GL_GetProcAddress(name:*const c_char)->*const c_void;
+    pub fn SDL_GL_SwapWindow(w:Handle);
+    pub fn SDL_CreateRenderer(w:Handle,index:i32,flags:u32)->Handle;
+    pub fn SDL_DestroyRenderer(r:Handle);
+    pub fn SDL_CreateTexture(r:Handle,format:u32,access:i32,w:i32,h:i32)->Handle;
+    pub fn SDL_DestroyTexture(t:Handle);
+    pub fn SDL_UpdateTexture(t:Handle,rect:Handle,pixels:*const c_void,pitch:i32)->i32;
+    pub fn SDL_RenderClear(r:Handle)->i32;
+    pub fn SDL_RenderCopy(r:Handle,t:Handle,src:Handle,dst:Handle)->i32;
+    pub fn SDL_RenderPresent(r:Handle);
+    pub fn SDL_NumJoysticks()->i32;
+    pub fn SDL_IsGameController(index:i32)->i32;
+    pub fn SDL_GameControllerOpen(index:i32)->Handle;
+    pub fn SDL_GameControllerClose(dev:Handle);
+    pub fn SDL_GameControllerGetAttached(dev:Handle)->i32;
+    pub fn SDL_GameControllerGetButton(dev:Handle,button:i32)->u8;
+    pub fn SDL_GameControllerGetAxis(dev:Handle,axis:i32)->i16;
+    pub fn SDL_OpenAudioDevice(name:*const c_char,capture:i32,want:*const AudioSpec,got:*mut AudioSpec,allowed:i32)->u32;
+    pub fn SDL_ClearQueuedAudio(dev:u32);
+    pub fn SDL_GetAudioDeviceStatus(dev:u32)->i32;
+    pub fn SDL_GetQueuedAudioSize(dev:u32)->u32;
+    pub fn SDL_QueueAudio(dev:u32,data:*const c_void,bytes:u32)->i32;
+    pub fn SDL_PauseAudioDevice(dev:u32,paused:i32);
+    pub fn SDL_CloseAudioDevice(dev:u32);
+    pub fn SDL_GetCurrentAudioDriver()->*const c_char;
+}

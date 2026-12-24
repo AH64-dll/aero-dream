@@ -1,0 +1,67 @@
+#![dialect(Rust)]
+use wire::Value as J;use content::{Manifest,Kind};use simulation::{World,Rules};use simulation::adventure::CampaignAssets;use kernel::state::Runtime;
+use std::path::Path;use resources::{Root,Pin};use identity::{SourcePin,Descriptor,Domain,RunIdentity};
+type R<T>=Result<T,String>;
+pub struct Boot{pub root:Root,pub ids:RunIdentity,pub campaign:CampaignAssets,pub layout:String}
+fn bad()->String{"invalid release descriptor".into()}
+fn field<'a>(v:&'a J,k:&str)->R<&'a J>{v.required(k).map_err(|_|bad())}
+fn string(v:&J,k:&str)->R<String>{Ok(field(v,k)?.text().map_err(|_|bad())?.into())}
+fn pins(v:&J)->R<Vec<SourcePin>>{let mut out=Vec::new();for p in v.list().map_err(|_|bad())?{out.push(SourcePin{path:string(p,"path")?,sha256:string(p,"sha256")?})}Ok(out)}
+fn desc(v:&J,k:&str,domain:Domain,revision:&str)->R<Descriptor>{let d=field(v,k)?;Ok(Descriptor{domain,implementation:revision.to_owned(),files:pins(field(d,"files")?)?,resources:pins(field(d,"resources")?)?})}
+pub fn hash(b:&[u8])->R<String>{digest::sha256(b).map_err(|_|"SHA-256 provider unavailable".into())}
+pub struct ReleaseResources{pub root:Root,pub ids:RunIdentity}
+impl ReleaseResources{
+ pub fn open(with_support:bool)->R<Self>{Self::open_profile(with_support,None)}
+ pub fn scene(default_catalog:bool,graphics:bool)->R<Self>{Self::open_profile(false,Some((default_catalog,graphics)))}
+ fn open_profile(with_support:bool,scene:Option<(bool,bool)>)->R<Self>{
+  // The release descriptor is part of the installed, trusted distribution; *not*
+  // accepted from a user project, CWD, save, scene or agent command.
+  let executable=std::fs::read_link("/proc/self/exe").map_err(|e|e.to_string())?;
+  let dir=executable.parent().ok_or("cannot locate installed executable")?;
+  let raw=storage::read_capped(&dir.join("aero-release.json"),4194304)?;
+  let config=wire::parse(&raw,4194304).map_err(|_|bad())?;
+  if string(&config,"format")?!="aero-rattle-release/1"||string(&config,"engine_base")?!=identity::ENGINE_BASE||string(&config,"language_base")?!=identity::LANGUAGE_BASE{return Err(bad())}
+  let revision=string(&config,"implementation")?;let a=desc(&config,"authority",Domain::Authority,&revision)?;let p=desc(&config,"presentation",Domain::Presentation,&revision)?;
+  let mut list=Vec::new();for v in field(&config,"resource_pins")?.list().map_err(|_|bad())?{
+   list.push(Pin{id:string(v,"id")?,bytes:usize::try_from(field(v,"bytes")?.u64().map_err(|_|bad())?).map_err(|_|bad())?,sha256:string(v,"sha256")?})
+  }
+  // Prevent an anchor descriptor naming one resource while the loaded table uses another.
+  for row in a.resources.iter().chain(p.resources.iter()){if !list.iter().any(|pin|pin.id==row.path&&pin.sha256==row.sha256){return Err("descriptor resource pin mismatch".into())}}
+  for &required in resources::CORE{
+   let domain=if required.starts_with("shaders/")||required.starts_with("fixtures/content/cooked/"){&p}else{&a};
+   if !domain.resources.iter().any(|x|x.path==required){return Err(format!("mandatory resource missing from its identity domain: {required}"))}
+  }
+  let ids=RunIdentity::open(&a,&p)?;let root=match scene{Some((catalog,graphics))=>Root::load_scene(&dir.join("resources"),&list,catalog,graphics),None=>Root::load(&dir.join("resources"),&list,with_support)}.map_err(|e|format!("resource admission: {e:?}"))?;
+  Ok(Self{root,ids})
+ }
+}
+impl Boot{
+ pub fn open(with_support:bool)->R<Self>{
+  let ReleaseResources{root,ids}=ReleaseResources::open(with_support)?;
+  let campaign=CampaignAssets::load(&root).map_err(str::to_string)?;let layout=hash(root.view("fixtures/gameplay/adventure/rooms.csv").map_err(|_|"missing layout")?)?;
+  Ok(Self{root,ids,campaign,layout})
+ }
+ pub fn text(&self,k:&str)->R<&str>{std::str::from_utf8(self.root.view(k).map_err(|_|format!("missing resource {k}"))?).map_err(|e|e.to_string())}
+ pub fn startup(&self,render:bool)->R<(Manifest,Runtime)>{
+  let m=match (std::env::var_os("AERO_CONTENT_CACHE"),std::env::var_os("AERO_CONTENT_DIGEST"),std::env::var_os("AERO_CONTENT_SOURCE")){
+   (Some(dir),Some(sha),None)=>content::cooker::load(Path::new(&dir),sha.to_str().ok_or("content digest must be hexadecimal UTF-8")?).map_err(|e|e.to_string())?,
+   (None,None,Some(file))=>{let raw=storage::read_capped(Path::new(&file),4194304)?;Manifest::parse(std::str::from_utf8(&raw).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?},
+   (None,None,None)=>Manifest::parse(self.text("fixtures/content/src/lobby.aero")?).map_err(|e|e.to_string())?,
+   _=>return Err("use one source manifest OR cache+digest together".into()),
+  };self.startup_manifest(m,render)
+ }
+ pub fn startup_manifest(&self,m:Manifest,render:bool)->R<(Manifest,Runtime)>{
+  let h=hash(m.encode().as_bytes())?;kernel::modules::resolve(&kernel::modules::profile(render)).map_err(|e|e.to_string())?;
+  let defaults=Rules::parse(1,self.text("rules/attacks.v1.csv")?).map_err(|e|format!("{e:?}"))?;
+  let world=World::from_manifest(&m,&defaults).map_err(|e|format!("{e:?}"))?;
+  Ok((m,Runtime::new(world,&self.ids.authority,&h)))
+ }
+}
+pub fn rules_identity(m:&Manifest,revision:u32)->R<String>{
+ let mut rows=Vec::new();for r in m.records(){if !matches!(r.kind,Kind::Clip|Kind::Attack){continue}
+  let fields=r.fields.iter().map(|(k,v)|(k.clone(),J::Text(v.clone()))).collect();
+  let deps=r.deps.iter().map(|d|J::Text(d.clone())).collect();
+  rows.push(J::List(vec![J::Text(r.id.clone()),J::Object(fields),J::List(deps)]));
+ }
+ let j=J::List(vec![J::Number(revision.to_string()),J::List(rows)]);hash(&wire::encode(&j,usize::MAX).map_err(|_|"cannot encode rules")?)
+}

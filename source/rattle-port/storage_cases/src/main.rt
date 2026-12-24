@@ -1,0 +1,6 @@
+#![dialect(Rust)]
+// Optional manual entry for the carried isolated-child case; never linked into product.
+fn main(){let r=(||->Result<(),String>{let arg=std::env::args().nth(1).ok_or("existing case name required")?;let b=composition::Boot::open(true)?;
+ match arg.as_str(){"failed_readback_does_not_publish"=>storage_cases::reliability::failed_readback_does_not_publish(&b),"interrupted_publication"=>storage_cases::reliability::interrupted_publication(&b),"no_space_preserves_previous_generation"=>{let p=std::env::var_os("AERO_EMPTY_TMPFS").ok_or("private 64KiB tmpfs required")?;storage_cases::reliability::no_space_preserves_previous_generation(&b,std::path::Path::new(&p))},
+ "stale_writer_torn_write_and_explicit_recovery"=>storage_cases::progress_cases::stale_writer_torn_write_and_explicit_recovery(&b),"defeat_retry_and_single_reward_survive_generations"=>storage_cases::progress_cases::defeat_retry_and_single_reward_survive_generations(&b),"incompatible_progress_is_preserved_for_explicit_recovery"=>storage_cases::progress_cases::incompatible_progress_is_preserved_for_explicit_recovery(&b),_=>Err("unknown existing case".into())}})();
+ if let Err(e)=r{eprintln!("{e}");std::process::exit(1)}}

@@ -1,0 +1,37 @@
+#![dialect(Rust)]
+// Controlled interventions; normal movement/actions exclusively. Uses pinned public route.
+use simulation::adventure::{Adventure,AdventureInput as I,AdventureEvent as E,AdventureRules,CampaignAssets,parse_adventure_input};
+struct Trial<'a>{a:&'a CampaignAssets,route:&'a [I],w:Adventure,tr:Vec<E>}
+impl<'a> Trial<'a>{
+ fn new(a:&'a CampaignAssets,route:&'a [I])->Self{Self{a,route,w:Adventure::new(a),tr:vec![]}}
+ fn area(a:&'a CampaignAssets,route:&'a [I],area:&str)->Self{let mut r=Self::new(a,route);if area!="deep-end"{for i in route{r.step(*i);if r.w.view().area==area{return r}}panic!("area {area} not reached")}r}
+ fn fork(&self)->Self{Self{a:self.a,route:self.route,w:Adventure::restore(self.a,&self.w.checkpoint().unwrap()).unwrap(),tr:self.tr.clone()}}
+ fn step(&mut self,i:I){self.tr.extend(self.w.step(i).unwrap())}fn wait(&mut self,n:u64){for _ in 0..n{self.step(I::default())}}
+ fn edit(&mut self,f:impl FnOnce(&mut AdventureRules)){let (rev,old)=self.w.active_rules();let mut r=old.clone();f(&mut r);self.w.commit_rules(rev,r).unwrap();}
+ fn walk(&mut self,x:i32,z:i32){for _ in 0..150{let v=self.w.view();if (x,z)==(v.x_mm,v.z_mm){return}let side=(x-v.x_mm).signum() as i8;
+ self.step(I{side,forward:if side==0{(v.z_mm-z).signum() as i8}else{0},..I::default()});}panic!("unreachable {x},{z}: {:?}",self.w.view())}
+ fn use_(&mut self){self.step(I{interact:true,..I::default()})}fn useat(&mut self,x:i32,z:i32){self.walk(x,z);self.use_()}
+ fn only(&self,k:&str)->Vec<&E>{self.tr.iter().filter(|e|e.kind==k).collect()}
+ fn tune(&mut self,i:usize){self.walk(-2000+i as i32*1000,-1600);self.step(I{tune:true,..I::default()})}
+ fn all(&mut self){for i in 0..5{self.tune(i)}}fn ren(&mut self){self.step(I{swap:true,..I::default()})}
+ fn fire_at(&mut self,t:u64){let now=self.w.view().tick;assert!(now+6<=t);self.wait(t-6-now);self.step(I{attack:true,..I::default()});self.wait(10)}
+}
+fn de1(mut a:Trial){a.walk(2000,0);for n in 0..50{a.step(I{side:if n%2==0{1}else{-1},forward:1,..I::default()})}for _ in 0..25{a.step(I{forward:-1,..I::default()})}
+ assert_eq!(a.w.view().z_mm,-1050);assert!(a.w.view().prompt.is_none());a.use_();assert!(a.only("valve").is_empty());a.edit(|r|r.use_radius_mm+=500);assert_eq!(a.w.view().prompt.as_deref(),Some("east-valve"));assert!(a.only("valve").is_empty());
+ let mut outer=a.fork();a.use_();assert_eq!(a.only("valve").len(),1);for _ in 0..5{outer.step(I{forward:-1,..I::default()})}assert_eq!(outer.w.view().z_mm,-550);assert!(outer.w.view().prompt.is_none());outer.use_();assert!(outer.only("valve").is_empty());
+ println!("DE1 PASS radius 700 to 1200mm. Exact 950mm exposes prompt and normal use is necessary; exact 1450mm remains rejected.")}
+fn de2(mut a:Trial){for (x,z) in [(0,-3000),(2000,-2000),(0,-3000),(-2000,-2000)]{a.useat(x,z)}let v=a.only("valve");assert_eq!(v.iter().map(|e|e.value).collect::<Vec<_>>(),[1,2,3]);assert_eq!(v[2].subject,"west-valve");let d=a.only("unlock");assert_eq!(d.len(),1);assert_eq!(d[0].tick,v[2].tick);println!("DE2 PASS normal C,A,C,B: unique counts 1,2,3; one drain unlock at tick {}.",d[0].tick)}
+fn dl2(mut a:Trial){a.edit(|r|r.desk_delay_ticks-=6);a.useat(0,-1500);let t=a.only("scatter")[0].tick;a.walk(0,-2200);a.wait(50);assert!(a.w.view().tick>t+44);assert!(a.only("solid").is_empty());assert!(!a.w.objects().iter().find(|o|o.id=="desk").unwrap().solid);
+ let mut clear=0;while a.w.view().x_mm<1000{a.step(I{side:1,..I::default()});let v=a.w.view();if v.x_mm>800&&clear==0{clear=v.tick}}let e=a.only("solid");assert_eq!(e.len(),1);assert_eq!(e[0].tick,clear);for _ in 0..20{a.step(I{side:-1,..I::default()})}assert_eq!(a.w.view().x_mm,900);
+ println!("DL2 PASS 50 to 44 ticks; never re-enabled while occupied, one repair at first clear tick {clear}, re-entry physically blocked at x=900mm.")}
+fn dl3(mut a:Trial){a.edit(|r|r.flip_delay_ticks+=5);a.useat(2000,-2700);let t=a.w.view().tick;assert!(!a.w.view().upside_down);a.use_();a.wait(3);assert!(!a.w.view().upside_down);a.wait(1);let e=a.only("gravity");assert_eq!(e.len(),1);assert_eq!(e[0].tick,t+5);a.wait(32);assert_eq!(a.w.view().y_mm,3200);assert!(a.w.view().grounded);a.walk(2000,-4000);assert_eq!(a.w.view().z_mm,-4000);assert_eq!(a.only("gravity").len(),1);println!("DL3 PASS +5 tick delay settled on the 3200mm ceiling and walked to marker; repeated pending use caused no extra flip.")}
+fn nb1(mut a:Trial){a.edit(|r|r.first_memory_x_offset_mm=1000);a.useat(-2000,-1800);assert!(a.only("memory").is_empty());a.useat(-1000,-1800);a.use_();assert_eq!(a.only("memory").len(),1);let mut a=a.fork();for (x,z) in [(0,-1800),(2000,-1800),(2000,-3500),(0,-3500),(-2000,-3500)]{a.useat(x,z)}assert_eq!(a.only("memory").len(),6);assert_eq!(a.only("audio").len(),1);println!("NB1 PASS +1m first trigger; old position no credit, double moved interaction/reload deduped, six distinct memories activated TV once.")}
+fn lu1(initial:Trial,mut a:Trial){let entry=initial.w.view().tick;let mut control=initial.fork();control.walk(0,-4100);control.wait(entry+90-control.w.view().tick);assert_eq!(control.only("hurt").last().unwrap().tick,entry+90);
+ a.edit(|r|r.slam_impact_tick+=4);let route=a.route;for i in &route[a.w.view().tick as usize..]{a.step(*i);if a.w.view().area=="lullaby"{break}}let entry=a.w.view().tick;let mut miss=a.fork();a.walk(0,-4100);a.wait(entry+93-a.w.view().tick);assert_eq!(a.w.view().hp,3);assert_eq!(a.only("warn")[0].tick,entry+70);a.wait(1);assert_eq!(a.w.view().hp,2);assert_eq!(a.only("hurt").len(),1);a.wait(3);assert_eq!(a.w.view().hp,2);miss.wait(94);assert!(miss.only("hurt").is_empty());
+ println!("LU1 PASS impact 90 to 94 (+4) ticks, warning stayed at +70, single eligible hit, no hit outside contact.")}
+fn lu2(mut a:Trial){for i in [0,1,2,2,4]{a.tune(i)}assert_eq!(a.w.view().toy_mask,23);assert!(!a.w.view().open);let mut neg=a.fork();neg.wait(300);assert_eq!(neg.w.view().toy_mask,0);neg.tune(3);assert_eq!(neg.w.view().toy_mask,8);assert!(!neg.w.view().open);a.tune(3);assert_eq!(a.w.view().toy_mask,31);assert_eq!(a.only("open").len(),1);println!("LU2 PASS [0,1,2,2,4] gives only 0b10111; toy 3 opens once; after regather, toy 3 alone stays closed.")}
+fn lu3(mut a:Trial){a.all();let old=a.w.view().tick+480;a.wait(474);a.edit(|r|r.open_ticks[0]-=6);a.wait(5);assert!(a.w.view().open);a.wait(1);assert_eq!(a.w.view().tick,old);assert!(!a.w.view().open);a.all();let end=a.w.view().tick+474;assert_eq!(a.only("open")[1].value,474);a.ren();a.walk(0,-4100);let mut miss=a.fork();a.fire_at(end-1);miss.fire_at(end);
+ assert_eq!(a.w.view().boss_hp,26);assert_eq!(a.only("hit").len(),1);assert_eq!(a.only("hit")[0].tick,end-1);assert_eq!(miss.w.view().boss_hp,30);assert!(miss.only("hit").is_empty());assert!(!miss.only("guard").is_empty());println!("LU3 PASS edit 6 ticks before original close: old close {old}; next 474-tick opening hit once at {}, refused at {end}.",end-1)}
+fn main(){let b=composition::Boot::open(true).unwrap();let r=parse_adventure_input(b.text("fixtures/gameplay/adventure/scripted-normal.csv").unwrap()).unwrap();let fresh=|s|Trial::area(&b.campaign,&r,s);
+ de1(fresh("deep-end"));de2(fresh("deep-end"));dl2(fresh("dream-lab"));dl3(fresh("dream-lab"));nb1(fresh("neighborhood"));lu1(fresh("lullaby"),fresh("neighborhood"));lu2(fresh("lullaby"));lu3(fresh("lullaby"));}
+

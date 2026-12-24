@@ -1,0 +1,43 @@
+#![dialect(Rust)]
+// Inactive held visual diagnostics only. Does not implement or define the campaign.
+use std::{fs,path::Path};
+use composition::Boot;
+use presentation::Capture;
+use renderer::OfflineRenderer;
+use session::{scene::{SceneInputs,scene,install_art},adventure::SessionContext};
+use simulation::adventure::{parse_adventure_input,Adventure,AdventureInput as I,AdventureRules};
+use wire::Value as V;
+pub type R<T>=Result<T,String>;
+pub fn obj(v:Vec<(&str,V)>)->V{V::Object(v.into_iter().map(|(k,v)|(k.into(),v)).collect())}
+pub fn num(n:impl ToString)->V{V::Number(n.to_string())}
+pub fn txt(s:&str)->V{V::Text(s.into())}
+pub fn req(c:bool,m:&str)->R<()>{if c{Ok(())}else{Err(m.into())}}
+pub fn inputs(b:&Boot)->R<SceneInputs>{SceneInputs::new(&SessionContext{assets:&b.campaign,resources:&b.root,authority:&b.ids.authority,build:&b.ids.image,session:&b.ids.session,shader:&b.ids.presentation,layout:&b.layout})}
+pub fn image(p:&Path,label:&str,c:&Capture)->R<()>{fs::write(p.join(format!("{label}.ppm")),c.ppm()).map_err(|e|e.to_string())}
+pub fn diff(a:&Capture,b:&Capture)->R<usize>{req(a.width==b.width&&a.height==b.height&&a.pixels.len()==b.pixels.len(),"mismatched capture extents")?;Ok(a.pixels.iter().zip(&b.pixels).filter(|(a,b)|a!=b).count())}
+pub fn route(b:&Boot)->R<Vec<I>>{parse_adventure_input(b.text("fixtures/gameplay/adventure/scripted-normal.csv")?)}
+pub fn area(b:&Boot,n:&str)->R<Adventure>{let mut a=Adventure::new(&b.campaign);for i in route(b)?{a.step(i)?;if a.view().area==n{return Ok(a)}}Err(n.into())}
+pub fn copy_state(b:&Boot,a:&Adventure)->R<Adventure>{Ok(Adventure::restore(&b.campaign,&a.checkpoint()?)?)}
+pub fn edit(a:&mut Adventure,f:impl FnOnce(&mut AdventureRules))->R<()>{let (rev,v)=a.active_rules();let mut next=v.clone();f(&mut next);a.commit_rules(rev,next)?;Ok(())}
+pub fn wait(a:&mut Adventure,n:u32)->R<()>{for _ in 0..n{a.step(I::default())?;}Ok(())}
+pub fn walk(a:&mut Adventure,x:i32,z:i32)->R<()>{for _ in 0..195{let v=a.view();let (dx,dz)=if (x-v.x_mm).abs()>=100{((x-v.x_mm).signum(),0)}else if (z-v.z_mm).abs()>=100{(0,(z-v.z_mm).signum())}else{return Ok(())};let(fx,fz)=[(0,-1),(1,0),(0,1),(-1,0)][v.facing as usize];a.step(I{side:(-fz*dx+fx*dz)as i8,forward:(fx*dx+fz*dz)as i8,..I::default()})?;}Err(format!("ordinary walk stuck {:?} -> {x} {z}",a.view()))}
+pub fn proof_art(p:&Path,b:&Boot)->R<V>{
+    let mut s=inputs(b)?;let mut real=OfflineRenderer::new(960,540,&b.root)?;install_art(&mut real,&b.root)?;let mut bare=OfflineRenderer::new(960,540,&b.root)?;let mut rows=Vec::new();
+    for(are,name,x)in[("dream-lab","original-lamp",-1100),("neighborhood","original-stack",-1400)]{let mut a=area(b,are)?;walk(&mut a,x,0)?;let mut masks=Vec::new();
+        for frame in [0,15,30]{if frame>0{wait(&mut a,15)?}let sc=scene(&a,&mut s)?;let c=real.render_area(&sc,are,false)?;let no=bare.render_area(&sc,are,false)?;let n=diff(&c,&no)?;req(n>10,"authored art not visible")?;
+            masks.push(c.pixels.iter().zip(&no.pixels).map(|(x,y)|x!=y).collect::<Vec<bool>>());image(p,&format!("{name}-{frame}"),&c)?;
+            rows.push(obj(vec![("asset",txt(name)),("normal_tick",num(a.tick())),("visible_differing_pixels",num(n))]));}
+        let d=masks[0].iter().zip(&masks[2]).filter(|(x,y)|x!=y).count();req(d>2,"asset did not move")?;rows.push(obj(vec![("asset",txt(name)),("mask_silhouette_change_pixels",num(d))]));}
+    let mut a=Adventure::new(&b.campaign);let mut wav=Vec::new();let mut phases=Vec::new();let mut below=false;
+    for i in parse_adventure_input(b.text("fixtures/gameplay/adventure/pool-normal.csv")?)?{a.step(i)?;let v=a.view();let m=sound::water_loop(v.tick,1,v.submerged)?;wav.extend_from_slice(&m.pcm);
+        if v.submerged!=below{below=v.submerged;phases.push(obj(vec![("tick",num(v.tick)),("under",V::Bool(below)),("eye_mm",num(v.eye_y_mm)),("pcm_peak",num(m.peak))]));}
+        if [50,80,105].contains(&v.tick){image(p,&format!("pool-{}",v.tick),&real.render_area(&scene(&a,&mut s)?,&v.area,false)?)?}}
+    req(phases.len()==2,"missing normal submerge/emerge")?;let mut mix=sound::mix(0,1,&[])?;mix.pcm=wav;fs::write(p.join("pool-original-ambience.wav"),mix.wav()).map_err(|e|e.to_string())?;
+    let mut a=Adventure::new(&b.campaign);let mut chosen=Vec::new();let mut gathered=false;let mut tuned=false;let mut swings=0;let mut parts=0;
+    for i in route(b)?{if !tuned&&a.view().area=="dream-lab"{edit(&mut a,|r|r.flip_delay_ticks=8)?;tuned=true}let ev=a.step(i)?;let v=a.view();let sc=scene(&a,&mut s)?;
+        if !gathered&&sc.shapes.iter().any(|sh|sh.id.contains("gather.")){image(p,"gather",&real.render_area(&sc,&v.area,false)?)?;gathered=true}
+        if swings==0&&ev.iter().any(|e|e.kind=="swing"&&e.subject=="ren"){image(p,"ren-swing",&real.render_area(&sc,&v.area,false)?)?;parts=sc.shapes.iter().filter(|sh|sh.id.starts_with("rig.ren.")).count();chosen.push(obj(vec![("tick",num(v.tick)),("stage",txt("swing")),("ren_parts",num(parts))]));swings+=1;}
+        if swings==1&&ev.iter().any(|e|e.kind=="damage"||e.kind=="hit"){image(p,"ren-contact",&real.render_area(&sc,&v.area,false)?)?;chosen.push(obj(vec![("tick",num(v.tick)),("stage",txt("damage")),("boss_hp",num(v.boss_hp))]));swings+=1;}}
+    req(gathered,"authored eight-tick gather did not produce a visible rig")?;req(chosen.len()==2&&parts>=4,"incomplete ordinary swing/contact capture")?;
+    Ok(obj(vec![("cooked_assets",V::List(rows)),("water_crossings",V::List(phases)),("normal_route_rig_markers",V::List(chosen)),("gather_seen",V::Bool(gathered)),("voice",txt("no historical voice assets; original tonal cues only")),("technical_provenance",txt("B's cooked mesh/poses/atlas bound to C renderer through shipped A adapter; mask = exact scene with and without cooked attachment, no photos or legacy assets"))]))
+}

@@ -1,0 +1,447 @@
+[
+  {
+    "request": {
+      "v": 1,
+      "id": 1,
+      "op": {
+        "verb": "observe"
+      }
+    },
+    "receipt": {
+      "id": 1,
+      "result": {
+        "byte_count": 98129,
+        "camera": "player",
+        "context": {
+          "build": "26973b98f89e52186fec1e4914b7afea9eca0a3313d029c1c3a3baf5c2cd04fb",
+          "content": "0593299f6a5f638e24533eba4d8c181a49889f16ba2fc3136beb1b95f34edb92",
+          "generation": 1,
+          "rule": "97ebf1835e882a7b33d761b74004bc3d350f486f83d044516d0a4f8692ad8c39",
+          "session": "1ed1d4a63157f6d165e00490b689d501518fc847f05a0c7b021fd99f644bc893",
+          "shader": "bc61f11a4595acc1d3120e1852e9c5c67e093d3b19f6faa5a43b35cb3f99b558"
+        },
+        "generation": "1",
+        "mime": "image/png",
+        "origin": "offscreen",
+        "proof": "completed-frame",
+        "seq": "0",
+        "tick": "0",
+        "truncated": false,
+        "png_sha256": "77832979f6a282224b3c2ee94f56c34f5923a1857e9c93cd468f340771ca57ad"
+      },
+      "status": "ok",
+      "v": 1
+    }
+  },
+  {
+    "request": {
+      "v": 1,
+      "id": 2,
+      "op": {
+        "verb": "edit",
+        "change": {
+          "verb": "stage",
+          "base": 1,
+          "fog_milli": 97,
+          "sword_start": 245
+        }
+      }
+    },
+    "receipt": {
+      "code": "edit-range",
+      "id": 2,
+      "retained_generation": "1",
+      "status": "error",
+      "v": 1
+    }
+  },
+  {
+    "request": {
+      "v": 1,
+      "id": 3,
+      "op": {
+        "verb": "observe"
+      }
+    },
+    "receipt": {
+      "id": 3,
+      "result": {
+        "byte_count": 98129,
+        "camera": "player",
+        "context": {
+          "build": "26973b98f89e52186fec1e4914b7afea9eca0a3313d029c1c3a3baf5c2cd04fb",
+          "content": "0593299f6a5f638e24533eba4d8c181a49889f16ba2fc3136beb1b95f34edb92",
+          "generation": 1,
+          "rule": "97ebf1835e882a7b33d761b74004bc3d350f486f83d044516d0a4f8692ad8c39",
+          "session": "1ed1d4a63157f6d165e00490b689d501518fc847f05a0c7b021fd99f644bc893",
+          "shader": "bc61f11a4595acc1d3120e1852e9c5c67e093d3b19f6faa5a43b35cb3f99b558"
+        },
+        "generation": "1",
+        "mime": "image/png",
+        "origin": "offscreen",
+        "proof": "completed-frame",
+        "seq": "0",
+        "tick": "0",
+        "truncated": false,
+        "png_sha256": "77832979f6a282224b3c2ee94f56c34f5923a1857e9c93cd468f340771ca57ad"
+      },
+      "status": "ok",
+      "v": 1
+    }
+  },
+  {
+    "request": {
+      "v": 1,
+      "id": 4,
+      "op": {
+        "verb": "edit",
+        "change": {
+          "verb": "stage",
+          "base": 1,
+          "fog_milli": 97,
+          "sword_start": 90
+        }
+      }
+    },
+    "receipt": {
+      "code": "invalid-window",
+      "id": 4,
+      "retained_generation": "1",
+      "status": "error",
+      "v": 1
+    }
+  },
+  {
+    "request": {
+      "v": 1,
+      "id": 5,
+      "op": {
+        "verb": "observe"
+      }
+    },
+    "receipt": {
+      "id": 5,
+      "result": {
+        "byte_count": 98129,
+        "camera": "player",
+        "context": {
+          "build": "26973b98f89e52186fec1e4914b7afea9eca0a3313d029c1c3a3baf5c2cd04fb",
+          "content": "0593299f6a5f638e24533eba4d8c181a49889f16ba2fc3136beb1b95f34edb92",
+          "generation": 1,
+          "rule": "97ebf1835e882a7b33d761b74004bc3d350f486f83d044516d0a4f8692ad8c39",
+          "session": "1ed1d4a63157f6d165e00490b689d501518fc847f05a0c7b021fd99f644bc893",
+          "shader": "bc61f11a4595acc1d3120e1852e9c5c67e093d3b19f6faa5a43b35cb3f99b558"
+        },
+        "generation": "1",
+        "mime": "image/png",
+        "origin": "offscreen",
+        "proof": "completed-frame",
+        "seq": "0",
+        "tick": "0",
+        "truncated": false,
+        "png_sha256": "77832979f6a282224b3c2ee94f56c34f5923a1857e9c93cd468f340771ca57ad"
+      },
+      "status": "ok",
+      "v": 1
+    }
+  },
+  {
+    "request": {
+      "v": 1,
+      "id": 6,
+      "op": {
+        "verb": "edit",
+        "change": {
+          "verb": "stage",
+          "base": 1,
+          "fog_milli": 95,
+          "sword_start": 6
+        }
+      }
+    },
+    "receipt": {
+      "id": 6,
+      "result": {
+        "affected": [
+          "lobby",
+          "lobby.fog",
+          "ren.combo.a"
+        ],
+        "base": 1,
+        "changed": 2,
+        "digest": "76e8a7880946c76f93965bb901c73394173095c0deed94bdcc0c56e4f56b54de",
+        "status": "prepared",
+        "transaction": 1
+      },
+      "status": "ok",
+      "v": 1
+    }
+  },
+  {
+    "request": {
+      "v": 1,
+      "id": 7,
+      "op": {
+        "verb": "edit",
+        "change": {
+          "verb": "compare",
+          "transaction": 1
+        }
+      }
+    },
+    "receipt": {
+      "id": 7,
+      "result": {
+        "active": false,
+        "candidate": "76e8a7880946c76f93965bb901c73394173095c0deed94bdcc0c56e4f56b54de",
+        "changes": [
+          {
+            "field": "density",
+            "id": "lobby.fog",
+            "new": "0.095",
+            "old": "0.04"
+          },
+          {
+            "field": "start",
+            "id": "ren.combo.a",
+            "new": "6",
+            "old": "5"
+          }
+        ],
+        "generation": 1,
+        "new_hit": false,
+        "pixel_effect": false,
+        "source": "df5ccfb98673b791e87acef8ca20e7096aff3c9a8cb9e55167189a2f76729ff3"
+      },
+      "status": "ok",
+      "v": 1
+    }
+  },
+  {
+    "request": {
+      "v": 1,
+      "id": 8,
+      "op": {
+        "verb": "edit",
+        "change": {
+          "verb": "apply",
+          "base": 1,
+          "transaction": 1
+        }
+      }
+    },
+    "receipt": {
+      "id": 8,
+      "result": {
+        "generation": 2,
+        "new_hit": false,
+        "pixel_effect": true,
+        "status": "committed-not-accepted",
+        "tick": 0,
+        "transaction": 1
+      },
+      "status": "ok",
+      "v": 1
+    }
+  },
+  {
+    "request": {
+      "v": 1,
+      "id": 8,
+      "op": {
+        "verb": "edit",
+        "change": {
+          "verb": "apply",
+          "base": 1,
+          "transaction": 1
+        }
+      }
+    },
+    "receipt": {
+      "id": 8,
+      "result": {
+        "generation": 2,
+        "new_hit": false,
+        "pixel_effect": true,
+        "status": "committed-not-accepted",
+        "tick": 0,
+        "transaction": 1
+      },
+      "status": "ok",
+      "v": 1
+    }
+  },
+  {
+    "request": {
+      "v": 1,
+      "id": 8,
+      "op": {
+        "verb": "edit",
+        "change": {
+          "verb": "apply",
+          "base": 2,
+          "transaction": 1
+        }
+      }
+    },
+    "receipt": {
+      "code": "idempotency-conflict",
+      "status": "error"
+    }
+  },
+  {
+    "request": {
+      "v": 1,
+      "id": 9,
+      "op": {
+        "verb": "observe"
+      }
+    },
+    "receipt": {
+      "id": 9,
+      "result": {
+        "byte_count": 98129,
+        "camera": "player",
+        "context": {
+          "build": "26973b98f89e52186fec1e4914b7afea9eca0a3313d029c1c3a3baf5c2cd04fb",
+          "content": "e44e7ed070c2329fc64d4b78c8ec2cf7033000dd5e06b2ce2e6573ec0225d4ce",
+          "generation": 2,
+          "rule": "ac2facfd0628438bbd125a01f2528a19feee5532393d354bd71af1aacef55068",
+          "session": "1ed1d4a63157f6d165e00490b689d501518fc847f05a0c7b021fd99f644bc893",
+          "shader": "bc61f11a4595acc1d3120e1852e9c5c67e093d3b19f6faa5a43b35cb3f99b558"
+        },
+        "generation": "2",
+        "mime": "image/png",
+        "origin": "offscreen",
+        "proof": "completed-frame",
+        "seq": "0",
+        "tick": "0",
+        "truncated": false,
+        "png_sha256": "807cdcd30e9fe2d85cacecdc0a1abf56f4c096a7345176a46b9b7c68a67b6d7a"
+      },
+      "status": "ok",
+      "v": 1
+    }
+  },
+  {
+    "request": {
+      "v": 1,
+      "id": 10,
+      "op": {
+        "verb": "edit",
+        "change": {
+          "verb": "promote",
+          "base": 2,
+          "transaction": 1
+        }
+      }
+    },
+    "receipt": {
+      "code": "proof-required",
+      "id": 10,
+      "retained_generation": "2",
+      "status": "error",
+      "v": 1
+    }
+  },
+  {
+    "request": {
+      "v": 1,
+      "id": 11,
+      "op": {
+        "verb": "edit",
+        "change": {
+          "verb": "revert",
+          "base": 1,
+          "transaction": 1
+        }
+      }
+    },
+    "receipt": {
+      "code": "conflict",
+      "id": 11,
+      "retained_generation": "2",
+      "status": "error",
+      "v": 1
+    }
+  },
+  {
+    "request": {
+      "v": 1,
+      "id": 12,
+      "op": {
+        "verb": "edit",
+        "change": {
+          "verb": "revert",
+          "base": 2,
+          "transaction": 1
+        }
+      }
+    },
+    "receipt": {
+      "id": 12,
+      "result": {
+        "generation": 3,
+        "status": "reverted",
+        "tick": 0
+      },
+      "status": "ok",
+      "v": 1
+    }
+  },
+  {
+    "request": {
+      "v": 1,
+      "id": 13,
+      "op": {
+        "verb": "observe"
+      }
+    },
+    "receipt": {
+      "id": 13,
+      "result": {
+        "byte_count": 98129,
+        "camera": "player",
+        "context": {
+          "build": "26973b98f89e52186fec1e4914b7afea9eca0a3313d029c1c3a3baf5c2cd04fb",
+          "content": "0593299f6a5f638e24533eba4d8c181a49889f16ba2fc3136beb1b95f34edb92",
+          "generation": 3,
+          "rule": "597175812eff9da08adf6a7cf154febcf54d37c86e3af2b68d994361ed1f3583",
+          "session": "1ed1d4a63157f6d165e00490b689d501518fc847f05a0c7b021fd99f644bc893",
+          "shader": "bc61f11a4595acc1d3120e1852e9c5c67e093d3b19f6faa5a43b35cb3f99b558"
+        },
+        "generation": "3",
+        "mime": "image/png",
+        "origin": "offscreen",
+        "proof": "completed-frame",
+        "seq": "0",
+        "tick": "0",
+        "truncated": false,
+        "png_sha256": "77832979f6a282224b3c2ee94f56c34f5923a1857e9c93cd468f340771ca57ad"
+      },
+      "status": "ok",
+      "v": 1
+    }
+  },
+  {
+    "request": {
+      "v": 1,
+      "id": 14,
+      "op": {
+        "verb": "inspect",
+        "key": "lobby.fog/density"
+      }
+    },
+    "receipt": {
+      "id": 14,
+      "result": {
+        "field": "density",
+        "id": "lobby.fog",
+        "source": "src/lobby.aero",
+        "value": "0.04"
+      },
+      "status": "ok",
+      "v": 1
+    }
+  }
+]

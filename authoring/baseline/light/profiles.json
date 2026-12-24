@@ -1,0 +1,279 @@
+{
+ "1": {},
+ "2": {
+  "air": {
+   "water_color": [
+    0.009,
+    0.44,
+    0.65
+   ],
+   "water_lighting": [
+    1.04,
+    0.65,
+    0.3
+   ],
+   "water_spectrum": "diffuse-pond",
+   "probe_bounce": 0.64
+  },
+  "lights": {},
+  "day": {
+   "glazing_through": 0.84
+  },
+  "templates": {
+   "geo-sapphire-shell": {
+    "tint_srgb": [
+     172,
+     198,
+     211
+    ],
+    "surface_roughness": 0.27
+   },
+   "geo-sapphire-sides": {
+    "finish": "pearlescent",
+    "surface_roughness": 0.32,
+    "tint_srgb": [
+     176,
+     195,
+     203
+    ]
+   },
+   "geo-bullnose-bridge": {
+    "surface_roughness": 0.37,
+    "tint_srgb": [
+     198,
+     204,
+     222
+    ]
+   }
+  },
+  "extra_strips": [
+   {
+    "a": [
+     5.2,
+     6.5,
+     -20.5
+    ],
+    "b": [
+     9.6,
+     6.5,
+     -17.1
+    ],
+    "color": [
+     1.0,
+     0.62,
+     0.33
+    ],
+    "radius": 0.93,
+    "power": 9.0,
+    "range": 6.0
+   },
+   {
+    "a": [
+     -11.2,
+     6.6,
+     -15.4
+    ],
+    "b": [
+     -14.4,
+     6.6,
+     -11.5
+    ],
+    "color": [
+     1.0,
+     0.72,
+     0.43
+    ],
+    "radius": 0.93,
+    "power": 9.0,
+    "range": 6.0
+   }
+  ]
+ },
+ "3": {
+  "air": {
+   "water_color": [
+    0.003,
+    0.47,
+    0.45
+   ],
+   "probe_ground": [
+    0.12,
+    0.15,
+    0.2
+   ],
+   "water_spectrum": "diffuse-gallery",
+   "reflection_probe": [
+    -0.63,
+    3.6,
+    -1.9,
+    0.2
+   ],
+   "probe_bounce": 0.28
+  },
+  "lights": {
+   "sun_direction": [
+    -0.32,
+    -0.45,
+    -0.73
+   ],
+   "sun_intensity": 3.2,
+   "sun_color": [
+    250,
+    245,
+    255
+   ]
+  },
+  "day": {},
+  "templates": {
+   "geo-moulded-portal": {
+    "tint_srgb": [
+     204,
+     207,
+     226
+    ],
+    "surface_roughness": 0.39
+   },
+   "geo-polished-porcelain": {
+    "finish": "pearlescent",
+    "tint_srgb": [
+     197,
+     194,
+     229
+    ],
+    "surface_roughness": 0.36
+   },
+   "geo-gallery-cove": {
+    "tint_srgb": [
+     200,
+     214,
+     226
+    ],
+    "surface_roughness": 0.37
+   },
+   "geo-ceiling-well": {
+    "finish": "silvered-glass",
+    "tint_srgb": [
+     185,
+     245,
+     242
+    ],
+    "surface_roughness": 0.56
+   }
+  },
+  "extra_strips": [
+   {
+    "a": [
+     -2.1,
+     4.18,
+     3.2
+    ],
+    "b": [
+     -2.3,
+     4.38,
+     -9.7
+    ],
+    "color": [
+     0.83,
+     0.78,
+     1.0
+    ],
+    "radius": 0.95,
+    "power": 3.5,
+    "range": 3.1,
+    "facing": [
+     0.0,
+     1.0,
+     0.0
+    ]
+   },
+   {
+    "a": [
+     -0.85,
+     3.58,
+     3.3
+    ],
+    "b": [
+     -0.85,
+     3.58,
+     -11.2
+    ],
+    "color": [
+     0.65,
+     0.96,
+     0.92
+    ],
+    "radius": 1.42,
+    "power": 14.0,
+    "range": 5.8,
+    "facing": [
+     0.0,
+     1.0,
+     0.0
+    ]
+   }
+  ]
+ },
+ "4": {
+  "air": {
+   "water_color": [
+    0.004,
+    0.41,
+    0.48
+   ],
+   "water_spectrum": "diffuse-pool"
+  },
+  "lights": {
+   "sun_direction": [
+    -0.35,
+    -0.88,
+    -0.3
+   ],
+   "sun_color": [
+    255,
+    249,
+    239
+   ],
+   "sun_intensity": 7.75,
+   "ambient_color": [
+    165,
+    185,
+    222
+   ],
+   "ambient_intensity": 0.35
+  },
+  "day": {
+   "strength": 0.96,
+   "softness": 0.22,
+   "ground": [
+    0.52,
+    0.62,
+    0.58
+   ]
+  },
+  "templates": {
+   "geo-pool-ceramic-lip": {
+    "tint_srgb": [
+     255,
+     254,
+     251
+    ]
+   },
+   "geo-garden-bridge": {
+    "tint_srgb": [
+     255,
+     254,
+     251
+    ]
+   },
+   "geo-streamline-pavilion": {
+    "tint_srgb": [
+     255,
+     254,
+     251
+    ]
+   }
+  },
+  "extra_strips": []
+ },
+ "5": {}
+}

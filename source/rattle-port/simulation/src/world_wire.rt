@@ -1,0 +1,46 @@
+#![dialect(Rust)]
+use crate::world::*;use crate::layout::{Layout,PlanarBox};use crate::rules::{Attack,Rules};use crate::value_fields::*;use wire::Value;
+impl Attack{
+ fn to_value(&self)->Value{obj(vec![("clip",text(&self.clip)),("total",n16(self.total)),("begin",n16(self.begin)),("end",n16(self.end)),("chain",self.chain.map_or(Value::Null,n16)),("damage",n8(self.damage)),("hitstop",n8(self.hitstop))])}
+ fn from_value(v:&Value)->R<Self>{let keys=&["clip","total","begin","end","chain","damage","hitstop"];let alt=positional(v,keys)?;let v=alt.as_ref().unwrap_or(v);allowed(v,keys)?;let get=|k|req(v,k);
+  Ok(Self{clip:txt(get("clip")?)?.into(),total:u16v(get("total")?)?,begin:u16v(get("begin")?)?,end:u16v(get("end")?)?,chain:match v.field("chain").map_err(|_|"schema")?{None|Some(Value::Null)=>None,Some(p)=>Some(u16v(p)?)},damage:u8v(get("damage")?)?,hitstop:u8v(get("hitstop")?)?})}
+}
+impl Rules{
+ pub fn to_value(&self)->Value{obj(vec![("revision",n32(self.revision)),("attacks",list(&self.attacks,Attack::to_value))])}
+ pub fn from_value(v:&Value)->R<Self>{let keys=&["revision","attacks"];let alt=positional(v,keys)?;let v=alt.as_ref().unwrap_or(v);allowed(v,keys)?;Ok(Self{revision:u32v(req(v,"revision")?)?,attacks:arr(req(v,"attacks")?,Attack::from_value)?})}
+}
+impl PlanarBox{
+ fn value(&self)->Value{obj(vec![("x",ni(self.x)),("z",ni(self.z)),("hx",ni(self.hx)),("hz",ni(self.hz)),("cos",ni(self.cos)),("sin",ni(self.sin))])}
+ fn from(v:&Value)->R<Self>{let keys=&["x","z","hx","hz","cos","sin"];let alt=positional(v,keys)?;let v=alt.as_ref().unwrap_or(v);allowed(v,keys)?;let f=|k|int(req(v,k)?);Ok(Self{x:f("x")?,z:f("z")?,hx:f("hx")?,hz:f("hz")?,cos:f("cos")?,sin:f("sin")?})}
+}
+impl Layout{
+ fn value(&self)->Value{obj(vec![("pillar",self.pillar.value()),("door",self.door.value()),("valve",list(&self.valve,|x|ni(*x))),("target",list(&self.target,|x|ni(*x)))])}
+ fn from(v:&Value)->R<Self>{let keys=&["pillar","door","valve","target"];let alt=positional(v,keys)?;let v=alt.as_ref().unwrap_or(v);allowed(v,keys)?;Ok(Self{pillar:PlanarBox::from(req(v,"pillar")?)?,door:PlanarBox::from(req(v,"door")?)?,valve:arr(req(v,"valve")?,int)?,target:arr(req(v,"target")?,int)?})}
+}
+impl Swing{
+ fn value(&self)->Value{obj(vec![("index",n8(self.index)),("id",n64(self.id)),("clock",n16(self.clock)),("freeze",n8(self.freeze)),("landed",Value::Bool(self.landed)),("queued",Value::Bool(self.queued)),("rules",self.rules.to_value())])}
+ fn from(v:&Value)->R<Self>{let keys=&["index","id","clock","freeze","landed","queued","rules"];let alt=positional(v,keys)?;let v=alt.as_ref().unwrap_or(v);allowed(v,keys)?;let get=|k|req(v,k);
+ Ok(Self{index:u8v(get("index")?)?,id:nat(get("id")?)?,clock:u16v(get("clock")?)?,freeze:u8v(get("freeze")?)?,landed:b(get("landed")?)?,queued:b(get("queued")?)?,rules:Rules::from_value(get("rules")?)?})}
+}
+impl World{
+ pub fn checkpoint(&self)->Result<Vec<u8>,Error>{
+  let w=obj(vec![("layout",self.layout.value()),("tick",n64(self.tick)),("x",ni(self.x)),("z",ni(self.z)),("facing",n8(self.facing)),("valve",Value::Bool(self.valve)),("hp",n8(self.hp)),("next",n64(self.next)),("rules",self.rules.to_value()),("swing",self.swing.as_ref().map_or(Value::Null,Swing::value)),("cool",n8(self.cool)),("dash_cool",n8(self.dash_cool)),("dash_ticks",n8(self.dash_ticks))]);
+  wire::encode(&obj(vec![("schema",n8(2)),("profile",text("lobby-authority-v2")),("world",w)]),16384).map_err(|_|Error::InvalidCheckpoint)
+ }
+ fn read(bytes:&[u8])->R<Self>{let env=wire::parse(bytes,16384).map_err(|_|"schema")?;let keys=&["schema","profile","world"];let alt=positional(&env,keys)?;let env=alt.as_ref().unwrap_or(&env);allowed(env,keys)?;
+  if u8v(req(&env,"schema")?)?!=2||txt(req(&env,"profile")?)?!="lobby-authority-v2"{return Err("schema")}
+  let keys=&["layout","tick","x","z","facing","valve","hp","next","rules","swing","cool","dash_cool","dash_ticks"];let inworld=req(env,"world")?;let alt_world=positional(inworld,keys)?;let v=alt_world.as_ref().unwrap_or(inworld);allowed(v,keys)?;
+  let get=|k|req(v,k);let byte=|k|u8v(get(k)?);
+  Ok(Self{layout:Layout::from(get("layout")?)?,tick:nat(get("tick")?)?,x:int(get("x")?)?,z:int(get("z")?)?,facing:byte("facing")?,valve:b(get("valve")?)?,hp:byte("hp")?,next:nat(get("next")?)?,rules:Rules::from_value(get("rules")?)?,swing:match v.field("swing").map_err(|_|"schema")?{None|Some(Value::Null)=>None,Some(x)=>Some(Swing::from(x)?)},cool:byte("cool")?,dash_cool:byte("dash_cool")?,dash_ticks:byte("dash_ticks")?})
+ }
+ pub fn restore(bytes:&[u8])->Result<Self,Error>{let bad=Error::InvalidCheckpoint;
+  if bytes.len()>16384{return Err(bad)}let s=Self::read(bytes).map_err(|_|bad)?;
+  if !(-4500..=4500).contains(&s.x)||!(-5300..=500).contains(&s.z)||!s.layout.valid()||s.layout.blocked(s.x,s.z,s.valve)||s.tick>=u64::MAX-1||s.next>s.tick||s.hp>30||s.facing>3||s.cool>4||s.dash_cool>16||s.dash_ticks>3||!s.rules.valid(){return Err(bad)}
+  if let Some(t)=s.swing.as_ref(){if t.index>2||t.id==0||t.id!=s.next||!t.rules.valid()||t.rules.revision>s.rules.revision{return Err(bad)}let a=&t.rules.attacks[t.index as usize];if t.clock>=a.total||t.freeze>a.hitstop||(t.queued&&t.index==2){return Err(bad)}}
+  Ok(s)
+ }
+}
+impl Input{
+ pub fn to_value(&self)->Value{obj(vec![("side",ni(self.side as i32)),("forward",ni(self.forward as i32)),("turn",ni(self.turn as i32)),("interact",Value::Bool(self.interact)),("attack",Value::Bool(self.attack)),("interrupt",Value::Bool(self.interrupt)),("dash",Value::Bool(self.dash)),("unfocused",Value::Bool(self.unfocused))])}
+ pub fn from_value(v:&Value)->R<Self>{let keys=&["side","forward","turn","interact","attack","interrupt","dash","unfocused"];let alt=positional(v,keys)?;let v=alt.as_ref().unwrap_or(v);allowed(v,keys)?;let get=|k|req(v,k);Ok(Self{side:i8v(get("side")?)?,forward:i8v(get("forward")?)?,turn:i8v(get("turn")?)?,interact:b(get("interact")?)?,attack:b(get("attack")?)?,interrupt:b(get("interrupt")?)?,dash:b(get("dash")?)?,unfocused:b(get("unfocused")?)?})}
+}

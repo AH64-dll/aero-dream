@@ -1,0 +1,2 @@
+load("@rattle//bazel:rules.bzl","rattle_binary")
+rattle_binary(name="fog_probe",deps=["@rattle//library/std","//composition","//presentation","//renderer"],cc_deps=[],proved=False)

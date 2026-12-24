@@ -1,0 +1,2 @@
+load("@rattle//bazel:rules.bzl","rattle_binary")
+rattle_binary(name="verification_cli",deps=["@rattle//library/std","//verification"],tags=["manual"])

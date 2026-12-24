@@ -1,0 +1,15 @@
+#![dialect(Rust)]
+mod contact_value;mod rules;pub use rules::*;mod world;pub use world::*;
+mod gate;pub use gate::*;mod layout;
+mod campaign_values;mod campaign_inputs;mod campaign_wire;mod campaign_observe;mod value_fields;mod public_wire;mod world_wire;
+pub mod adventure;pub mod migration;pub mod crowd;
+pub fn g0_probe(root:&resources::Root)->Result<(),String>{
+ contracts::g0_probe()?;
+ let row=RuleInput{mask:31,tick:9,closing:10,hp:30,damage:2};let mut got=[0u32;2];
+ apply_batch(2,&[row,RuleInput{tick:10,..row}],&mut got).map_err(|err|format!("{err:?}"))?;
+ if got!=[27,30]{return Err(format!("mask timing {got:?}"))}
+ let before=got;if apply_batch(2,&[row,RuleInput{damage:0,..row}],&mut got)!=Err(RuleError::Damage)||got!=before{return Err("bad input not rejected atomically".into())}
+ let mut lobby=World::fixture(root).map_err(|e|format!("{e:?}"))?;let out=lobby.step(Input{interact:true,..Input::default()}).map_err(|e|format!("{e:?}"))?;
+ if !out.contains(&Event::InteractRejected)||lobby.view().valve{return Err("remote valve activated".into())}
+ Ok(())
+}

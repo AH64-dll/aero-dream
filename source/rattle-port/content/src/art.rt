@@ -1,0 +1,113 @@
+#![dialect(Rust)]
+use std::collections::{BTreeMap,BTreeSet};
+use wire::{Value,Error as J};
+pub const ART_ID:&str="fixtures/content/cooked/sceneart.json";
+#[derive(Clone,Debug)] pub struct Lamp{pub positions:Vec<[f32;3]>,pub normals:Vec<[f32;3]>,pub indices:Vec<u32>,pub joints:Vec<[u16;4]>,pub weights:Vec<[f32;4]>,pub joint_parents:Vec<Option<u16>>,pub joint_names:Vec<String>,pub inverse_bind_identity:bool,pub clip_name:String,pub clip_seconds:f32,pub key_times:Vec<f32>,pub key_translations:Vec<[f32;3]>,pub albedo_linear:[f32;4],pub roughness:f32,pub metallic:f32}
+#[derive(Clone,Debug)] pub struct Stack{pub width:u32,pub height:u32,pub layers:Vec<Vec<[u8;4]>>,pub step_m:f32,pub half_m:[f32;3]}
+#[derive(Clone,Debug)] pub struct Poi{pub id:String,pub position:[f32;3]}
+#[derive(Clone,Debug)] pub struct CellSpec{pub id:String,pub priority:i32,pub center:[f32;3],pub half:[f32;3],pub poi:Poi,pub files:Vec<String>}
+#[derive(Clone,Debug)] pub struct Valley{pub schema:u32,pub id:String,pub water_y:f32,pub cells:Vec<CellSpec>,pub axis:String,pub forward:String,pub units:String}
+#[derive(Clone,Debug)] pub struct Neighborhood{pub schema:u32,pub axis:String,pub units:String,pub visible_only:bool,pub id:String,pub mechanics_source:String,pub resolve_by_area:String,pub ambient_tint:[f32;3],pub signs:Vec<String>}
+#[derive(Clone,Debug)] pub struct ArtPack{pub schema:u32,pub sources:BTreeMap<String,String>,pub lamp:Lamp,pub stack:Stack,pub valley:Valley,pub neighborhood:Neighborhood}
+pub(crate) fn f(v:&Value)->Result<f32,J>{match v{Value::Number(s)=>{let n=s.parse::<f32>().map_err(|_|J::Number)?;if n.is_finite(){Ok(n)}else{Err(J::Number)}},_=>Err(J::Type)}}
+fn u(v:&Value)->Result<u32,J>{u32::try_from(v.u64()?).map_err(|_|J::Number)}
+fn small(v:&Value)->Result<u16,J>{u16::try_from(v.u64()?).map_err(|_|J::Number)}
+pub(crate) fn byte(v:&Value)->Result<u8,J>{u8::try_from(v.u64()?).map_err(|_|J::Number)}
+fn string(v:&Value)->Result<String,J>{Ok(v.text()?.to_owned())}
+pub(crate) fn fixed<T:Copy+Default,const N:usize>(v:&Value,read:fn(&Value)->Result<T,J>)->Result<[T;N],J>{let vs=v.list()?;if vs.len()!=N{return Err(J::Size)}let mut out=[T::default();N];for i in 0..N{out[i]=read(&vs[i])?}Ok(out)}
+fn three(v:&Value)->Result<[f32;3],J>{fixed(v,f)}fn four(v:&Value)->Result<[f32;4],J>{fixed(v,f)}
+fn joints(v:&Value)->Result<[u16;4],J>{fixed(v,small)}fn rgba(v:&Value)->Result<[u8;4],J>{fixed(v,byte)}
+pub(crate) fn items<T>(v:&Value,max:usize,read:fn(&Value)->Result<T,J>)->Result<Vec<T>,J>{
+    // Keep one over-budget element to preserve the domain validator's diagnostic.
+    // Still type-read the tail: malformed known fields fail decoding before validation.
+    let vs=v.list()?;let keep=vs.len().min(max.saturating_add(1));let mut out=Vec::with_capacity(keep);
+    for x in vs{let t=read(x)?;if out.len()<keep{out.push(t)}}Ok(out)
+}
+fn optional(v:&Value)->Result<Option<u16>,J>{match v{Value::Null=>Ok(None),_=>Ok(Some(small(v)?))}}
+fn layer(v:&Value)->Result<Vec<[u8;4]>,J>{items(v,4096,rgba)}
+fn cell(x:&Value)->Result<CellSpec,J>{
+    let cols=wire::positional_record(x,&["id","priority","center","half","poi","files"])?;let x=cols.as_ref().unwrap_or(x);
+    let p=x.required("poi")?;let cols=wire::positional_record(p,&["id","position"])?;let p=cols.as_ref().unwrap_or(p);
+    Ok(CellSpec{id:string(x.required("id")?)?,priority:i32::try_from(x.required("priority")?.i64()?).map_err(|_|J::Number)?,center:three(x.required("center")?)?,half:three(x.required("half")?)?,poi:Poi{id:string(p.required("id")?)?,position:three(p.required("position")?)?},files:items(x.required("files")?,128,string)?})
+}
+fn typed(j:&Value)->Result<ArtPack,J>{
+    let shape=wire::positional_record(j,&["schema","sources","lamp","stack","valley","neighborhood"])?;let j=shape.as_ref().unwrap_or(j);
+    let x=j.required("lamp")?;
+    let lamp=wire::positional_record(x,&["positions","normals","indices","joints","weights","joint_parents","joint_names","inverse_bind_identity","clip_name","clip_seconds","key_times","key_translations","albedo_linear","roughness","metallic"])?;let x=lamp.as_ref().unwrap_or(x);
+    let l=Lamp{
+        positions:items(x.required("positions")?,8192,three)?,normals:items(x.required("normals")?,8192,three)?,indices:items(x.required("indices")?,131072,u)?,
+        joints:items(x.required("joints")?,8192,joints)?,weights:items(x.required("weights")?,8192,four)?,joint_parents:items(x.required("joint_parents")?,2,optional)?,
+        joint_names:items(x.required("joint_names")?,2,string)?,inverse_bind_identity:x.required("inverse_bind_identity")?.boolean()?,
+        clip_name:string(x.required("clip_name")?)?,clip_seconds:f(x.required("clip_seconds")?)?,key_times:items(x.required("key_times")?,2048,f)?,
+        key_translations:items(x.required("key_translations")?,2048,three)?,albedo_linear:four(x.required("albedo_linear")?)?,roughness:f(x.required("roughness")?)?,metallic:f(x.required("metallic")?)?};
+    let x=j.required("stack")?;let stack=wire::positional_record(x,&["width","height","layers","step_m","half_m"])?;let x=stack.as_ref().unwrap_or(x);
+    let s=Stack{width:u(x.required("width")?)?,height:u(x.required("height")?)?,layers:items(x.required("layers")?,32,layer)?,step_m:f(x.required("step_m")?)?,half_m:three(x.required("half_m")?)?};
+    let x=j.required("valley")?;let valley=wire::positional_record(x,&["schema","id","water_y","cells","axis","forward","units"])?;let x=valley.as_ref().unwrap_or(x);
+    let v=Valley{schema:u(x.required("schema")?)?,id:string(x.required("id")?)?,water_y:f(x.required("water_y")?)?,cells:items(x.required("cells")?,128,cell)?,axis:string(x.required("axis")?)?,forward:string(x.required("forward")?)?,units:string(x.required("units")?)?};
+    let x=j.required("neighborhood")?;let neighborhood=wire::positional_record(x,&["schema","axis","units","visible_only","id","mechanics_source","resolve_by_area","ambient_tint","signs"])?;let x=neighborhood.as_ref().unwrap_or(x);
+    let n=Neighborhood{schema:u(x.required("schema")?)?,axis:string(x.required("axis")?)?,units:string(x.required("units")?)?,visible_only:x.required("visible_only")?.boolean()?,id:string(x.required("id")?)?,mechanics_source:string(x.required("mechanics_source")?)?,resolve_by_area:string(x.required("resolve_by_area")?)?,ambient_tint:three(x.required("ambient_tint")?)?,signs:items(x.required("signs")?,128,string)?};
+    // Serde's BTreeMap uses last value for a repeated map key, unlike derived struct fields.
+    let mut sources=BTreeMap::new();for(k,v) in j.required("sources")?.object()?{sources.insert(k.clone(),string(v)?);}
+    Ok(ArtPack{schema:u(j.required("schema")?)?,sources,lamp:l,stack:s,valley:v,neighborhood:n})
+}
+impl Lamp{
+    pub fn pose_positions(&self,t:f32)->Result<Vec<[f32;3]>,String>{
+        let keys=self.key_times.len();if !t.is_finite()||self.clip_seconds<=0.0||keys<2||keys!=self.key_translations.len()||self.positions.len()!=self.joints.len()||self.positions.len()!=self.weights.len(){return Err("invalid rig or playback time".into())}
+        let t=t.rem_euclid(self.clip_seconds);let mut end=1;while end+1<keys && self.key_times[end]<=t{end+=1}let start=end-1;
+        let ratio=(t-self.key_times[start])/(self.key_times[end]-self.key_times[start]);let mut offset=[0.0;3];
+        for k in 0..3{let a=self.key_translations[start][k];offset[k]=a+ratio*(self.key_translations[end][k]-a)}
+        let mut out=self.positions.clone();for(i,p)in out.iter_mut().enumerate(){let mut w=0.0;for k in 0..4{match self.joints[i][k]{0=>{},1=>w+=self.weights[i][k],_=>return Err("invalid joint index".into())}}for k in 0..3{p[k]+=offset[k]*w}}
+        Ok(out)
+    }
+}
+fn world(v:&f32)->bool{v.is_finite()&&v.abs()<=1000.0}fn color(v:&f32)->bool{(0.0..=1.0).contains(v)}
+pub(crate) fn name(s:&str)->bool{!s.is_empty()&&s.len()<=96&&s!="."&&s!=".."&&s.bytes().all(|c|c.is_ascii_alphanumeric()||b".-_".contains(&c))}
+pub fn bundled_art_bytes(root:&resources::Root)->Result<&[u8],String>{root.view(ART_ID).map_err(|_|"missing or changed cooked art".to_string())}
+pub fn original_art(root:&resources::Root)->Result<ArtPack,String>{decode_art(bundled_art_bytes(root)?)}
+pub fn decode_art(bytes:&[u8])->Result<ArtPack,String>{
+    if bytes.len()>2097152{return Err("cooked scene art exceeds 2 MiB".into())}let j=wire::parse(bytes,2097152).map_err(|e|format!("cooked scene art: {e:?}"))?;
+    let a=typed(&j).map_err(|e|format!("cooked scene art: {e:?}"))?;let l=&a.lamp;let s=&a.stack;let n=l.positions.len();
+    if a.schema!=1||!(3..=8192).contains(&n)||l.normals.len()!=n||l.joints.len()!=n||l.weights.len()!=n||!l.positions.iter().flatten().all(world)
+        ||!l.normals.iter().all(|p|(0.98..1.02).contains(&p.iter().map(|x|x*x).sum::<f32>()))
+        ||!l.inverse_bind_identity||l.joint_parents!=[None,Some(0)]||l.joint_names.len()!=2||l.joint_names[0]==l.joint_names[1]||l.joint_names.iter().any(|x|x.is_empty()||x.len()>96)
+        ||!(3..=131072).contains(&l.indices.len())||l.indices.len()%3!=0||l.indices.iter().any(|x|*x as usize>=n)
+        ||l.joints.iter().flatten().any(|x|*x>1)||!l.weights.iter().all(|p|p.iter().all(color)&&(p.iter().sum::<f32>()-1.0).abs()<1e-5)
+        ||l.clip_name.is_empty()||l.clip_name.len()>96||!(0.001..=3600.0).contains(&l.clip_seconds)||!(2..=2048).contains(&l.key_times.len())
+        ||l.key_translations.len()!=l.key_times.len()||l.key_times.first()!=Some(&0.0)||l.key_times.last()!=Some(&l.clip_seconds)
+        ||!l.key_times.windows(2).all(|v|v[0]<v[1])||!l.key_translations.iter().flatten().all(world)||!l.albedo_linear.iter().all(color)||!color(&l.roughness)||!color(&l.metallic)
+        ||!(1..=32).contains(&s.layers.len())||!(1..=64).contains(&s.width)||!(1..=64).contains(&s.height)||!(0.0001..=100.0).contains(&s.step_m)
+        ||!s.half_m.iter().all(|x|*x>0.0&&world(x))||!s.layers.iter().all(|l|l.len()==(s.width*s.height) as usize&&l.iter().all(|p|p[3]==0||p[3]==255)){return Err("unsupported cooked mesh/atlas".into())}
+    let v=&a.valley;let nb=&a.neighborhood;let mut ids=BTreeSet::new();let mut pois=BTreeSet::new();
+    let bad="invalid spatial cell, basis or provenance";
+    if v.schema!=1||v.id!="valley"||v.axis!="Y"||v.forward!="-Z"||v.units!="m"||!world(&v.water_y)||nb.schema!=1||nb.axis!="Y"||nb.units!="m"||!nb.visible_only||nb.id!="neighborhood"
+        ||nb.resolve_by_area!="neighborhood"||nb.mechanics_source!="fixtures/gameplay/adventure/rooms.csv"||!nb.ambient_tint.iter().all(color)
+        ||nb.signs.len()>128||nb.signs.iter().any(|s|s.is_empty()||s.len()>128)||a.sources.is_empty()||a.sources.len()>128||a.sources.iter().any(|(k,v)|!name(k)||!digest::is_hex(v))
+        ||v.cells.is_empty()||v.cells.len()>128{return Err(bad.into())}
+    for c in &v.cells{if !name(&c.id)||!ids.insert(c.id.as_str())||!name(&c.poi.id)||!pois.insert(c.poi.id.as_str())||!c.half.iter().all(|x|*x>0.0&&world(x))
+        ||!c.center.iter().all(world)||!c.poi.position.iter().all(world)||(0..3).any(|i|(c.poi.position[i]-c.center[i]).abs()>c.half[i])||c.files.is_empty()||c.files.len()>128{return Err(bad.into())}
+        let mut names=BTreeSet::new();for f in &c.files{if !a.sources.contains_key(f)||!names.insert(f){return Err(bad.into())}}}
+    l.pose_positions(0.0)?;Ok(a)
+}
+// Inactive translations of the source fixtures, not enrolled in the player.
+fn navigate<'a>(v:&'a mut Value,path:&[&str])->Option<&'a mut Value>{
+    if path.is_empty(){return Some(v)}let k=path[0];
+    let child=match v{Value::List(a)=>a.get_mut(k.parse::<usize>().ok()?)?,Value::Object(m)=>&mut m.iter_mut().find(|(s,_)|s==k)?.1,_=>return None};navigate(child,&path[1..])
+}
+pub fn local_bounded_decode_and_negative(root:&resources::Root)->Result<bool,String>{
+    if decode_art(&vec![0;2097153]).is_ok(){return Ok(false)}let j=wire::parse(bundled_art_bytes(root)?,2097152).map_err(|_|"fixture JSON")?;
+    for (path,value) in [("stack/width",Value::Number("4294967295".into())),("lamp/key_times/1",Value::Number("0.0".into())),("lamp/weights/0/0",Value::Number("0.33".into())),
+        ("stack/layers/0/0/3",Value::Number("128".into())),("valley/schema",Value::Number("2".into())),("neighborhood/axis",Value::Text("Z".into())),
+        ("neighborhood/visible_only",Value::Bool(false)),("valley/cells/1/poi/position/2",Value::Number("190.0".into())),("valley/cells/0/files/0",Value::Text("absent.glb".into()))]{
+        let mut copy=j.clone();*navigate(&mut copy,&path.split('/').collect::<Vec<_>>()).ok_or("original pointer")?=value;
+        if decode_art(&wire::encode(&copy,2097152).map_err(|_|"fixture encoding")?).is_ok(){return Ok(false)}
+    }
+    let mut empty=j;let pixels=match navigate(&mut empty,&["stack","layers","0"]){Some(Value::List(p))=>p,_=>return Err("missing original layer".into())};
+    for p in pixels {if let Value::List(x)=p{*x.get_mut(3).ok_or("alpha")?=Value::Number("0".into())}else{return Err("pixel".into())}}
+    Ok(decode_art(&wire::encode(&empty,2097152).map_err(|_|"fixture encoding")?).is_ok())
+}
+pub fn actual_asset_values(root:&resources::Root)->Result<bool,String>{
+    let a=original_art(root)?;let l=&a.lamp;if(l.positions.len(),l.indices.len(),l.joint_names.len())!=(24,108,2)||l.clip_seconds!=1.0||(l.roughness,l.metallic)!=(0.25,0.12){return Ok(false)}
+    let peak=l.pose_positions(0.5)?;let rest=l.pose_positions(1.0)?;for(i,(p,b))in peak.iter().zip(&rest).enumerate(){let y=if i<12{0.0}else{0.19};if(p[1]-b[1]-y).abs()>=1e-6||(p[0],p[2])!=(b[0],b[2]){return Ok(false)}}
+    let n:Vec<_>=a.stack.layers.iter().map(|x|x.iter().filter(|p|p[3]==255).count()).collect();
+    Ok(rest[19][0]<0.0&&rest[19][2]<0.0&&n.len()==4&&n.windows(2).all(|w|w[0]>w[1])&&l.pose_positions(f32::NAN).is_err()&&a.valley.cells.len()==2)
+}

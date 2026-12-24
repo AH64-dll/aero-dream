@@ -1,0 +1,2 @@
+load("@rattle//bazel:rules.bzl","rattle_binary")
+rattle_binary(name="aero_cook",deps=["@rattle//library/std","//content","//wire","//storage"],cc_deps=[],proved=False)

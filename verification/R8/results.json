@@ -1,0 +1,93 @@
+{
+  "analytic": {
+    "bake": {
+      "static_triangles": 24,
+      "true_finite_segments": 7680,
+      "partially_or_fully_blocked_cells_by_lamp": [
+        [
+          0,
+          555
+        ]
+      ]
+    },
+    "center_wall_eye_side_nodes": {
+      "(3, 3, 3)": 255,
+      "(5, 3, 3)": 255,
+      "(7, 3, 3)": 0,
+      "(9, 3, 3)": 0,
+      "(12, 3, 3)": 0
+    },
+    "equivalent_world_parent_vs_flat_changed_brick_bytes": 0,
+    "equivalent_list_box_vs_builtin_different_nodes": 0
+  },
+  "actual_renderer": {
+    "real_bake_vs_unfiltered": {
+      "changed": 131467,
+      "max": 96,
+      "mean": 7.60057114990412,
+      "over8": 95539
+    },
+    "fully_open_vs_unfiltered": {
+      "changed": 0,
+      "max": 0,
+      "mean": 0.0,
+      "over8": 0
+    },
+    "all_slots_extinguished_vs_unfiltered": {
+      "changed": 163687,
+      "max": 191,
+      "mean": 18.449108973087352,
+      "over8": 133877
+    },
+    "stale_moved_wall_vs_no_brick": {
+      "changed": 0,
+      "max": 0,
+      "mean": 0.0,
+      "over8": 0
+    },
+    "stale_moved_light_vs_no_brick": {
+      "changed": 0,
+      "max": 0,
+      "mean": 0.0,
+      "over8": 0
+    },
+    "unchanged_brick_after_camera_only": {
+      "changed": 138690,
+      "max": 97,
+      "mean": 7.628513894399259,
+      "over8": 95487
+    },
+    "stale_stamp_vs_unfiltered": {
+      "changed": 0,
+      "max": 0,
+      "mean": 0.0,
+      "over8": 0
+    },
+    "short-array": {
+      "refused": true,
+      "why": "lamp field requires a 16x6x10 RGB12 layout"
+    },
+    "reversed-bounds": {
+      "refused": true,
+      "why": "invalid authored lamp visibility bounds"
+    },
+    "unspecified_after_stale_then_valid": {
+      "changed": 0,
+      "max": 0,
+      "mean": 0.0,
+      "over8": 0
+    },
+    "equivalent_world_geometry_no_brick": {
+      "changed": 0,
+      "max": 0,
+      "mean": 0.0,
+      "over8": 0
+    },
+    "equivalent_world_geometry_with_brick": {
+      "changed": 0,
+      "max": 0,
+      "mean": 0.0,
+      "over8": 0
+    }
+  }
+}

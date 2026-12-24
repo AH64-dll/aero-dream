@@ -1,0 +1,88 @@
+#![dialect(Rust)]
+// Source-form adapter: pixels are RGBA8, coordinates are metres, normals are unit vectors.
+// A decoded instance is still untrusted until validate succeeds. No resource is published here.
+use super::{Shape,MeshKind,Material,V3,Pixel,finite3,unit_value};
+use super::meshes::{CpuMesh,dot};
+pub struct ImportedArt {
+    pub lamp_poses:Vec<Vec<V3>>,pub lamp_normals:Vec<V3>,pub lamp_indices:Vec<u32>,
+    pub lamp_albedo_linear:[f32;4],pub lamp_roughness:f32,pub lamp_metallic:f32,
+    pub width:u32,pub height:u32,pub layers:Vec<Vec<Pixel>>,pub step_m:f32,pub half_m:V3,
+}
+impl ImportedArt {
+    pub fn validate(&self)->Result<(),String> {
+        let n=self.lamp_normals.len();let f=self.lamp_poses.len();let indices=self.lamp_indices.len();
+        let bad="K4 invalid cooked lamp mesh/clip";
+        if n<3||n>8192||f==0||f>120||n*f>300000||indices<3||indices%3!=0||indices>131072||
+           !self.lamp_albedo_linear.iter().all(|x|unit_value(*x))||!unit_value(self.lamp_roughness)||!unit_value(self.lamp_metallic){
+            return Err(bad.into())
+        }
+        for x in &self.lamp_indices {if *x as usize>=n{return Err(bad.into())}}
+        for v in &self.lamp_normals {
+            let d=dot(*v,*v);if !finite3(*v)||!(d>=0.98&&d<1.02){return Err(bad.into())}
+        }
+        for pose in &self.lamp_poses {
+            if pose.len()!=n{return Err(bad.into())}
+            for p in pose {if !finite3(*p)||p.iter().any(|v|v.abs()>1000.0){return Err(bad.into())}}
+        }
+        let bad="K4 invalid or unsupported alpha atlas";
+        if self.layers.is_empty()||self.layers.len()>32||self.width==0||self.width>64||
+           self.height==0||self.height>64||!finite3(self.half_m)||self.half_m.iter().any(|x|*x<=0.0)||
+           !self.step_m.is_finite()||self.step_m<=0.0{return Err(bad.into())}
+        let count=(self.width*self.height) as usize;
+        for l in &self.layers {
+            if l.len()!=count||l.iter().any(|v|v[3]!=0&&v[3]!=255){return Err(bad.into())}
+        }
+        Ok(())
+    }
+    fn tint(&self)->[u8;3] {
+        let mut out=[0;3];
+        for i in 0..3 {let x=self.lamp_albedo_linear[i];
+            let v=if x<=0.0031308{12.92*x}else{1.055*x.powf(1.0/2.4)-0.055};
+            out[i]=(v*255.0).round() as u8;
+        }
+        out
+    }
+    pub fn extras(&self,zone:i32,tick:u64,reduced:bool)->Vec<Shape> {
+        let mut out=Vec::new();
+        if (zone==0||zone==1)&&!self.lamp_poses.is_empty() {
+            let p=if zone==0{[1.85,0.08,-3.18]}else{[-1.2,0.08,-2.25]};
+            let frame=if reduced{0}else{(tick%self.lamp_poses.len() as u64) as u8};
+            let mut s=Shape::cube("valley.signal-lamp",p,[2.0;3],self.tint(),Material::Metal);
+            s.mesh=MeshKind::Lamp(frame);s.roughness=Some(self.lamp_roughness);out.push(s);
+        }
+        if zone==0||zone==2 {
+            let t=if reduced{0.0}else{(tick%3600) as f32/60.0};
+            for (plant,(x,z)) in [(-1.43,-1.58),(2.16,-4.1),(-2.52,-4.3)].into_iter().enumerate(){
+                for i in 0..self.layers.len(){
+                    let sway=i as f32*0.011*(1.3*t+plant as f32).sin();
+                    let mut s=Shape::cube(&format!("garden.stack.{plant}.{i}"),[x+sway,i as f32*self.step_m+0.025,z],
+                        [2.0;3],[255;3],Material::Matte);
+                    s.mesh=MeshKind::Stack(i as u8);out.push(s);
+                }
+            }
+        }
+        out
+    }
+    pub fn lamp(&self,i:usize)->Result<CpuMesh,String> {
+        let p=self.lamp_poses.get(i).ok_or("unresolved lamp pose")?;
+        Ok(CpuMesh{pos:p.clone(),normal:self.lamp_normals.clone(),ix:self.lamp_indices.clone(),..CpuMesh::default()})
+    }
+    pub fn garden(&self,i:usize)->Result<CpuMesh,String>{
+        if self.width==0||self.width>64||self.height==0||self.height>64{return Err("K4 invalid or unsupported alpha atlas".into())}
+        let layer=self.layers.get(i).ok_or("unresolved sprite layer")?;
+        let sx=self.half_m[0]*2.0/self.width as f32;
+        let sz=self.half_m[2]*2.0/self.height as f32;
+        let mut m=CpuMesh::default();
+        for (k,c) in layer.iter().enumerate() {
+            if c[3]==0 {continue}
+            let x=(k as u32%self.width) as f32*sx-self.half_m[0];
+            let z=(k as u32/self.width) as f32*sz-self.half_m[2];
+            let base=m.pos.len() as u32;
+            for (xx,zz) in [(x,z),(x,z+sz),(x+sx,z+sz),(x+sx,z)]{
+                m.pos.push([xx,0.0,zz]);m.normal.push([0.0,1.0,0.0]);m.color.push([c[0],c[1],c[2],255]);
+            }
+            m.ix.extend_from_slice(&[base,base+1,base+2,base,base+2,base+3]);
+        }
+        Ok(m)
+    }
+}

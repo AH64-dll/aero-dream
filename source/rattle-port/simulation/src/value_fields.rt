@@ -1,0 +1,38 @@
+#![dialect(Rust)]
+use wire::Value;
+pub(crate) type R<T>=Result<T,&'static str>;
+pub(crate) fn obj(v:Vec<(&str,Value)>)->Value{Value::Object(v.into_iter().map(|(s,x)|(s.into(),x)).collect())}
+pub(crate) fn n64(n:u64)->Value{Value::Number(n.to_string())}
+pub(crate) fn ni(n:i32)->Value{Value::Number(n.to_string())}
+pub(crate) fn n16(n:u16)->Value{n64(n as u64)}
+pub(crate) fn n8(n:u8)->Value{n64(n as u64)}
+pub(crate) fn n32(n:u32)->Value{n64(n as u64)}
+pub(crate) fn text(s:&str)->Value{Value::Text(s.into())}
+pub(crate) fn txt(x:&Value)->R<&str>{x.text().map_err(|_|"schema")}
+pub(crate) fn nat(x:&Value)->R<u64>{x.u64().map_err(|_|"schema")}
+pub(crate) fn b(x:&Value)->R<bool>{x.boolean().map_err(|_|"schema")}
+pub(crate) fn u8v(x:&Value)->R<u8>{u8::try_from(nat(x)?).map_err(|_|"schema")}
+pub(crate) fn u16v(x:&Value)->R<u16>{u16::try_from(nat(x)?).map_err(|_|"schema")}
+pub(crate) fn u32v(x:&Value)->R<u32>{u32::try_from(nat(x)?).map_err(|_|"schema")}
+pub(crate) fn int(x:&Value)->R<i32>{i32::try_from(x.i64().map_err(|_|"schema")?).map_err(|_|"schema")}
+pub(crate) fn i8v(x:&Value)->R<i8>{i8::try_from(int(x)?).map_err(|_|"schema")}
+pub(crate) fn req<'a>(v:&'a Value,k:&str)->R<&'a Value>{v.field(k).map_err(|_|"schema")?.ok_or("schema")}
+pub(crate) fn opt(v:&Value,k:&str)->R<Option<u64>>{match v.field(k).map_err(|_|"schema")?{None|Some(Value::Null)=>Ok(None),Some(x)=>Ok(Some(nat(x)?))}}
+pub(crate) fn nullable(x:Option<u64>)->Value{x.map_or(Value::Null,n64)}
+pub(crate) fn allowed(v:&Value,keys:&[&str])->R<()>{
+ let fields=v.object().map_err(|_|"schema")?;for(k,_)in fields{if !keys.iter().any(|n|*n==k.as_str()){return Err("schema")}v.field(k).map_err(|_|"schema")?;}Ok(())
+}
+// serde_json's derived named structs accept visit_seq as well as visit_map.
+// The original structs below have no trailing default fields. Optional object
+// keys may be omitted; positional optional slots must be present (possibly null).
+pub(crate) fn positional(v:&Value,keys:&[&str])->R<Option<Value>>{
+ wire::positional_record(v,keys).map_err(|_|"schema")
+}
+pub(crate) fn arr<const N:usize,T>(v:&Value,f:fn(&Value)->R<T>)->R<[T;N]>{
+ let xs=v.list().map_err(|_|"schema")?;if xs.len()!=N{return Err("schema")}
+ let mut out=Vec::new();for x in xs{out.push(f(x)?)}out.try_into().map_err(|_|"schema")
+}
+pub(crate) fn list<T>(xs:&[T],f:fn(&T)->Value)->Value{Value::List(xs.iter().map(f).collect())}
+pub(crate) fn strset(x:&Value)->R<std::collections::BTreeSet<String>>{let mut out=std::collections::BTreeSet::new();for v in x.list().map_err(|_|"schema")?{out.insert(txt(v)?.into());}Ok(out)}
+pub(crate) fn set_value(s:&std::collections::BTreeSet<String>)->Value{Value::List(s.iter().map(|k|text(k)).collect())}
+

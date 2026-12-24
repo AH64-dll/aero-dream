@@ -1,0 +1,121 @@
+#![dialect(Rust)]
+pub use crate::campaign_values::{Adventure,AdventureInput,AdventureEvent,AdventureRules,AdventureView,AdventureObject,LullabyCue,CampaignAssets};
+use crate::campaign_values::{AREAS,TOYS,LIGHTS};
+pub use crate::campaign_inputs::{parse_adventure_input,replay_adventure};
+type Events=Vec<AdventureEvent>;
+impl Adventure{
+ pub const EVENT_KINDS:&'static [&'static str]=&["audio","beacon","closed","dash","defeated","down","enter","enter-water","equip","fade","gather","gravity","guard","hit","hurt","jump","leave-water","lookout","memory","miss","open","out-of-range","regather","retry","scatter","seat","slide","solid","stamp","stand","submerge","surface","swap","swing","timeout","unavailable","unlock","unmade","valve","verse","warn"];
+ fn emit(&self,e:&mut Events,k:&str,id:&str,value:i32){debug_assert!(Self::EVENT_KINDS.contains(&k));e.push(AdventureEvent{tick:self.tick,ordinal:e.len() as u16,kind:k.into(),subject:id.into(),value})}
+ fn reset_slam(&mut self){self.last_slam=self.tick;self.slam_clock=[self.rules.slam_warn_tick,self.rules.slam_impact_tick]}
+ fn cancel(&mut self){self.action_landed=false;self.action_start=None}
+ fn flip(&mut self,e:&mut Events){self.flipped=!self.flipped;self.ever_flipped=true;self.vy=0;self.emit(e,"gravity","lab",if self.flipped{-1}else{1});}
+ fn go(&mut self,dest:u8,e:&mut Events){
+  if self.area==0 && dest==1{self.drain_completed=true}
+  self.area=dest;self.seated=false;self.fade_due=None;self.flip_due=None;self.retry_due=None;self.effect_born=None;self.flipped=false;self.desk_due=None;
+  self.x=0;self.y=0;self.z=0;self.vy=0;self.facing=0;self.dash_until=0;self.cancel();self.reset_slam();self.emit(e,"enter",AREAS[dest as usize],0);
+ }
+ pub(crate) fn pool(&self)->bool{self.area==0&&(2600..=3800).contains(&self.x)&&(-5500..=-1100).contains(&self.z)}
+ pub(crate) fn axis(&self)->(i32,i32){[(0,-1),(1,0),(0,1),(-1,0)][self.facing as usize]}
+ pub(crate) fn usable(k:&str)->bool{matches!(k,"valve"|"desk"|"switch"|"memory"|"tuner"|"portal"|"beacon"|"seat")}
+ pub(crate) fn nearest(&self,look:bool,range:i32,valid:fn(&str)->bool)->Option<&AdventureObject>{
+  let (fx,fz)=self.axis();let mut best:Option<(i32,&AdventureObject)>=None;
+  for s in self.assets.sites.iter(){if s.area!=self.area||!valid(&s.o.kind){continue}
+   let pos=self.rules.center(&s.o);let dx=pos[0]-self.x;let dz=pos[1]-self.z;let d=dx*dx+dz*dz;
+   if d>range*range || (look&&(dx*fx+dz*fz<=0||(dx*fz-dz*fx).abs()>350)){continue}
+   if best.map_or(true,|(n,o)|d<n || (d==n && s.o.id.as_str()<o.id.as_str())){best=Some((d,&s.o))}
+  }best.map(|(_,o)|o)
+ }
+ pub(crate) fn toy(&self)->Option<&AdventureObject>{self.nearest(true,1400,|k|k=="toy")}
+ pub(crate) fn heart(&self)->bool{self.nearest(true,1100,|k|k=="enemy").is_some()}
+ pub(crate) fn slam_range(&self)->bool{self.nearest(false,1350,|k|k=="enemy").is_some()}
+ fn footprint(o:&AdventureObject,x:i32,z:i32)->bool{(o.center[0]-x).abs()<=o.half[0]+150&&(o.center[2]-z).abs()<=o.half[2]+150}
+ fn inside_desk(&self)->bool{self.assets.sites.iter().any(|s|s.o.id=="desk"&&Self::footprint(&s.o,self.x,self.z))}
+ fn tops(&self,x:i32,z:i32)->impl Iterator<Item=i32>+'_{
+  self.assets.sites.iter().filter(move|s|s.area==self.area&&s.o.solid&&(s.o.id!="desk"||self.desk_due.is_none())&&Self::footprint(&s.o,x,z)).map(|s|s.o.center[1]+s.o.half[1]+100)
+ }
+ pub(crate) fn solid(&self,x:i32,z:i32)->bool{!(-3800..=3800).contains(&x)||!(-6000..=500).contains(&z)||self.tops(x,z).any(|top|self.y<top)}
+ pub(crate) fn support(&self)->i32{self.tops(self.x,self.z).filter(|top|*top<=self.y).max().unwrap_or(0)}
+ fn travel(&mut self,i:AdventureInput,e:&mut Events){
+  self.facing=(self.facing as i8+i.turn).rem_euclid(4) as u8;
+  let(fx,fz)=self.axis();let was=self.pool();let under=was&&self.y+1550< -220;let support=self.support();let floor=if self.flipped{3200}else{support};
+  if was{self.vy=0;let goal=if i.dive{-2200}else if i.jump{0}else{-550};self.y+=(goal-self.y).clamp(-110,110);}
+  else{if i.jump&&self.y==floor{self.vy=if self.flipped{-195}else{195};self.emit(e,"jump","player",0);}
+   let g=self.rules.gravity_per_tick;self.vy=(self.vy+if self.flipped{g}else{-g}).clamp(-216,216);
+   if i.glide&&!self.flipped&&self.y>0&&self.vy < -55{self.vy= -55}
+   let y=self.y+self.vy;self.y=y.clamp(support,3200);if y!=self.y||self.y==floor{self.vy=0}
+  }
+  let span=if i.side!=0&&i.forward!=0{71}else{100};let dx=(i.forward as i32*fx-i.side as i32*fz)*span;let dz=(i.forward as i32*fz+i.side as i32*fx)*span;
+  if !self.solid(self.x+dx,self.z){self.x+=dx}if !self.solid(self.x,self.z+dz){self.z+=dz}
+  if i.slide&&!was&&self.y==floor&&self.tick>=self.dash_until{self.dash_until=self.tick+10;self.lunge(fx,fz,2);self.emit(e,"slide","player",0)}
+  if i.dash&&self.tick>=self.dash_until{self.dash_until=self.tick+18;self.lunge(fx,fz,3);self.emit(e,"dash","player",0)}
+  if self.pool()!=was{self.emit(e,if self.pool(){"enter-water"}else{"leave-water"},"deep-end.pool",0);if !self.pool()&&self.y<0{self.y=0;self.vy=0}}
+  let now=self.pool()&&self.y+1550< -220;if now!=under{self.emit(e,if now{"submerge"}else{"surface"},"deep-end.pool",self.y+1550)}
+ }
+ fn lunge(&mut self,fx:i32,fz:i32,n:usize){for _ in 0..n{let x=self.x+fx*100;let z=self.z+fz*100;if !self.solid(x,z){self.x=x;self.z=z}}}
+ fn expire(&mut self,e:&mut Events){
+  if self.gather_until.is_some_and(|t|t<=self.tick){self.gather_until=None;self.mask=0;self.emit(e,"regather","toys",0)}
+  if self.open_until.is_some_and(|t|t<=self.tick){self.open_until=None;self.reset_slam();self.mask=0;self.emit(e,"closed","lullaby-heart",0)}
+  if self.light_until.is_some_and(|t|t<=self.tick){self.light_until=None;self.progress=0;self.emit(e,"timeout","arcade",0)}
+ }
+ fn tune(&mut self,e:&mut Events){
+  if self.area!=3||self.ren||!self.tuner||self.boss==0||self.open_until.is_some(){return}
+  let id=match self.toy(){Some(o)=>o.id.clone(),None=>return};let bit=match TOYS.iter().position(|t|*t==id){Some(n)=>1u8<<n,None=>return};
+  if self.mask&bit!=0{return}self.mask|=bit;
+  if self.gather_until.is_none(){self.gather_until=Some(self.tick+self.rules.gather_ticks as u64)}
+  self.emit(e,"unmade",&id,self.mask as i32);
+  if self.mask==31{let duration=self.rules.open_ticks[(self.verse-1) as usize];self.open_until=Some(self.tick+duration as u64);self.gather_until=None;self.emit(e,"open","lullaby-heart",duration as i32)}
+ }
+ fn contact(&mut self,i:AdventureInput,e:&mut Events){
+  if i.interrupt{self.cancel()}
+  if self.area==3&&self.ren&&i.attack&&!i.interrupt&&self.action_start.is_none(){self.action_start=Some(self.tick);self.swing_clock=[self.rules.hit_begin,self.rules.hit_end,self.rules.recovery];self.action_landed=false;self.emit(e,"swing","ren",0);}
+  if let Some(start)=self.action_start{let age=self.tick-start;let [b,end,recover]=self.swing_clock;
+   if self.boss>0&&age>=b as u64&&age<(end as u64)&&!self.action_landed&&self.heart(){
+    self.action_landed=true;if self.open_until.is_some(){let old=self.boss;self.boss=self.boss.saturating_sub(4);
+     self.emit(e,"hit","lullaby-heart",self.boss as i32);
+     if self.boss==0 {self.open_until=None;self.emit(e,"defeated","lullaby-heart",0)}
+     else if (old>20&&self.boss<=20)||(old>10&&self.boss<=10){self.verse+=1;self.reset_slam();self.open_until=None;self.mask=0;self.gather_until=None;self.emit(e,"verse","lullaby-heart",self.verse as i32)}
+    }else{self.emit(e,"guard","lullaby-heart",0)}
+   }
+   if self.boss>0&&!self.action_landed&&age+1==end as u64{self.emit(e,"miss","lullaby-heart",0)}
+   if age>=recover as u64{self.cancel()}
+  }
+ }
+ fn slam(&mut self,e:&mut Events)->bool{
+  if self.area!=3||self.boss==0||self.open_until.is_some(){return false}let age=self.tick-self.last_slam;
+  if age==self.slam_clock[0] as u64{self.emit(e,"warn","slam",(self.slam_clock[1]-self.slam_clock[0]) as i32)}
+  if age>=self.slam_clock[1] as u64{self.reset_slam();if self.slam_range()&&self.y<450{self.hp=self.hp.saturating_sub(1);self.emit(e,"hurt","slam",self.hp as i32);
+   if self.hp==0{self.dead=true;self.cancel();self.gather_until=None;self.mask=0;self.emit(e,"down","player",0);return true}
+  }}false
+ }
+ fn interact(&mut self,e:&mut Events){
+  let (id,kind)=match self.nearest(false,self.rules.use_radius_mm,Self::usable){Some(o)=>(o.id.clone(),o.kind.clone()),None=>{self.emit(e,"out-of-range","use",0);return}};
+  match(self.area,kind.as_str()){
+   (0,"valve")=>{if self.valves.insert(id.clone()){self.emit(e,"valve",&id,self.valves.len() as i32);if self.valves.len()==3{self.emit(e,"unlock","drain",3)}}},
+   (0,"portal") if self.valves.len()==3&&id==self.drain_target=>{let n=self.rules.exit_fade_ticks;if n==0{self.go(1,e)}else{self.fade_due=Some(self.tick+n as u64);self.emit(e,"fade","drain",n as i32)}},
+   (1,"desk") if self.desk_due.is_none()=>{self.desk_opened=true;self.effect_born=Some(self.tick);self.effect_counter=self.effect_counter.wrapping_add(1);self.effect_ticks=self.rules.scatter_ticks;self.effect_seed=self.rules.effect_seed.wrapping_add(self.effect_counter.wrapping_mul(1664525));let n=self.rules.desk_delay_ticks;self.desk_due=Some(self.tick+n as u64);self.emit(e,"scatter","desk",n as i32)},
+   (1,"switch") if self.flip_due.is_none()=>{let n=self.rules.flip_delay_ticks;if n==0{self.flip(e)}else{self.flip_due=Some(self.tick+n as u64);self.emit(e,"gather","gravity-console",n as i32)}},
+   (2,"seat")=>{self.seated=true;self.emit(e,"seat","reading-seat",1)},
+   (1,"portal") if self.ever_flipped&&self.desk_remade=>self.go(2,e),
+   (2,"memory")=>{if self.memories.insert(id.clone()){self.emit(e,"memory",&id,self.memories.len() as i32);if self.memories.len()==6{self.emit(e,"audio","tv-hum",1)}}},
+   (2,"tuner") if self.memories.len()==6&&!self.tuner=>{self.tuner=true;self.emit(e,"equip","tuner",1)},
+   (2,"portal") if self.tuner=>self.go(3,e),(3,"portal") if self.boss==0=>self.go(4,e),
+   (4,"beacon") if LIGHTS.get(self.progress as usize).copied()==Some(id.as_str())=>{self.progress+=1;if self.progress==1{self.light_until=Some(self.tick+240)}if self.progress==3{self.light_until=None}self.emit(e,"beacon",&id,self.progress as i32)},
+   (4,"portal") if self.progress==3=>{if !self.stamp{self.stamp=true;self.emit(e,"stamp","arcade",1)}self.go(5,e)},
+   (5,"beacon")=>self.emit(e,"lookout","horizon",if self.stamp{1}else{0}),_=>self.emit(e,"unavailable",&id,0)
+  }
+ }
+ pub fn step(&mut self,mut i:AdventureInput)->Result<Vec<AdventureEvent>,&'static str>{
+  if !(-1..=1).contains(&i.side)||!(-1..=1).contains(&i.forward)||!(-1..=1).contains(&i.turn)||self.tick>=u64::MAX-10000{return Err("invalid-input")}
+  if i.unfocused{i=AdventureInput::default()}
+  self.tick+=1;let mut e=Events::new();
+  if let Some(t)=self.fade_due{if self.tick>=t{self.go(1,&mut e)}return Ok(e)}
+  if self.flip_due.is_some_and(|t|self.tick>=t){self.flip_due=None;self.flip(&mut e);i.interact=false}
+  if self.seated{if i.interact{self.seated=false;self.emit(&mut e,"stand","reading-seat",0)}return Ok(e)}
+  if self.dead{if i.retry&&self.retry_due.is_none(){self.retry_due=Some(self.tick+self.rules.retry_delay_ticks as u64)}
+   if self.retry_due.is_some_and(|t|self.tick>=t){self.dead=false;self.hp=3;self.boss=30;self.verse=1;self.mask=0;self.gather_until=None;self.open_until=None;self.ren=false;self.go(3,&mut e);self.emit(&mut e,"retry","lullaby-heart",3)}return Ok(e)}
+  self.expire(&mut e);self.travel(i,&mut e);
+  if self.area==1&&self.desk_due.is_some_and(|t|t<=self.tick)&&!self.inside_desk(){self.desk_due=None;self.desk_remade=true;self.emit(&mut e,"solid","desk",1)}
+  if i.swap&&self.tuner&&self.area==3{self.ren=!self.ren;self.cancel();self.emit(&mut e,"swap",if self.ren{"ren"}else{"scientist"},0)}
+  if i.tune{self.tune(&mut e)}self.contact(i,&mut e);if self.slam(&mut e){return Ok(e)}if i.interact{self.interact(&mut e)}Ok(e)
+ }
+}

@@ -1,0 +1,63 @@
+{
+  "status": "pass",
+  "scope": "K3 192 rows/revision, 384 distinct; 300 IPC CPU trials; no GPU or full-game timing",
+  "cpu": "x86_64",
+  "toolchain": "rustc 1.93.0 (254b59607 2026-01-19)",
+  "new_binary_compile_ms_one_run": {
+    "static": 506.42285,
+    "worker": 461.900427,
+    "libaero_rules.so": 322.610002,
+    "abi": 238.411404
+  },
+  "pins": {
+    "static": "3aa91d4258b04ed7238b33e203b6cfa119d95c0aafb6c14244ccdfc3181ef13d",
+    "worker": "3aa91d4258b04ed7238b33e203b6cfa119d95c0aafb6c14244ccdfc3181ef13d",
+    "libaero_rules.so": "d3b86a7840498d13e8c5c23989b32c42feb0416ea583069b4505bfd0791fd9ce",
+    "abi": "2ce53cb707889bd4587a31c93d6476e75cc4248b2ccafe90e16d99daa9a0bd69"
+  },
+  "median_ms": {
+    "static": 14.92904,
+    "worker": 0.151565,
+    "abi": 0.09897500000000001
+  },
+  "sampled_child_rss_sum_peak_kib": {
+    "static": 1124,
+    "worker": 2216,
+    "abi": 2600,
+    "worker-transition": 2216,
+    "abi-transition": 2612
+  },
+  "faults": {
+    "worker-before-exit": "worker-eof",
+    "worker-before-timeout": "timeout",
+    "worker-after-promote-timeout": "timeout",
+    "worker-actual-late-after-rollback": "stale-generation",
+    "worker-after-promote": "worker-eof",
+    "abi-before-exit": "worker-eof",
+    "abi-before-timeout": "timeout",
+    "abi-after-promote-timeout": "timeout",
+    "abi-actual-late-after-rollback": "stale-generation",
+    "abi-after-promote": "worker-eof",
+    "abi-wrong_version": "worker-eof",
+    "abi-wrong_schema": "worker-eof",
+    "abi-wrong_layout": "worker-eof",
+    "abi-wrong_features": "worker-eof",
+    "abi-missing_symbol": "worker-eof",
+    "wrong-target": "wrong-target",
+    "changed-artifact": "artifact-mismatch",
+    "old-epoch": "stale-generation",
+    "delayed-sequence": "stale-sequence",
+    "wrong-schema": "wrong-schema",
+    "wrong-revision": "wrong-revision",
+    "bounds": "wrong-length"
+  },
+  "source_inputs_sha256": "bf9e743fd3f96cf89021b3606681e3b7274abdf9d6b190142a842cbfa7e48a77",
+  "limitations": [
+    "static and resident samples have intentionally different process-lifetime costs",
+    "both revisions are prebuilt; not source change to verified game",
+    "cold build timings not 100 paired native recompiles",
+    "RSS sums may double count shared pages and miss shorter peaks",
+    "failure resume is verified for scalar K3 rule only, not full game rollback",
+    "trusted local development artifacts only; not a hostile plugin sandbox"
+  ]
+}

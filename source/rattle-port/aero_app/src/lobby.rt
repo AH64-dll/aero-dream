@@ -1,0 +1,33 @@
+use composition::Boot;use content::Manifest;use kernel::state::{Runtime,parse_actions,Button,Edge,BUTTONS};
+use player_cli::{R,num,field,object,txt,json,fresh,text_file};use std::io::Write;use platform::{LiveOutput,Window,PixelView};use sound::{LiveMix,Timbre};
+use std::time::{Duration,Instant};use wire::Value as J;
+pub fn play(b:&Boot,m:&Manifest,r:&mut Runtime,args:&[String])->R<()>{
+ let(mut path,mut replay,mut stop)=(None,None,None);let mut used=std::collections::BTreeSet::new();
+ for pair in args.chunks(2){if pair.len()!=2{return Err("play expects options with a value".into())}let k=pair[0].as_str();if !used.insert(k){return Err(format!("duplicate option {k}"))}
+ let v=pair[1].as_str();match k{"--record"=>path=Some(v),"--replay"=>replay=Some(v),"--stop"=>stop=Some(v.parse::<u64>().map_err(|e|e.to_string())?),_=>return Err(format!("unknown play option {k}"))}}
+ if path.is_some()&&replay.is_some(){return Err("interactive recording and prerecorded input must be separate runs".into())}if stop.is_some_and(|n|n==0||n>100000){return Err("stop tick must be 1..100000".into())}
+ if let Some(p)=path{storage::preflight_output(std::path::Path::new(p))?;}
+ if let Some(p)=replay{for e in parse_actions(&text_file(p,1000000)?).map_err(|e|e.to_string())?{r.schedule(e).map_err(|e|e.to_string())?}}
+ let mut mix=LiveMix::new();let mut audio=LiveOutput::new();
+ let mut window=Window::new(800,450)?;let mut renderer=renderer::OfflineRenderer::new(800,450,&b.root)?;let mut record=path.map(fresh).transpose()?;
+ if let Some(f)=&mut record{writeln!(f,"# recorded ordinary desktop inputs, source=0. Tick action down|up.").map_err(|e|e.to_string())?}
+ let mut prev=[false;11];prev[10]=true;let(mut seq,mut frame)=(0u64,0u64);let mut start=Instant::now();let hash=composition::hash(m.encode().as_bytes())?;
+ loop{let i=window.poll_audio(audio.id());if i.quit{break}
+  if replay.is_none()&&(i.focus_reset||i.unfocused){audio.suspend();mix.clear();}if replay.is_some()||!i.unfocused{audio.resume();}
+  start=start+audio.service(i.audio_removed);let now=[i.forward>0,i.forward<0,i.side<0,i.side>0,i.turn<0,i.turn>0,i.interact,i.attack,i.dash,i.interrupt,!i.unfocused];let mut next=r.world.view().tick.checked_add(1).ok_or("simulation tick range exhausted")?;
+  if replay.is_none(){let mut send=|btn:Button,down:bool|->R<()>{seq=seq.checked_add(1).ok_or("sequence exhausted")?;if let Some(f)=&mut record{writeln!(f,"{}\t{}\t{}",next,btn.name(),if down{"down"}else{"up"}).map_err(|e|e.to_string())?}
+   r.schedule(Edge{tick:next,source:0,seq,btn,down}).map_err(|e|e.to_string())};
+   if i.focus_reset{send(Button::Focus,false)?;prev=[false;11];if !i.unfocused{send(Button::Focus,true)?;prev[10]=true;}}
+   for (idx,btn) in BUTTONS.iter().enumerate(){if now[idx]!=prev[idx]{send(*btn,now[idx])?}}
+  }prev=now;
+  let target=(start.elapsed().as_nanos()*60/1000000000)as u64;let budget=target.min(next.saturating_add(7)).min(stop.unwrap_or(u64::MAX));
+  while next<=budget{let s=r.tick().map_err(|e|e.to_string())?;
+   for e in &s.events{if let simulation::Event::Cue(id)=&e.event{let(t,g,d)=match *id{"ren.sword.contact"=>(Timbre::Impact,0.28,8),"lobby.valve.turn"=>(Timbre::Chime,0.2,18),_=>(Timbre::Hum,0.08,3)};mix.emit(&format!("{}.{}",s.state.tick,e.ordinal),s.state.tick,t,g,d)?;}}
+   let buf=mix.block(s.state.tick,1)?;audio.submit(&buf.pcm);
+   next+=1;if next>target{break}
+  }
+  frame+=1;let state=r.world.view();let scene=scene::lobby::view(m,&state,frame,&hash,&b.ids.image,&b.ids.session,&b.ids.presentation,&composition::rules_identity(m,state.revision)?)?;
+  let c=renderer.render(&scene)?;c.require(&scene.tag)?;window.show(PixelView{width:c.width,height:c.height,stride:c.width*4,rgba:&c.pixels})?;
+  if stop.is_some_and(|t|state.tick>=t){println!("{}",json(&object(vec![field("tick",num(state.tick)),field("valve",J::Bool(state.valve)),field("hp",num(state.target_hp)),field("scope",txt("SDL present submitted, not proof of physical display")),field("driver",txt(&window.driver)),field("hash",txt(&r.hash().map_err(|e|e.to_string())?))]))?);break}std::thread::sleep(Duration::from_millis(1));
+ }Ok(())
+}

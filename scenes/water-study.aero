@@ -1,0 +1,40 @@
+aero-content-v1
+aqua	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.138432,0.584078,0.913099;roughness=0.52	-
+bark	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.048172,0.051269,0.020289;roughness=0.52	-
+black	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.004391,0.009134,0.034340;roughness=0.52	-
+blue	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.017642,0.127438,0.623960;roughness=0.32	-
+can-blue	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.093059,0.149960,0.658375;roughness=0.52	-
+can-green	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.149960,0.514918,0.138432;roughness=0.52	-
+cap	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.003677,0.021219,0.104616;roughness=0.52	-
+ceramic	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.745404,0.846873,0.955973;roughness=0.28	-
+chrome	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.456411,0.564712,0.658375;roughness=0.52	-
+cream	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.871367,0.539479,0.262251;roughness=0.52	-
+glass	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.054480,0.230740,0.715694;roughness=0.14	-
+gold	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.930111,0.491021,0.039546;roughness=0.52	-
+grass	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.300544,0.672443,0.039546;roughness=0.52	-
+gray	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.346704,0.391572,0.417885;roughness=0.75	-
+lawn	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.181164,0.508881,0.027321;roughness=0.52	-
+leaf	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.035601,0.266356,0.017642;roughness=0.52	-
+mint	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.737910,0.955973,0.838799;roughness=0.52	-
+moss	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.054480,0.149960,0.009721;roughness=0.52	-
+mud	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.456411,0.356400,0.184475;roughness=0.52	-
+navy	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.011612,0.025187,0.063010;roughness=0.52	-
+olive	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.082283,0.162029,0.063010;roughness=0.52	-
+orange	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.623960,0.242281,0.046665;roughness=0.76	-
+pearl	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.921582,0.964686,0.991102;roughness=0.25	-
+pink	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.679542,0.439657,0.386429;roughness=0.52	-
+pool	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.080220,0.434154,0.617207;roughness=0.52	-
+purple	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.304987,0.318547,0.863157;roughness=0.52	-
+rails	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.019382,0.030713,0.063010;roughness=0.52	-
+red	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.814847,0.064803,0.052861;roughness=0.52	-
+ridge	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.045186,0.165132,0.049707;roughness=0.52	-
+sand	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.730461,0.651406,0.423268;roughness=0.52	-
+shadow	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.016807,0.072272,0.008023;roughness=0.52	-
+silver	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.323143,0.496933,0.658375;roughness=0.52	-
+soil	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.155926,0.122139,0.086500;roughness=0.52	-
+stone	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.887923,0.904661,0.854993;roughness=0.52	-
+teal	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.009134,0.274677,0.300544;roughness=0.52	-
+trainwin	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.015996,0.034340,0.107023;roughness=0.52	-
+white	material	CC0-1.0	Aero Dream scene authors	src/fidelity.aero	albedo=0.814847,0.846873,0.830770;roughness=0.76	-
+atrium.wave-probe	clip	CC0-1.0	Aero Dream authors	src/fidelity.aero	duration=480	-
+aquarium.dolphin-study	clip	CC0-1.0	Aero Dream project	src/water-study.aero	duration=150	-

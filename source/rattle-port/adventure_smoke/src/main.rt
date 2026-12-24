@@ -1,0 +1,33 @@
+#![dialect(Rust)]
+// Normal input route builder, not a blind playthrough or a privileged state setter.
+use simulation::adventure::{Adventure,AdventureInput as I,AdventureEvent as E,CampaignAssets};use std::{fs,path::Path};
+struct Trial{w:Adventure,sequence:Vec<I>,events:Vec<E>}
+impl Trial{
+ fn new(assets:&CampaignAssets)->Self{Self{w:Adventure::new(assets),sequence:vec![],events:vec![]}}
+ fn send(&mut self,i:I){let e=self.w.step(i).unwrap();self.sequence.push(i);self.events.extend(e)}
+ fn wait(&mut self,n:usize){for _ in 0..n{self.send(I::default())}}
+ fn at(&mut self,x:i32,z:i32){for _ in 0..200{let v=self.w.view();if (x,z)==(v.x_mm,v.z_mm){return}let side=(x-v.x_mm).signum() as i8;
+ self.send(I{side,forward:if side==0{(v.z_mm-z).signum() as i8}else{0},..I::default()})}panic!("cannot reach ({x},{z}) in {:?}",self.w.view())}
+ fn key(&mut self,k:&str){let mut i=I::default();match k{"use"=>i.interact=true,"swap"=>i.swap=true,"attack"=>i.attack=true,"tune"=>i.tune=true,"retry"=>i.retry=true,"jump"=>i.jump=true,_=>panic!("not normal key")}self.send(i)}
+ fn use_at(&mut self,x:i32,z:i32){self.at(x,z);self.key("use")}
+ fn count(&self,k:&str)->usize{self.events.iter().filter(|e|e.kind==k).count()}
+ fn reach_boss(&mut self){self.key("use");assert_eq!(self.count("out-of-range"),1);self.use_at(-2000,-1800);self.key("use");self.use_at(2000,-1800);self.use_at(0,-2800);assert_eq!(self.count("valve"),3);assert_eq!(self.count("unlock"),1);
+ self.use_at(0,-5100);assert_eq!(self.w.view().area,"dream-lab");self.use_at(0,-1500);self.at(0,-2200);self.wait(60);assert_eq!(self.count("solid"),0);self.at(1500,-2200);assert_eq!(self.count("solid"),1);
+ self.use_at(2000,-2600);assert!(self.w.view().upside_down);self.wait(32);assert!(self.w.view().grounded);assert_eq!(self.w.view().y_mm,3200);self.use_at(0,-5000);assert_eq!(self.w.view().area,"neighborhood");
+ for (x,z) in [(-2000,-1800),(0,-1800),(2000,-1800),(2000,-3500),(0,-3500),(-2000,-3500)]{self.use_at(x,z);self.key("use")}assert_eq!(self.count("memory"),6);assert_eq!(self.count("audio"),1);self.use_at(0,-4900);self.use_at(2000,-5100);assert_eq!(self.w.view().area,"lullaby");}
+ fn run(&mut self){self.reach_boss();for verse in 1..=3{if self.w.view().actor=="Ren"{self.key("swap")}self.at(0,-1600);
+ for x in [-2000,-1000,0,1000]{self.at(x,-1600);self.key("tune");self.key("tune")}assert!(self.w.view().toy_mask.count_ones()==4&&!self.w.view().open);self.at(2000,-1600);self.key("tune");assert!(self.w.view().open);self.key("swap");self.at(0,-4100);
+ for _ in 0..4{if self.w.view().verse!=verse||self.w.view().boss_hp==0{break}self.key("attack");self.wait(20)}}
+ assert_eq!(self.w.view().boss_hp,0);for(k,n)in[("hit",8),("open",3),("verse",2),("defeated",1)]{assert_eq!(self.count(k),n)}
+ self.use_at(2000,-5300);assert_eq!(self.w.view().area,"arcade");self.use_at(-1800,-1900);self.use_at(1600,-3200);self.use_at(0,-4300);self.use_at(1500,-5200);
+ assert_eq!(self.w.view().area,"broken-sky");assert_eq!(self.count("stamp"),1);self.use_at(0,-5000);assert_eq!(self.count("lookout"),1);assert_eq!(self.w.view().stamps,1);}
+}
+fn main(){let b=composition::Boot::open(true).unwrap();let a=&b.campaign;let mut trial=Trial::new(a);trial.run();let bytes=trial.w.checkpoint().unwrap();assert_eq!(Adventure::restore(a,&bytes).unwrap().checkpoint().unwrap(),bytes);
+ let mut retry=Trial::new(a);retry.reach_boss();retry.at(0,-4100);retry.key("swap");retry.key("attack");retry.wait(300);assert_eq!(retry.w.view().boss_hp,30);assert_eq!(retry.w.view().hp,0);assert_eq!(retry.count("guard"),1);
+ retry.key("retry");assert_eq!(retry.w.view().hp,3);assert_eq!(retry.w.view().boss_hp,30);assert_eq!(retry.w.view().stamps,0);
+ let mut reload=Adventure::new(a);let mut echo=vec![];for(t,i)in trial.sequence.iter().enumerate(){if t%73==0{reload=Adventure::restore(a,&reload.checkpoint().unwrap()).unwrap()}echo.extend(reload.step(*i).unwrap())}assert_eq!(echo,trial.events);assert_eq!(reload.checkpoint().unwrap(),bytes);
+ let bad=std::str::from_utf8(&bytes).unwrap().replace("\"area\":5","\"area\":255");assert!(Adventure::restore(a,bad.as_bytes()).is_err());assert!(!trial.w.objects().is_empty());
+ if let Some(dir)=std::env::args().nth(1){let p=Path::new(&dir);fs::create_dir_all(p).unwrap();let mut csv=String::from("tick,side,forward,turn,action\n");for(t,i)in trial.sequence.iter().enumerate(){let k=if i.interact{"interact"}else if i.attack{"attack"}else if i.tune{"tune"}else if i.swap{"swap"}else if i.retry{"retry"}else if i.jump{"jump"}else{"-"};csv.push_str(&format!("{},{},{},{},{}\n",t+1,i.side,i.forward,i.turn,k))}
+ fs::write(p.join("scripted-normal.csv"),csv.as_bytes()).unwrap();let mut nd=Vec::new();for e in &trial.events{nd.extend(wire::encode(&e.to_value(),usize::MAX).unwrap());nd.push(b'\n')}fs::write(p.join("events.ndjson"),&nd).unwrap();}
+ println!("{} normal-input ticks across six original authored rooms; 3 distinct valves, 1 desk remake after occupancy, gravity settled on ceiling, 6 unique memories, 15 tunes across three independent OPEN intervals, 8 hits to complete, one saved stamp; closed heart guard, organic death/retry and repeated 73-tick checkpoints verified. No renderer or blind discovery claimed.",trial.sequence.len());
+}

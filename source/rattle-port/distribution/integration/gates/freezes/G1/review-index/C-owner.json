@@ -1,0 +1,14 @@
+{
+  "gate": "G1",
+  "candidate": "cda9dd5a1bf43efbffd908a764a8ed46788dc269",
+  "seat": "C",
+  "by": "C",
+  "verdict": "accept",
+  "kind": "index of local owner/independent review; not digital signatures",
+  "evidence": [
+    {
+      "path": "evidence/C-SIGNOFF.md",
+      "sha256": "f4a143074b73835b8274d48740ce8df2eb34cd9d99e5407b40e4d9629a400802"
+    }
+  ]
+}

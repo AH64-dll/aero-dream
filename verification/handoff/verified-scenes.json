@@ -1,0 +1,238 @@
+{
+  "platform": "Linux x86-64; Mesa offscreen (surfaceless EGL + software GL). Not a native Rattle, Windows, or physical GPU/display test.",
+  "binary_basis": "Shipped R8 Linux executables; no native rebuild performed. The later changes are scene data and offline authoring/collision generators.",
+  "checks": [
+    {
+      "shot": 1,
+      "name": "station",
+      "scene_bytes": 2033528,
+      "objects": 580,
+      "scene_file_sha256": "aa7f63c494079ef4788c70093ea0a6178edc86646b905e8154444c4c37031dbd",
+      "walk_sidecar_sha256": "221ee62b287dffbb4324f86d642a7db6b393216f77b0d797038e70b831a0ca09",
+      "studio_568_square_frame31": {
+        "shot": 1,
+        "frame": 31,
+        "tick": 78,
+        "scene_sha256": "aa7f63c494079ef4788c70093ea0a6178edc86646b905e8154444c4c37031dbd",
+        "ppm_sha256": "438530e9297c4443872f2c83bbec11fe7e80dfc0f6a9b8be971759e450e3ec84",
+        "seconds": 66.63,
+        "studio": {
+          "origin": "offscreen",
+          "optics_snapshot_ready": true,
+          "water": {
+            "tick": 78,
+            "entries": 0,
+            "wake_steps": 546,
+            "active": 7,
+            "peak_m": 0.008272158,
+            "rms_m": 0.0019381915,
+            "edge_rms_m": 0.00064662565,
+            "energy_center_xz": [
+              1.0480374,
+              -4.8913956
+            ]
+          }
+        }
+      },
+      "grounded_60_tick_explore": {
+        "scene_sha256": "aa7f63c494079ef4788c70093ea0a6178edc86646b905e8154444c4c37031dbd",
+        "catalog_sha256": "3810aaf654dbd9e86b81a0ff8d6091ac6b806589604150acb64f8dedb32783ff",
+        "ticks": 60,
+        "blocked_ticks": 0,
+        "start": [
+          -0.638017,
+          0.029,
+          -0.343333
+        ],
+        "feet": [
+          -2.987789,
+          -0.02,
+          -1.568517
+        ],
+        "yaw": 5.193014,
+        "pitch": -0.05236,
+        "grounded": true
+      },
+      "explore_256_square_capture_sha256": "326ad8be0ad237bd1c4b456045227500d1da9c123254493efa1b86d689fcf8fd"
+    },
+    {
+      "shot": 2,
+      "name": "atrium",
+      "scene_bytes": 1757120,
+      "objects": 880,
+      "scene_file_sha256": "4c95f2f93193ee58489026dc870c2127a8a6cd42ed83a1292eb79f6548970ab5",
+      "walk_sidecar_sha256": "b37443639e49f19eddf76307d254e1911a1414536cab9cf99ac30e67fa837a04",
+      "studio_568_square_frame31": {
+        "shot": 2,
+        "frame": 31,
+        "tick": 78,
+        "scene_sha256": "4c95f2f93193ee58489026dc870c2127a8a6cd42ed83a1292eb79f6548970ab5",
+        "ppm_sha256": "053310f3580ed08a2bb32ca1c7969fc47ff8ed6d645b9788af1b00e110881980",
+        "seconds": 52.031,
+        "studio": {
+          "origin": "offscreen",
+          "optics_snapshot_ready": true,
+          "water": {
+            "tick": 78,
+            "entries": 0,
+            "wake_steps": 624,
+            "active": 8,
+            "peak_m": 0.042558353,
+            "rms_m": 0.004266455,
+            "edge_rms_m": 0.0019169345,
+            "energy_center_xz": [
+              2.3774035,
+              -5.7566614
+            ]
+          }
+        }
+      },
+      "grounded_60_tick_explore": {
+        "scene_sha256": "4c95f2f93193ee58489026dc870c2127a8a6cd42ed83a1292eb79f6548970ab5",
+        "catalog_sha256": "3810aaf654dbd9e86b81a0ff8d6091ac6b806589604150acb64f8dedb32783ff",
+        "ticks": 60,
+        "blocked_ticks": 0,
+        "start": [
+          4.996735,
+          0.363931,
+          0.469553
+        ],
+        "feet": [
+          4.20632,
+          0.509936,
+          -2.059819
+        ],
+        "yaw": 5.9803,
+        "pitch": -0.05236,
+        "grounded": true
+      },
+      "explore_256_square_capture_sha256": "6965850a3e05500437c01902399e53cf1ffc24847860de920c896425d114ee8d"
+    },
+    {
+      "shot": 3,
+      "name": "aquarium",
+      "scene_bytes": 1425323,
+      "objects": 352,
+      "scene_file_sha256": "41880ca51318bffb8304e2d96f4a6bcc51a226cbd0c0ac2f16f2967afa9cd7a8",
+      "walk_sidecar_sha256": "d16a04eef6ddcbf291ed9b2e9968f4d64aeb07fec8499809a9b8a163a4cce088",
+      "studio_568_square_frame31": {
+        "shot": 3,
+        "frame": 31,
+        "tick": 78,
+        "scene_sha256": "41880ca51318bffb8304e2d96f4a6bcc51a226cbd0c0ac2f16f2967afa9cd7a8",
+        "ppm_sha256": "ae83f175944d8313a08b5f1a30e0fbd62517eefdafd59adcdc7c7379366466ca",
+        "seconds": 39.896,
+        "studio": {
+          "origin": "offscreen",
+          "optics_snapshot_ready": true
+        }
+      },
+      "grounded_60_tick_explore": {
+        "scene_sha256": "41880ca51318bffb8304e2d96f4a6bcc51a226cbd0c0ac2f16f2967afa9cd7a8",
+        "catalog_sha256": "3810aaf654dbd9e86b81a0ff8d6091ac6b806589604150acb64f8dedb32783ff",
+        "ticks": 60,
+        "blocked_ticks": 0,
+        "start": [
+          -2.952115,
+          0.082939,
+          1.831122
+        ],
+        "feet": [
+          -2.48913,
+          0.082939,
+          -0.778119
+        ],
+        "yaw": 0.175614,
+        "pitch": -0.05236,
+        "grounded": true
+      },
+      "explore_256_square_capture_sha256": "c16defeccc36fa3cb1850ad0bd3e3fc714b6c8782f561e829f271900374c7ac5"
+    },
+    {
+      "shot": 4,
+      "name": "rooftop",
+      "scene_bytes": 1721107,
+      "objects": 266,
+      "scene_file_sha256": "b47ac153b678976ccd6e8a85814530b353f4389bead3c9e7b4b1336e4c618ef1",
+      "walk_sidecar_sha256": "e558ad89b1d7698ccd95209157401c0795288a67978c2f62a0f7d1408ac271ae",
+      "studio_568_square_frame31": {
+        "shot": 4,
+        "frame": 31,
+        "tick": 78,
+        "scene_sha256": "b47ac153b678976ccd6e8a85814530b353f4389bead3c9e7b4b1336e4c618ef1",
+        "ppm_sha256": "cdae38255dd5ca44beba2af0a88a98796af29302684bd5d5a14378858a9466eb",
+        "seconds": 36.22,
+        "studio": {
+          "origin": "offscreen",
+          "optics_snapshot_ready": true
+        }
+      },
+      "grounded_60_tick_explore": {
+        "scene_sha256": "b47ac153b678976ccd6e8a85814530b353f4389bead3c9e7b4b1336e4c618ef1",
+        "catalog_sha256": "3810aaf654dbd9e86b81a0ff8d6091ac6b806589604150acb64f8dedb32783ff",
+        "ticks": 60,
+        "blocked_ticks": 0,
+        "start": [
+          -2.481336,
+          0.064938,
+          4.155594
+        ],
+        "feet": [
+          -3.198523,
+          0.064938,
+          1.60449
+        ],
+        "yaw": 6.009132,
+        "pitch": -0.05236,
+        "grounded": true
+      },
+      "explore_256_square_capture_sha256": "bc958786e166f92df81060b963fd49d1ad882b5445219cefd5bde497eafa7eac"
+    },
+    {
+      "shot": 5,
+      "name": "coast",
+      "scene_bytes": 2003607,
+      "objects": 1017,
+      "scene_file_sha256": "e06975fad19111c64ce4cbd533020cd1098c2c38c713c63492945fdbb55fdce2",
+      "walk_sidecar_sha256": "5de47bc5c628cb9e6061309db8999ec69ebd2c2b9e7fc76457741320c07ba73b",
+      "studio_568_square_frame31": {
+        "shot": 5,
+        "frame": 31,
+        "tick": 78,
+        "scene_sha256": "e06975fad19111c64ce4cbd533020cd1098c2c38c713c63492945fdbb55fdce2",
+        "ppm_sha256": "a6c9bf9c93dcd2648b5290709805d6ee8ae4f6b3b7289156c037c2703e3dcee7",
+        "seconds": 16.239,
+        "studio": {
+          "origin": "offscreen",
+          "optics_snapshot_ready": true
+        }
+      },
+      "grounded_60_tick_explore": {
+        "scene_sha256": "e06975fad19111c64ce4cbd533020cd1098c2c38c713c63492945fdbb55fdce2",
+        "catalog_sha256": "3810aaf654dbd9e86b81a0ff8d6091ac6b806589604150acb64f8dedb32783ff",
+        "ticks": 60,
+        "blocked_ticks": 0,
+        "start": [
+          0.265226,
+          5.918033,
+          6.307421
+        ],
+        "feet": [
+          0.581819,
+          6.031042,
+          3.676395
+        ],
+        "yaw": 0.119755,
+        "pitch": -0.05236,
+        "grounded": true
+      },
+      "explore_256_square_capture_sha256": "b4a10ad7633087d0096a088d4104375386554f5b4cc85350454aa008c1721f85"
+    }
+  ],
+  "reference_match": "not approved; this is the user-requested development handoff, not the final film",
+  "actual_check_date": "2026-12-24",
+  "binaries": {
+    "aero_explore": "4a55080dcab5d55d95b3291a791e24bc4306eb0655a836cb177946cd979a391a",
+    "aero_lab_graphical": "7da9011fabcfc4778c293a08ad08e874a59d7759739c9d7d2c47078fa88a74ec"
+  }
+}

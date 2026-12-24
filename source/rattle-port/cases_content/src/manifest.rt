@@ -1,0 +1,38 @@
+#![dialect(Rust)]
+use content::{Manifest,Kind,k2::CookPlan};
+use std::collections::BTreeSet;
+fn fails(s:String,c:&str){let e=Manifest::parse(&s).unwrap_err();assert_eq!(e.code,c);assert!(e.line>0&&!e.detail.is_empty())}
+pub fn roundtrip_permuted_source_order_and_key_order(s:&str){
+    let m=Manifest::parse(s).unwrap();let t=m.encode();assert_eq!(Manifest::parse(&t).unwrap().encode(),t);
+    let v:Vec<&str>=s.lines().skip(1).collect();let mut back=String::from("aero-content-v1\n");for l in v.iter().rev(){back.push_str(l);back.push('\n')}
+    assert_eq!(Manifest::parse(&back).unwrap().encode(),t);assert_eq!(m.records().count(),31)
+}
+pub fn rejects_missing_duplicate_cyclic_nonfinite_and_license(s:&str){
+    let atk=s.lines().find(|l|l.starts_with("ren.combo.a\t")).unwrap();fails(s.replace(atk,&atk.replace("ren.clip.a","absent.clip")),"missing-dependency");
+    fails(format!("{}{}\n",s,atk),"duplicate-id");let fog=s.lines().find(|l|l.starts_with("lobby.fog\t")).unwrap();fails(s.replace(fog,&format!("{}\tlobby",fog.rsplit_once('\t').unwrap().0)),"dependency-cycle");
+    fails(s.replace("density=0.04","density=NaN"),"invalid-number");fails(s.replace("roughness=0.35","roughness=inf"),"invalid-number");fails(s.replacen("LicenseRef-ProjectFixture","all-rights-reserved",1),"unsupported-license")
+}
+pub fn rejects_malformed_and_crossed_resources(s:&str){
+    for(a,b,c)in [("camera=lobby.camera","camera=lobby.fog","reference-mismatch"),("chain=12;clip=ren.clip.a;end=8;start=5","chain=none;clip=ren.clip.a;end=19;start=5","invalid-window"),("chain=12;","chain=2;","invalid-chain"),("src/lobby.aero","src/../lobby.aero","bad-path"),("density=0.04","density=0.04;density=0.09","bad-field"),("rotation=0,0,0,1","rotation=0,0,0,0","out-of-range"),("density=0.04","strength=0.04","unknown-field")]{fails(s.replace(a,b),c)}
+}
+fn keys(xs:&[&str])->BTreeSet<String>{xs.iter().map(|v|v.to_string()).collect()}
+pub fn spatial_temporal_and_source_vectors(s:&str){
+    let m=Manifest::parse(s).unwrap();let p=m.get("lobby.valve").unwrap();let c=m.get("lobby.valve.collider").unwrap();
+    assert_eq!((p.kind,c.kind),(Kind::Prop,Kind::Collider));let t=p.field("transform").unwrap();assert_eq!(t,c.field("transform").unwrap());assert_eq!(p.vector::<3>("half").unwrap(),c.vector::<3>("half").unwrap());
+    assert_eq!(m.get(t).unwrap().vector::<3>("position").unwrap(),[2.,1.,-3.]);assert_eq!(p.source,"src/lobby.aero");assert!(s.lines().nth(p.line-1).unwrap().starts_with("lobby.valve\t"));assert_eq!(m.get("ren.combo.a").unwrap().ticks("end").unwrap(),8);assert_eq!(m.get("lobby.valve.trigger").unwrap().field("collider").unwrap(),"lobby.valve.collider");
+    let topo=m.order().unwrap();for r in m.records(){for d in &r.deps{assert!(topo.iter().position(|v|v==d).unwrap()<topo.iter().position(|v|v==&r.id).unwrap())}}
+    assert_eq!(m.affected(&keys(&["lobby.valve.pose"])).unwrap(),keys(&["lobby.valve.pose","lobby.valve","lobby.valve.collider","lobby.valve.trigger","lobby"]))
+}
+pub fn contract_digests_are_immutable_and_transitive(s:&str){
+    assert_eq!(digest::sha256(b"abc").unwrap(),"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");let m=Manifest::parse(s).unwrap();
+    let mut before=CookPlan::from_manifest(&m).unwrap();before.verify(&m).unwrap();let after=CookPlan::from_manifest(&Manifest::parse(&s.replace("position=2,1,-3;","position=2.1,1,-3;")).unwrap()).unwrap();
+    let mut changed=BTreeSet::new();for(k,obj)in &after.objects{if obj.digest!=before.objects[k].digest{changed.insert(k.clone());}}
+    assert_eq!(changed,m.affected(&keys(&["lobby.valve.pose"])).unwrap());assert_ne!(before.content_digest,after.content_digest);
+    before.objects.get_mut("lobby.valve").unwrap().bytes.push(0);assert_eq!(before.verify(&m).unwrap_err().code,"invalid-artifact")
+}
+pub fn consumers_use_matching_dimensions_linear_colors_and_camera_budget(s:&str){
+    let m=Manifest::parse(s).unwrap();let p=m.box_geometry("lobby.valve").unwrap();assert_eq!(p.center,m.box_geometry("lobby.valve.collider").unwrap().center);assert_eq!(p.full_size(),[0.5,0.5,0.3]);
+    let mat=m.surface("lobby.coral").unwrap();assert_eq!(mat.albedo_srgb,[237,137,97]);assert_eq!(mat.roughness,0.48);assert!(m.surface("lobby.valve").is_err()&&m.box_geometry("lobby.coral").is_err());
+    assert_eq!(m.box_geometry("lobby.target").unwrap().center,[2.,1.,-3.9]);for f in [14,121]{fails(s.replace("fov=68",&format!("fov={}",f)),"out-of-range")}
+    assert_eq!(Manifest::parse(&s.replace("camera=lobby.camera","camera=missing.camera")).unwrap_err().source.as_deref(),Some("src/lobby.aero"))
+}

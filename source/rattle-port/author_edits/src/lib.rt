@@ -1,0 +1,24 @@
+#![dialect(Rust)]
+// Developer-only input. Not imported by any shipping profile.
+use wire::Value;
+use std::path::Path;
+use simulation::adventure::AdventureRules;
+use session_core::rehearsal::Edits;
+fn last<'a>(v:&'a Value,k:&str)->Option<&'a Value>{v.object().ok()?.iter().rev().find(|(name,_)|name==k).map(|(_,v)|v)}
+
+// Generic Value normalization precedes the typed nested rules decoder,
+// exactly at the author file boundary rather than at direct checkpoint ingress.
+pub fn read(path:&Path)->Result<Edits,String>{
+    let bytes=storage::read_capped(path,512000)?;
+    let value=wire::parse_value(&bytes,512000).map_err(|_|"invalid author edits")?;
+    let list=value.list().map_err(|_|"edits must be a list")?;
+    if list.is_empty()||list.len()>100{return Err("expected 1..100 author edits".into());}
+    let mut edits=Edits::new();
+    for e in list{
+        let tick=last(e,"before_tick").and_then(|v|v.u64().ok()).ok_or("missing tick")?;
+        let base=last(e,"expected_revision").and_then(|v|v.u64().ok()).and_then(|v|u32::try_from(v).ok()).ok_or("bad base")?;
+        let rules=AdventureRules::from_value(last(e,"rules").ok_or("missing rules")?).map_err(str::to_string)?;
+        if tick==0||edits.insert(tick,(base,rules)).is_some(){return Err("ambiguous author edit".into());}
+    }
+    Ok(edits)
+}

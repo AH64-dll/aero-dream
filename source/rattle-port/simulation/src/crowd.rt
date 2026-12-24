@@ -1,0 +1,27 @@
+#![dialect(Rust)]
+use crate::{World,Input,Event,Error};
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct Patrol{pub id:u8,pub x_mm:i32,pub z_mm:i32,pub travel_mm:u32,dir:i32}
+#[derive(Clone)] pub struct OccupiedLobby{pub player:World,patrols:Vec<Patrol>,pair_stops:u64}
+impl OccupiedLobby{
+    pub fn new(player:World,count:u8)->Result<Self,&'static str>{
+        if count==0||count>10{return Err("expected 1..10 patrols")}
+        let mut patrols=Vec::new();
+        for id in 0..count{let x=-3300+(id%5) as i32*430;let z=if id<5{-450}else{0};
+            if player.blocks_actor(x,z){return Err("spawn blocked")}
+            patrols.push(Patrol{id,x_mm:x,z_mm:z,travel_mm:0,dir:if id%2==0{1}else{-1}});
+        }Ok(Self{player,patrols,pair_stops:0})
+    }
+    pub fn patrols(&self)->&[Patrol]{&self.patrols}
+    pub fn pair_stops(&self)->u64{self.pair_stops}
+    pub fn step(&mut self,input:Input)->Result<Vec<Event>,Error>{
+        let ev=self.player.step(input)?;let p=self.player.view();
+        for idx in 0..self.patrols.len(){let a=self.patrols[idx]; let x=a.x_mm+13*a.dir;let z=a.z_mm;
+            let near=|xx:i32,zz:i32|(xx-x).abs()<220 && (zz-z).abs()<220;
+            let pair=self.patrols.iter().any(|o|o.id!=a.id&&near(o.x_mm,o.z_mm));
+            if pair{self.pair_stops+=1}
+            if pair || near(p.x_mm,p.z_mm)||self.player.blocks_actor(x,z)|| x < -4000 || x > -1100 {self.patrols[idx].dir=-a.dir}
+            else{self.patrols[idx].x_mm=x;self.patrols[idx].travel_mm=a.travel_mm.saturating_add(13)}
+        }Ok(ev)
+    }
+}

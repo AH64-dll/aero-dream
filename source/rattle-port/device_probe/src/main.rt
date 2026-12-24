@@ -1,0 +1,22 @@
+#![dialect(Rust)]
+// Diagnostic root only; not called by the shipping player. Linux x86-64.
+use presentation::{example_tag,SceneView,PlayerCamera,Shape,Material};
+use platform::{Window,PixelView,Playback};
+#[cfg(target_os="linux")]
+fn probe()->Result<(),String>{
+    let boot=composition::Boot::open(false)?;let mut win=Window::new(320,180)?;let mut renderer=renderer::OfflineRenderer::new(320,180,&boot.root)?;
+    let scene=SceneView{tag:example_tag(),camera:PlayerCamera::new([0.,0.,0.],[0.,0.,-1.],60.),sky:[0.19,0.36,0.55],shapes:vec![Shape::cube("test.icon",[0.,0.,-2.],[1.;3],[102,205,190],Material::Metal)],prompt:None};
+    let frame=renderer.render(&scene)?;frame.require(&scene.tag)?;
+    win.show(PixelView{width:frame.width,height:frame.height,stride:frame.width*4,rgba:&frame.pixels})?;
+    let mut mix=sound::LiveMix::new();mix.emit("t0.chime",0,sound::Timbre::Chime,0.2,20)?;
+    let block=mix.block(0,20)?;let dev=Playback::new()?;dev.queue(&block.pcm)?;let a=dev.queued_bytes();
+    std::thread::sleep(std::time::Duration::from_millis(80));let b=dev.queued_bytes();
+    if a<=b{return Err(format!("audio queue not drained: {a} -> {b}"));}
+    println!("window_submit=true video_driver={} rendered_by={} audio_driver={} queued_then_drained={a}->{b}; physical_monitor_and_audibility=not_assessed",win.driver,renderer.driver,dev.driver);Ok(())
+}
+fn main(){
+    #[cfg(target_os="linux")]
+    if let Err(msg)=probe(){eprintln!("{msg}");std::process::exit(1);}
+    #[cfg(not(target_os="linux"))]
+    std::process::exit(2);
+}

@@ -1,0 +1,47 @@
+#![dialect(Rust)]
+use crate::{Base,run,hits};use simulation::adventure::{parse_adventure_input,replay_adventure,Adventure,AdventureInput as I};
+pub fn public_route_crosses_three_verses_and_preserves_reward(b:&Base){assert_eq!(b.route.len(),1331);let mut a=b.game();let first=replay_adventure(&mut a,&b.route).unwrap();assert_eq!(a.view().area,"broken-sky");assert_eq!(a.view().stamps,1);
+ for(k,n)in [("stamp",1),("valve",3),("memory",6),("open",3),("hit",8)]{assert_eq!(hits(&first,k),n)}let open=first.iter().position(|e|e.kind=="open").unwrap();assert_eq!(hits(&first[..open],"unmade"),5);
+ let mut r=b.game();let mut second=Vec::new();for xs in b.route.chunks(121){second.extend(replay_adventure(&mut r,xs).unwrap());r=b.reload(&r)}assert_eq!(first,second);assert_eq!(a.checkpoint().unwrap(),r.checkpoint().unwrap())
+}
+pub fn input_and_save_negative_no_injected_state(b:&Base){for s in ["1,0,0,0,warp","1,0,0,0,force-victory","1,0,0,0,attack+attack","2,0,0,0,interact","1,0,2,0,interact"]{assert!(parse_adventure_input(&format!("tick,side,forward,turn,action\n{s}\n")).is_err())}
+ let txt=String::from_utf8(b.game().checkpoint().unwrap()).unwrap();for(p,q)in [("\"hp\":3","\"hp\":0"),("\"area\":0","\"area\":5"),("\"schema\":3","\"schema\":9")]{assert!(Adventure::restore(&b.assets,txt.replace(p,q).as_bytes()).is_err())}}
+pub fn reachable_water_goes_under_and_returns_above_visible_waterplane_and_restores(b:&Base){let frames=parse_adventure_input(std::str::from_utf8(b.root.view("fixtures/gameplay/adventure/pool-normal.csv").unwrap()).unwrap()).unwrap();
+ let mut a=b.game();let mut trace=Vec::new();let mut under=false;for(j,i)in frames.iter().enumerate(){trace.extend(a.step(*i).unwrap());let v=a.view();if v.submerged{assert!(v.eye_y_mm< -220&&v.swimming);under=true}if j==84{assert_eq!(b.reload(&a).view(),v)}}
+ assert!(under);assert!(!a.view().submerged);assert_eq!(hits(&trace,"submerge"),1);assert_eq!(hits(&trace,"surface"),1)}
+pub fn airborne_glide_and_ground_slide_change_real_displacement_not_input_only(b:&Base){let mut a=b.game();let mut g=b.game();for t in 0..17{let i=I{jump:t==0,..I::default()};a.step(i).unwrap();g.step(I{glide:true,..i}).unwrap();}assert!(g.view().y_mm>a.view().y_mm);let mut c=b.game();let e=c.step(I{slide:true,..I::default()}).unwrap();assert_eq!(c.view().z_mm,-200);assert!(hits(&e,"slide")>0)}
+pub fn blinded_input_with_author_change_visible_on_next_window_only(b:&Base){
+ let mut a=b.game();let mut old=false;let mut new=false;'outer:for &i in &b.route{for e in a.step(i).unwrap(){if e.kind!="open"{continue}
+ let(rev,r)=a.active_rules();let mut r=r.clone();r.open_ticks=[25;3];a.commit_rules(rev,r).unwrap();let deadline=e.tick+e.value as u64;
+ for t in e.tick+1..=deadline{let output=a.step(I::default()).unwrap();if t==deadline{assert!(hits(&output,"closed")>0);old=true}else{assert!(a.view().open)}}
+ run(&mut a,I{side:-1,..I::default()},40);for n in 0..5{a.step(I{tune:true,..I::default()}).unwrap();if n<4{run(&mut a,I{side:1,..I::default()},10);}}
+ assert!(a.view().open);for _ in 0..24{a.step(I::default()).unwrap();assert!(a.view().open)}assert!(hits(&a.step(I::default()).unwrap(),"closed")>0);new=true;break 'outer
+ }}assert!(old&&new)
+}
+pub fn author_radius_and_failed_update_are_atomic(b:&Base){let mut a=b.game();run(&mut a,I{side:1,..I::default()},20);run(&mut a,I{forward:1,..I::default()},12);
+ let key=I{interact:true,..I::default()};assert!(hits(&a.step(key).unwrap(),"out-of-range")>0);let(rev,r)=a.active_rules();let mut good=r.clone();good.use_radius_mm=850;let mut bad=good.clone();bad.slam_warn_tick=bad.slam_impact_tick;
+ let before=a.checkpoint().unwrap();assert!(a.commit_rules(rev,bad).is_err());assert_eq!(before,a.checkpoint().unwrap());assert_eq!(a.commit_rules(rev,good.clone()),Ok(2));
+ assert!(hits(&a.step(key).unwrap(),"valve")>0);let before=a.checkpoint().unwrap();assert_eq!(a.commit_rules(rev,good),Err("stale-rules"));assert_eq!(before,a.checkpoint().unwrap())}
+pub fn placed_trigger_agrees_with_scene_and_round_trip(b:&Base){let mut a=b.game();let(rev,r)=a.active_rules();let mut r=r.clone();r.placements.insert("desk".into(),[0,0]);assert!(a.commit_rules(rev,r.clone()).is_err());r.placements.clear();r.placements.insert("east-valve".into(),[0,-200]);a.commit_rules(rev,r).unwrap();let mut r=b.reload(&a);
+ assert_eq!(r.objects().iter().find(|o|o.id=="east-valve").unwrap().center,[0,750,-200]);assert!(r.step(I{interact:true,..I::default()}).unwrap().iter().any(|e|e.kind=="valve"&&e.subject=="east-valve"))}
+pub fn lullaby_hints_and_contacts_follow_physical_windows(b:&Base){
+ let mut bell=b.at(563);let state=bell.checkpoint().unwrap();assert_eq!(bell.lullaby_cue().unwrap().tune_target.as_deref(),Some("bell"));assert_eq!(bell.checkpoint().unwrap(),state);assert!(bell.step(b.route[563]).unwrap().iter().any(|e|e.kind=="unmade"&&e.subject=="bell"));assert_eq!(bell.lullaby_cue().unwrap().tune_target,None);assert_eq!(bell.lullaby_cue().unwrap().regather_ticks,Some(300));assert_eq!(hits(&bell.step(b.route[564]).unwrap(),"unmade"),0);
+ assert!(!b.at(596).lullaby_cue().unwrap().slam_warning);let warn=b.at(597);assert!(warn.lullaby_cue().unwrap().slam_warning);assert_eq!(warn.lullaby_cue(),b.reload(&warn).lullaby_cue());assert!(!b.at(612).lullaby_cue().unwrap().slam_warning);
+ let ready=b.at(658);assert!(ready.lullaby_cue().unwrap().strike_aligned);
+ for(offset,expected)in[(-1,"hit"),(0,"guard"),(1,"guard")]{let mut a=b.reload(&ready);let left=a.lullaby_cue().unwrap().open_ticks.unwrap() as i64;let start=left+offset-a.active_rules().1.hit_begin as i64;let mut v=Vec::new();
+  for j in 1..=start+20{v.extend(a.step(I{attack:j==start,..I::default()}).unwrap().into_iter().filter(|e|matches!(e.kind.as_str(),"hit"|"guard"|"miss")))}assert_eq!(v.len(),1);assert_eq!(v[0].kind,expected);assert_eq!(v[0].tick,(ready.tick() as i64+left+offset) as u64)}
+ for interrupt in [false,true]{let mut a=b.reload(&ready);let mut misses=Vec::new();for n in 0..24{for e in a.step(I{attack:n==0,turn:(n==0) as i8,interrupt:interrupt&&n==2,..I::default()}).unwrap(){assert!(!matches!(e.kind.as_str(),"hit"|"guard"));if e.kind=="miss"{misses.push(e.tick)}}}assert_eq!(misses,if interrupt{vec![]}else{vec![666]})}
+}
+pub fn every_opening_expires_on_its_pinned_tick(b:&Base){let mut a=b.game();let mut seen=0;for &i in &b.route{for e in a.step(i).unwrap(){if e.kind!="open"{continue}seen+=1;let mut q=b.reload(&a);for left in (1..=e.value as u64).rev(){assert_eq!(q.lullaby_cue().unwrap().open_ticks,Some(left));assert_eq!(hits(&q.step(I::default()).unwrap(),"closed")>0,left==1)}assert!(!q.view().open)}}assert_eq!(seen,3)}
+pub fn movement_glide_dash_corners_ceiling_water_and_stepclock_invariance(b:&Base){
+ let mut corner=b.game();for _ in 0..80{corner.step(I{forward:1,side:-1,dash:true,..I::default()}).unwrap();let v=corner.view();assert!((-3800..=3800).contains(&v.x_mm));assert!((-6000..=500).contains(&v.z_mm));}
+ let mut fall=b.game();let mut glide=b.game();fall.step(I{jump:true,..I::default()}).unwrap();glide.step(I{jump:true,glide:true,..I::default()}).unwrap();
+ run(&mut fall,I::default(),18);run(&mut glide,I{glide:true,..I::default()},18);assert!(glide.view().y_mm>fall.view().y_mm);
+ let mut swim=b.game();let mut e=run(&mut swim,I{side:1,forward:1,..I::default()},42);assert!(swim.view().swimming);
+ e.extend(run(&mut swim,I{dive:true,..I::default()},20));assert!(swim.view().submerged);e.extend(run(&mut swim,I{jump:true,..I::default()},25));assert!(!swim.view().submerged);e.extend(run(&mut swim,I{side:-1,..I::default()},20));assert!(!swim.view().swimming&&swim.view().y_mm>=0);for k in ["enter-water","submerge","surface","leave-water"]{assert_eq!(hits(&e,k),1)}
+ let mut lab=b.at(244);assert_eq!(lab.view().area,"dream-lab");let mut flipped=false;for n in 0..80{let ev=lab.step(if n==0{b.route[244]}else{I::default()}).unwrap();flipped|=hits(&ev,"gravity")>0;if lab.view().upside_down&&lab.view().y_mm==3200{break}}
+ assert!(flipped&&lab.view().upside_down&&lab.view().y_mm==3200);assert!(hits(&lab.step(I{jump:true,..I::default()}).unwrap(),"jump")>0);assert!(lab.view().y_mm<3200);
+ let mut first=b.game();let ev=replay_adventure(&mut first,&b.route).unwrap();let ck=first.checkpoint().unwrap();for fps in [15u64,30,144]{let mut a=b.game();let mut tr=Vec::new();let mut tick=0;let mut acc=0;
+ while tick<b.route.len(){acc+=60;let steps=(acc/fps) as usize;acc%=fps;for _ in 0..steps.min(b.route.len()-tick){tr.extend(a.step(b.route[tick]).unwrap());tick+=1}}
+ assert_eq!(a.checkpoint().unwrap(),ck);assert_eq!(tr,ev)}
+}

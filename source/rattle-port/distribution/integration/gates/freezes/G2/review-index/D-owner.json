@@ -1,0 +1,18 @@
+{
+  "gate": "G2",
+  "candidate": "007709b6b19dc201563b3cd99b29a98d60af71c8",
+  "seat": "D",
+  "by": "D",
+  "verdict": "accept",
+  "kind": "index of local owner/independent review; not digital signatures",
+  "evidence": [
+    {
+      "path": "evidence/D-exact-007709b.log",
+      "sha256": "49bd67ed7cc83e4ea47026037286e77040b23b8025109c61ad719b0b76246541"
+    },
+    {
+      "path": "evidence/D-exact-007709b-continued.log",
+      "sha256": "9023a5a8c41007e43b883f3f0fceac7858de25ef83c278628a4cd2e17f000923"
+    }
+  ]
+}

@@ -1,0 +1,77 @@
+candidate=cda9dd5a1bf43efbffd908a764a8ed46788dc269
+   Compiling aero-contracts v0.1.0 (/tmp/b-g1-snap.GuEMZh/contracts)
+   Compiling aero-content v0.1.0 (/tmp/b-g1-snap.GuEMZh/content)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.81s
+     Running unittests src/lib.rs (/tmp/b-g0-replay.3dKJ6T/target/debug/deps/aero_content-66bb0fe76d84bee8)
+
+running 2 tests
+test art::actual_asset_values ... ok
+test shared_probe ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/aero-cook.rs (/tmp/b-g0-replay.3dKJ6T/target/debug/deps/aero_cook-60f04e65f74a8564)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cache.rs (/tmp/b-g0-replay.3dKJ6T/target/debug/deps/cache-ded61cb09391b41e)
+
+running 3 tests
+test concurrent_identical_builds_publish_only_complete_artifacts ... ok
+test export_ignores_unrelated_files_and_can_boot_without_any_source ... ok
+test canceled_bad_and_repaired_cache_leave_good_digest_usable ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/cells.rs (/tmp/b-g0-replay.3dKJ6T/target/debug/deps/cells-0282640c497536ba)
+
+running 2 tests
+test tamper_or_pressure_retains_current_live_content ... ok
+test live_ref_survives_eviction_and_reloads_new_generation ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/manifest.rs (/tmp/b-g0-replay.3dKJ6T/target/debug/deps/manifest-65eb0727fb38aa8f)
+
+running 6 tests
+test consumers_use_matching_dimensions_linear_colors_and_camera_budget ... ok
+test spatial_temporal_and_source_vectors ... ok
+test roundtrip_permuted_source_order_and_key_order ... ok
+test rejects_missing_duplicate_cyclic_nonfinite_and_license ... ok
+test rejects_malformed_and_crossed_resources ... ok
+test contract_digests_are_immutable_and_transitive ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/overlay.rs (/tmp/b-g0-replay.3dKJ6T/target/debug/deps/overlay-db43707fb7785a66)
+
+running 2 tests
+test late_failure_never_leaks_early_field_and_can_recover ... ok
+test atomic_rollback_promotion_and_conflict ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+   Doc-tests aero_content
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.03s
+first digest=df5ccfb98673b791e87acef8ca20e7096aff3c9a8cb9e55167189a2f76729ff3 hits=0 written=31 repaired=0 payload_write_bytes=11723 existing_checked_bytes=0 unchanged digest=df5ccfb98673b791e87acef8ca20e7096aff3c9a8cb9e55167189a2f76729ff3 hits=31 written=0 repaired=0 payload_write_bytes=0 existing_checked_bytes=11723 move_valve digest=981dd043cb89bf10c50b9d5db3dfd4b6ccd5308efd25f2df855fca3e14ecaa5a hits=26 written=5 repaired=0 payload_write_bytes=3367 existing_checked_bytes=8358 objects ['lobby', 'lobby.valve', 'lobby.valve.collider', 'lobby.valve.pose', 'lobby.valve.trigger']
+   Compiling aero-contracts v0.1.0 (/tmp/b-g1-snap.GuEMZh/contracts)
+   Compiling aero-app v0.1.0 (/tmp/b-g1-snap.GuEMZh/app)
+   Compiling aero-content v0.1.0 (/tmp/b-g1-snap.GuEMZh/content)
+   Compiling aero-presentation v0.1.0 (/tmp/b-g1-snap.GuEMZh/presentation)
+   Compiling aero-simulation v0.1.0 (/tmp/b-g1-snap.GuEMZh/simulation)
+   Compiling aero-kernel v0.1.0 (/tmp/b-g1-snap.GuEMZh/kernel)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.43s
+offscreen readback: Mesa / llvmpipe (LLVM 19.1.7, 256 bits) / 4.5 (Core Profile) Mesa 25.0.7-2+deb13u1 640x360 at tick 16
+{"event_count":15,"hash":"56c86320d78c91c99addeca1201fd29eda65d6cff57470d944a9bbec15328270","hp":29,"mode":"ordinary scripted input (not independent discovery)","tick":95,"valve":true,"x_mm":2000,"z_mm":-3000}
+offscreen readback: Mesa / llvmpipe (LLVM 19.1.7, 256 bits) / 4.5 (Core Profile) Mesa 25.0.7-2+deb13u1 640x360 at tick 58
+{"event_count":15,"hash":"56c86320d78c91c99addeca1201fd29eda65d6cff57470d944a9bbec15328270","hp":29,"mode":"ordinary scripted input (not independent discovery)","tick":95,"valve":true,"x_mm":2000,"z_mm":-3000}
+offscreen readback: Mesa / llvmpipe (LLVM 19.1.7, 256 bits) / 4.5 (Core Profile) Mesa 25.0.7-2+deb13u1 640x360 at tick 68
+{"event_count":15,"hash":"56c86320d78c91c99addeca1201fd29eda65d6cff57470d944a9bbec15328270","hp":29,"mode":"ordinary scripted input (not independent discovery)","tick":95,"valve":true,"x_mm":2000,"z_mm":-3000}
+PASS same authoritative trace three distinct expected 640x360 PPM captures e8591a20855241802e3f4d4ec2e152a134103c8aa31191eb654a2a93889ceba7 fa4e2e1bc93467fe141497bb1bebd6bceddfaee46758d69946bef389c863eef5 bb24bde5884e7670adc158de7e041483a4eff2cb44dfa44ab25b3b08c0548a29

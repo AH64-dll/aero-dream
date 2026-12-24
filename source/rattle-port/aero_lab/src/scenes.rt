@@ -1,0 +1,102 @@
+#![dialect(Rust)]
+// Local scene authoring: private stdio, immutable disk generations, bounded input.
+// No campaign construction, save slots, simulation, renderer or OS input in this module.
+use std::{fs,io::{self,BufRead,Write},path::{Path,PathBuf}};
+use content::Manifest;
+use scene::document::{Document,LIMIT,BLANK,keys,field};
+use wire::Value as V;
+use presentation::{FrameTag,SceneView,LightingPreset,meshes::CpuMesh};
+use scene::document::{AuthoredAir,AuthoredLighting};
+type R<T>=Result<T,String>;
+const LINE:usize=LIMIT+32768;
+const SAVE_LIMIT:usize=LIMIT+4096;
+fn unpack(value:V,catalog:&str)->R<(V,bool)>{
+ if field(&value,"format")?.text().map_err(|_|"invalid scene format")?=="aero-scene"{
+    // Pre-envelope generations remain readable. Explicit save writes a sealed new generation.
+    return Ok((value,true))
+ }
+ keys(&value,&["format","version","catalog_sha256","document"])?;
+ if field(&value,"format")?.text().ok()!=Some("aero-scene-save")||
+    field(&value,"version")?.u64().ok()!=Some(1){return Err("unsupported scene save envelope".into())}
+ if field(&value,"catalog_sha256")?.text().ok()!=Some(catalog){
+    return Err("scene catalog mismatch: reopen with the original catalog; no relink was performed".into())
+ }
+ Ok((field(&value,"document")?.clone(),false))
+}
+fn render_limit()->usize{if std::env::var("AERO_STUDY_RESOLUTION").as_deref()==Ok("1080"){4*1024*1024}else{1024*1024}}
+fn response_limit()->usize{2*render_limit()+1024*1024}
+fn s(x:&str)->V{V::Text(x.into())}fn n(x:u64)->V{V::Number(x.to_string())}
+fn obj(k:Vec<(&str,V)>)->V{V::Object(k.into_iter().map(|(k,v)|(k.to_owned(),v)).collect())}
+pub fn selected()->bool{std::env::args_os().nth(1).is_some_and(|v|v=="--scene")}
+fn path(dir:&Path,g:u64)->PathBuf{dir.join(format!("scene-{g:020}.json"))}
+fn newest(dir:&Path)->R<u64>{let mut head=0;for r in fs::read_dir(dir).map_err(|e|e.to_string())?{
+ let item=r.map_err(|e|e.to_string())?;let name=item.file_name();let Some(id)=name.to_str().and_then(|x|x.strip_prefix("scene-")).and_then(|x|x.strip_suffix(".json"))else{continue};
+ if id.len()!=20||!id.bytes().all(|b|b.is_ascii_digit()){return Err("malformed scene generation filename".into())}
+ let generation=id.parse::<u64>().map_err(|_|"invalid scene generation")?;if generation==0||!item.file_type().map_err(|e|e.to_string())?.is_file(){return Err("invalid scene generation".into())}head=head.max(generation);
+ }Ok(head)}
+fn blank()->R<V>{wire::parse(BLANK.as_bytes(),LIMIT).map_err(|_|"bad blank".into())}
+fn revision(v:&V)->R<u64>{field(v,"base")?.u64().map_err(|_|"bad base revision".into())}
+struct State{dir:PathBuf,disk:u64,revision:u64,value:V,undo:Vec<V>,catalog:String,legacy:bool}
+impl State{
+ fn open(dir:PathBuf,m:&Manifest)->R<Self>{let disk=newest(&dir)?;
+ let mut identity=b"aero-scene-catalog-v1\0".to_vec();identity.extend_from_slice(m.encode().as_bytes());let catalog=composition::hash(&identity)?;
+ let (value,legacy)=if disk==0{(blank()?,false)}else{
+    let data=storage::read_capped(&path(&dir,disk),SAVE_LIMIT as u64)?;
+    unpack(wire::parse(&data,SAVE_LIMIT).map_err(|_|"invalid stored scene")?,&catalog)?
+ };wire::encode(&value,LIMIT).map_err(|_|"scene too large")?;Document::read(&value,m)?;
+ Ok(Self{dir,disk,revision:1,value,undo:Vec::new(),catalog,legacy})}
+ fn info(&self)->V{obj(vec![("document",self.value.clone()),("generation",n(self.disk)),("catalog_sha256",s(&self.catalog)),
+     ("catalog_binding",s(if self.disk==0{"not-yet-saved"}else if self.legacy{"legacy-unpinned"}else{"pinned"}))])}
+ fn change(&mut self,new:V,m:&Manifest)->R<V>{wire::encode(&new,LIMIT).map_err(|_|"scene too large")?;Document::read(&new,m)?;
+ let next=self.revision.checked_add(1).ok_or("revision exhausted")?;if self.undo.len()>=16{self.undo.remove(0);}self.undo.push(std::mem::replace(&mut self.value,new));self.revision=next;Ok(self.info())}
+ fn dispatch(&mut self,v:&V,m:&Manifest,res:&composition::ReleaseResources,preview:&mut impl FnMut(&SceneView,LightingPreset,Option<AuthoredAir>,Option<&presentation::water::Field>,&[CpuMesh],&AuthoredLighting,&resources::Root)->R<(Vec<u8>,bool)>)->R<V>{
+ let op=field(v,"op")?.text().map_err(|_|"invalid command")?;
+ match op{"info"=>{keys(v,&["op"])?;return Ok(self.info())},"catalog"=>{keys(v,&["op"])?;return Ok(V::List(m.records().filter(|r|matches!(r.kind,content::Kind::Material|content::Kind::Clip|content::Kind::Collider)).map(|r|obj(vec![("kind",s(r.kind.name())),("id",s(&r.id))])).collect()))},_=>{}}
+ if revision(v)?!=self.revision{return Err("stale scene revision; reload first".into())}
+ match op{
+ "blank"=>{keys(v,&["op","base"])?;self.change(blank()?,m)},
+ "open"=>{keys(v,&["op","base","document"])?;let (value,_)=unpack(field(v,"document")?.clone(),&self.catalog)?;self.change(value,m)},
+ "edit"=>{keys(v,&["op","base","document"])?;self.change(field(v,"document")?.clone(),m)},
+ "undo"=>{keys(v,&["op","base"])?;let next=self.revision.checked_add(1).ok_or("revision exhausted")?;
+ self.value=self.undo.pop().ok_or("nothing to undo")?;self.revision=next;Ok(self.info())},
+ "save"=>{keys(v,&["op","base"])?;if newest(&self.dir)?!=self.disk{return Err("scene generation changed on disk; reopen workspace".into())}
+ let next=self.disk.checked_add(1).ok_or("generation exhausted")?;let rev=self.revision.checked_add(1).ok_or("revision exhausted")?;
+ let raw=wire::encode(&obj(vec![("format",s("aero-scene-save")),("version",n(1)),
+    ("catalog_sha256",s(&self.catalog)),("document",self.value.clone())]),SAVE_LIMIT).map_err(|_|"scene save too large")?;
+ let published=storage::write_save_new(&path(&self.dir,next),&raw,&res.ids.session)?;self.disk=next;self.revision=rev;self.legacy=false;
+ Ok(obj(vec![("generation",n(next)),("catalog_binding",s("pinned")),("cleanup_warning",published.cleanup_warning.map_or(V::Null,V::Text)),("sync_warning",published.directory_sync_warning.map_or(V::Null,V::Text))]))},
+ "preview"=>{keys(v,&["op","base","tick","reduced","document"])?;let tick=u32::try_from(field(v,"tick")?.u64().map_err(|_|"invalid tick")?).map_err(|_|"invalid tick")?;
+ let reduced=field(v,"reduced")?.boolean().map_err(|_|"invalid reduced motion")?;let candidate=v.field("document").map_err(|_|"duplicate document")?.unwrap_or(&self.value);let d=Document::read(candidate,m)?;let raw=wire::encode(candidate,LIMIT).map_err(|_|"scene too large")?;
+ let mut domain=b"aero-visual-scene-v1\0".to_vec();domain.extend_from_slice(&wire::encode(&V::List(vec![s(&m.encode()),s(std::str::from_utf8(&raw).map_err(|_|"bad encoding")?)]),32*1024*1024).map_err(|_|"preview inputs too large")?);
+ let tag=FrameTag{session:res.ids.session.clone(),build:res.ids.image.clone(),content:composition::hash(&domain)?,rule:"none.visual-only".into(),shader:res.ids.presentation.clone(),camera:"authored".into(),generation:self.revision,tick:if reduced{0}else{u64::from(tick)},frame:1};
+ let view=d.view(tag,tick,reduced)?;let water=d.water(tick,reduced)?;let (bytes,optics_snapshot_ready)=preview(&view,d.light,d.air,water.as_ref(),&d.meshes_at(tick,reduced)?,&d.lighting,&res.root)?;if bytes.len()>render_limit(){return Err("preview too large".into())}
+ let ascii=b"0123456789abcdef";let mut hex=String::with_capacity(bytes.len()*2);for b in bytes{hex.push(ascii[usize::from(b>>4)]as char);hex.push(ascii[usize::from(b&15)]as char)}
+ let mut rows=vec![("origin",s("offscreen")),("ppm_hex",s(&hex)),("optics_snapshot_ready",V::Bool(optics_snapshot_ready))];
+ if let Some(field)=water{
+    let w=field.stats;let f=|x:f32|V::Number(x.to_string());
+    let k=|x:u32|n(u64::from(x));
+    rows.push(("water",obj(vec![("tick",k(w.tick)),("entries",k(w.entries)),("wake_steps",k(w.wake_steps)),("active",k(w.active)),("peak_m",f(w.peak)),("rms_m",f(w.rms)),("edge_rms_m",f(w.edge_rms)),("energy_center_xz",V::List(vec![f(w.center[0]),f(w.center[1])]))])));
+ }
+ Ok(obj(rows))},
+ _=>Err("unknown scene operation".into())}
+ }
+}
+// Consume, but never retain, the rest of an oversized line. A subsequent request starts clean.
+fn line(reader:&mut impl BufRead)->R<Option<Option<Vec<u8>>>>{
+ let mut bytes=Vec::new();let mut too_big=false;let mut seen=false;
+ loop{let buf=reader.fill_buf().map_err(|e|e.to_string())?;if buf.is_empty(){return Ok(if seen{Some(if too_big{None}else{Some(bytes)})}else{None})}
+ seen=true;let nl=buf.iter().position(|&c|c==b'\n');let count=nl.unwrap_or(buf.len());if !too_big{if count>LINE-bytes.len(){too_big=true;bytes.clear()}else{bytes.extend_from_slice(&buf[..count])}}
+ reader.consume(count+usize::from(nl.is_some()));if nl.is_some(){return Ok(Some(if too_big{None}else{Some(bytes)}))}
+ }}
+pub fn serve(graphics:bool,mut preview:impl FnMut(&SceneView,LightingPreset,Option<AuthoredAir>,Option<&presentation::water::Field>,&[CpuMesh],&AuthoredLighting,&resources::Root)->R<(Vec<u8>,bool)>)->R<()>{
+ let mut args=std::env::args_os().skip(2);let dir=PathBuf::from(args.next().ok_or("--scene requires an existing workspace directory")?).canonicalize().map_err(|e|e.to_string())?;
+ let catalog=args.next();let catalog=if let Some(arg)=catalog{if arg!="--catalog"{return Err("expected --catalog PATH".into())}Some(PathBuf::from(args.next().ok_or("missing catalog path")?))}else{None};
+ if args.next().is_some(){return Err("unexpected arguments".into())}let release=composition::ReleaseResources::scene(catalog.is_none(),graphics)?;
+ let source=if let Some(path)=catalog{storage::read_capped(&path,content::MAX_BYTES as u64)?}else{release.root.read("fixtures/content/src/lobby.aero").map_err(|_|"missing default catalog")?};
+ let m=Manifest::parse(std::str::from_utf8(&source).map_err(|_|"invalid catalog encoding")?).map_err(|e|e.to_string())?;
+ let mut st=State::open(dir,&m)?;let stdin=io::stdin();let mut read=stdin.lock();let stdout=io::stdout();let mut write=stdout.lock();
+ while let Some(raw)=line(&mut read)?{let response=match raw{Some(b)=>wire::parse(&b,LINE).map_err(|_|String::from("invalid JSON")).and_then(|v|st.dispatch(&v,&m,&release,&mut preview)),None=>Err("request too large".into())};
+ let envelope=match response{Ok(value)=>obj(vec![("ok",V::Bool(true)),("revision",n(st.revision)),("result",value)]),Err(e)=>obj(vec![("ok",V::Bool(false)),("revision",n(st.revision)),("error",s(&e))])};
+ let line=wire::encode(&envelope,response_limit()).map_err(|_|"response too large")?;write.write_all(&line).and_then(|_|write.write_all(b"\n")).and_then(|_|write.flush()).map_err(|e|e.to_string())?;
+ }Ok(())
+}

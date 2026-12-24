@@ -1,0 +1,1 @@
+{"status": "pass", "scope": "fixed normal-input playback, not discovery or terminal outcome oracle", "expect": "pixels", "requests_each": 95}

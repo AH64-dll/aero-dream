@@ -1,0 +1,20 @@
+{
+  "albedo": "garden-stack.png",
+  "axis": "Y",
+  "grid": [
+    4,
+    1
+  ],
+  "half_m": [
+    0.48,
+    0.24,
+    0.48
+  ],
+  "schema": 1,
+  "slice_order": "left-to-right-bottom-to-top",
+  "step_m": 0.12,
+  "tile_px": [
+    16,
+    16
+  ]
+}

@@ -1,0 +1,270 @@
+#![dialect(Rust)]
+// Standalone authoring values. No world state, player commands, clocks, or filesystem.
+use std::collections::{BTreeMap,BTreeSet};
+use content::{Manifest,Kind};
+use presentation::{FrameTag,SceneView,PlayerCamera,Shape,Material,MeshKind,LightingPreset,lighting_for_zone,V3};
+use wire::Value as V;
+use presentation::meshes::CpuMesh;
+type R<T>=Result<T,String>;
+// Encoded visual documents contain compact hex geometry; actual vertex/index bytes retain independent 2 MiB GPU cap.
+pub const LIMIT:usize=2*1024*1024;
+pub const BLANK:&str=r#"{"format":"aero-scene","version":2,"id":"untitled","camera":{"eye":[3,2,5],"target":[0,0,0],"fov":60},"environment":{"sky":[0.13,0.19,0.24]},"lights":{"sun_direction":[-0.4,-1,-0.5],"sun_color":[255,234,207],"sun_intensity":1.5,"ambient_color":[215,230,243],"ambient_intensity":0.6},"templates":[],"objects":[]}"#;
+fn err(s:&str)->String{s.to_owned()}
+pub fn keys(v:&V,allowed:&[&str])->R<()>{
+ let mut seen=BTreeSet::new();for (k,_) in v.object().map_err(|_|err("expected object"))? {
+  if !allowed.contains(&k.as_str()){return Err(format!("unknown field: {k}"))}
+  if !seen.insert(k.as_str()){return Err(format!("duplicate field: {k}"))}
+ } Ok(())
+}
+pub fn field<'a>(v:&'a V,k:&str)->R<&'a V>{v.required(k).map_err(|_|format!("missing or duplicate field: {k}"))}
+pub(crate) fn opt<'a>(v:&'a V,k:&str)->R<Option<&'a V>>{v.field(k).map_err(|_|format!("duplicate field: {k}"))}
+fn string(v:&V)->R<&str>{v.text().map_err(|_|err("expected string"))}
+pub(crate) fn ident(v:&V)->R<String>{let s=string(v)?;if s.is_empty()||s.len()>64||!s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'_'|b'-')){return Err(err("invalid id"))}Ok(s.into())}
+pub(crate) fn list(v:&V,max:usize)->R<&[V]>{let x=v.list().map_err(|_|err("expected array"))?;if x.len()>max{return Err(err("too many items"))}Ok(x)}
+fn number(v:&V,min:f32,max:f32)->R<f32>{let x=v.f64().map_err(|_|err("finite number required"))?;let f=x as f32;if !f.is_finite()||f<min||f>max{return Err(err("number out of range"))}Ok(f)}
+pub(crate) fn vecn<const N:usize>(v:&V,min:f32,max:f32)->R<[f32;N]>{let xs=list(v,N)?;if xs.len()!=N{return Err(err("incorrect vector length"))}let mut out=[0.0;N];for(i,x)in xs.iter().enumerate(){out[i]=number(x,min,max)?}Ok(out)}
+pub(crate) fn rgb(v:&V)->R<[u8;3]>{let xs=list(v,3)?;if xs.len()!=3{return Err(err("expected RGB"))}let mut out=[0u8;3];for(i,x)in xs.iter().enumerate(){out[i]=u8::try_from(x.u64().map_err(|_|err("expected color byte"))?).map_err(|_|err("invalid color byte"))?} Ok(out)}
+fn quat(v:&V)->R<[f32;4]>{let q=vecn::<4>(v,-1.0,1.0)?;let d=q.iter().map(|x|x*x).sum::<f32>();if (d-1.0).abs()>0.00005{return Err(err("unit quaternion required"))}Ok(q)}
+fn mul(a:[f32;4],b:[f32;4])->[f32;4]{
+ [a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1],a[3]*b[1]-a[0]*b[2]+a[1]*b[3]+a[2]*b[0],a[3]*b[2]+a[0]*b[1]-a[1]*b[0]+a[2]*b[3],a[3]*b[3]-a[0]*b[0]-a[1]*b[1]-a[2]*b[2]]
+}
+fn compose(a:[f32;4],b:[f32;4])->[f32;4]{let mut q=mul(a,b);let d=q.iter().map(|x|x*x).sum::<f32>().sqrt();for x in &mut q{*x/=d;}q}
+fn rotate(q:[f32;4],v:V3)->V3{let r=mul(mul(q,[v[0],v[1],v[2],0.0]),[-q[0],-q[1],-q[2],q[3]]);[r[0],r[1],r[2]]}
+fn add(a:V3,b:V3)->V3{[a[0]+b[0],a[1]+b[1],a[2]+b[2]]}
+#[derive(Clone)]struct Style{mesh:MeshKind,mat:Material,color:[u8;3],roughness:f32}
+fn style(v:&V,m:&Manifest,mesh_ids:&BTreeMap<String,u8>)->R<Style>{
+ let mesh_name=string(field(v,"mesh")?)?;
+ let mesh=if let Some(id)=mesh_name.strip_prefix("custom:"){MeshKind::Authored(*mesh_ids.get(id).ok_or("unresolved custom mesh")?)}else{match mesh_name{"box"=>MeshKind::Box,"sphere"=>MeshKind::Sphere,"bevel"=>MeshKind::Bevel,"ring"=>MeshKind::Ring,"spindle"=>MeshKind::Spindle,"tube"=>MeshKind::Tube,"arc"=>MeshKind::Arc,"vault"=>MeshKind::Vault,"dome"=>MeshKind::Dome,"meadow"=>MeshKind::Meadow,"leaf-cluster"=>MeshKind::LeafCluster,"span"=>MeshKind::Span,"y-column"=>MeshKind::YColumn,"train-nose"=>MeshKind::TrainNose,"dome-refined"=>MeshKind::RefinedDome,"span-refined"=>MeshKind::RefinedSpan,"train-nose-refined"=>MeshKind::RefinedTrainNose,"meadow-refined"=>MeshKind::RefinedMeadow,_=>return Err(err("unknown mesh"))}};
+ let mat=match string(field(v,"finish")?)?{"matte"=>Material::Matte,"tile"=>Material::Tile,"metal"=>Material::Metal,"glow"=>Material::Glow,"filter-glass"=>Material::FilteredGlass,"frosted-glass"=>Material::FrostedGlass,"tinted-mirror"=>Material::CoatedMirror,"silvered-glass"=>Material::SilverGlass,"glass"=>Material::Glass,"low-e-glass"=>Material::LowEGlass,"opal-glass"=>Material::OpalGlass,"grass"=>Material::Grass,"caustic"=>Material::Caustic,"fur"=>Material::Fur,"foliage"=>Material::Foliage,"wind-blades"=>Material::WindBlades,"pearlescent"=>Material::Pearl,"wet-porcelain"=>Material::WetPorcelain,"laminated-glass"=>Material::LaminatedGlazing,"paper-screen"=>Material::PaperScreen,_=>return Err(err("unknown finish"))};
+ let id=ident(field(v,"material")?)?;let s=m.surface(&id).map_err(|e|e.to_string())?;Ok(Style{mesh,mat,color:opt(v,"tint_srgb")?.map(rgb).transpose()?.unwrap_or(s.albedo_srgb),roughness:opt(v,"surface_roughness")?.map(|q|number(q,0.04,1.)).transpose()?.unwrap_or(s.roughness)})
+}
+// Relative quaternion pose keys; shortest-arc SLERP, random-access and reduced motion.
+type Quat=[f32;4];
+fn shortest_rotation(a:Quat,mut b:Quat,t:f32)->Quat{
+ let mut c=a.iter().zip(b.iter()).map(|(x,y)|x*y).sum::<f32>();
+ if c<0.{c=-c;for x in &mut b{*x= -*x}}
+ let c=c.clamp(-1.,1.);
+ let (u,v)=if c>0.9995{(1.-t,t)}else{let angle=c.acos();let s=angle.sin();(((1.-t)*angle).sin()/s,(t*angle).sin()/s)};
+ let mut q=[0.;4];for i in 0..4{q[i]=u*a[i]+v*b[i]}
+ let d=q.iter().map(|x|x*x).sum::<f32>().sqrt();for x in &mut q{*x/=d}q
+}
+struct PoseKey{tick:u32,offset:V3,rotation:Option<Quat>}
+struct Track{keys:Vec<PoseKey>,ease:bool}
+impl Track{
+ fn read(v:&V,m:&Manifest)->R<Self>{
+  keys(v,&["clip","keys","interpolation"])?;
+  let ease=match opt(v,"interpolation")?.map(string).transpose()?{None|Some("linear")=>false,Some("smoothstep")=>true,_=>return Err(err("unsupported pose interpolation"))};
+  let id=ident(field(v,"clip")?)?;let clip=m.get(&id).filter(|r|r.kind==Kind::Clip).ok_or("unknown catalog clip")?;
+  let duration=clip.ticks("duration").map_err(|e|e.to_string())?;let mut out:Vec<PoseKey>=Vec::new();
+  for k in list(field(v,"keys")?,64)?{
+   keys(k,&["tick","offset","rotation"])?;
+   let t=u32::try_from(field(k,"tick")?.u64().map_err(|_|err("bad tick"))?).map_err(|_|err("bad tick"))?;
+   if t>duration||out.last().map_or(t!=0,|p|t<=p.tick){return Err(err("key times must start at zero, increase and fit the catalog clip"))}
+   let off=opt(k,"offset")?.map(|x|vecn(x,-10000.,10000.)).transpose()?;
+   let q=opt(k,"rotation")?.map(quat).transpose()?;
+   if off.is_none()&&q.is_none(){return Err(err("pose key needs offset or rotation"))}
+   if out.first().is_some_and(|p|p.rotation.is_some()!=q.is_some()){return Err(err("rotation must be present on all or none of a track's keys"))}
+   out.push(PoseKey{tick:t,offset:off.unwrap_or([0.;3]),rotation:q});
+  }if out.is_empty(){return Err(err("animation needs a key"))} Ok(Self{keys:out,ease})
+ }
+ fn at(&self,t:u32)->(V3,Option<Quat>){
+  for w in self.keys.windows(2){
+   if t<=w[1].tick{let mut x=(t-w[0].tick)as f32/(w[1].tick-w[0].tick)as f32;if self.ease{x=x*x*(3.-2.*x);}
+    let mut p=w[0].offset;for i in 0..3{p[i]+=(w[1].offset[i]-p[i])*x}
+    return (p,w[0].rotation.zip(w[1].rotation).map(|(a,b)|shortest_rotation(a,b,x)))
+   }
+  }let end=&self.keys[self.keys.len()-1];(end.offset,end.rotation)
+ }
+}
+struct Node{id:String,parent:Option<String>,p:V3,q:[f32;4],size:V3,style:Style,track:Option<Track>,probe:Option<crate::water::Probe>}
+#[derive(Clone,Copy)]pub struct AuthoredAir{pub sky_family:u8,pub scatter_cell:Option<[f32;8]>,pub air_scatter:[f32;3],pub sky_response:[f32;3],pub lens_response:[f32;3],pub mirror_glazing:bool,pub probe_bounce:f32,pub ceramic_probe_radius:f32,pub reflect_probe:Option<[f32;4]>,pub submerged_heave:f32,pub spectrum:u8,pub water_lighting:Option<[f32;3]>,pub tank:Option<[f32;6]>,pub ocean:bool,pub sky_panorama_yaw:Option<f32>,pub cinematic_optics:bool,pub water_optics:bool,pub canal:Option<[f32;5]>,pub curve:f32,pub water_sim:Option<crate::water::Config>,pub mode:u8,pub fog:V3,pub haze:f32,pub tint:V3,pub water:V3,pub wave:f32,pub contact:f32,pub direction:f32,pub probe_sky:V3,pub probe_ground:V3}
+impl AuthoredAir{
+ fn read(v:&V)->R<Self>{
+ keys(v,&["scatter_cell","air_scatter","sky_response","lens_response","probe_bounce","ceramic_probe_radius","reflection_probe","mirror_glazing","water_spectrum","water_lighting","water_volume","ocean_horizon","sky_family","sky_panorama_yaw","canal_bounds","canal_curve","water_sim","water_optics","cinematic_optics","quality","fog_color","haze","light_tint","water_color","water_wave","contact_strength","directional","probe_sky","probe_ground"])?;
+ let col=|k:&str|->R<V3>{vecn(field(v,k)?,0.0,1.0)};
+ let mode=match string(field(v,"quality")?)?{"legacy"=>0,"low"=>1,"standard"=>2,"enhanced"=>3,_=>return Err(err("unknown atmosphere quality"))};
+ let canal=opt(v,"canal_bounds")?.map(|v|vecn::<5>(v,-10000.0,10000.0)).transpose()?;
+ if canal.is_some_and(|b|b[0]>=b[2]||b[1]>=b[3]){return Err(err("canal bounds require minX < maxX and minZ < maxZ"))}
+ let water_optics=opt(v,"water_optics")?.map(|v|v.boolean().map_err(|_|err("water_optics must be a boolean"))).transpose()?.unwrap_or(false);
+ if water_optics&&canal.is_none(){return Err(err("water_optics requires authored canal bounds"))}
+ let cinematic_optics=opt(v,"cinematic_optics")?.map(|v|v.boolean().map_err(|_|err("cinematic_optics must be a boolean"))).transpose()?.unwrap_or(false);
+ let curve=opt(v,"canal_curve")?.map(|v|number(v,-0.02,0.02)).transpose()?.unwrap_or(0.);
+ let water_sim=if let Some(w)=opt(v,"water_sim")?{
+    keys(w,&["bounds","speed","damping","submerged_heave"])?;
+    let w=crate::water::Config{bounds:vecn::<4>(field(w,"bounds")?,-10000.,10000.)?,speed:number(field(w,"speed")?,0.20,2.40)?,damping:number(field(w,"damping")?,0.35,4.)?};
+    w.validate(canal.ok_or("water_sim requires authored canal bounds")?)?;Some(w)
+ }else{None};
+ let mirror_glazing=opt(v,"mirror_glazing")?.map(|q|q.boolean().map_err(|_|err("mirror_glazing must be a boolean"))).transpose()?.unwrap_or(false);
+ if mirror_glazing && (!cinematic_optics || !water_optics){return Err(err("mirror_glazing requires cinematic water optics"))}
+ let tank=opt(v,"water_volume")?.map(|x|vecn::<6>(x,-10000.,10000.)).transpose()?;
+ if tank.is_some_and(|b|(0..3).any(|i|b[i]+0.01>=b[i+3])){return Err(err("water_volume requires ordered, nondegenerate 3D bounds"))}
+ let ocean=opt(v,"ocean_horizon")?.map(|v|v.boolean().map_err(|_|err("ocean_horizon must be a boolean"))).transpose()?.unwrap_or(false);
+ if (ocean||tank.is_some())&&!cinematic_optics{return Err(err("water volume and marine horizon require cinematic optics"))}
+ let water_lighting=opt(v,"water_lighting")?.map(|v|vecn::<3>(v,0.,4.)).transpose()?;
+ let reflect_probe=opt(v,"reflection_probe")?.map(|q|vecn::<4>(q,-10000.,10000.)).transpose()?;
+ if reflect_probe.is_some_and(|p|!(0.05..=64.).contains(&p[3])) || (reflect_probe.is_some()&&!cinematic_optics){return Err(err("reflection_probe needs cinematic optics and a bounded exclusion radius"))}
+ let spectrum=match opt(v,"water_spectrum")?.map(string).transpose()?{None=>0,Some("canal")=>1,Some("pond")=>2,Some("gallery")=>3,Some("pool")=>4,Some("marine")=>5,Some("shelf-lagoon")=>9,Some("diffuse-pond")=>6,Some("diffuse-pool")=>7,Some("diffuse-gallery")=>8,_=>return Err(err("unrecognized water spectrum"))};
+ if spectrum!=0&&(!cinematic_optics||!water_optics||water_lighting.is_none()){return Err(err("named spectrum requires bounded film water optics and lighting"))}
+ let submerged_heave=match opt(v,"water_sim")?{Some(w)=>opt(w,"submerged_heave")?.map(|x|number(x,0.,1.)).transpose()?.unwrap_or(0.),None=>0.};
+ let ceramic_probe_radius=opt(v,"ceramic_probe_radius")?.map(|v|number(v,0.,150.)).transpose()?.unwrap_or(0.);
+ if ceramic_probe_radius>0. && reflect_probe.is_none(){return Err(err("ceramic_probe_radius requires a reflection_probe"));}
+ let sky_response=if let Some(k)=opt(v,"sky_response")?{let x=vecn::<3>(k,-2.,2.)?;if !(0.0..=1.).contains(&x[0])||!(0.0..=1.).contains(&x[1]){return Err(err("sky_response requires 0..1 polarization, 0..1 haze and -2..2 sky EV"));}x}else{[0.;3]};
+ let lens_response=if let Some(k)=opt(v,"lens_response")?{let x=vecn::<3>(k,-2.,2.)?;if !(0.0..=1.).contains(&x[0])||!(0.0..=1.).contains(&x[1]){return Err(err("lens_response requires 0..1 diffusion, 0..1 contrast and -2..2 EV"));}x}else{[0.;3]};
+ let probe_bounce=opt(v,"probe_bounce")?.map(|v|number(v,0.,1.)).transpose()?.unwrap_or(0.);
+ if probe_bounce>0. && (ceramic_probe_radius<=0. || !cinematic_optics){return Err(err("probe_bounce requires a bounded cinematic room probe"));}
+ let air_scatter=if let Some(k)=opt(v,"air_scatter")?{let x=vecn::<3>(k,0.,2.)?;if x[1]>0.85 || x[2]>1.{return Err(err("air_scatter: 0..2 directed scatter, 0..0.85 phase, 0..1 diffuse skylight"));}x}else{[0.;3]};
+ let scatter_cell=if let Some(k)=opt(v,"scatter_cell")?{let x=vecn::<8>(k,-10000.,10000.)?;if x[6]<=0.||x[6]>0.25||x[7]<=0.||x[7]>12.||(0..3).any(|j|x[j+3]-x[j]<0.1)||air_scatter==[0.;3]{return Err(err("invalid bounded light shaft"));}Some(x)}else{None};
+ Ok(Self{sky_family:match opt(v,"sky_family")?.map(string).transpose()?{None|Some("photographic")=>0,Some("cumulus")=>1,_=>return Err(err("unknown sky_family"))},scatter_cell,air_scatter,sky_response,lens_response,probe_bounce,ceramic_probe_radius,submerged_heave,spectrum,water_lighting,reflect_probe,tank,ocean,mirror_glazing,cinematic_optics,sky_panorama_yaw:opt(v,"sky_panorama_yaw")?.map(|x|number(x,-360.,360.)).transpose()?,water_optics,canal,curve,water_sim,mode,fog:col("fog_color")?,haze:number(field(v,"haze")?,0.0,1.0)?,tint:col("light_tint")?,water:col("water_color")?,wave:number(field(v,"water_wave")?,0.0,1.0)?,contact:number(field(v,"contact_strength")?,0.0,0.35)?,direction:number(field(v,"directional")?,0.0,0.20)?,probe_sky:col("probe_sky")?,probe_ground:col("probe_ground")?})
+ }
+}
+#[derive(Clone,Copy)]
+pub struct LocalLight{pub position:V3,pub color:V3,pub radius:f32,pub power:f32,pub softness:f32}
+#[derive(Clone,Copy,Default)]pub struct StripEmitter{pub specular_fraction:f32,pub facing:V3,pub range_m:f32,pub a:V3,pub b:V3,pub color:V3,pub radius:f32,pub power:f32}
+#[derive(Clone,Copy)]pub struct Daylight{pub far_shadow:Option<[f32;4]>,pub glazing_through:f32,pub lens:[f32;3],pub film:[f32;3],pub center:V3,pub span:f32,pub strength:f32,pub softness:f32,pub sky:V3,pub ground:V3,pub haze:V3,pub extinction:f32,pub haze_start:f32,pub strips:[StripEmitter;8],pub strip_count:usize}
+// A conservative authored-utility stamp, not a security mechanism. Invalid on any static geometry,
+ // template or finite-emitter edit; stale optional data is simply not used, including reopening in Studio.
+fn visibility_stamp(top:&V,lights:&V)->R<String>{
+ fn add(h:&mut u64,s:&str){for &b in s.as_bytes().iter().chain(std::iter::once(&255)){*h=(*h^u64::from(b)).wrapping_mul(1099511628211);}}
+ fn value(h:&mut u64,v:Option<&V>){match v{
+ None|Some(V::Null)=>add(h,"null"),Some(V::Bool(x))=>add(h,if *x{"true"}else{"false"}),Some(V::Number(x))=>{add(h,"n");add(h,x)},Some(V::Text(x))=>{add(h,"s");add(h,x)},
+ Some(V::List(xs))=>{add(h,"[");for q in xs{value(h,Some(q));}add(h,"]")},Some(V::Object(xs))=>{add(h,"{");for(k,q)in xs{add(h,k);value(h,Some(q));}add(h,"}")}}}
+ let mut h=14695981039346656037u64;
+ for k in ["objects","templates","meshes"]{value(&mut h,opt(top,k)?);}
+ value(&mut h,opt(lights,"local_lights")?);value(&mut h,match opt(lights,"daylight")?{Some(c)=>opt(c,"strips")?,None=>None});if let Some(V::List(xs))=opt(top,"skin")?{if !xs.is_empty(){value(&mut h,opt(top,"skin")?);}}Ok(format!("{h:016x}"))
+}
+pub struct AuthoredLighting{pub direct_field:Option<([f32;6],Vec<u8>)>,pub locals:Vec<LocalLight>,pub exposure:f32,pub daylight:Option<Daylight>}
+impl AuthoredLighting{
+ fn read(v:&V)->R<Self>{
+  let exposure=opt(v,"exposure")?.map(|v|number(v,0.25,4.0)).transpose()?.unwrap_or(1.0);
+  let mut locals=Vec::new();if let Some(ls)=opt(v,"local_lights")?{for l in list(ls,4)?{
+   keys(l,&["position","color","radius","power","softness"])?;
+   let radius=number(field(l,"radius")?,0.25,40.0)?;
+   let softness=number(field(l,"softness")?,0.05,4.0)?;
+   if softness>radius{return Err(err("local light softness exceeds radius"))}
+   locals.push(LocalLight{position:vecn(field(l,"position")?,-10000.0,10000.0)?,color:vecn(field(l,"color")?,0.0,1.0)?,
+       radius,power:number(field(l,"power")?,0.0,8.0)?,softness});
+  }}
+  let daylight=if let Some(c)=opt(v,"daylight")?{
+   keys(c,&["center","span","strength","softness","sky","ground","haze","extinction","haze_start","strips","film","lens","glazing_through","far_shadow"])?;
+   let mut strips=[StripEmitter::default();8];let mut strip_count=0;
+   if let Some(a)=opt(c,"strips")?{for s in list(a,8)?{keys(s,&["a","b","color","radius","power","range","facing","specular_fraction"])?;
+   let a=vecn::<3>(field(s,"a")?,-10000.,10000.)?;let b=vecn::<3>(field(s,"b")?,-10000.,10000.)?;
+   let ds=(0..3).map(|i|(a[i]-b[i])*(a[i]-b[i])).sum::<f32>();if !(0.0025..=2500.).contains(&ds){return Err(err("strip emitter length must be 0.05..50m"));}
+   strips[strip_count]=StripEmitter{specular_fraction:opt(s,"specular_fraction")?.map(|v|number(v,0.,1.)).transpose()?.unwrap_or(1.),facing:opt(s,"facing")?.map(|v|vecn::<3>(v,-1.,1.)).transpose()?.unwrap_or([0.;3]),range_m:opt(s,"range")?.map(|v|number(v,0.,250.)).transpose()?.unwrap_or(0.),a,b,color:vecn(field(s,"color")?,0.,1.)?,radius:number(field(s,"radius")?,0.01,4.)?,power:number(field(s,"power")?,0.,64.)?};strip_count+=1;}}
+   let lens=if let Some(l)=opt(c,"lens")?{let q=vecn::<3>(l,0.,120.)?;if !(0.35..=120.).contains(&q[0])||q[1]>42.||q[2]>1.{return Err(err("lens needs [focus 0.35..120 m, entrance pupil 0..42 mm, diffusion 0..1]"))}q}else{[1.,0.,0.]};
+   let far_shadow=if let Some(s)=opt(c,"far_shadow")?{let x=vecn::<4>(s,-10000.,10000.)?;if !(2.0..=600.).contains(&x[3]){return Err(err("far_shadow requires [cx,cy,cz,span 2..600m]"))}Some(x)}else{None};
+   Some(Daylight{far_shadow,glazing_through:opt(c,"glazing_through")?.map(|q|number(q,0.,1.)).transpose()?.unwrap_or(1.),lens,film:if let Some(v)=opt(c,"film")?{vecn(v,0.,1.)?}else{[0.;3]},strips,strip_count,center:vecn(field(c,"center")?,-10000.,10000.)?,span:number(field(c,"span")?,2.,250.)?,strength:number(field(c,"strength")?,0.,1.)?,softness:number(field(c,"softness")?,0.,0.8)?,sky:vecn(field(c,"sky")?,0.,1.)?,ground:vecn(field(c,"ground")?,0.,1.)?,haze:vecn(field(c,"haze")?,0.,1.)?,extinction:number(field(c,"extinction")?,0.,0.16)?,haze_start:number(field(c,"haze_start")?,0.,200.)?})
+  }else{None};Ok(Self{direct_field:None,locals,exposure,daylight})
+ }
+}
+struct WeightedHinge{mesh:usize,pivot:V3,weights:Vec<u8>,track:Track}
+fn weighted_hinges(v:Option<&V>,names:&BTreeMap<String,u8>,meshes:&[CpuMesh],catalog:&Manifest)->R<Vec<WeightedHinge>>{
+ let mut result=Vec::new();let Some(items)=v else{return Ok(result)};let mut total=0usize;
+ for row in list(items,16)?{
+  keys(row,&["mesh","pivot","weights","track"])?;
+  let mesh=*names.get(&ident(field(row,"mesh")?)?).ok_or("unknown skin mesh")? as usize;
+  let pivot=vecn(field(row,"pivot")?,-1.0,1.0)?;
+  let count=meshes[mesh].pos.len();total+=count;
+  if total>24576{return Err(err("skin influence budget exceeded"))}
+  let w=string(field(row,"weights")?)?;let b=w.as_bytes();
+  if b.len()!=2*count{return Err(err("skin needs exactly one byte per vertex"))}
+  let nib=|x:u8|->R<u8>{match x{b'0'..=b'9'=>Ok(x-b'0'),b'a'..=b'f'=>Ok(x-b'a'+10),b'A'..=b'F'=>Ok(x-b'A'+10),_=>Err(err("invalid skin weight byte"))}};
+  let mut weights=Vec::with_capacity(count);for c in b.chunks_exact(2){weights.push(nib(c[0])?*16+nib(c[1])?)}
+  let track=Track::read(field(row,"track")?,catalog)?;
+  if track.keys.iter().any(|k|k.rotation.is_none()||k.offset!=[0.;3]){return Err(err("skin tracks accept relative rotations only"))}
+  result.push(WeightedHinge{mesh,pivot,weights,track});
+ }Ok(result)
+}
+pub struct Document{hinges:Vec<WeightedHinge>,water_v3:bool,pub lighting:AuthoredLighting,meshes:Vec<CpuMesh>,pub air:Option<AuthoredAir>,pub id:String,camera:PlayerCamera,sky:V3,pub light:LightingPreset,nodes:Vec<Node>,ids:BTreeMap<String,usize>}
+impl Document{
+ pub fn read(v:&V,m:&Manifest)->R<Self>{
+ if string(field(v,"format")?)?!="aero-scene"{return Err(err("not an Aero scene"))}
+ let version=field(v,"version")?.u64().map_err(|_|err("invalid scene version"))?;
+ match version{1=>keys(v,&["format","version","id","camera","environment","lights","objects"])?,2=>keys(v,&["format","version","id","camera","environment","lights","templates","objects"])?,3=>keys(v,&["format","version","id","camera","environment","lights","templates","meshes","objects","skin","surface_maps"])?,_=>return Err(format!("unsupported scene version {version}"))}
+ let id=ident(field(v,"id")?)?;let c=field(v,"camera")?;keys(c,&["eye","target","fov","far_m"])?;
+ let mut camera=PlayerCamera::new(vecn(field(c,"eye")?,-10000.0,10000.0)?,vecn(field(c,"target")?,-10000.0,10000.0)?,number(field(c,"fov")?,15.0,120.0)?);if let Some(far)=opt(c,"far_m")?{if version<3{return Err(err("camera far_m requires v3"))}camera.far_m=number(far,24.,500.)?;}
+ let e=field(v,"environment")?;if version==1{keys(e,&["sky"])?}else{keys(e,&["sky","atmosphere"])?}let air=opt(e,"atmosphere")?.map(AuthoredAir::read).transpose()?;let sky=vecn(field(e,"sky")?,0.0,1.0)?;
+ let l=field(v,"lights")?;
+ if version==1{keys(l,&["sun_direction","sun_color","sun_intensity","ambient_color","ambient_intensity"])?;}
+ else{keys(l,&["sun_direction","sun_color","sun_intensity","ambient_color","ambient_intensity","local_lights","exposure","daylight","direct_visibility"])?;}
+ let mut lighting=AuthoredLighting::read(l)?;
+ if let Some(f)=opt(l,"direct_visibility")?{keys(f,&["bounds","binding","transport"])?;let b=vecn::<6>(field(f,"bounds")?,-10000.,10000.)?;
+ if(0..3).any(|j|b[j+3]-b[j]<0.1||b[j+3]-b[j]>512.){return Err(err("invalid authored lamp visibility bounds"))}
+ let stamp=string(field(f,"binding")?)?;if stamp.len()!=16||!stamp.bytes().all(|x|x.is_ascii_hexdigit()){return Err(err("invalid lamp field binding"))}
+ let bytes=crate::assets::hx(field(f,"transport")?,960*12)?;if bytes.len()!=960*12{return Err(err("lamp field requires a 16x6x10 RGB12 layout"))}
+ if visibility_stamp(v,l)?==stamp{lighting.direct_field=Some((b,bytes));}
+ }
+ let (mesh_ids,meshes)=crate::assets::read(opt(v,"meshes")?,opt(v,"surface_maps")?)?;
+ let mut light=lighting_for_zone(0);light.sun_dir=vecn(field(l,"sun_direction")?,-1.0,1.0)?;
+ if light.sun_dir.iter().map(|x|x*x).sum::<f32>()<0.00001{return Err(err("sun direction must be nonzero"))}
+ light.sun_color=rgb(field(l,"sun_color")?)?;light.sun_intensity=number(field(l,"sun_intensity")?,0.0,8.0)?;
+ light.ambient_color=rgb(field(l,"ambient_color")?)?;light.ambient_intensity=number(field(l,"ambient_intensity")?,0.0,4.0)?;light.rim_intensity=0.0;
+ let mut templates=BTreeMap::new();if let Some(ts)=opt(v,"templates")?{for t in list(ts,128)?{keys(t,&["id","mesh","material","finish","tint_srgb","surface_roughness"])?;if templates.insert(ident(field(t,"id")?)?,style(t,m,&mesh_ids)?).is_some(){return Err(err("duplicate template"))}}}
+ let mut ids=BTreeMap::new();let mut nodes=Vec::new();
+ for n in list(field(v,"objects")?,1024)?{
+ if version==1{keys(n,&["id","position","size","rotation","mesh","material","finish"])?}else{keys(n,&["id","position","size","rotation","mesh","material","finish","instance","parent","collision","animation","water_actor","tint_srgb","surface_roughness"])?}
+ let id=ident(field(n,"id")?)?;if ids.insert(id.clone(),nodes.len()).is_some(){return Err(err("duplicate object id"))}
+ let probe=if let Some(p)=opt(n,"water_actor")?{
+  if !air.is_some_and(|a|a.water_sim.is_some()){return Err(err("water_actor requires water_sim"))}
+  keys(p,&["radius","strength"])?;Some(crate::water::Probe{radius:number(field(p,"radius")?,0.044,0.65)?,strength:number(field(p,"strength")?,0.,1.25)?})
+ }else{None};
+ let st=if let Some(t)=opt(n,"instance")?{if ["mesh","material","finish","surface_roughness","tint_srgb"].iter().any(|k|opt(n,k).ok().flatten().is_some()){return Err(err("template and direct material/mesh are mutually exclusive"))}
+ templates.get(&ident(t)?).ok_or("unknown template")?.clone()}else{style(n,m,&mesh_ids)?};
+ if let Some(v)=opt(n,"collision")?{keys(v,&["catalog"])?;let k=ident(field(v,"catalog")?)?;m.get(&k).filter(|r|r.kind==Kind::Collider).ok_or("unknown collision shape")?;m.box_geometry(&k).map_err(|e|e.to_string())?;}
+ nodes.push(Node{id,style:st,p:vecn(field(n,"position")?,-10000.0,10000.0)?,q:quat(field(n,"rotation")?)?,size:vecn(field(n,"size")?,0.001,10000.0)?,parent:opt(n,"parent")?.map(ident).transpose()?,track:opt(n,"animation")?.map(|v|Track::read(v,m)).transpose()?,probe});
+ }
+ if nodes.iter().filter(|n|n.probe.is_some()).count()>12{return Err(err("at most 12 water actors"))}
+ if version<3&&air.is_some_and(|a|a.submerged_heave!=0.){return Err(err("submerged_heave requires scene v3"))}
+ let hinges=weighted_hinges(opt(v,"skin")?,&mesh_ids,&meshes,m)?;
+ let d=Self{hinges,water_v3:version>=3,lighting,meshes,id,camera,sky,light,air,nodes,ids};
+ // Validate graph, camera and resulting world transforms before a draft can replace the current document.
+ d.view(presentation::example_tag(),0,true)?;Ok(d)
+ }
+ pub fn meshes(&self)->&[CpuMesh]{&self.meshes}
+ pub fn meshes_at(&self,t:u32,reduced:bool)->R<std::borrow::Cow<'_,[CpuMesh]>>{
+  use std::borrow::Cow;
+  if self.hinges.is_empty(){return Ok(Cow::Borrowed(&self.meshes))}
+  let mut out=self.meshes.clone();
+  for h in &self.hinges{
+   let q=h.track.at(if reduced{0}else{t}).1.ok_or("invalid skin track")?;
+   let id=[0.,0.,0.,1.];let mut table=[[0.;4];256];
+   for (i,r) in table.iter_mut().enumerate(){*r=shortest_rotation(id,q,i as f32/255.);}
+   let m=&mut out[h.mesh];for (i,w) in h.weights.iter().enumerate(){
+    if *w==0{continue}
+    let r=table[usize::from(*w)];let p=m.pos[i];
+    let v=rotate(r,[p[0]-h.pivot[0],p[1]-h.pivot[1],p[2]-h.pivot[2]]);
+    let x=add(v,h.pivot);if x.iter().any(|x|!x.is_finite()||x.abs()>1.0001){return Err(err("animated skin exceeds reserved mesh bounds"))}
+    m.pos[i]=x;m.normal[i]=rotate(r,m.normal[i]);
+   }
+  }
+  Ok(Cow::Owned(out))
+ }
+ fn world(&self,n:&Node,t:u32)->R<(V3,[f32;4])>{let mut cur=n;let mut chain=vec![cur];let mut seen=BTreeSet::new();seen.insert(&n.id);
+ while let Some(parent)=&cur.parent{if chain.len()>=32||!seen.insert(parent){return Err(err("cyclic or deep scene hierarchy"))}
+ cur=&self.nodes[*self.ids.get(parent).ok_or("missing parent")?];chain.push(cur);}
+ let mut pos=[0.0;3];let mut rot=[0.0,0.0,0.0,1.0];for row in chain.iter().rev(){let (offset,pose)=row.track.as_ref().map_or(([0.0;3],None),|a|a.at(t));let local=add(row.p,offset);pos=add(pos,rotate(rot,local));rot=compose(rot,row.q);if let Some(q)=pose{rot=compose(rot,q)}}
+ Ok((pos,rot))
+ }
+ pub fn water(&self,t:u32,reduced:bool)->R<Option<presentation::water::Field>>{
+    let Some(a)=self.air else{return Ok(None)};
+    let Some(cfg)=a.water_sim else{return Ok(None)};
+    let canal=a.canal.ok_or("water outside bounded pool")?;
+    let movers=self.nodes.iter().filter_map(|n|n.probe.map(|p|(n,p))).collect::<Vec<_>>();
+    if !self.water_v3{
+      let legacy=crate::water_legacy::Config{bounds:cfg.bounds,speed:cfg.speed,damping:cfg.damping};
+      return crate::water_legacy::solve(legacy,canal,a.curve,if reduced{0}else{t},movers.len(),|i,t|{
+        let (n,p)=movers[i];let (p0,_)=self.world(n,t)?;
+        Ok(crate::water_legacy::Pos{p:p0,probe:crate::water_legacy::Probe{radius:p.radius,strength:p.strength}})
+      }).map(Some);
+    }
+    crate::water::solve_with_heave(cfg,canal,a.curve,if reduced{0}else{t},movers.len(),a.submerged_heave,|i,t|{
+       let (n,probe)=movers[i];let (p,_)=self.world(n,t)?;Ok(crate::water::Pos{p,probe})
+    }).map(Some)
+ }
+ pub fn view(&self,tag:FrameTag,t:u32,reduced:bool)->R<SceneView>{
+ let mut view=SceneView{tag,camera:self.camera.clone(),sky:self.sky,shapes:Vec::with_capacity(self.nodes.len()),prompt:None};
+ for n in &self.nodes{let(pos,rot)=self.world(n,if reduced{0}else{t})?;
+ let mut s=Shape::cube(&n.id,pos,n.size,n.style.color,n.style.mat);s.mesh=n.style.mesh;s.rotation=rot;s.roughness=Some(n.style.roughness);view.shapes.push(s);
+ }view.validate()?;Ok(view)
+ }
+}

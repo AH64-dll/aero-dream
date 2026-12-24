@@ -1,0 +1,86 @@
+use crate::adventure::SessionContext;
+use simulation::adventure::{Adventure,AdventureRules,AdventureView,AdventureEvent};
+use content::scene_profile::Profile;
+use presentation::{SceneView,FrameTag,PlayerCamera,Shape,MeshKind,Material,RoomVisualState,HeartPhase,Capture};
+pub struct SceneInputs{build:String,session:String,shader:String,rooms:String,art:String,default_profile:Profile,rule:Option<(u32,AdventureRules,String)>,content:Option<(String,String)>}
+fn sha(b:&[u8])->Result<String,String>{digest::sha256(b).map_err(|_|"cannot compute presentation identity".into())}
+impl SceneInputs{
+    pub fn new(ctx:&SessionContext)->Result<Self,String>{
+        if ctx.build.is_empty()||ctx.session.is_empty()||ctx.shader.is_empty(){return Err("K4: missing immutable frame identity".into());}
+        let rooms=sha(&ctx.resources.read("fixtures/gameplay/adventure/rooms.csv").map_err(|_|"missing room resource")?)?;
+        let art=sha(content::art::bundled_art_bytes(ctx.resources)?)?;
+        Ok(Self{build:ctx.build.into(),session:ctx.session.into(),shader:ctx.shader.into(),rooms,art,default_profile:Profile::load(ctx.resources).map_err(|e|format!("scene profile: {e:?}"))?,rule:None,content:None})
+    }
+    fn tag(&mut self,a:&Adventure,p:&Profile)->Result<FrameTag,String>{
+        let (rev,r)=a.active_rules();let rules=match &self.rule{Some((n,prior,h))if *n==rev&&prior==r=>h.clone(),_=>{
+            let h=sha(&wire::encode(&r.to_value(),8192).map_err(|_|"could not encode rules")?)?;self.rule=Some((rev,r.clone(),h.clone()));h}};
+        let pd=p.digest().map_err(|e|format!("profile identity: {e:?}"))?;let content=match &self.content{Some((prior,h))if prior==&pd=>h.clone(),_=>{
+            let h=sha(format!("{}|{}|{}",self.rooms,pd,self.art).as_bytes())?;self.content=Some((pd,h.clone()));h}};
+        Ok(FrameTag{session:self.session.clone(),build:self.build.clone(),content,rule:rules,shader:self.shader.clone(),camera:"player".into(),generation:u64::from(rev),tick:a.tick(),frame:a.tick()})
+    }
+}
+pub fn scene(a:&Adventure,inputs:&mut SceneInputs)->Result<SceneView,String>{let p=inputs.default_profile.clone();scene_options(a,&p,false,inputs)}
+pub fn scene_with(a:&Adventure,profile:&Profile,inputs:&mut SceneInputs)->Result<SceneView,String>{scene_options(a,profile,false,inputs)}
+pub fn scene_options(a:&Adventure,profile:&Profile,reduced:bool,inputs:&mut SceneInputs)->Result<SceneView,String>{
+    let state=a.view();let objects=a.objects();let mut shapes=Vec::with_capacity(32);
+    for o in &objects{if !o.active{continue;}
+        let kind=o.kind.as_str();let mat=match kind{"memory"|"beacon"|"tuner"=>Material::Glow,"scenery"|"desk"=>Material::Matte,_=>Material::Metal};
+        let mut center=[0.;3];let mut size=[0.;3];for i in 0..3{center[i]=o.center[i] as f32/1000.;size[i]=o.half[i] as f32/500.;}
+        let mut sh=Shape::cube(&o.id,center,size,o.tint_rgb,mat);if matches!(kind,"toy"|"memory"|"beacon"|"valve"|"enemy"){sh.mesh=MeshKind::Sphere;}shapes.push(sh);
+    }
+    let x=state.x_mm as f32/1000.;let y=state.eye_y_mm as f32/1000.;let z=state.z_mm as f32/1000.;
+    let [dx,dz]=*[[0.,-1.],[1.,0.],[0.,1.],[-1.,0.]].get(state.facing as usize).ok_or("invalid facing")?;
+    let mut v=SceneView{tag:inputs.tag(a,profile)?,camera:PlayerCamera::new([x,y,z],[x+dx,y-0.07,z+dz],68.),
+        sky:[0.15,0.31,0.43],shapes,prompt:Some(format!("{} | {}",state.area.to_uppercase(),state.objective))};
+    if state.area=="lullaby"{v.camera.target[1]=y-0.47;v.tag.camera="player-lullaby-pitch-v1".into();}
+    if state.seated{let chair=objects.iter().find(|o|o.id=="reading-seat").ok_or("missing seated mount")?;let tv=objects.iter().find(|o|o.id=="television").ok_or("missing seated focal object")?;
+        v.camera.eye=[(chair.center[0]+chair.half[0]+125) as f32/1000.,y,chair.center[2] as f32/1000.];
+        v.camera.target=[tv.center[0] as f32/1000.,(tv.center[1]+30) as f32/1000.,tv.center[2] as f32/1000.];}
+    presentation::decorate_adventure(&mut v,&state.area,reduced);
+    if state.area=="broken-sky"{presentation::apply_chair_roughness(&mut v,profile.chair_roughness())?;}
+    presentation::add_scatter_with_motion(&mut v,state.scatter_age_ticks,state.scatter_duration_ticks,state.scatter_seed,reduced);
+    if let Some(p)=&state.prompt{let key=if p=="retry"{"ENTER"}else{"F"};v.prompt=Some(format!("{} | {} | {key}: {p}",state.area.to_uppercase(),state.objective));}
+    if let Some(cue)=a.lullaby_cue(){let mut hints=Vec::<String>::new();
+        if cue.slam_warning{if let Some(heart)=v.shapes.iter().find(|o|o.id=="lullaby-heart"){
+            let [x,_,z]=heart.center;let mut ring=Shape::cube("slam.warning",[x,0.06,z],[2.70,2.70,0.11],[255,136,84],Material::Glow);
+            ring.mesh=MeshKind::Ring;let c=std::f32::consts::FRAC_1_SQRT_2;ring.rotation=[c,0.,0.,c];v.shapes.push(ring);}
+            hints.push(if cue.in_slam_zone{"SLAM - JUMP OR STEP BACK".into()}else{"SLAM - STAY CLEAR".into()});}
+        if let Some(id)=&cue.tune_target{if let Some(toy)=v.shapes.iter().find(|o|o.id==*id){let [x,y,z]=toy.center;let mut focus=Shape::cube("toy.focus",[x,y+0.41,z],[0.105,0.105,0.075],[152,255,229],Material::Glow);
+            let (s,c)=std::f32::consts::FRAC_PI_8.sin_cos();focus.rotation=[0.,0.,s,c];v.shapes.push(focus);}}
+        if let Some(t)=cue.open_ticks{hints.push(format!("OPEN {}S",t.div_ceil(60)));hints.push(if state.actor!="Ren"{"TAB / BACK: SWAP TO REN"}else if cue.strike_aligned{"J / X: STRIKE"}else{"FACE THE HEART AND MOVE CLOSER"}.into());}
+        else{hints.push(format!("VERSE {} / {} OF 5",state.verse,state.toy_mask.count_ones()));if let Some(t)=cue.regather_ticks{hints.push(format!("REGROUP {}S",t.div_ceil(60)));}
+            hints.push(if state.actor=="Ren"{"TAB / BACK: SWAP TO SCIENTIST".into()}else if let Some(id)=cue.tune_target{format!("R / RS: TUNE {id}")}else{"FACE A TOY AND MOVE CLOSER".into()});}
+        v.prompt=Some(hints.join(" | "));
+    }
+    let visual=RoomVisualState{valves_turned:a.turned_valve_count() as u8,memories_collected:a.collected_memories().len() as u8,toy_mask:state.toy_mask,arcade_progress:a.arcade_progress(),flip_pending:a.flip_pending(),desk_scattered:a.desk_scattered(),stamp_earned:state.stamps>0,stride_phase:(state.x_mm as f32+state.z_mm as f32)*0.008,tune_age:None,hitstop_active:false,flash_intensity:100};
+    presentation::decorate_room_state(&mut v,&state.area,&visual,reduced);presentation::adventure_feedback_ex(&mut v,&state.area,state.actor=="Ren",a.presentation_phase(),reduced,&visual);
+    for d in profile.decor(&state.area){v.shapes.push(Shape::cube(&d.id,d.center,d.size,d.srgb,Material::Matte));}
+    let eye=v.camera.eye;v.shapes.retain(|o|profile.draws(&state.area,&o.id,o.center,eye));Ok(v)
+}
+#[derive(Default)]
+pub struct ContactNotice{hit:Option<u64>,feedback:Option<(u64,&'static str)>}
+impl ContactNotice{
+    pub fn observe(&mut self,v:&AdventureView,attack:bool,events:&[AdventureEvent]){
+        if v.area!="lullaby"||v.hp==0||attack||events.iter().any(|e|matches!(e.kind.as_str(),"swing"|"guard"|"swap"|"retry"|"enter")){self.hit=None;self.feedback=None;}
+        if v.area!="lullaby"||v.hp==0{return;}for e in events{
+            let msg=match e.kind.as_str(){"guard"=>"BLOCKED - HEART SEALED","miss"=>"MISSED - CHECK AIM AND RANGE","hurt"=>"SLAM HIT","regather"=>"TOYS REGROUPED","closed"=>"OPENING ENDED","hit"|"open"|"unmade"=>{self.feedback=None;continue},_=>continue};
+            self.feedback=Some((e.tick+45,msg));}
+        if let Some(ev)=events.iter().find(|e|e.kind=="hit"&&e.subject=="lullaby-heart"){self.hit=Some(ev.tick);}
+    }
+    pub fn annotate(&self,v:&mut SceneView){if let Some((until,msg))=self.feedback{if v.tag.tick<until{if let Some(p)=&mut v.prompt{*p=format!("{msg} | {p}");}}}}
+    pub fn cue(&self,v:&AdventureView)->Option<(HeartPhase,bool)>{if v.area!="lullaby"{return None;}let phase=if v.boss_hp==0{HeartPhase::Quiet}else if v.open{HeartPhase::Open}else{HeartPhase::Sealed};
+        Some((phase,v.hp>0&&self.hit.is_some_and(|t|v.tick>=t&&v.tick<t+120)))}
+    pub fn display(&self,p:&mut Capture,v:&AdventureView){if p.tag.tick==v.tick{if let Some((phase,confirmed))=self.cue(v){presentation::combat_panel(p,phase,confirmed);}}}
+}
+pub fn install_art(g:&mut renderer::OfflineRenderer,root:&resources::Root)->Result<(),String>{install_measured(g,root).map(|_|())}
+pub fn install_measured(g:&mut renderer::OfflineRenderer,root:&resources::Root)->Result<wire::Value,String>{
+    use std::time::Instant;use wire::Value as V;let begin=Instant::now();let pinned=content::art::bundled_art_bytes(root)?;
+    let external=std::env::var_os("AERO_ART_PACK");let copy;let raw=if let Some(path)=&external {copy=storage::read_capped(std::path::Path::new(path),2*1024*1024)?;&copy[..]}else{pinned};
+    let read=begin.elapsed().as_nanos();let start=Instant::now();let sum=sha(raw)?;if sum!=sha(pinned)?{return Err("unmatched game art digest".into());}let verify=start.elapsed().as_nanos();let start=Instant::now();
+    let pack=content::art::decode_art(raw)?;let decode=start.elapsed().as_nanos();let start=Instant::now();let l=pack.lamp;let s=pack.stack;let mut poses=Vec::with_capacity(60);
+    for i in 0..60{poses.push(l.pose_positions(i as f32/60.)?);}let instance=start.elapsed().as_nanos();let start=Instant::now();
+    g.install_art(presentation::imported::ImportedArt{lamp_poses:poses,lamp_normals:l.normals,lamp_indices:l.indices,lamp_albedo_linear:l.albedo_linear,lamp_roughness:l.roughness,lamp_metallic:l.metallic,width:s.width,height:s.height,layers:s.layers,step_m:s.step_m,half_m:s.half_m})?;
+    let n=|v:u128|V::Number(v.to_string());Ok(V::Object(vec![("art_sha256".into(),V::Text(sum)),("bytes".into(),n(raw.len() as u128)),("decode_ns".into(),n(decode)),
+        ("gpu_upload_only_ns".into(),V::Null),("note".into(),V::Text("GPU upload occurs inside first submission; standalone GPU timer unavailable.".into())),("pose_instance_ns".into(),n(instance)),
+        ("register_cpu_ns".into(),n(start.elapsed().as_nanos())),("source".into(),V::Text(if external.is_some(){"external pinned cooked file"}else{"pinned application resource"}.into())),("storage_read_ns".into(),if external.is_some(){n(read)}else{V::Null}),("verify_ns".into(),n(verify))]))
+}

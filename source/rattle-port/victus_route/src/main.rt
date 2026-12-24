@@ -1,0 +1,12 @@
+#![dialect(Rust)]
+mod device_route;
+use composition::Boot;use std::{fs,path::Path};use player_cli::{R,object,field,txt};
+fn entry()->R<()>{
+ let dir=std::env::args_os().nth(1).ok_or("output directory required")?;let p=Path::new(&dir);
+ let id=digest::hash_reader(fs::File::open("/proc/self/exe").map_err(|e|e.to_string())?)?;
+ let result=Boot::open(true).and_then(|b|device_route::device_profile(p,&b));
+ let report=match &result{Ok(j)=>object(vec![field("binary_sha256",txt(&id)),field("observed",j.clone())]),Err(e)=>object(vec![field("failure",txt(e)),field("binary_sha256",txt(&id))])};
+ let bytes=session_core::pretty::encode_pretty(&report,usize::MAX).map_err(|_|"cannot encode device report")?;
+ fs::write(p.join("DEVICE.json"),bytes).map_err(|e|e.to_string())?;result.map(|_|())
+}
+fn main(){if let Err(e)=entry(){eprintln!("{e}");std::process::exit(1)}}

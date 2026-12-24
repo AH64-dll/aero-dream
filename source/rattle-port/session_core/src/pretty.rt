@@ -1,0 +1,14 @@
+// Same indentation/separators as serde_json's default PrettyFormatter. Retain
+// insertion order for typed structs; callers supply sorted fields for json! values.
+use wire::{Value,Error};
+fn bytes(out:&mut Vec<u8>,s:&[u8],limit:usize)->Result<(),Error>{if s.len()>limit-out.len(){Err(Error::Size)}else{out.extend_from_slice(s);Ok(())}}
+fn line(out:&mut Vec<u8>,level:usize,limit:usize)->Result<(),Error>{bytes(out,b"\n",limit)?;for _ in 0..level{bytes(out,b"  ",limit)?;}Ok(())}
+fn append(v:&Value,level:usize,limit:usize,out:&mut Vec<u8>)->Result<(),Error>{
+    if level>127{return Err(Error::Depth);}
+    match v{
+        Value::List(a)=>{bytes(out,b"[",limit)?;for(i,x)in a.iter().enumerate(){if i>0{bytes(out,b",",limit)?;}line(out,level+1,limit)?;append(x,level+1,limit,out)?;}if !a.is_empty(){line(out,level,limit)?;}bytes(out,b"]",limit)}
+        Value::Object(a)=>{bytes(out,b"{",limit)?;for(i,(k,x))in a.iter().enumerate(){if i>0{bytes(out,b",",limit)?;}line(out,level+1,limit)?;let token=wire::encode(&Value::Text(k.clone()),limit-out.len())?;bytes(out,&token,limit)?;bytes(out,b": ",limit)?;append(x,level+1,limit,out)?;}if !a.is_empty(){line(out,level,limit)?;}bytes(out,b"}",limit)}
+        _=>{let token=wire::encode(v,limit-out.len())?;bytes(out,&token,limit)}
+    }
+}
+pub fn encode_pretty(v:&Value,limit:usize)->Result<Vec<u8>,Error>{let mut out=Vec::new();append(v,0,limit,&mut out)?;Ok(out)}

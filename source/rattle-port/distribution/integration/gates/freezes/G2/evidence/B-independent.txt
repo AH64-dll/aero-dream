@@ -1,0 +1,1 @@
+007709b6b19dc201563b3cd99b29a98d60af71c8 B independent read of raw P6 via Pillow: protected 0/400 changed, far 7488/7488 changed, rollback all pixels byte-identical. Physically unmeasured llvmpipe.

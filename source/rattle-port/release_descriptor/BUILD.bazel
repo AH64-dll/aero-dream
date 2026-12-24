@@ -1,0 +1,2 @@
+load("@rattle//bazel:rules.bzl","rattle_binary")
+rattle_binary(name="release_descriptor",deps=["@rattle//library/std","//wire","//digest","//identity","//resources","//storage"],cc_deps=["//:crypto"],proved=False,visibility=["//visibility:public"])

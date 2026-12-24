@@ -1,0 +1,430 @@
+#![dialect(Rust)]
+pub mod gl;mod egl;mod desktop_hud;mod overlay;mod sky;mod world_gpu;mod scaling;mod authored_lighting;mod daylight;mod film_grade;
+pub use daylight::{Daylight,StripEmitter};mod cinematic_optics;
+pub use authored_lighting::LocalLight;
+pub use sky::{Atmosphere,AirQuality};
+use presentation::{self as values,*,imported::ImportedArt as Art};
+pub use presentation::imported::ImportedArt;
+pub use overlay::OverlayStamp;
+use platform::window::Window;
+use resources::Root;
+use std::collections::BTreeMap;
+use std::time::Instant;
+use gl::*;
+enum Owner{Pbuffer(egl::Egl),Desktop(Window)}
+impl Owner{
+    fn bind(&self)->Result<(),String>{match self{Self::Pbuffer(e)=>e.bind(),Self::Desktop(w)=>w.bind()}}
+    fn prepare_destroy(&mut self)->Result<(),String>{match self{Self::Pbuffer(e)=>e.prepare_destroy(),Self::Desktop(w)=>w.bind()}}
+}
+#[derive(Clone,Copy,Default,Debug)]
+pub struct FrameTiming{pub submit_micros:u64,pub fence_micros:u64,pub readback_micros:u64,pub hud_pack_micros:u64}
+#[derive(Clone,Copy,PartialEq,Eq)]enum Surface{Active,Preview,Desktop}
+struct Sources{cumulus:Vec<u8>,spectra:Vec<u8>,radiance:Vec<u8>,surfaces:[Vec<u8>;2],vertex:String,fog:String,sky:String,pond_optics:String,hud:String}
+impl Sources{
+    fn read(root:&Root)->Result<Self,String>{
+        let get=|name:&str| -> Result<String,String>{
+            let b=root.view(name).map_err(|e|format!("{name}: {e:?}"))?;
+            Ok(std::str::from_utf8(b).map_err(|e|format!("{name}: {e}"))?.to_string())
+        };
+        Ok(Self{cumulus:root.read("fixtures/content/cooked/cumulus-field.rgb").map_err(|e|format!("volume sky: {e:?}"))?,spectra:root.read("fixtures/content/cooked/water-spectra.rgb").map_err(|e|format!("optical spectra: {e:?}"))?,radiance:root.read("fixtures/content/cooked/wave-radiance.r8").map_err(|e|format!("optical radiance LUT: {e:?}"))?,surfaces:[root.read("fixtures/content/cooked/sky-hemisphere.rgb").map_err(|e|format!("sky asset: {e:?}"))?,root.read("fixtures/content/cooked/turf-detail.rgb").map_err(|e|format!("turf asset: {e:?}"))?],vertex:get("shaders/fog-present.vert")?,fog:get("shaders/fog-present.frag")?,sky:get("shaders/archive-sky.frag")?,pond_optics:get("shaders/pond-optics.frag")?,hud:get("shaders/desktop-hud.frag")?})
+    }
+}
+#[derive(Default)]struct Queries([u32;4]);
+impl Queries{
+    fn acquire()->Option<Self>{
+        let mut q=Self::default();
+        unsafe{for i in 0..4{glGenQueries(1,&mut q.0[i]);if q.0[i]==0{return None}}}Some(q)
+    }
+    fn mark(&self,i:usize){unsafe{glQueryCounter(self.0[i],0x8e28)}}
+    fn times(&self)->[u64;3]{let mut ns=[0u64;4];for i in 0..4{unsafe{glGetQueryObjectui64v(self.0[i],0x8866,&mut ns[i])}}
+        [ns[1].saturating_sub(ns[0]),ns[2].saturating_sub(ns[1]),ns[3].saturating_sub(ns[2])]}
+}
+impl Drop for Queries{fn drop(&mut self){unsafe{for id in &self.0{if *id!=0{glDeleteQueries(1,id);}}}}}
+// Geometry is independent of per-draw material uniforms. Imported meshes are invalidated on art replacement.
+type Key=u16;
+fn mesh_key(k:MeshKind)->u16 {match k{MeshKind::Box=>0,MeshKind::Sphere=>1,MeshKind::Ring=>2,MeshKind::Bell=>3,
+    MeshKind::Spindle=>4,MeshKind::Crescent=>5,MeshKind::Bevel=>6,MeshKind::Tube=>8,MeshKind::Arc=>9,MeshKind::Vault=>10,MeshKind::Dome=>11,MeshKind::Meadow=>12,MeshKind::LeafCluster=>13,MeshKind::Span=>14,MeshKind::YColumn=>15,MeshKind::TrainNose=>16,MeshKind::RefinedDome=>17,MeshKind::RefinedMeadow=>18,MeshKind::RefinedSpan=>19,MeshKind::RefinedTrainNose=>20,MeshKind::Lamp(i)=>256+u16::from(i),MeshKind::Stack(i)=>512+u16::from(i),MeshKind::Authored(i)=>768+u16::from(i)}}
+#[derive(Default)]
+struct Device {film_grade:Option<film_grade::Grade>,hud:Option<desktop_hud::Hud>,q:Option<Queries>,models:BTreeMap<Key,world_gpu::Model>,
+    film_buffers:Option<cinematic_optics::Buffers>,surface_map:Option<(u8,[Texture;2])>,sky:Option<sky::Sky>,optics_sky:Option<sky::Sky>,overlay:overlay::Pipeline,world:Option<world_gpu::WorldPass>,shadow:Option<daylight::ShadowMap>,
+    instanced:Option<gl::DrawInstances>,residency:scaling::Residency,history:[scaling::History;3]}
+pub struct OfflineRenderer{
+    scatter_cell:Option<[f32;8]>,air_scatter:[f32;3],sky_response:[f32;3],lens_response:[f32;3],
+    data:Option<Device>,owner:Owner,src:Sources,art:Option<Art>,last_far:f32,last_frame:Option<FrameTag>,last:FrameTiming,
+    width:u32,height:u32,queries:bool,pub driver:String,pub hud_style:HudStyle,
+    air_quality:AirQuality,custom_air:Option<Atmosphere>,art_radii:scaling::ArtRadii,
+    probe_bounce:f32,ceramic_probe_radius:f32,reflect_probe:Option<[f32;4]>,mirror_glazing:bool,water_spectrum:u8,water_lighting:Option<[f32;3]>,tank:Option<[f32;6]>,ocean:bool,sky_family:u8,sky_yaw:Option<f32>,daylight:Option<Daylight>,direct_field:Option<([f32;6],std::sync::Arc<[u8]>)>,authored_lights:Vec<LocalLight>,authored_exposure:f32,cinematic_optics:bool,water_optics:bool,last_optics_ready:bool,
+    authored_meshes:Vec<presentation::meshes::CpuMesh>,
+}
+fn zone(s:&str)->Result<i32,String>{match s{"deep-end"=>Ok(0),"dream-lab"=>Ok(1),"neighborhood"=>Ok(2),"lullaby"=>Ok(3),
+    "arcade"=>Ok(4),"broken-sky"=>Ok(5),_=>Err(format!("K4 unknown area {s}"))}}
+fn flip_rows<T>(buf:&mut[T],w:usize,h:usize){for j in 0..h/2{for i in 0..w{buf.swap(j*w+i,(h-1-j)*w+i);}}}
+impl OfflineRenderer{
+    pub fn new(w:u32,h:u32,root:&Root)->Result<Self,String>{
+        if !(16..=4096).contains(&w)||!(16..=4096).contains(&h){return Err("K4 invalid capture dimensions".into())}
+        let own=egl::Egl::new(w,h)?;Self::init(Owner::Pbuffer(own),w,h,root)
+    }
+    pub fn desktop(w:u32,h:u32,vsync:bool,root:&Root)->Result<Self,String>{
+        Self::init(Owner::Desktop(Window::gl_window(w,h,vsync)?),w,h,root)
+    }
+    // Direct desktop-only AA; headless, preview and copy paths keep their own factories.
+    pub fn desktop_player(w:u32,h:u32,vsync:bool,samples:u8,root:&Root)->Result<Self,String>{
+        Self::init(Owner::Desktop(Window::gl_window_samples(w,h,vsync,samples)?),w,h,root)
+    }
+    fn init(owner:Owner,width:u32,height:u32,root:&Root)->Result<Self,String>{
+        owner.bind()?;let queries=match &owner{Owner::Desktop(_)=>require_symbols(Window::proc)?,Owner::Pbuffer(_)=>require_symbols(egl::Egl::proc)?};
+        let driver=gl::driver()?;let src=Sources::read(root)?;
+        let instanced=match &owner{Owner::Desktop(_)=>gl::optional_instancing(Window::proc),Owner::Pbuffer(_)=>gl::optional_instancing(egl::Egl::proc)};
+        Ok(Self{scatter_cell:None,air_scatter:[0.;3],sky_response:[0.;3],lens_response:[0.;3],data:Some(Device{instanced,..Device::default()}),owner,src,art:None,last_far:120.,last_frame:None,last:FrameTiming::default(),
+            width,height,queries,driver,hud_style:HudStyle::default(),air_quality:AirQuality::Standard,custom_air:None,art_radii:Default::default(),
+            probe_bounce:0.,ceramic_probe_radius:0.,reflect_probe:None,mirror_glazing:false,water_spectrum:0,water_lighting:None,tank:None,ocean:false,sky_family:0,sky_yaw:None,daylight:None,direct_field:None,authored_lights:Vec::new(),authored_exposure:1.,cinematic_optics:false,water_optics:false,last_optics_ready:false,authored_meshes:Vec::new()})
+    }
+    pub fn window(&mut self)->Result<&mut Window,String>{match &mut self.owner{Owner::Desktop(w)=>Ok(w),_=>Err("no desktop window".into())}}
+    pub fn set_atmosphere(&mut self,a:Option<Atmosphere>)->Result<(),String>{
+        if let Some(profile)=a.as_ref(){profile.validate()?}
+        self.custom_air=a;self.last_frame=None;Ok(())
+    }
+    pub fn set_direct_field(&mut self,vis:Option<([f32;6],&[u8])>)->Result<(),String>{
+ if let Some((b,bytes))=vis{if bytes.len()!=960*12||!b.iter().all(|x|x.is_finite())||(0..3).any(|i|b[i+3]-b[i]<0.1){return Err("bad static finite-light visibility".into());}
+ if !self.direct_field.as_ref().is_some_and(|(prev,x)|prev==&b&&x.as_ref()==bytes){self.direct_field=Some((b,std::sync::Arc::from(bytes)));self.last_frame=None;}}
+ else{self.direct_field=None;}Ok(())}
+    pub fn set_authored_lighting(&mut self,lights:&[LocalLight],exposure:f32)->Result<(),String>{
+        authored_lighting::validate_lighting(lights,exposure)?;
+        self.authored_lights.clear();self.authored_lights.extend_from_slice(lights);
+        self.authored_exposure=exposure;self.last_frame=None;Ok(())
+    }
+    /// A bounded, release-pinned hemisphere for an authored scene. None disables
+    /// both the sky and its view-dependent environment contribution.
+    pub fn set_sky_family(&mut self,kind:u8)->Result<(),String>{if kind>1{return Err("unknown authored sky".into())}self.sky_family=kind;self.last_frame=None;Ok(())}
+    pub fn set_sky_panorama_yaw(&mut self,degrees:Option<f32>){self.sky_yaw=degrees;self.last_frame=None;}
+    /// Artist-specified optics only. Legacy scenes choose exact identity, including history resets.
+    pub fn set_air_scatter(&mut self,v:[f32;3],cell:Option<[f32;8]>)->Result<(),String>{
+       if !(0.0..=2.).contains(&v[0]) || !(0.0..=0.85).contains(&v[1]) || !(0.0..=1.).contains(&v[2]){return Err("invalid aerial scattering".into());}
+       if let Some(x)=cell{if !x.iter().all(|e|e.is_finite()) || x[6]<=0. || x[6]>0.25 || x[7]<=0. || x[7]>12. || (0..3).any(|j|x[j+3]-x[j]<0.1){return Err("invalid light shaft hull".into());}}
+       self.scatter_cell=cell;self.air_scatter=v;self.last_frame=None;Ok(())}
+    pub fn set_photography(&mut self,sky:[f32;3],lens:[f32;3])->Result<(),String>{
+        for c in [sky,lens]{if !(0.0..=1.).contains(&c[0]) || !(0.0..=1.).contains(&c[1]) || !(-2.0..=2.).contains(&c[2]){return Err("invalid photographic response".into());}}
+        self.sky_response=sky;self.lens_response=lens;self.last_frame=None;Ok(())
+    }
+    pub fn set_daylight(&mut self,cfg:Option<Daylight>)->Result<(),String>{if let Some(c)=cfg{c.validate()?;}self.daylight=cfg;self.last_frame=None;Ok(())}
+    pub fn set_mirror_glazing(&mut self,b:bool){self.mirror_glazing=b;self.last_frame=None;}
+    pub fn set_water_optics(&mut self,enabled:bool){self.water_optics=enabled;self.last_optics_ready=false;self.last_frame=None;}
+    pub fn set_media(&mut self,tank:Option<[f32;6]>,ocean:bool,water:Option<[f32;3]>,spectrum:u8){self.water_spectrum=spectrum;self.tank=tank;self.ocean=ocean;self.water_lighting=water;self.last_frame=None;}
+    pub fn set_probe_bounce(&mut self,g:f32){self.probe_bounce=g.clamp(0.,1.);self.last_frame=None;}
+    pub fn set_ceramic_probe_radius(&mut self,r:f32){self.ceramic_probe_radius=r.clamp(0.,150.);self.last_frame=None;}
+    pub fn set_local_probe(&mut self,p:Option<[f32;4]>){self.reflect_probe=p;self.last_frame=None;}
+    pub fn set_cinematic_optics(&mut self,on:bool){self.cinematic_optics=on;self.last_frame=None;}
+    pub fn optics_snapshot_ready(&self)->bool{self.last_optics_ready}
+    pub fn set_authored_meshes(&mut self,new:&[presentation::meshes::CpuMesh])->Result<(),String>{
+        if self.authored_meshes.as_slice()==new{return Ok(())}
+        if new.len()>64{return Err("only 64 authored mesh slots".into())}
+        let mut budget=0usize;
+        for m in new {
+            let n=m.pos.len();let ix=m.ix.len();
+            if !(3..=8192).contains(&n)||!(3..=24576).contains(&ix)||ix%3!=0||m.normal.len()!=n
+                ||m.uv.len()!=n||m.color.len()!=n||(!m.sky8.is_empty()&&m.sky8.len()!=n)
+                ||m.ix.iter().any(|&x|x as usize>=n)
+                ||m.pos.iter().flatten().any(|v|!( -1.0..=1.0 ).contains(v))
+                ||m.normal.iter().any(|a|{let l=presentation::meshes::dot(*a,*a);!(0.98..=1.02).contains(&l)})
+                ||m.uv.iter().any(|uv|{let packed=uv[1]==0. && (-129.0..= -128.0).contains(&uv[0]);!packed && uv.iter().any(|v|!v.is_finite()||v.abs()>64.)}) {
+                return Err("invalid authored mesh vertex/index layout".into())
+            }
+            budget=budget.saturating_add(n*(if m.surface.is_some()&&!m.sky8.is_empty(){52}else{48})+ix*4);
+        }
+        if budget>2*1024*1024{return Err("authored geometry exceeds 2 MiB GPU budget".into())}
+        self.owner.bind()?;let d=self.data.as_mut().ok_or("device closed")?;
+        // Commit all scoped material maps together before handing slots to geometry. No disk or paths.
+        if d.world.is_some() || new.iter().any(|m|m.surface.is_some()){
+          if d.world.is_none(){d.world=Some(world_gpu::WorldPass::new(d.instanced)?)}
+          d.world.as_mut().ok_or("no world pass")?.replace_maps(new)?;
+        }
+        // Preserve separately leased campaign assets. Only replace the authored key namespace.
+        d.residency.clear_authored();d.models.retain(|k,_|!(768..832).contains(k));
+        d.history=Default::default();self.authored_meshes=new.to_vec();self.last_frame=None;Ok(())
+    }
+    pub fn set_air_quality(&mut self,q:AirQuality){
+        self.air_quality=q;if let Some(a)=&mut self.custom_air{a.quality=q}self.last_frame=None;
+    }
+    pub fn last_timing(&self)->FrameTiming{self.last}
+    pub fn install_art(&mut self,a:Art)->Result<(),String>{
+        a.validate()?;scaling::admit_art(self.art.as_ref(),&a)?;self.owner.bind()?;let d=self.data.as_mut().ok_or("device closed")?;
+        let radii=scaling::ArtRadii::new(&a);d.residency.clear_imports();d.models.retain(|k,_|*k<256 || *k>=768);d.history=Default::default();self.art_radii=radii;self.art=Some(a);self.last_frame=None;Ok(())
+    }
+    pub fn default_fog_fragment(&self)->&str{&self.src.fog}
+    pub fn prepare_overlay(&mut self,g:u64,density:f32,source:Option<&str>)->Result<OverlayStamp,String>{
+        if matches!(&self.owner,Owner::Desktop(w) if w.samples()>1){return Err("live multisample surface does not support readback overlay".into())}
+        self.owner.bind()?;self.data.as_mut().ok_or("device closed")?.overlay.prepare(&self.src.vertex,source.unwrap_or(&self.src.fog),g,density)
+    }
+    pub fn commit_overlay(&mut self)->Option<OverlayStamp>{
+        self.owner.bind().ok()?;let d=self.data.as_mut()?;let stamp=d.overlay.commit()?;d.residency.drop_preview(&mut d.models);d.history[1]=Default::default();self.last_frame=None;Some(stamp)
+    }
+    pub fn abort_overlay(&mut self){if self.owner.bind().is_ok(){if let Some(d)=&mut self.data{d.overlay.abort();d.residency.drop_preview(&mut d.models);d.history[1]=Default::default();}}}
+    pub fn active_overlay(&self)->Option<&OverlayStamp>{Some(&self.data.as_ref()?.overlay.active.as_ref()?.stamp)}
+    pub fn validate_fragment(&self,s:&str)->Result<(),String>{self.owner.bind()?;let id=shader(FRAG,s).map_err(|e|format!("fragment compile: {}",e.trim()))?;
+        unsafe{glDeleteShader(id)}Ok(())}
+    pub fn depth_metres(&self,t:&FrameTag)->Result<Vec<f32>,String>{
+        if self.last_frame.as_ref()!=Some(t){return Err("stale or missing depth surface".into())}self.owner.bind()?;
+        let (w,h)=(self.width,self.height);let mut out=vec![0f32;(w*h) as usize];
+        unsafe{glReadPixels(0,0,w as i32,h as i32,DEPTH_FMT,FLOAT,out.as_mut_ptr().cast());if glGetError()!=0{return Err("incomplete depth surface".into())}}
+        flip_rows(&mut out,w as usize,h as usize);for z in &mut out{*z=0.04*self.last_far/(self.last_far-*z*(self.last_far-0.04));}Ok(out)
+    }
+    pub fn warm_up(&mut self)->Result<(),String>{
+        self.last_frame=None;self.owner.bind()?;let d=self.data.as_mut().ok_or("device closed")?;let(w,h)=(self.width,self.height);
+        if d.sky.is_none(){d.sky=Some(sky::Sky::new(&self.src.vertex,&self.src.sky)?)}
+        if d.hud.is_none()&&matches!(&self.owner,Owner::Desktop(_)){d.hud=Some(desktop_hud::Hud::new(&self.src.vertex,&self.src.hud)?)}
+        if d.world.is_none(){d.world=Some(world_gpu::WorldPass::new(d.instanced)?)}
+        let builtins=[(MeshKind::Box,Material::Matte),(MeshKind::Box,Material::Tile),(MeshKind::Sphere,Material::Glow),
+            (MeshKind::Bevel,Material::Metal),(MeshKind::Ring,Material::Metal),(MeshKind::Bell,Material::Metal),
+            (MeshKind::Spindle,Material::Metal),(MeshKind::Crescent,Material::Glow)];
+        let want=builtins.iter().map(|&(m,_)|(mesh_key(m),m)).collect();
+        d.residency.acquire(&mut d.models,None,&want,None,&[])?;
+        let c=PlayerCamera::new([0.0,1.0,1.0],[0.0,1.0,-1.0],68.0);
+        unsafe{full_view(w,h);glDepthMask(1);glClearColor(0.1,0.2,0.3,1.0);glClearDepth(1.0);glClear(0x4100);}
+        if let Some(s)=&d.sky{s.draw(&c,0,0,true,w,h)}
+        let world=d.world.as_mut().ok_or("world unavailable")?;world.begin(&c,w,h,None);
+        world.begin_frame_atmosphere(&Atmosphere::for_zone(-1,AirQuality::Legacy),&sky::ContactField::empty());
+        for (m,mat) in builtins {
+            let mut s=Shape::cube("warm",[0.0,1.0,-3.0],[2.0;3],[180;3],mat);s.mesh=m;
+            let metal=mat==Material::Metal;let model=d.models.get(&mesh_key(m)).ok_or("missing warm mesh")?;
+            world.draw(model,&s,if metal{0.24}else{0.65},if metal{0.72}else{0.04});
+        }
+        d.world.as_ref().ok_or("world unavailable")?.end();unsafe{glFinish()}Ok(())
+    }
+    pub fn render(&mut self,v:&SceneView)->Result<Capture,String>{self.inner(v,None,true,Surface::Active)?.ok_or_else(||"capture unavailable".into())}
+    // Frame-local: preview lighting never mutates the campaign or the next submission.
+    pub fn render_authored(&mut self,v:&SceneView,lighting:LightingPreset)->Result<Capture,String>{
+        self.render_authored_environment(v,lighting,None)
+    }
+    /// An optional bounded, horizontal water surface below the authored geometry. No campaign zone is selected.
+    pub fn render_authored_environment(&mut self,v:&SceneView,lighting:LightingPreset,canal:Option<([f32;5],f32)>)->Result<Capture,String>{
+        self.render_authored_water(v,lighting,canal,None)
+    }
+    pub fn render_authored_water(&mut self,v:&SceneView,lighting:LightingPreset,canal:Option<([f32;5],f32)>,water:Option<&presentation::water::Field>)->Result<Capture,String>{
+        if let Some(field)=water{field.validate()?;if canal.is_none(){return Err("simulation requires the authored water pass".into())}}
+        if let Some((b,k))=canal{if !k.is_finite() || k.abs()>0.02 || !b.iter().all(|n|n.is_finite() && n.abs()<=10000.0)||b[0]>=b[2]||b[1]>=b[3]{return Err("invalid authored canal bounds".into())}}
+        self.inner_lit(v,None,true,Surface::Active,Some(lighting),canal,water)?.ok_or_else(||"capture unavailable".into())
+    }
+    pub fn preview_overlay(&mut self,v:&SceneView)->Result<Capture,String>{self.inner(v,None,true,Surface::Preview)?.ok_or_else(||"staged capture unavailable".into())}
+    pub fn render_area(&mut self,v:&SceneView,a:&str,r:bool)->Result<Capture,String>{self.inner(v,Some((zone(a)?,r)),true,Surface::Active)?.ok_or_else(||"capture unavailable".into())}
+    pub fn benchmark_draw(&mut self,v:&SceneView)->Result<FrameTiming,String>{
+        if v.prompt.is_some(){return Err("no-readback workload cannot include CPU readback HUD".into())}
+        self.inner(v,None,false,Surface::Active)?;Ok(self.last)
+    }
+    pub fn timed_area(&mut self,v:&SceneView,a:&str,r:bool,capture:bool)->Result<(FrameTiming,Option<[u64;3]>),String>{
+        if v.prompt.is_some(){return Err("matched world-only profile requires HUD off".into())}
+        let z=zone(a)?;self.owner.bind()?;let d=self.data.as_mut().ok_or("device closed")?;
+        if self.queries&&d.q.is_none(){d.q=Queries::acquire();}
+        self.inner(v,Some((z,r)),capture,Surface::Active)?;
+        Ok((self.last,self.data.as_ref().and_then(|d|d.q.as_ref().map(|q|q.times()))))
+    }
+    pub fn draw_desktop(&mut self,v:&SceneView,a:&str,r:bool,n:Option<(HeartPhase,bool)>)->Result<(),String>{
+        let out=self.draw_desktop_inner(v,a,r,n);
+        if out.is_err(){if let Some(d)=self.data.as_mut(){d.history[2]=Default::default()}}out
+    }
+    fn draw_desktop_inner(&mut self,v:&SceneView,a:&str,r:bool,n:Option<(HeartPhase,bool)>)->Result<(),String>{
+        if !matches!(&self.owner,Owner::Desktop(_)){return Err("no desktop surface".into())}
+        self.inner(v,Some((zone(a)?,r)),false,Surface::Desktop)?;
+        let t=Instant::now();let d=self.data.as_mut().ok_or("device closed")?;
+        if d.hud.is_none(){d.hud=Some(desktop_hud::Hud::new(&self.src.vertex,&self.src.hud)?)}
+        d.hud.as_mut().ok_or("HUD unavailable")?.draw(self.width,self.height,v.prompt.as_deref(),n,self.hud_style)?;
+        self.last.hud_pack_micros=t.elapsed().as_micros() as u64;
+        if unsafe{glGetError()}!=0{return Err("desktop GL error".into())}Ok(())
+    }
+    pub fn present_area(&mut self,v:&SceneView,a:&str,r:bool,n:Option<(HeartPhase,bool)>)->Result<(),String>{
+        self.draw_desktop(v,a,r,n)?;let out=self.window().and_then(|w|w.swap());
+        if out.is_err(){if let Some(d)=self.data.as_mut(){d.history[2]=Default::default()}}out
+    }
+    fn inner(&mut self,v:&SceneView,zone:Option<(i32,bool)>,capture:bool,surface:Surface)->Result<Option<Capture>,String>{
+        self.inner_lit(v,zone,capture,surface,None,None,None)
+    }
+    fn inner_lit(&mut self,v:&SceneView,zone:Option<(i32,bool)>,capture:bool,surface:Surface,authored_light:Option<LightingPreset>,canal:Option<([f32;5],f32)>,water:Option<&presentation::water::Field>)->Result<Option<Capture>,String>{
+        let start=Instant::now();self.last_frame=None;self.last_optics_ready=false;
+        if capture&&matches!(&self.owner,Owner::Desktop(w) if w.samples()>1){return Err("multisample desktop capture requires a separate offscreen renderer".into())}
+        v.validate()?;let d=self.data.as_mut().ok_or("device closed")?;
+        {
+            let ov=if surface==Surface::Preview{Some(d.overlay.staged.as_ref().ok_or("K4 no pending overlay")?)}else{d.overlay.active.as_ref()};
+            if let Some(stage)=ov{if stage.stamp.generation!=v.tag.generation||stage.stamp.shader_sha256!=v.tag.shader{return Err("K4 overlay generation/shader mismatch".into())}}
+        }
+        self.owner.bind()?;let(w,h)=(self.width,self.height);
+        let lane=scaling::lane(surface);
+        let atmos=self.custom_air.unwrap_or_else(||match zone{Some((z,_))=>Atmosphere::for_zone(z,self.air_quality),
+            None=>Atmosphere::for_zone(-1,AirQuality::Legacy)});
+        let wind=if zone.is_some_and(|(_,reduced)|reduced){0.}else{(v.tag.tick%216000) as f32*0.0012};
+        let sky_yaw=if authored_light.is_some(){self.sky_yaw.map(|yaw|yaw+wind)}else{None};
+        if sky_yaw.is_some(){
+            if !d.surface_map.as_ref().is_some_and(|(k,_)|*k==self.sky_family){let hemi=if self.sky_family==1{self.src.cumulus.as_slice()}else{self.src.surfaces[0].as_slice()};d.surface_map=Some((self.sky_family,world_gpu::pinned_surface_maps([hemi,&self.src.surfaces[1]])?));}
+            if let Some((_,textures))=&d.surface_map{unsafe{
+                for (i,t) in textures.iter().enumerate(){glActiveTexture(TEX0+8+i as u32);glBindTexture(TEX,t.0);}
+                glActiveTexture(TEX0);
+            }}
+        }
+        let optical=self.water_optics && capture && surface==Surface::Active
+            && matches!(&self.owner,Owner::Pbuffer(_)) && atmos.quality!=AirQuality::Legacy
+            && canal.is_some_and(|(b,_)|v.camera.eye[1]>b[4]+0.02);
+        let contacts=sky::ContactField::collect(&atmos,&v.shapes,&v.camera);
+        let extra=match (&self.art,zone){(Some(a),Some((z,r)))=>a.extras(z,v.tag.tick,r),_=>Vec::new()};
+        let frame=scaling::FramePlan::new(v,&extra,zone.map(|(z,_)|z),w,h,&d.history[lane],&self.art_radii)?;
+        let dl=self.daylight.as_ref().filter(|_|authored_light.is_some()&&!frame.models.is_empty());
+        if let (Some(cfg),Some(l))=(dl,authored_light){
+            d.residency.acquire(&mut d.models,Some(lane),&frame.models,self.art.as_ref(),&self.authored_meshes)?;
+            if d.shadow.is_none(){d.shadow=Some(daylight::ShadowMap::new()?);}
+            d.shadow.as_mut().ok_or("no daylight map")?.render(cfg,l.sun_dir,v.tag.tick,v.shapes.iter().chain(extra.iter()),&d.models)?;
+        }
+        let film=self.cinematic_optics && capture && authored_light.is_some() && surface==Surface::Active && matches!(&self.owner,Owner::Pbuffer(_));
+        let mut mirror_ready=false;
+        if film && (optical || (self.ceramic_probe_radius>0. && self.reflect_probe.is_some()) || v.shapes.iter().any(|s|s.material.is_glass())) && d.film_buffers.is_none(){d.film_buffers=Some(cinematic_optics::Buffers::new(&self.src.radiance,&self.src.spectra)?);}
+        if film && self.tank.is_some(){if d.film_buffers.is_none(){d.film_buffers=Some(cinematic_optics::Buffers::new(&self.src.radiance,&self.src.spectra)?);}d.film_buffers.as_ref().ok_or("volume radiance target unavailable")?.bind_radiance();}
+        if film && optical{
+            let plane=canal.ok_or("reflection plane missing")?.0[4];let c=cinematic_optics::mirror_camera(&v.camera,plane);
+            if !frame.models.is_empty(){
+                if d.world.is_none(){d.world=Some(world_gpu::WorldPass::new(d.instanced)?);}
+                d.residency.acquire(&mut d.models,Some(lane),&frame.models,self.art.as_ref(),&self.authored_meshes)?;
+            }
+            unsafe{full_view(w,h);glDepthMask(1);glClearColor(0.,0.,0.,0.);glClearDepth(1.);glClear(0x4100);}
+            let reflected_frame=if self.mirror_glazing{
+                // Sky must be captured before the transmitting layer: it is not sufficient to
+                // fill uncovered alpha with environment color AFTER rendering a tinted pane.
+                if d.optics_sky.is_none(){d.optics_sky=Some(sky::Sky::new(&self.src.vertex,&self.src.pond_optics)?);}
+                let sky=d.optics_sky.as_ref().ok_or("no reflected glazing backdrop")?;
+                sky.set_sky_map(sky_yaw,self.sky_response);sky.set_ocean(self.ocean,self.water_lighting,self.water_spectrum);
+                let sun=authored_light.map_or([0.,-1.,0.],|l|l.sun_dir);
+                sky.set_optical_daylight(dl.zip(d.shadow.as_ref()),sun);
+                sky.draw_optics_background(&c,0,v.tag.tick,false,w,h,&atmos,canal.ok_or("no reflected canal")?,None)?;
+                let mut vv=v.clone();vv.camera=c.clone();
+                let f=scaling::FramePlan::new(&vv,&extra,zone.map(|z|z.0),w,h,&Default::default(),&self.art_radii)?;
+                d.residency.acquire(&mut d.models,Some(lane),&f.models,self.art.as_ref(),&self.authored_meshes)?;
+                Some(f)
+            }else{None};
+            if !frame.models.is_empty(){
+                let world=d.world.as_mut().ok_or("reflection world missing")?;world.begin(&c,w,h,authored_light);
+                world.visibility_field(self.direct_field.as_ref())?;world.surface_maps(sky_yaw,self.sky_response,self.air_scatter,self.scatter_cell);world.tank_volume(self.tank,self.water_spectrum==8);world.daylight(dl.zip(d.shadow.as_ref()));
+                world.begin_frame_atmosphere(&atmos,&contacts);world.clock(v.tag.tick);world.begin_frame_local_lighting(&self.authored_lights,self.authored_exposure);
+                world.clip_mirror(Some(plane));if reflected_frame.is_some(){unsafe{glColorMask(1,1,1,0);}}
+                let pass=if let Some(f)=reflected_frame.as_ref(){f.submit(v.shapes.iter().chain(extra.iter()),&d.models,world,self.art.as_ref(),false)}else{frame.submit(v.shapes.iter().chain(extra.iter()),&d.models,world,self.art.as_ref(),true)};
+                if reflected_frame.is_some(){unsafe{glColorMask(1,1,1,1);}}world.clip_mirror(None);world.end();pass?;
+            }
+            d.film_buffers.as_ref().ok_or("reflection target missing")?.capture_mirror(w,h)?;mirror_ready=true;
+        }
+        // Omnidirectional local geometry reflection. The current visible camera is not a
+        // stand-in for the probe: submit from six 90-degree, square, independently culled views.
+        let cube=if film{self.reflect_probe.filter(|_|self.probe_bounce>0. || v.shapes.iter().any(|s|matches!(s.material,Material::LowEGlass|Material::CoatedMirror|Material::SilverGlass|Material::LaminatedGlazing) || (self.ceramic_probe_radius>0. && s.material==Material::Pearl)))}else{None};
+        if let Some(pb)=cube{
+          let pos=[pb[0],pb[1],pb[2]];let size=128u32.min(w).min(h);
+          let dirs=[([1.,0.,0.],[0.,-1.,0.]),([-1.,0.,0.],[0.,-1.,0.]),([0.,1.,0.],[0.,0.,1.]),([0.,-1.,0.],[0.,0.,-1.]),([0.,0.,1.],[0.,-1.,0.]),([0.,0.,-1.],[0.,-1.,0.])];
+          for (face,(axis,up)) in dirs.iter().enumerate(){
+            let c=presentation::PlayerCamera{eye:pos,target:[pos[0]+axis[0],pos[1]+axis[1],pos[2]+axis[2]],up:*up,fov_deg:90.,far_m:v.camera.far_m};
+            let mut vv=v.clone();vv.camera=c;
+            let f=scaling::FramePlan::new(&vv,&extra,zone.map(|z|z.0),size,size,&Default::default(),&self.art_radii)?;
+            d.residency.acquire(&mut d.models,Some(lane),&f.models,self.art.as_ref(),&self.authored_meshes)?;
+            unsafe{full_view(size,size);glDepthMask(1);glClearColor(0.,0.,0.,0.);glClearDepth(1.);glClear(0x4100);}
+            if !f.models.is_empty(){
+              if d.world.is_none(){d.world=Some(world_gpu::WorldPass::new(d.instanced)?);}
+              let world=d.world.as_mut().ok_or("room reflection world unavailable")?;world.begin(&vv.camera,size,size,authored_light);
+              world.visibility_field(self.direct_field.as_ref())?;world.surface_maps(sky_yaw,self.sky_response,self.air_scatter,self.scatter_cell);world.tank_volume(self.tank,self.water_spectrum==8);world.daylight(dl.zip(d.shadow.as_ref()));
+              world.begin_frame_atmosphere(&atmos,&contacts);world.clock(v.tag.tick);world.begin_frame_local_lighting(&self.authored_lights,self.authored_exposure);
+              world.probe(None,Some(pb));
+              let out=f.submit(v.shapes.iter().chain(extra.iter()),&d.models,world,self.art.as_ref(),true);
+              world.probe(None,None);world.end();out?;
+            }
+            d.film_buffers.as_ref().ok_or("room reflection buffers missing")?.capture_face(face as u32,size)?;
+          }
+        }
+        if let Some(q)=&d.q{q.mark(0)}
+        unsafe{full_view(w,h);glDepthMask(1);glClearColor(v.sky[0],v.sky[1],v.sky[2],1.0);glClearDepth(1.0);glClear(0x4100);}
+        if zone.is_some()||canal.is_some(){
+            // Keep the prior analytic shader program exactly as shipped when optics aren't selected.
+            let (slot,frag)=if optical{(&mut d.optics_sky,&self.src.pond_optics)}else{(&mut d.sky,&self.src.sky)};
+            if slot.is_none(){*slot=Some(sky::Sky::new(&self.src.vertex,frag)?)}
+            if let Some(s)=slot{
+                s.set_sky_map(sky_yaw,self.sky_response);s.set_ocean(self.ocean,self.water_lighting,self.water_spectrum);
+                if let Some(bounds)=canal{
+                    if optical{s.draw_optics_background(&v.camera,0,v.tag.tick,false,w,h,&atmos,bounds,water)?;}
+                    else{s.draw_environment(&v.camera,0,v.tag.tick,false,w,h,&atmos,Some(bounds),water)?;}
+                }
+                else if let Some((z,r))=zone{s.draw_profile(&v.camera,z,v.tag.tick,r,w,h,&atmos)}
+            }
+        }
+        if let Some(q)=&d.q{q.mark(1)}
+        if !frame.models.is_empty()&&d.world.is_none(){d.world=Some(world_gpu::WorldPass::new(d.instanced)?)}
+        d.residency.acquire(&mut d.models,Some(lane),&frame.models,self.art.as_ref(),&self.authored_meshes)?;
+        if !frame.models.is_empty(){
+            let world=d.world.as_mut().ok_or("world unavailable")?;
+            world.begin(&v.camera,w,h,authored_light.or_else(||zone.map(|(z,_)|lighting_for_zone(z))));
+            world.visibility_field(self.direct_field.as_ref())?;world.surface_maps(sky_yaw,self.sky_response,self.air_scatter,self.scatter_cell);world.tank_volume(self.tank,self.water_spectrum==8);world.daylight(dl.zip(d.shadow.as_ref()));
+            if let (Some((b,_)),Some(c),Some(buf))=(canal,dl.filter(|c|c.film[2]>0. && mirror_ready),d.film_buffers.as_ref()){
+                world.coating(Some((buf.mirror_id(),b[4],c.film[2],w,h)));}
+            world.begin_frame_atmosphere(&atmos,&contacts);world.clock(v.tag.tick);
+            if authored_light.is_some(){world.begin_frame_local_lighting(&self.authored_lights,self.authored_exposure);}
+            if let Some((p,b))=cube.zip(d.film_buffers.as_ref()).filter(|_|self.ceramic_probe_radius>0.){
+                world.probe(Some(b.probe_id()),None);world.ceramic_room([p[0],p[1],p[2]],self.ceramic_probe_radius,self.probe_bounce);}
+            let submitted=frame.submit(v.shapes.iter().chain(extra.iter()),&d.models,world,self.art.as_ref(),optical || film);
+            if self.ceramic_probe_radius>0.{world.probe(None,None);world.ceramic_room([0.;3],0.,0.);}
+            world.coating(None);world.end();submitted?;
+        }
+        if optical{
+            if let Some(s)=&d.optics_sky{let sun=authored_light.map_or([0.,-1.,0.],|l|l.sun_dir);
+                s.set_optical_daylight(self.daylight.as_ref().filter(|_|authored_light.is_some()).zip(d.shadow.as_ref()),sun);}
+            if mirror_ready{d.film_buffers.as_ref().ok_or("optical LUT missing")?.bind_radiance();}
+            self.last_optics_ready=d.optics_sky.as_mut().ok_or("water optics sky unavailable")?.draw_optics_surface(
+                &v.camera,0,v.tag.tick,false,w,h,&atmos,canal.ok_or("water optics bounds unavailable")?,water,
+                if mirror_ready {d.film_buffers.as_ref().map(|b|b.mirror_id())}else{None})?;
+        }
+        if optical || film{
+            let film_glass=film && v.shapes.iter().any(|s|s.material.is_glass());
+            if film_glass{d.film_buffers.as_ref().ok_or("glass target missing")?.capture_glass(w,h)?;}
+            if let Some(world)=d.world.as_ref(){
+                if film_glass{let b=d.film_buffers.as_ref().ok_or("glass snapshot missing")?;world.bind_film_glass(Some(b));world.probe(cube.map(|_|b.probe_id()),None);}
+                let pass=frame.submit_deferred_glass(v.shapes.iter().chain(extra.iter()),&d.models,world,self.art.as_ref(),cube.is_some());
+                if film_glass{world.probe(None,None);world.bind_film_glass(None);}world.end();pass?;
+            }
+        }
+        if let Some(q)=&d.q{q.mark(2)}
+        let overlay=if surface==Surface::Preview{d.overlay.staged.as_ref()}else{d.overlay.active.as_ref()};
+        if let Some(o)=overlay{o.draw_range(w,h,&atmos,v.camera.far_m)?}
+        let grading=dl.filter(|c|film && (c.film[0]>0. || c.film[1]>0. || c.lens[1]>0. || c.lens[2]>0. || self.lens_response!=[0.;3]));
+        if let Some(c)=grading{if d.film_grade.is_none(){d.film_grade=Some(film_grade::Grade::new(&self.src.vertex)?);}
+            d.film_grade.as_ref().ok_or("camera effects missing")?.draw(w,h,v.camera.fov_deg,v.camera.far_m,c.film,c.lens,self.lens_response)?;}
+        if let Some(q)=&d.q{q.mark(3)}
+        self.last=FrameTiming{submit_micros:start.elapsed().as_micros() as u64,..FrameTiming::default()};
+        if surface==Surface::Desktop{frame.commit(&mut d.history[lane]);return Ok(None)}
+        if !capture{let t=Instant::now();unsafe{glFinish()}self.last.fence_micros=t.elapsed().as_micros() as u64;
+            if unsafe{glGetError()}!=0{return Err("benchmark GL completion error".into())}frame.commit(&mut d.history[lane]);return Ok(None)}
+        let t=Instant::now();let mut depth=0f32;let mut pixels=vec![[0u8;4];(w*h) as usize];
+        let optics=grading.is_none() && canal.is_some_and(|(_,k)|k.abs()>0.000001);
+        let mut depth_frame=if optics{vec![0f32;(w*h) as usize]}else{Vec::new()};
+        unsafe{glReadPixels((w/2) as i32,(h/2) as i32,1,1,DEPTH_FMT,FLOAT,(&mut depth as *mut f32).cast());
+            glReadPixels(0,0,w as i32,h as i32,RGBA,BYTE,pixels.as_mut_ptr().cast());
+            if optics{glReadPixels(0,0,w as i32,h as i32,DEPTH_FMT,FLOAT,depth_frame.as_mut_ptr().cast());}
+            let err=glGetError();if err!=0{return Err(format!("readback GL error 0x{err:x}"))}}
+        if optics{finish_study(&mut pixels,&depth_frame,w as usize,h as usize,v.camera.far_m);}
+        flip_rows(&mut pixels,w as usize,h as usize);self.last.readback_micros=t.elapsed().as_micros() as u64;
+        let pack=Instant::now();if let Some(s)=&v.prompt{hud::panel_impl(&mut pixels,w,h,s,false,self.hud_style)}
+        let out=Capture{tag:v.tag.clone(),origin:CaptureOrigin::Offscreen,width:w,height:h,pixels,renderer:self.driver.clone(),depth_center:depth};
+        out.require(&v.tag)?;frame.commit(&mut d.history[lane]);if surface==Surface::Active{self.last_far=v.camera.far_m;self.last_frame=Some(out.tag.clone())}
+        self.last.hud_pack_micros=pack.elapsed().as_micros() as u64;Ok(Some(out))
+    }
+}
+// Opt-in standalone styling: finite screen-space contact mask and highlight diffusion.
+fn finish_study(p:&mut [[u8;4]],d:&[f32],w:usize,h:usize,far:f32){
+    let src=p.to_vec();let depth=d.iter().map(|v|0.04*far/(far-v.clamp(0.,1.)*(far-0.04))).collect::<Vec<_>>();
+    for j in 0..h {for i in 0..w {
+        let k=j*w+i;let here=depth[k];let mut contact=0f32;let mut bloom=[0f32;3];
+        let stride=if here<4.{4}else{3};
+        for (dx,dy) in [(1,0),(-1,0),(0,1),(0,-1),(1,1),(-1,-1),(1,-1),(-1,1)]{
+            let nx=i.saturating_add_signed(dx*stride).min(w-1);let ny=j.saturating_add_signed(dy*stride).min(h-1);
+            let idx=ny*w+nx;
+            if here<70. && depth[idx]<here{let gap=here-depth[idx];let rel=gap/here.max(0.3);if rel>0.018&&rel<0.43{contact+=1.-rel*1.6;}}
+            let s=src[idx];let blue=u8::min(s[2],u8::max(s[0],s[1])) as f32;
+            let l=(blue-184.).max(0.)/71.;
+            for c in 0..3{bloom[c]+=l*l*s[c] as f32;}
+        }
+        let gain=1.-contact*0.055;
+        for c in 0..3{
+            let v=src[k][c] as f32*gain + bloom[c]*0.024;
+            p[k][c]=v.clamp(0.,255.) as u8;
+        }
+    }}
+}
+impl Drop for OfflineRenderer{
+    fn drop(&mut self){if let Some(data)=self.data.take(){if self.owner.prepare_destroy().is_ok(){drop(data)}else{std::mem::forget(data)}}}
+}

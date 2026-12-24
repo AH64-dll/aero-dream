@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "neighborhood": [
+    {"id":"street-hours","center":[0.3,1.45,-3.6],"size":[0.8,0.38,0.07],"srgb":[210,155,86]},
+    {"id":"street-hours-post","center":[0.3,0.63,-3.63],"size":[0.06,1.26,0.05],"srgb":[51,105,107]}
+  ],
+  "broken_sky": [
+    {"id":"bs-review-pier","center":[0.0,1.18,-2.4],"size":[1.1,2.36,0.38],"srgb":[85,121,135]}
+  ],
+  "secondary_chair": [
+    {"id":"bs-chair-seat","center":[0.0,0.52,-3.68],"size":[0.55,0.11,0.54],"srgb":[223,198,153]},
+    {"id":"bs-chair-back","center":[0.0,0.81,-3.88],"size":[0.55,0.57,0.10],"srgb":[223,198,153]},
+    {"id":"bs-chair-leg-nw","center":[-0.2,0.25,-3.87],"size":[0.07,0.50,0.07],"srgb":[51,105,107]},
+    {"id":"bs-chair-leg-ne","center":[0.2,0.25,-3.87],"size":[0.07,0.50,0.07],"srgb":[51,105,107]},
+    {"id":"bs-chair-leg-sw","center":[-0.2,0.25,-3.49],"size":[0.07,0.50,0.07],"srgb":[51,105,107]},
+    {"id":"bs-chair-leg-se","center":[0.2,0.25,-3.49],"size":[0.07,0.50,0.07],"srgb":[51,105,107]}
+  ]
+}

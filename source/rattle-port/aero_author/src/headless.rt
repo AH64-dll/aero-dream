@@ -1,0 +1,12 @@
+#![dialect(Rust)]
+use aero_author_core::{Pictures,R};use presentation::{SceneView,Capture};
+struct Headless;
+impl Pictures for Headless{
+ const ENABLED:bool=false;
+ fn open(_:&composition::Boot,_:&content::Manifest)->R<Self>{Ok(Self)}
+ fn active(&self)->Option<String>{None}
+ fn draw(&mut self,_:&SceneView)->R<Capture>{Err("no-render".into())}
+ fn png(_:&Capture)->R<Vec<u8>>{Err("no-render".into())}
+ fn candidate(&mut self,_:u64,_:f32,_:SceneView,_:Option<&Capture>,_:&std::time::Instant)->R<(Capture,bool,u128,u128)>{Err("no-render:cannot-prepare-dependent-visual".into())}
+}
+fn main(){aero_author_core::entry::<Headless>()}

@@ -1,0 +1,3 @@
+# Botanical material attribution
+
+“Phyllostachys edulis 01.jpg”, © Σ64 (photographed 2018-05-04), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). [Original photo and license](https://commons.wikimedia.org/wiki/File:Phyllostachys_edulis_01.jpg). No endorsement is implied. The derivative rectifies a small interior leaf transect, adjusts illumination/color, and resamples it into an editable, upper-left 64×128 texture atlas. Stem and underlying dimensions, occlusion and motion stay in the Aero Dream scene geometry. Original JPEG SHA-256: 8c1f0e735de9f9b0debc0028847027716a5cf9190824a51c5eba89205ef2f812.

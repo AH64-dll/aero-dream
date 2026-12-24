@@ -1,0 +1,21 @@
+use std::{path::Path,time::Instant};use wire::Value as J;
+use session_core::{rehearsal::{self as common,Frames},SessionContext};
+use simulation::adventure::{Adventure,AdventureInput,AdventureEvent};
+use crate::scene::{SceneInputs,scene_options,install_measured,ContactNotice};
+use content::scene_profile::Profile;use renderer::OfflineRenderer;
+struct Observer{gfx:Option<OfflineRenderer>,inputs:Option<SceneInputs>,profile:Option<Profile>,notice:ContactNotice,phases:Vec<J>,reduced:bool}
+impl Observer{fn new()->Self{Self{gfx:None,inputs:None,profile:None,notice:Default::default(),phases:Vec::new(),reduced:false}}}
+impl Frames for Observer{
+ fn supports(&self)->bool{true}
+ fn prepare(&mut self,reduced:bool,ctx:&SessionContext)->Result<(),String>{self.reduced=reduced;let mut g=OfflineRenderer::new(640,360,ctx.resources)?;
+     self.phases.push(install_measured(&mut g,ctx.resources)?);self.inputs=Some(SceneInputs::new(ctx)?);self.profile=Some(Profile::load(ctx.resources).map_err(|e|format!("{e:?}"))?);self.gfx=Some(g);Ok(())}
+ fn observe(&mut self,a:&Adventure,k:&AdventureInput,e:&[AdventureEvent]){self.notice.observe(&a.view(),k.attack,e);}
+ fn snapshot(&mut self,a:&Adventure,first:bool,dir:&Path)->Result<(),String>{let v=a.view();let start=Instant::now();let mut scene=scene_options(a,self.profile.as_ref().ok_or("no profile")?,self.reduced,self.inputs.as_mut().ok_or("no identity")?)?;
+     self.notice.annotate(&mut scene);let build=start.elapsed().as_nanos();let start=Instant::now();let g=self.gfx.as_mut().ok_or("no renderer")?;
+     let mut cap=g.render_area(&scene,&v.area,self.reduced)?;cap.require(&scene.tag)?;self.notice.display(&mut cap,&v);let total=start.elapsed().as_micros();let m=g.last_timing();let num=|n:u128|J::Number(n.to_string());
+     self.phases.push(J::Object(vec![("area".into(),J::Text(v.area.clone())),("area_first".into(),J::Bool(first)),("camera".into(),J::Text(scene.tag.camera)),("cpu_submit_us".into(),num(m.submit_micros.into())),("device_display".into(),J::Bool(false)),("fence_us".into(),num(m.fence_micros.into())),("frame".into(),num(scene.tag.frame.into())),("hud_pack_us".into(),num(m.hud_pack_micros.into())),("offscreen_frame_complete_us".into(),num(total)),("readback_us".into(),num(m.readback_micros.into())),("scene_build_ns".into(),num(build)),("tick".into(),num(v.tick.into()))]));
+     common::fresh(&dir.join(format!("{:04}-{}.ppm",v.tick,v.area)),&cap.ppm())}
+ fn finish(&mut self,dir:&Path)->Result<(),String>{common::write_pretty(dir,"presentation-phases.json",&J::List(std::mem::take(&mut self.phases)))}
+}
+pub fn rehearse(args:&[String],ctx:&SessionContext)->Result<(),String>{common::run(args,ctx,&mut Observer::new(),None)}
+pub fn with_editor(args:&[String],ctx:&SessionContext,read:common::ReadEdits)->Result<(),String>{common::run(args,ctx,&mut Observer::new(),Some(read))}

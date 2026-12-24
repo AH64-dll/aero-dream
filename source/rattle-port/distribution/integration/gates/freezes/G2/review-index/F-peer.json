@@ -1,0 +1,22 @@
+{
+  "gate": "G2",
+  "candidate": "007709b6b19dc201563b3cd99b29a98d60af71c8",
+  "seat": "F",
+  "by": "E",
+  "verdict": "accept",
+  "kind": "index of local owner/independent review; not digital signatures",
+  "evidence": [
+    {
+      "path": "evidence/E-receipt.md",
+      "sha256": "04d83615fd14650cb85a1a62c40d656b99a602713f071a164890a47d10f71a8c"
+    },
+    {
+      "path": "evidence/E-real-human-writer.json",
+      "sha256": "12378265f1b9e8690a308e441517cdb8d586bf8885c688ca5629c120c20c72e8"
+    },
+    {
+      "path": "evidence/E-peer-repro-36.log",
+      "sha256": "6d19b75e139cd259702404f38b0ec21f243ff27a75e49fd3d906d22dcc244589"
+    }
+  ]
+}

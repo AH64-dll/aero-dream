@@ -1,0 +1,41 @@
+#![dialect(Rust)]
+use crate::{Error,Rules};use content::Manifest;
+const Q:i64=1_000_000;
+#[derive(Clone,Debug,PartialEq,Eq,Hash)] pub(crate) struct PlanarBox{pub(crate) x:i32,pub(crate) z:i32,pub(crate) hx:i32,pub(crate) hz:i32,pub(crate) cos:i32,pub(crate) sin:i32}
+impl PlanarBox{
+ fn load(m:&Manifest,id:&str)->Result<Self,Error>{
+  let b=m.box_geometry(id).map_err(|_|Error::MissingCollision)?;let [qx,qy,qz,qw]=b.rotation_xyzw;
+  if qx.abs()>1e-6||qz.abs()>1e-6{return Err(Error::UnsupportedLayout)}
+  let mm=|x:f32|(x as f64*1000.).round() as i32;let y=qy as f64;let w=qw as f64;
+  let p=Self{x:mm(b.center[0]),z:mm(b.center[2]),hx:mm(b.half[0]),hz:mm(b.half[2]),cos:((1.-2.*y*y)*Q as f64).round() as i32,sin:((2.*y*w)*Q as f64).round() as i32};
+  if !p.valid(){return Err(Error::UnsupportedLayout)}Ok(p)
+ }
+ fn valid(&self)->bool{(-11000..=11000).contains(&self.x)&&(-11000..=11000).contains(&self.z)&&(1..=11000).contains(&self.hx)&&(1..=11000).contains(&self.hz)&&(-1000001..=1000001).contains(&self.cos)&&(-1000001..=1000001).contains(&self.sin)&&((self.cos as i64)*(self.cos as i64)+(self.sin as i64)*(self.sin as i64)-Q*Q).abs()<500_000_000}
+ fn local(&self,x:i32,z:i32)->(i64,i64){let x=x as i64-self.x as i64;let z=z as i64-self.z as i64;let (c,s)=(self.cos as i64,self.sin as i64);(x*c-z*s,x*s+z*c)}
+ fn contains(&self,x:i32,z:i32,pad:i32)->bool{let(x,z)=self.local(x,z);x.abs()<=(self.hx+pad) as i64*Q&&z.abs()<=(self.hz+pad) as i64*Q}
+ fn crosses(&self,p:(i32,i32),q:[i32;2])->bool{let (ax,az)=self.local(p.0,p.1);let (bx,bz)=self.local(q[0],q[1]);let hx=self.hx as i64*Q;let hz=self.hz as i64*Q;
+  if ax.min(bx)>hx||ax.max(bx)< -hx||az.min(bz)>hz||az.max(bz)< -hz{return false}
+  let dx=(bx-ax) as i128;let dz=(bz-az) as i128;
+  (dz*(ax+bx) as i128-dx*(az+bz) as i128).abs()<=2*(hx as i128*dz.abs()+hz as i128*dx.abs())
+ }
+}
+#[derive(Clone,Debug,PartialEq,Eq,Hash)]pub(crate) struct Layout{pub(crate) pillar:PlanarBox,pub(crate) door:PlanarBox,pub valve:[i32;2],pub target:[i32;2]}
+impl Layout{
+ pub fn load(m:&Manifest)->Result<Self,Error>{let pos=|name:&str,action:&str|->Result<[i32;2],Error>{
+  let r=m.get(name).ok_or(Error::MissingCollision)?;if r.field("action").map_err(|_|Error::UnsupportedLayout)?!=action{return Err(Error::UnsupportedLayout)}
+  let p=PlanarBox::load(m,r.field("collider").map_err(|_|Error::MissingCollision)?)?;Ok([p.x,p.z])};
+  let x=Self{pillar:PlanarBox::load(m,"lobby.pillar.collider")?,door:PlanarBox::load(m,"lobby.door.collider")?,valve:pos("lobby.valve.trigger","turn-valve")?,target:pos("lobby.target.trigger","hit-target")?};
+  if !x.valid()||x.blocked(0,0,false){return Err(Error::UnsupportedLayout)}Ok(x)
+ }
+ pub fn valid(&self)->bool{self.pillar.valid()&&self.door.valid()&&[self.valve,self.target].iter().all(|p|(-4500..=4500).contains(&p[0])&&(-5300..=500).contains(&p[1]))}
+ pub fn blocked(&self,x:i32,z:i32,open:bool)->bool{!(-4500..=4500).contains(&x)||!(-5300..=500).contains(&z)||self.pillar.contains(x,z,150)||(!open&&self.door.contains(x,z,150))}
+ pub fn occluded(&self,p:(i32,i32),q:[i32;2],open:bool)->bool{self.pillar.crosses(p,q)||(!open&&self.door.crosses(p,q))}
+}
+pub(crate) fn load_rules(m:&Manifest,defaults:&Rules)->Result<Rules,Error>{
+ let mut table=String::from("clip,total,begin,end,chain,damage,hitstop\n");
+ for(i,k)in ["ren.combo.a","ren.combo.b","ren.combo.c"].iter().enumerate(){
+  let r=m.get(k).ok_or(Error::InvalidRules)?;let clip=r.field("clip").map_err(|_|Error::InvalidRules)?;
+  let total=m.get(clip).ok_or(Error::InvalidRules)?.ticks("duration").map_err(|_|Error::InvalidRules)?;
+  table.push_str(&format!("{},{},{},{},{},{},{}\n",clip,total,r.ticks("start").map_err(|_|Error::InvalidRules)?,r.ticks("end").map_err(|_|Error::InvalidRules)?,r.field("chain").map_err(|_|Error::InvalidRules)?,defaults.attacks[i].damage,defaults.attacks[i].hitstop))
+ }Rules::parse(1,&table).map_err(|_|Error::InvalidRules)
+}

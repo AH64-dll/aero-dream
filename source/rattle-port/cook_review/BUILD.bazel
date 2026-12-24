@@ -1,0 +1,2 @@
+load("@rattle//bazel:rules.bzl","rattle_binary")
+rattle_binary(name="cook_review",deps=["@rattle//library/std","//visual_art","//content","//composition","//simulation","//session","//renderer","//presentation","//digest"],cc_deps=[],proved=False)

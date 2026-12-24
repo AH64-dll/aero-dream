@@ -1,0 +1,25 @@
+{
+  "near": {
+    "heel": [
+      58.487,
+      537.154
+    ],
+    "toe": [
+      92.615,
+      540.535
+    ],
+    "min_pad_height_m": 0.10151677711083204
+  },
+  "far": {
+    "heel": [
+      60.233,
+      531.996
+    ],
+    "toe": [
+      91.963,
+      531.214
+    ],
+    "min_pad_height_m": 0.10149503169308008
+  },
+  "note": "Mean selected original rig landmarks projected to a 568-square diagnostic grid; rendered geometry is physical 3-D, not frame drawings. Floor top Y=.1006 metres, no motion of the fixed rear controls."
+}

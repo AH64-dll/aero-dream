@@ -1,0 +1,26 @@
+#![dialect(Rust)]
+use content::{Manifest,cooker::{cook,load,export,object_path},overlay::{Workspace,Edit},k2::CookPlan};
+use std::{path::Path,fs};
+pub fn canceled_bad_and_repaired_cache_leave_good_digest_usable(lobby:&str,cache:&Path){
+    let m=Manifest::parse(lobby).unwrap();let old=cook(&m,cache,|_|false).unwrap().digest;assert_eq!(load(cache,&old).unwrap().encode(),m.encode());
+    let w=Workspace::new(m).unwrap();let p=w.stage(1,w.digest(),&[Edit::fog_milli(75),Edit::start_ticks(4)]).unwrap();let new=p.digest();let ix=cache.join("indexes").join(new);
+    assert_eq!(cook(p.manifest(),cache,|i|i>=5).unwrap_err().code,"canceled");assert!(!ix.exists());assert_eq!(load(cache,&old).unwrap().get("lobby.fog").unwrap().float("density").unwrap(),0.04);
+    assert_eq!(cook(p.manifest(),cache,|_|false).unwrap().digest,new);let plan=CookPlan::from_manifest(p.manifest()).unwrap();let path=object_path(cache,&plan.objects["lobby.fog"].digest).unwrap();let good=fs::read(&path).unwrap();
+    let mut bad=good.clone();bad[14]^=8;fs::write(&path,bad).unwrap();assert_eq!(load(cache,new).unwrap_err().code,"invalid-artifact");assert!(load(cache,&old).is_ok());
+    let repaired=cook(p.manifest(),cache,|_|false).unwrap();assert_eq!(repaired.repaired,["lobby.fog"]);assert_eq!(repaired.written,["lobby.fog"]);assert_eq!(repaired.hits,30);assert_eq!(fs::read(&path).unwrap(),good);assert_eq!(load(cache,new).unwrap().encode(),p.manifest().encode());
+    fs::write(ix,b"damaged").unwrap();assert_eq!(load(cache,new).unwrap_err().code,"invalid-index");assert!(load(cache,&old).is_ok());assert_eq!(cook(p.manifest(),cache,|_|false).unwrap().hits,31);assert!(load(cache,new).is_ok());assert!(load(cache,"../indexes/").is_err())
+}
+pub fn concurrent_identical_builds_publish_only_complete_artifacts(lobby:&str,cache:&Path){
+    let m=Manifest::parse(lobby).unwrap();let barrier=std::sync::Barrier::new(4);
+    std::thread::scope(|workers|{let mut handles=Vec::new();for _ in 0..4{handles.push(workers.spawn(||{barrier.wait();cook(&m,cache,|_|false).unwrap().digest}))}
+        // Pinned Rattle ScopedJoinHandle::join returns T directly, not Rust's Result<T,_>.
+        let hashes:Vec<String>=handles.into_iter().map(|h|h.join()).collect();assert!(hashes.iter().all(|h|h==&hashes[0]));assert_eq!(load(cache,&hashes[0]).unwrap().encode(),m.encode())});
+    assert_eq!(fs::read_dir(cache.join("objects")).unwrap().count(),31);assert_eq!(fs::read_dir(cache.join("indexes")).unwrap().count(),1)
+}
+pub fn export_ignores_unrelated_files_and_can_boot_without_any_source(lobby:&str,owned_dir:&Path){
+    let cache=owned_dir.join("cache");let dest=owned_dir.join("export");let orphan=owned_dir.join("unused-data");fs::write(&orphan,b"not a game dependency").unwrap();
+    let m=Manifest::parse(lobby).unwrap();let cur=cook(&m,&cache,|_|false).unwrap();fs::write(cache.join("download.tmp"),b"unrelated").unwrap();
+    let w=Workspace::new(m.clone()).unwrap();let p=w.stage(1,w.digest(),&[Edit::fog_milli(270)]).unwrap();let old=cook(p.manifest(),&cache,|_|false).unwrap();export(&cache,std::slice::from_ref(&cur.digest),&dest).unwrap();
+    assert_eq!(fs::read_dir(dest.join("indexes")).unwrap().count(),1);assert!(!dest.join("indexes").join(old.digest).exists());assert!(!dest.join("download.tmp").exists());assert_eq!(load(&dest,&cur.digest).unwrap().encode(),m.encode());
+    assert_eq!(fs::read_to_string(dest.join("CREDITS.tsv")).unwrap().lines().count(),32);assert!(export(&cache,&[cur.digest],&dest).is_err());assert_eq!(fs::read(orphan).unwrap().as_slice(),b"not a game dependency")
+}

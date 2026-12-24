@@ -1,0 +1,173 @@
+#![dialect(Rust)]
+// JSON leaves numeric spelling and member order intact. Schemas, not this lexer,
+// decide whether duplicate or unknown fields are accepted. No implicit coercion.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub enum Value { Null, Bool(bool), Number(String), Text(String), List(Vec<Value>), Object(Vec<(String,Value)>) }
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum Error { Size, Depth, Syntax, Utf8, Number, Type, Duplicate, Missing }
+impl Value {
+    pub fn text(&self)->Result<&str,Error>{match self {Self::Text(s)=>Ok(s.as_str()),_=>Err(Error::Type)}}
+    pub fn boolean(&self)->Result<bool,Error>{match self {Self::Bool(b)=>Ok(*b),_=>Err(Error::Type)}}
+    pub fn list(&self)->Result<&[Value],Error>{match self {Self::List(a)=>Ok(a.as_slice()),_=>Err(Error::Type)}}
+    pub fn object(&self)->Result<&[(String,Value)],Error>{match self {Self::Object(a)=>Ok(a.as_slice()),_=>Err(Error::Type)}}
+    fn numeric(&self)->Result<&str,Error>{match self {Self::Number(s)=>Ok(s.as_str()),_=>Err(Error::Type)}}
+    pub fn u64(&self)->Result<u64,Error>{self.numeric()?.parse::<u64>().map_err(|_|Error::Number)}
+    pub fn i64(&self)->Result<i64,Error>{let s=self.numeric()?;if s=="-0"{return Err(Error::Number)}s.parse::<i64>().map_err(|_|Error::Number)}
+    pub fn f64(&self)->Result<f64,Error>{let n=self.numeric()?.parse::<f64>().map_err(|_|Error::Number)?;if n.is_finite(){Ok(n)}else{Err(Error::Number)}}
+    pub fn field(&self,key:&str)->Result<Option<&Value>,Error>{
+        let mut result=None;
+        for (k,v) in self.object()? { if k==key { if result.is_some(){return Err(Error::Duplicate)} result=Some(v); } }
+        Ok(result)
+    }
+    pub fn required(&self,key:&str)->Result<&Value,Error>{self.field(key)?.ok_or(Error::Missing)}
+}
+
+// serde_json's typed struct entry accepts objects or positional fields.
+// Only the caller's declared fields participate. A schema with trailing defaults
+// can pass the shorter order when that form is expressly accepted.
+pub fn positional_record(v:&Value,order:&[&str])->Result<Option<Value>,Error>{
+    match v{
+        Value::Object(_)=>Ok(None),
+        Value::List(a)=>{
+            if a.len()!=order.len(){return Err(Error::Size)}
+            let mut out=Vec::with_capacity(a.len());
+            for(i,x)in a.iter().enumerate(){out.push((order[i].to_string(),x.clone()))}
+            Ok(Some(Value::Object(out)))
+        }
+        _=>Err(Error::Type),
+    }
+}
+// Named unit variants use either the bare name or a one-member externally
+// tagged object with the unit payload null; callers validate the name.
+pub fn unit_variant(v:&Value)->Result<&str,Error>{
+    match v{
+        Value::Text(n)=>Ok(n.as_str()),
+        Value::Object(a)=>match a.as_slice(){[(n,Value::Null)]=>Ok(n.as_str()),_=>Err(Error::Type)},
+        _=>Err(Error::Type),
+    }
+}
+
+struct Reader<'a>{bytes:&'a [u8],at:usize}
+impl<'a> Reader<'a>{
+    fn peek(&self)->Option<u8>{self.bytes.get(self.at).copied()}
+    fn take(&mut self)->Result<u8,Error>{let c=self.peek().ok_or(Error::Syntax)?;self.at+=1;Ok(c)}
+    fn eat(&mut self,c:u8)->bool{if self.peek()==Some(c){self.at+=1;true}else{false}}
+    fn space(&mut self){while matches!(self.peek(),Some(b' '|b'\t'|b'\n'|b'\r')){self.at+=1}}
+    fn literal(&mut self,lit:&[u8])->Result<(),Error>{for &c in lit {if !self.eat(c){return Err(Error::Syntax)}} Ok(())}
+    fn quad(&mut self)->Result<u32,Error>{
+        let mut v=0; for _ in 0..4 {let c=self.take()?;let d=match c{b'0'..=b'9'=>c-b'0',b'a'..=b'f'=>10+c-b'a',b'A'..=b'F'=>10+c-b'A',_=>return Err(Error::Syntax)};v=v*16+d as u32;} Ok(v)
+    }
+    fn string(&mut self)->Result<String,Error>{
+        if !self.eat(b'"'){return Err(Error::Syntax)} let mut result=String::new();let mut start=self.at;
+        loop { let c=self.take()?; if c<32{return Err(Error::Syntax)}
+            if c!=b'"' && c!=b'\\' {continue}
+            // Both delimiter bytes are ASCII; segments are whole UTF-8 codepoints.
+            result.push_str(std::str::from_utf8(&self.bytes[start..self.at-1]).map_err(|_|Error::Utf8)?);
+            if c==b'"'{return Ok(result)}
+            let escaped=match self.take()?{b'"'=>'"',b'\\'=>'\\',b'/'=>'/',b'b'=>'\u{8}',b'f'=>'\u{c}',b'n'=>'\n',b'r'=>'\r',b't'=>'\t',b'u'=>{
+                let high=self.quad()?;
+                let scalar=if (0xd800..=0xdbff).contains(&high){
+                    self.literal(b"\\u")?;let low=self.quad()?;if !(0xdc00..=0xdfff).contains(&low){return Err(Error::Syntax)}
+                    0x10000+((high-0xd800)<<10)+(low-0xdc00)
+                }else{high};
+                char::from_u32(scalar).ok_or(Error::Syntax)?
+            },_=>return Err(Error::Syntax)};
+            result.push(escaped);start=self.at;
+        }
+    }
+    fn digits(&mut self)->Result<(),Error>{let first=self.at;while matches!(self.peek(),Some(b'0'..=b'9')){self.at+=1}if self.at==first{Err(Error::Number)}else{Ok(())}}
+    fn number(&mut self)->Result<String,Error>{
+        let first=self.at;self.eat(b'-');
+        if !self.eat(b'0'){self.digits()?}
+        if self.eat(b'.'){self.digits()?}
+        if self.eat(b'e')||self.eat(b'E'){if !self.eat(b'+'){self.eat(b'-');}self.digits()?}
+        Ok(std::str::from_utf8(&self.bytes[first..self.at]).map_err(|_|Error::Utf8)?.to_string())
+    }
+    fn value(&mut self,depth:usize)->Result<Value,Error>{
+        self.space();match self.peek().ok_or(Error::Syntax)? {
+            b'n'=>{self.literal(b"null")?;Ok(Value::Null)},b'f'=>{self.literal(b"false")?;Ok(Value::Bool(false))},b't'=>{self.literal(b"true")?;Ok(Value::Bool(true))},
+            b'"'=>Ok(Value::Text(self.string()?)),b'-'|b'0'..=b'9'=>Ok(Value::Number(self.number()?)),
+            b'['=>{if depth>=127{return Err(Error::Depth)}self.at+=1;self.space();let mut items=Vec::new();if self.eat(b']'){return Ok(Value::List(items))}
+                loop{items.push(self.value(depth+1)?);self.space();if self.eat(b']'){return Ok(Value::List(items))}if !self.eat(b','){return Err(Error::Syntax)}}},
+            b'{'=>{if depth>=127{return Err(Error::Depth)}self.at+=1;self.space();let mut pairs=Vec::new();if self.eat(b'}'){return Ok(Value::Object(pairs))}
+                loop{self.space();let name=self.string()?;self.space();if !self.eat(b':'){return Err(Error::Syntax)}let v=self.value(depth+1)?;pairs.push((name,v));self.space();if self.eat(b'}'){return Ok(Value::Object(pairs))}if !self.eat(b','){return Err(Error::Syntax)}}},
+            _=>Err(Error::Syntax)
+        }
+    }
+}
+pub fn parse(bytes:&[u8],cap:usize)->Result<Value,Error>{
+    if bytes.len()>cap{return Err(Error::Size)}std::str::from_utf8(bytes).map_err(|_|Error::Utf8)?;
+    let mut r=Reader{bytes,at:0};let result=r.value(0)?;r.space();
+    if r.at!=bytes.len(){Err(Error::Syntax)}else{Ok(result)}
+}
+
+// Only for historical readers that first deserialized to serde_json::Value.
+// Unlike typed structs, that API sorted object keys and kept the last value.
+// Normalize every value before insertion: a replaced member still had to parse.
+pub fn normalize_value(v:Value)->Result<Value,Error>{
+    match v{
+        Value::Object(xs)=>{
+            let mut m=std::collections::BTreeMap::new();
+            for(k,x)in xs{m.insert(k,normalize_value(x)?);}
+            Ok(Value::Object(m.into_iter().collect()))
+        }
+        Value::List(xs)=>{
+            let mut a=Vec::with_capacity(xs.len());
+            for x in xs{a.push(normalize_value(x)?)}
+            Ok(Value::List(a))
+        }
+        Value::Number(s)=>{
+            let x=Value::Number(s);
+            // Signed -0 is a float; ordinary positive u64 and signed i64 stay exact.
+            if x.u64().is_ok()||x.i64().is_ok(){Ok(x)}else{float64(x.f64()?)}
+        }
+        x=>Ok(x),
+    }
+}
+pub fn parse_value(bytes:&[u8],cap:usize)->Result<Value,Error>{
+    normalize_value(parse(bytes,cap)?)
+}
+
+struct Writer { bytes:Vec<u8>,cap:usize }
+impl Writer{
+    fn emit(&mut self,bytes:&[u8])->Result<(),Error>{
+        if bytes.len()>self.cap-self.bytes.len(){return Err(Error::Size)}
+        self.bytes.extend_from_slice(bytes);Ok(())
+    }
+    fn text(&mut self,s:&str)->Result<(),Error>{
+        self.emit(b"\"")?;let hex=b"0123456789abcdef";
+        for c in s.bytes(){match c{
+            b'"'=>self.emit(b"\\\"")?,b'\\'=>self.emit(b"\\\\")?,8=>self.emit(b"\\b")?,9=>self.emit(b"\\t")?,
+            10=>self.emit(b"\\n")?,12=>self.emit(b"\\f")?,13=>self.emit(b"\\r")?,
+            0..=31=>self.emit(&[92,117,48,48,hex[(c/16) as usize],hex[(c%16) as usize]])?,
+            _=>self.emit(&[c])?,
+        }}self.emit(b"\"")
+    }
+    fn value(&mut self,v:&Value,depth:usize)->Result<(),Error>{
+        match v{
+            Value::Null=>self.emit(b"null"),Value::Bool(true)=>self.emit(b"true"),Value::Bool(false)=>self.emit(b"false"),Value::Text(s)=>self.text(s),
+            Value::Number(n)=>{if n.len()>self.cap-self.bytes.len(){return Err(Error::Size)}let mut r=Reader{bytes:n.as_bytes(),at:0};r.number()?;if r.at!=n.len(){return Err(Error::Number)}self.emit(n.as_bytes())},
+            Value::List(a)=>{if depth>=127{return Err(Error::Depth)}self.emit(b"[")?;for (i,item) in a.iter().enumerate(){if i!=0{self.emit(b",")?}self.value(item,depth+1)?}self.emit(b"]")},
+            Value::Object(o)=>{if depth>=127{return Err(Error::Depth)}self.emit(b"{")?;for(i,(k,item))in o.iter().enumerate(){if i!=0{self.emit(b",")?}self.text(k)?;self.emit(b":")?;self.value(item,depth+1)?}self.emit(b"}")}
+        }
+    }
+}
+pub fn encode(v:&Value,cap:usize)->Result<Vec<u8>,Error>{let mut w=Writer{bytes:Vec::new(),cap};w.value(v,0)?;Ok(w.bytes)}
+// Same point/exponent windows as vendored ryu pretty::format32/64. Rattle's lower-exp
+// formatter uses f32_digits/f64_digits at the declared precision (no f32 widening).
+fn decimal(input:String,small:i32,big:i32)->Result<Value,Error>{
+    let signed=input.starts_with('-');let s=if signed{&input[1..]}else{&input};let(m,e)=s.split_once('e').ok_or(Error::Number)?;
+    let exponent=e.parse::<i32>().map_err(|_|Error::Number)?;if !(-324..=308).contains(&exponent){return Err(Error::Number)}
+    let mut digits=Vec::new();for c in m.bytes(){if c==b'.'{continue}if !c.is_ascii_digit(){return Err(Error::Number)}digits.push(c)}
+    if digits.is_empty(){return Err(Error::Number)}let mut out=String::new();if signed{out.push('-')}
+    if digits.iter().all(|c|*c==b'0'){out.push_str("0.0");return Ok(Value::Number(out))}
+    while digits.len()>1&&digits.last()==Some(&b'0'){digits.pop();}
+    let k=exponent+1;
+    if k>0&&k<=big{let len=digits.len();for i in 0..k as usize{out.push(digits.get(i).copied().unwrap_or(b'0') as char)}out.push('.');
+        if k as usize>=len{out.push('0')}else{for &c in &digits[k as usize..]{out.push(c as char)}}}
+    else if k<=0&&k>small{out.push_str("0.");for _ in 0..-k{out.push('0')}for c in digits{out.push(c as char)}}
+    else{out.push(digits[0] as char);if digits.len()>1{out.push('.');for &c in &digits[1..]{out.push(c as char)}}out.push('e');out.push_str(&exponent.to_string())}
+    Ok(Value::Number(out))
+}
+pub fn float32(n:f32)->Result<Value,Error>{if !n.is_finite(){return Err(Error::Number)}decimal(format!("{:e}",n),-6,13)}
+pub fn float64(n:f64)->Result<Value,Error>{if !n.is_finite(){return Err(Error::Number)}decimal(format!("{:e}",n),-5,16)}

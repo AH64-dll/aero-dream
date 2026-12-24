@@ -1,0 +1,11 @@
+// Separate lower services are imported by the player and author tool. No editor import here.
+use simulation::adventure::{Adventure,AdventureEvent,AdventureInput,CampaignAssets};
+pub use session_core::SessionContext;
+pub fn play(args:&[String],ctx:&SessionContext)->Result<(),String>{crate::live::desktop_session(args,Adventure::new(ctx.assets),"Aero Engine",ctx)}
+pub fn playtest(world:Adventure,revision:u64,ctx:&SessionContext)->Result<(),String>{crate::live::desktop_session(&[],world,&format!("Aero Dream Studio | Playtest r{revision}"),ctx)}
+pub use crate::rehearsal::rehearse;
+pub fn record_line(tick:u64,cmd:AdventureInput)->String{
+    let mut list=Vec::new();for (name,yes) in [("interact",cmd.interact),("attack",cmd.attack),("jump",cmd.jump),("dash",cmd.dash),("dive",cmd.dive),("glide",cmd.glide),("slide",cmd.slide),("tune",cmd.tune),("swap",cmd.swap),("retry",cmd.retry),("interrupt",cmd.interrupt),("unfocused",cmd.unfocused)]{if yes{list.push(name);}}
+    format!("{},{},{},{},{}\n",tick,cmd.side,cmd.forward,cmd.turn,if list.is_empty(){"-".into()}else{list.join("+")})
+}
+pub fn cue(e:&AdventureEvent)->(sound::Timbre,f32,u32){use sound::Timbre::*;match e.kind.as_str(){"warn"=>(Warning,0.17,e.value.clamp(1,20) as u32),"hit"|"hurt"=>(Impact,0.18,9),"guard"=>(Deflect,0.13,10),"miss"=>(Miss,0.10,8),"unmade"|"open"|"memory"|"stamp"=>(Chime,0.12,10),_=>(Hum,0.10,6)}}

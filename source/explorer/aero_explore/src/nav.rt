@@ -1,0 +1,60 @@
+// Authored 2.5D locomotion. No campaign or room-specific state and no access to the GPU or files.
+use std::collections::{BTreeMap,HashMap};
+type R<T>=Result<T,String>;type Pt=[f32;3];
+const RADIUS:f32=0.20;
+const MAX_STEP:f32=0.22;
+const MAX_DROP:f32=0.31;
+pub const EYE:f32=1.55;
+#[derive(Clone,Copy)]
+pub struct Pose{pub p:Pt,pub yaw:f32,pub pitch:f32,pub blocked:u32}
+#[derive(Clone,Copy,Default)]
+pub struct Input{pub f:i8,pub s:i8,pub turn:i8,pub pitch:i8}
+fn number(s:&str)->R<f32>{let x=s.parse::<f32>().map_err(|_|"invalid nav number")?;if !x.is_finite()||x.abs()>10000.{return Err("nav number out of range".into())}Ok(x)}
+fn cell(x:f32)->i32{(x/2.).floor()as i32}
+fn checked_id(s:&str)->bool{!s.is_empty() && s.len()<64 && s.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'-'||c==b'_')}
+#[derive(Clone,Copy)]struct Tri{a:Pt,b:Pt,c:Pt,det:f32}
+impl Tri{fn heights(&self,x:f32,z:f32)->Option<f32>{
+ let (a,b,c)=(self.a,self.b,self.c);let u=((b[2]-c[2])*(x-c[0])+(c[0]-b[0])*(z-c[2]))/self.det;
+ let v=((c[2]-a[2])*(x-c[0])+(a[0]-c[0])*(z-c[2]))/self.det;let w=1.-u-v;
+ if u< -0.00002||v< -0.00002||w< -0.00002{return None}Some(u*a[1]+v*b[1]+w*c[1])}}
+pub struct Nav{t:Vec<Tri>,grid:HashMap<(i32,i32),Vec<usize>>,walls:Vec<[f32;4]>,pub spawns:BTreeMap<String,Pose>}
+impl Nav{
+ pub fn parse(raw:&str,digest:&str,catalog:&str)->R<Self>{
+  let mut ls=raw.lines();if ls.next()!=Some("aero-walk 1")||ls.next()!=Some(&format!("scene {digest}"))||ls.next()!=Some(&format!("catalog {catalog}")){return Err("navigation/document/catalog binding mismatch".into())}
+  let mut n=Self{t:vec![],grid:HashMap::new(),walls:vec![],spawns:BTreeMap::new()};let mut cells=0usize;
+  for (i,line) in ls.enumerate(){if line.len()>300||i>24000{return Err("navigation limit".into())}if line.trim().is_empty()||line.starts_with('#'){continue}
+   let v=line.split_ascii_whitespace().collect::<Vec<_>>();match v.as_slice(){
+    ["spawn",id,x,y,z,yaw,pitch]=>{if !checked_id(id)||n.spawns.len()>=32{return Err("invalid spawn".into())}let p=Pose{p:[number(x)?,number(y)?,number(z)?],yaw:number(yaw)?.to_radians(),pitch:number(pitch)?.to_radians(),blocked:0};
+     if p.pitch.abs()>1.25||n.spawns.insert((*id).into(),p).is_some(){return Err("invalid spawn".into())}}
+    ["floor",xs @ ..]if xs.len()==9=>{if n.t.len()>=20000{return Err("too many walk triangles".into())}
+     let mut p=[[0.;3];3];for j in 0..9{p[j/3][j%3]=number(xs[j])?}let [a,b,c]=p;
+     let det=(b[2]-c[2])*(a[0]-c[0])+(c[0]-b[0])*(a[2]-c[2]);if det.abs()<1e-6{return Err("degenerate floor".into())}
+     let nx=(b[1]-a[1])*(c[2]-a[2])-(b[2]-a[2])*(c[1]-a[1]);let nz=(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
+     if (nx*nx+nz*nz).sqrt()/det.abs()>0.9{return Err("floor exceeds slope limit".into())}
+     let l=cell(a[0].min(b[0]).min(c[0]));let r=cell(a[0].max(b[0]).max(c[0]));let f=cell(a[2].min(b[2]).min(c[2]));let h=cell(a[2].max(b[2]).max(c[2]));let count=((r-l+1)as usize).checked_mul((h-f+1)as usize).ok_or("navigation bounds")?;if count>4096||cells+count>350000{return Err("navigation bounds".into())}cells+=count;
+     for g in l..=r{for z in f..=h{n.grid.entry((g,z)).or_default().push(n.t.len());}}n.t.push(Tri{a,b,c,det});}
+    ["wall",a,b,c,d]=>{let q=[number(a)?,number(b)?,number(c)?,number(d)?];if q[2]<=q[0]||q[3]<=q[1]||n.walls.len()>=4096{return Err("bad solid obstacle".into())}n.walls.push(q);}
+    _=>return Err(format!("invalid nav record at {}",i+4))}}
+  if n.t.is_empty()||n.spawns.is_empty(){return Err("missing floors or spawns".into())}
+  for p in n.spawns.values(){let h=n.stand(p.p[0],p.p[2],p.p[1]).ok_or("spawn lacks full walkable footing or intersects wall")?;if (h-p.p[1]).abs()>0.065{return Err("spawn does not meet ground".into())}}
+  Ok(n)}
+ fn height(&self,x:f32,z:f32,prev:f32)->Option<f32>{
+  self.grid.get(&(cell(x),cell(z)))?.iter().filter_map(|i|self.t[*i].heights(x,z)).filter(|v|*v<=prev+MAX_STEP&&*v>=prev-MAX_DROP).max_by(f32::total_cmp)}
+ fn stand(&self,x:f32,z:f32,prev:f32)->Option<f32>{
+  for w in &self.walls{let dx=(x-x.clamp(w[0],w[2])).abs();let dz=(z-z.clamp(w[1],w[3])).abs();if dx*dx+dz*dz<=RADIUS*RADIUS{return None}}
+  let y=self.height(x,z,prev)?;
+  for (dx,dz)in [(1.,0.),(-1.,0.),(0.,1.),(0.,-1.),(0.7071,0.7071),(0.7071,-0.7071),(-0.7071,0.7071),(-0.7071,-0.7071)]{self.height(x+dx*RADIUS,z+dz*RADIUS,y)?;}Some(y)}
+ pub fn step(&self,p:&mut Pose,k:Input){
+  let dt=1./60.;p.yaw=(p.yaw+k.turn as f32*dt*1.65).rem_euclid(std::f32::consts::TAU);p.pitch=(p.pitch+k.pitch as f32*dt*1.22).clamp(-1.24,1.24);
+  let f=k.f as f32;let s=k.s as f32;if f==0.&&s==0.{return}let q=1./(f*f+s*s).sqrt();let (si,co)=p.yaw.sin_cos();let dx=(f*si+s*co)*q*2.65*dt;let dz=(-f*co+s*si)*q*2.65*dt;
+  // Substep distances are bounded independently of frame rate. Prefer full displacement then slide once per unblocked axis.
+  let x=p.p[0]+dx;let z=p.p[2]+dz;let old=p.p;
+  if let Some(y)=self.stand(x,z,old[1]){p.p=[x,y,z];return}
+  p.blocked=p.blocked.saturating_add(1);
+  if dx.abs()>1e-8{if let Some(y)=self.stand(x,old[2],p.p[1]){p.p=[x,y,old[2]];}}
+  if dz.abs()>1e-8{if let Some(y)=self.stand(p.p[0],z,p.p[1]){p.p=[p.p[0],y,z];}}
+ }
+}
+pub fn replay(s:&str)->R<Vec<Input>>{let mut lines=s.lines();if lines.next()!=Some("aero-explore-input 1"){return Err("bad replay header".into())}let mut out=vec![];
+ for l in lines{if l.trim().is_empty()||l.starts_with('#'){continue}let a=l.split_ascii_whitespace().collect::<Vec<_>>();if a.len()!=5{return Err("expected ticks forward strafe turn pitch".into())}let n=a[0].parse::<usize>().map_err(|_|"bad tick count")?;if n==0||n>36000-out.len(){return Err("replay length limit".into())}let mut q=[0i8;4];
+ for j in 0..4{q[j]=a[j+1].parse::<i8>().map_err(|_|"bad axis")?;if !(-1..=1).contains(&q[j]){return Err("axis outside -1..1".into())}}out.extend(std::iter::repeat(Input{f:q[0],s:q[1],turn:q[2],pitch:q[3]}).take(n))}if out.is_empty(){return Err("empty replay".into())}Ok(out)}

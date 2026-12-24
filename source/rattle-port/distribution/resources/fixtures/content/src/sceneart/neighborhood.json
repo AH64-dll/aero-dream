@@ -1,0 +1,18 @@
+{
+  "ambient_tint": [
+    0.2,
+    0.32,
+    0.47
+  ],
+  "axis": "Y",
+  "id": "neighborhood",
+  "mechanics_source": "fixtures/gameplay/adventure/rooms.csv",
+  "resolve_by_area": "neighborhood",
+  "schema": 1,
+  "signs": [
+    "Aster Lane",
+    "Listening Room"
+  ],
+  "units": "m",
+  "visible_only": true
+}

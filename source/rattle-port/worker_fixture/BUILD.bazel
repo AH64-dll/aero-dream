@@ -1,0 +1,10 @@
+load("@rattle//bazel:rules.bzl","rattle_binary")
+load("@rules_cc//cc:cc_library.bzl","cc_library")
+cc_library(name="isolated_dl",srcs=["src/isolated.c"],linkopts=["-ldl"],visibility=["//visibility:private"])
+CORE=["@rattle//library/std","//simulation","//storage"]
+FRAME=["src/fixed.rt","src/framing.rt"]
+rattle_binary(name="worker_fixture",srcs=["src/main.rt"]+FRAME,deps=CORE,cc_deps=["//:crypto"],proved=False,tags=["manual"],visibility=["//visibility:private"])
+rattle_binary(name="abi",root="src/abi.rt",srcs=["src/abi.rt","src/isolated.rt"]+FRAME,deps=CORE,cc_deps=[":isolated_dl","//:crypto"],proved=False,tags=["manual"],visibility=["//visibility:private"])
+rattle_binary(name="abi_restore",root="src/abi_restore.rt",srcs=["src/abi_restore.rt","src/isolated.rt"]+FRAME,deps=CORE,cc_deps=[":isolated_dl","//:crypto"],proved=False,tags=["manual"],visibility=["//visibility:private"])
+rattle_binary(name="one",root="src/one.rt",srcs=["src/one.rt"]+FRAME,deps=CORE,cc_deps=["//:crypto"],proved=False,tags=["manual"],visibility=["//visibility:private"])
+rattle_binary(name="two",root="src/two.rt",srcs=["src/two.rt"]+FRAME,deps=CORE,cc_deps=["//:crypto"],proved=False,tags=["manual"],visibility=["//visibility:private"])

@@ -1,0 +1,64 @@
+   Compiling version_check v0.9.5
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling serde_core v1.0.228
+   Compiling typenum v1.20.1
+   Compiling serde v1.0.228
+   Compiling serde_json v1.0.145
+   Compiling memchr v2.8.4
+   Compiling ryu v1.0.23
+   Compiling itoa v1.0.19
+   Compiling cpufeatures v0.2.17
+   Compiling cfg-if v1.0.5
+   Compiling generic-array v0.14.7
+   Compiling syn v2.0.119
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling digest v0.10.7
+   Compiling sha2 v0.10.9
+   Compiling serde_derive v1.0.228
+   Compiling aero-contracts v0.1.0 (/workspace/scratch/bc0f2aea89ea/aero-g2-peer/contracts)
+   Compiling aero-content v0.1.0 (/workspace/scratch/bc0f2aea89ea/aero-g2-peer/content)
+   Compiling aero-simulation v0.1.0 (/workspace/scratch/bc0f2aea89ea/aero-g2-peer/simulation)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.39s
+     Running unittests src/lib.rs (../aero-engine/.cache/seat-c-frozen/debug/deps/aero_simulation-546e638e70a7c670)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/adventure.rs (../aero-engine/.cache/seat-c-frozen/debug/deps/adventure-089d74c137eedc79)
+
+running 6 tests
+test airborne_glide_and_ground_slide_change_real_displacement_not_input_only ... ok
+test author_radius_and_failed_update_are_atomic ... ok
+test blinded_input_with_author_change_visible_on_next_window_only ... ok
+test input_and_save_negative_no_injected_state ... ok
+test reachable_water_goes_under_and_returns_above_visible_waterplane_and_restores ... ok
+test public_route_crosses_three_verses_and_preserves_reward ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/k3.rs (../aero-engine/.cache/seat-c-frozen/debug/deps/k3-ef2af3a7855f5307)
+
+running 10 tests
+test all_384_authorized_vectors ... ok
+test attack_revision_pin_and_restart_only_new_swing ... ok
+test actual_k2_transform_controls_contact_and_rejects_unsupported_rotation ... ok
+test historical_four_toys_no_opening_and_generation_dedup ... ok
+test ordinary_wall_and_range ... ok
+test live_rules_use_real_manifest_and_are_pinned ... ok
+test ordinary_miss_interrupt_and_once_only ... ok
+test missing_collision_refusal_and_replay ... ok
+test malformed_batches_are_atomic ... ok
+test full_checkpoint_mid_action_and_negative_restore ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+   Doc-tests aero_simulation
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

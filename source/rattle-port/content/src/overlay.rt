@@ -1,0 +1,58 @@
+#![dialect(Rust)]
+use super::{Manifest,Kind,Problem,problem,k2::CookPlan};
+use std::collections::BTreeSet;
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct Edit{pub id:String,pub field:String,pub value:String}
+impl Edit{
+    pub fn new(id:&str,field:&str,value:&str)->Self{Self{id:id.into(),field:field.into(),value:value.into()}}
+    pub fn fog_milli(v:u32)->Self{Self::new("lobby.fog","density",&format!("{}.{:03}",v/1000,v%1000))}
+    pub fn start_ticks(v:u32)->Self{Self::new("ren.combo.a","start",&v.to_string())}
+}
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct Difference{pub id:String,pub field:String,pub before:String,pub after:String}
+#[derive(Clone,Debug)]
+pub struct Prepared{base:u64,base_digest:String,manifest:Manifest,digest:String,diff:Vec<Difference>,affected:BTreeSet<String>}
+impl Prepared{
+    pub fn manifest(&self)->&Manifest{&self.manifest} pub fn digest(&self)->&str{&self.digest}
+    pub fn diff(&self)->&[Difference]{self.diff.as_slice()} pub fn affected(&self)->&BTreeSet<String>{&self.affected}
+}
+#[derive(Debug,Clone)]
+pub struct Workspace{generation:u64,authored:Manifest,authored_digest:String,active:Manifest,active_digest:String,previous:Option<(Manifest,String)>}
+fn bad(c:&'static str,d:&str)->Problem{problem(c,0,"","revision",d)}
+fn is_ref(k:Kind,s:&str)->bool{matches!((k,s),(Kind::Room,"camera")|(Kind::Camera,"transform")|(Kind::Prop,"transform")|(Kind::Prop,"material")|(Kind::Collider,"transform")|(Kind::Attack,"clip")|(Kind::Trigger,"collider"))}
+impl Workspace{
+    pub fn new(m:Manifest)->Result<Self,Problem>{let h=CookPlan::from_manifest(&m)?.content_digest;Ok(Self{generation:1,authored:m.clone(),authored_digest:h.clone(),active:m,active_digest:h,previous:None})}
+    pub fn revision(&self)->u64{self.generation} pub fn digest(&self)->&str{&self.active_digest}pub fn authored_digest(&self)->&str{&self.authored_digest}
+    pub fn active(&self)->&Manifest{&self.active} pub fn authored(&self)->&Manifest{&self.authored}
+    pub fn stage(&self,base:u64,base_digest:&str,edits:&[Edit])->Result<Prepared,Problem>{
+        if base!=self.generation||base_digest!=self.active_digest{return Err(bad("conflict","stale active generation or digest; resnapshot"))}
+        if edits.is_empty()||edits.len()>256{return Err(bad("batch-size","require 1..=256 changes"))}
+        let mut next=self.active.clone();let mut seen=BTreeSet::new();let mut ids=BTreeSet::new();let mut diff=Vec::new();
+        for e in edits{
+            if !seen.insert((&e.id,&e.field)){return Err(problem("duplicate-edit",0,&e.id,&e.field,"field changed twice in one overlay"))}
+            let r=next.records.get_mut(&e.id).ok_or_else(||problem("unknown-edit",0,&e.id,&e.field,"ID not in current scene"))?;
+            let old=r.fields.get(&e.field).ok_or_else(||r.err("unknown-field",&e.field,"field not declared in current resource"))?.clone();
+            if e.value.is_empty()||e.value.len()>4096||e.value.chars().any(|x|x==';'||x=='='||x.is_control()){return Err(r.err("bad-field",&e.field,"not one scalar/vector/ID"))}
+            if old==e.value{continue}r.fields.insert(e.field.clone(),e.value.clone());
+            if is_ref(r.kind,&e.field){if !r.fields.values().any(|s|s==&old){r.deps.remove(&old);}r.deps.insert(e.value.clone());}
+            ids.insert(e.id.clone());diff.push(Difference{id:e.id.clone(),field:e.field.clone(),before:old,after:e.value.clone()});
+        }
+        if diff.is_empty(){return Err(bad("no-change","edits did not change any value"))}
+        for d in &diff{if let Some(r)=next.get(&d.id){if is_ref(r.kind,&d.field)&&next.get(&d.after).is_none(){return Err(r.err("missing-dependency",&d.field,&format!("unresolved '{}'; previous revision retained",d.after)))}}}
+        next.order()?;for r in next.records(){next.check(r)?}let text=next.encode();if text.len()>super::MAX_BYTES{return Err(bad("too-large","candidate exceeds source size budget"))}
+        Manifest::parse(&text)?;let affected=next.affected(&ids)?;let digest=CookPlan::from_manifest(&next)?.content_digest;
+        diff.sort_by(|a,b|(&a.id,&a.field).cmp(&(&b.id,&b.field)));
+        Ok(Prepared{base,base_digest:base_digest.into(),manifest:next,digest,diff,affected})
+    }
+    pub fn apply(&mut self,p:&Prepared)->Result<u64,Problem>{
+        if p.base!=self.generation||p.base_digest!=self.active_digest{return Err(bad("conflict","candidate base no longer matches; resnapshot before staging"))}
+        let g=self.generation.checked_add(1).ok_or_else(||bad("generation-exhausted","new session required"))?;
+        self.previous=Some((std::mem::replace(&mut self.active,p.manifest.clone()),std::mem::replace(&mut self.active_digest,p.digest.clone())));self.generation=g;Ok(g)
+    }
+    pub fn rollback(&mut self,expect:u64)->Result<u64,Problem>{if expect!=self.generation{return Err(bad("conflict","stale rollback request"))}
+        let g=self.generation.checked_add(1).ok_or_else(||bad("generation-exhausted","new session required"))?;
+        let(m,h)=self.previous.take().ok_or_else(||bad("no-checkpoint","no retained previous content generation"))?;
+        self.active=m;self.active_digest=h;self.generation=g;Ok(g)}
+    pub fn promote(&mut self,expect:u64,authored_hash:&str)->Result<String,Problem>{if expect!=self.generation||authored_hash!=self.authored_digest{return Err(bad("conflict","active or authored base changed; merge independently"))}
+        let s=self.active.encode();self.authored=self.active.clone();self.authored_digest=self.active_digest.clone();Ok(s)}
+}

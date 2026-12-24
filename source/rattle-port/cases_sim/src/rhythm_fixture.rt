@@ -1,0 +1,23 @@
+#![dialect(Rust)]
+use simulation::{World,Input,Event};
+fn script(t:u64)->Input{Input{side:if (1..=20).contains(&t){1}else{0},forward:if (21..=50).contains(&t){1}else{0},interact:t==51,attack:[52,62,77,115].contains(&t),..Input::default()}}
+fn run(root:&resources::Root,hz:u64,hitch:bool)->(Vec<(u64,Event)>,Vec<u8>,usize){
+ let mut w=World::fixture(root).unwrap();let mut trace=Vec::new();let mut sampled=0;let mut tick=0;
+ for frame in 1..=3*hz{if hitch&&frame>=hz&&frame<hz+4{continue}
+  while tick<frame*60/hz{tick+=1;for event in w.step(script(tick)).unwrap(){trace.push((tick,event))}}
+  sampled+=1;let _=std::hint::black_box(w.view());
+ }(trace,w.checkpoint().unwrap(),sampled)
+}
+pub fn same_three_stage_trace_across_30_60_144_and_no_present_ticks(root:&resources::Root){
+ let(a,b,_)=run(root,60,false);
+ for hz in [30,60,144]{for dropped in [false,true]{let(c,d,n)=run(root,hz,dropped);assert_eq!(a,c);assert_eq!(b,d);assert_eq!(n,hz as usize*3-if dropped{4}else{0})}}
+ let v:Vec<_>=a.iter().filter_map(|(t,e)|match e{Event::Hit{index,swing,damage,..}=>Some((*t,*index,*swing,*damage)),_=>None}).collect();
+ assert_eq!(v.len(),4);assert_eq!(v.iter().map(|t|t.1).collect::<Vec<_>>(),[0,1,2,0]);assert!(v.windows(2).all(|x|x[0].0<x[1].0&&x[0].2<x[1].2));assert_eq!(World::restore(&b).unwrap().view().target_hp,23);
+}
+pub fn authored_hit_window_checks_both_edges_and_before_we_get_in_range(root:&resources::Root){
+ for(enter,want)in [(4,Some(5)),(5,Some(5)),(7,Some(7)),(8,None),(9,None)]{let mut w=World::fixture(root).unwrap();
+  for _ in 0..20{w.step(Input{side:1,..Input::default()}).unwrap();}for _ in 0..26{w.step(Input{forward:1,..Input::default()}).unwrap();}
+  let mut seen=Vec::new();for t in 0..25{let i=Input{attack:t==0,forward:if t==enter-1||t==enter{1}else{0},..Input::default()};for e in w.step(i).unwrap(){if matches!(e,Event::Hit{..}){seen.push(t)}}}
+  assert_eq!(seen,want.into_iter().collect::<Vec<_>>(),"entry {enter}")
+ }
+}

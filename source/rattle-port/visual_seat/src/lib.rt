@@ -1,0 +1,25 @@
+#![dialect(Rust)]
+use std::path::Path;use composition::Boot;use visual_art::{R,req,obj,num,txt,diff,image,walk,area,inputs,edit,copy_state};
+use presentation::{SceneView,Capture};use renderer::{OfflineRenderer,ImportedArt};use session::scene::{scene,install_art};use wire::Value as V;
+use simulation::adventure::AdventureInput as I;
+fn vec3(p:[f32;3])->R<V>{let mut a=Vec::new();for n in p{a.push(wire::float32(n).map_err(|_|"nonfinite camera")?)}Ok(V::List(a))}
+fn erased(r:&mut OfflineRenderer,sc:&SceneView,cap:&Capture,keep:impl Fn(&str)->bool)->R<usize>{let mut v=sc.clone();v.shapes.retain(|s|keep(&s.id));diff(cap,&r.render_area(&v,"neighborhood",false)?)}
+pub fn seat_audit(p:&Path,b:&Boot)->R<V>{
+    let mut inputs=inputs(b)?;let mut a=area(b,"neighborhood")?;walk(&mut a,-2700,-4400)?;let mut east=copy_state(b,&a)?;east.step(I{turn:1,..I::default()})?;let press=I{interact:true,..I::default()};a.step(press)?;east.step(press)?;req(a.view().seated&&east.view().seated,"not seated")?;
+    let mut r=OfflineRenderer::new(640,360,&b.root)?;install_art(&mut r,&b.root)?;let fixed=scene(&a,&mut inputs)?;let mut old=fixed.clone();let v=a.view();
+    let (x,y,z)=(v.x_mm as f32/1000.,v.eye_y_mm as f32/1000.,v.z_mm as f32/1000.);old.camera.eye=[x,y,z];old.camera.target=[x,y-0.07,z-1.];old.tag.camera="legacy-north-evaluator".into();let before=r.render_area(&old,"neighborhood",false)?;
+    let mut side=old.clone();side.camera.target=[x+1.,y-0.07,z];side.tag.camera="legacy-east-evaluator".into();let sidecap=r.render_area(&side,"neighborhood",false)?;let cap=r.render_area(&fixed,"neighborhood",false)?;
+    image(p,"seat-legacy-forward",&before)?;image(p,"seat-legacy-east",&sidecap)?;image(p,"seat-mounted-tv",&cap)?;
+    let mut dom=Vec::new();for(i,s)in old.shapes.iter().enumerate(){let mut cv=old.clone();cv.shapes.remove(i);let d=diff(&before,&r.render_area(&cv,"neighborhood",false)?)?;if d>100{dom.push((d,s.id.clone()));}}
+    dom.sort_by(|x,y|y.0.cmp(&x.0));dom.truncate(4);let keep=|id:&str|!id.contains("television");
+    let tv0=erased(&mut r,&old,&before,keep)?;let tve=erased(&mut r,&side,&sidecap,keep)?;let tv1=erased(&mut r,&fixed,&cap,keep)?;req(tv1>1200&&tv1>tv0,"new actual mount cannot see enough TV pixels")?;
+    let mut tune=copy_state(b,&a)?;edit(&mut tune,|s|s.seat_camera_lift_mm+=200)?;let up=scene(&tune,&mut inputs)?;req((up.camera.eye[1]-fixed.camera.eye[1]-0.2).abs()<1e-5,"mounted camera broke author height")?;let cq=r.render_area(&up,"neighborhood",false)?;image(p,"seat-mounted-plus20cm",&cq)?;
+    let glass=|id:&str|id!="finish.television.glass";let base=erased(&mut r,&fixed,&cap,glass)?;let lift=erased(&mut r,&up,&cq,glass)?;req(base>2000&&lift>2000,"TV cabinet visible but screen is hidden or edge-on")?;
+    let pos=(v.x_mm,v.z_mm,v.facing);a.step(I{side:1,turn:1,..I::default()})?;let same=a.view();req((same.x_mm,same.z_mm,same.facing)==pos,"seated controls mutated")?;a.step(press)?;
+    req(!a.view().seated&&scene(&a,&mut inputs)?.camera.eye==[x,1.55,z],"stand did not restore walking camera")?;a.step(I{side:1,..I::default()})?;req(a.view().x_mm!=pos.0,"cannot walk after stand")?;
+    let package=content::art::original_art(&b.root)?;let lamp=package.lamp;let stack=package.stack;let auth=lamp.metallic;let mut act=area(b,"dream-lab")?;walk(&mut act,-1100,0)?;let sc=scene(&act,&mut inputs)?;let real=r.render_area(&sc,"dream-lab",false)?;
+    let mut wrong=OfflineRenderer::new(640,360,&b.root)?;let poses=(0..60).map(|t|lamp.pose_positions(t as f32/60.)).collect::<Result<Vec<_>,_>>()?;
+    wrong.install_art(ImportedArt{lamp_poses:poses,lamp_normals:lamp.normals,lamp_indices:lamp.indices,lamp_albedo_linear:lamp.albedo_linear,lamp_roughness:lamp.roughness,lamp_metallic:0.72,width:stack.width,height:stack.height,layers:stack.layers,step_m:stack.step_m,half_m:stack.half_m})?;
+    let px=diff(&wrong.render_area(&sc,"dream-lab",false)?,&real)?;req(px>0&&(auth-0.12).abs()<0.0001,"wrong lamp")?;
+    Ok(obj(vec![("same_tick",num(v.tick)),("actual_mount",vec3(fixed.camera.eye)?),("target",vec3(fixed.camera.target)?),("legacy_position",vec3(old.camera.eye)?),("legacy_occluders",V::List(dom.into_iter().map(|(n,id)|V::List(vec![num(n),V::Text(id)])).collect())),("visible_tv_pixels",obj(vec![("legacy_forward",num(tv0)),("legacy_east",num(tve)),("actual_mounted",num(tv1))])),("actual_glass_only_pixels",V::List(vec![num(base),num(lift)])),("edited_eye",vec3(up.camera.eye)?),("stand_restored_and_move",V::Bool(true)),("source_metallic",wire::float32(auth).map_err(|_|"nonfinite material")?),("negative_metallic",num("0.72")),("metal_only_changed",num(px)),("scope",txt("object erasure differences, positive camera/geometry evidence; no human usability signoff"))]))
+}

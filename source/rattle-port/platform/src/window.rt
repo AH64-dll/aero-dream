@@ -1,0 +1,223 @@
+use crate::native::*;
+use crate::controller::{Controller,validate_pad_bindings};
+use std::collections::BTreeMap;
+use std::ffi::{RefCStr,CString,c_char,c_void};
+use std::ptr::{null,null_mut};
+
+pub const ACTIONS:[(&str,usize);19]=[("quit",41),("pause",19),("right",7),("left",4),("forward",26),("back",22),("turn_right",8),("turn_left",20),("interact",9),("attack",13),("attack_alt",44),("interrupt",14),("dash",225),("slide",224),("jump",6),("dive",25),("tune",21),("swap",43),("retry",40)];
+pub use crate::controller::PAD_ACTIONS;
+pub fn validate_bindings(keys:&BTreeMap<String,usize>)->Result<[usize;512],String> {
+    let mut map=[0usize;512]; let mut seen=[false;512];
+    for i in 0..512 { map[i]=i; }
+    for key in keys.keys() { if !ACTIONS.iter().any(|(n,_)|*n==key.as_str()) {return Err("unknown control".into());} }
+    for (name,index) in ACTIONS {
+        let sc=*keys.get(name).unwrap_or(&index);
+        if sc<4 || sc>286 || seen[sc] {return Err(format!("conflicting or invalid key for {name}"));}
+        seen[sc]=true;map[index]=sc;
+    } Ok(map)
+}
+#[derive(Clone,Copy,Default)]
+pub struct WindowInput {
+    pub quit:bool,pub close_requested:bool,pub audio_removed:bool,pub pressed_key:Option<usize>,pub pressed_pad_button:Option<u8>,
+    pub tap_side:i8,pub tap_forward:i8,pub tap_slide:bool,pub tap_dive:bool,pub held_jump:bool,
+    pub pause:bool,pub side:i8,pub forward:i8,pub turn:i8,pub interact:bool,pub attack:bool,
+    pub interrupt:bool,pub dash:bool,pub slide:bool,pub jump:bool,pub dive:bool,pub tune:bool,
+    pub swap:bool,pub retry:bool,pub unfocused:bool,pub focus_reset:bool
+}
+struct KeyState { focused:bool,reset:bool,close:bool, map:[usize;512],held:[bool;512],edges:[bool;512] }
+impl KeyState {
+    fn new()->Self {
+        let mut map=[0;512];for i in 0..512 {map[i]=i;}
+        Self{focused:false,reset:false,close:false,map,held:[false;512],edges:[false;512]}
+    }
+    fn focus(&mut self,next:bool) {
+        if self.focused && !next { self.reset=true;self.held=[false;512];self.edges=[false;512]; }
+        self.focused=next;
+    }
+    fn read(&mut self,win:u32,ev:&EventBuffer) {
+        // Native little-endian x86-64. Reading words avoids any cast to a C union.
+        let kind=ev.words[0] as u32; let event_win=ev.words[1] as u32;
+        if kind==0x100 { self.close=true; }
+        if event_win!=win {return;}
+        if kind==0x200 {
+            match (ev.words[1]>>32) as u8 {12=>self.focus(true),13=>self.focus(false),14=>self.close=true,_=>{}}
+        } else if self.focused && (kind==0x300 || kind==0x301) {
+            let sc=(ev.words[2] as u32) as usize;
+            if sc<512 {
+                if kind==0x301 {self.held[sc]=false;}
+                else if ((ev.words[1]>>40) as u8)==0 { self.edges[sc]|=!self.held[sc];self.held[sc]=true; }
+            }
+        }
+    }
+    fn input(&self)->WindowInput {
+        let pulse=|i:usize|self.edges[self.map[i]];let held=|i:usize|self.held[self.map[i]];
+        WindowInput {quit:self.close||pulse(41),close_requested:self.close,audio_removed:false,pressed_key:self.edges.iter().position(|x|*x),
+        pressed_pad_button:None,tap_side:pulse(7) as i8-pulse(4) as i8,tap_forward:pulse(26) as i8-pulse(22) as i8,
+        tap_slide:pulse(224),tap_dive:pulse(25),held_jump:held(6),pause:pulse(19),side:held(7) as i8-held(4) as i8,
+        forward:held(26) as i8-held(22) as i8,turn:pulse(8) as i8-pulse(20) as i8,interact:pulse(9),
+        attack:pulse(13)||pulse(44),interrupt:pulse(14),dash:pulse(225),slide:held(224),jump:held(6)||pulse(6),
+        dive:held(25),tune:pulse(21),swap:pulse(43),retry:pulse(40),unfocused:!self.focused,focus_reset:self.reset}
+    }
+}
+unsafe fn borrowed_text(p:*const c_char,fallback:&str)->String {
+    if p.is_null() { fallback.into() } else { unsafe {RefCStr::from_ptr(p)}.to_string_lossy().into_owned() }
+}
+fn error()->String {unsafe {borrowed_text(SDL_GetError(),"SDL request failed")}}
+pub struct PixelView<'a> { pub width:u32,pub height:u32,pub stride:u32,pub rgba:&'a [[u8;4]] }
+// These SDL GL *creation* attributes are process-global, not context state.
+ // Window creation in this player is single-threaded. Return SDL to defaults
+ // on every success/error before another direct or copy surface is created.
+struct GlCreation;
+impl Drop for GlCreation{fn drop(&mut self){unsafe{SDL_GL_ResetAttributes();}}}
+pub struct Window {samples:u8,win:Handle,gl:Handle,renderer:Handle,texture:Handle,w:u32,h:u32,id:u32,keys:KeyState,pad:Option<Controller>,pub driver:String}
+impl Window {
+    pub fn new(w:u32,h:u32)->Result<Self,String>{Self::open(w,h,None,0)}
+    pub fn gl_window(w:u32,h:u32,vsync:bool)->Result<Self,String>{Self::gl_window_samples(w,h,vsync,0)}
+    pub fn samples(&self)->u8{self.samples}
+    pub fn gl_window_samples(w:u32,h:u32,vsync:bool,samples:u8)->Result<Self,String>{
+        if !matches!(samples,0|2|4|8){return Err("MSAA must be 0, 2, 4 or 8".into());}
+        if samples!=0 {match Self::open(w,h,Some(vsync),samples) {
+            Ok(w)=>return Ok(w),Err(e)=>eprintln!("Desktop {samples}x MSAA unavailable: {e}; retrying single-sample")
+        }}
+        Self::open(w,h,Some(vsync),0)
+    }
+    fn open(w:u32,h:u32,mode:Option<bool>,requested:u8)->Result<Self,String>{
+        if !(16..=4096).contains(&w)||!(16..=4096).contains(&h){return Err("invalid framebuffer extent".into());}
+        unsafe {
+            if SDL_Init(0x20)!=0{return Err(error());}
+            let mut o=Self{samples:0,win:null_mut(),gl:null_mut(),renderer:null_mut(),texture:null_mut(),w,h,id:0,keys:KeyState::new(),pad:None,driver:borrowed_text(SDL_GetCurrentVideoDriver(),"")};
+            let _creation=if mode.is_some(){SDL_GL_ResetAttributes();Some(GlCreation)}else{None};
+            if mode.is_some(){
+                for (attr,val) in [(0,8),(1,8),(2,8),(3,8),(5,1),(6,24),(17,3),(18,3),(21,1),(13,(requested!=0) as i32),(14,i32::from(requested))] {
+                    if SDL_GL_SetAttribute(attr,val)!=0{return Err(error());}
+                }
+            }
+            let caption=b"AERO DREAM | WASD  Q/E turn  F valve  J strike  LShift dash  Esc exit\0";
+            o.win=SDL_CreateWindow(caption.as_ptr().cast(),0x2fff0000,0x2fff0000,w as i32,h as i32,if mode.is_some(){0x06}else{0x24});
+            if o.win.is_null(){return Err(error());} o.id=SDL_GetWindowID(o.win);if o.id==0{return Err(error());}
+            o.keys.focus(SDL_GetWindowFlags(o.win)&0x200!=0);
+            if let Some(vsync)=mode {
+                o.gl=SDL_GL_CreateContext(o.win);if o.gl.is_null(){return Err(error());}o.bind()?;
+                let (mut dx,mut dy)=(0,0);SDL_GL_GetDrawableSize(o.win,&mut dx,&mut dy);
+                if (dx,dy)!=(w as i32,h as i32){return Err(format!("drawable size mismatch {dx}x{dy}"));}
+                let(mut buffers,mut actual)=(0,0);
+                if SDL_GL_GetAttribute(13,&mut buffers)!=0{return Err(error());}
+                if buffers!=0 && SDL_GL_GetAttribute(14,&mut actual)!=0{return Err(error());}
+                if (requested==0 && buffers!=0)||(requested!=0 && (buffers<1||actual!=i32::from(requested))) || !(0..=255).contains(&actual){
+                    return Err(format!("unexpected SDL sample buffers={buffers}, samples={actual}"));
+                }
+                o.samples=actual as u8;
+                let goal=vsync as i32;if SDL_GL_SetSwapInterval(goal)!=0 && SDL_GL_GetSwapInterval()!=goal{return Err(format!("swap interval unavailable: {}",error()));}
+                o.driver.push_str(&format!(" GL {dx}x{dy} swap={} samples={}",SDL_GL_GetSwapInterval(),o.samples));
+            } else {
+                o.renderer=SDL_CreateRenderer(o.win,-1,1);if o.renderer.is_null(){return Err(error());}
+                o.texture=SDL_CreateTexture(o.renderer,0x16762004,1,w as i32,h as i32);if o.texture.is_null(){return Err(error());}
+            }
+            Ok(o)
+        }
+    }
+    pub fn bind(&self)->Result<(),String>{
+        if self.gl.is_null(){return Err("no desktop GL context".into());}
+        unsafe{if SDL_GL_GetCurrentContext()!=self.gl && SDL_GL_MakeCurrent(self.win,self.gl)!=0{return Err(error());}} Ok(())
+    }
+    pub fn proc(name:&str)->*const c_void { match CString::new(name) {Ok(n)=>unsafe{SDL_GL_GetProcAddress(n.as_c_str().as_ptr())},Err(_)=>null()} }
+    pub fn swap(&self)->Result<(),String>{self.bind()?;unsafe{SDL_GL_SwapWindow(self.win)};Ok(())}
+    pub fn set_title(&self,value:&str)->Result<(),String>{let s=CString::new(value).map_err(|_|"window title contains NUL".to_string())?;unsafe{SDL_SetWindowTitle(self.win,s.as_c_str().as_ptr())};Ok(())}
+    pub fn key_name(sc:usize)->String{if sc>=512{return "Unknown".into();}unsafe{borrowed_text(SDL_GetScancodeName(sc as i32),"Unknown")}}
+    pub fn configure_controls(&mut self,keys:&BTreeMap<String,usize>,dead:i16,pads:&BTreeMap<String,u8>,sensitivity:u8)->Result<(),String>{
+        if !(1000..=30000).contains(&dead)||!(1..=10).contains(&sensitivity){return Err("dead zone must be 1000..30000 and stick sensitivity 1..10".into());}
+        let keys=validate_bindings(keys)?;let map=validate_pad_bindings(pads)?;
+        if self.keys.map!=keys{self.keys.held=[false;512];self.keys.edges=[false;512];self.keys.map=keys;}
+        if let Some(p)=self.pad.as_mut(){p.reconfigure(dead,map,sensitivity);}else{self.pad=Controller::new(dead,map,sensitivity);}
+        Ok(())
+    }
+    pub fn poll(&mut self)->WindowInput{self.poll_audio(None)}
+    pub fn poll_audio(&mut self,output:Option<u32>)->WindowInput{
+        let mut removed=false;
+        self.keys.edges=[false;512];self.keys.reset=false;self.keys.close=false;
+        let mut ev=EventBuffer{words:[0;8]};
+        unsafe{while SDL_PollEvent(&mut ev)==1{
+            // SDL_AudioDeviceEvent: type at byte 0, device ID at 8, iscapture at 12.
+            if ev.words[0] as u32==0x1101 && ((ev.words[1]>>32)&255)==0 && output==Some(ev.words[1] as u32){removed=true;}
+            self.keys.read(self.id,&ev);
+        }self.keys.focus(SDL_GetWindowFlags(self.win)&0x200!=0);}
+        let mut k=self.keys.input();k.audio_removed=removed;if let Some(p)=&mut self.pad{p.merge(&mut k);} k
+    }
+    pub fn show(&mut self,p:PixelView)->Result<(),String>{
+        if self.renderer.is_null()||self.texture.is_null(){return Err("copy requires an SDL texture window".into());}
+        if (p.width,p.height)!=(self.w,self.h)||p.stride!=4*self.w||p.rgba.len()!=self.w as usize*self.h as usize{return Err("SDL frame extent differs".into());}
+        unsafe{if SDL_UpdateTexture(self.texture,null_mut(),p.rgba.as_ptr().cast(),p.stride as i32)!=0||SDL_RenderClear(self.renderer)!=0||SDL_RenderCopy(self.renderer,self.texture,null_mut(),null_mut())!=0{return Err(error());}SDL_RenderPresent(self.renderer);}Ok(())
+    }
+}
+impl Drop for Window{
+    fn drop(&mut self){self.pad=None;unsafe{if !self.gl.is_null(){SDL_GL_DeleteContext(self.gl);}if !self.texture.is_null(){SDL_DestroyTexture(self.texture);}if !self.renderer.is_null(){SDL_DestroyRenderer(self.renderer);}if !self.win.is_null(){SDL_DestroyWindow(self.win);}SDL_QuitSubSystem(0x20);}}
+}
+pub struct Playback{dev:u32,pub driver:String}
+impl Playback{
+    pub fn new()->Result<Self,String>{unsafe{
+        if SDL_Init(0x10)!=0{return Err(error());}
+        let fmt=AudioSpec{freq:48000,format:0x8010,channels:1,silence:0,samples:1024,padding:0,size:0,callback:None,userdata:null_mut()};
+        let dev=SDL_OpenAudioDevice(null(),0,&fmt,null_mut(),0);
+        if dev==0{let msg=error();SDL_QuitSubSystem(0x10);return Err(msg);}
+        let driver=borrowed_text(SDL_GetCurrentAudioDriver(),"unspecified");SDL_PauseAudioDevice(dev,0);Ok(Self{dev,driver})
+    }}
+    fn clear(&self){unsafe{SDL_ClearQueuedAudio(self.dev);}}
+    fn suspend(&self){unsafe{SDL_PauseAudioDevice(self.dev,1);SDL_ClearQueuedAudio(self.dev);}}
+    fn resume(&self){unsafe{SDL_ClearQueuedAudio(self.dev);SDL_PauseAudioDevice(self.dev,0);}}
+    fn stopped(&self)->bool{unsafe{SDL_GetAudioDeviceStatus(self.dev)==0}}
+    pub fn queued_bytes(&self)->u32{unsafe{SDL_GetQueuedAudioSize(self.dev)}}
+    pub fn queue(&self,mono:&[i16])->Result<(),String>{
+        if mono.len()>96000{return Err("audio block exceeds 2 seconds".into());}
+        let bytes=mono.len() as u32*2;if self.queued_bytes()>192000-bytes{return Err("output device backlog; audio not credited".into());}
+        unsafe{if SDL_QueueAudio(self.dev,mono.as_ptr().cast(),bytes)!=0{return Err(error());}} Ok(())
+    }
+}
+impl Drop for Playback{fn drop(&mut self){unsafe{SDL_CloseAudioDevice(self.dev);SDL_QuitSubSystem(0x10);}}}
+
+/// Best-effort output used only by interactive sessions. No native receipt is
+/// interpreted as proof of physical playback. No sample backlog while absent.
+pub struct LiveOutput{dev:Option<Playback>,retry:std::time::Instant,backoff:u64,suspended:bool}
+impl LiveOutput{
+    pub fn new()->Self{Self{dev:None,retry:std::time::Instant::now(),backoff:1,suspended:false}}
+    pub fn id(&self)->Option<u32>{self.dev.as_ref().map(|d|d.dev)}
+    fn detached(&mut self){self.dev=None;self.retry=std::time::Instant::now()+std::time::Duration::from_secs(self.backoff);
+        self.backoff=(self.backoff*2).min(8);}
+    pub fn suspend(&mut self){if !self.suspended{self.suspended=true;if let Some(d)=&self.dev{d.suspend();}}}
+    pub fn resume(&mut self){if self.suspended{self.suspended=false;if let Some(d)=&self.dev{d.resume();}}}
+    /// At most one open attempt per deadline on the event thread. Caller can
+    /// exclude device-management wall time from its simulation accumulator.
+    pub fn service(&mut self,removed:bool)->std::time::Duration{
+        let start=std::time::Instant::now();
+        if removed || self.dev.as_ref().is_some_and(|d|d.stopped()){self.detached();}
+        if !self.suspended && self.dev.is_none() && std::time::Instant::now()>=self.retry{
+            match Playback::new(){Ok(d)=>{eprintln!("Audio output: {}",d.driver);self.dev=Some(d);self.backoff=1;}
+                Err(e)=>{eprintln!("Audio unavailable; retry in {}s: {e}",self.backoff);self.detached();}}
+        }
+        start.elapsed()
+    }
+    pub fn submit(&mut self,mono:&[i16]){
+        if self.suspended || mono.is_empty(){return;}
+        // Live caller submits one 800-sample tick. Limit latency to six ticks
+        // (9600 bytes, signed mono PCM at 48 kHz), replacing stale sound rather
+        // than letting catch-up frames queue seconds of audio.
+        const MAX:usize=4800;
+        if let Some(d)=&self.dev{let n=mono.len().min(MAX);let pcm=&mono[mono.len()-n..];
+            if d.queued_bytes()>(2*(MAX-n)) as u32{d.clear();}
+            if let Err(e)=d.queue(pcm){eprintln!("Audio output lost: {e}");self.detached();}
+        }
+    }
+}
+#[cfg(test)]
+mod original_cases{
+ use super::*;
+ unsafe extern "C"{fn SDL_PushEvent(e:*mut EventBuffer)->i32;fn SDL_GetKeyboardState(len:*mut i32)->*const u8;}
+ fn ev(k:u32,own:u32,code:u8,repeat:u8,scan:u32)->EventBuffer{let mut e=EventBuffer{words:[0;8]};e.words[0]=k.into();e.words[1]=u64::from(own)|(u64::from(code)<<32)|(u64::from(repeat)<<40);e.words[2]=scan.into();e}
+ fn batch(s:&mut KeyState){s.reset=false;s.close=false;s.edges=[false;512];}
+ fn focused()->KeyState{let mut k=KeyState::new();k.focus(true);k}
+ pub fn key_conflict_rejected(){let mut map=BTreeMap::new();map.insert("jump".into(),9);assert!(validate_bindings(&map).is_err());map.insert("interact".into(),6);assert_eq!(validate_bindings(&map).unwrap()[9],6);}
+ pub fn movement_taps_survive_a_single_poll_without_becoming_holds(){let mut s=focused();for key in[4,26,224,25,6]{s.read(1,&ev(0x300,1,0,0,key));s.read(1,&ev(0x301,1,0,0,key));}let k=s.input();assert_eq!((k.tap_side,k.tap_forward,k.side,k.forward),(-1,1,0,0));assert!(k.tap_slide&&k.tap_dive&&k.jump);assert!(!k.slide&&!k.dive&&!k.held_jump);batch(&mut s);assert_eq!(s.input().tap_forward,0);}
+ pub fn actual_sdl_queue_preserves_same_batch_attack_tune_and_jump(){let own=73;struct EventSystem;impl Drop for EventSystem{fn drop(&mut self){unsafe{SDL_QuitSubSystem(0x4000)}}}
+  unsafe{assert_eq!(SDL_Init(0x4000),0);let _system=EventSystem;let mut s=focused();for(k,key,id)in[(0x300,13,own),(0x301,13,own),(0x300,21,own),(0x301,21,own),(0x300,6,own),(0x301,6,own),(0x300,9,own+1),(0x301,9,own+1)]{assert_eq!(SDL_PushEvent(&mut ev(k,id,0,0,key)),1);}let mut n=0;let mut e=EventBuffer{words:[0;8]};while SDL_PollEvent(&mut e)==1{n+=1;s.read(own,&e);}assert_eq!(n,8);let held=SDL_GetKeyboardState(null_mut());assert!(!held.is_null());assert_eq!((*held.add(13),*held.add(21),*held.add(6)),(0,0,0));let k=s.input();assert!(k.attack&&k.tune&&k.jump&&!k.interact);batch(&mut s);let k=s.input();assert!(!k.attack&&!k.tune&&!k.jump);}}
+ pub fn input_focus_clears_held_and_old_edges_and_ignores_repeat_until_fresh_press(){let id=4;let mut s=focused();s.read(id,&ev(0x300,id,0,0,26));s.read(id,&ev(0x300,id,0,0,9));assert_eq!(s.input().forward,1);assert!(s.input().interact);s.read(id,&ev(0x200,id,13,0,0));s.read(id,&ev(0x300,id,0,0,13));s.read(id,&ev(0x200,id,12,0,0));s.read(id,&ev(0x300,id,0,1,26));let k=s.input();assert!(k.focus_reset&&!k.unfocused&&!k.interact&&!k.attack);assert_eq!(k.forward,0);
+  batch(&mut s);s.read(id,&ev(0x301,id,0,0,26));s.read(id,&ev(0x300,id,0,0,26));s.read(id,&ev(0x300,id,0,0,9));let k=s.input();assert!(!k.focus_reset&&k.interact&&k.forward==1);batch(&mut s);s.read(id,&ev(0x300,id,0,1,9));assert!(!s.input().interact);s.focus(false);assert!(s.input().unfocused&&s.input().forward==0);}
+}

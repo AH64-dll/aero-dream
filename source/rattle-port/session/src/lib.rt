@@ -1,0 +1,10 @@
+#![dialect(Rust)]
+pub mod pending;
+pub mod envelope;
+pub mod camera;
+pub mod scene;
+pub mod settings;
+pub mod adventure;
+pub mod pretty;
+pub mod live;
+pub mod rehearsal;

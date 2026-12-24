@@ -1,0 +1,87 @@
+use super::*;
+type Edges=(&'static[&'static str],&'static[&'static str],&'static[&'static str]);
+fn edges(id:&str,kind:&str)->Edges{
+    match kind{
+        "valve"=>(&[],&["drain","lab-door"],&["use_radius_mm","exit_fade_ticks"]),
+        "desk"=>(&[],&["gravity-console","lab-door"],&["desk_delay_ticks","scatter_ticks","effect_seed"]),
+        "switch"=>(&["desk"],&["lab-door"],&["flip_delay_ticks","gravity_per_tick"]),
+        "memory"=>(&[],&["television","reading-seat","sofa"],&["use_radius_mm","first_memory_x_offset_mm"]),
+        "seat"=>(&[],&["television"],&["seat_camera_lift_mm"]),
+        "tuner"=>(&["amber-memory","river-memory","park-memory","evening-memory","porch-memory","rain-memory"],&["sofa"],&["tv_hum_millidb"]),
+        "toy"=>(&[],&["lullaby-heart","arcade-gate"],&["gather_ticks","open_ticks"]),
+        "enemy"=>(&["bell","kite","top","doll","moon"],&["arcade-gate"],&["slam_warn_tick","slam_impact_tick","hit_begin","hit_end","recovery","retry_delay_ticks"]),
+        "beacon" if id=="horizon"=>(&["return"],&[],&[]),"beacon"=>(&[],&["return"],&["use_radius_mm"]),
+        "portal"=>(&[],&[],&["exit_fade_ticks"]),_=>(&[],&[],&[])
+    }
+}
+fn affected(field:&str)->&'static[&'static str]{
+    match field{
+        "slam_warn_tick"|"slam_impact_tick"|"hit_begin"|"hit_end"|"recovery"|"retry_delay_ticks"=>&["lullaby-heart","arcade-gate"],
+        "gather_ticks"|"open_ticks"=>&["bell","kite","top","doll","moon","lullaby-heart"],
+        "desk_delay_ticks"|"scatter_ticks"|"effect_seed"=>&["desk"],
+        "flip_delay_ticks"|"gravity_per_tick"=>&["gravity-console","lab-door"],
+        "first_memory_x_offset_mm"=>&["amber-memory","television"],"seat_camera_lift_mm"=>&["reading-seat","television"],
+        "tv_hum_millidb"=>&["television","sofa"],"exit_fade_ticks"=>&["drain","lab-door"],
+        "use_radius_mm"=>&["east-valve","west-valve","central-valve","drain","green","blue","apricot"],_=>&[]
+    }
+}
+pub(super) fn dependencies(l:&Lab,assets:&CampaignAssets,id:Option<&str>)->R<V>{
+    let mut rows=Vec::new();let mut seen=BTreeSet::new();
+    let rules_digest=digest(&wire::encode(&l.current.rules.to_value(),524288).map_err(|_|"rule encoding")?)?;
+    for tick in [0usize,140,325,530,1145,1285]{
+        if tick>l.inputs.len(){continue;}let w=l.current.at(assets,&l.inputs,tick)?;let area=w.view().area;
+        for o in w.objects(){if !seen.insert(o.id.clone())||id.is_some_and(|s|s!=o.id){continue;}
+            let (reqs,changes,fields)=edges(&o.id,&o.kind);
+            rows.push(obj(vec![("id",t(&o.id)),("area",t(&area)),("kind",t(&o.kind)),("source_fixture",t("fixtures/gameplay/adventure/rooms.csv")),("depends_on",arr(reqs)),("affects",arr(changes)),("rule_fields",arr(fields))]));
+        }
+    }
+    if id.is_some()&&rows.is_empty(){return Err("unknown-object".into());}
+    Ok(obj(vec![("source",t("fixtures/gameplay/adventure/rooms.csv")),("project_revision",n(l.revision)),("rules_sha256",t(&rules_digest)),("input_sha256",t(&l.input_hash)),("objects",V::List(rows))]))
+}
+fn counts(events:&[AdventureEvent])->BTreeMap<String,i64>{
+    let mut result=BTreeMap::new();for e in events{*result.entry(e.kind.clone()).or_insert(0)+=1;}result
+}
+fn count_map(v:BTreeMap<String,i64>)->V{V::Object(v.into_iter().map(|(k,i)|(k,V::Number(i.to_string()))).collect())}
+pub(super) fn count_value(events:&[AdventureEvent])->V{count_map(counts(events))}
+fn grid(n:i32,g:i32)->R<i32>{
+    if !(1..=1000).contains(&g)||!(-10000..=10000).contains(&n){return Err("bad-grid-or-position".into());}
+    Ok(((n.abs()+g/2)/g)*g*n.signum())
+}
+fn signed(v:&V)->R<i32>{i32::try_from(v.i64().map_err(|_|"invalid-request")?).map_err(|_|"invalid-request".into())}
+pub(super) fn trial(l:&mut Lab,assets:&CampaignAssets,v:&V)->R<V>{
+    let base=num(req(v,"base")?)?;let commit=flag(v,"commit")?;let checks=decode_checks(default_list(v,"checks")?)?;
+    let mut set=Vec::new();let mut moves=Vec::new();
+    for row in default_list(v,"set")?{
+        let keys=&["field","value"];let projection=positional(row,keys,2)?;let row=projection.as_ref().unwrap_or(row);known(row,keys)?;
+        let value=wire::normalize_value(req(row,"value")?.clone()).map_err(|_|"invalid-request")?;
+        set.push((text(req(row,"field")?)?.to_string(),value));}
+    for row in default_list(v,"moves")?{
+        let keys=&["id","x_mm","z_mm","snap_mm"];let projection=positional(row,keys,3)?;let m=projection.as_ref().unwrap_or(row);known(m,keys)?;
+        moves.push((text(req(m,"id")?)?.to_string(),signed(req(m,"x_mm")?)?,signed(req(m,"z_mm")?)?,opt(m,"snap_mm")?.map(signed).transpose()?.unwrap_or(1)));}
+    l.require(base)?;let len=set.len()+moves.len();if !(1..=32).contains(&len){return Err("edit-budget".into());}
+    let mut fields=BTreeSet::new();let mut rule_value=l.current.rules.to_value();
+    for (key,value) in set{
+        if key=="placements"||!fields.insert(key.clone()){return Err("duplicate-or-reserved-field".into());}
+        let slot=match &mut rule_value{V::Object(items)=>items.iter_mut().find(|(k,_)|k==&key).map(|(_,x)|x),_=>None};
+        *slot.ok_or("unknown-rule")?=value;
+    }
+    let mut rules=AdventureRules::from_value(&rule_value).map_err(|_|"invalid-rule-type")?;
+    let mut ids=BTreeSet::new();
+    for (id,x,z,g) in moves{if !ids.insert(id.to_string()){return Err("duplicate-object".into());}
+        rules.placements.insert(id.into(),[grid(x,g)?,grid(z,g)?]);}
+    if rules==l.current.rules{return Err("no-change".into());}
+    let next=Run::build(assets,&l.inputs,rules)?;let checked=next.check(&checks)?;
+    let mut delta=counts(&next.events);for(k,count)in counts(&l.current.events){*delta.entry(k).or_insert(0)-=count;}
+    delta.retain(|_,v|*v!=0);let first=l.current.events.iter().zip(&next.events).take_while(|(a,b)|a==b).count();
+    let mut downstream=BTreeSet::new();for id in &ids{
+        downstream.insert(id.clone());let kind=match id.as_str(){"east-valve"|"west-valve"|"central-valve"=>"valve","bell"|"kite"|"top"|"doll"|"moon"=>"toy",
+            "green"|"blue"|"apricot"=>"beacon",_ if id.ends_with("-memory")=>"memory",_=>""};
+        for &other in edges(id,kind).1{downstream.insert(other.into());}
+    }
+    for key in &fields{for &other in affected(key){downstream.insert(other.into());}}
+    let list=|v:BTreeSet<String>|V::List(v.into_iter().map(V::Text).collect());
+    let event_at=|es:&[AdventureEvent]|es.get(first).map(|e|e.to_value()).unwrap_or(V::Null);
+    let result=obj(vec![("committed",V::Bool(commit)),("fields",list(fields)),("objects",list(ids)),("affected_objects",list(downstream)),
+        ("candidate",t(&next.final_hash)),("event_count_delta",count_map(delta)),("first_difference",obj(vec![("before",event_at(&l.current.events)),("after",event_at(&next.events))])),("checked",checked)]);
+    if commit{let mut undo=l.undo.clone();if undo.len()>=32{undo.remove(0);}undo.push(l.current.rules.clone());l.apply(next,undo,Vec::new())?;}Ok(result)
+}

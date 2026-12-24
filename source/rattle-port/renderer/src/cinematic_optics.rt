@@ -1,0 +1,53 @@
+#![dialect(Rust)]
+// Nonrecursive opt-in surface optics for single-sample authored rendering.
+// A reflected camera is projected with a reversed horizontal texture coordinate.
+// Unoccupied pixels have coverage zero; they use the existing directional sky.
+use crate::gl::*;
+use presentation::PlayerCamera;
+pub(super) struct Buffers{probe:Texture,mirror:Texture,color:Texture,depth:Texture,lut:Texture,spectra:Texture}
+impl Buffers{
+ pub(super) fn new(data:&[u8],spectra:&[u8])->Result<Self,String>{
+   let(w,h)=(1552,776);if data.len()!=w*h{return Err("invalid optical radiance LUT dimensions".into());}
+   if spectra.len()!=588*1960*3{return Err("invalid optical spectrum dimensions".into());}
+  let b=Self{probe:Texture::new()?,spectra:Texture::new()?,mirror:Texture::new()?,color:Texture::new()?,depth:Texture::new()?,lut:Texture::new()?};
+   b.bind_radiance();unsafe{
+    glActiveTexture(TEX0+10);glTexParameteri(TEX,0x2800,0x2601);glTexParameteri(TEX,0x2801,0x2601);
+    glTexParameteri(TEX,0x2802,0x812f);glTexParameteri(TEX,0x2803,0x812f);
+    glTexImage2D(TEX,0,0x8229,w as i32,h as i32,0,0x1903,BYTE,data.as_ptr().cast());glActiveTexture(TEX0);
+    glActiveTexture(TEX0+11);glBindTexture(TEX,b.spectra.0);glTexParameteri(TEX,0x2800,0x2601);glTexParameteri(TEX,0x2801,0x2601);
+    glTexParameteri(TEX,0x2802,0x812f);glTexParameteri(TEX,0x2803,0x812f);
+    glTexImage2D(TEX,0,0x8051,588,1960,0,0x1907,BYTE,spectra.as_ptr().cast());glActiveTexture(TEX0);
+    if glGetError()!=0{return Err("optical radiance upload failed".into())}
+   }Ok(b)
+ }
+ pub(super) fn bind_radiance(&self){unsafe{glActiveTexture(TEX0+10);glBindTexture(TEX,self.lut.0);glActiveTexture(TEX0+11);glBindTexture(TEX,self.spectra.0);glActiveTexture(TEX0);}}
+ pub(super) fn probe_id(&self)->u32{self.probe.0}
+ pub(super) fn capture_face(&self,face:u32,size:u32)->Result<(),String>{unsafe{
+   if face>5 || size<16{return Err("invalid local reflection cube face".into());}
+   if glGetError()!=0{return Err("scene GL error before reflection cube capture".into());}
+   const C:u32=0x8513;glActiveTexture(TEX0+15);glBindTexture(C,self.probe.0);
+   glTexParameteri(C,0x2800,0x2601);glTexParameteri(C,0x2801,0x2703);
+   for dim in [0x2802,0x2803,0x8072]{glTexParameteri(C,dim,0x812f);}
+   glCopyTexImage2D(0x8515+face,0,RGBA8,0,0,size as i32,size as i32,0);
+   if face==5{glGenerateMipmap(C);glEnable(0x884f);}
+   glBindTexture(C,0);glActiveTexture(TEX0);
+   if glGetError()!=0{return Err("reflected room cube face capture failed".into());}
+ }Ok(())}
+ pub(super) fn mirror_id(&self)->u32{self.mirror.0}
+ pub(super) fn glass_ids(&self)->[u32;2]{[self.color.0,self.depth.0]}
+ fn snapshot(tex:&Texture,fmt:u32,w:u32,h:u32,linear:bool)->Result<(),String>{unsafe{
+  if glGetError()!=0{return Err("scene GL error before optical capture".into());}
+  glActiveTexture(TEX0+4);glBindTexture(TEX,tex.0);let f=if linear{0x2601}else{NEAREST};
+  glTexParameteri(TEX,0x2800,f);glTexParameteri(TEX,0x2801,f);
+  glTexParameteri(TEX,0x2802,0x812f);glTexParameteri(TEX,0x2803,0x812f);
+  glCopyTexImage2D(TEX,0,fmt,0,0,w as i32,h as i32,0);
+  glBindTexture(TEX,0);glActiveTexture(TEX0);
+  if glGetError()!=0{return Err("authored optics snapshot failed".into());}
+ }Ok(())}
+ pub(super) fn capture_mirror(&self,w:u32,h:u32)->Result<(),String>{Self::snapshot(&self.mirror,RGBA8,w,h,true)?;
+    unsafe{glActiveTexture(TEX0+4);glBindTexture(TEX,self.mirror.0);glTexParameteri(TEX,0x2801,0x2703);glGenerateMipmap(TEX);glBindTexture(TEX,0);glActiveTexture(TEX0);}
+    if unsafe{glGetError()}!=0{return Err("rough reflection mip chain failed".into())}Ok(())}
+ pub(super) fn capture_glass(&self,w:u32,h:u32)->Result<(),String>{Self::snapshot(&self.color,RGBA8,w,h,true)?;Self::snapshot(&self.depth,0x81a6,w,h,false)}
+}
+pub(super) fn mirror_camera(src:&PlayerCamera,plane:f32)->PlayerCamera{let mut c=src.clone();c.eye[1]=2.*plane-c.eye[1];c.target[1]=2.*plane-c.target[1];c.up[1]=-c.up[1];c}
+

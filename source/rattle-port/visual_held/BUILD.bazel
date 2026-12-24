@@ -1,0 +1,4 @@
+load("@rattle//bazel:rules.bzl","rattle_binary")
+load("@rules_cc//cc:cc_library.bzl","cc_library")
+cc_library(name="media_posix",srcs=["src/media.c"],linkopts=["-pthread"],visibility=["//visibility:private"])
+rattle_binary(name="visual_held",srcs=["src/main.rt","src/rooms.rt","src/fog.rt","src/record_route.rt","src/sensory.rt","src/media.rt"],deps=["@rattle//library/std","//composition","//content","//presentation","//renderer","//session","//simulation","//sound","//visual_art","//visual_seat","//wire"],cc_deps=[":media_posix","//:crypto","//:egl","//:gl","//:sdl2"],proved=False,tags=["manual"],visibility=["//visibility:private"])

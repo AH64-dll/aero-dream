@@ -1,0 +1,2 @@
+load("@rattle//bazel:rules.bzl","rattle_binary")
+rattle_binary(name="peer_contracts",deps=["@rattle//library/std","//composition","//contracts","//presentation","//simulation","//storage"],cc_deps=["//:crypto"],proved=False,tags=["manual"],visibility=["//visibility:private"])

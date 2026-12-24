@@ -1,0 +1,37 @@
+#![dialect(Rust)]
+use contracts::ErrorCode;
+#[derive(Debug,Clone)] pub struct Module {pub name:String,pub capability:String,pub interface:u32,pub state_schema:u32,pub required:Vec<(String,u32)>,pub optional:Vec<(String,u32)>,pub phase:String,pub reload:String,pub owner:String,pub budget_us:u32}
+pub fn module(name:&str,cap:&str,needs:&[(&str,u32)])->Module{
+ let mut req=Vec::new();for &(c,v) in needs{req.push((c.to_owned(),v));}
+ Module{name:name.to_owned(),capability:cap.to_owned(),interface:1,state_schema:1,required:req,optional:vec![],phase:"boundary".into(),reload:"restart".into(),owner:"integration".into(),budget_us:1000}
+}
+pub fn profile(render:bool)->Vec<Module>{
+ let mut m=vec![module("kernel","clock",&[]),module("room","content",&[("clock",1)]),module("world","collision",&[("content",1)]),module("play","game",&[("collision",1)])];
+ if render{m.push(module("present","render",&[("game",1)]))}m
+}
+pub fn resolve(ms:&[Module])->Result<Vec<String>,ErrorCode>{
+ let mut names=std::collections::BTreeSet::new();let mut providers=std::collections::BTreeMap::new();
+ for m in ms{
+  if m.interface==0||m.state_schema==0||m.name.is_empty()||m.capability.is_empty()||m.phase.is_empty()||m.reload.is_empty()||m.owner.is_empty()||m.budget_us==0{return Err(ErrorCode::InvalidSchema)}
+  if !names.insert(m.name.clone())||providers.insert(m.capability.clone(),m).is_some(){return Err(ErrorCode::DuplicateProvider)}
+ }
+ let mut graph=std::collections::BTreeMap::new();
+ for m in ms{
+  let mut deps=std::collections::BTreeSet::new();
+  for is_required in [true,false]{
+   let which=if is_required{&m.required}else{&m.optional};
+   for (cap,version) in which {match providers.get(cap){
+    None if is_required=>return Err(ErrorCode::MissingCapability),
+    None=>{},Some(p) if p.interface!=*version=>return Err(ErrorCode::IncompatibleVersion),
+    Some(p)=>{deps.insert(p.name.clone());}
+   }}
+  }
+  graph.insert(m.name.clone(),deps);
+ }
+ let mut order=Vec::new();
+ while !graph.is_empty(){
+  let mut candidate=None;for (name,deps) in &graph{if deps.is_empty(){candidate=Some(name.clone());break}}
+  let name=candidate.ok_or(ErrorCode::DependencyCycle)?;
+  graph.remove(&name);for deps in graph.values_mut(){deps.remove(&name);}order.push(name);
+ }Ok(order)
+}

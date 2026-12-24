@@ -1,0 +1,13 @@
+pub fn configure(g:&mut renderer::OfflineRenderer,d:&scene::document::Document)->Result<(),String>{let air=d.air;let light_art=&d.lighting;let meshes=d.meshes();
+      let atmosphere=air.map(|a|renderer::Atmosphere{quality:match a.mode{0=>renderer::AirQuality::Legacy,1=>renderer::AirQuality::Low,2=>renderer::AirQuality::Standard,_=>renderer::AirQuality::Enhanced},fog_color:a.fog,haze:a.haze,light_tint:a.tint,water_color:a.water,water_wave:a.wave,contact_strength:a.contact,directional:a.direction,probe_sky:a.probe_sky,probe_ground:a.probe_ground});
+      g.set_atmosphere(atmosphere)?;g.set_air_scatter(air.map_or([0.;3],|a|a.air_scatter),air.and_then(|a|a.scatter_cell))?;g.set_photography(air.map_or([0.;3],|a|a.sky_response),air.map_or([0.;3],|a|a.lens_response))?;g.set_sky_family(air.map_or(0,|a|a.sky_family))?;g.set_sky_panorama_yaw(air.and_then(|a|a.sky_panorama_yaw));
+      g.set_water_optics(air.is_some_and(|a|a.water_optics));
+      g.set_local_probe(air.and_then(|a|a.reflect_probe));g.set_probe_bounce(air.map_or(0.,|a|a.probe_bounce));g.set_ceramic_probe_radius(air.map_or(0.,|a|a.ceramic_probe_radius));g.set_mirror_glazing(air.is_some_and(|a|a.mirror_glazing));g.set_cinematic_optics(air.is_some_and(|a|a.cinematic_optics));g.set_media(air.and_then(|a|a.tank),air.is_some_and(|a|a.ocean),air.and_then(|a|a.water_lighting),air.map_or(0,|a|a.spectrum));
+      let local=light_art.locals.iter().map(|l|renderer::LocalLight{
+          position:l.position,color:l.color,radius:l.radius,power:l.power,softness:l.softness
+      }).collect::<Vec<_>>();
+      g.set_authored_lighting(&local,light_art.exposure)?;g.set_direct_field(light_art.direct_field.as_ref().map(|(b,v)|(*b,v.as_slice())))?;
+      g.set_daylight(light_art.daylight.map(|c|renderer::Daylight{far_shadow:c.far_shadow,glazing_through:c.glazing_through,lens:c.lens,film:c.film,center:c.center,span:c.span,strength:c.strength,softness:c.softness,sky:c.sky,ground:c.ground,haze:c.haze,extinction:c.extinction,haze_start:c.haze_start,strips:c.strips.map(|e|renderer::StripEmitter{specular_fraction:e.specular_fraction,facing:e.facing,range_m:e.range_m,a:e.a,b:e.b,color:e.color,radius:e.radius,power:e.power}),strip_count:c.strip_count}))?;
+      g.set_authored_meshes(meshes)?;
+ Ok(())
+}

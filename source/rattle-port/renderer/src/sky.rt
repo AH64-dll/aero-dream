@@ -1,0 +1,240 @@
+#![dialect(Rust)]
+use presentation::{Material,MeshKind,PlayerCamera,Shape};
+use presentation::meshes::{cross,dot,sub};
+use crate::gl::*;
+type V3=[f32;3];
+
+/// Legacy selects the old shading. Low avoids footprint/probe work and simplifies the sky.
+/// Enhanced opts into short projected shadows and a two-lobe, artist-supplied light probe.
+#[derive(Clone,Copy,PartialEq,Eq,Debug)]
+pub enum AirQuality {Legacy,Low,Standard,Enhanced}
+#[derive(Clone,Copy,Debug)]
+pub struct Atmosphere {
+    pub quality:AirQuality,pub fog_color:V3,pub haze:f32,pub light_tint:V3,
+    pub water_color:V3,pub water_wave:f32,pub contact_strength:f32,
+    pub directional:f32,pub probe_sky:V3,pub probe_ground:V3,
+}
+impl Atmosphere {
+    pub fn for_zone(zone:i32,quality:AirQuality)->Self {
+        let (fog,haze,tint,water,wave)=match zone {
+            0=>([0.56,0.79,0.78],0.65,[0.96,1.0,0.99],[0.05,0.58,0.56],0.75),
+            1=>([0.59,0.58,0.72],0.46,[0.96,0.98,1.0],[0.21,0.32,0.42],0.18),
+            2=>([0.87,0.73,0.63],0.57,[1.0,0.97,0.92],[0.20,0.42,0.44],0.45),
+            3=>([0.48,0.39,0.58],0.52,[1.0,0.95,0.99],[0.19,0.22,0.37],0.12),
+            4=>([0.43,0.59,0.69],0.49,[0.94,0.99,1.0],[0.14,0.36,0.42],0.30),
+            5=>([0.77,0.61,0.58],0.70,[1.0,0.96,0.90],[0.16,0.31,0.38],0.38),
+            _=>([0.50,0.73,0.74],0.50,[1.0;3],[0.05,0.58,0.56],0.60),
+        };
+        Self{quality,fog_color:fog,haze,light_tint:tint,water_color:water,water_wave:wave,
+            contact_strength:0.16,directional:0.08,probe_sky:fog,probe_ground:[0.12,0.13,0.17]}
+    }
+    pub fn validate(&self)->Result<(),String>{
+        for c in [self.fog_color,self.light_tint,self.water_color,self.probe_sky,self.probe_ground] {
+            if !c.iter().all(|v|(0.0..=1.0).contains(v)){return Err("atmosphere color outside 0..1".into())}
+        }
+        if !(0.0..=1.0).contains(&self.haze)||!(0.0..=1.0).contains(&self.water_wave)
+            ||!(0.0..=0.35).contains(&self.contact_strength)||!(0.0..=0.20).contains(&self.directional) {
+            return Err("atmosphere scalar outside its finite range".into())
+        }
+        Ok(())
+    }
+    fn mode(&self)->i32{match self.quality{AirQuality::Legacy=>0,AirQuality::Low=>1,AirQuality::Standard=>2,AirQuality::Enhanced=>3}}
+}
+fn unit_or(v:V3,fallback:V3)->V3 {
+    let m=v[0].abs().max(v[1].abs()).max(v[2].abs());
+    if !(m.is_finite()&&m>0.000001){return fallback}
+    let a=[v[0]/m,v[1]/m,v[2]/m];let len=dot(a,a).sqrt();
+    if !(len.is_finite()&&len>0.0){fallback}else{[a[0]/len,a[1]/len,a[2]/len]}
+}
+/// Shared by the sky rays and the world's projection. Pick a non-parallel helper even for a vertical view.
+pub(crate) fn basis(c:&PlayerCamera)->(V3,V3,V3){
+    let f=unit_or(sub(c.target,c.eye),[0.,0.,-1.]);
+    let r=cross(f,unit_or(c.up,[0.,1.,0.]));
+    let helper=if f[1].abs()<0.85{[0.,1.,0.]}else{[1.,0.,0.]};
+    let right=unit_or(r,unit_or(cross(f,helper),[1.,0.,0.]));
+    (f,right,unit_or(cross(right,f),[0.,1.,0.]))
+}
+const CASTERS:usize=4;
+pub(crate) struct ContactField{points:[V3;CASTERS],radius:[f32;CASTERS],count:usize}
+impl ContactField{
+    pub fn empty()->Self{Self{points:[[0.;3];CASTERS],radius:[0.;CASTERS],count:0}}
+    /// First four eligible, in authored order, among at most 256 submissions.
+    /// Never shadow from a rotated mesh's guessed bottom, decals, surfaces or emissive cues.
+    pub fn collect(a:&Atmosphere,shapes:&[Shape],camera:&PlayerCamera)->Self {
+        let mut field=Self::empty();
+        if a.mode()<2 || (a.contact_strength==0.0 && (a.mode()!=3 || a.directional==0.0)){return field}
+        for s in shapes.iter().take(256) {
+            if field.count==CASTERS{break}
+            if s.particle_id.is_some() || !matches!(s.material,Material::Matte|Material::Metal)
+                ||!matches!(s.mesh,MeshKind::Box|MeshKind::Bevel|MeshKind::Sphere)
+                ||s.rotation[0].abs()>0.001||s.rotation[2].abs()>0.001 {continue}
+            let [x,y,z]=s.size;
+            if !(0.12..=2.4).contains(&x)||!(0.12..=3.2).contains(&y)||!(0.12..=2.4).contains(&z){continue}
+            let p=[s.center[0],s.center[1]-0.5*y,s.center[2]];
+            let delta=sub(p,camera.eye);
+            if !(dot(delta,delta)<=144.0){continue}
+            field.points[field.count]=p;
+            field.radius[field.count]=(0.55*x.min(z)).clamp(0.10,1.20);
+            field.count+=1;
+        }
+        field
+    }
+}
+
+// The opaque world shader inserts this after #version and before main. Zero-initialized uniforms
+// leave a newly linked program in Legacy; no access to color, alpha or depth attachments is required.
+pub(crate) const WORLD_AIR_GLSL:&str=r#"
+uniform int airMode, airCount;
+uniform vec3 airFoot[4], airTint, airProbeSky, airProbeGround;
+uniform float airRadius[4], airContact, airDirectional;
+vec3 air_light(vec3 lit, vec3 p, vec3 n, vec3 viewDirection, float rough,
+               bool receive, bool reflective) {
+    if (airMode == 0 || (!receive && !reflective)) return lit;
+    lit *= airTint;
+    if (airMode >= 2 && receive && n.y > 0.90) {
+        float shade = 0.0;
+        for (int i=0; i<4; ++i) {
+            if (i>=airCount) break;
+            float gap=airFoot[i].y-p.y;
+            if (gap < -0.035 || gap > 1.15) continue;
+            float radius=max(airRadius[i],0.10);
+            float distanceToFoot=length(p.xz-airFoot[i].xz)/radius;
+            float contact=(1.0-smoothstep(0.12,1.55,distanceToFoot))*
+                          (1.0-smoothstep(0.015,0.45,max(gap,0.0)));
+            float projected=0.0;
+            if(airMode==3 && sundir.y < -0.08){
+                // Direction of incoming light, not the vector from the receiver to the source.
+                vec2 shift=sundir.xz/max(-sundir.y,0.20)*clamp(gap+radius*0.62,0.0,0.80);
+                float d=length(p.xz-airFoot[i].xz-shift)/radius;
+                projected=(1.0-smoothstep(0.10,1.65,d))*(1.0-smoothstep(0.15,1.15,max(gap,0.0)));
+            }
+            shade=max(shade,airContact*contact+airDirectional*projected);
+        }
+        lit*=1.0-clamp(shade,0.0,0.32);
+    }
+    if (airMode==3 && reflective) {
+        float y=reflect(-viewDirection,n).y*0.5+0.5;
+        vec3 probe=mix(airProbeGround,airProbeSky,clamp(y,0.0,1.0));
+        lit+=probe*(0.10-0.08*clamp(rough,0.0,1.0));
+    }
+    return lit;
+}
+"#;
+pub(crate) struct WorldAirLoc {mode:i32,n:i32,points:[i32;4],radii:[i32;4],tint:i32,contact:i32,project:i32,top:i32,bottom:i32}
+impl WorldAirLoc {
+    pub fn new(p:&Program)->Self{
+        let mut points=[-1;4];let mut radii=[-1;4];
+        for i in 0..4 {points[i]=p.loc(&format!("airFoot[{i}]"));radii[i]=p.loc(&format!("airRadius[{i}]"));}
+        Self{mode:p.loc("airMode"),n:p.loc("airCount"),points,radii,tint:p.loc("airTint"),contact:p.loc("airContact"),
+            project:p.loc("airDirectional"),top:p.loc("airProbeSky"),bottom:p.loc("airProbeGround")}
+    }
+    pub fn upload(&self,a:&Atmosphere,f:&ContactField){unsafe{
+        glUniform1i(self.mode,a.mode()); if a.quality==AirQuality::Legacy{return}
+        set_vec(self.tint,a.light_tint);glUniform1i(self.n,f.count as i32);
+        glUniform1f(self.contact,a.contact_strength);glUniform1f(self.project,a.directional);
+        set_vec(self.top,a.probe_sky);set_vec(self.bottom,a.probe_ground);
+        for i in 0..f.count{set_vec(self.points[i],f.points[i]);glUniform1f(self.radii[i],f.radius[i]);}
+    }}
+}
+fn set_vec(loc:i32,v:V3){unsafe{glUniform3f(loc,v[0],v[1],v[2])}}
+
+// Uniform names are resolved once per link, not on each frame or each optional uniform.
+struct SkyLoc{pass:i32,optics:i32,opaque_color:i32,opaque_depth:i32,field:i32,field_on:i32,field_min:i32,field_max:i32,curve:i32,bounded:i32,min_bound:i32,max_bound:i32,level:i32,eye:i32,forward:i32,right:i32,up:i32,tan:i32,aspect:i32,seconds:i32,zone:i32,mode:i32,inv_h:i32,haze:i32,color:i32,water:i32,wave:i32}
+impl SkyLoc {
+    fn new(p:&Program)->Self{Self{pass:p.loc("waterPass"),optics:p.loc("opaqueReady"),opaque_color:p.loc("opaqueColor"),opaque_depth:p.loc("opaqueDepth"),field:p.loc("waveField"),field_on:p.loc("waveEnabled"),field_min:p.loc("waveMin"),field_max:p.loc("waveMax"),curve:p.loc("canalCurve"),bounded:p.loc("boundedCanal"),min_bound:p.loc("canalMin"),max_bound:p.loc("canalMax"),level:p.loc("canalLevel"),eye:p.loc("eye"),forward:p.loc("ahead"),right:p.loc("right_axis"),up:p.loc("up_axis"),
+        tan:p.loc("tan_half"),aspect:p.loc("aspect"),seconds:p.loc("seconds"),zone:p.loc("zone"),mode:p.loc("airMode"),
+        inv_h:p.loc("airInvHeight"),haze:p.loc("hazeAmount"),color:p.loc("hazeColor"),water:p.loc("waterColor"),wave:p.loc("waveScale")}}
+}
+pub struct Sky{vao:Vao,p:Program,loc:SkyLoc,field:Texture,optical:Option<[Texture;2]>}
+impl Sky {
+    pub(super) fn set_ocean(&self,on:bool,lighting:Option<[f32;3]>,spectrum:u8){unsafe{glUseProgram(self.p.0);self.p.integer("spectrum",i32::from(if spectrum==6{2}else if spectrum==7{4}else if spectrum==8{3}else if spectrum==9{5}else{spectrum}));self.p.integer("lagoonOptics",i32::from(spectrum==9));self.p.integer("shoalTransport",i32::from(spectrum>=6&&spectrum<=8));self.p.integer("waterBank",11);self.p.integer("marineHorizon",on as i32);self.p.integer("poolLightOn",lighting.is_some() as i32);self.p.v3("poolLight",lighting.unwrap_or([1.;3]));glUseProgram(0);}}
+    pub fn set_sky_map(&self,yaw:Option<f32>,response:[f32;3]){unsafe{
+        glUseProgram(self.p.0);self.p.v3("skyResponse",response);glUniform1i(self.p.loc("surfaceOn"),yaw.is_some() as i32);
+        glUniform1f(self.p.loc("skyYaw"),yaw.unwrap_or(0.).to_radians());glUniform1i(self.p.loc("envSky"),8);
+        glUseProgram(0);
+    }}
+    pub fn new(vert:&str,frag:&str)->Result<Self,String>{
+        let code=frag.replace("/* DAYLIGHT_VISIBILITY */",crate::daylight::VISIBILITY_GLSL);
+        let p=Program::link(vert,&code,"archive sky compile: ","archive sky link ")?;
+        unsafe{glUseProgram(p.0);p.integer("glazingDepth",14);p.integer("sunDepth",7);p.integer("dayOn",0);glUseProgram(0);}
+        Ok(Self{vao:Vao::new()?,loc:SkyLoc::new(&p),p,field:Texture::new()?,optical:None})
+    }
+    pub fn draw(&self,c:&PlayerCamera,zone:i32,tick:u64,reduced:bool,w:u32,h:u32){
+        self.draw_profile(c,zone,tick,reduced,w,h,&Atmosphere::for_zone(zone,AirQuality::Legacy))
+    }
+    pub fn draw_profile(&self,c:&PlayerCamera,zone:i32,tick:u64,reduced:bool,w:u32,h:u32,a:&Atmosphere){
+        let _=self.draw_environment(c,zone,tick,reduced,w,h,a,None,None);
+    }
+    pub fn draw_environment(&self,c:&PlayerCamera,zone:i32,tick:u64,reduced:bool,w:u32,h:u32,a:&Atmosphere,canal:Option<([f32;5],f32)>,wave:Option<&presentation::water::Field>)->Result<(),String>{
+        self.draw_pass(c,zone,tick,reduced,w,h,a,canal,wave,0,None)
+    }
+    // Single-sample authored capture only. Omit water so the opaque pass
+    // can draw real geometry that will be viewed through the basin.
+    pub fn draw_optics_background(&self,c:&PlayerCamera,zone:i32,tick:u64,reduced:bool,w:u32,h:u32,a:&Atmosphere,canal:([f32;5],f32),_wave:Option<&presentation::water::Field>)->Result<(),String>{
+        self.draw_pass(c,zone,tick,reduced,w,h,a,Some(canal),None,1,None)
+    }
+    pub(super) fn set_optical_daylight(&self,frame:Option<(&crate::daylight::Daylight,&crate::daylight::ShadowMap)>,sun:V3){
+        unsafe{glUseProgram(self.p.0);}crate::daylight::upload(&self.p,frame);
+        if let Some((_,m))=frame{m.bind();self.p.v3("sunDirectionShadow",unit_or(sun,[0.,-1.,0.]));}unsafe{glUseProgram(0);}}
+    pub fn draw_optics_surface(&mut self,c:&PlayerCamera,zone:i32,tick:u64,reduced:bool,w:u32,h:u32,a:&Atmosphere,canal:([f32;5],f32),wave:Option<&presentation::water::Field>,mirror:Option<u32>)->Result<bool,String>{
+        // A pre-existing GL defect is not an optional optics failure.
+        if unsafe{glGetError()}!=0{return Err("opaque scene failed before water optics".into())}
+        if self.optical.is_none(){
+            if let (Ok(color),Ok(depth))=(Texture::new(),Texture::new()){self.optical=Some([color,depth]);}
+            if self.optical.is_none(){unsafe{let _=glGetError();}}
+        }
+        let mut ready=None;
+        if let Some(tex)=&self.optical{unsafe{
+            // Completed opaque framebuffer is copied, never sampled while being written.
+            for (i,fmt) in [RGBA8,0x81a6].into_iter().enumerate(){
+                glActiveTexture(TEX0+2+i as u32);glBindTexture(TEX,tex[i].0);nearest();
+                glTexParameteri(TEX,0x2802,0x812f);glTexParameteri(TEX,0x2803,0x812f);
+                glCopyTexImage2D(TEX,0,fmt,0,0,w as i32,h as i32,0);
+                glBindTexture(TEX,0);
+            }
+            glActiveTexture(TEX0);
+            if glGetError()==0{ready=Some(tex);}else if glGetError()!=0{return Err("multiple water snapshot failures".into())}
+        }}
+        // If copying failed, keep the original analytical surface over the world.
+        unsafe{glUseProgram(self.p.0);self.p.integer("planarReady",mirror.is_some() as i32);self.p.integer("mirroredWorld",4);self.p.integer("waveRadiance",10);
+            glActiveTexture(TEX0+4);glBindTexture(TEX,mirror.unwrap_or(0));glActiveTexture(TEX0);}
+        let result=self.draw_pass(c,zone,tick,reduced,w,h,a,Some(canal),wave,2,ready);
+        unsafe{glActiveTexture(TEX0+4);glBindTexture(TEX,0);glActiveTexture(TEX0);}
+        result?;Ok(ready.is_some())
+    }
+    fn draw_pass(&self,c:&PlayerCamera,zone:i32,tick:u64,reduced:bool,w:u32,h:u32,a:&Atmosphere,canal:Option<([f32;5],f32)>,wave:Option<&presentation::water::Field>,pass:i32,opaque:Option<&[Texture;2]>)->Result<(),String>{
+        let (forward,right,up)=basis(c);
+        unsafe{
+            let l=&self.loc;glUseProgram(self.p.0);
+            glUniform1i(l.pass,pass);glUniform1i(l.optics,opaque.is_some() as i32);
+            glUniform1i(l.opaque_color,2);glUniform1i(l.opaque_depth,3);
+            glUniform1i(l.bounded,canal.is_some() as i32);
+            glUniform1i(l.field_on,wave.is_some() as i32);
+            if let Some(f)=wave {
+                glActiveTexture(TEX0+1);glBindTexture(TEX,self.field.0);
+                glTexParameteri(TEX,0x2801,0x2601);glTexParameteri(TEX,0x2800,0x2601);
+                glTexParameteri(TEX,0x2802,0x812f);glTexParameteri(TEX,0x2803,0x812f);
+                let n=presentation::water::SIDE as i32;
+                glTexImage2D(TEX,0,0x822e,n,n,0,0x1903,FLOAT,f.height.as_ptr().cast());
+                if glGetError()!=0{glBindTexture(TEX,0);glActiveTexture(TEX0);glUseProgram(0);return Err("cannot upload physical water texture".into())}
+                glUniform1i(l.field,1);
+                set_vec(l.field_min,[f.bounds[0],0.,f.bounds[1]]);set_vec(l.field_max,[f.bounds[2],0.,f.bounds[3]]);
+            }
+            if let Some((b,k))=canal{glUniform1f(l.curve,k);set_vec(l.min_bound,[b[0],0.,b[1]]);set_vec(l.max_bound,[b[2],0.,b[3]]);glUniform1f(l.level,b[4]);}self.p.scalar("cameraFarM",c.far_m);set_vec(l.eye,c.eye);set_vec(l.forward,forward);set_vec(l.right,right);set_vec(l.up,up);
+            let ih=1.0/h.max(1) as f32;
+            glUniform1f(l.tan,(c.fov_deg*0.5).to_radians().tan());glUniform1f(l.aspect,w as f32*ih);
+            glUniform1f(l.seconds,if reduced{0.0}else{(tick%360000) as f32/60.0});glUniform1i(l.zone,zone.clamp(0,5));
+            glUniform1i(l.mode,a.mode());glUniform1f(l.inv_h,ih);set_vec(l.color,a.fog_color);glUniform1f(l.haze,a.haze);
+            set_vec(l.water,a.water_color);glUniform1f(l.wave,a.water_wave);
+            if let Some(tex)=opaque{
+                for (i,t) in tex.iter().enumerate(){glActiveTexture(TEX0+2+i as u32);glBindTexture(TEX,t.0);}
+            }
+            full_view(w,h);glEnable(DEPTH);glDepthFunc(if pass==2{LESS}else{ALWAYS});glDepthMask(1);
+            glBindVertexArray(self.vao.0);glDrawArrays(TRI,0,3);glBindVertexArray(0);glUseProgram(0);glDepthFunc(LESS);
+            if opaque.is_some(){for i in [3u32,2]{glActiveTexture(TEX0+i);glBindTexture(TEX,0);}}
+            if wave.is_some(){glActiveTexture(TEX0+1);glBindTexture(TEX,0);}
+            glActiveTexture(TEX0);
+            if pass!=0 && glGetError()!=0{return Err("water optics draw failed".into())}
+        }Ok(())
+    }
+}

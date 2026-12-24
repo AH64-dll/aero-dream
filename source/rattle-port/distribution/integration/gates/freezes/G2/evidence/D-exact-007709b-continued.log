@@ -1,0 +1,34 @@
+D external harness extraction corrected, pinned candidate unchanged
+
+running 1 test
+test rejected_group_preserves_content_digest_authority_and_future_gameplay ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+    Finished `dev` profile [unoptimized] target(s) in 0.02s
+first digest=df5ccfb98673b791e87acef8ca20e7096aff3c9a8cb9e55167189a2f76729ff3 hits=0 written=31 repaired=0 payload_write_bytes=11723 existing_checked_bytes=0 unchanged digest=df5ccfb98673b791e87acef8ca20e7096aff3c9a8cb9e55167189a2f76729ff3 hits=31 written=0 repaired=0 payload_write_bytes=0 existing_checked_bytes=11723 move_valve digest=981dd043cb89bf10c50b9d5db3dfd4b6ccd5308efd25f2df855fca3e14ecaa5a hits=26 written=5 repaired=0 payload_write_bytes=3367 existing_checked_bytes=8358 objects ['lobby', 'lobby.valve', 'lobby.valve.collider', 'lobby.valve.pose', 'lobby.valve.trigger']
+   Compiling version_check v0.9.5
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling typenum v1.20.1
+   Compiling serde_core v1.0.228
+   Compiling serde_json v1.0.145
+   Compiling serde v1.0.228
+   Compiling ryu v1.0.23
+   Compiling itoa v1.0.19
+   Compiling memchr v2.8.4
+   Compiling cpufeatures v0.2.17
+   Compiling cfg-if v1.0.5
+   Compiling generic-array v0.14.7
+   Compiling syn v2.0.119
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling digest v0.10.7
+   Compiling sha2 v0.10.9
+   Compiling serde_derive v1.0.228
+   Compiling aero-contracts v0.1.0 (/workspace/scratch/bc0f2aea89ea/aero-D-G2-DLKirmxV/contracts)
+   Compiling aero-content v0.1.0 (/workspace/scratch/bc0f2aea89ea/aero-D-G2-DLKirmxV/content)
+   Compiling aero-simulation v0.1.0 (/workspace/scratch/bc0f2aea89ea/aero-D-G2-DLKirmxV/simulation)
+    Finished `release` profile [optimized] target(s) in 13.31s
+{"cpu":"x86_64","faults":{"abi-actual-late-after-rollback":"stale-generation","abi-after-promote":"worker-eof","abi-after-promote-timeout":"timeout","abi-before-exit":"worker-eof","abi-before-timeout":"timeout","abi-missing_symbol":"worker-eof","abi-wrong_features":"worker-eof","abi-wrong_layout":"worker-eof","abi-wrong_schema":"worker-eof","abi-wrong_version":"worker-eof","bounds":"wrong-length","changed-artifact":"artifact-mismatch","delayed-sequence":"stale-sequence","old-epoch":"stale-generation","worker-actual-late-after-rollback":"stale-generation","worker-after-promote":"worker-eof","worker-after-promote-timeout":"timeout","worker-before-exit":"worker-eof","worker-before-timeout":"timeout","wrong-revision":"wrong-revision","wrong-schema":"wrong-schema","wrong-target":"wrong-target"},"limitations":["static and resident samples have intentionally different process-lifetime costs","both revisions are prebuilt; not source change to verified game","cold build timings not 100 paired native recompiles","RSS sums may double count shared pages and miss shorter peaks","failure resume is verified for scalar K3 rule only, not full game rollback","trusted local development artifacts only; not a hostile plugin sandbox"],"median_ms":{"abi":0.100505,"static":17.50445,"worker":0.09850500000000001},"new_binary_compile_ms_one_run":{"abi":471.894429,"libaero_rules.so":457.098407,"static":740.349786,"worker":785.236231},"pins":{"abi":"2ce53cb707889bd4587a31c93d6476e75cc4248b2ccafe90e16d99daa9a0bd69","libaero_rules.so":"d3b86a7840498d13e8c5c23989b32c42feb0416ea583069b4505bfd0791fd9ce","static":"3aa91d4258b04ed7238b33e203b6cfa119d95c0aafb6c14244ccdfc3181ef13d","worker":"3aa91d4258b04ed7238b33e203b6cfa119d95c0aafb6c14244ccdfc3181ef13d"},"sampled_child_rss_sum_peak_kib":{"abi":2568,"abi-transition":2652,"static":1112,"worker":2232,"worker-transition":2220},"scope":"K3 192 rows/revision, 384 distinct; 300 IPC CPU trials; no GPU or full-game timing","source_inputs_sha256":"bf9e743fd3f96cf89021b3606681e3b7274abdf9d6b190142a842cbfa7e48a77","status":"pass","toolchain":"rustc 1.93.0 (254b59607 2026-01-19)"}

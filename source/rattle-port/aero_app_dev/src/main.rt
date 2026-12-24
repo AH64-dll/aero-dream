@@ -1,0 +1,3 @@
+#![dialect(Rust)]
+// Separate destination package. Argv cannot turn a shipping binary into this one.
+fn main(){desktop_mode::entry(Some(author_edits::read));}

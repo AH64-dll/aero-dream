@@ -1,0 +1,6 @@
+// Plain Rattle; validates neither the batch nor the schema. Call only after its complete validation pass.
+pub fn damage_after_contact(revision:u32,mask:u32,tick:u32,closing:u32,hp:u32,damage:u32)->u32 {
+    if mask!=31 || tick>=closing {return hp;}
+    let effective=if revision==2 && damage==2 {3u32} else {damage};
+    if hp<effective {0u32} else {hp-effective}
+}

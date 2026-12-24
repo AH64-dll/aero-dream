@@ -1,0 +1,1 @@
+{"use_radius_mm":700,"desk_delay_ticks":50,"gravity_per_tick":18,"gather_ticks":300,"open_ticks":[480,420,390],"slam_warn_tick":70,"slam_impact_tick":90,"hit_begin":5,"hit_end":8,"recovery":18,"exit_fade_ticks":0,"flip_delay_ticks":0,"effect_seed":5158,"scatter_ticks":50,"retry_delay_ticks":0,"first_memory_x_offset_mm":0,"seat_camera_lift_mm":0,"tv_hum_millidb":-12000}

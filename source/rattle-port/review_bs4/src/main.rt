@@ -1,0 +1,24 @@
+#![dialect(Rust)]
+use std::{fs,path::PathBuf,collections::BTreeSet};
+use simulation::adventure::{Adventure,parse_adventure_input};use wire::Value as V;
+fn run()->Result<(),String>{
+ let dest=PathBuf::from(std::env::args_os().nth(1).ok_or("supply report directory")?);fs::create_dir_all(&dest).map_err(|e|e.to_string())?;
+ let boot=composition::Boot::open(true)?;let ctx=session::adventure::SessionContext{assets:&boot.campaign,resources:&boot.root,authority:&boot.ids.authority,build:&boot.ids.image,session:&boot.ids.session,shader:&boot.ids.presentation,layout:&boot.layout};
+ let mut s=session::scene::SceneInputs::new(&ctx)?;let mut game=Adventure::new(&boot.campaign);
+ for i in parse_adventure_input(boot.text("fixtures/gameplay/adventure/scripted-normal.csv")?)?{game.step(i)?;if game.view().area=="broken-sky"{break;}}
+ if game.view().area!="broken-sky"{return Err("ordinary recorded inputs did not reach Broken Sky".into());}
+ let hash=composition::hash;let world=hash(&game.checkpoint()?)?;let mut v=session::scene::scene(&game,&mut s)?;let mut g=renderer::OfflineRenderer::new(320,180,&boot.root)?;
+ let active=g.prepare_overlay(v.tag.generation,0.04,None)?;g.commit_overlay().ok_or("missing good program")?;v.tag.shader=active.shader_sha256.clone();
+ let before=g.render_area(&v,"broken-sky",false)?;before.require(&v.tag)?;let bad=boot.text("shaders/refuse-fixture.frag")?;
+ let mut reject=v.tag.clone();reject.generation=reject.generation.checked_add(1).ok_or("generation exhausted")?;reject.shader=hash(bad.as_bytes())?;
+ let reason=match g.prepare_overlay(reject.generation,0.08,Some(bad)){Err(e)=>e,Ok(_)=>return Err("invalid fragment prepared".into())};
+ if g.commit_overlay().is_some()||g.active_overlay()!=Some(&active){return Err("rejected program replaced current".into());}
+ let after=g.render_area(&v,"broken-sky",false)?;after.require(&v.tag)?;
+ if after.require(&reject).is_ok()||hash(&game.checkpoint()?)?!=world||before.pixels!=after.pixels{return Err("invalid candidate claimed evidence or changed live output".into());}
+ let colors:BTreeSet<_>=after.pixels.iter().copied().collect();if colors.len()<8||reason.trim().is_empty(){return Err("blank retained scene or missing diagnosis".into());}
+ let bytes=after.ppm();let original=before.ppm();for (name,data)in [("before.ppm",&original),("retained.ppm",&bytes)]{fs::write(dest.join(name),data).map_err(|e|e.to_string())?;}
+ let t=|s:&str|V::Text(s.into());let n=|x:u64|V::Number(x.to_string());let z=&v.tag;
+ let fields=vec![("status",t("pass")),("case",t("BS4")),("area",t(&game.view().area)),("scope",t("actual standalone game Broken Sky room via normal recorded inputs; offscreen forward rendering, not fresh autonomous discovery or display proof")),("tick",n(z.tick)),("build",t(&z.build)),("session",t(&z.session)),("content",t(&z.content)),("rule",t(&z.rule)),("shader",t(&z.shader)),("camera",t(&z.camera)),("generation_retained",n(z.generation)),("generation_rejected",n(reject.generation)),("world_sha256",t(&world)),("candidate_fragment_sha256",t(&reject.shader)),("candidate_source",t("shaders/refuse-fixture.frag")),("diagnostic",t(&format!("shaders/refuse-fixture.frag: candidate fragment rejected; {reason}"))),("raw_driver_diagnostic",t(&reason)),("next_action",t("Correct the undefined fragment variable in shaders/refuse-fixture.frag, stage on the current base, and rerun; no source or world changes applied.")),("renderer",t(&before.renderer)),("origin",t("offscreen")),("capture_bytes",n(bytes.len() as u64)),("before_sha256",t(&hash(&original)?)),("after_sha256",t(&hash(&bytes)?)),("unique_rgba",n(colors.len() as u64)),("candidate_capture_refused",V::Bool(true))];
+ let mut fields:Vec<(String,V)>=fields.into_iter().map(|(k,v)|(k.into(),v)).collect();fields.sort_by(|a,b|a.0.cmp(&b.0));let obj=V::Object(fields);fs::write(dest.join("receipt.json"),session::pretty::encode_pretty(&obj,1048576).map_err(|_|"encode receipt")?).map_err(|e|e.to_string())?;println!("BS4 PASS: actual room tick {}, old image retained, invalid frame refused",z.tick);Ok(())
+}
+fn main(){if let Err(e)=run(){eprintln!("{e}");std::process::exit(1)}}

@@ -1,0 +1,59 @@
+{
+  "across": {
+    "scene_sha256": "4c95f2f93193ee58489026dc870c2127a8a6cd42ed83a1292eb79f6548970ab5",
+    "catalog_sha256": "3810aaf654dbd9e86b81a0ff8d6091ac6b806589604150acb64f8dedb32783ff",
+    "ticks": 317,
+    "blocked_ticks": 0,
+    "start": [
+      4.996735,
+      0.363931,
+      0.469553
+    ],
+    "feet": [
+      -3.350636,
+      0.6975,
+      -9.630532
+    ],
+    "yaw": 5.512798,
+    "pitch": -0.05236,
+    "grounded": true
+  },
+  "return": {
+    "scene_sha256": "4c95f2f93193ee58489026dc870c2127a8a6cd42ed83a1292eb79f6548970ab5",
+    "catalog_sha256": "3810aaf654dbd9e86b81a0ff8d6091ac6b806589604150acb64f8dedb32783ff",
+    "ticks": 634,
+    "blocked_ticks": 0,
+    "start": [
+      4.996735,
+      0.363931,
+      0.469553
+    ],
+    "feet": [
+      4.996735,
+      0.363931,
+      0.469553
+    ],
+    "yaw": 5.9803,
+    "pitch": -0.05236,
+    "grounded": true
+  },
+  "offside": {
+    "scene_sha256": "4c95f2f93193ee58489026dc870c2127a8a6cd42ed83a1292eb79f6548970ab5",
+    "catalog_sha256": "3810aaf654dbd9e86b81a0ff8d6091ac6b806589604150acb64f8dedb32783ff",
+    "ticks": 332,
+    "blocked_ticks": 156,
+    "start": [
+      4.996735,
+      0.363931,
+      0.469553
+    ],
+    "feet": [
+      2.398322,
+      0.479788,
+      -5.046913
+    ],
+    "yaw": 5.540298,
+    "pitch": -0.05236,
+    "grounded": true
+  }
+}

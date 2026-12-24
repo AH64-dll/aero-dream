@@ -1,0 +1,2 @@
+load("@rattle//bazel:rules.bzl","rattle_library")
+rattle_library(name="session_core",deps=["@rattle//library/std","//wire","//digest","//storage","//simulation","//resources"])

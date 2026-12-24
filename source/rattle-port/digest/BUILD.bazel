@@ -1,0 +1,3 @@
+load("@rattle//bazel:rules.bzl","rattle_library")
+# Existing OpenSSL 3 C ABI only. The consumer supplies vetted distribution headers/libcrypto.
+rattle_library(name="digest",deps=["@rattle//library/std"],cc_deps=["//:crypto"],visibility=["//visibility:public"])

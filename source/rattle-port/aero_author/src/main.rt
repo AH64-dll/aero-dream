@@ -1,0 +1,19 @@
+#![dialect(Rust)]
+use aero_author_core::{Pictures,R};use presentation::{SceneView,Capture};use composition::Boot;use content::Manifest;mod png;
+struct Graphical(renderer::OfflineRenderer);
+impl Pictures for Graphical{
+ const ENABLED:bool=true;
+ fn open(b:&Boot,m:&Manifest)->R<Self>{let mut g=renderer::OfflineRenderer::new(240,136,&b.root)?;
+   g.prepare_overlay(1,m.get("lobby.fog").ok_or("missing-fog")?.float("density").map_err(|x|x.to_string())?,None)?;g.commit_overlay().ok_or("no initial shader")?;Ok(Self(g))}
+ fn active(&self)->Option<String>{self.0.active_overlay().map(|s|s.shader_sha256.clone())}
+ fn draw(&mut self,v:&SceneView)->R<Capture>{self.0.render(v)}
+ fn png(c:&Capture)->R<Vec<u8>>{png::encode(c.width,c.height,&c.pixels)}
+ fn candidate(&mut self,rev:u64,density:f32,mut v:SceneView,baseline:Option<&Capture>,timer:&std::time::Instant)->R<(Capture,bool,u128,u128)>{
+   let out=(||{let stamp=self.0.prepare_overlay(rev,density,None)?;v.tag.shader=stamp.shader_sha256;let ready=timer.elapsed().as_micros();
+    let cap=self.0.preview_overlay(&v)?;cap.require(&v.tag)?;let read=timer.elapsed().as_micros();
+    let changed=baseline.is_some_and(|old|old.width==cap.width&&old.height==cap.height&&old.pixels!=cap.pixels);
+    self.0.commit_overlay().ok_or("no-staged-overlay")?;Ok((cap,changed,ready,read))})();
+   if out.is_err(){self.0.abort_overlay();}out
+ }
+}
+fn main(){aero_author_core::entry::<Graphical>()}

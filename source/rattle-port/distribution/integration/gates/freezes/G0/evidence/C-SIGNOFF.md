@@ -1,0 +1,2 @@
+# C owner and independent D peer signoff
+Candidate 79b48579ca749aebd87ef33e1b74d76282d5b5cf: C ACCEPT C-G0 and D-G0 scoped authored fixtures. Strict desktop Clippy, all six contract probes, C and D Rust suites, E Rust and Python suites, and real PBR shader rejection, depth/motion/stale frame and offline PCM reproduced. Physical display/GPU/speakers not assessed. See verified.log. No later gate approved by this receipt.

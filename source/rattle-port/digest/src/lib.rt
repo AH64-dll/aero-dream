@@ -1,0 +1,47 @@
+#![dialect(Rust)]
+// OpenSSL include/openssl/sha.h: unsigned char *SHA256(const unsigned char *d,
+// size_t n, unsigned char *md). The stack out-buffer is always non-null.
+// No raw digest implementation; one binding is used by every byte identity.
+unsafe extern "C" {
+    #[link_name = "SHA256"]
+    fn openssl_sha256(data:*const u8,n:usize,md:*mut u8)->*mut u8;
+}
+#[derive(Debug,Copy,Clone,PartialEq,Eq)]
+pub enum DigestError { Backend }
+pub fn sha256(bytes:&[u8])->Result<String,DigestError>{
+    let mut out=[0u8;32];
+    // Empty data still uses an address valid for the duration of the call.
+    let zero=0u8;
+    let ptr=if bytes.is_empty(){&zero as *const u8}else{bytes.as_ptr()};
+    let dst=out.as_mut_ptr();
+    if unsafe{openssl_sha256(ptr,bytes.len(),dst)}!=dst {return Err(DigestError::Backend)}
+    let mut text=String::with_capacity(64);
+    let hex=b"0123456789abcdef";
+    for &b in &out {text.push(hex[(b>>4) as usize] as char);text.push(hex[(b&15) as usize] as char);}
+    Ok(text)
+}
+pub fn is_hex(s:&str)->bool {s.len()==64 && s.bytes().all(|x|x.is_ascii_digit()||(b'a'..=b'f').contains(&x))}
+// OpenSSL evp.h, x86-64 SysV, pointers opaque; provider owns the method,
+// caller owns exactly one context and releases it on all normal error paths.
+unsafe extern "C"{
+    fn EVP_MD_CTX_new()->*mut u8;
+    fn EVP_MD_CTX_free(ctx:*mut u8);
+    fn EVP_sha256()->*const u8;
+    fn EVP_DigestInit_ex(ctx:*mut u8,method:*const u8,engine:*mut u8)->i32;
+    fn EVP_DigestUpdate(ctx:*mut u8,bytes:*const u8,n:usize)->i32;
+    fn EVP_DigestFinal_ex(ctx:*mut u8,out:*mut u8,n:*mut u32)->i32;
+}
+pub fn hash_reader<R:std::io::Read>(mut input:R)->Result<String,String>{
+    let ctx=unsafe{EVP_MD_CTX_new()};if ctx.is_null(){return Err("cannot allocate SHA-256 context".into())}
+    let result=(||{
+        let method=unsafe{EVP_sha256()};
+        if method.is_null()||unsafe{EVP_DigestInit_ex(ctx,method,std::ptr::null_mut())}!=1{return Err("cannot initialize SHA-256".into())}
+        let mut buf=vec![0u8;65536];loop{
+            let count=match input.read(&mut buf){Ok(n)=>n,Err(e)if e.kind()==std::io::ErrorKind::Interrupted=>continue,Err(e)=>return Err(e.to_string())};if count==0{break}
+            if count>buf.len()||unsafe{EVP_DigestUpdate(ctx,buf.as_ptr(),count)}!=1{return Err("SHA-256 update failed".into())}
+        }
+        let mut out=[0u8;32];let mut n=0u32;
+        if unsafe{EVP_DigestFinal_ex(ctx,out.as_mut_ptr(),&mut n)}!=1||n!=32{return Err("SHA-256 final failed".into())}
+        let mut text=String::with_capacity(64);let hex=b"0123456789abcdef";for c in out{text.push(hex[(c>>4)as usize]as char);text.push(hex[(c&15)as usize]as char)}Ok(text)
+    })();unsafe{EVP_MD_CTX_free(ctx)};result
+}

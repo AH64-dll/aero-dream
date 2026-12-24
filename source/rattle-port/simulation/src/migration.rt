@@ -1,0 +1,24 @@
+#![dialect(Rust)]
+use crate::adventure::{CampaignAssets,Adventure};
+use crate::value_fields::{n64,ni,text};
+use wire::Value;
+// The legacy decoder went through serde_json::Value, so repeat object keys
+// take the last value, unlike the normal typed current-version reader.
+fn exact(o:&[(String,Value)],keys:&[&str])->bool{o.len()==keys.len()&&keys.iter().all(|k|o.iter().any(|(n,_)|n.as_str()==*k))}
+fn lookup<'a>(o:&'a [(String,Value)],k:&str)->Option<&'a Value>{o.iter().find(|(n,_)|n==k).map(|(_,v)|v)}
+const OLD:&[&str]=&["schema","rules","rev","swing_clock","slam_clock","tick","area","x","y","z","vy","facing","flipped","ever_flipped","desk_due","desk_opened","desk_remade","valves","memories","tuner","ren","hp","boss","verse","mask","gather_until","open_until","progress","light_until","stamp","action_start","action_landed","last_slam","dash_until","dead"];
+const OLD_RULES:&[&str]=&["use_radius_mm","desk_delay_ticks","gravity_per_tick","gather_ticks","open_ticks","slam_warn_tick","slam_impact_tick","hit_begin","hit_end","recovery"];
+pub fn import_standalone_v2(a:&CampaignAssets,raw:&[u8])->Result<Adventure,&'static str>{
+ if raw.len()>8192{return Err("size")}
+ let mut o=match wire::parse_value(raw,8192).map_err(|_|"schema")?{Value::Object(xs)=>xs,_=>return Err("schema")};
+ if !exact(&o,OLD)||lookup(&o,"schema").and_then(|v|v.u64().ok())!=Some(2){return Err("unsupported-old-schema")}
+ let area=lookup(&o,"area").and_then(|v|v.u64().ok()).ok_or("schema")?;
+ if area==1&&!matches!(lookup(&o,"desk_opened"),Some(Value::Bool(false))){return Err("legacy-effect-unrecorded")}
+ {let r=match o.iter_mut().find(|(k,_)|k=="rules"){Some((_,Value::Object(r)))=>r,_=>return Err("rules")};
+  if !exact(r,OLD_RULES){return Err("unsupported-old-rules")}
+  for(k,v)in [("exit_fade_ticks",0),("flip_delay_ticks",0),("effect_seed",5158),("scatter_ticks",50),("retry_delay_ticks",0),("first_memory_x_offset_mm",0),("seat_camera_lift_mm",0),("tv_hum_millidb",-12000)]{r.push((k.into(),ni(v)))}
+ }
+ for(k,v)in &mut o{if k=="schema"{*v=n64(3)}}
+ for(k,v)in [("seated",Value::Bool(false)),("fade_due",Value::Null),("flip_due",Value::Null),("retry_due",Value::Null),("drain_completed",Value::Bool(area>0)),("drain_target",text("drain")),("effect_born",Value::Null),("effect_ticks",n64(0)),("effect_seed",n64(0)),("effect_counter",n64(0))]{o.push((k.into(),v))}
+ let fresh=wire::encode(&Value::Object(o),8192).map_err(|_|"size")?;Adventure::restore(a,&fresh)
+}

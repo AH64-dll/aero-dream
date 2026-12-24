@@ -1,0 +1,99 @@
+#![dialect(Rust)]
+// EGL 1.5 Linux x86-64. EGLBoolean/enum=u32, EGLint=i32, EGLAttrib=isize;
+// opaque handles pointer-sized. The API stores no client arrays after these calls.
+use std::ffi::{CString,c_char,c_void};
+use std::ptr::{null,null_mut};
+use std::rc::Rc;
+use std::marker::PhantomData;
+use std::sync::Mutex;
+type H=*mut c_void;
+unsafe extern "C" {
+    fn eglGetDisplay(id:H)->H;
+    fn eglGetPlatformDisplay(platform:u32,id:H,attrs:*const isize)->H;
+    fn eglInitialize(d:H,major:*mut i32,minor:*mut i32)->u32;
+    fn eglTerminate(d:H)->u32;
+    fn eglBindAPI(api:u32)->u32;
+    fn eglChooseConfig(d:H,attrs:*const i32,out:*mut H,capacity:i32,count:*mut i32)->u32;
+    fn eglCreatePbufferSurface(d:H,config:H,attrs:*const i32)->H;
+    fn eglCreateContext(d:H,config:H,shared:H,attrs:*const i32)->H;
+    fn eglMakeCurrent(d:H,draw:H,read:H,c:H)->u32;
+    fn eglDestroyContext(d:H,c:H)->u32;
+    fn eglDestroySurface(d:H,s:H)->u32;
+    fn eglGetCurrentContext()->H;
+    fn eglGetCurrentDisplay()->H;
+    fn eglGetCurrentSurface(kind:i32)->H;
+    fn eglGetProcAddress(name:*const c_char)->*const c_void;
+    fn eglGetError()->i32;
+}
+// Mutex serializes first initialize, final terminate and zero-to-one transitions across threads.
+static DISPLAY_REFS:Mutex<Vec<(usize,usize)>>=Mutex::new(Vec::new());
+fn error(stage:&str)->String {format!("EGL {stage}: 0x{:04x}; no render evidence",unsafe{eglGetError()})}
+#[derive(Clone,Copy)]
+struct Current {display:H,draw:H,read:H,ctx:H}
+pub struct Egl {display:H,surface:H,ctx:H,restore:Option<Current>,thread:PhantomData<Rc<()>>}
+impl Egl {
+    pub fn new(w:u32,h:u32)->Result<Self,String>{
+        if !(16..=4096).contains(&w)||!(16..=4096).contains(&h){return Err("K4 invalid capture dimensions".into())}
+        let d=unsafe{match std::env::var("AERO_EGL").as_deref(){
+            Ok("default")=>eglGetDisplay(null_mut()),
+            Ok("surfaceless")|Err(_)=>eglGetPlatformDisplay(0x31dd,null_mut(),null()),
+            _=>return Err("AERO_EGL must be default or surfaceless".into()),
+        }};
+        if d.is_null(){return Err(error("get display"))}
+        {
+            let mut refs=DISPLAY_REFS.lock();
+            if let Some(pair)=refs.iter_mut().find(|v|v.0==d as usize){pair.1+=1;}
+            else {
+                if unsafe{eglInitialize(d,null_mut(),null_mut())}==0{return Err(error("initialize display"))}
+                refs.push((d as usize,1));
+            }
+        }
+        let mut owner=Self{display:d,surface:null_mut(),ctx:null_mut(),restore:None,thread:PhantomData};
+        // All returns after acquiring the display drop this partially initialized owner.
+        unsafe {
+            if eglBindAPI(0x30a2)==0{return Err(error("bind OpenGL"))}
+            let attrs=[0x3033,1,0x3040,8,0x3024,8,0x3023,8,0x3022,8,0x3021,8,0x3025,24,0x3038];
+            let mut config=null_mut();let mut count=0;
+            if eglChooseConfig(d,attrs.as_ptr(),&mut config,1,&mut count)==0||count!=1{return Err(error("choose RGBA8/depth24 pbuffer"))}
+            let sizes=[0x3057,w as i32,0x3056,h as i32,0x3038];
+            owner.surface=eglCreatePbufferSurface(d,config,sizes.as_ptr());
+            if owner.surface.is_null(){return Err(error("create pbuffer"))}
+            let version=[0x3098,3,0x30fb,3,0x30fd,1,0x3038];
+            owner.ctx=eglCreateContext(d,config,null_mut(),version.as_ptr());
+            if owner.ctx.is_null(){return Err(error("create OpenGL 3.3 core"))}
+        }
+        owner.bind()?;Ok(owner)
+    }
+    pub fn bind(&self)->Result<(),String>{
+        if unsafe{eglMakeCurrent(self.display,self.surface,self.surface,self.ctx)}==0 {Err(error("make current"))}else{Ok(())}
+    }
+    pub fn prepare_destroy(&mut self)->Result<(),String>{
+        unsafe {
+            let old=eglGetCurrentContext();
+            if old==self.ctx{return Ok(())}
+            self.restore=if old.is_null(){None}else{Some(Current{display:eglGetCurrentDisplay(),draw:eglGetCurrentSurface(0x3059),
+                read:eglGetCurrentSurface(0x305a),ctx:old})};
+        }
+        self.bind()
+    }
+    pub fn proc(name:&str)->*const c_void{
+        match CString::new(name){Ok(n)=>unsafe{eglGetProcAddress(n.as_c_str().as_ptr())},Err(_)=>null()}
+    }
+}
+impl Drop for Egl {
+    fn drop(&mut self){
+        unsafe{
+            if !self.ctx.is_null()&&eglGetCurrentContext()==self.ctx {
+                let restored=match self.restore {Some(c)=>eglMakeCurrent(c.display,c.draw,c.read,c.ctx)!=0,None=>false};
+                if !restored{eglMakeCurrent(self.display,null_mut(),null_mut(),null_mut());}
+            }
+            if !self.ctx.is_null(){eglDestroyContext(self.display,self.ctx);}
+            if !self.surface.is_null(){eglDestroySurface(self.display,self.surface);}
+            let mut refs=DISPLAY_REFS.lock();
+            if let Some(i)=refs.iter().position(|v|v.0==self.display as usize){
+                refs[i].1-=1;
+                if refs[i].1==0 {refs.remove(i);if eglGetCurrentDisplay()!=self.display{eglTerminate(self.display);}}
+            }
+        }
+    }
+}

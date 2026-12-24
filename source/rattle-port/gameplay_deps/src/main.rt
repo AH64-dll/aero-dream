@@ -1,0 +1,21 @@
+#![dialect(Rust)]
+use simulation::{Rules,World,Input};use content::Manifest;use dev::{Session,Sandbox,Role,Envelope,Op,Action,Reply};
+fn main(){
+ let b=composition::Boot::open(true).unwrap();let lobby=b.text("fixtures/content/src/lobby.aero").unwrap();
+ let mut arena=kernel::Arena::new();let old=arena.insert("target").unwrap();arena.remove(old).unwrap();let new=arena.insert("other").unwrap();
+ assert_eq!(arena.get(old),Err(contracts::ErrorCode::StaleHandle));assert_eq!(*arena.get(new).unwrap(),"other");contracts::g0_probe().unwrap();
+ println!("K1: good new generation read; stale old handle refused; canonical reference.");
+ content::g0_probe(&b.root).unwrap();let m=Manifest::parse(lobby).unwrap();
+ for (key,pos) in [("lobby.target",[2.,1.,-3.9]),("lobby.valve",[2.,1.,-3.]),("lobby.pillar",[0.,1.,-1.5])]{
+ let tr=m.get(m.get(key).unwrap().field("transform").unwrap()).unwrap();assert_eq!(tr.vector::<3>("position").unwrap(),pos);assert_eq!(tr.vector::<4>("rotation").unwrap(),[0.,0.,0.,1.]);
+ let col=m.get(&format!("{key}.collider")).unwrap();assert_eq!(col.field("transform").unwrap(),tr.id);if !key.ends_with("pillar"){assert_eq!(m.get(&format!("{key}.trigger")).unwrap().field("collider").unwrap(),col.id)}}
+ let rules=Rules::parse(1,b.text("rules/attacks.v1.csv").unwrap()).unwrap();for (i,s) in ["a","b","c"].iter().enumerate(){let a=m.get(&format!("ren.combo.{s}")).unwrap();let clip=m.get(a.field("clip").unwrap()).unwrap();let r=&rules.attacks[i];
+ assert_eq!(clip.id,r.clip);assert_eq!(clip.ticks("duration").unwrap(),u32::from(r.total));assert_eq!(a.ticks("start").unwrap(),u32::from(r.begin));assert_eq!(a.ticks("end").unwrap(),u32::from(r.end));assert_eq!(a.field("chain").unwrap(),r.chain.map(|n|n.to_string()).unwrap_or_else(||"none".into()));}
+ for bad in [lobby.replace("start=5","start=8"),lobby.replace("ren.clip.a\tclip","ren.clip.gone\tclip"),lobby.replace("half=0.65,1,0.25","half=-0.65,1,0.25")]{assert!(Manifest::parse(&bad).is_err())}
+ println!("K2: target/valve/pillar geometry and active A/B/C clip IDs/windows match D; broken refs, zero active window and negative bounds rejected.");
+ let mut ss=Session::attach(81,Role::Player);let mut sb=Sandbox::default();let env=|id,op|Envelope{protocol:1,session:81,id,claimed:None,op};
+ assert_eq!(ss.handle(&mut sb,env(1,Op::Input{action:Action::Right,down:true})),Ok(Reply::Intent));let mut world=World::fixture(&b.root).unwrap();let mut i=Input::default();
+ for h in ss.held(){if *h==Action::Right{i.side=1}}world.step(i).unwrap();assert_eq!(world.view().x_mm,100);assert_eq!(ss.handle(&mut sb,env(2,Op::Audit)),Err("forbidden"));ss.focused(false);assert_eq!(ss.held().count(),0);
+ println!("K5: bound player input moved D 100mm without diagnostics; audit refused and focus release cleared input.");
+ for (label,pass) in [("positive",true),("negative:missing-toy",false),("negative:forced-win",false),("negative:regather",false),("negative:late-contact",false)]{let (r,c)=verification::fixture(label).unwrap();let got=verification::score(&r,c);assert_eq!(got==verification::Score::Pass,pass,"{label}: {got:?}");println!("K6 {label}: {got:?}")}
+}

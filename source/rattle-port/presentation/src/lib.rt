@@ -1,0 +1,152 @@
+#![dialect(Rust)]
+// Value layer: no renderer, window or editor is constructed by importing it.
+pub mod meshes;
+pub mod water;
+pub mod imported;
+pub type V3 = [f32; 3];
+pub type Rgb = [u8; 3];
+pub type Pixel = [u8; 4];
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct FrameTag {
+    pub session:String, pub build:String, pub content:String, pub rule:String,
+    pub shader:String, pub camera:String, pub generation:u64, pub tick:u64, pub frame:u64,
+}
+impl FrameTag {
+    pub fn validate(&self)->Result<(),String> {
+        for value in [&self.session,&self.build,&self.content,&self.rule,&self.shader,&self.camera] {
+            if value.trim().is_empty() {return Err("K4: missing immutable frame identity".into())}
+        }
+        Ok(())
+    }
+}
+pub fn example_tag()->FrameTag {
+    FrameTag {session:"fixture".into(),build:"provisional".into(),content:"original-fixture.1".into(),
+        rule:"fixed".into(),shader:"pbr.1".into(),camera:"player".into(),generation:1,tick:0,frame:1}
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Material {FrostedGlass,FilteredGlass,Matte,Tile,Metal,Glow,Glass,Grass,Caustic,Fur,LowEGlass,OpalGlass,Foliage,Pearl,WindBlades,CoatedMirror,SilverGlass,WetPorcelain,LaminatedGlazing,PaperScreen}
+impl Material{pub fn is_glass(&self)->bool{matches!(self,Material::FrostedGlass|Material::FilteredGlass|Material::Glass|Material::LowEGlass|Material::OpalGlass|Material::CoatedMirror|Material::SilverGlass|Material::LaminatedGlazing)}}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MeshKind {Lamp(u8),Stack(u8),Authored(u8),Ring,Bell,Spindle,Crescent,Bevel,Box,Sphere,Tube,Arc,Vault,Dome,Meadow,LeafCluster,Span,YColumn,TrainNose,RefinedDome,RefinedMeadow,RefinedSpan,RefinedTrainNose}
+#[derive(Clone,Debug)]
+pub struct Shape {pub id:String,pub center:V3,pub size:V3,pub rotation:[f32;4],pub color:Rgb,
+    pub material:Material,pub roughness:Option<f32>,pub mesh:MeshKind,
+    // Only producer-tagged disposable spheres participate in particle budgets. Not serialized.
+    pub particle_id:Option<u32>}
+impl Shape {
+    pub fn cube(id:&str, center:V3, size:V3, color:Rgb, material:Material)->Shape {
+        Shape{id:id.to_string(),center,size,rotation:[0.0,0.0,0.0,1.0],color,material,roughness:None,mesh:MeshKind::Box,particle_id:None}
+    }
+    pub fn mote(id:&str,key:u32,center:V3,size:V3,color:Rgb,material:Material)->Shape {
+        let mut s=Self::cube(id,center,size,color,material);s.mesh=MeshKind::Sphere;s.particle_id=Some(key);s
+    }
+}
+#[derive(Clone,Copy,PartialEq,Eq,Debug)]
+pub enum LightingMood {BrightAero,WornLab,Dreamlike}
+#[derive(Clone,Copy,Debug)]
+pub struct LightingPreset {
+    pub mood:LightingMood,pub ambient_intensity:f32,pub ambient_color:Rgb,pub sun_intensity:f32,
+    pub sun_color:Rgb,pub sun_dir:V3,pub rim_intensity:f32,pub rim_color:Rgb,pub rim_dir:V3,
+}
+pub fn lighting_for_zone(zone:i32)->LightingPreset {
+    use LightingMood::*;
+    let (mood,ambient_intensity,ambient_color,sun_intensity,sun_color,sun_dir,rim_intensity,rim_color,rim_dir) = match zone {
+        0=>(BrightAero,0.72,[222,245,242],2.15,[255,250,232],[-0.52,-1.0,-0.68],0.65,[118,224,218],[0.60,-0.35,0.72]),
+        1=>(WornLab,0.58,[208,212,235],1.75,[242,232,248],[-0.45,-1.0,-0.55],0.75,[128,231,198],[0.70,-0.40,0.58]),
+        2=>(BrightAero,0.66,[232,224,236],2.0,[255,224,184],[-0.62,-0.82,-0.62],0.52,[176,186,238],[0.55,-0.25,0.80]),
+        3=>(Dreamlike,0.64,[226,206,238],1.9,[255,220,235],[-0.48,-1.0,-0.68],0.72,[148,242,216],[0.62,-0.30,0.65]),
+        4=>(WornLab,0.52,[190,210,232],1.85,[226,242,255],[-0.50,-1.0,-0.70],0.88,[244,152,192],[0.65,-0.32,0.68]),
+        _=>(Dreamlike,0.62,[228,212,224],2.05,[255,228,198],[-0.58,-0.88,-0.66],0.62,[164,198,232],[0.58,-0.30,0.75]),
+    };
+    LightingPreset{mood,ambient_intensity,ambient_color,sun_intensity,sun_color,sun_dir,rim_intensity,rim_color,rim_dir}
+}
+#[derive(Clone,Copy,Default,Debug)]
+pub struct RoomVisualState {
+    pub valves_turned:u8,pub memories_collected:u8,pub toy_mask:u8,pub arcade_progress:u8,
+    pub flip_pending:bool,pub desk_scattered:bool,pub stamp_earned:bool,pub stride_phase:f32,
+    pub tune_age:Option<u16>,pub hitstop_active:bool,pub flash_intensity:u8,
+}
+#[derive(Clone,Debug)]
+pub struct PlayerCamera {pub eye:V3,pub target:V3,pub fov_deg:f32,pub far_m:f32,pub up:V3}
+impl PlayerCamera {
+    pub fn new(eye:V3,target:V3,fov_deg:f32)->Self {Self{eye,target,fov_deg,far_m:120.0,up:[0.0,1.0,0.0]}}
+}
+#[derive(Clone,Debug)]
+pub struct SceneView {
+    pub tag:FrameTag,pub camera:PlayerCamera,pub sky:V3,pub shapes:Vec<Shape>,pub prompt:Option<String>,
+}
+fn finite3(v:V3)->bool { v[0].is_finite() && v[1].is_finite() && v[2].is_finite() }
+fn unit_value(x:f32)->bool { x >= 0.0 && x <= 1.0 }
+impl SceneView {
+    pub fn validate(&self)->Result<(),String> {
+        self.tag.validate()?;
+        let c=&self.camera;
+        let dx=c.target[0]-c.eye[0]; let dz=c.target[2]-c.eye[2];
+        let up=c.up[0]*c.up[0]+c.up[1]*c.up[1]+c.up[2]*c.up[2];
+        if !(24.0..=500.).contains(&c.far_m)||!finite3(c.eye)||!finite3(c.target)||!finite3(c.up)||!(c.fov_deg>=15.0&&c.fov_deg<=120.0)
+           ||dx*dx+dz*dz<1e-8||!(up>=0.25&&up<=4.0) {return Err("K4 invalid/degenerate camera".into())}
+        if !self.sky.iter().all(|s|unit_value(*s)) {return Err("K4 invalid sky color".into())}
+        let mut ids=std::collections::BTreeSet::new();
+        for s in &self.shapes {
+            if s.particle_id.is_some()&&s.mesh!=MeshKind::Sphere{return Err("disposable particles must use a sphere".into())}
+            let mut q2=0.0; let mut good=true;
+            for v in &s.rotation {good=good&&v.is_finite();q2+=*v * *v;}
+            if !good || (q2-1.0_f32).abs()>0.0001 || s.id.is_empty() || !ids.insert(s.id.as_str())
+               || !finite3(s.center)|| !finite3(s.size) || s.size.iter().any(|v|*v<=0.0)
+               || matches!(s.roughness,Some(x) if !unit_value(x)) {
+                return Err(format!("K4 invalid shape {}",s.id))
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone,PartialEq,Eq,Debug)]
+pub enum CaptureOrigin {Offscreen,SubmittedToWindow}
+#[derive(Clone,Debug)]
+pub struct Capture {
+    pub tag:FrameTag,pub origin:CaptureOrigin,pub width:u32,pub height:u32,pub pixels:Vec<Pixel>,
+    pub renderer:String,pub depth_center:f32,
+}
+impl Capture {
+    pub fn require(&self,want:&FrameTag)->Result<(),String> {
+        want.validate()?;
+        if self.tag!=*want {return Err("K4 stale or mismatched frame identity".into())}
+        let n=match self.width.checked_mul(self.height){Some(v)=>v,None=>return Err("invalid raster".into())};
+        if n==0||self.pixels.len()!=n as usize {return Err("K4 incomplete readback".into())}
+        Ok(())
+    }
+    pub fn ppm(&self)->Vec<u8>{
+        let mut out=format!("P6\n{} {}\n255\n",self.width,self.height).into_bytes();
+        for p in &self.pixels {out.push(p[0]);out.push(p[1]);out.push(p[2]);}
+        out
+    }
+    pub fn crop(&self,want:&FrameTag,x:u32,y:u32,w:u32,h:u32)->Result<Vec<Pixel>,String>{
+        self.require(want)?;
+        if w==0||h==0||w>self.width||h>self.height||x>self.width-w||y>self.height-h {
+            return Err("crop outside readback".into())
+        }
+        let mut out=Vec::with_capacity((w*h) as usize);
+        for j in y..y+h {
+            let start=(j*self.width+x) as usize;
+            out.extend_from_slice(&self.pixels[start..start+w as usize]);
+        }
+        Ok(out)
+    }
+}
+pub fn g0_probe()->Result<(),String> {
+    contracts::g0_probe()?;
+    let tag=example_tag();
+    let invalid=Capture{tag:tag.clone(),origin:CaptureOrigin::Offscreen,width:1,height:1,
+        pixels:Vec::new(),renderer:"none".into(),depth_center:1.0};
+    if invalid.require(&tag).is_ok(){return Err("headless pixel claim accepted".into())}
+    Ok(())
+}
+pub mod hud;
+pub use hud::{Style as HudStyle,HeartPhase,combat_panel};
+pub mod atelier;
+pub mod chapters;
+pub use atelier::decorate_lobby;
+pub use chapters::{decorate_adventure,add_scatter,add_scatter_with_motion,apply_chair_roughness,adventure_feedback,adventure_feedback_ex,decorate_room_state};

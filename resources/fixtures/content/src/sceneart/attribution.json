@@ -1,0 +1,20 @@
+{
+  "author": "Aero Dream fixture authors",
+  "files": {
+    "garden-stack.json": "99f91a2b99133c370125904b752d26d57cc917dfe45f492ec177af65d2cf7899",
+    "garden-stack.png": "6dcd32cc978f4223b4d3471f78114d45e0dc69387b0485b76539a0966cfbf1d3",
+    "neighborhood.json": "96ae9dc598b204bbf5178203e3435f519e95d9d676616944245e425fac15c490",
+    "signal-lamp.glb": "6905f7c951b893bfc3a99d088d16fe6ec1c05ef86541eb83f2413222179a1e00",
+    "valley.json": "f14acfd5b344b34980c95402879c72058d77bb9403fbdb792ef58bccb95573a0"
+  },
+  "import": {
+    "albedo": "linear glTF / sRGB PNG",
+    "forward": "-Z",
+    "handedness": "right",
+    "units": "m",
+    "up": "Y"
+  },
+  "license": "LicenseRef-ProjectFixture",
+  "purpose": "Original standalone comparison game; no third-party game content.",
+  "schema": 1
+}

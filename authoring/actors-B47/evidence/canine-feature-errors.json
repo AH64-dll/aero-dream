@@ -1,0 +1,13 @@
+{
+  "manual_semantic_fit_only": "Mean Euclidean 2D error in a 568x568 diagnostic for [nose tip, near eyelid, lower-lip tip] over 10 frames. Not a pixel match or whole-scene score.",
+  "before": [
+    6.29,
+    5.983,
+    10.838
+  ],
+  "after": [
+    3.283,
+    3.052,
+    4.328
+  ]
+}

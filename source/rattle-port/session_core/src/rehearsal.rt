@@ -1,0 +1,59 @@
+// Shared player/headless rehearsal. No graphics or author-module imports.
+// Effects are wired by a binary, not selected by a user-provided role string.
+use crate::{SessionContext,envelope,pretty};
+use std::{path::{Path,PathBuf},collections::{BTreeMap,BTreeSet},io::Write};
+use simulation::adventure::{Adventure,AdventureInput,AdventureEvent,AdventureRules,parse_adventure_input};
+use wire::Value as J;
+type R<T>=Result<T,String>;
+pub trait Frames{
+    fn supports(&self)->bool;
+    fn prepare(&mut self,reduced:bool,ctx:&SessionContext)->R<()>;
+    fn observe(&mut self,world:&Adventure,cmd:&AdventureInput,events:&[AdventureEvent]);
+    fn snapshot(&mut self,world:&Adventure,first:bool,dir:&Path)->R<()>;
+    fn finish(&mut self,dir:&Path)->R<()>;
+}
+pub struct NoFrames;
+impl Frames for NoFrames{
+    fn supports(&self)->bool{false}
+    fn prepare(&mut self,_:bool,_:&SessionContext)->R<()>{Err("no renderer: frame evidence unavailable".into())}
+    fn observe(&mut self,_:&Adventure,_:&AdventureInput,_:&[AdventureEvent]){}
+    fn snapshot(&mut self,_:&Adventure,_:bool,_:&Path)->R<()>{Err("no renderer: frame evidence unavailable".into())}
+    fn finish(&mut self,_:&Path)->R<()>{Err("no renderer: frame evidence unavailable".into())}
+}
+pub type Edits=BTreeMap<u64,(u32,AdventureRules)>;
+pub type ReadEdits=fn(&Path)->R<Edits>;
+pub fn fresh(path:&Path,bytes:&[u8])->R<()>{let mut file=std::fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|e|e.to_string())?;file.write_all(bytes).map_err(|e|e.to_string())}
+pub fn write_pretty(dir:&Path,name:&str,j:&J)->R<()>{fresh(&dir.join(name),&pretty::encode_pretty(j,usize::MAX).map_err(|_|"cannot encode evidence")?)}
+fn n(v:u64)->J{J::Number(v.to_string())}
+fn json_object(value:J)->J{match value{J::Object(mut rows)=>{for(_,v)in &mut rows{*v=json_object(std::mem::replace(v,J::Null));}rows.sort_by(|a,b|a.0.cmp(&b.0));J::Object(rows)},J::List(xs)=>J::List(xs.into_iter().map(json_object).collect()),scalar=>scalar}}
+fn report_state(world:&Adventure)->R<J>{let hash=digest::sha256(&world.checkpoint().map_err(str::to_string)?).map_err(|_|"cannot digest checkpoint")?;let v=world.view();
+    Ok(J::Object(vec![("area".into(),J::Text(v.area)),("authority_hash".into(),J::Text(hash)),("tick".into(),n(v.tick))]))}
+pub fn rehearse(args:&[String],ctx:&SessionContext)->R<()>{run(args,ctx,&mut NoFrames,None)}
+pub fn run(args:&[String],ctx:&SessionContext,frames:&mut dyn Frames,edits:Option<ReadEdits>)->R<()>{
+    let mut world=Adventure::new(ctx.assets);let mut out:Option<PathBuf>=None;let mut save:Option<PathBuf>=None;let mut script=None;let mut until=None;let mut render=false;let mut reduced=false;let mut revisions=Edits::new();let mut seen=BTreeSet::new();
+    let mut i=0;while i<args.len(){let key=args[i].as_str();i+=1;if !seen.insert(key){return Err(format!("duplicate option {key}"));}
+        if key=="--render"{render=true;continue;}if key=="--reduced-motion"&&frames.supports(){reduced=true;continue;}
+        let v=args.get(i).ok_or("missing option value")?;i+=1;match key{
+          "--out"=>out=Some(v.into()),"--input"=>script=Some(PathBuf::from(v)),"--save"=>save=Some(v.into()),"--until"=>until=Some(v.parse::<usize>().map_err(|e|e.to_string())?),
+          "--load"=>world=envelope::restore(&storage::read_capped(Path::new(v),2_000_000)?,ctx.authority,ctx.assets)?,
+          "--edits"=>revisions=edits.ok_or("controlled edits require separate development build")?(Path::new(v))?,
+          _=>return Err(format!("unknown rehearsal option {key}"))}}
+    if render&&out.is_none(){return Err("--render requires --out new-directory".into());}if render&&!frames.supports(){return Err("no renderer: frame evidence unavailable".into());}
+    let bytes=if let Some(path)=script{storage::read_capped(&path,2_000_000)?}else{ctx.resources.read("fixtures/gameplay/adventure/scripted-normal.csv").map_err(|_|"missing ordinary input route")?};
+    let moves=parse_adventure_input(std::str::from_utf8(&bytes).map_err(|e|e.to_string())?)?;let init=usize::try_from(world.tick()).map_err(|_|"invalid replay range")?;let end=until.unwrap_or(moves.len());
+    if end>moves.len()||end<init{return Err("invalid replay range".into());}if revisions.keys().any(|t|*t<=init as u64||*t>end as u64){return Err("edit outside replay interval".into());}
+    let authored=!revisions.is_empty();let planned=out.as_deref().map(storage::preflight_output).transpose()?;
+    if let Some(p)=&save{let nested=if let(Some(dir),Some(parent))=(&planned,p.parent()){storage::preflight_output(parent).as_ref()==Ok(dir)}else{false};
+        if nested{let leaf=p.file_name().and_then(|s|s.to_str()).ok_or("save needs a file name")?;if matches!(leaf,"events.json"|"result.json"|"presentation-phases.json")||leaf.ends_with(".ppm"){return Err("save path clashes with a reserved evidence artifact".into());}}
+        else if planned.as_ref()==Some(&storage::preflight_output(p)?){return Err("save and output directory must be distinct paths".into());}}
+    if render{frames.prepare(reduced,ctx)?;}if let Some(dir)=&out{std::fs::create_dir(dir).map_err(|e|format!("new output directory: {e}"))?;}
+    let mut areas=BTreeSet::new();let mut log=Vec::new();let mut states=Vec::new();if render&&init==end{areas.insert(world.view().area);states.push(report_state(&world)?);frames.snapshot(&world,true,out.as_deref().ok_or("missing evidence directory")?)?;}
+    for m in &moves[init..end]{if let Some((base,rules))=revisions.remove(&(world.tick()+1)){world.commit_rules(base,rules).map_err(str::to_string)?;}
+       let events=world.step(*m).map_err(str::to_string)?;if render{frames.observe(&world,m,&events);}let v=world.view();let first=areas.insert(v.area.clone());
+       let show=first||v.tick==end as u64||events.iter().any(|e|matches!(e.kind.as_str(),"hit"|"win"|"reward"));for e in events{log.push(e.to_value());}
+       if show{states.push(report_state(&world)?);if render{frames.snapshot(&world,first,out.as_deref().ok_or("missing evidence directory")?)?;}}}
+    let result=J::Object(vec![("areas".into(),J::List(areas.into_iter().map(J::Text).collect())),("events".into(),n(log.len() as u64)),("final".into(),json_object(world.view().to_value())),("rendered".into(),J::Bool(render)),("saved_states".into(),J::List(states)),("source".into(),J::Text(if authored{"controlled author-edited replay, NOT ordinary discovery"}else{"authored ordinary input trace; not independent discovery"}.into()))]);
+    if let Some(dir)=&out{if render{frames.finish(dir)?;}write_pretty(dir,"events.json",&J::List(log))?;write_pretty(dir,"result.json",&result)?;}
+    if let Some(path)=save{let p=storage::write_save_new(&path,&envelope::save(&world,ctx.authority)?,ctx.session)?;for w in[p.cleanup_warning,p.directory_sync_warning].into_iter().flatten(){eprintln!("{w}");}}
+    println!("{}",String::from_utf8(wire::encode(&result,usize::MAX).map_err(|_|"cannot encode result")?).map_err(|e|e.to_string())?);Ok(())
+}

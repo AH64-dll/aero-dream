@@ -1,0 +1,76 @@
+#![dialect(Rust)]
+use std::collections::{BTreeMap,BTreeSet};
+use std::sync::Arc;
+pub const AREAS:[&str;6]=["deep-end","dream-lab","neighborhood","lullaby","arcade","broken-sky"];
+pub const TOYS:[&str;5]=["bell","kite","top","doll","moon"];
+pub const LIGHTS:[&str;3]=["green","blue","apricot"];
+#[derive(Clone,Copy,Default,Debug,PartialEq,Eq)] pub struct AdventureInput{
+ pub side:i8,pub forward:i8,pub turn:i8,pub interact:bool,pub attack:bool,pub jump:bool,pub dash:bool,pub dive:bool,pub glide:bool,pub slide:bool,pub tune:bool,pub swap:bool,pub retry:bool,pub interrupt:bool,pub unfocused:bool
+}
+#[derive(Clone,Debug,PartialEq,Eq)] pub struct AdventureObject{pub id:String,pub kind:String,pub center:[i32;3],pub half:[i32;3],pub tint_rgb:[u8;3],pub active:bool,pub solid:bool}
+#[derive(Clone,Debug,PartialEq,Eq)] pub struct AdventureEvent{pub tick:u64,pub ordinal:u16,pub kind:String,pub subject:String,pub value:i32}
+#[derive(Clone,Debug,PartialEq,Eq)] pub struct AdventureView{
+ pub tick:u64,pub area:String,pub x_mm:i32,pub y_mm:i32,pub z_mm:i32,pub eye_y_mm:i32,pub facing:u8,pub grounded:bool,pub swimming:bool,pub submerged:bool,pub prompt:Option<String>,pub seated:bool,pub scatter_age_ticks:Option<u16>,pub scatter_duration_ticks:u16,pub scatter_seed:u32,pub tv_hum_millidb:Option<i32>,pub drain_completed:bool,pub upside_down:bool,pub actor:String,pub hp:u8,pub boss_hp:u8,pub verse:u8,pub toy_mask:u8,pub open:bool,pub stamps:u8,pub objective:String
+}
+#[derive(Clone,Debug,PartialEq,Eq)] pub struct LullabyCue{pub tune_target:Option<String>,pub slam_warning:bool,pub in_slam_zone:bool,pub strike_aligned:bool,pub open_ticks:Option<u64>,pub regather_ticks:Option<u64>}
+#[derive(Clone,Debug,PartialEq,Eq)] pub struct AdventureRules{
+ pub placements:BTreeMap<String,[i32;2]>,pub exit_fade_ticks:u16,pub flip_delay_ticks:u16,pub effect_seed:u32,pub scatter_ticks:u16,pub retry_delay_ticks:u16,pub first_memory_x_offset_mm:i32,pub seat_camera_lift_mm:i32,pub tv_hum_millidb:i32,pub use_radius_mm:i32,pub desk_delay_ticks:u16,pub gravity_per_tick:i32,pub gather_ticks:u16,pub open_ticks:[u16;3],pub slam_warn_tick:u16,pub slam_impact_tick:u16,pub hit_begin:u16,pub hit_end:u16,pub recovery:u16
+}
+#[derive(Clone,Debug,PartialEq,Eq)] pub(crate) struct Site{pub area:u8,pub o:AdventureObject}
+#[derive(Clone,Debug,PartialEq,Eq)] pub struct CampaignAssets{pub(crate) sites:Arc<Vec<Site>>,pub(crate) defaults:AdventureRules}
+impl CampaignAssets{
+ pub fn load(root:&resources::Root)->Result<Self,&'static str>{
+   let table=root.read("fixtures/gameplay/adventure/rooms.csv").map_err(|_|"rooms")?;
+   let rules=root.read("rules/adventure.v1.json").map_err(|_|"rules")?;
+   let defaults=AdventureRules::from_value(&wire::parse(&rules,8192).map_err(|_|"rules")?)?;
+   let mut sites=Vec::new();
+   for line in std::str::from_utf8(&table).map_err(|_|"rooms")?.lines().skip(1){
+     let p:Vec<&str>=line.split(',').collect();if p.len()!=9{return Err("rooms")}
+     let area=AREAS.iter().position(|s|*s==p[0]).ok_or("rooms")? as u8;
+     let n=|i:usize|p[i].parse::<i32>().map_err(|_|"rooms");
+     let tint=match p[2]{"valve"=>[225,125,44],"portal"=>[38,178,199],"memory"=>[237,191,76],"enemy"=>[193,61,94],"toy"=>[125,173,222],"desk"=>[125,97,76],"switch"|"tuner"=>[58,184,188],"beacon"=>[108,209,127],_=>[115,133,154]};
+     sites.push(Site{area,o:AdventureObject{id:p[1].into(),kind:p[2].into(),center:[n(3)?,n(4)?,n(5)?],half:[n(6)?,n(7)?,n(8)?],tint_rgb:tint,active:true,solid:p[2]=="desk"||p[2]=="scenery"}});
+   }
+   let a=Self{sites:Arc::new(sites),defaults};if !a.defaults.valid(&a){return Err("rules")}Ok(a)
+ }
+ pub fn authored(&self)->AdventureRules{self.defaults.clone()}
+}
+#[derive(Clone,Debug,PartialEq,Eq)] pub struct Adventure{
+ pub(crate) assets:CampaignAssets,pub(crate) schema:u8,pub(crate) seated:bool,pub(crate) fade_due:Option<u64>,pub(crate) flip_due:Option<u64>,pub(crate) retry_due:Option<u64>,pub(crate) drain_completed:bool,pub(crate) drain_target:String,pub(crate) effect_born:Option<u64>,pub(crate) effect_ticks:u16,pub(crate) effect_seed:u32,pub(crate) effect_counter:u32,pub(crate) rules:AdventureRules,pub(crate) rev:u32,pub(crate) swing_clock:[u16;3],pub(crate) slam_clock:[u16;2],pub(crate) tick:u64,pub(crate) area:u8,pub(crate) x:i32,pub(crate) y:i32,pub(crate) z:i32,pub(crate) vy:i32,pub(crate) facing:u8,pub(crate) flipped:bool,pub(crate) ever_flipped:bool,pub(crate) desk_due:Option<u64>,pub(crate) desk_opened:bool,pub(crate) desk_remade:bool,pub(crate) valves:BTreeSet<String>,pub(crate) memories:BTreeSet<String>,pub(crate) tuner:bool,pub(crate) ren:bool,pub(crate) hp:u8,pub(crate) boss:u8,pub(crate) verse:u8,pub(crate) mask:u8,pub(crate) gather_until:Option<u64>,pub(crate) open_until:Option<u64>,pub(crate) progress:u8,pub(crate) light_until:Option<u64>,pub(crate) stamp:bool,pub(crate) action_start:Option<u64>,pub(crate) action_landed:bool,pub(crate) last_slam:u64,pub(crate) dash_until:u64,pub(crate) dead:bool
+}
+impl Adventure{
+ pub fn new(assets:&CampaignAssets)->Self{Self{assets:assets.clone(),schema:3,seated:false,fade_due:None,flip_due:None,retry_due:None,drain_completed:false,drain_target:"drain".into(),effect_born:None,effect_ticks:0,effect_seed:0,effect_counter:0,rules:assets.authored(),rev:1,swing_clock:[5,8,18],slam_clock:[70,90],tick:0,area:0,x:0,y:0,z:0,vy:0,facing:0,flipped:false,ever_flipped:false,desk_due:None,desk_opened:false,desk_remade:false,valves:BTreeSet::new(),memories:BTreeSet::new(),tuner:false,ren:false,hp:3,boss:30,verse:1,mask:0,gather_until:None,open_until:None,progress:0,light_until:None,stamp:false,action_start:None,action_landed:false,last_slam:0,dash_until:0,dead:false}}
+ pub fn active_rules(&self)->(u32,&AdventureRules){(self.rev,&self.rules)}
+ pub fn commit_rules(&mut self,expected:u32,next:AdventureRules)->Result<u32,&'static str>{
+   if expected!=self.rev{return Err("stale-rules")}if !next.valid(&self.assets){return Err("invalid-rules")}
+   let n=self.rev.checked_add(1).ok_or("revision-exhausted")?;self.rules=next;self.rev=n;Ok(n)
+ }
+ pub fn apply_scene_profile(&mut self,p:&content::scene_profile::Profile)->Result<(),&'static str>{
+   let id=p.drain_target();if !self.assets.sites.iter().any(|s|s.area==0&&s.o.kind=="portal"&&s.o.id==id){return Err("unknown-drain")}
+   let mut r=self.rules.clone();r.use_radius_mm=p.use_radius_mm();self.commit_rules(self.rev,r)?;self.drain_target=id.into();Ok(())
+ }
+ pub fn tick(&self)->u64{self.tick}
+ pub fn turned_valve_count(&self)->usize{self.valves.len()}
+ pub fn turned_valves(&self)->&BTreeSet<String>{&self.valves}
+ pub fn collected_memories(&self)->&BTreeSet<String>{&self.memories}
+ pub fn arcade_progress(&self)->u8{self.progress}
+ pub fn flip_pending(&self)->bool{self.flip_due.is_some()}
+ pub fn desk_scattered(&self)->bool{self.desk_due.is_some()}
+ pub fn presentation_phase(&self)->(Option<u16>,Option<u16>,bool){(self.action_start.map(|t|(self.tick-t) as u16),self.flip_due.map(|t|t.saturating_sub(self.tick) as u16),self.stamp)}
+}
+fn movable(kind:&str)->bool{matches!(kind,"valve"|"memory"|"toy"|"beacon")}
+impl AdventureRules{
+ pub(crate) fn center(&self,o:&AdventureObject)->[i32;2]{self.placements.get(&o.id).copied().unwrap_or([o.center[0].saturating_add(if o.id=="amber-memory"{self.first_memory_x_offset_mm}else{0}),o.center[2]])}
+ pub(crate) fn valid(&self,a:&CampaignAssets)->bool{
+   self.placements.len()<=16 && self.placements.iter().all(|(id,p)|(-3800..=3800).contains(&p[0])&&(-6000..=500).contains(&p[1])&&!(id=="amber-memory"&&self.first_memory_x_offset_mm!=0)&&a.sites.iter().any(|s|s.o.id==*id&&movable(&s.o.kind)))&&self.exit_fade_ticks<=600&&self.flip_delay_ticks<=600&&self.retry_delay_ticks<=600&&(1..=600).contains(&self.scatter_ticks)&&(-1200..=1200).contains(&self.first_memory_x_offset_mm)&&(-650..=650).contains(&self.seat_camera_lift_mm)&&(-96000..=0).contains(&self.tv_hum_millidb)&&(100..=1400).contains(&self.use_radius_mm)&&(1..=600).contains(&self.desk_delay_ticks)&&(1..=50).contains(&self.gravity_per_tick)&&(30..=1800).contains(&self.gather_ticks)&&self.open_ticks.iter().all(|t|(2..=1800).contains(t))&&self.slam_warn_tick>0&&self.slam_warn_tick<self.slam_impact_tick&&self.slam_impact_tick<=1800&&self.hit_begin<self.hit_end&&self.hit_end<=self.recovery&&self.recovery<=300
+ }
+ pub fn check_placement_conflicts(&self,a:&CampaignAssets)->Result<(),String>{
+   for(id,p)in &self.placements{
+    let s=a.sites.iter().find(|s|s.o.id==*id).ok_or_else(||format!("unknown object {id}"))?;
+    let h=s.o.half;if !movable(&s.o.kind){return Err(format!("{id}: fixed object"))}
+    if !((-3800+h[0])..=(3800-h[0])).contains(&p[0]){return Err(format!("{id}: x_mm outside room"))}
+    if !((-6000+h[2])..=(500-h[2])).contains(&p[1]){return Err(format!("{id}: z_mm outside room"))}
+    for o in a.sites.iter().filter(|x|x.area==s.area&&x.o.id!=*id){let q=self.center(&o.o);if p[0].abs_diff(q[0])<(h[0]+o.o.half[0]) as u32 && p[1].abs_diff(q[1])<(h[2]+o.o.half[2]) as u32{return Err(format!("{id}: footprint overlaps {}",o.o.id))}}
+   }Ok(())
+ }
+}

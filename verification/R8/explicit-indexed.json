@@ -1,0 +1,33 @@
+{
+  "no_bake": {
+    "changed": 0,
+    "max": 0,
+    "mean": 0.0
+  },
+  "packed": {
+    "static_triangles": 24,
+    "true_finite_segments": 7680,
+    "partially_or_fully_blocked_cells_by_lamp": [
+      [
+        0,
+        555
+      ]
+    ]
+  },
+  "list": {
+    "static_triangles": 24,
+    "true_finite_segments": 7680,
+    "partially_or_fully_blocked_cells_by_lamp": [
+      [
+        0,
+        555
+      ]
+    ]
+  },
+  "with_bake": {
+    "changed": 0,
+    "max": 0,
+    "mean": 0.0
+  },
+  "distinct_grid_cells": 0
+}

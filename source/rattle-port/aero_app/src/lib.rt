@@ -1,0 +1,20 @@
+#![dialect(Rust)]
+mod lobby;
+use std::io::Write;use player_cli::{Mode,R};use content::Manifest;use kernel::state::{Runtime,Snapshot};use composition::Boot;
+use renderer::OfflineRenderer;use session::adventure::SessionContext;
+fn context(b:&Boot)->SessionContext<'_>{SessionContext{assets:&b.campaign,resources:&b.root,authority:&b.ids.authority,build:&b.ids.image,session:&b.ids.session,shader:&b.ids.presentation,layout:&b.layout}}
+struct Desktop{capture:Option<OfflineRenderer>,edits:Option<session_core::rehearsal::ReadEdits>}
+impl Mode for Desktop{
+ fn desktop(&self)->bool{true}fn renders(&self)->bool{true}
+ fn rehearsal(&mut self,b:&Boot,args:&[String])->R<()>{match self.edits{None=>session::adventure::rehearse(args,&context(b)),Some(reader)=>session::rehearsal::with_editor(args,&context(b),reader)}}
+ fn adventure(&mut self,b:&Boot,args:&[String])->R<()>{session::adventure::play(args,&context(b))}
+ fn import(&mut self,b:&Boot,args:&[String])->R<()>{session::envelope::import_v2(args,&b.campaign,&b.ids.authority,&b.ids.session)?.report();Ok(())}
+ fn play(&mut self,b:&Boot,m:&Manifest,r:&mut Runtime,args:&[String])->R<()>{lobby::play(b,m,r,args)}
+ fn start_capture(&mut self,b:&Boot)->R<()>{self.capture=Some(OfflineRenderer::new(640,360,&b.root)?);Ok(())}
+ fn capture(&mut self,b:&Boot,m:&Manifest,s:&Snapshot,h:&str,p:&str)->R<()>{
+  let view=scene::lobby::view(m,&s.state,s.state.tick,h,&b.ids.image,&b.ids.session,&b.ids.presentation,&composition::rules_identity(m,s.state.revision)?)?;
+  let c=self.capture.as_mut().ok_or("no capture context")?.render(&view)?;c.require(&view.tag)?;
+  player_cli::fresh(p)?.write_all(&c.ppm()).map_err(|e|e.to_string())?;println!("offscreen readback: {} {}x{} at tick {}",c.renderer,c.width,c.height,c.tag.tick);Ok(())
+ }
+}
+pub fn entry(edits:Option<session_core::rehearsal::ReadEdits>){player_cli::entry(&mut Desktop{capture:None,edits});}

@@ -1,0 +1,107 @@
+#![dialect(Rust)]
+// Developer-only lobby host. Access comes exclusively from the immutable launch args.
+use dev::live::{self,Access,Transport,GameIo,Photo,FrameContext,PlayInput,Edit};
+use content::{Manifest,overlay::{Workspace,Prepared}};
+use simulation::{Input,Event,Rules};
+use kernel::state::Runtime;
+use wire::Value as V;
+use std::path::{Path,PathBuf};
+use std::collections::BTreeMap;
+mod transitions;
+pub type R<T>=Result<T,String>;
+// A capability is selected by the linked root, never by a request field. No graphics
+// symbols occur in the headless implementation; CPU tag/scene types carry no native handles.
+pub trait Pictures:Sized{
+ const ENABLED:bool;
+ fn open(b:&composition::Boot,m:&Manifest)->R<Self>;
+ fn active(&self)->Option<String>;
+ fn draw(&mut self,v:&presentation::SceneView)->R<presentation::Capture>;
+ fn png(c:&presentation::Capture)->R<Vec<u8>>;
+ fn candidate(&mut self,rev:u64,density:f32,v:presentation::SceneView,baseline:Option<&presentation::Capture>,timer:&std::time::Instant)->R<(presentation::Capture,bool,u128,u128)>;
+}
+fn t(s:&str)->V{V::Text(s.into())}fn n(v:u64)->V{V::Number(v.to_string())}
+fn obj(fields:Vec<(&str,V)>)->V{let mut a:Vec<_>=fields.into_iter().map(|(k,v)|(k.to_string(),v)).collect();a.sort_by(|x,y|x.0.cmp(&y.0));V::Object(a)}
+fn label<T:std::fmt::Debug>(e:T)->String{format!("{e:?}")}
+fn hash(data:&[u8])->R<String>{composition::hash(data)}
+fn input(i:PlayInput)->Input{Input{side:i.side,forward:i.forward,turn:i.turn,interact:i.interact,attack:i.attack,interrupt:i.interrupt,dash:i.dash,unfocused:false}}
+struct Host<G:Pictures>{
+    boot:composition::Boot,defaults:Rules,map:Manifest,ws:Workspace,pending:BTreeMap<u64,Prepared>,
+    next:u64,active:Option<u64>,witness:Option<(u64,u64)>,paired:bool,proof:(bool,bool),need:(bool,bool),
+    published:Option<PathBuf>,source_base:String,disk:Option<(PathBuf,String)>,run:Runtime,initial:Runtime,
+    gpu:G,completed:Option<presentation::Capture>,metrics:bool
+}
+impl<G:Pictures> Host<G>{
+    fn phase(&self,name:&str,fields:V){
+        if self.metrics{let v=obj(vec![("kind",t("aero-author-phase/v1")),("operation",t(name)),("tick",n(self.tick())),("timings_us",fields)]);
+            if let Ok(raw)=wire::encode(&v,8192){if let Ok(s)=std::str::from_utf8(&raw){eprintln!("{s}");}}}
+    }
+    fn read_source(p:&Path)->R<Vec<u8>>{storage::read_capped(p,4194304).map_err(|_|"source-conflict".into())}
+    fn source_current(&self)->R<()>{
+        if let Some((path,old))=&self.disk{if &hash(&Self::read_source(path)?)?!=old{return Err("source-conflict".into());}}Ok(())
+    }
+    fn shader(&self)->String{self.gpu.active().unwrap_or_else(||self.boot.ids.presentation.clone())}
+    fn scene(&self,m:&Manifest,r:&Runtime)->R<presentation::SceneView>{
+        let v=r.world.view();
+        scene::lobby::view(m,&v,v.tick,&hash(m.encode().as_bytes())?,&self.boot.ids.image,&self.boot.ids.session,&self.shader(),&composition::rules_identity(m,v.revision)?)
+    }
+    fn capture(&mut self)->R<(&presentation::Capture,bool)>{
+        let mut scene=self.scene(&self.map,&self.run)?;scene.tag.shader=self.shader();
+        let reused=self.completed.as_ref().is_some_and(|c|c.require(&scene.tag).is_ok());
+        if !reused{self.completed=Some(self.gpu.draw(&scene)?);}
+        let cap=self.completed.as_ref().ok_or("missing completed frame")?;cap.require(&scene.tag)?;Ok((cap,reused))
+    }
+}
+impl<G:Pictures> GameIo for Host<G>{
+    fn tick(&self)->u64{self.run.world.view().tick}
+    fn frame_context(&self)->Option<FrameContext>{let v=self.run.world.view();
+        Some(FrameContext{session:self.boot.ids.session.clone(),build:self.boot.ids.image.clone(),content:hash(self.map.encode().as_bytes()).ok()?,
+            rule:composition::rules_identity(&self.map,v.revision).ok()?,shader:self.shader(),generation:u64::from(v.revision)})}
+    fn step(&mut self,i:PlayInput)->R<()>{
+        let events=self.run.world.step(input(i)).map_err(label)?;
+        for e in events{match e{
+            Event::Stage{index:0,swing,revision} if u64::from(revision)==self.ws.revision()=>self.witness=Some((swing,self.tick())),
+            Event::Hit{index:0,swing,revision,..} if u64::from(revision)==self.ws.revision()&&self.witness.is_some_and(|(k,_)|k==swing)=>{
+                let expected=self.map.get("ren.combo.a").ok_or("no attack record")?.ticks("start").map_err(|e|e.to_string())? as u64;
+                if let Some((_,at))=self.witness.take(){self.proof.1=self.paired&&self.tick().checked_sub(at)==Some(expected);}
+            }
+            Event::Interrupted=>self.witness=None,_=>{}
+        }}Ok(())
+    }
+    fn replay(&mut self,inputs:&[PlayInput])->R<bool>{
+        let mut r=self.initial.clone();for &i in inputs{r.world.step(input(i)).map_err(label)?;}
+        Ok(r.hash().map_err(label)?==self.run.hash().map_err(label)?)
+    }
+    fn inspect(&self,key:&str)->R<V>{
+        if key=="lobby.valve"{let r=self.map.get(key).ok_or("unknown-key")?;return Ok(obj(vec![("id",t(&r.id)),("source",t(&r.source)),("line",n(r.line as u64))]));}
+        let (id,field)=key.split_once('/').ok_or("field-key")?;let r=self.map.get(id).ok_or("unknown-key")?;
+        Ok(obj(vec![("id",t(&r.id)),("source",t(&r.source)),("field",t(field)),("value",t(r.field(field).map_err(|e|e.to_string())?))]))
+    }
+    fn edit(&mut self,op:&Edit)->R<V>{transitions::edit(self,op)}
+    fn pixel_digest(&mut self)->R<String>{if !G::ENABLED{return Err("no-render".into());}let (cap,_)=self.capture()?;let mut rgb=Vec::new();for p in &cap.pixels{rgb.extend_from_slice(&p[..3]);}hash(&rgb)}
+    fn frame(&mut self)->R<Photo>{
+        if !G::ENABLED{return Err("no-render".into());}
+        let clock=std::time::Instant::now();let (cap,reused)=self.capture()?;let captured=clock.elapsed().as_micros();
+        let photo=Photo{tick:cap.tag.tick,generation:cap.tag.generation,camera:cap.tag.camera.clone(),origin:"offscreen".into(),png:G::png(cap)?};
+        self.phase("observe",obj(vec![("capture_or_reuse",V::Number(captured.to_string())),("total",V::Number(clock.elapsed().as_micros().to_string())),("same_immutable_frame",V::Bool(reused))]));Ok(photo)
+    }
+}
+pub fn run<G:Pictures>()->R<()>{
+    let args:Vec<String>=std::env::args().skip(1).collect();
+    if args.len()!=2{return Err("usage: aero-author {player|author} {cli|mcp}".into());}
+    let access=match args[0].as_str(){"player"=>Access::Player,"author"=>Access::Author,_=>return Err("invalid role".into())};
+    let transport=match args[1].as_str(){"cli"=>Transport::Cli,"mcp"=>Transport::Mcp,_=>return Err("invalid transport".into())};
+    let boot=composition::Boot::open(false)?;let (map,run,disk)=if let Some(path)=std::env::var_os("AERO_CONTENT_SOURCE"){
+        if std::env::var_os("AERO_CONTENT_CACHE").is_some()||std::env::var_os("AERO_CONTENT_DIGEST").is_some(){return Err("use one source manifest OR cache+digest together".into());}
+        let p=PathBuf::from(path);let raw=Host::<G>::read_source(&p)?;let h=hash(&raw)?;
+        let m=Manifest::parse(std::str::from_utf8(&raw).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+        let(m,r)=boot.startup_manifest(m,G::ENABLED)?;(m,r,Some((p,h)))
+    }else{let(m,r)=boot.startup(G::ENABLED)?;(m,r,None)};
+    let ws=Workspace::new(map.clone()).map_err(|e|e.to_string())?;let source_base=ws.authored_digest().into();
+    let defaults=Rules::parse(1,boot.text("rules/attacks.v1.csv")?).map_err(label)?;
+    let gpu=G::open(&boot,&map)?;
+    let mut h=Host{boot,defaults,map,ws,pending:BTreeMap::new(),next:1,active:None,witness:None,paired:false,proof:(false,false),need:(false,false),
+        published:std::env::var_os("AERO_PROMOTION_DIR").map(PathBuf::from),source_base,disk,initial:run.clone(),run,gpu,completed:None,
+        metrics:std::env::var_os("AERO_EDIT_PHASES").is_some_and(|s|s=="1")};
+    live::start_stdio(&mut h,access,transport).map_err(|e|e.to_string())
+}
+pub fn entry<G:Pictures>(){if let Err(e)=run::<G>(){eprintln!("aero-author: {e}");std::process::exit(2);}}

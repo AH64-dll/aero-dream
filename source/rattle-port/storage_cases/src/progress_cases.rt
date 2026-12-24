@@ -1,0 +1,31 @@
+use super::*;use std::fs;use wire::Value as J;use simulation::adventure::{AdventureInput,parse_adventure_input};
+const NEW:&str="progress-00000000000000000002.json";
+pub fn stale_writer_torn_write_and_explicit_recovery(b:&Boot)->R<()>{
+ let dir=temporary("slot",b)?;let r=(||{let(mut left,mut world)=open(&dir,None,b)?;let(mut right,_)=open(&dir,None,b)?;
+ let moves=parse_adventure_input(b.text("fixtures/gameplay/adventure/scripted-normal.csv")?)?;for c in &moves[..660]{world.step(*c)?;}ok(left.publish(&world)?==1,"first generation")?;
+ fs::write(dir.join(".aero-save-interrupted"),b"incomplete").map_err(io)?;ok(right.publish(&world).is_err(),"stale writer")?;
+ ok(open(&dir,None,b)?.1.checkpoint()?==world.checkpoint()?,"staged bytes visible")?;for c in &moves[660..]{world.step(*c)?;}
+ ok(left.publish(&world)?==2&&open(&dir,None,b)?.1.view().stamps==1,"second generation")?;
+ fs::write(dir.join(NEW),b"{").map_err(io)?;ok(open(&dir,None,b).is_err(),"torn head")?;
+ let history=progress::history(&dir,&b.campaign,&b.layout)?;ok(history.len()==2&&history[0].required("generation").ok().and_then(|v|v.u64().ok())==Some(2)&&history[0].required("error").ok().and_then(|v|v.text().ok()).is_some()&&history[1].required("tick").ok().and_then(|v|v.u64().ok())==Some(660),"history")?;
+ ok(open(&dir,None,b).is_err(),"automatic fallback")?;let(mut newer,mut restored)=open(&dir,Some(1),b)?;for c in &moves[660..]{restored.step(*c)?;}
+ ok(restored.checkpoint()?==world.checkpoint()?&&newer.publish(&restored)?==3&&fs::read(dir.join(NEW)).map_err(io)?==b"{","explicit recovery")
+ })();done(&dir,r)
+}
+pub fn defeat_retry_and_single_reward_survive_generations(b:&Boot)->R<()>{
+ let dir=temporary("defeat",b)?;let r=(||{let moves=parse_adventure_input(b.text("fixtures/gameplay/adventure/scripted-normal.csv")?)?;let(mut slot,mut a)=open(&dir,None,b)?;
+ for c in &moves[..660]{a.step(*c)?;}ok(a.view().area=="lullaby","lullaby")?;for _ in 0..1000{a.step(Default::default())?;if a.view().hp==0{break}}ok(a.view().hp==0&&a.view().prompt.as_deref()==Some("retry"),"defeat")?;
+ slot.publish(&a)?;let mut copy=open(&dir,None,b)?.1;ok(copy.view()==a.view(),"restored defeat")?;let mut retries=0;
+ for i in 0..610{let cmd=AdventureInput{retry:i==0,..Default::default()};let ev=a.step(cmd)?;ok(ev==copy.step(cmd)?,"retry events")?;retries+=ev.iter().filter(|v|v.kind=="retry").count();if i==0{slot.publish(&copy)?;copy=open(&dir,None,b)?.1}if retries>0{break}}
+ ok(retries==1&&copy.view().hp==3&&copy.view()==a.view()&&copy.view().stamps==0,"after retry")?;
+ let mut w=Adventure::new(&b.campaign);let mut rewards=0;for c in moves{if w.step(c)?.iter().any(|e|e.kind=="stamp"){rewards+=1;slot.publish(&w)?;let restored=open(&dir,None,b)?.1;ok(restored.view()==w.view(),"reward restore")?;w=restored}}
+ ok(rewards==1,"reward count")?;for _ in 0..120{ok(!w.step(AdventureInput{interact:true,retry:true,..Default::default()})?.iter().any(|e|e.kind=="stamp"),"duplicate reward")?}ok(w.view().stamps==1,"final stamp")
+ })();done(&dir,r)
+}
+pub fn incompatible_progress_is_preserved_for_explicit_recovery(b:&Boot)->R<()>{
+ let dir=temporary("schema",b)?;let r=(||{let(mut slot,a)=open(&dir,None,b)?;slot.publish(&a)?;slot.publish(&a)?;let path=dir.join(NEW);let raw=fs::read(&path).map_err(io)?;
+ for(key,v)in [("format",J::Text("aero-progress/999".into())),("layout",J::Text("other".into())),("sha256",J::Text("bad".into())),("generation",J::Number("3".into()))]{
+ let mut j=wire::parse_value(&raw,32768).map_err(|_|"cannot parse seed")?;if let J::Object(rows)=&mut j{let (_,value)=rows.iter_mut().find(|(k,_)|k==key).ok_or("missing seed key")?;*value=v}else{return Err("bad seed".into())}
+ let damaged=wire::encode(&j,32768).map_err(|_|"cannot encode damage")?;fs::write(&path,&damaged).map_err(io)?;ok(open(&dir,None,b).is_err()&&open(&dir,Some(1),b)?.1.view()==a.view()&&fs::read(&path).map_err(io)?==damaged,"changed incompatible generation")?
+ }Ok(())})();done(&dir,r)
+}

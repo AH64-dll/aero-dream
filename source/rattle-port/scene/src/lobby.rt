@@ -1,0 +1,29 @@
+#![dialect(Rust)]
+use content::{Manifest,Kind};
+use presentation::*;
+use simulation::View;
+pub fn view(m:&Manifest,st:&View,frame:u64,content:&str,build:&str,session:&str,shader:&str,rules:&str)->Result<SceneView,String>{
+    let map=|e:content::Problem|e.to_string();
+    let need=|id:&str|m.get(id).ok_or_else(||format!("missing K2 record {id}"));
+    let mut shapes=Vec::new();
+    for prop in m.records().filter(|r|r.kind==Kind::Prop){
+        let geom=m.box_geometry(&prop.id).map_err(map)?;
+        let surface=m.surface(prop.field("material").map_err(map)?).map_err(map)?;
+        let color=match prop.id.as_str(){
+            "lobby.valve" if st.valve=>[79,240,160],"lobby.target" if st.target_hp<30=>[205,50,94],_=>surface.albedo_srgb};
+        let material=if prop.id.contains("valve"){Material::Metal}else{Material::Matte};
+        let mut s=Shape::cube(&prop.id,geom.center,geom.full_size(),color,material);
+        s.rotation=geom.rotation_xyzw;s.roughness=Some(surface.roughness);shapes.push(s);
+    }
+    let [dx,dz]=match st.facing{0=>[0.0,-1.0],1=>[1.0,0.0],2=>[0.0,1.0],3=>[-1.0,0.0],_=>return Err("K4 invalid facing".into())};
+    let c=need("lobby.camera")?;let h=need(c.field("transform").map_err(map)?)?.vector::<3>("position").map_err(map)?[1];
+    let x=st.x_mm as f32/1000.0;let z=st.z_mm as f32/1000.0;
+    let g=m.box_geometry("lobby.valve.collider").map_err(map)?;let vx=x-g.center[0];let vz=z-g.center[2];
+    let prompt=if !st.valve{if vx*vx+vz*vz<=0.6*0.6{"F: TURN VALVE"}else{"Find the coral valve"}}
+        else if st.target_hp==30{"Valve open | Aim at target | J: strike"}else{"Calibration complete | ESC: leave"};
+    let tag=FrameTag{session:session.into(),build:build.into(),content:content.into(),rule:rules.into(),shader:shader.into(),
+        camera:"player".into(),generation:u64::from(st.revision),tick:st.tick,frame};
+    let mut result=SceneView{tag,camera:PlayerCamera::new([x,h,z],[x+dx,h-0.08,z+dz],c.float("fov").map_err(map)?),
+        shapes,sky:[0.13,0.36,0.57],prompt:Some(prompt.into())};
+    decorate_lobby(&mut result,st.valve,st.target_hp,false);Ok(result)
+}

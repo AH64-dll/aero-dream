@@ -1,0 +1,2 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+rattle_library(name="player_cli", deps=["@rattle//library/std","//composition","//content","//kernel","//wire","//progress","//storage"], visibility=["//visibility:public"])

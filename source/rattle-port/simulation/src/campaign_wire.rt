@@ -1,0 +1,44 @@
+#![dialect(Rust)]
+use crate::campaign_values::*;
+use crate::value_fields::*;
+use std::collections::BTreeMap;
+use wire::Value;
+const RULE_KEYS:&[&str]=&["placements","exit_fade_ticks","flip_delay_ticks","effect_seed","scatter_ticks","retry_delay_ticks","first_memory_x_offset_mm","seat_camera_lift_mm","tv_hum_millidb","use_radius_mm","desk_delay_ticks","gravity_per_tick","gather_ticks","open_ticks","slam_warn_tick","slam_impact_tick","hit_begin","hit_end","recovery"];
+const KEYS:&[&str]=&["schema","seated","fade_due","flip_due","retry_due","drain_completed","drain_target","effect_born","effect_ticks","effect_seed","effect_counter","rules","rev","swing_clock","slam_clock","tick","area","x","y","z","vy","facing","flipped","ever_flipped","desk_due","desk_opened","desk_remade","valves","memories","tuner","ren","hp","boss","verse","mask","gather_until","open_until","progress","light_until","stamp","action_start","action_landed","last_slam","dash_until","dead"];
+impl AdventureRules{
+ pub fn from_value(v:&Value)->R<Self>{
+  let positional_form=positional(v,RULE_KEYS)?;let v=positional_form.as_ref().unwrap_or(v);
+  allowed(v,RULE_KEYS)?;let get=|k|req(v,k);let s=|k|u16v(get(k)?);let i=|k|int(get(k)?);
+  let mut placements=BTreeMap::new();if let Some(p)=v.field("placements").map_err(|_|"schema")?{for (k,x) in p.object().map_err(|_|"schema")?{placements.insert(k.clone(),arr(x,int)?);}}
+  Ok(Self{placements,exit_fade_ticks:s("exit_fade_ticks")?,flip_delay_ticks:s("flip_delay_ticks")?,effect_seed:u32v(get("effect_seed")?)?,scatter_ticks:s("scatter_ticks")?,retry_delay_ticks:s("retry_delay_ticks")?,first_memory_x_offset_mm:i("first_memory_x_offset_mm")?,seat_camera_lift_mm:i("seat_camera_lift_mm")?,tv_hum_millidb:i("tv_hum_millidb")?,use_radius_mm:i("use_radius_mm")?,desk_delay_ticks:s("desk_delay_ticks")?,gravity_per_tick:i("gravity_per_tick")?,gather_ticks:s("gather_ticks")?,open_ticks:arr(get("open_ticks")?,u16v)?,slam_warn_tick:s("slam_warn_tick")?,slam_impact_tick:s("slam_impact_tick")?,hit_begin:s("hit_begin")?,hit_end:s("hit_end")?,recovery:s("recovery")?})
+ }
+ pub fn to_value(&self)->Value{
+  let mut entries=Vec::new();if !self.placements.is_empty(){let mut items=Vec::new();for(k,p)in &self.placements{items.push((k.clone(),list(p,|x|ni(*x))))}entries.push(("placements",Value::Object(items)))}
+  entries.extend([("exit_fade_ticks",n16(self.exit_fade_ticks)),("flip_delay_ticks",n16(self.flip_delay_ticks)),("effect_seed",n32(self.effect_seed)),("scatter_ticks",n16(self.scatter_ticks)),("retry_delay_ticks",n16(self.retry_delay_ticks)),("first_memory_x_offset_mm",ni(self.first_memory_x_offset_mm)),("seat_camera_lift_mm",ni(self.seat_camera_lift_mm)),("tv_hum_millidb",ni(self.tv_hum_millidb)),("use_radius_mm",ni(self.use_radius_mm)),("desk_delay_ticks",n16(self.desk_delay_ticks)),("gravity_per_tick",ni(self.gravity_per_tick)),("gather_ticks",n16(self.gather_ticks)),("open_ticks",list(&self.open_ticks,|x|n16(*x))),("slam_warn_tick",n16(self.slam_warn_tick)),("slam_impact_tick",n16(self.slam_impact_tick)),("hit_begin",n16(self.hit_begin)),("hit_end",n16(self.hit_end)),("recovery",n16(self.recovery))]);obj(entries)
+ }
+}
+impl Adventure{
+ pub fn checkpoint(&self)->R<Vec<u8>>{
+  let v=obj(vec![("schema",n8(self.schema)),("seated",Value::Bool(self.seated)),("fade_due",nullable(self.fade_due)),("flip_due",nullable(self.flip_due)),("retry_due",nullable(self.retry_due)),("drain_completed",Value::Bool(self.drain_completed)),("drain_target",text(&self.drain_target)),("effect_born",nullable(self.effect_born)),("effect_ticks",n16(self.effect_ticks)),("effect_seed",n32(self.effect_seed)),("effect_counter",n32(self.effect_counter)),("rules",self.rules.to_value()),("rev",n32(self.rev)),("swing_clock",list(&self.swing_clock,|x|n16(*x))),("slam_clock",list(&self.slam_clock,|x|n16(*x))),("tick",n64(self.tick)),("area",n8(self.area)),("x",ni(self.x)),("y",ni(self.y)),("z",ni(self.z)),("vy",ni(self.vy)),("facing",n8(self.facing)),("flipped",Value::Bool(self.flipped)),("ever_flipped",Value::Bool(self.ever_flipped)),("desk_due",nullable(self.desk_due)),("desk_opened",Value::Bool(self.desk_opened)),("desk_remade",Value::Bool(self.desk_remade)),("valves",set_value(&self.valves)),("memories",set_value(&self.memories)),("tuner",Value::Bool(self.tuner)),("ren",Value::Bool(self.ren)),("hp",n8(self.hp)),("boss",n8(self.boss)),("verse",n8(self.verse)),("mask",n8(self.mask)),("gather_until",nullable(self.gather_until)),("open_until",nullable(self.open_until)),("progress",n8(self.progress)),("light_until",nullable(self.light_until)),("stamp",Value::Bool(self.stamp)),("action_start",nullable(self.action_start)),("action_landed",Value::Bool(self.action_landed)),("last_slam",n64(self.last_slam)),("dash_until",n64(self.dash_until)),("dead",Value::Bool(self.dead))]);
+  wire::encode(&v,8192).map_err(|_|"size")
+ }
+ pub fn restore(a:&CampaignAssets,bytes:&[u8])->R<Self>{
+  if bytes.len()>8192{return Err("size")}let v=wire::parse(bytes,8192).map_err(|_|"schema")?;
+  let positional_form=positional(&v,KEYS)?;let v=positional_form.as_ref().unwrap_or(&v);
+  allowed(&v,KEYS)?;let get=|k|req(&v,k);let bit=|k|b(get(k)?);let byte=|k|u8v(get(k)?);let wide=|k|nat(get(k)?);let word=|k|u32v(get(k)?);let i=|k|int(get(k)?);let t=|k|opt(&v,k);
+  let x=Self{assets:a.clone(),schema:byte("schema")?,seated:bit("seated")?,fade_due:t("fade_due")?,flip_due:t("flip_due")?,retry_due:t("retry_due")?,drain_completed:bit("drain_completed")?,drain_target:txt(get("drain_target")?)?.into(),effect_born:t("effect_born")?,effect_ticks:u16v(get("effect_ticks")?)?,effect_seed:word("effect_seed")?,effect_counter:word("effect_counter")?,rules:AdventureRules::from_value(get("rules")?)?,rev:word("rev")?,swing_clock:arr(get("swing_clock")?,u16v)?,slam_clock:arr(get("slam_clock")?,u16v)?,tick:wide("tick")?,area:byte("area")?,x:i("x")?,y:i("y")?,z:i("z")?,vy:i("vy")?,facing:byte("facing")?,flipped:bit("flipped")?,ever_flipped:bit("ever_flipped")?,desk_due:t("desk_due")?,desk_opened:bit("desk_opened")?,desk_remade:bit("desk_remade")?,valves:strset(get("valves")?)?,memories:strset(get("memories")?)?,tuner:bit("tuner")?,ren:bit("ren")?,hp:byte("hp")?,boss:byte("boss")?,verse:byte("verse")?,mask:byte("mask")?,gather_until:t("gather_until")?,open_until:t("open_until")?,progress:byte("progress")?,light_until:t("light_until")?,stamp:bit("stamp")?,action_start:t("action_start")?,action_landed:bit("action_landed")?,last_slam:wide("last_slam")?,dash_until:wide("dash_until")?,dead:bit("dead")?};
+  if !x.admitted(){return Err("incompatible-checkpoint")}Ok(x)
+ }
+ fn admitted(&self)->bool{
+  let s=self;let a=&s.assets;let valid_id=|kind:&str,id:&str|a.sites.iter().any(|p|p.o.kind==kind&&p.o.id==id);
+  if s.schema!=3||s.tick>u64::MAX-10000||!a.sites.iter().any(|p|p.area==0&&p.o.kind=="portal"&&p.o.id==s.drain_target)||(s.area>0)!=s.drain_completed||(s.seated&&s.area!=2){return false}
+  let future=|t:u64,max:u64|t>s.tick&&t<=s.tick+max;
+  if s.effect_born.is_some_and(|t|t>s.tick||s.area!=1||s.effect_ticks==0||s.effect_ticks>600)||s.fade_due.is_some_and(|t|!future(t,600)||s.area!=0||s.valves.len()!=3)||s.retry_due.is_some_and(|t|!future(t,600)||!s.dead)||s.flip_due.is_some_and(|t|!future(t,600)||s.area!=1){return false}
+  let [lo,hi,rec]=s.swing_clock;let [warn,impact]=s.slam_clock;
+  if s.rev==0||!s.rules.valid(a)||lo>=hi||hi>rec||rec>300||warn==0||warn>=impact||impact>1800||s.area>5||!(-3800..=3800).contains(&s.x)||!(-6000..=500).contains(&s.z)||!(-2200..=3200).contains(&s.y)||(s.y<0&&!s.pool())||!(-216..=216).contains(&s.vy)||s.facing>3||s.hp>3||s.dead!=(s.hp==0)||s.boss>30||!(1..=3).contains(&s.verse)||s.mask>31||s.progress>3||s.last_slam>s.tick{return false}
+  // Use the same active-solid footprint as movement and lunge.
+  if s.solid(s.x,s.z){return false}
+  if s.valves.iter().any(|k|!valid_id("valve",k))||s.memories.iter().any(|k|!valid_id("memory",k))||(s.area>0&&s.valves.len()!=3)||(s.area>1&&!(s.desk_remade&&s.ever_flipped))||(s.tuner&&s.memories.len()!=6)||(s.area>2&&!s.tuner)||(s.area>3&&s.boss!=0)||s.stamp!=(s.area==5)||(s.area==5&&s.progress!=3)||(s.area<4&&s.progress!=0)||s.light_until.is_some()!=(s.area==4&&(1..=2).contains(&s.progress)){return false}
+  !(s.open_until.is_some_and(|t|!future(t,1800)||s.boss==0||s.mask!=31)||s.action_start.is_some_and(|t|t>s.tick||s.tick-t>rec as u64)||s.gather_until.is_some_and(|t|!future(t,1800)||s.mask==0||s.mask==31)||s.light_until.is_some_and(|t|!future(t,240))||s.dash_until>s.tick+18||s.desk_due.is_some_and(|t|t>s.tick+600))
+ }
+}

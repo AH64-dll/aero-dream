@@ -1,0 +1,1 @@
+#[unsafe(no_mangle)] pub extern "C" fn aero_k3_descriptor_v1()->u64{crate::DESCRIPTOR}

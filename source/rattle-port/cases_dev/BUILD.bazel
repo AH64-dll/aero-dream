@@ -1,0 +1,2 @@
+load("@rattle//bazel:rules.bzl","rattle_library")
+rattle_library(name="cases_dev",deps=["@rattle//library/std","//dev","//wire"],tags=["manual"],visibility=["//visibility:private"])

@@ -1,0 +1,108 @@
+ID,Owner,Independent reader,State,Actual source or unit,Reviewed boundary,Full row evidence
+A01,A,B,Reviewed,identity/src/descriptors.rt + release_descriptor,Independent domains; streamed image; strict revision,notes/A.md
+A02,A,B,Reviewed,composition/src/lib.rt + identity,Mutually exclusive startup selections and correct resource domains,notes/A.md
+A03,A,F,Reviewed,player_cli + aero_app + headless/graphical + three developer roots,Six distinct edit capabilities; no runtime privilege switch,notes/A.md
+A04,A,E,Reviewed,storage/src/publication.rt + storage_cases,Hard link after bounded readback; eight interruption phases,notes/A.md
+A05,A,D,Reviewed,progress/src/slots.rt + storage_cases/src/progress_cases.rt,Bad head refused; explicit recovery appends,notes/A.md
+A06,A,D,Reviewed,cases_app/src/held_a.rt,DE4 DL4 LU4 ordinary-control cases preserved,notes/A.md
+A07,A,D,Reviewed,contracts/src/lib.rt + records.rt,Strict reference vs tolerant typed record handling,notes/A.md
+A08,A,E,Reviewed,cases_xtask/src/peer_e.rt,Retained role/identity and replay behavior,notes/A.md
+A09,A,F,Reviewed,kernel/src/clock.rt,Fraction retained and capped stall,notes/A.md
+A10,A,D,Reviewed,kernel/src/lib.rt,Generational removal plus exact checked decimal tick conversion,notes/A.md
+A11,A,E,Reviewed,kernel/src/modules.rt,Missing/duplicate/cycle/version are distinct,notes/A.md
+A12,A,B,Reviewed,kernel/src/resource.rt,Old lease and request replay survive a later commit,notes/A.md
+A13,A,D,Reviewed,kernel/src/state.rt + state_cases.rt,Bounded pending; focus loss; ordered restore; atomic failure,notes/A.md
+A14,A,E,Reviewed,camera_gate/src/main.rt,Matching altered stamps still disagree with independent expected camera,notes/A.md
+A15,A,C,Reviewed,victus_route/src/device_route.rt,Two matched offscreen arms are not a hardware or desktop result,notes/A.md
+A16,A,F,Reviewed,victus_route/src/main.rt,Error/device report is written before propagating failure,notes/A.md
+B01,B,E,Reviewed,cell_pressure/src/main.rt,Retained owned cell vs pressure accounting,notes/B.md
+B02,B,D,Reviewed,cell_residency/src/main.rt,Leases block unload until reader release,notes/B.md
+B03,B,C,Reviewed,content/src/art.rt,Bounded rig and stack with rejects before import,notes/B.md
+B04,B,E,Reviewed,aero_cook/src/main.rt,Five verbs and explicit source/digest choices,notes/B.md
+B05,B,C,Reviewed,content/src/cells.rt,Evict only if unleased; pressure and failed admission,notes/B.md
+B06,B,A,Reviewed,content/src/cooker.rt,Old valid artifact with obsolete typed payload is repaired,notes/B.md
+B07,B,A,Reviewed,content/src/k2.rt,Separate ordered recipe and index identities,notes/B.md
+B08,B,D,Reviewed,content/src/lib.rt,Typed manifest references and stable precedence,notes/B.md
+B09,B,E,Reviewed,content/src/overlay.rt,Invalid late field does not change active author data,notes/B.md
+B10,B,D,Reviewed,content/src/scene_profile.rt,Room and decoration visibility boundaries,notes/B.md
+B11,B,E,Reviewed,cases_content/src/cache.rt,Cancellation/repair/export cases remain inactive,notes/B.md
+B12,B,C,Reviewed,cases_content/src/cells.rt,Leases and failed admission,notes/B.md
+B13,B,D,Reviewed,cases_content/src/manifest.rt,Normalization and malformed inputs,notes/B.md
+B14,B,E,Reviewed,cases_content/src/overlay.rt,Prepared edits vs stale and invalid updates,notes/B.md
+B15,B,C,Reviewed,cook_review/src/main.rt,Independent matched camera/projection and crop,notes/B.md
+B16,B,C,Reviewed,visual_art/src/lib.rt,Erasure/pose comparisons and pool controls,notes/B.md
+B17,B,C,Reviewed,visual_seat/src/lib.rt,Independent former/current seat camera contrast,notes/B.md
+C01,C,A,Reviewed,scene/src/lobby.rt,Calibration camera and valve prompt receive true stamps,notes/C.md
+C02,C,B,Reviewed,render_scale/src/main.rt,Matched wall-time sampling not fabricated benchmarks,notes/C.md
+C03,C,B,Reviewed,presentation/src/atelier.rt,Lobby dressing anchors and original trig,notes/C.md
+C04,C,D,Reviewed,chapter_probe/src/main.rt,Technical chapter cameras are not player discovery,notes/C.md
+C05,C,F,Reviewed,context_probe/src/main.rt,Alternating live contexts and retirement order,notes/C.md
+C06,C,B,Reviewed,fog_probe/src/main.rt,Near/far ROI with wrong uniform and rollback,notes/C.md
+C07,C,E,Reviewed,optics_probe/src/main.rt,Original controlled shader failures and stored frame evidence,notes/C.md
+C08,C,B,Reviewed,scale_probe/src/main.rt,Isolated draw/readback arms and visible-count changes,notes/C.md
+C09,C,D,Reviewed,presentation/src/chapters.rt,Six room appearance; seeded scatter and reduced motion,notes/C.md
+C10,C,F,Reviewed,renderer/src/desktop_hud.rt,Full vs partial HUD strips and cache keys,notes/C.md
+C11,C,F,Reviewed,renderer/src/egl.rt,Partial acquire cleanup and current display/context lifecycle,notes/C.md
+C12,C,E,Reviewed,presentation/src/hud.rt,Text wrapping and legacy CPU overlays,notes/C.md
+C13,C,B,Reviewed,presentation/src/imported.rt,Rig normal ranges and stack transparency guards,notes/C.md
+C14,C,F,Reviewed,presentation/src/lib.rt + cases_render/src/frame_identity.rt,All frame fields plus capture origin and checked crop,notes/C.md
+C15,C,B,Reviewed,presentation/src/meshes.rt,Vertex/index shape recipes plus licenses,notes/C.md
+C16,C,E,Reviewed,renderer/src/overlay.rt,Staged and active shader resources separated,notes/C.md
+C17,C,F,Reviewed,renderer/src/lib.rt + gl.rt + world_gpu.rt,Native world pass/context/cache/depth/capture rebuilt,notes/C.md
+C18,C,B,Reviewed,renderer/src/sky.rt,Full-screen sky then restore depth state,notes/C.md
+C19,C,F,Reviewed,cases_render/src/render_audit.rt,Erased pixels/tag admission and stale imported art,notes/C.md
+D01,D,B,Reviewed,gameplay_deps/src/main.rt,Independent bounded content consumer,notes/D-rows.md
+D02,D,B,Reviewed,cook_peer/src/main.rt,Cooked and authored paths yield comparable world inputs,notes/D-rows.md
+D03,D,A,Reviewed,legacy_export/src/lib.rt,Historical producer interface only; real old producer absent,notes/D-rows.md
+D04,D,C,Reviewed,cases_sim/src/rhythm_fixture.rt,One shared cadence case implementation,notes/D-rows.md
+D05,D,B,Reviewed,active_room/src/main.rt,Patrol/control comparison excludes rendering,notes/D-rows.md
+D06,D,C,Reviewed,active_scale/src/main.rt,Simulation-only sample not a GPU speed claim,notes/D-rows.md
+D07,D,E,Reviewed,adventure_held/src/main.rt,Controlled edits and retained deadlines across eight scenarios,notes/D-rows.md
+D08,D,E,Reviewed,adventure_smoke/src/main.rt,Original route construction plus 73-tick replay interval,notes/D-rows.md
+D09,D,E,Reviewed,k3_vectors/src/main.rt,Synthetic K3 vector output not campaign authority,notes/D-rows.md
+D10,D,C,Reviewed,pose_trace/src/main.rt,Read-only pose reports with explicit exit status,notes/D-rows.md
+D11,D,F,Reviewed,simulation/src/adventure.rt + campaign_* + value_fields.rt,Ordered contact/expiry/return and checked schema-3 restore,notes/D-FIELDS.md
+D12,D,B,Reviewed,simulation/src/crowd.rt,Tick order and integer crowd movement,notes/D-rows.md
+D13,D,E,Reviewed,simulation/src/gate.rt,Synthetic elapsed windows and exact gate schema,notes/D-rows.md
+D14,D,B,Reviewed,simulation/src/layout.rt,Authored bounds and collision placement,notes/D-rows.md
+D15,D,B,Reviewed,simulation/src/lib.rt,Correct two authority exports and shared probes,notes/D-rows.md
+D16,D,A,Reviewed,simulation/src/migration.rt,Exact old field set and fixed defaults,notes/D-rows.md
+D17,D,E,Reviewed,simulation/src/rules.rt + typed codec modules,Atomic batch failure and independent synthetic timing,notes/D-rows.md
+D18,D,A,Reviewed,simulation/src/world.rt + world_wire.rt,Lobby bounded movement/contacts and typed restoration,notes/D-rows.md
+D19,D,F,Reviewed,cases_sim/src/adventure.rt,Original ordinary campaign controls,notes/D-rows.md
+D20,D,F,Reviewed,cases_sim/src/authority_review.rt,Successful checkpoints verified before comparing values,notes/D-rows.md
+D21,D,B,Reviewed,cases_sim/src/content_peer.rt,Invalid field cannot partially publish state,notes/D-rows.md
+D22,D,E,Reviewed,cases_sim/src/k3.rt,Twelve inherited cases incl batch rollback,notes/D-rows.md
+D23,D,A,Reviewed,cases_sim/src/legacy_save.rt,Old byte fixtures and unsupported desk refusal,notes/D-rows.md
+D24,D,C,Reviewed,cases_sim/src/rhythm.rt,References shared D04 case not a duplicate,notes/D-rows.md
+E01,E,F,Reviewed,aero_author/src + author-specific manifests,Roles fixed at launch; rendered vs unrendered author paths,notes/E.md
+E02,E,D,Reviewed,aero_lab/src/main.rt + lab backend,Immutable replay before adopting staged changes,notes/E.md
+E03,E,A,Reviewed,aero_lab/src/project.rt,Typed checksum and exact head bytes before immutable publish,notes/E.md
+E04,E,A,Reviewed,dev/src/lib.rt,Session roles and duplicate request semantics,notes/E.md
+E05,E,F,Reviewed,dev/src/live.rt,Cache exact accepted-prefix replies; budget in bytes,notes/E.md
+E06,E,D,Reviewed,cases_dev/src/live_recovery.rt,Recover known partial without extra simulation,notes/E.md
+E07,E,D,Reviewed,cases_dev/src/session.rt,Role and protocol validation cases,notes/E.md
+E08,E,D,Reviewed,worker_abi/src,Diagnostic-only fixed symbol layouts and negative variants,notes/E.md
+E09,E,D,Reviewed,worker_fixture/src,Frame and child status scope separated from game,notes/E.md
+E10,E,C,Reviewed,visual_held/src/main.rt + rooms.rt + fog.rt,Technical versus ordinary scene routes explicitly labeled,notes/E.md
+E11,E,C,Reviewed,visual_held/src/record_route.rt + media.rt + media.c,Per-frame samples and bounded external encoder pipe,notes/E.md
+E12,E,B,Reviewed,visual_held/src/sensory.rt,Matched visual and sound exports; no human verdict,notes/E.md
+E13,E,A,Reviewed,xtask/src/main.rt + gate.c,Six probes and fixed runner argv/exit status,notes/E.md
+E14,E,C,Reviewed,review_bs4/src/main.rt,Independent negative control and refusal,notes/E.md
+E15,E,D,Reviewed,peer_contracts/src/main.rt,Independent strict v1 reader rejects bad version,notes/E.md
+E16,E,A,Reviewed,verification/src/lib.rt + fixtures.rt,Distinct independent expected evidence/pass/fail/unassessed,notes/E.md
+E17,E,A,Reviewed,verification_cli/src/main.rt,Score output/status without control path,notes/E.md
+F01,F,D,Reviewed,session_core + session + author_edits,Clock/ordinary input/render/cues/restore/playtest boundary,notes/F.md
+F02,F,C,Reviewed,session/src/camera.rt,Presentation camera reset/easing doesn't mutate world,notes/F.md
+F03,F,A,Reviewed,session/src/settings.rt + cases_session/src/settings.rt,Stale preferences under lock and accessible draft/cancel,notes/F.md
+F04,F,C,Reviewed,cases_session/src/stage2_rooms.rt,Original six state controls in viewed rooms,notes/F.md
+F05,F,C,Reviewed,device_probe/src/main.rt,Physical output never inferred from readback or queue,notes/F.md
+F06,F,A,Reviewed,platform/src/controller.rt + cases_session/src/input.rt,Neutral rearm and valid remap block invalid shifts,notes/F.md
+F07,F,D,Reviewed,sound/src/lib.rt + cases_session/src/audio.rt,48kHz cues and phase-preserving fades,notes/F.md
+F08,F,C,Reviewed,platform/src/native.rt + window.rt,SDL/GL handles and event/queue cleanup; four original cases,notes/F.md
+SH-A,A,E,Reviewed,composition + identity + storage + player profiles,Shipping vs dev plus release/consumer revision admission,notes/CROSS-READS.md
+SH-B,B,A,Reviewed,wire + digest + resources,Ordered duplicate-aware JSON and native digest; fail closed,notes/B.md
+SH-C,C,F,Reviewed,renderer + presentation,GL/EGL ownership and capture boundaries,notes/C.md
+SH-D,D,B,Reviewed,simulation/src/campaign_wire.rt + public_wire.rt + world_wire.rt + migration.rt,State field map; historic defaults; typed positions vs generic legacy JSON,notes/D-FIELDS.md
+SH-E,E,A,Reviewed,xtask + visual_held + author/studio/verification,Only diagnostic units spawn; independent expected evidence,notes/E.md
+SH-F,F,C,Reviewed,platform + session,SDL handle ownership/queue lifetime and scene transforms,notes/F.md

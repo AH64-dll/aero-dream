@@ -1,0 +1,34 @@
+use super::*;use std::{fs,io::Write,ffi::{CString,c_char}};use storage::publication::publish;
+unsafe extern "C"{fn aero_interrupt_wait(phase:*const c_char,directory:*const c_char)->i32;}
+const OLD:&str="progress-00000000000000000001.json";const NEW:&str="progress-00000000000000000002.json";
+pub fn failed_readback_does_not_publish(b:&Boot)->R<()>{
+ let dir=temporary("readback",b)?;let dest=dir.join("save");let r=(||{for changed in [&b"bad!"[..],b"good+",b"go"]{
+ let mut mutate=Ok(());let out=publish(&dest,b"good",&b.ids.session,|stage,path|{if stage=="synced"{mutate=fs::write(path,changed)}});mutate.map_err(io)?;
+ ok(out.err().is_some_and(|e|e.contains("readback mismatch")),"corruption not rejected")?;ok(fs::read_dir(&dir).map_err(io)?.count()==0,"scratch remains")?
+ }Ok(())})();done(&dir,r)
+}
+// Host-only case, with no calls from a game, migration, or migration tooling.
+// Child executable is this same *dedicated* inactive case binary, not Rust or a shell.
+pub fn interrupted_publication(b:&Boot)->R<()>{
+ let mut args=std::env::args_os().skip(2);
+ if let Some(phase)=args.next(){
+ let phase=phase.into_string().map_err(|_|"invalid phase")?;
+ let p=PathBuf::from(args.next().ok_or("directory not provided")?);if args.next().is_some(){return Err("unexpected child argument".into())}
+ let bytes=fs::read(p.join("prepared")).map_err(io)?;
+ publish(&p.join(NEW),&bytes,&b.ids.session,|at,_|{if phase==at{std::process::exit(77)}})?;return Err("unreached stop phase".into())}
+ let root=temporary("interruption",b)?;let r=(||{let(mut slot,mut w)=open(&root,None,b)?;slot.publish(&w)?;w.step(Default::default())?;slot.publish(&w)?;
+ for phase in ["created","partial","written","synced","verified","published","cleaned","complete"]{
+ let dir=root.join(phase);fs::create_dir(&dir).map_err(io)?;fs::copy(root.join(OLD),dir.join(OLD)).map_err(io)?;fs::copy(root.join(NEW),dir.join("prepared")).map_err(io)?;
+ let ph=CString::new(phase).map_err(|_|"phase NUL")?;let path=CString::new(dir.as_os_str().as_bytes()).map_err(|_|"directory NUL")?;
+ let status=unsafe{aero_interrupt_wait(ph.as_c_str().as_ptr(),path.as_c_str().as_ptr())};ok(status==77,phase)?;let committed=matches!(phase,"published"|"cleaned"|"complete");
+ ok(open(&dir,None,b)?.1.tick()==u64::from(committed)&&open(&dir,Some(1),b)?.1.tick()==0&&fs::read(dir.join(OLD)).map_err(io)?==fs::read(root.join(OLD)).map_err(io)?,phase)?
+ }Ok(())})();done(&root,r)
+}
+// Previously ignored: destination owner must explicitly supply the private empty
+// 64 KiB tmpfs stipulated by the historical case. No mount command here.
+pub fn no_space_preserves_previous_generation(b:&Boot,dir:&Path)->R<()>{
+ let(mut slot,mut w)=open(dir,None,b)?;ok(slot.publish(&w)?==1,"gen1")?;w.step(Default::default())?;let filler=dir.join("filler");
+ let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&filler).map_err(io)?;ok(f.write_all(&[0u8;65536]).err().and_then(|e|e.raw_os_error())==Some(28),"requires private full filesystem")?;drop(f);
+ ok(slot.publish(&w).err().is_some_and(|e|e.contains("os error 28")),"expected ENOSPC")?;ok(open(dir,None,b)?.1.tick()==0&&fs::read_dir(dir).map_err(io)?.count()==2,"lost previous generation")?;
+ fs::remove_file(filler).map_err(io)?;ok(slot.publish(&w)?==2&&open(dir,None,b)?.1.tick()==1,"retry")
+}

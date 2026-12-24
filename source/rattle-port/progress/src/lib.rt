@@ -1,0 +1,2 @@
+#![dialect(Rust)]
+pub mod slots;pub use slots::{Slot,history};

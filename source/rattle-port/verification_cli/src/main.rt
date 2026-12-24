@@ -1,0 +1,14 @@
+#![dialect(Rust)]
+use verification::{fixture,score,Score};
+fn main() {
+    let a:Vec<String>=std::env::args().skip(1).collect();
+    if a.len()==2 && a[0]=="score" {
+        if let Some((run,claim))=fixture(&a[1]){
+            let verdict=score(&run,claim);
+            println!("scope=oracle-fixture status={} reason={verdict:?}",verdict.tag());
+            std::process::exit(if verdict==Score::Pass {0} else {1});
+        }
+    }
+    eprintln!("usage: aero-verification score positive|negative:missing-toy|negative:forced-win|...");
+    std::process::exit(2);
+}

@@ -1,0 +1,27 @@
+use super::*;use media::{Encoder,Format};
+fn rgb(c:&Capture)->Vec<u8>{let mut out=Vec::with_capacity(c.pixels.len()*3);for z in &c.pixels{out.extend_from_slice(&z[..3]);}out}
+pub fn pairs(p:&Path,b:&Boot)->R<V>{
+ let mut g=gpu(b,960,540)?;let mut sc=inputs(b)?;let mut x=Encoder::new(Format::SensoryRgb,&p.join("visual-baseline.mp4"))?;let mut y=Encoder::new(Format::SensoryRgb,&p.join("visual-edited.mp4"))?;
+ let base=profile(b)?;let tuned=base.stage(&[("chair_roughness","0.65")]).map_err(|e|e.to_string())?;let mut a=area(b,"broken-sky")?;walk(&mut a,1300,-1600)?;let mut marks=Vec::new();
+ for i in 0..96{let side=match i{15..=20|70..=75=>1,40..=51=>-1,_=>0};a.step(I{side,..I::default()})?;if i%2!=0{continue}
+ let u=scene_options(&a,&base,false,&mut sc)?;let v=scene_options(&a,&tuned,false,&mut sc)?;
+ req(u.tag.tick==v.tag.tick&&u.camera.eye==v.camera.eye&&u.camera.target==v.camera.target&&u.tag.content!=v.tag.content,"unmatched perceptual camera")?;
+ let left=g.render_area(&u,"broken-sky",false)?;let right=g.render_area(&v,"broken-sky",false)?;left.require(&u.tag)?;right.require(&v.tag)?;x.frame(&rgb(&left))?;y.frame(&rgb(&right))?;marks.push((a.tick(),a.view().x_mm,pixels(&left,&right)?));}
+ let done_x=x.finish();let done_y=y.finish();done_x?;done_y?;let lo=marks.iter().map(|v|v.1).min().ok_or("no sampled frames")?;let hi=marks.iter().map(|v|v.1).max().ok_or("no sampled frames")?;
+ req(hi-lo>400&&marks.iter().filter(|p|p.2>100).count()>=16,"visible chair comparison insufficient during matched camera move")?;
+ let mut original=Adventure::new(&b.campaign);let mut edited=Adventure::new(&b.campaign);edit(&mut edited,|r|r.tv_hum_millidb-=6000)?;
+ let mut live=sound::LiveMix::new();let(mut orig_pcm,mut edited_pcm,mut ha,mut hb)=(Vec::new(),Vec::new(),Vec::new(),Vec::new());let mut onset=None;let mut null=0;
+ for i in route(b)?{let e=original.step(i)?;req(e==edited.step(i)?,"gain affected authoritative events")?;let o=original.view();let v=edited.view();
+ req((o.area.as_str(),o.x_mm,o.z_mm,o.facing)==(v.area.as_str(),v.x_mm,v.z_mm,v.facing),"gain affected ordinary inputs")?;record_route::emit(&mut live,&e)?;
+ for event in &e{if event.kind=="audio"&&event.subject=="tv-hum"{onset=Some(event.tick);}}
+ let mut x=live.block(o.tick,1)?;if o.tick<430{continue}let mut y=sound::Mix{pcm:x.pcm.clone(),markers:Vec::new(),peak:x.peak};
+ let xhum=sound::tv_loop(o.tick,1,o.tv_hum_millidb)?;let yhum=sound::tv_loop(v.tick,1,v.tv_hum_millidb)?;
+ if o.tv_hum_millidb.is_some(){ha.extend_from_slice(&xhum.pcm);hb.extend_from_slice(&yhum.pcm);}else{req(xhum.pcm==yhum.pcm&&xhum.peak==0,"unexpected change outside TV active interval")?;null+=1;}
+ x.add(&xhum)?;y.add(&yhum)?;orig_pcm.extend(x.pcm);edited_pcm.extend(y.pcm);if o.tick==549{break}}
+ let db=20.*(rms(&hb)?/rms(&ha)?).log10();req(onset==Some(468)&&null>0&&orig_pcm.len()==96000&&(db+6.).abs()<=0.1&&orig_pcm!=edited_pcm,"not the matched 2s gain pair")?;
+ for (name,pcm)in [("audio-baseline.wav",orig_pcm),("audio-edited.wav",edited_pcm)]{wr(p,name,&sound::Mix{pcm,markers:Vec::new(),peak:0}.wav())?;}
+ let count=marks.len();let series=V::List(marks.into_iter().map(|(tick,x,d)|V::List(vec![n(tick),n(x),n(d)])).collect());
+ let visual=obj(vec![("size",V::List(vec![n(960),n(540)])),("fps",n(30)),("frames",n(count)),("tick_x_mm_changed_pixels",series),("camera_delta_mm",n(hi-lo)),("intervention",t("roughness only 0.25→0.65"))]);
+ let audio=obj(vec![("source_tick",V::List(vec![n(430),n(549)])),("onset",n(onset.ok_or("missing cue")?)),("samples",n(96000)),("rate",n(48000)),("chans",n(1)),("null_ticks",n(null)),("component_delta_dB",f(db)?),("same_events_and_player",V::Bool(true))]);
+ Ok(obj(vec![("visual",visual),("audio",audio),("driver",t(&g.driver)),("human_result",V::Null),("physical_playback",t("unassessed"))]))
+}

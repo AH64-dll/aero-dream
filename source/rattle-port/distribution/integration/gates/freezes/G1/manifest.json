@@ -1,0 +1,88 @@
+{
+  "schema": 1,
+  "gate": "G1",
+  "candidate": "cda9dd5a1bf43efbffd908a764a8ed46788dc269",
+  "source_inputs": {
+    "Cargo.lock": "e0764eb3a58c6d8521858f0ed2833ebb6c82427d68ce0f4b859322b8bb048236",
+    "contracts/fixtures/reference.json": "b732458015d784e1944aa7c099c60995dc426482017011c56f41a3626a4e522b",
+    "scenarios/frozen-edits.tsv": "4628c7f06972e35db9eecf013d989dd763c9b13019bf80b26eaa357569aba5d4",
+    "scenarios/lobby-normal.tsv": "625ee0f9a0f4774fc6a10983035a9929547c1c59ebf23f6662105f6bde0ac8f5",
+    "fixtures/gameplay/mask-timing.csv": "bf9e743fd3f96cf89021b3606681e3b7274abdf9d6b190142a842cbfa7e48a77"
+  },
+  "receipts": {
+    "A": {
+      "owner": {
+        "path": "review-index/A-owner.json",
+        "sha256": "9e6ba03527700e862dfa58fe8f5065789b9c6f447ab08e4094fea6735f97f7c5"
+      },
+      "peer": {
+        "path": "review-index/A-peer.json",
+        "sha256": "044d2d6f027837875af6cc14be5841f5ac75ddc3f2ab2853dd33119c457dcd00"
+      }
+    },
+    "B": {
+      "owner": {
+        "path": "review-index/B-owner.json",
+        "sha256": "c4e4d8ee7879c5a41c3699221e03a28a635fef9dd14e8532ed69af3827208c83"
+      },
+      "peer": {
+        "path": "review-index/B-peer.json",
+        "sha256": "95c8580b72192d074591f3285cf870137b1fbbcb03ecc52a72cc8d2f3b33d92e"
+      }
+    },
+    "C": {
+      "owner": {
+        "path": "review-index/C-owner.json",
+        "sha256": "ec4812d229b68cdc658ee6f844d709bc3164371f4c37f6d69fb4b147d68770f4"
+      },
+      "peer": {
+        "path": "review-index/C-peer.json",
+        "sha256": "658ad023c8a2fc4075204e7581eac1a2aae7ba02261d9e44f0606d08827135cb"
+      }
+    },
+    "D": {
+      "owner": {
+        "path": "review-index/D-owner.json",
+        "sha256": "8879c6867424a19ad58781c2dec5515b24e33666bc615288db001f7a9558ee28"
+      },
+      "peer": {
+        "path": "review-index/D-peer.json",
+        "sha256": "3311ccd4796175fc420451c91908b605d251586827598b93e072305be60192c8"
+      }
+    },
+    "E": {
+      "owner": {
+        "path": "review-index/E-owner.json",
+        "sha256": "d3a5d078d711f88d6b9b3f385b775bc79518d8e6a1412c911e19c85ce14d2c34"
+      },
+      "peer": {
+        "path": "review-index/E-peer.json",
+        "sha256": "2240e27ed0af72361012e5a43ab9bfdc9603e7a6fef522b029a5fd2a01069902"
+      }
+    },
+    "F": {
+      "owner": {
+        "path": "review-index/F-owner.json",
+        "sha256": "0dd73f777d371c11582ffdc75912307997017996517b826ca03b0dbe52924fff"
+      },
+      "peer": {
+        "path": "review-index/F-peer.json",
+        "sha256": "ac094d39634100dcceeef74e81031e8fb1fda4b15ac8aa8e38bd901719ff7023"
+      }
+    }
+  },
+  "decisions": {
+    "F": {
+      "path": "review-index/F-decision.json",
+      "sha256": "e5f1b3b21d40ebdee1c0afacfcc65ce38fb1a6ce45ffb4a38f09adee9c175c48"
+    },
+    "A": {
+      "path": "review-index/A-decision.json",
+      "sha256": "797ef253e693ddecca5b10ded77099178b8efb1b52f08169d20b34a28aaf67d4"
+    }
+  },
+  "compatibility": {
+    "path": "compatibility.csv",
+    "sha256": "cb23f7d5b684386a1274a6838f43cdffcec74d60cd17070a29842e0d809529e8"
+  }
+}

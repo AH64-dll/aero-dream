@@ -1,0 +1,14 @@
+use super::*;use simulation::adventure::AdventureEvent;use media::{Encoder,Format};
+pub(super) fn emit(m:&mut sound::LiveMix,events:&[AdventureEvent])->R<()>{for e in events{if matches!(e.kind.as_str(),"blocked"|"miss"){continue;}let tm=if e.kind.contains("hit"){sound::Timbre::Impact}else if e.kind.contains("open")||e.kind.contains("memory"){sound::Timbre::Chime}else{sound::Timbre::Hum};m.emit(&format!("{}-{}",e.tick,e.ordinal),e.tick,tm,0.12,6)?;}Ok(())}
+pub fn video(p:&Path,b:&Boot)->R<V>{
+ let mut game=Adventure::new(&b.campaign);let mut g=gpu(b,960,540)?;let mut sc=inputs(b)?;let mut live=sound::LiveMix::new();
+ let mut pcm=Vec::new();let mut frames=0;let mut csv=String::from("frame,tick,area,x_mm,z_mm,eye_mm,actor,objective\n");
+ let tmp=p.join("route-picture.mp4");let mut writer=Encoder::new(Format::RoutePpm,&tmp)?;
+ for i in route(b)?{let events=game.step(i)?;let v=game.view();emit(&mut live,&events)?;let mut block=live.block(v.tick,1)?;
+ if v.area=="deep-end"{block.add(&sound::water_loop(v.tick,1,v.submerged)?)?;}if v.tv_hum_millidb.is_some(){block.add(&sound::tv_loop(v.tick,1,v.tv_hum_millidb)?)?;}
+ pcm.extend(block.pcm);if (v.tick-1)%4==0{let c=shot(&mut g,&game,&mut sc)?;writer.frame(&c.ppm())?;
+ csv+=&format!("{frames},{},{},{},{},{},{},{}\n",v.tick,v.area,v.x_mm,v.z_mm,v.eye_y_mm,v.actor,v.objective.replace(',',";"));frames+=1;}}
+ writer.finish()?;let mut out=sound::mix(0,1,&[])?;out.pcm=pcm;wr(p,"route-mix.wav",&out.wav())?;let name="Aero-Dream-normal-route.mp4";media::mux(&tmp,&p.join("route-mix.wav"),&p.join(name))?;
+ fs::remove_file(tmp).map_err(|e|e.to_string())?;wr(p,"capture-ticks.csv",csv.as_bytes())?;let v=game.view();
+ Ok(obj(vec![("video",t(name)),("sampled_frames",n(frames)),("tick_hz",n(60)),("picture_hz",n(15)),("duration_game_seconds",f(v.tick as f64/60.)?),("audio_samples",n(out.pcm.len())),("route",t("published scripted normal controls")),("stamp",n(v.stamps)),("boss_hp",n(v.boss_hp)),("backend",t(&g.driver)),("not_evidence_of",t("unassisted discovery; physical playback; GPU speed")),("audio",t("mono software mix from same game events, not microphone capture"))]))
+}

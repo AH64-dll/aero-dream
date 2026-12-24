@@ -1,0 +1,16 @@
+   Compiling aero-presentation v0.1.0 (/workspace/scratch/bc0f2aea89ea/aero-g2-peer/presentation)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.46s
+     Running `../aero-engine/.cache/seat-c-frozen/debug/fog-probe /workspace/scratch/bc0f2aea89ea/aero-g2-peer/../aero-engine/reports/G2/C/007709b6b19dc201563b3cd99b29a98d60af71c8/optics`
+renderer=Mesa / llvmpipe (LLVM 19.1.7, 256 bits) / 4.5 (Core Profile) Mesa 25.0.7-2+deb13u1
+synthetic_test=controlled_320x180
+physical_display=not_assessed
+near_control_changed=0/400
+far_roi_changed=7488/7488
+shader_sha256=bc61f11a4595acc1d3120e1852e9c5c67e093d3b19f6faa5a43b35cb3f99b558
+bad_compile=shaders/fog-present.frag driver compile: 0:3(23): error: `no_such_color' undeclared
+bad_interface=fog pipeline interface missing uniform u_scene
+stale=K4 stale shader generation; retain active
+render_fail_early_generation=true
+active_old_during_delay=true
+rollback_pixel_identical=true
+retirement=after_synchronous_readback

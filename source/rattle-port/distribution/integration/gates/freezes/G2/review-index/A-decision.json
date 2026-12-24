@@ -1,0 +1,24 @@
+{
+  "gate": "G2",
+  "candidate": "007709b6b19dc201563b3cd99b29a98d60af71c8",
+  "by": "A",
+  "verdict": "accept",
+  "evidence": [
+    {
+      "path": "evidence/A-receipt.md",
+      "sha256": "35cad113f3873ae96d8aab3ad86898f85eece83d450cc2c17bac52d5dc2b8c44"
+    },
+    {
+      "path": "evidence/A-live-result.json",
+      "sha256": "1e694a1bc9755f33ca685c72480819462f7bf4a0be44e654cfe9e377bcba9f3e"
+    },
+    {
+      "path": "evidence/A-conflict.json",
+      "sha256": "12378265f1b9e8690a308e441517cdb8d586bf8885c688ca5629c120c20c72e8"
+    },
+    {
+      "path": "evidence/A-summary.json",
+      "sha256": "75fc59f83ab71cbb3cd1429654bca87a349ec3b5ad8cb1bca9b8bc189265a51f"
+    }
+  ]
+}

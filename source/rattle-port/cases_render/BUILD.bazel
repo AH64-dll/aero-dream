@@ -1,0 +1,4 @@
+load("@rattle//bazel:rules.bzl","rattle_library")
+package(default_visibility=["//visibility:public"])
+# Deliberately not a test runner; consumers must explicitly opt into this source package.
+rattle_library(name="cases_render",tags=["manual"],deps=["@rattle//library/std","//resources","//renderer","//presentation"])

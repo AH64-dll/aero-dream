@@ -1,0 +1,16 @@
+#![dialect(Rust)]
+use crate::Base;use simulation::adventure::{replay_adventure,Adventure,AdventureEvent};use simulation::migration::import_standalone_v2;
+pub fn prior_engine_checkpoints_preserve_future_actions_and_earned_progress(b:&Base){
+ let oracle:Vec<AdventureEvent>=std::str::from_utf8(b.root.view("fixtures/gameplay/migration-v2/events.ndjson").unwrap()).unwrap().lines().map(|l|AdventureEvent::from_value(&wire::parse(l.as_bytes(),l.len()).unwrap()).unwrap()).collect();
+ for cut in [0usize,660,1250,1331]{let raw=b.root.view(&format!("fixtures/gameplay/migration-v2/{cut}.json")).unwrap();
+  assert!(Adventure::restore(&b.assets,raw).is_err());let a=import_standalone_v2(&b.assets,raw).unwrap();assert_eq!(a.tick(),cut as u64);
+  if cut==660{assert_eq!(a.presentation_phase().0,Some(1));assert!(a.view().open);assert_eq!(a.view().boss_hp,30)}
+  let mut a=b.reload(&a);let suffix=replay_adventure(&mut a,&b.route[cut..]).unwrap();
+  let expected:Vec<_>=oracle.iter().filter(|o|o.tick>cut as u64).cloned().collect();assert_eq!(suffix,expected,"after prior save t{cut}");assert_eq!(a.view().area,"broken-sky");assert_eq!(a.view().stamps,1);
+ }
+}
+pub fn unsupported_prior_presentations_and_foreign_schemas_explicitly_refuse(b:&Base){
+ let rejected=b.root.view("fixtures/gameplay/migration-v2/170.json").unwrap();assert_eq!(import_standalone_v2(&b.assets,rejected).unwrap_err(),"legacy-effect-unrecorded");
+ let txt=std::str::from_utf8(b.root.view("fixtures/gameplay/migration-v2/0.json").unwrap()).unwrap();
+ for(a,c)in [("\"schema\":2","\"schema\":42"),("\"hp\":3","\"hp\":12"),("\"area\":0","\"rooms\":0"),("\"recovery\":18","\"missing\":18")]{assert!(import_standalone_v2(&b.assets,txt.replace(a,c).as_bytes()).is_err())}
+}

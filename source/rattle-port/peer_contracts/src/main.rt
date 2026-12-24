@@ -1,0 +1,22 @@
+#![dialect(Rust)]
+use std::{collections::{BTreeMap,BTreeSet},path::Path};
+use contracts::{decode_reference,REFERENCE_V1,REFERENCE_BAD_VERSION,ErrorCode};
+use presentation::{example_tag,Capture,CaptureOrigin};use simulation::{World,Input,Event};
+fn run()->Result<(),String>{
+    if decode_reference(REFERENCE_V1).is_err()||decode_reference(REFERENCE_BAD_VERSION)!=Err(ErrorCode::InvalidSchema){return Err("unexpected contract decoding disposition".into());}
+    let t=example_tag();let c=Capture{tag:t.clone(),origin:CaptureOrigin::Offscreen,width:1,height:1,pixels:vec![[255,0,0,255]],renderer:"F-probe".into(),depth_center:0.5};
+    c.require(&t)?;let mut wrong=t;wrong.generation+=1;if c.require(&wrong).is_ok(){return Err("accepted old generation".into());}
+    eprintln!("K1 positive/bad-version; K4 accept matching/reject old gen identical pixels: pass (synthetic)");
+    let path=std::env::args_os().nth(1).ok_or("published trace tsv")?;
+    let raw=storage::read_capped(Path::new(&path),4194304)?;let s=std::str::from_utf8(&raw).map_err(|_|"non-UTF8 trace")?;
+    let mut changes=BTreeMap::<u64,Vec<(String,bool)>>::new();for row in s.lines().filter(|r|!r.starts_with('#')&&!r.is_empty()){
+       let mut f=row.split('\t');let tick=f.next().ok_or("missing tick")?.parse::<u64>().map_err(|_|"invalid tick")?;let key=f.next().ok_or("missing control")?;let down=f.next().ok_or("missing action")?=="down";
+       if f.next().is_some(){return Err("extra trace field".into());}changes.entry(tick).or_default().push((key.into(),down));}
+    let boot=composition::Boot::open(false)?;let mut w=World::fixture(&boot.root).map_err(|e|format!("{e:?}"))?;let mut held=BTreeSet::<String>::new();
+    println!("tick,x_mm,z_mm,valve,hp,blocked,contact");for tick in 1..=80{
+        let mut i=Input::default();if let Some(rows)=changes.get(&tick){for (key,down)in rows{if *down{held.insert(key.clone());if key=="attack"{i.attack=true;}if key=="interact"{i.interact=true;}}else{held.remove(key);}}}
+        i.forward=i8::from(held.contains("forward"))-i8::from(held.contains("back"));i.side=i8::from(held.contains("right"))-i8::from(held.contains("left"));
+        let ev=w.step(i).map_err(|e|format!("{e:?}"))?;let v=w.view();println!("{},{},{},{},{},{},{}",v.tick,v.x_mm,v.z_mm,v.valve,v.target_hp,ev.contains(&Event::Blocked),ev.iter().any(|e|matches!(e,Event::Hit{..})));
+    }Ok(())
+}
+fn main(){if let Err(e)=run(){eprintln!("{e}");std::process::exit(1)}}

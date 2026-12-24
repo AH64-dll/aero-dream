@@ -1,0 +1,99 @@
+// Decoder applies v1 defaults only to absent typed fields. Read-only imports and
+// persistent preferences use the same value format but not the same write policy.
+use std::{collections::{BTreeMap,BTreeSet},path::Path,fs,io::Write};
+use wire::Value;
+use platform::window::{validate_bindings,ACTIONS,Window};
+use platform::controller::{validate_pad_bindings,PAD_ACTIONS,pad_button_name};
+#[derive(Clone,PartialEq,Eq,Debug)]
+pub struct Settings{pub version:u8,pub bindings:BTreeMap<String,usize>,pub controller_bindings:BTreeMap<String,u8>,pub dead_zone:i16,pub stick_sensitivity:u8,pub effects:u8,pub ambience:u8,pub music:u8,pub dialogue:u8,pub flash_intensity:u8,pub reduced_motion:bool,pub captions:bool,pub text_scale:u32,pub high_contrast:bool}
+impl Default for Settings{fn default()->Self{Self{version:1,bindings:BTreeMap::new(),controller_bindings:BTreeMap::new(),dead_zone:12000,stick_sensitivity:5,effects:100,ambience:100,music:100,dialogue:100,flash_intensity:100,reduced_motion:false,captions:false,text_scale:0,high_contrast:false}}}
+fn bad()->String{"invalid settings".into()}
+fn as8(v:&Value)->Result<u8,String>{u8::try_from(v.u64().map_err(|_|bad())?).map_err(|_|bad())}
+const SETTINGS_FIELDS:&[&str]=&["version","bindings","controller_bindings","dead_zone","stick_sensitivity","effects","ambience","music","dialogue","flash_intensity","reduced_motion","captions","text_scale","high_contrast"];
+impl Settings{
+    pub fn decode(bytes:&[u8])->Result<Self,String>{
+        let j=wire::parse(bytes,8192).map_err(|_|bad())?;let mut cfg=Self::default();let mut seen=BTreeSet::new();
+        // #[serde(default)] was on the entire original Settings struct: a positional
+        // prefix may omit any trailing fields, but explicit null still fails typing.
+        let order=match &j{Value::List(xs)=>SETTINGS_FIELDS.get(..xs.len()).ok_or_else(bad)?,_=>SETTINGS_FIELDS};
+        let positional=wire::positional_record(&j,order).map_err(|_|bad())?;let j=positional.as_ref().unwrap_or(&j);
+        for (k,v) in j.object().map_err(|_|bad())?{
+            if !seen.insert(k.as_str()){return Err(format!("invalid settings: duplicate field {k}"));}
+            match k.as_str(){
+                "version"=>cfg.version=as8(v)?,"bindings"=>for (k,v) in v.object().map_err(|_|bad())?{cfg.bindings.insert(k.clone(),usize::try_from(v.u64().map_err(|_|bad())?).map_err(|_|bad())?);},
+                "controller_bindings"=>for(k,v)in v.object().map_err(|_|bad())?{cfg.controller_bindings.insert(k.clone(),as8(v)?);},
+                "dead_zone"=>cfg.dead_zone=i16::try_from(v.i64().map_err(|_|bad())?).map_err(|_|bad())?,
+                "stick_sensitivity"=>cfg.stick_sensitivity=as8(v)?,"effects"=>cfg.effects=as8(v)?,"ambience"=>cfg.ambience=as8(v)?,
+                "music"=>cfg.music=as8(v)?,"dialogue"=>cfg.dialogue=as8(v)?,"flash_intensity"=>cfg.flash_intensity=as8(v)?,
+                "reduced_motion"=>cfg.reduced_motion=v.boolean().map_err(|_|bad())?,"captions"=>cfg.captions=v.boolean().map_err(|_|bad())?,
+                "text_scale"=>cfg.text_scale=u32::try_from(v.u64().map_err(|_|bad())?).map_err(|_|bad())?,"high_contrast"=>cfg.high_contrast=v.boolean().map_err(|_|bad())?,
+                _=>return Err(format!("invalid settings: unknown field {k}")),
+            }
+        }
+        if cfg.version!=1||[cfg.effects,cfg.ambience,cfg.music,cfg.dialogue,cfg.flash_intensity].iter().any(|v|*v>100)||cfg.text_scale>5||!(1000..=30000).contains(&cfg.dead_zone)||!(1..=10).contains(&cfg.stick_sensitivity){return Err("require settings v1, levels 0..100, stick_sensitivity 1..10, text_scale 0..5 and dead_zone 1000..30000".into());}
+        validate_pad_bindings(&cfg.controller_bindings)?;validate_bindings(&cfg.bindings)?;Ok(cfg)
+    }
+    pub fn load(p:&Path)->Result<Self,String>{Self::decode(&storage::read_capped(p,8192)?)}
+    fn value(&self)->Value{let num=|x:i64|Value::Number(x.to_string());let mut keys=Vec::new();for(k,v)in &self.bindings{keys.push((k.clone(),num(*v as i64)));}let mut pads=Vec::new();for(k,v)in &self.controller_bindings{pads.push((k.clone(),num(*v as i64)));}
+        Value::Object(vec![("version".into(),num(self.version as i64)),("bindings".into(),Value::Object(keys)),("controller_bindings".into(),Value::Object(pads)),("dead_zone".into(),num(self.dead_zone as i64)),
+        ("stick_sensitivity".into(),num(self.stick_sensitivity as i64)),("effects".into(),num(self.effects as i64)),("ambience".into(),num(self.ambience as i64)),("music".into(),num(self.music as i64)),
+        ("dialogue".into(),num(self.dialogue as i64)),("flash_intensity".into(),num(self.flash_intensity as i64)),("reduced_motion".into(),Value::Bool(self.reduced_motion)),("captions".into(),Value::Bool(self.captions)),("text_scale".into(),num(self.text_scale as i64)),("high_contrast".into(),Value::Bool(self.high_contrast))])
+    }
+}
+pub fn persist(p:&Path,old:&Settings,new:&Settings,session:&str)->Result<Option<String>,String>{
+    let dir=p.parent().filter(|d|!d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let guard=fs::File::open(dir).map_err(|e|e.to_string())?;guard.try_lock().map_err(|_|"preferences are locked by another session")?;
+    if p.is_symlink()||Settings::load(p)?!=*old{return Err("Preferences changed outside this session. Reopen before editing.".into());}
+    let bytes=crate::pretty::encode_pretty(&new.value(),8192).map_err(|_|bad())?;
+    let tmp=dir.join(format!(".aero-options-{session}"));
+    let mut file=fs::OpenOptions::new().create_new(true).write(true).open(&tmp).map_err(|e|e.to_string())?;
+    let result=(||->Result<Option<String>,String>{file.write_all(&bytes).and_then(|_|file.sync_all()).map_err(|e|e.to_string())?;drop(file);
+        if Settings::load(&tmp)?!=*new{return Err("Preference validation failed".into());}fs::rename(&tmp,p).map_err(|e|e.to_string())?;
+        Ok(guard.sync_all().err().map(|e|format!("Preferences saved, directory sync unavailable: {e}")))})();
+    if result.is_err(){let _=fs::remove_file(&tmp);}result
+}
+pub fn key(cfg:&Settings,action:&str)->String{if let Some((_,d))=ACTIONS.iter().find(|(n,_)|*n==action){Window::key_name(*cfg.bindings.get(action).unwrap_or(d))}else{"Unknown".into()}}
+pub fn pad(cfg:&Settings,action:&str)->String{if let Some((_,d))=PAD_ACTIONS.iter().find(|(n,_)|*n==action){pad_button_name(*cfg.controller_bindings.get(action).unwrap_or(d)).into()}else{"".into()}}
+pub enum Outcome{Editing,Apply,Cancel}
+pub struct Menu{pub draft:Settings,index:usize,pub capturing:bool,pub warning:Option<String>}
+const LABELS:[&str;11]=["CAPTIONS","HIGH CONTRAST","REDUCED MOTION","TEXT SIZE","EFFECTS","AMBIENCE","DEAD ZONE","MUSIC","DIALOGUE","FLASH LEVEL","STICK SENS"];
+impl Menu{
+    pub fn new(base:&Settings)->Self{Self{draft:base.clone(),index:0,capturing:false,warning:None}}
+    fn is_pad(&self)->bool{(11..(11+PAD_ACTIONS.len())).contains(&self.index)}
+    pub fn input(&mut self,k:&platform::WindowInput)->Outcome{
+        if k.focus_reset||k.unfocused{self.capturing=false;return Outcome::Editing;}
+        if self.capturing{
+            if k.pause||k.quit||k.swap{self.capturing=false;self.warning=None;}
+            else if self.is_pad(){if let Some(btn)=k.pressed_pad_button{let name=PAD_ACTIONS[self.index-11].0;let mut proposed=self.draft.controller_bindings.clone();proposed.insert(name.into(),btn);
+                if validate_pad_bindings(&proposed).is_ok()&&!pad_button_name(btn).is_empty(){self.draft.controller_bindings=proposed;self.capturing=false;self.warning=None;}else{self.warning=Some("BUTTON IN USE OR INVALID - TRY AGAIN".into());}}}
+            else if let Some(code)=k.pressed_key{let name=ACTIONS[self.index-11-PAD_ACTIONS.len()].0;let mut proposed=self.draft.bindings.clone();proposed.insert(name.into(),code);
+                if validate_bindings(&proposed).is_ok()&&!Window::key_name(code).is_empty(){self.draft.bindings=proposed;self.capturing=false;self.warning=None;}else{self.warning=Some("KEY IN USE OR INVALID - TRY AGAIN".into());}}
+            return Outcome::Editing;
+        }
+        if k.pause||k.quit{return Outcome::Cancel;}if k.swap{return Outcome::Apply;}
+        if k.turn!=0{let count=(LABELS.len()+PAD_ACTIONS.len()+ACTIONS.len()) as isize;self.index=(self.index as isize+k.turn as isize).rem_euclid(count) as usize;self.warning=None;}
+        else if k.interact||k.attack{self.warning=None;let up=k.interact;let change=|v:u8|if up{v.saturating_add(10).min(100)}else{v.saturating_sub(10)};let pad_row=self.is_pad();let cfg=&mut self.draft;
+            match self.index{0=>cfg.captions=!cfg.captions,1=>cfg.high_contrast=!cfg.high_contrast,2=>cfg.reduced_motion=!cfg.reduced_motion,
+            3=>cfg.text_scale=(cfg.text_scale+if up{1}else{5})%6,4=>cfg.effects=change(cfg.effects),5=>cfg.ambience=change(cfg.ambience),
+            6=>cfg.dead_zone=(cfg.dead_zone+if up{1000}else{-1000}).clamp(1000,30000),7=>cfg.music=change(cfg.music),8=>cfg.dialogue=change(cfg.dialogue),
+            9=>cfg.flash_intensity=change(cfg.flash_intensity),10=>cfg.stick_sensitivity=(cfg.stick_sensitivity as i16+if up{1}else{-1}).clamp(1,10) as u8,
+            _ if up=>self.capturing=true,_ if pad_row=>{cfg.controller_bindings.clear();self.warning=Some("ALL PAD BUTTONS RESET - APPLY OR CANCEL".into());},
+            _=>{cfg.bindings.clear();self.warning=Some("ALL KEYS RESET - APPLY OR CANCEL".into());}}
+        } Outcome::Editing
+    }
+    pub fn prompt(&self,active:&Settings)->String{
+        let cfg=&self.draft;let yn=|b:bool|if b{"ON"}else{"OFF"};let ix=self.index;
+        let opt=if ix<11{let v=match ix{0=>yn(cfg.captions).into(),1=>yn(cfg.high_contrast).into(),2=>yn(cfg.reduced_motion).into(),
+            3 if cfg.text_scale==0=>"AUTO".into(),3=>cfg.text_scale.to_string(),4=>cfg.effects.to_string(),5=>cfg.ambience.to_string(),6=>cfg.dead_zone.to_string(),
+            7=>cfg.music.to_string(),8=>cfg.dialogue.to_string(),9=>cfg.flash_intensity.to_string(),_=>cfg.stick_sensitivity.to_string()};format!("{}: {v}",LABELS[ix])}
+        else if self.is_pad(){let a=PAD_ACTIONS[ix-11].0;format!("PAD {}: {}",a.replace('_'," "),pad(cfg,a))}
+        else{let a=ACTIONS[ix-11-PAD_ACTIONS.len()].0;format!("KEY {}: {}",a.replace('_'," "),key(cfg,a))};
+        let mut rows=vec![format!("OPTIONS    {:02} / {:02}",ix+1,11+PAD_ACTIONS.len()+ACTIONS.len()),opt];
+        if let Some(s)=&self.warning{rows.push(s.clone());}
+        if self.capturing{rows.push(if self.is_pad(){"PRESS A PAD BUTTON".into()}else{"PRESS A NEW KEY".into()});}
+        else{rows.push(format!("{} {} / LB RB    SELECT",key(active,"turn_left"),key(active,"turn_right")));
+            let (up,down)=if ix<=2{("TOGGLE","TOGGLE")}else if ix<11{("INCREASE","DECREASE")}else if self.is_pad(){("BIND PAD","RESET ALL PAD")}else{("BIND KEY","RESET ALL KEYS")};
+            rows.push(format!("{} / Y    {up}",key(active,"interact")));rows.push(format!("{} / X    {down}",key(active,"attack")));rows.push(format!("{} / BACK    APPLY",key(active,"swap")));}
+        rows.push(format!("{} / START    CANCEL",key(active,"pause")));rows.join("\n")
+    }
+}

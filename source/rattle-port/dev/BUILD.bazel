@@ -1,0 +1,2 @@
+load("@rattle//bazel:rules.bzl","rattle_library")
+rattle_library(name="dev",deps=["@rattle//library/std","//contracts","//wire"],visibility=["//aero_author:__pkg__","//cases_dev:__pkg__","//cases_xtask:__pkg__","//gameplay_deps:__pkg__","//xtask:__pkg__"])

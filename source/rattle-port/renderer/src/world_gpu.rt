@@ -1,0 +1,930 @@
+#![dialect(Rust)]
+// Hand-adapted active-path equations: three-d 0.19.0 light_shared.frag,
+// ambient/directional, physical_material, viewer tone_mapping/color_space,
+// three-d-asset Srgba::to_linear_srgb. MIT notices in presentation/licenses.
+use crate::gl::*;
+use crate::authored_lighting::{self,LocalLight,LocalLoc};
+use presentation::{V3,Rgb,Shape,Material,MeshKind,LightingPreset,PlayerCamera};
+use presentation::meshes::{self,CpuMesh,norm,dot};
+use presentation::imported::ImportedArt;
+use std::ffi::c_void;
+use std::ptr::null;
+use crate::sky::{self, Atmosphere, ContactField, WorldAirLoc};
+pub(super) const WIND_GLSL:&str=r#"vec3 plantBend(vec3 local,vec3 worldPos,mat4 instanceMat,int kind,float t){
+ if((kind!=9 && kind!=11)||t<=0.)return vec3(0.);
+ vec3 c=instanceMat[3].xyz;float lenY=length(instanceMat[1].xyz);
+ vec2 P=worldPos.xz;float h=kind==11?smoothstep(-.12,.21,local.y):smoothstep(-.72,.71,local.y);
+ float phase=dot(c.xz,vec2(.78,.55))+c.y*.42;float gust=.62+.38*sin(.91*t+phase*.48);
+ float flex=kind==9?clamp(.038*lenY,.018,.20):clamp(.098*lenY,.025,.098);
+ float sway=sin(2.09*t+phase)-sin(phase);float flutter=sin(4.21*t+.86*P.x+2.3*P.y+local.y*3.)-sin(.86*P.x+2.3*P.y+local.y*3.);
+ vec2 disp=flex*h*gust*(vec2(.84,.52)*sway+.31*vec2(-.52,.84)*flutter);
+ return vec3(disp.x,-.10*length(disp)*h,disp.y);
+}"#;
+const VS:&str=r#"#version 330 core
+layout(location=0) in vec3 p; layout(location=1) in vec3 n;
+layout(location=4) in float bakedSky; out float authoredSky; layout(location=2) in vec2 uv; layout(location=3) in vec4 tint;
+uniform mat4 viewproj;
+#ifdef INSTANCES
+uniform mat4 models[32];
+#define MODEL models[gl_InstanceID]
+#else
+uniform mat4 model;
+#define MODEL model
+#endif
+uniform int surfaceKind;uniform float storyTime;
+/* PLANT_WIND */
+out vec3 pos;out vec3 nor;out vec2 uvs;out vec4 col;
+void main(){mat4 tr=MODEL; vec4 v=tr*vec4(p,1);vec3 wd=plantBend(p,v.xyz,tr,surfaceKind,storyTime);v.xyz+=wd;pos=v.xyz;
+mat3 m=mat3(tr);nor=abs(determinant(m))>1e-20?transpose(inverse(m))*n:n;
+if(surfaceKind==9||surfaceKind==11){nor.xz-=wd.xz*1.2*length(nor);}
+authoredSky=1.-bakedSky;uvs=vec2(uv.x,1.0-uv.y);col=tint;gl_Position=viewproj*v;}"#;
+const FS:&str=r#"#version 330 core
+in float authoredSky;in vec3 pos;in vec3 nor;in vec2 uvs;in vec4 col;out vec4 dst;
+uniform float roomBounce;uniform vec3 ceramicRoomCenter;uniform float ceramicRoomRadius;uniform samplerCube reflectedRoom;uniform int roomProbeOn;uniform float probeIgnore;uniform vec3 probePos;
+uniform int coatingOn;uniform sampler2D coatedWorld;uniform vec3 coatFrame;uniform float coatAmount;
+uniform float cameraFarM;uniform vec3 eye,albedo,emissive,ambient,sun,rim,sundir,rimdir;
+uniform int surfaceFlags;uniform sampler2D mappedColor,mappedOrm,mappedNormal;
+uniform float factorMetal,factorRough;float metallic,roughness;uniform int withRim,tile;uniform sampler2D checker;
+/* WORLD_ATMOSPHERE */
+uniform vec3 skyResponse;
+// Aerosol horizon pedestal and polarizing exposure in approximately linear radiance.
+// Apply only to the sky hemisphere (and to a reflected sky ray), never screen-space
+// blue masking. Neutral clouds and near-white forward scatter attenuate polarisation.
+vec3 skyRadiance(vec3 srgb,float altitude){
+ if(all(equal(skyResponse,vec3(0.))))return srgb;
+ float h=clamp(altitude,0.,1.);
+ vec3 c=pow(max(srgb,vec3(0.)),vec3(2.2));
+ float blue=clamp((srgb.b-srgb.r)/max(srgb.b,.03),0.,1.);
+ float polar=skyResponse.x*smoothstep(.14,.82,blue)*(1.-exp(-10.*h));
+ c*=exp(-polar*vec3(1.40,.69,.31));
+ float optical=skyResponse.y*3.6*exp(-pow(h/.16,2.60));
+ vec3 scattered=vec3(.56,.76,.92);
+ c=mix(c,scattered,1.-exp(-optical));
+ c*=exp2(skyResponse.z);
+ return pow(clamp(c,0.,1.),vec3(1./2.2));
+}
+uniform sampler2D envSky, turf;uniform int surfaceOn;uniform float skyYaw;
+uniform float storyTime;
+vec3 skySample(vec3 d,float lod){
+    float a=atan(d.z,d.x)+skyYaw;
+    float v=1.-asin(clamp(d.y,0.,1.))*.6366197724;
+    float sx=fract(a*.1591549431+.5);float wf=(1.-.52*v)*.0028;
+         float a1=6.283185*sx*3.+v*8.,a2=6.283185*sx*7.-v*19.;
+         vec2 flow=vec2((sin(a1+storyTime*.46)-sin(a1))*.47+(cos(a2+storyTime*.32)-cos(a2))*.25,(sin(a2+storyTime*.62)-sin(a2))*.64+(cos(a1+storyTime*.47)-cos(a1))*.46);
+         vec2 clUV=vec2(sx,v)+wf*flow;return skyRadiance(textureLod(envSky,vec2(fract(clUV.x),clamp(clUV.y,0.,1.)),lod).rgb,d.y);
+}
+uniform int surfaceKind;
+vec3 unitOr(vec3 v,vec3 alt){float q=dot(v,v);return q>1e-18?v*inversesqrt(q):alt;}
+vec3 light(vec3 c,vec3 dir,vec3 rgb,vec3 V,vec3 N){
+vec3 L=-dir;float nl=max(.001,dot(N,L));vec3 H=unitOr(L+V,N);float nh=max(.001,dot(N,H));
+float hv=max(.001,dot(H,V));vec3 f0=mix(vec3(.04),rgb,metallic);
+vec3 f=f0+(max(vec3(1.-roughness),f0)-f0)*pow(clamp(1.-hv,0.,1.),5.);
+float k=1.999/max(0.000001,roughness*roughness);
+vec3 spec=min(1.,3.*.0398*k)*pow(nh,min(10000.,k))*f;
+vec3 diff=(1.-f)*mix(rgb,vec3(0),metallic)/3.141592653589793;
+return (diff+spec)*c*nl;}
+uniform int tankOn,incidentWater;uniform vec3 tankMin,tankMax;
+vec3 lightWaterPath(vec3 p,vec3 end){
+ if(incidentWater==0)return vec3(1.);
+ // Closed slab intersection in world metres. Handles an emitter on either side,
+ // one in the water, or illumination reaching an entirely dry room surface.
+ vec3 m=end-p;float dist=length(m);if(dist<.0001)return vec3(1.);
+ vec3 v=m/dist,safe=mix(sign(v)*max(abs(v),vec3(.00001)),vec3(.00001),lessThan(abs(v),vec3(.00001)));
+ vec3 a=(tankMin-p)/safe,b=(tankMax-p)/safe,lo=min(a,b),hi=max(a,b);
+ float entry=max(0.,max(lo.x,max(lo.y,lo.z))),exitD=min(dist,min(hi.x,min(hi.y,hi.z)));
+ float lengthM=max(0.,exitD-entry);
+ return exp(-lengthM*vec3(.73,.34,.265));
+}
+// Static finite-light visibility, 16 x 6 x 10 nodes per bounded authored cell. 15 KiB std140.
+layout(std140) uniform StaticLampVisibility{uvec4 lampNode[960];};uniform int directFieldOn;uniform vec3 directMin,directMax;
+float transNode(ivec3 c,int k){uvec4 words=lampNode[(c.z*6+c.y)*16+c.x];uint bits=words[k/4];return float((bits>>uint((k%4)*8))&255u)/255.;}
+float fixtureV(vec3 p,int k){
+ if(directFieldOn==0)return 1.;vec3 g=(p-directMin)/(directMax-directMin);
+ if(any(lessThan(g,vec3(0.)))||any(greaterThan(g,vec3(1.))))return 1.;
+ vec3 coord=g*vec3(15.,5.,9.);ivec3 q=clamp(ivec3(floor(coord)),ivec3(0),ivec3(14,4,8));vec3 f=coord-vec3(q);float T=0.;
+ for(int i=0;i<8;i++){ivec3 o=ivec3(i&1,(i>>1)&1,(i>>2)&1);vec3 w=mix(vec3(1.)-f,f,vec3(o));T+=w.x*w.y*w.z*transNode(q+o,k);}
+ vec3 border=min(coord,vec3(15.,5.,9.)-coord);return mix(1.,T,smoothstep(0.,.7,min(border.x,min(border.y,border.z))));
+}
+/* WORLD_LOCAL_LIGHTS */
+/* DAYLIGHT */
+uniform vec3 airScatter,scatterMin,scatterMax,scatterDensity;
+// Single scattering of actual sunlight along the eye ray. At each finite portion of the path
+// sample the directional depth map and (separately) the transmitted coated-glass ray. Blockers
+// and camera move in world space; no depth matte, painted light shaft or frame-specific lookup.
+vec3 litAerial(vec3 encoded,vec3 P){
+ vec3 ray=P-eye;float D=length(ray),path=max(0.,D-dayAir.y);
+ if(path<.005)return encoded;
+ ray/=max(D,.001);
+ float g=airScatter.y,mu=dot(ray,-sundir);
+ float phase=clamp((1.-g*g)/pow(max(.055,1.+g*g-2.*g*mu),1.5),.17,2.8);
+ float seg=path/10.,T=1.;vec3 added=vec3(0.);
+ float from=dayAir.y,to=D;bool bounded=scatterDensity.x>0.;
+ if(bounded){
+  // Ordinary background haze is distinct from an authored sunbeam. Dark retail recesses remain
+  // dark when their view rays do not enter the air beneath the high clerestory aperture.
+  encoded=mix(dayHaze,encoded,exp(-dayAir.x*path));
+  vec3 safeRay=mix(ray,vec3(1.e-7),lessThan(abs(ray),vec3(1.e-7)));
+  vec3 ta=(scatterMin-eye)/safeRay,tb=(scatterMax-eye)/safeRay;vec3 lo=min(ta,tb),hi=max(ta,tb);
+  from=max(.04,max(lo.x,max(lo.y,lo.z)));to=min(D,min(hi.x,min(hi.y,hi.z)));
+  if(to<=from)return encoded;
+  seg=(to-from)/10.;
+ }
+ vec3 sky=pow(max(dayHaze,vec3(0.)),vec3(2.2));vec3 sunHue=sun/max(.001,max(sun.r,max(sun.g,sun.b)));
+ for(int j=0;j<10;j++){
+  float dst=from+(float(j)+.5)*seg;vec3 w=eye+ray*dst;
+  float sigma=dayAir.x;
+  if(bounded){vec3 edge=min(w-scatterMin,scatterMax-w);
+    sigma=scatterDensity.x*smoothstep(0.,scatterDensity.y,min(edge.x,min(edge.y,edge.z)));}
+  float stepT=exp(-sigma*seg);
+  vec3 q=(dayMatrix*vec4(w,1.)).xyz*.5+.5;float open=1.;
+  if(all(greaterThan(q,vec3(.001)))&&all(lessThan(q,vec3(.999)))){
+   vec2 pix=vec2(1./float(textureSize(sunDepth,0).x));
+   open=.4*texture(sunDepth,vec3(q.xy,q.z-.00009))
+        +.15*texture(sunDepth,vec3(q.xy+pix*vec2(2.,0.),q.z-.00009))
+        +.15*texture(sunDepth,vec3(q.xy-pix*vec2(2.,0.),q.z-.00009))
+        +.15*texture(sunDepth,vec3(q.xy+pix*vec2(0.,2.),q.z-.00009))
+        +.15*texture(sunDepth,vec3(q.xy-pix*vec2(0.,2.),q.z-.00009));
+   if(glazingThrough<.999){float clear=texture(glazingDepth,vec3(q.xy,q.z-.00009));open*=mix(glazingThrough,1.,clear);}
+  }
+  vec3 scattering=sky*airScatter.z+mix(sky,sunHue,.50)*open*phase*airScatter.x;
+  added+=T*(1.-stepT)*scattering;T*=stepT;
+ }
+ return pow(max(vec3(0.),T*pow(max(encoded,0.),vec3(2.2))+added),vec3(1./2.2));
+}
+float aHash(vec2 v){return fract(sin(dot(v,vec2(57.31,213.57)))*8525.7);}
+float aNoise(vec2 v){vec2 i=floor(v),f=fract(v);f=f*f*(3.-2.*f);return mix(mix(aHash(i),aHash(i+vec2(1,0)),f.x),mix(aHash(i+vec2(0,1)),aHash(i+vec2(1)),f.x),f.y);}
+uniform int opticalClipEnable,filmGlass;uniform float opticalClipY;
+uniform mat4 viewproj;uniform sampler2D glassScene,glassZ;
+float vzAt(vec2 uv){float z=texture(glassZ,uv).r;return (.04*cameraFarM)/(cameraFarM-(cameraFarM-.04)*z);}
+bool projectOpt(vec3 q,out vec2 uv,out float vz){
+ vec4 p=viewproj*vec4(q,1.);vz=p.w;if(vz<=.04||vz>=cameraFarM)return false;
+ uv=p.xy/p.w*.5+.5;return all(greaterThanEqual(uv,vec2(.001)))&&all(lessThanEqual(uv,vec2(.999)));
+}
+vec3 glassReflect(vec3 R,vec3 N,vec3 fallback){
+ float oldDelta=-1.,travel=.10;
+ for(int i=0;i<18;i++){
+   vec2 uv;float z;if(!projectOpt(pos+N*.018+R*travel,uv,z))break;float delta=z-vzAt(uv);
+   if(i>0 && oldDelta<0. && delta>=0. && delta<min(1.,.10+travel*.10)){
+     float edge=smoothstep(0.,.045,min(min(uv.x,uv.y),min(1.-uv.x,1.-uv.y)));
+     return mix(fallback,texture(glassScene,uv).rgb,edge);
+   }oldDelta=delta;travel=travel*1.30+.065;
+ }return fallback;
+}
+uniform sampler2D waveLight; // tank bounds declared ahead of actual source lighting
+float tankWeb(vec2 uv,float frame){
+  int f=int(floor(frame))%32;int g=(f+1)%32;vec2 q=fract(uv)*192.+1.;
+  vec2 w=vec2(1552.,776.);vec2 p=vec2(ivec2(f%8,f/8)*194);vec2 r=vec2(ivec2(g%8,g/8)*194);
+  float a=texture(waveLight,(p+q)/w).r,b=texture(waveLight,(r+q)/w).r;
+  return max(0.,exp2(3.35*mix(a,b,fract(frame)))-1.);
+}
+bool inMedium(vec3 p){return tankOn!=0&&all(greaterThanEqual(p,tankMin-vec3(.12)))&&all(lessThanEqual(p,tankMax+vec3(.12)));}
+float mediumLength(vec3 dest, out vec3 mid){
+ vec3 move=dest-eye;float len=length(move);vec3 d=move/max(.0001,len);
+ vec3 rcp=vec3(1.)/mix(sign(d)*max(abs(d),vec3(.00001)),vec3(.00001),lessThan(abs(d),vec3(.00001)));
+ vec3 a=(tankMin-eye)*rcp,b=(tankMax-eye)*rcp;
+ vec3 lo=min(a,b),hi=max(a,b);float e=max(0.,max(lo.x,max(lo.y,lo.z))),x=min(len,min(hi.x,min(hi.y,hi.z)));
+ mid=eye+.5*(e+x)*d;return max(0.,x-e);
+}
+vec3 tankMedium(vec3 rgb,vec3 p){
+ vec3 m;float dist=mediumLength(p,m);if(dist<.012)return rgb;
+ if(incidentWater!=0){
+   // A midpoint approximation loses the shallow, sunlit end of an oblique path.
+   // Composite from the remote surface towards the camera in four finite segments.
+   // Integrating source and extinction separately preserves silhouettes near the glass.
+   float stepM=dist*.25;vec3 back=p-eye;back=back/max(.00001,length(back));
+   vec3 radiance=rgb;
+   for(int i=0;i<4;i++){
+     vec3 samplePos=m+back*(dist*.5-(float(i)+.5)*stepM);
+     float h=clamp((samplePos.y-tankMin.y)/max(.1,tankMax.y-tankMin.y),0.,1.);
+     float depth=max(0.,tankMax.y-samplePos.y);
+     vec3 ext=vec3(.70,.228,.235)*mix(.81,1.1,h);
+     vec3 trans=exp(-ext*stepM);
+     float downwell=exp(-.72*depth);
+     vec3 source=vec3(.0003,.212,.67)+vec3(.0005,1.71,3.72)*downwell;
+     // Caustic and white light are concentrated at the top actual caustic volume.
+     // The subsurface area remains saturated cyan rather than changing tint globally.
+     float web=tankWeb((samplePos.xz+depth*vec2(.21,-.31))*.270,storyTime*3.9);
+     float crest=exp(-3.6*depth)*(.33+.67*smoothstep(.63,2.0,web));
+     source+=vec3(1.98,1.92,1.67)*crest;
+     source*=1.+.15*downwell*(min(web,2.5)-.70);
+     radiance=radiance*trans+source*(1.-trans);
+   }
+   return radiance;
+ }
+ float h=clamp((m.y-tankMin.y)/(tankMax.y-tankMin.y),0.,1.);
+ // Clear exhibit water: reduce near-floor particulate veiling while allowing the
+ // actual backing/animals to retain contrasting albedos at their own optical depth.
+ float column=pow(h,2.4);float particles=mix(.55,1.,smoothstep(.10,.91,h));
+ vec3 trans=exp(-dist*(vec3(.38,.105,.068)+particles*vec3(.16,.14,.135)));
+ // Downwelling blue light and forward scatter increase near the wave surface.
+ vec3 light=mix(vec3(.001,.15,.35),vec3(.090,1.28,1.55),column);
+ float y=max(0.,tankMax.y-m.y);vec2 shade=m.xz+vec2(.21*y,-.31*y);
+ float flux=min(3.,tankWeb(shade*.241,storyTime*3.9));
+ light+=vec3(.035,.22,.23)*column*(flux-.63);
+ return rgb*trans+max(vec3(0.),light)*(vec3(1.)-trans);
+}
+vec4 shadeGlass(vec3 rgb,vec3 V,vec3 N){
+ vec3 normal=faceforward(N,-V,N);float nv=clamp(dot(normal,V),0.,1.);vec3 R=reflect(-V,normal),T=refract(-V,normal,1./1.5);
+ vec2 sampleUV=gl_FragCoord.xy/vec2(textureSize(glassScene,0)),uv;
+ float ownZ=(.04*cameraFarM)/(cameraFarM-(cameraFarM-.04)*gl_FragCoord.z),z;
+ float slab=.04/max(.15,-dot(T,normal));vec3 shift=(T+V)*slab;
+ if(projectOpt(pos+shift,uv,z) && vzAt(uv)>ownZ+.015)sampleUV=uv;
+ vec3 behind=texture(glassScene,sampleUV).rgb;
+ vec3 att=exp(-((1.-sqrt(max(rgb,vec3(.001))))*vec3(.90,.58,.43)+vec3(.035))*slab);
+ vec3 skyTint=mix(vec3(.71,.80,.88),vec3(.33,.62,.85),smoothstep(-.10,.8,R.y));
+ skyTint+=vec3(.55,.56,.48)*pow(max(0.,dot(R,-sundir)),96.);
+ if(surfaceOn!=0)skyTint=skySample(R,0.75);
+ vec3 reflection=glassReflect(R,normal,skyTint);
+ if(surfaceKind==13 || surfaceKind==14){
+   // Actual opaque scene color/depth for foreground reflections, backed by an
+   // environment captured at the point authored in the room (not a video or sky plate).
+   // A mildly brushed rear coating produces a broader lobe; first-surface
+   // air/glass Fresnel remains neutral, transmitted/back-reflected light crosses
+   // the glass pigment twice. Panel is nontransmissive and writes actual depth.
+   vec3 fallback=skyTint;
+   if(roomProbeOn!=0){
+     vec4 rm=textureLod(reflectedRoom,R,1.1+roughness*4.5);
+     fallback=mix(fallback,rm.rgb/max(.001,rm.a),rm.a);
+   }
+   vec3 rcol=glassReflect(R,normal,fallback);
+   if(roughness>.05){
+      vec3 tx=normalize(cross(abs(R.y)<.95?vec3(0,1,0):vec3(1,0,0),R));
+      vec3 ty=cross(R,tx);float sig=.010+.095*roughness*roughness;
+      rcol=.44*rcol+.14*(glassReflect(normalize(R+sig*tx),normal,fallback)+glassReflect(normalize(R-sig*tx),normal,fallback)+glassReflect(normalize(R+sig*ty),normal,fallback)+glassReflect(normalize(R-sig*ty),normal,fallback));
+   }
+   vec3 pigment=clamp(sqrt(max(rgb,vec3(.0001))),vec3(.05),vec3(1.));
+   vec3 Tl=exp(-(vec3(1.)-pigment)*vec3(.41,.27,.21)/max(.74,nv));
+   vec3 reflectedLight=pow(max(rcol,0.),vec3(2.2));
+   float F=.043+.957*pow(1.-nv,5.);
+   // The pale enamel backing receives the authored ambient field and visible
+   // finite sources. It is not a self-lit constant: an unlit room stays dark.
+   vec3 skyIn=dayOn!=0?daySky:vec3(1.);
+   vec3 roomFill=ambient*skyIn*2.45;
+   if(dayOn!=0 && stripCount>0)roomFill+=.44*stripLighting(pos,V,normal,vec3(1.),.72,.03);
+   if(localLightCount>0)roomFill+=.42*localLighting(pos,V,normal,vec3(1.),.72,.03);
+   if(dayOn!=0)roomFill+=.21*sunVisible(pos,normal,sundir)*light(sun,sundir,vec3(1.),V,normal);
+   vec3 enamel=mix(pigment,vec3(1.),.20)*clamp(roomFill,0.,1.55);
+   vec3 back=mix(enamel,reflectedLight,.38)*Tl*Tl;
+   if(surfaceKind==14){
+     // Forward scatter from the luminous side of a semi-reflective panel. Use the
+     // actual behind-pane image and diffuse skylight hemisphere, so an exterior
+     // blocked by opaque geometry cannot become a fabricated patch of sky.
+     vec2 texel=1./vec2(textureSize(glassScene,0));vec3 trans=behind;float total=1.;
+     float drift=3.+roughness*roughness*22.;
+     for(int j=0;j<8;j++){float th=(float(j)+.5)*.785398;vec2 q=sampleUV+drift*texel*vec2(cos(th),sin(th));
+       if(vzAt(q)>ownZ+.015){trans+=texture(glassScene,q).rgb;total+=1.;}}
+     trans=pow(max(trans/total,0.),vec3(2.2));
+     float openRay=smoothstep(.90*cameraFarM,.98*cameraFarM,vzAt(sampleUV));
+     if(surfaceOn!=0 && openRay>0.){
+       vec3 upSky=.40*skySample(vec3(.001,1.,.001),4.)
+           +.15*(skySample(normalize(vec3(.87,.5,0.)),4.)+skySample(normalize(vec3(-.87,.5,0.)),4.)
+                +skySample(normalize(vec3(0.,.5,.87)),4.)+skySample(normalize(vec3(0.,.5,-.87)),4.));
+       trans=mix(trans,pow(max(upSky,0.),vec3(2.2)),openRay*.44);
+       // Transmitted daylight around a finite etched aperture. This energy only
+       // exists when its exterior sees the actual sun and the background is sky.
+       float beam=abs(dot(normal,-sundir))*sunVisible(pos-T*.04,normal,sundir);
+       trans+=.60*openRay*sun*beam;
+     }
+     float Tg=.51*(.65+.35*nv);
+     back=mix(back,trans*Tl,Tg);
+   }
+   vec3 outgoing=mix(back,reflectedLight,F);
+   return vec4(pow(max(outgoing,0.),vec3(.45455)),1.);
+ }
+ if(surfaceKind==12){
+   // Etched interlayer mixes rough forward transmission with a tinted veil. Use only
+   // samples whose captured geometry sits behind this pane; foreground never leaks in.
+   vec2 texel=1./vec2(textureSize(glassScene,0));float blur=min(15.,1.+roughness*roughness*38.);
+   vec2 diag=texel*blur;vec3 accum=behind;float wt=1.;
+   for(int j=0;j<8;j++){float a=(float(j)+.5)*.785398;vec2 q=sampleUV+diag*vec2(cos(a),sin(a));
+    if(vzAt(q)>ownZ+.015){accum+=texture(glassScene,q).rgb;wt+=1.;}}
+   vec3 incoming=mix(behind,accum/wt,.78);float mu=max(.22,nv),F=.048+.952*pow(1.-nv,5.);
+   vec3 pigment=clamp(pow(max(rgb,.001),vec3(.45455)),.0,1.);
+   vec3 Td=exp(-max(vec3(.001),vec3(1.)-pigment)*vec3(1.30,1.09,.96)*(.36+roughness*.65)/mu);
+   vec3 sky=surfaceOn!=0?skySample(normalize(vec3(.4*N.x,.92,.4*N.z)),4.1):vec3(.72,.79,.86);
+   vec3 sourceBrightness=vec3(dot(incoming,vec3(.23,.59,.18)));
+   vec3 forward=mix(pow(max(incoming,0.),vec3(2.2)),sourceBrightness*sourceBrightness,.28);
+   // Quadrature on the upper sky plus sunlight scattered once at the etched surface.
+   // A glazed roof under blue sky does not inherit only the dark zenith as its veil.
+   vec3 hemis=sky;
+   if(surfaceOn!=0){hemis=.34*sky+.165*(skySample(normalize(vec3(.80,.42,0.)),4.)+skySample(normalize(vec3(-.80,.42,0.)),4.)+skySample(normalize(vec3(0.,.42,.80)),4.)+skySample(normalize(vec3(0.,.42,-.80)),4.));}
+   float sunFlux=abs(dot(normal,sundir))*sunVisible(pos+.035*normal,normal,sundir);
+   vec3 inscatter=clamp(.27+.75*hemis+.38*sqrt(max(sun*sunFlux,0.)),0.,1.12)*mix(vec3(1.),pigment,.34);
+   // Surface etching also randomizes a fraction of forward photons, even for clear pigments.
+   // Scattered light takes the hemisphere tint of the *actual* sky and sheet.
+   vec3 Lt=Td*(1.-(.15+.48*roughness));vec3 diffuse=forward*Lt+pow(inscatter,vec3(2.2))*(vec3(1.)-Lt);
+   vec3 refl=pow(max(reflection,0.),vec3(2.2));return vec4(pow(mix(diffuse,refl,F*.74),vec3(.45455)),.97);
+ }
+ if(surfaceKind==16){
+   // Tint in structural optical depth rather than painting a cobalt opaque coat.
+   vec3 pigment=pow(clamp(rgb,vec3(.002),vec3(1.)),vec3(.4545));
+   float path=1./max(.30,nv);
+   vec3 T=exp(-(vec3(.10,.045,.012)+(vec3(1.)-pigment)*vec3(.99,.47,.20))*path);
+   // Rough plates transmit an attenuated cone, sampling only the actual far side.
+   vec2 delta=1./vec2(textureSize(glassScene,0));vec3 transmitted=vec3(0.);float sw=0.;
+   for(int i=0;i<8;i++){
+     float ph=.785398*(float(i)+.5);vec2 uv0=sampleUV+delta*(1.+roughness*roughness*10.)*vec2(cos(ph),sin(ph));
+     if(vzAt(uv0)>ownZ+.015){transmitted+=pow(max(texture(glassScene,uv0).rgb,0.),vec3(2.2));sw+=1.;}
+   }
+   transmitted=sw>0.?transmitted/sw:pow(max(behind,0.),vec3(2.2));
+   // Prefilter the real architectural probe; retain angular daylight glazing between its structural elements.
+   vec3 env=skyTint;float rr=clamp(roughness,0.,1.);
+   if(roomProbeOn!=0){
+     vec4 room=textureLod(reflectedRoom,R,.7+rr*2.45);
+     env=room.rgb+(1.-room.a)*skyTint;
+   }else env=glassReflect(R,normal,skyTint);
+   vec3 encare=pow(max(env,0.),vec3(2.2));
+   vec3 diffuseSky=surfaceOn!=0?pow(max(skySample(unitOr(normal*.42+vec3(0.,.68,0.),normal),3.2),0.),vec3(2.2)):ambient;
+   // Fine mineral inclusions in the lamina scatter a small part of real incident sky toward view.
+   // Shorter wavelengths scatter more strongly through tiny lamination inclusions;
+   // the actual scene sky and incoming reflected field set the energy, not a fixed display color.
+   float dayEnergy=dot(diffuseSky,vec3(.18,.53,.29));
+   vec3 veil=diffuseSky*vec3(.48,.97,1.34)+dayEnergy*vec3(.006,.12,.33);
+   vec3 substrate=transmitted*T+veil*(vec3(1.)-T);
+   vec3 F=mix(vec3(.15,.23,.45),vec3(1.),pow(1.-nv,4.2)); vec3 outL=mix(substrate,encare,F);
+   vec3 reflectedSun=unitOr(-sundir,normal);float angular=clamp(dot(R,reflectedSun),0.,1.);
+   float vis=sunVisible(pos,normal,sundir);
+   // A covered daylight aperture is a finite second source. Keep direct sun separate,
+   // attenuate its punctual component by the conditional glazing and geometric occlusion.
+   float apertureTrans=roomProbeOn!=0?.16:1.;
+   outL+=vec3(1.,.995,.98)*vis*apertureTrans*(1.25*pow(angular,185.)+.23*pow(angular,40.));
+   // Finite actual light sources. Sharp dielectric core and wider polished shoulder.
+   for(int j=0;j<min(localLightCount,4);j++){
+     vec3 to=localPosition[j]-pos;float d=length(to),range=localParams[j].x;if(d<.03||d>=range)continue;
+     float radius=clamp(localParams[j].z/d,.009,.35);
+     vec3 U=unitOr(cross(R,vec3(0.,1.,0.)),vec3(1.,0.,0.)),J=cross(U,R);
+     vec3 deltaDir=R-to/d;
+     // Sag-formed laminated glazing: broader vertical scattering lobe than horizontal,
+     // with a finite light source, bright physical core and a larger forward-scattered tail.
+     float tang=dot(deltaDir,U),bitang=dot(deltaDir,J);
+     float cos2=dot(deltaDir,R);float spread=length(vec3(tang*1.15,bitang*.63,cos2));
+     float edge=max(0.,spread-radius);
+     float blur=.018+rr*.08,atten=pow(max(0.,1.-d*d/(range*range)),2.);
+     outL+=localColor[j]*localParams[j].y*atten*(.62*exp(-.5*edge*edge/(blur*blur))+.20*exp(-.5*edge*edge/((blur+.12)*(blur+.12))));
+   }
+   return vec4(pow(clamp(outL,0.,1.),vec3(.45455)),.985);
+ }
+ if(surfaceKind==7 || surfaceKind==8){
+  // IOR alone cannot describe metal-coated architectural panes or translucent opal glazing.
+  float opal=surfaceKind==8?1.:0.;
+  vec3 env=reflection;
+  if(surfaceOn!=0){
+    vec3 dir=reflect(-V,normal);dir.y=abs(dir.y);
+    // Fitted coated upper layer reflects the skylight even when the view ray crosses a dark panel.
+    env=mix(reflection,skySample(dir,1.4),.44);
+  }
+  if(roomProbeOn!=0 && surfaceKind==7){
+    vec4 local=textureLod(reflectedRoom,R,mix(.5,3.3,clamp(roughness,0.,1.)));
+    // Capture stores straight lit color where geometry exists and transparent sky elsewhere.
+    // Pre-multiplied-mip coverage naturally cross-fades a glazed roof's open sky and mullions.
+    env=local.rgb+skyTint*(1.-local.a);
+  }
+  float F0=mix(roomProbeOn!=0?.48:.28,.15,opal),F=F0+(1.-F0)*pow(1.-nv,4.);
+  vec3 pigment=pow(max(rgb,vec3(.001)),vec3(.455));
+  vec3 transmitted=behind*mix(vec3(1.),pigment,.55*(1.-opal));
+  vec3 col=mix(transmitted,min(env*vec3(.90,1.02,1.22)+vec3(.065,.07,.09),1.),F);
+  // Opal glass diffusely transmits skylight and retains a view of the sky and cloud line.
+  float skyward=max(0.,abs(normal.y)*.8+.2);
+  col=mix(col,vec3(.87,.92,1.)*(.50+.47*skyward),opal*(.20+.23*(1.-nv)));
+  float glossA=pow(max(0.,dot(R,-sundir)),64.)+.54*pow(max(0.,dot(R,-sundir)),12.);
+  if(roomProbeOn!=0 && surfaceKind==7){
+   float cosine=max(0.,dot(R,-sundir)),penumbra=sunVisible(pos,normal,sundir);
+   glossA=(1.37*pow(cosine,160.)+.25*pow(cosine,38.))*penumbra;
+   // First-surface image of real finite emitters in the room. The original frame-space
+   // shape/position of the highlight is not an input; moving the lamp or view moves it.
+   for(int i=0;i<min(localLightCount,4);i++){
+     vec3 delta=localPosition[i]-pos;float d=length(delta),r=localParams[i].x;
+     if(d>=r || d<.02)continue;
+     float angularRadius=clamp(localParams[i].z/d,.012,.4);
+     vec3 L=delta/d;float angular=length(L-R);
+     float blur=clamp(.022+roughness*.11,.025,.13);
+     float k=max(0.,angular-angularRadius)/blur,window=max(0.,1.-d*d/(r*r));
+     float response=exp(-.5*k*k)*window*window*clamp(angularRadius/blur,.1,1.);
+     col+=localColor[i]*localParams[i].y*response*.52;
+   }
+  }
+  col+=vec3(.85,.86,.90)*glossA*(.6-.21*opal);
+  return vec4(clamp(col,0.,1.),.97);
+ }
+ float fres=.04+.96*pow(1.-nv,5.);return vec4(mix(behind*att,reflection,clamp(fres,.04,.96)),.88);
+}
+void main(){metallic=factorMetal;roughness=factorRough;if(probeIgnore>.0 && distance(pos,probePos)<probeIgnore)discard;
+// Do not let a nearly coplanar horizontal receiver occlude its own reflected sky or emitter.
+if(opticalClipEnable!=0 && (pos.y<opticalClipY-.002 || (abs(pos.y-opticalClipY)<.075 && abs(unitOr(nor,vec3(0.,1.,0.)).y)>.97)))discard;
+vec3 rgb=albedo*col.rgb; if(tile!=0)rgb*=texture(checker,uvs).rgb;
+vec3 V=unitOr(eye-pos,vec3(0.,0.,1.)),N=unitOr(gl_FrontFacing?nor:-nor,vec3(0.,1.,0.));
+float microOcclusion=1.;
+if(surfaceFlags!=0){
+ // Authored UVs are top-left, like glTF; the first uploaded row is the asset's top row.
+ vec2 uv=vec2(uvs.x,1.-uvs.y);rgb*=texture(mappedColor,uv).rgb;
+ if((surfaceFlags&2)!=0){vec3 p=texture(mappedOrm,uv).rgb;microOcclusion=p.r;roughness=clamp(factorRough*p.g,.04,1.);metallic=p.b;}
+ if((surfaceFlags&4)!=0){
+   // Reconstruct orientation and handedness even on mirrored UV islands. Derivatives of
+   // deformed world positions follow the actual animated mesh, not the bind pose.
+   vec2 a=dFdx(uv),b=dFdy(uv);vec3 x=dFdx(pos),y=dFdy(pos);float det=a.x*b.y-a.y*b.x;
+   if(abs(det)>1.e-12){
+    vec3 T=(x*b.y-y*a.y)/det,B=(y*a.x-x*b.x)/det;T-=N*dot(N,T);
+    if(dot(T,T)>1.e-14&&dot(B,B)>1.e-14){T=normalize(T);B=cross(N,T)*(dot(cross(N,T),B)<0.?-1.:1.);
+     vec3 nTex=texture(mappedNormal,uv).xyz*2.-1.;N=unitOr(mat3(T,B,N)*nTex,N);}
+   }
+ }
+}
+if(surfaceKind==3 || surfaceKind==7 || surfaceKind==8 || surfaceKind==12 || surfaceKind==13 || surfaceKind==14 || surfaceKind==16){
+ if(filmGlass!=0){dst=shadeGlass(rgb,V,N);return;}
+ if(surfaceKind==13){
+  // Cubemap pass has no recursive reflection input. Paint its backing, never
+  // an unbounded recursive view or fictitious transmission through a solid mirror.
+  dst=vec4(clamp(sqrt(max(rgb,0.))*.49+.09,0.,1.),1.);return;
+ }
+ if(opticalClipEnable!=0){
+   // Physical pane in nonrecursive mirror camera: pigment controls approximate normal
+   // transmittance. The already-rendered actual sky, wall or train remains behind it.
+   float mu=max(.14,abs(dot(V,N)));vec3 R=reflect(-V,N);
+   vec3 pigment=clamp(pow(max(rgb,.001),vec3(.45455)),.002,1.);
+   float tint=clamp(1.-dot(pigment,vec3(.24,.60,.16)),0.,1.);
+   float opacity=clamp(.05+1.-exp(-(.12+1.25*tint*tint)/mu),.05,.93);
+   float f=.04+.96*pow(1.-mu,5.);
+   vec3 env=surfaceOn!=0?skySample(R,max(roughness*.8,.3)):vec3(.33,.52,.66);
+   vec3 c=mix(pigment*vec3(.19,.29,.34),env,f);
+   if (surfaceKind==8)c=mix(c,vec3(.59,.72,.88),.26);
+   dst=vec4(c,clamp(opacity+f*(1.-opacity),0.,1.));return;
+ }
+ float fr=pow(1.-clamp(abs(dot(V,N)),0.,1.),3.);
+ vec3 R=reflect(-V,N);float band=pow(0.5+0.5*sin(R.z*15.0+R.x*7.0),14.)*max(.10,R.y);
+ vec2 grid=abs(fract(uvs*vec2(9.,16.))-.5);
+ float lines=smoothstep(.479,.495,max(grid.x,grid.y));
+ vec3 sh=mix(sqrt(max(rgb,0.))*.72,vec3(.75,.88,1.),clamp(fr+band+lines*.13,0.,1.));
+ dst=vec4(sh,clamp(.07+.32*fr+.23*band+.21*lines,.10,.69));return;
+}
+// An authored albedo replaces the legacy turf and fur material-specific color approximations.
+if(surfaceFlags==0 && surfaceKind==4 && surfaceOn!=0){
+ vec2 surfaceUV=pos.xz*.83+pos.yy*.05;
+ vec3 detail=texture(turf,surfaceUV).rgb;
+ float micro=dot(detail,vec3(.26,.61,.13));
+ float macro=aNoise(pos.xz*.51)*.56+aNoise(pos.xz*2.8)*.44;
+ rgb*=mix(.32,1.55,micro)*(.76+macro*.32);
+ rgb*=vec3(.74,.96,.76);
+}else if(surfaceFlags==0 && surfaceKind==4){float q=aNoise(pos.xz*11.)*.46+aNoise(pos.xz*47.)*.25+aNoise(pos.xz*1.3)*.29;rgb*=.62+.69*q;rgb+=vec3(.016,.026,0.)*q;}
+if(surfaceFlags==0 && surfaceKind==6){vec2 f=vec2(pos.y*14.+aNoise(pos.xz*27.)*.47,(pos.x+pos.z)*18.);float n=aNoise(f);rgb*=.64+.43*n+.24*sin(f.y+f.x);}
+vec3 result=(microOcclusion*ambient)*mix(rgb,vec3(0),metallic)+light(sun,sundir,rgb,V,N);
+if(dayOn!=0){float hemi=clamp(.5+.5*N.y,0.,1.);float skyAccess=surfaceFlags!=0?authoredSky:(uvs.x< -100.?clamp(-128.-uvs.x,0.,1.):1.);
+ // The ray-baked channel modulates only the diffuse environment, not direct lights,
+ // Fresnel, emission, or alpha. Remaining radiance approximates secondary bounce.
+ vec3 irradiance=(microOcclusion*ambient)*mix(dayGround,daySky,hemi)*mix(vec3(.16,.20,.28),vec3(1.),skyAccess);
+if(roomBounce>0. && roomProbeOn!=0 && ceramicRoomRadius>.01 && metallic<1.){
+ // Approximate one diffuse bounce from the ACTUAL room capture already used for the
+ // clearcoat lobe. Four ring samples + a centre sample in a cosine-weighted hemisphere;
+ // angular cells are prefiltered, not sharp reflected pictures painted on geometry.
+ // Alpha coverage distinguishes geometry hits from the sky and is integrated separately.
+ vec3 offset=pos-ceramicRoomCenter;float rad=ceramicRoomRadius,rel=length(offset)/rad;
+ if(rel<1.){
+  vec3 T=normalize(cross(abs(N.y)<.95?vec3(0,1,0):vec3(0,0,1),N));vec3 B=cross(N,T);
+  vec3 gained=vec3(0.);float occupancy=0.;
+  for(int i=0;i<5;i++){vec3 D=N;float wt=.28;
+    if(i>0){vec3 axis=i==1?T:i==2?-T:i==3?B:-B;D=.607*N+.795*axis;wt=.18;}
+    float b=dot(offset,D);float reach=-b+sqrt(max(.0001,b*b+rad*rad-dot(offset,offset)));
+    vec4 cell=textureLod(reflectedRoom,normalize(offset+D*reach),4.65);
+    if(cell.a<.0001)continue;vec3 z=clamp(cell.rgb/cell.a,0.,1.);
+    vec3 y=mix(z/12.92,pow((z+.055)/1.055,vec3(2.4)),step(vec3(.04045),z));
+    vec3 qa=2.51-2.43*y,qb=.03-.59*y;
+    vec3 radiance=clamp((-qb+sqrt(qb*qb+.56*qa*y))/(2.*qa*max(.01,localExposure)),0.,2.5);
+    gained+=wt*cell.a*radiance;occupancy+=wt*cell.a;
+  }
+  // Replace occupied fraction of chosen numeric ambience; no additional unbounded
+  // photon multiplier. Smooth falloff into ordinary lighting at the region boundary.
+  irradiance+=roomBounce*(1.-smoothstep(.6,1.,rel))*sqrt(max(0.,skyAccess))*(gained-occupancy*irradiance);
+ }
+}
+if(incidentWater!=0 && inMedium(pos)){
+ // A bounded exhibit is lit mainly from above. Gross hemispheric diffuse lighting
+ // on the belly is lower than on upper normals, but there is still blue-green
+ // return from the actual water column. The floor never becomes a white light.
+ vec3 overhead=lightWaterPath(pos,pos+vec3(0.,75.,0.));
+ float skyFacing=smoothstep(-.8,.75,N.y);
+ irradiance=irradiance*overhead*mix(.18,1.,skyFacing)+
+   (1.-skyFacing)*vec3(.008,.041,.056)*(vec3(1.)-overhead);
+}
+result=irradiance*mix(rgb,vec3(0),metallic)+sunVisible(pos,N,sundir)*light(sun*lightWaterPath(pos,pos-80.*sundir),sundir,rgb,V,N);
+if(stripCount>0)result+=stripLighting(pos,V,N,rgb,roughness,metallic);}
+if(surfaceKind==9 && dayOn!=0){
+ // Separated leaf-scale and crown-scale response. Do not use this lobe for bark, flowers, turf or buildings.
+ float sunN=dot(N,-sundir);float T=.5+.5*sunN;float vis=sunVisible(pos,N,sundir);
+ float group=.62+.38*aNoise(pos.xz*1.9+pos.y*.38);float f=pow(1.-clamp(dot(V,N),0.,1.),4.);
+ vec2 grain=pos.xz*168.+pos.xy*107.;float footprint=max(length(dFdx(grain)),length(dFdy(grain)));
+ float micro=mix(1.,.84+.27*aNoise(grain),1.-smoothstep(.36,1.6,footprint));
+ // Sky fill under the crown is dark, not black: transmitted light depends on sun/cloud occlusion.
+ vec3 C=max(rgb,vec3(.0001));vec3 thin=pow(C,vec3(.74))*vec3(1.06,1.09,.71);
+ result=(result*(.93+.14*T)+thin*(.14+.34*vis)*(.48+.52*(1.-T))*group+vec3(.045,.064,.025)*f*vis)*micro;
+}
+if(surfaceKind==17){
+  // Thin, opaque-fiber paper: reflect front incident light; a bounded part of light
+  // arriving on the back is diffusely transmitted. Wood, people and objects still occlude it.
+  vec3 n=normalize(gl_FrontFacing?nor:-nor);
+  vec3 base=result;
+  float nv=.60+.40*clamp(abs(dot(V,n)),0.,1.);
+  vec3 incident=vec3(0.);
+  for(int k=0;k<min(localLightCount,4);k++){
+    vec3 d=localPosition[k]-pos;float len=length(d),reach=localParams[k].x;
+    if(len<.03||len>=reach)continue;
+    float back=max(0.,dot(-n,d/len));float attenuation=pow(1.-len*len/(reach*reach),2.)/(1.+.48*len*len);
+    incident+=localColor[k]*localParams[k].y*attenuation*back;
+  }
+  if(stripCount>0)incident+=stripLighting(pos,V,-n,vec3(1.),1.,0.);
+  // For direct solar visibility sample the backside just outside this thin surface.
+  if(dayOn!=0)incident+=sun*.37*max(0.,dot(-n,-sundir))*sunVisible(pos-n*.026,-n,sundir);
+  result=base+sqrt(clamp(rgb,0.,1.))*incident*vec3(.68,.65,.60)*nv;
+ }
+ if(withRim!=0)result+=light(rim,rimdir,rgb,V,N);result+=emissive;
+if(localLightCount>0)result+=localLighting(pos,V,N,rgb,roughness,metallic);
+result=air_light(result,pos,N,V,roughness,(surfaceKind==1||surfaceKind==10||surfaceKind==15) && col.a>=1.,surfaceKind==2);
+if((surfaceKind==10||surfaceKind==15) && dayOn!=0){
+ vec3 uncoated=result;
+ // Bounded two-lobe nacre approximation under a smooth dielectric coat. The environment
+ // rotates with the actual sky map, and the punctual lobe is occluded by the sun map.
+ vec3 R=reflect(-V,N),L=-sundir,H=unitOr(V+L,N);
+ float nv=max(0.,dot(V,N)),nl=max(0.,dot(N,L)),hv=max(0.,dot(H,V)),nh=max(0.,dot(H,N));
+ float wrap=.5+.5*N.y, rim=pow(1.-nv,4.6);
+ float coatR=clamp(roughness*.76,.065,.42),vis=sunVisible(pos,N,sundir);
+ vec3 ambientSky=surfaceOn!=0?pow(max(skySample(R,.7+4.*coatR),0.),vec3(2.2)):ambient;
+ vec3 groundRadiance=ambient*(dayGround*.33+vec3(.035,.061,.048));
+ vec3 env=mix(groundRadiance,ambientSky,smoothstep(-.22,.20,R.y));
+ // First-bounce architectural reflection for a bounded room: project the world-space
+ // reflection ray onto an approximate spherical enclosure instead of treating pillars at
+ // different positions as if they were at the cube camera. Mips represent the broad
+ // clearcoat lobe. Geometry coverage is premultiplied by the rasterized cube; open sky
+ // fades continuously back to the existing full-scene illumination outside the room.
+ if(roomProbeOn!=0 && ceramicRoomRadius>.01){
+   vec3 offset=pos-ceramicRoomCenter;float radius=ceramicRoomRadius;
+   float rel=length(offset)/radius;
+   if(rel<1.){
+     float b=dot(offset,R);float d=-b+sqrt(max(.00001,b*b+radius*radius-dot(offset,offset)));
+     vec3 projected=normalize(offset+R*d);
+     vec4 room=textureLod(reflectedRoom,projected,min(6.5,1.0+5.1*coatR));
+     if(room.a>.001){
+       // The room atlas contains already tone-mapped sRGB scene geometry. Invert the
+       // engine's same filmic shoulder instead of tone-mapping captured pixels twice.
+       vec3 z=clamp(room.rgb/room.a,0.,1.);vec3 y=mix(z/12.92,pow((z+.055)/1.055,vec3(2.4)),step(vec3(.04045),z));
+       vec3 qa=2.51-2.43*y,qb=.03-.59*y;
+       vec3 radiance=clamp((-qb+sqrt(qb*qb+.56*qa*y))/(2.*qa*max(.01,localExposure)),0.,4.);
+       env=mix(env,radiance,room.a*(1.-smoothstep(.54,1.,rel)));
+     }
+   }
+ }
+ // Broad, mildly chromatic nacre response plus physically plausible white first-surface Fresnel.
+ vec3 nacre=mix(vec3(.80,.88,1.12),vec3(1.12,.84,1.0),smoothstep(.18,.9,1.-hv));
+ float body=.125+.32*pow(1.-nv,2.4);float coat=.046+.954*rim;
+ float wide=pow(nh,mix(14.,61.,1.-roughness))*.26;
+ float tiny=pow(nh,clamp(2./(coatR*coatR)-2.,26.,420.))*(.28+.6*pow(1.-hv,4.));
+ result=result*(.86-.24*rim)+env*(body*nacre+coat)+sun*vis*nl*(wide*nacre+tiny);
+ if(stripCount>0)result+=.56*stripLighting(pos,V,N,vec3(.72,.82,1.),coatR,.28);
+ if(surfaceKind==15)result=mix(uncoated,result,.55);
+}
+if(surfaceKind==5 && !inMedium(pos)){vec2 p=pos.xz*3.+pos.xy*.52;float v=sin(1.9*p.x+sin(p.y*3.+storyTime))+sin(2.2*p.y+cos(p.x*1.8-storyTime*.9));float bright=pow(max(0.,1.-abs(v)),6.);result+=vec3(.055,.45,.62)*(.32+.54*bright);}
+if(surfaceOn!=0 && (surfaceKind==1||surfaceKind==2) && roughness<.72){
+ vec3 rr=reflect(-V,N); vec3 e=skySample(rr,roughness*6.);
+ vec3 elin=pow(max(e,0.),vec3(2.2));
+ float fres=.025+.975*pow(1.-clamp(dot(V,N),0.,1.),5.);
+ result+=elin*mix(.12,.49,float(surfaceKind==2))*(1.-roughness*.7)*(.22+fres*.78)*smoothstep(-.22,.23,rr.y);
+}
+if(surfaceKind==5 && inMedium(pos)){
+  float h=clamp((pos.y-tankMin.y)/(tankMax.y-tankMin.y),0.,1.);
+  bool bed=abs(N.y)>.7;float y=max(0.,tankMax.y-pos.y);
+  vec2 texcoord=bed?pos.xz*.84:vec2(pos.z*.84+y*.13,pos.y*1.57+pos.z*.05);
+  float web=min(4.,tankWeb(texcoord,storyTime*4.7));float upper=pow(h,2.8);
+  vec3 substrate=bed?vec3(.096,.34,.39):mix(vec3(.001,.226,.62),vec3(.053,1.52,2.05),upper);
+  float noiseBand=.8+.20*aNoise(vec2(pos.z*.68,pos.y*.55));
+  result=substrate*(noiseBand+(.06+upper*.75+float(bed)*.42)*max(0.,web-.65));
+  if(bed && h>.83){
+    // Authored ceiling-level interface. Camera-to-surface ray travels from water to air:
+    // beyond the critical angle it reflects the tank; within it we transmit the sky above.
+    vec2 g=pos.xz;float t=storyTime;
+    vec2 grad=vec2(.038*cos(2.3*g.x+1.6*g.y+t*1.22)+.057*cos(-3.*g.x+2.4*g.y-t*.93),.071*sin(3.2*g.y+.71*g.x-t*1.54)+.042*sin(3.7*g.x+1.8*g.y+t*.87));
+    vec3 inward=normalize(vec3(grad.x,-1.,grad.y));
+    vec3 leaving=refract(-V,inward,1.333);float disc=length(leaving);
+    float fres=.02037+.97963*pow(1.-clamp(dot(inward,V),0.,1.),5.);
+    vec3 body=mix(vec3(.003,.31,.42),vec3(.28,.90,1.02),smoothstep(.38,1.28,web));
+    vec3 overhead=vec3(.80,.89,1.02);
+    if(surfaceOn!=0 && disc>.01)overhead=.56+.65*pow(max(skySample(leaving,1.0),.0),vec3(2.2));
+    result=mix(body,overhead,(1.-fres)*smoothstep(.01,.12,disc));
+    result+=vec3(.14,.25,.27)*max(0.,web-1.1);
+  }
+ }
+if(incidentWater!=0 && inMedium(pos) && surfaceKind!=5 && col.a>.96){
+   // Finite cone skylight entering the aquarium top. For a receiver below water,
+   // Snell's law maps the exterior direction onto the actual upper water surface.
+   float depth=max(0.,tankMax.y-pos.y);
+   vec3 skyDir=unitOr(-sundir+vec3(0.,1.20,0.),vec3(0.,1.,0.));
+   vec3 inside=unitOr(-refract(-skyDir,vec3(0.,1.,0.),1./1.333),vec3(0.,1.,0.));
+   vec3 top=pos+inside*(depth/max(.43,inside.y));
+   vec2 margin=min(top.xz-tankMin.xz,tankMax.xz-top.xz);
+   float aperture=smoothstep(-.06,.18,min(margin.x,margin.y));
+   vec2 uv=top.xz*1.19;float flux=tankWeb(uv+vec2(.145,-.21)*depth,storyTime*3.85);
+   // Focus only the resolved glint and dissipate it with depth; never make a
+   // uniform white underside or emit light from an animal. Black remains black.
+   float entering=max(0.,dot(N,inside));vec3 trans=exp(-depth*vec3(.32,.173,.128));
+   float fold=smoothstep(.86,2.35,flux);
+   float reflectedSky=.62+.38*clamp(inside.y,0.,1.);
+   // Radiant energy is set by the actual daylight field, not a lamp hidden in
+   // this object. Spectral absorption through clear water remains stronger for red.
+   float dayEnergy=clamp(dot(sun,vec3(.2126,.7152,.0722)),0.,5.);
+   float finiteSource=.28+.72*sqrt(clamp(skyDir.y,0.,1.));
+   vec3 incoming=vec3(.95,1.12,1.18)*reflectedSky*trans*aperture*entering*(.43+1.90*fold)*dayEnergy*finiteSource;
+   // A damp receiver with some polish has a broad first-surface highlight.
+   // Matte rock/fabric (roughness near one) does not acquire the same glancing stripe.
+   vec3 h=unitOr(inside+V,N);float wet=pow(clamp(dot(N,h),0.,1.),mix(43.,10.,roughness));
+   float causticGlint=wet*pow(1.-clamp(roughness,0.,1.),2.)*aperture*entering*dayEnergy*(.045+.52*fold);
+   result+=vec3(.88,1.,1.07)*trans*causticGlint;
+   result+=rgb*incoming;
+ }
+ if(tankOn!=0)result=tankMedium(result,pos);
+if(localExposure!=1.)result*=localExposure;
+result=clamp(result*(2.51*result+.03)/(result*(2.43*result+.59)+.14),0.,1.);
+vec3 encoded=mix(result*12.92,1.055*pow(result,vec3(1./2.4))-.055,step(vec3(.0031308),result));
+if(dayOn!=0 && dayAir.x>0.){if(any(notEqual(airScatter,vec3(0.))))encoded=litAerial(encoded,pos);else encoded=mix(dayHaze,encoded,exp(-dayAir.x*max(0.,length(eye-pos)-dayAir.y)));}
+// General near-plane opaque lacquer, driven by geometry and roughness, using the same
+// reflected camera as water. Only near-coplanar dry receivers get this approximation.
+if(coatingOn!=0 && (surfaceKind==1||surfaceKind==2||surfaceKind==10||surfaceKind==15) && roughness<.74 && N.y>.87){
+ float nearPlane=(1.-smoothstep(.07,.28,abs(pos.y-coatFrame.z)))*smoothstep(.87,.995,N.y);
+ float lod=clamp(log2(1.+min(coatFrame.x,coatFrame.y)*roughness*roughness*.36),0.,6.);
+ vec2 muv=gl_FragCoord.xy/coatFrame.xy;muv.x=1.-muv.x;
+ // Subtle orange-peel variation fixed in world space, not screen-space noise.
+ float warp=.012*(1.-roughness)*smoothstep(.99,1.,N.y);
+ vec2 tile=pos.xz*vec2(.96,.70);
+ vec2 orangePeel=vec2(aNoise(tile*4.9)-.5,aNoise(tile.yx*5.3+31.)-.5);
+ vec4 scene=textureLod(coatedWorld,muv+warp*orangePeel,lod);
+ float satin=aNoise(tile*2.9)*.7+.3*aNoise(tile*14.7);
+ encoded*=mix(.91,1.025,satin);
+ vec3 reflected=scene.rgb+(1.-scene.a)*(surfaceOn!=0?skySample(reflect(-V,N),lod):vec3(.46,.61,.77));
+ float fr=pow(1.-clamp(dot(V,N),0.,1.),4.);
+ float reflectance=clamp(coatAmount*nearPlane*(.14+.50*metallic+.42*fr)*(1.-.35*roughness),0.,.91);
+ if(surfaceKind==15){
+   // A clear lacquer over a porous porcelain substrate. Capture geometry, not an
+   // artist-painted broad band. Grazing rays retain more of the reflected room.
+   float v=1.-clamp(dot(V,N),0.,1.);
+   float coverage=clamp(coatAmount*nearPlane,0.,1.);
+   float fresnel=.055+.945*pow(v,3.15);
+   float roughFall=1.-.49*roughness;
+   reflectance=clamp(coverage*(.18+.64*fresnel)*roughFall,0.,.88);
+   // The thin wet layer reduces diffuse substrate scattering before this reflection.
+   // Wavelength dependence of the glaze is restrained and configurable via true tint.
+   encoded*=mix(vec3(1.),vec3(.94,.96,.99),coverage*(.48+.52*v));
+ }
+ // Blend in approximately linear display radiance; captured environment is tone-mapped once.
+ encoded=pow(mix(pow(max(encoded,0.),vec3(2.2)),pow(max(reflected,0.),vec3(2.2)),reflectance),vec3(1./2.2));
+}dst=vec4(encoded,col.a);}"#;
+fn linear(c:u8)->f32{let v=c as f32/255.0;if v<0.04045{v/12.92}else{((v+0.055)/1.055).powf(2.4)}}
+fn color(c:Rgb,intensity:f32)->V3{[linear(c[0])*intensity,linear(c[1])*intensity,linear(c[2])*intensity]}
+type M4=[f32;16];
+fn mul(a:&M4,b:&M4)->M4{let mut r=[0.0;16];for j in 0..4{for i in 0..4{r[4*j+i]=a[i]*b[4*j]+a[4+i]*b[4*j+1]+a[8+i]*b[4*j+2]+a[12+i]*b[4*j+3];}}r}
+fn vp(c:&PlayerCamera,w:u32,h:u32)->M4{
+    let (f,s,u)=sky::basis(c);
+    let v=[s[0],u[0],-f[0],0.0,s[1],u[1],-f[1],0.0,s[2],u[2],-f[2],0.0,-dot(c.eye,s),-dot(c.eye,u),dot(c.eye,f),1.0];
+    let k=1.0/(c.fov_deg.to_radians()*0.5).tan();let n=0.04;let z=c.far_m;
+    let p=[k/(w as f32/h as f32),0.0,0.0,0.0,0.0,k,0.0,0.0,0.0,0.0,(z+n)/(n-z),-1.0,0.0,0.0,2.0*z*n/(n-z),0.0];mul(&p,&v)
+}
+fn model(s:&Shape)->M4{
+    let [x,y,z,w]=s.rotation;let a=s.size[0]*0.5;let b=s.size[1]*0.5;let c=s.size[2]*0.5;
+    [(1.0-2.0*(y*y+z*z))*a,2.0*(x*y+w*z)*a,2.0*(x*z-w*y)*a,0.0,
+      2.0*(x*y-w*z)*b,(1.0-2.0*(x*x+z*z))*b,2.0*(y*z+w*x)*b,0.0,
+      2.0*(x*z+w*y)*c,2.0*(y*z-w*x)*c,(1.0-2.0*(x*x+y*y))*c,0.0,s.center[0],s.center[1],s.center[2],1.0]
+}
+pub(crate) const MAX_INSTANCES:usize=32;
+const IDENTITY_AIR:&str="vec3 air_light(vec3 c,vec3 pos,vec3 n,vec3 v,float rough,bool receives,bool reflects){return c;}";
+// One location set per program; locs never cross contexts or relinks.
+struct WorldProgram{p:Program,atmospheric:bool,map_flags:i32,model:i32,albedo:i32,emissive:i32,tile:i32,surface:i32,metal:i32,rough:i32,air:WorldAirLoc,local:LocalLoc}
+impl WorldProgram{
+    fn link(vs:&str,instanced:bool,atmospheric:bool)->Result<Self,String>{
+        let fs=FS.replace("/* WORLD_ATMOSPHERE */",if atmospheric{sky::WORLD_AIR_GLSL}else{IDENTITY_AIR})
+            .replace("/* WORLD_LOCAL_LIGHTS */",authored_lighting::GLSL).replace("/* DAYLIGHT */",&format!("{}{}",crate::daylight::VISIBILITY_GLSL,crate::daylight::SURFACE_GLSL.replace("sum+=power*stripColor[i]","sum+=fixtureV(p,4+i)*power*stripColor[i]")));
+        let vs=vs.replace("/* PLANT_WIND */",WIND_GLSL);let p=Program::link(&vs,&fs,"world shader: ","world program: ")?;
+        unsafe{let b=glGetUniformBlockIndex(p.0,b"StaticLampVisibility\0".as_ptr().cast());if b!=u32::MAX{glUniformBlockBinding(p.0,b,4);}}
+        let model=p.loc(if instanced{"models[0]"}else{"model"});
+        if model<0 || p.loc("viewproj")<0{return Err("linked world program lacks its required transform".into())}
+        Ok(Self{atmospheric,map_flags:p.loc("surfaceFlags"),model,albedo:p.loc("albedo"),
+            emissive:p.loc("emissive"),tile:p.loc("tile"),surface:p.loc("surfaceKind"),metal:p.loc("factorMetal"),
+            rough:p.loc("factorRough"),air:WorldAirLoc::new(&p),local:LocalLoc::new(&p)?,p})
+    }
+    fn bind(&self){unsafe{glUseProgram(self.p.0);}}
+    fn frame(&self,c:&PlayerCamera,view:&M4,lighting:Option<LightingPreset>){
+        self.bind();self.p.matrix("viewproj",view);self.p.scalar("cameraFarM",c.far_m);self.p.v3("eye",c.eye);self.p.integer("checker",0);self.p.integer("mappedColor",1);self.p.integer("mappedOrm",2);self.p.integer("mappedNormal",3);
+        match lighting {
+            Some(l)=>{self.p.v3("ambient",color(l.ambient_color,l.ambient_intensity));self.p.v3("sun",color(l.sun_color,l.sun_intensity));
+                self.p.v3("sundir",direction(l.sun_dir));self.p.v3("rim",color(l.rim_color,l.rim_intensity));
+                self.p.v3("rimdir",direction(l.rim_dir));self.p.integer("withRim",1);}
+            None=>{self.p.v3("ambient",[0.65;3]);self.p.v3("sun",[2.0;3]);self.p.v3("sundir",direction([-0.55,-1.0,-0.7]));self.p.integer("withRim",0);}
+        }
+    }
+    fn material(&self,s:&Shape,rough:f32,metal:f32){
+        let c=color(s.color,1.0);let e=if s.material==Material::Glow{c}else{[0.;3]};
+        unsafe{glUniform3f(self.albedo,c[0],c[1],c[2]);glUniform3f(self.emissive,e[0],e[1],e[2]);
+            glUniform1i(self.tile,(s.material==Material::Tile) as i32);
+            glUniform1i(self.surface,match s.material{Material::Matte|Material::Tile=>1,Material::Metal=>2,Material::Glass|Material::FilteredGlass=>3,Material::FrostedGlass=>12,Material::WetPorcelain=>15,Material::CoatedMirror=>13,Material::SilverGlass=>14,Material::LaminatedGlazing=>16,Material::PaperScreen=>17,Material::LowEGlass=>7,Material::OpalGlass=>8,Material::Grass=>4,Material::Caustic=>5,Material::Fur=>6,Material::Foliage=>9,Material::WindBlades=>11,Material::Pearl=>10,_=>0});
+            glUniform1f(self.metal,metal);glUniform1f(self.rough,rough);}
+    }
+}
+fn direction(v:V3)->V3{let q=dot(v,v);if q.is_finite() && q>1e-12{norm(v)}else{[0.,-1.,0.]}}
+type Planes=[[f32;4];6];
+fn planes(v:&M4)->Planes{let mut p=[[0.;4];6];for i in 0..6{let a=i/2;let sign=if i%2==0{1.}else{-1.};
+    for j in 0..4{p[i][j]=v[j*4+3]+sign*v[j*4+a];}}p}
+struct MapGpu{source:std::sync::Arc<meshes::SurfaceMaps>,color:Texture,orm:Option<Texture>,normal:Option<Texture>}
+fn map_texture(bytes:&[u8],src:&meshes::SurfaceMaps,srgb:bool)->Result<Texture,String>{
+ let t=Texture::new()?;let mut pixels=Vec::with_capacity(bytes.len()/3*4);
+ for p in bytes.chunks_exact(3){pixels.extend_from_slice(&[p[0],p[1],p[2],255]);}
+ unsafe{glActiveTexture(TEX0+1);glBindTexture(TEX,t.0);
+ let wrap=if src.clamp{0x812f}else{0x2901};glTexParameteri(TEX,0x2802,wrap);glTexParameteri(TEX,0x2803,wrap);
+ glTexParameteri(TEX,0x2801,0x2703);glTexParameteri(TEX,0x2800,0x2601);
+ glTexImage2D(TEX,0,if srgb{0x8c43}else{0x8058},i32::from(src.width),i32::from(src.height),0,0x1908,BYTE,pixels.as_ptr().cast());
+ glGenerateMipmap(TEX);glBindTexture(TEX,0);glActiveTexture(TEX0);if glGetError()!=0{return Err("authored material texture upload failed".into())}}
+ Ok(t)
+}
+pub struct WorldPass {vis_buffer:Buffer,vis_cache:Option<std::sync::Arc<[u8]>>,maps:std::collections::BTreeMap<u8,MapGpu>,one:WorldProgram,many:Option<(WorldProgram,DrawInstances)>,checker:Texture,frustum:Planes}
+pub struct Model{map_slot:Option<u8>,vao:Vao,_vertices:Buffer,_indices:Buffer,count:i32,gpu_bytes:usize,local:Bounds}
+impl Model{
+ pub(super) fn draw_shadow(&self,s:&Shape,loc:i32){let tr=model(s);unsafe{glUniformMatrix4fv(loc,1,0,tr.as_ptr());glBindVertexArray(self.vao.0);glDrawElements(TRI,self.count,0x1405,null());}}
+    pub fn new(kind:MeshKind,art:Option<&ImportedArt>,authored:&[CpuMesh])->Result<Self,String>{
+        let m=match kind{MeshKind::Box=>meshes::cube(),MeshKind::Sphere=>meshes::sphere(),MeshKind::Ring=>meshes::ring(),
+            MeshKind::Bevel=>meshes::bevel(),MeshKind::Bell=>meshes::bell(),MeshKind::Spindle=>meshes::spindle(),MeshKind::Crescent=>meshes::crescent(),
+            MeshKind::Tube=>meshes::tube(),MeshKind::Arc=>meshes::arc(),MeshKind::Vault=>meshes::vault(),MeshKind::Dome=>meshes::legacy_dome(),MeshKind::RefinedDome=>meshes::dome(),MeshKind::Meadow=>meshes::legacy_meadow(),MeshKind::RefinedMeadow=>meshes::meadow(),MeshKind::LeafCluster=>meshes::leaves(),MeshKind::Span=>meshes::legacy_span(),MeshKind::RefinedSpan=>meshes::span(),MeshKind::YColumn=>meshes::y_column(),MeshKind::TrainNose=>meshes::legacy_train_nose(),MeshKind::RefinedTrainNose=>meshes::train_nose(),
+            MeshKind::Authored(i)=>authored.get(i as usize).ok_or("unresolved authored mesh")?.clone(),
+            MeshKind::Lamp(i)=>art.ok_or("unresolved lamp pose")?.lamp(i as usize)?,
+            MeshKind::Stack(i)=>art.ok_or("unresolved sprite layer")?.garden(i as usize)?};
+        Self::upload(m)
+    }
+    pub fn new_mote()->Result<Self,String>{Self::upload(meshes::mote())}
+    pub fn gpu_bytes(&self)->usize{self.gpu_bytes}
+    fn upload(m:CpuMesh)->Result<Self,String>{
+        if m.normal.len()!=m.pos.len() || m.ix.iter().any(|&i|(i as usize)>=m.pos.len()){return Err("invalid world mesh index/normal data".into())}
+        // Standard OpenGL value for a disabled float attribute is zero. Store sky occlusion so no sky8 needs no extra byte lane.
+        let mapped=m.surface.is_some()&&!m.sky8.is_empty();let width=if mapped{13}else{12};let floats=m.pos.len().checked_mul(width).ok_or("mesh too large")?;
+        let vb=floats.checked_mul(4).ok_or("mesh too large")?;let ib=m.ix.len().checked_mul(4).ok_or("mesh too large")?;
+        let n=i32::try_from(m.ix.len()).map_err(|_|"mesh count too large")?;
+        let vsize=isize::try_from(vb).map_err(|_|"vertex upload too large")?;let isize_=isize::try_from(ib).map_err(|_|"index upload too large")?;
+        let gpu_bytes=vb.checked_add(ib).ok_or("mesh too large")?;
+        let mut bytes=Vec::<f32>::with_capacity(floats);
+        for i in 0..m.pos.len(){
+            bytes.extend_from_slice(&m.pos[i]);bytes.extend_from_slice(&m.normal[i]);
+            bytes.extend_from_slice(m.uv.get(i).unwrap_or(&[0.0,0.0]));
+            let pixel=m.color.get(i).copied().unwrap_or([255;4]);
+            bytes.extend_from_slice(&[linear(pixel[0]),linear(pixel[1]),linear(pixel[2]),pixel[3] as f32/255.0]);if mapped{bytes.push((255-m.sky8[i]) as f32/255.0);}
+        }
+        let vao=Vao::new()?;let vertices=Buffer::new()?;let indices=Buffer::new()?;
+        unsafe{
+            glBindVertexArray(vao.0);glBindBuffer(0x8892,vertices.0);
+            glBufferData(0x8892,vsize,bytes.as_ptr().cast(),0x88e4);
+            glBindBuffer(0x8893,indices.0);glBufferData(0x8893,isize_,m.ix.as_ptr().cast(),0x88e4);
+            for (i,n,offset) in [(0,3,0usize),(1,3,12),(2,2,24),(3,4,32)]{
+                glEnableVertexAttribArray(i);glVertexAttribPointer(i,n,FLOAT,0,(width*4) as i32,offset as *const c_void);
+            }
+            if mapped{glEnableVertexAttribArray(4);glVertexAttribPointer(4,1,FLOAT,0,52,48usize as *const c_void);}
+            glBindVertexArray(0);glBindBuffer(0x8892,0);
+            if glGetError()!=0{return Err("world mesh upload failed".into())}
+        }
+        Ok(Self{map_slot:m.surface.as_ref().map(|x|x.0),vao,_vertices:vertices,_indices:indices,count:n,gpu_bytes,local:Bounds::from_points(&m.pos)})
+    }
+}
+/// Packed maps are decoded only from the admitted release resources. No image
+/// decoders, network, scene paths or runtime search. GL owns two bounded textures.
+pub(crate) fn pinned_surface_maps(raw:[&[u8];2])->Result<[Texture;2],String>{
+    let out=[Texture::new()?,Texture::new()?];
+    unsafe{
+        for (i,(w,h)) in [(2048,512),(512,512)].into_iter().enumerate(){
+            if raw[i].len()!=3*w*h{return Err(format!("invalid pinned surface image {i}"))}
+            glActiveTexture(TEX0+8+i as u32);glBindTexture(TEX,out[i].0);
+            glTexParameteri(TEX,0x2802,0x2901);glTexParameteri(TEX,0x2803,if i==0{0x812f}else{0x2901});
+            glTexParameteri(TEX,0x2801,0x2703);glTexParameteri(TEX,0x2800,0x2601);
+            glTexImage2D(TEX,0,0x8051,w as i32,h as i32,0,0x1907,BYTE,raw[i].as_ptr().cast());
+            glGenerateMipmap(TEX);
+            if glGetError()!=0{glActiveTexture(TEX0);return Err("pinned surface upload failed".into())}
+        }glActiveTexture(TEX0);
+    }Ok(out)
+}
+impl WorldPass{
+    pub fn replace_maps(&mut self,ms:&[CpuMesh])->Result<(),String>{
+       use std::{collections::BTreeMap,sync::Arc};let mut wanted=BTreeMap::new();let mut total=0usize;
+       for m in ms{if let Some((id,s))=&m.surface{
+        if *id>=8{return Err("invalid material slot".into())}
+        if let Some(old)=wanted.get(id){if *old!=s{return Err("conflicting material slots".into())}}else{
+          total+=s.byte_len().ok_or("invalid authored texture")?;if total>8*1024*1024{return Err("authored texture budget exceeded".into())}wanted.insert(*id,s);}
+       }}
+       let mut staged=BTreeMap::new();for (i,s) in &wanted{
+        if self.maps.get(i).is_some_and(|a|a.source.as_ref()==s.as_ref()){continue}
+        staged.insert(*i,MapGpu{color:map_texture(&s.albedo,s,true)?,orm:s.orm.as_deref().map(|x|map_texture(x,s,false)).transpose()?,
+         normal:s.normal.as_deref().map(|x|map_texture(x,s,false)).transpose()?,source:Arc::clone(s)});
+       }
+       self.maps.retain(|i,_|wanted.contains_key(i));self.maps.append(&mut staged);Ok(())
+    }
+    fn bind_map(&self,p:&WorldProgram,m:&Model){
+       let opt=m.map_slot.and_then(|i|self.maps.get(&i));
+       let flags=opt.map_or(0,|m|1+2*(m.orm.is_some()as i32)+4*(m.normal.is_some()as i32));
+       unsafe{glUniform1i(p.map_flags,flags);if let Some(m)=opt{
+         for (i,t) in [Some(&m.color),m.orm.as_ref(),m.normal.as_ref()].iter().enumerate(){if let Some(t)=t{glActiveTexture(TEX0+1+i as u32);glBindTexture(TEX,t.0);}}
+         glActiveTexture(TEX0);
+       }}
+    }
+    pub fn visibility_field(&mut self,v:Option<&([f32;6],std::sync::Arc<[u8]>)>)->Result<(),String>{
+ let mut b=[0.;6];if let Some((bounds,bytes))=v{b=*bounds;if !self.vis_cache.as_ref().is_some_and(|cached|std::sync::Arc::ptr_eq(cached,bytes)){let mut cpu=vec![0xffffffffu32;960*4];for(i,q)in bytes.chunks_exact(12).enumerate(){for k in 0..3{let j=k*4;cpu[i*4+k]=u32::from_le_bytes([q[j],q[j+1],q[j+2],q[j+3]]);}}unsafe{glBindBuffer(0x8A11,self.vis_buffer.0);glBufferData(0x8A11,960*16,cpu.as_ptr().cast(),0x88E8);glBindBuffer(0x8A11,0);}self.vis_cache=Some(bytes.clone());}}
+ unsafe{glBindBufferBase(0x8A11,4,self.vis_buffer.0);}let set=|p:&WorldProgram|{p.bind();p.p.integer("directFieldOn",i32::from(v.is_some()));p.p.v3("directMin",[b[0],b[1],b[2]]);p.p.v3("directMax",[b[3],b[4],b[5]]);};if let Some((p,_))=&self.many{set(p)}set(&self.one);if unsafe{glGetError()}!=0{return Err("finite-light visibility upload failed".into());}Ok(())}
+    pub fn surface_maps(&self,yaw:Option<f32>,response:[f32;3],scatter:[f32;3],cell:Option<[f32;8]>){
+        let set=|p:&WorldProgram|{p.bind();p.p.v3("skyResponse",response);p.p.v3("airScatter",scatter);let v=cell.unwrap_or([0.;8]);p.p.v3("scatterMin",[v[0],v[1],v[2]]);p.p.v3("scatterMax",[v[3],v[4],v[5]]);p.p.v3("scatterDensity",[v[6],v[7],0.]);p.p.integer("surfaceOn",yaw.is_some() as i32);p.p.integer("envSky",8);p.p.integer("turf",9);unsafe{glUniform1f(p.p.loc("skyYaw"),yaw.unwrap_or(0.).to_radians());}};
+        if let Some((p,_))=&self.many{set(p);}set(&self.one);
+    }
+    pub fn new(instanced:Option<DrawInstances>)->Result<Self,String>{
+        let one=WorldProgram::link(VS,false,true).or_else(|_|WorldProgram::link(VS,false,false))?;
+        let many=instanced.and_then(|draw|{
+            let vs=VS.replacen("#version 330 core","#version 330 core\n#define INSTANCES 1",1);
+            WorldProgram::link(&vs,true,one.atmospheric).ok().map(|p|(p,draw))
+        });
+        let checker=Texture::new()?;let mut rgb=[0u8;8*8*3];
+        for i in 0..64{let srgb=if (i/8+i%8)%2==0{255}else{116};let v=(255.0*linear(srgb)) as u8;
+            rgb[3*i]=v;rgb[3*i+1]=v;rgb[3*i+2]=v;}
+        unsafe{glActiveTexture(TEX0);glBindTexture(TEX,checker.0);nearest();
+            glTexImage2D(TEX,0,0x8051,8,8,0,0x1907,BYTE,rgb.as_ptr().cast());glBindTexture(TEX,0);
+            if glGetError()!=0{return Err("checker upload failed".into())}}
+        let vis_buffer=Buffer::new()?;unsafe{glBindBuffer(0x8A11,vis_buffer.0);glBufferData(0x8A11,960*16,std::ptr::null(),0x88E8);glBindBufferBase(0x8A11,4,vis_buffer.0);glBindBuffer(0x8A11,0);if glGetError()!=0{return Err("lamp visibility buffer allocation failed".into())}}
+        Ok(Self{vis_buffer,vis_cache:None,maps:Default::default(),one,many,checker,frustum:[[0.;4];6]})
+    }
+    pub fn begin(&mut self,c:&PlayerCamera,w:u32,h:u32,lighting:Option<LightingPreset>){
+        unsafe{full_view(w,h);glEnable(DEPTH);glDepthFunc(LESS);glDepthMask(1);
+            glActiveTexture(TEX0);glBindTexture(TEX,self.checker.0);}
+        let view=vp(c,w,h);self.frustum=planes(&view);
+        if let Some((p,_))=&self.many{p.frame(c,&view,lighting);}
+        self.one.frame(c,&view,lighting);
+        self.begin_frame_local_lighting(&[],1.0);self.daylight(None);self.coating(None);self.probe(None,None);self.ceramic_room([0.;3],0.,0.);
+    }
+    pub fn begin_frame_local_lighting(&self, lights:&[LocalLight], exposure:f32){
+        if let Some((p,_))=&self.many{p.bind();p.local.upload(lights,exposure);}
+        self.one.bind();self.one.local.upload(lights,exposure);
+    }
+    pub(super) fn daylight(&self,f:Option<(&crate::daylight::Daylight,&crate::daylight::ShadowMap)>){
+      if let Some((_,m))=f{m.bind();}if let Some((p,_))=&self.many{p.bind();crate::daylight::upload(&p.p,f);}self.one.bind();crate::daylight::upload(&self.one.p,f);}
+    pub fn clock(&self,tick:u64){let t=(tick%360000)as f32/60.;if let Some((p,_))=&self.many{p.bind();unsafe{glUniform1f(p.p.loc("storyTime"),t);}}self.one.bind();unsafe{glUniform1f(self.one.p.loc("storyTime"),t);}}
+    pub fn begin_frame_atmosphere(&self,a:&Atmosphere,c:&ContactField){
+        if let Some((p,_))=&self.many{p.bind();p.air.upload(a,c);}
+        self.one.bind();self.one.air.upload(a,c);
+    }
+    pub fn draw(&self,m:&Model,s:&Shape,rough:f32,metal:f32){
+        let transform=model(s);if !m.local.visible(&self.frustum,&transform){return}
+        self.one.bind();self.bind_map(&self.one,m);self.one.material(s,rough,metal);
+        unsafe{glUniformMatrix4fv(self.one.model,1,0,transform.as_ptr());
+            glBindVertexArray(m.vao.0);glDrawElements(TRI,m.count,0x1405,null());}
+    }
+    // Caller provides one adjacent compatible run (including effective rough/metal).
+    // The original CPU order is kept during culling, packing and submission. No CPU
+    // matrix buffer is retained by the driver: GL copies the matrix uniform data synchronously.
+    pub fn draw_batch(&self,m:&Model,shapes:&[&Shape],rough:f32,metal:f32){
+        if shapes.is_empty(){return}
+        let Some((p,draw_instances))=&self.many else{for s in shapes{self.draw(m,s,rough,metal);}return};
+        if shapes.len()==1{self.draw(m,shapes[0],rough,metal);return}
+        p.bind();self.bind_map(p,m);p.material(shapes[0],rough,metal);unsafe{glBindVertexArray(m.vao.0);}
+        let mut packed=[[0.0;16];MAX_INSTANCES];let mut n=0;
+        for s in shapes{
+            let tr=model(s);if !m.local.visible(&self.frustum,&tr){continue}
+            packed[n]=tr;n+=1;
+            if n==MAX_INSTANCES{unsafe{glUniformMatrix4fv(p.model,n as i32,0,packed[0].as_ptr());
+                draw_instances(TRI,m.count,0x1405,null(),n as i32);}n=0;}
+        }
+        if n>0{unsafe{glUniformMatrix4fv(p.model,n as i32,0,packed[0].as_ptr());
+            draw_instances(TRI,m.count,0x1405,null(),n as i32);}}
+    }
+    pub(super) fn ceramic_room(&self,center:V3,r:f32,gain:f32){
+      let set=|p:&WorldProgram|{p.bind();p.p.scalar("roomBounce",gain);p.p.scalar("ceramicRoomRadius",r);p.p.v3("ceramicRoomCenter",center);};if let Some((p,_))=&self.many{set(p);}set(&self.one);
+    }
+    pub(super) fn probe(&self,id:Option<u32>,ignore:Option<[f32;4]>){
+      let g=ignore.unwrap_or([0.;4]);unsafe{glActiveTexture(TEX0+15);glBindTexture(0x8513,id.unwrap_or(0));glActiveTexture(TEX0);}
+      let set=|p:&WorldProgram|{p.bind();p.p.integer("reflectedRoom",15);p.p.integer("roomProbeOn",id.is_some() as i32);p.p.scalar("probeIgnore",g[3]);p.p.v3("probePos",[g[0],g[1],g[2]]);};
+      if let Some((p,_))=&self.many{set(p);}set(&self.one);
+    }
+    pub(super) fn coating(&self,probe:Option<(u32,f32,f32,u32,u32)>){
+        let(id,y,q,w,h)=probe.unwrap_or((0,0.,0.,1,1));unsafe{glActiveTexture(TEX0+13);glBindTexture(TEX,id);glActiveTexture(TEX0);}
+        let set=|p:&WorldProgram|{p.bind();p.p.integer("coatedWorld",13);p.p.integer("coatingOn",probe.is_some()as i32);p.p.v3("coatFrame",[w as f32,h as f32,y]);p.p.scalar("coatAmount",q);};
+        if let Some((p,_))=&self.many{set(p);}set(&self.one);}
+    pub(super) fn tank_volume(&self,volume:Option<[f32;6]>,incident:bool){
+        let b=volume.unwrap_or([0.;6]);let upload=|p:&WorldProgram|{p.bind();p.p.integer("incidentWater",i32::from(incident&&volume.is_some()));p.p.integer("tankOn",volume.is_some() as i32);p.p.v3("tankMin",[b[0],b[1],b[2]]);p.p.v3("tankMax",[b[3],b[4],b[5]]);p.p.integer("waveLight",10);};
+        if let Some((p,_))=&self.many{upload(p);}upload(&self.one);
+    }
+    pub(super) fn clip_mirror(&self,plane:Option<f32>){
+        let upload=|p:&WorldProgram|{p.bind();p.p.integer("opticalClipEnable",plane.is_some() as i32);p.p.scalar("opticalClipY",plane.unwrap_or(0.));};
+        if let Some((p,_))=&self.many{upload(p);}upload(&self.one);
+    }
+    pub(super) fn bind_film_glass(&self,buffers:Option<&crate::cinematic_optics::Buffers>){
+        let ids=buffers.map(|x|x.glass_ids()).unwrap_or([0;2]);
+        unsafe{for (unit,tex) in ids.into_iter().enumerate(){glActiveTexture(TEX0+5+unit as u32);glBindTexture(TEX,tex);}glActiveTexture(TEX0);}
+        let upload=|p:&WorldProgram|{p.bind();p.p.integer("filmGlass",buffers.is_some() as i32);p.p.integer("glassScene",5);p.p.integer("glassZ",6);};
+        if let Some((p,_))=&self.many{upload(p);}upload(&self.one);
+    }
+    pub fn blend_glass(&self,on:bool){unsafe{if on{glEnable(BLEND);glBlendEquation(0x8006);glBlendFunc(0x0302,0x0303);glDepthMask(0);}else{glDisable(BLEND);glDepthMask(1);}}}
+    pub fn end(&self){unsafe{glBindVertexArray(0);glBindTexture(TEX,0);glUseProgram(0);}}
+}
+// three-d-asset Frustum::contains uses the transformed world-axis-aligned box (not the
+// tighter oriented box). Keep its <0 all-eight-corners rule and on-plane acceptance.
+struct Bounds{min:V3,max:V3}
+impl Bounds{
+ fn empty()->Self{Self{min:[f32::INFINITY;3],max:[f32::NEG_INFINITY;3]}}
+ fn grow(&mut self,p:V3){for i in 0..3{self.min[i]=self.min[i].min(p[i]);self.max[i]=self.max[i].max(p[i]);}}
+ fn from_points(v:&[V3])->Self{let mut b=Self::empty();for p in v{b.grow(*p);}b}
+ fn corner(&self,i:usize)->V3{[if i&1==0{self.min[0]}else{self.max[0]},if i&2==0{self.min[1]}else{self.max[1]},if i&4==0{self.min[2]}else{self.max[2]}]}
+ fn visible(&self,planes:&Planes,tr:&M4)->bool{if self.min[0]>self.max[0]{return false}let mut world=Self::empty();
+  for i in 0..8{let [x,y,z]=self.corner(i);world.grow([tr[0]*x+tr[4]*y+tr[8]*z+tr[12],tr[1]*x+tr[5]*y+tr[9]*z+tr[13],tr[2]*x+tr[6]*y+tr[10]*z+tr[14]]);}
+  for p in planes{
+   let mut outside=0;for i in 0..8{let q=world.corner(i);if p[0]*q[0]+p[1]*q[1]+p[2]*q[2]+p[3]<0.{outside+=1;}}if outside==8{return false}}true}
+}

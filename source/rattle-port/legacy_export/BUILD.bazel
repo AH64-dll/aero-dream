@@ -1,0 +1,4 @@
+load("@rattle//bazel:rules.bzl","rattle_library")
+package(default_visibility=["//visibility:public"])
+# Historical v2 producer is external. This is its explicit consumer library, not a fake binary.
+rattle_library(name="legacy_export",deps=["//simulation","//wire","@rattle//library/std"])

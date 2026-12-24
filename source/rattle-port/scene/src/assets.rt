@@ -1,0 +1,114 @@
+#![dialect(Rust)]
+// Portable standalone visual assets. Mesh data is inline, not a host path.
+// Slots are stable by document order and never escape this document.
+use std::collections::BTreeMap;
+use presentation::meshes::{CpuMesh, cross, dot, sub};
+use wire::Value;
+use crate::document::{field,keys,opt,ident,list,vecn,rgb};
+
+const MESHES:usize=64;
+const TOTAL_VERTICES:usize=38000;
+const TOTAL_INDICES:usize=120000;
+// Bounded interleaved XYZ16/normal8/colour8 vertex stream; index stream is U16LE.
+pub(crate) fn hx(v:&Value,cap:usize)->Result<Vec<u8>,String>{
+ let s=v.text().map_err(|_|"expected hex")?.as_bytes();if s.len()%2!=0||s.len()/2>cap{return Err("invalid packed mesh length".into())}
+ let digit=|b:u8|->Result<u8,String>{match b{b'0'..=b'9'=>Ok(b-b'0'),b'a'..=b'f'=>Ok(b-b'a'+10),b'A'..=b'F'=>Ok(b-b'A'+10),_=>Err("invalid packed digit".into())}};
+ let mut o=Vec::with_capacity(s.len()/2);for p in s.chunks_exact(2){o.push(digit(p[0])?*16+digit(p[1])?)}Ok(o)
+}
+use std::sync::Arc;
+use presentation::meshes::SurfaceMaps;
+use std::os::raw::c_ulong;
+// zlib is already linked into this engine. The output buffer has a verified exact size
+// and uncompress2 also reports consumed source bytes, preventing trailing concatenation.
+#[link(name="z")] unsafe extern "C" {fn uncompress2(out:*mut u8, length:*mut c_ulong, bytes:*const u8, size:*mut c_ulong)->i32;}
+fn channel(v:&Value,n:usize)->Result<Vec<u8>,String>{
+ let blob=hx(v,2*1024*1024)?;if blob.is_empty(){return Err("empty surface stream".into())}
+ let mut dst=vec![0;n];let mut dn=n as c_ulong;let mut sn=blob.len() as c_ulong;
+ let ok=unsafe{uncompress2(dst.as_mut_ptr(),&mut dn,blob.as_ptr(),&mut sn)};
+ if ok!=0||dn as usize!=n||sn as usize!=blob.len(){return Err("invalid surface data length or zlib stream".into())}Ok(dst)
+}
+type Bank=BTreeMap<String,(u8,Arc<SurfaceMaps>)>;
+fn maps(v:Option<&Value>)->Result<Bank,String>{
+ let mut bank=Bank::new();let mut bytes=0usize;
+ if let Some(v)=v{for (i,s) in list(v,8)?.iter().enumerate(){
+  keys(s,&["id","width","height","albedo_z","orm_z","normal_z","wrap"])?;
+  let id=ident(field(s,"id")?)?;if bank.contains_key(&id){return Err("duplicate surface map id".into())}
+  let dim=|k:&str|->Result<u16,String>{let x=field(s,k)?.u64().map_err(|_|"surface dimension must be an integer")?;if !(1..=1024).contains(&x){return Err("surface dimension exceeds 1024".into())}Ok(x as u16)};
+  let width=dim("width")?;let height=dim("height")?;let n=width as usize*height as usize*3;
+  let clamp=match opt(s,"wrap")?.map(|v|v.text()).transpose().map_err(|_|"surface wrap must be string")?{None|Some("repeat")=>false,Some("clamp")=>true,_=>return Err("unsupported surface wrap".into())};
+  let o=opt(s,"orm_z")?;let a=opt(s,"normal_z")?;bytes+=n*(1+o.is_some() as usize+a.is_some() as usize);
+  if bytes>8*1024*1024{return Err("decoded scene surfaces exceed 8 MiB".into())}
+  let tex=SurfaceMaps{width,height,clamp,albedo:channel(field(s,"albedo_z")?,n)?,orm:o.map(|v|channel(v,n)).transpose()?,normal:a.map(|v|channel(v,n)).transpose()?};
+  bank.insert(id,(i as u8,Arc::new(tex)));
+ }}Ok(bank)
+}
+fn lookup(s:&Value,b:&Bank)->Result<Option<(u8,Arc<SurfaceMaps>)>,String>{opt(s,"surface_map")?.map(|k|b.get(&ident(k)?).cloned().ok_or_else(||"unresolved surface_map".into())).transpose()}
+fn packed(x:&Value,n:usize,i:usize,bank:&Bank)->Result<CpuMesh,String>{
+ keys(x,&["id","v12","i16","sky8","uv16","uv_scale","surface_map"])?;let v=hx(field(x,"v12")?,n.min(8192)*12)?;let ix=hx(field(x,"i16")?,i.min(24576)*2)?;
+ if v.len()<36||v.len()%12!=0||ix.is_empty()||ix.len()%6!=0{return Err("invalid packed triangle data".into())}
+ // Packed v12 has no UV channel; store optional sky transmission in a reserved scalar.
+ // Normal authored UVs are validated to +/-64, so these never alias real texture UVs.
+ let sky=opt(x,"sky8")?.map(|z|hx(z,v.len()/12)).transpose()?;
+ if sky.as_ref().is_some_and(|s|s.len()!=v.len()/12){return Err("sky8 must have one byte per packed vertex".into())}
+ let surface=lookup(x,bank)?;
+ let uv=opt(x,"uv16")?.map(|z|hx(z,v.len()/12*4)).transpose()?;
+ if uv.as_ref().is_some_and(|u|u.len()!=v.len()/12*4){return Err("uv16 must have a UNORM16LE pair per vertex".into())}
+ if surface.is_some()&&uv.is_none(){return Err("mapped packed mesh requires uv16".into())}
+ if surface.is_none()&&sky.is_some()&&uv.is_some(){return Err("sky8 and uv16 together require a mapped mesh".into())}
+ let scale=opt(x,"uv_scale")?.map(|k|vecn::<2>(k,1./256.,64.)).transpose()?.unwrap_or([1.;2]);
+ if opt(x,"uv_scale")?.is_some()&&surface.is_none(){return Err("uv_scale requires a mapped packed mesh".into())}
+ let mut m=CpuMesh::default();m.surface=surface;
+ if uv.is_some(){m.sky8=sky.clone().unwrap_or_default();}
+ for (vi,b) in v.chunks_exact(12).enumerate(){let(mut p,mut nn)=([0.;3],[0.;3]);for j in 0..3{
+ let q=i16::from_le_bytes([b[2*j],b[2*j+1]]);if q==i16::MIN{return Err("invalid packed coordinate".into())}p[j]=q as f32/32767.;nn[j]=b[6+j]as i8 as f32/127.;}
+ let l=dot(nn,nn);if !(0.95..=1.05).contains(&l){return Err("invalid packed normal".into())}let l=l.sqrt();m.pos.push(p);m.normal.push([nn[0]/l,nn[1]/l,nn[2]/l]);m.color.push([b[9],b[10],b[11],255]);m.uv.push(if let Some(uv)=&uv{let j=vi*4;[u16::from_le_bytes([uv[j],uv[j+1]])as f32/65535.*scale[0],u16::from_le_bytes([uv[j+2],uv[j+3]])as f32/65535.*scale[1]]}else{sky.as_ref().map_or([0.;2],|v|[-128.0-v[vi] as f32/255.0,0.])});}
+ for b in ix.chunks_exact(2){let i=u16::from_le_bytes([b[0],b[1]])as usize;if i>=m.pos.len(){return Err("packed index out of bounds".into())}m.ix.push(i as u32)}
+ for t in m.ix.chunks_exact(3){let(a,b,c)=(m.pos[t[0]as usize],m.pos[t[1]as usize],m.pos[t[2]as usize]);let n=cross(sub(b,a),sub(c,a));if dot(n,n)<=1e-12{return Err("degenerate packed triangle".into())}}
+ Ok(m)
+}
+pub(crate) fn read(input:Option<&Value>,surfaces:Option<&Value>)->Result<(BTreeMap<String,u8>,Vec<CpuMesh>),String>{
+    let bank=maps(surfaces)?;let (mut names,mut meshes)=(BTreeMap::new(),Vec::new());
+    let(mut verts,mut indices)=(0usize,0usize);
+    let Some(value)=input else{return Ok((names,meshes))};
+    for item in list(value,MESHES)?{
+
+        let id=ident(field(item,"id")?)?;
+        if names.insert(id,meshes.len() as u8).is_some(){return Err("duplicate custom mesh id".into())}
+        if opt(item,"v12")?.is_some(){let m=packed(item,TOTAL_VERTICES-verts,TOTAL_INDICES-indices,&bank)?;verts+=m.pos.len();indices+=m.ix.len();meshes.push(m);continue;}
+        keys(item,&["id","positions","normals","indices","uvs","colors","surface_map"])?;
+        let ps=list(field(item,"positions")?,(TOTAL_VERTICES-verts).min(8192))?;
+        if ps.len()<3{return Err("custom mesh needs at least three vertices".into())}
+        let ns=list(field(item,"normals")?,ps.len())?;
+        if ns.len()!=ps.len(){return Err("custom mesh normals must match vertices".into())}
+        let ix=list(field(item,"indices")?,(TOTAL_INDICES-indices).min(24576))?;
+        if ix.is_empty()||ix.len()%3!=0{return Err("custom mesh indices must contain complete triangles".into())}
+        let mut mesh=CpuMesh::default();mesh.surface=lookup(item,&bank)?;if mesh.surface.is_some()&&opt(item,"uvs")?.is_none(){return Err("mapped mesh requires UVs".into())}
+        for (p,n) in ps.iter().zip(ns){
+            let p=vecn::<3>(p,-1.0,1.0)?;let n=vecn::<3>(n,-1.0,1.0)?;
+            if !(0.98..=1.02).contains(&dot(n,n)){return Err("custom mesh normal must be unit length".into())}
+            mesh.pos.push(p);mesh.normal.push(n);
+        }
+        for v in ix{
+            let idx=v.u64().map_err(|_|"custom mesh index must be a nonnegative integer")?;
+            if idx>=ps.len() as u64{return Err("custom mesh index out of range".into())}
+            mesh.ix.push(idx as u32);
+        }
+        for tri in mesh.ix.chunks_exact(3){
+            let [a,b,c]=[mesh.pos[tri[0] as usize],mesh.pos[tri[1] as usize],mesh.pos[tri[2] as usize]];
+            let area=cross(sub(b,a),sub(c,a));
+            if dot(area,area)<=1e-12{return Err("custom mesh has a degenerate triangle".into())}
+        }
+        if let Some(uv)=opt(item,"uvs")?{
+            let uv=list(uv,ps.len())?;
+            if uv.len()!=ps.len(){return Err("custom mesh UVs must match vertices".into())}
+            for v in uv{mesh.uv.push(vecn::<2>(v,-64.0,64.0)?);}
+        }else{mesh.uv.resize(ps.len(),[0.0;2]);}
+        if let Some(color)=opt(item,"colors")?{
+            let color=list(color,ps.len())?;
+            if color.len()!=ps.len(){return Err("custom mesh colors must match vertices".into())}
+            for v in color{let [r,g,b]=rgb(v)?;mesh.color.push([r,g,b,255]);}
+        }else{mesh.color.resize(ps.len(),[255;4]);}
+        verts+=mesh.pos.len();indices+=mesh.ix.len();meshes.push(mesh);
+    }
+    Ok((names,meshes))
+}

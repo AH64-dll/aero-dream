@@ -1,0 +1,28 @@
+#![dialect(Rust)]
+use presentation::*;use renderer::OfflineRenderer;use std::{env,fs,path::PathBuf,collections::BTreeSet};
+fn run()->Result<(),String>{
+    let out=PathBuf::from(env::args_os().nth(1).ok_or("usage: chapter-probe DIR [BUILD]")?);
+    fs::create_dir_all(&out).map_err(|e|e.to_string())?;let boot=composition::Boot::open(true)?;let rooms=boot.text("fixtures/gameplay/adventure/rooms.csv")?;
+    let mut g=OfflineRenderer::new(640,360,&boot.root)?;let mut log=String::new();
+    for area in ["deep-end","dream-lab","neighborhood","lullaby","arcade","broken-sky"]{
+        let mut shapes=Vec::new();
+        for line in rooms.lines().skip(1){let a:Vec<_>=line.split(',').collect();if a.first()!=Some(&area){continue}if a.len()<9{return Err("invalid authored room row".into())}
+            let mm=|i:usize|a[i].parse::<f32>().map(|x|x/1000.).map_err(|e|e.to_string());use Material::*;
+            let(c,m)=match a[2]{"valve"=>([238,124,80],Metal),"portal"=>([82,191,185],Glow),"enemy"=>([238,130,155],Metal),"toy"=>([216,184,106],Metal),"memory"=>([247,197,123],Glow),"beacon"=>([108,211,163],Glow),_=>([158,172,170],Matte)};
+            shapes.push(Shape::cube(a[1],[mm(3)?,mm(4)?,mm(5)?],[mm(6)?*2.,mm(7)?*2.,mm(8)?*2.],c,m));}
+        let mut tag=example_tag();tag.build=env::args().nth(2).unwrap_or_else(||"working-preview".into());tag.tick=30;tag.camera="art-calibration".into();tag.content=format!("original-rooms/{area}");
+        let base=SceneView{tag,camera:PlayerCamera::new([0.,1.55,0.45],[0.,1.03,-3.1],70.),shapes,sky:[0.1,0.2,0.3],prompt:None};
+        let mut early=base.clone();decorate_adventure(&mut early,area,false);let cap=g.render_area(&early,area,false)?;
+        let colors:BTreeSet<_>=cap.pixels.iter().map(|p|[p[0],p[1],p[2]]).collect();if colors.len()<130{return Err(format!("{area} no visual variation"))}
+        let mut late=base.clone();late.tag.tick=210;late.tag.frame+=1;decorate_adventure(&mut late,area,false);let b=g.render_area(&late,area,false)?;
+        let delta=cap.pixels.iter().zip(&b.pixels).filter(|(x,y)|x!=y).count();let mut hold=base;decorate_adventure(&mut hold,area,true);let h1=g.render_area(&hold,area,true)?;
+        hold.tag.tick=210;hold.tag.frame+=1;let h2=g.render_area(&hold,area,true)?;if h1.pixels!=h2.pixels{return Err(format!("{area} reduced motion was not steady"))}
+        fs::write(out.join(format!("{area}.ppm")),cap.ppm()).map_err(|e|e.to_string())?;
+        log.push_str(&format!("{area},objects={},colors={},moving_pixels={delta},steady_mode_unchanged=true\n",early.shapes.len(),colors.len()));
+        if area=="deep-end"{hold.camera.eye[1]= -0.6;hold.camera.target[1]= -0.35;let c=g.render_area(&hold,area,true)?;let diff=c.pixels.iter().zip(&h2.pixels).filter(|(x,y)|x!=y).count();
+            if diff<50000{return Err("underwater optical branch missing".into())}fs::write(out.join("deep-end-under.ppm"),c.ppm()).map_err(|e|e.to_string())?;log.push_str(&format!("underwater_diagnostic_changed={diff}\n"));}
+    }
+    let report=format!("origin=evaluator-art-calibration, not ordinary play\nbackend={}\nresolution=640x360\nreflection=procedural environment, not full scene reflection\nwater_optics=analytical, nonvolumetric\nhuman_mood=not_assessed\n{log}",g.driver);
+    fs::write(out.join("chapter-art.txt"),&report).map_err(|e|e.to_string())?;print!("{report}");Ok(())
+}
+fn main(){if let Err(e)=run(){eprintln!("{e}");std::process::exit(1);}}

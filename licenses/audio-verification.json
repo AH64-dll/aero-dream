@@ -1,0 +1,33 @@
+{
+  "mix": "CC0 real creek, lapping lake and aquarium-pump field recordings; no source-film audio or music",
+  "frames": 600000,
+  "sample_rate": 48000,
+  "duration_s": 12.5,
+  "peak_dbfs": -7.999851954109188,
+  "rms_dbfs": -27.04878522296262,
+  "output_sha256": "caf4d25e1e72ac631a48c342a82dab62ea41033b75c1025bc569a7860393b203",
+  "pan_and_levels": {
+    "creek": [
+      0.28,
+      0.67,
+      0.18,
+      0.45,
+      0.09
+    ],
+    "lake": [
+      0.63,
+      0.25,
+      0.11,
+      0.38,
+      0.85
+    ],
+    "pump": [
+      0.08,
+      0.1,
+      0.63,
+      0.03,
+      0
+    ]
+  },
+  "license": "CC0 1.0 Universal; individual pages, artist names and download hashes in sources.json."
+}

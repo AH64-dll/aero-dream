@@ -1,0 +1,3 @@
+#![dialect(Rust)]
+// These are source-form cases only; no harness, no automatic main and no execution on import.
+pub mod render_audit;pub mod frame_identity;pub mod desktop_parity;pub mod hud_cases;

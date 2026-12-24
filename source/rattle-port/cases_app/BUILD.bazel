@@ -1,0 +1,2 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+rattle_library(name="cases_app", deps=["@rattle//library/std","//simulation","//composition","//wire"], visibility=["//visibility:public"])

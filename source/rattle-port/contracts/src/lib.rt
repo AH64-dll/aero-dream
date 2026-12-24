@@ -1,0 +1,66 @@
+#![dialect(Rust)]
+// Shared vocabulary only; no engine, IO or developer backend. Text length in UTF-8 bytes.
+use wire::Value;
+mod records;
+pub const CONTRACT_VERSION:u32=1;
+pub type Tick=u64;
+pub const REFERENCE_V1:&str="{\"schema\":1,\"id\":\"lobby.valve\",\"tick\":\"9007199254740993\",\"slot\":7,\"generation\":2,\"units\":\"m\",\"up\":\"Y\",\"forward\":\"-Z\"}\n";
+pub const REFERENCE_BAD_VERSION:&str="{\"schema\":99,\"id\":\"lobby.valve\",\"tick\":\"9007199254740993\",\"slot\":7,\"generation\":2,\"units\":\"m\",\"up\":\"Y\",\"forward\":\"-Z\"}\n";
+#[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord,Hash)]
+pub struct AssetId(String);
+impl AssetId {
+ pub fn parse(s:&str)->Result<Self,ErrorCode>{
+  if s.is_empty()||s.len()>160{return Err(ErrorCode::InvalidId)}
+  let mut component=false;
+  for b in s.bytes() {match b {
+   b'.' if component=>component=false,
+   b'a'..=b'z'|b'0'..=b'9'|b'_'|b'-'=>component=true,
+   _=>return Err(ErrorCode::InvalidId)
+  }}
+  if !component{return Err(ErrorCode::InvalidId)} Ok(Self(s.to_owned()))
+ }
+ pub fn as_str(&self)->&str {self.0.as_str()}
+}
+impl std::fmt::Display for AssetId{fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str(self.as_str())}}
+#[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord,Hash)]
+pub struct Handle{pub slot:u32,pub generation:u32}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Mode{Player,Assisted,Author,Verifier,Privileged,Replay}
+impl Mode { pub fn wire(self)->&'static str{match self{Self::Player=>"player",Self::Assisted=>"assisted",Self::Author=>"author",Self::Verifier=>"verifier",Self::Privileged=>"privileged",Self::Replay=>"replay"}}
+ pub fn from_wire(s:&str)->Result<Self,ErrorCode>{for m in [Self::Player,Self::Assisted,Self::Author,Self::Verifier,Self::Privileged,Self::Replay]{if m.wire()==s{return Ok(m)}}Err(ErrorCode::InvalidSchema)} }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum ErrorCode{InvalidSchema,InvalidId,InvalidValue,StaleHandle,UnknownCapability,DuplicateProvider,DependencyCycle,MissingCapability,IncompatibleVersion,Conflict,Unauthorized,DuplicateRequest,OutOfOrder,RestartRequired,NotAssessed}
+impl ErrorCode {pub fn wire(self)->&'static str {use ErrorCode::*;match self{
+ InvalidSchema=>"invalid_schema",InvalidId=>"invalid_id",InvalidValue=>"invalid_value",StaleHandle=>"stale_handle",UnknownCapability=>"unknown_capability",DuplicateProvider=>"duplicate_provider",DependencyCycle=>"dependency_cycle",MissingCapability=>"missing_capability",IncompatibleVersion=>"incompatible_version",Conflict=>"conflict",Unauthorized=>"unauthorized",DuplicateRequest=>"duplicate_request",OutOfOrder=>"out_of_order",RestartRequired=>"restart_required",NotAssessed=>"not_assessed"}}
+ pub fn from_wire(s:&str)->Result<Self,Self>{use ErrorCode::*;for e in [InvalidSchema,InvalidId,InvalidValue,StaleHandle,UnknownCapability,DuplicateProvider,DependencyCycle,MissingCapability,IncompatibleVersion,Conflict,Unauthorized,DuplicateRequest,OutOfOrder,RestartRequired,NotAssessed]{if s==e.wire(){return Ok(e)}}Err(InvalidSchema)}
+}
+impl std::fmt::Display for ErrorCode{fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{write!(f,"{:?}",self)}}
+impl std::error::Error for ErrorCode{}
+#[derive(Clone,Debug,PartialEq,Eq)] pub struct Reference{pub id:AssetId,pub tick:Tick,pub handle:Handle}
+#[derive(Clone,Debug,PartialEq,Eq)] pub struct Transaction{pub request:String,pub session:String,pub base:u64,pub revision:u64}
+#[derive(Clone,Debug,PartialEq,Eq)] pub struct ErrorReceipt{pub code:ErrorCode,pub source:String,pub field:String,pub expected:String,pub received:String,pub retained:u64,pub next_action:String}
+#[derive(Clone,Debug,PartialEq,Eq)] pub struct Capability{pub id:AssetId,pub version:u32}
+fn num(v:&Value,k:&str)->Result<u32,ErrorCode>{let i=v.required(k).and_then(|v|v.u64()).map_err(|_|ErrorCode::InvalidSchema)?;u32::try_from(i).map_err(|_|ErrorCode::InvalidSchema)}
+fn txt<'a>(v:&'a Value,k:&str)->Result<&'a str,ErrorCode>{v.required(k).and_then(|v|v.text()).map_err(|_|ErrorCode::InvalidSchema)}
+pub fn decode_reference(s:&str)->Result<Reference,ErrorCode>{
+ let raw=wire::parse(s.as_bytes(),s.len()).map_err(|_|ErrorCode::InvalidSchema)?;
+ let v=wire::positional_record(&raw,&["schema","id","tick","slot","generation","units","up","forward"]).map_err(|_|ErrorCode::InvalidSchema)?.unwrap_or(raw);
+ if v.object().map_err(|_|ErrorCode::InvalidSchema)?.len()!=8{return Err(ErrorCode::InvalidSchema)}
+ let schema=num(&v,"schema")?;let id=txt(&v,"id")?;let tick=txt(&v,"tick")?;
+ let slot=num(&v,"slot")?;let generation=num(&v,"generation")?;
+ let (units,up,forward)=(txt(&v,"units")?,txt(&v,"up")?,txt(&v,"forward")?);
+ if schema!=1{return Err(ErrorCode::InvalidSchema)}
+ if units!="m"||up!="Y"||forward!="-Z"||generation==0{return Err(ErrorCode::InvalidValue)}
+ let n=tick.parse::<u64>().map_err(|_|ErrorCode::InvalidValue)?;
+ if n.to_string()!=tick{return Err(ErrorCode::InvalidValue)}
+ Ok(Reference{id:AssetId::parse(id)?,tick:n,handle:Handle{slot,generation}})
+}
+pub fn g0_probe()->Result<(),String>{
+ let r=decode_reference(REFERENCE_V1).map_err(|e|e.to_string())?;
+ if r.tick!=9007199254740993||r.id.as_str()!="lobby.valve"||decode_reference(REFERENCE_BAD_VERSION)!=Err(ErrorCode::InvalidSchema){return Err("canonical reference incompatible".into())} Ok(())
+}
+pub fn existing_reference_guard()->bool{
+ if g0_probe().is_err(){return false}
+ for id in ["","a/b","..","1..2","a A"]{if AssetId::parse(id).is_ok(){return false}}
+ decode_reference(&REFERENCE_V1.replace("9007199254740993","01")).is_err()&&decode_reference(&REFERENCE_V1.replace("-Z","+Z")).is_err()
+}

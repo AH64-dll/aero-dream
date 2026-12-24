@@ -1,0 +1,37 @@
+#![dialect(Rust)]
+use crate::gl::*;
+use presentation::{hud,HeartPhase,HudStyle};
+pub struct Hud{texture:Texture,vao:Vao,p:Program,key:Option<(String,Option<(HeartPhase,bool)>,HudStyle,u32,u32)>}
+impl Hud{
+    pub fn new(v:&str,f:&str)->Result<Self,String>{
+        let p=Program::link(v,f,"","")?;let vao=Vao::new()?;let texture=Texture::new()?;Ok(Self{texture,vao,p,key:None})
+    }
+    pub fn draw(&mut self,w:u32,h:u32,prompt:Option<&str>,notice:Option<(HeartPhase,bool)>,style:HudStyle)->Result<(),String>{
+        let s=prompt.unwrap_or("");if s.is_empty()&&notice.is_none(){return Ok(())}
+        let n=if s.contains('\n'){h}else{h.min(320)};
+        unsafe{
+            glActiveTexture(TEX0);glBindTexture(TEX,self.texture.0);
+            let hit=self.key.as_ref().is_some_and(|(t,c,old,ww,hh)|t==s&&*c==notice&&*old==style&&*ww==w&&*hh==h);
+            if !hit {
+                let mut mask=vec![[0u8;4];(w*n) as usize];
+                if !s.is_empty(){hud::panel_impl(&mut mask,w,n,s,true,style)}
+                if let Some((p,ok))=notice{hud::combat_pixels(&mut mask,w,n,p,ok)}
+                nearest();glTexImage2D(TEX,0,RGBA8 as i32,w as i32,n as i32,0,RGBA,BYTE,mask.as_ptr().cast());
+                if glGetError()!=0{return Err("HUD upload failed".into())}
+                self.key=Some((s.to_string(),notice,style,w,h));
+            }
+            glUseProgram(self.p.0);glBindVertexArray(self.vao.0);glDisable(DEPTH);glDisable(SCISSOR);glDisable(CULL);glColorMask(1,1,1,1);
+            let origin=self.p.loc("origin");let dim=self.p.loc("dim");
+            for (y,start,len) in [(0,n/2,n-n/2),(h-n/2,0,n/2)] {
+                if h>n&&((start==0&&notice.is_none())||(start>0&&s.is_empty())){continue}
+                glViewport(0,y as i32,w as i32,len as i32);glUniform1i(origin,(start+len+y-1) as i32);
+                if (start>0||h<=320)&&!style.contrast&&!s.is_empty(){
+                    glEnable(BLEND);glBlendEquation(0x8006);glBlendColor(0.25,0.25,1.0/3.0,1.0);
+                    glBlendFunc(0,0x8001);glUniform1i(dim,1);glDrawArrays(TRI,0,3);
+                }
+                glDisable(BLEND);glUniform1i(dim,0);glDrawArrays(TRI,0,3);
+            }
+            glDisable(BLEND);glEnable(DEPTH);glViewport(0,0,w as i32,h as i32);glBindVertexArray(0);glBindTexture(TEX,0);glUseProgram(0);
+        }Ok(())
+    }
+}
