@@ -56,7 +56,19 @@ impl AudioState{
         self.output.submit(&b.pcm);Ok(())
     }
 }
-pub fn desktop_session(args:&[String],mut world:Adventure,title:&str,ctx:&SessionContext)->R<()>{
+/// What a development root may do between frames. Shipping roots only ever pass `BuiltIn`.
+pub trait Host{
+    fn step(&mut self,world:&mut Adventure,i:AdventureInput)->R<Vec<simulation::adventure::AdventureEvent>>;
+    /// Runs on every pass of the loop, also while the game is paused or in the background.
+    fn service(&mut self,_world:&mut Adventure)->Service{Service::default()}
+    /// The answer to a `Service` that asked for a picture: width, height and a PPM file.
+    fn captured(&mut self,_picture:R<Vec<u8>>){}
+}
+#[derive(Clone,Copy,Default)] pub struct Service{pub redraw:bool,pub capture:bool}
+struct BuiltIn;
+impl Host for BuiltIn{fn step(&mut self,w:&mut Adventure,i:AdventureInput)->R<Vec<simulation::adventure::AdventureEvent>>{w.step(i).map_err(str::to_string)}}
+pub fn desktop_session(args:&[String],world:Adventure,title:&str,ctx:&SessionContext)->R<()>{desktop_session_with(args,world,title,ctx,&mut BuiltIn)}
+pub fn desktop_session_with(args:&[String],mut world:Adventure,title:&str,ctx:&SessionContext,live:&mut dyn Host)->R<()>{
     let mut o=Options::parse(args,ctx,&mut world)?;let mut slot=if let Some(dir)=&o.slot{let (s,w)=progress::Slot::open(dir,o.recover,ctx.assets,ctx.layout,ctx.session)?;world=w;Some(s)}else{None};
     let initial=world.tick();if o.record.is_some()&&initial!=0{return Err("record from a fresh spawn (restored prefixes are not known)".into());}
     if o.limit.is_none(){o.limit=o.replay.as_ref().map(|r|r.len() as u64);}
@@ -77,6 +89,8 @@ pub fn desktop_session(args:&[String],mut world:Adventure,title:&str,ctx:&Sessio
     let mut reduced=o.reduced||cfg.reduced_motion;
     loop{
         let frame=Instant::now();let dt=frame.duration_since(last);last=frame;let k=host(&mut copy,&mut gfx)?.poll_audio(audio.output.id());let polled=Instant::now();
+        let service=live.service(&mut world);
+        if service.capture{let s=world.view();let v=scene_options(&world,&profile,reduced,&mut inputs)?;live.captured(gfx.render_area(&v,&s.area,reduced).map(|c|c.ppm()));}
         let closing=k.close_requested||(k.quit&&options.is_none());
         if closing{
             if failed&&k.quit&&k.slide&&!k.unfocused&&!k.close_requested{return Err("player chose to exit with unsaved changes".into());}
@@ -118,6 +132,10 @@ pub fn desktop_session(args:&[String],mut world:Adventure,title:&str,ctx:&Sessio
                 v.prompt=Some(if let Some(menu)=&options{menu.prompt(&cfg)}else if failed{format!("PAUSED\n{message}\n{} / START    RESUME",settings::key(&cfg,"pause"))}
                     else{format!("PAUSED\n{message}\n{} / BACK    OPTIONS\n{} / START    RESUME",settings::key(&cfg,"swap"),settings::key(&cfg,"pause"))});
                 present(&mut gfx,&mut copy,&v,&s,reduced,None)?;
+            }else if service.redraw{
+                // The window is in the background, but an edit should still show.
+                let s=world.view();let mut v=scene_options(&world,&profile,reduced,&mut inputs)?;v.camera=rig.update(&v.camera,&s.area,s.upside_down,&world.objects(),0.,reduced);
+                present(&mut gfx,&mut copy,&v,&s,reduced,None)?;
             }
             std::thread::sleep(Duration::from_millis(if paused{50}else{8}));last=Instant::now();continue;
         }
@@ -126,7 +144,7 @@ pub fn desktop_session(args:&[String],mut world:Adventure,title:&str,ctx:&Sessio
         let first_tick=world.tick();let stop=first_tick.saturating_add(steps).min(o.limit.unwrap_or(u64::MAX));
         while world.tick()<stop{
             let cmd=if let Some(r)=&o.replay{*r.get(world.tick() as usize).ok_or("invalid stop tick")?}else{pending.take()};
-            let e=world.step(cmd).map_err(str::to_string)?;if let Some(f)=&mut log{f.write_all(record_line(world.tick(),cmd).as_bytes()).map_err(|e|e.to_string())?;}
+            let e=live.step(&mut world,cmd)?;if let Some(f)=&mut log{f.write_all(record_line(world.tick(),cmd).as_bytes()).map_err(|e|e.to_string())?;}
             notice.observe(&world.view(),cmd.attack,&e);rig.tick_shake();rig.observe_events(&e,reduced,cfg.flash_intensity);audio.update(&world,&e,&cfg)?;
         }
         let sim=Instant::now();let s=world.view();let mut v=scene_options(&world,&profile,reduced,&mut inputs)?;

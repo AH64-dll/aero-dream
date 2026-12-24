@@ -1,0 +1,5 @@
+load("@rattle//bazel:rules.bzl","rattle_library")
+load("@rules_cc//cc:cc_library.bzl","cc_library")
+package(default_visibility=["//visibility:public"])
+cc_library(name="loader",srcs=["src/loader.c"],linkopts=["-ldl"])
+rattle_library(name="hot_module",deps=["@rattle//library/std","//simulation"],cc_deps=[":loader"],proved=False)

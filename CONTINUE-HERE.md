@@ -1,3 +1,5 @@
+> **Since the handoff:** this folder is now a Git repository whose first commit is the untouched package, so `PACKAGE-SHA256.txt` describes that commit. The source also builds with the native Rattle compiler, and [live/README.md](live/README.md) covers editing the game while it runs.
+
 # What's in this handoff
 
 This is the R8/B17 Linux compatibility engine with the later recoverable, already-authored changes integrated. The goal is to leave a runnable and editable starting point, **not** to start another art iteration. Nothing was pushed to GitHub.

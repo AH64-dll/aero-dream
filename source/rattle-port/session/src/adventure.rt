@@ -2,6 +2,7 @@
 use simulation::adventure::{Adventure,AdventureEvent,AdventureInput,CampaignAssets};
 pub use session_core::SessionContext;
 pub fn play(args:&[String],ctx:&SessionContext)->Result<(),String>{crate::live::desktop_session(args,Adventure::new(ctx.assets),"Aero Engine",ctx)}
+pub fn play_with(args:&[String],ctx:&SessionContext,live:&mut dyn crate::live::Host)->Result<(),String>{crate::live::desktop_session_with(args,Adventure::new(ctx.assets),"Aero Engine | LIVE EDIT",ctx,live)}
 pub fn playtest(world:Adventure,revision:u64,ctx:&SessionContext)->Result<(),String>{crate::live::desktop_session(&[],world,&format!("Aero Dream Studio | Playtest r{revision}"),ctx)}
 pub use crate::rehearsal::rehearse;
 pub fn record_line(tick:u64,cmd:AdventureInput)->String{

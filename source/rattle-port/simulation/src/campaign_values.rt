@@ -21,10 +21,12 @@ pub const LIGHTS:[&str;3]=["green","blue","apricot"];
 impl CampaignAssets{
  pub fn load(root:&resources::Root)->Result<Self,&'static str>{
    let table=root.read("fixtures/gameplay/adventure/rooms.csv").map_err(|_|"rooms")?;
-   let rules=root.read("rules/adventure.v1.json").map_err(|_|"rules")?;
-   let defaults=AdventureRules::from_value(&wire::parse(&rules,8192).map_err(|_|"rules")?)?;
+   let rules=root.read("rules/adventure.v1.json").map_err(|_|"rules")?;Self::from_bytes(&table,&rules)
+ }
+ pub fn from_bytes(table:&[u8],rules:&[u8])->Result<Self,&'static str>{
+   let defaults=AdventureRules::from_value(&wire::parse(rules,8192).map_err(|_|"rules")?)?;
    let mut sites=Vec::new();
-   for line in std::str::from_utf8(&table).map_err(|_|"rooms")?.lines().skip(1){
+   for line in std::str::from_utf8(table).map_err(|_|"rooms")?.lines().skip(1){
      let p:Vec<&str>=line.split(',').collect();if p.len()!=9{return Err("rooms")}
      let area=AREAS.iter().position(|s|*s==p[0]).ok_or("rooms")? as u8;
      let n=|i:usize|p[i].parse::<i32>().map_err(|_|"rooms");

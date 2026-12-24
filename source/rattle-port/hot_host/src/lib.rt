@@ -1,0 +1,128 @@
+#![dialect(Rust)]
+// Development-only host side of swappable rules. Not a dependency of any shipping root.
+// DIR/current names the module to run. A module that is refused, or fails on a real tick, never replaces the
+// state: the game continues from the same tick with the module that ran before it.
+use simulation::adventure::{Adventure,AdventureEvent,AdventureInput,AdventureRules,CampaignAssets};
+use session::live::{Host,Service};use wire::Value as J;use std::collections::VecDeque;
+use std::path::PathBuf;use hot_module::Module;
+type R<T>=Result<T,String>;
+pub struct Live{dir:PathBuf,table:Vec<u8>,rules:Vec<u8>,assets:CampaignAssets,seen:String,name:String,active:Option<Module>,previous:Option<(String,Option<Module>)>,calls:u64,polled:u64,undo:Vec<AdventureRules>,events:VecDeque<AdventureEvent>,note:String,picture:Option<String>,started:std::time::Instant}
+impl Live{
+ pub fn open(b:&composition::Boot)->R<Self>{
+  let dir=PathBuf::from(std::env::var("AERO_HOT_DIR").map_err(|_|"set AERO_HOT_DIR to the hot reload folder".to_string())?);
+  let read=|id:&str|b.root.read(id).map_err(|_|format!("missing {id}"));
+  Ok(Self{dir,table:read("fixtures/gameplay/adventure/rooms.csv")?,rules:read("rules/adventure.v1.json")?,assets:b.campaign.clone(),seen:String::new(),name:"built-in".into(),active:None,previous:None,calls:0,polled:0,undo:Vec::new(),events:VecDeque::new(),note:String::new(),picture:None,started:std::time::Instant::now()})
+ }
+ fn report(&mut self,line:&str){eprintln!("hot: {line}");self.note=line.to_string();
+  let tmp=self.dir.join("status.tmp");if std::fs::write(&tmp,format!("{line}\n").as_bytes()).is_ok(){let _=std::fs::rename(&tmp,self.dir.join("status"));}}
+ fn poll(&mut self,world:&Adventure){
+  let want=match std::fs::read(self.dir.join("current")){Ok(b)=>match String::from_utf8(b){Ok(s)=>s.trim().to_string(),Err(_)=>return},Err(_)=>return};
+  if want.is_empty()||want==self.seen{return}self.seen=want.clone();
+  if want.contains('/'){self.report(&format!("refused {want}: not a file name in the hot folder"));return}
+  let path=self.dir.join(&want);let path=match path.to_str(){Some(p)=>p.to_string(),None=>return};
+  // Dry run on a copy of the real state before anything changes.
+  let tried=Module::open(&path,&self.table,&self.rules).and_then(|mut m|{let mut copy=world.clone();m.step(&mut copy,&self.assets,AdventureInput::default())?;Ok(m)});
+  match tried{
+   Ok(m)=>{let old=self.active.take();let was=std::mem::replace(&mut self.name,want.clone());self.previous=Some((was,old));self.active=Some(m);self.report(&format!("running {want} from tick {}",world.tick()))}
+   Err(e)=>self.report(&format!("refused {want}: {e}; still running {}",self.name))
+  }
+ }
+ fn snapshot(&self,world:&Adventure){if let Ok(s)=world.checkpoint(){let tmp=self.dir.join("state.tmp");if std::fs::write(&tmp,&s).is_ok(){let _=std::fs::rename(&tmp,self.dir.join("state.json"));}}}
+ fn run(&mut self,world:&mut Adventure,i:AdventureInput)->R<Vec<AdventureEvent>>{
+  loop{
+   let e=match self.active.as_mut(){None=>return world.step(i).map_err(str::to_string),Some(m)=>match m.step(world,&self.assets,i){Ok(v)=>return Ok(v),Err(e)=>e}};
+   let failed=self.name.clone();let(name,module)=self.previous.take().unwrap_or(("built-in".to_string(),None));self.name=name;self.active=module;
+   self.report(&format!("{failed} failed at tick {}: {e}; back to {}",world.tick(),self.name));
+  }
+ }
+}
+impl Host for Live{
+ fn step(&mut self,world:&mut Adventure,i:AdventureInput)->R<Vec<AdventureEvent>>{
+  let e=self.run(world,i)?;for x in &e{self.events.push_back(x.clone());if self.events.len()>64{self.events.pop_front();}}Ok(e)
+ }
+ fn service(&mut self,world:&mut Adventure)->Service{
+  // The loop can run far faster than anyone edits, so look at the folder about every 8 ms.
+  let now=self.started.elapsed().as_millis() as u64;if now<self.polled+8{return Service::default()}self.polled=now;
+  self.poll(world);if now>=self.calls+1000{self.calls=now;self.snapshot(world);}
+  self.requests(world)
+ }
+ fn captured(&mut self,picture:R<Vec<u8>>){if let Some(id)=self.picture.take(){
+  let r=picture.and_then(|p|{let name=format!("{id}.ppm");std::fs::write(self.dir.join(&name),&p).map_err(|e|e.to_string())?;Ok(obj(vec![("file",J::Text(name))]))});self.answer(&id,r);}}
+}
+fn obj(v:Vec<(&str,J)>)->J{J::Object(v.into_iter().map(|(k,v)|(k.to_string(),v)).collect())}
+fn num(n:impl ToString)->J{J::Number(n.to_string())}
+/// Requests are files named req-ID.json that a writer renames into place, answered as ans-ID.json. There is no
+/// network listener, and only a user who can already write to this folder can reach the game.
+impl Live{
+ fn answer(&self,id:&str,r:R<J>){
+  let v=match r{Ok(v)=>obj(vec![("ok",J::Bool(true)),("result",v)]),Err(e)=>obj(vec![("ok",J::Bool(false)),("error",J::Text(e))])};
+  if let Ok(b)=wire::encode(&v,4_000_000){let tmp=self.dir.join(format!("ans-{id}.tmp"));if std::fs::write(&tmp,&b).is_ok(){let _=std::fs::rename(&tmp,self.dir.join(format!("ans-{id}.json")));}}
+ }
+ fn requests(&mut self,world:&mut Adventure)->Service{
+  let mut out=Service::default();let mut names=Vec::new();
+  if let Ok(list)=std::fs::read_dir(&self.dir){for e in list{if let Ok(e)=e{let n=e.file_name();let n=n.to_string_lossy();if n.starts_with("req-")&&n.ends_with(".json"){names.push(n.to_string());}}}}
+  names.sort();
+  for n in names{let id=n[4..n.len()-5].to_string();let path=self.dir.join(&n);
+   let raw=storage::read_capped(&path,1_000_000);if std::fs::remove_file(&path).is_err(){continue}
+   if id.is_empty()||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){continue}
+   let r=raw.and_then(|b|wire::parse_value(&b,1_000_000).map_err(|e|format!("request isn't valid JSON ({e:?})")));
+   let op=match &r{Ok(v)=>text(v,"op"),Err(e)=>Err(e.clone())};
+   match (op,&r){
+    (Ok(op),Ok(v))=>{if op=="capture"{if self.picture.is_some(){self.answer(&id,Err("another picture is being taken, try again".into()))}else{self.picture=Some(id);out.capture=true;}continue}
+     let a=self.operate(world,&op,v);if a.is_ok()&&(op=="edit"||op=="undo"){out.redraw=true;}self.answer(&id,a);}
+    (Err(e),_)=>self.answer(&id,Err(e)),_=>{}
+   }
+  }out
+ }
+ fn look(&self,world:&Adventure,events:J)->J{let (rev,rules)=world.active_rules();
+  obj(vec![("revision",num(rev)),("rules_code",J::Text(self.name.clone())),("rules_code_note",J::Text(self.note.clone())),("undo_steps",num(self.undo.len())),("player",world.view().to_value()),("objects_here",J::List(world.objects().iter().map(|o|o.to_value()).collect())),("rules",rules.to_value()),("recent_events",events)])
+ }
+ fn operate(&mut self,world:&mut Adventure,op:&str,v:&J)->R<J>{
+  match op{
+   "look"=>Ok(self.look(world,J::List(self.events.iter().map(|e|e.to_value()).collect()))),
+   "edit"=>{let next=merged(world.active_rules().1,v)?;self.commit(world,v,next,true)}
+   "undo"=>{let next=self.undo.last().ok_or("nothing to undo")?.clone();let r=self.commit(world,v,next,false)?;self.undo.pop();Ok(r)}
+   "simulate"=>self.simulate(world,v),
+   _=>Err(format!("unknown op {op}"))
+  }
+ }
+ fn commit(&mut self,world:&mut Adventure,v:&J,next:AdventureRules,remember:bool)->R<J>{
+  let now=world.active_rules().0;let base=v.field("expected_revision").ok().flatten().and_then(|n|n.u64().ok()).ok_or("expected_revision is required, look first")?;
+  if base!=u64::from(now){return Err(format!("stale: the game is at revision {now}, not {base}. Look again before editing"))}
+  next.check_placement_conflicts(&self.assets)?;let old=world.active_rules().1.clone();if old==next{return Err("that changes nothing".into())}
+  // The checkpoint reader is the game's strictest check of a whole state, so try it on a copy first.
+  let mut copy=world.clone();copy.commit_rules(now,next.clone()).map_err(|e|format!("refused: {e}"))?;
+  Adventure::restore(&self.assets,&copy.checkpoint().map_err(str::to_string)?).map_err(|_|"refused: that doesn't fit the game right now, for example an object on top of the player".to_string())?;
+  *world=copy;if remember{self.undo.push(old);if self.undo.len()>200{self.undo.remove(0);}}
+  Ok(obj(vec![("revision",num(world.active_rules().0)),("tick",num(world.tick()))]))
+ }
+ /// Plays inputs on a copy with the rules that are running now. The player's game doesn't move.
+ fn simulate(&mut self,world:&Adventure,v:&J)->R<J>{
+  let mut w=world.clone();if v.field("rules").ok().flatten().is_some()||v.field("move").ok().flatten().is_some(){let next=merged(w.active_rules().1,v)?;next.check_placement_conflicts(&self.assets)?;let rev=w.active_rules().0;w.commit_rules(rev,next).map_err(|e|format!("refused: {e}"))?;}
+  let list=v.field("inputs").ok().flatten().ok_or("inputs is required")?.list().map_err(|_|"inputs must be a list")?;let mut left=1200u64;let mut events=Vec::new();
+  for row in list{let ticks=match row.field("ticks").map_err(|_|"bad input row")?{Some(n)=>n.u64().map_err(|_|"bad ticks")?,None=>1};if ticks>left{return Err("at most 1200 ticks (20 seconds) in one simulation".into())}left-=ticks;
+   let i=input(row)?;for t in 0..ticks{
+    // A held movement key repeats, but an action is one press.
+    let i=if t==0{i}else{AdventureInput{side:i.side,forward:i.forward,dive:i.dive,glide:i.glide,..AdventureInput::default()}};
+    let e=match self.active.as_mut(){Some(m)=>m.step(&mut w,&self.assets,i)?,None=>w.step(i).map_err(str::to_string)?};events.extend(e);}}
+  let shown=J::List(events.iter().take(500).map(|e|e.to_value()).collect());Ok(obj(vec![("events",shown),("player",w.view().to_value())]))
+ }
+}
+fn text(v:&J,k:&str)->R<String>{Ok(v.field(k).ok().flatten().ok_or_else(||format!("{k} is required"))?.text().map_err(|_|format!("{k} must be text"))?.to_string())}
+/// The current rules with `rules` fields replaced and `move` objects placed.
+fn merged(rules:&AdventureRules,v:&J)->R<AdventureRules>{
+ let mut rows=match rules.to_value(){J::Object(o)=>o,_=>return Err("rules".into())};let mut touched=false;
+ if let Some(p)=v.field("rules").map_err(|_|"bad request")?{for (k,x) in p.object().map_err(|_|"rules must be an object")?{
+  if k=="placements"{return Err("use move for placements".into())}
+  match rows.iter_mut().find(|r|r.0==*k){Some(r)=>r.1=x.clone(),None=>return Err(format!("no rule named {k}"))}touched=true;}}
+ let mut next=AdventureRules::from_value(&J::Object(rows)).map_err(|e|format!("a rule has the wrong type ({e})"))?;
+ if let Some(p)=v.field("move").map_err(|_|"bad request")?{for (k,x) in p.object().map_err(|_|"move must be an object")?{
+  let at=x.list().map_err(|_|"move needs [x_mm, z_mm]")?;if at.len()!=2{return Err("move needs [x_mm, z_mm]".into())}let n=|i:usize|at[i].i64().ok().and_then(|n|i32::try_from(n).ok()).ok_or("positions are whole millimetres");
+  next.placements.insert(k.clone(),[n(0)?,n(1)?]);touched=true;}}
+ if !touched{return Err("give rules or move".into())}Ok(next)
+}
+fn input(v:&J)->R<AdventureInput>{let mut i=AdventureInput::default();
+ for (k,x) in v.object().map_err(|_|"each input is an object")?{
+  let axis=||x.i64().ok().filter(|n|(-1..=1).contains(n)).map(|n|n as i8).ok_or_else(||format!("{k} must be -1, 0 or 1"));let bit=||x.boolean().map_err(|_|format!("{k} must be true or false"));
+  match k.as_str(){"ticks"=>{},"side"=>i.side=axis()?,"forward"=>i.forward=axis()?,"turn"=>i.turn=axis()?,"interact"=>i.interact=bit()?,"attack"=>i.attack=bit()?,"jump"=>i.jump=bit()?,"dash"=>i.dash=bit()?,"dive"=>i.dive=bit()?,"glide"=>i.glide=bit()?,"slide"=>i.slide=bit()?,"tune"=>i.tune=bit()?,"swap"=>i.swap=bit()?,"retry"=>i.retry=bit()?,"interrupt"=>i.interrupt=bit()?,_=>return Err(format!("no input named {k}"))}
+ }Ok(i)}

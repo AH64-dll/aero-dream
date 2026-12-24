@@ -18,7 +18,7 @@ flags=['-L',str(native),'--remap-path-prefix',f'{src}=/aero/source','--remap-pat
 flags+=['-l'+lib for lib in ('interrupt','gate','isolated','media','crypto','EGL','OpenGL','SDL2','z','dl')]
 (out/'.cargo/config.toml').write_text('[build]\nrustflags='+json.dumps(flags,ensure_ascii=False)+'\n')
 # Swappable rules need Rattle's own heap and joined objects, so only the native build has them.
-NATIVE_ONLY={'hot_rules','hot_host','hot_trial','aero_app_live'}
+NATIVE_ONLY={'hot_rules','hot_module','hot_host','hot_trial','aero_app_live'}
 for build in sorted(src.glob('*/BUILD.bazel')):
     if build.parent.name in NATIVE_ONLY: continue
     values={}

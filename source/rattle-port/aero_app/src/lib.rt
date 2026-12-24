@@ -2,12 +2,14 @@
 mod lobby;
 use std::io::Write;use player_cli::{Mode,R};use content::Manifest;use kernel::state::{Runtime,Snapshot};use composition::Boot;
 use renderer::OfflineRenderer;use session::adventure::SessionContext;
-fn context(b:&Boot)->SessionContext<'_>{SessionContext{assets:&b.campaign,resources:&b.root,authority:&b.ids.authority,build:&b.ids.image,session:&b.ids.session,shader:&b.ids.presentation,layout:&b.layout}}
-struct Desktop{capture:Option<OfflineRenderer>,edits:Option<session_core::rehearsal::ReadEdits>}
+pub fn context(b:&Boot)->SessionContext<'_>{SessionContext{assets:&b.campaign,resources:&b.root,authority:&b.ids.authority,build:&b.ids.image,session:&b.ids.session,shader:&b.ids.presentation,layout:&b.layout}}
+/// Plays the adventure with rules that a development root supplies.
+pub type LivePlay=fn(&Boot,&[String])->R<()>;
+struct Desktop{capture:Option<OfflineRenderer>,edits:Option<session_core::rehearsal::ReadEdits>,live:Option<LivePlay>}
 impl Mode for Desktop{
  fn desktop(&self)->bool{true}fn renders(&self)->bool{true}
  fn rehearsal(&mut self,b:&Boot,args:&[String])->R<()>{match self.edits{None=>session::adventure::rehearse(args,&context(b)),Some(reader)=>session::rehearsal::with_editor(args,&context(b),reader)}}
- fn adventure(&mut self,b:&Boot,args:&[String])->R<()>{session::adventure::play(args,&context(b))}
+ fn adventure(&mut self,b:&Boot,args:&[String])->R<()>{match self.live{Some(f)=>f(b,args),None=>session::adventure::play(args,&context(b))}}
  fn import(&mut self,b:&Boot,args:&[String])->R<()>{session::envelope::import_v2(args,&b.campaign,&b.ids.authority,&b.ids.session)?.report();Ok(())}
  fn play(&mut self,b:&Boot,m:&Manifest,r:&mut Runtime,args:&[String])->R<()>{lobby::play(b,m,r,args)}
  fn start_capture(&mut self,b:&Boot)->R<()>{self.capture=Some(OfflineRenderer::new(640,360,&b.root)?);Ok(())}
@@ -17,4 +19,5 @@ impl Mode for Desktop{
   player_cli::fresh(p)?.write_all(&c.ppm()).map_err(|e|e.to_string())?;println!("offscreen readback: {} {}x{} at tick {}",c.renderer,c.width,c.height,c.tag.tick);Ok(())
  }
 }
-pub fn entry(edits:Option<session_core::rehearsal::ReadEdits>){player_cli::entry(&mut Desktop{capture:None,edits});}
+pub fn entry(edits:Option<session_core::rehearsal::ReadEdits>){player_cli::entry(&mut Desktop{capture:None,edits,live:None});}
+pub fn entry_live(live:LivePlay){player_cli::entry(&mut Desktop{capture:None,edits:None,live:Some(live)});}

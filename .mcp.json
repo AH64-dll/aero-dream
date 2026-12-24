@@ -1,0 +1,10 @@
+{
+    "mcpServers": {
+        "aero-live": {
+            "command": "python3",
+            "args": [
+                "live/aero_mcp.py"
+            ]
+        }
+    }
+}

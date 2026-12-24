@@ -1,0 +1,2 @@
+load("@rattle//bazel:rules.bzl","rattle_binary")
+rattle_binary(name="hot_trial",deps=["@rattle//library/std","//composition","//simulation","//hot_module"],cc_deps=["//:crypto"],proved=False)
