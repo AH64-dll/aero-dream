@@ -1,7 +1,7 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 package(default_visibility = ["//visibility:public"])
 cc_library(name = "crypto", linkopts = ["-lcrypto"])
-cc_library(name = "sdl2", linkopts = ["-lSDL2"])
+cc_library(name = "sdl2", linkopts = ["-l:libSDL2-2.0.so.0"])
 cc_library(name = "egl", linkopts = ["-lEGL"])
 cc_library(name = "gl", linkopts = ["-lOpenGL"])
 cc_library(name = "zlib", linkopts = ["-lz"])

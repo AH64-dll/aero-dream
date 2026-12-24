@@ -14,7 +14,7 @@ pub fn concurrent_identical_builds_publish_only_complete_artifacts(lobby:&str,ca
     let m=Manifest::parse(lobby).unwrap();let barrier=std::sync::Barrier::new(4);
     std::thread::scope(|workers|{let mut handles=Vec::new();for _ in 0..4{handles.push(workers.spawn(||{barrier.wait();cook(&m,cache,|_|false).unwrap().digest}))}
         // Pinned Rattle ScopedJoinHandle::join returns T directly, not Rust's Result<T,_>.
-        let hashes:Vec<String>=handles.into_iter().map(|h|h.join()).collect();assert!(hashes.iter().all(|h|h==&hashes[0]));assert_eq!(load(cache,&hashes[0]).unwrap().encode(),m.encode())});
+        let hashes:Vec<String>=handles.into_iter().map(|h|h.join().unwrap()).collect();assert!(hashes.iter().all(|h|h==&hashes[0]));assert_eq!(load(cache,&hashes[0]).unwrap().encode(),m.encode())});
     assert_eq!(fs::read_dir(cache.join("objects")).unwrap().count(),31);assert_eq!(fs::read_dir(cache.join("indexes")).unwrap().count(),1)
 }
 pub fn export_ignores_unrelated_files_and_can_boot_without_any_source(lobby:&str,owned_dir:&Path){

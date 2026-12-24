@@ -20,7 +20,7 @@ use presentation::meshes::SurfaceMaps;
 use std::os::raw::c_ulong;
 // zlib is already linked into this engine. The output buffer has a verified exact size
 // and uncompress2 also reports consumed source bytes, preventing trailing concatenation.
-#[link(name="z")] unsafe extern "C" {fn uncompress2(out:*mut u8, length:*mut c_ulong, bytes:*const u8, size:*mut c_ulong)->i32;}
+unsafe extern "C" {fn uncompress2(out:*mut u8, length:*mut c_ulong, bytes:*const u8, size:*mut c_ulong)->i32;}
 fn channel(v:&Value,n:usize)->Result<Vec<u8>,String>{
  let blob=hx(v,2*1024*1024)?;if blob.is_empty(){return Err("empty surface stream".into())}
  let mut dst=vec![0;n];let mut dn=n as c_ulong;let mut sn=blob.len() as c_ulong;

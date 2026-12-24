@@ -17,7 +17,10 @@ for c in sorted(src.glob('*/src/*.c')):
 flags=['-L',str(native),'--remap-path-prefix',f'{src}=/aero/source','--remap-path-prefix',f'{out}=/aero/compat']
 flags+=['-l'+lib for lib in ('interrupt','gate','isolated','media','crypto','EGL','OpenGL','SDL2','z','dl')]
 (out/'.cargo/config.toml').write_text('[build]\nrustflags='+json.dumps(flags,ensure_ascii=False)+'\n')
+# Swappable rules need Rattle's own heap and joined objects, so only the native build has them.
+NATIVE_ONLY={'hot_rules','hot_host','hot_trial','aero_app_live'}
 for build in sorted(src.glob('*/BUILD.bazel')):
+    if build.parent.name in NATIVE_ONLY: continue
     values={}
     for stmt in ast.parse(build.read_text()).body:
         if isinstance(stmt,ast.Assign):
@@ -36,7 +39,7 @@ for build in sorted(src.glob('*/BUILD.bazel')):
             target=(folder/f.relative_to(build.parent)).with_suffix('.rs')
             target.parent.mkdir(exist_ok=True,parents=True)
             body=f.read_text(encoding='utf8').replace('#![dialect(Rust)]','').replace('RefCStr','CStr')
-            body=body.replace("DISPLAY_REFS.lock()","DISPLAY_REFS.lock().unwrap()").replace("h.join()).collect()","h.join().unwrap()).collect()").replace(".as_os_str().as_bytes()",".as_os_str().as_encoded_bytes()")
+            body=body.replace(".as_os_str().as_bytes()",".as_os_str().as_encoded_bytes()")
             if name=='session' and f.name=='lib.rt' and int(subprocess.check_output(['rustc','-V'],text=True).split('.')[1])<89:
                 body='#![feature(file_lock)]\n'+body
             if not target.exists() or target.read_text()!=body: target.write_text(body)
