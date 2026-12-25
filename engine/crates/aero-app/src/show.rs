@@ -121,7 +121,19 @@ impl Show {
             None => c.submit()?,
         }
         let sights = if sync { self.sights.latest(&self.gpu)? } else { sights };
-        Ok(sights.iter().filter_map(|s| seen(world, s)).collect())
+        let own = self.player_in_view(world, &eye);
+        Ok(sights.iter().filter_map(|s| seen(world, s, own)).collect())
+    }
+
+    /// For flat views: where the player's own figure is, right of and above the middle.
+    fn player_in_view(&self, world: &World, eye: &aero_render::Eye) -> Option<[f32; 2]> {
+        if eye.camera.flat <= 0.0 {
+            return None;
+        }
+        let player = world.table("controls").ok()?.entities().first().and_then(|e| world.entity(*e))?;
+        let place = self.scene.place(player, 1.0)?;
+        let local = eye.place.rotation.conjugate() * (place.position - eye.place.position);
+        Some([local.x, local.y])
     }
 
     /// Writes a picture to a file and says where it is.
@@ -129,7 +141,9 @@ impl Show {
         let from = if shot.from.is_empty() { None } else { Some(game.world.find(&shot.from)?) };
         let height = (shot.width * self.size[1] / self.size[0]).clamp(64, 4096);
         let eye = self.scene.eye(from, 1.0);
-        let picture = Picture::take(&mut self.gpu, &mut self.renderer, &self.scene, &eye, [shot.width, height])?;
+        let name = |s: &Sight| seen(&game.world, s, None).map(|s| s.name);
+        let name: Option<&dyn Fn(&Sight) -> Option<String>> = if shot.names { Some(&name) } else { None };
+        let picture = Picture::named(&mut self.gpu, &mut self.renderer, &self.scene, &eye, [shot.width, height], name)?;
         let png = encode_png(picture.width, picture.height, PngColor::Rgba, &picture.pixels).map_err(|e| e.to_string())?;
         // Old ones are written over, so that a long session doesn't fill the disk.
         self.shots = self.shots % 64 + 1;
@@ -157,7 +171,7 @@ impl Show {
 }
 
 /// Only what has a name, and not the ground, which is always there.
-fn seen(world: &World, s: &Sight) -> Option<Seen> {
+fn seen(world: &World, s: &Sight, own: Option<[f32; 2]>) -> Option<Seen> {
     if !world.is_alive(s.entity) || world.get(s.entity, "controls", "held").is_ok() {
         return None;
     }
@@ -166,5 +180,15 @@ fn seen(world: &World, s: &Sight) -> Option<Seen> {
     if name.starts_with('#') || shape == Some("plane") {
         return None;
     }
-    Some(Seen { name, right: s.right, up: s.up, metres: s.metres, part: s.part })
+    let mut name = name;
+    // Words are there to be read.
+    if let Some(label) = aero_script::row_of::<aero_script::Label>(world, s.entity.index) {
+        name = format!("{name} \"{}\"", world.texts.get(label.text));
+    }
+    let mut out = Seen { name, is_flat: false, right: s.right, up: s.up, metres: s.metres, part: s.part };
+    if let Some([x, y]) = own {
+        (out.is_flat, out.right, out.up) = (true, s.right - x, s.up - y);
+        out.metres = out.right.hypot(out.up);
+    }
+    Some(out)
 }

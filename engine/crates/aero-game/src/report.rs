@@ -42,6 +42,13 @@ pub fn sight(seen: &[Seen]) -> String {
     all.sort_by(|a, b| b.part.total_cmp(&a.part).then_with(|| a.name.cmp(&b.name)));
     let one = |s: &&Seen| {
         let mut out = s.name.clone();
+        if s.is_flat {
+            let far = |v: f32, more: &str, less: &str| {
+                if v.abs() < 0.25 { String::new() } else { format!(" {} {:.1}m", if v > 0.0 { more } else { less }, v.abs()) }
+            };
+            let words = far(s.right, "right", "left") + &far(s.up, "up", "down");
+            return out + if words.is_empty() { " here" } else { &words };
+        }
         let (right, up) = (s.right.round() as i32, s.up.round() as i32);
         match right {
             -5..=5 => out += " ahead",

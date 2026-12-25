@@ -5,6 +5,8 @@ mod book;
 mod camera;
 mod data;
 mod draw;
+mod effects;
+mod flat;
 mod levels;
 mod mesh;
 mod picture;
@@ -16,6 +18,7 @@ mod targets;
 
 pub use camera::Eye;
 pub use draw::Renderer;
+pub use flat::Tag;
 pub use mesh::Shape;
 pub use rig::Models;
 pub use picture::Picture;

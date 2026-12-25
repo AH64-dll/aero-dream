@@ -117,6 +117,11 @@ pub struct FxView {
     pub light_color: [f32; 3],
     /// Linear ambient RGB.
     pub ambient: [f32; 3],
+    /// Multiplies what shines by itself, for renderers whose light has another scale.
+    pub gain: f32,
+    /// A sky map to take the ambient light from, and how much of it. `0` uses `ambient`.
+    pub sky_tex: u32,
+    pub sky_light: f32,
 }
 
 impl Default for FxView {
@@ -140,11 +145,14 @@ impl Default for FxView {
             light_dir: [0.45, 0.78, 0.42],
             light_color: [1.15, 1.06, 0.94],
             ambient: [0.22, 0.25, 0.34],
+            gain: 1.0,
+            sky_tex: 0,
+            sky_light: 1.0,
         }
     }
 }
 
-/// GPU camera uniform block uploaded to the frame arena (192 bytes, scalar layout).
+/// GPU camera uniform block uploaded to the frame arena (scalar layout).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct FxCameraGpu {
@@ -156,6 +164,8 @@ pub struct FxCameraGpu {
     pub light_dir_w: [f32; 4],
     pub light_col_h: [f32; 4],
     pub ambient_pad: [f32; 4],
+    /// Gain, sky map, part of the sky's light.
+    pub extra: [f32; 4],
 }
 
 impl FxCameraGpu {
@@ -174,6 +184,7 @@ impl FxCameraGpu {
             light_dir_w: [v.light_dir[0], v.light_dir[1], v.light_dir[2], v.screen_size[0] as f32],
             light_col_h: [v.light_color[0], v.light_color[1], v.light_color[2], v.screen_size[1] as f32],
             ambient_pad: [v.ambient[0], v.ambient[1], v.ambient[2], 0.0],
+            extra: [v.gain, f32::from_bits(v.sky_tex), v.sky_light, 0.0],
         }
     }
 }

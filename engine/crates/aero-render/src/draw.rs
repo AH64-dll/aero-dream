@@ -2,6 +2,8 @@
 use crate::book::Book;
 use crate::camera::{cascades, jitter, view, Eye, CASCADES};
 use crate::data::*;
+use crate::effects::Effects;
+use crate::flat::{collect, Flat, Flats, Letters, Loaded, Patch, Run, Tag};
 use crate::mesh::{Mesh, Shape};
 use crate::scene::{fog, Scene};
 use crate::shapes::make;
@@ -11,7 +13,7 @@ use aero_math::{Vec2, Vec4};
 use aero_world::Entity;
 use std::path::Path;
 
-const COMPUTE: [&str; 12] = [
+const COMPUTE: [&str; 13] = [
     "render/cull.comp",
     "render/pyramid.comp",
     "render/surface.comp",
@@ -24,6 +26,7 @@ const COMPUTE: [&str; 12] = [
     "render/finish.comp",
     "render/meter.comp",
     "render/seen.comp",
+    "render/seen_flat.comp",
 ];
 
 /// Clusters to draw: a header for the indirect command, then pairs of instance and cluster.
@@ -54,6 +57,15 @@ pub struct Renderer {
     pub clusters: u32,
     /// Whose each instance of the last frame was.
     pub drawn: Vec<Entity>,
+    /// Sprites and words of the last frame.
+    pub(crate) flats: Flats,
+    flat_list: u64,
+    /// Words to put on top of the next pictures.
+    pub tags: Vec<Tag>,
+    letters: Letters,
+    white: Image,
+    effects: Effects,
+    has_effects: bool,
     /// The last frame's data, while its commands are recorded.
     frame: u64,
 }
@@ -111,7 +123,7 @@ impl Renderer {
     /// Retires all device resources after the last frame using them.
     pub fn destroy(self, gpu: &mut Gpu) {
         self.book.destroy(gpu);
-        for (_, image) in self.maps.images { gpu.destroy_image(&image); }
+        self.maps.destroy(gpu);
         for mesh in self.meshes {
             mesh.destroy(gpu);
         }
@@ -120,21 +132,29 @@ impl Renderer {
                 gpu.destroy_buffer(buffer);
             }
         }
+        self.effects.destroy(gpu);
+        gpu.destroy_image(&self.letters.image);
+        gpu.destroy_image(&self.white);
         gpu.destroy_image(&self.sky);
         gpu.destroy_image(&self.shadows);
     }
 
     pub fn new(gpu: &mut Gpu, shaders: &Path) -> Result<Renderer> {
-        let drawings: [(&'static str, &[&'static str], &[Format]); 2] = [
+        let drawings: [(&'static str, &[&'static str], &[Format]); 4] = [
             ("clusters", &["render/cluster.mesh", "render/cluster.frag"], &[Format::Rg32u]),
             ("shadows", &["render/shadow.mesh"], &[]),
+            ("flat in the world", &["render/flat.vert", "render/flat.frag"], &[Format::Rgba16f]),
+            ("flat on the screen", &["render/flat.vert", "render/flat.frag"], &[Format::Rgba8]),
         ];
         let book = Book::open(gpu, shaders, &COMPUTE, &drawings)?;
         let [width, height] = SKY;
         let sky = gpu.image(&ImageDesc { width, height, mips: 7, format: Format::Rgba16f, ..Default::default() })?;
         let shadows =
             gpu.image(&ImageDesc { width: 4096, height: 4096, format: Format::Depth, target: true, ..Default::default() })?;
-        Ok(Renderer { models: Default::default(), assets: None, maps: Default::default(), asset_error: None, book, meshes: Vec::new(), known: Vec::new(), names: Vec::new(), lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
+        let white = gpu.image(&ImageDesc { width: 1, height: 1, ..Default::default() })?;
+        gpu.now(|c| c.write_image(&white, 0, 0, &[255; 4]))?;
+        let (letters, effects) = (Letters::new(gpu)?, Effects::new(gpu)?);
+        Ok(Renderer { flats: Flats::default(), flat_list: 0, tags: Vec::new(), letters, white, effects, has_effects: false, models: Default::default(), assets: None, maps: Default::default(), asset_error: None, book, meshes: Vec::new(), known: Vec::new(), names: Vec::new(), lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
     }
 
     /// Gives a name to triangles, for models that ask for it. It replaces an older one.
@@ -212,6 +232,7 @@ impl Renderer {
     /// long the last frame took.
     pub fn draw(&mut self, c: &mut Commands, targets: &mut Targets, scene: &Scene, eye: &Eye, part: f32, seconds: f32) -> Result<()> {
         self.asset_error = None;
+        self.flats = Flats::default();
         self.find_shapes(c, scene)?;
         let size = Vec2::new(targets.size[0] as f32, targets.size[1] as f32);
         let output = Vec2::new(targets.output_size[0] as f32, targets.output_size[1] as f32);
@@ -283,6 +304,9 @@ impl Renderer {
 
         let (fog_color, fog) = fog(&scene.sky);
         let [history, next] = if targets.frames % 2 == 0 { targets.steady } else { [targets.steady[1], targets.steady[0]] };
+        let is_topped = !(scene.sprites.is_empty() && scene.words.is_empty() && self.tags.is_empty() && scene.effects.is_empty() && !self.has_effects);
+        self.has_effects = !scene.effects.is_empty();
+        let shown = if is_topped { targets.topped.texture } else { next.texture };
         let look = &scene.look;
         let frame = FrameData {
             matrix,
@@ -331,7 +355,7 @@ impl Renderer {
                 bloom: targets.bloom.texture,
                 dark: targets.dark.texture,
                 glow: targets.glow.texture,
-                resolved: next.texture,
+                resolved: shown,
                 noise: 0,
             },
             look: LookData {
@@ -344,6 +368,7 @@ impl Renderer {
                 fade: look.fade,
                 flat_height: eye.camera.flat,
             },
+            meter: targets.meter.address,
         };
         let frame = c.data(&[frame])?;
         self.frame = frame;
@@ -375,12 +400,17 @@ impl Renderer {
         c.zone("light", |c| c.dispatch(&light, &To { frame, to: [targets.light.storage, 0] }, small));
         c.barrier(from, to);
         let join = get("render/steady.comp")?;
-        c.zone("steady", |c| c.dispatch(&join, &To { frame, to: [next.storage, 0] }, full));
+        let also = if is_topped { targets.topped.storage } else { 0 };
+        c.zone("steady", |c| c.dispatch(&join, &To { frame, to: [next.storage, also] }, full));
         c.barrier(from, to);
+        if is_topped {
+            self.draw_flat(c, targets, scene, eye, part, steady)?;
+        }
 
+        let get = |name: &str| self.book.get(name);
         let (bloom, bloom_size) = (get("render/bloom.comp")?, targets.bloom.size());
         c.zone("bloom", |c| {
-            let push = Level { from: next.texture, level: 0, to: targets.bloom.storage, size: bloom_size, wraps: 0, limit: 6e4 };
+            let push = Level { from: shown, level: 0, to: targets.bloom.storage, size: bloom_size, wraps: 0, limit: 6e4 };
             c.dispatch(&half, &push, groups(bloom_size));
             smaller(c, &half, &targets.bloom, false, 6e4);
             for level in (0..targets.bloom.desc.mips - 1).rev() {
@@ -401,9 +431,62 @@ impl Renderer {
             c.barrier(Commands::COMPUTE, Commands::COMPUTE);
             c.dispatch(&finish, &push, full);
         });
-        c.barrier(from, Commands::ALL);
+        self.draw_screen(c, targets)?;
+        c.barrier(Commands::ALL, Commands::ALL);
         targets.frames += 1;
         targets.before = steady;
+        Ok(())
+    }
+
+    /// Sprites, words and particles on top of the joined frames.
+    fn draw_flat(&mut self, c: &mut Commands, targets: &Targets, scene: &Scene, eye: &Eye, part: f32, matrix: aero_math::Mat4) -> Result<()> {
+        let sky = self.sky.texture;
+        let (effects, view) = c.zone("effects", |c| self.effects.step(c, targets, scene, eye, matrix, sky, part))?;
+        let mut images = Vec::with_capacity(scene.pictures.len());
+        for name in &scene.pictures {
+            images.push(match &self.assets {
+                Some(root) if !name.is_empty() => self.maps.image(c, root, name).inspect_err(|e| self.asset_error = Some(e.clone()))?,
+                _ => Loaded { texture: self.white.texture, size: [1, 1] },
+            });
+        }
+        let size = Vec2::new(targets.output_size[0] as f32, targets.output_size[1] as f32);
+        self.flats = collect(scene, &self.letters, &images, &effects, eye, part, size.x / size.y);
+        crate::flat::tags(&self.tags, &self.letters, &mut self.flats.all, size);
+        self.flat_list = c.data(&self.flats.all)?;
+        if self.flats.runs.is_empty() {
+            return Ok(());
+        }
+        let pipeline = self.book.get("flat in the world")?;
+        c.zone("flat", |c| {
+            c.barrier(Commands::COMPUTE, Commands::RASTER);
+            c.begin(&Pass { colors: &[Target::keep(&targets.topped)], ..Default::default() });
+            for run in &self.flats.runs {
+                match *run {
+                    Run::Flats(first, count) => {
+                        let list = self.flat_list + first as u64 * std::mem::size_of::<Flat>() as u64;
+                        c.draw(&pipeline, &(self.frame, list), 6, count);
+                    }
+                    Run::Effect(index) => self.effects.draw(c, index, &view)?,
+                }
+            }
+            c.end();
+            c.barrier(Commands::RASTER, Commands::COMPUTE);
+            Ok(())
+        })
+    }
+
+    /// Sprites and words on the finished picture.
+    fn draw_screen(&mut self, c: &mut Commands, targets: &Targets) -> Result<()> {
+        let count = self.flats.all.len() as u32 - self.flats.screen;
+        if count == 0 {
+            return Ok(());
+        }
+        let pipeline = self.book.get("flat on the screen")?;
+        let list = self.flat_list + self.flats.screen as u64 * std::mem::size_of::<Flat>() as u64;
+        c.barrier(Commands::COMPUTE, Commands::RASTER);
+        c.begin(&Pass { colors: &[Target::keep(&targets.output)], ..Default::default() });
+        c.draw(&pipeline, &(self.frame, list), 6, count);
+        c.end();
         Ok(())
     }
 
@@ -474,6 +557,17 @@ impl Renderer {
     pub(crate) fn count_pixels(&self, c: &mut Commands, targets: &Targets, to: &Buffer) -> Result<()> {
         let seen = self.book.get("render/seen.comp")?;
         c.dispatch(&seen, &To { frame: self.frame, to: [to.address as u32, (to.address >> 32) as u32] }, groups(level_size(targets.size, 1)));
+        if !self.flats.patches.is_empty() {
+            let first = self.drawn.len() as u32;
+            let numbered = |(i, p): (usize, &(Entity, Patch))| {
+                let mut patch = p.1;
+                patch.number = first + i as u32;
+                patch
+            };
+            let list: Vec<Patch> = self.flats.patches.iter().enumerate().map(numbered).collect();
+            let push = (self.frame, to.address, c.data(&list)?, list.len() as u64);
+            c.dispatch(&self.book.get("render/seen_flat.comp")?, &push, [(list.len() as u32).div_ceil(64), 1, 1]);
+        }
         Ok(())
     }
 }

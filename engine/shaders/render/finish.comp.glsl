@@ -2,7 +2,6 @@
 // From light to a picture for a screen: exposure, bloom, tones and colours.
 #include "render/frame.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
-layout(buffer_reference, scalar) buffer Meter { float light; float pad[3]; };
 layout(push_constant, scalar) uniform Push { Frame frame; Meter meter; uint to; float seconds; } push;
 
 // Keeps colours in very bright light, and bends into white as film does.
@@ -39,10 +38,7 @@ void main() {
     float more = clamp((a - b) / max(min(a, b), 1e-3) * 0.35, -0.12, 0.12);
     c *= 1.0 + more;
     c = mix(c, look_level(f.bloom, SMOOTH_CLAMP, uv, 0.0).rgb, f.bloom_part * 0.35);
-    // Middle grey, but nights stay darker than days.
-    float seen = push.meter.light;
-    float target = -1.35 + clamp(seen - 3.0, -8.0, 4.0) * 0.14;
-    c *= exp2(clamp(target - seen, -14.0, 8.0) + f.exposure);
+    c *= exposed(push.meter.light, f.exposure);
     c *= mix(vec3(1), f.warmth > 0.0 ? vec3(1.12, 1.0, 0.82) : vec3(0.86, 0.98, 1.16), abs(f.warmth));
     vec2 from_middle = (uv - 0.5) * vec2(f.output_size.x / f.output_size.y, 1.0);
     c *= mix(1.0, 1.0 / pow(1.0 + dot(from_middle, from_middle), 2.0), f.vignette);

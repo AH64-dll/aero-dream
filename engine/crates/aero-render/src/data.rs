@@ -127,6 +127,7 @@ pub struct FrameData {
     pub views: u64,
     pub images: Images,
     pub look: LookData,
+    pub meter: u64,
 }
 
 /// Numbers of images in the shaders' tables.

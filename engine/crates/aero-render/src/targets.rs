@@ -17,6 +17,8 @@ pub struct Targets {
     pub dark: Image,
     pub light: Image,
     pub steady: [Image; 2],
+    /// The joined frames with sprites and particles on top.
+    pub topped: Image,
     pub bloom: Image,
     /// The picture, ready to be shown.
     pub output: Image,
@@ -52,6 +54,7 @@ impl Targets {
             gpu.image(&ImageDesc { format: Format::Rgba16f, ..full })?,
             gpu.image(&ImageDesc { format: Format::Rgba16f, ..full })?,
         ];
+        let topped = gpu.image(&ImageDesc { format: Format::Rgba16f, target: true, ..full })?;
         let small = output_size.map(|n| n.div_ceil(2));
         let bloom = gpu.image(&ImageDesc {
             width: small[0],
@@ -60,7 +63,7 @@ impl Targets {
             format: Format::Rgba16f,
             ..Default::default()
         })?;
-        let output = gpu.image(&full)?;
+        let output = gpu.image(&ImageDesc { target: true, ..full })?;
         let meter = gpu.buffer(16, Memory::Gpu)?;
         Ok(Targets {
             size,
@@ -75,6 +78,7 @@ impl Targets {
             dark,
             light,
             steady,
+            topped,
             bloom,
             output,
             meter,
@@ -93,7 +97,7 @@ impl Targets {
         let [a, b] = self.steady;
         for image in [
             self.visible, self.depth, self.pyramid, self.color, self.normal, self.motion, self.glow, self.dark,
-            self.light, a, b, self.bloom, self.output,
+            self.light, a, b, self.topped, self.bloom, self.output,
         ] {
             gpu.destroy_image(&image);
         }

@@ -66,6 +66,7 @@ struct FxCamera {
     vec4 light_dir_w;
     vec4 light_col_h;
     vec4 ambient_pad;
+    vec4 extra;
 };
 
 struct FxRibbonVert {
@@ -359,8 +360,9 @@ void main() {{
             vec3 ndc = clip.xyz / clip.w;
             vec2 uv = ndc.xy * 0.5 + 0.5;
             if (uv.x >= 0.0 && uv.x < 1.0 && uv.y >= 0.0 && uv.y < 1.0 && ndc.z >= 0.0 && ndc.z <= 1.0) {{
-                int w = int(cam.light_dir_w.w);
-                int h = int(cam.light_col_h.w);
+                ivec2 depth_size = textureSize(textures[nonuniformEXT(depth_tex)], 0);
+                int w = depth_size.x;
+                int h = depth_size.y;
                 ivec2 px = clamp(ivec2(uv * vec2(float(w), float(h))), ivec2(0), ivec2(w - 1, h - 1));
                 float sz = texelFetch(textures[nonuniformEXT(depth_tex)], px, 0).r;
                 if (sz > 0.0 && ndc.z < sz) {{
@@ -608,7 +610,8 @@ void main() {{
     // Soft particle fade against optional reversed-Z scene depth image.
     uint depth_tex = floatBitsToUint(cam.cam_up_tex.w);
     if (depth_tex != 0u && cam.cam_right_soft.w > 0.0) {{
-        ivec2 px = ivec2(gl_FragCoord.xy);
+        vec2 whole = max(vec2(cam.light_dir_w.w, cam.light_col_h.w), vec2(1.0));
+        ivec2 px = ivec2(gl_FragCoord.xy / whole * vec2(textureSize(textures[nonuniformEXT(depth_tex)], 0)));
         float sz = texelFetch(textures[nonuniformEXT(depth_tex)], px, 0).r;
         if (sz > 0.0) {{
             vec2 suv = gl_FragCoord.xy / max(vec2(cam.light_dir_w.w, cam.light_col_h.w), vec2(1.0));
@@ -631,7 +634,9 @@ void main() {{
         vec3 ldir = normalize(cam.light_dir_w.xyz);
         float wrap = clamp((dot(n, ldir) + 0.45) / 1.45, 0.0, 1.0);
         float rim = pow(max(1.0 - nz, 0.0), 2.5) * 0.35;
-        vec3 lit = cam.ambient_pad.xyz + cam.light_col_h.xyz * (wrap * 0.85 + rim);
+        uint sky = floatBitsToUint(cam.extra.y);
+        vec3 around = sky != 0u ? look_level(sky, SMOOTH_CLAMP, vec2(0.5, 0.2), 5.0).rgb * cam.extra.z : cam.ambient_pad.xyz;
+        vec3 lit = around + cam.light_col_h.xyz * (wrap * 0.85 + rim);
         uint lc = min(pc.counters.v.lights, 16u);
         for (uint li = 0u; li < lc; li++) {{
             FxLight fl = pc.lights.v[li];
@@ -642,6 +647,8 @@ void main() {{
             lit += fl.color_intensity.xyz * (fl.color_intensity.w * att * att / dist2) * 0.35;
         }}
         rgb *= lit;
+    }} else {{
+        rgb *= cam.extra.x;
     }}
 
     // Smoothly blend between alpha-over (smoke/soot) and additive glow (fire/sparks/magic).
@@ -744,7 +751,7 @@ void main() {{
         pulse = 0.85 + 0.2 * sin(in_uv.x * 24.0 - pc.time * 18.0);
         end_fade = smoothstep(0.0, 0.04, in_uv.x) * smoothstep(1.0, 0.96, in_uv.x);
     }}
-    vec3 rgb = mix(in_color.rgb, vec3(1.0, 0.98, 1.0), core * 0.72) * (glow * 0.75 + core * boost) * pulse;
+    vec3 rgb = mix(in_color.rgb, vec3(1.0, 0.98, 1.0), core * 0.72) * (glow * 0.75 + core * boost) * pulse * pc.cam.v.extra.x;
     float a = clamp((glow * 0.85 + core) * in_color.a * end_fade, 0.0, 1.0);
     if (a <= 0.002) discard;
     out_color = vec4(rgb * a, a * ((pc.beam_mode != 0u) ? 0.05 : 0.45));

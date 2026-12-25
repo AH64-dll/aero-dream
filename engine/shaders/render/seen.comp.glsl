@@ -11,7 +11,8 @@ void main() {
     if (any(greaterThanEqual(pixel, ivec2(push.frame.size)))) return;
     uint owner = texelFetch(texture_ids[push.frame.visible], pixel, 0).x;
     if (owner == 0u) return;
+    // In steps of 16 pixels, so that sums fit even if one thing fills a large screen.
     atomicAdd(push.sights.at[owner - 1u].pixels, 1);
-    atomicAdd(push.sights.at[owner - 1u].x, uint(pixel.x));
-    atomicAdd(push.sights.at[owner - 1u].y, uint(pixel.y));
+    atomicAdd(push.sights.at[owner - 1u].x, uint(pixel.x + 8) / 16u);
+    atomicAdd(push.sights.at[owner - 1u].y, uint(pixel.y + 8) / 16u);
 }

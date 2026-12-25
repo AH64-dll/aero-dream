@@ -8,12 +8,14 @@ use aero_world::Entity;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sight {
     pub entity: Entity,
-    /// Degrees from the middle of the picture.
+    /// Degrees from the middle of the picture, or metres if the camera is flat.
     pub right: f32,
     pub up: f32,
     pub metres: f32,
     /// How much of the picture it fills, from 0 to 1.
     pub part: f32,
+    /// Its middle on the picture, from 0,0 at the top left to 1,1.
+    pub at: Vec2,
 }
 
 struct Asked {
@@ -43,7 +45,7 @@ impl Sights {
         // The GPU may still write what the last frames asked for.
         self.asked.resize_with(FRAMES + 1, || None);
         self.turn = (self.turn + 1) % self.asked.len();
-        let count = renderer.drawn.len() as u32;
+        let count = (renderer.drawn.len() + renderer.flats.patches.len()) as u32;
         let old = self.asked[self.turn].take();
         let (gpu, cpu, room) = match old {
             Some(old) if old.room >= count => (old.gpu, old.cpu, old.room),
@@ -64,7 +66,8 @@ impl Sights {
         c.copy(&gpu.whole(), &cpu, 0);
         let size = Vec2::new(targets.size[0] as f32, targets.size[1] as f32);
         let place = |e: &Entity| (*e, scene.place(*e, 1.0).map_or(eye.place.position, |p| p.position));
-        let who = renderer.drawn.iter().map(place).collect();
+        let flat = renderer.flats.patches.iter().map(|p| &p.0);
+        let who = renderer.drawn.iter().chain(flat).map(place).collect();
         let back = eye.matrix(size, Vec2::ZERO).inverse();
         self.asked[self.turn] = Some(Asked { gpu, cpu, room, who, back, from: *eye, size });
         Ok(())
@@ -94,19 +97,21 @@ impl Sights {
             if pixels < 3 {
                 continue;
             }
-            let middle = Vec2::new(x as f32, y as f32) / pixels as f32;
+            let middle = Vec2::new(x as f32, y as f32) * 16.0 / pixels as f32;
             let screen = Vec3::new(middle.x / asked.size.x * 2.0 - 1.0, middle.y / asked.size.y * 2.0 - 1.0, 0.5);
             let far = asked.back * screen.extend(1.0);
             let far = far.xyz() / far.w;
             let eye = &asked.from.place;
             let local = eye.rotation.conjugate() * (far - eye.position);
+            let is_flat = asked.from.camera.flat > 0.0;
             let along = (local.x * local.x + local.z * local.z).sqrt();
             out.push(Sight {
                 entity: *entity,
-                right: aero_math::atan2(local.x, -local.z).to_degrees(),
-                up: aero_math::atan2(local.y, along).to_degrees(),
+                right: if is_flat { local.x } else { aero_math::atan2(local.x, -local.z).to_degrees() },
+                up: if is_flat { local.y } else { aero_math::atan2(local.y, along).to_degrees() },
                 metres: position.distance(eye.position),
                 part: pixels as f32 / whole,
+                at: Vec2::new(middle.x / asked.size.x, middle.y / asked.size.y),
             });
         }
         out

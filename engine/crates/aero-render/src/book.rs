@@ -10,6 +10,8 @@ use std::time::{Duration, Instant, SystemTime};
 struct Drawing {
     shaders: Vec<&'static str>,
     colors: Vec<Format>,
+    /// Mixed with what is there, and without depth.
+    blend: bool,
 }
 
 pub struct Book {
@@ -62,7 +64,7 @@ impl Book {
             trouble: String::new(),
         };
         for (name, shaders, colors) in drawings {
-            book.drawings.insert(name, Drawing { shaders: shaders.to_vec(), colors: colors.to_vec() });
+            book.drawings.insert(name, Drawing { shaders: shaders.to_vec(), colors: colors.to_vec(), blend: shaders[0].ends_with(".vert") });
         }
         let names: Vec<&'static str> = compute.iter().copied().chain(drawings.iter().map(|d| d.0)).collect();
         for name in names {
@@ -96,7 +98,7 @@ impl Book {
             codes.push((stage(shader)?.1, self.compile(shader)?));
         }
         let shaders: Vec<Shader> = codes.iter().map(|(stage, code)| Shader { stage: *stage, code }).collect();
-        gpu.raster(&RasterDesc { shaders: &shaders, colors: &drawing.colors, depth: true, cull: Cull::None, ..Default::default() })
+        gpu.raster(&RasterDesc { shaders: &shaders, colors: &drawing.colors, depth: !drawing.blend, blend: drawing.blend, cull: Cull::None, ..Default::default() })
     }
 
     pub fn get(&self, name: &str) -> Result<Pipeline> {

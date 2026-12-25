@@ -1,5 +1,5 @@
 //! Full GPU particle, flipbook, ribbon, and beam runtime built on `aero-gpu` + `aero-shader`.
-use crate::desc::{generate_beam_points, BeamDesc, EmitterDesc, RibbonDesc};
+use crate::desc::{generate_beam_points, BeamDesc, EmitShape, EmitterDesc, RibbonDesc};
 use crate::flipbook_gen::{generate_flipbook, FlipbookKind};
 use crate::gpu::GpuParticle;
 use crate::gpu_shaders::{
@@ -7,8 +7,8 @@ use crate::gpu_shaders::{
     fx_sim_glsl, fx_sort_glsl, fx_spawn_glsl,
 };
 use crate::gpu_types::{
-    bake_color_lut, bake_size_lut, pack_config, FxAttractor, FxCameraGpu, FxCounters, FxLight,
-    FxRibbonVert, FxSubEvent, FxSubRule, FxView, RenderPush, RibbonPush, SimPush, SortPush,
+    bake_color_lut, bake_size_lut, pack_config, FxCameraGpu, FxCounters, FxLight,
+    FxRibbonVert, FxSubEvent, FxView, RenderPush, RibbonPush, SimPush, SortPush,
     SpawnPush, FX_FLAG_COLLIDE_DEPTH, FX_FLAG_LIT, FX_FLAG_SORT, FX_FLAG_STRETCHED, MAX_FX_LIGHTS,
     MAX_SUB_EVENTS,
 };
@@ -291,6 +291,12 @@ pub struct GpuEmitter {
 impl GpuEmitter {
     /// Allocate GPU buffers for `desc`, optionally reserving sorting space up to `capacity`.
     pub fn new(gpu: &mut Gpu, desc: EmitterDesc, seed: u64, enable_depth_collide: bool) -> Result<Self> {
+        gpu.now(|c| Self::new_in(c, desc, seed, enable_depth_collide))
+    }
+
+    /// The same inside of a frame that is being recorded. Nothing waits for the GPU.
+    pub fn new_in(c: &mut Commands, desc: EmitterDesc, seed: u64, enable_depth_collide: bool) -> Result<Self> {
+        let gpu = &mut *c.gpu;
         let mut style = FxStyle::for_desc(&desc);
         if enable_depth_collide {
             style.flags |= FX_FLAG_COLLIDE_DEPTH;
@@ -308,17 +314,8 @@ impl GpuEmitter {
         let sort_pairs = gpu.buffer((sort_buf_len * 8) as u64, Memory::Gpu)?;
         let size_lut = gpu.buffer((64 * 4) as u64, Memory::Gpu)?;
         let color_lut = gpu.buffer((64 * 16) as u64, Memory::Gpu)?;
-        let attractors_data: Vec<FxAttractor> = desc
-            .attractors
-            .iter()
-            .take(8)
-            .map(|a| FxAttractor {
-                pos_radius: [a.pos.x, a.pos.y, a.pos.z, a.radius],
-                strength: [a.strength, 0.0, 0.0, 0.0],
-            })
-            .collect();
-        let attractors = gpu.buffer((attractors_data.len().max(1) * 32) as u64, Memory::Gpu)?;
-        let (_, _, sub_rule_data) = pack_config(&desc, 0.0, 0.0, style.flags, style.additive_mix, style.stretch);
+        let (_, attractor_data, sub_rule_data) = pack_config(&desc, 0.0, 0.0, style.flags, style.additive_mix, style.stretch);
+        let attractors = gpu.buffer((attractor_data.len().max(1) * 32) as u64, Memory::Gpu)?;
         let sub_rules = gpu.buffer((sub_rule_data.len().max(1) * 16) as u64, Memory::Gpu)?;
         let sub_events = gpu.buffer((MAX_SUB_EVENTS * std::mem::size_of::<FxSubEvent>()) as u64, Memory::Gpu)?;
         let lights = gpu.buffer((MAX_FX_LIGHTS * std::mem::size_of::<FxLight>()) as u64, Memory::Gpu)?;
@@ -327,18 +324,6 @@ impl GpuEmitter {
             crate::desc::EmitShape::MeshSurface { vertices, indices } if !vertices.is_empty() && indices.len() >= 3 => {
                 let vb = gpu.buffer((vertices.len() * 12) as u64, Memory::Gpu)?;
                 let ib = gpu.buffer((indices.len() * 4) as u64, Memory::Gpu)?;
-                let raw_v: Vec<[f32; 3]> = vertices.iter().map(|v| [v.x, v.y, v.z]).collect();
-                let uv = gpu.buffer((raw_v.len() * 12) as u64, Memory::Upload)?;
-                let ui = gpu.buffer((indices.len() * 4) as u64, Memory::Upload)?;
-                uv.write(0, &raw_v);
-                ui.write(0, indices);
-                gpu.now(|c| {
-                    c.copy_buffer(&uv, &vb, vb.size);
-                    c.copy_buffer(&ui, &ib, ib.size);
-                    Ok(())
-                })?;
-                gpu.destroy_buffer(&uv);
-                gpu.destroy_buffer(&ui);
                 (Some(vb), Some(ib))
             }
             _ => (None, None),
@@ -367,77 +352,41 @@ impl GpuEmitter {
             mesh_indices,
             pending_spawn: 0,
         };
-        em.reset(gpu)?;
-        // Upload static curve LUTs, attractors, and sub-rules.
-        let s_lut = bake_size_lut(&em.desc);
-        let c_lut = bake_color_lut(&em.desc);
-        let attr_upload: Vec<FxAttractor> = if attractors_data.is_empty() { vec![FxAttractor::default()] } else { attractors_data };
-        let rule_upload: Vec<FxSubRule> = if sub_rule_data.is_empty() { vec![FxSubRule::default()] } else { sub_rule_data };
-        upload_to_gpu(gpu, &em.size_lut, &s_lut)?;
-        upload_to_gpu(gpu, &em.color_lut, &c_lut)?;
-        upload_to_gpu(gpu, &em.attractors, &attr_upload)?;
-        upload_to_gpu(gpu, &em.sub_rules, &rule_upload)?;
+        em.start(c)?;
         Ok(em)
     }
 
     /// Reset all particles to dead and refill the GPU free-list stack.
     pub fn reset(&mut self, gpu: &mut Gpu) -> Result<()> {
+        gpu.now(|c| self.start(c))
+    }
+
+    /// Kills every particle and starts from the beginning, inside of a frame.
+    pub fn start(&mut self, c: &mut Commands) -> Result<()> {
         self.emitter_time = 0.0;
         self.spawn_accum = 0.0;
         self.bursts_fired.fill(0);
         self.pending_spawn = 0;
-
-        let dead_init: Vec<u32> = (0..self.capacity as u32).rev().collect();
-        let dead_up = gpu.buffer((dead_init.len() * 4) as u64, Memory::Upload)?;
-        dead_up.write(0, &dead_init);
-
-        let dead_part = GpuParticle { pos_age: [0.0, 0.0, 0.0, 1.0], vel_life: [0.0, 0.0, 0.0, 0.0], misc: [0.0; 4] };
-        let init_parts = if self.capacity <= 16_384 {
-            Some(vec![dead_part; self.capacity])
-        } else {
-            None
-        };
-        let parts_up = if let Some(ref v) = init_parts {
-            let b = gpu.buffer((v.len() * std::mem::size_of::<GpuParticle>()) as u64, Memory::Upload)?;
-            b.write(0, v);
-            Some(b)
-        } else {
-            None
-        };
-        let cnt = FxCounters { dead_top: self.capacity as u32, ..Default::default() };
-        let cnt_up = gpu.buffer(std::mem::size_of::<FxCounters>() as u64, Memory::Upload)?;
-        cnt_up.write(0, &[cnt]);
-
-        let sort_up = if self.sort_cap > 0 {
-            let sentinel = vec![[0u32, u32::MAX]; self.sort_cap];
-            let b = gpu.buffer((sentinel.len() * 8) as u64, Memory::Upload)?;
-            b.write(0, &sentinel);
-            Some(b)
-        } else {
-            None
-        };
-
-        gpu.now(|c| {
-            c.copy_buffer(&dead_up, &self.dead, dead_up.size);
-            c.copy_buffer(&cnt_up, &self.counters, cnt_up.size);
-            if let Some(ref pu) = parts_up {
-                c.copy_buffer(pu, &self.particles, pu.size);
-            } else {
-                c.fill(&self.particles, 0);
-            }
-            if let Some(ref su) = sort_up {
-                c.copy_buffer(su, &self.sort_pairs, su.size);
-            }
-            Ok(())
-        })?;
-        gpu.destroy_buffer(&dead_up);
-        gpu.destroy_buffer(&cnt_up);
-        if let Some(pu) = parts_up {
-            gpu.destroy_buffer(&pu);
+        // A particle without a life is dead, so zeroes will do.
+        c.fill(&self.particles, 0);
+        put(c, &self.dead, &(0..self.capacity as u32).rev().collect::<Vec<_>>())?;
+        put(c, &self.counters, &[FxCounters { dead_top: self.capacity as u32, ..Default::default() }])?;
+        put(c, &self.sort_pairs, &vec![[0u32, u32::MAX]; self.sort_cap])?;
+        let (_, attractors, rules) = pack_config(&self.desc, 0.0, 0.0, self.style.flags, self.style.additive_mix, self.style.stretch);
+        put(c, &self.attractors, &attractors)?;
+        put(c, &self.sub_rules, &rules)?;
+        if let (EmitShape::MeshSurface { vertices, indices }, Some(v), Some(i)) = (&self.desc.shape, &self.mesh_verts, &self.mesh_indices) {
+            put(c, v, &vertices.iter().map(|v| [v.x, v.y, v.z]).collect::<Vec<_>>())?;
+            put(c, i, indices)?;
         }
-        if let Some(su) = sort_up {
-            gpu.destroy_buffer(&su);
-        }
+        self.set_curves(c)
+    }
+
+    /// Sends the curves of size and colour after a change in `desc`.
+    pub fn set_curves(&self, c: &mut Commands) -> Result<()> {
+        put(c, &self.size_lut, &bake_size_lut(&self.desc))?;
+        put(c, &self.color_lut, &bake_color_lut(&self.desc))?;
+        c.barrier(Commands::COPY, Commands::COMPUTE | Commands::RASTER);
         Ok(())
     }
 
@@ -656,18 +605,12 @@ impl GpuEmitter {
     }
 }
 
-fn upload_to_gpu<T: Copy>(gpu: &mut Gpu, dst: &Buffer, data: &[T]) -> Result<()> {
-    let bytes = (data.len() * std::mem::size_of::<T>()) as u64;
-    if bytes == 0 {
-        return Ok(());
+fn put<T: Copy>(c: &mut Commands, to: &Buffer, data: &[T]) -> Result<()> {
+    if !data.is_empty() {
+        let from = c.room(std::mem::size_of_val(data) as u64)?;
+        from.write(0, data);
+        c.copy(&from, to, 0);
     }
-    let up = gpu.buffer(bytes, Memory::Upload)?;
-    up.write(0, data);
-    gpu.now(|c| {
-        c.copy_buffer(&up, dst, bytes);
-        Ok(())
-    })?;
-    gpu.destroy_buffer(&up);
     Ok(())
 }
 

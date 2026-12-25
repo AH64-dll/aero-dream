@@ -10,7 +10,9 @@ use aero_script::Controls;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Seen {
     pub name: String,
-    /// Degrees from the middle of the view: right and up are positive.
+    /// The view has no depth, as in a 2D game.
+    pub is_flat: bool,
+    /// Degrees from the middle of the view: right and up are positive. In a flat view: metres from the player.
     pub right: f32,
     pub up: f32,
     pub metres: f32,
@@ -127,7 +129,7 @@ impl Pilot {
                 Act::Hold(what) => out.held |= what,
                 Act::Look(all) => out.look += *all * (1.0 / step.ticks as f32),
                 Act::Face(name) => {
-                    if let Some(s) = best(ears.seen, name) {
+                    if let Some(s) = best(ears.seen, name).filter(|s| !s.is_flat) {
                         out.look += Vec2::new(calm(s.right), calm(s.up));
                     }
                 }

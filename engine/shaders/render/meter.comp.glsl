@@ -2,7 +2,6 @@
 // One invocation updates exposure before the entire image reads it.
 #include "render/frame.glsl"
 layout(local_size_x = 1, local_size_y = 1) in;
-layout(buffer_reference, scalar) buffer Meter { float light; float pad[3]; };
 layout(push_constant, scalar) uniform Push { Frame frame; Meter meter; uint to; float seconds; } push;
 
 void main() {

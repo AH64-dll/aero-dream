@@ -155,7 +155,7 @@ mod tests {
         assert_eq!(attrs.len(), desc.attractors.len());
         assert_eq!(rules.len(), desc.sub_emitters.len());
         assert_eq!(std::mem::size_of::<gpu_types::FxConfig>(), 208);
-        assert_eq!(std::mem::size_of::<gpu_types::FxCameraGpu>(), 224);
+        assert_eq!(std::mem::size_of::<gpu_types::FxCameraGpu>(), 240);
         assert_eq!(std::mem::size_of::<gpu_types::SpawnPush>(), 80);
         assert_eq!(std::mem::size_of::<gpu_types::SimPush>(), 80);
         assert_eq!(std::mem::size_of::<gpu_types::RenderPush>(), 72);

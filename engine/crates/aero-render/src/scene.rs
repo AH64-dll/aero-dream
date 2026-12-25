@@ -2,7 +2,7 @@
 use crate::camera::Eye;
 use crate::data::{LightData, MaterialData};
 use aero_math::{cos, sin, Affine, Vec3};
-use aero_script::{row_of, rows, Camera, Component, Light, Look, Material, Model, Place, Sky};
+use aero_script::{row_of, rows, Camera, Component, Effect, Label, Light, Look, Material, Model, Place, Sky, Sprite};
 use aero_world::{Entity, World};
 use std::collections::BTreeMap;
 
@@ -26,8 +26,50 @@ pub struct Item {
     pub pending: Option<String>,
 }
 
+#[derive(Clone)]
+pub(crate) struct Words {
+    pub entity: Entity,
+    pub label: Label,
+    pub text: String,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Picture2d {
+    pub entity: Entity,
+    pub sprite: Sprite,
+    /// Its number in `Scene::pictures`.
+    pub image: u32,
+}
+
+pub(crate) struct EffectSeen {
+    pub entity: Entity,
+    pub effect: Effect,
+    pub kind: String,
+    /// When it appeared, or when its last burst came.
+    pub since: f64,
+}
+
+impl EffectSeen {
+    /// Rain and snow are around the camera, wherever they were put.
+    pub fn is_weather(&self) -> bool {
+        matches!(self.kind.as_str(), "rain" | "snow")
+    }
+
+    /// It goes on until it is turned off.
+    pub fn is_lasting(&self) -> bool {
+        self.effect.on != 0 && !self.is_weather() && self.kind != "explosion" && !self.kind.is_empty()
+    }
+}
+
 #[derive(Default)]
 pub struct Scene {
+    pub(crate) words: Vec<Words>,
+    pub(crate) sprites: Vec<Picture2d>,
+    /// Names of the images that sprites use. The first is none.
+    pub(crate) pictures: Vec<String>,
+    pub(crate) effects: Vec<EffectSeen>,
+    /// Seconds in a tick.
+    pub dt: f32,
     tracks: Vec<Track>,
     pub items: Vec<Item>,
     pub materials: Vec<MaterialData>,
@@ -60,6 +102,7 @@ impl Scene {
         let follows = self.tick.is_some_and(|t| world.tick >= t && world.tick <= t + 1);
         self.tick = Some(world.tick);
         self.seconds = world.tick as f64 * dt as f64;
+        self.dt = dt;
         let (entities, places) = rows::<Place>(world);
         for (index, place) in entities.iter().zip(places) {
             let i = *index as usize;
@@ -157,11 +200,38 @@ impl Scene {
             });
             self.items.push(Item { entity, shape, material, animation, outgoing, pending });
         }
+        self.collect_flat(world);
+        self.collect_effects(world);
         let with = |table: &str| world.table(table).is_ok_and(|t| !t.is_empty());
         self.sky = if with(Sky::NAME) { rows::<Sky>(world).1[0] } else { Sky::start() };
         self.look = if with(Look::NAME) { rows::<Look>(world).1[0] } else { Look::start() };
         self.lights = pairs(world);
         self.cameras = pairs(world);
+    }
+
+    fn collect_flat(&mut self, world: &World) {
+        self.sprites.clear();
+        self.pictures.clear();
+        self.pictures.push(String::new());
+        let mut known = BTreeMap::from([(0, 0)]);
+        for (entity, sprite) in pairs::<Sprite>(world) {
+            let image = *known.entry(sprite.image.0).or_insert_with(|| {
+                self.pictures.push(world.texts.get(sprite.image).to_string());
+                self.pictures.len() as u32 - 1
+            });
+            self.sprites.push(Picture2d { entity, sprite, image });
+        }
+        let words = pairs::<Label>(world).into_iter();
+        self.words = words.map(|(entity, label)| Words { entity, label, text: world.texts.get(label.text).to_string() }).collect();
+    }
+
+    fn collect_effects(&mut self, world: &World) {
+        let old = std::mem::take(&mut self.effects);
+        for (entity, effect) in pairs::<Effect>(world) {
+            let before = old.iter().find(|e| e.entity == entity && e.effect.burst == effect.burst && e.since <= self.seconds);
+            let since = before.map_or(self.seconds, |e| e.since);
+            self.effects.push(EffectSeen { entity, effect, kind: world.texts.get(effect.kind).to_string(), since });
+        }
     }
 
     fn track(&self, index: u32) -> Option<&Track> {

@@ -158,7 +158,7 @@ component! {
         burst: u32 = 0;
     }
 
-    /// Words, in the world or on the screen.
+    /// Words, in the world or on the screen. In the world they turn to the camera.
     pub struct Label("label") {
         text: Text = Text(0);
         /// Metres in the world, or parts of the screen's height.
@@ -172,6 +172,7 @@ component! {
 
     /// A flat picture, for 2D games and signs.
     pub struct Sprite("sprite") {
+        /// An image asset. Empty is plain, coloured by the tint, for bars and panels.
         image: Text = Text(0);
         /// Metres.
         size: Vec2 = Vec2::ONE, 0.0..=10000.0;
@@ -183,6 +184,8 @@ component! {
         layer: i32 = 0;
         /// 1 always turns to the camera.
         facing: u32 = 0, 0.0..=1.0;
+        /// 1 is on the screen, where the place goes from 0,0 at the top left to 1,1, and sizes are parts of its height.
+        screen: u32 = 0, 0.0..=1.0;
     }
 
     /// What the player holds down. One for each player, on the entity that they control.

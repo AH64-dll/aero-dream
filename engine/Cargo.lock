@@ -161,6 +161,8 @@ version = "0.1.0"
 dependencies = [
  "aero-anim",
  "aero-codec",
+ "aero-draw",
+ "aero-fx",
  "aero-gpu",
  "aero-live",
  "aero-math",

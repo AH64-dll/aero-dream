@@ -5,6 +5,7 @@ use crate::desk::{Desk, Role};
 use crate::{Engine, Result};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::os::unix::net::{UnixListener, UnixStream};
 
 struct Client {
@@ -33,7 +34,7 @@ fn text(e: std::io::Error) -> String {
 impl Server {
     /// A socket that a crashed game left behind is replaced. One that still answers isn't.
     pub fn open(path: &str) -> Result<Server> {
-        if UnixStream::connect(path).is_ok() {
+        if short(path, |p| UnixStream::connect(p)).is_ok() {
             return Err(format!("another game already answers at {path}"));
         }
         use std::os::unix::fs::FileTypeExt;
@@ -43,7 +44,7 @@ impl Server {
             }
             std::fs::remove_file(path).map_err(text)?;
         }
-        let listener = UnixListener::bind(path).map_err(|e| format!("{path}: {e}"))?;
+        let listener = short(path, |p| UnixListener::bind(p)).map_err(|e| format!("{path}: {e}"))?;
         listener.set_nonblocking(true).map_err(text)?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(text)?;
         Ok(Server { path: path.into(), listener, clients: Vec::new(), next: 1, desk: Desk::new() })
@@ -142,12 +143,24 @@ fn valid(who: &str, role: &str) -> bool {
         && matches!(role, "builder" | "player")
 }
 
-/// Sends commands to a running game and waits for the reply.
+/// Sockets allow only about 100 letters in a path. A longer one goes through its open folder.
+fn short<T>(path: &str, work: impl FnOnce(&Path) -> std::io::Result<T>) -> std::io::Result<T> {
+    use std::os::fd::AsRawFd;
+    let path = Path::new(path);
+    if path.as_os_str().len() < 100 {
+        return work(path);
+    }
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else { return work(path) };
+    let folder = std::fs::File::open(folder)?;
+    work(&Path::new(&format!("/proc/self/fd/{}", folder.as_raw_fd())).join(name))
+}
+
+/// Sends commands to a running game and waits for its answer.
 pub fn ask(path: &str, who: &str, role: &str, commands: &str) -> Result<String> {
     if !valid(who, role) || commands.len() + who.len() + role.len() + 2 > MOST_BYTES {
         return Err("expected a short agent name, builder or player, and at most 1 MiB".into());
     }
-    let mut stream = UnixStream::connect(path).map_err(|_| format!("no game is running at {path}"))?;
+    let mut stream = short(path, |p| UnixStream::connect(p)).map_err(|_| format!("no game is running at {path}"))?;
     let message = format!("{who} {role}\n{commands}");
     stream.write_all(&(message.len() as u32).to_le_bytes()).map_err(text)?;
     stream.write_all(message.as_bytes()).map_err(text)?;

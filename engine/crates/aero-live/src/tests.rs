@@ -163,7 +163,7 @@ fn waits_for_the_engine() {
 
 #[test]
 fn plays() {
-    let guard = Seen { name: "guard-2".into(), right: 20.0, up: 0.0, metres: 6.0, part: 0.1 };
+    let guard = Seen { name: "guard-2".into(), is_flat: false, right: 20.0, up: 0.0, metres: 6.0, part: 0.1 };
     let run = |words: &str, seen: &[Seen], heard: &[String], speed: f32| {
         let mut pilot = Pilot::read(words).unwrap();
         let mut all: Vec<Controls> = Vec::new();

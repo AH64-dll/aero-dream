@@ -148,8 +148,8 @@ impl Desk {
         let verb = args.remove(0);
         let verb = verb.as_str();
         if role == Role::Player && !matches!(verb, "help" | "more") {
-            if verb == "shot" && (args.len() > 1 || args.iter().any(|a| a.parse::<u32>().is_err())) {
-                return Reply::Now(Err("player view only: shot [WIDTH]".into()));
+            if verb == "shot" && args.iter().any(|a| a != "names" && a.parse::<u32>().is_err()) {
+                return Reply::Now(Err("player view only: shot [WIDTH] [names]".into()));
             }
             let allowed = engine.commands().iter().any(|c| c.0 == verb && c.1);
             if !allowed {

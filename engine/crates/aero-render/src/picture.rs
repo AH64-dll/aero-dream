@@ -1,4 +1,4 @@
-use crate::{Eye, Renderer, Result, Scene, Targets};
+use crate::{Eye, Renderer, Result, Scene, Sight, Sights, Tag, Targets};
 use aero_gpu::{Commands, Gpu, Memory};
 
 /// A finished picture in the CPU's memory: 4 bytes for each pixel.
@@ -18,15 +18,38 @@ impl Picture {
         eye: &Eye,
         size: [u32; 2],
     ) -> Result<Picture> {
+        Self::named(gpu, renderer, scene, eye, size, None)
+    }
+
+    /// The same, with words on the things in it. `name` gives none for those that need no words.
+    pub fn named(
+        gpu: &mut Gpu,
+        renderer: &mut Renderer,
+        scene: &Scene,
+        eye: &Eye,
+        size: [u32; 2],
+        name: Option<&dyn Fn(&Sight) -> Option<String>>,
+    ) -> Result<Picture> {
         let mut targets = Targets::new(gpu, size, 1.0)?;
         let picture = (|| {
-            for _ in 0..16 {
+            for i in 0..16 {
                 let mut c = gpu.begin()?;
                 renderer.draw(&mut c, &mut targets, scene, eye, 1.0, 1.0)?;
-                c.submit()?;
+                let Some(name) = name.filter(|_| i == 14) else {
+                    c.submit()?;
+                    continue;
+                };
+                // What can be seen gets its name in the last frame.
+                let mut sights = Sights::new();
+                let asked = sights.ask(&mut c, renderer, &targets, scene, eye).and_then(|_| c.submit());
+                let seen = asked.and_then(|_| sights.latest(gpu));
+                sights.destroy(gpu);
+                let tag = |s: &Sight| Some(Tag { text: name(s)?, at: s.at });
+                renderer.tags = seen?.iter().filter_map(tag).collect();
             }
             Self::copy(gpu, &targets)
         })();
+        renderer.tags.clear();
         targets.destroy(gpu);
         picture
     }

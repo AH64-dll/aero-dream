@@ -80,6 +80,9 @@ layout(buffer_reference, scalar) readonly buffer Lights { Light at[]; };
 layout(buffer_reference, scalar) readonly buffer Chunks { Chunk at[]; };
 layout(buffer_reference, scalar) readonly buffer Views { View at[]; };
 
+// How bright the picture is, for exposure.
+layout(buffer_reference, scalar) buffer Meter { float light; float pad[3]; };
+
 layout(buffer_reference, scalar) readonly buffer Frame {
     mat4 matrix;        // world to the screen, moved by less than a pixel each frame
     mat4 inverse_matrix;
@@ -138,6 +141,7 @@ layout(buffer_reference, scalar) readonly buffer Frame {
     float grain;
     float fade;
     float flat_height;
+    Meter meter;
 };
 
 const uint FIRST_FRAME = 1;
@@ -158,6 +162,11 @@ vec3 unfold(uint packed) {
     v.x += v.x >= 0.0 ? -t : t;
     v.y += v.y >= 0.0 ? -t : t;
     return normalize(v);
+}
+
+// Middle grey, but nights stay darker than days.
+float exposed(float seen, float more) {
+    return exp2(clamp(-1.35 + clamp(seen - 3.0, -8.0, 4.0) * 0.14 - seen, -14.0, 8.0) + more);
 }
 
 float luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
