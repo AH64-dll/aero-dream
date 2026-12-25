@@ -294,6 +294,23 @@ fn parse_primitive(
         }
         _ => return Err(ModelError::new(format!("unsupported glTF primitive mode {raw_mode}"))),
     };
+    let vcount = mesh.positions.len();
+    for (label, len) in [
+        ("NORMAL", mesh.normals.len()),
+        ("TANGENT", mesh.tangents.len()),
+        ("TEXCOORD_0", mesh.uv0.len()),
+        ("TEXCOORD_1", mesh.uv1.len()),
+        ("COLOR_0", mesh.colors.len()),
+        ("JOINTS_0", mesh.joints.len()),
+        ("WEIGHTS_0", mesh.weights.len()),
+    ] {
+        if len != 0 && len != vcount {
+            return Err(ModelError::new(format!("{label} length {len} != POSITION length {vcount}")));
+        }
+    }
+    if indices.iter().any(|&i| i as usize >= vcount) {
+        return Err(ModelError::new("primitive index exceeds POSITION vertex count"));
+    }
     mesh.indices = indices;
     let mut morph_targets = Vec::new();
     if let Some(targets) = p.get("targets").and_then(JsonValue::as_array) {
@@ -310,6 +327,15 @@ fn parse_primitive(
             if let Some(ti) = t.get("TANGENT").and_then(JsonValue::as_usize) {
                 let (f, _, nc) = read_accessor_f32(root, views, buffers, ti)?;
                 mt.tangents = to_vec3(&f, nc)?;
+            }
+            for (label, len) in [
+                ("morph POSITION", mt.positions.len()),
+                ("morph NORMAL", mt.normals.len()),
+                ("morph TANGENT", mt.tangents.len()),
+            ] {
+                if len != 0 && len != vcount {
+                    return Err(ModelError::new(format!("{label} length {len} != {vcount}")));
+                }
             }
             morph_targets.push(mt);
         }

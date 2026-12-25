@@ -1,0 +1,15 @@
+[package]
+name = "aero-assets"
+version.workspace = true
+edition.workspace = true
+
+[features]
+rattle = []
+
+[dependencies]
+aero-math = { path = "../aero-math" }
+aero-jobs = { path = "../aero-jobs" }
+aero-codec = { path = "../aero-codec" }
+aero-model = { path = "../aero-model" }
+aero-font = { path = "../aero-font" }
+aero-draw = { path = "../aero-draw" }
