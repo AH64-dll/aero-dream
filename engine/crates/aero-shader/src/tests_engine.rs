@@ -32,14 +32,39 @@ fn engine_shaders_compile_with_aero_glsl() {
             _ => continue,
         };
         let src = fs::read_to_string(entry.path()).expect("read shader");
-        let out = compile(&src, &name, stage, &Options::default(), Some(&inc))
-            .unwrap_or_else(|e| panic!("engine shader {name} failed:\n{e}"));
+        let unopt = compile(
+            &src,
+            &name,
+            stage,
+            &Options { optimize: false, debug_info: false, ..Options::default() },
+            Some(&inc),
+        )
+        .unwrap_or_else(|e| panic!("engine shader {name} unopt failed:\n{e}"));
+        let out = compile(
+            &src,
+            &name,
+            stage,
+            &Options { optimize: true, debug_info: false, ..Options::default() },
+            Some(&inc),
+        )
+        .unwrap_or_else(|e| panic!("engine shader {name} failed:\n{e}"));
+        let full = compile(&src, &name, stage, &Options::default(), Some(&inc))
+            .unwrap_or_else(|e| panic!("engine shader {name} default failed:\n{e}"));
         validate(&out.spirv)
             .unwrap_or_else(|e| panic!("engine shader {name} failed validate:\n{}", e.join("\n")));
-        crate::tests::spirv_val_check(&out.spirv, &name);
+        crate::tests::spirv_val_check(&unopt.spirv, &format!("{name}_unopt"));
+        crate::tests::spirv_val_check(&out.spirv, &format!("{name}_opt"));
+        crate::tests::spirv_val_check(&full.spirv, &name);
+        let red = (1.0 - out.spirv.len() as f64 / unopt.spirv.len().max(1) as f64) * 100.0;
+        println!(
+            "engine shader {name}: unopt={} opt={} ({red:.1}% smaller)",
+            unopt.spirv.len(),
+            out.spirv.len()
+        );
         count += 1;
     }
-    assert!(count >= 4, "expected at least 4 engine shaders, got {count}");
+    println!("total engine shaders validated with spirv-val: {count}");
+    assert!(count >= 19, "expected at least 19 engine shaders, got {count}");
 }
 
 #[test]

@@ -23,7 +23,15 @@ impl<'a> Emitter<'a> {
             | "subgroupMemoryBarrierShared" | "subgroupMemoryBarrierImage" => {
                 self.module.add_cap(spirv::CAP_GROUP_NON_UNIFORM);
                 let s = self.module.const_u32(scope);
-                let sem = self.module.const_u32(spirv::SEM_ACQUIRE_RELEASE | spirv::SEM_SUBGROUP_MEM);
+                let extra = match name {
+                    "subgroupMemoryBarrierBuffer" => spirv::SEM_UNIFORM_MEM,
+                    "subgroupMemoryBarrierShared" => spirv::SEM_WORKGROUP_MEM,
+                    "subgroupMemoryBarrierImage" => spirv::SEM_IMAGE_MEM,
+                    _ => spirv::SEM_UNIFORM_MEM | spirv::SEM_WORKGROUP_MEM | spirv::SEM_IMAGE_MEM,
+                };
+                let sem = self.module.const_u32(
+                    spirv::SEM_ACQUIRE_RELEASE | spirv::SEM_SUBGROUP_MEM | extra,
+                );
                 self.emit_void(spirv::OP_MEMORY_BARRIER, vec![s, sem]);
                 Some(Val::rvalue(SemType::Void, 0))
             }
@@ -251,8 +259,13 @@ impl<'a> Emitter<'a> {
                 Some(Val::rvalue(SemType::Void, 0))
             }
             "rayQueryGetIntersectionTypeEXT" if args.len() == 2 => {
-                let committed = self.emit_rvalue(&args[1]);
-                let c_id = self.coerce_to(committed, &SemType::Scalar(ScalarKind::U32));
+                let c_id = match crate::const_eval::eval_const(&args[1], &self.const_env) {
+                    Some(crate::const_eval::ConstVal::Bool(b)) => self.module.const_u32(u32::from(b)),
+                    _ => {
+                        let committed = self.emit_rvalue(&args[1]);
+                        self.coerce_to(committed, &SemType::Scalar(ScalarKind::U32))
+                    }
+                };
                 let uty = self.module.ty_int(32, false);
                 let id = self.emit_inst(
                     spirv::OP_RAY_QUERY_GET_INTERSECTION_TYPE_KHR,
@@ -292,8 +305,13 @@ impl<'a> Emitter<'a> {
                 Some(Val::rvalue(SemType::Scalar(ScalarKind::Bool), id))
             }
             _ if args.len() == 2 => {
-                let committed = self.emit_rvalue(&args[1]);
-                let c_id = self.coerce_to(committed, &SemType::Scalar(ScalarKind::U32));
+                let c_id = match crate::const_eval::eval_const(&args[1], &self.const_env) {
+                    Some(crate::const_eval::ConstVal::Bool(b)) => self.module.const_u32(u32::from(b)),
+                    _ => {
+                        let committed = self.emit_rvalue(&args[1]);
+                        self.coerce_to(committed, &SemType::Scalar(ScalarKind::U32))
+                    }
+                };
                 let (op, ret) = match name {
                     "rayQueryGetIntersectionTEXT" => {
                         (spirv::OP_RAY_QUERY_GET_INTERSECTION_T_KHR, SemType::Scalar(ScalarKind::F32))

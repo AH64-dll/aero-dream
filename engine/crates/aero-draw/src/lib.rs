@@ -395,3 +395,53 @@ impl Batch {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aero_math::{Mat4, Vec2, Vec3};
+
+    #[test]
+    fn batch_shapes_sort_text_and_world_projection() {
+        let mut batch = Batch::new(1280.0, 720.0, 1, 3);
+        batch.push_box([10.0, 20.0, 100.0, 50.0], [1.0; 4], [6.0; 4], 2.0, [0.2; 4]);
+        batch.push_shadow([10.0, 20.0, 100.0, 50.0], [6.0; 4], 12.0, [0.0, 0.0, 0.0, 0.5]);
+        batch.push_gradient_box([0.0, 0.0, 80.0, 40.0], [1.0; 4], [0.0; 4], [4.0; 4], 0.5, 0.0, [0.0; 4]);
+        batch.push_circle(Vec2::new(60.0, 60.0), 20.0, [1.0; 4], 2.0, [0.0; 4]);
+        batch.push_arc(Vec2::new(60.0, 60.0), 24.0, 0.0, 1.5, 4.0, [1.0; 4]);
+        batch.push_line(Vec2::new(0.0, 0.0), Vec2::new(40.0, 30.0), 3.0, [1.0; 4]);
+        batch.push_triangle(Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0), Vec2::new(5.0, 10.0), [1.0; 4], 0.0);
+        batch.push_image([0.0, 0.0, 32.0, 32.0], 2, [0.0, 0.0, 1.0, 1.0], [0.0; 4], [1.0; 4]);
+        let mut sprites = [
+            Sprite { pos: Vec2::new(5.0, 5.0), size: Vec2::new(16.0, 16.0), layer: 2, ..Default::default() },
+            Sprite { pos: Vec2::new(1.0, 2.0), size: Vec2::new(16.0, 16.0), layer: -1, ..Default::default() },
+        ];
+        batch.push_sprites_sorted(&mut sprites);
+        assert_eq!(sprites[0].layer, -1);
+
+        let font = TestSdfFont::new(32);
+        let style = TextStyle { outline_width: 1.0, glow_width: 1.0, shadow_color: [0.0, 0.0, 0.0, 0.6], ..Default::default() };
+        batch.push_text(&font, 3, "HI", Vec2::new(10.0, 10.0), &style);
+        let vp = Mat4::IDENTITY;
+        assert!(Batch::project_world(&vp, Vec3::new(0.0, 0.0, 0.5), Vec2::new(1280.0, 720.0)).is_some());
+        assert!(Batch::project_world(&vp, Vec3::new(0.0, 0.0, 1.5), Vec2::new(1280.0, 720.0)).is_none());
+        batch.push_world_label(&vp, Vec3::new(0.0, 0.0, 0.5), Vec2::new(1280.0, 720.0), &font, 3, "A", &style);
+        assert!(batch.items.len() >= 14);
+        assert_eq!(std::mem::size_of::<DrawItem>(), 160);
+    }
+
+    #[test]
+    fn draw_shaders_compile_and_validate() {
+        let aero = include_str!("../../../shaders/aero.glsl");
+        let inc = |path: &str, _from: &str, _sys: bool| -> Result<String, String> {
+            if path == "aero.glsl" { Ok(aero.into()) } else { Err(format!("missing {path}")) }
+        };
+        let opts = aero_shader::Options::default();
+        let vs = aero_shader::compile(shaders::DRAW_VERT_GLSL, "draw2d.vert", aero_shader::Stage::Vertex, &opts, Some(&inc))
+            .expect("compile vert");
+        let fs = aero_shader::compile(shaders::DRAW_FRAG_GLSL, "draw2d.frag", aero_shader::Stage::Fragment, &opts, Some(&inc))
+            .expect("compile frag");
+        aero_shader::validate(&vs.spirv).expect("validate vert");
+        aero_shader::validate(&fs.spirv).expect("validate frag");
+    }
+}

@@ -113,8 +113,7 @@ impl<'a> Emitter<'a> {
                 } else if name == "texelFetchOffset" && args.len() >= 4 {
                     let lod = self.emit_rvalue(&args[2]);
                     let lod_id = self.coerce_to(lod, &SemType::Scalar(ScalarKind::I32));
-                    let off = self.emit_rvalue(&args[3]);
-                    let off_id = self.coerce_to(off.clone(), &int_coord_type(off.ty.component_count()));
+                    let off_id = self.emit_const_tex_offset(&args[3], dim);
                     ops.push(spirv::IMG_OP_LOD | spirv::IMG_OP_CONST_OFFSET);
                     ops.push(lod_id);
                     ops.push(off_id);
@@ -130,9 +129,9 @@ impl<'a> Emitter<'a> {
                     let dref_id = self.coerce_to(dref, &f32_ty);
                     let mut ops = vec![target.id, coord.id, dref_id];
                     if name == "textureGatherOffset" && args.len() >= 4 {
-                        let off = self.emit_rvalue(&args[3]);
+                        let off_id = self.emit_const_tex_offset(&args[3], dim);
                         ops.push(spirv::IMG_OP_CONST_OFFSET);
-                        ops.push(off.id);
+                        ops.push(off_id);
                     }
                     let spv = self.lower_type(&vec4_ty, None);
                     let id = self.emit_inst(spirv::OP_IMAGE_DREF_GATHER, spv, ops);
@@ -165,9 +164,9 @@ impl<'a> Emitter<'a> {
                     let dref_e = self.extract_shadow_dref(&coord);
                     let mut ops = vec![target.id, coord.id, dref_e];
                     if name == "textureOffset" && args.len() >= 3 {
-                        let off = self.emit_rvalue(&args[2]);
+                        let off_id = self.emit_const_tex_offset(&args[2], dim);
                         ops.push(spirv::IMG_OP_CONST_OFFSET);
-                        ops.push(off.id);
+                        ops.push(off_id);
                     }
                     let spv = self.lower_type(&f32_ty, None);
                     let id = self.emit_inst(spirv::OP_IMAGE_SAMPLE_DREF_IMPLICIT_LOD, spv, ops);
@@ -177,9 +176,9 @@ impl<'a> Emitter<'a> {
                     let mut mask = 0u32;
                     let mut extra = Vec::new();
                     if name == "textureOffset" && args.len() >= 3 {
-                        let off = self.emit_rvalue(&args[2]);
+                        let off_id = self.emit_const_tex_offset(&args[2], dim);
                         mask |= spirv::IMG_OP_CONST_OFFSET;
-                        extra.push(off.id);
+                        extra.push(off_id);
                         if args.len() >= 4 {
                             let bias = self.emit_rvalue(&args[3]);
                             let bias_id = self.coerce_to(bias, &f32_ty);
@@ -208,9 +207,9 @@ impl<'a> Emitter<'a> {
                 let mut mask = spirv::IMG_OP_LOD;
                 let mut extra = vec![lod_id];
                 if name == "textureLodOffset" && args.len() >= 4 {
-                    let off = self.emit_rvalue(&args[3]);
+                    let off_id = self.emit_const_tex_offset(&args[3], dim);
                     mask |= spirv::IMG_OP_CONST_OFFSET;
-                    extra.push(off.id);
+                    extra.push(off_id);
                 }
                 if depth != 0 {
                     let dref = self.extract_shadow_dref(&coord);
@@ -234,9 +233,9 @@ impl<'a> Emitter<'a> {
                 let mut mask = spirv::IMG_OP_GRAD;
                 let mut extra = vec![ddx.id, ddy.id];
                 if name == "textureGradOffset" && args.len() >= 5 {
-                    let off = self.emit_rvalue(&args[4]);
+                    let off_id = self.emit_const_tex_offset(&args[4], dim);
                     mask |= spirv::IMG_OP_CONST_OFFSET;
-                    extra.push(off.id);
+                    extra.push(off_id);
                 }
                 let mut ops = vec![target.id, coord.id, mask];
                 ops.extend_from_slice(&extra);
@@ -327,6 +326,7 @@ impl<'a> Emitter<'a> {
 
     fn extract_image_id(&mut self, v: &Val) -> u32 {
         match &v.ty {
+            SemType::SampledImage { dim, .. } if *dim == spirv::DIM_BUFFER => v.id,
             SemType::SampledImage { sampled, dim, depth, arrayed, ms } => {
                 let sty = self.lower_type(&SemType::Scalar(*sampled), false_opt());
                 let img_ty = self.module.intern_type(crate::ir::TypeDef::Image {
@@ -342,6 +342,20 @@ impl<'a> Emitter<'a> {
             }
             _ => v.id,
         }
+    }
+
+    fn emit_const_tex_offset(&mut self, expr: &Expr, dim: u32) -> u32 {
+        let count = match dim {
+            spirv::DIM_1D => 1,
+            spirv::DIM_3D => 3,
+            _ => 2,
+        };
+        let off_ty = int_coord_type(count);
+        if let Some(cid) = self.try_emit_const_expr(&off_ty, expr) {
+            return cid;
+        }
+        let off = self.emit_rvalue(expr);
+        self.coerce_to(off, &off_ty)
     }
 
     fn extract_shadow_dref(&mut self, coord: &Val) -> u32 {

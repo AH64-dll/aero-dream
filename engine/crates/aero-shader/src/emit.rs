@@ -348,6 +348,14 @@ impl<'a> Emitter<'a> {
                         is_id: false,
                     });
                 }
+                if self.builtin_vars.contains_key("gl_FragDepth") || self.depth_mode.is_some() {
+                    self.module.exec_modes.push(ExecMode {
+                        func_id: fsym.id,
+                        mode: 12, // DepthReplacing
+                        args: Vec::new(),
+                        is_id: false,
+                    });
+                }
                 if let Some(dm) = &self.depth_mode {
                     let mode = match dm.as_str() {
                         "depth_greater" => Some(spirv::MODE_DEPTH_GREATER),
@@ -466,7 +474,11 @@ impl<'a> Emitter<'a> {
                     sampled: 1,
                     format: spirv::FMT_UNKNOWN,
                 });
-                self.module.intern_type(TypeDef::SampledImage { image_ty: img })
+                if *dim == spirv::DIM_BUFFER {
+                    img
+                } else {
+                    self.module.intern_type(TypeDef::SampledImage { image_ty: img })
+                }
             }
             SemType::AccelStruct => self.module.intern_type(TypeDef::AccelStruct),
             SemType::RayQuery => self.module.intern_type(TypeDef::RayQuery),

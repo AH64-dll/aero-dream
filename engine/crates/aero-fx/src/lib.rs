@@ -8,7 +8,11 @@
 //! fx.step_parallel(1.0 / 60.0, &Pool::new(4));
 //! ```
 pub mod desc;
+pub mod flipbook_gen;
 pub mod gpu;
+pub mod gpu_fx;
+pub mod gpu_shaders;
+pub mod gpu_types;
 pub mod pool;
 pub mod presets;
 pub mod screen;
@@ -18,10 +22,13 @@ pub use desc::{
     CurveColor, CurveF32, EmitShape, EmitterDesc, Flipbook, HitInfo, ParticleLight, RangeF32,
     RibbonDesc, SubEmitter, SubTrigger,
 };
+pub use flipbook_gen::{generate_flipbook, FlipbookAtlas, FlipbookKind};
 pub use gpu::{
     bytes_to_particles, pack_params, pack_particles, params_to_bytes, particles_to_bytes,
     GpuEmitterParams, GpuParticle, PARTICLE_UPDATE_GLSL,
 };
+pub use gpu_fx::{make_fx_view, GpuEmitter, GpuFxSystem};
+pub use gpu_types::{FxCounters, FxLight, FxRibbonVert, FxSubEvent, FxView};
 pub use pool::{CollisionFn, ParticlePool, PendingSubEmit, RibbonPoint};
 pub use screen::{ScreenFxOutput, ScreenFxState};
 
@@ -128,5 +135,35 @@ mod tests {
         empty.emit_burst(100, None);
         empty.step(f32::NAN, Vec3::ZERO, None);
         assert_eq!(empty.count, 0);
+    }
+
+    #[test]
+    fn procedural_flipbooks_and_gpu_packing() {
+        for kind in FlipbookKind::ALL {
+            let atlas = generate_flipbook(kind, 32);
+            assert_eq!(atlas.width, 128);
+            assert_eq!(atlas.height, 128);
+            assert_eq!(atlas.pixels.len(), 128 * 128 * 4);
+            let max_a = atlas.pixels.iter().skip(3).step_by(4).copied().max().unwrap_or(0);
+            let min_a = atlas.pixels.iter().skip(3).step_by(4).copied().min().unwrap_or(255);
+            assert!(max_a > 120, "flipbook {kind:?} should have opaque region, max_a={max_a}");
+            assert!(min_a < 40, "flipbook {kind:?} should have soft transparent border, min_a={min_a}");
+        }
+        let desc = presets::fire();
+        let (cfg, attrs, rules) = gpu_types::pack_config(&desc, 1.0 / 60.0, 0.5, 0, 0.72, 0.0);
+        assert_eq!(cfg.counts[0], desc.max_particles as u32);
+        assert_eq!(attrs.len(), desc.attractors.len());
+        assert_eq!(rules.len(), desc.sub_emitters.len());
+        assert_eq!(std::mem::size_of::<gpu_types::FxConfig>(), 208);
+        assert_eq!(std::mem::size_of::<gpu_types::FxCameraGpu>(), 224);
+        assert_eq!(std::mem::size_of::<gpu_types::SpawnPush>(), 80);
+        assert_eq!(std::mem::size_of::<gpu_types::SimPush>(), 80);
+        assert_eq!(std::mem::size_of::<gpu_types::RenderPush>(), 72);
+        assert_eq!(std::mem::size_of::<gpu_types::RibbonPush>(), 32);
+        let size_lut = gpu_types::bake_size_lut(&desc);
+        let col_lut = gpu_types::bake_color_lut(&desc);
+        assert_eq!(size_lut.len(), gpu_types::LUT_SAMPLES);
+        assert_eq!(col_lut.len(), gpu_types::LUT_SAMPLES);
+        assert!((col_lut[0][0] - 1.0).abs() < 1e-4);
     }
 }

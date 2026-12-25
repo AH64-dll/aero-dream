@@ -356,7 +356,17 @@ impl<'a> Emitter<'a> {
         if self.opts.debug_info {
             self.module.add_name(var_id, &v.name);
         }
-        if is_iface {
+        if is_iface && v.name == "gl_FragDepth" {
+            self.interface_vars.push(var_id);
+            self.module.decorate(var_id, spirv::DEC_BUILTIN, vec![spirv::BI_FRAG_DEPTH]);
+            if q.depth_mode.is_some() {
+                self.depth_mode = q.depth_mode.clone();
+            }
+            self.builtin_vars.insert(
+                v.name.clone(),
+                VarSym { ty: sem.clone(), ptr_id: var_id, ptr_ty, storage: sc, const_id: None, align: 0, non_uniform: false },
+            );
+        } else if is_iface {
             self.interface_vars.push(var_id);
             let loc = q.location.unwrap_or(0);
             self.module.decorate(var_id, spirv::DEC_LOCATION, vec![loc]);

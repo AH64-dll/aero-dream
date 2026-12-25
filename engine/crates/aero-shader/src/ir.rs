@@ -411,5 +411,6 @@ pub fn is_terminator(op: u16) -> bool {
             | spirv::OP_RETURN
             | spirv::OP_RETURN_VALUE
             | spirv::OP_UNREACHABLE
+            | spirv::OP_EMIT_MESH_TASKS_EXT
     )
 }

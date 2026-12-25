@@ -140,11 +140,13 @@ impl<'a> Emitter<'a> {
             }
             "gl_Layer" => {
                 let sc = if self.stage == crate::Stage::Fragment { spirv::SC_INPUT } else { spirv::SC_OUTPUT };
-                (SemType::Scalar(I32), sc, spirv::BI_LAYER, None)
+                let cap = if self.stage == crate::Stage::Mesh { None } else { Some(spirv::CAP_SHADER_LAYER) };
+                (SemType::Scalar(I32), sc, spirv::BI_LAYER, cap)
             }
             "gl_ViewportIndex" => {
                 let sc = if self.stage == crate::Stage::Fragment { spirv::SC_INPUT } else { spirv::SC_OUTPUT };
-                (SemType::Scalar(I32), sc, spirv::BI_VIEWPORT_INDEX, None)
+                let cap = if self.stage == crate::Stage::Mesh { None } else { Some(spirv::CAP_SHADER_VIEWPORT_INDEX) };
+                (SemType::Scalar(I32), sc, spirv::BI_VIEWPORT_INDEX, cap)
             }
             "gl_SubgroupSize" => {
                 (SemType::Scalar(U32), spirv::SC_INPUT, spirv::BI_SUBGROUP_SIZE, Some(spirv::CAP_GROUP_NON_UNIFORM))
@@ -304,9 +306,13 @@ impl<'a> Emitter<'a> {
         let st_id = self.lower_struct(s_idx, false, crate::reflect::MemLayout::Std430);
         self.module.decorate(st_id, spirv::DEC_BLOCK, Vec::new());
         self.module.member_decorate(st_id, 0, spirv::DEC_BUILTIN, vec![spirv::BI_PRIMITIVE_ID]);
+        self.module.member_decorate(st_id, 0, spirv::DEC_PER_PRIMITIVE_EXT, Vec::new());
         self.module.member_decorate(st_id, 1, spirv::DEC_BUILTIN, vec![spirv::BI_CULL_PRIMITIVE_EXT]);
+        self.module.member_decorate(st_id, 1, spirv::DEC_PER_PRIMITIVE_EXT, Vec::new());
         self.module.member_decorate(st_id, 2, spirv::DEC_BUILTIN, vec![spirv::BI_LAYER]);
+        self.module.member_decorate(st_id, 2, spirv::DEC_PER_PRIMITIVE_EXT, Vec::new());
         self.module.member_decorate(st_id, 3, spirv::DEC_BUILTIN, vec![spirv::BI_VIEWPORT_INDEX]);
+        self.module.member_decorate(st_id, 3, spirv::DEC_PER_PRIMITIVE_EXT, Vec::new());
         let arr_ty = SemType::Array { elem: Box::new(SemType::Struct(s_idx)), len: Some(len) };
         let spv_arr = self.lower_type(&arr_ty, None);
         let ptr_ty = self.module.ty_ptr(spirv::SC_OUTPUT, spv_arr);

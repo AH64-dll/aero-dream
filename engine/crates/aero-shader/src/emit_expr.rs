@@ -247,6 +247,9 @@ impl<'a> Emitter<'a> {
             return b;
         }
         if let Some(sym) = self.get_or_create_builtin(name) {
+            if let Some(cid) = sym.const_id {
+                return Val::rvalue(sym.ty, cid);
+            }
             return Val::lvalue(sym.ty, sym.ptr_id, sym.ptr_ty, sym.storage, sym.align);
         }
         self.err(sp, format!("undeclared identifier '{name}'"));

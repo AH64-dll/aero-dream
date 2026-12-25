@@ -60,7 +60,12 @@ fn clamp01(x: f32) -> f32 {
 }
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
-    let t = clamp01((x - e0) / (e1 - e0).max(1e-5));
+    let d = e1 - e0;
+    let t = if d.abs() < 1e-6 {
+        if x >= e0 { 1.0 } else { 0.0 }
+    } else {
+        clamp01((x - e0) / d)
+    };
     t * t * (3.0 - 2.0 * t)
 }
 

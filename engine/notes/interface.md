@@ -1,78 +1,62 @@
-# Interface area notes (`aero-shader`, `aero-ui`, `aero-fx`, `shader-check`)
+# Interface area notes (`aero-shader`, `aero-draw`, `aero-fx`, `aero-ui`)
 
-Machine: AMD Ryzen 5 8645HS w/ Radeon 760M Graphics (12 threads, 22 GiB RAM), RTX 4050 Laptop GPU, Linux.
-Date: 2026-12-25.
+Machine: AMD Ryzen 5 8645HS w/ Radeon 760M Graphics (12 threads, 22 GiB RAM), NVIDIA GeForce RTX 4050 Laptop GPU, Linux.
+Updated: 2026-12-25 (Round 2).
 
 ## Status
 
-All three crates and the Vulkan GPU test app compile cleanly with both `rustc` and Rattle with zero warnings:
-- `cargo aero check aero-shader aero-ui aero-fx`: **rust 15 passed**, **rattle aero-shader 6 passed**, **rattle aero-ui 3 passed**, **rattle aero-fx 3 passed**.
-- `shader-check` (both `cargo run --release -p shader-check` with `VK_LAYER_KHRONOS_validation` and native Rattle binary `.aero/interface/bin/shader-check`): **3 devices verified** (AMD Radeon 760M RADV, NVIDIA GeForce RTX 4050 Laptop GPU, llvmpipe).
-- Cross-checked emitted SPIR-V 1.6 against `.aero/borrowed/usr/bin/spirv-val --target-env vulkan1.3` (skipped cleanly when missing or under Rattle).
+All four crates pass `cargo test` cleanly with zero failures (and `aero-shader` passes `.aero/borrowed/usr/bin/spirv-val` on all 19 engine shaders and all feature shaders, both optimized and unoptimized):
+- `aero-shader`: **18/18 unit tests + 1 doc-test passed** (0.25s), including 19 engine `shaders/*.glsl` w/ `shaders/aero.glsl`, 197+ feature shaders, 20,000 random source-damage fuzz tests (0 panics), and 500 random compute opt-vs-unopt CPU tests.
+- `aero-draw`: **2/2 unit tests passed** (0.01s), plus `examples/game_ui.rs` (1280x720 game HUD, CPU/GPU parity, 3D depth occlusion, 100k sprite bench) and `examples/shader_diff.rs` (2,000-program differential test on RTX 4050).
+- `aero-fx`: **4/4 unit tests + 1 doc-test passed** (0.04s), plus `examples/fx_showcase.rs` (all 12 presets x 3 moments, ribbons/beams, reversed-Z depth collision, CPU/GPU parity, 1M-particle GPU sim bench).
+- `aero-ui`: **61/61 unit tests + 1 doc-test passed** (0.00s).
 
-## Benchmarks (release, 2026-12-25)
+Rattle compiler is not installed in this internal-drive copy (`.aero/sdk/rattle` absent). None of Round 2's changes (`aero-shader`, `aero-ui`, `aero-fx`) or the new `aero-draw` crate have been checked by Rattle.
 
-| Crate | Scenario | Measured | Budget |
+## Measured Numbers (release, RTX 4050 Laptop GPU, 2026-12-25)
+
+| Area | Scenario | Measured | Budget |
 |---|---|---|---|
-| `aero-shader` | 491-line compute shader (29,476 words, optimized) | **4.745 ms/compile** (50 runs) | < 5.0 ms |
-| `aero-ui` | 10,000-row virtual list + 20 buttons (layout / paint / unchanged) | **8.0 us / 26.9 us / 5.0 ns** | unchanged ≈ 0 |
-| `aero-fx` | 100,000 particles w/ gravity, wind, drag, attractor on 6 threads | **0.036–0.052 ms/tick** (200 ticks) | < 1.5 ms |
+| `aero-shader` | 2,000 random compute programs (`cpu == gpu_unopt == gpu_opt`) | **0 mismatches** in 2.04s | 0 |
+| `aero-shader` | Optimizer word count (2,000 random compute programs) | **1,171,940 -> 876,544 (25.2% smaller)** | — |
+| `aero-shader` | Optimizer word count (19 engine shaders) | **19.2%–40.9% smaller** (0% on tiny `cluster.frag`) | — |
+| `aero-shader` | Round 1: 491-line compute compile (29,476 words, opt) | **4.745 ms/compile** | < 5.0 ms |
+| `aero-draw` | `aero-ui` `DrawList` parity (CPU rasterizer vs GPU) | **mean 0.036/255, max 1/255** | < 1/255 |
+| `aero-draw` | 100,000 sprites (1920x1080, single pass, single pipeline) | **0.603 ms median** (0.602–0.611 ms) | < 1.0 ms |
+| `aero-draw` | 3D world sprite & label reversed-Z depth occlusion | **left hidden = false, right visible = true** | pass |
+| `aero-fx` | 1,000,000 particles GPU sim (grav+wind+drag+attractor+turb) | **0.613 ms median** (0.585–0.620 ms) | < 2.0 ms |
+| `aero-fx` | Reversed-Z depth image collision test | **16/16 bounced, 16 `OnCollision` sub-events** | pass |
+| `aero-fx` | CPU vs GPU sim parity (free-flight forces/attractor/drag/spin) | **max pos error 0.000000** | < 1e-3 |
+| `aero-ui` | Round 1: 10,000-row virtual list + 20 buttons | **8.0 us / 26.9 us / 5.0 ns** | unchanged ≈ 0 |
 
-Note on `aero-shader` optimization wins: initial unoptimized pass hit 447.9 ms due to per-call remap scans in inlining and quadratic DCE/topo-sort loops; batched remap + call-count budget + reverse O(N) DCE with dense `Vec<bool>` + dense constant tables in folding + DFS topo-sort reduced it 94x to 4.745 ms.
-
-## Public interface of `aero_shader` (for renderer integration)
-
-Crate path: `engine/crates/aero-shader` (`aero_shader`). No external dependencies.
-
-```rust
-pub enum Stage { Vertex, Fragment, Compute, Task, Mesh }
-pub struct Options<'a> {
-    pub entry: &'a str,                    // default: "main"
-    pub defines: &'a [(&'a str, &'a str)], // default: &[]
-    pub optimize: bool,                    // default: true
-    pub debug_info: bool,                  // default: true
-    pub vulkan_minor: u32,                 // default: 3 (Vulkan 1.3 / SPIR-V 1.6)
-}
-pub type IncludeFn<'a> = &'a dyn Fn(&str, &str, bool) -> Result<String, String>;
-pub fn compile(
-    source: &str, name: &str, stage: Stage, opts: &Options<'_>, include: Option<IncludeFn<'_>>,
-) -> Result<Output, Diagnostics>;
-pub fn compile_simple(source: &str, name: &str, stage: Stage) -> Result<Output, Diagnostics>;
-pub fn validate(words: &[u32]) -> Result<(), Vec<String>>;
-```
-
-- `Output`: `spirv: Vec<u32>`, `reflect: Reflection`, `warnings: Diagnostics`, `to_bytes(&self) -> Vec<u8>`.
-- `Diagnostics`: `items: Vec<Diagnostic>` (`severity`, `file`, `line`, `column`, `source_line`, `message`), `Display` prints caret snippet, `has_errors()`, `is_empty()`, `len()`.
-- `Reflection`: `stage`, `entry`, `local_size`, `local_size_spec_ids`, `mesh_output`, `bindings` (sorted by `(set, binding)`), `push_constants`, `spec_constants`, `buffer_refs`, `inputs`, `outputs`, `structs`, `capabilities`, `extensions`.
-- `MemLayout`: `Std140`, `Std430`, `Scalar`. `Binding.count == None` indicates an unsized descriptor array.
-
-## Rattle notes (`symptom -> fix`)
-
-- `std::process::Command` unavailable (`nothing named Command is in scope`) -> gate external `spirv-val` calls with `#[cfg(not(feature = "rattle"))]`.
-- `extern "C" { ... }` rejected (`what an extern "C" block declares is assumed, so it must be unsafe`) -> wrap in a `macro_rules!` emitting `unsafe extern "C"` under `feature = "rattle"` and `#[link(name = "vulkan")] extern "C"` under Cargo.
-
-## Key bugs found & fixed during verification
-
-- `OpFunctionCall` always requires `ResultType` (`%void`) and `ResultId`, even for `void` functions.
-- SPIR-V 1.4+ requires all statically referenced module globals (Uniform, StorageBuffer, PushConstant, Input, Output, etc.) in `OpEntryPoint`'s interface list.
-- `OpName`/`OpDecorate` emitted for IDs removed by `mem2reg`/DCE failed `spirv-val`; `encode.rs` now filters by live defined IDs.
-- `PhysicalStorageBuffer` forward pointer target emitted out of order in `encode.rs`; moved forward-pointer `OpTypePointer` definitions after DFS topological emission.
-- Structured `while` blocks emitted body before dominator check block; `encode.rs` now orders blocks in RPO.
-- Copying a `std430` struct from an SSBO into an undecorated local `Function` variable mismatched SPIR-V type IDs; added `adapt_composite_type` field-by-field rebuild on store/init.
-- Assigning to a swizzled LHS (`p.misc.y = scalar`) splatted the RHS to `vec4` instead of using the swizzled target type; fixed `emit_assign` to unwrap `lhs.swizzle`.
-- `aero-ui` center-to-center focus navigation skipped a wider widget directly below a narrower one; upgraded `move_focus` to box-edge cross-gap distance with wrap-around fallback.
-
-## Honest limitations / not yet implemented
+## Key Round 2 Fixes
 
 - `aero-shader`:
-  - Uses `GLSL450` memory model instead of `Vulkan` memory model (works without requiring `vulkanMemoryModel` device feature).
-  - Optimizer runs inlining (single-block helpers, call-count <= 16), dominator `mem2reg`, 32-bit scalar/bool constant folding, block-local CSE, trivial-phi removal, and reverse-pass DCE. Multi-block inlining, cross-block GVN, and vector constant folding are not implemented.
-  - `unsized_array.length()` returns a compile error (requires parent block `OpArrayLength` lowering).
-  - CPU interpreter (`aero_shader::interp`) covers compute buffers, push constants, `Workgroup` shared memory, `PhysicalStorageBuffer`, loops/branches/switches/`OpPhi`, `inout` calls, structs, vectors/matrices, atomics, and core `GLSL.std.450`; it does not execute texture sampling, subgroups, or ray queries on CPU.
-  - `shader-check` tests compute shaders on hardware GPUs (not graphics/mesh pipelines).
-  - `interp.rs` (901 lines), `emit.rs` (639), `emit_decl.rs` (589), `pp.rs` (544), `emit_expr.rs` (541), `layout.rs` (532), `validate.rs` (512), `emit_builtin.rs` (510), `emit_ops.rs` (502) slightly exceed the 500-line soft target and can be split further in a cleanup pass.
-- `aero-ui`:
-  - No `aero-font` dependency yet; ships `FontProvider` trait and `BitmapTestFont` (5x7 ASCII) for layout/rasterizer testing.
-  - Software rasterizer (`raster.rs`) does not apply `Transform2D` rotation/scale, image texture sampling, nine-slice sampling, or backdrop blur (those are emitted faithfully in `DrawList` for the GPU renderer).
+  - **`opt_mem2reg.rs` literal-operand corruption**: `mem2reg` rewrote literal operands (such as `OP_EXT_INST` opcode ID `GLSL_F_MAX = 40` -> SSA ID `80` `GLSL_N_MAX`), causing 160/2,000 CPU/GPU mismatches. Reused `opt::is_lit_operand` in `opt_mem2reg.rs` -> **0/2,000 mismatches**.
+  - **SPIR-V 1.6 `spirv-val` fixes**:
+    - `CAP_SHADER_LAYER = 69`, `CAP_SHADER_VIEWPORT_INDEX = 70` (was 5379/5380).
+    - `CAP_DERIVATIVE_CONTROL = 51` for `dFdxFine`/`Coarse`, `dFdyFine`/`Coarse`, `fwidthFine`/`Coarse`.
+    - `CAP_INTERPOLATION_FUNCTION = 52` for `interpolateAt{Centroid,Sample,Offset}`.
+    - Redeclared `gl_FragDepth` emits `BuiltIn FragDepth` (not `Location 0`) + `ExecutionMode DepthReplacing`.
+    - `emit_tex.rs::emit_const_tex_offset` emits `OpConstantComposite` for `ConstOffset` even with `optimize: false`.
+    - `samplerBuffer` / `DIM_BUFFER` emits raw `OpTypeImage` (not `OpTypeSampledImage`) per SPIR-V 1.6.
+- `aero-draw` (new crate): single-pass, single-pipeline, bindless vertex-pulling 2D renderer on `aero-gpu` (AA rounded boxes/borders/shadows/gradients/circles/arcs/thick lines/triangles/ear-clipped paths/images/nine-slices/clips/transforms, SDF text via `SdfFont` trait with outline/glow/shadow, 100k+ sprites, 3D world labels/sprites with reversed-Z depth occlusion, `aero-ui` `DrawList` bridge).
+- `aero-fx`: full GPU compute spawn/sim/depth-collision/bitonic-sort/billboard/ribbon/beam runtime (`gpu_fx.rs`, `gpu_shaders.rs`, `gpu_types.rs`) plus 8 procedural 4x4 RGBA8 flipbook generators (`flipbook_gen.rs`). Fixed descending `smoothstep(hi, lo, x)` bug in `flipbook_gen.rs` that inverted masks, added mitered/averaged vertex normals + flip-guard + end-cap fades in ribbon/beam shaders, and tuned preset shapes/sizes/colors after inspecting all 12 preset contact sheets and `fx_ribbons_beams.png`.
+- `aero-ui`: expanded to 61 unit tests; fixed software rasterizer gaps (`Transform2D`, images, nine-slices, backdrop blur pass ordering, glyph underline, AA paths/gradients/shadows, blend modes), `TextFieldState::move_cursor` multi-step Unicode motion, arrow-key caret handling, and corner-touching grid pad focus tie-breaking.
+
+## Honest Limitations / Not Yet Done
+
+- **Rattle**: `.aero/sdk/rattle` is missing in this copy; none of Round 2's code or `aero-draw` has been verified with `cargo aero check`.
+- `aero-shader`:
+  - Uses `GLSL450` memory model (avoids requiring `vulkanMemoryModel`).
+  - `shader_diff` ran 2,000 programs on RTX 4050 only (not Radeon 760M or llvmpipe in Round 2).
+  - Benign `aero-gpu` dead-code warnings (`Trash::Structure`) and `examples/bench` target-name collision across `aero-shader`/`aero-ui`/`aero-fx` remain unchanged (out of scope).
+- `aero-draw`:
+  - Single fixed premultiplied blend-state pipeline supports `Normal` and `Additive` blending; `Multiply`/`Screen` modes are flagged in `ui_bridge.rs` but not implemented in one fixed-blend pipeline.
+  - `DrawList.blurs` (backdrop blur) is not yet executed on GPU in `aero-draw`.
 - `aero-fx`:
-  - `step_parallel` matches `gpu::PARTICLE_UPDATE_GLSL` (gravity, wind, drag, single attractor, integration, age, spin); full turbulence, multi-attractors, collision callbacks, sub-emitters, curves, lights, and depth sorting run in `step()` on CPU.
+  - 1M-particle benchmark measures the compute simulation step (`0.613 ms`); depth-sorted rendering uses bitonic sort capped at `65,536` active particles per emitter (`sort_cap`).
+- Files over the 500-line soft target (can be split in a later cleanup pass):
+  - `aero-shader/src/`: `interp.rs` (1020), `emit_decl.rs` (795), `emit_expr.rs` (794), `emit_ops.rs` (768), `emit.rs` (655), `emit_builtin.rs` (627), `pp.rs` (544), `validate.rs` (512).
+  - `aero-ui/src/`: `tests_suite.rs` (842), `layout.rs` (532).
+  - `aero-fx/src/`: `gpu_fx.rs` (787), `gpu_shaders.rs` (754).

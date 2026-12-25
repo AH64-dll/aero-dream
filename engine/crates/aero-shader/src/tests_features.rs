@@ -1,12 +1,11 @@
 //! 170+ real-world GLSL 4.60 feature compilation & validation tests.
-use crate::{compile, compile_simple, validate, Options, Stage};
+use crate::{compile, compile_simple, Options, Stage};
 
 fn ok(name: &str, stage: Stage, src: &str) {
     let out = compile_simple(src, name, stage)
         .unwrap_or_else(|e| panic!("compile failed for {name}:\n{e}\n--- src ---\n{src}"));
-    validate(&out.spirv)
-        .unwrap_or_else(|e| panic!("validate failed for {name}:\n{}\n--- src ---\n{src}", e.join("\n")));
-    // Also verify unoptimized output validates cleanly.
+    crate::tests::spirv_val_check(&out.spirv, name);
+    // Also verify unoptimized output validates cleanly against spirv-val.
     let unopt = compile(
         src,
         name,
@@ -15,8 +14,7 @@ fn ok(name: &str, stage: Stage, src: &str) {
         None,
     )
     .unwrap_or_else(|e| panic!("unopt compile failed for {name}:\n{e}"));
-    validate(&unopt.spirv)
-        .unwrap_or_else(|e| panic!("unopt validate failed for {name}:\n{}", e.join("\n")));
+    crate::tests::spirv_val_check(&unopt.spirv, &format!("{name}_unopt"));
 }
 
 fn comp(name: &str, body: &str) {
@@ -303,14 +301,14 @@ fn feature_bref_nonuniform_subgroups_rayquery_atomics() {
          }");
     comp("rq_uvec2_addr",
         "layout(push_constant, scalar) uniform Pc { uvec2 tlas_addr; } pc;\n\
-         layout(set=0,binding=0,std430) buffer O { vec2 bary; bool ff; mat4x3 m; vec3 odir; } o;\n\
+         layout(set=0,binding=0,std430) buffer O { vec2 bary; uint ff; mat4x3 m; vec3 odir; } o;\n\
          void main() {\n\
            accelerationStructureEXT tlas = accelerationStructureEXT(pc.tlas_addr);\n\
            rayQueryEXT rq;\n\
            rayQueryInitializeEXT(rq, tlas, gl_RayFlagsNoneEXT, 0xffu, vec3(0), 0.0, vec3(0,1,0), 50.0);\n\
            while (rayQueryProceedEXT(rq)) {}\n\
            o.bary = rayQueryGetIntersectionBarycentricsEXT(rq, true);\n\
-           o.ff = rayQueryGetIntersectionFrontFaceEXT(rq, true);\n\
+           o.ff = rayQueryGetIntersectionFrontFaceEXT(rq, true) ? 1u : 0u;\n\
            o.m = rayQueryGetIntersectionObjectToWorldEXT(rq, true);\n\
            o.odir = rayQueryGetIntersectionObjectRayDirectionEXT(rq, true) + rayQueryGetWorldRayOriginEXT(rq) + rayQueryGetWorldRayDirectionEXT(rq);\n\
          }");

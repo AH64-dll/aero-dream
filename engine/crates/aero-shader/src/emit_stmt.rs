@@ -289,6 +289,27 @@ impl<'a> Emitter<'a> {
                 }
             }
         }
+        if matches!(
+            sem,
+            SemType::AccelStruct | SemType::Sampler { .. } | SemType::SampledImage { .. } | SemType::Image { .. }
+        ) {
+            if let Some(init) = &v.init {
+                let (rv, nu) = self.emit_init_value(init, &sem);
+                self.define_var(
+                    v.name.clone(),
+                    VarSym {
+                        ty: sem,
+                        ptr_id: 0,
+                        ptr_ty: 0,
+                        storage: spirv::SC_FUNCTION,
+                        const_id: Some(rv),
+                        align: 0,
+                        non_uniform: nu,
+                    },
+                );
+                return;
+            }
+        }
         let spv_ty = self.lower_type(&sem, None);
         let (ptr_id, ptr_ty) = self.alloc_local(spv_ty, &v.name);
         let mut non_uniform = false;

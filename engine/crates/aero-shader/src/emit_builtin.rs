@@ -393,12 +393,12 @@ impl<'a> Emitter<'a> {
                 let op = match name {
                     "dFdx" => spirv::OP_DPDX,
                     "dFdy" => spirv::OP_DPDY,
-                    "dFdxFine" => spirv::OP_DPDX_FINE,
-                    "dFdyFine" => spirv::OP_DPDY_FINE,
-                    "fwidthFine" => spirv::OP_FWIDTH_FINE,
-                    "dFdxCoarse" => spirv::OP_DPDX_COARSE,
-                    "dFdyCoarse" => spirv::OP_DPDY_COARSE,
-                    "fwidthCoarse" => spirv::OP_FWIDTH_COARSE,
+                    "dFdxFine" => { self.module.add_cap(spirv::CAP_DERIVATIVE_CONTROL); spirv::OP_DPDX_FINE }
+                    "dFdyFine" => { self.module.add_cap(spirv::CAP_DERIVATIVE_CONTROL); spirv::OP_DPDY_FINE }
+                    "fwidthFine" => { self.module.add_cap(spirv::CAP_DERIVATIVE_CONTROL); spirv::OP_FWIDTH_FINE }
+                    "dFdxCoarse" => { self.module.add_cap(spirv::CAP_DERIVATIVE_CONTROL); spirv::OP_DPDX_COARSE }
+                    "dFdyCoarse" => { self.module.add_cap(spirv::CAP_DERIVATIVE_CONTROL); spirv::OP_DPDY_COARSE }
+                    "fwidthCoarse" => { self.module.add_cap(spirv::CAP_DERIVATIVE_CONTROL); spirv::OP_FWIDTH_COARSE }
                     _ => spirv::OP_FWIDTH,
                 };
                 let spv = self.lower_type(&a.ty, None);
@@ -406,11 +406,13 @@ impl<'a> Emitter<'a> {
                 Some(Val::rvalue(a.ty, id))
             }
             "interpolateAtCentroid" if args.len() == 1 => {
+                self.module.add_cap(spirv::CAP_INTERPOLATION_FUNCTION);
                 let v = self.emit_expr(&args[0]);
                 let ptr = v.ptr_id?;
                 Some(self.glsl_ext(spirv::GLSL_INTERPOLATE_AT_CENTROID, v.ty, vec![ptr]))
             }
             "interpolateAtSample" | "interpolateAtOffset" if args.len() == 2 => {
+                self.module.add_cap(spirv::CAP_INTERPOLATION_FUNCTION);
                 let v = self.emit_expr(&args[0]);
                 let ptr = v.ptr_id?;
                 let p = self.emit_rvalue(&args[1]);
