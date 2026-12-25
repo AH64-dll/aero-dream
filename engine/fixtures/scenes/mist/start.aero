@@ -1,7 +1,7 @@
 # A walker goes through mist and pushes it aside.
-add world sky hour=8.2
+add world sky hour=8.2 wind=0.2,0,0.1
 add floor place position=0,-0.5,0 scale=60,1,60 model shape=box tint=0.12,0.13,0.15,1 body kind=0 shape=1 half=30,0.5,30
 add wall place position=0,1.5,-3 scale=8,3,0.3 model shape=box tint=0.25,0.22,0.2,1 body kind=0 shape=1 half=4,1.5,0.15
 add man place position=-2.6,0.9,0 model shape=capsule tint=0.9,0.3,0.1,1 walker wish=2,0,0
-add air place position=0,1.5,0 smoke half=4,1.5,3 mist=1.6 height=0.9
+add air place position=0,1.5,0 smoke half=4,1.5,3 mist=0.7 back=20 height=0.9
 add cam place position=0,2.6,5.2 rotation=0,-20 camera angle=0.8 controls

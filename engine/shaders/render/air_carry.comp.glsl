@@ -66,6 +66,13 @@ void main() {
         float drags = max(length(wall.xyz) - 1.5, 0.0) * smoothstep(0.02, 0.3, wall.a);
         s.y += a.dusty * a.dt * (min(rubs, 12.0) * 0.5 + min(drags, 10.0) * 0.6) * max(1.0 - s.y * 0.25, 0.0);
     }
+    // Churned air mixes mist with the clear air above, in swirls that are finer than the cells: who walks leaves a path.
+    // It is churned where it moves otherwise than a little further away.
+    if (rest > 0.0) {
+        vec3 around = vec3(0), e = 7.0 / vec3(a.size);
+        for (int i = 0; i < 4; i++) around += textureLod(AIR_VOLUME(a.flow), uv + e * vec3(float(i & 1) * 2.0 - 1.0, 0, float(i >> 1) * 2.0 - 1.0), 0.0).xyz * 0.25;
+        s.x *= exp(-a.dt * 2.5 * min(max(distance(mix(v, wall.xyz, wall.a), around) - 0.3, 0.0), 4.0));
+    }
     // There is none inside of things.
     s.xyz *= exp(-a.dt * 12.0 * smoothstep(0.7, 1.0, wall.a));
     s = max(s, vec4(0));

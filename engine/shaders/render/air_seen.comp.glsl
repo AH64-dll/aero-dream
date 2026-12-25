@@ -13,6 +13,22 @@ vec3 burns(float heat) {
     return vec3(1.0, 0.2 + 0.32 * h, 0.02 + 0.14 * h * h) * (h * h * h * 220.0);
 }
 
+float lumps_at(vec3 p, float fine) {
+    float n = textureLod(AIR_VOLUME_ROUND(push.noise), p, 0.0).r * 0.6 + textureLod(AIR_VOLUME_ROUND(push.noise), p * 2.7 + 0.3, 0.0).r * 0.4 - 0.5;
+    return fine > 0.0 ? n + (textureLod(AIR_VOLUME_ROUND(push.noise), p * 7.1 + 0.6, 0.0).r - 0.5) * 0.45 * fine : n;
+}
+
+// The lumps go along with the air. Two layers take turns, since each gets torn to threads after a while.
+float lumps_of(Air a, vec3 at, float time, float fine) {
+    const float LONG = 1.1;
+    vec3 v = textureLod(AIR_VOLUME(a.flow), (at - a.corner) / (a.cell * vec3(a.size)), 0.0).xyz;
+    v *= min(1.0, 1.2 / max(length(v), 1e-3));
+    float one = fract(time / LONG), two = fract(time / LONG + 0.5), w = 1.0 - abs(2.0 * one - 1.0);
+    vec3 p = at / (a.cell * 14.0), k = v * (LONG / (a.cell * 14.0));
+    float n = lumps_at(p - k * (one - 0.5), fine) * w + lumps_at(p + 0.37 - k * (two - 0.5), fine) * (1.0 - w);
+    return 0.5 + n / sqrt(w * w + (1.0 - w) * (1.0 - w));
+}
+
 void main() {
     Frame f = push.frame;
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy), half_size = (ivec2(f.size) + 1) / 2;
@@ -47,12 +63,9 @@ void main() {
             vec3 at = from + way * (near + gap * (float(i) + jitter));
             vec4 s = air_at(a, at);
             if (air_thick(s) < 1e-3 && s.w < 0.1) continue;
-            // Finer than its cells, smoke is made of smaller lumps.
-            vec3 p = (at - vec3(0, f.time * 0.15, 0)) / (a.cell * 14.0);
-            float lump = textureLod(AIR_VOLUME_ROUND(push.noise), p, 0.0).r * 0.6 + textureLod(AIR_VOLUME_ROUND(push.noise), p * 2.7 + 0.3, 0.0).r * 0.4;
-            // Large boxes have large cells. What is near the eye then needs still finer ones.
+            // Finer than its cells, smoke is made of smaller lumps. Large boxes have large cells and need still finer ones.
             float fine = clamp(a.cell * 4.0 - 0.6, 0.0, 1.0);
-            if (fine > 0.0) lump += (textureLod(AIR_VOLUME_ROUND(push.noise), p * 7.1 + 0.6, 0.0).r - 0.5) * 0.45 * fine;
+            float lump = lumps_of(a, at, f.time, fine);
             float torn = clamp(0.45 + 0.25 * fine + 0.6 * s.z + 2.0 * s.w, 0.0, 1.0);
             s.xyz *= max(1.0 + (lump - 0.5) * 2.6 * torn, 0.05);
             s.w *= max(1.0 + (0.5 - lump) * 1.6 * torn, 0.0);

@@ -18,7 +18,21 @@ void main() {
     // The middle of the way gives a better idea of where it came from.
     vec3 k = a.dt / (a.cell * size), uv = (vec3(c) + 0.5) / size;
     vec3 mid = textureLod(AIR_VOLUME(a.flow), uv - 0.5 * v * k, 0.0).xyz;
-    v = textureLod(AIR_VOLUME(a.flow), uv - mid * k, 0.0).xyz;
+    vec3 from_uv = uv - mid * k;
+    v = textureLod(AIR_VOLUME(a.flow), from_uv, 0.0).xyz;
+    // Reading between cells mixes them, which would stop small swirls within a second. How much is known, so take it off.
+    vec3 between = fract(from_uv * size - 0.5), mixed = 0.5 * between * (1.0 - between);
+    vec3 least = v, most_v = v, off = vec3(0);
+    for (int i = 0; i < 3; i++) {
+        vec3 e = vec3(0);
+        e[i] = 1.0 / size[i];
+        vec3 one = textureLod(AIR_VOLUME(a.flow), from_uv + e, 0.0).xyz, two = textureLod(AIR_VOLUME(a.flow), from_uv - e, 0.0).xyz;
+        off += mixed[i] * (one + two - 2.0 * v);
+        least = min(least, min(one, two));
+        most_v = max(most_v, max(one, two));
+    }
+    v = clamp(v - off, least, most_v);
+    if (a.is_new != 0u) v = a.wind;
     // Warm air rises, and thick smoke sinks a little.
     vec4 s = textureLod(AIR_VOLUME(a.smoke), uv, 0.0);
     v.y += a.dt * a.gravity * (min(s.w, 1.5) * 2.2 - 0.012 * min(air_thick(s) - s.y, 10.0));
@@ -47,6 +61,13 @@ void main() {
         if (part <= 0.0) continue;
         v = mix(v, o.velocity, part * (1.0 - exp(-a.dt * o.push)));
         v += from / max(far, 0.1) * (o.blows * a.dt * part * smoothstep(0.0, 0.5, far / o.radius) * (0.2 + 1.6 * lumps(at / (o.radius * 0.45), 7u)));
+    }
+    // Whoever moves leaves churned air behind.
+    float stirs = length(wall.xyz - v) * wall.a * (1.0 - wall.a) * 4.0;
+    if (stirs > 0.05) {
+        vec3 p = at / (a.cell * 3.0);
+        uint n = a.number / 10u;
+        v += (vec3(lumps(p, n * 3u + 5u), lumps(p + 17.0, n * 3u + 6u), lumps(p + 41.0, n * 3u + 7u)) - 0.5) * (min(stirs, 10.0) * a.dt * 60.0);
     }
     v = mix(v, wall.xyz, wall.a);
     float most = 6.0 * a.cell / a.dt, speed = length(v);
