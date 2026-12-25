@@ -2,7 +2,7 @@ use crate::pixels::Pixels;
 use crate::{Result, Setup};
 use aero_codec::{encode_png, PngColor};
 use aero_game::{Game, Shot};
-use aero_gpu::{Gpu, Options, Swapchain};
+use aero_gpu::{Gpu, Options, Prefer, Swapchain};
 use aero_live::Seen;
 use aero_render::{Picture, Renderer, Scene, Sight, Sights, Targets};
 use aero_window::Window;
@@ -40,11 +40,22 @@ impl Show {
         self.renderer.destroy(&mut self.gpu);
     }
 
+    /// The integrated GPU takes over if the fast one can't, for example because another program has all its memory.
     pub fn open(setup: &Setup, library: aero_render::Library) -> Result<Show> {
+        match Show::open_on(setup, setup.prefer, library.clone()) {
+            Err(why) if setup.prefer == Prefer::Fast => {
+                eprintln!("the fast GPU can't: {why}");
+                Show::open_on(setup, Prefer::Integrated, library).map_err(|_| why)
+            }
+            other => other,
+        }
+    }
+
+    fn open_on(setup: &Setup, prefer: Prefer, library: aero_render::Library) -> Result<Show> {
         let [w, h] = setup.size;
         let window = if setup.hidden { None } else { Some(Window::open(&setup.title, w, h)?) };
         let extensions = window.as_ref().map_or(Ok(Vec::new()), |w| w.extensions())?;
-        let mut gpu = Gpu::new(&Options { prefer: setup.prefer, validate: setup.validate, extensions })?;
+        let mut gpu = Gpu::new(&Options { prefer, validate: setup.validate, extensions })?;
         let screen = match &window {
             Some(window) => {
                 let surface = window.surface(gpu.instance())?;
@@ -52,26 +63,15 @@ impl Show {
             }
             None => None,
         };
-        // What the driver compiled in earlier runs, for all games on this machine.
-        let cache = cache_file(&gpu.name);
-        let old = cache.as_ref().and_then(|path| std::fs::read(path).ok()).unwrap_or_default();
-        if !old.is_empty() {
-            gpu.load_cache(&old)?;
-        }
-        let mut renderer = Renderer::new(&mut gpu, &setup.shaders)?;
-        let new = gpu.save_cache();
-        if let Some(path) = cache.filter(|_| new.len() != old.len()) {
-            // Only speed is lost if this can't be written.
-            let part = path.with_extension(format!("part{}", std::process::id()));
-            let _ = path.parent().map(std::fs::create_dir_all);
-            let _ = std::fs::write(&part, &new).and_then(|_| std::fs::rename(&part, &path));
-        }
-        renderer.library = library;
-        let size = match &window {
-            Some(window) => window.pixels(),
-            None => [HIDDEN_WIDTH, (HIDDEN_WIDTH * h / w).max(64)],
+        let (renderer, targets, size) = match Show::prepare(setup, &mut gpu, window.as_ref(), library) {
+            Ok(all) => all,
+            Err(why) => {
+                if let Some(screen) = screen {
+                    screen.destroy(&gpu);
+                }
+                return Err(why);
+            }
         };
-        let targets = Targets::new(&mut gpu, size, 1.0)?;
         Ok(Show {
             renderer,
             scene: Scene::new(),
@@ -86,6 +86,36 @@ impl Show {
             reported: Vec::new(),
             known: 0,
         })
+    }
+
+    fn prepare(
+        setup: &Setup,
+        gpu: &mut Gpu,
+        window: Option<&Window>,
+        library: aero_render::Library,
+    ) -> Result<(Renderer, Targets, [u32; 2])> {
+        let [w, h] = setup.size;
+        // What the driver compiled in earlier runs, for all games on this machine.
+        let cache = cache_file(&gpu.name);
+        let old = cache.as_ref().and_then(|path| std::fs::read(path).ok()).unwrap_or_default();
+        if !old.is_empty() {
+            gpu.load_cache(&old)?;
+        }
+        let mut renderer = Renderer::new(gpu, &setup.shaders)?;
+        let new = gpu.save_cache();
+        if let Some(path) = cache.filter(|_| new.len() != old.len()) {
+            // Only speed is lost if this can't be written.
+            let part = path.with_extension(format!("part{}", std::process::id()));
+            let _ = path.parent().map(std::fs::create_dir_all);
+            let _ = std::fs::write(&part, &new).and_then(|_| std::fs::rename(&part, &path));
+        }
+        renderer.library = library;
+        let size = match window {
+            Some(window) => window.pixels(),
+            None => [HIDDEN_WIDTH, (HIDDEN_WIDTH * h / w).max(64)],
+        };
+        let targets = Targets::new(gpu, size, 1.0)?;
+        Ok((renderer, targets, size))
     }
 
     /// After a tick, or after an edit while time stands still.

@@ -1,4 +1,5 @@
 //! What rays run through: a structure for the triangles of each mesh, and one over all instances.
+use crate::frame::Trash;
 use crate::vk;
 use crate::{check, Buffer, Commands, Gpu, Memory, Result};
 use std::ptr::null;
@@ -84,6 +85,7 @@ impl Gpu {
         let info = vk::AccelerationStructureCreateInfoKHR { buffer: buffer.handle, size, kind, ..Default::default() };
         let mut handle = 0;
         check((self.dt.create_acceleration_structure_khr)(self.device, &info, null(), &mut handle), "making a ray structure")?;
+        self.owns(Trash::Structure(handle));
         let info = vk::AccelerationStructureDeviceAddressInfoKHR { acceleration_structure: handle, ..Default::default() };
         let address = (self.dt.get_acceleration_structure_device_address_khr)(self.device, &info);
         Ok(Structure { address, handle, buffer })

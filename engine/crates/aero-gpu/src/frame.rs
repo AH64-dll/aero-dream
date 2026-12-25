@@ -5,14 +5,28 @@ use crate::swapchain::Swapchain;
 use crate::timing::{Queries, Timings};
 use crate::vk::{self, DeviceTable};
 use crate::{check, Gpu, Pipeline, Result, FRAMES};
+use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::ptr::null;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub(crate) enum Trash {
     Buffer(Buffer),
     Image(Image),
     Pipeline(u64),
     Structure(u64),
+}
+
+impl Trash {
+    /// Vulkan numbers each kind on its own. Structures come first, because they lie in buffers.
+    fn key(&self) -> (u8, u64) {
+        match self {
+            Trash::Structure(s) => (0, *s),
+            Trash::Buffer(b) => (1, b.handle),
+            Trash::Image(i) => (2, i.handle),
+            Trash::Pipeline(p) => (3, *p),
+        }
+    }
 }
 
 pub(crate) struct Slot {
@@ -36,6 +50,8 @@ pub(crate) struct Frames {
     pub fresh: Vec<Image>,
     pub mip_views: Vec<(u64, u64)>,
     trash: Vec<(u64, Trash)>,
+    /// Threads make pipelines at the same time.
+    living: Mutex<BTreeMap<(u8, u64), Trash>>,
     pub timings: Timings,
     scratch: Option<Buffer>,
 }
@@ -67,6 +83,7 @@ impl Frames {
             fresh: Vec::new(),
             mip_views: Vec::new(),
             trash: Vec::new(),
+            living: Mutex::default(),
             timings: Timings::default(),
             scratch: None,
         })
@@ -89,6 +106,10 @@ impl Gpu {
         }
         if let Some(scratch) = self.frames.scratch.take() {
             self.destroy_buffer(&scratch);
+        }
+        let living = std::mem::take(&mut *self.living());
+        for (_, thing) in living {
+            self.frames.trash.push((0, thing));
         }
         self.empty_trash(u64::MAX);
         for slot in &self.frames.slots {
@@ -190,7 +211,17 @@ impl Gpu {
         Ok(extra.whole())
     }
 
+    fn living(&self) -> MutexGuard<'_, BTreeMap<(u8, u64), Trash>> {
+        self.frames.living.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Remembers what was made, so that nothing is left when the GPU is closed, also after a failure halfway.
+    pub(crate) fn owns(&self, thing: Trash) {
+        self.living().insert(thing.key(), thing);
+    }
+
     fn discard(&mut self, trash: Trash) {
+        self.living().remove(&trash.key());
         // The frame being recorded, or the one after the last, may still use it.
         let last = self.frames.value + 1;
         self.frames.trash.push((last, trash));

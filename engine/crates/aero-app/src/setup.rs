@@ -33,7 +33,7 @@ impl Setup {
     pub fn read(args: &[String]) -> Result<Setup> {
         let mut out = Setup {
             folder: PathBuf::new(),
-            shaders: PathBuf::from("shaders"),
+            shaders: shaders(),
             title: String::new(),
             size: [1280, 720],
             hidden: false,
@@ -96,4 +96,11 @@ impl Setup {
         out.title = whole.file_name().map_or("game".into(), |n| n.to_string_lossy().to_string());
         Ok(out)
     }
+}
+
+/// Next to the program in a finished game, else where the engine was built.
+fn shaders() -> PathBuf {
+    let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("shaders")));
+    let built = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../shaders"));
+    [beside, Some(built)].into_iter().flatten().find(|p| p.is_dir()).unwrap_or_else(|| "shaders".into())
 }

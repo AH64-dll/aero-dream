@@ -160,10 +160,22 @@ impl Textures {
         while self.bytes + size_from(skip) > MOST_BYTES && skip + 8 < read.levels.len() {
             skip += 1;
         }
-        let whole = &read.header.mips[read.first + skip];
+        // Other programs may have taken the memory, and then a coarser picture is better than none.
+        let image = loop {
+            let whole = &read.header.mips[read.first + skip];
+            let mips = (read.levels.len() - skip) as u32;
+            let desc = ImageDesc { width: whole.width, height: whole.height, mips, format, ..Default::default() };
+            match c.gpu.image(&desc) {
+                Ok(image) => break image,
+                Err(_) if skip + 1 < read.levels.len() && whole.width.min(whole.height) > 4 => skip += 1,
+                Err(why) => {
+                    self.troubles.push(format!("{}: {why}", read.path.display()));
+                    kept.is_whole = true;
+                    return Ok(());
+                }
+            }
+        };
         let levels = &read.levels[skip..];
-        let desc = ImageDesc { width: whole.width, height: whole.height, mips: levels.len() as u32, format, ..Default::default() };
-        let image = c.gpu.image(&desc)?;
         for (i, level) in levels.iter().enumerate() {
             if let Err(e) = c.write_image(&image, i as u32, 0, level) {
                 c.gpu.destroy_image(&image);

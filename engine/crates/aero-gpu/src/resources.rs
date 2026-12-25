@@ -1,4 +1,5 @@
 //! Buffers, images, samplers, and the one table through which shaders find images by number.
+use crate::frame::Trash;
 use crate::memory::Piece;
 use crate::vk::{self, DeviceTable};
 use crate::{check, Gpu, Result};
@@ -351,7 +352,9 @@ impl Bindless {
     }
 
     pub fn release(&mut self, texture: u32, storage: u32, mips: u32) {
-        self.textures.free.push((texture, 1));
+        if texture != 0 {
+            self.textures.free.push((texture, 1));
+        }
         if storage != 0 {
             self.storage.free.push((storage, mips));
         }
@@ -402,7 +405,9 @@ impl Gpu {
         check((self.dt.bind_buffer_memory)(self.device, handle, piece.memory, piece.offset), "placing a buffer")?;
         let info = vk::BufferDeviceAddressInfo { buffer: handle, ..Default::default() };
         let address = (self.dt.get_buffer_device_address)(self.device, &info);
-        Ok(Buffer { handle, address, size, piece })
+        let buffer = Buffer { handle, address, size, piece };
+        self.owns(Trash::Buffer(buffer));
+        Ok(buffer)
     }
 
     pub fn image(&mut self, desc: &ImageDesc) -> Result<Image> {
@@ -445,7 +450,12 @@ impl Gpu {
         };
         check((self.dt.bind_image_memory)(self.device, handle, piece.memory, piece.offset), "placing an image")?;
         let mut image = Image { handle, view: 0, target: 0, texture: 0, storage: 0, desc, piece };
-        self.make_views(&mut image, store)?;
+        let made = self.make_views(&mut image, store);
+        self.owns(Trash::Image(image));
+        if let Err(why) = made {
+            self.destroy_image(&image);
+            return Err(why);
+        }
         self.frames.fresh.push(image);
         Ok(image)
     }
