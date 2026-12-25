@@ -1,0 +1,73 @@
+//! `aero`: builds and tests engine crates with both compilers, Rust and Rattle.
+mod plan;
+mod rattle;
+mod sdk;
+
+use std::process::{Command, ExitCode};
+
+const HELP: &str = "\
+aero check [CRATE..]        cargo tests, then the same tests compiled by Rattle (default: all)
+aero rattle [CRATE..]       only the Rattle half of check
+aero build BIN [--release]  a native Rattle executable, in .aero/bin
+aero run BIN [--release] -- ARGS..
+aero module CRATE           a hot-swappable shared object, in .aero/bin
+aero sdk                    copy the Rattle compiler and its library into .aero/sdk";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (own, rest) = match args.iter().position(|a| a == "--") {
+        Some(i) => (args[..i].to_vec(), args[i + 1..].to_vec()),
+        None => (args, Vec::new()),
+    };
+    match run(&own, &rest) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("{why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(args: &[String], rest: &[String]) -> Result<(), String> {
+    let release = args.iter().any(|a| a == "--release");
+    let names: Vec<&str> = args.iter().skip(1).map(String::as_str).filter(|a| !a.starts_with("--")).collect();
+    let one = || names.first().copied().ok_or_else(|| HELP.to_string());
+    match args.first().map(String::as_str) {
+        Some("sdk") => sdk::copy(),
+        Some("check") => {
+            cargo_tests(&names)?;
+            rattle::test(&plan::Plan::read()?, &names)
+        }
+        Some("rattle") => rattle::test(&plan::Plan::read()?, &names),
+        Some("build") => rattle::binary(&plan::Plan::read()?, one()?, release).map(|p| println!("{}", p.display())),
+        Some("module") => rattle::module(&plan::Plan::read()?, one()?).map(|p| println!("{}", p.display())),
+        Some("run") => {
+            let exe = rattle::binary(&plan::Plan::read()?, one()?, release)?;
+            let status = Command::new(&exe).args(rest).status().map_err(|e| e.to_string())?;
+            if status.success() { Ok(()) } else { Err(format!("{} ended with {status}", exe.display())) }
+        }
+        _ => Err(HELP.to_string()),
+    }
+}
+
+fn cargo_tests(names: &[&str]) -> Result<(), String> {
+    let mut command = Command::new("cargo");
+    command.args(["test", "-q"]);
+    if names.is_empty() {
+        command.arg("--workspace");
+    }
+    for name in names {
+        command.args(["-p", name]);
+    }
+    let out = command.output().map_err(|e| e.to_string())?;
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    if !out.status.success() {
+        return Err(format!("{text}\nFAILED with Rust"));
+    }
+    let passed: usize = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("test result: ok. ")?.split(' ').next()?.parse::<usize>().ok())
+        .sum();
+    println!("rust    {passed} passed");
+    Ok(())
+}

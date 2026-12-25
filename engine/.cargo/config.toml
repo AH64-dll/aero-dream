@@ -1,0 +1,6 @@
+# AVX2 and FMA are the baseline, as in Rattle's default processor.
+[build]
+rustflags = ["-Ctarget-cpu=x86-64-v3"]
+
+[alias]
+aero = "run -q --release -p aero --"
