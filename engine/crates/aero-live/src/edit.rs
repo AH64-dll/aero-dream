@@ -1,6 +1,6 @@
 //! `set`, `add`, `del`, `copy`, `rename`, `undo` and claims.
 use crate::desk::Desk;
-use crate::find::{address, entities};
+use crate::find::{address, entities, split_part};
 use crate::words::matches;
 use crate::Result;
 use aero_world::{Entity, Kind, Value, World};
@@ -81,6 +81,16 @@ fn assign(world: &mut World, e: Entity, component: &str, words: &str, parts: &mu
     let (left, right) = words.split_once('=').ok_or_else(|| format!("'{words}' needs a value: FIELD=VALUE"))?;
     let how = left.chars().last().filter(|c| "+-*".contains(*c));
     let field = left.trim_end_matches(|c| "+-*".contains(c));
+    let (field, part) = split_part(field);
+    if let Some(i) = part {
+        let old = world.get(e, component, field)?;
+        let (Some(now), Ok(by)) = (old.part(i), right.parse::<f32>()) else {
+            return Err(format!("{component}.{field}: a part such as .x takes one number, and rotations are set as a whole"));
+        };
+        let new = match how { None => by, Some('+') => now + by, Some('-') => now - by, _ => now * by };
+        let value = old.with_part(i, new).unwrap_or(old);
+        return change(world, e, component, field, &value, parts);
+    }
     let kind = world.table(component)?.schema().field(field)?.kind;
     let found = if kind == Kind::Entity { world.find(right).ok() } else { None };
     let old = world.get(e, component, field)?;

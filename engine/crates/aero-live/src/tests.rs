@@ -58,6 +58,9 @@ fn builds_and_looks() {
     assert_eq!(say("set crate.place.position+=0,1,0 crate.place.rotation=90 crate.body.density*=2"), "ok");
     assert_eq!(say("ls crate.place"), "crate: place position=1,1,-2.5 rotation=90,0,0");
     assert_eq!(say("get crate.body.density"), "800");
+    assert_eq!(say("set crate.place.position.y+=2 crate.place.position.x=1; get crate.place.position crate.place.position.y"), "crate.place.position=1,3,-2.5\ncrate.place.position.y=3");
+    assert_eq!(say("set crate.place.position.y-=2; get crate.place.position.q"), "ERROR 'crate.place.position.q' isn't an address. Write ENTITY.COMPONENT.FIELD");
+    assert!(say("set crate.place.rotation.x=2").contains("rotations are set as a whole"));
     assert_eq!(say("near crate 3.5m"), "crate-2 2.2m (2.0,-1.0,0.0)");
     assert_eq!(say("ls"), "tick 0, 4 entities\ncrate* x4: place model body");
     assert_eq!(say("add crate light power=5; set crate-2.place.parent=crate; ls light"), "crate: light power=5");

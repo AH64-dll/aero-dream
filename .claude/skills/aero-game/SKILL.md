@@ -1,0 +1,23 @@
+---
+name: aero-game
+description: Build, change, look at, test and play a game in the Aero engine while it runs, with one short text tool. Use for any game, level, scene or script made with this engine, not for work on the engine itself.
+---
+# Making games in Aero
+
+One tool does everything: MCP `aero` with `do="COMMANDS"`, or from a shell `engine/target/release/aero do GAME -- "COMMANDS"` (`aero do GAME player -- ..` to play honestly). Commands are separated by `;`. A game is a folder: `start.aero` builds the first world, `code/lib.rs` is its Rust, other files are assets.
+
+1. `new FOLDER; open`. Add `window` to `open` if a person should see it.
+2. Edit the running world. An address is `ENTITY.COMPONENT.FIELD`, names may hold `*`, and `.x` picks one number (`crate.place.position.y+=1`):
+   `add crate place position=0,2,0 model shape=box body; set crate*.model.tint=1,0,0,1; copy crate 5 by 2,0,0; undo`
+3. Check with the cheapest thing that answers the question: `get`, then `look` (words), then `shot 512` (a picture costs as much as a page of text). Use `pace step; step 2s` to let time go on by exactly that much.
+4. Behaviour: write `code/lib.rs` with your own file tools, then `code`. `help code` shows the whole script API in 25 lines. Mistakes come back with line numbers, and the running game keeps its old code.
+5. `import FILE`: glTF, OBJ, PNG, JPEG, WAV, fonts and more. Files that are saved again load again by themselves.
+6. Play it as a person: `play forward 2s, look left 30, jump, until see door`. It answers what is seen and heard.
+7. `keep` writes your edits into `start.aero`. Without it they end with the game.
+
+Ask for details only when you need them: `help water` lists one component's fields, `help` all commands and components, `find WORDS` searches both. An error says what would have been right.
+
+What the engine does by itself, as components: `body walker joint_link rope car door lift` move and collide, `breakable blast` break walls and explode, `water smoke effect` flow, `terrain` with `ground raise|road|paint` makes endless land, `sound` plays, `sky light look` set the picture, `eyes ears goal mind` make creatures that notice, chase and find their way.
+
+Several agents at once: `claim NAME..` keeps others off, `undo` takes back only your own edits, `changes` says what is new.
+Units are metres, seconds, kilograms and radians in fields, degrees where you write a rotation as three numbers. Y is up, -Z is forward.

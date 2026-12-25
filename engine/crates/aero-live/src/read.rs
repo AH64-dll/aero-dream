@@ -1,7 +1,7 @@
 //! `ls`, `get`, `find` and `near`.
-use crate::find::{address, entities, stem, where_is};
+use crate::find::{address, entities, split_part, stem, where_is};
 use crate::Result;
-use aero_world::{Entity, Schema, World};
+use aero_world::{Entity, Schema, Value, World};
 use std::collections::BTreeMap;
 
 fn components(world: &World, e: Entity) -> Vec<&str> {
@@ -10,6 +10,11 @@ fn components(world: &World, e: Entity) -> Vec<&str> {
 }
 
 pub fn show(world: &World, e: Entity, component: &str, field: &str) -> Result<String> {
+    let (field, part) = split_part(field);
+    if let Some(i) = part {
+        let one = world.get(e, component, field)?.part(i).ok_or_else(|| format!("{field} has no such part"))?;
+        return Ok(Value::F32(one).show(&world.texts, &|_| String::new()));
+    }
     Ok(world.get(e, component, field)?.show(&world.texts, &|e| world.name(e)))
 }
 

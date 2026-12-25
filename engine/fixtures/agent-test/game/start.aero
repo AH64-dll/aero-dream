@@ -1,0 +1,18 @@
+# A small yard for the agent test. See scripts/agent-test.py.
+add sky sky hour=13
+add floor place position=0,-0.5,0 scale=60,1,60 model shape=box tint=0.4,0.42,0.38,1 body kind=0
+add wall place position=0,1.5,-8 scale=8,3,0.4 model shape=box tint=0.6,0.3,0.22,1 body kind=0
+add table place position=4,0.4,-3 scale=1.6,0.8,0.8 model shape=box tint=0.4,0.25,0.12,1 body kind=0
+add door place position=-6,1.1,-4 scale=1.2,2.2,0.12 model shape=box tint=0.3,0.2,0.1,1 body kind=0
+add mat place position=-6,0.5,-2 body kind=0 sensor=1 half=0.8,0.5,0.8
+add crate place position=2,0.5,2 model shape=box tint=0.7,0.55,0.3,1 body
+add crate-2 place position=3.2,0.5,2 model shape=box tint=0.7,0.55,0.3,1 body
+add crate-3 place position=-2,0.5,-5 model shape=box tint=0.7,0.55,0.3,1 body
+add crate-4 place position=7,3,1 model shape=box tint=0.7,0.55,0.3,1
+add windmill place position=9,3,-9 scale=4,0.4,0.2 model shape=box tint=0.9,0.9,0.85,1
+add coin place position=0,1,-2 model shape=sphere tint=1,0.8,0.1,1 coin
+add coin-2 place position=-3,1,0 model shape=sphere tint=1,0.8,0.1,1 coin
+add tower place position=14,6,-2 scale=2,12,2 model shape=cylinder tint=0.5,0.5,0.55,1 body kind=0
+add overview place position=0,9,14 rotation=0,-30 camera
+add player place position=0,0.9,6 walker controls visitor
+add eyes-of-player place position=0,0.7,0 parent=player camera rank=5

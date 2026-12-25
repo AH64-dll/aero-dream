@@ -4,7 +4,7 @@ use crate::Result;
 use aero_math::{Affine, Quat, Vec3};
 use aero_world::{Entity, Value, World};
 
-/// `ENTITY`, `ENTITY.COMPONENT` or `ENTITY.COMPONENT.FIELD`.
+/// `ENTITY`, `ENTITY.COMPONENT` or `ENTITY.COMPONENT.FIELD`. The field may end in `.x`: see `split_part`.
 pub struct Address<'a> {
     pub entity: &'a str,
     pub component: Option<&'a str>,
@@ -13,13 +13,24 @@ pub struct Address<'a> {
 
 pub fn address(words: &str) -> Result<Address<'_>> {
     let words = words.strip_prefix("/world/").unwrap_or(words).trim_start_matches('/');
-    let mut parts = words.split('.');
+    let mut parts = words.splitn(3, '.');
     let entity = parts.next().unwrap_or("");
     let (component, field) = (parts.next(), parts.next());
-    if entity.is_empty() || parts.next().is_some() || component == Some("") || field == Some("") {
+    if entity.is_empty() || field.is_some_and(|f| split_part(f).0.contains('.')) || component == Some("") || field == Some("") {
         return Err(format!("'{words}' isn't an address. Write ENTITY.COMPONENT.FIELD"));
     }
     Ok(Address { entity, component, field })
+}
+
+/// `position.x` is one number of a field: gives the field and which number. Colours may say r, g, b and a.
+pub fn split_part(field: &str) -> (&str, Option<usize>) {
+    match field.rsplit_once('.') {
+        Some((whole, part)) if part.len() == 1 => match "xyzw".find(part).or("rgba".find(part)) {
+            Some(i) => (whole, Some(i)),
+            None => (field, None),
+        },
+        _ => (field, None),
+    }
 }
 
 /// By name, `#index`, or a pattern with `*`. In a pattern, `with` leaves only those that have that component.
