@@ -31,6 +31,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aero-host"
+version = "0.1.0"
+dependencies = [
+ "aero-math",
+ "aero-script",
+ "aero-world",
+]
+
+[[package]]
 name = "aero-jobs"
 version = "0.1.0"
 
@@ -98,4 +107,20 @@ version = "0.1.0"
 dependencies = [
  "aero-gpu",
  "aero-math",
+]
+
+[[package]]
+name = "script-check"
+version = "0.1.0"
+dependencies = [
+ "aero-host",
+ "aero-script",
+ "aero-world",
+]
+
+[[package]]
+name = "script-demo"
+version = "0.1.0"
+dependencies = [
+ "aero-script",
 ]

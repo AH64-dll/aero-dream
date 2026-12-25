@@ -1,0 +1,12 @@
+[package]
+name = "script-check"
+version.workspace = true
+edition.workspace = true
+
+[features]
+rattle = []
+
+[dependencies]
+aero-script = { path = "../../crates/aero-script" }
+aero-host = { path = "../../crates/aero-host" }
+aero-world = { path = "../../crates/aero-world" }

@@ -1,0 +1,17 @@
+[package]
+name = "aero-host"
+version.workspace = true
+edition.workspace = true
+
+[package.metadata.aero]
+link = ["dl"]
+
+[features]
+rattle = []
+# Known to `script!`, which the tests use. Never on here.
+module = []
+
+[dependencies]
+aero-math = { path = "../aero-math" }
+aero-world = { path = "../aero-world" }
+aero-script = { path = "../aero-script" }

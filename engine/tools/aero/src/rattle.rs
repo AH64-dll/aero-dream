@@ -13,6 +13,8 @@ struct Build<'a> {
     plan: &'a Plan,
     sdk: Sdk,
     release: bool,
+    /// The crate that becomes a script module, and so exports its functions to C.
+    exports: Option<String>,
 }
 
 /// One crate's compiled files, and a hash of all that went into them.
@@ -31,7 +33,7 @@ impl Unit {
 }
 
 pub fn test(plan: &Plan, names: &[&str]) -> Result<(), String> {
-    let build = Build { plan, sdk: Sdk::find(&plan.root)?, release: false };
+    let build = Build { plan, sdk: Sdk::find(&plan.root)?, release: false, exports: None };
     let all: Vec<&str> = if names.is_empty() {
         plan.crates.values().filter(|c| c.rattle).map(|c| c.name.as_str()).collect()
     } else {
@@ -45,13 +47,13 @@ pub fn test(plan: &Plan, names: &[&str]) -> Result<(), String> {
 }
 
 pub fn binary(plan: &Plan, name: &str, release: bool) -> Result<PathBuf, String> {
-    let build = Build { plan, sdk: Sdk::find(&plan.root)?, release };
+    let build = Build { plan, sdk: Sdk::find(&plan.root)?, release, exports: None };
     let units = build.units(&[name.to_string()])?;
     build.executable(&units, &build.libraries(name)?, name)
 }
 
 pub fn module(plan: &Plan, name: &str) -> Result<PathBuf, String> {
-    let build = Build { plan, sdk: Sdk::find(&plan.root)?, release: true };
+    let build = Build { plan, sdk: Sdk::find(&plan.root)?, release: true, exports: Some(name.replace('-', "_")) };
     let units = build.units(&[name.to_string()])?;
     build.shared_object(&units, &build.libraries(name)?, name)
 }
@@ -87,7 +89,10 @@ impl Build<'_> {
         for unit in below {
             unit.hash.hash(&mut hasher);
         }
-        let name = if tests { format!("{}.tests", one.name) } else { one.name.clone() };
+        let exports = self.exports.as_deref() == Some(&one.ident());
+        exports.hash(&mut hasher);
+        let end = if tests { ".tests" } else if exports { ".module" } else { "" };
+        let name = format!("{}{end}", one.name);
         let base = self.folder().join(name.replace('.', "-")).join(one.ident());
         let unit = Unit { ident: one.ident(), base, hash: hasher.finish(), edition: true };
         self.source(&unit, &one.root_file(), below, tests)?;
@@ -135,6 +140,9 @@ impl Build<'_> {
         }
         if edition {
             command.args(["--edition", &format!("{ident}/2021"), "--feature", &format!("{ident}/rattle")]);
+            if self.exports.as_deref() == Some(ident) {
+                command.args(["--feature", &format!("{ident}/module")]);
+            }
             if self.release {
                 command.args(["--no-debug-assertions", ident]);
             }

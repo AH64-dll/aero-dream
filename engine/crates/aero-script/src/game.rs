@@ -72,6 +72,8 @@ macro_rules! each {
         pub struct $iterator<'a, First, $($letter),*> {
             game: &'a Game<'a>,
             first: Rows<First>,
+            /// Empty for `each`.
+            #[allow(dead_code)]
             others: ($(Rows<$letter>,)*),
             next: usize,
         }
