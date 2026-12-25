@@ -1,6 +1,7 @@
 #version 460
 // Works out the surface of each pixel from the triangle that owns it: colour, normal, roughness and movement.
 #include "render/frame.glsl"
+#include "render/ground.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(push_constant, scalar) uniform Push { Frame frame; uint color; uint normal; uint motion; uint glow; } push;
 
@@ -72,7 +73,8 @@ void main() {
 
     Material m = f.materials.at[instance.material];
     vec4 color = m.color;
-    if (uint64_t(mesh.colors) != 0) {
+    bool is_ground = (m.flags & GROUND) != 0u;
+    if (uint64_t(mesh.colors) != 0 && !is_ground) {
         for (int i = 0; i < 3; i++) tone[i] = unpackUnorm4x8(mesh.colors.at[corner[i]]);
         color *= share.x * tone[0] + share.y * tone[1] + share.z * tone[2];
     }
@@ -108,6 +110,20 @@ void main() {
         open = s.r;
         rough *= s.g;
         metal *= s.b;
+    }
+    if (is_ground) {
+        vec4 looks[2] = vec4[2](vec4(0), vec4(0));
+        for (int i = 0; i < 3; i++) {
+            looks[0] += share[i] * unpackUnorm4x8(mesh.colors.at[corner[i] * 2u]);
+            looks[1] += share[i] * unpackUnorm4x8(mesh.colors.at[corner[i] * 2u + 1u]);
+        }
+        vec3 px = share_x.x * world[0] + share_x.y * world[1] + share_x.z * world[2];
+        vec3 py = share_y.x * world[0] + share_y.y * world[1] + share_y.z * world[2];
+        Ground g = ground_near(f, m.first_look, looks[0], looks[1], position, normal, px, py);
+        color.rgb = g.color;
+        rough = g.rough;
+        open = g.open;
+        normal = g.normal;
     }
     rough = clamp(sqrt(rough * rough + min(2.0 * dot(bend, bend), 0.18)), 0.045, 1.0);
     if (m.bumps != 0u) {

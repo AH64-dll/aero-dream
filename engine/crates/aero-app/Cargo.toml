@@ -23,3 +23,4 @@ aero-mech2d = { path = "../aero-mech2d" }
 aero-minds = { path = "../aero-minds" }
 aero-sound = { path = "../aero-sound" }
 aero-speaker = { path = "../aero-speaker" }
+aero-terrain = { path = "../aero-terrain" }

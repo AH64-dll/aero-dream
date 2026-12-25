@@ -58,6 +58,8 @@ pub const GRID: u32 = 1;
 pub const HOLES: u32 = 2;
 /// Some light goes through.
 pub const THIN: u32 = 4;
+/// Eight looks side by side, from the one with the number `pad`.
+pub const GROUND: u32 = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]

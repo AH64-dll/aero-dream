@@ -8,7 +8,7 @@ use aero_shape::{Spline, SplineKind};
 use aero_world::bytes::{put, Reader};
 
 const MAGIC: &[u8; 4] = b"ATRN";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// One deterministic, undoable, replayable terrain modification in world space.
 #[derive(Clone, Debug, PartialEq)]
@@ -17,7 +17,8 @@ pub enum TerrainEdit {
     Flatten { center: Vec2, radius: f32, height: f32 },
     Smooth { center: Vec2, radius: f32 },
     Paint { center: Vec2, radius: f32, layer: u8 },
-    Road { points: Vec<Vec2>, width: f32 },
+    /// Y is the height of the road there.
+    Road { points: Vec<Vec3>, width: f32 },
     River { points: Vec<Vec2>, width: f32, depth: f32 },
 }
 
@@ -48,11 +49,7 @@ pub fn apply_edit_to_tile(tile: &mut TerrainTile, edit: &TerrainEdit) -> bool {
         }
         TerrainEdit::Road { points, width } => {
             if points.len() < 2 { return false; }
-            let pts3: Vec<Vec3> = points
-                .iter()
-                .map(|p| Vec3::new(p.x, tile.height_at_world(p.x, p.y), p.y))
-                .collect();
-            let sp = Spline::new(SplineKind::CatmullRom, pts3, false, 12);
+            let sp = Spline::new(SplineKind::CatmullRom, points.clone(), false, 12);
             carve_spline(tile, &sp, &PathSpec {
                 width: width.max(0.5), bank_width: 2.0, depth: 0.0,
                 paint_layer: MAT_ROAD, is_river: false,
@@ -70,6 +67,30 @@ pub fn apply_edit_to_tile(tile: &mut TerrainTile, edit: &TerrainEdit) -> bool {
             true
         }
     }
+}
+
+/// The least and the greatest X and Z that it changes.
+pub fn bounds(edit: &TerrainEdit) -> (Vec2, Vec2) {
+    let along = |points: &mut dyn Iterator<Item = Vec2>, width: f32| {
+        // Curves go a little beyond their points.
+        let (least, most) = points.fold((Vec2::splat(f32::MAX), Vec2::splat(f32::MIN)), |(a, b), p| (a.min(p), b.max(p)));
+        let more = Vec2::splat(width * 0.5 + 4.0) + (most - least) * 0.25;
+        (least - more, most + more)
+    };
+    match edit {
+        TerrainEdit::Raise { center, radius, .. } | TerrainEdit::Flatten { center, radius, .. }
+        | TerrainEdit::Smooth { center, radius } | TerrainEdit::Paint { center, radius, .. } => (*center - Vec2::splat(*radius), *center + Vec2::splat(*radius)),
+        TerrainEdit::Road { points, width } => along(&mut points.iter().map(|p| Vec2::new(p.x, p.z)), *width),
+        TerrainEdit::River { points, width, .. } => along(&mut points.iter().copied(), *width),
+    }
+}
+
+/// A road that was only told where to go gets the heights of the ground there.
+pub fn with_heights(mut edit: TerrainEdit, mut height: impl FnMut(Vec2) -> f32) -> TerrainEdit {
+    if let TerrainEdit::Road { points, .. } = &mut edit {
+        points.iter_mut().for_each(|p| p.y = height(Vec2::new(p.x, p.z)));
+    }
+    edit
 }
 
 fn circle_hits_tile(c: Vec2, r: f32, o: Vec3, span: f32) -> bool {
@@ -148,7 +169,7 @@ pub fn parse_ground_command(args: &[String]) -> Result<GroundCmd, String> {
             }
             if pts.len() < 2 { return Err(format!("ground {sub} needs at least 2 X,Z points")); }
             if sub == "road" {
-                Ok(GroundCmd::Edit(TerrainEdit::Road { points: pts, width }))
+                Ok(GroundCmd::Edit(TerrainEdit::Road { points: pts.iter().map(|p| Vec3::new(p.x, 0.0, p.y)).collect(), width }))
             } else {
                 Ok(GroundCmd::Edit(TerrainEdit::River { points: pts, width, depth: 2.5 }))
             }
@@ -194,7 +215,7 @@ pub fn encode_edits(edits: &[TerrainEdit]) -> Vec<u8> {
             }
             TerrainEdit::Road { points, width } => {
                 put(&mut out, 5); put_f32(&mut out, *width); put(&mut out, points.len() as u32);
-                for p in points { put_f32(&mut out, p.x); put_f32(&mut out, p.y); }
+                for p in points { [p.x, p.y, p.z].into_iter().for_each(|v| put_f32(&mut out, v)); }
             }
             TerrainEdit::River { points, width, depth } => {
                 put(&mut out, 6); put_f32(&mut out, *width); put_f32(&mut out, *depth);
@@ -237,9 +258,9 @@ pub fn decode_edits(bytes: &[u8]) -> Result<Vec<TerrainEdit>, String> {
             }),
             5 => {
                 let width = read_f32(&mut r)?.clamp(0.5, 64.0);
-                let n = r.count(8)?.min(1024);
+                let n = r.count(12)?.min(1024);
                 let mut points = Vec::with_capacity(n);
-                for _ in 0..n { points.push(Vec2::new(read_f32(&mut r)?, read_f32(&mut r)?)); }
+                for _ in 0..n { points.push(Vec3::new(read_f32(&mut r)?, read_f32(&mut r)?, read_f32(&mut r)?)); }
                 out.push(TerrainEdit::Road { points, width });
             }
             6 => {

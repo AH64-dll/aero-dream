@@ -50,6 +50,12 @@ impl Rays {
         self.list.push(Instance { rows, number_mask: number & 0xff_ffff | 0xff00_0000, flags, structure: address });
     }
 
+    /// Something that only its owner changes.
+    pub(crate) fn add_still(&mut self, structure: Structure, rows: Rows, number: u32) {
+        let rows = rows.map(|r| r.to_array());
+        self.list.push(Instance { rows, number_mask: number & 0xff_ffff | 0xff00_0000, flags: Instance::FLAGS, structure: structure.address });
+    }
+
     /// Gives the address of the whole scene's structure, or 0 if this GPU can't trace rays.
     pub fn build(&mut self, c: &mut Commands) -> Result<u64> {
         let mut gone = Vec::new();

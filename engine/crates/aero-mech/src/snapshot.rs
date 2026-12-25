@@ -9,7 +9,7 @@ use aero_world::{Entity, World};
 use std::collections::BTreeMap;
 
 const MAGIC: &[u8; 8] = b"AEROMECH";
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ITEMS: usize = 4_000_000;
 
@@ -197,6 +197,7 @@ pub(crate) fn save_mech(m: &Mechanics) -> Vec<u8> {
     for &ei in &m.kin_moving_indices {
         w.u32(ei);
     }
+    m.save_ground(&mut w);
     crate::snapshot_extra::save_extras(m, &mut w);
     w.finish()
 }
@@ -346,6 +347,7 @@ pub(crate) fn load_mech(m: &mut Mechanics, world: &World, data: &[u8]) -> Result
         kin_moving_indices.push(ei);
     }
 
+    let ground = crate::ground::load_ground(&mut r, &phys)?;
     crate::snapshot_extra::load_extras(m, &mut r)?;
     if r.pos != r.data.len() {
         return Err("trailing bytes in mech snapshot".into());
@@ -367,6 +369,7 @@ pub(crate) fn load_mech(m: &mut Mechanics, world: &World, data: &[u8]) -> Result
     m.walker_slots = walker_slots;
     m.body_to_entity = body_to_entity;
     m.shape_cache = shape_cache;
+    m.ground = ground;
     m.kin_moving_indices = kin_moving_indices;
     m.detach_queue.clear();
     m.new_body_queue.clear();

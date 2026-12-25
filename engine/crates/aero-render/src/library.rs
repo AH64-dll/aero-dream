@@ -7,6 +7,7 @@ use aero_assets::{cook_shape, AssetState, Assets, CookedModelData, Handle, Loade
 use aero_cluster::Shape;
 use aero_jobs::Pool;
 use crate::air_plan::AirPlan;
+use crate::ground::GroundPlan;
 use crate::water_plan::WaterPlan;
 use aero_math::{Affine, Mat4, Quat, Vec2, Vec3};
 use aero_world::Entity;
@@ -43,6 +44,7 @@ struct Inner {
     broken: BTreeMap<u32, Broken>,
     air: AirPlan,
     water: WaterPlan,
+    ground: GroundPlan,
     /// Goes up when anything has changed.
     changes: u32,
 }
@@ -160,6 +162,11 @@ impl Library {
     /// Where water is, its surface heightfields and recent splashes.
     pub fn water<T>(&self, f: impl FnOnce(&mut WaterPlan) -> T) -> T {
         f(&mut self.0.borrow_mut().water)
+    }
+
+    /// The squares of ground that there are.
+    pub fn ground<T>(&self, f: impl FnOnce(&mut GroundPlan) -> T) -> T {
+        f(&mut self.0.borrow_mut().ground)
     }
 
     pub(crate) fn broken_shapes(&self) -> Vec<String> {

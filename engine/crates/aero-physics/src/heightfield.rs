@@ -5,6 +5,8 @@ use crate::types::{fmax, fmin, hash_f32, hash_u32, PhysicsError};
 use aero_math::{Aabb, Ray, Vec3};
 
 const MAX_CELLS: usize = 4_000_000;
+/// Metres under the lowest height where things are still found and brought up again.
+const THICK: f32 = 8.0;
 
 /// Grid of heights sampled along X and Z, centered horizontally at `(0, *, 0)`.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,7 +45,7 @@ impl HeightField {
         let half_x = (cols - 1) as f32 * cell_x * 0.5;
         let half_z = (rows - 1) as f32 * cell_z * 0.5;
         let local_bounds = Aabb {
-            min: Vec3::new(-half_x, min_y, -half_z),
+            min: Vec3::new(-half_x, min_y - THICK, -half_z),
             max: Vec3::new(half_x, max_y, half_z),
         };
         Ok(Self { cols, rows, cell_x, cell_z, heights, local_bounds })
@@ -80,6 +82,9 @@ impl HeightField {
                 let p10 = self.vertex(c + 1, r);
                 let p01 = self.vertex(c, r + 1);
                 let p11 = self.vertex(c + 1, r + 1);
+                if fmin(fmin(p00.y, p10.y), fmin(p01.y, p11.y)) > query.max.y || fmax(fmax(p00.y, p10.y), fmax(p01.y, p11.y)) < query.min.y {
+                    continue;
+                }
                 let n0 = (p01 - p00).cross(p10 - p00).normalize_or(Vec3::Y);
                 visit(p00, p01, p10, n0);
                 let n1 = (p01 - p10).cross(p11 - p10).normalize_or(Vec3::Y);

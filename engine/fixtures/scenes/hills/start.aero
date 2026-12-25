@@ -1,0 +1,6 @@
+# Ground without end, a stone wall and things that roll down.
+add world sky hour=9.5
+add land terrain kind=1 height=140 seed=4
+add ball place position=0,152,0 model shape=sphere tint=0.8,0.2,0.1,1 body shape=2
+add man place position=12,155,8 model shape=capsule tint=0.9,0.5,0.1,1 walker wish=1,0,0
+add cam place position=0,175,45 rotation=-12,0 camera angle=0.9 controls

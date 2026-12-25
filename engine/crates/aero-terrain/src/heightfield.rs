@@ -2,7 +2,8 @@
 use aero_jobs::Pool;
 use aero_math::{Vec2, Vec3};
 
-pub const DEFAULT_TILE_SIZE: usize = 257;
+/// Metres from the middle of the world within which islands rise.
+const ISLANDS: f32 = 600.0;
 
 /// One octave stack of procedural gradient noise contributing to terrain height.
 #[derive(Clone, Copy, Debug)]
@@ -44,6 +45,7 @@ pub enum TerrainKind {
     Islands = 2,
     Canyon = 3,
     Dunes = 4,
+    Flat = 5,
 }
 
 impl TerrainKind {
@@ -53,6 +55,7 @@ impl TerrainKind {
             2 => Self::Islands,
             3 => Self::Canyon,
             4 => Self::Dunes,
+            5 => Self::Flat,
             _ => Self::Hills,
         }
     }
@@ -92,6 +95,7 @@ pub fn preset_for_kind(
             ],
             Some(Terrace { step: (h * 0.12).max(1.0), sharpness: 0.65 }),
         ),
+        TerrainKind::Flat => (Vec::new(), None),
         TerrainKind::Dunes => (
             vec![
                 NoiseLayer { freq: 0.011, amp: h * 0.65, octaves: 2, seed, ridge: true },
@@ -102,31 +106,6 @@ pub fn preset_for_kind(
     }
 }
 
-/// Exported raw grid suitable for physics height-field colliders.
-#[derive(Clone, Debug)]
-pub struct HeightFieldExport {
-    pub tx: i32,
-    pub tz: i32,
-    pub size: usize,
-    pub cell_size: f32,
-    pub origin: Vec3,
-    pub heights: Vec<f32>,
-}
-
-/// Exported walkable ground arrays for `aero-nav` without introducing a crate dependency cycle.
-#[derive(Clone, Debug)]
-pub struct NavGroundExport {
-    pub tx: i32,
-    pub tz: i32,
-    pub size: usize,
-    pub cell_size: f32,
-    pub origin: Vec3,
-    pub heights: Vec<f32>,
-    pub slopes: Vec<f32>,
-    /// `1` if cell slope `<= max_slope` and not flooded river, else `0`.
-    pub walkable: Vec<u8>,
-}
-
 /// One square terrain tile of `size x size` height samples (`size = 2^k + 1` recommended for LODs).
 #[derive(Clone, Debug)]
 pub struct TerrainTile {
@@ -134,6 +113,8 @@ pub struct TerrainTile {
     pub tz: i32,
     pub size: usize,
     pub cell_size: f32,
+    /// Samples beyond each side that belong to the neighbours. Brushes and normals need them to agree at the border.
+    pub margin: usize,
     pub heights: Vec<f32>,
     pub wetness: Vec<f32>,
     pub paint_layer: Vec<u8>,
@@ -150,6 +131,7 @@ impl TerrainTile {
             tz,
             size: s,
             cell_size: cell_size.max(0.05),
+            margin: 0,
             heights: vec![base_height; n],
             wetness: vec![0.0; n],
             paint_layer: vec![0; n],
@@ -212,11 +194,27 @@ impl TerrainTile {
         stamps: &[Stamp],
         pool: &Pool,
     ) -> Self {
-        let s = size.clamp(5, 1025);
+        Self::generate_wide(tx, tz, size, cell_size, 0, layers, terrace, stamps, pool)
+    }
+
+    /// The same with `margin` more samples on every side.
+    #[allow(clippy::too_many_arguments)]
+    pub fn generate_wide(
+        tx: i32,
+        tz: i32,
+        size: usize,
+        cell_size: f32,
+        margin: usize,
+        layers: &[NoiseLayer],
+        terrace: Option<Terrace>,
+        stamps: &[Stamp],
+        pool: &Pool,
+    ) -> Self {
+        let s = size.clamp(5, 1025) + 2 * margin;
         let cs = cell_size.max(0.05);
-        let spans = (s - 1) as i64;
-        let base_wx = tx as i64 * spans;
-        let base_wz = tz as i64 * spans;
+        let spans = (s - 2 * margin - 1) as i64;
+        let base_wx = tx as i64 * spans - margin as i64;
+        let base_wz = tz as i64 * spans - margin as i64;
         let total = s * s;
         let mut heights = vec![0.0f32; total];
         let grain = (total / pool.threads().max(1)).max(s);
@@ -268,6 +266,7 @@ impl TerrainTile {
             tz,
             size: s,
             cell_size: cs,
+            margin,
             heights,
             wetness: vec![0.0; n],
             paint_layer: vec![0; n],
@@ -276,8 +275,8 @@ impl TerrainTile {
     }
 
     pub fn world_origin(&self) -> Vec3 {
-        let span = (self.size - 1) as f32 * self.cell_size;
-        Vec3::new(self.tx as f32 * span, 0.0, self.tz as f32 * span)
+        let at = |t: i32| (t as i64 * (self.size - 2 * self.margin - 1) as i64 - self.margin as i64) as f32 * self.cell_size;
+        Vec3::new(at(self.tx), 0.0, at(self.tz))
     }
 
     pub fn tile_span(&self) -> f32 {
@@ -378,21 +377,37 @@ impl TerrainTile {
         None
     }
 
+    /// Without its margin.
+    pub fn cropped(&self) -> TerrainTile {
+        let (m, size) = (self.margin, self.size - 2 * self.margin);
+        fn cut<T: Copy>(all: &[T], wide: usize, m: usize, size: usize) -> Vec<T> {
+            all.chunks(wide).skip(m).take(size).flat_map(|row| &row[m..m + size]).copied().collect()
+        }
+        TerrainTile {
+            size,
+            margin: 0,
+            heights: cut(&self.heights, self.size, m, size),
+            wetness: cut(&self.wetness, self.size, m, size),
+            paint_layer: cut(&self.paint_layer, self.size, m, size),
+            paint_amount: cut(&self.paint_amount, self.size, m, size),
+            ..*self
+        }
+    }
+
     /// Generates a deterministic tile using a built-in [`TerrainKind`] preset.
     pub fn generate_kind(
         tx: i32, tz: i32, size: usize, cell_size: f32,
-        kind: TerrainKind, max_height: f32, seed: u32, pool: &Pool,
+        margin: usize, kind: TerrainKind, max_height: f32, seed: u32, pool: &Pool,
     ) -> Self {
         let (layers, terrace) = preset_for_kind(kind, max_height, seed);
-        let mut tile = Self::generate(tx, tz, size, cell_size, &layers, terrace, &[], pool);
+        let mut tile = Self::generate_wide(tx, tz, size, cell_size, margin, &layers, terrace, &[], pool);
         if matches!(kind, TerrainKind::Islands) {
-            let span = tile.tile_span().max(1.0);
             let o = tile.world_origin();
             for iz in 0..tile.size {
                 let wz = o.z + iz as f32 * tile.cell_size;
                 for ix in 0..tile.size {
                     let wx = o.x + ix as f32 * tile.cell_size;
-                    let r = ((wx * wx + wz * wz).sqrt() / (span * 2.0)).clamp(0.0, 1.5);
+                    let r = ((wx * wx + wz * wz).sqrt() / ISLANDS).clamp(0.0, 1.5);
                     let drop = (r - 0.55).max(0.0) * max_height * 0.9;
                     let idx = iz * tile.size + ix;
                     tile.heights[idx] = (tile.heights[idx] - drop).max(-max_height * 0.4);
@@ -403,44 +418,5 @@ impl TerrainTile {
             }
         }
         tile
-    }
-
-    /// Exports heights and world placement for physics terrain collision.
-    pub fn export_heights(&self) -> HeightFieldExport {
-        HeightFieldExport {
-            tx: self.tx,
-            tz: self.tz,
-            size: self.size,
-            cell_size: self.cell_size,
-            origin: self.world_origin(),
-            heights: self.heights.clone(),
-        }
-    }
-
-    /// Exports walkable flags, slopes, and heights for navigation mesh baking.
-    pub fn export_nav_ground(&self, max_slope: f32) -> NavGroundExport {
-        let n = self.size * self.size;
-        let mut slopes = Vec::with_capacity(n);
-        let mut walkable = Vec::with_capacity(n);
-        let ms = max_slope.clamp(0.0, 1.0);
-        for iz in 0..self.size {
-            for ix in 0..self.size {
-                let idx = iz * self.size + ix;
-                let sl = self.slope_at_grid(ix, iz);
-                let in_river = self.paint_layer[idx] == 7 && self.paint_amount[idx] > 0.5;
-                slopes.push(sl);
-                walkable.push(u8::from(sl <= ms && !in_river));
-            }
-        }
-        NavGroundExport {
-            tx: self.tx,
-            tz: self.tz,
-            size: self.size,
-            cell_size: self.cell_size,
-            origin: self.world_origin(),
-            heights: self.heights.clone(),
-            slopes,
-            walkable,
-        }
     }
 }

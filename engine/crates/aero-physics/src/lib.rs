@@ -22,6 +22,7 @@ pub mod collide;
 mod solids;
 mod collide_extra;
 mod collide_mesh;
+mod collide_round;
 pub mod color;
 pub mod explosion;
 pub mod fracture;

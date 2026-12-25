@@ -1,5 +1,6 @@
 // Rays through the whole scene, and what they find. Needs frame.glsl, bsdf.glsl and around.glsl.
 #extension GL_EXT_ray_query : require
+#include "render/ground.glsl"
 
 struct Hit { float far; uint instance; uint triangle; vec2 share; };
 
@@ -54,13 +55,20 @@ Found found(Frame f, Hit hit, vec3 from, vec3 way) {
     Vertex v[3];
     vec3 world[3];
     vec4 tone[3];
+    Material m = f.materials.at[instance.material];
+    bool is_ground = (m.flags & GROUND) != 0u;
+    vec3 share = vec3(1.0 - hit.share.x - hit.share.y, hit.share);
+    vec4 looks[2] = vec4[2](vec4(0), vec4(0));
     for (uint i = 0u; i < 3u; i++) {
         uint corner = mesh.rays.at[hit.triangle * 3u + i];
         v[i] = mesh.vertices.at[corner];
         world[i] = place(instance.rows, v[i].position);
-        tone[i] = uint64_t(mesh.colors) == 0 ? vec4(1) : unpackUnorm4x8(mesh.colors.at[corner]);
+        tone[i] = uint64_t(mesh.colors) == 0 || is_ground ? vec4(1) : unpackUnorm4x8(mesh.colors.at[corner]);
+        if (is_ground) {
+            looks[0] += share[i] * unpackUnorm4x8(mesh.colors.at[corner * 2u]);
+            looks[1] += share[i] * unpackUnorm4x8(mesh.colors.at[corner * 2u + 1u]);
+        }
     }
-    vec3 share = vec3(1.0 - hit.share.x - hit.share.y, hit.share);
     vec3 normal = share.x * unfold(v[0].normal) + share.y * unfold(v[1].normal) + share.z * unfold(v[2].normal);
     vec3 r0 = instance.rows[0].xyz, r1 = instance.rows[1].xyz, r2 = instance.rows[2].xyz;
     normal = normalize(vec3(dot(cross(r1, r2), normal), dot(cross(r2, r0), normal), dot(cross(r0, r1), normal)));
@@ -71,7 +79,14 @@ Found found(Frame f, Hit hit, vec3 from, vec3 way) {
     if (dot(o.face, way) > 0.0) o.face = -o.face;
     if (dot(o.face, normal) < 0.0) normal = -normal;
     o.normal = normal;
-    Material m = f.materials.at[instance.material];
+    if (is_ground) {
+        Ground g = ground_far(f, m.first_look, looks[0], looks[1], o.at, normal);
+        o.color = g.color;
+        o.rough = g.rough;
+        o.metal = 0.0;
+        o.glow = vec3(0);
+        return o;
+    }
     vec4 color = m.color * (share.x * tone[0] + share.y * tone[1] + share.z * tone[2]);
     vec2 uv = (share.x * v[0].uv + share.y * v[1].uv + share.z * v[2].uv) * m.repeat;
     float level = clamp(2.0 + log2(1.0 + hit.far), 0.0, 6.0);

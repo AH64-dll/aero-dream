@@ -26,6 +26,10 @@ pub trait System {
     }
     /// What the player heard in this tick, such as `footstep behind`.
     fn heard(&self, _world: &World, _out: &mut Vec<String>) {}
+    /// Commands of its own, such as `ground`. `None` for those it doesn't know.
+    fn command(&mut self, _world: &World, _verb: &str, _args: &[String], _pool: &Pool) -> Option<Result<String>> {
+        None
+    }
 }
 
 /// What a system may use besides the world.
@@ -47,8 +51,13 @@ impl<'a> Around<'a> {
 
     /// Against the things as they are in this tick.
     pub fn ray(&self, ask: &RayAsk) -> Option<RayHit> {
-        self.earlier.iter().find_map(|s| s.ray(ask))
+        nearest(self.earlier, ask)
     }
+}
+
+/// What a ray hits first, whoever knows it.
+pub(crate) fn nearest(systems: &[Box<dyn System>], ask: &RayAsk) -> Option<RayHit> {
+    systems.iter().filter_map(|s| s.ray(ask)).min_by(|a, b| a.distance.total_cmp(&b.distance))
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -93,6 +102,8 @@ pub struct Game {
     pub(crate) pool: Pool,
     pub clock: Clock,
     pub pace: Pace,
+    /// Somebody sits at a window, so time should pass as it does for them.
+    pub is_watched: bool,
     /// Seconds that real time is ahead of the game.
     debt: f32,
     /// What a person does. The app sets it; `pressed` and `released` are worked out here.
@@ -135,6 +146,7 @@ impl Game {
             pool,
             clock: Clock { dt: 1.0 / TICKS_PER_SECOND as f32, seed: 1 },
             pace: Pace::Flow(1.0),
+            is_watched: false,
             debt: 0.0,
             person: Controls::default(),
             held: 0,
@@ -171,7 +183,8 @@ impl Game {
         self.finish_swap();
         self.folder.keep(&self.world, &self.systems, &self.paths);
         let dt = self.clock.dt;
-        if self.pace == Pace::Step {
+        // Without anybody at a window, only an agent waits for its steps: they need no real time.
+        if self.pace == Pace::Step || (self.steps.is_some() && !self.is_watched) {
             self.debt = 0.0;
             // As many as fit into a frame, so that an agent doesn't wait for real time.
             let started = Instant::now();
@@ -219,7 +232,7 @@ impl Game {
     pub(crate) fn play(&mut self, controls: Controls) {
         self.give(controls);
         let Game { world, scripts, systems, clock, log, pool, costs, .. } = self;
-        let ray = |ask: &RayAsk| systems.iter().find_map(|s| s.ray(ask));
+        let ray = |ask: &RayAsk| nearest(systems, ask);
         scripts.run(world, *clock, &mut Side { ray: &ray, log });
         costs.resize(systems.len(), (String::new(), 0.0));
         for (number, cost) in costs.iter_mut().enumerate() {

@@ -3,11 +3,13 @@ use crate::component;
 use aero_math::{Quat, Vec2, Vec3, Vec4};
 use aero_world::{Entity, Text};
 
+pub mod ground;
 pub mod mech;
 pub mod flat;
 pub mod minds;
 pub mod rooms;
 
+pub use ground::*;
 pub use mech::*;
 pub use flat::*;
 pub use minds::*;
@@ -335,6 +337,7 @@ pub fn engine_components() -> Vec<crate::parts::Needed> {
         Needed::of::<Door>(),
         Needed::of::<Lift>(),
         Needed::of::<Car>(),
+        Needed::of::<Terrain>(),
         Needed::of::<Water>(),
         Needed::of::<RagdollRig>(),
         Needed::of::<Cloth>(),

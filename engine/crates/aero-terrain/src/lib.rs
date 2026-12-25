@@ -12,8 +12,6 @@ pub mod caves;
 pub mod edits;
 pub mod erosion;
 pub mod heightfield;
-pub mod lod;
-pub mod quadtree;
 pub mod scatter;
 pub mod splat;
 pub mod spline_carve;
@@ -23,21 +21,19 @@ pub use brush::{apply_brush, BrushKind};
 pub use caves::CaveVolume;
 pub use edits::{apply_edit_to_tile, decode_edits, encode_edits, parse_ground_command, GroundCmd, TerrainEdit};
 pub use erosion::{hydraulic_erosion, thermal_erosion};
-pub use heightfield::{
-    preset_for_kind, HeightFieldExport, NavGroundExport, NoiseLayer, Stamp, Terrace, TerrainKind,
-    TerrainTile, DEFAULT_TILE_SIZE,
-};
-pub use lod::build_lod_shape;
-pub use quadtree::{build_tile_render_arrays, select_quadtree_leaves, QuadLeaf, TerrainRenderArrays, WORLD_4KM};
+pub use heightfield::{preset_for_kind, NoiseLayer, Stamp, Terrace, TerrainKind, TerrainTile};
 pub use scatter::{grass_thin_count, scatter_tile, scatter_tile_compact, PropInstance, ScatterInstance, ScatterRule};
 pub use splat::{
-    compute_splat_weights, default_material_rules, material_index, material_name, MaterialRule,
+    compute_splat_weights, looks, default_material_rules, material_index, material_name, MaterialRule,
     MAT_DIRT, MAT_GRASS, MAT_MUD, MAT_RIVER, MAT_ROAD, MAT_ROCK, MAT_SAND, MAT_SNOW, MAX_MATERIALS,
 };
 pub use spline_carve::{carve_spline, PathSpec};
-pub use system::{Terrain, TerrainSystem};
+pub use aero_script::components::Terrain;
+pub use system::{SolidSquare, TerrainSystem};
 
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_more;
+#[cfg(test)]
+mod tests_system;

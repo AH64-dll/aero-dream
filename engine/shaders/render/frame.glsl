@@ -32,7 +32,7 @@ struct Mesh {
     Words triangles;    // three corners of the cluster, 8 bits each
     Words rays;         // three vertices for each triangle that rays hit
     Vertices before;    // where its vertices were in the last frame
-    Words colors;       // of the vertices, 8 bits each, or 0
+    Words colors;       // of the vertices, 8 bits each, or 0. For ground two words: how much of each look
     Spheres spheres;    // around the clusters of a mesh that bends, or 0
     vec4 whole;         // around all of a mesh that bends
     float ray_error;    // metres between the triangles for rays and the finest ones, at scale 1
@@ -63,9 +63,9 @@ struct Material {
     uint surface;       // red is how open it is, green is roughness, blue is metal
     uint shine_image;
     uint flags;
-    uint pad;
+    uint first_look;    // of ground: the first of its eight materials
 };
-const uint GRID = 1, HOLES = 2, THIN = 4;
+const uint GRID = 1, HOLES = 2, THIN = 4, GROUND = 8;
 
 struct Light {
     vec3 position;

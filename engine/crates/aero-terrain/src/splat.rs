@@ -1,5 +1,6 @@
 //! Splat weight generation for up to 8 ground materials by height, slope, wetness, and paint.
 use crate::heightfield::TerrainTile;
+use aero_math::{noise, Vec2, Vec3};
 
 pub const MAX_MATERIALS: usize = 8;
 pub const MAT_GRASS: u8 = 0;
@@ -75,45 +76,54 @@ fn band(val: f32, lo: f32, hi: f32, feather: f32) -> f32 {
     up.min(dn)
 }
 
+/// How much each look counts at one height, together 1. `uneven` from -0.5 to 0.5 moves the borders between them.
+fn weights(tile: &TerrainTile, ix: usize, iz: usize, rules: &[MaterialRule], uneven: f32) -> [f32; MAX_MATERIALS] {
+    let idx = iz * tile.size + ix;
+    let h = tile.heights[idx] + uneven * 5.0;
+    let slope = tile.slope_at_grid(ix, iz) + uneven * 0.12;
+    let wet = tile.wetness[idx];
+    let mut w = [0.0f32; MAX_MATERIALS];
+    let mut sum = 0.0f32;
+    for (to, r) in w.iter_mut().zip(rules) {
+        let is_wet = if r.min_wetness <= 0.0 { 1.0 } else { ((wet - (r.min_wetness - 0.15)) / 0.25).clamp(0.0, 1.0) };
+        *to = band(h, r.min_height, r.max_height, 2.0) * band(slope, r.min_slope, r.max_slope, 0.08) * is_wet * r.weight.max(0.0);
+        sum += *to;
+    }
+    if sum <= 1e-6 {
+        w[0] = 1.0;
+    } else {
+        w.iter_mut().for_each(|v| *v /= sum);
+    }
+    let painted = tile.paint_amount[idx].clamp(0.0, 1.0);
+    if painted > 0.0 {
+        w.iter_mut().for_each(|v| *v *= 1.0 - painted);
+        w[(tile.paint_layer[idx] as usize).min(MAX_MATERIALS - 1)] += painted;
+    }
+    w
+}
+
 /// Computes normalized 8-layer splat weights for every vertex of `tile` (each row sums to `1.0`).
 pub fn compute_splat_weights(tile: &TerrainTile, rules: &[MaterialRule]) -> Vec<[f32; MAX_MATERIALS]> {
     let s = tile.size;
-    let count = rules.len().min(MAX_MATERIALS);
-    let mut out = vec![[0.0f32; MAX_MATERIALS]; s * s];
-    for iz in 0..s {
-        for ix in 0..s {
-            let idx = iz * s + ix;
-            let h = tile.heights[idx];
-            let slope = tile.slope_at_grid(ix, iz);
-            let wet = tile.wetness[idx];
-            let mut w = [0.0f32; MAX_MATERIALS];
-            let mut sum = 0.0f32;
-            for (li, r) in rules.iter().take(count).enumerate() {
-                let bh = band(h, r.min_height, r.max_height, 2.0);
-                let bs = band(slope, r.min_slope, r.max_slope, 0.08);
-                let bw = if r.min_wetness <= 0.0 {
-                    1.0
-                } else {
-                    ((wet - (r.min_wetness - 0.15)) / 0.25).clamp(0.0, 1.0)
-                };
-                let score = bh * bs * bw * r.weight.max(0.0);
-                w[li] = score;
-                sum += score;
-            }
-            if sum <= 1e-6 {
-                w[0] = 1.0;
-            } else {
-                let inv = 1.0 / sum;
-                for v in &mut w { *v *= inv; }
-            }
-            let pa = tile.paint_amount[idx].clamp(0.0, 1.0);
-            if pa > 0.0 {
-                let pl = (tile.paint_layer[idx] as usize).min(MAX_MATERIALS - 1);
-                let inv = 1.0 - pa;
-                for v in &mut w { *v *= inv; }
-                w[pl] += pa;
-            }
-            out[idx] = w;
+    (0..s * s).map(|i| weights(tile, i % s, i / s, rules, 0.0)).collect()
+}
+
+/// How much of each look every height has, of 255, without the margin. Borders between heights and slopes are uneven.
+pub fn looks(wide: &TerrainTile, max_height: f32) -> Vec<[u8; MAX_MATERIALS]> {
+    let (m, size, from) = (wide.margin, wide.size - 2 * wide.margin, wide.world_origin());
+    let rules = default_material_rules(max_height);
+    let mut out = Vec::with_capacity(size * size);
+    for z in m..m + size {
+        for x in m..m + size {
+            let at = Vec2::new(from.x + x as f32 * wide.cell_size, from.z + z as f32 * wide.cell_size);
+            let uneven = noise::fractal(Vec3::new(at.x * 0.09, 0.5, at.y * 0.09), 3, 7) * 0.5;
+            let w = weights(wide, x, z, &rules, uneven);
+            let mut row = w.map(|v| (v * 255.0) as u8);
+            // Exactly 255 together, or it would be darker there.
+            let rest = 255 - row.iter().map(|v| *v as u32).sum::<u32>().min(255);
+            let most = (0..row.len()).max_by_key(|i| row[*i]).unwrap_or(0);
+            row[most] += rest as u8;
+            out.push(row);
         }
     }
     out

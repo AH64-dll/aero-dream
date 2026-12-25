@@ -1,5 +1,6 @@
 //! Per-shape analytic raycast, shape cast, and closest-point geometry kernels.
 
+use crate::collide_round::{round_cast, Triangle};
 use crate::collide::closest_point_triangle;
 use crate::gjk::{gjk_cast, gjk_distance, gjk_epa};
 use crate::shape::Shape;
@@ -265,6 +266,14 @@ fn cast_convex_tri(
     sa: &Shape, pa: Vec3, ra: Quat, disp: Vec3,
     a: Vec3, b: Vec3, c: Vec3, tri_n: Vec3, max_t: f32,
 ) -> Option<(f32, Vec3, Vec3)> {
+    let (line, radius) = match *sa {
+        Shape::Sphere { radius } => (Vec3::ZERO, radius),
+        Shape::Capsule { half_height, radius } => (ra * Vec3::Y * half_height, radius),
+        _ => (Vec3::ZERO, 0.0),
+    };
+    if radius > 0.0 {
+        return round_cast(pa - line, pa + line, radius, disp, &Triangle { corners: [a, b, c], normal: tri_n }, max_t);
+    }
     let center = (a + b + c) * (1.0 / 3.0);
     let hull = crate::hull::ConvexHull::from_points(&[a, b, c, center - tri_n * 0.02]).ok()?;
     gjk_cast(sa, pa, ra, disp, &Shape::ConvexHull(hull.into()), Vec3::ZERO, Quat::IDENTITY, max_t)

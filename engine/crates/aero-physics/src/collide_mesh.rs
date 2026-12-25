@@ -1,7 +1,7 @@
 //! Triangle mesh, heightfield, and polygon-clipping helpers for narrowphase collision.
 
 use crate::collide::{ContactPoint, Manifold};
-use crate::collide_extra::closest_point_triangle;
+use crate::collide_round::{round_triangle, Triangle};
 use crate::gjk::gjk_epa;
 use crate::hull::ConvexHull;
 use crate::shape::Shape;
@@ -105,6 +105,17 @@ pub(crate) fn collide_convex_hf(
     let local_bb = transform_bounds(&world_a, pb, inv_rb);
     let local_pa = inv_rb * (pa - pb);
     let local_ra = (inv_rb * ra).normalize();
+    let (middle, low) = under(sa, local_pa, local_ra, &local_bb, spec);
+    if let Some((height, up)) = hf.sample(middle.x, middle.z).filter(|s| s.0 > middle.y) {
+        // Triangles alone would push it down: their nearest points are above it.
+        let mut m = Manifold::empty();
+        m.normal = -(rb * up);
+        let deep = (height - middle.y) * up.y + low;
+        let at = pb + rb * (middle - up * low);
+        m.push(ContactPoint { point_a: at, point_b: at - m.normal * deep, separation: -deep, id: 8999 });
+        out.push(m);
+        return;
+    }
     let mut idx = 0u32;
     hf.query_triangles(&local_bb, &mut |v0, v1, v2, tri_n| {
         idx += 1;
@@ -120,6 +131,18 @@ pub(crate) fn collide_convex_hf(
             out.push(m);
         }
     });
+}
+
+/// The point of a shape that has to be above the ground, and how far the shape goes on below it.
+fn under(shape: &Shape, at: Vec3, turn: Quat, bounds: &Aabb, spec: f32) -> (Vec3, f32) {
+    match *shape {
+        Shape::Sphere { radius } => (at, radius),
+        Shape::Capsule { half_height, radius } => {
+            let up = turn * Vec3::Y * half_height;
+            (if up.y > 0.0 { at - up } else { at + up }, radius)
+        }
+        _ => (at, (at.y - bounds.min.y - spec).max(0.0)),
+    }
 }
 
 fn transform_bounds(world_a: &Aabb, pb: Vec3, inv_rb: Quat) -> Aabb {
@@ -147,20 +170,10 @@ fn convex_triangle(
     spec: f32, tri_id: u32,
 ) -> Option<Manifold> {
     match *sa {
-        Shape::Sphere { radius } => {
-            let c = closest_point_triangle(pa, v0, v1, v2);
-            let d = c - pa;
-            let dist2 = d.length_squared();
-            let max_d = radius + spec;
-            if dist2 > max_d * max_d { return None; }
-            let dist = dist2.sqrt();
-            let normal = if dist > 1e-8 { d / dist } else { -tri_n };
-            let mut m = Manifold::empty();
-            m.normal = normal;
-            m.push(ContactPoint {
-                point_a: pa + normal * radius, point_b: c, separation: dist - radius, id: 9000 + tri_id,
-            });
-            Some(m)
+        Shape::Sphere { radius } => round_triangle(pa, pa, radius, &Triangle { corners: [v0, v1, v2], normal: tri_n }, spec, tri_id),
+        Shape::Capsule { half_height, radius } => {
+            let up = ra * Vec3::Y * half_height;
+            round_triangle(pa - up, pa + up, radius, &Triangle { corners: [v0, v1, v2], normal: tri_n }, spec, tri_id)
         }
         Shape::Box { half } => box_triangle(pa, ra, half, v0, v1, v2, tri_n, spec, tri_id),
         Shape::ConvexHull(ref hull) => {

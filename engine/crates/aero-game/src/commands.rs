@@ -9,7 +9,7 @@ const COMMANDS: [(&str, bool, &str); 12] = [
     ("play", true, "play forward+sprint 2s, look left 30, face door 1s, jump, until see guard or hurt - acts as the player, then tells what is seen and heard"),
     ("shot", true, "shot [CAMERA] [WIDTH] [names] - a picture, 512 wide. names: writes on things what they are called"),
     ("pace", false, "pace step|slow|real|0.5 - step: time waits for you. real: full speed"),
-    ("step", false, "step [2s|10t] - lets time go on, for pace step"),
+    ("step", false, "step [2s|10t] - lets time go on, and at once if no window is open"),
     ("save", false, "save NAME"),
     ("load", false, "load NAME"),
     ("record", false, "record NAME, record stop - controls of every tick"),
@@ -93,7 +93,10 @@ impl Engine for Game {
                 self.quit = true;
                 Reply::Now(Ok("bye".into()))
             }
-            _ => return None,
+            _ => {
+                let (world, pool) = (&self.world, &self.pool);
+                Reply::Now(self.systems.iter_mut().find_map(|s| s.command(world, verb, args, pool))?)
+            }
         })
     }
 }

@@ -1,6 +1,7 @@
 //! What the renderer takes from the world: where things are at the last two ticks, and what they look like.
 use crate::camera::Eye;
 use crate::data::{LightData, MaterialData, GRID, THIN};
+use crate::ground::{LAYERS, LOOKS};
 use aero_math::{cos, sin, Affine, Vec3};
 use aero_script::{row_of, rows, Camera, Component, Effect, Label, Light, Look, Material, Model, Place, Sky, Smoke, Sprite, Water};
 use aero_world::{Entity, World};
@@ -81,6 +82,8 @@ pub struct Scene {
     pub(crate) images: Vec<String>,
     /// For materials that nobody has chosen: how they colour those of the model's file.
     pub(crate) tints: Vec<Option<aero_math::Vec4>>,
+    /// Materials of entities called `ground grass` and so on, for the ground.
+    pub(crate) looks_of_ground: [Option<u32>; LAYERS],
     pub sky: Sky,
     pub look: Look,
     pub seconds: f64,
@@ -209,6 +212,15 @@ impl Scene {
             });
             self.items.push(Item { entity, shape, material, animation, outgoing, pending });
         }
+        self.looks_of_ground = LOOKS.map(|(name, ..)| {
+            let e = world.names().get(&format!("ground {name}"))?;
+            let m = row_of::<Material>(world, e.index)?;
+            self.images.push(world.texts.get(m.image).to_string());
+            self.tints.push(None);
+            let color = Vec3::new(light(m.color.x), light(m.color.y), light(m.color.z)).extend(1.0);
+            self.materials.push(MaterialData { color, roughness: m.roughness, metal: m.metal, repeat: m.repeat, ..Default::default() });
+            Some(self.materials.len() as u32 - 1)
+        });
         self.collect_flat(world);
         self.collect_effects(world);
         self.smokes = pairs(world);

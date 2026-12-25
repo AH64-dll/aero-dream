@@ -5,6 +5,7 @@ use crate::rays::Rays;
 use crate::camera::{cascades, jitter, view, Eye, CASCADES};
 use crate::data::*;
 use crate::effects::Effects;
+use crate::ground::{whole_material, LAYERS, LOOKS};
 use crate::flat::{collect, Flat, Flats, Letters, Loaded, Patch, Run, Tag};
 use crate::bend::Bends;
 use crate::library::Library;
@@ -101,6 +102,7 @@ pub struct Renderer {
     effects: Effects,
     airs: crate::air::Airs,
     waters: crate::water::Waters,
+    grounds: crate::ground::Grounds,
     has_effects: bool,
     /// The last frame's data, while its commands are recorded.
     frame: u64,
@@ -176,6 +178,7 @@ impl Renderer {
         self.effects.destroy(gpu);
         self.airs.destroy(gpu);
         self.waters.destroy(gpu);
+        self.grounds.destroy(gpu);
         gpu.destroy_image(&self.letters.image);
         gpu.destroy_image(&self.white);
         self.rays.destroy(gpu);
@@ -200,7 +203,7 @@ impl Renderer {
         let white = gpu.image(&ImageDesc { width: 1, height: 1, ..Default::default() })?;
         gpu.now(|c| c.write_image(&white, 0, 0, &[255; 4]))?;
         let (letters, effects) = (Letters::new(gpu)?, Effects::new(gpu)?);
-        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), letters, white, effects, airs: Default::default(), waters: Default::default(), has_effects: false, library: Default::default(), waits: true, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), bends: Default::default(), poses: Default::default(), book, lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
+        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), letters, white, effects, airs: Default::default(), waters: Default::default(), grounds: Default::default(), has_effects: false, library: Default::default(), waits: true, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), bends: Default::default(), poses: Default::default(), book, lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
     }
 
     /// Uploads what the scene shows and isn't there yet, or has changed.
@@ -292,6 +295,14 @@ impl Renderer {
             out.flags |= HOLES;
         }
         out
+    }
+
+    /// All looks of ground: those of entities called `ground grass` and so on, or the built-in ones.
+    fn looks(&mut self, scene: &Scene) -> [MaterialData; LAYERS] {
+        std::array::from_fn(|i| match scene.looks_of_ground[i] {
+            Some(chosen) => self.material(scene, chosen, "", NONE_U32),
+            None => MaterialData { color: LOOKS[i].1.extend(1.0), roughness: LOOKS[i].2, repeat: Vec2::ONE, ..Default::default() },
+        })
     }
 
     fn make_lists(&mut self, gpu: &mut Gpu, count: u32) -> Result<()> {
@@ -417,6 +428,23 @@ impl Renderer {
                 instances.push(Instance { rows: now, before, mesh: mesh_number, material, entity: item.entity.index, size });
             }
         }
+        let mut first_look = None;
+        let library = self.library.clone();
+        let (squares, whose) = library.ground(|plan| Ok::<_, String>((self.grounds.step(c, plan)?, plan.entity)))?;
+        if !squares.is_empty() {
+            first_look = Some(materials.len());
+            materials.extend(self.looks(scene));
+            materials.push(whole_material(materials.len() as u32 - LAYERS as u32));
+            self.grounds.trace(&mut self.rays, instances.len() as u32, &squares);
+        }
+        for square in squares {
+            let instance = instances.len() as u32;
+            chunks.extend((0..square.clusters).step_by(64).map(|first| Chunk { instance, first, count: (square.clusters - first).min(64) }));
+            total += square.clusters;
+            scene_entities.push(whose);
+            instances.push(Instance { mesh: meshes.len() as u32, material: materials.len() as u32 - 1, ..square.instance });
+            meshes.push(square.data);
+        }
         targets.rows = rows_now;
         self.clusters = total;
         self.drawn = scene_entities;
@@ -427,6 +455,9 @@ impl Renderer {
             for ((chosen, shape, own), number) in &known {
                 let name = scene.shapes.get(*shape as usize).cloned().unwrap_or_default();
                 materials[*number as usize] = self.material(scene, *chosen, &name, *own);
+            }
+            if let Some(first) = first_look {
+                materials[first..first + LAYERS].copy_from_slice(&self.looks(scene));
             }
         }
         self.troubles.append(&mut self.textures.troubles);

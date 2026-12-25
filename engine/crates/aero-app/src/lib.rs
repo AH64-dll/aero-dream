@@ -1,5 +1,6 @@
 //! A whole game program: window, pictures, a person's hands, the live link, and a new start after a crash.
 mod animation;
+mod ground;
 mod hands;
 mod physics;
 mod run;

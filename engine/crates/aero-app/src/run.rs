@@ -1,4 +1,5 @@
 use crate::hands::Hands;
+use crate::ground::{Floor, Ground};
 use crate::physics::{Creatures, Physics, Physics2D};
 use crate::show::Show;
 use crate::{Result, Setup};
@@ -50,7 +51,9 @@ impl Running {
         let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
         let mut game = Game::new(kept, Pool::new((cores / 2).clamp(1, 8)))?;
         let library = aero_render::Library::open(&setup.folder);
-        game.add_system(Box::new(Physics::new(library.clone())));
+        let floor = Floor::default();
+        game.add_system(Box::new(Ground::new(library.clone(), floor.clone())));
+        game.add_system(Box::new(Physics::new(library.clone(), floor)));
         game.add_system(Box::<Physics2D>::default());
         game.add_system(Box::<Creatures>::default());
         game.add_system(Box::new(crate::animation::Playback { library: library.clone() }));
@@ -77,6 +80,7 @@ impl Running {
         let folder = setup.folder.join(".aero");
         let server = Server::open(&folder.join("live").to_string_lossy())?;
         let show = Show::open(setup, library)?;
+        game.is_watched = show.window.is_some();
         Ok(Running { game, show, server, hands: Hands::default(), folder, _speaker: speaker, is_full: false })
     }
 

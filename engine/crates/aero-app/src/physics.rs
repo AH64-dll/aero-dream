@@ -1,7 +1,8 @@
 //! Bodies in 3D and 2D, and creatures that find their way and notice others.
+use crate::ground::Floor;
 use aero_game::{Around, System};
 use aero_math::{Aabb, Vec4};
-use aero_mech::{SolidKind, SolidNear, Mechanics, MeshData, MeshSource, Pattern};
+use aero_mech::{GroundSquare, SolidKind, SolidNear, Mechanics, MeshData, MeshSource, Pattern};
 use aero_mech2d::{is_flat_world, Mechanics2D};
 use aero_minds::Minds;
 use aero_render::{Library, Shape, Solid, WaterGridRef};
@@ -35,11 +36,12 @@ pub(crate) struct Physics {
     mechanics: Mechanics,
     is_on: bool,
     library: Library,
+    floor: Floor,
 }
 
 impl Physics {
-    pub fn new(library: Library) -> Physics {
-        let mut out = Physics { mechanics: Mechanics::new(), is_on: false, library };
+    pub fn new(library: Library, floor: Floor) -> Physics {
+        let mut out = Physics { mechanics: Mechanics::new(), is_on: false, library, floor };
         out.clear();
         out
     }
@@ -151,6 +153,15 @@ impl System for Physics {
     fn step(&mut self, world: &mut World, around: &Around) {
         self.is_on = !is_flat_world(world);
         if self.is_on {
+            let floor = self.floor.borrow();
+            self.mechanics.set_ground(floor.entity, floor.squares.iter().map(|s| GroundSquare {
+                key: [s.key.x, s.key.z],
+                stamp: s.stamp,
+                corner: s.tile.world_origin(),
+                cell: s.tile.cell_size,
+                size: s.tile.size,
+                heights: &s.tile.heights,
+            }));
             self.mechanics.step(world, around.pool, around.dt);
             self.show_broken(true);
         }

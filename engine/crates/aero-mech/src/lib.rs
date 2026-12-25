@@ -20,6 +20,7 @@
 mod components;
 mod deform;
 mod extras;
+mod ground;
 mod joints;
 mod mesh;
 mod place_cache;
@@ -40,6 +41,7 @@ pub use components::{
     mech_schemas, Blast, Breakable, Car, Cloth, Door, HitSweep, JointLink, Lift, RagdollRig, Rope, Water,
 };
 pub use extras::SweepReport;
+pub use ground::GroundSquare;
 pub use rubble::RubbleView;
 pub use water::{Splash, WaterView};
 pub use mesh::{MeshData, MeshSource, NoMeshes};
@@ -179,6 +181,7 @@ pub struct Mechanics {
     pub(crate) walker_slots: Vec<WalkerSlot>,
     pub(crate) body_to_entity: Vec<Entity>,
     pub(crate) shape_cache: BTreeMap<ShapeKey, ShapeId>,
+    pub(crate) ground: BTreeMap<[i32; 2], ground::Known>,
     pub(crate) kin_moving_indices: Vec<u32>,
     pub(crate) detach_queue: Vec<(u32, Vec3, Quat, Vec3)>,
     pub(crate) new_body_queue: Vec<NewBodyCmd>,
@@ -244,6 +247,7 @@ impl Mechanics {
             walker_slots: Vec::new(),
             body_to_entity: Vec::new(),
             shape_cache: BTreeMap::new(),
+            ground: BTreeMap::new(),
             kin_moving_indices: Vec::new(),
             detach_queue: Vec::new(),
             new_body_queue: Vec::new(),

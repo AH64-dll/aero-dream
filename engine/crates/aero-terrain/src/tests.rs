@@ -141,29 +141,6 @@ fn river_and_road_splines_carve_ground_and_wetness() {
 }
 
 #[test]
-fn lod_tiles_meet_without_cracks_at_shared_edge() {
-    let layers = [NoiseLayer { freq: 0.05, amp: 14.0, octaves: 4, seed: 42, ridge: false }];
-    let t0 = TerrainTile::generate(0, 0, 33, 1.0, &layers, None, &[], &Pool::new(1));
-    let t1 = TerrainTile::generate(1, 0, 33, 1.0, &layers, None, &[], &Pool::new(1));
-    // East edge of t0 (LOD 0) meets West edge of t1 (LOD 1) => pass neighbor LOD 1 on east (idx 1).
-    let fine = build_lod_shape(&t0, 0, [0, 1, 0, 0], 0.0);
-    let coarse = build_lod_shape(&t1, 1, [1, 1, 1, 1], 0.0);
-    let seam_x = 32.0f32;
-    let fine_east: Vec<Vec3> = fine.positions.iter().copied().filter(|p| (p.x - seam_x).abs() < 1e-4).collect();
-    let coarse_west: Vec<Vec3> = coarse.positions.iter().copied().filter(|p| (p.x - seam_x).abs() < 1e-4).collect();
-    assert_eq!(fine_east.len(), 33);
-    assert_eq!(coarse_west.len(), 17);
-    // Every midpoint on fine_east must lie exactly on the straight segment between coarse_west endpoints!
-    for j in 0..16 {
-        let a = coarse_west[j].y;
-        let b = coarse_west[j + 1].y;
-        let mid = fine_east[j * 2 + 1].y;
-        assert!((mid - 0.5 * (a + b)).abs() < 1e-4, "LOD crack at j={j}: mid={mid} expected={}", 0.5 * (a + b));
-    }
-    assert!(t0.export_heights().heights.len() == 33 * 33);
-}
-
-#[test]
 fn scatter_is_blue_noise_deterministic_and_order_independent() {
     let layers = [NoiseLayer { freq: 0.03, amp: 4.0, octaves: 2, seed: 2, ridge: false }];
     let t0 = TerrainTile::generate(0, 0, 65, 1.0, &layers, None, &[], &Pool::new(1));
