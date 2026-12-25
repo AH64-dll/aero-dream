@@ -54,7 +54,8 @@ pub fn crossfade(a: &Pose, b: &Pose, t: f32, out: &mut Pose) {
 
 /// Blends `over` onto `base` scaled by `mask * weight`.
 pub fn blend_masked(base: &Pose, over: &Pose, mask: &BoneMask, weight: f32, out: &mut Pose) {
-    let cap = base.padded_len().min(over.padded_len()).min(out.padded_len()).min(mask.weights.len());
+    let cap = base.padded_len().min(over.padded_len()).min(out.padded_len());
+    assert!(mask.weights.len() >= cap, "short blend mask");
     let global = F32x8::splat(weight.clamp(0.0, 1.0));
     let (zero, one, eps) = (F32x8::splat(0.0), F32x8::splat(1.0), F32x8::splat(1e-20));
     let mut i = 0;
@@ -104,6 +105,8 @@ fn blend_trs8(
 
 /// Blends three poses normalized by `wa + wb + wc` in a single 8-joint SIMD pass.
 pub fn blend_three(a: &Pose, b: &Pose, c: &Pose, wa: f32, wb: f32, wc: f32, out: &mut Pose) {
+    let clean = |w: f32| if w.is_finite() && w > 0.0 { w } else { 0.0 };
+    let (wa, wb, wc) = (clean(wa), clean(wb), clean(wc));
     let sum = wa + wb + wc;
     let (wa, wb, wc) = if sum > 1e-8 { (wa / sum, wb / sum, wc / sum) } else { (1.0, 0.0, 0.0) };
     let cap = a.padded_len().min(b.padded_len()).min(c.padded_len()).min(out.padded_len());
@@ -161,6 +164,7 @@ pub fn blend_additive(
     out: &mut Pose,
 ) {
     let cap = base.padded_len().min(additive.padded_len()).min(reference.padded_len()).min(out.padded_len());
+    if let Some(m) = mask { assert!(m.weights.len() >= cap, "short additive mask"); }
     let global = F32x8::splat(weight);
     let (zero, one, eps) = (F32x8::splat(0.0), F32x8::splat(1.0), F32x8::splat(1e-20));
     let mut i = 0;
@@ -222,9 +226,15 @@ pub fn blend_additive(
             F32x8::load(&additive.sy[i..]),
             F32x8::load(&additive.sz[i..]),
         );
-        (bsx * (one + (asx / rsx.max(eps) - one) * wt)).store(&mut out.sx[i..]);
-        (bsy * (one + (asy / rsy.max(eps) - one) * wt)).store(&mut out.sy[i..]);
-        (bsz * (one + (asz / rsz.max(eps) - one) * wt)).store(&mut out.sz[i..]);
+        // Preserve negative (mirrored) reference scales and treat near-zero as identity delta.
+        let safe_scale = |b: F32x8, a: F32x8, r: F32x8| {
+            let valid = eps.le(r.lt(zero).select(-r, r));
+            let ratio = valid.select(a / valid.select(r, one), one);
+            b * (one + (ratio - one) * wt)
+        };
+        safe_scale(bsx, asx, rsx).store(&mut out.sx[i..]);
+        safe_scale(bsy, asy, rsy).store(&mut out.sy[i..]);
+        safe_scale(bsz, asz, rsz).store(&mut out.sz[i..]);
         i += 8;
     }
     let m = base.morphs.len().min(additive.morphs.len()).min(reference.morphs.len()).min(out.morphs.len());
@@ -255,10 +265,16 @@ pub fn evaluate_blended_batch(
     jobs: &[BlendJob3],
     out_poses: &mut [Pose],
     scratch: &mut [Pose],
-) {
-    let n = jobs.len().min(out_poses.len());
+) -> Result<(), AnimError> {
+    let n = jobs.len();
+    if n > out_poses.len() || n > scratch.len() / 3 {
+        return Err(AnimError::new("insufficient pose buffers"));
+    }
+    if jobs.iter().any(|j| j.clip_a.max(j.clip_b).max(j.clip_c) >= clips.len()) {
+        return Err(AnimError::new("invalid clip index"));
+    }
     if n == 0 {
-        return;
+        return Ok(());
     }
     let grain = (n / (pool.threads() * 4).max(1)).clamp(8, 64);
     let out_ptr = Ptr(out_poses.as_mut_ptr());
@@ -279,6 +295,7 @@ pub fn evaluate_blended_batch(
             }
         }
     });
+    Ok(())
 }
 
 struct Ptr<T>(*mut T);

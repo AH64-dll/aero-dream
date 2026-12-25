@@ -1,55 +1,86 @@
-# Motion and Sound (`aero-anim`, `aero-audio`, `aero-nav`)
+# Motion Area Notes (Round 3: Sound, Shapes, Terrain)
 
-Date: 2026-12-25
-Machine: AMD Ryzen 5 8645HS w/ Radeon 760M Graphics (6 cores / 12 threads), 22 GiB RAM, x86-64-v3 (AVX2+FMA)
+Date: 2026-12-25. Repo copy on internal drive; `aero-anim` and `aero-nav` left untouched per brief.
+Rattle compiler missing in this environment: all checks ran via `rustc` / `cargo test --offline`.
+Nothing below has been checked by Rattle yet; all crates keep `#[features] rattle = []`, avoid
+`HashMap`, avoid `mul_add`, use `aero_math` trig/exp/ln, and avoid hot-loop heap allocation.
 
-## Design Choices
+## `aero-audio`
+Restored `ring`, `dsp`, `effects`, `reverb`, `music`, `bus_fx`, `mixer_voice`, `tests_edge`,
+`tests_hard`, and `examples/bench.rs`. Upgraded `dot16` to zero-copy `dot16_slice` in the stereo
+interior loop (eliminated two 64-byte stack copies per sample per voice).
+- **Tests:** 55 unit + 1 doc-test passed (DFT comparison, all 8 biquad modes, sinc passband/alias,
+  default master limiter ceiling, live FX swap click-free + GC, sidechain ducking, meters,
+  multichannel sinc, live HRTF toggle, `MusicDirector` + stinger, `SynthStream`, 100k multi-thread
+  SPSC ring, `ConvReverb` vs direct FIR, FDN decay, delay/chorus/distortion, Doppler, ADSR, SVF,
+  2000-block stress, extreme/NaN/zero inputs).
+- **Benchmarks (release, 48 kHz, 256-frame blocks, 1.00 s rendered):**
+  - 256 active 3D voices + occlusion/cone LPF + default master limiter + meters:
+    **69.49 ms / 1000 ms (6.95% of 1 core)** (target <10%).
+  - FDN reverb (8-line Hadamard): **2.30 ms / 1000 ms (0.23% of 1 core)**.
+  - Partitioned FFT `ConvReverb` (4096-tap IR): **11.16 ms / 1000 ms (1.12% of 1 core)**.
+- **Weak spots:** `ConvReverb` and `Mixer::render` run single-threaded; stereo `ConvReverb` uses
+  two mono instances rather than shared input FFT; multichannel sources bypass per-voice LPF/pan.
 
-### `aero-anim`
-- **Layout & SIMD:** Local poses live in separate `Vec<f32>` arrays (`px/py/pz`, `rx/ry/rz/rw`, `sx/sy/sz`) padded to multiples of 8 joints (`pad8`) so `crossfade`, `blend_masked`, `blend_three`, `blend_additive`, `UniformSoa`, and `InertialBlender` process 8 joints per loop via `aero_math::F32x8`.
-- **Compression (`compress.rs` + `compress_soa.rs`):** Adaptive Ramer-Douglas-Peucker keyframe reduction with constant-channel collapsing, `u16` per-track quantized translations/scales/morphs, and smallest-three 47-bit quaternions using even bucket range `0..=32766` so exact `0.0` lands on `16383` with zero bias. Quaternion error uses chord length (`2 * asin(||a - b|| / 2)`) because `2 * acos(|a.b|)` collapses to `0` in `f32` below `~1e-3 rad`. Compression measures actual worst probe-point skin displacement (mm, 0.1 m probes around every joint) and tightens tolerances until within `max_error_mm`. `build_fast_soa(hz)` materializes a uniform-rate 8-joint SoA cache for hot playback.
-- **Inertialization (`inertial.rs`):** Critically damped spring dead-blending in SoA arrays using one scalar `exp(-y * dt)` per update for unconditional stability at any `dt` and zero overshoot across chained transitions.
-- **State graphs (`graph.rs`):** Plain-data descriptors validated on compile (parameter types, duplicate names, clip/state refs, mask roots, sub-graph depth limit 8). `GraphInstance::update` reuses pre-allocated `Pose` scratch slots (zero allocation per tick, including inertial transitions).
-- **Motion matching (`motion_match.rs`):** Feature vectors packed in 8-frame SoA blocks with per-block min/max box bounds for fast `F32x8` lower-bound pruning, verified against a brute-force reference loop.
-- **Timelines (`timeline.rs`):** Stateless evaluation at any timestamp (exact scrub, reverse, loop/ping-pong, speed, nested sub-timelines), cubic Bézier solved via safeguarded Newton-bisection, analytical damped spring easing.
+## `aero-sound`
+New `aero_game::System` bridging `aero_script::components::{Sound, Place, Camera}` (plus optional
+`SoundMeta` defined with `aero_script::component!`) to `aero_audio::Mixer`.
+- 6-bus default graph: `master` (default limiter), `music`, `sfx`, `ambience`, `speech`, `ui`.
+  Sidechain compressors on `music`/`sfx`/`ambience` duck automatically when `speech` plays.
+- Built-in synth resolver (`step`, `impact`, `whoosh`, `wind`, `rain`, `fire`, `engine`, `magic`,
+  `magic_shimmer`, `ui_click`, `ui_confirm`, `ui_error`) + `SoundSource` trait for external files.
+- Rising `play` edge retriggers; `WallRay` callback applies occlusion muffling; `set_music_param`
+  drives `MusicDirector` intensity; `save`/`load` restores active cursors and music timeline.
+- `SoundSystem::headless()` sends no audio and never mutates `World` bytes (bit-identical).
+- `audio_fill_callback(mixer)` matches `aero_window::audio::AudioOut::open(fill)`.
+- `heard_events()` / `heard_labels()` report audible `(entity, name, direction, loudness, occluded)`.
+- **Tests:** 7 unit tests passed.
+- **Weak spots:** `step` builds a small `Vec<Entity>` snapshot each tick instead of reusing a
+  scratch field; Doppler source velocity is not yet read from `Body`/`Walker`; `save`/`load` tracks
+  cursor deterministically by `dt * pitch` rather than pulling exact sample offset back from audio
+  thread; only 7 tests (could expand hostile save/camera/multi-entity edge cases).
 
-### `aero-audio`
-- **Real-time safety (`ring.rs`, `mixer.rs`, `music.rs`):** Audio-thread `Mixer::render` never locks, allocates, or waits. Commands enter via a bounded power-of-two `SpscProducer<Command>` / `SpscConsumer<Command>`. Replaced `Arc<SoundBuffer>`, finished `Box<dyn AudioStream>`, and finished stinger buffers are shipped back on retired queues so `free()` happens on the control thread via `collect_garbage()`.
-- **Resampling & DSP (`dsp.rs`):** 16-tap Kaiser-windowed (`beta = 7.0`) polyphase sinc table with 4 anti-aliasing cutoff bands (`0.92, 0.50, 0.25, 0.125`) and balanced tree-sum `dot16` over two `F32x8` loads. Steady-state stereo interior frames run a fixed-point `Q32.32` cursor loop with hoisted RBJ biquad state (reconfigured only when cutoff changes by `> 2 Hz`), precomputed Woodworth ITD integer/fractional delay taps, and per-ear 1-pole head shadow.
-- **3D & effects (`spatial.rs`, `effects.rs`, `reverb.rs`):** Linear/inverse/inverse-clamped/exponential/custom distance curves, source cones with outer LPF, angular spread, stereo/quad/5.1/7.1 panning, clamped Doppler, occlusion & obstruction filters, reverb zone crossfading, analytic spherical-head HRTF IR generation. Effects include 4-band parametric EQ, soft-knee sidechain compressor/ducker, lookahead limiter, damped stereo delay, quadrature chorus, 4-mode distortion, 8-line Hadamard FDN reverb, and uniformly partitioned overlap-save FFT convolution reverb (own radix-2 Cooley-Tukey FFT).
-- **Synthesis (`synth.rs`):** PolyBLEP saw/square/pulse/triangle oscillators, white/pink (Paul Kellet)/brown noise, click-free ADSR, Cytomic SVF, 2-op FM, plain-data `SynthPatch`, and 12 built-in presets (`Footstep`, `Impact`, `Whoosh`, `Wind`, `Rain`, `Fire`, `Engine`, `UiClick`, `UiConfirm`, `UiError`, `MagicCast`, `MagicShimmer`).
+## `aero-shape`
+Finished `primitives`, `primitives_ext`, `subdiv`, `boolean`, `boolean_heal`, `dsl`, `mesh`
+crease-angle normals, `tests.rs`, and `examples/bench.rs`.
+- Closed primitives: beveled box (exact Minkowski volume), icosphere, capsule, cylinder, cone,
+  torus (Euler 0), stairs, arch, rounded panel, extrude with holes, lathe, spline tube/sweep.
+- `boolean_op` uses an iterative-safe `f64` CSG BSP tree with AABB untouched-face fast path
+  (avoids self-splitting curved bevel corners far from the cutter), zero-area sliver removal,
+  ordered T-junction centroid-fan healing, and `f32`-grid re-weld matching `is_closed_manifold`.
+- Text CSG DSL (`box 2 1 3 bevel 0.1 | minus cylinder 0.4 2 at 0 0 1`, transforms `at`/`rot`/`scale`).
+- **Tests:** 40 unit + 1 doc-test passed (Euler, closed manifold, exact volumes, crease normals,
+  metre UVs, orthogonal tangents, Loop subdiv, randomized box & box/prism inclusion-exclusion,
+  prompt DSL expression, hostile syntax errors).
+- **Benchmarks (release):**
+  - `beveled_box(segs=4)`: **0.58 ms** (972 tris)
+  - `icosphere(subdiv=3)`: **0.11 ms** (1,280 tris)
+  - `loop_subdivide(box, 2)`: **0.05 ms** (192 tris)
+  - `boolean box - cylinder(16)`: **0.60 ms** (326 tris, closed=true, vol=7.0203)
+- **Weak spots:** Booleans on very high-poly curved meshes (>2k tris) are slow and can hit
+  quantization edges around `1e-4`; `boolean_heal` T-junction scan is O(V×E) over overlapping rings;
+  `triangulate_with_holes` assumes simple non-self-intersecting contours.
 
-### `aero-nav`
-- **Determinism across thread counts:** Tiles are built independently from padded triangle-soup bounds, sorted deterministically by `(tx, tz)`, and linked in sorted index order. `OrcaSim` sorts neighbor candidates by `(dist_sq, id)` and writes each agent's velocity strictly to its own slot. All lookups/blackboards avoid `HashMap` (uses sorted `Vec` or `BTreeMap`).
-- **Voxelization & polygon extraction (`voxel.rs`, `build.rs`):** Heightfield rasterization with slope, ceiling-clearance, and agent-radius erosion filtering. Polygons are extracted as maximal axis-aligned convex quads (strictly convex, deterministic portal alignment across tile borders) rather than watershed/Douglas-Peucker contours.
-- **JPS (`grid.rs`):** Uses strict no-corner-cutting forced-neighbor rules (90° turn detection when a trailing diagonal cell is blocked), verified against reference 8-direction A* on 50 random 20x20 obstacle grids.
-
-## Benchmarks (Release, `--target-cpu=x86-64-v3`)
-
-| Workload | Result | Target |
-|---|---|---|
-| `aero-anim`: 60-bone clip compression (61 frames, 2.0 mm bound) | 3.81x–3.83x ratio, 1.374–1.582 mm max skin error | report ratio & mm error |
-| `aero-anim`: 1,000 chars × 60 bones × 3 clips (1 thread) | 1.416 ms | — |
-| `aero-anim`: 1,000 chars × 60 bones × 3 clips (6 threads) | **0.218 ms** | < 2.0 ms |
-| `aero-anim`: skinning matrices, 1,000 chars (1 thread) | 1.325 ms | — |
-| `aero-anim`: motion matching 10k frames × 12 dims | 21.993 µs/query | — |
-| `aero-audio`: 256 3D voices + occlusion/cone LPFs @ 48 kHz | **78.31 ms / 1.00 s (7.85% of 1 core)** | < 10% of 1 core |
-| `aero-audio`: FDN reverb, 1 s stereo @ 48 kHz | 0.83 ms (0.08% of 1 core) | — |
-| `aero-audio`: partitioned FFT conv reverb (4096-tap IR), 1 s mono | 5.28 ms (0.53% of 1 core) | — |
-| `aero-nav`: 64×64 m navmesh build (1 thread / 6 threads) | 0.843 ms / **0.359 ms** (25 tiles, 82 polys) | — |
-| `aero-nav`: polygon A* + funnel path query | 0.869 µs/query | — |
-| `aero-nav`: ORCA 1,000 agents (1 thread / 6 threads) | 0.331 ms / **0.091 ms/tick** | 1,000 agents |
-| `aero-nav`: 128×128 grid JPS vs A* (same cost `149.42`) | 0.139 ms vs 0.538 ms (3.9x faster) | — |
-
-Audio mixer optimization history: 24.96% (initial) -> 15.13% (cached biquad cutoff + branchless stereo interior loop) -> 10.69% (Q32.32 fixed-point cursor + hoisted biquad state + precomputed ITD taps) -> **7.85%** (balanced tree-sum `dot16`).
-
-## Known Limitations / Gaps
-- **`aero-audio` bus effects & `SphericalHrtf`:** Implemented as tested standalone DSP processors rather than auto-inserted effect slots inside `Mixer::render_block`. Callers pull or route bus outputs through them, or a future `BusEffect` slot can embed them directly. Also `Mixer::render_block` downmixes multichannel (`>1 ch`) source buffers by taking channel 0 instead of multi-channel sinc resampling.
-- **`aero-nav` heightfield & polygons:** `extract_open_cells` retains the single highest valid walkable span per column (single-level + ramps/stairs; overlapping multi-story bridges over walkable tunnels in the exact same `(x, z)` column keep only the upper layer). Polygon generation uses greedy maximal convex quads rather than watershed region contours. `voxel.rs` ledge filtering relies on radius erosion rather than per-edge cliff flags.
-- **`aero-nav` links & tile updates:** `set_tile` currently relinks portals across all loaded tiles and rebinds off-mesh links linearly. Large open worlds should switch to local neighborhood relinking.
-- **`aero-anim` `SpringBoneChain`:** Supports sphere colliders; capsule colliders are not implemented yet. `BlendSpace2D` does not yet handle strictly collinear input sets with zero-area Bowyer-Watson triangles (falls back to closest segment, which is safe and continuous).
-
-## Rattle Notes
-- Closure capturing raw pointer field directly (`out_ptr.0`) fails borrow/Sync checks in Rust 2021; wrap in `struct Ptr<T>(*mut T)` with `fn get(&self) -> *mut T { self.0 }` (same pattern as `aero-jobs`).
-- Explicit `Vec<T>` annotations (`let mut bind_model: Vec<Affine> = Vec::with_capacity(n);`) keep both compilers happy when indexing before pushing.
-- All three crates avoid `HashMap`, `mul_add`, and `f32` transcendentals (every `sin/cos/tan/atan2/asin/acos/exp/ln/log2/powf` comes from `aero_math`).
+## `aero-terrain`
+New crate exporting `aero_render::Shape` meshes and physics `HeightFieldExport` grids.
+- Fast 2D gradient noise (4 corners, mix hash) parallelized via `aero_jobs::Pool` with bit-identical
+  results across 1, 2, and 6 threads and shared tile borders.
+- Double-buffered thermal erosion (mass-conserving, thread-invariant) and chunked hydraulic droplet
+  erosion (fixed-order delta reduction, thread-invariant, populates wetness).
+- Editing brushes (`Raise`, `Flatten`, `Smooth`, `Paint`), 8-material rule-based splat weights
+  (normalized sum = 1.0), spline river/road carving (`aero_shape::Spline`).
+- LOD tile meshing with boundary edge snapping to coarser neighbor LODs (crack-free) + optional skirts.
+- Stratified blue-noise prop scatter using O(1) 3×3 spatial hash grid (deterministic, order-independent).
+- **Tests:** 10 unit + 1 doc-test passed.
+- **Benchmarks (release, 12 threads, 257×257 tile):**
+  - `generate 257x257` (4 octaves, best of 10): **1.641 ms** (target <2 ms)
+  - `generate 257x257` (6 octaves, best of 10): **2.411 ms**
+  - `thermal_erosion(5 iters)`: **6.28 ms**
+  - `hydraulic_erosion(2048 drops)`: **3.79 ms**
+  - `compute_splat_weights(4 layers)`: **2.58 ms**
+  - `build_lod_shape(LOD0+skirt)`: **2.51 ms** (133,120 tris)
+  - `scatter_tile(257x257)`: **0.76 ms** (2,943 props)
+- **Weak spots:** No optional SDF/cave overhang meshing yet; `hydraulic_erosion` runs chunks
+  independently from the initial snapshot (parallel determinism) rather than serial erosion coupling;
+  `scatter_tile` checks only within tile bounds (no cross-tile clearance check at exact seam);
+  `build_lod_shape` only snaps boundaries cleanly for coarser neighbor edges, not arbitrary jumps.

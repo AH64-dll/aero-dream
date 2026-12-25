@@ -217,6 +217,10 @@ impl Vec3 {
         let most = if self.x > self.y { self.x } else { self.y };
         if most > self.z { most } else { self.z }
     }
+    pub fn min_element(self) -> f32 {
+        let least = if self.x < self.y { self.x } else { self.y };
+        if least < self.z { least } else { self.z }
+    }
 }
 
 impl Vec4 {

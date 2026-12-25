@@ -181,7 +181,14 @@ fn agent_line(a: OrcaAgent, b: OrcaAgent, inv_tau: f32, dt: f32) -> OrcaLine {
         if dot < 0.0 && dot * dot > comb_r_sq * w_len_sq {
             let w_len = w_len_sq.sqrt().max(1e-6);
             let unit_w = w / w_len;
-            dir = Vec2::new(unit_w.y, -unit_w.x);
+            let raw_dir = Vec2::new(unit_w.y, -unit_w.x);
+            // Break exact head-on symmetry deterministically so both agents pass on their right.
+            if rel_pos.cross(w).abs() < 0.05 * w_len * dist_sq.sqrt() {
+                let (s, c) = (0.15f32, 0.988_686f32);
+                dir = Vec2::new(raw_dir.x * c - raw_dir.y * s, raw_dir.x * s + raw_dir.y * c);
+            } else {
+                dir = raw_dir;
+            }
             u = unit_w * (comb_r * inv_tau - w_len);
         } else {
             let leg = (dist_sq - comb_r_sq).max(0.0).sqrt();

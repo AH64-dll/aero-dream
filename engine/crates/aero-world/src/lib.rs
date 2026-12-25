@@ -12,7 +12,8 @@
 //! world.set(robot, "health", "now", &Value::F32(40.0)).unwrap();
 //! assert_eq!(world.get(robot, "health", "now"), Ok(Value::F32(40.0)));
 //! ```
-mod bytes;
+/// Writing and careful reading of saved data.
+pub mod bytes;
 mod events;
 mod schema;
 mod snapshot;

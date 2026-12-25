@@ -63,7 +63,7 @@ impl Kind {
             Kind::Vec2 => "two numbers like 1,2",
             Kind::Vec3 => "three numbers like 1,2,3",
             Kind::Vec4 => "four numbers like 1,2,3,4",
-            Kind::Quat => "a rotation like 'yaw 90' or 0,0,0,1",
+            Kind::Quat => "a rotation: yaw,pitch,roll in degrees",
             Kind::Entity => "an entity's name",
             Kind::Text => "a text",
         }

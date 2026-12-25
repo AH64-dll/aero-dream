@@ -167,6 +167,7 @@ impl SlicedQuery {
             }
             // Polygon portal neighbors.
             for nb in u_poly.neighbors.iter().flatten() {
+                if mesh.is_poly_blocked(nb.target) { continue; }
                 let v = self.node_of(nb.target);
                 if self.closed[v] { continue; }
                 let Some(v_poly) = mesh.get_poly(nb.target) else { continue };
@@ -276,11 +277,23 @@ pub fn string_pull(mesh: &NavMesh, corridor: &[PolyRef], start: Vec3, goal: Vec3
         let (Some(pa), Some(pb)) = (mesh.get_poly(w[0]), mesh.get_poly(w[1])) else { continue };
         let mut found = None;
         for (ei, nb) in pa.neighbors.iter().enumerate() {
-            if nb.map(|x| x.target) == Some(w[1]) {
-                let v0 = pa.verts[ei];
-                let v1 = pa.verts[(ei + 1) % pa.verts.len()];
-                found = Some((v0, v1));
-                break;
+            if let Some(ninfo) = nb {
+                if ninfo.target == w[1] {
+                    let (a0, a1) = (pa.verts[ei], pa.verts[(ei + 1) % pa.verts.len()]);
+                    let be = ninfo.target_edge as usize;
+                    let (b0, b1) = (pb.verts[be], pb.verts[(be + 1) % pb.verts.len()]);
+                    // Clip portal to shared overlapping interval so agents do not detour to seam corners.
+                    let (da, la2) = (a1.xz() - a0.xz(), (a1.xz() - a0.xz()).length_squared());
+                    if la2 > 1e-6 {
+                        let t0 = ((b0.xz() - a0.xz()).dot(da) / la2).clamp(0.0, 1.0);
+                        let t1 = ((b1.xz() - a0.xz()).dot(da) / la2).clamp(0.0, 1.0);
+                        let (lo, hi) = if t0 < t1 { (t0, t1) } else { (t1, t0) };
+                        found = Some((a0.lerp(a1, lo), a0.lerp(a1, hi)));
+                    } else {
+                        found = Some((a0, a1));
+                    }
+                    break;
+                }
             }
         }
         if let Some((a, b)) = found {
@@ -346,5 +359,6 @@ pub fn string_pull(mesh: &NavMesh, corridor: &[PolyRef], start: Vec3, goal: Vec3
 
 #[inline]
 fn tri_area2(a: Vec2, b: Vec2, c: Vec2) -> f32 {
-    (b - a).cross(c - a)
+    // Matches the portal orientation convention (`left` at positive cross from travel direction).
+    (c - a).cross(b - a)
 }

@@ -183,6 +183,11 @@ impl Mat4 {
         let r3 = u.cross(c) - s * z;
         Self { x: r0.extend(-b.dot(t)), y: r1.extend(a.dot(t)), z: r2.extend(-d.dot(s)), w: r3.extend(c.dot(s)) }.transpose()
     }
+    /// Column by column.
+    pub fn from_array(a: [f32; 16]) -> Self {
+        let column = |i: usize| Vec4::new(a[i * 4], a[i * 4 + 1], a[i * 4 + 2], a[i * 4 + 3]);
+        Self { x: column(0), y: column(1), z: column(2), w: column(3) }
+    }
     pub fn to_array(self) -> [f32; 16] {
         let mut out = [0.0; 16];
         for (i, column) in [self.x, self.y, self.z, self.w].iter().enumerate() {

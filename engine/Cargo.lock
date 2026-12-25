@@ -5,6 +5,11 @@ version = 4
 [[package]]
 name = "aero"
 version = "0.1.0"
+dependencies = [
+ "aero-codec",
+ "aero-live",
+ "aero-shader",
+]
 
 [[package]]
 name = "aero-anim"
@@ -15,7 +20,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "aero-app"
+version = "0.1.0"
+dependencies = [
+ "aero-codec",
+ "aero-game",
+ "aero-gpu",
+ "aero-host",
+ "aero-jobs",
+ "aero-live",
+ "aero-math",
+ "aero-mech",
+ "aero-mech2d",
+ "aero-minds",
+ "aero-render",
+ "aero-script",
+ "aero-sound",
+ "aero-speaker",
+ "aero-window",
+ "aero-world",
+]
+
+[[package]]
+name = "aero-assets"
+version = "0.1.0"
+dependencies = [
+ "aero-cluster",
+ "aero-codec",
+ "aero-draw",
+ "aero-font",
+ "aero-jobs",
+ "aero-math",
+ "aero-model",
+]
+
+[[package]]
 name = "aero-audio"
+version = "0.1.0"
+dependencies = [
+ "aero-jobs",
+ "aero-math",
+]
+
+[[package]]
+name = "aero-cluster"
 version = "0.1.0"
 dependencies = [
  "aero-jobs",
@@ -31,6 +79,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "aero-draw"
+version = "0.1.0"
+dependencies = [
+ "aero-codec",
+ "aero-gpu",
+ "aero-math",
+ "aero-shader",
+ "aero-ui",
+]
+
+[[package]]
 name = "aero-font"
 version = "0.1.0"
 dependencies = [
@@ -42,7 +101,23 @@ dependencies = [
 name = "aero-fx"
 version = "0.1.0"
 dependencies = [
+ "aero-codec",
+ "aero-gpu",
+ "aero-jobs",
  "aero-math",
+ "aero-shader",
+]
+
+[[package]]
+name = "aero-game"
+version = "0.1.0"
+dependencies = [
+ "aero-host",
+ "aero-jobs",
+ "aero-live",
+ "aero-math",
+ "aero-script",
+ "aero-world",
 ]
 
 [[package]]
@@ -53,12 +128,63 @@ dependencies = [
 ]
 
 [[package]]
+name = "aero-host"
+version = "0.1.0"
+dependencies = [
+ "aero-math",
+ "aero-script",
+ "aero-world",
+]
+
+[[package]]
 name = "aero-jobs"
 version = "0.1.0"
 
 [[package]]
+name = "aero-live"
+version = "0.1.0"
+dependencies = [
+ "aero-math",
+ "aero-script",
+ "aero-world",
+]
+
+[[package]]
 name = "aero-math"
 version = "0.1.0"
+
+[[package]]
+name = "aero-mech"
+version = "0.1.0"
+dependencies = [
+ "aero-jobs",
+ "aero-math",
+ "aero-physics",
+ "aero-script",
+ "aero-world",
+]
+
+[[package]]
+name = "aero-mech2d"
+version = "0.1.0"
+dependencies = [
+ "aero-jobs",
+ "aero-math",
+ "aero-physics2d",
+ "aero-script",
+ "aero-world",
+]
+
+[[package]]
+name = "aero-minds"
+version = "0.1.0"
+dependencies = [
+ "aero-jobs",
+ "aero-math",
+ "aero-nav",
+ "aero-script",
+ "aero-world",
+]
 
 [[package]]
 name = "aero-model"
@@ -78,6 +204,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "aero-paint"
+version = "0.1.0"
+dependencies = [
+ "aero-codec",
+ "aero-gpu",
+ "aero-jobs",
+ "aero-live",
+ "aero-math",
+ "aero-render",
+ "aero-script",
+ "aero-shader",
+ "aero-world",
+]
+
+[[package]]
 name = "aero-physics"
 version = "0.1.0"
 dependencies = [
@@ -94,8 +235,81 @@ dependencies = [
 ]
 
 [[package]]
+name = "aero-render"
+version = "0.1.0"
+dependencies = [
+ "aero-assets",
+ "aero-cluster",
+ "aero-codec",
+ "aero-draw",
+ "aero-fx",
+ "aero-gpu",
+ "aero-jobs",
+ "aero-live",
+ "aero-math",
+ "aero-script",
+ "aero-shader",
+ "aero-world",
+]
+
+[[package]]
+name = "aero-run"
+version = "0.1.0"
+dependencies = [
+ "aero-app",
+]
+
+[[package]]
+name = "aero-script"
+version = "0.1.0"
+dependencies = [
+ "aero-math",
+ "aero-world",
+]
+
+[[package]]
 name = "aero-shader"
 version = "0.1.0"
+
+[[package]]
+name = "aero-shape"
+version = "0.1.0"
+dependencies = [
+ "aero-codec",
+ "aero-gpu",
+ "aero-jobs",
+ "aero-math",
+ "aero-render",
+ "aero-script",
+ "aero-world",
+]
+
+[[package]]
+name = "aero-sound"
+version = "0.1.0"
+dependencies = [
+ "aero-audio",
+ "aero-codec",
+ "aero-game",
+ "aero-jobs",
+ "aero-math",
+ "aero-script",
+ "aero-world",
+]
+
+[[package]]
+name = "aero-speaker"
+version = "0.1.0"
+
+[[package]]
+name = "aero-terrain"
+version = "0.1.0"
+dependencies = [
+ "aero-jobs",
+ "aero-math",
+ "aero-render",
+ "aero-shape",
+]
 
 [[package]]
 name = "aero-ui"
@@ -124,8 +338,32 @@ dependencies = [
 ]
 
 [[package]]
-name = "shader-check"
+name = "render-check"
 version = "0.1.0"
 dependencies = [
- "aero-shader",
+ "aero-codec",
+ "aero-gpu",
+ "aero-live",
+ "aero-math",
+ "aero-render",
+ "aero-script",
+ "aero-world",
+]
+
+[[package]]
+name = "script-check"
+version = "0.1.0"
+dependencies = [
+ "aero-game",
+ "aero-host",
+ "aero-jobs",
+ "aero-script",
+ "aero-world",
+]
+
+[[package]]
+name = "script-demo"
+version = "0.1.0"
+dependencies = [
+ "aero-script",
 ]

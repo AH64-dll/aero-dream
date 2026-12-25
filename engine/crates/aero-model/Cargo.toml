@@ -1,0 +1,12 @@
+[package]
+name = "aero-model"
+version.workspace = true
+edition.workspace = true
+
+[features]
+rattle = []
+
+[dependencies]
+aero-math = { path = "../aero-math" }
+aero-codec = { path = "../aero-codec" }
+aero-jobs = { path = "../aero-jobs" }

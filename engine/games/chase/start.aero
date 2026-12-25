@@ -1,0 +1,22 @@
+# A 3D chase: find the three crystals in the ruins while a guard looks for you, then leave through the gate.
+add sun sky hour=17.4 look
+add floor place scale=44,1,44 model shape=plane material color=0.32,0.3,0.27 roughness=0.95 body kind=0
+add wall-n place position=0,2,-14 scale=28,4,0.6 model shape=box material color=0.5,0.46,0.4 roughness=0.9 body kind=0
+add wall-s place position=0,2,14 scale=28,4,0.6 model shape=box material color=0.5,0.46,0.4 roughness=0.9 body kind=0
+add wall-w place position=-14,2,0 scale=0.6,4,28 model shape=box material color=0.5,0.46,0.4 roughness=0.9 body kind=0
+add wall-e place position=14,2,-3 scale=0.6,4,22 model shape=box material color=0.5,0.46,0.4 roughness=0.9 body kind=0
+add inner-1 place position=-5,1.5,2 scale=10,3,0.5 model shape=box material color=0.45,0.38,0.33 roughness=0.9 body kind=0
+add inner-2 place position=4,1.5,-5 scale=0.5,3,10 model shape=box material color=0.45,0.38,0.33 roughness=0.9 body kind=0
+add inner-3 place position=8,1.5,5 scale=7,3,0.5 model shape=box material color=0.45,0.38,0.33 roughness=0.9 body kind=0
+add pillar place position=-7,1.5,-6 scale=1.2,3,1.2 model shape=cylinder material color=0.6,0.56,0.5 roughness=0.7 body kind=0 shape=4 half=0.6,1.5,0
+add crate place position=1,0.5,8 model shape=box material color=0.55,0.36,0.2 roughness=0.8 body density=60
+add crate-2 place position=1.2,1.5,8.1 model shape=box material color=0.55,0.36,0.2 roughness=0.8 body density=60
+add crystal place position=-9,1,-9 scale=0.5,0.9,0.5 model shape=cone glow=2 material color=0.2,0.7,1  crystal light color=0.3,0.7,1 power=30 reach=7
+add crystal-2 place position=9,1,-10 scale=0.5,0.9,0.5 model shape=cone glow=2 material color=0.8,0.3,1  crystal light color=0.8,0.4,1 power=30 reach=7
+add crystal-3 place position=10,1,9 scale=0.5,0.9,0.5 model shape=cone glow=2 material color=0.3,1,0.5  crystal light color=0.4,1,0.5 power=30 reach=7
+add gate place position=14,1.5,11 scale=0.3,3,5 model shape=box glow=0.4 material color=0.7,0.1,0.1 body kind=0 gate
+add stream place position=-12,0.5,10 sound source=rain looping=1 reach=14 volume=0.6
+add player place position=-8,1,9 controls walker visitor
+add eye place parent=player position=0,0.65,0 camera
+add guard place position=0,1,-9 scale=0.7,1.8,0.7 model shape=capsule material color=0.75,0.15,0.12 roughness=0.5 walker goal active=0 speed=3.6 radius=0.4 eyes range=16 guard sound source=engine looping=1 reach=12 volume=0.5
+add hint place position=0.5,0.06,0 label text="Find 3 crystals" size=0.045 screen=1

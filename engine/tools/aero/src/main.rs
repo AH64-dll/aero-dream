@@ -1,4 +1,7 @@
 //! `aero`: builds and tests engine crates with both compilers, Rust and Rattle.
+mod agent;
+mod code;
+mod mcp;
 mod plan;
 mod rattle;
 mod sdk;
@@ -7,12 +10,15 @@ mod shaders;
 use std::process::{Command, ExitCode};
 
 const HELP: &str = "\
+aero mcp [GAME]             the tool for agents, on stdin and stdout
+aero do GAME [player] -- COMMANDS   the same from a shell: open, code, shot, play forward 2s ..
+aero live FOLDER NAME builder|player -- COMMANDS
 aero check [CRATE..]        cargo tests, then the same tests compiled by Rattle (default: all)
 aero rattle [CRATE..]       only the Rattle half of check
 aero build BIN [--release]  a native Rattle executable, in .aero/bin
 aero run BIN [--release] -- ARGS..
 aero module CRATE           a hot-swappable shared object, in .aero/bin
-aero shaders                compile shaders/ to .aero/spirv
+aero shaders [--validate]   compile all stages with aero-shader, optionally run spirv-val
 aero sdk                    copy the Rattle compiler and its library into .aero/sdk";
 
 fn main() -> ExitCode {
@@ -35,8 +41,29 @@ fn run(args: &[String], rest: &[String]) -> Result<(), String> {
     let names: Vec<&str> = args.iter().skip(1).map(String::as_str).filter(|a| !a.starts_with("--")).collect();
     let one = || names.first().copied().ok_or_else(|| HELP.to_string());
     match args.first().map(String::as_str) {
+        Some("mcp") => {
+            let game = names.first().map(std::fs::canonicalize).transpose().map_err(|e| e.to_string())?;
+            let mut agent = agent::Agent { game, who: format!("agent-{}", std::process::id()) };
+            mcp::serve(&mut agent)
+        }
+        Some("do") => {
+            let role = if names.get(1) == Some(&"player") { "player" } else { "builder" };
+            let mut agent = agent::Agent { game: std::fs::canonicalize(one()?).ok(), who: "shell".into() };
+            println!("{}", agent.run(role, &rest.join(" "))?.text);
+            Ok(())
+        }
+        Some("live") => {
+            let [folder, who, role] = names.as_slice() else { return Err(HELP.into()) };
+            let path = std::path::Path::new(folder).join(".aero/live");
+            let answer = aero_live::ask(&path.to_string_lossy(), who, role, &rest.join(" "))?;
+            if answer.lines().any(|line| line.starts_with("ERROR ")) {
+                return Err(answer);
+            }
+            println!("{answer}");
+            Ok(())
+        }
         Some("sdk") => sdk::copy(),
-        Some("shaders") => shaders::build(),
+        Some("shaders") => shaders::build(args.iter().any(|a| a == "--validate")),
         Some("check") => {
             cargo_tests(&names)?;
             rattle::test(&plan::Plan::read()?, &names)

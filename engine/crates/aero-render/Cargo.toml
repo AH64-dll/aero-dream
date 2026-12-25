@@ -1,0 +1,22 @@
+[package]
+name = "aero-render"
+version.workspace = true
+edition.workspace = true
+
+[features]
+rattle = []
+module = []
+
+[dependencies]
+aero-math = { path = "../aero-math" }
+aero-gpu = { path = "../aero-gpu" }
+aero-shader = { path = "../aero-shader" }
+aero-world = { path = "../aero-world" }
+aero-script = { path = "../aero-script" }
+aero-live = { path = "../aero-live" }
+aero-assets = { path = "../aero-assets" }
+aero-cluster = { path = "../aero-cluster" }
+aero-jobs = { path = "../aero-jobs" }
+aero-codec = { path = "../aero-codec" }
+aero-draw = { path = "../aero-draw" }
+aero-fx = { path = "../aero-fx" }

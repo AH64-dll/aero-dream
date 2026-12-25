@@ -1,0 +1,261 @@
+//! Pictures and words, in the world and on the screen. Matches `shaders/render/flat.glsl`.
+use crate::scene::{Scene, Words};
+use crate::{Eye, Result};
+use aero_draw::{SdfFont, TestSdfFont};
+use aero_gpu::{Format, Gpu, Image, ImageDesc};
+use aero_math::{Vec2, Vec3, Vec4};
+use aero_world::Entity;
+
+const ON_SCREEN: u32 = 1;
+const LETTER: u32 = 2;
+const SHARP: u32 = 4;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Flat {
+    corner: Vec3,
+    image: u32,
+    across: Vec3,
+    how: u32,
+    down: Vec3,
+    soft: f32,
+    uv: Vec4,
+    color: Vec4,
+    edge: Vec4,
+}
+
+/// Where one whole sprite or label is, to find out how much of it a player sees.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Patch {
+    corner: Vec3,
+    how: u32,
+    across: Vec3,
+    pub number: u32,
+    down: Vec3,
+    pad: u32,
+}
+
+/// Words that are put on top of a picture for an agent, with their place on it from 0 to 1.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tag {
+    pub text: String,
+    pub at: Vec2,
+}
+
+pub(crate) struct Letters {
+    font: TestSdfFont,
+    pub image: Image,
+}
+
+/// A loaded picture: its number for shaders, and its size in pixels.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Loaded {
+    pub texture: u32,
+    pub size: [u32; 2],
+}
+
+impl Letters {
+    pub fn new(gpu: &mut Gpu) -> Result<Letters> {
+        let font = TestSdfFont::new(48);
+        let (width, height, pixels) = font.atlas_r8();
+        let image = gpu.image(&ImageDesc { width, height, format: Format::R8, ..Default::default() })?;
+        gpu.now(|c| c.write_image(&image, 0, 0, pixels))?;
+        Ok(Letters { font, image })
+    }
+
+    fn width(&self, line: &str) -> f32 {
+        line.chars().map(|c| self.font.glyph_sdf(c, 1.0).advance).sum()
+    }
+
+    /// Lines of words. `start` is the top left, `right` and `down` are one letter's height long.
+    fn put(&self, out: &mut Vec<Flat>, text: &str, align: f32, start: Vec3, right: Vec3, down: Vec3, base: Flat) -> Patch {
+        let widest = text.lines().map(|l| self.width(l)).fold(0.0, f32::max);
+        let mut rows = 0;
+        for line in text.lines() {
+            let mut x = -align * self.width(line);
+            for letter in line.chars() {
+                let g = self.font.glyph_sdf(letter, 1.0);
+                if g.w > 0.0 {
+                    out.push(Flat {
+                        corner: start + right * (x + g.offset_x) + down * (rows as f32 * 1.25 + g.offset_y),
+                        across: right * g.w,
+                        down: down * g.h,
+                        uv: Vec4::from_array(g.uv),
+                        image: self.image.texture,
+                        how: base.how | LETTER,
+                        ..base
+                    });
+                }
+                x += g.advance;
+            }
+            rows += 1;
+        }
+        let across = right * widest;
+        Patch { corner: start - across * align, across, down: down * (rows as f32 * 1.25), how: base.how, ..Default::default() }
+    }
+}
+
+fn outline(color: Vec4) -> Vec4 {
+    // Dark around light letters, light around dark ones: they can be read on anything.
+    let light = color.x * 0.3 + color.y * 0.6 + color.z * 0.1;
+    if light > 0.35 { Vec4::new(0.0, 0.0, 0.0, 0.75) } else { Vec4::new(1.0, 1.0, 1.0, 0.75) }
+}
+
+/// What is drawn after each other: some flat things, or one effect.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Run {
+    Flats(u32, u32),
+    Effect(u32),
+}
+
+/// Everything flat in the scene.
+#[derive(Default)]
+pub(crate) struct Flats {
+    /// Those in the world, from the back to the front, and then those on the screen.
+    pub all: Vec<Flat>,
+    /// The order of what is in the world.
+    pub runs: Vec<Run>,
+    /// The first one on the screen.
+    pub screen: u32,
+    /// For each thing where it is as a whole.
+    pub patches: Vec<(Entity, Patch)>,
+}
+
+/// `effects` are distances and entities of what else is drawn in the world. They are in layer 0.
+pub(crate) fn collect(
+    scene: &Scene,
+    letters: &Letters,
+    images: &[Loaded],
+    effects: &[(f32, u32)],
+    eye: &Eye,
+    part: f32,
+    wide: f32,
+) -> Flats {
+    let (turn, from) = (eye.place.rotation, eye.place.position);
+    let forward = turn * -Vec3::Z;
+    let mut order = Vec::with_capacity(scene.sprites.len());
+    for (i, s) in scene.sprites.iter().enumerate() {
+        let Some(place) = scene.place(s.entity, part) else { continue };
+        let far = if s.sprite.screen != 0 { 0.0 } else { (place.position - from).dot(forward) };
+        // Those behind the camera can't be seen.
+        if far >= 0.0 || eye.camera.flat > 0.0 {
+            order.push((s.sprite.screen, s.sprite.layer, far, i, place));
+        }
+    }
+    order.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then(b.2.total_cmp(&a.2)).then(a.3.cmp(&b.3)));
+    let mut out = Vec::with_capacity(order.len() + 256);
+    let mut patches = Vec::with_capacity(order.len() + scene.words.len());
+    let screens = order.partition_point(|o| o.0 == 0);
+    let sprite = |o: &(u32, i32, f32, usize, aero_math::Affine), out: &mut Vec<Flat>, patches: &mut Vec<(Entity, Patch)>| {
+        let one = &scene.sprites[o.3];
+        let (s, place) = (&one.sprite, &o.4);
+        let image = images[one.image as usize];
+        let (x, y) = (s.size.x * place.scale.x, s.size.y * place.scale.y);
+        let (right, up, how) = if s.screen != 0 {
+            let v = place.rotation * Vec3::X;
+            (Vec3::new(v.x / wide, -v.y, 0.0), Vec3::new(-v.y / wide, -v.x, 0.0), ON_SCREEN)
+        } else if s.facing != 0 {
+            (turn * Vec3::X, turn * Vec3::Y, 0)
+        } else {
+            (place.rotation * Vec3::X, place.rotation * Vec3::Y, 0)
+        };
+        let (across, down) = (right * x, up * -y);
+        let corner = place.position - across * 0.5 - down * 0.5;
+        let (columns, rows) = (s.sheet.x.max(1.0).floor(), s.sheet.y.max(1.0).floor());
+        let frame = s.frame % (columns * rows) as u32;
+        let (column, row) = ((frame % columns as u32) as f32, (frame / columns as u32) as f32);
+        // Small pictures are pixel art: their pixels stay sharp.
+        let sharp = image.size[0] as f32 / columns <= 128.0 && image.size[1] as f32 / rows <= 128.0;
+        out.push(Flat {
+            corner,
+            across,
+            down,
+            image: image.texture,
+            how: how | if sharp { SHARP } else { 0 },
+            soft: 0.0,
+            uv: Vec4::new(column / columns, row / rows, (column + 1.0) / columns, (row + 1.0) / rows),
+            color: s.tint,
+            edge: Vec4::ZERO,
+        });
+        // What is on the screen is told as words, not as things.
+        if how == 0 {
+            patches.push((one.entity, Patch { corner, across, down, how, ..Default::default() }));
+        }
+    };
+    let words = |w: &Words, out: &mut Vec<Flat>, patches: &mut Vec<(Entity, Patch)>| {
+        let Some(place) = scene.place(w.entity, part) else { return };
+        let l = &w.label;
+        let base = Flat { color: l.color, edge: outline(l.color), soft: 0.12, ..Default::default() };
+        let patch = if l.screen != 0 {
+            let start = place.position - Vec3::new(0.0, l.size * 0.5, 0.0);
+            let base = Flat { how: ON_SCREEN, ..base };
+            letters.put(out, &w.text, l.align, start, Vec3::X * (l.size / wide), Vec3::Y * l.size, base)
+        } else {
+            if (place.position - from).dot(forward) < 0.0 && eye.camera.flat == 0.0 {
+                return;
+            }
+            let (right, down) = (turn * Vec3::X * l.size, turn * Vec3::Y * -l.size);
+            letters.put(out, &w.text, l.align, place.position - down * 0.5, right, down, base)
+        };
+        if l.screen == 0 {
+            patches.push((w.entity, patch));
+        }
+    };
+    // Nothing in the world is mixed by hand if there is only one kind of it.
+    let mut effects = effects.to_vec();
+    effects.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    let mut effects = effects.into_iter().peekable();
+    let (mut runs, mut first) = (Vec::new(), 0);
+    let mut flush = |end: usize, runs: &mut Vec<Run>| {
+        if end as u32 > first {
+            runs.push(Run::Flats(first, end as u32 - first));
+            first = end as u32;
+        }
+    };
+    for o in &order[..screens] {
+        while let Some((_, index)) = effects.next_if(|e| o.1 > 0 || o.1 == 0 && e.0 > o.2) {
+            flush(out.len(), &mut runs);
+            runs.push(Run::Effect(index));
+        }
+        sprite(o, &mut out, &mut patches);
+    }
+    flush(out.len(), &mut runs);
+    runs.extend(effects.map(|e| Run::Effect(e.1)));
+    scene.words.iter().filter(|w| w.label.screen == 0).for_each(|w| words(w, &mut out, &mut patches));
+    flush(out.len(), &mut runs);
+    let screen = out.len() as u32;
+    order[screens..].iter().for_each(|o| sprite(o, &mut out, &mut patches));
+    scene.words.iter().filter(|w| w.label.screen != 0).for_each(|w| words(w, &mut out, &mut patches));
+    // Fire and smoke are things that a player sees, too.
+    for e in scene.effects.iter().filter(|e| e.is_lasting() || e.kind == "explosion" && scene.seconds - e.since < 1.5) {
+        let Some(place) = scene.place(e.entity, part) else { continue };
+        let k = e.effect.size;
+        let (across, down) = (turn * Vec3::X * k, turn * Vec3::Y * -k);
+        let corner = place.position + Vec3::Y * (0.5 * k) - across * 0.5 - down * 0.5;
+        patches.push((e.entity, Patch { corner, across, down, ..Default::default() }));
+    }
+    Flats { all: out, runs, screen, patches }
+}
+
+/// Names on top of everything. Those that would cover each other move down.
+pub(crate) fn tags(tags: &[Tag], letters: &Letters, out: &mut Vec<Flat>, size: Vec2) {
+    let height = (16.0 / size.y).max(0.022);
+    let right = Vec3::X * (height * size.y / size.x);
+    let mut taken: Vec<[f32; 4]> = Vec::new();
+    for tag in tags {
+        let wide = letters.width(&tag.text) * right.x;
+        let x = tag.at.x.clamp(wide * 0.5, (1.0 - wide * 0.5).max(wide * 0.5));
+        let mut y = tag.at.y.clamp(0.0, 1.0 - height * 1.1);
+        for _ in 0..12 {
+            let box_ = [x - wide * 0.5, y, x + wide * 0.5, y + height];
+            if !taken.iter().any(|t| box_[0] < t[2] && t[0] < box_[2] && box_[1] < t[3] && t[1] < box_[3]) {
+                break;
+            }
+            y += height * 1.05;
+        }
+        taken.push([x - wide * 0.5, y, x + wide * 0.5, y + height]);
+        let base = Flat { color: Vec4::new(1.0, 0.93, 0.4, 1.0), edge: Vec4::new(0.0, 0.0, 0.0, 1.0), soft: 0.2, how: ON_SCREEN, ..Default::default() };
+        letters.put(out, &tag.text, 0.5, Vec3::new(x, y, 0.0), right, Vec3::Y * height, base);
+    }
+}

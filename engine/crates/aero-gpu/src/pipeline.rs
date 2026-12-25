@@ -1,4 +1,5 @@
 //! Compiled shaders with the little fixed state that Vulkan still wants up front.
+use crate::frame::Trash;
 use crate::vk;
 use crate::{check, Format, Gpu, Result};
 use std::ffi::{c_void, CString};
@@ -150,6 +151,7 @@ impl Gpu {
         let mut handle = 0;
         let made = (self.dt.create_compute_pipelines)(self.device, self.cache, 1, &info, null(), &mut handle);
         check(made, "compiling a compute shader")?;
+        self.owns(Trash::Pipeline(handle));
         Ok(Pipeline { handle, point: vk::PIPELINE_BIND_POINT_COMPUTE })
     }
 
@@ -240,6 +242,7 @@ impl Gpu {
         let mut handle = 0;
         let made = (self.dt.create_graphics_pipelines)(self.device, self.cache, 1, &info, null(), &mut handle);
         check(made, "compiling shaders for drawing")?;
+        self.owns(Trash::Pipeline(handle));
         Ok(Pipeline { handle, point: vk::PIPELINE_BIND_POINT_GRAPHICS })
     }
 

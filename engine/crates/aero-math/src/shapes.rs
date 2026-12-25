@@ -46,6 +46,12 @@ pub struct Aabb {
     pub max: Vec3,
 }
 
+impl Default for Aabb {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
 impl Aabb {
     /// Holds nothing. Joining it with a box gives that box.
     pub const EMPTY: Self = Self { min: Vec3::splat(f32::MAX), max: Vec3::splat(f32::MIN) };
@@ -58,6 +64,10 @@ impl Aabb {
     }
     pub fn join(self, o: Self) -> Self {
         Self { min: self.min.min(o.min), max: self.max.max(o.max) }
+    }
+    /// The point inside that is nearest to `p`.
+    pub fn closest(self, p: Vec3) -> Vec3 {
+        p.max(self.min).min(self.max)
     }
     pub fn grow(self, by: f32) -> Self {
         Self { min: self.min - Vec3::splat(by), max: self.max + Vec3::splat(by) }

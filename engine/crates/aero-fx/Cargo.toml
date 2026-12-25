@@ -1,0 +1,16 @@
+[package]
+name = "aero-fx"
+version.workspace = true
+edition.workspace = true
+
+[features]
+rattle = []
+
+[dependencies]
+aero-math = { path = "../aero-math" }
+aero-jobs = { path = "../aero-jobs" }
+aero-gpu = { path = "../aero-gpu" }
+aero-shader = { path = "../aero-shader" }
+
+[dev-dependencies]
+aero-codec = { path = "../aero-codec" }

@@ -1,0 +1,20 @@
+[package]
+name = "script-demo"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+rattle = []
+module = []
+fast = []
+late = []
+panics = []
+hangs = []
+nan = []
+wild = []
+
+[dependencies]
+aero-script = { path = "../../crates/aero-script" }

@@ -1,0 +1,4 @@
+pace step
+add player place position=0,1.5,5 camera controls
+add floor place position=0,-0.5,0 scale=12,1,12 model shape=box tint=0.5,0.6,0.7,1 body kind=0 shape=1
+add crate place position=0,3,0 model shape=box tint=1,0.35,0.1,1 body shape=1

@@ -1,0 +1,16 @@
+[package]
+name = "aero-draw"
+version.workspace = true
+edition.workspace = true
+
+[features]
+rattle = []
+
+[dependencies]
+aero-gpu = { path = "../aero-gpu" }
+aero-shader = { path = "../aero-shader" }
+aero-math = { path = "../aero-math" }
+aero-ui = { path = "../aero-ui" }
+
+[dev-dependencies]
+aero-codec = { path = "../aero-codec" }

@@ -1,0 +1,16 @@
+[package]
+name = "render-check"
+version.workspace = true
+edition.workspace = true
+
+[features]
+rattle = []
+
+[dependencies]
+aero-math = { path = "../../crates/aero-math" }
+aero-gpu = { path = "../../crates/aero-gpu" }
+aero-codec = { path = "../../crates/aero-codec" }
+aero-world = { path = "../../crates/aero-world" }
+aero-script = { path = "../../crates/aero-script" }
+aero-live = { path = "../../crates/aero-live" }
+aero-render = { path = "../../crates/aero-render" }

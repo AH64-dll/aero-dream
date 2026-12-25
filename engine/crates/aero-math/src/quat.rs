@@ -1,4 +1,4 @@
-use crate::{acos, sin, sin_cos, Mat3, Vec3};
+use crate::{acos, sin, atan2, sin_cos, Mat3, Vec3};
 use std::ops::Mul;
 
 /// A rotation. Keep it at unit length: call `normalize` after many products.
@@ -32,6 +32,17 @@ impl Quat {
         Self::from_axis_angle(Vec3::Y, yaw) * Self::from_axis_angle(Vec3::X, pitch) * Self::from_axis_angle(Vec3::Z, roll)
     }
     /// The shortest turn that takes one unit vector to another.
+    /// Yaw, pitch and roll, which `from_euler` takes back.
+    pub fn to_euler(self) -> (f32, f32, f32) {
+        let (x, y, z) = (self * Vec3::X, self * Vec3::Y, self * Vec3::Z);
+        let level = (x.y * x.y + y.y * y.y).sqrt();
+        let pitch = atan2(-z.y, level);
+        if level < 1e-4 {
+            // Straight up or down, yaw and roll turn about the same line. All of it is called yaw.
+            return (atan2(-x.z, x.x), pitch, 0.0);
+        }
+        (atan2(z.x, z.z), pitch, atan2(x.y, y.y))
+    }
     pub fn from_to(a: Vec3, b: Vec3) -> Self {
         let d = a.dot(b);
         if d < -0.999_999 {
@@ -63,9 +74,11 @@ impl Quat {
         }
         .normalize()
     }
+    #[inline]
     pub fn dot(self, o: Self) -> f32 {
         self.x * o.x + self.y * o.y + self.z * o.z + self.w * o.w
     }
+    #[inline]
     pub fn normalize(self) -> Self {
         let length = self.dot(self).sqrt();
         if length > 1e-20 && length.is_finite() {
@@ -95,6 +108,7 @@ impl Quat {
         Self::new(self.x * a + o.x * b, self.y * a + o.y * b, self.z * a + o.z * b, self.w * a + o.w * b).normalize()
     }
     /// The rotation after turning at an angular velocity for a short time.
+    #[inline]
     pub fn integrate(self, angular: Vec3, dt: f32) -> Self {
         let h = angular * (dt * 0.5);
         let d = Self::new(h.x, h.y, h.z, 0.0) * self;
@@ -108,6 +122,7 @@ impl Quat {
 impl Mul for Quat {
     type Output = Self;
     /// Turns by `o` first.
+    #[inline]
     fn mul(self, o: Self) -> Self {
         Self::new(
             self.w * o.x + self.x * o.w + self.y * o.z - self.z * o.y,
@@ -150,6 +165,8 @@ mod tests {
         for i in 0..200 {
             let i = i as f32;
             let q = Quat::from_euler(i * 0.31, i * 0.17, i * 0.73);
+            let (yaw, pitch, roll) = q.to_euler();
+            assert!(Quat::from_euler(yaw, pitch, roll).dot(q).abs() > 0.99999);
             let r = Quat::from_mat3(Mat3::from_quat(q));
             assert!(q.dot(r).abs() > 0.99999);
             assert!(near(Mat3::from_quat(q) * Vec3::new(1.0, 2.0, 3.0), q * Vec3::new(1.0, 2.0, 3.0)));

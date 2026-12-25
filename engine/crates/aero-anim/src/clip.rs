@@ -71,7 +71,7 @@ pub struct Clip {
     joint_map: Vec<u32>,
 }
 
-fn validate_times(times: &[f32], values_len: usize, label: &str) -> Result<(), AnimError> {
+fn validate_times(times: &[f32], values_len: usize, dur: f32, label: &str) -> Result<(), AnimError> {
     if times.len() != values_len {
         return Err(AnimError::new(format!("{label}: {} times vs {values_len} values", times.len())));
     }
@@ -79,7 +79,7 @@ fn validate_times(times: &[f32], values_len: usize, label: &str) -> Result<(), A
         return Err(AnimError::new(format!("{label}: too many keys ({})", times.len())));
     }
     for i in 0..times.len() {
-        if !times[i].is_finite() || times[i] < 0.0 {
+        if !times[i].is_finite() || times[i] < 0.0 || times[i] > dur + 1e-5 {
             return Err(AnimError::new(format!("{label}: invalid key time {}", times[i])));
         }
         if i > 0 && times[i] < times[i - 1] {
@@ -102,6 +102,9 @@ impl Clip {
         root_joint: Option<u32>,
     ) -> Result<Self, AnimError> {
         let name = name.into();
+        if joint_count > crate::MAX_JOINTS || morph_count > crate::MAX_MORPHS {
+            return Err(AnimError::new("clip exceeds rig limits"));
+        }
         if !duration.is_finite() || duration < 0.0 {
             return Err(AnimError::new(format!("clip '{name}': invalid duration {duration}")));
         }
@@ -124,16 +127,28 @@ impl Clip {
                     tr.joint
                 )));
             }
-            validate_times(&tr.translation.times, tr.translation.values.len(), "translation")?;
-            validate_times(&tr.rotation.times, tr.rotation.values.len(), "rotation")?;
-            validate_times(&tr.scale.times, tr.scale.values.len(), "scale")?;
+            validate_times(&tr.translation.times, tr.translation.values.len(), duration, "translation")?;
+            validate_times(&tr.rotation.times, tr.rotation.values.len(), duration, "rotation")?;
+            validate_times(&tr.scale.times, tr.scale.values.len(), duration, "scale")?;
+            if tr.translation.values.iter().chain(&tr.scale.values).any(|v| !v.is_finite())
+                || tr.rotation.values.iter().any(|q| !q.dot(*q).is_finite() || q.dot(*q) < 1e-12) {
+                return Err(AnimError::new("invalid transform key"));
+            }
             joint_map[tr.joint as usize] = ti as u32;
         }
+        let mut seen_morph = vec![false; morph_count];
         for (mi, tr) in &morph_tracks {
             if *mi >= morph_count {
                 return Err(AnimError::new(format!("clip '{name}': morph index {mi} >= {morph_count}")));
             }
-            validate_times(&tr.times, tr.values.len(), "morph")?;
+            if seen_morph[*mi] {
+                return Err(AnimError::new(format!("clip '{name}': duplicate morph track {mi}")));
+            }
+            seen_morph[*mi] = true;
+            validate_times(&tr.times, tr.values.len(), duration, "morph")?;
+            if tr.values.iter().any(|v| !v.is_finite()) {
+                return Err(AnimError::new("invalid morph key"));
+            }
         }
         for ev in &events {
             if !ev.time.is_finite() || ev.time < 0.0 || ev.time > duration + 1e-5 {
@@ -280,20 +295,18 @@ impl Clip {
         let (p1, q1) = sample_root(wrap_time(curr_time, self.duration, true));
         let loops_0 = (prev_time / self.duration).floor() as i64;
         let loops_1 = (curr_time / self.duration).floor() as i64;
-        let loop_delta = loops_1 - loops_0;
+        let loop_delta = loops_1.saturating_sub(loops_0);
         let cycle_pos = p_end - p_start;
         let delta_pos = (p1 - p0) + cycle_pos * (loop_delta as f32);
         let cycle_rot = (q_end * q_start.conjugate()).normalize();
         let mut rot = (q1 * q0.conjugate()).normalize();
-        if loop_delta > 0 {
-            for _ in 0..loop_delta.min(16) {
-                rot = (cycle_rot * rot).normalize();
-            }
-        } else if loop_delta < 0 {
-            let inv_cycle = cycle_rot.conjugate();
-            for _ in 0..(-loop_delta).min(16) {
-                rot = (inv_cycle * rot).normalize();
-            }
+        // Exponentiation by squaring also handles jumps across many cycles.
+        let mut cycles = loop_delta.unsigned_abs();
+        let mut step = if loop_delta < 0 { cycle_rot.conjugate() } else { cycle_rot };
+        while cycles != 0 {
+            if cycles & 1 != 0 { rot = (step * rot).normalize(); }
+            step = (step * step).normalize();
+            cycles >>= 1;
         }
         RootMotion { delta_position: delta_pos, delta_rotation: rot }
     }
@@ -314,14 +327,18 @@ impl Clip {
             if curr_time > prev_time {
                 for (i, ev) in self.events.iter().enumerate() {
                     if (ev.time >= lo && ev.time < hi)
-                        || (curr_time >= self.duration && ev.time == self.duration)
+                        || (prev_time < self.duration
+                            && curr_time >= self.duration
+                            && ev.time == self.duration)
                     {
                         out.push(i);
                     }
                 }
             } else {
                 for (i, ev) in self.events.iter().enumerate().rev() {
-                    if ev.time > lo && ev.time <= hi {
+                    if (ev.time > lo && ev.time <= hi)
+                        || (prev_time > 0.0 && curr_time <= 0.0 && ev.time == 0.0)
+                    {
                         out.push(i);
                     }
                 }
@@ -460,7 +477,7 @@ pub fn sample_vec3(track: &Vec3Track, t: f32) -> Vec3 {
 pub fn sample_quat(track: &QuatTrack, t: f32) -> Quat {
     let (i, a) = find_key(&track.times, t);
     if i + 1 >= track.values.len() || a == 0.0 {
-        track.values[i]
+        track.values[i].normalize()
     } else {
         track.values[i].nlerp(track.values[i + 1], a)
     }

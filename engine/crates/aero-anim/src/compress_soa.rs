@@ -27,7 +27,7 @@ impl UniformSoa {
         let frames = if clip.duration <= 0.0 || !sample_rate_hz.is_finite() || sample_rate_hz <= 0.0 {
             1
         } else {
-            ((clip.duration * sample_rate_hz).ceil() as usize + 1).clamp(2, 2048)
+            (clip.duration * sample_rate_hz).ceil().clamp(1., 2047.) as usize + 1
         };
         let stride = pad8(clip.joint_count);
         let total = frames * stride;

@@ -1,0 +1,92 @@
+use crate::data::ViewData;
+use aero_math::{Affine, Frustum, Mat4, Vec2, Vec3, Vec4};
+use aero_script::Camera;
+
+/// Where a picture is taken from.
+#[derive(Clone, Copy, Debug)]
+pub struct Eye {
+    pub place: Affine,
+    pub camera: Camera,
+}
+
+impl Eye {
+    /// Above and behind the middle of the world, if nothing else says where to look from.
+    pub fn default_view() -> Self {
+        let from = Vec3::new(6.0, 4.5, 9.0);
+        let rotation = aero_math::Quat::look(-from + Vec3::Y, Vec3::Y);
+        Self { place: Affine { position: from, rotation, scale: Vec3::ONE }, camera: Camera::default() }
+    }
+
+    fn project(&self, size: Vec2) -> Mat4 {
+        let c = &self.camera;
+        if c.flat > 0.0 {
+            let half = c.flat * 0.5;
+            // Far enough for any 2D world, and depth has 32 bits.
+            Mat4::orthographic(half * size.x / size.y, half, -500.0, 500.0)
+        } else {
+            Mat4::perspective(c.angle, size.x / size.y, c.near)
+        }
+    }
+
+    /// How many pixels a metre covers: at a distance of one metre, or anywhere if the camera is flat.
+    pub fn detail(&self, size: Vec2) -> f32 {
+        let c = &self.camera;
+        if c.flat > 0.0 { size.y / c.flat } else { size.y * 0.5 / aero_math::tan(c.angle * 0.5) }
+    }
+
+    /// `shift` moves the picture by parts of a pixel.
+    pub fn matrix(&self, size: Vec2, shift: Vec2) -> Mat4 {
+        let mut shifted = Mat4::IDENTITY;
+        shifted.w = Vec4::new(shift.x * 2.0 / size.x, shift.y * 2.0 / size.y, 0.0, 1.0);
+        shifted * self.project(size) * Mat4::view(self.place.position, self.place.rotation)
+    }
+}
+
+/// `detail` is pixels for one metre, in a flat view, or at a distance of one metre.
+pub fn view(matrix: Mat4, before: Mat4, eye: Vec3, hides: bool, detail: f32) -> ViewData {
+    let planes = Frustum::new(&matrix).planes.map(|p| p.normal.extend(-p.offset));
+    ViewData { matrix, before, planes, eye, hides: hides as u32, detail, is_flat: !hides as u32 }
+}
+
+/// A point between -0.5 and 0.5 for each frame. Sixteen of them cover a pixel evenly.
+pub fn jitter(frame: u32) -> Vec2 {
+    let halton = |base: u32| {
+        let (mut i, mut part, mut sum) = (frame % 16 + 1, 1.0, 0.0);
+        while i > 0 {
+            part /= base as f32;
+            sum += part * (i % base) as f32;
+            i /= base;
+        }
+        sum - 0.5
+    };
+    Vec2::new(halton(2), halton(3))
+}
+
+pub const CASCADES: usize = 4;
+pub const SHADOW_SIZE: f32 = 2048.0;
+
+/// Squares that the sun looks down on, each larger than the one before. They move in whole texels, so that
+/// shadows of still things don't crawl. Gives the matrix, metres covered, and metres for one texel.
+pub fn cascades(eye: &Eye, sun: Vec3) -> [(Mat4, f32, f32); CASCADES] {
+    let up = if sun.y.abs() > 0.99 { Vec3::X } else { Vec3::Y };
+    let rotation = aero_math::Quat::look(-sun, up);
+    let forward = eye.place.rotation * -Vec3::Z;
+    let start = if eye.camera.flat > 0.0 { eye.camera.flat } else { 7.0 };
+    let mut out = [(Mat4::IDENTITY, 0.0, 0.0); CASCADES];
+    let mut half = start;
+    for one in &mut out {
+        let texel = half * 2.0 / SHADOW_SIZE;
+        // Most of what a camera sees is in front of it.
+        let ahead = if eye.camera.flat > 0.0 { 0.0 } else { half * 0.8 };
+        let middle = eye.place.position + forward * ahead;
+        let mut local = rotation.conjugate() * middle;
+        local.x = (local.x / texel).round() * texel;
+        local.y = (local.y / texel).round() * texel;
+        // Depth moves in coarse steps too.
+        local.z = (local.z / 16.0).round() * 16.0;
+        let matrix = Mat4::orthographic(half, half, -400.0, 400.0) * Mat4::view(rotation * local, rotation);
+        *one = (matrix, half * 2.0, texel);
+        half *= 3.2;
+    }
+    out
+}

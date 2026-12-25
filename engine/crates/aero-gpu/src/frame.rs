@@ -5,14 +5,28 @@ use crate::swapchain::Swapchain;
 use crate::timing::{Queries, Timings};
 use crate::vk::{self, DeviceTable};
 use crate::{check, Gpu, Pipeline, Result, FRAMES};
+use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::ptr::null;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub(crate) enum Trash {
     Buffer(Buffer),
     Image(Image),
     Pipeline(u64),
     Structure(u64),
+}
+
+impl Trash {
+    /// Vulkan numbers each kind on its own. Structures come first, because they lie in buffers.
+    fn key(&self) -> (u8, u64) {
+        match self {
+            Trash::Structure(s) => (0, *s),
+            Trash::Buffer(b) => (1, b.handle),
+            Trash::Image(i) => (2, i.handle),
+            Trash::Pipeline(p) => (3, *p),
+        }
+    }
 }
 
 pub(crate) struct Slot {
@@ -36,7 +50,10 @@ pub(crate) struct Frames {
     pub fresh: Vec<Image>,
     pub mip_views: Vec<(u64, u64)>,
     trash: Vec<(u64, Trash)>,
+    /// Threads make pipelines at the same time.
+    living: Mutex<BTreeMap<(u8, u64), Trash>>,
     pub timings: Timings,
+    scratch: Option<Buffer>,
 }
 
 const ARENA: u64 = 16 << 20;
@@ -66,7 +83,9 @@ impl Frames {
             fresh: Vec::new(),
             mip_views: Vec::new(),
             trash: Vec::new(),
+            living: Mutex::default(),
             timings: Timings::default(),
+            scratch: None,
         })
     }
 }
@@ -84,6 +103,13 @@ impl Gpu {
             if let Some(arena) = self.frames.slots[i].arena.take() {
                 self.destroy_buffer(&arena);
             }
+        }
+        if let Some(scratch) = self.frames.scratch.take() {
+            self.destroy_buffer(&scratch);
+        }
+        let living = std::mem::take(&mut *self.living());
+        for (_, thing) in living {
+            self.frames.trash.push((0, thing));
         }
         self.empty_trash(u64::MAX);
         for slot in &self.frames.slots {
@@ -185,7 +211,17 @@ impl Gpu {
         Ok(extra.whole())
     }
 
+    fn living(&self) -> MutexGuard<'_, BTreeMap<(u8, u64), Trash>> {
+        self.frames.living.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Remembers what was made, so that nothing is left when the GPU is closed, also after a failure halfway.
+    pub(crate) fn owns(&self, thing: Trash) {
+        self.living().insert(thing.key(), thing);
+    }
+
     fn discard(&mut self, trash: Trash) {
+        self.living().remove(&trash.key());
         // The frame being recorded, or the one after the last, may still use it.
         let last = self.frames.value + 1;
         self.frames.trash.push((last, trash));
@@ -204,8 +240,20 @@ impl Gpu {
         self.discard(Trash::Pipeline(pipeline.handle));
     }
 
-    pub(crate) fn destroy_structure(&mut self, handle: u64) {
+    pub(crate) fn discard_structure(&mut self, handle: u64) {
         self.discard(Trash::Structure(handle));
+    }
+
+    /// Room that ray structures are built in. Only one batch of builds uses it at a time.
+    pub(crate) fn scratch(&mut self, size: u64) -> Result<u64> {
+        if let Some(there) = self.frames.scratch.filter(|b| b.size >= size) {
+            return Ok(there.address);
+        }
+        let new = self.buffer(size.next_power_of_two().max(1 << 20), Memory::Gpu)?;
+        if let Some(old) = self.frames.scratch.replace(new) {
+            self.destroy_buffer(&old);
+        }
+        Ok(new.address)
     }
 
     fn empty_trash(&mut self, done: u64) {

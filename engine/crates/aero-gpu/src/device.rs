@@ -320,6 +320,8 @@ fn create_device(it: &InstanceTable, best: &Candidate, window: bool) -> Result<*
         shader_float16: 1,
         descriptor_indexing: 1,
         shader_sampled_image_array_non_uniform_indexing: 1,
+        shader_uniform_buffer_array_non_uniform_indexing: 1,
+        shader_storage_buffer_array_non_uniform_indexing: 1,
         shader_storage_image_array_non_uniform_indexing: 1,
         descriptor_binding_sampled_image_update_after_bind: 1,
         descriptor_binding_storage_image_update_after_bind: 1,

@@ -285,8 +285,6 @@ Steps 3 and 4 can run at the same time once step 1 is done, because they only me
 
 ## Sources
 
-Except for the Rattle repository, these were read only as search summaries. Read them properly before building the part they cover.
-
 - [Rattle repository](https://github.com/anthropics/rattle)
 - [Vulkan descriptor heaps](https://docs.vulkan.org/guide/latest/descriptor_heap.html)
 - [Two-pass occlusion culling](https://medium.com/@mil_kru/two-pass-occlusion-culling-4100edcad501)

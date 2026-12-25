@@ -1,0 +1,243 @@
+use crate::pixels::Pixels;
+use crate::{Result, Setup};
+use aero_codec::{encode_png, PngColor};
+use aero_game::{Game, Shot};
+use aero_gpu::{Gpu, Options, Prefer, Swapchain};
+use aero_live::Seen;
+use aero_render::{Picture, Renderer, Scene, Sight, Sights, Targets};
+use aero_window::Window;
+use aero_world::World;
+
+/// Everything that makes pictures.
+pub struct Show {
+    // Dropped in this order: the window goes last.
+    renderer: Renderer,
+    pub scene: Scene,
+    targets: Targets,
+    sights: Sights,
+    screen: Option<Swapchain>,
+    pub gpu: Gpu,
+    pub window: Option<Window>,
+    pixels: Pixels,
+    size: [u32; 2],
+    shots: u32,
+    /// Troubles that the log has.
+    reported: Vec<String>,
+    /// The state of the world that `scene` has.
+    known: u64,
+}
+
+/// Agents rarely need more to know what is where, and it is drawn in a millisecond.
+const HIDDEN_WIDTH: u32 = 640;
+
+impl Show {
+    pub fn close(mut self) {
+        if let Some(screen) = self.screen {
+            screen.destroy(&self.gpu);
+        }
+        self.sights.destroy(&mut self.gpu);
+        self.targets.destroy(&mut self.gpu);
+        self.renderer.destroy(&mut self.gpu);
+    }
+
+    /// The integrated GPU takes over if the fast one can't, for example because another program has all its memory.
+    pub fn open(setup: &Setup, library: aero_render::Library) -> Result<Show> {
+        match Show::open_on(setup, setup.prefer, library.clone()) {
+            Err(why) if setup.prefer == Prefer::Fast => {
+                eprintln!("the fast GPU can't: {why}");
+                Show::open_on(setup, Prefer::Integrated, library).map_err(|_| why)
+            }
+            other => other,
+        }
+    }
+
+    fn open_on(setup: &Setup, prefer: Prefer, library: aero_render::Library) -> Result<Show> {
+        let [w, h] = setup.size;
+        let window = if setup.hidden { None } else { Some(Window::open(&setup.title, w, h)?) };
+        let extensions = window.as_ref().map_or(Ok(Vec::new()), |w| w.extensions())?;
+        let mut gpu = Gpu::new(&Options { prefer, validate: setup.validate, extensions })?;
+        let screen = match &window {
+            Some(window) => {
+                let surface = window.surface(gpu.instance())?;
+                Some(gpu.swapchain(surface, window.pixels(), setup.vsync)?)
+            }
+            None => None,
+        };
+        let (renderer, targets, size) = match Show::prepare(setup, &mut gpu, window.as_ref(), library) {
+            Ok(all) => all,
+            Err(why) => {
+                if let Some(screen) = screen {
+                    screen.destroy(&gpu);
+                }
+                return Err(why);
+            }
+        };
+        Ok(Show {
+            renderer,
+            scene: Scene::new(),
+            targets,
+            sights: Sights::new(),
+            screen,
+            gpu,
+            window,
+            pixels: Pixels::new(setup.scale),
+            size,
+            shots: 0,
+            reported: Vec::new(),
+            known: 0,
+        })
+    }
+
+    fn prepare(
+        setup: &Setup,
+        gpu: &mut Gpu,
+        window: Option<&Window>,
+        library: aero_render::Library,
+    ) -> Result<(Renderer, Targets, [u32; 2])> {
+        let [w, h] = setup.size;
+        // What the driver compiled in earlier runs, for all games on this machine.
+        let cache = cache_file(&gpu.name);
+        let old = cache.as_ref().and_then(|path| std::fs::read(path).ok()).unwrap_or_default();
+        if !old.is_empty() {
+            gpu.load_cache(&old)?;
+        }
+        let mut renderer = Renderer::new(gpu, &setup.shaders)?;
+        let new = gpu.save_cache();
+        if let Some(path) = cache.filter(|_| new.len() != old.len()) {
+            // Only speed is lost if this can't be written.
+            let part = path.with_extension(format!("part{}", std::process::id()));
+            let _ = path.parent().map(std::fs::create_dir_all);
+            let _ = std::fs::write(&part, &new).and_then(|_| std::fs::rename(&part, &path));
+        }
+        renderer.library = library;
+        let size = match window {
+            Some(window) => window.pixels(),
+            None => [HIDDEN_WIDTH, (HIDDEN_WIDTH * h / w).max(64)],
+        };
+        let targets = Targets::new(gpu, size, 1.0)?;
+        Ok((renderer, targets, size))
+    }
+
+    /// After a tick, or after an edit while time stands still.
+    pub fn update(&mut self, world: &World, dt: f32) {
+        let now = world.tables().iter().fold(world.tick, |sum, t| sum.wrapping_mul(31).wrapping_add(t.version));
+        if now != self.known {
+            self.known = now;
+            self.scene.update(world, dt);
+        }
+    }
+
+    pub fn resize(&mut self) -> Result<()> {
+        let Some(window) = &self.window else { return Ok(()) };
+        let size = window.pixels();
+        if size == self.size || size.contains(&0) {
+            return Ok(());
+        }
+        self.size = size;
+        if let Some(screen) = &mut self.screen {
+            screen.resize(size);
+        }
+        let new = Targets::new(&mut self.gpu, size, 1.0)?;
+        std::mem::replace(&mut self.targets, new).destroy(&mut self.gpu);
+        Ok(())
+    }
+
+    /// One picture on the screen. Gives what earlier ones showed.
+    pub fn draw(&mut self, world: &World, part: f32, seconds: f32, sync: bool) -> Result<Vec<Seen>> {
+        let eye = self.scene.eye(None, part);
+        if self.window.is_some() {
+            let cost = self.gpu.timings().total;
+            let scale = self.pixels.next(cost, self.scene.look.rate);
+            self.targets.set_scale(scale);
+        }
+        let mut c = self.gpu.begin()?;
+        let sights = if sync { Vec::new() } else { self.sights.hear() };
+        // The first picture is complete, and later ones don't wait for anything new.
+        self.renderer.waits = self.window.is_none() || self.targets.frames == 0;
+        self.renderer.draw(&mut c, &mut self.targets, &self.scene, &eye, part, seconds)?;
+        self.sights.ask(&mut c, &self.renderer, &self.targets, &self.scene, &eye)?;
+        match &mut self.screen {
+            Some(screen) => c.present(&self.targets.output, screen)?,
+            None => c.submit()?,
+        }
+        let sights = if sync { self.sights.latest(&self.gpu)? } else { sights };
+        let own = self.player_in_view(world, &eye);
+        Ok(sights.iter().filter_map(|s| seen(world, s, own)).collect())
+    }
+
+    /// For flat views: where the player's own figure is, right of and above the middle.
+    fn player_in_view(&self, world: &World, eye: &aero_render::Eye) -> Option<[f32; 2]> {
+        if eye.camera.flat <= 0.0 {
+            return None;
+        }
+        let player = world.table("controls").ok()?.entities().first().and_then(|e| world.entity(*e))?;
+        let place = self.scene.place(player, 1.0)?;
+        let local = eye.place.rotation.conjugate() * (place.position - eye.place.position);
+        Some([local.x, local.y])
+    }
+
+    /// Writes a picture to a file and says where it is.
+    pub fn shoot(&mut self, game: &Game, shot: &Shot, folder: &std::path::Path) -> Result<String> {
+        let from = if shot.from.is_empty() { None } else { Some(game.world.find(&shot.from)?) };
+        let height = (shot.width * self.size[1] / self.size[0]).clamp(64, 4096);
+        let eye = self.scene.eye(from, 1.0);
+        let name = |s: &Sight| seen(&game.world, s, None).map(|s| s.name);
+        let name: Option<&dyn Fn(&Sight) -> Option<String>> = if shot.names { Some(&name) } else { None };
+        self.renderer.waits = true;
+        let picture = Picture::named(&mut self.gpu, &mut self.renderer, &self.scene, &eye, [shot.width, height], name)?;
+        let png = encode_png(picture.width, picture.height, PngColor::Rgba, &picture.pixels).map_err(|e| e.to_string())?;
+        // Old ones are written over, so that a long session doesn't fill the disk.
+        self.shots = self.shots % 64 + 1;
+        let path = folder.join(format!("shot-{}.png", self.shots));
+        std::fs::write(&path, png).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(format!("{} {}x{height}", path.display(), shot.width))
+    }
+
+    /// A line for the log if shaders have changed.
+    pub fn refresh(&mut self) -> Option<String> {
+        // Each trouble once, and again if it comes back later.
+        self.reported.retain(|r| self.renderer.troubles.contains(r));
+        if let Some(new) = self.renderer.troubles.iter().find(|t| !self.reported.contains(t)) {
+            self.reported.push(new.clone());
+            return Some(format!("ERROR loading asset: {new}"));
+        }
+        self.renderer.book.refresh(&mut self.gpu)
+    }
+
+    pub fn costs(&self) -> String {
+        let t = self.gpu.timings();
+        let zones: Vec<String> = t.zones.iter().filter(|z| z.1 >= 0.05).map(|z| format!("{} {:.2}", z.0, z.1)).collect();
+        let [w, h] = self.targets.size;
+        let things = self.scene.items.len();
+        format!("gpu {:.2} ms at {w}x{h}, {things} things, {} clusters: {}", t.total, self.renderer.clusters, zones.join(", "))
+    }
+}
+
+fn cache_file(gpu: &str) -> Option<std::path::PathBuf> {
+    let own = std::env::var("XDG_CACHE_HOME").or_else(|_| std::env::var("HOME").map(|h| format!("{h}/.cache"))).ok()?;
+    let name: String = gpu.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    Some(std::path::Path::new(&own).join("aero").join(format!("{name}.pipelines")))
+}
+
+/// Only what has a name, and not the ground, which is always there.
+fn seen(world: &World, s: &Sight, own: Option<[f32; 2]>) -> Option<Seen> {
+    if !world.is_alive(s.entity) || world.get(s.entity, "controls", "held").is_ok() {
+        return None;
+    }
+    let name = world.name(s.entity);
+    let shape = aero_script::row_of::<aero_script::Model>(world, s.entity.index).map(|m| world.texts.get(m.shape));
+    if name.starts_with('#') || shape == Some("plane") {
+        return None;
+    }
+    let mut name = name;
+    // Words are there to be read.
+    if let Some(label) = aero_script::row_of::<aero_script::Label>(world, s.entity.index) {
+        name = format!("{name} \"{}\"", world.texts.get(label.text));
+    }
+    let mut out = Seen { name, is_flat: false, right: s.right, up: s.up, metres: s.metres, part: s.part };
+    if let Some([x, y]) = own {
+        (out.is_flat, out.right, out.up) = (true, s.right - x, s.up - y);
+        out.metres = out.right.hypot(out.up);
+    }
+    Some(out)
+}

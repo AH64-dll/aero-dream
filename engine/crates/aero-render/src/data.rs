@@ -1,0 +1,224 @@
+//! What the shaders read. Matches `shaders/render/frame.glsl` field by field.
+use aero_math::{Mat4, Vec2, Vec3, Vec4};
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MeshData {
+    pub vertices: u64,
+    pub clusters: u64,
+    pub corners: u64,
+    pub triangles: u64,
+    /// Three numbers of vertices for each triangle that rays hit.
+    pub rays: u64,
+    /// The vertices of the last frame.
+    pub before: u64,
+    /// Four bytes for each vertex, or 0.
+    pub colors: u64,
+    /// Around each cluster if the mesh bends, or 0.
+    pub spheres: u64,
+    pub whole: Vec4,
+    /// How far the triangles for rays may be from the finest ones, in metres.
+    pub ray_error: f32,
+    pub unit: f32,
+}
+
+pub type Rows = [Vec4; 3];
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Instance {
+    pub rows: Rows,
+    pub before: Rows,
+    pub mesh: u32,
+    pub material: u32,
+    pub entity: u32,
+    pub size: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MaterialData {
+    pub color: Vec4,
+    pub shine: Vec3,
+    pub glow: f32,
+    pub roughness: f32,
+    pub metal: f32,
+    pub clear: f32,
+    pub cutoff: f32,
+    pub repeat: Vec2,
+    /// Colour, normal, surface and shine.
+    pub images: [u32; 4],
+    pub flags: u32,
+    pub pad: u32,
+}
+
+/// A floor without a material of its own shows metres.
+pub const GRID: u32 = 1;
+/// Parts of it are missing.
+pub const HOLES: u32 = 2;
+/// Some light goes through.
+pub const THIN: u32 = 4;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LightData {
+    pub position: Vec3,
+    pub reach: f32,
+    pub color: Vec3,
+    pub size: f32,
+    pub forward: Vec3,
+    pub cone: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Chunk {
+    pub instance: u32,
+    pub first: u32,
+    pub count: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ViewData {
+    pub matrix: Mat4,
+    pub before: Mat4,
+    pub planes: [Vec4; 5],
+    pub eye: Vec3,
+    pub hides: u32,
+    pub detail: f32,
+    pub is_flat: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct FrameData {
+    pub matrix: Mat4,
+    pub inverse_matrix: Mat4,
+    pub steady: Mat4,
+    pub steady_before: Mat4,
+    pub eye: Vec3,
+    pub near: f32,
+    pub sun: Vec3,
+    pub sun_size: f32,
+    pub sun_color: Vec3,
+    pub sky_light: f32,
+    pub fog_color: Vec3,
+    pub fog: f32,
+    pub size: Vec2,
+    pub output_size: Vec2,
+    pub jitter: Vec2,
+    pub jitter_before: Vec2,
+    pub time: f32,
+    pub exposure: f32,
+    pub clouds: f32,
+    pub number: u32,
+    pub light_count: u32,
+    pub chunk_count: u32,
+    pub flags: u32,
+    pub most_clusters: u32,
+    pub cascades: [Vec4; 4],
+    pub meshes: u64,
+    pub instances: u64,
+    pub materials: u64,
+    pub lights: u64,
+    pub chunks: u64,
+    pub views: u64,
+    pub images: Images,
+    pub look: LookData,
+    pub meter: u64,
+    /// The structure that rays run through, or 0.
+    pub rays: u64,
+    pub cells: u64,
+    pub probes: u64,
+    pub spans: u64,
+    pub wanted: u64,
+    pub traced: TracedImages,
+    pub size_before: Vec2,
+    /// Boxes of smoke, near ones first.
+    pub airs: u64,
+    pub air_count: u32,
+    pub pad: u32,
+}
+
+/// Images that rays filled, by their numbers.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TracedImages {
+    /// Light of lamps that arrives, and what would arrive without shadows.
+    pub lamps: u32,
+    pub lamps_whole: u32,
+    pub mirror: u32,
+    pub fog: u32,
+    pub gathered: u32,
+    pub gathered_lean: u32,
+    pub sun_seen: u32,
+    pub pad: u32,
+}
+
+/// Numbers of images in the shaders' tables.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Images {
+    pub visible: u32,
+    pub depth: u32,
+    pub pyramid: u32,
+    pub pyramid_mips: u32,
+    pub color: u32,
+    pub normal: u32,
+    pub motion: u32,
+    pub light: u32,
+    pub history: u32,
+    pub sky: u32,
+    pub shadows: u32,
+    pub bloom: u32,
+    pub dark: u32,
+    pub glow: u32,
+    pub resolved: u32,
+    pub noise: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LookData {
+    pub bloom: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    pub warmth: f32,
+    pub vignette: f32,
+    pub grain: f32,
+    pub fade: f32,
+    pub flat_height: f32,
+}
+
+pub const FIRST_FRAME: u32 = 1;
+
+pub fn rows(m: &Mat4) -> Rows {
+    let t = m.transpose();
+    [t.x, t.y, t.z]
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct FinishPush {
+    pub frame: u64,
+    pub meter: u64,
+    pub to: u32,
+    pub seconds: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct BloomPush {
+    image: u32,
+    level: u32,
+    pub to: u32,
+    size: [u32; 2],
+    part: f32,
+}
+
+impl From<(u32, u32, u32, [u32; 2], f32)> for BloomPush {
+    fn from((image, level, to, size, part): (u32, u32, u32, [u32; 2], f32)) -> Self {
+        Self { image, level, to, size, part }
+    }
+}
