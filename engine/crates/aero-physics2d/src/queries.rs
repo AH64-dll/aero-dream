@@ -1,6 +1,7 @@
 //! Thread-safe 2D scene queries (ray, shape cast, overlap, closest point) and batch APIs.
 
-use crate::collide::{closest_pt_seg, collide_shapes_2d};
+use crate::collide::collide_shapes_2d;
+use crate::collide_seg::closest_pt_seg;
 use crate::shape::Shape2D;
 use crate::types::{inv_rot2, rot2, Aabb2, BodyId2D, BodyKind2D, QueryFilter2D};
 use crate::world::World2D;
@@ -51,10 +52,17 @@ impl World2D {
             let i = bi as usize;
             if !self.passes_filter(i, f) { return best_t; }
             let Some(sh) = self.shape(self.bodies.shape[i]) else { return best_t };
-            if let Some((t, n)) = raycast_shape_2d(sh, self.bodies.pos(i), self.bodies.cos[i], self.bodies.sin[i], origin, dir, best_t) {
+            let hit = raycast_shape_2d(
+                sh, self.bodies.pos(i), self.bodies.cos[i], self.bodies.sin[i],
+                origin, dir, best_t,
+            );
+            if let Some((t, n)) = hit {
                 if t < best_t || (t == best_t && best.map(|h| bi < h.body.index).unwrap_or(true)) {
                     best_t = t;
-                    best = Some(CastHit2D { body: BodyId2D { index: bi, gen: self.bodies.gen[i] }, t, point: origin + dir * t, normal: n });
+                    best = Some(CastHit2D {
+                        body: BodyId2D { index: bi, gen: self.bodies.gen[i] },
+                        t, point: origin + dir * t, normal: n,
+                    });
                 }
             }
             best_t
@@ -83,7 +91,11 @@ impl World2D {
             for step in 0..=steps {
                 let t = step as f32 / steps as f32 * best_t;
                 manifolds.clear();
-                collide_shapes_2d(shape, start + disp * t, c, s, sb, self.bodies.pos(i), self.bodies.cos[i], self.bodies.sin[i], 0.0, &mut manifolds);
+                collide_shapes_2d(
+                    shape, start + disp * t, c, s,
+                    sb, self.bodies.pos(i), self.bodies.cos[i], self.bodies.sin[i],
+                    0.0, &mut manifolds,
+                );
                 if manifolds.iter().any(|m| m.points[..m.count].iter().any(|p| p.separation <= 0.0)) {
                     hit_hi = Some(t);
                     break;
@@ -94,12 +106,21 @@ impl World2D {
             for _ in 0..10 {
                 let mid = (lo + hi) * 0.5;
                 manifolds.clear();
-                collide_shapes_2d(shape, start + disp * mid, c, s, sb, self.bodies.pos(i), self.bodies.cos[i], self.bodies.sin[i], 0.0, &mut manifolds);
-                if manifolds.iter().any(|m| m.points[..m.count].iter().any(|p| p.separation <= 0.0)) { hi = mid; }
-                else { lo = mid; }
+                collide_shapes_2d(
+                    shape, start + disp * mid, c, s,
+                    sb, self.bodies.pos(i), self.bodies.cos[i], self.bodies.sin[i],
+                    0.0, &mut manifolds,
+                );
+                let hit = manifolds.iter()
+                    .any(|m| m.points[..m.count].iter().any(|p| p.separation <= 0.0));
+                if hit { hi = mid; } else { lo = mid; }
             }
             manifolds.clear();
-            collide_shapes_2d(shape, start + disp * hi, c, s, sb, self.bodies.pos(i), self.bodies.cos[i], self.bodies.sin[i], 0.005, &mut manifolds);
+            collide_shapes_2d(
+                shape, start + disp * hi, c, s,
+                sb, self.bodies.pos(i), self.bodies.cos[i], self.bodies.sin[i],
+                0.005, &mut manifolds,
+            );
             if let Some(m) = manifolds.first() {
                 if hi < best_t || (hi == best_t && best.map(|h| bi < h.body.index).unwrap_or(true)) {
                     best_t = hi;
@@ -123,7 +144,9 @@ impl World2D {
         out.sort_unstable_by_key(|b| b.index);
     }
 
-    pub fn overlap_shape(&self, shape: &Shape2D, pos: Vec2, angle: f32, f: &QueryFilter2D, out: &mut Vec<BodyId2D>) {
+    pub fn overlap_shape(
+        &self, shape: &Shape2D, pos: Vec2, angle: f32, f: &QueryFilter2D, out: &mut Vec<BodyId2D>,
+    ) {
         out.clear();
         if !shape.is_convex() || !pos.is_finite() { return; }
         let (s, c) = sin_cos(angle);
@@ -134,7 +157,11 @@ impl World2D {
             if !self.passes_filter(i, f) { return; }
             let Some(sb) = self.shape(self.bodies.shape[i]) else { return };
             ms.clear();
-            collide_shapes_2d(shape, pos, c, s, sb, self.bodies.pos(i), self.bodies.cos[i], self.bodies.sin[i], 0.0, &mut ms);
+            collide_shapes_2d(
+                shape, pos, c, s,
+                sb, self.bodies.pos(i), self.bodies.cos[i], self.bodies.sin[i],
+                0.0, &mut ms,
+            );
             if ms.iter().any(|m| m.points[..m.count].iter().any(|p| p.separation <= 0.0)) {
                 out.push(BodyId2D { index: bi, gen: self.bodies.gen[i] });
             }
@@ -154,7 +181,11 @@ impl World2D {
             if !self.passes_filter(i, f) { return; }
             let Some(sb) = self.shape(self.bodies.shape[i]) else { return };
             ms.clear();
-            collide_shapes_2d(&probe, p, 1.0, 0.0, sb, self.bodies.pos(i), self.bodies.cos[i], self.bodies.sin[i], best_d, &mut ms);
+            collide_shapes_2d(
+                &probe, p, 1.0, 0.0,
+                sb, self.bodies.pos(i), self.bodies.cos[i], self.bodies.sin[i],
+                best_d, &mut ms,
+            );
             for m in &ms {
                 for cp in &m.points[..m.count] {
                     if cp.separation < best_d {
@@ -170,7 +201,10 @@ impl World2D {
         best
     }
 
-    pub fn raycast_batch(&self, pool: &Pool, rays: &[(Vec2, Vec2, f32)], f: &QueryFilter2D, out: &mut Vec<Option<CastHit2D>>) {
+    pub fn raycast_batch(
+        &self, pool: &Pool, rays: &[(Vec2, Vec2, f32)], f: &QueryFilter2D,
+        out: &mut Vec<Option<CastHit2D>>,
+    ) {
         out.resize(rays.len(), None);
         pool.slices(out, 64, |start, chunk| {
             for (k, dst) in chunk.iter_mut().enumerate() {
@@ -191,7 +225,9 @@ pub fn raycast_shape_2d(
         Shape2D::Capsule { half_height, radius } => {
             let mut bt = max_t; let mut bn = Vec2::Y; let mut ok = false;
             for cy in [-half_height, half_height] {
-                if let Some((t, n)) = ray_circle(lo - Vec2::new(0.0, cy), ld, radius, bt) { bt = t; bn = n; ok = true; }
+                if let Some((t, n)) = ray_circle(lo - Vec2::new(0.0, cy), ld, radius, bt) {
+                    bt = t; bn = n; ok = true;
+                }
             }
             if ld.x.abs() > 1e-8 {
                 for sx in [-radius, radius] {

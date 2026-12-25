@@ -18,6 +18,7 @@
 pub mod body;
 pub mod character;
 pub mod collide;
+mod collide_seg;
 pub mod color;
 pub mod island;
 pub mod joint;
@@ -28,6 +29,8 @@ pub mod solver_wide;
 pub mod tree;
 pub mod types;
 pub mod world;
+mod world_solve;
+mod world_step;
 
 pub use body::BodyDesc2D;
 pub use character::{PlatformerController2D, PlatformerResult2D, PlatformerSettings2D};
@@ -40,6 +43,10 @@ pub use types::{
 };
 pub use world::World2D;
 
+#[cfg(test)]
+mod tests_more;
+#[cfg(test)]
+mod tests_shapes;
 #[cfg(test)]
 mod tests_truth;
 

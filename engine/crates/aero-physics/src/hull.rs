@@ -458,46 +458,32 @@ fn build_polygons(
                 }
             }
         }
-        if edges.len() < 3 {
-            continue;
-        }
+        if edges.len() < 3 { continue; }
         let mut loop_v = Vec::with_capacity(edges.len());
         let start = edges[0].0;
         let mut cur = edges[0].1;
         loop_v.push(start);
         for _ in 0..edges.len() {
-            if cur == start {
-                break;
-            }
+            if cur == start { break; }
             loop_v.push(cur);
-            if let Some(next) = edges.iter().find(|e| e.0 == cur) {
-                cur = next.1;
-            } else {
-                break;
-            }
+            if let Some(next) = edges.iter().find(|e| e.0 == cur) { cur = next.1; } else { break; }
         }
         // Fallback: sort unique vertices around face centroid if edge walk broke.
         if loop_v.len() < 3 {
             loop_v.clear();
             for t in &tris {
                 for &idx in t {
-                    if !loop_v.contains(&idx) {
-                        loop_v.push(idx);
-                    }
+                    if !loop_v.contains(&idx) { loop_v.push(idx); }
                 }
             }
             let (u, v) = normal.basis();
             let mut c = Vec3::ZERO;
-            for &idx in &loop_v {
-                c += vertices[idx as usize];
-            }
+            for &idx in &loop_v { c += vertices[idx as usize]; }
             c /= loop_v.len() as f32;
             loop_v.sort_by(|&a, &b| {
-                let da = vertices[a as usize] - c;
-                let db = vertices[b as usize] - c;
-                let aa = aero_math::atan2(da.dot(v), da.dot(u));
-                let ab = aero_math::atan2(db.dot(v), db.dot(u));
-                aa.total_cmp(&ab)
+                let (da, db) = (vertices[a as usize] - c, vertices[b as usize] - c);
+                aero_math::atan2(da.dot(v), da.dot(u))
+                    .total_cmp(&aero_math::atan2(db.dot(v), db.dot(u)))
             });
         }
         polygons.push(HullPolygon { normal, offset, verts: loop_v });

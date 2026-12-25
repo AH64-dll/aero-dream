@@ -80,17 +80,29 @@ impl JointSlot2D {
         fs.clear(); bs.clear();
         match self.kind {
             JointKind2D::Fixed { ref_angle } => fs.push(ref_angle),
-            JointKind2D::Hinge { limit_enabled, min_angle, max_angle, motor_enabled, motor_speed, max_motor_torque } => {
+            JointKind2D::Hinge {
+                limit_enabled, min_angle, max_angle, motor_enabled, motor_speed, max_motor_torque,
+            } => {
                 bs.push(limit_enabled); bs.push(motor_enabled);
-                fs.push(min_angle); fs.push(max_angle); fs.push(motor_speed); fs.push(max_motor_torque);
+                fs.push(min_angle); fs.push(max_angle);
+                fs.push(motor_speed); fs.push(max_motor_torque);
             }
-            JointKind2D::Slider { axis_a, limit_enabled, min_pos, max_pos, motor_enabled, motor_speed, max_motor_force } => {
+            JointKind2D::Slider {
+                axis_a, limit_enabled, min_pos, max_pos,
+                motor_enabled, motor_speed, max_motor_force,
+            } => {
                 bs.push(limit_enabled); bs.push(motor_enabled);
-                fs.push(axis_a.x); fs.push(axis_a.y); fs.push(min_pos); fs.push(max_pos); fs.push(motor_speed); fs.push(max_motor_force);
+                fs.push(axis_a.x); fs.push(axis_a.y);
+                fs.push(min_pos); fs.push(max_pos);
+                fs.push(motor_speed); fs.push(max_motor_force);
             }
-            JointKind2D::Distance { length, hertz, damping } => { fs.push(length); fs.push(hertz); fs.push(damping); }
+            JointKind2D::Distance { length, hertz, damping } => {
+                fs.push(length); fs.push(hertz); fs.push(damping);
+            }
             JointKind2D::Rope { max_length } => fs.push(max_length),
-            JointKind2D::Wheel { axis_a, spring_hertz, spring_damping, motor_enabled, motor_speed, max_motor_torque } => {
+            JointKind2D::Wheel {
+                axis_a, spring_hertz, spring_damping, motor_enabled, motor_speed, max_motor_torque,
+            } => {
                 bs.push(motor_enabled);
                 fs.push(axis_a.x); fs.push(axis_a.y); fs.push(spring_hertz); fs.push(spring_damping);
                 fs.push(motor_speed); fs.push(max_motor_torque);
@@ -134,7 +146,10 @@ impl JointSlot2D {
             },
             _ => return Err(PhysicsError2D::new("unknown 2d joint kind")),
         };
-        Ok(Self { alive: true, gen, a, b, anchor_a, anchor_b, kind, break_force, break_torque, broken, accum_lin: 0.0, accum_ang: 0.0 })
+        Ok(Self {
+            alive: true, gen, a, b, anchor_a, anchor_b, kind,
+            break_force, break_torque, broken, accum_lin: 0.0, accum_ang: 0.0,
+        })
     }
 }
 
@@ -178,28 +193,46 @@ pub(crate) fn solve_joints_2d(
                 let err = wrap_angle((bodies.angle[b] - bodies.angle[a]) - ref_angle);
                 ang_1d(bodies, a, b, err * inv_h * 0.4, 0.0, f32::MAX, j);
             }
-            JointKind2D::Hinge { limit_enabled, min_angle, max_angle, motor_enabled, motor_speed, max_motor_torque } => {
+            JointKind2D::Hinge {
+                limit_enabled, min_angle, max_angle, motor_enabled, motor_speed, max_motor_torque,
+            } => {
                 lin_1d(bodies, a, b, ra, rb, Vec2::X, diff.x * inv_h * 0.4, 0.0, f32::MAX, j);
                 lin_1d(bodies, a, b, ra, rb, Vec2::Y, diff.y * inv_h * 0.4, 0.0, f32::MAX, j);
+                if motor_enabled {
+                    ang_1d(bodies, a, b, 0.0, motor_speed, max_motor_torque.max(0.0) * h, j);
+                }
                 if limit_enabled {
                     let ang = wrap_angle(bodies.angle[b] - bodies.angle[a]);
-                    if ang < min_angle { ang_clamped(bodies, a, b, (ang - min_angle) * inv_h * 0.35, true, j); }
-                    else if ang > max_angle { ang_clamped(bodies, a, b, (ang - max_angle) * inv_h * 0.35, false, j); }
+                    if ang < min_angle {
+                        ang_clamped(bodies, a, b, (ang - min_angle) * inv_h * 0.45, true, j);
+                    } else if ang > max_angle {
+                        ang_clamped(bodies, a, b, (ang - max_angle) * inv_h * 0.45, false, j);
+                    }
                 }
-                if motor_enabled { ang_1d(bodies, a, b, 0.0, motor_speed, max_motor_torque.max(0.0) * h, j); }
             }
-            JointKind2D::Slider { axis_a, limit_enabled, min_pos, max_pos, motor_enabled, motor_speed, max_motor_force } => {
+            JointKind2D::Slider {
+                axis_a, limit_enabled, min_pos, max_pos,
+                motor_enabled, motor_speed, max_motor_force,
+            } => {
                 let (s, c) = sin_cos(bodies.angle[a]);
                 let ax = rot2(axis_a.normalize_or(Vec2::X), c, s);
                 let perp = ax.perp();
                 lin_1d(bodies, a, b, ra, rb, perp, diff.dot(perp) * inv_h * 0.35, 0.0, f32::MAX, j);
-                ang_1d(bodies, a, b, wrap_angle(bodies.angle[b] - bodies.angle[a]) * inv_h * 0.35, 0.0, f32::MAX, j);
+                let ang_err = wrap_angle(bodies.angle[b] - bodies.angle[a]);
+                ang_1d(bodies, a, b, ang_err * inv_h * 0.35, 0.0, f32::MAX, j);
+                if motor_enabled {
+                    lin_1d(bodies, a, b, ra, rb, ax, 0.0, motor_speed, max_motor_force.max(0.0) * h, j);
+                }
                 let pos = diff.dot(ax);
                 if limit_enabled {
-                    if pos < min_pos { lin_clamped(bodies, a, b, ra, rb, ax, (pos - min_pos) * inv_h * 0.35, true, j); }
-                    else if pos > max_pos { lin_clamped(bodies, a, b, ra, rb, ax, (pos - max_pos) * inv_h * 0.35, false, j); }
+                    if pos < min_pos {
+                        let bias = (pos - min_pos) * inv_h * 0.45;
+                        lin_clamped(bodies, a, b, ra, rb, ax, bias, true, j);
+                    } else if pos > max_pos {
+                        let bias = (pos - max_pos) * inv_h * 0.45;
+                        lin_clamped(bodies, a, b, ra, rb, ax, bias, false, j);
+                    }
                 }
-                if motor_enabled { lin_1d(bodies, a, b, ra, rb, ax, 0.0, motor_speed, max_motor_force.max(0.0) * h, j); }
             }
             JointKind2D::Distance { length, hertz, damping } => {
                 let dist = diff.length();
@@ -209,7 +242,8 @@ pub(crate) fn solve_joints_2d(
                     if hertz > 0.0 {
                         let om = 2.0 * aero_math::PI * hertz;
                         let vn = rel_v(bodies, a, b, ra, rb).dot(n);
-                        let imp = -(om * om * err + 2.0 * damping.max(0.0) * om * vn) * eff_m(bodies, a, b, ra, rb, n) * h;
+                        let m = eff_m(bodies, a, b, ra, rb, n);
+                        let imp = -(om * om * err + 2.0 * damping.max(0.0) * om * vn) * m * h;
                         apply_lin(bodies, a, b, ra, rb, n * imp, j);
                     } else {
                         lin_1d(bodies, a, b, ra, rb, n, err * inv_h * 0.4, 0.0, f32::MAX, j);
@@ -219,10 +253,13 @@ pub(crate) fn solve_joints_2d(
             JointKind2D::Rope { max_length } => {
                 let dist = diff.length();
                 if dist > max_length.max(0.0) && dist > 1e-6 {
-                    lin_clamped(bodies, a, b, ra, rb, diff / dist, (dist - max_length.max(0.0)) * inv_h * 0.4, false, j);
+                    let bias = (dist - max_length.max(0.0)) * inv_h * 0.4;
+                    lin_clamped(bodies, a, b, ra, rb, diff / dist, bias, false, j);
                 }
             }
-            JointKind2D::Wheel { axis_a, spring_hertz, spring_damping, motor_enabled, motor_speed, max_motor_torque } => {
+            JointKind2D::Wheel {
+                axis_a, spring_hertz, spring_damping, motor_enabled, motor_speed, max_motor_torque,
+            } => {
                 let ax = rot2(axis_a.normalize_or(Vec2::Y), bodies.cos[a], bodies.sin[a]);
                 let perp = ax.perp();
                 lin_1d(bodies, a, b, ra, rb, perp, diff.dot(perp) * inv_h * 0.35, 0.0, f32::MAX, j);
@@ -230,7 +267,8 @@ pub(crate) fn solve_joints_2d(
                 if spring_hertz > 0.0 {
                     let om = 2.0 * aero_math::PI * spring_hertz;
                     let vn = rel_v(bodies, a, b, ra, rb).dot(ax);
-                    let imp = -(om * om * pos + 2.0 * spring_damping.max(0.0) * om * vn) * eff_m(bodies, a, b, ra, rb, ax) * h;
+                    let m = eff_m(bodies, a, b, ra, rb, ax);
+                    let imp = -(om * om * pos + 2.0 * spring_damping.max(0.0) * om * vn) * m * h;
                     apply_lin(bodies, a, b, ra, rb, ax * imp, j);
                 }
                 if motor_enabled { ang_1d(bodies, a, b, 0.0, motor_speed, max_motor_torque.max(0.0) * h, j); }
@@ -284,13 +322,19 @@ fn apply_lin(b: &mut BodyStore2D, a: usize, bi: usize, ra: Vec2, rb: Vec2, imp: 
     j.accum_lin += imp.length();
 }
 #[allow(clippy::too_many_arguments)]
-fn lin_1d(b: &mut BodyStore2D, a: usize, bi: usize, ra: Vec2, rb: Vec2, ax: Vec2, bias: f32, tv: f32, max_i: f32, j: &mut JointSlot2D) {
+fn lin_1d(
+    b: &mut BodyStore2D, a: usize, bi: usize, ra: Vec2, rb: Vec2,
+    ax: Vec2, bias: f32, tv: f32, max_i: f32, j: &mut JointSlot2D,
+) {
     let vn = rel_v(b, a, bi, ra, rb).dot(ax);
     let imp = (-(vn - tv + bias) * eff_m(b, a, bi, ra, rb, ax)).clamp(-max_i, max_i);
     apply_lin(b, a, bi, ra, rb, ax * imp, j);
 }
 #[allow(clippy::too_many_arguments)]
-fn lin_clamped(b: &mut BodyStore2D, a: usize, bi: usize, ra: Vec2, rb: Vec2, ax: Vec2, bias: f32, pos: bool, j: &mut JointSlot2D) {
+fn lin_clamped(
+    b: &mut BodyStore2D, a: usize, bi: usize, ra: Vec2, rb: Vec2,
+    ax: Vec2, bias: f32, pos: bool, j: &mut JointSlot2D,
+) {
     let raw = -(rel_v(b, a, bi, ra, rb).dot(ax) + bias) * eff_m(b, a, bi, ra, rb, ax);
     let imp = if pos { raw.max(0.0) } else { raw.min(0.0) };
     if imp != 0.0 { apply_lin(b, a, bi, ra, rb, ax * imp, j); }

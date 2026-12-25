@@ -1,11 +1,14 @@
 //! Wide 8-manifold TGS soft contact solver using `aero_math::F32x8`.
 //!
 //! Each SIMD lane holds one complete contact manifold (up to 4 points) between a unique pair
-//! of bodies, so body velocity and inertia tensors are gathered and scattered once per pair and
-//! all 4 corners resolve together without directional rocking bias.
+//! of bodies. Soft regularization (`mass_scale`, `impulse_scale`) balances the 4 over-constrained
+//! corners of flat faces, alternating corner order eliminates directional tilt bias, and a final
+//! zero-bias relax pass strips residual depenetration velocity so resting stacks hit zero speed.
 
 use aero_jobs::Pool;
 use aero_math::F32x8;
+
+pub use crate::solver_scalar::{solve_scalar, warm_start_scalar};
 
 /// One prepared scalar contact point belonging to a manifold.
 #[derive(Clone, Copy, Debug)]
@@ -63,7 +66,7 @@ impl Default for WideManifold8 {
             body_a: [0; 8], body_b: [0; 8], active: [false; 8], count: 0,
             nx: [0.0; 8], ny: [1.0; 8], nz: [0.0; 8],
             t1x: [1.0; 8], t1y: [0.0; 8], t1z: [0.0; 8],
-            t2x: [0.0; 8], t2y: [0.0; 8], t2z: [1.0; 8],
+            t2x: [0.0; 8], t2y: [0.0; 8], t2z: [0.0; 8],
             friction: [0.0; 8], sv_t1: [0.0; 8], sv_t2: [0.0; 8],
             active_pt: [[0.0; 8]; 4],
             rax: [[0.0; 8]; 4], ray: [[0.0; 8]; 4], raz: [[0.0; 8]; 4],
@@ -75,7 +78,7 @@ impl Default for WideManifold8 {
     }
 }
 
-/// Mutable SoA body velocity and inverse-inertia view shared safely across disjoint colour lanes.
+/// Mutable SoA body velocity and inverse-inertia view shared across disjoint colour lanes.
 pub struct BodyVelView {
     pub vx: *mut f32, pub vy: *mut f32, pub vz: *mut f32,
     pub wx: *mut f32, pub wy: *mut f32, pub wz: *mut f32,
@@ -98,10 +101,11 @@ pub struct SoftParams {
     pub impulse_scale: f32,
     pub max_depen: f32,
     pub use_bias: bool,
+    pub rev_pts: bool,
 }
 
 impl SoftParams {
-    pub fn soft(h: f32, hertz: f32, damping: f32, max_depen: f32) -> Self {
+    pub fn soft(h: f32, hertz: f32, damping: f32, max_depen: f32, rev_pts: bool) -> Self {
         let omega = 2.0 * aero_math::PI * hertz;
         let a1 = 2.0 * damping + h * omega;
         let a2 = h * omega * a1;
@@ -113,25 +117,27 @@ impl SoftParams {
             impulse_scale: a3,
             max_depen,
             use_bias: true,
+            rev_pts,
         }
     }
 
-    pub fn relax(h: f32) -> Self {
+    pub fn relax(h: f32, rev_pts: bool) -> Self {
         Self {
             inv_h: if h > 1e-8 { 1.0 / h } else { 0.0 },
-            bias_rate: 0.0, mass_scale: 1.0, impulse_scale: 0.0, max_depen: 0.0, use_bias: false,
+            bias_rate: 0.0, mass_scale: 1.0, impulse_scale: 0.0,
+            max_depen: 0.0, use_bias: false, rev_pts,
         }
     }
 }
 
-/// Packs one colour range of manifold groups into `WideManifold8` blocks.
-pub fn pack_color(
+/// Packs one colour range into a pre-sized slice of `WideManifold8` blocks (parallelizable).
+pub fn pack_color_into(
     groups: &[ManifoldGroup],
     constraints: &[ContactConstraint],
     order: &[u32],
-    blocks: &mut Vec<WideManifold8>,
-) -> usize {
-    let start_blocks = blocks.len();
+    dst: &mut [WideManifold8],
+) {
+    let mut bi = 0usize;
     let mut i = 0usize;
     while i < order.len() {
         let mut w = WideManifold8::default();
@@ -142,8 +148,7 @@ pub fn pack_color(
             if g.count == 0 { continue; }
             let c0 = &constraints[g.first as usize];
             w.active[lane] = true;
-            w.body_a[lane] = g.a;
-            w.body_b[lane] = g.b;
+            w.body_a[lane] = g.a; w.body_b[lane] = g.b;
             w.nx[lane] = c0.nx; w.ny[lane] = c0.ny; w.nz[lane] = c0.nz;
             w.t1x[lane] = c0.t1x; w.t1y[lane] = c0.t1y; w.t1z[lane] = c0.t1z;
             w.t2x[lane] = c0.t2x; w.t2y[lane] = c0.t2y; w.t2z[lane] = c0.t2z;
@@ -166,10 +171,10 @@ pub fn pack_color(
             }
         }
         w.count = max_pts;
-        blocks.push(w);
+        dst[bi] = w;
+        bi += 1;
         i += 8;
     }
-    blocks.len() - start_blocks
 }
 
 /// Copies updated wide impulses back to the canonical scalar constraints array.
@@ -184,8 +189,7 @@ pub fn unpack_color(
         for lane in 0..8 {
             if i + lane >= order.len() { return; }
             let g = groups[order[i + lane] as usize];
-            let pts = (g.count as usize).min(4);
-            for p in 0..pts {
+            for p in 0..(g.count as usize).min(4) {
                 let c = &mut constraints[g.first as usize + p];
                 c.normal_impulse = w.n_imp[p][lane];
                 c.t1_impulse = w.t1_imp[p][lane];
@@ -193,6 +197,69 @@ pub fn unpack_color(
             }
         }
         i += 8;
+    }
+}
+
+/// Applies cached warm-start impulses in parallel across one disjoint colour batch.
+pub fn warm_start_color_wide(pool: &Pool, blocks: &mut [WideManifold8], view: &BodyVelView) {
+    if blocks.is_empty() { return; }
+    pool.slices(blocks, 24, |_start, chunk| {
+        for w in chunk { warm_block_8(w, view); }
+    });
+}
+
+#[inline(always)]
+fn warm_block_8(w: &WideManifold8, view: &BodyVelView) {
+    if w.count == 0 { return; }
+    let pts = w.count as usize;
+    unsafe {
+        for l in 0..8 {
+            if !w.active[l] { continue; }
+            let (a, b) = (w.body_a[l] as usize, w.body_b[l] as usize);
+            let (ma, mb) = (*view.inv_m.add(a), *view.inv_m.add(b));
+            let (mut dvx, mut dvy, mut dvz) = (0.0f32, 0.0f32, 0.0f32);
+            let (mut dtax, mut dtay, mut dtaz) = (0.0f32, 0.0f32, 0.0f32);
+            let (mut dtbx, mut dtby, mut dtbz) = (0.0f32, 0.0f32, 0.0f32);
+            let (nx, ny, nz) = (w.nx[l], w.ny[l], w.nz[l]);
+            let (t1x, t1y, t1z) = (w.t1x[l], w.t1y[l], w.t1z[l]);
+            let (t2x, t2y, t2z) = (w.t2x[l], w.t2y[l], w.t2z[l]);
+            for p in 0..pts {
+                if w.active_pt[p][l] == 0.0 { continue; }
+                let (ni, t1i, t2i) = (w.n_imp[p][l], w.t1_imp[p][l], w.t2_imp[p][l]);
+                if ni == 0.0 && t1i == 0.0 && t2i == 0.0 { continue; }
+                let px = nx * ni + t1x * t1i + t2x * t2i;
+                let py = ny * ni + t1y * t1i + t2y * t2i;
+                let pz = nz * ni + t1z * t1i + t2z * t2i;
+                dvx += px; dvy += py; dvz += pz;
+                if ma > 0.0 {
+                    let (rx, ry, rz) = (w.rax[p][l], w.ray[p][l], w.raz[p][l]);
+                    dtax += ry * pz - rz * py; dtay += rz * px - rx * pz; dtaz += rx * py - ry * px;
+                }
+                if mb > 0.0 {
+                    let (rx, ry, rz) = (w.rbx[p][l], w.rby[p][l], w.rbz[p][l]);
+                    dtbx += ry * pz - rz * py; dtby += rz * px - rx * pz; dtbz += rx * py - ry * px;
+                }
+            }
+            if dvx == 0.0 && dvy == 0.0 && dvz == 0.0 { continue; }
+            if ma > 0.0 {
+                *view.vx.add(a) -= dvx * ma; *view.vy.add(a) -= dvy * ma; *view.vz.add(a) -= dvz * ma;
+                *view.wx.add(a) -=
+                    *view.ixx.add(a) * dtax + *view.ixy.add(a) * dtay + *view.ixz.add(a) * dtaz;
+                *view.wy.add(a) -=
+                    *view.ixy.add(a) * dtax + *view.iyy.add(a) * dtay + *view.iyz.add(a) * dtaz;
+                *view.wz.add(a) -=
+                    *view.ixz.add(a) * dtax + *view.iyz.add(a) * dtay + *view.izz.add(a) * dtaz;
+            }
+            if mb > 0.0 {
+                *view.vx.add(b) += dvx * mb; *view.vy.add(b) += dvy * mb; *view.vz.add(b) += dvz * mb;
+                *view.wx.add(b) +=
+                    *view.ixx.add(b) * dtbx + *view.ixy.add(b) * dtby + *view.ixz.add(b) * dtbz;
+                *view.wy.add(b) +=
+                    *view.ixy.add(b) * dtbx + *view.iyy.add(b) * dtby + *view.iyz.add(b) * dtbz;
+                *view.wz.add(b) +=
+                    *view.ixz.add(b) * dtbx + *view.iyz.add(b) * dtby + *view.izz.add(b) * dtbz;
+            }
+        }
     }
 }
 
@@ -229,8 +296,7 @@ fn solve_block_8(w: &mut WideManifold8, view: &BodyVelView, params: SoftParams) 
     unsafe {
         for l in 0..8 {
             if !w.active[l] { continue; }
-            let a = w.body_a[l] as usize;
-            let b = w.body_b[l] as usize;
+            let (a, b) = (w.body_a[l] as usize, w.body_b[l] as usize);
             vax[l] = *view.vx.add(a); vay[l] = *view.vy.add(a); vaz[l] = *view.vz.add(a);
             wax[l] = *view.wx.add(a); way[l] = *view.wy.add(a); waz[l] = *view.wz.add(a);
             vbx[l] = *view.vx.add(b); vby[l] = *view.vy.add(b); vbz[l] = *view.vz.add(b);
@@ -256,7 +322,6 @@ fn solve_block_8(w: &mut WideManifold8, view: &BodyVelView, params: SoftParams) 
     let p_ms = F32x8::splat(params.mass_scale);
     let p_ims = F32x8::splat(params.impulse_scale);
     let eps = F32x8::splat(1e-12);
-
     let (mut vax, mut vay, mut vaz) = (F32x8::new(vax), F32x8::new(vay), F32x8::new(vaz));
     let (mut wax, mut way, mut waz) = (F32x8::new(wax), F32x8::new(way), F32x8::new(waz));
     let (mut vbx, mut vby, mut vbz) = (F32x8::new(vbx), F32x8::new(vby), F32x8::new(vbz));
@@ -265,8 +330,7 @@ fn solve_block_8(w: &mut WideManifold8, view: &BodyVelView, params: SoftParams) 
     let (t1x, t1y, t1z) = (F32x8::new(w.t1x), F32x8::new(w.t1y), F32x8::new(w.t1z));
     let (t2x, t2y, t2z) = (F32x8::new(w.t2x), F32x8::new(w.t2y), F32x8::new(w.t2z));
     let fric = F32x8::new(w.friction);
-    let sv1 = F32x8::new(w.sv_t1);
-    let sv2 = F32x8::new(w.sv_t2);
+    let (sv1, sv2) = (F32x8::new(w.sv_t1), F32x8::new(w.sv_t2));
     let (ma, mb) = (F32x8::new(ma), F32x8::new(mb));
     let (aixx, aiyy, aizz) = (F32x8::new(aixx), F32x8::new(aiyy), F32x8::new(aizz));
     let (aixy, aixz, aiyz) = (F32x8::new(aixy), F32x8::new(aixz), F32x8::new(aiyz));
@@ -279,13 +343,17 @@ fn solve_block_8(w: &mut WideManifold8, view: &BodyVelView, params: SoftParams) 
     );
     let (qax, qay, qaz) = (F32x8::new(dqax), F32x8::new(dqay), F32x8::new(dqaz));
     let (qbx, qby, qbz) = (F32x8::new(dqbx), F32x8::new(dqby), F32x8::new(dqbz));
-
     let pts = w.count as usize;
-    // Pass A: solve all normal constraints across the manifold first (balanced support!).
-    for p in 0..pts {
+
+    for pi in 0..pts {
+        let p = if params.rev_pts { pts - 1 - pi } else { pi };
         let mask = F32x8::new(w.active_pt[p]);
-        let (rax, ray, raz) = (F32x8::new(w.rax[p]), F32x8::new(w.ray[p]), F32x8::new(w.raz[p]));
-        let (rbx, rby, rbz) = (F32x8::new(w.rbx[p]), F32x8::new(w.rby[p]), F32x8::new(w.rbz[p]));
+        let (rax, ray, raz) = (
+            F32x8::new(w.rax[p]), F32x8::new(w.ray[p]), F32x8::new(w.raz[p]),
+        );
+        let (rbx, rby, rbz) = (
+            F32x8::new(w.rbx[p]), F32x8::new(w.rby[p]), F32x8::new(w.rbz[p]),
+        );
         let old_n = F32x8::new(w.n_imp[p]);
         let (mut bias, mut ms, mut ims) = (zero, one, zero);
         if params.use_bias {
@@ -307,7 +375,6 @@ fn solve_block_8(w: &mut WideManifold8, view: &BodyVelView, params: SoftParams) 
         let new_n = (old_n + d_imp).max(zero);
         let act_n = (new_n - old_n) * mask;
         w.n_imp[p] = (old_n + act_n).to_array();
-
         let (px, py, pz) = (nx * act_n, ny * act_n, nz * act_n);
         vax -= px * ma; vay -= py * ma; vaz -= pz * ma;
         vbx += px * mb; vby += py * mb; vbz += pz * mb;
@@ -321,8 +388,8 @@ fn solve_block_8(w: &mut WideManifold8, view: &BodyVelView, params: SoftParams) 
         wbz += bixz * tbx + biyz * tby + bizz * tbz;
     }
 
-    // Pass B: solve isotropic tangent friction after all normal impulses are updated.
-    for p in 0..pts {
+    for pi in 0..pts {
+        let p = if params.rev_pts { pts - 1 - pi } else { pi };
         let mask = F32x8::new(w.active_pt[p]);
         let (rax, ray, raz) = (F32x8::new(w.rax[p]), F32x8::new(w.ray[p]), F32x8::new(w.raz[p]));
         let (rbx, rby, rbz) = (F32x8::new(w.rbx[p]), F32x8::new(w.rby[p]), F32x8::new(w.rbz[p]));
@@ -345,7 +412,6 @@ fn solve_block_8(w: &mut WideManifold8, view: &BodyVelView, params: SoftParams) 
         let act_t2 = (new_t2 - old_t2) * mask;
         w.t1_imp[p] = (old_t1 + act_t1).to_array();
         w.t2_imp[p] = (old_t2 + act_t2).to_array();
-
         let fx = t1x * act_t1 + t2x * act_t2;
         let fy = t1y * act_t1 + t2y * act_t2;
         let fz = t1z * act_t1 + t2z * act_t2;
@@ -379,95 +445,6 @@ fn solve_block_8(w: &mut WideManifold8, view: &BodyVelView, params: SoftParams) 
                 *view.vx.add(b) = vbx[l]; *view.vy.add(b) = vby[l]; *view.vz.add(b) = vbz[l];
                 *view.wx.add(b) = wbx[l]; *view.wy.add(b) = wby[l]; *view.wz.add(b) = wbz[l];
             }
-        }
-    }
-}
-
-/// Scalar solver for overflow colour constraints.
-pub fn solve_scalar(c: &mut ContactConstraint, view: &BodyVelView, params: SoftParams) {
-    let (a, b) = (c.a as usize, c.b as usize);
-    unsafe {
-        let (ma, mb) = (*view.inv_m.add(a), *view.inv_m.add(b));
-        let (mut vax, mut vay, mut vaz) = (*view.vx.add(a), *view.vy.add(a), *view.vz.add(a));
-        let (mut wax, mut way, mut waz) = (*view.wx.add(a), *view.wy.add(a), *view.wz.add(a));
-        let (mut vbx, mut vby, mut vbz) = (*view.vx.add(b), *view.vy.add(b), *view.vz.add(b));
-        let (mut wbx, mut wby, mut wbz) = (*view.wx.add(b), *view.wy.add(b), *view.wz.add(b));
-        let (mut bias, mut ms, mut ims) = (0.0f32, 1.0f32, 0.0f32);
-        if params.use_bias {
-            let drx = (*view.dqy.add(b) * c.rbz - *view.dqz.add(b) * c.rby)
-                - (*view.dqy.add(a) * c.raz - *view.dqz.add(a) * c.ray)
-                + (*view.dpx.add(b) - *view.dpx.add(a));
-            let dry = (*view.dqz.add(b) * c.rbx - *view.dqx.add(b) * c.rbz)
-                - (*view.dqz.add(a) * c.rax - *view.dqx.add(a) * c.raz)
-                + (*view.dpy.add(b) - *view.dpy.add(a));
-            let drz = (*view.dqx.add(b) * c.rby - *view.dqy.add(b) * c.rbx)
-                - (*view.dqx.add(a) * c.ray - *view.dqy.add(a) * c.rax)
-                + (*view.dpz.add(b) - *view.dpz.add(a));
-            let sep = c.sep0 + drx * c.nx + dry * c.ny + drz * c.nz;
-            if sep > 0.0 { bias = sep * params.inv_h; }
-            else {
-                bias = ((sep + 0.002).min(0.0) * params.bias_rate).max(-params.max_depen);
-                ms = params.mass_scale;
-                ims = params.impulse_scale;
-            }
-        }
-        let rvx = (vbx + (wby * c.rbz - wbz * c.rby)) - (vax + (way * c.raz - waz * c.ray));
-        let rvy = (vby + (wbz * c.rbx - wbx * c.rbz)) - (vay + (waz * c.rax - wax * c.raz));
-        let rvz = (vbz + (wbx * c.rby - wby * c.rbx)) - (vaz + (wax * c.ray - way * c.rax));
-        let vn = rvx * c.nx + rvy * c.ny + rvz * c.nz;
-        let old_n = c.normal_impulse;
-        c.normal_impulse = (old_n - ms * c.normal_mass * (vn + bias) - ims * old_n).max(0.0);
-        let act_n = c.normal_impulse - old_n;
-        let (px, py, pz) = (c.nx * act_n, c.ny * act_n, c.nz * act_n);
-        if ma > 0.0 {
-            vax -= px * ma; vay -= py * ma; vaz -= pz * ma;
-            let (tx, ty, tz) = (c.ray * pz - c.raz * py, c.raz * px - c.rax * pz, c.rax * py - c.ray * px);
-            wax -= *view.ixx.add(a) * tx + *view.ixy.add(a) * ty + *view.ixz.add(a) * tz;
-            way -= *view.ixy.add(a) * tx + *view.iyy.add(a) * ty + *view.iyz.add(a) * tz;
-            waz -= *view.ixz.add(a) * tx + *view.iyz.add(a) * ty + *view.izz.add(a) * tz;
-        }
-        if mb > 0.0 {
-            vbx += px * mb; vby += py * mb; vbz += pz * mb;
-            let (tx, ty, tz) = (c.rby * pz - c.rbz * py, c.rbz * px - c.rbx * pz, c.rbx * py - c.rby * px);
-            wbx += *view.ixx.add(b) * tx + *view.ixy.add(b) * ty + *view.ixz.add(b) * tz;
-            wby += *view.ixy.add(b) * tx + *view.iyy.add(b) * ty + *view.iyz.add(b) * tz;
-            wbz += *view.ixz.add(b) * tx + *view.iyz.add(b) * ty + *view.izz.add(b) * tz;
-        }
-        let rvx = (vbx + (wby * c.rbz - wbz * c.rby)) - (vax + (way * c.raz - waz * c.ray));
-        let rvy = (vby + (wbz * c.rbx - wbx * c.rbz)) - (vay + (waz * c.rax - wax * c.raz));
-        let rvz = (vbz + (wbx * c.rby - wby * c.rbx)) - (vaz + (wax * c.ray - way * c.rax));
-        let vt1 = rvx * c.t1x + rvy * c.t1y + rvz * c.t1z + c.sv_t1;
-        let vt2 = rvx * c.t2x + rvy * c.t2y + rvz * c.t2z + c.sv_t2;
-        let max_f = c.friction * c.normal_impulse;
-        let mut nt1 = c.t1_impulse - c.t1_mass * vt1;
-        let mut nt2 = c.t2_impulse - c.t2_mass * vt2;
-        let len2 = nt1 * nt1 + nt2 * nt2;
-        if len2 > max_f * max_f {
-            let s = max_f / len2.sqrt().max(1e-12);
-            nt1 *= s; nt2 *= s;
-        }
-        let (at1, at2) = (nt1 - c.t1_impulse, nt2 - c.t2_impulse);
-        c.t1_impulse = nt1; c.t2_impulse = nt2;
-        let (fx, fy, fz) = (
-            c.t1x * at1 + c.t2x * at2, c.t1y * at1 + c.t2y * at2, c.t1z * at1 + c.t2z * at2,
-        );
-        if ma > 0.0 {
-            vax -= fx * ma; vay -= fy * ma; vaz -= fz * ma;
-            let (tx, ty, tz) = (c.ray * fz - c.raz * fy, c.raz * fx - c.rax * fz, c.rax * fy - c.ray * fx);
-            wax -= *view.ixx.add(a) * tx + *view.ixy.add(a) * ty + *view.ixz.add(a) * tz;
-            way -= *view.ixy.add(a) * tx + *view.iyy.add(a) * ty + *view.iyz.add(a) * tz;
-            waz -= *view.ixz.add(a) * tx + *view.iyz.add(a) * ty + *view.izz.add(a) * tz;
-            *view.vx.add(a) = vax; *view.vy.add(a) = vay; *view.vz.add(a) = vaz;
-            *view.wx.add(a) = wax; *view.wy.add(a) = way; *view.wz.add(a) = waz;
-        }
-        if mb > 0.0 {
-            vbx += fx * mb; vby += fy * mb; vbz += fz * mb;
-            let (tx, ty, tz) = (c.rby * fz - c.rbz * fy, c.rbz * fx - c.rbx * fz, c.rbx * fy - c.rby * fx);
-            wbx += *view.ixx.add(b) * tx + *view.ixy.add(b) * ty + *view.ixz.add(b) * tz;
-            wby += *view.ixy.add(b) * tx + *view.iyy.add(b) * ty + *view.iyz.add(b) * tz;
-            wbz += *view.ixz.add(b) * tx + *view.iyz.add(b) * ty + *view.izz.add(b) * tz;
-            *view.vx.add(b) = vbx; *view.vy.add(b) = vby; *view.vz.add(b) = vbz;
-            *view.wx.add(b) = wbx; *view.wy.add(b) = wby; *view.wz.add(b) = wbz;
         }
     }
 }

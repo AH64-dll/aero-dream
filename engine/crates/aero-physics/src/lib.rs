@@ -19,6 +19,8 @@ pub mod body;
 pub mod buoyancy;
 pub mod character;
 pub mod collide;
+mod collide_extra;
+mod collide_mesh;
 pub mod color;
 pub mod explosion;
 pub mod fracture;
@@ -27,19 +29,29 @@ pub mod heightfield;
 pub mod hull;
 pub mod island;
 pub mod joint;
+mod joint_ball;
+mod joint_solve;
 pub mod mass;
 pub mod pbd;
 pub mod queries;
+mod queries_geom;
 pub mod ragdoll;
+pub mod sap;
 pub mod shape;
 pub mod snapshot;
+mod snapshot_shape;
 pub mod softbody;
+mod solver_scalar;
 pub mod solver_wide;
 pub mod tree;
+mod tree_rebuild;
 pub mod trimesh;
 pub mod types;
 pub mod vehicle;
 pub mod world;
+mod world_pairs;
+mod world_solve;
+mod world_step;
 
 pub use body::BodyDesc;
 pub use buoyancy::{apply_buoyancy, WaterVolume};
@@ -57,13 +69,17 @@ pub use shape::{CompoundChild, Shape};
 pub use softbody::{SoftBody, TetCell};
 pub use types::{
     BodyId, BodyKind, ContactEvent, ContactEventKind, JointId, Material, PhysicsError,
-    QueryFilter, ShapeId, WorldSettings,
+    QueryFilter, ShapeId, StepTimings, WorldSettings,
 };
 pub use vehicle::{Drivetrain, Vehicle, VehicleInput, WheelDesc, WheelState};
 pub use world::World;
 
 #[cfg(test)]
 mod tests_extras;
+#[cfg(test)]
+mod tests_more;
+#[cfg(test)]
+mod tests_shapes;
 #[cfg(test)]
 mod tests_truth;
 

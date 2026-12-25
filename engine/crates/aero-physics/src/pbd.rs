@@ -103,7 +103,9 @@ impl PbdSystem {
         let idx = |c: usize, r: usize| r * cols + c;
         let mut add = |a: usize, b: usize, comp: f32, tr: f32| {
             let rest = (positions[b] - positions[a]).length().max(1e-4);
-            links.push(DistanceLink { a, b, rest_length: rest, compliance: comp, tear_ratio: tr, torn: false });
+            links.push(DistanceLink {
+                a, b, rest_length: rest, compliance: comp, tear_ratio: tr, torn: false,
+            });
         };
         for r in 0..rows {
             for c in 0..cols {

@@ -114,22 +114,47 @@ impl DynamicTree2D {
         }
     }
 
-    pub fn query_ray(&self, origin: Vec2, dir: Vec2, mut max_t: f32, visit: &mut dyn FnMut(u32) -> f32) {
+    pub fn query_ray(
+        &self, origin: Vec2, dir: Vec2, mut max_t: f32, visit: &mut dyn FnMut(u32) -> f32,
+    ) {
         if self.root == NULL_NODE { return; }
-        let mut stack = [0u32; 128];
+        let inv = Vec2::new(
+            if dir.x.abs() < 1e-10 { 0.0 } else { 1.0 / dir.x },
+            if dir.y.abs() < 1e-10 { 0.0 } else { 1.0 / dir.y },
+        );
+        let Some(root_t) = self.nodes[self.root as usize].bounds.ray_hit_inv(origin, inv, max_t)
+        else { return };
+        let mut stack = [(0u32, 0.0f32); 128];
         let mut sp = 1usize;
-        stack[0] = self.root;
+        stack[0] = (self.root, root_t);
         while sp > 0 {
             sp -= 1;
-            let n = &self.nodes[stack[sp] as usize];
-            if n.bounds.ray_hit(origin, dir, max_t).is_none() { continue; }
+            let (nid, enter_t) = stack[sp];
+            if enter_t > max_t { continue; }
+            let n = &self.nodes[nid as usize];
             if n.height == 0 {
                 let next = visit(n.user);
                 if next < max_t { max_t = next; }
             } else if sp + 2 <= stack.len() {
-                stack[sp] = n.c1;
-                stack[sp + 1] = n.c2;
-                sp += 2;
+                let (c1, c2) = (n.c1, n.c2);
+                let t1 = self.nodes[c1 as usize].bounds.ray_hit_inv(origin, inv, max_t);
+                let t2 = self.nodes[c2 as usize].bounds.ray_hit_inv(origin, inv, max_t);
+                // Push farther child first so nearer child pops first and shrinks `max_t`.
+                match (t1, t2) {
+                    (Some(a), Some(b)) => {
+                        if a <= b {
+                            stack[sp] = (c2, b);
+                            stack[sp + 1] = (c1, a);
+                        } else {
+                            stack[sp] = (c1, a);
+                            stack[sp + 1] = (c2, b);
+                        }
+                        sp += 2;
+                    }
+                    (Some(a), None) => { stack[sp] = (c1, a); sp += 1; }
+                    (None, Some(b)) => { stack[sp] = (c2, b); sp += 1; }
+                    (None, None) => {}
+                }
             }
         }
     }
@@ -183,9 +208,17 @@ impl DynamicTree2D {
         if leaf == self.root { self.root = NULL_NODE; return; }
         let p = self.nodes[leaf as usize].parent;
         let g = self.nodes[p as usize].parent;
-        let sib = if self.nodes[p as usize].c1 == leaf { self.nodes[p as usize].c2 } else { self.nodes[p as usize].c1 };
+        let sib = if self.nodes[p as usize].c1 == leaf {
+            self.nodes[p as usize].c2
+        } else {
+            self.nodes[p as usize].c1
+        };
         if g != NULL_NODE {
-            if self.nodes[g as usize].c1 == p { self.nodes[g as usize].c1 = sib; } else { self.nodes[g as usize].c2 = sib; }
+            if self.nodes[g as usize].c1 == p {
+                self.nodes[g as usize].c1 = sib;
+            } else {
+                self.nodes[g as usize].c2 = sib;
+            }
             self.nodes[sib as usize].parent = g;
             self.release(p);
             self.refit(g);
@@ -210,7 +243,8 @@ impl DynamicTree2D {
             let h1 = self.nodes[c1 as usize].height;
             let h2 = self.nodes[c2 as usize].height;
             self.nodes[idx as usize].height = 1 + if h1 > h2 { h1 } else { h2 };
-            self.nodes[idx as usize].bounds = self.nodes[c1 as usize].bounds.join(self.nodes[c2 as usize].bounds);
+            self.nodes[idx as usize].bounds =
+                self.nodes[c1 as usize].bounds.join(self.nodes[c2 as usize].bounds);
             idx = self.nodes[idx as usize].parent;
         }
     }
@@ -228,7 +262,11 @@ impl DynamicTree2D {
         } else {
             self.root = high;
         }
-        let (keep, down) = if self.nodes[hf as usize].height > self.nodes[hg as usize].height { (hf, hg) } else { (hg, hf) };
+        let (keep, down) = if self.nodes[hf as usize].height > self.nodes[hg as usize].height {
+            (hf, hg)
+        } else {
+            (hg, hf)
+        };
         self.nodes[high as usize].c2 = keep;
         self.nodes[keep as usize].parent = high;
         if right_heavy { self.nodes[ia as usize].c2 = down; } else { self.nodes[ia as usize].c1 = down; }
@@ -236,7 +274,8 @@ impl DynamicTree2D {
         let (ac1, ac2) = (self.nodes[ia as usize].c1, self.nodes[ia as usize].c2);
         let (ah1, ah2) = (self.nodes[ac1 as usize].height, self.nodes[ac2 as usize].height);
         self.nodes[ia as usize].height = 1 + if ah1 > ah2 { ah1 } else { ah2 };
-        self.nodes[ia as usize].bounds = self.nodes[ac1 as usize].bounds.join(self.nodes[ac2 as usize].bounds);
+        self.nodes[ia as usize].bounds =
+            self.nodes[ac1 as usize].bounds.join(self.nodes[ac2 as usize].bounds);
         high
     }
 }

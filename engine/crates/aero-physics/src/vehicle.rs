@@ -258,13 +258,21 @@ impl Vehicle {
             let v_lat = rel_v.dot(w_right);
 
             // Simplified Pacejka-style slip response saturated by load * grip.
-            let lat_grip = if input.handbrake && w.handbrake { w.grip_lateral * 0.25 } else { w.grip_lateral };
+            let lat_grip = if input.handbrake && w.handbrake {
+                w.grip_lateral * 0.25
+            } else {
+                w.grip_lateral
+            };
             let max_lat = f_susp * lat_grip;
             let f_lat = (-v_lat * chassis_mass * 2.5).clamp(-max_lat, max_lat);
 
             let mut f_long = if w.driven { driven_share / w.radius.max(0.05) } else { 0.0 };
             if brake > 0.0 || (input.handbrake && w.handbrake) {
-                let bf = if input.handbrake && w.handbrake { self.max_brake_force } else { self.max_brake_force * brake };
+                let bf = if input.handbrake && w.handbrake {
+                    self.max_brake_force
+                } else {
+                    self.max_brake_force * brake
+                };
                 let sign = if v_long >= 0.0 { -1.0 } else { 1.0 };
                 let max_stop = (v_long.abs() * chassis_mass) / (dt * n_wheels as f32).max(1e-4);
                 f_long += sign * bf.min(max_stop);

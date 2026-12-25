@@ -104,7 +104,9 @@ impl PlatformerController2D {
                 coyote_ready: self.can_jump(), jump_consumed: false,
             };
         }
-        if self.drop_through_timer > 0.0 { self.drop_through_timer = (self.drop_through_timer - dt).max(0.0); }
+        if self.drop_through_timer > 0.0 {
+            self.drop_through_timer = (self.drop_through_timer - dt).max(0.0);
+        }
         if self.jump_buffer_timer > 0.0 { self.jump_buffer_timer = (self.jump_buffer_timer - dt).max(0.0); }
 
         // Carry along with moving platform.
@@ -171,7 +173,9 @@ impl PlatformerController2D {
             let skin_t = (self.settings.skin / len).min(hit.t);
             let mt = (hit.t - skin_t).max(0.0);
             self.position += rem * mt;
-            if world.bodies.is_valid(hit.body) && world.bodies.kind[hit.body.index as usize] == BodyKind2D::Dynamic as u8 {
+            if world.bodies.is_valid(hit.body)
+                && world.bodies.kind[hit.body.index as usize] == BodyKind2D::Dynamic as u8
+            {
                 world.apply_impulse(hit.body, -hit.normal * (self.settings.push_strength * dt));
             }
             if hit.normal.y >= min_up && desired_vel.y <= 0.1 {
@@ -184,7 +188,9 @@ impl PlatformerController2D {
             if vd < 0.0 { desired_vel -= hit.normal * vd; }
         }
 
-        if !hit_ground && self.grounded && !jump_consumed && desired_vel.y <= 0.1 && self.settings.ground_snap > 0.0 {
+        if !hit_ground && self.grounded && !jump_consumed
+            && desired_vel.y <= 0.1 && self.settings.ground_snap > 0.0
+        {
             let snap = Vec2::new(0.0, -self.settings.ground_snap);
             if let Some(sh_hit) = world.shape_cast(&sh, self.position, 0.0, snap, &filter) {
                 if sh_hit.normal.y >= min_up {

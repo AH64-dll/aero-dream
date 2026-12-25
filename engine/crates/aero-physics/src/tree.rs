@@ -1,33 +1,111 @@
-//! Dynamic AABB tree with fat boxes, incremental rotation, and partial subtree rebuilds.
+//! Compact 32-byte dynamic AABB tree with cold metadata, fat boxes, and near-first rays.
 
 use crate::types::fmax;
 use aero_math::{Aabb, Ray, Vec3};
 
 pub const NULL_NODE: u32 = u32::MAX;
 
-/// Margin added around moving objects so small steps avoid tree removal/reinsertion.
-const FAT_MARGIN: f32 = 0.08;
-const FAT_DISPLACEMENT_MULT: f32 = 2.0;
+/// Margin around proxies so small steps avoid remove/reinsert churn.
+const FAT_MARGIN: f32 = 0.14;
+const FAT_DISPLACEMENT_MULT: f32 = 3.0;
 
-#[derive(Clone, Debug)]
-struct TreeNode {
-    bounds: Aabb,
-    user: u32,
-    parent: u32,
-    child1: u32,
-    child2: u32,
-    height: i32,
+/// Cache-friendly 32-byte node storing only hot traversal data.
+/// Leaves set `c2 == NULL_NODE` and store the user body index in `c1`.
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+pub(crate) struct TreeNode {
+    pub(crate) min_x: f32,
+    pub(crate) min_y: f32,
+    pub(crate) min_z: f32,
+    pub(crate) c1: u32,
+    pub(crate) max_x: f32,
+    pub(crate) max_y: f32,
+    pub(crate) max_z: f32,
+    pub(crate) c2: u32,
+}
+
+impl TreeNode {
+    #[inline]
+    fn empty() -> Self {
+        Self {
+            min_x: 0.0, min_y: 0.0, min_z: 0.0, c1: NULL_NODE,
+            max_x: 0.0, max_y: 0.0, max_z: 0.0, c2: NULL_NODE,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn bounds(&self) -> Aabb {
+        Aabb {
+            min: Vec3::new(self.min_x, self.min_y, self.min_z),
+            max: Vec3::new(self.max_x, self.max_y, self.max_z),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn set_bounds(&mut self, bb: Aabb) {
+        self.min_x = bb.min.x; self.min_y = bb.min.y; self.min_z = bb.min.z;
+        self.max_x = bb.max.x; self.max_y = bb.max.y; self.max_z = bb.max.z;
+    }
+
+    #[inline]
+    pub(crate) fn is_leaf(&self) -> bool {
+        self.c2 == NULL_NODE
+    }
+
+    #[inline]
+    fn overlaps(&self, q: &Aabb) -> bool {
+        self.min_x <= q.max.x && self.max_x >= q.min.x
+            && self.min_y <= q.max.y && self.max_y >= q.min.y
+            && self.min_z <= q.max.z && self.max_z >= q.min.z
+    }
+
+    /// Branchless slab hit test using precomputed inverse direction and `-origin * inv_dir`.
+    #[inline(always)]
+    fn hit_fma(&self, ix: f32, iy: f32, iz: f32, oox: f32, ooy: f32, ooz: f32, max_t: f32) -> f32 {
+        let tx1 = self.min_x * ix + oox;
+        let tx2 = self.max_x * ix + oox;
+        let mut tmin = tx1.min(tx2).max(0.0);
+        let mut tmax = tx1.max(tx2).min(max_t);
+        let ty1 = self.min_y * iy + ooy;
+        let ty2 = self.max_y * iy + ooy;
+        tmin = tmin.max(ty1.min(ty2));
+        tmax = tmax.min(ty1.max(ty2));
+        let tz1 = self.min_z * iz + ooz;
+        let tz2 = self.max_z * iz + ooz;
+        tmin = tmin.max(tz1.min(tz2));
+        tmax = tmax.min(tz1.max(tz2));
+        if tmax >= tmin { tmin } else { f32::INFINITY }
+    }
+}
+
+/// Cold topology fields separated from `TreeNode` so queries stay within L1/L2 cache.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NodeMeta {
+    pub(crate) parent: u32,
+    pub(crate) height: i32,
     moved: bool,
+}
+
+/// Computes a safe reciprocal avoiding `NaN` from `0.0 * inf` on axis-aligned rays.
+#[inline(always)]
+pub(crate) fn safe_inv_dir(d: f32) -> f32 {
+    let denom = if d.abs() > 1e-20 { d } else { 1e-20_f32.copysign(d) };
+    1.0 / denom
 }
 
 /// SAH-guided dynamic BVH storing user `u32` body indices in its leaves.
 #[derive(Clone, Debug)]
 pub struct DynamicTree {
-    nodes: Vec<TreeNode>,
-    root: u32,
+    pub(crate) nodes: Vec<TreeNode>,
+    pub(crate) meta: Vec<NodeMeta>,
+    pub(crate) root: u32,
     free_list: u32,
     node_count: usize,
     pub rebuild_cursor: u32,
+    // Reusable scratch buffers for zero-alloc incremental subtree rebuilds.
+    pub(crate) rebuild_leaves: Vec<u32>,
+    pub(crate) rebuild_internals: Vec<u32>,
+    pub(crate) rebuild_stack: Vec<u32>,
 }
 
 impl Default for DynamicTree {
@@ -40,15 +118,20 @@ impl DynamicTree {
     pub fn new() -> Self {
         Self {
             nodes: Vec::new(),
+            meta: Vec::new(),
             root: NULL_NODE,
             free_list: NULL_NODE,
             node_count: 0,
             rebuild_cursor: 0,
+            rebuild_leaves: Vec::new(),
+            rebuild_internals: Vec::new(),
+            rebuild_stack: Vec::new(),
         }
     }
 
     pub fn clear(&mut self) {
         self.nodes.clear();
+        self.meta.clear();
         self.root = NULL_NODE;
         self.free_list = NULL_NODE;
         self.node_count = 0;
@@ -63,54 +146,44 @@ impl DynamicTree {
         self.node_count == 0
     }
 
-    fn alloc_node(&mut self) -> u32 {
+    pub(crate) fn alloc_node(&mut self) -> u32 {
         if self.free_list == NULL_NODE {
             let id = self.nodes.len() as u32;
-            self.nodes.push(TreeNode {
-                bounds: Aabb::EMPTY,
-                user: NULL_NODE,
-                parent: NULL_NODE,
-                child1: NULL_NODE,
-                child2: NULL_NODE,
-                height: -1,
-                moved: false,
-            });
+            self.nodes.push(TreeNode::empty());
+            self.meta.push(NodeMeta { parent: NULL_NODE, height: -1, moved: false });
             return id;
         }
         let id = self.free_list;
-        self.free_list = self.nodes[id as usize].parent;
-        let n = &mut self.nodes[id as usize];
-        n.parent = NULL_NODE;
-        n.child1 = NULL_NODE;
-        n.child2 = NULL_NODE;
-        n.height = 0;
-        n.moved = false;
+        self.free_list = self.meta[id as usize].parent;
+        self.nodes[id as usize] = TreeNode::empty();
+        self.meta[id as usize] = NodeMeta { parent: NULL_NODE, height: 0, moved: false };
         id
     }
 
-    fn free_node(&mut self, id: u32) {
-        let n = &mut self.nodes[id as usize];
-        n.parent = self.free_list;
-        n.height = -1;
-        n.user = NULL_NODE;
-        n.moved = false;
+    pub(crate) fn free_node(&mut self, id: u32) {
+        self.meta[id as usize].parent = self.free_list;
+        self.meta[id as usize].height = -1;
+        self.meta[id as usize].moved = false;
+        self.nodes[id as usize].c1 = NULL_NODE;
+        self.nodes[id as usize].c2 = NULL_NODE;
         self.free_list = id;
     }
 
     /// Inserts a leaf with fat margin around `tight` and returns its proxy handle.
     pub fn insert(&mut self, tight: Aabb, user: u32) -> u32 {
         let id = self.alloc_node();
-        self.nodes[id as usize].bounds = tight.grow(FAT_MARGIN);
-        self.nodes[id as usize].user = user;
-        self.nodes[id as usize].height = 0;
-        self.nodes[id as usize].moved = true;
+        self.nodes[id as usize].set_bounds(tight.grow(FAT_MARGIN));
+        self.nodes[id as usize].c1 = user;
+        self.nodes[id as usize].c2 = NULL_NODE;
+        self.meta[id as usize].height = 0;
+        self.meta[id as usize].moved = true;
         self.insert_leaf(id);
         self.node_count += 1;
         id
     }
 
     pub fn remove(&mut self, proxy: u32) {
-        if proxy as usize >= self.nodes.len() || self.nodes[proxy as usize].height != 0 {
+        if proxy as usize >= self.nodes.len() || self.meta[proxy as usize].height != 0 {
             return;
         }
         self.remove_leaf(proxy);
@@ -118,46 +191,38 @@ impl DynamicTree {
         self.node_count = self.node_count.saturating_sub(1);
     }
 
-    /// Updates a proxy if `tight` leaves its fat box or shrank drastically. Returns true if moved.
+    /// Updates a proxy only if `tight` leaves its fat box or bloated past 4x margin.
     pub fn update(&mut self, proxy: u32, tight: Aabb, displacement: Vec3) -> bool {
-        if proxy as usize >= self.nodes.len() || self.nodes[proxy as usize].height != 0 {
+        if proxy as usize >= self.nodes.len() || self.meta[proxy as usize].height != 0 {
             return false;
         }
-        let fat = expand_fat(tight, displacement);
-        let cur = self.nodes[proxy as usize].bounds;
-        if cur.min.x <= tight.min.x && cur.min.y <= tight.min.y && cur.min.z <= tight.min.z
-            && cur.max.x >= tight.max.x && cur.max.y >= tight.max.y && cur.max.z >= tight.max.z
+        let n = self.nodes[proxy as usize];
+        if n.min_x <= tight.min.x && n.min_y <= tight.min.y && n.min_z <= tight.min.z
+            && n.max_x >= tight.max.x && n.max_y >= tight.max.y && n.max_z >= tight.max.z
         {
-            // Keep fat box unless it became excessively bloated (> 4x fat box).
+            let fat = expand_fat(tight, displacement);
             let huge = fat.grow(FAT_MARGIN * 4.0);
-            if huge.min.x <= cur.min.x && huge.min.y <= cur.min.y && huge.min.z <= cur.min.z
-                && huge.max.x >= cur.max.x && huge.max.y >= cur.max.y && huge.max.z >= cur.max.z
+            if huge.min.x <= n.min_x && huge.min.y <= n.min_y && huge.min.z <= n.min_z
+                && huge.max.x >= n.max_x && huge.max.y >= n.max_y && huge.max.z >= n.max_z
             {
                 return false;
             }
+            self.remove_leaf(proxy);
+            self.nodes[proxy as usize].set_bounds(fat);
+            self.meta[proxy as usize].moved = true;
+            self.insert_leaf(proxy);
+            return true;
         }
+        let fat = expand_fat(tight, displacement);
         self.remove_leaf(proxy);
-        self.nodes[proxy as usize].bounds = fat;
-        self.nodes[proxy as usize].moved = true;
+        self.nodes[proxy as usize].set_bounds(fat);
+        self.meta[proxy as usize].moved = true;
         self.insert_leaf(proxy);
         true
     }
 
-    /// Refits leaf bounds in place without changing topology (call before `repair_moved` if desired).
     pub fn fat_bounds(&self, proxy: u32) -> Aabb {
-        self.nodes[proxy as usize].bounds
-    }
-
-    pub fn take_moved(&mut self, proxy: u32) -> bool {
-        let m = self.nodes[proxy as usize].moved;
-        self.nodes[proxy as usize].moved = false;
-        m
-    }
-
-    pub fn mark_moved(&mut self, proxy: u32) {
-        if (proxy as usize) < self.nodes.len() {
-            self.nodes[proxy as usize].moved = true;
-        }
+        self.nodes[proxy as usize].bounds()
     }
 
     /// Calls `visit(user)` for every leaf overlapping `query`.
@@ -171,195 +236,119 @@ impl DynamicTree {
         while sp > 0 {
             sp -= 1;
             let n = &self.nodes[stack[sp] as usize];
-            if !n.bounds.overlaps(query) {
+            if !n.overlaps(query) {
                 continue;
             }
-            if n.height == 0 {
-                visit(n.user);
+            if n.is_leaf() {
+                visit(n.c1);
             } else if sp + 2 <= stack.len() {
-                stack[sp] = n.child1;
-                stack[sp + 1] = n.child2;
+                stack[sp] = n.c1;
+                stack[sp + 1] = n.c2;
                 sp += 2;
             }
         }
     }
 
-    /// Calls `visit(user, enter_t)` for every leaf hit by `ray` within `max_t`.
-    /// Returning a smaller `f32` narrows `max_t` for early pruning.
-    pub fn query_ray(&self, ray: &Ray, mut max_t: f32, visit: &mut dyn FnMut(u32, f32) -> f32) {
+    /// Traverses the BVH near-child-first keeping the closer child in registers.
+    #[inline]
+    pub fn query_ray<F>(&self, ray: &Ray, mut max_t: f32, mut visit: F)
+    where
+        F: FnMut(u32, f32) -> f32,
+    {
         if self.root == NULL_NODE {
             return;
         }
-        let mut stack = [0u32; 128];
-        let mut sp = 1usize;
-        stack[0] = self.root;
-        while sp > 0 {
-            sp -= 1;
-            let n = &self.nodes[stack[sp] as usize];
-            let Some(t) = n.bounds.hit(ray, max_t) else { continue };
-            if n.height == 0 {
-                let next_max = visit(n.user, t);
-                if next_max < max_t {
-                    max_t = next_max;
-                }
-            } else if sp + 2 <= stack.len() {
-                stack[sp] = n.child1;
-                stack[sp + 1] = n.child2;
-                sp += 2;
-            }
-        }
-    }
-
-    /// Incrementally rebuilds a bounded subtree slice to preserve SAH quality over time.
-    pub fn rebuild_incremental(&mut self, budget: usize) {
-        if self.root == NULL_NODE || self.nodes.len() < 8 || budget == 0 {
+        let ix = safe_inv_dir(ray.direction.x);
+        let iy = safe_inv_dir(ray.direction.y);
+        let iz = safe_inv_dir(ray.direction.z);
+        let oox = -ray.origin.x * ix;
+        let ooy = -ray.origin.y * iy;
+        let ooz = -ray.origin.z * iz;
+        let nodes = &self.nodes;
+        let mut idx = self.root;
+        let mut enter_t = nodes[idx as usize].hit_fma(ix, iy, iz, oox, ooy, ooz, max_t);
+        if enter_t > max_t {
             return;
         }
-        let len = self.nodes.len() as u32;
-        let mut visited = 0usize;
-        let mut leaves = Vec::new();
-        while visited < budget {
-            let idx = self.rebuild_cursor % len;
-            self.rebuild_cursor = self.rebuild_cursor.wrapping_add(1);
-            visited += 1;
-            let n = &self.nodes[idx as usize];
-            if n.height >= 2 && n.height <= 6 {
-                leaves.clear();
-                self.collect_subtree_leaves(idx, &mut leaves);
-                if leaves.len() >= 4 && leaves.len() <= 64 {
-                    self.rebuild_subtree(idx, &mut leaves);
+        let mut stack = [(0u32, 0.0f32); 128];
+        let mut sp = 0usize;
+        loop {
+            if enter_t <= max_t {
+                let n = &nodes[idx as usize];
+                if n.is_leaf() {
+                    let next_max = visit(n.c1, enter_t);
+                    if next_max < max_t {
+                        max_t = next_max;
+                    }
+                } else {
+                    let (c1, c2) = (n.c1, n.c2);
+                    let t1 = nodes[c1 as usize].hit_fma(ix, iy, iz, oox, ooy, ooz, max_t);
+                    let t2 = nodes[c2 as usize].hit_fma(ix, iy, iz, oox, ooy, ooz, max_t);
+                    if t1 <= max_t && t2 <= max_t {
+                        if t1 < t2 {
+                            if sp < stack.len() { stack[sp] = (c2, t2); sp += 1; }
+                            idx = c1; enter_t = t1;
+                            continue;
+                        }
+                        if sp < stack.len() { stack[sp] = (c1, t1); sp += 1; }
+                        idx = c2; enter_t = t2;
+                        continue;
+                    } else if t1 <= max_t {
+                        idx = c1; enter_t = t1;
+                        continue;
+                    } else if t2 <= max_t {
+                        idx = c2; enter_t = t2;
+                        continue;
+                    }
                 }
-                break;
             }
-        }
-    }
-
-    fn collect_subtree_leaves(&self, node: u32, out: &mut Vec<u32>) {
-        let mut stack = [0u32; 128];
-        let mut sp = 1usize;
-        stack[0] = node;
-        while sp > 0 {
+            if sp == 0 { break; }
             sp -= 1;
-            let cur = stack[sp];
-            let n = &self.nodes[cur as usize];
-            if n.height == 0 {
-                out.push(cur);
-            } else if sp + 2 <= stack.len() {
-                stack[sp] = n.child1;
-                stack[sp + 1] = n.child2;
-                sp += 2;
-            }
+            let next = stack[sp];
+            idx = next.0;
+            enter_t = next.1;
         }
     }
 
-    fn rebuild_subtree(&mut self, root_sub: u32, leaves: &mut [u32]) {
-        let parent = self.nodes[root_sub as usize].parent;
-        let was_c1 = if parent != NULL_NODE {
-            self.nodes[parent as usize].child1 == root_sub
-        } else {
-            false
-        };
-        // Detach and collect internal nodes belonging to this subtree.
-        let mut internals = Vec::new();
-        let mut stack = vec![root_sub];
-        while let Some(cur) = stack.pop() {
-            if self.nodes[cur as usize].height > 0 {
-                internals.push(cur);
-                stack.push(self.nodes[cur as usize].child1);
-                stack.push(self.nodes[cur as usize].child2);
-            }
-        }
-        // Sort deterministically by centroid on longest axis for quick median SAH split.
-        let new_sub = self.build_from_leaves(leaves, &mut internals);
-        self.nodes[new_sub as usize].parent = parent;
-        if parent == NULL_NODE {
-            self.root = new_sub;
-        } else if was_c1 {
-            self.nodes[parent as usize].child1 = new_sub;
-        } else {
-            self.nodes[parent as usize].child2 = new_sub;
-        }
-        for unused in internals {
-            self.free_node(unused);
-        }
-        self.refit_ancestors(parent);
-    }
-
-    fn build_from_leaves(&mut self, leaves: &mut [u32], internals: &mut Vec<u32>) -> u32 {
-        if leaves.len() == 1 {
-            return leaves[0];
-        }
-        let mut bb = Aabb::EMPTY;
-        for &l in leaves.iter() {
-            bb = bb.join(self.nodes[l as usize].bounds);
-        }
-        let ext = bb.max - bb.min;
-        let axis = if ext.x >= ext.y && ext.x >= ext.z { 0 } else if ext.y >= ext.z { 1 } else { 2 };
-        let nodes = &self.nodes;
-        leaves.sort_unstable_by(|&a, &b| {
-            let ca = nodes[a as usize].bounds.center()[axis];
-            let cb = nodes[b as usize].bounds.center()[axis];
-            ca.total_cmp(&cb).then_with(|| a.cmp(&b))
-        });
-        let mid = leaves.len() / 2;
-        let (left_slice, right_slice) = leaves.split_at_mut(mid);
-        let c1 = self.build_from_leaves(left_slice, internals);
-        let c2 = self.build_from_leaves(right_slice, internals);
-        let id = internals.pop().unwrap_or_else(|| self.alloc_node());
-        let b1 = self.nodes[c1 as usize].bounds;
-        let b2 = self.nodes[c2 as usize].bounds;
-        let h1 = self.nodes[c1 as usize].height;
-        let h2 = self.nodes[c2 as usize].height;
-        self.nodes[id as usize].bounds = b1.join(b2);
-        self.nodes[id as usize].child1 = c1;
-        self.nodes[id as usize].child2 = c2;
-        self.nodes[id as usize].height = 1 + if h1 > h2 { h1 } else { h2 };
-        self.nodes[id as usize].user = NULL_NODE;
-        self.nodes[c1 as usize].parent = id;
-        self.nodes[c2 as usize].parent = id;
-        id
-    }
 
     fn insert_leaf(&mut self, leaf: u32) {
         if self.root == NULL_NODE {
             self.root = leaf;
-            self.nodes[leaf as usize].parent = NULL_NODE;
+            self.meta[leaf as usize].parent = NULL_NODE;
             return;
         }
-        let leaf_bb = self.nodes[leaf as usize].bounds;
+        let leaf_bb = self.nodes[leaf as usize].bounds();
         let mut idx = self.root;
-        while self.nodes[idx as usize].height > 0 {
-            let n = &self.nodes[idx as usize];
-            let c1 = n.child1;
-            let c2 = n.child2;
-            let area = n.bounds.area();
-            let combined_area = n.bounds.join(leaf_bb).area();
+        while self.meta[idx as usize].height > 0 {
+            let n = self.nodes[idx as usize];
+            let bb = n.bounds();
+            let area = bb.area();
+            let combined_area = bb.join(leaf_bb).area();
             let cost = 2.0 * combined_area;
             let inherit_cost = 2.0 * (combined_area - area);
-
-            let cost1 = self.child_insert_cost(c1, leaf_bb, inherit_cost);
-            let cost2 = self.child_insert_cost(c2, leaf_bb, inherit_cost);
+            let cost1 = self.child_insert_cost(n.c1, leaf_bb, inherit_cost);
+            let cost2 = self.child_insert_cost(n.c2, leaf_bb, inherit_cost);
             if cost < cost1 && cost < cost2 {
                 break;
             }
-            idx = if cost1 < cost2 { c1 } else { c2 };
+            idx = if cost1 < cost2 { n.c1 } else { n.c2 };
         }
         let sibling = idx;
-        let old_parent = self.nodes[sibling as usize].parent;
+        let old_parent = self.meta[sibling as usize].parent;
         let new_parent = self.alloc_node();
-        self.nodes[new_parent as usize].parent = old_parent;
-        self.nodes[new_parent as usize].bounds = leaf_bb.join(self.nodes[sibling as usize].bounds);
-        self.nodes[new_parent as usize].height = self.nodes[sibling as usize].height + 1;
-        self.nodes[new_parent as usize].child1 = sibling;
-        self.nodes[new_parent as usize].child2 = leaf;
-        self.nodes[sibling as usize].parent = new_parent;
-        self.nodes[leaf as usize].parent = new_parent;
-
+        self.meta[new_parent as usize].parent = old_parent;
+        let sib_bb = self.nodes[sibling as usize].bounds();
+        self.nodes[new_parent as usize].set_bounds(leaf_bb.join(sib_bb));
+        self.meta[new_parent as usize].height = self.meta[sibling as usize].height + 1;
+        self.nodes[new_parent as usize].c1 = sibling;
+        self.nodes[new_parent as usize].c2 = leaf;
+        self.meta[sibling as usize].parent = new_parent;
+        self.meta[leaf as usize].parent = new_parent;
         if old_parent != NULL_NODE {
-            if self.nodes[old_parent as usize].child1 == sibling {
-                self.nodes[old_parent as usize].child1 = new_parent;
+            if self.nodes[old_parent as usize].c1 == sibling {
+                self.nodes[old_parent as usize].c1 = new_parent;
             } else {
-                self.nodes[old_parent as usize].child2 = new_parent;
+                self.nodes[old_parent as usize].c2 = new_parent;
             }
         } else {
             self.root = new_parent;
@@ -368,12 +357,12 @@ impl DynamicTree {
     }
 
     fn child_insert_cost(&self, child: u32, leaf_bb: Aabb, inherit_cost: f32) -> f32 {
-        let cn = &self.nodes[child as usize];
-        let joined = leaf_bb.join(cn.bounds).area();
-        if cn.height == 0 {
+        let cb = self.nodes[child as usize].bounds();
+        let joined = leaf_bb.join(cb).area();
+        if self.meta[child as usize].height == 0 {
             joined + inherit_cost
         } else {
-            (joined - cn.bounds.area()) + inherit_cost
+            (joined - cb.area()) + inherit_cost
         }
     }
 
@@ -382,149 +371,105 @@ impl DynamicTree {
             self.root = NULL_NODE;
             return;
         }
-        let parent = self.nodes[leaf as usize].parent;
-        let grand = self.nodes[parent as usize].parent;
-        let sibling = if self.nodes[parent as usize].child1 == leaf {
-            self.nodes[parent as usize].child2
+        let parent = self.meta[leaf as usize].parent;
+        let grand = self.meta[parent as usize].parent;
+        let sibling = if self.nodes[parent as usize].c1 == leaf {
+            self.nodes[parent as usize].c2
         } else {
-            self.nodes[parent as usize].child1
+            self.nodes[parent as usize].c1
         };
         if grand != NULL_NODE {
-            if self.nodes[grand as usize].child1 == parent {
-                self.nodes[grand as usize].child1 = sibling;
+            if self.nodes[grand as usize].c1 == parent {
+                self.nodes[grand as usize].c1 = sibling;
             } else {
-                self.nodes[grand as usize].child2 = sibling;
+                self.nodes[grand as usize].c2 = sibling;
             }
-            self.nodes[sibling as usize].parent = grand;
+            self.meta[sibling as usize].parent = grand;
             self.free_node(parent);
             self.refit_ancestors(grand);
         } else {
             self.root = sibling;
-            self.nodes[sibling as usize].parent = NULL_NODE;
+            self.meta[sibling as usize].parent = NULL_NODE;
             self.free_node(parent);
         }
     }
 
-    fn refit_ancestors(&mut self, mut idx: u32) {
+    pub(crate) fn refit_ancestors(&mut self, mut idx: u32) {
         while idx != NULL_NODE {
             idx = self.balance(idx);
-            let c1 = self.nodes[idx as usize].child1;
-            let c2 = self.nodes[idx as usize].child2;
-            let h1 = self.nodes[c1 as usize].height;
-            let h2 = self.nodes[c2 as usize].height;
-            self.nodes[idx as usize].height = 1 + if h1 > h2 { h1 } else { h2 };
-            self.nodes[idx as usize].bounds = self.nodes[c1 as usize].bounds
-                .join(self.nodes[c2 as usize].bounds);
-            idx = self.nodes[idx as usize].parent;
+            let (c1, c2) = (self.nodes[idx as usize].c1, self.nodes[idx as usize].c2);
+            let (h1, h2) = (self.meta[c1 as usize].height, self.meta[c2 as usize].height);
+            self.meta[idx as usize].height = 1 + if h1 > h2 { h1 } else { h2 };
+            let joined = self.nodes[c1 as usize].bounds().join(self.nodes[c2 as usize].bounds());
+            self.nodes[idx as usize].set_bounds(joined);
+            idx = self.meta[idx as usize].parent;
         }
     }
 
-    /// AVL tree rotation to keep tree height logarithmic.
     fn balance(&mut self, ia: u32) -> u32 {
-        if self.nodes[ia as usize].height < 2 {
-            return ia;
-        }
-        let ib = self.nodes[ia as usize].child1;
-        let ic = self.nodes[ia as usize].child2;
-        let diff = self.nodes[ic as usize].height - self.nodes[ib as usize].height;
-        if diff > 1 {
-            return self.rotate(ia, ib, ic, true);
-        }
-        if diff < -1 {
-            return self.rotate(ia, ic, ib, false);
-        }
+        if self.meta[ia as usize].height < 2 { return ia; }
+        let (ib, ic) = (self.nodes[ia as usize].c1, self.nodes[ia as usize].c2);
+        let diff = self.meta[ic as usize].height - self.meta[ib as usize].height;
+        if diff > 1 { return self.rotate(ia, ic); }
+        if diff < -1 { return self.rotate(ia, ib); }
         ia
     }
 
-    fn rotate(&mut self, ia: u32, _low: u32, high: u32, right_heavy: bool) -> u32 {
-        let hf = self.nodes[high as usize].child1;
-        let hg = self.nodes[high as usize].child2;
-        let parent = self.nodes[ia as usize].parent;
-        self.nodes[high as usize].child1 = ia;
-        self.nodes[high as usize].parent = parent;
-        self.nodes[ia as usize].parent = high;
+    fn rotate(&mut self, ia: u32, high: u32) -> u32 {
+        let (hf, hg) = (self.nodes[high as usize].c1, self.nodes[high as usize].c2);
+        let parent = self.meta[ia as usize].parent;
+        let ib = if self.nodes[ia as usize].c1 == high {
+            self.nodes[ia as usize].c2
+        } else {
+            self.nodes[ia as usize].c1
+        };
+        self.nodes[high as usize].c1 = ia;
+        self.meta[high as usize].parent = parent;
+        self.meta[ia as usize].parent = high;
         if parent != NULL_NODE {
-            if self.nodes[parent as usize].child1 == ia {
-                self.nodes[parent as usize].child1 = high;
+            if self.nodes[parent as usize].c1 == ia {
+                self.nodes[parent as usize].c1 = high;
             } else {
-                self.nodes[parent as usize].child2 = high;
+                self.nodes[parent as usize].c2 = high;
             }
         } else {
             self.root = high;
         }
-        let (keep, move_down) = if self.nodes[hf as usize].height > self.nodes[hg as usize].height {
+        let (keep, move_child) = if self.meta[hf as usize].height > self.meta[hg as usize].height {
             (hf, hg)
         } else {
             (hg, hf)
         };
-        self.nodes[high as usize].child2 = keep;
-        self.nodes[keep as usize].parent = high;
-        if right_heavy {
-            self.nodes[ia as usize].child2 = move_down;
-        } else {
-            self.nodes[ia as usize].child1 = move_down;
-        }
-        self.nodes[move_down as usize].parent = ia;
-        let ac1 = self.nodes[ia as usize].child1;
-        let ac2 = self.nodes[ia as usize].child2;
-        self.nodes[ia as usize].bounds = self.nodes[ac1 as usize].bounds
-            .join(self.nodes[ac2 as usize].bounds);
-        let ah1 = self.nodes[ac1 as usize].height;
-        let ah2 = self.nodes[ac2 as usize].height;
-        self.nodes[ia as usize].height = 1 + if ah1 > ah2 { ah1 } else { ah2 };
-        let hc1 = self.nodes[high as usize].child1;
-        let hc2 = self.nodes[high as usize].child2;
-        self.nodes[high as usize].bounds = self.nodes[hc1 as usize].bounds
-            .join(self.nodes[hc2 as usize].bounds);
-        let hh1 = self.nodes[hc1 as usize].height;
-        let hh2 = self.nodes[hc2 as usize].height;
-        self.nodes[high as usize].height = 1 + if hh1 > hh2 { hh1 } else { hh2 };
+        self.nodes[high as usize].c2 = keep;
+        self.meta[keep as usize].parent = high;
+        self.nodes[ia as usize].c1 = ib;
+        self.nodes[ia as usize].c2 = move_child;
+        self.meta[move_child as usize].parent = ia;
+        let b_ia = self.nodes[ib as usize].bounds().join(self.nodes[move_child as usize].bounds());
+        self.nodes[ia as usize].set_bounds(b_ia);
+        let h_ib = self.meta[ib as usize].height;
+        let h_mc = self.meta[move_child as usize].height;
+        self.meta[ia as usize].height = 1 + if h_ib > h_mc { h_ib } else { h_mc };
+        let b_hi = b_ia.join(self.nodes[keep as usize].bounds());
+        self.nodes[high as usize].set_bounds(b_hi);
+        let h_ia = self.meta[ia as usize].height;
+        let h_kp = self.meta[keep as usize].height;
+        self.meta[high as usize].height = 1 + if h_ia > h_kp { h_ia } else { h_kp };
         high
-    }
-
-    /// Parallel-friendly pair collection for a single moved leaf against the tree.
-    pub fn collect_overlaps(&self, query: &Aabb, self_user: u32, out: &mut Vec<u32>) {
-        if self.root == NULL_NODE {
-            return;
-        }
-        let mut stack = [0u32; 128];
-        let mut sp = 1usize;
-        stack[0] = self.root;
-        while sp > 0 {
-            sp -= 1;
-            let n = &self.nodes[stack[sp] as usize];
-            if !n.bounds.overlaps(query) {
-                continue;
-            }
-            if n.height == 0 {
-                if n.user != self_user {
-                    out.push(n.user);
-                }
-            } else if sp + 2 <= stack.len() {
-                stack[sp] = n.child1;
-                stack[sp + 1] = n.child2;
-                sp += 2;
-            }
-        }
-    }
-
-    /// Computes tree height for tests and diagnostics.
-    pub fn height(&self) -> i32 {
-        if self.root == NULL_NODE { 0 } else { self.nodes[self.root as usize].height }
     }
 }
 
-fn expand_fat(tight: Aabb, disp: Vec3) -> Aabb {
-    let mut b = tight.grow(FAT_MARGIN);
-    let dx = disp.x * FAT_DISPLACEMENT_MULT;
-    let dy = disp.y * FAT_DISPLACEMENT_MULT;
-    let dz = disp.z * FAT_DISPLACEMENT_MULT;
-    if dx < 0.0 { b.min.x += dx; } else { b.max.x += dx; }
-    if dy < 0.0 { b.min.y += dy; } else { b.max.y += dy; }
-    if dz < 0.0 { b.min.z += dz; } else { b.max.z += dz; }
-    // Avoid NaN growth corrupting the tree.
-    b.min.x = fmax(b.min.x, -1e9);
-    b.min.y = fmax(b.min.y, -1e9);
-    b.min.z = fmax(b.min.z, -1e9);
-    b
+#[inline]
+fn expand_fat(tight: Aabb, displacement: Vec3) -> Aabb {
+    let mut bb = tight.grow(FAT_MARGIN);
+    let dx = displacement.x * FAT_DISPLACEMENT_MULT;
+    let dy = displacement.y * FAT_DISPLACEMENT_MULT;
+    let dz = displacement.z * FAT_DISPLACEMENT_MULT;
+    if dx < 0.0 { bb.min.x += dx; } else { bb.max.x += dx; }
+    if dy < 0.0 { bb.min.y += dy; } else { bb.max.y += dy; }
+    if dz < 0.0 { bb.min.z += dz; } else { bb.max.z += dz; }
+    bb.min.x = fmax(bb.min.x, -1e9);
+    bb.min.y = fmax(bb.min.y, -1e9);
+    bb.min.z = fmax(bb.min.z, -1e9);
+    bb
 }

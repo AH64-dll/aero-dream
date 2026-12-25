@@ -72,8 +72,8 @@ pub struct CharacterController {
     pub ground_normal: Vec3,
     pub ground_body: BodyId,
     pub crouching: bool,
-    last_platform_pos: Vec3,
-    last_platform_rot: Quat,
+    pub last_platform_pos: Vec3,
+    pub last_platform_rot: Quat,
 }
 
 impl CharacterController {
@@ -145,7 +145,8 @@ impl CharacterController {
 
         // Carry character along with moving or rotating platform from previous tick.
         if self.grounded && self.ground_body.is_valid() && world.is_valid(self.ground_body) {
-            if let (Some(pp), Some(pr)) = (world.position(self.ground_body), world.rotation(self.ground_body)) {
+            let g = self.ground_body;
+            if let (Some(pp), Some(pr)) = (world.position(g), world.rotation(g)) {
                 let dq = (pr * self.last_platform_rot.conjugate()).normalize();
                 let rel = self.position - self.last_platform_pos;
                 let carried = pp + dq * rel;
@@ -174,15 +175,18 @@ impl CharacterController {
         let mut stepped_up = false;
         let horiz = Vec3::new(disp.x, 0.0, disp.z);
         if self.grounded && horiz.length_squared() > 1e-8 && self.settings.max_step_height > 0.0 {
-            if let Some(hit) = world.shape_cast(&shape, self.position, Quat::IDENTITY, horiz, &self.settings.filter) {
+            let filt = &self.settings.filter;
+            if let Some(hit) = world.shape_cast(&shape, self.position, Quat::IDENTITY, horiz, filt) {
                 if hit.normal.y < min_up_cos {
                     let step = Vec3::new(0.0, self.settings.max_step_height + 0.02, 0.0);
-                    let up_hit = world.shape_cast(&shape, self.position, Quat::IDENTITY, step, &self.settings.filter);
+                    let up_hit = world.shape_cast(
+                        &shape, self.position, Quat::IDENTITY, step, &self.settings.filter,
+                    );
                     if up_hit.map(|u| u.t > 0.95).unwrap_or(true) {
                         let raised = self.position + step;
                         let h_len = horiz.length();
                         let h_dir = horiz / h_len;
-                        // Probe far enough past the lip so the capsule lands on the flat tread, not the corner.
+                        // Probe past the lip so the capsule lands on the tread, not the corner.
                         let step_horiz = h_dir * h_len.max(self.settings.radius * 0.5);
                         let fwd_hit = world.shape_cast(
                             &shape, raised, Quat::IDENTITY, step_horiz, &self.settings.filter,
@@ -221,7 +225,8 @@ impl CharacterController {
             if rem_len < 1e-6 {
                 break;
             }
-            let Some(hit) = world.shape_cast(&shape, self.position, Quat::IDENTITY, rem, &self.settings.filter) else {
+            let filt = &self.settings.filter;
+            let Some(hit) = world.shape_cast(&shape, self.position, Quat::IDENTITY, rem, filt) else {
                 self.position += rem;
                 break;
             };
@@ -257,7 +262,8 @@ impl CharacterController {
         // Ground snap sticks character cleanly when walking down ramps/stairs.
         if !hit_ground && self.grounded && vel.y <= 0.1 && !in_water && self.settings.ground_snap > 0.0 {
             let snap = Vec3::new(0.0, -self.settings.ground_snap, 0.0);
-            if let Some(sh) = world.shape_cast(&shape, self.position, Quat::IDENTITY, snap, &self.settings.filter) {
+            let filt = &self.settings.filter;
+            if let Some(sh) = world.shape_cast(&shape, self.position, Quat::IDENTITY, snap, filt) {
                 if sh.normal.y >= min_up_cos {
                     self.position += snap * (sh.t - 0.002).max(0.0);
                     hit_ground = true;
@@ -271,7 +277,8 @@ impl CharacterController {
         // Probe slightly downward if still checking groundedness.
         if !hit_ground && !in_water {
             let probe = Vec3::new(0.0, -0.05, 0.0);
-            if let Some(ph) = world.shape_cast(&shape, self.position, Quat::IDENTITY, probe, &self.settings.filter) {
+            let filt = &self.settings.filter;
+            if let Some(ph) = world.shape_cast(&shape, self.position, Quat::IDENTITY, probe, filt) {
                 if ph.normal.y >= min_up_cos {
                     hit_ground = true;
                     ground_n = ph.normal;

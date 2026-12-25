@@ -1,243 +1,23 @@
 //! Snapshot serialization and safe, bounds-checked byte deserialization for `World`.
 
 use crate::body::{BodyStore, FLAG_ASLEEP, FLAG_CCD, FLAG_SENSOR};
-use crate::heightfield::HeightField;
-use crate::hull::ConvexHull;
-use crate::shape::{CompoundChild, Shape};
-use crate::trimesh::TriMesh;
-use crate::types::{
-    BodyKind, JointId, PhysicsError, ShapeId, WorldSettings,
-};
-use crate::world::{CachedContact, CachedPair, ShapeSlot, World};
+use crate::joint::JointSlot;
+use crate::snapshot_shape::{read_shape, write_shape, Reader, Writer};
+use crate::types::{BodyId, BodyKind, PhysicsError, ShapeId, WorldSettings};
+use crate::world::{CachedContact, CachedPair, CachedPairPose, ShapeSlot, World};
 use aero_math::{Quat, Vec3};
 
-const MAGIC: &[u8; 8] = b"AEROPH3D";
-const VERSION: u32 = 1;
-const MAX_ITEMS: u32 = 2_000_000;
-const MAX_SNAPSHOT_BYTES: usize = 256 * 1024 * 1024;
-
-struct Writer {
-    buf: Vec<u8>,
-}
-
-impl Writer {
-    fn new() -> Self {
-        let mut buf = Vec::with_capacity(1024);
-        buf.extend_from_slice(MAGIC);
-        buf.extend_from_slice(&VERSION.to_le_bytes());
-        Self { buf }
-    }
-    fn u8(&mut self, v: u8) { self.buf.push(v); }
-    fn bool(&mut self, v: bool) { self.buf.push(if v { 1 } else { 0 }); }
-    fn u32(&mut self, v: u32) { self.buf.extend_from_slice(&v.to_le_bytes()); }
-    fn u64(&mut self, v: u64) { self.buf.extend_from_slice(&v.to_le_bytes()); }
-    fn f32(&mut self, v: f32) { self.buf.extend_from_slice(&v.to_le_bytes()); }
-    fn vec3(&mut self, v: Vec3) { self.f32(v.x); self.f32(v.y); self.f32(v.z); }
-    fn quat(&mut self, q: Quat) { self.f32(q.x); self.f32(q.y); self.f32(q.z); self.f32(q.w); }
-
-    fn finish(mut self) -> Vec<u8> {
-        let mut sum = 0xcbf2_9ce4_8422_2325u64;
-        for &b in &self.buf {
-            sum ^= b as u64;
-            sum = sum.wrapping_mul(0x100_0000_01b3);
-        }
-        self.buf.extend_from_slice(&sum.to_le_bytes());
-        self.buf
-    }
-}
-
-struct Reader<'a> {
-    data: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> Reader<'a> {
-    fn new(data: &'a [u8]) -> Result<Self, PhysicsError> {
-        if data.len() > MAX_SNAPSHOT_BYTES {
-            return Err(PhysicsError::new("snapshot exceeds maximum size"));
-        }
-        if data.len() < 8 + 4 + 8 {
-            return Err(PhysicsError::new("snapshot too short"));
-        }
-        if &data[0..8] != MAGIC {
-            return Err(PhysicsError::new("invalid snapshot magic"));
-        }
-        let body_end = data.len() - 8;
-        let mut expected_bytes = [0u8; 8];
-        expected_bytes.copy_from_slice(&data[body_end..]);
-        let expected = u64::from_le_bytes(expected_bytes);
-        let mut sum = 0xcbf2_9ce4_8422_2325u64;
-        for &b in &data[..body_end] {
-            sum ^= b as u64;
-            sum = sum.wrapping_mul(0x100_0000_01b3);
-        }
-        if sum != expected {
-            return Err(PhysicsError::new("snapshot checksum mismatch"));
-        }
-        let mut r = Self { data: &data[..body_end], pos: 8 };
-        let ver = r.u32()?;
-        if ver != VERSION {
-            return Err(PhysicsError::new("unsupported snapshot version"));
-        }
-        Ok(r)
-    }
-
-    fn take(&mut self, n: usize) -> Result<&'a [u8], PhysicsError> {
-        let end = self.pos.checked_add(n)
-            .ok_or_else(|| PhysicsError::new("snapshot offset overflow"))?;
-        if end > self.data.len() {
-            return Err(PhysicsError::new("unexpected end of snapshot"));
-        }
-        let slice = &self.data[self.pos..end];
-        self.pos = end;
-        Ok(slice)
-    }
-    fn u8(&mut self) -> Result<u8, PhysicsError> { Ok(self.take(1)?[0]) }
-    fn bool(&mut self) -> Result<bool, PhysicsError> {
-        match self.u8()? {
-            0 => Ok(false),
-            1 => Ok(true),
-            _ => Err(PhysicsError::new("invalid bool byte in snapshot")),
-        }
-    }
-    fn u32(&mut self) -> Result<u32, PhysicsError> {
-        let mut b = [0u8; 4];
-        b.copy_from_slice(self.take(4)?);
-        Ok(u32::from_le_bytes(b))
-    }
-    fn count(&mut self) -> Result<usize, PhysicsError> {
-        let n = self.u32()?;
-        if n > MAX_ITEMS {
-            return Err(PhysicsError::new("snapshot item count exceeds limit"));
-        }
-        Ok(n as usize)
-    }
-    fn u64(&mut self) -> Result<u64, PhysicsError> {
-        let mut b = [0u8; 8];
-        b.copy_from_slice(self.take(8)?);
-        Ok(u64::from_le_bytes(b))
-    }
-    fn f32(&mut self) -> Result<f32, PhysicsError> {
-        let mut b = [0u8; 4];
-        b.copy_from_slice(self.take(4)?);
-        let v = f32::from_le_bytes(b);
-        if !v.is_finite() {
-            return Err(PhysicsError::new("non-finite float in snapshot"));
-        }
-        Ok(v)
-    }
-    fn vec3(&mut self) -> Result<Vec3, PhysicsError> {
-        Ok(Vec3::new(self.f32()?, self.f32()?, self.f32()?))
-    }
-    fn quat(&mut self) -> Result<Quat, PhysicsError> {
-        let q = Quat::new(self.f32()?, self.f32()?, self.f32()?, self.f32()?);
-        if q.dot(q) < 1e-6 {
-            return Err(PhysicsError::new("degenerate quaternion in snapshot"));
-        }
-        Ok(q.normalize())
-    }
-}
-
-fn write_shape(w: &mut Writer, s: &Shape) {
-    match *s {
-        Shape::Sphere { radius } => { w.u8(1); w.f32(radius); }
-        Shape::Capsule { half_height, radius } => { w.u8(2); w.f32(half_height); w.f32(radius); }
-        Shape::Box { half } => { w.u8(3); w.vec3(half); }
-        Shape::Cylinder { half_height, radius } => { w.u8(4); w.f32(half_height); w.f32(radius); }
-        Shape::ConvexHull(ref h) => {
-            w.u8(5);
-            w.u32(h.vertices.len() as u32);
-            for &v in &h.vertices { w.vec3(v); }
-        }
-        Shape::TriMesh(ref m) => {
-            w.u8(6);
-            w.u32(m.vertices.len() as u32);
-            for &v in &m.vertices { w.vec3(v); }
-            w.u32(m.indices.len() as u32);
-            for &t in &m.indices { w.u32(t[0]); w.u32(t[1]); w.u32(t[2]); }
-        }
-        Shape::HeightField(ref hf) => {
-            w.u8(7);
-            w.u32(hf.cols as u32);
-            w.u32(hf.rows as u32);
-            w.f32(hf.cell_x);
-            w.f32(hf.cell_z);
-            for &h in &hf.heights { w.f32(h); }
-        }
-        Shape::Compound(ref children) => {
-            w.u8(8);
-            w.u32(children.len() as u32);
-            for c in children {
-                w.vec3(c.offset);
-                w.quat(c.rotation);
-                write_shape(w, &c.shape);
-            }
-        }
-    }
-}
-
-fn read_shape(r: &mut Reader<'_>, depth: usize) -> Result<Shape, PhysicsError> {
-    if depth > 8 {
-        return Err(PhysicsError::new("compound shape nesting too deep"));
-    }
-    match r.u8()? {
-        1 => Shape::sphere(r.f32()?),
-        2 => Shape::capsule(r.f32()?, r.f32()?),
-        3 => Shape::cuboid(r.vec3()?),
-        4 => Shape::cylinder(r.f32()?, r.f32()?),
-        5 => {
-            let n = r.count()?;
-            if n < 4 || n > 65_536 {
-                return Err(PhysicsError::new("invalid hull vertex count"));
-            }
-            let mut pts = Vec::with_capacity(n);
-            for _ in 0..n { pts.push(r.vec3()?); }
-            Ok(Shape::ConvexHull(ConvexHull::from_points(&pts)?))
-        }
-        6 => {
-            let nv = r.count()?;
-            if nv > 500_000 { return Err(PhysicsError::new("too many mesh vertices")); }
-            let mut verts = Vec::with_capacity(nv);
-            for _ in 0..nv { verts.push(r.vec3()?); }
-            let ni = r.count()?;
-            if ni > 500_000 { return Err(PhysicsError::new("too many mesh indices")); }
-            let mut tris = Vec::with_capacity(ni);
-            for _ in 0..ni { tris.push([r.u32()?, r.u32()?, r.u32()?]); }
-            Ok(Shape::TriMesh(TriMesh::new(verts, tris)?))
-        }
-        7 => {
-            let cols = r.count()?;
-            let rows = r.count()?;
-            let cx = r.f32()?;
-            let cz = r.f32()?;
-            let total = cols.checked_mul(rows)
-                .ok_or_else(|| PhysicsError::new("height field count overflow"))?;
-            if total > 1_000_000 { return Err(PhysicsError::new("height field too large")); }
-            let mut h = Vec::with_capacity(total);
-            for _ in 0..total { h.push(r.f32()?); }
-            Ok(Shape::HeightField(HeightField::new(cols, rows, cx, cz, h)?))
-        }
-        8 => {
-            let n = r.count()?;
-            if n == 0 || n > 1024 { return Err(PhysicsError::new("invalid compound count")); }
-            let mut children = Vec::with_capacity(n);
-            for _ in 0..n {
-                let offset = r.vec3()?;
-                let rotation = r.quat()?;
-                let shape = read_shape(r, depth + 1)?;
-                children.push(CompoundChild { shape, offset, rotation });
-            }
-            Shape::compound(children)
-        }
-        _ => Err(PhysicsError::new("unknown shape tag in snapshot")),
-    }
-}
+pub(crate) const MAGIC: &[u8; 8] = b"AEROPH3D";
+pub(crate) const VERSION: u32 = 2;
+pub(crate) const MAX_ITEMS: u32 = 2_000_000;
+pub(crate) const MAX_SNAPSHOT_BYTES: usize = 256 * 1024 * 1024;
 
 pub fn save_world(world: &World) -> Vec<u8> {
     let mut w = Writer::new();
     let s = &world.settings;
     w.vec3(s.gravity);
     w.u32(s.sub_steps);
+    w.u32(s.velocity_iterations);
     w.f32(s.contact_hertz);
     w.f32(s.contact_damping);
     w.f32(s.restitution_threshold);
@@ -294,11 +74,12 @@ pub fn save_world(world: &World) -> Vec<u8> {
     }
 
     w.u32(world.pair_cache.len() as u32);
-    for p in &world.pair_cache {
+    for (pi, p) in world.pair_cache.iter().enumerate() {
         w.u32(p.a);
         w.u32(p.b);
         w.bool(p.was_touching);
         w.u8(p.count);
+        w.u8(p.color);
         for c in &p.points[..p.count as usize] {
             w.u32(c.id);
             w.f32(c.normal_impulse);
@@ -306,9 +87,17 @@ pub fn save_world(world: &World) -> Vec<u8> {
             w.f32(c.t2_impulse);
             w.f32(c.roll_impulse);
         }
+        let pose = world.pair_poses.get(pi).copied().unwrap_or_default();
+        w.vec3(pose.rel_p);
+        w.quat(pose.rel_q);
+        w.vec3(pose.local_normal);
+        for k in 0..p.count as usize {
+            w.vec3(pose.local_a[k]);
+            w.vec3(pose.local_b[k]);
+            w.f32(pose.sep[k]);
+        }
     }
 
-    // Joints placeholder count (0 when empty; extended by joints module).
     w.u32(world.joints.len() as u32);
     let mut jfs = Vec::new();
     let mut jbs = Vec::new();
@@ -336,6 +125,7 @@ pub fn load_world(world: &mut World, data: &[u8]) -> Result<(), PhysicsError> {
     let settings = WorldSettings {
         gravity: r.vec3()?,
         sub_steps: r.u32()?,
+        velocity_iterations: r.u32()?,
         contact_hertz: r.f32()?,
         contact_damping: r.f32()?,
         restitution_threshold: r.f32()?,
@@ -411,6 +201,8 @@ pub fn load_world(world: &mut World, data: &[u8]) -> Result<(), PhysicsError> {
         bodies.tx.push(t.x); bodies.ty.push(t.y); bodies.tz.push(t.z);
         bodies.dpx.push(0.0); bodies.dpy.push(0.0); bodies.dpz.push(0.0);
         bodies.dqx.push(0.0); bodies.dqy.push(0.0); bodies.dqz.push(0.0);
+        bodies.pvx.push(0.0); bodies.pvy.push(0.0); bodies.pvz.push(0.0);
+        bodies.pwx.push(0.0); bodies.pwy.push(0.0); bodies.pwz.push(0.0);
         bodies.lcx.push(lc.x); bodies.lcy.push(lc.y); bodies.lcz.push(lc.z);
         bodies.inv_mass.push(inv_mass);
         bodies.inv_ix.push(inv_i.x.max(0.0));
@@ -430,7 +222,7 @@ pub fn load_world(world: &mut World, data: &[u8]) -> Result<(), PhysicsError> {
     bodies.free_list = free_bodies;
 
     let pair_count = r.count()?;
-    let mut pair_cache = Vec::with_capacity(pair_count);
+    let mut pairs_all = Vec::with_capacity(pair_count);
     for _ in 0..pair_count {
         let a = r.u32()?;
         let b = r.u32()?;
@@ -439,6 +231,7 @@ pub fn load_world(world: &mut World, data: &[u8]) -> Result<(), PhysicsError> {
         }
         let was_touching = r.bool()?;
         let count = r.u8()?;
+        let color = r.u8()?;
         if count > 4 {
             return Err(PhysicsError::new("pair contact count exceeds 4"));
         }
@@ -452,9 +245,26 @@ pub fn load_world(world: &mut World, data: &[u8]) -> Result<(), PhysicsError> {
                 roll_impulse: r.f32()?,
             };
         }
-        pair_cache.push(CachedPair { a, b, was_touching, count, points });
+        let mut pose = CachedPairPose {
+            rel_p: r.vec3()?,
+            rel_q: r.quat()?,
+            local_normal: r.vec3()?,
+            ..CachedPairPose::default()
+        };
+        for k in 0..count as usize {
+            pose.local_a[k] = r.vec3()?;
+            pose.local_b[k] = r.vec3()?;
+            pose.sep[k] = r.f32()?;
+        }
+        pairs_all.push((CachedPair { a, b, was_touching, count, color, points }, pose));
     }
-    pair_cache.sort_unstable_by_key(|p| (p.a, p.b));
+    pairs_all.sort_unstable_by_key(|(p, _)| (p.a, p.b));
+    let mut pair_cache = Vec::with_capacity(pair_count);
+    let mut pair_poses = Vec::with_capacity(pair_count);
+    for (p, pose) in pairs_all {
+        pair_cache.push(p);
+        pair_poses.push(pose);
+    }
 
     let joint_count = r.count()?;
     let mut joints = Vec::with_capacity(joint_count);
@@ -462,11 +272,11 @@ pub fn load_world(world: &mut World, data: &[u8]) -> Result<(), PhysicsError> {
         let alive = r.bool()?;
         let gen = r.u32()?;
         if !alive {
-            joints.push(crate::joint::JointSlot::dead(gen));
+            joints.push(JointSlot::dead(gen));
             continue;
         }
-        let a = crate::types::BodyId { index: r.u32()?, gen: r.u32()? };
-        let b = crate::types::BodyId { index: r.u32()?, gen: r.u32()? };
+        let a = BodyId { index: r.u32()?, gen: r.u32()? };
+        let b = BodyId { index: r.u32()?, gen: r.u32()? };
         let anchor_a = r.vec3()?;
         let anchor_b = r.vec3()?;
         let frame_a = r.quat()?;
@@ -475,21 +285,19 @@ pub fn load_world(world: &mut World, data: &[u8]) -> Result<(), PhysicsError> {
         let break_torque = r.f32()?.max(0.0);
         let broken = r.bool()?;
         let tag = r.u8()?;
-        let (nf, nb) = crate::joint::JointSlot::param_counts(tag)
+        let (nf, nb) = JointSlot::param_counts(tag)
             .ok_or_else(|| PhysicsError::new("unknown joint kind in snapshot"))?;
         let mut fs = Vec::with_capacity(nf);
         let mut bs = Vec::with_capacity(nb);
         for _ in 0..nf { fs.push(r.f32()?); }
         for _ in 0..nb { bs.push(r.bool()?); }
-        let mut slot = crate::joint::JointSlot::read_params(
-            tag, gen, a, b, anchor_a, anchor_b, frame_a, frame_b, break_force, break_torque, broken,
-            &fs, &bs,
+        let slot = JointSlot::read_params(
+            tag, gen, a, b, anchor_a, anchor_b, frame_a, frame_b,
+            break_force, break_torque, broken, &fs, &bs,
         )?;
-        let _ = JointId::INVALID;
         if (a.index as usize) >= body_count || (b.index as usize) >= body_count {
             return Err(PhysicsError::new("joint body out of range"));
         }
-        slot.alive = true;
         joints.push(slot);
     }
 
@@ -497,12 +305,12 @@ pub fn load_world(world: &mut World, data: &[u8]) -> Result<(), PhysicsError> {
         return Err(PhysicsError::new("trailing bytes in snapshot"));
     }
 
-    // Commit only after complete validation succeeds so failed restores leave world intact.
     world.settings = settings;
     world.step_count = step_count;
     world.shapes = shapes;
     world.bodies = bodies;
     world.pair_cache = pair_cache;
+    world.pair_poses = pair_poses;
     world.joints = joints;
     world.rebuild_tree();
     world.events.clear();

@@ -3,7 +3,7 @@
 //! ```
 //! use aero_jobs::Pool;
 //! use aero_mech::Mechanics;
-//! use aero_script::{components::engine_schemas, Body, Place};
+//! use aero_script::components::engine_schemas;
 //! use aero_world::{Value, World};
 //! let mut world = World::new();
 //! for s in engine_schemas() { world.define(s).unwrap(); }
@@ -19,13 +19,16 @@
 
 mod mesh;
 mod schema_map;
+mod shape_build;
 mod snapshot;
 mod sync;
+mod walker;
+mod writeback;
 
 pub use mesh::{MeshData, MeshSource, NoMeshes};
 
 use aero_jobs::Pool;
-use aero_math::{Ray, Vec3};
+use aero_math::{Quat, Ray, Vec3};
 use aero_physics::{
     BodyId, CharacterController, CharacterSettings, ContactEventKind, QueryFilter, ShapeId,
     World as PhysWorld, WorldSettings,
@@ -35,6 +38,7 @@ use aero_world::{Entity, Event, Text, World};
 use schema_map::{read_f32_w, SchemaOffsets};
 use std::collections::BTreeMap;
 use sync::NewBodyCmd;
+use walker::WalkerWriteCmd;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ShapeKey {
@@ -52,6 +56,8 @@ pub(crate) struct BodySlot {
     pub body_id: BodyId,
     pub last_pos_w: [u32; 3],
     pub last_rot_w: [u32; 4],
+    pub last_world_pos_w: [u32; 3],
+    pub last_world_rot_w: [u32; 4],
     pub last_scale_w: [u32; 3],
     pub last_parent: Entity,
     pub last_kind: u32,
@@ -66,18 +72,36 @@ pub(crate) struct BodySlot {
     pub last_sensor: u32,
     pub last_upright: u32,
     pub last_model_text: u32,
+    pub kin_moved_by_place: bool,
     pub seen: u32,
 }
 
 impl Default for BodySlot {
     fn default() -> Self {
         Self {
-            active: false, entity_gen: 0, body_id: BodyId::INVALID,
-            last_pos_w: [0; 3], last_rot_w: [0; 4], last_scale_w: [0; 3],
-            last_parent: Entity::NONE, last_kind: 0, last_shape: 0,
-            last_half_w: [0; 3], last_vel_w: [0; 3], last_spin_w: [0; 3],
-            last_density_w: 0, last_friction_w: 0, last_bounce_w: 0, last_gravity_w: 0,
-            last_sensor: 0, last_upright: 0, last_model_text: 0, seen: 0,
+            active: false,
+            entity_gen: 0,
+            body_id: BodyId::INVALID,
+            last_pos_w: [0; 3],
+            last_rot_w: [0; 4],
+            last_world_pos_w: [0; 3],
+            last_world_rot_w: [0; 4],
+            last_scale_w: [0; 3],
+            last_parent: Entity::NONE,
+            last_kind: 0,
+            last_shape: 0,
+            last_half_w: [0; 3],
+            last_vel_w: [0; 3],
+            last_spin_w: [0; 3],
+            last_density_w: 0,
+            last_friction_w: 0,
+            last_bounce_w: 0,
+            last_gravity_w: 0,
+            last_sensor: 0,
+            last_upright: 0,
+            last_model_text: 0,
+            kin_moved_by_place: false,
+            seen: 0,
         }
     }
 }
@@ -97,9 +121,14 @@ pub(crate) struct WalkerSlot {
 impl Default for WalkerSlot {
     fn default() -> Self {
         Self {
-            active: false, entity_gen: 0, seen: 0,
+            active: false,
+            entity_gen: 0,
+            seen: 0,
             ctrl: CharacterController::new(CharacterSettings::default(), Vec3::ZERO),
-            last_pos_w: [0; 3], last_vel_w: [0; 3], last_jump_w: 0, last_grounded: 0,
+            last_pos_w: [0; 3],
+            last_vel_w: [0; 3],
+            last_jump_w: 0,
+            last_grounded: 0,
         }
     }
 }
@@ -124,8 +153,10 @@ pub struct Mechanics {
     pub(crate) walker_slots: Vec<WalkerSlot>,
     pub(crate) body_to_entity: Vec<Entity>,
     pub(crate) shape_cache: BTreeMap<ShapeKey, ShapeId>,
-    pub(crate) detach_queue: Vec<(u32, Vec3, aero_math::Quat, Vec3)>,
+    pub(crate) kin_moving_indices: Vec<u32>,
+    pub(crate) detach_queue: Vec<(u32, Vec3, Quat, Vec3)>,
     pub(crate) new_body_queue: Vec<NewBodyCmd>,
+    pub(crate) walker_step_queue: Vec<WalkerWriteCmd>,
 }
 
 impl Default for Mechanics {
@@ -156,8 +187,10 @@ impl Mechanics {
             walker_slots: Vec::new(),
             body_to_entity: Vec::new(),
             shape_cache: BTreeMap::new(),
+            kin_moving_indices: Vec::new(),
             detach_queue: Vec::new(),
             new_body_queue: Vec::new(),
+            walker_step_queue: Vec::new(),
         }
     }
 
@@ -211,10 +244,18 @@ impl Mechanics {
             || place_ver != self.last_place_ver
             || body_ver != self.last_body_ver
             || model_ver != self.last_model_ver;
-        let has_walkers = self.offsets.walker.map(|wo| !world.tables()[wo.table].is_empty()).unwrap_or(false)
+        let has_walkers = self
+            .offsets
+            .walker
+            .map(|wo| !world.tables()[wo.table].is_empty())
+            .unwrap_or(false)
             || walker_ver != self.last_walker_ver;
 
-        // Advance `scan_stamp` only when actually scanning tables.
+        // Stop kinematic bodies driven by `Place.position` when scripts stop moving them.
+        if !need_body_sync && !self.kin_moving_indices.is_empty() {
+            self.stop_idle_kinematics();
+        }
+
         if need_body_sync || has_walkers {
             self.scan_stamp = self.scan_stamp.wrapping_add(1);
             if self.scan_stamp == 0 {
@@ -282,7 +323,11 @@ impl Mechanics {
 
     /// Casts a ray against bodies as they stood after the last `step` (no `&World` needed).
     pub fn ray(&self, ask: &RayAsk) -> Option<RayHit> {
-        if !ask.from.is_finite() || !ask.direction.is_finite() || !ask.reach.is_finite() || ask.reach < 0.0 {
+        if !ask.from.is_finite()
+            || !ask.direction.is_finite()
+            || !ask.reach.is_finite()
+            || ask.reach < 0.0
+        {
             return None;
         }
         let mut filter = QueryFilter::default();
@@ -293,7 +338,8 @@ impl Mechanics {
                 }
             }
         }
-        let hit = self.phys.raycast(&Ray { origin: ask.from, direction: ask.direction }, ask.reach, &filter)?;
+        let ray = Ray { origin: ask.from, direction: ask.direction };
+        let hit = self.phys.raycast(&ray, ask.reach, &filter)?;
         let entity = self.body_to_entity.get(hit.body.index as usize).copied().unwrap_or(Entity::NONE);
         if entity.is_none() {
             return None;
@@ -311,3 +357,6 @@ impl Mechanics {
         snapshot::load_mech(self, world, bytes)
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -99,12 +99,14 @@ impl Material {
     }
 }
 
-/// World-level tuning parameters. Defaults aim for crisp 60 Hz stacking.
+/// World-level tuning parameters. Defaults aim for crisp, quiet 60 Hz stacking.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WorldSettings {
     pub gravity: Vec3,
     pub sub_steps: u32,
-    /// Soft contact natural frequency in Hz (TGS soft constraint).
+    /// Symmetric Gauss-Seidel contact/joint iterations per substep.
+    pub velocity_iterations: u32,
+    /// Soft contact natural frequency in Hz (TGS soft constraint when `sub_steps > 1`).
     pub contact_hertz: f32,
     pub contact_damping: f32,
     /// Relative closing speed below which restitution is suppressed (m/s).
@@ -127,6 +129,7 @@ impl Default for WorldSettings {
         Self {
             gravity: Vec3::new(0.0, -9.81, 0.0),
             sub_steps: 4,
+            velocity_iterations: 2,
             contact_hertz: 60.0,
             contact_damping: 2.0,
             restitution_threshold: 1.0,
@@ -147,6 +150,7 @@ impl WorldSettings {
         Self {
             gravity: clean_vec3(self.gravity),
             sub_steps: self.sub_steps.clamp(1, 16),
+            velocity_iterations: self.velocity_iterations.clamp(1, 32),
             contact_hertz: clean_nonneg(self.contact_hertz, 30.0).clamp(1.0, 240.0),
             contact_damping: clean_nonneg(self.contact_damping, 10.0).clamp(0.1, 100.0),
             restitution_threshold: clean_nonneg(self.restitution_threshold, 1.0),
@@ -160,6 +164,22 @@ impl WorldSettings {
             ccd_speed_threshold: clean_nonneg(self.ccd_speed_threshold, 10.0),
         }
     }
+}
+
+/// Per-phase millisecond timings returned by `World::step_timed`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StepTimings {
+    pub broadphase_ms: f64,
+    pub pair_cache_ms: f64,
+    pub narrowphase_ms: f64,
+    pub coloring_ms: f64,
+    pub solver_ms: f64,
+    pub ccd_ms: f64,
+    pub tree_update_ms: f64,
+    pub sleeping_ms: f64,
+    pub total_ms: f64,
+    pub pairs_tested: usize,
+    pub pairs_reused: usize,
 }
 
 /// Bitmask filter applied to contacts and scene queries.

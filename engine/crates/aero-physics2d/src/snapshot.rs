@@ -36,7 +36,9 @@ impl W {
 struct R<'a> { d: &'a [u8], pos: usize }
 impl<'a> R<'a> {
     fn new(data: &'a [u8]) -> Result<Self, PhysicsError2D> {
-        if data.len() > MAX_BYTES || data.len() < 20 { return Err(PhysicsError2D::new("bad 2d snapshot len")); }
+        if data.len() > MAX_BYTES || data.len() < 20 {
+            return Err(PhysicsError2D::new("bad 2d snapshot len"));
+        }
         if &data[0..8] != MAGIC { return Err(PhysicsError2D::new("bad 2d snapshot magic")); }
         let end = data.len() - 8;
         let mut eb = [0u8; 8]; eb.copy_from_slice(&data[end..]);
@@ -56,11 +58,17 @@ impl<'a> R<'a> {
     fn bool(&mut self) -> Result<bool, PhysicsError2D> {
         match self.u8()? { 0 => Ok(false), 1 => Ok(true), _ => Err(PhysicsError2D::new("bad bool")) }
     }
-    fn u32(&mut self) -> Result<u32, PhysicsError2D> { let mut b = [0u8; 4]; b.copy_from_slice(self.take(4)?); Ok(u32::from_le_bytes(b)) }
-    fn count(&mut self) -> Result<usize, PhysicsError2D> {
-        let n = self.u32()?; if n > MAX_ITEMS { return Err(PhysicsError2D::new("count too large")); } Ok(n as usize)
+    fn u32(&mut self) -> Result<u32, PhysicsError2D> {
+        let mut b = [0u8; 4]; b.copy_from_slice(self.take(4)?); Ok(u32::from_le_bytes(b))
     }
-    fn u64(&mut self) -> Result<u64, PhysicsError2D> { let mut b = [0u8; 8]; b.copy_from_slice(self.take(8)?); Ok(u64::from_le_bytes(b)) }
+    fn count(&mut self) -> Result<usize, PhysicsError2D> {
+        let n = self.u32()?;
+        if n > MAX_ITEMS { return Err(PhysicsError2D::new("count too large")); }
+        Ok(n as usize)
+    }
+    fn u64(&mut self) -> Result<u64, PhysicsError2D> {
+        let mut b = [0u8; 8]; b.copy_from_slice(self.take(8)?); Ok(u64::from_le_bytes(b))
+    }
     fn f32(&mut self) -> Result<f32, PhysicsError2D> {
         let mut b = [0u8; 4]; b.copy_from_slice(self.take(4)?);
         let v = f32::from_le_bytes(b);
@@ -74,7 +82,11 @@ fn write_shape(w: &mut W, s: &Shape2D) {
     match *s {
         Shape2D::Circle { radius } => { w.u8(1); w.f32(radius); }
         Shape2D::Capsule { half_height, radius } => { w.u8(2); w.f32(half_height); w.f32(radius); }
-        Shape2D::Polygon(ref p) => { w.u8(3); w.u32(p.vertices.len() as u32); for &v in &p.vertices { w.vec2(v); } }
+        Shape2D::Polygon(ref p) => {
+            w.u8(3);
+            w.u32(p.vertices.len() as u32);
+            for &v in &p.vertices { w.vec2(v); }
+        }
         Shape2D::Segment { a, b } => { w.u8(4); w.vec2(a); w.vec2(b); }
         Shape2D::Chain { ref segments, one_sided } => {
             w.u8(5); w.bool(one_sided); w.u32(segments.len() as u32);
@@ -107,16 +119,24 @@ fn read_shape(r: &mut R<'_>, depth: usize) -> Result<Shape2D, PhysicsError2D> {
             if n > 100_000 { return Err(PhysicsError2D::new("chain too long")); }
             let mut segs = Vec::with_capacity(n);
             for _ in 0..n {
-                segs.push(ChainSegment2D { ghost_prev: r.vec2()?, p1: r.vec2()?, p2: r.vec2()?, ghost_next: r.vec2()? });
+                segs.push(ChainSegment2D {
+                    ghost_prev: r.vec2()?, p1: r.vec2()?, p2: r.vec2()?, ghost_next: r.vec2()?,
+                });
             }
             Ok(Shape2D::Chain { segments: segs, one_sided })
         }
-        6 => Ok(Shape2D::OneWayPlatform { a: r.vec2()?, b: r.vec2()?, normal: r.vec2()?.normalize_or(Vec2::Y) }),
+        6 => Ok(Shape2D::OneWayPlatform {
+            a: r.vec2()?, b: r.vec2()?, normal: r.vec2()?.normalize_or(Vec2::Y),
+        }),
         7 => {
             let n = r.count()?;
             if n == 0 || n > 1024 { return Err(PhysicsError2D::new("bad compound len")); }
             let mut ch = Vec::with_capacity(n);
-            for _ in 0..n { ch.push(CompoundChild2D { offset: r.vec2()?, angle: r.f32()?, shape: read_shape(r, depth + 1)? }); }
+            for _ in 0..n {
+                ch.push(CompoundChild2D {
+                    offset: r.vec2()?, angle: r.f32()?, shape: read_shape(r, depth + 1)?,
+                });
+            }
             Ok(Shape2D::Compound(ch))
         }
         _ => Err(PhysicsError2D::new("unknown 2d shape tag")),
@@ -132,7 +152,11 @@ pub fn save_world_2d(world: &World2D) -> Vec<u8> {
     w.f32(s.sleep_time); w.bool(s.enable_ccd); w.u64(world.step_count);
 
     w.u32(world.shapes.len() as u32);
-    for sl in &world.shapes { w.u32(sl.gen); w.bool(sl.shape.is_some()); if let Some(ref sh) = sl.shape { write_shape(&mut w, sh); } }
+    for sl in &world.shapes {
+        w.u32(sl.gen);
+        w.bool(sl.shape.is_some());
+        if let Some(ref sh) = sl.shape { write_shape(&mut w, sh); }
+    }
 
     let b = &world.bodies;
     w.u32(b.len() as u32);
@@ -201,7 +225,10 @@ pub fn load_world_2d(world: &mut World2D, data: &[u8]) -> Result<(), PhysicsErro
         let (fx, fy, tq) = (r.f32()?, r.f32()?, r.f32()?);
         let (im, ii) = (r.f32()?.max(0.0), r.f32()?.max(0.0));
         let (ld, ad, gs) = (r.f32()?.max(0.0), r.f32()?.max(0.0), r.f32()?);
-        let (fr, re, rr, ss) = (r.f32()?.clamp(0.0, 10.0), r.f32()?.clamp(0.0, 1.0), r.f32()?.clamp(0.0, 10.0), r.f32()?);
+        let (fr, re, rr, ss) = (
+            r.f32()?.clamp(0.0, 10.0), r.f32()?.clamp(0.0, 1.0),
+            r.f32()?.clamp(0.0, 10.0), r.f32()?,
+        );
         let (layer, mask, ig) = (r.u32()?, r.u32()?, r.u32()?);
         let sid = ShapeId2D { index: r.u32()?, gen: r.u32()? };
         let st = r.f32()?.max(0.0);
@@ -211,7 +238,8 @@ pub fn load_world_2d(world: &mut World2D, data: &[u8]) -> Result<(), PhysicsErro
                 return Err(PhysicsError2D::new("invalid shape reference"));
             }
         } else { b.free_list.push(i as u32); }
-        b.alive.push(alive); b.gen.push(gen); b.kind.push(k); b.flags.push(flags); b.allow_sleep.push(allow_sleep);
+        b.alive.push(alive); b.gen.push(gen); b.kind.push(k);
+        b.flags.push(flags); b.allow_sleep.push(allow_sleep);
         b.px.push(px); b.py.push(py); b.angle.push(angle); b.cos.push(cs); b.sin.push(sn);
         b.vx.push(vx); b.vy.push(vy); b.w.push(w);
         b.fx.push(fx); b.fy.push(fy); b.torque.push(tq);
@@ -227,11 +255,17 @@ pub fn load_world_2d(world: &mut World2D, data: &[u8]) -> Result<(), PhysicsErro
     let mut cache = Vec::with_capacity(pc);
     for _ in 0..pc {
         let a = r.u32()?; let b_i = r.u32()?;
-        if a as usize >= bc || b_i as usize >= bc { return Err(PhysicsError2D::new("pair index out of range")); }
+        if a as usize >= bc || b_i as usize >= bc {
+            return Err(PhysicsError2D::new("pair index out of range"));
+        }
         let wt = r.bool()?; let cnt = r.u8()?;
         if cnt > 2 { return Err(PhysicsError2D::new("2d pair count > 2")); }
         let mut pts = [CachedContact2D::default(); 2];
-        for k in 0..cnt as usize { pts[k] = CachedContact2D { id: r.u32()?, n_imp: r.f32()?.max(0.0), t_imp: r.f32()? }; }
+        for k in 0..cnt as usize {
+            pts[k] = CachedContact2D {
+                id: r.u32()?, n_imp: r.f32()?.max(0.0), t_imp: r.f32()?,
+            };
+        }
         cache.push(CachedPair2D { a, b: b_i, was_touching: wt, count: cnt, points: pts });
     }
     let jc = r.count()?;
@@ -241,7 +275,9 @@ pub fn load_world_2d(world: &mut World2D, data: &[u8]) -> Result<(), PhysicsErro
         if !alive { joints.push(JointSlot2D::dead(gen)); continue; }
         let a = BodyId2D { index: r.u32()?, gen: r.u32()? };
         let b_i = BodyId2D { index: r.u32()?, gen: r.u32()? };
-        let (aa, ab, bf, bt, brk, tag) = (r.vec2()?, r.vec2()?, r.f32()?.max(0.0), r.f32()?.max(0.0), r.bool()?, r.u8()?);
+        let (aa, ab, bf, bt, brk, tag) = (
+            r.vec2()?, r.vec2()?, r.f32()?.max(0.0), r.f32()?.max(0.0), r.bool()?, r.u8()?,
+        );
         let (nf, nb) = JointSlot2D::param_counts(tag).ok_or_else(|| PhysicsError2D::new("bad 2d joint tag"))?;
         let mut fs = Vec::with_capacity(nf); for _ in 0..nf { fs.push(r.f32()?); }
         let mut bs = Vec::with_capacity(nb); for _ in 0..nb { bs.push(r.bool()?); }

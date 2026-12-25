@@ -2,12 +2,14 @@
 
 use crate::{BodySlot, Mechanics, ShapeKey, WalkerSlot};
 use aero_math::{Quat, Vec3};
-use aero_physics::{BodyId, CharacterController, CharacterSettings, ShapeId, World as PhysWorld, WorldSettings};
+use aero_physics::{
+    BodyId, CharacterController, CharacterSettings, ShapeId, World as PhysWorld, WorldSettings,
+};
 use aero_world::{Entity, World};
 use std::collections::BTreeMap;
 
 const MAGIC: &[u8; 8] = b"AEROMECH";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ITEMS: usize = 4_000_000;
 
@@ -64,7 +66,11 @@ impl<'a> R<'a> {
         Ok(s)
     }
     fn bool(&mut self) -> Result<bool, String> {
-        match self.take(1)?[0] { 0 => Ok(false), 1 => Ok(true), _ => Err("invalid bool byte".into()) }
+        match self.take(1)?[0] {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err("invalid bool byte".into()),
+        }
     }
     fn u32(&mut self) -> Result<u32, String> {
         let mut b = [0u8; 4]; b.copy_from_slice(self.take(4)?); Ok(u32::from_le_bytes(b))
@@ -78,11 +84,17 @@ impl<'a> R<'a> {
         if !v.is_finite() { return Err("non-finite float in mech snapshot".into()); }
         Ok(v)
     }
-    fn vec3(&mut self) -> Result<Vec3, String> { Ok(Vec3::new(self.f32()?, self.f32()?, self.f32()?)) }
+    fn vec3(&mut self) -> Result<Vec3, String> {
+        Ok(Vec3::new(self.f32()?, self.f32()?, self.f32()?))
+    }
     fn quat(&mut self) -> Result<Quat, String> {
         let q = Quat::new(self.f32()?, self.f32()?, self.f32()?, self.f32()?);
-        if q.dot(q) < 1e-6 { return Err("degenerate quaternion in mech snapshot".into()); }
-        Ok(q.normalize())
+        let len2 = q.dot(q);
+        if len2 < 1e-6 {
+            return Err("degenerate quaternion in mech snapshot".into());
+        }
+        // Preserve exact IEEE-754 bits for already-normalized quaternions.
+        if (len2 - 1.0).abs() <= 1e-4 { Ok(q) } else { Ok(q.normalize()) }
     }
     fn count(&mut self) -> Result<usize, String> {
         let n = self.u32()? as usize;
@@ -116,6 +128,8 @@ pub(crate) fn save_mech(m: &Mechanics) -> Vec<u8> {
             w.u32(s.body_id.gen);
             for &x in &s.last_pos_w { w.u32(x); }
             for &x in &s.last_rot_w { w.u32(x); }
+            for &x in &s.last_world_pos_w { w.u32(x); }
+            for &x in &s.last_world_rot_w { w.u32(x); }
             for &x in &s.last_scale_w { w.u32(x); }
             w.u32(s.last_parent.index); w.u32(s.last_parent.generation);
             w.u32(s.last_kind); w.u32(s.last_shape);
@@ -126,6 +140,7 @@ pub(crate) fn save_mech(m: &Mechanics) -> Vec<u8> {
             w.u32(s.last_bounce_w); w.u32(s.last_gravity_w);
             w.u32(s.last_sensor); w.u32(s.last_upright);
             w.u32(s.last_model_text);
+            w.bool(s.kin_moved_by_place);
             w.u32(s.seen);
         }
     }
@@ -139,9 +154,12 @@ pub(crate) fn save_mech(m: &Mechanics) -> Vec<u8> {
             w.vec3(s.ctrl.position);
             w.vec3(s.ctrl.velocity);
             w.bool(s.ctrl.grounded);
+            w.bool(s.ctrl.crouching);
             w.vec3(s.ctrl.ground_normal);
             w.u32(s.ctrl.ground_body.index);
             w.u32(s.ctrl.ground_body.gen);
+            w.vec3(s.ctrl.last_platform_pos);
+            w.quat(s.ctrl.last_platform_rot);
             w.f32(s.ctrl.settings.radius);
             w.f32(s.ctrl.settings.standing_half_height);
             w.f32(s.ctrl.settings.max_step_height);
@@ -168,6 +186,11 @@ pub(crate) fn save_mech(m: &Mechanics) -> Vec<u8> {
         for &x in &k.scale_bits { w.u32(x); }
         w.u32(sid.index);
         w.u32(sid.gen);
+    }
+
+    w.u32(m.kin_moving_indices.len() as u32);
+    for &ei in &m.kin_moving_indices {
+        w.u32(ei);
     }
     w.finish()
 }
@@ -201,8 +224,13 @@ pub(crate) fn load_mech(m: &mut Mechanics, world: &World, data: &[u8]) -> Result
         }
         let entity_gen = r.u32()?;
         let body_id = BodyId { index: r.u32()?, gen: r.u32()? };
+        if !phys.is_valid(body_id) {
+            return Err("body slot references invalid physics body".into());
+        }
         let last_pos_w = [r.u32()?, r.u32()?, r.u32()?];
         let last_rot_w = [r.u32()?, r.u32()?, r.u32()?, r.u32()?];
+        let last_world_pos_w = [r.u32()?, r.u32()?, r.u32()?];
+        let last_world_rot_w = [r.u32()?, r.u32()?, r.u32()?, r.u32()?];
         let last_scale_w = [r.u32()?, r.u32()?, r.u32()?];
         let last_parent = Entity { index: r.u32()?, generation: r.u32()? };
         let last_kind = r.u32()?;
@@ -217,13 +245,15 @@ pub(crate) fn load_mech(m: &mut Mechanics, world: &World, data: &[u8]) -> Result
         let last_sensor = r.u32()?;
         let last_upright = r.u32()?;
         let last_model_text = r.u32()?;
+        let kin_moved_by_place = r.bool()?;
         let seen = r.u32()?;
         body_slots.push(BodySlot {
             active: true, entity_gen, body_id,
-            last_pos_w, last_rot_w, last_scale_w, last_parent,
-            last_kind, last_shape, last_half_w, last_vel_w, last_spin_w,
+            last_pos_w, last_rot_w, last_world_pos_w, last_world_rot_w,
+            last_scale_w, last_parent, last_kind, last_shape,
+            last_half_w, last_vel_w, last_spin_w,
             last_density_w, last_friction_w, last_bounce_w, last_gravity_w,
-            last_sensor, last_upright, last_model_text, seen,
+            last_sensor, last_upright, last_model_text, kin_moved_by_place, seen,
         });
     }
 
@@ -239,8 +269,14 @@ pub(crate) fn load_mech(m: &mut Mechanics, world: &World, data: &[u8]) -> Result
         let pos = r.vec3()?;
         let vel = r.vec3()?;
         let grounded = r.bool()?;
+        let crouching = r.bool()?;
         let ground_normal = r.vec3()?;
-        let ground_body = BodyId { index: r.u32()?, gen: r.u32()? };
+        let mut ground_body = BodyId { index: r.u32()?, gen: r.u32()? };
+        if ground_body.is_valid() && !phys.is_valid(ground_body) {
+            ground_body = BodyId::INVALID;
+        }
+        let last_platform_pos = r.vec3()?;
+        let last_platform_rot = r.quat()?;
         let radius = r.f32()?;
         let half_h = r.f32()?;
         let step = r.f32()?;
@@ -257,8 +293,11 @@ pub(crate) fn load_mech(m: &mut Mechanics, world: &World, data: &[u8]) -> Result
         let mut ctrl = CharacterController::new(settings, pos);
         ctrl.velocity = vel;
         ctrl.grounded = grounded;
+        ctrl.crouching = crouching;
         ctrl.ground_normal = ground_normal;
         ctrl.ground_body = ground_body;
+        ctrl.last_platform_pos = last_platform_pos;
+        ctrl.last_platform_rot = last_platform_rot;
         walker_slots.push(WalkerSlot {
             active: true, entity_gen, seen, ctrl,
             last_pos_w, last_vel_w, last_jump_w, last_grounded,
@@ -280,7 +319,23 @@ pub(crate) fn load_mech(m: &mut Mechanics, world: &World, data: &[u8]) -> Result
         let half_bits = [r.u32()?, r.u32()?, r.u32()?];
         let scale_bits = [r.u32()?, r.u32()?, r.u32()?];
         let sid = ShapeId { index: r.u32()?, gen: r.u32()? };
-        shape_cache.insert(ShapeKey { shape_kind, model_text, is_dynamic, half_bits, scale_bits }, sid);
+        if phys.shape(sid).is_none() {
+            return Err("shape cache references missing physics shape".into());
+        }
+        shape_cache.insert(
+            ShapeKey { shape_kind, model_text, is_dynamic, half_bits, scale_bits },
+            sid,
+        );
+    }
+
+    let km_n = r.count()?;
+    let mut kin_moving_indices = Vec::with_capacity(km_n);
+    for _ in 0..km_n {
+        let ei = r.u32()?;
+        if (ei as usize) >= body_slots.len() {
+            return Err("kinematic tracking index out of bounds".into());
+        }
+        kin_moving_indices.push(ei);
     }
 
     if r.pos != r.data.len() {
@@ -303,6 +358,10 @@ pub(crate) fn load_mech(m: &mut Mechanics, world: &World, data: &[u8]) -> Result
     m.walker_slots = walker_slots;
     m.body_to_entity = body_to_entity;
     m.shape_cache = shape_cache;
+    m.kin_moving_indices = kin_moving_indices;
+    m.detach_queue.clear();
+    m.new_body_queue.clear();
+    m.walker_step_queue.clear();
     m.offsets.resolve(world);
     Ok(())
 }

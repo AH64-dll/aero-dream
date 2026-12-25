@@ -5,7 +5,7 @@ use crate::joint::{JointDesc, JointKind};
 use crate::shape::Shape;
 use crate::types::{BodyId, JointId, PhysicsError};
 use crate::world::World;
-use aero_math::{Quat, Vec3};
+use aero_math::{Mat3, Quat, Vec3};
 
 /// One bone specification in a ragdoll skeleton.
 #[derive(Clone, Debug)]
@@ -50,8 +50,9 @@ impl Ragdoll {
             bd.rotation = (root_rot * b.rotation).normalize();
             bd.density = b.density;
             bd.ignore_group = ignore_group;
-            bd.linear_damping = 0.08;
-            bd.angular_damping = 0.15;
+            bd.linear_damping = 0.25;
+            bd.angular_damping = 0.85;
+            bd.material.rolling_resistance = 0.08;
             bodies.push(world.add_body(bd)?);
         }
         let mut joints = Vec::new();
@@ -65,13 +66,21 @@ impl Ragdoll {
             let ra = world.rotation(bodies[pi]).unwrap_or(Quat::IDENTITY);
             let pb = world.position(bodies[i]).unwrap_or(Vec3::ZERO);
             let rb = world.rotation(bodies[i]).unwrap_or(Quat::IDENTITY);
-            let jd = JointDesc::simple(
-                bodies[pi],
-                bodies[i],
-                ra.conjugate() * (anchor_w - pa),
-                rb.conjugate() * (anchor_w - pb),
-                JointKind::Ball { cone_limit: b.cone_limit, twist_limit: b.twist_limit },
-            );
+            // Align both joint frames along the bone direction so rest pose has zero cone error.
+            let dir_w = (pb - anchor_w).normalize_or((root_rot * Vec3::Y).normalize_or(Vec3::Y));
+            let (u, v) = dir_w.basis();
+            let q_frame_w = Quat::from_mat3(Mat3 { x: dir_w, y: u, z: v }).normalize();
+            let jd = JointDesc {
+                a: bodies[pi],
+                b: bodies[i],
+                anchor_a: ra.conjugate() * (anchor_w - pa),
+                anchor_b: rb.conjugate() * (anchor_w - pb),
+                frame_a: (ra.conjugate() * q_frame_w).normalize(),
+                frame_b: (rb.conjugate() * q_frame_w).normalize(),
+                kind: JointKind::Ball { cone_limit: b.cone_limit, twist_limit: b.twist_limit },
+                break_force: 0.0,
+                break_torque: 0.0,
+            };
             joints.push(world.add_joint(jd)?);
         }
         Ok(Self { bodies, joints, ignore_group })

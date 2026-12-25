@@ -183,7 +183,8 @@ fn solve_block_8(w: &mut WideContact2D8, view: &BodyView2D, p: SoftParams2D) {
 
     let rvx = (vbx - wb * rby) - (vax - wa * ray);
     let rvy = (vby + wb * rbx) - (vay + wa * rax);
-    let vt = rvx * tx + rvy * ty + F32x8::new(w.surf);
+    // Subtract so positive `surface_speed` drives a box on a horizontal floor toward +X.
+    let vt = rvx * tx + rvy * ty - F32x8::new(w.surf);
     let max_f = F32x8::new(w.friction) * new_n;
     let old_t = F32x8::new(w.t_imp);
     let new_t = (old_t - F32x8::new(w.t_mass) * vt).max(-max_f).min(max_f);
@@ -216,16 +217,25 @@ pub fn solve_scalar(c: &mut ContactConstraint2D, view: &BodyView2D, p: SoftParam
     let (a, b) = (c.a as usize, c.b as usize);
     let (tx, ty) = (-c.ny, c.nx);
     unsafe {
-        let (ma, mb, ia, ib) = (*view.im.add(a), *view.im.add(b), *view.ii.add(a), *view.ii.add(b));
+        let (ma, mb, ia, ib) = (
+            *view.im.add(a), *view.im.add(b), *view.ii.add(a), *view.ii.add(b),
+        );
         let (mut vax, mut vay, mut wa) = (*view.vx.add(a), *view.vy.add(a), *view.w.add(a));
         let (mut vbx, mut vby, mut wb) = (*view.vx.add(b), *view.vy.add(b), *view.w.add(b));
         let (mut bias, mut ms, mut ims) = (0.0f32, 1.0f32, 0.0f32);
         if p.use_bias {
-            let drx = (*view.dpx.add(b) - *view.da.add(b) * c.rby) - (*view.dpx.add(a) - *view.da.add(a) * c.ray);
-            let dry = (*view.dpy.add(b) + *view.da.add(b) * c.rbx) - (*view.dpy.add(a) + *view.da.add(a) * c.rax);
+            let drx = (*view.dpx.add(b) - *view.da.add(b) * c.rby)
+                - (*view.dpx.add(a) - *view.da.add(a) * c.ray);
+            let dry = (*view.dpy.add(b) + *view.da.add(b) * c.rbx)
+                - (*view.dpy.add(a) + *view.da.add(a) * c.rax);
             let sep = c.sep0 + drx * c.nx + dry * c.ny;
-            if sep > 0.0 { bias = sep * p.inv_h; }
-            else { bias = ((sep + 0.002).min(0.0) * p.bias_rate).max(-p.max_depen); ms = p.mass_scale; ims = p.impulse_scale; }
+            if sep > 0.0 {
+                bias = sep * p.inv_h;
+            } else {
+                bias = ((sep + 0.002).min(0.0) * p.bias_rate).max(-p.max_depen);
+                ms = p.mass_scale;
+                ims = p.impulse_scale;
+            }
         }
         let vn = ((vbx - wb * c.rby) - (vax - wa * c.ray)) * c.nx
             + ((vby + wb * c.rbx) - (vay + wa * c.rax)) * c.ny;
@@ -236,7 +246,7 @@ pub fn solve_scalar(c: &mut ContactConstraint2D, view: &BodyView2D, p: SoftParam
         if ma > 0.0 { vax -= px * ma; vay -= py * ma; wa -= (c.rax * py - c.ray * px) * ia; }
         if mb > 0.0 { vbx += px * mb; vby += py * mb; wb += (c.rbx * py - c.rby * px) * ib; }
         let vt = ((vbx - wb * c.rby) - (vax - wa * c.ray)) * tx
-            + ((vby + wb * c.rbx) - (vay + wa * c.rax)) * ty + c.surface_speed;
+            + ((vby + wb * c.rbx) - (vay + wa * c.rax)) * ty - c.surface_speed;
         let max_f = c.friction * c.n_imp;
         let old_t = c.t_imp;
         c.t_imp = (old_t - c.t_mass * vt).clamp(-max_f, max_f);

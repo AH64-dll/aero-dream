@@ -1,4 +1,4 @@
-//! Tests for joints, queries, character controller, vehicles, ragdolls, cloth, water, blasts, fracture, edges.
+//! Tests for joints, queries, character controller, vehicles, ragdolls, cloth, water, and edges.
 
 use crate::*;
 use aero_jobs::Pool;
@@ -70,7 +70,8 @@ fn sensors_events_conveyor_and_layers() {
             }
         }
     }
-    assert!(w.position(b).unwrap().x > -1.0, "conveyor belt failed to carry box: {}", w.position(b).unwrap().x);
+    let bx_pos = w.position(b).unwrap().x;
+    assert!(bx_pos > -1.0, "conveyor belt failed to carry box: {bx_pos}");
     assert!(saw_sensor_begin && saw_sensor_end, "sensor begin/end events missing");
 }
 
@@ -145,7 +146,8 @@ fn vehicle_ragdoll_pbd_buoyancy_explosion_fracture_softbody() {
     let mut wr = World::new(WorldSettings::default());
     let floor = wr.add_shape(Shape::cuboid(Vec3::new(20.0, 0.5, 20.0)).unwrap());
     wr.add_body(BodyDesc::static_body(floor, Vec3::new(0.0, -0.5, 0.0))).unwrap();
-    let rag = Ragdoll::build(&mut wr, &Ragdoll::humanoid_template(1.0), Vec3::new(0.0, 1.0, 0.0), Quat::IDENTITY, 1).unwrap();
+    let tmpl = Ragdoll::humanoid_template(1.0);
+    let rag = Ragdoll::build(&mut wr, &tmpl, Vec3::new(0.0, 1.0, 0.0), Quat::IDENTITY, 1).unwrap();
     for _ in 0..180 { wr.step(&pool, 1.0 / 60.0); }
     assert!(rag.bodies.iter().all(|&b| wr.position(b).unwrap().is_finite()));
 

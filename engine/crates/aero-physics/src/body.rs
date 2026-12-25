@@ -100,6 +100,10 @@ pub struct BodyStore {
     pub dpx: Vec<f32>, pub dpy: Vec<f32>, pub dpz: Vec<f32>,
     pub dqx: Vec<f32>, pub dqy: Vec<f32>, pub dqz: Vec<f32>,
 
+    /// Pseudo-velocity buffers for split-impulse positional correction (discarded each step).
+    pub pvx: Vec<f32>, pub pvy: Vec<f32>, pub pvz: Vec<f32>,
+    pub pwx: Vec<f32>, pub pwy: Vec<f32>, pub pwz: Vec<f32>,
+
     /// Center of mass offset in local shape space.
     pub lcx: Vec<f32>, pub lcy: Vec<f32>, pub lcz: Vec<f32>,
 
@@ -213,6 +217,8 @@ impl BodyStore {
             self.tx[i] = 0.0; self.ty[i] = 0.0; self.tz[i] = 0.0;
             self.dpx[i] = 0.0; self.dpy[i] = 0.0; self.dpz[i] = 0.0;
             self.dqx[i] = 0.0; self.dqy[i] = 0.0; self.dqz[i] = 0.0;
+            self.pvx[i] = 0.0; self.pvy[i] = 0.0; self.pvz[i] = 0.0;
+            self.pwx[i] = 0.0; self.pwy[i] = 0.0; self.pwz[i] = 0.0;
             self.lcx[i] = local_com.x; self.lcy[i] = local_com.y; self.lcz[i] = local_com.z;
             self.inv_mass[i] = inv_m;
             self.inv_ix[i] = inv_i.x; self.inv_iy[i] = inv_i.y; self.inv_iz[i] = inv_i.z;
@@ -251,6 +257,8 @@ impl BodyStore {
             self.tx.push(0.0); self.ty.push(0.0); self.tz.push(0.0);
             self.dpx.push(0.0); self.dpy.push(0.0); self.dpz.push(0.0);
             self.dqx.push(0.0); self.dqy.push(0.0); self.dqz.push(0.0);
+            self.pvx.push(0.0); self.pvy.push(0.0); self.pvz.push(0.0);
+            self.pwx.push(0.0); self.pwy.push(0.0); self.pwz.push(0.0);
             self.lcx.push(local_com.x); self.lcy.push(local_com.y); self.lcz.push(local_com.z);
             self.inv_mass.push(inv_m);
             self.inv_ix.push(inv_i.x); self.inv_iy.push(inv_i.y); self.inv_iz.push(inv_i.z);
@@ -311,6 +319,8 @@ impl BodyStore {
         self.flags[i] |= FLAG_ASLEEP;
         self.vx[i] = 0.0; self.vy[i] = 0.0; self.vz[i] = 0.0;
         self.wx[i] = 0.0; self.wy[i] = 0.0; self.wz[i] = 0.0;
+        self.pvx[i] = 0.0; self.pvy[i] = 0.0; self.pvz[i] = 0.0;
+        self.pwx[i] = 0.0; self.pwy[i] = 0.0; self.pwz[i] = 0.0;
         self.fx[i] = 0.0; self.fy[i] = 0.0; self.fz[i] = 0.0;
         self.tx[i] = 0.0; self.ty[i] = 0.0; self.tz[i] = 0.0;
     }

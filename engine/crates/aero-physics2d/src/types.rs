@@ -96,6 +96,37 @@ impl Aabb2 {
         }
         Some(near)
     }
+
+    /// Slab test using precomputed inverse ray direction for faster BVH traversal.
+    #[inline]
+    pub fn ray_hit_inv(&self, origin: Vec2, inv_dir: Vec2, limit: f32) -> Option<f32> {
+        let tx1 = (self.min.x - origin.x) * inv_dir.x;
+        let tx2 = (self.max.x - origin.x) * inv_dir.x;
+        let mut near = if tx1 < tx2 { tx1 } else { tx2 };
+        let mut far = if tx1 > tx2 { tx1 } else { tx2 };
+        if inv_dir.x == 0.0 && (origin.x < self.min.x || origin.x > self.max.x) {
+            return None;
+        }
+        if inv_dir.x != 0.0 {
+            if near < 0.0 { near = 0.0; }
+            if far > limit { far = limit; }
+            if near > far { return None; }
+        } else {
+            near = 0.0;
+            far = limit;
+        }
+        if inv_dir.y == 0.0 {
+            if origin.y < self.min.y || origin.y > self.max.y { return None; }
+            return Some(near);
+        }
+        let ty1 = (self.min.y - origin.y) * inv_dir.y;
+        let ty2 = (self.max.y - origin.y) * inv_dir.y;
+        let tmin_y = if ty1 < ty2 { ty1 } else { ty2 };
+        let tmax_y = if ty1 > ty2 { ty1 } else { ty2 };
+        if tmin_y > near { near = tmin_y; }
+        if tmax_y < far { far = tmax_y; }
+        if near <= far { Some(near) } else { None }
+    }
 }
 
 /// 2D collision material with optional conveyor surface speed along the contact tangent.
@@ -234,7 +265,10 @@ impl std::fmt::Display for PhysicsError2D {
 impl std::error::Error for PhysicsError2D {}
 
 #[inline] pub(crate) fn clean_f32(v: f32, fb: f32) -> f32 { if v.is_finite() { v } else { fb } }
-#[inline] pub(crate) fn clean_nonneg(v: f32, fb: f32) -> f32 { if v.is_finite() && v >= 0.0 { v } else { fb } }
+#[inline]
+pub(crate) fn clean_nonneg(v: f32, fb: f32) -> f32 {
+    if v.is_finite() && v >= 0.0 { v } else { fb }
+}
 #[inline] pub(crate) fn clean_vec2(v: Vec2) -> Vec2 { if v.is_finite() { v } else { Vec2::ZERO } }
 #[inline] pub(crate) fn fmax(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
 

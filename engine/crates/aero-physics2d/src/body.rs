@@ -58,7 +58,12 @@ impl BodyDesc2D {
         Self { kind: BodyKind2D::Static, density: 0.0, ..Self::dynamic(shape, position) }
     }
     pub fn kinematic(shape: ShapeId2D, position: Vec2) -> Self {
-        Self { kind: BodyKind2D::Kinematic, density: 0.0, allow_sleep: false, ..Self::dynamic(shape, position) }
+        Self {
+            kind: BodyKind2D::Kinematic,
+            density: 0.0,
+            allow_sleep: false,
+            ..Self::dynamic(shape, position)
+        }
     }
 }
 

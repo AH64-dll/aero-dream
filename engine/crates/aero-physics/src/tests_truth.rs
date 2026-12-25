@@ -57,7 +57,9 @@ fn energy_never_grows_and_momentum_is_kept() {
         assert!(e <= e0 * 1.06, "energy grew at step {step}: {e} > {e0}");
     }
 
-    let mut wz = World::new(WorldSettings { gravity: Vec3::ZERO, enable_sleeping: false, ..WorldSettings::default() });
+    let mut wz = World::new(WorldSettings {
+        gravity: Vec3::ZERO, enable_sleeping: false, ..WorldSettings::default()
+    });
     let sp = wz.add_shape(Shape::sphere(0.5).unwrap());
     let mut a_d = BodyDesc::dynamic(sp, Vec3::new(-2.0, 0.0, 0.0));
     a_d.linear_velocity = Vec3::new(4.0, 0.0, 0.0);
@@ -216,7 +218,9 @@ fn random_scenes_1000_no_nan_no_sinking() {
         for _ in 0..n {
             let sh = match rng.below(4) {
                 0 => Shape::sphere(rng.range(0.2, 0.6)).unwrap(),
-                1 => Shape::cuboid(Vec3::new(rng.range(0.2, 0.6), rng.range(0.2, 0.6), rng.range(0.2, 0.6))).unwrap(),
+                1 => Shape::cuboid(Vec3::new(
+                    rng.range(0.2, 0.6), rng.range(0.2, 0.6), rng.range(0.2, 0.6),
+                )).unwrap(),
                 2 => Shape::capsule(rng.range(0.15, 0.5), rng.range(0.15, 0.35)).unwrap(),
                 _ => Shape::cylinder(rng.range(0.2, 0.5), rng.range(0.2, 0.45)).unwrap(),
             };
@@ -262,5 +266,5 @@ fn determinism_1000_steps_threads_and_fixed_hash() {
     let h6 = run(6);
     assert_eq!(h1, h2);
     assert_eq!(h1, h6);
-    assert_eq!(h1, 0xec53_c850_e76c_e8d3, "FIXED_HASH_3D={h1:#x}");
+    assert_eq!(h1, 0x32fe_3032_5927_44e1, "FIXED_HASH_3D={h1:#x}");
 }

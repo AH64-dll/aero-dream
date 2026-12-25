@@ -14,7 +14,9 @@ pub struct MassProps2D {
 }
 
 impl MassProps2D {
-    pub const ZERO: Self = Self { mass: 0.0, inv_mass: 0.0, center: Vec2::ZERO, inertia: 0.0, inv_inertia: 0.0 };
+    pub const ZERO: Self = Self {
+        mass: 0.0, inv_mass: 0.0, center: Vec2::ZERO, inertia: 0.0, inv_inertia: 0.0,
+    };
 
     pub fn new(mass: f32, center: Vec2, inertia: f32) -> Self {
         if !mass.is_finite() || mass <= 0.0 { return Self::ZERO; }
@@ -44,14 +46,18 @@ impl Polygon2D {
         }
         let mut lower: Vec<Vec2> = Vec::with_capacity(pts.len());
         for &p in &pts {
-            while lower.len() >= 2 && (lower[lower.len() - 1] - lower[lower.len() - 2]).cross(p - lower[lower.len() - 2]) <= 1e-7 {
+            while lower.len() >= 2 {
+                let n = lower.len();
+                if (lower[n - 1] - lower[n - 2]).cross(p - lower[n - 2]) > 1e-7 { break; }
                 lower.pop();
             }
             lower.push(p);
         }
         let mut upper: Vec<Vec2> = Vec::with_capacity(pts.len());
         for &p in pts.iter().rev() {
-            while upper.len() >= 2 && (upper[upper.len() - 1] - upper[upper.len() - 2]).cross(p - upper[upper.len() - 2]) <= 1e-7 {
+            while upper.len() >= 2 {
+                let n = upper.len();
+                if (upper[n - 1] - upper[n - 2]).cross(p - upper[n - 2]) > 1e-7 { break; }
                 upper.pop();
             }
             upper.push(p);

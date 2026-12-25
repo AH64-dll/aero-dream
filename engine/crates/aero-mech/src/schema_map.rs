@@ -78,6 +78,13 @@ fn word_off(schema: &Schema, field: &str, expect: Kind) -> Option<usize> {
     Some(f.offset as usize / 4)
 }
 
+fn table_matches(tables: &[Table], idx: usize, name: &str, flen: usize) -> bool {
+    tables
+        .get(idx)
+        .map(|t| t.schema().name == name && t.schema().fields.len() == flen)
+        == Some(true)
+}
+
 impl SchemaOffsets {
     /// Returns true if cached indices and field counts still match `world`.
     pub fn is_valid(&self, world: &World) -> bool {
@@ -86,29 +93,19 @@ impl SchemaOffsets {
             return false;
         }
         if let Some(p) = self.place {
-            if tables.get(p.table).map(|t| t.schema().name == "place" && t.schema().fields.len() == p.schema_len) != Some(true) {
-                return false;
-            }
+            if !table_matches(tables, p.table, "place", p.schema_len) { return false; }
         }
         if let Some(b) = self.body {
-            if tables.get(b.table).map(|t| t.schema().name == "body" && t.schema().fields.len() == b.schema_len) != Some(true) {
-                return false;
-            }
+            if !table_matches(tables, b.table, "body", b.schema_len) { return false; }
         }
         if let Some(w) = self.walker {
-            if tables.get(w.table).map(|t| t.schema().name == "walker" && t.schema().fields.len() == w.schema_len) != Some(true) {
-                return false;
-            }
+            if !table_matches(tables, w.table, "walker", w.schema_len) { return false; }
         }
         if let Some(m) = self.model {
-            if tables.get(m.table).map(|t| t.schema().name == "model" && t.schema().fields.len() == m.schema_len) != Some(true) {
-                return false;
-            }
+            if !table_matches(tables, m.table, "model", m.schema_len) { return false; }
         }
         if let Some(s) = self.sky {
-            if tables.get(s.table).map(|t| t.schema().name == "sky" && t.schema().fields.len() == s.schema_len) != Some(true) {
-                return false;
-            }
+            if !table_matches(tables, s.table, "sky", s.schema_len) { return false; }
         }
         true
     }
@@ -132,7 +129,9 @@ impl SchemaOffsets {
                         word_off(sc, "scale", Kind::Vec3),
                         word_off(sc, "parent", Kind::Entity),
                     ) {
-                        self.place = Some(PlaceOffsets { table: idx, schema_len: fl, position, rotation, scale, parent });
+                        self.place = Some(PlaceOffsets {
+                            table: idx, schema_len: fl, position, rotation, scale, parent,
+                        });
                     }
                 }
                 "body" => {
@@ -256,6 +255,13 @@ pub(crate) fn vec3_words(v: Vec3) -> [u32; 3] {
     [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()]
 }
 
+/// Normalizes `-0.0` to `+0.0` so shape cache keys deduplicate signed zeroes.
+#[inline]
+pub(crate) fn norm_vec3_words(v: Vec3) -> [u32; 3] {
+    let f = |x: f32| if x == 0.0 { 0u32 } else { x.to_bits() };
+    [f(v.x), f(v.y), f(v.z)]
+}
+
 #[inline]
 pub(crate) fn quat_words(q: Quat) -> [u32; 4] {
     [q.x.to_bits(), q.y.to_bits(), q.z.to_bits(), q.w.to_bits()]
@@ -294,11 +300,9 @@ pub(crate) fn world_transform(
         let q = read_quat_w(words, base, po.rotation);
         let s = read_vec3_w(words, base, po.scale);
         let clean_p = if p.is_finite() { p } else { Vec3::ZERO };
-        let clean_q = if q.x.is_finite() && q.y.is_finite() && q.z.is_finite() && q.w.is_finite() && q.dot(q) > 1e-8 {
-            q.normalize()
-        } else {
-            Quat::IDENTITY
-        };
+        let q_ok = q.x.is_finite() && q.y.is_finite() && q.z.is_finite()
+            && q.w.is_finite() && q.dot(q) > 1e-8;
+        let clean_q = if q_ok { q.normalize() } else { Quat::IDENTITY };
         let clean_s = if s.is_finite() { s } else { Vec3::ONE };
         chain[depth] = (clean_p, clean_q, clean_s);
         depth += 1;

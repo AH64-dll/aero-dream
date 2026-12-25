@@ -1,0 +1,429 @@
+//! Constraint preparation, wide warm start / solve dispatch, restitution, and CCD sweep.
+
+use crate::collide::ContactPoint;
+use crate::color::{OVERFLOW_COLOR, PARALLEL_COLORS};
+use crate::gjk::gjk_cast;
+use crate::queries::shape_cast_against;
+use crate::solver_wide::{
+    solve_color_wide, solve_scalar, unpack_color, warm_start_color_wide, warm_start_scalar,
+    BodyVelView, ContactConstraint, SoftParams,
+};
+use crate::snapshot::{load_world, save_world};
+use crate::types::{
+    fmax, fmin, hash_f32, hash_quat, hash_u32, hash_u64, hash_vec3, BodyId, BodyKind,
+    ContactEvent, ContactEventKind, PhysicsError,
+};
+use crate::world::{CachedContact, World};
+use aero_jobs::Pool;
+use aero_math::Vec3;
+
+impl World {
+    pub(crate) fn prepare_constraint(
+        &self,
+        a: u32,
+        b: u32,
+        pair_idx: u32,
+        pt_slot: u8,
+        normal: Vec3,
+        cp: &ContactPoint,
+        warm: Option<&CachedContact>,
+    ) -> ContactConstraint {
+        let (ai, bi) = (a as usize, b as usize);
+        let mid = (cp.point_a + cp.point_b) * 0.5;
+        let ra = mid - self.bodies.pos(ai);
+        let rb = mid - self.bodies.pos(bi);
+        let (t1, t2) = normal.basis();
+
+        let n_mass = self.eff_mass(ai, bi, ra, rb, normal);
+        let t1_mass = self.eff_mass(ai, bi, ra, rb, t1);
+        let t2_mass = self.eff_mass(ai, bi, ra, rb, t2);
+        let vr = (self.bodies.vel(bi) + self.bodies.ang_vel(bi).cross(rb))
+            - (self.bodies.vel(ai) + self.bodies.ang_vel(ai).cross(ra));
+        let sv_diff = Vec3::new(
+            self.bodies.svx[bi] - self.bodies.svx[ai],
+            self.bodies.svy[bi] - self.bodies.svy[ai],
+            self.bodies.svz[bi] - self.bodies.svz[ai],
+        );
+        let friction = (self.bodies.friction[ai] * self.bodies.friction[bi]).sqrt();
+        let restitution = fmax(self.bodies.restitution[ai], self.bodies.restitution[bi]);
+        let rolling_res = (self.bodies.rolling_res[ai] * self.bodies.rolling_res[bi]).sqrt();
+        // Each substep updates `n_imp` in place, so the cached impulse is already per-substep.
+        let inv_subs = 1.0f32;
+        let (ni, t1i, t2i, ri) = match warm {
+            Some(w) => (
+                w.normal_impulse * inv_subs,
+                w.t1_impulse * inv_subs,
+                w.t2_impulse * inv_subs,
+                w.roll_impulse * 0.5,
+            ),
+            None => (0.0, 0.0, 0.0, 0.0),
+        };
+        ContactConstraint {
+            a, b, pair_idx, pt_slot,
+            nx: normal.x, ny: normal.y, nz: normal.z,
+            t1x: t1.x, t1y: t1.y, t1z: t1.z,
+            t2x: t2.x, t2y: t2.y, t2z: t2.z,
+            rax: ra.x, ray: ra.y, raz: ra.z,
+            rbx: rb.x, rby: rb.y, rbz: rb.z,
+            sep0: cp.separation,
+            normal_mass: n_mass, t1_mass, t2_mass,
+            friction, restitution, rolling_res,
+            vn0: vr.dot(normal),
+            normal_impulse: ni, t1_impulse: t1i, t2_impulse: t2i, roll_impulse: ri,
+            sv_t1: sv_diff.dot(t1), sv_t2: sv_diff.dot(t2),
+            anchor_radius: fmax(fmin(ra.length(), rb.length()), 0.05),
+        }
+    }
+
+    /// Temporarily pins asleep bodies referenced by active contacts/joints to infinite mass
+    /// so awake neighbors resting on them cannot inject phantom velocity into sleeping bodies.
+    pub(crate) fn pin_asleep_in_contacts(&mut self) {
+        self.pinned_bodies.clear();
+        let mut any = false;
+        for g in &self.manifold_groups {
+            if self.bodies.is_asleep(g.a as usize) || self.bodies.is_asleep(g.b as usize) {
+                any = true;
+                break;
+            }
+        }
+        if !any {
+            return;
+        }
+        for i in 0..self.bodies.len() {
+            if !self.bodies.alive[i] || !self.bodies.is_asleep(i) {
+                continue;
+            }
+            if self.bodies.inv_mass[i] == 0.0 {
+                continue;
+            }
+            self.pinned_bodies.push((
+                i as u32,
+                self.bodies.inv_mass[i],
+                self.bodies.ixx[i],
+                self.bodies.iyy[i],
+                self.bodies.izz[i],
+                self.bodies.ixy[i],
+                self.bodies.ixz[i],
+                self.bodies.iyz[i],
+            ));
+            self.bodies.inv_mass[i] = 0.0;
+            self.bodies.ixx[i] = 0.0;
+            self.bodies.iyy[i] = 0.0;
+            self.bodies.izz[i] = 0.0;
+            self.bodies.ixy[i] = 0.0;
+            self.bodies.ixz[i] = 0.0;
+            self.bodies.iyz[i] = 0.0;
+        }
+        for ci in 0..self.constraints.len() {
+            let c = self.constraints[ci];
+            let (ai, bi) = (c.a as usize, c.b as usize);
+            if !self.bodies.is_asleep(ai) && !self.bodies.is_asleep(bi) {
+                continue;
+            }
+            let ra = Vec3::new(c.rax, c.ray, c.raz);
+            let rb = Vec3::new(c.rbx, c.rby, c.rbz);
+            let n = Vec3::new(c.nx, c.ny, c.nz);
+            let t1 = Vec3::new(c.t1x, c.t1y, c.t1z);
+            let t2 = Vec3::new(c.t2x, c.t2y, c.t2z);
+            self.constraints[ci].normal_mass = self.eff_mass(ai, bi, ra, rb, n);
+            self.constraints[ci].t1_mass = self.eff_mass(ai, bi, ra, rb, t1);
+            self.constraints[ci].t2_mass = self.eff_mass(ai, bi, ra, rb, t2);
+        }
+    }
+
+    pub(crate) fn unpin_asleep(&mut self) {
+        for &(idx, im, ixx, iyy, izz, ixy, ixz, iyz) in &self.pinned_bodies {
+            let i = idx as usize;
+            self.bodies.inv_mass[i] = im;
+            self.bodies.ixx[i] = ixx;
+            self.bodies.iyy[i] = iyy;
+            self.bodies.izz[i] = izz;
+            self.bodies.ixy[i] = ixy;
+            self.bodies.ixz[i] = ixz;
+            self.bodies.iyz[i] = iyz;
+        }
+        self.pinned_bodies.clear();
+    }
+
+    fn eff_mass(&self, a: usize, b: usize, ra: Vec3, rb: Vec3, axis: Vec3) -> f32 {
+        let rna = ra.cross(axis);
+        let rnb = rb.cross(axis);
+        let k = self.bodies.inv_mass[a] + self.bodies.inv_mass[b]
+            + self.bodies.apply_world_inv_inertia(a, rna).dot(rna)
+            + self.bodies.apply_world_inv_inertia(b, rnb).dot(rnb);
+        if k > 1e-10 { 1.0 / k } else { 0.0 }
+    }
+
+    fn vel_view(&mut self) -> BodyVelView {
+        BodyVelView {
+            vx: self.bodies.vx.as_mut_ptr(),
+            vy: self.bodies.vy.as_mut_ptr(),
+            vz: self.bodies.vz.as_mut_ptr(),
+            wx: self.bodies.wx.as_mut_ptr(),
+            wy: self.bodies.wy.as_mut_ptr(),
+            wz: self.bodies.wz.as_mut_ptr(),
+            dpx: self.bodies.dpx.as_ptr(),
+            dpy: self.bodies.dpy.as_ptr(),
+            dpz: self.bodies.dpz.as_ptr(),
+            dqx: self.bodies.dqx.as_ptr(),
+            dqy: self.bodies.dqy.as_ptr(),
+            dqz: self.bodies.dqz.as_ptr(),
+            inv_m: self.bodies.inv_mass.as_ptr(),
+            ixx: self.bodies.ixx.as_ptr(),
+            iyy: self.bodies.iyy.as_ptr(),
+            izz: self.bodies.izz.as_ptr(),
+            ixy: self.bodies.ixy.as_ptr(),
+            ixz: self.bodies.ixz.as_ptr(),
+            iyz: self.bodies.iyz.as_ptr(),
+        }
+    }
+
+    pub(crate) fn warm_start(&mut self, pool: &Pool) {
+        let view = self.vel_view();
+        for c in 0..PARALLEL_COLORS {
+            let br = self.color_block_ranges[c].clone();
+            if !br.is_empty() {
+                warm_start_color_wide(pool, &mut self.wide_blocks[br], &view);
+            }
+        }
+        let ov = self.colorer.color_range(OVERFLOW_COLOR);
+        for &gi in &self.colorer.order[ov] {
+            let g = self.manifold_groups[gi as usize];
+            let end = g.first as usize + g.count as usize;
+            for ci in g.first as usize..end {
+                warm_start_scalar(&self.constraints[ci], &view);
+            }
+        }
+    }
+
+    pub(crate) fn solve_all_contacts(&mut self, pool: &Pool, params: SoftParams, reverse: bool) {
+        let view = self.vel_view();
+        if reverse {
+            for c in (0..PARALLEL_COLORS).rev() {
+                let br = self.color_block_ranges[c].clone();
+                if !br.is_empty() {
+                    solve_color_wide(pool, &mut self.wide_blocks[br], &view, params);
+                }
+            }
+        } else {
+            for c in 0..PARALLEL_COLORS {
+                let br = self.color_block_ranges[c].clone();
+                if !br.is_empty() {
+                    solve_color_wide(pool, &mut self.wide_blocks[br], &view, params);
+                }
+            }
+        }
+        let ov = self.colorer.color_range(OVERFLOW_COLOR);
+        for &gi in &self.colorer.order[ov] {
+            let g = self.manifold_groups[gi as usize];
+            let end = g.first as usize + g.count as usize;
+            for ci in g.first as usize..end {
+                solve_scalar(&mut self.constraints[ci], &view, params);
+            }
+        }
+    }
+
+    pub(crate) fn unpack_and_post_solve(&mut self) {
+        for c in 0..PARALLEL_COLORS {
+            let r = self.colorer.color_range(c);
+            let br = self.color_block_ranges[c].clone();
+            unpack_color(
+                &self.wide_blocks[br], &self.manifold_groups,
+                &self.colorer.order[r], &mut self.constraints,
+            );
+        }
+        let thresh = self.settings.restitution_threshold;
+        for c in &mut self.constraints {
+            let (a, b) = (c.a as usize, c.b as usize);
+            let n = Vec3::new(c.nx, c.ny, c.nz);
+            let ra = Vec3::new(c.rax, c.ray, c.raz);
+            let rb = Vec3::new(c.rbx, c.rby, c.rbz);
+            if c.restitution > 0.0 && c.vn0 < -thresh {
+                let vr = (self.bodies.vel(b) + self.bodies.ang_vel(b).cross(rb))
+                    - (self.bodies.vel(a) + self.bodies.ang_vel(a).cross(ra));
+                let vn = vr.dot(n);
+                let target_vn = -c.restitution * c.vn0;
+                if vn < target_vn {
+                    let imp = n * ((target_vn - vn) * c.normal_mass);
+                    let (ma, mb) = (self.bodies.inv_mass[a], self.bodies.inv_mass[b]);
+                    if ma > 0.0 {
+                        self.bodies.vx[a] -= imp.x * ma;
+                        self.bodies.vy[a] -= imp.y * ma;
+                        self.bodies.vz[a] -= imp.z * ma;
+                        let dw = self.bodies.apply_world_inv_inertia(a, ra.cross(imp));
+                        self.bodies.wx[a] -= dw.x; self.bodies.wy[a] -= dw.y; self.bodies.wz[a] -= dw.z;
+                    }
+                    if mb > 0.0 {
+                        self.bodies.vx[b] += imp.x * mb;
+                        self.bodies.vy[b] += imp.y * mb;
+                        self.bodies.vz[b] += imp.z * mb;
+                        let dw = self.bodies.apply_world_inv_inertia(b, rb.cross(imp));
+                        self.bodies.wx[b] += dw.x; self.bodies.wy[b] += dw.y; self.bodies.wz[b] += dw.z;
+                    }
+                }
+            }
+            if c.rolling_res > 0.0 && c.normal_impulse > 0.0 {
+                let w_rel = self.bodies.ang_vel(b) - self.bodies.ang_vel(a);
+                let w_len = w_rel.length();
+                if w_len > 1e-6 {
+                    let axis = w_rel / w_len;
+                    let k = self.bodies.apply_world_inv_inertia(a, axis).dot(axis)
+                        + self.bodies.apply_world_inv_inertia(b, axis).dot(axis);
+                    if k > 1e-10 {
+                        let max_imp = c.rolling_res * c.normal_impulse * c.anchor_radius;
+                        let imp = axis * (w_len / k).min(max_imp);
+                        if self.bodies.inv_mass[a] > 0.0 {
+                            let dw = self.bodies.apply_world_inv_inertia(a, imp);
+                            self.bodies.wx[a] += dw.x; self.bodies.wy[a] += dw.y; self.bodies.wz[a] += dw.z;
+                        }
+                        if self.bodies.inv_mass[b] > 0.0 {
+                            let dw = self.bodies.apply_world_inv_inertia(b, imp);
+                            self.bodies.wx[b] -= dw.x; self.bodies.wy[b] -= dw.y; self.bodies.wz[b] -= dw.z;
+                        }
+                    }
+                }
+            }
+            let pi = c.pair_idx as usize;
+            let ps = c.pt_slot as usize;
+            if pi < self.pair_cache.len() && ps < self.pair_cache[pi].count as usize {
+                let dst = &mut self.pair_cache[pi].points[ps];
+                dst.normal_impulse = c.normal_impulse;
+                dst.t1_impulse = c.t1_impulse;
+                dst.t2_impulse = c.t2_impulse;
+                dst.roll_impulse = c.roll_impulse;
+            }
+        }
+    }
+
+    pub(crate) fn run_ccd(&mut self, _dt: f32) {
+        let len = self.active_bodies.len();
+        for k in 0..len {
+            let bi = self.active_bodies[k];
+            let i = bi as usize;
+            if !self.bodies.is_dynamic(i) || self.bodies.is_asleep(i) || !self.bodies.is_ccd(i) {
+                continue;
+            }
+            let disp = Vec3::new(self.bodies.dpx[i], self.bodies.dpy[i], self.bodies.dpz[i]);
+            let disp_len = disp.length();
+            if disp_len < 1e-6 { continue; }
+            let shape_a = match self.shapes.get(self.bodies.shape[i].index as usize)
+                .and_then(|s| s.shape.as_ref())
+            {
+                Some(s) if s.is_convex() => s.clone(),
+                _ => continue,
+            };
+            let start_p = self.bodies.pos(i) - disp;
+            let rot_a = self.bodies.rot(i);
+            let sweep_bb = shape_a.world_bounds(start_p, rot_a)
+                .join(shape_a.world_bounds(self.bodies.pos(i), rot_a))
+                .grow(0.05);
+            self.overlap_scratch.clear();
+            self.tree.query_aabb(&sweep_bb, &mut |other| {
+                if other != bi { self.overlap_scratch.push(other); }
+            });
+            self.overlap_scratch.sort_unstable();
+            let (mut best_t, mut best_n) = (1.0f32, Vec3::Y);
+            let (mut best_p, mut best_other) = (Vec3::ZERO, u32::MAX);
+            for &bj in &self.overlap_scratch {
+                let j = bj as usize;
+                if !self.bodies.alive[j] || self.bodies.is_sensor(j) { continue; }
+                let is_static = self.bodies.kind[j] == BodyKind::Static as u8;
+                if !is_static && !self.bodies.is_ccd(j) { continue; }
+                if !self.pair_allowed(i, j) { continue; }
+                let Some(ref shape_b) = self.shapes[self.bodies.shape[j].index as usize].shape else {
+                    continue;
+                };
+                let (pb, rb) = (self.bodies.pos(j), self.bodies.rot(j));
+                let hit = if shape_b.is_convex() {
+                    gjk_cast(&shape_a, start_p, rot_a, disp, shape_b, pb, rb, best_t)
+                } else {
+                    shape_cast_against(&shape_a, start_p, rot_a, disp, shape_b, pb, rb, best_t)
+                };
+                if let Some((t, pt, n)) = hit {
+                    if t < best_t { best_t = t; best_n = n; best_p = pt; best_other = bj; }
+                }
+            }
+            if best_other != u32::MAX {
+                let skin_t = (0.001 / disp_len).min(best_t);
+                let hit_pos = start_p + disp * (best_t - skin_t).max(0.0);
+                self.bodies.px[i] = hit_pos.x;
+                self.bodies.py[i] = hit_pos.y;
+                self.bodies.pz[i] = hit_pos.z;
+                let v = self.bodies.vel(i);
+                let vn = v.dot(best_n);
+                if vn < 0.0 {
+                    let e = fmax(self.bodies.restitution[i], self.bodies.restitution[best_other as usize]);
+                    let nv = v - best_n * ((1.0 + e) * vn);
+                    self.bodies.vx[i] = nv.x; self.bodies.vy[i] = nv.y; self.bodies.vz[i] = nv.z;
+                    self.events.push(ContactEvent {
+                        kind: ContactEventKind::Hit,
+                        a: BodyId { index: bi, gen: self.bodies.gen[i] },
+                        b: BodyId { index: best_other, gen: self.bodies.gen[best_other as usize] },
+                        is_sensor: false, point: best_p, normal: best_n, speed: -vn,
+                    });
+                }
+            }
+        }
+    }
+
+    pub fn snapshot(&self) -> Vec<u8> {
+        save_world(self)
+    }
+
+    pub fn restore(&mut self, bytes: &[u8]) -> Result<(), PhysicsError> {
+        load_world(self, bytes)
+    }
+
+    pub(crate) fn rebuild_tree(&mut self) {
+        self.tree.clear();
+        let n = self.bodies.len();
+        for i in 0..n {
+            if !self.bodies.alive[i] { continue; }
+            if let Some(shape) = self.shape(self.bodies.shape[i]) {
+                let bb = shape.world_bounds(self.bodies.pos(i), self.bodies.rot(i));
+                let proxy = self.tree.insert(bb, i as u32);
+                self.bodies.proxy[i] = proxy;
+            }
+            self.bodies.update_world_inertia(i);
+        }
+    }
+
+    /// Exact deterministic 64-bit hash covering all simulation state for replay checks.
+    pub fn hash(&self) -> u64 {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        hash_u64(&mut h, self.step_count);
+        let b = &self.bodies;
+        hash_u32(&mut h, b.len() as u32);
+        for i in 0..b.len() {
+            hash_u32(&mut h, if b.alive[i] { 1 } else { 0 });
+            if !b.alive[i] { continue; }
+            hash_u32(&mut h, b.gen[i]);
+            hash_u32(&mut h, b.kind[i] as u32);
+            hash_u32(&mut h, b.flags[i] as u32);
+            hash_vec3(&mut h, b.pos(i));
+            hash_quat(&mut h, b.rot(i));
+            hash_vec3(&mut h, b.vel(i));
+            hash_vec3(&mut h, b.ang_vel(i));
+            hash_f32(&mut h, b.sleep_timer[i]);
+        }
+        hash_u32(&mut h, self.pair_cache.len() as u32);
+        for p in &self.pair_cache {
+            hash_u32(&mut h, p.a);
+            hash_u32(&mut h, p.b);
+            hash_u32(&mut h, p.count as u32);
+            hash_u32(&mut h, p.color as u32);
+            for c in &p.points[..p.count as usize] {
+                hash_u32(&mut h, c.id);
+                hash_f32(&mut h, c.normal_impulse);
+                hash_f32(&mut h, c.t1_impulse);
+                hash_f32(&mut h, c.t2_impulse);
+            }
+        }
+        hash_u32(&mut h, self.joints.len() as u32);
+        for j in &self.joints {
+            hash_u32(&mut h, if j.alive { 1 } else { 0 });
+            hash_u32(&mut h, if j.broken { 1 } else { 0 });
+        }
+        h
+    }
+}

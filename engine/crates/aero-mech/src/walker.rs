@@ -1,0 +1,162 @@
+//! `Walker` component synchronization using `aero_physics::CharacterController`.
+
+use crate::schema_map::{
+    read_f32_w, read_u32, read_vec3_bits, read_vec3_w, vec3_words, write_vec3_w, PlaceOffsets,
+    WalkerOffsets,
+};
+use crate::sync::{clean_f, clean_v};
+use crate::{Mechanics, WalkerSlot};
+use aero_math::Vec3;
+use aero_physics::{CharacterController, CharacterSettings};
+use aero_world::World;
+
+pub(crate) struct WalkerWriteCmd {
+    pub entity_idx: u32,
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub grounded: u32,
+    pub clear_jump: bool,
+}
+
+impl Mechanics {
+    pub(crate) fn step_walkers(
+        &mut self,
+        world: &mut World,
+        po: PlaceOffsets,
+        wo: WalkerOffsets,
+        dt: f32,
+        gravity: f32,
+    ) {
+        let stamp = self.scan_stamp;
+        let len = world.tables()[wo.table].len();
+        self.walker_step_queue.clear();
+        {
+            let tables = world.tables();
+            let pt = &tables[po.table];
+            let wt = &tables[wo.table];
+            let ents = wt.entities();
+            let ww = wt.words();
+            let ws = wt.stride();
+            let pw = pt.words();
+            let ps = pt.stride();
+            for row in 0..len {
+                let e_idx = ents[row];
+                let Some(entity) = world.entity(e_idx) else { continue };
+                let Some(prow) = pt.row_of(e_idx) else { continue };
+                let wb = row * ws;
+                let pb = prow * ps;
+                let radius = clean_f(read_f32_w(ww, wb, wo.radius), 0.35).clamp(0.05, 10.0);
+                let height = clean_f(read_f32_w(ww, wb, wo.height), 1.8).clamp(0.1, 50.0);
+                let step_h = clean_f(read_f32_w(ww, wb, wo.step), 0.35).clamp(0.0, 5.0);
+                let slope = clean_f(read_f32_w(ww, wb, wo.slope), 0.87).clamp(0.0, 1.5);
+                let wish = clean_v(read_vec3_w(ww, wb, wo.wish), Vec3::ZERO);
+                let vel_raw = read_vec3_w(ww, wb, wo.velocity);
+                let vel_bits = read_vec3_bits(ww, wb, wo.velocity);
+                let jump = clean_f(read_f32_w(ww, wb, wo.jump), 0.0).clamp(0.0, 100.0);
+                let flying = read_u32(ww, wb, wo.flying) != 0;
+                let pos_bits = read_vec3_bits(pw, pb, po.position);
+                let pos_raw = read_vec3_w(pw, pb, po.position);
+                let pos = clean_v(pos_raw, Vec3::ZERO);
+
+                let ei = e_idx as usize;
+                if ei >= self.walker_slots.len() {
+                    self.walker_slots.resize_with(ei + 1, WalkerSlot::default);
+                }
+                let slot = &mut self.walker_slots[ei];
+                let half_h = (height * 0.5 - radius).max(0.05);
+                if !slot.active || slot.entity_gen != entity.generation {
+                    let mut cfg = CharacterSettings::default();
+                    cfg.radius = radius;
+                    cfg.standing_half_height = half_h;
+                    cfg.max_step_height = step_h;
+                    cfg.max_slope_angle = slope;
+                    let mut ctrl = CharacterController::new(cfg, pos);
+                    if vel_raw.is_finite() {
+                        ctrl.velocity = vel_raw;
+                    }
+                    *slot = WalkerSlot {
+                        active: true,
+                        entity_gen: entity.generation,
+                        seen: stamp,
+                        ctrl,
+                        last_pos_w: pos_bits,
+                        last_vel_w: vel_bits,
+                        last_jump_w: 0,
+                        last_grounded: 0,
+                    };
+                } else {
+                    slot.seen = stamp;
+                    slot.ctrl.settings.radius = radius;
+                    slot.ctrl.settings.standing_half_height = half_h;
+                    slot.ctrl.settings.max_step_height = step_h;
+                    slot.ctrl.settings.max_slope_angle = slope;
+                    if pos_bits != slot.last_pos_w && pos_raw.is_finite() {
+                        slot.ctrl.position = pos;
+                    }
+                    if vel_bits != slot.last_vel_w && vel_raw.is_finite() {
+                        slot.ctrl.velocity = vel_raw;
+                    }
+                }
+                let mut desired = if flying {
+                    wish
+                } else {
+                    Vec3::new(wish.x, slot.ctrl.velocity.y - gravity * dt, wish.z)
+                };
+                let clear_jump = jump > 0.0 && (slot.ctrl.grounded || flying);
+                if clear_jump {
+                    desired.y = jump;
+                }
+                let res = slot.ctrl.move_character(&mut self.phys, desired, dt, None);
+                self.walker_step_queue.push(WalkerWriteCmd {
+                    entity_idx: e_idx,
+                    pos: res.position,
+                    vel: res.velocity,
+                    grounded: res.grounded as u32,
+                    clear_jump,
+                });
+            }
+        }
+        for s in &mut self.walker_slots {
+            if s.active && s.seen != stamp {
+                s.active = false;
+            }
+        }
+        if self.walker_step_queue.is_empty() {
+            return;
+        }
+        let tables = world.tables_mut();
+        let (pt, wt) = if po.table < wo.table {
+            let (l, r) = tables.split_at_mut(wo.table);
+            (&mut l[po.table], &mut r[0])
+        } else {
+            let (l, r) = tables.split_at_mut(po.table);
+            (&mut r[0], &mut l[wo.table])
+        };
+        let (ps, ws) = (pt.stride(), wt.stride());
+        for cmd in &self.walker_step_queue {
+            let s = &mut self.walker_slots[cmd.entity_idx as usize];
+            if let Some(prow) = pt.row_of(cmd.entity_idx) {
+                let pw = vec3_words(cmd.pos);
+                if pw != s.last_pos_w {
+                    write_vec3_w(pt.words_mut(), prow * ps, po.position, cmd.pos);
+                    s.last_pos_w = pw;
+                }
+            }
+            if let Some(wrow) = wt.row_of(cmd.entity_idx) {
+                let vw = vec3_words(cmd.vel);
+                if vw != s.last_vel_w || cmd.grounded != s.last_grounded || cmd.clear_jump {
+                    let words = wt.words_mut();
+                    let wb = wrow * ws;
+                    write_vec3_w(words, wb, wo.velocity, cmd.vel);
+                    words[wb + wo.grounded] = cmd.grounded;
+                    if cmd.clear_jump {
+                        words[wb + wo.jump] = 0.0f32.to_bits();
+                        s.last_jump_w = 0;
+                    }
+                    s.last_vel_w = vw;
+                    s.last_grounded = cmd.grounded;
+                }
+            }
+        }
+    }
+}

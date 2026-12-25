@@ -1,23 +1,25 @@
-//! Deterministic graph colouring that groups constraints into race-free parallel batches.
+//! Persistent deterministic graph colouring for race-free parallel batches.
+//!
+//! Existing pairs try to reuse last tick's colour first so constraint ordering stays
+//! stable across frames and only new or conflicting edges run the greedy search.
 
-/// Number of parallel colour buckets; constraints that do not fit spill to `OVERFLOW_COLOR`.
+/// Number of parallel colour buckets; overflow spills to the scalar bucket.
 pub const PARALLEL_COLORS: usize = 24;
 pub const OVERFLOW_COLOR: usize = PARALLEL_COLORS;
 pub const TOTAL_COLORS: usize = PARALLEL_COLORS + 1;
 
-/// Reusable bitset matrix for zero-allocation deterministic greedy colouring.
+/// Reusable timestamp table for zero-allocation persistent colouring.
 pub struct GraphColorer {
     words_per_color: usize,
-    /// Flat array of `PARALLEL_COLORS * words_per_color` timestamps.
     stamps: Vec<u32>,
     cur_stamp: u32,
     pub counts: [usize; TOTAL_COLORS],
     pub offsets: [usize; TOTAL_COLORS],
     pub cursor: [usize; TOTAL_COLORS],
-    /// Assigned colour index for each constraint slot.
     pub assigned: Vec<u8>,
-    /// Constraint indices reordered by colour bucket.
     pub order: Vec<u32>,
+    /// Deferred groups that had no cached colour or collided with an earlier colour owner.
+    pending: Vec<(u32, u32, u32, bool, bool)>,
 }
 
 impl Default for GraphColorer {
@@ -37,10 +39,11 @@ impl GraphColorer {
             cursor: [0; TOTAL_COLORS],
             assigned: Vec::new(),
             order: Vec::new(),
+            pending: Vec::new(),
         }
     }
 
-    /// Resets occupancy tracking without allocating if capacity is already sufficient.
+    /// Resets per-step occupancy without allocating once warmed up.
     pub fn begin(&mut self, body_count: usize, constraint_count: usize) {
         self.words_per_color = body_count.max(1);
         let needed = PARALLEL_COLORS * self.words_per_color;
@@ -57,22 +60,58 @@ impl GraphColorer {
         }
         self.counts = [0; TOTAL_COLORS];
         self.assigned.clear();
-        self.assigned.reserve(constraint_count);
-        self.order.clear();
+        self.assigned.resize(constraint_count, OVERFLOW_COLOR as u8);
         if self.order.len() < constraint_count {
             self.order.resize(constraint_count, 0);
         }
+        self.pending.clear();
     }
 
-    /// Assigns the lowest free colour for edge `(a, b)`. Non-dynamic bodies never conflict.
+    /// Tries to keep `hint` colour for group `idx`; defers conflicts to `assign_queued`.
     #[inline]
-    pub fn assign(&mut self, a: u32, dyn_a: bool, b: u32, dyn_b: bool) -> u8 {
+    pub fn try_keep(
+        &mut self,
+        idx: u32,
+        a: u32,
+        dyn_a: bool,
+        b: u32,
+        dyn_b: bool,
+        hint: u8,
+    ) -> bool {
+        if !dyn_a && !dyn_b {
+            self.assigned[idx as usize] = 0;
+            self.counts[0] += 1;
+            return true;
+        }
+        let c = hint as usize;
+        if c < PARALLEL_COLORS {
+            let stamp = self.cur_stamp;
+            let base = c * self.words_per_color;
+            let ai = a as usize;
+            let bi = b as usize;
+            let a_busy = dyn_a && self.stamps[base + ai] == stamp;
+            let b_busy = dyn_b && self.stamps[base + bi] == stamp;
+            if !a_busy && !b_busy {
+                if dyn_a { self.stamps[base + ai] = stamp; }
+                if dyn_b { self.stamps[base + bi] = stamp; }
+                self.assigned[idx as usize] = c as u8;
+                self.counts[c] += 1;
+                return true;
+            }
+        }
+        self.pending.push((idx, a, b, dyn_a, dyn_b));
+        false
+    }
+
+    /// Greedily assigns the lowest free colour to every deferred constraint in canonical order.
+    pub fn assign_queued(&mut self) {
         let stamp = self.cur_stamp;
         let stride = self.words_per_color;
-        let ai = a as usize;
-        let bi = b as usize;
-        let mut chosen = OVERFLOW_COLOR;
-        if dyn_a || dyn_b {
+        for i in 0..self.pending.len() {
+            let (idx, a, b, dyn_a, dyn_b) = self.pending[i];
+            let ai = a as usize;
+            let bi = b as usize;
+            let mut chosen = OVERFLOW_COLOR;
             for c in 0..PARALLEL_COLORS {
                 let base = c * stride;
                 let a_busy = dyn_a && self.stamps[base + ai] == stamp;
@@ -84,15 +123,12 @@ impl GraphColorer {
                     break;
                 }
             }
-        } else {
-            chosen = 0;
+            self.counts[chosen] += 1;
+            self.assigned[idx as usize] = chosen as u8;
         }
-        self.counts[chosen] += 1;
-        self.assigned.push(chosen as u8);
-        chosen as u8
     }
 
-    /// Computes bucket offsets and scatters constraint indices into contiguous colour ranges.
+    /// Scatters constraint indices into contiguous per-colour bucket ranges.
     pub fn finalize(&mut self) {
         let mut off = 0usize;
         for c in 0..TOTAL_COLORS {

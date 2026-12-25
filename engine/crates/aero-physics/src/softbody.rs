@@ -45,7 +45,9 @@ impl SoftBody {
         ];
         let mut tets = Vec::with_capacity(5);
         for mut v in tet_idx {
-            let mut vol = tet_signed_volume(positions[v[0]], positions[v[1]], positions[v[2]], positions[v[3]]);
+            let mut vol = tet_signed_volume(
+                positions[v[0]], positions[v[1]], positions[v[2]], positions[v[3]],
+            );
             if vol < 0.0 {
                 v.swap(1, 2);
                 vol = -vol;
