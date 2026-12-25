@@ -3,7 +3,7 @@ use crate::{Engine, Result};
 use aero_world::closest;
 
 /// Name, how to write it, what it does.
-pub const VERBS: [(&str, &str, &str); 16] = [
+pub const VERBS: [(&str, &str, &str); 18] = [
     ("ls", "ls [NAME|COMPONENT|NAME.COMPONENT]..", "what there is, without default values"),
     ("get", "get NAME.COMPONENT.FIELD..", "exact values"),
     ("find", "find WORDS", "search names, components, fields and texts"),
@@ -15,6 +15,8 @@ pub const VERBS: [(&str, &str, &str); 16] = [
     ("copy", "copy NAME COUNT by X,Y,Z", "more of the same, in a row"),
     ("rename", "rename OLD NEW", ""),
     ("undo", "undo", "your last edit"),
+    ("keep", "keep", "writes everybody's edits into start.aero, so that they are there next time"),
+    ("restart", "restart", "the first world again, with the edits so far"),
     ("try", "try 2s { EDITS }", "on a copy: shows only what they would change"),
     ("claim", "claim NAME..", "others can't edit these. unclaim gives them back"),
     ("unclaim", "unclaim [NAME]..", ""),

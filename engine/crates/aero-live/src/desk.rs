@@ -44,11 +44,13 @@ pub(crate) struct Agent {
 pub struct Desk {
     calls: Vec<Call>,
     pub(crate) agents: BTreeMap<String, Agent>,
+    /// Edits since the last `keep`, with who made them.
+    edits: Vec<(String, String)>,
 }
 
 /// Letters in a reply before `more` is needed: roughly 400 tokens.
 const PAGE: usize = 1400;
-const MOST_COMMANDS: usize = 200;
+const MOST_COMMANDS: usize = 1000;
 
 impl Desk {
     pub fn new() -> Self {
@@ -74,18 +76,16 @@ impl Desk {
     }
 
     /// Startup has no event loop to finish asynchronous commands or fetch more pages.
-    pub fn startup(&mut self, engine: &mut dyn Engine) -> Result<String> {
-        let mut call = self.calls.pop().ok_or("missing startup commands")?;
-        if !call.out.is_empty() {
-            return Err(format!("startup exceeds {MOST_COMMANDS} commands"));
-        }
-        while let Some(command) = call.left.pop() {
-            match self.run(engine, &call.who, call.role, &command) {
-                Reply::Now(result) => call.out.push(result.map_err(|e| format!("{command}: {e}"))?),
+    /// Runs a whole file of commands at once, before the game begins.
+    pub fn startup(&mut self, engine: &mut dyn Engine, text: &str) -> Result<()> {
+        for command in commands(text) {
+            match self.run(engine, "start", Role::Builder, &command) {
+                Reply::Now(Ok(_)) => {}
+                Reply::Now(Err(why)) => return Err(format!("{command}: {why}")),
                 Reply::Later(_) => return Err(format!("needs a running game: {command}")),
             }
         }
-        Ok(call.out.join("\n"))
+        Ok(())
     }
 
     /// The reply that a `Reply::Later` promised.
@@ -167,6 +167,14 @@ impl Desk {
             "near" => read::near(engine.world(), &args),
             "changes" => diff::changes(engine.world(), &mut agent.known, &args),
             "try" => diff::attempt(engine, &args),
+            "keep" | "restart" => {
+                let edits: Vec<String> = self.edits.iter().map(|e| e.1.clone()).collect();
+                let done = engine.start_again(&edits, verb == "keep");
+                if done.is_ok() && verb == "keep" {
+                    self.edits.clear();
+                }
+                done
+            }
             "claim" | "unclaim" => edit::claim(self, who, verb == "claim", &args),
             "set" | "add" | "del" | "copy" | "rename" | "undo" => {
                 let done = match verb {
@@ -175,6 +183,11 @@ impl Desk {
                 };
                 if done.is_ok() {
                     engine.edited();
+                    if verb != "undo" {
+                        remember(&mut self.edits, who, command);
+                    } else if let Some(last) = self.edits.iter().rposition(|e| e.0 == who) {
+                        self.edits.remove(last);
+                    }
                 }
                 done
             }
@@ -190,6 +203,23 @@ impl Desk {
             },
         })
     }
+}
+
+/// Tuning sets the same number many times. Only the last one counts.
+fn remember(edits: &mut Vec<(String, String)>, who: &str, command: &str) {
+    let targets = |c: &str| -> Option<Vec<String>> {
+        let all = words(c);
+        let sets = all.first().is_some_and(|w| w == "set") && all.len() > 1;
+        let one = |w: &String| w.split_once('=').map(|(to, _)| to.to_string()).filter(|to| !to.ends_with(['+', '-', '*', '/']));
+        if sets { all[1..].iter().map(one).collect() } else { None }
+    };
+    if let Some(new) = targets(command) {
+        // Only right behind each other: something in between may depend on the older value.
+        while edits.last().is_some_and(|e| e.0 == who && targets(&e.1).is_some_and(|old| old.iter().all(|t| new.contains(t)))) {
+            edits.pop();
+        }
+    }
+    edits.push((who.into(), command.trim().into()));
 }
 
 /// After a mistake the rest doesn't run, since it was probably meant to build on it.

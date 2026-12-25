@@ -144,3 +144,33 @@ fn real_time() {
     assert!(g.world.tick <= 64);
     assert_eq!(say(&mut g, "pace 0"), "ERROR pace is step, slow, real or 0.01 to 10, not '0'");
 }
+
+#[test]
+fn edits_are_kept_and_the_first_world_comes_back() {
+    let folder = std::env::temp_dir().join(format!("aero-keep-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut g = Game::new(Folder::new(&folder.join(".aero"), false).unwrap(), Pool::new(1)).unwrap();
+    g.start = folder.join("start.aero");
+    std::fs::write(&g.start, "# a room\nadd box place position=1,0,0").unwrap();
+    let mut desk = aero_live::Desk::new();
+    let mut ask = |g: &mut Game, words: &str| {
+        desk.take(1, "a", aero_live::Role::Builder, words);
+        desk.work(g).pop().map(|d| d.1).unwrap_or_default()
+    };
+    assert!(ask(&mut g, "restart").contains("1 entities"));
+    ask(&mut g, "set box.place.position=2,0,0; set box.place.position=3,0,0; add lid place; add wrong place; undo");
+    // Something that only exists while the game runs can't be part of its beginning.
+    let spawned = g.world.spawn(Some("spark"));
+    let table = g.world.table_number("place").unwrap();
+    g.world.add(spawned, table).unwrap();
+    let name = g.world.name(spawned);
+    ask(&mut g, &format!("set {name}.place.position=9,9,9"));
+    let said = ask(&mut g, "keep");
+    assert!(said.contains("kept 2 edits") && said.contains(&name), "{said}");
+    let text = std::fs::read_to_string(&g.start).unwrap();
+    assert_eq!(text, "# a room\nadd box place position=1,0,0\nset box.place.position=3,0,0\nadd lid place\n");
+    assert!(ask(&mut g, "keep").contains("no new edits"));
+    assert!(ask(&mut g, "del *; restart").contains("0 entities"));
+    assert!(ask(&mut g, "undo; restart").contains("2 entities"), "taking back the deletion takes it out of the first world, too");
+    std::fs::remove_dir_all(&folder).unwrap();
+}

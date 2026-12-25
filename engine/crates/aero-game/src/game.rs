@@ -90,6 +90,8 @@ pub struct Game {
     /// What the last pictures cost. The app sets it, and `perf` shows it.
     pub pictures: String,
     pub quit: bool,
+    /// The file whose commands build the first world.
+    pub start: std::path::PathBuf,
 }
 
 pub const TICKS_PER_SECOND: u32 = 60;
@@ -125,6 +127,7 @@ impl Game {
             costs: Vec::new(),
             pictures: String::new(),
             quit: false,
+            start: std::path::PathBuf::new(),
         })
     }
 

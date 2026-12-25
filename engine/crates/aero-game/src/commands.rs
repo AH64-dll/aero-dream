@@ -47,6 +47,30 @@ impl Engine for Game {
         Ok(after)
     }
 
+    fn start_again(&mut self, edits: &[String], keep: bool) -> Result<String> {
+        let (world, mistakes) = self.first_world(edits)?;
+        let left = if mistakes.is_empty() { String::new() } else { format!("\nleft out, since they need something that isn't there at the start:\n{}", mistakes.join("\n")) };
+        if !keep {
+            let mut bytes = Vec::new();
+            crate::save::encode(&mut bytes, &world, &[]);
+            self.stop_recording("the game was restarted");
+            self.load(&bytes)?;
+            return Ok(format!("tick 0, {} entities{left}", self.world.count()));
+        }
+        if edits.is_empty() {
+            return Ok("no new edits".into());
+        }
+        let mut text = std::fs::read_to_string(&self.start).unwrap_or_default();
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        let good: Vec<&String> = edits.iter().filter(|e| !mistakes.iter().any(|m| m.starts_with(e.as_str()))).collect();
+        good.iter().for_each(|e| text += &format!("{e}\n"));
+        let part = self.start.with_extension("part");
+        std::fs::write(&part, text).and_then(|_| std::fs::rename(&part, &self.start)).map_err(|e| format!("{}: {e}", self.start.display()))?;
+        Ok(format!("kept {} edits{left}", good.len()))
+    }
+
     fn commands(&self) -> &'static [(&'static str, bool, &'static str)] {
         &COMMANDS
     }
@@ -71,6 +95,34 @@ impl Engine for Game {
             }
             _ => return None,
         })
+    }
+}
+
+impl Game {
+    /// Builds the world from its file while the running one waits. Edits that fail are given back with the reason.
+    fn first_world(&mut self, edits: &[String]) -> Result<(World, Vec<String>)> {
+        let text = match std::fs::read_to_string(&self.start) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(format!("{}: {e}", self.start.display())),
+        };
+        let mut fresh = World::new();
+        for table in self.world.tables() {
+            fresh.define(table.schema().clone())?;
+        }
+        let mine = std::mem::replace(&mut self.world, fresh);
+        let (pace, recorder) = (self.pace, self.recorder.take());
+        let mut desk = aero_live::Desk::new();
+        let done = desk.startup(self, &text);
+        let mut mistakes = Vec::new();
+        for edit in edits {
+            if let Err(why) = desk.startup(self, edit) {
+                mistakes.push(why);
+            }
+        }
+        (self.pace, self.recorder) = (pace, recorder);
+        let world = std::mem::replace(&mut self.world, mine);
+        done.map(|_| (world, mistakes))
     }
 }
 

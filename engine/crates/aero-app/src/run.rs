@@ -3,7 +3,7 @@ use crate::show::Show;
 use crate::{Result, Setup};
 use aero_game::{guard, After, Folder, Game, Pace};
 use aero_jobs::Pool;
-use aero_live::{Desk, Role, Server};
+use aero_live::{Desk, Server};
 use aero_window::{Event, Key};
 use std::time::{Duration, Instant};
 
@@ -48,6 +48,7 @@ impl Running {
         game.add_system(Box::new(crate::physics::Physics(aero_mech::Mechanics::new())));
         let models = aero_render::Models::default();
         game.add_system(Box::new(crate::animation::Playback { models: models.clone(), folder: setup.folder.clone() }));
+        game.start = setup.folder.join("start.aero");
         prepare(&mut game)?;
         let modules = after.as_ref().map_or(&setup.modules, |a| &a.modules);
         for (name, path) in modules {
@@ -60,10 +61,10 @@ impl Running {
                 if let Some(save) = save {
                     game.load(&save)?;
                 } else {
-                    build(&mut game, setup)?;
+                    build(&mut game)?;
                 }
             }
-            None => build(&mut game, setup)?,
+            None => build(&mut game)?,
         }
         let folder = setup.folder.join(".aero");
         let server = Server::open(&folder.join("live").to_string_lossy())?;
@@ -158,16 +159,12 @@ impl Running {
 }
 
 /// The first world, from the same commands that agents use.
-fn build(game: &mut Game, setup: &Setup) -> Result<()> {
-    let path = setup.folder.join("start.aero");
+fn build(game: &mut Game) -> Result<()> {
+    let path = game.start.clone();
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
-    let mut desk = Desk::new();
-    desk.take(0, "start", Role::Builder, &text);
-    let said = desk.startup(game).map_err(|why| format!("{}: {why}", path.display()))?;
-    let mistakes: Vec<&str> = said.lines().filter(|l| l.contains("ERROR")).collect();
-    if mistakes.is_empty() { Ok(()) } else { Err(format!("{}: {}", path.display(), mistakes.join("\n"))) }
+    Desk::new().startup(game, &text).map_err(|why| format!("{}: {why}", path.display()))
 }

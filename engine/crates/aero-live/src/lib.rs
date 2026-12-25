@@ -32,6 +32,11 @@ pub trait Engine {
     fn edited(&mut self) {}
     /// Plays a copy of the world for some ticks, for `try`.
     fn simulate(&mut self, world: World, ticks: u32) -> Result<World>;
+    /// Builds the first world again with these edits. It becomes the running one, or, for `keep`, the edits are
+    /// written behind the commands that built it, and the running one goes on.
+    fn start_again(&mut self, _edits: &[String], _keep: bool) -> Result<String> {
+        Err("this program has no first world".into())
+    }
     /// Commands that only the engine knows, such as `shot`, `step` and `import`. `None` if there is no such one.
     fn command(&mut self, who: &str, verb: &str, args: &[String]) -> Option<Reply>;
     /// Their names, whether a player may use them, and a line of help each.
