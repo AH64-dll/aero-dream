@@ -111,7 +111,7 @@ fn circle_and_capsule_shapes_work_and_bounce() {
 fn scale_applies_to_2d_body_shape() {
     let mut w = new_flat_world();
     spawn_body(&mut w, 0, 1, Vec3::new(0.0, -0.5, 0.0), Vec3::new(10.0, 0.5, 1.0));
-    let b = spawn_body(&mut w, 2, 1, Vec3::new(0.0, 4.0, 0.0), Vec3::splat(0.5));
+    let b = spawn_body(&mut w, 2, 1, Vec3::new(0.0, 4.0, 0.0), Vec3::ZERO);
     w.set(b, "place", "scale", &Value::Vec3(Vec3::new(2.0, 3.0, 1.0))).unwrap();
     let mut m = Mechanics2D::new();
     for _ in 0..120 { m.step(&mut w, &Pool::new(1), 1.0 / 60.0); }

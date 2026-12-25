@@ -13,7 +13,7 @@ use std::time::Instant;
 /// A part of the engine that works on the world in every tick, such as physics.
 pub trait System {
     fn name(&self) -> &'static str;
-    fn step(&mut self, world: &mut World, pool: &Pool, dt: f32);
+    fn step(&mut self, world: &mut World, around: &Around);
     /// What it remembers besides the world, so that a loaded game goes on exactly as the saved one did.
     fn save(&self) -> Vec<u8> {
         Vec::new()
@@ -23,6 +23,31 @@ pub trait System {
     }
     fn ray(&self, _ask: &RayAsk) -> Option<RayHit> {
         None
+    }
+    /// What the player heard in this tick, such as `footstep behind`.
+    fn heard(&self, _world: &World, _out: &mut Vec<String>) {}
+}
+
+/// What a system may use besides the world.
+pub struct Around<'a> {
+    pub pool: &'a Pool,
+    pub dt: f32,
+    /// Those that came before in this tick.
+    earlier: &'a [Box<dyn System>],
+}
+
+impl<'a> Around<'a> {
+    pub fn alone(pool: &'a Pool, dt: f32) -> Around<'a> {
+        Around { pool, dt, earlier: &[] }
+    }
+
+    pub fn after(earlier: &'a [Box<dyn System>], pool: &'a Pool, dt: f32) -> Around<'a> {
+        Around { pool, dt, earlier }
+    }
+
+    /// Against the things as they are in this tick.
+    pub fn ray(&self, ask: &RayAsk) -> Option<RayHit> {
+        self.earlier.iter().find_map(|s| s.ray(ask))
     }
 }
 
@@ -197,9 +222,11 @@ impl Game {
         let ray = |ask: &RayAsk| systems.iter().find_map(|s| s.ray(ask));
         scripts.run(world, *clock, &mut Side { ray: &ray, log });
         costs.resize(systems.len(), (String::new(), 0.0));
-        for (system, cost) in systems.iter_mut().zip(costs) {
+        for (number, cost) in costs.iter_mut().enumerate() {
             let started = Instant::now();
-            system.step(world, pool, clock.dt);
+            let (earlier, rest) = systems.split_at_mut(number);
+            let system = &mut rest[0];
+            system.step(world, &Around { pool, dt: clock.dt, earlier });
             let time = started.elapsed().as_secs_f32() * 1e6;
             *cost = (system.name().to_string(), if cost.1 == 0.0 { time } else { cost.1 * 0.95 + time * 0.05 });
         }
@@ -277,9 +304,15 @@ impl Game {
         playing.heard.clear();
         let own = |e: &&aero_world::Event| e.source == player || e.target == player;
         playing.heard.extend(self.world.events.last().iter().filter(own).map(|e| self.world.texts.get(e.kind).to_string()));
-        for kind in &playing.heard {
-            if !playing.all_heard.contains(kind) {
-                playing.all_heard.push(kind.clone());
+        for system in &self.systems {
+            system.heard(&self.world, &mut playing.heard);
+        }
+        // Only the last place of each sound, or a walk past a stream would fill the report.
+        for what in &playing.heard {
+            let name = |s: &String| s.split(' ').next().unwrap_or("").to_string();
+            match playing.all_heard.iter_mut().find(|old| name(old) == name(what)) {
+                Some(old) => old.clone_from(what),
+                None => playing.all_heard.push(what.clone()),
             }
         }
     }

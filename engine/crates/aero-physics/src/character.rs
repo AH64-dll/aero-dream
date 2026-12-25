@@ -344,3 +344,32 @@ impl CharacterController {
         }
     }
 }
+
+#[cfg(test)]
+mod big_floor {
+    use super::*;
+    use crate::*;
+
+    #[test]
+    fn walks_on_floors_of_any_size() {
+        for half in [0.6, 5.0, 20.0, 100.0, 800.0] {
+            for thick in [0.05, 0.5, 5.0] {
+                let mut world = World::new(WorldSettings::default());
+                let floor = world.add_shape(Shape::Box { half: Vec3::new(half, thick, half) });
+                let at = Vec3::new(0.0, -thick, 0.0);
+                world.add_body(BodyDesc::static_body(floor, at)).unwrap();
+                let start = Vec3::new(-half * 0.3, 1.2, half * 0.2);
+                let mut man = CharacterController::new(CharacterSettings::default(), start);
+                let way = Vec3::new(0.6, 0.0, -0.8) * (half * 0.4).min(3.0);
+                for _ in 0..60 {
+                    man.move_character(&mut world, Vec3::new(way.x, man.velocity.y - 9.81 / 60.0, way.z), 1.0 / 60.0, None);
+                }
+                let s = &man.settings;
+                let feet = man.position.y - s.standing_half_height - s.radius;
+                let went = Vec3::new(man.position.x - start.x, 0.0, man.position.z - start.z);
+                assert!(man.grounded && feet.abs() < 0.03, "half {half}, thick {thick}: grounded {}, feet {feet}", man.grounded);
+                assert!((went - way).length() < 0.06, "half {half}, thick {thick}: went {went:?} instead of {way:?}");
+            }
+        }
+    }
+}

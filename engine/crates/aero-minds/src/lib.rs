@@ -30,8 +30,8 @@ use aero_nav::{NavConfig, NavMesh, OrcaAgent, OrcaObstacle, OrcaSim};
 use aero_world::{Entity, World};
 use std::collections::BTreeMap;
 
-/// Optional external visibility callback returning true when `a -> b` has clear line of sight.
-pub type OccluderFn = Box<dyn Fn(Vec3, Vec3) -> bool + Send + Sync>;
+/// Whether the first can see the second along this line.
+pub type Sight<'a> = &'a dyn Fn(Entity, Entity, Vec3, Vec3) -> bool;
 
 /// Owns background-budgeted navmesh tiles, crowd steering, senses, and behaviour trees.
 pub struct Minds {
@@ -63,7 +63,6 @@ pub struct Minds {
     pub(crate) noise_triggers: BTreeMap<Entity, u32>,
     pub(crate) queued_sounds: Vec<(Entity, Vec3, f32, f32, u16)>,
     pub(crate) mind_slots: Vec<mind::MindSlot>,
-    pub(crate) occluder: Option<OccluderFn>,
     pub(crate) ev_sees: u32,
     pub(crate) ev_loses: u32,
     pub(crate) ev_hears: u32,
@@ -105,14 +104,8 @@ impl Minds {
             noise_triggers: BTreeMap::new(),
             queued_sounds: Vec::new(),
             mind_slots: Vec::new(),
-            occluder: None,
             ev_sees: 0, ev_loses: 0, ev_hears: 0, ev_arrived: 0, ev_stuck: 0,
         }
-    }
-
-    /// Replaces the built-in static-AABB visibility test with a custom line-of-sight query.
-    pub fn set_ray_occluder(&mut self, f: Option<OccluderFn>) {
-        self.occluder = f;
     }
 
     /// Number of dirty navmesh tiles waiting to rebuild.
@@ -127,6 +120,11 @@ impl Minds {
 
     /// Steps tile navmesh builds, links, senses, behaviour trees, and parallel crowd steering.
     pub fn step(&mut self, world: &mut World, pool: &Pool, dt: f32) {
+        self.step_with(world, pool, dt, None)
+    }
+
+    /// With a better test of what blocks sight than boxes around still things.
+    pub fn step_with(&mut self, world: &mut World, pool: &Pool, dt: f32, sight: Option<Sight>) {
         if !dt.is_finite() || dt <= 0.0 { return; }
         self.scan_stamp = self.scan_stamp.wrapping_add(1);
         if self.scan_stamp == 0 {
@@ -140,7 +138,7 @@ impl Minds {
         let stamp = self.scan_stamp;
         self.update_nav(world, pool, self.tiles_per_tick);
         self.sync_nav_links(world, stamp);
-        self.step_senses(world, dt, stamp);
+        self.step_senses(world, dt, stamp, sight);
         self.step_minds(world, dt, stamp);
         self.step_goals(world, pool, dt, stamp);
     }

@@ -12,7 +12,7 @@ impl Game {
         }
         parts.push(format!("see: {}", sight(&self.seen)));
         if let Some(playing) = self.playing.as_ref().filter(|p| !p.all_heard.is_empty()) {
-            parts.push(format!("heard: {}", playing.all_heard.join(" ")));
+            parts.push(format!("heard: {}", playing.all_heard.join("; ")));
         }
         parts.push(format!("stopped: {}", end.why));
         parts.join(" | ")

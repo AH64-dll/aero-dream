@@ -12,6 +12,8 @@ pub struct Setup {
     pub size: [u32; 2],
     /// Without a window agents can still play it and look at it.
     pub hidden: bool,
+    /// No sound from the speakers.
+    pub mute: bool,
     pub prefer: Prefer,
     pub validate: bool,
     pub vsync: bool,
@@ -24,7 +26,7 @@ pub struct Setup {
 }
 
 pub const USAGE: &str = "aero-run FOLDER [--hidden] [--size 1280x720] [--gpu fast|integrated|software] \
-[--module NAME=FILE.so] [--shaders FOLDER] [--scale 0.5] [--no-vsync] [--no-guard] [--validate]
+[--module NAME=FILE.so] [--shaders FOLDER] [--scale 0.5] [--no-vsync] [--mute] [--no-guard] [--validate]
 FOLDER/start.aero holds the commands that build the first world.";
 
 impl Setup {
@@ -35,6 +37,7 @@ impl Setup {
             title: String::new(),
             size: [1280, 720],
             hidden: false,
+            mute: false,
             prefer: Prefer::Fast,
             validate: false,
             vsync: true,
@@ -47,6 +50,7 @@ impl Setup {
             let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value\n{USAGE}"));
             match arg.as_str() {
                 "--hidden" => out.hidden = true,
+                "--mute" => out.mute = true,
                 "--validate" => out.validate = true,
                 "--no-vsync" => out.vsync = false,
                 "--no-guard" => out.guard = false,

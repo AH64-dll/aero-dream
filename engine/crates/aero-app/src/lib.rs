@@ -6,6 +6,7 @@ mod run;
 mod setup;
 mod show;
 mod pixels;
+mod sound;
 
 pub use run::run;
 pub use setup::Setup;

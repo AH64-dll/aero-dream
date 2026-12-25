@@ -1,6 +1,5 @@
 //! The fixed simulation tick owns clip time, including during headless replays.
-use aero_game::System;
-use aero_jobs::Pool;
+use aero_game::{Around, System};
 use aero_render::Models;
 use aero_script::{row_of, rows, Animator, Model};
 use aero_world::{Text, Value, World};
@@ -69,7 +68,8 @@ impl System for Playback {
         "animation"
     }
 
-    fn step(&mut self, world: &mut World, _pool: &Pool, dt: f32) {
+    fn step(&mut self, world: &mut World, around: &Around) {
+        let dt = around.dt;
         for i in 0..rows::<Animator>(world).0.len() {
             let (ids, rows) = rows::<Animator>(world);
             let index = ids[i];

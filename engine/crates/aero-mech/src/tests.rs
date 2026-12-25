@@ -32,7 +32,7 @@ impl TestMeshes {
 }
 
 impl MeshSource for TestMeshes {
-    fn mesh(&self, name: &str) -> Option<MeshData<'_>> {
+    fn mesh(&mut self, name: &str) -> Option<MeshData<'_>> {
         if name == "prism.glb" {
             Some(MeshData { bounds: self.bounds, vertices: &self.verts, indices: &self.tris })
         } else {
@@ -174,7 +174,7 @@ fn parent_detach_for_dynamic_and_scale_applies_to_shapes() {
     w.set(parent, "place", "scale", &Value::Vec3(Vec3::new(2.0, 2.0, 2.0))).unwrap();
 
     // Dynamic body attached to a scaled parent detaches to world space and inherits world scale.
-    let child = add_place_body(&mut w, Vec3::new(1.0, 0.0, 0.0), 2, 1, Vec3::splat(0.5));
+    let child = add_place_body(&mut w, Vec3::new(1.0, 0.0, 0.0), 2, 1, Vec3::ZERO);
     w.set(child, "place", "parent", &Value::Entity(parent)).unwrap();
     m.step(&mut w, &pool, 1.0 / 60.0);
     let p_after = get_pos(&w, child);

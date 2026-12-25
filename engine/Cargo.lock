@@ -31,8 +31,12 @@ dependencies = [
  "aero-live",
  "aero-math",
  "aero-mech",
+ "aero-mech2d",
+ "aero-minds",
  "aero-render",
  "aero-script",
+ "aero-sound",
+ "aero-speaker",
  "aero-window",
  "aero-world",
 ]

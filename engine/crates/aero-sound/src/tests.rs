@@ -1,5 +1,6 @@
 //! Comprehensive verification tests for `aero-sound` (27 tests).
 use super::*;
+use aero_jobs::Pool;
 use aero_audio::synth_bank::{
     max_sample_step, measure_centroid_hz, measure_lufs_mono, measure_peak_db,
     render_effect_by_name, EFFECT_NAMES,
@@ -117,7 +118,7 @@ fn builtins_and_custom_source_render_via_fill_callback() {
     spawn_camera(&mut w, Vec3::ZERO, Quat::IDENTITY, 0);
     spawn_sound(&mut w, "f", "step_wood", Vec3::new(0.0, 0.0, -2.0), 0, 20.0, 1);
     spawn_sound(&mut w, "t", "tone.wav", Vec3::new(2.0, 0.0, -1.0), 1, 20.0, 1);
-    sys.step(&mut w, &Pool::new(1), 1.0 / 60.0);
+    sys.step(&mut w, &Around::alone(&Pool::new(1), 1.0 / 60.0));
     let mut buf = vec![0.0f32; 512 * 2];
     fill(&mut buf);
     fill(&mut buf);
@@ -131,7 +132,7 @@ fn rising_play_edge_retriggers_and_heard_is_short_and_clear() {
     spawn_camera(&mut w, Vec3::ZERO, Quat::IDENTITY, 0);
     let s = spawn_sound(&mut w, "npc", "step_stone", Vec3::new(-2.0, 0.0, 2.0), 0, 20.0, 1);
     let pool = Pool::new(1);
-    sys.step(&mut w, &pool, 1.0 / 60.0);
+    sys.step(&mut w, &Around::alone(&pool, 1.0 / 60.0));
     let lbl = &sys.heard_labels()[0];
     assert!(lbl.contains("steps") && lbl.contains("behind left") && lbl.contains("close"), "got `{lbl}`");
     let mut buf = vec![0.0f32; 256 * 2];
@@ -139,11 +140,11 @@ fn rising_play_edge_retriggers_and_heard_is_short_and_clear() {
     assert!(buf.iter().any(|&v| v.abs() > 0.01));
     for _ in 0..100 {
         fill(&mut buf);
-        sys.step(&mut w, &pool, 1.0 / 60.0);
+        sys.step(&mut w, &Around::alone(&pool, 1.0 / 60.0));
     }
     assert!(sys.heard_events().is_empty());
     w.set(s, Sound::NAME, "play", &Value::U32(2)).unwrap();
-    sys.step(&mut w, &pool, 1.0 / 60.0);
+    sys.step(&mut w, &Around::alone(&pool, 1.0 / 60.0));
     assert_eq!(sys.heard_events().len(), 1);
     fill(&mut buf);
     assert!(buf.iter().any(|&v| v.abs() > 0.01));
@@ -168,22 +169,33 @@ fn heard_deduplicates_and_caps_at_six() {
     assert!(step_count <= 1, "steps should deduplicate per direction");
 }
 
+struct Wall(Arc<Mutex<bool>>);
+
+impl System for Wall {
+    fn name(&self) -> &'static str { "wall" }
+    fn step(&mut self, _: &mut World, _: &Around) {}
+    fn ray(&self, ask: &aero_script::abi::RayAsk) -> Option<aero_script::abi::RayHit> {
+        let distance = ask.reach * 0.5;
+        self.0.lock().unwrap().then(|| aero_script::abi::RayHit { distance, ..Default::default() })
+    }
+}
+
 #[test]
 fn wall_ray_muffles_sound_and_lowers_loudness() {
     let (mut sys, mut fill) = create_audio_pair(48_000.0).unwrap();
     let blocked = Arc::new(Mutex::new(false));
     let b2 = Arc::clone(&blocked);
-    sys.set_wall_ray(Box::new(move |_, _, max_d| if *b2.lock().unwrap() { Some(max_d * 0.5) } else { None }));
+    let walls: [Box<dyn System>; 1] = [Box::new(Wall(b2))];
     let mut w = setup_world();
     spawn_camera(&mut w, Vec3::ZERO, Quat::IDENTITY, 0);
     spawn_sound(&mut w, "r", "rain", Vec3::new(0.0, 0.0, -5.0), 1, 30.0, 1);
     let pool = Pool::new(1);
-    sys.step(&mut w, &pool, 1.0 / 60.0);
+    sys.step(&mut w, &Around::after(&walls, &pool, 1.0 / 60.0));
     let open_loud = sys.heard_events()[0].loudness;
     let mut open_buf = vec![0.0f32; 12_000 * 2];
     fill(&mut open_buf);
     *blocked.lock().unwrap() = true;
-    sys.step(&mut w, &pool, 1.0 / 60.0);
+    sys.step(&mut w, &Around::after(&walls, &pool, 1.0 / 60.0));
     assert!(sys.heard_events()[0].occluded);
     assert!(sys.heard_events()[0].loudness < open_loud * 0.5);
     let mut wall_buf = vec![0.0f32; 2048 * 2];
@@ -203,7 +215,7 @@ fn speech_bus_ducks_sfx_bus() {
     w.add(sfx, mt).unwrap();
     w.set(sfx, SoundMeta::NAME, "bus", &Value::U32(BUS_SFX as u32)).unwrap();
     let pool = Pool::new(1);
-    sys.step(&mut w, &pool, 1.0 / 60.0);
+    sys.step(&mut w, &Around::alone(&pool, 1.0 / 60.0));
     let mut buf = vec![0.0f32; 2048 * 2];
     fill(&mut buf);
     let (_, dry) = sys.bus_meter(BUS_SFX);
@@ -211,7 +223,7 @@ fn speech_bus_ducks_sfx_bus() {
     w.add(spk, mt).unwrap();
     w.set(spk, SoundMeta::NAME, "bus", &Value::U32(BUS_SPEECH as u32)).unwrap();
     w.set(spk, Sound::NAME, "volume", &Value::F32(2.0)).unwrap();
-    sys.step(&mut w, &pool, 1.0 / 60.0);
+    sys.step(&mut w, &Around::alone(&pool, 1.0 / 60.0));
     fill(&mut buf);
     assert!(sys.bus_meter(BUS_SFX).1 < dry * 0.6);
 }
@@ -223,10 +235,10 @@ fn audio_thread_reports_live_voice_cursor() {
     spawn_camera(&mut w, Vec3::ZERO, Quat::IDENTITY, 0);
     let e = spawn_sound(&mut w, "amb", "wind", Vec3::ZERO, 1, 0.0, 1);
     let pool = Pool::new(1);
-    sys.step(&mut w, &pool, 1.0 / 60.0);
+    sys.step(&mut w, &Around::alone(&pool, 1.0 / 60.0));
     let mut buf = vec![0.0f32; 4800 * 2]; // 0.10 s rendered on audio thread
     fill(&mut buf);
-    sys.step(&mut w, &pool, 1.0 / 60.0);
+    sys.step(&mut w, &Around::alone(&pool, 1.0 / 60.0));
     let cur = sys.voice_cursor_sec(e).unwrap();
     assert!(cur >= 0.08 && cur <= 0.14, "expected audio-thread cursor ~0.10s, got {cur}");
 }
@@ -242,14 +254,14 @@ fn room_component_fades_reverb_as_camera_walks_in() {
     w.set(room, Room::NAME, "half", &Value::Vec3(Vec3::splat(4.0))).unwrap();
     w.set(room, Room::NAME, "wetness", &Value::F32(0.5)).unwrap();
     let pool = Pool::new(1);
-    sys.step(&mut w, &pool, 1.0 / 60.0);
+    sys.step(&mut w, &Around::alone(&pool, 1.0 / 60.0));
     assert_eq!(sys.active_room_reverb().2, 0.0);
     w.set(cam, Place::NAME, "position", &Value::Vec3(Vec3::new(5.5, 0.0, 0.0))).unwrap();
-    sys.step(&mut w, &pool, 1.0 / 60.0);
+    sys.step(&mut w, &Around::alone(&pool, 1.0 / 60.0));
     let mid_wet = sys.active_room_reverb().2;
     assert!(mid_wet > 0.1 && mid_wet < 0.4, "mid_wet={mid_wet}");
     w.set(cam, Place::NAME, "position", &Value::Vec3(Vec3::ZERO)).unwrap();
-    sys.step(&mut w, &pool, 1.0 / 60.0);
+    sys.step(&mut w, &Around::alone(&pool, 1.0 / 60.0));
     assert!((sys.active_room_reverb().2 - 0.5).abs() < 0.02);
     let mut buf = vec![0.0f32; 512 * 2];
     fill(&mut buf);
@@ -275,10 +287,10 @@ fn auto_footsteps_trigger_by_distance_walked() {
     w.add(player, w.table_number(Walker::NAME).unwrap()).unwrap();
     w.set(player, Walker::NAME, "grounded", &Value::U32(1)).unwrap();
     let pool = Pool::new(1);
-    sys.step(&mut w, &pool, 1.0 / 60.0);
+    sys.step(&mut w, &Around::alone(&pool, 1.0 / 60.0));
     assert!(sys.heard_events().is_empty());
     w.set(player, Place::NAME, "position", &Value::Vec3(Vec3::new(1.0, 0.0, 0.0))).unwrap();
-    sys.step(&mut w, &pool, 1.0 / 60.0);
+    sys.step(&mut w, &Around::alone(&pool, 1.0 / 60.0));
     assert_eq!(sys.heard_events().len(), 1);
     assert_eq!(sys.heard_events()[0].name, "step_wood");
 }
@@ -295,7 +307,7 @@ fn auto_impact_triggers_on_physics_hit_event() {
         kind, source: crate_e, target: crate_e, value: 5.0, at: Vec3::new(1.0, 0.0, -2.0),
     });
     w.end_tick();
-    sys.step(&mut w, &Pool::new(1), 1.0 / 60.0);
+    sys.step(&mut w, &Around::alone(&Pool::new(1), 1.0 / 60.0));
     assert_eq!(sys.heard_events().len(), 1);
     assert!(sys.heard_events()[0].name.starts_with("impact_"));
 }
@@ -307,7 +319,7 @@ fn empty_load_bytes_restarts_from_nothing() {
     spawn_camera(&mut w, Vec3::ZERO, Quat::IDENTITY, 0);
     spawn_sound(&mut w, "s", "wind", Vec3::ZERO, 1, 0.0, 1);
     sys.set_music_param(0.9);
-    sys.step(&mut w, &Pool::new(1), 1.0 / 60.0);
+    sys.step(&mut w, &Around::alone(&Pool::new(1), 1.0 / 60.0));
     assert!(!sys.heard_events().is_empty());
     sys.load(&w, &[]).unwrap();
     assert!(sys.heard_events().is_empty());
@@ -326,14 +338,14 @@ fn save_load_resumes_sound_and_music_position() {
     spawn_camera(&mut w, Vec3::ZERO, Quat::IDENTITY, 0);
     spawn_sound(&mut w, "amb", "wind", Vec3::ZERO, 1, 0.0, 1);
     let pool = Pool::new(1);
-    for _ in 0..8 { sys.step(&mut w, &pool, 1.0 / 60.0); }
+    for _ in 0..8 { sys.step(&mut w, &Around::alone(&pool, 1.0 / 60.0)); }
     let mut buf = vec![0.0f32; 512 * 2];
     fill(&mut buf);
     let bytes = sys.save();
     let mut sys2 = SoundSystem::headless(48_000.0);
     sys2.load(&w, &bytes).unwrap();
     assert_eq!(bytes, sys2.save());
-    sys2.step(&mut w, &pool, 1.0 / 60.0);
+    sys2.step(&mut w, &Around::alone(&pool, 1.0 / 60.0));
     assert_eq!(sys2.heard_events().len(), 1);
 }
 
@@ -346,7 +358,7 @@ fn missing_file_logged_once_and_silent() {
     spawn_camera(&mut w, Vec3::ZERO, Quat::IDENTITY, 0);
     spawn_sound(&mut w, "m", "nope.wav", Vec3::ZERO, 0, 20.0, 1);
     let pool = Pool::new(1);
-    for _ in 0..5 { sys.step(&mut w, &pool, 1.0 / 60.0); }
+    for _ in 0..5 { sys.step(&mut w, &Around::alone(&pool, 1.0 / 60.0)); }
     assert_eq!(sys.log_lines.len(), 1);
     assert!(sys.log_lines[0].contains("nope.wav"));
     assert!(sys.heard_events().is_empty());
@@ -368,7 +380,7 @@ fn async_wav_file_loads_and_hot_reloads() {
     let bell = spawn_sound(&mut w, "bell", "bell.wav", Vec3::ZERO, 1, 0.0, 1);
     let pool = Pool::new(1);
     for _ in 0..20 {
-        sys.step(&mut w, &pool, 1.0 / 60.0);
+        sys.step(&mut w, &Around::alone(&pool, 1.0 / 60.0));
         if !sys.heard_events().is_empty() { break; }
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -383,7 +395,7 @@ fn async_wav_file_loads_and_hot_reloads() {
     fs::write(&wav_path, encode_wav(&ab2, WavFormat::Pcm16).unwrap()).unwrap();
     let mut reloaded = false;
     for _ in 0..30 {
-        sys.step(&mut w, &pool, 1.0 / 60.0);
+        sys.step(&mut w, &Around::alone(&pool, 1.0 / 60.0));
         if sys.voices.get(&bell.index).is_some_and(|v| v.duration_sec > 0.12) {
             reloaded = true;
             break;
@@ -402,7 +414,7 @@ fn headless_mode_leaves_world_bits_identical() {
     let before = w.save();
     let mut sys = SoundSystem::headless(48_000.0);
     let pool = Pool::new(1);
-    for _ in 0..60 { sys.step(&mut w, &pool, 1.0 / 60.0); }
+    for _ in 0..60 { sys.step(&mut w, &Around::alone(&pool, 1.0 / 60.0)); }
     assert_eq!(before, w.save());
 }
 
@@ -483,9 +495,9 @@ fn auto_sounds_disabled_flag_suppresses_walker_steps() {
     w.add(p, w.table_number(Walker::NAME).unwrap()).unwrap();
     w.set(p, Walker::NAME, "grounded", &Value::U32(1)).unwrap();
     let pool = Pool::new(1);
-    sys.step(&mut w, &pool, 1.0 / 60.0);
+    sys.step(&mut w, &Around::alone(&pool, 1.0 / 60.0));
     w.set(p, Place::NAME, "position", &Value::Vec3(Vec3::new(2.0, 0.0, 0.0))).unwrap();
-    sys.step(&mut w, &pool, 1.0 / 60.0);
+    sys.step(&mut w, &Around::alone(&pool, 1.0 / 60.0));
     assert!(sys.heard_events().is_empty());
 }
 
@@ -498,7 +510,7 @@ fn sound_meta_overrides_bus_and_hrtf() {
     w.add(e, w.table_number(SoundMeta::NAME).unwrap()).unwrap();
     w.set(e, SoundMeta::NAME, "bus", &Value::U32(BUS_UI as u32)).unwrap();
     w.set(e, SoundMeta::NAME, "hrtf", &Value::U32(1)).unwrap();
-    sys.step(&mut w, &Pool::new(1), 1.0 / 60.0);
+    sys.step(&mut w, &Around::alone(&Pool::new(1), 1.0 / 60.0));
     let mut buf = vec![0.0f32; 1024 * 2];
     fill(&mut buf);
     assert!(sys.bus_meter(BUS_UI).0 > 0.01);

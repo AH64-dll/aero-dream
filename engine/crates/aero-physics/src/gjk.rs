@@ -92,7 +92,7 @@ pub fn gjk_distance(
         let dir = -best_p;
         let s = support_diff(sa, pa, ra, sb, pb, rb, dir);
         let dup = (0..count).any(|i| (simp[i].p - s.p).length_squared() < 1e-10);
-        if dup || (best_p.dot(dir) - s.p.dot(dir)).abs() < 1e-5 {
+        if dup || (best_p.dot(dir) - s.p.dot(dir)).abs() < 1e-5 * best_d2 + 1e-9 {
             break;
         }
         if count < 4 {
@@ -134,6 +134,23 @@ pub fn gjk_cast(
     max_t: f32,
 ) -> Option<(f32, Vec3, Vec3)> {
     // Conservative advancement with GJK closest points; exact for all convex pairs.
+    // Far corners of a large box only cost precision, so it becomes the part of it that is near.
+    let near;
+    let (sb, pb) = match *sb {
+        Shape::Box { half } => match nearby(sa, pa, ra, disp, half, pb, rb) {
+            Some((half, at)) => {
+                near = Shape::Box { half };
+                (&near, at)
+            }
+            None => return None,
+        },
+        _ => (sb, pb),
+    };
+    // Round shapes are a point or a line with a distance around it. Their inside is far from touching, which
+    // gives a clear direction where the surfaces themselves almost meet.
+    let (core_a, round_a) = core(sa);
+    let (core_b, round_b) = core(sb);
+    let round = round_a + round_b;
     let mut t = 0.0f32;
     let r_len = disp.length();
     if r_len < 1e-8 || !r_len.is_finite() {
@@ -146,22 +163,50 @@ pub fn gjk_cast(
     let tol = 1e-4;
     for _ in 0..48 {
         let cur_pa = pa + disp * t;
-        let g = gjk_distance(sa, cur_pa, ra, sb, pb, rb);
-        if g.overlapping || g.distance <= tol {
+        let mut g = gjk_distance(core_a.as_ref().unwrap_or(sa), cur_pa, ra, core_b.as_ref().unwrap_or(sb), pb, rb);
+        let is_deep = g.overlapping;
+        if is_deep && round > 0.0 {
+            g = gjk_epa(sa, cur_pa, ra, sb, pb, rb);
+        }
+        if is_deep || g.distance - round <= tol {
             let n = if g.normal.length_squared() > 0.5 { -g.normal } else { (-disp).normalize_or(Vec3::Y) };
-            return Some((t, g.point_b, n));
+            let point = if is_deep { g.point_b } else { g.point_b + n * round_b };
+            return Some((t, point, n));
         }
         let closing = disp.dot(g.normal);
         if closing <= 1e-6 {
             return None;
         }
-        let dt = g.distance / closing;
+        let dt = (g.distance - round) / closing;
         t += dt;
         if t > max_t {
             return None;
         }
     }
     None
+}
+
+/// The line or point inside a round shape, and the radius around it.
+fn core(shape: &Shape) -> (Option<Shape>, f32) {
+    match *shape {
+        Shape::Sphere { radius } => (Some(Shape::Sphere { radius: 0.0 }), radius),
+        Shape::Capsule { half_height, radius } => (Some(Shape::Capsule { half_height, radius: 0.0 }), radius),
+        _ => (None, 0.0),
+    }
+}
+
+/// The part of a box that something moving past can touch, with so much around it that its new sides can't matter.
+fn nearby(sa: &Shape, pa: Vec3, ra: Quat, disp: Vec3, half: Vec3, pb: Vec3, rb: Quat) -> Option<(Vec3, Vec3)> {
+    let back = rb.conjugate();
+    let (from, turn, way) = (back * (pa - pb), (back * ra).normalize(), back * disp);
+    let swept = sa.world_bounds(from, turn).join(sa.world_bounds(from + way, turn));
+    let margin = (swept.max - swept.min).length() * 2.0 + 0.5;
+    let low = (swept.min - Vec3::splat(margin)).max(-half);
+    let high = (swept.max + Vec3::splat(margin)).min(half);
+    if low.x > high.x || low.y > high.y || low.z > high.z {
+        return None;
+    }
+    Some(((high - low) * 0.5, pb + rb * ((low + high) * 0.5)))
 }
 
 fn do_simplex(s: &mut [Support; 4], count: &mut usize, dir: &mut Vec3) -> bool {
@@ -224,6 +269,9 @@ fn do_simplex(s: &mut [Support; 4], count: &mut usize, dir: &mut Vec3) -> bool {
 }
 
 fn closest_on_simplex(simp: &[Support; 4], count: usize) -> ([f32; 4], usize, [Support; 4]) {
+    if count == 4 && is_inside(simp) {
+        return ([0.25; 4], 4, *simp);
+    }
     let mut best_d2 = f32::MAX;
     let mut best_b = [1.0, 0.0, 0.0, 0.0];
     let mut best_n = 1usize;
@@ -279,6 +327,17 @@ fn closest_on_simplex(simp: &[Support; 4], count: usize) -> ([f32; 4], usize, [S
         }
     }
     (best_b, best_n, best_s)
+}
+
+/// Whether the origin is within a tetrahedron that isn't flat.
+fn is_inside(simp: &[Support; 4]) -> bool {
+    let faces = [(0, 1, 2, 3), (0, 1, 3, 2), (0, 2, 3, 1), (1, 2, 3, 0)];
+    faces.iter().all(|&(a, b, c, other)| {
+        let (a, b, c, other) = (simp[a].p, simp[b].p, simp[c].p, simp[other].p);
+        let normal = (b - a).cross(c - a);
+        let (here, there) = (normal.dot(-a), normal.dot(other - a));
+        there.abs() > 1e-9 && here * there >= 0.0
+    })
 }
 
 fn tri_bary_origin(a: Vec3, b: Vec3, c: Vec3) -> Option<(f32, f32, f32)> {

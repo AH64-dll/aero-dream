@@ -24,6 +24,14 @@ impl Models {
         Ok(rig)
     }
 
+    /// A built-in shape, or a file's model in its rest pose. Only places and triangles are sure to be there.
+    pub fn shape(&self, root: &Path, name: &str) -> Result<Shape> {
+        if let Some(shape) = crate::shapes::make(name) {
+            return Ok(shape);
+        }
+        self.get(root, name)?.borrow_mut().rest()
+    }
+
     /// Duration in seconds of a named animation, even when no frame has been drawn.
     pub fn duration(&self, root: &Path, name: &str, clip: &str) -> Result<f32> {
         let rig = self.get(root, name)?;
@@ -297,7 +305,8 @@ impl Rig {
         Ok(())
     }
 
-    pub(crate) fn cut(&mut self) -> Result<Cut> {
+    /// Places and triangles while no clip plays.
+    fn rest(&mut self) -> Result<Shape> {
         self.evaluate(None)?;
         let mut shape = Shape::default();
         shape.positions.extend(self.vertices.iter().map(|v| v.position));
@@ -318,6 +327,11 @@ impl Rig {
                 start += p.mesh.positions.len() as u32;
             }
         }
+        Ok(shape)
+    }
+
+    pub(crate) fn cut(&mut self) -> Result<Cut> {
+        let shape = self.rest()?;
         let cut = shape.cut_packed(self.vertices.clone());
         // Coarse levels were simplified in the rest pose. Only the original topology is safe in motion.
         if !self.model.animations.is_empty() {

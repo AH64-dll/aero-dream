@@ -145,13 +145,14 @@ macro_rules! script {
         /// `call` is what this module was described to need.
         pub unsafe extern "C" fn run(call: *const $crate::abi::Call) {
             let call = unsafe { &*call };
-            let all = $crate::parts::needed(vec![$($crate::parts::Needed::of::<$component>(),)*]);
+            static NEEDED: std::sync::OnceLock<Vec<$crate::parts::Needed>> = std::sync::OnceLock::new();
+            let all = NEEDED.get_or_init(|| $crate::parts::needed(vec![$($crate::parts::Needed::of::<$component>(),)*]));
             for (i, needed) in all.iter().enumerate().take(call.table_count as usize) {
                 let table = unsafe { *call.tables.add(i) };
                 (needed.slot)().store(table + 1, $crate::parts::Ordering::Relaxed);
             }
             let game = unsafe { $crate::Game::new(call) };
-            let all: Vec<fn(&$crate::Game)> = vec![$($system as fn(&$crate::Game),)*];
+            let all: &[fn(&$crate::Game)] = &[$($system as fn(&$crate::Game),)*];
             if let Some(system) = all.get(call.system as usize) {
                 system(&game);
             }

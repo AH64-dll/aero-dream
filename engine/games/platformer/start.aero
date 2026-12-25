@@ -1,0 +1,16 @@
+# A 2D platformer: run right, jump the gap, take the coins, reach the flag.
+add sky sky hour=10 flat_world
+add far place position=20,3,-10 sprite size=90,24 tint=0.25,0.45,0.75,1 layer=-20
+add hills place position=20,0,-5 sprite size=90,5 tint=0.2,0.42,0.38,1 layer=-10
+add ground place position=0,-0.5,0 sprite size=16,1 tint=0.24,0.55,0.28,1 body kind=0
+add ground-2 place position=20,-0.5,0 sprite size=18,1 tint=0.24,0.55,0.28,1 body kind=0
+add ledge place position=5,1.6,0 sprite size=3,0.4 tint=0.5,0.38,0.27,1 body kind=0
+add ledge-2 place position=9.5,2.6,0 sprite size=2.4,0.4 tint=0.5,0.38,0.27,1 body kind=0
+add crate place position=16,1,0 sprite size=1,1 tint=0.75,0.55,0.3,1 body
+add coin place position=5,2.6,0 sprite size=0.5,0.5 tint=2,1.5,0.3,1 coin light color=1,0.8,0.2 power=4 reach=3
+add coin-2 place position=9.5,3.6,0 sprite size=0.5,0.5 tint=2,1.5,0.3,1 coin light color=1,0.8,0.2 power=4 reach=3
+add coin-3 place position=18,0.6,0 sprite size=0.5,0.5 tint=2,1.5,0.3,1 coin light color=1,0.8,0.2 power=4 reach=3
+add flag place position=26,1,0 sprite size=0.8,2 tint=1,0.25,0.3,1 goal_flag
+add player place position=-5,1.2,0 controls walker radius=0.35 height=1.4 sprite size=0.7,1.4 tint=0.95,0.45,0.2,1 runner
+add score place position=0.03,0.07,0 label text="0 coins" size=0.06 screen=1 align=0
+add eye place position=0,3,20 camera flat=11 follow target=player

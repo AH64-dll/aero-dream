@@ -11,10 +11,10 @@ use aero_audio::{
     AudioError, Command, DistanceCurve, EffectDesc, Listener, MixerHandle, MusicCue,
     MusicDirector, PlayParams, Quantize, SoundBuffer, SoundCone, SoundId, Voice3D,
 };
-use aero_game::System;
-use aero_jobs::Pool;
+use aero_game::{Around, System};
 use aero_math::{Affine, Quat, Vec3};
-use aero_script::components::Sound;
+use aero_script::abi::RayAsk;
+use aero_script::components::{Controls, Sound};
 use aero_script::Component;
 use aero_world::{Entity, Value, World};
 use file_loader::AsyncAudioLoader;
@@ -31,7 +31,6 @@ pub struct SoundSystem {
     sample_rate: f32,
     sources: Option<Box<dyn SoundSource>>,
     loader: Option<AsyncAudioLoader>,
-    wall_ray: Option<WallRay>,
     surface_mat: Option<SurfaceMat>,
     cache: BTreeMap<String, SoundEntry>,
     voices: BTreeMap<u32, TrackedVoice>,
@@ -46,6 +45,8 @@ pub struct SoundSystem {
     music_bpm: f32,
     stamp: u32,
     cam_pos: Vec3,
+    /// Whose ears these are.
+    listener: Entity,
     cam_rot: Quat,
     seed: u64,
     auto_sounds: bool,
@@ -56,11 +57,11 @@ impl SoundSystem {
     pub fn headless(sample_rate: f32) -> Self {
         Self {
             handle: None, sample_rate: sample_rate.max(8000.0), sources: None, loader: None,
-            wall_ray: None, surface_mat: None, cache: BTreeMap::new(), voices: BTreeMap::new(),
+            surface_mat: None, cache: BTreeMap::new(), voices: BTreeMap::new(),
             walk_dist: BTreeMap::new(), heard: Vec::new(), last_room: (1.0, 1.2, 0.0),
             last_event_tick: u64::MAX, music_intensity: 0.5, music_cue: None,
             music_cursor_sample: 0, music_clock_sample: 0, music_bpm: 120.0, stamp: 0,
-            cam_pos: Vec3::ZERO, cam_rot: Quat::IDENTITY, seed: 1, auto_sounds: true,
+            cam_pos: Vec3::ZERO, listener: Entity::NONE, cam_rot: Quat::IDENTITY, seed: 1, auto_sounds: true,
             log_lines: Vec::new(),
         }
     }
@@ -76,7 +77,6 @@ impl SoundSystem {
     }
 
     pub fn set_source_loader(&mut self, loader: Box<dyn SoundSource>) { self.sources = Some(loader); }
-    pub fn set_wall_ray(&mut self, ray: WallRay) { self.wall_ray = Some(ray); }
     pub fn set_surface_material(&mut self, f: SurfaceMat) { self.surface_mat = Some(f); }
     pub fn set_auto_sounds(&mut self, enabled: bool) { self.auto_sounds = enabled; }
 
@@ -192,13 +192,19 @@ impl SoundSystem {
 impl System for SoundSystem {
     fn name(&self) -> &'static str { "sound" }
 
-    fn step(&mut self, world: &mut World, _pool: &Pool, dt: f32) {
+    fn heard(&self, _: &World, out: &mut Vec<String>) {
+        out.extend(self.heard.iter().map(HeardSound::summary));
+    }
+
+    fn step(&mut self, world: &mut World, around: &Around) {
+        let dt = around.dt;
         self.stamp = self.stamp.wrapping_add(1).max(1);
         self.drain_loader();
         if let Some(h) = &mut self.handle { h.collect_garbage(); }
         let step_dt = if dt.is_finite() && dt > 0.0 { dt as f64 } else { 0.0 };
         let (cam_pos, cam_rot) = pick_camera(world);
         self.cam_pos = cam_pos;
+        self.listener = player(world);
         self.cam_rot = cam_rot;
         if let Some(h) = &mut self.handle {
             let listener = Listener {
@@ -216,6 +222,8 @@ impl System for SoundSystem {
 
         let mut heard_raw = Vec::new();
         self.step_auto_sounds(world, &mut heard_raw);
+        // Their own steps tell a player nothing.
+        heard_raw.retain(|h: &HeardSound| h.entity != self.listener);
 
         let Ok(tbl) = world.table(Sound::NAME) else {
             self.heard = filter_top_heard(heard_raw);
@@ -254,9 +262,10 @@ impl System for SoundSystem {
             });
             let delta = pos - cam_pos;
             let dist = delta.length();
-            let occluded = reach > 0.0 && dist > 0.1 && self.wall_ray.as_ref().is_some_and(|ray| {
-                ray(cam_pos, delta / dist, dist).is_some_and(|hit| hit < dist - 0.05)
-            });
+            let occluded = reach > 0.0 && dist > 0.1 && {
+                let ask = RayAsk { from: cam_pos, direction: delta / dist, reach: dist, ignore: self.listener };
+                around.ray(&ask).is_some_and(|hit| hit.entity != e && hit.distance < dist - 0.05)
+            };
             let spatial = (reach > 0.0).then(|| Voice3D {
                 position: pos, rotation: rot, velocity: vel,
                 curve: DistanceCurve::Linear { min_dist: 1.0, max_dist: reach },
@@ -407,6 +416,11 @@ impl System for SoundSystem {
         }
         Ok(())
     }
+}
+
+fn player(world: &World) -> Entity {
+    let table = world.table(Controls::NAME).ok();
+    table.and_then(|t| t.entities().first().and_then(|e| world.entity(*e))).unwrap_or(Entity::NONE)
 }
 
 #[cfg(test)]

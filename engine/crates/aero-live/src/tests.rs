@@ -212,3 +212,19 @@ fn survives_nonsense() {
         }
     }
 }
+
+#[test]
+fn understands_how_people_say_it() {
+    let end = |words: &str| {
+        let mut pilot = Pilot::read(words).unwrap();
+        let mut held = Vec::new();
+        while let Ok(c) = pilot.next(&Ears { seen: &[], heard: &["coin".into()], speed: 1.0 }) {
+            held.push((c.walk.x > 0.0, c.held & Controls::JUMP != 0));
+        }
+        held
+    };
+    assert_eq!(end("right jump 0.5s"), vec![(true, true); 30]);
+    assert_eq!(end("right+jump 0.5s"), vec![(true, true); 30]);
+    assert_eq!(end("right 2s until heard coin").len(), 1);
+    assert!(Pilot::read("right fly 1s").is_err());
+}

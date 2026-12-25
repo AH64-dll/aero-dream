@@ -1,4 +1,4 @@
-use crate::{Folder, Game, Pace, Recording, System};
+use crate::{Around, Folder, Game, Pace, Recording, System};
 use aero_host::Module;
 use aero_jobs::Pool;
 use aero_live::{Desk, Role};
@@ -32,7 +32,7 @@ impl System for Counter {
     fn name(&self) -> &'static str {
         "counter"
     }
-    fn step(&mut self, world: &mut World, _: &Pool, _: f32) {
+    fn step(&mut self, world: &mut World, _: &Around) {
         self.0 += 1;
         let e = world.find("hero").unwrap();
         world.set(e, "place", "scale", &Value::Vec3(aero_math::Vec3::splat(self.0 as f32))).unwrap();

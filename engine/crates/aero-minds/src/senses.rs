@@ -4,7 +4,7 @@ use crate::components::{Ears, Eyes, Noise, SenseTag};
 use crate::Minds;
 use aero_math::Vec3;
 use aero_nav::{can_see, hear_intensity, SenseKind, SenseMemory, SightConfig, SoundStimulus};
-use aero_script::{row_of, rows, Component, Place};
+use aero_script::{row_of, rows, Component, Place, Walker};
 use aero_world::{Entity, Event, Text, Value, World};
 
 #[derive(Clone, Debug)]
@@ -38,7 +38,7 @@ impl Minds {
         }
     }
 
-    pub(crate) fn step_senses(&mut self, world: &mut World, dt: f32, stamp: u32) {
+    pub(crate) fn step_senses(&mut self, world: &mut World, dt: f32, stamp: u32, sight: Option<crate::Sight>) {
         let has_eyes = world.table(Eyes::NAME).map(|t| !t.is_empty()).unwrap_or(false);
         let has_ears = world.table(Ears::NAME).map(|t| !t.is_empty()).unwrap_or(false);
         if !has_eyes && !has_ears {
@@ -65,9 +65,10 @@ impl Minds {
                     }
                 }
             } else {
-                let (p_ents, places) = rows::<Place>(world);
-                for (r, p) in places.iter().enumerate() {
-                    if let Some(e) = world.entity(p_ents[r]) {
+                // Nobody wants to be told that a guard sees the floor.
+                let (w_ents, _) = rows::<Walker>(world);
+                for id in w_ents {
+                    if let (Some(e), Some(p)) = (world.entity(*id), row_of::<Place>(world, *id)) {
                         if p.position.is_finite() {
                             candidates.push((e, p.position, u32::MAX));
                         }
@@ -107,7 +108,10 @@ impl Minds {
                             continue;
                         }
                         let target_pt = cp + Vec3::new(0.0, ey.eye_height.min(1.0), 0.0);
-                        if can_see(eye_pos, fwd, &nav_cfg, target_pt, |a, b| self.segment_visible(a, b)) {
+                        if can_see(eye_pos, fwd, &nav_cfg, target_pt, |a, b| match sight {
+                            Some(sight) => sight(ea, ce, a, b),
+                            None => self.segment_visible(a, b),
+                        }) {
                             now_visible.push(ce);
                         }
                     }

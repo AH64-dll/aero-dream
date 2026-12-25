@@ -364,9 +364,6 @@ impl Minds {
     }
 
     pub(crate) fn segment_visible(&self, a: Vec3, b: Vec3) -> bool {
-        if let Some(ref f) = self.occluder {
-            return f(a, b);
-        }
         for sb in &self.static_boxes {
             if sb.blocks_segment(a, b) {
                 return false;

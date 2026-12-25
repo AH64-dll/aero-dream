@@ -9,7 +9,7 @@ use crate::schema_map::{
 use crate::{BodySlot2D, Mechanics2D, OneWaySlot, ShapeKey2D};
 use aero_math::{Vec2, Vec3};
 use aero_physics2d::{BodyDesc2D, BodyId2D, Material2D, Shape2D, ShapeId2D};
-use aero_script::{row_of, rows, Component, Place};
+use aero_script::{row_of, rows, Component, Place, Sprite};
 use aero_world::{Entity, World};
 
 const MAX_KIN_SPEED: f32 = 100.0;
@@ -36,16 +36,16 @@ impl Mechanics2D {
         let unit = Vec2::splat(0.5) * sc;
         let sh = match shape_kind {
             2 => {
-                let r = (if half.x > 0.0 { half.x } else { 0.5 } * sx.max(sy)).max(0.01);
+                let r = if half.x > 0.0 { half.x } else { 0.5 * sx.max(sy) }.max(0.01);
                 Shape2D::circle(r).unwrap_or(Shape2D::Circle { radius: 0.5 })
             }
             3 => {
-                let r = (if half.x > 0.0 { half.x } else { 0.35 } * sx).max(0.01);
-                let hh = (if half.y > 0.0 { half.y } else { 0.45 } * sy).max(0.0);
+                let r = if half.x > 0.0 { half.x } else { 0.35 * sx }.max(0.01);
+                let hh = if half.y > 0.0 { half.y } else { 0.45 * sy }.max(0.0);
                 Shape2D::capsule(hh, r).unwrap_or(Shape2D::Capsule { half_height: 0.45, radius: 0.35 })
             }
             _ => {
-                let h = if half.x > 0.0 && half.y > 0.0 { half * sc } else { unit };
+                let h = if half.x > 0.0 && half.y > 0.0 { half } else { unit };
                 Shape2D::box_shape(h.max(Vec2::splat(0.01)))
                     .unwrap_or_else(|_| Shape2D::box_shape(Vec2::splat(0.5)).unwrap())
             }
@@ -100,7 +100,6 @@ impl Mechanics2D {
             let scale_bits = read_vec3_bits(p_words, pb, po.scale);
             let kind = read_u32(b_words, bb, bo.kind).min(2);
             let shape_kind = read_u32(b_words, bb, bo.shape);
-            let half_bits = read_vec3_bits(b_words, bb, bo.half);
             let vel_bits = read_vec3_bits(b_words, bb, bo.velocity);
             let spin_bits = read_vec3_bits(b_words, bb, bo.spin);
             let density = clean_f(f32::from_bits(read_u32(b_words, bb, bo.density)), 1.0)
@@ -128,7 +127,14 @@ impl Mechanics2D {
             let pos2 = clean_v2(Vec2::new(pos3.x, pos3.y), Vec2::ZERO);
             let angle = quat_to_angle_z(rot_q);
             let scale2 = clean_v2(Vec2::new(scale3.x, scale3.y), Vec2::ONE);
-            let half2 = clean_v2(Vec2::new(half3.x, half3.y), Vec2::ZERO);
+            let mut half2 = clean_v2(Vec2::new(half3.x, half3.y), Vec2::ZERO);
+            if half2 == Vec2::ZERO {
+                // Solid where its picture is.
+                if let Some(sprite) = row_of::<Sprite>(world, e_idx) {
+                    half2 = clean_v2(sprite.size * scale2 * 0.5, Vec2::ZERO);
+                }
+            }
+            let half_bits = [half2.x.to_bits(), half2.y.to_bits()];
             let vel2 = clean_v2(Vec2::new(vel3.x, vel3.y), Vec2::ZERO);
             let w_z = clean_f(spin3.z, 0.0);
 

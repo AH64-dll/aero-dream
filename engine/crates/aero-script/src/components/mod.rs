@@ -3,6 +3,16 @@ use crate::component;
 use aero_math::{Quat, Vec2, Vec3, Vec4};
 use aero_world::{Entity, Text};
 
+pub mod mech;
+pub mod flat;
+pub mod minds;
+pub mod rooms;
+
+pub use mech::*;
+pub use flat::*;
+pub use minds::*;
+pub use rooms::*;
+
 component! {
     /// Where it is, in its parent's space if it has a parent.
     pub struct Place("place") {
@@ -321,6 +331,33 @@ pub fn engine_components() -> Vec<crate::parts::Needed> {
         Needed::of::<Controls>(),
         Needed::of::<Sky>(),
         Needed::of::<Look>(),
+        Needed::of::<JointLink>(),
+        Needed::of::<Door>(),
+        Needed::of::<Lift>(),
+        Needed::of::<Car>(),
+        Needed::of::<Water>(),
+        Needed::of::<RagdollRig>(),
+        Needed::of::<Cloth>(),
+        Needed::of::<Rope>(),
+        Needed::of::<HitSweep>(),
+        Needed::of::<Breakable>(),
+        Needed::of::<FlatWorld>(),
+        Needed::of::<OneWayPlatform>(),
+        Needed::of::<TileMap2D>(),
+        Needed::of::<Ladder>(),
+        Needed::of::<WalkerExtra2D>(),
+        Needed::of::<JointLink2D>(),
+        Needed::of::<Conveyor2D>(),
+        Needed::of::<Goal>(),
+        Needed::of::<Eyes>(),
+        Needed::of::<Ears>(),
+        Needed::of::<SenseTag>(),
+        Needed::of::<Noise>(),
+        Needed::of::<NavDoor>(),
+        Needed::of::<NavJump>(),
+        Needed::of::<Mind>(),
+        Needed::of::<SoundMeta>(),
+        Needed::of::<Room>(),
     ]
 }
 

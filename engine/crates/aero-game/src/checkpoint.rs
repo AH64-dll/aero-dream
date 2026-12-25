@@ -159,7 +159,7 @@ fn streamed_game_matches_normal_save_across_slot_reuse() {
         fn name(&self) -> &'static str {
             "counter"
         }
-        fn step(&mut self, _: &mut World, _: &aero_jobs::Pool, _: f32) {}
+        fn step(&mut self, _: &mut World, _: &crate::Around) {}
         fn save(&self) -> Vec<u8> {
             vec![3, 1, 4, 1, 5]
         }

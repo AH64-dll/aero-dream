@@ -1,9 +1,11 @@
 use crate::hands::Hands;
+use crate::physics::{Creatures, Physics, Physics2D};
 use crate::show::Show;
 use crate::{Result, Setup};
 use aero_game::{guard, After, Folder, Game, Pace};
 use aero_jobs::Pool;
 use aero_live::{Desk, Server};
+use aero_speaker::Speaker;
 use aero_window::{Event, Key};
 use std::time::{Duration, Instant};
 
@@ -33,6 +35,8 @@ struct Running {
     server: Server,
     hands: Hands,
     folder: std::path::PathBuf,
+    /// Sounds stop when it goes.
+    _speaker: Option<Speaker>,
     is_full: bool,
 }
 
@@ -45,9 +49,13 @@ impl Running {
     ) -> Result<Running> {
         let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
         let mut game = Game::new(kept, Pool::new((cores / 2).clamp(1, 8)))?;
-        game.add_system(Box::new(crate::physics::Physics(aero_mech::Mechanics::new())));
         let models = aero_render::Models::default();
+        game.add_system(Box::new(Physics::new(models.clone(), setup.folder.clone())));
+        game.add_system(Box::<Physics2D>::default());
+        game.add_system(Box::<Creatures>::default());
         game.add_system(Box::new(crate::animation::Playback { models: models.clone(), folder: setup.folder.clone() }));
+        let (sound, speaker) = crate::sound::open(setup)?;
+        game.add_system(sound);
         game.start = setup.folder.join("start.aero");
         prepare(&mut game)?;
         let modules = after.as_ref().map_or(&setup.modules, |a| &a.modules);
@@ -69,7 +77,7 @@ impl Running {
         let folder = setup.folder.join(".aero");
         let server = Server::open(&folder.join("live").to_string_lossy())?;
         let show = Show::open(setup, models)?;
-        Ok(Running { game, show, server, hands: Hands::default(), folder, is_full: false })
+        Ok(Running { game, show, server, hands: Hands::default(), folder, _speaker: speaker, is_full: false })
     }
 
     fn go(mut self) -> Result<()> {

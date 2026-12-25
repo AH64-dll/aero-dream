@@ -34,11 +34,15 @@ impl Mechanics {
         let unit_half = Vec3::splat(0.5) * sc;
         let mesh_opt = self
             .meshes
-            .as_ref()
+            .as_mut()
             .and_then(|src| if name.is_empty() { None } else { src.mesh(name) });
         let shape = match shape_kind {
+            // Someone who writes sizes down wants them.
+            0 if half.x > 0.0 && half.y > 0.0 && half.z > 0.0 => {
+                Shape::cuboid(half.max(Vec3::splat(0.01))).unwrap_or(Shape::Box { half: unit_half })
+            }
             0 => {
-                // Model bounds if valid, else explicit `half`, else unit box.
+                // Model bounds if valid, else a unit box.
                 if let Some(md) = mesh_opt {
                     let b = md.bounds;
                     let valid = b.min.is_finite()
@@ -52,38 +56,30 @@ impl Mechanics {
                     } else {
                         Shape::Box { half: unit_half }
                     }
-                } else if half.x > 0.0 && half.y > 0.0 && half.z > 0.0 {
-                    let h = (half * sc).max(Vec3::splat(0.01));
-                    Shape::cuboid(h).unwrap_or(Shape::Box { half: unit_half })
                 } else {
                     Shape::Box { half: unit_half }
                 }
             }
             1 => {
                 let h = if half.x > 0.0 && half.y > 0.0 && half.z > 0.0 {
-                    half * sc
+                    half
                 } else {
                     unit_half
                 };
                 Shape::cuboid(h.max(Vec3::splat(0.01))).unwrap_or(Shape::Box { half: unit_half })
             }
             2 => {
-                let base_r = if half.x > 0.0 { half.x } else { 0.5 };
-                let r = (base_r * sx.max(sy).max(sz)).max(0.01);
+                let r = if half.x > 0.0 { half.x } else { 0.5 * sx.max(sy).max(sz) }.max(0.01);
                 Shape::Sphere { radius: r }
             }
             3 => {
-                let base_r = if half.x > 0.0 { half.x } else { 0.5 };
-                let base_h = if half.y > 0.0 { half.y } else { 0.5 };
-                let r = (base_r * sx.max(sz)).max(0.01);
-                let hh = (base_h * sy).max(0.0);
+                let r = if half.x > 0.0 { half.x } else { 0.5 * sx.max(sz) }.max(0.01);
+                let hh = if half.y > 0.0 { half.y } else { 0.5 * sy }.max(0.0);
                 Shape::Capsule { half_height: hh, radius: r }
             }
             4 => {
-                let base_r = if half.x > 0.0 { half.x } else { 0.5 };
-                let base_h = if half.y > 0.0 { half.y } else { 0.5 };
-                let r = (base_r * sx.max(sz)).max(0.01);
-                let hh = (base_h * sy).max(0.01);
+                let r = if half.x > 0.0 { half.x } else { 0.5 * sx.max(sz) }.max(0.01);
+                let hh = if half.y > 0.0 { half.y } else { 0.5 * sy }.max(0.01);
                 Shape::Cylinder { half_height: hh, radius: r }
             }
             5 => {

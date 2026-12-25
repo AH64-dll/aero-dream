@@ -19,3 +19,7 @@ aero-gpu = { path = "../aero-gpu" }
 aero-render = { path = "../aero-render" }
 aero-window = { path = "../aero-window" }
 aero-mech = { path = "../aero-mech" }
+aero-mech2d = { path = "../aero-mech2d" }
+aero-minds = { path = "../aero-minds" }
+aero-sound = { path = "../aero-sound" }
+aero-speaker = { path = "../aero-speaker" }

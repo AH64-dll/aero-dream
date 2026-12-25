@@ -11,16 +11,16 @@ pub struct MeshData<'a> {
 }
 
 /// Supplies local bounds and triangles for a model asset's name.
-pub trait MeshSource: Sync {
+pub trait MeshSource {
     /// Returns geometry for `name`, or `None` to fall back to a unit box.
-    fn mesh(&self, name: &str) -> Option<MeshData<'_>>;
+    fn mesh(&mut self, name: &str) -> Option<MeshData<'_>>;
 }
 
 /// Default empty source returning `None` for every model name.
 pub struct NoMeshes;
 
 impl MeshSource for NoMeshes {
-    fn mesh(&self, _name: &str) -> Option<MeshData<'_>> {
+    fn mesh(&mut self, _name: &str) -> Option<MeshData<'_>> {
         None
     }
 }

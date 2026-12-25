@@ -31,8 +31,7 @@ fn custom_ray_occluder_blocks_eyes() {
     let tgt = spawn_agent(&mut w, Vec3::new(0.0, 0.0, -5.0), false);
     w.add(tgt, w.table_number(SenseTag::NAME).unwrap()).unwrap();
     let mut m = Minds::new();
-    m.set_ray_occluder(Some(Box::new(|_, _| false)));
-    m.step(&mut w, &Pool::new(1), 1.0 / 60.0);
+    m.step_with(&mut w, &Pool::new(1), 1.0 / 60.0, Some(&|_, _, _, _| false));
     let seeing = match w.get(guard, Eyes::NAME, "seeing").unwrap() { Value::U32(s) => s, _ => 1 };
     assert_eq!(seeing, 0);
 }

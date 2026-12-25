@@ -10,7 +10,7 @@ mod save;
 #[cfg(test)]
 mod tests;
 
-pub use game::{Game, Pace, Shot, System};
+pub use game::{Around, Game, Pace, Shot, System};
 pub use record::Recording;
 pub use report::sight;
 pub use rescue::{guard, After, Folder};

@@ -80,6 +80,8 @@ const LONGEST: u32 = 60 * 120;
 impl Pilot {
     pub fn read(words: &str) -> Result<Pilot> {
         let mut pilot = Pilot { steps: Vec::new(), until: Vec::new(), step: 0, inside: 0, total: 0, still: 0 };
+        // `forward 3s until stuck` needs no comma.
+        let words = words.replace(" until ", ", until ").replace(",,", ",");
         let parts = words.split(',').map(str::trim).filter(|p| !p.is_empty());
         for part in parts {
             match part.strip_prefix("until ") {
@@ -151,7 +153,11 @@ impl Pilot {
                 let s = best(ears.seen, name).filter(|s| s.metres <= *metres)?;
                 Some(format!("near {}", s.name))
             }
-            Until::Hear(kind) => ears.heard.iter().find(|h| *h == kind).cloned(),
+            Until::Hear(kind) => {
+                // A sound comes with where it is from: `steps behind, close`.
+                let is_it = |h: &&String| h.strip_prefix(kind.as_str()).is_some_and(|r| r.is_empty() || r.starts_with(' '));
+                ears.heard.iter().find(is_it).cloned()
+            },
             Until::Stuck => (self.still > 20).then(|| "stuck".to_string()),
         }
     }
@@ -178,7 +184,7 @@ fn until(words: &str) -> Result<Until> {
             Until::Near(name.into(), far.map_err(|_| format!("'{metres}' isn't a distance"))?)
         }
         ["stuck"] => Until::Stuck,
-        ["hear", kind] | [kind] => Until::Hear(kind.into()),
+        ["hear" | "heard", kind] | [kind] => Until::Hear(kind.into()),
         _ => return Err(format!("'{words}' can't end a play. Use: see X, lose X, near X 2, stuck, or an event")),
     })
 }
@@ -227,6 +233,13 @@ fn step(words: &str) -> Result<Step> {
                     acts.push(Act::Hold(known.ok_or_else(|| unknown(word))?.1));
                 }
             },
+            // `right jump` means `right+jump`.
+            [first, ..] if direction(first).is_some() || Controls::ACTIONS.iter().any(|a| a.0 == first) => {
+                let rest = part[first.len()..].trim();
+                let (one, more) = (self::step(first)?, self::step(rest)?);
+                length = length.max(one.ticks).max(more.ticks);
+                acts.extend(one.acts.into_iter().chain(more.acts));
+            }
             _ => return Err(unknown(part)),
         }
     }
