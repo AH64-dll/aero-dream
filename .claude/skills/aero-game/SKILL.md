@@ -19,7 +19,7 @@ Ask for details only when you need them: `help water` lists one component's fiel
 
 What the engine does by itself, as components: `body walker joint_link rope car door lift` move and collide, `breakable blast` break walls and explode, `water smoke effect` flow, `terrain` with `ground raise|road|paint` makes endless land, `sound` plays, `sky light look` set the picture, `eyes ears goal mind` make creatures that notice, chase and find their way.
 
-Looks worth knowing: `material clear=1` is glass (`roughness` frosts it, `color` tints it), `sky fog=0.02 fog_height=20` is fog that lies low and shows light rays, `sprite lit=1` lets lamps and the sun light a flat picture.
+Looks worth knowing: `material clear=1` is glass (`roughness` frosts it, `color` tints it), `sky fog=150 fog_height=20` (metres to half sight, metres up) is fog that lies low and shows light rays, `sprite lit=1` lets lamps and the sun light a flat picture.
 
 Several agents at once: `claim NAME..` keeps others off, `undo` takes back only your own edits, `changes` says what is new.
 Units are metres, seconds, kilograms and radians in fields, degrees where you write a rotation as three numbers. Y is up, -Z is forward.
