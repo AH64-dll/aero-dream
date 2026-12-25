@@ -50,7 +50,10 @@ void main() {
             // Finer than its cells, smoke is made of smaller lumps.
             vec3 p = (at - vec3(0, f.time * 0.15, 0)) / (a.cell * 14.0);
             float lump = textureLod(AIR_VOLUME_ROUND(push.noise), p, 0.0).r * 0.6 + textureLod(AIR_VOLUME_ROUND(push.noise), p * 2.7 + 0.3, 0.0).r * 0.4;
-            float torn = clamp(0.35 + 0.6 * s.z + 2.0 * s.w, 0.0, 1.0);
+            // Large boxes have large cells. What is near the eye then needs still finer ones.
+            float fine = clamp(a.cell * 4.0 - 0.6, 0.0, 1.0);
+            if (fine > 0.0) lump += (textureLod(AIR_VOLUME_ROUND(push.noise), p * 7.1 + 0.6, 0.0).r - 0.5) * 0.45 * fine;
+            float torn = clamp(0.45 + 0.25 * fine + 0.6 * s.z + 2.0 * s.w, 0.0, 1.0);
             s.xyz *= max(1.0 + (lump - 0.5) * 2.6 * torn, 0.05);
             s.w *= max(1.0 + (0.5 - lump) * 1.6 * torn, 0.0);
             float thick = air_thick(s);

@@ -52,15 +52,27 @@ void main() {
     float aside = lost(a, at, vec3(cos(turn) * flat_part, z, sin(turn) * flat_part), 2.0, 4, chance(seed));
     light *= mix(0.12, 1.0, exp(-0.5 * min(up, aside) - 0.12 * (up + aside)));
     uvec2 near = lamps_near(f, at);
-    for (uint i = 0u; i < min(near.y, 12u); i++) {
+    // Two of the lamps, each chosen as often as it is bright here. Many explosions at once would cost too much otherwise.
+    vec3 chosen[2], ways[2];
+    float fars[2], weights[2], sum = 0.0;
+    weights[0] = weights[1] = 0.0;
+    for (uint i = 0u; i < min(near.y, 64u); i++) {
         vec3 l;
         float far;
         vec3 power = lamp_at(f.lights.at[f.cells.list.at[near.x + i]], at, l, far);
-        if (luminance(power) < 1e-4) continue;
+        float w = luminance(power);
+        if (w < 1e-4) continue;
+        sum += w;
+        for (int k = 0; k < 2; k++) {
+            if (chance(seed) * sum <= w) { chosen[k] = power; ways[k] = l; fars[k] = far; weights[k] = w; }
+        }
+    }
+    for (int k = 0; k < 2; k++) {
+        if (weights[k] <= 0.0) continue;
 #ifdef RAYS
-        if (is_blocked(f, at, l, max(far - 0.1, 0.0))) continue;
+        if (is_blocked(f, at, ways[k], max(fars[k] - 0.1, 0.0))) continue;
 #endif
-        light += power * exp(-0.7 * lost(a, at, l, far, 5, chance(seed))) / (4.0 * PI);
+        light += chosen[k] * (0.5 * sum / weights[k]) * exp(-0.7 * lost(a, at, ways[k], fars[k], 5, chance(seed))) / (4.0 * PI);
     }
     vec4 now = vec4(light, sun);
     if (any(isnan(now)) || any(isinf(now))) now = vec4(0);
