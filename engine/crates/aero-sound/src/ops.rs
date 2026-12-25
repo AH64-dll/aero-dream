@@ -47,10 +47,21 @@ impl SoundSystem {
     pub(crate) fn play_oneshot(
         &mut self, name: &str, pos: Vec3, gain: f32, heard_raw: &mut Vec<HeardSound>, ent: Entity,
     ) {
+        self.play_oneshot_reach(name, pos, gain, 25.0, heard_raw, ent);
+    }
+
+    pub(crate) fn play_oneshot_reach(
+        &mut self,
+        name: &str,
+        pos: Vec3,
+        gain: f32,
+        reach: f32,
+        heard_raw: &mut Vec<HeardSound>,
+        ent: Entity,
+    ) {
         let Some((sid, _, _)) = self.resolve_sound(name) else { return };
         let dist = (pos - self.cam_pos).length();
-        let reach = 25.0;
-        let loud = gain * (1.0 - dist / reach).clamp(0.0, 1.0);
+        let loud = gain * (1.0 - dist / reach.max(0.1)).clamp(0.0, 1.0);
         if loud > 0.02 {
             heard_raw.push(HeardSound {
                 entity: ent, name: name.to_string(),
@@ -60,7 +71,7 @@ impl SoundSystem {
         }
         if let Some(h) = &mut self.handle {
             let sp = Voice3D {
-                position: pos, curve: DistanceCurve::Linear { min_dist: 1.0, max_dist: reach },
+                position: pos, curve: DistanceCurve::Linear { min_dist: 1.0, max_dist: reach.max(0.1) },
                 ..Voice3D::default()
             };
             let p = PlayParams { bus: BUS_SFX, gain, spatial: Some(sp), ..PlayParams::default() };
@@ -74,13 +85,25 @@ impl SoundSystem {
             self.last_event_tick = world.tick;
             for ev in world.events.last() {
                 let kind = world.texts.get(ev.kind);
-                if kind == "hit" || kind == "impact" {
-                    let pos = if ev.at.length_squared() > 1e-6 {
-                        ev.at
-                    } else { read_place(world, ev.target).0 };
-                    let mat = self.surface_mat.as_ref().map_or("stone", |f| f(pos));
-                    let gain = (0.35 + (ev.value.abs() * 0.1).min(0.65)).clamp(0.15, 1.0);
-                    self.play_oneshot(&format!("impact_{mat}"), pos, gain, heard_raw, ev.target);
+                let pos = if ev.at.length_squared() > 1e-6 {
+                    ev.at
+                } else { read_place(world, ev.target).0 };
+                match kind {
+                    "hit" | "impact" => {
+                        let mat = self.surface_mat.as_ref().map_or("stone", |f| f(pos));
+                        let gain = (0.35 + (ev.value.abs() * 0.1).min(0.65)).clamp(0.15, 1.0);
+                        self.play_oneshot(&format!("impact_{mat}"), pos, gain, heard_raw, ev.target);
+                    }
+                    "splash" => {
+                        let gain = (0.28 + (ev.value.abs() * 0.10).min(0.72)).clamp(0.15, 1.0);
+                        self.play_oneshot_reach("splash", pos, gain, 32.0, heard_raw, ev.target);
+                    }
+                    "blast" => {
+                        let boost = aero_math::ln(ev.value.max(1.0)) * 0.12;
+                        let gain = (0.45 + boost.min(0.55)).clamp(0.35, 1.0);
+                        self.play_oneshot_reach("blast", pos, gain, 85.0, heard_raw, ev.target);
+                    }
+                    _ => {}
                 }
             }
         }

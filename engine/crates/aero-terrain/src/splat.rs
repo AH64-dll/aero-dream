@@ -2,6 +2,45 @@
 use crate::heightfield::TerrainTile;
 
 pub const MAX_MATERIALS: usize = 8;
+pub const MAT_GRASS: u8 = 0;
+pub const MAT_DIRT: u8 = 1;
+pub const MAT_ROCK: u8 = 2;
+pub const MAT_SAND: u8 = 3;
+pub const MAT_SNOW: u8 = 4;
+pub const MAT_MUD: u8 = 5;
+pub const MAT_ROAD: u8 = 6;
+pub const MAT_RIVER: u8 = 7;
+
+pub const MATERIAL_NAMES: [&str; MAX_MATERIALS] = [
+    "grass", "dirt", "rock", "sand", "snow", "mud", "road", "river",
+];
+
+pub fn material_name(layer: usize) -> &'static str {
+    MATERIAL_NAMES.get(layer).copied().unwrap_or("grass")
+}
+
+pub fn material_index(name: &str) -> Option<u8> {
+    let low = name.trim().to_ascii_lowercase();
+    if let Ok(n) = low.parse::<u8>() {
+        return (n < MAX_MATERIALS as u8).then_some(n);
+    }
+    MATERIAL_NAMES.iter().position(|&m| m == low).map(|i| i as u8)
+}
+
+/// Default 8-material rule stack scaled to `max_height`.
+pub fn default_material_rules(max_height: f32) -> [MaterialRule; MAX_MATERIALS] {
+    let h = max_height.max(10.0);
+    [
+        MaterialRule { min_height: 0.5, max_height: h * 0.55, max_slope: 0.35, ..Default::default() },
+        MaterialRule { min_height: -h, max_height: h * 0.70, min_slope: 0.25, max_slope: 0.55, ..Default::default() },
+        MaterialRule { min_slope: 0.42, max_slope: 1.0, weight: 1.3, ..Default::default() },
+        MaterialRule { min_height: -h, max_height: 2.5, max_slope: 0.30, ..Default::default() },
+        MaterialRule { min_height: h * 0.58, max_height: h * 2.0, max_slope: 0.45, ..Default::default() },
+        MaterialRule { min_wetness: 0.35, max_slope: 0.45, weight: 1.2, ..Default::default() },
+        MaterialRule { weight: 0.0, ..Default::default() }, // road (painted/carved)
+        MaterialRule { min_wetness: 0.85, weight: 1.1, ..Default::default() }, // river bed
+    ]
+}
 
 /// Rule scoring one ground material layer per terrain vertex.
 #[derive(Clone, Copy, Debug)]

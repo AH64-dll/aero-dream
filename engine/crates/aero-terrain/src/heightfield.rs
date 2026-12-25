@@ -36,6 +36,72 @@ pub struct Stamp {
     pub additive: bool,
 }
 
+/// Built-in terrain landform presets driven by the `terrain` component's `kind` field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerrainKind {
+    Hills = 0,
+    Mountains = 1,
+    Islands = 2,
+    Canyon = 3,
+    Dunes = 4,
+}
+
+impl TerrainKind {
+    pub fn from_u32(v: u32) -> Self {
+        match v {
+            1 => Self::Mountains,
+            2 => Self::Islands,
+            3 => Self::Canyon,
+            4 => Self::Dunes,
+            _ => Self::Hills,
+        }
+    }
+}
+
+/// Builds deterministic noise layers and optional terracing for `kind`.
+pub fn preset_for_kind(
+    kind: TerrainKind, max_height: f32, seed: u32,
+) -> (Vec<NoiseLayer>, Option<Terrace>) {
+    let h = max_height.clamp(1.0, 2000.0);
+    match kind {
+        TerrainKind::Hills => (
+            vec![
+                NoiseLayer { freq: 0.008, amp: h * 0.75, octaves: 4, seed, ridge: false },
+                NoiseLayer { freq: 0.025, amp: h * 0.25, octaves: 2, seed: seed ^ 17, ridge: false },
+            ],
+            None,
+        ),
+        TerrainKind::Mountains => (
+            vec![
+                NoiseLayer { freq: 0.005, amp: h * 0.80, octaves: 4, seed, ridge: true },
+                NoiseLayer { freq: 0.018, amp: h * 0.25, octaves: 3, seed: seed ^ 31, ridge: true },
+            ],
+            None,
+        ),
+        TerrainKind::Islands => (
+            vec![
+                NoiseLayer { freq: 0.006, amp: h * 0.90, octaves: 4, seed, ridge: false },
+                NoiseLayer { freq: 0.020, amp: h * 0.18, octaves: 2, seed: seed ^ 53, ridge: false },
+            ],
+            None,
+        ),
+        TerrainKind::Canyon => (
+            vec![
+                NoiseLayer { freq: 0.007, amp: h * 0.85, octaves: 4, seed, ridge: true },
+                NoiseLayer { freq: 0.030, amp: h * 0.12, octaves: 2, seed: seed ^ 79, ridge: false },
+            ],
+            Some(Terrace { step: (h * 0.12).max(1.0), sharpness: 0.65 }),
+        ),
+        TerrainKind::Dunes => (
+            vec![
+                NoiseLayer { freq: 0.011, amp: h * 0.65, octaves: 2, seed, ridge: true },
+                NoiseLayer { freq: 0.032, amp: h * 0.15, octaves: 2, seed: seed ^ 97, ridge: false },
+            ],
+            None,
+        ),
+    }
+}
+
 /// Exported raw grid suitable for physics height-field colliders.
 #[derive(Clone, Debug)]
 pub struct HeightFieldExport {
@@ -45,6 +111,20 @@ pub struct HeightFieldExport {
     pub cell_size: f32,
     pub origin: Vec3,
     pub heights: Vec<f32>,
+}
+
+/// Exported walkable ground arrays for `aero-nav` without introducing a crate dependency cycle.
+#[derive(Clone, Debug)]
+pub struct NavGroundExport {
+    pub tx: i32,
+    pub tz: i32,
+    pub size: usize,
+    pub cell_size: f32,
+    pub origin: Vec3,
+    pub heights: Vec<f32>,
+    pub slopes: Vec<f32>,
+    /// `1` if cell slope `<= max_slope` and not flooded river, else `0`.
+    pub walkable: Vec<u8>,
 }
 
 /// One square terrain tile of `size x size` height samples (`size = 2^k + 1` recommended for LODs).
@@ -298,6 +378,33 @@ impl TerrainTile {
         None
     }
 
+    /// Generates a deterministic tile using a built-in [`TerrainKind`] preset.
+    pub fn generate_kind(
+        tx: i32, tz: i32, size: usize, cell_size: f32,
+        kind: TerrainKind, max_height: f32, seed: u32, pool: &Pool,
+    ) -> Self {
+        let (layers, terrace) = preset_for_kind(kind, max_height, seed);
+        let mut tile = Self::generate(tx, tz, size, cell_size, &layers, terrace, &[], pool);
+        if matches!(kind, TerrainKind::Islands) {
+            let span = tile.tile_span().max(1.0);
+            let o = tile.world_origin();
+            for iz in 0..tile.size {
+                let wz = o.z + iz as f32 * tile.cell_size;
+                for ix in 0..tile.size {
+                    let wx = o.x + ix as f32 * tile.cell_size;
+                    let r = ((wx * wx + wz * wz).sqrt() / (span * 2.0)).clamp(0.0, 1.5);
+                    let drop = (r - 0.55).max(0.0) * max_height * 0.9;
+                    let idx = iz * tile.size + ix;
+                    tile.heights[idx] = (tile.heights[idx] - drop).max(-max_height * 0.4);
+                    if tile.heights[idx] < 0.0 {
+                        tile.wetness[idx] = 1.0;
+                    }
+                }
+            }
+        }
+        tile
+    }
+
     /// Exports heights and world placement for physics terrain collision.
     pub fn export_heights(&self) -> HeightFieldExport {
         HeightFieldExport {
@@ -307,6 +414,33 @@ impl TerrainTile {
             cell_size: self.cell_size,
             origin: self.world_origin(),
             heights: self.heights.clone(),
+        }
+    }
+
+    /// Exports walkable flags, slopes, and heights for navigation mesh baking.
+    pub fn export_nav_ground(&self, max_slope: f32) -> NavGroundExport {
+        let n = self.size * self.size;
+        let mut slopes = Vec::with_capacity(n);
+        let mut walkable = Vec::with_capacity(n);
+        let ms = max_slope.clamp(0.0, 1.0);
+        for iz in 0..self.size {
+            for ix in 0..self.size {
+                let idx = iz * self.size + ix;
+                let sl = self.slope_at_grid(ix, iz);
+                let in_river = self.paint_layer[idx] == 7 && self.paint_amount[idx] > 0.5;
+                slopes.push(sl);
+                walkable.push(u8::from(sl <= ms && !in_river));
+            }
+        }
+        NavGroundExport {
+            tx: self.tx,
+            tz: self.tz,
+            size: self.size,
+            cell_size: self.cell_size,
+            origin: self.world_origin(),
+            heights: self.heights.clone(),
+            slopes,
+            walkable,
         }
     }
 }

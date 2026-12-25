@@ -49,4 +49,36 @@ fn main() {
     let t5 = Instant::now();
     let props = scatter_tile(&tile, &[ScatterRule::default()], Some(&splat), 99);
     println!("scatter_tile(257x257): {:.2} ms, {} props", t5.elapsed().as_secs_f64() * 1000.0, props.len());
+
+    let t6 = Instant::now();
+    let leaves = aero_terrain::select_quadtree_leaves(
+        aero_math::Vec2::new(120.0, -90.0), aero_terrain::WORLD_4KM, 128.0, 5,
+    );
+    println!("quadtree 4km select: {:.3} ms, {} leaves", t6.elapsed().as_secs_f64() * 1000.0, leaves.len());
+
+    let t7 = Instant::now();
+    let mut cv = aero_terrain::CaveVolume::new_solid(aero_math::Vec3::splat(-12.0), 0.75, [33, 25, 33]);
+    cv.carve_capsule(aero_math::Vec3::new(-9.0, 0.0, 0.0), aero_math::Vec3::new(9.0, 0.0, 0.0), 4.0);
+    let cm = cv.mesh_surface_nets();
+    println!(
+        "surface_nets cave(33x25x33): {:.2} ms, {} tris",
+        t7.elapsed().as_secs_f64() * 1000.0,
+        cm.triangles.len()
+    );
+
+    // 2M grass blade compact instance buffer sizing (16 bytes/blade = 32 MB full buffer).
+    let two_m_bytes = 2_000_000usize * std::mem::size_of::<aero_terrain::PropInstance>();
+    let t8 = Instant::now();
+    let mut blades = Vec::with_capacity(200_000);
+    for i in 0..200_000usize {
+        let p = aero_math::Vec3::new((i % 500) as f32 * 0.2, 0.0, (i / 500) as f32 * 0.2);
+        blades.push(aero_terrain::PropInstance::pack(p, (i as f32) * 0.13, 1.0, (i & 3) as u8));
+    }
+    println!(
+        "pack 200k PropInstance (16B): {:.2} ms (2M full = {} MB, thinned @100m/200m = {})",
+        t8.elapsed().as_secs_f64() * 1000.0,
+        two_m_bytes / (1024 * 1024),
+        aero_terrain::grass_thin_count(2_000_000, 100.0, 200.0)
+    );
+    let _ = blades;
 }

@@ -1,4 +1,4 @@
-//! Renders all 34 synthesized SFX + 4 adaptive music pieces to `target/audio_bank/*.wav`.
+//! Renders all 36 synthesized SFX + 4 adaptive music pieces to `$CARGO_TARGET_DIR/audio_bank/*.wav`.
 use aero_audio::synth_bank::{
     max_sample_step, measure_centroid_hz, measure_lufs_mono, measure_peak_db,
     render_effect_by_name, EFFECT_NAMES,
@@ -31,7 +31,9 @@ fn write_wav_mono16(path: &Path, pcm: &[f32], sr: u32) -> std::io::Result<()> {
 }
 
 fn main() {
-    let dir = Path::new("target/audio_bank");
+    let base = std::env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| "target".into());
+    let dir_buf = std::path::PathBuf::from(base).join("audio_bank");
+    let dir = dir_buf.as_path();
     fs::create_dir_all(dir).unwrap();
     let sr = 48_000.0;
     for name in EFFECT_NAMES {

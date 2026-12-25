@@ -11,3 +11,6 @@ aero-math = { path = "../aero-math" }
 aero-jobs = { path = "../aero-jobs" }
 aero-shape = { path = "../aero-shape" }
 aero-render = { path = "../aero-render" }
+aero-world = { path = "../aero-world" }
+aero-script = { path = "../aero-script" }
+aero-game = { path = "../aero-game" }

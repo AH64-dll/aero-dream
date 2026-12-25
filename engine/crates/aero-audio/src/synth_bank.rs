@@ -3,13 +3,13 @@ use crate::dsp::{amp_to_db, FftPlan};
 use crate::synth::{Adsr, NoiseGen, NoiseKind, Oscillator, Svf, SvfMode, Waveform};
 use aero_math::{cos, exp, ln, powf, sin, Rng, TAU};
 
-/// All 34 built-in synthesized effect names supported by `render_effect_by_name`.
-pub const EFFECT_NAMES: [&str; 34] = [
+/// All 36 built-in synthesized effect names supported by `render_effect_by_name`.
+pub const EFFECT_NAMES: [&str; 36] = [
     "step_grass", "step_stone", "step_wood", "step_dirt", "step_metal", "step_water",
     "impact_wood", "impact_stone", "impact_metal", "impact_glass", "impact_flesh", "impact_dirt",
-    "door_open", "door_close", "coin", "jump", "land", "shot", "explosion", "laser",
-    "engine", "water", "wind", "rain", "fire", "birds", "whoosh", "magic_cast", "magic_shimmer",
-    "ui_click", "ui_hover", "ui_confirm", "ui_error", "ui_open",
+    "door_open", "door_close", "coin", "jump", "land", "shot", "explosion", "blast", "laser",
+    "engine", "water", "splash", "wind", "rain", "fire", "birds", "whoosh", "magic_cast",
+    "magic_shimmer", "ui_click", "ui_hover", "ui_confirm", "ui_error", "ui_open",
 ];
 
 fn normalize_peak(buf: &mut [f32], target_peak: f32) {
@@ -64,9 +64,11 @@ pub fn render_effect_by_name(name: &str, sample_rate: f32, seed: u64) -> Option<
         "land" => impact_body(sr, 0.18, 120.0, 38.0, 0.8, 900.0, 180.0, 0.5, seed),
         "shot" => gunshot(sr, 0.32, seed),
         "explosion" => explosion(sr, 0.95, seed),
+        "blast" => blast_sound(sr, 1.35, seed),
         "laser" => laser(sr, 0.28),
         "engine" => engine_loop(sr, 1.0, seed),
         "water" => water_amb(sr, 1.5, seed),
+        "splash" => splash_sound(sr, 0.55, seed),
         "wind" => wind_amb(sr, 1.5, seed),
         "rain" => noise_burst(sr, 1.5, NoiseKind::White, SvfMode::BandPass, 3400.0, 3900.0, 0.8, 0.08, 1.3, seed),
         "fire" => fire_amb(sr, 1.5, seed),
@@ -313,6 +315,56 @@ fn birds(sr: f32, dur: f32, seed: u64) -> Vec<f32> {
             let env = sin(std::f32::consts::PI * t);
             out[idx] += osc.next(Waveform::Sine, f, sr) * env * 0.65;
         }
+    }
+    out
+}
+
+fn splash_sound(sr: f32, dur: f32, seed: u64) -> Vec<f32> {
+    let n = (dur * sr) as usize;
+    let mut out = vec![0.0f32; n];
+    let (mut ns, mut svf, mut osc) = (NoiseGen::new(seed), Svf::default(), Oscillator::default());
+    let mut rng = Rng::new(seed ^ 0x51A5);
+    for (i, slot) in out.iter_mut().enumerate() {
+        let t = i as f32 / n.max(1) as f32;
+        let spray_env = (t / 0.04).min(1.0) * exp(-t * 5.2);
+        let cut = 3400.0 * exp(-t * 2.2) + 450.0;
+        let spray = svf.process(ns.next(NoiseKind::White), SvfMode::BandPass, cut, 1.3, sr) * spray_env;
+        let plunge = osc.next(Waveform::Sine, 45.0 + 75.0 * exp(-t * 14.0), sr) * exp(-t * 12.0) * 0.45;
+        *slot = spray * 0.9 + plunge;
+    }
+    for _ in 0..5 {
+        let s0 = (rng.range(0.06, 0.36) * sr) as usize;
+        let len = (0.045 * sr) as usize;
+        let f0 = rng.range(280.0, 620.0);
+        for k in 0..len {
+            let idx = s0 + k;
+            if idx >= n { break; }
+            let u = k as f32 / len as f32;
+            let env = sin(std::f32::consts::PI * u) * 0.25;
+            out[idx] += osc.next(Waveform::Sine, f0 * (1.0 + u * 1.1), sr) * env;
+        }
+    }
+    out
+}
+
+fn blast_sound(sr: f32, dur: f32, seed: u64) -> Vec<f32> {
+    let n = (dur * sr) as usize;
+    let mut out = vec![0.0f32; n];
+    let (mut ns1, mut ns2, mut lp, mut hp, mut osc) = (
+        NoiseGen::new(seed), NoiseGen::new(seed ^ 0xB1A5), Svf::default(), Svf::default(), Oscillator::default(),
+    );
+    for (i, slot) in out.iter_mut().enumerate() {
+        let t = i as f32 / n.max(1) as f32;
+        let f = 24.0 + 72.0 * exp(-t * 9.0);
+        let sub = osc.next(Waveform::Sine, f, sr) * exp(-t * 3.8) * 1.15;
+        let crack = hp.process(ns1.next(NoiseKind::Pink), SvfMode::BandPass, 650.0, 1.2, sr)
+            * exp(-t * 24.0);
+        let cut = 780.0 * exp(-t * 2.8) + 95.0;
+        let roar = lp.process(ns2.next(NoiseKind::Brown), SvfMode::LowPass, cut, 1.1, sr) * exp(-t * 2.4);
+        let raw = sub + crack * 0.45 + roar * 0.95;
+        // Soft overflow-safe limiter curve preserving bass punch.
+        let e = exp(-2.0 * raw.abs());
+        *slot = raw.signum() * (1.0 - e) / (1.0 + e);
     }
     out
 }

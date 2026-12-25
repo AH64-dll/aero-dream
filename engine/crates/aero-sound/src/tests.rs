@@ -500,18 +500,3 @@ fn auto_sounds_disabled_flag_suppresses_walker_steps() {
     sys.step(&mut w, &Around::alone(&pool, 1.0 / 60.0));
     assert!(sys.heard_events().is_empty());
 }
-
-#[test]
-fn sound_meta_overrides_bus_and_hrtf() {
-    let (mut sys, mut fill) = create_audio_pair(48_000.0).unwrap();
-    let mut w = setup_world();
-    spawn_camera(&mut w, Vec3::ZERO, Quat::IDENTITY, 0);
-    let e = spawn_sound(&mut w, "fx", "laser", Vec3::new(3.0, 0.0, 0.0), 0, 20.0, 1);
-    w.add(e, w.table_number(SoundMeta::NAME).unwrap()).unwrap();
-    w.set(e, SoundMeta::NAME, "bus", &Value::U32(BUS_UI as u32)).unwrap();
-    w.set(e, SoundMeta::NAME, "hrtf", &Value::U32(1)).unwrap();
-    sys.step(&mut w, &Around::alone(&Pool::new(1), 1.0 / 60.0));
-    let mut buf = vec![0.0f32; 1024 * 2];
-    fill(&mut buf);
-    assert!(sys.bus_meter(BUS_UI).0 > 0.01);
-}

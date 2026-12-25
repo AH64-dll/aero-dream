@@ -132,10 +132,11 @@ fn main() -> Result<(), String> {
     let mut scene = Scene::new();
     scene.update(&w, 1.0 / 60.0);
     let pic = Picture::take(&mut gpu, &mut renderer, &scene, &scene.eye(None, 1.0), [1600, 960])?;
-    std::fs::create_dir_all("target").map_err(|e| e.to_string())?;
+    let base = std::env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| "target".into());
+    std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
     let png = encode_png(pic.width, pic.height, PngColor::Rgba, &pic.pixels).map_err(|e| e.to_string())?;
-    let out_path = "target/shape_sheet.png";
-    std::fs::write(out_path, png).map_err(|e| e.to_string())?;
+    let out_path = format!("{base}/shape_sheet.png");
+    std::fs::write(&out_path, png).map_err(|e| e.to_string())?;
     println!("rendered {} shapes -> {out_path} ({}x{}, gpu={})", shapes.len(), pic.width, pic.height, gpu.name);
     Ok(())
 }

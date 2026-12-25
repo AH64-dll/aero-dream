@@ -222,8 +222,10 @@ impl System for SoundSystem {
 
         let mut heard_raw = Vec::new();
         self.step_auto_sounds(world, &mut heard_raw);
-        // Their own steps tell a player nothing.
-        heard_raw.retain(|h: &HeardSound| h.entity != self.listener);
+        // Their own steps tell a player nothing (never suppress `Entity::NONE` events or blasts).
+        heard_raw.retain(|h: &HeardSound| {
+            self.listener.is_none() || h.entity != self.listener || !h.name.starts_with("step_")
+        });
 
         let Ok(tbl) = world.table(Sound::NAME) else {
             self.heard = filter_top_heard(heard_raw);
@@ -425,3 +427,5 @@ fn player(world: &World) -> Entity {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_extra;
