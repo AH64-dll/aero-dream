@@ -36,3 +36,9 @@ Engine code is ordinary `.rs`. Rattle compiles it too, in its Rust dialect. You 
 
 ## When only Rattle refuses
 Read the first error. Then try, in this order: give the type explicitly, replace a long iterator chain by a loop, split a closure into a function, replace a rare std method. Write what you learned in `engine/notes/AREA.md` as `symptom -> fix`.
+
+| Refused | Write |
+|---|---|
+| `size_of_val(slice)` | `slice.len() * size_of::<T>()` |
+| `f as *const c_void` for a function `f` | `unsafe { transmute::<extern "C" fn(..), *const c_void>(f) }` |
+| `#[link(..)]` | `#[cfg_attr(not(feature = "rattle"), link(name = "x"))]`, and `link = ["x"]` in the manifest |

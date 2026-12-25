@@ -33,3 +33,4 @@ Metres, seconds, radians, kilograms. Y is up, -Z is forward, right-handed. Colou
 3. Public items have a one-line comment that says what the reader can't see from the name. Comments explain why, not what.
 4. `examples/bench.rs` prints timings for realistic sizes, and `engine/notes/AREA.md` records them with the machine and date.
 5. Nothing is stubbed, faked or silently ignored. What isn't supported returns an error and is listed in the notes.
+- When you create a crate, write `src/lib.rs` before `Cargo.toml`. A manifest without a source file breaks everybody's build.
