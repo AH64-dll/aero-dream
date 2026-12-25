@@ -17,6 +17,64 @@ use crate::world::{CachedContact, World};
 use aero_jobs::Pool;
 use aero_math::Vec3;
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_constraint_raw(
+    bodies: &crate::body::BodyStore,
+    a: u32,
+    b: u32,
+    pair_idx: u32,
+    pt_slot: u8,
+    normal: Vec3,
+    cp: &ContactPoint,
+    warm: Option<&CachedContact>,
+) -> ContactConstraint {
+    let (ai, bi) = (a as usize, b as usize);
+    let mid = (cp.point_a + cp.point_b) * 0.5;
+    let ra = mid - bodies.pos(ai);
+    let rb = mid - bodies.pos(bi);
+    let (t1, t2) = normal.basis();
+    let eff = |axis: Vec3| -> f32 {
+        let rna = ra.cross(axis);
+        let rnb = rb.cross(axis);
+        let k = bodies.inv_mass[ai] + bodies.inv_mass[bi]
+            + bodies.apply_world_inv_inertia(ai, rna).dot(rna)
+            + bodies.apply_world_inv_inertia(bi, rnb).dot(rnb);
+        if k > 1e-10 { 1.0 / k } else { 0.0 }
+    };
+    let n_mass = eff(normal);
+    let t1_mass = eff(t1);
+    let t2_mass = eff(t2);
+    let vr = (bodies.vel(bi) + bodies.ang_vel(bi).cross(rb))
+        - (bodies.vel(ai) + bodies.ang_vel(ai).cross(ra));
+    let sv_diff = Vec3::new(
+        bodies.svx[bi] - bodies.svx[ai],
+        bodies.svy[bi] - bodies.svy[ai],
+        bodies.svz[bi] - bodies.svz[ai],
+    );
+    let friction = (bodies.friction[ai] * bodies.friction[bi]).sqrt();
+    let restitution = fmax(bodies.restitution[ai], bodies.restitution[bi]);
+    let rolling_res = fmax(bodies.rolling_res[ai], bodies.rolling_res[bi]);
+    let (ni, t1i, t2i, ri) = match warm {
+        Some(w) => (w.normal_impulse, w.t1_impulse, w.t2_impulse, w.roll_impulse * 0.5),
+        None => (0.0, 0.0, 0.0, 0.0),
+    };
+    ContactConstraint {
+        a, b, pair_idx, pt_slot,
+        nx: normal.x, ny: normal.y, nz: normal.z,
+        t1x: t1.x, t1y: t1.y, t1z: t1.z,
+        t2x: t2.x, t2y: t2.y, t2z: t2.z,
+        rax: ra.x, ray: ra.y, raz: ra.z,
+        rbx: rb.x, rby: rb.y, rbz: rb.z,
+        sep0: cp.separation,
+        normal_mass: n_mass, t1_mass, t2_mass,
+        friction, restitution, rolling_res,
+        vn0: vr.dot(normal),
+        normal_impulse: ni, t1_impulse: t1i, t2_impulse: t2i, roll_impulse: ri,
+        sv_t1: sv_diff.dot(t1), sv_t2: sv_diff.dot(t2),
+        anchor_radius: fmax(fmin(ra.length(), rb.length()), 0.05),
+    }
+}
+
 impl World {
     pub(crate) fn prepare_constraint(
         &self,
@@ -28,51 +86,7 @@ impl World {
         cp: &ContactPoint,
         warm: Option<&CachedContact>,
     ) -> ContactConstraint {
-        let (ai, bi) = (a as usize, b as usize);
-        let mid = (cp.point_a + cp.point_b) * 0.5;
-        let ra = mid - self.bodies.pos(ai);
-        let rb = mid - self.bodies.pos(bi);
-        let (t1, t2) = normal.basis();
-
-        let n_mass = self.eff_mass(ai, bi, ra, rb, normal);
-        let t1_mass = self.eff_mass(ai, bi, ra, rb, t1);
-        let t2_mass = self.eff_mass(ai, bi, ra, rb, t2);
-        let vr = (self.bodies.vel(bi) + self.bodies.ang_vel(bi).cross(rb))
-            - (self.bodies.vel(ai) + self.bodies.ang_vel(ai).cross(ra));
-        let sv_diff = Vec3::new(
-            self.bodies.svx[bi] - self.bodies.svx[ai],
-            self.bodies.svy[bi] - self.bodies.svy[ai],
-            self.bodies.svz[bi] - self.bodies.svz[ai],
-        );
-        let friction = (self.bodies.friction[ai] * self.bodies.friction[bi]).sqrt();
-        let restitution = fmax(self.bodies.restitution[ai], self.bodies.restitution[bi]);
-        let rolling_res = (self.bodies.rolling_res[ai] * self.bodies.rolling_res[bi]).sqrt();
-        // Each substep updates `n_imp` in place, so the cached impulse is already per-substep.
-        let inv_subs = 1.0f32;
-        let (ni, t1i, t2i, ri) = match warm {
-            Some(w) => (
-                w.normal_impulse * inv_subs,
-                w.t1_impulse * inv_subs,
-                w.t2_impulse * inv_subs,
-                w.roll_impulse * 0.5,
-            ),
-            None => (0.0, 0.0, 0.0, 0.0),
-        };
-        ContactConstraint {
-            a, b, pair_idx, pt_slot,
-            nx: normal.x, ny: normal.y, nz: normal.z,
-            t1x: t1.x, t1y: t1.y, t1z: t1.z,
-            t2x: t2.x, t2y: t2.y, t2z: t2.z,
-            rax: ra.x, ray: ra.y, raz: ra.z,
-            rbx: rb.x, rby: rb.y, rbz: rb.z,
-            sep0: cp.separation,
-            normal_mass: n_mass, t1_mass, t2_mass,
-            friction, restitution, rolling_res,
-            vn0: vr.dot(normal),
-            normal_impulse: ni, t1_impulse: t1i, t2_impulse: t2i, roll_impulse: ri,
-            sv_t1: sv_diff.dot(t1), sv_t2: sv_diff.dot(t2),
-            anchor_radius: fmax(fmin(ra.length(), rb.length()), 0.05),
-        }
+        prepare_constraint_raw(&self.bodies, a, b, pair_idx, pt_slot, normal, cp, warm)
     }
 
     /// Temporarily pins asleep bodies referenced by active contacts/joints to infinite mass
@@ -233,6 +247,7 @@ impl World {
             );
         }
         let thresh = self.settings.restitution_threshold;
+        let roll_scale = self.settings.sub_steps.max(1) as f32;
         for c in &mut self.constraints {
             let (a, b) = (c.a as usize, c.b as usize);
             let n = Vec3::new(c.nx, c.ny, c.nz);
@@ -270,7 +285,9 @@ impl World {
                     let k = self.bodies.apply_world_inv_inertia(a, axis).dot(axis)
                         + self.bodies.apply_world_inv_inertia(b, axis).dot(axis);
                     if k > 1e-10 {
-                        let max_imp = c.rolling_res * c.normal_impulse * c.anchor_radius;
+                        // Scale per-substep normal impulse to full-tick impulse so rolling friction
+                        // is independent of `sub_steps`.
+                        let max_imp = c.rolling_res * c.normal_impulse * c.anchor_radius * roll_scale;
                         let imp = axis * (w_len / k).min(max_imp);
                         if self.bodies.inv_mass[a] > 0.0 {
                             let dw = self.bodies.apply_world_inv_inertia(a, imp);

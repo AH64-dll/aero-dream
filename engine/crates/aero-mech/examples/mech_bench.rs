@@ -57,4 +57,23 @@ fn main() {
     }
     let dirty_ms = t1.elapsed().as_secs_f64() * 1000.0 / 60.0;
     println!("aero-mech 10000 bodies at rest (1 unrelated Place edit/tick): {dirty_ms:.4} ms/tick");
+
+    // 100 edited Place entities per tick (unrelated props) alongside 10,000 resting bodies.
+    let mut markers = Vec::with_capacity(100);
+    for _ in 0..100 {
+        let m = w.spawn(None);
+        w.add(m, pt).unwrap();
+        markers.push(m);
+    }
+    mech.step(&mut w, &pool, dt);
+    let t2 = Instant::now();
+    for k in 0..100 {
+        for (i, &m) in markers.iter().enumerate() {
+            w.set(m, "place", "position", &Value::Vec3(Vec3::new((k + i) as f32, 10.0, i as f32)))
+                .unwrap();
+        }
+        mech.step(&mut w, &pool, dt);
+    }
+    let dirty100_ms = t2.elapsed().as_secs_f64() * 1000.0 / 100.0;
+    println!("aero-mech 10000 bodies at rest (100 Place edits/tick): {dirty100_ms:.4} ms/tick");
 }

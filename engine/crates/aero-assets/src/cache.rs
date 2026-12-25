@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Bump whenever any importer, BC encoder, or cache record layout changes.
-pub const CONVERTER_VERSION: u32 = 1;
+pub const CONVERTER_VERSION: u32 = 2;
 const CACHE_MAGIC: &[u8; 4] = b"ACCH";
 const MAX_CACHE_READ: usize = 128 * 1024 * 1024;
 
@@ -43,6 +43,46 @@ impl DiskCache {
     fn path_for(&self, key: &str) -> PathBuf {
         let shard = key.get(0..2).unwrap_or("00");
         self.root.join(shard).join(format!("{key}.cache"))
+    }
+
+    pub fn amod_path(&self, key: &str) -> PathBuf {
+        let shard = key.get(0..2).unwrap_or("00");
+        self.root.join(shard).join(format!("{key}.amod"))
+    }
+
+    pub fn atex_path(&self, key: &str) -> PathBuf {
+        let shard = key.get(0..2).unwrap_or("00");
+        self.root.join(shard).join(format!("{key}.atex"))
+    }
+
+    pub fn store_raw(&self, path: &PathBuf, bytes: &[u8]) -> bool {
+        let Some(parent) = path.parent() else { return false };
+        if std::fs::create_dir_all(parent).is_err() {
+            return false;
+        }
+        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("bin");
+        let tmp = parent.join(format!("tmp.{}.{}.{}", std::process::id(), ext, bytes.len()));
+        if std::fs::write(&tmp, bytes).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return false;
+        }
+        if std::fs::rename(&tmp, path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return false;
+        }
+        true
+    }
+
+    pub fn load_amod(&self, key: &str) -> Option<crate::amod::CookedModelData> {
+        crate::amod::CookedModelData::read_file(&self.amod_path(key), MAX_CACHE_READ).ok()
+    }
+
+    pub fn store_amod(&self, key: &str, bytes: &[u8]) -> bool {
+        self.store_raw(&self.amod_path(key), bytes)
+    }
+
+    pub fn store_atex(&self, key: &str, bytes: &[u8]) -> bool {
+        self.store_raw(&self.atex_path(key), bytes)
     }
 
     /// Loads a previously converted texture, audio, font, proc material, JSON, or level from cache.
@@ -301,7 +341,16 @@ pub(crate) fn decode_texture_acok(cooked: Vec<u8>) -> Option<TextureAsset> {
     for i in 0..ct.mip_count() {
         mips.push(ct.mip_bytes(i)?.to_vec());
     }
-    Some(TextureAsset { width: ct.width, height: ct.height, format: ct.format, srgb: ct.srgb, mips, cooked })
+    Some(TextureAsset {
+        width: ct.width,
+        height: ct.height,
+        format: ct.format,
+        srgb: ct.srgb,
+        cutout_alpha: false,
+        mips,
+        cooked,
+        atex: Vec::new(),
+    })
 }
 
 pub(crate) fn compress_pcm_f32(samples: &[f32]) -> Vec<u8> {

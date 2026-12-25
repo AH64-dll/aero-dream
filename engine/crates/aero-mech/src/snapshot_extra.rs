@@ -1,0 +1,316 @@
+//! Serialization of `aero-mech` Part B state (joints, doors, lifts, cars, ragdolls, PBD, sweeps).
+
+use crate::deform::{PbdSlot, RagdollSlot};
+use crate::extras::{SweepSlot, VehicleSlot};
+use crate::joints::{DoorSlot, JointSlot, LiftSlot};
+use crate::snapshot::{R, W};
+use crate::Mechanics;
+use aero_physics::{
+    BodyId, DistanceLink, Drivetrain, JointId, PbdSystem, ParticlePin, QueryFilter, Ragdoll,
+    Vehicle, WheelDesc, WheelState,
+};
+use aero_world::Entity;
+
+fn write_entity(w: &mut W, e: Entity) { w.u32(e.index); w.u32(e.generation); }
+fn read_entity(r: &mut R<'_>) -> Result<Entity, String> {
+    Ok(Entity { index: r.u32()?, generation: r.u32()? })
+}
+
+fn write_pbd(w: &mut W, s: &PbdSlot) {
+    write_entity(w, s.entity);
+    w.u32(s.seen);
+    w.f32(s.sys.particle_radius); w.f32(s.sys.damping);
+    w.vec3(s.sys.gravity); w.vec3(s.sys.wind); w.f32(s.sys.wind_drag);
+    w.u32(s.sys.iterations as u32);
+    w.u32(s.sys.positions.len() as u32);
+    for i in 0..s.sys.positions.len() {
+        w.vec3(s.sys.positions[i]);
+        w.vec3(s.sys.prev_positions[i]);
+        w.vec3(s.sys.velocities[i]);
+        w.f32(s.sys.inv_mass[i]);
+    }
+    w.u32(s.sys.links.len() as u32);
+    for l in &s.sys.links {
+        w.u32(l.a as u32); w.u32(l.b as u32);
+        w.f32(l.rest_length); w.f32(l.compliance); w.f32(l.tear_ratio); w.bool(l.torn);
+    }
+    w.u32(s.sys.pins.len() as u32);
+    for p in &s.sys.pins {
+        w.u32(p.particle as u32);
+        w.u32(p.body.index); w.u32(p.body.gen);
+        w.vec3(p.local_offset);
+    }
+}
+
+fn read_pbd(r: &mut R<'_>) -> Result<PbdSlot, String> {
+    let entity = read_entity(r)?;
+    let seen = r.u32()?;
+    let particle_radius = r.f32()?;
+    let damping = r.f32()?;
+    let gravity = r.vec3()?;
+    let wind = r.vec3()?;
+    let wind_drag = r.f32()?;
+    let iterations = r.u32()? as usize;
+    let np = r.count()?;
+    let mut positions = Vec::with_capacity(np);
+    let mut prev_positions = Vec::with_capacity(np);
+    let mut velocities = Vec::with_capacity(np);
+    let mut inv_mass = Vec::with_capacity(np);
+    for _ in 0..np {
+        positions.push(r.vec3()?);
+        prev_positions.push(r.vec3()?);
+        velocities.push(r.vec3()?);
+        inv_mass.push(r.f32()?);
+    }
+    let nl = r.count()?;
+    let mut links = Vec::with_capacity(nl);
+    for _ in 0..nl {
+        let a = r.u32()? as usize;
+        let b = r.u32()? as usize;
+        if a >= np || b >= np { return Err("pbd link index out of range".into()); }
+        links.push(DistanceLink {
+            a, b, rest_length: r.f32()?, compliance: r.f32()?, tear_ratio: r.f32()?, torn: r.bool()?,
+        });
+    }
+    let npi = r.count()?;
+    let mut pins = Vec::with_capacity(npi);
+    for _ in 0..npi {
+        let particle = r.u32()? as usize;
+        if particle >= np { return Err("pbd pin index out of range".into()); }
+        pins.push(ParticlePin {
+            particle, body: BodyId { index: r.u32()?, gen: r.u32()? }, local_offset: r.vec3()?,
+        });
+    }
+    Ok(PbdSlot {
+        entity, seen,
+        sys: PbdSystem {
+            positions, prev_positions, velocities, inv_mass, links, pins,
+            particle_radius, damping, gravity, wind, wind_drag, iterations,
+            filter: QueryFilter::default(),
+        },
+    })
+}
+
+pub(crate) fn save_extras(m: &Mechanics, w: &mut W) {
+    w.f32(m.sim_time);
+    w.vec3(m.last_wind);
+    w.u32(m.joint_slots.len() as u32);
+    for s in &m.joint_slots {
+        write_entity(w, s.entity); write_entity(w, s.target);
+        w.u32(s.joint_id.index); w.u32(s.joint_id.gen);
+        w.u64(s.config_hash); w.u32(s.seen); w.bool(s.broken_reported);
+    }
+    w.u32(m.door_slots.len() as u32);
+    for s in &m.door_slots {
+        write_entity(w, s.entity); write_entity(w, s.frame);
+        w.u32(s.joint_id.index); w.u32(s.joint_id.gen);
+        w.quat(s.base_rot); w.u32(s.seen);
+    }
+    w.u32(m.lift_slots.len() as u32);
+    for s in &m.lift_slots {
+        write_entity(w, s.entity); write_entity(w, s.rail);
+        w.u32(s.joint_id.index); w.u32(s.joint_id.gen);
+        w.vec3(s.base_pos); w.vec3(s.axis); w.u32(s.seen);
+    }
+    w.u32(m.vehicle_slots.len() as u32);
+    for s in &m.vehicle_slots {
+        write_entity(w, s.entity); w.u32(s.seen);
+        let v = &s.vehicle;
+        w.u32(v.chassis.index); w.u32(v.chassis.gen);
+        w.i32(v.gear); w.f32(v.rpm); w.f32(v.max_steer_angle); w.f32(v.max_brake_force);
+        let d = &v.drivetrain;
+        w.f32(d.max_engine_torque); w.f32(d.idle_rpm); w.f32(d.redline_rpm);
+        w.f32(d.final_drive); w.u32(d.gear_count as u32); w.f32(d.reverse_ratio);
+        for &gr in &d.gear_ratios { w.f32(gr); }
+        w.f32(d.shift_up_rpm); w.f32(d.shift_down_rpm); w.bool(d.automatic);
+        w.f32(d.anti_roll_stiffness);
+        w.u32(v.wheels.len() as u32);
+        for wh in &v.wheels {
+            w.vec3(wh.anchor_local); w.vec3(wh.suspension_dir_local);
+            w.f32(wh.rest_length); w.f32(wh.radius);
+            w.f32(wh.spring_stiffness); w.f32(wh.damper_compression);
+            w.f32(wh.damper_rebound); w.f32(wh.max_suspension_force);
+            w.f32(wh.grip_lateral); w.f32(wh.grip_longitudinal);
+            w.bool(wh.steered); w.bool(wh.driven); w.bool(wh.handbrake);
+            w.u32(wh.axle_pair.map(|x| x as u32 + 1).unwrap_or(0));
+        }
+        for st in &v.states {
+            w.bool(st.grounded); w.vec3(st.contact_point); w.vec3(st.contact_normal);
+            w.u32(st.ground_body.index); w.u32(st.ground_body.gen);
+            w.f32(st.compression); w.f32(st.prev_compression);
+            w.f32(st.suspension_force); w.f32(st.steer_angle);
+            w.f32(st.spin_angle); w.f32(st.spin_speed);
+        }
+    }
+    w.u32(m.sweep_slots.len() as u32);
+    for s in &m.sweep_slots {
+        write_entity(w, s.entity); w.u32(s.last_trigger); w.u32(s.seen);
+        w.u32(s.hit_entities.len() as u32);
+        for &e in &s.hit_entities { write_entity(w, e); }
+    }
+    w.u32(m.ragdoll_slots.len() as u32);
+    for s in &m.ragdoll_slots {
+        write_entity(w, s.entity); w.u32(s.seen); w.u32(s.ragdoll.ignore_group);
+        w.u32(s.ragdoll.bodies.len() as u32);
+        for b in &s.ragdoll.bodies { w.u32(b.index); w.u32(b.gen); }
+        w.u32(s.ragdoll.joints.len() as u32);
+        for j in &s.ragdoll.joints { w.u32(j.index); w.u32(j.gen); }
+        w.u32(s.poses.len() as u32);
+        for &(p, q) in &s.poses { w.vec3(p); w.quat(q); }
+    }
+    w.u32(m.cloth_slots.len() as u32);
+    for s in &m.cloth_slots { write_pbd(w, s); }
+    w.u32(m.rope_slots.len() as u32);
+    for s in &m.rope_slots { write_pbd(w, s); }
+}
+
+pub(crate) fn load_extras(m: &mut Mechanics, r: &mut R<'_>) -> Result<(), String> {
+    let sim_time = r.f32()?;
+    let last_wind = r.vec3()?;
+    let jn = r.count()?;
+    let mut joint_slots = Vec::with_capacity(jn);
+    for _ in 0..jn {
+        joint_slots.push(JointSlot {
+            entity: read_entity(r)?, target: read_entity(r)?,
+            joint_id: JointId { index: r.u32()?, gen: r.u32()? },
+            config_hash: r.u64()?, seen: r.u32()?, broken_reported: r.bool()?,
+        });
+    }
+    let dn = r.count()?;
+    let mut door_slots = Vec::with_capacity(dn);
+    for _ in 0..dn {
+        door_slots.push(DoorSlot {
+            entity: read_entity(r)?, frame: read_entity(r)?,
+            joint_id: JointId { index: r.u32()?, gen: r.u32()? },
+            base_rot: r.quat()?, seen: r.u32()?,
+        });
+    }
+    let ln = r.count()?;
+    let mut lift_slots = Vec::with_capacity(ln);
+    for _ in 0..ln {
+        lift_slots.push(LiftSlot {
+            entity: read_entity(r)?, rail: read_entity(r)?,
+            joint_id: JointId { index: r.u32()?, gen: r.u32()? },
+            base_pos: r.vec3()?, axis: r.vec3()?, seen: r.u32()?,
+        });
+    }
+    let vn = r.count()?;
+    let mut vehicle_slots = Vec::with_capacity(vn);
+    for _ in 0..vn {
+        let entity = read_entity(r)?;
+        let seen = r.u32()?;
+        let chassis = BodyId { index: r.u32()?, gen: r.u32()? };
+        let gear = r.i32()?;
+        let rpm = r.f32()?;
+        let max_steer_angle = r.f32()?;
+        let max_brake_force = r.f32()?;
+        let max_engine_torque = r.f32()?;
+        let idle_rpm = r.f32()?;
+        let redline_rpm = r.f32()?;
+        let final_drive = r.f32()?;
+        let gear_count = r.u32()? as usize;
+        let reverse_ratio = r.f32()?;
+        let mut gear_ratios = [1.0f32; 6];
+        for gr in &mut gear_ratios { *gr = r.f32()?; }
+        let shift_up_rpm = r.f32()?;
+        let shift_down_rpm = r.f32()?;
+        let automatic = r.bool()?;
+        let anti_roll_stiffness = r.f32()?;
+        let wn = r.count()?;
+        let mut wheels = Vec::with_capacity(wn);
+        for _ in 0..wn {
+            let anchor_local = r.vec3()?;
+            let suspension_dir_local = r.vec3()?;
+            let rest_length = r.f32()?;
+            let radius = r.f32()?;
+            let spring_stiffness = r.f32()?;
+            let damper_compression = r.f32()?;
+            let damper_rebound = r.f32()?;
+            let max_suspension_force = r.f32()?;
+            let grip_lateral = r.f32()?;
+            let grip_longitudinal = r.f32()?;
+            let steered = r.bool()?;
+            let driven = r.bool()?;
+            let handbrake = r.bool()?;
+            let ap = r.u32()?;
+            wheels.push(WheelDesc {
+                anchor_local, suspension_dir_local, rest_length, radius, spring_stiffness,
+                damper_compression, damper_rebound, max_suspension_force, grip_lateral,
+                grip_longitudinal, steered, driven, handbrake,
+                axle_pair: if ap == 0 { None } else { Some(ap as usize - 1) },
+            });
+        }
+        let mut states = Vec::with_capacity(wn);
+        for _ in 0..wn {
+            states.push(WheelState {
+                grounded: r.bool()?, contact_point: r.vec3()?, contact_normal: r.vec3()?,
+                ground_body: BodyId { index: r.u32()?, gen: r.u32()? },
+                compression: r.f32()?, prev_compression: r.f32()?,
+                suspension_force: r.f32()?, steer_angle: r.f32()?,
+                spin_angle: r.f32()?, spin_speed: r.f32()?,
+            });
+        }
+        let mut filter = QueryFilter::default();
+        filter.ignore_body = chassis;
+        let drivetrain = Drivetrain {
+            max_engine_torque, idle_rpm, redline_rpm, final_drive, gear_ratios,
+            gear_count: gear_count.min(6), reverse_ratio, shift_up_rpm, shift_down_rpm,
+            automatic, anti_roll_stiffness,
+        };
+        vehicle_slots.push(VehicleSlot {
+            entity, seen,
+            vehicle: Vehicle {
+                chassis, drivetrain, wheels, states, gear, rpm,
+                max_steer_angle, max_brake_force, filter,
+            },
+        });
+    }
+    let swn = r.count()?;
+    let mut sweep_slots = Vec::with_capacity(swn);
+    for _ in 0..swn {
+        let entity = read_entity(r)?;
+        let last_trigger = r.u32()?;
+        let seen = r.u32()?;
+        let hn = r.count()?;
+        let mut hit_entities = Vec::with_capacity(hn);
+        for _ in 0..hn { hit_entities.push(read_entity(r)?); }
+        sweep_slots.push(SweepSlot { entity, last_trigger, hit_entities, seen });
+    }
+    let rgn = r.count()?;
+    let mut ragdoll_slots = Vec::with_capacity(rgn);
+    for _ in 0..rgn {
+        let entity = read_entity(r)?;
+        let seen = r.u32()?;
+        let ignore_group = r.u32()?;
+        let bn = r.count()?;
+        let mut bodies = Vec::with_capacity(bn);
+        for _ in 0..bn { bodies.push(BodyId { index: r.u32()?, gen: r.u32()? }); }
+        let jnc = r.count()?;
+        let mut joints = Vec::with_capacity(jnc);
+        for _ in 0..jnc { joints.push(JointId { index: r.u32()?, gen: r.u32()? }); }
+        let pn = r.count()?;
+        let mut poses = Vec::with_capacity(pn);
+        for _ in 0..pn { poses.push((r.vec3()?, r.quat()?)); }
+        ragdoll_slots.push(RagdollSlot {
+            entity, ragdoll: Ragdoll { bodies, joints, ignore_group }, poses, seen,
+        });
+    }
+    let cln = r.count()?;
+    let mut cloth_slots = Vec::with_capacity(cln);
+    for _ in 0..cln { cloth_slots.push(read_pbd(r)?); }
+    let rpn = r.count()?;
+    let mut rope_slots = Vec::with_capacity(rpn);
+    for _ in 0..rpn { rope_slots.push(read_pbd(r)?); }
+
+    m.sim_time = sim_time;
+    m.last_wind = last_wind;
+    m.joint_slots = joint_slots;
+    m.door_slots = door_slots;
+    m.lift_slots = lift_slots;
+    m.vehicle_slots = vehicle_slots;
+    m.sweep_slots = sweep_slots;
+    m.ragdoll_slots = ragdoll_slots;
+    m.cloth_slots = cloth_slots;
+    m.rope_slots = rope_slots;
+    Ok(())
+}

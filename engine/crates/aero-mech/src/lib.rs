@@ -17,14 +17,24 @@
 //! mech.step(&mut world, &Pool::new(1), 1.0 / 60.0);
 //! ```
 
+mod components;
+mod deform;
+mod extras;
+mod joints;
 mod mesh;
+mod place_cache;
 mod schema_map;
 mod shape_build;
 mod snapshot;
+mod snapshot_extra;
 mod sync;
 mod walker;
 mod writeback;
 
+pub use components::{
+    mech_schemas, Breakable, Car, Cloth, Door, HitSweep, JointLink, Lift, RagdollRig, Rope, Water,
+};
+pub use extras::SweepReport;
 pub use mesh::{MeshData, MeshSource, NoMeshes};
 
 use aero_jobs::Pool;
@@ -34,6 +44,7 @@ use aero_physics::{
     World as PhysWorld, WorldSettings,
 };
 use aero_script::abi::{RayAsk, RayHit};
+use aero_script::Component;
 use aero_world::{Entity, Event, Text, World};
 use schema_map::{read_f32_w, SchemaOffsets};
 use std::collections::BTreeMap;
@@ -144,8 +155,11 @@ pub struct Mechanics {
     pub(crate) last_model_ver: u64,
     pub(crate) last_sky_ver: u64,
     pub(crate) has_synced: bool,
+    pub(crate) has_any_parent: bool,
     pub(crate) scan_stamp: u32,
     pub(crate) last_gravity: f32,
+    pub(crate) last_wind: Vec3,
+    pub(crate) sim_time: f32,
     pub(crate) ev_hit: u32,
     pub(crate) ev_enter: u32,
     pub(crate) ev_leave: u32,
@@ -157,6 +171,18 @@ pub struct Mechanics {
     pub(crate) detach_queue: Vec<(u32, Vec3, Quat, Vec3)>,
     pub(crate) new_body_queue: Vec<NewBodyCmd>,
     pub(crate) walker_step_queue: Vec<WalkerWriteCmd>,
+    pub(crate) place_cache: Vec<[u32; 13]>,
+    pub(crate) dirty_place_rows: Vec<u32>,
+    pub(crate) joint_slots: Vec<joints::JointSlot>,
+    pub(crate) door_slots: Vec<joints::DoorSlot>,
+    pub(crate) lift_slots: Vec<joints::LiftSlot>,
+    pub(crate) vehicle_slots: Vec<extras::VehicleSlot>,
+    pub(crate) sweep_slots: Vec<extras::SweepSlot>,
+    pub(crate) last_sweep_reports: Vec<extras::SweepReport>,
+    pub(crate) ragdoll_slots: Vec<deform::RagdollSlot>,
+    pub(crate) pending_ragdoll_poses: Vec<(Entity, Vec<(Vec3, Quat)>, Option<Vec<(Vec3, Vec3)>>)>,
+    pub(crate) cloth_slots: Vec<deform::PbdSlot>,
+    pub(crate) rope_slots: Vec<deform::PbdSlot>,
 }
 
 impl Default for Mechanics {
@@ -178,8 +204,11 @@ impl Mechanics {
             last_model_ver: u64::MAX,
             last_sky_ver: u64::MAX,
             has_synced: false,
+            has_any_parent: false,
             scan_stamp: 0,
             last_gravity: 9.81,
+            last_wind: Vec3::ZERO,
+            sim_time: 0.0,
             ev_hit: 0,
             ev_enter: 0,
             ev_leave: 0,
@@ -191,6 +220,18 @@ impl Mechanics {
             detach_queue: Vec::new(),
             new_body_queue: Vec::new(),
             walker_step_queue: Vec::new(),
+            place_cache: Vec::new(),
+            dirty_place_rows: Vec::new(),
+            joint_slots: Vec::new(),
+            door_slots: Vec::new(),
+            lift_slots: Vec::new(),
+            vehicle_slots: Vec::new(),
+            sweep_slots: Vec::new(),
+            last_sweep_reports: Vec::new(),
+            ragdoll_slots: Vec::new(),
+            pending_ragdoll_poses: Vec::new(),
+            cloth_slots: Vec::new(),
+            rope_slots: Vec::new(),
         }
     }
 
@@ -217,8 +258,9 @@ impl Mechanics {
         }
         let Some(po) = self.offsets.place else { return };
 
-        // Read gravity from `Sky.gravity` if present, else 9.81 m/s^2.
+        // Read gravity and wind from `Sky` if present, else defaults.
         let mut gravity = 9.81f32;
+        let mut wind = self.last_wind;
         if let Some(so) = self.offsets.sky {
             let st = &world.tables()[so.table];
             if st.version != self.last_sky_ver || !self.has_synced {
@@ -227,21 +269,31 @@ impl Mechanics {
                     if g.is_finite() {
                         gravity = g.clamp(-100.0, 100.0);
                     }
+                    if let Some(wo) = so.wind {
+                        let wv = schema_map::read_vec3_w(st.words(), 0, wo);
+                        if wv.is_finite() {
+                            wind = wv;
+                        }
+                    }
+                } else {
+                    wind = Vec3::ZERO;
                 }
                 self.last_sky_ver = st.version;
                 self.last_gravity = gravity;
+                self.last_wind = wind;
             } else {
                 gravity = self.last_gravity;
             }
         }
         self.phys.settings.gravity = Vec3::new(0.0, -gravity, 0.0);
+        self.sim_time += dt;
 
         let place_ver = world.tables()[po.table].version;
         let body_ver = self.offsets.body.map(|bo| world.tables()[bo.table].version).unwrap_or(0);
         let walker_ver = self.offsets.walker.map(|wo| world.tables()[wo.table].version).unwrap_or(0);
         let model_ver = self.offsets.model.map(|mo| world.tables()[mo.table].version).unwrap_or(0);
-        let need_body_sync = !self.has_synced
-            || place_ver != self.last_place_ver
+        let place_dirty = place_ver != self.last_place_ver;
+        let body_or_model_dirty = !self.has_synced
             || body_ver != self.last_body_ver
             || model_ver != self.last_model_ver;
         let has_walkers = self
@@ -252,11 +304,28 @@ impl Mechanics {
             || walker_ver != self.last_walker_ver;
 
         // Stop kinematic bodies driven by `Place.position` when scripts stop moving them.
-        if !need_body_sync && !self.kin_moving_indices.is_empty() {
+        if !body_or_model_dirty && !place_dirty && !self.kin_moving_indices.is_empty() {
             self.stop_idle_kinematics();
         }
 
-        if need_body_sync || has_walkers {
+        let extra_tables = [
+            components::JointLink::NAME, components::Door::NAME, components::Lift::NAME,
+            components::Car::NAME, components::Water::NAME, components::RagdollRig::NAME,
+            components::Cloth::NAME, components::Rope::NAME, components::HitSweep::NAME,
+            components::Breakable::NAME,
+        ];
+        let any_extras = extra_tables.iter().any(|nm| {
+            world.table(nm).map(|t| !t.is_empty()).unwrap_or(false)
+        }) || !self.joint_slots.is_empty()
+            || !self.door_slots.is_empty()
+            || !self.lift_slots.is_empty()
+            || !self.vehicle_slots.is_empty()
+            || !self.ragdoll_slots.is_empty()
+            || !self.cloth_slots.is_empty()
+            || !self.rope_slots.is_empty()
+            || !self.sweep_slots.is_empty();
+
+        if body_or_model_dirty || has_walkers || any_extras {
             self.scan_stamp = self.scan_stamp.wrapping_add(1);
             if self.scan_stamp == 0 {
                 self.scan_stamp = 1;
@@ -265,13 +334,37 @@ impl Mechanics {
             }
         }
 
+        let mut place_cache_stale = body_or_model_dirty;
         if let Some(bo) = self.offsets.body {
-            if need_body_sync {
+            if body_or_model_dirty {
                 self.sync_bodies_from_world(world, po, bo, self.offsets.model, dt);
+            } else if place_dirty {
+                if !self.sync_places_only_fast(world, po, dt) {
+                    self.sync_bodies_from_world(world, po, bo, self.offsets.model, dt);
+                    place_cache_stale = true;
+                }
             }
         }
 
+        if any_extras {
+            let st = self.scan_stamp;
+            self.sync_joints(world, st);
+            self.sync_doors(world, st);
+            self.sync_lifts(world, st);
+            self.step_vehicles(world, dt, st);
+            self.step_waters(world, dt, gravity);
+            self.spawn_new_ragdolls(world, st);
+        }
+
         self.phys.step(pool, dt);
+
+        if any_extras {
+            let st = self.scan_stamp;
+            self.step_breakables(world);
+            self.update_ragdolls(world, st);
+            self.step_cloth_and_ropes(world, dt, gravity, wind, st);
+            self.step_sweeps(world, st);
+        }
 
         if let Some(bo) = self.offsets.body {
             self.write_bodies_to_world(world, po, bo);
@@ -281,6 +374,9 @@ impl Mechanics {
             if has_walkers {
                 self.step_walkers(world, po, wo, dt, gravity);
             }
+        }
+        if place_cache_stale || place_dirty || world.tables()[po.table].version != place_ver {
+            self.refresh_place_cache(world, po);
         }
 
         // Forward canonical physics events (`hit`, `enter`, `leave`) to `World::events`.
@@ -319,6 +415,11 @@ impl Mechanics {
             self.last_model_ver = world.tables()[mo.table].version;
         }
         self.has_synced = true;
+    }
+
+    /// Latest swept-hitbox reports from the most recent tick.
+    pub fn last_sweep_reports(&self) -> &[SweepReport] {
+        &self.last_sweep_reports
     }
 
     /// Casts a ray against bodies as they stood after the last `step` (no `&World` needed).
@@ -360,3 +461,5 @@ impl Mechanics {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_game;

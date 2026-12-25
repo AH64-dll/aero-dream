@@ -6,8 +6,8 @@ use aero_math::{Aabb, Ray, Vec3};
 pub const NULL_NODE: u32 = u32::MAX;
 
 /// Margin around proxies so small steps avoid remove/reinsert churn.
-const FAT_MARGIN: f32 = 0.14;
-const FAT_DISPLACEMENT_MULT: f32 = 3.0;
+const FAT_MARGIN: f32 = 0.05;
+const FAT_DISPLACEMENT_MULT: f32 = 2.0;
 
 /// Cache-friendly 32-byte node storing only hot traversal data.
 /// Leaves set `c2 == NULL_NODE` and store the user body index in `c1`.
@@ -64,16 +64,12 @@ impl TreeNode {
     fn hit_fma(&self, ix: f32, iy: f32, iz: f32, oox: f32, ooy: f32, ooz: f32, max_t: f32) -> f32 {
         let tx1 = self.min_x * ix + oox;
         let tx2 = self.max_x * ix + oox;
-        let mut tmin = tx1.min(tx2).max(0.0);
-        let mut tmax = tx1.max(tx2).min(max_t);
         let ty1 = self.min_y * iy + ooy;
         let ty2 = self.max_y * iy + ooy;
-        tmin = tmin.max(ty1.min(ty2));
-        tmax = tmax.min(ty1.max(ty2));
         let tz1 = self.min_z * iz + ooz;
         let tz2 = self.max_z * iz + ooz;
-        tmin = tmin.max(tz1.min(tz2));
-        tmax = tmax.min(tz1.max(tz2));
+        let tmin = tx1.min(tx2).max(ty1.min(ty2)).max(tz1.min(tz2)).max(0.0);
+        let tmax = tx1.max(tx2).min(ty1.max(ty2)).min(tz1.max(tz2)).min(max_t);
         if tmax >= tmin { tmin } else { f32::INFINITY }
     }
 }

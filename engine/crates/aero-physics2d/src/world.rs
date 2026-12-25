@@ -60,9 +60,15 @@ pub struct World2D {
     pub(crate) blocks: Vec<WideContact2D8>,
     pub(crate) ranges: [std::ops::Range<usize>; PARALLEL_COLORS],
     pub(crate) sleep_edges: Vec<(u32, u32)>,
+    pub(crate) joint_edges: Vec<(u32, u32)>,
     pub(crate) wake_list: Vec<u32>,
     pub(crate) islands: IslandSolver2D,
     pub(crate) hit_scratch: Vec<ContactEvent2D>,
+    pub(crate) cand_prev: Vec<i32>,
+    pub(crate) narrow_ms: Vec<Option<Manifold2D>>,
+    pub(crate) narrow_cons: Vec<[ContactConstraint2D; 2]>,
+    pub(crate) narrow_counts: Vec<u8>,
+    pub(crate) pinned_bodies: Vec<(u32, f32, f32)>,
 }
 
 impl World2D {
@@ -92,9 +98,15 @@ impl World2D {
                 0..0, 0..0, 0..0, 0..0, 0..0, 0..0,
             ],
             sleep_edges: Vec::new(),
+            joint_edges: Vec::new(),
             wake_list: Vec::new(),
             islands: IslandSolver2D::default(),
             hit_scratch: Vec::new(),
+            cand_prev: Vec::new(),
+            narrow_ms: Vec::new(),
+            narrow_cons: Vec::new(),
+            narrow_counts: Vec::new(),
+            pinned_bodies: Vec::new(),
         }
     }
 
@@ -238,6 +250,34 @@ impl World2D {
         self.bodies.surface_speed[i] = m.surface_speed;
     }
 
+    pub fn set_gravity_scale(&mut self, id: BodyId2D, scale: f32) {
+        if !self.bodies.is_valid(id) || !scale.is_finite() {
+            return;
+        }
+        let i = id.index as usize;
+        self.bodies.gravity_scale[i] = scale.clamp(-100.0, 100.0);
+        if scale != 0.0 { self.bodies.wake(i); }
+    }
+
+    pub fn set_ignore_group(&mut self, id: BodyId2D, group: u32) {
+        if self.bodies.is_valid(id) {
+            self.bodies.ignore_group[id.index as usize] = group;
+        }
+    }
+
+    pub fn set_fixed_rotation(&mut self, id: BodyId2D, fixed: bool, shape_density: f32) {
+        if !self.bodies.is_valid(id) { return; }
+        let i = id.index as usize;
+        if !self.bodies.is_dynamic(i) { return; }
+        if fixed {
+            self.bodies.inv_inertia[i] = 0.0;
+            self.bodies.w[i] = 0.0;
+        } else if let Some(sh) = self.shape(self.bodies.shape[i]) {
+            let inertia = sh.mass_props(shape_density).inertia;
+            self.bodies.inv_inertia[i] = if inertia > 1e-8 { 1.0 / inertia } else { 0.0 };
+        }
+    }
+
     pub fn set_ccd(&mut self, id: BodyId2D, on: bool) {
         if !self.bodies.is_valid(id) {
             return;
@@ -300,6 +340,27 @@ impl World2D {
             sl
         };
         Ok(JointId2D { index: idx, gen: self.joints[idx as usize].gen })
+    }
+
+    pub fn wake_body(&mut self, id: BodyId2D) {
+        if self.bodies.is_valid(id) { self.bodies.wake(id.index as usize); }
+    }
+
+    pub fn sleep_body(&mut self, id: BodyId2D) {
+        if self.bodies.is_valid(id) && self.bodies.is_dynamic(id.index as usize) {
+            self.bodies.sleep(id.index as usize);
+        }
+    }
+
+    pub fn remove_joint(&mut self, id: JointId2D) -> bool {
+        let Some(j) = self.joints.get_mut(id.index as usize) else { return false };
+        if !j.alive || j.gen != id.gen { return false; }
+        let (a, b) = (j.a, j.b);
+        j.alive = false;
+        self.joint_free.push(id.index);
+        self.wake_body(a);
+        self.wake_body(b);
+        true
     }
 
     pub fn is_joint_broken(&self, id: JointId2D) -> Option<bool> {

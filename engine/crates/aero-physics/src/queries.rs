@@ -279,6 +279,16 @@ impl World {
     ) {
         out.resize(rays.len(), None);
         if is_default_filter(filter) {
+            if rays.len() >= 1024 && self.bodies.len() >= 64 {
+                let bvh = crate::ray_bvh::RayBvh::build(&self.bodies, &self.shapes);
+                pool.slices(out, 128, |start, chunk| {
+                    for (k, dst) in chunk.iter_mut().enumerate() {
+                        let (ref ray, max_t) = rays[start + k];
+                        *dst = bvh.raycast(&self.bodies, &self.shapes, ray, max_t);
+                    }
+                });
+                return;
+            }
             pool.slices(out, 64, |start, chunk| {
                 for (k, dst) in chunk.iter_mut().enumerate() {
                     let (ref ray, max_t) = rays[start + k];

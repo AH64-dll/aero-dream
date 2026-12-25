@@ -3,7 +3,7 @@
 use aero_jobs::Pool;
 use aero_math::F32x8;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct ContactConstraint2D {
     pub a: u32,
     pub b: u32,
@@ -119,6 +119,10 @@ pub fn unpack_color(blocks: &[WideContact2D8], order: &[u32], cs: &mut [ContactC
 
 pub fn solve_color_wide(pool: &Pool, blocks: &mut [WideContact2D8], v: &BodyView2D, p: SoftParams2D) {
     if blocks.is_empty() { return; }
+    if blocks.len() < 16 {
+        for w in blocks { solve_block_8(w, v, p); }
+        return;
+    }
     pool.slices(blocks, 8, |_s, chunk| {
         for w in chunk { solve_block_8(w, v, p); }
     });

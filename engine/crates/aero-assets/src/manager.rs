@@ -2,6 +2,7 @@
 use crate::cache::DiskCache;
 use crate::convert::{load_and_convert, ConvertOutcome};
 use crate::index::FolderIndex;
+use crate::manifest::StatManifest;
 use crate::types::*;
 use aero_jobs::Pool;
 use std::collections::BTreeMap;
@@ -63,6 +64,8 @@ pub struct Assets {
     req_tx: Sender<LoadReq>,
     evt_rx: Receiver<WorkerEvent>,
     watched: Arc<Mutex<BTreeMap<String, WatchedEntry>>>,
+    manifest: Arc<Mutex<StatManifest>>,
+    manifest_path: PathBuf,
     stop: Arc<AtomicBool>,
     worker_thread: Option<JoinHandle<()>>,
     watch_thread: Option<JoinHandle<()>>,
@@ -76,6 +79,8 @@ impl Assets {
     pub fn new(folder: impl Into<PathBuf>, cache: impl Into<PathBuf>) -> Self {
         let folder = folder.into();
         let cache = DiskCache::new(cache);
+        let manifest_path = cache.root.join("manifest.bin");
+        let manifest = Arc::new(Mutex::new(StatManifest::load(&manifest_path)));
         let index = FolderIndex::scan(&folder);
         let (req_tx, req_rx) = mpsc::channel::<LoadReq>();
         let (evt_tx, evt_rx) = mpsc::channel::<WorkerEvent>();
@@ -85,6 +90,7 @@ impl Assets {
 
         let worker_tx = evt_tx.clone();
         let worker_stop = stop.clone();
+        let worker_manifest = manifest.clone();
         let worker_thread = std::thread::spawn(move || {
             let pool = Pool::for_this_machine();
             while !worker_stop.load(Ordering::Acquire) {
@@ -93,7 +99,7 @@ impl Assets {
                     Err(mpsc::RecvTimeoutError::Timeout) => continue,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 };
-                match load_and_convert(&req.abs_path, &req.rel_path, &cache, &pool) {
+                match load_and_convert(&req.abs_path, &req.rel_path, &cache, &worker_manifest, &pool) {
                     Ok(outcome) => {
                         let _ = worker_tx.send(WorkerEvent::Loaded {
                             handle: req.handle,
@@ -154,6 +160,8 @@ impl Assets {
             req_tx,
             evt_rx,
             watched,
+            manifest,
+            manifest_path,
             stop,
             worker_thread: Some(worker_thread),
             watch_thread: Some(watch_thread),
@@ -326,6 +334,14 @@ impl Assets {
             }
             std::thread::sleep(Duration::from_millis(2));
         }
+        let _ = self.manifest.lock().unwrap().save(&self.manifest_path);
+    }
+
+    pub fn model_cooked(&self, h: Handle) -> Option<&crate::amod::CookedModelData> {
+        match self.asset(h)? {
+            LoadedAsset::Model(m) => Some(&m.cooked),
+            _ => None,
+        }
     }
 
     pub fn pin(&mut self, h: Handle) {
@@ -412,6 +428,7 @@ impl Drop for Assets {
         if let Some(t) = self.worker_thread.take() {
             let _ = t.join();
         }
+        let _ = self.manifest.lock().unwrap().save(&self.manifest_path);
     }
 }
 

@@ -1,6 +1,7 @@
 //! Public handle, asset kind, state, error, payload, and stand-in types for `aero-assets`.
+use crate::amod::CookedModelData;
 use aero_codec::{AudioBuffer, BcFormat, JsonValue};
-use aero_model::{ClusterHierarchy, DrawPart, MeshData, Model};
+use aero_model::{DrawPart, MeshData, Model};
 use aero_math::{Vec2, Vec3};
 use std::fmt;
 use std::sync::Arc;
@@ -101,16 +102,19 @@ impl std::error::Error for AssetError {}
 
 pub type Result<T> = std::result::Result<T, AssetError>;
 
-/// Compressed mip-chained texture ready for GPU upload and cache storage.
+/// Compressed mip-chained texture ready for GPU upload, streaming (`ATEX`), and cache storage.
 #[derive(Clone, Debug)]
 pub struct TextureAsset {
     pub width: u32,
     pub height: u32,
     pub format: Option<BcFormat>,
     pub srgb: bool,
+    pub cutout_alpha: bool,
     pub mips: Vec<Vec<u8>>,
     /// Cooked `ACOK` bytes (for direct shipping / disk inspection).
     pub cooked: Vec<u8>,
+    /// Streaming `ATEX` bytes (small mips `<= 64x64` first, larger mips seekable).
+    pub atex: Vec<u8>,
 }
 
 impl TextureAsset {
@@ -119,12 +123,15 @@ impl TextureAsset {
     }
 }
 
-/// Decoded model along with extracted draw parts and cooked cluster bytes.
+/// Cooked model backed by a single-read `AMOD` buffer (GPU slices + full scene metadata).
+///
+/// On a warm start, `model` and `parts` are `None` because no source file was parsed at all;
+/// renderers read everything straight from `cooked`.
 #[derive(Clone, Debug)]
 pub struct ModelAsset {
-    pub model: Arc<Model>,
-    pub parts: Arc<Vec<DrawPart>>,
-    pub cooked_primary: Vec<u8>,
+    pub cooked: Arc<CookedModelData>,
+    pub model: Option<Arc<Model>>,
+    pub parts: Option<Arc<Vec<DrawPart>>>,
     pub missing_textures: Vec<String>,
     pub triangles: usize,
     pub bone_count: usize,
@@ -132,13 +139,7 @@ pub struct ModelAsset {
 
 impl ModelAsset {
     pub fn byte_size(&self) -> usize {
-        let mesh_b: usize = self.parts.iter().map(|p| {
-            let m = &p.mesh;
-            m.positions.len() * 12 + m.normals.len() * 12 + m.tangents.len() * 16
-                + m.uv0.len() * 8 + m.uv1.len() * 8 + m.colors.len() * 16
-                + m.joints.len() * 8 + m.weights.len() * 16 + m.indices.len() * 4
-        }).sum();
-        mesh_b + self.cooked_primary.len()
+        self.cooked.raw_bytes().len()
     }
 }
 
@@ -310,10 +311,4 @@ pub fn stand_in_for(kind: Option<AssetKind>) -> LoadedAsset {
     }
 }
 
-pub(crate) fn primary_hierarchy(parts: &[DrawPart]) -> ClusterHierarchy {
-    let mesh = parts.first().map(|p| p.mesh.clone()).unwrap_or_default();
-    if mesh.positions.is_empty() || mesh.indices.is_empty() {
-        return ClusterHierarchy { mesh, clusters: Vec::new(), levels: 0 };
-    }
-    aero_model::build_cluster_hierarchy(&mesh)
-}
+

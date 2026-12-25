@@ -108,6 +108,10 @@ impl World {
         let mut max_close = 0.0f32;
         let mut pt_slot = 0u8;
         let pair_idx = self.pair_cache.len() as u32;
+        let use_precomp = !is_sensor
+            && shape_a.is_convex()
+            && shape_b.is_convex()
+            && self.narrow_con_counts.get(pi_cand).copied().unwrap_or(0) > 0;
         for m in &self.manifolds_scratch {
             let grp_first = self.constraints.len() as u32;
             let mut grp_count = 0u8;
@@ -121,10 +125,17 @@ impl World {
                 if is_sensor {
                     continue;
                 }
-                let warm = cached.as_ref().and_then(|old| {
-                    old.points[..old.count as usize].iter().find(|p| p.id == cp.id)
-                });
-                let con = self.prepare_constraint(a, b, pair_idx, pt_slot, m.normal, cp, warm);
+                let mut con = if use_precomp {
+                    let mut c = self.narrow_cons[pi_cand][pt_slot as usize];
+                    c.pair_idx = pair_idx;
+                    c
+                } else {
+                    let warm = cached.as_ref().and_then(|old| {
+                        old.points[..old.count as usize].iter().find(|p| p.id == cp.id)
+                    });
+                    self.prepare_constraint(a, b, pair_idx, pt_slot, m.normal, cp, warm)
+                };
+                con.pair_idx = pair_idx;
                 let close_speed = -con.vn0;
                 if close_speed > max_close {
                     max_close = close_speed;
@@ -216,5 +227,60 @@ impl World {
         let ga = bs.ignore_group[a];
         if ga != 0 && ga == bs.ignore_group[b] { return false; }
         true
+    }
+
+    /// Sets the collision self-ignore group on a body (`0` re-enables all collisions).
+    pub fn bodies_ignore_set(&mut self, id: BodyId, group: u32) {
+        if self.bodies.is_valid(id) {
+            self.bodies.ignore_group[id.index as usize] = group;
+        }
+    }
+
+    /// Reads a body's collision layer bitmask.
+    pub fn body_layer(&self, id: BodyId) -> Option<u32> {
+        self.bodies.is_valid(id).then(|| self.bodies.layer[id.index as usize])
+    }
+
+    /// Updates a body's collision layer bitmask.
+    pub fn set_body_layer(&mut self, id: BodyId, layer: u32) {
+        if self.bodies.is_valid(id) {
+            self.bodies.layer[id.index as usize] = layer;
+        }
+    }
+
+    /// Updates motor speed/torque and limits on an existing hinge joint in place.
+    pub fn update_hinge_motor(
+        &mut self, id: crate::types::JointId, speed: f32, max_torque: f32, min_a: f32, max_a: f32,
+    ) {
+        let Some(j) = self.joints.get_mut(id.index as usize) else { return };
+        if !j.alive || j.gen != id.gen { return; }
+        if let crate::joint::JointKind::Hinge {
+            limit_enabled, min_angle, max_angle, motor_enabled, motor_speed, max_motor_torque, ..
+        } = &mut j.kind {
+            *limit_enabled = true;
+            *min_angle = min_a;
+            *max_angle = max_a;
+            *motor_enabled = true;
+            *motor_speed = speed;
+            *max_motor_torque = max_torque.max(0.0);
+        }
+    }
+
+    /// Updates motor speed/force and limits on an existing slider joint in place.
+    pub fn update_slider_motor(
+        &mut self, id: crate::types::JointId, speed: f32, max_force: f32, min_p: f32, max_p: f32,
+    ) {
+        let Some(j) = self.joints.get_mut(id.index as usize) else { return };
+        if !j.alive || j.gen != id.gen { return; }
+        if let crate::joint::JointKind::Slider {
+            limit_enabled, min_pos, max_pos, motor_enabled, motor_speed, max_motor_force, ..
+        } = &mut j.kind {
+            *limit_enabled = true;
+            *min_pos = min_p;
+            *max_pos = max_p;
+            *motor_enabled = true;
+            *motor_speed = speed;
+            *max_motor_force = max_force.max(0.0);
+        }
     }
 }

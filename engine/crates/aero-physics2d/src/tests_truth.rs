@@ -115,5 +115,5 @@ fn determinism_1000_steps_2d_fixed_hash() {
     let h6 = run(6);
     assert_eq!(h1, h2);
     assert_eq!(h1, h6);
-    assert_eq!(h1, 0x2669_1a5f_f6e2_a99b, "FIXED_HASH_2D={h1:#x}");
+    assert_eq!(h1, 0x7ccc_8dff_01ce_e510, "FIXED_HASH_2D={h1:#x}");
 }

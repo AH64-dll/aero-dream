@@ -33,10 +33,10 @@ pub fn format_report(name: &str, asset: &LoadedAsset) -> String {
 
 fn format_model_report(name: &str, m: &ModelAsset) -> String {
     let mut bits = Vec::new();
-    let parts = m.parts.len();
+    let parts = m.cooked.part_count();
     bits.push(format!("{parts} {}", if parts == 1 { "part" } else { "parts" }));
     bits.push(format!("{} triangles", fmt_commas(m.triangles)));
-    let clips = m.model.clip_names();
+    let clips: Vec<&str> = m.cooked.clips().iter().map(|c| m.cooked.string(c.name)).collect();
     if !clips.is_empty() {
         let shown: Vec<&str> = clips
             .iter()

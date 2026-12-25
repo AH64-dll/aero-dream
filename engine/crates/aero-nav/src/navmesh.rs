@@ -119,8 +119,20 @@ impl NavMesh {
             self.tiles[pos] = tile;
             self.blocked_polys[pos] = vec![0; self.tiles[pos].polys.len()];
         } else {
-            self.tiles.push(tile);
-            self.tiles.sort_by_key(|t| (t.tx, t.tz));
+            // Preserve existing portal refs pointing outside the relinked neighborhood.
+            let insert_at = self.tiles.partition_point(|t| (t.tx, t.tz) < key);
+            self.tiles.insert(insert_at, tile);
+            for t in &mut self.tiles {
+                for p in &mut t.polys {
+                    for slot in &mut p.neighbors {
+                        if let Some(nb) = slot.as_mut() {
+                            if nb.target.tile as usize >= insert_at {
+                                nb.target.tile += 1;
+                            }
+                        }
+                    }
+                }
+            }
             self.sync_blocked_layout();
         }
         self.relink_local(key.0, key.1);
@@ -133,6 +145,19 @@ impl NavMesh {
         if let Some(pos) = self.tiles.iter().position(|t| (t.tx, t.tz) == (tx, tz)) {
             let bounds = self.tiles[pos].bounds.grow(4.0);
             self.tiles.remove(pos);
+            for t in &mut self.tiles {
+                for p in &mut t.polys {
+                    for slot in &mut p.neighbors {
+                        if let Some(nb) = slot.as_mut() {
+                            if nb.target.tile as usize == pos {
+                                *slot = None;
+                            } else if nb.target.tile as usize > pos {
+                                nb.target.tile -= 1;
+                            }
+                        }
+                    }
+                }
+            }
             self.sync_blocked_layout();
             self.relink_local(tx, tz);
             self.rebind_links_in(bounds);
@@ -178,7 +203,14 @@ impl NavMesh {
             .collect();
         for &ti in &local {
             for p in &mut self.tiles[ti].polys {
-                for slot in &mut p.neighbors { *slot = None; }
+                for slot in &mut p.neighbors {
+                    // Only clear portals whose target lies inside `local`; keep outer portals intact.
+                    if let Some(nb) = slot {
+                        if local.contains(&(nb.target.tile as usize)) {
+                            *slot = None;
+                        }
+                    }
+                }
             }
         }
         let mut pairs = 0usize;

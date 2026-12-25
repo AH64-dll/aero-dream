@@ -60,8 +60,8 @@ pub struct PlatformerController2D {
     pub time_since_grounded: f32,
     pub jump_buffer_timer: f32,
     pub drop_through_timer: f32,
-    last_plat_pos: Vec2,
-    last_plat_angle: f32,
+    pub last_plat_pos: Vec2,
+    pub last_plat_angle: f32,
 }
 
 impl PlatformerController2D {
