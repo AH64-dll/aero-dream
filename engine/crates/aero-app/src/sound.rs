@@ -9,10 +9,12 @@ pub(crate) fn open(setup: &Setup) -> Result<(Box<dyn System>, Option<Speaker>)> 
     if setup.hidden || setup.mute {
         let mut sound = SoundSystem::headless(DEFAULT_SAMPLE_RATE);
         sound.set_asset_folder(&setup.folder);
+        sound.make_builtins();
         return Ok((Box::new(sound), None));
     }
     let (mut sound, fill) = create_audio_pair(DEFAULT_SAMPLE_RATE).map_err(|e| format!("sound: {e:?}"))?;
     sound.set_asset_folder(&setup.folder);
+    sound.make_builtins();
     let speaker = Speaker::open(DEFAULT_SAMPLE_RATE as u32, fill);
     Ok((Box::new(sound), Some(speaker)))
 }

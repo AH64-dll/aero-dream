@@ -7,6 +7,7 @@ pub mod resolve;
 pub mod save;
 pub mod types;
 
+use aero_audio::synth_bank::EFFECT_NAMES;
 use aero_audio::{
     AudioError, Command, DistanceCurve, EffectDesc, Listener, MixerHandle, MusicCue,
     MusicDirector, PlayParams, Quantize, SoundBuffer, SoundCone, SoundId, Voice3D,
@@ -24,6 +25,7 @@ use resolve::{infer_bus, pick_camera, read_meta, read_place, read_velocity};
 use save::{decode_state, encode_state, SavedMusic, SavedVoice};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 pub use types::*;
 
 pub struct SoundSystem {
@@ -32,6 +34,8 @@ pub struct SoundSystem {
     sources: Option<Box<dyn SoundSource>>,
     loader: Option<AsyncAudioLoader>,
     surface_mat: Option<SurfaceMat>,
+    /// Built-in sounds that another thread has made, for their first use.
+    made: Arc<Mutex<BTreeMap<String, SoundBuffer>>>,
     cache: BTreeMap<String, SoundEntry>,
     voices: BTreeMap<u32, TrackedVoice>,
     walk_dist: BTreeMap<u32, (Vec3, f32)>,
@@ -57,7 +61,7 @@ impl SoundSystem {
     pub fn headless(sample_rate: f32) -> Self {
         Self {
             handle: None, sample_rate: sample_rate.max(8000.0), sources: None, loader: None,
-            surface_mat: None, cache: BTreeMap::new(), voices: BTreeMap::new(),
+            surface_mat: None, made: Arc::default(), cache: BTreeMap::new(), voices: BTreeMap::new(),
             walk_dist: BTreeMap::new(), heard: Vec::new(), last_room: (1.0, 1.2, 0.0),
             last_event_tick: u64::MAX, music_intensity: 0.5, music_cue: None,
             music_cursor_sample: 0, music_clock_sample: 0, music_bpm: 120.0, stamp: 0,
@@ -74,6 +78,25 @@ impl SoundSystem {
 
     pub fn set_asset_folder(&mut self, dir: impl Into<PathBuf>) {
         self.loader = Some(AsyncAudioLoader::new(dir));
+    }
+
+    /// Making a sound takes some milliseconds, which a tick doesn't have. One that is needed before its turn is made
+    /// at once, and is the same.
+    pub fn make_builtins(&self) {
+        let (made, rate, seed) = (self.made.clone(), self.sample_rate, self.seed);
+        let work = move || {
+            for name in EFFECT_NAMES {
+                // The game has ended.
+                if Arc::strong_count(&made) == 1 {
+                    return;
+                }
+                if let Some(sound) = builtin_synth(name, rate, seed_of(seed, name)) {
+                    made.lock().unwrap().insert(name.to_string(), sound);
+                }
+            }
+        };
+        // Without a thread they are made when they are needed.
+        let _ = std::thread::Builder::new().name("sounds".into()).spawn(work);
     }
 
     pub fn set_source_loader(&mut self, loader: Box<dyn SoundSource>) { self.sources = Some(loader); }
@@ -143,8 +166,8 @@ impl SoundSystem {
         if let Some(buf) = self.sources.as_ref().and_then(|s| s.load(name)) {
             return self.register_cached(name, buf);
         }
-        let seed = self.seed.wrapping_add(name.len() as u64);
-        if let Some(buf) = builtin_synth(name, self.sample_rate, seed) {
+        let made = self.made.lock().unwrap().remove(name);
+        if let Some(buf) = made.or_else(|| builtin_synth(name, self.sample_rate, seed_of(self.seed, name))) {
             return self.register_cached(name, buf);
         }
         if AsyncAudioLoader::is_file_name(name) {
@@ -419,6 +442,8 @@ impl System for SoundSystem {
         Ok(())
     }
 }
+
+fn seed_of(seed: u64, name: &str) -> u64 { seed.wrapping_add(name.len() as u64) }
 
 fn player(world: &World) -> Entity {
     let table = world.table(Controls::NAME).ok();
