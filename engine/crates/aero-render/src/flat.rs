@@ -9,6 +9,7 @@ use aero_world::Entity;
 const ON_SCREEN: u32 = 1;
 const LETTER: u32 = 2;
 const SHARP: u32 = 4;
+const LIT: u32 = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -172,7 +173,7 @@ pub(crate) fn collect(
             across,
             down,
             image: image.texture,
-            how: how | if sharp { SHARP } else { 0 },
+            how: how | if sharp { SHARP } else { 0 } | if s.lit != 0 && how == 0 { LIT } else { 0 },
             soft: 0.0,
             uv: Vec4::new(column / columns, row / rows, (column + 1.0) / columns, (row + 1.0) / rows),
             color: s.tint,

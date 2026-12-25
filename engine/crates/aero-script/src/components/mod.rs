@@ -196,6 +196,8 @@ component! {
         layer: i32 = 0;
         /// 1 always turns to the camera.
         facing: u32 = 0, 0.0..=1.0;
+        /// 1 is as bright as the lamps, the sun and the sky make it. 0 shows its own colours.
+        lit: u32 = 0, 0.0..=1.0;
         /// 1 is on the screen, where the place goes from 0,0 at the top left to 1,1, and sizes are parts of its height.
         screen: u32 = 0, 0.0..=1.0;
     }

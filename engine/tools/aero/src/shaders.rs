@@ -79,17 +79,22 @@ pub fn build(validate: bool) -> Result<(), String> {
             .ok()
             .is_some_and(|data| fs::read_to_string(&stamp).is_ok_and(|s| s == format!("{id} {}", key(data))));
         if !cached {
-            let compiled = aero_shader::compile(source, stem, stage, &Default::default(), Some(&include))
-                .map_err(|e| format!("{name}: {e}"))?;
-            aero_shader::validate(&compiled.spirv).map_err(|e| format!("{name}: {}", e.join("\n")))?;
-            let bytes: Vec<u8> = compiled.spirv.iter().flat_map(|w| w.to_le_bytes()).collect();
             fs::create_dir_all(out.parent().unwrap()).map_err(|e| e.to_string())?;
             let part = out.with_extension(format!("{}.part", std::process::id()));
-            fs::write(&part, &bytes).map_err(|e| e.to_string())?;
-            if validate {
-                if let Err(e) = check(&plan.root, &part) {
-                    let _ = fs::remove_file(&part);
-                    return Err(format!("{name}: {e}"));
+            let mut bytes = Vec::new();
+            // For GPUs that trace rays, which is what most run, and then for the others.
+            for defines in [&[("RAYS", "1")][..], &[][..]] {
+                let options = aero_shader::Options { defines, ..Default::default() };
+                let compiled = aero_shader::compile(source, stem, stage, &options, Some(&include))
+                    .map_err(|e| format!("{name} {defines:?}: {e}"))?;
+                aero_shader::validate(&compiled.spirv).map_err(|e| format!("{name} {defines:?}: {}", e.join("\n")))?;
+                bytes = compiled.spirv.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+                fs::write(&part, &bytes).map_err(|e| e.to_string())?;
+                if validate {
+                    if let Err(e) = check(&plan.root, &part) {
+                        let _ = fs::remove_file(&part);
+                        return Err(format!("{name} {defines:?}: {e}"));
+                    }
                 }
             }
             fs::rename(part, &out).map_err(|e| e.to_string())?;
