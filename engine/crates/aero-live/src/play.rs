@@ -1,0 +1,249 @@
+//! Plays as a person would: with a controller, and with what can be seen and heard.
+//!
+//! `forward+sprint 2s, look left 30, jump, until see door or hurt`
+use crate::words::{matches, ticks};
+use crate::Result;
+use aero_math::Vec2;
+use aero_script::Controls;
+
+/// One thing on the player's screen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Seen {
+    pub name: String,
+    /// Degrees from the middle of the view: right and up are positive.
+    pub right: f32,
+    pub up: f32,
+    pub metres: f32,
+    /// How much of the picture it fills, from 0 to 1.
+    pub part: f32,
+}
+
+/// What reaches the player in this tick.
+pub struct Ears<'a> {
+    pub seen: &'a [Seen],
+    /// Names of events that concern the player or can be heard.
+    pub heard: &'a [String],
+    /// Metres per second along the ground.
+    pub speed: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Act {
+    Walk(Vec2),
+    Hold(u32),
+    /// Radians in all: right and up.
+    Look(Vec2),
+    /// Turns until it is in the middle, and keeps it there.
+    Face(String),
+}
+
+#[derive(Clone, Debug)]
+struct Step {
+    acts: Vec<Act>,
+    ticks: u32,
+}
+
+#[derive(Clone, Debug)]
+enum Until {
+    See(String),
+    Lose(String),
+    Near(String, f32),
+    /// An event such as `hurt`.
+    Hear(String),
+    Stuck,
+}
+
+/// What the player's hands do, one tick after another.
+#[derive(Clone, Debug)]
+pub struct Pilot {
+    steps: Vec<Step>,
+    until: Vec<Until>,
+    step: usize,
+    inside: u32,
+    total: u32,
+    /// Ticks for which it wanted to walk but didn't move.
+    still: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ended {
+    pub why: String,
+    pub ticks: u32,
+}
+
+/// Radians per tick: 360 degrees in a second, as fast as a good player turns.
+const FASTEST: f32 = std::f32::consts::TAU / 60.0;
+const LONGEST: u32 = 60 * 120;
+
+impl Pilot {
+    pub fn read(words: &str) -> Result<Pilot> {
+        let mut pilot = Pilot { steps: Vec::new(), until: Vec::new(), step: 0, inside: 0, total: 0, still: 0 };
+        let parts = words.split(|c| c == ',' || c == ';').map(str::trim).filter(|p| !p.is_empty());
+        for part in parts {
+            match part.strip_prefix("until ") {
+                Some(rest) => {
+                    for one in rest.split(" or ") {
+                        pilot.until.push(until(one.trim())?);
+                    }
+                }
+                None => pilot.steps.push(step(part)?),
+            }
+        }
+        if pilot.steps.is_empty() {
+            if pilot.until.is_empty() {
+                return Err("play what? For example: play forward+sprint 2s, look left 30, jump, until see door or hurt".into());
+            }
+            pilot.steps.push(Step { acts: Vec::new(), ticks: 600 });
+        }
+        let total: u32 = pilot.steps.iter().map(|s| s.ticks).sum();
+        if total > LONGEST {
+            return Err(format!("at most {} s at a time", LONGEST / 60));
+        }
+        Ok(pilot)
+    }
+
+    /// The controls for the next tick, or why it is over. Only `walk`, `look` and `held` are set.
+    pub fn next(&mut self, ears: &Ears) -> std::result::Result<Controls, Ended> {
+        let wants_to_walk = |s: &Step| s.acts.iter().any(|a| matches!(a, Act::Walk(_)));
+        let walks = self.steps.get(self.step).is_some_and(wants_to_walk);
+        self.still = if walks && self.inside > 5 && ears.speed < 0.1 { self.still + 1 } else { 0 };
+        // Not in the first tick, or a `play` that begins with a visible door would end at once.
+        if self.total > 0 {
+            if let Some(why) = self.until.iter().find_map(|u| self.fulfilled(u, ears)) {
+                return Err(Ended { why, ticks: self.total });
+            }
+        }
+        while self.steps.get(self.step).is_some_and(|s| self.inside >= s.ticks) {
+            self.step += 1;
+            self.inside = 0;
+        }
+        let Some(step) = self.steps.get(self.step) else {
+            return Err(Ended { why: "done".into(), ticks: self.total });
+        };
+        let mut out = Controls::default();
+        for act in &step.acts {
+            match act {
+                Act::Walk(way) => out.walk += *way,
+                Act::Hold(what) => out.held |= what,
+                Act::Look(all) => out.look += *all * (1.0 / step.ticks as f32),
+                Act::Face(name) => {
+                    if let Some(s) = best(ears.seen, name) {
+                        out.look += Vec2::new(calm(s.right), calm(s.up));
+                    }
+                }
+            }
+        }
+        if out.walk.length() > 1.0 {
+            out.walk = out.walk.normalize();
+        }
+        self.inside += 1;
+        self.total += 1;
+        Ok(out)
+    }
+
+    fn fulfilled(&self, until: &Until, ears: &Ears) -> Option<String> {
+        match until {
+            Until::See(name) => best(ears.seen, name).map(|s| format!("see {}", s.name)),
+            Until::Lose(name) => best(ears.seen, name).is_none().then(|| format!("lost {name}")),
+            Until::Near(name, metres) => {
+                let s = best(ears.seen, name).filter(|s| s.metres <= *metres)?;
+                Some(format!("near {}", s.name))
+            }
+            Until::Hear(kind) => ears.heard.iter().find(|h| *h == kind).cloned(),
+            Until::Stuck => (self.still > 20).then(|| "stuck".to_string()),
+        }
+    }
+}
+
+/// The part of the way to turn in this tick, for an angle in degrees.
+fn calm(degrees: f32) -> f32 {
+    (degrees.to_radians() * 0.25).clamp(-FASTEST, FASTEST)
+}
+
+/// The closest one with that name, where `guard` also means `guard-2`.
+fn best<'a>(seen: &'a [Seen], name: &str) -> Option<&'a Seen> {
+    let fits = |s: &&Seen| s.name == name || matches(name, &s.name) || crate::find::stem(&s.name) == name;
+    seen.iter().filter(fits).min_by(|a, b| a.metres.total_cmp(&b.metres))
+}
+
+fn until(words: &str) -> Result<Until> {
+    let parts: Vec<&str> = words.split_whitespace().collect();
+    Ok(match parts[..] {
+        ["see", name] => Until::See(name.into()),
+        ["lose", name] => Until::Lose(name.into()),
+        ["near", name, metres] => {
+            let far = metres.trim_end_matches('m').parse::<f32>();
+            Until::Near(name.into(), far.map_err(|_| format!("'{metres}' isn't a distance"))?)
+        }
+        ["stuck"] => Until::Stuck,
+        ["hear", kind] | [kind] => Until::Hear(kind.into()),
+        _ => return Err(format!("'{words}' can't end a play. Use: see X, lose X, near X 2, stuck, or an event")),
+    })
+}
+
+fn step(words: &str) -> Result<Step> {
+    let mut acts = Vec::new();
+    // Quick taps, unless something says otherwise.
+    let mut length = 1;
+    let mut asked = None;
+    let mut words = words;
+    if let Some((rest, last)) = words.rsplit_once(' ') {
+        let is_time = last.ends_with(|c| c == 's' || c == 't') && last.starts_with(|c: char| c.is_ascii_digit() || c == '.');
+        if is_time {
+            asked = Some(ticks(last).filter(|t| *t > 0).ok_or_else(|| format!("'{last}' isn't a time such as 2s"))?);
+            words = rest.trim();
+        }
+    }
+    for part in words.split('+').map(str::trim) {
+        let pieces: Vec<&str> = part.split_whitespace().collect();
+        match pieces[..] {
+            ["face", name] | ["look", "at", name] => {
+                length = length.max(30);
+                acts.push(Act::Face(name.into()));
+            }
+            ["look", way, angle] => {
+                let angle = angle.parse::<f32>().ok().filter(|a| (0.0..=360.0).contains(a));
+                let angle = angle.ok_or("look goes from 0 to 360 degrees")?.to_radians();
+                let way = match way {
+                    "left" => Vec2::new(-1.0, 0.0),
+                    "right" => Vec2::new(1.0, 0.0),
+                    "up" => Vec2::new(0.0, 1.0),
+                    "down" => Vec2::new(0.0, -1.0),
+                    _ => return Err(format!("look left, right, up or down, not '{way}'")),
+                };
+                length = length.max((angle / FASTEST).ceil() as u32);
+                acts.push(Act::Look(way * angle));
+            }
+            ["wait"] => length = length.max(30),
+            [word] => match direction(word) {
+                Some(way) => {
+                    length = length.max(30);
+                    acts.push(Act::Walk(way));
+                }
+                None => {
+                    let known = Controls::ACTIONS.iter().find(|a| a.0 == word);
+                    acts.push(Act::Hold(known.ok_or_else(|| unknown(word))?.1));
+                }
+            },
+            _ => return Err(unknown(part)),
+        }
+    }
+    // Turning faster than a person can isn't allowed, whatever time was asked for.
+    let least = acts.iter().map(|a| if let Act::Look(v) = a { (v.length() / FASTEST).ceil() as u32 } else { 1 }).max();
+    Ok(Step { acts, ticks: asked.unwrap_or(length).max(least.unwrap_or(1)) })
+}
+
+fn direction(word: &str) -> Option<Vec2> {
+    Some(match word {
+        "forward" => Vec2::new(0.0, 1.0),
+        "back" => Vec2::new(0.0, -1.0),
+        "left" => Vec2::new(-1.0, 0.0),
+        "right" => Vec2::new(1.0, 0.0),
+        _ => return None,
+    })
+}
+
+fn unknown(word: &str) -> String {
+    let actions: Vec<&str> = Controls::ACTIONS.iter().map(|a| a.0).collect();
+    format!("can't '{word}'. Use: forward back left right wait, look left 30, face NAME, {}", actions.join(" "))
+}

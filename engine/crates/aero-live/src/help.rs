@@ -1,0 +1,63 @@
+use crate::desk::Role;
+use crate::{Engine, Result};
+use aero_world::closest;
+
+/// Name, how to write it, what it does.
+pub const VERBS: [(&str, &str, &str); 16] = [
+    ("ls", "ls [NAME|COMPONENT|NAME.COMPONENT]..", "what there is, without default values"),
+    ("get", "get NAME.COMPONENT.FIELD..", "exact values"),
+    ("find", "find WORDS", "search names, components, fields and texts"),
+    ("near", "near NAME METRES [COMPONENT]", "what is around it"),
+    ("changes", "changes [NAME]..", "what differs since you last asked"),
+    ("set", "set NAME.COMPONENT.FIELD=VALUE..", "also += -= *=. Names may hold *"),
+    ("add", "add NAME COMPONENT FIELD=VALUE.. COMPONENT..", "new entity, or more for an old one"),
+    ("del", "del NAME|NAME.COMPONENT..", "remove"),
+    ("copy", "copy NAME COUNT by X,Y,Z", "more of the same, in a row"),
+    ("rename", "rename OLD NEW", ""),
+    ("undo", "undo", "your last edit"),
+    ("try", "try 2s { EDITS }", "on a copy: shows only what they would change"),
+    ("claim", "claim NAME..", "others can't edit these. unclaim gives them back"),
+    ("unclaim", "unclaim [NAME]..", ""),
+    ("more", "more", "the rest of a long reply"),
+    ("help", "help [COMMAND|COMPONENT]", ""),
+];
+
+pub fn help(engine: &mut dyn Engine, role: Role, args: &[String]) -> Result<String> {
+    let commands = engine.commands();
+    let Some(word) = args.first() else {
+        let mut out = Vec::new();
+        if role == Role::Builder {
+            out.extend(VERBS.iter().map(|v| if v.2.is_empty() { v.1.to_string() } else { format!("{} - {}", v.1, v.2) }));
+        }
+        out.extend(commands.iter().filter(|c| c.1 || role == Role::Builder).map(|c| c.2.to_string()));
+        if role == Role::Builder {
+            let names: Vec<&str> = engine.world().tables().iter().map(|t| t.schema().name.as_str()).collect();
+            out.push(format!("components: {}", names.join(" ")));
+        }
+        return Ok(out.join("\n"));
+    };
+    if let Some(v) = VERBS.iter().find(|v| v.0 == word) {
+        return Ok(format!("{} - {}", v.1, v.2));
+    }
+    if let Some(c) = commands.iter().find(|c| c.0 == word) {
+        return Ok(c.2.into());
+    }
+    if role == Role::Player {
+        return Err(format!("no command '{word}'"));
+    }
+    let name = word.split('.').next().unwrap_or(word);
+    let world = engine.world();
+    let Ok(table) = world.table(name) else {
+        let all = VERBS.iter().map(|v| v.0).chain(world.tables().iter().map(|t| t.schema().name.as_str()));
+        let near = closest(word, all).map(|n| format!(", did you mean '{n}'?")).unwrap_or_default();
+        return Err(format!("no command or component '{word}'{near}"));
+    };
+    let schema = table.schema();
+    let mut out = vec![format!("{} x{}: {}", schema.name, table.len(), schema.help)];
+    for f in &schema.fields {
+        let default = f.default.show(&world.texts, &|_| "none".into());
+        let range = f.range.map(|(least, most)| format!(" ({least} to {most})")).unwrap_or_default();
+        out.push(format!("  {}: {} = {default}{range} {}", f.name, f.kind.name(), f.help).trim_end().to_string());
+    }
+    Ok(out.join("\n"))
+}

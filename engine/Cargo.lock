@@ -44,6 +44,15 @@ name = "aero-jobs"
 version = "0.1.0"
 
 [[package]]
+name = "aero-live"
+version = "0.1.0"
+dependencies = [
+ "aero-math",
+ "aero-script",
+ "aero-world",
+]
+
+[[package]]
 name = "aero-math"
 version = "0.1.0"
 

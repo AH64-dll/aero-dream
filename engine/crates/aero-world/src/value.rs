@@ -20,6 +20,9 @@ fn number(v: f32) -> String {
     // Three decimals say enough about metres and seconds, and cost an agent fewer tokens.
     let short = format!("{v:.3}");
     let short = if short.contains('.') { short.trim_end_matches('0').trim_end_matches('.') } else { &short };
+    if v == 0.0 {
+        return "0".into();
+    }
     if short == "-0" || (short == "0" && v != 0.0) { format!("{v:.1e}") } else { short.to_string() }
 }
 
@@ -67,6 +70,57 @@ impl Value {
         }
     }
 
+    fn from_numbers(kind: Kind, n: [f32; 4]) -> Option<Value> {
+        Some(match kind {
+            Kind::F32 => Value::F32(n[0]),
+            Kind::Vec2 => Value::Vec2(Vec2::new(n[0], n[1])),
+            Kind::Vec3 => Value::Vec3(Vec3::new(n[0], n[1], n[2])),
+            Kind::Vec4 => Value::Vec4(Vec4::new(n[0], n[1], n[2], n[3])),
+            _ => return None,
+        })
+    }
+
+    /// All its numbers times one. `None` for words, entities and rotations.
+    pub fn scaled(&self, by: f32) -> Option<Value> {
+        match *self {
+            Value::I32(v) => Some(Value::I32((v as f32 * by).round() as i32)),
+            Value::U32(v) => Some(Value::U32((v as f32 * by).round() as u32)),
+            _ => Value::from_numbers(self.kind(), self.numbers().0.map(|v| v * by)),
+        }
+    }
+
+    /// `+`, `-` or `*` with a value of the same kind. Adding a rotation turns by it.
+    pub fn combined(&self, how: char, by: &Value) -> Option<Value> {
+        let whole = |a: i64, b: i64| match how {
+            '+' => a + b,
+            '-' => a - b,
+            _ => a.saturating_mul(b),
+        };
+        match (*self, *by) {
+            (Value::I32(a), Value::I32(b)) => {
+                Some(Value::I32(whole(a as i64, b as i64).clamp(i32::MIN as i64, i32::MAX as i64) as i32))
+            }
+            (Value::U32(a), Value::U32(b)) => {
+                Some(Value::U32(whole(a as i64, b as i64).clamp(0, u32::MAX as i64) as u32))
+            }
+            (Value::Quat(a), Value::Quat(b)) if how == '+' => Some(Value::Quat((b * a).normalize())),
+            (Value::Quat(a), Value::Quat(b)) if how == '-' => Some(Value::Quat((b.conjugate() * a).normalize())),
+            _ if self.kind() == by.kind() => {
+                let (a, b) = (self.numbers().0, by.numbers().0);
+                let mut out = [0.0; 4];
+                for i in 0..4 {
+                    out[i] = match how {
+                        '+' => a[i] + b[i],
+                        '-' => a[i] - b[i],
+                        _ => a[i] * b[i],
+                    };
+                }
+                Value::from_numbers(self.kind(), out)
+            }
+            _ => None,
+        }
+    }
+
     /// Up to 16 bytes, little-endian.
     pub(crate) fn to_bytes(self) -> [u8; 16] {
         let mut out = [0u8; 16];
@@ -109,7 +163,8 @@ impl Value {
         }
     }
 
-    /// Reads what a person or an agent wrote: `3`, `true`, `1,2,3`, `robot-2`, `yaw 90`. `find` looks up entities.
+    /// Reads what a person or an agent wrote: `3`, `true`, `1,2,3`, `robot-2`. A rotation is
+    /// yaw, pitch and roll in degrees, or yaw alone, or the four numbers of a quaternion. `find` looks up entities.
     pub fn parse(kind: Kind, words: &str, texts: &mut Texts, find: &dyn Fn(&str) -> Option<Entity>) -> Result<Value> {
         let words = words.trim().trim_matches('"');
         let bad = || format!("'{words}' isn't {}", kind.example());
@@ -140,20 +195,18 @@ impl Value {
             Kind::Vec2 => floats(2).map(|v| Value::Vec2(Vec2::new(v[0], v[1])))?,
             Kind::Vec3 => floats(3).map(|v| Value::Vec3(Vec3::new(v[0], v[1], v[2])))?,
             Kind::Vec4 => floats(4).map(|v| Value::Vec4(Vec4::new(v[0], v[1], v[2], v[3])))?,
-            Kind::Quat => match words.strip_prefix("yaw ") {
-                Some(degrees) => {
-                    let angle = degrees.trim().parse::<f32>().ok().filter(|v| v.is_finite()).ok_or_else(bad)?;
-                    Value::Quat(Quat::from_euler(angle.to_radians(), 0.0, 0.0))
+            Kind::Quat => {
+                if let Ok(v) = floats(1).map(|v| [v[0], 0.0, 0.0, 0.0]).or_else(|_| floats(3)) {
+                    let [yaw, pitch, roll] = [v[0], v[1], v[2]].map(|v| (v % 360.0).to_radians());
+                    return Ok(Value::Quat(Quat::from_euler(yaw, pitch, roll)));
                 }
-                None => {
-                    let v = floats(4)?;
-                    let q = Quat::new(v[0], v[1], v[2], v[3]);
-                    if q.dot(q) < 1e-6 {
-                        return Err(bad());
-                    }
-                    Value::Quat(q.normalize())
+                let v = floats(4)?;
+                let q = Quat::new(v[0], v[1], v[2], v[3]);
+                if !(1e-6..1e12).contains(&q.dot(q)) {
+                    return Err(bad());
                 }
-            },
+                Value::Quat(q.normalize())
+            }
             Kind::Entity if words == "none" => Value::Entity(Entity::NONE),
             Kind::Entity => Value::Entity(find(words).ok_or_else(|| format!("no entity '{words}'"))?),
             Kind::Text => Value::Text(texts.put(words)),
@@ -171,6 +224,10 @@ impl Value {
                 let text = texts.get(t);
                 if text.contains(' ') || text.is_empty() { format!("\"{text}\"") } else { text.to_string() }
             }
+            Value::Quat(q) => {
+                let (yaw, pitch, roll) = q.to_euler();
+                [yaw, pitch, roll].map(|v| number((v.to_degrees() * 100.0).round() / 100.0)).join(",")
+            }
             _ => {
                 let (n, count) = self.numbers();
                 let all: Vec<String> = n[..count].iter().map(|v| number(*v)).collect();
@@ -187,7 +244,7 @@ mod tests {
     #[test]
     fn numbers_are_short() {
         let shown: Vec<String> = [1.0, -2.5, 0.1234567, 1e-5, 0.0, 1234.0, -0.0].iter().map(|v| number(*v)).collect();
-        assert_eq!(shown, ["1", "-2.5", "0.123", "1.0e-5", "0", "1234", "-0.0e0"]);
+        assert_eq!(shown, ["1", "-2.5", "0.123", "1.0e-5", "0", "1234", "0"]);
     }
 
     #[test]
@@ -197,6 +254,8 @@ mod tests {
         let mut read = |kind, words: &str| Value::parse(kind, words, &mut texts, &find);
         assert_eq!(read(Kind::Vec3, "1, 2.5,-3"), Ok(Value::Vec3(Vec3::new(1.0, 2.5, -3.0))));
         assert_eq!(read(Kind::Vec3, "[1 2 3]"), Ok(Value::Vec3(Vec3::new(1.0, 2.0, 3.0))));
+        assert_eq!(read(Kind::Quat, "90"), read(Kind::Quat, "90,0,0"));
+        assert_eq!(read(Kind::Quat, "30,-20,10").unwrap().show(&Texts::default(), &|_| String::new()), "30,-20,10");
         assert_eq!(read(Kind::Bool, "on"), Ok(Value::Bool(true)));
         assert_eq!(read(Kind::Entity, "door"), Ok(Value::Entity(Entity { index: 4, generation: 2 })));
         for (kind, words) in [

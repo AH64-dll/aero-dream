@@ -1,0 +1,214 @@
+use crate::{Desk, Ears, Engine, Pilot, Reply, Role, Seen};
+use aero_script::Controls;
+use aero_world::World;
+
+struct Fake {
+    world: World,
+    later: bool,
+}
+
+impl Engine for Fake {
+    fn world(&mut self) -> &mut World {
+        &mut self.world
+    }
+    /// Everything falls by a metre in each tick.
+    fn simulate(&mut self, mut world: World, ticks: u32) -> crate::Result<World> {
+        for _ in 0..ticks {
+            let table = world.table_number("place")?;
+            for row in world.tables_mut()[table].words_mut().chunks_exact_mut(12) {
+                row[1] = (f32::from_bits(row[1]) - 1.0).to_bits();
+            }
+        }
+        Ok(world)
+    }
+    fn command(&mut self, _: &str, verb: &str, _: &[String]) -> Option<Reply> {
+        match verb {
+            "step" if self.later => Some(Reply::Later(5)),
+            "play" => Some(Reply::Now(Ok("played".into()))),
+            _ => None,
+        }
+    }
+    fn commands(&self) -> &'static [(&'static str, bool, &'static str)] {
+        &[("step", false, "step 10 - play some ticks"), ("play", true, "play forward 2s")]
+    }
+}
+
+fn fake() -> Fake {
+    let mut world = World::new();
+    for schema in aero_script::engine_schemas() {
+        world.define(schema).unwrap();
+    }
+    Fake { world, later: false }
+}
+
+fn say(desk: &mut Desk, engine: &mut Fake, text: &str) -> String {
+    desk.take(1, "ann", Role::Builder, text);
+    desk.work(engine).pop().map(|d| d.1).unwrap_or("waiting".into())
+}
+
+#[test]
+fn builds_and_looks() {
+    let (mut d, mut e) = (Desk::new(), fake());
+    let mut say = |t: &str| say(&mut d, &mut e, t);
+    assert_eq!(say("add crate place position=1,0,-2.5 model shape=box body"), "+crate");
+    assert_eq!(say("ls crate"), "crate: place position=1,0,-2.5 | model shape=box | body");
+    assert_eq!(say("copy crate 3 by 2,0,0"), "+crate-2 .. crate-4");
+    assert_eq!(say("get crate-4.place.position"), "7,0,-2.5");
+    assert_eq!(say("set crate*.body.friction=0.2; get crate-3.body.friction"), "set 4\n0.2");
+    assert_eq!(say("set crate.place.position+=0,1,0 crate.place.rotation=90 crate.body.density*=2"), "ok");
+    assert_eq!(say("ls crate.place"), "crate: place position=1,1,-2.5 rotation=90,0,0");
+    assert_eq!(say("get crate.body.density"), "800");
+    assert_eq!(say("near crate 3.5m"), "crate-2 2.2m (2.0,-1.0,0.0)");
+    assert_eq!(say("ls"), "tick 0, 4 entities\ncrate* x4: place model body");
+    assert_eq!(say("add crate light power=5; set crate-2.place.parent=crate; ls light"), "crate: light power=5");
+    assert_eq!(say("get crate-2.place.parent"), "crate");
+    assert_eq!(say("del crate.light crate-2; ls light"), "-2\nERROR nothing is called '*' with light");
+}
+
+#[test]
+fn undo_takes_back_everything() {
+    let (mut d, mut e) = (Desk::new(), fake());
+    say(&mut d, &mut e, "add door place position=1,2,3 light power=7");
+    let before = say(&mut d, &mut e, "ls door");
+    say(&mut d, &mut e, "del door; add lamp light; set lamp.light.power=3; rename lamp torch; copy torch 5");
+    assert_eq!(say(&mut d, &mut e, "ls"), "tick 0, 6 entities\ntorch* x6: light");
+    for _ in 0..5 {
+        say(&mut d, &mut e, "undo");
+    }
+    assert_eq!(say(&mut d, &mut e, "ls door"), before);
+    assert_eq!(e.world.count(), 1);
+    say(&mut d, &mut e, "undo");
+    assert_eq!(say(&mut d, &mut e, "undo"), "ERROR nothing to undo");
+}
+
+#[test]
+fn mistakes_explain_themselves_and_change_nothing() {
+    let (mut d, mut e) = (Desk::new(), fake());
+    say(&mut d, &mut e, "add door place light");
+    let before = e.world.save();
+    for (wrong, reply) in [
+        ("sett door.light.power=1", "ERROR no command 'sett', did you mean 'set'?"),
+        ("set dor.light.power=1", "ERROR no entity 'dor', did you mean 'door'?"),
+        ("set door.ligth.power=1", "ERROR no component 'ligth', did you mean 'light'?"),
+        ("set door.light.power=-1", "ERROR door.light: power goes from 0 to 200000, not -1"),
+        ("set door.light.reach=5 door.light.power=x", "ERROR light.power: 'x' isn't a number"),
+        ("set door.light.power", "ERROR 'door.light.power' needs a value: ADDRESS=VALUE"),
+        ("set door.power=1", "ERROR 'door.power' needs a component and a field: ENTITY.COMPONENT.FIELD=VALUE"),
+        ("set door.body.friction=1", "ERROR door has no body"),
+        ("add new place position=1,2", "ERROR place.position: '1,2' isn't three numbers"),
+        ("copy door 99999999", "ERROR at most 10000 copies"),
+        ("del nothing*", "ERROR nothing is called 'nothing*'"),
+    ] {
+        let said = say(&mut d, &mut e, wrong);
+        assert!(said.starts_with(reply), "{wrong}: {said}");
+        // Trying to add spawned an entity and took it back, which leaves only its used number.
+        assert_eq!(e.world.count(), 1);
+        assert_eq!(say(&mut d, &mut e, "ls door"), "door: place | light");
+    }
+    assert_eq!(World::load(&before).unwrap().names().len(), e.world.names().len());
+    assert_eq!(say(&mut d, &mut e, "ls nobody; del door"), "ERROR no entity 'nobody'\nnot run: 1");
+}
+
+#[test]
+fn try_and_changes() {
+    let (mut d, mut e) = (Desk::new(), fake());
+    say(&mut d, &mut e, "add a place; add b place; changes");
+    // Both fall, but only the difference that the edit makes is told.
+    assert_eq!(say(&mut d, &mut e, "try 3t { set a.place.position=5,0,0; add c light }"), "a: place.position 0,-3,0 -> 5,-3,0\n+c: light");
+    assert_eq!(say(&mut d, &mut e, "changes"), "nothing in 0 ticks");
+    say(&mut d, &mut e, "set b.place.scale=2,2,2; del a; add d light");
+    assert_eq!(say(&mut d, &mut e, "changes"), "0 ticks:\n-a\n+d: light\nb: place.scale 1,1,1 -> 2,2,2");
+    assert_eq!(say(&mut d, &mut e, "try { load x }"), "ERROR only edits can be tried, not 'load'");
+}
+
+#[test]
+fn long_replies_go_on() {
+    let (mut d, mut e) = (Desk::new(), fake());
+    say(&mut d, &mut e, "add x place; copy x 299 by 1,0,0");
+    let mut said = say(&mut d, &mut e, "ls x*");
+    let mut lines = 0;
+    while let Some((page, _)) = said.clone().rsplit_once("\n+") {
+        assert!(said.len() < 1500);
+        lines += page.lines().count();
+        said = say(&mut d, &mut e, "more");
+    }
+    assert_eq!(lines + said.lines().count(), 300);
+}
+
+#[test]
+fn claims_and_players() {
+    let (mut d, mut e) = (Desk::new(), fake());
+    say(&mut d, &mut e, "add door-1 place; claim door*");
+    let mut bob = |role, text: &str| {
+        d.take(2, "bob", role, text);
+        d.work(&mut e).pop().unwrap().1
+    };
+    assert_eq!(bob(Role::Builder, "set door-1.place.scale=2,2,2"), "ERROR ann has claimed 'door*'");
+    assert_eq!(bob(Role::Builder, "del *"), "ERROR ann has claimed 'door*'");
+    assert_eq!(bob(Role::Builder, "ls door-1"), "door-1: place");
+    assert_eq!(bob(Role::Player, "ls"), "ERROR a player can't 'ls'. You have: play");
+    assert_eq!(bob(Role::Player, "help place"), "ERROR no command 'place'");
+    assert_eq!(bob(Role::Player, "play forward 1s; jump"), "played");
+}
+
+#[test]
+fn waits_for_the_engine() {
+    let (mut d, mut e) = (Desk::new(), fake());
+    e.later = true;
+    assert_eq!(say(&mut d, &mut e, "add a place; step 10; ls a"), "waiting");
+    assert!(d.work(&mut e).is_empty());
+    d.answer(5, Ok("10 ticks".into()));
+    assert_eq!(d.work(&mut e), [(1, "+a\n10 ticks\na: place".to_string())]);
+}
+
+#[test]
+fn plays() {
+    let guard = Seen { name: "guard-2".into(), right: 20.0, up: 0.0, metres: 6.0, part: 0.1 };
+    let run = |words: &str, seen: &[Seen], heard: &[String], speed: f32| {
+        let mut pilot = Pilot::read(words).unwrap();
+        let mut all: Vec<Controls> = Vec::new();
+        loop {
+            match pilot.next(&Ears { seen, heard, speed }) {
+                Ok(c) => all.push(c),
+                Err(end) => return (all, end),
+            }
+        }
+    };
+    let (all, end) = run("forward+sprint 1s, jump, look left 90", &[], &[], 5.0);
+    assert_eq!((end.why.as_str(), all.len()), ("done", 60 + 1 + 15));
+    assert!(all[..60].iter().all(|c| c.walk.y == 1.0 && c.held == Controls::SPRINT));
+    assert_eq!(all[60].held, Controls::JUMP);
+    let turned: f32 = all.iter().map(|c| c.look.x).sum();
+    assert!((turned.to_degrees() + 90.0).abs() < 0.01);
+
+    // A person can't turn round in one tick, so an agent can't either.
+    assert_eq!(run("look right 180 1t", &[], &[], 0.0).0.len(), 30);
+    assert_eq!(run("forward 9s, until see guard", &[guard.clone()], &[], 5.0).1.why, "see guard-2");
+    assert_eq!(run("forward 9s, until near guard 5 or hurt", &[guard.clone()], &["hurt".into()], 5.0).1.why, "hurt");
+    let stuck = run("forward 9s, until stuck", &[], &[], 0.0).1;
+    assert_eq!((stuck.why.as_str(), stuck.ticks < 40), ("stuck", true));
+    assert!(run("face guard 1t", &[guard], &[], 0.0).0[0].look.x > 0.0);
+    for wrong in ["", "fly 2s", "look sideways 3", "look left 999", "forward 9999s", "until", "forward NaNs", "+"] {
+        assert!(Pilot::read(wrong).is_err(), "{wrong}");
+    }
+}
+
+#[test]
+fn survives_nonsense() {
+    let (mut d, mut e) = (Desk::new(), fake());
+    let parts = [
+        "set ", "add ", "del ", "ls ", "copy ", "try ", "near ", "undo", "changes", "help ", "find ", "door", "*", ".",
+        "place", "position", "=", "1,2,3", "{", "}", "\"", "\\", ";", "\n", " ", "+=", "-", "#0", "é", "claim ", "-5",
+        "99999999999", "rename ", "light", "power", "more",
+    ];
+    let mut rng = aero_math::Rng::new(5);
+    for _ in 0..20_000 {
+        let count = 1 + (rng.range(0.0, 9.0) as usize);
+        let text: String = (0..count).map(|_| parts[rng.range(0.0, parts.len() as f32 - 0.01) as usize]).collect();
+        d.take(1, "ann", Role::Builder, &text);
+        d.work(&mut e);
+        if e.world.count() > 500 {
+            e = fake();
+        }
+    }
+}
