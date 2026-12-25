@@ -1,7 +1,11 @@
 //! The few C functions that load code and fork the program.
 use crate::Result;
-use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::ffi::{c_char, c_void, CString};
 
+#[cfg(unix)]
+use std::ffi::{c_int, CStr};
+
+#[cfg(unix)]
 unsafe extern "C" {
     fn dlopen(path: *const c_char, flags: c_int) -> *mut c_void;
     fn dlsym(library: *mut c_void, name: *const c_char) -> *mut c_void;
@@ -14,10 +18,23 @@ unsafe extern "C" {
     fn _exit(code: c_int) -> !;
 }
 
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn LoadLibraryA(path: *const c_char) -> *mut c_void;
+    fn GetProcAddress(library: *mut c_void, name: *const c_char) -> *mut c_void;
+    fn GetLastError() -> u32;
+}
+
+#[cfg(unix)]
 const RTLD_NOW: c_int = 2;
+#[cfg(unix)]
 const WNOHANG: c_int = 1;
+#[cfg(unix)]
 const SIGKILL: c_int = 9;
+#[cfg(unix)]
 const PR_SET_PDEATHSIG: c_int = 1;
+#[cfg(unix)]
 const PR_SET_DUMPABLE: c_int = 4;
 
 /// It is never unloaded: old code is small, and something might still point into it.
@@ -28,17 +45,24 @@ impl Library {
     /// The system never loads one path twice, so every build needs its own name.
     pub fn open(path: &str) -> Result<Self> {
         let name = CString::new(path).map_err(|_| "a path can't have a zero byte".to_string())?;
+        #[cfg(unix)]
         let library = unsafe { dlopen(name.as_ptr(), RTLD_NOW) };
+        #[cfg(windows)]
+        let library = unsafe { LoadLibraryA(name.as_ptr()) };
         if library.is_null() { Err(last_error()) } else { Ok(Self(library)) }
     }
 
     pub fn find(&self, name: &str) -> Result<*mut c_void> {
         let word = CString::new(name).map_err(|_| "bad name".to_string())?;
+        #[cfg(unix)]
         let at = unsafe { dlsym(self.0, word.as_ptr()) };
+        #[cfg(windows)]
+        let at = unsafe { GetProcAddress(self.0, word.as_ptr()) };
         if at.is_null() { Err(format!("this isn't a script module: it has no {name}")) } else { Ok(at) }
     }
 }
 
+#[cfg(unix)]
 fn last_error() -> String {
     let why = unsafe { dlerror() };
     if why.is_null() {
@@ -47,9 +71,9 @@ fn last_error() -> String {
     unsafe { CStr::from_ptr(why) }.to_string_lossy().to_string()
 }
 
-/// A copy of this program with only the calling thread.
-pub struct Child {
-    pid: c_int,
+#[cfg(windows)]
+fn last_error() -> String {
+    format!("can't load the module (win32 error {})", unsafe { GetLastError() })
 }
 
 pub enum Ended {
@@ -58,6 +82,13 @@ pub enum Ended {
     Signal(i32),
 }
 
+/// A copy of this program with only the calling thread.
+#[cfg(unix)]
+pub struct Child {
+    pid: c_int,
+}
+
+#[cfg(unix)]
 impl Child {
     /// Runs `work` in the copy, which then ends with the code that it gives. The copy is killed after
     /// `seconds`, unless that is 0, and when this program ends.
@@ -113,6 +144,7 @@ impl Child {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Child {
     fn drop(&mut self) {
         if self.pid > 0 {
@@ -122,5 +154,26 @@ impl Drop for Child {
                 waitpid(self.pid, &mut status, 0);
             }
         }
+    }
+}
+
+/// Windows has no `fork`, so `Child::start` runs `work` directly on the calling thread.
+#[cfg(windows)]
+pub struct Child {
+    code: Option<i32>,
+}
+
+#[cfg(windows)]
+impl Child {
+    pub fn start(_seconds: u32, work: impl FnOnce() -> i32) -> Result<Child> {
+        Ok(Child { code: Some(work()) })
+    }
+
+    pub fn ended(&mut self) -> Ended {
+        Ended::Code(self.code.take().unwrap_or(-1))
+    }
+
+    pub fn wait(&mut self) -> Ended {
+        self.ended()
     }
 }

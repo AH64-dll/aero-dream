@@ -4,13 +4,27 @@
 use crate::desk::{Desk, Role};
 use crate::{Engine, Result};
 use std::io::{ErrorKind, Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(unix)]
+use std::path::Path;
+#[cfg(windows)]
+use std::net::{TcpListener, TcpStream};
+
+#[cfg(unix)]
+type Listener = UnixListener;
+#[cfg(windows)]
+type Listener = TcpListener;
+#[cfg(unix)]
+type Stream = UnixStream;
+#[cfg(windows)]
+type Stream = TcpStream;
 
 struct Client {
     id: u64,
-    stream: UnixStream,
+    stream: Stream,
     received: Vec<u8>,
     unsent: Vec<u8>,
     gone: bool,
@@ -18,7 +32,7 @@ struct Client {
 
 pub struct Server {
     path: String,
-    listener: UnixListener,
+    listener: Listener,
     clients: Vec<Client>,
     next: u64,
     pub desk: Desk,
@@ -33,6 +47,7 @@ fn text(e: std::io::Error) -> String {
 
 impl Server {
     /// A socket that a crashed game left behind is replaced. One that still answers isn't.
+    #[cfg(unix)]
     pub fn open(path: &str) -> Result<Server> {
         if short(path, |p| UnixStream::connect(p)).is_ok() {
             return Err(format!("another game already answers at {path}"));
@@ -47,6 +62,22 @@ impl Server {
         let listener = short(path, |p| UnixListener::bind(p)).map_err(|e| format!("{path}: {e}"))?;
         listener.set_nonblocking(true).map_err(text)?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(text)?;
+        Ok(Server { path: path.into(), listener, clients: Vec::new(), next: 1, desk: Desk::new() })
+    }
+
+    /// A socket that a crashed game left behind is replaced. One that still answers isn't.
+    #[cfg(windows)]
+    pub fn open(path: &str) -> Result<Server> {
+        if let Ok(addr) = std::fs::read_to_string(path) {
+            if TcpStream::connect(addr.trim()).is_ok() {
+                return Err(format!("another game already answers at {path}"));
+            }
+            let _ = std::fs::remove_file(path);
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("{path}: {e}"))?;
+        listener.set_nonblocking(true).map_err(text)?;
+        let addr = listener.local_addr().map_err(text)?;
+        std::fs::write(path, addr.to_string()).map_err(|e| format!("{path}: {e}"))?;
         Ok(Server { path: path.into(), listener, clients: Vec::new(), next: 1, desk: Desk::new() })
     }
 
@@ -144,6 +175,7 @@ fn valid(who: &str, role: &str) -> bool {
 }
 
 /// Sockets allow only about 100 letters in a path. A longer one goes through its open folder.
+#[cfg(unix)]
 fn short<T>(path: &str, work: impl FnOnce(&Path) -> std::io::Result<T>) -> std::io::Result<T> {
     use std::os::fd::AsRawFd;
     let path = Path::new(path);
@@ -155,12 +187,23 @@ fn short<T>(path: &str, work: impl FnOnce(&Path) -> std::io::Result<T>) -> std::
     work(&Path::new(&format!("/proc/self/fd/{}", folder.as_raw_fd())).join(name))
 }
 
+#[cfg(unix)]
+fn connect(path: &str) -> Result<Stream> {
+    short(path, |p| UnixStream::connect(p)).map_err(|_| format!("no game is running at {path}"))
+}
+
+#[cfg(windows)]
+fn connect(path: &str) -> Result<Stream> {
+    let addr = std::fs::read_to_string(path).map_err(|_| format!("no game is running at {path}"))?;
+    TcpStream::connect(addr.trim()).map_err(|_| format!("no game is running at {path}"))
+}
+
 /// Sends commands to a running game and waits for its answer.
 pub fn ask(path: &str, who: &str, role: &str, commands: &str) -> Result<String> {
     if !valid(who, role) || commands.len() + who.len() + role.len() + 2 > MOST_BYTES {
         return Err("expected a short agent name, builder or player, and at most 1 MiB".into());
     }
-    let mut stream = short(path, |p| UnixStream::connect(p)).map_err(|_| format!("no game is running at {path}"))?;
+    let mut stream = connect(path)?;
     let message = format!("{who} {role}\n{commands}");
     stream.write_all(&(message.len() as u32).to_le_bytes()).map_err(text)?;
     stream.write_all(message.as_bytes()).map_err(text)?;

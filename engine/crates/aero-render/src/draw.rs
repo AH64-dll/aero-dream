@@ -102,6 +102,7 @@ pub struct Renderer {
     airs: crate::air::Airs,
     waters: crate::water::Waters,
     has_effects: bool,
+    has_mesh_shader: bool,
     /// The last frame's data, while its commands are recorded.
     frame: u64,
 }
@@ -184,14 +185,25 @@ impl Renderer {
     }
 
     pub fn new(gpu: &mut Gpu, shaders: &Path) -> Result<Renderer> {
-        let drawings: [(&'static str, &[&'static str], &[Format]); 6] = [
-            ("clusters", &["render/cluster.mesh", "render/cluster.frag"], &[Format::Rg32u]),
-            ("clusters with holes", &["render/cluster_holed.mesh", "render/cluster_holed.frag"], &[Format::Rg32u]),
-            ("shadows", &["render/shadow.mesh"], &[]),
-            ("shadows with holes", &["render/shadow_holed.mesh", "render/shadow_holed.frag"], &[]),
-            ("flat in the world", &["render/flat.vert", "render/flat.frag"], &[Format::Rgba16f]),
-            ("flat on the screen", &["render/flat.vert", "render/flat.frag"], &[Format::Rgba8]),
-        ];
+        let drawings: [(&'static str, &[&'static str], &[Format]); 6] = if gpu.has_mesh_shader {
+            [
+                ("clusters", &["render/cluster.mesh", "render/cluster.frag"], &[Format::Rg32u]),
+                ("clusters with holes", &["render/cluster_holed.mesh", "render/cluster_holed.frag"], &[Format::Rg32u]),
+                ("shadows", &["render/shadow.mesh"], &[]),
+                ("shadows with holes", &["render/shadow_holed.mesh", "render/shadow_holed.frag"], &[]),
+                ("flat in the world", &["render/flat.vert", "render/flat.frag"], &[Format::Rgba16f]),
+                ("flat on the screen", &["render/flat.vert", "render/flat.frag"], &[Format::Rgba8]),
+            ]
+        } else {
+            [
+                ("clusters", &["render/cluster.vert", "render/cluster_vs.frag"], &[Format::Rg32u]),
+                ("clusters with holes", &["render/cluster_holed.vert", "render/cluster_holed_vs.frag"], &[Format::Rg32u]),
+                ("shadows", &["render/shadow.vert"], &[]),
+                ("shadows with holes", &["render/shadow_holed.vert", "render/shadow_holed_vs.frag"], &[]),
+                ("flat in the world", &["render/flat.vert", "render/flat.frag"], &[Format::Rgba16f]),
+                ("flat on the screen", &["render/flat.vert", "render/flat.frag"], &[Format::Rgba8]),
+            ]
+        };
         let book = Book::open(gpu, shaders, &COMPUTE, &drawings)?;
         let [width, height] = SKY;
         let sky = gpu.image(&ImageDesc { width, height, mips: 7, format: Format::Rgba16f, ..Default::default() })?;
@@ -200,7 +212,8 @@ impl Renderer {
         let white = gpu.image(&ImageDesc { width: 1, height: 1, ..Default::default() })?;
         gpu.now(|c| c.write_image(&white, 0, 0, &[255; 4]))?;
         let (letters, effects) = (Letters::new(gpu)?, Effects::new(gpu)?);
-        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), letters, white, effects, airs: Default::default(), waters: Default::default(), has_effects: false, library: Default::default(), waits: true, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), bends: Default::default(), poses: Default::default(), book, lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
+        let has_mesh_shader = gpu.has_mesh_shader;
+        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), letters, white, effects, airs: Default::default(), waters: Default::default(), has_effects: false, has_mesh_shader, library: Default::default(), waits: true, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), bends: Default::default(), poses: Default::default(), book, lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
     }
 
     /// Uploads what the scene shows and isn't there yet, or has changed.
@@ -302,7 +315,7 @@ impl Renderer {
             old.drawn.iter().chain([&old.later]).for_each(|b| gpu.destroy_buffer(b));
         }
         let room = count.next_power_of_two().max(4096);
-        let mut list = || gpu.buffer(32 + room as u64 * 8, Memory::Gpu);
+        let mut list = || gpu.buffer(64 + room as u64 * 8, Memory::Gpu);
         let drawn = (0..2 + CASCADES).map(|_| list()).collect::<Result<Vec<_>>>()?;
         self.lists = Some(Lists { room, drawn, later: list()? });
         Ok(())
@@ -732,9 +745,9 @@ impl Renderer {
         let (clusters, shadows) = (self.book.get("clusters")?, self.book.get("shadows")?);
         let (holed_clusters, holed_shadows) = (self.book.get("clusters with holes")?, self.book.get("shadows with holes")?);
         let pyramid = self.book.get("render/pyramid.comp")?;
-        // Rows of 256 groups for drawing, and one row for the second look.
-        let empty = c.room(32)?;
-        empty.write(0, &[256u32, 0, 1, 0, 256, 0, 1, 0]);
+        // Rows of 256 groups for mesh drawing + vertex-shader indirect draw commands (372 verts = 124 tris).
+        let empty = c.room(64)?;
+        empty.write(0, &[256u32, 0, 1, 0, 256, 0, 1, 0, 372, 0, 0, 0, 372, 0, 0, 0]);
         for list in &lists.drawn {
             c.copy(&empty, list, 0);
         }
@@ -767,8 +780,13 @@ impl Renderer {
             let area = Some([0, 0, targets.size[0], targets.size[1]]);
             c.begin(&Pass { colors: &[visible], depth: Some(depth), area, ..Default::default() });
             let push = DrawPush { frame, list: lists.drawn[list].address, view: 0, pad: 0 };
-            c.draw_mesh_indirect(&clusters, &push, &lists.drawn[list], 0);
-            c.draw_mesh_indirect(&holed_clusters, &push, &lists.drawn[list], 16);
+            if self.has_mesh_shader {
+                c.draw_mesh_indirect(&clusters, &push, &lists.drawn[list], 0);
+                c.draw_mesh_indirect(&holed_clusters, &push, &lists.drawn[list], 16);
+            } else {
+                c.draw_indirect(&clusters, &push, &lists.drawn[list], 32, 1);
+                c.draw_indirect(&holed_clusters, &push, &lists.drawn[list], 48, 1);
+            }
             c.end();
         };
         c.zone("draw", |c| draw(c, 0, true));
@@ -790,8 +808,13 @@ impl Renderer {
                 let depth = Some(Target::clear(&self.shadows, [0.0; 4]));
                 c.begin(&Pass { depth, area, bias: [-1.0, -1.5], ..Default::default() });
                 let push = DrawPush { frame, list: lists.drawn[2 + i].address, view: 1 + i as u32, pad: 0 };
-                c.draw_mesh_indirect(&shadows, &push, &lists.drawn[2 + i], 0);
-                c.draw_mesh_indirect(&holed_shadows, &push, &lists.drawn[2 + i], 16);
+                if self.has_mesh_shader {
+                    c.draw_mesh_indirect(&shadows, &push, &lists.drawn[2 + i], 0);
+                    c.draw_mesh_indirect(&holed_shadows, &push, &lists.drawn[2 + i], 16);
+                } else {
+                    c.draw_indirect(&shadows, &push, &lists.drawn[2 + i], 32, 1);
+                    c.draw_indirect(&holed_shadows, &push, &lists.drawn[2 + i], 48, 1);
+                }
                 c.end();
             }
         });

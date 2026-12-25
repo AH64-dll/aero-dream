@@ -31,7 +31,11 @@ impl Window {
             return Err(format!("a window can't be {width}x{height}"));
         }
         unsafe {
-            for (name, value) in [("SDL_VIDEODRIVER", "wayland,x11"), ("SDL_VIDEO_HIGHDPI_DISABLED", "0")] {
+            #[cfg(unix)]
+            let hints = [("SDL_VIDEODRIVER", "wayland,x11"), ("SDL_VIDEO_HIGHDPI_DISABLED", "0")];
+            #[cfg(not(unix))]
+            let hints = [("SDL_VIDEO_HIGHDPI_DISABLED", "0")];
+            for (name, value) in hints {
                 let (name, value) = (c_text(name)?, c_text(value)?);
                 SDL_SetHint(name.as_c_str().as_ptr(), value.as_c_str().as_ptr());
             }

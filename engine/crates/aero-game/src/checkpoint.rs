@@ -5,16 +5,32 @@ use std::io::{Error, Result};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[cfg(unix)]
 unsafe extern "C" {
     fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut c_void;
     fn munmap(addr: *mut c_void, len: usize) -> i32;
 }
 
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn VirtualAlloc(addr: *mut c_void, size: usize, alloc_type: u32, protect: u32) -> *mut c_void;
+    fn VirtualFree(addr: *mut c_void, size: usize, free_type: u32) -> i32;
+}
+
 const MAX: usize = 256 * 1024 * 1024;
 const HEADER: usize = 4096;
 const TOTAL: usize = HEADER + 2 * MAX;
+#[cfg(unix)]
 const READ_WRITE: i32 = 3;
+#[cfg(unix)]
 const SHARED_ANONYMOUS: i32 = 1 | 0x20;
+#[cfg(windows)]
+const MEM_COMMIT_RESERVE: u32 = 0x3000;
+#[cfg(windows)]
+const PAGE_READWRITE: u32 = 0x04;
+#[cfg(windows)]
+const MEM_RELEASE: u32 = 0x8000;
 
 pub(crate) struct Checkpoint(NonNull<u8>);
 
@@ -25,8 +41,11 @@ unsafe impl Send for Checkpoint {}
 impl Checkpoint {
     pub fn new() -> Result<Self> {
         // Only touched pages consume physical memory. Anonymous mappings start zeroed.
+        #[cfg(unix)]
         let raw = unsafe { mmap(std::ptr::null_mut(), TOTAL, READ_WRITE, SHARED_ANONYMOUS, -1, 0) };
-        if raw as isize == -1 {
+        #[cfg(windows)]
+        let raw = unsafe { VirtualAlloc(std::ptr::null_mut(), TOTAL, MEM_COMMIT_RESERVE, PAGE_READWRITE) };
+        if raw.is_null() || raw as isize == -1 {
             return Err(Error::other("no address space for checkpoints"));
         }
         let ptr = NonNull::new(raw.cast()).ok_or_else(|| Error::other("null rescue mapping"))?;
@@ -118,7 +137,10 @@ impl Checkpoint {
 impl Drop for Checkpoint {
     fn drop(&mut self) {
         // This process's final owner releases exactly the mapping allocated in new.
+        #[cfg(unix)]
         unsafe { munmap(self.0.as_ptr().cast(), TOTAL) };
+        #[cfg(windows)]
+        unsafe { VirtualFree(self.0.as_ptr().cast(), 0, MEM_RELEASE) };
     }
 }
 

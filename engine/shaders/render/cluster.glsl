@@ -4,7 +4,7 @@ layout(local_size_x = 64) in;
 layout(triangles, max_vertices = 64, max_primitives = 124) out;
 
 struct Drawn { uint instance; uint cluster; };
-layout(buffer_reference, scalar) readonly buffer List { uvec3 groups; uint count; uvec3 holed_groups; uint holed; Drawn at[]; };
+layout(buffer_reference, scalar) readonly buffer List { uvec3 groups; uint count; uvec3 holed_groups; uint holed; uvec4 draw; uvec4 holed_draw; Drawn at[]; };
 layout(push_constant, scalar) uniform Push { Frame frame; List list; uint view; } push;
 
 #ifndef ONLY_DEPTH
