@@ -366,3 +366,40 @@ fn ray_compound_and_ignore_filter() {
     fi.ignore_body = b;
     assert!(w.raycast(&Ray { origin: Vec3::new(-4.0, 0.0, 0.0), direction: Vec3::X }, 10.0, &fi).is_none());
 }
+
+#[test]
+fn edges_that_meet_are_found_as_well_as_by_trying_all() {
+    // Two turned boxes, once as boxes and once as hulls, come together from every side. How far apart they are has to
+    // be the most that any direction shows.
+    use crate::collide::collide_shapes;
+    let half = Vec3::new(0.5, 0.3, 0.2);
+    let hull = Shape::ConvexHull(ConvexHull::from_points(&(0..8).map(|i| Vec3::new([-0.5, 0.5][i & 1], [-0.3, 0.3][i >> 1 & 1], [-0.2, 0.2][i >> 2])).collect::<Vec<_>>()).unwrap().into());
+    let mut out = Vec::new();
+    let mut by_edge = 0;
+    for i in 0..4000u32 {
+        let r = |k: u32| ((i.wrapping_mul(2_654_435_761).wrapping_add(k.wrapping_mul(40_503)) >> 7) % 2000) as f32 / 1000.0 - 1.0;
+        let turn = |k: u32| Quat { x: r(k), y: r(k + 1), z: r(k + 2), w: r(k + 3) + 0.01 }.normalize();
+        let (ta, tb) = (turn(1), turn(5));
+        let way = Vec3::new(r(9), r(10), r(11)).normalize_or(Vec3::X);
+        let at = way * (0.5 + 0.2 * r(12));
+        let reach = |t: Quat, d: Vec3| { let l = t.conjugate() * d; half.x * l.x.abs() + half.y * l.y.abs() + half.z * l.z.abs() };
+        let axes = |t: Quat| [t * Vec3::X, t * Vec3::Y, t * Vec3::Z];
+        let mut all: Vec<Vec3> = axes(ta).into_iter().chain(axes(tb)).collect();
+        let faces = all.iter().map(|d| at.dot(*d).abs() - reach(ta, *d) - reach(tb, *d)).fold(f32::MIN, f32::max);
+        for a in axes(ta) {
+            all.extend(axes(tb).map(|b| a.cross(b)).into_iter().filter(|c| c.length() > 0.05).map(|c| c.normalize()));
+        }
+        let most = all.iter().map(|d| at.dot(*d).abs() - reach(ta, *d) - reach(tb, *d)).fold(f32::MIN, f32::max);
+        if most > 0.03 || most < -0.15 {
+            continue;
+        }
+        out.clear();
+        collide_shapes(&hull, Vec3::ZERO, ta, &hull, at, tb, 0.04, &mut out);
+        assert!(!out.is_empty(), "{i}: nothing at {most}");
+        let least = out[0].points[..out[0].count].iter().map(|p| p.separation).fold(f32::MAX, f32::min);
+        // Faces are preferred a little.
+        assert!((least - most).abs() < 0.004 + 0.06 * most.abs() + (most - faces).min(0.01), "{i}: {least} instead of {most}, faces {faces}");
+        by_edge += (most > faces + 0.01) as u32;
+    }
+    assert!(by_edge > 100, "{by_edge}");
+}

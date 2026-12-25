@@ -92,6 +92,22 @@ impl Solid<'_> {
         }
     }
 
+    /// The ways out of the two faces at an edge.
+    fn sides(&self, i: usize) -> [Vec3; 2] {
+        match self {
+            Solid::Hull(h) => [h.polygons[h.edge_sides[i].0 as usize].normal, h.polygons[h.edge_sides[i].1 as usize].normal],
+            Solid::Box(_) => {
+                let (axis, corner) = (i / 4, BOX_EDGES[i].0);
+                let side = |k: usize| {
+                    let sign = if corner >> k & 1 != 0 { 1.0 } else { -1.0 };
+                    [Vec3::X, Vec3::Y, Vec3::Z][k] * sign
+                };
+                [side((axis + 1) % 3), side((axis + 2) % 3)]
+            }
+            Solid::Triangle(..) => [Vec3::ZERO; 2],
+        }
+    }
+
     /// How far the solid reaches along `d`.
     fn reach(&self, d: Vec3) -> f32 {
         match self {
@@ -156,6 +172,27 @@ fn box_corner(h: Vec3, i: usize) -> Vec3 {
     )
 }
 
+/// An edge in the other's space. Its sides are the ways out of the two faces that meet there, and `turn` is their
+/// cross. That isn't known for triangles, which are flat.
+#[derive(Clone, Copy)]
+struct Edge {
+    from: Vec3,
+    to: Vec3,
+    sides: [Vec3; 2],
+    turn: Vec3,
+}
+
+/// Whether two edges can be what touches first, whichever way the solids come together. In all directions that a solid
+/// can be touched from, an edge has an arc between the directions of its sides, and the two arcs have to cross.
+fn can_meet(a: &Edge, b: &Edge) -> bool {
+    let (c0, c1) = (-b.sides[0].dot(a.turn), -b.sides[1].dot(a.turn));
+    if c0 * c1 >= 0.0 {
+        return false;
+    }
+    let (a0, a1) = (a.sides[0].dot(b.turn), a.sides[1].dot(b.turn));
+    a0 * a1 < 0.0 && c0 * a1 > 0.0
+}
+
 /// Whether `p` lies over a face, looking along its normal.
 fn over(s: &Solid, face: usize, p: Vec3) -> bool {
     let (n, _) = s.face(face);
@@ -172,7 +209,7 @@ fn over(s: &Solid, face: usize, p: Vec3) -> bool {
 }
 
 /// The edges of `s`, moved into the other's space, that pass within `reach` of the other's bounds.
-fn near_edges(s: &Solid, at: Vec3, rot: Quat, other: &Solid, reach: f32, out: &mut [(Vec3, Vec3); MOST_EDGES]) -> usize {
+fn near_edges(s: &Solid, at: Vec3, rot: Quat, other: &Solid, reach: f32, out: &mut [Edge; MOST_EDGES]) -> usize {
     let (lo, hi) = other.bounds();
     let grow = Vec3::splat(reach);
     let (lo, hi) = (lo - grow, hi + grow);
@@ -185,7 +222,9 @@ fn near_edges(s: &Solid, at: Vec3, rot: Quat, other: &Solid, reach: f32, out: &m
             continue;
         }
         if n < MOST_EDGES {
-            out[n] = (a, b);
+            let [l, r] = s.sides(i);
+            let sides = [rot * l, rot * r];
+            out[n] = Edge { from: a, to: b, sides, turn: sides[1].cross(sides[0]) };
             n += 1;
         }
     }
@@ -229,41 +268,50 @@ pub(crate) fn solid_solid(a: &Solid, pa: Vec3, ra: Quat, b: &Solid, pb: Vec3, rb
     }
     let flat = sep_a.max(sep_b);
 
-    let blank = (Vec3::ZERO, Vec3::ZERO);
+    let blank = Edge { from: Vec3::ZERO, to: Vec3::ZERO, sides: [Vec3::ZERO; 2], turn: Vec3::ZERO };
     let mut ea = [blank; MOST_EDGES];
     let mut eb = [blank; MOST_EDGES];
     let close = spec + flat.min(0.0).abs();
     let na = near_edges(a, at, rot, b, close, &mut ea);
-    let near_a = near_edges(b, b_from_a, into_a, a, close, &mut eb);
-    for e in &mut eb[..near_a] {
-        *e = (at + rot * e.0, at + rot * e.1);
+    let nb = if na == 0 { 0 } else { near_edges(b, b_from_a, into_a, a, close, &mut eb) };
+    for e in &mut eb[..nb] {
+        (e.from, e.to) = (at + rot * e.from, at + rot * e.to);
+        e.sides = e.sides.map(|s| rot * s);
+        e.turn = rot * e.turn;
     }
     let between = b.center() - (at + rot * a.center());
     let mut best = (f32::MIN, Vec3::ZERO, 0, 0);
     for i in 0..na {
-        let da = ea[i].1 - ea[i].0;
-        for j in 0..near_a {
-            let db = eb[j].1 - eb[j].0;
+        let da = ea[i].to - ea[i].from;
+        for j in 0..nb {
+            // Triangles are flat, so for them every pair has to be tried.
+            if one_sided.is_none() && !can_meet(&ea[i], &eb[j]) {
+                continue;
+            }
+            let db = eb[j].to - eb[j].from;
             let mut n = da.cross(db);
             let len2 = n.length_squared();
             if len2 < 1e-4 * da.length_squared() * db.length_squared() {
                 continue;
             }
             n = n * (1.0 / len2.sqrt());
-            if n.dot(between) < 0.0 {
+            let out = if one_sided.is_some() { n.dot(between) } else { n.dot(ea[i].sides[0] + ea[i].sides[1]) };
+            if out < 0.0 {
                 n = -n;
             }
-            // Only edges that are the outermost of both along the way count.
-            let end = n.dot(ea[i].0);
-            let start = n.dot(eb[j].0);
-            let s = start - end;
+            let s = n.dot(eb[j].from) - n.dot(ea[i].from);
             if s <= best.0 || s <= flat + 0.002 {
                 continue;
             }
-            if one_sided.is_some_and(|t| n.dot(t) > -0.05) {
-                continue;
-            }
-            let true_s = -b.reach(-n) - (n.dot(at) + a.reach(into_a * n));
+            let true_s = if let Some(t) = one_sided {
+                if n.dot(t) > -0.05 {
+                    continue;
+                }
+                // Only edges that are the outermost of both along the way count.
+                -b.reach(-n) - (n.dot(at) + a.reach(into_a * n))
+            } else {
+                s
+            };
             if true_s > spec {
                 return None;
             }
@@ -275,7 +323,7 @@ pub(crate) fn solid_solid(a: &Solid, pa: Vec3, ra: Quat, b: &Solid, pb: Vec3, rb
 
     if best.0 > flat + 0.002 + 0.05 * flat.abs() {
         let (_, n, i, j) = best;
-        let (on_a, on_b) = closest_points_segments(ea[i].0, ea[i].1, eb[j].0, eb[j].1);
+        let (on_a, on_b) = closest_points_segments(ea[i].from, ea[i].to, eb[j].from, eb[j].to);
         let mut m = Manifold::empty();
         m.normal = rb * n;
         m.push(ContactPoint {

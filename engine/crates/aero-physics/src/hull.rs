@@ -15,6 +15,8 @@ pub struct ConvexHull {
     pub polygons: Vec<HullPolygon>,
     /// Every edge between two polygons once.
     pub edges: Vec<(u32, u32)>,
+    /// The two polygons at each of them.
+    pub edge_sides: Vec<(u32, u32)>,
     pub center: Vec3,
     pub local_bounds: Aabb,
 }
@@ -452,14 +454,22 @@ fn finish(vertices: Vec<Vec3>, faces: Vec<[u32; 3]>, normals: Vec<Vec3>, offsets
         }
     }
     let mut edges: Vec<(u32, u32)> = Vec::with_capacity(vertices.len() + polygons.len());
-    for p in &polygons {
+    let mut edge_sides: Vec<(u32, u32)> = Vec::with_capacity(edges.capacity());
+    for (side, p) in polygons.iter().enumerate() {
+        let side = side as u32;
         for k in 0..p.verts.len() {
             let (a, b) = (p.verts[k], p.verts[(k + 1) % p.verts.len()]);
             let e = (a.min(b), a.max(b));
-            if !edges.contains(&e) { edges.push(e); }
+            match edges.iter().position(|old| *old == e) {
+                Some(old) => edge_sides[old].1 = side,
+                None => {
+                    edges.push(e);
+                    edge_sides.push((side, side));
+                }
+            }
         }
     }
-    ConvexHull { vertices, faces, normals, offsets, polygons, edges, center, local_bounds }
+    ConvexHull { vertices, faces, normals, offsets, polygons, edges, edge_sides, center, local_bounds }
 }
 
 /// Groups coplanar triangles into ordered convex polygon loops for clean face clipping.
