@@ -4,5 +4,6 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+aero-codec = { path = "../../crates/aero-codec" }
 aero-live = { path = "../../crates/aero-live" }
 aero-shader = { path = "../../crates/aero-shader" }

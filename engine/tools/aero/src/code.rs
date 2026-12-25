@@ -1,0 +1,124 @@
+//! Compiles a game's own Rust, `GAME/code/lib.rs`, into a shared object that the running game swaps in.
+use aero_codec::{parse_json, JsonValue};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// The engine's folder, as it was when this tool was built.
+pub fn engine() -> PathBuf {
+    let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    std::env::var_os("AERO_ENGINE").map(PathBuf::from).unwrap_or(own)
+}
+
+pub fn exists(game: &Path) -> bool {
+    game.join("code/lib.rs").is_file()
+}
+
+/// Gives the new file. The loader remembers paths, so each build has its own name.
+pub fn build(game: &Path) -> Result<PathBuf, String> {
+    let source = game.join("code/lib.rs");
+    if !source.is_file() {
+        return Err(format!("no code yet: write {}", source.display()));
+    }
+    let out = game.join(".aero/code");
+    std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    let (script, below) = library()?;
+    let number = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let file = out.join(format!("game-{number}.so"));
+    let mut command = Command::new("rustc");
+    command.args(["--edition=2021", "--crate-type=cdylib", "--crate-name=game", "--error-format=json"]);
+    command.args(["-Copt-level=2", "-Cpanic=abort", "-Ccodegen-units=16", "-Cdebuginfo=0", "-Cstrip=debuginfo"]);
+    command.args(["--cfg", "feature=\"module\"", "--check-cfg", "cfg(feature, values(any()))"]);
+    command.arg(format!("-Cincremental={}", out.join("kept").display()));
+    command.arg("--extern").arg(format!("aero_script={}", script.display()));
+    command.arg(format!("-Ldependency={}", below.display())).arg("-o").arg(&file).arg(&source);
+    let done = command.output().map_err(|e| format!("rustc: {e}"))?;
+    let said = String::from_utf8_lossy(&done.stderr);
+    if !done.status.success() {
+        return Err(mistakes(&said, game));
+    }
+    // Older builds may still be mapped, but their names aren't needed. The last few stay for crashes.
+    let mut old: Vec<PathBuf> = std::fs::read_dir(&out).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    old.retain(|p| p.extension().is_some_and(|e| e == "so"));
+    old.sort();
+    for path in old.iter().rev().skip(4) {
+        let _ = std::fs::remove_file(path);
+    }
+    std::fs::canonicalize(&file).map_err(|e| e.to_string())
+}
+
+/// `aero_script` as a library for rustc. Cargo finds out within a moment that it is up to date.
+fn library() -> Result<(PathBuf, PathBuf), String> {
+    let mut command = Command::new("cargo");
+    command.current_dir(engine()).args(["build", "--offline", "--release", "-p", "aero-script", "--message-format=json"]);
+    let done = command.output().map_err(|e| format!("cargo: {e}"))?;
+    if !done.status.success() {
+        return Err(format!("the engine's own script crate fails:\n{}", String::from_utf8_lossy(&done.stderr)));
+    }
+    for line in String::from_utf8_lossy(&done.stdout).lines().rev() {
+        // Only one line names this file, and quotes can't occur in it.
+        if let Some(at) = line.find("libaero_script").filter(|_| line.contains(".rlib")) {
+            let start = line[..at].rfind('"').map_or(0, |i| i + 1);
+            let end = at + line[at..].find('"').ok_or("cargo's answer is cut off")?;
+            let path = PathBuf::from(&line[start..end]);
+            let below = path.parent().ok_or("no folder")?.join("deps");
+            return Ok((path, below));
+        }
+    }
+    Err("cargo built no aero-script".into())
+}
+
+/// `code/lib.rs:12:9 expected f32, found i32 (mismatched types)`: all that is needed to mend it.
+fn mistakes(said: &str, game: &Path) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut known: Vec<(String, usize)> = Vec::new();
+    let mut count = 0;
+    for line in said.lines() {
+        let Ok(m) = parse_json(line, 64) else { continue };
+        let text = |v: &JsonValue, key: &str| v.get(key).and_then(JsonValue::as_str).unwrap_or("").to_string();
+        if text(&m, "level") != "error" || text(&m, "message").starts_with("aborting due to") {
+            continue;
+        }
+        count += 1;
+        if out.len() >= 12 {
+            continue;
+        }
+        let message = text(&m, "message");
+        let mut one = message.clone();
+        let spans = m.get("spans").and_then(JsonValue::as_array).unwrap_or(&[]);
+        if let Some(s) = spans.iter().find(|s| s.get("is_primary").and_then(JsonValue::as_bool) == Some(true)) {
+            let number = |key: &str| s.get(key).and_then(JsonValue::as_f64).unwrap_or(0.0) as u32;
+            let file = text(s, "file_name");
+            let file = Path::new(&file).strip_prefix(game).map_or(file.clone(), |p| p.display().to_string());
+            let label = text(s, "label");
+            // The same mistake in another place needs only the place.
+            if let Some((_, i)) = known.iter().find(|k| k.0 == message) {
+                out[*i] += &format!("\n  also {}:{}", number("line_start"), number("column_start"));
+                count -= 1;
+                continue;
+            }
+            known.push((message.clone(), out.len()));
+            one = format!("{file}:{}:{} {message}", number("line_start"), number("column_start"));
+            if !label.is_empty() && !message.contains(&label) && !label.contains("not found in") {
+                one += &format!(": {label}");
+            }
+        }
+        for child in m.get("children").and_then(JsonValue::as_array).unwrap_or(&[]) {
+            if text(child, "level") == "help" {
+                let hint = text(child, "message");
+                let spans = child.get("spans").and_then(JsonValue::as_array).unwrap_or(&[]);
+                let new = spans.first().map(|s| text(s, "suggested_replacement")).unwrap_or_default();
+                one += &format!("\n  help: {}{}", hint.lines().next().unwrap_or(""), if new.is_empty() || hint.contains(new.trim()) { String::new() } else { format!(": {}", new.trim()) });
+                break;
+            }
+        }
+        out.push(one);
+    }
+    if out.is_empty() {
+        return said.chars().take(2000).collect();
+    }
+    if count > out.len() {
+        out.push(format!("and {} more", count - out.len()));
+    }
+    format!("the old code stays\n{}", out.join("\n"))
+}
