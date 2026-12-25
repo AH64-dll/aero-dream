@@ -135,11 +135,15 @@ component! {
         detail: f32 = 1.0, 0.1..=8.0;
     }
 
-    /// Articulated humanoid ragdoll spawned from an animated pose and velocity.
+    /// Lets a person fall: bodies for head, torso and limbs carry the bones of its model, from the pose and the speed
+    /// that it has at that moment. A model without bones, or none at all, becomes a jointed doll. The place follows
+    /// the hips, and a `walker` rests until `active` is 0 again.
     pub struct RagdollRig("ragdoll") {
-        /// Set to 1 to activate physics ragdoll from current pose and speed.
+        /// Set it to 1 to fall, and to 0 to get up.
         active: u32 = 0, 0.0..=1.0;
+        /// 1 is a person of 1.84 metres.
         scale: f32 = 1.0, 0.1..=10.0;
+        /// Of the blow that knocks it down, on top of its own.
         velocity: Vec3 = Vec3::ZERO;
         spin: Vec3 = Vec3::ZERO;
         /// Written to 1 once physics bones are active.
@@ -148,8 +152,10 @@ component! {
         asleep: u32 = 0, 0.0..=1.0;
     }
 
-    /// XPBD cloth grid reacting to gravity, wind, and world collisions.
+    /// A flag, a curtain, a cape: hangs in gravity and wind, lies on what is solid, and can tear. It starts at the
+    /// place, to the right and down. The entity's `material` colours it, and its image covers it once.
     pub struct Cloth("cloth") {
+        /// Points next to each other, with `spacing` metres between them.
         cols: u32 = 6, 2.0..=64.0;
         rows: u32 = 6, 2.0..=64.0;
         spacing: f32 = 0.25, 0.02..=5.0;
@@ -164,8 +170,11 @@ component! {
         torn: u32 = 0;
     }
 
-    /// XPBD rope chain reacting to gravity, wind, and world collisions.
+    /// A rope, a chain or a cable. It hangs in gravity and wind, lies on what is solid, and can tear. The entity's
+    /// `material` colours it.
     pub struct Rope("rope") {
+        /// How thick it is, in metres.
+        width: f32 = 0.04, 0.001..=2.0;
         /// End offset relative to `Place.position` on creation.
         end_offset: Vec3 = Vec3::new(0.0, -3.0, 0.0);
         segments: u32 = 8, 1.0..=128.0;

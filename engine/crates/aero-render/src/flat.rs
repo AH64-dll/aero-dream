@@ -1,8 +1,7 @@
 //! Pictures and words, in the world and on the screen. Matches `shaders/render/flat.glsl`.
+use crate::letters::{Letters, Wanted};
 use crate::scene::{Scene, Words};
-use crate::{Eye, Result};
-use aero_draw::{SdfFont, TestSdfFont};
-use aero_gpu::{Format, Gpu, Image, ImageDesc};
+use crate::Eye;
 use aero_math::{Vec2, Vec3, Vec4};
 use aero_world::Entity;
 
@@ -43,11 +42,6 @@ pub struct Tag {
     pub at: Vec2,
 }
 
-pub(crate) struct Letters {
-    font: TestSdfFont,
-    pub image: Image,
-}
-
 /// A loaded picture: its number for shaders, and its size in pixels.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Loaded {
@@ -55,45 +49,40 @@ pub(crate) struct Loaded {
     pub size: [u32; 2],
 }
 
-impl Letters {
-    pub fn new(gpu: &mut Gpu) -> Result<Letters> {
-        let font = TestSdfFont::new(48);
-        let (width, height, pixels) = font.atlas_r8();
-        let image = gpu.image(&ImageDesc { width, height, format: Format::R8, ..Default::default() })?;
-        gpu.now(|c| c.write_image(&image, 0, 0, pixels))?;
-        Ok(Letters { font, image })
-    }
-
-    fn width(&self, line: &str) -> f32 {
-        line.chars().map(|c| self.font.glyph_sdf(c, 1.0).advance).sum()
-    }
-
-    /// Lines of words. `start` is the top left, `right` and `down` are one letter's height long.
-    fn put(&self, out: &mut Vec<Flat>, text: &str, align: f32, start: Vec3, right: Vec3, down: Vec3, base: Flat) -> Patch {
-        let widest = text.lines().map(|l| self.width(l)).fold(0.0, f32::max);
-        let mut rows = 0;
-        for line in text.lines() {
-            let mut x = -align * self.width(line);
-            for letter in line.chars() {
-                let g = self.font.glyph_sdf(letter, 1.0);
-                if g.w > 0.0 {
-                    out.push(Flat {
-                        corner: start + right * (x + g.offset_x) + down * (rows as f32 * 1.25 + g.offset_y),
-                        across: right * g.w,
-                        down: down * g.h,
-                        uv: Vec4::from_array(g.uv),
-                        image: self.image.texture,
-                        how: base.how | LETTER,
-                        ..base
-                    });
-                }
-                x += g.advance;
-            }
-            rows += 1;
+/// Lines of words. `start` is the top left, `right` and `down` are one letter's height long. `base.soft` is the width of
+/// the outline in the same measure.
+#[allow(clippy::too_many_arguments)]
+fn put(
+    letters: &Letters, font: &str, out: &mut Vec<Flat>, text: &str, align: f32, start: Vec3, right: Vec3, down: Vec3, base: Flat,
+) -> Patch {
+    let (mut rows, mut widest) = (0.0, 0.0f32);
+    for text in text.lines() {
+        let line = letters.line(font, text);
+        let x = -align * line.width;
+        for l in &line.letters {
+            out.push(Flat {
+                corner: start + right * (x + l.at[0]) + down * (rows + l.at[1]),
+                across: right * l.size[0],
+                down: down * l.size[1],
+                uv: Vec4::from_array(l.uv),
+                image: l.image,
+                how: base.how | LETTER,
+                // More than this isn't in the page.
+                soft: (base.soft * l.reach).min(0.42),
+                ..base
+            });
         }
-        let across = right * widest;
-        Patch { corner: start - across * align, across, down: down * (rows as f32 * 1.25), how: base.how, ..Default::default() }
+        widest = widest.max(line.width);
+        rows += 1.25;
     }
+    let across = right * widest;
+    Patch { corner: start - across * align, across, down: down * rows, how: base.how, ..Default::default() }
+}
+
+/// All lines that `collect` and `tags` will ask for.
+pub(crate) fn wanted<'a>(scene: &'a Scene, tags: &'a [Tag]) -> Wanted<'a> {
+    let words = scene.words.iter().flat_map(|w| w.text.lines().map(|l| (w.font.as_str(), l)));
+    words.chain(tags.iter().flat_map(|t| t.text.lines().map(|l| ("", l)))).collect()
 }
 
 fn outline(color: Vec4) -> Vec4 {
@@ -161,23 +150,42 @@ pub(crate) fn collect(
             (place.rotation * Vec3::X, place.rotation * Vec3::Y, 0)
         };
         let (across, down) = (right * x, up * -y);
-        let corner = place.position - across * 0.5 - down * 0.5;
         let (columns, rows) = (s.sheet.x.max(1.0).floor(), s.sheet.y.max(1.0).floor());
-        let frame = s.frame % (columns * rows) as u32;
-        let (column, row) = ((frame % columns as u32) as f32, (frame / columns as u32) as f32);
         // Small pictures are pixel art: their pixels stay sharp.
         let sharp = image.size[0] as f32 / columns <= 128.0 && image.size[1] as f32 / rows <= 128.0;
-        out.push(Flat {
-            corner,
-            across,
-            down,
-            image: image.texture,
-            how: how | if sharp { SHARP } else { 0 },
-            soft: 0.0,
-            uv: Vec4::new(column / columns, row / rows, (column + 1.0) / columns, (row + 1.0) / rows),
-            color: s.tint,
-            edge: Vec4::ZERO,
-        });
+        let one_flat = |corner: Vec3, frame: u32| {
+            let frame = frame % (columns * rows) as u32;
+            let (column, row) = ((frame % columns as u32) as f32, (frame / columns as u32) as f32);
+            Flat {
+                corner,
+                across,
+                down,
+                image: image.texture,
+                how: how | if sharp { SHARP } else { 0 },
+                soft: 0.0,
+                uv: Vec4::new(column / columns, row / rows, (column + 1.0) / columns, (row + 1.0) / rows),
+                color: s.tint,
+                edge: Vec4::ZERO,
+            }
+        };
+        if let Some((_, tiles)) = (one.map as usize).checked_sub(1).and_then(|i| scene.maps.get(i)) {
+            // The place is the lower left corner. Tiles that a flat camera can't see are left out.
+            let reach = (eye.camera.flat > 0.0).then(|| eye.camera.flat * (1.0 + wide) + (across.length() + down.length()));
+            for (i, cell) in tiles.cells.iter().enumerate().filter(|c| *c.1 > 0) {
+                let (column, row) = ((i % tiles.width) as f32, (i / tiles.width) as f32);
+                let corner = place.position + across * column - down * (row + 1.0);
+                let away = corner - from;
+                if reach.is_some_and(|r| (away - forward * away.dot(forward)).length_squared() > r * r) {
+                    continue;
+                }
+                out.push(one_flat(corner, *cell as u32 - 1));
+            }
+            let (w, h) = (tiles.width as f32, tiles.height as f32);
+            patches.push((one.entity, Patch { corner: place.position - down * h, across: across * w, down: down * h, how, ..Default::default() }));
+            return;
+        }
+        let corner = place.position - across * 0.5 - down * 0.5;
+        out.push(one_flat(corner, s.frame));
         // What is on the screen is told as words, not as things.
         if how == 0 {
             patches.push((one.entity, Patch { corner, across, down, how, ..Default::default() }));
@@ -186,17 +194,17 @@ pub(crate) fn collect(
     let words = |w: &Words, out: &mut Vec<Flat>, patches: &mut Vec<(Entity, Patch)>| {
         let Some(place) = scene.place(w.entity, part) else { return };
         let l = &w.label;
-        let base = Flat { color: l.color, edge: outline(l.color), soft: 0.12, ..Default::default() };
+        let base = Flat { color: l.color, edge: outline(l.color), soft: 0.035, ..Default::default() };
         let patch = if l.screen != 0 {
             let start = place.position - Vec3::new(0.0, l.size * 0.5, 0.0);
             let base = Flat { how: ON_SCREEN, ..base };
-            letters.put(out, &w.text, l.align, start, Vec3::X * (l.size / wide), Vec3::Y * l.size, base)
+            put(letters, &w.font, out, &w.text, l.align, start, Vec3::X * (l.size / wide), Vec3::Y * l.size, base)
         } else {
             if (place.position - from).dot(forward) < 0.0 && eye.camera.flat == 0.0 {
                 return;
             }
             let (right, down) = (turn * Vec3::X * l.size, turn * Vec3::Y * -l.size);
-            letters.put(out, &w.text, l.align, place.position - down * 0.5, right, down, base)
+            put(letters, &w.font, out, &w.text, l.align, place.position - down * 0.5, right, down, base)
         };
         if l.screen == 0 {
             patches.push((w.entity, patch));
@@ -244,7 +252,7 @@ pub(crate) fn tags(tags: &[Tag], letters: &Letters, out: &mut Vec<Flat>, size: V
     let right = Vec3::X * (height * size.y / size.x);
     let mut taken: Vec<[f32; 4]> = Vec::new();
     for tag in tags {
-        let wide = letters.width(&tag.text) * right.x;
+        let wide = letters.line("", &tag.text).width * right.x;
         let x = tag.at.x.clamp(wide * 0.5, (1.0 - wide * 0.5).max(wide * 0.5));
         let mut y = tag.at.y.clamp(0.0, 1.0 - height * 1.1);
         for _ in 0..12 {
@@ -255,7 +263,7 @@ pub(crate) fn tags(tags: &[Tag], letters: &Letters, out: &mut Vec<Flat>, size: V
             y += height * 1.05;
         }
         taken.push([x - wide * 0.5, y, x + wide * 0.5, y + height]);
-        let base = Flat { color: Vec4::new(1.0, 0.93, 0.4, 1.0), edge: Vec4::new(0.0, 0.0, 0.0, 1.0), soft: 0.2, how: ON_SCREEN, ..Default::default() };
-        letters.put(out, &tag.text, 0.5, Vec3::new(x, y, 0.0), right, Vec3::Y * height, base);
+        let base = Flat { color: Vec4::new(1.0, 0.93, 0.4, 1.0), edge: Vec4::new(0.0, 0.0, 0.0, 1.0), soft: 0.06, how: ON_SCREEN, ..Default::default() };
+        put(letters, "", out, &tag.text, 0.5, Vec3::new(x, y, 0.0), right, Vec3::Y * height, base);
     }
 }

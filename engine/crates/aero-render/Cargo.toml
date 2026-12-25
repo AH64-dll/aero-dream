@@ -18,5 +18,5 @@ aero-assets = { path = "../aero-assets" }
 aero-cluster = { path = "../aero-cluster" }
 aero-jobs = { path = "../aero-jobs" }
 aero-codec = { path = "../aero-codec" }
-aero-draw = { path = "../aero-draw" }
+aero-font = { path = "../aero-font" }
 aero-fx = { path = "../aero-fx" }

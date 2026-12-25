@@ -36,6 +36,8 @@ impl Mechanics {
             .meshes
             .as_mut()
             .and_then(|src| if name.is_empty() { None } else { src.mesh(name) });
+        let has_half = half.x > 0.0 && half.y > 0.0 && half.z > 0.0;
+        let shape_kind = if shape_kind == 0 && !has_half && mesh_opt.is_some_and(|m| m.is_exact) { 6 } else { shape_kind };
         let shape = match shape_kind {
             // Someone who writes sizes down wants them.
             0 if half.x > 0.0 && half.y > 0.0 && half.z > 0.0 => {

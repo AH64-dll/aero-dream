@@ -3,7 +3,7 @@
 use crate::components::{Cloth, RagdollRig, Rope};
 use crate::Mechanics;
 use aero_math::{Quat, Vec3};
-use aero_physics::{PbdSystem, Ragdoll};
+use aero_physics::{DistanceLink, PbdSystem, Ragdoll};
 use aero_script::{row_of, rows, Component, Place};
 use aero_world::{Entity, Value, World};
 
@@ -22,7 +22,41 @@ pub(crate) struct PbdSlot {
     pub seen: u32,
 }
 
+/// Cloth or a rope as it is now.
+pub struct SoftView<'a> {
+    pub entity: Entity,
+    /// In the world. Those of cloth go row by row from its top.
+    pub points: &'a [Vec3],
+    links: &'a [DistanceLink],
+}
+
+impl SoftView<'_> {
+    /// Pairs of points between which something tore.
+    pub fn torn(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.links.iter().filter(|l| l.torn).map(|l| (l.a, l.b))
+    }
+}
+
+impl PbdSlot {
+    fn view(&self) -> SoftView<'_> {
+        SoftView { entity: self.entity, points: &self.sys.positions, links: &self.sys.links }
+    }
+}
+
 impl Mechanics {
+    pub fn cloths(&self) -> impl Iterator<Item = SoftView<'_>> {
+        self.cloth_slots.iter().map(PbdSlot::view)
+    }
+
+    pub fn ropes(&self) -> impl Iterator<Item = SoftView<'_>> {
+        self.rope_slots.iter().map(PbdSlot::view)
+    }
+
+    /// Everybody whose ragdoll is active, and where its bodies are.
+    pub fn ragdolls(&self) -> impl Iterator<Item = (Entity, &[(Vec3, Quat)])> {
+        self.ragdoll_slots.iter().map(|s| (s.entity, s.poses.as_slice()))
+    }
+
     /// Queues an animated pose and optional bone velocities to seed a ragdoll on activation.
     pub fn set_ragdoll_pose(
         &mut self,
@@ -163,6 +197,9 @@ impl Mechanics {
             for (row, cl) in list.iter().enumerate() {
                 let Some(ea) = world.entity(ents[row]) else { continue };
                 let Some(place) = row_of::<Place>(world, ents[row]) else { continue };
+                let count = (cl.cols.clamp(2, 64) * cl.rows.clamp(2, 64)) as usize;
+                // Another number of threads is another piece of cloth.
+                self.cloth_slots.retain(|s| s.entity != ea || s.sys.positions.len() == count);
                 let idx = if let Some(p) = self.cloth_slots.iter().position(|s| s.entity == ea) {
                     self.cloth_slots[p].seen = stamp;
                     p
@@ -212,6 +249,8 @@ impl Mechanics {
             for (row, rp) in list.iter().enumerate() {
                 let Some(ea) = world.entity(ents[row]) else { continue };
                 let Some(place) = row_of::<Place>(world, ents[row]) else { continue };
+                let count = rp.segments.clamp(1, 128) as usize + 1;
+                self.rope_slots.retain(|s| s.entity != ea || s.sys.positions.len() == count);
                 let idx = if let Some(p) = self.rope_slots.iter().position(|s| s.entity == ea) {
                     self.rope_slots[p].seen = stamp;
                     p

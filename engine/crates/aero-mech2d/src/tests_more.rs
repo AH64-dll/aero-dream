@@ -35,6 +35,26 @@ fn tilemap_builds_smooth_chain_without_seam_bumps() {
 }
 
 #[test]
+fn rows_of_letters_are_solid() {
+    let mut w = new_flat_world();
+    let tm = w.spawn(Some("level"));
+    w.add(tm, w.table_number("place").unwrap()).unwrap();
+    w.add(tm, w.table_number(TileMap2D::NAME).unwrap()).unwrap();
+    let rows = |w: &mut World, text: &str| {
+        let text = w.texts.put(text);
+        w.set(tm, TileMap2D::NAME, "rows", &Value::Text(text)).unwrap();
+    };
+    rows(&mut w, "....|....|####");
+    let mut m = Mechanics2D::new();
+    let b = spawn_body(&mut w, 2, 1, Vec3::new(2.0, 2.0, 0.0), Vec3::splat(0.4));
+    for _ in 0..60 { m.step(&mut w, &Pool::new(1), 1.0 / 60.0); }
+    assert!((pos_of(&w, b).y - 1.4).abs() < 0.05, "{:?}", pos_of(&w, b));
+    rows(&mut w, "....|....|#..#");
+    for _ in 0..60 { m.step(&mut w, &Pool::new(1), 1.0 / 60.0); }
+    assert!(pos_of(&w, b).y < 0.0, "it should fall through the gap");
+}
+
+#[test]
 fn tilemap_rebuilds_when_edited() {
     let mut w = new_flat_world();
     let tm = w.spawn(None);

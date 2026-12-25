@@ -11,7 +11,10 @@ bool is_solid(Frame f, uint number, uint triangle, vec2 where) {
     vec3 share = vec3(1.0 - where.x - where.y, where);
     vec2 uv = vec2(0);
     float alpha = m.color.a;
-    for (uint i = 0u; i < 3u; i++) uv += share[i] * mesh.vertices.at[mesh.rays.at[triangle * 3u + i]].uv;
+    for (uint i = 0u; i < 3u; i++) {
+        Vertex v = mesh.vertices.at[mesh.rays.at[triangle * 3u + i]];
+        uv += share[i] * laid(m.flags, instance.rows, v);
+    }
     if (m.image != 0u) alpha *= textureLod(sampler2D(textures[nonuniformEXT(m.image)], samplers[SMOOTH_REPEAT]), uv * m.repeat, 1.0).a;
     return alpha > ((m.flags & THIN) != 0u ? 0.5 : m.cutoff);
 }
@@ -51,12 +54,14 @@ struct Found { vec3 at; vec3 normal; vec3 face; vec3 color; float rough; float m
 Found found(Frame f, Hit hit, vec3 from, vec3 way) {
     Instance instance = f.instances.at[hit.instance];
     Mesh mesh = f.meshes.at[instance.mesh];
+    Material m = f.materials.at[instance.material];
     Vertex v[3];
     vec3 world[3];
     vec4 tone[3];
     for (uint i = 0u; i < 3u; i++) {
         uint corner = mesh.rays.at[hit.triangle * 3u + i];
         v[i] = mesh.vertices.at[corner];
+        v[i].uv = laid(m.flags, instance.rows, v[i]);
         world[i] = place(instance.rows, v[i].position);
         tone[i] = uint64_t(mesh.colors) == 0 ? vec4(1) : unpackUnorm4x8(mesh.colors.at[corner]);
     }
@@ -71,7 +76,6 @@ Found found(Frame f, Hit hit, vec3 from, vec3 way) {
     if (dot(o.face, way) > 0.0) o.face = -o.face;
     if (dot(o.face, normal) < 0.0) normal = -normal;
     o.normal = normal;
-    Material m = f.materials.at[instance.material];
     vec4 color = m.color * (share.x * tone[0] + share.y * tone[1] + share.z * tone[2]);
     vec2 uv = (share.x * v[0].uv + share.y * v[1].uv + share.z * v[2].uv) * m.repeat;
     float level = clamp(2.0 + log2(1.0 + hit.far), 0.0, 6.0);

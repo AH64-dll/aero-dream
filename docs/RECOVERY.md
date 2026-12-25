@@ -52,6 +52,11 @@ the arena, the platformer and the side-scroller through the player role on both 
 apart from streaming. 5,000 falling boxes take 4.9 ms a tick on 6 threads and 4,992 of them sleep after 4 s.
 The interlocked pile takes 22 ms, over the 16.7 ms of a tick.
 
+## Content without files
+
+Shapes, land, materials, tile maps, real fonts, timelines, menus, level parts, music, cloth, ropes and ragdolls are
+connected to components. See [the notes](../engine/notes/content.md) for what is still open there.
+
 ## Gates still requiring evidence
 
 - The compiled Rattle SDK is missing. The internal toolchain archive contains source and cache.

@@ -39,7 +39,8 @@ void main() {
         gl_MeshVerticesEXT[i].gl_Position = matrix * vec4(place(instance.rows, mesh.vertices.at[corner].position), 1);
 #ifdef HOLED
         float alpha = uint64_t(mesh.colors) == 0 ? 1.0 : unpackUnorm4x8(mesh.colors.at[corner]).a;
-        uv_alpha[i] = vec3(mesh.vertices.at[corner].uv, alpha);
+        Vertex v = mesh.vertices.at[corner];
+        uv_alpha[i] = vec3(laid(push.frame.materials.at[instance.material].flags, instance.rows, v), alpha);
 #endif
     }
     for (uint t = i; t < cluster.triangles; t += 64) {

@@ -105,15 +105,25 @@ impl Rig {
     }
 
     fn finish(&self, m: &CookedModelData, pose: &mut Pose) {
+        self.hang(m, pose, &Mat4::IDENTITY, |_| None);
+    }
+
+    /// Works out where everything is again, for a model that stands at `whole`. What `held` knows is where it says,
+    /// and what hangs on that goes with it.
+    pub fn hang(&self, m: &CookedModelData, pose: &mut Pose, whole: &Mat4, held: impl Fn(u32) -> Option<Mat4>) {
         pose.world.clear();
         pose.world.resize(m.nodes().len(), Mat4::IDENTITY);
         for i in &self.order {
             let (i, node) = (*i as usize, &m.nodes()[*i as usize]);
+            if let Some(there) = held(i as u32) {
+                pose.world[i] = there;
+                continue;
+            }
             let local = match m.raw_matrices().get(node.raw_matrix_idx as usize) {
                 Some(raw) => Mat4::from_array(*raw),
                 None => pose.local[i].matrix(),
             };
-            pose.world[i] = if node.parent == NONE_U32 { local } else { pose.world[node.parent as usize] * local };
+            pose.world[i] = if node.parent == NONE_U32 { *whole * local } else { pose.world[node.parent as usize] * local };
         }
     }
 

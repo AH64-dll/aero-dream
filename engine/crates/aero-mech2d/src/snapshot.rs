@@ -311,6 +311,8 @@ pub(crate) fn load_mech2d(m: &mut Mechanics2D, world: &World, data: &[u8]) -> Re
     m.body_slots = body_slots; m.walker_slots = walker_slots;
     m.body_to_entity = body_to_entity; m.shape_cache = shape_cache;
     m.one_way_slots = one_way_slots; m.tile_data = tile_data;
+    // Read once more. As long as they say the same, nothing is built again.
+    m.tile_texts.clear();
     m.tile_slots = tile_slots; m.joint_slots = joint_slots;
     m.kin_moving = kin_moving;
     m.offsets.resolve(world);

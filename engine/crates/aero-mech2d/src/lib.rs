@@ -141,6 +141,8 @@ pub struct Mechanics2D {
     pub(crate) shape_cache: BTreeMap<ShapeKey2D, ShapeId2D>,
     pub(crate) one_way_slots: Vec<OneWaySlot>,
     pub(crate) tile_data: BTreeMap<Entity, tilemap::TileMapData>,
+    /// The texts that some of them were read from.
+    pub(crate) tile_texts: BTreeMap<Entity, tilemap::TileTexts>,
     pub(crate) tile_slots: Vec<tilemap::TileMapSlot>,
     pub(crate) joint_slots: Vec<joints::JointSlot2D>,
     pub(crate) kin_moving: Vec<u32>,
@@ -164,7 +166,7 @@ impl Mechanics2D {
             last_place_ver: u64::MAX, last_body_ver: u64::MAX, last_sky_ver: u64::MAX,
             body_slots: Vec::new(), walker_slots: Vec::new(),
             body_to_entity: Vec::new(), shape_cache: BTreeMap::new(),
-            one_way_slots: Vec::new(), tile_data: BTreeMap::new(),
+            one_way_slots: Vec::new(), tile_data: BTreeMap::new(), tile_texts: BTreeMap::new(),
             tile_slots: Vec::new(), joint_slots: Vec::new(),
             kin_moving: Vec::new(),
         }

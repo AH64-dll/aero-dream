@@ -6,13 +6,15 @@ use aero_jobs::Pool;
 use aero_live::{Ears, Pilot, Seen};
 use aero_math::Vec2;
 use aero_script::abi::{RayAsk, RayHit};
-use aero_script::{Component, Controls};
+use aero_script::{rows, rows_mut, Component, Controls, Look};
 use aero_world::World;
 use std::time::Instant;
 
 /// A part of the engine that works on the world in every tick, such as physics.
 pub trait System {
     fn name(&self) -> &'static str;
+    /// Comes before the scripts of a tick, for those that take something away from them.
+    fn before(&mut self, _world: &mut World, _dt: f32) {}
     fn step(&mut self, world: &mut World, around: &Around);
     /// What it remembers besides the world, so that a loaded game goes on exactly as the saved one did.
     fn save(&self) -> Vec<u8> {
@@ -26,6 +28,10 @@ pub trait System {
     }
     /// What the player heard in this tick, such as `footstep behind`.
     fn heard(&self, _world: &World, _out: &mut Vec<String>) {}
+    /// What went wrong since the last call, for the log. Each thing once, not in every tick.
+    fn troubles(&mut self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// What a system may use besides the world.
@@ -95,7 +101,8 @@ pub struct Game {
     pub pace: Pace,
     /// Seconds that real time is ahead of the game.
     debt: f32,
-    /// What a person does. The app sets it; `pressed` and `released` are worked out here.
+    /// What a person does. The app sets it, and adds to `pressed` what went down since the last tick, so that a tap
+    /// between two ticks isn't lost. What scripts get as `pressed` and `released` is worked out here.
     pub person: Controls,
     held: u32,
     /// What the player's view shows. The app sets it after each picture.
@@ -188,6 +195,8 @@ impl Game {
             return 1.0;
         }
         let Pace::Flow(speed) = self.pace else { return 1.0 };
+        // The game can slow its own time down, on top of what somebody outside chose.
+        let speed = speed * rows::<Look>(&self.world).1.first().map_or(1.0, |look| look.pace);
         // After a long pause the game goes on from where it was, instead of racing to catch up.
         self.debt = (self.debt + seconds.max(0.0) * speed).min(dt * 4.0);
         while self.debt >= dt {
@@ -219,6 +228,7 @@ impl Game {
     pub(crate) fn play(&mut self, controls: Controls) {
         self.give(controls);
         let Game { world, scripts, systems, clock, log, pool, costs, folder, .. } = self;
+        systems.iter_mut().for_each(|s| s.before(world, clock.dt));
         let ray = |ask: &RayAsk| systems.iter().find_map(|s| s.ray(ask));
         folder.scripts_run(true);
         scripts.run(world, *clock, &mut Side { ray: &ray, log });
@@ -232,7 +242,9 @@ impl Game {
             let time = started.elapsed().as_secs_f32() * 1e6;
             *cost = (system.name().to_string(), if cost.1 == 0.0 { time } else { cost.1 * 0.95 + time * 0.05 });
         }
+        calm_down(world);
         world.end_tick();
+        log.extend(systems.iter_mut().flat_map(|s| s.troubles()).map(|t| format!("WARNING {t}")));
         if log.len() > MOST_LOG {
             log.drain(..MOST_LOG / 2);
         }
@@ -243,6 +255,7 @@ impl Game {
         let mut out = self.person;
         // Mouse movement counts once, not again in every tick of a slow frame.
         self.person.look = Vec2::ZERO;
+        out.held |= std::mem::take(&mut self.person.pressed);
         if self.playing.is_some() {
             let speed = self.player_speed();
             let playing = self.playing.as_mut().expect("just looked");
@@ -277,6 +290,8 @@ impl Game {
             controls.held,
             controls.pressed,
             controls.released,
+            controls.pointer.x.to_bits(),
+            controls.pointer.y.to_bits(),
         ];
         let stride = table.stride();
         for to in table.words_mut().chunks_exact_mut(stride) {
@@ -379,5 +394,19 @@ impl Game {
             text += &format!(", new fields in {}", swap.changed.join(" "));
         }
         Ok(text)
+    }
+}
+
+/// How much of the camera's shaking is left after a tick: a full one is over after a second.
+const SHAKE_LEFT: f32 = 0.94;
+
+/// Lets the shaking of the camera die away. It is part of the world, so that a replay shakes in the same way.
+fn calm_down(world: &mut World) {
+    // Asked first, since writing to a table tells everybody that it has changed.
+    if rows::<Look>(world).1.iter().all(|look| look.shake == 0.0) {
+        return;
+    }
+    for look in rows_mut::<Look>(world) {
+        look.shake = if look.shake < 0.02 { 0.0 } else { look.shake * SHAKE_LEFT };
     }
 }

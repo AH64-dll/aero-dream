@@ -5,7 +5,9 @@ use crate::Minds;
 use aero_jobs::Pool;
 use aero_math::{Aabb, Quat, Vec3};
 use aero_nav::{build_single_tile, LinkKind, NavConfig, NavLink, NavTile};
-use aero_script::{row_of, rows, Body, Component, Place};
+use aero_script::{row_of, rows, Body, Component, Model, Place};
+use crate::nav_solid::{Ground, Solid};
+use std::sync::Arc;
 use aero_world::{Entity, World};
 use std::collections::BTreeMap;
 
@@ -53,8 +55,9 @@ pub(crate) struct NavLinkSlot {
     pub seen: u32,
 }
 
-fn body_world_aabb(pos: Vec3, rot: Quat, scale: Vec3, body: &Body) -> Aabb {
+fn body_world_aabb(pos: Vec3, rot: Quat, scale: Vec3, body: &Body, solid: Option<&Solid>) -> Aabb {
     let sc = Vec3::new(scale.x.abs().max(1e-4), scale.y.abs().max(1e-4), scale.z.abs().max(1e-4));
+    let mut middle = Vec3::ZERO;
     let local_half = match body.shape {
         2 => {
             let r = if body.half.x > 0.0 { body.half.x } else { 0.5 };
@@ -69,6 +72,9 @@ fn body_world_aabb(pos: Vec3, rot: Quat, scale: Vec3, body: &Body) -> Aabb {
         _ => {
             let h = if body.half.x > 0.0 && body.half.y > 0.0 && body.half.z > 0.0 {
                 body.half
+            } else if let Some(bounds) = solid.map(|s| s.bounds).filter(|b| b.min.is_finite() && b.max.is_finite()) {
+                middle = (bounds.min + bounds.max) * 0.5 * scale;
+                (bounds.max - bounds.min) * 0.5
             } else {
                 Vec3::splat(0.5)
             };
@@ -87,7 +93,7 @@ fn body_world_aabb(pos: Vec3, rot: Quat, scale: Vec3, body: &Body) -> Aabb {
     ];
     let mut bb = Aabb::EMPTY;
     for c in corners {
-        let wp = pos + rot * c;
+        let wp = pos + rot * (middle + c);
         bb = bb.join(Aabb { min: wp, max: wp });
     }
     bb
@@ -148,12 +154,14 @@ impl Minds {
         let body_ver = world.table(Body::NAME).map(|t| t.version).unwrap_or(0);
         let dirty = !self.nav_initialized
             || place_ver != self.last_nav_place_ver
-            || body_ver != self.last_nav_body_ver;
+            || body_ver != self.last_nav_body_ver
+            || self.lost_grounds;
         if dirty {
             self.refresh_static_boxes_and_dirty_tiles(world);
             self.last_nav_place_ver = place_ver;
             self.last_nav_body_ver = body_ver;
             self.nav_initialized = true;
+            self.lost_grounds = false;
         }
         if self.dirty_tiles.is_empty() || budget == 0 {
             return;
@@ -163,7 +171,7 @@ impl Minds {
         let tile_world = self.nav_cfg.tile_cells as f32 * self.nav_cfg.cell_size;
         let pad = (self.nav_cfg.agent_radius / self.nav_cfg.cell_size).ceil() as f32
             * self.nav_cfg.cell_size + 0.5;
-        let boxes = &self.static_boxes;
+        let (boxes, grounds) = (&self.static_boxes, &self.grounds);
         let cfg = &self.nav_cfg;
 
         // Build batch tiles in parallel via `pool.run`; commit in strictly sorted `(tx, tz)` order.
@@ -185,6 +193,10 @@ impl Minds {
                 areas.clear();
                 for sb in boxes {
                     if sb.max.x < min_x || sb.min.x > max_x || sb.max.z < min_z || sb.min.z > max_z {
+                        continue;
+                    }
+                    if let Some(ground) = grounds.get(&sb.entity) {
+                        ground.put((tx, tz), &mut verts, &mut indices, &mut areas);
                         continue;
                     }
                     push_box_tris(Aabb { min: sb.min, max: sb.max }, &mut verts, &mut indices, &mut areas);
@@ -211,6 +223,9 @@ impl Minds {
 
     fn refresh_static_boxes_and_dirty_tiles(&mut self, world: &World) {
         self.static_boxes.clear();
+        let mut old = std::mem::take(&mut self.grounds);
+        let tile = (self.nav_cfg.tile_cells as f32 * self.nav_cfg.cell_size).max(0.1);
+        let around = self.nav_cfg.agent_radius + self.nav_cfg.cell_size * 2.0 + 0.5;
         let (ents, bodies) = rows::<Body>(world);
         for (r, b) in bodies.iter().enumerate() {
             if b.kind != 0 || b.sensor != 0 { continue; }
@@ -219,7 +234,26 @@ impl Minds {
             let q = if p.rotation.dot(p.rotation) > 1e-8 && p.rotation.x.is_finite() {
                 p.rotation.normalize()
             } else { Quat::IDENTITY };
-            let bb = body_world_aabb(p.position, q, p.scale, b);
+            let has_half = b.half.x > 0.0 && b.half.y > 0.0 && b.half.z > 0.0;
+            // Only those that take their shape from their model have to know it.
+            let shape = if matches!(b.shape, 6) || (!has_half && !matches!(b.shape, 2..=4)) {
+                row_of::<Model>(world, ents[r]).map(|m| world.texts.get(m.shape)).filter(|name| !name.is_empty())
+            } else {
+                None
+            };
+            let solid: Option<Arc<Solid>> = shape.and_then(|name| self.solids.as_mut().and_then(|give| give(name)));
+            let mut bb = body_world_aabb(p.position, q, p.scale, b, solid.as_deref());
+            if let Some(solid) = solid.filter(|s| b.shape == 6 || (b.shape == 0 && s.is_exact)) {
+                let mut key = 0xcbf2_9ce4_8422_2325u64;
+                shape.unwrap_or("").bytes().for_each(|c| mix_u64(&mut key, c as u64));
+                for v in [p.position.x, p.position.y, p.position.z, q.x, q.y, q.z, q.w, p.scale.x, p.scale.y, p.scale.z] {
+                    mix_f32(&mut key, v);
+                }
+                let kept = old.remove(&ents[r]).filter(|g| g.key == key);
+                let ground = kept.unwrap_or_else(|| Ground::new(&solid, key, (p.position, q, p.scale), tile, around));
+                bb = ground.bounds;
+                self.grounds.insert(ents[r], ground);
+            }
             self.static_boxes.push(StaticBox { entity: ents[r], min: bb.min, max: bb.max });
         }
         self.static_boxes.sort_by_key(|s| s.entity);
@@ -231,6 +265,7 @@ impl Minds {
             let tx1 = ((sb.max.x + pad) / tile_world).floor() as i32;
             let tz0 = ((sb.min.z - pad) / tile_world).floor() as i32;
             let tz1 = ((sb.max.z + pad) / tile_world).floor() as i32;
+            let key = self.grounds.get(&sb.entity).map_or(0, |g| g.key);
             if (tx1 - tx0) > 64 || (tz1 - tz0) > 64 {
                 // Clamp gigantic floors to bounded span around origin to avoid OOM tile spam.
                 let (cx0, cx1) = (tx0.max(-16), tx1.min(16));
@@ -240,6 +275,7 @@ impl Minds {
                         let h = next_sigs.entry((tx, tz)).or_insert(0xcbf2_9ce4_8422_2325u64);
                         mix_f32(h, sb.min.x); mix_f32(h, sb.min.y); mix_f32(h, sb.min.z);
                         mix_f32(h, sb.max.x); mix_f32(h, sb.max.y); mix_f32(h, sb.max.z);
+                        if key != 0 { mix_u64(h, key); }
                     }
                 }
                 continue;
@@ -249,6 +285,7 @@ impl Minds {
                     let h = next_sigs.entry((tx, tz)).or_insert(0xcbf2_9ce4_8422_2325u64);
                     mix_f32(h, sb.min.x); mix_f32(h, sb.min.y); mix_f32(h, sb.min.z);
                     mix_f32(h, sb.max.x); mix_f32(h, sb.max.y); mix_f32(h, sb.max.z);
+                    if key != 0 { mix_u64(h, key); }
                 }
             }
         }
@@ -365,7 +402,7 @@ impl Minds {
 
     pub(crate) fn segment_visible(&self, a: Vec3, b: Vec3) -> bool {
         for sb in &self.static_boxes {
-            if sb.blocks_segment(a, b) {
+            if sb.blocks_segment(a, b) && self.grounds.get(&sb.entity).is_none_or(|g| g.blocks(a, b)) {
                 return false;
             }
         }

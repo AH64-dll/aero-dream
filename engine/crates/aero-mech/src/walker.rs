@@ -43,6 +43,10 @@ impl Mechanics {
                 let e_idx = ents[row];
                 let Some(entity) = world.entity(e_idx) else { continue };
                 let Some(prow) = pt.row_of(e_idx) else { continue };
+                // Who has fallen doesn't walk. Its place follows its body until it gets up.
+                if self.ragdoll_slots.iter().any(|s| s.entity == entity) {
+                    continue;
+                }
                 let wb = row * ws;
                 let pb = prow * ps;
                 let radius = clean_f(read_f32_w(ww, wb, wo.radius), 0.35).clamp(0.05, 10.0);

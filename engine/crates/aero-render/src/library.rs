@@ -1,15 +1,19 @@
 //! Every shape that the game uses: built-in ones, ones that code made, and files. Physics, animation and the picture
 //! all take them from here, so that they agree. Files are converted once, loaded in the background, and loaded again
 //! when they are saved.
-use crate::pose::{Pose, Rig};
+use crate::pose::{Playing, Pose, Rig};
+use crate::scene::{in_world, Clips};
 use crate::Result;
-use aero_assets::{cook_shape, AssetState, Assets, CookedModelData, Handle, LoadedAsset, PictureFile};
+use aero_assets::{
+    cook_shape, AssetState, Assets, CookedModelData, CookedNode, Handle, LoadedAsset, PictureFile, NONE_U32,
+};
 use aero_cluster::Shape;
 use aero_jobs::Pool;
 use crate::air_plan::AirPlan;
 use crate::water_plan::WaterPlan;
 use aero_math::{Affine, Mat4, Quat, Vec2, Vec3};
-use aero_world::Entity;
+use aero_script::{row_of, Model, Place};
+use aero_world::{Entity, World};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -34,12 +38,22 @@ struct Known {
     trouble: Option<String>,
 }
 
+/// Makes what is only described, when no file or built-in shape has the name.
+pub trait Maker {
+    /// `None` if the name isn't a description of a shape.
+    fn shape(&self, name: &str) -> Option<Result<Shape>>;
+    /// Colour, normal, surface and glow. `None` if the name isn't a description of a picture. It is asked in every
+    /// frame, and says `Waiting` until they are there.
+    fn image(&self, name: &str) -> Option<[PictureFile; 4]>;
+}
+
 #[derive(Default)]
 struct Inner {
     assets: Option<Assets>,
     known: BTreeMap<String, Known>,
     pictures: BTreeMap<String, [Option<Handle>; 3]>,
     pool: Option<Pool>,
+    maker: Option<Rc<dyn Maker>>,
     broken: BTreeMap<u32, Broken>,
     air: AirPlan,
     water: WaterPlan,
@@ -54,6 +68,23 @@ pub struct Broken {
     pub shape: String,
     before: Vec<(Quat, Vec3)>,
     now: Vec<(Quat, Vec3)>,
+    pub(crate) hold: Option<Rc<Hold>>,
+}
+
+/// Which bones of a model follow its pieces, if the pieces are bodies inside of it: `nodes[i]` is where piece `i` is
+/// times `offsets[i]`. All other bones hang on those.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Hold {
+    pub nodes: Vec<u32>,
+    pub offsets: Vec<Mat4>,
+}
+
+/// Where the pieces of something are after a tick.
+pub struct Moved {
+    pub entity: Entity,
+    pub shape: String,
+    pub pieces: Vec<(Quat, Vec3)>,
+    pub hold: Option<Rc<Hold>>,
 }
 
 impl Broken {
@@ -79,6 +110,11 @@ impl Library {
         library
     }
 
+    /// From now on, names that describe something work everywhere.
+    pub fn set_maker(&self, maker: Rc<dyn Maker>) {
+        self.0.borrow_mut().maker = Some(maker);
+    }
+
     /// Takes in what was loaded since the last call. Gives a number that changes when any model did.
     pub(crate) fn poll(&self) -> u32 {
         let mut inner = self.0.borrow_mut();
@@ -95,13 +131,16 @@ impl Library {
     /// A model under any name that finds it. `None` while it is still being loaded, which `waits` rules out.
     pub fn get(&self, name: &str, waits: bool) -> Result<Option<Rc<Loaded>>> {
         let mut inner = self.0.borrow_mut();
-        let Inner { assets, known, pool, changes, .. } = &mut *inner;
+        let Inner { assets, known, pool, changes, maker, .. } = &mut *inner;
         if !known.contains_key(name) {
-            let new = match (aero_cluster::shapes::make(name), &mut *assets) {
-                (Some(shape), _) => {
+            let described = || maker.as_ref().and_then(|m| m.shape(name));
+            let new = match (aero_cluster::shapes::make(name).map(Ok).or_else(described), &mut *assets) {
+                (Some(Ok(shape)), _) => {
                     let pool = pool.get_or_insert_with(|| Pool::new(1));
                     Known { file: None, model: Some(Rc::new(loaded(&shape, 1, pool)?)), trouble: None }
                 }
+                // Remembered, so that it isn't made in vain in every frame.
+                (Some(Err(why)), _) => Known { file: None, model: None, trouble: Some(why) },
                 (None, Some(assets)) if !name.is_empty() => Known { file: Some(assets.get(name)), model: None, trouble: None },
                 _ => return Err(format!("no shape called '{name}'")),
             };
@@ -143,12 +182,12 @@ impl Library {
     }
 
     /// Everything that is broken now. `follows` says that a tick has passed since the last call.
-    pub fn set_broken(&self, list: impl Iterator<Item = (Entity, String, Vec<(Quat, Vec3)>)>, follows: bool) {
+    pub fn set_broken(&self, list: impl Iterator<Item = Moved>, follows: bool) {
         let mut inner = self.0.borrow_mut();
         let mut old = std::mem::take(&mut inner.broken);
-        inner.broken = list.map(|(entity, shape, now)| {
+        inner.broken = list.map(|Moved { entity, shape, pieces: now, hold }| {
             let last = old.remove(&entity.index).filter(|o| follows && o.entity == entity && o.now.len() == now.len());
-            (entity.index, Broken { entity, shape, before: last.map_or_else(|| now.clone(), |o| o.now), now })
+            (entity.index, Broken { entity, shape, before: last.map_or_else(|| now.clone(), |o| o.now), now, hold })
         }).collect();
     }
 
@@ -186,6 +225,28 @@ impl Library {
         Ok(model.cooked.clips()[clip].duration)
     }
 
+    /// The parts and bones of a thing's model in the world, as its animations have them now: name, parent and place.
+    /// Waits until the model is loaded.
+    pub fn bones(&self, world: &World, entity: Entity) -> Result<Vec<Bone>> {
+        let thing = row_of::<Model>(world, entity.index).ok_or("it has no model")?;
+        let place = row_of::<Place>(world, entity.index).ok_or("it has no place")?;
+        let name = world.texts.get(thing.shape);
+        let model = self.get(name, true)?.ok_or("not loaded")?;
+        let (mut pose, mut other) = (Pose::default(), Pose::default());
+        let clips = Clips::of(world, entity.index, thing.shape);
+        match model.playing(&clips, name, &mut Vec::new()) {
+            Some(playing) => model.rig.evaluate(&model.cooked, playing, &mut pose, &mut other),
+            None => model.rig.rest(&model.cooked, &mut pose),
+        }
+        let whole = in_world(world, place).matrix();
+        let one = |(i, node): (usize, &CookedNode)| Bone {
+            name: model.cooked.string(node.name).to_string(),
+            parent: (node.parent != NONE_U32).then_some(node.parent),
+            place: whole * pose.world[i],
+        };
+        Ok(model.cooked.nodes().iter().enumerate().map(one).collect())
+    }
+
     /// The files of colour, normal, surface and glow of a model's material.
     pub(crate) fn material(&self, name: &str, material: u32) -> [PictureFile; 4] {
         const NONE: [PictureFile; 4] = [PictureFile::None, PictureFile::None, PictureFile::None, PictureFile::None];
@@ -199,6 +260,10 @@ impl Library {
 
     /// The same for one image. Its normal and surface are files next to it with `_normal` and `_orm` in their names.
     pub(crate) fn image(&self, name: &str) -> [PictureFile; 4] {
+        let maker = self.0.borrow().maker.clone();
+        if let Some(made) = maker.and_then(|m| m.image(name)) {
+            return made;
+        }
         let mut out = [PictureFile::None, PictureFile::None, PictureFile::None, PictureFile::None];
         let mut inner = self.0.borrow_mut();
         let Inner { assets, pictures, .. } = &mut *inner;
@@ -224,6 +289,11 @@ impl Library {
     /// The file behind a name, for pictures that aren't compressed.
     pub fn find(&self, name: &str) -> Option<PathBuf> {
         self.0.borrow().assets.as_ref()?.path(name)
+    }
+
+    /// The fonts in the game's folder.
+    pub(crate) fn fonts(&self) -> Vec<PathBuf> {
+        self.0.borrow().assets.as_ref().map_or(Vec::new(), |a| a.files(&[".ttf", ".otf"]))
     }
 }
 
@@ -264,7 +334,32 @@ fn loaded(shape: &Shape, version: u32, pool: &Pool) -> Result<Loaded> {
     Ok(Loaded { cooked, rig, version })
 }
 
+/// See `Library::bones`.
+#[derive(Clone, Debug)]
+pub struct Bone {
+    pub name: String,
+    pub parent: Option<u32>,
+    pub place: Mat4,
+}
+
 impl Loaded {
+    /// The numbers of the clips that should play. What the model doesn't have is added to `troubles`.
+    pub(crate) fn playing(&self, clips: &Clips, name: &str, troubles: &mut Vec<String>) -> Option<Playing> {
+        let mut clip_of = |clip: &str| {
+            let found = self.clip(clip);
+            if found.is_none() {
+                troubles.push(self.no_clip(name, clip));
+            }
+            found
+        };
+        let (clip, time) = clips.animation.as_ref()?;
+        if let Some(request) = &clips.pending {
+            clip_of(request);
+        }
+        let before = clips.outgoing.as_ref().and_then(|(clip, time, done)| Some((clip_of(clip)?, *time, *done)));
+        Some(Playing { clip: clip_of(clip)?, time: *time, before })
+    }
+
     /// By its name, or by one that differs only in spaces, lines and capitals, or by its number.
     pub(crate) fn clip(&self, name: &str) -> Option<usize> {
         let clips = self.cooked.clips();

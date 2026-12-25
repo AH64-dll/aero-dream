@@ -4,13 +4,22 @@ use aero_math::{Aabb, Vec4};
 use aero_mech::{SolidKind, SolidNear, Mechanics, MeshData, MeshSource, Pattern};
 use aero_mech2d::{is_flat_world, Mechanics2D};
 use aero_minds::Minds;
-use aero_render::{Library, Shape, Solid, WaterGridRef};
+use aero_render::{Library, Moved, Shape, Solid, WaterGridRef};
+use crate::limp::Limp;
+use crate::soft::Soft;
 use aero_script::abi::{RayAsk, RayHit};
 use aero_script::{row_of, rows, Place, Smoke};
+use aero_world::bytes::{put, Reader};
 use aero_world::World;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 type Result<T> = crate::Result<T>;
+
+/// Only descriptions have spaces and no end of a file name.
+fn is_exact(name: &str) -> bool {
+    name.contains(' ') && ![".glb", ".gltf", ".obj"].iter().any(|end| name.ends_with(end))
+}
 
 /// The triangles that things look like, for bodies that take their shape from them.
 struct Shapes {
@@ -26,7 +35,8 @@ impl MeshSource for Shapes {
             Some((Aabb::of(&shape.positions), shape))
         });
         let (bounds, shape) = kept.as_ref()?;
-        Some(MeshData { bounds: *bounds, vertices: &shape.positions, indices: &shape.triangles })
+        let is_exact = is_exact(name);
+        Some(MeshData { bounds: *bounds, vertices: &shape.positions, indices: &shape.triangles, is_exact })
     }
 }
 
@@ -35,11 +45,14 @@ pub(crate) struct Physics {
     mechanics: Mechanics,
     is_on: bool,
     library: Library,
+    soft: Soft,
+    limp: Limp,
 }
 
 impl Physics {
     pub fn new(library: Library) -> Physics {
-        let mut out = Physics { mechanics: Mechanics::new(), is_on: false, library };
+        let mut out =
+            Physics { mechanics: Mechanics::new(), is_on: false, library, soft: Soft::default(), limp: Limp::default() };
         out.clear();
         out
     }
@@ -47,13 +60,15 @@ impl Physics {
     fn clear(&mut self) {
         let shapes = Shapes { library: self.library.clone(), known: BTreeMap::new() };
         self.mechanics = Mechanics::with_meshes(Box::new(shapes));
-        self.show_broken(false);
+        self.soft.clear();
+        self.limp = Limp::default();
+        self.library.set_broken(std::iter::empty(), false);
         self.library.air(|air| air.clear());
         self.library.water(|water| water.clear());
     }
 
-    /// Hands what is broken to the renderer.
-    fn show_broken(&self, follows: bool) {
+    /// Hands everything to the renderer whose parts move by themselves: what is broken, hangs, or fell.
+    fn show_moved(&mut self, world: &World, follows: bool) {
         // Made when the thing appears, not in the moment when it breaks.
         for pattern in self.mechanics.patterns() {
             let name = broken_name(pattern);
@@ -63,7 +78,11 @@ impl Physics {
                 }
             }
         }
-        self.library.set_broken(self.mechanics.rubble().into_iter().map(|r| (r.entity, broken_name(r.pattern), r.cells)), follows);
+        let broken = self.mechanics.rubble().into_iter();
+        let broken = broken.map(|r| Moved { entity: r.entity, shape: broken_name(r.pattern), pieces: r.cells, hold: None });
+        let soft = self.soft.show(world, &self.mechanics, &self.library);
+        let limp = self.limp.show(world, &self.mechanics, &self.library);
+        self.library.set_broken(broken.chain(soft).chain(limp), follows);
     }
 
     /// Tells the smoke what happened in this tick. Without physics it flows too, but through everything.
@@ -151,15 +170,21 @@ impl System for Physics {
     fn step(&mut self, world: &mut World, around: &Around) {
         self.is_on = !is_flat_world(world);
         if self.is_on {
+            self.limp.begin(world, &mut self.mechanics, &self.library);
             self.mechanics.step(world, around.pool, around.dt);
-            self.show_broken(true);
+            self.show_moved(world, true);
         }
         self.show_air(world, around.dt);
         self.show_water(world, around.dt, true);
     }
 
     fn save(&self) -> Vec<u8> {
-        self.mechanics.save()
+        let mechanics = self.mechanics.save();
+        let mut out = Vec::with_capacity(mechanics.len() + 16);
+        put(&mut out, mechanics.len() as u32);
+        out.extend(mechanics);
+        out.extend(self.limp.save());
+        out
     }
 
     fn load(&mut self, world: &World, bytes: &[u8]) -> Result<()> {
@@ -168,8 +193,14 @@ impl System for Physics {
             return Ok(());
         }
         self.is_on = !is_flat_world(world);
-        self.mechanics.load(world, bytes)?;
-        self.show_broken(false);
+        let mut r = Reader::new(bytes);
+        let count = r.u32()? as usize;
+        let mechanics = r.take(count)?;
+        let limp = Limp::load(&bytes[4 + count..])?;
+        self.mechanics.load(world, mechanics)?;
+        self.limp = limp;
+        self.soft.clear();
+        self.show_moved(world, false);
         self.library.air(|air| air.clear());
         self.show_water(world, 1.0 / 60.0, false);
         Ok(())
@@ -214,8 +245,27 @@ impl System for Physics2D {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct Creatures(Minds);
+pub(crate) struct Creatures(Minds, Library);
+
+impl Creatures {
+    /// They walk on what things look like, as physics has it.
+    pub fn new(library: Library) -> Creatures {
+        let (shapes, mut known) = (library.clone(), BTreeMap::<String, Option<Arc<aero_minds::Solid>>>::new());
+        let mut minds = Minds::new();
+        minds.solids = Some(Box::new(move |name| {
+            if let Some(solid) = known.get(name) {
+                return solid.clone();
+            }
+            let solid = shapes.shape(name).ok().map(|s| {
+                let bounds = Aabb::of(&s.positions);
+                Arc::new(aero_minds::Solid { bounds, positions: s.positions, triangles: s.triangles, is_exact: is_exact(name) })
+            });
+            known.insert(name.into(), solid.clone());
+            solid
+        }));
+        Creatures(minds, library)
+    }
+}
 
 impl System for Creatures {
     fn name(&self) -> &'static str {
@@ -240,7 +290,7 @@ impl System for Creatures {
 
     fn load(&mut self, world: &World, bytes: &[u8]) -> Result<()> {
         if bytes.is_empty() {
-            self.0 = Minds::new();
+            *self = Creatures::new(self.1.clone());
             return Ok(());
         }
         self.0.load(world, bytes)

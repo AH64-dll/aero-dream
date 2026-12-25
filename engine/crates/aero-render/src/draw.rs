@@ -5,11 +5,12 @@ use crate::rays::Rays;
 use crate::camera::{cascades, jitter, view, Eye, CASCADES};
 use crate::data::*;
 use crate::effects::Effects;
-use crate::flat::{collect, Flat, Flats, Letters, Loaded, Patch, Run, Tag};
+use crate::flat::{collect, Flat, Flats, Loaded, Patch, Run, Tag};
+use crate::letters::Letters;
 use crate::bend::Bends;
 use crate::library::Library;
 use crate::mesh::Stock;
-use crate::pose::{Playing, Pose};
+use crate::pose::Pose;
 use crate::scene::{fog, Scene};
 use crate::textures::Textures;
 use crate::{Result, Targets};
@@ -22,7 +23,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const COMPUTE: [&str; 34] = [
+const COMPUTE: [&str; 35] = [
     "render/air_wall.comp",
     "render/air_turns.comp",
     "render/air_move.comp",
@@ -52,6 +53,7 @@ const COMPUTE: [&str; 34] = [
     "render/dark.comp",
     "render/light.comp",
     "render/steady.comp",
+    "render/lens.comp",
     "render/bloom.comp",
     "render/finish.comp",
     "render/meter.comp",
@@ -177,7 +179,7 @@ impl Renderer {
         self.effects.destroy(gpu);
         self.airs.destroy(gpu);
         self.waters.destroy(gpu);
-        gpu.destroy_image(&self.letters.image);
+        self.letters.destroy(gpu);
         gpu.destroy_image(&self.white);
         self.rays.destroy(gpu);
         gpu.destroy_image(&self.sky);
@@ -211,7 +213,7 @@ impl Renderer {
             gpu.image(&ImageDesc { width: 4096, height: 4096, format: Format::Depth, target: true, ..Default::default() })?;
         let white = gpu.image(&ImageDesc { width: 1, height: 1, ..Default::default() })?;
         gpu.now(|c| c.write_image(&white, 0, 0, &[255; 4]))?;
-        let (letters, effects) = (Letters::new(gpu)?, Effects::new(gpu)?);
+        let (letters, effects) = (Letters::default(), Effects::new(gpu)?);
         let has_mesh_shader = gpu.has_mesh_shader;
         Ok(Renderer { rays: Rays::default(), cells: Cells::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), letters, white, effects, airs: Default::default(), waters: Default::default(), has_effects: false, has_mesh_shader, library: Default::default(), waits: true, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), bends: Default::default(), poses: Default::default(), book, lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
     }
@@ -344,39 +346,35 @@ impl Renderer {
         let mut first_mesh: BTreeMap<u32, u32> = BTreeMap::new();
         let mut known: BTreeMap<(u32, u32, u32), u32> = BTreeMap::new();
         for item in &scene.items {
-            let broken = self.library.with_broken(item.entity, |b| (b.shape.clone(), b.pieces(part).collect::<Vec<_>>()));
-            let broken = broken.filter(|b| self.stocks.contains_key(&b.0));
+            let moved = |b: &crate::library::Broken| (b.shape.clone(), b.pieces(part).collect::<Vec<_>>(), b.hold.clone());
+            let broken = self.library.with_broken(item.entity, moved).filter(|b| self.stocks.contains_key(&b.0));
+            // Bodies carry the bones of its own model.
+            let hold = broken.as_ref().and_then(|b| b.2.clone());
             let name = broken.as_ref().map_or(&scene.shapes[item.shape as usize], |b| &b.0);
             let Some(place) = scene.place(item.entity, part) else { continue };
             let Some(stock) = self.stocks.get(name) else { continue };
             let model = stock.model.clone();
             // Broken things have only parts that bend, which don't use it.
-            let first = if broken.is_some() { 0 } else { *first_mesh.entry(item.shape).or_insert_with(|| {
+            let first = if broken.is_some() && hold.is_none() { 0 } else { *first_mesh.entry(item.shape).or_insert_with(|| {
                 meshes.extend(stock.meshes.iter().map(|m| m.data));
                 (meshes.len() - stock.meshes.len()) as u32
             }) };
             // Simple things don't need a pose.
-            let playing = item.animation.as_ref().and_then(|(clip, time)| {
-                let mut clip_of = |name: &str| {
-                    let clip = model.clip(name);
-                    if clip.is_none() {
-                        self.troubles.push(model.no_clip(&scene.shapes[item.shape as usize], name));
-                    }
-                    clip
-                };
-                if let Some(request) = &item.pending {
-                    clip_of(request);
-                }
-                let before = item.outgoing.as_ref().and_then(|(name, time, done)| Some((clip_of(name)?, *time, *done)));
-                Some(Playing { clip: clip_of(clip)?, time: *time, before })
-            });
+            let playing = model.playing(&item.clips, &scene.shapes[item.shape as usize], &mut self.troubles);
             let [pose, other] = &mut self.poses;
             match playing {
                 Some(playing) => model.rig.evaluate(&model.cooked, playing, pose, other),
                 None => model.rig.rest(&model.cooked, pose),
             }
             let mut entity = place.matrix();
-            if let Some((_, pieces)) = &broken {
+            if let (Some((_, pieces, _)), Some(hold)) = (&broken, &hold) {
+                let held = |node: u32| {
+                    let i = hold.nodes.iter().position(|n| *n == node)?;
+                    Some(*pieces.get(i)? * hold.offsets[i])
+                };
+                model.rig.hang(&model.cooked, &mut self.poses[0], &entity, held);
+                entity = Mat4::IDENTITY;
+            } else if let Some((_, pieces, _)) = &broken {
                 // Each piece has its own place in the world.
                 entity = Mat4::IDENTITY;
                 self.poses[0].world.iter_mut().skip(1).zip(pieces).for_each(|(to, from)| *to = *from);
@@ -387,7 +385,7 @@ impl Renderer {
             }
             let (generation, old_first, old_count) = targets.moved[index];
             let count = stock.meshes.len() as u32;
-            let was_there = generation == item.entity.generation && targets.frames > 0 && old_count == count && broken.is_none();
+            let was_there = generation == item.entity.generation && targets.frames > 0 && old_count == count && (broken.is_none() || hold.is_some());
             targets.moved[index] = (item.entity.generation, rows_now.len() as u32, count);
             for number in 0..count {
                 let stock = &self.stocks[name];
@@ -471,6 +469,9 @@ impl Renderer {
         self.has_effects = !scene.effects.is_empty() || has_splashes;
         let shown = if is_topped { targets.topped.texture } else { next.texture };
         let look = &scene.look;
+        let lens = lens(eye, look, output, [shown, targets.lens.storage]);
+        // What the last passes read.
+        let last_image = if lens.is_some() { targets.lens.texture } else { shown };
         let frame = FrameData {
             matrix,
             inverse_matrix: matrix.inverse(),
@@ -518,7 +519,7 @@ impl Renderer {
                 bloom: targets.bloom.texture,
                 dark: targets.dark.texture,
                 glow: targets.glow.texture,
-                resolved: shown,
+                resolved: last_image,
                 noise: 0,
             },
             look: LookData {
@@ -652,9 +653,14 @@ impl Renderer {
         }
 
         let get = |name: &str| self.book.get(name);
+        if let Some(push) = lens {
+            let blur = get("render/lens.comp")?;
+            c.zone("lens", |c| c.dispatch(&blur, &LensPush { frame, ..push }, full));
+            c.barrier(from, to);
+        }
         let (bloom, bloom_size) = (get("render/bloom.comp")?, targets.bloom.size());
         c.zone("bloom", |c| {
-            let push = Level { from: shown, level: 0, to: targets.bloom.storage, size: bloom_size, wraps: 0, limit: 6e4 };
+            let push = Level { from: last_image, level: 0, to: targets.bloom.storage, size: bloom_size, wraps: 0, limit: 6e4 };
             c.dispatch(&half, &push, groups(bloom_size));
             smaller(c, &half, &targets.bloom, false, 6e4);
             for level in (0..targets.bloom.desc.mips - 1).rev() {
@@ -700,6 +706,9 @@ impl Renderer {
             });
         }
         let size = Vec2::new(targets.output_size[0] as f32, targets.output_size[1] as f32);
+        let wanted = crate::flat::wanted(scene, &self.tags);
+        let missing = self.letters.prepare(c, &wanted, &self.library, self.waits)?;
+        self.troubles.extend(missing);
         self.flats = collect(scene, &self.letters, &images, &effects, eye, part, size.x / size.y);
         crate::flat::tags(&self.tags, &self.letters, &mut self.flats.all, size);
         self.flat_list = c.data(&self.flats.all)?;
@@ -838,6 +847,18 @@ impl Renderer {
         }
         Ok(())
     }
+}
+
+/// What lens and shutter do to a picture, or `None` if everything stays sharp. The frame's address comes later.
+fn lens(eye: &Eye, look: &aero_script::Look, output: Vec2, [from, to]: [u32; 2]) -> Option<LensPush> {
+    let camera = &eye.camera;
+    // Without perspective there is no distance that could be out of focus.
+    let has_focus = camera.focus > 0.0 && camera.lens > 0.0 && camera.flat == 0.0;
+    if !has_focus && look.motion_blur <= 0.0 {
+        return None;
+    }
+    let (focus, wide) = if has_focus { (1.0 / camera.focus, 0.5 * camera.lens * eye.detail(output)) } else { (0.0, 0.0) };
+    Some(LensPush { frame: 0, from, to, focus, wide, shutter: look.motion_blur })
 }
 
 /// Fills the smaller levels of an image from its first.

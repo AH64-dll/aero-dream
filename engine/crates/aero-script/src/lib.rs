@@ -27,12 +27,14 @@ pub mod abi;
 pub mod components;
 mod declare;
 mod game;
+mod tiles;
 
 pub use aero_math::*;
 pub use aero_world::{Entity, Event, Field, Kind, Schema, Text, Value};
 pub use components::*;
-pub use declare::{row_of, rows, Component, IsField};
+pub use declare::{row_of, rows, rows_mut, Component, IsField};
 pub use game::{Each, Game, Mut, Spawned};
+pub use tiles::Tiles;
 
 /// Used by the macros.
 #[doc(hidden)]

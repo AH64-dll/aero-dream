@@ -65,7 +65,7 @@ struct Material {
     uint flags;
     uint pad;
 };
-const uint GRID = 1, HOLES = 2, THIN = 4;
+const uint GRID = 1, HOLES = 2, THIN = 4, METRES = 8;
 
 struct Light {
     vec3 position;
@@ -213,6 +213,17 @@ vec3 unfold(uint packed) {
     v.x += v.x >= 0.0 ? -t : t;
     v.y += v.y >= 0.0 ? -t : t;
     return normalize(v);
+}
+
+// Where a vertex is on a picture. Flat built-in shapes count in metres, however large they are made.
+vec2 laid(uint flags, vec4 rows[3], Vertex v) {
+    if ((flags & METRES) == 0u) return v.uv;
+    vec3 size = vec3(length(vec3(rows[0].x, rows[1].x, rows[2].x)), length(vec3(rows[0].y, rows[1].y, rows[2].y)),
+        length(vec3(rows[0].z, rows[1].z, rows[2].z)));
+    vec3 p = v.position * size, n = unfold(v.normal), side = abs(n);
+    if (side.y >= max(side.x, side.z) - 0.01) return vec2(p.x, n.y > 0.0 ? p.z : -p.z) + 0.5;
+    if (side.x > side.z) return vec2(n.x > 0.0 ? -p.z : p.z, -p.y) + 0.5;
+    return vec2(n.z > 0.0 ? p.x : -p.x, -p.y) + 0.5;
 }
 
 // Middle grey, but nights stay darker than days.

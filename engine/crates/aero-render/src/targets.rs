@@ -26,6 +26,8 @@ pub struct Targets {
     pub topped: Image,
     /// How far everything is, for those on top.
     pub topped_depth: Image,
+    /// The same with what lens and shutter blur.
+    pub lens: Image,
     pub bloom: Image,
     /// The picture, ready to be shown.
     pub output: Image,
@@ -87,6 +89,7 @@ impl Targets {
         ];
         let topped = gpu.image(&ImageDesc { format: Format::Rgba16f, target: true, ..full })?;
         let topped_depth = gpu.image(&ImageDesc { format: Format::R32f, ..full })?;
+        let lens = gpu.image(&ImageDesc { format: Format::Rgba16f, ..full })?;
         let small = output_size.map(|n| n.div_ceil(2));
         let bloom = gpu.image(&ImageDesc {
             width: small[0],
@@ -122,6 +125,7 @@ impl Targets {
             steady,
             topped,
             topped_depth,
+            lens,
             bloom,
             output,
             meter,
@@ -153,7 +157,7 @@ impl Targets {
         self.probes.destroy(gpu);
         for image in [
             self.visible, self.depth, self.pyramid, self.color, self.normal, self.motion, self.glow, self.dark,
-            self.light, self.air, a, b, self.topped, self.topped_depth, self.bloom, self.output,
+            self.light, self.air, a, b, self.topped, self.topped_depth, self.lens, self.bloom, self.output,
         ] {
             gpu.destroy_image(&image);
         }

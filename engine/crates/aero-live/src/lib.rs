@@ -17,7 +17,8 @@ mod words;
 
 pub use desk::{Call, Desk, Reply, Role};
 pub use find::where_is;
-pub use words::ticks;
+pub use edit::build;
+pub use words::{commands, ticks, words};
 pub use play::{Ears, Ended, Pilot, Seen};
 pub use server::{ask, connect, Server, Stream};
 

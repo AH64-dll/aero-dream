@@ -23,6 +23,7 @@ dependencies = [
 name = "aero-app"
 version = "0.1.0"
 dependencies = [
+ "aero-assets",
  "aero-codec",
  "aero-game",
  "aero-gpu",
@@ -33,10 +34,13 @@ dependencies = [
  "aero-mech",
  "aero-mech2d",
  "aero-minds",
+ "aero-paint",
  "aero-render",
  "aero-script",
+ "aero-shape",
  "aero-sound",
  "aero-speaker",
+ "aero-terrain",
  "aero-window",
  "aero-world",
 ]
@@ -241,7 +245,7 @@ dependencies = [
  "aero-assets",
  "aero-cluster",
  "aero-codec",
- "aero-draw",
+ "aero-font",
  "aero-fx",
  "aero-gpu",
  "aero-jobs",

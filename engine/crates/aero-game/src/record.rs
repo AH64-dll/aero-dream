@@ -35,36 +35,40 @@ impl Recording {
 
     pub fn save(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        put_words(&mut out, &[MAGIC, 1, self.end as u32, (self.end >> 32) as u32, self.start.len() as u32]);
+        put_words(&mut out, &[MAGIC, 2, self.end as u32, (self.end >> 32) as u32, self.start.len() as u32]);
         out.extend_from_slice(&self.start);
         put(&mut out, self.inputs.len() as u32);
         for (c, count) in &self.inputs {
             let (walk, look) = (c.walk, c.look);
             let floats = [walk.x, walk.y, look.x, look.y].map(f32::to_bits);
             put_words(&mut out, &floats);
-            put_words(&mut out, &[c.held, c.pressed, c.released, *count]);
+            put_words(&mut out, &[c.held, c.pressed, c.released, c.pointer.x.to_bits(), c.pointer.y.to_bits(), *count]);
         }
         out
     }
 
     pub fn load(bytes: &[u8]) -> Result<Recording> {
         let mut r = Reader::new(bytes);
-        if r.u32()? != MAGIC || r.u32()? != 1 {
+        if r.u32()? != MAGIC {
             return Err("this isn't a recording".into());
+        }
+        if r.u32()? != 2 {
+            return Err("the recording is from another version of the engine".into());
         }
         let end = r.u64()?;
         let length = r.u32()? as usize;
         let start = r.take(length)?.to_vec();
         let mut inputs = Vec::new();
-        for _ in 0..r.count(32)? {
-            let w = r.words(8)?;
+        for _ in 0..r.count(40)? {
+            let w = r.words(10)?;
             let f = |i: usize| f32::from_bits(w[i]);
             let mut c = Controls { held: w[4], pressed: w[5], released: w[6], ..Controls::default() };
             (c.walk.x, c.walk.y, c.look.x, c.look.y) = (f(0), f(1), f(2), f(3));
-            if ![c.walk.x, c.walk.y, c.look.x, c.look.y].iter().all(|v| v.is_finite()) {
+            (c.pointer.x, c.pointer.y) = (f(7), f(8));
+            if ![c.walk.x, c.walk.y, c.look.x, c.look.y, c.pointer.x, c.pointer.y].iter().all(|v| v.is_finite()) {
                 return Err("the recording holds broken numbers".into());
             }
-            inputs.push((c, w[7]));
+            inputs.push((c, w[9]));
         }
         Ok(Recording { start, inputs, end })
     }

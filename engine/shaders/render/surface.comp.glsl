@@ -26,6 +26,7 @@ void main() {
     Mesh mesh = f.meshes.at[instance.mesh];
     Cluster cluster = mesh.clusters.at[owner.y >> 7];
     uint three = mesh.triangles.at[cluster.first_triangle + (owner.y & 127u)];
+    Material m = f.materials.at[instance.material];
     Vertex v[3];
     uint corner[3];
     vec3 world[3];
@@ -33,6 +34,7 @@ void main() {
     for (int i = 0; i < 3; i++) {
         corner[i] = mesh.corners.at[cluster.first_vertex + ((three >> (8 * i)) & 255u)];
         v[i] = mesh.vertices.at[corner[i]];
+        v[i].uv = laid(m.flags, instance.rows, v[i]);
         world[i] = place(instance.rows, v[i].position);
         clip[i] = f.matrix * vec4(world[i], 1);
     }
@@ -70,7 +72,6 @@ void main() {
     vec3 face = cross(world[1] - world[0], world[2] - world[0]);
     if (dot(face, to_eye) < 0.0 && dot(normal, to_eye) < 0.0) normal = -normal;
 
-    Material m = f.materials.at[instance.material];
     vec4 color = m.color;
     if (uint64_t(mesh.colors) != 0) {
         for (int i = 0; i < 3; i++) tone[i] = unpackUnorm4x8(mesh.colors.at[corner[i]]);

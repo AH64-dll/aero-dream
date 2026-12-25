@@ -1,4 +1,4 @@
-//! Background thread managing `aero-run`, the live-link Unix socket, polling, and image decoding.
+//! Background thread managing `aero-run`, the live link, polling, and image decoding.
 
 use crate::model::assets::AssetEntry;
 use crate::model::commands::AssetKind;
@@ -8,7 +8,6 @@ use crate::model::parse::{
 };
 use std::collections::BTreeSet;
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -442,7 +441,7 @@ fn handle_req(w: &mut Worker, req: LinkReq, tx: &Sender<LinkEvent>, wake: &dyn F
 
 /// Framed request matching `aero_live::ask` with socket timeouts so a hung game can't freeze us.
 pub fn ask_timeout(path: &str, who: &str, role: &str, commands: &str, timeout_ms: u64) -> Result<String, String> {
-    let mut stream = UnixStream::connect(path).map_err(|_| format!("no game at {path}"))?;
+    let mut stream = aero_live::connect(path)?;
     let dur = Some(Duration::from_millis(timeout_ms));
     let _ = stream.set_read_timeout(dur);
     let _ = stream.set_write_timeout(dur);
@@ -463,7 +462,7 @@ pub fn ask_timeout(path: &str, who: &str, role: &str, commands: &str, timeout_ms
     Ok(String::from_utf8_lossy(&buf).to_string())
 }
 
-fn read_exact_retry(stream: &mut UnixStream, mut out: &mut [u8]) -> std::io::Result<()> {
+fn read_exact_retry(stream: &mut aero_live::Stream, mut out: &mut [u8]) -> std::io::Result<()> {
     while !out.is_empty() {
         match stream.read(out) {
             Ok(0) => return Err(std::io::Error::new(ErrorKind::UnexpectedEof, "game closed link")),
@@ -544,7 +543,7 @@ fn downsample(w: u32, h: u32, src: &[u8], max_dim: u32) -> (u32, u32, Vec<u8>) {
 fn locate_aero_run() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let near = dir.join("aero-run");
+            let near = dir.join(format!("aero-run{}", std::env::consts::EXE_SUFFIX));
             if near.is_file() { return Some(near); }
         }
     }
@@ -556,7 +555,7 @@ fn locate_aero_run() -> Option<PathBuf> {
         "target/release/aero-run",
         "target/debug/aero-run",
     ] {
-        let p = PathBuf::from(rel);
+        let p = PathBuf::from(format!("{rel}{}", std::env::consts::EXE_SUFFIX));
         if p.is_file() { return Some(p); }
     }
     None

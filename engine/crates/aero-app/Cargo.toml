@@ -14,6 +14,10 @@ aero-script = { path = "../aero-script" }
 aero-live = { path = "../aero-live" }
 aero-host = { path = "../aero-host" }
 aero-game = { path = "../aero-game" }
+aero-assets = { path = "../aero-assets" }
+aero-shape = { path = "../aero-shape" }
+aero-terrain = { path = "../aero-terrain" }
+aero-paint = { path = "../aero-paint" }
 aero-codec = { path = "../aero-codec" }
 aero-gpu = { path = "../aero-gpu" }
 aero-render = { path = "../aero-render" }

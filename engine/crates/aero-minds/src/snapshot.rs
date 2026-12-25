@@ -416,6 +416,7 @@ pub(crate) fn load_minds(m: &mut Minds, world: &World, data: &[u8]) -> Result<()
     m.rebuilt_tiles_total = rebuilt_tiles_total;
     m.ev_sees = ev_sees; m.ev_loses = ev_loses; m.ev_hears = ev_hears;
     m.ev_arrived = ev_arrived; m.ev_stuck = ev_stuck;
+    m.lost_grounds = true;
     m.static_boxes = static_boxes; m.tile_sigs = tile_sigs; m.dirty_tiles = dirty_tiles;
     m.link_slots = link_slots; m.goal_slots = goal_slots;
     m.eye_slots = eye_slots; m.ear_slots = ear_slots;

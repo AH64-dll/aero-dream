@@ -110,7 +110,8 @@ impl DynamicSdfFont {
             page_w: pw,
             page_h: ph,
             cell: c,
-            px_range: 4.0,
+            // As much as the margin around a letter has room for, so that outlines can be wide.
+            px_range: 8.0,
             max_pages: max_pages.max(1),
             pages: vec![AtlasPage::new(pw, ph)],
             glyphs: BTreeMap::new(),
@@ -232,13 +233,21 @@ impl DynamicSdfFont {
         for run in runs {
             let run_chars = &chars[run.start..run.end];
             let run_dir = Some(if run.is_rtl() { 1u8 } else { 0u8 });
-            let mut sub_start = 0usize;
-            while sub_start < run_chars.len() {
-                let fi = self.pick_font(run_chars[sub_start]);
-                let mut sub_end = sub_start + 1;
-                while sub_end < run_chars.len() && self.pick_font(run_chars[sub_end]) == fi {
-                    sub_end += 1;
+            // Parts that use one font each. In a run from right to left, the first part is the rightmost one.
+            let mut parts: Vec<(usize, usize, usize)> = Vec::new();
+            for (i, &ch) in run_chars.iter().enumerate() {
+                match parts.last_mut() {
+                    // Spaces and such stay in the font of what is around them, so that they don't part words.
+                    Some(p) if self.fonts[p.2].glyph_id(ch) != 0 && (!ch.is_alphanumeric() || self.pick_font(ch) == p.2) => {
+                        p.1 = i + 1;
+                    }
+                    _ => parts.push((i, i + 1, self.pick_font(ch))),
                 }
+            }
+            if run.is_rtl() {
+                parts.reverse();
+            }
+            for (sub_start, sub_end, fi) in parts {
                 let sub_chars = &run_chars[sub_start..sub_end];
                 let font = self.fonts[fi].clone();
                 let upem = font.units_per_em.max(1) as f32;
@@ -262,7 +271,6 @@ impl DynamicSdfFont {
                         });
                         pen_x += adv;
                     }
-                    sub_start = sub_end;
                     continue;
                 }
                 let sub_str: String = sub_chars.iter().collect();
@@ -282,7 +290,6 @@ impl DynamicSdfFont {
                     pen_x += adv;
                     pen_y += sg.y_advance as f32 * scale;
                 }
-                sub_start = sub_end;
             }
         }
         out
@@ -306,6 +313,11 @@ impl DynamicSdfFont {
             self.queue_glyph(key.0, key.1);
             (0, SdfGlyph { uv: [0.0; 4], w: 0.0, h: 0.0, offset_x: 0.0, offset_y: 0.0, advance })
         }
+    }
+
+    /// Whether one of its fonts has the letter.
+    pub fn has(&self, ch: char) -> bool {
+        self.fonts.iter().any(|f| f.glyph_id(ch) != 0)
     }
 
     fn pick_font(&self, ch: char) -> usize {

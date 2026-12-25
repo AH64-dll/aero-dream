@@ -192,6 +192,8 @@ impl SoundSystem {
 impl System for SoundSystem {
     fn name(&self) -> &'static str { "sound" }
 
+    fn troubles(&mut self) -> Vec<String> { std::mem::take(&mut self.log_lines) }
+
     fn heard(&self, _: &World, out: &mut Vec<String>) {
         out.extend(self.heard.iter().map(HeardSound::summary));
     }

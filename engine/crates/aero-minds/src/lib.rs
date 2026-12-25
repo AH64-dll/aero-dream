@@ -17,12 +17,15 @@ mod components;
 mod crowd;
 mod mind;
 mod nav_builder;
+mod nav_solid;
 mod senses;
 mod snapshot;
 
 pub use bt_text::{parse_bt_text, CompiledBt};
 pub use components::{minds_schemas, Ears, Eyes, Goal, Mind, NavDoor, NavJump, Noise, SenseTag};
 pub use crowd::{STATE_ARRIVED, STATE_IDLE, STATE_LINK, STATE_MOVING, STATE_STUCK};
+
+pub use nav_solid::{Solid, Solids};
 
 use aero_jobs::Pool;
 use aero_math::Vec3;
@@ -53,6 +56,12 @@ pub struct Minds {
     pub(crate) nav_version: u64,
     pub(crate) scan_stamp: u32,
     pub(crate) static_boxes: Vec<nav_builder::StaticBox>,
+    /// Of those static boxes that aren't boxes. By entity.
+    pub(crate) grounds: BTreeMap<u32, nav_solid::Ground>,
+    /// A saved game doesn't have them, so they are made once more.
+    pub(crate) lost_grounds: bool,
+    /// Where shapes come from. Without it, everything is as large as its body says, or a metre.
+    pub solids: Option<Solids>,
     pub(crate) tile_sigs: BTreeMap<(i32, i32), u64>,
     pub(crate) dirty_tiles: Vec<(i32, i32)>,
     pub(crate) link_slots: Vec<nav_builder::NavLinkSlot>,
@@ -94,6 +103,9 @@ impl Minds {
             nav_version: 0,
             scan_stamp: 0,
             static_boxes: Vec::new(),
+            grounds: BTreeMap::new(),
+            lost_grounds: false,
+            solids: None,
             tile_sigs: BTreeMap::new(),
             dirty_tiles: Vec::new(),
             link_slots: Vec::new(),

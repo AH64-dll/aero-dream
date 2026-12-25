@@ -26,6 +26,19 @@ pub fn rows<T: Component>(world: &aero_world::World) -> (&[u32], &[T]) {
     (table.entities(), rows)
 }
 
+/// The same rows, to be changed. Their entities are those that `rows` gives, in the same order. Everybody who
+/// watches the table believes afterwards that it has changed, so look first whether there is something to change.
+pub fn rows_mut<T: Component>(world: &mut aero_world::World) -> &mut [T] {
+    let Ok(number) = world.table_number(T::NAME) else { return &mut [] };
+    let table = &mut world.tables_mut()[number];
+    if table.is_empty() || table.stride() * 4 != std::mem::size_of::<T>() {
+        return &mut [];
+    }
+    let count = table.len();
+    // Sound for the same reason as in `rows`, and any words are a valid `T`.
+    unsafe { std::slice::from_raw_parts_mut(table.words_mut().as_mut_ptr() as *mut T, count) }
+}
+
 /// One entity's component, by the entity's index.
 pub fn row_of<T: Component>(world: &aero_world::World, index: u32) -> Option<&T> {
     let row = world.table(T::NAME).ok()?.row_of(index)?;

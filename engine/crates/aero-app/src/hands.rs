@@ -10,10 +10,18 @@ pub struct Hands {
     mouse: [bool; 3],
     pad: Vec<Button>,
     sticks: [f32; 6],
+    /// Actions that went down since the last frame. They may be up again already.
+    tapped: u32,
     /// Movement of the mouse since the last frame, in points.
     moved: Vec2,
     /// The mouse belongs to the game after a click, until Escape.
     pub is_captured: bool,
+    /// There is a menu, where the mouse points at things.
+    pub in_menu: bool,
+    /// Where the mouse is, in points of the window.
+    at: Option<Vec2>,
+    /// The window's size in points.
+    pub window: [u32; 2],
 }
 
 /// Radians for one point of mouse movement, and for a second of a stick.
@@ -55,18 +63,28 @@ const PAD: [(Button, u32); 13] = [
 impl Hands {
     pub fn take(&mut self, event: &Event) {
         match event {
-            Event::Key { key, down, .. } => {
+            Event::Key { key, down, repeat } => {
                 self.keys.retain(|k| k != key);
                 if *down {
                     self.keys.push(*key);
+                    if !repeat {
+                        self.tapped |= action(&KEYS, *key);
+                    }
                 }
             }
-            Event::MouseButton { button, down, .. } if *button < 3 => self.mouse[*button as usize] = *down,
+            Event::MouseButton { button, down, .. } if *button < 3 => {
+                self.mouse[*button as usize] = *down;
+                if *down && (self.is_captured || self.in_menu) {
+                    self.tapped |= [Controls::ATTACK, 0, Controls::AIM | Controls::BLOCK][*button as usize];
+                }
+            }
             Event::Mouse { dx, dy, .. } if self.is_captured => self.moved += Vec2::new(*dx, *dy),
+            Event::Mouse { x, y, .. } => self.at = Some(Vec2::new(*x, *y)),
             Event::PadButton { button, down, .. } => {
                 self.pad.retain(|b| b != button);
                 if *down {
                     self.pad.push(*button);
+                    self.tapped |= action(&PAD, *button);
                 }
             }
             Event::PadAxis { axis, value, .. } => self.sticks[*axis as usize] = *value,
@@ -74,6 +92,7 @@ impl Hands {
             Event::Focus(false) => {
                 self.keys.clear();
                 self.mouse = [false; 3];
+                self.tapped = 0;
             }
             Event::Pad { connected: false, .. } => {
                 self.pad.clear();
@@ -83,7 +102,7 @@ impl Hands {
         }
     }
 
-    /// Adds to `out`, whose `look` is what no tick has used yet.
+    /// Adds to `out`, whose `look` and `pressed` are what no tick has used yet.
     pub fn controls(&mut self, out: &mut Controls, seconds: f32) {
         let key = |a: Key, b: Key| (self.keys.contains(&a) || self.keys.contains(&b)) as i32 as f32;
         let mut walk = Vec2::new(
@@ -114,11 +133,20 @@ impl Hands {
         }
         let trigger = |axis: Axis| self.sticks[axis as usize] > 0.4;
         let is_down = |on: bool, bit: u32| if on { bit } else { 0 };
-        let mouse = |i: usize| self.is_captured && self.mouse[i];
+        let mouse = |i: usize| (self.is_captured || self.in_menu) && self.mouse[i];
         held |= is_down(mouse(0) || trigger(Axis::RightTrigger), Controls::ATTACK);
         held |= is_down(mouse(2) || trigger(Axis::LeftTrigger), Controls::AIM | Controls::BLOCK);
         out.held = held;
+        let [w, h] = self.window.map(|n| n.max(1) as f32);
+        let on_screen = |p: Vec2| Vec2::new((p.x / w).clamp(0.0, 1.0), (p.y / h).clamp(0.0, 1.0));
+        out.pointer = self.at.filter(|_| self.in_menu && !self.is_captured).map_or(Vec2::splat(-1.0), on_screen);
+        out.pressed |= std::mem::take(&mut self.tapped);
     }
+}
+
+/// What a key or a button does.
+fn action<T: Copy + PartialEq>(all: &[(T, u32)], what: T) -> u32 {
+    all.iter().filter(|a| a.0 == what).fold(0, |sum, a| sum | a.1)
 }
 
 #[cfg(test)]
@@ -145,6 +173,15 @@ mod tests {
         hands.take(&key(Key::Space, false));
         hands.controls(&mut out, 0.016);
         assert_eq!(out.held, 0);
+        // A tap that is over before any tick has seen it still counts, once.
+        out.pressed = 0;
+        hands.take(&key(Key::E, true));
+        hands.take(&key(Key::E, false));
+        hands.controls(&mut out, 0.016);
+        assert_eq!((out.held, out.pressed), (0, Controls::USE));
+        out.pressed = 0;
+        hands.controls(&mut out, 0.016);
+        assert_eq!(out.pressed, 0);
         hands.take(&Event::PadAxis { pad: 0, axis: Axis::RightTrigger, value: 1.0 });
         hands.take(&Event::PadAxis { pad: 0, axis: Axis::LeftY, value: 0.05 });
         hands.take(&Event::Focus(false));

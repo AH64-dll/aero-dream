@@ -1,0 +1,7 @@
+# A flat level written as rows of letters. Water (~) is only seen, all else is solid.
+add sky sky hour=10 flat_world
+add level place position=-8,-4,0 tile_map2d rows="................|................|..====......~~..|.........##.~~~~|......#.##......|################" letters="#=~" open="~" tint=0.3,0.7,0.35,1
+add box place position=-4.5,3,0 scale=1,1,1 sprite size=0.8,0.8 tint=0.9,0.5,0.2,1 body half=0.4,0.4,0.4
+add ball place position=4,3,0 sprite size=0.6,0.6 tint=0.2,0.5,1,1 body half=0.3,0.3,0.3
+add score place position=0.03,0.08,0 label text="3 coins" size=0.08 screen=1 align=0
+add eye place position=0,0,20 camera flat=11

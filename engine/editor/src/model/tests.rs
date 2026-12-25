@@ -119,6 +119,8 @@ loop-b: place parent=loop-a",
     assert_eq!(sel, vec!["child-2", "grand", "child-10"]);
 }
 
+// It plays the game's side with a Unix socket.
+#[cfg(unix)]
 #[test]
 fn link_reconnects_after_server_restart() {
     use crate::link::{LinkEvent, LinkHandle, LinkReq};

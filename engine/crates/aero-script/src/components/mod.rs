@@ -7,11 +7,13 @@ pub mod mech;
 pub mod flat;
 pub mod minds;
 pub mod rooms;
+pub mod stage;
 
 pub use mech::*;
 pub use flat::*;
 pub use minds::*;
 pub use rooms::*;
+pub use stage::*;
 
 component! {
     /// Where it is, in its parent's space if it has a parent.
@@ -25,7 +27,9 @@ component! {
 
     /// Something to see.
     pub struct Model("model") {
-        /// An asset such as robot.glb, or a built-in shape: box, sphere, capsule, cylinder, cone, plane.
+        /// An asset such as robot.glb, a built-in shape (box, sphere, capsule, cylinder, cone, plane, wedge, each a
+        /// metre large), a description such as `box 2 1 3 bevel 0.1 | minus cylinder 0.4 2`, or
+        /// `land 200 height=12 seed=4`. `body shape=6` makes them solid as they look.
         shape: Text = Text(0);
         /// The name of an entity with a material. Empty uses this entity's own, or else the model's.
         material: Text = Text(0);
@@ -44,9 +48,10 @@ component! {
         metal: f32 = 0.0, 0.0..=1.0;
         /// Lets light through, as glass does.
         clear: f32 = 0.0, 0.0..=1.0;
-        /// An image asset. Empty for none.
+        /// An image asset, or a recipe for one: `oak planks=6 wear=0.3`, `old brick | moss 0.4`,
+        /// `mix granite moss by height | wet 0.3`. It comes with bumps and roughness. Empty for none.
         image: Text = Text(0);
-        /// How often the image repeats per metre.
+        /// How often the image repeats per metre. On round shapes and models it is per turn, or as the file has it.
         repeat: Vec2 = Vec2::ONE, 0.001..=1000.0;
     }
 
@@ -77,6 +82,8 @@ component! {
         exposure: f32 = 0.0, -10.0..=10.0;
         /// Metres to what is sharp. 0 keeps everything sharp.
         focus: f32 = 0.0, 0.0..=10000.0;
+        /// How wide the lens is open, in metres: how much things blur before and behind the focus. An eye has 0.004.
+        lens: f32 = 0.03, 0.0..=1.0;
         rank: i32 = 0;
     }
 
@@ -178,6 +185,9 @@ component! {
         screen: u32 = 0, 0.0..=1.0;
         /// 0 starts at the place, 0.5 is centred on it, 1 ends there.
         align: f32 = 0.5, 0.0..=1.0;
+        /// A .ttf or .otf file of the game. Empty is the engine's own. Letters that it lacks, such as Arabic ones, come
+        /// from the game's other fonts, or else from the computer's.
+        font: Text = Text(0);
     }
 
     /// A flat picture, for 2D games and signs.
@@ -210,6 +220,8 @@ component! {
         pressed: u32 = 0;
         /// Those that went up in this tick.
         released: u32 = 0;
+        /// Where the mouse is on the screen, from 0,0 at the top left to 1,1. It is below 0 while the game holds it.
+        pointer: Vec2 = Vec2::new(-1.0, -1.0), -1.0..=1.0;
     }
 
     /// Air, light from the sky, and gravity. Put one on an entity called `sky`.
@@ -236,15 +248,17 @@ component! {
         warmth: f32 = 0.0, -1.0..=1.0;
         vignette: f32 = 0.15, 0.0..=1.0;
         grain: f32 = 0.0, 0.0..=1.0;
+        /// How much of a frame's time the shutter is open: 0 is always sharp, 0.5 is film.
         motion_blur: f32 = 0.3, 0.0..=1.0;
         /// 0 is black, 1 is the whole picture.
         fade: f32 = 1.0, 0.0..=1.0;
-        /// Shakes the camera. It dies away by itself.
+        /// Shakes the camera: 0.3 is a hit, 1 an explosion next to it. It dies away within a second by itself.
         shake: f32 = 0.0, 0.0..=1.0;
         /// Pictures per second to aim for. Slow GPUs draw fewer pixels to reach it. 0 always draws all of them.
         rate: f32 = 60.0, 0.0..=1000.0;
-        /// Game time against real time.
-        pace: f32 = 1.0, 0.0..=4.0;
+        /// Game time against real time, for slow motion and hits that stop. Scripts slow down with it, so they
+        /// couldn't end a pace of 0: a menu that pauses the game stops its things instead.
+        pace: f32 = 1.0, 0.02..=4.0;
     }
 }
 
@@ -360,6 +374,10 @@ pub fn engine_components() -> Vec<crate::parts::Needed> {
         Needed::of::<Mind>(),
         Needed::of::<SoundMeta>(),
         Needed::of::<Room>(),
+        Needed::of::<Timeline>(),
+        Needed::of::<Button>(),
+        Needed::of::<Part>(),
+        Needed::of::<Music>(),
     ]
 }
 

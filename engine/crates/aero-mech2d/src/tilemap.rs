@@ -5,7 +5,7 @@ use crate::schema_map::clean_f;
 use crate::Mechanics2D;
 use aero_math::Vec2;
 use aero_physics2d::{BodyDesc2D, BodyId2D, Shape2D};
-use aero_script::{row_of, rows, Component, Place};
+use aero_script::{row_of, rows, Component, Place, Tiles};
 use aero_world::{Entity, World};
 use std::collections::BTreeMap;
 
@@ -17,6 +17,10 @@ pub(crate) struct TileMapData {
     pub solid: Vec<u8>,
     pub version: u32,
 }
+
+/// Numbers of the texts `rows` and `open`, and the size of a tile.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TileTexts(u32, u32, f32);
 
 #[derive(Clone, Debug)]
 pub(crate) struct TileMapSlot {
@@ -116,6 +120,29 @@ impl Mechanics2D {
         );
     }
 
+    /// Reads the rows of a map if they are others than before.
+    fn read_tiles(&mut self, world: &World, entity: Entity, map: &TileMap2D) {
+        let texts = TileTexts(map.rows.0, map.open.0, map.tile_size);
+        if map.rows.0 == 0 {
+            // Nothing is left of rows that were taken away. Tiles from `set_tile_map` stay.
+            if self.tile_texts.remove(&entity).is_some() {
+                self.set_tile_map(entity, 1, 1, map.tile_size, Vec::new());
+            }
+            return;
+        }
+        if self.tile_texts.insert(entity, texts) == Some(texts) {
+            return;
+        }
+        let tiles = Tiles::read(world.texts.get(map.rows), "", world.texts.get(map.open));
+        let size = clean_f(map.tile_size, 1.0).clamp(0.05, 100.0);
+        let is_same = |d: &TileMapData| {
+            (d.width, d.height, d.tile_size) == (tiles.width.max(1), tiles.height.max(1), size) && d.solid == tiles.solid
+        };
+        if !self.tile_data.get(&entity).is_some_and(is_same) {
+            self.set_tile_map(entity, tiles.width, tiles.height, size, tiles.solid);
+        }
+    }
+
     pub(crate) fn sync_tile_maps(&mut self, world: &World, stamp: u32) {
         if world.table(TileMap2D::NAME).is_err() {
             for s in self.tile_slots.drain(..) {
@@ -127,6 +154,7 @@ impl Mechanics2D {
         for (row, tm) in list.iter().enumerate() {
             let Some(ea) = world.entity(ents[row]) else { continue };
             let Some(place) = row_of::<Place>(world, ents[row]) else { continue };
+            self.read_tiles(world, ea, tm);
             let Some(data) = self.tile_data.get(&ea) else { continue };
             let p2 = Vec2::new(place.position.x, place.position.y);
             let target_ver = data.version.wrapping_add(tm.version);
@@ -168,6 +196,9 @@ impl Mechanics2D {
         while i < self.tile_slots.len() {
             if self.tile_slots[i].seen != stamp {
                 let s = self.tile_slots.swap_remove(i);
+                if self.tile_texts.remove(&s.entity).is_some() {
+                    self.tile_data.remove(&s.entity);
+                }
                 for b in s.bodies { self.phys.remove_body(b); }
             } else { i += 1; }
         }

@@ -59,6 +59,32 @@ fn navmesh_builds_from_static_bodies_incrementally() {
 }
 
 #[test]
+fn hills_are_walked_on_where_they_are() {
+    let mut w = new_world();
+    let hill = spawn_static_box(&mut w, Vec3::ZERO, Vec3::ZERO);
+    w.add(hill, w.table_number("model").unwrap()).unwrap();
+    let name = w.texts.put("land 16");
+    w.set(hill, "model", "shape", &aero_world::Value::Text(name)).unwrap();
+    w.set(hill, "body", "shape", &aero_world::Value::U32(0)).unwrap();
+    // A slope that goes up by 2 metres over 16.
+    let positions = vec![
+        Vec3::new(-8.0, 0.0, -8.0), Vec3::new(8.0, 2.0, -8.0), Vec3::new(8.0, 2.0, 8.0), Vec3::new(-8.0, 0.0, 8.0),
+    ];
+    let solid = crate::Solid {
+        bounds: aero_math::Aabb::of(&positions), positions, triangles: vec![[0, 3, 1], [1, 3, 2]], is_exact: true,
+    };
+    let solid = std::sync::Arc::new(solid);
+    let mut m = Minds::new();
+    m.solids = Some(Box::new(move |name| (name == "land 16").then(|| solid.clone())));
+    m.flush_nav(&w, &Pool::new(2));
+    let near = |x: f32, y: f32| m.nav.nearest_point(Vec3::new(x, y, 0.0), 0.5).is_some();
+    assert!(near(-5.0, 0.4) && near(5.0, 1.6), "the slope can't be walked on");
+    assert!(!near(-5.0, 2.0), "it is as high as its box");
+    assert!(!m.segment_visible(Vec3::new(3.0, 0.2, 0.0), Vec3::new(3.0, 3.0, 0.0)));
+    assert!(m.segment_visible(Vec3::new(-6.0, 1.5, 0.0), Vec3::new(-3.0, 1.5, 0.0)));
+}
+
+#[test]
 fn untouched_tiles_do_not_rebuild_when_far_body_changes() {
     let mut w = new_world();
     spawn_static_box(&mut w, Vec3::new(0.0, -0.5, 0.0), Vec3::new(14.0, 0.5, 14.0));

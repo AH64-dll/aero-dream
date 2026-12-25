@@ -236,6 +236,12 @@ impl Assets {
         self.index.resolve(name).ok().map(|e| e.abs_path.clone())
     }
 
+    /// All files whose names end in one of these, in the order of their names.
+    pub fn files(&self, ends: &[&str]) -> Vec<PathBuf> {
+        let fits = |f: &&crate::index::IndexedFile| ends.iter().any(|end| f.file_lower.ends_with(end));
+        self.index.entries.iter().filter(fits).map(|f| f.abs_path.clone()).collect()
+    }
+
     pub fn indexed_count(&self) -> usize {
         self.index.entries.len()
     }

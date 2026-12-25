@@ -35,7 +35,8 @@ mod water;
 mod writeback;
 
 pub use solids_near::{SolidKind, SolidNear};
-pub use aero_physics::{Cut, Pattern, PatternKind};
+pub use aero_physics::{Cut, Pattern, PatternKind, Ragdoll, RagdollBone, Shape as BodyShape};
+pub use deform::SoftView;
 pub use components::{
     mech_schemas, Blast, Breakable, Car, Cloth, Door, HitSweep, JointLink, Lift, RagdollRig, Rope, Water,
 };

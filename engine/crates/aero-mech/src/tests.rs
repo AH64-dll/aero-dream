@@ -34,7 +34,7 @@ impl TestMeshes {
 impl MeshSource for TestMeshes {
     fn mesh(&mut self, name: &str) -> Option<MeshData<'_>> {
         if name == "prism.glb" {
-            Some(MeshData { bounds: self.bounds, vertices: &self.verts, indices: &self.tris })
+            Some(MeshData { bounds: self.bounds, vertices: &self.verts, indices: &self.tris, is_exact: false })
         } else {
             None
         }

@@ -58,6 +58,8 @@ pub const GRID: u32 = 1;
 pub const HOLES: u32 = 2;
 /// Some light goes through.
 pub const THIN: u32 = 4;
+/// Its picture is laid out in metres, whatever the scale.
+pub const METRES: u32 = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -205,6 +207,18 @@ pub(crate) struct FinishPush {
     pub meter: u64,
     pub to: u32,
     pub seconds: f32,
+}
+
+/// Matches `shaders/render/lens.comp.glsl`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct LensPush {
+    pub frame: u64,
+    pub from: u32,
+    pub to: u32,
+    pub focus: f32,
+    pub wide: f32,
+    pub shutter: f32,
 }
 
 #[repr(C)]

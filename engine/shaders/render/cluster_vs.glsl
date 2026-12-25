@@ -50,6 +50,7 @@ void main() {
 #ifdef HOLED
     material = instance.material;
     float alpha = uint64_t(mesh.colors) == 0 ? 1.0 : unpackUnorm4x8(mesh.colors.at[corner]).a;
-    uv_alpha = vec3(mesh.vertices.at[corner].uv, alpha);
+    Vertex v = mesh.vertices.at[corner];
+    uv_alpha = vec3(laid(push.frame.materials.at[instance.material].flags, instance.rows, v), alpha);
 #endif
 }

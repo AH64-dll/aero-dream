@@ -39,6 +39,8 @@ struct Running {
     /// Sounds stop when it goes.
     _speaker: Option<Speaker>,
     is_full: bool,
+    /// A menu took the mouse from the game, which gets it back afterwards.
+    is_lent: bool,
 }
 
 impl Running {
@@ -51,9 +53,15 @@ impl Running {
         let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
         let mut game = Game::new(kept, Pool::new((cores / 2).clamp(1, 8)))?;
         let library = aero_render::Library::open(&setup.folder);
+        library.set_maker(std::rc::Rc::new(crate::maker::Making::new(setup.folder.join(".aero/cache"))));
+        // Those that lead through the game come first, so that physics has what they changed in the same tick.
+        game.add_system(Box::<crate::menu::Menu>::default());
+        game.add_system(Box::new(crate::parts::Parts::new(&setup.folder)));
+        game.add_system(Box::<crate::timeline::Timelines>::default());
+        game.add_system(Box::<crate::music::Songs>::default());
         game.add_system(Box::new(Physics::new(library.clone())));
         game.add_system(Box::<Physics2D>::default());
-        game.add_system(Box::<Creatures>::default());
+        game.add_system(Box::new(Creatures::new(library.clone())));
         game.add_system(Box::new(crate::animation::Playback { library: library.clone() }));
         let (sound, speaker) = crate::sound::open(setup)?;
         game.add_system(sound);
@@ -80,7 +88,7 @@ impl Running {
         let folder = setup.folder.join(".aero");
         let server = Server::open(&folder.join("live").to_string_lossy())?;
         let show = Show::open(setup, library)?;
-        Ok(Running { game, show, server, hands: Hands::default(), folder, _speaker: speaker, is_full: false })
+        Ok(Running { game, show, server, hands: Hands::default(), folder, _speaker: speaker, is_full: false, is_lent: false })
     }
 
     fn go(mut self) -> Result<()> {
@@ -101,6 +109,8 @@ impl Running {
                 if window.closed() {
                     break;
                 }
+                self.hands.window = window.points();
+                self.lend_mouse();
                 events.iter().for_each(|e| self.hands.take(e));
                 self.window_keys(&events);
                 self.show.resize()?;
@@ -141,11 +151,26 @@ impl Running {
         Ok(())
     }
 
+    /// A menu needs a mouse that points, and a game one that turns.
+    fn lend_mouse(&mut self) {
+        let Some(window) = &mut self.show.window else { return };
+        let in_menu = crate::menu::is_open(&self.game.world);
+        if in_menu != self.hands.in_menu {
+            self.hands.in_menu = in_menu;
+            let captured = !in_menu && self.is_lent;
+            self.is_lent = in_menu && self.hands.is_captured;
+            if captured != self.hands.is_captured {
+                self.hands.is_captured = captured;
+                window.capture_mouse(captured);
+            }
+        }
+    }
+
     fn window_keys(&mut self, events: &[Event]) {
         let Some(window) = &mut self.show.window else { return };
         for event in events {
             let capture = match event {
-                Event::MouseButton { down: true, .. } => true,
+                Event::MouseButton { down: true, .. } if !self.hands.in_menu => true,
                 Event::Key { key: Key::Escape, down: true, .. } | Event::Focus(false) => false,
                 Event::Key { key: Key::F11, down: true, repeat: false } => {
                     self.is_full = !self.is_full;

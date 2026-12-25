@@ -1,0 +1,16 @@
+# What needs no files: land, shapes, materials, cloth, a rope, a timeline, a menu, and a part that is loaded when near.
+add sky sky hour=16 clouds=0.3
+add look look motion_blur=0.4
+add ground place position=0,0,0 model shape="land 120 height=9 seed=4 flat=9" body kind=0
+add wall place position=-2,1,-3 scale=4,2,0.3 model shape=box material image="old brick | moss 0.4" body kind=0
+add table place position=2,0.4,-1 model shape="box 2 0.15 1 bevel 0.04 | join cylinder 0.06 0.8 at 0 -0.4 0" material image="oak planks=4" body kind=0
+add ball place position=2,1.2,-1 scale=0.5,0.5,0.5 model shape=sphere material color=0.9,0.2,0.1 roughness=0.2 body
+add lift place position=-1,1,1 model shape=box timeline keys="0 place.position=-1,1,1; 1 place.position=-1,2.5,1 !up" repeat=2
+add player place position=0,1,5 controls
+add eye place position=0,2.6,8 rotation=0,-8 camera angle=0.9 lens=0.3 focus=9
+add title place position=0.5,0.12,0 label text="Aero Dream مرحبا بالعالم" size=0.09 screen=1
+add play place position=0.5,0.8,0 label text=Play size=0.06 screen=1 button sends=start
+add leave place position=0.5,0.9,0 label text=Leave size=0.06 screen=1 button sends=leave
+add extra place position=4,0,1 part file=extra.aero near=20
+add flag place position=-3.5,3.6,0 cloth cols=10 rows=7 spacing=0.2 material color=0.9,0.15,0.1
+add line place position=3.5,3.5,0 rope end_offset=1.5,0,0 pin_end=1 segments=16 width=0.06 material color=0.8,0.6,0.2

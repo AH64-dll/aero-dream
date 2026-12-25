@@ -37,5 +37,5 @@ validation layer. It isn't installed here, so they ran with `AERO_VALIDATE=` and
 
 ## Open
 
-- The Rune editor (`editor/`) still opens a Unix socket. `aero_live::connect` works on both systems.
+- The Rune editor (`editor/`) uses `aero_live::connect` now, but nobody has built it on Windows. It asks Rune for `x11`.
 - `aero rattle` and `aero sdk` need Linux.

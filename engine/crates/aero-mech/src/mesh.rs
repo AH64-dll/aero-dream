@@ -8,6 +8,8 @@ pub struct MeshData<'a> {
     pub bounds: Aabb,
     pub vertices: &'a [Vec3],
     pub indices: &'a [[u32; 3]],
+    /// Its box says nothing about it, as with land: `Body.shape` 0 takes its triangles, or its hull if it moves.
+    pub is_exact: bool,
 }
 
 /// Supplies local bounds and triangles for a model asset's name.

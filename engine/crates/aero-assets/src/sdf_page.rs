@@ -80,7 +80,8 @@ pub(crate) fn rasterize_job(job: &RasterJob) -> RasterDone {
     let bw = (ol.max.x - ol.min.x).max(1.0);
     let bh = (ol.max.y - ol.min.y).max(1.0);
     let inner = (job.cell as f32 - pad * 2.0).max(4.0);
-    let scale = (inner / bw.max(bh)).max(1e-5);
+    // A dot isn't blown up to the whole square, or its outline would be thinner than that of others.
+    let scale = (inner / bw.max(bh).max(upem * 0.5)).max(1e-5);
     let ox = pad - ol.min.x * scale + (inner - bw * scale) * 0.5;
     let oy = pad - ol.min.y * scale + (inner - bh * scale) * 0.5;
     let msdf = generate_msdf(&ol, job.cell, job.cell, scale, ox, oy, job.px_range);
