@@ -2,29 +2,6 @@
 use aero_math::{Mat4, Vec2, Vec3, Vec4};
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Vertex {
-    pub position: Vec3,
-    pub normal: u32,
-    pub uv: Vec2,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Cluster {
-    pub sphere: Vec4,
-    pub cone: Vec4,
-    pub first_vertex: u32,
-    pub first_triangle: u32,
-    pub vertices: u32,
-    pub triangles: u32,
-    pub own: Vec4,
-    pub above: Vec4,
-    pub own_error: f32,
-    pub above_error: f32,
-}
-
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MeshData {
     pub vertices: u64,
@@ -33,9 +10,16 @@ pub struct MeshData {
     pub triangles: u64,
     /// Three numbers of vertices for each triangle that rays hit.
     pub rays: u64,
-    /// How far those triangles may be from the finest ones, in metres.
+    /// The vertices of the last frame.
+    pub before: u64,
+    /// Four bytes for each vertex, or 0.
+    pub colors: u64,
+    /// Around each cluster if the mesh bends, or 0.
+    pub spheres: u64,
+    pub whole: Vec4,
+    /// How far the triangles for rays may be from the finest ones, in metres.
     pub ray_error: f32,
-    pub pad: f32,
+    pub unit: f32,
 }
 
 pub type Rows = [Vec4; 3];
@@ -55,15 +39,25 @@ pub struct Instance {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MaterialData {
     pub color: Vec4,
-    pub glow: Vec3,
+    pub shine: Vec3,
+    pub glow: f32,
     pub roughness: f32,
     pub metal: f32,
     pub clear: f32,
+    pub cutoff: f32,
     pub repeat: Vec2,
-    pub image: u32,
-    pub kind: u32,
-    pub pad: [u32; 2],
+    /// Colour, normal, surface and shine.
+    pub images: [u32; 4],
+    pub flags: u32,
+    pub pad: u32,
 }
+
+/// A floor without a material of its own shows metres.
+pub const GRID: u32 = 1;
+/// Parts of it are missing.
+pub const HOLES: u32 = 2;
+/// Some light goes through.
+pub const THIN: u32 = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -198,18 +192,6 @@ pub const FIRST_FRAME: u32 = 1;
 pub fn rows(m: &Mat4) -> Rows {
     let t = m.transpose();
     [t.x, t.y, t.z]
-}
-
-/// A unit vector as two 16-bit numbers on an unfolded octahedron.
-pub fn fold(n: Vec3) -> u32 {
-    let k = 1.0 / (n.x.abs() + n.y.abs() + n.z.abs()).max(1e-20);
-    let (mut x, mut y) = (n.x * k, n.y * k);
-    if n.z < 0.0 {
-        let sign = |v: f32| if v >= 0.0 { 1.0 } else { -1.0 };
-        (x, y) = ((1.0 - y.abs()) * sign(x), (1.0 - x.abs()) * sign(y));
-    }
-    let short = |v: f32| (v.clamp(-1.0, 1.0) * 32767.0).round() as i32 as u32 & 0xffff;
-    short(x) | short(y) << 16
 }
 
 #[repr(C)]

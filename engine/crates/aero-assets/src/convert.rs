@@ -16,7 +16,7 @@ use aero_codec::{
 };
 use aero_jobs::Pool;
 use aero_model::{cook_texture, load_gltf, load_obj, read_safe_relative, ImageSource};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -27,6 +27,8 @@ pub(crate) struct ConvertOutcome {
     pub report: String,
     pub cache_hit: bool,
     pub bytes_fingerprint: [u8; 32],
+    /// Pictures: their `ATEX` file.
+    pub file: Option<PathBuf>,
 }
 
 /// Reads a file defensively, retrying if size/mtime changes mid-read.
@@ -82,6 +84,7 @@ pub(crate) fn load_and_convert(
                 let triangles = cooked.triangle_count as usize;
                 let bone_count = cooked.skin_joints().len();
                 let asset = LoadedAsset::Model(ModelAsset {
+                    key: key.clone(),
                     cooked: Arc::new(cooked),
                     model: None,
                     parts: None,
@@ -95,6 +98,7 @@ pub(crate) fn load_and_convert(
                     report,
                     cache_hit: true,
                     bytes_fingerprint: [0u8; 32],
+                    file: None,
                 });
             }
         } else if let Some(entry) = cache.load(&key) {
@@ -104,6 +108,7 @@ pub(crate) fn load_and_convert(
                     report,
                     cache_hit: true,
                     bytes_fingerprint: [0u8; 32],
+                    file: atex_file(cache, &key),
                 });
             }
         }
@@ -120,10 +125,11 @@ pub(crate) fn load_and_convert(
                 if let Some(stamp) = src_stamp {
                     manifest.lock().unwrap().insert(
                         rel_path.to_string(),
-                        ManifestEntry { stamp, deps: Vec::new(), cache_key, is_model: false },
+                        ManifestEntry { stamp, deps: Vec::new(), cache_key: cache_key.clone(), is_model: false },
                     );
                 }
-                return Ok(ConvertOutcome { asset, report, cache_hit: true, bytes_fingerprint: fp });
+                let file = atex_file(cache, &cache_key);
+                return Ok(ConvertOutcome { asset, report, cache_hit: true, bytes_fingerprint: fp, file });
             }
         }
     }
@@ -241,6 +247,16 @@ pub(crate) fn load_and_convert(
                 }
                 _ => unreachable!(),
             };
+            // Pictures next to it count too: when one is saved again, the model's materials change.
+            for image in &model.images {
+                let ImageSource::External(uri) = &image.source else { continue };
+                if let Ok(d) = read_safe_relative(base, uri) {
+                    dep_bytes.extend_from_slice(&sha256(&d));
+                }
+                if let Some(ds) = DiskStamp::of(&base.join(uri)) {
+                    dep_stamps.push((uri.clone(), ds));
+                }
+            }
             let model_key = cache.key_for(rel_path, &bytes, &dep_bytes);
             if let Some(cooked) = cache.load_amod(&model_key) {
                 let missing_textures: Vec<String> =
@@ -248,6 +264,7 @@ pub(crate) fn load_and_convert(
                 let triangles = cooked.triangle_count as usize;
                 let bone_count = cooked.skin_joints().len();
                 let asset = LoadedAsset::Model(ModelAsset {
+                    key: model_key.clone(),
                     cooked: Arc::new(cooked),
                     model: None,
                     parts: None,
@@ -259,10 +276,10 @@ pub(crate) fn load_and_convert(
                 if let Some(stamp) = src_stamp {
                     manifest.lock().unwrap().insert(
                         rel_path.to_string(),
-                        ManifestEntry { stamp, deps: dep_stamps, cache_key: model_key, is_model: true },
+                        ManifestEntry { stamp, deps: dep_stamps, cache_key: model_key.clone(), is_model: true },
                     );
                 }
-                return Ok(ConvertOutcome { asset, report, cache_hit: true, bytes_fingerprint: fp });
+                return Ok(ConvertOutcome { asset, report, cache_hit: true, bytes_fingerprint: fp, file: None });
             }
             let parts = model
                 .extract_parts()
@@ -282,10 +299,11 @@ pub(crate) fn load_and_convert(
             if let Some(stamp) = src_stamp {
                 manifest.lock().unwrap().insert(
                     rel_path.to_string(),
-                    ManifestEntry { stamp, deps: dep_stamps, cache_key: model_key, is_model: true },
+                    ManifestEntry { stamp, deps: dep_stamps, cache_key: model_key.clone(), is_model: true },
                 );
             }
             let asset = LoadedAsset::Model(ModelAsset {
+                key: model_key.clone(),
                 cooked: Arc::new(cooked),
                 model: Some(Arc::new(model)),
                 parts: Some(Arc::new(parts)),
@@ -294,7 +312,7 @@ pub(crate) fn load_and_convert(
                 bone_count,
             });
             let report = format_report(rel_path, &asset);
-            return Ok(ConvertOutcome { asset, report, cache_hit: false, bytes_fingerprint: fp });
+            return Ok(ConvertOutcome { asset, report, cache_hit: false, bytes_fingerprint: fp, file: None });
         }
         AssetKind::Json => {
             let text = std::str::from_utf8(&bytes).map_err(|_| {
@@ -329,13 +347,18 @@ pub(crate) fn load_and_convert(
     if let Some(entry) = cached_entry {
         let _ = cache.store(&cache_key, &entry);
     }
+    let file = atex_file(cache, &cache_key);
     if let Some(stamp) = src_stamp {
         manifest.lock().unwrap().insert(
             rel_path.to_string(),
             ManifestEntry { stamp, deps: Vec::new(), cache_key, is_model: false },
         );
     }
-    Ok(ConvertOutcome { asset, report, cache_hit: false, bytes_fingerprint: fp })
+    Ok(ConvertOutcome { asset, report, cache_hit: false, bytes_fingerprint: fp, file })
+}
+
+fn atex_file(cache: &DiskCache, key: &str) -> Option<PathBuf> {
+    Some(cache.atex_path(key)).filter(|p| p.is_file())
 }
 
 fn has_cutout_alpha(img: &RgbaImage) -> bool {

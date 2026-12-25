@@ -49,11 +49,11 @@ impl Running {
     ) -> Result<Running> {
         let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
         let mut game = Game::new(kept, Pool::new((cores / 2).clamp(1, 8)))?;
-        let models = aero_render::Models::default();
-        game.add_system(Box::new(Physics::new(models.clone(), setup.folder.clone())));
+        let library = aero_render::Library::open(&setup.folder);
+        game.add_system(Box::new(Physics::new(library.clone())));
         game.add_system(Box::<Physics2D>::default());
         game.add_system(Box::<Creatures>::default());
-        game.add_system(Box::new(crate::animation::Playback { models: models.clone(), folder: setup.folder.clone() }));
+        game.add_system(Box::new(crate::animation::Playback { library: library.clone() }));
         let (sound, speaker) = crate::sound::open(setup)?;
         game.add_system(sound);
         game.start = setup.folder.join("start.aero");
@@ -76,7 +76,7 @@ impl Running {
         }
         let folder = setup.folder.join(".aero");
         let server = Server::open(&folder.join("live").to_string_lossy())?;
-        let show = Show::open(setup, models)?;
+        let show = Show::open(setup, library)?;
         Ok(Running { game, show, server, hands: Hands::default(), folder, _speaker: speaker, is_full: false })
     }
 

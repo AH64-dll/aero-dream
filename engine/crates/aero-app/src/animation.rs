@@ -1,13 +1,11 @@
 //! The fixed simulation tick owns clip time, including during headless replays.
 use aero_game::{Around, System};
-use aero_render::Models;
+use aero_render::Library;
 use aero_script::{row_of, rows, Animator, Model};
 use aero_world::{Text, Value, World};
-use std::path::PathBuf;
 
 pub(crate) struct Playback {
-    pub models: Models,
-    pub folder: PathBuf,
+    pub library: Library,
 }
 
 fn advance(a: &Animator, duration: f32, dt: f32) -> (f32, u32) {
@@ -94,7 +92,7 @@ impl System for Playback {
             };
             let shape = model.shape;
             let name = world.texts.get(shape);
-            let duration_of = |id| self.models.duration(&self.folder, name, world.texts.get(id));
+            let duration_of = |id| self.library.duration(name, world.texts.get(id));
             // A missing clip can be repaired live. Leave the last valid cursor intact.
             let Ok(requested_duration) = duration_of(a.clip) else {
                 continue;

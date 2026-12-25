@@ -21,8 +21,8 @@ pub struct Show {
     pixels: Pixels,
     size: [u32; 2],
     shots: u32,
-    reported: Option<String>,
-    retry: Option<std::time::Instant>,
+    /// Troubles that the log has.
+    reported: Vec<String>,
     /// The state of the world that `scene` has.
     known: u64,
 }
@@ -40,7 +40,7 @@ impl Show {
         self.renderer.destroy(&mut self.gpu);
     }
 
-    pub fn open(setup: &Setup, models: aero_render::Models) -> Result<Show> {
+    pub fn open(setup: &Setup, library: aero_render::Library) -> Result<Show> {
         let [w, h] = setup.size;
         let window = if setup.hidden { None } else { Some(Window::open(&setup.title, w, h)?) };
         let extensions = window.as_ref().map_or(Ok(Vec::new()), |w| w.extensions())?;
@@ -66,8 +66,7 @@ impl Show {
             let _ = path.parent().map(std::fs::create_dir_all);
             let _ = std::fs::write(&part, &new).and_then(|_| std::fs::rename(&part, &path));
         }
-        renderer.assets = Some(setup.folder.clone());
-        renderer.models = models;
+        renderer.library = library;
         let size = match &window {
             Some(window) => window.pixels(),
             None => [HIDDEN_WIDTH, (HIDDEN_WIDTH * h / w).max(64)],
@@ -84,8 +83,7 @@ impl Show {
             pixels: Pixels::new(setup.scale),
             size,
             shots: 0,
-            reported: None,
-            retry: None,
+            reported: Vec::new(),
             known: 0,
         })
     }
@@ -95,7 +93,6 @@ impl Show {
         let now = world.tables().iter().fold(world.tick, |sum, t| sum.wrapping_mul(31).wrapping_add(t.version));
         if now != self.known {
             self.known = now;
-            self.retry = None;
             self.scene.update(world, dt);
         }
     }
@@ -117,9 +114,6 @@ impl Show {
 
     /// One picture on the screen. Gives what earlier ones showed.
     pub fn draw(&mut self, world: &World, part: f32, seconds: f32, sync: bool) -> Result<Vec<Seen>> {
-        if self.retry.is_some_and(|t| t.elapsed().as_millis() < 500) {
-            return Ok(Vec::new());
-        }
         let eye = self.scene.eye(None, part);
         if self.window.is_some() {
             let cost = self.gpu.timings().total;
@@ -128,12 +122,9 @@ impl Show {
         }
         let mut c = self.gpu.begin()?;
         let sights = if sync { Vec::new() } else { self.sights.hear() };
-        if let Err(e) = self.renderer.draw(&mut c, &mut self.targets, &self.scene, &eye, part, seconds) {
-            if self.renderer.asset_error.is_none() { return Err(e); }
-            self.retry = Some(std::time::Instant::now());
-            return Ok(Vec::new());
-        }
-        self.retry = None;
+        // The first picture is complete, and later ones don't wait for anything new.
+        self.renderer.waits = self.window.is_none() || self.targets.frames == 0;
+        self.renderer.draw(&mut c, &mut self.targets, &self.scene, &eye, part, seconds)?;
         self.sights.ask(&mut c, &self.renderer, &self.targets, &self.scene, &eye)?;
         match &mut self.screen {
             Some(screen) => c.present(&self.targets.output, screen)?,
@@ -162,6 +153,7 @@ impl Show {
         let eye = self.scene.eye(from, 1.0);
         let name = |s: &Sight| seen(&game.world, s, None).map(|s| s.name);
         let name: Option<&dyn Fn(&Sight) -> Option<String>> = if shot.names { Some(&name) } else { None };
+        self.renderer.waits = true;
         let picture = Picture::named(&mut self.gpu, &mut self.renderer, &self.scene, &eye, [shot.width, height], name)?;
         let png = encode_png(picture.width, picture.height, PngColor::Rgba, &picture.pixels).map_err(|e| e.to_string())?;
         // Old ones are written over, so that a long session doesn't fill the disk.
@@ -173,9 +165,11 @@ impl Show {
 
     /// A line for the log if shaders have changed.
     pub fn refresh(&mut self) -> Option<String> {
-        if self.reported != self.renderer.asset_error {
-            self.reported.clone_from(&self.renderer.asset_error);
-            if let Some(e) = &self.reported { return Some(format!("ERROR loading asset: {e}")); }
+        // Each trouble once, and again if it comes back later.
+        self.reported.retain(|r| self.renderer.troubles.contains(r));
+        if let Some(new) = self.renderer.troubles.iter().find(|t| !self.reported.contains(t)) {
+            self.reported.push(new.clone());
+            return Some(format!("ERROR loading asset: {new}"));
         }
         self.renderer.book.refresh(&mut self.gpu)
     }

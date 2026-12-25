@@ -11,15 +11,12 @@ use aero_world::{Value, World};
 use std::path::Path;
 
 fn to_render_shape(m: &ShapeMesh) -> Shape {
-    let mut triangles = Vec::with_capacity(m.tri_count());
-    for t in 0..m.tri_count() {
-        triangles.push([m.indices[t * 3], m.indices[t * 3 + 1], m.indices[t * 3 + 2]]);
-    }
     Shape {
         positions: m.positions.clone(),
         normals: m.normals.clone(),
         uvs: m.uvs.clone(),
-        triangles,
+        triangles: m.indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect(),
+        ..Default::default()
     }
 }
 
@@ -91,10 +88,9 @@ fn main() -> Result<(), String> {
     let rows = 6usize;
     let dx = 1.95f32;
     let dy = 1.85f32;
-    let mut cmd = gpu.begin()?;
     for (idx, (name, ns)) in shapes.iter().enumerate() {
         let rshape = to_render_shape(&ns.mesh);
-        renderer.add_shape(&mut cmd, name, &rshape)?;
+        renderer.library.put(name, &rshape)?;
         let c = idx % cols;
         let r = idx / cols;
         let x = (c as f32 - (cols - 1) as f32 * 0.5) * dx;
@@ -111,7 +107,6 @@ fn main() -> Result<(), String> {
         w.set(e, Model::NAME, "shape", &Value::Text(st))?;
         w.set(e, Model::NAME, "material", &Value::Text(mt))?;
     }
-    cmd.submit()?;
 
     let key = w.spawn(Some("key"));
     w.add(key, w.table_number(Place::NAME).unwrap())?;

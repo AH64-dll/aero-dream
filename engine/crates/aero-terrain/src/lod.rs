@@ -129,5 +129,5 @@ pub fn build_lod_shape(
         add_skirt((0..side_len).rev().map(|j| (j * side_len) as u32).collect(), -Vec3::X);
     }
 
-    Shape { positions, normals, uvs, triangles }
+    Shape { positions, normals, uvs, triangles, ..Shape::default() }
 }

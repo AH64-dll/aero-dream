@@ -1,9 +1,9 @@
 //! Compact animation clip encoding & sampling helpers for `AMOD`.
 use crate::amod::{CookedChannel, CookedClip, CookedModelData};
-use aero_math::{Vec3, Vec4};
+use aero_math::Vec4;
 use aero_model::AnimValues;
 
-pub(crate) fn encode_anim_values(vals: &AnimValues, out: &mut Vec<u8>) -> u8 {
+pub(crate) fn encode_anim_values(vals: &AnimValues, is_smooth: bool, out: &mut Vec<u8>) -> u8 {
     match vals {
         AnimValues::Vec3(list) => {
             if list.len() == 1 {
@@ -26,6 +26,15 @@ pub(crate) fn encode_anim_values(vals: &AnimValues, out: &mut Vec<u8>) -> u8 {
                     out.extend_from_slice(&f.to_le_bytes());
                 }
                 return 0;
+            }
+            if is_smooth {
+                // Slopes aren't turns, so they can't be packed like them.
+                for q in list {
+                    for f in [q.x, q.y, q.z, q.w] {
+                        out.extend_from_slice(&f.to_le_bytes());
+                    }
+                }
+                return 3;
             }
             // Smallest-three 48-bit packing (2+15+15+15 bits -> 6 bytes per key, ~2.7x smaller).
             for &q in list {
@@ -61,57 +70,68 @@ pub(crate) fn encode_anim_values(vals: &AnimValues, out: &mut Vec<u8>) -> u8 {
     }
 }
 
-pub(crate) fn sample_cooked_channel(
-    data: &CookedModelData,
-    clip: &CookedClip,
-    ch: &CookedChannel,
-    time: f32,
-) -> Option<Vec4> {
-    let times = &data.clip_times()[ch.times_off as usize..(ch.times_off + ch.key_count) as usize];
-    let vals = &data.clip_vals()[ch.vals_off as usize..(ch.vals_off + ch.val_bytes) as usize];
-    if times.is_empty() {
-        return None;
-    }
-    let norm = if clip.duration > 1e-6 {
-        (time / clip.duration).clamp(0.0, 1.0) * 65535.0
-    } else {
-        0.0
+/// The value of a channel at a time: three numbers for a place or a scale, four for a turn, one for each morph weight.
+/// Gives how many there are.
+pub(crate) fn sample_into(data: &CookedModelData, clip: &CookedClip, ch: &CookedChannel, time: f32, out: &mut Vec<f32>) -> Option<usize> {
+    out.clear();
+    let times = data.clip_times().get(ch.times_off as usize..(ch.times_off + ch.key_count) as usize)?;
+    let vals = data.clip_vals().get(ch.vals_off as usize..(ch.vals_off + ch.val_bytes) as usize)?;
+    let last = times.len().checked_sub(1)?;
+    let at = if clip.duration > 1e-6 { (time / clip.duration).clamp(0.0, 1.0) * 65535.0 } else { 0.0 };
+    // The last key that isn't later.
+    let first = times.partition_point(|t| *t as f32 <= at).saturating_sub(1);
+    let next = (first + 1).min(last);
+    let span = times[next] as f32 - times[first] as f32;
+    let part = if span > 0.0 && ch.interp != 1 { ((at - times[first] as f32) / span).clamp(0.0, 1.0) } else { 0.0 };
+    // Smooth curves have a slope before and one after each value.
+    let per_key = if ch.interp == 2 { 3 } else { 1 };
+    let is_turn = ch.path == 1;
+    let packed = is_turn && ch.mode == 2;
+    let width = match ch.path {
+        0 | 2 => 3,
+        1 => 4,
+        _ => vals.len() / 4 / times.len() / per_key,
     };
-    let tn = norm.round() as u16;
-    let (i0, i1, alpha) = if times.len() == 1 || tn <= times[0] {
-        (0, 0, 0.0)
-    } else if tn >= *times.last().unwrap() {
-        (times.len() - 1, times.len() - 1, 0.0)
-    } else {
-        let mut lo = 0;
-        let mut hi = times.len() - 1;
-        while hi - lo > 1 {
-            let mid = (lo + hi) >> 1;
-            if times[mid] <= tn { lo = mid } else { hi = mid }
+    let read = |key: usize, which: usize, k: usize| -> Option<f32> {
+        let i = key * per_key + which;
+        if packed {
+            return Some(unpack_q48(vals.get(i * 6..i * 6 + 6)?)?.to_array()[k]);
         }
-        let span = (times[hi] - times[lo]) as f32;
-        (lo, hi, if span > 0.0 { ((norm - times[lo] as f32) / span).clamp(0.0, 1.0) } else { 0.0 })
+        let o = (i * width + k) * 4;
+        Some(f32::from_le_bytes(vals.get(o..o + 4)?.try_into().ok()?))
     };
-    if ch.path == 1 && ch.mode == 2 {
-        let q0 = unpack_q48(vals.get(i0 * 6..i0 * 6 + 6)?)?;
-        let q1 = unpack_q48(vals.get(i1 * 6..i1 * 6 + 6)?)?;
-        let d = if q0.dot(q1) < 0.0 { -1.0 } else { 1.0 };
-        return Some((q0 * (1.0 - alpha) + q1 * (alpha * d)).normalize_or(Vec4::new(0.0, 0.0, 0.0, 1.0)));
+    let middle = per_key / 2;
+    let mut sign = 1.0;
+    if is_turn && ch.interp != 2 {
+        let mut dot = 0.0;
+        for k in 0..4 {
+            dot += read(first, middle, k)? * read(next, middle, k)?;
+        }
+        sign = if dot < 0.0 { -1.0 } else { 1.0 };
     }
-    if ch.path == 0 || ch.path == 2 {
-        let v0 = read_v3(vals, i0 * 12)?;
-        let v1 = read_v3(vals, i1 * 12)?;
-        let v = v0 + (v1 - v0) * alpha;
-        return Some(Vec4::new(v.x, v.y, v.z, 0.0));
+    let seconds = span / 65535.0 * clip.duration;
+    let (t, t2, t3) = (part, part * part, part * part * part);
+    for k in 0..width {
+        let (a, b) = (read(first, middle, k)?, read(next, middle, k)? * sign);
+        out.push(if ch.interp == 2 && next != first {
+            let (leaves, comes) = (read(first, 2, k)? * seconds, read(next, 0, k)? * seconds);
+            a * (2.0 * t3 - 3.0 * t2 + 1.0) + leaves * (t3 - 2.0 * t2 + t) + b * (3.0 * t2 - 2.0 * t3) + comes * (t3 - t2)
+        } else {
+            a + (b - a) * part
+        });
     }
-    if ch.path == 1 {
-        let v0 = read_v4(vals, i0 * 16)?;
-        let v1 = read_v4(vals, i1 * 16)?;
-        return Some(v0 + (v1 - v0) * alpha);
+    if is_turn {
+        let q = Vec4::new(out[0], out[1], out[2], out[3]).normalize_or(Vec4::new(0.0, 0.0, 0.0, 1.0)).to_array();
+        out.copy_from_slice(&q);
     }
-    let s0 = f32::from_le_bytes(vals.get(i0 * 4..i0 * 4 + 4)?.try_into().ok()?);
-    let s1 = f32::from_le_bytes(vals.get(i1 * 4..i1 * 4 + 4)?.try_into().ok()?);
-    Some(Vec4::new(s0 + (s1 - s0) * alpha, 0.0, 0.0, 0.0))
+    Some(width)
+}
+
+pub(crate) fn sample_cooked_channel(data: &CookedModelData, clip: &CookedClip, ch: &CookedChannel, time: f32) -> Option<Vec4> {
+    let mut out = Vec::new();
+    sample_into(data, clip, ch, time, &mut out)?;
+    out.resize(4, 0.0);
+    Some(Vec4::new(out[0], out[1], out[2], out[3]))
 }
 
 fn unpack_q48(b: &[u8]) -> Option<Vec4> {
@@ -132,13 +152,4 @@ fn unpack_q48(b: &[u8]) -> Option<Vec4> {
         if i == best { q[i] = missing; } else { q[i] = c[k]; k += 1; }
     }
     Some(Vec4::from_array(q))
-}
-
-fn read_v3(b: &[u8], o: usize) -> Option<Vec3> {
-    let f = |k: usize| Some(f32::from_le_bytes(b.get(o + k..o + k + 4)?.try_into().ok()?));
-    Some(Vec3::new(f(0)?, f(4)?, f(8)?))
-}
-fn read_v4(b: &[u8], o: usize) -> Option<Vec4> {
-    let f = |k: usize| Some(f32::from_le_bytes(b.get(o + k..o + k + 4)?.try_into().ok()?));
-    Some(Vec4::new(f(0)?, f(4)?, f(8)?, f(12)?))
 }

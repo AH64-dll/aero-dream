@@ -22,9 +22,8 @@ pub mod levels;
 pub mod simplify;
 mod simplify_math;
 mod topology;
+pub mod shapes;
 pub mod types;
-#[cfg(test)]
-mod shapes;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

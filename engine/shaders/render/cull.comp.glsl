@@ -8,6 +8,9 @@ struct Drawn { uint instance; uint cluster; };
 layout(buffer_reference, scalar) buffer List {
     uvec3 groups;   // for the indirect draw
     uint count;
+    // The same for clusters with holes. They fill the list from its end.
+    uvec3 holed_groups;
+    uint holed;
     Drawn at[];
 };
 layout(buffer_reference, scalar) buffer Later {
@@ -57,7 +60,7 @@ bool hidden(vec3 center, float radius, mat4 matrix) {
 
 // Whether a mistake of this many metres, somewhere in the sphere, is too small to be seen.
 bool is_fine(View view, Instance instance, vec4 sphere, float error) {
-    float pixels = error * instance.size * view.detail * 1.5;
+    float pixels = error * view.detail * 1.5;
     if (view.is_flat != 0) return pixels <= 1.0;
     float near = length(place(instance.rows, sphere.xyz) - view.eye) - sphere.w * instance.size;
     return pixels <= max(near, push.frame.near);
@@ -80,9 +83,18 @@ void main() {
     Instance instance = f.instances.at[instance_number];
     Cluster cluster = f.meshes.at[instance.mesh].clusters.at[cluster_number];
     View view = f.views.at[push.view];
+    Mesh mesh = f.meshes.at[instance.mesh];
+    bool bends = uint64_t(mesh.spheres) != 0;
     if (push.pass == 0) {
-        if (!is_fine(view, instance, cluster.own, cluster.own_error)) return;
-        if (is_fine(view, instance, cluster.above, cluster.above_error)) return;
+        // Seams stay closed only if neighbours agree. What bends has no fixed places that they could agree on, so all
+        // of it takes the same step at once.
+        float unit = instance.size * mesh.unit;
+        if (!is_fine(view, instance, bends ? mesh.whole : cluster.own, cluster.own_error * unit)) return;
+        if (is_fine(view, instance, bends ? mesh.whole : cluster.above, cluster.above_error * unit)) return;
+    }
+    if (bends) {
+        cluster.sphere = mesh.spheres.at[cluster_number];
+        cluster.cone.w = 1.0;
     }
     vec3 center = place(instance.rows, cluster.sphere.xyz);
     float radius = cluster.sphere.w * instance.size;
@@ -114,6 +126,15 @@ void main() {
             }
             return;
         }
+    }
+    if ((f.materials.at[instance.material].flags & (HOLES | THIN)) != 0) {
+        uint i = atomicAdd(push.list.holed, 1);
+        if (i < f.most_clusters) {
+            push.list.at[f.most_clusters - 1 - i].instance = instance_number;
+            push.list.at[f.most_clusters - 1 - i].cluster = cluster_number;
+            atomicMax(push.list.holed_groups.y, i / 256 + 1);
+        }
+        return;
     }
     uint i = atomicAdd(push.list.count, 1);
     if (i < f.most_clusters) {

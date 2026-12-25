@@ -43,8 +43,9 @@ pub struct Targets {
     /// Frames drawn so far.
     pub frames: u32,
     pub before: Mat4,
-    /// Where each thing was in this view's last frame, by its index, with its generation.
-    pub moved: Vec<(u32, crate::data::Rows)>,
+    /// For each thing in this view's last frame, by its index: its generation, and which of `rows` were its own.
+    pub moved: Vec<(u32, u32, u32)>,
+    pub rows: Vec<crate::data::Rows>,
 }
 
 fn levels(size: [u32; 2]) -> u32 {
@@ -123,6 +124,7 @@ impl Targets {
             frames: 0,
             before: Mat4::IDENTITY,
             moved: Vec::new(),
+            rows: Vec::new(),
         })
     }
 

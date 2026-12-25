@@ -1,4 +1,4 @@
-//! Built-in primitives and the five benchmark shapes for tests and measurements.
+//! Shapes that need no file, one metre large so that a scale is a size in metres, and larger ones for tests.
 use crate::types::Shape;
 use aero_math::{cos, noise::fractal, sin, Vec2, Vec3, Vec4};
 use std::f32::consts::{PI, TAU};

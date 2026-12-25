@@ -343,6 +343,13 @@ impl CookedModelData {
         crate::amod_clip::sample_cooked_channel(self, clip, ch, time)
     }
 
+    /// Like `sample_channel`, for any number of values.
+    pub fn sample_channel_into(&self, clip: usize, channel: usize, time: f32, out: &mut Vec<f32>) -> Option<usize> {
+        let clip = self.clips().get(clip)?;
+        let ch = self.clip_channels().get(clip.channel_first as usize + channel)?;
+        crate::amod_clip::sample_into(self, clip, ch, time, out)
+    }
+
     fn sec_bytes(&self, i: usize, elem: usize) -> &[u8] {
         let (off, cnt) = self.sections[i];
         &self.raw_bytes()[off..off + cnt * elem]

@@ -108,10 +108,18 @@ fn set(world: &mut World, args: &[String], parts: &mut Vec<Back>) -> Result<Stri
     if args.is_empty() {
         return Err("set what? For example: set player.place.position=0,1,0".into());
     }
-    let mut count = 0;
-    for word in args {
-        // The value may hold dots, so the address ends at the first `=`.
-        let (left, right) = word.split_once('=').ok_or_else(|| format!("'{word}' needs a value: ADDRESS=VALUE"))?;
+    let (mut count, mut said) = (0, 0);
+    let mut words = args.iter().peekable();
+    while let Some(word) = words.next() {
+        said += 1;
+        // The value may hold dots, so the address ends at the first `=`. A space does as well.
+        let (left, right) = match word.split_once('=') {
+            Some(both) => both,
+            None => {
+                let value = words.next_if(|next| !next.contains('='));
+                (word.as_str(), value.ok_or_else(|| format!("'{word}' needs a value: ADDRESS=VALUE"))?.as_str())
+            }
+        };
         let how: String = left.chars().rev().take_while(|c| "+-*".contains(*c) && !left.ends_with(".*")).collect();
         let a = address(&left[..left.len() - how.len()])?;
         let (Some(c), Some(f)) = (a.component, a.field) else {
@@ -122,7 +130,7 @@ fn set(world: &mut World, args: &[String], parts: &mut Vec<Back>) -> Result<Stri
             count += 1;
         }
     }
-    Ok(if count == args.len() { String::new() } else { format!("set {count}") })
+    Ok(if count == said { String::new() } else { format!("set {count}") })
 }
 
 /// `add door place position=1,0,2 body kind=0`: a new entity, or more components for one that exists.

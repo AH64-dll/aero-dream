@@ -1,6 +1,7 @@
 //! Draws the world. Clusters are culled on the GPU, a visibility buffer says which triangle owns each pixel, and
 //! compute shaders do the rest. `docs/ENGINE-PLAN.md` section 7 has the plan.
 mod assets;
+mod bend;
 mod book;
 mod camera;
 mod cells;
@@ -8,25 +9,25 @@ mod data;
 mod draw;
 mod effects;
 mod flat;
-mod levels;
+mod library;
 mod mesh;
 mod picture;
+mod pose;
 mod probes;
 mod rays;
-mod rig;
 mod scene;
-mod shapes;
 mod sights;
 mod targets;
+mod textures;
 
 pub use camera::Eye;
 pub use draw::Renderer;
 pub use flat::Tag;
-pub use mesh::Shape;
-pub use rig::Models;
+pub use aero_cluster::shapes::BUILT_IN;
+pub use aero_cluster::Shape;
+pub use library::Library;
 pub use picture::Picture;
 pub use scene::Scene;
-pub use shapes::BUILT_IN;
 pub use sights::{Sight, Sights};
 pub use targets::Targets;
 

@@ -1,66 +1,32 @@
-//! Game-relative file access and PNG texture uploads.
+//! Pictures for sprites. They stay as they are, since squeezing them would smear pixel art.
 use crate::flat::Loaded;
 use crate::Result;
 use aero_gpu::{Commands, Format, Gpu, Image, ImageDesc};
 use std::collections::BTreeMap;
-use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
-
-pub(crate) fn bytes(root: &Path, name: &str) -> Result<Vec<u8>> {
-    const MAX: u64 = 64 * 1024 * 1024;
-    let root = root.canonicalize().map_err(|e| e.to_string())?;
-    let safe = aero_model::safe_asset_path(name).map_err(|e| e.message)?;
-    let path = root
-        .join(safe)
-        .canonicalize()
-        .map_err(|e| format!("{name}: {e}"))?;
-    if !path.starts_with(root) || !path.is_file() {
-        return Err(format!("{name}: expected a regular file in the game folder"));
-    }
-    let mut data = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|f| f.take(MAX + 1).read_to_end(&mut data))
-        .map_err(|e| format!("{name}: {e}"))?;
-    if data.len() as u64 > MAX {
-        return Err(format!("{name}: exceeds 64 MiB"));
-    }
-    Ok(data)
-}
-
 
 /// Resolve images once. Keep the staging array between frames.
 #[derive(Default)]
 pub(crate) struct Maps {
     images: BTreeMap<String, Kept>,
-    pub materials: Vec<crate::data::MaterialData>,
     looked: Option<Instant>,
 }
 
 struct Kept {
+    path: PathBuf,
     image: Image,
     time: Option<SystemTime>,
 }
 
 impl Maps {
-    pub fn prepare(&mut self, c: &mut Commands, root: &Path, scene: &crate::Scene) -> Result<()> {
-        self.forget_changed(c, root);
-        self.materials.clone_from(&scene.materials);
-        for i in 0..self.materials.len() {
-            if !scene.images[i].is_empty() {
-                self.materials[i].image = self.image(c, root, &scene.images[i])?.texture;
-            }
-        }
-        Ok(())
-    }
-
     /// A picture that was saved again is loaded again, while the game runs.
-    fn forget_changed(&mut self, c: &mut Commands, root: &Path) {
+    pub fn forget_changed(&mut self, c: &mut Commands) {
         if self.looked.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
             return;
         }
         self.looked = Some(Instant::now());
-        let changed = |(name, kept): (&String, &Kept)| (changed_at(root, name) != kept.time).then(|| name.clone());
+        let changed = |(name, kept): (&String, &Kept)| (changed_at(&kept.path) != kept.time).then(|| name.clone());
         let names: Vec<String> = self.images.iter().filter_map(changed).collect();
         for name in names {
             if let Some(old) = self.images.remove(&name) {
@@ -69,13 +35,14 @@ impl Maps {
         }
     }
 
-    pub fn image(&mut self, c: &mut Commands, root: &Path, name: &str) -> Result<Loaded> {
+    pub fn image(&mut self, c: &mut Commands, library: &crate::Library, name: &str) -> Result<Loaded> {
         if let Some(kept) = self.images.get(name) {
             return Ok(Loaded { texture: kept.image.texture, size: kept.image.size() });
         }
-        let time = changed_at(root, name);
-        let data = bytes(root, name)?;
-        let png = aero_codec::decode_png(&data, 64 * 1024 * 1024).map_err(|e| format!("{name}: {e}"))?;
+        let path = library.find(name).ok_or_else(|| format!("{name}: no such picture"))?;
+        let time = changed_at(&path);
+        let data = std::fs::read(&path).map_err(|e| format!("{name}: {e}"))?;
+        let png = aero_assets::decode_picture(&data).map_err(|e| format!("{name}: {e}"))?;
         if png.width > 8192 || png.height > 8192 {
             return Err(format!("{name}: image exceeds 8192 per side"));
         }
@@ -95,7 +62,7 @@ impl Maps {
             }
         }
         c.barrier(Commands::COPY, Commands::COMPUTE | Commands::RASTER);
-        self.images.insert(name.into(), Kept { image, time });
+        self.images.insert(name.into(), Kept { path, image, time });
         Ok(Loaded { texture: image.texture, size })
     }
 
@@ -104,9 +71,8 @@ impl Maps {
     }
 }
 
-fn changed_at(root: &Path, name: &str) -> Option<SystemTime> {
-    let safe = aero_model::safe_asset_path(name).ok()?;
-    std::fs::metadata(root.join(safe)).and_then(|m| m.modified()).ok()
+fn changed_at(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 /// Half the width and height. Colours are added up as light, and clear pixels don't darken their neighbours.

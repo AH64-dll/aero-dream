@@ -6,16 +6,25 @@ use crate::camera::{cascades, jitter, view, Eye, CASCADES};
 use crate::data::*;
 use crate::effects::Effects;
 use crate::flat::{collect, Flat, Flats, Letters, Loaded, Patch, Run, Tag};
-use crate::mesh::{Mesh, Shape};
+use crate::bend::Bends;
+use crate::library::Library;
+use crate::mesh::Stock;
+use crate::pose::{Playing, Pose};
 use crate::scene::{fog, Scene};
-use crate::shapes::make;
+use crate::textures::Textures;
 use crate::{Result, Targets};
 use aero_gpu::{Buffer, Commands, Format, Gpu, Image, ImageDesc, Memory, Pass, Pipeline, Target};
-use aero_math::{Vec2, Vec4};
+use aero_assets::{PictureFile, NONE_U32};
+use aero_math::{Vec2, Vec3, Vec4};
 use aero_world::Entity;
+use std::collections::BTreeMap;
 use std::path::Path;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
-const COMPUTE: [&str; 22] = [
+const COMPUTE: [&str; 24] = [
+    "render/bend.comp",
+    "render/spheres.comp",
     "render/mirror.comp",
     "render/mirror_calm.comp",
     "render/gather_smooth.comp",
@@ -51,17 +60,18 @@ struct Lists {
 
 pub struct Renderer {
     pub book: Book,
-    /// Base directory for static glTF models and PNG material maps.
-    pub assets: Option<std::path::PathBuf>,
-    pub models: crate::Models,
+    /// Where shapes and pictures come from.
+    pub library: Library,
+    /// Waits until everything is loaded, so that no picture has gaps. Games that people play go on meanwhile.
+    pub waits: bool,
     maps: crate::assets::Maps,
-    /// Latest import failure, for the live log.
-    pub asset_error: Option<String>,
-    meshes: Vec<Mesh>,
-    /// The mesh for each of the scene's shapes. `None` if there is no such shape.
-    known: Vec<Option<u32>>,
-    known_for: Vec<String>,
-    names: Vec<String>,
+    textures: Textures,
+    /// What is wrong with files that are in use.
+    pub troubles: Vec<String>,
+    /// Uploaded models by their names.
+    stocks: BTreeMap<String, Stock>,
+    bends: Bends,
+    poses: [Pose; 2],
     lists: Option<Lists>,
     rays: Rays,
     cells: Cells,
@@ -121,6 +131,9 @@ struct Level {
     limit: f32,
 }
 
+/// What glows in a file is as bright as sunlit white at a strength of 1.
+const SHINE: f32 = 5.0;
+
 const SKY: [u32; 2] = [256, 128];
 
 fn groups(size: [u32; 2]) -> [u32; 3] {
@@ -138,8 +151,10 @@ impl Renderer {
     pub fn destroy(self, gpu: &mut Gpu) {
         self.book.destroy(gpu);
         self.maps.destroy(gpu);
-        for mesh in self.meshes {
-            mesh.destroy(gpu);
+        self.textures.destroy(gpu);
+        self.bends.destroy(gpu);
+        for stock in self.stocks.into_values() {
+            stock.destroy(gpu);
         }
         if let Some(lists) = self.lists {
             for buffer in lists.drawn.iter().chain([&lists.later]) {
@@ -155,9 +170,11 @@ impl Renderer {
     }
 
     pub fn new(gpu: &mut Gpu, shaders: &Path) -> Result<Renderer> {
-        let drawings: [(&'static str, &[&'static str], &[Format]); 4] = [
+        let drawings: [(&'static str, &[&'static str], &[Format]); 6] = [
             ("clusters", &["render/cluster.mesh", "render/cluster.frag"], &[Format::Rg32u]),
+            ("clusters with holes", &["render/cluster_holed.mesh", "render/cluster_holed.frag"], &[Format::Rg32u]),
             ("shadows", &["render/shadow.mesh"], &[]),
+            ("shadows with holes", &["render/shadow_holed.mesh", "render/shadow_holed.frag"], &[]),
             ("flat in the world", &["render/flat.vert", "render/flat.frag"], &[Format::Rgba16f]),
             ("flat on the screen", &["render/flat.vert", "render/flat.frag"], &[Format::Rgba8]),
         ];
@@ -169,71 +186,98 @@ impl Renderer {
         let white = gpu.image(&ImageDesc { width: 1, height: 1, ..Default::default() })?;
         gpu.now(|c| c.write_image(&white, 0, 0, &[255; 4]))?;
         let (letters, effects) = (Letters::new(gpu)?, Effects::new(gpu)?);
-        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), letters, white, effects, has_effects: false, models: Default::default(), assets: None, maps: Default::default(), asset_error: None, book, meshes: Vec::new(), known: Vec::new(), known_for: Vec::new(), names: Vec::new(), lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
+        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), letters, white, effects, has_effects: false, library: Default::default(), waits: true, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), bends: Default::default(), poses: Default::default(), book, lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
     }
 
-    /// Gives a name to triangles, for models that ask for it. It replaces an older one.
-    pub fn add_shape(&mut self, c: &mut Commands, name: &str, shape: &Shape) -> Result<()> {
-        let mesh = Mesh::upload(c, &shape.cut()?)?;
-        let number = match self.names.iter().position(|n| n == name) {
-            Some(i) => {
-                let old = std::mem::replace(&mut self.meshes[i], mesh);
-                old.destroy(c.gpu);
-                i
-            }
-            None => {
-                self.names.push(name.into());
-                self.meshes.push(mesh);
-                self.meshes.len() - 1
-            }
-        };
-        let _ = number;
-        // Models that waited for it are looked up again.
-        self.known.clear();
-        Ok(())
-    }
-
-    fn find_shapes(&mut self, c: &mut Commands, scene: &Scene) -> Result<()> {
-        // Another scene counts its shapes in another order.
-        if !scene.shapes.starts_with(&self.known_for) {
-            self.known.clear();
-        }
-        if self.known_for.len() != scene.shapes.len() || self.known.is_empty() {
-            self.known_for.clone_from(&scene.shapes);
-        }
-        self.known.resize(scene.shapes.len(), None);
-        for item in &scene.items {
-            let index = item.shape as usize;
-            if self.known[index].is_some() { continue; }
-            let name = &scene.shapes[index];
-            if !self.names.contains(name) {
-                let cut = match &self.assets {
-                    Some(root) if name.ends_with(".glb") || name.ends_with(".gltf") => {
-                        let loaded = self.models.get(root,name).and_then(|rig| rig.borrow_mut().cut());
-                        match loaded {
-                            Ok(cut) => Some(cut),
-                            Err(e) => {
-                                self.asset_error = Some(e.clone());
-                                return Err(e);
-                            }
-                        }
+    /// Uploads what the scene shows and isn't there yet, or has changed.
+    fn stock_up(&mut self, c: &mut Commands, scene: &Scene) -> Result<()> {
+        self.library.poll();
+        for name in &scene.shapes {
+            let model = match self.library.get(name, self.waits) {
+                Ok(Some(model)) => model,
+                Ok(None) => continue,
+                Err(why) => {
+                    if !name.is_empty() && !self.troubles.contains(&why) {
+                        self.troubles.push(why);
                     }
-                    _ => make(name).map(|shape| shape.cut()).transpose()?,
-                };
-                if let Some(cut) = cut {
-                    let mesh = Mesh::upload(c, &cut)?;
-                    self.names.push(name.clone());
-                    self.meshes.push(mesh);
+                    continue;
                 }
+            };
+            if self.stocks.get(name).is_some_and(|s| Rc::ptr_eq(&s.model, &model)) {
+                continue;
             }
-            self.known[index] = self.names.iter().position(|n| n == name).map(|i| i as u32);
+            let stock = Stock::upload(c, model)?;
+            if let Some(old) = self.stocks.insert(name.clone(), stock) {
+                old.destroy(c.gpu);
+            }
         }
         Ok(())
     }
 
     /// Half the size of a shape at scale 1, for physics and for editing.
     pub fn half_size(&self, name: &str) -> Option<aero_math::Vec3> {
-        self.names.iter().position(|n| n == name).map(|i| self.meshes[i].bounds.half())
+        let (least, most) = self.stocks.get(name)?.model.bounds();
+        Some((most - least) * 0.5)
+    }
+
+    /// The scene's material with its images, or that of the model's file if nobody has chosen another.
+    fn material(&mut self, scene: &Scene, chosen: u32, name: &str, own: u32) -> MaterialData {
+        let mut out = scene.materials[chosen as usize];
+        let stock = self.stocks.get_mut(name);
+        let tint = scene.tints[chosen as usize];
+        let (library, waits) = (&self.library, self.waits);
+        // Pictures are made from the files the first time, which takes a while.
+        let start = Instant::now();
+        let when_done = |mut ask: Box<dyn FnMut() -> [PictureFile; 4] + '_>| loop {
+            let files = ask();
+            if !waits || !files.contains(&PictureFile::Waiting) || start.elapsed() > Duration::from_secs(120) {
+                return files;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+            library.poll();
+        };
+        let files = match (tint, stock) {
+            (Some(tint), Some(stock)) if own != NONE_U32 => {
+                let m = stock.model.cooked.materials()[own as usize];
+                out.color = Vec4::from_array(m.base_color) * tint;
+                out.shine = Vec3::from_array(m.emissive) * (m.emissive_strength * SHINE);
+                (out.roughness, out.metal, out.cutoff) = (m.roughness, m.metallic, m.alpha_cutoff);
+                out.clear = m.transmission;
+                out.flags |= match m.alpha_mode {
+                    1 => HOLES,
+                    2 => THIN,
+                    _ => 0,
+                };
+                let known = &mut stock.pictures[own as usize];
+                if known.as_ref().is_none_or(|k| k.contains(&PictureFile::Waiting)) {
+                    *known = Some(when_done(Box::new(|| library.material(name, own))));
+                }
+                known.clone().unwrap_or_default()
+            }
+            _ => {
+                let image = &scene.images[chosen as usize];
+                if image.is_empty() {
+                    return out;
+                }
+                let files = when_done(Box::new(|| library.image(image)));
+                if files[2] != PictureFile::None {
+                    (out.roughness, out.metal) = (1.0, 1.0);
+                }
+                files
+            }
+        };
+        for (number, file) in out.images.iter_mut().zip(&files) {
+            *number = self.textures.number(file);
+            if let PictureFile::Broken(why) = file {
+                if !self.troubles.contains(why) {
+                    self.troubles.push(why.clone());
+                }
+            }
+        }
+        if self.textures.has_holes(&files[0]) {
+            out.flags |= HOLES;
+        }
+        out
     }
 
     fn make_lists(&mut self, gpu: &mut Gpu, count: u32) -> Result<()> {
@@ -244,7 +288,7 @@ impl Renderer {
             old.drawn.iter().chain([&old.later]).for_each(|b| gpu.destroy_buffer(b));
         }
         let room = count.next_power_of_two().max(4096);
-        let mut list = || gpu.buffer(16 + room as u64 * 8, Memory::Gpu);
+        let mut list = || gpu.buffer(32 + room as u64 * 8, Memory::Gpu);
         let drawn = (0..2 + CASCADES).map(|_| list()).collect::<Result<Vec<_>>>()?;
         self.lists = Some(Lists { room, drawn, later: list()? });
         Ok(())
@@ -253,9 +297,10 @@ impl Renderer {
     /// Draws the scene into `targets.output`. `part` is how far it is between the last two ticks, `seconds` how
     /// long the last frame took.
     pub fn draw(&mut self, c: &mut Commands, targets: &mut Targets, scene: &Scene, eye: &Eye, part: f32, seconds: f32) -> Result<()> {
-        self.asset_error = None;
+        self.troubles = self.library.troubles();
         self.flats = Flats::default();
-        self.find_shapes(c, scene)?;
+        self.maps.forget_changed(c);
+        self.stock_up(c, scene)?;
         let size = Vec2::new(targets.size[0] as f32, targets.size[1] as f32);
         let output = Vec2::new(targets.output_size[0] as f32, targets.output_size[1] as f32);
         let shift = jitter(targets.frames);
@@ -265,59 +310,105 @@ impl Renderer {
 
         // What there is to draw.
         let (mut instances, mut chunks, mut total) = (Vec::with_capacity(scene.items.len()), Vec::new(), 0u32);
-        let mut meshes: Vec<MeshData> = self.meshes.iter().map(|m| m.data).collect();
+        let (mut meshes, mut materials): (Vec<MeshData>, Vec<MaterialData>) = (Vec::new(), Vec::new());
         let mut scene_entities = Vec::with_capacity(scene.items.len());
+        let mut rows_now: Vec<Rows> = Vec::with_capacity(scene.items.len());
+        // Numbers in `meshes` and `materials` of what doesn't bend.
+        let mut first_mesh: BTreeMap<u32, u32> = BTreeMap::new();
+        let mut known: BTreeMap<(u32, u32, u32), u32> = BTreeMap::new();
         for item in &scene.items {
-            let Some(Some(mesh)) = self.known.get(item.shape as usize).copied() else { continue };
+            let name = &scene.shapes[item.shape as usize];
             let Some(place) = scene.place(item.entity, part) else { continue };
-            let now = rows(&place.matrix());
-            let i = item.entity.index as usize;
-            if targets.moved.len() <= i {
-                targets.moved.resize(i + 1, (0, [Vec4::ZERO; 3]));
-            }
-            let (generation, old) = targets.moved[i];
-            let before = if generation == item.entity.generation && targets.frames > 0 { old } else { now };
-            targets.moved[i] = (item.entity.generation, now);
-            let still = mesh;
-            let (mesh, clusters) = if let (Some(root),Some((clip,time))) = (&self.assets,&item.animation) {
-                let name = &scene.shapes[item.shape as usize];
-                let pose = self.models.get(root,name).and_then(|rig| {
-                    if let Some(request) = &item.pending {
-                        rig.borrow().clip(request)?;
+            let Some(stock) = self.stocks.get(name) else { continue };
+            let model = stock.model.clone();
+            let first = *first_mesh.entry(item.shape).or_insert_with(|| {
+                meshes.extend(stock.meshes.iter().map(|m| m.data));
+                (meshes.len() - stock.meshes.len()) as u32
+            });
+            // Simple things don't need a pose.
+            let playing = item.animation.as_ref().and_then(|(clip, time)| {
+                let mut clip_of = |name: &str| {
+                    let clip = model.clip(name);
+                    if clip.is_none() {
+                        self.troubles.push(model.no_clip(&scene.shapes[item.shape as usize], name));
                     }
-                    let outgoing = item.outgoing.as_ref().map(|(name,t,w)| (name.as_str(),*t,*w));
-                    rig.borrow_mut().write(c,meshes[mesh as usize],clip,*time,outgoing)
-                });
-                let (data,count) = pose.map_err(|e| {
-                    self.asset_error = Some(e.clone());
-                    e
-                })?;
-                meshes.push(data);
-                (meshes.len() as u32 - 1, count)
-            } else {
-                (mesh,self.meshes[mesh as usize].cluster_count)
-            };
-            for first in (0..clusters).step_by(64) {
-                chunks.push(Chunk { instance: instances.len() as u32, first, count: (clusters - first).min(64) });
+                    clip
+                };
+                if let Some(request) = &item.pending {
+                    clip_of(request);
+                }
+                let before = item.outgoing.as_ref().and_then(|(name, time, done)| Some((clip_of(name)?, *time, *done)));
+                Some(Playing { clip: clip_of(clip)?, time: *time, before })
+            });
+            let [pose, other] = &mut self.poses;
+            match playing {
+                Some(playing) => model.rig.evaluate(&model.cooked, playing, pose, other),
+                None => model.rig.rest(&model.cooked, pose),
             }
-            total += clusters;
-            scene_entities.push(item.entity);
-            let size = place.scale.abs().max_element();
-            self.rays.add(&self.meshes[still as usize], meshes[mesh as usize].vertices, item.entity, now, instances.len() as u32);
-            instances.push(Instance { rows: now, before, mesh, material: item.material, entity: item.entity.index, size });
+            let entity = place.matrix();
+            let index = item.entity.index as usize;
+            if targets.moved.len() <= index {
+                targets.moved.resize(index + 1, (0, 0, 0));
+            }
+            let (generation, old_first, old_count) = targets.moved[index];
+            let count = stock.meshes.len() as u32;
+            let was_there = generation == item.entity.generation && targets.frames > 0 && old_count == count;
+            targets.moved[index] = (item.entity.generation, rows_now.len() as u32, count);
+            for number in 0..count {
+                let stock = &self.stocks[name];
+                let mesh = &stock.meshes[number as usize];
+                let has_bones = mesh.joints != 0 && mesh.part.skin_index != NONE_U32;
+                let matrix = if has_bones { entity } else { entity * self.poses[0].world[mesh.part.node_index as usize] };
+                let now = rows(&matrix);
+                let before = if was_there { targets.rows.get((old_first + number) as usize).copied().unwrap_or(now) } else { now };
+                rows_now.push(now);
+                let clusters = mesh.part.cluster_count;
+                if clusters == 0 {
+                    continue;
+                }
+                let (mesh_number, bent) = if mesh.bends() {
+                    let (data, is_new) = self.bends.add(c, stock, number, item.entity, &self.poses[0])?;
+                    meshes.push(data);
+                    (meshes.len() as u32 - 1, Some((data.vertices, is_new)))
+                } else {
+                    (first + number, None)
+                };
+                let own = if scene.tints[item.material as usize].is_some() { mesh.part.material_index } else { NONE_U32 };
+                let key = if own == NONE_U32 { (item.material, u32::MAX, own) } else { (item.material, item.shape, own) };
+                let material = match known.get(&key) {
+                    Some(number) => *number,
+                    None => {
+                        let made = self.material(scene, item.material, name, own);
+                        materials.push(made);
+                        known.insert(key, materials.len() as u32 - 1);
+                        materials.len() as u32 - 1
+                    }
+                };
+                for first in (0..clusters).step_by(64) {
+                    chunks.push(Chunk { instance: instances.len() as u32, first, count: (clusters - first).min(64) });
+                }
+                total += clusters;
+                scene_entities.push(item.entity);
+                let size = [matrix.x, matrix.y, matrix.z].iter().map(|a| a.xyz().length()).fold(0.0, f32::max);
+                let is_holed = materials[material as usize].flags & (HOLES | THIN) != 0;
+                self.rays.add(&self.stocks[name].meshes[number as usize], bent, number, item.entity, now, instances.len() as u32, is_holed);
+                instances.push(Instance { rows: now, before, mesh: mesh_number, material, entity: item.entity.index, size });
+            }
         }
+        targets.rows = rows_now;
         self.clusters = total;
         self.drawn = scene_entities;
         self.make_lists(c.gpu, total)?;
-        let materials = if let Some(root) = &self.assets {
-            if let Err(e) = self.maps.prepare(c, root, scene) {
-                self.asset_error = Some(e.clone());
-                return Err(e);
+        self.textures.load(c, self.waits)?;
+        if self.waits {
+            // Those that were asked for just now have their numbers now.
+            for ((chosen, shape, own), number) in &known {
+                let name = scene.shapes.get(*shape as usize).cloned().unwrap_or_default();
+                materials[*number as usize] = self.material(scene, *chosen, &name, *own);
             }
-            &self.maps.materials
-        } else {
-            &scene.materials
-        };
+        }
+        self.troubles.append(&mut self.textures.troubles);
+        c.zone("bend", |c| self.bends.run(c, &self.book))?;
         let lists = self.lists.as_ref().ok_or("no lists")?;
         let (sun, sun_color, sun_size) = scene.sun(part);
         let squares = cascades(eye, sun);
@@ -367,7 +458,7 @@ impl Renderer {
             cascades: squares.map(|s| Vec4::new(s.1, s.2, 0.0, 0.0)),
             meshes: c.data(&meshes)?,
             instances: c.data(&instances)?,
-            materials: c.data(materials)?,
+            materials: c.data(&materials)?,
             lights: c.data(&lights)?,
             chunks: c.data(&chunks)?,
             views: c.data(&views)?,
@@ -526,9 +617,14 @@ impl Renderer {
         let (effects, view) = c.zone("effects", |c| self.effects.step(c, targets, scene, eye, matrix, sky, part))?;
         let mut images = Vec::with_capacity(scene.pictures.len());
         for name in &scene.pictures {
-            images.push(match &self.assets {
-                Some(root) if !name.is_empty() => self.maps.image(c, root, name).inspect_err(|e| self.asset_error = Some(e.clone()))?,
-                _ => Loaded { texture: self.white.texture, size: [1, 1] },
+            let nothing = Loaded { texture: self.white.texture, size: [1, 1] };
+            images.push(if name.is_empty() {
+                nothing
+            } else {
+                self.maps.image(c, &self.library, name).unwrap_or_else(|e| {
+                    self.troubles.push(e);
+                    nothing
+                })
             });
         }
         let size = Vec2::new(targets.output_size[0] as f32, targets.output_size[1] as f32);
@@ -576,10 +672,11 @@ impl Renderer {
         let lists = self.lists.as_ref().ok_or("no lists")?;
         let cull = self.book.get("render/cull.comp")?;
         let (clusters, shadows) = (self.book.get("clusters")?, self.book.get("shadows")?);
+        let (holed_clusters, holed_shadows) = (self.book.get("clusters with holes")?, self.book.get("shadows with holes")?);
         let pyramid = self.book.get("render/pyramid.comp")?;
         // Rows of 256 groups for drawing, and one row for the second look.
-        let empty = c.room(16)?;
-        empty.write(0, &[256u32, 0, 1, 0]);
+        let empty = c.room(32)?;
+        empty.write(0, &[256u32, 0, 1, 0, 256, 0, 1, 0]);
         for list in &lists.drawn {
             c.copy(&empty, list, 0);
         }
@@ -613,6 +710,7 @@ impl Renderer {
             c.begin(&Pass { colors: &[visible], depth: Some(depth), area, ..Default::default() });
             let push = DrawPush { frame, list: lists.drawn[list].address, view: 0, pad: 0 };
             c.draw_mesh_indirect(&clusters, &push, &lists.drawn[list], 0);
+            c.draw_mesh_indirect(&holed_clusters, &push, &lists.drawn[list], 16);
             c.end();
         };
         c.zone("draw", |c| draw(c, 0, true));
@@ -635,6 +733,7 @@ impl Renderer {
                 c.begin(&Pass { depth, area, bias: [-1.0, -1.5], ..Default::default() });
                 let push = DrawPush { frame, list: lists.drawn[2 + i].address, view: 1 + i as u32, pad: 0 };
                 c.draw_mesh_indirect(&shadows, &push, &lists.drawn[2 + i], 0);
+                c.draw_mesh_indirect(&holed_shadows, &push, &lists.drawn[2 + i], 16);
                 c.end();
             }
         });

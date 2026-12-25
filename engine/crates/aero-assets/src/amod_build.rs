@@ -325,7 +325,7 @@ pub fn cook_full_model(
                 clip_times.push((t * inv_dur).round().clamp(0.0, 65535.0) as u16);
             }
             let v_off = clip_vals.len() as u32;
-            let mode = encode_anim_values(&ch.values, &mut clip_vals);
+            let mode = encode_anim_values(&ch.values, ch.interp == AnimInterp::CubicSpline, &mut clip_vals);
             clip_channels.push(CookedChannel {
                 target_node: ch.target_node as u32,
                 path,
@@ -418,6 +418,47 @@ pub fn cook_full_model(
     out[32..64].copy_from_slice(&h256);
 
     CookedModelData::from_bytes(out)
+}
+
+/// A shape that was made by code, as a model with one part.
+pub fn cook_shape(shape: &Shape, pool: &Pool) -> Result<CookedModelData> {
+    shape.validate().map_err(|e| crate::AssetError::new(e.message, "make the shape again"))?;
+    let mesh = aero_model::MeshData {
+        positions: shape.positions.clone(),
+        normals: shape.normals.clone(),
+        uv0: shape.uvs.clone(),
+        colors: shape.colors.clone(),
+        indices: shape.triangles.iter().flatten().copied().collect(),
+        ..Default::default()
+    };
+    let part = DrawPart {
+        node_index: 0,
+        node_name: String::new(),
+        mesh_index: 0,
+        mesh_name: String::new(),
+        primitive_index: 0,
+        mode: PrimitiveMode::Triangles,
+        mesh,
+        material_index: None,
+        skin_index: None,
+        morph_targets: Vec::new(),
+        morph_weights: Vec::new(),
+        world_transform: aero_math::Mat4::IDENTITY,
+        flip_winding: false,
+    };
+    let node = aero_model::Node {
+        name: String::new(),
+        transform: aero_math::Affine::IDENTITY,
+        raw_matrix: None,
+        children: Vec::new(),
+        mesh: Some(0),
+        skin: None,
+        camera: None,
+        light: None,
+    };
+    let scenes = vec![aero_model::SceneDef { name: String::new(), roots: vec![0] }];
+    let model = Model { default_scene: Some(0), scenes, nodes: vec![node], ..Default::default() };
+    cook_full_model(&model, &[part], &[], pool)
 }
 
 fn align16(buf: &mut Vec<u8>) {

@@ -143,6 +143,11 @@ fn walk_dir(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
             continue;
         }
         if ft.is_dir() {
+            // Caches, version control and compiled code aren't assets.
+            let name = entry.file_name();
+            if name.as_encoded_bytes().first() == Some(&b'.') || name == "target" {
+                continue;
+            }
             walk_dir(root, &path, out);
         } else if ft.is_file() {
             if let Ok(rel) = path.strip_prefix(root) {

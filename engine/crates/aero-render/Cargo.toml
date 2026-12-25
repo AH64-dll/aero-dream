@@ -14,8 +14,9 @@ aero-shader = { path = "../aero-shader" }
 aero-world = { path = "../aero-world" }
 aero-script = { path = "../aero-script" }
 aero-live = { path = "../aero-live" }
-aero-model = { path = "../aero-model" }
+aero-assets = { path = "../aero-assets" }
+aero-cluster = { path = "../aero-cluster" }
+aero-jobs = { path = "../aero-jobs" }
 aero-codec = { path = "../aero-codec" }
-aero-anim = { path = "../aero-anim" }
 aero-draw = { path = "../aero-draw" }
 aero-fx = { path = "../aero-fx" }

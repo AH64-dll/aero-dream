@@ -10,6 +10,7 @@ pub fn load_obj(text: &str, load_mtl: &mut dyn FnMut(&str) -> Result<String>) ->
     let mut raw_uv = Vec::new();
     let mut raw_norm = Vec::new();
     let mut materials: Vec<Material> = Vec::new();
+    let mut pictures = Pictures::default();
     let mut mat_map: BTreeMap<String, usize> = BTreeMap::new();
     let mut cur_name = String::from("default");
     let mut cur_mat: Option<usize> = None;
@@ -46,7 +47,8 @@ pub fn load_obj(text: &str, load_mtl: &mut dyn FnMut(&str) -> Result<String>) ->
             "vt" => {
                 let u = parse_f32(&mut it)?;
                 let v = parse_f32(&mut it).unwrap_or(0.0);
-                raw_uv.push(Vec2::new(u, v));
+                // These files count from the bottom of the picture, and everything else here from its top.
+                raw_uv.push(Vec2::new(u, 1.0 - v));
             }
             "vn" => {
                 let x = parse_f32(&mut it)?;
@@ -64,7 +66,7 @@ pub fn load_obj(text: &str, load_mtl: &mut dyn FnMut(&str) -> Result<String>) ->
                 if let Some(path) = it.next() {
                     let safe = safe_asset_path(path)?;
                     if let Ok(mtl_text) = load_mtl(&safe) {
-                        parse_mtl(&mtl_text, &mut materials, &mut mat_map);
+                        parse_mtl(&mtl_text, &mut materials, &mut mat_map, &mut pictures);
                     }
                 }
             }
@@ -119,6 +121,10 @@ pub fn load_obj(text: &str, load_mtl: &mut dyn FnMut(&str) -> Result<String>) ->
     let _ = cur_name;
     let mut model = Model::default();
     model.materials = materials;
+    for (i, file) in pictures.0.into_iter().enumerate() {
+        model.textures.push(TextureRef { sampler: None, source: Some(i) });
+        model.images.push(ImageData { name: file.clone(), source: ImageSource::External(file) });
+    }
     if !primitives.is_empty() {
         model.meshes.push(Mesh { name: "obj".into(), primitives, morph_weights: Vec::new() });
         model.nodes.push(Node {
@@ -137,7 +143,7 @@ pub fn load_obj(text: &str, load_mtl: &mut dyn FnMut(&str) -> Result<String>) ->
     Ok(model)
 }
 
-fn parse_mtl(text: &str, mats: &mut Vec<Material>, map: &mut BTreeMap<String, usize>) {
+fn parse_mtl(text: &str, mats: &mut Vec<Material>, map: &mut BTreeMap<String, usize>, pictures: &mut Pictures) {
     let mut cur: Option<usize> = None;
     for line in text.lines() {
         let line = line.split('#').next().unwrap_or("").trim();
@@ -147,7 +153,7 @@ fn parse_mtl(text: &str, mats: &mut Vec<Material>, map: &mut BTreeMap<String, us
             "newmtl" => {
                 if let Some(name) = it.next() {
                     let id = mats.len();
-                    mats.push(Material { name: name.to_string(), ..Material::default() });
+                    mats.push(Material { name: name.to_string(), metallic: 0.0, roughness: 0.7, ..Material::default() });
                     map.insert(name.to_string(), id);
                     cur = Some(id);
                 }
@@ -190,8 +196,48 @@ fn parse_mtl(text: &str, mats: &mut Vec<Material>, map: &mut BTreeMap<String, us
                     }
                 }
             }
+            "Pr" => {
+                if let (Some(id), Ok(v)) = (cur, parse_f32(&mut it)) {
+                    mats[id].roughness = v.clamp(0.0, 1.0);
+                }
+            }
+            "Pm" => {
+                if let (Some(id), Ok(v)) = (cur, parse_f32(&mut it)) {
+                    mats[id].metallic = v.clamp(0.0, 1.0);
+                }
+            }
+            "map_Kd" | "map_Ke" | "map_Pr" | "map_Bump" | "map_bump" | "bump" | "norm" => {
+                // Options come first, and only the name matters here.
+                if let (Some(id), Some(file)) = (cur, line.split_whitespace().last()) {
+                    let texture = Some(pictures.number(&file.replace('\\', "/")));
+                    let m = &mut mats[id];
+                    match cmd {
+                        "map_Kd" => m.base_color_tex = texture,
+                        "map_Ke" => {
+                            m.emissive_tex = texture;
+                            m.emissive = m.emissive.max(Vec3::splat(f32::from(m.emissive == Vec3::ZERO)));
+                        }
+                        "map_Pr" => (m.metallic_roughness_tex, m.roughness) = (texture, 1.0),
+                        _ => m.normal_tex = texture,
+                    }
+                }
+            }
             _ => {}
         }
+    }
+}
+
+/// The images that materials name, each once.
+#[derive(Default)]
+struct Pictures(Vec<String>);
+
+impl Pictures {
+    fn number(&mut self, file: &str) -> TextureInfo {
+        let texture = self.0.iter().position(|f| f == file).unwrap_or_else(|| {
+            self.0.push(file.into());
+            self.0.len() - 1
+        });
+        TextureInfo { texture, tex_coord: 0, scale: 1.0, transform: Default::default() }
     }
 }
 

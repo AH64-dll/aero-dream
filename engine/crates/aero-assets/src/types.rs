@@ -129,6 +129,8 @@ impl TextureAsset {
 /// renderers read everything straight from `cooked`.
 #[derive(Clone, Debug)]
 pub struct ModelAsset {
+    /// Names its files in the cache. It follows from everything that the model is made from.
+    pub key: String,
     pub cooked: Arc<CookedModelData>,
     pub model: Option<Arc<Model>>,
     pub parts: Option<Arc<Vec<DrawPart>>>,

@@ -17,16 +17,17 @@ struct Moving {
 #[derive(Default)]
 pub struct Rays {
     list: Vec<Instance>,
-    /// Structures of things that bend, by the index of their entity.
-    moving: BTreeMap<u32, Moving>,
+    /// Structures of things that bend, by the index of their entity and the number of the part.
+    moving: BTreeMap<(u32, u32), Moving>,
     /// What to build now: the entity, its triangles, and where it is in `list`.
-    bent: Vec<(u32, Geometry, usize)>,
+    bent: Vec<((u32, u32), Geometry, usize)>,
     scene: Option<Structure>,
 }
 
 impl Rays {
     /// `number` is the one that shaders get back when they hit it.
-    pub fn add(&mut self, mesh: &Mesh, vertices: u64, entity: Entity, rows: Rows, number: u32) {
+    /// `bent` has other vertices than the mesh, and says whether they are new. `is_holed` makes rays ask before they stop.
+    pub(crate) fn add(&mut self, mesh: &Mesh, bent: Option<(u64, bool)>, part: u32, entity: Entity, rows: Rows, number: u32, is_holed: bool) {
         let Some(structure) = mesh.structure else { return };
         let rows = rows.map(|r| r.to_array());
         // A thing without any size would make a matrix that can't be turned round.
@@ -34,12 +35,19 @@ impl Rays {
         if a.dot(b.cross(c)).abs() < 1e-12 {
             return;
         }
-        if vertices != mesh.data.vertices {
-            self.bent.push((entity.index, mesh.geometry(vertices), self.list.len()));
-            let old = self.moving.entry(entity.index).or_insert(Moving { generation: entity.generation, count: mesh.ray_count, structure: None, is_seen: true });
+        let mut address = structure.address;
+        if let Some((vertices, is_new)) = bent {
+            let key = (entity.index, part);
+            let old = self.moving.entry(key).or_insert(Moving { generation: entity.generation, count: mesh.ray_count, structure: None, is_seen: true });
+            let is_same = old.generation == entity.generation && old.count == mesh.ray_count;
             (old.generation, old.count, old.is_seen) = (entity.generation, mesh.ray_count, true);
+            match old.structure {
+                Some(own) if is_same && !is_new => address = own.address,
+                _ => self.bent.push((key, mesh.geometry(vertices), self.list.len())),
+            }
         }
-        self.list.push(Instance { rows, number_mask: number & 0xff_ffff | 0xff00_0000, flags: Instance::FLAGS, structure: structure.address });
+        let flags = if is_holed { Instance::HOLED } else { Instance::FLAGS };
+        self.list.push(Instance { rows, number_mask: number & 0xff_ffff | 0xff00_0000, flags, structure: address });
     }
 
     /// Gives the address of the whole scene's structure, or 0 if this GPU can't trace rays.

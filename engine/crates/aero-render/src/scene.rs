@@ -1,6 +1,6 @@
 //! What the renderer takes from the world: where things are at the last two ticks, and what they look like.
 use crate::camera::Eye;
-use crate::data::{LightData, MaterialData};
+use crate::data::{LightData, MaterialData, GRID, THIN};
 use aero_math::{cos, sin, Affine, Vec3};
 use aero_script::{row_of, rows, Camera, Component, Effect, Label, Light, Look, Material, Model, Place, Sky, Sprite};
 use aero_world::{Entity, World};
@@ -77,6 +77,8 @@ pub struct Scene {
     pub shapes: Vec<String>,
     shape_numbers: BTreeMap<String, u32>,
     pub(crate) images: Vec<String>,
+    /// For materials that nobody has chosen: how they colour those of the model's file.
+    pub(crate) tints: Vec<Option<aero_math::Vec4>>,
     pub sky: Sky,
     pub look: Look,
     pub seconds: f64,
@@ -130,6 +132,7 @@ impl Scene {
         self.items.clear();
         self.materials.clear();
         self.images.clear();
+        self.tints.clear();
         // The one that the model names, or else the entity's own.
         let named = |text: aero_world::Text, own: u32| -> Option<&Material> {
             if text.0 == 0 {
@@ -159,7 +162,8 @@ impl Scene {
             let t = model.tint;
             let is_floor = self.shapes[shape as usize] == "plane";
             let has_own = model.material.0 == 0 && row_of::<Material>(world, *index).is_some();
-            let key = (model.material.0, if has_own { *index } else { u32::MAX }, [t.x, t.y, t.z, t.w, model.glow, is_floor as u32 as f32].map(f32::to_bits));
+            let has_own = has_own || model.material.0 != 0;
+            let key = (model.material.0, if has_own && model.material.0 == 0 { *index } else { u32::MAX }, [t.x, t.y, t.z, t.w, model.glow, is_floor as u32 as f32].map(f32::to_bits));
             let materials = &mut self.materials;
             let material = *known.entry(key).or_insert_with(|| {
                 let own = named(model.material, *index);
@@ -167,16 +171,17 @@ impl Scene {
                 // Colours are written as people see them, and light adds up in another scale.
                 let color = Vec3::new(light(m.color.x * t.x), light(m.color.y * t.y), light(m.color.z * t.z));
                 self.images.push(world.texts.get(m.image).to_string());
+                self.tints.push((own.is_none()).then(|| Vec3::new(light(t.x), light(t.y), light(t.z)).extend(t.w)));
                 materials.push(MaterialData {
                     color: color.extend(t.w),
-                    glow: Vec3::splat(model.glow),
+                    glow: model.glow,
                     roughness: m.roughness,
                     metal: m.metal,
                     clear: m.clear,
                     repeat: m.repeat,
-                    image: 0,
-                    kind: (is_floor && own.is_none()) as u32,
-                    pad: [0; 2],
+                    cutoff: 0.5,
+                    flags: if is_floor && own.is_none() { GRID } else { 0 } | if t.w < 0.999 { THIN } else { 0 },
+                    ..Default::default()
                 });
                 materials.len() as u32 - 1
             });

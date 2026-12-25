@@ -27,10 +27,12 @@ void main() {
     Cluster cluster = mesh.clusters.at[owner.y >> 7];
     uint three = mesh.triangles.at[cluster.first_triangle + (owner.y & 127u)];
     Vertex v[3];
+    uint corner[3];
     vec3 world[3];
-    vec4 clip[3];
+    vec4 clip[3], tone[3];
     for (int i = 0; i < 3; i++) {
-        v[i] = mesh.vertices.at[mesh.corners.at[cluster.first_vertex + ((three >> (8 * i)) & 255u)]];
+        corner[i] = mesh.corners.at[cluster.first_vertex + ((three >> (8 * i)) & 255u)];
+        v[i] = mesh.vertices.at[corner[i]];
         world[i] = place(instance.rows, v[i].position);
         clip[i] = f.matrix * vec4(world[i], 1);
     }
@@ -70,10 +72,14 @@ void main() {
 
     Material m = f.materials.at[instance.material];
     vec4 color = m.color;
+    if (uint64_t(mesh.colors) != 0) {
+        for (int i = 0; i < 3; i++) tone[i] = unpackUnorm4x8(mesh.colors.at[corner[i]]);
+        color *= share.x * tone[0] + share.y * tone[1] + share.z * tone[2];
+    }
     if (m.image != 0u) {
         color *= textureGrad(sampler2D(textures[nonuniformEXT(m.image)], samplers[SMOOTH_REPEAT]), uv * m.repeat, uv_x * m.repeat, uv_y * m.repeat);
     }
-    if (m.kind == 1u) {
+    if ((m.flags & GRID) != 0u) {
         // A quiet grid of metres, for floors that have no material yet. Lines get thinner with distance, not jagged.
         vec3 side = abs(normal);
         vec2 at = side.y > 0.6 ? position.xz : side.x > side.z ? position.zy : position.xy;
@@ -89,16 +95,44 @@ void main() {
             color.rgb *= 1.0 - 0.28 * line * seen;
         }
     }
-    vec3 before = share.x * place(instance.before, v[0].position) + share.y * place(instance.before, v[1].position)
-        + share.z * place(instance.before, v[2].position);
+    vec3 before = share.x * place(instance.before, mesh.before.at[corner[0]].position) + share.y * place(instance.before, mesh.before.at[corner[1]].position)
+        + share.z * place(instance.before, mesh.before.at[corner[2]].position);
     vec4 now_clip = f.steady * vec4(position, 1), before_clip = f.steady_before * vec4(before, 1);
     vec2 motion = (now_clip.xy / now_clip.w - before_clip.xy / before_clip.w) * 0.5;
 
     // Rough enough that the change of the normal within a pixel doesn't sparkle.
     vec3 bend = share_x.x * unfold(v[0].normal) + share_x.y * unfold(v[1].normal) + share_x.z * unfold(v[2].normal);
-    float rough = clamp(sqrt(m.roughness * m.roughness + min(2.0 * dot(bend, bend), 0.18)), 0.045, 1.0);
-    imageStore(images[push.color], pixel, vec4(color.rgb, m.metal));
+    float rough = m.roughness, metal = m.metal, open = 1.0;
+    if (m.surface != 0u) {
+        vec3 s = textureGrad(sampler2D(textures[nonuniformEXT(m.surface)], samplers[SMOOTH_REPEAT]), uv * m.repeat, uv_x * m.repeat, uv_y * m.repeat).rgb;
+        open = s.r;
+        rough *= s.g;
+        metal *= s.b;
+    }
+    rough = clamp(sqrt(rough * rough + min(2.0 * dot(bend, bend), 0.18)), 0.045, 1.0);
+    if (m.bumps != 0u) {
+        // The directions on the surface in which the image goes right and up.
+        vec3 e1 = world[1] - world[0], e2 = world[2] - world[0];
+        vec2 u1 = v[1].uv - v[0].uv, u2 = v[2].uv - v[0].uv;
+        float side = sign(u1.x * u2.y - u2.x * u1.y);
+        vec3 right = (e1 * u2.y - e2 * u1.y) * side, up = (e1 * u2.x - e2 * u1.x) * side;
+        right -= normal * dot(normal, right);
+        up -= normal * dot(normal, up);
+        float a = dot(right, right), b = dot(up, up);
+        if (a > 0.0 && b > 0.0) {
+            vec2 lean = textureGrad(sampler2D(textures[nonuniformEXT(m.bumps)], samplers[SMOOTH_REPEAT]), uv * m.repeat, uv_x * m.repeat, uv_y * m.repeat).rg * 2.0 - 1.0;
+            vec3 bumped = right * (lean.x * inversesqrt(a)) + up * (lean.y * inversesqrt(b)) + normal * sqrt(max(1.0 - dot(lean, lean), 0.0));
+            // Never away from the eye: such a point would be hidden by the bump itself.
+            float away = min(dot(bumped, normalize(to_eye)), 0.0);
+            normal = normalize(bumped - normalize(to_eye) * away * 1.01);
+        }
+    }
+    vec3 glow = m.glow * color.rgb + m.shine;
+    if (m.shine_image != 0u) {
+        glow = m.glow * color.rgb + m.shine * textureGrad(sampler2D(textures[nonuniformEXT(m.shine_image)], samplers[SMOOTH_REPEAT]), uv * m.repeat, uv_x * m.repeat, uv_y * m.repeat).rgb;
+    }
+    imageStore(images[push.color], pixel, vec4(sqrt(color.rgb), metal)); // roots: eight bits are few for dark colours
     imageStore(images[push.normal], pixel, vec4(normal, rough));
     imageStore(images[push.motion], pixel, vec4(motion, 0, 0));
-    imageStore(images[push.glow], pixel, vec4(m.glow * color.rgb, float(m.clear)));
+    imageStore(images[push.glow], pixel, vec4(glow, open));
 }

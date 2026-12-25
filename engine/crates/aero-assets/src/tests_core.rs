@@ -428,7 +428,7 @@ fn report_format_matches_agent_style() {
         &aero_jobs::Pool::new(1),
     )
     .unwrap();
-    let a = LoadedAsset::Model(ModelAsset {
+    let a = LoadedAsset::Model(ModelAsset { key: String::new(),
         cooked: std::sync::Arc::new(cooked),
         model: None,
         parts: None,

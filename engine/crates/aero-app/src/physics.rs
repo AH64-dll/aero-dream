@@ -4,18 +4,16 @@ use aero_math::Aabb;
 use aero_mech::{Mechanics, MeshData, MeshSource};
 use aero_mech2d::{is_flat_world, Mechanics2D};
 use aero_minds::Minds;
-use aero_render::{Models, Shape};
+use aero_render::{Library, Shape};
 use aero_script::abi::{RayAsk, RayHit};
 use aero_world::World;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 
 type Result<T> = crate::Result<T>;
 
 /// The triangles that things look like, for bodies that take their shape from them.
 struct Shapes {
-    models: Models,
-    folder: PathBuf,
+    library: Library,
     known: BTreeMap<String, Option<(Aabb, Shape)>>,
 }
 
@@ -23,7 +21,7 @@ impl MeshSource for Shapes {
     fn mesh(&mut self, name: &str) -> Option<MeshData<'_>> {
         let kept = self.known.entry(name.into()).or_insert_with(|| {
             // The renderer tells about files that don't work.
-            let shape = self.models.shape(&self.folder, name).ok()?;
+            let shape = self.library.shape(name).ok()?;
             Some((Aabb::of(&shape.positions), shape))
         });
         let (bounds, shape) = kept.as_ref()?;
@@ -35,19 +33,18 @@ impl MeshSource for Shapes {
 pub(crate) struct Physics {
     mechanics: Mechanics,
     is_on: bool,
-    models: Models,
-    folder: PathBuf,
+    library: Library,
 }
 
 impl Physics {
-    pub fn new(models: Models, folder: PathBuf) -> Physics {
-        let mut out = Physics { mechanics: Mechanics::new(), is_on: false, models, folder };
+    pub fn new(library: Library) -> Physics {
+        let mut out = Physics { mechanics: Mechanics::new(), is_on: false, library };
         out.clear();
         out
     }
 
     fn clear(&mut self) {
-        let shapes = Shapes { models: self.models.clone(), folder: self.folder.clone(), known: BTreeMap::new() };
+        let shapes = Shapes { library: self.library.clone(), known: BTreeMap::new() };
         self.mechanics = Mechanics::with_meshes(Box::new(shapes));
     }
 }

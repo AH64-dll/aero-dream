@@ -113,6 +113,7 @@ void main() {
         result += f.sun_color * 12.0 * smoothstep(edge - 0.000004, edge + 0.000008, toward) * smoothstep(-0.01, 0.02, f.sun.y) * (1.0 - f.clouds);
     } else {
         vec4 color = texelFetch(textures[f.color], pixel, 0);
+        color.rgb *= color.rgb;
         vec4 normal_rough = texelFetch(textures[f.normal], pixel, 0);
         vec4 glow = texelFetch(textures[f.glow], pixel, 0);
         vec3 n = normal_rough.xyz;
@@ -170,7 +171,9 @@ void main() {
             shine_open = 1.0;
         }
 #endif
-        result += matt * from_all;
+        // Its own image knows of corners that are too small for rays.
+        result += matt * from_all * glow.a;
+        shine_open *= clamp(pow(nv + glow.a, exp2(-16.0 * rough - 1.0)) - 1.0 + glow.a, 0.0, 1.0);
         result += mirrored(shine, rough, nv) * mirror * shine_open;
         if (f.fog > 0.0) {
             float seen = exp(-distance(at, f.eye) * f.fog);

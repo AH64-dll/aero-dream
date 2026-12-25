@@ -261,7 +261,7 @@ fn main() {
         fs::write(hero_dir.join(fname), png).unwrap();
     }
     let mut renderer = Renderer::new(&mut gpu, Path::new("shaders")).expect("renderer");
-    renderer.assets = Some(hero_dir);
+    renderer.library = aero_render::Library::open(&hero_dir);
     let mut world = World::new();
     for sch in aero_script::engine_schemas() { world.define(sch).unwrap(); }
     let cmds = "

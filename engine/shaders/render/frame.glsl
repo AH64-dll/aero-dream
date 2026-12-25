@@ -23,14 +23,20 @@ layout(buffer_reference, scalar) readonly buffer Clusters { Cluster at[]; };
 layout(buffer_reference, scalar) readonly buffer Words { uint at[]; };
 layout(buffer_reference, scalar) buffer Counters { uint at[]; };
 
+layout(buffer_reference, scalar) buffer Spheres { vec4 at[]; };
+
 struct Mesh {
     Vertices vertices;
     Clusters clusters;
     Words corners;      // numbers of vertices, for each cluster
     Words triangles;    // three corners of the cluster, 8 bits each
     Words rays;         // three vertices for each triangle that rays hit
-    float ray_error;    // metres between those triangles and the finest ones, at scale 1
-    float pad;
+    Vertices before;    // where its vertices were in the last frame
+    Words colors;       // of the vertices, 8 bits each, or 0
+    Spheres spheres;    // around the clusters of a mesh that bends, or 0
+    vec4 whole;         // around all of a mesh that bends
+    float ray_error;    // metres between the triangles for rays and the finest ones, at scale 1
+    float unit;         // metres for a unit of the clusters' errors, at scale 1
 };
 
 struct Instance {
@@ -44,16 +50,22 @@ struct Instance {
 
 struct Material {
     vec4 color;
-    vec3 glow;
+    vec3 shine;         // light that it sends out, whatever its colour
+    float glow;         // and light in its own colour
     float roughness;
     float metal;
     float clear;
+    float cutoff;       // less opaque parts are holes
     vec2 repeat;
-    uint image;         // 0 is none
-    uint kind;
-    uint pad0;
-    uint pad1;
+    // Images, by their numbers. 0 is none.
+    uint image;
+    uint bumps;         // red and green lean the normal
+    uint surface;       // red is how open it is, green is roughness, blue is metal
+    uint shine_image;
+    uint flags;
+    uint pad;
 };
+const uint GRID = 1, HOLES = 2, THIN = 4;
 
 struct Light {
     vec3 position;
@@ -140,7 +152,7 @@ layout(buffer_reference, scalar) readonly buffer Frame {
     uint depth;
     uint pyramid;
     uint pyramid_mips;
-    uint color;         // rgb is the surface, a is metal
+    uint color;         // rgb is the root of the surface, a is metal
     uint normal;        // xyz, and roughness
     uint motion;
     uint light;
@@ -149,7 +161,7 @@ layout(buffer_reference, scalar) readonly buffer Frame {
     uint shadows;
     uint bloom;
     uint dark;          // how much of the sky each pixel sees
-    uint glow;
+    uint glow;          // and how open it is
     uint resolved;
     uint noise;
     // Look

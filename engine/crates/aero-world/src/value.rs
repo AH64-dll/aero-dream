@@ -192,9 +192,11 @@ impl Value {
             Kind::I32 => Value::I32(words.parse::<i32>().map_err(|_| bad())?),
             Kind::U32 => Value::U32(words.parse::<u32>().map_err(|_| bad())?),
             Kind::F32 => Value::F32(floats(1)?[0]),
-            Kind::Vec2 => floats(2).map(|v| Value::Vec2(Vec2::new(v[0], v[1])))?,
-            Kind::Vec3 => floats(3).map(|v| Value::Vec3(Vec3::new(v[0], v[1], v[2])))?,
-            Kind::Vec4 => floats(4).map(|v| Value::Vec4(Vec4::new(v[0], v[1], v[2], v[3])))?,
+            // One number stands for all, as in `scale=2`.
+            Kind::Vec2 => floats(2).or_else(|e| floats(1).map(|v| [v[0]; 4]).map_err(|_| e)).map(|v| Value::Vec2(Vec2::new(v[0], v[1])))?,
+            Kind::Vec3 => floats(3).or_else(|e| floats(1).map(|v| [v[0]; 4]).map_err(|_| e)).map(|v| Value::Vec3(Vec3::new(v[0], v[1], v[2])))?,
+            // A colour may leave out how opaque it is.
+            Kind::Vec4 => floats(4).or_else(|_| floats(3).map(|v| [v[0], v[1], v[2], 1.0])).map(|v| Value::Vec4(Vec4::new(v[0], v[1], v[2], v[3])))?,
             Kind::Quat => {
                 if let Ok(v) = floats(1).or_else(|_| floats(2)).or_else(|_| floats(3)) {
                     let [yaw, pitch, roll] = [v[0], v[1], v[2]].map(|v| (v % 360.0).to_radians());

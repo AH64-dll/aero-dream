@@ -1,4 +1,5 @@
 //! Expression lowering: literals, variables, indexing, swizzles, constructors, calls, assignments.
+use crate::ast::BinOp;
 use crate::ast::{AssignOp, Expr, ExprKind, UnaryOp};
 use crate::emit::{Emitter, Val};
 use crate::lexer::NumSuffix;
@@ -32,6 +33,7 @@ impl<'a> Emitter<'a> {
             }
             ExprKind::Unary { op, expr: inner } => self.emit_unary(*op, inner),
             ExprKind::Postfix { op, expr: inner } => self.emit_postfix(*op, inner),
+            ExprKind::Binary { op, lhs, rhs } if matches!(op, BinOp::LogAnd | BinOp::LogOr) => self.emit_and_or(*op == BinOp::LogAnd, lhs, rhs),
             ExprKind::Binary { op, lhs, rhs } => self.emit_binary(*op, lhs, rhs),
             ExprKind::Assign { op, lhs, rhs } => self.emit_assign(*op, lhs, rhs),
             ExprKind::Ternary { cond, then_e, else_e } => self.emit_ternary(cond, then_e, else_e),
@@ -359,17 +361,88 @@ impl<'a> Emitter<'a> {
         final_val
     }
 
+    /// Only the side that is chosen may do anything: the other one may follow an address that isn't there.
     fn emit_ternary(&mut self, cond_e: &Expr, then_e: &Expr, else_e: &Expr) -> Val {
         let c = self.emit_rvalue(cond_e);
         let cbool = self.coerce_to(c, &SemType::Scalar(ScalarKind::Bool));
-        let t = self.emit_rvalue(then_e);
-        let f = self.emit_rvalue(else_e);
+        let (t, f) = self.emit_choice(cbool, |e| e.emit_rvalue(then_e), |e| e.emit_rvalue(else_e));
         let res_ty = self.common_type(&t.ty, &f.ty);
         let tid = self.coerce_to(t, &res_ty);
         let fid = self.coerce_to(f, &res_ty);
         let spv_ty = self.lower_type(&res_ty, None);
         let id = self.emit_inst(spirv::OP_SELECT, spv_ty, vec![cbool, tid, fid]);
         Val::rvalue(res_ty, id)
+    }
+
+    /// `&&` and `||`. The right side only happens if the left one leaves the answer open.
+    pub(crate) fn emit_and_or(&mut self, is_and: bool, lhs: &Expr, rhs: &Expr) -> Val {
+        let bool_ty = SemType::Scalar(ScalarKind::Bool);
+        let l = self.emit_rvalue(lhs);
+        let a = self.coerce_to(l, &bool_ty);
+        let known = self.module.const_bool(!is_and);
+        let right = |e: &mut Self| {
+            let r = e.emit_rvalue(rhs);
+            Val::rvalue(SemType::Scalar(ScalarKind::Bool), e.coerce_to(r, &SemType::Scalar(ScalarKind::Bool)))
+        };
+        let left = |_: &mut Self| Val::rvalue(SemType::Scalar(ScalarKind::Bool), known);
+        let blocks = self.cur_func.as_ref().map_or(0, |f| f.blocks.len());
+        let (t, f) = if is_and { self.emit_choice(a, right, left) } else { self.emit_choice(a, left, right) };
+        let spv = self.module.ty_bool();
+        let is_simple = self.cur_func.as_ref().map_or(0, |f| f.blocks.len()) == blocks;
+        let id = match (is_simple, is_and) {
+            (true, true) => self.emit_inst(spirv::OP_LOGICAL_AND, spv, vec![a, t.id]),
+            (true, false) => self.emit_inst(spirv::OP_LOGICAL_OR, spv, vec![a, f.id]),
+            _ => self.emit_inst(spirv::OP_SELECT, spv, vec![a, t.id, f.id]),
+        };
+        Val::rvalue(bool_ty, id)
+    }
+
+    /// Works out one of two values. Where both are harmless, both are worked out, which is faster than a jump.
+    fn emit_choice(&mut self, cond: u32, then_side: impl FnOnce(&mut Self) -> Val, else_side: impl FnOnce(&mut Self) -> Val) -> (Val, Val) {
+        if !self.has_open_block() {
+            return (then_side(self), else_side(self));
+        }
+        let head = self.cur_block.unwrap_or(0);
+        let then_bb = self.new_block();
+        self.switch_block(then_bb);
+        let t = then_side(self);
+        let then_end = self.cur_block;
+        let else_bb = self.new_block();
+        self.switch_block(else_bb);
+        let f = else_side(self);
+        let else_end = self.cur_block;
+        // Loads that say how they are aligned follow addresses.
+        let is_harmless = |i: &crate::ir::Inst| crate::opt::is_pure_op(i.op) || (i.op == spirv::OP_LOAD && i.ops.len() == 1)
+            || matches!(i.op, spirv::OP_ACCESS_CHAIN | spirv::OP_CONVERT_PTR_TO_U | spirv::OP_CONVERT_U_TO_PTR);
+        let func = self.cur_func.as_mut().expect("active func");
+        if func.blocks.len() == else_bb + 1 && else_bb == then_bb + 1 && func.blocks[then_bb..].iter().all(|b| b.insts.iter().all(is_harmless)) {
+            for block in func.blocks.split_off(then_bb) {
+                func.blocks[head].insts.extend(block.insts);
+            }
+            self.switch_block(head);
+            return (t, f);
+        }
+        let merge_bb = self.new_block();
+        let (then_id, else_id, merge_id) = (self.block_id(then_bb), self.block_id(else_bb), self.block_id(merge_bb));
+        self.switch_block(head);
+        self.emit_void(spirv::OP_SELECTION_MERGE, vec![merge_id, 0]);
+        self.emit_void(spirv::OP_BRANCH_CONDITIONAL, vec![cond, then_id, else_id]);
+        let mut rooms = Vec::with_capacity(2);
+        for (value, end) in [(&t, then_end), (&f, else_end)] {
+            let ty = self.lower_type(&value.ty, None);
+            let (room, _) = self.alloc_local(ty, "");
+            self.cur_block = end;
+            self.emit_void(spirv::OP_STORE, vec![room, value.id]);
+            self.emit_void(spirv::OP_BRANCH, vec![merge_id]);
+            rooms.push((room, ty));
+        }
+        self.switch_block(merge_bb);
+        let mut load = |value: Val, (room, ty): (u32, u32)| {
+            let mut out = Val::rvalue(value.ty.clone(), self.emit_inst(spirv::OP_LOAD, ty, vec![room]));
+            out.non_uniform = value.non_uniform;
+            out
+        };
+        (load(t, rooms[0]), load(f, rooms[1]))
     }
 
     fn emit_index(&mut self, base_e: &Expr, idx_e: &Expr) -> Val {

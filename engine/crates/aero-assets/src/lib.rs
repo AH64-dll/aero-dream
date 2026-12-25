@@ -65,6 +65,7 @@ pub mod convert;
 pub mod index;
 pub mod manager;
 pub mod manifest;
+pub mod model_tex;
 pub mod pack;
 pub mod proc_tex;
 pub mod report;
@@ -84,18 +85,22 @@ mod tests_font;
 mod tests_hot;
 #[cfg(test)]
 mod tests_runtime;
+#[cfg(test)]
+mod tests_pictures;
 
 pub use amod::{
     CookedChannel, CookedClip, CookedMaterial, CookedModelData, CookedMorph, CookedMorphDelta,
     CookedNode, CookedPart, CookedSkin, StrRef, AMOD_FLAG_MORPH_LEVEL0_ONLY, AMOD_VERSION,
     NONE_U32,
 };
-pub use amod_build::cook_full_model;
+pub use amod_build::{cook_full_model, cook_shape};
 pub use atlas::{bake_font_atlas, DynamicSdfFont, PositionedGlyph, SpriteAtlas};
 pub use cache::{DiskCache, CONVERTER_VERSION};
 pub use convert::cook_normal_and_orm;
 pub use index::{FolderIndex, IndexedFile};
-pub use manager::Assets;
+pub use manager::{Assets, PictureFile};
+pub use aero_codec::BcFormat;
+pub use model_tex::{decode_picture, MaterialTextures, ModelTexture};
 pub use manifest::{DiskStamp, StatManifest};
 pub use pack::{build_pack, write_pack, Pack};
 pub use proc_tex::{generate_proc_maps, parse_proc_spec, ProcLayer, ProcMaps, ProcPattern, ProcSpec};

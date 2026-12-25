@@ -249,3 +249,35 @@ fn random_compute_opt_matches_unopt_500() {
         assert_eq!(e1.read_u32s(0, 1), e2.read_u32s(0, 1), "mismatch in case {case}\n{src}");
     }
 }
+
+/// `?:`, `&&` and `||` leave out the side that wasn't chosen, with all that it would do.
+#[test]
+fn choices_do_only_one_side() {
+    let src = r#"#version 460
+layout(local_size_x = 1) in;
+layout(set=0,binding=0,std430) buffer O { uint a[8]; } o;
+uint calls = 0u;
+uint called(uint v) { calls++; return v; }
+bool yes() { calls += 10u; return true; }
+void main() {
+    uint zero = o.a[7];
+    o.a[0] = zero == 0u ? 5u : called(6u);
+    o.a[1] = zero != 0u ? called(7u) : zero == 0u ? called(8u) : called(9u);
+    o.a[2] = zero != 0u && yes() ? 1u : 2u;
+    o.a[3] = zero == 0u || yes() ? 3u : 4u;
+    o.a[4] = zero == 0u && yes() ? 1u : 2u;
+    uint sum = 0u;
+    for (uint i = 0u; i < 4u && (i < 3u || yes()); i++) sum += i % 2u == 0u ? i : called(100u);
+    o.a[5] = sum;
+    o.a[6] = calls;
+}
+"#;
+    for optimize in [false, true] {
+        let made = compile(src, "choice.comp", Stage::Compute, &Options { optimize, ..Options::default() }, None).expect("compiles");
+        validate(&made.spirv).expect("is valid");
+        let mut env = interp::DispatchEnv::new();
+        env.write_u32s(0, 0, &[0; 8]);
+        interp::run_compute(&made.spirv, [1, 1, 1], &mut env).expect("runs");
+        assert_eq!(env.read_u32s(0, 0), [5, 8, 2, 3, 1, 100 + 2 + 100, 1 + 10 + 10 + 2, 0], "optimize: {optimize}");
+    }
+}

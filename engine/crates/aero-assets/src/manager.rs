@@ -3,6 +3,7 @@ use crate::cache::DiskCache;
 use crate::convert::{load_and_convert, ConvertOutcome};
 use crate::index::FolderIndex;
 use crate::manifest::StatManifest;
+use crate::model_tex::{TextureCook, TextureJob};
 use crate::types::*;
 use aero_jobs::Pool;
 use std::collections::BTreeMap;
@@ -24,6 +25,18 @@ enum WorkerEvent {
     Loaded { handle: Handle, is_reload: bool, outcome: ConvertOutcome },
     Failed { handle: Handle, is_reload: bool, error: AssetError },
     Removed { rel_path: String },
+    Picture { name: String, made: std::result::Result<PathBuf, String> },
+}
+
+/// A picture on its way to the GPU.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PictureFile {
+    /// The material has none.
+    #[default]
+    None,
+    Waiting,
+    Ready(PathBuf),
+    Broken(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +65,9 @@ struct Slot {
     pinned: u32,
     bytes: usize,
     fingerprint: Option<[u8; 32]>,
+    /// Counts what was loaded in its place.
+    version: u32,
+    file: Option<PathBuf>,
 }
 
 /// Drop-in asset manager: non-blocking `get()`, content-hash cache, hot reload (<= 300 ms), LRU budget.
@@ -62,6 +78,9 @@ pub struct Assets {
     by_rel: BTreeMap<String, Handle>,
     by_query: BTreeMap<String, Handle>,
     req_tx: Sender<LoadReq>,
+    pictures: BTreeMap<String, PictureFile>,
+    picture_tx: Sender<TextureJob>,
+    picture_thread: Option<JoinHandle<()>>,
     evt_rx: Receiver<WorkerEvent>,
     watched: Arc<Mutex<BTreeMap<String, WatchedEntry>>>,
     manifest: Arc<Mutex<StatManifest>>,
@@ -88,6 +107,7 @@ impl Assets {
         let watched: Arc<Mutex<BTreeMap<String, WatchedEntry>>> =
             Arc::new(Mutex::new(BTreeMap::new()));
 
+        let picture_cache = cache.clone();
         let worker_tx = evt_tx.clone();
         let worker_stop = stop.clone();
         let worker_manifest = manifest.clone();
@@ -114,6 +134,25 @@ impl Assets {
                             error,
                         });
                     }
+                }
+            }
+        });
+
+        // Pictures take much longer than triangles, so they wait in a line of their own.
+        let (picture_tx, picture_rx) = mpsc::channel::<TextureJob>();
+        let (made_tx, picture_stop, picture_cache) = (evt_tx.clone(), stop.clone(), picture_cache);
+        let picture_thread = std::thread::spawn(move || {
+            let pool = Pool::for_this_machine();
+            let mut cook = TextureCook::default();
+            while !picture_stop.load(Ordering::Acquire) {
+                match picture_rx.recv_timeout(Duration::from_millis(100)) {
+                    Ok(job) => {
+                        for (name, made) in cook.run(&job, &picture_cache, &pool) {
+                            let _ = made_tx.send(WorkerEvent::Picture { name, made });
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => cook.rest(),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             }
         });
@@ -158,6 +197,9 @@ impl Assets {
             by_rel: BTreeMap::new(),
             by_query: BTreeMap::new(),
             req_tx,
+            pictures: BTreeMap::new(),
+            picture_tx,
+            picture_thread: Some(picture_thread),
             evt_rx,
             watched,
             manifest,
@@ -182,6 +224,16 @@ impl Assets {
 
     pub fn clashes(&self) -> Vec<Vec<String>> {
         self.index.clashes()
+    }
+
+    /// Whether a name finds a file, without loading it.
+    pub fn has(&self, name: &str) -> bool {
+        self.index.resolve(name).is_ok()
+    }
+
+    /// Where the file behind a name is.
+    pub fn path(&self, name: &str) -> Option<PathBuf> {
+        self.index.resolve(name).ok().map(|e| e.abs_path.clone())
     }
 
     pub fn indexed_count(&self) -> usize {
@@ -226,6 +278,8 @@ impl Assets {
                             pinned: 0,
                             bytes: 0,
                             fingerprint: None,
+                            version: 0,
+                            file: None,
                         });
                         return h;
                     }
@@ -249,6 +303,8 @@ impl Assets {
             pinned: 0,
             bytes: 0,
             fingerprint: None,
+            version: 0,
+            file: None,
         });
         self.by_rel.insert(resolved.rel_path.clone(), h);
         self.by_query.insert(name.to_string(), h);
@@ -293,6 +349,12 @@ impl Assets {
                     slot.error = None;
                     slot.state = AssetState::Ready;
                     slot.fingerprint = Some(outcome.bytes_fingerprint);
+                    slot.version += 1;
+                    slot.file = outcome.file;
+                }
+                WorkerEvent::Picture { name, made } => {
+                    let state = made.map_or_else(PictureFile::Broken, PictureFile::Ready);
+                    self.pictures.insert(name, state);
                 }
                 WorkerEvent::Failed { handle, is_reload, error, .. } => {
                     let slot = &mut self.slots[handle.0 as usize];
@@ -335,6 +397,48 @@ impl Assets {
             std::thread::sleep(Duration::from_millis(2));
         }
         let _ = self.manifest.lock().unwrap().save(&self.manifest_path);
+    }
+
+    /// Waits for one asset, for those who can't go on without it. False if it takes longer than `most`.
+    pub fn wait(&mut self, h: Handle, most: Duration) -> bool {
+        let start = std::time::Instant::now();
+        loop {
+            self.poll();
+            if self.state(h) != Some(&AssetState::Loading) {
+                return true;
+            }
+            if start.elapsed() >= most {
+                return false;
+            }
+            std::thread::sleep(Duration::from_micros(500));
+        }
+    }
+
+    /// Goes up whenever another version of the file has been loaded.
+    pub fn version(&self, h: Handle) -> u32 {
+        self.slots.get(h.0 as usize).map_or(0, |s| s.version)
+    }
+
+    /// The `ATEX` file of a picture, for the GPU.
+    pub fn file(&self, h: Handle) -> Option<&Path> {
+        self.slots.get(h.0 as usize)?.file.as_deref()
+    }
+
+    /// The pictures of one of a model's materials: colour, normal, surface and glow. The first call sets the work going.
+    pub fn material_pictures(&mut self, h: Handle, material: u32) -> [PictureFile; 4] {
+        const NONE: [PictureFile; 4] = [PictureFile::None, PictureFile::None, PictureFile::None, PictureFile::None];
+        let Some(slot) = self.slots.get(h.0 as usize) else { return NONE };
+        let LoadedAsset::Model(model) = &slot.asset else { return NONE };
+        let wanted = model.cooked.material_textures(material);
+        let names = wanted.map(|t| t.map(|t| t.file_name(&model.key)));
+        if names.iter().flatten().any(|n| !self.pictures.contains_key(n)) {
+            for name in names.iter().flatten() {
+                self.pictures.entry(name.clone()).or_insert(PictureFile::Waiting);
+            }
+            let path = self.folder.join(&slot.rel_path);
+            let _ = self.picture_tx.send(TextureJob { key: model.key.clone(), path, model: model.model.clone(), wanted });
+        }
+        names.map(|n| n.map_or(PictureFile::None, |n| self.pictures[&n].clone()))
     }
 
     pub fn model_cooked(&self, h: Handle) -> Option<&crate::amod::CookedModelData> {
@@ -423,6 +527,9 @@ impl Drop for Assets {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         if let Some(t) = self.watch_thread.take() {
+            let _ = t.join();
+        }
+        if let Some(t) = self.picture_thread.take() {
             let _ = t.join();
         }
         if let Some(t) = self.worker_thread.take() {
