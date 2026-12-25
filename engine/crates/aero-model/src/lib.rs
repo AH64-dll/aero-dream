@@ -11,20 +11,28 @@ pub mod cook;
 pub mod gltf;
 mod gltf_accessor;
 mod gltf_meta;
+pub mod import;
 pub mod obj;
 pub mod path;
 pub mod process;
+mod quantize;
 mod sample;
 pub mod simplify;
 pub mod types;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_import;
 
 pub use cluster::{
     build_cluster_hierarchy, build_clusters, Cluster, ClusterHierarchy, MAX_CLUSTER_TRIS, MAX_CLUSTER_VERTS,
 };
 pub use cook::{cook_model, cook_texture, CookedModel, CookedTexture};
 pub use gltf::load_gltf;
+pub use import::{
+    fs_asset_loader, load_gltf_path, load_image_bytes, load_obj_path, read_safe_relative, DrawPart,
+    MaterialImages,
+};
 pub use obj::load_obj;
 pub use path::safe_asset_path;
 pub use process::{

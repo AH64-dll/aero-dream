@@ -37,6 +37,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "aero-assets"
+version = "0.1.0"
+dependencies = [
+ "aero-codec",
+ "aero-draw",
+ "aero-font",
+ "aero-jobs",
+ "aero-math",
+ "aero-model",
+]
+
+[[package]]
+name = "aero-audio"
+version = "0.1.0"
+dependencies = [
+ "aero-jobs",
+ "aero-math",
+]
+
+[[package]]
 name = "aero-codec"
 version = "0.1.0"
 dependencies = [
@@ -53,6 +73,14 @@ dependencies = [
  "aero-math",
  "aero-shader",
  "aero-ui",
+]
+
+[[package]]
+name = "aero-font"
+version = "0.1.0"
+dependencies = [
+ "aero-jobs",
+ "aero-math",
 ]
 
 [[package]]
@@ -123,6 +151,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "aero-mech2d"
+version = "0.1.0"
+dependencies = [
+ "aero-jobs",
+ "aero-math",
+ "aero-physics2d",
+ "aero-script",
+ "aero-world",
+]
+
+[[package]]
+name = "aero-minds"
+version = "0.1.0"
+dependencies = [
+ "aero-jobs",
+ "aero-math",
+ "aero-nav",
+ "aero-script",
+ "aero-world",
+]
+
+[[package]]
 name = "aero-model"
 version = "0.1.0"
 dependencies = [
@@ -188,6 +238,36 @@ dependencies = [
 [[package]]
 name = "aero-shader"
 version = "0.1.0"
+
+[[package]]
+name = "aero-shape"
+version = "0.1.0"
+dependencies = [
+ "aero-jobs",
+ "aero-math",
+]
+
+[[package]]
+name = "aero-sound"
+version = "0.1.0"
+dependencies = [
+ "aero-audio",
+ "aero-game",
+ "aero-jobs",
+ "aero-math",
+ "aero-script",
+ "aero-world",
+]
+
+[[package]]
+name = "aero-terrain"
+version = "0.1.0"
+dependencies = [
+ "aero-jobs",
+ "aero-math",
+ "aero-render",
+ "aero-shape",
+]
 
 [[package]]
 name = "aero-ui"

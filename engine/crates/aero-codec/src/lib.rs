@@ -8,6 +8,7 @@
 //! ```
 pub mod bc;
 pub mod bc7;
+mod bc7_common;
 pub mod bc7_dec;
 mod bc7_tables;
 pub mod bc_dec;
