@@ -17,10 +17,26 @@ pub(crate) fn join(world: &[u8], systems: &[(String, Vec<u8>)]) -> Vec<u8> {
     out
 }
 
+pub(crate) fn encode(out: &mut Vec<u8>, world: &aero_world::World, systems: &[Box<dyn crate::System>]) {
+    out.clear();
+    put_words(out, &[MAGIC, 1, 0]);
+    world.append_save(out);
+    let length = (out.len() - 12) as u32;
+    out[8..12].copy_from_slice(&length.to_le_bytes());
+    put(out, systems.len() as u32);
+    for system in systems {
+        let bytes = system.save();
+        put_text(out, system.name());
+        put(out, bytes.len() as u32);
+        out.extend_from_slice(&bytes);
+    }
+}
+
 impl Game {
     pub fn save(&self) -> Vec<u8> {
-        let systems: Vec<(String, Vec<u8>)> = self.systems.iter().map(|s| (s.name().to_string(), s.save())).collect();
-        join(&self.world.save(), &systems)
+        let mut out = Vec::new();
+        encode(&mut out, &self.world, &self.systems);
+        out
     }
 
     /// If it fails, the game goes on as it was.
@@ -51,6 +67,7 @@ impl Game {
             }
         }
         self.world = world;
+        self.folder.invalidate();
         Ok(())
     }
 }

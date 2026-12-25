@@ -1,6 +1,7 @@
 //! A script module for `script-check`: built as a shared object in a good version and several broken ones.
 use aero_script::*;
 
+#[cfg(not(feature = "fast"))]
 component! {
     /// Moves in a straight line and turns.
     pub struct Mover("mover") {
@@ -9,11 +10,21 @@ component! {
     }
 }
 
-const PACE: f32 = if cfg!(feature = "fast") { 2.0 } else { 1.0 };
+#[cfg(feature = "fast")]
+component! {
+    /// Inserts a field between the original fields so migration must follow their names.
+    pub struct Mover("mover") {
+        speed: Vec3 = Vec3::X;
+        gain: f32 = 2.0;
+        turn: f32 = 1.0;
+    }
+}
 
 fn go(g: &Game) {
-    let (dt, limit) = (g.dt() * PACE, 100.0);
+    let (dt, limit) = (g.dt(), 100.0);
     for (_, mut mover, mut place) in g.each2::<Mover, Place>() {
+        #[cfg(feature = "fast")]
+        let dt = dt * mover.gain;
         let at = place.position + mover.speed * dt;
         if at.length_squared() > limit * limit {
             mover.speed = -mover.speed;
@@ -24,6 +35,9 @@ fn go(g: &Game) {
 }
 
 fn trouble(g: &Game) {
+    if cfg!(feature = "late") && g.tick() == 137 {
+        panic!("delayed test failure after the 60-tick trial");
+    }
     if g.tick() % 8 != 5 {
         return;
     }

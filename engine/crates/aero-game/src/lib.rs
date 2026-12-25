@@ -1,5 +1,6 @@
 //! The running game without a window: the world, its scripts and systems, time, saves, recordings and the
 //! commands of the live link that need them. The app adds pictures, sound and input.
+mod checkpoint;
 mod commands;
 mod game;
 mod record;

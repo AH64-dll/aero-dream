@@ -26,10 +26,12 @@ impl Engine for Game {
     }
 
     fn edited(&mut self) {
+        self.folder.invalidate();
         self.stop_recording("the world was edited");
     }
 
     fn simulate(&mut self, world: World, count: u32) -> Result<World> {
+        self.folder.checkpoint(&self.world, &self.systems);
         let before = self.save();
         let recorder = self.recorder.take();
         let lines = self.log.len();

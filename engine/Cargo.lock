@@ -232,7 +232,9 @@ dependencies = [
 name = "script-check"
 version = "0.1.0"
 dependencies = [
+ "aero-game",
  "aero-host",
+ "aero-jobs",
  "aero-script",
  "aero-world",
 ]

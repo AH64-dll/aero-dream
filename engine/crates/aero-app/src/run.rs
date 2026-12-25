@@ -59,6 +59,8 @@ impl Running {
                 game.log.push(format!("WARNING {why}"));
                 if let Some(save) = save {
                     game.load(&save)?;
+                } else {
+                    build(&mut game, setup)?;
                 }
             }
             None => build(&mut game, setup)?,

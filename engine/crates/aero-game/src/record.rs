@@ -100,6 +100,7 @@ impl Game {
         self.load(&recording.start)?;
         for (controls, count) in &recording.inputs {
             for _ in 0..*count {
+                self.folder.checkpoint(&self.world, &self.systems);
                 self.play(*controls);
             }
         }

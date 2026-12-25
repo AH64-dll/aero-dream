@@ -7,7 +7,7 @@ on the same disk share a failure risk.
 ## Verified in this checkout
 
 From engine/, run `. ../../env.sh` and `export CARGO_TARGET_DIR=$PWD/target/core`.
-The command `cargo test --offline --workspace --no-fail-fast` passed 277 tests including doctests,
+The command `cargo test --offline --workspace --no-fail-fast` passed 278 tests including doctests,
 with zero ignored. The release app and live client built. Both GPU preferences passed
 [scripts/check-lamp.sh](../engine/scripts/check-lamp.sh) with empty validation logs.
 See [the asset skill](../.claude/skills/vulkan-assets/SKILL.md) for reproduction.
@@ -36,6 +36,12 @@ The recovered aero-anim library passed its debug and release tests. See the
 The GLB player passed timed crossfades, reversals and queued replay on both GPU preferences.
 Compressed playback, IK and ragdoll integration remain open.
 Per-vertex motion vectors remain open.
+
+## World and script checks
+
+The [supervisor measurements](../engine/notes/supervisor.md) cover a live field insertion
+on 100,000 entities, rejection of five broken modules and rollback after a delayed crash.
+The supervised world lost two ticks. Guarded p95 was 2.190 ms, above the 1 ms target.
 
 ## Gates still requiring evidence
 

@@ -7,6 +7,8 @@ edition.workspace = true
 rattle = []
 
 [dependencies]
+aero-game = { path = "../../crates/aero-game" }
+aero-jobs = { path = "../../crates/aero-jobs" }
 aero-script = { path = "../../crates/aero-script" }
 aero-host = { path = "../../crates/aero-host" }
 aero-world = { path = "../../crates/aero-world" }

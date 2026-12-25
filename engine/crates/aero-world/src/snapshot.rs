@@ -12,36 +12,42 @@ const MAGIC: &[u8; 8] = b"aeroW\0\0\x01";
 impl World {
     /// Everything, exactly. The same world always gives the same bytes.
     pub fn save(&self) -> Vec<u8> {
-        let mut out = MAGIC.to_vec();
-        put_words(&mut out, &[self.tick as u32, (self.tick >> 32) as u32, self.texts.all().len() as u32]);
+        let mut out = Vec::new();
+        self.append_save(&mut out);
+        out
+    }
+
+    /// Append directly into a supervisor or save-game buffer without copying the world twice.
+    pub fn append_save(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(MAGIC);
+        put_words(out, &[self.tick as u32, (self.tick >> 32) as u32, self.texts.all().len() as u32]);
         for text in self.texts.all() {
-            put_text(&mut out, text);
+            put_text(out, text);
         }
-        put(&mut out, self.generations.len() as u32);
-        put_words(&mut out, &self.generations);
-        put(&mut out, self.free.len() as u32);
-        put_words(&mut out, &self.free);
-        put(&mut out, self.names.len() as u32);
+        put(out, self.generations.len() as u32);
+        put_words(out, &self.generations);
+        put(out, self.free.len() as u32);
+        put_words(out, &self.free);
+        put(out, self.names.len() as u32);
         for (name, e) in &self.names {
-            put(&mut out, e.index);
-            put_text(&mut out, name);
+            put(out, e.index);
+            put_text(out, name);
         }
-        put(&mut out, self.tables.len() as u32);
+        put(out, self.tables.len() as u32);
         for table in &self.tables {
-            save_schema(&mut out, table.schema());
-            put(&mut out, table.len() as u32);
-            put_words(&mut out, table.entities());
-            put_words(&mut out, table.words());
+            save_schema(out, table.schema());
+            put(out, table.len() as u32);
+            put_words(out, table.entities());
+            put_words(out, table.words());
         }
         for list in [self.events.last(), self.events.now()] {
-            put(&mut out, list.len() as u32);
+            put(out, list.len() as u32);
             for e in list {
                 let at = [e.at.x.to_bits(), e.at.y.to_bits(), e.at.z.to_bits()];
                 let who = [e.source.index, e.source.generation, e.target.index, e.target.generation];
-                put_words(&mut out, &[e.kind.0, who[0], who[1], who[2], who[3], e.value.to_bits(), at[0], at[1], at[2]]);
+                put_words(out, &[e.kind.0, who[0], who[1], who[2], who[3], e.value.to_bits(), at[0], at[1], at[2]]);
             }
         }
-        out
     }
 
     /// Refuses damaged data with a reason, and never panics on it.

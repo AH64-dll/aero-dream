@@ -171,6 +171,7 @@ impl Game {
     }
 
     pub fn tick(&mut self) {
+        self.folder.checkpoint(&self.world, &self.systems);
         let controls = self.controls();
         if let Some(recorder) = &mut self.recorder {
             recorder.note(&controls);
@@ -321,6 +322,7 @@ impl Game {
         self.paths.retain(|p| p.0 != name);
         self.paths.push((name.into(), path.into()));
         self.folder.swapped(&self.paths);
+        self.folder.invalidate();
         self.stop_recording("the code changed");
         let mut text = format!("{name} {}", if swap.is_new { "runs" } else { "swapped" });
         if !swap.changed.is_empty() {

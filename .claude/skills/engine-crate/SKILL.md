@@ -34,3 +34,11 @@ Metres, seconds, radians, kilograms. Y is up, -Z is forward, right-handed. Colou
 4. `examples/bench.rs` prints timings for realistic sizes, and `engine/notes/AREA.md` records them with the machine and date.
 5. Nothing is stubbed, faked or silently ignored. What isn't supported returns an error and is listed in the notes.
 - When you create a crate, write `src/lib.rs` before `Cargo.toml`. A manifest without a source file breaks everybody's build.
+
+## World or script changes
+
+Run `bash scripts/check-scripts.sh` from engine/ for live migration and delayed crash recovery.
+The intentional child failures are expected. Check the final exit status and restored tick.
+Keep the guarded Game::tick distribution alongside the script-only measurement, including
+snapshot ticks. See engine/notes/supervisor.md for scope. Publish only committed worlds
+to the supervisor. The live link also uses Game::play on temporary copies.

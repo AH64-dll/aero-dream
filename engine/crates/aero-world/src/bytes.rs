@@ -56,8 +56,14 @@ pub fn put(out: &mut Vec<u8>, word: u32) {
 }
 
 pub fn put_words(out: &mut Vec<u8>, words: &[u32]) {
-    out.reserve(words.len() * 4);
+    #[cfg(target_endian = "little")]
+    {
+        // Each u32 has four initialized bytes without padding, already in the wire order.
+        let bytes = unsafe { std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), words.len() * 4) };
+        out.extend_from_slice(bytes);
+    }
+    #[cfg(target_endian = "big")]
     for word in words {
-        out.extend_from_slice(&word.to_le_bytes());
+        put(out, *word);
     }
 }
