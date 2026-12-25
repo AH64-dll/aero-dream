@@ -11,13 +11,15 @@ One tool does everything: MCP `aero` with `do="COMMANDS"`, or from a shell `engi
    `add crate place position=0,2,0 model shape=box body; set crate*.model.tint=1,0,0,1; copy crate 5 by 2,0,0; undo`
 3. Check with the cheapest thing that answers the question: `get`, then `look` (words), then `shot 512` (a picture costs as much as a page of text). Use `pace step; step 2s` to let time go on by exactly that much.
 4. Behaviour: write `code/lib.rs` with your own file tools, then `code`. `help code` shows the whole script API in 25 lines. Mistakes come back with line numbers, and the running game keeps its old code.
-5. `import FILE`: glTF, OBJ, PNG, JPEG, WAV, fonts and more. Files that are saved again load again by themselves.
+5. Models: `shape` lists what is ready to use (`model shape=chair`), and words make new ones: `model shape="box 2 1 1 bevel 0.05 mat oak | minus cylinder 0.3 3"`, or the same words in a file `tower.shape`. `help shape` has the whole language. `import FILE`: glTF, OBJ, PNG, JPEG, WAV, fonts and more. Files that are saved again load again by themselves.
 6. Play it as a person: `play forward 2s, look left 30, jump, until see door`. It answers what is seen and heard.
 7. `keep` writes your edits into `start.aero`. Without it they end with the game.
 
 Ask for details only when you need them: `help water` lists one component's fields, `help` all commands and components, `find WORDS` searches both. An error says what would have been right.
 
 What the engine does by itself, as components: `body walker joint_link rope car door lift` move and collide, `breakable blast` break walls and explode, `water smoke effect` flow, `terrain` with `ground raise|road|paint` makes endless land, `sound` plays, `sky light look` set the picture, `eyes ears goal mind` make creatures that notice, chase and find their way.
+
+Looks worth knowing: `material clear=1` is glass (`roughness` frosts it, `color` tints it), `sky fog=0.02 fog_height=20` is fog that lies low and shows light rays, `sprite lit=1` lets lamps and the sun light a flat picture.
 
 Several agents at once: `claim NAME..` keeps others off, `undo` takes back only your own edits, `changes` says what is new.
 Units are metres, seconds, kilograms and radians in fields, degrees where you write a rotation as three numbers. Y is up, -Z is forward.
