@@ -7,9 +7,125 @@ name = "aero"
 version = "0.1.0"
 
 [[package]]
+name = "aero-anim"
+version = "0.1.0"
+dependencies = [
+ "aero-jobs",
+ "aero-math",
+]
+
+[[package]]
+name = "aero-audio"
+version = "0.1.0"
+dependencies = [
+ "aero-jobs",
+ "aero-math",
+]
+
+[[package]]
+name = "aero-codec"
+version = "0.1.0"
+dependencies = [
+ "aero-jobs",
+ "aero-math",
+]
+
+[[package]]
+name = "aero-font"
+version = "0.1.0"
+dependencies = [
+ "aero-jobs",
+ "aero-math",
+]
+
+[[package]]
+name = "aero-fx"
+version = "0.1.0"
+dependencies = [
+ "aero-math",
+]
+
+[[package]]
+name = "aero-gpu"
+version = "0.1.0"
+dependencies = [
+ "aero-math",
+]
+
+[[package]]
 name = "aero-jobs"
 version = "0.1.0"
 
 [[package]]
 name = "aero-math"
 version = "0.1.0"
+
+[[package]]
+name = "aero-model"
+version = "0.1.0"
+dependencies = [
+ "aero-codec",
+ "aero-jobs",
+ "aero-math",
+]
+
+[[package]]
+name = "aero-nav"
+version = "0.1.0"
+dependencies = [
+ "aero-jobs",
+ "aero-math",
+]
+
+[[package]]
+name = "aero-physics"
+version = "0.1.0"
+dependencies = [
+ "aero-jobs",
+ "aero-math",
+]
+
+[[package]]
+name = "aero-physics2d"
+version = "0.1.0"
+dependencies = [
+ "aero-jobs",
+ "aero-math",
+]
+
+[[package]]
+name = "aero-shader"
+version = "0.1.0"
+
+[[package]]
+name = "aero-ui"
+version = "0.1.0"
+dependencies = [
+ "aero-math",
+]
+
+[[package]]
+name = "aero-window"
+version = "0.1.0"
+
+[[package]]
+name = "aero-world"
+version = "0.1.0"
+dependencies = [
+ "aero-math",
+]
+
+[[package]]
+name = "gpu-check"
+version = "0.1.0"
+dependencies = [
+ "aero-gpu",
+ "aero-math",
+]
+
+[[package]]
+name = "shader-check"
+version = "0.1.0"
+dependencies = [
+ "aero-shader",
+]
