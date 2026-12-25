@@ -55,15 +55,19 @@ impl<'a> Emitter<'a> {
             }
             "imageLoad" if args.len() >= 2 => {
                 let coord = self.emit_rvalue(&args[1]);
+                let coord_ty = int_coord_type(coord.ty.component_count());
+                let cid = self.coerce_to(coord, &coord_ty);
                 let spv = self.lower_type(&vec4_ty, None);
-                let id = self.emit_inst(spirv::OP_IMAGE_READ, spv, vec![target.id, coord.id]);
+                let id = self.emit_inst(spirv::OP_IMAGE_READ, spv, vec![target.id, cid]);
                 Val::rvalue(vec4_ty, id)
             }
             "imageStore" if args.len() >= 3 => {
                 let coord = self.emit_rvalue(&args[1]);
+                let coord_ty = int_coord_type(coord.ty.component_count());
+                let cid = self.coerce_to(coord, &coord_ty);
                 let data = self.emit_rvalue(&args[2]);
                 let did = self.coerce_to(data, &vec4_ty);
-                self.emit_void(spirv::OP_IMAGE_WRITE, vec![target.id, coord.id, did]);
+                self.emit_void(spirv::OP_IMAGE_WRITE, vec![target.id, cid, did]);
                 Val::rvalue(SemType::Void, 0)
             }
             "textureSize" => {
@@ -73,7 +77,8 @@ impl<'a> Emitter<'a> {
                 let spv = self.lower_type(&ret, None);
                 let id = if args.len() >= 2 && dim != spirv::DIM_BUFFER {
                     let lod = self.emit_rvalue(&args[1]);
-                    self.emit_inst(spirv::OP_IMAGE_QUERY_SIZE_LOD, spv, vec![img, lod.id])
+                    let lod_id = self.coerce_to(lod, &SemType::Scalar(ScalarKind::I32));
+                    self.emit_inst(spirv::OP_IMAGE_QUERY_SIZE_LOD, spv, vec![img, lod_id])
                 } else {
                     self.emit_inst(spirv::OP_IMAGE_QUERY_SIZE, spv, vec![img])
                 };
@@ -97,17 +102,22 @@ impl<'a> Emitter<'a> {
             "texelFetch" | "texelFetchOffset" if args.len() >= 2 => {
                 let img = self.extract_image_id(&target);
                 let coord = self.emit_rvalue(&args[1]);
-                let mut ops = vec![img, coord.id];
+                let c_ty = int_coord_type(coord.ty.component_count());
+                let cid = self.coerce_to(coord, &c_ty);
+                let mut ops = vec![img, cid];
                 if name == "texelFetch" && args.len() >= 3 && dim != spirv::DIM_BUFFER {
                     let lod = self.emit_rvalue(&args[2]);
+                    let lod_id = self.coerce_to(lod, &SemType::Scalar(ScalarKind::I32));
                     ops.push(spirv::IMG_OP_LOD);
-                    ops.push(lod.id);
+                    ops.push(lod_id);
                 } else if name == "texelFetchOffset" && args.len() >= 4 {
                     let lod = self.emit_rvalue(&args[2]);
+                    let lod_id = self.coerce_to(lod, &SemType::Scalar(ScalarKind::I32));
                     let off = self.emit_rvalue(&args[3]);
+                    let off_id = self.coerce_to(off.clone(), &int_coord_type(off.ty.component_count()));
                     ops.push(spirv::IMG_OP_LOD | spirv::IMG_OP_CONST_OFFSET);
-                    ops.push(lod.id);
-                    ops.push(off.id);
+                    ops.push(lod_id);
+                    ops.push(off_id);
                 }
                 let spv = self.lower_type(&vec4_ty, None);
                 let id = self.emit_inst(spirv::OP_IMAGE_FETCH, spv, ops);
@@ -117,7 +127,8 @@ impl<'a> Emitter<'a> {
                 let coord = self.emit_rvalue(&args[1]);
                 if depth != 0 && args.len() >= 3 {
                     let dref = self.emit_rvalue(&args[2]);
-                    let mut ops = vec![target.id, coord.id, dref.id];
+                    let dref_id = self.coerce_to(dref, &f32_ty);
+                    let mut ops = vec![target.id, coord.id, dref_id];
                     if name == "textureGatherOffset" && args.len() >= 4 {
                         let off = self.emit_rvalue(&args[3]);
                         ops.push(spirv::IMG_OP_CONST_OFFSET);
@@ -128,9 +139,11 @@ impl<'a> Emitter<'a> {
                     Val::rvalue(vec4_ty, id)
                 } else {
                     let comp = if name == "textureGather" && args.len() >= 3 {
-                        self.emit_rvalue(&args[2]).id
+                        let c = self.emit_rvalue(&args[2]);
+                        self.coerce_to(c, &SemType::Scalar(ScalarKind::I32))
                     } else if name == "textureGatherOffset" && args.len() >= 4 {
-                        self.emit_rvalue(&args[3]).id
+                        let c = self.emit_rvalue(&args[3]);
+                        self.coerce_to(c, &SemType::Scalar(ScalarKind::I32))
                     } else {
                         self.module.const_i32(0)
                     };
@@ -169,13 +182,15 @@ impl<'a> Emitter<'a> {
                         extra.push(off.id);
                         if args.len() >= 4 {
                             let bias = self.emit_rvalue(&args[3]);
+                            let bias_id = self.coerce_to(bias, &f32_ty);
                             mask = spirv::IMG_OP_BIAS | spirv::IMG_OP_CONST_OFFSET;
-                            extra.insert(0, bias.id);
+                            extra.insert(0, bias_id);
                         }
                     } else if args.len() >= 3 {
                         let bias = self.emit_rvalue(&args[2]);
+                        let bias_id = self.coerce_to(bias, &f32_ty);
                         mask |= spirv::IMG_OP_BIAS;
-                        extra.push(bias.id);
+                        extra.push(bias_id);
                     }
                     if mask != 0 {
                         ops.push(mask);
@@ -189,8 +204,9 @@ impl<'a> Emitter<'a> {
             "textureLod" | "textureLodOffset" if args.len() >= 3 => {
                 let coord = self.emit_rvalue(&args[1]);
                 let lod = self.emit_rvalue(&args[2]);
+                let lod_id = self.coerce_to(lod, &f32_ty);
                 let mut mask = spirv::IMG_OP_LOD;
-                let mut extra = vec![lod.id];
+                let mut extra = vec![lod_id];
                 if name == "textureLodOffset" && args.len() >= 4 {
                     let off = self.emit_rvalue(&args[3]);
                     mask |= spirv::IMG_OP_CONST_OFFSET;
@@ -233,10 +249,11 @@ impl<'a> Emitter<'a> {
                 let spv = self.lower_type(&vec4_ty, None);
                 let id = if name == "textureProjLod" && args.len() >= 3 {
                     let lod = self.emit_rvalue(&args[2]);
+                    let lod_id = self.coerce_to(lod, &f32_ty);
                     self.emit_inst(
                         spirv::OP_IMAGE_SAMPLE_PROJ_EXPLICIT_LOD,
                         spv,
-                        vec![target.id, coord.id, spirv::IMG_OP_LOD, lod.id],
+                        vec![target.id, coord.id, spirv::IMG_OP_LOD, lod_id],
                     )
                 } else {
                     self.emit_inst(spirv::OP_IMAGE_SAMPLE_PROJ_IMPLICIT_LOD, spv, vec![target.id, coord.id])
@@ -339,6 +356,14 @@ impl<'a> Emitter<'a> {
 
 fn false_opt() -> Option<crate::reflect::MemLayout> {
     None
+}
+
+fn int_coord_type(n: u32) -> SemType {
+    if n <= 1 {
+        SemType::Scalar(ScalarKind::I32)
+    } else {
+        SemType::Vec { scalar: ScalarKind::I32, count: n }
+    }
 }
 
 fn size_return_type(dim: u32, arrayed: u32) -> SemType {

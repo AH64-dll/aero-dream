@@ -15,9 +15,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "aero-draw"
+version = "0.1.0"
+dependencies = [
+ "aero-codec",
+ "aero-gpu",
+ "aero-math",
+ "aero-shader",
+ "aero-ui",
+]
+
+[[package]]
 name = "aero-fx"
 version = "0.1.0"
 dependencies = [
+ "aero-codec",
+ "aero-gpu",
  "aero-jobs",
  "aero-math",
  "aero-shader",
@@ -69,6 +82,17 @@ name = "aero-math"
 version = "0.1.0"
 
 [[package]]
+name = "aero-mech"
+version = "0.1.0"
+dependencies = [
+ "aero-jobs",
+ "aero-math",
+ "aero-physics",
+ "aero-script",
+ "aero-world",
+]
+
+[[package]]
 name = "aero-nav"
 version = "0.1.0"
 dependencies = [
@@ -90,6 +114,18 @@ version = "0.1.0"
 dependencies = [
  "aero-jobs",
  "aero-math",
+]
+
+[[package]]
+name = "aero-render"
+version = "0.1.0"
+dependencies = [
+ "aero-gpu",
+ "aero-live",
+ "aero-math",
+ "aero-script",
+ "aero-shader",
+ "aero-world",
 ]
 
 [[package]]
@@ -128,6 +164,19 @@ version = "0.1.0"
 dependencies = [
  "aero-gpu",
  "aero-math",
+]
+
+[[package]]
+name = "render-check"
+version = "0.1.0"
+dependencies = [
+ "aero-codec",
+ "aero-gpu",
+ "aero-live",
+ "aero-math",
+ "aero-render",
+ "aero-script",
+ "aero-world",
 ]
 
 [[package]]

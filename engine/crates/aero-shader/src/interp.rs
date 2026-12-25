@@ -451,13 +451,33 @@ fn call_func(
                         regs.insert(ins.ops[1], rv);
                     }
                 }
-                spirv::OP_ATOMIC_I_ADD => {
+                spirv::OP_ATOMIC_I_ADD | spirv::OP_ATOMIC_S_MIN | spirv::OP_ATOMIC_U_MIN
+                | spirv::OP_ATOMIC_S_MAX | spirv::OP_ATOMIC_U_MAX | spirv::OP_ATOMIC_AND
+                | spirv::OP_ATOMIC_OR | spirv::OP_ATOMIC_XOR | spirv::OP_ATOMIC_EXCHANGE => {
                     let ptr = regs.get(&ins.ops[2]).cloned().unwrap_or(Val::U32(0));
-                    let delta = regs.get(&ins.ops[5]).map(|v| v.as_u32()).unwrap_or(0);
+                    let v = regs.get(&ins.ops[5]).map(|x| x.as_u32()).unwrap_or(0);
                     let old = load_ptr(pm, &ptr, ins.ops[0], caller_locals, private, shared, env);
-                    let sum = Val::U32(old.as_u32().wrapping_add(delta));
-                    store_ptr(pm, &ptr, sum, ins.ops[0], caller_locals, private, shared, env);
+                    let o = old.as_u32();
+                    let next = match ins.op {
+                        spirv::OP_ATOMIC_I_ADD => o.wrapping_add(v),
+                        spirv::OP_ATOMIC_S_MIN => (o as i32).min(v as i32) as u32,
+                        spirv::OP_ATOMIC_U_MIN => o.min(v),
+                        spirv::OP_ATOMIC_S_MAX => (o as i32).max(v as i32) as u32,
+                        spirv::OP_ATOMIC_U_MAX => o.max(v),
+                        spirv::OP_ATOMIC_AND => o & v,
+                        spirv::OP_ATOMIC_OR => o | v,
+                        spirv::OP_ATOMIC_XOR => o ^ v,
+                        _ => v,
+                    };
+                    store_ptr(pm, &ptr, Val::U32(next), ins.ops[0], caller_locals, private, shared, env);
                     regs.insert(ins.ops[1], old);
+                }
+                spirv::OP_ARRAY_LENGTH => {
+                    let ptr = regs.get(&ins.ops[2]).cloned().unwrap_or(Val::U32(0));
+                    let field = ins.ops[3];
+                    let base_ty = ptr_tys.get(&ins.ops[2]).copied().unwrap_or(0);
+                    let len = compute_array_length(pm, &ptr, base_ty, field, env);
+                    regs.insert(ins.ops[1], Val::U32(len));
                 }
                 spirv::OP_ATOMIC_COMPARE_EXCHANGE => {
                     let ptr = regs.get(&ins.ops[2]).cloned().unwrap_or(Val::U32(0));
@@ -539,6 +559,7 @@ fn zero_val(types: &BTreeMap<u32, Inst>, ty: u32) -> Val {
         Some((spirv::OP_TYPE_INT, &[_, 64, _])) => Val::U64(0),
         Some((spirv::OP_TYPE_VECTOR, &[_, e, n])) => Val::Vec(vec![zero_val(types, e); n as usize]),
         Some((spirv::OP_TYPE_MATRIX, &[_, c, n])) => Val::Mat(vec![zero_val(types, c); n as usize]),
+        Some((spirv::OP_TYPE_ARRAY, &[_, e, _])) => Val::Arr(vec![zero_val(types, e); 1]),
         Some((spirv::OP_TYPE_STRUCT, ops)) => Val::Struct(ops[1..].iter().map(|&m| zero_val(types, m)).collect()),
         _ => Val::U32(0),
     }
@@ -677,9 +698,10 @@ fn store_ptr(
             store_bytes(pm, buf, *offset as usize, &val, ty);
         }
         Val::Ptr(Ptr::PhysAddr(addr)) => {
-            let mut b = vec![0u8; 16];
+            let sz = byte_size(&pm.types, ty) as usize;
+            let mut b = vec![0u8; sz.max(4)];
             store_bytes(pm, &mut b, 0, &val, ty);
-            env.write_bytes(*addr, &b[..4]);
+            env.write_bytes(*addr, &b[..sz]);
         }
         _ => {}
     }
@@ -737,20 +759,38 @@ fn exec_alu(pm: &ParsedMod, ins: &Inst, regs: &mut BTreeMap<u32, Val>) {
             if b == 0 { 0 } else { (a as i32).wrapping_div(b as i32) as u32 }
         }),
         spirv::OP_U_MOD => bin_u(&get(ins.ops[2]), &get(ins.ops[3]), |a, b| if b == 0 { 0 } else { a % b }),
-        spirv::OP_S_NEGATE => Val::U32(get(ins.ops[2]).as_u32().wrapping_neg()),
-        spirv::OP_BITWISE_AND => Val::U32(get(ins.ops[2]).as_u32() & get(ins.ops[3]).as_u32()),
-        spirv::OP_BITWISE_OR => Val::U32(get(ins.ops[2]).as_u32() | get(ins.ops[3]).as_u32()),
-        spirv::OP_BITWISE_XOR => Val::U32(get(ins.ops[2]).as_u32() ^ get(ins.ops[3]).as_u32()),
-        spirv::OP_NOT => Val::U32(!get(ins.ops[2]).as_u32()),
-        spirv::OP_SHIFT_LEFT_LOGICAL => {
-            Val::U32(get(ins.ops[2]).as_u32().wrapping_shl(get(ins.ops[3]).as_u32()))
-        }
-        spirv::OP_SHIFT_RIGHT_LOGICAL => {
-            Val::U32(get(ins.ops[2]).as_u32().wrapping_shr(get(ins.ops[3]).as_u32()))
-        }
+        spirv::OP_S_MOD => bin_u(&get(ins.ops[2]), &get(ins.ops[3]), |a, b| {
+            if b == 0 { 0 } else {
+                let (x, y) = (a as i32, b as i32);
+                let r = x.wrapping_rem(y);
+                if r != 0 && (r < 0) != (y < 0) { r.wrapping_add(y) as u32 } else { r as u32 }
+            }
+        }),
+        spirv::OP_S_REM => bin_u(&get(ins.ops[2]), &get(ins.ops[3]), |a, b| {
+            if b == 0 { 0 } else { (a as i32).wrapping_rem(b as i32) as u32 }
+        }),
+        spirv::OP_S_NEGATE => un_u(&get(ins.ops[2]), |a| a.wrapping_neg()),
+        spirv::OP_BITWISE_AND => bin_u(&get(ins.ops[2]), &get(ins.ops[3]), |a, b| a & b),
+        spirv::OP_BITWISE_OR => bin_u(&get(ins.ops[2]), &get(ins.ops[3]), |a, b| a | b),
+        spirv::OP_BITWISE_XOR => bin_u(&get(ins.ops[2]), &get(ins.ops[3]), |a, b| a ^ b),
+        spirv::OP_NOT => un_u(&get(ins.ops[2]), |a| !a),
+        spirv::OP_BIT_COUNT => un_u(&get(ins.ops[2]), |a| a.count_ones()),
+        spirv::OP_BIT_REVERSE => un_u(&get(ins.ops[2]), |a| a.reverse_bits()),
+        spirv::OP_SHIFT_LEFT_LOGICAL => bin_u(&get(ins.ops[2]), &get(ins.ops[3]), |a, b| a.wrapping_shl(b)),
+        spirv::OP_SHIFT_RIGHT_LOGICAL => bin_u(&get(ins.ops[2]), &get(ins.ops[3]), |a, b| a.wrapping_shr(b)),
         spirv::OP_SHIFT_RIGHT_ARITHMETIC => {
-            Val::U32(get(ins.ops[2]).as_i32().wrapping_shr(get(ins.ops[3]).as_u32()) as u32)
+            bin_u(&get(ins.ops[2]), &get(ins.ops[3]), |a, b| ((a as i32).wrapping_shr(b)) as u32)
         }
+        spirv::OP_ANY => match get(ins.ops[2]) {
+            Val::Vec(xs) => Val::Bool(xs.iter().any(|x| x.as_bool())),
+            other => Val::Bool(other.as_bool()),
+        },
+        spirv::OP_ALL => match get(ins.ops[2]) {
+            Val::Vec(xs) => Val::Bool(xs.iter().all(|x| x.as_bool())),
+            other => Val::Bool(other.as_bool()),
+        },
+        spirv::OP_LOGICAL_EQUAL => bin_b(&get(ins.ops[2]), &get(ins.ops[3]), |a, b| a == b),
+        spirv::OP_LOGICAL_NOT_EQUAL => bin_b(&get(ins.ops[2]), &get(ins.ops[3]), |a, b| a != b),
         spirv::OP_VECTOR_TIMES_SCALAR => {
             let s = get(ins.ops[3]).as_f32();
             un_f(&get(ins.ops[2]), |a| a * s)
@@ -831,30 +871,55 @@ fn exec_alu(pm: &ParsedMod, ins: &Inst, regs: &mut BTreeMap<u32, Val>) {
         spirv::OP_LOGICAL_AND => Val::Bool(get(ins.ops[2]).as_bool() && get(ins.ops[3]).as_bool()),
         spirv::OP_LOGICAL_OR => Val::Bool(get(ins.ops[2]).as_bool() || get(ins.ops[3]).as_bool()),
         spirv::OP_LOGICAL_NOT => Val::Bool(!get(ins.ops[2]).as_bool()),
-        spirv::OP_I_EQUAL => Val::Bool(get(ins.ops[2]).as_u32() == get(ins.ops[3]).as_u32()),
-        spirv::OP_I_NOT_EQUAL => Val::Bool(get(ins.ops[2]).as_u32() != get(ins.ops[3]).as_u32()),
-        spirv::OP_U_LESS_THAN => Val::Bool(get(ins.ops[2]).as_u32() < get(ins.ops[3]).as_u32()),
-        spirv::OP_U_LESS_THAN_EQUAL => Val::Bool(get(ins.ops[2]).as_u32() <= get(ins.ops[3]).as_u32()),
-        spirv::OP_U_GREATER_THAN => Val::Bool(get(ins.ops[2]).as_u32() > get(ins.ops[3]).as_u32()),
-        spirv::OP_U_GREATER_THAN_EQUAL => Val::Bool(get(ins.ops[2]).as_u32() >= get(ins.ops[3]).as_u32()),
-        spirv::OP_S_LESS_THAN => Val::Bool(get(ins.ops[2]).as_i32() < get(ins.ops[3]).as_i32()),
-        spirv::OP_S_LESS_THAN_EQUAL => Val::Bool(get(ins.ops[2]).as_i32() <= get(ins.ops[3]).as_i32()),
-        spirv::OP_S_GREATER_THAN => Val::Bool(get(ins.ops[2]).as_i32() > get(ins.ops[3]).as_i32()),
-        spirv::OP_S_GREATER_THAN_EQUAL => Val::Bool(get(ins.ops[2]).as_i32() >= get(ins.ops[3]).as_i32()),
-        spirv::OP_F_ORD_EQUAL => Val::Bool(get(ins.ops[2]).as_f32() == get(ins.ops[3]).as_f32()),
-        spirv::OP_F_ORD_NOT_EQUAL => Val::Bool(get(ins.ops[2]).as_f32() != get(ins.ops[3]).as_f32()),
-        spirv::OP_F_ORD_LESS_THAN => Val::Bool(get(ins.ops[2]).as_f32() < get(ins.ops[3]).as_f32()),
-        spirv::OP_F_ORD_LESS_THAN_EQUAL => Val::Bool(get(ins.ops[2]).as_f32() <= get(ins.ops[3]).as_f32()),
-        spirv::OP_F_ORD_GREATER_THAN => Val::Bool(get(ins.ops[2]).as_f32() > get(ins.ops[3]).as_f32()),
-        spirv::OP_F_ORD_GREATER_THAN_EQUAL => Val::Bool(get(ins.ops[2]).as_f32() >= get(ins.ops[3]).as_f32()),
+        spirv::OP_I_EQUAL => cmp_u(&get(ins.ops[2]), &get(ins.ops[3]), |a, b| a == b),
+        spirv::OP_I_NOT_EQUAL => cmp_u(&get(ins.ops[2]), &get(ins.ops[3]), |a, b| a != b),
+        spirv::OP_U_LESS_THAN => cmp_u(&get(ins.ops[2]), &get(ins.ops[3]), |a, b| a < b),
+        spirv::OP_U_LESS_THAN_EQUAL => cmp_u(&get(ins.ops[2]), &get(ins.ops[3]), |a, b| a <= b),
+        spirv::OP_U_GREATER_THAN => cmp_u(&get(ins.ops[2]), &get(ins.ops[3]), |a, b| a > b),
+        spirv::OP_U_GREATER_THAN_EQUAL => cmp_u(&get(ins.ops[2]), &get(ins.ops[3]), |a, b| a >= b),
+        spirv::OP_S_LESS_THAN => cmp_u(&get(ins.ops[2]), &get(ins.ops[3]), |a, b| (a as i32) < (b as i32)),
+        spirv::OP_S_LESS_THAN_EQUAL => cmp_u(&get(ins.ops[2]), &get(ins.ops[3]), |a, b| (a as i32) <= (b as i32)),
+        spirv::OP_S_GREATER_THAN => cmp_u(&get(ins.ops[2]), &get(ins.ops[3]), |a, b| (a as i32) > (b as i32)),
+        spirv::OP_S_GREATER_THAN_EQUAL => cmp_u(&get(ins.ops[2]), &get(ins.ops[3]), |a, b| (a as i32) >= (b as i32)),
+        spirv::OP_F_ORD_EQUAL => cmp_f(&get(ins.ops[2]), &get(ins.ops[3]), |a, b| a == b),
+        spirv::OP_F_ORD_NOT_EQUAL => cmp_f(&get(ins.ops[2]), &get(ins.ops[3]), |a, b| a != b),
+        spirv::OP_F_ORD_LESS_THAN => cmp_f(&get(ins.ops[2]), &get(ins.ops[3]), |a, b| a < b),
+        spirv::OP_F_ORD_LESS_THAN_EQUAL => cmp_f(&get(ins.ops[2]), &get(ins.ops[3]), |a, b| a <= b),
+        spirv::OP_F_ORD_GREATER_THAN => cmp_f(&get(ins.ops[2]), &get(ins.ops[3]), |a, b| a > b),
+        spirv::OP_F_ORD_GREATER_THAN_EQUAL => cmp_f(&get(ins.ops[2]), &get(ins.ops[3]), |a, b| a >= b),
         spirv::OP_CONVERT_U_TO_F => Val::F32(get(ins.ops[2]).as_u32() as f32),
         spirv::OP_CONVERT_S_TO_F => Val::F32(get(ins.ops[2]).as_i32() as f32),
         spirv::OP_CONVERT_F_TO_U => Val::U32(get(ins.ops[2]).as_f32() as u32),
         spirv::OP_CONVERT_F_TO_S => Val::U32((get(ins.ops[2]).as_f32() as i32) as u32),
+        spirv::OP_U_CONVERT => {
+            let src = get(ins.ops[2]).as_u64();
+            match pm.types.get(&ins.ops[0]).map(|t| t.ops.as_slice()) {
+                Some(&[_, 64, _]) => Val::U64(src),
+                _ => Val::U32(src as u32),
+            }
+        }
+        spirv::OP_S_CONVERT => {
+            let src = get(ins.ops[2]);
+            let s64 = match src { Val::U64(v) => v as i64, _ => src.as_i32() as i64 };
+            match pm.types.get(&ins.ops[0]).map(|t| t.ops.as_slice()) {
+                Some(&[_, 64, _]) => Val::U64(s64 as u64),
+                _ => Val::U32(s64 as u32),
+            }
+        }
         spirv::OP_BITCAST => {
             let src = get(ins.ops[2]);
-            match pm.types.get(&ins.ops[0]).map(|t| t.op) {
-                Some(spirv::OP_TYPE_FLOAT) => Val::F32(f32::from_bits(src.as_u32())),
+            match pm.types.get(&ins.ops[0]).map(|t| (t.op, t.ops.as_slice())) {
+                Some((spirv::OP_TYPE_FLOAT, &[_, 32])) => Val::F32(f32::from_bits(src.as_u32())),
+                Some((spirv::OP_TYPE_INT, &[_, 64, _])) => match src {
+                    Val::Vec(xs) if xs.len() == 2 => {
+                        Val::U64((xs[0].as_u32() as u64) | ((xs[1].as_u32() as u64) << 32))
+                    }
+                    other => Val::U64(other.as_u64()),
+                },
+                Some((spirv::OP_TYPE_VECTOR, &[_, _, 2])) => {
+                    let v = src.as_u64();
+                    Val::Vec(vec![Val::U32(v as u32), Val::U32((v >> 32) as u32)])
+                }
                 _ => Val::U32(src.as_u32()),
             }
         }
@@ -896,6 +961,60 @@ fn bin_u(a: &Val, b: &Val, f: impl Fn(u32, u32) -> u32) -> Val {
         (Val::Vec(xs), Val::Vec(ys)) => {
             Val::Vec(xs.iter().zip(ys).map(|(p, q)| Val::U32(f(p.as_u32(), q.as_u32()))).collect())
         }
+        (Val::Vec(xs), y) => Val::Vec(xs.iter().map(|p| Val::U32(f(p.as_u32(), y.as_u32()))).collect()),
+        (x, Val::Vec(ys)) => Val::Vec(ys.iter().map(|q| Val::U32(f(x.as_u32(), q.as_u32()))).collect()),
         _ => Val::U32(f(a.as_u32(), b.as_u32())),
+    }
+}
+
+fn un_u(a: &Val, f: impl Fn(u32) -> u32) -> Val {
+    match a {
+        Val::Vec(xs) => Val::Vec(xs.iter().map(|p| Val::U32(f(p.as_u32()))).collect()),
+        _ => Val::U32(f(a.as_u32())),
+    }
+}
+
+fn bin_b(a: &Val, b: &Val, f: impl Fn(bool, bool) -> bool) -> Val {
+    match (a, b) {
+        (Val::Vec(xs), Val::Vec(ys)) => {
+            Val::Vec(xs.iter().zip(ys).map(|(p, q)| Val::Bool(f(p.as_bool(), q.as_bool()))).collect())
+        }
+        _ => Val::Bool(f(a.as_bool(), b.as_bool())),
+    }
+}
+
+fn cmp_u(a: &Val, b: &Val, f: impl Fn(u32, u32) -> bool) -> Val {
+    match (a, b) {
+        (Val::Vec(xs), Val::Vec(ys)) => {
+            Val::Vec(xs.iter().zip(ys).map(|(p, q)| Val::Bool(f(p.as_u32(), q.as_u32()))).collect())
+        }
+        _ => Val::Bool(f(a.as_u32(), b.as_u32())),
+    }
+}
+
+fn cmp_f(a: &Val, b: &Val, f: impl Fn(f32, f32) -> bool) -> Val {
+    match (a, b) {
+        (Val::Vec(xs), Val::Vec(ys)) => {
+            Val::Vec(xs.iter().zip(ys).map(|(p, q)| Val::Bool(f(p.as_f32(), q.as_f32()))).collect())
+        }
+        _ => Val::Bool(f(a.as_f32(), b.as_f32())),
+    }
+}
+
+fn compute_array_length(pm: &ParsedMod, ptr: &Val, struct_ty: u32, field: u32, env: &DispatchEnv) -> u32 {
+    let field_off = pm.member_offset(struct_ty, field).unwrap_or(0) as usize;
+    let arr_ty = pm.types.get(&struct_ty).and_then(|t| t.ops.get(1 + field as usize).copied()).unwrap_or(0);
+    let elem_ty = pm.types.get(&arr_ty).and_then(|t| t.ops.get(1).copied()).unwrap_or(0);
+    let stride = pm
+        .dec_u32(arr_ty, spirv::DEC_ARRAY_STRIDE)
+        .unwrap_or_else(|| byte_size(&pm.types, elem_ty))
+        .max(1) as usize;
+    match ptr {
+        Val::Ptr(Ptr::Buffer { set, binding, offset, .. }) => {
+            let total = env.get_buffer(*set, *binding).len();
+            let start = (*offset as usize).saturating_add(field_off);
+            (total.saturating_sub(start) / stride) as u32
+        }
+        _ => 0,
     }
 }

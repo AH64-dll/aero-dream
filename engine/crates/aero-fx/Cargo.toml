@@ -9,6 +9,8 @@ rattle = []
 [dependencies]
 aero-math = { path = "../aero-math" }
 aero-jobs = { path = "../aero-jobs" }
+aero-gpu = { path = "../aero-gpu" }
+aero-shader = { path = "../aero-shader" }
 
 [dev-dependencies]
-aero-shader = { path = "../aero-shader" }
+aero-codec = { path = "../aero-codec" }

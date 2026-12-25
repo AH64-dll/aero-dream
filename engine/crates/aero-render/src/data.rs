@@ -1,0 +1,184 @@
+//! What the shaders read. Matches `shaders/render/frame.glsl` field by field.
+use aero_math::{Mat4, Vec2, Vec3, Vec4};
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Vertex {
+    pub position: Vec3,
+    pub normal: u32,
+    pub uv: Vec2,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Cluster {
+    pub sphere: Vec4,
+    pub cone: Vec4,
+    pub first_vertex: u32,
+    pub first_triangle: u32,
+    pub vertices: u32,
+    pub triangles: u32,
+    pub own: Vec4,
+    pub above: Vec4,
+    pub own_error: f32,
+    pub above_error: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MeshData {
+    pub vertices: u64,
+    pub clusters: u64,
+    pub corners: u64,
+    pub triangles: u64,
+}
+
+pub type Rows = [Vec4; 3];
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Instance {
+    pub rows: Rows,
+    pub before: Rows,
+    pub mesh: u32,
+    pub material: u32,
+    pub entity: u32,
+    pub size: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MaterialData {
+    pub color: Vec4,
+    pub glow: Vec3,
+    pub roughness: f32,
+    pub metal: f32,
+    pub clear: f32,
+    pub repeat: Vec2,
+    pub image: u32,
+    pub kind: u32,
+    pub pad: [u32; 2],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LightData {
+    pub position: Vec3,
+    pub reach: f32,
+    pub color: Vec3,
+    pub size: f32,
+    pub forward: Vec3,
+    pub cone: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Chunk {
+    pub instance: u32,
+    pub first: u32,
+    pub count: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ViewData {
+    pub matrix: Mat4,
+    pub before: Mat4,
+    pub planes: [Vec4; 5],
+    pub eye: Vec3,
+    pub hides: u32,
+    pub detail: f32,
+    pub is_flat: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct FrameData {
+    pub matrix: Mat4,
+    pub inverse_matrix: Mat4,
+    pub steady: Mat4,
+    pub steady_before: Mat4,
+    pub eye: Vec3,
+    pub near: f32,
+    pub sun: Vec3,
+    pub sun_size: f32,
+    pub sun_color: Vec3,
+    pub sky_light: f32,
+    pub fog_color: Vec3,
+    pub fog: f32,
+    pub size: Vec2,
+    pub output_size: Vec2,
+    pub jitter: Vec2,
+    pub jitter_before: Vec2,
+    pub time: f32,
+    pub exposure: f32,
+    pub clouds: f32,
+    pub number: u32,
+    pub light_count: u32,
+    pub chunk_count: u32,
+    pub flags: u32,
+    pub most_clusters: u32,
+    pub cascades: [Vec4; 4],
+    pub meshes: u64,
+    pub instances: u64,
+    pub materials: u64,
+    pub lights: u64,
+    pub chunks: u64,
+    pub views: u64,
+    pub images: Images,
+    pub look: LookData,
+}
+
+/// Numbers of images in the shaders' tables.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Images {
+    pub visible: u32,
+    pub depth: u32,
+    pub pyramid: u32,
+    pub pyramid_mips: u32,
+    pub color: u32,
+    pub normal: u32,
+    pub motion: u32,
+    pub light: u32,
+    pub history: u32,
+    pub sky: u32,
+    pub shadows: u32,
+    pub bloom: u32,
+    pub dark: u32,
+    pub glow: u32,
+    pub resolved: u32,
+    pub noise: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LookData {
+    pub bloom: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    pub warmth: f32,
+    pub vignette: f32,
+    pub grain: f32,
+    pub fade: f32,
+    pub flat_height: f32,
+}
+
+pub const FIRST_FRAME: u32 = 1;
+
+pub fn rows(m: &Mat4) -> Rows {
+    let t = m.transpose();
+    [t.x, t.y, t.z]
+}
+
+/// A unit vector as two 16-bit numbers on an unfolded octahedron.
+pub fn fold(n: Vec3) -> u32 {
+    let k = 1.0 / (n.x.abs() + n.y.abs() + n.z.abs()).max(1e-20);
+    let (mut x, mut y) = (n.x * k, n.y * k);
+    if n.z < 0.0 {
+        let sign = |v: f32| if v >= 0.0 { 1.0 } else { -1.0 };
+        (x, y) = ((1.0 - y.abs()) * sign(x), (1.0 - x.abs()) * sign(y));
+    }
+    let short = |v: f32| (v.clamp(-1.0, 1.0) * 32767.0).round() as i32 as u32 & 0xffff;
+    short(x) | short(y) << 16
+}

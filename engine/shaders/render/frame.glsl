@@ -1,0 +1,189 @@
+// What every pass of the renderer shares. Matches crates/aero-render/src/data.rs.
+#include "aero.glsl"
+
+struct Vertex { vec3 position; uint normal; vec2 uv; };
+
+// Up to 64 vertices and 124 triangles that are culled and drawn together.
+struct Cluster {
+    vec4 sphere;
+    vec4 cone;          // its axis, and the sine beyond which every triangle faces away
+    uint first_vertex;  // in `corners`
+    uint first_triangle;
+    uint vertices;
+    uint triangles;
+    // It is drawn while its own mistake is too small to be seen, but that of the coarser one above it isn't.
+    vec4 own;
+    vec4 above;
+    float own_error;
+    float above_error;
+};
+
+layout(buffer_reference, scalar) readonly buffer Vertices { Vertex at[]; };
+layout(buffer_reference, scalar) readonly buffer Clusters { Cluster at[]; };
+layout(buffer_reference, scalar) readonly buffer Words { uint at[]; };
+
+struct Mesh {
+    Vertices vertices;
+    Clusters clusters;
+    Words corners;      // numbers of vertices, for each cluster
+    Words triangles;    // three corners of the cluster, 8 bits each
+};
+
+struct Instance {
+    vec4 rows[3];       // the first three rows of its matrix
+    vec4 before[3];     // and those of the last frame
+    uint mesh;
+    uint material;
+    uint entity;
+    float size;         // the largest scale
+};
+
+struct Material {
+    vec4 color;
+    vec3 glow;
+    float roughness;
+    float metal;
+    float clear;
+    vec2 repeat;
+    uint image;         // 0 is none
+    uint kind;
+    uint pad0;
+    uint pad1;
+};
+
+struct Light {
+    vec3 position;
+    float reach;
+    vec3 color;         // times its power
+    float size;
+    vec3 forward;
+    float cone;         // cosine of half its angle, or -1 if it shines all around
+};
+
+// Some clusters of one instance: what one group of the cull shader looks at.
+struct Chunk { uint instance; uint first; uint count; };
+
+struct View {
+    mat4 matrix;
+    mat4 before;        // of the last frame
+    vec4 planes[5];     // point inwards: left, right, bottom, top, near
+    vec3 eye;
+    uint hides;         // 1 if things behind others are skipped
+    float detail;       // pixels for a metre, at a distance of one metre if it isn't flat
+    uint is_flat;
+};
+
+layout(buffer_reference, scalar) readonly buffer Meshes { Mesh at[]; };
+layout(buffer_reference, scalar) readonly buffer Instances { Instance at[]; };
+layout(buffer_reference, scalar) readonly buffer Materials { Material at[]; };
+layout(buffer_reference, scalar) readonly buffer Lights { Light at[]; };
+layout(buffer_reference, scalar) readonly buffer Chunks { Chunk at[]; };
+layout(buffer_reference, scalar) readonly buffer Views { View at[]; };
+
+layout(buffer_reference, scalar) readonly buffer Frame {
+    mat4 matrix;        // world to the screen, moved by less than a pixel each frame
+    mat4 inverse_matrix;
+    mat4 steady;        // without that movement
+    mat4 steady_before;
+    vec3 eye;
+    float near;
+    vec3 sun;           // towards it
+    float sun_size;
+    vec3 sun_color;
+    float sky_light;
+    vec3 fog_color;
+    float fog;          // part that is lost per metre
+    vec2 size;
+    vec2 output_size;
+    vec2 jitter;        // in pixels
+    vec2 jitter_before;
+    float time;
+    float exposure;
+    float clouds;
+    uint number;        // of the frame
+    uint light_count;
+    uint chunk_count;
+    uint flags;
+    uint most_clusters;
+    vec4 cascades[4];   // for each: metres it covers, texel size, and where it is in the shadow image
+    Meshes meshes;
+    Instances instances;
+    Materials materials;
+    Lights lights;
+    Chunks chunks;
+    Views views;        // 0 is the camera, then one for each cascade
+    // Images, by their numbers.
+    uint visible;
+    uint depth;
+    uint pyramid;
+    uint pyramid_mips;
+    uint color;         // rgb is the surface, a is metal
+    uint normal;        // xyz, and roughness
+    uint motion;
+    uint light;
+    uint history;
+    uint sky;
+    uint shadows;
+    uint bloom;
+    uint dark;          // how much of the sky each pixel sees
+    uint glow;
+    uint resolved;
+    uint noise;
+    // Look
+    float bloom_part;
+    float contrast;
+    float saturation;
+    float warmth;
+    float vignette;
+    float grain;
+    float fade;
+    float flat_height;
+};
+
+const uint FIRST_FRAME = 1;
+
+vec3 place(vec4 rows[3], vec3 p) {
+    vec4 v = vec4(p, 1);
+    return vec3(dot(rows[0], v), dot(rows[1], v), dot(rows[2], v));
+}
+vec3 turn(vec4 rows[3], vec3 d) {
+    return vec3(dot(rows[0].xyz, d), dot(rows[1].xyz, d), dot(rows[2].xyz, d));
+}
+
+// Unit vectors as two 16-bit numbers on an unfolded octahedron.
+vec3 unfold(uint packed) {
+    vec2 e = unpackSnorm2x16(packed);
+    vec3 v = vec3(e, 1.0 - abs(e.x) - abs(e.y));
+    float t = max(-v.z, 0.0);
+    v.x += v.x >= 0.0 ? -t : t;
+    v.y += v.y >= 0.0 ? -t : t;
+    return normalize(v);
+}
+
+float luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+
+// Different in each pixel and frame, and spread evenly among neighbours.
+float dither(uvec2 pixel, uint frame) {
+    vec2 p = vec2(pixel) + 5.588238 * float(frame % 64u);
+    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
+// Some points on a disc, evenly spread. `turned` is 0 to 1.
+vec2 disc(uint i, uint count, float turned) {
+    float r = sqrt((float(i) + 0.5) / float(count));
+    float a = float(i) * 2.39996323 + turned * 2.0 * PI;
+    return r * vec2(cos(a), sin(a));
+}
+
+// The sky map has more pixels near the horizon.
+vec2 sky_uv(vec3 d) {
+    float up = clamp(d.y, -1.0, 1.0);
+    return vec2(atan(d.x, -d.z) / (2.0 * PI) + 0.5, 0.5 - 0.5 * sign(up) * sqrt(abs(up)));
+}
+vec3 sky_direction(vec2 uv) {
+    float v = 1.0 - 2.0 * uv.y;
+    float up = v * abs(v);
+    float a = (uv.x - 0.5) * 2.0 * PI;
+    float r = sqrt(max(1.0 - up * up, 0.0));
+    return vec3(sin(a) * r, up, -cos(a) * r);
+}

@@ -24,6 +24,7 @@ mod interp_math;
 pub mod ir;
 pub mod lexer;
 pub mod opt;
+mod opt_fold;
 mod opt_inline;
 mod opt_mem2reg;
 pub mod parser;
@@ -48,6 +49,10 @@ pub use validate::validate;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_engine;
+#[cfg(test)]
+mod tests_features;
 
 /// Shader pipeline stage compiled by `aero-shader`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

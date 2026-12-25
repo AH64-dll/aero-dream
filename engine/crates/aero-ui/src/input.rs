@@ -169,7 +169,20 @@ impl InputState {
             }
             InputEvent::Cancel => out.push(UiEvent::Cancelled),
             InputEvent::KeyDown(key) => {
+                let in_text = tree.focused.is_some_and(|fid| {
+                    matches!(tree.nodes.get(fid.0 as usize).map(|n| &n.widget), Some(WidgetKind::TextField(_)))
+                });
                 match key {
+                    Key::Left if in_text => {
+                        if let Some(fid) = tree.focused {
+                            handle_text_key(tree, fid, key, &mut out);
+                        }
+                    }
+                    Key::Right if in_text => {
+                        if let Some(fid) = tree.focused {
+                            handle_text_key(tree, fid, key, &mut out);
+                        }
+                    }
                     Key::Up => return self.handle(tree, InputEvent::FocusMove(FocusDir::Up)),
                     Key::Down => return self.handle(tree, InputEvent::FocusMove(FocusDir::Down)),
                     Key::Left => return self.handle(tree, InputEvent::FocusMove(FocusDir::Left)),
@@ -311,6 +324,8 @@ fn handle_text_key(tree: &mut UiTree, fid: NodeId, key: Key, out: &mut Vec<UiEve
         match key {
             Key::Char(c) => tf.insert(&c.to_string()),
             Key::Backspace => tf.backspace(),
+            Key::Left => { tf.move_cursor(-1, false); tree.paint_dirty = true; return; }
+            Key::Right => { tf.move_cursor(1, false); tree.paint_dirty = true; return; }
             Key::Undo => { tf.undo(); }
             Key::Redo => { tf.redo(); }
             Key::SelectAll => tf.select_all(),
@@ -356,27 +371,29 @@ pub fn move_focus(tree: &UiTree, dir: FocusDir) -> Option<NodeId> {
         if along <= 1.0 {
             continue;
         }
-        let cross = match dir {
+        let (cross, center_cross) = match dir {
             FocusDir::Up | FocusDir::Down => {
-                if r.x > cur.x + cur.w {
+                let gap = if r.x >= cur.x + cur.w {
                     r.x - (cur.x + cur.w)
-                } else if cur.x > r.x + r.w {
+                } else if cur.x >= r.x + r.w {
                     cur.x - (r.x + r.w)
                 } else {
                     0.0
-                }
+                };
+                (gap, d.x.abs())
             }
             FocusDir::Left | FocusDir::Right => {
-                if r.y > cur.y + cur.h {
+                let gap = if r.y >= cur.y + cur.h {
                     r.y - (cur.y + cur.h)
-                } else if cur.y > r.y + r.h {
+                } else if cur.y >= r.y + r.h {
                     cur.y - (r.y + r.h)
                 } else {
                     0.0
-                }
+                };
+                (gap, d.y.abs())
             }
         };
-        let score = along + cross * 2.5;
+        let score = along + cross * 2.5 + center_cross * 0.05;
         if best.map(|b| score < b.1).unwrap_or(true) {
             best = Some((id, score));
         }

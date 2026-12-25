@@ -40,6 +40,7 @@ pub enum ConstDef {
     Null { ty: u32 },
     SpecBool { ty: u32, val: bool, spec_id: u32 },
     SpecScalar { ty: u32, lo: u32, hi: u32, wide: bool, spec_id: u32 },
+    SpecComposite { ty: u32, elems: Vec<u32> },
     SpecOp { ty: u32, op: u32, args: Vec<u32> },
 }
 
@@ -384,6 +385,11 @@ impl Module {
             Some(TypeDef::Pointer { pointee, .. }) => Some(*pointee),
             _ => None,
         }
+    }
+
+    pub fn member_offset(&self, struct_id: u32, member: u32) -> Option<u32> {
+        let is_it = |d: &&MemberDec| d.struct_id == struct_id && d.member == member && d.dec == spirv::DEC_OFFSET;
+        self.member_decorations.iter().find(is_it).and_then(|d| d.args.first().copied())
     }
 
     pub fn ptr_storage(&self, ptr_ty: u32) -> Option<u32> {

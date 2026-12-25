@@ -1,13 +1,14 @@
-//! SPIR-V IR optimizer: inlining, mem2reg SSA promotion, constant folding, CSE, and DCE.
-use crate::ir::{ConstDef, Func, Module, TypeDef};
+//! SPIR-V IR optimizer: inlining, mem2reg, scalar/vector folding, dead branches, dom CSE, DCE.
+use crate::ir::{Func, Module};
+use crate::opt_fold::{fold_constants, remove_dead_branches};
 use crate::opt_inline::inline_functions;
-use crate::opt_mem2reg::{block_successors, promote_mem2reg, Cfg};
+use crate::opt_mem2reg::{promote_mem2reg, Cfg};
 use crate::spirv;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Run up to 4 fixpoint optimization rounds on a SPIR-V IR `Module`.
+/// Run up to 5 fixpoint optimization rounds on a SPIR-V IR `Module`.
 pub fn optimize(module: &mut Module) {
-    for _ in 0..4 {
+    for _ in 0..5 {
         let mut changed = false;
         if inline_functions(module) {
             changed = true;
@@ -21,10 +22,13 @@ pub fn optimize(module: &mut Module) {
             if fold_constants(&mut f, module) {
                 changed = true;
             }
+            if remove_dead_branches(&mut f, module) {
+                changed = true;
+            }
             if eliminate_trivial_phis(&mut f) {
                 changed = true;
             }
-            if local_cse(&mut f) {
+            if dominator_cse(&mut f) {
                 changed = true;
             }
             if dead_code_elim(&mut f, module) {
@@ -39,124 +43,6 @@ pub fn optimize(module: &mut Module) {
         if !changed {
             break;
         }
-    }
-}
-
-fn fold_constants(func: &mut Func, module: &mut Module) -> bool {
-    let bound = module.next_id as usize;
-    let mut scalar_lo: Vec<Option<u32>> = vec![None; bound];
-    let mut bool_val: Vec<Option<bool>> = vec![None; bound];
-    for &(id, ref def) in &module.consts {
-        let idx = id as usize;
-        if idx >= bound {
-            continue;
-        }
-        match def {
-            ConstDef::Scalar { lo, wide: false, .. } => scalar_lo[idx] = Some(*lo),
-            ConstDef::Bool { val, .. } => bool_val[idx] = Some(*val),
-            _ => {}
-        }
-    }
-    let mut replacements: Vec<u32> = vec![0; bound];
-    let mut changed = false;
-    for b in &mut func.blocks {
-        for inst in &mut b.insts {
-            if let Some(cid) = try_fold_fast(inst, &scalar_lo, &bool_val, module) {
-                if (inst.id as usize) < bound {
-                    replacements[inst.id as usize] = cid;
-                }
-                if (cid as usize) < scalar_lo.len() {
-                    if let Some((_, def)) = module.consts.last().filter(|(i, _)| *i == cid) {
-                        match def {
-                            ConstDef::Scalar { lo, wide: false, .. } => scalar_lo[cid as usize] = Some(*lo),
-                            ConstDef::Bool { val, .. } => bool_val[cid as usize] = Some(*val),
-                            _ => {}
-                        }
-                    }
-                }
-                changed = true;
-            }
-        }
-    }
-    if !changed {
-        return false;
-    }
-    for b in &mut func.blocks {
-        b.insts.retain(|i| i.id == 0 || (i.id as usize) >= bound || replacements[i.id as usize] == 0);
-        for inst in &mut b.insts {
-            for (oi, op) in inst.ops.iter_mut().enumerate() {
-                if !is_lit_operand(inst.op, oi) && (*op as usize) < bound {
-                    let r = replacements[*op as usize];
-                    if r != 0 {
-                        *op = r;
-                    }
-                }
-            }
-        }
-    }
-    true
-}
-
-fn try_fold_fast(
-    inst: &crate::ir::Inst,
-    scalar_lo: &[Option<u32>],
-    bool_val: &[Option<bool>],
-    module: &mut Module,
-) -> Option<u32> {
-    if inst.id == 0 {
-        return None;
-    }
-    let get_s = |id: u32| scalar_lo.get(id as usize).copied().flatten();
-    let get_b = |id: u32| bool_val.get(id as usize).copied().flatten();
-    match inst.op {
-        spirv::OP_I_ADD | spirv::OP_I_SUB | spirv::OP_I_MUL
-        | spirv::OP_BITWISE_AND | spirv::OP_BITWISE_OR | spirv::OP_BITWISE_XOR
-        | spirv::OP_SHIFT_LEFT_LOGICAL | spirv::OP_SHIFT_RIGHT_LOGICAL => {
-            if !matches!(module.type_by_id.get(&inst.ty), Some(TypeDef::Int { width: 32, .. })) {
-                return None;
-            }
-            let (Some(a), Some(b)) = (get_s(inst.ops[0]), get_s(inst.ops[1])) else { return None };
-            let res = match inst.op {
-                spirv::OP_I_ADD => a.wrapping_add(b),
-                spirv::OP_I_SUB => a.wrapping_sub(b),
-                spirv::OP_I_MUL => a.wrapping_mul(b),
-                spirv::OP_BITWISE_AND => a & b,
-                spirv::OP_BITWISE_OR => a | b,
-                spirv::OP_BITWISE_XOR => a ^ b,
-                spirv::OP_SHIFT_LEFT_LOGICAL => a.wrapping_shl(b),
-                spirv::OP_SHIFT_RIGHT_LOGICAL => a.wrapping_shr(b),
-                _ => return None,
-            };
-            Some(module.const_scalar_bits(inst.ty, res as u64, false))
-        }
-        spirv::OP_F_ADD | spirv::OP_F_SUB | spirv::OP_F_MUL | spirv::OP_F_DIV => {
-            if module.type_by_id.get(&inst.ty) != Some(&TypeDef::Float { width: 32 }) {
-                return None;
-            }
-            let (Some(ab), Some(bb)) = (get_s(inst.ops[0]), get_s(inst.ops[1])) else { return None };
-            let (a, b) = (f32::from_bits(ab), f32::from_bits(bb));
-            let res = match inst.op {
-                spirv::OP_F_ADD => a + b,
-                spirv::OP_F_SUB => a - b,
-                spirv::OP_F_MUL => a * b,
-                spirv::OP_F_DIV if b != 0.0 => a / b,
-                _ => return None,
-            };
-            if res.is_nan() || res.is_infinite() {
-                return None;
-            }
-            Some(module.const_f32(res))
-        }
-        spirv::OP_F_NEGATE => {
-            if module.type_by_id.get(&inst.ty) != Some(&TypeDef::Float { width: 32 }) {
-                return None;
-            }
-            let lo = get_s(inst.ops[0])?;
-            Some(module.const_f32(-f32::from_bits(lo)))
-        }
-        spirv::OP_LOGICAL_NOT => Some(module.const_bool(!get_b(inst.ops[0])?)),
-        spirv::OP_SELECT => Some(if get_b(inst.ops[0])? { inst.ops[1] } else { inst.ops[2] }),
-        _ => None,
     }
 }
 
@@ -194,59 +80,88 @@ fn eliminate_trivial_phis(func: &mut Func) -> bool {
     if remap.is_empty() {
         return false;
     }
-    for b in &mut func.blocks {
-        b.insts.retain(|i| !remap.contains_key(&i.id));
-        for inst in &mut b.insts {
-            for (oi, op) in inst.ops.iter_mut().enumerate() {
-                if !is_lit_operand(inst.op, oi) {
-                    if let Some(&r) = remap.get(op) {
-                        *op = r;
-                    }
-                }
-            }
-        }
-    }
+    apply_value_remap(func, &remap);
     true
 }
 
-/// Block-local common subexpression elimination for pure side-effect-free ops.
-fn local_cse(func: &mut Func) -> bool {
-    let mut remap: BTreeMap<u32, u32> = BTreeMap::new();
-    for b in &mut func.blocks {
-        let mut seen: BTreeMap<(u16, u32, Vec<u32>), u32> = BTreeMap::new();
-        for inst in &b.insts {
-            if inst.id == 0 || !is_pure_op(inst.op) {
-                continue;
-            }
-            let key = (inst.op, inst.ty, inst.ops.clone());
-            if let Some(&prev) = seen.get(&key) {
-                remap.insert(inst.id, prev);
-            } else {
-                seen.insert(key, inst.id);
-            }
-        }
+/// Cross-block common subexpression elimination scoped along the dominator tree.
+fn dominator_cse(func: &mut Func) -> bool {
+    if func.blocks.is_empty() {
+        return false;
     }
+    let cfg = Cfg::build(func);
+    let children = cfg.dom_children();
+    let mut seen: BTreeMap<(u16, u32, Vec<u32>), u32> = BTreeMap::new();
+    let mut remap: BTreeMap<u32, u32> = BTreeMap::new();
+    cse_walk(0, func, &children, &mut seen, &mut remap);
     if remap.is_empty() {
         return false;
     }
+    apply_value_remap(func, &remap);
+    true
+}
+
+fn cse_walk(
+    bi: usize,
+    func: &Func,
+    children: &[Vec<usize>],
+    seen: &mut BTreeMap<(u16, u32, Vec<u32>), u32>,
+    remap: &mut BTreeMap<u32, u32>,
+) {
+    let mut added = Vec::new();
+    for inst in &func.blocks[bi].insts {
+        // Never deduplicate allocations or phis; only pure side-effect-free value ops.
+        if inst.id == 0 || inst.op == spirv::OP_VARIABLE || inst.op == spirv::OP_PHI || !is_pure_op(inst.op) {
+            continue;
+        }
+        let mut ops = inst.ops.clone();
+        for (oi, op) in ops.iter_mut().enumerate() {
+            if !is_lit_operand(inst.op, oi) {
+                if let Some(&r) = remap.get(op) {
+                    *op = r;
+                }
+            }
+        }
+        let key = (inst.op, inst.ty, ops);
+        if let Some(&prev) = seen.get(&key) {
+            remap.insert(inst.id, prev);
+        } else {
+            seen.insert(key.clone(), inst.id);
+            added.push(key);
+        }
+    }
+    for &c in &children[bi] {
+        cse_walk(c, func, children, seen, remap);
+    }
+    for k in added {
+        seen.remove(&k);
+    }
+}
+
+fn apply_value_remap(func: &mut Func, remap: &BTreeMap<u32, u32>) {
+    let resolve = |mut id: u32| -> u32 {
+        for _ in 0..16 {
+            match remap.get(&id) {
+                Some(&n) if n != id => id = n,
+                _ => break,
+            }
+        }
+        id
+    };
     for b in &mut func.blocks {
         b.insts.retain(|i| !remap.contains_key(&i.id));
         for inst in &mut b.insts {
             for (oi, op) in inst.ops.iter_mut().enumerate() {
                 if !is_lit_operand(inst.op, oi) {
-                    if let Some(&r) = remap.get(op) {
-                        *op = r;
-                    }
+                    *op = resolve(*op);
                 }
             }
         }
     }
-    true
 }
 
 fn dead_code_elim(func: &mut Func, module: &Module) -> bool {
     let mut changed = false;
-    // Remove unreachable blocks (keeping entry block 0).
     let cfg = Cfg::build(func);
     let mut reachable = vec![false; func.blocks.len()];
     for &b in &cfg.rpo {
@@ -298,8 +213,8 @@ fn dead_code_elim(func: &mut Func, module: &Module) -> bool {
         }
         changed = true;
     }
-    let _ = block_successors;
-    // Dense Vec<bool> tables replace BTreeSet lookups for fast O(N) DCE on large shaders.
+
+    // Exact worklist liveness analysis using dense Vec tables for O(N) performance.
     let bound = module.next_id as usize;
     let mut pinned = vec![false; bound];
     for d in &module.decorations {
@@ -307,31 +222,35 @@ fn dead_code_elim(func: &mut Func, module: &Module) -> bool {
             pinned[d.target as usize] = true;
         }
     }
+    let mut def_loc: Vec<(usize, usize)> = vec![(usize::MAX, 0); bound];
     let mut used = vec![false; bound];
-    for b in &func.blocks {
-        for inst in &b.insts {
+    let mut work: Vec<u32> = Vec::new();
+    for (bi, b) in func.blocks.iter().enumerate() {
+        for (ii, inst) in b.insts.iter().enumerate() {
+            if inst.id != 0 && (inst.id as usize) < bound {
+                def_loc[inst.id as usize] = (bi, ii);
+            }
             let is_pin = (inst.id as usize) < bound && pinned[inst.id as usize];
             if inst.id == 0 || !is_pure_op(inst.op) || is_pin {
                 for (oi, &op) in inst.ops.iter().enumerate() {
-                    if !is_lit_operand(inst.op, oi) && (op as usize) < bound {
+                    if !is_lit_operand(inst.op, oi) && (op as usize) < bound && !used[op as usize] {
                         used[op as usize] = true;
+                        work.push(op);
                     }
                 }
             }
         }
     }
-    // Single reverse pass for acyclic defs plus one extra pass when loops carry back-edges.
-    let passes = if func.blocks.len() > 1 { 2 } else { 1 };
-    for _ in 0..passes {
-        for b in func.blocks.iter().rev() {
-            for inst in b.insts.iter().rev() {
-                if inst.id != 0 && (inst.id as usize) < bound && used[inst.id as usize] {
-                    for (oi, &op) in inst.ops.iter().enumerate() {
-                        if !is_lit_operand(inst.op, oi) && (op as usize) < bound {
-                            used[op as usize] = true;
-                        }
-                    }
-                }
+    while let Some(id) = work.pop() {
+        let (bi, ii) = def_loc[id as usize];
+        if bi == usize::MAX {
+            continue;
+        }
+        let inst = &func.blocks[bi].insts[ii];
+        for (oi, &op) in inst.ops.iter().enumerate() {
+            if !is_lit_operand(inst.op, oi) && (op as usize) < bound && !used[op as usize] {
+                used[op as usize] = true;
+                work.push(op);
             }
         }
     }
@@ -374,7 +293,7 @@ fn remove_dead_functions(module: &mut Module) -> bool {
     module.functions.len() != before
 }
 
-fn is_pure_op(op: u16) -> bool {
+pub(crate) fn is_pure_op(op: u16) -> bool {
     matches!(
         op,
         spirv::OP_I_ADD
@@ -413,6 +332,8 @@ fn is_pure_op(op: u16) -> bool {
             | spirv::OP_LOGICAL_AND
             | spirv::OP_LOGICAL_OR
             | spirv::OP_LOGICAL_NOT
+            | spirv::OP_LOGICAL_EQUAL
+            | spirv::OP_LOGICAL_NOT_EQUAL
             | spirv::OP_I_EQUAL
             | spirv::OP_I_NOT_EQUAL
             | spirv::OP_S_LESS_THAN
@@ -440,10 +361,12 @@ fn is_pure_op(op: u16) -> bool {
             | spirv::OP_EXT_INST
             | spirv::OP_PHI
             | spirv::OP_VARIABLE
+            | spirv::OP_ANY
+            | spirv::OP_ALL
     )
 }
 
-fn is_lit_operand(op: u16, oi: usize) -> bool {
+pub(crate) fn is_lit_operand(op: u16, oi: usize) -> bool {
     (op == spirv::OP_COMPOSITE_EXTRACT && oi >= 1)
         || (op == spirv::OP_COMPOSITE_INSERT && oi >= 2)
         || (op == spirv::OP_VECTOR_SHUFFLE && oi >= 2)
@@ -455,4 +378,5 @@ fn is_lit_operand(op: u16, oi: usize) -> bool {
         || (op == spirv::OP_SWITCH && oi >= 2 && oi % 2 == 0)
         || (op == spirv::OP_LOAD && oi >= 1)
         || (op == spirv::OP_STORE && oi >= 2)
+        || (op == spirv::OP_ARRAY_LENGTH && oi == 1)
 }

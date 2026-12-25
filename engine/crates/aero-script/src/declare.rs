@@ -15,6 +15,23 @@ pub unsafe trait Component: Copy + 'static {
     fn start() -> Self;
 }
 
+/// Every row of a component's table, for engine systems. Empty if the table has other fields.
+pub fn rows<T: Component>(world: &aero_world::World) -> (&[u32], &[T]) {
+    let Ok(table) = world.table(T::NAME) else { return (&[], &[]) };
+    if table.is_empty() || table.stride() * 4 != std::mem::size_of::<T>() {
+        return (&[], &[]);
+    }
+    // Sound because `T` has exactly the table's fields, all of whole words, in the same order.
+    let rows = unsafe { std::slice::from_raw_parts(table.words().as_ptr() as *const T, table.len()) };
+    (table.entities(), rows)
+}
+
+/// One entity's component, by the entity's index.
+pub fn row_of<T: Component>(world: &aero_world::World, index: u32) -> Option<&T> {
+    let row = world.table(T::NAME).ok()?.row_of(index)?;
+    rows::<T>(world).1.get(row)
+}
+
 /// Types that a component's field can have.
 pub trait IsField: Copy {
     const KIND: Kind;

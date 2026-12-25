@@ -3,6 +3,7 @@ use crate::ast::{AssignOp, Expr, ExprKind, UnaryOp};
 use crate::emit::{Emitter, Val};
 use crate::lexer::NumSuffix;
 use crate::reflect::ScalarKind;
+use crate::ir::TypeDef;
 use crate::spirv;
 use crate::types::SemType;
 
@@ -51,17 +52,78 @@ impl<'a> Emitter<'a> {
             return v;
         }
         let ptr_id = v.ptr_id.unwrap();
-        let layout = storage_mem_layout(v.storage, None);
-        let spv_ty = self.lower_type(&v.ty, layout);
+        let spv_ty = self.pointee(&v);
         if let Some(swz) = v.swizzle {
             let loaded = self.emit_load(spv_ty, ptr_id, v.storage, v.align, v.non_uniform);
             let res = self.extract_swizzle(loaded, &v.ty, &swz);
             return res;
         }
         let loaded = self.emit_load(spv_ty, ptr_id, v.storage, v.align, v.non_uniform);
+        // A value outside memory has no layout, so that all values of one type are the same type.
+        let loaded = match v.ty {
+            SemType::Struct(_) | SemType::Array { len: Some(_), .. } => {
+                let plain = self.lower_type(&v.ty, None);
+                self.adapt_composite_type(loaded, &v.ty, plain)
+            }
+            _ => loaded,
+        };
         let mut out = Val::rvalue(v.ty, loaded);
         out.non_uniform = v.non_uniform;
         out
+    }
+
+    /// The type behind a pointer, just as the pointer has it. Layouts make types with the same fields different.
+    fn pointee(&mut self, v: &Val) -> u32 {
+        match v.ptr_ty.and_then(|p| self.module.type_of_ptr_pointee(p)) {
+            Some(ty) => ty,
+            None => self.lower_type(&v.ty, storage_mem_layout(v.storage, None)),
+        }
+    }
+
+    /// The type and the alignment of a member, element, column or component of what a pointer points to.
+    fn part_of(&mut self, ptr_ty: Option<u32>, member: u32, align: u32) -> Option<(u32, u32)> {
+        let ty = self.module.type_of_ptr_pointee(ptr_ty?)?;
+        let (part, step) = match self.module.type_by_id.get(&ty)? {
+            TypeDef::Struct { members, .. } => {
+                (*members.get(member as usize)?, self.module.member_offset(ty, member).unwrap_or(0))
+            }
+            TypeDef::Array { elem, stride, .. } | TypeDef::RuntimeArray { elem, stride } => (*elem, stride.unwrap_or(0)),
+            TypeDef::Matrix { col_ty: elem, .. } | TypeDef::Vector { elem, .. } => {
+                let mut one = *elem;
+                if let Some(TypeDef::Vector { elem, .. }) = self.module.type_by_id.get(&one) {
+                    one = *elem;
+                }
+                let width = match self.module.type_by_id.get(&one) {
+                    Some(TypeDef::Int { width, .. } | TypeDef::Float { width }) => *width / 8,
+                    _ => 4,
+                };
+                (*elem, width)
+            }
+            _ => return None,
+        };
+        let step_align = if step == 0 { align } else { 1 << step.trailing_zeros() };
+        Some((part, align.min(step_align)))
+    }
+
+    /// An expression as a place in memory. One component of a vector gets its own pointer.
+    pub fn emit_place(&mut self, e: &Expr) -> Val {
+        let v = self.emit_expr(e);
+        let (Some(ptr), Some(&[one]), Some(sk)) = (v.ptr_id, v.swizzle.as_deref(), v.ty.scalar_kind()) else {
+            return v;
+        };
+        let ty = SemType::Scalar(sk);
+        let (spv, align) = self.part_or(&v, 0, &ty);
+        let ptr_ty = self.module.ty_ptr(v.storage, spv);
+        let number = self.module.const_u32(one);
+        let chain = self.emit_inst(spirv::OP_ACCESS_CHAIN, ptr_ty, vec![ptr, number]);
+        Val::lvalue(ty, chain, ptr_ty, v.storage, align)
+    }
+
+    fn part_or(&mut self, base: &Val, member: u32, ty: &SemType) -> (u32, u32) {
+        match self.part_of(base.ptr_ty, member, base.align) {
+            Some(part) => part,
+            None => (self.lower_type(ty, storage_mem_layout(base.storage, None)), base.align),
+        }
     }
 
     pub fn emit_load(&mut self, ty: u32, ptr: u32, storage: u32, align: u32, non_uni: bool) -> u32 {
@@ -85,7 +147,7 @@ impl<'a> Emitter<'a> {
             }
         }
         if let Some(swz) = &dst.swizzle {
-            let spv_ty = self.lower_type(&dst.ty, storage_mem_layout(dst.storage, None));
+            let spv_ty = self.pointee(dst);
             let old = self.emit_load(spv_ty, ptr_id, dst.storage, dst.align, dst.non_uniform);
             let updated = self.insert_swizzle(old, &dst.ty, swz, value_id);
             let mut ops = vec![ptr_id, updated];
@@ -163,15 +225,23 @@ impl<'a> Emitter<'a> {
             if let Some(cid) = v.const_id {
                 return Val::rvalue(v.ty, cid);
             }
-            return Val::lvalue(v.ty, v.ptr_id, v.ptr_ty, v.storage, v.align);
+            let mut lv = Val::lvalue(v.ty, v.ptr_id, v.ptr_ty, v.storage, v.align);
+            lv.non_uniform = v.non_uniform;
+            return lv;
         }
-        if let Some((var_id, _ptr_ty, field_idx, fty, sc, _ro)) = self.anon_fields.get(name).cloned() {
-            let layout = storage_mem_layout(sc, None);
-            let f_spv = self.lower_type(&fty, layout);
+        if let Some((var_id, ptr_ty, field_idx, fty, sc, _ro)) = self.anon_fields.get(name).cloned() {
+            let f_spv = match self.part_of(Some(ptr_ty), field_idx, 0) {
+                Some((ty, _)) => ty,
+                None => self.lower_type(&fty, storage_mem_layout(sc, None)),
+            };
             let f_ptr_ty = self.module.ty_ptr(sc, f_spv);
             let idx_c = self.module.const_u32(field_idx);
             let chain = self.emit_inst(spirv::OP_ACCESS_CHAIN, f_ptr_ty, vec![var_id, idx_c]);
-            return Val::lvalue(fty, chain, f_ptr_ty, sc, 0);
+            let mut lv = Val::lvalue(fty.clone(), chain, f_ptr_ty, sc, 0);
+            if matches!(fty, SemType::Array { len: None, .. }) {
+                lv.parent_ptr = Some((var_id, field_idx));
+            }
+            return lv;
         }
         if let Some(b) = self.lookup_builtin_const(name) {
             return b;
@@ -201,6 +271,18 @@ impl<'a> Emitter<'a> {
             UnaryOp::Pos => self.emit_rvalue(inner),
             UnaryOp::Neg => {
                 let v = self.emit_rvalue(inner);
+                if let SemType::Mat { scalar, cols, rows } = v.ty {
+                    let col_ty = SemType::Vec { scalar, count: rows };
+                    let col_spv = self.lower_type(&col_ty, None);
+                    let mat_spv = self.lower_type(&v.ty, None);
+                    let mut out_cols = Vec::with_capacity(cols as usize);
+                    for c in 0..cols {
+                        let col = self.emit_inst(spirv::OP_COMPOSITE_EXTRACT, col_spv, vec![v.id, c]);
+                        out_cols.push(self.emit_inst(spirv::OP_F_NEGATE, col_spv, vec![col]));
+                    }
+                    let id = self.emit_inst(spirv::OP_COMPOSITE_CONSTRUCT, mat_spv, out_cols);
+                    return Val::rvalue(v.ty, id);
+                }
                 let ty_id = self.lower_type(&v.ty, None);
                 let opcode = if v.ty.is_float() { spirv::OP_F_NEGATE } else { spirv::OP_S_NEGATE };
                 let id = self.emit_inst(opcode, ty_id, vec![v.id]);
@@ -294,20 +376,50 @@ impl<'a> Emitter<'a> {
         let idx_i = if idx.ty.is_int() {
             idx.id
         } else {
-            self.coerce_to(idx, &SemType::Scalar(ScalarKind::I32))
+            self.coerce_to(idx.clone(), &SemType::Scalar(ScalarKind::I32))
         };
-        match &base.ty {
+        match base.ty.clone() {
+            SemType::BufferRef(bidx) => {
+                let bref = self.brefs[bidx].clone();
+                let ptr_val = self.load_val(base);
+                let stride = self.bref_stride(bidx);
+                let u64_ty = self.module.ty_int(64, false);
+                let base_addr = self.emit_inst(spirv::OP_CONVERT_PTR_TO_U, u64_ty, vec![ptr_val.id]);
+                let idx_u64 = if idx.ty.is_unsigned_int() {
+                    self.coerce_to(idx, &SemType::Scalar(ScalarKind::U64))
+                } else {
+                    let s64 = self.coerce_to(idx, &SemType::Scalar(ScalarKind::I64));
+                    self.emit_inst(spirv::OP_BITCAST, u64_ty, vec![s64])
+                };
+                let st_c = self.module.const_scalar_bits(u64_ty, stride as u64, true);
+                let off = self.emit_inst(spirv::OP_I_MUL, u64_ty, vec![idx_u64, st_c]);
+                let addr = self.emit_inst(spirv::OP_I_ADD, u64_ty, vec![base_addr, off]);
+                let ptr_ty = bref.spv_ptr_ty;
+                let elem_ptr = self.emit_inst(spirv::OP_CONVERT_U_TO_PTR, ptr_ty, vec![addr]);
+                let s_idx = self.bref_struct_sem(bref.spv_struct_id, bidx);
+                let mut lv = Val::lvalue(
+                    s_idx,
+                    elem_ptr,
+                    ptr_ty,
+                    spirv::SC_PHYSICAL_STORAGE_BUFFER,
+                    bref.align,
+                );
+                lv.non_uniform = non_uni;
+                lv
+            }
             SemType::Array { elem, .. } => {
                 let elem_ty = elem.as_ref().clone();
                 if let Some(ptr) = base.ptr_id {
-                    let layout = storage_mem_layout(base.storage, None);
-                    let e_spv = self.lower_type(&elem_ty, layout);
+                    let (e_spv, align) = self.part_or(&base, 0, &elem_ty);
                     let e_ptr_ty = self.module.ty_ptr(base.storage, e_spv);
                     let chain = self.emit_inst(spirv::OP_ACCESS_CHAIN, e_ptr_ty, vec![ptr, idx_i]);
-                    if non_uni && elem_ty.is_opaque_descriptor() {
+                    if non_uni
+                        && (elem_ty.is_opaque_descriptor()
+                            || matches!(base.storage, spirv::SC_STORAGE_BUFFER | spirv::SC_UNIFORM))
+                    {
                         self.mark_non_uniform(chain, base.storage);
                     }
-                    let mut out = Val::lvalue(elem_ty, chain, e_ptr_ty, base.storage, base.align);
+                    let mut out = Val::lvalue(elem_ty, chain, e_ptr_ty, base.storage, align);
                     out.non_uniform = non_uni;
                     out
                 } else {
@@ -322,12 +434,12 @@ impl<'a> Emitter<'a> {
                 }
             }
             SemType::Mat { scalar, rows, .. } => {
-                let col_ty = SemType::Vec { scalar: *scalar, count: *rows };
+                let col_ty = SemType::Vec { scalar, count: rows };
                 if let Some(ptr) = base.ptr_id {
-                    let c_spv = self.lower_type(&col_ty, storage_mem_layout(base.storage, None));
+                    let (c_spv, align) = self.part_or(&base, 0, &col_ty);
                     let c_ptr = self.module.ty_ptr(base.storage, c_spv);
                     let chain = self.emit_inst(spirv::OP_ACCESS_CHAIN, c_ptr, vec![ptr, idx_i]);
-                    Val::lvalue(col_ty, chain, c_ptr, base.storage, base.align)
+                    Val::lvalue(col_ty, chain, c_ptr, base.storage, align)
                 } else {
                     let c_spv = self.lower_type(&col_ty, None);
                     let base_spv = self.lower_type(&base.ty, None);
@@ -339,12 +451,27 @@ impl<'a> Emitter<'a> {
                 }
             }
             SemType::Vec { scalar, .. } => {
-                let s_ty = SemType::Scalar(*scalar);
+                let s_ty = SemType::Scalar(scalar);
+                if let Some(swz) = &base.swizzle {
+                    let mapped = self.module.const_u32(swz.first().copied().unwrap_or(0));
+                    let (s_spv, align) = self.part_or(&base, 0, &s_ty);
+                    if let (Some(ptr), Some(k)) = (base.ptr_id, self.module.const_value_u32(idx_i)) {
+                        let comp = swz.get(k as usize).copied().unwrap_or(0);
+                        let ci = self.module.const_u32(comp);
+                        let s_ptr = self.module.ty_ptr(base.storage, s_spv);
+                        let chain = self.emit_inst(spirv::OP_ACCESS_CHAIN, s_ptr, vec![ptr, ci]);
+                        return Val::lvalue(s_ty, chain, s_ptr, base.storage, align);
+                    }
+                    let _ = mapped;
+                    let loaded = self.load_val(base);
+                    let id = self.emit_inst(spirv::OP_VECTOR_EXTRACT_DYNAMIC, s_spv, vec![loaded.id, idx_i]);
+                    return Val::rvalue(s_ty, id);
+                }
                 if let Some(ptr) = base.ptr_id {
-                    let s_spv = self.lower_type(&s_ty, storage_mem_layout(base.storage, None));
+                    let (s_spv, align) = self.part_or(&base, 0, &s_ty);
                     let s_ptr = self.module.ty_ptr(base.storage, s_spv);
                     let chain = self.emit_inst(spirv::OP_ACCESS_CHAIN, s_ptr, vec![ptr, idx_i]);
-                    Val::lvalue(s_ty, chain, s_ptr, base.storage, base.align)
+                    Val::lvalue(s_ty, chain, s_ptr, base.storage, align)
                 } else {
                     let s_spv = self.lower_type(&s_ty, None);
                     let id = self.emit_inst(spirv::OP_VECTOR_EXTRACT_DYNAMIC, s_spv, vec![base.id, idx_i]);
@@ -355,6 +482,36 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    pub fn bref_stride(&self, bidx: usize) -> u32 {
+        let bref = &self.brefs[bidx];
+        let Some(fields) = &bref.fields else { return bref.align.max(4) };
+        let info = crate::types::StructInfo { name: bref.name.clone(), fields: fields.clone() };
+        let sl = crate::types::compute_struct_layout(&info, bref.mem_layout, &self.structs, &self.brefs, 0);
+        crate::types::round_up(sl.size.max(1), bref.align.max(sl.align).max(1))
+    }
+
+    fn bref_struct_sem(&mut self, _sid: u32, bidx: usize) -> SemType {
+        let bref = self.brefs[bidx].clone();
+        let name = format!("__bref_elem_{}", bref.name);
+        if let Some(&idx) = self.struct_by_name.get(&name) {
+            return SemType::Struct(idx);
+        }
+        let idx = self.structs.len();
+        self.structs.push(crate::types::StructInfo {
+            name: name.clone(),
+            fields: bref.fields.unwrap_or_default(),
+        });
+        self.struct_by_name.insert(name, idx);
+        // Point this struct's decorated layout to the buffer_reference's exact struct ID.
+        let key_rule = match bref.mem_layout {
+            crate::reflect::MemLayout::Std140 => 1,
+            crate::reflect::MemLayout::Std430 => 2,
+            crate::reflect::MemLayout::Scalar => 3,
+        };
+        self.struct_spv.insert((idx, key_rule), bref.spv_struct_id);
+        SemType::Struct(idx)
+    }
+
     fn emit_member(&mut self, base_e: &Expr, name: &str, sp: crate::diag::Span) -> Val {
         let base = self.emit_expr(base_e);
         match &base.ty {
@@ -363,12 +520,15 @@ impl<'a> Emitter<'a> {
                 if let Some((fi, f)) = fields.iter().enumerate().find(|(_, f)| f.name == name) {
                     let f_ty = f.ty.clone();
                     if let Some(ptr) = base.ptr_id {
-                        let layout = storage_mem_layout(base.storage, None);
-                        let f_spv = self.lower_type(&f_ty, layout);
+                        let (f_spv, align) = self.part_or(&base, fi as u32, &f_ty);
                         let f_ptr = self.module.ty_ptr(base.storage, f_spv);
                         let idx_c = self.module.const_u32(fi as u32);
                         let chain = self.emit_inst(spirv::OP_ACCESS_CHAIN, f_ptr, vec![ptr, idx_c]);
-                        return Val::lvalue(f_ty, chain, f_ptr, base.storage, base.align);
+                        let mut lv = Val::lvalue(f_ty.clone(), chain, f_ptr, base.storage, align);
+                        if matches!(f_ty, SemType::Array { len: None, .. }) {
+                            lv.parent_ptr = Some((ptr, fi as u32));
+                        }
+                        return lv;
                     } else {
                         let f_spv = self.lower_type(&f_ty, None);
                         let id = self.emit_inst(
@@ -388,7 +548,9 @@ impl<'a> Emitter<'a> {
                 if let Some(fields) = &bref.fields {
                     if let Some((fi, f)) = fields.iter().enumerate().find(|(_, f)| f.name == name) {
                         let f_ty = f.ty.clone();
-                        let f_spv = self.lower_type(&f_ty, Some(bref.mem_layout));
+                        let part = self.part_of(Some(bref.spv_ptr_ty), fi as u32, bref.align);
+                        let (f_spv, align) =
+                            part.unwrap_or_else(|| (self.lower_type(&f_ty, Some(bref.mem_layout)), bref.align));
                         let f_ptr = self.module.ty_ptr(spirv::SC_PHYSICAL_STORAGE_BUFFER, f_spv);
                         let idx_c = self.module.const_u32(fi as u32);
                         let chain = self.emit_inst(
@@ -396,13 +558,17 @@ impl<'a> Emitter<'a> {
                             f_ptr,
                             vec![ptr_val.id, idx_c],
                         );
-                        return Val::lvalue(
-                            f_ty,
+                        let mut lv = Val::lvalue(
+                            f_ty.clone(),
                             chain,
                             f_ptr,
                             spirv::SC_PHYSICAL_STORAGE_BUFFER,
-                            bref.align,
+                            align,
                         );
+                        if matches!(f_ty, SemType::Array { len: None, .. }) {
+                            lv.parent_ptr = Some((ptr_val.id, fi as u32));
+                        }
+                        return lv;
                     }
                 }
                 self.err(sp, format!("buffer_reference '{}' has no field '{name}'", bref.name));
@@ -414,8 +580,12 @@ impl<'a> Emitter<'a> {
                     return base;
                 };
                 if base.ptr_id.is_some() {
+                    let composed = match &base.swizzle {
+                        Some(prev) => swz.into_iter().map(|i| prev.get(i as usize).copied().unwrap_or(0)).collect(),
+                        None => swz,
+                    };
                     let mut lv = base;
-                    lv.swizzle = Some(swz);
+                    lv.swizzle = Some(composed);
                     lv
                 } else {
                     self.extract_swizzle(base.id, &base.ty, &swz)
@@ -439,64 +609,71 @@ impl<'a> Emitter<'a> {
             self.err(sp, "invalid call target".into());
             return Val::rvalue(SemType::Scalar(ScalarKind::F32), self.module.const_f32(0.0));
         };
-        if let Some(fsym) = self.funcs.get(name).cloned() {
-            let mut arg_ids = Vec::with_capacity(args.len());
-            let mut out_writebacks: Vec<(Val, u32)> = Vec::new();
-            for (i, a) in args.iter().enumerate() {
-                let (pty, is_in, is_out) = fsym
-                    .params
-                    .get(i)
-                    .cloned()
-                    .unwrap_or((SemType::Scalar(ScalarKind::F32), true, false));
-                if is_out {
-                    let av = self.emit_expr(a);
-                    if av.storage == spirv::SC_FUNCTION && av.swizzle.is_none() && av.ptr_id.is_some() {
-                        arg_ids.push(av.ptr_id.unwrap());
-                    } else {
-                        let base_spv = self.lower_type(&pty, None);
-                        let (tmp, _) = self.alloc_local(base_spv, "");
-                        if is_in {
-                            let loaded = self.load_val(av.clone());
-                            let cid = self.coerce_to(loaded, &pty);
-                            self.emit_void(spirv::OP_STORE, vec![tmp, cid]);
+        if let Some(candidates) = self.funcs.get(name).cloned() {
+            let arg_vals: Vec<Val> = args.iter().map(|a| self.emit_expr(a)).collect();
+            let arg_tys: Vec<SemType> = arg_vals.iter().map(effective_ty).collect();
+            if let Some(fsym) = resolve_overload(&candidates, &arg_tys) {
+                let mut arg_ids = Vec::with_capacity(arg_vals.len());
+                let mut out_writebacks: Vec<(Val, u32)> = Vec::new();
+                for (i, av) in arg_vals.into_iter().enumerate() {
+                    let (pty, is_in, is_out) = fsym
+                        .params
+                        .get(i)
+                        .cloned()
+                        .unwrap_or((SemType::Scalar(ScalarKind::F32), true, false));
+                    if is_out {
+                        if av.storage == spirv::SC_FUNCTION && av.swizzle.is_none() && av.ptr_id.is_some() {
+                            arg_ids.push(av.ptr_id.unwrap());
+                        } else {
+                            let base_spv = self.lower_type(&pty, None);
+                            let (tmp, _) = self.alloc_local(base_spv, "");
+                            if is_in {
+                                let loaded = self.load_val(av.clone());
+                                let cid = self.coerce_to(loaded, &pty);
+                                self.emit_void(spirv::OP_STORE, vec![tmp, cid]);
+                            }
+                            arg_ids.push(tmp);
+                            out_writebacks.push((av, tmp));
                         }
-                        arg_ids.push(tmp);
-                        out_writebacks.push((av, tmp));
+                    } else {
+                        let rv = self.load_val(av);
+                        let cid = self.coerce_to(rv, &pty);
+                        arg_ids.push(cid);
                     }
-                } else {
-                    let rv = self.emit_rvalue(a);
-                    let cid = self.coerce_to(rv, &pty);
-                    arg_ids.push(cid);
                 }
+                let ret_spv = self.lower_type(&fsym.ret_ty, None);
+                let mut ops = vec![fsym.id];
+                ops.extend_from_slice(&arg_ids);
+                let res_id = self.emit_inst(spirv::OP_FUNCTION_CALL, ret_spv, ops);
+                for (dst, tmp) in out_writebacks {
+                    let dst_ty = effective_ty(&dst);
+                    let base_spv = self.lower_type(&dst_ty, None);
+                    let val = self.emit_load(base_spv, tmp, spirv::SC_FUNCTION, 0, false);
+                    let coerced = self.coerce_to(Val::rvalue(dst_ty.clone(), val), &dst_ty);
+                    self.emit_store(&dst, coerced);
+                }
+                return Val::rvalue(fsym.ret_ty, res_id);
             }
-            let ret_spv = self.lower_type(&fsym.ret_ty, None);
-            let mut ops = vec![fsym.id];
-            ops.extend_from_slice(&arg_ids);
-            // SPIR-V OpFunctionCall always carries a ResultType and ResultId, even for void.
-            let res_id = self.emit_inst(spirv::OP_FUNCTION_CALL, ret_spv, ops);
-            for (dst, tmp) in out_writebacks {
-                let base_spv = self.lower_type(&dst.ty, None);
-                let val = self.emit_load(base_spv, tmp, spirv::SC_FUNCTION, 0, false);
-                self.emit_store(&dst, val);
-            }
-            return Val::rvalue(fsym.ret_ty, res_id);
+            self.err(sp, format!("no matching overload for '{name}'"));
+            return Val::rvalue(SemType::Scalar(ScalarKind::F32), self.module.const_f32(0.0));
         }
         self.emit_builtin_call(name, args, sp)
     }
 
     fn emit_length_method(&mut self, base: Val, sp: crate::diag::Span) -> Val {
-        let i32_ty = self.module.ty_int(32, true);
         match base.ty {
             SemType::Array { len: Some(n), .. } => {
                 Val::rvalue(SemType::Scalar(ScalarKind::I32), self.module.const_i32(n as i32))
             }
             SemType::Array { len: None, .. } => {
-                if let Some(_ptr) = base.ptr_id {
-                    let id = self.module.const_i32(0);
-                    let _ = i32_ty;
-                    self.err(sp, "unsized array .length() requires parent block struct; use array_length helper".into());
-                    Val::rvalue(SemType::Scalar(ScalarKind::I32), id)
+                if let Some((parent_ptr, field_idx)) = base.parent_ptr {
+                    let u32_ty = self.module.ty_int(32, false);
+                    let i32_ty = self.module.ty_int(32, true);
+                    let ulen = self.emit_inst(spirv::OP_ARRAY_LENGTH, u32_ty, vec![parent_ptr, field_idx]);
+                    let ilen = self.emit_inst(spirv::OP_BITCAST, i32_ty, vec![ulen]);
+                    Val::rvalue(SemType::Scalar(ScalarKind::I32), ilen)
                 } else {
+                    self.err(sp, "unsized array .length() requires enclosing buffer struct".into());
                     Val::rvalue(SemType::Scalar(ScalarKind::I32), self.module.const_i32(0))
                 }
             }
@@ -508,6 +685,79 @@ impl<'a> Emitter<'a> {
             }
             _ => Val::rvalue(SemType::Scalar(ScalarKind::I32), self.module.const_i32(0)),
         }
+    }
+}
+
+fn effective_ty(v: &Val) -> SemType {
+    if let Some(swz) = &v.swizzle {
+        let sk = v.ty.scalar_kind().unwrap_or(ScalarKind::F32);
+        if swz.len() == 1 {
+            SemType::Scalar(sk)
+        } else {
+            SemType::Vec { scalar: sk, count: swz.len() as u32 }
+        }
+    } else {
+        v.ty.clone()
+    }
+}
+
+fn resolve_overload(cands: &[crate::emit::FuncSym], arg_tys: &[SemType]) -> Option<crate::emit::FuncSym> {
+    if let Some(exact) = cands.iter().find(|f| {
+        f.params.len() == arg_tys.len() && f.params.iter().zip(arg_tys).all(|((pt, _, _), at)| pt == at)
+    }) {
+        return Some(exact.clone());
+    }
+    let mut best: Option<(i32, &crate::emit::FuncSym)> = None;
+    for f in cands {
+        if f.params.len() != arg_tys.len() {
+            continue;
+        }
+        let mut score = 0i32;
+        let mut ok = true;
+        for ((pt, _, _), at) in f.params.iter().zip(arg_tys) {
+            if pt == at {
+                continue;
+            }
+            if can_implicitly_convert(at, pt) {
+                score += 1;
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        if ok && best.as_ref().map_or(true, |(bs, _)| score < *bs) {
+            best = Some((score, f));
+        }
+    }
+    best.map(|(_, f)| f.clone())
+}
+
+fn can_implicitly_convert(from: &SemType, to: &SemType) -> bool {
+    if from == to {
+        return true;
+    }
+    match (from, to) {
+        (SemType::Scalar(a), SemType::Scalar(b)) => {
+            use ScalarKind::*;
+            matches!(
+                (a, b),
+                (I32, U32 | F32 | F64 | I64 | U64)
+                    | (U32, F32 | F64 | U64)
+                    | (F32, F64)
+                    | (F16, F32 | F64)
+                    | (I8 | I16, I32 | I64 | F32 | F64)
+                    | (U8 | U16, U32 | U64 | I32 | F32 | F64)
+            )
+        }
+        (SemType::Vec { scalar: a, count: ca }, SemType::Vec { scalar: b, count: cb }) if ca == cb => {
+            can_implicitly_convert(&SemType::Scalar(*a), &SemType::Scalar(*b))
+        }
+        (SemType::Mat { scalar: a, cols: c1, rows: r1 }, SemType::Mat { scalar: b, cols: c2, rows: r2 })
+            if c1 == c2 && r1 == r2 =>
+        {
+            can_implicitly_convert(&SemType::Scalar(*a), &SemType::Scalar(*b))
+        }
+        _ => false,
     }
 }
 

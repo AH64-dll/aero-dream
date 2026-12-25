@@ -12,7 +12,11 @@ impl<'a> Parser<'a> {
         let mut stmts = Vec::new();
         while !self.eof() && !self.at(&TokKind::RBrace) {
             let before = self.pos;
-            stmts.push(self.parse_stmt());
+            if self.looks_like_local_var() {
+                stmts.extend(self.parse_local_var_list());
+            } else {
+                stmts.push(self.parse_stmt());
+            }
             if self.pos == before && !self.eof() {
                 self.pos += 1;
             }
@@ -162,7 +166,11 @@ impl<'a> Parser<'a> {
                 && !self.at_ident("default")
             {
                 let before = self.pos;
-                stmts.push(self.parse_stmt());
+                if self.looks_like_local_var() {
+                    stmts.extend(self.parse_local_var_list());
+                } else {
+                    stmts.push(self.parse_stmt());
+                }
                 if self.pos == before && !self.eof() {
                     self.pos += 1;
                 }
@@ -199,6 +207,11 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_local_var_stmt(&mut self) -> Stmt {
+        let mut decls = self.parse_local_var_list();
+        if decls.len() == 1 { decls.remove(0) } else { Stmt::Block(decls) }
+    }
+
+    fn parse_local_var_list(&mut self) -> Vec<Stmt> {
         let qual = self.parse_qualifiers();
         let ty = self.parse_type_spec();
         let mut decls = Vec::new();
@@ -220,6 +233,6 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(&TokKind::Semi, "';'");
-        if decls.len() == 1 { decls.remove(0) } else { Stmt::Block(decls) }
+        decls
     }
 }

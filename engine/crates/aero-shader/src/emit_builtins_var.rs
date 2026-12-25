@@ -54,10 +54,32 @@ impl<'a> Emitter<'a> {
             "gl_WorkGroupSize" => {
                 let u32_ty = self.module.ty_int(32, false);
                 let vty = self.module.ty_vec(u32_ty, 3);
-                let x = self.module.const_u32(self.local_size[0]);
-                let y = self.module.const_u32(self.local_size[1]);
-                let z = self.module.const_u32(self.local_size[2]);
-                let cid = self.module.const_composite(vty, vec![x, y, z]);
+                let mut ids = [0u32; 3];
+                let any_spec = self.local_size_ids.iter().any(|x| x.is_some());
+                for i in 0..3 {
+                    if let Some(spec_id) = self.local_size_ids[i] {
+                        let def = crate::ir::ConstDef::SpecScalar {
+                            ty: u32_ty,
+                            lo: self.local_size[i],
+                            hi: 0,
+                            wide: false,
+                            spec_id,
+                        };
+                        let cid = self.module.intern_const(def);
+                        self.module.decorate(cid, spirv::DEC_SPEC_ID, vec![spec_id]);
+                        ids[i] = cid;
+                    } else {
+                        ids[i] = self.module.const_u32(self.local_size[i]);
+                    }
+                }
+                let cid = if any_spec {
+                    self.module.intern_const(crate::ir::ConstDef::SpecComposite {
+                        ty: vty,
+                        elems: ids.to_vec(),
+                    })
+                } else {
+                    self.module.const_composite(vty, ids.to_vec())
+                };
                 let sym = VarSym {
                     ty: SemType::Vec { scalar: U32, count: 3 },
                     ptr_id: 0,
@@ -65,6 +87,7 @@ impl<'a> Emitter<'a> {
                     storage: spirv::SC_INPUT,
                     const_id: Some(cid),
                     align: 0,
+                    non_uniform: false,
                 };
                 self.builtin_vars.insert(name.to_string(), sym.clone());
                 return Some(sym);
@@ -95,6 +118,9 @@ impl<'a> Emitter<'a> {
             }
             "gl_FrontFacing" => {
                 (SemType::Scalar(Bool), spirv::SC_INPUT, spirv::BI_FRONT_FACING, None)
+            }
+            "gl_HelperInvocation" => {
+                (SemType::Scalar(Bool), spirv::SC_INPUT, 23, None)
             }
             "gl_PointCoord" => {
                 (SemType::Vec { scalar: F32, count: 2 }, spirv::SC_INPUT, spirv::BI_POINT_COORD, None)
@@ -194,6 +220,7 @@ impl<'a> Emitter<'a> {
             storage: sc,
             const_id: None,
             align: 0,
+            non_uniform: false,
         };
         self.builtin_vars.insert(name.to_string(), sym.clone());
         Some(sym)
@@ -236,6 +263,7 @@ impl<'a> Emitter<'a> {
             storage: spirv::SC_OUTPUT,
             const_id: None,
             align: 0,
+            non_uniform: false,
         };
         self.builtin_vars.insert("gl_MeshVerticesEXT".into(), sym.clone());
         sym
@@ -258,6 +286,18 @@ impl<'a> Emitter<'a> {
                 row_major: false,
                 explicit_offset: None,
             },
+            crate::types::StructFieldInfo {
+                name: "gl_Layer".into(),
+                ty: SemType::Scalar(ScalarKind::I32),
+                row_major: false,
+                explicit_offset: None,
+            },
+            crate::types::StructFieldInfo {
+                name: "gl_ViewportIndex".into(),
+                ty: SemType::Scalar(ScalarKind::I32),
+                row_major: false,
+                explicit_offset: None,
+            },
         ];
         let s_idx = self.structs.len();
         self.structs.push(crate::types::StructInfo { name: "gl_MeshPerPrimitiveEXT".into(), fields });
@@ -265,6 +305,8 @@ impl<'a> Emitter<'a> {
         self.module.decorate(st_id, spirv::DEC_BLOCK, Vec::new());
         self.module.member_decorate(st_id, 0, spirv::DEC_BUILTIN, vec![spirv::BI_PRIMITIVE_ID]);
         self.module.member_decorate(st_id, 1, spirv::DEC_BUILTIN, vec![spirv::BI_CULL_PRIMITIVE_EXT]);
+        self.module.member_decorate(st_id, 2, spirv::DEC_BUILTIN, vec![spirv::BI_LAYER]);
+        self.module.member_decorate(st_id, 3, spirv::DEC_BUILTIN, vec![spirv::BI_VIEWPORT_INDEX]);
         let arr_ty = SemType::Array { elem: Box::new(SemType::Struct(s_idx)), len: Some(len) };
         let spv_arr = self.lower_type(&arr_ty, None);
         let ptr_ty = self.module.ty_ptr(spirv::SC_OUTPUT, spv_arr);
@@ -278,6 +320,7 @@ impl<'a> Emitter<'a> {
             storage: spirv::SC_OUTPUT,
             const_id: None,
             align: 0,
+            non_uniform: false,
         };
         self.builtin_vars.insert("gl_MeshPrimitivesEXT".into(), sym.clone());
         sym

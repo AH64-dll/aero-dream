@@ -1,0 +1,447 @@
+//! One frame, pass by pass.
+use crate::book::Book;
+use crate::camera::{cascades, jitter, view, Eye, CASCADES};
+use crate::data::*;
+use crate::mesh::{Mesh, Shape};
+use crate::scene::{fog, Scene};
+use crate::shapes::make;
+use crate::{Result, Targets};
+use aero_gpu::{Buffer, Commands, Format, Gpu, Image, ImageDesc, Memory, Pass, Pipeline, Target};
+use aero_math::{Vec2, Vec4};
+use std::path::Path;
+
+const COMPUTE: [&str; 11] = [
+    "render/cull.comp",
+    "render/pyramid.comp",
+    "render/surface.comp",
+    "render/sky.comp",
+    "render/half.comp",
+    "render/dark.comp",
+    "render/light.comp",
+    "render/steady.comp",
+    "render/bloom.comp",
+    "render/finish.comp",
+    "render/seen.comp",
+];
+
+/// Clusters to draw: a header for the indirect command, then pairs of instance and cluster.
+struct Lists {
+    /// How many clusters fit.
+    room: u32,
+    /// The camera's two passes, then one for each cascade.
+    drawn: Vec<Buffer>,
+    later: Buffer,
+}
+
+pub struct Renderer {
+    pub book: Book,
+    meshes: Vec<Mesh>,
+    /// The mesh for each of the scene's shapes. `None` if there is no such shape.
+    known: Vec<Option<u32>>,
+    names: Vec<String>,
+    lists: Option<Lists>,
+    sky: Image,
+    shadows: Image,
+    /// Clusters looked at in the last frame.
+    pub clusters: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CullPush {
+    frame: u64,
+    list: u64,
+    later: u64,
+    view: u32,
+    pass: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DrawPush {
+    frame: u64,
+    list: u64,
+    view: u32,
+    pad: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct To<const N: usize> {
+    frame: u64,
+    to: [u32; N],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Level {
+    from: u32,
+    level: u32,
+    to: u32,
+    size: [u32; 2],
+    wraps: u32,
+    limit: f32,
+}
+
+const SKY: [u32; 2] = [256, 128];
+
+fn groups(size: [u32; 2]) -> [u32; 3] {
+    [size[0].div_ceil(8), size[1].div_ceil(8), 1]
+}
+
+fn level_size(size: [u32; 2], level: u32) -> [u32; 2] {
+    size.map(|n| (n >> level).max(1))
+}
+
+const COMPUTE_TO_COMPUTE: (u64, u64) = (Commands::COMPUTE, Commands::COMPUTE);
+
+impl Renderer {
+    pub fn new(gpu: &mut Gpu, shaders: &Path) -> Result<Renderer> {
+        let drawings: [(&'static str, &[&'static str], &[Format]); 2] = [
+            ("clusters", &["render/cluster.mesh", "render/cluster.frag"], &[Format::Rg32u]),
+            ("shadows", &["render/shadow.mesh"], &[]),
+        ];
+        let book = Book::open(gpu, shaders, &COMPUTE, &drawings)?;
+        let [width, height] = SKY;
+        let sky = gpu.image(&ImageDesc { width, height, mips: 7, format: Format::Rgba16f, ..Default::default() })?;
+        let shadows =
+            gpu.image(&ImageDesc { width: 4096, height: 4096, format: Format::Depth, target: true, ..Default::default() })?;
+        Ok(Renderer { book, meshes: Vec::new(), known: Vec::new(), names: Vec::new(), lists: None, sky, shadows, clusters: 0 })
+    }
+
+    /// Gives a name to triangles, for models that ask for it. It replaces an older one.
+    pub fn add_shape(&mut self, c: &mut Commands, name: &str, shape: &Shape) -> Result<()> {
+        let mesh = Mesh::upload(c, &shape.cut()?)?;
+        let number = match self.names.iter().position(|n| n == name) {
+            Some(i) => {
+                let old = std::mem::replace(&mut self.meshes[i], mesh);
+                old.destroy(c.gpu);
+                i
+            }
+            None => {
+                self.names.push(name.into());
+                self.meshes.push(mesh);
+                self.meshes.len() - 1
+            }
+        };
+        let _ = number;
+        // Models that waited for it are looked up again.
+        self.known.clear();
+        Ok(())
+    }
+
+    fn find_shapes(&mut self, c: &mut Commands, scene: &Scene) -> Result<()> {
+        for name in scene.shapes.iter().skip(self.known.len()) {
+            if !self.names.contains(name) {
+                if let Some(shape) = make(name) {
+                    let mesh = Mesh::upload(c, &shape.cut()?)?;
+                    self.names.push(name.clone());
+                    self.meshes.push(mesh);
+                }
+            }
+            self.known.push(self.names.iter().position(|n| n == name).map(|i| i as u32));
+        }
+        Ok(())
+    }
+
+    /// Half the size of a shape at scale 1, for physics and for editing.
+    pub fn half_size(&self, name: &str) -> Option<aero_math::Vec3> {
+        self.names.iter().position(|n| n == name).map(|i| self.meshes[i].bounds.half())
+    }
+
+    fn make_lists(&mut self, gpu: &mut Gpu, count: u32) -> Result<()> {
+        if self.lists.as_ref().is_some_and(|l| l.room >= count) {
+            return Ok(());
+        }
+        if let Some(old) = self.lists.take() {
+            old.drawn.iter().chain([&old.later]).for_each(|b| gpu.destroy_buffer(b));
+        }
+        let room = count.next_power_of_two().max(4096);
+        let mut list = || gpu.buffer(16 + room as u64 * 8, Memory::Gpu);
+        let drawn = (0..2 + CASCADES).map(|_| list()).collect::<Result<Vec<_>>>()?;
+        self.lists = Some(Lists { room, drawn, later: list()? });
+        Ok(())
+    }
+
+    /// Draws the scene into `targets.output`. `part` is how far it is between the last two ticks, `seconds` how
+    /// long the last frame took.
+    pub fn draw(&mut self, c: &mut Commands, targets: &mut Targets, scene: &Scene, eye: &Eye, part: f32, seconds: f32) -> Result<()> {
+        self.find_shapes(c, scene)?;
+        let size = Vec2::new(targets.size[0] as f32, targets.size[1] as f32);
+        let output = Vec2::new(targets.output_size[0] as f32, targets.output_size[1] as f32);
+        let shift = jitter(targets.frames);
+        let steady = eye.matrix(size, Vec2::ZERO);
+        let matrix = eye.matrix(size, shift);
+        let steady_before = if targets.frames == 0 { steady } else { targets.before };
+
+        // What there is to draw.
+        let (mut instances, mut chunks, mut total) = (Vec::with_capacity(scene.items.len()), Vec::new(), 0u32);
+        for item in &scene.items {
+            let Some(Some(mesh)) = self.known.get(item.shape as usize).copied() else { continue };
+            let Some(place) = scene.place(item.entity, part) else { continue };
+            let now = rows(&place.matrix());
+            let i = item.entity.index as usize;
+            if targets.moved.len() <= i {
+                targets.moved.resize(i + 1, (0, [Vec4::ZERO; 3]));
+            }
+            let (generation, old) = targets.moved[i];
+            let before = if generation == item.entity.generation && targets.frames > 0 { old } else { now };
+            targets.moved[i] = (item.entity.generation, now);
+            let clusters = self.meshes[mesh as usize].cluster_count;
+            for first in (0..clusters).step_by(64) {
+                chunks.push(Chunk { instance: instances.len() as u32, first, count: (clusters - first).min(64) });
+            }
+            total += clusters;
+            let size = place.scale.abs().max_element();
+            instances.push(Instance { rows: now, before, mesh, material: item.material, entity: item.entity.index, size });
+        }
+        self.clusters = total;
+        self.make_lists(c.gpu, total)?;
+        let lists = self.lists.as_ref().ok_or("no lists")?;
+        let (sun, sun_color, sun_size) = scene.sun(part);
+        let squares = cascades(eye, sun);
+        let hides = eye.camera.flat == 0.0;
+        let mut views = vec![view(matrix, steady_before, eye.place.position, hides, eye.detail(size))];
+        views.extend(squares.iter().map(|s| view(s.0, s.0, eye.place.position, false, 1.0 / s.2)));
+        let lights = scene.lights(part);
+        let meshes: Vec<MeshData> = self.meshes.iter().map(|m| m.data).collect();
+        let (fog_color, fog) = fog(&scene.sky);
+        let [history, next] = if targets.frames % 2 == 0 { targets.steady } else { [targets.steady[1], targets.steady[0]] };
+        let look = &scene.look;
+        let frame = FrameData {
+            matrix,
+            inverse_matrix: matrix.inverse(),
+            steady,
+            steady_before,
+            eye: eye.place.position,
+            near: eye.camera.near,
+            sun,
+            sun_size,
+            sun_color,
+            sky_light: scene.sky.light,
+            fog_color,
+            fog,
+            size,
+            output_size: output,
+            jitter: shift,
+            jitter_before: jitter(targets.frames.wrapping_sub(1)),
+            time: scene.seconds as f32,
+            exposure: eye.camera.exposure,
+            clouds: scene.sky.clouds,
+            number: targets.frames,
+            light_count: lights.len() as u32,
+            chunk_count: chunks.len() as u32,
+            flags: if targets.frames == 0 { FIRST_FRAME } else { 0 },
+            most_clusters: lists.room,
+            cascades: squares.map(|s| Vec4::new(s.1, s.2, 0.0, 0.0)),
+            meshes: c.data(&meshes)?,
+            instances: c.data(&instances)?,
+            materials: c.data(&scene.materials)?,
+            lights: c.data(&lights)?,
+            chunks: c.data(&chunks)?,
+            views: c.data(&views)?,
+            images: Images {
+                visible: targets.visible.texture,
+                depth: targets.depth.texture,
+                pyramid: targets.pyramid.texture,
+                pyramid_mips: targets.pyramid.desc.mips,
+                color: targets.color.texture,
+                normal: targets.normal.texture,
+                motion: targets.motion.texture,
+                light: targets.light.texture,
+                history: history.texture,
+                sky: self.sky.texture,
+                shadows: self.shadows.texture,
+                bloom: targets.bloom.texture,
+                dark: targets.dark.texture,
+                glow: targets.glow.texture,
+                resolved: next.texture,
+                noise: 0,
+            },
+            look: LookData {
+                bloom: look.bloom,
+                contrast: look.contrast,
+                saturation: look.saturation,
+                warmth: look.warmth,
+                vignette: look.vignette,
+                grain: look.grain,
+                fade: look.fade,
+                flat_height: eye.camera.flat,
+            },
+        };
+        let frame = c.data(&[frame])?;
+
+        self.cull_and_draw(c, targets, frame, chunks.len() as u32)?;
+        let get = |name: &str| self.book.get(name);
+        c.barrier(Commands::RASTER, Commands::COMPUTE);
+        let (from, to) = COMPUTE_TO_COMPUTE;
+        let (small, full) = (groups(targets.size), groups(targets.output_size));
+
+        let (surface, half) = (get("render/surface.comp")?, get("render/half.comp")?);
+        c.zone("surface", |c| {
+            let push = To {
+                frame,
+                to: [targets.color.storage, targets.normal.storage, targets.motion.storage, targets.glow.storage],
+            };
+            c.dispatch(&surface, &push, small);
+        });
+        let sky = get("render/sky.comp")?;
+        c.zone("sky", |c| {
+            c.dispatch(&sky, &To { frame, to: [self.sky.storage, SKY[0], SKY[1], 0] }, groups(SKY));
+            smaller(c, &half, &self.sky, true, 3e4);
+        });
+        c.barrier(from, to);
+        let dark = get("render/dark.comp")?;
+        c.zone("dark", |c| c.dispatch(&dark, &To { frame, to: [targets.dark.storage, 0] }, small));
+        c.barrier(from, to);
+        let light = get("render/light.comp")?;
+        c.zone("light", |c| c.dispatch(&light, &To { frame, to: [targets.light.storage, 0] }, small));
+        c.barrier(from, to);
+        let join = get("render/steady.comp")?;
+        c.zone("steady", |c| c.dispatch(&join, &To { frame, to: [next.storage, 0] }, full));
+        c.barrier(from, to);
+
+        let (bloom, bloom_size) = (get("render/bloom.comp")?, targets.bloom.size());
+        c.zone("bloom", |c| {
+            let push = Level { from: next.texture, level: 0, to: targets.bloom.storage, size: bloom_size, wraps: 0, limit: 6e4 };
+            c.dispatch(&half, &push, groups(bloom_size));
+            smaller(c, &half, &targets.bloom, false, 6e4);
+            for level in (0..targets.bloom.desc.mips - 1).rev() {
+                c.barrier(from, to);
+                let size = level_size(bloom_size, level);
+                // The eye measures light in level 4, so that one keeps more of its own.
+                let part = if level >= 4 { 0.4f32 } else { 0.55 };
+                let push = (targets.bloom.texture, level + 1, targets.bloom.storage + level, size, part);
+                c.dispatch(&bloom, &BloomPush::from(push), groups(size));
+            }
+        });
+        c.barrier(from, to);
+        let finish = get("render/finish.comp")?;
+        c.zone("finish", |c| {
+            let push = FinishPush { frame, meter: targets.meter.address, to: targets.output.storage, seconds };
+            c.dispatch(&finish, &push, full);
+        });
+        c.barrier(from, Commands::ALL);
+        targets.frames += 1;
+        targets.before = steady;
+        Ok(())
+    }
+
+    fn cull_and_draw(&self, c: &mut Commands, targets: &Targets, frame: u64, chunks: u32) -> Result<()> {
+        let lists = self.lists.as_ref().ok_or("no lists")?;
+        let cull = self.book.get("render/cull.comp")?;
+        let (clusters, shadows) = (self.book.get("clusters")?, self.book.get("shadows")?);
+        let pyramid = self.book.get("render/pyramid.comp")?;
+        // Rows of 256 groups for drawing, and one row for the second look.
+        let empty = c.room(16)?;
+        empty.write(0, &[256u32, 0, 1, 0]);
+        for list in &lists.drawn {
+            c.copy(&empty, list, 0);
+        }
+        let none = c.room(16)?;
+        none.write(0, &[0u32, 1, 1, 0]);
+        c.copy(&none, &lists.later, 0);
+        c.barrier(Commands::COPY, Commands::COMPUTE);
+        let count = [chunks.min(32768), chunks.div_ceil(32768).max(1), 1];
+        let push = |list: usize, view: usize, pass: u32| CullPush {
+            frame,
+            list: lists.drawn[list].address,
+            later: lists.later.address,
+            view: view as u32,
+            pass,
+        };
+        let ready = Commands::INDIRECT | Commands::RASTER | Commands::COMPUTE;
+        c.zone("cull", |c| {
+            for (list, view) in [(0, 0), (2, 1), (3, 2), (4, 3), (5, 4)] {
+                c.dispatch(&cull, &push(list, view, 0), count);
+            }
+        });
+        c.barrier(Commands::COMPUTE, ready);
+        let draw = |c: &mut Commands, list: usize, is_first: bool| {
+            let (visible, depth) = if is_first {
+                (Target::clear_whole(&targets.visible, [0; 4]), Target::clear(&targets.depth, [0.0; 4]))
+            } else {
+                (Target::keep(&targets.visible), Target::keep(&targets.depth))
+            };
+            c.begin(&Pass { colors: &[visible], depth: Some(depth), ..Default::default() });
+            let push = DrawPush { frame, list: lists.drawn[list].address, view: 0, pad: 0 };
+            c.draw_mesh_indirect(&clusters, &push, &lists.drawn[list], 0);
+            c.end();
+        };
+        c.zone("draw", |c| draw(c, 0, true));
+        c.barrier(Commands::RASTER, Commands::COMPUTE);
+        c.zone("pyramid", |c| depth_levels(c, &pyramid, targets));
+        c.barrier(Commands::COMPUTE, Commands::COMPUTE | Commands::INDIRECT);
+        c.zone("cull again", |c| c.dispatch_indirect(&cull, &push(1, 0, 1), &lists.later, 0));
+        c.barrier(Commands::COMPUTE, ready);
+        c.zone("draw again", |c| draw(c, 1, false));
+        // The next frame hides things behind all of this one's depth.
+        c.barrier(Commands::RASTER, Commands::COMPUTE);
+        c.zone("pyramid", |c| depth_levels(c, &pyramid, targets));
+        c.zone("shadows", |c| {
+            for i in 0..CASCADES {
+                let area = Some([(i as u32 & 1) * 2048, (i as u32 >> 1) * 2048, 2048, 2048]);
+                let depth = Some(Target::clear(&self.shadows, [0.0; 4]));
+                c.begin(&Pass { depth, area, bias: [-1.0, -1.5], ..Default::default() });
+                let push = DrawPush { frame, list: lists.drawn[2 + i].address, view: 1 + i as u32, pad: 0 };
+                c.draw_mesh_indirect(&shadows, &push, &lists.drawn[2 + i], 0);
+                c.end();
+            }
+        });
+        Ok(())
+    }
+
+    /// Counts pixels for each item of the scene. `Sights::read` gives them some frames later.
+    pub fn count_pixels(&self, c: &mut Commands, targets: &Targets, frame: u64, to: &Buffer) -> Result<()> {
+        let seen = self.book.get("render/seen.comp")?;
+        c.dispatch(&seen, &To { frame, to: [to.address as u32, (to.address >> 32) as u32] }, groups(level_size(targets.size, 1)));
+        Ok(())
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct FinishPush {
+    frame: u64,
+    meter: u64,
+    to: u32,
+    seconds: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct BloomPush {
+    image: u32,
+    level: u32,
+    to: u32,
+    size: [u32; 2],
+    part: f32,
+}
+
+impl From<(u32, u32, u32, [u32; 2], f32)> for BloomPush {
+    fn from((image, level, to, size, part): (u32, u32, u32, [u32; 2], f32)) -> Self {
+        Self { image, level, to, size, part }
+    }
+}
+
+/// Fills the smaller levels of an image from its first.
+fn smaller(c: &mut Commands, half: &Pipeline, image: &Image, wraps: bool, limit: f32) {
+    for level in 1..image.desc.mips {
+        c.barrier(Commands::COMPUTE, Commands::COMPUTE);
+        let size = level_size(image.size(), level);
+        let push = Level { from: image.texture, level: level - 1, to: image.storage + level, size, wraps: wraps as u32, limit };
+        c.dispatch(half, &push, groups(size));
+    }
+}
+
+fn depth_levels(c: &mut Commands, pyramid: &Pipeline, targets: &Targets) {
+    let image = &targets.pyramid;
+    for level in 0..image.desc.mips {
+        if level > 0 {
+            c.barrier(Commands::COMPUTE, Commands::COMPUTE);
+        }
+        let size = level_size(image.size(), level);
+        let (from, above) = if level == 0 { (targets.depth.texture, 0) } else { (image.texture, level - 1) };
+        c.dispatch(pyramid, &(from, above, image.storage + level, size[0], size[1]), groups(size));
+    }
+}

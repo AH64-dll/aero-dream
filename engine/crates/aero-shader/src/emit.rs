@@ -18,6 +18,7 @@ pub struct VarSym {
     pub storage: u32,
     pub const_id: Option<u32>,
     pub align: u32,
+    pub non_uniform: bool,
 }
 
 /// User function signature table entry.
@@ -47,6 +48,7 @@ pub struct Val {
     pub swizzle: Option<Vec<u32>>,
     pub align: u32,
     pub non_uniform: bool,
+    pub parent_ptr: Option<(u32, u32)>,
 }
 
 impl Val {
@@ -60,6 +62,7 @@ impl Val {
             swizzle: None,
             align: 0,
             non_uniform: false,
+            parent_ptr: None,
         }
     }
     pub fn lvalue(ty: SemType, ptr_id: u32, ptr_ty: u32, storage: u32, align: u32) -> Self {
@@ -72,6 +75,7 @@ impl Val {
             swizzle: None,
             align,
             non_uniform: false,
+            parent_ptr: None,
         }
     }
 }
@@ -91,8 +95,8 @@ pub struct Emitter<'a> {
     pub bref_by_name: BTreeMap<String, usize>,
     pub scopes: Vec<BTreeMap<String, VarSym>>,
     pub const_env: BTreeMap<String, ConstVal>,
-    pub funcs: BTreeMap<String, FuncSym>,
-    pub func_defs: BTreeMap<String, FuncDef>,
+    pub funcs: BTreeMap<String, Vec<FuncSym>>,
+    pub func_defs: BTreeMap<u32, FuncDef>,
     pub interface_vars: Vec<u32>,
     pub builtin_vars: BTreeMap<String, VarSym>,
     pub anon_fields: BTreeMap<String, (u32, u32, u32, SemType, u32, bool)>,
@@ -240,7 +244,7 @@ impl<'a> Emitter<'a> {
 
     fn emit_entry_point(&mut self) {
         let entry_name = self.opts.entry.to_string();
-        let Some(fsym) = self.funcs.get(&entry_name).cloned() else {
+        let Some(fsym) = self.funcs.get(&entry_name).and_then(|v| v.first()).cloned() else {
             self.err(Span::new(0, 1, 1), format!("entry point '{entry_name}' not found"));
             return;
         };

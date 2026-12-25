@@ -164,7 +164,7 @@ impl Value {
     }
 
     /// Reads what a person or an agent wrote: `3`, `true`, `1,2,3`, `robot-2`. A rotation is
-    /// yaw, pitch and roll in degrees, or yaw alone, or the four numbers of a quaternion. `find` looks up entities.
+    /// yaw, pitch and roll in degrees (the last ones may be left out), or the four numbers of a quaternion. `find` looks up entities.
     pub fn parse(kind: Kind, words: &str, texts: &mut Texts, find: &dyn Fn(&str) -> Option<Entity>) -> Result<Value> {
         let words = words.trim().trim_matches('"');
         let bad = || format!("'{words}' isn't {}", kind.example());
@@ -196,7 +196,7 @@ impl Value {
             Kind::Vec3 => floats(3).map(|v| Value::Vec3(Vec3::new(v[0], v[1], v[2])))?,
             Kind::Vec4 => floats(4).map(|v| Value::Vec4(Vec4::new(v[0], v[1], v[2], v[3])))?,
             Kind::Quat => {
-                if let Ok(v) = floats(1).map(|v| [v[0], 0.0, 0.0, 0.0]).or_else(|_| floats(3)) {
+                if let Ok(v) = floats(1).or_else(|_| floats(2)).or_else(|_| floats(3)) {
                     let [yaw, pitch, roll] = [v[0], v[1], v[2]].map(|v| (v % 360.0).to_radians());
                     return Ok(Value::Quat(Quat::from_euler(yaw, pitch, roll)));
                 }

@@ -249,7 +249,10 @@ impl<'a> Emitter<'a> {
     }
 
     fn emit_local_var(&mut self, v: &VarDecl) {
-        let sem = self.resolve_type_spec(&v.ty, &v.dims, &v.qual);
+        let mut sem = self.resolve_type_spec(&v.ty, &v.dims, &v.qual);
+        if let Some(init) = &v.init {
+            sem = crate::emit_decl::infer_array_len(sem, init);
+        }
         if v.qual.is_const {
             if let Some(init) = &v.init {
                 if let Some(cv) = eval_const(init, &self.const_env) {
@@ -264,6 +267,22 @@ impl<'a> Emitter<'a> {
                             storage: spirv::SC_FUNCTION,
                             const_id: Some(cid),
                             align: 0,
+                            non_uniform: false,
+                        },
+                    );
+                    return;
+                }
+                if let Some(cid) = self.try_emit_const_expr(&sem, init) {
+                    self.define_var(
+                        v.name.clone(),
+                        VarSym {
+                            ty: sem,
+                            ptr_id: 0,
+                            ptr_ty: 0,
+                            storage: spirv::SC_FUNCTION,
+                            const_id: Some(cid),
+                            align: 0,
+                            non_uniform: false,
                         },
                     );
                     return;
@@ -272,8 +291,10 @@ impl<'a> Emitter<'a> {
         }
         let spv_ty = self.lower_type(&sem, None);
         let (ptr_id, ptr_ty) = self.alloc_local(spv_ty, &v.name);
+        let mut non_uniform = false;
         if let Some(init) = &v.init {
-            let rv = self.emit_init_value(init, &sem);
+            let (rv, nu) = self.emit_init_value(init, &sem);
+            non_uniform = nu;
             let adapted = self.adapt_composite_type(rv, &sem, spv_ty);
             self.emit_void(spirv::OP_STORE, vec![ptr_id, adapted]);
         }
@@ -286,30 +307,31 @@ impl<'a> Emitter<'a> {
                 storage: spirv::SC_FUNCTION,
                 const_id: None,
                 align: 0,
+                non_uniform,
             },
         );
     }
 
-    fn emit_init_value(&mut self, init: &crate::ast::Expr, expected: &SemType) -> u32 {
+    fn emit_init_value(&mut self, init: &crate::ast::Expr, expected: &SemType) -> (u32, bool) {
         if let crate::ast::ExprKind::InitList(items) = &init.kind {
             let mut ids = Vec::with_capacity(items.len());
             match expected {
                 SemType::Array { elem, .. } => {
                     for it in items {
-                        ids.push(self.emit_init_value(it, elem));
+                        ids.push(self.emit_init_value(it, elem).0);
                     }
                 }
                 SemType::Struct(idx) => {
                     let fields = self.structs[*idx].fields.clone();
                     for (i, it) in items.iter().enumerate() {
                         let fty = fields.get(i).map(|f| f.ty.clone()).unwrap_or(SemType::Scalar(ScalarKind::F32));
-                        ids.push(self.emit_init_value(it, &fty));
+                        ids.push(self.emit_init_value(it, &fty).0);
                     }
                 }
                 SemType::Vec { scalar, .. } => {
                     let elem = SemType::Scalar(*scalar);
                     for it in items {
-                        ids.push(self.emit_init_value(it, &elem));
+                        ids.push(self.emit_init_value(it, &elem).0);
                     }
                 }
                 _ => {
@@ -319,10 +341,11 @@ impl<'a> Emitter<'a> {
                 }
             }
             let ty_id = self.lower_type(expected, None);
-            return self.emit_inst(spirv::OP_COMPOSITE_CONSTRUCT, ty_id, ids);
+            return (self.emit_inst(spirv::OP_COMPOSITE_CONSTRUCT, ty_id, ids), false);
         }
         let val = self.emit_rvalue(init);
-        self.coerce_to(val, expected)
+        let nu = val.non_uniform;
+        (self.coerce_to(val, expected), nu)
     }
 
     fn coerce_bool(&mut self, val: crate::emit::Val) -> u32 {

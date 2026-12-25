@@ -231,8 +231,8 @@ pub fn promote_mem2reg(func: &mut Func, module: &mut Module) -> bool {
                 }
                 continue;
             }
-            for &op in &inst.ops {
-                if candidates.contains_key(&op) {
+            for (oi, &op) in inst.ops.iter().enumerate() {
+                if !crate::opt::is_lit_operand(inst.op, oi) && candidates.contains_key(&op) {
                     escaped.insert(op);
                 }
             }
@@ -306,8 +306,10 @@ pub fn promote_mem2reg(func: &mut Func, module: &mut Module) -> bool {
                     k += 2;
                 }
             } else {
-                for op in &mut inst.ops {
-                    *op = resolve_rewrite(*op, &rewrites);
+                for (oi, op) in inst.ops.iter_mut().enumerate() {
+                    if !crate::opt::is_lit_operand(inst.op, oi) {
+                        *op = resolve_rewrite(*op, &rewrites);
+                    }
                 }
             }
             kept.push(inst);

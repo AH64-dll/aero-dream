@@ -85,7 +85,7 @@ impl<'a> Emitter<'a> {
             }
             "atomicAdd" | "atomicMin" | "atomicMax" | "atomicAnd" | "atomicOr" | "atomicXor"
             | "atomicExchange" if args.len() == 2 => {
-                let dst = self.emit_expr(&args[0]);
+                let dst = self.emit_place(&args[0]);
                 let Some(ptr) = dst.ptr_id else {
                     self.err(sp, "atomic target must be an addressable variable".into());
                     return Some(Val::rvalue(dst.ty, self.module.const_u32(0)));
@@ -117,7 +117,7 @@ impl<'a> Emitter<'a> {
                 Some(Val::rvalue(dst.ty, id))
             }
             "atomicCompSwap" if args.len() == 3 => {
-                let dst = self.emit_expr(&args[0]);
+                let dst = self.emit_place(&args[0]);
                 let Some(ptr) = dst.ptr_id else {
                     self.err(sp, "atomicCompSwap target must be addressable".into());
                     return Some(Val::rvalue(dst.ty, self.module.const_u32(0)));
@@ -225,11 +225,7 @@ impl<'a> Emitter<'a> {
             "min" | "max" if args.len() == 2 => {
                 let a = self.emit_rvalue(&args[0]);
                 let b = self.emit_rvalue(&args[1]);
-                let ct = if matches!(b.ty, SemType::Scalar(_)) && matches!(a.ty, SemType::Vec { .. }) {
-                    a.ty.clone()
-                } else {
-                    self.common_type(&a.ty, &b.ty)
-                };
+                let ct = self.common_type(&a.ty, &b.ty);
                 let aid = self.coerce_to(a, &ct);
                 let bid = self.coerce_to(b, &ct);
                 let op = if name == "min" {
@@ -391,16 +387,135 @@ impl<'a> Emitter<'a> {
                 let id = self.emit_inst(op, spv, vec![a.id]);
                 Some(Val::rvalue(ret, id))
             }
-            "dFdx" | "dFdy" | "fwidth" if args.len() == 1 => {
+            "dFdx" | "dFdy" | "fwidth" | "dFdxFine" | "dFdyFine" | "fwidthFine"
+            | "dFdxCoarse" | "dFdyCoarse" | "fwidthCoarse" if args.len() == 1 => {
                 let a = self.emit_rvalue(&args[0]);
                 let op = match name {
                     "dFdx" => spirv::OP_DPDX,
                     "dFdy" => spirv::OP_DPDY,
+                    "dFdxFine" => spirv::OP_DPDX_FINE,
+                    "dFdyFine" => spirv::OP_DPDY_FINE,
+                    "fwidthFine" => spirv::OP_FWIDTH_FINE,
+                    "dFdxCoarse" => spirv::OP_DPDX_COARSE,
+                    "dFdyCoarse" => spirv::OP_DPDY_COARSE,
+                    "fwidthCoarse" => spirv::OP_FWIDTH_COARSE,
                     _ => spirv::OP_FWIDTH,
                 };
                 let spv = self.lower_type(&a.ty, None);
                 let id = self.emit_inst(op, spv, vec![a.id]);
                 Some(Val::rvalue(a.ty, id))
+            }
+            "interpolateAtCentroid" if args.len() == 1 => {
+                let v = self.emit_expr(&args[0]);
+                let ptr = v.ptr_id?;
+                Some(self.glsl_ext(spirv::GLSL_INTERPOLATE_AT_CENTROID, v.ty, vec![ptr]))
+            }
+            "interpolateAtSample" | "interpolateAtOffset" if args.len() == 2 => {
+                let v = self.emit_expr(&args[0]);
+                let ptr = v.ptr_id?;
+                let p = self.emit_rvalue(&args[1]);
+                let op = if name == "interpolateAtSample" {
+                    spirv::GLSL_INTERPOLATE_AT_SAMPLE
+                } else {
+                    spirv::GLSL_INTERPOLATE_AT_OFFSET
+                };
+                Some(self.glsl_ext(op, v.ty, vec![ptr, p.id]))
+            }
+            "ldexp" if args.len() == 2 => {
+                let x = self.emit_rvalue(&args[0]);
+                let e = self.emit_rvalue(&args[1]);
+                Some(self.glsl_ext(spirv::GLSL_LDEXP, x.ty, vec![x.id, e.id]))
+            }
+            "frexp" if args.len() == 2 => {
+                let x = self.emit_rvalue(&args[0]);
+                let out_e = self.emit_expr(&args[1]);
+                let exp_ty = out_e.ty.clone();
+                let x_spv = self.lower_type(&x.ty, None);
+                let e_spv = self.lower_type(&exp_ty, None);
+                let s_idx = self.structs.len();
+                self.structs.push(crate::types::StructInfo { name: "__frexp".into(), fields: Vec::new() });
+                let tag = self.module.alloc_id();
+                let st_ty = self.module.intern_type(crate::ir::TypeDef::Struct {
+                    id_tag: tag,
+                    members: vec![x_spv, e_spv],
+                });
+                let _ = s_idx;
+                let res = self.emit_inst(spirv::OP_EXT_INST, st_ty, vec![self.module.glsl_ext_id, spirv::GLSL_FREXP_STRUCT, x.id]);
+                let frac = self.emit_inst(spirv::OP_COMPOSITE_EXTRACT, x_spv, vec![res, 0]);
+                let exp = self.emit_inst(spirv::OP_COMPOSITE_EXTRACT, e_spv, vec![res, 1]);
+                self.emit_store(&out_e, exp);
+                Some(Val::rvalue(x.ty, frac))
+            }
+            "modf" if args.len() == 2 => {
+                let x = self.emit_rvalue(&args[0]);
+                let out_i = self.emit_expr(&args[1]);
+                let x_spv = self.lower_type(&x.ty, None);
+                let tag = self.module.alloc_id();
+                let st_ty = self.module.intern_type(crate::ir::TypeDef::Struct {
+                    id_tag: tag,
+                    members: vec![x_spv, x_spv],
+                });
+                let res = self.emit_inst(spirv::OP_EXT_INST, st_ty, vec![self.module.glsl_ext_id, spirv::GLSL_MODF_STRUCT, x.id]);
+                let frac = self.emit_inst(spirv::OP_COMPOSITE_EXTRACT, x_spv, vec![res, 0]);
+                let whole = self.emit_inst(spirv::OP_COMPOSITE_EXTRACT, x_spv, vec![res, 1]);
+                self.emit_store(&out_i, whole);
+                Some(Val::rvalue(x.ty, frac))
+            }
+            "matrixCompMult" if args.len() == 2 => {
+                let a = self.emit_rvalue(&args[0]);
+                let b = self.emit_rvalue(&args[1]);
+                let SemType::Mat { scalar, cols, rows } = a.ty else { return None };
+                let col_spv = self.lower_type(&SemType::Vec { scalar, count: rows }, None);
+                let mat_spv = self.lower_type(&a.ty, None);
+                let mut cs = Vec::with_capacity(cols as usize);
+                for c in 0..cols {
+                    let ca = self.emit_inst(spirv::OP_COMPOSITE_EXTRACT, col_spv, vec![a.id, c]);
+                    let cb = self.emit_inst(spirv::OP_COMPOSITE_EXTRACT, col_spv, vec![b.id, c]);
+                    cs.push(self.emit_inst(spirv::OP_F_MUL, col_spv, vec![ca, cb]));
+                }
+                let id = self.emit_inst(spirv::OP_COMPOSITE_CONSTRUCT, mat_spv, cs);
+                Some(Val::rvalue(a.ty, id))
+            }
+            "uaddCarry" | "usubBorrow" | "umulExtended" | "imulExtended" if args.len() >= 3 => {
+                let a = self.emit_rvalue(&args[0]);
+                let b = self.emit_rvalue(&args[1]);
+                let a_spv = self.lower_type(&a.ty, None);
+                let tag = self.module.alloc_id();
+                let st_ty = self.module.intern_type(crate::ir::TypeDef::Struct {
+                    id_tag: tag,
+                    members: vec![a_spv, a_spv],
+                });
+                if name == "umulExtended" || name == "imulExtended" {
+                    if args.len() < 4 { return None; }
+                    let out_msb = self.emit_expr(&args[2]);
+                    let out_lsb = self.emit_expr(&args[3]);
+                    let op = if name == "umulExtended" { spirv::OP_U_MUL_EXTENDED } else { spirv::OP_S_MUL_EXTENDED };
+                    let res = self.emit_inst(op, st_ty, vec![a.id, b.id]);
+                    let lsb = self.emit_inst(spirv::OP_COMPOSITE_EXTRACT, a_spv, vec![res, 0]);
+                    let msb = self.emit_inst(spirv::OP_COMPOSITE_EXTRACT, a_spv, vec![res, 1]);
+                    self.emit_store(&out_msb, msb);
+                    self.emit_store(&out_lsb, lsb);
+                    return Some(Val::rvalue(SemType::Void, 0));
+                }
+                let out_c = self.emit_expr(&args[2]);
+                let op = if name == "uaddCarry" { spirv::OP_I_ADD_CARRY } else { spirv::OP_I_SUB_BORROW };
+                let res = self.emit_inst(op, st_ty, vec![a.id, b.id]);
+                let val = self.emit_inst(spirv::OP_COMPOSITE_EXTRACT, a_spv, vec![res, 0]);
+                let carry = self.emit_inst(spirv::OP_COMPOSITE_EXTRACT, a_spv, vec![res, 1]);
+                self.emit_store(&out_c, carry);
+                Some(Val::rvalue(a.ty, val))
+            }
+            "packUint2x32" | "packInt2x32" | "unpackUint2x32" | "unpackInt2x32" if args.len() == 1 => {
+                let a = self.emit_rvalue(&args[0]);
+                let ret = match name {
+                    "packUint2x32" => SemType::Scalar(ScalarKind::U64),
+                    "packInt2x32" => SemType::Scalar(ScalarKind::I64),
+                    "unpackUint2x32" => SemType::Vec { scalar: ScalarKind::U32, count: 2 },
+                    _ => SemType::Vec { scalar: ScalarKind::I32, count: 2 },
+                };
+                let spv = self.lower_type(&ret, None);
+                let id = self.emit_inst(spirv::OP_BITCAST, spv, vec![a.id]);
+                Some(Val::rvalue(ret, id))
             }
             "floatBitsToInt" | "floatBitsToUint" | "intBitsToFloat" | "uintBitsToFloat"
             | "uint64BitsToDouble" | "doubleBitsToUint64" if args.len() == 1 => {
@@ -502,7 +617,7 @@ impl<'a> Emitter<'a> {
                 };
                 let a = self.emit_rvalue(&args[0]);
                 let b = self.emit_rvalue(&args[1]);
-                Some(self.emit_bin_vals(bop, a, b))
+                Some(self.emit_comp_compare(bop, a, b))
             }
             _ => None,
         }

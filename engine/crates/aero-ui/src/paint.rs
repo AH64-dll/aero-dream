@@ -134,7 +134,7 @@ fn paint_node(
             rect,
             clip,
             radius: n.style.backdrop_blur * scale,
-            radii: n.style.radii,
+            radii: n.style.radii.map(|r| r * scale),
         });
     }
     if let Some(sh) = n.style.shadow {
@@ -151,7 +151,7 @@ fn paint_node(
             gradient: None,
             border_color: Vec4::ZERO,
             border_width: 0.0,
-            radii: n.style.radii,
+            radii: n.style.radii.map(|r| r * scale),
             image: None,
             nine_slice: None,
             is_shadow: true,

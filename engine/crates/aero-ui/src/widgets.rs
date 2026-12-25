@@ -120,6 +120,31 @@ impl TextFieldState {
         self.cursor = self.text.len();
     }
 
+    /// Move the caret left (`-n`) or right (`+n`) by `n` Unicode scalar values.
+    pub fn move_cursor(&mut self, dir: i32, extend_sel: bool) {
+        let steps = dir.unsigned_abs();
+        for _ in 0..steps {
+            if dir < 0 && self.cursor > 0 {
+                let mut p = self.cursor - 1;
+                while p > 0 && !self.text.is_char_boundary(p) {
+                    p -= 1;
+                }
+                self.cursor = p;
+            } else if dir > 0 && self.cursor < self.text.len() {
+                let mut p = self.cursor + 1;
+                while p < self.text.len() && !self.text.is_char_boundary(p) {
+                    p += 1;
+                }
+                self.cursor = p;
+            } else {
+                break;
+            }
+        }
+        if !extend_sel {
+            self.sel_anchor = self.cursor;
+        }
+    }
+
     pub fn undo(&mut self) -> bool {
         let Some(snap) = self.undo.pop() else { return false };
         self.redo.push(EditSnap {

@@ -49,14 +49,36 @@ impl<'a> Emitter<'a> {
         if &val.ty == target {
             return val.id;
         }
-        if let (SemType::BufferRef(bi), SemType::Scalar(ScalarKind::U64)) = (&val.ty, target) {
-            let _ = bi;
+        if let (SemType::BufferRef(_), SemType::Scalar(ScalarKind::U64)) = (&val.ty, target) {
             let u64_ty = self.module.ty_int(64, false);
             return self.emit_inst(spirv::OP_CONVERT_PTR_TO_U, u64_ty, vec![val.id]);
         }
         if let (SemType::Scalar(ScalarKind::U64), SemType::BufferRef(bi)) = (&val.ty, target) {
             let ptr_ty = self.brefs[*bi].spv_ptr_ty;
             return self.emit_inst(spirv::OP_CONVERT_U_TO_PTR, ptr_ty, vec![val.id]);
+        }
+        if let (SemType::BufferRef(_), SemType::Vec { scalar: ScalarKind::U32, count: 2 }) =
+            (&val.ty, target)
+        {
+            let u64_ty = self.module.ty_int(64, false);
+            let addr = self.emit_inst(spirv::OP_CONVERT_PTR_TO_U, u64_ty, vec![val.id]);
+            let v2_ty = self.lower_type(target, None);
+            return self.emit_inst(spirv::OP_BITCAST, v2_ty, vec![addr]);
+        }
+        if let (SemType::Vec { scalar: ScalarKind::U32, count: 2 }, SemType::BufferRef(bi)) =
+            (&val.ty, target)
+        {
+            let u64_ty = self.module.ty_int(64, false);
+            let addr = self.emit_inst(spirv::OP_BITCAST, u64_ty, vec![val.id]);
+            let ptr_ty = self.brefs[*bi].spv_ptr_ty;
+            return self.emit_inst(spirv::OP_CONVERT_U_TO_PTR, ptr_ty, vec![addr]);
+        }
+        if let (SemType::Scalar(sk), SemType::BufferRef(bi)) = (&val.ty, target) {
+            if matches!(sk, ScalarKind::I32 | ScalarKind::U32 | ScalarKind::I64) {
+                let addr = self.coerce_to(val, &SemType::Scalar(ScalarKind::U64));
+                let ptr_ty = self.brefs[*bi].spv_ptr_ty;
+                return self.emit_inst(spirv::OP_CONVERT_U_TO_PTR, ptr_ty, vec![addr]);
+            }
         }
         if let (SemType::Scalar(_), SemType::Vec { scalar, count }) = (&val.ty, target) {
             let sid = self.coerce_to(val, &SemType::Scalar(*scalar));
@@ -177,6 +199,7 @@ impl<'a> Emitter<'a> {
                     | crate::ir::ConstDef::Null { ty }
                     | crate::ir::ConstDef::SpecBool { ty, .. }
                     | crate::ir::ConstDef::SpecScalar { ty, .. }
+                    | crate::ir::ConstDef::SpecComposite { ty, .. }
                     | crate::ir::ConstDef::SpecOp { ty, .. } => *ty,
                 };
                 return Some(ty);
@@ -192,50 +215,32 @@ impl<'a> Emitter<'a> {
     }
 
     pub fn emit_bin_vals(&mut self, op: BinOp, lhs: Val, rhs: Val) -> Val {
+        if let Some(p) = self.try_bref_bin(op, &lhs, &rhs) {
+            return p;
+        }
         if op == BinOp::Mul {
             if let Some(m) = self.try_mat_vec_mul(&lhs, &rhs) {
                 return m;
             }
         }
+        if matches!(lhs.ty, SemType::Mat { .. }) || matches!(rhs.ty, SemType::Mat { .. }) {
+            if let Some(m) = self.try_mat_comp_bin(op, &lhs, &rhs) {
+                return m;
+            }
+        }
+        if matches!(lhs.ty, SemType::Struct(_)) && lhs.ty == rhs.ty && matches!(op, BinOp::Eq | BinOp::Ne) {
+            return self.emit_struct_eq(op == BinOp::Ne, &lhs, &rhs);
+        }
         if matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) {
-            let ct = self.common_type(&lhs.ty, &rhs.ty);
-            let a = self.coerce_to(lhs, &ct);
-            let b = self.coerce_to(rhs, &ct);
-            let res_ty = match &ct {
-                SemType::Vec { count, .. } => SemType::Vec { scalar: ScalarKind::Bool, count: *count },
-                _ => SemType::Scalar(ScalarKind::Bool),
-            };
-            let spv_ty = self.lower_type(&res_ty, None);
-            let opcode = if ct.is_float() {
-                match op {
-                    BinOp::Eq => spirv::OP_F_ORD_EQUAL,
-                    BinOp::Ne => spirv::OP_F_ORD_NOT_EQUAL,
-                    BinOp::Lt => spirv::OP_F_ORD_LESS_THAN,
-                    BinOp::Le => spirv::OP_F_ORD_LESS_THAN_EQUAL,
-                    BinOp::Gt => spirv::OP_F_ORD_GREATER_THAN,
-                    _ => spirv::OP_F_ORD_GREATER_THAN_EQUAL,
-                }
-            } else if ct.is_signed_int() {
-                match op {
-                    BinOp::Eq => spirv::OP_I_EQUAL,
-                    BinOp::Ne => spirv::OP_I_NOT_EQUAL,
-                    BinOp::Lt => spirv::OP_S_LESS_THAN,
-                    BinOp::Le => spirv::OP_S_LESS_THAN_EQUAL,
-                    BinOp::Gt => spirv::OP_S_GREATER_THAN,
-                    _ => spirv::OP_S_GREATER_THAN_EQUAL,
-                }
-            } else {
-                match op {
-                    BinOp::Eq => spirv::OP_I_EQUAL,
-                    BinOp::Ne => spirv::OP_I_NOT_EQUAL,
-                    BinOp::Lt => spirv::OP_U_LESS_THAN,
-                    BinOp::Le => spirv::OP_U_LESS_THAN_EQUAL,
-                    BinOp::Gt => spirv::OP_U_GREATER_THAN,
-                    _ => spirv::OP_U_GREATER_THAN_EQUAL,
-                }
-            };
-            let id = self.emit_inst(opcode, spv_ty, vec![a, b]);
-            return Val::rvalue(res_ty, id);
+            let is_vec = matches!(lhs.ty, SemType::Vec { .. }) || matches!(rhs.ty, SemType::Vec { .. });
+            let cmp = self.emit_comp_compare(op, lhs, rhs);
+            if is_vec && matches!(op, BinOp::Eq | BinOp::Ne) {
+                let bty = self.module.ty_bool();
+                let red_op = if op == BinOp::Eq { spirv::OP_ALL } else { spirv::OP_ANY };
+                let id = self.emit_inst(red_op, bty, vec![cmp.id]);
+                return Val::rvalue(SemType::Scalar(ScalarKind::Bool), id);
+            }
+            return cmp;
         }
         if matches!(op, BinOp::LogAnd | BinOp::LogOr | BinOp::LogXor) {
             let a = self.coerce_to(lhs, &SemType::Scalar(ScalarKind::Bool));
@@ -244,7 +249,7 @@ impl<'a> Emitter<'a> {
             let opcode = match op {
                 BinOp::LogAnd => spirv::OP_LOGICAL_AND,
                 BinOp::LogOr => spirv::OP_LOGICAL_OR,
-                _ => spirv::OP_I_NOT_EQUAL,
+                _ => spirv::OP_LOGICAL_NOT_EQUAL,
             };
             let id = self.emit_inst(opcode, bty, vec![a, b]);
             return Val::rvalue(SemType::Scalar(ScalarKind::Bool), id);
@@ -256,7 +261,8 @@ impl<'a> Emitter<'a> {
         };
         let is_f = ct.is_float();
         let is_s = ct.is_signed_int();
-        if op == BinOp::Mul {
+        // Whole numbers have no such instruction: there both sides become vectors.
+        if op == BinOp::Mul && is_f {
             if let (SemType::Vec { .. }, SemType::Scalar(_)) = (&lhs.ty, &rhs.ty) {
                 let s = self.coerce_to(rhs, &SemType::Scalar(lhs.ty.scalar_kind().unwrap()));
                 let spv_ty = self.lower_type(&lhs.ty, None);
@@ -271,7 +277,20 @@ impl<'a> Emitter<'a> {
             }
         }
         let a = self.coerce_to(lhs, &ct);
-        let b = if matches!(op, BinOp::Shl | BinOp::Shr) { rhs.id } else { self.coerce_to(rhs, &ct) };
+        let b = if matches!(op, BinOp::Shl | BinOp::Shr) {
+            if let (SemType::Vec { count, .. }, Some(sk)) = (&ct, rhs.ty.scalar_kind()) {
+                if matches!(rhs.ty, SemType::Scalar(_)) {
+                    let vty = SemType::Vec { scalar: sk, count: *count };
+                    self.coerce_to(rhs, &vty)
+                } else {
+                    rhs.id
+                }
+            } else {
+                rhs.id
+            }
+        } else {
+            self.coerce_to(rhs, &ct)
+        };
         let spv_ty = self.lower_type(&ct, None);
         let opcode = match op {
             BinOp::Add => if is_f { spirv::OP_F_ADD } else { spirv::OP_I_ADD },
@@ -288,6 +307,173 @@ impl<'a> Emitter<'a> {
         };
         let id = self.emit_inst(opcode, spv_ty, vec![a, b]);
         Val::rvalue(ct, id)
+    }
+
+    pub fn emit_comp_compare(&mut self, op: BinOp, lhs: Val, rhs: Val) -> Val {
+        let ct = self.common_type(&lhs.ty, &rhs.ty);
+        let a = self.coerce_to(lhs, &ct);
+        let b = self.coerce_to(rhs, &ct);
+        let res_ty = match &ct {
+            SemType::Vec { count, .. } => SemType::Vec { scalar: ScalarKind::Bool, count: *count },
+            _ => SemType::Scalar(ScalarKind::Bool),
+        };
+        let spv_ty = self.lower_type(&res_ty, None);
+        let opcode = if ct.is_bool() {
+            if op == BinOp::Eq { spirv::OP_LOGICAL_EQUAL } else { spirv::OP_LOGICAL_NOT_EQUAL }
+        } else if ct.is_float() {
+            match op {
+                BinOp::Eq => spirv::OP_F_ORD_EQUAL,
+                BinOp::Ne => spirv::OP_F_ORD_NOT_EQUAL,
+                BinOp::Lt => spirv::OP_F_ORD_LESS_THAN,
+                BinOp::Le => spirv::OP_F_ORD_LESS_THAN_EQUAL,
+                BinOp::Gt => spirv::OP_F_ORD_GREATER_THAN,
+                _ => spirv::OP_F_ORD_GREATER_THAN_EQUAL,
+            }
+        } else if ct.is_signed_int() {
+            match op {
+                BinOp::Eq => spirv::OP_I_EQUAL,
+                BinOp::Ne => spirv::OP_I_NOT_EQUAL,
+                BinOp::Lt => spirv::OP_S_LESS_THAN,
+                BinOp::Le => spirv::OP_S_LESS_THAN_EQUAL,
+                BinOp::Gt => spirv::OP_S_GREATER_THAN,
+                _ => spirv::OP_S_GREATER_THAN_EQUAL,
+            }
+        } else {
+            match op {
+                BinOp::Eq => spirv::OP_I_EQUAL,
+                BinOp::Ne => spirv::OP_I_NOT_EQUAL,
+                BinOp::Lt => spirv::OP_U_LESS_THAN,
+                BinOp::Le => spirv::OP_U_LESS_THAN_EQUAL,
+                BinOp::Gt => spirv::OP_U_GREATER_THAN,
+                _ => spirv::OP_U_GREATER_THAN_EQUAL,
+            }
+        };
+        let id = self.emit_inst(opcode, spv_ty, vec![a, b]);
+        Val::rvalue(res_ty, id)
+    }
+
+    fn try_bref_bin(&mut self, op: BinOp, lhs: &Val, rhs: &Val) -> Option<Val> {
+        let u64_ty = self.module.ty_int(64, false);
+        match (&lhs.ty, &rhs.ty, op) {
+            (SemType::BufferRef(bi), SemType::BufferRef(_), BinOp::Eq | BinOp::Ne) => {
+                let _ = bi;
+                let a = self.emit_inst(spirv::OP_CONVERT_PTR_TO_U, u64_ty, vec![lhs.id]);
+                let b = self.emit_inst(spirv::OP_CONVERT_PTR_TO_U, u64_ty, vec![rhs.id]);
+                let bty = self.module.ty_bool();
+                let opc = if op == BinOp::Eq { spirv::OP_I_EQUAL } else { spirv::OP_I_NOT_EQUAL };
+                return Some(Val::rvalue(SemType::Scalar(ScalarKind::Bool), self.emit_inst(opc, bty, vec![a, b])));
+            }
+            (SemType::BufferRef(_), SemType::Scalar(_), BinOp::Eq | BinOp::Ne) => {
+                let a = self.emit_inst(spirv::OP_CONVERT_PTR_TO_U, u64_ty, vec![lhs.id]);
+                let b = self.coerce_to(rhs.clone(), &SemType::Scalar(ScalarKind::U64));
+                let bty = self.module.ty_bool();
+                let opc = if op == BinOp::Eq { spirv::OP_I_EQUAL } else { spirv::OP_I_NOT_EQUAL };
+                return Some(Val::rvalue(SemType::Scalar(ScalarKind::Bool), self.emit_inst(opc, bty, vec![a, b])));
+            }
+            (SemType::BufferRef(bi), SemType::BufferRef(_), BinOp::Sub) => {
+                let a = self.emit_inst(spirv::OP_CONVERT_PTR_TO_U, u64_ty, vec![lhs.id]);
+                let b = self.emit_inst(spirv::OP_CONVERT_PTR_TO_U, u64_ty, vec![rhs.id]);
+                let diff = self.emit_inst(spirv::OP_I_SUB, u64_ty, vec![a, b]);
+                let i64_ty = self.module.ty_int(64, true);
+                let sdiff = self.emit_inst(spirv::OP_BITCAST, i64_ty, vec![diff]);
+                let stride = self.bref_stride(*bi).max(1) as u64;
+                let st_c = self.module.const_scalar_bits(i64_ty, stride, true);
+                let elems = self.emit_inst(spirv::OP_S_DIV, i64_ty, vec![sdiff, st_c]);
+                return Some(Val::rvalue(SemType::Scalar(ScalarKind::I64), elems));
+            }
+            (SemType::BufferRef(bi), SemType::Scalar(sk), BinOp::Add | BinOp::Sub) if sk.is_int_kind() => {
+                let base = self.emit_inst(spirv::OP_CONVERT_PTR_TO_U, u64_ty, vec![lhs.id]);
+                let off_i = self.ptr_offset_u64(rhs, *bi);
+                let opc = if op == BinOp::Add { spirv::OP_I_ADD } else { spirv::OP_I_SUB };
+                let addr = self.emit_inst(opc, u64_ty, vec![base, off_i]);
+                let pty = self.brefs[*bi].spv_ptr_ty;
+                return Some(Val::rvalue(lhs.ty.clone(), self.emit_inst(spirv::OP_CONVERT_U_TO_PTR, pty, vec![addr])));
+            }
+            (SemType::Scalar(sk), SemType::BufferRef(bi), BinOp::Add) if sk.is_int_kind() => {
+                let base = self.emit_inst(spirv::OP_CONVERT_PTR_TO_U, u64_ty, vec![rhs.id]);
+                let off_i = self.ptr_offset_u64(lhs, *bi);
+                let addr = self.emit_inst(spirv::OP_I_ADD, u64_ty, vec![base, off_i]);
+                let pty = self.brefs[*bi].spv_ptr_ty;
+                return Some(Val::rvalue(rhs.ty.clone(), self.emit_inst(spirv::OP_CONVERT_U_TO_PTR, pty, vec![addr])));
+            }
+            _ => None,
+        }
+    }
+
+    fn ptr_offset_u64(&mut self, idx: &Val, bidx: usize) -> u32 {
+        let u64_ty = self.module.ty_int(64, false);
+        let idx_u64 = if idx.ty.is_unsigned_int() {
+            self.coerce_to(idx.clone(), &SemType::Scalar(ScalarKind::U64))
+        } else {
+            let s64 = self.coerce_to(idx.clone(), &SemType::Scalar(ScalarKind::I64));
+            self.emit_inst(spirv::OP_BITCAST, u64_ty, vec![s64])
+        };
+        let stride = self.bref_stride(bidx) as u64;
+        let st_c = self.module.const_scalar_bits(u64_ty, stride, true);
+        self.emit_inst(spirv::OP_I_MUL, u64_ty, vec![idx_u64, st_c])
+    }
+
+    fn try_mat_comp_bin(&mut self, op: BinOp, lhs: &Val, rhs: &Val) -> Option<Val> {
+        let (mat_ty, scalar_sk, cols, rows) = match (&lhs.ty, &rhs.ty) {
+            (SemType::Mat { scalar, cols, rows }, _) | (_, SemType::Mat { scalar, cols, rows }) => {
+                (SemType::Mat { scalar: *scalar, cols: *cols, rows: *rows }, *scalar, *cols, *rows)
+            }
+            _ => return None,
+        };
+        let col_ty = SemType::Vec { scalar: scalar_sk, count: rows };
+        let col_spv = self.lower_type(&col_ty, None);
+        let mat_spv = self.lower_type(&mat_ty, None);
+        if matches!(op, BinOp::Eq | BinOp::Ne) {
+            let mut acc: Option<u32> = None;
+            let bty = self.module.ty_bool();
+            for c in 0..cols {
+                let lc = self.emit_inst(spirv::OP_COMPOSITE_EXTRACT, col_spv, vec![lhs.id, c]);
+                let rc = self.emit_inst(spirv::OP_COMPOSITE_EXTRACT, col_spv, vec![rhs.id, c]);
+                let cmp = self.emit_comp_compare(op, Val::rvalue(col_ty.clone(), lc), Val::rvalue(col_ty.clone(), rc));
+                let red = self.emit_inst(if op == BinOp::Eq { spirv::OP_ALL } else { spirv::OP_ANY }, bty, vec![cmp.id]);
+                acc = Some(match acc {
+                    None => red,
+                    Some(prev) => self.emit_inst(if op == BinOp::Eq { spirv::OP_LOGICAL_AND } else { spirv::OP_LOGICAL_OR }, bty, vec![prev, red]),
+                });
+            }
+            return Some(Val::rvalue(SemType::Scalar(ScalarKind::Bool), acc.unwrap_or_else(|| self.module.const_bool(true))));
+        }
+        if !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Div) {
+            return None;
+        }
+        let mut out_cols = Vec::with_capacity(cols as usize);
+        for c in 0..cols {
+            let lc = if matches!(lhs.ty, SemType::Mat { .. }) {
+                Val::rvalue(col_ty.clone(), self.emit_inst(spirv::OP_COMPOSITE_EXTRACT, col_spv, vec![lhs.id, c]))
+            } else {
+                lhs.clone()
+            };
+            let rc = if matches!(rhs.ty, SemType::Mat { .. }) {
+                Val::rvalue(col_ty.clone(), self.emit_inst(spirv::OP_COMPOSITE_EXTRACT, col_spv, vec![rhs.id, c]))
+            } else {
+                rhs.clone()
+            };
+            out_cols.push(self.emit_bin_vals(op, lc, rc).id);
+        }
+        Some(Val::rvalue(mat_ty, self.emit_inst(spirv::OP_COMPOSITE_CONSTRUCT, mat_spv, out_cols)))
+    }
+
+    fn emit_struct_eq(&mut self, ne: bool, lhs: &Val, rhs: &Val) -> Val {
+        let SemType::Struct(idx) = lhs.ty else { return Val::rvalue(SemType::Scalar(ScalarKind::Bool), self.module.const_bool(false)) };
+        let fields = self.structs[idx].fields.clone();
+        let bty = self.module.ty_bool();
+        let mut acc: Option<u32> = None;
+        for (fi, f) in fields.iter().enumerate() {
+            let fspv = self.lower_type(&f.ty, None);
+            let la = self.emit_inst(spirv::OP_COMPOSITE_EXTRACT, fspv, vec![lhs.id, fi as u32]);
+            let rb = self.emit_inst(spirv::OP_COMPOSITE_EXTRACT, fspv, vec![rhs.id, fi as u32]);
+            let cmp = self.emit_bin_vals(if ne { BinOp::Ne } else { BinOp::Eq }, Val::rvalue(f.ty.clone(), la), Val::rvalue(f.ty.clone(), rb));
+            acc = Some(match acc {
+                None => cmp.id,
+                Some(prev) => self.emit_inst(if ne { spirv::OP_LOGICAL_OR } else { spirv::OP_LOGICAL_AND }, bty, vec![prev, cmp.id]),
+            });
+        }
+        Val::rvalue(SemType::Scalar(ScalarKind::Bool), acc.unwrap_or_else(|| self.module.const_bool(!ne)))
     }
 
     fn try_mat_vec_mul(&mut self, lhs: &Val, rhs: &Val) -> Option<Val> {
@@ -376,6 +562,20 @@ impl<'a> Emitter<'a> {
                 out.non_uniform = img.non_uniform || smp.non_uniform;
                 return out;
             }
+            SemType::AccelStruct if args.len() == 1 => {
+                self.module.add_cap(spirv::CAP_RAY_QUERY_KHR);
+                self.module.add_ext("SPV_KHR_ray_query");
+                let v = self.emit_rvalue(&args[0]);
+                let u64_ty = self.module.ty_int(64, false);
+                let addr = if matches!(v.ty, SemType::Vec { scalar: ScalarKind::U32, count: 2 }) {
+                    self.emit_inst(spirv::OP_BITCAST, u64_ty, vec![v.id])
+                } else {
+                    self.coerce_to(v, &SemType::Scalar(ScalarKind::U64))
+                };
+                let as_ty = self.lower_type(&ty, None);
+                let id = self.emit_inst(spirv::OP_CONVERT_U_TO_ACCELERATION_STRUCTURE_KHR, as_ty, vec![addr]);
+                return Val::rvalue(ty, id);
+            }
             SemType::BufferRef(_) if args.len() == 1 => {
                 let v = self.emit_rvalue(&args[0]);
                 let id = self.coerce_to(v, &ty);
@@ -424,13 +624,15 @@ impl<'a> Emitter<'a> {
             }
             SemType::Mat { scalar, cols, rows } => {
                 let col_ty = SemType::Vec { scalar: *scalar, count: *rows };
+                let scalar_ty = SemType::Scalar(*scalar);
                 let col_spv = self.lower_type(&col_ty, None);
                 let mat_spv = self.lower_type(&ty, None);
+                let s_spv = self.lower_type(&scalar_ty, None);
                 if args.len() == 1 {
                     let v = self.emit_rvalue(&args[0]);
                     if matches!(v.ty, SemType::Scalar(_)) {
-                        let diag = self.coerce_to(v, &SemType::Scalar(*scalar));
-                        let zero = self.zero_of(SemType::Scalar(*scalar));
+                        let diag = self.coerce_to(v, &scalar_ty);
+                        let zero = self.zero_of(scalar_ty);
                         let mut col_ids = Vec::new();
                         for c in 0..*cols {
                             let mut els = vec![zero; *rows as usize];
@@ -442,13 +644,59 @@ impl<'a> Emitter<'a> {
                         let id = self.emit_inst(spirv::OP_COMPOSITE_CONSTRUCT, mat_spv, col_ids);
                         return Val::rvalue(ty, id);
                     }
+                    if let SemType::Mat { scalar: src_s, cols: sc, rows: sr } = v.ty {
+                        let src_col = self.lower_type(&SemType::Vec { scalar: src_s, count: sr }, None);
+                        let src_es = self.lower_type(&SemType::Scalar(src_s), None);
+                        let zero = self.zero_of(scalar_ty.clone());
+                        let one = self.const_one(&scalar_ty).id;
+                        let mut col_ids = Vec::with_capacity(*cols as usize);
+                        for c in 0..*cols {
+                            let mut els = Vec::with_capacity(*rows as usize);
+                            if c < sc {
+                                let sc_id = self.emit_inst(spirv::OP_COMPOSITE_EXTRACT, src_col, vec![v.id, c]);
+                                for r in 0..*rows {
+                                    if r < sr {
+                                        let e = self.emit_inst(spirv::OP_COMPOSITE_EXTRACT, src_es, vec![sc_id, r]);
+                                        els.push(self.coerce_to(Val::rvalue(SemType::Scalar(src_s), e), &scalar_ty));
+                                    } else {
+                                        els.push(if c == r { one } else { zero });
+                                    }
+                                }
+                            } else {
+                                for r in 0..*rows {
+                                    els.push(if c == r { one } else { zero });
+                                }
+                            }
+                            col_ids.push(self.emit_inst(spirv::OP_COMPOSITE_CONSTRUCT, col_spv, els));
+                        }
+                        let id = self.emit_inst(spirv::OP_COMPOSITE_CONSTRUCT, mat_spv, col_ids);
+                        return Val::rvalue(ty, id);
+                    }
                 }
-                let mut col_ids = Vec::new();
+                let mut flat = Vec::new();
                 for a in args {
                     let av = self.emit_rvalue(a);
-                    col_ids.push(self.coerce_to(av, &col_ty));
+                    if av.ty.component_count() == 1 {
+                        flat.push(self.coerce_to(av, &scalar_ty));
+                    } else {
+                        let av_sk = av.ty.scalar_kind().unwrap_or(*scalar);
+                        let e_spv = self.lower_type(&SemType::Scalar(av_sk), None);
+                        for k in 0..av.ty.component_count() {
+                            let e = self.emit_inst(spirv::OP_COMPOSITE_EXTRACT, e_spv, vec![av.id, k]);
+                            flat.push(self.coerce_to(Val::rvalue(SemType::Scalar(av_sk), e), &scalar_ty));
+                        }
+                    }
                 }
-                col_ids.truncate(*cols as usize);
+                let zero = self.zero_of(scalar_ty);
+                let _ = s_spv;
+                while flat.len() < (*cols * *rows) as usize {
+                    flat.push(zero);
+                }
+                let mut col_ids = Vec::with_capacity(*cols as usize);
+                for c in 0..*cols as usize {
+                    let start = c * (*rows as usize);
+                    col_ids.push(self.emit_inst(spirv::OP_COMPOSITE_CONSTRUCT, col_spv, flat[start..start + *rows as usize].to_vec()));
+                }
                 let id = self.emit_inst(spirv::OP_COMPOSITE_CONSTRUCT, mat_spv, col_ids);
                 return Val::rvalue(ty, id);
             }
@@ -464,15 +712,20 @@ impl<'a> Emitter<'a> {
                 let id = self.emit_inst(spirv::OP_COMPOSITE_CONSTRUCT, spv, ids);
                 return Val::rvalue(ty, id);
             }
-            SemType::Array { elem, .. } => {
+            SemType::Array { elem, len } => {
                 let mut ids = Vec::with_capacity(args.len());
                 for a in args {
                     let av = self.emit_rvalue(a);
                     ids.push(self.coerce_to(av, elem));
                 }
-                let spv = self.lower_type(&ty, None);
+                let actual_ty = if len.is_none() {
+                    SemType::Array { elem: elem.clone(), len: Some(args.len() as u32) }
+                } else {
+                    ty.clone()
+                };
+                let spv = self.lower_type(&actual_ty, None);
                 let id = self.emit_inst(spirv::OP_COMPOSITE_CONSTRUCT, spv, ids);
-                return Val::rvalue(ty, id);
+                return Val::rvalue(actual_ty, id);
             }
             _ => {
                 self.err(sp, format!("unsupported constructor for '{}'", ts.name));
@@ -499,4 +752,17 @@ fn promote_scalar(a: ScalarKind, b: ScalarKind) -> ScalarKind {
         F64 => 11,
     };
     if rank(a) >= rank(b) { a } else { b }
+}
+
+trait ScalarIntExt {
+    fn is_int_kind(&self) -> bool;
+}
+impl ScalarIntExt for ScalarKind {
+    fn is_int_kind(&self) -> bool {
+        matches!(
+            self,
+            ScalarKind::I8 | ScalarKind::U8 | ScalarKind::I16 | ScalarKind::U16
+                | ScalarKind::I32 | ScalarKind::U32 | ScalarKind::I64 | ScalarKind::U64
+        )
+    }
 }

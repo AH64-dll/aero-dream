@@ -1,7 +1,7 @@
 use super::*;
 
 #[cfg(not(feature = "rattle"))]
-fn spirv_val_check(words: &[u32], label: &str) {
+pub fn spirv_val_check(words: &[u32], label: &str) {
     use std::path::Path;
     use std::process::Command;
     if let Err(errs) = validate(words) {
@@ -19,7 +19,7 @@ fn spirv_val_check(words: &[u32], label: &str) {
     }
     std::fs::write(&tmp, &bytes).unwrap();
     let out = Command::new(tool)
-        .args(["--target-env", "vulkan1.3"])
+        .args(["--target-env", "vulkan1.4", "--scalar-block-layout"])
         .arg(&tmp)
         .output()
         .expect("run spirv-val");
@@ -45,7 +45,7 @@ fn spirv_val_check(words: &[u32], label: &str) {
 }
 
 #[cfg(feature = "rattle")]
-fn spirv_val_check(words: &[u32], label: &str) {
+pub fn spirv_val_check(words: &[u32], label: &str) {
     if let Err(errs) = validate(words) {
         panic!("internal validator failed for {label}:\n{}", errs.join("\n"));
     }

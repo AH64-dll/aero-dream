@@ -100,6 +100,57 @@ impl<'a> Emitter<'a> {
         let is_push = q.push_constant;
         let is_ubo = !is_push && q.storage == Some(Storage::Uniform);
         let is_ssbo = q.storage == Some(Storage::Buffer);
+        let is_iface = matches!(q.storage, Some(Storage::In | Storage::Out));
+        let is_task_payload = q.storage == Some(Storage::TaskPayloadShared);
+        if is_iface || is_task_payload {
+            let sc = if is_task_payload {
+                self.module.add_cap(spirv::CAP_MESH_SHADING_EXT);
+                self.module.add_ext("SPV_EXT_mesh_shader");
+                spirv::SC_TASK_PAYLOAD_WORKGROUP_EXT
+            } else if q.storage == Some(Storage::In) {
+                spirv::SC_INPUT
+            } else {
+                spirv::SC_OUTPUT
+            };
+            let info = StructInfo { name: b.block_name.clone(), fields: fields.clone() };
+            let s_idx = self.structs.len();
+            self.structs.push(info);
+            let st_id = self.lower_struct(s_idx, false, MemLayout::Std430);
+            self.module.decorate(st_id, spirv::DEC_BLOCK, Vec::new());
+            if is_iface {
+                let mut loc = q.location.unwrap_or(0);
+                for (mi, f) in fdefs.iter().enumerate() {
+                    let mloc = f.qual.location.unwrap_or(loc);
+                    self.module.member_decorate(st_id, mi as u32, spirv::DEC_LOCATION, vec![mloc]);
+                    loc = mloc + 1;
+                }
+            }
+            let (var_ty, array_count) = self.wrap_array_type(&b.inst_dims, st_id, None);
+            let ptr_ty = self.module.ty_ptr(sc, var_ty);
+            let var_id = self.module.add_global(ptr_ty, sc, None);
+            if q.per_primitive {
+                self.module.add_cap(spirv::CAP_MESH_SHADING_EXT);
+                self.module.add_ext("SPV_EXT_mesh_shader");
+                self.module.decorate(var_id, spirv::DEC_PER_PRIMITIVE_EXT, Vec::new());
+            }
+            if is_iface {
+                self.interface_vars.push(var_id);
+                if let Some(l) = q.location {
+                    self.module.decorate(var_id, spirv::DEC_LOCATION, vec![l]);
+                }
+            }
+            if let Some(inst_name) = &b.inst_name {
+                let mut var_sem = SemType::Struct(s_idx);
+                if let Some(cnt) = array_count {
+                    var_sem = SemType::Array { elem: Box::new(var_sem), len: cnt };
+                }
+                self.define_var(inst_name.clone(), VarSym {
+                    ty: var_sem, ptr_id: var_id, ptr_ty, storage: sc,
+                    const_id: None, align: 0, non_uniform: false,
+                });
+            }
+            return;
+        }
         if !is_push && !is_ubo && !is_ssbo {
             return;
         }
@@ -184,6 +235,7 @@ impl<'a> Emitter<'a> {
                 storage: sc,
                 const_id: None,
                 align: sl.align,
+                non_uniform: false,
             };
             self.define_var(inst_name.clone(), sym);
         } else {
@@ -228,7 +280,20 @@ impl<'a> Emitter<'a> {
 
     pub fn emit_global_var(&mut self, v: &VarDecl) {
         let q = &v.qual;
-        let sem = self.resolve_type_spec(&v.ty, &v.dims, q);
+        let mut sem = self.resolve_type_spec(&v.ty, &v.dims, q);
+        if let Some(init) = &v.init {
+            sem = infer_array_len(sem, init);
+        }
+        if self.stage == Stage::Mesh && q.storage == Some(Storage::Out) {
+            if let SemType::Array { elem, len: None } = sem {
+                let n = if q.per_primitive {
+                    self.mesh_max_prims.unwrap_or(64)
+                } else {
+                    self.mesh_max_verts.unwrap_or(64)
+                };
+                sem = SemType::Array { elem, len: Some(n) };
+            }
+        }
         if let Some(spec_id) = q.constant_id {
             self.emit_spec_const(v, &sem, spec_id);
             return;
@@ -245,6 +310,20 @@ impl<'a> Emitter<'a> {
                         storage: spirv::SC_PRIVATE,
                         const_id: Some(cid),
                         align: 0,
+                        non_uniform: false,
+                    };
+                    self.define_var(v.name.clone(), sym);
+                    return;
+                }
+                if let Some(cid) = self.try_emit_const_expr(&sem, init) {
+                    let sym = VarSym {
+                        ty: sem,
+                        ptr_id: 0,
+                        ptr_ty: 0,
+                        storage: spirv::SC_PRIVATE,
+                        const_id: Some(cid),
+                        align: 0,
+                        non_uniform: false,
                     };
                     self.define_var(v.name.clone(), sym);
                     return;
@@ -269,7 +348,7 @@ impl<'a> Emitter<'a> {
         }
         let ptr_ty = self.module.ty_ptr(sc, spv_ty);
         let init_id = if sc == spirv::SC_PRIVATE {
-            v.init.as_ref().and_then(|e| eval_const(e, &self.const_env)).map(|c| self.emit_const_val(&sem, &c))
+            v.init.as_ref().and_then(|e| self.try_emit_const_expr(&sem, e))
         } else {
             None
         };
@@ -294,6 +373,8 @@ impl<'a> Emitter<'a> {
                 self.module.decorate(var_id, spirv::DEC_CENTROID, Vec::new());
             }
             if q.per_primitive {
+                self.module.add_cap(spirv::CAP_MESH_SHADING_EXT);
+                self.module.add_ext("SPV_EXT_mesh_shader");
                 self.module.decorate(var_id, spirv::DEC_PER_PRIMITIVE_EXT, Vec::new());
             }
             let svar = StageVar {
@@ -367,6 +448,7 @@ impl<'a> Emitter<'a> {
             storage: sc,
             const_id: None,
             align: 0,
+            non_uniform: false,
         };
         self.define_var(v.name.clone(), sym);
     }
@@ -410,17 +492,14 @@ impl<'a> Emitter<'a> {
                 storage: spirv::SC_PRIVATE,
                 const_id: Some(cid),
                 align: 0,
+                non_uniform: false,
             },
         );
     }
 
     pub fn register_func(&mut self, f: &FuncDef) {
-        if self.funcs.contains_key(&f.name) {
-            return;
-        }
         let empty_q = Qualifiers::default();
         let ret_ty = self.resolve_type_spec(&f.ret_ty, &[], &empty_q);
-        let ret_spv = self.lower_type(&ret_ty, None);
         let mut params = Vec::new();
         let mut param_spv = Vec::new();
         for p in &f.params {
@@ -428,27 +507,41 @@ impl<'a> Emitter<'a> {
             let is_out = matches!(p.qual.storage, Some(Storage::Out | Storage::InOut));
             let is_in = !matches!(p.qual.storage, Some(Storage::Out));
             let spv_base = self.lower_type(&pty, None);
-            let spv = if is_out {
-                self.module.ty_ptr(spirv::SC_FUNCTION, spv_base)
-            } else {
-                spv_base
-            };
+            let spv = if is_out { self.module.ty_ptr(spirv::SC_FUNCTION, spv_base) } else { spv_base };
             params.push((pty, is_in, is_out));
             param_spv.push(spv);
         }
+        if let Some(existing) = self.funcs.get(&f.name) {
+            if let Some(found) = existing.iter().find(|s| same_sig(&s.params, &params)).cloned() {
+                if f.body.is_some() {
+                    self.func_defs.insert(found.id, f.clone());
+                }
+                return;
+            }
+        }
+        let ret_spv = self.lower_type(&ret_ty, None);
         let func_ty = self.module.ty_fn(ret_spv, param_spv);
         let fid = self.module.alloc_id();
         if self.opts.debug_info {
             self.module.add_name(fid, &f.name);
         }
-        self.funcs.insert(f.name.clone(), FuncSym { id: fid, ret_ty, params, func_ty });
+        self.funcs.entry(f.name.clone()).or_default().push(FuncSym { id: fid, ret_ty, params, func_ty });
         if f.body.is_some() {
-            self.func_defs.insert(f.name.clone(), f.clone());
+            self.func_defs.insert(fid, f.clone());
         }
     }
 
     pub fn emit_func_body(&mut self, f: &FuncDef) {
-        let Some(fsym) = self.funcs.get(&f.name).cloned() else { return };
+        let mut p_tys = Vec::with_capacity(f.params.len());
+        for p in &f.params {
+            let pty = self.resolve_type_spec(&p.ty, &p.dims, &p.qual);
+            let is_out = matches!(p.qual.storage, Some(Storage::Out | Storage::InOut));
+            let is_in = !matches!(p.qual.storage, Some(Storage::Out));
+            p_tys.push((pty, is_in, is_out));
+        }
+        let Some(fsym) = self.funcs.get(&f.name).and_then(|v| v.iter().find(|s| same_sig(&s.params, &p_tys))).cloned() else {
+            return;
+        };
         let Some(body) = &f.body else { return };
         let ret_spv = self.lower_type(&fsym.ret_ty, None);
         let mut spv_params = Vec::new();
@@ -490,6 +583,7 @@ impl<'a> Emitter<'a> {
                         storage: spirv::SC_FUNCTION,
                         const_id: None,
                         align: 0,
+                        non_uniform: false,
                     },
                 );
             } else {
@@ -505,6 +599,7 @@ impl<'a> Emitter<'a> {
                         storage: spirv::SC_FUNCTION,
                         const_id: None,
                         align: 0,
+                        non_uniform: false,
                     },
                 );
             }
@@ -563,6 +658,107 @@ impl<'a> Emitter<'a> {
             _ => self.module.const_null(ty),
         }
     }
+
+    pub fn try_emit_const_expr(&mut self, sem: &SemType, expr: &crate::ast::Expr) -> Option<u32> {
+        if let Some(cv) = eval_const(expr, &self.const_env) {
+            return Some(self.emit_const_val(sem, &cv));
+        }
+        match &expr.kind {
+            crate::ast::ExprKind::InitList(items) => self.emit_const_composite(sem, items),
+            crate::ast::ExprKind::Ctor { args, .. } => match sem {
+                SemType::Array { .. } | SemType::Struct(_) | SemType::Vec { .. } | SemType::Mat { .. } => {
+                    self.emit_const_composite(sem, args)
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn emit_const_composite(&mut self, sem: &SemType, items: &[crate::ast::Expr]) -> Option<u32> {
+        let ty = self.lower_type(sem, None);
+        let mut ids = Vec::with_capacity(items.len());
+        match sem {
+            SemType::Array { elem, len } => {
+                for it in items {
+                    ids.push(self.try_emit_const_expr(elem, it)?);
+                }
+                if let Some(n) = len {
+                    while ids.len() < *n as usize {
+                        let e_ty = self.lower_type(elem, None);
+                        ids.push(self.module.const_null(e_ty));
+                    }
+                    ids.truncate(*n as usize);
+                }
+            }
+            SemType::Struct(idx) => {
+                let fields = self.structs[*idx].fields.clone();
+                for (i, it) in items.iter().enumerate() {
+                    let fty = fields.get(i)?.ty.clone();
+                    ids.push(self.try_emit_const_expr(&fty, it)?);
+                }
+            }
+            SemType::Vec { scalar, count } => {
+                let elem = SemType::Scalar(*scalar);
+                if items.len() == 1 {
+                    let s = self.try_emit_const_expr(&elem, &items[0])?;
+                    ids.resize(*count as usize, s);
+                } else {
+                    for it in items {
+                        ids.push(self.try_emit_const_expr(&elem, it)?);
+                    }
+                }
+            }
+            SemType::Mat { scalar, cols, rows } => {
+                let col_ty = SemType::Vec { scalar: *scalar, count: *rows };
+                let scalar_ty = SemType::Scalar(*scalar);
+                if items.len() == (*cols as usize) * (*rows as usize) {
+                    let col_spv = self.lower_type(&col_ty, None);
+                    for c in 0..*cols as usize {
+                        let mut cels = Vec::with_capacity(*rows as usize);
+                        for r in 0..*rows as usize {
+                            cels.push(self.try_emit_const_expr(&scalar_ty, &items[c * (*rows as usize) + r])?);
+                        }
+                        ids.push(self.module.const_composite(col_spv, cels));
+                    }
+                } else if items.len() == 1 {
+                    let d = self.try_emit_const_expr(&scalar_ty, &items[0])?;
+                    let z_ty = self.lower_type(&scalar_ty, None);
+                    let z = self.module.const_null(z_ty);
+                    let col_spv = self.lower_type(&col_ty, None);
+                    for c in 0..*cols as usize {
+                        let mut cels = vec![z; *rows as usize];
+                        if c < cels.len() { cels[c] = d; }
+                        ids.push(self.module.const_composite(col_spv, cels));
+                    }
+                } else {
+                    for it in items {
+                        ids.push(self.try_emit_const_expr(&col_ty, it)?);
+                    }
+                }
+            }
+            _ => return None,
+        }
+        Some(self.module.const_composite(ty, ids))
+    }
+}
+
+pub fn infer_array_len(sem: SemType, init: &crate::ast::Expr) -> SemType {
+    match sem {
+        SemType::Array { elem, len: None } => {
+            let n = match &init.kind {
+                crate::ast::ExprKind::InitList(items) => Some(items.len() as u32),
+                crate::ast::ExprKind::Ctor { args, .. } => Some(args.len() as u32),
+                _ => None,
+            };
+            SemType::Array { elem, len: n }
+        }
+        other => other,
+    }
+}
+
+fn same_sig(a: &[(SemType, bool, bool)], b: &[(SemType, bool, bool)]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.0 == y.0 && x.2 == y.2)
 }
 
 /// Convert IEEE-754 f32 to IEEE-754 binary16 bits (round-to-nearest-even).

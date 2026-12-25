@@ -221,7 +221,7 @@ fn topo_visit(
                 | ConstDef::Null { ty }
                 | ConstDef::SpecBool { ty, .. }
                 | ConstDef::SpecScalar { ty, .. } => stack.push((*ty, false)),
-                ConstDef::Composite { ty, elems } => {
+                ConstDef::Composite { ty, elems } | ConstDef::SpecComposite { ty, elems } => {
                     for &e in elems.iter().rev() {
                         stack.push((e, false));
                     }
@@ -293,6 +293,13 @@ fn emit_const(w: &mut Vec<u32>, id: u32, def: &ConstDef) {
             ops.push(id);
             ops.extend_from_slice(elems);
             emit(w, spirv::OP_CONSTANT_COMPOSITE, &ops);
+        }
+        ConstDef::SpecComposite { ty, elems } => {
+            let mut ops = Vec::with_capacity(2 + elems.len());
+            ops.push(*ty);
+            ops.push(id);
+            ops.extend_from_slice(elems);
+            emit(w, spirv::OP_SPEC_CONSTANT_COMPOSITE, &ops);
         }
         ConstDef::Null { ty } => emit(w, spirv::OP_CONSTANT_NULL, &[*ty, id]),
         ConstDef::SpecBool { ty, val: true, .. } => emit(w, spirv::OP_SPEC_CONSTANT_TRUE, &[*ty, id]),
