@@ -7,10 +7,10 @@ Each batch samples three clips for 1,000 characters with 60 joints each.
 
 | Work | Measurement |
 |---|---:|
-| Cached sampling and blending, one thread | 0.647 ms |
-| Cached sampling and blending, six threads | 0.110 ms |
-| Skin matrices for 1,000 characters, one thread, one pass | 1.610 ms |
-| Motion search, 10,000 frames, 12 dimensions, same query repeated | 20.527 µs/query |
+| Cached sampling and blending, one thread | 0.634 ms |
+| Cached sampling and blending, six threads | 0.115 ms |
+| Skin matrices for 1,000 characters, one thread, one pass | 1.602 ms |
+| Motion search, 10,000 frames, 12 dimensions, same query repeated | 28.972 µs/query |
 
 These are local CPU timings. They exclude rendering and simulation. The dense cache
 uses 61 × 64 × 10 × 4 = 156,160 bytes per benchmark clip for joint channels alone.
@@ -67,3 +67,68 @@ Both devices also passed the interrupted transition checks. The silhouette moved
 row 90 to 88 on the first reversed tick and reached 96 halfway into the queued fade.
 Captures immediately before and after each request matched byte for byte. An eight-tick
 replay from a save with a pending third clip reproduced the world and the final PNG.
+
+## Audit and hardening, 25 December 2026
+
+`crates/aero-anim` had already been recovered from `../../incomplete/aero-anim` in commit
+`8a73ada`. A full line-by-line audit against `briefs/motion.md`, `rattle-rust`,
+`engine-crate` and `aero-animation` fixed the following issues:
+
+- `clip.rs`: reject duplicate morph tracks and key times past `duration + 1e-5`; prevent
+  non-looping endpoint events from re-firing when `prev_time` is already past `duration`
+  (or at/below 0 in reverse); normalize single-key returns in `sample_quat`.
+- `compress.rs`: reject clips with more morphs than the skeleton; lower the angular
+  tolerance floor to `1e-6` rad with up to 7 retries for deep chains; switch
+  `measure_skin_error_mm` to full `Mat4` products so shear under nonuniform ancestor scale
+  is included in the measured skin error.
+- `blend.rs`: clamp negative/non-finite weights to 0 in `blend_three`; preserve mirrored
+  (negative) reference scales and guard near-zero/NaN scales in `blend_additive`.
+- `blend_space.rs`: ignore degenerate triangles in `in_circumcircle` and strip zero-area
+  triangles from Bowyer-Watson output; recover cleanly if `SyncGroup::phase` is non-finite.
+- `graph.rs` + `graph/compile.rs`: reject `Float` NaN defaults/conditions and invalid
+  comparison ops on `Bool`/`Trigger`; honor `CompareOp::Ne` for `Trigger` and clear
+  triggers only when matched as true; prevent `ANY_STATE` crossfades from restarting on
+  themselves every tick; snapshot `layer_pose` before transitions, promote `next_state`
+  when `NextState` interrupts, clear stale inertial offsets on hard cuts, and damp
+  interrupted crossfade residuals without popping (using `0.2 * duration` half-life).
+- `ik.rs` + `ik/spring.rs`: normalize active-ragdoll delta quaternions before `atan2`;
+  guard `SpringBoneChain::step_all` if public `positions`/`previous` vectors are shortened.
+- `motion_match.rs`: return `None` for non-finite queries, skip NaN frame costs, relax
+  bound pruning to `lb > best_cost`, guard non-finite `TrajectoryPredictor::predict`
+  inputs, and wrap `MotionMatcher::current_time` with circular delta checks on loops.
+- `timeline.rs`: reject non-finite `speed`/`duration` and key times; raise cubic Bézier
+  solver loop from 10 to 16 iterations; fix `collect_markers` for `LoopMode::None`
+  endpoints, `Repeat` wraps/full loops, `PingPong` bounces (no boundary double-fire) and
+  nested sub-timeline markers.
+- Rattle hygiene and crate limits: replaced `div_ceil`, `rem_euclid`, `partition_point`
+  and `is_some_and` with simple core constructs (`skeleton.rs`, `anim2d.rs`, `author.rs`,
+  `retarget.rs`); split graph validation into `graph/compile.rs`; moved two tests from
+  `tests_hard.rs` to `tests_edge.rs`; added `tests_audit.rs` (10 new tests). Every file in
+  `crates/aero-anim` is at most 500 lines and 110 characters wide.
+
+Verification (internal drive, `CARGO_TARGET_DIR=$PWD/target/anim`, offline rustc):
+- `cargo test --offline -p aero-anim`: 45 passed, 1 doctest passed, 0 warnings.
+- `cargo test --release --offline -p aero-anim`: 45 passed, 1 doctest passed, 0 warnings.
+- `cargo run --release --offline -p aero-anim --example bench`: timings recorded above
+  (compressed byte sizes and ratios unchanged; `target/anim` removed afterward per disk cap).
+- `cargo check --offline -p aero-render`: passed (only 2 pre-existing warnings in `aero-gpu`).
+
+### Remaining gaps
+
+- Rattle compiler is not present under `.aero/sdk/`, so `cargo aero check aero-anim` has
+  not been run; compatibility relies on static adherence to the `rattle-rust` rules.
+- `scripts/check-animation.sh` (live Vulkan playback) was not re-run in this crate-only
+  pass (no renderer/world/app crates were modified).
+- `UniformSoa` caches TRS only (up to 2,048 frames, reducing sample rate on very long
+  clips), and `measure_skin_error_mm` samples the packed representation at ~60 Hz rather
+  than the uniform cache between frames.
+- `CompressedClip` packed sampling is scalar per animated joint (8-joint `F32x8` runs on
+  `UniformSoa`), lacks `strip_root`, reports ideal packed byte sizes for `Linear` tracks
+  (`24` / `12` B) rather than heap struct sizes, and leaves morph tracks un-decimated by
+  RDP (constant reduction + 16-bit quantization only).
+- `InertialBlender` is C0 exponential offset decay without velocity matching.
+- `GraphInstance` clamps looping `ExitTime` to 1.0 after the first cycle and ticks a shared
+  `SubGraph` once per referencing layer/slot; `Timeline::collect_markers` caps `PingPong`
+  traversal at 64 half-cycle segments.
+- `aero-anim` still has no end-to-end character controller combining graphs, IK, root
+  motion, spring bones and active ragdoll inside the live game.

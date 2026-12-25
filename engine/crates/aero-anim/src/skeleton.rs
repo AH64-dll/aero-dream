@@ -6,7 +6,7 @@ pub const MAX_JOINTS: usize = 4096;
 pub const MAX_MORPHS: usize = 4096;
 pub const NO_PARENT: u32 = u32::MAX;
 pub const fn pad8(n: usize) -> usize {
-    n.div_ceil(8) * 8
+    (n / 8 + if n % 8 == 0 { 0 } else { 1 }) * 8
 }
 
 #[derive(Clone, Debug)]
@@ -92,7 +92,11 @@ impl Pose {
     /// Copy only the shared range when sampling into a smaller result.
     pub fn reset_from(&mut self, other: &Self) {
         let n = self.padded_len().min(other.padded_len());
-        macro_rules! copy { ($($field:ident),*) => {$(self.$field[..n].copy_from_slice(&other.$field[..n]);)*}; }
+        macro_rules! copy {
+            ($($field:ident),*) => {
+                $(self.$field[..n].copy_from_slice(&other.$field[..n]);)*
+            };
+        }
         copy!(px, py, pz, rx, ry, rz, rw, sx, sy, sz);
         let m = self.morphs.len().min(other.morphs.len());
         self.morphs[..m].copy_from_slice(&other.morphs[..m]);

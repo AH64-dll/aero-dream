@@ -33,6 +33,9 @@ impl InertialBlender {
         }
         self.remaining = 1.;
     }
+    pub(crate) fn clear(&mut self) {
+        self.remaining = 0.;
+    }
     /// Supply a fresh sample of the target each tick. A zero step preserves continuity.
     pub fn update_and_apply(&mut self, dt: f32, pose: &mut Pose) {
         if self.remaining < 1e-6 {

@@ -12,7 +12,12 @@ fn rebase(a: Affine, r: Affine, b: Affine) -> Affine {
 fn validate(reference: &Pose, s: &Skeleton) -> Result<(), AnimError> {
     if reference.joint_count != s.joint_count()
         || reference.morphs.len() != s.morph_count()
-        || (0..s.joint_count()).any(|i| reference.joint(i).scale.to_array().contains(&0.))
+        || (0..s.joint_count()).any(|i| {
+            let j = reference.joint(i);
+            !j.position.is_finite()
+                || !j.rotation.dot(j.rotation).is_finite()
+                || j.scale.to_array().iter().any(|&v| !v.is_finite() || v.abs() < 1e-12)
+        })
     {
         return Err(AnimError::new("invalid additive reference"));
     }
@@ -101,7 +106,10 @@ impl MorphCurveSet {
             if keys.is_empty() {
                 continue;
             }
-            let i = keys.partition_point(|k| k.time <= time);
+            let mut i = 0;
+            while i < keys.len() && keys[i].time <= time {
+                i += 1;
+            }
             let v = if i == 0 {
                 keys[0].value
             } else if i == keys.len() {

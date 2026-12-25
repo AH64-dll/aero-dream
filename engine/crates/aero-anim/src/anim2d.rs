@@ -134,12 +134,19 @@ impl SpriteAnim {
             return None;
         }
         let d = *self.ends.last()?;
+        let wrap_pos = |x: f32, p: f32| {
+            let r = x % p;
+            if r < 0. { r + p } else { r }
+        };
         let t = match self.mode {
             SpriteLoop::Once => time.clamp(0., d),
-            SpriteLoop::Loop => time.rem_euclid(d),
-            SpriteLoop::PingPong => d - (time.rem_euclid(2. * d) - d).abs(),
+            SpriteLoop::Loop => wrap_pos(time, d),
+            SpriteLoop::PingPong => d - (wrap_pos(time, 2. * d) - d).abs(),
         };
-        let i = self.ends.partition_point(|&v| v <= t).min(self.frames.len() - 1);
+        let mut i = 0;
+        while i + 1 < self.frames.len() && self.ends[i] <= t {
+            i += 1;
+        }
         Some((i, &self.frames[i]))
     }
 }

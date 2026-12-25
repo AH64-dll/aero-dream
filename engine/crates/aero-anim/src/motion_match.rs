@@ -1,4 +1,5 @@
 //! Motion matching: SoA feature database with block bounds, wide search, and stick trajectory.
+use crate::clip::wrap_time;
 use crate::compress::CompressedClip;
 use crate::inertial::InertialBlender;
 use crate::skeleton::{pad8, Pose};
@@ -82,8 +83,10 @@ impl MotionDatabase {
     pub fn search(&self, query: &[f32]) -> Option<MatchResult> {
         if self.frames.is_empty() { return None; }
         let dims = self.dims.min(query.len());
+        if dims == 0 || !query[..dims].iter().all(|v| v.is_finite()) { return None; }
         let mut best_cost = f32::MAX;
         let mut best_idx = 0usize;
+        let mut found = false;
         let mut vw = [F32x8::splat(0.0); MAX_FEATURES];
         let mut vq = [F32x8::splat(0.0); MAX_FEATURES];
         for d in 0..dims {
@@ -100,7 +103,7 @@ impl MotionDatabase {
                 let diff = if q < lo { lo - q } else if q > hi { q - hi } else { 0.0 };
                 lb += diff * diff * self.weights[d];
             }
-            if lb >= best_cost { continue; }
+            if found && lb > best_cost { continue; }
             let mut acc = F32x8::splat(0.0);
             for d in 0..dims {
                 let delta = F32x8::new(blk.vals[d]) - vq[d];
@@ -108,12 +111,14 @@ impl MotionDatabase {
             }
             let costs = acc.to_array();
             for (lane, &c) in costs.iter().enumerate() {
-                if (blk.valid_mask & (1u8 << lane)) != 0 && c < best_cost {
+                if (blk.valid_mask & (1u8 << lane)) != 0 && c.is_finite() && (!found || c < best_cost) {
+                    found = true;
                     best_cost = c;
                     best_idx = bi * 8 + lane;
                 }
             }
         }
+        if !found { return None; }
         let f = self.frames[best_idx];
         Some(MatchResult {
             frame_index: best_idx,
@@ -144,6 +149,9 @@ impl TrajectoryPredictor {
 
     /// Evaluates predicted future `(pos_offset, vel)` at `dt_ahead` given stick input in `[-1, 1]`.
     pub fn predict(&self, stick: Vec2, dt_ahead: f32) -> (Vec2, Vec2) {
+        if !stick.is_finite() || !dt_ahead.is_finite() {
+            return (Vec2::ZERO, self.vel);
+        }
         let clamped = if stick.length() > 1.0 { stick.normalize() } else { stick };
         let target_v = clamped * self.max_speed;
         let y = (2.0 * ln(2.0)) / self.half_life;
@@ -198,12 +206,32 @@ impl MotionMatcher {
     ) -> Option<MatchResult> {
         let dt = if dt.is_finite() && dt >= 0.0 { dt } else { 0.0 };
         self.current_time += dt;
+        if let Some(c) = clips.get(self.current_clip) {
+            if c.duration > 0.0 {
+                self.current_time = wrap_time(self.current_time, c.duration, true);
+            }
+        }
         self.timer += dt;
         let mut switched = None;
         if self.timer >= self.search_cooldown {
             self.timer = 0.0;
             if let Some(m) = db.search(query) {
-                let jump = m.clip_index != self.current_clip || (m.time - self.current_time).abs() > 0.12;
+                let time_diff = if m.clip_index == self.current_clip {
+                    if let Some(c) = clips.get(self.current_clip) {
+                        if c.duration > 0.0 {
+                            let mt = wrap_time(m.time, c.duration, true);
+                            let d = (mt - self.current_time).abs();
+                            d.min(c.duration - d)
+                        } else {
+                            (m.time - self.current_time).abs()
+                        }
+                    } else {
+                        (m.time - self.current_time).abs()
+                    }
+                } else {
+                    f32::INFINITY
+                };
+                let jump = m.clip_index != self.current_clip || time_diff > 0.12;
                 if jump {
                     self.prev_pose.reset_from(out_pose);
                     self.current_clip = m.clip_index;

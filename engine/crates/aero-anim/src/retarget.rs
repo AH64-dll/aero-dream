@@ -72,7 +72,7 @@ impl RetargetMap {
                 }
                 let delta = sm[j].rotation * src.bind_model[j].rotation.conjugate();
                 local.rotation = (base.rotation.conjugate() * delta * dst.bind_model[i].rotation).normalize();
-                if self.hips.is_some_and(|h| h.target == i) {
+                if matches!(self.hips, Some(h) if h.target == i) {
                     let shift = (sm[j].position - src.bind_model[j].position) * self.height_scale;
                     local.position = base.inverse_point(dst.bind_model[i].position + shift);
                 }

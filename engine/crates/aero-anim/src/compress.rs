@@ -2,7 +2,7 @@
 use crate::clip::{wrap_time, Clip, ClipEvent, JointTrack, QuatTrack, ScalarTrack, Vec3Track};
 use crate::compress_soa::UniformSoa;
 use crate::skeleton::{pad8, AnimError, Pose, Skeleton};
-use aero_math::{Affine, Quat, Vec3};
+use aero_math::{Mat4, Quat, Vec3};
 
 /// Reported compression metrics, including worst measured skin displacement in millimetres.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -225,8 +225,10 @@ fn reduce_quat(track: &QuatTrack, default: Quat, duration: f32, tol_rad: f32) ->
         24
     } else if 0.0028 <= tol_rad {
         32
+    } else if tol_rad < 0.000087 {
+        64
     } else {
-        if tol_rad < 0.000087 { 64 } else { 48 }
+        48
     };
     let inv_dur = if duration > 0.0 { 65535.0 / duration } else { 0.0 };
     let (mut times, mut data) = (Vec::new(), Vec::new());
@@ -287,9 +289,15 @@ impl CompressedClip {
         if clip.joint_count != n {
             return Err(AnimError::new(format!("clip '{}' joints {} != {n}", clip.name, clip.joint_count)));
         }
+        if clip.morph_count > skeleton.morph_count() {
+            return Err(AnimError::new(format!(
+                "clip '{}' morphs {} > {}",
+                clip.name, clip.morph_count, skeleton.morph_count()
+            )));
+        }
         let mut scale = 1.0f32 / (n.max(1) as f32).sqrt();
         let mut last_error = f32::INFINITY;
-        for _ in 0..5 {
+        for _ in 0..7 {
             let mut built = Self::build_with_tol(clip, skeleton, max_error_mm * 0.001 * scale);
             let err_mm = measure_skin_error_mm(clip, &built, skeleton);
             let (raw, comp) = (clip.raw_bytes().max(1), built.compressed_bytes().max(1));
@@ -314,14 +322,18 @@ impl CompressedClip {
         let mut batch_animated = vec![0u8; pad8(n) / 8];
         for j in 0..n {
             let rest = skeleton.bind_local[j];
-            let tol_rad = (tol_m / skeleton.joint_radii[j].max(0.1)).clamp(1e-5, 0.25);
+            let tol_rad = (tol_m / skeleton.joint_radii[j].max(0.1)).clamp(1e-6, 0.25);
             let (cpos, pos, crot, rot, cscl, scale) = if let Some(tr) = track_of[j] {
                 let (cp, pm) = reduce_vec3(&tr.translation, rest.position, clip.duration, tol_m);
                 let (cr, rm) = reduce_quat(&tr.rotation, rest.rotation, clip.duration, tol_rad);
                 let (cs, sm) = reduce_vec3(&tr.scale, rest.scale, clip.duration, tol_rad);
                 (cp, pm, cr, rm, cs, sm)
             } else {
-                (rest.position, Vec3Mode::Constant, rest.rotation, QuatMode::Constant, rest.scale, Vec3Mode::Constant)
+                (
+                    rest.position, Vec3Mode::Constant,
+                    rest.rotation, QuatMode::Constant,
+                    rest.scale, Vec3Mode::Constant,
+                )
             };
             const_pose.px[j] = cpos.x; const_pose.py[j] = cpos.y; const_pose.pz[j] = cpos.z;
             const_pose.rx[j] = crot.x; const_pose.ry[j] = crot.y;
@@ -430,26 +442,29 @@ impl CompressedClip {
     }
 }
 
-/// Measures worst skin-space displacement (mm) using 0.1 m probe points around every joint.
+/// Measures worst skin-space displacement (mm) using 0.1 m probe points and full matrices.
 pub fn measure_skin_error_mm(raw: &Clip, comp: &CompressedClip, skel: &Skeleton) -> f32 {
     let n = skel.joint_count();
     if n == 0 { return 0.0; }
-    let samples = if raw.duration <= 0.0 { 1 } else { (raw.duration * 60.0).ceil().clamp(32., 65535.) as usize + 1 };
+    let samples = if raw.duration <= 0.0 {
+        1
+    } else {
+        (raw.duration * 60.0).ceil().clamp(32., 65535.) as usize + 1
+    };
     let (mut pa, mut pb) = (Pose::new(n, skel.morph_count()), Pose::new(n, skel.morph_count()));
-    let (mut ma, mut mb) = (vec![Affine::IDENTITY; n], vec![Affine::IDENTITY; n]);
+    let (mut ma, mut mb) = (vec![Mat4::IDENTITY; n], vec![Mat4::IDENTITY; n]);
+    let (mut sa, mut sb) = (vec![Mat4::IDENTITY; n], vec![Mat4::IDENTITY; n]);
     let mut max_err_m = 0.0f32;
     for s in 0..samples {
         let t = if samples <= 1 { 0.0 } else { raw.duration * (s as f32 / (samples - 1) as f32) };
         raw.sample_into(&skel.rest_soa, t, false, false, &mut pa);
         comp.sample_packed(t, false, &mut pb);
-        skel.compute_model(&pa, &mut ma);
-        skel.compute_model(&pb, &mut mb);
+        // Compare full matrix products so shear under nonuniform ancestor scale is included.
+        skel.compute_skinning(&pa, &mut ma, &mut sa);
+        skel.compute_skinning(&pb, &mut mb, &mut sb);
         for j in 0..n {
-            let error = ma[j].position.distance(mb[j].position);
-            if !error.is_finite() { return f32::INFINITY; }
-            max_err_m = max_err_m.max(error);
-            for off in [Vec3::X * 0.1, Vec3::Y * 0.1, Vec3::Z * 0.1] {
-                let error = ma[j].point(off).distance(mb[j].point(off));
+            for off in [Vec3::ZERO, Vec3::X * 0.1, Vec3::Y * 0.1, Vec3::Z * 0.1] {
+                let error = ma[j].point(off).xyz().distance(mb[j].point(off).xyz());
                 if !error.is_finite() { return f32::INFINITY; }
                 max_err_m = max_err_m.max(error);
             }

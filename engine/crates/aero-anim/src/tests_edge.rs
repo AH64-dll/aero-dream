@@ -139,3 +139,29 @@ fn adversarial_clips_ik_sprites_and_long_runs() {
     outer.collect_markers(3.0, 1.0, &mut mk);
     assert_eq!(mk, vec!["cue"]);
 }
+
+#[test]
+fn clip_rejects_bad_input_before_sampling() {
+    assert!(Clip::new("huge", 1.0, usize::MAX, 0, vec![], vec![], vec![], None).is_err());
+    let bad = ScalarTrack { times: vec![0.0], values: vec![f32::NAN] };
+    assert!(Clip::new("bad", 1.0, 1, 1, vec![], vec![(0, bad)], vec![], None).is_err());
+}
+
+#[test]
+fn root_motion_handles_more_than_sixteen_cycles_in_both_directions() {
+    let track = JointTrack {
+        joint: 0,
+        translation: Vec3Track { times: vec![], values: vec![] },
+        rotation: QuatTrack {
+            times: vec![0.0, 1.0],
+            values: vec![Quat::IDENTITY, Quat::from_axis_angle(Vec3::Y, 0.05)],
+        },
+        scale: Vec3Track { times: vec![], values: vec![] },
+    };
+    let clip = Clip::new("spin", 1.0, 1, 0, vec![track], vec![], vec![], Some(0)).unwrap();
+    for t in [-50.0, 50.0] {
+        let delta = clip.extract_root_motion(0.0, t, true);
+        let expected = Quat::from_axis_angle(Vec3::Y, t * 0.05);
+        assert!(expected.dot(delta.delta_rotation).abs() > 0.99999);
+    }
+}

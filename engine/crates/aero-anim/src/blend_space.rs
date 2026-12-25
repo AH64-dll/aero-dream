@@ -157,12 +157,17 @@ fn triangulate_bowyer_watson(pts: &[(Vec2, usize)]) -> Vec<[usize; 3]> {
             tris.push([u, v, i]);
         }
     }
-    tris.retain(|&[a, b, c]| a < n && b < n && c < n);
+    tris.retain(|&[a, b, c]| {
+        a < n && b < n && c < n && ((all[b] - all[a]).cross(all[c] - all[a])).abs() > 1e-9
+    });
     tris
 }
 
 fn in_circumcircle(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
     let orient = (b - a).cross(c - a);
+    if orient.abs() <= 1e-12 {
+        return false;
+    }
     let (ax, ay) = (a.x - p.x, a.y - p.y);
     let (bx, by) = (b.x - p.x, b.y - p.y);
     let (cx, cy) = (c.x - p.x, c.y - p.y);
@@ -184,7 +189,8 @@ impl SyncGroup {
         if !dt.is_finite() || !weighted_duration.is_finite() || weighted_duration <= 1e-6 {
             return;
         }
-        let next = self.phase + dt / weighted_duration;
+        let base = if self.phase.is_finite() { self.phase } else { 0.0 };
+        let next = base + dt / weighted_duration;
         self.phase = next - next.floor();
     }
 

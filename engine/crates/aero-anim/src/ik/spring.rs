@@ -67,7 +67,13 @@ impl SpringBoneChain {
         m: &mut [Affine],
     ) {
         let c = &self.joints;
-        if !dt.is_finite() || dt <= 0. || !force.is_finite() || !ready(s, p, c, m) {
+        if self.positions.len() < c.len()
+            || self.previous.len() < c.len()
+            || !dt.is_finite()
+            || dt <= 0.
+            || !force.is_finite()
+            || !ready(s, p, c, m)
+        {
             return;
         }
         let dt = dt.min(0.05);

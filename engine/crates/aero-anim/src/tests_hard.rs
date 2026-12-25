@@ -8,7 +8,11 @@ fn humanoid(count: usize, scale_y: f32) -> Skeleton {
         joints.push(JointDesc {
             name: format!("bone_{i}"),
             parent: if i == 0 { NO_PARENT } else { (i - 1) as u32 },
-            bind_local: Affine::at(if i == 0 { Vec3::new(0.0, scale_y, 0.0) } else { Vec3::new(0.0, 0.1 * scale_y, 0.0) }),
+            bind_local: Affine::at(if i == 0 {
+                Vec3::new(0.0, scale_y, 0.0)
+            } else {
+                Vec3::new(0.0, 0.1 * scale_y, 0.0)
+            }),
         });
     }
     Skeleton::new(&joints, vec!["blink".into(), "smile".into()]).unwrap()
@@ -42,7 +46,11 @@ fn half_moving_clip_hits_high_compression_ratio() {
     let clip = Clip::new("half", dur, 60, 2, tracks, vec![], vec![], None).unwrap();
     let comp = CompressedClip::compress(&clip, &skel, 2.0).unwrap();
     assert!(comp.stats.max_skin_error_mm <= 2.0, "err={}", comp.stats.max_skin_error_mm);
-    assert!(comp.stats.ratio >= 10.0, "ratio={:.2}x comp={} raw={}", comp.stats.ratio, comp.stats.compressed_bytes, comp.stats.raw_bytes);
+    assert!(
+        comp.stats.ratio >= 10.0,
+        "ratio={:.2}x comp={} raw={}",
+        comp.stats.ratio, comp.stats.compressed_bytes, comp.stats.raw_bytes
+    );
 }
 
 #[test]
@@ -86,18 +94,29 @@ fn spring_bone_capsule_and_plane_colliders() {
 fn retargeting_scales_proportions_and_maps_names() {
     let src = humanoid(4, 1.0);
     let dst_joints = [
-        JointDesc { name: "hips".into(), parent: NO_PARENT, bind_local: Affine::at(Vec3::new(0.0, 2.0, 0.0)) },
-        JointDesc { name: "spine".into(), parent: 0, bind_local: Affine::at(Vec3::new(0.0, 0.5, 0.0)) },
+        JointDesc {
+            name: "hips".into(), parent: NO_PARENT,
+            bind_local: Affine::at(Vec3::new(0.0, 2.0, 0.0)),
+        },
+        JointDesc {
+            name: "spine".into(), parent: 0,
+            bind_local: Affine::at(Vec3::new(0.0, 0.5, 0.0)),
+        },
     ];
     let dst = Skeleton::new(&dst_joints, vec![]).unwrap();
-    let map = RetargetMap::from_names(&src, &dst, &[("bone_0", "hips"), ("bone_1", "spine")], "bone_0", "hips");
+    let map = RetargetMap::from_names(
+        &src, &dst, &[("bone_0", "hips"), ("bone_1", "spine")], "bone_0", "hips",
+    );
     assert!((map.height_scale - 2.0).abs() < 1e-4);
     let mut src_pose = src.rest_soa.clone();
     src_pose.py[0] = 1.5; // +0.5m jump -> +1.0m on 2x skeleton.
     let q = Quat::from_axis_angle(Vec3::Z, 0.5);
     src_pose.rx[1] = q.x; src_pose.ry[1] = q.y; src_pose.rz[1] = q.z; src_pose.rw[1] = q.w;
     let mut dst_pose = dst.rest_soa.clone();
-    map.retarget(&src, &dst, &src_pose, &mut dst_pose, &mut vec![Affine::IDENTITY; 4], &mut vec![Affine::IDENTITY; 2]);
+    map.retarget(
+        &src, &dst, &src_pose, &mut dst_pose,
+        &mut vec![Affine::IDENTITY; 4], &mut vec![Affine::IDENTITY; 2],
+    );
     assert!((dst_pose.py[0] - 3.0).abs() < 1e-4, "py={}", dst_pose.py[0]);
     assert!(dst_pose.joint(1).rotation.dot(q).abs() > 0.999);
 }
@@ -236,7 +255,9 @@ fn graph_rejects_cycles_and_bad_types() {
         params: vec![ParamDesc { name: "b".into(), default: ParamValue::Bool(false) }],
         layers: vec![LayerDesc {
             name: "base".into(), default_state: 0, weight: 1.0, additive: false, mask_root: None,
-            states: vec![StateDesc { name: "s0".into(), kind: StateKind::Clip(0), speed: 1.0, looping: true }],
+            states: vec![StateDesc {
+                name: "s0".into(), kind: StateKind::Clip(0), speed: 1.0, looping: true,
+            }],
             transitions: vec![TransitionDesc {
                 from: 0, to: 0, duration: 0.1, inertial: false, priority: 0,
                 interruption: InterruptionRule::None, can_transition_to_self: false,
@@ -272,7 +293,9 @@ fn graph_trigger_consumes_and_subgraph_runs() {
             transitions: vec![TransitionDesc {
                 from: 0, to: 1, duration: 0.0, inertial: false, priority: 1,
                 interruption: InterruptionRule::None, can_transition_to_self: false,
-                conditions: vec![Condition::Param { index: 0, op: CompareOp::Eq, value: ParamValue::Trigger(true) }],
+                conditions: vec![Condition::Param {
+                    index: 0, op: CompareOp::Eq, value: ParamValue::Trigger(true),
+                }],
             }],
         }],
         sub_graphs: vec![sub],
@@ -373,10 +396,17 @@ fn sprite_anim_once_and_loop_exact() {
 fn anim2d_multi_bone_blend_skinning() {
     let skel = Skeleton2D::new(
         vec![u32::MAX, 0],
-        vec![Transform2D::default(), Transform2D { pos: Vec2::new(2.0, 0.0), angle: 0.0, scale: Vec2::ONE }],
+        vec![
+            Transform2D::default(),
+            Transform2D { pos: Vec2::new(2.0, 0.0), angle: 0.0, scale: Vec2::ONE },
+        ],
     );
     let mesh = SkinnedMesh2D {
-        vertices: vec![SkinVertex2D { bind_pos: Vec2::new(2.0, 0.0), joints: [0, 1, 0, 0], weights: [0.5, 0.5, 0.0, 0.0] }],
+        vertices: vec![SkinVertex2D {
+            bind_pos: Vec2::new(2.0, 0.0),
+            joints: [0, 1, 0, 0],
+            weights: [0.5, 0.5, 0.0, 0.0],
+        }],
         indices: vec![],
     };
     let mut locals = skel.bind_local.clone();
@@ -396,7 +426,11 @@ fn timeline_speed_negative_and_quat_slerp() {
             name: "q".into(),
             keys: vec![
                 TimelineKey { time: 0.0, value: PropValue::Quat(Quat::IDENTITY), easing: Easing::Linear },
-                TimelineKey { time: 2.0, value: PropValue::Quat(Quat::from_axis_angle(Vec3::Y, 1.0)), easing: Easing::Linear },
+                TimelineKey {
+                    time: 2.0,
+                    value: PropValue::Quat(Quat::from_axis_angle(Vec3::Y, 1.0)),
+                    easing: Easing::Linear,
+                },
             ],
         }],
         markers: vec![], nested: vec![],
@@ -417,9 +451,13 @@ fn active_ragdoll_pd_resists_velocity_and_tracks_angle() {
     let q = Quat::from_axis_angle(Vec3::Z, 0.5);
     tgt.rx[0] = q.x; tgt.ry[0] = q.y; tgt.rz[0] = q.z; tgt.rw[0] = q.w;
     let mut torque = [Vec3::ZERO; 2];
-    compute_active_ragdoll_targets(&tgt, &[Quat::IDENTITY, Quat::IDENTITY], &[Vec3::ZERO, Vec3::ZERO], 10.0, 2.0, &mut torque);
+    compute_active_ragdoll_targets(
+        &tgt, &[Quat::IDENTITY, Quat::IDENTITY], &[Vec3::ZERO, Vec3::ZERO], 10.0, 2.0, &mut torque,
+    );
     assert!((torque[0].z - 5.0).abs() < 1e-3);
-    compute_active_ragdoll_targets(&tgt, &[q, Quat::IDENTITY], &[Vec3::Z * 2.0, Vec3::ZERO], 10.0, 2.0, &mut torque);
+    compute_active_ragdoll_targets(
+        &tgt, &[q, Quat::IDENTITY], &[Vec3::Z * 2.0, Vec3::ZERO], 10.0, 2.0, &mut torque,
+    );
     assert!((torque[0].z + 4.0).abs() < 1e-3);
 }
 
@@ -448,30 +486,4 @@ fn batch_rejects_short_scratch_before_dispatch() {
     };
     let result = evaluate_blended_batch(&Pool::new(2), &[clip], &[job], &mut [s.rest_soa], &mut []);
     assert!(result.is_err());
-}
-
-#[test]
-fn clip_rejects_bad_input_before_sampling() {
-    assert!(Clip::new("huge", 1.0, usize::MAX, 0, vec![], vec![], vec![], None).is_err());
-    let bad = ScalarTrack { times: vec![0.0], values: vec![f32::NAN] };
-    assert!(Clip::new("bad", 1.0, 1, 1, vec![], vec![(0, bad)], vec![], None).is_err());
-}
-
-#[test]
-fn root_motion_handles_more_than_sixteen_cycles_in_both_directions() {
-    let track = JointTrack {
-        joint: 0,
-        translation: Vec3Track { times: vec![], values: vec![] },
-        rotation: QuatTrack {
-            times: vec![0.0, 1.0],
-            values: vec![Quat::IDENTITY, Quat::from_axis_angle(Vec3::Y, 0.05)],
-        },
-        scale: Vec3Track { times: vec![], values: vec![] },
-    };
-    let clip = Clip::new("spin", 1.0, 1, 0, vec![track], vec![], vec![], Some(0)).unwrap();
-    for t in [-50.0, 50.0] {
-        let delta = clip.extract_root_motion(0.0, t, true);
-        let expected = Quat::from_axis_angle(Vec3::Y, t * 0.05);
-        assert!(expected.dot(delta.delta_rotation).abs() > 0.99999);
-    }
 }

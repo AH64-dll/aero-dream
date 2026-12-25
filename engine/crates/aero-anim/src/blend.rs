@@ -105,6 +105,8 @@ fn blend_trs8(
 
 /// Blends three poses normalized by `wa + wb + wc` in a single 8-joint SIMD pass.
 pub fn blend_three(a: &Pose, b: &Pose, c: &Pose, wa: f32, wb: f32, wc: f32, out: &mut Pose) {
+    let clean = |w: f32| if w.is_finite() && w > 0.0 { w } else { 0.0 };
+    let (wa, wb, wc) = (clean(wa), clean(wb), clean(wc));
     let sum = wa + wb + wc;
     let (wa, wb, wc) = if sum > 1e-8 { (wa / sum, wb / sum, wc / sum) } else { (1.0, 0.0, 0.0) };
     let cap = a.padded_len().min(b.padded_len()).min(c.padded_len()).min(out.padded_len());
@@ -224,9 +226,15 @@ pub fn blend_additive(
             F32x8::load(&additive.sy[i..]),
             F32x8::load(&additive.sz[i..]),
         );
-        (bsx * (one + (asx / rsx.max(eps) - one) * wt)).store(&mut out.sx[i..]);
-        (bsy * (one + (asy / rsy.max(eps) - one) * wt)).store(&mut out.sy[i..]);
-        (bsz * (one + (asz / rsz.max(eps) - one) * wt)).store(&mut out.sz[i..]);
+        // Preserve negative (mirrored) reference scales and treat near-zero as identity delta.
+        let safe_scale = |b: F32x8, a: F32x8, r: F32x8| {
+            let valid = eps.le(r.lt(zero).select(-r, r));
+            let ratio = valid.select(a / valid.select(r, one), one);
+            b * (one + (ratio - one) * wt)
+        };
+        safe_scale(bsx, asx, rsx).store(&mut out.sx[i..]);
+        safe_scale(bsy, asy, rsy).store(&mut out.sy[i..]);
+        safe_scale(bsz, asz, rsz).store(&mut out.sz[i..]);
         i += 8;
     }
     let m = base.morphs.len().min(additive.morphs.len()).min(reference.morphs.len()).min(out.morphs.len());

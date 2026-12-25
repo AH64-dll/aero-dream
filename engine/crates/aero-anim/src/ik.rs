@@ -266,7 +266,7 @@ pub fn compute_active_ragdoll_targets(
     out: &mut [Vec3],
 ) {
     for i in 0..p.joint_count.min(current.len()).min(vel.len()).min(out.len()) {
-        let q = p.joint(i).rotation * current[i].conjugate();
+        let q = (p.joint(i).rotation * current[i].conjugate()).normalize();
         let axis = q.vector() * if q.w < 0. { -1. } else { 1. };
         out[i] = axis.normalize_or(Vec3::ZERO) * (kp * 2. * atan2(axis.length(), q.w.abs())) - vel[i] * kd;
     }

@@ -71,7 +71,7 @@ pub struct Clip {
     joint_map: Vec<u32>,
 }
 
-fn validate_times(times: &[f32], values_len: usize, label: &str) -> Result<(), AnimError> {
+fn validate_times(times: &[f32], values_len: usize, dur: f32, label: &str) -> Result<(), AnimError> {
     if times.len() != values_len {
         return Err(AnimError::new(format!("{label}: {} times vs {values_len} values", times.len())));
     }
@@ -79,7 +79,7 @@ fn validate_times(times: &[f32], values_len: usize, label: &str) -> Result<(), A
         return Err(AnimError::new(format!("{label}: too many keys ({})", times.len())));
     }
     for i in 0..times.len() {
-        if !times[i].is_finite() || times[i] < 0.0 {
+        if !times[i].is_finite() || times[i] < 0.0 || times[i] > dur + 1e-5 {
             return Err(AnimError::new(format!("{label}: invalid key time {}", times[i])));
         }
         if i > 0 && times[i] < times[i - 1] {
@@ -127,20 +127,25 @@ impl Clip {
                     tr.joint
                 )));
             }
-            validate_times(&tr.translation.times, tr.translation.values.len(), "translation")?;
-            validate_times(&tr.rotation.times, tr.rotation.values.len(), "rotation")?;
-            validate_times(&tr.scale.times, tr.scale.values.len(), "scale")?;
+            validate_times(&tr.translation.times, tr.translation.values.len(), duration, "translation")?;
+            validate_times(&tr.rotation.times, tr.rotation.values.len(), duration, "rotation")?;
+            validate_times(&tr.scale.times, tr.scale.values.len(), duration, "scale")?;
             if tr.translation.values.iter().chain(&tr.scale.values).any(|v| !v.is_finite())
                 || tr.rotation.values.iter().any(|q| !q.dot(*q).is_finite() || q.dot(*q) < 1e-12) {
                 return Err(AnimError::new("invalid transform key"));
             }
             joint_map[tr.joint as usize] = ti as u32;
         }
+        let mut seen_morph = vec![false; morph_count];
         for (mi, tr) in &morph_tracks {
             if *mi >= morph_count {
                 return Err(AnimError::new(format!("clip '{name}': morph index {mi} >= {morph_count}")));
             }
-            validate_times(&tr.times, tr.values.len(), "morph")?;
+            if seen_morph[*mi] {
+                return Err(AnimError::new(format!("clip '{name}': duplicate morph track {mi}")));
+            }
+            seen_morph[*mi] = true;
+            validate_times(&tr.times, tr.values.len(), duration, "morph")?;
             if tr.values.iter().any(|v| !v.is_finite()) {
                 return Err(AnimError::new("invalid morph key"));
             }
@@ -322,14 +327,18 @@ impl Clip {
             if curr_time > prev_time {
                 for (i, ev) in self.events.iter().enumerate() {
                     if (ev.time >= lo && ev.time < hi)
-                        || (curr_time >= self.duration && ev.time == self.duration)
+                        || (prev_time < self.duration
+                            && curr_time >= self.duration
+                            && ev.time == self.duration)
                     {
                         out.push(i);
                     }
                 }
             } else {
                 for (i, ev) in self.events.iter().enumerate().rev() {
-                    if ev.time > lo && ev.time <= hi {
+                    if (ev.time > lo && ev.time <= hi)
+                        || (prev_time > 0.0 && curr_time <= 0.0 && ev.time == 0.0)
+                    {
                         out.push(i);
                     }
                 }
@@ -468,7 +477,7 @@ pub fn sample_vec3(track: &Vec3Track, t: f32) -> Vec3 {
 pub fn sample_quat(track: &QuatTrack, t: f32) -> Quat {
     let (i, a) = find_key(&track.times, t);
     if i + 1 >= track.values.len() || a == 0.0 {
-        track.values[i]
+        track.values[i].normalize()
     } else {
         track.values[i].nlerp(track.values[i + 1], a)
     }

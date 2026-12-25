@@ -57,6 +57,8 @@ pub use timeline::{
 };
 
 #[cfg(test)]
+mod tests_audit;
+#[cfg(test)]
 mod tests_edge;
 #[cfg(test)]
 mod tests_hard;

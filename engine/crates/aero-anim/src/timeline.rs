@@ -122,7 +122,7 @@ fn eval_cubic_bezier(x: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
     let x1 = x1.clamp(0.0, 1.0);
     let x2 = x2.clamp(0.0, 1.0);
     let (mut lo, mut hi, mut u) = (0.0f32, 1.0f32, x);
-    for _ in 0..10 {
+    for _ in 0..16 {
         let inv = 1.0 - u;
         let bx = 3.0 * inv * inv * u * x1 + 3.0 * inv * u * u * x2 + u * u * u;
         let err = bx - x;
@@ -200,7 +200,9 @@ pub struct PropertyTrack {
 
 impl PropertyTrack {
     pub fn sample(&self, time: f32) -> Option<PropValue> {
-        if self.keys.is_empty() || !time.is_finite() { return None; }
+        if self.keys.is_empty() || !time.is_finite() || self.keys.iter().any(|k| !k.time.is_finite()) {
+            return None;
+        }
         if time <= self.keys[0].time || self.keys.len() == 1 { return Some(self.keys[0].value); }
         let last = self.keys.len() - 1;
         if time >= self.keys[last].time { return Some(self.keys[last].value); }
@@ -255,8 +257,13 @@ pub struct Timeline {
 impl Timeline {
     /// Maps an arbitrary playback timestamp into `[0, duration]` according to loop and speed.
     pub fn fold_time(&self, raw_time: f32) -> f32 {
-        if !raw_time.is_finite() || self.duration <= 0.0 { return 0.0; }
+        if !raw_time.is_finite() || !self.speed.is_finite() || !self.duration.is_finite()
+            || self.duration <= 0.0
+        {
+            return 0.0;
+        }
         let t = raw_time * self.speed;
+        if !t.is_finite() { return 0.0; }
         match self.loop_mode {
             LoopMode::None => t.clamp(0.0, self.duration),
             LoopMode::Repeat => {
@@ -300,17 +307,118 @@ impl Timeline {
 
     /// Collects markers crossed between `prev_raw` and `curr_raw` in either direction.
     pub fn collect_markers(&self, prev_raw: f32, curr_raw: f32, out: &mut Vec<String>) {
-        let a = self.fold_time(prev_raw);
-        let b = self.fold_time(curr_raw);
-        if (b - a).abs() < 1e-7 { return; }
-        if b > a {
+        self.collect_markers_inner(prev_raw, curr_raw, out, 0);
+    }
+
+    fn collect_markers_inner(&self, prev_raw: f32, curr_raw: f32, out: &mut Vec<String>, depth: usize) {
+        if depth > 8 || !prev_raw.is_finite() || !curr_raw.is_finite()
+            || !self.speed.is_finite() || !self.duration.is_finite() || self.duration <= 0.0
+        {
+            return;
+        }
+        let s0 = prev_raw * self.speed;
+        let s1 = curr_raw * self.speed;
+        if !s0.is_finite() || !s1.is_finite() || (s1 - s0).abs() < 1e-7 { return; }
+        let d = self.duration;
+        match self.loop_mode {
+            LoopMode::None => {
+                let a = s0.clamp(0.0, d);
+                let b = s1.clamp(0.0, d);
+                self.collect_span(
+                    a, b, s1 > s0, s0 < d && s1 >= d, s0 > 0.0 && s1 <= 0.0, false, out, depth,
+                );
+            }
+            LoopMode::Repeat => {
+                let wrap = |x: f32| {
+                    let r = x % d;
+                    if r < 0.0 { r + d } else { r }
+                };
+                if (s1 - s0).abs() >= d {
+                    self.collect_span(0.0, d, s1 > s0, s1 > s0, s1 < s0, false, out, depth);
+                } else {
+                    let a = wrap(s0);
+                    let b = wrap(s1);
+                    if s1 > s0 {
+                        if b >= a {
+                            self.collect_span(a, b, true, false, false, false, out, depth);
+                        } else {
+                            self.collect_span(a, d, true, true, false, false, out, depth);
+                            self.collect_span(0.0, b, true, false, false, false, out, depth);
+                        }
+                    } else if b <= a {
+                        self.collect_span(a, b, false, false, false, false, out, depth);
+                    } else {
+                        self.collect_span(a, 0.0, false, false, true, false, out, depth);
+                        self.collect_span(d, b, false, false, false, false, out, depth);
+                    }
+                }
+            }
+            LoopMode::PingPong => {
+                let span = d * 2.0;
+                let fwd = s1 > s0;
+                let (mut cur, end) = (s0, s1);
+                let mut steps = 0usize;
+                let mut reflected = false;
+                while (if fwd { cur < end } else { cur > end }) && steps < 64 {
+                    steps += 1;
+                    let half = if fwd { (cur / d).floor() + 1.0 } else { (cur / d).ceil() - 1.0 };
+                    let next = if fwd { (half * d).min(end) } else { (half * d).max(end) };
+                    let fold = |x: f32| {
+                        let m = x % span;
+                        let r = if m < 0.0 { m + span } else { m };
+                        if r <= d { r } else { span - r }
+                    };
+                    let a = fold(cur);
+                    let b = fold(next);
+                    if (b - a).abs() >= 1e-7 {
+                        let seg_fwd = b > a;
+                        self.collect_span(
+                            a, b, seg_fwd, b >= d, b <= 0.0, reflected, out, depth,
+                        );
+                        reflected = true;
+                    }
+                    cur = next;
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn collect_span(
+        &self,
+        a: f32,
+        b: f32,
+        fwd: bool,
+        hit_end: bool,
+        hit_start: bool,
+        skip_start_edge: bool,
+        out: &mut Vec<String>,
+        depth: usize,
+    ) {
+        if fwd {
             for m in &self.markers {
-                if m.time >= a && m.time < b { out.push(m.name.clone()); }
+                let in_a = if skip_start_edge { m.time > a } else { m.time >= a };
+                if (in_a && m.time < b) || (hit_end && (m.time - self.duration).abs() < 1e-6) {
+                    out.push(m.name.clone());
+                }
             }
         } else {
             for m in self.markers.iter().rev() {
-                if m.time > b && m.time <= a { out.push(m.name.clone()); }
+                let in_a = if skip_start_edge { m.time < a } else { m.time <= a };
+                if (m.time > b && in_a) || (hit_start && m.time.abs() < 1e-6) {
+                    out.push(m.name.clone());
+                }
             }
+        }
+        for sub in &self.nested {
+            let s_end = sub.start + sub.duration;
+            let lo = a.min(b).max(sub.start);
+            let hi = a.max(b).min(s_end);
+            if hi <= lo { continue; }
+            let (t0, t1) = if fwd { (lo, hi) } else { (hi, lo) };
+            let local0 = sub.offset + (t0 - sub.start) * sub.speed;
+            let local1 = sub.offset + (t1 - sub.start) * sub.speed;
+            sub.timeline.collect_markers_inner(local0, local1, out, depth + 1);
         }
     }
 }
