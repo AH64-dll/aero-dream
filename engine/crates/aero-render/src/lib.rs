@@ -25,7 +25,7 @@ pub use draw::Renderer;
 pub use flat::Tag;
 pub use aero_cluster::shapes::BUILT_IN;
 pub use aero_cluster::Shape;
-pub use library::Library;
+pub use library::{Broken, Library};
 pub use picture::Picture;
 pub use scene::Scene;
 pub use sights::{Sight, Sights};

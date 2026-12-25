@@ -15,7 +15,7 @@ use crate::textures::Textures;
 use crate::{Result, Targets};
 use aero_gpu::{Buffer, Commands, Format, Gpu, Image, ImageDesc, Memory, Pass, Pipeline, Target};
 use aero_assets::{PictureFile, NONE_U32};
-use aero_math::{Vec2, Vec3, Vec4};
+use aero_math::{Mat4, Vec2, Vec3, Vec4};
 use aero_world::Entity;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -192,7 +192,7 @@ impl Renderer {
     /// Uploads what the scene shows and isn't there yet, or has changed.
     fn stock_up(&mut self, c: &mut Commands, scene: &Scene) -> Result<()> {
         self.library.poll();
-        for name in &scene.shapes {
+        for name in scene.shapes.iter().chain(&self.library.broken_shapes()) {
             let model = match self.library.get(name, self.waits) {
                 Ok(Some(model)) => model,
                 Ok(None) => continue,
@@ -317,14 +317,17 @@ impl Renderer {
         let mut first_mesh: BTreeMap<u32, u32> = BTreeMap::new();
         let mut known: BTreeMap<(u32, u32, u32), u32> = BTreeMap::new();
         for item in &scene.items {
-            let name = &scene.shapes[item.shape as usize];
+            let broken = self.library.with_broken(item.entity, |b| (b.shape.clone(), b.pieces(part).collect::<Vec<_>>()));
+            let broken = broken.filter(|b| self.stocks.contains_key(&b.0));
+            let name = broken.as_ref().map_or(&scene.shapes[item.shape as usize], |b| &b.0);
             let Some(place) = scene.place(item.entity, part) else { continue };
             let Some(stock) = self.stocks.get(name) else { continue };
             let model = stock.model.clone();
-            let first = *first_mesh.entry(item.shape).or_insert_with(|| {
+            // Broken things have only parts that bend, which don't use it.
+            let first = if broken.is_some() { 0 } else { *first_mesh.entry(item.shape).or_insert_with(|| {
                 meshes.extend(stock.meshes.iter().map(|m| m.data));
                 (meshes.len() - stock.meshes.len()) as u32
-            });
+            }) };
             // Simple things don't need a pose.
             let playing = item.animation.as_ref().and_then(|(clip, time)| {
                 let mut clip_of = |name: &str| {
@@ -345,14 +348,19 @@ impl Renderer {
                 Some(playing) => model.rig.evaluate(&model.cooked, playing, pose, other),
                 None => model.rig.rest(&model.cooked, pose),
             }
-            let entity = place.matrix();
+            let mut entity = place.matrix();
+            if let Some((_, pieces)) = &broken {
+                // Each piece has its own place in the world.
+                entity = Mat4::IDENTITY;
+                self.poses[0].world.iter_mut().skip(1).zip(pieces).for_each(|(to, from)| *to = *from);
+            }
             let index = item.entity.index as usize;
             if targets.moved.len() <= index {
                 targets.moved.resize(index + 1, (0, 0, 0));
             }
             let (generation, old_first, old_count) = targets.moved[index];
             let count = stock.meshes.len() as u32;
-            let was_there = generation == item.entity.generation && targets.frames > 0 && old_count == count;
+            let was_there = generation == item.entity.generation && targets.frames > 0 && old_count == count && broken.is_none();
             targets.moved[index] = (item.entity.generation, rows_now.len() as u32, count);
             for number in 0..count {
                 let stock = &self.stocks[name];

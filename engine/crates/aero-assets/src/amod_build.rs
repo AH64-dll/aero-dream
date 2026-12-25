@@ -33,6 +33,11 @@ pub fn cook_full_model(
     missing_textures: &[String],
     pool: &Pool,
 ) -> Result<CookedModelData> {
+    cook(model, parts, missing_textures, false, pool)
+}
+
+/// `is_exact` leaves out the coarser versions.
+fn cook(model: &Model, parts: &[DrawPart], missing_textures: &[String], is_exact: bool, pool: &Pool) -> Result<CookedModelData> {
     let mut strings = StrIntern::new();
     let mut vertices: Vec<Vertex> = Vec::new();
     let mut clusters: Vec<Cluster> = Vec::new();
@@ -93,7 +98,7 @@ pub fn cook_full_model(
                 shape.joints = m.joints;
                 shape.weights = m.weights;
             }
-            shape.has_morphs = has_m;
+            shape.has_morphs = has_m || is_exact;
             if let Ok(cut) = shape.cut_parallel(pool) {
                 bounds.min = bounds.min.min(cut.bounds.min);
                 bounds.max = bounds.max.max(cut.bounds.max);
@@ -420,7 +425,7 @@ pub fn cook_full_model(
     CookedModelData::from_bytes(out)
 }
 
-/// A shape that was made by code, as a model with one part.
+/// A shape that was made by code, as a model with one part. If its vertices have joints, joint `i` is node `i + 1`.
 pub fn cook_shape(shape: &Shape, pool: &Pool) -> Result<CookedModelData> {
     shape.validate().map_err(|e| crate::AssetError::new(e.message, "make the shape again"))?;
     let mesh = aero_model::MeshData {
@@ -429,8 +434,11 @@ pub fn cook_shape(shape: &Shape, pool: &Pool) -> Result<CookedModelData> {
         uv0: shape.uvs.clone(),
         colors: shape.colors.clone(),
         indices: shape.triangles.iter().flatten().copied().collect(),
+        joints: shape.joints.clone(),
+        weights: shape.weights.clone(),
         ..Default::default()
     };
+    let bones = shape.joints.iter().flatten().max().map_or(0, |most| *most as usize + 1);
     let part = DrawPart {
         node_index: 0,
         node_name: String::new(),
@@ -440,7 +448,7 @@ pub fn cook_shape(shape: &Shape, pool: &Pool) -> Result<CookedModelData> {
         mode: PrimitiveMode::Triangles,
         mesh,
         material_index: None,
-        skin_index: None,
+        skin_index: (bones > 0).then_some(0),
         morph_targets: Vec::new(),
         morph_weights: Vec::new(),
         world_transform: aero_math::Mat4::IDENTITY,
@@ -452,13 +460,21 @@ pub fn cook_shape(shape: &Shape, pool: &Pool) -> Result<CookedModelData> {
         raw_matrix: None,
         children: Vec::new(),
         mesh: Some(0),
-        skin: None,
+        skin: (bones > 0).then_some(0),
         camera: None,
         light: None,
     };
-    let scenes = vec![aero_model::SceneDef { name: String::new(), roots: vec![0] }];
-    let model = Model { default_scene: Some(0), scenes, nodes: vec![node], ..Default::default() };
-    cook_full_model(&model, &[part], &[], pool)
+    let bone = aero_model::Node { mesh: None, skin: None, ..node.clone() };
+    let mut nodes = vec![node];
+    nodes.resize(bones + 1, bone);
+    let scenes = vec![aero_model::SceneDef { name: String::new(), roots: (0..nodes.len()).collect() }];
+    let skins = if bones > 0 {
+        vec![aero_model::Skin { name: String::new(), skeleton: None, joints: (1..=bones).collect(), inverse_bind_matrices: Vec::new() }]
+    } else {
+        Vec::new()
+    };
+    let model = Model { default_scene: Some(0), scenes, nodes, skins, ..Default::default() };
+    cook(&model, &[part], &[], shape.has_morphs, pool)
 }
 
 fn align16(buf: &mut Vec<u8>) {

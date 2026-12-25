@@ -32,6 +32,7 @@ mod sync;
 mod walker;
 mod writeback;
 
+pub use aero_physics::{Cut, Pattern, PatternKind};
 pub use components::{
     mech_schemas, Blast, Breakable, Car, Cloth, Door, HitSweep, JointLink, Lift, RagdollRig, Rope, Water,
 };

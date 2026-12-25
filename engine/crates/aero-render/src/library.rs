@@ -6,7 +6,8 @@ use crate::Result;
 use aero_assets::{cook_shape, AssetState, Assets, CookedModelData, Handle, LoadedAsset, PictureFile};
 use aero_cluster::Shape;
 use aero_jobs::Pool;
-use aero_math::{Vec2, Vec3};
+use aero_math::{Affine, Mat4, Quat, Vec2, Vec3};
+use aero_world::Entity;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -37,8 +38,29 @@ struct Inner {
     known: BTreeMap<String, Known>,
     pictures: BTreeMap<String, [Option<Handle>; 3]>,
     pool: Option<Pool>,
+    broken: BTreeMap<u32, Broken>,
     /// Goes up when anything has changed.
     changes: u32,
+}
+
+/// Something that broke: a shape whose joint `i` is its piece `i`, and what takes each from where it was in the whole
+/// to the world, at the last two ticks.
+pub struct Broken {
+    pub entity: Entity,
+    pub shape: String,
+    before: Vec<(Quat, Vec3)>,
+    now: Vec<(Quat, Vec3)>,
+}
+
+impl Broken {
+    /// The matrices of all pieces somewhere between the two ticks.
+    pub(crate) fn pieces(&self, part: f32) -> impl Iterator<Item = Mat4> + '_ {
+        self.before.iter().zip(&self.now).map(move |(a, b)| {
+            // What lies still has to stay the same to the last bit, or it would be sent to the GPU again.
+            let (turn, at) = if a == b || part >= 1.0 { *b } else { (a.0.nlerp(b.0, part), a.1.lerp(b.1, part)) };
+            Affine { position: at, rotation: turn, scale: Vec3::ONE }.matrix()
+        })
+    }
 }
 
 /// Clones share the same models.
@@ -110,6 +132,31 @@ impl Library {
         inner.known.insert(name.into(), Known { file: None, model, trouble: None });
         inner.changes += 1;
         Ok(())
+    }
+
+    pub fn has(&self, name: &str) -> bool {
+        self.0.borrow().known.contains_key(name)
+    }
+
+    /// Everything that is broken now. `follows` says that a tick has passed since the last call.
+    pub fn set_broken(&self, list: impl Iterator<Item = (Entity, String, Vec<(Quat, Vec3)>)>, follows: bool) {
+        let mut inner = self.0.borrow_mut();
+        let mut old = std::mem::take(&mut inner.broken);
+        inner.broken = list.map(|(entity, shape, now)| {
+            let last = old.remove(&entity.index).filter(|o| follows && o.entity == entity && o.now.len() == now.len());
+            (entity.index, Broken { entity, shape, before: last.map_or_else(|| now.clone(), |o| o.now), now })
+        }).collect();
+    }
+
+    pub(crate) fn broken_shapes(&self) -> Vec<String> {
+        let mut all: Vec<String> = self.0.borrow().broken.values().map(|b| b.shape.clone()).collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+
+    pub(crate) fn with_broken<T>(&self, entity: Entity, f: impl FnOnce(&Broken) -> T) -> Option<T> {
+        self.0.borrow().broken.get(&entity.index).filter(|b| b.entity == entity).map(f)
     }
 
     /// All its triangles in the rest pose, for physics. Waits until it is loaded.

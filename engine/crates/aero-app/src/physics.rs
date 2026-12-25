@@ -1,7 +1,7 @@
 //! Bodies in 3D and 2D, and creatures that find their way and notice others.
 use aero_game::{Around, System};
-use aero_math::Aabb;
-use aero_mech::{Mechanics, MeshData, MeshSource};
+use aero_math::{Aabb, Vec4};
+use aero_mech::{Mechanics, MeshData, MeshSource, Pattern};
 use aero_mech2d::{is_flat_world, Mechanics2D};
 use aero_minds::Minds;
 use aero_render::{Library, Shape};
@@ -46,6 +46,42 @@ impl Physics {
     fn clear(&mut self) {
         let shapes = Shapes { library: self.library.clone(), known: BTreeMap::new() };
         self.mechanics = Mechanics::with_meshes(Box::new(shapes));
+        self.show_broken(false);
+    }
+
+    /// Hands what is broken to the renderer.
+    fn show_broken(&self, follows: bool) {
+        // Made when the thing appears, not in the moment when it breaks.
+        for pattern in self.mechanics.patterns() {
+            let name = broken_name(pattern);
+            if !self.library.has(&name) {
+                if let Err(why) = self.library.put(&name, &broken_shape(pattern)) {
+                    eprintln!("pieces of {name}: {why}");
+                }
+            }
+        }
+        self.library.set_broken(self.mechanics.rubble().into_iter().map(|r| (r.entity, broken_name(r.pattern), r.cells)), follows);
+    }
+}
+
+fn broken_name(pattern: &Pattern) -> String {
+    let c = &pattern.cut;
+    format!("broken {:?} {} {} {} {} {}", c.kind, c.half.x, c.half.y, c.half.z, c.size, c.seed)
+}
+
+fn broken_shape(pattern: &Pattern) -> Shape {
+    let m = &pattern.mesh;
+    Shape {
+        positions: m.positions.clone(),
+        normals: m.normals.clone(),
+        uvs: m.uvs.clone(),
+        triangles: m.triangles.clone(),
+        // Fresh breaks are a little darker than what the weather has bleached.
+        colors: m.cells.iter().map(|(_, is_break)| if *is_break { Vec4::new(0.72, 0.7, 0.68, 1.0) } else { Vec4::ONE }).collect(),
+        joints: m.cells.iter().map(|(cell, _)| [*cell as u16, 0, 0, 0]).collect(),
+        weights: vec![Vec4::new(1.0, 0.0, 0.0, 0.0); m.positions.len()],
+        has_morphs: true,
+        ..Shape::default()
     }
 }
 
@@ -58,6 +94,7 @@ impl System for Physics {
         self.is_on = !is_flat_world(world);
         if self.is_on {
             self.mechanics.step(world, around.pool, around.dt);
+            self.show_broken(true);
         }
     }
 
@@ -71,7 +108,9 @@ impl System for Physics {
             return Ok(());
         }
         self.is_on = !is_flat_world(world);
-        self.mechanics.load(world, bytes)
+        self.mechanics.load(world, bytes)?;
+        self.show_broken(false);
+        Ok(())
     }
 
     fn ray(&self, ask: &RayAsk) -> Option<RayHit> {
@@ -143,5 +182,26 @@ impl System for Creatures {
             return Ok(());
         }
         self.0.load(world, bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broken_things_have_a_bone_for_each_piece() {
+        use aero_mech::{Cut, PatternKind};
+        for kind in [PatternKind::Stone, PatternKind::Brick] {
+            let pattern = Pattern::new(Cut { kind, half: aero_math::Vec3::new(2.0, 1.0, 0.15), size: 0.4, seed: 1 });
+            let library = Library::default();
+            library.put("wall", &broken_shape(&pattern)).unwrap();
+            let model = library.get("wall", true).unwrap().unwrap();
+            let part = model.cooked.parts()[0];
+            assert_eq!(model.cooked.nodes().len(), pattern.cells.len() + 1);
+            assert_eq!(model.cooked.skins()[0].joint_count as usize, pattern.cells.len());
+            assert!(part.cluster_count > 0 && part.skin_index == 0);
+            assert_eq!(model.cooked.joints().len(), part.vertex_count as usize);
+        }
     }
 }

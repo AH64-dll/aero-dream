@@ -211,6 +211,11 @@ impl Mechanics {
         }).collect()
     }
 
+    /// How everything breakable would fall apart, whether it has or not.
+    pub fn patterns(&self) -> &[Arc<Pattern>] {
+        &self.patterns
+    }
+
     fn pattern(&mut self, cut: Cut) -> Arc<Pattern> {
         if let Some(old) = self.patterns.iter().find(|p| p.cut == cut) {
             return old.clone();
