@@ -41,6 +41,10 @@ pub struct Targets {
     pub gathered: [[Image; 2]; 5],
     /// Mirrored light: raw, then calm ones by turns.
     pub mirror: [Image; 3],
+    /// Light in the cells of fog in front of the eye, by turns, and their sums.
+    pub fog: [Image; 3],
+    /// Whether the last frame had fog.
+    pub fog_known: bool,
     pub probes: crate::probes::Probes,
     /// Frames drawn so far.
     pub frames: u32,
@@ -49,6 +53,8 @@ pub struct Targets {
     pub moved: Vec<(u32, u32, u32)>,
     pub rows: Vec<crate::data::Rows>,
 }
+
+const FOG_LAYERS: u32 = 64;
 
 fn levels(size: [u32; 2]) -> u32 {
     32 - size[0].max(size[1]).leading_zeros()
@@ -77,6 +83,8 @@ impl Targets {
         };
         let gathered = [two()?, two()?, two()?, two()?, two()?];
         let air = gpu.image(&ImageDesc { width: size[0].div_ceil(2), height: size[1].div_ceil(2), format: Format::Rgba16f, ..Default::default() })?;
+        let desc = ImageDesc { width: size[0].div_ceil(12), height: size[1].div_ceil(12), depth: FOG_LAYERS, format: Format::Rgba16f, ..Default::default() };
+        let fog = [gpu.image(&desc)?, gpu.image(&desc)?, gpu.image(&desc)?];
         let half = size.map(|n| n.div_ceil(2).next_power_of_two());
         let pyramid = gpu.image(&ImageDesc { width: half[0], height: half[1], mips: levels(half), format: Format::R32f, ..base })?;
         let [width, height] = output_size;
@@ -104,6 +112,8 @@ impl Targets {
             mirror,
             gathered,
             sun_seen,
+            fog,
+            fog_known: false,
             probes,
             size,
             room: size,
@@ -149,7 +159,7 @@ impl Targets {
 
     pub fn destroy(self, gpu: &mut Gpu) {
         let [a, b] = self.steady;
-        self.lamps.iter().chain(self.lamps_calm.iter().flatten()).chain(&self.sun_seen).chain(&self.mirror).chain(self.gathered.iter().flatten()).for_each(|i| gpu.destroy_image(i));
+        self.lamps.iter().chain(self.lamps_calm.iter().flatten()).chain(&self.sun_seen).chain(&self.fog).chain(&self.mirror).chain(self.gathered.iter().flatten()).for_each(|i| gpu.destroy_image(i));
         self.probes.destroy(gpu);
         for image in [
             self.visible, self.depth, self.pyramid, self.color, self.normal, self.motion, self.glow, self.dark,

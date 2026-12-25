@@ -59,6 +59,8 @@ pub fn remove_dead_branches(func: &mut Func, module: &Module) -> bool {
     let cvals = build_const_map(module);
     let mut changed = false;
     let jumps = count_jumps(func);
+    // Ways that are gone: from a block, to a block.
+    let mut gone: Vec<(u32, u32)> = Vec::new();
     for b in &mut func.blocks {
         let len = b.insts.len();
         if len == 0 {
@@ -93,12 +95,24 @@ pub fn remove_dead_branches(func: &mut Func, module: &Module) -> bool {
             _ => None,
         };
         if let Some(tgt) = target {
+            let others: &[u32] = if term.op == spirv::OP_BRANCH_CONDITIONAL { &term.ops[1..3] } else { &term.ops[1..] };
+            // For a switch some of these are its values. They could only be taken for a block with the same number that
+            // this one doesn't lead to, and there is nothing to forget there.
+            gone.extend(others.iter().filter(|&&id| id != tgt).map(|&id| (b.id, id)));
             b.insts[len - 1] = Inst { op: spirv::OP_BRANCH, ty: 0, id: 0, ops: vec![tgt] };
             // Strip preceding OpSelectionMerge (keep OpLoopMerge — valid before OpBranch).
             if len >= 2 && b.insts[len - 2].op == spirv::OP_SELECTION_MERGE {
                 b.insts.remove(len - 2);
             }
             changed = true;
+        }
+    }
+    // What came along those ways is forgotten.
+    for (from, to) in gone {
+        for b in func.blocks.iter_mut().filter(|b| b.id == to) {
+            for phi in b.insts.iter_mut().take_while(|i| i.op == spirv::OP_PHI) {
+                phi.ops = phi.ops.chunks(2).filter(|pair| pair[1] != from).flatten().copied().collect();
+            }
         }
     }
     changed

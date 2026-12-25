@@ -23,7 +23,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const COMPUTE: [&str; 34] = [
+const COMPUTE: [&str; 36] = [
     "render/air_wall.comp",
     "render/air_turns.comp",
     "render/air_move.comp",
@@ -42,6 +42,8 @@ const COMPUTE: [&str; 34] = [
     "render/gather.comp",
     "render/gather_calm.comp",
     "render/lamps_calm.comp",
+    "render/fog.comp",
+    "render/fog_sum.comp",
     "render/lamps.comp",
     "render/probe_pick.comp",
     "render/probe_trace.comp",
@@ -480,7 +482,9 @@ impl Renderer {
 
         let air = self.airs.step(c, &self.book, &self.library, scene, part, self.waits)?;
         let water = self.waters.step(c, &self.library, scene, part)?;
-        let (fog_color, fog) = fog(&scene.sky);
+        let (fog_color, fog, fog_thins) = fog(&scene.sky);
+        // Flat pictures look along their fog, not through it.
+        let has_fog = fog > 0.0 && eye.camera.flat <= 0.0;
         let [history, next] = if targets.frames % 2 == 0 { targets.steady } else { [targets.steady[1], targets.steady[0]] };
         let now = scene.seconds + (part as f64 - 1.0) * scene.dt as f64;
         let has_splashes = self.effects.has_splashes(now, &self.library);
@@ -555,10 +559,10 @@ impl Renderer {
             spans: targets.probes.spans.address,
             wanted: targets.probes.wanted.address,
             size_before: Vec2::new(targets.size_before[0] as f32, targets.size_before[1] as f32),
-            traced: TracedImages { lamps: lamps[0], lamps_whole: lamps[1], gathered: if rays != 0 { targets.gathered[4][0].texture } else { 0 }, mirror: if rays != 0 { targets.mirror[1 + this].texture } else { 0 }, gathered_lean: targets.gathered[4][1].texture, sun_seen: if rays != 0 { targets.sun_seen[1 + this].texture } else { 0 }, ..Default::default() },
+            traced: TracedImages { lamps: lamps[0], lamps_whole: lamps[1], fog: if has_fog { targets.fog[2].texture } else { 0 }, gathered: if rays != 0 { targets.gathered[4][0].texture } else { 0 }, mirror: if rays != 0 { targets.mirror[1 + this].texture } else { 0 }, gathered_lean: targets.gathered[4][1].texture, sun_seen: if rays != 0 { targets.sun_seen[1 + this].texture } else { 0 }, ..Default::default() },
             airs: air.list,
             air_count: air.count,
-            pad: 0,
+            fog_thins,
         };
         let frame = c.data(&[frame])?;
         self.frame = frame;
@@ -633,6 +637,19 @@ impl Renderer {
             self.airs.light(c, &self.book, frame, air)?;
             c.barrier(from, to);
         }
+        if has_fog {
+            let (cells, sum) = (get("render/fog.comp")?, get("render/fog_sum.comp")?);
+            let [new, old, whole] = [targets.fog[this], targets.fog[last], targets.fog[2]];
+            let size = [new.desc.width, new.desc.height, new.desc.depth];
+            c.zone("fog", |c| {
+                let knows = targets.frames > 0 && targets.fog_known;
+                c.dispatch(&cells, &FogPush { frame, to: new.storage, from: old.texture, size, has_before: knows as u32 }, size.map(|n| n.div_ceil(4)));
+                c.barrier(from, to);
+                c.dispatch(&sum, &FogPush { frame, to: whole.storage, from: new.texture, size, has_before: 0 }, groups([size[0], size[1]]));
+                c.barrier(from, to);
+            });
+        }
+        targets.fog_known = has_fog;
         let light = get("render/light.comp")?;
         let lit_to = if water.count > 0 { targets.mirror[0].storage } else { targets.light.storage };
         c.zone("light", |c| c.dispatch(&light, &To { frame, to: [lit_to, 0] }, small));

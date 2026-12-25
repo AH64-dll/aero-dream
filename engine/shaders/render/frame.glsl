@@ -182,7 +182,7 @@ layout(buffer_reference, scalar) readonly buffer Frame {
     uint lamps;
     uint lamps_whole;
     uint mirror;
-    uint fog_air;
+    uint fog_air;       // the volume of fog, summed up, or 0
     uint gathered;      // light from everywhere at every second pixel, or 0
     uint gathered_lean;
     uint sun_seen;      // 0 if shadows come from the shadow image
@@ -190,7 +190,7 @@ layout(buffer_reference, scalar) readonly buffer Frame {
     vec2 size_before;   // of the last frame, which may have had more or fewer pixels
     uint64_t airs;      // boxes of smoke, see air.glsl
     uint air_count;
-    uint pad_end;
+    float fog_thins;    // how much thinner fog gets with each metre of height
 };
 
 const uint FIRST_FRAME = 1;

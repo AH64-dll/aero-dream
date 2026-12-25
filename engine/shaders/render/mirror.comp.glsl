@@ -4,6 +4,7 @@
 #include "render/bsdf.glsl"
 #include "render/around.glsl"
 #include "render/trace.glsl"
+#include "render/fog.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(push_constant, scalar) uniform Push { Frame frame; uint to; } push;
 
@@ -46,9 +47,9 @@ void main() {
     Hit hit;
     if (trace(f, from, way, 500.0, hit)) {
         came = lit(f, found(f, hit, from, way), way, seed, chance(seed) < 0.1);
-        if (f.fog > 0.0) came = mix(f.fog_color * luminance(sky_seen(f, vec3(0, 1, 0), 5.0)) * 1.5, came, exp(-hit.far * f.fog));
+        came = fog_between(f, came, from, way, hit.far, false);
     } else {
-        came = sky_seen(f, way, rough * 4.0);
+        came = fog_between(f, sky_seen(f, way, rough * 4.0), from, way, 1e5, true);
         hit.far = 1000.0;
     }
     imageStore(images[push.to], pixel, vec4(min(came, vec3(6e4)), hit.far));

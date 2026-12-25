@@ -341,10 +341,11 @@ fn light(c: f32) -> f32 {
     if c <= 0.04045 { c / 12.92 } else { aero_math::powf((c + 0.055) / 1.055, 2.4) }
 }
 
-/// Fog as the part that is lost in each metre.
-pub fn fog(sky: &Sky) -> (Vec3, f32) {
+/// Fog's colour, the part that it takes in each metre, and how much thinner it gets with each metre of height.
+pub fn fog(sky: &Sky) -> (Vec3, f32, f32) {
     let c = sky.fog_color;
     let lost = if sky.fog > 0.0 { std::f32::consts::LN_2 / sky.fog } else { 0.0 };
-    (Vec3::new(light(c.x), light(c.y), light(c.z)), lost)
+    let thins = if sky.fog_height > 0.0 { std::f32::consts::LN_2 / sky.fog_height } else { 0.0 };
+    (Vec3::new(light(c.x), light(c.y), light(c.z)), lost, thins)
 }
 

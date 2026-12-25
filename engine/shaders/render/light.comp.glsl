@@ -3,6 +3,7 @@
 #include "render/frame.glsl"
 #include "render/bsdf.glsl"
 #include "render/air.glsl"
+#include "render/fog.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(push_constant, scalar) uniform Push { Frame frame; uint to; } push;
 
@@ -191,10 +192,11 @@ void main() {
         result += matt * from_all * glow.a;
         shine_open *= clamp(pow(nv + glow.a, exp2(-16.0 * rough - 1.0)) - 1.0 + glow.a, 0.0, 1.0);
         result += mirrored(shine, rough, nv) * mirror * shine_open;
-        if (f.fog > 0.0) {
-            float seen = exp(-distance(at, f.eye) * f.fog);
-            result = mix(f.fog_color * luminance(sky_from(vec3(0, 1, 0), 5.0)) * 1.5, result, seen);
-        }
+    }
+    if (f.fog > 0.0) {
+        float far = depth > 0.0 ? distance(at, f.eye) : 1e5;
+        // Flat pictures have no fog in front of what is empty.
+        if (depth > 0.0 || f.flat_height <= 0.0) result = fog_over(f, result, (vec2(pixel) + 0.5 + f.jitter) / f.size, -v, far, dither(uvec2(pixel), f.number));
     }
     imageStore(images[push.to], pixel, vec4(min(result, vec3(6e4)), 1));
 }

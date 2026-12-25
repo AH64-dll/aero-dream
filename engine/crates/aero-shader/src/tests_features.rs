@@ -457,6 +457,13 @@ float from_loop(float x) {
     for (int i = 0; i < 8; i++) { if (x > float(i)) return float(i); }
     return x;
 }
+vec3 always(vec3 v, float x) {
+    if (x > 0.5) {
+        bool yes = true;
+        if (yes) v += vec3(early(x), x, 1.0);
+    }
+    return v;
+}
 int constant_switch(int x) {
     switch (2) { case 2: if (x > 4) break; return 7; default: break; }
     return x;
@@ -469,7 +476,7 @@ void main() {
     Pair last = t.one;
     push.list.at[q.y] = t;
     push.list.at[1].one = last;
-    push.list.at[2].two.b.y = early(last.b.x) + from_loop(last.c[1]) + float(constant_switch(p.y));
+    push.list.at[2].two.b.y = early(last.b.x) + from_loop(last.c[1]) + float(constant_switch(p.y)) + always(vec3(p, 1), last.c[0]).x;
     atomicMax(push.list.groups.y, q.x);
 }
 "#;

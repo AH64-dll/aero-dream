@@ -140,7 +140,7 @@ pub struct FrameData {
     /// Boxes of smoke, near ones first.
     pub airs: u64,
     pub air_count: u32,
-    pub pad: u32,
+    pub fog_thins: f32,
 }
 
 /// Images that rays filled, by their numbers.
@@ -207,6 +207,16 @@ pub(crate) struct FinishPush {
     pub meter: u64,
     pub to: u32,
     pub seconds: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct FogPush {
+    pub frame: u64,
+    pub to: u32,
+    pub from: u32,
+    pub size: [u32; 3],
+    pub has_before: u32,
 }
 
 #[repr(C)]

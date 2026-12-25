@@ -223,6 +223,8 @@ component! {
         /// Metres until fog hides half of the light. 0 is none.
         fog: f32 = 0.0, 0.0..=100000.0;
         fog_color: Vec3 = Vec3::new(0.6, 0.7, 0.8), 0.0..=1.0;
+        /// Metres above 0 at which it is half as thick. 0 is the same at every height.
+        fog_height: f32 = 80.0, 0.0..=100000.0;
         /// Multiplies the light of the sky.
         light: f32 = 1.0, 0.0..=10.0;
         wind: Vec3 = Vec3::new(2.0, 0.0, 0.5), -100.0..=100.0;

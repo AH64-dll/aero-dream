@@ -1,5 +1,7 @@
 #version 460
 #include "render/flat.glsl"
+#include "render/bsdf.glsl"
+#include "render/fog.glsl"
 layout(location = 0) in vec2 uv;
 layout(location = 1) flat in uint number;
 layout(location = 0) out vec4 result;
@@ -58,6 +60,14 @@ void main() {
         // Colours above 1 shine.
         float most = max(max(c.r, c.g), max(c.b, 1.0));
         c.rgb = shown_as(to_light(c.rgb / most)) * most * most / exposed(f.meter.light, f.exposure);
+        // Pictures stand in the fog, but words are there to be read.
+        if (f.fog > 0.0 && f.flat_height <= 0.0 && (q.how & LETTER) == 0u) {
+            vec2 where = gl_FragCoord.xy / f.output_size;
+            vec4 clip = f.inverse_matrix * vec4((where - f.jitter / f.size) * 2.0 - 1.0, gl_FragCoord.z, 1);
+            vec3 to = clip.xyz / clip.w - f.eye;
+            float far = length(to);
+            c.rgb = fog_over(f, c.rgb, where, to / max(far, 1e-4), far, dither(uvec2(gl_FragCoord.xy), f.number));
+        }
     }
     result = vec4(c.rgb * c.a, c.a);
 }
