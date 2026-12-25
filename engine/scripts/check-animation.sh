@@ -55,9 +55,9 @@ shot
 expect 'replay run' '30 ticks, the same end'
 shot
 captures="$dir/.aero"
-cmp "$captures/shot-1.png" "$captures/shot-3.png"
-cmp "$captures/shot-2.png" "$captures/shot-4.png"
-if cmp -s "$captures/shot-1.png" "$captures/shot-2.png"; then exit 1; fi
+python3 scripts/picture.py same "$captures/shot-1.png" "$captures/shot-3.png"
+python3 scripts/picture.py same "$captures/shot-2.png" "$captures/shot-4.png"
+python3 scripts/picture.py differ "$captures/shot-1.png" "$captures/shot-2.png"
 live 'set lamp.animator.looping=0'
 live 'step 30t'
 expect 'get lamp.animator.time' 1
@@ -76,11 +76,10 @@ shot
 live 'set twin.animator.time=0.5'
 shot
 live 'set twin.animator.clip=missing'
-if shot >"$dir/error" 2>&1; then exit 1; fi
-grep 'missing clip' "$dir/error"
+shot | grep "no clip 'missing'"
 live 'set twin.animator.clip=pulse'
 shot
-cmp "$captures/shot-7.png" "$captures/shot-8.png"
+python3 scripts/picture.py same "$captures/shot-7.png" "$captures/shot-9.png"
 live 'set twin.animator.clip=lower'
 live 'step 6t'
 expect 'get twin.animator.previous' pulse
@@ -94,17 +93,17 @@ live 'record stop'
 shot
 live 'load midway'
 shot
-cmp "$captures/shot-9.png" "$captures/shot-11.png"
+python3 scripts/picture.py same "$captures/shot-10.png" "$captures/shot-12.png"
 expect 'replay fade' '3 ticks, the same end'
 shot
-cmp "$captures/shot-10.png" "$captures/shot-12.png"
+python3 scripts/picture.py same "$captures/shot-11.png" "$captures/shot-13.png"
 live 'step 3t'
 shot
 # Compare the endpoint with an unfaded reference at the same scene time.
 live 'set twin.animator.blend=0'
 live 'set twin.animator.clip=pulse'
 shot
-cmp "$captures/shot-14.png" "$captures/shot-13.png"
+python3 scripts/picture.py same "$captures/shot-15.png" "$captures/shot-14.png"
 live 'step 1t'
 expect 'get twin.animator.blend_elapsed' 0
 live 'set twin.animator.speed=-1'
@@ -113,7 +112,7 @@ live 'set twin.animator.time=0.75'
 shot
 live 'set twin.animator.clip=lower'
 shot
-cmp "$captures/shot-15.png" "$captures/shot-16.png"
+python3 scripts/picture.py same "$captures/shot-16.png" "$captures/shot-17.png"
 live 'step 30t'
 expect 'get twin.animator.previous' pulse
 expect 'get twin.animator.previous_time' 0.25
@@ -130,7 +129,7 @@ live 'step 3t'
 shot
 live 'set twin.animator.clip=lower'
 shot
-cmp "$captures/shot-17.png" "$captures/shot-18.png"
+python3 scripts/picture.py same "$captures/shot-18.png" "$captures/shot-19.png"
 live 'step 1t'
 expect 'get twin.animator.active' lower
 expect 'get twin.animator.time' 0.5
@@ -139,7 +138,7 @@ shot
 # Queue a third clip during the reversed fade and replay across the handoff.
 live 'set twin.animator.clip=third'
 shot
-cmp "$captures/shot-19.png" "$captures/shot-20.png"
+python3 scripts/picture.py same "$captures/shot-20.png" "$captures/shot-21.png"
 live 'save interrupted'
 live 'record interruptions'
 live 'step 1t'
@@ -155,11 +154,11 @@ shot
 live 'load interrupted'
 expect 'replay interruptions' '8 ticks, the same end'
 shot
-cmp "$captures/shot-21.png" "$captures/shot-22.png"
+python3 scripts/picture.py same "$captures/shot-22.png" "$captures/shot-23.png"
 live 'quit'
 wait "$pid"
 pid=
-test ! -s "$dir/log"
+if grep -v "ERROR loading asset" "$dir/log"; then exit 1; fi
 # Compare teal silhouettes, ignoring the sky and the textured background.
 python3 - "$captures" <<'PY'
 from pathlib import Path
@@ -174,11 +173,11 @@ a,b,c=map(tops,[5,6,7])
 print('Top pixels of each instance',a,b,c)
 assert a[0]+10 < b[0] and abs(a[1]-b[1]) <= 1
 assert c[1]+10 < b[1] and abs(c[0]-b[0]) <= 1
-half, late, end = map(tops, [9, 10, 13])
+half, late, end = map(tops, [10, 11, 14])
 print('Transition top pixels', half, late, end)
 assert abs(half[1] - (c[1] + b[1]) / 2) <= 2
 assert half[1] < late[1] < end[1] and end == b
-before, reverse, queued = map(tops, [17, 19, 21])
+before, reverse, queued = map(tops, [18, 20, 22])
 print('Interrupted transition top pixels', before, reverse, queued)
 assert c[1] < reverse[1] < before[1] < half[1]
 assert abs(queued[1] - half[1]) <= 1

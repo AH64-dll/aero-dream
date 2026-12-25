@@ -41,7 +41,11 @@ pub fn test(plan: &Plan, names: &[&str]) -> Result<(), String> {
     };
     let mut failures = 0;
     for name in all {
-        failures += build.test(plan.get(name)?)?;
+        // One crate that can't be built must not hide what the others do.
+        failures += build.test(plan.get(name)?).unwrap_or_else(|why| {
+            println!("rattle  {name:<12} NOT BUILT\n{why}");
+            1
+        });
     }
     if failures == 0 { Ok(()) } else { Err(format!("{failures} FAILED with Rattle")) }
 }
@@ -49,13 +53,13 @@ pub fn test(plan: &Plan, names: &[&str]) -> Result<(), String> {
 pub fn binary(plan: &Plan, name: &str, release: bool) -> Result<PathBuf, String> {
     let build = Build { plan, sdk: Sdk::find(&plan.root)?, release, exports: None };
     let units = build.units(&[name.to_string()])?;
-    build.executable(&units, &build.libraries(name)?, name)
+    build.executable(&units, &build.libraries(&[name.to_string()])?, name)
 }
 
 pub fn module(plan: &Plan, name: &str) -> Result<PathBuf, String> {
     let build = Build { plan, sdk: Sdk::find(&plan.root)?, release: true, exports: Some(name.replace('-', "_")) };
     let units = build.units(&[name.to_string()])?;
-    build.shared_object(&units, &build.libraries(name)?, name)
+    build.shared_object(&units, &build.libraries(&[name.to_string()])?, name)
 }
 
 impl Build<'_> {
@@ -63,9 +67,9 @@ impl Build<'_> {
         self.plan.out.join(if self.release { "release" } else { "dev" })
     }
 
-    fn libraries(&self, name: &str) -> Result<Vec<String>, String> {
+    fn libraries(&self, names: &[String]) -> Result<Vec<String>, String> {
         let mut all: Vec<String> =
-            self.plan.order(&[name.to_string()])?.iter().flat_map(|c| c.link.clone()).collect();
+            self.plan.order(names)?.iter().flat_map(|c| c.link.clone()).collect();
         all.sort();
         all.dedup();
         Ok(all)
@@ -272,7 +276,8 @@ impl Build<'_> {
         // Tests read their files from the crate's folder, as under cargo.
         let root = one.root_file();
         let folder = root.parent().and_then(Path::parent).unwrap_or(Path::new("."));
-        let exe = self.executable(&units, &self.libraries(&one.name)?, &format!("{}-tests", one.name))?;
+        needs.push(one.name.clone());
+        let exe = self.executable(&units, &self.libraries(&needs)?, &format!("{}-tests", one.name))?;
         let (passed, failed) = run_tests(&exe, &tests, folder);
         println!(
             "rattle  {:<12} {passed} passed, {failed} failed ({:.1} s)",

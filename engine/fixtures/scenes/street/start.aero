@@ -1,0 +1,76 @@
+# Twelve houses with two bombs in each: b0_a, b0_b .. b11_b. Everything breaks at the same time.
+add sun sky hour=15 wind=2,0,1 look
+add floor place position=0,-0.5,0 scale=200,1,200 model shape=box material color=0.4,0.4,0.36 roughness=0.95 body kind=0
+add h0_0 place position=-15.5,1.5,-9 scale=0.3,3.0,5.0 model shape=box material color=0.62,0.6,0.55 roughness=0.9 body kind=0 shape=1 half=0.15,1.5,2.5 density=2000 breakable kind=stone strength=3
+add h0_1 place position=-11.5,1.5,-9 scale=0.3,3.0,5.0 model shape=box material color=0.62,0.6,0.55 roughness=0.9 body kind=0 shape=1 half=0.15,1.5,2.5 density=2000 breakable kind=stone strength=3
+add h0_2 place position=-13.5,1.5,-6.65 scale=3.7,3.0,0.3 model shape=box material color=0.62,0.6,0.55 roughness=0.9 body kind=0 shape=1 half=1.85,1.5,0.15 density=2000 breakable kind=stone strength=3
+add h0_3 place position=-13.5,3.1,-9 scale=4.3,0.2,5.0 model shape=box material color=0.62,0.6,0.55 roughness=0.9 body kind=0 shape=1 half=2.15,0.1,2.5 density=2000 breakable kind=stone strength=3
+add b0_a place position=-15.0,0.8,-9 blast power=30
+add b0_b place position=-12.0,0.8,-9 blast power=30
+add h1_0 place position=-6.5,1.5,-9 scale=0.3,3.0,5.0 model shape=box material color=0.55,0.24,0.17 roughness=0.9 body kind=0 shape=1 half=0.15,1.5,2.5 density=2000 breakable kind=brick strength=3
+add h1_1 place position=-2.5,1.5,-9 scale=0.3,3.0,5.0 model shape=box material color=0.55,0.24,0.17 roughness=0.9 body kind=0 shape=1 half=0.15,1.5,2.5 density=2000 breakable kind=brick strength=3
+add h1_2 place position=-4.5,1.5,-6.65 scale=3.7,3.0,0.3 model shape=box material color=0.55,0.24,0.17 roughness=0.9 body kind=0 shape=1 half=1.85,1.5,0.15 density=2000 breakable kind=brick strength=3
+add h1_3 place position=-4.5,3.1,-9 scale=4.3,0.2,5.0 model shape=box material color=0.55,0.24,0.17 roughness=0.9 body kind=0 shape=1 half=2.15,0.1,2.5 density=2000 breakable kind=brick strength=3
+add b1_a place position=-6.0,0.8,-9 blast power=30
+add b1_b place position=-3.0,0.8,-9 blast power=30
+add h2_0 place position=2.5,1.5,-9 scale=0.3,3.0,5.0 model shape=box material color=0.62,0.6,0.55 roughness=0.9 body kind=0 shape=1 half=0.15,1.5,2.5 density=2000 breakable kind=stone strength=3
+add h2_1 place position=6.5,1.5,-9 scale=0.3,3.0,5.0 model shape=box material color=0.62,0.6,0.55 roughness=0.9 body kind=0 shape=1 half=0.15,1.5,2.5 density=2000 breakable kind=stone strength=3
+add h2_2 place position=4.5,1.5,-6.65 scale=3.7,3.0,0.3 model shape=box material color=0.62,0.6,0.55 roughness=0.9 body kind=0 shape=1 half=1.85,1.5,0.15 density=2000 breakable kind=stone strength=3
+add h2_3 place position=4.5,3.1,-9 scale=4.3,0.2,5.0 model shape=box material color=0.62,0.6,0.55 roughness=0.9 body kind=0 shape=1 half=2.15,0.1,2.5 density=2000 breakable kind=stone strength=3
+add b2_a place position=3.0,0.8,-9 blast power=30
+add b2_b place position=6.0,0.8,-9 blast power=30
+add h3_0 place position=11.5,1.5,-9 scale=0.3,3.0,5.0 model shape=box material color=0.55,0.24,0.17 roughness=0.9 body kind=0 shape=1 half=0.15,1.5,2.5 density=2000 breakable kind=brick strength=3
+add h3_1 place position=15.5,1.5,-9 scale=0.3,3.0,5.0 model shape=box material color=0.55,0.24,0.17 roughness=0.9 body kind=0 shape=1 half=0.15,1.5,2.5 density=2000 breakable kind=brick strength=3
+add h3_2 place position=13.5,1.5,-6.65 scale=3.7,3.0,0.3 model shape=box material color=0.55,0.24,0.17 roughness=0.9 body kind=0 shape=1 half=1.85,1.5,0.15 density=2000 breakable kind=brick strength=3
+add h3_3 place position=13.5,3.1,-9 scale=4.3,0.2,5.0 model shape=box material color=0.55,0.24,0.17 roughness=0.9 body kind=0 shape=1 half=2.15,0.1,2.5 density=2000 breakable kind=brick strength=3
+add b3_a place position=12.0,0.8,-9 blast power=30
+add b3_b place position=15.0,0.8,-9 blast power=30
+add h4_0 place position=-15.5,1.5,0 scale=0.3,3.0,5.0 model shape=box material color=0.62,0.6,0.55 roughness=0.9 body kind=0 shape=1 half=0.15,1.5,2.5 density=2000 breakable kind=stone strength=3
+add h4_1 place position=-11.5,1.5,0 scale=0.3,3.0,5.0 model shape=box material color=0.62,0.6,0.55 roughness=0.9 body kind=0 shape=1 half=0.15,1.5,2.5 density=2000 breakable kind=stone strength=3
+add h4_2 place position=-13.5,1.5,2.35 scale=3.7,3.0,0.3 model shape=box material color=0.62,0.6,0.55 roughness=0.9 body kind=0 shape=1 half=1.85,1.5,0.15 density=2000 breakable kind=stone strength=3
+add h4_3 place position=-13.5,3.1,0 scale=4.3,0.2,5.0 model shape=box material color=0.62,0.6,0.55 roughness=0.9 body kind=0 shape=1 half=2.15,0.1,2.5 density=2000 breakable kind=stone strength=3
+add b4_a place position=-15.0,0.8,0 blast power=30
+add b4_b place position=-12.0,0.8,0 blast power=30
+add h5_0 place position=-6.5,1.5,0 scale=0.3,3.0,5.0 model shape=box material color=0.55,0.24,0.17 roughness=0.9 body kind=0 shape=1 half=0.15,1.5,2.5 density=2000 breakable kind=brick strength=3
+add h5_1 place position=-2.5,1.5,0 scale=0.3,3.0,5.0 model shape=box material color=0.55,0.24,0.17 roughness=0.9 body kind=0 shape=1 half=0.15,1.5,2.5 density=2000 breakable kind=brick strength=3
+add h5_2 place position=-4.5,1.5,2.35 scale=3.7,3.0,0.3 model shape=box material color=0.55,0.24,0.17 roughness=0.9 body kind=0 shape=1 half=1.85,1.5,0.15 density=2000 breakable kind=brick strength=3
+add h5_3 place position=-4.5,3.1,0 scale=4.3,0.2,5.0 model shape=box material color=0.55,0.24,0.17 roughness=0.9 body kind=0 shape=1 half=2.15,0.1,2.5 density=2000 breakable kind=brick strength=3
+add b5_a place position=-6.0,0.8,0 blast power=30
+add b5_b place position=-3.0,0.8,0 blast power=30
+add h6_0 place position=2.5,1.5,0 scale=0.3,3.0,5.0 model shape=box material color=0.62,0.6,0.55 roughness=0.9 body kind=0 shape=1 half=0.15,1.5,2.5 density=2000 breakable kind=stone strength=3
+add h6_1 place position=6.5,1.5,0 scale=0.3,3.0,5.0 model shape=box material color=0.62,0.6,0.55 roughness=0.9 body kind=0 shape=1 half=0.15,1.5,2.5 density=2000 breakable kind=stone strength=3
+add h6_2 place position=4.5,1.5,2.35 scale=3.7,3.0,0.3 model shape=box material color=0.62,0.6,0.55 roughness=0.9 body kind=0 shape=1 half=1.85,1.5,0.15 density=2000 breakable kind=stone strength=3
+add h6_3 place position=4.5,3.1,0 scale=4.3,0.2,5.0 model shape=box material color=0.62,0.6,0.55 roughness=0.9 body kind=0 shape=1 half=2.15,0.1,2.5 density=2000 breakable kind=stone strength=3
+add b6_a place position=3.0,0.8,0 blast power=30
+add b6_b place position=6.0,0.8,0 blast power=30
+add h7_0 place position=11.5,1.5,0 scale=0.3,3.0,5.0 model shape=box material color=0.55,0.24,0.17 roughness=0.9 body kind=0 shape=1 half=0.15,1.5,2.5 density=2000 breakable kind=brick strength=3
+add h7_1 place position=15.5,1.5,0 scale=0.3,3.0,5.0 model shape=box material color=0.55,0.24,0.17 roughness=0.9 body kind=0 shape=1 half=0.15,1.5,2.5 density=2000 breakable kind=brick strength=3
+add h7_2 place position=13.5,1.5,2.35 scale=3.7,3.0,0.3 model shape=box material color=0.55,0.24,0.17 roughness=0.9 body kind=0 shape=1 half=1.85,1.5,0.15 density=2000 breakable kind=brick strength=3
+add h7_3 place position=13.5,3.1,0 scale=4.3,0.2,5.0 model shape=box material color=0.55,0.24,0.17 roughness=0.9 body kind=0 shape=1 half=2.15,0.1,2.5 density=2000 breakable kind=brick strength=3
+add b7_a place position=12.0,0.8,0 blast power=30
+add b7_b place position=15.0,0.8,0 blast power=30
+add h8_0 place position=-15.5,1.5,9 scale=0.3,3.0,5.0 model shape=box material color=0.62,0.6,0.55 roughness=0.9 body kind=0 shape=1 half=0.15,1.5,2.5 density=2000 breakable kind=stone strength=3
+add h8_1 place position=-11.5,1.5,9 scale=0.3,3.0,5.0 model shape=box material color=0.62,0.6,0.55 roughness=0.9 body kind=0 shape=1 half=0.15,1.5,2.5 density=2000 breakable kind=stone strength=3
+add h8_2 place position=-13.5,1.5,11.35 scale=3.7,3.0,0.3 model shape=box material color=0.62,0.6,0.55 roughness=0.9 body kind=0 shape=1 half=1.85,1.5,0.15 density=2000 breakable kind=stone strength=3
+add h8_3 place position=-13.5,3.1,9 scale=4.3,0.2,5.0 model shape=box material color=0.62,0.6,0.55 roughness=0.9 body kind=0 shape=1 half=2.15,0.1,2.5 density=2000 breakable kind=stone strength=3
+add b8_a place position=-15.0,0.8,9 blast power=30
+add b8_b place position=-12.0,0.8,9 blast power=30
+add h9_0 place position=-6.5,1.5,9 scale=0.3,3.0,5.0 model shape=box material color=0.55,0.24,0.17 roughness=0.9 body kind=0 shape=1 half=0.15,1.5,2.5 density=2000 breakable kind=brick strength=3
+add h9_1 place position=-2.5,1.5,9 scale=0.3,3.0,5.0 model shape=box material color=0.55,0.24,0.17 roughness=0.9 body kind=0 shape=1 half=0.15,1.5,2.5 density=2000 breakable kind=brick strength=3
+add h9_2 place position=-4.5,1.5,11.35 scale=3.7,3.0,0.3 model shape=box material color=0.55,0.24,0.17 roughness=0.9 body kind=0 shape=1 half=1.85,1.5,0.15 density=2000 breakable kind=brick strength=3
+add h9_3 place position=-4.5,3.1,9 scale=4.3,0.2,5.0 model shape=box material color=0.55,0.24,0.17 roughness=0.9 body kind=0 shape=1 half=2.15,0.1,2.5 density=2000 breakable kind=brick strength=3
+add b9_a place position=-6.0,0.8,9 blast power=30
+add b9_b place position=-3.0,0.8,9 blast power=30
+add h10_0 place position=2.5,1.5,9 scale=0.3,3.0,5.0 model shape=box material color=0.62,0.6,0.55 roughness=0.9 body kind=0 shape=1 half=0.15,1.5,2.5 density=2000 breakable kind=stone strength=3
+add h10_1 place position=6.5,1.5,9 scale=0.3,3.0,5.0 model shape=box material color=0.62,0.6,0.55 roughness=0.9 body kind=0 shape=1 half=0.15,1.5,2.5 density=2000 breakable kind=stone strength=3
+add h10_2 place position=4.5,1.5,11.35 scale=3.7,3.0,0.3 model shape=box material color=0.62,0.6,0.55 roughness=0.9 body kind=0 shape=1 half=1.85,1.5,0.15 density=2000 breakable kind=stone strength=3
+add h10_3 place position=4.5,3.1,9 scale=4.3,0.2,5.0 model shape=box material color=0.62,0.6,0.55 roughness=0.9 body kind=0 shape=1 half=2.15,0.1,2.5 density=2000 breakable kind=stone strength=3
+add b10_a place position=3.0,0.8,9 blast power=30
+add b10_b place position=6.0,0.8,9 blast power=30
+add h11_0 place position=11.5,1.5,9 scale=0.3,3.0,5.0 model shape=box material color=0.55,0.24,0.17 roughness=0.9 body kind=0 shape=1 half=0.15,1.5,2.5 density=2000 breakable kind=brick strength=3
+add h11_1 place position=15.5,1.5,9 scale=0.3,3.0,5.0 model shape=box material color=0.55,0.24,0.17 roughness=0.9 body kind=0 shape=1 half=0.15,1.5,2.5 density=2000 breakable kind=brick strength=3
+add h11_2 place position=13.5,1.5,11.35 scale=3.7,3.0,0.3 model shape=box material color=0.55,0.24,0.17 roughness=0.9 body kind=0 shape=1 half=1.85,1.5,0.15 density=2000 breakable kind=brick strength=3
+add h11_3 place position=13.5,3.1,9 scale=4.3,0.2,5.0 model shape=box material color=0.55,0.24,0.17 roughness=0.9 body kind=0 shape=1 half=2.15,0.1,2.5 density=2000 breakable kind=brick strength=3
+add b11_a place position=12.0,0.8,9 blast power=30
+add b11_b place position=15.0,0.8,9 blast power=30
+add cam place position=4,9,30 rotation=-0.14,0.03,0,0.99 camera rank=2 controls

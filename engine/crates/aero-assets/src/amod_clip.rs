@@ -79,7 +79,9 @@ pub(crate) fn sample_into(data: &CookedModelData, clip: &CookedClip, ch: &Cooked
     let last = times.len().checked_sub(1)?;
     let at = if clip.duration > 1e-6 { (time / clip.duration).clamp(0.0, 1.0) * 65535.0 } else { 0.0 };
     // The last key that isn't later.
-    let first = times.partition_point(|t| *t as f32 <= at).saturating_sub(1);
+    // Times were rounded to whole numbers. A pose that jumps must do so at its time, not a tick later.
+    let late = if ch.interp == 1 { 0.5 } else { 0.0 };
+    let first = times.partition_point(|t| *t as f32 <= at + late).saturating_sub(1);
     let next = (first + 1).min(last);
     let span = times[next] as f32 - times[first] as f32;
     let part = if span > 0.0 && ch.interp != 1 { ((at - times[first] as f32) / span).clamp(0.0, 1.0) } else { 0.0 };

@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Everything that must hold before a change is kept. About three minutes. `check-all.sh quick` leaves out the games.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+unset CARGO_TARGET_DIR
+bad=0; out=$(mktemp -d); echo "logs in $out"
+say() { if [ "$2" = 0 ]; then echo "ok      $1"; else echo "FAILED  $1"; bad=1; fi; }
+part() { local name=$1; shift; "$@" >"$out/$name" 2>&1; say "$name" $?; }
+part build cargo build --offline --release --workspace
+part rustc cargo test --offline --release --workspace --lib --bins --no-fail-fast
+part rattle cargo aero rattle
+part shaders cargo aero shaders --validate
+[ "${1:-}" = quick ] && exit $bad
+part rattle-build cargo aero build aero-run --release
+part scripts scripts/check-scripts.sh
+for gpu in fast integrated; do
+    part lamp-$gpu scripts/check-lamp.sh $gpu
+    part animation-$gpu scripts/check-animation.sh $gpu
+done
+boom=$(for i in {0..11}; do echo "set b${i}_a.blast.go=1"; echo "set b${i}_b.blast.go=1"; done)
+for game in games/chase games/platformer fixtures/scenes/sea fixtures/scenes/mist fixtures/scenes/street; do
+    name=$(basename $game); cp -r $game "$out/$name.game"; rm -rf "$out/$name.game/.aero"
+    more=""; [ "$name" = street ] && more=$boom
+    for gpu in fast integrated rattle; do
+        run=target/release/aero-run; to=$gpu
+        if [ $gpu = rattle ]; then run=.aero/bin/aero-run; to=integrated; fi
+        RUN=$PWD/$run scripts/try.sh "$out/$name.game" $to builder "step 2t
+$more
+step 30t
+shot 640" player "play wait 0.5s" builder "perf" >"$out/$name-$gpu" 2>&1; code=$?
+        grep -qE "ERROR|VUID|panicked" "$out/$name-$gpu" && code=1
+        cp "$out/$name.game/.aero/shot-1.png" "$out/$name-$gpu.png" 2>/dev/null || code=1
+        say "$name-$gpu  $(grep -oE '^(tick|gpu) [0-9.]+ (us|ms)' "$out/$name-$gpu" | tr '\n' ' ')" $code
+    done
+done
+exit $bad

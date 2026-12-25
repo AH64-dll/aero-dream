@@ -1,6 +1,6 @@
 # Second round: read first
 
-The project's drive has disconnected. Until it is back, everybody works in the copy at `/home/amrhares/engine-work/aero-dream` on the internal drive. Never write to `/run/media/amrhares/DATA`, and don't try to mount, reset or repair it.
+Work in the project folder on the DATA drive, `engine/aero-dream`. The copies in `/home` are old.
 
 1. Your notes from the first round are in `engine/notes/`. Read them, `.claude/skills/rattle-rust/SKILL.md` and your brief. Read code only where you need it.
 2. In `engine/`: `export CARGO_TARGET_DIR=$PWD/target/AREA CARGO_BUILD_JOBS=4 CARGO_NET_OFFLINE=true CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_RELEASE_DEBUG=0` with your area's name. The disk has 13 GB left in all: stay under 1.5 GB, and delete what you built when you finish.

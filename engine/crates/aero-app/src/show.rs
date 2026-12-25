@@ -190,7 +190,12 @@ impl Show {
         self.shots = self.shots % 64 + 1;
         let path = folder.join(format!("shot-{}.png", self.shots));
         std::fs::write(&path, png).map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok(format!("{} {}x{height}", path.display(), shot.width))
+        // Whoever looks at the picture should know what is missing in it.
+        let mut said = format!("{} {}x{height}", path.display(), shot.width);
+        for trouble in self.renderer.troubles.iter().take(4) {
+            said += &format!("\nnot shown as asked: {trouble}");
+        }
+        Ok(said)
     }
 
     /// A line for the log if shaders have changed.

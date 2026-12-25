@@ -42,3 +42,15 @@ Read the first error. Then try, in this order: give the type explicitly, replace
 | `size_of_val(slice)` | `slice.len() * size_of::<T>()` |
 | `f as *const c_void` for a function `f` | `unsafe { transmute::<extern "C" fn(..), *const c_void>(f) }` |
 | `#[link(..)]` | `#[cfg_attr(not(feature = "rattle"), link(name = "x"))]`, and `link = ["x"]` in the manifest |
+| `extern "C" { .. }` | `unsafe extern "C" { .. }` |
+| `std::env::set_var` | call `setenv` from C, before any thread starts |
+| `include_str!` outside of the crate's folder | a symlink inside it |
+| `env!("CARGO_MANIFEST_DIR")` | `option_env!`, or look upwards from `current_exe()` |
+| `Error::last_os_error()` | read C's `errno`, or say what was tried |
+| `.copied()` on an `Option` | `.map(\|x\| *x)` |
+| `pointer.write_volatile(x)` | `std::ptr::write_volatile(pointer, x)` |
+
+## Data for shaders
+- Send arrays, or structs with `repr(C)`. Rattle orders tuples differently from rustc, so a tuple arrives scrambled.
+- In a `buffer_reference` block, `X at[]` where `X` is itself such a block is an array of pointers. It hangs the GPU. Point at a struct.
+- `mat4 at[]` in a scalar block has the wrong stride on AMD. Use a struct of four `vec4`.

@@ -1,0 +1,10 @@
+# Water: a slope to run up, things that float, a camera above, one low and one under the surface.
+add sun sky hour=16.5 wind=4,0,2 look
+add floor place position=0,-0.2,0 scale=80,0.4,80 model shape=box material color=0.45,0.42,0.36 roughness=0.9 body kind=0
+add beach place position=9,0.6,-6 rotation=0,0,0.17,0.985 scale=14,1,26 model shape=box material color=0.7,0.6,0.42 roughness=0.95 body kind=0
+add sea place position=0,1.5,0 water half=28,1.5,28 full=2.2 open=1 wave_amp=0.2 wave_freq=1.4 color=0.02,0.12,0.18 clear=6.0
+add pier place position=-4,2.8,-4 scale=2.5,0.4,10 model shape=box material color=0.45,0.32,0.2 roughness=0.85 body kind=0
+add crate1 place position=1.5,3.2,-1 scale=1.1,0.8,1.1 model shape=box material color=0.65,0.38,0.18 roughness=0.8 body kind=2 shape=1 half=0.55,0.4,0.55 density=350
+add cam place position=0,5.2,11.5 rotation=-0.16,0,0,0.987 camera rank=2 controls
+add low place position=0,2.9,7 rotation=-0.03,0,0,1 camera
+add under place position=0,1.0,6 rotation=0.08,0,0,0.997 camera

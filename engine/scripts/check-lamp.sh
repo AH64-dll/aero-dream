@@ -24,21 +24,19 @@ live builder 'set wall.model.material=glass'
 live player 'shot 640'
 test -s "$dir/.aero/shot-1.png"
 test -s "$dir/.aero/shot-2.png"
-if cmp -s "$dir/.aero/shot-1.png" "$dir/.aero/shot-2.png"; then exit 1; fi
+python3 scripts/picture.py differ "$dir/.aero/shot-1.png" "$dir/.aero/shot-2.png"
 live builder 'set lamp.model.shape=missing.glb'
-if live player 'shot 640' >"$dir/error" 2>&1; then exit 1; fi
-grep 'missing.glb' "$dir/error"
+live player 'shot 640' | grep 'missing.glb'
 live player 'play jump'
 (live builder 'log' 2>&1 || true) | grep 'ERROR loading asset: missing.glb'
 live builder 'set lamp.model.shape=signal-lamp.glb'
 live player 'play jump' | grep 'lamp ahead'
 live builder 'set wall.model.material=tiles'
 live builder 'set tiles.material.image=signal-lamp.glb'
-if live player 'shot 640' >"$dir/error" 2>&1; then exit 1; fi
-grep 'signal-lamp.glb' "$dir/error"
+live player 'shot 640' | grep 'signal-lamp.glb'
 live builder 'set tiles.material.image=garden-stack.png'
 live player 'shot 640'
 live builder 'quit'
 wait "$pid"
 pid=
-test ! -s "$dir/log"
+if grep -v "ERROR loading asset" "$dir/log"; then exit 1; fi

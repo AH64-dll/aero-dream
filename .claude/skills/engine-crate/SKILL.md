@@ -19,6 +19,8 @@ A new crate's `Cargo.toml`: `name`, `version.workspace = true`, `edition.workspa
 |---|---|
 | `cargo aero check [CRATE..]` | tests under rustc, then under Rattle |
 | `cargo aero build APP [--release]` | a native Rattle program in `.aero/bin` |
+| `scripts/check-all.sh [quick]` | everything: both compilers, shaders, games on both GPUs. Before each commit |
+| `scripts/try.sh FOLDER fast builder "step 5t"` | one scene, hidden and validated. Small ones lie in `fixtures/scenes` |
 | `cargo aero module CRATE` | a hot-swappable `.so` |
 | `cargo run --release --example bench -p CRATE` | that crate's benchmark |
 
@@ -42,3 +44,6 @@ The intentional child failures are expected. Check the final exit status and res
 Keep the guarded Game::tick distribution alongside the script-only measurement, including
 snapshot ticks. See engine/notes/supervisor.md for scope. Publish only committed worlds
 to the supervisor. The live link also uses Game::play on temporary copies.
+
+A new component goes in `aero-script/src/components/` and into the `Needed::of` list in its `mod.rs`.
+Pictures of the same moment differ by light noise: compare them with `scripts/picture.py`, never byte by byte.

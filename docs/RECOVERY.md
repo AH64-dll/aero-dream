@@ -1,7 +1,14 @@
-# Engine recovery, 25 December 2026
+# Where the engine lives
 
-Work in the internal checkout at `/home/amrhares/engine-work/aero-dream`. The external volume still
-returned an I/O error. The internal repository has its own history. Its rescue branch and any bundles
+**Here**, in `engine/aero-dream` on the DATA drive, branch `engine`. On 25 December 2026 the drive dropped out and
+work went on in `/home/amrhares/engine-work`. That evening everything came back: commit "Bring the engine home" joins
+both histories. Files found half-written after the drop are kept on the branch `leftovers-20261225`.
+After each commit, `git push backup engine` keeps a copy on the internal drive. `engine/scripts/check-all.sh`
+passed here with nothing set up by hand. What follows is the older record of the rescue.
+
+## Engine recovery, 25 December 2026
+
+The internal repository has its own history. Its rescue branch and any bundles
 on the same disk share a failure risk.
 
 ## Verified in this checkout
@@ -46,8 +53,6 @@ guarded tick takes 4 to 5 ms and single ticks reach 2 ms.
 
 ## Gates still requiring evidence
 
-- The compiled Rattle SDK is missing. The internal toolchain archive contains source and cache.
-  Repeat the dual-compiler suite and live Wayland shader swap on both devices when available.
 - Reproduce the full campaign through the player role, the token benchmark and the five original
   scene comparisons. The small lamp and drop fixtures cannot establish those results.
 - Recover missing audio, font and shape modules from the incomplete copies or rebuild them.

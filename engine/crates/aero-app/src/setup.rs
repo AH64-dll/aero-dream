@@ -1,6 +1,6 @@
 use crate::Result;
 use aero_gpu::Prefer;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// How a program starts. `Setup::read` takes it from the command line.
 #[derive(Clone)]
@@ -93,14 +93,60 @@ impl Setup {
         }
         // Whatever the folder is called when written as `.`.
         let whole = std::fs::canonicalize(&out.folder).map_err(|e| e.to_string())?;
+        if out.modules.is_empty() && out.folder.join("code/lib.rs").is_file() {
+            let built = newest_code(&out.folder).ok_or_else(|| {
+                let folder = out.folder.display();
+                format!("{folder} has code that isn't built. `aero do {folder} -- code` builds it, `-- open` also starts it")
+            })?;
+            out.modules.push(("game".into(), built));
+        }
+        if out.validate {
+            find_validation();
+        }
         out.title = whole.file_name().map_or("game".into(), |n| n.to_string_lossy().to_string());
         Ok(out)
     }
 }
 
-/// Next to the program in a finished game, else where the engine was built.
+/// What `aero` built last. The names hold the time.
+fn newest_code(folder: &Path) -> Option<String> {
+    let files = std::fs::read_dir(folder.join(".aero/code")).ok()?.flatten().map(|e| e.path());
+    let newest = files.filter(|p| p.extension().is_some_and(|e| e == "so")).max()?;
+    Some(std::fs::canonicalize(newest).ok()?.to_string_lossy().to_string())
+}
+
+/// The first folder with this in it, from where the program is upwards.
+fn above_program(what: &str) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let mut at = exe.parent();
+    while let Some(folder) = at {
+        let path = folder.join(what);
+        if path.is_dir() {
+            return Some(path);
+        }
+        at = folder.parent();
+    }
+    None
+}
+
+unsafe extern "C" {
+    /// Rattle's library has no `set_var`.
+    fn setenv(name: *const u8, value: *const u8, replace: i32) -> i32;
+}
+
+/// The checking layer that lies in the engine's folder, unless somebody chose one.
+fn find_validation() {
+    if std::env::var_os("VK_ADD_LAYER_PATH").is_none() && std::env::var_os("VK_LAYER_PATH").is_none() {
+        if let Some(path) = above_program(".aero/borrowed/usr/share/vulkan/explicit_layer.d") {
+            let path = format!("{}\0", path.display());
+            // SAFETY: both end in a zero and are copied. No other thread runs yet.
+            unsafe { setenv(c"VK_ADD_LAYER_PATH".as_ptr().cast(), path.as_ptr().cast(), 1) };
+        }
+    }
+}
+
+/// Next to the program in a finished game, else in the engine's folder above it, else where it was built.
 fn shaders() -> PathBuf {
-    let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("shaders")));
     let built = option_env!("CARGO_MANIFEST_DIR").map(|d| PathBuf::from(d).join("../../shaders"));
-    [beside, built].into_iter().flatten().find(|p| p.is_dir()).unwrap_or_else(|| "shaders".into())
+    above_program("shaders").into_iter().chain(built).find(|p| p.is_dir()).unwrap_or_else(|| "shaders".into())
 }

@@ -73,12 +73,16 @@ fn clips_step_curve_and_drive_many_weights() {
             channel(AnimPath::Translation, AnimInterp::CubicSpline, &[0.0, 1.0], AnimValues::Vec3(vec![Vec3::ZERO, Vec3::ZERO, Vec3::X * 3.0, Vec3::ZERO, Vec3::X, Vec3::ZERO])),
             channel(AnimPath::Weights, AnimInterp::Linear, &[0.0, 1.0], AnimValues::Scalars(vec![0.0, 1.0, 0.5, 1.0, 0.0, 0.5])),
             channel(AnimPath::Rotation, AnimInterp::CubicSpline, &[0.0, 1.0], AnimValues::Quat(vec![still, turn(0.0), still, still, turn(1.0), still])),
+            channel(AnimPath::Scale, AnimInterp::Step, &[0.0, 0.5, 1.0], AnimValues::Vec3(vec![Vec3::ZERO, Vec3::X, Vec3::ZERO])),
         ],
     });
     let cooked = cook_full_model(&model, &[], &[], &pool).unwrap();
     let mut out = Vec::new();
     assert_eq!(cooked.sample_channel(0, 0, 0.9).unwrap().x, 0.0);
     assert_eq!(cooked.sample_channel(0, 0, 1.0).unwrap().x, 1.0);
+    // Half of the time isn't a whole number in the file.
+    assert_eq!(cooked.sample_channel(0, 4, 0.5).unwrap().x, 1.0);
+    assert_eq!(cooked.sample_channel(0, 4, 0.49).unwrap().x, 0.0);
     let x = cooked.sample_channel(0, 1, 0.5).unwrap().x;
     assert!((x - 0.875).abs() < 1e-3, "{x}");
     assert_eq!(cooked.sample_channel_into(0, 2, 0.25, &mut out), Some(3));
