@@ -1,0 +1,10 @@
+[package]
+name = "aero-world"
+version.workspace = true
+edition.workspace = true
+
+[features]
+rattle = []
+
+[dependencies]
+aero-math = { path = "../aero-math" }

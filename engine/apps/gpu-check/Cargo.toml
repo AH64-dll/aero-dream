@@ -1,0 +1,11 @@
+[package]
+name = "gpu-check"
+version.workspace = true
+edition.workspace = true
+
+[features]
+rattle = []
+
+[dependencies]
+aero-math = { path = "../../crates/aero-math" }
+aero-gpu = { path = "../../crates/aero-gpu" }

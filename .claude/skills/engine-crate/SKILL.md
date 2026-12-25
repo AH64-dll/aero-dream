@@ -1,0 +1,36 @@
+---
+name: engine-crate
+description: How engine/ is laid out, built, tested and measured, and what a finished engine crate looks like. Use when adding or changing a crate, app, test or benchmark there.
+---
+# Working on an engine crate
+
+The design is `docs/ENGINE-PLAN.md`. Code rules are in the `rattle-rust` skill: read it first.
+
+```
+engine/crates/NAME   libraries, compiled by rustc and Rattle
+engine/apps/NAME     programs, compiled by both
+engine/tools/NAME    developer tools, rustc only
+engine/editor        the Rune editor, a workspace of its own
+```
+
+A new crate's `Cargo.toml`: `name`, `version.workspace = true`, `edition.workspace = true`, `[features] rattle = []`, and only `path` dependencies. C libraries go in `[package.metadata.aero] link = ["vulkan"]`.
+
+| Command, from `engine/` | Does |
+|---|---|
+| `cargo aero check [CRATE..]` | tests under rustc, then under Rattle |
+| `cargo aero build APP [--release]` | a native Rattle program in `.aero/bin` |
+| `cargo aero module CRATE` | a hot-swappable `.so` |
+| `cargo run --release --example bench -p CRATE` | that crate's benchmark |
+
+When several agents work at once, each first runs `export CARGO_TARGET_DIR=$PWD/target/AREA AERO_OUT=$PWD/.aero/AREA AERO_SDK=$PWD/.aero/sdk CARGO_BUILD_JOBS=3`.
+
+## Conventions
+Metres, seconds, radians, kilograms. Y is up, -Z is forward, right-handed. Colours are linear. Time comes in as `dt` or a tick, never from a clock. Use `aero_math` types in every public interface.
+
+## Finished means
+1. `cargo aero check` passes, with tests of behaviour that could really break, including bad input.
+2. Every file is at most 500 lines, every line at most 110 characters, one job per file. `lib.rs` is a short map of the crate with one usage example.
+3. Public items have a one-line comment that says what the reader can't see from the name. Comments explain why, not what.
+4. `examples/bench.rs` prints timings for realistic sizes, and `engine/notes/AREA.md` records them with the machine and date.
+5. Nothing is stubbed, faked or silently ignored. What isn't supported returns an error and is listed in the notes.
+- When you create a crate, write `src/lib.rs` before `Cargo.toml`. A manifest without a source file breaks everybody's build.

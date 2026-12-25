@@ -1,0 +1,8 @@
+[package]
+name = "aero-math"
+version.workspace = true
+edition.workspace = true
+
+# `aero` turns this on when Rattle compiles. Never enable it under Cargo.
+[features]
+rattle = []

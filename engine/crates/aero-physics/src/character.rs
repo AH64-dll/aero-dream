@@ -1,0 +1,339 @@
+//! Kinematic 3D character controller with stairs, slopes, ground snap, platforms, crouch, and swim hooks.
+
+use crate::shape::Shape;
+use crate::types::{BodyId, BodyKind, QueryFilter};
+use crate::world::World;
+use aero_math::{Quat, Vec3};
+
+/// Configuration for a capsule-based 3D character controller.
+#[derive(Clone, Copy, Debug)]
+pub struct CharacterSettings {
+    pub radius: f32,
+    pub standing_half_height: f32,
+    pub crouching_half_height: f32,
+    /// Maximum vertical step height the character automatically climbs (m).
+    pub max_step_height: f32,
+    /// Steepest walkable floor angle from vertical up (radians).
+    pub max_slope_angle: f32,
+    /// Downward distance used to stick to floors and stairs (m).
+    pub ground_snap: f32,
+    /// Impulse multiplier applied to hit dynamic bodies.
+    pub push_strength: f32,
+    /// Skin gap kept off walls to prevent getting wedged in corners.
+    pub skin: f32,
+    pub filter: QueryFilter,
+}
+
+impl Default for CharacterSettings {
+    fn default() -> Self {
+        Self {
+            radius: 0.35,
+            standing_half_height: 0.55,
+            crouching_half_height: 0.25,
+            max_step_height: 0.35,
+            max_slope_angle: 0.8,
+            ground_snap: 0.25,
+            push_strength: 10.0,
+            skin: 0.02,
+            filter: QueryFilter::default(),
+        }
+    }
+}
+
+/// Optional water volume hook enabling buoyancy and swimming drag inside `CharacterController`.
+#[derive(Clone, Copy, Debug)]
+pub struct SwimState {
+    pub in_water: bool,
+    pub surface_y: f32,
+    pub buoyancy: f32,
+    pub drag: f32,
+}
+
+/// Result returned by `CharacterController::move_character`.
+#[derive(Clone, Copy, Debug)]
+pub struct CharacterMoveResult {
+    pub position: Vec3,
+    pub velocity: Vec3,
+    pub grounded: bool,
+    pub ground_normal: Vec3,
+    pub ground_body: BodyId,
+    pub crouching: bool,
+    pub stepped_up: bool,
+    pub in_water: bool,
+}
+
+/// Stateful capsule character controller supporting moving platforms and crouching.
+#[derive(Clone, Debug)]
+pub struct CharacterController {
+    pub settings: CharacterSettings,
+    pub position: Vec3,
+    pub velocity: Vec3,
+    pub grounded: bool,
+    pub ground_normal: Vec3,
+    pub ground_body: BodyId,
+    pub crouching: bool,
+    last_platform_pos: Vec3,
+    last_platform_rot: Quat,
+}
+
+impl CharacterController {
+    pub fn new(settings: CharacterSettings, position: Vec3) -> Self {
+        Self {
+            settings,
+            position,
+            velocity: Vec3::ZERO,
+            grounded: false,
+            ground_normal: Vec3::Y,
+            ground_body: BodyId::INVALID,
+            crouching: false,
+            last_platform_pos: Vec3::ZERO,
+            last_platform_rot: Quat::IDENTITY,
+        }
+    }
+
+    pub fn current_shape(&self) -> Shape {
+        let hh = if self.crouching {
+            self.settings.crouching_half_height
+        } else {
+            self.settings.standing_half_height
+        };
+        Shape::Capsule { half_height: hh, radius: self.settings.radius }
+    }
+
+    /// Requests crouching or standing up; refuses to stand if headroom is blocked.
+    pub fn set_crouch(&mut self, world: &World, crouch: bool) -> bool {
+        if crouch == self.crouching {
+            return true;
+        }
+        if crouch {
+            let dh = self.settings.standing_half_height - self.settings.crouching_half_height;
+            self.position.y -= dh;
+            self.crouching = true;
+            return true;
+        }
+        // Check headroom with the standing capsule raised by half the height difference.
+        let dh = self.settings.standing_half_height - self.settings.crouching_half_height;
+        let test_pos = Vec3::new(self.position.x, self.position.y + dh, self.position.z);
+        let stand = Shape::Capsule {
+            half_height: self.settings.standing_half_height,
+            radius: (self.settings.radius - self.settings.skin * 0.5).max(0.05),
+        };
+        let mut hits = Vec::new();
+        world.overlap_shape(&stand, test_pos, Quat::IDENTITY, &self.settings.filter, &mut hits);
+        if hits.is_empty() {
+            self.position = test_pos;
+            self.crouching = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Moves the character through `world` by `desired_vel * dt`, resolving stairs, slopes, and pushes.
+    pub fn move_character(
+        &mut self,
+        world: &mut World,
+        desired_vel: Vec3,
+        dt: f32,
+        swim: Option<SwimState>,
+    ) -> CharacterMoveResult {
+        if dt <= 0.0 || !dt.is_finite() {
+            return self.result(false, swim.map(|s| s.in_water).unwrap_or(false));
+        }
+        let min_up_cos = aero_math::cos(self.settings.max_slope_angle);
+        let mut in_water = false;
+
+        // Carry character along with moving or rotating platform from previous tick.
+        if self.grounded && self.ground_body.is_valid() && world.is_valid(self.ground_body) {
+            if let (Some(pp), Some(pr)) = (world.position(self.ground_body), world.rotation(self.ground_body)) {
+                let dq = (pr * self.last_platform_rot.conjugate()).normalize();
+                let rel = self.position - self.last_platform_pos;
+                let carried = pp + dq * rel;
+                let delta = carried - self.position;
+                if delta.length_squared() < 25.0 {
+                    self.position += delta;
+                }
+            }
+        }
+
+        let mut vel = desired_vel;
+        if let Some(sw) = swim {
+            if sw.in_water {
+                in_water = true;
+                let depth = (sw.surface_y - self.position.y).max(0.0);
+                vel.y += sw.buoyancy * depth.min(2.0) * dt;
+                let damp = (1.0 / (1.0 + sw.drag.max(0.0) * dt)).clamp(0.0, 1.0);
+                vel *= damp;
+            }
+        }
+
+        let shape = self.current_shape();
+        self.depenetrate(world, &shape);
+
+        let mut disp = vel * dt;
+        let mut stepped_up = false;
+        let horiz = Vec3::new(disp.x, 0.0, disp.z);
+        if self.grounded && horiz.length_squared() > 1e-8 && self.settings.max_step_height > 0.0 {
+            if let Some(hit) = world.shape_cast(&shape, self.position, Quat::IDENTITY, horiz, &self.settings.filter) {
+                if hit.normal.y < min_up_cos {
+                    let step = Vec3::new(0.0, self.settings.max_step_height + 0.02, 0.0);
+                    let up_hit = world.shape_cast(&shape, self.position, Quat::IDENTITY, step, &self.settings.filter);
+                    if up_hit.map(|u| u.t > 0.95).unwrap_or(true) {
+                        let raised = self.position + step;
+                        let h_len = horiz.length();
+                        let h_dir = horiz / h_len;
+                        // Probe far enough past the lip so the capsule lands on the flat tread, not the corner.
+                        let step_horiz = h_dir * h_len.max(self.settings.radius * 0.5);
+                        let fwd_hit = world.shape_cast(
+                            &shape, raised, Quat::IDENTITY, step_horiz, &self.settings.filter,
+                        );
+                        let move_frac = match fwd_hit {
+                            Some(fh) => (fh.t - 0.01).max(0.0),
+                            None => 1.0,
+                        };
+                        let moved = raised + step_horiz * move_frac;
+                        let down = Vec3::new(0.0, -step.y - 0.02, 0.0);
+                        if let Some(dh) = world.shape_cast(
+                            &shape, moved, Quat::IDENTITY, down, &self.settings.filter,
+                        ) {
+                            if dh.normal.y >= min_up_cos && dh.t < 0.95 {
+                                let landing = moved + down * (dh.t - 0.002).max(0.0);
+                                if landing.y > self.position.y + 0.02 {
+                                    self.position = landing;
+                                    disp.x = 0.0;
+                                    disp.z = 0.0;
+                                    stepped_up = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Iterative sweep-and-slide with dynamic body pushing.
+        let mut rem = disp;
+        let mut hit_ground = false;
+        let mut ground_n = Vec3::Y;
+        let mut ground_b = BodyId::INVALID;
+        for _ in 0..4 {
+            let rem_len = rem.length();
+            if rem_len < 1e-6 {
+                break;
+            }
+            let Some(hit) = world.shape_cast(&shape, self.position, Quat::IDENTITY, rem, &self.settings.filter) else {
+                self.position += rem;
+                break;
+            };
+            let skin_t = (self.settings.skin / rem_len).min(hit.t);
+            let move_t = (hit.t - skin_t).max(0.0);
+            self.position += rem * move_t;
+
+            // Push dynamic bodies cleanly away along contact direction.
+            if world.bodies.is_valid(hit.body)
+                && world.bodies.kind[hit.body.index as usize] == BodyKind::Dynamic as u8
+            {
+                let push_dir = (-hit.normal).normalize_or(rem.normalize());
+                let imp = push_dir * (self.settings.push_strength * dt);
+                world.apply_impulse_at(hit.body, imp, hit.point);
+            }
+
+            if hit.normal.y >= min_up_cos {
+                hit_ground = true;
+                ground_n = hit.normal;
+                ground_b = hit.body;
+            }
+            rem = rem * (1.0 - move_t);
+            let vn = rem.dot(hit.normal);
+            if vn < 0.0 {
+                rem -= hit.normal * vn;
+            }
+            let v_dot = vel.dot(hit.normal);
+            if v_dot < 0.0 {
+                vel -= hit.normal * v_dot;
+            }
+        }
+
+        // Ground snap sticks character cleanly when walking down ramps/stairs.
+        if !hit_ground && self.grounded && vel.y <= 0.1 && !in_water && self.settings.ground_snap > 0.0 {
+            let snap = Vec3::new(0.0, -self.settings.ground_snap, 0.0);
+            if let Some(sh) = world.shape_cast(&shape, self.position, Quat::IDENTITY, snap, &self.settings.filter) {
+                if sh.normal.y >= min_up_cos {
+                    self.position += snap * (sh.t - 0.002).max(0.0);
+                    hit_ground = true;
+                    ground_n = sh.normal;
+                    ground_b = sh.body;
+                    vel.y = 0.0;
+                }
+            }
+        }
+
+        // Probe slightly downward if still checking groundedness.
+        if !hit_ground && !in_water {
+            let probe = Vec3::new(0.0, -0.05, 0.0);
+            if let Some(ph) = world.shape_cast(&shape, self.position, Quat::IDENTITY, probe, &self.settings.filter) {
+                if ph.normal.y >= min_up_cos {
+                    hit_ground = true;
+                    ground_n = ph.normal;
+                    ground_b = ph.body;
+                }
+            }
+        }
+
+        self.grounded = hit_ground;
+        self.ground_normal = ground_n;
+        self.ground_body = ground_b;
+        self.velocity = vel;
+        if self.grounded && ground_b.is_valid() {
+            self.last_platform_pos = world.position(ground_b).unwrap_or(Vec3::ZERO);
+            self.last_platform_rot = world.rotation(ground_b).unwrap_or(Quat::IDENTITY);
+        }
+        self.result(stepped_up, in_water)
+    }
+
+    fn depenetrate(&mut self, world: &World, shape: &Shape) {
+        let mut overlaps = Vec::new();
+        let mut manifolds = Vec::new();
+        for _ in 0..4 {
+            world.overlap_shape(shape, self.position, Quat::IDENTITY, &self.settings.filter, &mut overlaps);
+            if overlaps.is_empty() {
+                break;
+            }
+            let mut moved = false;
+            for &bid in &overlaps {
+                let i = bid.index as usize;
+                let si = world.bodies.shape[i];
+                let Some(sb) = world.shape(si) else { continue };
+                manifolds.clear();
+                crate::collide::collide_shapes(
+                    shape, self.position, Quat::IDENTITY,
+                    sb, world.bodies.pos(i), world.bodies.rot(i),
+                    0.0, &mut manifolds,
+                );
+                for m in &manifolds {
+                    for cp in &m.points[..m.count] {
+                        if cp.separation < 0.0 {
+                            // `m.normal` points from character A toward obstacle B, so push opposite.
+                            self.position += m.normal * (cp.separation - 0.002);
+                            moved = true;
+                        }
+                    }
+                }
+            }
+            if !moved { break; }
+        }
+    }
+
+    fn result(&self, stepped_up: bool, in_water: bool) -> CharacterMoveResult {
+        CharacterMoveResult {
+            position: self.position,
+            velocity: self.velocity,
+            grounded: self.grounded,
+            ground_normal: self.ground_normal,
+            ground_body: self.ground_body,
+            crouching: self.crouching,
+            stepped_up,
+            in_water,
+        }
+    }
+}

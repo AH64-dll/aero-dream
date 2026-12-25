@@ -1,0 +1,398 @@
+//! Finds a GPU, opens it, and owns everything that belongs to it.
+use crate::frame::Frames;
+use crate::memory::Allocator;
+use crate::resources::Bindless;
+use crate::vk::{self, DeviceTable, InstanceTable};
+use crate::{check, Result};
+use std::ffi::{c_char, c_void, CString};
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Prefer {
+    /// A separate card, else whatever there is.
+    Fast,
+    /// The GPU inside the processor, else whatever there is.
+    Integrated,
+    /// The CPU driver, for tests.
+    Software,
+}
+
+pub struct Options {
+    pub prefer: Prefer,
+    /// Report wrong use of Vulkan. Needs the Khronos validation layer. `messages` counts what it says.
+    pub validate: bool,
+    /// Extensions that the window needs, from `Window::extensions`.
+    pub extensions: Vec<String>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self { prefer: Prefer::Fast, validate: false, extensions: Vec::new() }
+    }
+}
+
+pub struct Gpu {
+    pub(crate) instance: *mut c_void,
+    pub(crate) it: InstanceTable,
+    pub(crate) physical: *mut c_void,
+    pub(crate) device: *mut c_void,
+    pub(crate) dt: DeviceTable,
+    pub(crate) queue: *mut c_void,
+    pub(crate) family: u32,
+    pub(crate) memory: Allocator,
+    pub(crate) bindless: Bindless,
+    pub(crate) frames: Frames,
+    pub(crate) cache: u64,
+    messenger: u64,
+    pub name: String,
+    pub has_ray_query: bool,
+    /// Nanoseconds for one step of a GPU timestamp.
+    pub(crate) tick: f32,
+}
+
+// Every use goes through `&mut self` or only reads, and Vulkan allows that from any thread.
+unsafe impl Send for Gpu {}
+
+const REQUIRED: [&str; 1] = ["VK_EXT_mesh_shader"];
+const RAYS: [&str; 3] = ["VK_KHR_acceleration_structure", "VK_KHR_ray_query", "VK_KHR_deferred_host_operations"];
+const VALIDATION: &str = "VK_LAYER_KHRONOS_validation";
+
+static MESSAGES: AtomicUsize = AtomicUsize::new(0);
+
+extern "C" fn on_message(level: u32, _: u32, data: *const vk::DebugUtilsMessengerCallbackDataEXT, _: *const c_void) -> u32 {
+    if data.is_null() {
+        return 0;
+    }
+    // Sound because the layer passes a struct with a text that ends in 0.
+    let text = unsafe { text((*data).message) };
+    if level >= vk::DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT {
+        MESSAGES.fetch_add(1, Ordering::Relaxed);
+        eprintln!("vulkan: {text}");
+    }
+    0
+}
+
+/// # Safety
+/// `at` is null or points to bytes that end in 0.
+pub(crate) unsafe fn text(at: *const c_char) -> String {
+    let mut bytes = Vec::new();
+    let mut at = at as *const u8;
+    if !at.is_null() {
+        while unsafe { *at } != 0 {
+            bytes.push(unsafe { *at });
+            at = unsafe { at.add(1) };
+        }
+    }
+    String::from_utf8_lossy(&bytes).to_string()
+}
+
+fn fixed(bytes: &[c_char]) -> String {
+    let bytes: Vec<u8> = bytes.iter().map(|b| *b as u8).take_while(|b| *b != 0).collect();
+    String::from_utf8_lossy(&bytes).to_string()
+}
+
+/// Texts for C, and an array of pointers to them.
+struct Names {
+    _texts: Vec<CString>,
+    pointers: Vec<*const c_char>,
+}
+
+impl Names {
+    fn new(all: &[String]) -> Result<Self> {
+        let mut texts = Vec::new();
+        for one in all {
+            texts.push(CString::new(one.as_str()).map_err(|_| format!("'{one}' has a zero byte"))?);
+        }
+        let pointers = texts.iter().map(|t| t.as_c_str().as_ptr()).collect();
+        Ok(Self { _texts: texts, pointers })
+    }
+}
+
+fn find_instance(instance: *mut c_void, name: &str) -> *const c_void {
+    match CString::new(name) {
+        Ok(name) => unsafe { vk::vkGetInstanceProcAddr(instance, name.as_c_str().as_ptr()) },
+        Err(_) => null(),
+    }
+}
+
+fn layers() -> Vec<String> {
+    let mut count = 0u32;
+    unsafe { vk::vkEnumerateInstanceLayerProperties(&mut count, null_mut()) };
+    let mut all = vec![vk::LayerProperties::default(); count as usize];
+    unsafe { vk::vkEnumerateInstanceLayerProperties(&mut count, all.as_mut_ptr()) };
+    all.iter().map(|l| fixed(&l.layer_name)).collect()
+}
+
+fn extensions(it: &InstanceTable, physical: *mut c_void) -> Vec<String> {
+    let mut count = 0u32;
+    (it.enumerate_device_extension_properties)(physical, null(), &mut count, null_mut());
+    let mut all = vec![vk::ExtensionProperties::default(); count as usize];
+    (it.enumerate_device_extension_properties)(physical, null(), &mut count, all.as_mut_ptr());
+    all.iter().map(|e| fixed(&e.extension_name)).collect()
+}
+
+struct Candidate {
+    physical: *mut c_void,
+    name: String,
+    family: u32,
+    rays: bool,
+    tick: f32,
+    score: i32,
+}
+
+fn consider(it: &InstanceTable, physical: *mut c_void, prefer: Prefer) -> std::result::Result<Candidate, String> {
+    let mut properties = vk::PhysicalDeviceProperties2::default();
+    (it.get_physical_device_properties2)(physical, &mut properties);
+    let p = &properties.properties;
+    let name = fixed(&p.device_name);
+    if p.api_version < (1 << 22 | 3 << 12) {
+        return Err(format!("{name} has no Vulkan 1.3"));
+    }
+    let has = extensions(it, physical);
+    if let Some(missing) = REQUIRED.iter().find(|r| !has.iter().any(|h| h == *r)) {
+        return Err(format!("{name} lacks {missing}"));
+    }
+    let mut count = 0u32;
+    (it.get_physical_device_queue_family_properties)(physical, &mut count, null_mut());
+    let mut families = vec![vk::QueueFamilyProperties::default(); count as usize];
+    (it.get_physical_device_queue_family_properties)(physical, &mut count, families.as_mut_ptr());
+    let both = vk::QUEUE_GRAPHICS_BIT | vk::QUEUE_COMPUTE_BIT;
+    let family = families.iter().position(|f| f.queue_flags & both == both && f.timestamp_valid_bits > 0);
+    let family = family.ok_or_else(|| format!("{name} has no queue for graphics and compute"))? as u32;
+    let kind = match p.device_type {
+        vk::PHYSICAL_DEVICE_TYPE_DISCRETE_GPU => Prefer::Fast,
+        vk::PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU => Prefer::Integrated,
+        _ => Prefer::Software,
+    };
+    let score = if kind == prefer { 10 } else { 0 }
+        + match kind {
+            Prefer::Fast => 3,
+            Prefer::Integrated => 2,
+            Prefer::Software => 1,
+        };
+    let rays = RAYS.iter().all(|r| has.iter().any(|h| h == r));
+    Ok(Candidate { physical, name, family, rays, tick: p.limits.timestamp_period, score })
+}
+
+impl Gpu {
+    pub fn new(options: &Options) -> Result<Self> {
+        let app = vk::ApplicationInfo { api_version: 1 << 22 | 3 << 12, ..Default::default() };
+        let mut wanted = options.extensions.clone();
+        let mut layer = Vec::new();
+        if options.validate {
+            if !layers().iter().any(|l| l == VALIDATION) {
+                return Err("the Vulkan validation layer isn't installed (set VK_LAYER_PATH to its folder)".into());
+            }
+            layer.push(VALIDATION.to_string());
+            wanted.push("VK_EXT_debug_utils".into());
+        }
+        let (layer, wanted) = (Names::new(&layer)?, Names::new(&wanted)?);
+        let info = vk::InstanceCreateInfo {
+            application_info: &app,
+            enabled_layer_count: layer.pointers.len() as u32,
+            enabled_layer_names: layer.pointers.as_ptr(),
+            enabled_extension_count: wanted.pointers.len() as u32,
+            enabled_extension_names: wanted.pointers.as_ptr(),
+            ..Default::default()
+        };
+        let mut instance = null_mut();
+        check(unsafe { vk::vkCreateInstance(&info, null(), &mut instance) }, "starting Vulkan")?;
+        let it = InstanceTable::load(|name| find_instance(instance, name));
+        match Self::open(instance, it, options) {
+            Ok(gpu) => Ok(gpu),
+            Err(why) => {
+                (it.destroy_instance)(instance, null());
+                Err(why)
+            }
+        }
+    }
+
+    fn open(instance: *mut c_void, it: InstanceTable, options: &Options) -> Result<Self> {
+        let mut messenger = 0;
+        if options.validate {
+            let call = on_message as extern "C" fn(u32, u32, *const vk::DebugUtilsMessengerCallbackDataEXT, *const c_void) -> u32;
+            let info = vk::DebugUtilsMessengerCreateInfoEXT {
+                message_severity: vk::DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | vk::DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT,
+                message_type: vk::DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT,
+                // Sound because both are addresses.
+                user_callback: unsafe { std::mem::transmute(call) },
+                ..Default::default()
+            };
+            check((it.create_debug_utils_messenger_ext)(instance, &info, null(), &mut messenger), "listening to the layer")?;
+        }
+        let mut count = 0u32;
+        check((it.enumerate_physical_devices)(instance, &mut count, null_mut()), "listing GPUs")?;
+        let mut all = vec![null_mut(); count as usize];
+        check((it.enumerate_physical_devices)(instance, &mut count, all.as_mut_ptr()), "listing GPUs")?;
+        let mut best: Option<Candidate> = None;
+        let mut refused = Vec::new();
+        for physical in all {
+            match consider(&it, physical, options.prefer) {
+                Ok(one) if best.as_ref().map_or(true, |b| one.score > b.score) => best = Some(one),
+                Ok(_) => {}
+                Err(why) => refused.push(why),
+            }
+        }
+        let best = best.ok_or_else(|| format!("no usable GPU: {}", refused.join("; ")))?;
+        let device = create_device(&it, &best, !options.extensions.is_empty())?;
+        let dt = DeviceTable::load(|name| match CString::new(name) {
+            Ok(name) => (it.get_device_proc_addr)(device, name.as_c_str().as_ptr()),
+            Err(_) => null(),
+        });
+        let mut queue = null_mut();
+        (dt.get_device_queue)(device, best.family, 0, &mut queue);
+        let mut cache = 0;
+        let info = vk::PipelineCacheCreateInfo::default();
+        check((dt.create_pipeline_cache)(device, &info, null(), &mut cache), "making a pipeline cache")?;
+        let memory = Allocator::new(&it, best.physical);
+        let bindless = Bindless::new(&dt, device)?;
+        let frames = Frames::new(&dt, device, best.family)?;
+        let mut gpu = Self {
+            instance,
+            it,
+            physical: best.physical,
+            device,
+            dt,
+            queue,
+            family: best.family,
+            memory,
+            bindless,
+            frames,
+            cache,
+            messenger,
+            name: best.name,
+            has_ray_query: best.rays,
+            tick: best.tick,
+        };
+        gpu.start_frames()?;
+        Ok(gpu)
+    }
+
+    /// How many warnings and errors the validation layer has given in this process.
+    pub fn messages() -> usize {
+        MESSAGES.load(Ordering::Relaxed)
+    }
+
+    /// Waits until the GPU has nothing left to do.
+    pub fn wait(&self) -> Result<()> {
+        check((self.dt.device_wait_idle)(self.device), "waiting for the GPU")
+    }
+}
+
+fn create_device(it: &InstanceTable, best: &Candidate, window: bool) -> Result<*mut c_void> {
+    let mut names: Vec<String> = REQUIRED.iter().map(|s| s.to_string()).collect();
+    let has = extensions(it, best.physical);
+    if window {
+        names.push("VK_KHR_swapchain".into());
+    }
+    if let Some(missing) = names.iter().find(|n| !has.contains(n)) {
+        return Err(format!("{} lacks {missing}", best.name));
+    }
+    if best.rays {
+        names.extend(RAYS.iter().map(|s| s.to_string()));
+    }
+    let names = Names::new(&names)?;
+    let mut rays = vk::PhysicalDeviceRayQueryFeaturesKHR { ray_query: 1, ..Default::default() };
+    let mut structures = vk::PhysicalDeviceAccelerationStructureFeaturesKHR {
+        next: &mut rays as *mut _ as *mut c_void,
+        acceleration_structure: 1,
+        descriptor_binding_acceleration_structure_update_after_bind: 1,
+        ..Default::default()
+    };
+    let after = if best.rays { &mut structures as *mut _ as *mut c_void } else { null_mut() };
+    let mut mesh = vk::PhysicalDeviceMeshShaderFeaturesEXT { next: after, task_shader: 1, mesh_shader: 1, ..Default::default() };
+    let mut v13 = vk::PhysicalDeviceVulkan13Features {
+        next: &mut mesh as *mut _ as *mut c_void,
+        synchronization2: 1,
+        dynamic_rendering: 1,
+        maintenance4: 1,
+        subgroup_size_control: 1,
+        compute_full_subgroups: 1,
+        shader_demote_to_helper_invocation: 1,
+        ..Default::default()
+    };
+    let mut v12 = vk::PhysicalDeviceVulkan12Features {
+        next: &mut v13 as *mut _ as *mut c_void,
+        draw_indirect_count: 1,
+        storage_buffer8_bit_access: 1,
+        shader_int8: 1,
+        shader_float16: 1,
+        descriptor_indexing: 1,
+        shader_sampled_image_array_non_uniform_indexing: 1,
+        shader_storage_image_array_non_uniform_indexing: 1,
+        descriptor_binding_sampled_image_update_after_bind: 1,
+        descriptor_binding_storage_image_update_after_bind: 1,
+        descriptor_binding_update_unused_while_pending: 1,
+        descriptor_binding_partially_bound: 1,
+        runtime_descriptor_array: 1,
+        sampler_filter_minmax: 1,
+        scalar_block_layout: 1,
+        host_query_reset: 1,
+        timeline_semaphore: 1,
+        buffer_device_address: 1,
+        vulkan_memory_model: 1,
+        vulkan_memory_model_device_scope: 1,
+        ..Default::default()
+    };
+    let mut v11 = vk::PhysicalDeviceVulkan11Features {
+        next: &mut v12 as *mut _ as *mut c_void,
+        storage_buffer16_bit_access: 1,
+        shader_draw_parameters: 1,
+        ..Default::default()
+    };
+    let features = vk::PhysicalDeviceFeatures2 {
+        next: &mut v11 as *mut _ as *mut c_void,
+        features: vk::PhysicalDeviceFeatures {
+            image_cube_array: 1,
+            independent_blend: 1,
+            multi_draw_indirect: 1,
+            depth_clamp: 1,
+            depth_bias_clamp: 1,
+            fill_mode_non_solid: 1,
+            sampler_anisotropy: 1,
+            texture_compression_bc: 1,
+            fragment_stores_and_atomics: 1,
+            shader_image_gather_extended: 1,
+            shader_storage_image_read_without_format: 1,
+            shader_storage_image_write_without_format: 1,
+            shader_int64: 1,
+            shader_int16: 1,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let priority = 1.0f32;
+    let queue = vk::DeviceQueueCreateInfo {
+        queue_family_index: best.family,
+        queue_count: 1,
+        queue_priorities: &priority,
+        ..Default::default()
+    };
+    let info = vk::DeviceCreateInfo {
+        next: &features as *const _ as *const c_void,
+        queue_create_info_count: 1,
+        queue_create_infos: &queue,
+        enabled_extension_count: names.pointers.len() as u32,
+        enabled_extension_names: names.pointers.as_ptr(),
+        ..Default::default()
+    };
+    let mut device = null_mut();
+    check((it.create_device)(best.physical, &info, null(), &mut device), &format!("opening {}", best.name))?;
+    Ok(device)
+}
+
+impl Drop for Gpu {
+    fn drop(&mut self) {
+        let _ = self.wait();
+        self.stop_frames();
+        self.bindless.destroy(&self.dt, self.device);
+        (self.dt.destroy_pipeline_cache)(self.device, self.cache, null());
+        self.memory.destroy(&self.dt, self.device);
+        (self.dt.destroy_device)(self.device, null());
+        if self.messenger != 0 {
+            (self.it.destroy_debug_utils_messenger_ext)(self.instance, self.messenger, null());
+        }
+        (self.it.destroy_instance)(self.instance, null());
+    }
+}

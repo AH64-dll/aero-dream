@@ -1,0 +1,10 @@
+[package]
+name = "aero-window"
+version.workspace = true
+edition.workspace = true
+
+[package.metadata.aero]
+link = [":libSDL2-2.0.so.0"]
+
+[features]
+rattle = []

@@ -1,0 +1,7 @@
+[package]
+name = "aero-jobs"
+version.workspace = true
+edition.workspace = true
+
+[features]
+rattle = []

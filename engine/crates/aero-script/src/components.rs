@@ -1,0 +1,313 @@
+//! Components that the engine itself understands. Scripts use them like their own.
+use crate::component;
+use aero_math::{Quat, Vec2, Vec3, Vec4};
+use aero_world::{Entity, Text};
+
+component! {
+    /// Where it is, in its parent's space if it has a parent.
+    pub struct Place("place") {
+        /// Metres.
+        position: Vec3 = Vec3::ZERO;
+        rotation: Quat = Quat::IDENTITY;
+        scale: Vec3 = Vec3::ONE, -10000.0..=10000.0;
+        parent: Entity = Entity::NONE;
+    }
+
+    /// Something to see.
+    pub struct Model("model") {
+        /// An asset such as robot.glb, or a built-in shape: box, sphere, capsule, cylinder, cone, plane.
+        shape: Text = Text(0);
+        /// A material's name. Empty uses the model's own.
+        material: Text = Text(0);
+        /// Multiplies the material's colour. The last number is opacity.
+        tint: Vec4 = Vec4::ONE, 0.0..=1.0;
+        /// Light that it gives off, times its colour.
+        glow: f32 = 0.0, 0.0..=1000.0;
+        visible: u32 = 1, 0.0..=1.0;
+    }
+
+    /// A look for built-in shapes and for models that name it.
+    pub struct Material("material") {
+        color: Vec3 = Vec3::splat(0.8), 0.0..=1.0;
+        /// 0 is a mirror, 1 is chalk.
+        roughness: f32 = 0.6, 0.0..=1.0;
+        metal: f32 = 0.0, 0.0..=1.0;
+        /// Lets light through, as glass does.
+        clear: f32 = 0.0, 0.0..=1.0;
+        /// An image asset. Empty for none.
+        image: Text = Text(0);
+        /// How often the image repeats per metre.
+        repeat: Vec2 = Vec2::ONE, 0.001..=1000.0;
+    }
+
+    /// A lamp. The sun is the light of kind 2.
+    pub struct Light("light") {
+        /// 0 shines all around, 1 is a spot along -Z, 2 is a sun along -Z.
+        kind: u32 = 0, 0.0..=2.0;
+        color: Vec3 = Vec3::ONE, 0.0..=1.0;
+        /// Candela, or lux for a sun.
+        power: f32 = 100.0, 0.0..=200000.0;
+        /// Metres to where it ends.
+        reach: f32 = 10.0, 0.01..=1000.0;
+        /// Half the angle of a spot, in radians.
+        angle: f32 = 0.6, 0.01..=1.55;
+        /// The size of the lamp in metres. Larger gives softer shadows.
+        size: f32 = 0.05, 0.0..=10.0;
+        shadows: u32 = 1, 0.0..=1.0;
+    }
+
+    /// An eye. The one with the highest rank is what the screen shows.
+    pub struct Camera("camera") {
+        /// The whole vertical angle, in radians.
+        angle: f32 = 1.05, 0.05..=3.0;
+        near: f32 = 0.05, 0.001..=10.0;
+        /// Above 0 there is no perspective, and this many metres fit in the height. For 2D and 2.5D.
+        flat: f32 = 0.0, 0.0..=10000.0;
+        /// Stops of exposure, on top of the automatic one.
+        exposure: f32 = 0.0, -10.0..=10.0;
+        /// Metres to what is sharp. 0 keeps everything sharp.
+        focus: f32 = 0.0, 0.0..=10000.0;
+        rank: i32 = 0;
+    }
+
+    /// A solid thing that falls, collides and is pushed.
+    pub struct Body("body") {
+        /// 0 never moves, 1 is moved by scripts and pushes others, 2 obeys physics.
+        kind: u32 = 2, 0.0..=2.0;
+        /// 0 takes the model's bounds, 1 box, 2 sphere, 3 capsule, 4 cylinder, 5 the hull, 6 every triangle.
+        shape: u32 = 0, 0.0..=6.0;
+        /// Half sizes in metres. For round shapes X is the radius and Y half the height. 0 takes the model's.
+        half: Vec3 = Vec3::ZERO, 0.0..=1000.0;
+        velocity: Vec3 = Vec3::ZERO;
+        /// Radians per second about each axis.
+        spin: Vec3 = Vec3::ZERO;
+        /// Kilograms per cubic metre. Water has 1000.
+        density: f32 = 400.0, 0.1..=30000.0;
+        friction: f32 = 0.6, 0.0..=5.0;
+        bounce: f32 = 0.0, 0.0..=1.0;
+        /// Multiplies gravity.
+        gravity: f32 = 1.0, -10.0..=10.0;
+        /// Notices others but doesn't stop them.
+        sensor: u32 = 0, 0.0..=1.0;
+        /// 1 keeps it upright.
+        upright: u32 = 0, 0.0..=1.0;
+    }
+
+    /// Walks: slides along walls, climbs steps, stays on slopes. Needs a place, and no body.
+    pub struct Walker("walker") {
+        radius: f32 = 0.35, 0.05..=10.0;
+        height: f32 = 1.8, 0.1..=50.0;
+        /// The highest step it climbs, in metres.
+        step: f32 = 0.35, 0.0..=5.0;
+        /// The steepest slope it stands on, in radians.
+        slope: f32 = 0.87, 0.0..=1.5;
+        /// Where a script wants it to go, in metres per second. Y counts only if `flying`.
+        wish: Vec3 = Vec3::ZERO;
+        /// What it really does.
+        velocity: Vec3 = Vec3::ZERO;
+        /// Set it to leave the ground at this speed. The engine puts it back to 0.
+        jump: f32 = 0.0, 0.0..=100.0;
+        flying: u32 = 0, 0.0..=1.0;
+        /// The engine says 1 while it stands on something.
+        grounded: u32 = 0, 0.0..=1.0;
+    }
+
+    /// Plays animations of its model.
+    pub struct Animator("animator") {
+        /// The clip to play. Changing it blends over.
+        clip: Text = Text(0);
+        speed: f32 = 1.0, -10.0..=10.0;
+        /// Seconds to blend.
+        blend: f32 = 0.2, 0.0..=5.0;
+        looping: u32 = 1, 0.0..=1.0;
+        /// Seconds into the clip.
+        time: f32 = 0.0;
+        /// The engine says 1 when a clip that doesn't loop has ended.
+        ended: u32 = 0, 0.0..=1.0;
+    }
+
+    /// Makes a sound from its place.
+    pub struct Sound("sound") {
+        /// A sound asset or a built-in one such as step, impact, wind, rain, fire, engine, magic.
+        source: Text = Text(0);
+        volume: f32 = 1.0, 0.0..=4.0;
+        pitch: f32 = 1.0, 0.1..=8.0;
+        looping: u32 = 0, 0.0..=1.0;
+        /// Metres to where it can't be heard. 0 is everywhere, as for music.
+        reach: f32 = 30.0, 0.0..=10000.0;
+        /// Goes up to play it again.
+        play: u32 = 1;
+    }
+
+    /// Sends out particles.
+    pub struct Effect("effect") {
+        /// fire, smoke, sparks, explosion, dust, rain, snow, magic, splash, portal or leaves.
+        kind: Text = Text(0);
+        amount: f32 = 1.0, 0.0..=10.0;
+        size: f32 = 1.0, 0.01..=100.0;
+        color: Vec3 = Vec3::ONE, 0.0..=10.0;
+        on: u32 = 1, 0.0..=1.0;
+        /// Goes up for one burst.
+        burst: u32 = 0;
+    }
+
+    /// Words, in the world or on the screen.
+    pub struct Label("label") {
+        text: Text = Text(0);
+        /// Metres in the world, or parts of the screen's height.
+        size: f32 = 0.05, 0.001..=100.0;
+        color: Vec4 = Vec4::ONE, 0.0..=10.0;
+        /// 0 is in the world, 1 on the screen, where the place goes from 0,0 at the top left to 1,1.
+        screen: u32 = 0, 0.0..=1.0;
+        /// 0 starts at the place, 0.5 is centred on it, 1 ends there.
+        align: f32 = 0.5, 0.0..=1.0;
+    }
+
+    /// A flat picture, for 2D games and signs.
+    pub struct Sprite("sprite") {
+        image: Text = Text(0);
+        /// Metres.
+        size: Vec2 = Vec2::ONE, 0.0..=10000.0;
+        tint: Vec4 = Vec4::ONE, 0.0..=10.0;
+        /// Columns and rows of a sheet.
+        sheet: Vec2 = Vec2::ONE, 1.0..=256.0;
+        frame: u32 = 0;
+        /// Higher is in front, whatever the depth.
+        layer: i32 = 0;
+        /// 1 always turns to the camera.
+        facing: u32 = 0, 0.0..=1.0;
+    }
+
+    /// What the player holds down. One for each player, on the entity that they control.
+    pub struct Controls("controls") {
+        /// Right and forward, up to a length of 1.
+        walk: Vec2 = Vec2::ZERO, -1.0..=1.0;
+        /// Turning since the last tick, in radians: right and up.
+        look: Vec2 = Vec2::ZERO, -3.2..=3.2;
+        /// One bit for each action. See `Controls::JUMP` and the others.
+        held: u32 = 0;
+        /// Those that went down in this tick.
+        pressed: u32 = 0;
+        /// Those that went up in this tick.
+        released: u32 = 0;
+    }
+
+    /// Air, light from the sky, and gravity. Put one on an entity called `sky`.
+    pub struct Sky("sky") {
+        /// Hours, from 0 to 24. It turns the sun, unless a light of kind 2 exists.
+        hour: f32 = 15.0, 0.0..=24.0;
+        /// 0 is clear, 1 is covered.
+        clouds: f32 = 0.3, 0.0..=1.0;
+        /// Metres until fog hides half of the light. 0 is none.
+        fog: f32 = 0.0, 0.0..=100000.0;
+        fog_color: Vec3 = Vec3::new(0.6, 0.7, 0.8), 0.0..=1.0;
+        /// Multiplies the light of the sky.
+        light: f32 = 1.0, 0.0..=10.0;
+        wind: Vec3 = Vec3::new(2.0, 0.0, 0.5), -100.0..=100.0;
+        gravity: f32 = 9.81, -100.0..=100.0;
+    }
+
+    /// The last look of the picture.
+    pub struct Look("look") {
+        bloom: f32 = 0.15, 0.0..=2.0;
+        contrast: f32 = 1.0, 0.0..=3.0;
+        saturation: f32 = 1.0, 0.0..=3.0;
+        /// Warm above 0, cold below.
+        warmth: f32 = 0.0, -1.0..=1.0;
+        vignette: f32 = 0.15, 0.0..=1.0;
+        grain: f32 = 0.0, 0.0..=1.0;
+        motion_blur: f32 = 0.3, 0.0..=1.0;
+        /// 0 is black, 1 is the whole picture.
+        fade: f32 = 1.0, 0.0..=1.0;
+        /// Shakes the camera. It dies away by itself.
+        shake: f32 = 0.0, 0.0..=1.0;
+        /// Game time against real time.
+        pace: f32 = 1.0, 0.0..=4.0;
+    }
+}
+
+impl Place {
+    pub fn at(x: f32, y: f32, z: f32) -> Self {
+        Self { position: Vec3::new(x, y, z), ..Self::default() }
+    }
+    pub fn forward(&self) -> Vec3 {
+        self.rotation * -Vec3::Z
+    }
+    pub fn right(&self) -> Vec3 {
+        self.rotation * Vec3::X
+    }
+    pub fn affine(&self) -> aero_math::Affine {
+        aero_math::Affine { position: self.position, rotation: self.rotation, scale: self.scale }
+    }
+}
+
+impl Controls {
+    pub const JUMP: u32 = 1;
+    pub const ATTACK: u32 = 2;
+    pub const HEAVY: u32 = 4;
+    pub const BLOCK: u32 = 8;
+    pub const DASH: u32 = 16;
+    pub const USE: u32 = 32;
+    pub const CROUCH: u32 = 64;
+    pub const SPRINT: u32 = 128;
+    pub const RELOAD: u32 = 256;
+    pub const AIM: u32 = 512;
+    pub const NEXT: u32 = 1024;
+    pub const LAST: u32 = 2048;
+    pub const MENU: u32 = 4096;
+    pub const A: u32 = 8192;
+    pub const B: u32 = 16384;
+    pub const C: u32 = 32768;
+
+    /// Every action and its name, for settings and for agents.
+    pub const ACTIONS: [(&'static str, u32); 16] = [
+        ("jump", Self::JUMP),
+        ("attack", Self::ATTACK),
+        ("heavy", Self::HEAVY),
+        ("block", Self::BLOCK),
+        ("dash", Self::DASH),
+        ("use", Self::USE),
+        ("crouch", Self::CROUCH),
+        ("sprint", Self::SPRINT),
+        ("reload", Self::RELOAD),
+        ("aim", Self::AIM),
+        ("next", Self::NEXT),
+        ("last", Self::LAST),
+        ("menu", Self::MENU),
+        ("a", Self::A),
+        ("b", Self::B),
+        ("c", Self::C),
+    ];
+
+    pub fn holds(&self, action: u32) -> bool {
+        self.held & action != 0
+    }
+    pub fn presses(&self, action: u32) -> bool {
+        self.pressed & action != 0
+    }
+    pub fn releases(&self, action: u32) -> bool {
+        self.released & action != 0
+    }
+}
+
+/// All of the above, for the host to define first.
+pub fn engine_schemas() -> Vec<aero_world::Schema> {
+    use crate::Component;
+    vec![
+        Place::schema(),
+        Model::schema(),
+        Material::schema(),
+        Light::schema(),
+        Camera::schema(),
+        Body::schema(),
+        Walker::schema(),
+        Animator::schema(),
+        Sound::schema(),
+        Effect::schema(),
+        Label::schema(),
+        Sprite::schema(),
+        Controls::schema(),
+        Sky::schema(),
+        Look::schema(),
+    ]
+}
