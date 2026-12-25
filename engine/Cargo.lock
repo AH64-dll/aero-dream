@@ -42,7 +42,9 @@ dependencies = [
 name = "aero-fx"
 version = "0.1.0"
 dependencies = [
+ "aero-jobs",
  "aero-math",
+ "aero-shader",
 ]
 
 [[package]]
@@ -91,6 +93,14 @@ version = "0.1.0"
 dependencies = [
  "aero-jobs",
  "aero-math",
+]
+
+[[package]]
+name = "aero-script"
+version = "0.1.0"
+dependencies = [
+ "aero-math",
+ "aero-world",
 ]
 
 [[package]]

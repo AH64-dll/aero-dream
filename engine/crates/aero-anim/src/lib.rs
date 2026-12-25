@@ -12,6 +12,7 @@
 //! assert_eq!(pose.joint_count, 1);
 //! ```
 pub mod anim2d;
+pub mod author;
 pub mod blend;
 pub mod blend_space;
 pub mod clip;
@@ -21,10 +22,12 @@ pub mod graph;
 pub mod ik;
 pub mod inertial;
 pub mod motion_match;
+pub mod retarget;
 pub mod skeleton;
 pub mod timeline;
 
 pub use anim2d::{Skeleton2D, SkinVertex2D, SkinnedMesh2D, SpriteAnim, SpriteFrame, SpriteLoop, Transform2D};
+pub use author::{extract_additive_clip, extract_additive_pose, MorphCurve, MorphCurveSet, MorphKey};
 pub use blend::{
     blend_additive, blend_masked, blend_three, crossfade, evaluate_blended_batch, BlendJob3, BoneMask,
 };
@@ -39,12 +42,14 @@ pub use graph::{
 };
 pub use ik::{
     compute_active_ragdoll_targets, place_feet, solve_ccd, solve_fabrik, solve_hand_target,
-    solve_look_at, solve_two_bone_ik, LegChain, SphereCollider, SpringBoneChain,
+    solve_look_at, solve_two_bone_ik, CapsuleCollider, LegChain, PlaneCollider, SphereCollider,
+    SpringBoneChain,
 };
 pub use inertial::InertialBlender;
 pub use motion_match::{
     MatchResult, MotionDatabase, MotionFrame, MotionMatcher, TrajectoryPredictor, MAX_FEATURES,
 };
+pub use retarget::{JointPair, RetargetMap};
 pub use skeleton::{AnimError, JointDesc, Pose, Skeleton, MAX_JOINTS, MAX_MORPHS, NO_PARENT, pad8};
 pub use timeline::{
     Easing, LoopMode, PropValue, PropertyTrack, SubTimelineClip, Timeline, TimelineKey,
@@ -53,6 +58,8 @@ pub use timeline::{
 
 #[cfg(test)]
 mod tests_edge;
+#[cfg(test)]
+mod tests_hard;
 
 #[cfg(test)]
 mod tests {

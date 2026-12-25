@@ -303,6 +303,63 @@ impl SynthPatch {
         }
         out
     }
+
+    /// Creates a real-time pull stream rendering this patch directly inside `Mixer`.
+    pub fn stream(&self, sample_rate: f32) -> SynthStream {
+        let sr = sample_rate.max(8000.0);
+        let total = ((self.duration.max(0.01) * sr).ceil() as usize).min(sr as usize * 30);
+        let mut amp_env = self.amp_env;
+        amp_env.trigger();
+        SynthStream {
+            patch: self.clone(), sr, total, frame: 0, gate_off: ((total as f32) * 0.7).floor() as usize,
+            osc: Oscillator::default(), mod_osc: Oscillator::default(),
+            noise: NoiseGen::new(self.seed), env: amp_env, svf: Svf::default(),
+        }
+    }
+}
+
+/// Live `AudioStream` adapter allowing `SynthPatch` to play directly through `Mixer`.
+pub struct SynthStream {
+    patch: SynthPatch,
+    sr: f32,
+    total: usize,
+    frame: usize,
+    gate_off: usize,
+    osc: Oscillator,
+    mod_osc: Oscillator,
+    noise: NoiseGen,
+    env: Adsr,
+    svf: Svf,
+}
+
+impl crate::mixer_types::AudioStream for SynthStream {
+    fn pull(&mut self, out: &mut [f32]) -> usize {
+        let mut written = 0usize;
+        for slot in out.iter_mut() {
+            if self.frame >= self.total { break; }
+            if self.frame == self.gate_off { self.env.release_gate(); }
+            let t = self.frame as f32 / self.total.max(1) as f32;
+            let p = &self.patch;
+            let ratio = (p.end_freq.max(1.0) / p.base_freq.max(1.0)).max(1e-4);
+            let freq = p.base_freq * powf(ratio, t);
+            let m = if p.fm_index.abs() > 1e-4 {
+                self.mod_osc.next(Waveform::Sine, freq * p.fm_ratio, self.sr)
+                    * p.fm_index * (1.0 - t * 0.5)
+            } else { 0.0 };
+            let o = if p.osc_mix > 0.0 {
+                self.osc.next(p.wave, (freq + m * freq).max(1.0), self.sr) * p.osc_mix
+            } else { 0.0 };
+            let n = if p.noise_mix > 0.0 { self.noise.next(p.noise) * p.noise_mix } else { 0.0 };
+            let cut = p.cutoff_start + (p.cutoff_end - p.cutoff_start) * t;
+            let filt = self.svf.process(o + n, p.filter_mode, cut, p.resonance, self.sr);
+            *slot = (filt * self.env.next(self.sr) * p.gain).clamp(-1.0, 1.0);
+            self.frame += 1;
+            written += 1;
+        }
+        written
+    }
+
+    fn sample_rate(&self) -> f32 { self.sr }
 }
 
 /// Built-in procedural sound presets requiring no external asset files.

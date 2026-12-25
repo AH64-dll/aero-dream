@@ -67,6 +67,36 @@ fn main() {
         comp.build_fast_soa(60.0);
         clips.push(comp);
     }
+    // Report ratio on a realistic clip where half of joints are static (matching bind pose).
+    {
+        let mut tracks = Vec::new();
+        for j in 0..60 {
+            let mut times = Vec::with_capacity(61);
+            let mut pos = Vec::with_capacity(61);
+            let mut rot = Vec::with_capacity(61);
+            let moves = j < 30;
+            for f in 0..61 {
+                let t = f as f32 / 60.0;
+                times.push(t);
+                pos.push(skel.bind_local[j].position);
+                let a = if moves { sin(t * TAU + j as f32 * 0.2) * 0.3 } else { 0.0 };
+                rot.push(Quat::from_axis_angle(Vec3::Z, a));
+            }
+            tracks.push(JointTrack {
+                joint: j as u32,
+                translation: Vec3Track { times: times.clone(), values: pos },
+                rotation: QuatTrack { times, values: rot },
+                scale: Vec3Track { times: vec![], values: vec![] },
+            });
+        }
+        let half_raw = Clip::new("half_moving", 1.0, 60, 2, tracks, vec![], vec![], None).unwrap();
+        let half_comp = CompressedClip::compress(&half_raw, &skel, 2.0).unwrap();
+        println!(
+            "  half_moving: raw={} B comp={} B ratio={:.2}x max_skin_err={:.3} mm",
+            half_comp.stats.raw_bytes, half_comp.stats.compressed_bytes,
+            half_comp.stats.ratio, half_comp.stats.max_skin_error_mm
+        );
+    }
 
     let chars = 1000usize;
     let jobs: Vec<BlendJob3> = (0..chars)

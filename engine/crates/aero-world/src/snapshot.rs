@@ -130,6 +130,20 @@ impl World {
         hash
     }
 
+    /// Lists of fields as bytes, for a script module to tell the host what it needs.
+    pub fn save_schemas(all: &[Schema]) -> Vec<u8> {
+        let mut out = Vec::new();
+        put(&mut out, all.len() as u32);
+        all.iter().for_each(|s| save_schema(&mut out, s));
+        out
+    }
+
+    pub fn load_schemas(bytes: &[u8]) -> Result<Vec<Schema>> {
+        let mut r = Reader::new(bytes);
+        let count = r.count(12)?;
+        (0..count).map(|_| load_schema(&mut r, 0)).collect()
+    }
+
     /// Takes a saved world but keeps today's fields: old saves work after a game has changed.
     pub fn load_into(&self, bytes: &[u8]) -> Result<World> {
         let mut world = World::load(bytes)?;

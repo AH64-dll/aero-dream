@@ -9,16 +9,19 @@
 //! mixer.render(&mut out);
 //! assert!(out.iter().all(|s| s.is_finite()));
 //! ```
+pub mod bus_fx;
 pub mod dsp;
 pub mod effects;
 pub mod mixer;
 pub mod mixer_types;
+pub mod mixer_voice;
 pub mod music;
 pub mod reverb;
 pub mod ring;
 pub mod spatial;
 pub mod synth;
 
+pub use bus_fx::{BusFxInstance, BusFxSlot, BusMeter, EffectDesc, MAX_FX_PER_BUS};
 pub use dsp::{amp_to_db, db_to_amp, sanitize, Biquad, FftPlan, FilterKind, SincTable};
 pub use effects::{Chorus, Compressor, Distortion, DistortionMode, Ducker, Limiter, ParametricEq, StereoDelay};
 pub use mixer::Mixer;
@@ -33,10 +36,14 @@ pub use spatial::{
     blend_reverb_zones, compute_doppler, pan_gains, ChannelLayout, DistanceCurve, Listener,
     ReverbZone, SoundCone, SpatialResult, SphericalHrtf, MAX_CHANNELS,
 };
-pub use synth::{Adsr, NoiseGen, NoiseKind, Oscillator, Svf, SvfMode, SynthPatch, SynthPreset, Waveform};
+pub use synth::{
+    Adsr, NoiseGen, NoiseKind, Oscillator, Svf, SvfMode, SynthPatch, SynthPreset, SynthStream, Waveform,
+};
 
 #[cfg(test)]
 mod tests_edge;
+#[cfg(test)]
+mod tests_hard;
 
 #[cfg(test)]
 mod tests {

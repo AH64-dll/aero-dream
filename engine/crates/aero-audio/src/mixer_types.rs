@@ -1,4 +1,6 @@
 //! Public types, handles, sound buffers, and command messages for `aero-audio`.
+use crate::bus_fx::{BusFxInstance, BusMeter, EffectDesc};
+use crate::music::{MusicDirector, Quantize};
 use crate::ring::{SpscConsumer, SpscProducer};
 use crate::spatial::{DistanceCurve, Listener, SoundCone};
 use aero_math::{Quat, Vec3};
@@ -113,6 +115,7 @@ pub struct PlayParams {
     pub priority: u8,
     pub looping: bool,
     pub start_frame: usize,
+    pub hrtf: bool,
     pub spatial: Option<Voice3D>,
 }
 
@@ -120,7 +123,7 @@ impl Default for PlayParams {
     fn default() -> Self {
         Self {
             bus: 0, gain: 1.0, pitch: 1.0, pan: 0.0, priority: 128,
-            looping: false, start_frame: 0, spatial: None,
+            looping: false, start_frame: 0, hrtf: false, spatial: None,
         }
     }
 }
@@ -146,8 +149,16 @@ pub enum Command {
     SetPitch { id: VoiceId, pitch: f32 },
     SetPan { id: VoiceId, pan: f32 },
     SetSpatial { id: VoiceId, spatial: Voice3D },
+    SetHrtf { id: VoiceId, hrtf: bool },
     SetBusGain { bus: usize, gain: f32 },
     SetBusMute { bus: usize, muted: bool },
+    SetBusEffect { bus: usize, slot: usize, effect: Box<BusFxInstance> },
+    ClearBusEffect { bus: usize, slot: usize },
+    SetBusEffectBypass { bus: usize, slot: usize, bypassed: bool },
+    AttachMusic { bus: usize, music: Box<MusicDirector> },
+    MusicQueueCue { cue: usize, quantize: Quantize, fade_sec: f32 },
+    MusicIntensity(f32),
+    MusicQueueStinger { buffer: Arc<SoundBuffer>, quantize: Quantize, duck_gain: f32 },
     SetListener { listener: Listener },
 }
 
@@ -155,12 +166,16 @@ pub enum Command {
 pub enum Retired {
     Sound(Arc<SoundBuffer>),
     Stream(Box<dyn AudioStream>),
+    Effect(Box<BusFxInstance>),
+    Music(Box<MusicDirector>),
 }
 
 /// Control-thread endpoint owning the SPSC producer and garbage collector.
 pub struct MixerHandle {
     pub(crate) tx: SpscProducer<Command>,
     pub(crate) retired_rx: SpscConsumer<Retired>,
+    pub(crate) meters: Vec<BusMeter>,
+    pub(crate) block_size: usize,
     pub(crate) slot_gens: Vec<u32>,
     pub(crate) next_slot: usize,
     pub(crate) next_sound: usize,
@@ -168,6 +183,19 @@ pub struct MixerHandle {
 }
 
 impl MixerHandle {
+    /// Reads latest lock-free `(peak, rms)` meter levels for `bus`.
+    pub fn bus_meter(&self, bus: usize) -> (f32, f32) {
+        self.meters.get(bus).map_or((0.0, 0.0), |m| m.read())
+    }
+
+    /// Builds and sends a bus effect slot without allocating on the audio thread.
+    pub fn set_bus_effect(
+        &mut self, bus: usize, slot: usize, desc: &EffectDesc,
+    ) -> Result<(), AudioError> {
+        let fx = BusFxInstance::build(desc, self.sample_rate, self.block_size)
+            .ok_or_else(|| AudioError::new("invalid effect descriptor"))?;
+        self.send(Command::SetBusEffect { bus, slot, effect: Box::new(fx) })
+    }
     /// Frees retired sound buffers and streams off the audio thread.
     pub fn collect_garbage(&mut self) -> usize {
         let mut count = 0;

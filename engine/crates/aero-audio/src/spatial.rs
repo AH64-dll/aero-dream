@@ -347,6 +347,37 @@ impl SphericalHrtf {
         };
         (build_ear(delay_l, shadow_l), build_ear(delay_r, shadow_r))
     }
+
+    /// Writes a 32-tap stereo HRTF FIR pair directly into caller stack buffers (zero alloc).
+    pub fn generate_32(&self, azimuth: f32, elevation: f32, head_radius: f32, out_l: &mut [f32; 32], out_r: &mut [f32; 32]) {
+        let c = 343.0f32;
+        let sin_a = sin(azimuth) * cos(elevation);
+        let theta = aero_math::asin(sin_a.abs().clamp(0.0, 1.0));
+        let itd = (head_radius / c) * (theta + sin(theta)) * self.sample_rate;
+        let (delay_l, delay_r) = if sin_a >= 0.0 { (itd, 0.0) } else { (0.0, itd) };
+        let shadow_l = if sin_a >= 0.0 { 1.0 - 0.55 * sin_a.abs() } else { 1.0 };
+        let shadow_r = if sin_a < 0.0 { 1.0 - 0.55 * sin_a.abs() } else { 1.0 };
+        let center = 8.0f32;
+        let notch_delay = (2.0 + (1.0 - sin(elevation)) * 3.0).clamp(1.5, 6.0);
+        let fill = |ir: &mut [f32; 32], delay: f32, shadow: f32| {
+            let mut sum = 0.0f32;
+            for (n, slot) in ir.iter_mut().enumerate() {
+                let x = n as f32 - (center + delay);
+                let main = if x.abs() < 1e-5 { 1.0 } else { sin(PI * x) / (PI * x) };
+                let x2 = x - notch_delay;
+                let pinna = if x2.abs() < 1e-5 { 1.0 } else { sin(PI * x2) / (PI * x2) };
+                let win = 0.5 - 0.5 * cos(TAU * n as f32 / 31.0);
+                *slot = (main * shadow - pinna * 0.12 * (1.0 - shadow)) * win;
+                sum += *slot;
+            }
+            if sum.abs() > 1e-4 {
+                let inv = (shadow / sum).clamp(0.2, 2.0);
+                for slot in ir.iter_mut() { *slot *= inv; }
+            }
+        };
+        fill(out_l, delay_l, shadow_l);
+        fill(out_r, delay_r, shadow_r);
+    }
 }
 
 /// Spatial reverb send region with smooth inner-to-outer crossfade.

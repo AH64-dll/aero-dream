@@ -1,4 +1,4 @@
-//! Lossy clip compression bounded in millimetres at the skin, with 8-joint SoA batch sampling.
+//! Adaptive clip compression: zero-byte constants, linear tracks, variable bit depth, SoA batches.
 use crate::clip::{wrap_time, Clip, ClipEvent, JointTrack, QuatTrack, ScalarTrack, Vec3Track};
 use crate::compress_soa::UniformSoa;
 use crate::skeleton::{pad8, AnimError, Pose, Skeleton};
@@ -14,73 +14,73 @@ pub struct CompressionStats {
 }
 
 #[derive(Clone, Debug)]
-struct PackedVec3 {
-    min: Vec3,
-    extent: Vec3,
-    times: Vec<u16>,
-    keys: Vec<u16>,
+enum Vec3Mode {
+    Constant,
+    Linear { a: Vec3, b: Vec3 },
+    Keys { min: Vec3, extent: Vec3, bits: u8, times: Vec<u16>, data: Vec<u8> },
 }
 
-impl PackedVec3 {
+impl Vec3Mode {
+    fn is_constant(&self) -> bool { matches!(self, Self::Constant) }
     fn byte_size(&self) -> usize {
-        24 + self.times.len() * 2 + self.keys.len() * 2
-    }
-    fn is_constant(&self) -> bool {
-        self.times.is_empty()
-    }
-    fn decode(&self, idx: usize) -> Vec3 {
-        let b = idx * 3;
-        let s = 1.0 / 65535.0;
-        Vec3::new(
-            self.min.x + self.extent.x * (self.keys[b] as f32 * s),
-            self.min.y + self.extent.y * (self.keys[b + 1] as f32 * s),
-            self.min.z + self.extent.z * (self.keys[b + 2] as f32 * s),
-        )
-    }
-    fn sample(&self, t_norm: u16, frac: f32, t_f: f32) -> Vec3 {
-        if self.times.is_empty() {
-            return self.min;
+        match self {
+            Self::Constant => 0,
+            Self::Linear { .. } => 24,
+            Self::Keys { times, data, .. } => 25 + times.len() * 2 + data.len(),
         }
-        let (lo, hi, a) = search_u16(&self.times, t_norm, frac, t_f);
-        if lo == hi { self.decode(lo) } else { self.decode(lo).lerp(self.decode(hi), a) }
+    }
+    fn sample(&self, fallback: Vec3, t_norm: u16, frac: f32, t_f: f32, dur: f32) -> Vec3 {
+        match self {
+            Self::Constant => fallback,
+            Self::Linear { a, b } => {
+                let u = if dur > 1e-6 { (t_f / dur).clamp(0.0, 1.0) } else { 0.0 };
+                a.lerp(*b, u)
+            }
+            Self::Keys { min, extent, bits, times, data } => {
+                let (lo, hi, a) = search_u16(times, t_norm, frac, t_f);
+                let v0 = decode_vec3(data, lo, *bits, *min, *extent);
+                if lo == hi { v0 } else { v0.lerp(decode_vec3(data, hi, *bits, *min, *extent), a) }
+            }
+        }
     }
 }
 
 #[derive(Clone, Debug)]
-struct PackedQuat {
-    constant: Quat,
-    times: Vec<u16>,
-    keys: Vec<u64>,
+enum QuatMode {
+    Constant,
+    Linear { a: Quat, b: Quat },
+    Keys { bits: u8, times: Vec<u16>, data: Vec<u8> },
 }
 
-impl PackedQuat {
+impl QuatMode {
+    fn is_constant(&self) -> bool { matches!(self, Self::Constant) }
     fn byte_size(&self) -> usize {
-        if self.times.is_empty() { 16 } else { self.times.len() * 2 + self.keys.len() * 6 }
-    }
-    fn is_constant(&self) -> bool {
-        self.times.is_empty()
-    }
-    fn sample(&self, t_norm: u16, frac: f32, t_f: f32) -> Quat {
-        if self.times.is_empty() {
-            return self.constant;
+        match self {
+            Self::Constant => 0,
+            Self::Linear { .. } => 12,
+            Self::Keys { times, data, .. } => 1 + times.len() * 2 + data.len(),
         }
-        let (lo, hi, a) = search_u16(&self.times, t_norm, frac, t_f);
-        if lo == hi {
-            unpack_quat48(self.keys[lo])
-        } else {
-            unpack_quat48(self.keys[lo]).nlerp(unpack_quat48(self.keys[hi]), a)
+    }
+    fn sample(&self, fallback: Quat, t_norm: u16, frac: f32, t_f: f32, dur: f32) -> Quat {
+        match self {
+            Self::Constant => fallback,
+            Self::Linear { a, b } => {
+                let u = if dur > 1e-6 { (t_f / dur).clamp(0.0, 1.0) } else { 0.0 };
+                a.nlerp(*b, u)
+            }
+            Self::Keys { bits, times, data } => {
+                let (lo, hi, a) = search_u16(times, t_norm, frac, t_f);
+                let q0 = unpack_quat(data, lo, *bits);
+                if lo == hi { q0 } else { q0.nlerp(unpack_quat(data, hi, *bits), a) }
+            }
         }
     }
 }
 
 fn search_u16(times: &[u16], t_norm: u16, frac: f32, t_f: f32) -> (usize, usize, f32) {
     let n = times.len();
-    if n <= 1 || t_norm <= times[0] {
-        return (0, 0, 0.0);
-    }
-    if t_norm >= times[n - 1] {
-        return (n - 1, n - 1, 0.0);
-    }
+    if n <= 1 || t_norm <= times[0] { return (0, 0, 0.0); }
+    if t_norm >= times[n - 1] { return (n - 1, n - 1, 0.0); }
     let (mut lo, mut hi) = (0usize, n - 1);
     while hi - lo > 1 {
         let mid = (lo + hi) >> 1;
@@ -91,7 +91,51 @@ fn search_u16(times: &[u16], t_norm: u16, frac: f32, t_f: f32) -> (usize, usize,
     (lo, hi, if span > 1e-8 { ((t_f - t0) / span).clamp(0.0, 1.0) } else { 0.0 })
 }
 
-fn pack_quat48(q: Quat) -> u64 {
+fn encode_vec3(v: Vec3, min: Vec3, ext: Vec3, bits: u8, out: &mut Vec<u8>) {
+    let max_q = match bits { 8 => 255.0f32, 12 => 4095.0, _ => 65535.0 };
+    let q = |val: f32, lo: f32, e: f32| {
+        if e > 1e-9 { ((val - lo) / e * max_q).round().clamp(0.0, max_q) as u16 } else { 0 }
+    };
+    let (qx, qy, qz) = (q(v.x, min.x, ext.x), q(v.y, min.y, ext.y), q(v.z, min.z, ext.z));
+    match bits {
+        8 => { out.push(qx as u8); out.push(qy as u8); out.push(qz as u8); }
+        12 => {
+            // Pack three 12-bit channels into 5 bytes.
+            let packed = (qx as u64) | ((qy as u64) << 12) | ((qz as u64) << 24);
+            for s in 0..5 { out.push(((packed >> (s * 8)) & 0xff) as u8); }
+        }
+        _ => {
+            out.extend_from_slice(&qx.to_le_bytes());
+            out.extend_from_slice(&qy.to_le_bytes());
+            out.extend_from_slice(&qz.to_le_bytes());
+        }
+    }
+}
+
+fn decode_vec3(data: &[u8], idx: usize, bits: u8, min: Vec3, ext: Vec3) -> Vec3 {
+    let (qx, qy, qz, inv) = match bits {
+        8 => {
+            let b = idx * 3;
+            (data[b] as f32, data[b + 1] as f32, data[b + 2] as f32, 1.0 / 255.0)
+        }
+        12 => {
+            let b = idx * 5;
+            let mut p = 0u64;
+            for s in 0..5 { p |= (data[b + s] as u64) << (s * 8); }
+            ((p & 0xfff) as f32, ((p >> 12) & 0xfff) as f32, ((p >> 24) & 0xfff) as f32, 1.0 / 4095.0)
+        }
+        _ => {
+            let b = idx * 6;
+            let x = u16::from_le_bytes([data[b], data[b + 1]]) as f32;
+            let y = u16::from_le_bytes([data[b + 2], data[b + 3]]) as f32;
+            let z = u16::from_le_bytes([data[b + 4], data[b + 5]]) as f32;
+            (x, y, z, 1.0 / 65535.0)
+        }
+    };
+    Vec3::new(min.x + ext.x * qx * inv, min.y + ext.y * qy * inv, min.z + ext.z * qz * inv)
+}
+
+fn pack_quat(q: Quat, bits: u8, out: &mut Vec<u8>) {
     let q = q.normalize();
     let arr = [q.x, q.y, q.z, q.w];
     let mut max_i = 0usize;
@@ -99,34 +143,48 @@ fn pack_quat48(q: Quat) -> u64 {
         if arr[i].abs() > arr[max_i].abs() { max_i = i; }
     }
     let sign = if arr[max_i] < 0.0 { -1.0 } else { 1.0 };
-    let (mut bits, mut shift) = ((max_i as u64) << 45, 0u32);
+    // Even bucket counts keep exact 0.0 bias-free at the midpoint.
+    let (cbits, max_q, bytes) = match bits {
+        24 => (7u32, 126.0f32, 3usize),
+        32 => (10u32, 1022.0f32, 4usize),
+        _ => (15u32, 32766.0f32, 6usize),
+    };
+    let mut packed = (max_i as u64) << (cbits * 3);
+    let mut shift = 0u32;
     for (i, &c) in arr.iter().enumerate() {
         if i == max_i { continue; }
         let norm = ((c * sign) / std::f32::consts::FRAC_1_SQRT_2).clamp(-1.0, 1.0);
-        // Even range 0..=32766 lets exact 0.0 land on the center bucket 16383 with zero bias.
-        bits |= (((norm * 0.5 + 0.5) * 32766.0).round() as u64).min(32766) << shift;
-        shift += 15;
+        packed |= (((norm * 0.5 + 0.5) * max_q).round() as u64).min(max_q as u64) << shift;
+        shift += cbits;
     }
-    bits
+    for s in 0..bytes { out.push(((packed >> (s * 8)) & 0xff) as u8); }
 }
 
-fn unpack_quat48(bits: u64) -> Quat {
-    let max_i = ((bits >> 45) & 3) as usize;
+fn unpack_quat(data: &[u8], idx: usize, bits: u8) -> Quat {
+    let (cbits, max_q, bytes, mask) = match bits {
+        24 => (7u32, 126.0f32, 3usize, 0x7fu64),
+        32 => (10u32, 1022.0f32, 4usize, 0x3ffu64),
+        _ => (15u32, 32766.0f32, 6usize, 0x7fffu64),
+    };
+    let b = idx * bytes;
+    let mut packed = 0u64;
+    for s in 0..bytes { packed |= (data[b + s] as u64) << (s * 8); }
+    let max_i = ((packed >> (cbits * 3)) & 3) as usize;
     let (mut arr, mut sum_sq, mut shift) = ([0.0f32; 4], 0.0f32, 0u32);
     for (i, slot) in arr.iter_mut().enumerate() {
         if i == max_i { continue; }
-        let v = (((bits >> shift) & 0x7fff) as f32 * (2.0 / 32766.0) - 1.0)
+        let v = (((packed >> shift) & mask) as f32 * (2.0 / max_q) - 1.0)
             * std::f32::consts::FRAC_1_SQRT_2;
         *slot = v;
         sum_sq += v * v;
-        shift += 15;
+        shift += cbits;
     }
     arr[max_i] = (1.0 - sum_sq).max(0.0).sqrt();
     Quat::new(arr[0], arr[1], arr[2], arr[3])
 }
 
 #[derive(Clone, Debug)]
-struct PackedJoint { pos: PackedVec3, rot: PackedQuat, scale: PackedVec3 }
+struct PackedJoint { pos: Vec3Mode, rot: QuatMode, scale: Vec3Mode }
 
 #[derive(Clone, Debug)]
 struct PackedMorph { morph_index: usize, min: f32, extent: f32, times: Vec<u16>, keys: Vec<u16> }
@@ -143,7 +201,7 @@ impl PackedMorph {
     }
 }
 
-/// Compressed clip storing quantized reduced keys and an optional fast SoA batch cache.
+/// Compressed clip storing zero-byte constants, linear tracks, variable-bit keys, and SoA cache.
 #[derive(Clone, Debug)]
 pub struct CompressedClip {
     pub name: String,
@@ -154,14 +212,15 @@ pub struct CompressedClip {
     pub events: Vec<ClipEvent>,
     batch_animated: Vec<u8>,
     const_pose: Pose,
+    /// Only animated joints are stored; index lookup maps joint -> entry in `joints`.
     joints: Vec<PackedJoint>,
+    joint_lookup: Vec<u16>,
     morphs: Vec<PackedMorph>,
     pub stats: CompressionStats,
     fast_soa: Option<UniformSoa>,
 }
 
 fn quat_err(a: Quat, b: Quat) -> f32 {
-    // Chord length avoids the acos(1 - eps) precision collapse in f32 below ~1e-3 rad.
     let s = if a.dot(b) < 0.0 { -1.0 } else { 1.0 };
     let (dx, dy, dz) = (a.x - b.x * s, a.y - b.y * s, a.z - b.z * s);
     let dw = a.w - b.w * s;
@@ -169,13 +228,22 @@ fn quat_err(a: Quat, b: Quat) -> f32 {
     2.0 * aero_math::asin(half)
 }
 
-fn reduce_vec3(track: &Vec3Track, default: Vec3, duration: f32, tol_m: f32) -> PackedVec3 {
-    if track.values.is_empty() {
-        return PackedVec3 { min: default, extent: Vec3::ZERO, times: vec![], keys: vec![] };
-    }
+fn reduce_vec3(track: &Vec3Track, default: Vec3, duration: f32, tol_m: f32) -> (Vec3, Vec3Mode) {
+    if track.values.is_empty() { return (default, Vec3Mode::Constant); }
     let first = track.values[0];
     if track.values.len() == 1 || track.values.iter().all(|&v| (v - first).length() <= tol_m) {
-        return PackedVec3 { min: first, extent: Vec3::ZERO, times: vec![], keys: vec![] };
+        return (first, Vec3Mode::Constant);
+    }
+    let last = track.values[track.values.len() - 1];
+    if duration > 1e-6 {
+        let mut linear = true;
+        for i in 1..(track.values.len() - 1) {
+            let u = (track.times[i] / duration).clamp(0.0, 1.0);
+            if (track.values[i] - first.lerp(last, u)).length() > tol_m {
+                linear = false; break;
+            }
+        }
+        if linear { return (first, Vec3Mode::Linear { a: first, b: last }); }
     }
     let mut keep = vec![false; track.values.len()];
     keep[0] = true;
@@ -186,20 +254,23 @@ fn reduce_vec3(track: &Vec3Track, default: Vec3, duration: f32, tol_m: f32) -> P
         if k { min_v = min_v.min(track.values[i]); max_v = max_v.max(track.values[i]); }
     }
     let extent = (max_v - min_v).max(Vec3::ZERO);
-    let inv_dur = if duration > 0.0 { 65535.0 / duration } else { 0.0 };
-    let (mut times, mut keys) = (Vec::new(), Vec::new());
-    let q = |v: f32, lo: f32, ext: f32| {
-        if ext > 1e-9 { ((v - lo) / ext * 65535.0).round().clamp(0.0, 65535.0) as u16 } else { 0 }
+    let max_ext = extent.max_element();
+    // Choose fewest bits per component whose worst quantization step stays below tolerance / 2.
+    let bits = if max_ext / 255.0 <= tol_m * 0.5 {
+        8
+    } else if max_ext / 4095.0 <= tol_m * 0.5 {
+        12
+    } else {
+        16
     };
+    let inv_dur = if duration > 0.0 { 65535.0 / duration } else { 0.0 };
+    let (mut times, mut data) = (Vec::new(), Vec::new());
     for (i, &k) in keep.iter().enumerate() {
         if !k { continue; }
         times.push((track.times[i] * inv_dur).round().clamp(0.0, 65535.0) as u16);
-        let v = track.values[i];
-        keys.push(q(v.x, min_v.x, extent.x));
-        keys.push(q(v.y, min_v.y, extent.y));
-        keys.push(q(v.z, min_v.z, extent.z));
+        encode_vec3(track.values[i], min_v, extent, bits, &mut data);
     }
-    PackedVec3 { min: min_v, extent, times, keys }
+    (first, Vec3Mode::Keys { min: min_v, extent, bits, times, data })
 }
 
 fn rdp_vec3(times: &[f32], vals: &[Vec3], lo: usize, hi: usize, tol: f32, keep: &mut [bool]) {
@@ -217,27 +288,44 @@ fn rdp_vec3(times: &[f32], vals: &[Vec3], lo: usize, hi: usize, tol: f32, keep: 
     }
 }
 
-fn reduce_quat(track: &QuatTrack, default: Quat, duration: f32, tol_rad: f32) -> PackedQuat {
-    if track.values.is_empty() {
-        return PackedQuat { constant: default.normalize(), times: vec![], keys: vec![] };
-    }
+fn reduce_quat(track: &QuatTrack, default: Quat, duration: f32, tol_rad: f32) -> (Quat, QuatMode) {
+    if track.values.is_empty() { return (default.normalize(), QuatMode::Constant); }
     let first = track.values[0].normalize();
     if track.values.len() == 1 || track.values.iter().all(|&q| quat_err(first, q.normalize()) <= tol_rad) {
-        return PackedQuat { constant: first, times: vec![], keys: vec![] };
+        return (first, QuatMode::Constant);
+    }
+    let last = track.values[track.values.len() - 1].normalize();
+    if duration > 1e-6 {
+        let mut linear = true;
+        for i in 1..(track.values.len() - 1) {
+            let u = (track.times[i] / duration).clamp(0.0, 1.0);
+            if quat_err(track.values[i].normalize(), first.nlerp(last, u)) > tol_rad {
+                linear = false; break;
+            }
+        }
+        if linear { return (first, QuatMode::Linear { a: first, b: last }); }
     }
     let mut keep = vec![false; track.values.len()];
     keep[0] = true;
     keep[track.values.len() - 1] = true;
     rdp_quat(&track.times, &track.values, 0, track.values.len() - 1, tol_rad, &mut keep);
+    // Smallest-three quantization error is roughly 2 * sqrt(2) / max_q radians.
+    let bits = if 0.022 <= tol_rad {
+        24
+    } else if 0.0028 <= tol_rad {
+        32
+    } else {
+        48
+    };
     let inv_dur = if duration > 0.0 { 65535.0 / duration } else { 0.0 };
-    let (mut times, mut keys) = (Vec::new(), Vec::new());
+    let (mut times, mut data) = (Vec::new(), Vec::new());
     for (i, &k) in keep.iter().enumerate() {
         if k {
             times.push((track.times[i] * inv_dur).round().clamp(0.0, 65535.0) as u16);
-            keys.push(pack_quat48(track.values[i]));
+            pack_quat(track.values[i], bits, &mut data);
         }
     }
-    PackedQuat { constant: first, times, keys }
+    (first, QuatMode::Keys { bits, times, data })
 }
 
 fn rdp_quat(times: &[f32], vals: &[Quat], lo: usize, hi: usize, tol: f32, keep: &mut [bool]) {
@@ -295,10 +383,8 @@ impl CompressedClip {
             let err_mm = measure_skin_error_mm(clip, &built, skeleton);
             let (raw, comp) = (clip.raw_bytes().max(1), built.compressed_bytes().max(1));
             built.stats = CompressionStats {
-                raw_bytes: raw,
-                compressed_bytes: comp,
-                ratio: raw as f32 / comp as f32,
-                max_skin_error_mm: err_mm,
+                raw_bytes: raw, compressed_bytes: comp,
+                ratio: raw as f32 / comp as f32, max_skin_error_mm: err_mm,
             };
             if err_mm <= max_error_mm || scale < 1e-4 { return Ok(built); }
             scale *= (max_error_mm / err_mm.max(max_error_mm * 1.1)) * 0.5;
@@ -312,40 +398,29 @@ impl CompressedClip {
         let mut track_of: Vec<Option<&JointTrack>> = vec![None; n];
         for tr in &clip.tracks { track_of[tr.joint as usize] = Some(tr); }
         let mut const_pose = skeleton.rest_soa.clone();
-        let mut joints = Vec::with_capacity(n);
+        let mut joints = Vec::new();
+        let mut joint_lookup = vec![u16::MAX; n];
         let mut batch_animated = vec![0u8; pad8(n) / 8];
         for j in 0..n {
             let rest = skeleton.bind_local[j];
             let tol_rad = (tol_m / skeleton.joint_radii[j].max(0.1)).clamp(1e-5, 0.25);
-            let (pos, rot, scale) = if let Some(tr) = track_of[j] {
-                (
-                    reduce_vec3(&tr.translation, rest.position, clip.duration, tol_m),
-                    reduce_quat(&tr.rotation, rest.rotation, clip.duration, tol_rad),
-                    reduce_vec3(&tr.scale, rest.scale, clip.duration, tol_rad),
-                )
+            let (cpos, pos, crot, rot, cscl, scale) = if let Some(tr) = track_of[j] {
+                let (cp, pm) = reduce_vec3(&tr.translation, rest.position, clip.duration, tol_m);
+                let (cr, rm) = reduce_quat(&tr.rotation, rest.rotation, clip.duration, tol_rad);
+                let (cs, sm) = reduce_vec3(&tr.scale, rest.scale, clip.duration, tol_rad);
+                (cp, pm, cr, rm, cs, sm)
             } else {
-                (
-                    PackedVec3 { min: rest.position, extent: Vec3::ZERO, times: vec![], keys: vec![] },
-                    PackedQuat { constant: rest.rotation, times: vec![], keys: vec![] },
-                    PackedVec3 { min: rest.scale, extent: Vec3::ZERO, times: vec![], keys: vec![] },
-                )
+                (rest.position, Vec3Mode::Constant, rest.rotation, QuatMode::Constant, rest.scale, Vec3Mode::Constant)
             };
-            if pos.is_constant() {
-                (const_pose.px[j], const_pose.py[j], const_pose.pz[j]) = (pos.min.x, pos.min.y, pos.min.z);
-            }
-            if rot.is_constant() {
-                let q = rot.constant;
-                const_pose.rx[j] = q.x; const_pose.ry[j] = q.y;
-                const_pose.rz[j] = q.z; const_pose.rw[j] = q.w;
-            }
-            if scale.is_constant() {
-                let s = scale.min;
-                const_pose.sx[j] = s.x; const_pose.sy[j] = s.y; const_pose.sz[j] = s.z;
-            }
+            const_pose.px[j] = cpos.x; const_pose.py[j] = cpos.y; const_pose.pz[j] = cpos.z;
+            const_pose.rx[j] = crot.x; const_pose.ry[j] = crot.y;
+            const_pose.rz[j] = crot.z; const_pose.rw[j] = crot.w;
+            const_pose.sx[j] = cscl.x; const_pose.sy[j] = cscl.y; const_pose.sz[j] = cscl.z;
             if !pos.is_constant() || !rot.is_constant() || !scale.is_constant() {
                 batch_animated[j >> 3] |= 1u8 << (j & 7);
+                joint_lookup[j] = joints.len() as u16;
+                joints.push(PackedJoint { pos, rot, scale });
             }
-            joints.push(PackedJoint { pos, rot, scale });
         }
         let mut morphs = Vec::with_capacity(clip.morph_tracks.len());
         for (mi, tr) in &clip.morph_tracks {
@@ -356,7 +431,7 @@ impl CompressedClip {
         Self {
             name: clip.name.clone(), duration: clip.duration, joint_count: n,
             morph_count: clip.morph_count, root_joint: clip.root_joint, events: clip.events.clone(),
-            batch_animated, const_pose, joints, morphs,
+            batch_animated, const_pose, joints, joint_lookup, morphs,
             stats: CompressionStats { raw_bytes: 0, compressed_bytes: 0, ratio: 1.0, max_skin_error_mm: 0.0 },
             fast_soa: None,
         }
@@ -364,17 +439,15 @@ impl CompressedClip {
 
     pub fn compressed_bytes(&self) -> usize {
         let mut b = self.batch_animated.len();
-        for j in &self.joints { b += j.pos.byte_size() + j.rot.byte_size() + j.scale.byte_size(); }
+        for j in &self.joints { b += 2 + j.pos.byte_size() + j.rot.byte_size() + j.scale.byte_size(); }
         for m in &self.morphs { b += m.byte_size(); }
         b
     }
 
-    /// Builds a uniform-rate SoA table for fast 8-joint SIMD evaluation.
     pub fn build_fast_soa(&mut self, sample_rate_hz: f32) {
         self.fast_soa = Some(UniformSoa::from_compressed(self, sample_rate_hz));
     }
 
-    /// Samples into `out` in 8-joint SoA batches (uses the fast SoA cache when present).
     pub fn sample_into(&self, time: f32, looping: bool, out: &mut Pose) {
         if let Some(soa) = &self.fast_soa {
             soa.sample_into(self.duration, time, looping, out);
@@ -399,18 +472,26 @@ impl CompressedClip {
                 m &= m - 1;
                 let j = bi * 8 + bit;
                 if j >= n { break; }
-                let pj = &self.joints[j];
+                let idx = self.joint_lookup[j] as usize;
+                if idx >= self.joints.len() { continue; }
+                let pj = &self.joints[idx];
                 if !pj.pos.is_constant() {
-                    let p = pj.pos.sample(tn, frac, t);
-                    (out.px[j], out.py[j], out.pz[j]) = (p.x, p.y, p.z);
+                    let fb = Vec3::new(self.const_pose.px[j], self.const_pose.py[j], self.const_pose.pz[j]);
+                    let p = pj.pos.sample(fb, tn, frac, t, self.duration);
+                    out.px[j] = p.x; out.py[j] = p.y; out.pz[j] = p.z;
                 }
                 if !pj.rot.is_constant() {
-                    let q = pj.rot.sample(tn, frac, t);
-                    (out.rx[j], out.ry[j], out.rz[j], out.rw[j]) = (q.x, q.y, q.z, q.w);
+                    let fb = Quat::new(
+                        self.const_pose.rx[j], self.const_pose.ry[j],
+                        self.const_pose.rz[j], self.const_pose.rw[j],
+                    );
+                    let q = pj.rot.sample(fb, tn, frac, t, self.duration);
+                    out.rx[j] = q.x; out.ry[j] = q.y; out.rz[j] = q.z; out.rw[j] = q.w;
                 }
                 if !pj.scale.is_constant() {
-                    let s = pj.scale.sample(tn, frac, t);
-                    (out.sx[j], out.sy[j], out.sz[j]) = (s.x, s.y, s.z);
+                    let fb = Vec3::new(self.const_pose.sx[j], self.const_pose.sy[j], self.const_pose.sz[j]);
+                    let s = pj.scale.sample(fb, tn, frac, t, self.duration);
+                    out.sx[j] = s.x; out.sy[j] = s.y; out.sz[j] = s.z;
                 }
             }
         }

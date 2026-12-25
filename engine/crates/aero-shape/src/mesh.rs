@@ -1,0 +1,245 @@
+//! Procedural geometry mesh container, topology checks (Euler, manifold, volume), normals/tangents/UVs.
+use aero_math::{Affine, Vec2, Vec3, Vec4};
+use std::collections::BTreeMap;
+
+/// Indexed triangle mesh carrying positions, normals, tangents (`w` = handedness), and UVs.
+#[derive(Clone, Debug, Default)]
+pub struct ShapeMesh {
+    pub positions: Vec<Vec3>,
+    pub normals: Vec<Vec3>,
+    pub tangents: Vec<Vec4>,
+    pub uvs: Vec<Vec2>,
+    pub indices: Vec<u32>,
+}
+
+impl ShapeMesh {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn tri_count(&self) -> usize {
+        self.indices.len() / 3
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.indices.is_empty()
+    }
+
+    /// Appends `other` into `self`, offsetting indices.
+    pub fn merge(&mut self, other: &ShapeMesh) {
+        let base = self.positions.len() as u32;
+        self.positions.extend_from_slice(&other.positions);
+        self.normals.extend_from_slice(&other.normals);
+        self.tangents.extend_from_slice(&other.tangents);
+        self.uvs.extend_from_slice(&other.uvs);
+        for &i in &other.indices {
+            self.indices.push(base + i);
+        }
+    }
+
+    pub fn transform(&mut self, aff: &Affine) {
+        for p in &mut self.positions {
+            *p = aff.point(*p);
+        }
+        self.recompute_normals();
+        self.recompute_tangents();
+    }
+
+    /// Signed volume via tetrahedron summation (`> 0` for outward CCW winding).
+    pub fn signed_volume(&self) -> f64 {
+        let mut vol = 0.0f64;
+        let tris = self.indices.len() / 3;
+        for t in 0..tris {
+            let p0 = self.positions[self.indices[t * 3] as usize];
+            let p1 = self.positions[self.indices[t * 3 + 1] as usize];
+            let p2 = self.positions[self.indices[t * 3 + 2] as usize];
+            let (ax, ay, az) = (p0.x as f64, p0.y as f64, p0.z as f64);
+            let (bx, by, bz) = (p1.x as f64, p1.y as f64, p1.z as f64);
+            let (cx, cy, cz) = (p2.x as f64, p2.y as f64, p2.z as f64);
+            vol += (ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)) / 6.0;
+        }
+        vol
+    }
+
+    /// Quantized vertex map ignoring UV/normal seams for exact topological checks.
+    fn welded_indices(&self, eps: f32) -> (usize, Vec<u32>) {
+        let inv = 1.0 / eps.max(1e-6);
+        let mut map: BTreeMap<(i64, i64, i64), u32> = BTreeMap::new();
+        let mut remap = Vec::with_capacity(self.positions.len());
+        let mut next = 0u32;
+        for &p in &self.positions {
+            let key = (
+                (p.x * inv).round() as i64,
+                (p.y * inv).round() as i64,
+                (p.z * inv).round() as i64,
+            );
+            let id = *map.entry(key).or_insert_with(|| {
+                let c = next;
+                next += 1;
+                c
+            });
+            remap.push(id);
+        }
+        let idx = self.indices.iter().map(|&i| remap[i as usize]).collect();
+        (next as usize, idx)
+    }
+
+    /// Computes Euler characteristic `V - E + F` on position-welded closed topology.
+    pub fn euler_characteristic(&self) -> i32 {
+        let (v_count, idx) = self.welded_indices(1e-4);
+        let mut edges: BTreeMap<(u32, u32), u32> = BTreeMap::new();
+        let f_count = idx.len() / 3;
+        for t in 0..f_count {
+            let tri = [idx[t * 3], idx[t * 3 + 1], idx[t * 3 + 2]];
+            for k in 0..3 {
+                let (a, b) = (tri[k], tri[(k + 1) % 3]);
+                let key = if a < b { (a, b) } else { (b, a) };
+                *edges.entry(key).or_insert(0) += 1;
+            }
+        }
+        v_count as i32 - edges.len() as i32 + f_count as i32
+    }
+
+    /// Returns true iff every undirected edge is shared by exactly 2 oppositely oriented triangles.
+    pub fn is_closed_manifold(&self) -> bool {
+        if self.indices.is_empty() || self.indices.len() % 3 != 0 { return false; }
+        let (_, idx) = self.welded_indices(1e-4);
+        let mut directed: BTreeMap<(u32, u32), u32> = BTreeMap::new();
+        let tris = idx.len() / 3;
+        for t in 0..tris {
+            let tri = [idx[t * 3], idx[t * 3 + 1], idx[t * 3 + 2]];
+            if tri[0] == tri[1] || tri[1] == tri[2] || tri[2] == tri[0] { return false; }
+            for k in 0..3 {
+                let e = (tri[k], tri[(k + 1) % 3]);
+                *directed.entry(e).or_insert(0) += 1;
+            }
+        }
+        for (&(a, b), &count) in &directed {
+            if count != 1 { return false; }
+            if directed.get(&(b, a)).copied() != Some(1) { return false; }
+        }
+        true
+    }
+
+    /// Recomputes area-weighted vertex normals.
+    pub fn recompute_normals(&mut self) {
+        self.normals.clear();
+        self.normals.resize(self.positions.len(), Vec3::ZERO);
+        let tris = self.indices.len() / 3;
+        for t in 0..tris {
+            let (i0, i1, i2) = (
+                self.indices[t * 3] as usize,
+                self.indices[t * 3 + 1] as usize,
+                self.indices[t * 3 + 2] as usize,
+            );
+            let n = (self.positions[i1] - self.positions[i0]).cross(self.positions[i2] - self.positions[i0]);
+            self.normals[i0] += n;
+            self.normals[i1] += n;
+            self.normals[i2] += n;
+        }
+        for n in &mut self.normals {
+            *n = n.normalize_or(Vec3::Y);
+        }
+    }
+
+    /// Assigns real-world box-projected UVs (`uv_scale` metres per repeat).
+    pub fn apply_box_uvs(&mut self, metres_per_tile: f32) {
+        let inv = 1.0 / metres_per_tile.max(0.01);
+        self.uvs.clear();
+        self.uvs.resize(self.positions.len(), Vec2::ZERO);
+        let tris = self.indices.len() / 3;
+        for t in 0..tris {
+            let (i0, i1, i2) = (
+                self.indices[t * 3] as usize,
+                self.indices[t * 3 + 1] as usize,
+                self.indices[t * 3 + 2] as usize,
+            );
+            let fn_v = (self.positions[i1] - self.positions[i0])
+                .cross(self.positions[i2] - self.positions[i0])
+                .abs();
+            for i in [i0, i1, i2] {
+                let p = self.positions[i];
+                self.uvs[i] = if fn_v.x >= fn_v.y && fn_v.x >= fn_v.z {
+                    Vec2::new(p.z * inv, p.y * inv)
+                } else if fn_v.y >= fn_v.z {
+                    Vec2::new(p.x * inv, p.z * inv)
+                } else {
+                    Vec2::new(p.x * inv, p.y * inv)
+                };
+            }
+        }
+    }
+
+    /// Computes Gram-Schmidt orthogonalized vertex tangents with bitangent handedness in `w`.
+    pub fn recompute_tangents(&mut self) {
+        let n = self.positions.len();
+        if self.uvs.len() != n { self.apply_box_uvs(1.0); }
+        if self.normals.len() != n { self.recompute_normals(); }
+        let mut tan1 = vec![Vec3::ZERO; n];
+        let mut tan2 = vec![Vec3::ZERO; n];
+        let tris = self.indices.len() / 3;
+        for t in 0..tris {
+            let (i0, i1, i2) = (
+                self.indices[t * 3] as usize,
+                self.indices[t * 3 + 1] as usize,
+                self.indices[t * 3 + 2] as usize,
+            );
+            let (v0, v1, v2) = (self.positions[i0], self.positions[i1], self.positions[i2]);
+            let (w0, w1, w2) = (self.uvs[i0], self.uvs[i1], self.uvs[i2]);
+            let (e1, e2) = (v1 - v0, v2 - v0);
+            let (du1, dv1) = (w1.x - w0.x, w1.y - w0.y);
+            let (du2, dv2) = (w2.x - w0.x, w2.y - w0.y);
+            let denom = du1 * dv2 - du2 * dv1;
+            if denom.abs() < 1e-8 { continue; }
+            let r = 1.0 / denom;
+            let sdir = (e1 * dv2 - e2 * dv1) * r;
+            let tdir = (e2 * du1 - e1 * du2) * r;
+            for i in [i0, i1, i2] {
+                tan1[i] += sdir;
+                tan2[i] += tdir;
+            }
+        }
+        self.tangents.clear();
+        self.tangents.reserve(n);
+        for i in 0..n {
+            let nm = self.normals[i].normalize_or(Vec3::Y);
+            let t = (tan1[i] - nm * nm.dot(tan1[i])).normalize_or(nm.basis().0);
+            let w = if nm.cross(t).dot(tan2[i]) < 0.0 { -1.0 } else { 1.0 };
+            self.tangents.push(t.extend(w));
+        }
+    }
+
+    /// Welds duplicate vertices within `eps` and drops degenerate triangles.
+    pub fn weld(&self, eps: f32) -> ShapeMesh {
+        let inv = 1.0 / eps.max(1e-6);
+        let mut map: BTreeMap<(i64, i64, i64), u32> = BTreeMap::new();
+        let mut pos = Vec::new();
+        let mut remap = Vec::with_capacity(self.positions.len());
+        for &p in &self.positions {
+            let key = ((p.x * inv).round() as i64, (p.y * inv).round() as i64, (p.z * inv).round() as i64);
+            let id = *map.entry(key).or_insert_with(|| {
+                let c = pos.len() as u32;
+                pos.push(p);
+                c
+            });
+            remap.push(id);
+        }
+        let mut indices = Vec::with_capacity(self.indices.len());
+        let tris = self.indices.len() / 3;
+        for t in 0..tris {
+            let (a, b, c) = (
+                remap[self.indices[t * 3] as usize],
+                remap[self.indices[t * 3 + 1] as usize],
+                remap[self.indices[t * 3 + 2] as usize],
+            );
+            if a != b && b != c && c != a {
+                indices.extend_from_slice(&[a, b, c]);
+            }
+        }
+        let mut m = ShapeMesh { positions: pos, normals: Vec::new(), tangents: Vec::new(), uvs: Vec::new(), indices };
+        m.recompute_normals();
+        m.apply_box_uvs(1.0);
+        m.recompute_tangents();
+        m
+    }
+}

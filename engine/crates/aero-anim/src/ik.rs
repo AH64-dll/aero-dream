@@ -248,6 +248,21 @@ pub struct SphereCollider {
     pub radius: f32,
 }
 
+/// Capsule segment collider pushed against spring-bone particles.
+#[derive(Clone, Copy, Debug)]
+pub struct CapsuleCollider {
+    pub a: Vec3,
+    pub b: Vec3,
+    pub radius: f32,
+}
+
+/// Infinite half-space plane collider keeping spring-bone particles on the positive side.
+#[derive(Clone, Copy, Debug)]
+pub struct PlaneCollider {
+    pub point: Vec3,
+    pub normal: Vec3,
+}
+
 /// Verlet spring-bone chain simulating secondary motion on hair or tails.
 #[derive(Clone, Debug)]
 pub struct SpringBoneChain {
@@ -283,6 +298,22 @@ impl SpringBoneChain {
         colliders: &[SphereCollider],
         model_scratch: &mut [Affine],
     ) {
+        self.step_all(skeleton, pose, dt, wind, colliders, &[], &[], model_scratch);
+    }
+
+    /// Steps the chain against sphere, capsule, and plane colliders.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_all(
+        &mut self,
+        skeleton: &Skeleton,
+        pose: &mut Pose,
+        dt: f32,
+        wind: Vec3,
+        spheres: &[SphereCollider],
+        capsules: &[CapsuleCollider],
+        planes: &[PlaneCollider],
+        model_scratch: &mut [Affine],
+    ) {
         if self.joints.len() < 2 || !dt.is_finite() || dt <= 0.0 { return; }
         let dt_c = dt.min(0.05);
         skeleton.compute_model(pose, model_scratch);
@@ -295,14 +326,31 @@ impl SpringBoneChain {
             let target = model_scratch[self.joints[i]].position;
             let mut next = cur + vel + (self.gravity + wind) * (dt_c * dt_c);
             next = next.lerp(target, blend);
-            // Distance constraint preserves bone length.
             let dir = (next - self.positions[i - 1]).normalize_or(Vec3::Y);
             next = self.positions[i - 1] + dir * self.rest_lengths[i - 1];
-            for col in colliders {
+            for col in spheres {
                 let d = next - col.center;
                 let dist = d.length();
                 if dist < col.radius && dist > 1e-6 {
                     next = col.center + d * (col.radius / dist);
+                }
+            }
+            for cap in capsules {
+                let ab = cap.b - cap.a;
+                let l2 = ab.length_squared();
+                let t = if l2 > 1e-8 { ((next - cap.a).dot(ab) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                let closest = cap.a + ab * t;
+                let d = next - closest;
+                let dist = d.length();
+                if dist < cap.radius && dist > 1e-6 {
+                    next = closest + d * (cap.radius / dist);
+                }
+            }
+            for pl in planes {
+                let n = pl.normal.normalize_or(Vec3::Y);
+                let signed = (next - pl.point).dot(n);
+                if signed < 0.0 {
+                    next -= n * signed;
                 }
             }
             if !next.is_finite() { next = target; }

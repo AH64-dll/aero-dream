@@ -1,0 +1,170 @@
+//! Turns a struct into a component, and functions into systems.
+use aero_world::{Entity, Kind, Schema, Text, Value};
+use aero_math::{Quat, Vec2, Vec3, Vec4};
+use std::sync::atomic::AtomicU32;
+
+/// Made by `component!`. A row of the table is exactly one of these.
+///
+/// # Safety
+/// The struct is `repr(C)`, and its fields are those of the schema in the same order.
+pub unsafe trait Component: Copy + 'static {
+    const NAME: &'static str;
+    fn schema() -> Schema;
+    /// The host's table, plus one. 0 if it isn't known yet.
+    fn slot() -> &'static AtomicU32;
+    fn start() -> Self;
+}
+
+/// Types that a component's field can have.
+pub trait IsField: Copy {
+    const KIND: Kind;
+    fn value(self) -> Value;
+}
+
+macro_rules! fields {
+    ($($type:ty => $kind:ident;)*) => {
+        $(impl IsField for $type {
+            const KIND: Kind = Kind::$kind;
+            fn value(self) -> Value {
+                Value::$kind(self)
+            }
+        })*
+    };
+}
+
+fields! {
+    i32 => I32;
+    u32 => U32;
+    f32 => F32;
+    Vec2 => Vec2;
+    Vec3 => Vec3;
+    Vec4 => Vec4;
+    Quat => Quat;
+    Entity => Entity;
+    Text => Text;
+}
+
+/// Declares components.
+///
+/// `NAME: TYPE = DEFAULT, LEAST..=MOST;` for each field, where the range is optional. Types are `f32 i32 u32
+/// Vec2 Vec3 Vec4 Quat Entity Text`. For yes or no, use a `u32` with the range `0.0..=1.0`. Doc comments become
+/// the help that agents see.
+#[macro_export]
+macro_rules! component {
+    ($(
+        $(#[doc = $help:literal])*
+        pub struct $type:ident($name:literal) {
+            $(
+                $(#[doc = $field_help:literal])*
+                $field:ident: $kind:ty = $default:expr $(, $least:literal..=$most:literal)?;
+            )*
+        }
+    )*) => {
+        $(
+            $(#[doc = $help])*
+            #[repr(C)]
+            #[derive(Clone, Copy, PartialEq, Debug)]
+            pub struct $type {
+                $($(#[doc = $field_help])* pub $field: $kind,)*
+            }
+
+            impl Default for $type {
+                fn default() -> Self {
+                    Self { $($field: $default,)* }
+                }
+            }
+
+            unsafe impl $crate::Component for $type {
+                const NAME: &'static str = $name;
+
+                fn schema() -> $crate::Schema {
+                    let start = <$type as Default>::default();
+                    let _ = start;
+                    let fields = vec![$(
+                        $crate::Field::new(stringify!($field), <$kind as $crate::IsField>::KIND)
+                            .default(<$kind as $crate::IsField>::value(start.$field))
+                            $(.range($least, $most))?
+                            .help(concat!($($field_help,)* "").trim()),
+                    )*];
+                    match $crate::Schema::new($name, fields) {
+                        Ok(schema) => schema.help(concat!($($help,)* "").trim()),
+                        Err(why) => panic!("{}", why),
+                    }
+                }
+
+                fn slot() -> &'static $crate::parts::AtomicU32 {
+                    static SLOT: $crate::parts::AtomicU32 = $crate::parts::AtomicU32::new(0);
+                    &SLOT
+                }
+
+                fn start() -> Self {
+                    Self::default()
+                }
+            }
+        )*
+    };
+}
+
+/// Makes a crate a script module. `systems` run once per tick, in this order.
+///
+/// It defines `describe` and `run`, and exports them to C if the crate's feature `module` is on.
+#[macro_export]
+macro_rules! script {
+    (components: [$($component:ty),* $(,)?], systems: [$($system:ident),* $(,)?]) => {
+        /// The components, as bytes for `World::load_schemas`.
+        pub fn describe() -> Vec<u8> {
+            let all: Vec<$crate::Schema> = vec![$(<$component as $crate::Component>::schema(),)*];
+            $crate::parts::World::save_schemas(&all)
+        }
+
+        /// The systems' names, separated by spaces.
+        pub const SYSTEMS: &str = concat!($(stringify!($system), " ",)*);
+
+        /// Runs one system.
+        ///
+        /// # Safety
+        /// `call` is what this module was described to need.
+        pub unsafe extern "C" fn run(call: *const $crate::abi::Call) {
+            let call = unsafe { &*call };
+            let slots: Vec<&'static $crate::parts::AtomicU32> = vec![$(<$component as $crate::Component>::slot(),)*];
+            for (i, slot) in slots.iter().enumerate().take(call.table_count as usize) {
+                let table = unsafe { *call.tables.add(i) };
+                slot.store(table + 1, $crate::parts::Ordering::Relaxed);
+            }
+            let game = unsafe { $crate::Game::new(call) };
+            let all: Vec<fn(&$crate::Game)> = vec![$($system as fn(&$crate::Game),)*];
+            if let Some(system) = all.get(call.system as usize) {
+                system(&game);
+            }
+            game.finish();
+        }
+
+        #[cfg(feature = "module")]
+        mod exports {
+            #[cfg(feature = "rattle")]
+            #[global_allocator]
+            static HEAP: std::alloc::Heap = std::alloc::Heap;
+
+            /// 0 gives the version, 1 the length of the description, 2 of the names. `copy` fills them in.
+            #[unsafe(no_mangle)]
+            pub extern "C" fn aero_module_size(what: u32) -> usize {
+                match what {
+                    0 => $crate::abi::VERSION as usize,
+                    1 => super::describe().len(),
+                    _ => super::SYSTEMS.len(),
+                }
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn aero_module_copy(what: u32, to: *mut u8, size: usize) {
+                let bytes = if what == 1 { super::describe() } else { super::SYSTEMS.as_bytes().to_vec() };
+                unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), to, bytes.len().min(size)) };
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn aero_module_run(call: *const $crate::abi::Call) {
+                unsafe { super::run(call) }
+            }
+        }
+    };
+}
