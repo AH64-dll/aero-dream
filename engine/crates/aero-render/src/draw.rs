@@ -22,7 +22,16 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const COMPUTE: [&str; 24] = [
+const COMPUTE: [&str; 33] = [
+    "render/air_wall.comp",
+    "render/air_turns.comp",
+    "render/air_move.comp",
+    "render/air_press.comp",
+    "render/air_join.comp",
+    "render/air_carry.comp",
+    "render/air_lit.comp",
+    "render/air_seen.comp",
+    "render/air_over.comp",
     "render/bend.comp",
     "render/spheres.comp",
     "render/mirror.comp",
@@ -89,6 +98,7 @@ pub struct Renderer {
     letters: Letters,
     white: Image,
     effects: Effects,
+    airs: crate::air::Airs,
     has_effects: bool,
     /// The last frame's data, while its commands are recorded.
     frame: u64,
@@ -162,6 +172,7 @@ impl Renderer {
             }
         }
         self.effects.destroy(gpu);
+        self.airs.destroy(gpu);
         gpu.destroy_image(&self.letters.image);
         gpu.destroy_image(&self.white);
         self.rays.destroy(gpu);
@@ -186,7 +197,7 @@ impl Renderer {
         let white = gpu.image(&ImageDesc { width: 1, height: 1, ..Default::default() })?;
         gpu.now(|c| c.write_image(&white, 0, 0, &[255; 4]))?;
         let (letters, effects) = (Letters::new(gpu)?, Effects::new(gpu)?);
-        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), letters, white, effects, has_effects: false, library: Default::default(), waits: true, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), bends: Default::default(), poses: Default::default(), book, lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
+        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), letters, white, effects, airs: Default::default(), has_effects: false, library: Default::default(), waits: true, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), bends: Default::default(), poses: Default::default(), book, lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
     }
 
     /// Uploads what the scene shows and isn't there yet, or has changed.
@@ -423,7 +434,8 @@ impl Renderer {
         let hides = eye.camera.flat == 0.0;
         let mut views = vec![view(matrix, steady_before, eye.place.position, hides, eye.detail(size))];
         views.extend(squares.iter().map(|s| view(s.0, s.0, eye.place.position, false, 1.0 / s.2)));
-        let lights = scene.lights(part);
+        let mut lights = scene.lights(part);
+        lights.extend(self.library.air(|air| air.flashes(scene.seconds + (part as f64 - 1.0) * scene.dt as f64)));
         let rays = c.zone("ray structures", |c| self.rays.build(c))?;
         targets.probes.prepare(c);
         let cells = self.cells.fill(&lights, eye.place.position);
@@ -432,6 +444,7 @@ impl Renderer {
         let (this, last) = (targets.frames as usize % 2, 1 - targets.frames as usize % 2);
         let lamps = if rays != 0 { targets.lamps_calm[targets.frames as usize % 2].map(|i| i.texture) } else { [0; 2] };
 
+        let air = self.airs.step(c, &self.book, &self.library, scene, part, self.waits)?;
         let (fog_color, fog) = fog(&scene.sky);
         let [history, next] = if targets.frames % 2 == 0 { targets.steady } else { [targets.steady[1], targets.steady[0]] };
         let is_topped = !(scene.sprites.is_empty() && scene.words.is_empty() && self.tags.is_empty() && scene.effects.is_empty() && !self.has_effects);
@@ -506,6 +519,9 @@ impl Renderer {
             wanted: targets.probes.wanted.address,
             size_before: Vec2::new(targets.size_before[0] as f32, targets.size_before[1] as f32),
             traced: TracedImages { lamps: lamps[0], lamps_whole: lamps[1], gathered: if rays != 0 { targets.gathered[4][0].texture } else { 0 }, mirror: if rays != 0 { targets.mirror[1 + this].texture } else { 0 }, gathered_lean: targets.gathered[4][1].texture, sun_seen: if rays != 0 { targets.sun_seen[1 + this].texture } else { 0 }, ..Default::default() },
+            airs: air.list,
+            air_count: air.count,
+            pad: 0,
         };
         let frame = c.data(&[frame])?;
         self.frame = frame;
@@ -576,9 +592,23 @@ impl Renderer {
             c.zone("probes", |c| targets.probes.refresh(c, &pick, &trace, frame));
         }
         c.barrier(from, to);
+        if air.count > 0 {
+            self.airs.light(c, &self.book, frame, air)?;
+            c.barrier(from, to);
+        }
         let light = get("render/light.comp")?;
         c.zone("light", |c| c.dispatch(&light, &To { frame, to: [targets.light.storage, 0] }, small));
         c.barrier(from, to);
+        if air.count > 0 {
+            let (seen, over) = (get("render/air_seen.comp")?, get("render/air_over.comp")?);
+            c.zone("air seen", |c| {
+                let half = groups(targets.size.map(|n| n.div_ceil(2)));
+                c.dispatch(&seen, &[frame, air.list, air.count as u64 | (targets.air.storage as u64) << 32, air.noise as u64], half);
+                c.barrier(from, to);
+                c.dispatch(&over, &To { frame, to: [targets.air.texture, targets.light.storage] }, small);
+                c.barrier(from, to);
+            });
+        }
         let join = get("render/steady.comp")?;
         let also = if is_topped { targets.topped.storage } else { 0 };
         c.zone("steady", |c| c.dispatch(&join, &To { frame, to: [next.storage, also, targets.topped_depth.storage] }, full));
@@ -622,7 +652,7 @@ impl Renderer {
     /// Sprites, words and particles on top of the joined frames.
     fn draw_flat(&mut self, c: &mut Commands, targets: &Targets, scene: &Scene, eye: &Eye, part: f32, matrix: aero_math::Mat4) -> Result<()> {
         let sky = self.sky.texture;
-        let (effects, view) = c.zone("effects", |c| self.effects.step(c, targets, scene, eye, matrix, sky, part))?;
+        let (effects, view) = c.zone("effects", |c| self.effects.step(c, targets, scene, eye, matrix, sky, part, &self.airs))?;
         let mut images = Vec::with_capacity(scene.pictures.len());
         for name in &scene.pictures {
             let nothing = Loaded { texture: self.white.texture, size: [1, 1] };

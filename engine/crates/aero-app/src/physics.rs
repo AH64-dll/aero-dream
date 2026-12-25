@@ -1,11 +1,12 @@
 //! Bodies in 3D and 2D, and creatures that find their way and notice others.
 use aero_game::{Around, System};
 use aero_math::{Aabb, Vec4};
-use aero_mech::{Mechanics, MeshData, MeshSource, Pattern};
+use aero_mech::{SolidKind, SolidNear, Mechanics, MeshData, MeshSource, Pattern};
 use aero_mech2d::{is_flat_world, Mechanics2D};
 use aero_minds::Minds;
-use aero_render::{Library, Shape};
+use aero_render::{Library, Shape, Solid};
 use aero_script::abi::{RayAsk, RayHit};
+use aero_script::{row_of, rows, Place, Smoke};
 use aero_world::World;
 use std::collections::BTreeMap;
 
@@ -47,6 +48,7 @@ impl Physics {
         let shapes = Shapes { library: self.library.clone(), known: BTreeMap::new() };
         self.mechanics = Mechanics::with_meshes(Box::new(shapes));
         self.show_broken(false);
+        self.library.air(|air| air.clear());
     }
 
     /// Hands what is broken to the renderer.
@@ -62,6 +64,31 @@ impl Physics {
         }
         self.library.set_broken(self.mechanics.rubble().into_iter().map(|r| (r.entity, broken_name(r.pattern), r.cells)), follows);
     }
+
+    /// Tells the smoke what happened in this tick. Without physics it flows too, but through everything.
+    fn show_air(&self, world: &World, dt: f32) {
+        let (entities, all) = rows::<Smoke>(world);
+        let smokes: Vec<_> = entities.iter().zip(all).filter_map(|(i, s)| Some((world.entity(*i)?, *s, row_of::<Place>(world, *i)?.position))).collect();
+        let booms: &[_] = if self.is_on { &self.mechanics.booms } else { &[] };
+        self.library.air(|air| air.tick(&smokes, world.tick as f64 * dt as f64, booms.iter().copied(), |bounds| {
+            if !self.is_on {
+                return Default::default();
+            }
+            let (still, moving) = self.mechanics.solids_near(bounds);
+            (still.iter().map(solid).collect(), moving.iter().map(solid).collect())
+        }));
+    }
+}
+
+fn solid(s: &SolidNear) -> Solid {
+    let kind = match s.kind {
+        SolidKind::Box => 0,
+        SolidKind::Sphere => 1,
+        SolidKind::Capsule => 2,
+        SolidKind::Cylinder => 3,
+        SolidKind::Triangle => 4,
+    };
+    Solid { turn: s.turn, at: s.at, kind, half: s.half, pad: 0.0, velocity: s.velocity, pad2: 0.0, spin: s.spin, pad3: 0.0 }
 }
 
 fn broken_name(pattern: &Pattern) -> String {
@@ -96,6 +123,7 @@ impl System for Physics {
             self.mechanics.step(world, around.pool, around.dt);
             self.show_broken(true);
         }
+        self.show_air(world, around.dt);
     }
 
     fn save(&self) -> Vec<u8> {
@@ -110,6 +138,7 @@ impl System for Physics {
         self.is_on = !is_flat_world(world);
         self.mechanics.load(world, bytes)?;
         self.show_broken(false);
+        self.library.air(|air| air.clear());
         Ok(())
     }
 

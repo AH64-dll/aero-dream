@@ -135,6 +135,10 @@ pub struct FrameData {
     pub wanted: u64,
     pub traced: TracedImages,
     pub size_before: Vec2,
+    /// Boxes of smoke, near ones first.
+    pub airs: u64,
+    pub air_count: u32,
+    pub pad: u32,
 }
 
 /// Images that rays filled, by their numbers.

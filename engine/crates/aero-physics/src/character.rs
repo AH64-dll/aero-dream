@@ -233,6 +233,9 @@ impl CharacterController {
             let skin_t = (self.settings.skin / rem_len).min(hit.t);
             let move_t = (hit.t - skin_t).max(0.0);
             self.position += rem * move_t;
+            // One that stands exactly on something would find it again in every direction, and never move.
+            let gap = -(rem * (hit.t - move_t)).dot(hit.normal);
+            self.position += hit.normal * (CLEAR - gap).clamp(0.0, CLEAR);
 
             // Push dynamic bodies cleanly away along contact direction.
             if world.bodies.is_valid(hit.body)
@@ -265,7 +268,7 @@ impl CharacterController {
             let filt = &self.settings.filter;
             if let Some(sh) = world.shape_cast(&shape, self.position, Quat::IDENTITY, snap, filt) {
                 if sh.normal.y >= min_up_cos {
-                    self.position += snap * (sh.t - 0.002).max(0.0);
+                    self.position += snap * (sh.t - CLEAR / self.settings.ground_snap);
                     hit_ground = true;
                     ground_n = sh.normal;
                     ground_b = sh.body;
@@ -345,10 +348,31 @@ impl CharacterController {
     }
 }
 
+/// Metres that always stay between it and what it stands on or slides along.
+const CLEAR: f32 = 0.003;
+
 #[cfg(test)]
 mod big_floor {
     use super::*;
     use crate::*;
+
+    #[test]
+    fn walks_when_it_starts_exactly_on_the_floor() {
+        let mut world = World::new(WorldSettings::default());
+        let floor = world.add_shape(Shape::Box { half: Vec3::new(30.0, 0.5, 30.0) });
+        world.add_body(BodyDesc::static_body(floor, Vec3::new(0.0, -0.5, 0.0))).unwrap();
+        let settings = CharacterSettings::default();
+        let feet = settings.standing_half_height + settings.radius;
+        let mut man = CharacterController::new(settings, Vec3::new(0.0, feet, 0.0));
+        let mut heights = Vec::new();
+        for _ in 0..60 {
+            man.move_character(&mut world, Vec3::new(2.0, man.velocity.y - 9.81 / 60.0, 0.0), 1.0 / 60.0, None);
+            heights.push(man.position.y - feet);
+        }
+        assert!((man.position.x - 2.0).abs() < 0.03, "went {}", man.position.x);
+        let (low, high) = heights[5..].iter().fold((1.0f32, -1.0f32), |a, h| (a.0.min(*h), a.1.max(*h)));
+        assert!(high - low < 0.002 && low > -0.001 && high < 0.01, "from {low} to {high}");
+    }
 
     #[test]
     fn walks_on_floors_of_any_size() {

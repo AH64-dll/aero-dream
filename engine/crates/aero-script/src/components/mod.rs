@@ -342,6 +342,7 @@ pub fn engine_components() -> Vec<crate::parts::Needed> {
         Needed::of::<HitSweep>(),
         Needed::of::<Breakable>(),
         Needed::of::<Blast>(),
+        Needed::of::<Smoke>(),
         Needed::of::<FlatWorld>(),
         Needed::of::<OneWayPlatform>(),
         Needed::of::<TileMap2D>(),

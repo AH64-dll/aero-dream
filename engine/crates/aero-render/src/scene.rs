@@ -2,7 +2,7 @@
 use crate::camera::Eye;
 use crate::data::{LightData, MaterialData, GRID, THIN};
 use aero_math::{cos, sin, Affine, Vec3};
-use aero_script::{row_of, rows, Camera, Component, Effect, Label, Light, Look, Material, Model, Place, Sky, Sprite};
+use aero_script::{row_of, rows, Camera, Component, Effect, Smoke, Label, Light, Look, Material, Model, Place, Sky, Sprite};
 use aero_world::{Entity, World};
 use std::collections::BTreeMap;
 
@@ -63,6 +63,7 @@ impl EffectSeen {
 
 #[derive(Default)]
 pub struct Scene {
+    pub(crate) smokes: Vec<(Entity, Smoke)>,
     pub(crate) words: Vec<Words>,
     pub(crate) sprites: Vec<Picture2d>,
     /// Names of the images that sprites use. The first is none.
@@ -209,6 +210,7 @@ impl Scene {
         }
         self.collect_flat(world);
         self.collect_effects(world);
+        self.smokes = pairs(world);
         let with = |table: &str| world.table(table).is_ok_and(|t| !t.is_empty());
         self.sky = if with(Sky::NAME) { rows::<Sky>(world).1[0] } else { Sky::start() };
         self.look = if with(Look::NAME) { rows::<Look>(world).1[0] } else { Look::start() };

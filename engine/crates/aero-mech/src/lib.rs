@@ -26,12 +26,14 @@ mod place_cache;
 mod rubble;
 mod schema_map;
 mod shape_build;
+mod solids_near;
 mod snapshot;
 mod snapshot_extra;
 mod sync;
 mod walker;
 mod writeback;
 
+pub use solids_near::{SolidKind, SolidNear};
 pub use aero_physics::{Cut, Pattern, PatternKind};
 pub use components::{
     mech_schemas, Blast, Breakable, Car, Cloth, Door, HitSweep, JointLink, Lift, RagdollRig, Rope, Water,
@@ -194,6 +196,8 @@ pub struct Mechanics {
     /// By the index of their entity.
     pub(crate) rubble: BTreeMap<u32, rubble::Rubble>,
     pub(crate) blast_slots: Vec<rubble::BlastSlot>,
+    /// Where something exploded in the last tick, and how many kilograms.
+    pub booms: Vec<(Vec3, f32)>,
     pub(crate) patterns: Vec<std::sync::Arc<aero_physics::Pattern>>,
     pub(crate) last_breakable_ver: u64,
     /// Some have no body yet.
@@ -250,6 +254,7 @@ impl Mechanics {
             rope_slots: Vec::new(),
             rubble: BTreeMap::new(),
             blast_slots: Vec::new(),
+            booms: Vec::new(),
             patterns: Vec::new(),
             last_breakable_ver: u64::MAX,
             rubble_waits: false,

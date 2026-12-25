@@ -6,6 +6,7 @@ use crate::Result;
 use aero_assets::{cook_shape, AssetState, Assets, CookedModelData, Handle, LoadedAsset, PictureFile};
 use aero_cluster::Shape;
 use aero_jobs::Pool;
+use crate::air_plan::AirPlan;
 use aero_math::{Affine, Mat4, Quat, Vec2, Vec3};
 use aero_world::Entity;
 use std::cell::RefCell;
@@ -39,6 +40,7 @@ struct Inner {
     pictures: BTreeMap<String, [Option<Handle>; 3]>,
     pool: Option<Pool>,
     broken: BTreeMap<u32, Broken>,
+    air: AirPlan,
     /// Goes up when anything has changed.
     changes: u32,
 }
@@ -146,6 +148,11 @@ impl Library {
             let last = old.remove(&entity.index).filter(|o| follows && o.entity == entity && o.now.len() == now.len());
             (entity.index, Broken { entity, shape, before: last.map_or_else(|| now.clone(), |o| o.now), now })
         }).collect();
+    }
+
+    /// Where smoke is, and what happened to it since the last picture. Whoever knows what is solid tells it in each tick.
+    pub fn air<T>(&self, f: impl FnOnce(&mut AirPlan) -> T) -> T {
+        f(&mut self.0.borrow_mut().air)
     }
 
     pub(crate) fn broken_shapes(&self) -> Vec<String> {

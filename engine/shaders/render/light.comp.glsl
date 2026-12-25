@@ -2,8 +2,23 @@
 // All light that reaches the eye from each pixel's surface.
 #include "render/frame.glsl"
 #include "render/bsdf.glsl"
+#include "render/air.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(push_constant, scalar) uniform Push { Frame frame; uint to; } push;
+
+// How much sunlight gets through the smoke on its way to a point.
+float through_smoke(vec3 at, uvec2 pixel) {
+    Frame f = push.frame;
+    float sum = 0.0;
+    for (uint n = 0u; n < f.air_count; n++) {
+        Air a = Airs(f.airs).at[n];
+        float near, far;
+        if (!air_hit(a, at, f.sun, near, far)) continue;
+        float gap = (far - near) / 12.0, first = dither(pixel, f.number);
+        for (int i = 0; i < 12; i++) sum += air_thick(air_at(a, at + f.sun * (near + gap * (float(i) + first)))) * gap;
+    }
+    return exp(-sum);
+}
 
 vec3 sky_from(vec3 way, float level) {
     Frame f = push.frame;
@@ -127,6 +142,7 @@ void main() {
 #else
             float lit = sun_shadow(at, n, uvec2(pixel));
 #endif
+            if (f.air_count > 0u && lit > 0.0) lit *= through_smoke(at, uvec2(pixel));
             result += lit * surface(n, v, f.sun, matt, shine, rough) * f.sun_color * smoothstep(-0.05, 0.02, f.sun.y);
         }
         uvec2 near = lamps_near(f, at);

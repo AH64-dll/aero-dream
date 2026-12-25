@@ -1,5 +1,7 @@
 //! Draws the world. Clusters are culled on the GPU, a visibility buffer says which triangle owns each pixel, and
 //! compute shaders do the rest. `docs/ENGINE-PLAN.md` section 7 has the plan.
+mod air;
+mod air_plan;
 mod assets;
 mod bend;
 mod book;
@@ -20,6 +22,7 @@ mod sights;
 mod targets;
 mod textures;
 
+pub use air_plan::{AirPlan, Solid};
 pub use camera::Eye;
 pub use draw::Renderer;
 pub use flat::Tag;

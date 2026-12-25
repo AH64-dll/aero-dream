@@ -196,6 +196,38 @@ component! {
         loose: u32 = 0;
     }
 
+    /// A box of air in which smoke, dust and mist flow for real: walkers and bodies part it and drag it along, walls
+    /// hold it, blasts and wind drive it. An `effect` of kind smoke, dust or fire in the box feeds it. Blasts bring
+    /// their own if there is none. Smaller boxes show finer swirls.
+    pub struct Smoke("smoke") {
+        /// Half sizes in metres. The place is in the middle.
+        half: Vec3 = Vec3::new(4.0, 2.0, 4.0), 0.1..=500.0;
+        /// Of the smoke and mist.
+        color: Vec3 = Vec3::splat(0.75), 0.0..=1.0;
+        /// Mist that lies here from the start: 0.1 is haze, 3 hides a hand.
+        mist: f32 = 0.0, 0.0..=50.0;
+        /// Metres above the bottom of the box up to which the mist reaches. 0 fills the box.
+        height: f32 = 0.0, 0.0..=1000.0;
+        /// Seconds in which mist comes back to where something has pushed it away.
+        back: f32 = 8.0, 0.1..=1000.0;
+        /// Smoke that comes out of `from`, as thick as this.
+        flow: f32 = 0.0, 0.0..=100.0;
+        /// Where it comes out, from the middle of the box.
+        from: Vec3 = Vec3::ZERO;
+        /// The radius of what it comes out of.
+        width: f32 = 0.3, 0.01..=50.0;
+        /// How fast it comes out.
+        speed: Vec3 = Vec3::new(0.0, 0.5, 0.0);
+        /// How hot it is, so that it rises. Above 0.4 it burns.
+        heat: f32 = 0.1, 0.0..=2.0;
+        /// Seconds until smoke is thin.
+        lasts: f32 = 12.0, 0.1..=1000.0;
+        /// Dust that fast air and feet pick up from floors.
+        dusty: f32 = 0.0, 0.0..=10.0;
+        /// 0.1 to 4 times as many cells as usual.
+        detail: f32 = 1.0, 0.1..=4.0;
+    }
+
     /// An explosion. It throws bodies and walkers, breaks what is `breakable`, and pushes smoke and water away.
     pub struct Blast("blast") {
         /// Kilograms of explosive: a grenade has 0.2, a car bomb 100.

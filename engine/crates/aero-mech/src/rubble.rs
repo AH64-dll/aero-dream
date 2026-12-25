@@ -447,6 +447,7 @@ impl Mechanics {
             self.blast_slots.clear();
         }
         let blast_event = if fired.is_empty() { Text(0) } else { world.texts.put("blast") };
+        self.booms = fired.iter().map(|b| (b.at, b.power)).collect();
         if !fired.is_empty() {
             self.blast_rubble(&fired, pool, &mut broke);
         }

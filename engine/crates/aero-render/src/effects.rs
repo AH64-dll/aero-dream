@@ -39,7 +39,7 @@ impl Effects {
     }
 
     /// Moves the particles on to the scene's time. Gives those to draw, by their distance and their entity's index.
-    pub fn step(&mut self, c: &mut Commands, targets: &Targets, scene: &Scene, eye: &Eye, matrix: Mat4, sky: u32, part: f32) -> Result<(Vec<(f32, u32)>, FxView)> {
+    pub fn step(&mut self, c: &mut Commands, targets: &Targets, scene: &Scene, eye: &Eye, matrix: Mat4, sky: u32, part: f32, airs: &crate::air::Airs) -> Result<(Vec<(f32, u32)>, FxView)> {
         let now = scene.seconds + (part as f64 - 1.0) * scene.dt as f64;
         let is_past = now < self.time - 0.1;
         let passed = if is_past { 0.0 } else { (now - self.time).max(0.0) };
@@ -74,7 +74,8 @@ impl Effects {
             let Some(place) = scene.place(seen.entity, part) else { continue };
             // Weather is wherever the camera is.
             let at = if seen.is_weather() { eye.place.position + Vec3::Y * 6.0 } else { place.position };
-            if !self.ready(c, seen, now)? {
+            // There it is real smoke.
+            if airs.takes(&seen.kind, at) || !self.ready(c, seen, now)? {
                 continue;
             }
             let Some(live) = self.live.get_mut(&seen.entity.index) else { continue };

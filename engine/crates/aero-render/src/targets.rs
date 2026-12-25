@@ -19,6 +19,8 @@ pub struct Targets {
     pub glow: Image,
     pub dark: Image,
     pub light: Image,
+    /// Smoke in front of every second pixel.
+    pub air: Image,
     pub steady: [Image; 2],
     /// The joined frames with sprites and particles on top.
     pub topped: Image,
@@ -74,6 +76,7 @@ impl Targets {
             Ok::<_, String>([gpu.image(&desc)?, gpu.image(&desc)?])
         };
         let gathered = [two()?, two()?, two()?, two()?, two()?];
+        let air = gpu.image(&ImageDesc { width: size[0].div_ceil(2), height: size[1].div_ceil(2), format: Format::Rgba16f, ..Default::default() })?;
         let half = size.map(|n| n.div_ceil(2).next_power_of_two());
         let pyramid = gpu.image(&ImageDesc { width: half[0], height: half[1], mips: levels(half), format: Format::R32f, ..base })?;
         let [width, height] = output_size;
@@ -115,6 +118,7 @@ impl Targets {
             glow,
             dark,
             light,
+            air,
             steady,
             topped,
             topped_depth,
@@ -149,7 +153,7 @@ impl Targets {
         self.probes.destroy(gpu);
         for image in [
             self.visible, self.depth, self.pyramid, self.color, self.normal, self.motion, self.glow, self.dark,
-            self.light, a, b, self.topped, self.topped_depth, self.bloom, self.output,
+            self.light, self.air, a, b, self.topped, self.topped_depth, self.bloom, self.output,
         ] {
             gpu.destroy_image(&image);
         }
