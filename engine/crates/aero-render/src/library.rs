@@ -214,7 +214,7 @@ impl Library {
             *out = match (assets.file(h), assets.state(h)) {
                 (Some(file), _) => PictureFile::Ready(file.into()),
                 (None, Some(AssetState::Loading)) => PictureFile::Waiting,
-                (None, Some(AssetState::Ready)) => PictureFile::Broken("it isn't a picture".into()),
+                (None, Some(AssetState::Ready)) => PictureFile::Broken(format!("{name}: it isn't a picture")),
                 (None, _) => PictureFile::Broken(assets.error(h).map_or("it is gone".into(), |e| e.to_string())),
             };
         }

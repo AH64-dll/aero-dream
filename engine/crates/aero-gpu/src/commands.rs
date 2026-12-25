@@ -116,11 +116,15 @@ impl<'a> Commands<'a> {
 
     /// Room to write for this frame only.
     pub fn room(&mut self, bytes: u64) -> Result<Slice> {
-        self.gpu.arena(bytes.max(16))
+        // Its size is what was asked for. Else `copy` would write what lies behind it over the target's next words.
+        Ok(Slice { size: bytes, ..self.gpu.arena(bytes.max(16))? })
     }
 
     pub fn copy(&mut self, from: &Slice, to: &Buffer, at: u64) {
         assert!(at + from.size <= to.size, "a copy past the end of a GPU buffer");
+        if from.size == 0 {
+            return;
+        }
         let region = vk::BufferCopy { src_offset: from.offset, dst_offset: at, size: from.size };
         (self.dt().cmd_copy_buffer)(self.list, from.buffer, to.handle, 1, &region);
     }

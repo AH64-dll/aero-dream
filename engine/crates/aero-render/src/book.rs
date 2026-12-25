@@ -85,7 +85,7 @@ impl Book {
         let source = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let include = |file: &str, _: &str, _: bool| {
             // Only files of this folder.
-            if file.contains("..") || file.starts_with('/') {
+            if file.contains("..") || file.contains(['\\', ':']) || file.starts_with('/') {
                 return Err(format!("{file} is outside of the shaders"));
             }
             std::fs::read_to_string(self.folder.join(file)).map_err(|e| format!("{file}: {e}"))

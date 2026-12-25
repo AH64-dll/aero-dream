@@ -2,11 +2,11 @@
 //! and renders 7 upgraded effects at 5 moments x (day, night, bright sky).
 use aero_codec::{encode_png_rgba8, RgbaImage};
 use aero_fx::{
-    presets, slice_bounds, slice_of_dist, BeamDesc, FxView, GpuPoolFx, PoolParticle,
+    presets, slice_bounds, slice_of_dist, BeamDesc, CurveColor, CurveF32, FxView, GpuPoolFx, PoolParticle,
     RibbonDesc, RibbonPoint,
 };
 use aero_gpu::{Commands, Format, Gpu, Image, ImageDesc, Memory, Options, Pass, Prefer, Target};
-use aero_math::{Mat4, Vec3, Vec4};
+use aero_math::{Mat4, Quat, Vec3, Vec4};
 use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -23,8 +23,8 @@ fn cols(m: &Mat4) -> [[f32; 4]; 4] {
 
 fn make_view(pos: Vec3, target: Vec3, w: u32, h: u32, light_dir: Vec3, light_col: [f32; 3], amb: [f32; 3], gain: f32) -> FxView {
     let aspect = w as f32 / h as f32;
-    let view = Mat4::look_at(pos, target, Vec3::Y);
-    let proj = Mat4::perspective(0.78, aspect, 0.05, 200.0);
+    let view = Mat4::view(pos, Quat::look(target - pos, Vec3::Y));
+    let proj = Mat4::perspective(0.78, aspect, 0.05);
     let vp = proj * view;
     let fwd = (target - pos).normalize();
     let right = fwd.cross(Vec3::Y).normalize();
@@ -134,9 +134,9 @@ fn bench_pool(gpu: &mut Gpu) {
         if it >= 5 {
             let mut step_ms = 0.0f32;
             let mut draw_ms = 0.0f32;
-            for (name, ms) in gpu.times() {
-                if name == "pool200_step" { step_ms += ms; }
-                if name == "pool200_draw" { draw_ms += ms; }
+            for (name, ms) in &gpu.timings().zones {
+                if *name == "pool200_step" { step_ms += ms; }
+                if *name == "pool200_draw" { draw_ms += ms; }
             }
             if step_ms > 0.0 { times200.push((step_ms, draw_ms)); }
         }
@@ -144,7 +144,7 @@ fn bench_pool(gpu: &mut Gpu) {
     if !times200.is_empty() {
         times200.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mid = times200[times200.len() / 2];
-        println!("RTX 4050 — 200 emitters / 200k particles: step+sort={:.3} ms  draw(1 call)={:.3} ms  total={:.3} ms",
+        println!("200 emitters / 200k particles: step+sort={:.3} ms  draw(1 call)={:.3} ms  total={:.3} ms",
             mid.0, mid.1, mid.0 + mid.1);
     }
     pool200.destroy(gpu);
@@ -171,14 +171,14 @@ fn bench_pool(gpu: &mut Gpu) {
         c.submit().unwrap();
         let _ = t0;
         if it >= 5 {
-            for (name, ms) in gpu.times() {
-                if name == "pool1m_step" { times1m.push(ms); }
+            for (name, ms) in &gpu.timings().zones {
+                if *name == "pool1m_step" { times1m.push(*ms); }
             }
         }
     }
     if !times1m.is_empty() {
         times1m.sort_by(|a, b| a.total_cmp(b));
-        println!("RTX 4050 — 1M particles: step+sort median={:.3} ms (min={:.3} max={:.3})",
+        println!("1M particles: step+sort median={:.3} ms (min={:.3} max={:.3})",
             times1m[times1m.len() / 2], times1m[0], times1m[times1m.len() - 1]);
     }
     gpu.destroy_image(&img);
@@ -259,7 +259,12 @@ fn render_sheets(gpu: &mut Gpu) {
                                 width: 0.16,
                             }
                         }).collect();
-                        let rd = RibbonDesc::default();
+                        let rd = RibbonDesc {
+                            max_points: 18,
+                            min_distance: 0.02,
+                            width: CurveF32::linear(1.0, 0.1),
+                            color: CurveColor::linear(Vec4::new(0.3, 0.8, 1.0, 1.0), Vec4::new(0.8, 0.2, 1.0, 0.1)),
+                        };
                         pool.draw_ribbon(c, &pts, &rd, &view, sim_t)?;
                     } else {
                         pool.draw_all(c, &view)?;

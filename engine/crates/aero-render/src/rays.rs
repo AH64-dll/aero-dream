@@ -26,8 +26,8 @@ pub struct Rays {
 
 impl Rays {
     /// `number` is the one that shaders get back when they hit it.
-    /// `bent` has other vertices than the mesh, and says whether they are new. `is_holed` makes rays ask before they stop.
-    pub(crate) fn add(&mut self, mesh: &Mesh, bent: Option<(u64, bool)>, part: u32, entity: Entity, rows: Rows, number: u32, is_holed: bool) {
+    /// `bent` has other vertices than the mesh, and says whether they are new.
+    pub(crate) fn add(&mut self, mesh: &Mesh, bent: Option<(u64, bool)>, part: u32, entity: Entity, rows: Rows, number: u32) {
         let Some(structure) = mesh.structure else { return };
         let rows = rows.map(|r| r.to_array());
         // A thing without any size would make a matrix that can't be turned round.
@@ -46,8 +46,16 @@ impl Rays {
                 _ => self.bent.push((key, mesh.geometry(vertices), self.list.len())),
             }
         }
-        let flags = if is_holed { Instance::HOLED } else { Instance::FLAGS };
-        self.list.push(Instance { rows, number_mask: number & 0xff_ffff | 0xff00_0000, flags, structure: address });
+        let number_mask = number & 0xff_ffff | 0xff00_0000;
+        self.list.push(Instance { rows, number_mask, flags: Instance::FLAGS, structure: address });
+    }
+
+    /// Rays ask before they stop at those with holes. It gets the numbers given to `add`.
+    pub(crate) fn set_holes(&mut self, is_holed: impl Fn(usize) -> bool) {
+        for one in &mut self.list {
+            let has_holes = is_holed((one.number_mask & 0xff_ffff) as usize);
+            one.flags = if has_holes { Instance::HOLED } else { Instance::FLAGS };
+        }
     }
 
     /// Gives the address of the whole scene's structure, or 0 if this GPU can't trace rays.

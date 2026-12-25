@@ -78,6 +78,10 @@ pub(crate) fn sample_into(data: &CookedModelData, clip: &CookedClip, ch: &Cooked
     let vals = data.clip_vals().get(ch.vals_off as usize..(ch.vals_off + ch.val_bytes) as usize)?;
     let last = times.len().checked_sub(1)?;
     let at = if clip.duration > 1e-6 { (time / clip.duration).clamp(0.0, 1.0) * 65535.0 } else { 0.0 };
+    // Stored times are rounded, to a little later for some. A step belongs to its key's time already, so the asked
+    // time is rounded in just the same way.
+    let is_step = ch.interp == 1 && clip.duration > 1e-6;
+    let at = if is_step { (time * (65535.0 / clip.duration)).round().clamp(0.0, 65535.0) } else { at };
     // The last key that isn't later.
     let first = times.partition_point(|t| *t as f32 <= at).saturating_sub(1);
     let next = (first + 1).min(last);

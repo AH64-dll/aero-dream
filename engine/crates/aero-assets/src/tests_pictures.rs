@@ -86,3 +86,26 @@ fn clips_step_curve_and_drive_many_weights() {
     let q = cooked.sample_channel(0, 3, 0.5).unwrap();
     assert!((q.y - (0.25f32).sin()).abs() < 0.01, "{q:?}");
 }
+
+#[test]
+fn a_step_starts_at_its_key() {
+    let pool = aero_jobs::Pool::new(1);
+    // Half of 65535 isn't a whole number, and neither are most ticks.
+    let keys = [0.5, 1.0 / 60.0, 0.1, 0.7, 59.0 / 60.0];
+    let mut model = Model::default();
+    let node = Node { name: "n".into(), transform: Affine::IDENTITY, raw_matrix: None, children: vec![], mesh: None, skin: None, camera: None, light: None };
+    model.nodes.push(node);
+    let channel = |key: f32| AnimChannel {
+        target_node: 0,
+        path: AnimPath::Translation,
+        interp: AnimInterp::Step,
+        times: vec![0.0, key, 1.0],
+        values: AnimValues::Vec3(vec![Vec3::ZERO, Vec3::X, Vec3::X]),
+    };
+    model.animations.push(Animation { name: "steps".into(), channels: keys.map(channel).into() });
+    let cooked = cook_full_model(&model, &[], &[], &pool).unwrap();
+    for (i, key) in keys.into_iter().enumerate() {
+        assert_eq!(cooked.sample_channel(0, i, key).unwrap().x, 1.0, "at {key}");
+        assert_eq!(cooked.sample_channel(0, i, key - 1e-3).unwrap().x, 0.0, "before {key}");
+    }
+}

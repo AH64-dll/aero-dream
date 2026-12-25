@@ -425,8 +425,7 @@ impl Renderer {
                 total += clusters;
                 scene_entities.push(item.entity);
                 let size = [matrix.x, matrix.y, matrix.z].iter().map(|a| a.xyz().length()).fold(0.0, f32::max);
-                let is_holed = materials[material as usize].flags & (HOLES | THIN) != 0;
-                self.rays.add(&self.stocks[name].meshes[number as usize], bent, number, item.entity, now, instances.len() as u32, is_holed);
+                self.rays.add(&self.stocks[name].meshes[number as usize], bent, number, item.entity, now, instances.len() as u32);
                 instances.push(Instance { rows: now, before, mesh: mesh_number, material, entity: item.entity.index, size });
             }
         }
@@ -442,6 +441,8 @@ impl Renderer {
                 materials[*number as usize] = self.material(scene, *chosen, &name, *own);
             }
         }
+        // Only now, since a picture says whether it has holes when it is there.
+        self.rays.set_holes(|number| materials[instances[number].material as usize].flags & (HOLES | THIN) != 0);
         self.troubles.append(&mut self.textures.troubles);
         c.zone("bend", |c| self.bends.run(c, &self.book))?;
         let lists = self.lists.as_ref().ok_or("no lists")?;

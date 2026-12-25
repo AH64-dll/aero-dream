@@ -260,6 +260,8 @@ pub struct GpuPoolFx {
     next_gen: Vec<u32>,
     time: f32,
     frame_seed: u32,
+    /// Rows that the GPU still believes in.
+    removed: Vec<u32>,
 }
 
 impl GpuPoolFx {
@@ -340,6 +342,7 @@ impl GpuPoolFx {
             sorted, indirect_cmds, lights, slots,
             free_slots: (0..MAX_POOL_EMITTERS as u32).rev().collect(),
             next_gen: vec![1u32; MAX_POOL_EMITTERS],
+            removed: Vec::new(),
             time: 0.0,
             frame_seed: 1,
         })
@@ -364,7 +367,7 @@ impl GpuPoolFx {
         Ok(PoolEmitterHandle { slot, generation: gen })
     }
 
-    /// O(1) remove emitter row; existing particles from this row drain cleanly with zero stall.
+    /// Removes an emitter in constant time. Its particles are gone after the next step.
     pub fn remove_emitter(&mut self, h: PoolEmitterHandle) {
         let idx = h.slot as usize;
         let matches = self.slots.get(idx).and_then(|s| s.as_ref()).is_some_and(|s| s.gen == h.generation);
@@ -373,6 +376,7 @@ impl GpuPoolFx {
             self.next_gen[idx] = (self.next_gen[idx].wrapping_add(1)) & 0x3f;
             if self.next_gen[idx] == 0 { self.next_gen[idx] = 1; }
             self.free_slots.push(h.slot);
+            self.removed.push(h.slot);
         }
     }
 
@@ -413,6 +417,16 @@ impl GpuPoolFx {
         let mut jobs = Vec::new();
         let mut total_spawns = 0u32;
         let mut wrote_any = false;
+        const ROW: u64 = std::mem::size_of::<PoolRow>() as u64;
+        for slot in std::mem::take(&mut self.removed) {
+            // A new emitter in this place writes its own row below.
+            if self.slots[slot as usize].is_none() {
+                let nothing = cmd.room(ROW)?;
+                nothing.write(0, &[0u32; ROW as usize / 4]);
+                cmd.copy(&nothing, &self.rows_buf, slot as u64 * ROW);
+                wrote_any = true;
+            }
+        }
         for slot in 0..MAX_POOL_EMITTERS {
             let Some(st) = self.slots[slot].as_mut() else { continue };
             if st.dirty_row {
