@@ -5,6 +5,27 @@ version = 4
 [[package]]
 name = "aero"
 version = "0.1.0"
+dependencies = [
+ "aero-live",
+]
+
+[[package]]
+name = "aero-app"
+version = "0.1.0"
+dependencies = [
+ "aero-codec",
+ "aero-game",
+ "aero-gpu",
+ "aero-host",
+ "aero-jobs",
+ "aero-live",
+ "aero-math",
+ "aero-mech",
+ "aero-render",
+ "aero-script",
+ "aero-window",
+ "aero-world",
+]
 
 [[package]]
 name = "aero-codec"
@@ -93,6 +114,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aero-model"
+version = "0.1.0"
+dependencies = [
+ "aero-codec",
+ "aero-jobs",
+ "aero-math",
+]
+
+[[package]]
 name = "aero-nav"
 version = "0.1.0"
 dependencies = [
@@ -120,12 +150,21 @@ dependencies = [
 name = "aero-render"
 version = "0.1.0"
 dependencies = [
+ "aero-codec",
  "aero-gpu",
  "aero-live",
  "aero-math",
+ "aero-model",
  "aero-script",
  "aero-shader",
  "aero-world",
+]
+
+[[package]]
+name = "aero-run"
+version = "0.1.0"
+dependencies = [
+ "aero-app",
 ]
 
 [[package]]

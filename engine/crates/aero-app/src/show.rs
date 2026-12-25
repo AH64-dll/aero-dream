@@ -1,0 +1,169 @@
+use crate::{Result, Setup};
+use aero_codec::{encode_png, PngColor};
+use aero_game::{Game, Shot};
+use aero_gpu::{Gpu, Options, Swapchain};
+use aero_live::Seen;
+use aero_render::{Picture, Renderer, Scene, Sight, Sights, Targets};
+use aero_window::Window;
+use aero_world::World;
+
+/// Everything that makes pictures.
+pub struct Show {
+    // Dropped in this order: the window goes last.
+    renderer: Renderer,
+    pub scene: Scene,
+    targets: Targets,
+    sights: Sights,
+    screen: Option<Swapchain>,
+    pub gpu: Gpu,
+    pub window: Option<Window>,
+    scale: f32,
+    size: [u32; 2],
+    shots: u32,
+    reported: Option<String>,
+    retry: Option<std::time::Instant>,
+    /// The state of the world that `scene` has.
+    known: u64,
+}
+
+/// Agents rarely need more to know what is where, and it is drawn in a millisecond.
+const HIDDEN_WIDTH: u32 = 640;
+
+impl Show {
+    pub fn close(mut self) {
+        if let Some(screen) = self.screen {
+            screen.destroy(&self.gpu);
+        }
+        self.sights.destroy(&mut self.gpu);
+        self.targets.destroy(&mut self.gpu);
+        self.renderer.destroy(&mut self.gpu);
+    }
+
+    pub fn open(setup: &Setup) -> Result<Show> {
+        let [w, h] = setup.size;
+        let window = if setup.hidden { None } else { Some(Window::open(&setup.title, w, h)?) };
+        let extensions = window.as_ref().map_or(Ok(Vec::new()), |w| w.extensions())?;
+        let mut gpu = Gpu::new(&Options { prefer: setup.prefer, validate: setup.validate, extensions })?;
+        let screen = match &window {
+            Some(window) => {
+                let surface = window.surface(gpu.instance())?;
+                Some(gpu.swapchain(surface, window.pixels(), setup.vsync)?)
+            }
+            None => None,
+        };
+        let mut renderer = Renderer::new(&mut gpu, &setup.shaders)?;
+        renderer.assets = Some(setup.folder.clone());
+        let size = match &window {
+            Some(window) => window.pixels(),
+            None => [HIDDEN_WIDTH, (HIDDEN_WIDTH * h / w).max(64)],
+        };
+        let targets = Targets::new(&mut gpu, size, setup.scale)?;
+        Ok(Show {
+            renderer,
+            scene: Scene::new(),
+            targets,
+            sights: Sights::new(),
+            screen,
+            gpu,
+            window,
+            scale: setup.scale,
+            size,
+            shots: 0,
+            reported: None,
+            retry: None,
+            known: 0,
+        })
+    }
+
+    /// After a tick, or after an edit while time stands still.
+    pub fn update(&mut self, world: &World, dt: f32) {
+        let now = world.tables().iter().fold(world.tick, |sum, t| sum.wrapping_mul(31).wrapping_add(t.version));
+        if now != self.known {
+            self.known = now;
+            self.retry = None;
+            self.scene.update(world, dt);
+        }
+    }
+
+    pub fn resize(&mut self) -> Result<()> {
+        let Some(window) = &self.window else { return Ok(()) };
+        let size = window.pixels();
+        if size == self.size || size.contains(&0) {
+            return Ok(());
+        }
+        self.size = size;
+        if let Some(screen) = &mut self.screen {
+            screen.resize(size);
+        }
+        let new = Targets::new(&mut self.gpu, size, self.scale)?;
+        std::mem::replace(&mut self.targets, new).destroy(&mut self.gpu);
+        Ok(())
+    }
+
+    /// One picture on the screen. Gives what earlier ones showed.
+    pub fn draw(&mut self, world: &World, part: f32, seconds: f32, sync: bool) -> Result<Vec<Seen>> {
+        if self.retry.is_some_and(|t| t.elapsed().as_millis() < 500) {
+            return Ok(Vec::new());
+        }
+        let eye = self.scene.eye(None, part);
+        let mut c = self.gpu.begin()?;
+        let sights = if sync { Vec::new() } else { self.sights.hear() };
+        if let Err(e) = self.renderer.draw(&mut c, &mut self.targets, &self.scene, &eye, part, seconds) {
+            if self.renderer.asset_error.is_none() { return Err(e); }
+            self.retry = Some(std::time::Instant::now());
+            return Ok(Vec::new());
+        }
+        self.retry = None;
+        self.sights.ask(&mut c, &self.renderer, &self.targets, &self.scene, &eye)?;
+        match &mut self.screen {
+            Some(screen) => c.present(&self.targets.output, screen)?,
+            None => c.submit()?,
+        }
+        let sights = if sync { self.sights.latest(&self.gpu)? } else { sights };
+        Ok(sights.iter().filter_map(|s| seen(world, s)).collect())
+    }
+
+    /// Writes a picture to a file and says where it is.
+    pub fn shoot(&mut self, game: &Game, shot: &Shot, folder: &std::path::Path) -> Result<String> {
+        let from = if shot.from.is_empty() { None } else { Some(game.world.find(&shot.from)?) };
+        let height = (shot.width * self.size[1] / self.size[0]).clamp(64, 4096);
+        let eye = self.scene.eye(from, 1.0);
+        let picture = Picture::take(&mut self.gpu, &mut self.renderer, &self.scene, &eye, [shot.width, height])?;
+        let png = encode_png(picture.width, picture.height, PngColor::Rgba, &picture.pixels).map_err(|e| e.to_string())?;
+        // Old ones are written over, so that a long session doesn't fill the disk.
+        self.shots = self.shots % 64 + 1;
+        let path = folder.join(format!("shot-{}.png", self.shots));
+        std::fs::write(&path, png).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(format!("{} {}x{height}", path.display(), shot.width))
+    }
+
+    /// A line for the log if shaders have changed.
+    pub fn refresh(&mut self) -> Option<String> {
+        if self.reported != self.renderer.asset_error {
+            self.reported.clone_from(&self.renderer.asset_error);
+            if let Some(e) = &self.reported { return Some(format!("ERROR loading asset: {e}")); }
+        }
+        self.renderer.book.refresh(&mut self.gpu)
+    }
+
+    pub fn costs(&self) -> String {
+        let t = self.gpu.timings();
+        let zones: Vec<String> = t.zones.iter().filter(|z| z.1 >= 0.05).map(|z| format!("{} {:.2}", z.0, z.1)).collect();
+        let [w, h] = self.targets.size;
+        let things = self.scene.items.len();
+        format!("gpu {:.2} ms at {w}x{h}, {things} things, {} clusters: {}", t.total, self.renderer.clusters, zones.join(", "))
+    }
+}
+
+/// Only what has a name, and not the ground, which is always there.
+fn seen(world: &World, s: &Sight) -> Option<Seen> {
+    if !world.is_alive(s.entity) || world.get(s.entity, "controls", "held").is_ok() {
+        return None;
+    }
+    let name = world.name(s.entity);
+    let shape = aero_script::row_of::<aero_script::Model>(world, s.entity.index).map(|m| world.texts.get(m.shape));
+    if name.starts_with('#') || shape == Some("plane") {
+        return None;
+    }
+    Some(Seen { name, right: s.right, up: s.up, metres: s.metres, part: s.part })
+}

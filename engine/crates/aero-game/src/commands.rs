@@ -7,7 +7,7 @@ use aero_world::World;
 
 const COMMANDS: [(&str, bool, &str); 12] = [
     ("play", true, "play forward+sprint 2s, look left 30, face door 1s, jump, until see guard or hurt - acts as the player, then tells what is seen and heard"),
-    ("shot", true, "shot [CAMERA] [WIDTH] [names] - a picture, 512 wide"),
+    ("shot", true, "shot [CAMERA] [WIDTH] - a picture, 512 wide"),
     ("pace", false, "pace step|slow|real|0.5 - step: time waits for you. real: full speed"),
     ("step", false, "step [2s|10t] - lets time go on, for pace step"),
     ("save", false, "save NAME"),
@@ -99,7 +99,7 @@ impl Game {
             match word.parse::<u32>() {
                 Ok(width) if (64..=3840).contains(&width) => shot.width = width,
                 Ok(width) => return Err(format!("a picture is 64 to 3840 wide, not {width}")),
-                Err(_) if word == "names" => shot.names = true,
+                Err(_) if word == "names" => return Err("picture labels are unavailable".into()),
                 Err(_) => {
                     self.world.find(word)?;
                     shot.from = word.clone();
@@ -202,6 +202,7 @@ impl Game {
         let sum: f32 = all.iter().map(|c| c.1).sum();
         all.sort_by(|a, b| b.1.total_cmp(&a.1));
         let part = all.iter().take(15).map(|(name, cost)| format!("{name} {cost:.0}"));
-        format!("tick {sum:.0} us of {}: {}", 1_000_000 / TICKS_PER_SECOND, part.collect::<Vec<_>>().join(", "))
+        let tick = format!("tick {sum:.0} us of {}: {}", 1_000_000 / TICKS_PER_SECOND, part.collect::<Vec<_>>().join(", "));
+        if self.pictures.is_empty() { tick } else { format!("{tick}\n{}", self.pictures) }
     }
 }

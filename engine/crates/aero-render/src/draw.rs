@@ -8,6 +8,7 @@ use crate::shapes::make;
 use crate::{Result, Targets};
 use aero_gpu::{Buffer, Commands, Format, Gpu, Image, ImageDesc, Memory, Pass, Pipeline, Target};
 use aero_math::{Vec2, Vec4};
+use aero_world::Entity;
 use std::path::Path;
 
 const COMPUTE: [&str; 11] = [
@@ -35,6 +36,11 @@ struct Lists {
 
 pub struct Renderer {
     pub book: Book,
+    /// Base directory for static glTF models and PNG material maps.
+    pub assets: Option<std::path::PathBuf>,
+    maps: crate::assets::Maps,
+    /// Latest import failure, for the live log.
+    pub asset_error: Option<String>,
     meshes: Vec<Mesh>,
     /// The mesh for each of the scene's shapes. `None` if there is no such shape.
     known: Vec<Option<u32>>,
@@ -44,6 +50,10 @@ pub struct Renderer {
     shadows: Image,
     /// Clusters looked at in the last frame.
     pub clusters: u32,
+    /// Whose each instance of the last frame was.
+    pub drawn: Vec<Entity>,
+    /// The last frame's data, while its commands are recorded.
+    frame: u64,
 }
 
 #[repr(C)]
@@ -96,6 +106,22 @@ fn level_size(size: [u32; 2], level: u32) -> [u32; 2] {
 const COMPUTE_TO_COMPUTE: (u64, u64) = (Commands::COMPUTE, Commands::COMPUTE);
 
 impl Renderer {
+    /// Retires all device resources after the last frame using them.
+    pub fn destroy(self, gpu: &mut Gpu) {
+        self.book.destroy(gpu);
+        for (_, image) in self.maps.images { gpu.destroy_image(&image); }
+        for mesh in self.meshes {
+            mesh.destroy(gpu);
+        }
+        if let Some(lists) = self.lists {
+            for buffer in lists.drawn.iter().chain([&lists.later]) {
+                gpu.destroy_buffer(buffer);
+            }
+        }
+        gpu.destroy_image(&self.sky);
+        gpu.destroy_image(&self.shadows);
+    }
+
     pub fn new(gpu: &mut Gpu, shaders: &Path) -> Result<Renderer> {
         let drawings: [(&'static str, &[&'static str], &[Format]); 2] = [
             ("clusters", &["render/cluster.mesh", "render/cluster.frag"], &[Format::Rg32u]),
@@ -106,7 +132,7 @@ impl Renderer {
         let sky = gpu.image(&ImageDesc { width, height, mips: 7, format: Format::Rgba16f, ..Default::default() })?;
         let shadows =
             gpu.image(&ImageDesc { width: 4096, height: 4096, format: Format::Depth, target: true, ..Default::default() })?;
-        Ok(Renderer { book, meshes: Vec::new(), known: Vec::new(), names: Vec::new(), lists: None, sky, shadows, clusters: 0 })
+        Ok(Renderer { assets: None, maps: Default::default(), asset_error: None, book, meshes: Vec::new(), known: Vec::new(), names: Vec::new(), lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
     }
 
     /// Gives a name to triangles, for models that ask for it. It replaces an older one.
@@ -131,15 +157,30 @@ impl Renderer {
     }
 
     fn find_shapes(&mut self, c: &mut Commands, scene: &Scene) -> Result<()> {
-        for name in scene.shapes.iter().skip(self.known.len()) {
+        self.known.resize(scene.shapes.len(), None);
+        for item in &scene.items {
+            let index = item.shape as usize;
+            if self.known[index].is_some() { continue; }
+            let name = &scene.shapes[index];
             if !self.names.contains(name) {
-                if let Some(shape) = make(name) {
+                let shape = match &self.assets {
+                    Some(root) if name.ends_with(".glb") || name.ends_with(".gltf") =>
+                        match crate::assets::shape(root, name) {
+                            Ok(shape) => Some(shape),
+                            Err(e) => {
+                                self.asset_error = Some(e.clone());
+                                return Err(e);
+                            }
+                        },
+                    _ => make(name),
+                };
+                if let Some(shape) = shape {
                     let mesh = Mesh::upload(c, &shape.cut()?)?;
                     self.names.push(name.clone());
                     self.meshes.push(mesh);
                 }
             }
-            self.known.push(self.names.iter().position(|n| n == name).map(|i| i as u32));
+            self.known[index] = self.names.iter().position(|n| n == name).map(|i| i as u32);
         }
         Ok(())
     }
@@ -166,6 +207,7 @@ impl Renderer {
     /// Draws the scene into `targets.output`. `part` is how far it is between the last two ticks, `seconds` how
     /// long the last frame took.
     pub fn draw(&mut self, c: &mut Commands, targets: &mut Targets, scene: &Scene, eye: &Eye, part: f32, seconds: f32) -> Result<()> {
+        self.asset_error = None;
         self.find_shapes(c, scene)?;
         let size = Vec2::new(targets.size[0] as f32, targets.size[1] as f32);
         let output = Vec2::new(targets.output_size[0] as f32, targets.output_size[1] as f32);
@@ -176,6 +218,7 @@ impl Renderer {
 
         // What there is to draw.
         let (mut instances, mut chunks, mut total) = (Vec::with_capacity(scene.items.len()), Vec::new(), 0u32);
+        let mut scene_entities = Vec::with_capacity(scene.items.len());
         for item in &scene.items {
             let Some(Some(mesh)) = self.known.get(item.shape as usize).copied() else { continue };
             let Some(place) = scene.place(item.entity, part) else { continue };
@@ -192,11 +235,22 @@ impl Renderer {
                 chunks.push(Chunk { instance: instances.len() as u32, first, count: (clusters - first).min(64) });
             }
             total += clusters;
+            scene_entities.push(item.entity);
             let size = place.scale.abs().max_element();
             instances.push(Instance { rows: now, before, mesh, material: item.material, entity: item.entity.index, size });
         }
         self.clusters = total;
+        self.drawn = scene_entities;
         self.make_lists(c.gpu, total)?;
+        let materials = if let Some(root) = &self.assets {
+            if let Err(e) = self.maps.prepare(c, root, scene) {
+                self.asset_error = Some(e.clone());
+                return Err(e);
+            }
+            &self.maps.materials
+        } else {
+            &scene.materials
+        };
         let lists = self.lists.as_ref().ok_or("no lists")?;
         let (sun, sun_color, sun_size) = scene.sun(part);
         let squares = cascades(eye, sun);
@@ -236,7 +290,7 @@ impl Renderer {
             cascades: squares.map(|s| Vec4::new(s.1, s.2, 0.0, 0.0)),
             meshes: c.data(&meshes)?,
             instances: c.data(&instances)?,
-            materials: c.data(&scene.materials)?,
+            materials: c.data(materials)?,
             lights: c.data(&lights)?,
             chunks: c.data(&chunks)?,
             views: c.data(&views)?,
@@ -270,6 +324,7 @@ impl Renderer {
             },
         };
         let frame = c.data(&[frame])?;
+        self.frame = frame;
 
         self.cull_and_draw(c, targets, frame, chunks.len() as u32)?;
         let get = |name: &str| self.book.get(name);
@@ -391,10 +446,9 @@ impl Renderer {
         Ok(())
     }
 
-    /// Counts pixels for each item of the scene. `Sights::read` gives them some frames later.
-    pub fn count_pixels(&self, c: &mut Commands, targets: &Targets, frame: u64, to: &Buffer) -> Result<()> {
+    pub(crate) fn count_pixels(&self, c: &mut Commands, targets: &Targets, to: &Buffer) -> Result<()> {
         let seen = self.book.get("render/seen.comp")?;
-        c.dispatch(&seen, &To { frame, to: [to.address as u32, (to.address >> 32) as u32] }, groups(level_size(targets.size, 1)));
+        c.dispatch(&seen, &To { frame: self.frame, to: [to.address as u32, (to.address >> 32) as u32] }, groups(level_size(targets.size, 1)));
         Ok(())
     }
 }

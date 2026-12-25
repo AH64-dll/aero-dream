@@ -11,14 +11,22 @@ pub struct Picture {
 
 impl Picture {
     /// Draws a scene that stands still a few times, so that its edges and shadows are as smooth as in a game.
-    pub fn take(gpu: &mut Gpu, renderer: &mut Renderer, scene: &Scene, eye: &Eye, size: [u32; 2]) -> Result<Picture> {
+    pub fn take(
+        gpu: &mut Gpu,
+        renderer: &mut Renderer,
+        scene: &Scene,
+        eye: &Eye,
+        size: [u32; 2],
+    ) -> Result<Picture> {
         let mut targets = Targets::new(gpu, size, 1.0)?;
-        for _ in 0..16 {
-            let mut c = gpu.begin()?;
-            renderer.draw(&mut c, &mut targets, scene, eye, 1.0, 1.0)?;
-            c.submit()?;
-        }
-        let picture = Self::copy(gpu, &targets);
+        let picture = (|| {
+            for _ in 0..16 {
+                let mut c = gpu.begin()?;
+                renderer.draw(&mut c, &mut targets, scene, eye, 1.0, 1.0)?;
+                c.submit()?;
+            }
+            Self::copy(gpu, &targets)
+        })();
         targets.destroy(gpu);
         picture
     }
@@ -27,13 +35,17 @@ impl Picture {
         let [width, height] = targets.output.size();
         let count = (width * height * 4) as usize;
         let buffer = gpu.buffer(count as u64, Memory::Readback)?;
-        gpu.now(|c| {
+        let copied = gpu.now(|c| {
             c.barrier(Commands::ALL, Commands::COPY);
             c.read_image(&targets.output, &buffer);
             Ok(())
-        })?;
-        let pixels = buffer.read(0, count);
+        });
+        let pixels = copied.map(|_| buffer.read(0, count));
         gpu.destroy_buffer(&buffer);
-        Ok(Picture { width, height, pixels })
+        Ok(Picture {
+            width,
+            height,
+            pixels: pixels?,
+        })
     }
 }

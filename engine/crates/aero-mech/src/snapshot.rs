@@ -1,0 +1,308 @@
+//! Safe, checksummed binary snapshot save/load for `Mechanics`.
+
+use crate::{BodySlot, Mechanics, ShapeKey, WalkerSlot};
+use aero_math::{Quat, Vec3};
+use aero_physics::{BodyId, CharacterController, CharacterSettings, ShapeId, World as PhysWorld, WorldSettings};
+use aero_world::{Entity, World};
+use std::collections::BTreeMap;
+
+const MAGIC: &[u8; 8] = b"AEROMECH";
+const VERSION: u32 = 1;
+const MAX_BYTES: usize = 256 * 1024 * 1024;
+const MAX_ITEMS: usize = 4_000_000;
+
+struct W { buf: Vec<u8> }
+impl W {
+    fn new() -> Self {
+        let mut buf = Vec::with_capacity(1024);
+        buf.extend_from_slice(MAGIC);
+        buf.extend_from_slice(&VERSION.to_le_bytes());
+        Self { buf }
+    }
+    fn bool(&mut self, v: bool) { self.buf.push(if v { 1 } else { 0 }); }
+    fn u32(&mut self, v: u32) { self.buf.extend_from_slice(&v.to_le_bytes()); }
+    fn u64(&mut self, v: u64) { self.buf.extend_from_slice(&v.to_le_bytes()); }
+    fn f32(&mut self, v: f32) { self.buf.extend_from_slice(&v.to_le_bytes()); }
+    fn vec3(&mut self, v: Vec3) { self.f32(v.x); self.f32(v.y); self.f32(v.z); }
+    fn quat(&mut self, q: Quat) { self.f32(q.x); self.f32(q.y); self.f32(q.z); self.f32(q.w); }
+    fn bytes(&mut self, b: &[u8]) { self.u32(b.len() as u32); self.buf.extend_from_slice(b); }
+    fn finish(mut self) -> Vec<u8> {
+        let mut sum = 0xcbf2_9ce4_8422_2325u64;
+        for &b in &self.buf {
+            sum ^= b as u64;
+            sum = sum.wrapping_mul(0x100_0000_01b3);
+        }
+        self.buf.extend_from_slice(&sum.to_le_bytes());
+        self.buf
+    }
+}
+
+struct R<'a> { data: &'a [u8], pos: usize }
+impl<'a> R<'a> {
+    fn new(data: &'a [u8]) -> Result<Self, String> {
+        if data.len() > MAX_BYTES { return Err("mech snapshot exceeds maximum size".into()); }
+        if data.len() < 20 { return Err("mech snapshot too short".into()); }
+        if &data[0..8] != MAGIC { return Err("invalid mech snapshot magic".into()); }
+        let end = data.len() - 8;
+        let mut eb = [0u8; 8];
+        eb.copy_from_slice(&data[end..]);
+        let mut sum = 0xcbf2_9ce4_8422_2325u64;
+        for &b in &data[..end] {
+            sum ^= b as u64;
+            sum = sum.wrapping_mul(0x100_0000_01b3);
+        }
+        if sum != u64::from_le_bytes(eb) { return Err("mech snapshot checksum mismatch".into()); }
+        let mut r = Self { data: &data[..end], pos: 8 };
+        if r.u32()? != VERSION { return Err("unsupported mech snapshot version".into()); }
+        Ok(r)
+    }
+    fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
+        let end = self.pos.checked_add(n).ok_or("mech snapshot overflow")?;
+        if end > self.data.len() { return Err("unexpected end of mech snapshot".into()); }
+        let s = &self.data[self.pos..end];
+        self.pos = end;
+        Ok(s)
+    }
+    fn bool(&mut self) -> Result<bool, String> {
+        match self.take(1)?[0] { 0 => Ok(false), 1 => Ok(true), _ => Err("invalid bool byte".into()) }
+    }
+    fn u32(&mut self) -> Result<u32, String> {
+        let mut b = [0u8; 4]; b.copy_from_slice(self.take(4)?); Ok(u32::from_le_bytes(b))
+    }
+    fn u64(&mut self) -> Result<u64, String> {
+        let mut b = [0u8; 8]; b.copy_from_slice(self.take(8)?); Ok(u64::from_le_bytes(b))
+    }
+    fn f32(&mut self) -> Result<f32, String> {
+        let mut b = [0u8; 4]; b.copy_from_slice(self.take(4)?);
+        let v = f32::from_le_bytes(b);
+        if !v.is_finite() { return Err("non-finite float in mech snapshot".into()); }
+        Ok(v)
+    }
+    fn vec3(&mut self) -> Result<Vec3, String> { Ok(Vec3::new(self.f32()?, self.f32()?, self.f32()?)) }
+    fn quat(&mut self) -> Result<Quat, String> {
+        let q = Quat::new(self.f32()?, self.f32()?, self.f32()?, self.f32()?);
+        if q.dot(q) < 1e-6 { return Err("degenerate quaternion in mech snapshot".into()); }
+        Ok(q.normalize())
+    }
+    fn count(&mut self) -> Result<usize, String> {
+        let n = self.u32()? as usize;
+        if n > MAX_ITEMS { return Err("mech snapshot count exceeds limit".into()); }
+        Ok(n)
+    }
+}
+
+pub(crate) fn save_mech(m: &Mechanics) -> Vec<u8> {
+    let mut w = W::new();
+    let snap = m.phys.snapshot();
+    w.bytes(&snap);
+    w.u64(m.last_place_ver);
+    w.u64(m.last_body_ver);
+    w.u64(m.last_walker_ver);
+    w.u64(m.last_model_ver);
+    w.u64(m.last_sky_ver);
+    w.bool(m.has_synced);
+    w.u32(m.scan_stamp);
+    w.f32(m.last_gravity);
+    w.u32(m.ev_hit);
+    w.u32(m.ev_enter);
+    w.u32(m.ev_leave);
+
+    w.u32(m.body_slots.len() as u32);
+    for s in &m.body_slots {
+        w.bool(s.active);
+        if s.active {
+            w.u32(s.entity_gen);
+            w.u32(s.body_id.index);
+            w.u32(s.body_id.gen);
+            for &x in &s.last_pos_w { w.u32(x); }
+            for &x in &s.last_rot_w { w.u32(x); }
+            for &x in &s.last_scale_w { w.u32(x); }
+            w.u32(s.last_parent.index); w.u32(s.last_parent.generation);
+            w.u32(s.last_kind); w.u32(s.last_shape);
+            for &x in &s.last_half_w { w.u32(x); }
+            for &x in &s.last_vel_w { w.u32(x); }
+            for &x in &s.last_spin_w { w.u32(x); }
+            w.u32(s.last_density_w); w.u32(s.last_friction_w);
+            w.u32(s.last_bounce_w); w.u32(s.last_gravity_w);
+            w.u32(s.last_sensor); w.u32(s.last_upright);
+            w.u32(s.last_model_text);
+            w.u32(s.seen);
+        }
+    }
+
+    w.u32(m.walker_slots.len() as u32);
+    for s in &m.walker_slots {
+        w.bool(s.active);
+        if s.active {
+            w.u32(s.entity_gen);
+            w.u32(s.seen);
+            w.vec3(s.ctrl.position);
+            w.vec3(s.ctrl.velocity);
+            w.bool(s.ctrl.grounded);
+            w.vec3(s.ctrl.ground_normal);
+            w.u32(s.ctrl.ground_body.index);
+            w.u32(s.ctrl.ground_body.gen);
+            w.f32(s.ctrl.settings.radius);
+            w.f32(s.ctrl.settings.standing_half_height);
+            w.f32(s.ctrl.settings.max_step_height);
+            w.f32(s.ctrl.settings.max_slope_angle);
+            for &x in &s.last_pos_w { w.u32(x); }
+            for &x in &s.last_vel_w { w.u32(x); }
+            w.u32(s.last_jump_w);
+            w.u32(s.last_grounded);
+        }
+    }
+
+    w.u32(m.body_to_entity.len() as u32);
+    for e in &m.body_to_entity {
+        w.u32(e.index);
+        w.u32(e.generation);
+    }
+
+    w.u32(m.shape_cache.len() as u32);
+    for (k, sid) in &m.shape_cache {
+        w.u32(k.shape_kind);
+        w.u32(k.model_text);
+        w.bool(k.is_dynamic);
+        for &x in &k.half_bits { w.u32(x); }
+        for &x in &k.scale_bits { w.u32(x); }
+        w.u32(sid.index);
+        w.u32(sid.gen);
+    }
+    w.finish()
+}
+
+pub(crate) fn load_mech(m: &mut Mechanics, world: &World, data: &[u8]) -> Result<(), String> {
+    let mut r = R::new(data)?;
+    let phys_len = r.u32()? as usize;
+    if phys_len > MAX_BYTES { return Err("embedded physics snapshot too large".into()); }
+    let phys_bytes = r.take(phys_len)?;
+    let mut phys = PhysWorld::new(WorldSettings::default());
+    phys.restore(phys_bytes).map_err(|e| format!("physics restore failed: {e}"))?;
+
+    let last_place_ver = r.u64()?;
+    let last_body_ver = r.u64()?;
+    let last_walker_ver = r.u64()?;
+    let last_model_ver = r.u64()?;
+    let last_sky_ver = r.u64()?;
+    let has_synced = r.bool()?;
+    let scan_stamp = r.u32()?;
+    let last_gravity = r.f32()?;
+    let ev_hit = r.u32()?;
+    let ev_enter = r.u32()?;
+    let ev_leave = r.u32()?;
+
+    let bn = r.count()?;
+    let mut body_slots = Vec::with_capacity(bn);
+    for _ in 0..bn {
+        if !r.bool()? {
+            body_slots.push(BodySlot::default());
+            continue;
+        }
+        let entity_gen = r.u32()?;
+        let body_id = BodyId { index: r.u32()?, gen: r.u32()? };
+        let last_pos_w = [r.u32()?, r.u32()?, r.u32()?];
+        let last_rot_w = [r.u32()?, r.u32()?, r.u32()?, r.u32()?];
+        let last_scale_w = [r.u32()?, r.u32()?, r.u32()?];
+        let last_parent = Entity { index: r.u32()?, generation: r.u32()? };
+        let last_kind = r.u32()?;
+        let last_shape = r.u32()?;
+        let last_half_w = [r.u32()?, r.u32()?, r.u32()?];
+        let last_vel_w = [r.u32()?, r.u32()?, r.u32()?];
+        let last_spin_w = [r.u32()?, r.u32()?, r.u32()?];
+        let last_density_w = r.u32()?;
+        let last_friction_w = r.u32()?;
+        let last_bounce_w = r.u32()?;
+        let last_gravity_w = r.u32()?;
+        let last_sensor = r.u32()?;
+        let last_upright = r.u32()?;
+        let last_model_text = r.u32()?;
+        let seen = r.u32()?;
+        body_slots.push(BodySlot {
+            active: true, entity_gen, body_id,
+            last_pos_w, last_rot_w, last_scale_w, last_parent,
+            last_kind, last_shape, last_half_w, last_vel_w, last_spin_w,
+            last_density_w, last_friction_w, last_bounce_w, last_gravity_w,
+            last_sensor, last_upright, last_model_text, seen,
+        });
+    }
+
+    let wn = r.count()?;
+    let mut walker_slots = Vec::with_capacity(wn);
+    for _ in 0..wn {
+        if !r.bool()? {
+            walker_slots.push(WalkerSlot::default());
+            continue;
+        }
+        let entity_gen = r.u32()?;
+        let seen = r.u32()?;
+        let pos = r.vec3()?;
+        let vel = r.vec3()?;
+        let grounded = r.bool()?;
+        let ground_normal = r.vec3()?;
+        let ground_body = BodyId { index: r.u32()?, gen: r.u32()? };
+        let radius = r.f32()?;
+        let half_h = r.f32()?;
+        let step = r.f32()?;
+        let slope = r.f32()?;
+        let last_pos_w = [r.u32()?, r.u32()?, r.u32()?];
+        let last_vel_w = [r.u32()?, r.u32()?, r.u32()?];
+        let last_jump_w = r.u32()?;
+        let last_grounded = r.u32()?;
+        let mut settings = CharacterSettings::default();
+        settings.radius = radius.max(0.05);
+        settings.standing_half_height = half_h.max(0.05);
+        settings.max_step_height = step.max(0.0);
+        settings.max_slope_angle = slope.clamp(0.0, 1.5);
+        let mut ctrl = CharacterController::new(settings, pos);
+        ctrl.velocity = vel;
+        ctrl.grounded = grounded;
+        ctrl.ground_normal = ground_normal;
+        ctrl.ground_body = ground_body;
+        walker_slots.push(WalkerSlot {
+            active: true, entity_gen, seen, ctrl,
+            last_pos_w, last_vel_w, last_jump_w, last_grounded,
+        });
+    }
+
+    let b2e_n = r.count()?;
+    let mut body_to_entity = Vec::with_capacity(b2e_n);
+    for _ in 0..b2e_n {
+        body_to_entity.push(Entity { index: r.u32()?, generation: r.u32()? });
+    }
+
+    let sc_n = r.count()?;
+    let mut shape_cache = BTreeMap::new();
+    for _ in 0..sc_n {
+        let shape_kind = r.u32()?;
+        let model_text = r.u32()?;
+        let is_dynamic = r.bool()?;
+        let half_bits = [r.u32()?, r.u32()?, r.u32()?];
+        let scale_bits = [r.u32()?, r.u32()?, r.u32()?];
+        let sid = ShapeId { index: r.u32()?, gen: r.u32()? };
+        shape_cache.insert(ShapeKey { shape_kind, model_text, is_dynamic, half_bits, scale_bits }, sid);
+    }
+
+    if r.pos != r.data.len() {
+        return Err("trailing bytes in mech snapshot".into());
+    }
+
+    m.phys = phys;
+    m.last_place_ver = last_place_ver;
+    m.last_body_ver = last_body_ver;
+    m.last_walker_ver = last_walker_ver;
+    m.last_model_ver = last_model_ver;
+    m.last_sky_ver = last_sky_ver;
+    m.has_synced = has_synced;
+    m.scan_stamp = scan_stamp;
+    m.last_gravity = last_gravity;
+    m.ev_hit = ev_hit;
+    m.ev_enter = ev_enter;
+    m.ev_leave = ev_leave;
+    m.body_slots = body_slots;
+    m.walker_slots = walker_slots;
+    m.body_to_entity = body_to_entity;
+    m.shape_cache = shape_cache;
+    m.offsets.resolve(world);
+    Ok(())
+}

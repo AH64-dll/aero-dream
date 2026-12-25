@@ -45,6 +45,12 @@ fn newest(folder: &Path) -> Option<SystemTime> {
 }
 
 impl Book {
+    pub(crate) fn destroy(self, gpu: &mut Gpu) {
+        for (_, pipeline) in self.pipelines {
+            gpu.destroy_pipeline(pipeline);
+        }
+    }
+
     /// Compute shaders by their names, and drawings with a shader each for meshes and pixels.
     pub fn open(gpu: &Gpu, folder: &Path, compute: &[&'static str], drawings: &[(&'static str, &[&'static str], &[Format])]) -> Result<Book> {
         let mut book = Book {

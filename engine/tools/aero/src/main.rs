@@ -7,6 +7,7 @@ mod shaders;
 use std::process::{Command, ExitCode};
 
 const HELP: &str = "\
+aero live FOLDER NAME builder|player -- COMMANDS
 aero check [CRATE..]        cargo tests, then the same tests compiled by Rattle (default: all)
 aero rattle [CRATE..]       only the Rattle half of check
 aero build BIN [--release]  a native Rattle executable, in .aero/bin
@@ -35,6 +36,16 @@ fn run(args: &[String], rest: &[String]) -> Result<(), String> {
     let names: Vec<&str> = args.iter().skip(1).map(String::as_str).filter(|a| !a.starts_with("--")).collect();
     let one = || names.first().copied().ok_or_else(|| HELP.to_string());
     match args.first().map(String::as_str) {
+        Some("live") => {
+            let [folder, who, role] = names.as_slice() else { return Err(HELP.into()) };
+            let path = std::path::Path::new(folder).join(".aero/live");
+            let answer = aero_live::ask(&path.to_string_lossy(), who, role, &rest.join(" "))?;
+            if answer.lines().any(|line| line.starts_with("ERROR ")) {
+                return Err(answer);
+            }
+            println!("{answer}");
+            Ok(())
+        }
         Some("sdk") => sdk::copy(),
         Some("shaders") => shaders::build(),
         Some("check") => {

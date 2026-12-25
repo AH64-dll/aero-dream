@@ -1,0 +1,21 @@
+[package]
+name = "aero-app"
+version.workspace = true
+edition.workspace = true
+
+[features]
+rattle = []
+
+[dependencies]
+aero-math = { path = "../aero-math" }
+aero-jobs = { path = "../aero-jobs" }
+aero-world = { path = "../aero-world" }
+aero-script = { path = "../aero-script" }
+aero-live = { path = "../aero-live" }
+aero-host = { path = "../aero-host" }
+aero-game = { path = "../aero-game" }
+aero-codec = { path = "../aero-codec" }
+aero-gpu = { path = "../aero-gpu" }
+aero-render = { path = "../aero-render" }
+aero-window = { path = "../aero-window" }
+aero-mech = { path = "../aero-mech" }

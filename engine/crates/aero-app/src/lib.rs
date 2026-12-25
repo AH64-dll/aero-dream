@@ -1,0 +1,11 @@
+//! A whole game program: window, pictures, a person's hands, the live link, and a new start after a crash.
+mod hands;
+mod physics;
+mod run;
+mod setup;
+mod show;
+
+pub use run::run;
+pub use setup::Setup;
+
+pub type Result<T> = std::result::Result<T, String>;

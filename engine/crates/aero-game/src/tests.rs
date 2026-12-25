@@ -64,7 +64,7 @@ fn say(g: &mut Game, text: &str) -> String {
         if let Some((_, reply)) = desk.work(g).pop() {
             return reply;
         }
-        g.frame(0.016);
+        g.frame(0.016, &mut |_| {});
         g.take_answers().into_iter().for_each(|(number, text)| desk.answer(number, text));
     }
     "no reply".into()
@@ -137,10 +137,10 @@ fn real_time() {
     let mut g = game("time");
     g.pace = Pace::Flow(1.0);
     for _ in 0..100 {
-        g.frame(0.01);
+        g.frame(0.01, &mut |_| {});
     }
     assert!((59..=60).contains(&g.world.tick), "{}", g.world.tick);
-    g.frame(100.0);
+    g.frame(100.0, &mut |_| {});
     assert!(g.world.tick <= 64);
     assert_eq!(say(&mut g, "pace 0"), "ERROR pace is step, slow, real or 0.01 to 10, not '0'");
 }

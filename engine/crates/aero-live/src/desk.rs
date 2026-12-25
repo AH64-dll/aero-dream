@@ -56,6 +56,10 @@ impl Desk {
     }
 
     pub fn take(&mut self, id: u64, who: &str, role: Role, text: &str) {
+        let who = match role {
+            Role::Player => format!("player\0{who}"),
+            Role::Builder => who.into(),
+        };
         let mut left = commands(text);
         let mut out = Vec::new();
         if left.len() > MOST_COMMANDS {
@@ -66,7 +70,22 @@ impl Desk {
             left.push("help".into());
         }
         left.reverse();
-        self.calls.push(Call { id, who: who.into(), role, left, out, waiting: None });
+        self.calls.push(Call { id, who, role, left, out, waiting: None });
+    }
+
+    /// Startup has no event loop to finish asynchronous commands or fetch more pages.
+    pub fn startup(&mut self, engine: &mut dyn Engine) -> Result<String> {
+        let mut call = self.calls.pop().ok_or("missing startup commands")?;
+        if !call.out.is_empty() {
+            return Err(format!("startup exceeds {MOST_COMMANDS} commands"));
+        }
+        while let Some(command) = call.left.pop() {
+            match self.run(engine, &call.who, call.role, &command) {
+                Reply::Now(result) => call.out.push(result.map_err(|e| format!("{command}: {e}"))?),
+                Reply::Later(_) => return Err(format!("needs a running game: {command}")),
+            }
+        }
+        Ok(call.out.join("\n"))
     }
 
     /// The reply that a `Reply::Later` promised.
@@ -129,6 +148,9 @@ impl Desk {
         let verb = args.remove(0);
         let verb = verb.as_str();
         if role == Role::Player && !matches!(verb, "help" | "more") {
+            if verb == "shot" && (args.len() > 1 || args.iter().any(|a| a.parse::<u32>().is_err())) {
+                return Reply::Now(Err("player view only: shot [WIDTH]".into()));
+            }
             let allowed = engine.commands().iter().any(|c| c.0 == verb && c.1);
             if !allowed {
                 let all: Vec<&str> = engine.commands().iter().filter(|c| c.1).map(|c| c.0).collect();

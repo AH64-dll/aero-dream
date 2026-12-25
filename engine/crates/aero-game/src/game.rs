@@ -87,6 +87,8 @@ pub struct Game {
     pub(crate) folder: Folder,
     pub(crate) paths: Vec<(String, String)>,
     pub(crate) costs: Vec<(String, f32)>,
+    /// What the last pictures cost. The app sets it, and `perf` shows it.
+    pub pictures: String,
     pub quit: bool,
 }
 
@@ -121,6 +123,7 @@ impl Game {
             folder,
             paths: Vec::new(),
             costs: Vec::new(),
+            pictures: String::new(),
             quit: false,
         })
     }
@@ -135,7 +138,8 @@ impl Game {
     }
 
     /// Moves time on after a frame that took `seconds`. Gives how far the picture is between the last two ticks.
-    pub fn frame(&mut self, seconds: f32) -> f32 {
+    /// `after` sees the world after each tick, so that pictures can show movement between them.
+    pub fn frame(&mut self, seconds: f32, after: &mut dyn FnMut(&World)) -> f32 {
         self.finish_swap();
         self.folder.keep(&self.world, &self.systems, &self.paths);
         let dt = self.clock.dt;
@@ -143,8 +147,15 @@ impl Game {
             self.debt = 0.0;
             // As many as fit into a frame, so that an agent doesn't wait for real time.
             let started = Instant::now();
+            let mut ticks = 0;
             while (self.steps.is_some() || self.playing.is_some()) && started.elapsed().as_millis() < 12 {
                 self.tick();
+                after(&self.world);
+                ticks += 1;
+                // Who plays has to look at the screen now and then.
+                if self.playing.is_some() && ticks >= 4 {
+                    break;
+                }
             }
             return 1.0;
         }
@@ -154,6 +165,7 @@ impl Game {
         while self.debt >= dt {
             self.debt -= dt;
             self.tick();
+            after(&self.world);
         }
         self.debt / dt
     }
@@ -266,6 +278,11 @@ impl Game {
                 playing.all_heard.push(kind.clone());
             }
         }
+    }
+
+    /// Whether an agent plays or time runs step by step, so that somebody wants to see it soon.
+    pub fn is_played(&self) -> bool {
+        self.playing.is_some()
     }
 
     /// Later than the command that asked for it.

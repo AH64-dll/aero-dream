@@ -1,0 +1,169 @@
+use crate::hands::Hands;
+use crate::show::Show;
+use crate::{Result, Setup};
+use aero_game::{guard, After, Folder, Game, Pace};
+use aero_jobs::Pool;
+use aero_live::{Desk, Role, Server};
+use aero_window::{Event, Key};
+use std::time::{Duration, Instant};
+
+/// Runs until the window closes or somebody says `quit`. Gives the program's exit code.
+/// `prepare` adds what a certain game needs: systems, linked scripts, shapes.
+pub fn run(setup: &Setup, prepare: &dyn Fn(&mut Game) -> Result<()>) -> i32 {
+    let folder = match Folder::new(&setup.folder.join(".aero"), setup.guard) {
+        Ok(folder) => folder,
+        Err(why) => {
+            eprintln!("{why}");
+            return 1;
+        }
+    };
+    let play = |after: Option<After>| match Running::start(setup, folder.clone(), prepare, after).and_then(Running::go) {
+        Ok(()) => 0,
+        Err(why) => {
+            eprintln!("{why}");
+            1
+        }
+    };
+    if setup.guard { guard(&folder, play) } else { play(None) }
+}
+
+struct Running {
+    game: Game,
+    show: Show,
+    server: Server,
+    hands: Hands,
+    folder: std::path::PathBuf,
+    is_full: bool,
+}
+
+impl Running {
+    fn start(
+        setup: &Setup,
+        kept: Folder,
+        prepare: &dyn Fn(&mut Game) -> Result<()>,
+        after: Option<After>,
+    ) -> Result<Running> {
+        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let mut game = Game::new(kept, Pool::new((cores / 2).clamp(1, 8)))?;
+        game.add_system(Box::new(crate::physics::Physics(aero_mech::Mechanics::new())));
+        prepare(&mut game)?;
+        let modules = after.as_ref().map_or(&setup.modules, |a| &a.modules);
+        for (name, path) in modules {
+            let said = game.open_module(name, path)?;
+            game.log.push(said);
+        }
+        match after {
+            Some(After { why, save, .. }) => {
+                game.log.push(format!("WARNING {why}"));
+                if let Some(save) = save {
+                    game.load(&save)?;
+                }
+            }
+            None => build(&mut game, setup)?,
+        }
+        let folder = setup.folder.join(".aero");
+        let server = Server::open(&folder.join("live").to_string_lossy())?;
+        let show = Show::open(setup)?;
+        Ok(Running { game, show, server, hands: Hands::default(), folder, is_full: false })
+    }
+
+    fn go(mut self) -> Result<()> {
+        let result = self.frames();
+        self.show.close();
+        result
+    }
+
+    fn frames(&mut self) -> Result<()> {
+        let mut events = Vec::new();
+        let mut last = Instant::now();
+        let mut ticks = Vec::new();
+        while !self.game.quit {
+            let seconds = last.elapsed().as_secs_f32();
+            last = Instant::now();
+            if let Some(window) = &mut self.show.window {
+                window.poll(&mut events);
+                if window.closed() {
+                    break;
+                }
+                events.iter().for_each(|e| self.hands.take(e));
+                self.window_keys(&events);
+                self.show.resize()?;
+            }
+            self.hands.controls(&mut self.game.person, seconds);
+            self.server.work(&mut self.game);
+            let dt = self.game.clock.dt;
+            let show = &mut self.show;
+            let stepped = self.game.pace == Pace::Step && self.game.is_played();
+            if stepped {
+                show.update(&self.game.world, dt);
+                self.game.seen = show.draw(&self.game.world, 1.0, seconds, true)?;
+                self.game.pictures = show.costs();
+            }
+            let part = self.game.frame(seconds, &mut |world| {
+                show.update(world, dt);
+                ticks.push(world.tick);
+            });
+            show.update(&self.game.world, dt);
+            for (reply, text) in self.game.take_answers() {
+                self.server.desk.answer(reply, text);
+            }
+            self.shots();
+            if let Some(line) = self.show.refresh() {
+                self.game.log.push(line);
+            }
+            // Without a window nobody looks, unless an agent plays.
+            if !stepped && (self.show.window.is_some() || self.game.is_played()) {
+                self.game.seen = self.show.draw(&self.game.world, part, seconds, false)?;
+                self.game.pictures = self.show.costs();
+            } else if self.game.pace == Pace::Step && ticks.is_empty() {
+                std::thread::sleep(Duration::from_millis(3));
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            ticks.clear();
+        }
+        Ok(())
+    }
+
+    fn window_keys(&mut self, events: &[Event]) {
+        let Some(window) = &mut self.show.window else { return };
+        for event in events {
+            let capture = match event {
+                Event::MouseButton { down: true, .. } => true,
+                Event::Key { key: Key::Escape, down: true, .. } | Event::Focus(false) => false,
+                Event::Key { key: Key::F11, down: true, repeat: false } => {
+                    self.is_full = !self.is_full;
+                    window.set_fullscreen(self.is_full);
+                    continue;
+                }
+                _ => continue,
+            };
+            if capture != self.hands.is_captured {
+                self.hands.is_captured = capture;
+                window.capture_mouse(capture);
+            }
+        }
+    }
+
+    fn shots(&mut self) {
+        for shot in std::mem::take(&mut self.game.shots) {
+            let done = self.show.shoot(&self.game, &shot, &self.folder);
+            self.server.desk.answer(shot.reply, done);
+        }
+    }
+}
+
+/// The first world, from the same commands that agents use.
+fn build(game: &mut Game, setup: &Setup) -> Result<()> {
+    let path = setup.folder.join("start.aero");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let mut desk = Desk::new();
+    desk.take(0, "start", Role::Builder, &text);
+    let said = desk.startup(game).map_err(|why| format!("{}: {why}", path.display()))?;
+    let mistakes: Vec<&str> = said.lines().filter(|l| l.contains("ERROR")).collect();
+    if mistakes.is_empty() { Ok(()) } else { Err(format!("{}: {}", path.display(), mistakes.join("\n"))) }
+}

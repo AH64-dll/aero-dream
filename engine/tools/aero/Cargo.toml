@@ -2,3 +2,6 @@
 name = "aero"
 version.workspace = true
 edition.workspace = true
+
+[dependencies]
+aero-live = { path = "../../crates/aero-live" }

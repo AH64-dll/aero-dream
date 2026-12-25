@@ -4,6 +4,7 @@
 use crate::desk::{Desk, Role};
 use crate::{Engine, Result};
 use std::io::{ErrorKind, Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 
 struct Client {
@@ -35,9 +36,16 @@ impl Server {
         if UnixStream::connect(path).is_ok() {
             return Err(format!("another game already answers at {path}"));
         }
-        let _ = std::fs::remove_file(path);
+        use std::os::unix::fs::FileTypeExt;
+        if let Ok(meta) = std::fs::symlink_metadata(path) {
+            if !meta.file_type().is_socket() {
+                return Err(format!("{path} is not a socket"));
+            }
+            std::fs::remove_file(path).map_err(text)?;
+        }
         let listener = UnixListener::bind(path).map_err(|e| format!("{path}: {e}"))?;
         listener.set_nonblocking(true).map_err(text)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(text)?;
         Ok(Server { path: path.into(), listener, clients: Vec::new(), next: 1, desk: Desk::new() })
     }
 
@@ -54,8 +62,12 @@ impl Server {
             client.receive();
             while let Some(message) = client.message() {
                 let (head, commands) = message.split_once('\n').unwrap_or((&message, ""));
-                let (who, role) = head.split_once(' ').unwrap_or((head, "builder"));
-                let role = if role.trim() == "player" { Role::Player } else { Role::Builder };
+                let (who, role) = head.split_once(' ').unwrap_or((head, ""));
+                if !valid(who, role) {
+                    client.gone = true;
+                    break;
+                }
+                let role = if role == "player" { Role::Player } else { Role::Builder };
                 self.desk.take(client.id, who, role, commands);
             }
         }
@@ -125,8 +137,16 @@ impl Client {
     }
 }
 
+fn valid(who: &str, role: &str) -> bool {
+    (1..=64).contains(&who.len()) && !who.chars().any(|c| c.is_whitespace() || c.is_control())
+        && matches!(role, "builder" | "player")
+}
+
 /// Sends commands to a running game and waits for the reply.
 pub fn ask(path: &str, who: &str, role: &str, commands: &str) -> Result<String> {
+    if !valid(who, role) || commands.len() + who.len() + role.len() + 2 > MOST_BYTES {
+        return Err("expected a short agent name, builder or player, and at most 1 MiB".into());
+    }
     let mut stream = UnixStream::connect(path).map_err(|_| format!("no game is running at {path}"))?;
     let message = format!("{who} {role}\n{commands}");
     stream.write_all(&(message.len() as u32).to_le_bytes()).map_err(text)?;
@@ -134,7 +154,11 @@ pub fn ask(path: &str, who: &str, role: &str, commands: &str) -> Result<String> 
     let ended = |_| "the game ended before it answered".to_string();
     let mut head = [0u8; 4];
     stream.read_exact(&mut head).map_err(ended)?;
-    let mut reply = vec![0u8; u32::from_le_bytes(head) as usize];
+    let size = u32::from_le_bytes(head) as usize;
+    if size > MOST_BYTES {
+        return Err("oversized live reply".into());
+    }
+    let mut reply = vec![0u8; size];
     stream.read_exact(&mut reply).map_err(ended)?;
     Ok(String::from_utf8_lossy(&reply).to_string())
 }

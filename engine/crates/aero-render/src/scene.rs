@@ -30,7 +30,8 @@ pub struct Scene {
     pub materials: Vec<MaterialData>,
     /// Names of the shapes that items use.
     pub shapes: Vec<String>,
-    shape_numbers: BTreeMap<u32, u32>,
+    shape_numbers: BTreeMap<String, u32>,
+    pub(crate) images: Vec<String>,
     pub sky: Sky,
     pub look: Look,
     pub seconds: f64,
@@ -82,6 +83,7 @@ impl Scene {
     fn collect(&mut self, world: &World) {
         self.items.clear();
         self.materials.clear();
+        self.images.clear();
         let named = |text: aero_world::Text| -> Option<&Material> {
             if text.0 == 0 {
                 return None;
@@ -97,10 +99,16 @@ impl Scene {
             }
             let Some(entity) = world.entity(*index) else { continue };
             let shapes = &mut self.shapes;
-            let shape = *self.shape_numbers.entry(model.shape.0).or_insert_with(|| {
-                shapes.push(world.texts.get(model.shape).to_string());
-                shapes.len() as u32 - 1
-            });
+            let name = world.texts.get(model.shape);
+            let shape = match self.shape_numbers.get(name) {
+                Some(&id) => id,
+                None => {
+                    let id = shapes.len() as u32;
+                    shapes.push(name.to_string());
+                    self.shape_numbers.insert(name.to_string(), id);
+                    id
+                }
+            };
             let t = model.tint;
             let is_floor = self.shapes[shape as usize] == "plane";
             let key = (model.material.0, [t.x, t.y, t.z, t.w, model.glow, is_floor as u32 as f32].map(f32::to_bits));
@@ -110,6 +118,7 @@ impl Scene {
                 let m = own.copied().unwrap_or_default();
                 // Colours are written as people see them, and light adds up in another scale.
                 let color = Vec3::new(light(m.color.x * t.x), light(m.color.y * t.y), light(m.color.z * t.z));
+                self.images.push(world.texts.get(m.image).to_string());
                 materials.push(MaterialData {
                     color: color.extend(t.w),
                     glow: Vec3::splat(model.glow),

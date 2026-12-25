@@ -1,0 +1,26 @@
+//! Trait supplying mesh bounds and triangles for `Body.shape` 0, 5, and 6.
+
+use aero_math::{Aabb, Vec3};
+
+/// Borrowed local-space geometry returned by a `MeshSource`.
+#[derive(Clone, Copy, Debug)]
+pub struct MeshData<'a> {
+    pub bounds: Aabb,
+    pub vertices: &'a [Vec3],
+    pub indices: &'a [[u32; 3]],
+}
+
+/// Supplies local bounds and triangles for a model asset's name.
+pub trait MeshSource: Sync {
+    /// Returns geometry for `name`, or `None` to fall back to a unit box.
+    fn mesh(&self, name: &str) -> Option<MeshData<'_>>;
+}
+
+/// Default empty source returning `None` for every model name.
+pub struct NoMeshes;
+
+impl MeshSource for NoMeshes {
+    fn mesh(&self, _name: &str) -> Option<MeshData<'_>> {
+        None
+    }
+}
