@@ -31,6 +31,10 @@ pub trait Engine {
     fn world(&mut self) -> &mut World;
     /// Called after each edit from outside.
     fn edited(&mut self) {}
+    /// What the edits of a call made wrong that no field can know, such as a model that isn't there. Each once.
+    fn troubles(&mut self) -> Vec<String> {
+        Vec::new()
+    }
     /// Plays a copy of the world for some ticks, for `try`.
     fn simulate(&mut self, world: World, ticks: u32) -> Result<World>;
     /// Builds the first world again with these edits. It becomes the running one, or, for `keep`, the edits are

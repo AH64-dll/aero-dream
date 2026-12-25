@@ -2,6 +2,7 @@
 mod animation;
 mod ground;
 mod hands;
+mod models;
 mod physics;
 mod run;
 mod setup;

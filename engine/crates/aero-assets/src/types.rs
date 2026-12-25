@@ -16,6 +16,8 @@ pub enum AssetKind {
     Glb,
     Gltf,
     Obj,
+    /// Words that describe a shape, see `aero_shape`.
+    Shape,
     Png,
     Jpg,
     Hdr,
@@ -37,6 +39,7 @@ impl AssetKind {
             Self::Glb => "glb",
             Self::Gltf => "gltf",
             Self::Obj => "obj",
+            Self::Shape => "shape",
             Self::Png => "png",
             Self::Jpg => "jpg",
             Self::Hdr => "hdr",
@@ -54,7 +57,7 @@ impl AssetKind {
     }
 
     pub fn is_model(self) -> bool {
-        matches!(self, Self::Glb | Self::Gltf | Self::Obj)
+        matches!(self, Self::Glb | Self::Gltf | Self::Obj | Self::Shape)
     }
 
     pub fn is_texture(self) -> bool {

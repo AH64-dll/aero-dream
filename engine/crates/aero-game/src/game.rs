@@ -37,6 +37,10 @@ pub trait System {
     fn commands(&self) -> &'static [(&'static str, &'static str)] {
         &[]
     }
+    /// What agents' edits made wrong that only this system can know. Each once.
+    fn troubles(&mut self, _world: &World) -> Vec<String> {
+        Vec::new()
+    }
     /// Commands of its own, such as `ground`. `None` for those it doesn't know.
     fn command(&mut self, _world: &World, _verb: &str, _args: &[String], _pool: &Pool) -> Option<Result<Said>> {
         None

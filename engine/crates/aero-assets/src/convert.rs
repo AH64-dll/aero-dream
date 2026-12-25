@@ -217,7 +217,7 @@ pub(crate) fn load_and_convert(
             };
             (asset, Some(entry))
         }
-        AssetKind::Glb | AssetKind::Gltf | AssetKind::Obj => {
+        AssetKind::Glb | AssetKind::Gltf | AssetKind::Obj | AssetKind::Shape => {
             let base = abs_path.parent().unwrap_or_else(|| Path::new("."));
             let mut dep_bytes = Vec::new();
             let mut dep_stamps = Vec::new();
@@ -245,6 +245,11 @@ pub(crate) fn load_and_convert(
                             .map_err(|_| aero_model::ModelError::new("MTL is not UTF-8"))
                     })
                     .map_err(|e| explain_error(kind, rel_path, &e.message))?
+                }
+                AssetKind::Shape => {
+                    let text = std::str::from_utf8(&bytes).map_err(|_| explain_error(kind, rel_path, "not UTF-8"))?;
+                    let made = aero_shape::eval_named(text).map_err(|e| explain_error(kind, rel_path, &e.to_string()))?;
+                    crate::shape::model(&made).map_err(|e| explain_error(kind, rel_path, &e))?
                 }
                 _ => unreachable!(),
             };

@@ -1,0 +1,107 @@
+//! What a part of a shape is made of. A material is a word such as `wood`, or a colour such as `#c33` or
+//! `0.8,0.2,0.1` (like the colours of entities), and then words that change it: `rough 0.3 metal 1 glow 4 clear 0.9`.
+
+/// Colours are linear light from 0 to 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    pub color: [f32; 3],
+    pub rough: f32,
+    pub metal: f32,
+    /// How many times brighter than its colour it shines by itself.
+    pub glow: f32,
+    /// How much light goes through, like glass.
+    pub clear: f32,
+}
+
+const fn matt(r: f32, g: f32, b: f32, rough: f32) -> Look {
+    Look { color: [r, g, b], rough, metal: 0.0, glow: 0.0, clear: 0.0 }
+}
+
+const fn metal(r: f32, g: f32, b: f32, rough: f32) -> Look {
+    Look { metal: 1.0, ..matt(r, g, b, rough) }
+}
+
+const fn glass(r: f32, g: f32, b: f32) -> Look {
+    Look { clear: 0.9, ..matt(r, g, b, 0.05) }
+}
+
+/// Every word that `mat` knows.
+pub const LOOKS: [(&str, Look); 32] = [
+    ("default", matt(0.8, 0.8, 0.8, 0.6)),
+    ("wood", matt(0.36, 0.19, 0.08, 0.7)),
+    ("wood_dark", matt(0.13, 0.06, 0.03, 0.6)),
+    ("oak", matt(0.45, 0.27, 0.12, 0.65)),
+    ("bark", matt(0.12, 0.08, 0.05, 0.95)),
+    ("leaf", matt(0.09, 0.24, 0.04, 0.75)),
+    ("grass", matt(0.12, 0.27, 0.05, 0.9)),
+    ("dirt", matt(0.17, 0.1, 0.05, 0.95)),
+    ("sand", matt(0.6, 0.45, 0.26, 0.95)),
+    ("snow", matt(0.88, 0.91, 0.95, 0.8)),
+    ("stone", matt(0.32, 0.31, 0.29, 0.85)),
+    ("concrete", matt(0.45, 0.44, 0.42, 0.9)),
+    ("asphalt", matt(0.05, 0.05, 0.055, 0.9)),
+    ("brick", matt(0.37, 0.11, 0.06, 0.85)),
+    ("plaster", matt(0.75, 0.7, 0.6, 0.9)),
+    ("roof", matt(0.3, 0.08, 0.04, 0.75)),
+    ("clay", matt(0.48, 0.18, 0.08, 0.8)),
+    ("cloth", matt(0.42, 0.05, 0.06, 0.95)),
+    ("leather", matt(0.17, 0.07, 0.03, 0.55)),
+    ("rubber", matt(0.02, 0.02, 0.02, 0.85)),
+    ("plastic", matt(0.8, 0.8, 0.8, 0.35)),
+    ("red_paint", matt(0.55, 0.03, 0.02, 0.35)),
+    ("iron", metal(0.3, 0.29, 0.28, 0.5)),
+    ("steel", metal(0.56, 0.57, 0.58, 0.28)),
+    ("chrome", metal(0.7, 0.7, 0.7, 0.05)),
+    ("copper", metal(0.95, 0.5, 0.33, 0.3)),
+    ("brass", metal(0.85, 0.6, 0.25, 0.3)),
+    ("gold", metal(1.0, 0.7, 0.27, 0.2)),
+    ("glass", glass(0.95, 0.97, 0.97)),
+    ("glass_green", glass(0.25, 0.7, 0.35)),
+    ("glass_warm", Look { glow: 6.0, ..matt(1.0, 0.55, 0.2, 0.4) }),
+    ("neon", Look { glow: 8.0, ..matt(0.1, 0.8, 1.0, 0.4) }),
+];
+
+fn color(word: &str) -> Option<[f32; 3]> {
+    if let Some(hex) = word.strip_prefix('#') {
+        let digits: Vec<u32> = hex.chars().map(|c| c.to_digit(16)).collect::<Option<_>>()?;
+        let light = |v: u32| aero_math::powf(v as f32 / 255.0, 2.2);
+        return match digits[..] {
+            [r, g, b] => Some([light(r * 17), light(g * 17), light(b * 17)]),
+            [a, b, c, d, e, f] => Some([light(a * 16 + b), light(c * 16 + d), light(e * 16 + f)]),
+            _ => None,
+        };
+    }
+    let mut parts = word.split(',').map(|p| p.parse::<f32>().ok().filter(|v| (0.0..=1.0).contains(v)));
+    let rgb = [parts.next()??, parts.next()??, parts.next()??];
+    parts.next().is_none().then_some(rgb)
+}
+
+/// The words after `mat` that change a material, with the most that each can be.
+pub(crate) const CHANGES: [(&str, f32); 4] = [("rough", 1.0), ("metal", 1.0), ("glow", 1000.0), ("clear", 1.0)];
+
+/// Reads a material as a [`crate::ShapePart`] has it.
+pub fn look(material: &str) -> Result<Look, String> {
+    let mut words = material.split_whitespace();
+    let first = words.next().unwrap_or("default");
+    let mut out = match LOOKS.iter().find(|(name, _)| *name == first) {
+        Some((_, look)) => *look,
+        None => Look { color: color(first).ok_or_else(|| unknown(first))?, ..LOOKS[0].1 },
+    };
+    while let Some(word) = words.next() {
+        let most = CHANGES.iter().find(|(name, _)| *name == word).ok_or_else(|| format!("a material has no '{word}'"))?.1;
+        let value = words.next().and_then(|v| v.parse::<f32>().ok()).filter(|v| (0.0..=most).contains(v));
+        let value = value.ok_or_else(|| format!("'{word}' needs a number from 0 to {most}"))?;
+        match word {
+            "rough" => out.rough = value,
+            "metal" => out.metal = value,
+            "glow" => out.glow = value,
+            _ => out.clear = value,
+        }
+    }
+    Ok(out)
+}
+
+fn unknown(word: &str) -> String {
+    let names: Vec<&str> = LOOKS.iter().map(|(name, _)| *name).collect();
+    format!("no material '{word}'. It is a colour (#c33 or 0.8,0.2,0.1) or one of: {}", names.join(" "))
+}

@@ -73,6 +73,11 @@ impl Engine for Game {
         Ok(format!("kept {} edits{left}", good.len()))
     }
 
+    fn troubles(&mut self) -> Vec<String> {
+        let Self { systems, world, .. } = self;
+        systems.iter_mut().flat_map(|s| s.troubles(world)).collect()
+    }
+
     fn commands(&self) -> Vec<(&'static str, bool, &'static str)> {
         let others = self.systems.iter().flat_map(|s| s.commands()).map(|c| (c.0, false, c.1));
         COMMANDS.iter().copied().chain(others).collect()

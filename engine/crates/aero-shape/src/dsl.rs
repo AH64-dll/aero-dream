@@ -5,6 +5,7 @@ use crate::dsl_ext::{
     mirror_mesh, prism, repeat_grid, repeat_line, repeat_ring, tokenize, wedge, NamedShape,
     ShapeError, ShapePart, Tok,
 };
+use crate::look::{look, CHANGES};
 use crate::mesh::ShapeMesh;
 use crate::primitives::{
     beveled_box, capsule, cone, cylinder, icosphere, sweep_profile, torus, tube_along_spline,
@@ -72,54 +73,84 @@ pub fn eval_named(src: &str) -> Result<NamedShape, ShapeError> {
     }
     stages.push(&toks[start..]);
 
-    let (mut mesh, mut p_name, mut p_mat) = parse_stage(src, stages[0])?;
-    let mut parts = vec![ShapePart {
-        name: p_name, material: p_mat, tri_start: 0, tri_count: mesh.tri_count(),
-    }];
-
+    let mut parts = parse_stage(src, stages[0])?;
     for stage in &stages[1..] {
         let op_tok = stage[0];
-        let op_low = op_tok.text.to_ascii_lowercase();
         if stage.len() < 2 {
             return Err(ShapeError::at(src, op_tok.offset, "missing shape after operator"));
         }
-        let (rhs, rname, rmat) = parse_stage(src, &stage[1..])?;
-        match op_low.as_str() {
-            "join" | "merge" => {
-                let tri_start = mesh.tri_count();
-                let tri_count = rhs.tri_count();
-                mesh.merge(&rhs);
-                parts.push(ShapePart { name: rname, material: rmat, tri_start, tri_count });
+        let more = parse_stage(src, &stage[1..])?;
+        // Each part is cut by itself, so that it keeps its name and material.
+        let cut = |parts: &mut Vec<Part>, op: BoolOp| {
+            let mut tool = ShapeMesh::new();
+            more.iter().for_each(|(mesh, ..)| tool.merge(mesh));
+            for (mesh, ..) in parts.iter_mut() {
+                if op == BoolOp::Intersection || touches(mesh, &tool) { *mesh = boolean_op(mesh, &tool, op); }
             }
+            parts.retain(|(mesh, ..)| !mesh.is_empty());
+        };
+        match op_tok.text.to_ascii_lowercase().as_str() {
+            "join" | "merge" => parts.extend(more),
             "union" | "plus" | "add" => {
-                mesh = boolean_op(&mesh, &rhs, BoolOp::Union);
-                p_name = rname; p_mat = rmat;
-                parts = vec![ShapePart {
-                    name: p_name, material: p_mat, tri_start: 0, tri_count: mesh.tri_count(),
-                }];
+                // What is of the same material becomes one body. What isn't can only stand inside each other.
+                for (rhs, name, material) in more {
+                    match parts.iter_mut().find(|(mesh, _, m)| *m == material && touches(mesh, &rhs)) {
+                        Some((mesh, n, _)) => (*mesh, *n) = (boolean_op(mesh, &rhs, BoolOp::Union), name),
+                        None => parts.push((rhs, name, material)),
+                    }
+                }
             }
-            "minus" | "sub" | "subtract" | "cut" => {
-                mesh = boolean_op(&mesh, &rhs, BoolOp::Difference);
-                parts = vec![ShapePart {
-                    name: parts[0].name.clone(), material: parts[0].material.clone(),
-                    tri_start: 0, tri_count: mesh.tri_count(),
-                }];
-            }
-            "intersect" | "and" => {
-                mesh = boolean_op(&mesh, &rhs, BoolOp::Intersection);
-                parts = vec![ShapePart {
-                    name: parts[0].name.clone(), material: parts[0].material.clone(),
-                    tri_start: 0, tri_count: mesh.tri_count(),
-                }];
-            }
+            "minus" | "sub" | "subtract" | "cut" => cut(&mut parts, BoolOp::Difference),
+            "intersect" | "and" => cut(&mut parts, BoolOp::Intersection),
             other => {
                 return Err(ShapeError::at(
-                    src, op_tok.offset, format!("unknown boolean operator '{other}'"),
+                    src, op_tok.offset, format!("no '{other}' here. A stage after the first starts with join, union, minus or intersect"),
                 ));
             }
         }
+        if parts.is_empty() {
+            return Err(ShapeError::at(src, op_tok.offset, "nothing is left after this"));
+        }
     }
-    Ok(NamedShape { mesh, parts })
+    let mut out = NamedShape::default();
+    for (mesh, name, material) in parts {
+        let (tri_start, tri_count) = (out.mesh.tri_count(), mesh.tri_count());
+        out.mesh.merge(&mesh);
+        out.parts.push(ShapePart { name, material, tri_start, tri_count });
+    }
+    Ok(out)
+}
+
+/// A mesh, its name and its material.
+type Part = (ShapeMesh, String, String);
+
+fn touches(a: &ShapeMesh, b: &ShapeMesh) -> bool {
+    let ends = |m: &ShapeMesh| m.positions.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(l, h), p| (l.min(*p), h.max(*p)));
+    let ((al, ah), (bl, bh)) = (ends(a), ends(b));
+    al.x <= bh.x && al.y <= bh.y && al.z <= bh.z && bl.x <= ah.x && bl.y <= ah.y && bl.z <= ah.z
+}
+
+/// Whether a text is a shape and not the name of one: several words, and the first is something to start from.
+pub fn is_shape(text: &str) -> bool {
+    let toks = tokenize(text);
+    toks.len() > 1 && STARTS.contains(&toks[0].text.to_ascii_lowercase().as_str())
+}
+
+const STARTS: [&str; 17] = [
+    "box", "sphere", "cylinder", "cyl", "cone", "capsule", "torus", "stairs", "arch", "panel", "wedge", "prism",
+    "pipe", "tube", "lathe", "sweep", "ready",
+];
+
+/// No repeat makes more copies than this.
+const MOST_COPIES: f32 = 4096.0;
+
+fn copies(src: &str, toks: &[Tok<'_>], i: &mut usize, label: &str) -> Result<usize, ShapeError> {
+    let off = toks.get(*i).map_or(src.len(), |t| t.offset);
+    let n = pos_num(src, toks, i, label)?;
+    if n > MOST_COPIES || n < 1.0 {
+        return Err(ShapeError::at(src, off, format!("{label} is from 1 to {MOST_COPIES}")));
+    }
+    Ok(n as usize)
 }
 
 fn num(src: &str, toks: &[Tok<'_>], i: &mut usize, label: &str) -> Result<f32, ShapeError> {
@@ -154,11 +185,12 @@ fn is_keyword(t: &str) -> bool {
     )
 }
 
-fn parse_stage(src: &str, toks: &[Tok<'_>]) -> Result<(ShapeMesh, String, String), ShapeError> {
+fn parse_stage(src: &str, toks: &[Tok<'_>]) -> Result<Vec<Part>, ShapeError> {
     let kind_tok = toks[0];
     let kind = kind_tok.text.to_ascii_lowercase();
     let mut i = 1usize;
-    let mut mesh = match kind.as_str() {
+    let mut parts: Vec<Part> = Vec::new();
+    let mesh = match kind.as_str() {
         "box" => {
             let sx = pos_num(src, toks, &mut i, "box width")?;
             let sy = pos_num(src, toks, &mut i, "box height")?;
@@ -245,13 +277,26 @@ fn parse_stage(src: &str, toks: &[Tok<'_>]) -> Result<(ShapeMesh, String, String
         "pipe" | "tube" => parse_pipe(src, toks, &mut i)?,
         "lathe" => parse_lathe(src, toks, &mut i)?,
         "sweep" => parse_sweep(src, toks, &mut i)?,
+        "ready" => {
+            let name = toks.get(i).ok_or_else(|| ShapeError::at(src, kind_tok.offset, "missing the name of a ready-made thing"))?;
+            i += 1;
+            let made = crate::ready_made(name.text).ok_or_else(|| {
+                let all: Vec<&str> = crate::names().collect();
+                ShapeError::at(src, name.offset, format!("nothing ready-made is called '{}', only: {}", name.text, all.join(" ")))
+            })?;
+            for part in &made.parts {
+                let mut mesh = ShapeMesh::new();
+                mesh.add_triangles(&made.mesh, part.tri_start..part.tri_start + part.tri_count);
+                parts.push((mesh, part.name.clone(), part.material.clone()));
+            }
+            ShapeMesh::new()
+        }
         other => {
-            return Err(ShapeError::at(src, kind_tok.offset, format!("unknown primitive '{other}'")));
+            return Err(ShapeError::at(src, kind_tok.offset, format!("unknown primitive '{other}'. It is one of: {}", STARTS.join(" "))));
         }
     };
 
-    let mut part_name = kind;
-    let mut mat_name = "default".to_string();
+    if parts.is_empty() { parts.push((mesh, kind, "default".into())); }
     while i < toks.len() {
         let mtok = toks[i];
         i += 1;
@@ -262,24 +307,23 @@ fn parse_stage(src: &str, toks: &[Tok<'_>]) -> Result<(ShapeMesh, String, String
                     num(src, toks, &mut i, "y")?,
                     num(src, toks, &mut i, "z")?,
                 );
-                mesh.transform(&Affine::at(p));
+                each(&mut parts, |mesh| mesh.transform(&Affine::at(p)));
             }
             "rot" => {
                 let deg = PI / 180.0;
                 let rx = num(src, toks, &mut i, "rx")? * deg;
                 let ry = num(src, toks, &mut i, "ry")? * deg;
                 let rz = num(src, toks, &mut i, "rz")? * deg;
-                mesh.transform(&Affine {
-                    position: Vec3::ZERO, rotation: Quat::from_euler(ry, rx, rz), scale: Vec3::ONE,
-                });
+                let turn = Affine { position: Vec3::ZERO, rotation: Quat::from_euler(ry, rx, rz), scale: Vec3::ONE };
+                each(&mut parts, |mesh| mesh.transform(&turn));
             }
             "scale" => {
-                let s = Vec3::new(
-                    pos_num(src, toks, &mut i, "sx")?,
-                    pos_num(src, toks, &mut i, "sy")?,
-                    pos_num(src, toks, &mut i, "sz")?,
-                );
-                mesh.transform(&Affine { position: Vec3::ZERO, rotation: Quat::IDENTITY, scale: s });
+                let x = pos_num(src, toks, &mut i, "scale")?;
+                let one = toks.get(i).is_none_or(|t| t.text.parse::<f32>().is_err());
+                let s = if one { Vec3::splat(x) } else {
+                    Vec3::new(x, pos_num(src, toks, &mut i, "sy")?, pos_num(src, toks, &mut i, "sz")?)
+                };
+                each(&mut parts, |mesh| mesh.transform(&Affine { position: Vec3::ZERO, rotation: Quat::IDENTITY, scale: s }));
             }
             "mirror" => {
                 let ax = toks.get(i).ok_or_else(|| {
@@ -290,42 +334,45 @@ fn parse_stage(src: &str, toks: &[Tok<'_>]) -> Result<(ShapeMesh, String, String
                 if !matches!(ch, 'x' | 'y' | 'z') {
                     return Err(ShapeError::at(src, ax.offset, "mirror axis must be x, y, or z"));
                 }
-                mesh = mirror_mesh(&mesh, ch);
+                each(&mut parts, |mesh| *mesh = mirror_mesh(mesh, ch));
             }
             "subdiv" => {
                 let lv = num(src, toks, &mut i, "subdiv level")?.clamp(0.0, 2.0) as usize;
-                if lv > 0 { mesh = loop_subdivide(&mesh, lv); }
+                if lv > 0 { each(&mut parts, |mesh| *mesh = loop_subdivide(mesh, lv)); }
             }
             "repeat" => {
                 let mode = toks.get(i).ok_or_else(|| {
                     ShapeError::at(src, mtok.offset, "missing repeat kind (line, ring, grid)")
                 })?;
                 i += 1;
-                mesh = match mode.text.to_ascii_lowercase().as_str() {
+                match mode.text.to_ascii_lowercase().as_str() {
                     "line" => {
-                        let cnt = pos_num(src, toks, &mut i, "repeat count")? as usize;
+                        let cnt = copies(src, toks, &mut i, "repeat count")?;
                         let step = Vec3::new(
                             num(src, toks, &mut i, "dx")?,
                             num(src, toks, &mut i, "dy")?,
                             num(src, toks, &mut i, "dz")?,
                         );
-                        repeat_line(&mesh, cnt, step)
+                        each(&mut parts, |mesh| *mesh = repeat_line(mesh, cnt, step));
                     }
                     "ring" => {
-                        let cnt = pos_num(src, toks, &mut i, "ring count")? as usize;
+                        let cnt = copies(src, toks, &mut i, "ring count")?;
                         let rad = num(src, toks, &mut i, "ring radius")?;
-                        repeat_ring(&mesh, cnt, rad, 0.0)
+                        each(&mut parts, |mesh| *mesh = repeat_ring(mesh, cnt, rad, 0.0));
                     }
                     "grid" => {
-                        let nx = pos_num(src, toks, &mut i, "nx")? as usize;
-                        let ny = pos_num(src, toks, &mut i, "ny")? as usize;
-                        let nz = pos_num(src, toks, &mut i, "nz")? as usize;
+                        let nx = copies(src, toks, &mut i, "nx")?;
+                        let ny = copies(src, toks, &mut i, "ny")?;
+                        let nz = copies(src, toks, &mut i, "nz")?;
                         let step = Vec3::new(
                             num(src, toks, &mut i, "dx")?,
                             num(src, toks, &mut i, "dy")?,
                             num(src, toks, &mut i, "dz")?,
                         );
-                        repeat_grid(&mesh, [nx, ny, nz], step)
+                        if nx * ny * nz > MOST_COPIES as usize {
+                            return Err(ShapeError::at(src, mode.offset, format!("a grid has at most {MOST_COPIES} copies")));
+                        }
+                        each(&mut parts, |mesh| *mesh = repeat_grid(mesh, [nx, ny, nz], step));
                     }
                     other => {
                         return Err(ShapeError::at(
@@ -339,23 +386,36 @@ fn parse_stage(src: &str, toks: &[Tok<'_>]) -> Result<(ShapeMesh, String, String
                     ShapeError::at(src, mtok.offset, "missing part name")
                 })?;
                 i += 1;
-                part_name = nt.text.to_string();
+                for (_, name, _) in &mut parts { *name = nt.text.to_string(); }
             }
             "mat" => {
                 let nt = toks.get(i).ok_or_else(|| {
                     ShapeError::at(src, mtok.offset, "missing material name")
                 })?;
                 i += 1;
-                mat_name = nt.text.to_string();
+                let mut mat_name = nt.text.to_string();
+                while let Some(change) = toks.get(i).filter(|t| CHANGES.iter().any(|(c, _)| *c == t.text)) {
+                    let value = toks.get(i + 1).map_or("", |t| t.text);
+                    mat_name.push_str(&format!(" {} {value}", change.text));
+                    i += 2;
+                }
+                look(&mat_name).map_err(|why| ShapeError::at(src, nt.offset, why))?;
+                for (.., material) in &mut parts { *material = mat_name.clone(); }
             }
             other => {
                 return Err(ShapeError::at(
-                    src, mtok.offset, format!("unexpected token '{other}'"),
+                    src, mtok.offset, format!(
+                        "no '{other}' here. After a shape come: at, rot, scale, mirror, subdiv, repeat, part, mat, or '|' and the next stage"
+                    ),
                 ));
             }
         }
     }
-    Ok((mesh, part_name, mat_name))
+    Ok(parts)
+}
+
+fn each(parts: &mut [Part], mut f: impl FnMut(&mut ShapeMesh)) {
+    parts.iter_mut().for_each(|(mesh, ..)| f(mesh));
 }
 
 fn parse_points3(src: &str, toks: &[Tok<'_>], i: &mut usize) -> Result<Vec<Vec3>, ShapeError> {

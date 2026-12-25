@@ -82,7 +82,7 @@ impl Library {
     }
 
     /// Takes in what was loaded since the last call. Gives a number that changes when any model did.
-    pub(crate) fn poll(&self) -> u32 {
+    pub fn poll(&self) -> u32 {
         let mut inner = self.0.borrow_mut();
         let Inner { assets, known, changes, .. } = &mut *inner;
         if let Some(assets) = assets {
@@ -99,13 +99,21 @@ impl Library {
         let mut inner = self.0.borrow_mut();
         let Inner { assets, known, pool, changes, .. } = &mut *inner;
         if !known.contains_key(name) {
-            let new = match (aero_cluster::shapes::make(name), &mut *assets) {
-                (Some(shape), _) => {
-                    let pool = pool.get_or_insert_with(|| Pool::new(1));
-                    Known { file: None, model: Some(Rc::new(loaded(&shape, 1, pool)?)), trouble: None }
-                }
-                (None, Some(assets)) if !name.is_empty() => Known { file: Some(assets.get(name)), model: None, trouble: None },
-                _ => return Err(format!("no shape called '{name}'")),
+            let pool = pool.get_or_insert_with(|| Pool::new(1));
+            let ready = |model: Result<Loaded>| model.map(|m| Known { file: None, model: Some(Rc::new(m)), trouble: None });
+            let file = assets.as_mut().filter(|a| a.has(name)).map(|a| a.get(name));
+            // What a file is called comes before the ready-made things, so that a game can have its own chair.
+            let new = match (aero_cluster::shapes::make(name), file) {
+                (Some(shape), _) => ready(loaded(&shape, 1, pool))?,
+                (None, Some(file)) => Known { file: Some(file), model: None, trouble: None },
+                (None, None) => match (aero_assets::cook_words(name, pool), &mut *assets) {
+                    // A mistake is remembered too, instead of trying it again for each picture.
+                    (Some(made), _) => ready(made.and_then(|cooked| {
+                        Ok(Loaded { rig: Rig::new(&cooked)?, cooked: Arc::new(cooked), version: 1 })
+                    })).unwrap_or_else(|why| Known { file: None, model: None, trouble: Some(why) }),
+                    (None, Some(assets)) if !name.is_empty() => Known { file: Some(assets.get(name)), model: None, trouble: None },
+                    _ => return Err(format!("no shape called '{name}'")),
+                },
             };
             known.insert(name.into(), new);
         }
@@ -118,7 +126,11 @@ impl Library {
         }
         match (&found.model, &found.trouble) {
             (Some(model), _) => Ok(Some(model.clone())),
-            (None, Some(why)) => Err(format!("{name}: {why}")),
+            (None, Some(why)) => {
+                let all = crate::BUILT_IN.into_iter().chain(aero_assets::ready_made());
+                let near = aero_world::closest(name, all).filter(|_| !name.contains(['.', ' ', '/']));
+                Err(format!("{name}: {why}{}", near.map(|n| format!(" Or the shape '{n}'?")).unwrap_or_default()))
+            }
             (None, None) => Ok(None),
         }
     }
@@ -127,6 +139,11 @@ impl Library {
     pub fn troubles(&self) -> Vec<String> {
         let inner = self.0.borrow();
         inner.known.iter().filter_map(|(name, k)| Some(format!("{name}: {}", k.trouble.as_ref()?))).collect()
+    }
+
+    /// What is wrong with the newest version of a file, while an older one is still shown.
+    pub fn trouble(&self, name: &str) -> Option<String> {
+        self.0.borrow().known.get(name)?.trouble.clone()
     }
 
     /// Gives a name to a shape that was made by code. It replaces an older one.
@@ -272,6 +289,20 @@ fn loaded(shape: &Shape, version: u32, pool: &Pool) -> Result<Loaded> {
 }
 
 impl Loaded {
+    /// Its size, triangles, materials and clips in a few words.
+    pub fn describe(&self) -> String {
+        let (least, most) = self.bounds();
+        let show = |v: Vec3| [v.x, v.y, v.z].map(|n| ((n * 1000.0).round() / 1000.0 + 0.0).to_string()).join(",");
+        let cooked = &self.cooked;
+        let mut out = format!("size {} from {} to {}, {} triangles", show(most - least), show(least), show(most), cooked.triangle_count);
+        let mut list = |kind: &str, all: Vec<&str>| {
+            if !all.is_empty() { out += &format!("\n{kind}: {}", all.join(", ")); }
+        };
+        list("materials", cooked.materials().iter().map(|m| cooked.string(m.name)).filter(|n| !n.is_empty()).collect());
+        list("clips", cooked.clips().iter().map(|c| cooked.string(c.name)).collect());
+        out
+    }
+
     /// By its name, or by one that differs only in spaces, lines and capitals, or by its number.
     pub(crate) fn clip(&self, name: &str) -> Option<usize> {
         let clips = self.cooked.clips();
@@ -334,6 +365,19 @@ fn rest(model: &Loaded) -> Shape {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_and_ready_made_things_are_models() {
+        let library = Library::default();
+        let dice = library.get("box 1 1 1 mat #f00 | join sphere 0.7 mat gold", true).unwrap().unwrap();
+        assert_eq!(dice.cooked.materials().len(), 2);
+        assert!(dice.describe().starts_with("size 1.4,1.4,1.4"), "{}", dice.describe());
+        assert!(library.get("chair", true).unwrap().is_some());
+        for _ in 0..2 {
+            let why = library.get("box 1 1 1 | minus", true).err().unwrap();
+            assert!(why.contains("letter 13"), "{why}");
+        }
+    }
 
     #[test]
     fn shapes_come_back_whole() {

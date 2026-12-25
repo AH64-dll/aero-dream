@@ -1,0 +1,38 @@
+# Models from words: ready-made things, a file and lines in the scene. Drops onto a floor.
+add sun sky hour=15 clouds=0.2 look
+add floor place position=0,-0.5,0 scale=60,1,60 model shape=box material color=0.32,0.33,0.32 roughness=0.85 body kind=0
+add chair place position=-7.65,1.4,0.00 model shape=chair body
+add table place position=-5.95,1.4,0.00 model shape=table body
+add barrel place position=-4.25,1.4,0.00 model shape=barrel body
+add crate place position=-2.55,1.4,0.00 model shape=crate body
+add door place position=-0.85,1.4,0.00 model shape=door body
+add window place position=0.85,1.4,0.00 model shape=window body
+add column place position=2.55,1.4,0.00 model shape=column body
+add fence place position=4.25,1.4,0.00 model shape=fence body
+add lamp place position=5.95,1.4,0.00 model shape=lamp body
+add sword place position=7.65,1.4,0.00 model shape=sword body
+add tree place position=-7.65,1.4,-2.40 model shape=tree body
+add rock place position=-5.95,1.4,-2.40 model shape=rock body
+add house place position=-4.25,1.4,-2.40 model shape=house body
+add wheel place position=-2.55,1.4,-2.40 model shape=wheel body
+add bottle place position=-0.85,1.4,-2.40 model shape=bottle body
+add shield place position=0.85,1.4,-2.40 model shape=shield body
+add anvil place position=2.55,1.4,-2.40 model shape=anvil body
+add bench place position=4.25,1.4,-2.40 model shape=bench body
+add bookshelf place position=5.95,1.4,-2.40 model shape=bookshelf body
+add chest place position=7.65,1.4,-2.40 model shape=chest body
+add goblet place position=-7.65,1.4,-4.80 model shape=goblet body
+add lantern place position=-5.95,1.4,-4.80 model shape=lantern body
+add fountain place position=-4.25,1.4,-4.80 model shape=fountain body
+add well place position=-2.55,1.4,-4.80 model shape=well body
+add cart place position=-0.85,1.4,-4.80 model shape=cart body
+add boat place position=0.85,1.4,-4.80 model shape=boat body
+add cannon place position=2.55,1.4,-4.80 model shape=cannon body
+add gear place position=4.25,1.4,-4.80 model shape=gear body
+add tent place position=5.95,1.4,-4.80 model shape=tent body
+add throne place position=7.65,1.4,-4.80 model shape=throne body
+add tower place position=-4,1.5,-8 model shape=tower.shape
+add dice place position=0,0.9,2.2 rotation=30,0 model shape="box 1 1 1 bevel 0.12 segs 4 mat #d22 rough 0.25 | minus sphere 0.12 at 0 0.5 0 | minus sphere 0.12 repeat line 2 0.5 0.5 0 at -0.25 -0.25 0.5 | minus sphere 0.12 repeat line 3 0 0.27 0.27 at 0.5 -0.27 -0.27"
+add knot place position=1.8,0.9,2.2 model shape="torus 0.4 0.12 mat chrome | join torus 0.4 0.12 rot 90 0 0 at 0.4 0 0 mat copper"
+add cup place position=-1.8,0.9,2.2 model shape="lathe 0.02 -0.45 0.3 -0.45 0.3 -0.4 0.04 -0.35 0.04 0 0.35 0.2 0.4 0.5 0.36 0.5 0.3 0.22 0 0.05 mat glass"
+add player place position=0,3.2,8.5 rotation=0,-17 camera controls

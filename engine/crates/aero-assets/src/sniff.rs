@@ -77,6 +77,9 @@ pub fn detect_kind(bytes: &[u8]) -> Result<AssetKind> {
                 "fix JSON syntax (quotes, commas, brackets) and retry",
             ));
         }
+        if aero_shape::is_shape(trimmed) {
+            return Ok(AssetKind::Shape);
+        }
         if looks_like_proc_material(trimmed) {
             return Ok(AssetKind::ProcMaterial);
         }
@@ -89,7 +92,7 @@ pub fn detect_kind(bytes: &[u8]) -> Result<AssetKind> {
     }
     Err(AssetError::new(
         format!("unrecognized file format ({} bytes)", bytes.len()),
-        "use a supported format (glb/gltf/obj, png/jpg/hdr/tga, wav/ogg, ttf/otf, proc, json, level)",
+        "use a supported format (glb/gltf/obj/shape, png/jpg/hdr/tga, wav/ogg, ttf/otf, proc, json, level)",
     ))
 }
 
@@ -193,6 +196,7 @@ pub fn explain_error(kind: AssetKind, path_label: &str, detail: &str) -> AssetEr
         AssetKind::Wav => "re-export as PCM 8/16/24/32-bit or IEEE float WAV",
         AssetKind::Ogg => "re-encode as valid Ogg Vorbis audio stream",
         AssetKind::Glb | AssetKind::Gltf => "re-export glTF 2.0 with valid buffers, accessors, and URIs",
+        AssetKind::Shape => "see 'help shape'",
         AssetKind::Obj => "check OBJ vertex/face indices and relative mtllib path",
         AssetKind::Ttf | AssetKind::Otf => "provide a complete SFNT TTF/OTF font with head/hhea/maxp/cmap",
         AssetKind::ProcMaterial => "check pattern name (noise/bricks/planks/stone/scratches/moss/rust)",

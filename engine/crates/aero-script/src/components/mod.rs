@@ -27,7 +27,7 @@ component! {
 
     /// Something to see.
     pub struct Model("model") {
-        /// An asset such as robot.glb, or a built-in shape: box, sphere, capsule, cylinder, cone, plane.
+        /// An asset such as robot.glb, a built-in shape (box, sphere, capsule, cylinder, cone, plane, wedge), something ready-made such as chair, or words: "box 1 2 1 mat oak | minus sphere 0.6". `help shape`.
         shape: Text = Text(0);
         /// The name of an entity with a material. Empty uses this entity's own, or else the model's.
         material: Text = Text(0);

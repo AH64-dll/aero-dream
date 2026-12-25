@@ -64,10 +64,7 @@ fn dsl_errors_report_line_column_and_never_panic() {
         "box 1 1 1 part",
     ] {
         let res = shape(bad);
-        if bad.starts_with("box 1 1 1 repeat grid") {
-            // Bounded safely at 125 copies, never OOMs or panics.
-            assert!(res.is_ok());
-        } else if bad.starts_with("box 1e30") {
+        if bad.starts_with("box 1e30") {
             // Finite huge numbers shouldn't panic.
             let _ = res;
         } else {
@@ -135,4 +132,31 @@ fn bvh_5k_sphere_boolean_volume_matches_analytic() {
         "diff={}",
         diff.signed_volume()
     );
+}
+
+#[test]
+fn parts_keep_their_materials_when_cut_and_ready_made_things_can_be_put_together() {
+    let ns = shape("box 2 1 1 mat oak | join box 1 1 1 at 1.5 0 0 mat #f00 rough 0.2 glow 3 | minus box 9 0.4 0.4").unwrap();
+    assert_eq!(ns.parts.len(), 2);
+    assert_eq!(ns.parts[1].material, "#f00 rough 0.2 glow 3");
+    let red = look(&ns.parts[1].material).unwrap();
+    assert_eq!((red.color, red.rough, red.glow), ([1.0, 0.0, 0.0], 0.2, 3.0));
+    assert!((ns.mesh.signed_volume() - 3.0 * (1.0 - 0.16)).abs() < 0.01);
+
+    let both = shape("# a place to sit\nready chair scale 2 at 1 0 0\n| join ready table # and to eat\n| join sphere 0.1 mat gold").unwrap();
+    assert_eq!(both.mesh.tri_count(), ready_made("chair").unwrap().mesh.tri_count() + ready_made("table").unwrap().mesh.tri_count() + 320);
+    assert!(shape("ready chari").unwrap_err().message.contains("chair"));
+    assert!(shape("box 1 1 1 mat wod").unwrap_err().message.contains("wood"));
+    assert!(shape("box 1 1 1 mat wood rough 7").is_err());
+    assert!(shape("box 1 1 1 repeat line 5000 1 0 0").is_err());
+    assert!(is_shape("cone 1 2") && !is_shape("cone") && !is_shape("my box.glb"));
+}
+
+#[test]
+fn every_material_of_the_ready_made_things_is_known() {
+    for (name, ns) in example_shapes() {
+        for part in &ns.parts {
+            assert!(look(&part.material).is_ok(), "{name}: {}", part.material);
+        }
+    }
 }

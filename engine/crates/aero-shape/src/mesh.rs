@@ -37,6 +37,22 @@ impl ShapeMesh {
         }
     }
 
+    /// Adds only some triangles of another one, with only the corners that they need.
+    pub fn add_triangles(&mut self, other: &ShapeMesh, triangles: std::ops::Range<usize>) {
+        let mut new = vec![u32::MAX; other.positions.len()];
+        for &i in &other.indices[triangles.start * 3..triangles.end * 3] {
+            let at = i as usize;
+            if new[at] == u32::MAX {
+                new[at] = self.positions.len() as u32;
+                self.positions.push(other.positions[at]);
+                self.normals.push(other.normals[at]);
+                self.tangents.push(other.tangents[at]);
+                self.uvs.push(other.uvs[at]);
+            }
+            self.indices.push(new[at]);
+        }
+    }
+
     pub fn transform(&mut self, aff: &Affine) {
         for p in &mut self.positions {
             *p = aff.point(*p);

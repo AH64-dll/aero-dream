@@ -70,6 +70,7 @@ pub mod model_tex;
 pub mod pack;
 pub mod proc_tex;
 pub mod report;
+mod shape;
 pub mod sdf_font;
 mod sdf_page;
 pub mod sniff;
@@ -110,6 +111,8 @@ pub use manifest::{DiskStamp, StatManifest};
 pub use pack::{build_pack, write_pack, Pack};
 pub use proc_tex::{generate_proc_maps, parse_proc_spec, ProcLayer, ProcMaps, ProcPattern, ProcSpec};
 pub use report::format_report;
+pub use aero_shape::names as ready_made;
+pub use shape::cook_words;
 pub use sniff::{detect_kind, explain_error};
 pub use stream::{MipEviction, MipUpload, StreamStats, StreamStep, TextureHandle, TextureStreamer};
 pub use stream_tex::{

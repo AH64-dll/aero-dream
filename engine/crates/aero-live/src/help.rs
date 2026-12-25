@@ -24,6 +24,7 @@ pub const VERBS: [(&str, &str, &str); 18] = [
     ("help", "help [COMMAND|COMPONENT]", ""),
 ];
 
+/// Commands with more than one line of help show the first one in the list.
 pub fn help(engine: &mut dyn Engine, role: Role, args: &[String]) -> Result<String> {
     let commands = engine.commands();
     let Some(word) = args.first() else {
@@ -31,7 +32,7 @@ pub fn help(engine: &mut dyn Engine, role: Role, args: &[String]) -> Result<Stri
         if role == Role::Builder {
             out.extend(VERBS.iter().map(|v| if v.2.is_empty() { v.1.to_string() } else { format!("{} - {}", v.1, v.2) }));
         }
-        out.extend(commands.iter().filter(|c| c.1 || role == Role::Builder).map(|c| c.2.to_string()));
+        out.extend(commands.iter().filter(|c| c.1 || role == Role::Builder).map(|c| c.2.lines().next().unwrap_or("").to_string()));
         if role == Role::Builder {
             let names: Vec<&str> = engine.world().tables().iter().map(|t| t.schema().name.as_str()).collect();
             out.push(format!("components: {}", names.join(" ")));
