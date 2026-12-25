@@ -11,6 +11,8 @@ pub mod desc;
 pub mod flipbook_gen;
 pub mod gpu;
 pub mod gpu_fx;
+pub mod gpu_pool;
+pub mod gpu_pool_shaders;
 pub mod gpu_shaders;
 pub mod gpu_types;
 pub mod pool;
@@ -28,6 +30,10 @@ pub use gpu::{
     GpuEmitterParams, GpuParticle, PARTICLE_UPDATE_GLSL,
 };
 pub use gpu_fx::{make_fx_view, GpuEmitter, GpuFxSystem};
+pub use gpu_pool::{
+    slice_bounds, slice_of_dist, GpuPoolFx, PoolCounters, PoolEmitterHandle, PoolParticle,
+    PoolRow, DEPTH_SLICES, MAX_POOL_EMITTERS,
+};
 pub use gpu_types::{FxCounters, FxLight, FxRibbonVert, FxSubEvent, FxView};
 pub use pool::{CollisionFn, ParticlePool, PendingSubEmit, RibbonPoint};
 pub use screen::{ScreenFxOutput, ScreenFxState};

@@ -20,6 +20,8 @@ pub mod reverb;
 pub mod ring;
 pub mod spatial;
 pub mod synth;
+pub mod synth_bank;
+pub mod synth_bank_more;
 
 pub use bus_fx::{BusFxInstance, BusFxSlot, BusMeter, EffectDesc, MAX_FX_PER_BUS};
 pub use dsp::{amp_to_db, db_to_amp, sanitize, Biquad, FftPlan, FilterKind, SincTable};

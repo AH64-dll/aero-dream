@@ -13,3 +13,4 @@ aero-audio = { path = "../aero-audio" }
 aero-world = { path = "../aero-world" }
 aero-script = { path = "../aero-script" }
 aero-game = { path = "../aero-game" }
+aero-codec = { path = "../aero-codec" }

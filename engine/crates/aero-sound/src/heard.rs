@@ -1,6 +1,8 @@
-//! Direction classification and heard-sound list for game agents (`heard: footstep behind`).
+//! Short, deduplicated, distance-bucketed heard-sound summaries for agents (max 6 lines).
 use aero_math::{Quat, Vec3};
 use aero_world::Entity;
+
+pub const MAX_HEARD: usize = 6;
 
 /// A sound audible to the player at the active camera during the current tick.
 #[derive(Clone, Debug, PartialEq)]
@@ -8,19 +10,64 @@ pub struct HeardSound {
     pub entity: Entity,
     pub name: String,
     pub direction: &'static str,
+    pub distance: f32,
     pub loudness: f32,
     pub occluded: bool,
 }
 
 impl HeardSound {
-    /// Formats a compact cue string matching agent event logs (e.g. `"footstep behind"`).
-    pub fn summary(&self) -> String {
-        if self.occluded {
-            format!("{} {} (muffled)", self.name, self.direction)
+    /// Short distance qualifier (`close` < 4 m, `near` < 12 m, else `far`).
+    pub fn distance_label(&self) -> &'static str {
+        if self.distance < 4.0 {
+            "close"
+        } else if self.distance < 12.0 {
+            "near"
         } else {
-            format!("{} {}", self.name, self.direction)
+            "far"
         }
     }
+
+    /// Formats a short agent cue, e.g. `"steps behind left, close"`.
+    pub fn summary(&self) -> String {
+        let short = short_label(&self.name);
+        if self.occluded {
+            format!("{short} {}, {}, muffled", self.direction, self.distance_label())
+        } else {
+            format!("{short} {}, {}", self.direction, self.distance_label())
+        }
+    }
+}
+
+fn short_label(name: &str) -> &str {
+    let low = name.trim();
+    if low.starts_with("step_") || low == "step" || low == "footstep" || low == "footsteps" {
+        "steps"
+    } else if low.starts_with("impact_") {
+        "impact"
+    } else if low.starts_with("ui_") {
+        "ui"
+    } else if let Some(rest) = low.strip_prefix("speech:") {
+        rest
+    } else {
+        low
+    }
+}
+
+/// Deduplicates by `(short_name, direction)` keeping loudest, sorts loudest-first, caps at 6.
+pub fn filter_top_heard(mut raw: Vec<HeardSound>) -> Vec<HeardSound> {
+    raw.sort_by(|a, b| b.loudness.total_cmp(&a.loudness));
+    let mut out: Vec<HeardSound> = Vec::with_capacity(MAX_HEARD);
+    for h in raw {
+        let key_name = short_label(&h.name);
+        let dup = out.iter().any(|e| short_label(&e.name) == key_name && e.direction == h.direction);
+        if !dup {
+            out.push(h);
+            if out.len() >= MAX_HEARD {
+                break;
+            }
+        }
+    }
+    out
 }
 
 /// Classifies `world_pos` relative to listener `(cam_pos, cam_rot)` where `-Z` is forward and `+X` right.
@@ -35,23 +82,24 @@ pub fn classify_direction(cam_pos: Vec3, cam_rot: Quat, world_pos: Vec3) -> &'st
     if local.y.abs() > 0.85 && horiz < 0.55 {
         return if local.y >= 0.0 { "above" } else { "below" };
     }
-    let fwd = -local.z; // +1 ahead, -1 behind
-    let right = local.x; // +1 right, -1 left
-    if fwd > 0.707 {
+    let fwd = -local.z;
+    let right = local.x;
+    // 8 equal 45-degree sectors: cardinal cutoff is cos(22.5 deg) = 0.9238795.
+    if fwd > 0.92388 {
         "ahead"
-    } else if fwd < -0.707 {
+    } else if fwd < -0.92388 {
         "behind"
-    } else if right > 0.707 {
+    } else if right > 0.92388 {
         "right"
-    } else if right < -0.707 {
+    } else if right < -0.92388 {
         "left"
     } else if fwd >= 0.0 && right >= 0.0 {
-        "ahead-right"
+        "ahead right"
     } else if fwd >= 0.0 {
-        "ahead-left"
+        "ahead left"
     } else if right >= 0.0 {
-        "behind-right"
+        "behind right"
     } else {
-        "behind-left"
+        "behind left"
     }
 }

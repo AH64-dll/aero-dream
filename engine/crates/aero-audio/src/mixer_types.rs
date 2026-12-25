@@ -4,6 +4,7 @@ use crate::music::{MusicDirector, Quantize};
 use crate::ring::{SpscConsumer, SpscProducer};
 use crate::spatial::{DistanceCurve, Listener, SoundCone};
 use aero_math::{Quat, Vec3};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 pub const MAX_VOICES: usize = 512;
@@ -175,6 +176,8 @@ pub struct MixerHandle {
     pub(crate) tx: SpscProducer<Command>,
     pub(crate) retired_rx: SpscConsumer<Retired>,
     pub(crate) meters: Vec<BusMeter>,
+    pub(crate) voice_cursors: Arc<[AtomicU64]>,
+    pub(crate) voice_gens: Arc<[AtomicU32]>,
     pub(crate) block_size: usize,
     pub(crate) slot_gens: Vec<u32>,
     pub(crate) next_slot: usize,
@@ -183,6 +186,17 @@ pub struct MixerHandle {
 }
 
 impl MixerHandle {
+    /// Reads the live sample frame cursor reported by the audio thread for `id`, if still active.
+    pub fn voice_cursor(&self, id: VoiceId) -> Option<u64> {
+        let slot = id.slot as usize;
+        let gen = self.voice_gens.get(slot)?.load(Ordering::Acquire);
+        if gen == id.gen && gen != 0 {
+            Some(self.voice_cursors[slot].load(Ordering::Relaxed))
+        } else {
+            None
+        }
+    }
+
     /// Reads latest lock-free `(peak, rms)` meter levels for `bus`.
     pub fn bus_meter(&self, bus: usize) -> (f32, f32) {
         self.meters.get(bus).map_or((0.0, 0.0), |m| m.read())

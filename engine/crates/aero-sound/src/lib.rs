@@ -1,114 +1,44 @@
-//! World audio system bridging `Sound`, `Place`, and `Camera` components to `aero_audio::Mixer`.
-//!
-//! Never mutates `World`: in headless/simulated runs without a device, zero audio plays and
-//! world bytes remain bit-identical.
+//! World audio system bridging `Sound`, `Place`, `Camera`, `Room`, `Body`, and `Walker` to `Mixer`.
+//! Never mutates `World`: headless mode is silent and leaves world bytes bit-identical.
+pub mod file_loader;
 pub mod heard;
+mod ops;
 pub mod resolve;
 pub mod save;
+pub mod types;
 
 use aero_audio::{
-    AudioError, BusDesc, ChannelLayout, Command, DistanceCurve, EffectDesc, Listener, Mixer,
-    MixerHandle, MusicCue, MusicDirector, PlayParams, Quantize, SoundBuffer, SoundCone, SoundId,
-    Voice3D, VoiceId,
+    AudioError, Command, DistanceCurve, EffectDesc, Listener, MixerHandle, MusicCue,
+    MusicDirector, PlayParams, Quantize, SoundBuffer, SoundCone, SoundId, Voice3D,
 };
 use aero_game::System;
 use aero_jobs::Pool;
 use aero_math::{Affine, Quat, Vec3};
-use aero_script::component;
 use aero_script::components::Sound;
 use aero_script::Component;
 use aero_world::{Entity, Value, World};
-pub use heard::{classify_direction, HeardSound};
+use file_loader::AsyncAudioLoader;
+pub use heard::{classify_direction, filter_top_heard, HeardSound, MAX_HEARD};
 pub use resolve::builtin_synth;
-use resolve::{infer_bus, pick_camera, read_meta, read_place};
+use resolve::{infer_bus, pick_camera, read_meta, read_place, read_velocity};
 use save::{decode_state, encode_state, SavedMusic, SavedVoice};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
+pub use types::*;
 
-pub const DEFAULT_SAMPLE_RATE: f32 = 48_000.0;
-pub const BUS_MASTER: usize = 0;
-pub const BUS_MUSIC: usize = 1;
-pub const BUS_SFX: usize = 2;
-pub const BUS_AMBIENCE: usize = 3;
-pub const BUS_SPEECH: usize = 4;
-pub const BUS_UI: usize = 5;
-
-component! {
-    /// Optional per-entity routing metadata layered onto `aero_script::components::Sound`.
-    pub struct SoundMeta("sound_meta") {
-        /// 1 music, 2 sfx, 3 ambience, 4 speech, 5 ui.
-        bus: u32 = 2, 0.0..=5.0;
-        hrtf: u32 = 0, 0.0..=1.0;
-        priority: u32 = 128, 0.0..=255.0;
-    }
-}
-
-/// Supplies decoded audio buffers for non-built-in sound names (e.g. `.wav`/`.ogg` assets).
-pub trait SoundSource: Send {
-    fn load(&self, name: &str) -> Option<SoundBuffer>;
-}
-
-/// Ray occlusion callback: `(origin, dir, max_dist) -> Some(hit_dist)` when blocked by geometry.
-pub type WallRay = Box<dyn Fn(Vec3, Vec3, f32) -> Option<f32> + Send>;
-
-struct SoundEntry {
-    id: SoundId,
-    sample_rate: f32,
-    duration_sec: f64,
-}
-
-struct TrackedVoice {
-    entity: Entity,
-    source_name: String,
-    voice_id: Option<VoiceId>,
-    last_play: u32,
-    cursor_sec: f64,
-    duration_sec: f64,
-    sample_rate: f32,
-    looping: bool,
-    bus: usize,
-    gain: f32,
-    pitch: f32,
-    reach: f32,
-    active: bool,
-    seen_stamp: u32,
-}
-
-/// Builds the standard 6-bus engine mixer graph (speech automatically ducks music/sfx/ambience).
-pub fn default_buses() -> Vec<BusDesc> {
-    vec![
-        BusDesc { name: "master".into(), parent: usize::MAX, gain: 1.0, sends: vec![] },
-        BusDesc { name: "music".into(), parent: BUS_MASTER, gain: 0.85, sends: vec![] },
-        BusDesc { name: "sfx".into(), parent: BUS_MASTER, gain: 1.0, sends: vec![] },
-        BusDesc { name: "ambience".into(), parent: BUS_MASTER, gain: 0.8, sends: vec![] },
-        BusDesc { name: "speech".into(), parent: BUS_MASTER, gain: 1.0, sends: vec![] },
-        BusDesc { name: "ui".into(), parent: BUS_MASTER, gain: 0.9, sends: vec![] },
-    ]
-}
-
-/// Returns a fill closure suitable for `aero_window::audio::AudioOut::open(fill)`.
-pub fn audio_fill_callback(mut mixer: Mixer) -> Box<dyn FnMut(&mut [f32]) + Send> {
-    Box::new(move |out: &mut [f32]| mixer.render(out))
-}
-
-/// Creates a live `(SoundSystem, audio_fill)` pair ready to hand the closure to `AudioOut::open`.
-pub fn create_audio_pair(
-    sample_rate: f32,
-) -> Result<(SoundSystem, Box<dyn FnMut(&mut [f32]) + Send>), AudioError> {
-    let (mixer, handle) = Mixer::new(sample_rate, ChannelLayout::Stereo, 256, 256, &default_buses())?;
-    let mut sys = SoundSystem::with_handle(handle, sample_rate);
-    sys.install_speech_ducking()?;
-    Ok((sys, audio_fill_callback(mixer)))
-}
-
-/// `aero_game::game::System` syncing world entities and camera to `aero_audio::Mixer`.
 pub struct SoundSystem {
     handle: Option<MixerHandle>,
     sample_rate: f32,
     sources: Option<Box<dyn SoundSource>>,
+    loader: Option<AsyncAudioLoader>,
     wall_ray: Option<WallRay>,
+    surface_mat: Option<SurfaceMat>,
     cache: BTreeMap<String, SoundEntry>,
     voices: BTreeMap<u32, TrackedVoice>,
+    walk_dist: BTreeMap<u32, (Vec3, f32)>,
     heard: Vec<HeardSound>,
+    last_room: (f32, f32, f32),
+    last_event_tick: u64,
     music_intensity: f32,
     music_cue: Option<usize>,
     music_cursor_sample: u64,
@@ -118,17 +48,20 @@ pub struct SoundSystem {
     cam_pos: Vec3,
     cam_rot: Quat,
     seed: u64,
+    auto_sounds: bool,
+    pub log_lines: Vec<String>,
 }
 
 impl SoundSystem {
-    /// Creates a headless sound system with no audio device (zero output, deterministic state).
     pub fn headless(sample_rate: f32) -> Self {
         Self {
-            handle: None, sample_rate: sample_rate.max(8000.0), sources: None, wall_ray: None,
-            cache: BTreeMap::new(), voices: BTreeMap::new(), heard: Vec::new(),
-            music_intensity: 0.5, music_cue: None, music_cursor_sample: 0,
-            music_clock_sample: 0, music_bpm: 120.0, stamp: 0,
-            cam_pos: Vec3::ZERO, cam_rot: Quat::IDENTITY, seed: 1,
+            handle: None, sample_rate: sample_rate.max(8000.0), sources: None, loader: None,
+            wall_ray: None, surface_mat: None, cache: BTreeMap::new(), voices: BTreeMap::new(),
+            walk_dist: BTreeMap::new(), heard: Vec::new(), last_room: (1.0, 1.2, 0.0),
+            last_event_tick: u64::MAX, music_intensity: 0.5, music_cue: None,
+            music_cursor_sample: 0, music_clock_sample: 0, music_bpm: 120.0, stamp: 0,
+            cam_pos: Vec3::ZERO, cam_rot: Quat::IDENTITY, seed: 1, auto_sounds: true,
+            log_lines: Vec::new(),
         }
     }
 
@@ -138,23 +71,20 @@ impl SoundSystem {
         s
     }
 
-    pub fn set_source_loader(&mut self, loader: Box<dyn SoundSource>) {
-        self.sources = Some(loader);
+    pub fn set_asset_folder(&mut self, dir: impl Into<PathBuf>) {
+        self.loader = Some(AsyncAudioLoader::new(dir));
     }
 
-    pub fn set_wall_ray(&mut self, ray: WallRay) {
-        self.wall_ray = Some(ray);
-    }
+    pub fn set_source_loader(&mut self, loader: Box<dyn SoundSource>) { self.sources = Some(loader); }
+    pub fn set_wall_ray(&mut self, ray: WallRay) { self.wall_ray = Some(ray); }
+    pub fn set_surface_material(&mut self, f: SurfaceMat) { self.surface_mat = Some(f); }
+    pub fn set_auto_sounds(&mut self, enabled: bool) { self.auto_sounds = enabled; }
 
     pub fn install_speech_ducking(&mut self) -> Result<(), AudioError> {
         let Some(h) = &mut self.handle else { return Ok(()) };
         let duck = EffectDesc::Compressor {
-            threshold_db: -26.0,
-            ratio: 8.0,
-            attack_ms: 4.0,
-            release_ms: 140.0,
-            makeup_db: 0.0,
-            sidechain_bus: Some(BUS_SPEECH),
+            threshold_db: -26.0, ratio: 8.0, attack_ms: 4.0,
+            release_ms: 140.0, makeup_db: 0.0, sidechain_bus: Some(BUS_SPEECH),
         };
         h.set_bus_effect(BUS_MUSIC, 0, &duck)?;
         h.set_bus_effect(BUS_SFX, 0, &duck)?;
@@ -167,15 +97,10 @@ impl SoundSystem {
         let Some(h) = &mut self.handle else { return Ok(()) };
         let mut dir = MusicDirector::new(self.sample_rate, self.music_bpm, 4);
         dir.intensity = self.music_intensity;
-        for c in cues {
-            dir.add_cue(c);
-        }
+        for c in cues { dir.add_cue(c); }
         if let Some(c) = self.music_cue {
             dir.restore_state(
-                Some(c),
-                self.music_cursor_sample,
-                self.music_clock_sample,
-                self.music_intensity,
+                Some(c), self.music_cursor_sample, self.music_clock_sample, self.music_intensity,
             );
         }
         h.send(Command::AttachMusic { bus: BUS_MUSIC, music: Box::new(dir) })
@@ -189,7 +114,6 @@ impl SoundSystem {
         }
     }
 
-    /// Updates the interactive music parameter (`0.0..=1.0`), blending intensity layers live.
     pub fn set_music_param(&mut self, intensity: f32) {
         self.music_intensity = intensity.clamp(0.0, 1.0);
         if let Some(h) = &mut self.handle {
@@ -201,12 +125,13 @@ impl SoundSystem {
         self.handle.as_ref().map_or((0.0, 0.0), |h| h.bus_meter(bus))
     }
 
-    /// Sounds audible to the player at the camera during the latest tick.
-    pub fn heard_events(&self) -> &[HeardSound] {
-        &self.heard
+    pub fn voice_cursor_sec(&self, entity: Entity) -> Option<f64> {
+        let v = self.voices.get(&entity.index)?;
+        if v.entity == entity { Some(v.cursor_sec) } else { None }
     }
 
-    /// Formatted list (`"heard: footsteps behind"`) for agents.
+    pub fn active_room_reverb(&self) -> (f32, f32, f32) { self.last_room }
+    pub fn heard_events(&self) -> &[HeardSound] { &self.heard }
     pub fn heard_labels(&self) -> Vec<String> {
         self.heard.iter().map(|h| format!("heard: {}", h.summary())).collect()
     }
@@ -215,38 +140,62 @@ impl SoundSystem {
         if let Some(entry) = self.cache.get(name) {
             return Some((entry.id, entry.sample_rate, entry.duration_sec));
         }
-        let buf = self
-            .sources
-            .as_ref()
-            .and_then(|s| s.load(name))
-            .or_else(|| builtin_synth(name, self.sample_rate, self.seed.wrapping_add(name.len() as u64)))?;
-        let sr = buf.sample_rate.max(1000.0);
-        let dur = buf.frames() as f64 / sr as f64;
-        if let Some(h) = &mut self.handle {
-            let id = h.register_sound(buf).ok()?;
-            self.cache.insert(name.to_string(), SoundEntry { id, sample_rate: sr, duration_sec: dur });
-            Some((id, sr, dur))
-        } else {
-            // Headless mode still tracks cursor duration deterministically without registering PCM.
-            let fake = SoundId(self.cache.len() as u32);
-            self.cache.insert(name.to_string(), SoundEntry { id: fake, sample_rate: sr, duration_sec: dur });
-            Some((fake, sr, dur))
+        if let Some(buf) = self.sources.as_ref().and_then(|s| s.load(name)) {
+            return self.register_cached(name, buf);
         }
+        let seed = self.seed.wrapping_add(name.len() as u64);
+        if let Some(buf) = builtin_synth(name, self.sample_rate, seed) {
+            return self.register_cached(name, buf);
+        }
+        if AsyncAudioLoader::is_file_name(name) {
+            if let Some(loader) = self.loader.as_mut() {
+                loader.request(name);
+            }
+        }
+        None
     }
 
+    fn register_cached(&mut self, name: &str, buf: SoundBuffer) -> Option<(SoundId, f32, f64)> {
+        let sr = buf.sample_rate.max(1000.0);
+        let dur = buf.frames() as f64 / sr as f64;
+        let id = if let Some(h) = &mut self.handle {
+            h.register_sound(buf).ok()?
+        } else {
+            SoundId(self.cache.len() as u32)
+        };
+        self.cache.insert(name.to_string(), SoundEntry { id, sample_rate: sr, duration_sec: dur });
+        Some((id, sr, dur))
+    }
+
+    fn reset_all(&mut self) {
+        if let Some(h) = &mut self.handle {
+            for v in self.voices.values() {
+                if let Some(vid) = v.voice_id { let _ = h.send(Command::Stop { id: vid }); }
+            }
+            let _ = h.send(Command::ClearBusEffect { bus: BUS_SFX, slot: 1 });
+            let _ = h.send(Command::MusicIntensity(0.5));
+        }
+        self.voices.clear();
+        self.walk_dist.clear();
+        self.heard.clear();
+        self.log_lines.clear();
+        self.last_room = (1.0, 1.2, 0.0);
+        self.last_event_tick = u64::MAX;
+        self.music_cue = None;
+        self.music_cursor_sample = 0;
+        self.music_clock_sample = 0;
+        self.music_intensity = 0.5;
+        if let Some(l) = &mut self.loader { l.clear_state(); }
+    }
 }
 
 impl System for SoundSystem {
-    fn name(&self) -> &'static str {
-        "sound"
-    }
+    fn name(&self) -> &'static str { "sound" }
 
     fn step(&mut self, world: &mut World, _pool: &Pool, dt: f32) {
         self.stamp = self.stamp.wrapping_add(1).max(1);
-        self.heard.clear();
-        if let Some(h) = &mut self.handle {
-            h.collect_garbage();
-        }
+        self.drain_loader();
+        if let Some(h) = &mut self.handle { h.collect_garbage(); }
         let step_dt = if dt.is_finite() && dt > 0.0 { dt as f64 } else { 0.0 };
         let (cam_pos, cam_rot) = pick_camera(world);
         self.cam_pos = cam_pos;
@@ -258,14 +207,20 @@ impl System for SoundSystem {
             };
             let _ = h.send(Command::SetListener { listener });
         }
+        self.update_rooms(world);
         if self.music_cue.is_some() {
             let ds = (step_dt * self.sample_rate as f64).round() as u64;
             self.music_cursor_sample = self.music_cursor_sample.wrapping_add(ds);
             self.music_clock_sample = self.music_clock_sample.wrapping_add(ds);
         }
 
-        // Snapshot entities with `Sound` so we never borrow `world` mutably (zero writes!).
-        let Ok(tbl) = world.table(Sound::NAME) else { return };
+        let mut heard_raw = Vec::new();
+        self.step_auto_sounds(world, &mut heard_raw);
+
+        let Ok(tbl) = world.table(Sound::NAME) else {
+            self.heard = filter_top_heard(heard_raw);
+            return;
+        };
         let entities: Vec<Entity> = tbl.entities().iter().filter_map(|&id| world.entity(id)).collect();
         for e in entities {
             let source_name = match world.get(e, Sound::NAME, "source") {
@@ -274,198 +229,166 @@ impl System for SoundSystem {
             };
             if source_name.is_empty() { continue; }
             let volume = match world.get(e, Sound::NAME, "volume") {
-                Ok(Value::F32(v)) => v.clamp(0.0, 4.0),
-                _ => 1.0,
+                Ok(Value::F32(v)) => v.clamp(0.0, 4.0), _ => 1.0,
             };
             let pitch = match world.get(e, Sound::NAME, "pitch") {
-                Ok(Value::F32(v)) => v.clamp(0.1, 8.0),
-                _ => 1.0,
+                Ok(Value::F32(v)) => v.clamp(0.1, 8.0), _ => 1.0,
             };
             let looping = matches!(world.get(e, Sound::NAME, "looping"), Ok(Value::U32(1)));
             let reach = match world.get(e, Sound::NAME, "reach") {
-                Ok(Value::F32(v)) => v.max(0.0),
-                _ => 30.0,
+                Ok(Value::F32(v)) => v.max(0.0), _ => 30.0,
             };
-            let play = match world.get(e, Sound::NAME, "play") {
-                Ok(Value::U32(v)) => v,
-                _ => 0,
-            };
+            let play = match world.get(e, Sound::NAME, "play") { Ok(Value::U32(v)) => v, _ => 0 };
             let (pos, rot) = read_place(world, e);
             let (meta_bus, hrtf, priority) = read_meta(world, e);
             let bus = infer_bus(&source_name, reach, meta_bus);
-
-            let resolved = self.resolve_sound(&source_name);
-            let Some((sound_id, buf_sr, dur_sec)) = resolved else { continue };
-
-            // Determine occlusion via optional wall ray callback.
-            let delta = pos - cam_pos;
-            let dist = delta.length();
-            let occluded = if reach > 0.0 && dist > 0.1 {
-                self.wall_ray.as_ref().is_some_and(|ray| {
-                    ray(cam_pos, delta / dist, dist).is_some_and(|hit| hit < dist - 0.05)
-                })
-            } else {
-                false
-            };
-            let occ_val = if occluded { 0.85 } else { 0.0 };
-            let spatial = if reach > 0.0 {
-                Some(Voice3D {
-                    position: pos,
-                    rotation: rot,
-                    curve: DistanceCurve::Linear { min_dist: 1.0, max_dist: reach },
-                    cone: SoundCone::default(),
-                    occlusion: occ_val,
-                    ..Voice3D::default()
-                })
-            } else {
-                None
-            };
+            let Some((sound_id, buf_sr, dur_sec)) = self.resolve_sound(&source_name) else { continue };
 
             let prev = self.voices.get(&e.index);
             let same_entity = prev.is_some_and(|p| p.entity == e);
+            let vel = read_velocity(world, e).unwrap_or_else(|| {
+                let pos_ok = same_entity && step_dt > 1e-5;
+                if let (true, Some(pp)) = (pos_ok, prev.and_then(|p| p.prev_pos)) {
+                    (pos - pp) / (step_dt as f32)
+                } else { Vec3::ZERO }
+            });
+            let delta = pos - cam_pos;
+            let dist = delta.length();
+            let occluded = reach > 0.0 && dist > 0.1 && self.wall_ray.as_ref().is_some_and(|ray| {
+                ray(cam_pos, delta / dist, dist).is_some_and(|hit| hit < dist - 0.05)
+            });
+            let spatial = (reach > 0.0).then(|| Voice3D {
+                position: pos, rotation: rot, velocity: vel,
+                curve: DistanceCurve::Linear { min_dist: 1.0, max_dist: reach },
+                cone: SoundCone::default(), occlusion: if occluded { 0.85 } else { 0.0 },
+                ..Voice3D::default()
+            });
+
             let rising = if same_entity {
                 let p = prev.unwrap();
                 play > p.last_play || source_name != p.source_name
-            } else {
-                play > 0
-            };
-            let resume_from_save = same_entity
+            } else { play > 0 };
+            let resume = same_entity
                 && prev.is_some_and(|p| p.active && p.voice_id.is_none() && p.cursor_sec > 0.0);
 
             let mut tv = if same_entity {
                 self.voices.remove(&e.index).unwrap()
             } else {
                 TrackedVoice {
-                    entity: e, source_name: source_name.clone(), voice_id: None,
-                    last_play: play, cursor_sec: 0.0, duration_sec: dur_sec.max(0.01),
-                    sample_rate: buf_sr, looping, bus, gain: volume, pitch, reach,
-                    active: false, seen_stamp: self.stamp,
+                    entity: e, source_name: source_name.clone(), voice_id: None, last_play: play,
+                    cursor_sec: 0.0, duration_sec: dur_sec.max(0.01), sample_rate: buf_sr,
+                    looping, bus, gain: volume, pitch, reach, active: false, mixer_confirmed: false,
+                    prev_pos: Some(pos), seen_stamp: self.stamp,
                 }
             };
-            tv.source_name = source_name.clone();
-            tv.last_play = play;
-            tv.looping = looping;
-            tv.bus = bus;
-            tv.gain = volume;
-            tv.pitch = pitch;
-            tv.reach = reach;
-            tv.duration_sec = dur_sec.max(0.01);
-            tv.sample_rate = buf_sr;
-            tv.seen_stamp = self.stamp;
+            tv.source_name = source_name.clone(); tv.last_play = play; tv.looping = looping;
+            tv.bus = bus; tv.gain = volume; tv.pitch = pitch; tv.reach = reach;
+            tv.duration_sec = dur_sec.max(0.01); tv.sample_rate = buf_sr;
+            tv.prev_pos = Some(pos); tv.seen_stamp = self.stamp;
 
-            if rising || resume_from_save {
+            if rising || resume {
                 let start_sec = if rising { 0.0 } else { tv.cursor_sec };
                 let start_frame = (start_sec * buf_sr as f64).round() as usize;
-                tv.cursor_sec = start_sec;
-                tv.active = true;
+                tv.cursor_sec = start_sec; tv.active = true; tv.mixer_confirmed = false;
                 if let Some(h) = &mut self.handle {
-                    if let Some(old) = tv.voice_id.take() {
-                        let _ = h.send(Command::Stop { id: old });
-                    }
+                    if let Some(old) = tv.voice_id.take() { let _ = h.send(Command::Stop { id: old }); }
+                    let stream = if rising && start_frame == 0 {
+                        self.loader.as_ref().and_then(|l| l.try_open_stream(&source_name))
+                    } else { None };
                     let params = PlayParams {
                         bus, gain: volume, pitch, pan: 0.0, priority,
                         looping, start_frame, hrtf, spatial: spatial.clone(),
                     };
-                    if let Ok(vid) = h.play(sound_id, params) {
-                        tv.voice_id = Some(vid);
-                    }
+                    tv.voice_id = match stream {
+                        Some(st) => h.play_stream(st, params).ok(),
+                        None => h.play(sound_id, params).ok(),
+                    };
                 }
             } else if tv.active {
                 if let (Some(h), Some(vid)) = (&mut self.handle, tv.voice_id) {
-                    let _ = h.send(Command::SetGain { id: vid, gain: volume });
-                    let _ = h.send(Command::SetPitch { id: vid, pitch });
-                    let _ = h.send(Command::SetHrtf { id: vid, hrtf });
-                    if let Some(sp) = spatial {
-                        let _ = h.send(Command::SetSpatial { id: vid, spatial: sp });
+                    if let Some(cur) = h.voice_cursor(vid) {
+                        tv.mixer_confirmed = true;
+                        tv.cursor_sec = cur as f64 / buf_sr as f64;
+                    } else if tv.mixer_confirmed {
+                        tv.active = false;
+                        tv.voice_id = None;
+                        tv.cursor_sec = tv.duration_sec;
+                    }
+                    if tv.active {
+                        let _ = h.send(Command::SetGain { id: vid, gain: volume });
+                        let _ = h.send(Command::SetPitch { id: vid, pitch });
+                        let _ = h.send(Command::SetHrtf { id: vid, hrtf });
+                        if let Some(sp) = spatial {
+                            let _ = h.send(Command::SetSpatial { id: vid, spatial: sp });
+                        }
                     }
                 }
             }
 
             if tv.active {
-                let loudness = if reach <= 0.0 {
-                    volume
-                } else {
-                    let atten = (1.0 - (dist / reach)).clamp(0.0, 1.0);
-                    let muffle = if occluded { 0.35 } else { 1.0 };
-                    volume * atten * muffle
+                let loud = if reach <= 0.0 { volume } else {
+                    volume * (1.0 - dist / reach).clamp(0.0, 1.0) * if occluded { 0.35 } else { 1.0 }
                 };
-                if loudness > 0.02 {
-                    let dir = if reach <= 0.0 {
-                        "here"
-                    } else {
-                        classify_direction(cam_pos, cam_rot, pos)
-                    };
-                    self.heard.push(HeardSound {
-                        entity: e,
-                        name: source_name,
-                        direction: dir,
-                        loudness,
-                        occluded,
+                let dir = if reach <= 0.0 {
+                    "here"
+                } else { classify_direction(cam_pos, cam_rot, pos) };
+                if loud > 0.02 {
+                    heard_raw.push(HeardSound {
+                        entity: e, name: source_name, direction: dir, distance: dist,
+                        loudness: loud, occluded,
                     });
                 }
-                tv.cursor_sec += step_dt * pitch as f64;
-                if tv.looping {
-                    tv.cursor_sec = tv.cursor_sec.rem_euclid(tv.duration_sec.max(0.01));
-                } else if tv.cursor_sec >= tv.duration_sec {
-                    tv.active = false;
-                    tv.cursor_sec = tv.duration_sec;
+                if self.handle.is_none() || tv.voice_id.is_none() {
+                    tv.cursor_sec += step_dt * pitch as f64;
+                    if tv.looping {
+                        tv.cursor_sec = tv.cursor_sec.rem_euclid(tv.duration_sec.max(0.01));
+                    } else if tv.cursor_sec >= tv.duration_sec {
+                        tv.active = false;
+                        tv.cursor_sec = tv.duration_sec;
+                    }
                 }
             }
             self.voices.insert(e.index, tv);
         }
 
-        // Stop and drop voices whose entities disappeared or lost `Sound`.
         let stamp = self.stamp;
         let handle = &mut self.handle;
         self.voices.retain(|_, v| {
-            if v.seen_stamp == stamp {
-                true
-            } else {
+            if v.seen_stamp == stamp { true } else {
                 if let (Some(h), Some(vid)) = (handle.as_mut(), v.voice_id.take()) {
                     let _ = h.send(Command::Stop { id: vid });
                 }
                 false
             }
         });
+        self.heard = filter_top_heard(heard_raw);
     }
 
     fn save(&self) -> Vec<u8> {
-        let voices: Vec<SavedVoice> = self
-            .voices
-            .values()
-            .map(|v| SavedVoice {
-                entity: v.entity,
-                source_name: v.source_name.clone(),
-                last_play: v.last_play,
-                cursor_sec: v.cursor_sec,
-                duration_sec: v.duration_sec,
-                looping: v.looping,
-                bus: v.bus,
-                gain: v.gain,
-                pitch: v.pitch,
-                reach: v.reach,
-                active: v.active,
-            })
-            .collect();
+        let voices: Vec<SavedVoice> = self.voices.values().map(|v| {
+            let live_sec = self.handle.as_ref()
+                .and_then(|h| v.voice_id.and_then(|id| h.voice_cursor(id)))
+                .map_or(v.cursor_sec, |f| f as f64 / v.sample_rate.max(1.0) as f64);
+            SavedVoice {
+                entity: v.entity, source_name: v.source_name.clone(), last_play: v.last_play,
+                cursor_sec: live_sec, duration_sec: v.duration_sec, looping: v.looping,
+                bus: v.bus, gain: v.gain, pitch: v.pitch, reach: v.reach, active: v.active,
+            }
+        }).collect();
         let music = SavedMusic {
-            active_cue: self.music_cue,
-            cursor_sample: self.music_cursor_sample,
-            clock_sample: self.music_clock_sample,
-            intensity: self.music_intensity,
+            active_cue: self.music_cue, cursor_sample: self.music_cursor_sample,
+            clock_sample: self.music_clock_sample, intensity: self.music_intensity,
         };
         encode_state(&voices, &music)
     }
 
     fn load(&mut self, _world: &World, bytes: &[u8]) -> Result<(), String> {
-        let (saved, music) = decode_state(bytes)?;
-        if let Some(h) = &mut self.handle {
-            for v in self.voices.values() {
-                if let Some(vid) = v.voice_id {
-                    let _ = h.send(Command::Stop { id: vid });
-                }
-            }
+        if bytes.is_empty() {
+            self.reset_all();
+            return Ok(());
         }
-        self.voices.clear();
+        let (saved, music) = decode_state(bytes)?;
+        self.reset_all();
         self.music_cue = music.active_cue;
         self.music_cursor_sample = music.cursor_sample;
         self.music_clock_sample = music.clock_sample;
@@ -474,25 +397,13 @@ impl System for SoundSystem {
             let _ = h.send(Command::MusicIntensity(self.music_intensity));
         }
         for s in saved {
-            self.voices.insert(
-                s.entity.index,
-                TrackedVoice {
-                    entity: s.entity,
-                    source_name: s.source_name,
-                    voice_id: None,
-                    last_play: s.last_play,
-                    cursor_sec: s.cursor_sec,
-                    duration_sec: s.duration_sec,
-                    sample_rate: self.sample_rate,
-                    looping: s.looping,
-                    bus: s.bus,
-                    gain: s.gain,
-                    pitch: s.pitch,
-                    reach: s.reach,
-                    active: s.active,
-                    seen_stamp: 0,
-                },
-            );
+            self.voices.insert(s.entity.index, TrackedVoice {
+                entity: s.entity, source_name: s.source_name, voice_id: None,
+                last_play: s.last_play, cursor_sec: s.cursor_sec, duration_sec: s.duration_sec,
+                sample_rate: self.sample_rate, looping: s.looping, bus: s.bus,
+                gain: s.gain, pitch: s.pitch, reach: s.reach, active: s.active,
+                mixer_confirmed: false, prev_pos: None, seen_stamp: 0,
+            });
         }
         Ok(())
     }

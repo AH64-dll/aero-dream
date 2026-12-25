@@ -13,6 +13,7 @@ use crate::music::MusicDirector;
 use crate::ring::{spsc_ring, SpscConsumer, SpscProducer};
 use crate::spatial::{ChannelLayout, Listener, SphericalHrtf, MAX_CHANNELS};
 use aero_math::{asin, atan2, Vec3};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 struct BusState {
@@ -40,6 +41,8 @@ pub struct Mixer {
     retired_tx: SpscProducer<Retired>,
     sounds: Vec<Option<Arc<SoundBuffer>>>,
     voices: Vec<VoiceState>,
+    voice_cursors: Arc<[AtomicU64]>,
+    voice_gens: Arc<[AtomicU32]>,
     buses: Vec<BusState>,
     music: Option<(usize, Box<MusicDirector>)>,
     listener: Listener,
@@ -98,17 +101,27 @@ impl Mixer {
         let (tx, rx) = spsc_ring(1024);
         let (retired_tx, retired_rx) = spsc_ring(256);
         let mut voices = Vec::with_capacity(active_cap);
-        for _ in 0..active_cap { voices.push(VoiceState::empty()); }
+        let mut vc = Vec::with_capacity(active_cap);
+        let mut vg = Vec::with_capacity(active_cap);
+        for _ in 0..active_cap {
+            voices.push(VoiceState::empty());
+            vc.push(AtomicU64::new(0));
+            vg.push(AtomicU32::new(0));
+        }
+        let voice_cursors: Arc<[AtomicU64]> = vc.into();
+        let voice_gens: Arc<[AtomicU32]> = vg.into();
         let mixer = Self {
             sample_rate: sr, layout, block_size: blk, max_active: active_cap,
             virtual_threshold: 0.0005, sinc: SincTable::default(),
             hrtf: SphericalHrtf::new(32, sr), rx, retired_tx,
-            sounds: vec![None; MAX_SOUNDS], voices, buses, music: None,
+            sounds: vec![None; MAX_SOUNDS], voices,
+            voice_cursors: Arc::clone(&voice_cursors), voice_gens: Arc::clone(&voice_gens),
+            buses, music: None,
             listener: Listener::default(), stream_scratch: vec![0.0; blk],
             fx_dry_scratch: vec![0.0; blk * ch], sc_scratch: vec![0.0; blk * ch],
         };
         let handle = MixerHandle {
-            tx, retired_rx, meters, block_size: blk,
+            tx, retired_rx, meters, voice_cursors, voice_gens, block_size: blk,
             slot_gens: vec![0; active_cap], next_slot: 0, next_sound: 0, sample_rate: sr,
         };
         Ok((mixer, handle))
@@ -278,7 +291,12 @@ impl Mixer {
         }
 
         for vi in 0..self.voices.len() {
-            if !self.voices[vi].active { continue; }
+            if !self.voices[vi].active {
+                self.voice_gens[vi].store(0, Ordering::Release);
+                continue;
+            }
+            self.voice_cursors[vi].store(self.voices[vi].cursor.max(0.0) as u64, Ordering::Relaxed);
+            self.voice_gens[vi].store(self.voices[vi].gen, Ordering::Release);
             let (target_gains, pitch, lpf_hz, itd_l, itd_r, sh_l, sh_r, az, el, is_hrtf) = {
                 let v = &self.voices[vi];
                 if let Some(sp) = &v.params.spatial {

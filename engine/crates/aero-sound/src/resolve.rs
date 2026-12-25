@@ -1,30 +1,15 @@
-//! Built-in procedural sound resolver and `SoundSystem` helper routines.
-use aero_audio::{SoundBuffer, SynthPreset};
+//! Built-in 34-effect synthesizer bank resolver, room blending, velocity and surface helpers.
+use aero_audio::synth_bank::render_effect_by_name;
+use aero_audio::SoundBuffer;
 use aero_math::{Quat, Vec3};
-use aero_script::components::{Camera, Place};
+use aero_script::components::{Body, Camera, Place, Walker};
 use aero_script::Component;
 use aero_world::{Entity, Value, World};
-use crate::{SoundMeta, BUS_AMBIENCE, BUS_MUSIC, BUS_SFX, BUS_SPEECH, BUS_UI};
+use crate::{Room, SoundMeta, BUS_AMBIENCE, BUS_MUSIC, BUS_SFX, BUS_SPEECH, BUS_UI};
 
-/// Resolves built-in procedural sound names through `aero_audio::SynthPreset`.
+/// Resolves any of the 34 built-in procedural effects (plus aliases) via `aero_audio::synth_bank`.
 pub fn builtin_synth(name: &str, sample_rate: f32, seed: u64) -> Option<SoundBuffer> {
-    let key = name.trim().to_ascii_lowercase();
-    let preset = match key.as_str() {
-        "step" | "footstep" | "footsteps" => SynthPreset::Footstep,
-        "impact" | "hit" => SynthPreset::Impact,
-        "whoosh" => SynthPreset::Whoosh,
-        "wind" => SynthPreset::Wind,
-        "rain" => SynthPreset::Rain,
-        "fire" => SynthPreset::Fire,
-        "engine" => SynthPreset::Engine,
-        "magic" | "magic_cast" => SynthPreset::MagicCast,
-        "magic_shimmer" | "shimmer" => SynthPreset::MagicShimmer,
-        "ui_click" | "click" => SynthPreset::UiClick,
-        "ui_confirm" | "confirm" => SynthPreset::UiConfirm,
-        "ui_error" | "error" => SynthPreset::UiError,
-        _ => return None,
-    };
-    let pcm = preset.patch(seed).render_mono(sample_rate);
+    let pcm = render_effect_by_name(name, sample_rate, seed)?;
     let len = pcm.len();
     Some(SoundBuffer::mono(pcm, sample_rate).with_loop(0, len))
 }
@@ -40,7 +25,7 @@ pub(crate) fn infer_bus(name: &str, reach: f32, meta_bus: Option<usize>) -> usiz
         BUS_UI
     } else if low.starts_with("music:") || (reach <= 0.0 && low.contains("music")) {
         BUS_MUSIC
-    } else if matches!(low.as_str(), "wind" | "rain" | "fire") {
+    } else if matches!(low.as_str(), "wind" | "rain" | "fire" | "water" | "birds") {
         BUS_AMBIENCE
     } else {
         BUS_SFX
@@ -52,17 +37,12 @@ pub(crate) fn pick_camera(world: &World) -> (Vec3, Quat) {
     let mut best: Option<(i32, Vec3, Quat)> = None;
     for &eid in cam_tbl.entities() {
         let Some(e) = world.entity(eid) else { continue };
-        let rank = match world.get(e, Camera::NAME, "rank") {
-            Ok(Value::I32(v)) => v,
-            _ => 0,
-        };
+        let rank = match world.get(e, Camera::NAME, "rank") { Ok(Value::I32(v)) => v, _ => 0 };
         let pos = match world.get(e, Place::NAME, "position") {
-            Ok(Value::Vec3(v)) => v,
-            _ => Vec3::ZERO,
+            Ok(Value::Vec3(v)) => v, _ => Vec3::ZERO,
         };
         let rot = match world.get(e, Place::NAME, "rotation") {
-            Ok(Value::Quat(q)) => q,
-            _ => Quat::IDENTITY,
+            Ok(Value::Quat(q)) => q, _ => Quat::IDENTITY,
         };
         if best.is_none_or(|b| rank > b.0) {
             best = Some((rank, pos, rot));
@@ -72,26 +52,65 @@ pub(crate) fn pick_camera(world: &World) -> (Vec3, Quat) {
 }
 
 pub(crate) fn read_place(world: &World, e: Entity) -> (Vec3, Quat) {
-    let pos = match world.get(e, Place::NAME, "position") {
-        Ok(Value::Vec3(v)) => v,
-        _ => Vec3::ZERO,
-    };
-    let rot = match world.get(e, Place::NAME, "rotation") {
-        Ok(Value::Quat(q)) => q,
-        _ => Quat::IDENTITY,
-    };
+    let pos = match world.get(e, Place::NAME, "position") { Ok(Value::Vec3(v)) => v, _ => Vec3::ZERO };
+    let rot = match world.get(e, Place::NAME, "rotation") { Ok(Value::Quat(q)) => q, _ => Quat::IDENTITY };
     (pos, rot)
 }
 
+/// Reads entity velocity from `Body`, then `Walker`, otherwise `None` (caller uses pos delta).
+pub(crate) fn read_velocity(world: &World, e: Entity) -> Option<Vec3> {
+    if let Ok(Value::Vec3(v)) = world.get(e, Body::NAME, "velocity") {
+        return Some(v);
+    }
+    if let Ok(Value::Vec3(v)) = world.get(e, Walker::NAME, "velocity") {
+        return Some(v);
+    }
+    None
+}
+
 pub(crate) fn read_meta(world: &World, e: Entity) -> (Option<usize>, bool, u8) {
-    let bus = match world.get(e, SoundMeta::NAME, "bus") {
-        Ok(Value::U32(v)) => Some(v as usize),
-        _ => None,
-    };
+    let bus = match world.get(e, SoundMeta::NAME, "bus") { Ok(Value::U32(v)) => Some(v as usize), _ => None };
     let hrtf = matches!(world.get(e, SoundMeta::NAME, "hrtf"), Ok(Value::U32(1)));
     let prio = match world.get(e, SoundMeta::NAME, "priority") {
         Ok(Value::U32(v)) => v.min(255) as u8,
         _ => 128,
     };
     (bus, hrtf, prio)
+}
+
+/// Computes blended `(size, rt60_sec, wet)` across all `Room` boxes relative to `cam_pos`.
+pub(crate) fn blend_rooms(world: &World, cam_pos: Vec3) -> Option<(f32, f32, f32)> {
+    let Ok(tbl) = world.table(Room::NAME) else { return None };
+    let mut sum_w = 0.0f32;
+    let mut size_acc = 0.0f32;
+    let mut decay_acc = 0.0f32;
+    let mut wet_acc = 0.0f32;
+    for &eid in tbl.entities() {
+        let Some(e) = world.entity(eid) else { continue };
+        let (pos, _) = read_place(world, e);
+        let half = match world.get(e, Room::NAME, "half") {
+            Ok(Value::Vec3(v)) => Vec3::new(v.x.max(0.2), v.y.max(0.2), v.z.max(0.2)),
+            _ => Vec3::splat(5.0),
+        };
+        let d = (cam_pos - pos).abs() - half;
+        let outside = Vec3::new(d.x.max(0.0), d.y.max(0.0), d.z.max(0.0)).length();
+        let fade = (1.0 - outside / 3.0).clamp(0.0, 1.0);
+        if fade <= 1e-4 { continue; }
+        let sz = match world.get(e, Room::NAME, "reverb_size") { Ok(Value::F32(v)) => v, _ => 1.0 };
+        let wet = match world.get(e, Room::NAME, "wetness") { Ok(Value::F32(v)) => v, _ => 0.25 };
+        let dec = match world.get(e, Room::NAME, "decay") { Ok(Value::F32(v)) => v, _ => 1.2 };
+        sum_w += fade;
+        size_acc += sz * fade;
+        decay_acc += dec * fade;
+        wet_acc += wet * fade;
+    }
+    if sum_w <= 1e-4 {
+        return None;
+    }
+    let norm = sum_w.max(1.0);
+    Some((
+        (size_acc / sum_w).clamp(0.25, 4.0),
+        (decay_acc / sum_w).clamp(0.1, 10.0),
+        (wet_acc / norm).clamp(0.0, 0.9),
+    ))
 }

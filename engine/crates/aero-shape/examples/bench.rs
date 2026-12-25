@@ -28,4 +28,24 @@ fn main() {
         diff.is_closed_manifold(),
         diff.signed_volume()
     );
+
+    let sa = icosphere(1.0, 4); // 5120 tris
+    let mut sb = icosphere(1.0, 4); // 5120 tris
+    sb.transform(&aero_math::Affine::at(Vec3::new(0.7, 0.2, 0.1)));
+    for (label, op) in [
+        ("union", BoolOp::Union),
+        ("diff", BoolOp::Difference),
+        ("inter", BoolOp::Intersection),
+    ] {
+        let t = Instant::now();
+        let res = boolean_op(&sa, &sb, op);
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "boolean sphere5k {label} sphere5k: {ms:.2} ms, {} tris, closed={}, vol={:.4} ({})",
+            res.tri_count(),
+            res.is_closed_manifold(),
+            res.signed_volume(),
+            res.manifold_report()
+        );
+    }
 }

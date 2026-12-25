@@ -5,7 +5,23 @@ edition.workspace = true
 
 [features]
 rattle = []
+sheet = [
+    "dep:aero-codec",
+    "dep:aero-gpu",
+    "dep:aero-render",
+    "dep:aero-script",
+    "dep:aero-world",
+]
 
 [dependencies]
 aero-math = { path = "../aero-math" }
 aero-jobs = { path = "../aero-jobs" }
+aero-codec = { path = "../aero-codec", optional = true }
+aero-gpu = { path = "../aero-gpu", optional = true }
+aero-render = { path = "../aero-render", optional = true }
+aero-script = { path = "../aero-script", optional = true }
+aero-world = { path = "../aero-world", optional = true }
+
+[[example]]
+name = "sheet"
+required-features = ["sheet"]

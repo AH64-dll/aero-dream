@@ -1,0 +1,9 @@
+[package]
+name = "aero-speaker"
+version.workspace = true
+edition.workspace = true
+
+[features]
+rattle = []
+
+[dependencies]
