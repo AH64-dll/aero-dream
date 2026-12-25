@@ -372,7 +372,7 @@ impl Grounds {
         Ok(self.kept.values().map(|k| {
             let at = k.mesh.corner;
             let rows = [Vec4::new(1.0, 0.0, 0.0, at.x), Vec4::new(0.0, 1.0, 0.0, at.y), Vec4::new(0.0, 0.0, 1.0, at.z)];
-            GroundPart { data: k.data, instance: Instance { rows, before: rows, size: 1.0, entity: plan.entity.index, ..Default::default() }, clusters: k.mesh.clusters.len() as u32 }
+            GroundPart { data: k.data, instance: Instance { rows, before: rows, size: 1.0, entity: plan.entity.index, flags: crate::data::STILL, ..Default::default() }, clusters: k.mesh.clusters.len() as u32 }
         }).collect())
     }
 

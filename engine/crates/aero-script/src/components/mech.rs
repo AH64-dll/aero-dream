@@ -252,5 +252,7 @@ component! {
         push: f32 = 1.0, 0.0..=100.0;
         /// Goes up for one explosion. One that begins with 1 goes off at once.
         go: u32 = 0;
+        /// How black it leaves what is around. 0 leaves no soot.
+        soot: f32 = 1.0, 0.0..=1.0;
     }
 }

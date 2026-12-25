@@ -163,6 +163,11 @@ impl AirPlan {
         }
     }
 
+    /// The explosions of the last tick, with their power.
+    pub fn booms_now(&self) -> impl Iterator<Item = (Vec3, f32)> + '_ {
+        self.booms.iter().filter(|b| b.since == self.time).map(|b| (b.at, b.power))
+    }
+
     /// Another game, or another time in it.
     pub fn clear(&mut self) {
         (self.boxes, self.booms) = (Vec::new(), Vec::new());

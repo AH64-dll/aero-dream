@@ -1,9 +1,10 @@
 //! What the renderer takes from the world: where things are at the last two ticks, and what they look like.
 use crate::camera::Eye;
 use crate::data::{LightData, MaterialData, GRID, THIN};
+use crate::marks::MarkSeen;
 use crate::ground::{LAYERS, LOOKS};
 use aero_math::{cos, sin, Affine, Vec3};
-use aero_script::{row_of, rows, Camera, Component, Effect, Label, Light, Look, Material, Model, Place, Sky, Smoke, Sprite, Water};
+use aero_script::{row_of, rows, Body, Camera, Component, Effect, Label, Light, Look, Mark, Material, Model, Place, Sky, Smoke, Sprite, Walker, Water};
 use aero_world::{Entity, World};
 use std::collections::BTreeMap;
 
@@ -25,6 +26,8 @@ pub struct Item {
     pub animation: Option<(String, f32)>,
     pub outgoing: Option<(String, f32, f32)>,
     pub pending: Option<String>,
+    /// It never moves by itself.
+    pub is_still: bool,
 }
 
 #[derive(Clone)]
@@ -66,6 +69,7 @@ impl EffectSeen {
 pub struct Scene {
     pub(crate) smokes: Vec<(Entity, Smoke)>,
     pub(crate) waters: Vec<(Entity, Water)>,
+    pub(crate) marks: Vec<MarkSeen>,
     pub(crate) words: Vec<Words>,
     pub(crate) sprites: Vec<Picture2d>,
     /// Names of the images that sprites use. The first is none.
@@ -210,7 +214,9 @@ impl Scene {
                     a.blend_elapsed / a.blend,
                 ))
             });
-            self.items.push(Item { entity, shape, material, animation, outgoing, pending });
+            let obeys = row_of::<Body>(world, *index).is_some_and(|b| b.kind != 0) || row_of::<Walker>(world, *index).is_some();
+            let is_still = !obeys && animation.is_none();
+            self.items.push(Item { entity, shape, material, animation, outgoing, pending, is_still });
         }
         self.looks_of_ground = LOOKS.map(|(name, ..)| {
             let e = world.names().get(&format!("ground {name}"))?;
@@ -223,6 +229,15 @@ impl Scene {
         });
         self.collect_flat(world);
         self.collect_effects(world);
+        self.marks = pairs::<Mark>(world).into_iter().filter_map(|(entity, mark)| {
+            let on = Some(row_of::<Place>(world, entity.index)?.parent).filter(|p| !p.is_none());
+            // It goes with the thing that it was on.
+            if on.is_some_and(|on| !world.is_alive(on)) {
+                return None;
+            }
+            let word = |t| world.texts.get(t).to_string();
+            Some(MarkSeen { entity, on, mark, kind: word(mark.kind), image: word(mark.image) })
+        }).collect();
         self.smokes = pairs(world);
         self.waters = pairs(world);
         let with = |table: &str| world.table(table).is_ok_and(|t| !t.is_empty());
@@ -337,7 +352,7 @@ fn in_world(world: &World, place: &Place) -> Affine {
 }
 
 /// From the numbers that people write for colours to amounts of light.
-fn light(c: f32) -> f32 {
+pub(crate) fn light(c: f32) -> f32 {
     if c <= 0.04045 { c / 12.92 } else { aero_math::powf((c + 0.055) / 1.055, 2.4) }
 }
 

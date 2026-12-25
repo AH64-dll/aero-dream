@@ -1,0 +1,18 @@
+# Every mark on a floor and a wall, soot of an explosion that went off, and one on a thing that turns.
+add sun sky hour=15 clouds=0.2 look
+add floor place position=0,-0.5,0 scale=60,1,60 model shape=box material color=0.55,0.54,0.5 roughness=0.8 body kind=0
+add wall place position=0,2,-3 scale=14,4,0.4 model shape=box material color=0.72,0.68,0.6 roughness=0.9 body kind=0
+add crack_wall place position=-5.6,1.6,-2.8 mark kind=crack size=2
+add hole_wall place position=-3.8,2.4,-2.8 mark kind=hole size=0.5; copy hole_wall 3 by 0.45,-0.3,0
+add splat_wall place position=-1.4,1.8,-2.8 mark kind=splat size=1.8 color=0.75,0.05,0.04
+add scratch_wall place position=0.8,1.8,-2.8 mark kind=scratch size=1.4
+add dirt_wall place position=3,1.4,-2.8 mark kind=dirt size=2.4 color=0.22,0.16,0.1
+add crack_floor place position=-5,0,0 mark kind=crack size=2.4
+add puddle place position=-1.8,0,0 mark kind=puddle size=3.4
+add splat place position=1.4,0,0 mark kind=splat size=1.8 color=0.1,0.3,0.8
+add picture place position=3.6,0,0.2 mark image=arrow.png size=1.4
+add picture_wall place position=5.3,1.8,-2.8 mark image=arrow.png size=1.4 color=1,0.6,0.1
+add bomb place position=6.4,0.5,-1.8 blast power=0.6
+add crate place position=0.2,0.5,2 rotation=25,0 model shape=box material color=0.8,0.7,0.5 body
+add on_crate place position=0,0,0.5 parent=crate mark kind=splat size=0.8 color=0.1,0.6,0.2
+add player place position=0,2.6,7 rotation=0,-14 camera controls

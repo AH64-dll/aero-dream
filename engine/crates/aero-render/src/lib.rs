@@ -13,6 +13,7 @@ mod effects;
 mod flat;
 mod ground;
 mod library;
+mod marks;
 mod mesh;
 mod picture;
 mod pose;
@@ -34,6 +35,7 @@ pub use ground::{GroundKey, GroundMesh, GroundPlan, GroundSquare, LAYERS, LOOKS}
 pub use aero_cluster::shapes::BUILT_IN;
 pub use aero_cluster::Shape;
 pub use library::{Broken, Library};
+pub use marks::MARKS;
 pub use picture::Picture;
 pub use scene::Scene;
 pub use sights::{Sight, Sights};

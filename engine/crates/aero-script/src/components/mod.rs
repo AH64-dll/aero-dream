@@ -233,6 +233,28 @@ component! {
         gravity: f32 = 9.81, -100.0..=100.0;
     }
 
+    /// Something on the surfaces around it: soot, a crack, paint, a puddle or a picture. It lies on floors, walls and
+    /// ground by itself, whichever way they face, but not on what moves. With a parent it is only on that one.
+    pub struct Mark("mark") {
+        /// soot, crack, splat, puddle, hole, scratch or dirt.
+        kind: Text = Text(0);
+        /// A picture instead, with holes where it is transparent.
+        image: Text = Text(0);
+        /// Metres across.
+        size: f32 = 1.0, 0.01..=1000.0;
+        /// Of splats, dirt and pictures.
+        color: Vec3 = Vec3::ONE, 0.0..=1.0;
+        strength: f32 = 1.0, 0.0..=1.0;
+        /// Light that comes from it. Soot has embers then.
+        glow: f32 = 0.0, 0.0..=1000.0;
+        /// How far it reaches into things, in metres. 0 is a quarter of its size. Keep it below the thickness of a wall.
+        deep: f32 = 0.0, 0.0..=1000.0;
+        /// After so many it is gone. 0 stays.
+        seconds: f32 = 0.0, 0.0..=100000.0;
+        /// How old it is. The engine counts.
+        age: f32 = 0.0;
+    }
+
     /// The last look of the picture.
     pub struct Look("look") {
         bloom: f32 = 0.15, 0.0..=2.0;
@@ -332,6 +354,7 @@ pub fn engine_components() -> Vec<crate::parts::Needed> {
         Needed::of::<Animator>(),
         Needed::of::<Sound>(),
         Needed::of::<Effect>(),
+        Needed::of::<Mark>(),
         Needed::of::<Label>(),
         Needed::of::<Sprite>(),
         Needed::of::<Controls>(),

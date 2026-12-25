@@ -5,6 +5,7 @@ use crate::rays::Rays;
 use crate::camera::{cascades, jitter, view, Eye, CASCADES};
 use crate::data::*;
 use crate::effects::Effects;
+use crate::marks::{Marks, MarksPush};
 use crate::ground::{whole_material, LAYERS, LOOKS};
 use crate::flat::{collect, Flat, Flats, Letters, Loaded, Patch, Run, Tag};
 use crate::bend::Bends;
@@ -23,7 +24,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const COMPUTE: [&str; 37] = [
+const COMPUTE: [&str; 38] = [
     "render/air_wall.comp",
     "render/air_turns.comp",
     "render/air_move.comp",
@@ -51,6 +52,7 @@ const COMPUTE: [&str; 37] = [
     "render/cull.comp",
     "render/pyramid.comp",
     "render/surface.comp",
+    "render/marks.comp",
     "render/sky.comp",
     "render/half.comp",
     "render/dark.comp",
@@ -89,6 +91,7 @@ pub struct Renderer {
     lists: Option<Lists>,
     rays: Rays,
     cells: Cells,
+    marks: Marks,
     sky: Image,
     shadows: Image,
     /// Clusters looked at in the last frame.
@@ -206,7 +209,7 @@ impl Renderer {
         let white = gpu.image(&ImageDesc { width: 1, height: 1, ..Default::default() })?;
         gpu.now(|c| c.write_image(&white, 0, 0, &[255; 4]))?;
         let (letters, effects) = (Letters::new(gpu)?, Effects::new(gpu)?);
-        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), letters, white, effects, airs: Default::default(), waters: Default::default(), grounds: Default::default(), has_effects: false, library: Default::default(), waits: true, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), bends: Default::default(), poses: Default::default(), book, lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
+        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), letters, white, effects, airs: Default::default(), waters: Default::default(), grounds: Default::default(), has_effects: false, library: Default::default(), waits: true, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), bends: Default::default(), poses: Default::default(), book, lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
     }
 
     /// Uploads what the scene shows and isn't there yet, or has changed.
@@ -428,7 +431,7 @@ impl Renderer {
                 let size = [matrix.x, matrix.y, matrix.z].iter().map(|a| a.xyz().length()).fold(0.0, f32::max);
                 let is_holed = materials[material as usize].flags & (HOLES | THIN) != 0 || materials[material as usize].clear > 0.5;
                 self.rays.add(&self.stocks[name].meshes[number as usize], bent, number, item.entity, now, instances.len() as u32, is_holed);
-                instances.push(Instance { rows: now, before, mesh: mesh_number, material, entity: item.entity.index, size });
+                instances.push(Instance { rows: now, before, mesh: mesh_number, material, entity: item.entity.index, size, flags: if item.is_still { STILL } else { 0 } });
             }
         }
         let mut first_look = None;
@@ -475,9 +478,16 @@ impl Renderer {
         lights.extend(self.library.air(|air| air.flashes(scene.seconds + (part as f64 - 1.0) * scene.dt as f64)));
         let rays = c.zone("ray structures", |c| self.rays.build(c))?;
         targets.probes.prepare(c);
-        let cells = self.cells.fill(&lights, eye.place.position);
+        let cells = self.cells.fill(&lights.iter().map(|l| (l.position, l.reach)).collect::<Vec<_>>(), eye.place.position);
         let (starts, list) = (c.data(&self.cells.starts)?, c.data(&self.cells.list)?);
         let cells = c.data(&[crate::cells::Table { head: cells, starts, list }])?;
+        let (maps, library) = (&mut self.maps, &self.library);
+        let mut wrong = Vec::new();
+        let mut image = |c: &mut Commands, name: &str| {
+            maps.image(c, library, name).map(|i| (i.texture, i.size[0].max(i.size[1]))).map_err(|why| wrong.push(why)).ok()
+        };
+        let marks = self.marks.fill(c, scene, eye.place.position, part, &mut image, &mut self.troubles)?;
+        self.troubles.append(&mut wrong);
         let (this, last) = (targets.frames as usize % 2, 1 - targets.frames as usize % 2);
         let lamps = if rays != 0 { targets.lamps_calm[targets.frames as usize % 2].map(|i| i.texture) } else { [0; 2] };
 
@@ -583,6 +593,12 @@ impl Renderer {
             };
             c.dispatch(&surface, &push, small);
         });
+        if let Some((cells, marks)) = marks {
+            let put = get("render/marks.comp")?;
+            c.barrier(from, to);
+            let push = MarksPush { frame, cells, marks, to: [targets.color.storage, targets.normal.storage, targets.glow.storage] };
+            c.zone("marks", |c| c.dispatch(&put, &push, small));
+        }
         let sky = get("render/sky.comp")?;
         c.zone("sky", |c| {
             c.dispatch(&sky, &To { frame, to: [self.sky.storage, SKY[0], SKY[1], 0] }, groups(SKY));

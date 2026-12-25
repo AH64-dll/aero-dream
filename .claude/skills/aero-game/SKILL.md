@@ -7,7 +7,7 @@ description: Build, change, look at, test and play a game in the Aero engine whi
 One tool does everything: MCP `aero` with `do="COMMANDS"`, or from a shell `engine/target/release/aero do GAME -- "COMMANDS"` (`aero do GAME player -- ..` to play honestly). Commands are separated by `;`. A game is a folder: `start.aero` builds the first world, `code/lib.rs` is its Rust, other files are assets.
 
 1. `new FOLDER; open`. Add `window` to `open` if a person should see it.
-2. Edit the running world. An address is `ENTITY.COMPONENT.FIELD`, names may hold `*`, and `.x` picks one number (`crate.place.position.y+=1`):
+2. Edit the running world. An address is `ENTITY.COMPONENT.FIELD`, names may hold `*`, and `.x` picks one number (`crate.place.position.y+=1`). `crate.position` is enough if only one component has such a field, and `set crate.place position=0,1,0 scale=2,2,2` names it once:
    `add crate place position=0,2,0 model shape=box body; set crate*.model.tint=1,0,0,1; copy crate 5 by 2,0,0; undo`
 3. Check with the cheapest thing that answers the question: `get`, then `look` (words), then `shot 512` (a picture costs as much as a page of text). Use `pace step; step 2s` to let time go on by exactly that much.
 4. Behaviour: write `code/lib.rs` with your own file tools, then `code`. `help code` shows the whole script API in 25 lines. Mistakes come back with line numbers, and the running game keeps its old code.
@@ -19,7 +19,7 @@ Ask for details only when you need them: `help water` lists one component's fiel
 
 What the engine does by itself, as components: `body walker joint_link rope car door lift` move and collide, `breakable blast` break walls and explode, `water smoke effect` flow, `terrain` with `ground raise|road|paint` makes endless land, `sound` plays, `sky light look` set the picture, `eyes ears goal mind` make creatures that notice, chase and find their way.
 
-Looks worth knowing: `material clear=1` is glass (`roughness` frosts it, `color` tints it), `sky fog=150 fog_height=20` (metres to half sight, metres up) is fog that lies low and shows light rays, `sprite lit=1` lets lamps and the sun light a flat picture.
+Looks worth knowing: `mark kind=crack|splat|puddle|hole|scratch|dirt|soot size=2` or `mark image=arrow.png` lies on floors and walls by itself (put it on the surface, no turning needed; `parent=NAME` sticks it to one thing), `blast` leaves soot, `material clear=1` is glass (`roughness` frosts it, `color` tints it), `sky fog=150 fog_height=20` (metres to half sight, metres up) is fog that lies low and shows light rays, `sprite lit=1` lets lamps and the sun light a flat picture.
 
 Several agents at once: `claim NAME..` keeps others off, `undo` takes back only your own edits, `changes` says what is new.
 Units are metres, seconds, kilograms and radians in fields, degrees where you write a rotation as three numbers. Y is up, -Z is forward.

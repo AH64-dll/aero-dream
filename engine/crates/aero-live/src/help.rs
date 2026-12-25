@@ -9,7 +9,7 @@ pub const VERBS: [(&str, &str, &str); 18] = [
     ("find", "find WORDS", "search names, components, fields and texts"),
     ("near", "near NAME METRES [COMPONENT]", "what is around it"),
     ("changes", "changes [NAME]..", "what differs since you last asked"),
-    ("set", "set NAME.COMPONENT.FIELD=VALUE..", "also += -= *=. Names may hold *"),
+    ("set", "set NAME.COMPONENT.FIELD=VALUE..", "or NAME.COMPONENT FIELD=VALUE FIELD=VALUE... Also += -= *=. Names may hold *"),
     ("add", "add NAME COMPONENT FIELD=VALUE.. COMPONENT..", "new entity, or more for an old one"),
     ("del", "del NAME|NAME.COMPONENT..", "remove"),
     ("copy", "copy NAME COUNT by X,Y,Z", "more of the same, in a row"),

@@ -56,6 +56,7 @@ impl Running {
         let floor = Floor::default();
         game.add_system(Box::new(Ground::new(library.clone(), floor.clone())));
         game.add_system(Box::new(Physics::new(library.clone(), floor)));
+        game.add_system(Box::new(crate::marks::Marks { library: library.clone() }));
         game.add_system(Box::<Physics2D>::default());
         game.add_system(Box::<Creatures>::default());
         game.add_system(Box::new(crate::animation::Playback::new(library.clone())));

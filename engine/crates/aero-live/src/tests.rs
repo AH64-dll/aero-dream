@@ -60,6 +60,8 @@ fn builds_and_looks() {
     assert_eq!(say("get crate.body.density"), "800");
     assert_eq!(say("set crate.place.position.y+=2 crate.place.position.x=1; get crate.place.position crate.place.position.y"), "crate.place.position=1,3,-2.5\ncrate.place.position.y=3");
     assert_eq!(say("set crate.place.position.y-=2; get crate.place.position.q"), "ERROR 'crate.place.position.q' isn't an address. Write ENTITY.COMPONENT.FIELD");
+    assert_eq!(say("set crate.place position=4,5,6 scale.x=2; get crate.position crate.place.scale"), "crate.place.position=4,5,6\ncrate.place.scale=2,1,1");
+    assert_eq!(say("set crate place position=1,1,-2.5 scale=1,1,1 body friction=0.3; get crate.friction"), "0.3");
     assert!(say("set crate.place.rotation.x=2").contains("rotations are set as a whole"));
     assert_eq!(say("near crate 3.5m"), "crate-2 2.2m (2.0,-1.0,0.0)");
     assert_eq!(say("ls"), "tick 0, 4 entities\ncrate* x4: place model body");
@@ -96,7 +98,6 @@ fn mistakes_explain_themselves_and_change_nothing() {
         ("set door.light.power=-1", "ERROR door.light: power goes from 0 to 200000, not -1"),
         ("set door.light.reach=5 door.light.power=x", "ERROR light.power: 'x' isn't a number"),
         ("set door.light.power", "ERROR 'door.light.power' needs a value: ADDRESS=VALUE"),
-        ("set door.power=1", "ERROR 'door.power' needs a component and a field: ENTITY.COMPONENT.FIELD=VALUE"),
         ("set door.body.friction=1", "ERROR door has no body"),
         ("add new place position=1,2", "ERROR place.position: '1,2' isn't three numbers"),
         ("copy door 99999999", "ERROR at most 10000 copies"),

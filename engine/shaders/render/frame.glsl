@@ -46,6 +46,7 @@ struct Instance {
     uint material;
     uint entity;
     float size;         // the largest scale
+    uint flags;         // 1: it never moves by itself
 };
 
 struct Material {

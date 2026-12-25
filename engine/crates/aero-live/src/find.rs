@@ -22,6 +22,23 @@ pub fn address(words: &str) -> Result<Address<'_>> {
     Ok(Address { entity, component, field })
 }
 
+/// `crate.position` is `crate.place.position` if only one of its components has such a field.
+pub fn with_component(world: &World, words: &str) -> Result<String> {
+    let Some((name, rest)) = words.trim_start_matches('/').split_once('.') else { return Ok(words.into()) };
+    let field = rest.split('.').next().unwrap_or("");
+    if world.table_number(field).is_ok() {
+        return Ok(words.into());
+    }
+    let Some(e) = entities(world, name, None)?.into_iter().next() else { return Ok(words.into()) };
+    let has = world.tables().iter().filter(|t| t.row_of(e.index).is_some());
+    let found: Vec<&str> = has.filter(|t| t.schema().fields.iter().any(|f| f.name == field)).map(|t| t.schema().name.as_str()).collect();
+    match found[..] {
+        [] => Ok(words.into()),
+        [one] => Ok(format!("{name}.{one}.{rest}")),
+        _ => Err(format!("{name} has more than one '{field}': {}. Write {name}.{}.{rest}", found.join(", "), found[0])),
+    }
+}
+
 /// `position.x` is one number of a field: gives the field and which number. Colours may say r, g, b and a.
 pub fn split_part(field: &str) -> (&str, Option<usize>) {
     match field.rsplit_once('.') {

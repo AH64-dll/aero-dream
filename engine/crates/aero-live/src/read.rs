@@ -1,5 +1,5 @@
 //! `ls`, `get`, `find` and `near`.
-use crate::find::{address, entities, split_part, stem, where_is};
+use crate::find::{address, entities, split_part, stem, where_is, with_component};
 use crate::Result;
 use aero_world::{Entity, Schema, Value, World};
 use std::collections::BTreeMap;
@@ -89,6 +89,7 @@ pub fn get(world: &World, args: &[String]) -> Result<String> {
     }
     let mut out = Vec::new();
     for word in args {
+        let word = &with_component(world, word)?;
         let a = address(word)?;
         let (Some(c), Some(f)) = (a.component, a.field) else {
             out.push(ls(world, std::slice::from_ref(word))?);

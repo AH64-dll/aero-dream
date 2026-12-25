@@ -33,7 +33,11 @@ pub struct Instance {
     pub material: u32,
     pub entity: u32,
     pub size: f32,
+    pub flags: u32,
 }
+
+/// Of an instance: it never moves by itself, so marks in the world are on it.
+pub const STILL: u32 = 1;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
