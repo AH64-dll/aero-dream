@@ -130,14 +130,15 @@ impl Scene {
         self.items.clear();
         self.materials.clear();
         self.images.clear();
-        let named = |text: aero_world::Text| -> Option<&Material> {
+        // The one that the model names, or else the entity's own.
+        let named = |text: aero_world::Text, own: u32| -> Option<&Material> {
             if text.0 == 0 {
-                return None;
+                return row_of::<Material>(world, own);
             }
             let e = world.names().get(world.texts.get(text))?;
             row_of::<Material>(world, e.index)
         };
-        let mut known: BTreeMap<(u32, [u32; 6]), u32> = BTreeMap::new();
+        let mut known: BTreeMap<(u32, u32, [u32; 6]), u32> = BTreeMap::new();
         let (entities, models) = rows::<Model>(world);
         for (index, model) in entities.iter().zip(models) {
             if model.visible == 0 || self.track(*index).is_none() {
@@ -157,10 +158,11 @@ impl Scene {
             };
             let t = model.tint;
             let is_floor = self.shapes[shape as usize] == "plane";
-            let key = (model.material.0, [t.x, t.y, t.z, t.w, model.glow, is_floor as u32 as f32].map(f32::to_bits));
+            let has_own = model.material.0 == 0 && row_of::<Material>(world, *index).is_some();
+            let key = (model.material.0, if has_own { *index } else { u32::MAX }, [t.x, t.y, t.z, t.w, model.glow, is_floor as u32 as f32].map(f32::to_bits));
             let materials = &mut self.materials;
             let material = *known.entry(key).or_insert_with(|| {
-                let own = named(model.material);
+                let own = named(model.material, *index);
                 let m = own.copied().unwrap_or_default();
                 // Colours are written as people see them, and light adds up in another scale.
                 let color = Vec3::new(light(m.color.x * t.x), light(m.color.y * t.y), light(m.color.z * t.z));

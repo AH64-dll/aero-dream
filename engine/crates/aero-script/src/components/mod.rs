@@ -27,7 +27,7 @@ component! {
     pub struct Model("model") {
         /// An asset such as robot.glb, or a built-in shape: box, sphere, capsule, cylinder, cone, plane.
         shape: Text = Text(0);
-        /// A material's name. Empty uses the model's own.
+        /// The name of an entity with a material. Empty uses this entity's own, or else the model's.
         material: Text = Text(0);
         /// Multiplies the material's colour. The last number is opacity.
         tint: Vec4 = Vec4::ONE, 0.0..=1.0;
@@ -36,7 +36,7 @@ component! {
         visible: u32 = 1, 0.0..=1.0;
     }
 
-    /// A look for built-in shapes and for models that name it.
+    /// A look for this entity's model and for models that name it.
     pub struct Material("material") {
         color: Vec3 = Vec3::splat(0.8), 0.0..=1.0;
         /// 0 is a mirror, 1 is chalk.
