@@ -27,7 +27,7 @@ impl Checkpoint {
         // Only touched pages consume physical memory. Anonymous mappings start zeroed.
         let raw = unsafe { mmap(std::ptr::null_mut(), TOTAL, READ_WRITE, SHARED_ANONYMOUS, -1, 0) };
         if raw as isize == -1 {
-            return Err(Error::last_os_error());
+            return Err(Error::other("no address space for checkpoints"));
         }
         let ptr = NonNull::new(raw.cast()).ok_or_else(|| Error::other("null rescue mapping"))?;
         Ok(Self(ptr))

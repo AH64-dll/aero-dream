@@ -78,7 +78,7 @@ impl Fade {
                     return Err("inconsistent morph counts in transition".into());
                 }
             }
-            let default = |k| mesh.morph_weights.get(k).copied().unwrap_or(0.0);
+            let default = |k: usize| mesh.morph_weights.get(k).map_or(0.0, |w| *w);
             let authored = !to.is_empty();
             to.resize(n, 0.0);
             for (k, value) in to.iter_mut().enumerate() {

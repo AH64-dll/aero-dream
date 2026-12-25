@@ -4,7 +4,7 @@ use crate::{Batch, DrawItem};
 use aero_gpu::{Buffer, Commands, Format, Gpu, Image, ImageDesc, Memory, Pass, Pipeline, RasterDesc, Result, Shader, Stage, Target};
 use aero_shader::{compile, Options as ShOpts, Stage as ShStage};
 
-const AERO_GLSL: &str = include_str!("../../../shaders/aero.glsl");
+use aero_shader::AERO_GLSL;
 
 #[repr(C)]
 #[derive(Clone, Copy)]

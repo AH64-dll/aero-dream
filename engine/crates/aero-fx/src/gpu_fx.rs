@@ -20,7 +20,7 @@ use aero_gpu::{
 use aero_math::{Rng, Vec3, Vec4};
 use aero_shader::{compile, Options as ShOpts, Stage as ShStage};
 
-const AERO_GLSL: &str = include_str!("../../../shaders/aero.glsl");
+use aero_shader::AERO_GLSL;
 
 fn compile_fx(src: &str, name: &str, stage: ShStage) -> Result<Vec<u32>> {
     let inc = |path: &str, _from: &str, _sys: bool| -> std::result::Result<String, String> {
@@ -607,7 +607,7 @@ impl GpuEmitter {
 
 fn put<T: Copy>(c: &mut Commands, to: &Buffer, data: &[T]) -> Result<()> {
     if !data.is_empty() {
-        let from = c.room(std::mem::size_of_val(data) as u64)?;
+        let from = c.room((data.len() * std::mem::size_of::<T>()) as u64)?;
         from.write(0, data);
         c.copy(&from, to, 0);
     }

@@ -251,9 +251,13 @@ impl Build<'_> {
         }
         let unit = self.compile(one, &units, true)?;
         let list = unit.file("list");
-        self.step("test-list", &unit.ident, &units, true, true, |c| {
+        let listed = self.step("test-list", &unit.ident, &units, true, true, |c| {
             c.arg("--output").arg(&list).arg(one.root_file());
-        })?;
+        });
+        match listed {
+            Err(why) if why.contains("has no tests") => fs::write(&list, "").map_err(|e| e.to_string())?,
+            other => other?,
+        }
         units.push(unit.clone());
         let tests = fs::read_to_string(&list).map_err(|e| e.to_string())?;
         if tests.trim().is_empty() {
@@ -265,8 +269,11 @@ impl Build<'_> {
         let harness = Unit { ident: "harness".into(), base, hash: unit.hash, edition: false };
         self.source(&harness, &self.sdk.harness.join("plain.rt"), &units, false)?;
         units.push(harness);
+        // Tests read their files from the crate's folder, as under cargo.
+        let root = one.root_file();
+        let folder = root.parent().and_then(Path::parent).unwrap_or(Path::new("."));
         let exe = self.executable(&units, &self.libraries(&one.name)?, &format!("{}-tests", one.name))?;
-        let (passed, failed) = run_tests(&exe, &tests);
+        let (passed, failed) = run_tests(&exe, &tests, folder);
         println!(
             "rattle  {:<12} {passed} passed, {failed} failed ({:.1} s)",
             one.name,
@@ -276,7 +283,7 @@ impl Build<'_> {
     }
 }
 
-fn run_tests(exe: &Path, list: &str) -> (usize, usize) {
+fn run_tests(exe: &Path, list: &str, folder: &Path) -> (usize, usize) {
     let (mut passed, mut failed) = (0, 0);
     for line in list.lines() {
         let mut words = line.split(' ');
@@ -285,7 +292,7 @@ fn run_tests(exe: &Path, list: &str) -> (usize, usize) {
         if expected == "ignored" {
             continue;
         }
-        let why = match run_one(exe, id) {
+        let why = match run_one(exe, id, folder) {
             Err(why) => why,
             Ok((Some(50), _)) if expected != "panics" => String::new(),
             Ok((None, 4)) if expected == "panics" => String::new(),
@@ -301,8 +308,8 @@ fn run_tests(exe: &Path, list: &str) -> (usize, usize) {
     (passed, failed)
 }
 
-fn run_one(exe: &Path, id: &str) -> Result<(Option<i32>, i32), String> {
-    let mut child = Command::new(exe).arg(id).spawn().map_err(|e| e.to_string())?;
+fn run_one(exe: &Path, id: &str, folder: &Path) -> Result<(Option<i32>, i32), String> {
+    let mut child = Command::new(exe).arg(id).current_dir(folder).spawn().map_err(|e| e.to_string())?;
     let end = Instant::now() + Duration::from_secs(60);
     loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {

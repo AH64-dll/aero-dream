@@ -432,7 +432,7 @@ mod tests {
 
     #[test]
     fn draw_shaders_compile_and_validate() {
-        let aero = include_str!("../../../shaders/aero.glsl");
+        let aero = aero_shader::AERO_GLSL;
         let inc = |path: &str, _from: &str, _sys: bool| -> Result<String, String> {
             if path == "aero.glsl" { Ok(aero.into()) } else { Err(format!("missing {path}")) }
         };

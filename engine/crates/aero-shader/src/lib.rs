@@ -39,6 +39,10 @@ mod spirv_ext;
 pub mod types;
 pub mod validate;
 
+/// What every shader of the engine includes as `aero.glsl`. The file lies here since Rattle includes only files of
+/// the crate itself.
+pub const AERO_GLSL: &str = include_str!("aero.glsl");
+
 pub use diag::{Diagnostic, Diagnostics, Severity, SourceTable, Span};
 pub use reflect::{
     Binding, BindingKind, BufferRefLayout, FieldLayout, FieldType, ImageDim, ImageInfo, MemLayout,
