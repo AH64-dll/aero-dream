@@ -81,25 +81,30 @@ pub(crate) fn rasterize_job(job: &RasterJob) -> RasterDone {
     let bh = (ol.max.y - ol.min.y).max(1.0);
     let inner = (job.cell as f32 - pad * 2.0).max(4.0);
     let scale = (inner / bw.max(bh)).max(1e-5);
-    let ox = pad - ol.min.x * scale + (inner - bw * scale) * 0.5;
-    let oy = pad - ol.min.y * scale + (inner - bh * scale) * 0.5;
+    let extra_x = (inner - bw * scale) * 0.5;
+    let extra_y = (inner - bh * scale) * 0.5;
+    // Place glyph centered inside the cell in Y-up outline space, then flip rows to Y-down atlas.
+    let ox = pad - ol.min.x * scale + extra_x;
+    let oy = pad - ol.min.y * scale + extra_y;
     let msdf = generate_msdf(&ol, job.cell, job.cell, scale, ox, oy, job.px_range);
-    let count = (job.cell as usize) * (job.cell as usize);
-    let mut r8 = Vec::with_capacity(count);
-    for i in 0..count {
+    let cell = job.cell as usize;
+    let mut r8 = Vec::with_capacity(cell * cell);
+    for i in 0..(cell * cell) {
         let s = i * 3;
         let a = msdf.pixels[s];
         let b = msdf.pixels[s + 1];
         let c = msdf.pixels[s + 2];
         r8.push(a.min(b).max(a.max(b).min(c)));
     }
+    let cell_top_y = ol.max.y + (pad + extra_y) / scale;
+    let cell_left_x = ol.min.x - (pad + extra_x) / scale;
     RasterDone {
         key: job.key,
         r8,
         w_em: (job.cell as f32 / scale) / upem,
         h_em: (job.cell as f32 / scale) / upem,
-        ox_em: (-ox / scale) / upem,
-        oy_em: (-oy / scale) / upem,
+        ox_em: cell_left_x / upem,
+        oy_em: -cell_top_y / upem,
         adv_em,
     }
 }

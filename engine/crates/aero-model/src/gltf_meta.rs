@@ -88,6 +88,35 @@ pub(crate) fn parse_material(m: &JsonValue) -> Material {
             mat.clearcoat_roughness_tex = parse_tex_info(cc.get("clearcoatRoughnessTexture"));
             mat.clearcoat_normal_tex = parse_tex_info(cc.get("clearcoatNormalTexture"));
         }
+        if let Some(ior) = ext.get("KHR_materials_ior") {
+            if let Some(v) = ior.get("ior").and_then(JsonValue::as_f64) {
+                mat.ior = v as f32;
+            }
+        }
+        if let Some(sp) = ext.get("KHR_materials_specular") {
+            if let Some(v) = sp.get("specularFactor").and_then(JsonValue::as_f64) {
+                mat.specular_factor = v as f32;
+            }
+            if let Some(c) = vec_f32(sp.get("specularColorFactor"), 3) {
+                mat.specular_color = Vec3::new(c[0], c[1], c[2]);
+            }
+        }
+        if let Some(sh) = ext.get("KHR_materials_sheen") {
+            if let Some(c) = vec_f32(sh.get("sheenColorFactor"), 3) {
+                mat.sheen_color = Vec3::new(c[0], c[1], c[2]);
+            }
+            if let Some(r) = sh.get("sheenRoughnessFactor").and_then(JsonValue::as_f64) {
+                mat.sheen_roughness = r as f32;
+            }
+        }
+        if let Some(vol) = ext.get("KHR_materials_volume") {
+            if let Some(t) = vol.get("thicknessFactor").and_then(JsonValue::as_f64) {
+                mat.volume_thickness = t as f32;
+            }
+            if let Some(c) = vec_f32(vol.get("attenuationColor"), 3) {
+                mat.volume_attenuation = Vec3::new(c[0], c[1], c[2]);
+            }
+        }
     }
     mat
 }
@@ -179,5 +208,48 @@ pub(crate) fn parse_node(n: &JsonValue) -> Result<Node> {
         skin: n.get("skin").and_then(JsonValue::as_usize),
         camera: n.get("camera").and_then(JsonValue::as_usize),
         light,
+        instances: Vec::new(),
     })
+}
+
+pub(crate) fn parse_node_instances(
+    n: &JsonValue,
+    root: &JsonValue,
+    views: &[crate::gltf_accessor::BufferView],
+    buffers: &[Vec<u8>],
+) -> Result<Vec<Affine>> {
+    let Some(attrs) = n
+        .get("extensions")
+        .and_then(|e| e.get("EXT_mesh_gpu_instancing"))
+        .and_then(|g| g.get("attributes"))
+    else {
+        return Ok(Vec::new());
+    };
+    let trans = if let Some(ti) = attrs.get("TRANSLATION").and_then(JsonValue::as_usize) {
+        let (f, _, nc) = crate::gltf_accessor::read_accessor_f32(root, views, buffers, ti)?;
+        crate::gltf_accessor::to_vec3(&f, nc)?
+    } else {
+        Vec::new()
+    };
+    let rots = if let Some(ri) = attrs.get("ROTATION").and_then(JsonValue::as_usize) {
+        let (f, _, nc) = crate::gltf_accessor::read_accessor_f32(root, views, buffers, ri)?;
+        crate::gltf_accessor::to_quat(&f, nc)?
+    } else {
+        Vec::new()
+    };
+    let scales = if let Some(si) = attrs.get("SCALE").and_then(JsonValue::as_usize) {
+        let (f, _, nc) = crate::gltf_accessor::read_accessor_f32(root, views, buffers, si)?;
+        crate::gltf_accessor::to_vec3(&f, nc)?
+    } else {
+        Vec::new()
+    };
+    let count = trans.len().max(rots.len()).max(scales.len());
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let position = trans.get(i).copied().unwrap_or(Vec3::ZERO);
+        let rotation = rots.get(i).copied().map(|q| q.normalize()).unwrap_or(Quat::IDENTITY);
+        let scale = scales.get(i).copied().unwrap_or(Vec3::ONE);
+        out.push(Affine { position, rotation, scale });
+    }
+    Ok(out)
 }

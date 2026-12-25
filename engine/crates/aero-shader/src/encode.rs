@@ -137,13 +137,23 @@ fn emit_types_consts_globals(w: &mut Vec<u32>, m: &Module) {
     for &(id, _) in &m.consts {
         topo_visit(id, &m.types, &m.consts, &t_idx, &c_idx, &mut state, &mut order, &mut deps_buf);
     }
+    let fwd_set: std::collections::BTreeSet<u32> = m.forward_ptrs.iter().map(|&(p, _)| p).collect();
+    let mut deferred_consts = Vec::new();
+    let mut is_deferred = vec![false; m.next_id as usize];
     for (is_type, idx) in order {
         if is_type {
             let (id, def) = &m.types[idx];
             emit_type(w, *id, def);
         } else {
             let (id, def) = &m.consts[idx];
-            emit_const(w, *id, def);
+            if const_needs_fwd(def, &fwd_set, &is_deferred) {
+                if (*id as usize) < is_deferred.len() {
+                    is_deferred[*id as usize] = true;
+                }
+                deferred_consts.push(idx);
+            } else {
+                emit_const(w, *id, def);
+            }
         }
     }
     for &(ptr_id, _) in &m.forward_ptrs {
@@ -152,11 +162,34 @@ fn emit_types_consts_globals(w: &mut Vec<u32>, m: &Module) {
             emit_type(w, *id, def);
         }
     }
+    for idx in deferred_consts {
+        let (id, def) = &m.consts[idx];
+        emit_const(w, *id, def);
+    }
     for g in &m.globals {
         match g.init {
             Some(init) => emit(w, spirv::OP_VARIABLE, &[g.ptr_ty, g.id, g.storage, init]),
             None => emit(w, spirv::OP_VARIABLE, &[g.ptr_ty, g.id, g.storage]),
         }
+    }
+}
+
+fn const_needs_fwd(
+    def: &ConstDef,
+    fwd: &std::collections::BTreeSet<u32>,
+    deferred: &[bool],
+) -> bool {
+    let hit = |id: u32| fwd.contains(&id) || deferred.get(id as usize).copied().unwrap_or(false);
+    match def {
+        ConstDef::Bool { ty, .. }
+        | ConstDef::Scalar { ty, .. }
+        | ConstDef::Null { ty }
+        | ConstDef::SpecBool { ty, .. }
+        | ConstDef::SpecScalar { ty, .. } => hit(*ty),
+        ConstDef::Composite { ty, elems } | ConstDef::SpecComposite { ty, elems } => {
+            hit(*ty) || elems.iter().any(|&e| hit(e))
+        }
+        ConstDef::SpecOp { ty, args, .. } => hit(*ty) || args.iter().any(|&a| hit(a)),
     }
 }
 

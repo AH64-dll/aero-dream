@@ -106,6 +106,8 @@ pub struct DynamicTree {
     pub(crate) keys: Vec<(u32, u32)>,
     /// How often all boxes were changed since the whole tree was built.
     pub(crate) stale: u32,
+    /// True while `rebuild_internals` still holds a valid topological order.
+    pub(crate) topo_valid: bool,
 }
 
 impl Default for DynamicTree {
@@ -129,6 +131,7 @@ impl DynamicTree {
             changed: Vec::new(),
             keys: Vec::new(),
             stale: 0,
+            topo_valid: false,
         }
     }
 
@@ -139,6 +142,7 @@ impl DynamicTree {
         self.free_list = NULL_NODE;
         self.node_count = 0;
         self.rebuild_cursor = 0;
+        self.topo_valid = false;
     }
 
     pub fn len(&self) -> usize {
@@ -182,6 +186,7 @@ impl DynamicTree {
         self.meta[id as usize].moved = true;
         self.insert_leaf(id);
         self.node_count += 1;
+        self.topo_valid = false;
         id
     }
 
@@ -192,6 +197,7 @@ impl DynamicTree {
         self.remove_leaf(proxy);
         self.free_node(proxy);
         self.node_count = self.node_count.saturating_sub(1);
+        self.topo_valid = false;
     }
 
     /// Updates a proxy only if `tight` leaves its fat box or bloated past 4x margin.

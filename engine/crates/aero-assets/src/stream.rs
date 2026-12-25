@@ -349,3 +349,62 @@ impl TextureStreamer {
         }
     }
 }
+
+#[cfg(test)]
+mod tests_2gb {
+    use super::*;
+    use crate::stream_tex::encode_atex;
+    use aero_codec::BcFormat;
+
+    #[test]
+    fn stream_2gb_virtual_pool_within_256mb_budget() {
+        // 1,600 x 1024x1024 BC7 textures = ~2.13 GB total with full mip chains.
+        let mut dims = Vec::new();
+        let (mut cw, mut ch) = (1024u32, 1024u32);
+        let mut dummy_mips = Vec::new();
+        for _ in 0..11 {
+            let sz = BcFormat::Bc7.encoded_size(cw, ch).unwrap();
+            dims.push(sz);
+            dummy_mips.push(vec![0u8; sz]);
+            cw = (cw / 2).max(1);
+            ch = (ch / 2).max(1);
+        }
+        let template_bytes = encode_atex(1024, 1024, Some(BcFormat::Bc7), 1, &dummy_mips);
+        let (hdr, _) = AtexHeader::from_bytes_base(&template_bytes).unwrap();
+        let per_tex_total: usize = dims.iter().sum();
+        let count = (2usize * 1024 * 1024 * 1024 + per_tex_total - 1) / per_tex_total;
+        assert!(count * per_tex_total >= 2 * 1024 * 1024 * 1024);
+
+        let budget = 256 * 1024 * 1024;
+        let mut s = TextureStreamer::new(budget);
+        let sizes = Arc::new(dims);
+        let handles: Vec<_> = (0..count)
+            .map(|_| {
+                let sz = sizes.clone();
+                s.register_virtual(hdr.clone(), Arc::new(move |m| vec![0u8; sz[m as usize]]))
+            })
+            .collect();
+
+        // Simulate 40 visible textures requesting mip 0 while camera sweeps across chunks.
+        for frame in 0..60u32 {
+            let base = ((frame / 30) as usize) * 80;
+            let fb: Vec<(u32, u32)> = (0..40).map(|i| ((base + i) as u32, 0)).collect();
+            s.submit_gpu_feedback(&fb);
+            let step = s.update(16, 16 * 1024 * 1024);
+            assert!(step.resident_bytes <= budget, "exceeded 256 MB budget: {}", step.resident_bytes);
+        }
+        // Visible textures in the steady view should all reach mip 0 with zero loss.
+        let reached = (80..120).filter(|&i| s.current_mip(handles[i]) == Some(0)).count();
+        assert_eq!(reached, 40, "visible set did not reach full resolution ({reached}/40)");
+        let st = s.stats();
+        assert!(st.peak_bytes <= budget);
+        println!(
+            "2GB stream: {} textures ({:.2} GB), peak={:.1} MB / 256 MB, uploads={}, evictions={}",
+            count,
+            (count * per_tex_total) as f64 / (1024.0 * 1024.0 * 1024.0),
+            st.peak_bytes as f64 / (1024.0 * 1024.0),
+            st.total_uploads,
+            st.total_evictions,
+        );
+    }
+}

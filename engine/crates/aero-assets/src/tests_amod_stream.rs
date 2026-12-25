@@ -80,11 +80,11 @@ fn rich_test_model() -> Model {
         nodes: vec![
             Node {
                 name: "Root".into(), transform: Affine::IDENTITY, raw_matrix: None,
-                children: vec![1], mesh: Some(0), skin: Some(0), camera: None, light: None,
+                children: vec![1], mesh: Some(0), skin: Some(0), camera: None, light: None, instances: vec![],
             },
             Node {
                 name: "Arm".into(), transform: Affine::at(Vec3::Y), raw_matrix: None,
-                children: vec![], mesh: None, skin: None, camera: None, light: None,
+                children: vec![], mesh: None, skin: None, camera: None, light: None, instances: vec![],
             },
         ],
         meshes: vec![Mesh { name: "Body".into(), primitives: vec![prim], morph_weights: vec![0.3] }],
@@ -424,13 +424,17 @@ fn bench_200mb_folder_cold_and_warm() {
     let t_warm = Instant::now();
     {
         let mut a = Assets::new(&dir, &cache);
+        let t_new = t_warm.elapsed().as_secs_f64() * 1000.0;
         let hs: Vec<_> = names.iter().map(|n| a.get(n)).collect();
+        let t_get = t_warm.elapsed().as_secs_f64() * 1000.0;
         a.wait_idle(Duration::from_secs(60));
+        let t_wait = t_warm.elapsed().as_secs_f64() * 1000.0;
         let ok = hs.iter().filter(|&&h| a.state(h) == Some(&AssetState::Ready)).count();
         assert_eq!(ok, names.len());
         let st = a.stats();
         assert_eq!(st.cache_misses, 0, "warm had misses: {st:?}");
         assert_eq!(st.cache_hits, names.len());
+        println!("  warm breakdown: new={t_new:.1} ms, get={t_get:.1} ms, wait={t_wait:.1} ms");
     }
     let warm_ms = t_warm.elapsed().as_secs_f64() * 1000.0;
     println!(

@@ -337,9 +337,11 @@ fn lock_edges(
                     break;
                 }
             }
-            let w = edge.length_squared() * 4.0;
+            let w = edge.length_squared() * 64.0;
             places[u as usize].planes.add(side, pa, w);
             places[v as usize].planes.add(side, pa, w);
+            places[u as usize].locked = true;
+            places[v as usize].locked = true;
         } else if mult > 2 {
             places[u as usize].locked = true;
             places[v as usize].locked = true;

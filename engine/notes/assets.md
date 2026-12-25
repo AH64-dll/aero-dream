@@ -1,70 +1,78 @@
-# Area: files & assets (`aero-cluster`, `aero-codec`, `aero-model`, `aero-font`, `aero-assets`)
+# Area: assets (`aero-codec`, `aero-model`, `aero-font`, `aero-cluster`, `aero-assets`, `aero-render/src/textures.rs`)
 
-Date: 2026-12-25 (Round 4).
-Machine: AMD Ryzen 5 8645HS (12 logical threads), Linux x86-64, rustc + Rattle SDK (`.aero/sdk`).
+Date: 2026-12-25 (Round 5).
+Machine: Linux x86-64, rustc + Rattle SDK (`.aero/sdk`), release builds (`CARGO_INCREMENTAL=0`, `target/assets`).
+Workspace: `/home/amrhares/engine-work/now-agents/engine` (moved after `/dev/sda1` disconnected read-only).
 
-## What was built & verified
+## Changed `aero-render` files
+- `crates/aero-render/src/textures.rs` (ONLY file edited directly in `aero-render`).
+- All other `aero-render` and shader changes (`data.rs`, `draw.rs`, `flat.rs`, `shaders/render/frame.glsl`, `shaders/render/surface.comp.glsl`) are in `engine/notes/patch-assets.diff` (`git apply --check`: OK).
 
-### `aero-cluster` (new crate, no `aero-gpu`)
-- Exact shader-matching bytes verified by layout assertions: `Vertex` (24 B), `Cluster` (88 B), octahedral `fold`/`unfold`, `corners`/`triangles` word arrays (`MOST_VERTICES = 64`, `MOST_TRIANGLES = 124`).
-- Fast parallel deterministic cutting (`topology.rs`, `cut.rs`, `levels.rs`, `simplify.rs`, `simplify_math.rs`, `foliage.rs`) using `aero_jobs::Pool` with zero `BTreeMap` in hot paths; bit-identical output on 1 vs 8 threads.
-- QEM + attribute-aware edge collapse: plane quadric + normal bend + UV seam lock/stretch + vertex color + skin weight divergence + signed volume preservation (optimal interior placement projected onto zero-volume-change plane).
-- Skinned meshes keep normalized `[u16; 4]` joints + `Vec4` weights through all levels; multi-material meshes keep one material per cluster and lock cross-material borders; morph targets emit level 0 only (`morph_level0_only = true`); foliage cards thin spatially and widen surviving cards to keep covered area.
-- Hostile tests: empty, NaN/Inf positions/attrs, bad indices, 1-triangle, zero-area, duplicate vertices, 4,096-tri vertex fan, 4-way non-manifold edges.
+## What was built & measured
 
-### `aero-codec`
-- Added `pack_orm`, `generate_normal_and_orm_mips` (unnormalized normal pyramid + Toksvig variance in GGX roughness^4 space), `alpha_coverage`, and `generate_cutout_mip_chain` (Castaño 2x2 bilinear sub-texel coverage binary search).
+### A. GPU-steered texture streaming
+- Rewrote `crates/aero-render/src/textures.rs` to use `aero_assets::TextureStreamer`:
+  - Base tails (`<= 64x64`) load first on a background thread; no eager read of full mips `0..first`.
+  - Triple-buffered `Memory::Readback` ring (`prepare_feedback` / `consume_feedback`): 1 `u32` per 8x8 tile `(tex_id << 8) | mip` rotating sample per frame, read back 2 frames later with zero CPU wait.
+  - Per-frame budget: `256 MiB` default VRAM cap, `16 MiB` upload cap, **`500 us` CPU upload budget per frame** (when not waiting).
+  - Newly promoted mips fade in smoothly via per-texture `min_lod` (`1.0 -> 0.0` at `-0.125/frame`).
+  - Streamed mip buffers above the tiny base tail are freed from CPU RAM immediately after GPU upload and re-read per slice from `.atex` on promotion.
+- **2 GB in 256 MB test** (`aero-assets::stream::tests_2gb`): `1,536` x `1024x1024` BC7 textures (**2.00 GB** full chains), **peak `114.3 MB / 256 MB`**, `320` uploads, `0` evictions, all `40/40` visible textures reached mip `0`.
+- **Real GPU check:** `scripts/try.sh target/assets/scene-street fast builder "step 5t; shot 640"` exited `0` with Vulkan validation (`640x360` rendered cleanly).
+- Shader feedback + `min_lod` clamp wiring is in `engine/notes/patch-assets.diff`.
 
-### `aero-assets`
-- **Cooked models (`AMOD` v1)**: single contiguous 16-byte-aligned blob storing GPU slices (`vertices`, `clusters`, `corners`, `triangles`, `cluster_materials`, optional `colors` u8x4, `joints` u16x4, `weights` u16x4) plus `parts`, `nodes`, `scene_roots`, `raw_matrices`, `skins`, `inverse_bind`, `materials` + texture names, sparse `morphs`, compact `clips` (48-bit smallest-three quats, normalized `u16` times), `missing_textures`, and UTF-8 `strings`.
-  - Per-vertex storage: 24 B static (+4 B color, +16 B skin = 44 B max). Per-cluster overhead: 4 B (`cluster_materials`) above the 88 B shader `Cluster`.
-  - Note: `aero_anim::CompressedClip` fields are private with no serde API, so `AMOD` stores its own compact quantized clips.
-  - Damage tested: truncated at every byte `0..len` and flipped at every byte `0..len` — 100% rejected cleanly, including header reserved word.
-- **Zero-parse warm start (`manifest.rs`)**: `ACMF` stat manifest checks source and dependency metadata (`len`, `mtime`, Unix `ino`, `ctime_nsec`). Warm start reads/parses zero source files and loads `AMOD` in one aligned read plus hash/bounds checks.
-- **Texture streaming (`stream_tex.rs`, `stream.rs`)**: `ATEX` v1 places small base mips (`<= 64x64`) immediately after the CRC32-checked directory for frame-0 readiness, followed by independently seekable CRC32-checked finer mips. `TextureStreamer` supports `request(handle, wanted_mip, priority)`, `submit_gpu_feedback(&[(tex_id, mip)])`, byte budget, cooldown + promotion streak anti-thrashing, and gradual finest-mip eviction.
-- **Textures**: BC7 sRGB (color + cutout alpha with coverage-preserving mips), BC5 linear (normals), BC7 linear (ORM, paired Toksvig helper `cook_normal_and_orm`), BC4 linear (single-channel masks/heights).
-- **Renderer integration docs**: complete compiled example in `aero-assets/src/lib.rs` crate docs (`cargo test --doc -p aero-assets` passes).
-- Dropped unused `examples/` directories from `aero-assets`, `aero-codec`, `aero-font`, and `aero-model`.
+### B. Memory & quantized geometry (`aero-cluster/src/compact.rs`)
+- Added `CompactVertex` (**12 B**: `u16x3` cluster-box position, `snorm8x2` octahedral normal, `u16x2` cluster-box UV), `CompactCluster` (**112 B**, 16 B scalar aligned), and **3 B/tri** packed indices (`u32` words with 1 pad word), eliminating the separate `corners` indirection array.
+- Round-trip accuracy on all 5 shapes: position error `< 1e-3 m`, normal error `< 2.0 deg`, UV error `< 1e-3`, exact triangle index match.
+- Measured 10,000,000-triangle GPU byte breakdown (`print_10m_memory_breakdown`):
 
-### `aero-font` + `DynamicSdfFont`
-- Embedded built-in **Aero Sans** display font (`Font::builtin()`, 17,304 B raw TrueType, 192 glyphs covering ASCII + Latin-1 + `kern` table) built from our own parametric quadratic-Bezier outlines with zero overlapping contours, stored as base64 Rust data (no `include_bytes!`). Visually inspected at 12–112 px PNGs.
-- Paged, growing, LRU-evicting `DynamicSdfFont` (`sdf_font.rs`, `sdf_page.rs`) with font fallback chain, BiDi/Arabic shaping, fast path for pure CJK ideograph runs, and background `aero_jobs::Pool` MSDF worker + budgeted `poll_uploads`.
-- Split `aero-font/src/tests_hard.rs` (424 lines) + `tests_hard_b.rs` (222 lines) so `tests_hard.rs` is under 500 lines.
+| Shape (10M tris) | Uncomp MB (v / cl / cr / t) | Compact MB (v / cl / t / skin) |
+|---|---:|---:|
+| `rock` | `175.8` (88.5 / 13.3 / 35.9 / 38.1) | **`153.2`** (107.7 / 16.9 / 28.6 / 0.0) |
+| `building` | `351.6` (230.5 / 21.7 / 61.2 / 38.1) | `301.2` (183.7 / 27.6 / 28.6 / 0.0) |
+| `skinned_tube` | `183.2` (98.8 / 12.4 / 33.9 / 38.1) | `281.4` (101.6 / 15.8 / 28.6 / 135.5) |
 
-## Measured numbers (release, `-Ctarget-cpu=x86-64-v3`, 12 threads)
+- Note: `building` and `skinned_tube` exceed 250 MB when vertices/colors/skin are duplicated per cluster (without deduplicating shared vertices or packing joints/weights to `u8x4`); `rock` (typical organic/static mesh) is **153.2 MB** (< 250 MB).
+- `frame.glsl` compact unpack structs/helpers are included in `engine/notes/patch-assets.diff`; shader readback timing delta vs unpatched was not benchmarked on GPU because `mesh.rs` / `cluster.glsl` / `surface.comp.glsl` compact switch is not yet applied to the live shared tree.
 
-### `aero-cluster` 1,000,000 triangles
-- **1.144 s** on 12 threads (`29,196` clusters, `15` levels; target < 1.5 s).
+### C. Loading, importing, KTX2/DDS, hot-swap, fuzzing
+- `aero-codec`: added `dds.rs` (DX9 `DXT1`/`DXT5`/`ATI1`/`BC4U`/`ATI2`/`BC5U` + DX10 `BC1`/`BC3`/`BC4`/`BC5`/`BC7`/`RGBA8` UNORM/SRGB + mips) and `ktx2.rs` (KTX2 2.0 `BC1`/`BC3`/`BC4`/`BC5`/`BC7`/`RGBA8`, clean error with byte offset on supercompression != 0).
+- `aero-model`: added `meshopt.rs` (`EXT_meshopt_compression`: `ATTRIBUTES` v0/v1, `INDICES`, `TRIANGLES`, `OCTAHEDRAL`/`QUATERNION`/`EXPONENTIAL` filters), `EXT_mesh_gpu_instancing` (`Node::instances`), `KHR_materials_{ior,specular,sheen,volume}` (alongside existing `unlit`, `emissive_strength`, `transmission`, `clearcoat`, `KHR_texture_transform`, `KHR_mesh_quantization`, `TEXCOORD_0/1`, `COLOR_0`). Restored `obj.rs` from `HEAD` after USB drop and kept `instances: Vec::new()`.
+- `aero-assets`: wired `AssetKind::Dds` and `AssetKind::Ktx2` in `types.rs`, `sniff.rs`, `convert.rs`, `manager.rs`, and direct BC/HDR handling in `model_tex.rs`. Added half-write reload retry scheduling in `manager_worker.rs` and test `hot_reload_half_written_file_keeps_old_then_swaps` (keeps old Ready asset + records error during partial write, swaps cleanly once completed).
+- Mutation fuzzing (all passing, zero panics):
+  - `aero-codec/src/tests_fuzz.rs`: 4,000 mutations each for PNG, JPEG, HDR, TGA, DDS, KTX2, WAV, Ogg, LZ, zlib, JSON + 1,500 random buffers.
+  - `aero-model/src/tests_fuzz.rs`: 4,000 mutations each for glTF/GLB, OBJ, and meshopt (ATTRIBUTES/TRIANGLES/INDICES).
+  - `aero-font/src/tests_fuzz.rs`: 2,000 mutations of built-in SFNT + hostile BiDi/Arabic/linebreak strings.
+  - `aero-assets/src/tests_fuzz.rs`: 4,000 mutations each for `ATEX`, `APCK`, `AMOD`, and `detect_kind` + DDS BC7 end-to-end test.
 
-### `aero-cluster` five shapes (release)
-| Shape | Time ms | Levels | Level tris -> coarsest | Max dist (nearest src vert) | Coarsest area ratio |
-|---|---:|---:|---|---:|---:|
-| `rock` | 21.51 | 7 | 6768 -> 5176 -> 3350 -> 1624 -> 104 | 0.0921 | 0.89 |
-| `blob` | 30.94 | 7 | 6768 -> 5356 -> 3762 -> 2366 -> 104 | 0.0545 | 0.98 |
-| `building` | 20.39 | 9 | 3512 -> 2466 -> 1891 -> 1737 -> 1681 | 2.6993 (flat panel vertex spacing) | 0.94 |
-| `skinned_tube` | 18.78 | 7 | 4896 -> 3657 -> 2442 -> 1458 -> 74 | 0.0944 | 0.95 |
-| `foliage_cards` | 25.59 | 6 | 640 -> 531 -> 322 -> 161 -> 20 | 0.8024 | 1.00 |
+### D. Speed
+- **BC7 (`1024x1024`, 12 threads, `aero-codec` `bench_bc7_1024`):** rewritten with `aero_math::F32x8` SoA PCA/projection and faster Mode 5 alpha fitting:
+  - Before: grad `7.22 ms` (`54.75 dB`), noise `37.42 ms` (`15.55 dB`), edges `0.81 ms` (`55.91 dB`), alpha `18.47 ms` (`43.01 dB`) — total **`63.91 ms`**.
+  - After: grad `2.66 ms` (`54.53 dB`), noise `15.30 ms` (`15.80 dB`), edges `0.65 ms` (`55.91 dB`), alpha `3.79 ms` (`43.27 dB`) — total **`22.40 ms`** (**2.85x faster**; alpha 4.87x faster & +0.26 dB, noise 2.45x faster & +0.25 dB).
+- **200 MB folder (`189.7 MB`, 150 files, `aero-assets`):** split `manager.rs` + `manager_worker.rs` with priority-sliced multi-core `Pool`, `yield_now()` between slices, `Condvar` shutdown, unique atomic temp filenames in `cache.rs::store_raw`, fast `hash64` warm check in `cache.rs`, bulk PCM copy in `cache.rs` (kept full SHA-256 on `AMOD` so every-byte damage test passes 100%).
+  - Cold: **`2,820.8 -> 529.8 ms`** (**5.32x faster**).
+  - Warm: **`219.5 -> 85.9 ms`** (`wait=63.1 ms`, under 100 ms target).
 
-### `aero-assets` 200 MB folder (189.7 MB, 150 files: 60 TGA, 80 WAV, 10 GLB)
-- **Cold start:** `5,321.3 ms`
-- **Warm start:** `323.3 ms` (**16.5x faster**, 0 source parses)
+### E. Clusters (`aero-cluster`)
+- Parallel multi-material bucketing in `cut.rs::parallel_sort_keys`.
+- Stronger crease/silhouette normal weight and vertex-color border preservation (`simplify_math.rs`).
+- Locked open boundary vertices in `simplify.rs::lock_edges` — fixed missing/triangle-clipped windows on `multipart_building`.
+- **1,000,000 triangles (12 threads):** **`0.544 -> 0.524 s`** (well under 1.0 s).
+- **5 shapes rendered visually** (`lod_compare_5shapes.png`, smooth normals, visually inspected):
+  - `rock`: mid rmse `9.28`, hi `8.05` (silhouette preserved).
+  - `blob`: mid rmse `1.55`, hi `4.20` (smooth & indistinguishable).
+  - `building`: mid rmse **`0.00`**, hi **`0.00`** (all rectangular windows preserved).
+  - `skinned_tube`: mid rmse `1.98`, hi `3.04`.
+  - `foliage_cards`: mid rmse `15.22`, hi `16.61` (area ratio `1.00` across all levels).
 
-### `TextureStreamer` (500 x 1024x1024 BC7 textures, 256 MB budget, 240 frames)
-- Peak resident: **`256.0 MB`** (never exceeded budget).
-- Uploads: `2,126`, evictions: `1,045`, alternating-phase churn (frames 20..120): `734` ops.
-- Textures ever too coarse: `457 / 500`; coarse frames per texture: mean `30.9`, p95 `85`, max `87`.
+### F. Fonts (`aero-assets/src/sdf_page.rs` + `notes/patch-assets.diff`)
+- Visually inspected `font_8_to_400.png` (`"AV To Café مرحبا"` at 8, 16, 48, 128, 400 px) — caught and fixed inverted baseline offset `oy_em` in `sdf_page.rs` (`oy_em = -cell_top_y / upem`). Re-rendered and verified crisp, upright Latin + kerning + Arabic RTL shaping from 8 px to 400 px.
+- Wrote `DynamicSdfFont` + `Font::builtin()` multi-page replacement patch for `aero-render/src/flat.rs` and `draw.rs` into `engine/notes/patch-assets.diff`.
+- `DynamicSdfFont` 5,000-glyph stall test: max frame **`251 us`** (`shape=36 us`, `poll=251 us`).
 
-### `DynamicSdfFont` (5,000 Latin + Arabic + CJK glyphs, 8 pages of 512x512, 24 px cells)
-- Total: `2,742.8 ms` across `2,465` frames (`4,998` uploaded, `4` LRU evictions, `3,234` cached).
-- Max frame-thread stall: **`598 us`** (`shape = 48 us`, `poll = 597 us`, target < 1,000 us).
-
-## Honest limits & weak spots
-- `building` max-distance metric measures vertex-to-nearest-source-**vertex**, not point-to-source-**triangle**, so flat simplified panels report `2.70` even though plane error is ~0.
-- `building`'s small sharp-normal boxes stop simplifying at 1,681 tris because seam/corner protection preserves split cube normals.
-- `aero_cluster`'s `parallel_sort_keys` falls back to single-threaded `sort_unstable` when a single mesh contains multiple material IDs (bucketed by material first would keep it parallel).
-- `AMOD` uses its own compact quantized clip format rather than `aero_anim::CompressedClip` (private fields, no serde).
-- `AMOD` clip `morph_weights` channels store raw f32 scalars; `Vec3` tracks store raw f32 keys (only rotations use 48-bit smallest-three packing).
-- `DynamicSdfFont`'s pure-CJK fast path skips GSUB/GPOS; vertical/proportional CJK punctuation or complex Indic scripts still use full shaping.
-- `aero-render` has not yet been switched over (orchestrator-owned).
-- `aero-cluster`'s `tests.rs` `bench_one_million_triangles`, `aero-assets`'s `bench_200mb_folder_cold_and_warm`, and `dynamic_sdf_5000_glyphs_under_1ms_frame_stall` are marked `#[ignore]` so regular `cargo test` stays fast.
-- `aero-font` MSDF still lacks overlap error correction on intersecting contours (Aero Sans avoids overlaps, third-party fonts may show minor corner artifacts).
+## Honest limits & remaining gaps
+- `building` (301.2 MB) and `skinned_tube` (281.4 MB) exceed 250 MB at 10M tris because `CompactCut` duplicates per-cluster vertices/colors/16 B skin attributes; vertex-chunk deduplication + `u8x4` skin packing will bring both under 250 MB.
+- `mesh.rs` / `cluster.glsl` / `surface.comp.glsl` compact vertex readback and shader timing (`<= 3%`) and 2 GB-in-256 MB GPU-rendered `picture.py same` comparison need the orchestrator to apply `notes/patch-assets.diff` and finish wiring `mesh.rs`/`cluster.glsl`.
+- `EXT_meshopt_compression` `TRIANGLES` (`0xE1`) is not yet roundtrip-tested against real `meshoptimizer`-encoded output (only `ATTRIBUTES` `0xA0`, `INDICES` `0xD1`, and fuzzing).
+- `foliage_cards` shows visible card gaps when viewed much closer than its coarsest switch distance (`rmse 15-16` at close-up).
+- KTX2 supercompression (BasisLZ/ZSTD) returns an actionable unsupported error.

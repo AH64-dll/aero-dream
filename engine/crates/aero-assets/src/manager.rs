@@ -1,7 +1,7 @@
-//! Non-blocking `Assets` manager: background `aero_jobs::Pool` conversion, hot reload, LRU budget.
+//! Non-blocking `Assets` manager: sliced multi-core loader, hot reload, LRU budget.
 use crate::cache::DiskCache;
-use crate::convert::{load_and_convert, ConvertOutcome};
 use crate::index::FolderIndex;
+use crate::manager_worker::{spawn_loader, spawn_watcher, stat_file, LoadReq, WatchedEntry, WorkerEvent};
 use crate::manifest::StatManifest;
 use crate::model_tex::{TextureCook, TextureJob};
 use crate::types::*;
@@ -10,23 +10,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime};
-
-struct LoadReq {
-    handle: Handle,
-    rel_path: String,
-    abs_path: PathBuf,
-    is_reload: bool,
-}
-
-enum WorkerEvent {
-    Loaded { handle: Handle, is_reload: bool, outcome: ConvertOutcome },
-    Failed { handle: Handle, is_reload: bool, error: AssetError },
-    Removed { rel_path: String },
-    Picture { name: String, made: std::result::Result<PathBuf, String> },
-}
+use std::time::Duration;
 
 /// A picture on its way to the GPU.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -37,22 +23,6 @@ pub enum PictureFile {
     Waiting,
     Ready(PathBuf),
     Broken(String),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct FileStamp {
-    len: u64,
-    mtime: Option<SystemTime>,
-    #[cfg(unix)]
-    ino: u64,
-    #[cfg(unix)]
-    ctime_nsec: i64,
-}
-
-struct WatchedEntry {
-    handle: Handle,
-    abs_path: PathBuf,
-    stamp: Option<FileStamp>,
 }
 
 struct Slot {
@@ -86,6 +56,7 @@ pub struct Assets {
     manifest: Arc<Mutex<StatManifest>>,
     manifest_path: PathBuf,
     stop: Arc<AtomicBool>,
+    wake: Arc<(Mutex<bool>, Condvar)>,
     worker_thread: Option<JoinHandle<()>>,
     watch_thread: Option<JoinHandle<()>>,
     clock: u64,
@@ -104,39 +75,19 @@ impl Assets {
         let (req_tx, req_rx) = mpsc::channel::<LoadReq>();
         let (evt_tx, evt_rx) = mpsc::channel::<WorkerEvent>();
         let stop = Arc::new(AtomicBool::new(false));
+        let wake = Arc::new((Mutex::new(false), Condvar::new()));
         let watched: Arc<Mutex<BTreeMap<String, WatchedEntry>>> =
             Arc::new(Mutex::new(BTreeMap::new()));
 
         let picture_cache = cache.clone();
-        let worker_tx = evt_tx.clone();
-        let worker_stop = stop.clone();
-        let worker_manifest = manifest.clone();
-        let worker_thread = std::thread::spawn(move || {
-            let pool = Pool::for_this_machine();
-            while !worker_stop.load(Ordering::Acquire) {
-                let req = match req_rx.recv_timeout(Duration::from_millis(25)) {
-                    Ok(r) => r,
-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                };
-                match load_and_convert(&req.abs_path, &req.rel_path, &cache, &worker_manifest, &pool) {
-                    Ok(outcome) => {
-                        let _ = worker_tx.send(WorkerEvent::Loaded {
-                            handle: req.handle,
-                            is_reload: req.is_reload,
-                            outcome,
-                        });
-                    }
-                    Err(error) => {
-                        let _ = worker_tx.send(WorkerEvent::Failed {
-                            handle: req.handle,
-                            is_reload: req.is_reload,
-                            error,
-                        });
-                    }
-                }
-            }
-        });
+        let worker_thread = spawn_loader(
+            req_rx,
+            evt_tx.clone(),
+            cache,
+            manifest.clone(),
+            watched.clone(),
+            stop.clone(),
+        );
 
         // Pictures take much longer than triangles, so they wait in a line of their own.
         let (picture_tx, picture_rx) = mpsc::channel::<TextureJob>();
@@ -157,38 +108,8 @@ impl Assets {
             }
         });
 
-        let watch_tx = evt_tx;
-        let watch_req_tx = req_tx.clone();
-        let watch_stop = stop.clone();
-        let watch_map = watched.clone();
-        let watch_thread = std::thread::spawn(move || {
-            while !watch_stop.load(Ordering::Acquire) {
-                std::thread::sleep(Duration::from_millis(50));
-                if watch_stop.load(Ordering::Acquire) {
-                    break;
-                }
-                let mut map = watch_map.lock().unwrap();
-                for (rel, entry) in map.iter_mut() {
-                    let cur = stat_file(&entry.abs_path);
-                    match (entry.stamp, cur) {
-                        (Some(_), None) => {
-                            entry.stamp = None;
-                            let _ = watch_tx.send(WorkerEvent::Removed { rel_path: rel.clone() });
-                        }
-                        (prev, Some(now)) if prev != Some(now) => {
-                            entry.stamp = Some(now);
-                            let _ = watch_req_tx.send(LoadReq {
-                                handle: entry.handle,
-                                rel_path: rel.clone(),
-                                abs_path: entry.abs_path.clone(),
-                                is_reload: true,
-                            });
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        });
+        let watch_thread =
+            spawn_watcher(watched.clone(), evt_tx, req_tx.clone(), stop.clone(), wake.clone());
 
         Self {
             folder,
@@ -205,6 +126,7 @@ impl Assets {
             manifest,
             manifest_path,
             stop,
+            wake,
             worker_thread: Some(worker_thread),
             watch_thread: Some(watch_thread),
             clock: 1,
@@ -255,6 +177,7 @@ impl Assets {
                     rel_path: slot.rel_path.clone(),
                     abs_path: abs,
                     is_reload: false,
+                    urgent: false,
                 });
             }
             return h;
@@ -314,6 +237,8 @@ impl Assets {
                 handle: h,
                 abs_path: resolved.abs_path.clone(),
                 stamp: stat_file(&resolved.abs_path),
+                retries_left: 0,
+                retry_at: None,
             },
         );
         let _ = self.req_tx.send(LoadReq {
@@ -321,6 +246,7 @@ impl Assets {
             rel_path: resolved.rel_path,
             abs_path: resolved.abs_path,
             is_reload: false,
+            urgent: false,
         });
         h
     }
@@ -394,7 +320,7 @@ impl Assets {
             if !pending || start.elapsed() >= timeout {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(2));
+            std::thread::sleep(Duration::from_micros(250));
         }
         let _ = self.manifest.lock().unwrap().save(&self.manifest_path);
     }
@@ -526,6 +452,16 @@ impl Assets {
 impl Drop for Assets {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        {
+            let mut g = self.wake.0.lock().unwrap();
+            *g = true;
+            self.wake.1.notify_all();
+        }
+        // Wake blocked `recv_timeout` workers by replacing senders with disconnected stubs.
+        let (dummy_req, _) = mpsc::channel();
+        drop(std::mem::replace(&mut self.req_tx, dummy_req));
+        let (dummy_pic, _) = mpsc::channel();
+        drop(std::mem::replace(&mut self.picture_tx, dummy_pic));
         if let Some(t) = self.watch_thread.take() {
             let _ = t.join();
         }
@@ -539,32 +475,13 @@ impl Drop for Assets {
     }
 }
 
-fn stat_file(path: &Path) -> Option<FileStamp> {
-    let m = std::fs::metadata(path).ok()?;
-    if !m.is_file() {
-        return None;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        return Some(FileStamp {
-            len: m.len(),
-            mtime: m.modified().ok(),
-            ino: m.ino(),
-            ctime_nsec: m.ctime_nsec(),
-        });
-    }
-    #[cfg(not(unix))]
-    Some(FileStamp { len: m.len(), mtime: m.modified().ok() })
-}
-
 fn guess_hint_kind(rel: &str) -> Option<AssetKind> {
     let ext = rel.rsplit('.').next()?.to_ascii_lowercase();
     match ext.as_str() {
         "glb" => Some(AssetKind::Glb),
         "gltf" => Some(AssetKind::Gltf),
         "obj" => Some(AssetKind::Obj),
-        "png" | "jpg" | "jpeg" | "hdr" | "tga" => Some(AssetKind::Png),
+        "png" | "jpg" | "jpeg" | "hdr" | "tga" | "dds" | "ktx2" => Some(AssetKind::Png),
         "wav" | "ogg" => Some(AssetKind::Wav),
         "ttf" | "otf" => Some(AssetKind::Ttf),
         "proc" => Some(AssetKind::ProcMaterial),

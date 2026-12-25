@@ -98,6 +98,7 @@ pub fn save_world(world: &World) -> Vec<u8> {
         w.vec3(pose.rel_p);
         w.quat(pose.rel_q);
         w.vec3(pose.local_normal);
+        w.u8(pose.age);
         for k in 0..p.count as usize {
             w.vec3(pose.local_a[k]);
             w.vec3(pose.local_b[k]);
@@ -270,6 +271,7 @@ pub fn load_world(world: &mut World, data: &[u8]) -> Result<(), PhysicsError> {
             rel_p: r.vec3()?,
             rel_q: r.quat()?,
             local_normal: r.vec3()?,
+            age: r.u8()?,
             ..CachedPairPose::default()
         };
         for k in 0..count as usize {

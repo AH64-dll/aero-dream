@@ -1,0 +1,299 @@
+--- a/engine/crates/aero-render/src/data.rs
++++ b/engine/crates/aero-render/src/data.rs
+@@ -138,6 +138,11 @@
+     /// Boxes of smoke, near ones first.
+     pub airs: u64,
+     pub air_count: u32,
++    pub feedback_cols: u32,
++    /// GPU-steered texture streaming feedback (one u32 per 8x8 tile) and per-tex min_lod clamps.
++    pub feedback: u64,
++    pub min_lods: u64,
++    pub feedback_rows: u32,
+     pub pad: u32,
+ }
+ 
+--- a/engine/shaders/render/frame.glsl
++++ b/engine/shaders/render/frame.glsl
+@@ -190,8 +190,54 @@
+     vec2 size_before;   // of the last frame, which may have had more or fewer pixels
+     uint64_t airs;      // boxes of smoke, see air.glsl
+     uint air_count;
++    uint feedback_cols;
++    uint64_t feedback;      // 1 uint per 8x8 tile: (texture_id << 8) | mip
++    uint64_t min_lods;      // float min_lod per texture id (smooth fade-in)
++    uint feedback_rows;
+     uint pad_end;
+ };
++
++layout(buffer_reference, scalar) buffer StreamFeedback { uint at[]; };
++layout(buffer_reference, scalar) readonly buffer LodClamps { float at[]; };
++
++// Quantized cluster-local vertex (12 B) and cluster header (112 B), matching aero_cluster::compact.
++struct CompactVertex { uint pos_xy; uint pos_z_norm; uint uv; };
++struct CompactCluster {
++    vec4 sphere;
++    vec4 own;
++    vec4 above;
++    vec3 pos_min; float own_error;
++    vec3 pos_scale; float above_error;
++    vec2 uv_min; vec2 uv_scale;
++    uint first_vertex;
++    uint first_tri_byte;
++    uint cone_packed;
++    uint counts; // vertices | (triangles << 8)
++};
++vec3 unpack_pos(CompactCluster c, CompactVertex v) {
++    vec3 q = vec3(float(v.pos_xy & 0xffffu), float(v.pos_xy >> 16u), float(v.pos_z_norm & 0xffffu));
++    return c.pos_min + c.pos_scale * (q * (1.0 / 65535.0));
++}
++vec2 unpack_uv(CompactCluster c, CompactVertex v) {
++    vec2 q = vec2(float(v.uv & 0xffffu), float(v.uv >> 16u));
++    return c.uv_min + c.uv_scale * (q * (1.0 / 65535.0));
++}
++vec3 unpack_norm8(CompactVertex v) {
++    vec2 e = vec2(float(bitfieldExtract(int(v.pos_z_norm), 16, 8)), float(bitfieldExtract(int(v.pos_z_norm), 24, 8))) / 127.0;
++    vec3 n = vec3(e, 1.0 - abs(e.x) - abs(e.y));
++    float t = max(-n.z, 0.0);
++    n.x += n.x >= 0.0 ? -t : t;
++    n.y += n.y >= 0.0 ? -t : t;
++    return normalize(n);
++}
++uvec3 unpack_tri3b(Words tris, uint first_byte, uint t) {
++    uint bo = first_byte + t * 3u;
++    uint wi = bo >> 2u;
++    uint sh = (bo & 3u) * 8u;
++    uint w0 = tris.at[wi];
++    uint three = sh <= 8u ? (w0 >> sh) : ((w0 >> sh) | (tris.at[wi + 1u] << (32u - sh)));
++    return uvec3(three & 255u, (three >> 8u) & 255u, (three >> 16u) & 255u);
++}
+ 
+ const uint FIRST_FRAME = 1;
+ // Smoother surfaces than the first mirror with rays of their own, rougher ones than the last guess from gathered light.
+--- a/engine/shaders/render/surface.comp.glsl
++++ b/engine/shaders/render/surface.comp.glsl
+@@ -3,6 +3,17 @@
+ #include "render/frame.glsl"
+ layout(local_size_x = 8, local_size_y = 8) in;
+ layout(push_constant, scalar) uniform Push { Frame frame; uint color; uint normal; uint motion; uint glow; } push;
++
++vec4 sample_streamed(Frame f, uint tex, vec2 uv, vec2 ux, vec2 uy, inout uint fb_entry) {
++    vec2 sz = vec2(textureSize(textures[nonuniformEXT(tex)], 0));
++    vec2 dx = ux * sz, dy = uy * sz;
++    float lod = 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-12));
++    float clamp_lod = f.min_lods != 0ul ? LodClamps(f.min_lods).at[min(tex, 4095u)] : 0.0;
++    if (fb_entry == 0u) {
++        fb_entry = (tex << 8u) | uint(clamp(floor(max(lod, 0.0)), 0.0, 15.0));
++    }
++    return textureLod(sampler2D(textures[nonuniformEXT(tex)], samplers[SMOOTH_REPEAT]), uv, max(lod, clamp_lod));
++}
+ 
+ void main() {
+     Frame f = push.frame;
+@@ -76,8 +87,9 @@
+         for (int i = 0; i < 3; i++) tone[i] = unpackUnorm4x8(mesh.colors.at[corner[i]]);
+         color *= share.x * tone[0] + share.y * tone[1] + share.z * tone[2];
+     }
++    uint fb_entry = 0u;
+     if (m.image != 0u) {
+-        color *= textureGrad(sampler2D(textures[nonuniformEXT(m.image)], samplers[SMOOTH_REPEAT]), uv * m.repeat, uv_x * m.repeat, uv_y * m.repeat);
++        color *= sample_streamed(f, m.image, uv * m.repeat, uv_x * m.repeat, uv_y * m.repeat, fb_entry);
+     }
+     if ((m.flags & GRID) != 0u) {
+         // A quiet grid of metres, for floors that have no material yet. Lines get thinner with distance, not jagged.
+@@ -135,4 +147,12 @@
+     imageStore(images[push.normal], pixel, vec4(normal, rough));
+     imageStore(images[push.motion], pixel, vec4(motion, 0, 0));
+     imageStore(images[push.glow], pixel, vec4(glow, open));
++    if (f.feedback != 0ul && fb_entry != 0u) {
++        uint rx = f.number & 7u;
++        uint ry = (f.number >> 3u) & 7u;
++        if (uint(pixel.x & 7) == rx && uint(pixel.y & 7) == ry) {
++            uint tile = uint(pixel.y >> 3) * f.feedback_cols + uint(pixel.x >> 3);
++            StreamFeedback(f.feedback).at[tile] = fb_entry;
++        }
++    }
+ }
+--- a/engine/crates/aero-render/src/draw.rs
++++ b/engine/crates/aero-render/src/draw.rs
+@@ -176,7 +176,7 @@
+         self.effects.destroy(gpu);
+         self.airs.destroy(gpu);
+         self.waters.destroy(gpu);
+-        gpu.destroy_image(&self.letters.image);
++        self.letters.destroy(gpu);
+         gpu.destroy_image(&self.white);
+         self.rays.destroy(gpu);
+         gpu.destroy_image(&self.sky);
+@@ -421,7 +421,12 @@
+         self.clusters = total;
+         self.drawn = scene_entities;
+         self.make_lists(c.gpu, total)?;
++        self.textures.consume_feedback();
+         self.textures.load(c, self.waits)?;
++        self.letters.sync(c)?;
++        let (feedback, feedback_cols, feedback_rows) =
++            self.textures.prepare_feedback(c.gpu, targets.size[0], targets.size[1])?;
++        let min_lods = c.data(self.textures.min_lods())?;
+         if self.waits {
+             // Those that were asked for just now have their numbers now.
+             for ((chosen, shape, own), number) in &known {
+@@ -527,6 +532,10 @@
+             traced: TracedImages { lamps: lamps[0], lamps_whole: lamps[1], gathered: if rays != 0 { targets.gathered[4][0].texture } else { 0 }, mirror: if rays != 0 { targets.mirror[1 + this].texture } else { 0 }, gathered_lean: targets.gathered[4][1].texture, sun_seen: if rays != 0 { targets.sun_seen[1 + this].texture } else { 0 }, ..Default::default() },
+             airs: air.list,
+             air_count: air.count,
++            feedback_cols,
++            feedback,
++            min_lods,
++            feedback_rows,
+             pad: 0,
+         };
+         let frame = c.data(&[frame])?;
+@@ -686,8 +695,8 @@
+             });
+         }
+         let size = Vec2::new(targets.output_size[0] as f32, targets.output_size[1] as f32);
+-        self.flats = collect(scene, &self.letters, &images, &effects, eye, part, size.x / size.y);
+-        crate::flat::tags(&self.tags, &self.letters, &mut self.flats.all, size);
++        self.flats = collect(scene, &mut self.letters, &images, &effects, eye, part, size.x / size.y);
++        crate::flat::tags(&self.tags, &mut self.letters, &mut self.flats.all, size);
+         self.flat_list = c.data(&self.flats.all)?;
+         if self.flats.runs.is_empty() {
+             return Ok(());
+--- a/engine/crates/aero-render/src/flat.rs
++++ b/engine/crates/aero-render/src/flat.rs
+@@ -1,7 +1,8 @@
+ //! Pictures and words, in the world and on the screen. Matches `shaders/render/flat.glsl`.
+ use crate::scene::{Scene, Words};
+ use crate::{Eye, Result};
+-use aero_draw::{SdfFont, TestSdfFont};
++use aero_assets::DynamicSdfFont;
++use aero_font::Font;
+ use aero_gpu::{Format, Gpu, Image, ImageDesc};
+ use aero_math::{Vec2, Vec3, Vec4};
+ use aero_world::Entity;
+@@ -44,8 +45,8 @@
+ }
+ 
+ pub(crate) struct Letters {
+-    font: TestSdfFont,
+-    pub image: Image,
++    font: DynamicSdfFont,
++    pages: Vec<Image>,
+ }
+ 
+ /// A loaded picture: its number for shaders, and its size in pixels.
+@@ -57,37 +58,69 @@
+ 
+ impl Letters {
+     pub fn new(gpu: &mut Gpu) -> Result<Letters> {
+-        let font = TestSdfFont::new(48);
+-        let (width, height, pixels) = font.atlas_r8();
++        let mut font = DynamicSdfFont::with_builtin(512, 512, 48);
++        for path in [
++            "/usr/share/fonts/google-noto-vf/NotoNaskhArabic[wght].ttf",
++            "/usr/share/fonts/google-droid-sans-fonts/DroidKufi-Regular.ttf",
++        ] {
++            if let Ok(bytes) = std::fs::read(path) {
++                if let Ok(fallback) = Font::parse(bytes, 0) {
++                    font.add_fallback(fallback);
++                    break;
++                }
++            }
++        }
++        let (width, height, pixels) = font.page_r8(0).ok_or("no font page 0")?;
+         let image = gpu.image(&ImageDesc { width, height, format: Format::R8, ..Default::default() })?;
+         gpu.now(|c| c.write_image(&image, 0, 0, pixels))?;
+-        Ok(Letters { font, image })
+-    }
+-
+-    fn width(&self, line: &str) -> f32 {
+-        line.chars().map(|c| self.font.glyph_sdf(c, 1.0).advance).sum()
+-    }
+-
+-    /// Lines of words. `start` is the top left, `right` and `down` are one letter's height long.
+-    fn put(&self, out: &mut Vec<Flat>, text: &str, align: f32, start: Vec3, right: Vec3, down: Vec3, base: Flat) -> Patch {
+-        let widest = text.lines().map(|l| self.width(l)).fold(0.0, f32::max);
++        Ok(Letters { font, pages: vec![image] })
++    }
++
++    pub fn sync(&mut self, c: &mut aero_gpu::Commands) -> Result<()> {
++        self.font.begin_frame();
++        let _ = self.font.poll_uploads(400);
++        for pi in self.font.take_dirty_pages() {
++            let Some((width, height, pixels)) = self.font.page_r8(pi) else { continue };
++            while self.pages.len() <= pi {
++                let desc = ImageDesc { width, height, format: Format::R8, ..Default::default() };
++                self.pages.push(c.gpu.image(&desc)?);
++            }
++            c.write_image(&self.pages[pi], 0, 0, pixels)?;
++        }
++        Ok(())
++    }
++
++    pub fn destroy(self, gpu: &mut Gpu) {
++        self.pages.iter().for_each(|img| gpu.destroy_image(img));
++    }
++
++    fn width(&mut self, line: &str) -> f32 {
++        self.font.shape_text(line, 1.0, None).iter().map(|pg| pg.glyph.advance).sum()
++    }
++
++    /// Lines of words with kerning, Arabic shaping, RTL visual ordering, and fallback pages.
++    fn put(&mut self, out: &mut Vec<Flat>, text: &str, align: f32, start: Vec3, right: Vec3, down: Vec3, base: Flat) -> Patch {
++        let mut widest = 0.0f32;
+         let mut rows = 0;
+         for line in text.lines() {
+-            let mut x = -align * self.width(line);
+-            for letter in line.chars() {
+-                let g = self.font.glyph_sdf(letter, 1.0);
+-                if g.w > 0.0 {
+-                    out.push(Flat {
+-                        corner: start + right * (x + g.offset_x) + down * (rows as f32 * 1.25 + g.offset_y),
+-                        across: right * g.w,
+-                        down: down * g.h,
+-                        uv: Vec4::from_array(g.uv),
+-                        image: self.image.texture,
+-                        how: base.how | LETTER,
+-                        ..base
+-                    });
+-                }
+-                x += g.advance;
++            let shaped = self.font.shape_text(line, 1.0, None);
++            let w: f32 = shaped.iter().map(|pg| pg.glyph.advance).sum();
++            widest = widest.max(w);
++            let x0 = -align * w;
++            let row_y = rows as f32 * 1.25 + 0.85;
++            for pg in shaped {
++                let g = pg.glyph;
++                if g.w <= 0.0 { continue; }
++                let tex = self.pages.get(pg.page as usize).map_or(self.pages[0].texture, |i| i.texture);
++                out.push(Flat {
++                    corner: start + right * (x0 + pg.x + g.offset_x) + down * (row_y + pg.y + g.offset_y),
++                    across: right * g.w,
++                    down: down * g.h,
++                    uv: Vec4::from_array(g.uv),
++                    image: tex,
++                    how: base.how | LETTER,
++                    ..base
++                });
+             }
+             rows += 1;
+         }
+@@ -125,7 +158,7 @@
+ /// `effects` are distances and entities of what else is drawn in the world. They are in layer 0.
+ pub(crate) fn collect(
+     scene: &Scene,
+-    letters: &Letters,
++    letters: &mut Letters,
+     images: &[Loaded],
+     effects: &[(f32, u32)],
+     eye: &Eye,
+@@ -239,7 +272,7 @@
+ }
+ 
+ /// Names on top of everything. Those that would cover each other move down.
+-pub(crate) fn tags(tags: &[Tag], letters: &Letters, out: &mut Vec<Flat>, size: Vec2) {
++pub(crate) fn tags(tags: &[Tag], letters: &mut Letters, out: &mut Vec<Flat>, size: Vec2) {
+     let height = (16.0 / size.y).max(0.022);
+     let right = Vec3::X * (height * size.y / size.x);
+     let mut taken: Vec<[f32; 4]> = Vec::new();

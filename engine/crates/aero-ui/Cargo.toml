@@ -8,3 +8,10 @@ rattle = []
 
 [dependencies]
 aero-math = { path = "../aero-math" }
+aero-world = { path = "../aero-world" }
+aero-game = { path = "../aero-game" }
+aero-script = { path = "../aero-script" }
+
+[dev-dependencies]
+aero-codec = { path = "../aero-codec" }
+aero-jobs = { path = "../aero-jobs" }

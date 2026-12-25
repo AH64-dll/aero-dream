@@ -2,9 +2,9 @@
 
 use crate::collide::{collide_shapes, ContactPoint, Manifold};
 use crate::color::{OVERFLOW_COLOR, PARALLEL_COLORS};
-use crate::joint::{solve_joints, JointKind};
+use crate::joint::JointKind;
 use crate::solver_wide::{pack_color_into, SoftParams, WideManifold8};
-use crate::types::{clean_f32, BodyKind, StepTimings};
+use crate::types::{clean_f32, StepTimings};
 use crate::world::World;
 use aero_jobs::Pool;
 use aero_math::{Aabb, Vec3};
@@ -32,24 +32,22 @@ impl World {
 
         let n = self.bodies.len();
         self.active_bodies.clear();
-        self.active_flags.clear();
+        self.active_bodies.extend_from_slice(&self.bodies.awake_list);
+        self.active_bodies.sort_unstable();
         self.active_flags.resize(n, false);
         self.sap_bounds.resize(n, Aabb::EMPTY);
         self.sap_known.resize(n, u32::MAX);
+        self.body_nonconvex.resize(n, 0);
         let spec = self.settings.speculative_distance;
 
-        for i in 0..n {
-            if !self.bodies.alive[i] { continue; }
-            let awake_dyn = self.bodies.is_dynamic(i) && !self.bodies.is_asleep(i);
-            let is_kin = self.bodies.kind[i] == BodyKind::Kinematic as u8;
-            if awake_dyn || is_kin {
-                self.bodies.dpx[i] = 0.0; self.bodies.dpy[i] = 0.0; self.bodies.dpz[i] = 0.0;
-                self.bodies.dqx[i] = 0.0; self.bodies.dqy[i] = 0.0; self.bodies.dqz[i] = 0.0;
-                self.bodies.pvx[i] = 0.0; self.bodies.pvy[i] = 0.0; self.bodies.pvz[i] = 0.0;
-                self.bodies.pwx[i] = 0.0; self.bodies.pwy[i] = 0.0; self.bodies.pwz[i] = 0.0;
-                self.active_bodies.push(i as u32);
-                self.active_flags[i] = true;
-            }
+        // Zero per-step deltas and mark active flags strictly for awake/kinematic bodies.
+        for &bi in &self.active_bodies {
+            let i = bi as usize;
+            self.bodies.dpx[i] = 0.0; self.bodies.dpy[i] = 0.0; self.bodies.dpz[i] = 0.0;
+            self.bodies.dqx[i] = 0.0; self.bodies.dqy[i] = 0.0; self.bodies.dqz[i] = 0.0;
+            self.bodies.pvx[i] = 0.0; self.bodies.pvy[i] = 0.0; self.bodies.pvz[i] = 0.0;
+            self.bodies.pwx[i] = 0.0; self.bodies.pwy[i] = 0.0; self.bodies.pwz[i] = 0.0;
+            self.active_flags[i] = true;
         }
 
         self.turn_inertia(pool);
@@ -62,51 +60,60 @@ impl World {
             return tim;
         }
 
-        // 1. Broadphase: tight AABBs (grown by speculative distance + motion) into parallel SAP.
+        // 1. Broadphase: update bounds ONLY for active bodies (+ dirty statics), then SAP.
         let t_bp = Instant::now();
-        let active_len = self.active_bodies.len();
-        let _ = active_len;
-        let (bodies, shapes, flags, known) = (&self.bodies, &self.shapes, &self.active_flags, &self.sap_known);
-        pool.slices(&mut self.sap_bounds[..n], 1024, |start, some| {
-            for (i, out) in (start..).zip(some) {
-                // Most bodies lie still in most steps.
-                if !bodies.alive[i] || !flags[i] && known[i] == bodies.gen[i] {
-                    continue;
-                }
-                let Some(shape) = shapes.get(bodies.shape[i].index as usize).and_then(|s| s.shape.as_ref()) else { continue };
+        if self.bodies.static_dirty {
+            self.sap.mark_static_dirty();
+            self.bodies.static_dirty = false;
+        }
+        let act_slice = &self.active_bodies;
+        let (bodies, shapes) = (&self.bodies, &self.shapes);
+        let bounds_ptr = SyncMutPtr(self.sap_bounds.as_mut_ptr());
+        let grain_b = if act_slice.len() >= 512 { 256 } else { 512 };
+        pool.run(act_slice.len(), grain_b, &|range| {
+            for k in range {
+                let i = act_slice[k] as usize;
+                let Some(shape) = shapes.get(bodies.shape[i].index as usize)
+                    .and_then(|s| s.shape.as_ref()) else { continue };
                 let mut bb = shape.world_bounds(bodies.pos(i), bodies.rot(i)).grow(spec);
-                if flags[i] {
-                    let way = bodies.vel(i) * dt;
-                    bb.min += way.min(Vec3::ZERO);
-                    bb.max += way.max(Vec3::ZERO);
-                }
-                *out = bb;
+                let way = bodies.vel(i) * dt;
+                bb.min += way.min(Vec3::ZERO);
+                bb.max += way.max(Vec3::ZERO);
+                unsafe { *bounds_ptr.get().add(i) = bb; }
             }
         });
-        for i in 0..n {
-            if self.bodies.alive[i] {
-                self.sap_known[i] = if self.active_flags[i] { u32::MAX } else { self.bodies.gen[i] };
-            }
-        }
-        self.sap.collect_pairs(
+        let pf = crate::sap_grid::PairFilter {
+            alive: &self.bodies.alive,
+            kind: &self.bodies.kind,
+            flags: &self.bodies.flags,
+            layer: &self.bodies.layer,
+            mask: &self.bodies.mask,
+            ignore_group: &self.bodies.ignore_group,
+        };
+        let used_grid = self.active_bodies.len() >= 1024;
+        self.sap.collect_pairs_filtered(
             pool,
-            &self.bodies.alive,
+            pf,
             &self.active_flags,
+            &self.active_bodies,
             &self.sap_bounds,
             &mut self.candidate_pairs,
         );
-        let mut keep_p = 0usize;
-        for idx in 0..self.candidate_pairs.len() {
-            let (a, b) = self.candidate_pairs[idx];
-            if self.pair_allowed(a as usize, b as usize) {
-                self.candidate_pairs[keep_p] = (a, b);
-                keep_p += 1;
+        if !used_grid {
+            let mut keep_p = 0usize;
+            for idx in 0..self.candidate_pairs.len() {
+                let (a, b) = self.candidate_pairs[idx];
+                if self.pair_allowed(a as usize, b as usize) {
+                    self.candidate_pairs[keep_p] = (a, b);
+                    keep_p += 1;
+                }
             }
+            self.candidate_pairs.truncate(keep_p);
         }
-        self.candidate_pairs.truncate(keep_p);
         tim.broadphase_ms = t_bp.elapsed().as_secs_f64() * 1000.0;
 
-        // 2. Match candidate pairs against previous cache (O(N+M) sorted scan) to tag reusable pairs.
+        // 2. Match candidate pairs against previous cache (O(N+M) sorted scan); pose checks
+        //    run in parallel inside narrowphase below.
         let t_pc = Instant::now();
         std::mem::swap(&mut self.prev_cache, &mut self.pair_cache);
         std::mem::swap(&mut self.prev_poses, &mut self.pair_poses);
@@ -123,7 +130,6 @@ impl World {
         self.cand_prev.clear();
         self.cand_prev.resize(pair_len, -1);
         let mut prev_scan = 0usize;
-        let mut reused = 0usize;
         for (k, &(a, b)) in self.candidate_pairs.iter().enumerate() {
             while prev_scan < self.prev_cache.len()
                 && (self.prev_cache[prev_scan].a, self.prev_cache[prev_scan].b) < (a, b)
@@ -135,21 +141,13 @@ impl World {
                 && self.prev_cache[prev_scan].b == b
             {
                 self.cand_prev[k] = prev_scan as i32;
-                let old_c = self.prev_cache[prev_scan];
-                let old_p = self.prev_poses[prev_scan];
-                let (ai, bi) = (a as usize, b as usize);
-                if old_c.count > 0 && self.can_reuse_pose(ai, bi, &old_p) {
-                    self.cand_reuse[k] = prev_scan as i32;
-                    reused += 1;
-                }
                 prev_scan += 1;
             }
         }
         tim.pairs_tested = pair_len;
-        tim.pairs_reused = reused;
         tim.pair_cache_ms = t_pc.elapsed().as_secs_f64() * 1000.0;
 
-        // 3. Parallel narrowphase and constraint preparation for convex-convex pairs.
+        // 3. Parallel narrowphase (with pose-reuse check) and constraint preparation.
         let t_np = Instant::now();
         self.narrow_results.clear();
         self.narrow_results.resize(pair_len, None);
@@ -159,32 +157,37 @@ impl World {
         self.narrow_con_counts.clear();
         self.narrow_con_counts.resize(pair_len, 0);
         let pairs_ref = &self.candidate_pairs;
-        let reuse_ref = &self.cand_reuse;
         let prev_idx_ref = &self.cand_prev;
         let prev_c_ref = &self.prev_cache;
         let prev_p_ref = &self.prev_poses;
         let shapes_ref = &self.shapes;
         let bodies_np = &self.bodies;
+        let nonconvex_ref = &self.body_nonconvex;
         let cons_ptr = SyncMutPtr(self.narrow_cons.as_mut_ptr());
         let cnt_ptr = SyncMutPtr(self.narrow_con_counts.as_mut_ptr());
-        let grain_np = if pair_len >= 512 { 64 } else { 1024 };
+        let reuse_ptr = SyncMutPtr(self.cand_reuse.as_mut_ptr());
+        let grain_np = if pair_len >= 2048 { 256 } else if pair_len >= 512 { 64 } else { 1024 };
         pool.slices(&mut self.narrow_results[..pair_len], grain_np, |start, chunk| {
             let mut local_ms = Vec::with_capacity(2);
             for (k, slot) in chunk.iter_mut().enumerate() {
                 let idx = start + k;
                 let (a, b) = pairs_ref[idx];
                 let (ai, bi) = (a as usize, b as usize);
+                if nonconvex_ref[ai] != 0 || nonconvex_ref[bi] != 0 {
+                    continue;
+                }
                 let (Some(sa), Some(sb)) = (
                     shapes_ref[bodies_np.shape[ai].index as usize].shape.as_ref(),
                     shapes_ref[bodies_np.shape[bi].index as usize].shape.as_ref(),
                 ) else { continue };
-                if !sa.is_convex() || !sb.is_convex() {
-                    continue;
-                }
-                let r_idx = reuse_ref[idx];
-                let m_opt = if r_idx >= 0 {
-                    let old_c = prev_c_ref[r_idx as usize];
-                    let old_p = prev_p_ref[r_idx as usize];
+                let pidx = prev_idx_ref[idx];
+                let can_reuse = pidx >= 0
+                    && prev_c_ref[pidx as usize].count > 0
+                    && crate::world_pairs::can_reuse_pose_raw(bodies_np, ai, bi, &prev_p_ref[pidx as usize]);
+                let m_opt = if can_reuse {
+                    unsafe { *reuse_ptr.get().add(idx) = pidx; }
+                    let old_c = prev_c_ref[pidx as usize];
+                    let old_p = prev_p_ref[pidx as usize];
                     let (pa, ra) = (bodies_np.pos(ai), bodies_np.rot(ai));
                     let (pb, rb) = (bodies_np.pos(bi), bodies_np.rot(bi));
                     let empty_cp = ContactPoint {
@@ -207,18 +210,30 @@ impl World {
                     }
                     Some(m)
                 } else {
-                    local_ms.clear();
-                    collide_shapes(
-                        sa, bodies_np.pos(ai), bodies_np.rot(ai),
-                        sb, bodies_np.pos(bi), bodies_np.rot(bi),
-                        spec, &mut local_ms,
-                    );
-                    local_ms.first().copied()
+                    let dyn_fast = bodies_np.is_dynamic(ai) && bodies_np.is_dynamic(bi)
+                        && !bodies_np.is_sensor(ai) && !bodies_np.is_sensor(bi)
+                        && (bodies_np.vel(bi) - bodies_np.vel(ai)).length_squared() > 2.25
+                        && matches!(sa, crate::shape::Shape::Box { .. } | crate::shape::Shape::ConvexHull(_))
+                        && matches!(sb, crate::shape::Shape::Box { .. } | crate::shape::Shape::ConvexHull(_));
+                    if dyn_fast {
+                        crate::solids::fast_solid_contact(
+                            sa, bodies_np.pos(ai), bodies_np.rot(ai),
+                            sb, bodies_np.pos(bi), bodies_np.rot(bi),
+                            spec,
+                        )
+                    } else {
+                        local_ms.clear();
+                        collide_shapes(
+                            sa, bodies_np.pos(ai), bodies_np.rot(ai),
+                            sb, bodies_np.pos(bi), bodies_np.rot(bi),
+                            spec, &mut local_ms,
+                        );
+                        local_ms.first().copied()
+                    }
                 };
                 *slot = m_opt;
                 if let Some(m) = m_opt {
                     if !bodies_np.is_sensor(ai) && !bodies_np.is_sensor(bi) && m.count > 0 {
-                        let pidx = prev_idx_ref[idx];
                         let cached = if pidx >= 0 { Some(&prev_c_ref[pidx as usize]) } else { None };
                         let out_c = unsafe { &mut *cons_ptr.get().add(idx) };
                         for ps in 0..m.count.min(4) {
@@ -235,14 +250,11 @@ impl World {
                 }
             }
         });
+        tim.pairs_reused = self.cand_reuse.iter().filter(|&&r| r >= 0).count();
         // Meshes and bodies of many parts can touch in many places at once.
         self.wide_pairs.clear();
         for (k, &(a, b)) in self.candidate_pairs.iter().enumerate() {
-            let convex = |i: u32| {
-                let shape = self.shapes[self.bodies.shape[i as usize].index as usize].shape.as_ref();
-                shape.is_none_or(|s| s.is_convex())
-            };
-            if !convex(a) || !convex(b) {
+            if self.body_nonconvex[a as usize] != 0 || self.body_nonconvex[b as usize] != 0 {
                 self.wide_pairs.push(k as u32);
             }
         }
@@ -359,15 +371,19 @@ impl World {
         for j in &mut self.joints {
             (j.accum_lin_impulse, j.accum_ang_impulse) = (Vec3::ZERO, Vec3::ZERO);
         }
+        self.others.gather(&self.joints, &self.bodies);
         self.balls.gather(&self.joints, &self.bodies);
+        let has_others = !self.others.is_empty();
         let has_balls = !self.balls.is_empty();
+        if has_others {
+            self.others.moved(pool, &self.joints, &mut self.bodies, false);
+        }
         self.balls.moved(pool, &self.joints, &mut self.bodies, false);
 
         for sub_idx in 0..sub_steps {
-            let is_last = sub_idx + 1 == sub_steps;
             self.speed_up(pool, h, gravity);
-            if has_joints {
-                solve_joints(&mut self.joints, &mut self.bodies, h, &mut self.broken_joints, is_last.then_some(dt));
+            if has_others {
+                self.others.solve(pool, &mut self.joints, &mut self.bodies, h);
             }
             if has_balls {
                 self.balls.solve(pool, &mut self.bodies, 1);
@@ -384,6 +400,9 @@ impl World {
             let rev = (sub_idx & 1) == 1;
             self.move_on(pool, h);
             let rp = if rev { relax_fwd } else { relax_rev };
+            if has_others {
+                self.others.moved(pool, &self.joints, &mut self.bodies, true);
+            }
             if has_balls {
                 self.balls.moved(pool, &self.joints, &mut self.bodies, true);
                 // Chains need more turns than contacts until they agree with the floor.
@@ -398,13 +417,17 @@ impl World {
                 self.solve_all_contacts(pool, rp, !rev);
             }
         }
+        if has_others {
+            self.others.break_some(&mut self.joints, &mut self.bodies, dt, &mut self.broken_joints);
+        }
         self.balls.break_some(&mut self.joints, &mut self.bodies, dt, &mut self.broken_joints);
+        let _ = has_joints;
         for &bi in &self.active_bodies {
             let i = bi as usize;
             self.bodies.fx[i] = 0.0; self.bodies.fy[i] = 0.0; self.bodies.fz[i] = 0.0;
             self.bodies.tx[i] = 0.0; self.bodies.ty[i] = 0.0; self.bodies.tz[i] = 0.0;
         }
-        self.unpack_and_post_solve();
+        self.unpack_and_post_solve(pool);
         self.unpin_asleep();
         // Keep world-space inverse inertia synchronized with post-integration rotation
         // so between-step impulses (vehicles, buoyancy) match save/restore exactly.
@@ -420,34 +443,50 @@ impl World {
 
         // 8. Update dynamic BVH bounds for queries between steps.
         let t_tree = Instant::now();
-        let (bodies, shapes, active) = (&self.bodies, &self.shapes, &self.active_bodies);
-        self.moved_bounds.resize(active.len(), Aabb::EMPTY);
-        pool.slices(&mut self.moved_bounds, 256, |start, some| {
-            for (bb, i) in some.iter_mut().zip(&active[start..]) {
-                let i = *i as usize;
-                let shape = shapes.get(bodies.shape[i].index as usize).and_then(|s| s.shape.as_ref());
-                *bb = shape.map_or(Aabb::EMPTY, |s| s.world_bounds(bodies.pos(i), bodies.rot(i)));
-            }
-        });
         let bodies = &self.bodies;
-        let moved = self.active_bodies.iter().zip(&self.moved_bounds).filter(|(_, bb)| bb.min.x <= bb.max.x);
-        // Room for some steps of the way it is going, or fast things would change the tree in each.
-        self.tree.update_many(moved.map(|(i, bb)| (bodies.proxy[*i as usize], *bb, bodies.vel(*i as usize) * (dt * 4.0))));
-        self.tree.rebuild_incremental(16);
+        if self.active_bodies.len() < 1024 {
+            let (shapes, active) = (&self.shapes, &self.active_bodies);
+            self.moved_bounds.resize(active.len(), Aabb::EMPTY);
+            pool.slices(&mut self.moved_bounds, 256, |start, some| {
+                for (bb, i) in some.iter_mut().zip(&active[start..]) {
+                    let i = *i as usize;
+                    let shape = shapes.get(bodies.shape[i].index as usize).and_then(|s| s.shape.as_ref());
+                    *bb = shape.map_or(Aabb::EMPTY, |s| s.world_bounds(bodies.pos(i), bodies.rot(i)));
+                }
+            });
+            let moved = self.active_bodies.iter().zip(&self.moved_bounds).filter(|(_, bb)| bb.min.x <= bb.max.x);
+            self.tree.update_many(moved.map(|(i, bb)| {
+                (bodies.proxy[*i as usize], *bb, bodies.vel(*i as usize) * (dt * 6.0))
+            }));
+            self.tree.rebuild_incremental(16);
+        } else {
+            // Reuse `sap_bounds` (already computed in broadphase) and widen lookahead to avoid churn.
+            let sap_b = &self.sap_bounds;
+            let moved = self.active_bodies.iter().filter(|i| sap_b[**i as usize].min.x <= sap_b[**i as usize].max.x);
+            self.tree.update_many_no_shrink(moved.map(|i| {
+                (bodies.proxy[*i as usize], sap_b[*i as usize], bodies.vel(*i as usize) * (dt * 16.0))
+            }));
+        }
         tim.tree_update_ms = t_tree.elapsed().as_secs_f64() * 1000.0;
 
-        // 9. Partial island sleeping update.
+        // 9. Partial island sleeping update (strictly over active bodies).
         let t_sl = Instant::now();
         if self.settings.enable_sleeping {
-            self.islands.update_sleeping(
+            if self.islands.update_sleeping(
                 &mut self.bodies,
+                &self.active_bodies,
                 &self.sleep_edges,
                 &self.joint_edges,
                 dt,
                 self.settings.sleep_linear_speed,
                 self.settings.sleep_angular_speed,
                 self.settings.sleep_time,
-            );
+            ) {
+                self.sap.mark_static_dirty();
+            }
+        }
+        for &bi in &self.active_bodies {
+            self.active_flags[bi as usize] = false;
         }
         tim.sleeping_ms = t_sl.elapsed().as_secs_f64() * 1000.0;
 

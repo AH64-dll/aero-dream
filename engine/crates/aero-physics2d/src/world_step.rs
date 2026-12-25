@@ -2,7 +2,6 @@
 
 use crate::collide::collide_shapes_2d;
 use crate::color::PARALLEL_COLORS;
-use crate::joint::solve_joints_2d;
 use crate::solver_wide::{pack_color, unpack_color, ContactConstraint2D, SoftParams2D};
 use crate::types::{clean_f32, BodyId2D, BodyKind2D, ContactEvent2D, ContactEventKind2D};
 use crate::world::{CachedContact2D, CachedPair2D, World2D};
@@ -359,6 +358,15 @@ impl World2D {
             self.settings.max_depenetration_speed,
         );
         let relax = SoftParams2D::relax(h);
+        for j in &mut self.joints {
+            j.accum_lin_vec = Vec2::ZERO;
+            j.accum_ang = 0.0;
+        }
+        self.joint_par.gather(&self.joints, &self.bodies);
+        let has_joints_2d = !self.joint_par.is_empty();
+        if has_joints_2d {
+            self.joint_par.moved(pool, &self.joints, &mut self.bodies, false);
+        }
         let g = self.settings.gravity;
         for sub_i in 0..subs {
             for &bi in &self.active {
@@ -375,7 +383,9 @@ impl World2D {
                 self.bodies.vy[i] *= ld;
                 self.bodies.w[i] *= ad;
             }
-            solve_joints_2d(&mut self.joints, &mut self.bodies, h, &mut self.broken_joints);
+            if has_joints_2d {
+                self.joint_par.solve(pool, &mut self.joints, &mut self.bodies, h);
+            }
             self.solve_contacts(pool, soft, (sub_i & 1) == 1);
             self.solve_contacts(pool, soft, (sub_i & 1) == 0);
             for &bi in &self.active {
@@ -393,6 +403,12 @@ impl World2D {
                 self.bodies.dpy[i] += self.bodies.vy[i] * h;
                 self.bodies.da[i] += self.bodies.w[i] * h;
             }
+            if has_joints_2d {
+                self.joint_par.moved(pool, &self.joints, &mut self.bodies, true);
+            }
+        }
+        if has_joints_2d {
+            self.joint_par.break_some(&mut self.joints, &mut self.bodies, dt, &mut self.broken_joints);
         }
         for &bi in &self.active {
             let i = bi as usize;

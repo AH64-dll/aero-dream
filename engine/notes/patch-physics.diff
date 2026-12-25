@@ -1,0 +1,55 @@
+# Exact proposed patches outside owned physics/minds crates
+
+## 1. `crates/aero-render/src/library.rs` — world-space bone pose overrides for ragdolls & stand-up blends
+```diff
+--- a/crates/aero-render/src/library.rs
++++ b/crates/aero-render/src/library.rs
+@@ -148,6 +148,16 @@ impl Library {
+             (entity.index, Broken { entity, shape, before: last.map_or_else(|| now.clone(), |o| o.now), now })
+         }).collect();
+     }
++
++    /// Overrides skeleton bone poses in world space for active or standing-up ragdolls.
++    /// Renderer uploads `now` (interpolated from `before` when `follows` is true) directly as
++    /// the entity's skin joint transforms in place of the animation clip's pose.
++    pub fn set_ragdolls(&self, list: impl Iterator<Item = (Entity, Vec<(Quat, Vec3)>)>, follows: bool) {
++        let mut inner = self.0.borrow_mut();
++        let mut old = std::mem::take(&mut inner.ragdolls);
++        inner.ragdolls = list.map(|(entity, now)| {
++            let last = old.remove(&entity.index).filter(|o| follows && o.entity == entity && o.now.len() == now.len());
++            (entity.index, Broken { entity, shape: String::new(), before: last.map_or_else(|| now.clone(), |o| o.now), now })
++        }).collect();
++    }
+```
+(Add `ragdolls: BTreeMap<u32, Broken>` to `Library`'s inner state and, when drawing a skinned entity present in `inner.ragdolls`, build joint matrices from `(now[j].0, now[j].1)` times each joint's inverse bind matrix.)
+
+## 2. `crates/aero-app/src/physics.rs` — push ragdoll bones and pass real shapes + broken walls to `aero-minds`
+```diff
+--- a/crates/aero-app/src/physics.rs
++++ b/crates/aero-app/src/physics.rs
+@@ -64,6 +64,10 @@ impl Physics {
+             }
+         }
+         self.library.set_broken(self.mechanics.rubble().into_iter().map(|r| (r.entity, broken_name(r.pattern), r.cells)), follows);
++        self.library.set_ragdolls(
++            self.mechanics.ragdoll_views().map(|(e, poses)| (e, poses.iter().map(|&(p, q)| (q, p)).collect())),
++            follows,
++        );
+     }
+```
+And to feed `aero_minds::NavGeometry` with `Mechanics::nav_version()`, `Mechanics::take_nav_dirty()`, and `Mechanics::solids_near(bounds)` (covering `ConvexHull`, `TriMesh`, `HeightField`, `Compound`, and broken-wall static posts), pass `Some(&nav_geo)` into `self.0.step_with_geo(world, around.pool, around.dt, Some(sight), Some(&nav_geo))` inside `Creatures::step` in `crates/aero-app/src/physics.rs`.
+
+## 3. `crates/aero-script/src/components/mech.rs` — optional schema doc/fields
+```diff
+--- a/crates/aero-script/src/components/mech.rs
++++ b/crates/aero-script/src/components/mech.rs
+@@ -182,7 +182,7 @@ component! {
+     /// A `body` that breaks into pieces where something hits it, and falls where nothing carries it any more.
+     pub struct Breakable("breakable") {
+-        /// stone, brick, wood or glass.
++        /// stone, brick, wood, glass or metal.
+         kind: Text = Text(0);
+```
+Optional future `Walker` fields (currently defaulted in `CharacterSettings` to `mass = 75.0` kg, `push_strength = 650.0` N):
+- `mass: f32 = 75.0, 1.0..=5000.0;`
+- `strength: f32 = 650.0, 0.0..=50000.0;`

@@ -48,6 +48,7 @@ pub struct World2D {
     pub(crate) joints: Vec<JointSlot2D>,
     joint_free: Vec<u32>,
     pub(crate) broken_joints: Vec<u32>,
+    pub(crate) joint_par: crate::joint_par::Joints2D,
     pub events: Vec<ContactEvent2D>,
 
     pub(crate) active: Vec<u32>,
@@ -84,6 +85,7 @@ impl World2D {
             joints: Vec::new(),
             joint_free: Vec::new(),
             broken_joints: Vec::new(),
+            joint_par: Default::default(),
             events: Vec::new(),
             active: Vec::new(),
             overlaps: Vec::new(),

@@ -1,0 +1,364 @@
+//! Shock-wave propagation and blast impulses split out of `rubble.rs` for fast big scenes.
+use crate::components::{Blast, Breakable};
+use crate::rubble::{BlastSlot, Rubble};
+use crate::Mechanics;
+use aero_jobs::Pool;
+use aero_math::{Aabb, Ray, Vec3};
+use aero_physics::{BodyId, QueryFilter};
+use aero_script::{row_of, rows, Component, Place};
+use aero_world::{Entity, Event, Text, Value, World};
+
+const THROWS: f32 = 2.0;
+const LASTS: f32 = 0.004;
+const SHARES: f32 = 1.5;
+const PUSHES: f32 = 300.0;
+const FAINT: f32 = 8.0;
+const SHOCK: f32 = 340.0 / 60.0;
+const BREAKS: usize = 1000;
+const TOGETHER: usize = 8;
+
+/// A single detonation.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Boom {
+    pub entity: Entity,
+    pub at: Vec3,
+    pub power: f32,
+    pub throws: f32,
+    pub push: f32,
+}
+
+impl Boom {
+    #[inline]
+    pub(crate) fn push_at(&self, distance: f32) -> f32 {
+        self.push / distance.max(0.4)
+    }
+
+    #[inline]
+    pub(crate) fn reach(&self) -> f32 {
+        self.push / FAINT
+    }
+}
+
+/// Active shock wave propagating outward across ticks.
+#[derive(Clone, Debug)]
+pub(crate) struct Wave {
+    pub boom: Boom,
+    pub age: u32,
+    pub reach_box: Aabb,
+    pub reach_sq: f32,
+    pub left: Vec<u32>,
+    pub hits: Vec<u32>,
+}
+
+impl Wave {
+    pub(crate) fn new(boom: Boom, age: u32, left: Vec<u32>) -> Self {
+        let r = boom.reach();
+        Self {
+            boom, age,
+            reach_box: Aabb::around(boom.at, Vec3::splat(r)),
+            reach_sq: r * r,
+            left, hits: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn throws(&self, owner: u32) -> bool {
+        self.hits.binary_search(&owner).is_ok()
+            || (self.age == 0 && self.left.binary_search(&owner).is_err())
+    }
+}
+
+impl Mechanics {
+    /// Before bodies move: shatter requests, blast triggers, shock waves, and throw impulses.
+    pub(crate) fn step_blasts(&mut self, world: &mut World, pool: &Pool) {
+        self.sync_rubble(world);
+        let mut told: Vec<(Entity, Vec3)> = Vec::new();
+        if world.table(Breakable::NAME).is_ok_and(|t| !t.is_empty()) {
+            let (entities, list) = rows::<Breakable>(world);
+            for (entity, _) in entities.iter().zip(list).filter(|b| b.1.shatter != 0) {
+                if let Some(r) = self.rubble.get(entity).filter(|r| r.health.iter().any(|h| *h > 0.0)) {
+                    told.push((r.entity, r.place));
+                }
+            }
+        }
+        let mut broke = Vec::new();
+        for (entity, at) in told {
+            if let Some(r) = self.rubble.get_mut(&entity.index) {
+                r.health.iter_mut().for_each(|h| *h = 0.0);
+                r.grounded.iter_mut().for_each(|g| *g = false);
+                r.links.clear();
+            }
+            broke.push((entity, entity, at));
+            let _ = world.set(entity, Breakable::NAME, "shatter", &Value::U32(0));
+        }
+        let mut fired: Vec<Boom> = Vec::new();
+        if world.table(Blast::NAME).is_ok_and(|t| !t.is_empty()) {
+            let (entities, list) = rows::<Blast>(world);
+            for (index, blast) in entities.iter().zip(list) {
+                let (Some(entity), Some(place)) =
+                    (world.entity(*index), row_of::<Place>(world, *index)) else { continue };
+                let slot = match self.blast_slots.iter_mut().find(|s| s.entity == entity) {
+                    Some(slot) => slot,
+                    None => {
+                        self.blast_slots.push(BlastSlot { entity, fired: 0 });
+                        let last = self.blast_slots.len() - 1;
+                        &mut self.blast_slots[last]
+                    }
+                };
+                if slot.fired != blast.go {
+                    slot.fired = blast.go;
+                    if blast.go != 0 {
+                        let pw = blast.power.max(1e-6);
+                        let push = PUSHES * aero_math::exp(aero_math::ln(pw) * (2.0 / 3.0));
+                        fired.push(Boom {
+                            entity, at: place.position, power: blast.power,
+                            throws: blast.push * THROWS, push,
+                        });
+                    }
+                }
+            }
+            self.blast_slots.retain(|s| world.entity(s.entity.index) == Some(s.entity));
+        } else {
+            self.blast_slots.clear();
+        }
+        let blast_event = if fired.is_empty() { Text(0) } else { world.texts.put("blast") };
+        self.booms = fired.iter().map(|b| (b.at, b.power)).collect();
+        if !fired.is_empty() {
+            let alive_rubble: Vec<u32> = self.rubble.iter()
+                .filter(|(_, r)| r.health.iter().any(|h| *h > 0.0))
+                .map(|(i, _)| *i).collect();
+            for boom in &fired {
+                self.waves.push(Wave::new(*boom, 0, alive_rubble.clone()));
+            }
+        }
+        if !self.waves.is_empty() {
+            self.spread(pool, &mut broke);
+        }
+        for b in &fired {
+            world.events.send(Event {
+                kind: blast_event, source: b.entity, target: b.entity, value: b.power, at: b.at,
+            });
+        }
+        self.come_off(world, &broke);
+        if !self.waves.is_empty() {
+            self.blast_bodies(pool);
+            self.waves.iter_mut().for_each(|w| w.age += 1);
+            self.waves.retain(|w| !w.left.is_empty());
+        }
+    }
+
+    fn spread(&mut self, pool: &Pool, broke: &mut Vec<(Entity, Entity, Vec3)>) {
+        self.waves.iter_mut().for_each(|w| w.hits.clear());
+        let mut order: Vec<(f32, u32)> = Vec::new();
+        let mut waiting = vec![Vec::new(); self.waves.len()];
+        for (&index, r) in &self.rubble {
+            let bounds = r.world_bounds;
+            let is_loose = !r.is_fixed || !r.pieces.is_empty();
+            let mut nearest = f32::MAX;
+            for (w, waits) in self.waves.iter().zip(&mut waiting) {
+                if !is_loose && !bounds.overlaps(&w.reach_box) { continue; }
+                if w.left.binary_search(&index).is_err() { continue; }
+                let far = if is_loose { 0.0 } else { bounds.closest(w.boom.at).distance(w.boom.at) };
+                if far > w.boom.reach() { continue; }
+                waits.push(index);
+                if far <= (w.age + 1) as f32 * SHOCK {
+                    nearest = nearest.min(far);
+                }
+            }
+            if nearest < f32::MAX {
+                order.push((nearest, index));
+            }
+        }
+        self.waves.iter_mut().zip(waiting).for_each(|(w, waits)| w.left = waits);
+        order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let mut count = 0;
+        for some in order.chunks(TOGETHER) {
+            let mut some: Vec<u32> = some.iter().map(|o| o.1).collect();
+            some.sort_unstable();
+            for w in &mut self.waves {
+                let rad = (w.age + 1) as f32 * SHOCK;
+                let (hits, left) = std::mem::take(&mut w.left).into_iter().partition::<Vec<u32>, _>(|i| {
+                    some.binary_search(i).is_ok() && self.rubble.get(i).is_some_and(|r| {
+                        !r.is_fixed || !r.pieces.is_empty()
+                            || r.world_bounds.closest(w.boom.at).distance(w.boom.at) <= rad
+                    })
+                });
+                w.left = left;
+                w.hits.extend(hits);
+                w.hits.sort_unstable();
+            }
+            count += self.blast_rubble(&some, pool, broke);
+            if count >= BREAKS { break; }
+        }
+    }
+
+    fn blast_rubble(&mut self, some: &[u32], pool: &Pool, broke: &mut Vec<(Entity, Entity, Vec3)>) -> usize {
+        let (phys, slots, waves) = (&self.phys, &self.body_slots, &self.waves);
+        let mut all: Vec<(&mut Rubble, Option<(Entity, Vec3)>, usize)> = self.rubble.iter_mut()
+            .filter(|(i, _)| some.binary_search(i).is_ok()).map(|(_, r)| (r, None, 0)).collect();
+        pool.slices(&mut all, 1, |_, some| {
+            for (r, hit, count) in some {
+                let near: Vec<&Boom> = waves.iter()
+                    .filter(|w| w.hits.binary_search(&r.entity.index).is_ok())
+                    .map(|w| &w.boom).collect();
+                if near.is_empty() || r.health.iter().all(|h| *h <= 0.0) { continue; }
+                let (holds, costs) = (r.stuff.holds * r.strength, r.stuff.costs * r.strength);
+                let mut middles: Vec<Vec3> = r.pattern.cells.iter().map(|c| r.to_world(c.at)).collect();
+                if let Some(body) = slots.get(r.entity.index as usize)
+                    .filter(|s| !r.is_open && s.active).map(|s| s.body_id)
+                {
+                    if let (Some(place), Some(turn)) = (phys.position(body), phys.rotation(body)) {
+                        middles.iter_mut().zip(&r.pattern.cells).for_each(|(m, c)| *m = place + turn * c.at);
+                    }
+                }
+                for piece in &r.pieces {
+                    if let (Some(place), Some(turn)) =
+                        (phys.position(piece.body), phys.rotation(piece.body))
+                    {
+                        piece.cells.iter().for_each(|c| {
+                            middles[*c as usize] =
+                                place + turn * (r.pattern.cells[*c as usize].at - piece.origin);
+                        });
+                    }
+                }
+                let mut most = 0.0;
+                for (health, b) in r.health.iter_mut().zip(&r.pattern.bonds) {
+                    if *health <= 0.0 { continue; }
+                    let (a, other) = (b.a as usize, b.b as usize);
+                    let pushed = if r.pattern.cells[a].face >= r.pattern.cells[other].face {
+                        a
+                    } else {
+                        other
+                    };
+                    let weighs = (r.pattern.cells[pushed].volume * r.density).max(1e-3);
+                    for blast in &near {
+                        let dist = middles[a].distance(blast.at).min(middles[other].distance(blast.at));
+                        let push = blast.push_at(dist);
+                        if push < FAINT { continue; }
+                        let given = push * r.pattern.cells[pushed].face;
+                        let torn = given / (holds * b.area * LASTS);
+                        let bent = given * given / (2.0 * weighs * costs * b.area * SHARES);
+                        let damage = torn.max(bent);
+                        if damage > 0.1 {
+                            *health = (*health - damage).max(0.0);
+                            if damage > most {
+                                most = damage;
+                                *hit = Some((blast.entity, blast.at));
+                            }
+                        }
+                    }
+                    *count += (*health <= 0.0) as usize;
+                }
+            }
+        });
+        let mut sum = 0;
+        for (r, hit, count) in all {
+            sum += count;
+            broke.extend(hit.map(|(source, at)| (r.entity, source, at)));
+        }
+        sum
+    }
+
+    fn blast_bodies(&mut self, pool: &Pool) {
+        let waves: Vec<Wave> = self.waves.iter()
+            .filter(|w| w.age == 0 || !w.hits.is_empty()).cloned().collect();
+        if waves.is_empty() { return; }
+        let mut filter = QueryFilter::default();
+        (filter.include_static, filter.include_kinematic) = (false, false);
+        let mut all = Aabb::EMPTY;
+        for w in &waves {
+            all = all.join(w.reach_box);
+        }
+        let mut near = Vec::new();
+        self.phys.overlap_aabb(&all, &filter, &mut near);
+        if near.is_empty() { return; }
+        (filter.include_static, filter.include_dynamic) = (true, false);
+        let own: Vec<Option<BodyId>> = waves.iter().map(|w| self.body_of(w.boom.entity)).collect();
+        let mut pushed: Vec<(BodyId, Vec3, Vec3)> = near.into_iter()
+            .map(|b| (b, Vec3::ZERO, Vec3::ZERO)).collect();
+        let (phys, own, filter, waves, owners) = (&self.phys, &own, &filter, &waves, &self.body_to_entity);
+        pool.slices(&mut pushed, 64, |_, some| {
+            let mut local_waves: Vec<(usize, f32)> = Vec::with_capacity(8);
+            for (body, impulse, spot) in some {
+                let i = body.index as usize;
+                let Some(shape) = phys.shape(phys.bodies.shape[i]) else { continue };
+                let bounds = shape.world_bounds(phys.bodies.pos(i), phys.bodies.rot(i));
+                let (middle, half) = (bounds.center(), bounds.half());
+                let small = half.min_element();
+                let area = 2.0 * (half.x * half.y + half.y * half.z + half.z * half.x);
+                let mass = 1.0 / phys.bodies.inv_mass[i].max(1e-9);
+                let owner = owners.get(i)
+                    .map_or(u32::MAX, |e| if e.is_none() { u32::MAX } else { e.index });
+                local_waves.clear();
+                let (mut strongest, mut second) = (0.0f32, 0.0f32);
+                for (wi, (w, own_b)) in waves.iter().zip(own).enumerate() {
+                    if !w.reach_box.overlaps(&bounds) || Some(*body) == *own_b { continue; }
+                    let dist2 = (middle - w.boom.at).length_squared();
+                    if dist2 > w.reach_sq && dist2 > (w.boom.reach() + small).powi(2) { continue; }
+                    if !w.throws(owner) { continue; }
+                    let push = w.boom.push_at(dist2.sqrt() - small);
+                    if push < FAINT { continue; }
+                    let g = push * area * w.boom.throws / mass;
+                    local_waves.push((wi, g));
+                    if g > strongest {
+                        (strongest, second) = (g, strongest);
+                    } else {
+                        second = second.max(g);
+                    }
+                }
+                if strongest < 0.3 { continue; }
+                let mut speed = Vec3::ZERO;
+                for &(wi, gets) in &local_waves {
+                    if gets < 0.05 { continue; }
+                    let f = &waves[wi].boom;
+                    let way = middle - f.at;
+                    let distance = way.length();
+                    let way = if distance > 1e-3 { way / distance } else { Vec3::Y };
+                    let shade = if gets < second || gets < strongest * 0.25 {
+                        0.5
+                    } else if distance > 1.0 && phys.is_blocked(
+                        &Ray { origin: f.at, direction: way }, distance - small, filter,
+                    ) {
+                        0.15
+                    } else {
+                        1.0
+                    };
+                    speed += (way + Vec3::Y * 0.25).normalize() * (gets * shade);
+                }
+                let most = speed.length();
+                if most > 60.0 { speed = speed * (60.0 / most); }
+                *impulse = speed * mass;
+                *spot = middle + Vec3::new(
+                    (i % 7) as f32 - 3.0, (i % 5) as f32 - 2.0, (i % 3) as f32 - 1.0,
+                ) * (small * 0.12);
+            }
+        });
+        for (body, impulse, spot) in pushed {
+            if impulse != Vec3::ZERO {
+                self.phys.apply_impulse_at(body, impulse, spot);
+            }
+        }
+        for w in waves.iter().filter(|w| w.age == 0) {
+            self.blast_walkers(&w.boom);
+        }
+    }
+
+    fn blast_walkers(&mut self, blast: &Boom) {
+        let at = blast.at;
+        let mut filter = QueryFilter::default();
+        filter.include_dynamic = false;
+        for walker in self.walker_slots.iter_mut().filter(|w| w.active) {
+            let way = walker.ctrl.position - at;
+            let distance = way.length();
+            let push = blast.push_at(distance);
+            if push < FAINT * 4.0 { continue; }
+            let dir = way / distance.max(1e-3);
+            let shade = if self.phys.raycast(&Ray { origin: at, direction: dir }, distance, &filter)
+                .is_some()
+            { 0.15 } else { 1.0 };
+            let mass = walker.ctrl.settings.mass.max(10.0);
+            let speed = (push * 0.7 * blast.throws * shade / mass).min(20.0);
+            walker.shove += (dir + Vec3::Y * 0.4).normalize() * speed;
+        }
+    }
+}

@@ -6,7 +6,7 @@ use aero_fx::{
     RibbonDesc, RibbonPoint,
 };
 use aero_gpu::{Commands, Format, Gpu, Image, ImageDesc, Memory, Options, Pass, Prefer, Target};
-use aero_math::{Mat4, Vec3, Vec4};
+use aero_math::{Mat4, Quat, Vec3, Vec4};
 use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -23,12 +23,12 @@ fn cols(m: &Mat4) -> [[f32; 4]; 4] {
 
 fn make_view(pos: Vec3, target: Vec3, w: u32, h: u32, light_dir: Vec3, light_col: [f32; 3], amb: [f32; 3], gain: f32) -> FxView {
     let aspect = w as f32 / h as f32;
-    let view = Mat4::look_at(pos, target, Vec3::Y);
-    let proj = Mat4::perspective(0.78, aspect, 0.05, 200.0);
-    let vp = proj * view;
     let fwd = (target - pos).normalize();
     let right = fwd.cross(Vec3::Y).normalize();
     let up = right.cross(fwd).normalize();
+    let view = Mat4::view(pos, Quat::look(fwd, Vec3::Y));
+    let proj = Mat4::perspective(0.78, aspect, 0.05);
+    let vp = proj * view;
     FxView {
         view_proj: cols(&vp),
         inv_view_proj: cols(&vp.inverse()),
@@ -117,7 +117,7 @@ fn bench_pool(gpu: &mut Gpu) {
         PoolParticle {
             pos_age: [x, (i % 50) as f32 * 0.05, z, (i % 60) as f32 * 0.015],
             vel_life: [0.0, 1.2, 0.0, 2.5],
-            misc: [0.35, 0.0, 0.5, f32::from_bits(meta)],
+            misc: [0.12, 0.0, 0.5, f32::from_bits(meta)],
         }
     }).collect();
     pool200.upload_particles(gpu, &parts200).unwrap();
@@ -134,7 +134,7 @@ fn bench_pool(gpu: &mut Gpu) {
         if it >= 5 {
             let mut step_ms = 0.0f32;
             let mut draw_ms = 0.0f32;
-            for (name, ms) in gpu.times() {
+            for &(name, ms) in &gpu.timings().zones {
                 if name == "pool200_step" { step_ms += ms; }
                 if name == "pool200_draw" { draw_ms += ms; }
             }
@@ -171,13 +171,13 @@ fn bench_pool(gpu: &mut Gpu) {
         c.submit().unwrap();
         let _ = t0;
         if it >= 5 {
-            for (name, ms) in gpu.times() {
+            for &(name, ms) in &gpu.timings().zones {
                 if name == "pool1m_step" { times1m.push(ms); }
             }
         }
     }
     if !times1m.is_empty() {
-        times1m.sort_by(|a, b| a.total_cmp(b));
+        times1m.sort_by(|a: &f32, b: &f32| a.total_cmp(b));
         println!("RTX 4050 — 1M particles: step+sort median={:.3} ms (min={:.3} max={:.3})",
             times1m[times1m.len() / 2], times1m[0], times1m[times1m.len() - 1]);
     }
@@ -189,44 +189,55 @@ fn render_sheets(gpu: &mut Gpu) {
     let (cw, ch) = (256u32, 160u32);
     let target = gpu.image(&ImageDesc { width: cw, height: ch, format: Format::Rgba8Srgb, target: true, ..Default::default() }).unwrap();
     let moods: [(&str, [f32; 4], Vec3, [f32; 3], [f32; 3], f32); 3] = [
-        ("day", [0.14, 0.24, 0.42, 1.0], Vec3::new(0.55, 0.72, 0.42), [1.3, 1.2, 1.0], [0.22, 0.28, 0.36], 2.2),
-        ("night", [0.012, 0.018, 0.042, 1.0], Vec3::new(-0.3, 0.65, 0.4), [0.18, 0.24, 0.42], [0.03, 0.04, 0.08], 3.2),
-        ("bright", [0.62, 0.74, 0.90, 1.0], Vec3::new(0.2, 0.92, -0.35), [2.2, 2.05, 1.85], [0.55, 0.62, 0.72], 2.8),
+        ("day", [0.12, 0.22, 0.40, 1.0], Vec3::new(0.42, 0.55, -0.72), [1.3, 1.18, 0.96], [0.22, 0.28, 0.38], 1.15),
+        ("night", [0.010, 0.016, 0.038, 1.0], Vec3::new(-0.3, 0.65, -0.5), [0.20, 0.26, 0.46], [0.03, 0.04, 0.09], 1.35),
+        ("bright", [0.62, 0.74, 0.90, 1.0], Vec3::new(0.2, 0.80, -0.55), [1.9, 1.78, 1.62], [0.50, 0.58, 0.68], 1.25),
     ];
     let moments = [0.08f32, 0.28, 0.55, 0.95, 1.45];
     let kinds = ["fire_smoke", "dust", "water_splash", "magic", "lightning", "ribbon", "explosion"];
 
     for (mood_name, bg, ldir, lcol, amb, gain) in moods {
         let mut sheet = vec![0u8; (cw * 5 * ch * kinds.len() as u32 * 4) as usize];
-        let view = make_view(Vec3::new(0.0, 1.4, 4.8), Vec3::new(0.0, 0.9, 0.0), cw, ch, ldir, lcol, amb, gain);
+        let view = make_view(Vec3::new(0.0, 1.5, 5.4), Vec3::new(0.0, 0.9, 0.0), cw, ch, ldir, lcol, amb, gain);
         for (row_i, &kind) in kinds.iter().enumerate() {
             let mut pool = GpuPoolFx::new(gpu, 4096, Format::Rgba8Srgb).unwrap();
             match kind {
                 "fire_smoke" => {
-                    let mut f = presets::fire(); f.origin = Vec3::new(0.0, 0.05, 0.0); f.rate = 90.0;
-                    let mut sm = presets::smoke(); sm.origin = Vec3::new(0.0, 0.45, -0.15); sm.rate = 38.0;
-                    let mut sp = presets::sparks(); sp.origin = Vec3::new(0.0, 0.25, 0.0); sp.rate = 25.0;
+                    let mut f = presets::fire(); f.origin = Vec3::new(0.0, 0.05, 0.0); f.rate = 95.0;
+                    let mut sm = presets::smoke(); sm.origin = Vec3::new(0.0, 0.55, -0.15); sm.rate = 42.0;
+                    let mut sp = presets::sparks(); sp.origin = Vec3::new(0.0, 0.25, 0.0); sp.rate = 30.0;
                     pool.add_emitter(f, 1, false).unwrap();
                     pool.add_emitter(sm, 2, false).unwrap();
                     pool.add_emitter(sp, 3, false).unwrap();
                 }
                 "dust" => {
-                    let mut d = presets::dust(); d.origin = Vec3::new(0.0, 1.0, 0.0); d.rate = 120.0;
+                    let mut d = presets::dust();
+                    d.origin = Vec3::new(0.0, 0.95, 0.0);
+                    d.rate = 140.0;
+                    d.size = aero_fx::RangeF32::new(0.07, 0.16);
                     pool.add_emitter(d, 4, false).unwrap();
                 }
                 "water_splash" => {
-                    let mut d = presets::water_splash(); d.origin = Vec3::new(0.0, 0.25, 0.0);
+                    let mut d = presets::water_splash();
+                    d.origin = Vec3::new(0.0, 0.2, 0.0);
+                    d.size = aero_fx::RangeF32::new(0.14, 0.30);
                     let h = pool.add_emitter(d, 5, false).unwrap();
                     pool.queue_burst(h, 90);
                 }
                 "magic" => {
-                    let mut d = presets::magic(); d.origin = Vec3::new(0.0, 0.9, 0.0); d.rate = 85.0;
+                    let mut d = presets::magic();
+                    d.origin = Vec3::new(0.0, 0.9, 0.0);
+                    d.rate = 90.0;
+                    d.size = aero_fx::RangeF32::new(0.22, 0.48);
                     pool.add_emitter(d, 6, false).unwrap();
                 }
                 "explosion" => {
-                    let mut d = presets::explosion(); d.origin = Vec3::new(0.0, 0.85, 0.0);
+                    let mut d = presets::explosion();
+                    d.origin = Vec3::new(0.0, 0.85, 0.0);
+                    d.size = aero_fx::RangeF32::new(0.32, 0.62);
+                    d.speed = aero_fx::RangeF32::new(1.0, 3.2);
                     let h = pool.add_emitter(d, 7, false).unwrap();
-                    pool.queue_burst(h, 110);
+                    pool.queue_burst(h, 42);
                 }
                 _ => {}
             }
@@ -256,10 +267,18 @@ fn render_sheets(gpu: &mut Gpu) {
                             RibbonPoint {
                                 pos: Vec3::new(ang.cos() * 1.15, 0.9 + (ang * 1.7).sin() * 0.45, ang.sin() * 0.4),
                                 age: u * 0.8,
-                                width: 0.16,
+                                width: 0.26,
                             }
                         }).collect();
-                        let rd = RibbonDesc::default();
+                        let rd = RibbonDesc {
+                            max_points: 24,
+                            min_distance: 0.04,
+                            width: aero_fx::CurveF32::linear(1.0, 0.05),
+                            color: aero_fx::CurveColor::linear(
+                                Vec4::new(0.25, 0.85, 1.0, 0.95),
+                                Vec4::new(0.10, 0.35, 1.0, 0.0),
+                            ),
+                        };
                         pool.draw_ribbon(c, &pts, &rd, &view, sim_t)?;
                     } else {
                         pool.draw_all(c, &view)?;

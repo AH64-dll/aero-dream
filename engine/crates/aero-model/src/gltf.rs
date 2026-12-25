@@ -57,8 +57,8 @@ fn parse_gltf_doc(
     load_external: &mut dyn FnMut(&str) -> Result<Vec<u8>>,
 ) -> Result<Model> {
     let root = parse_json(text, 64).map_err(|e| ModelError::new(format!("glTF JSON: {e}")))?;
-    let buffers = load_buffers(&root, glb_bin, load_external)?;
-    let views = parse_buffer_views(&root)?;
+    let mut buffers = load_buffers(&root, glb_bin, load_external)?;
+    let views = parse_buffer_views(&root, &mut buffers)?;
 
     let mut model = Model::default();
     model.default_scene = root.get("scene").and_then(JsonValue::as_usize);
@@ -147,7 +147,9 @@ fn parse_gltf_doc(
     }
     if let Some(arr) = root.get("nodes").and_then(JsonValue::as_array) {
         for n in arr {
-            model.nodes.push(parse_node(n)?);
+            let mut node = parse_node(n)?;
+            node.instances = crate::gltf_meta::parse_node_instances(n, &root, &views, &buffers)?;
+            model.nodes.push(node);
         }
     }
     if let Some(arr) = root.get("scenes").and_then(JsonValue::as_array) {

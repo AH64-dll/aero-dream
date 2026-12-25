@@ -20,6 +20,8 @@ pub enum AssetKind {
     Jpg,
     Hdr,
     Tga,
+    Dds,
+    Ktx2,
     Wav,
     Ogg,
     Ttf,
@@ -39,6 +41,8 @@ impl AssetKind {
             Self::Jpg => "jpg",
             Self::Hdr => "hdr",
             Self::Tga => "tga",
+            Self::Dds => "dds",
+            Self::Ktx2 => "ktx2",
             Self::Wav => "wav",
             Self::Ogg => "ogg",
             Self::Ttf => "ttf",
@@ -54,7 +58,7 @@ impl AssetKind {
     }
 
     pub fn is_texture(self) -> bool {
-        matches!(self, Self::Png | Self::Jpg | Self::Hdr | Self::Tga)
+        matches!(self, Self::Png | Self::Jpg | Self::Hdr | Self::Tga | Self::Dds | Self::Ktx2)
     }
 
     pub fn is_audio(self) -> bool {

@@ -24,6 +24,8 @@ mod joints;
 mod mesh;
 mod place_cache;
 mod rubble;
+mod rubble_blast;
+mod rubble_mesh;
 mod schema_map;
 mod shape_build;
 mod solids_near;
@@ -192,17 +194,29 @@ pub struct Mechanics {
     pub(crate) sweep_slots: Vec<extras::SweepSlot>,
     pub(crate) last_sweep_reports: Vec<extras::SweepReport>,
     pub(crate) ragdoll_slots: Vec<deform::RagdollSlot>,
+    pub(crate) standup_slots: Vec<deform::StandUpSlot>,
     pub(crate) pending_ragdoll_poses: Vec<(Entity, Vec<(Vec3, Quat)>, Option<Vec<(Vec3, Vec3)>>)>,
     pub(crate) cloth_slots: Vec<deform::PbdSlot>,
     pub(crate) rope_slots: Vec<deform::PbdSlot>,
     /// By the index of their entity.
     pub(crate) rubble: BTreeMap<u32, rubble::Rubble>,
     pub(crate) blast_slots: Vec<rubble::BlastSlot>,
-    pub(crate) waves: Vec<rubble::Wave>,
+    pub(crate) waves: Vec<rubble_blast::Wave>,
     /// Where something exploded in the last tick, and how many kilograms.
     pub booms: Vec<(Vec3, f32)>,
     pub(crate) patterns: Vec<std::sync::Arc<aero_physics::Pattern>>,
+    /// Cached per-cell `ShapeId`s shared by static posts and single-cell loose pieces.
+    pub(crate) pattern_shapes: Vec<(std::sync::Arc<aero_physics::Pattern>, Vec<ShapeId>)>,
     pub(crate) last_breakable_ver: u64,
+    /// Loose rubble pieces below this Y coordinate are removed from the world.
+    pub fall_limit_y: f32,
+    /// Maximum live loose rubble pieces before oldest/least-visible ones crumble to dust.
+    pub max_loose_pieces: usize,
+    /// Optional camera/viewer position used to crumble least-visible pieces first.
+    pub view_origin: Option<Vec3>,
+    pub(crate) ev_crumble: u32,
+    pub(crate) nav_geo_ver: u64,
+    pub(crate) nav_dirty_boxes: Vec<aero_math::Aabb>,
     pub(crate) water_slots: Vec<water::WaterSlot>,
     /// What went into the water in the last tick.
     pub splashes: Vec<Splash>,
@@ -257,6 +271,7 @@ impl Mechanics {
             sweep_slots: Vec::new(),
             last_sweep_reports: Vec::new(),
             ragdoll_slots: Vec::new(),
+            standup_slots: Vec::new(),
             pending_ragdoll_poses: Vec::new(),
             cloth_slots: Vec::new(),
             rope_slots: Vec::new(),
@@ -265,7 +280,14 @@ impl Mechanics {
             waves: Vec::new(),
             booms: Vec::new(),
             patterns: Vec::new(),
+            pattern_shapes: Vec::new(),
             last_breakable_ver: u64::MAX,
+            fall_limit_y: -50.0,
+            max_loose_pieces: 24_000,
+            view_origin: None,
+            ev_crumble: 0,
+            nav_geo_ver: 0,
+            nav_dirty_boxes: Vec::new(),
             water_slots: Vec::new(),
             splashes: Vec::new(),
             swims: Vec::new(),
@@ -278,6 +300,11 @@ impl Mechanics {
         let mut m = Self::new();
         m.meshes = Some(meshes);
         m
+    }
+
+    /// Sets the viewer origin so loose-piece culling crumbles far, small, old pieces first.
+    pub fn set_view_origin(&mut self, at: Option<Vec3>) {
+        self.view_origin = at.filter(|p| p.is_finite());
     }
 
     /// Replaces the mesh source used when newly created or rebuilt bodies need geometry.
@@ -366,6 +393,7 @@ impl Mechanics {
             || !self.lift_slots.is_empty()
             || !self.vehicle_slots.is_empty()
             || !self.ragdoll_slots.is_empty()
+            || !self.standup_slots.is_empty()
             || !self.cloth_slots.is_empty()
             || !self.rope_slots.is_empty()
             || !self.sweep_slots.is_empty()
@@ -409,7 +437,7 @@ impl Mechanics {
         if any_extras {
             let st = self.scan_stamp;
             self.step_rubble(world, pool);
-            self.update_ragdolls(world, st);
+            self.update_ragdolls(world, st, dt);
             self.step_cloth_and_ropes(world, dt, gravity, wind, st);
             self.step_sweeps(world, st);
         }
@@ -513,3 +541,5 @@ mod tests;
 mod tests_game;
 #[cfg(test)]
 mod tests_water;
+#[cfg(test)]
+mod tests_round4;

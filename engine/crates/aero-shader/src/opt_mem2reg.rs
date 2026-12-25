@@ -198,6 +198,10 @@ pub fn promote_mem2reg(func: &mut Func, module: &mut Module) -> bool {
                             | crate::ir::TypeDef::Float { .. }
                             | crate::ir::TypeDef::Vector { .. }
                             | crate::ir::TypeDef::Matrix { .. }
+                            | crate::ir::TypeDef::Pointer {
+                                storage: spirv::SC_PHYSICAL_STORAGE_BUFFER,
+                                ..
+                            }
                     )
                 );
                 if promotable {
@@ -274,6 +278,7 @@ pub fn promote_mem2reg(func: &mut Func, module: &mut Module) -> bool {
         stacks.insert(var_id, Vec::new());
     }
     let mut rewrites: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut null_ptrs: BTreeMap<u32, u32> = BTreeMap::new();
     let mut remove_vars: BTreeSet<u32> = candidates.keys().copied().collect();
     rename_block(
         0,
@@ -285,6 +290,7 @@ pub fn promote_mem2reg(func: &mut Func, module: &mut Module) -> bool {
         &phi_var,
         &mut stacks,
         &mut rewrites,
+        &mut null_ptrs,
     );
     // Apply rewrites across all instructions and drop promoted OpVariable/OpLoad/OpStore.
     for (bi, b) in func.blocks.iter_mut().enumerate() {
@@ -316,6 +322,21 @@ pub fn promote_mem2reg(func: &mut Func, module: &mut Module) -> bool {
         }
         b.insts = kept;
     }
+    if !null_ptrs.is_empty() {
+        let u64_ty = module.ty_int(64, false);
+        let zero = module.const_scalar_bits(u64_ty, 0, true);
+        let pos = func.blocks[0]
+            .insts
+            .iter()
+            .take_while(|i| i.op == spirv::OP_VARIABLE)
+            .count();
+        for (i, (&ptr_ty, &nid)) in null_ptrs.iter().enumerate() {
+            func.blocks[0].insts.insert(
+                pos + i,
+                Inst { op: spirv::OP_CONVERT_U_TO_PTR, ty: ptr_ty, id: nid, ops: vec![zero] },
+            );
+        }
+    }
     let _ = remove_vars.clear();
     true
 }
@@ -332,6 +353,17 @@ fn resolve_rewrite(mut id: u32, map: &BTreeMap<u32, u32>) -> u32 {
     id
 }
 
+fn null_value(ty: u32, module: &mut Module, null_ptrs: &mut BTreeMap<u32, u32>) -> u32 {
+    if matches!(
+        module.type_by_id.get(&ty),
+        Some(crate::ir::TypeDef::Pointer { storage: spirv::SC_PHYSICAL_STORAGE_BUFFER, .. })
+    ) {
+        *null_ptrs.entry(ty).or_insert_with(|| module.alloc_id())
+    } else {
+        module.const_null(ty)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn rename_block(
     bi: usize,
@@ -343,6 +375,7 @@ fn rename_block(
     phi_var: &BTreeMap<u32, u32>,
     stacks: &mut BTreeMap<u32, Vec<u32>>,
     rewrites: &mut BTreeMap<u32, u32>,
+    null_ptrs: &mut BTreeMap<u32, u32>,
 ) {
     let mut pushed: Vec<u32> = Vec::new();
     for inst in &func.blocks[bi].insts {
@@ -363,7 +396,7 @@ fn rename_block(
             if let Some(&ty) = candidates.get(&ptr) {
                 let cur = match stacks.get(&ptr).and_then(|s| s.last().copied()) {
                     Some(v) => v,
-                    None => module.const_null(ty),
+                    None => null_value(ty, module, null_ptrs),
                 };
                 rewrites.insert(inst.id, cur);
             }
@@ -380,7 +413,7 @@ fn rename_block(
                     Some(x) => x,
                     None => {
                         let ty = candidates[&v];
-                        module.const_null(ty)
+                        null_value(ty, module, null_ptrs)
                     }
                 };
                 inst.ops.push(val);
@@ -389,7 +422,7 @@ fn rename_block(
         }
     }
     for &child in &children[bi] {
-        rename_block(child, func, module, cfg, children, candidates, phi_var, stacks, rewrites);
+        rename_block(child, func, module, cfg, children, candidates, phi_var, stacks, rewrites, null_ptrs);
     }
     for v in pushed.into_iter().rev() {
         stacks.get_mut(&v).unwrap().pop();

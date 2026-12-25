@@ -15,6 +15,8 @@ pub enum PatternKind {
     Wood,
     /// Shards that go through the whole pane.
     Glass,
+    /// Ductile sheets and beams that yield before tearing.
+    Metal,
 }
 
 /// What a pattern follows from. The same one always gives the same pieces.
@@ -323,6 +325,10 @@ impl Pattern {
             PatternKind::Wood => {
                 let sizes = [half.x, half.y, half.z].map(|h| if h == longest { size * 3.0 } else { size * 0.5 });
                 lumps(half, Vec3::from_array(sizes), 0.4, cut.seed)
+            }
+            PatternKind::Metal => {
+                let sizes = [half.x, half.y, half.z].map(|h| if h == thinnest { h * 3.5 } else { size * 1.15 });
+                lumps(half, Vec3::from_array(sizes), 0.3, cut.seed)
             }
         };
         let least = volume / lumps.len().max(1) as f32 * 1e-3;

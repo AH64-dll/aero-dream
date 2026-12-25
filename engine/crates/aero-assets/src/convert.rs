@@ -10,8 +10,8 @@ use crate::sniff::{detect_kind, explain_error};
 use crate::stream_tex::{encode_atex, ATEX_FLAG_CUTOUT_ALPHA, ATEX_FLAG_NORMAL, ATEX_FLAG_ORM, ATEX_FLAG_SRGB};
 use crate::types::*;
 use aero_codec::{
-    decode_hdr, decode_jpeg, decode_ogg_vorbis, decode_png, decode_tga, decode_wav, encode_bc4,
-    encode_bc5, encode_bc7, generate_cutout_mip_chain, generate_mip_chain,
+    decode_dds, decode_hdr, decode_jpeg, decode_ktx2, decode_ogg_vorbis, decode_png, decode_tga,
+    decode_wav, encode_bc4, encode_bc5, encode_bc7, generate_cutout_mip_chain, generate_mip_chain,
     generate_normal_and_orm_mips, lz_compress, parse_json, sha256, BcFormat, MipKind, RgbaImage,
 };
 use aero_jobs::Pool;
@@ -135,7 +135,8 @@ pub(crate) fn load_and_convert(
     }
 
     let (asset, cached_entry) = match kind {
-        AssetKind::Png | AssetKind::Jpg | AssetKind::Hdr | AssetKind::Tga => {
+        AssetKind::Png | AssetKind::Jpg | AssetKind::Hdr | AssetKind::Tga
+        | AssetKind::Dds | AssetKind::Ktx2 => {
             let tex = convert_texture(rel_path, kind, &bytes, pool)?;
             let report = format_report(rel_path, &LoadedAsset::Texture(tex.clone()));
             let entry = CachedEntry::Texture { cooked: tex.cooked.clone(), report };
@@ -375,6 +376,26 @@ fn has_cutout_alpha(img: &RgbaImage) -> bool {
 }
 
 fn convert_texture(rel_path: &str, kind: AssetKind, bytes: &[u8], pool: &Pool) -> Result<TextureAsset> {
+    if matches!(kind, AssetKind::Dds | AssetKind::Ktx2) {
+        let ct = match kind {
+            AssetKind::Dds => decode_dds(bytes, MAX_DECODED_BYTES),
+            _ => decode_ktx2(bytes, MAX_DECODED_BYTES),
+        }
+        .map_err(|e| explain_error(kind, rel_path, &e.to_string()))?;
+        let flags = if ct.srgb { ATEX_FLAG_SRGB } else { 0 };
+        let cooked = cook_texture(ct.width, ct.height, ct.format, ct.srgb, &ct.mips, true);
+        let atex = encode_atex(ct.width, ct.height, ct.format, flags, &ct.mips);
+        return Ok(TextureAsset {
+            width: ct.width,
+            height: ct.height,
+            format: ct.format,
+            srgb: ct.srgb,
+            cutout_alpha: false,
+            mips: ct.mips,
+            cooked,
+            atex,
+        });
+    }
     let img = match kind {
         AssetKind::Png => decode_png(bytes, MAX_DECODED_BYTES)
             .map_err(|e| explain_error(kind, rel_path, &e.message))?,

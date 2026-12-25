@@ -15,6 +15,9 @@ pub mod paint;
 pub mod raster;
 pub mod text;
 pub mod theme;
+pub mod ui_bind;
+pub mod ui_doc;
+pub mod ui_system;
 pub mod widgets;
 pub mod world;
 
@@ -27,11 +30,16 @@ pub use paint::{build_a11y_tree, paint};
 pub use raster::{rasterize, rasterize_with_images, sample_rgba8_bilinear, Canvas, ImageSampler};
 pub use text::{layout_rich_text, BitmapTestFont, FontProvider, ShapedGlyph, TextAlign, TextLayout, TextSpan};
 pub use theme::{srgb, to_srgb8, BlendMode, Color, Gradient, NineSlice, Shadow, Style, Theme, Transform2D};
+pub use ui_bind::{ActionMap, BindingState};
+pub use ui_doc::{parse_ui, UiDoc, UiNodeDoc, UiNodeKind, UiParseError, UiProps, UiScreenDoc, UiSize};
+pub use ui_system::UiSystem;
 pub use widgets::{DamagePopup, MinimapBlip, SubtitleEntry, TextFieldState, WidgetKind};
 pub use world::WorldPanel;
 
 #[cfg(test)]
 mod tests_suite;
+#[cfg(test)]
+mod tests_ui_system;
 
 #[cfg(test)]
 mod tests {

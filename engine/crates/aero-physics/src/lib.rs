@@ -39,12 +39,15 @@ mod queries_geom;
 pub mod ragdoll;
 mod ray_bvh;
 pub mod sap;
+mod sap_grid;
 pub mod shape;
 pub mod snapshot;
 mod snapshot_shape;
 pub mod softbody;
 mod solver_scalar;
 pub mod pieces;
+mod pieces_cap;
+mod pieces_mesh;
 pub mod stress;
 pub mod solver_wide;
 pub mod tree;
@@ -66,6 +69,7 @@ pub use hull::ConvexHull;
 pub use joint::{JointDesc, JointKind};
 pub use mass::MassProps;
 pub use pieces::{Cut, Pattern, PatternBond, PatternCell, PatternKind};
+pub use pieces_mesh::fracture_closed_mesh;
 pub use stress::Stress;
 pub use pbd::{DistanceLink, ParticlePin, PbdSystem};
 pub use queries::{CastHit, ClosestPointHit};
@@ -81,6 +85,8 @@ pub use world::World;
 
 #[cfg(test)]
 mod tests_extras;
+#[cfg(test)]
+mod tests_mesh_fracture;
 #[cfg(test)]
 mod tests_pieces;
 #[cfg(test)]

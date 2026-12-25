@@ -28,7 +28,7 @@ pub fn optimize(module: &mut Module) {
             if eliminate_trivial_phis(&mut f) {
                 changed = true;
             }
-            if dominator_cse(&mut f) {
+            if dominator_cse(&mut f, module) {
                 changed = true;
             }
             if dead_code_elim(&mut f, module) {
@@ -85,15 +85,16 @@ fn eliminate_trivial_phis(func: &mut Func) -> bool {
 }
 
 /// Cross-block common subexpression elimination scoped along the dominator tree.
-fn dominator_cse(func: &mut Func) -> bool {
+fn dominator_cse(func: &mut Func, module: &Module) -> bool {
     if func.blocks.is_empty() {
         return false;
     }
     let cfg = Cfg::build(func);
     let children = cfg.dom_children();
+    let immut = crate::opt_cse::find_immutable_ptrs(func, module);
     let mut seen: BTreeMap<(u16, u32, Vec<u32>), u32> = BTreeMap::new();
     let mut remap: BTreeMap<u32, u32> = BTreeMap::new();
-    cse_walk(0, func, &children, &mut seen, &mut remap);
+    cse_walk(0, func, &children, &immut, &mut seen, &mut remap);
     if remap.is_empty() {
         return false;
     }
@@ -105,13 +106,21 @@ fn cse_walk(
     bi: usize,
     func: &Func,
     children: &[Vec<usize>],
+    immut: &BTreeSet<u32>,
     seen: &mut BTreeMap<(u16, u32, Vec<u32>), u32>,
     remap: &mut BTreeMap<u32, u32>,
 ) {
     let mut added = Vec::new();
     for inst in &func.blocks[bi].insts {
-        // Never deduplicate allocations or phis; only pure side-effect-free value ops.
-        if inst.id == 0 || inst.op == spirv::OP_VARIABLE || inst.op == spirv::OP_PHI || !is_pure_op(inst.op) {
+        let immut_load = inst.op == spirv::OP_LOAD
+            && (inst.ops.len() == 1 || (inst.ops.len() == 3 && inst.ops[1] == 2))
+            && inst.ops.first().is_some_and(|p| immut.contains(p));
+        // Never deduplicate allocations or phis; only pure side-effect-free value ops and immutable loads.
+        if inst.id == 0
+            || inst.op == spirv::OP_VARIABLE
+            || inst.op == spirv::OP_PHI
+            || (!is_pure_op(inst.op) && !immut_load)
+        {
             continue;
         }
         let mut ops = inst.ops.clone();
@@ -131,7 +140,7 @@ fn cse_walk(
         }
     }
     for &c in &children[bi] {
-        cse_walk(c, func, children, seen, remap);
+        cse_walk(c, func, children, immut, seen, remap);
     }
     for k in added {
         seen.remove(&k);
@@ -363,6 +372,8 @@ pub(crate) fn is_pure_op(op: u16) -> bool {
             | spirv::OP_VARIABLE
             | spirv::OP_ANY
             | spirv::OP_ALL
+            | spirv::OP_ACCESS_CHAIN
+            | spirv::OP_IN_BOUNDS_ACCESS_CHAIN
     )
 }
 

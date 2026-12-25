@@ -12,16 +12,47 @@ fn spread(mut x: u32) -> u32 {
 }
 
 /// Fits all boxes anew this often before the whole tree is built again.
-const FITS: u32 = 6;
+const FITS: u32 = 48;
 
 impl DynamicTree {
     /// Many proxies at once, each with its box and how far it is going to move. When most things fly around, moving them
     /// in the tree one by one costs more than everything else.
     pub fn update_many(&mut self, all: impl Iterator<Item = (u32, Aabb, Vec3)>) {
+        self.update_many_inner(all, true);
+    }
+
+    /// Like `update_many`, skipping box-shrink churn when thousands of debris pieces move at once.
+    pub fn update_many_no_shrink(&mut self, all: impl Iterator<Item = (u32, Aabb, Vec3)>) {
+        self.update_many_inner(all, false);
+    }
+
+    fn update_many_inner(&mut self, all: impl Iterator<Item = (u32, Aabb, Vec3)>, shrink: bool) {
         let mut changed = std::mem::take(&mut self.changed);
         changed.clear();
-        changed.extend(all.filter_map(|(proxy, tight, way)| Some((proxy, self.outgrown(proxy, tight, way)?))));
+        if shrink {
+            changed.extend(all.filter_map(|(proxy, tight, way)| Some((proxy, self.outgrown(proxy, tight, way)?))));
+        } else {
+            let holds = |a: &Aabb, b: &Aabb| a.min.min(b.min) == a.min && a.max.max(b.max) == a.max;
+            for (proxy, tight, way) in all {
+                if proxy as usize >= self.nodes.len() || self.meta[proxy as usize].height != 0 {
+                    continue;
+                }
+                let now = self.nodes[proxy as usize].bounds();
+                if !holds(&now, &tight) {
+                    let fat = Aabb {
+                        min: tight.min.min(tight.min + way) - Vec3::splat(0.35),
+                        max: tight.max.max(tight.max + way) + Vec3::splat(0.35),
+                    };
+                    changed.push((proxy, fat));
+                }
+            }
+        }
+        if changed.is_empty() {
+            self.changed = changed;
+            return;
+        }
         if changed.len() < 256 || changed.len() * 12 < self.len() {
+            self.topo_valid = false;
             changed.iter().for_each(|(proxy, fat)| self.put(*proxy, *fat));
         } else {
             changed.iter().for_each(|(proxy, fat)| self.nodes[*proxy as usize].set_bounds(*fat));
@@ -56,7 +87,10 @@ impl DynamicTree {
     }
 
     fn fit_whole(&mut self) {
-        self.collect_whole();
+        if !self.topo_valid {
+            self.collect_whole();
+            self.topo_valid = true;
+        }
         for i in self.rebuild_internals.iter().rev() {
             let n = self.nodes[*i as usize];
             let both = self.nodes[n.c1 as usize].bounds().join(self.nodes[n.c2 as usize].bounds());
@@ -90,6 +124,7 @@ impl DynamicTree {
         self.meta[self.root as usize].parent = NULL_NODE;
         self.rebuild_internals = internals;
         self.keys = keys;
+        self.topo_valid = false;
     }
 
     fn build_range(&mut self, keys: &[(u32, u32)], internals: &mut Vec<u32>) -> u32 {
@@ -186,6 +221,7 @@ impl DynamicTree {
         }
         self.rebuild_leaves = leaves;
         self.rebuild_internals = internals;
+        self.topo_valid = false;
         self.refit_ancestors(parent);
     }
 

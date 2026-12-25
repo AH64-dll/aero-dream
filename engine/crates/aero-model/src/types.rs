@@ -124,6 +124,13 @@ pub struct Material {
     pub clearcoat_roughness: f32,
     pub clearcoat_roughness_tex: Option<TextureInfo>,
     pub clearcoat_normal_tex: Option<TextureInfo>,
+    pub ior: f32,
+    pub specular_factor: f32,
+    pub specular_color: Vec3,
+    pub sheen_color: Vec3,
+    pub sheen_roughness: f32,
+    pub volume_thickness: f32,
+    pub volume_attenuation: Vec3,
 }
 
 impl Default for Material {
@@ -151,6 +158,13 @@ impl Default for Material {
             clearcoat_roughness: 0.0,
             clearcoat_roughness_tex: None,
             clearcoat_normal_tex: None,
+            ior: 1.5,
+            specular_factor: 1.0,
+            specular_color: Vec3::ONE,
+            sheen_color: Vec3::ZERO,
+            sheen_roughness: 0.0,
+            volume_thickness: 0.0,
+            volume_attenuation: Vec3::ONE,
         }
     }
 }
@@ -269,6 +283,8 @@ pub struct Node {
     pub skin: Option<usize>,
     pub camera: Option<usize>,
     pub light: Option<usize>,
+    /// Per-instance transforms from `EXT_mesh_gpu_instancing` (empty if not instanced).
+    pub instances: Vec<Affine>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

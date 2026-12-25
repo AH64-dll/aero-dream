@@ -64,6 +64,7 @@ pub mod cache;
 pub mod convert;
 pub mod index;
 pub mod manager;
+mod manager_worker;
 pub mod manifest;
 pub mod model_tex;
 pub mod pack;
@@ -82,11 +83,15 @@ mod tests_core;
 #[cfg(test)]
 mod tests_font;
 #[cfg(test)]
+mod tests_fuzz;
+#[cfg(test)]
 mod tests_hot;
 #[cfg(test)]
 mod tests_runtime;
 #[cfg(test)]
 mod tests_pictures;
+#[cfg(test)]
+mod tests_visuals;
 
 pub use amod::{
     CookedChannel, CookedClip, CookedMaterial, CookedModelData, CookedMorph, CookedMorphDelta,

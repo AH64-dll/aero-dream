@@ -119,6 +119,71 @@ fn mip_srgb_and_normal_renormalize() {
     assert!((nmip[1].pixels[2] as i32 - 255).abs() <= 1);
 }
 
+fn psnr(a: &[u8], b: &[u8], alpha: bool) -> f64 {
+    let e = mse(a, b, alpha);
+    if e <= 1e-12 { 99.99 } else { 10.0 * (255.0_f64 * 255.0 / e).log10() }
+}
+
+fn bench_image(kind: u32, w: u32, h: u32) -> RgbaImage {
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    let mut s = 0x1234_5678_9abc_def0u64 ^ (kind as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    for y in 0..h {
+        for x in 0..w {
+            let o = ((y * w + x) * 4) as usize;
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            match kind {
+                0 => {
+                    pixels[o] = ((x * 255) / (w - 1).max(1)) as u8;
+                    pixels[o + 1] = ((y * 255) / (h - 1).max(1)) as u8;
+                    pixels[o + 2] = (((x + y) * 127) / (w + h - 2).max(1)) as u8;
+                    pixels[o + 3] = 255;
+                }
+                1 => {
+                    pixels[o] = (s >> 56) as u8;
+                    pixels[o + 1] = (s >> 48) as u8;
+                    pixels[o + 2] = (s >> 40) as u8;
+                    pixels[o + 3] = 255;
+                }
+                2 => {
+                    let stripe = ((x / 16) ^ (y / 16)) & 1;
+                    let c = if stripe == 0 { [230u8, 40, 30, 255] } else { [25, 190, 240, 255] };
+                    pixels[o..o + 4].copy_from_slice(&c);
+                }
+                _ => {
+                    pixels[o] = ((x * 255) / (w - 1).max(1)) as u8;
+                    pixels[o + 1] = ((y * 255) / (h - 1).max(1)) as u8;
+                    pixels[o + 2] = (((x ^ y) * 5) & 255) as u8;
+                    pixels[o + 3] = if ((x / 5) + (y / 7)) & 1 == 0 { 255 } else { ((x * 3 + y) & 255) as u8 };
+                }
+            }
+        }
+    }
+    RgbaImage { width: w, height: h, pixels }
+}
+
+#[test]
+#[ignore]
+fn bench_bc7_1024() {
+    let pool = Pool::for_this_machine();
+    let pool1 = Pool::new(1);
+    let names = ["grad", "noise", "edges", "alpha"];
+    let mut total_ms = 0.0f64;
+    for (k, name) in names.iter().enumerate() {
+        let img = bench_image(k as u32, 1024, 1024);
+        let t1 = std::time::Instant::now();
+        let _ = encode_bc7(&img, &pool1).unwrap();
+        let ms1 = t1.elapsed().as_secs_f64() * 1000.0;
+        let t0 = std::time::Instant::now();
+        let enc = encode_bc7(&img, &pool).unwrap();
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let dec = decode_bc7(1024, 1024, &enc, 16 * 1024 * 1024).unwrap();
+        let db = psnr(&img.pixels, &dec.pixels, k == 3);
+        total_ms += ms;
+        println!("bc7 {name:5}: {ms:6.2} ms (1t={ms1:6.2} ms), PSNR={db:5.2} dB");
+    }
+    println!("bc7 total: {total_ms:6.2} ms");
+}
+
 #[test]
 fn vorbis_imdct_matches_reference() {
     for &n in &[64usize, 256, 512] {

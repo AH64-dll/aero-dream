@@ -329,7 +329,12 @@ fn paint_widget(
             let vf = (*value / denom).clamp(0.0, 1.0);
             out.quads.push(solid(rect, Vec4::new(0.08, 0.08, 0.1, 0.85), 3.0 * scale));
             out.quads.push(solid(Rect::new(rect.x, rect.y, rect.w * tf, rect.h), Vec4::new(0.9, 0.72, 0.2, 0.9), 3.0 * scale));
-            out.quads.push(solid(Rect::new(rect.x, rect.y, rect.w * vf, rect.h), Vec4::new(0.85, 0.16, 0.16, 1.0), 3.0 * scale));
+            let bar_col = if n.style.text_color != crate::theme::Style::default().text_color {
+                n.style.text_color
+            } else {
+                Vec4::new(0.85, 0.16, 0.16, 1.0)
+            };
+            out.quads.push(solid(Rect::new(rect.x, rect.y, rect.w * vf, rect.h), bar_col, 3.0 * scale));
         }
         WidgetKind::VirtualList { item_count, row_height, scroll_y, selected, items } => {
             let rh = *row_height * scale;

@@ -203,11 +203,11 @@ pub fn unpack_color(
 /// Applies cached warm-start impulses in parallel across one disjoint colour batch.
 pub fn warm_start_color_wide(pool: &Pool, blocks: &mut [WideManifold8], view: &BodyVelView) {
     if blocks.is_empty() { return; }
-    if blocks.len() < 32 {
+    if blocks.len() < 48 {
         for w in blocks { warm_block_8(w, view); }
         return;
     }
-    pool.slices(blocks, 24, |_start, chunk| {
+    pool.slices(blocks, 32, |_start, chunk| {
         for w in chunk { warm_block_8(w, view); }
     });
 }
@@ -275,11 +275,11 @@ pub fn solve_color_wide(
     params: SoftParams,
 ) {
     if blocks.is_empty() { return; }
-    if blocks.len() < 16 {
+    if blocks.len() < 48 {
         for w in blocks { solve_block_8(w, view, params); }
         return;
     }
-    pool.slices(blocks, 8, |_start, chunk| {
+    pool.slices(blocks, 16, |_start, chunk| {
         for w in chunk { solve_block_8(w, view, params); }
     });
 }
@@ -309,10 +309,12 @@ fn solve_block_8(w: &mut WideManifold8, view: &BodyVelView, params: SoftParams) 
             wax[l] = *view.wx.add(a); way[l] = *view.wy.add(a); waz[l] = *view.wz.add(a);
             vbx[l] = *view.vx.add(b); vby[l] = *view.vy.add(b); vbz[l] = *view.vz.add(b);
             wbx[l] = *view.wx.add(b); wby[l] = *view.wy.add(b); wbz[l] = *view.wz.add(b);
-            dpax[l] = *view.dpx.add(a); dpay[l] = *view.dpy.add(a); dpaz[l] = *view.dpz.add(a);
-            dpbx[l] = *view.dpx.add(b); dpby[l] = *view.dpy.add(b); dpbz[l] = *view.dpz.add(b);
-            dqax[l] = *view.dqx.add(a); dqay[l] = *view.dqy.add(a); dqaz[l] = *view.dqz.add(a);
-            dqbx[l] = *view.dqx.add(b); dqby[l] = *view.dqy.add(b); dqbz[l] = *view.dqz.add(b);
+            if params.use_bias {
+                dpax[l] = *view.dpx.add(a); dpay[l] = *view.dpy.add(a); dpaz[l] = *view.dpz.add(a);
+                dpbx[l] = *view.dpx.add(b); dpby[l] = *view.dpy.add(b); dpbz[l] = *view.dpz.add(b);
+                dqax[l] = *view.dqx.add(a); dqay[l] = *view.dqy.add(a); dqaz[l] = *view.dqz.add(a);
+                dqbx[l] = *view.dqx.add(b); dqby[l] = *view.dqy.add(b); dqbz[l] = *view.dqz.add(b);
+            }
             ma[l] = *view.inv_m.add(a); mb[l] = *view.inv_m.add(b);
             aixx[l] = *view.ixx.add(a); aiyy[l] = *view.iyy.add(a); aizz[l] = *view.izz.add(a);
             aixy[l] = *view.ixy.add(a); aixz[l] = *view.ixz.add(a); aiyz[l] = *view.iyz.add(a);

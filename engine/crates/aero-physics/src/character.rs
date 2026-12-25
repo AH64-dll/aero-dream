@@ -17,7 +17,9 @@ pub struct CharacterSettings {
     pub max_slope_angle: f32,
     /// Downward distance used to stick to floors and stairs (m).
     pub ground_snap: f32,
-    /// Impulse multiplier applied to hit dynamic bodies.
+    /// Character mass in kilograms used when trading momentum with dynamic bodies and blasts.
+    pub mass: f32,
+    /// Maximum horizontal push force (Newtons) applied to dynamic bodies.
     pub push_strength: f32,
     /// Skin gap kept off walls to prevent getting wedged in corners.
     pub skin: f32,
@@ -33,7 +35,8 @@ impl Default for CharacterSettings {
             max_step_height: 0.35,
             max_slope_angle: 0.8,
             ground_snap: 0.25,
-            push_strength: 10.0,
+            mass: 75.0,
+            push_strength: 650.0,
             skin: 0.02,
             filter: QueryFilter::default(),
         }
@@ -169,7 +172,7 @@ impl CharacterController {
         }
 
         let shape = self.current_shape();
-        self.depenetrate(world, &shape);
+        self.depenetrate(world, &shape, dt);
 
         let mut disp = vel * dt;
         let mut stepped_up = false;
@@ -237,13 +240,29 @@ impl CharacterController {
             let gap = -(rem * (hit.t - move_t)).dot(hit.normal);
             self.position += hit.normal * (CLEAR - gap).clamp(0.0, CLEAR);
 
-            // Push dynamic bodies cleanly away along contact direction.
+            // Push dynamic bodies based on character mass, push strength, and contact speed.
+            let mut body_is_light_dyn = false;
             if world.bodies.is_valid(hit.body)
                 && world.bodies.kind[hit.body.index as usize] == BodyKind::Dynamic as u8
             {
+                let cm = self.settings.mass.max(1.0);
+                let bm = world.mass(hit.body).unwrap_or(1.0).max(0.05);
                 let push_dir = (-hit.normal).normalize_or(rem.normalize());
-                let imp = push_dir * (self.settings.push_strength * dt);
-                world.apply_impulse_at(hit.body, imp, hit.point);
+                let bv = world.linear_velocity(hit.body).unwrap_or(Vec3::ZERO);
+                let rel_v = (vel - bv).dot(push_dir);
+                let max_imp = self.settings.push_strength.max(0.0) * dt;
+                // Transfer enough momentum to match walking speed without launching light debris.
+                let want_dv = (vel.dot(push_dir) + 0.25 - bv.dot(push_dir)).max(0.0);
+                let raw_imp = if rel_v > 0.0 { rel_v * (cm * bm / (cm + bm)) } else { 0.0 };
+                let imp_mag = raw_imp.max(want_dv * bm).min(max_imp);
+                if imp_mag > 0.0 {
+                    world.apply_impulse_at(hit.body, push_dir * imp_mag, hit.point);
+                }
+                if bm > cm * 0.5 && rel_v > 0.0 {
+                    let recoil = (imp_mag / cm).min(rel_v);
+                    vel -= push_dir * recoil;
+                }
+                body_is_light_dyn = bm < cm * 0.5 && hit.normal.y < min_up_cos;
             }
 
             if hit.normal.y >= min_up_cos {
@@ -252,13 +271,15 @@ impl CharacterController {
                 ground_b = hit.body;
             }
             rem = rem * (1.0 - move_t);
-            let vn = rem.dot(hit.normal);
-            if vn < 0.0 {
-                rem -= hit.normal * vn;
-            }
-            let v_dot = vel.dot(hit.normal);
-            if v_dot < 0.0 {
-                vel -= hit.normal * v_dot;
+            if !body_is_light_dyn {
+                let vn = rem.dot(hit.normal);
+                if vn < 0.0 {
+                    rem -= hit.normal * vn;
+                }
+                let v_dot = vel.dot(hit.normal);
+                if v_dot < 0.0 {
+                    vel -= hit.normal * v_dot;
+                }
             }
         }
 
@@ -301,9 +322,12 @@ impl CharacterController {
         self.result(stepped_up, in_water)
     }
 
-    fn depenetrate(&mut self, world: &World, shape: &Shape) {
+    fn depenetrate(&mut self, world: &mut World, shape: &Shape, dt: f32) {
         let mut overlaps = Vec::new();
         let mut manifolds = Vec::new();
+        let cm = self.settings.mass.max(1.0);
+        let max_self_push = (self.settings.radius * 0.6).max(0.05);
+        let mut pushed_self = 0.0f32;
         for _ in 0..4 {
             world.overlap_shape(shape, self.position, Quat::IDENTITY, &self.settings.filter, &mut overlaps);
             if overlaps.is_empty() {
@@ -313,19 +337,49 @@ impl CharacterController {
             for &bid in &overlaps {
                 let i = bid.index as usize;
                 let si = world.bodies.shape[i];
-                let Some(sb) = world.shape(si) else { continue };
+                let Some(sb) = world.shape(si).cloned() else { continue };
+                let is_dyn = world.bodies.kind[i] == BodyKind::Dynamic as u8;
+                let bm = if is_dyn { world.mass(bid).unwrap_or(1.0).max(0.05) } else { f32::INFINITY };
+                let bpos = world.bodies.pos(i);
+                let brot = world.bodies.rot(i);
                 manifolds.clear();
                 crate::collide::collide_shapes(
                     shape, self.position, Quat::IDENTITY,
-                    sb, world.bodies.pos(i), world.bodies.rot(i),
+                    &sb, bpos, brot,
                     0.0, &mut manifolds,
                 );
                 for m in &manifolds {
                     for cp in &m.points[..m.count] {
                         if cp.separation < 0.0 {
-                            // `m.normal` points from character A toward obstacle B, so push opposite.
-                            self.position += m.normal * (cp.separation - 0.002);
-                            moved = true;
+                            let depth = (-cp.separation + 0.002).min(0.5);
+                            if is_dyn && bm < cm * 0.8 {
+                                // Push light loose debris away instead of shooting the walker off.
+                                let frac = (cm / (cm + bm)).clamp(0.5, 0.95);
+                                let push_b = m.normal * (depth * frac);
+                                world.set_transform(bid, bpos + push_b, brot);
+                                let imp_mag = (depth * 4.0 * bm)
+                                    .min(self.settings.push_strength.max(0.0) * dt);
+                                if imp_mag > 0.0 {
+                                    world.apply_impulse_at(bid, m.normal * imp_mag, cp.point_b);
+                                }
+                                let rem_self = (depth * (1.0 - frac)).min(max_self_push - pushed_self);
+                                if rem_self > 0.0 && m.normal.y.abs() < 0.8 {
+                                    self.position -= m.normal * rem_self;
+                                    pushed_self += rem_self;
+                                }
+                                moved = true;
+                            } else if is_dyn {
+                                let step = depth.min(max_self_push - pushed_self);
+                                if step > 0.0 {
+                                    self.position -= m.normal * step;
+                                    pushed_self += step;
+                                    moved = true;
+                                }
+                            } else {
+                                // `m.normal` points from character A toward obstacle B, so push opposite.
+                                self.position += m.normal * (cp.separation - 0.002);
+                                moved = true;
+                            }
                         }
                     }
                 }
@@ -395,5 +449,40 @@ mod big_floor {
                 assert!((went - way).length() < 0.06, "half {half}, thick {thick}: went {went:?} instead of {way:?}");
             }
         }
+    }
+
+    #[test]
+    fn pushes_by_mass_and_strength_and_is_not_shot_away() {
+        let mut world = World::new(WorldSettings::default());
+        let pool = aero_jobs::Pool::new(1);
+        let floor = world.add_shape(Shape::Box { half: Vec3::new(30.0, 0.5, 30.0) });
+        world.add_body(BodyDesc::static_body(floor, Vec3::new(0.0, -0.5, 0.0))).unwrap();
+        let bx = world.add_shape(Shape::Box { half: Vec3::splat(0.4) });
+        let mut light_d = BodyDesc::dynamic(bx, Vec3::new(1.0, 0.4, 0.0));
+        light_d.mass_override = 8.0;
+        let light = world.add_body(light_d).unwrap();
+        let mut heavy_d = BodyDesc::dynamic(bx, Vec3::new(1.0, 0.4, 3.0));
+        heavy_d.mass_override = 1000.0;
+        let heavy = world.add_body(heavy_d).unwrap();
+        let s = CharacterSettings { mass: 75.0, push_strength: 650.0, ..CharacterSettings::default() };
+        let mut m_light = CharacterController::new(s, Vec3::new(0.0, 0.9, 0.0));
+        let mut m_heavy = CharacterController::new(s, Vec3::new(0.0, 0.9, 3.0));
+        for _ in 0..45 {
+            m_light.move_character(&mut world, Vec3::new(3.0, -0.5, 0.0), 1.0 / 60.0, None);
+            m_heavy.move_character(&mut world, Vec3::new(3.0, -0.5, 0.0), 1.0 / 60.0, None);
+            world.step(&pool, 1.0 / 60.0);
+        }
+        let lx = world.position(light).unwrap().x;
+        let hx = world.position(heavy).unwrap().x;
+        assert!(lx > hx + 0.3, "light crate should move farther than boulder: light={lx} heavy={hx}");
+        assert!(m_light.position.x > 0.5 && m_light.position.x < 5.0, "walker shot away: {:?}", m_light.position);
+        // Overlapping a flying light pebble must not launch the walker away.
+        let pebble_s = world.add_shape(Shape::Box { half: Vec3::splat(0.25) });
+        let mut pd = BodyDesc::dynamic(pebble_s, m_light.position);
+        pd.mass_override = 1.0;
+        let _peb = world.add_body(pd).unwrap();
+        let before = m_light.position;
+        m_light.move_character(&mut world, Vec3::ZERO, 1.0 / 60.0, None);
+        assert!((m_light.position - before).length() < 0.25, "pebble launched walker");
     }
 }

@@ -12,6 +12,7 @@ pub mod gltf;
 mod gltf_accessor;
 mod gltf_meta;
 pub mod import;
+mod meshopt;
 pub mod obj;
 pub mod path;
 pub mod process;
@@ -21,6 +22,8 @@ pub mod simplify;
 pub mod types;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_fuzz;
 #[cfg(test)]
 mod tests_import;
 

@@ -199,6 +199,78 @@ impl UiTree {
         }
     }
 
+    fn measure_node(
+        &self,
+        idx: usize,
+        font: &dyn FontProvider,
+        scale: f32,
+        avail_w: f32,
+        rtl: bool,
+    ) -> Vec2 {
+        let n = &self.nodes[idx];
+        let own = n.widget.measure(font, scale, avail_w, rtl);
+        if n.children.is_empty() || !matches!(n.widget, WidgetKind::Container) {
+            return own;
+        }
+        let spec = &n.layout;
+        let pad_x = (spec.padding.left + spec.padding.right) * scale;
+        let gap = spec.gap * scale;
+        let inner_w = match spec.width {
+            SizeVal::Px(p) => (p * scale - pad_x).max(0.0),
+            SizeVal::Percent(pct) => (avail_w * pct - pad_x).max(0.0),
+            _ => (avail_w - pad_x).max(0.0),
+        };
+        let mut w = 0.0f32;
+        let mut h = 0.0f32;
+        let mut count = 0usize;
+        for &cid in &n.children {
+            let cn = &self.nodes[cid.0 as usize];
+            if !cn.visible || cn.layout.absolute || cn.layout.anchor.is_some() {
+                continue;
+            }
+            let c_avail_w = match cn.layout.width {
+                SizeVal::Percent(pct) => (inner_w * pct).max(0.0),
+                _ => inner_w,
+            };
+            let cs = self.measure_node(cid.0 as usize, font, scale, c_avail_w, rtl || cn.layout.rtl);
+            let c_px = (cn.layout.padding.left + cn.layout.padding.right) * scale;
+            let c_py = (cn.layout.padding.top + cn.layout.padding.bottom) * scale;
+            let cw = match cn.layout.width {
+                SizeVal::Px(p) => p * scale,
+                SizeVal::Percent(pct) => (inner_w * pct).max(0.0),
+                _ => cs.x + c_px,
+            };
+            let ch = match cn.layout.height {
+                SizeVal::Px(p) => p * scale,
+                _ => cs.y + c_py,
+            };
+            match spec.mode {
+                LayoutMode::Row => {
+                    w += cw;
+                    h = h.max(ch);
+                }
+                LayoutMode::Column | LayoutMode::Wrap | LayoutMode::Grid(_) => {
+                    w = w.max(cw);
+                    h += ch;
+                }
+                LayoutMode::Stack => {
+                    w = w.max(cw);
+                    h = h.max(ch);
+                }
+            }
+            count += 1;
+        }
+        if count > 1 {
+            match spec.mode {
+                LayoutMode::Row => w += (count - 1) as f32 * gap.x,
+                LayoutMode::Column | LayoutMode::Wrap | LayoutMode::Grid(_) => h += (count - 1) as f32 * gap.y,
+                LayoutMode::Stack => {}
+            }
+        }
+        // `layout_node` adds pad again when resolving `Auto`, so return inner content only.
+        Vec2::new(w.max(own.x), h.max(own.y))
+    }
+
     /// Mark a node and all ancestors dirty so the next incremental layout pass updates them.
     pub fn mark_dirty(&mut self, id: NodeId) {
         let mut cur = Some(id);
@@ -283,7 +355,7 @@ impl UiTree {
             left: (if rtl { spec.padding.right } else { spec.padding.left }) * scale,
         };
         let gap = spec.gap * scale;
-        let intrinsic = self.nodes[idx].widget.measure(font, scale, avail.w - pad.left - pad.right, rtl);
+        let intrinsic = self.measure_node(idx, font, scale, (avail.w - pad.left - pad.right).max(0.0), rtl);
         let mut w = resolve_size(spec.width, avail.w, intrinsic.x + pad.left + pad.right, scale);
         let mut h = resolve_size(spec.height, avail.h, intrinsic.y + pad.top + pad.bottom, scale);
         w = w.clamp(spec.min_size.x * scale, spec.max_size.x * scale);
@@ -375,7 +447,8 @@ impl UiTree {
         for (i, &cid) in kids.iter().enumerate() {
             let n = &self.nodes[cid.0 as usize];
             let sz = if is_row { n.layout.width } else { n.layout.height };
-            let intr = n.widget.measure(font, scale, inner.w, rtl);
+            let intr = self.measure_node(cid.0 as usize, font, scale, inner.w, rtl);
+            let n = &self.nodes[cid.0 as usize];
             let pad_m = if is_row {
                 (n.layout.padding.left + n.layout.padding.right) * scale
             } else {
