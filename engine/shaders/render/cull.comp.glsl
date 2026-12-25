@@ -6,11 +6,14 @@ layout(local_size_x = 64) in;
 
 struct Drawn { uint instance; uint cluster; };
 layout(buffer_reference, scalar) buffer List {
-    uvec3 groups;   // for the indirect draw
+    uvec3 groups;   // for the indirect mesh draw
     uint count;
     // The same for clusters with holes. They fill the list from its end.
     uvec3 holed_groups;
     uint holed;
+    // Indirect vertex draw commands (fallback when mesh shaders are absent).
+    uvec4 draw;
+    uvec4 holed_draw;
     Drawn at[];
 };
 layout(buffer_reference, scalar) buffer Later {
@@ -133,6 +136,7 @@ void main() {
             push.list.at[f.most_clusters - 1 - i].instance = instance_number;
             push.list.at[f.most_clusters - 1 - i].cluster = cluster_number;
             atomicMax(push.list.holed_groups.y, i / 256 + 1);
+            atomicMax(push.list.holed_draw.y, i + 1);
         }
         return;
     }
@@ -141,5 +145,6 @@ void main() {
         push.list.at[i].instance = instance_number;
         push.list.at[i].cluster = cluster_number;
         atomicMax(push.list.groups.y, i / 256 + 1);
+        atomicMax(push.list.draw.y, i + 1);
     }
 }
