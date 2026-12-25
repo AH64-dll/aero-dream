@@ -1,0 +1,41 @@
+{
+  "status": "pass",
+  "origin": "separately executed authored standalone game",
+  "mode": "prescribed ordinary actions, not fresh-agent discovery",
+  "actual_executable_sha256": "027a6bae4159ea6b47d326c4aa9961421299e16daa34f978a21a08f62ffcbb9d",
+  "normal": {
+    "area": "broken-sky",
+    "boss_hp": 0,
+    "verses": 3,
+    "openings": 3,
+    "hits": 8,
+    "memories": 6,
+    "valves": 3,
+    "stamps": 1,
+    "victory": true
+  },
+  "skip_toy_3": {
+    "area": "lullaby",
+    "boss_hp": 30,
+    "verses": 1,
+    "openings": 0,
+    "hits": 0,
+    "memories": 6,
+    "valves": 3,
+    "stamps": 0,
+    "victory": false
+  },
+  "no_attack": {
+    "area": "lullaby",
+    "boss_hp": 30,
+    "verses": 1,
+    "openings": 1,
+    "hits": 0,
+    "memories": 6,
+    "valves": 3,
+    "stamps": 0,
+    "victory": false
+  },
+  "privileged_opcode_refused": 2,
+  "scope_limit": "events establish ordered attack/engine hit/HP. Independent collision pose telemetry and perceptual/art/hardware quality are separate, unmeasured."
+}

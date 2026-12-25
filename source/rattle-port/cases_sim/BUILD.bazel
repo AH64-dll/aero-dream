@@ -1,0 +1,4 @@
+load("@rattle//bazel:rules.bzl","rattle_library")
+package(default_visibility=["//visibility:public"])
+# Inactive existing cases; not a dependency of player or desktop launchers.
+rattle_library(name="cases_sim",deps=["//simulation","//resources","//content","//wire","@rattle//library/std"])

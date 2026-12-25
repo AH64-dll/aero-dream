@@ -1,0 +1,5 @@
+load("@rattle//bazel:rules.bzl", "rattle_library","rattle_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+cc_library(name="interruption_only",srcs=["src/interrupt.c"])
+rattle_library(name="storage_cases",deps=["@rattle//library/std","//progress","//composition","//simulation","//wire","//storage"],cc_deps=[":interruption_only"])
+rattle_binary(name="storage_case_runner",deps=["@rattle//library/std",":storage_cases","//composition"],cc_deps=[":interruption_only","//:crypto"],proved=False)

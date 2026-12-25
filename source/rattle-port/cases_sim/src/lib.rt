@@ -1,0 +1,14 @@
+#![dialect(Rust)]
+// Inactive source translations of pre-existing cases only.
+pub mod rhythm_fixture;pub mod rhythm;pub mod legacy_save;pub mod adventure;pub mod authority_review;pub mod content_peer;pub mod k3;
+use simulation::adventure::*;
+pub struct Base<'a>{pub assets:CampaignAssets,pub root:&'a resources::Root,pub route:Vec<AdventureInput>}
+impl<'a> Base<'a>{
+ pub fn new(root:&'a resources::Root)->Self{let assets=CampaignAssets::load(root).unwrap();let route=parse_adventure_input(std::str::from_utf8(root.view("fixtures/gameplay/adventure/scripted-normal.csv").unwrap()).unwrap()).unwrap();Self{assets,root,route}}
+ pub fn game(&self)->Adventure{Adventure::new(&self.assets)}
+ pub fn at(&self,t:usize)->Adventure{let mut a=self.game();replay_adventure(&mut a,&self.route[..t]).unwrap();a}
+ pub fn reload(&self,a:&Adventure)->Adventure{Adventure::restore(&self.assets,&a.checkpoint().unwrap()).unwrap()}
+}
+pub fn run(a:&mut Adventure,i:AdventureInput,n:usize)->Vec<AdventureEvent>{let mut out=Vec::new();for _ in 0..n{out.extend(a.step(i).unwrap())}out}
+pub fn hits(e:&[AdventureEvent],k:&str)->usize{e.iter().filter(|v|v.kind==k).count()}
+

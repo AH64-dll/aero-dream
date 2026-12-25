@@ -1,0 +1,13 @@
+// Existing case confined to the inactive evaluator. Never enables capture in direct-present mode.
+use presentation::*;use renderer::{OfflineRenderer,gl};use resources::Root;
+pub fn desktop_pixels_match_reference(root:&Root){
+ for(w,h)in[(320u32,180u32),(800,450),(1920,1080)]{let mut g=OfflineRenderer::desktop(w,h,false,root).unwrap();
+ let mut s=SceneView{tag:example_tag(),camera:PlayerCamera::new([0.,1.,0.],[0.,0.8,-1.],68.),sky:[0.2,0.4,0.6],
+  shapes:vec![Shape::cube("solid",[0.,1.,-3.],[1.;3],[203,110,94],Material::Matte)],prompt:Some("A long prompt | F use | Enter retry | Look around and follow the light".into())};
+ for i in 0..5{g.hud_style=HudStyle{scale:if i==2{4}else{0},contrast:i==2};let n=(i<4).then_some((HeartPhase::Open,i>=1));if i==3{s.prompt=None;}
+  let mut intended=g.render_area(&s,"lullaby",false).unwrap();if let Some((p,hit))=n{combat_panel(&mut intended,p,hit);}
+  g.draw_desktop(&s,"lullaby",false,n).unwrap();assert_eq!(g.last_timing().readback_micros,0);
+  let mut actual=vec![[0u8;4];(w*h)as usize];unsafe{gl::glReadPixels(0,0,w as i32,h as i32,gl::RGBA,0x1401,actual.as_mut_ptr().cast());assert_eq!(gl::glGetError(),0);}
+  assert_eq!(actual.len(),intended.pixels.len());let mut bad=0;for y in 0..h{for x in 0..w{let a=actual[((h-1-y)*w+x)as usize];let b=intended.pixels[(y*w+x)as usize];if (0..3).any(|k|a[k].abs_diff(b[k])>1){bad+=1}}}
+  assert_eq!(bad,0,"{w}x{h} case {i}");}println!("{} {w}x{h} HUD parity",g.driver);}
+}

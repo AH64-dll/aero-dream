@@ -1,0 +1,2 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+rattle_binary(name="camera_gate", deps=["@rattle//library/std","//verification"], cc_deps=[], proved=False, visibility=["//visibility:public"])

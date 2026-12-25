@@ -1,0 +1,18 @@
+#![dialect(Rust)]
+use content::{art::original_art,cells::{CellCache,Unload}};
+fn main()->Result<(),String>{
+    let arg=match std::env::args_os().nth(1){
+        Some(path)=>std::path::PathBuf::from(path),
+        None=>std::fs::read_link("/proc/self/exe").map_err(|e|e.to_string())?
+            .parent().ok_or("missing executable directory")?.join("resources/fixtures/content/src/sceneart"),
+    };let boot=composition::Boot::open(true)?;let a=original_art(&boot.root)?;
+    let query=|p:[f32;3]|a.valley.cells.iter().filter(|c|(0..3).all(|i|(p[i]-c.center[i]).abs()<=c.half[i])).max_by_key(|c|c.priority).map(|c|c.id.as_str());
+    let dock=query([0.,1.,0.]).ok_or("dock absent")?;let garden=query([3.,-0.65,-13.]).ok_or("pool absent")?;
+    if query([0.,0.,-8.])!=Some(dock)||query([100.,0.,0.]).is_some(){return Err("cell lookup changed".into())}let mut c=CellCache::from_art(&arg,&a,8000)?;
+    let d=c.acquire(dock)?;let d2=c.acquire(dock)?;if c.unload(dock)!=Unload::Deferred(2)||c.acquire(dock).is_ok(){return Err("live lease".into())}
+    let g=c.acquire(garden)?;if d.generation==g.generation||c.telemetry().resident_bytes!=d.bytes+g.bytes{return Err("resident bytes".into())}
+    let old=d.generation;let h=digest::sha256(d.files.get("signal-lamp.glb").ok_or("lamp")?).map_err(|_|"digest backend")?;
+    drop(d);c.collect();if c.unload(dock)!=Unload::Deferred(1){return Err("remaining lease".into())}drop(d2);c.collect();if c.telemetry().resident_bytes!=g.bytes{return Err("reclaim".into())}
+    let new=c.acquire(dock)?;if new.generation<=old||digest::sha256(new.files.get("signal-lamp.glb").ok_or("lamp")?).map_err(|_|"digest backend")?!=h{return Err("new generation".into())}
+    println!("originals only; no claim that a GPU streamed these bytes; dock={} garden={} dock_generation={} reloaded_generation={} limit=8000; {:?}",new.bytes,g.bytes,old,new.generation,c.telemetry());Ok(())
+}

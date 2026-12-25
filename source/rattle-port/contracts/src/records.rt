@@ -1,0 +1,17 @@
+use super::*;
+fn field<'a>(j:&'a Value,k:&str)->Result<&'a Value,ErrorCode>{j.required(k).map_err(|_|ErrorCode::InvalidSchema)}
+fn t(j:&Value,k:&str)->Result<String,ErrorCode>{Ok(txt(j,k)?.to_owned())}
+fn u(j:&Value,k:&str)->Result<u64,ErrorCode>{field(j,k)?.u64().map_err(|_|ErrorCode::InvalidSchema)}
+fn st(s:&str)->Value{Value::Text(s.to_owned())}fn nm(n:u64)->Value{Value::Number(n.to_string())}
+// serde structs without deny_unknown_fields ignore unknown names; duplicate known fields still fail.
+impl AssetId{pub fn to_value(&self)->Value{st(self.as_str())}pub fn from_value(v:&Value)->Result<Self,ErrorCode>{Self::parse(v.text().map_err(|_|ErrorCode::InvalidSchema)?)}}
+impl Handle{pub fn to_value(self)->Value{Value::Object(vec![("slot".into(),nm(self.slot as u64)),("generation".into(),nm(self.generation as u64))])}
+ pub fn from_value(v:&Value)->Result<Self,ErrorCode>{let alt=wire::positional_record(v,&["slot","generation"]).map_err(|_|ErrorCode::InvalidSchema)?;let v=alt.as_ref().unwrap_or(v);Ok(Self{slot:num(v,"slot")?,generation:num(v,"generation")?})}}
+impl Mode{pub fn to_value(self)->Value{st(self.wire())}pub fn from_value(v:&Value)->Result<Self,ErrorCode>{Self::from_wire(wire::unit_variant(v).map_err(|_|ErrorCode::InvalidSchema)?) }}
+impl ErrorCode{pub fn to_value(self)->Value{st(self.wire())}pub fn from_value(v:&Value)->Result<Self,ErrorCode>{Self::from_wire(wire::unit_variant(v).map_err(|_|ErrorCode::InvalidSchema)?) }}
+impl Transaction{pub fn to_value(&self)->Value{Value::Object(vec![("request".into(),st(&self.request)),("session".into(),st(&self.session)),("base".into(),nm(self.base)),("revision".into(),nm(self.revision))])}
+ pub fn from_value(v:&Value)->Result<Self,ErrorCode>{let alt=wire::positional_record(v,&["request","session","base","revision"]).map_err(|_|ErrorCode::InvalidSchema)?;let v=alt.as_ref().unwrap_or(v);Ok(Self{request:t(v,"request")?,session:t(v,"session")?,base:u(v,"base")?,revision:u(v,"revision")?})}}
+impl ErrorReceipt{pub fn to_value(&self)->Value{Value::Object(vec![("code".into(),st(self.code.wire())),("source".into(),st(&self.source)),("field".into(),st(&self.field)),("expected".into(),st(&self.expected)),("received".into(),st(&self.received)),("retained".into(),nm(self.retained)),("next_action".into(),st(&self.next_action))])}
+ pub fn from_value(v:&Value)->Result<Self,ErrorCode>{let alt=wire::positional_record(v,&["code","source","field","expected","received","retained","next_action"]).map_err(|_|ErrorCode::InvalidSchema)?;let v=alt.as_ref().unwrap_or(v);Ok(Self{code:ErrorCode::from_value(field(v,"code")?)?,source:t(v,"source")?,field:t(v,"field")?,expected:t(v,"expected")?,received:t(v,"received")?,retained:u(v,"retained")?,next_action:t(v,"next_action")?})}}
+impl Capability{pub fn to_value(&self)->Value{Value::Object(vec![("id".into(),self.id.to_value()),("version".into(),nm(self.version as u64))])}
+ pub fn from_value(v:&Value)->Result<Self,ErrorCode>{let alt=wire::positional_record(v,&["id","version"]).map_err(|_|ErrorCode::InvalidSchema)?;let v=alt.as_ref().unwrap_or(v);Ok(Self{id:AssetId::from_value(field(v,"id")?)?,version:num(v,"version")?})}}

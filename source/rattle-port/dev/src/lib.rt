@@ -1,0 +1,143 @@
+#![dialect(Rust)]
+// Closed local fixture protocol; no filesystem, live host, reflection or evaluator handles.
+pub mod live;
+use std::collections::BTreeMap;
+pub const WIRE_VERSION:u16=1;
+pub const MAX_KEYS:usize=256;
+pub const MAX_PAGE:u8=4;
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum Role {Player,Author,Evaluator}
+#[derive(Debug,Clone,Copy,PartialEq,Eq,PartialOrd,Ord)]
+pub enum Action {Forward,Back,Left,Right,TurnLeft,TurnRight,Jump,Use,Attack}
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub enum Op {Discover{topic:String,cursor:u16,limit:u8},Inspect(String),Observe,Input{action:Action,down:bool},
+    Stage{base:u64,edits:Vec<(String,i32)>},Apply{base:u64,tx:u64},Capture{revision:u64},Test,Compare,
+    Rollback{base:u64,tx:u64},Promote{base:u64,tx:u64},Audit}
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct Envelope {pub protocol:u16,pub session:u64,pub id:u64,pub claimed:Option<Role>,pub op:Op}
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct Page {pub entries:Vec<&'static str>,pub next:Option<u16>}
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub enum Reply{Page(Page),Intent,Value{field:String,value:i32,revision:u64},Staged(u64),Applied(u64),RolledBack(u64),
+    Comparison(Vec<(String,i32)>),NotAssessed(&'static str),Audit(u64)}
+pub type Result<T>=std::result::Result<T,&'static str>;
+const KEYS:[&str;2]=["lobby.fog/density","ren.combo.a/start"];
+const TOPICS:[&str;2]=["fog","sword"];
+const MAX:[i32;2]=[1000,240];
+fn key_idx(key:&str)->Option<usize>{if key==KEYS[0]{Some(0)}else if key==KEYS[1]{Some(1)}else{None}}
+#[derive(Debug,Clone)]
+struct Txn{owner:u64,base:u64,before:[i32;2],patch:[Option<i32>;2]}
+#[derive(Debug,Clone)]
+pub struct Sandbox{pub revision:u64,next:u64,active:Option<u64>,values:[i32;2],txs:BTreeMap<u64,Txn>}
+impl Default for Sandbox {
+    fn default()->Self{Self{revision:1,next:1,active:None,values:[40,5],txs:BTreeMap::new()}}
+}
+#[derive(Debug,Clone)]
+pub struct Session{id:u64,role:Role,cache:BTreeMap<u64,(Envelope,Result<Reply>)>,held:Vec<Action>,focused:bool,live:bool}
+impl Session{
+    pub fn attach(id:u64,role:Role)->Self{Self{id,role,cache:BTreeMap::new(),held:Vec::new(),focused:true,live:true}}
+    pub fn focused(&mut self,yes:bool){self.focused=yes;if !yes {self.held.clear();}}
+    pub fn disconnect(&mut self){self.focused(false);self.live=false;}
+    pub fn role(&self)->Role{self.role}
+    pub fn held(&self)->impl Iterator<Item=&Action>{self.held.iter()}
+    pub fn handle(&mut self,w:&mut Sandbox,m:Envelope)->Result<Reply>{
+        if !self.live{return Err("disconnected");}
+        if m.protocol!=WIRE_VERSION{return Err("unsupported-version");}
+        if m.session!=self.id{return Err("wrong-session");}
+        if matches!(m.claimed,Some(claim) if claim!=self.role){return Err("forbidden");}
+        let permit=match self.role{
+            Role::Player=>matches!(&m.op,Op::Discover{..}|Op::Observe|Op::Input{..}),
+            Role::Author=>!matches!(&m.op,Op::Observe|Op::Input{..}|Op::Audit),
+            Role::Evaluator=>matches!(&m.op,Op::Discover{..}|Op::Audit)
+        };
+        if !permit{return Err("forbidden");}
+        if let Some((previous,answer))=self.cache.get(&m.id){
+            return if previous==&m{answer.clone()}else{Err("idempotency-conflict")};
+        }
+        if self.cache.len()>=MAX_KEYS{return Err("session-full");}
+        let answer=self.dispatch(w,&m.op);
+        self.cache.insert(m.id,(m,answer.clone()));answer
+    }
+    fn discover(&self,topic:&str,cursor:u16,limit:u8)->Result<Reply>{
+        if topic.len()>40||limit==0||limit>MAX_PAGE{return Err("bad-page");}
+        let verbs:&[&'static str]=match self.role{
+            Role::Player=>&["action","discover","observe"],
+            Role::Evaluator=>&["audit","discover"],
+            Role::Author=>&["apply","capture","compare","discover","inspect","promote","rollback","stage","test"]
+        };
+        let mut filtered=Vec::new();
+        if self.role==Role::Author && !topic.is_empty(){
+            for i in 0..2{if TOPICS[i]==topic{filtered.push(KEYS[i]);}}
+        }else{
+            for &verb in verbs{if topic.is_empty()||topic==verb{filtered.push(verb);}}
+        }
+        let start=usize::from(cursor);let end=start+usize::from(limit);
+        let mut entries=Vec::new();for item in filtered.iter().skip(start).take(usize::from(limit)){entries.push(*item);}
+        Ok(Reply::Page(Page{entries,next:if end<filtered.len(){Some(end as u16)}else{None}}))
+    }
+    fn dispatch(&mut self,w:&mut Sandbox,op:&Op)->Result<Reply>{
+        match op{
+            Op::Discover{topic,cursor,limit}=>self.discover(topic,*cursor,*limit),
+            Op::Input{action,down}=>{
+                if !self.focused{return Err("focus-lost");}
+                if *down {if !self.held.contains(action){self.held.push(*action);self.held.sort();}}
+                else{self.held.retain(|x|x!=action);}
+                Ok(Reply::Intent)
+            }
+            Op::Observe=>Ok(Reply::NotAssessed("fixture-no-camera")),
+            Op::Audit=>Ok(Reply::Audit(w.revision)),
+            Op::Inspect(key)=>{
+                let i=key_idx(key).ok_or("missing-field")?;
+                Ok(Reply::Value{field:key.clone(),value:w.values[i],revision:w.revision})
+            }
+            Op::Stage{base,edits}=>{
+                if *base!=w.revision{return Err("stale-base");}
+                if edits.is_empty()||edits.len()>2{return Err("bad-edit-list");}
+                if w.txs.len()>=8{return Err("stage-limit");}
+                let mut patch=[None;2];
+                for (key,val) in edits {
+                    let i=key_idx(key).ok_or("bad-edit-key")?;
+                    if patch[i].is_some(){return Err("bad-edit-key");}
+                    if *val<0||*val>MAX[i]{return Err("out-of-range");}patch[i]=Some(*val);
+                }
+                let id=w.next;let next=id.checked_add(1).ok_or("counter-limit")?;
+                w.txs.insert(id,Txn{owner:self.id,base:*base,before:w.values,patch});w.next=next;Ok(Reply::Staged(id))
+            }
+            Op::Apply{base,tx}=>{
+                if *base!=w.revision{return Err("stale-base");}
+                let item=w.txs.get(tx).filter(|t|t.owner==self.id).ok_or("unknown-transaction")?;
+                if item.base!=*base{return Err("stale-transaction");}
+                if w.active.is_some(){return Err("candidate-active");}
+                let revision=w.revision.checked_add(1).ok_or("counter-limit")?;
+                for i in 0..2{if let Some(v)=item.patch[i]{w.values[i]=v;}}
+                w.revision=revision;w.active=Some(*tx);Ok(Reply::Applied(revision))
+            }
+            Op::Capture{revision}=>if *revision==w.revision{Ok(Reply::NotAssessed("fixture-no-camera"))}else{Err("stale-capture")},
+            Op::Test=>Ok(Reply::NotAssessed("no-oracle-or-runtime")),
+            Op::Compare=>{
+                let t=w.active.and_then(|id|w.txs.get(&id)).filter(|t|t.owner==self.id).ok_or("not-active")?;
+                let mut rows=Vec::new();for i in 0..2{if let Some(v)=t.patch[i]{rows.push((KEYS[i].into(),v));}}
+                Ok(Reply::Comparison(rows))
+            }
+            Op::Rollback{base,tx}|Op::Promote{base,tx}=>{
+                if *base!=w.revision{return Err("stale-base");}
+                let t=w.txs.get(tx).filter(|t|t.owner==self.id && w.active==Some(*tx)).ok_or("not-active")?;
+                if matches!(op,Op::Promote{..}){return Err("proof-required");}
+                let revision=w.revision.checked_add(1).ok_or("counter-limit")?;
+                w.values=t.before;w.revision=revision;w.active=None;w.txs.clear();Ok(Reply::RolledBack(revision))
+            }
+        }
+    }
+}
+pub fn g0_probe()->std::result::Result<(),String>{
+    contracts::decode_reference(contracts::REFERENCE_V1).map_err(|e|format!("{e:?}"))?;
+    if contracts::decode_reference(contracts::REFERENCE_BAD_VERSION).is_ok(){return Err("accepted invalid K1 contract".into());}
+    let mut session=Session::attach(1,Role::Player);let mut world=Sandbox::default();
+    let mut request=Envelope{protocol:1,session:1,id:1,claimed:None,op:Op::Input{action:Action::Forward,down:true}};
+    if session.handle(&mut world,request.clone())!=Ok(Reply::Intent)||session.handle(&mut world,request.clone())!=Ok(Reply::Intent){
+        return Err("duplicate action".into());
+    }
+    request.claimed=Some(Role::Author);
+    if session.handle(&mut world,request)!=Err("forbidden"){return Err("role escalation".into());}
+    session.disconnect();if session.held().count()!=0{return Err("held after disconnect".into());}Ok(())
+}

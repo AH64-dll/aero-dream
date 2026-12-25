@@ -1,0 +1,27 @@
+#![dialect(Rust)]
+use content::{Manifest,MAX_BYTES,cooker};
+use std::{collections::BTreeMap,path::Path};
+fn read(path:&str)->Result<Manifest,String>{
+    if std::fs::metadata(path).map_err(|e|e.to_string())?.len()>MAX_BYTES as u64{return Err("source too large".into())}
+    let b=storage::read_capped(Path::new(path),MAX_BYTES as u64)?;
+    Manifest::parse(std::str::from_utf8(&b).map_err(|e|e.to_string())?).map_err(|e|e.to_string())
+}
+fn value(s:&str)->wire::Value{wire::Value::Text(s.to_owned())}
+fn audit(path:&str)->Result<String,String>{use wire::Value::{Number,Object,List};
+    let m=read(path)?;let mut licenses:BTreeMap<String,usize>=BTreeMap::new();let mut rows=Vec::new();for r in m.records(){
+        if r.credit.trim().is_empty()||r.credit.chars().any(|c|c.is_control())||r.source.trim().is_empty()||r.source.chars().any(|c|c.is_control()){return Err(format!("invalid metadata on record '{}' (line {}): credit and source must be non-empty printable text",r.id,r.line))}
+        *licenses.entry(r.license.clone()).or_default()+=1;
+        rows.push(Object(vec![("id".into(),value(&r.id)),("kind".into(),value(r.kind.name())),("license".into(),value(&r.license)),("credit".into(),value(&r.credit)),("source".into(),value(&r.source)),("line".into(),Number(r.line.to_string())),("reload".into(),value(r.kind.reload_class())),("deps".into(),List(r.deps.iter().map(|x|value(x)).collect()))]));
+    }let h=content::k2::checked_digest(m.encode().as_bytes()).map_err(|e|e.to_string())?;
+    let j=Object(vec![("status".into(),value("ok")),("manifest_digest".into(),value(&h)),("total_records".into(),Number(rows.len().to_string())),("license_counts".into(),Object(licenses.into_iter().map(|(k,v)|(k,Number(v.to_string()))).collect())),("records".into(),List(rows))]);
+    String::from_utf8(wire::encode(&j,usize::MAX).map_err(|_|"cannot encode audit")?).map_err(|e|e.to_string())
+}
+fn run(args:&[String])->Result<(),String>{match args{
+    [cmd,src] if cmd=="audit"=>{println!("{}",audit(src)?)}
+    [cmd,src,root] if cmd=="cook"=>{let s=cooker::cook(&read(src)?,Path::new(root),|_|false).map_err(|e|e.to_string())?;println!("digest={} hits={} written={} repaired={} payload_write_bytes={} existing_checked_bytes={}",s.digest,s.hits,s.written.len(),s.repaired.len(),s.bytes_written,s.bytes_read);for id in s.written{println!("wrote\t{id}")}}
+    [cmd,root,key] if cmd=="verify"=>{let(m,s)=cooker::load_with_stats(Path::new(root),key).map_err(|e|e.to_string())?;println!("verified={key} records={} objects={} index_bytes={} object_bytes={}",m.records().count(),s.objects,s.index_bytes,s.object_bytes)}
+    [cmd,root,dest,keys @ ..] if cmd=="export"&&!keys.is_empty()=>{cooker::export(Path::new(root),keys,Path::new(dest)).map_err(|e|e.to_string())?;println!("exported_indexes={} destination={dest}",keys.len())}
+    [cmd,src,id] if cmd=="inspect"=>{let m=read(src)?;let r=m.get(id).ok_or_else(||format!("unknown ID: {id}"))?;println!("id={} kind={} source={}:{} license={} reload={}",r.id,r.kind.name(),r.source,r.line,r.license,r.kind.reload_class());for(k,v)in &r.fields{println!("{k}={v}")}}
+    _=>return Err("Usage: aero-cook audit SOURCE | cook SOURCE CACHE | verify CACHE FULL_SHA256 | inspect SOURCE ID | export CACHE NEW_DEST DIGEST [DIGEST...]".into()),
+}Ok(())}
+fn main(){if let Err(e)=run(&std::env::args().skip(1).collect::<Vec<_>>()){eprintln!("aero-cook: {e}");std::process::exit(2)}}

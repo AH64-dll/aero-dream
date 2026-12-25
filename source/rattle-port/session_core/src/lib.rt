@@ -1,0 +1,3 @@
+#![dialect(Rust)]
+pub mod pretty;pub mod envelope;pub mod rehearsal;
+pub struct SessionContext<'a>{pub assets:&'a simulation::adventure::CampaignAssets,pub resources:&'a resources::Root,pub authority:&'a str,pub build:&'a str,pub session:&'a str,pub shader:&'a str,pub layout:&'a str}

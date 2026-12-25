@@ -1,0 +1,2 @@
+load("@rattle//bazel:rules.bzl","rattle_binary")
+rattle_binary(name="cell_residency",deps=["@rattle//library/std","//content","//composition","//digest"],cc_deps=[],proved=False)

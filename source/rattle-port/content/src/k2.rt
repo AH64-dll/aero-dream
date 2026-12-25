@@ -1,0 +1,37 @@
+#![dialect(Rust)]
+use super::{Manifest,Problem,problem,Kind};
+use std::collections::BTreeMap;
+pub use digest::sha256;
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct Object{pub id:String,pub digest:String,pub bytes:Vec<u8>}
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct CookPlan{pub content_digest:String,pub objects:BTreeMap<String,Object>}
+pub fn checked_digest(data:&[u8])->Result<String,Problem>{digest::sha256(data).map_err(|_|problem("digest-unavailable",0,"","artifact","SHA-256 provider unavailable"))}
+impl CookPlan{
+    pub fn from_manifest(m:&Manifest)->Result<Self,Problem>{
+        let mut objects:BTreeMap<String,Object>=BTreeMap::new();
+        for id in m.order()?{let r=m.get(&id).ok_or_else(||problem("unknown-id",0,&id,"id","not in manifest"))?;
+            let mut bytes=b"aero-k2-object-v1\n".to_vec();bytes.extend_from_slice(r.encode().as_bytes());bytes.push(10);
+            for dep in &r.deps{let o=objects.get(dep).ok_or_else(||r.err("missing-dependency","deps",dep))?;
+                bytes.extend_from_slice(dep.as_bytes());bytes.push(9);bytes.extend_from_slice(o.digest.as_bytes());bytes.push(10);}
+            let digest=checked_digest(&bytes)?;objects.insert(id.clone(),Object{id,bytes,digest});}
+        let mut bundle=b"aero-k2-manifest-v1\n".to_vec();for(id,o)in &objects{bundle.extend_from_slice(id.as_bytes());bundle.push(9);bundle.extend_from_slice(o.digest.as_bytes());bundle.push(10)}
+        Ok(Self{content_digest:checked_digest(&bundle)?,objects})
+    }
+    pub fn verify(&self,m:&Manifest)->Result<(),Problem>{if *self!=Self::from_manifest(m)?{return Err(problem("invalid-artifact",0,"","artifact","scheme, index or payload differs from validated source"))}Ok(())}
+}
+#[derive(Debug,Clone,PartialEq)]
+pub struct BoxGeometry{pub id:String,pub transform_id:String,pub center:[f32;3],pub half:[f32;3],pub rotation_xyzw:[f32;4]}
+impl BoxGeometry{pub fn full_size(&self)->[f32;3]{[self.half[0]*2.0,self.half[1]*2.0,self.half[2]*2.0]}}
+#[derive(Debug,Clone,PartialEq)]
+pub struct Surface{pub id:String,pub albedo_linear:[f32;3],pub albedo_srgb:[u8;3],pub roughness:f32}
+impl Manifest{
+    pub fn box_geometry(&self,id:&str)->Result<BoxGeometry,Problem>{
+        let b=self.get(id).ok_or_else(||problem("unknown-id",0,id,"id","not in manifest"))?;if !matches!(b.kind,Kind::Collider|Kind::Prop){return Err(b.err("not-a-box","kind","expected prop or collider"))}
+        let t=self.reference(b,"transform",Kind::Transform)?;Ok(BoxGeometry{id:id.into(),transform_id:t.id.clone(),center:t.vector("position")?,half:b.vector("half")?,rotation_xyzw:t.vector("rotation")?})
+    }
+    pub fn surface(&self,id:&str)->Result<Surface,Problem>{let m=self.get(id).ok_or_else(||problem("unknown-id",0,id,"id","not in manifest"))?;
+        if m.kind!=Kind::Material{return Err(m.err("not-a-material","kind","expected material"))}
+        let rgb=m.vector::<3>("albedo")?;let mut out=[0u8;3];for i in 0..3{let x=rgb[i];let s=if x<=0.0031308{12.92*x}else{1.055*x.powf(1.0/2.4)-0.055};out[i]=(255.0*s).round() as u8}
+        Ok(Surface{id:id.into(),albedo_linear:rgb,albedo_srgb:out,roughness:m.float("roughness")?})}
+}

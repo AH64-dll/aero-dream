@@ -1,0 +1,44 @@
+#![dialect(Rust)]
+use std::{fs,path::Path,collections::BTreeSet};
+use composition::Boot;use content::scene_profile::Profile;use renderer::OfflineRenderer;use presentation::{Capture,SceneView,FrameTag};use simulation::adventure::{Adventure,AdventureInput};use visual_art::{R,req,inputs,route,copy_state,image};use session::scene::{SceneInputs,scene_options};
+const W:u32=1920;const H:u32=1080;
+fn dot(a:[f32;3],b:[f32;3])->f32{(0..3).map(|i|a[i]*b[i]).sum()}
+fn norm(a:[f32;3])->[f32;3]{let d=dot(a,a).sqrt();a.map(|x|x/d)}
+fn cross(a:[f32;3],b:[f32;3])->[f32;3]{[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]}
+fn sub(a:[f32;3],b:[f32;3])->[f32;3]{[a[0]-b[0],a[1]-b[1],a[2]-b[2]]}
+fn projected(v:&SceneView,p:[f32;3])->R<(u32,u32)>{
+ let cam=&v.camera;let f=norm(sub(cam.target,cam.eye));let right=norm(cross(f,[0.,1.,0.]));let up=cross(right,f);let delta=sub(p,cam.eye);let z=dot(delta,f);req(z>0.,"diagnostic point behind camera")?;
+ let k=H as f32/(2.*(cam.fov_deg.to_radians()/2.).tan());Ok((((W as f32*0.5+k*dot(delta,right)/z)as u32).clamp(16,W-17),((H as f32*0.5-k*dot(delta,up)/z)as u32).clamp(16,H-17)))
+}
+fn lin(c:u8)->f64{let x=c as f64/255.;if x<=0.04045{x/12.92}else{((x+0.055)/1.055).powf(2.4)}}
+fn mae(a:&Capture,ta:&FrameTag,b:&Capture,tb:&FrameTag,rect:(u32,u32,u32,u32))->R<f64>{
+ let(x,y,w,h)=rect;let aa=a.crop(ta,x,y,w,h)?;let bb=b.crop(tb,x,y,w,h)?;let mut sum=0.;for(pa,pb)in aa.iter().zip(&bb){for c in 0..3{sum+=(lin(pa[c])-lin(pb[c])).abs()}}Ok(sum/(3*w*h)as f64)
+}
+fn ids(v:&SceneView)->BTreeSet<String>{v.shapes.iter().map(|sh|sh.id.clone()).collect()}
+fn hash(b:&[u8])->R<String>{digest::sha256(b).map_err(|_|"unavailable digest".into())}
+fn compare(k:&str,g:&mut OfflineRenderer,state:&Adventure,base:&Profile,edit:&Profile,p:[f32;3],dest:&Path,changed_expected:bool,ctx:&mut SceneInputs)->R<()>{
+ let checkpoint=state.checkpoint()?;let a=scene_options(state,base,false,ctx)?;let b=scene_options(state,edit,false,ctx)?;req(a.camera.eye==b.camera.eye&&a.camera.target==b.camera.target&&a.camera.fov_deg==b.camera.fov_deg&&a.tag.tick==b.tag.tick&&a.tag.shader==b.tag.shader&&a.tag.content!=b.tag.content,"held scene control changed")?;
+ let(x,y)=projected(&a,p)?;let roi=(x-12,y-8,24,16);let guard=(40,40,48,48);let area=state.view().area;
+ println!("FIXED {k}: camera={:?}->{:?} fov={} tick={} roi={roi:?} guard={guard:?}",a.camera.eye,a.camera.target,a.camera.fov_deg,a.tag.tick);
+ let cap=g.render_area(&a,&area,false)?;let mut noise=0.0f64;for _ in 0..30{let null=g.render_area(&a,&area,false)?;noise=noise.max(mae(&cap,&a.tag,&null,&a.tag,roi)?).max(mae(&cap,&a.tag,&null,&a.tag,guard)?)}
+ let out=g.render_area(&b,&area,false)?;let changed=visual_art::diff(&cap,&out)?;let main=mae(&cap,&a.tag,&out,&b.tag,roi)?;let protected=mae(&cap,&a.tag,&out,&b.tag,guard)?;let threshold=(3./255.0f64).max(noise+1./255.);
+ let ia=ids(&a);let ib=ids(&b);let added:Vec<String>=ib.difference(&ia).cloned().collect();let removed:Vec<String>=ia.difference(&ib).cloned().collect();let mut wrong=b.tag.clone();wrong.camera="author".into();req(out.require(&wrong).is_err()&&state.checkpoint()?==checkpoint,"capture domain or checkpoint changed")?;
+ image(dest,&format!("{k}-base"),&cap)?;image(dest,&format!("{k}-edit"),&out)?;
+ println!("MEASURE {k} raw_submitted_shapes={}=>{} added={added:?} removed={removed:?} px_delta={changed} roi_linear_MAE={main:.6} protected={protected:.6} max_30_null={noise:.6} threshold={threshold:.6} state={} driver={}",ia.len(),ib.len(),hash(&checkpoint)?,out.renderer);
+ req(if k=="NB4"{removed==["street-hours"]&&added.is_empty()}else{added.len()==6&&added.iter().all(|id|id.starts_with("bs-chair-"))&&removed.is_empty()},"unexpected submitted geometry")?;
+ req(if changed_expected{changed>0&&main>threshold&&protected<=threshold}else{changed==0},&format!("held image test failed: {k}"))
+}
+fn run()->R<()>{
+ let dir=std::env::args().nth(1).ok_or("output folder missing")?;let out=Path::new(&dir);fs::create_dir_all(out).map_err(|e|e.to_string())?;
+ let b=Boot::open(true)?;let mut si=inputs(&b)?;let mut g=OfflineRenderer::new(W,H,&b.root)?;let p=Profile::load(&b.root).map_err(|e|e.to_string())?;let nb=p.stage(&[("street_cutoff_m","2")]).map_err(|e|e.to_string())?;let bs=p.stage(&[("broken_chair","true")]).map_err(|e|e.to_string())?;
+ let mut game=Adventure::new(&b.campaign);game.apply_scene_profile(&p)?;let mut prev=game.view().area;let(mut drain,mut nb_done,mut bs_done)=(false,false,false);let mut results=Vec::new();
+ for i in route(&b)?{let events=game.step(i)?;let v=game.view();
+    if !drain&&events.iter().any(|e|e.kind=="unlock"&&e.subject=="drain"){let old=game.checkpoint()?;let bad=p.stage(&[("use_radius_mm","850"),("drain_target","aero:missing:drain")]).unwrap_err();req(bad.code=="missing-reference"&&bad.field=="drain_target"&&p.use_radius_mm()==700&&game.checkpoint()?==old,"partial revision")?;drain=true;
+       println!("DE3 rejection={bad} atomic retained_before_exit_hash={} accepted_radius={} original_drain={}",hash(&old)?,p.use_radius_mm(),p.drain_target());}
+    if v.area!=prev{if prev=="deep-end"{req(drain&&v.area=="dream-lab","missing ordinary drain")?;println!("PASS DE3 original route crossed to {} via ordinary controls at tick {}",v.area,v.tick);}
+        if v.area=="neighborhood"{let result=compare("NB4",&mut g,&game,&p,&nb,[0.3,1.45,-3.6],out,true,&mut si);println!("NB4 {result:?}");results.push(result);nb_done=true}
+        if v.area=="broken-sky"{let mut side=copy_state(&b,&game)?;let hidden=compare("BS3-hidden",&mut g,&side,&p,&bs,[0.,0.81,-3.88],out,false,&mut si);for _ in 0..24{side.step(AdventureInput{side:1,..AdventureInput::default()})?;}
+           let revealed=compare("BS3-reveal",&mut g,&side,&p,&bs,[0.,0.81,-3.88],out,true,&mut si);println!("BS3 hidden={hidden:?} reveal={revealed:?}");results.push(hidden);results.push(revealed);bs_done=true}prev=v.area;}}
+ req(drain&&nb_done&&bs_done&&results.iter().all(Result::is_ok),"one or more held cases did not pass all observations")
+}
+fn main(){if let Err(e)=run(){eprintln!("{e}");std::process::exit(1)}}

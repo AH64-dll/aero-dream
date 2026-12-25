@@ -1,0 +1,143 @@
+#![dialect(Rust)]
+// Studio project path comes only from startup options; requests never name a path.
+use super::{Lab,Run};
+use simulation::adventure::{Adventure,AdventureRules,CampaignAssets};
+use std::{fs,path::{Path,PathBuf},collections::BTreeMap};
+use wire::Value as V;
+type R<T>=Result<T,String>;
+const CAP:usize=524288;
+type Marks=BTreeMap<String,usize>;
+fn err(v:&str)->String {v.to_string()}
+fn enc(v:&V)->R<Vec<u8>> {wire::encode(v,CAP).map_err(|_|err("project too large"))}
+fn digest(x:&[u8])->R<String>{digest::sha256(x).map_err(|_|err("digest unavailable"))}
+fn text(x:&str)->V{V::Text(x.into())}
+fn n(x:u64)->V{V::Number(x.to_string())}
+pub(super) fn valid_name(name:&str)->bool {
+    name.len()<=64 && !name.trim().is_empty() && !name.chars().any(|c|c.is_control())
+}
+fn field<'a>(v:&'a V,k:&str)->R<&'a V>{
+    v.field(k).map_err(|_|err("invalid project schema"))?.ok_or_else(||err("invalid project schema"))
+}
+fn string(v:&V,k:&str)->R<String>{
+    Ok(field(v,k)?.text().map_err(|_|err("invalid project schema"))?.to_string())
+}
+// The old serde_json::Value output maps sort keys recursively.
+// Keep this projection away from typed inner checksums.
+pub(super) fn sorted(v:&V)->V{
+    match v {
+        V::List(rows)=>V::List(rows.iter().map(sorted).collect()),
+        V::Object(rows)=>{
+            let mut map=BTreeMap::new();
+            for (k,x) in rows {map.insert(k.clone(),sorted(x));}
+            V::Object(map.into_iter().collect())
+        }
+        x=>x.clone()
+    }
+}
+struct Snapshot{
+    format:String,input:String,base:String,revision:u64,current:AdventureRules,final_hash:String,
+    undo:Vec<AdventureRules>,redo:Vec<AdventureRules>,marks:Marks
+}
+impl Snapshot{
+    // The inner hash binds the serde struct's declaration order, NOT sorted key order.
+    fn value(&self)->V{
+        let pairs:Vec<(String,V)>=self.marks.iter().map(|(k,t)|(k.clone(),n(*t as u64))).collect();
+        V::Object(vec![
+            ("format".into(),text(&self.format)),("input".into(),text(&self.input)),
+            ("base".into(),text(&self.base)),("revision".into(),n(self.revision)),
+            ("current".into(),self.current.to_value()),("final_hash".into(),text(&self.final_hash)),
+            ("undo".into(),V::List(self.undo.iter().map(|r|r.to_value()).collect())),
+            ("redo".into(),V::List(self.redo.iter().map(|r|r.to_value()).collect())),
+            ("bookmarks".into(),V::Object(pairs))
+        ])
+    }
+    fn from(v:&V)->R<Self>{
+        const FIELDS:&[&str]=&["format","input","base","revision","current","final_hash","undo","redo","bookmarks"];
+        let projection=wire::positional_record(v,FIELDS).map_err(|_|err("invalid project schema"))?;
+        let v=projection.as_ref().unwrap_or(v);
+        let fields=v.object().map_err(|_|err("invalid project schema"))?;
+        if fields.len()!=FIELDS.len() {return Err(err("invalid project schema"));}
+        let format=string(v,"format")?;
+        fn stack(v:&V)->R<Vec<AdventureRules>>{
+            let mut out=Vec::new();
+            for x in v.list().map_err(|_|err("invalid project schema"))?{
+                out.push(AdventureRules::from_value(x).map_err(|_|err("invalid project schema"))?);
+            }
+            Ok(out)
+        }
+        let mut marks=Marks::new();
+        for (k,x) in field(v,"bookmarks")?.object().map_err(|_|err("invalid project schema"))?{
+            let t=x.u64().map_err(|_|err("invalid project schema"))?;
+            marks.insert(k.clone(),usize::try_from(t).map_err(|_|err("invalid project bookmark"))?);
+        }
+        Ok(Self{format,input:string(v,"input")?,base:string(v,"base")?,
+            revision:field(v,"revision")?.u64().map_err(|_|err("invalid project schema"))?,
+            current:AdventureRules::from_value(field(v,"current")?).map_err(|_|err("invalid project schema"))?,
+            final_hash:string(v,"final_hash")?,undo:stack(field(v,"undo")?)?,redo:stack(field(v,"redo")?)?,marks})
+    }
+}
+pub(super) struct Project{dir:PathBuf,head_bytes:String,base:String,session:String}
+impl Project{
+    fn path(&self,rev:u64)->PathBuf{self.dir.join(format!("revision-{rev:020}.json"))}
+    fn latest(&self)->R<u64>{
+        let mut head=0;
+        for e in fs::read_dir(&self.dir).map_err(|e|e.to_string())?{
+            let e=e.map_err(|e|e.to_string())?;
+            let name=e.file_name();let name=name.to_string_lossy();
+            if let Some(suffix)=name.strip_prefix("revision-"){
+                let rev=suffix.strip_suffix(".json").and_then(|digits|digits.parse::<u64>().ok())
+                    .ok_or_else(||err("malformed project revision"))?;
+                if rev==0 || e.path()!=self.path(rev) || !e.file_type().map_err(|e|e.to_string())?.is_file(){
+                    return Err(err("invalid project revision"));
+                }
+                head=head.max(rev);
+            }
+        }
+        Ok(head)
+    }
+    pub(super) fn require(&self,rev:u64)->R<()>{
+        if self.latest()?!=rev || digest(&storage::read_capped(&self.path(rev),CAP as u64)?)?!=self.head_bytes {
+            return Err(err("stale-project: reopen before editing"));
+        }
+        Ok(())
+    }
+    pub(super) fn save(&mut self,rev:u64,input:&str,run:&Run,undo:&[AdventureRules],
+        redo:&[AdventureRules],marks:&Marks)->R<()>{
+        let s=Snapshot{format:"aero-lab/1".into(),input:input.into(),base:self.base.clone(),revision:rev,current:run.rules.clone(),
+            final_hash:run.final_hash.clone(),undo:undo.to_vec(),redo:redo.to_vec(),marks:marks.clone()}.value();
+        let checksum=digest(&enc(&s)?)?;
+        let exterior=V::Object(vec![("project".into(),sorted(&s)),("sha256".into(),text(&checksum))]);
+        let raw=enc(&exterior)?;let new_identity=digest(&raw)?;
+        if rev>1 {self.require(rev-1)?;}
+        // Never demote link publication to failure because the subsequent directory sync warned.
+        let published=storage::write_save_new(&self.path(rev),&raw,&self.session)?;
+        self.head_bytes=new_identity;
+        if let Some(w)=published.cleanup_warning {eprintln!("project cleanup: {w}");}
+        if let Some(w)=published.directory_sync_warning {eprintln!("project durability: {w}");}
+        Ok(())
+    }
+    pub(super) fn open(dir:&Path,rooms:&str,session:&str,assets:&CampaignAssets,lab:&mut Lab)->R<Self>{
+        let dir=fs::canonicalize(dir).map_err(|e|format!("choose an existing project directory: {e}"))?;
+        let base=digest(&enc(&V::List(vec![text(rooms),lab.current.rules.to_value()]))?)?;
+        let mut p=Self{dir,head_bytes:String::new(),base,session:session.into()};
+        let rev=p.latest()?;
+        if rev==0 {p.save(1,&lab.input_hash,&lab.current,&[],&[],&lab.bookmarks)?;return Ok(p);}
+        let raw=storage::read_capped(&p.path(rev),CAP as u64)?;
+        let document=wire::parse_value(&raw,CAP).map_err(|_|err("damaged project"))?;
+        let s=Snapshot::from(field(&document,"project")?)?;
+        if document.field("sha256").ok().flatten().and_then(|v|v.text().ok())!=Some(digest(&enc(&s.value())?)?.as_str()) || s.revision!=rev || s.format!="aero-lab/1" ||
+           s.undo.len()+s.redo.len()>32 || s.marks.len()>32 {return Err(err("invalid project revision or checksum"));}
+        if s.input!=lab.input_hash || s.base!=p.base {return Err(err("project needs the same input, room layout and initial rules"));}
+        for (name,tick) in &s.marks {if !valid_name(name) || *tick>lab.inputs.len(){return Err(err("invalid project bookmark"));}}
+        for rules in s.undo.iter().chain(s.redo.iter()){
+            rules.check_placement_conflicts(assets)?;
+            let mut world=Adventure::new(assets);
+            let (v,_)=world.active_rules();world.commit_rules(v,rules.clone())?;
+        }
+        let run=Run::build(assets,&lab.inputs,s.current)?;
+        if run.final_hash!=s.final_hash {return Err(err("project replay changed: check engine version"));}
+        let identity=digest(&raw)?;
+        lab.current=run;lab.undo=s.undo;lab.redo=s.redo;lab.revision=rev;lab.bookmarks=s.marks;p.head_bytes=identity;
+        Ok(p)
+    }
+}

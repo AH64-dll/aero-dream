@@ -1,0 +1,22 @@
+#![dialect(Rust)]
+use content::{Manifest,overlay::{Workspace,Edit}};
+pub fn atomic_rollback_promotion_and_conflict(lobby:&str){
+    let mut w=Workspace::new(Manifest::parse(lobby).unwrap()).unwrap();let seed=w.digest().to_string();
+    let changes=[Edit::fog_milli(55),Edit::start_ticks(4)];
+    let a=w.stage(1,&seed,&changes).unwrap();let b=w.stage(1,&seed,&[Edit::start_ticks(2)]).unwrap();
+    assert_eq!(a.diff().len(),2);assert_eq!(w.digest(),seed);assert_eq!(w.apply(&a).unwrap(),2);
+    assert_eq!(w.apply(&b).unwrap_err().code,"conflict");assert_eq!(w.authored_digest(),seed);let next=w.digest().to_string();
+    assert_eq!(w.rollback(2).unwrap(),3);assert_eq!(w.digest(),seed);assert_eq!(w.apply(&a).unwrap_err().code,"conflict");assert_eq!(w.rollback(3).unwrap_err().code,"no-checkpoint");
+    let fresh=w.stage(3,&seed,&changes).unwrap();w.apply(&fresh).unwrap();assert_eq!(w.promote(3,&seed).unwrap_err().code,"conflict");
+    let w2=Workspace::new(Manifest::parse(&w.promote(4,&seed).unwrap()).unwrap()).unwrap();
+    assert_eq!(w2.digest(),next);assert_eq!(w2.active().get("ren.combo.a").unwrap().ticks("start").unwrap(),4)
+}
+pub fn late_failure_never_leaks_early_field_and_can_recover(lobby:&str){
+    let mut w=Workspace::new(Manifest::parse(lobby).unwrap()).unwrap();let h=w.digest().to_string();
+    let p=w.stage(1,&h,&[Edit::fog_milli(90),Edit::new("ren.combo.a","clip","no.such.clip")]).unwrap_err();
+    assert_eq!(p.code,"missing-dependency");assert_eq!(p.field,"clip");assert!(p.detail.contains("no.such.clip"));assert_eq!(p.source.as_deref(),Some("src/lobby.aero"));
+    for bad in [vec![Edit::fog_milli(1001)],vec![Edit::start_ticks(8)],vec![Edit::start_ticks(2),Edit::start_ticks(3)],vec![Edit::new("lobby.fog","density","0.5;density=0.4")]]{assert!(w.stage(1,&h,&bad).is_err())}
+    assert_eq!(w.digest(),h);assert_eq!(w.active().get("lobby.fog").unwrap().float("density").unwrap(),0.04);
+    let p=w.stage(1,&h,&[Edit::new("lobby.valve","material","lobby.green")]).unwrap();let d=&p.manifest().get("lobby.valve").unwrap().deps;
+    assert!(d.contains("lobby.green")&&!d.contains("lobby.coral"));assert!(w.apply(&p).is_ok())
+}

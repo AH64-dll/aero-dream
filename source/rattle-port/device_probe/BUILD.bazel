@@ -1,0 +1,2 @@
+load("@rattle//bazel:rules.bzl","rattle_binary")
+rattle_binary(name="device_probe",deps=["@rattle//library/std","//composition","//platform","//presentation","//renderer","//sound"],cc_deps=["//:sdl2","//:egl","//:gl","//:crypto"],proved=False)

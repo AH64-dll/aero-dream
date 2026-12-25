@@ -1,0 +1,37 @@
+use aero_lab_core::{Host,R};use session::adventure::SessionContext;use session::scene::SceneInputs;use renderer::OfflineRenderer;
+use simulation::adventure::Adventure;use wire::Value as V;
+fn t(s:&str)->V{V::Text(s.into())}fn n(i:u64)->V{V::Number(i.to_string())}
+struct Graph<'a>{ctx:SessionContext<'a>,profile:content::scene_profile::Profile,scene:SceneInputs,gpu:Option<OfflineRenderer>,desktop:bool}
+impl Host for Graph<'_>{
+ fn build(&self)->&str{self.ctx.build}
+ fn frames(&self)->bool{true}
+ fn playtest(&self,w:Adventure,r:u64)->R<()>{if !self.desktop{return Err("desktop unavailable".into())}session::adventure::playtest(w,r,&self.ctx)}
+ fn frame(&mut self,w:&Adventure,at:usize,pixels:bool,before:bool,reduced:bool,input:&str,revision:u64)->R<V>{
+ let v=session::scene::scene_options(w,&self.profile,reduced,&mut self.scene)?;if self.gpu.is_none(){let mut g=OfflineRenderer::new(640,360,self.ctx.resources)?;session::scene::install_art(&mut g,self.ctx.resources)?;self.gpu=Some(g);}
+ let g=self.gpu.as_mut().ok_or("no-render")?;let c=g.render_area(&v,&w.view().area,reduced)?;c.require(&v.tag)?;let mut rgba=Vec::with_capacity(c.pixels.len()*4);for p in &c.pixels{rgba.extend_from_slice(p);}let z=&c.tag;
+ let mut rows=vec![("origin",t("offscreen")),("before",V::Bool(before)),("input",t(input)),("project_revision",n(revision)),("size",V::List(vec![n(640),n(360)])),("tick",n(at as u64)),("reduced",V::Bool(reduced)),("camera",t("player")),("build",t(&z.build)),("content",t(&z.content)),("rule",t(&z.rule)),("shader",t(&z.shader)),("session",t(&z.session)),("rgba8",t(&composition::hash(&rgba)?)),("driver",t(&g.driver))];
+ if pixels{let alpha=b"0123456789abcdef";let mut hex=String::new();for b in c.ppm(){hex.push(alpha[usize::from(b>>4)] as char);hex.push(alpha[usize::from(b&15)] as char);}rows.push(("ppm_hex",V::Text(hex)));}
+ Ok(V::Object(rows.into_iter().map(|(k,v)|(k.into(),v)).collect()))}
+}
+pub fn launch(desktop:bool)->R<()>{
+ if aero_lab_core::scenes::selected(){
+   let mut preview_gpu:Option<OfflineRenderer>=None;
+   return aero_lab_core::scenes::serve(true,|v,light,air,water,meshes,light_art,root|{
+      if preview_gpu.is_none(){let (w,h)=if std::env::var("AERO_STUDY_RESOLUTION").as_deref()==Ok("1080"){(1080,1080)}else if std::env::var_os("AERO_SQUARE_STUDIO").is_some(){(568,568)}else{(640,360)};preview_gpu=Some(OfflineRenderer::new(w,h,root)?);}
+      let g=preview_gpu.as_mut().ok_or("preview unavailable")?;
+      let atmosphere=air.map(|a|renderer::Atmosphere{quality:match a.mode{0=>renderer::AirQuality::Legacy,1=>renderer::AirQuality::Low,2=>renderer::AirQuality::Standard,_=>renderer::AirQuality::Enhanced},fog_color:a.fog,haze:a.haze,light_tint:a.tint,water_color:a.water,water_wave:a.wave,contact_strength:a.contact,directional:a.direction,probe_sky:a.probe_sky,probe_ground:a.probe_ground});
+      g.set_atmosphere(atmosphere)?;g.set_air_scatter(air.map_or([0.;3],|a|a.air_scatter),air.and_then(|a|a.scatter_cell))?;g.set_photography(air.map_or([0.;3],|a|a.sky_response),air.map_or([0.;3],|a|a.lens_response))?;g.set_sky_family(air.map_or(0,|a|a.sky_family))?;g.set_sky_panorama_yaw(air.and_then(|a|a.sky_panorama_yaw));
+      g.set_water_optics(air.is_some_and(|a|a.water_optics));
+      g.set_local_probe(air.and_then(|a|a.reflect_probe));g.set_probe_bounce(air.map_or(0.,|a|a.probe_bounce));g.set_ceramic_probe_radius(air.map_or(0.,|a|a.ceramic_probe_radius));g.set_mirror_glazing(air.is_some_and(|a|a.mirror_glazing));g.set_cinematic_optics(air.is_some_and(|a|a.cinematic_optics));g.set_media(air.and_then(|a|a.tank),air.is_some_and(|a|a.ocean),air.and_then(|a|a.water_lighting),air.map_or(0,|a|a.spectrum));
+      let local=light_art.locals.iter().map(|l|renderer::LocalLight{
+          position:l.position,color:l.color,radius:l.radius,power:l.power,softness:l.softness
+      }).collect::<Vec<_>>();
+      g.set_authored_lighting(&local,light_art.exposure)?;g.set_direct_field(light_art.direct_field.as_ref().map(|(b,v)|(*b,v.as_slice())))?;
+      g.set_daylight(light_art.daylight.map(|c|renderer::Daylight{far_shadow:c.far_shadow,glazing_through:c.glazing_through,lens:c.lens,film:c.film,center:c.center,span:c.span,strength:c.strength,softness:c.softness,sky:c.sky,ground:c.ground,haze:c.haze,extinction:c.extinction,haze_start:c.haze_start,strips:c.strips.map(|e|renderer::StripEmitter{specular_fraction:e.specular_fraction,facing:e.facing,range_m:e.range_m,a:e.a,b:e.b,color:e.color,radius:e.radius,power:e.power}),strip_count:c.strip_count}))?;
+      g.set_authored_meshes(meshes)?;
+      let frame=g.render_authored_water(v,light,air.and_then(|a|a.canal.map(|b|(b,a.curve))),water)?;
+      frame.require(&v.tag)?;Ok((frame.ppm(),g.optics_snapshot_ready()))
+   });
+ }
+ let b=composition::Boot::open(false)?;let ctx=SessionContext{assets:&b.campaign,resources:&b.root,authority:&b.ids.authority,build:&b.ids.image,session:&b.ids.session,shader:&b.ids.presentation,layout:&b.layout};
+ let scene=SceneInputs::new(&ctx)?;let profile=content::scene_profile::Profile::load(&b.root).map_err(|e|e.to_string())?;let mut g=Graph{ctx,profile,scene,gpu:None,desktop};aero_lab_core::launch(&b,&mut g,desktop)}

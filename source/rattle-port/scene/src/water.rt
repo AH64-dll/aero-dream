@@ -1,0 +1,193 @@
+#![dialect(Rust)]
+// Bounded damped, linearized shallow-water surface. Leaves velocities and rigid actors outside this model.
+// Explicit kick/drift. Courant ratio is validated before stepping. Fixed 60 Hz, no wall clock/no RNG.
+use presentation::water::{Field,Stats,SIDE,CELLS,MAX_HEIGHT,MAX_TICK};
+use presentation::V3;
+const DT:f32=1./60.;
+#[derive(Clone,Copy)]pub struct Config{pub bounds:[f32;4],pub speed:f32,pub damping:f32}
+#[derive(Clone,Copy)]pub struct Probe{pub radius:f32,pub strength:f32}
+#[derive(Clone,Copy)]pub struct Pos{pub p:V3,pub probe:Probe}
+impl Config{
+ pub fn validate(&self,canal:[f32;5])->Result<(),String>{
+  let b=self.bounds;
+  if !canal.iter().all(|v|v.is_finite())||canal[0]>=canal[2]||canal[1]>=canal[3]{return Err("invalid authored pool bounds".into())}
+  if !b.iter().all(|v|v.is_finite())||b[0]<canal[0]||b[1]<canal[1]||b[2]>canal[2]||b[3]>canal[3]||!(0.8..=20.).contains(&(b[2]-b[0]))||!(0.8..=20.).contains(&(b[3]-b[1])){
+   return Err("water simulation rectangle must be 0.8 to 20m per side, inside authored pool".into())
+  }
+  if !(0.20..=2.4).contains(&self.speed)||!(0.35..=4.0).contains(&self.damping){return Err("water wave speed/damping out of range".into())}
+  let [a,b]=self.steps();let c=self.speed*DT;let n=c*c*(1./(a*a)+1./(b*b));
+  if n>0.42{return Err("water Courant limit exceeded; use a larger area or lower wave speed".into())}Ok(())
+ }
+ fn steps(&self)->[f32;2]{[(self.bounds[2]-self.bounds[0])/(SIDE-1) as f32,(self.bounds[3]-self.bounds[1])/(SIDE-1) as f32]}
+}
+struct Sim{h:Vec<f32>,v:Vec<f32>,sponge:Vec<f32>,inv:[f32;2],dx:[f32;2],decay:f32,cfg:Config,entries:u32,wake_steps:u32,active:u32,excited:bool}
+impl Sim{
+ fn new(cfg:Config)->Self{
+  let dx=cfg.steps();let mut sponge=vec![1.;CELLS];
+  for z in 0..SIDE{for x in 0..SIDE{
+   let d=x.min(SIDE-1-x).min(z.min(SIDE-1-z));
+   if d<8{let t=(8-d) as f32/8.;sponge[z*SIDE+x]=1.-0.35*t*t;}
+  }}
+  Self{h:vec![0.;CELLS],v:vec![0.;CELLS],sponge,inv:[1./(dx[0]*dx[0]),1./(dx[1]*dx[1])],dx,decay:1.-cfg.damping*DT,cfg,entries:0,wake_steps:0,active:0,excited:false}
+ }
+ fn kernel(&mut self,xy:[f32;2],r:f32,strength:f32){
+   if strength==0.{return}
+   let b=self.cfg.bounds;let cx=(xy[0]-b[0])/self.dx[0];let cz=(xy[1]-b[1])/self.dx[1];let reach=2.7*r;
+   // Float-to-int happens after inputs have been constrained by contact and the rectangle.
+   let x0=((cx-reach/self.dx[0]).floor() as i32).clamp(1,(SIDE-2)as i32);
+   let x1=((cx+reach/self.dx[0]).ceil() as i32).clamp(1,(SIDE-2)as i32);
+   let z0=((cz-reach/self.dx[1]).floor() as i32).clamp(1,(SIDE-2)as i32);
+   let z1=((cz+reach/self.dx[1]).ceil() as i32).clamp(1,(SIDE-2)as i32);
+   for z in z0..=z1{for x in x0..=x1{
+    let ux=(x as f32-cx)*self.dx[0]/r;let uz=(z as f32-cz)*self.dx[1]/r;let q=ux*ux+uz*uz;
+    // Compact bell footprint rather than every contact applying force to the entire pool.
+    if q<7.29{let g=1.-q/7.29;let k=z as usize*SIDE+x as usize;
+      self.v[k]=(self.v[k]+strength*g*g*g*g*g).clamp(-1.8,1.8);self.excited=true;}
+   }}
+ }
+ // Positive upwelling and a compensating annulus, evaluated in world metres. Normalization
+ // over actual wet grid cells avoids permanently filling/draining the pool, even at its edge.
+ // The source is zero for stationary or fully out-of-band actors. Not a volumetric fluid model.
+ fn pressure_ring(&mut self,xy:[f32;2],r:f32,amp:f32){
+  if amp.abs()<1e-8{return}
+  let b=self.cfg.bounds;let cx=(xy[0]-b[0])/self.dx[0];let cz=(xy[1]-b[1])/self.dx[1];
+  let lo_x=(cx-2.6*r/self.dx[0]).floor().clamp(1.,(SIDE-2)as f32)as usize;
+  let hi_x=(cx+2.6*r/self.dx[0]).ceil().clamp(1.,(SIDE-2)as f32)as usize;
+  let lo_z=(cz-2.6*r/self.dx[1]).floor().clamp(1.,(SIDE-2)as f32)as usize;
+  let hi_z=(cz+2.6*r/self.dx[1]).ceil().clamp(1.,(SIDE-2)as f32)as usize;
+  let weights=|x:usize,z:usize|->(f32,f32){
+   let ux=(x as f32-cx)*self.dx[0]/r;let uz=(z as f32-cz)*self.dx[1]/r;
+   let d=ux*ux+uz*uz;let i=(1.-d/1.15).max(0.);let o=(1.-d/6.76).max(0.);
+   (i*i*i,o*o*o)
+  };
+  let(mut inner,mut outer)=(0.,0.);
+  for z in lo_z..=hi_z{for x in lo_x..=hi_x{let(i,o)=weights(x,z);inner+=i;outer+=o;}}
+  if inner<1e-6||outer<1e-6{return}let k=inner/outer;
+  for z in lo_z..=hi_z{for x in lo_x..=hi_x{let(i,o)=weights(x,z);let j=z*SIDE+x;
+   self.v[j]=(self.v[j]+amp*(i-k*o)).clamp(-1.8,1.8);
+  }}self.excited=true;
+ }
+ fn step(&mut self){
+  if !self.excited{return}
+  let c=self.cfg.speed*self.cfg.speed*DT;
+  for z in 1..SIDE-1{for x in 1..SIDE-1{let k=z*SIDE+x;let center=self.h[k];let lap=(self.h[k-1]+self.h[k+1]-2.*center)*self.inv[0]+(self.h[k-SIDE]+self.h[k+SIDE]-2.*center)*self.inv[1];self.v[k]=(self.v[k]+c*lap)*self.decay*self.sponge[k];}}
+  for k in 0..CELLS{
+   let raw=(self.h[k]+self.v[k]*DT)*self.sponge[k];
+   self.h[k]=raw.clamp(-MAX_HEIGHT,MAX_HEIGHT);
+   // Clipped cells cannot store outward momentum for a later spurious burst.
+   if raw>MAX_HEIGHT{self.v[k]=self.v[k].min(0.)}
+   if raw< -MAX_HEIGHT{self.v[k]=self.v[k].max(0.)}
+  }
+ }
+ fn field(self,tick:u32)->Field{
+  let(mut max,mut energy,mut edge,mut count,mut sx,mut sz)=(0f32,0f32,0f32,0u32,0f32,0f32);
+  for z in 0..SIDE{for x in 0..SIDE{let h=self.h[z*SIDE+x];let e=h*h;max=max.max(h.abs());energy+=e;sx+=e*x as f32;sz+=e*z as f32;
+    if x<8||z<8||x>=SIDE-8||z>=SIDE-8{edge+=e;count+=1;}
+  }}
+  let center=if energy>1e-20{[self.cfg.bounds[0]+self.dx[0]*sx/energy,self.cfg.bounds[1]+self.dx[1]*sz/energy]}else{[0.;2]};
+  Field{bounds:self.cfg.bounds,height:self.h,stats:Stats{tick,entries:self.entries,wake_steps:self.wake_steps,active:self.active,peak:max,rms:(energy/CELLS as f32).sqrt(),edge_rms:(edge/count as f32).sqrt(),center}}
+ }
+}
+// A linear world-space step maps to a quadratic lateral path in the canal.
+// Clip y/z analytically and split at the lateral extremum before finding x cuts.
+type Interval=[f64;2];
+struct Segment{p:[f64;3],d:[f64;3],curve:f64}
+impl Segment{
+ fn new(a:V3,b:V3,curve:f32)->Self{let p=a.map(f64::from);let q=b.map(f64::from);Self{p,d:[q[0]-p[0],q[1]-p[1],q[2]-p[2]],curve:f64::from(curve)}}
+ fn at(&self,t:f64)->[f64;2]{let z=self.p[2]+self.d[2]*t;[self.p[0]+self.d[0]*t-self.curve*z*z,z]}
+ fn crossings(&self,level:f64,r:f64,b:[f32;4])->[Option<Interval>;2]{
+  let Some(q)=clip([0.,1.],self.p[1],self.d[1],level-r,level+r).and_then(|q|clip(q,self.p[2],self.d[2],f64::from(b[1]),f64::from(b[3])))else{return [None,None]};
+  let den=2.*self.curve*self.d[2]*self.d[2];
+  let vertex=if den==0.{q[0]}else{(self.d[0]-2.*self.curve*self.d[2]*self.p[2])/den};
+  let limit=[f64::from(b[0]),f64::from(b[2])];
+  if vertex>q[0]&&vertex<q[1]{[self.clip_x([q[0],vertex],limit),self.clip_x([vertex,q[1]],limit)]}
+  else{[self.clip_x(q,limit),None]}
+ }
+ fn clip_x(&self,q:Interval,l:Interval)->Option<Interval>{
+  let x0=self.at(q[0])[0];let x1=self.at(q[1])[0];
+  if x0==x1{return (x0>l[0]&&x0<l[1]).then_some(q)}
+  let inc=x1>x0;
+  if x0.max(x1)<=l[0]||x0.min(x1)>=l[1]{return None}
+  let find=|x:f64|{
+   let mut a=q[0];let mut b=q[1];
+   for _ in 0..24{let m=(a+b)*0.5;if (self.at(m)[0]<x)==inc{a=m}else{b=m}}
+   (a+b)*0.5
+  };
+  let lo=if x0<l[0]{find(l[0])}else if x0>l[1]{find(l[1])}else{q[0]};
+  let hi=if x1>l[1]{find(l[1])}else if x1<l[0]{find(l[0])}else{q[1]};
+  (hi>lo).then_some([lo,hi])
+ }
+}
+fn clip(q:Interval,p:f64,d:f64,min:f64,max:f64)->Option<Interval>{
+ if d==0.{return (p>min&&p<max).then_some(q)}
+ let a=(min-p)/d;let b=(max-p)/d;
+ let lo=q[0].max(a.min(b));let hi=q[1].min(a.max(b));(hi>lo).then_some([lo,hi])
+}
+fn open(x:[f64;2],b:[f32;4])->bool{x[0]>f64::from(b[0])&&x[0]<f64::from(b[2])&&x[1]>f64::from(b[1])&&x[1]<f64::from(b[3])}
+fn touch(p:&Pos,level:f32,b:[f32;4],k:f32)->bool{
+ (f64::from(p.p[1])-f64::from(level)).abs()<f64::from(p.probe.radius)&&open(Segment::new(p.p,p.p,k).at(0.),b)
+}
+fn valid_pose(p:Pos)->Result<Pos,String>{
+ if !p.p.iter().all(|v|v.is_finite()&&v.abs()<=1_000_000.)||!(0.044..=0.65).contains(&p.probe.radius)||!(0.0..=1.25).contains(&p.probe.strength){
+  return Err("invalid water actor position, radius, or strength".into())
+ }
+ Ok(p)
+}
+pub fn solve(cfg:Config,canal:[f32;5],curve:f32,tick:u32,len:usize,at:impl FnMut(usize,u32)->Result<Pos,String>)->Result<Field,String>{
+ solve_with_heave(cfg,canal,curve,tick,len,0.,at)
+}
+pub fn solve_with_heave(cfg:Config,canal:[f32;5],curve:f32,tick:u32,len:usize,heave:f32,mut at:impl FnMut(usize,u32)->Result<Pos,String>)->Result<Field,String>{
+ if !(0.0..=1.0).contains(&heave){return Err("submerged heave must be finite and in [0,1]".into())}
+ cfg.validate(canal)?;
+ if !(-0.02..=0.02).contains(&curve){return Err("invalid water canal curve".into())}
+ if tick>MAX_TICK||len>12{return Err("water preview limited to 480 ticks and 12 movers".into())}
+ let mut sim=Sim::new(cfg);let mut prev=Vec::with_capacity(len);let level=f64::from(canal[4]);
+ for i in 0..len{prev.push(valid_pose(at(i,0)?)?);}
+ sim.active=prev.iter().filter(|p|touch(p,canal[4],cfg.bounds,curve)).count()as u32;
+ for t in 1..=tick{
+  sim.active=0;
+  for (i,last) in prev.iter_mut().enumerate(){
+   let cur=valid_pose(at(i,t)?)?;let seg=Segment::new(last.p,cur.p,curve);
+   let radius=f64::from(cur.probe.radius);let r=cur.probe.radius.max(0.064);
+   if touch(&cur,canal[4],cfg.bounds,curve){sim.active+=1;}
+   // A fast drop can cross the entire wet band between sampled poses.
+   if seg.d[1]<0.{
+    let u=(level+radius-seg.p[1])/seg.d[1];
+    if (0.0..1.0).contains(&u){let q=seg.at(u);if open(q,cfg.bounds){
+     sim.kernel([q[0]as f32,q[1]as f32],r,cur.probe.strength*(-seg.d[1]*60.).min(2.8)as f32*0.41);sim.entries+=1;
+    }}
+   }
+   let mut wake=false;
+   // Only the wet fraction of the path contributes. A bounded number of
+   // compact dipoles makes fast horizontal wakes continuous rather than stamped.
+   for q in seg.crossings(level,radius,cfg.bounds).into_iter().flatten(){
+    let a=seg.at(q[0]);let b=seg.at(q[1]);let wx=b[0]-a[0];let wz=b[1]-a[1];let length=(wx*wx+wz*wz).sqrt();let dt=q[1]-q[0];
+    if heave>0.&&seg.d[1].abs()>1e-8{
+     // Integrate only the submerged part; skip above-surface entry (handled separately).
+     if let Some(h)=clip(q,seg.p[1],seg.d[1],level-radius,level){
+      let mid=(h[0]+h[1])*0.5;let pos=seg.at(mid);let depth=(level-seg.p[1]-mid*seg.d[1])/radius;
+      let atten=(1.-depth*depth).clamp(0.,1.)as f32;
+      let dv=(60.*seg.d[1]).clamp(-1.4,1.4)as f32;
+      sim.pressure_ring([pos[0]as f32,pos[1]as f32],r*0.84,heave*cur.probe.strength*dv*0.12*atten*(h[1]-h[0])as f32);
+     }
+    }
+    if length<=0.00005*dt{continue}
+    let count=((length/f64::from(r)*2.).ceil()as usize).clamp(1,4);
+    let strength=cur.probe.strength*(60.*length/dt).min(3.4)as f32*0.032*dt as f32/count as f32;
+    for j in 0..count{
+     let l=q[0]+dt*j as f64/count as f64;let h=q[0]+dt*(j+1)as f64/count as f64;
+     let p=seg.at((l+h)*0.5);let x=p[0]as f32;let z=p[1]as f32;
+     let e=seg.at(l);let f=seg.at(h);let vx=f[0]-e[0];let vz=f[1]-e[1];let mag=(vx*vx+vz*vz).sqrt();
+     if mag<=0.00000001{continue}
+     let dx=(vx/mag)as f32;let dz=(vz/mag)as f32;
+     sim.kernel([x+dx*r*0.69,z+dz*r*0.69],r,strength);
+     sim.kernel([x-dx*r*0.56,z-dz*r*0.56],r,-strength*0.88);
+    }
+    wake=true;
+   }
+   if wake{sim.wake_steps+=1;}
+   *last=cur;
+  }
+  sim.step();
+ }let field=sim.field(tick);field.validate()?;Ok(field)
+}

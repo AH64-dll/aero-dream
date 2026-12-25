@@ -1,0 +1,18 @@
+{
+  "gate": "G0",
+  "candidate": "79b48579ca749aebd87ef33e1b74d76282d5b5cf",
+  "seat": "C",
+  "by": "B",
+  "verdict": "accept",
+  "kind": "index of actual written local review; no separate digital signature",
+  "evidence": [
+    {
+      "path": "evidence/B-receipt.md",
+      "sha256": "8b2ba74ff1111249feb1d4bd4068049c1af9f7e5ba2b626984517891dd2a939d"
+    },
+    {
+      "path": "evidence/B-g0-signed-retest.log",
+      "sha256": "97c1e0f9d109e67fa7eeaf582207b8751a1a88ea967f917e4d9ca00b753f1d09"
+    }
+  ]
+}

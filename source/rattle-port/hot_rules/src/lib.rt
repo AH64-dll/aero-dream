@@ -1,0 +1,30 @@
+#![dialect(Rust)]
+// Stateless rules module. The host owns the game state and passes it in on every tick, so any tick is a safe
+// point to swap modules. Nothing allocated here crosses the boundary: the host supplies the output buffer.
+use simulation::adventure::{Adventure,AdventureInput,CampaignAssets};
+use std::{alloc::Heap,sync::Mutex};
+#[global_allocator]
+static HEAP:Heap=Heap;
+static ASSETS:Mutex<Option<CampaignAssets>>=Mutex::new(None);
+#[unsafe(no_mangle)] pub extern "C" fn aero_hot_abi()->u64{1}
+/// The caller passes two valid byte ranges. 0 means ready.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aero_hot_init(table:*const u8,tn:usize,rules:*const u8,rn:usize)->i32{
+ let (t,r)=unsafe{(std::slice::from_raw_parts(table,tn),std::slice::from_raw_parts(rules,rn))};
+ match CampaignAssets::from_bytes(t,r){Ok(a)=>{if let Ok(mut slot)=ASSETS.lock(){*slot=Some(a);0}else{-1}},Err(_)=>-1}
+}
+fn run(state:&[u8],b:&[i8])->Result<Vec<u8>,&'static str>{
+ let assets=match ASSETS.lock(){Ok(a)=>a.clone().ok_or("no assets")?,Err(_)=>return Err("lock")};
+ let mut w=Adventure::restore(&assets,state)?;let f=|n:usize|b[n]!=0;
+ let input=AdventureInput{side:b[0],forward:b[1],turn:b[2],interact:f(3),attack:f(4),jump:f(5),dash:f(6),dive:f(7),glide:f(8),slide:f(9),tune:f(10),swap:f(11),retry:f(12),interrupt:f(13),unfocused:f(14)};
+ let events=w.step(input)?;let mut out=w.checkpoint()?;
+ for e in events{out.extend_from_slice(format!("\n{}\t{}\t{}\t{}\t{}",e.tick,e.ordinal,e.kind,e.subject,e.value).as_bytes());}
+ Ok(out)
+}
+/// Bytes written, -1 if the rules refuse the step, or -2 if the buffer is too small. `input` has 15 bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aero_hot_step(state:*const u8,n:usize,input:*const i8,out:*mut u8,cap:usize)->i64{
+ let (s,i)=unsafe{(std::slice::from_raw_parts(state,n),std::slice::from_raw_parts(input,15))};
+ match run(s,i){Err(_)=>-1,Ok(v)=>{if v.len()>cap{return -2}
+  let target=unsafe{std::slice::from_raw_parts_mut(out,cap)};target[..v.len()].copy_from_slice(&v);v.len() as i64}}
+}

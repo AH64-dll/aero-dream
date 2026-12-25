@@ -1,0 +1,9 @@
+#![dialect(Rust)]
+// A matched pair alone must never establish the expected view.
+fn main(){
+ let (mut submitted,claim)=match verification::fixture("positive"){Some(pair)=>pair,None=>{eprintln!("missing positive fixture");std::process::exit(2)}};
+ submitted.stamp.camera="spectator-debug".into();submitted.frame=Some(submitted.stamp.clone());
+ let verdict=verification::score(&submitted,claim);
+ println!("camera swap result: {:?}",verdict);
+ if verdict==verification::Score::Pass {std::process::exit(1)}
+}

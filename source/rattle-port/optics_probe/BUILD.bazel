@@ -1,0 +1,2 @@
+load("@rattle//bazel:rules.bzl","rattle_binary")
+rattle_binary(name="optics_probe",deps=["@rattle//library/std","//composition","//presentation","//renderer","//sound"],cc_deps=[],proved=False)

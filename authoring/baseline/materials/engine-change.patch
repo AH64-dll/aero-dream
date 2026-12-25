@@ -1,0 +1,395 @@
+--- a/source/rattle-port/presentation/src/meshes.rt
++++ b/source/rattle-port/presentation/src/meshes.rt
+@@ -4,9 +4,21 @@
+ // see retained vendor/three-d-asset/LICENSE*. The engine authored the other profiles.
+ use super::{V3,Pixel};
+ use std::f32::consts::{PI,TAU};
++/// Scene-local, bounded RGB8 maps. Color is encoded sRGB, ORM and tangent normals linear.
++#[derive(Clone,PartialEq)]
++pub struct SurfaceMaps { pub width:u16,pub height:u16,pub clamp:bool,pub albedo:Vec<u8>,pub orm:Option<Vec<u8>>,pub normal:Option<Vec<u8>> }
++impl SurfaceMaps {
++ pub fn byte_len(&self)->Option<usize>{
++  let(w,h)=(self.width as usize,self.height as usize);
++  if w==0||h==0||w>1024||h>1024{return None}
++  let n=w.checked_mul(h)?.checked_mul(3)?;
++  if self.albedo.len()!=n||self.orm.as_ref().is_some_and(|v|v.len()!=n)||self.normal.as_ref().is_some_and(|v|v.len()!=n){return None}
++  Some(n*(1+self.orm.is_some() as usize+self.normal.is_some() as usize))
++ }
++}
+ #[derive(Clone,Default,PartialEq)]
+ pub struct CpuMesh {
+-    pub pos:Vec<V3>,pub normal:Vec<V3>,pub uv:Vec<[f32;2]>,pub color:Vec<Pixel>,pub ix:Vec<u32>,
++    pub surface:Option<(u8,std::sync::Arc<SurfaceMaps>)>,pub sky8:Vec<u8>,pub pos:Vec<V3>,pub normal:Vec<V3>,pub uv:Vec<[f32;2]>,pub color:Vec<Pixel>,pub ix:Vec<u32>,
+ }
+ pub fn dot(a:V3,b:V3)->f32 {a[0]*b[0]+a[1]*b[1]+a[2]*b[2]}
+ pub fn sub(a:V3,b:V3)->V3 {[a[0]-b[0],a[1]-b[1],a[2]-b[2]]}
+--- a/source/rattle-port/scene/src/document.rt
++++ b/source/rattle-port/scene/src/document.rt
+@@ -162,7 +162,7 @@
+  pub fn read(v:&V,m:&Manifest)->R<Self>{
+  if string(field(v,"format")?)?!="aero-scene"{return Err(err("not an Aero scene"))}
+  let version=field(v,"version")?.u64().map_err(|_|err("invalid scene version"))?;
+- match version{1=>keys(v,&["format","version","id","camera","environment","lights","objects"])?,2=>keys(v,&["format","version","id","camera","environment","lights","templates","objects"])?,3=>keys(v,&["format","version","id","camera","environment","lights","templates","meshes","objects","skin"])?,_=>return Err(format!("unsupported scene version {version}"))}
++ match version{1=>keys(v,&["format","version","id","camera","environment","lights","objects"])?,2=>keys(v,&["format","version","id","camera","environment","lights","templates","objects"])?,3=>keys(v,&["format","version","id","camera","environment","lights","templates","meshes","objects","skin","surface_maps"])?,_=>return Err(format!("unsupported scene version {version}"))}
+  let id=ident(field(v,"id")?)?;let c=field(v,"camera")?;keys(c,&["eye","target","fov","far_m"])?;
+  let mut camera=PlayerCamera::new(vecn(field(c,"eye")?,-10000.0,10000.0)?,vecn(field(c,"target")?,-10000.0,10000.0)?,number(field(c,"fov")?,15.0,120.0)?);if let Some(far)=opt(c,"far_m")?{if version<3{return Err(err("camera far_m requires v3"))}camera.far_m=number(far,24.,500.)?;}
+  let e=field(v,"environment")?;if version==1{keys(e,&["sky"])?}else{keys(e,&["sky","atmosphere"])?}let air=opt(e,"atmosphere")?.map(AuthoredAir::read).transpose()?;let sky=vecn(field(e,"sky")?,0.0,1.0)?;
+@@ -170,7 +170,7 @@
+  if version==1{keys(l,&["sun_direction","sun_color","sun_intensity","ambient_color","ambient_intensity"])?;}
+  else{keys(l,&["sun_direction","sun_color","sun_intensity","ambient_color","ambient_intensity","local_lights","exposure","daylight"])?;}
+  let lighting=AuthoredLighting::read(l)?;
+- let (mesh_ids,meshes)=crate::assets::read(opt(v,"meshes")?)?;
++ let (mesh_ids,meshes)=crate::assets::read(opt(v,"meshes")?,opt(v,"surface_maps")?)?;
+  let mut light=lighting_for_zone(0);light.sun_dir=vecn(field(l,"sun_direction")?,-1.0,1.0)?;
+  if light.sun_dir.iter().map(|x|x*x).sum::<f32>()<0.00001{return Err(err("sun direction must be nonzero"))}
+  light.sun_color=rgb(field(l,"sun_color")?)?;light.sun_intensity=number(field(l,"sun_intensity")?,0.0,8.0)?;
+--- a/source/rattle-port/scene/src/assets.rt
++++ b/source/rattle-port/scene/src/assets.rt
+@@ -15,37 +15,74 @@
+  let digit=|b:u8|->Result<u8,String>{match b{b'0'..=b'9'=>Ok(b-b'0'),b'a'..=b'f'=>Ok(b-b'a'+10),b'A'..=b'F'=>Ok(b-b'A'+10),_=>Err("invalid packed digit".into())}};
+  let mut o=Vec::with_capacity(s.len()/2);for p in s.chunks_exact(2){o.push(digit(p[0])?*16+digit(p[1])?)}Ok(o)
+ }
+-fn packed(x:&Value,n:usize,i:usize)->Result<CpuMesh,String>{
+- keys(x,&["id","v12","i16","sky8"])?;let v=hx(field(x,"v12")?,n.min(8192)*12)?;let ix=hx(field(x,"i16")?,i.min(24576)*2)?;
++use std::sync::Arc;
++use presentation::meshes::SurfaceMaps;
++use std::os::raw::c_ulong;
++// zlib is already linked into this engine. The output buffer has a verified exact size
++// and uncompress2 also reports consumed source bytes, preventing trailing concatenation.
++#[link(name="z")] unsafe extern "C" {fn uncompress2(out:*mut u8, length:*mut c_ulong, bytes:*const u8, size:*mut c_ulong)->i32;}
++fn channel(v:&Value,n:usize)->Result<Vec<u8>,String>{
++ let blob=hx(v,2*1024*1024)?;if blob.is_empty(){return Err("empty surface stream".into())}
++ let mut dst=vec![0;n];let mut dn=n as c_ulong;let mut sn=blob.len() as c_ulong;
++ let ok=unsafe{uncompress2(dst.as_mut_ptr(),&mut dn,blob.as_ptr(),&mut sn)};
++ if ok!=0||dn as usize!=n||sn as usize!=blob.len(){return Err("invalid surface data length or zlib stream".into())}Ok(dst)
++}
++type Bank=BTreeMap<String,(u8,Arc<SurfaceMaps>)>;
++fn maps(v:Option<&Value>)->Result<Bank,String>{
++ let mut bank=Bank::new();let mut bytes=0usize;
++ if let Some(v)=v{for (i,s) in list(v,8)?.iter().enumerate(){
++  keys(s,&["id","width","height","albedo_z","orm_z","normal_z","wrap"])?;
++  let id=ident(field(s,"id")?)?;if bank.contains_key(&id){return Err("duplicate surface map id".into())}
++  let dim=|k:&str|->Result<u16,String>{let x=field(s,k)?.u64().map_err(|_|"surface dimension must be an integer")?;if !(1..=1024).contains(&x){return Err("surface dimension exceeds 1024".into())}Ok(x as u16)};
++  let width=dim("width")?;let height=dim("height")?;let n=width as usize*height as usize*3;
++  let clamp=match opt(s,"wrap")?.map(|v|v.text()).transpose().map_err(|_|"surface wrap must be string")?{None|Some("repeat")=>false,Some("clamp")=>true,_=>return Err("unsupported surface wrap".into())};
++  let o=opt(s,"orm_z")?;let a=opt(s,"normal_z")?;bytes+=n*(1+o.is_some() as usize+a.is_some() as usize);
++  if bytes>8*1024*1024{return Err("decoded scene surfaces exceed 8 MiB".into())}
++  let tex=SurfaceMaps{width,height,clamp,albedo:channel(field(s,"albedo_z")?,n)?,orm:o.map(|v|channel(v,n)).transpose()?,normal:a.map(|v|channel(v,n)).transpose()?};
++  bank.insert(id,(i as u8,Arc::new(tex)));
++ }}Ok(bank)
++}
++fn lookup(s:&Value,b:&Bank)->Result<Option<(u8,Arc<SurfaceMaps>)>,String>{opt(s,"surface_map")?.map(|k|b.get(&ident(k)?).cloned().ok_or_else(||"unresolved surface_map".into())).transpose()}
++fn packed(x:&Value,n:usize,i:usize,bank:&Bank)->Result<CpuMesh,String>{
++ keys(x,&["id","v12","i16","sky8","uv16","uv_scale","surface_map"])?;let v=hx(field(x,"v12")?,n.min(8192)*12)?;let ix=hx(field(x,"i16")?,i.min(24576)*2)?;
+  if v.len()<36||v.len()%12!=0||ix.is_empty()||ix.len()%6!=0{return Err("invalid packed triangle data".into())}
+  // Packed v12 has no UV channel; store optional sky transmission in a reserved scalar.
+  // Normal authored UVs are validated to +/-64, so these never alias real texture UVs.
+  let sky=opt(x,"sky8")?.map(|z|hx(z,v.len()/12)).transpose()?;
+  if sky.as_ref().is_some_and(|s|s.len()!=v.len()/12){return Err("sky8 must have one byte per packed vertex".into())}
+- let mut m=CpuMesh::default();for (vi,b) in v.chunks_exact(12).enumerate(){let(mut p,mut nn)=([0.;3],[0.;3]);for j in 0..3{
++ let surface=lookup(x,bank)?;
++ let uv=opt(x,"uv16")?.map(|z|hx(z,v.len()/12*4)).transpose()?;
++ if uv.as_ref().is_some_and(|u|u.len()!=v.len()/12*4){return Err("uv16 must have a UNORM16LE pair per vertex".into())}
++ if surface.is_some()&&uv.is_none(){return Err("mapped packed mesh requires uv16".into())}
++ if surface.is_none()&&sky.is_some()&&uv.is_some(){return Err("sky8 and uv16 together require a mapped mesh".into())}
++ let scale=opt(x,"uv_scale")?.map(|k|vecn::<2>(k,1./256.,64.)).transpose()?.unwrap_or([1.;2]);
++ if opt(x,"uv_scale")?.is_some()&&surface.is_none(){return Err("uv_scale requires a mapped packed mesh".into())}
++ let mut m=CpuMesh::default();m.surface=surface;
++ if uv.is_some(){m.sky8=sky.clone().unwrap_or_default();}
++ for (vi,b) in v.chunks_exact(12).enumerate(){let(mut p,mut nn)=([0.;3],[0.;3]);for j in 0..3{
+  let q=i16::from_le_bytes([b[2*j],b[2*j+1]]);if q==i16::MIN{return Err("invalid packed coordinate".into())}p[j]=q as f32/32767.;nn[j]=b[6+j]as i8 as f32/127.;}
+- let l=dot(nn,nn);if !(0.95..=1.05).contains(&l){return Err("invalid packed normal".into())}let l=l.sqrt();m.pos.push(p);m.normal.push([nn[0]/l,nn[1]/l,nn[2]/l]);m.color.push([b[9],b[10],b[11],255]);m.uv.push(sky.as_ref().map_or([0.;2],|v|[-128.0-v[vi] as f32/255.0,0.]));}
++ let l=dot(nn,nn);if !(0.95..=1.05).contains(&l){return Err("invalid packed normal".into())}let l=l.sqrt();m.pos.push(p);m.normal.push([nn[0]/l,nn[1]/l,nn[2]/l]);m.color.push([b[9],b[10],b[11],255]);m.uv.push(if let Some(uv)=&uv{let j=vi*4;[u16::from_le_bytes([uv[j],uv[j+1]])as f32/65535.*scale[0],u16::from_le_bytes([uv[j+2],uv[j+3]])as f32/65535.*scale[1]]}else{sky.as_ref().map_or([0.;2],|v|[-128.0-v[vi] as f32/255.0,0.])});}
+  for b in ix.chunks_exact(2){let i=u16::from_le_bytes([b[0],b[1]])as usize;if i>=m.pos.len(){return Err("packed index out of bounds".into())}m.ix.push(i as u32)}
+  for t in m.ix.chunks_exact(3){let(a,b,c)=(m.pos[t[0]as usize],m.pos[t[1]as usize],m.pos[t[2]as usize]);let n=cross(sub(b,a),sub(c,a));if dot(n,n)<=1e-12{return Err("degenerate packed triangle".into())}}
+  Ok(m)
+ }
+-pub(crate) fn read(input:Option<&Value>)->Result<(BTreeMap<String,u8>,Vec<CpuMesh>),String>{
+-    let (mut names,mut meshes)=(BTreeMap::new(),Vec::new());
++pub(crate) fn read(input:Option<&Value>,surfaces:Option<&Value>)->Result<(BTreeMap<String,u8>,Vec<CpuMesh>),String>{
++    let bank=maps(surfaces)?;let (mut names,mut meshes)=(BTreeMap::new(),Vec::new());
+     let(mut verts,mut indices)=(0usize,0usize);
+     let Some(value)=input else{return Ok((names,meshes))};
+     for item in list(value,MESHES)?{
+ 
+         let id=ident(field(item,"id")?)?;
+         if names.insert(id,meshes.len() as u8).is_some(){return Err("duplicate custom mesh id".into())}
+-        if opt(item,"v12")?.is_some(){let m=packed(item,TOTAL_VERTICES-verts,TOTAL_INDICES-indices)?;verts+=m.pos.len();indices+=m.ix.len();meshes.push(m);continue;}
+-        keys(item,&["id","positions","normals","indices","uvs","colors"])?;
++        if opt(item,"v12")?.is_some(){let m=packed(item,TOTAL_VERTICES-verts,TOTAL_INDICES-indices,&bank)?;verts+=m.pos.len();indices+=m.ix.len();meshes.push(m);continue;}
++        keys(item,&["id","positions","normals","indices","uvs","colors","surface_map"])?;
+         let ps=list(field(item,"positions")?,(TOTAL_VERTICES-verts).min(8192))?;
+         if ps.len()<3{return Err("custom mesh needs at least three vertices".into())}
+         let ns=list(field(item,"normals")?,ps.len())?;
+         if ns.len()!=ps.len(){return Err("custom mesh normals must match vertices".into())}
+         let ix=list(field(item,"indices")?,(TOTAL_INDICES-indices).min(24576))?;
+         if ix.is_empty()||ix.len()%3!=0{return Err("custom mesh indices must contain complete triangles".into())}
+-        let mut mesh=CpuMesh::default();
++        let mut mesh=CpuMesh::default();mesh.surface=lookup(item,&bank)?;if mesh.surface.is_some()&&opt(item,"uvs")?.is_none(){return Err("mapped mesh requires UVs".into())}
+         for (p,n) in ps.iter().zip(ns){
+             let p=vecn::<3>(p,-1.0,1.0)?;let n=vecn::<3>(n,-1.0,1.0)?;
+             if !(0.98..=1.02).contains(&dot(n,n)){return Err("custom mesh normal must be unit length".into())}
+--- a/source/rattle-port/renderer/src/lib.rt
++++ b/source/rattle-port/renderer/src/lib.rt
+@@ -106,17 +106,22 @@
+         for m in new {
+             let n=m.pos.len();let ix=m.ix.len();
+             if !(3..=8192).contains(&n)||!(3..=24576).contains(&ix)||ix%3!=0||m.normal.len()!=n
+-                ||m.uv.len()!=n||m.color.len()!=n
++                ||m.uv.len()!=n||m.color.len()!=n||(!m.sky8.is_empty()&&m.sky8.len()!=n)
+                 ||m.ix.iter().any(|&x|x as usize>=n)
+                 ||m.pos.iter().flatten().any(|v|!( -1.0..=1.0 ).contains(v))
+                 ||m.normal.iter().any(|a|{let l=presentation::meshes::dot(*a,*a);!(0.98..=1.02).contains(&l)})
+                 ||m.uv.iter().any(|uv|{let packed=uv[1]==0. && (-129.0..= -128.0).contains(&uv[0]);!packed && uv.iter().any(|v|!v.is_finite()||v.abs()>64.)}) {
+                 return Err("invalid authored mesh vertex/index layout".into())
+             }
+-            budget=budget.saturating_add(n*48+ix*4);
++            budget=budget.saturating_add(n*(if m.surface.is_some()&&!m.sky8.is_empty(){52}else{48})+ix*4);
+         }
+         if budget>2*1024*1024{return Err("authored geometry exceeds 2 MiB GPU budget".into())}
+         self.owner.bind()?;let d=self.data.as_mut().ok_or("device closed")?;
++        // Commit all scoped material maps together before handing slots to geometry. No disk or paths.
++        if d.world.is_some() || new.iter().any(|m|m.surface.is_some()){
++          if d.world.is_none(){d.world=Some(world_gpu::WorldPass::new(d.instanced)?)}
++          d.world.as_mut().ok_or("no world pass")?.replace_maps(new)?;
++        }
+         // Preserve separately leased campaign assets. Only replace the authored key namespace.
+         d.residency.clear_authored();d.models.retain(|k,_|!(768..832).contains(k));
+         d.history=Default::default();self.authored_meshes=new.to_vec();self.last_frame=None;Ok(())
+--- a/source/rattle-port/renderer/src/scaling.rt
++++ b/source/rattle-port/renderer/src/scaling.rt
+@@ -36,7 +36,7 @@
+             let p=a.layers.get(i as usize).ok_or("unresolved layer")?;
+             // garden() omits empty texels; four vertices/six indices per opaque texel.
+             Ok(p.iter().filter(|v|v[3]!=0).count()*(4*48+6*4))}
+-        MeshKind::Authored(i)=>{let n=authored.get(i as usize).ok_or("unresolved authored mesh")?;Ok(n.pos.len()*48+n.ix.len()*4)},
++        MeshKind::Authored(i)=>{let n=authored.get(i as usize).ok_or("unresolved authored mesh")?;Ok(n.pos.len()*(if n.surface.is_some()&&!n.sky8.is_empty(){52}else{48})+n.ix.len()*4)},
+         MeshKind::Meadow|MeshKind::RefinedMeadow|MeshKind::LeafCluster=>Ok(16384*48+32768*4),
+         _=>Ok(2048*48+8192*4),
+     }
+--- a/source/rattle-port/renderer/src/world_gpu.rt
++++ b/source/rattle-port/renderer/src/world_gpu.rt
+@@ -22,7 +22,7 @@
+ }"#;
+ const VS:&str=r#"#version 330 core
+ layout(location=0) in vec3 p; layout(location=1) in vec3 n;
+-layout(location=2) in vec2 uv; layout(location=3) in vec4 tint;
++layout(location=4) in float bakedSky; out float authoredSky; layout(location=2) in vec2 uv; layout(location=3) in vec4 tint;
+ uniform mat4 viewproj;
+ #ifdef INSTANCES
+ uniform mat4 models[32];
+@@ -37,13 +37,14 @@
+ void main(){mat4 tr=MODEL; vec4 v=tr*vec4(p,1);vec3 wd=plantBend(p,v.xyz,tr,surfaceKind,storyTime);v.xyz+=wd;pos=v.xyz;
+ mat3 m=mat3(tr);nor=abs(determinant(m))>1e-20?transpose(inverse(m))*n:n;
+ if(surfaceKind==9||surfaceKind==11){nor.xz-=wd.xz*1.2*length(nor);}
+-uvs=vec2(uv.x,1.0-uv.y);col=tint;gl_Position=viewproj*v;}"#;
++authoredSky=1.-bakedSky;uvs=vec2(uv.x,1.0-uv.y);col=tint;gl_Position=viewproj*v;}"#;
+ const FS:&str=r#"#version 330 core
+-in vec3 pos;in vec3 nor;in vec2 uvs;in vec4 col;out vec4 dst;
++in float authoredSky;in vec3 pos;in vec3 nor;in vec2 uvs;in vec4 col;out vec4 dst;
+ uniform vec3 ceramicRoomCenter;uniform float ceramicRoomRadius;uniform samplerCube reflectedRoom;uniform int roomProbeOn;uniform float probeIgnore;uniform vec3 probePos;
+ uniform int coatingOn;uniform sampler2D coatedWorld;uniform vec3 coatFrame;uniform float coatAmount;
+ uniform float cameraFarM;uniform vec3 eye,albedo,emissive,ambient,sun,rim,sundir,rimdir;
+-uniform float metallic,roughness;uniform int withRim,tile;uniform sampler2D checker;
++uniform int surfaceFlags;uniform sampler2D mappedColor,mappedOrm,mappedNormal;
++uniform float factorMetal,factorRough;float metallic,roughness;uniform int withRim,tile;uniform sampler2D checker;
+ /* WORLD_ATMOSPHERE */
+ uniform sampler2D envSky, turf;uniform int surfaceOn;uniform float skyYaw;
+ uniform float storyTime;
+@@ -195,11 +196,27 @@
+  }
+  float fres=.04+.96*pow(1.-nv,5.);return vec4(mix(behind*att,reflection,clamp(fres,.04,.96)),.88);
+ }
+-void main(){if(probeIgnore>.0 && distance(pos,probePos)<probeIgnore)discard;
++void main(){metallic=factorMetal;roughness=factorRough;if(probeIgnore>.0 && distance(pos,probePos)<probeIgnore)discard;
+ // Do not let a nearly coplanar horizontal receiver occlude its own reflected sky or emitter.
+ if(opticalClipEnable!=0 && (pos.y<opticalClipY-.002 || (abs(pos.y-opticalClipY)<.075 && abs(unitOr(nor,vec3(0.,1.,0.)).y)>.97)))discard;
+ vec3 rgb=albedo*col.rgb; if(tile!=0)rgb*=texture(checker,uvs).rgb;
+ vec3 V=unitOr(eye-pos,vec3(0.,0.,1.)),N=unitOr(gl_FrontFacing?nor:-nor,vec3(0.,1.,0.));
++float microOcclusion=1.;
++if(surfaceFlags!=0){
++ // Authored UVs are top-left, like glTF; the first uploaded row is the asset's top row.
++ vec2 uv=vec2(uvs.x,1.-uvs.y);rgb*=texture(mappedColor,uv).rgb;
++ if((surfaceFlags&2)!=0){vec3 p=texture(mappedOrm,uv).rgb;microOcclusion=p.r;roughness=clamp(factorRough*p.g,.04,1.);metallic=p.b;}
++ if((surfaceFlags&4)!=0){
++   // Reconstruct orientation and handedness even on mirrored UV islands. Derivatives of
++   // deformed world positions follow the actual animated mesh, not the bind pose.
++   vec2 a=dFdx(uv),b=dFdy(uv);vec3 x=dFdx(pos),y=dFdy(pos);float det=a.x*b.y-a.y*b.x;
++   if(abs(det)>1.e-12){
++    vec3 T=(x*b.y-y*a.y)/det,B=(y*a.x-x*b.x)/det;T-=N*dot(N,T);
++    if(dot(T,T)>1.e-14&&dot(B,B)>1.e-14){T=normalize(T);B=cross(N,T)*(dot(cross(N,T),B)<0.?-1.:1.);
++     vec3 nTex=texture(mappedNormal,uv).xyz*2.-1.;N=unitOr(mat3(T,B,N)*nTex,N);}
++   }
++ }
++}
+ if(surfaceKind==3 || surfaceKind==7 || surfaceKind==8 || surfaceKind==12){
+  if(filmGlass!=0){dst=shadeGlass(rgb,V,N);return;}
+  if(opticalClipEnable!=0){
+@@ -222,20 +239,21 @@
+  vec3 sh=mix(sqrt(max(rgb,0.))*.72,vec3(.75,.88,1.),clamp(fr+band+lines*.13,0.,1.));
+  dst=vec4(sh,clamp(.07+.32*fr+.23*band+.21*lines,.10,.69));return;
+ }
+-if(surfaceKind==4 && surfaceOn!=0){
++// An authored albedo replaces the legacy turf and fur material-specific color approximations.
++if(surfaceFlags==0 && surfaceKind==4 && surfaceOn!=0){
+  vec2 surfaceUV=pos.xz*.83+pos.yy*.05;
+  vec3 detail=texture(turf,surfaceUV).rgb;
+  float micro=dot(detail,vec3(.26,.61,.13));
+  float macro=aNoise(pos.xz*.51)*.56+aNoise(pos.xz*2.8)*.44;
+  rgb*=mix(.32,1.55,micro)*(.76+macro*.32);
+  rgb*=vec3(.74,.96,.76);
+-}else if(surfaceKind==4){float q=aNoise(pos.xz*11.)*.46+aNoise(pos.xz*47.)*.25+aNoise(pos.xz*1.3)*.29;rgb*=.62+.69*q;rgb+=vec3(.016,.026,0.)*q;}
+-if(surfaceKind==6){vec2 f=vec2(pos.y*14.+aNoise(pos.xz*27.)*.47,(pos.x+pos.z)*18.);float n=aNoise(f);rgb*=.64+.43*n+.24*sin(f.y+f.x);}
+-vec3 result=ambient*mix(rgb,vec3(0),metallic)+light(sun,sundir,rgb,V,N);
+-if(dayOn!=0){float hemi=clamp(.5+.5*N.y,0.,1.);float skyAccess=uvs.x< -100.?clamp(-128.-uvs.x,0.,1.):1.;
++}else if(surfaceFlags==0 && surfaceKind==4){float q=aNoise(pos.xz*11.)*.46+aNoise(pos.xz*47.)*.25+aNoise(pos.xz*1.3)*.29;rgb*=.62+.69*q;rgb+=vec3(.016,.026,0.)*q;}
++if(surfaceFlags==0 && surfaceKind==6){vec2 f=vec2(pos.y*14.+aNoise(pos.xz*27.)*.47,(pos.x+pos.z)*18.);float n=aNoise(f);rgb*=.64+.43*n+.24*sin(f.y+f.x);}
++vec3 result=(microOcclusion*ambient)*mix(rgb,vec3(0),metallic)+light(sun,sundir,rgb,V,N);
++if(dayOn!=0){float hemi=clamp(.5+.5*N.y,0.,1.);float skyAccess=surfaceFlags!=0?authoredSky:(uvs.x< -100.?clamp(-128.-uvs.x,0.,1.):1.);
+  // The ray-baked channel modulates only the diffuse environment, not direct lights,
+  // Fresnel, emission, or alpha. Remaining radiance approximates secondary bounce.
+- vec3 irradiance=ambient*mix(dayGround,daySky,hemi)*mix(vec3(.16,.20,.28),vec3(1.),skyAccess);
++ vec3 irradiance=(microOcclusion*ambient)*mix(dayGround,daySky,hemi)*mix(vec3(.16,.20,.28),vec3(1.),skyAccess);
+ result=irradiance*mix(rgb,vec3(0),metallic)+sunVisible(pos,N,sundir)*light(sun,sundir,rgb,V,N);
+ if(stripCount>0)result+=stripLighting(pos,V,N,rgb,roughness,metallic);}
+ if(surfaceKind==9 && dayOn!=0){
+@@ -364,7 +382,7 @@
+ pub(crate) const MAX_INSTANCES:usize=32;
+ const IDENTITY_AIR:&str="vec3 air_light(vec3 c,vec3 pos,vec3 n,vec3 v,float rough,bool receives,bool reflects){return c;}";
+ // One location set per program; locs never cross contexts or relinks.
+-struct WorldProgram{p:Program,atmospheric:bool,model:i32,albedo:i32,emissive:i32,tile:i32,surface:i32,metal:i32,rough:i32,air:WorldAirLoc,local:LocalLoc}
++struct WorldProgram{p:Program,atmospheric:bool,map_flags:i32,model:i32,albedo:i32,emissive:i32,tile:i32,surface:i32,metal:i32,rough:i32,air:WorldAirLoc,local:LocalLoc}
+ impl WorldProgram{
+     fn link(vs:&str,instanced:bool,atmospheric:bool)->Result<Self,String>{
+         let fs=FS.replace("/* WORLD_ATMOSPHERE */",if atmospheric{sky::WORLD_AIR_GLSL}else{IDENTITY_AIR})
+@@ -372,13 +390,13 @@
+         let vs=vs.replace("/* PLANT_WIND */",WIND_GLSL);let p=Program::link(&vs,&fs,"world shader: ","world program: ")?;
+         let model=p.loc(if instanced{"models[0]"}else{"model"});
+         if model<0 || p.loc("viewproj")<0{return Err("linked world program lacks its required transform".into())}
+-        Ok(Self{atmospheric,model,albedo:p.loc("albedo"),
+-            emissive:p.loc("emissive"),tile:p.loc("tile"),surface:p.loc("surfaceKind"),metal:p.loc("metallic"),
+-            rough:p.loc("roughness"),air:WorldAirLoc::new(&p),local:LocalLoc::new(&p)?,p})
++        Ok(Self{atmospheric,map_flags:p.loc("surfaceFlags"),model,albedo:p.loc("albedo"),
++            emissive:p.loc("emissive"),tile:p.loc("tile"),surface:p.loc("surfaceKind"),metal:p.loc("factorMetal"),
++            rough:p.loc("factorRough"),air:WorldAirLoc::new(&p),local:LocalLoc::new(&p)?,p})
+     }
+     fn bind(&self){unsafe{glUseProgram(self.p.0);}}
+     fn frame(&self,c:&PlayerCamera,view:&M4,lighting:Option<LightingPreset>){
+-        self.bind();self.p.matrix("viewproj",view);self.p.scalar("cameraFarM",c.far_m);self.p.v3("eye",c.eye);self.p.integer("checker",0);
++        self.bind();self.p.matrix("viewproj",view);self.p.scalar("cameraFarM",c.far_m);self.p.v3("eye",c.eye);self.p.integer("checker",0);self.p.integer("mappedColor",1);self.p.integer("mappedOrm",2);self.p.integer("mappedNormal",3);
+         match lighting {
+             Some(l)=>{self.p.v3("ambient",color(l.ambient_color,l.ambient_intensity));self.p.v3("sun",color(l.sun_color,l.sun_intensity));
+                 self.p.v3("sundir",direction(l.sun_dir));self.p.v3("rim",color(l.rim_color,l.rim_intensity));
+@@ -398,8 +416,19 @@
+ type Planes=[[f32;4];6];
+ fn planes(v:&M4)->Planes{let mut p=[[0.;4];6];for i in 0..6{let a=i/2;let sign=if i%2==0{1.}else{-1.};
+     for j in 0..4{p[i][j]=v[j*4+3]+sign*v[j*4+a];}}p}
+-pub struct WorldPass {one:WorldProgram,many:Option<(WorldProgram,DrawInstances)>,checker:Texture,frustum:Planes}
+-pub struct Model{vao:Vao,_vertices:Buffer,_indices:Buffer,count:i32,gpu_bytes:usize,local:Bounds}
++struct MapGpu{source:std::sync::Arc<meshes::SurfaceMaps>,color:Texture,orm:Option<Texture>,normal:Option<Texture>}
++fn map_texture(bytes:&[u8],src:&meshes::SurfaceMaps,srgb:bool)->Result<Texture,String>{
++ let t=Texture::new()?;let mut pixels=Vec::with_capacity(bytes.len()/3*4);
++ for p in bytes.chunks_exact(3){pixels.extend_from_slice(&[p[0],p[1],p[2],255]);}
++ unsafe{glActiveTexture(TEX0+1);glBindTexture(TEX,t.0);
++ let wrap=if src.clamp{0x812f}else{0x2901};glTexParameteri(TEX,0x2802,wrap);glTexParameteri(TEX,0x2803,wrap);
++ glTexParameteri(TEX,0x2801,0x2703);glTexParameteri(TEX,0x2800,0x2601);
++ glTexImage2D(TEX,0,if srgb{0x8c43}else{0x8058},i32::from(src.width),i32::from(src.height),0,0x1908,BYTE,pixels.as_ptr().cast());
++ glGenerateMipmap(TEX);glBindTexture(TEX,0);glActiveTexture(TEX0);if glGetError()!=0{return Err("authored material texture upload failed".into())}}
++ Ok(t)
++}
++pub struct WorldPass {maps:std::collections::BTreeMap<u8,MapGpu>,one:WorldProgram,many:Option<(WorldProgram,DrawInstances)>,checker:Texture,frustum:Planes}
++pub struct Model{map_slot:Option<u8>,vao:Vao,_vertices:Buffer,_indices:Buffer,count:i32,gpu_bytes:usize,local:Bounds}
+ impl Model{
+  pub(super) fn draw_shadow(&self,s:&Shape,loc:i32){let tr=model(s);unsafe{glUniformMatrix4fv(loc,1,0,tr.as_ptr());glBindVertexArray(self.vao.0);glDrawElements(TRI,self.count,0x1405,null());}}
+     pub fn new(kind:MeshKind,art:Option<&ImportedArt>,authored:&[CpuMesh])->Result<Self,String>{
+@@ -415,7 +444,8 @@
+     pub fn gpu_bytes(&self)->usize{self.gpu_bytes}
+     fn upload(m:CpuMesh)->Result<Self,String>{
+         if m.normal.len()!=m.pos.len() || m.ix.iter().any(|&i|(i as usize)>=m.pos.len()){return Err("invalid world mesh index/normal data".into())}
+-        let floats=m.pos.len().checked_mul(12).ok_or("mesh too large")?;
++        // Standard OpenGL value for a disabled float attribute is zero. Store sky occlusion so no sky8 needs no extra byte lane.
++        let mapped=m.surface.is_some()&&!m.sky8.is_empty();let width=if mapped{13}else{12};let floats=m.pos.len().checked_mul(width).ok_or("mesh too large")?;
+         let vb=floats.checked_mul(4).ok_or("mesh too large")?;let ib=m.ix.len().checked_mul(4).ok_or("mesh too large")?;
+         let n=i32::try_from(m.ix.len()).map_err(|_|"mesh count too large")?;
+         let vsize=isize::try_from(vb).map_err(|_|"vertex upload too large")?;let isize_=isize::try_from(ib).map_err(|_|"index upload too large")?;
+@@ -425,7 +455,7 @@
+             bytes.extend_from_slice(&m.pos[i]);bytes.extend_from_slice(&m.normal[i]);
+             bytes.extend_from_slice(m.uv.get(i).unwrap_or(&[0.0,0.0]));
+             let pixel=m.color.get(i).copied().unwrap_or([255;4]);
+-            bytes.extend_from_slice(&[linear(pixel[0]),linear(pixel[1]),linear(pixel[2]),pixel[3] as f32/255.0]);
++            bytes.extend_from_slice(&[linear(pixel[0]),linear(pixel[1]),linear(pixel[2]),pixel[3] as f32/255.0]);if mapped{bytes.push((255-m.sky8[i]) as f32/255.0);}
+         }
+         let vao=Vao::new()?;let vertices=Buffer::new()?;let indices=Buffer::new()?;
+         unsafe{
+@@ -433,12 +463,13 @@
+             glBufferData(0x8892,vsize,bytes.as_ptr().cast(),0x88e4);
+             glBindBuffer(0x8893,indices.0);glBufferData(0x8893,isize_,m.ix.as_ptr().cast(),0x88e4);
+             for (i,n,offset) in [(0,3,0usize),(1,3,12),(2,2,24),(3,4,32)]{
+-                glEnableVertexAttribArray(i);glVertexAttribPointer(i,n,FLOAT,0,48,offset as *const c_void);
++                glEnableVertexAttribArray(i);glVertexAttribPointer(i,n,FLOAT,0,(width*4) as i32,offset as *const c_void);
+             }
++            if mapped{glEnableVertexAttribArray(4);glVertexAttribPointer(4,1,FLOAT,0,52,48usize as *const c_void);}
+             glBindVertexArray(0);glBindBuffer(0x8892,0);
+             if glGetError()!=0{return Err("world mesh upload failed".into())}
+         }
+-        Ok(Self{vao,_vertices:vertices,_indices:indices,count:n,gpu_bytes,local:Bounds::from_points(&m.pos)})
++        Ok(Self{map_slot:m.surface.as_ref().map(|x|x.0),vao,_vertices:vertices,_indices:indices,count:n,gpu_bytes,local:Bounds::from_points(&m.pos)})
+     }
+ }
+ /// Packed maps are decoded only from the admitted release resources. No image
+@@ -458,6 +489,28 @@
+     }Ok(out)
+ }
+ impl WorldPass{
++    pub fn replace_maps(&mut self,ms:&[CpuMesh])->Result<(),String>{
++       use std::{collections::BTreeMap,sync::Arc};let mut wanted=BTreeMap::new();let mut total=0usize;
++       for m in ms{if let Some((id,s))=&m.surface{
++        if *id>=8{return Err("invalid material slot".into())}
++        if let Some(old)=wanted.get(id){if *old!=s{return Err("conflicting material slots".into())}}else{
++          total+=s.byte_len().ok_or("invalid authored texture")?;if total>8*1024*1024{return Err("authored texture budget exceeded".into())}wanted.insert(*id,s);}
++       }}
++       let mut staged=BTreeMap::new();for (i,s) in &wanted{
++        if self.maps.get(i).is_some_and(|a|a.source.as_ref()==s.as_ref()){continue}
++        staged.insert(*i,MapGpu{color:map_texture(&s.albedo,s,true)?,orm:s.orm.as_deref().map(|x|map_texture(x,s,false)).transpose()?,
++         normal:s.normal.as_deref().map(|x|map_texture(x,s,false)).transpose()?,source:Arc::clone(s)});
++       }
++       self.maps.retain(|i,_|wanted.contains_key(i));self.maps.append(&mut staged);Ok(())
++    }
++    fn bind_map(&self,p:&WorldProgram,m:&Model){
++       let opt=m.map_slot.and_then(|i|self.maps.get(&i));
++       let flags=opt.map_or(0,|m|1+2*(m.orm.is_some()as i32)+4*(m.normal.is_some()as i32));
++       unsafe{glUniform1i(p.map_flags,flags);if let Some(m)=opt{
++         for (i,t) in [Some(&m.color),m.orm.as_ref(),m.normal.as_ref()].iter().enumerate(){if let Some(t)=t{glActiveTexture(TEX0+1+i as u32);glBindTexture(TEX,t.0);}}
++         glActiveTexture(TEX0);
++       }}
++    }
+     pub fn surface_maps(&self,yaw:Option<f32>){
+         let set=|p:&WorldProgram|{p.bind();p.p.integer("surfaceOn",yaw.is_some() as i32);p.p.integer("envSky",8);p.p.integer("turf",9);unsafe{glUniform1f(p.p.loc("skyYaw"),yaw.unwrap_or(0.).to_radians());}};
+         if let Some((p,_))=&self.many{set(p);}set(&self.one);
+@@ -474,7 +527,7 @@
+         unsafe{glActiveTexture(TEX0);glBindTexture(TEX,checker.0);nearest();
+             glTexImage2D(TEX,0,0x8051,8,8,0,0x1907,BYTE,rgb.as_ptr().cast());glBindTexture(TEX,0);
+             if glGetError()!=0{return Err("checker upload failed".into())}}
+-        Ok(Self{one,many,checker,frustum:[[0.;4];6]})
++        Ok(Self{maps:Default::default(),one,many,checker,frustum:[[0.;4];6]})
+     }
+     pub fn begin(&mut self,c:&PlayerCamera,w:u32,h:u32,lighting:Option<LightingPreset>){
+         unsafe{full_view(w,h);glEnable(DEPTH);glDepthFunc(LESS);glDepthMask(1);
+@@ -497,7 +550,7 @@
+     }
+     pub fn draw(&self,m:&Model,s:&Shape,rough:f32,metal:f32){
+         let transform=model(s);if !m.local.visible(&self.frustum,&transform){return}
+-        self.one.bind();self.one.material(s,rough,metal);
++        self.one.bind();self.bind_map(&self.one,m);self.one.material(s,rough,metal);
+         unsafe{glUniformMatrix4fv(self.one.model,1,0,transform.as_ptr());
+             glBindVertexArray(m.vao.0);glDrawElements(TRI,m.count,0x1405,null());}
+     }
+@@ -508,7 +561,7 @@
+         if shapes.is_empty(){return}
+         let Some((p,draw_instances))=&self.many else{for s in shapes{self.draw(m,s,rough,metal);}return};
+         if shapes.len()==1{self.draw(m,shapes[0],rough,metal);return}
+-        p.bind();p.material(shapes[0],rough,metal);unsafe{glBindVertexArray(m.vao.0);}
++        p.bind();self.bind_map(p,m);p.material(shapes[0],rough,metal);unsafe{glBindVertexArray(m.vao.0);}
+         let mut packed=[[0.0;16];MAX_INSTANCES];let mut n=0;
+         for s in shapes{
+             let tr=model(s);if !m.local.visible(&self.frustum,&tr){continue}

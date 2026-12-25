@@ -1,0 +1,2 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+rattle_binary(name="aero_app_dev_headless",deps=["@rattle//library/std","//aero_app_headless:headless_mode","//author_edits"],cc_deps=["//:crypto"],proved=False,visibility=["//visibility:public"])

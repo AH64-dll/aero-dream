@@ -1,0 +1,16 @@
+#![dialect(Rust)]
+use simulation::{crowd::OccupiedLobby,Input,World};use std::hint::black_box;use std::time::Instant;
+fn main(){let boot=composition::Boot::open(true).unwrap();let mut seed=World::fixture(&boot.root).unwrap();
+ for _ in 0..20{seed.step(Input{side:1,..Input::default()}).unwrap();}for _ in 0..30{seed.step(Input{forward:1,..Input::default()}).unwrap();}
+ seed.step(Input{interact:true,..Input::default()}).unwrap();let keys:Vec<_>=(0..240).map(|j|Input{attack:j%40==0,..Input::default()}).collect();
+ let mut reference=seed.clone();let want:Vec<_>=keys.iter().map(|k|reference.step(*k).unwrap()).collect();
+ println!("pair,actors,ticks,nanos,actor_contacts,actor_travel_mm,visible_actors,player_hp");
+ for pair in 0..108{for width in if pair%2==0{[1,10]}else{[10,1]}{
+  let mut room=OccupiedLobby::new(seed.clone(),width).unwrap();let mut trace=Vec::with_capacity(240);let start=Instant::now();
+  for &i in &keys{trace.push(black_box(room.step(black_box(i)).unwrap()))}
+  let elapsed=start.elapsed().as_nanos();assert_eq!(trace,want);assert_eq!(room.player.checkpoint().unwrap(),reference.checkpoint().unwrap());
+  let view=room.player.view();assert_eq!(view.facing,0);assert!(room.patrols().iter().all(|p|p.z_mm>view.z_mm&&p.travel_mm>0));let dist:u32=room.patrols().iter().map(|p|p.travel_mm).sum();
+  if width==10{assert!(room.pair_stops()>0)}else{assert_eq!(room.pair_stops(),0)}
+  if pair>=8{println!("{},{},240,{},{},{},0,{}",pair-8,width,elapsed,room.pair_stops(),dist,view.target_hp)}
+ }}
+}

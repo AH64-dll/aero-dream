@@ -1,0 +1,5 @@
+#[repr(C)] pub struct Row{pub mask:u32,pub tick:u32,pub close:u32,pub hp:u32,pub damage:u32}
+pub fn direct(rev:u32,rows:&[Row],out:&mut [u32])->bool{
+ let mut req=Vec::with_capacity(rows.len());for r in rows{req.push(simulation::RuleInput{mask:r.mask,tick:r.tick,closing:r.close,hp:r.hp,damage:r.damage});}
+ simulation::apply_batch(rev,&req,out).is_ok()
+}

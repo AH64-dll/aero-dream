@@ -1,0 +1,21 @@
+#![dialect(Rust)]
+use presentation::*;use renderer::OfflineRenderer;use std::time::Instant;
+fn rss()->u64{std::fs::read_to_string("/proc/self/status").ok().and_then(|s|s.lines().find(|l|l.starts_with("VmRSS:")).and_then(|l|l.split_whitespace().nth(1)).and_then(|v|v.parse().ok())).unwrap_or(0)}
+fn scene(props:usize,motes:usize)->SceneView{
+    let mut shapes=Vec::with_capacity(props+motes);for i in 0..props{let mut s=Shape::cube(&format!("prop.{i}"),[-5.5+(i%12)as f32*1.0,0.35+(i%4)as f32*0.25,-2.5-(i/12)as f32*0.9],[0.42;3],[80+((i*37)%160)as u8,90+((i*53)%150)as u8,110+((i*71)%130)as u8],match(i%5,i%4){(0,1)=>Material::Tile,(_,2)=>Material::Metal,(_,3)=>Material::Glow,_=>Material::Matte});
+        s.mesh=match i%5{0=>MeshKind::Box,1=>MeshKind::Bevel,2=>MeshKind::Sphere,3=>MeshKind::Ring,_=>MeshKind::Bell};shapes.push(s);}
+    for i in 0..motes{let a=i as f32*0.618034*std::f32::consts::TAU;let r=0.3+(i%20)as f32*0.14;let s=Shape::mote(&format!("mote.{i}"),0x10000+i as u32,[a.cos()*r,0.7+(i%10)as f32*0.16,-2.6+a.sin()*r*0.8],[0.05,0.04,0.05],if i%2==0{[140,235,217]}else{[243,160,187]},Material::Glow);shapes.push(s);}
+    SceneView{tag:example_tag(),camera:PlayerCamera::new([0.,1.8,1.2],[0.,0.8,-3.5],68.),sky:[0.12,0.24,0.38],shapes,prompt:None}
+}
+fn measure(g:&mut OfflineRenderer,axis:&str,label:&str,props:usize,motes:usize)->Result<String,String>{
+    let s=Instant::now();let mut v=scene(props,motes);v.validate()?;let setup=s.elapsed().as_secs_f64()*1000.;
+    for i in 0..20{v.tag.frame=i+1;g.benchmark_draw(&v)?;}let mut samples=Vec::with_capacity(120);
+    for i in 0..120{v.tag.frame=100+i;let t=Instant::now();g.benchmark_draw(&v)?;samples.push(t.elapsed().as_secs_f64()*1000.);}samples.sort_by(f64::total_cmp);
+    let(p50,p95,p99,max)=(samples[59],samples[114],samples[118],samples[119]);let pass=p95<=16.7&&p99<=25.;
+    Ok(format!("{{\"axis\":\"{axis}\",\"label\":\"{label}\",\"props\":{props},\"particles\":{motes},\"total_shapes\":{},\"setup_ms\":{setup:.3},\"p50_ms\":{p50:.3},\"p95_ms\":{p95:.3},\"p99_ms\":{p99:.3},\"max_ms\":{max:.3},\"vm_rss_kib\":{},\"pass\":{pass}}}",props+motes,rss()))
+}
+fn run()->Result<(),String>{let b=composition::Boot::open(true)?;let mut g=OfflineRenderer::new(1920,1080,&b.root)?;g.benchmark_draw(&scene(16,16))?;let mut rows=Vec::new();
+    for(l,n)in[("1x",50),("2x",100),("4x",200),("8x",400),("16x",800),("24x",1200)]{rows.push(measure(&mut g,"visible_props",l,n,0)?);}
+    for(l,n)in[("1x",25),("4x",100),("16x",400),("32x",800),("64x",1600)]{rows.push(measure(&mut g,"visual_particles",l,50,n)?);}
+    println!("{{\"width\":1920,\"height\":1080,\"readback\":false,\"driver\":\"{}\",\"results\":[{}]}}",g.driver.replace('"',"'"),rows.join(","));Ok(())}
+fn main(){if let Err(e)=run(){eprintln!("{e}");std::process::exit(1);}}

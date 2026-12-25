@@ -1,0 +1,2 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+rattle_library(name="progress", deps=["@rattle//library/std","//storage","//simulation","//wire","//digest"], visibility=["//visibility:public"])

@@ -1,0 +1,69 @@
+#![dialect(Rust)]
+use std::{collections::{BTreeMap,BTreeSet},fs::File,io::Read,path::{Path,PathBuf}};
+// The root is explicitly selected by the launcher; never consult the CWD or
+// process environment. Pins must come from the trusted release descriptor,
+// not from the same mutable data directory as the files being opened.
+pub const CORE:&[&str]=&[
+    "fixtures/content/cooked/cumulus-field.rgb","fixtures/content/cooked/sky-hemisphere.rgb","fixtures/content/cooked/turf-detail.rgb","contracts/fixtures/reference.json","contracts/fixtures/reference-bad-version.json",
+    "fixtures/content/cooked/sceneart.json","fixtures/content/src/held-decor.json",
+    "fixtures/content/src/lobby.aero","fixtures/content/src/scene-profile.json",
+    "fixtures/gameplay/adventure/rooms.csv","fixtures/gameplay/adventure/scripted-normal.csv",
+    "rules/adventure.v1.json","rules/attacks.v1.csv","scenarios/lobby-normal.tsv",
+    "shaders/archive-sky.frag","fixtures/content/cooked/water-spectra.rgb","fixtures/content/cooked/wave-radiance.r8","shaders/pond-optics.frag","shaders/desktop-hud.frag","shaders/fog-present.frag","shaders/fog-present.vert",
+];
+pub const SUPPORT:&[&str]=&[
+    "fixtures/gameplay/adventure/pool-normal.csv","fixtures/gameplay/mask-timing.csv",
+    "fixtures/gameplay/migration-v2/0.json","fixtures/gameplay/migration-v2/170.json",
+    "fixtures/gameplay/migration-v2/660.json","fixtures/gameplay/migration-v2/1250.json",
+    "fixtures/gameplay/migration-v2/1331.json","fixtures/gameplay/migration-v2/events.ndjson",
+    "shaders/refuse-fixture.frag","shaders/valid-fixture.frag",
+];
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum ResourceError{Root,Unknown,Missing,Duplicate,Size,Io,Changed,Backend}
+#[derive(Clone)]
+pub struct Pin {pub id:String,pub bytes:usize,pub sha256:String}
+pub struct Root { data:BTreeMap<String,Vec<u8>> }
+fn cap(id:&str)->Option<usize>{
+    if !CORE.contains(&id)&&!SUPPORT.contains(&id){return None}
+    Some(match id{
+        "fixtures/content/cooked/sceneart.json"=>2*1024*1024,
+        "fixtures/content/src/lobby.aero"=>4*1024*1024,
+        _=>4*1024*1024
+    })
+}
+impl Root {
+    pub fn load(root:&Path,pins:&[Pin],with_support:bool)->Result<Self,ResourceError>{
+        let mut required=CORE.to_vec();if with_support{required.extend_from_slice(SUPPORT)}Self::load_selected(root,pins,&required)
+    }
+    // Scene-only authoring never reads game saves, routes, rule tables or world geometry.
+    // A supplied external catalog is an explicitly selected user input, not a trusted release resource.
+    pub fn load_scene(root:&Path,pins:&[Pin],default_catalog:bool,graphics:bool)->Result<Self,ResourceError>{
+        let mut required=Vec::new();if default_catalog{required.push("fixtures/content/src/lobby.aero")}
+        if graphics{required.extend_from_slice(&["fixtures/content/cooked/cumulus-field.rgb","fixtures/content/cooked/sky-hemisphere.rgb","fixtures/content/cooked/turf-detail.rgb","shaders/archive-sky.frag","fixtures/content/cooked/water-spectra.rgb","fixtures/content/cooked/wave-radiance.r8","shaders/pond-optics.frag","shaders/desktop-hud.frag","shaders/fog-present.frag","shaders/fog-present.vert"])}
+        Self::load_selected(root,pins,&required)
+    }
+    fn load_selected(root:&Path,pins:&[Pin],required:&[&str])->Result<Self,ResourceError>{
+        if !root.is_absolute(){return Err(ResourceError::Root)}let abs=if required.is_empty(){root.to_owned()}else{std::fs::canonicalize(root).map_err(|_|ResourceError::Root)?};
+        let mut data=BTreeMap::new();let mut seen=BTreeSet::new();
+        for pin in pins{
+            let id=pin.id.as_str();let max=cap(id).ok_or(ResourceError::Unknown)?;
+            if pin.bytes>max || !digest::is_hex(&pin.sha256){return Err(ResourceError::Size)}
+            if !seen.insert(id){return Err(ResourceError::Duplicate)}
+            // One trusted descriptor may include diagnostic-only entries. Validate their
+            // declaration but do not resolve/open/require their files for a player boot.
+            if !required.contains(&id){continue}
+            let path:PathBuf=abs.join(id);let resolved=std::fs::canonicalize(&path).map_err(|_|ResourceError::Missing)?;
+            if !resolved.starts_with(&abs){return Err(ResourceError::Root)}
+            let f=File::open(&resolved).map_err(|_|ResourceError::Io)?;
+            let meta=f.metadata().map_err(|_|ResourceError::Io)?;
+            if !meta.is_file()||meta.len()!=pin.bytes as u64{return Err(ResourceError::Changed)}
+            let mut bytes=Vec::new();f.take(pin.bytes as u64+1).read_to_end(&mut bytes).map_err(|_|ResourceError::Io)?;
+            if bytes.len()!=pin.bytes||digest::sha256(&bytes).map_err(|_|ResourceError::Backend)?!=pin.sha256{return Err(ResourceError::Changed)}
+            data.insert(pin.id.clone(),bytes);
+        }
+        for &id in required{if !data.contains_key(id){return Err(ResourceError::Missing)}}
+        Ok(Self{data})
+    }
+    pub fn view(&self,id:&str)->Result<&[u8],ResourceError>{self.data.get(id).map(|b|b.as_slice()).ok_or(ResourceError::Missing)}
+    pub fn read(&self,id:&str)->Result<Vec<u8>,ResourceError>{Ok(self.view(id)?.to_vec())}
+}

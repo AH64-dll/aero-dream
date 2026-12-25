@@ -1,0 +1,34 @@
+#![dialect(Rust)]
+use renderer::{OfflineRenderer,OverlayStamp};use presentation::*;use std::{fs,path::PathBuf};
+fn stamp(s:&mut SceneView,t:OverlayStamp){s.tag.generation=t.generation;s.tag.shader=t.shader_sha256;s.tag.frame+=1;}
+fn run()->Result<(),String>{
+    let out=PathBuf::from(std::env::args_os().nth(1).ok_or("usage: fog-probe DIR")?);fs::create_dir_all(&out).map_err(|e|e.to_string())?;
+    let boot=composition::Boot::open(true)?;let new=||OfflineRenderer::new(320,180,&boot.root);let mut g=new()?;
+    let mut s=SceneView{tag:example_tag(),camera:PlayerCamera::new([0.;3],[0.,0.,-1.],60.),sky:[0.05,0.14,0.2],
+        shapes:vec![Shape::cube("bench.far",[0.,0.,-8.],[18.,12.,0.2],[37,105,141],Material::Tile),Shape::cube("bench.near",[0.,0.,-1.55],[0.55,0.55,0.25],[248,144,55],Material::Matte)],prompt:None};
+    let original=g.render(&s)?;g.prepare_overlay(1,0.,None)?;stamp(&mut s,g.commit_overlay().ok_or("missing prepared original")?);
+    let before=g.render(&s)?;if before.pixels!=original.pixels{return Err("identity pass modifies pixels".into())}
+    let bad=g.prepare_overlay(2,0.2,Some(boot.text("shaders/refuse-fixture.frag")?)).err().ok_or("broken shader accepted")?;
+    if g.commit_overlay().is_some()||g.render(&s)?.pixels!=before.pixels{return Err("failed stage changes active frame or commit slot".into())}
+    let interface=g.prepare_overlay(2,0.2,Some(boot.text("shaders/valid-fixture.frag")?)).err().ok_or("wrong uniform interface accepted")?;
+    let id=g.prepare_overlay(2,0.22,None)?;let mut early=s.clone();stamp(&mut early,id.clone());
+    if g.render(&early).is_ok()||g.render(&s)?.pixels!=before.pixels{return Err("uncommitted frame credited".into())}
+    let staged=g.preview_overlay(&early)?;staged.require(&early.tag)?;
+    if staged.pixels==before.pixels||g.active_overlay().is_none_or(|t|t.generation!=1)||g.depth_metres(&early.tag).is_ok()||g.depth_metres(&s.tag).is_ok()||g.preview_overlay(&s).is_ok()||g.render(&s)?.pixels!=before.pixels{return Err("pending proof exposed active authority or stale depth".into())}
+    let mut bad_tag=early.clone();bad_tag.tag.shader="wrong-shader".into();if g.preview_overlay(&bad_tag).is_ok(){return Err("wrong shader accepted".into())}
+    let mut bad_camera=early.clone();bad_camera.camera.eye[0]=f32::NAN;if g.preview_overlay(&bad_camera).is_ok(){return Err("invalid camera accepted".into())}
+    g.abort_overlay();if g.commit_overlay().is_some()||g.preview_overlay(&early).is_ok()||g.render(&s)?.pixels!=before.pixels{return Err("abort published or degraded active frame".into())}
+    g.prepare_overlay(2,0.22,None)?;if g.preview_overlay(&early)?.pixels!=staged.pixels{return Err("a repeated stage changed verified image".into())}
+    stamp(&mut s,g.commit_overlay().ok_or("missing staged fog")?);let after=g.render(&s)?;let mut other=new()?;other.prepare_overlay(2,0.22,None)?;other.commit_overlay().ok_or("missing independent fog commit")?;let cold=other.render(&s)?;drop(other);
+    if after.pixels!=staged.pixels||after.pixels!=cold.pixels||after.depth_center!=cold.depth_center{return Err("reused-program output differs from preview/new-context output".into())}
+    if before.require(&s.tag).is_ok(){return Err("stale generation credited".into())}
+    if before.crop(&before.tag,150,80,20,20)?!=after.crop(&after.tag,150,80,20,20)?{return Err("near control changed".into())}
+    let near=before.crop(&before.tag,8,24,72,104)?;let far=after.crop(&after.tag,8,24,72,104)?;let changed=near.iter().zip(&far).filter(|(x,y)|x!=y).count();if changed<7000{return Err(format!("fog far ROI only {changed}"))}
+    let custom=g.default_fog_fragment().replace("0.50,0.73,0.74","0.85,0.30,0.20");let variant=g.prepare_overlay(3,0.22,Some(&custom))?;let mut v=s.clone();stamp(&mut v,variant.clone());if variant.shader_sha256==id.shader_sha256||g.preview_overlay(&v)?.pixels==after.pixels{return Err("changed shader bytes incorrectly took density-only reuse path".into())}
+    g.abort_overlay();if g.render(&s)?.pixels!=after.pixels{return Err("custom shader preview degraded active output after abort".into())}
+    let old=g.prepare_overlay(2,0.,None).err().ok_or("stale generation accepted")?;g.prepare_overlay(3,0.,None)?;stamp(&mut s,g.commit_overlay().ok_or("missing rollback")?);let reset=g.render(&s)?;if reset.pixels!=before.pixels{return Err("rollback failed".into())}
+    for(n,c)in[("baseline",&before),("fog",&after),("rollback",&reset)]{fs::write(out.join(format!("{n}.ppm")),c.ppm()).map_err(|e|e.to_string())?;}
+    let msg=format!("renderer={}\nsynthetic_test=controlled_320x180\nphysical_display=not_assessed\nnear_control_changed=0/400\nfar_roi_changed={changed}/7488\nshader_sha256={}\nbad_compile={}\nbad_interface={interface}\nstale={old}\nrender_fail_early_generation=true\nactive_old_during_delay=true\nprivate_preview_equals_new_context=true\npreview_uses_distinct_shader_when_requested=true\nwrong_tag_and_invalid_camera_refused=true\npreview_depth_unpublished=true\nabort_retains_active_bytes=true\nrollback_pixel_identical=true\nretirement=after_synchronous_readback\n",g.driver,id.shader_sha256,bad.replace('\n'," "));
+    fs::write(out.join("report.txt"),&msg).map_err(|e|e.to_string())?;print!("{msg}");Ok(())
+}
+fn main(){if let Err(e)=run(){eprintln!("{e}");std::process::exit(1);}}

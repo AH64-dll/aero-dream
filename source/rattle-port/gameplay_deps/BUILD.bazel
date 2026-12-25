@@ -1,0 +1,3 @@
+load("@rattle//bazel:rules.bzl","rattle_binary")
+package(default_visibility=["//visibility:public"])
+rattle_binary(name="gameplay_deps",proved=False,cc_deps=["//:crypto"],deps=["//composition","//content","//contracts","//dev","//kernel","//simulation","//verification","@rattle//library/std"])

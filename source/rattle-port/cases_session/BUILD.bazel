@@ -1,0 +1,3 @@
+load("@rattle//bazel:rules.bzl","rattle_library")
+# Preserved source only; no sh_test, harness launch, compilation, or readback.
+rattle_library(name="cases_session",deps=["@rattle//library/std","//session","//session_core","//platform","//sound","//content","//presentation","//simulation","//renderer"])

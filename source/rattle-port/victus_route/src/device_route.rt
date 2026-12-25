@@ -1,0 +1,26 @@
+use composition::Boot;use simulation::adventure::{Adventure,parse_adventure_input};use renderer::OfflineRenderer;use session::scene::{install_art,scene,SceneInputs};use session_core::SessionContext;
+use std::{io::{BufWriter,Write},fs,path::Path,time::Instant};use wire::Value as J;use player_cli::{R,num,txt,object,field};
+pub fn device_profile(out:&Path,b:&Boot)->R<J>{
+ let target=std::env::var("AERO_TARGET_GPU").unwrap_or_else(|_|"RTX 4050".into());
+ let seconds=std::env::var("AERO_PROFILE_SECONDS").ok().and_then(|v|v.parse::<u64>().ok()).unwrap_or(610);
+ if !(1..=3600).contains(&seconds){return Err("invalid profile duration".into())}
+ let software=std::env::var("AERO_SOFTWARE_SANITY").ok().as_deref()==Some("1");
+ let route=parse_adventure_input(b.text("fixtures/gameplay/adventure/scripted-normal.csv")?)?;if route.is_empty(){return Err("empty route".into())}
+ let ctx=SessionContext{assets:&b.campaign,resources:&b.root,authority:&b.ids.authority,build:&b.ids.image,session:&b.ids.session,shader:&b.ids.presentation,layout:&b.layout};let mut arms=Vec::new();
+ for capture in [false,true]{let mut graphics=OfflineRenderer::new(1920,1080,&b.root)?;let driver=graphics.driver.to_lowercase();
+  if !software && (driver.contains("llvmpipe")||driver.contains("softpipe")||driver.contains("swiftshader")||!driver.contains(&target.to_lowercase())){return Err(format!("target {target} not active; renderer {}, no target result recorded",graphics.driver))}
+  install_art(&mut graphics,&b.root)?;let mut scene_inputs=SceneInputs::new(&ctx)?;let name=if capture{"readback-on"}else{"readback-off"};
+  let file=fs::OpenOptions::new().write(true).create_new(true).open(out.join(format!("{name}.csv"))).map_err(|e|e.to_string())?;
+  let mut csv=BufWriter::with_capacity(256*1024,file);writeln!(csv,"frame,wall_seconds,route_tick,area,cold_or_transition,cpu_tick_us,scene_build_us,cpu_gl_submit_us,fence_wait_us,readback_us,pack_us,query_inclusive_present_us,entire_frame_us,gpu_sky_ns,gpu_geometry_ns,gpu_overlay_ns").map_err(|e|e.to_string())?;
+  let mut game=Adventure::new(ctx.assets);let(mut k,mut frame,mut sim,mut transitions)=(0usize,0u64,0u64,0u64);let mut prev=String::new();let mut worst=(0u128,0u64,0u64);let start=Instant::now();
+  while start.elapsed().as_secs()<seconds{let step=Instant::now();let expected=(start.elapsed().as_secs_f64()*60.0).floor()as u64;
+   while sim<=expected{if k==route.len(){game=Adventure::new(ctx.assets);k=0}game.step(route[k]).map_err(str::to_string)?;sim+=1;k+=1;}
+   let tick_us=step.elapsed().as_micros();let state=game.view();let build=Instant::now();let mut v=scene(&game,&mut scene_inputs)?;v.prompt=None;let build_us=build.elapsed().as_micros();let draw=Instant::now();
+   let(t,q)=graphics.timed_area(&v,&state.area,false,capture)?;let draw_us=draw.elapsed().as_micros();let total=step.elapsed().as_micros();let changed=state.area!=prev;if changed{transitions+=1;prev=state.area.clone()}
+   if total>worst.0{worst=(total,frame,state.tick)}
+   let stage=if frame==0{"cold"}else if changed{"transition"}else{"traversal"};let q=q.map(|x|format!("{},{},{}",x[0],x[1],x[2])).unwrap_or_else(||",,".into());
+   writeln!(csv,"{frame},{:.6},{},{},{stage},{tick_us},{build_us},{},{},{},{},{draw_us},{total},{q}",start.elapsed().as_secs_f64(),state.tick,state.area,t.submit_micros,t.fence_micros,t.readback_micros,t.hud_pack_micros).map_err(|e|e.to_string())?;frame+=1;
+  }csv.flush().map_err(|e|e.to_string())?;arms.push(object(vec![field("mode",txt(name)),field("frames",num(frame)),field("seconds_measured",num(start.elapsed().as_secs_f64())),field("route_transitions",num(transitions)),field("worst_frame",J::List(vec![num(worst.0 as u64),num(worst.1),num(worst.2)])),field("renderer",txt(&graphics.driver))]));
+ }
+ Ok(object(vec![field("measurement",txt(if software{"software smoke; cannot score target"}else{"native offscreen world route; not desktop presentation"})),field("duration_requested_each",num(seconds)),field("arms",J::List(arms)),field("gpu_clock_scope",txt("OpenGL timestamp differences over sky, geometry, optional overlay; not CPU times")),field("no_claim",txt("GPU budget not nominal VRAM; energy, power mode and display latency need separate evidence; UI absent equally from both arms"))]))
+}

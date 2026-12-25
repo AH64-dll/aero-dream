@@ -1,0 +1,19 @@
+{
+  "01.json": {
+    "meshes": 17,
+    "objects": 16,
+    "skin": 3,
+    "surface_maps": 3
+  },
+  "03.json": {
+    "meshes": 4,
+    "objects": 4,
+    "skin": 2
+  },
+  "04.json": {
+    "meshes": 12,
+    "objects": 14,
+    "skin": 3,
+    "surface_maps": 2
+  }
+}

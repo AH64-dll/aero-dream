@@ -1,0 +1,29 @@
+// Pending edges belong to the session, not to an SDL poll or a render frame.
+// No step means no take. Held axes override taps on an axis independently.
+use platform::WindowInput;
+use simulation::adventure::AdventureInput;
+pub struct PendingInput { held:AdventureInput, edges:AdventureInput }
+impl PendingInput {
+    pub fn new()->Self { Self{held:AdventureInput::default(),edges:AdventureInput::default()} }
+    pub fn clear(&mut self) { self.held=AdventureInput::default(); self.edges=AdventureInput::default(); }
+    pub fn poll(&mut self,k:&WindowInput) {
+        if k.focus_reset || k.unfocused { self.clear(); }
+        if k.unfocused { self.held.unfocused=true; return; }
+        self.held=AdventureInput{side:k.side,forward:k.forward,dive:k.dive,slide:k.slide,
+                                 glide:k.held_jump,jump:k.held_jump,..AdventureInput::default()};
+        if k.tap_side!=0 { self.edges.side=k.tap_side.clamp(-1,1); }
+        if k.tap_forward!=0 { self.edges.forward=k.tap_forward.clamp(-1,1); }
+        if k.turn!=0 { self.edges.turn=k.turn; }
+        self.edges.dive|=k.tap_dive; self.edges.slide|=k.tap_slide; self.edges.jump|=k.jump;
+        self.edges.attack|=k.attack; self.edges.interact|=k.interact; self.edges.interrupt|=k.interrupt;
+        self.edges.dash|=k.dash; self.edges.tune|=k.tune; self.edges.swap|=k.swap; self.edges.retry|=k.retry;
+    }
+    pub fn take(&mut self)->AdventureInput {
+        let mut cmd=std::mem::replace(&mut self.edges,AdventureInput::default());
+        if self.held.side!=0 { cmd.side=self.held.side; }
+        if self.held.forward!=0 { cmd.forward=self.held.forward; }
+        cmd.slide|=self.held.slide; cmd.dive|=self.held.dive;
+        cmd.glide=self.held.glide; cmd.jump|=self.held.jump; cmd.unfocused=self.held.unfocused;
+        cmd
+    }
+}

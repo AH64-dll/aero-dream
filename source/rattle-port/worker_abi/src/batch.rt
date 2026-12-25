@@ -1,0 +1,13 @@
+use simulation::{apply_batch,RuleInput};
+#[repr(C)] pub struct Row{mask:u32,tick:u32,close:u32,hp:u32,damage:u32}
+// The first-party caller guarantees two distinct, correctly aligned arrays of n valid elements.
+// The foreign contract stops here. No raw reference or borrowed row escapes this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aero_k3_batch_v1(rev:u32,input:*const Row,out:*mut u32,n:usize)->i32{
+ if crate::POLICY!=0&&rev!=crate::POLICY{return -3}
+ if input.is_null()||out.is_null()||n==0||n>512{return -1}
+ if std::mem::size_of::<Row>()!=20||std::mem::align_of::<Row>()!=4{return -1}
+ let rows=unsafe{std::slice::from_raw_parts(input,n)};let mut values=Vec::with_capacity(n);
+ for r in rows{values.push(RuleInput{mask:r.mask,tick:r.tick,closing:r.close,hp:r.hp,damage:r.damage});}
+ let target=unsafe{std::slice::from_raw_parts_mut(out,n)};if apply_batch(rev,&values,target).is_ok(){0}else{-2}
+}

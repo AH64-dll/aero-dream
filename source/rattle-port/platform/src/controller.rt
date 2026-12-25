@@ -1,0 +1,61 @@
+use crate::native::*;
+use crate::window::WindowInput;
+use std::collections::BTreeMap;
+use std::time::{Duration,Instant};
+pub const PAD_ACTIONS:[(&str,u8);12]=[("jump",0),("dash",1),("attack",2),("interact",3),("swap",4),("pause",6),("slide",7),("tune",8),("turn_left",9),("turn_right",10),("interrupt",15),("dive",16)];
+pub fn pad_button_name(n:u8)->&'static str { match n{0=>"A",1=>"B",2=>"X",3=>"Y",4=>"BACK",5=>"GUIDE",6=>"START",7=>"LSTICK",8=>"RSTICK",9=>"LB",10=>"RB",15=>"LT",16=>"RT",_=>""} }
+pub fn validate_pad_bindings(keys:&BTreeMap<String,u8>)->Result<[u8;17],String>{
+    let mut map=[0;17];for i in 0..17{map[i]=i as u8;}
+    for key in keys.keys(){if !PAD_ACTIONS.iter().any(|(n,_)|*n==key.as_str()){return Err("unknown controller control".into());}}
+    let mut seen=0u32;for (name,id) in PAD_ACTIONS {
+        let n=*keys.get(name).unwrap_or(&id);
+        if pad_button_name(n).is_empty()||seen&(1u32<<n)!=0{return Err(format!("conflicting or invalid button for {name}"));}
+        seen|=1u32<<n;map[id as usize]=n;
+    }Ok(map)
+}
+pub fn threshold(dead:i16,sens:u8)->i16 { ((dead as i32)*5/(sens.clamp(1,10) as i32)).clamp(1000,30000) as i16 }
+pub struct EdgeState{armed:bool,held:u32}
+impl EdgeState{
+    pub fn new()->Self{Self{armed:false,held:0}}
+    pub fn merge(&mut self,k:&mut WindowInput,map:&[u8;17],buttons:u32,x:i8,y:i8){
+        if k.focus_reset||k.unfocused{self.armed=false;self.held=0;return;}
+        if !self.armed{self.armed=(buttons==0 && x==0 && y==0);return;}
+        let pulse=buttons&!self.held;self.held=buttons;
+        let edge=|n:u8| pulse&(1u32<<n)!=0;
+        let down=|n:u8| buttons&(1u32<<n)!=0;
+        if k.pressed_pad_button.is_none(){for b in 0..=16{if edge(b)&&!pad_button_name(b).is_empty(){k.pressed_pad_button=Some(b);break;}}}
+        let m=|i:usize|edge(map[i]);let h=|i:usize|down(map[i]);
+        if k.side==0{k.side=(x+down(14) as i8-down(13) as i8).clamp(-1,1);}
+        if k.forward==0{k.forward=(y+down(11) as i8-down(12) as i8).clamp(-1,1);}
+        if k.turn==0{k.turn=m(10) as i8-m(9) as i8;}
+        k.pause|=m(6);k.held_jump|=h(0);k.jump|=h(0);k.tap_side+=edge(14) as i8-edge(13) as i8;
+        k.tap_forward+=edge(11) as i8-edge(12) as i8;k.tap_slide|=m(7);k.tap_dive|=m(16);
+        k.dash|=m(1);k.attack|=m(2);k.interact|=m(3);k.swap|=m(4);k.slide|=h(7);
+        k.tune|=m(8);k.interrupt|=m(15);k.dive|=h(16);k.retry|=m(1);
+    }
+}
+pub struct Controller{device:Handle,edges:EdgeState,next:Instant,dead:i16,sens:u8,map:[u8;17]}
+impl Controller{
+    pub fn new(dead:i16,map:[u8;17],sens:u8)->Option<Self>{if map.iter().any(|b|*b>16){return None;}unsafe{if SDL_InitSubSystem(0x2000)!=0{return None;}}
+        Some(Self{device:std::ptr::null_mut(),edges:EdgeState::new(),next:Instant::now(),dead,sens:sens.clamp(1,10),map})}
+    // Remapping is not a disconnect. Retain the physical handle, subsystem
+    // reference and discovery deadline; old holds must never gain new meanings.
+    pub fn reconfigure(&mut self,dead:i16,map:[u8;17],sens:u8){
+        if self.dead!=dead || self.map!=map || self.sens!=sens {
+            self.dead=dead;self.map=map;self.sens=sens;self.edges=EdgeState::new();
+        }
+    }
+    pub fn merge(&mut self,k:&mut WindowInput){unsafe{
+        if !self.device.is_null() && SDL_GameControllerGetAttached(self.device)==0{SDL_GameControllerClose(self.device);self.device=std::ptr::null_mut();self.edges=EdgeState::new();k.focus_reset=true;}
+        if self.device.is_null(){let now=Instant::now();if now<self.next{return;}self.next=now+Duration::from_secs(1);
+            for i in 0..SDL_NumJoysticks(){if SDL_IsGameController(i)!=0{self.device=SDL_GameControllerOpen(i);if !self.device.is_null(){break;}}}
+            if self.device.is_null(){return;}
+        }
+        let mut buttons=0u32;for b in 0..15{if SDL_GameControllerGetButton(self.device,b)!=0{buttons|=1u32<<b;}}
+        if SDL_GameControllerGetAxis(self.device,4)>self.dead{buttons|=1<<15;}
+        if SDL_GameControllerGetAxis(self.device,5)>self.dead{buttons|=1<<16;}
+        let t=threshold(self.dead,self.sens);let x=SDL_GameControllerGetAxis(self.device,0);let y=SDL_GameControllerGetAxis(self.device,1);
+        self.edges.merge(k,&self.map,buttons,(x>t) as i8-(x< -t) as i8,(y< -t) as i8-(y>t) as i8);
+    }}
+}
+impl Drop for Controller{fn drop(&mut self){unsafe{if !self.device.is_null(){SDL_GameControllerClose(self.device);}SDL_QuitSubSystem(0x2000);}}}

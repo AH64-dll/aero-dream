@@ -1,0 +1,8 @@
+positive 0 scope=oracle-fixture status=pass reason=Pass
+negative:missing-toy 1 scope=oracle-fixture status=fail reason=Fail("missing_distinct_toys")
+negative:matched-spectator 1 scope=oracle-fixture status=fail reason=Fail("wrong_expected_view_or_run")
+negative:matched-old-build 1 scope=oracle-fixture status=fail reason=Fail("wrong_expected_view_or_run")
+negative:stale-frame 1 scope=oracle-fixture status=fail reason=Fail("stale_or_wrong_frame")
+negative:replay-discovery 1 scope=oracle-fixture status=fail reason=Fail("replay_not_discovery")
+negative:forced-win 1 scope=oracle-fixture status=fail reason=Fail("forced_state")
+negative:missing-audio 1 scope=oracle-fixture status=unassessed reason=Unassessed("no_measured_audio")

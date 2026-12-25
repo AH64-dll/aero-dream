@@ -1,0 +1,13 @@
+[package]
+name = "shader-check"
+version.workspace = true
+edition.workspace = true
+
+[features]
+rattle = []
+
+[dependencies]
+aero-shader = { path = "../../crates/aero-shader" }
+
+[package.metadata.aero]
+link = [":libvulkan.so.1"]

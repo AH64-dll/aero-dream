@@ -1,0 +1,71 @@
+#![dialect(Rust)]
+// Camera-space horizon occlusion, edge-preserving and world-radius bounded, followed
+// by low-energy optical diffusion. Operates on copies, never changes gameplay depth.
+use crate::gl::*;
+pub(super) struct Grade{p:Program,vao:Vao,scene:Texture,depth:Texture}
+impl Grade{
+ pub(super) fn new(vert:&str)->Result<Self,String>{Ok(Self{p:Program::link(vert,FS,"film compile: ","film link: ")?,vao:Vao::new()?,scene:Texture::new()?,depth:Texture::new()?})}
+ pub(super) fn draw(&self,w:u32,h:u32,fov:f32,far:f32,strength:[f32;3],lens:[f32;3],response:[f32;3])->Result<(),String>{unsafe{
+ for(i,fmt,tex)in[(11,RGBA8,&self.scene),(12,0x81a6,&self.depth)]{glActiveTexture(TEX0+i);glBindTexture(TEX,tex.0);nearest();glTexParameteri(TEX,0x2802,0x812f);glTexParameteri(TEX,0x2803,0x812f);
+ glCopyTexImage2D(TEX,0,fmt,0,0,w as i32,h as i32,0);
+ if i==11{glTexParameteri(TEX,0x2801,0x2703);glTexParameteri(TEX,0x2800,0x2601);glGenerateMipmap(TEX);}}
+ full_view(w,h);glDisable(DEPTH);glDepthMask(0);glDisable(BLEND);glUseProgram(self.p.0);
+ self.p.integer("sourceImage",11);self.p.integer("sourceDepth",12);self.p.v3("strength",strength);self.p.v3("response",response);self.p.v3("lens",lens);self.p.scalar("cameraFarM",far);
+ self.p.v3("projection",[(fov.to_radians()*0.5).tan(),w as f32/h as f32,h as f32]);glBindVertexArray(self.vao.0);glDrawArrays(TRI,0,3);
+ glBindVertexArray(0);glUseProgram(0);glDepthMask(1);for i in [12,11]{glActiveTexture(TEX0+i);glBindTexture(TEX,0);}glActiveTexture(TEX0);let err=glGetError();if err!=0{return Err(format!("film grade GL {err:x}"));}Ok(())}}
+}
+const FS:&str=r#"#version 330 core
+in vec2 uv;out vec4 dst;
+uniform vec3 response;
+uniform sampler2D sourceImage,sourceDepth;uniform vec3 projection,strength,lens;uniform float cameraFarM;
+float depth(vec2 st){return (.04*cameraFarM)/(cameraFarM-(cameraFarM-.04)*texture(sourceDepth,st).r);}
+vec3 viewPos(vec2 st){if(any(notEqual(response,vec3(0.)))){vec2 dim=vec2(textureSize(sourceDepth,0));st=(clamp(floor(st*dim),vec2(0.),dim-1.)+.5)/dim;}float d=depth(st);return vec3((st*2.-1.)*vec2(projection.y,1.)*projection.x,-1.)*d;}
+vec3 diffuseGlow(vec2 st,float lod){vec3 c=textureLod(sourceImage,st,lod).rgb;float lum=dot(c,vec3(.2126,.7152,.0722));return c*smoothstep(.62,.98,lum);}
+void main(){vec2 px=1./vec2(textureSize(sourceDepth,0));vec3 original=textureLod(sourceImage,uv,0.).rgb, P=viewPos(uv);
+ if(lens.y>0. || lens.z>0.){
+  // A 24mm-high virtual gate fixes the circle of confusion across resolution.
+  float focal=.024/(2.*projection.x),focus=max(focal+.001,lens.x),Z=max(.041,-P.z);
+  float radius=min(6.*projection.z/1080.,(.5*lens.y*.001)*focal/(focus-focal)*abs(focus/Z-1.)*projection.z/.024);
+  radius=max(radius,lens.z*.83*projection.z/1080.);
+  if(radius>.10){float sum=1.;vec3 linear=pow(max(original,0.),vec3(2.2));
+    const vec2 disk[12]=vec2[](vec2(-.16,.29),vec2(.38,.03),vec2(-.37,-.28),vec2(-.04,-.56),vec2(-.7,.21),vec2(.30,.62),vec2(.60,-.42),vec2(-.59,-.59),vec2(-.09,.86),vec2(.80,.35),vec2(.24,-.88),vec2(-.91,-.10));
+    for(int k=0;k<12;k++){vec2 st=uv+disk[k]*radius*px;float z=depth(st);
+      // Do not pull a near object across an in-focus background boundary.
+      float weight=max(.035,exp(-2.5*max(0.,(Z-z)/max(.15,z))));vec3 item=textureLod(sourceImage,st,0.).rgb;
+      linear+=weight*pow(max(item,0.),vec3(2.2));sum+=weight;
+    }original=pow(linear/sum,vec3(1./2.2));
+  }
+ }
+ float contrast=1.;
+ if(-P.z<68. && strength.x>0.){
+   vec3 l=P-viewPos(uv-vec2(px.x,0)),r=viewPos(uv+vec2(px.x,0))-P,u=viewPos(uv+vec2(0,px.y))-P,b=P-viewPos(uv-vec2(0,px.y));
+   vec3 n=cross(abs(l.z)<abs(r.z)?l:r,abs(b.z)<abs(u.z)?b:u);n*=inversesqrt(max(1.e-16,dot(n,n)));if(dot(n,-P)<0.)n=-n;
+   float radius=.73,screenRadius=clamp(radius*projection.z/(2.*projection.x*-P.z),2.,52.*projection.z/568.),op=0.;
+   for(int i=0;i<8;i++){float a=float(i)*.78539816+.19;vec2 dir=vec2(cos(a),sin(a)),of=dir*screenRadius*px;float horizon=0.;
+      for(int j=1;j<=3;j++){float s=(float(j)/3.);vec2 smp=uv+of*s*s;if(any(lessThan(smp,px))||any(greaterThan(smp,1.-px)))continue;
+        vec3 Q=viewPos(smp)-P;float dist=length(Q);if(dist>.012&&dist<radius){float elev=dot(n,Q)/dist-.05;horizon=max(horizon,elev*pow(1.-dist/radius,.72));}}
+      op+=horizon;
+   }contrast=1.-strength.x*clamp(op*.23,0.,.65);
+ }
+ vec3 c=original*contrast;
+ if(strength.y>0.){vec3 veil=diffuseGlow(uv,1.8)*.28+diffuseGlow(uv,3.2)*.54+diffuseGlow(uv,4.8)*.18;
+ c+=(1.-c)*veil*strength.y;}
+ if(any(notEqual(response,vec3(0.)))){
+   // Mixed-lobe PSF in scene radiance, calibrated to an image height of 1080:
+   // near lobe transfers fine detail, broad lobe is gated to luminous values.
+   // Optical scattering may cross depth boundaries; actual defocus above is depth aware.
+   float l=log2(max(.25,projection.z/1080.));
+   vec3 close=pow(max(textureLod(sourceImage,uv,clamp(1.55+l,0.,8.)).rgb,0.),vec3(2.2));
+   vec3 linear=pow(max(c,0.),vec3(2.2));
+   linear=mix(linear,close,min(.66,response.x*.64));
+   vec3 wide=pow(max(textureLod(sourceImage,uv,clamp(3.9+l,0.,8.)).rgb,0.),vec3(2.2));
+   float luminous=smoothstep(.22,.95,dot(wide,vec3(.2126,.7152,.0722)));
+   linear=mix(linear,wide,response.x*.25*luminous)*exp2(response.z);
+   vec3 film=pow(max(linear,0.),vec3(1./2.2));
+   float y=dot(film,vec3(.2126,.7152,.0722));float ym=clamp(y,0.,1.);
+   // Continuous toe and shoulder; scale chroma together to preserve hue.
+   float yc=mix(ym,ym*ym*(3.-2.*ym),response.y*.58);
+   c=film*(yc/max(.0001,ym));
+ }
+ dst=vec4(clamp(c,0.,1.),1.);
+}"#;

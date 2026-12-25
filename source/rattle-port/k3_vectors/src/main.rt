@@ -1,0 +1,6 @@
+#![dialect(Rust)]
+use simulation::{apply_batch,RuleInput};
+fn main(){for rev in [1,2]{for mask in 0..32{for tick in [9,10,11]{for damage in [1,2]{
+ let row=RuleInput{mask,tick,closing:10,hp:30,damage};let mut dst=[0];apply_batch(rev,&[row],&mut dst).unwrap();
+ println!("{rev},{mask},{tick},10,30,{damage},{}",dst[0]);
+}}}}}

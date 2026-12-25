@@ -1,0 +1,3 @@
+{'actor': 'ren', 'area': 'broken-sky', 'boss_hp': 0, 'hp': 3, 'mask': 31, 'memories': 6, 'stamps': 1, 'tick': 1331, 'valves': 3, 'x_mm': 0, 'z_mm': -5000}
+71 exact ordered cross-engine events matched
+headless ordinary-input test, not matched render, sound, human or agent discovery.

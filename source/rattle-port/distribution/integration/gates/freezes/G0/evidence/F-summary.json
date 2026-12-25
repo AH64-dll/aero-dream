@@ -1,0 +1,17 @@
+{
+  "source": "compiled application; fresh scripted control, not discovery",
+  "app_sha256": "111559050a93793adeff82be571161f45fb647ec1ecef4f242c30ee1897ae4d8",
+  "trace_sha256": "c12ddb113a8a26e1f9c0aa45b18bd13e5c7ca58723da158a5bea74bfd907b43d",
+  "identical_gameplay_ticks": 80,
+  "contact_tick": 66,
+  "blocked_ticks": 8,
+  "valve_tick": 59,
+  "restores": 100,
+  "restore_repeats": "100 independent processes",
+  "restored_after_tick": 63,
+  "resumed_ticks_each": 17,
+  "tick_by_tick_equal": true,
+  "full_restored_trace_sha256": "3122cc633d891183bfa4a1b7ac74262f8e24f93b1a4b104e87b0061762bb86ae",
+  "truncated_save_refused": "aero-app: InvalidSchema",
+  "headless_capture_refused": "aero-app: headless build cannot produce visual evidence; build with --features pbr"
+}

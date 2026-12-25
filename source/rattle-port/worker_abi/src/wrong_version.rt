@@ -1,0 +1,2 @@
+#![dialect(Rust)]
+const POLICY:u32=0;const DESCRIPTOR:u64=0x0002_0001_0014_0001;mod batch;mod descriptor;

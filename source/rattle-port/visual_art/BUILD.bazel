@@ -1,0 +1,2 @@
+load("@rattle//bazel:rules.bzl","rattle_library")
+rattle_library(name="visual_art",deps=["@rattle//library/std","//wire","//composition","//simulation","//renderer","//presentation","//session","//sound"],visibility=["//visibility:public"])

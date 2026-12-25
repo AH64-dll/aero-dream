@@ -1,0 +1,338 @@
+#![dialect(Rust)]
+// Unit-space geometry. Indices are widened to u32 at upload. No library geometry service.
+// Cube UVs and spherical winding follow three-d-asset 0.10.0 TriMesh::{cube,sphere};
+// see retained vendor/three-d-asset/LICENSE*. The engine authored the other profiles.
+use super::{V3,Pixel};
+use std::f32::consts::{PI,TAU};
+/// Scene-local, bounded RGB8 maps. Color is encoded sRGB, ORM and tangent normals linear.
+#[derive(Clone,PartialEq)]
+pub struct SurfaceMaps { pub width:u16,pub height:u16,pub clamp:bool,pub albedo:Vec<u8>,pub orm:Option<Vec<u8>>,pub normal:Option<Vec<u8>> }
+impl SurfaceMaps {
+ pub fn byte_len(&self)->Option<usize>{
+  let(w,h)=(self.width as usize,self.height as usize);
+  if w==0||h==0||w>1024||h>1024{return None}
+  let n=w.checked_mul(h)?.checked_mul(3)?;
+  if self.albedo.len()!=n||self.orm.as_ref().is_some_and(|v|v.len()!=n)||self.normal.as_ref().is_some_and(|v|v.len()!=n){return None}
+  Some(n*(1+self.orm.is_some() as usize+self.normal.is_some() as usize))
+ }
+}
+#[derive(Clone,Default,PartialEq)]
+pub struct CpuMesh {
+    pub surface:Option<(u8,std::sync::Arc<SurfaceMaps>)>,pub sky8:Vec<u8>,pub pos:Vec<V3>,pub normal:Vec<V3>,pub uv:Vec<[f32;2]>,pub color:Vec<Pixel>,pub ix:Vec<u32>,
+}
+pub fn dot(a:V3,b:V3)->f32 {a[0]*b[0]+a[1]*b[1]+a[2]*b[2]}
+pub fn sub(a:V3,b:V3)->V3 {[a[0]-b[0],a[1]-b[1],a[2]-b[2]]}
+pub fn cross(a:V3,b:V3)->V3 {[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]}
+pub fn norm(v:V3)->V3 {let r=1.0/dot(v,v).sqrt();[v[0]*r,v[1]*r,v[2]*r]}
+impl CpuMesh {
+    fn point(&mut self,v:V3,n:V3,u:f32,t:f32){self.pos.push(v);self.normal.push(n);self.uv.push([u,t]);}
+    fn cell(&mut self,k:u32,stride:u32){
+        self.ix.extend_from_slice(&[k,k+stride,k+1,k+stride,k+stride+1,k+1]);
+    }
+}
+pub fn ring()->CpuMesh {
+    let mut m=CpuMesh::default();
+    for i in 0..=36u32 { for j in 0..=10u32 {
+        let u=i as f32/36.0;let v=j as f32/10.0;let a=u*TAU;let b=v*TAU;
+        let r=0.79+0.21*b.cos();
+        m.point([r*a.cos(),r*a.sin(),0.21*b.sin()],[b.cos()*a.cos(),b.cos()*a.sin(),b.sin()],u,v);
+        if i<36&&j<10 {m.cell(i*11+j,11);}
+    }}
+    m
+}
+pub fn bevel()->CpuMesh {
+    let mut m=CpuMesh::default();
+    let points=[-1.0,-0.96,-0.90,-0.82,0.82,0.90,0.96,1.0];
+    for face in 0..6 {
+        let base=m.pos.len() as u32;
+        for i in 0..8 {for j in 0..8 {
+            let a:f32=points[i];let b:f32=points[j];
+            let v=match face {0=>[a,b,1.0],1=>[-a,b,-1.0],2=>[1.0,b,-a],3=>[-1.0,b,a],4=>[a,1.0,-b],_=>[a,-1.0,b]};
+            let core=[v[0].clamp(-0.82,0.82),v[1].clamp(-0.82,0.82),v[2].clamp(-0.82,0.82)];
+            let n=norm(sub(v,core));
+            m.point([core[0]+0.18*n[0],core[1]+0.18*n[1],core[2]+0.18*n[2]],n,a*0.5+0.5,b*0.5+0.5);
+            if i<7 && j<7 {m.cell(base+(i*8+j) as u32,8);}
+        }}
+    }
+    m
+}
+// Only called with the following two fixed profiles.
+fn turned(profile:&[(f32,f32)])->CpuMesh {
+    let mut m=CpuMesh::default();
+    for i in 0..profile.len() {
+        let (h,r)=profile[i];let prev=profile[i.saturating_sub(1)];
+        let next=profile[(i+1).min(profile.len()-1)];
+        let dy=next.0-prev.0;let dr=next.1-prev.1;
+        for j in 0..=32 {
+            let u=j as f32/32.0;let a=u*TAU;let (s,c)=a.sin_cos();
+            m.point([r*c,h,r*s],norm([dy*c,-dr,dy*s]),u,(h+1.0)*0.5);
+            if i+1<profile.len()&&j<32 {
+                let k=(i*33+j) as u32;
+                if r>0.0 {m.ix.extend_from_slice(&[k,k+33,k+1]);}
+                if profile[i+1].1>0.0 {m.ix.extend_from_slice(&[k+1,k+33,k+34]);}
+            }
+        }
+    }
+    m
+}
+pub fn bell()->CpuMesh {turned(&[(-1.0,0.0),(-1.0,0.97),(-0.88,1.0),(-0.68,0.80),(-0.37,0.68),(0.4,0.58),(0.73,0.46),(0.95,0.26),(1.0,0.0)])}
+pub fn spindle()->CpuMesh {turned(&[(-1.0,0.0),(-0.8,0.12),(-0.23,0.72),(0.16,1.0),(0.37,0.98),(0.70,0.72),(0.87,0.44),(1.0,0.0)])}
+pub fn crescent()->CpuMesh {
+    let mut m=CpuMesh::default();
+    for i in 0..=32u32 {
+        let u=i as f32/32.0;let a=(0.30+1.40*u)*PI;
+        let radius=0.018+0.30*(u*PI).sin();let slope=0.30/1.40*(u*PI).cos();
+        let (sa,ca)=a.sin_cos();
+        for j in 0..=12u32 {
+            let v=j as f32/12.0;let b=v*TAU;let (sb,cb)=b.sin_cos();let r=0.68+radius*cb;
+            m.point([ca*r+0.10,sa*r,radius*sb],norm([ca*cb+sa*slope/r,sa*cb-ca*slope/r,sb]),u,v);
+            if i<32&&j<12 {let k=i*13+j;m.ix.extend_from_slice(&[k,k+13,k+1,k+1,k+13,k+14]);}
+        }
+    }
+    m
+}
+// Six smooth normals, eight outward-facing triangles. The low-detail visual mote
+// shares the full sphere's unit extent without its tessellation or a new material.
+pub fn mote()->CpuMesh {
+    let mut m=CpuMesh::default();
+    for v in [[1.,0.,0.],[0.,1.,0.],[-1.,0.,0.],[0.,-1.,0.],[0.,0.,1.],[0.,0.,-1.]]{
+        m.point(v,v,0.5,0.5);
+    }
+    for i in 0..4u32 {let j=(i+1)%4;m.ix.extend_from_slice(&[4,i,j,5,j,i]);}
+    m
+}
+pub fn sphere()->CpuMesh {
+    let mut m=CpuMesh::default();m.pos.push([0.0,0.0,1.0]);m.normal.push([0.0,0.0,1.0]);
+    for j in 0..32u32 {m.ix.extend_from_slice(&[0,1+j,1+(j+1)%32]);}
+    for i in 0..15u32 {
+        let t=PI*(i+1) as f32/16.0;
+        for j in 0..32u32 {
+            let p=PI*j as f32/16.0;let v=[t.sin()*p.cos(),t.sin()*p.sin(),t.cos()];
+            m.pos.push(v);m.normal.push(v);
+            if i<14 {
+                let a=1+32*i;let b=a+32;let k=(j+1)%32;
+                m.ix.extend_from_slice(&[a+j,b+k,a+k,b+k,a+j,b+j]);
+            }
+        }
+    }
+    m.pos.push([0.0,0.0,-1.0]);m.normal.push([0.0,0.0,-1.0]);
+    for j in 0..32u32 {m.ix.extend_from_slice(&[449+j,481,449+(j+1)%32]);}
+    m
+}
+pub fn cube()->CpuMesh {
+    // Vertex ids encode positive x,y,z in bits 2,1,0. Each face is independent.
+    let corners=[[6,2,7,3,7,2],[0,4,5,5,1,0],[4,0,6,2,6,0],[1,5,7,7,3,1],[4,6,7,7,5,4],[2,0,3,1,3,0]];
+    // Integer UV grid with columns of width 1/4 and rows of height 1/3.
+    let tex=[[(1,0),(1,1),(2,0),(2,1),(2,0),(1,1)],[(1,2),(1,3),(2,3),(2,3),(2,2),(1,2)],
+        [(0,2),(1,2),(0,1),(1,1),(0,1),(1,2)],[(2,2),(3,2),(3,1),(3,1),(2,1),(2,2)],
+        [(4,2),(4,1),(3,1),(3,1),(3,2),(4,2)],[(1,1),(1,2),(2,1),(2,2),(2,1),(1,2)]];
+    let normals=[[0.0,1.0,0.0],[0.0,-1.0,0.0],[0.0,0.0,-1.0],[0.0,0.0,1.0],[1.0,0.0,0.0],[-1.0,0.0,0.0]];
+    let mut m=CpuMesh::default();
+    for face in 0..6 {for k in 0..6 {
+        let id=corners[face][k];
+        let p=[if id&4!=0{1.0}else{-1.0},if id&2!=0{1.0}else{-1.0},if id&1!=0{1.0}else{-1.0}];
+        let (u,v)=tex[face][k];m.point(p,normals[face],u as f32/4.0,v as f32/3.0);
+        m.ix.push((face*6+k) as u32);
+    }}
+    m
+}
+
+pub fn tube()->CpuMesh {turned(&[(-1.0,0.0),(-1.0,0.95),(-0.98,1.0),(0.98,1.0),(1.0,0.95),(1.0,0.0)])}
+pub fn arc()->CpuMesh {
+ let mut m=CpuMesh::default(); for i in 0..=44{let a=i as f32*std::f32::consts::PI/44.;let(s,c)=a.sin_cos();
+  for j in 0..=12 {let(u,v)=(j as f32/12.*TAU).sin_cos();let r=1.+0.055*v;
+   m.point([r*c,r*s*1.94-1.,u],norm([c*v,s*v,u]),i as f32/44.,j as f32/12.);
+   if i<44&&j<12{m.cell((i*13+j) as u32,13);}
+  }
+ }m
+}
+pub fn vault()->CpuMesh {
+ let mut m=CpuMesh::default(); for i in 0..=32{let a=i as f32*std::f32::consts::PI/32.;let(s,c)=a.sin_cos();
+  for j in 0..=24{ m.point([c,s*2.-1.,j as f32/12.-1.],[c,s,0.],i as f32/32.,j as f32/24.);if i<32&&j<24{m.cell((i*25+j) as u32,25);} }
+ }m
+}
+pub fn dome()->CpuMesh {
+ let mut m=CpuMesh::default();for i in 0..=20{let(s,c)=(i as f32/40.*std::f32::consts::PI).sin_cos();for j in 0..=48{let(u,v)=(j as f32/48.*TAU).sin_cos();
+  m.point([c*u,s*2.-1.,c*v],norm([c*u,s*0.5,c*v]),j as f32/48.,i as f32/20.);
+  if i<20&&j<48{
+   let k=(i*49+j)as u32;m.ix.extend_from_slice(&[k,k+1,k+49]);
+   if i<19{m.ix.extend_from_slice(&[k+49,k+1,k+50]);}
+  }
+ }}m
+}
+pub fn meadow()->CpuMesh {
+ let mut m=CpuMesh::default();let mut seed=16407u32;
+ let mut rand=||{seed=seed.wrapping_mul(1664525).wrapping_add(1013904223);((seed>>8) as f32)/16777216.};
+ let tints=[[250,244,218,255],[252,195,65,255],[255,184,209,255],[180,185,253,255]];
+ for i in 0..330 {
+  let x=rand()*1.92-0.96;let z=rand()*1.92-0.96;let y=rand()*1.45-0.72;let a=rand()*TAU;let r=0.016+rand()*0.033;
+  let base=m.pos.len() as u32;
+  let p=[x-r,-1.,z];let q=[x+r,-1.,z];let tip=[x+r*a.cos(),y,z+r*a.sin()];
+  let n=norm(cross(sub(q,p),sub(tip,p)));
+  m.point(p,n,0.,0.);m.point(q,n,1.,0.);m.point(tip,n,0.5,1.);
+  let g=(98.+rand()*105.)as u8;for _ in 0..3{m.color.push([g/2,g,32,255]);}
+  m.ix.extend_from_slice(&[base,base+1,base+2]);
+  if i%4==0 {
+   let petals=tints[(i/4)%4];let base=m.pos.len() as u32;let h=y+0.1;
+   m.point([x,h,z],[0.,1.,0.],0.5,0.5);m.color.push([233,169,48,255]);
+   for p in 0..10{let(s,c)=(p as f32/10.*TAU+a).sin_cos();let w=r*(if p%2==0{2.7}else{1.5});
+    m.point([x+c*w,h+0.08,z+s*w],norm([-c*0.16,0.96,-s*0.16]),c*0.5+0.5,s*0.5+0.5);m.color.push(petals);
+    m.ix.extend_from_slice(&[base,base+1+(p+1)%10,base+1+p]);
+   }
+  }
+ }m
+}
+
+pub fn leaves()->CpuMesh {
+ let mut m=CpuMesh::default();let mut seed=21086u32;let mut rnd=||{seed=seed.wrapping_mul(1664525).wrapping_add(1013904223);((seed>>8)as f32)/16777216.};
+ let shades=[[84,131,31,255],[116,161,41,255],[149,177,43,255],[65,112,24,255],[171,191,57,255],[101,140,34,255],[136,163,59,255]];
+ for i in 0..960 {
+   let x=rnd()*2.-1.;let y=rnd()*2.-1.;let z=rnd()*2.-1.;
+   let q=x*x+y*y+z*z;if q>0.91||q<0.05{continue}
+   let a=rnd()*TAU;let(s,c)=a.sin_cos();let r=0.041+0.078*rnd();
+   let tip=[c,0.42-rnd()*0.82,s];let v=[-s,0.28+rnd()*0.54,c];let n=norm(cross(tip,v));
+   let off=|a:f32,b:f32,h:f32|[x+r*(a*tip[0]+b*v[0]),y+r*(a*tip[1]+b*v[1]+h),z+r*(a*tip[2]+b*v[2])];
+   let k=m.pos.len() as u32;
+   for (j,(a,b,h))in [(-0.83,0.,0.),(0.,0.46,0.),(0.97,0.,0.),(0.,-0.46,0.),(0.05,0.,0.15)].into_iter().enumerate(){
+    m.point(off(a,b,h),n,j as f32/4.,0.5);m.color.push(shades[(i+j.min(1))%shades.len()]);
+   }
+   m.ix.extend_from_slice(&[k,k+4,k+1,k+1,k+4,k+2,k+2,k+4,k+3,k+3,k+4,k]);
+ }m
+}
+pub fn span()->CpuMesh {
+ let mut m=CpuMesh::default();
+ // Swept chamfered bridge profile; one material-normal domain per chamfer.
+ let section:[(f32,f32);8]=[(-0.96,0.34),(-0.92,0.47),(0.92,0.47),(0.96,0.34),(1.,-0.19),(0.90,-0.48),(-0.90,-0.48),(-1.,-0.19)];
+ for i in 0..8{
+  let (ax,ay)=section[i];let (bx,by)=section[(i+1)%8];
+  let edge=[bx-ax,by-ay,0.];let base=m.pos.len() as u32;
+  for j in 0..=28u32{
+   let z=j as f32/14.-1.;let bow=1.-z*z;let n=norm(cross([-0.38*z,-1.22*z,1.],edge));
+   for (k,(x,y)) in [(ax,ay),(bx,by)].into_iter().enumerate(){m.point([x+0.19*bow,y+0.61*bow,z],n,k as f32,j as f32/28.);}
+   if j<28{m.cell(base+j*2,2);}
+  }
+ }
+ for z in [-1.,1.]{
+  let k=m.pos.len()as u32;let n=[0.,0.,z];m.point([0.,0.,z],n,0.5,0.5);
+  for (x,y) in section{m.point([x,y,z],n,(x+1.)*0.5,y+0.5);}
+  for i in 0..8u32{
+   let a=k+1+i;let b=k+1+(i+1)%8;
+   if z<0.{m.ix.extend_from_slice(&[k,a,b]);}else{m.ix.extend_from_slice(&[k,b,a]);}
+  }
+ }
+ m
+}
+
+pub fn y_column()->CpuMesh {
+ let mut m=CpuMesh::default();
+ // Smooth swept fork: a constant-section stem with three adjoining rounded lofts.
+ let sweep=|m:&mut CpuMesh,path:&[[f32;4]]|{
+  let base=m.pos.len()as u32;
+  for i in 0..path.len(){
+   let [x,y,r,w]=path[i];let p=path[i.saturating_sub(1)];let q=path[(i+1).min(path.len()-1)];
+   let tangent=norm([q[0]-p[0],q[1]-p[1],0.]);
+   let right=[tangent[1],-tangent[0],0.];
+   for j in 0..=22{let(s,c)=(j as f32/22.*TAU).sin_cos();
+    m.point([x+right[0]*r*c,y+right[1]*r*c,w*s],norm([right[0]*c,right[1]*c,s]),j as f32/22.,i as f32/12.);
+    if i+1<path.len()&&j<22{m.cell(base+(i*23+j)as u32,23);}
+   }
+  }
+ };
+ let stem=[ [0.,-1.,0.19,0.88],[0.,-0.94,0.20,0.99],[-0.019,-0.57,0.20,0.96],[-0.033,-0.18,0.205,0.96],[-0.023,0.09,0.217,0.98],[0.,0.33,0.255,1.0],[0.,0.46,0.211,0.92] ];
+ sweep(&mut m,&stem);
+ for side in [-1.,1.]{
+  let path=[[0.,0.21,0.207,0.98],[side*0.025,0.39,0.224,0.99],[side*0.101,0.56,0.222,0.97],[side*0.245,0.70,0.219,0.96],[side*0.430,0.815,0.215,0.94],[side*0.663,0.924,0.215,0.93],[side*0.911,1.024,0.214,0.92],[side*1.060,1.099,0.210,0.91]];
+  sweep(&mut m,&path);
+ }m
+}
+pub fn train_nose()->CpuMesh {
+ // Closed flattened loft, not intersecting ellipsoids.
+ let rows:[(f32,f32,f32,f32);12]=[
+  (-1.0,0.98,0.12,0.81),(-0.86,1.0,0.13,0.84),(-0.62,1.0,0.14,0.86),
+  (-0.36,1.0,0.095,0.80),(-0.11,0.98,0.035,0.68),(0.13,0.95,-0.029,0.57),
+  (0.32,0.90,-0.090,0.474),(0.51,0.84,-0.133,0.401),(0.69,0.73,-0.182,0.33),
+  (0.83,0.58,-0.205,0.298),(0.94,0.34,-0.229,0.240),(1.,0.,-0.24,0.)];
+ let p=|(z,w,y,h):(f32,f32,f32,f32),a:f32|{
+  let(s,c)=a.sin_cos();
+  [c.signum()*c.abs().powf(0.74)*w,y+s.signum()*s.abs().powf(0.79)*h,z]
+ };
+ let mut m=CpuMesh::default();
+ for (i,&row) in rows.iter().enumerate(){
+  let a=rows[i.saturating_sub(1)];let b=rows[(i+1).min(rows.len()-1)];
+  for j in 0..=40u32{
+   let angle=j as f32/40.*TAU;
+   let normal=if i+1==rows.len(){[0.,0.,1.]}else{
+    let ring=sub(p(row,angle+0.007),p(row,angle-0.007));norm(cross(ring,sub(p(b,angle),p(a,angle))))
+   };
+   m.point(p(row,angle),normal,j as f32/40.,i as f32/11.);
+   if i+1<rows.len()&&j<40{
+    let k=i as u32*41+j;m.ix.extend_from_slice(&[k,k+1,k+41]);
+    if i+2<rows.len(){m.ix.extend_from_slice(&[k+41,k+1,k+42]);}
+   }
+  }
+ }
+ let base=m.pos.len()as u32;let n=[0.,0.,-1.];m.point([0.,rows[0].2,-1.],n,0.5,0.5);
+ for j in 0..40u32{
+  let q=p(rows[0],j as f32/40.*TAU);m.point(q,n,(q[0]+1.)*0.5,(q[1]+1.)*0.5);
+  m.ix.extend_from_slice(&[base,base+1+(j+1)%40,base+1+j]);
+ }
+ m
+}
+
+// Older authored scenes still use the exact legacy primitive geometry.
+pub fn legacy_dome()->CpuMesh {
+ let mut m=CpuMesh::default();for i in 0..=20{let(s,c)=(i as f32/40.*std::f32::consts::PI).sin_cos();for j in 0..=48{let(u,v)=(j as f32/48.*TAU).sin_cos();
+  m.point([c*u,s*2.-1.,c*v],[c*u,s,c*v],j as f32/48.,i as f32/20.);
+  if i<20&&j<48{m.cell((i*49+j)as u32,49);}
+ }}m
+}
+pub fn legacy_train_nose()->CpuMesh {
+ // Closed flattened loft, not intersecting ellipsoids. Broad lower chine and rising cab.
+ let rows:[(f32,f32,f32,f32);12]=[
+  (-1.0,0.98,0.12,0.81),(-0.86,1.0,0.13,0.84),(-0.62,1.0,0.14,0.86),
+  (-0.36,1.0,0.095,0.80),(-0.11,0.98,0.035,0.68),(0.13,0.95,-0.029,0.57),
+  (0.32,0.90,-0.090,0.474),(0.51,0.84,-0.133,0.401),(0.69,0.73,-0.182,0.33),
+  (0.83,0.58,-0.205,0.298),(0.94,0.34,-0.229,0.240),(1.,0.,-0.24,0.)];
+ let mut m=CpuMesh::default();
+ for (i,&(z,w,y,h)) in rows.iter().enumerate(){
+  let a=rows[i.saturating_sub(1)];let b=rows[(i+1).min(rows.len()-1)];
+  for j in 0..=40{
+   let(s,c)=(j as f32/40.*TAU).sin_cos();
+   let px=c.signum()*c.abs().powf(0.74);let py=s.signum()*s.abs().powf(0.79);
+   let n=norm([px*h.max(0.09),py*w.max(0.09),-((b.1-a.1)*px*px+(b.3-a.3)*py*py+(b.2-a.2)*py)]);
+   m.point([px*w,y+py*h,z],n,j as f32/40.,i as f32/11.);
+   if i+1<rows.len()&&j<40{m.cell((i*41+j)as u32,41);}
+  }
+ }m
+}
+pub fn legacy_span()->CpuMesh {
+ let mut m=CpuMesh::default();
+ // Swept solid deck with a shallow arch and rounded rails generated below the deck.
+ let cross:[(f32,f32);9]=[(-0.96,0.34),(-0.92,0.47),(0.92,0.47),(0.96,0.34),(1.,-0.19),(0.90,-0.48),(-0.90,-0.48),(-1.,-0.19),(-0.96,0.34)];
+ for i in 0..=28{let z=i as f32/14.-1.;let bend=0.19*(1.-z*z);let rise=0.61*(1.-z*z);
+  for j in 0..9{let(x,y)=cross[j];let n=norm([x.abs().powf(7.)*x,y.signum(),z*1.2]);m.point([x+bend,y+rise,z],n,j as f32/8.,i as f32/28.);
+   if i<28&&j<8{m.cell((i*9+j)as u32,9);}
+  }
+ }m
+}
+pub fn legacy_meadow()->CpuMesh {
+ let mut m=CpuMesh::default();let mut seed=16407u32;
+ let mut rand=||{seed=seed.wrapping_mul(1664525).wrapping_add(1013904223);((seed>>8) as f32)/16777216.};
+ let tints=[[250,244,218,255],[252,195,65,255],[255,184,209,255],[180,185,253,255]];
+ for i in 0..330 {
+  let x=rand()*1.92-0.96;let z=rand()*1.92-0.96;let y=rand()*1.45-0.72;let a=rand()*TAU;let r=0.016+rand()*0.033;
+  let base=m.pos.len() as u32;
+  m.point([x-r,-1.,z],[0.0,0.8,0.6],0.,0.);m.point([x+r,-1.,z],[0.0,0.8,0.6],1.,0.);m.point([x+r*a.cos(),y,z+r*a.sin()],[0.0,0.8,0.6],0.5,1.);
+  let g=(98.+rand()*105.)as u8;for _ in 0..3{m.color.push([g/2,g,32,255]);}
+  m.ix.extend_from_slice(&[base,base+1,base+2]);
+  if i%4==0 {
+   let petals=tints[(i/4)%4];let base=m.pos.len() as u32;let h=y+0.1;
+   m.point([x,h,z],[0.,1.,0.],0.5,0.5);m.color.push([233,169,48,255]);
+   for p in 0..10{let(s,c)=(p as f32/10.*TAU+a).sin_cos();let w=r*(if p%2==0{2.7}else{1.5});
+    m.point([x+c*w,h+0.08,z+s*w],[c*0.16,0.96,s*0.16],c*0.5+0.5,s*0.5+0.5);m.color.push(petals);
+    m.ix.extend_from_slice(&[base,base+1+p,base+1+(p+1)%10]);
+   }
+  }
+ }m
+}
+

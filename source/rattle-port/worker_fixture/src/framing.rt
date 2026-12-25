@@ -1,0 +1,16 @@
+use std::io::{self,Read,Write};use super::fixed::Row;
+fn word(bytes:&[u8],at:usize)->u32{u32::from_le_bytes([bytes[at],bytes[at+1],bytes[at+2],bytes[at+3]])}
+fn exec(dispatch:fn(u32,&[Row],&mut[u32])->bool)->Result<(),String>{
+ if super::RESTORE{let exe=std::fs::read_link("/proc/self/exe").map_err(|e|e.to_string())?;let path=exe.parent().ok_or("candidate directory missing")?.join("world.checkpoint");
+   let b=storage::read_capped(&path,128*1024)?;let w=simulation::World::restore(&b).map_err(|_|"checkpoint restore mismatch")?;if w.checkpoint().map_err(|_|"checkpoint restore mismatch")?!=b{return Err("checkpoint restore mismatch".into());}}
+ let mut i=io::stdin().lock();let mut o=io::stdout().lock();o.write_all(b"AEROK3\x01\x14").map_err(|e|e.to_string())?;o.flush().map_err(|e|e.to_string())?;
+ loop{let mut h=[0u8;20];match i.read_exact(&mut h){Ok(())=>{},Err(e) if e.kind()==io::ErrorKind::UnexpectedEof=>return Ok(()),Err(e)=>return Err(e.to_string())}
+ let(version,generation,revision,seq,n)=(word(&h,0),word(&h,4),word(&h,8),word(&h,12),word(&h,16));
+ if super::POLICY!=0&&revision!=super::POLICY{return Err("native behavior revision mismatch".into());}
+ if version!=1||generation==0||!(1..=2).contains(&revision)||seq==0||!(1..=512).contains(&n){return Err("invalid envelope".into());}
+ let mut bytes=vec![0;20*n as usize];i.read_exact(&mut bytes).map_err(|e|e.to_string())?;let mut rows=Vec::with_capacity(n as usize);
+ for r in bytes.chunks_exact(20){rows.push(Row{mask:word(r,0),tick:word(r,4),close:word(r,8),hp:word(r,12),damage:word(r,16)});}
+ let mut dst=vec![0;n as usize];if !dispatch(revision,&rows,&mut dst){return Err("rule or descriptor rejected".into());}
+ o.write_all(&h).map_err(|e|e.to_string())?;for x in dst{o.write_all(&x.to_le_bytes()).map_err(|e|e.to_string())?;}o.flush().map_err(|e|e.to_string())?;}
+}
+pub fn entry(dispatch:fn(u32,&[Row],&mut[u32])->bool)->u8{match exec(dispatch){Ok(())=>0,Err(e)=>{eprintln!("{e}");1}}}

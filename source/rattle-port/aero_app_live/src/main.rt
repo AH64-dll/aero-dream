@@ -1,0 +1,7 @@
+#![dialect(Rust)]
+fn play(b:&composition::Boot,args:&[String])->Result<(),String>{
+ // Edited rules must never end up in someone's saved progress.
+ if args.iter().any(|a|a=="--slot"||a=="--save"){return Err("a live editing session doesn't write saved progress, so it takes no --slot or --save".into())}
+ let mut live=hot_host::Live::open(b)?;session::adventure::play_with(args,&desktop_mode::context(b),&mut live)
+}
+fn main(){desktop_mode::entry_live(play);}

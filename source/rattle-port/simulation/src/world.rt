@@ -1,0 +1,54 @@
+#![dialect(Rust)]
+use crate::layout::{Layout,load_rules};use crate::Rules;use content::Manifest;
+#[derive(Clone,Copy,Default,Debug,PartialEq,Eq,Hash)]pub struct Input{pub side:i8,pub forward:i8,pub turn:i8,pub interact:bool,pub attack:bool,pub interrupt:bool,pub dash:bool,pub unfocused:bool}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]pub enum Error{MissingCollision,UnsupportedLayout,InvalidInput,StaleRevision,InvalidRules,InvalidCheckpoint,Exhausted}
+#[derive(Clone,Debug,PartialEq,Eq,Hash)]pub enum Event{Blocked,Valve,InteractRejected,Stage{index:u8,swing:u64,revision:u32},Hit{index:u8,swing:u64,revision:u32,damage:u8},Miss{index:u8,swing:u64},Interrupted,Dash,Cue(&'static str)}
+#[derive(Clone,Debug,PartialEq,Eq,Hash)]pub(crate) struct Swing{pub(crate) index:u8,pub(crate) id:u64,pub(crate) clock:u16,pub(crate) freeze:u8,pub(crate) landed:bool,pub(crate) queued:bool,pub(crate) rules:Rules}
+#[derive(Clone,Debug,PartialEq,Eq,Hash)]pub struct View{pub tick:u64,pub x_mm:i32,pub z_mm:i32,pub facing:u8,pub valve:bool,pub target_hp:u8,pub revision:u32,pub pinned_revision:Option<u32>,pub stage:Option<u8>}
+#[derive(Clone,Debug,PartialEq,Eq,Hash)]pub struct World{pub(crate) layout:Layout,pub(crate) tick:u64,pub(crate) x:i32,pub(crate) z:i32,pub(crate) facing:u8,pub(crate) valve:bool,pub(crate) hp:u8,pub(crate) next:u64,pub(crate) rules:Rules,pub(crate) swing:Option<Swing>,pub(crate) cool:u8,pub(crate) dash_cool:u8,pub(crate) dash_ticks:u8}
+impl World{
+ pub fn new(collision:bool,root:&resources::Root)->Result<Self,Error>{if !collision{return Err(Error::MissingCollision)}
+  let bytes=root.read("fixtures/content/src/lobby.aero").map_err(|_|Error::InvalidRules)?;let s=std::str::from_utf8(&bytes).map_err(|_|Error::InvalidRules)?;let m=Manifest::parse(s).map_err(|_|Error::InvalidRules)?;
+  let attacks=root.read("rules/attacks.v1.csv").map_err(|_|Error::InvalidRules)?;let defaults=Rules::parse(1,std::str::from_utf8(&attacks).map_err(|_|Error::InvalidRules)?).map_err(|_|Error::InvalidRules)?;
+  Self::from_manifest(&m,&defaults)
+ }
+ pub fn from_manifest(m:&Manifest,defaults:&Rules)->Result<Self,Error>{Ok(Self{layout:Layout::load(m)?,rules:load_rules(m,defaults)?,tick:0,x:0,z:0,facing:0,valve:false,hp:30,next:0,swing:None,cool:0,dash_cool:0,dash_ticks:0})}
+ pub fn fixture(root:&resources::Root)->Result<Self,Error>{Self::new(true,root)}
+ pub(crate) fn blocks_actor(&self,x:i32,z:i32)->bool{self.layout.blocked(x,z,self.valve)}
+ pub fn update_rules_from_manifest(&mut self,base:u32,m:&Manifest,defaults:&Rules)->Result<(),Error>{if base!=self.rules.revision{return Err(Error::StaleRevision)}let mut next=load_rules(m,defaults)?;next.revision=base.checked_add(1).ok_or(Error::InvalidRules)?;self.rules=next;Ok(())}
+ pub fn change_rules(&mut self,base:u32,table:&str)->Result<(),Error>{if base!=self.rules.revision{return Err(Error::StaleRevision)}let n=base.checked_add(1).ok_or(Error::InvalidRules)?;let fresh=Rules::parse(n,table).map_err(|_|Error::InvalidRules)?;self.rules=fresh;Ok(())}
+ pub fn view(&self)->View{View{tick:self.tick,x_mm:self.x,z_mm:self.z,facing:self.facing,valve:self.valve,target_hp:self.hp,revision:self.rules.revision,pinned_revision:self.swing.as_ref().map(|s|s.rules.revision),stage:self.swing.as_ref().map(|s|s.index)}}
+ fn start(&mut self,index:u8,out:&mut Vec<Event>){self.next+=1;self.swing=Some(Swing{index,id:self.next,clock:0,freeze:0,landed:false,queued:false,rules:self.rules.clone()});
+  out.push(Event::Stage{index,swing:self.next,revision:self.rules.revision});out.push(Event::Cue(["ren.clip.a","ren.clip.b","ren.clip.c"][index as usize]));}
+ fn move_one(&mut self,dx:i32,dz:i32,e:&mut Vec<Event>){let mut blocked=false;
+  if dx!=0{if self.blocks_actor(self.x+dx,self.z){blocked=true}else{self.x+=dx}}
+  if dz!=0{if self.blocks_actor(self.x,self.z+dz){blocked=true}else{self.z+=dz}}
+  if blocked&&!e.contains(&Event::Blocked){e.push(Event::Blocked)}
+ }
+ fn forward(&self)->(i32,i32){[(0,-1),(1,0),(0,1),(-1,0)][self.facing as usize]}
+ fn can_hit(&self)->bool{let dx=self.layout.target[0]-self.x;let dz=self.layout.target[1]-self.z;let (fx,fz)=self.forward();
+  let reach=if self.dash_ticks==0{1100}else{1350};dx*fx+dz*fz>0&&(dx*fz-dz*fx).abs()<=400&&dx*dx+dz*dz<=reach*reach&&!self.layout.occluded((self.x,self.z),self.layout.target,self.valve)}
+ pub fn step(&mut self,mut i:Input)->Result<Vec<Event>,Error>{
+  if self.tick>=u64::MAX-1||self.next>=u64::MAX-1{return Err(Error::Exhausted)}
+  if !(-1..=1).contains(&i.side)||!(-1..=1).contains(&i.forward)||!(-1..=1).contains(&i.turn){return Err(Error::InvalidInput)}
+  if i.unfocused{i=Input::default()}self.tick+=1;self.facing=(self.facing as i8+i.turn).rem_euclid(4) as u8;
+  let mut ev=Vec::new();self.cool=self.cool.saturating_sub(1);self.dash_cool=self.dash_cool.saturating_sub(1);
+  if i.interrupt&&self.swing.take().is_some(){self.cool=4;ev.push(Event::Interrupted)}
+  if i.dash&&self.dash_cool==0{self.dash_ticks=3;self.dash_cool=16;ev.push(Event::Dash)}
+  let (fx,fz)=self.forward();let span=if i.forward!=0&&i.side!=0{71}else{100};
+  self.move_one((fx*i.forward as i32-fz*i.side as i32)*span,(fz*i.forward as i32+fx*i.side as i32)*span,&mut ev);
+  if self.dash_ticks>0{self.move_one(fx*100,fz*100,&mut ev);self.move_one(fx*100,fz*100,&mut ev)}
+  if i.interact{let dx=self.layout.valve[0]-self.x;let dz=self.layout.valve[1]-self.z;
+   if dx*dx+dz*dz<=600*600&&!self.layout.occluded((self.x,self.z),self.layout.valve,self.valve){if !self.valve{self.valve=true;ev.push(Event::Valve);ev.push(Event::Cue("lobby.valve.turn"));}}else{ev.push(Event::InteractRejected)}}
+  if i.attack&&!i.interrupt{if let Some(s)=self.swing.as_mut(){if s.index<2&&s.clock>=s.rules.attacks[s.index as usize].end{s.queued=true}}
+   else if self.cool==0{self.start(0,&mut ev)}}
+  let touches=self.can_hit();let mut chain=None;
+  if let Some(mut s)=self.swing.take(){let a=&s.rules.attacks[s.index as usize];
+   if s.freeze!=0{s.freeze-=1;self.swing=Some(s)}
+   else{if !s.landed&&s.clock>=a.begin&&s.clock<a.end&&touches&&self.hp>0{self.hp=self.hp.saturating_sub(a.damage);s.landed=true;s.freeze=a.hitstop;ev.push(Event::Hit{index:s.index,swing:s.id,revision:s.rules.revision,damage:a.damage});ev.push(Event::Cue("ren.sword.contact"))}
+    if !s.landed&&s.clock+1==a.end{ev.push(Event::Miss{index:s.index,swing:s.id})}
+    s.clock+=1;if s.queued&&a.chain.is_some_and(|t|s.clock>=t){chain=Some(s.index+1)}else if s.clock>=a.total{self.cool=3}else{self.swing=Some(s)}
+   }}
+  if let Some(idx)=chain{self.start(idx,&mut ev)}self.dash_ticks=self.dash_ticks.saturating_sub(1);Ok(ev)
+ }
+}

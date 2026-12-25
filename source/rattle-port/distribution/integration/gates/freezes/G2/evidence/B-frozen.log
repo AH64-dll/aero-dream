@@ -1,0 +1,177 @@
++ sha256sum content/src/lib.rs content/src/cooker.rs content/src/overlay.rs
+8f4c44676d925f49c98d1c7257239ce9749e74f5df162c39c784e084e80b98d1  content/src/lib.rs
+5d34fde5fbc2750520ff714bb2298cf46825ba015928b3eac6688d439a6dd043  content/src/cooker.rs
+cc0c2213bd1dd925accf0f0f6146c082ba6b09b741c47ee0180d000ddd52756e  content/src/overlay.rs
++ cargo test -j2 --locked --offline -p aero-content
+    Blocking waiting for file lock on artifact directory
+   Compiling proc-macro2 v1.0.107
+   Compiling version_check v0.9.5
+   Compiling generic-array v0.14.7
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling typenum v1.20.1
+   Compiling serde_core v1.0.228
+   Compiling syn v2.0.119
+   Compiling serde v1.0.228
+   Compiling serde_json v1.0.145
+   Compiling serde_derive v1.0.228
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
+   Compiling itoa v1.0.19
+   Compiling ryu v1.0.23
+   Compiling memchr v2.8.4
+   Compiling digest v0.10.7
+   Compiling cfg-if v1.0.5
+   Compiling cpufeatures v0.2.17
+   Compiling sha2 v0.10.9
+   Compiling aero-contracts v0.1.0 (/workspace/scratch/bc0f2aea89ea/aero-g2-peer/contracts)
+   Compiling aero-content v0.1.0 (/workspace/scratch/bc0f2aea89ea/aero-g2-peer/content)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 42.02s
+     Running unittests src/lib.rs (/workspace/scratch/bc0f2aea89ea/aero-engine/target/debug/deps/aero_content-66bb0fe76d84bee8)
+
+running 2 tests
+test shared_probe ... ok
+test art::actual_asset_values ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running unittests src/bin/aero-cook.rs (/workspace/scratch/bc0f2aea89ea/aero-engine/target/debug/deps/aero_cook-60f04e65f74a8564)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cache.rs (/workspace/scratch/bc0f2aea89ea/aero-engine/target/debug/deps/cache-ded61cb09391b41e)
+
+running 3 tests
+test concurrent_identical_builds_publish_only_complete_artifacts ... ok
+test export_ignores_unrelated_files_and_can_boot_without_any_source ... ok
+test canceled_bad_and_repaired_cache_leave_good_digest_usable ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running tests/cells.rs (/workspace/scratch/bc0f2aea89ea/aero-engine/target/debug/deps/cells-0282640c497536ba)
+
+running 2 tests
+test live_ref_survives_eviction_and_reloads_new_generation ... ok
+test tamper_or_pressure_retains_current_live_content ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/manifest.rs (/workspace/scratch/bc0f2aea89ea/aero-engine/target/debug/deps/manifest-65eb0727fb38aa8f)
+
+running 6 tests
+test rejects_malformed_and_crossed_resources ... ok
+test roundtrip_permuted_source_order_and_key_order ... ok
+test consumers_use_matching_dimensions_linear_colors_and_camera_budget ... ok
+test contract_digests_are_immutable_and_transitive ... ok
+test spatial_temporal_and_source_vectors ... ok
+test rejects_missing_duplicate_cyclic_nonfinite_and_license ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/overlay.rs (/workspace/scratch/bc0f2aea89ea/aero-engine/target/debug/deps/overlay-db43707fb7785a66)
+
+running 2 tests
+test late_failure_never_leaks_early_field_and_can_recover ... ok
+test atomic_rollback_promotion_and_conflict ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+   Doc-tests aero_content
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
++ cargo run -j2 --locked --offline -p aero-presentation --features pbr --bin fog-probe -- /workspace/scratch/bc0f2aea89ea/aero-engine/reports/G2/B/007709b/fog
+    Blocking waiting for file lock on artifact directory
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling libm v0.2.16
+   Compiling autocfg v1.5.2
+   Compiling num-traits v0.2.19
+   Compiling version_check v0.9.5
+   Compiling syn v2.0.119
+   Compiling generic-array v0.14.7
+   Compiling serde_core v1.0.228
+   Compiling zerocopy v0.8.66
+   Compiling syn v3.0.10
+   Compiling zerocopy-derive v0.8.66
+   Compiling thiserror v2.0.21
+   Compiling cgmath v0.18.0
+   Compiling thiserror-impl v2.0.21
+   Compiling approx v0.4.0
+   Compiling serde v1.0.228
+   Compiling serde_json v1.0.145
+   Compiling half v2.7.1
+   Compiling serde_derive v1.0.228
+   Compiling open-enum-derive v0.5.3
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
+   Compiling digest v0.10.7
+   Compiling open-enum v0.5.3
+   Compiling three-d-asset v0.10.0
+   Compiling glow v0.17.0
+   Compiling sha2 v0.10.9
+   Compiling aero-contracts v0.1.0 (/workspace/scratch/bc0f2aea89ea/aero-g2-peer/contracts)
+   Compiling three-d v0.19.0
+   Compiling aero-presentation v0.1.0 (/workspace/scratch/bc0f2aea89ea/aero-g2-peer/presentation)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 48.68s
+     Running `/workspace/scratch/bc0f2aea89ea/aero-engine/target/debug/fog-probe /workspace/scratch/bc0f2aea89ea/aero-engine/reports/G2/B/007709b/fog`
+renderer=Mesa / llvmpipe (LLVM 19.1.7, 256 bits) / 4.5 (Core Profile) Mesa 25.0.7-2+deb13u1
+synthetic_test=controlled_320x180
+physical_display=not_assessed
+near_control_changed=0/400
+far_roi_changed=7488/7488
+shader_sha256=bc61f11a4595acc1d3120e1852e9c5c67e093d3b19f6faa5a43b35cb3f99b558
+bad_compile=shaders/fog-present.frag driver compile: 0:3(23): error: `no_such_color' undeclared
+bad_interface=fog pipeline interface missing uniform u_scene
+stale=K4 stale shader generation; retain active
+render_fail_early_generation=true
+active_old_during_delay=true
+rollback_pixel_identical=true
+retirement=after_synchronous_readback
++ cargo build -j2 --locked --offline -p aero-app --no-default-features --features developer,pbr --bin aero-author
+    Blocking waiting for file lock on artifact directory
+   Compiling unicode-ident v1.0.27
+   Compiling version_check v0.9.5
+   Compiling proc-macro2 v1.0.107
+   Compiling generic-array v0.14.7
+   Compiling typenum v1.20.1
+   Compiling quote v1.0.47
+   Compiling syn v2.0.119
+   Compiling serde_core v1.0.228
+   Compiling cfg-if v1.0.5
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
+   Compiling serde v1.0.228
+   Compiling serde_json v1.0.145
+   Compiling serde_derive v1.0.228
+   Compiling digest v0.10.7
+   Compiling memchr v2.8.4
+   Compiling itoa v1.0.19
+   Compiling ryu v1.0.23
+   Compiling cpufeatures v0.2.17
+   Compiling sha2 v0.10.9
+   Compiling zerocopy-derive v0.8.66
+   Compiling aero-contracts v0.1.0 (/workspace/scratch/bc0f2aea89ea/aero-g2-peer/contracts)
+   Compiling syn v3.0.10
+   Compiling zerocopy v0.8.66
+   Compiling thiserror-impl v2.0.21
+   Compiling thiserror v2.0.21
+   Compiling open-enum-derive v0.5.3
+   Compiling open-enum v0.5.3
+   Compiling aero-content v0.1.0 (/workspace/scratch/bc0f2aea89ea/aero-g2-peer/content)
+   Compiling half v2.7.1
+   Compiling three-d-asset v0.10.0
+   Compiling aero-simulation v0.1.0 (/workspace/scratch/bc0f2aea89ea/aero-g2-peer/simulation)
+   Compiling three-d v0.19.0
+   Compiling aero-app v0.1.0 (/workspace/scratch/bc0f2aea89ea/aero-g2-peer/app)
+   Compiling aero-presentation v0.1.0 (/workspace/scratch/bc0f2aea89ea/aero-g2-peer/presentation)
+   Compiling aero-kernel v0.1.0 (/workspace/scratch/bc0f2aea89ea/aero-g2-peer/kernel)
+   Compiling aero-dev v0.1.0 (/workspace/scratch/bc0f2aea89ea/aero-g2-peer/dev)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 58.50s
++ python3 adapters/check_edits.py /workspace/scratch/bc0f2aea89ea/aero-engine/target/debug/aero-author /workspace/scratch/bc0f2aea89ea/aero-engine/reports/G2/B/007709b/host.json
+PASS: valid and invalid staged groups, exact retry, ID conflict, stale rollback, changed affected pixels, no unsupported promotion, preserved source and tick.

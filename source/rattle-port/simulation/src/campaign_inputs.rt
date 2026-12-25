@@ -1,0 +1,22 @@
+#![dialect(Rust)]
+use crate::campaign_values::*;
+pub fn parse_adventure_input(text:&str)->Result<Vec<AdventureInput>,String>{
+ if text.len()>8_388_608{return Err("oversize normal-input script".into())}
+ let mut rows=text.lines();if rows.next()!=Some("tick,side,forward,turn,action"){return Err("expected tick,side,forward,turn,action".into())}
+ let mut out=Vec::new();
+ for (j,row) in rows.enumerate(){if j>=100000{return Err("exceeds 100000 ticks".into())}
+  let cols:Vec<_>=row.split(',').collect();let bad=||format!("invalid normal input at row {}",j+2);
+  if cols.len()!=5||cols[0].parse::<usize>().ok()!=Some(j+1){return Err(bad())}
+  let axis=|s:&str|s.parse::<i8>().ok().filter(|n|*n>= -1&&*n<=1).ok_or_else(bad);
+  let mut i=AdventureInput{side:axis(cols[1])?,forward:axis(cols[2])?,turn:axis(cols[3])?,..AdventureInput::default()};
+  if cols[4]!="-"{for key in cols[4].split('+'){let edge=match key{
+   "interact"=>&mut i.interact,"attack"=>&mut i.attack,"jump"=>&mut i.jump,"dash"=>&mut i.dash,"dive"=>&mut i.dive,"glide"=>&mut i.glide,"slide"=>&mut i.slide,"tune"=>&mut i.tune,"swap"=>&mut i.swap,"retry"=>&mut i.retry,"interrupt"=>&mut i.interrupt,"unfocused"=>&mut i.unfocused,_=>return Err(bad())};
+   if *edge{return Err(bad())}*edge=true
+  }}out.push(i)
+ }
+ if out.is_empty(){return Err("empty input".into())}Ok(out)
+}
+pub fn replay_adventure(s:&mut Adventure,frames:&[AdventureInput])->Result<Vec<AdventureEvent>,String>{
+ if frames.len()>100000{return Err("too many ticks".into())}
+ let mut out=Vec::new();for input in frames{out.extend(s.step(*input).map_err(|s|s.to_owned())?)}Ok(out)
+}

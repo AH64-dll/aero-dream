@@ -1,0 +1,5 @@
+load("@rattle//bazel:rules.bzl","rattle_binary","rattle_library")
+rattle_library(name="aero_lab_core",srcs=["src/lib.rt","src/project.rt","src/edits.rt","src/scenes.rt"],deps=["@rattle//library/std","//composition","//content","//digest","//presentation","//resources","//scene","//simulation","//storage","//wire"],visibility=["//visibility:private"])
+rattle_binary(name="aero_lab",srcs=["src/main.rt","src/io_host.rt"],deps=["@rattle//library/std",":aero_lab_core","//composition","//content","//session","//scene","//presentation","//renderer","//simulation","//wire"],cc_deps=["//:crypto","//:egl","//:gl","//:sdl2"],proved=False)
+rattle_binary(name="aero_lab_graphical",root="src/graphical.rt",srcs=["src/graphical.rt","src/io_host.rt"],deps=["@rattle//library/std",":aero_lab_core","//composition","//content","//session","//scene","//presentation","//renderer","//simulation","//wire"],cc_deps=["//:crypto","//:egl","//:gl","//:sdl2"],proved=False)
+rattle_binary(name="aero_lab_headless",root="src/headless.rt",srcs=["src/headless.rt"],deps=["@rattle//library/std",":aero_lab_core","//composition","//simulation","//wire"],cc_deps=["//:crypto"],proved=False)

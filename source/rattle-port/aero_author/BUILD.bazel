@@ -1,0 +1,4 @@
+load("@rattle//bazel:rules.bzl","rattle_binary","rattle_library")
+rattle_library(name="aero_author_core",srcs=["src/lib.rt","src/transitions.rt"],deps=["@rattle//library/std","//composition","//content","//dev","//kernel","//presentation","//scene","//simulation","//storage","//wire"],visibility=["//visibility:private"])
+rattle_binary(name="aero_author",srcs=["src/main.rt","src/png.rt"],deps=["@rattle//library/std",":aero_author_core","//composition","//content","//presentation","//renderer"],cc_deps=["//:crypto","//:egl","//:gl","//:sdl2","//:zlib"],proved=False)
+rattle_binary(name="aero_author_headless",root="src/headless.rt",srcs=["src/headless.rt"],deps=["@rattle//library/std",":aero_author_core","//composition","//content","//presentation"],cc_deps=["//:crypto"],proved=False)

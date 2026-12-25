@@ -1,0 +1,3 @@
+#![dialect(Rust)]
+const RESTORE:bool=false;const POLICY:u32=0;mod fixed;mod isolated;mod framing;
+fn main(){std::process::exit(i32::from(framing::entry(isolated::run)))}

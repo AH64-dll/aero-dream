@@ -1,0 +1,9 @@
+#![dialect(Rust)]
+use aero_lab_core::{Host,R};use simulation::adventure::Adventure;
+struct NoGraphics{image:String}
+impl Host for NoGraphics{
+ fn build(&self)->&str{&self.image}fn frames(&self)->bool{false}
+ fn frame(&mut self,_:&Adventure,_:usize,_:bool,_:bool,_:bool,_:&str,_:u64)->R<wire::Value>{Err("invalid-request".into())}
+ fn playtest(&self,_:Adventure,_:u64)->R<()>{Err("desktop unavailable".into())}
+}
+fn main(){if let Err(e)=(||->R<()>{if aero_lab_core::scenes::selected(){return aero_lab_core::scenes::serve(false,|_,_,_,_,_,_,_|Err("scene rendering unavailable on headless target".into()))}let b=composition::Boot::open(false)?;aero_lab_core::launch(&b,&mut NoGraphics{image:b.ids.image.clone()},false)})(){eprintln!("{e}");std::process::exit(1)}}

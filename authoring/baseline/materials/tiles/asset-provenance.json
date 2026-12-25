@@ -1,0 +1,127 @@
+[
+  {
+    "id": "pearl-plaster",
+    "source": "white_plaster_02",
+    "asset": "https://polyhaven.com/a/white_plaster_02",
+    "author": "Rob Tuytel",
+    "license": "CC0-1.0",
+    "license_url": "https://polyhaven.com/license",
+    "channels": {
+      "Diffuse": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/white_plaster_02/white_plaster_02_diff_1k.jpg",
+        "md5": "7b10c2686bcfd76d1f309a20fd06b57e",
+        "sha256": "a1ebbe091bd1ae93d2abd5de8d69f9003a8d0ee6532bcf9a87c2492c97051f23"
+      },
+      "nor_gl": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/white_plaster_02/white_plaster_02_nor_gl_1k.jpg",
+        "md5": "55fc03203ebf1dc703a380fde93ff502",
+        "sha256": "eb572ca3630d5bfde72e2601b1f02412da23ca005cd19384dced8690be4cb783"
+      },
+      "arm": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/white_plaster_02/white_plaster_02_arm_1k.jpg",
+        "md5": "4a5a080e2421fac4fa602680bef4c8b1",
+        "sha256": "2bb1115821715dfd8bbd1c5a294a5bb43b97d5c46b1aa8aa8f744bcaf5eeeb10"
+      }
+    }
+  },
+  {
+    "id": "porcelain-mineral",
+    "source": "marble_tiles",
+    "asset": "https://polyhaven.com/a/marble_tiles",
+    "author": "Charlotte Baglioni",
+    "license": "CC0-1.0",
+    "license_url": "https://polyhaven.com/license",
+    "channels": {
+      "Diffuse": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/marble_tiles/marble_tiles_diff_1k.jpg",
+        "md5": "8a023d7399c685ab7b539b05a433bc89",
+        "sha256": "679a968691429536b9f39622472380b5b9ced855f6423c4bb51774f4d7818963"
+      },
+      "nor_gl": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/marble_tiles/marble_tiles_nor_gl_1k.jpg",
+        "md5": "2514f9c3427e22a702338cdddff62349",
+        "sha256": "49748a1cfd41795c1cbba2ff70046740e7b08724d32c0499f2036dc9194cabdb"
+      },
+      "arm": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/marble_tiles/marble_tiles_arm_1k.jpg",
+        "md5": "c024a5d457f6e48c2254537b2b42989d",
+        "sha256": "b4680840d113c78068c201fbc2d0eaba718f7445436a580b0879955f71785f15"
+      }
+    }
+  },
+  {
+    "id": "bank-aggregate",
+    "source": "smooth_concrete_floor",
+    "asset": "https://polyhaven.com/a/smooth_concrete_floor",
+    "author": "Dimitrios Savva",
+    "license": "CC0-1.0",
+    "license_url": "https://polyhaven.com/license",
+    "channels": {
+      "Diffuse": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/smooth_concrete_floor/smooth_concrete_floor_diff_1k.jpg",
+        "md5": "321efe0af2d0809ab958b78a008fa116",
+        "sha256": "079587ae48fb3e2bfb0d0f9209eb75dc26ee30e213403d96377a30f6f6955092"
+      },
+      "nor_gl": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/smooth_concrete_floor/smooth_concrete_floor_nor_gl_1k.jpg",
+        "md5": "92b8f007ff471cecb2ef581615989a9d",
+        "sha256": "588bdbcc16b8dfa2869a2c154c076a419abb8ed83284691c2dffdddfcf20cc0c"
+      },
+      "arm": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/smooth_concrete_floor/smooth_concrete_floor_arm_1k.jpg",
+        "md5": "02b93f353a165c55f35ecc4505478e4c",
+        "sha256": "236d1bb6b8a1fb799adad69369f3133d1e9ce564a59c934d54852a4bde80b691"
+      }
+    }
+  },
+  {
+    "id": "meadow-leaf",
+    "source": "leafy_grass",
+    "asset": "https://polyhaven.com/a/leafy_grass",
+    "author": "Charlotte Baglioni",
+    "license": "CC0-1.0",
+    "license_url": "https://polyhaven.com/license",
+    "channels": {
+      "Diffuse": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/leafy_grass/leafy_grass_diff_1k.jpg",
+        "md5": "0dbc071e91d6905edfcfbe8eb785a1ab",
+        "sha256": "cfa40bc9d9417d1852db8753a8d5917f110c40101179f63543c382e39bc05e4a"
+      },
+      "nor_gl": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/leafy_grass/leafy_grass_nor_gl_1k.jpg",
+        "md5": "8279e096e204ea326d57a318869f99df",
+        "sha256": "832328216adc0a7e1f70a31d5ee48c9ab7f2152d83816122736cf42ac4b2ebd6"
+      },
+      "arm": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/leafy_grass/leafy_grass_arm_1k.jpg",
+        "md5": "44fb4e40ef0f3425a7d1a14bc328e4d8",
+        "sha256": "95432451cb2693794459fe7ea339ea9ffdb5959c40373740f80a4aa1703f089d"
+      }
+    }
+  },
+  {
+    "id": "path-loam",
+    "source": "farm_soil",
+    "asset": "https://polyhaven.com/a/farm_soil",
+    "author": "Amal Kumar",
+    "license": "CC0-1.0",
+    "license_url": "https://polyhaven.com/license",
+    "channels": {
+      "Diffuse": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/farm_soil/farm_soil_diff_1k.jpg",
+        "md5": "29fad1e29469e644759032c3ade249fa",
+        "sha256": "bfa2850109d1018ecb25342d9f17a5a81e826f7c67edfcaa7c878b60e62cc010"
+      },
+      "nor_gl": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/farm_soil/farm_soil_nor_gl_1k.jpg",
+        "md5": "e0afe5e537ed2869ddd4d0cfe1b529b5",
+        "sha256": "d67b68bf19c1176af28b19cbc55e13365ef4653faa7a00650fe9ffed5e03b35a"
+      },
+      "arm": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/farm_soil/farm_soil_arm_1k.jpg",
+        "md5": "3d2efa4faa31d28deb0a35643af09774",
+        "sha256": "77612d6d3ebd9229843d1e277c87a5f63583d5cbfa9e92a79f39730b8ac468a5"
+      }
+    }
+  }
+]

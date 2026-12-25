@@ -1,0 +1,97 @@
+// Finite tagged wire AST. Host never learns a role, path or capability from JSON.
+use super::*;
+const BAD:&str="invalid-request";
+fn shape(v:&V,keys:&[&str])->R<()>{
+    let pairs=v.object().map_err(|_|BAD)?;
+    for (i,(k,_)) in pairs.iter().enumerate(){
+        if !keys.contains(&k.as_str())||pairs[..i].iter().any(|(p,_)|p==k){return Err(BAD);}
+    }Ok(())
+}
+fn get<'a>(v:&'a V,k:&str)->R<&'a V>{v.required(k).map_err(|_|BAD)}
+fn opt<'a>(v:&'a V,k:&str)->R<Option<&'a V>>{Ok(match v.field(k).map_err(|_|BAD)?{None|Some(V::Null)=>None,Some(x)=>Some(x)})}
+fn txt<'a>(v:&'a V,k:&str)->R<&'a str>{get(v,k)?.text().map_err(|_|BAD)}
+fn num(v:&V,k:&str)->R<u64>{get(v,k)?.u64().map_err(|_|BAD)}
+fn short(v:&V,k:&str)->R<Option<u16>>{opt(v,k)?.map(|x|u16::try_from(x.u64().map_err(|_|BAD)?).map_err(|_|BAD)).transpose()}
+fn record(v:&V,keys:&[&str])->R<Option<V>>{wire::positional_record(v,keys).map_err(|_|BAD)}
+fn tag_field<'a>(v:&'a V,k:&str)->R<&'a V>{
+    match v{V::List(rows)=>rows.first().ok_or(BAD),_=>get(v,k)}
+}
+// Command's nested enum values are decoded by Serde's ContentDeserializer:
+// an externally tagged unit permits null or an empty object.
+fn content_unit(v:&V)->R<&str>{
+    if let V::Object(rows)=v{if let [(name,V::Object(empty))]=rows.as_slice(){if empty.is_empty(){return Ok(name.as_str());}}}
+    wire::unit_variant(v).map_err(|_|BAD)
+}
+fn pulse(v:&V)->R<Option<Pulse>>{
+    Ok(match opt(v,"pulse")?{None=>None,Some(v)=>Some(match content_unit(v)?{
+        "use"=>Pulse::Use,"attack"=>Pulse::Attack,"turn_left"=>Pulse::TurnLeft,"turn_right"=>Pulse::TurnRight,
+        "dash"=>Pulse::Dash,"interrupt"=>Pulse::Interrupt,_=>return Err(BAD)
+    })})
+}
+fn axis(v:&V,k:&str)->R<i8>{match v.field(k).map_err(|_|BAD)?{
+    None=>Ok(0),Some(x)=>i8::try_from(x.i64().map_err(|_|BAD)?).map_err(|_|BAD)
+}}
+fn segment(v:&V)->R<Segment>{
+    let keys=&["ticks","side","forward","pulse"];
+    let projected=record(v,keys)?;let v=projected.as_ref().unwrap_or(v);shape(v,keys)?;
+    Ok(Segment{ticks:u8::try_from(num(v,"ticks")?).map_err(|_|BAD)?,side:axis(v,"side")?,forward:axis(v,"forward")?,pulse:pulse(v)?})
+}
+fn change(v:&V)->R<Edit>{
+    // Edit is nested under Command, so its tag is an identifier from buffered
+    // serde Content and can use the declared variant ordinals as well as strings.
+    let raw=tag_field(v,"verb")?;
+    let tag=match raw{
+        V::Number(_)=>match raw.u64().map_err(|_|BAD)?{
+            0=>"stage",1=>"apply",2=>"compare",3=>"revert",4=>"promote",_=>return Err(BAD)},
+        _=>raw.text().map_err(|_|BAD)?
+    };
+    let keys=match tag{
+        "stage"=>&["verb","base","fog_milli","sword_start"][..],"compare"=>&["verb","transaction"][..],
+        "apply"|"revert"|"promote"=>&["verb","base","transaction"][..],_=>return Err(BAD)};
+    let projected=record(v,keys)?;let v=projected.as_ref().unwrap_or(v);shape(v,keys)?;
+    Ok(match tag{
+        "stage"=>Edit::Stage{base:num(v,"base")?,fog_milli:short(v,"fog_milli")?,sword_start:short(v,"sword_start")?},
+        "compare"=>Edit::Compare{transaction:num(v,"transaction")?},
+        "apply"|"revert"|"promote"=>{
+            let base=num(v,"base")?;let transaction=num(v,"transaction")?;
+            match tag{"apply"=>Edit::Apply{base,transaction},"revert"=>Edit::Revert{base,transaction},_=>Edit::Promote{base,transaction}}
+        }
+        _=>return Err(BAD)
+    })
+}
+pub fn decode(v:&V)->R<Wire>{
+    let keys=&["v","id","op"];let projected=record(v,keys)?;
+    let v=projected.as_ref().unwrap_or(v);shape(v,keys)?;
+    let w=get(v,"op")?;
+    // Serde buffers all internally tagged content before variant dispatch.
+    if !finite_content(w){return Err(BAD);}
+    let verb=tag_field(w,"verb")?.text().map_err(|_|BAD)?;
+    let keys=match verb{
+        "discover"=>&["verb","topic","cursor","limit"][..],"hold"=>&["verb","key","down"][..],
+        "step"=>&["verb","ticks","pulse"][..],"drive"=>&["verb","segments"][..],
+        "inspect"=>&["verb","key"][..],"edit"=>&["verb","change"][..],
+        "release"|"observe"|"bookmark"|"probe"|"replay"=>&["verb"][..],_=>return Err(BAD)};
+    let projected=record(w,keys)?;let w=projected.as_ref().unwrap_or(w);
+    // Serde's internally tagged unit visitor consumes the remaining map
+    // members without interpreting them. It rejects leftover sequence items.
+    if keys.len()>1{shape(w,keys)?;}
+    let op=match verb{
+        "discover"=>{
+            Command::Discover{topic:opt(w,"topic")?.map(|x|x.text().map(str::to_string).map_err(|_|BAD)).transpose()?,
+            cursor:short(w,"cursor")?,limit:short(w,"limit")?.map(|v|u8::try_from(v).map_err(|_|BAD)).transpose()?}}
+        "hold"=>{let key=match content_unit(get(w,"key")?)?{"forward"=>Key::Forward,"back"=>Key::Back,"left"=>Key::Left,"right"=>Key::Right,_=>return Err(BAD)};
+            Command::Hold{key,down:get(w,"down")?.boolean().map_err(|_|BAD)?}}
+        "step"=>Command::Step{ticks:u8::try_from(num(w,"ticks")?).map_err(|_|BAD)?,pulse:pulse(w)?},
+        "drive"=>{let mut segments=Vec::new();for x in get(w,"segments")?.list().map_err(|_|BAD)?{segments.push(segment(x)?);}Command::Drive{segments}}
+        "inspect"=>Command::Inspect{key:txt(w,"key")?.into()},
+        "edit"=>Command::Edit{change:change(get(w,"change")?)?},
+        "release"|"observe"|"bookmark"|"probe"|"replay"=>{match verb{
+            "release"=>Command::Release,"observe"=>Command::Observe,"bookmark"=>Command::Bookmark,"probe"=>Command::Probe,_=>Command::Replay}}
+        _=>return Err(BAD),
+    };
+    Ok(Wire{v:u8::try_from(num(v,"v")?).map_err(|_|BAD)?,id:u32::try_from(num(v,"id")?).map_err(|_|BAD)?,op})
+}
+fn finite_content(v:&V)->bool{
+    match v{V::Number(_)=>v.f64().is_ok(),V::List(a)=>a.iter().all(finite_content),
+        V::Object(a)=>a.iter().all(|(_,x)|finite_content(x)),_=>true}
+}

@@ -1,0 +1,42 @@
+#![dialect(Rust)]
+use std::io::Read;use std::fs::File;
+pub const ENGINE_BASE:&str="8ff8c509a33cb8372ec6cd6275ce99fdd6aec60d";
+pub const LANGUAGE_BASE:&str="3237c1496bb7566637d2bacf51c67d8c984d4e56";
+pub const LEGACY_AUTHORITY:&[&str]=&["../contracts/src","../kernel/src","../simulation/src","../content/src","../rules","../fixtures/gameplay/adventure/rooms.csv","../fixtures/content/src","../Cargo.lock","../app/src","../app/build.rs"];
+pub const LEGACY_PRESENTATION:&[&str]=&["../shaders","../presentation/src","../fixtures/content/cooked","../Cargo.lock"];
+fn frame(out:&mut Vec<u8>,b:&[u8]){out.extend_from_slice(&(b.len()as u64).to_be_bytes());out.extend_from_slice(b);}
+pub struct Entry<'a>{pub path:&'a str,pub data:&'a [u8]}
+// Original two identities use sorted Linux paths including ../ (not rooted file basenames).
+pub fn legacy_fingerprint(mut files:Vec<Entry<'_>>)->Result<String,String>{
+ files.sort_by(|a,b|a.path.cmp(b.path));let mut bytes=Vec::new();let mut last=None;
+ for f in files{if last==Some(f.path){return Err("duplicate source input".into())}last=Some(f.path);frame(&mut bytes,f.path.as_bytes());frame(&mut bytes,f.data)}
+ digest::sha256(&bytes).map_err(|_|"source identity unavailable".into())
+}
+#[derive(Clone,Copy,PartialEq,Eq)]pub enum Domain{Authority,Presentation}
+pub struct SourcePin{pub path:String,pub sha256:String}
+pub struct Descriptor{pub domain:Domain,pub implementation:String,pub files:Vec<SourcePin>,pub resources:Vec<SourcePin>}
+pub fn valid_revision(s:&str)->bool{(s.len()==40||s.len()==64)&&s!=ENGINE_BASE&&s!=LANGUAGE_BASE&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))}
+fn pins(out:&mut Vec<u8>,source:&[SourcePin])->Result<(),String>{
+ if source.is_empty(){return Err("missing identity inputs".into())}out.extend_from_slice(&(source.len()as u64).to_be_bytes());let mut prev:Option<&str>=None;
+ for p in source{if p.path.is_empty()||p.path.starts_with('/')||p.path.split('/').any(|c|c.is_empty()||c=="."||c=="..")||prev.is_some_and(|s|s>=p.path.as_str())||!digest::is_hex(&p.sha256){return Err("noncanonical identity input".into())}
+ frame(out,p.path.as_bytes());frame(out,p.sha256.as_bytes());prev=Some(&p.path);}Ok(())
+}
+pub fn source_identity(descriptor:&Descriptor,expected:Domain)->Result<String,String>{
+ if descriptor.domain!=expected||!valid_revision(&descriptor.implementation){return Err("missing Rattle revision or wrong identity domain".into())}
+ let mut out=Vec::new();frame(&mut out,b"aero-rattle-source-identity/1");
+ frame(&mut out,match expected{Domain::Authority=>b"authority",Domain::Presentation=>b"presentation"});
+ frame(&mut out,ENGINE_BASE.as_bytes());frame(&mut out,LANGUAGE_BASE.as_bytes());frame(&mut out,descriptor.implementation.as_bytes());pins(&mut out,&descriptor.files)?;pins(&mut out,&descriptor.resources)?;
+ digest::sha256(&out).map_err(|_|"source identity unavailable".into())
+}
+pub struct RunIdentity {pub authority:String,pub presentation:String,pub image:String,pub session:String}
+impl RunIdentity{
+ // Call once per process, hold across every capture, save and tool attachment.
+ pub fn open(authority:&Descriptor,presentation:&Descriptor)->Result<Self,String>{
+  let authority=source_identity(authority,Domain::Authority)?;let presentation=source_identity(presentation,Domain::Presentation)?;
+  let image=digest::hash_reader(File::open("/proc/self/exe").map_err(|e|e.to_string())?)?;
+  let mut nonce=[0u8;16];let session=match File::open("/dev/urandom").and_then(|mut f|f.read_exact(&mut nonce)){
+   Ok(())=>digest::sha256(&nonce).map_err(|_|"unavailable session identity")?,
+   Err(_)=>format!("{}-{:?}",std::process::id(),std::time::SystemTime::now())
+  };Ok(Self{authority,presentation,image,session})
+ }
+}

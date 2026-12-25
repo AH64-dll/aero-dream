@@ -1,0 +1,44 @@
+#![dialect(Rust)]
+use std::{fs,path::{Path,PathBuf}};use wire::Value as J;use simulation::adventure::{Adventure,CampaignAssets};
+const MAX:u64=32768;type R<T>=Result<T,String>;fn err(e:impl std::fmt::Display)->String{e.to_string()}
+fn st(s:&str)->J{J::Text(s.into())}fn n(i:u64)->J{J::Number(i.to_string())}
+fn last<'a>(v:&'a J,k:&str)->Option<&'a J>{v.object().ok()?.iter().rev().find(|(key,_)|key==k).map(|(_,v)|v)}
+fn digest(b:&[u8])->R<String>{digest::sha256(b).map_err(|_|"digest unavailable".into())}
+fn decode(bytes:&[u8],id:u64,assets:&CampaignAssets,layout:&str)->R<Adventure>{
+ let j=wire::parse_value(bytes,MAX as usize).map_err(|_|"damaged slot")?;
+ if last(&j,"format").and_then(|v|v.text().ok())!=Some("aero-progress/1")||last(&j,"generation").and_then(|v|v.u64().ok())!=Some(id)||last(&j,"layout").and_then(|v|v.text().ok())!=Some(layout){return Err("incompatible progress format, generation or layout".into())}
+ let state=last(&j,"state").and_then(|v|v.text().ok()).ok_or("missing state")?.as_bytes();let expected=digest(state)?;
+ if last(&j,"sha256").and_then(|v|v.text().ok())!=Some(expected.as_str()){return Err("corrupt progress".into())}
+ let world=Adventure::restore(assets,state).map_err(err)?;if *world.active_rules().1!=assets.authored(){return Err("different rule set, explicit migration required".into())}Ok(world)
+}
+fn path(dir:&Path,n:u64)->PathBuf{dir.join(format!("progress-{n:020}.json"))}
+fn generations(dir:&Path)->R<Vec<u64>>{
+ let mut v=Vec::new();for entry in fs::read_dir(dir).map_err(err)?{let name=entry.map_err(err)?.file_name();let name=name.to_string_lossy();
+  if let Some(d)=name.strip_prefix("progress-").and_then(|s|s.strip_suffix(".json")){let id=d.parse::<u64>().map_err(|_|"invalid slot filename")?;
+   if id==0||format!("{id:020}")!=d{return Err("invalid generation".into())}v.push(id)}
+ }Ok(v)
+}
+fn head(dir:&Path)->R<u64>{Ok(generations(dir)?.into_iter().max().unwrap_or(0))}
+fn load(dir:&Path,n:u64,assets:&CampaignAssets,layout:&str)->R<Adventure>{let p=path(dir,n);if fs::symlink_metadata(&p).map(|m|m.is_symlink()).unwrap_or(false){return Err("unexpected slot link".into())}decode(&storage::read_capped(&p,MAX)?,n,assets,layout)}
+pub fn history(dir:&Path,assets:&CampaignAssets,layout:&str)->R<Vec<J>>{
+ let mut ids=generations(dir)?;ids.sort_by(|a,b|b.cmp(a));let mut out=Vec::new();
+ for id in ids{out.push(match load(dir,id,assets,layout){Err(e)=>J::Object(vec![("error".into(),st(&e)),("generation".into(),n(id))]),Ok(world)=>{let v=world.view();J::Object(vec![("area".into(),st(&v.area)),("generation".into(),n(id)),("hp".into(),n(v.hp as u64)),("stamps".into(),n(v.stamps as u64)),("tick".into(),n(v.tick))])}});}Ok(out)
+}
+pub struct Slot{dir:PathBuf,generation:u64,assets:CampaignAssets,layout:String,session:String}
+impl Slot{
+ pub fn open(dir:&Path,recover:Option<u64>,assets:&CampaignAssets,layout:&str,session:&str)->R<(Self,Adventure)>{
+  let dir=fs::canonicalize(dir).map_err(|e|format!("choose an existing slot directory: {e}"))?;let generation=head(&dir)?;let chosen=recover.unwrap_or(generation);
+  if chosen>generation||recover==Some(0){return Err("unknown generation".into())}
+  let world=if chosen==0{Adventure::new(assets)}else{load(&dir,chosen,assets,layout).map_err(|e|format!("{e} at generation {chosen}. Check slot-history DIR and use --recover N to select a prior generation."))?};
+  Ok((Self{dir,generation,assets:assets.clone(),layout:layout.into(),session:session.into()},world))
+ }
+ pub fn publish(&mut self,w:&Adventure)->R<u64>{
+  if self.generation!=head(&self.dir)?{return Err("stale slot writer".into())}
+  let id=self.generation.checked_add(1).ok_or("generation exhausted")?;
+  let raw=w.checkpoint().map_err(err)?;
+  let envelope=J::Object(vec![("format".into(),st("aero-progress/1")),("generation".into(),n(id)),("layout".into(),st(&self.layout)),("sha256".into(),st(&digest(&raw)?)),("state".into(),st(std::str::from_utf8(&raw).map_err(|_|"invalid state")?))]);
+  let data=wire::encode(&envelope,MAX as usize).map_err(|_|"progress verification failed")?;
+  if decode(&data,id,&self.assets,&self.layout)?.checkpoint().map_err(err)?!=raw{return Err("progress verification failed".into())}
+  let published=storage::write_save_new(&path(&self.dir,id),&data,&self.session)?;self.generation=id;published.report();Ok(id)
+ }
+}

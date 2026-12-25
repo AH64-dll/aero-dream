@@ -1,0 +1,3 @@
+load("@rattle//bazel:rules.bzl","rattle_binary")
+# Development root: the desktop game with swappable rules. Shipping roots don't depend on //hot_host.
+rattle_binary(name="aero_app_live",deps=["@rattle//library/std","//aero_app:desktop_mode","//composition","//session","//hot_host"],cc_deps=["//:crypto","//:gl","//:egl","//:sdl2"],proved=False)

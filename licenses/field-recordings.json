@@ -1,0 +1,35 @@
+[
+  {
+    "key": "lake",
+    "source": "https://freesound.org/people/TRP/sounds/573163/",
+    "artist": "TRP",
+    "title": "Gentle lapping lake water waves cottage 24 96 180721.wav",
+    "license": "CC0 1.0",
+    "licenseURL": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "preview": "https://cdn.freesound.org/previews/573/573163_97550-hq.mp3",
+    "source_sha256": "915e37f389c9ffa74a58e66170e18385d1d6496a1bddd72e07a1cf935b043694",
+    "source_bytes": 2038464
+  },
+  {
+    "key": "creek",
+    "source": "https://freesound.org/people/roisin.gleeson/sounds/699127/",
+    "artist": "roisin.gleeson",
+    "title": "flowing water creek stream stereo.wav",
+    "license": "CC0 1.0",
+    "licenseURL": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "preview": "https://cdn.freesound.org/previews/699/699127_12896641-hq.mp3",
+    "source_sha256": "60095e40f7c69f1390cb71cb4a8d185176b7b5867bfe04093042f046577b744b",
+    "source_bytes": 1031424
+  },
+  {
+    "key": "tank",
+    "source": "https://freesound.org/people/CHallSmith/sounds/870769/",
+    "artist": "CHallSmith",
+    "title": "Aquarium Pump and Bubbles",
+    "license": "CC0 1.0",
+    "licenseURL": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "preview": "https://cdn.freesound.org/previews/870/870769_18412227-hq.mp3",
+    "source_sha256": "d441f5b5af6eae952d5fa492b34fdd4c3047bc05c2625d6991f5de20353a1422",
+    "source_bytes": 1704768
+  }
+]

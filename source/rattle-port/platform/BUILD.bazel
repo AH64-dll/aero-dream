@@ -1,0 +1,2 @@
+load("@rattle//bazel:rules.bzl","rattle_library")
+rattle_library(name="platform",deps=["@rattle//library/std"],cc_deps=["//:sdl2"])

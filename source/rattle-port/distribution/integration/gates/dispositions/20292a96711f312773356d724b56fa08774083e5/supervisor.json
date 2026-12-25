@@ -1,0 +1,54 @@
+{
+  "source_commit": "20292a96711f312773356d724b56fa08774083e5",
+  "shipping_binary_sha256": "d59321bf9e89041f8476d15a44e19e79394e285a8056b92d3c4c7f699f7e2277",
+  "trusted_local_kit_sha256": "647a89d01a59f109a6981fe2e4994c41df7ec519e6bad87dcde0c79ce595cd12",
+  "gate": "E owner technical G3 accepted; E independent F G3 accepted for technical scope. G4 REVISE \u2014 no production adoption; signed E, not substituted for team decision.",
+  "checked": {
+    "shipping_refusals": {
+      "author cli": 2,
+      "--dev-stdio": 2,
+      "mcp": 2,
+      "serve": 2,
+      "adventure-demo --edits (valid local file)": 2
+    },
+    "normal_route": {
+      "area": "broken-sky",
+      "boss_hp": 0,
+      "verses": 3,
+      "openings": 3,
+      "hits": 8,
+      "memories": 6,
+      "valves": 3,
+      "stamps": 1,
+      "victory": true
+    },
+    "missing_toy": {
+      "area": "lullaby",
+      "boss_hp": 30,
+      "verses": 1,
+      "openings": 0,
+      "hits": 0,
+      "memories": 6,
+      "valves": 3,
+      "stamps": 0,
+      "victory": false
+    },
+    "review_restored_ticks": 40,
+    "frame66": "7f5a5dd7316bb6b44566c48f9842c53259e8c77e7027b6286aea95165c86cc3c",
+    "blind_or_human_review": null,
+    "known_sound": "not recorded in review movie",
+    "receipt_rejections": {
+      "wrong_build": "wrong build",
+      "changed_trace": "digest mismatch",
+      "mismatched_input": "input does not reconstruct checkpoint",
+      "mismatched_camera": "unexpected review mode/interval",
+      "mismatched_invented_sound": "unsupported audio or approval claim",
+      "mismatched_invented_approval": "unsupported audio or approval claim"
+    },
+    "paired_headless_cases": 8,
+    "BS4_fault_preserved_frame": "9a0d43c207ecdb02c53f50e52edb0d3f8fd208a054803c12b0bde675f10dae28",
+    "fresh_economic_tasks_executed": 0,
+    "native_trials_per_path": 100,
+    "paired_headless_branches_additional": 7
+  }
+}

@@ -1,0 +1,28 @@
+#![dialect(Rust)]
+// Evaluator-only. Identity is the complete four-part contact, not merely a swing counter.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum Phase{Sing,Open,Defeat}
+#[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)] pub struct HitId{pub actor_slot:u32,pub actor_generation:u32,pub swing:u64,pub target_generation:u32}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum GateEvent{Unmade(u8),Opened(u64),Closed,Hit(u32),Duplicate,Held,Defeated}
+// Pinned std/collections/ord_key.rt implements OrdKey<&T> for every T: Ord.
+// Keep all four fields typed without allocating one formatted string per hit.
+#[derive(Clone,Debug,PartialEq,Eq)] pub struct Gate{pub hp:u32,pub phase:Phase,pub mask:u8,pub closes:Option<u64>,seen:std::collections::BTreeSet<HitId>,next:u64}
+impl Gate{
+  pub fn fixture()->Self{Self{hp:30,phase:Phase::Sing,mask:0,closes:None,seen:std::collections::BTreeSet::new(),next:0}}
+  pub fn tick(&mut self,tick:u64,unmake:&[u8],hit:Option<(HitId,u32)>,duration:u64)->Result<Vec<GateEvent>,&'static str>{
+    if tick!=self.next{return Err("sequence")} if unmake.iter().any(|t|*t>=5){return Err("toy")}
+    if duration==0||duration>3600||tick==u64::MAX{return Err("duration")}
+    let end=tick.checked_add(duration).ok_or("duration")?;
+    if hit.is_some_and(|(_,d)|d==0||d>30){return Err("damage")}
+    self.next=tick+1; let mut ev=Vec::new();
+    if self.phase==Phase::Open && self.closes==Some(tick){self.phase=Phase::Sing;self.mask=0;self.closes=None;ev.push(GateEvent::Closed);}
+    if self.phase==Phase::Sing{
+      for id in unmake{let bit=1u8<<*id;if self.mask&bit==0 {self.mask|=bit;ev.push(GateEvent::Unmade(*id));}}
+      if self.mask==31{self.phase=Phase::Open;self.closes=Some(end);ev.push(GateEvent::Opened(end));}
+    }
+    if let Some((id,d))=hit{
+      if self.phase!=Phase::Open{ev.push(GateEvent::Held)}
+      else if !self.seen.insert(id){ev.push(GateEvent::Duplicate)}
+      else {self.hp=self.hp.saturating_sub(d);ev.push(GateEvent::Hit(self.hp));if self.hp==0 {self.phase=Phase::Defeat;self.closes=None;ev.push(GateEvent::Defeated);}}
+    }Ok(ev)
+  }
+}

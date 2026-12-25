@@ -1,0 +1,26 @@
+{
+  "render1": {
+    "above_target": 206.299,
+    "inside_target": 204.8345,
+    "below_target": 204.73,
+    "near_water": 188.2155
+  },
+  "render-fit0": {
+    "above_target": 181.167,
+    "inside_target": 103.49549999999999,
+    "below_target": 177.2405,
+    "near_water": 101.52199999999999
+  },
+  "render-fit2": {
+    "above_target": 174.3475,
+    "inside_target": 103.92299999999999,
+    "below_target": 170.81650000000002,
+    "near_water": 204.5865
+  },
+  "render-fit2-noportal": {
+    "above_target": 174.45350000000002,
+    "inside_target": 172.16950000000003,
+    "below_target": 171.92699999999996,
+    "near_water": 218.36499999999998
+  }
+}

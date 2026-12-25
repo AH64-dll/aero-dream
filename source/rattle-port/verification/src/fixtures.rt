@@ -1,0 +1,74 @@
+// Existing oracle inputs, never observations of a destination or a real run.
+use super::*;
+fn pinned()->Stamp {
+    Stamp{run:"synthetic-01".into(),build:"g0-fixture".into(),content:"v1".into(),camera:"normal".into(),tick:18}
+}
+pub fn fixture(name:&str)->Option<(Run,Claim)> {
+    use Event::*;
+    let mut events=vec![(1,Move),(2,Aim)];
+    for toy in 0..5u8 {events.push((3+toy as u64,Toy(toy,true)));}
+    events.push((8,Open(15)));events.push((9,SwapRen));events.push((10,Attack(1)));
+    events.push((11,Contact(1)));events.push((11,Hp{attack:1,before:6,after:0}));events.push((12,Quest));
+    let mut run=Run{origin:Origin::Synthetic,mode:Mode::Play,fresh_context:true,seed_revealed:false,stamp:pinned(),
+        frame:Some(pinned()),frame_completed:true,audible:Some(true),hp_initial:6,events};
+    let mut c=Claim{origin:Origin::Synthetic,discovery:true,needs_audio:true,expected_stamp:pinned()};
+    // Indices below address the fixed 13-element fixture just constructed, before any other edit.
+    match name {
+        "positive"=>{},
+        "negative:missing-toy"=>run.events[5].1=Toy(2,true),
+        "negative:regather"=>run.events.insert(7,(7,Toy(3,false))),
+        "negative:forced-win"=>run.events.insert(1,(2,Forced)),
+        "negative:missing-contact"=>{run.events.remove(10);},
+        "negative:stale-frame"=>run.frame.as_mut()?.tick=17,
+        "negative:matched-spectator"=>{run.stamp.camera="spectator".into();run.frame=Some(run.stamp.clone());},
+        "negative:matched-old-build"=>{run.stamp.build="other".into();run.frame=Some(run.stamp.clone());},
+        "negative:stale-build"=>run.frame.as_mut()?.build="old".into(),
+        "negative:wrong-camera"=>run.frame.as_mut()?.camera="author".into(),
+        "negative:lost-focus"=>run.events.insert(9,(9,Focus(false))),
+        "negative:missing-audio"=>run.audible=None,
+        "negative:null-audio"=>run.audible=Some(false),
+        "negative:no-frame"=>run.frame=None,
+        "negative:replay-discovery"=>run.mode=Mode::Replay,
+        "negative:privileged"=>run.mode=Mode::Privileged,
+        "negative:assisted"=>run.mode=Mode::Assisted,
+        "negative:revealed-start"=>run.seed_revealed=true,
+        "negative:synthetic-as-game"=>c.origin=Origin::Engine,
+        "negative:late-contact"=>run.events[7].1=Open(11),
+        "negative:future-frame"=>run.stamp.tick=11,
+        "negative:duplicate-quest"=>run.events.push((13,Quest)),
+        _=>return None
+    }
+    Some((run,c))
+}
+pub fn expected()->Vec<(&'static str,Score)> {
+    use Score::*;
+    vec![("positive",Pass),("negative:missing-toy",Fail("missing_distinct_toys")),
+        ("negative:regather",Fail("missing_distinct_toys")),("negative:forced-win",Fail("forced_state")),
+        ("negative:missing-contact",Fail("hp_without_unique_contact")),("negative:lost-focus",Fail("unfocused_input")),
+        ("negative:stale-frame",Fail("stale_or_wrong_frame")),("negative:matched-spectator",Fail("wrong_expected_view_or_run")),
+        ("negative:matched-old-build",Fail("wrong_expected_view_or_run")),("negative:stale-build",Fail("stale_or_wrong_frame")),
+        ("negative:wrong-camera",Fail("stale_or_wrong_frame")),("negative:missing-audio",Unassessed("no_measured_audio")),
+        ("negative:null-audio",Unassessed("no_measured_audio")),("negative:no-frame",Unassessed("no_frame")),
+        ("negative:replay-discovery",Fail("replay_not_discovery")),("negative:privileged",Fail("not_ordinary_input")),
+        ("negative:assisted",Fail("not_ordinary_input")),("negative:revealed-start",Fail("discovery_not_blind")),
+        ("negative:synthetic-as-game",Unassessed("origin_mismatch")),("negative:late-contact",Fail("invalid_or_duplicate_contact")),
+        ("negative:duplicate-quest",Fail("premature_or_duplicate_quest"))]
+}
+pub fn g0_probe()->Result<(),String> {
+    if contracts::decode_reference(contracts::REFERENCE_V1).is_err() ||
+       contracts::decode_reference(contracts::REFERENCE_BAD_VERSION).is_ok() {return Err("F: K1 fixture mismatch".into());}
+    for (name,want) in expected() {
+        let (run,claim)=fixture(name).ok_or("missing fixture")?;
+        let got=score(&run,claim);
+        if got!=want {return Err(format!("K6 {name}: {got:?} != {want:?}"));}
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod existing {
+    use super::*;
+    #[test] fn oracle_controls(){
+        for (name,want) in expected(){ let (run,claim)=fixture(name).unwrap();assert_eq!(score(&run,claim),want); }
+    }
+    #[test] fn contract(){g0_probe().unwrap();}
+}

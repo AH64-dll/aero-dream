@@ -1,0 +1,32 @@
+use super::*;
+fn metric(x:&Capture,y:&Capture,mask:&[u8],kind:u8)->R<(usize,f64)>{
+ req(x.pixels.len()==y.pixels.len()&&mask.len()==x.pixels.len(),"mask or capture size mismatch")?;let mut lut=[0.;256];for (i,l)in lut.iter_mut().enumerate(){let s=i as f64/255.;*l=if s<=0.04045{s/12.92}else{((s+0.055)/1.055).powf(2.4)};}
+ let mut total=0.;let mut count=0;for ((a,b),&m)in x.pixels.iter().zip(&y.pixels).zip(mask){if m==kind{for c in 0..3{total+=(lut[a[c] as usize]-lut[b[c] as usize]).abs();}count+=1;}}
+ Ok((count,if count==0{0.}else{total/(3*count) as f64}))
+}
+fn cal(p:&Path,id:&str,g:&mut OfflineRenderer,v:&SceneView,base:&Capture)->R<()>{
+ let mut rows=String::from("repeat,different_pixels\n");let mut max=0;for i in 0..30{let c=g.render_area(v,"broken-sky",false)?;c.require(&v.tag)?;let d=pixels(base,&c)?;if d>0{image(p,&format!("{id}-control-{i}"),&c)?;}max=max.max(d);rows+=&format!("{i},{d}\n");}
+ wr(p,&format!("{id}-cal.csv"),rows.as_bytes())?;req(max==0,"nonzero calibration: compute calibrated p99 before scoring")
+}
+fn pgm(p:&Path,k:&str,mask:&[u8],scale:u8)->R<()>{let mut raw=b"P5\n1920 1080\n255\n".to_vec();for x in mask{raw.push(x*scale);}wr(p,k,&raw)}
+pub fn sky(p:&Path,b:&Boot)->R<V>{
+ let mut a=area(b,"broken-sky")?;walk(&mut a,900,-900)?;let mut s=inputs(b)?;let mut v=scene(&a,&mut s)?;let mut g=gpu(b,1920,1080)?;
+ let o=g.prepare_overlay(2,0.,None)?;g.commit_overlay().ok_or("commit rejected")?;v.tag.generation=o.generation;v.tag.shader=o.shader_sha256;
+ let base=g.render_area(&v,"broken-sky",false)?;base.require(&v.tag)?;let depths=g.depth_metres(&base.tag)?;req(depths.len()==1920*1080,"unexpected depth extent")?;
+ let mut mask=Vec::with_capacity(depths.len());for(i,&d)in depths.iter().enumerate(){let (x,y)=(i%1920,i/1920);mask.push(if !(160..1760).contains(&x)||!(135..864).contains(&y){0}else if (0.04..2.45).contains(&d){1}else if d>7.5{2}else{0});}
+ pgm(p,"bs1-mask-before.pgm",&mask,100)?;image(p,"bs1-original",&base)?;cal(p,"bs1",&mut g,&v,&base)?;
+ let fog=g.prepare_overlay(3,0.015,None)?;g.commit_overlay().ok_or("fog commit")?;req(g.depth_metres(&base.tag).is_err()&&g.render_area(&v,"broken-sky",false).is_err(),"stale overlay passed")?;
+ v.tag.generation=fog.generation;v.tag.shader=fog.shader_sha256;let mist=g.render_area(&v,"broken-sky",false)?;mist.require(&v.tag)?;let (close,md)=metric(&base,&mist,&mask,1)?;let(far,fd)=metric(&base,&mist,&mask,2)?;image(p,"bs1-fog",&mist)?;
+ req(g.prepare_overlay(4,0.015,Some("invalid shader code")).is_err(),"broken stage accepted")?;req(pixels(&mist,&g.render_area(&v,"broken-sky",false)?)?==0,"broken shader replaced previous picture")?;
+ let o=g.prepare_overlay(4,0.,None)?;g.commit_overlay().ok_or("rollback")?;v.tag.generation=o.generation;v.tag.shader=o.shader_sha256;req(pixels(&base,&g.render_area(&v,"broken-sky",false)?)?==0,"fog rollback not identical")?;let threshold=3./255.;
+ Ok(obj(vec![("passes_numeric",V::Bool(close>100&&far>100&&md<=threshold&&fd>threshold)),("near_pixels",n(close)),("near_mean_abs_linear",f(md)?),("far_pixels",n(far)),("far_mean_abs_linear",f(fd)?),("threshold_linear",f(threshold)?),("cal_30_unchanged",V::Bool(true)),("wrong_generation_and_bad_shader",t("rejected")),("rollback_unequal",n(0)),("fog_before",f(0.)?),("fog_after",f(0.015)?),("camera_eye",xyz(v.camera.eye)?),("tick",n(v.tag.tick)),("depth_source",t("matched GPU buffer")),("driver",t(&g.driver))]))
+}
+pub fn chair(p:&Path,b:&Boot)->R<V>{
+ let mut a=area(b,"broken-sky")?;walk(&mut a,1300,-1600)?;let base=profile(b)?;let tuned=base.stage(&[("chair_roughness","0.65")]).map_err(|e|e.to_string())?;let mut g=gpu(b,1920,1080)?;let mut s=inputs(b)?;let mut rows=Vec::new();
+ for k in 0..5{let v=scene_options(&a,&base,false,&mut s)?;let mut absent=v.clone();absent.shapes.retain(|v|v.id!="reflecting-chair"&&!v.id.starts_with("finish.reflecting-chair."));let back=g.render_area(&absent,"broken-sky",false)?;
+ let c=g.render_area(&v,"broken-sky",false)?;let mask:Vec<_>=c.pixels.iter().zip(&back.pixels).map(|(x,y)|u8::from(x!=y)).collect();pgm(p,&format!("bs2-mask-{k}.pgm"),&mask,255)?;if k==0{cal(p,"bs2",&mut g,&v,&c)?;}
+ let w=scene_options(&a,&tuned,false,&mut s)?;req(v.camera.eye==w.camera.eye&&v.tag.content!=w.tag.content&&v.tag.tick==w.tag.tick,"invalid matched profile/camera")?;
+ let y=g.render_area(&w,"broken-sky",false)?;let (count,d)=metric(&c,&y,&mask,1)?;let (_,out)=metric(&c,&y,&mask,0)?;image(p,&format!("bs2-{k}-025"),&c)?;image(p,&format!("bs2-{k}-065"),&y)?;
+ rows.push(obj(vec![("tick",n(v.tag.tick)),("eye",xyz(v.camera.eye)?),("mask_pixels",n(count)),("changed",n(pixels(&c,&y)?)),("linear_delta",f(d)?),("outside",f(out)?),("over_threshold",V::Bool(d>3./255.))]));a.step(I{side:1,..I::default()})?;}
+ Ok(obj(vec![("paired",V::List(rows)),("threshold",f(3./255.)?),("calibration",t("30 unchanged renders at first anchor, see CSV; fixed state in each pair")),("roughness",V::List(vec![f(0.25)?,f(0.65)?])),("human_ghosting_and_pop",t("unassessed: blind observer not available")),("unmeasured",t("cross-engine speed/token advantage"))]))
+}

@@ -1,0 +1,15 @@
+#![dialect(Rust)]
+use simulation::{adventure::{parse_adventure_input,Adventure},apply_batch,RuleInput};use std::{time::Instant,hint::black_box};
+fn main(){let b=composition::Boot::open(true).unwrap();let frames=parse_adventure_input(b.text("fixtures/gameplay/adventure/scripted-normal.csv").unwrap()).unwrap();
+ let mut seed=Adventure::new(&b.campaign);for &i in &frames[..600]{seed.step(i).unwrap();}let mut end=seed.clone();for &i in &frames[600..840]{end.step(i).unwrap();}let expect=end.checkpoint().unwrap();
+ println!("pair,category,width,steps,elapsed_ns,logical_bytes_per_final_world");
+ for pair in 0..108{for width in if pair%2==0{[1,10]}else{[10,1]}{
+  let mut worlds=vec![seed.clone();width];let start=Instant::now();for &i in &frames[600..840]{for w in &mut worlds{black_box(w.step(black_box(i)).unwrap());}}let elapsed=start.elapsed().as_nanos();
+  for w in &worlds{assert_eq!(w.checkpoint().unwrap(),expect)}
+  if pair>=8{println!("{},adventure,{width},240,{elapsed},{}",pair-8,expect.len())}
+  let n=width*32;let rows:Vec<_>=(0..n).map(|k|RuleInput{mask:(k%32) as u32,tick:9,closing:10,hp:30,damage:2}).collect();
+  let mut out=vec![999;n];let start=Instant::now();for _ in 0..1000{apply_batch(2,black_box(&rows),black_box(&mut out)).unwrap()}let elapsed=start.elapsed().as_nanos();
+  for(idx,v)in out.into_iter().enumerate(){assert_eq!(v,if idx%32==31{27}else{30})}
+  if pair>=8{println!("{},rules,{n},1000,{elapsed},0",pair-8)}
+ }}
+}

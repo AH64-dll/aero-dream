@@ -1,0 +1,12 @@
+#![dialect(Rust)]
+// Existing embedded case from presentation/src/lib.rs, deliberately not in a player crate.
+pub fn stale_identical_pixels_fail() {
+    use presentation::*;
+    let previous=example_tag();
+    let cap=Capture{tag:previous.clone(),origin:CaptureOrigin::Offscreen,width:1,height:1,pixels:vec![[66,0,0,255]],renderer:"fixture".into(),depth_center:0.5};
+    assert!(cap.require(&previous).is_ok());
+    let mut later=previous;later.generation+=1;
+    assert!(cap.require(&later).is_err());
+    assert!(cap.crop(&cap.tag,u32::MAX,0,1,1).is_err());
+    assert!(g0_probe().is_ok());
+}

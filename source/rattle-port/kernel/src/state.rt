@@ -1,0 +1,104 @@
+#![dialect(Rust)]
+// Lobby authority only. Campaign has separate inputs, rules and checkpoints.
+use contracts::ErrorCode as E;
+use simulation::{World,View,Input,Event};use std::collections::{BTreeMap,BTreeSet};
+use wire::Value as J;
+pub const FIXED_HZ:u32=60;const MAX_PENDING:usize=4096;
+#[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
+pub enum Button{Forward,Back,Left,Right,TurnLeft,TurnRight,Interact,Attack,Dash,Interrupt,Focus}
+pub const BUTTONS:[Button;11]=[Button::Forward,Button::Back,Button::Left,Button::Right,Button::TurnLeft,Button::TurnRight,Button::Interact,Button::Attack,Button::Dash,Button::Interrupt,Button::Focus];
+impl Button{
+ pub fn name(self)->&'static str{use Button::*;match self{Forward=>"forward",Back=>"back",Left=>"left",Right=>"right",TurnLeft=>"turn-left",TurnRight=>"turn-right",Interact=>"interact",Attack=>"attack",Dash=>"dash",Interrupt=>"interrupt",Focus=>"focus"}}
+ pub fn parse(s:&str)->Result<Self,E>{for b in BUTTONS{if b.name()==s{return Ok(b)}} Err(E::InvalidValue)}
+}
+#[derive(Clone,Debug,PartialEq,Eq)] pub struct Edge{pub tick:u64,pub source:u16,pub seq:u64,pub btn:Button,pub down:bool}
+pub fn parse_actions(s:&str)->Result<Vec<Edge>,E>{
+ if s.len()>1000000{return Err(E::InvalidValue)}let mut result=Vec::new();
+ for row in s.lines(){let ln=row.trim();if ln.is_empty()||ln.starts_with('#'){continue}
+  let mut fields=ln.split_whitespace();let tick=fields.next().ok_or(E::InvalidValue)?.parse::<u64>().map_err(|_|E::InvalidValue)?;
+  let btn=Button::parse(fields.next().ok_or(E::InvalidValue)?)?;
+  let down=match fields.next(){Some("down")=>true,Some("up")=>false,_=>return Err(E::InvalidValue)};
+  if fields.next().is_some()||tick==0||result.len()>=MAX_PENDING{return Err(E::InvalidValue)}
+  result.push(Edge{tick,source:0,seq:result.len()as u64+1,btn,down});
+ }Ok(result)
+}
+#[derive(Clone,Debug)]pub struct TimedEvent{pub tick:u64,pub ordinal:u32,pub event:Event}
+#[derive(Clone,Debug)]pub struct Snapshot{pub state:View,pub hash:String,pub events:Vec<TimedEvent>}
+#[derive(Clone)]pub struct Runtime{pub world:World,profile:String,build:String,content:String,pending:BTreeMap<(u64,u16,u64),Edge>,held:BTreeSet<(u16,Button)>,unfocused:BTreeSet<u16>,sequences:BTreeMap<u16,u64>}
+pub fn number(n:u64)->J{J::Number(n.to_string())}fn text(s:&str)->J{J::Text(s.into())}
+fn keys(v:&J,n:usize)->Result<(),E>{if v.object().map_err(|_|E::InvalidSchema)?.len()==n{Ok(())}else{Err(E::InvalidSchema)}}
+fn key<'a>(v:&'a J,k:&str)->Result<&'a J,E>{v.required(k).map_err(|_|E::InvalidSchema)}
+fn n(v:&J)->Result<u64,E>{v.u64().map_err(|_|E::InvalidSchema)}
+fn s(v:&J)->Result<&str,E>{v.text().map_err(|_|E::InvalidSchema)}
+fn list(v:&J)->Result<&[J],E>{v.list().map_err(|_|E::InvalidSchema)}
+fn source(v:&J)->Result<u16,E>{u16::try_from(n(v)?).map_err(|_|E::InvalidSchema)}
+fn two(v:&J)->Result<(&J,&J),E>{let a=list(v)?;if a.len()!=2{return Err(E::InvalidSchema)}Ok((&a[0],&a[1]))}
+impl Edge{
+ fn value(&self)->J{J::Object(vec![("tick".into(),number(self.tick)),("source".into(),number(self.source as u64)),("seq".into(),number(self.seq)),("btn".into(),text(self.btn.name())),("down".into(),J::Bool(self.down))])}
+ fn from(v:&J)->Result<Self,E>{let alt=wire::positional_record(v,&["tick","source","seq","btn","down"]).map_err(|_|E::InvalidSchema)?;let v=alt.as_ref().unwrap_or(v);keys(v,5)?;Ok(Self{tick:n(key(v,"tick")?)?,source:source(key(v,"source")?)?,seq:n(key(v,"seq")?)?,btn:Button::parse(wire::unit_variant(key(v,"btn")?).map_err(|_|E::InvalidSchema)?).map_err(|_|E::InvalidSchema)?,down:key(v,"down")?.boolean().map_err(|_|E::InvalidSchema)?})}
+}
+struct Saved{schema:u32,profile:String,build:String,content:String,world:Vec<u8>,pending:Vec<Edge>,held:Vec<(u16,Button)>,unfocused:Vec<u16>,seq:Vec<(u16,u64)>}
+impl Saved{
+ fn value(&self)->J{J::Object(vec![("schema".into(),number(self.schema as u64)),("profile".into(),text(&self.profile)),("build".into(),text(&self.build)),("content".into(),text(&self.content)),
+ ("world".into(),J::List(self.world.iter().map(|b|number(*b as u64)).collect())),
+ ("pending".into(),J::List(self.pending.iter().map(|e|e.value()).collect())),
+ ("held".into(),J::List(self.held.iter().map(|(i,b)|J::List(vec![number(*i as u64),text(b.name())])).collect())),
+ ("unfocused".into(),J::List(self.unfocused.iter().map(|i|number(*i as u64)).collect())),
+ ("seq".into(),J::List(self.seq.iter().map(|(i,q)|J::List(vec![number(*i as u64),number(*q)])).collect()))])}
+ fn from(v:&J)->Result<Self,E>{
+  let alt=wire::positional_record(v,&["schema","profile","build","content","world","pending","held","unfocused","seq"]).map_err(|_|E::InvalidSchema)?;let v=alt.as_ref().unwrap_or(v);
+  keys(v,9)?;let mut a=Self{schema:u32::try_from(n(key(v,"schema")?)?).map_err(|_|E::InvalidSchema)?,profile:s(key(v,"profile")?)?.into(),build:s(key(v,"build")?)?.into(),content:s(key(v,"content")?)?.into(),world:vec![],pending:vec![],held:vec![],unfocused:vec![],seq:vec![]};
+  for v in list(key(v,"world")?)? {a.world.push(u8::try_from(n(v)?).map_err(|_|E::InvalidSchema)?);}
+  for e in list(key(v,"pending")?)?{a.pending.push(Edge::from(e)?)}
+  for e in list(key(v,"held")?)?{let(i,b)=two(e)?;a.held.push((source(i)?,Button::parse(wire::unit_variant(b).map_err(|_|E::InvalidSchema)?).map_err(|_|E::InvalidSchema)?))}
+  for i in list(key(v,"unfocused")?)?{a.unfocused.push(source(i)?)}
+  for e in list(key(v,"seq")?)?{let(i,q)=two(e)?;a.seq.push((source(i)?,n(q)?))}
+  Ok(a)
+ }
+}
+impl Runtime {
+ pub fn new(world:World,build:&str,content:&str)->Self{Self{world,build:build.into(),content:content.into(),profile:"lobby-local-60hz/v1".into(),pending:BTreeMap::new(),held:BTreeSet::new(),unfocused:BTreeSet::new(),sequences:BTreeMap::new()}}
+ pub fn schedule(&mut self,e:Edge)->Result<(),E>{
+  let now=self.world.view().tick;
+  if self.pending.len()>=MAX_PENDING||e.tick<=now||e.tick>now.saturating_add(600000)||e.seq==0{return Err(E::OutOfOrder)}
+  if self.sequences.get(&e.source).is_some_and(|v|e.seq<=*v)||self.pending.values().any(|p|p.source==e.source&&p.seq==e.seq){return Err(E::DuplicateRequest)}
+  for p in self.pending.values(){if p.source==e.source&&((p.tick<e.tick&&p.seq>e.seq)||(p.tick>e.tick&&p.seq<e.seq)){return Err(E::OutOfOrder)}}
+  self.pending.insert((e.tick,e.source,e.seq),e);Ok(())
+ }
+ fn saved(&self)->Result<Saved,E>{Ok(Saved{schema:1,profile:self.profile.clone(),build:self.build.clone(),content:self.content.clone(),world:self.world.checkpoint().map_err(|_|E::InvalidValue)?,pending:self.pending.values().cloned().collect(),held:self.held.iter().copied().collect(),unfocused:self.unfocused.iter().copied().collect(),seq:self.sequences.iter().map(|(k,v)|(*k,*v)).collect()})}
+ pub fn rebind_content(&mut self,hash:&str)->Result<(),E>{if hash.len()!=64||!hash.bytes().all(|b|b.is_ascii_hexdigit()){return Err(E::InvalidValue)}self.content=hash.into();Ok(())}
+ fn payload_hash(p:&J)->Result<String,E>{let b=wire::encode(p,usize::MAX).map_err(|_|E::InvalidValue)?;digest::sha256(&b).map_err(|_|E::NotAssessed)}
+ pub fn hash(&self)->Result<String,E>{Self::payload_hash(&self.saved()?.value())}
+ pub fn checkpoint(&self)->Result<Vec<u8>,E>{let p=self.saved()?.value();let h=Self::payload_hash(&p)?;wire::encode(&J::Object(vec![("sha256".into(),text(&h)),("payload".into(),p)]),usize::MAX).map_err(|_|E::InvalidValue)}
+ pub fn restore(&mut self,raw:&[u8])->Result<(),E>{
+  if raw.len()>2000000{return Err(E::InvalidValue)}let raw=wire::parse(raw,2000000).map_err(|_|E::InvalidSchema)?;
+  let v=wire::positional_record(&raw,&["sha256","payload"]).map_err(|_|E::InvalidSchema)?.unwrap_or(raw);keys(&v,2)?;
+  let sha=s(key(&v,"sha256")?)?;let p=Saved::from(key(&v,"payload")?)?;
+  if Self::payload_hash(&p.value())?!=sha{return Err(E::InvalidValue)}
+  if p.schema!=1||p.profile!=self.profile||p.build!=self.build||p.content!=self.content{return Err(E::IncompatibleVersion)}
+  let world=World::restore(&p.world).map_err(|_|E::InvalidValue)?;
+  let mut candidate=Self::new(world,&p.build,&p.content);
+  for (i,q) in p.seq {if candidate.sequences.insert(i,q).is_some(){return Err(E::InvalidValue)}}
+  for i in p.unfocused{if !candidate.unfocused.insert(i){return Err(E::InvalidValue)}}
+  for (i,b) in p.held{if b==Button::Focus||candidate.unfocused.contains(&i)||!candidate.held.insert((i,b)){return Err(E::InvalidValue)}}
+  for e in p.pending{candidate.schedule(e)?}
+  *self=candidate;Ok(())
+ }
+ pub fn tick(&mut self)->Result<Snapshot,E>{
+  let next=self.world.view().tick.checked_add(1).filter(|n|*n<u64::MAX-1).ok_or(E::InvalidValue)?;
+  // The SHA provider and World now return errors; don't consume an input on these new failure paths.
+  let mut w=self.clone();let mut pressed=BTreeSet::new();
+  let keys:Vec<_>=w.pending.range((next,0,0)..=(next,u16::MAX,u64::MAX)).map(|(k,_)|*k).collect();
+  for k in keys{let e=w.pending.remove(&k).ok_or(E::InvalidValue)?;
+   let q=w.sequences.entry(e.source).or_insert(0);*q=(*q).max(e.seq);
+   if e.btn==Button::Focus{if e.down{w.unfocused.remove(&e.source);}else{w.unfocused.insert(e.source);w.held.retain(|(i,_)|*i!=e.source);pressed.retain(|(i,_)|*i!=e.source);}continue}
+   if w.unfocused.contains(&e.source){continue}
+   let pair=(e.source,e.btn);if e.down{if w.held.insert(pair){pressed.insert(pair);}}else{w.held.remove(&pair);}
+  }
+  let h=|b|w.held.iter().any(|(_,btn)|*btn==b)as i8;
+  let p=|b|pressed.iter().any(|(_,btn)|*btn==b);
+  let input=Input{side:h(Button::Right)-h(Button::Left),forward:h(Button::Forward)-h(Button::Back),turn:p(Button::TurnRight)as i8-p(Button::TurnLeft)as i8,interact:p(Button::Interact),attack:p(Button::Attack),interrupt:p(Button::Interrupt),dash:p(Button::Dash),unfocused:false};
+  let mut events=Vec::new();for ev in w.world.step(input).map_err(|_|E::InvalidValue)?{events.push(TimedEvent{tick:next,ordinal:u32::try_from(events.len()).map_err(|_|E::InvalidValue)?,event:ev})}
+  let result=Snapshot{state:w.world.view(),hash:w.hash()?,events};*self=w;Ok(result)
+ }
+}

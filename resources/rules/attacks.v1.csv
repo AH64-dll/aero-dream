@@ -1,0 +1,4 @@
+clip,total,begin,end,chain,damage,hitstop
+ren.clip.a,18,5,8,12,1,1
+ren.clip.b,22,7,10,15,2,1
+ren.clip.c,28,9,12,none,3,2

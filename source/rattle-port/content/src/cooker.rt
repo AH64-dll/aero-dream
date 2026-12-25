@@ -1,0 +1,80 @@
+#![dialect(Rust)]
+use super::{Kind,Manifest,Record,Problem,problem,MAX_BYTES,MAX_RECORDS,k2::{CookPlan,Object,checked_digest}};
+use std::{collections::{BTreeMap,BTreeSet},fs,io::{Read,Write},path::{Path,PathBuf},sync::atomic::{AtomicU64,Ordering}};
+const MAGIC:&[u8]=b"AEROK2\x01\0";
+const MAX_OBJECT:usize=2097152;
+static NONCE:AtomicU64=AtomicU64::new(1);
+fn err(c:&'static str,p:&Path,d:&str)->Problem{let mut e=problem(c,0,"","cache",d);e.source=Some(p.to_string_lossy().to_string());e}
+fn bounded(p:&Path,cap:usize)->Result<Vec<u8>,Problem>{let mut b=Vec::new();fs::File::open(p).and_then(|f|f.take(cap as u64+1).read_to_end(&mut b)).map_err(|x|err("file-io",p,&x.to_string()))?;if b.len()>cap{return Err(err("too-large",p,"artifact exceeds reader budget"))}Ok(b)}
+fn scratch(parent:&Path,prefix:&str)->PathBuf{parent.join(format!(".aero-{}-{}-{}",prefix,std::process::id(),NONCE.fetch_add(1,Ordering::Relaxed)))}
+fn atomic(p:&Path,b:&[u8])->Result<(),Problem>{
+    let dir=p.parent().ok_or_else(||err("bad-path",p,"missing parent"))?;let part=scratch(dir,"part");let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&part).map_err(|x|err("file-io",&part,&x.to_string()))?;
+    let result=f.write_all(b).and_then(|_|f.sync_all());drop(f);
+    if let Err(x)=result.and_then(|_|fs::rename(&part,p)){let _=fs::remove_file(&part);return Err(err("file-io",p,&x.to_string()))}Ok(())
+}
+fn dirs(root:&Path)->Result<(),Problem>{for d in [root.to_path_buf(),root.join("objects"),root.join("indexes")]{fs::create_dir_all(&d).map_err(|x|err("file-io",&d,&x.to_string()))?;if fs::symlink_metadata(&d).map_err(|x|err("file-io",&d,&x.to_string()))?.file_type().is_symlink(){return Err(err("bad-path",&d,"use owned directories, not symlinks"))}}Ok(())}
+fn typed(m:&Manifest,r:&Record)->Result<Vec<u8>,Problem>{use Kind::*;let mut out=r.kind.name().as_bytes().to_vec();out.push(0);let mut floats=Vec::new();
+    match r.kind{
+        Prop|Collider=>{let b=m.box_geometry(&r.id)?;floats.extend_from_slice(&b.center);floats.extend_from_slice(&b.half);floats.extend_from_slice(&b.rotation_xyzw);}
+        Material=>{let s=m.surface(&r.id)?;out.extend_from_slice(&s.albedo_srgb);floats.extend_from_slice(&s.albedo_linear);floats.push(s.roughness);}
+        Transform=>{floats.extend_from_slice(&r.vector::<3>("position")?);floats.extend_from_slice(&r.vector::<4>("rotation")?);}
+        Effect=>floats.push(r.float("density")?),Camera=>floats.push(r.float("fov")?),
+        Clip=>out.extend_from_slice(&r.ticks("duration")?.to_le_bytes()),Attack=>{for key in ["start","end","chain"]{let n=if r.field(key)?=="none"{u32::MAX}else{r.ticks(key)?};out.extend_from_slice(&n.to_le_bytes())}}
+        Room=>out.extend_from_slice(r.field("camera")?.as_bytes()),Trigger=>out.extend_from_slice(r.field("action")?.as_bytes())
+    }for n in floats{out.extend_from_slice(&n.to_le_bytes())}Ok(out)
+}
+fn pack(o:&Object,typed:&[u8])->Result<Vec<u8>,Problem>{let mut out=MAGIC.to_vec();out.extend_from_slice(&(o.bytes.len() as u32).to_le_bytes());out.extend_from_slice(&o.bytes);out.extend_from_slice(&(typed.len() as u32).to_le_bytes());out.extend_from_slice(typed);let h=checked_digest(&out)?;out.extend_from_slice(h.as_bytes());Ok(out)}
+fn unpack<'a>(b:&'a [u8],key:&str)->Option<(&'a str,&'a [u8])>{
+    if b.len()<80||!b.starts_with(MAGIC){return None}let end=b.len()-64;if checked_digest(&b[..end]).ok()?.as_bytes()!=&b[end..]{return None}
+    let n=u32::from_le_bytes(b[8..12].try_into().ok()?) as usize;let pos=12usize.checked_add(n)?;let start=pos.checked_add(4)?;if start>end{return None}let m=u32::from_le_bytes(b[pos..start].try_into().ok()?) as usize;
+    if start.checked_add(m)?!=end||checked_digest(&b[12..pos]).ok()?!=key{return None}
+    let mut recipe=std::str::from_utf8(&b[12..pos]).ok()?.lines();if recipe.next()? !="aero-k2-object-v1"{return None}Some((recipe.next()?,&b[start..end]))
+}
+#[derive(Debug,Default)]pub struct CookSummary{pub digest:String,pub hits:usize,pub written:Vec<String>,pub repaired:Vec<String>,pub bytes_written:usize,pub bytes_read:usize}
+pub fn object_path(root:&Path,key:&str)->Result<PathBuf,Problem>{if !digest::is_hex(key){return Err(err("bad-digest",root,"expected lowercase SHA-256"))}Ok(root.join("objects").join(key))}
+pub fn cook(m:&Manifest,root:&Path,mut canceled:impl FnMut(usize)->bool)->Result<CookSummary,Problem>{
+    dirs(root)?;let plan=CookPlan::from_manifest(m)?;let mut stats=CookSummary{digest:plan.content_digest.clone(),..CookSummary::default()};let order=m.order()?;
+    for(n,id)in order.iter().enumerate(){if canceled(n){return Err(err("canceled",root,"no new index published"))}let o=plan.objects.get(id).ok_or_else(||err("invalid-index",root,"missing object"))?;let p=object_path(root,&o.digest)?;
+        let payload=typed(m,m.get(id).ok_or_else(||err("invalid-index",root,"missing record"))?)?;
+        if p.exists(){if let Ok(b)=bounded(&p,MAX_OBJECT){stats.bytes_read+=b.len();if let Some((_,cached))=unpack(&b,&o.digest){if cached==payload.as_slice(){stats.hits+=1;continue}}}stats.repaired.push(id.clone())}
+        let bin=pack(o,&payload)?;atomic(&p,&bin)?;stats.bytes_written+=bin.len();stats.written.push(id.clone());}
+    if canceled(order.len()){return Err(err("canceled",root,"no new index published"))}
+    let mut ix=String::from("aero-k2-manifest-v1\n");for(id,o)in &plan.objects{ix.push_str(id);ix.push('\t');ix.push_str(&o.digest);ix.push('\n')}
+    let p=root.join("indexes").join(&plan.content_digest);if !p.exists()||bounded(&p,MAX_BYTES).ok().as_deref()!=Some(ix.as_bytes()){atomic(&p,ix.as_bytes())?}Ok(stats)
+}
+#[derive(Debug,Default,Clone)]pub struct ReadStats{pub objects:usize,pub index_bytes:usize,pub object_bytes:usize}
+pub fn load(root:&Path,key:&str)->Result<Manifest,Problem>{Ok(load_with_stats(root,key)?.0)}
+pub fn load_with_stats(root:&Path,key:&str)->Result<(Manifest,ReadStats),Problem>{
+    if !digest::is_hex(key){return Err(err("bad-digest",root,"expected lowercase SHA-256"))}let p=root.join("indexes").join(key);let b=bounded(&p,MAX_BYTES)?;
+    if checked_digest(&b)?!=key{return Err(err("invalid-index",&p,"content index checksum mismatch"))}
+    let t=std::str::from_utf8(&b).map_err(|_|err("invalid-index",&p,"not UTF-8"))?;let mut lines=t.lines();if lines.next()!=Some("aero-k2-manifest-v1"){return Err(err("invalid-index",&p,"wrong index version"))}
+    let mut src=String::from("aero-content-v1\n");let mut payloads=BTreeMap::new();let mut stats=ReadStats{index_bytes:b.len(),..ReadStats::default()};
+    for line in lines{let (id,h)=line.split_once('\t').ok_or_else(||err("invalid-index",&p,"bad record"))?;if payloads.len()>=MAX_RECORDS||!super::id_ok(id){return Err(err("invalid-index",&p,"invalid count or ID"))}
+        let op=object_path(root,h)?;let bin=bounded(&op,MAX_OBJECT)?;stats.objects+=1;stats.object_bytes+=bin.len();let(row,ty)=unpack(&bin,h).ok_or_else(||err("invalid-artifact",&op,"content object checksum/shape mismatch"))?;
+        if row.split('\t').next()!=Some(id)||src.len()+row.len()+1>MAX_BYTES||payloads.insert(id.to_owned(),ty.to_vec()).is_some(){return Err(err("invalid-index",&p,"bad object identity, repeated ID or budget"))}
+        src.push_str(row);src.push('\n');
+    }let manifest=Manifest::parse(&src)?;let plan=CookPlan::from_manifest(&manifest)?;
+    if plan.content_digest!=key{return Err(err("invalid-index",&p,"dependency graph does not match"))}
+    for r in manifest.records(){if payloads.get(&r.id)!=Some(&typed(&manifest,r)?){
+        let o=plan.objects.get(&r.id).ok_or_else(||err("invalid-index",&p,"missing record"))?;let op=object_path(root,&o.digest)?;
+        let mut e=err("invalid-artifact",&op,"typed payload inconsistent with recipe; recook");e.id=r.id.clone();e.field="payload".into();return Err(e)}}
+    Ok((manifest,stats))
+}
+pub fn export(root:&Path,keys:&[String],dest:&Path)->Result<(),Problem>{
+    if keys.is_empty()||keys.len()>1000||dest.exists(){return Err(err("bad-export",dest,"require fresh destination, 1..1000 explicit index digests"))}
+    let part=scratch(dest.parent().unwrap_or(Path::new(".")),"export");fs::create_dir(&part).map_err(|e|err("file-io",&part,&e.to_string()))?;
+    let work=(||{dirs(&part)?;let mut seen=BTreeSet::new();let mut credits=String::from("index\tid\tlicense\tcredit\tsource_locator\n");
+        for key in keys {if !seen.insert(key){return Err(err("bad-export",dest,"duplicate index"))}let m=load(root,key)?;let p=CookPlan::from_manifest(&m)?;
+            for o in p.objects.values(){let to=object_path(&part,&o.digest)?;if !to.exists(){atomic(&to,&bounded(&object_path(root,&o.digest)?,MAX_OBJECT)?)?}}
+            let ix=bounded(&root.join("indexes").join(key),MAX_BYTES)?;atomic(&part.join("indexes").join(key),&ix)?;load(&part,key)?;
+            for r in m.records(){credits.push_str(&format!("{}\t{}\t{}\t{}\t{}\n",key,r.id,r.license,r.credit,r.source))}
+        }atomic(&part.join("CREDITS.tsv"),credits.as_bytes())?;atomic(&part.join("ENTRY"),keys[0].as_bytes())?;
+        fs::rename(&part,dest).map_err(|e|err("file-io",dest,&e.to_string()))?;Ok(())})();
+    if work.is_err(){let _=fs::remove_dir_all(&part);}work
+}
+// Dormant historical-case port, not called by cook/load/export.
+pub fn old_typed_recipe_is_not_a_usable_cache_hit(lobby:&str,owned_cache:&Path){
+    let m=Manifest::parse(lobby).unwrap();let first=cook(&m,owned_cache,|_|false).unwrap();let plan=CookPlan::from_manifest(&m).unwrap();let o=&plan.objects["lobby.fog"];let path=object_path(owned_cache,&o.digest).unwrap();
+    let mut old_payload=typed(&m,m.get("lobby.fog").unwrap()).unwrap();let pos=old_payload.len()-4;old_payload[pos..].copy_from_slice(&0f32.to_le_bytes());fs::write(path,pack(o,&old_payload).unwrap()).unwrap();
+    assert_eq!(load(owned_cache,&first.digest).unwrap_err().code,"invalid-artifact");let fixed=cook(&m,owned_cache,|_|false).unwrap();assert_eq!(fixed.repaired,["lobby.fog"]);assert_eq!(fixed.written,["lobby.fog"]);assert_eq!(fixed.hits,30);assert_eq!(fixed.digest,first.digest);assert_eq!(load(owned_cache,&fixed.digest).unwrap().encode(),m.encode())
+}

@@ -1,0 +1,7 @@
+use super::fixed::Row;
+unsafe extern "C"{fn aero_fixture_fixed_batch(rev:u32,rows:*const Row,out:*mut u32,n:usize)->i32;}
+pub fn run(rev:u32,rows:&[Row],out:&mut[u32])->bool{
+ if rows.len()!=out.len()||rows.is_empty()||rows.len()>512{return false}
+ // No pathname, symbol name or process argument is supplied by stdin. Only a fixed packaged diagnostic.
+ unsafe{aero_fixture_fixed_batch(rev,rows.as_ptr(),out.as_mut_ptr(),rows.len())==0}
+}

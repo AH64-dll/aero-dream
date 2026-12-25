@@ -1,0 +1,330 @@
+{
+  "3": {
+    "pure_oak_changed_above5_px": 51975,
+    "pure_oak_changed_above_y330_any_code": 0,
+    "complete_overlay_changed_above_y330_any_code": 0,
+    "shaded_ground": [
+      {
+        "luma": 169.66,
+        "rgb": [
+          183,
+          169,
+          139
+        ]
+      },
+      {
+        "luma": 155.18,
+        "rgb": [
+          154,
+          160,
+          107
+        ]
+      },
+      {
+        "luma": 68.44,
+        "rgb": [
+          59,
+          73,
+          51
+        ]
+      }
+    ],
+    "near_opening": [
+      {
+        "luma": 71.23,
+        "rgb": [
+          37,
+          84,
+          44
+        ]
+      },
+      {
+        "luma": 71.42,
+        "rgb": [
+          36,
+          84,
+          44
+        ]
+      },
+      {
+        "luma": 71.42,
+        "rgb": [
+          36,
+          84,
+          44
+        ]
+      }
+    ],
+    "understory": [
+      {
+        "luma": 149.8,
+        "rgb": [
+          113,
+          171,
+          61
+        ]
+      },
+      {
+        "luma": 150.3,
+        "rgb": [
+          113,
+          171,
+          61
+        ]
+      },
+      {
+        "luma": 44.88,
+        "rgb": [
+          22,
+          55,
+          11
+        ]
+      }
+    ],
+    "distant_town": [
+      {
+        "luma": 130.03,
+        "rgb": [
+          70,
+          147,
+          182
+        ]
+      },
+      {
+        "luma": 130.03,
+        "rgb": [
+          70,
+          147,
+          182
+        ]
+      },
+      {
+        "luma": 130.03,
+        "rgb": [
+          70,
+          147,
+          182
+        ]
+      }
+    ]
+  },
+  "31": {
+    "pure_oak_changed_above5_px": 51989,
+    "pure_oak_changed_above_y330_any_code": 0,
+    "complete_overlay_changed_above_y330_any_code": 0,
+    "shaded_ground": [
+      {
+        "luma": 169.7,
+        "rgb": [
+          183,
+          169,
+          139
+        ]
+      },
+      {
+        "luma": 155.11,
+        "rgb": [
+          154,
+          160,
+          107
+        ]
+      },
+      {
+        "luma": 68.44,
+        "rgb": [
+          59,
+          73,
+          51
+        ]
+      }
+    ],
+    "near_opening": [
+      {
+        "luma": 71.09,
+        "rgb": [
+          36,
+          84,
+          44
+        ]
+      },
+      {
+        "luma": 71.09,
+        "rgb": [
+          35,
+          84,
+          44
+        ]
+      },
+      {
+        "luma": 71.09,
+        "rgb": [
+          35,
+          84,
+          44
+        ]
+      }
+    ],
+    "understory": [
+      {
+        "luma": 149.94,
+        "rgb": [
+          113,
+          171,
+          61
+        ]
+      },
+      {
+        "luma": 150.59,
+        "rgb": [
+          113,
+          171,
+          61
+        ]
+      },
+      {
+        "luma": 45.31,
+        "rgb": [
+          22,
+          55,
+          12
+        ]
+      }
+    ],
+    "distant_town": [
+      {
+        "luma": 129.99,
+        "rgb": [
+          70,
+          147,
+          182
+        ]
+      },
+      {
+        "luma": 129.99,
+        "rgb": [
+          70,
+          147,
+          182
+        ]
+      },
+      {
+        "luma": 129.99,
+        "rgb": [
+          70,
+          147,
+          182
+        ]
+      }
+    ],
+    "all_overlay_removed_equals_canonical": true
+  },
+  "53": {
+    "pure_oak_changed_above5_px": 52069,
+    "pure_oak_changed_above_y330_any_code": 0,
+    "complete_overlay_changed_above_y330_any_code": 0,
+    "shaded_ground": [
+      {
+        "luma": 169.7,
+        "rgb": [
+          183,
+          169,
+          139
+        ]
+      },
+      {
+        "luma": 155.18,
+        "rgb": [
+          154,
+          160,
+          107
+        ]
+      },
+      {
+        "luma": 68.44,
+        "rgb": [
+          59,
+          73,
+          51
+        ]
+      }
+    ],
+    "near_opening": [
+      {
+        "luma": 70.1,
+        "rgb": [
+          35,
+          84,
+          44
+        ]
+      },
+      {
+        "luma": 70.1,
+        "rgb": [
+          35,
+          84,
+          44
+        ]
+      },
+      {
+        "luma": 70.1,
+        "rgb": [
+          35,
+          84,
+          44
+        ]
+      }
+    ],
+    "understory": [
+      {
+        "luma": 150.01,
+        "rgb": [
+          113,
+          171,
+          61
+        ]
+      },
+      {
+        "luma": 150.36,
+        "rgb": [
+          113,
+          171,
+          61
+        ]
+      },
+      {
+        "luma": 44.59,
+        "rgb": [
+          22,
+          55,
+          11
+        ]
+      }
+    ],
+    "distant_town": [
+      {
+        "luma": 130.03,
+        "rgb": [
+          70,
+          147,
+          182
+        ]
+      },
+      {
+        "luma": 130.03,
+        "rgb": [
+          70,
+          147,
+          182
+        ]
+      },
+      {
+        "luma": 130.03,
+        "rgb": [
+          70,
+          147,
+          182
+        ]
+      }
+    ]
+  }
+}

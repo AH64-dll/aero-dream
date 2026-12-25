@@ -1,0 +1,23 @@
+--- a/source/explorer/make_walks.py
++++ b/source/explorer/make_walks.py
+@@ -40,15 +40,17 @@
+   name,t=o['id'],o.get('instance');m=templates.get(t,{}).get('mesh','')
+   if k==1 and (name.startswith('west-bank-')or name.startswith('walk-')):
+    vs=[xform(o,(x,1,z)) for x,z in [(-1,-1),(-1,1),(1,1),(1,-1)]];c.tri(*vs[:3]);c.tri(vs[0],vs[2],vs[3]);centres.append(o['position']);continue
+-  if t in allow:
++  # A material split can move the earth triangles out of the grass mesh while
++  # retaining the exact same geometry. Both are true collision surfaces.
++  if t in allow or (k==5 and m=='custom:earthen-walk-surface'):
+    ps,ix=loadmesh(meshes[m.removeprefix('custom:')]);vs=[xform(o,p)for p in ps];centres.append(o['position'])
+    for i in range(0,len(ix),3):c.tri(*(vs[h]for h in ix[i:i+3]))
+   # Opt-in static collision; use conservative bounds only where they cover a physically solid footprint.
+-  blocker=(k==1 and (name=='fridge-shell' or name.startswith(('bamboo-pot','seat-','pillar-')))) or (k==3 and (name.startswith('bamboo-pot')or t=='geo-tube-pearl-matte')) or (k==4 and t in ('geo-streamline-pavilion','geo-resting-capsule')) or(k==5 and t in ('geo-cast-overlook-seat','geo-coastal-branches'))
++  blocker=(k==1 and (name=='fridge-shell' or name.startswith(('bamboo-pot','seat-','pillar-')))) or (k==3 and (name.startswith('bamboo-pot')or t=='geo-tube-pearl-matte')) or (k==4 and t in ('geo-streamline-pavilion','geo-resting-capsule')) or(k==5 and t in ('geo-cast-overlook-seat','geo-coastal-branches','trail-oak-tree'))
+   if blocker:
+    if m.startswith('custom:'):
+     vs=[xform(o,p)for p in loadmesh(meshes[m[7:]])[0]]
+-    if t=='geo-coastal-branches':
++    if t in ('geo-coastal-branches','trail-oak-tree'):
+      h=min(p[1]for p in vs);vs=[p for p in vs if p[1]<h+.60]
+    else:
+     fac=.40 if name.startswith('pillar-')else 1

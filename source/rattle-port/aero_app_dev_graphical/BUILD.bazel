@@ -1,0 +1,2 @@
+load("@rattle//bazel:rules.bzl","rattle_binary")
+rattle_binary(name="aero_app_dev_graphical",deps=["@rattle//library/std","//aero_app_graphical:graphical_mode","//author_edits"],cc_deps=["//:crypto","//:gl","//:egl","//:sdl2"],proved=False,visibility=["//visibility:public"])

@@ -1,0 +1,2 @@
+#![dialect(Rust)]
+pub mod descriptors;pub use descriptors::*;

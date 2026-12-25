@@ -1,0 +1,144 @@
+#![dialect(Rust)]
+// Desktop Linux GL 3.3 (libOpenGL, GLVND current-thread dispatch). OpenGL integers
+// are 32 bits, GLboolean is one byte, not a C/Rattle bool. Source ABI reference:
+// pinned vendor/glow/src/gl46.rs and corresponding EGL/SDL procedure availability.
+// This unit cannot own a context. Caller binds its context before every batch,
+// including partial cleanup. Raw pointers are transient unless a VBO is bound (offset).
+use std::ffi::{c_void,c_char,CString,RefCStr};
+use std::ptr::{null,null_mut};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+pub type H=u32;
+unsafe extern "C" {
+    pub fn glGenerateMipmap(target:H);
+    pub fn glGetError()->u32;
+    pub fn glGetString(p:u32)->*const u8;
+    pub fn glViewport(x:i32,y:i32,w:i32,h:i32);
+    pub fn glClearColor(r:f32,g:f32,b:f32,a:f32);
+    pub fn glClearDepth(d:f64);
+    pub fn glClear(mask:u32);
+    pub fn glDepthMask(x:u8);
+    pub fn glColorMask(r:u8,g:u8,b:u8,a:u8);
+    pub fn glDepthFunc(comparison:u32);
+    pub fn glEnable(cap:u32);pub fn glDisable(cap:u32);
+    pub fn glFinish();
+    pub fn glCreateShader(stage:u32)->H;
+    pub fn glShaderSource(s:H,count:i32,strings:*const *const c_char,lengths:*const i32);
+    pub fn glCompileShader(s:H);
+    pub fn glGetShaderiv(s:H,p:u32,v:*mut i32);
+    pub fn glGetShaderInfoLog(s:H,capacity:i32,used:*mut i32,out:*mut c_char);
+    pub fn glDeleteShader(s:H);
+    pub fn glCreateProgram()->H;
+    pub fn glAttachShader(p:H,s:H);
+    pub fn glLinkProgram(p:H);
+    pub fn glGetProgramiv(p:H,k:u32,v:*mut i32);
+    pub fn glGetProgramInfoLog(p:H,capacity:i32,used:*mut i32,out:*mut c_char);
+    pub fn glUseProgram(p:H);pub fn glDeleteProgram(p:H);
+    pub fn glGetUniformLocation(p:H,name:*const c_char)->i32;
+    pub fn glUniform1i(loc:i32,v:i32);pub fn glUniform1f(loc:i32,v:f32);
+    pub fn glUniform3f(loc:i32,x:f32,y:f32,z:f32);
+    pub fn glUniformMatrix4fv(loc:i32,count:i32,transpose:u8,v:*const f32);
+    pub fn glGenVertexArrays(n:i32,out:*mut H);pub fn glBindVertexArray(v:H);
+    pub fn glDeleteVertexArrays(n:i32,v:*const H);
+    pub fn glGetUniformBlockIndex(program:H,name:*const std::os::raw::c_char)->H;
+    pub fn glUniformBlockBinding(program:H,block:H,binding:H);pub fn glBindBufferBase(target:H,index:H,buffer:H);
+    pub fn glGenBuffers(n:i32,out:*mut H);pub fn glBindBuffer(target:u32,b:H);
+    pub fn glBufferData(target:u32,n:isize,data:*const c_void,usage:u32);
+    pub fn glDeleteBuffers(n:i32,b:*const H);
+    pub fn glEnableVertexAttribArray(loc:u32);
+    pub fn glVertexAttribPointer(loc:u32,components:i32,ty:u32,normalize:u8,stride:i32,start:*const c_void);
+    pub fn glDrawArrays(mode:u32,start:i32,count:i32);
+    pub fn glDrawElements(mode:u32,count:i32,ty:u32,offset:*const c_void);
+    pub fn glGenTextures(n:i32,out:*mut H);pub fn glActiveTexture(unit:u32);
+    pub fn glBindTexture(target:u32,tex:H);pub fn glTexParameteri(target:u32,k:u32,v:i32);
+    pub fn glTexImage2D(target:u32,level:i32,internal:i32,w:i32,h:i32,border:i32,fmt:u32,ty:u32,p:*const c_void);
+    pub fn glCopyTexImage2D(target:u32,level:i32,internal:u32,x:i32,y:i32,w:i32,h:i32,border:i32);
+    pub fn glDeleteTextures(n:i32,t:*const H);
+    pub fn glReadPixels(x:i32,y:i32,w:i32,h:i32,fmt:u32,ty:u32,dst:*mut c_void);
+    pub fn glBlendEquation(eq:u32);pub fn glBlendColor(r:f32,g:f32,b:f32,a:f32);
+    pub fn glBlendFunc(a:u32,b:u32);
+    pub fn glGenQueries(n:i32,out:*mut H);pub fn glQueryCounter(q:H,target:u32);
+    pub fn glGetQueryObjectui64v(q:H,p:u32,out:*mut u64);pub fn glDeleteQueries(n:i32,q:*const H);
+}
+pub const VERT:u32=0x8B31;pub const FRAG:u32=0x8B30;
+pub const TEX:u32=0x0de1;pub const TEX0:u32=0x84c0;pub const NEAREST:i32=0x2600;
+pub const DEPTH:u32=0x0b71;pub const SCISSOR:u32=0x0c11;pub const BLEND:u32=0x0be2;pub const CULL:u32=0x0b44;
+pub const LESS:u32=0x0201;pub const ALWAYS:u32=0x0207;pub const TRI:u32=4;
+pub const RGBA:u32=0x1908;pub const RGBA8:u32=0x8058;pub const BYTE:u32=0x1401;
+pub const FLOAT:u32=0x1406;pub const DEPTH_FMT:u32=0x1902;
+pub fn require_symbols(resolve:fn(&str)->*const c_void)->Result<bool,String>{
+    for name in ["GetError","GetString","Viewport","ClearColor","ClearDepth","Clear","DepthMask","ColorMask","DepthFunc",
+        "Enable","Disable","Finish","CreateShader","ShaderSource","CompileShader","GetShaderiv","GetShaderInfoLog",
+        "DeleteShader","CreateProgram","AttachShader","LinkProgram","GetProgramiv","GetProgramInfoLog","UseProgram","DeleteProgram",
+        "GetUniformLocation","Uniform1i","Uniform1f","Uniform3f","UniformMatrix4fv","GenVertexArrays","BindVertexArray",
+        "DeleteVertexArrays","GenBuffers","BindBuffer","BufferData","DeleteBuffers","EnableVertexAttribArray",
+        "VertexAttribPointer","DrawArrays","DrawElements","GenTextures","ActiveTexture","BindTexture","TexParameteri",
+        "TexImage2D","GenerateMipmap","CopyTexImage2D","DeleteTextures","ReadPixels","BlendEquation","BlendColor","BlendFunc"] {
+        let symbol=format!("gl{name}");
+        if resolve(&symbol).is_null(){return Err(format!("unavailable OpenGL procedure {symbol}"))}
+    }
+    Ok(["glGenQueries","glQueryCounter","glGetQueryObjectui64v","glDeleteQueries"].iter().all(|s|!resolve(s).is_null()))
+}
+pub fn driver()->Result<String,String>{
+    let mut words=Vec::new();for token in [0x1f00,0x1f01,0x1f02]{
+        let p=unsafe{glGetString(token)};if p.is_null(){return Err("OpenGL driver strings unavailable".into())}
+        words.push(unsafe{RefCStr::from_ptr(p.cast())}.to_string_lossy().into_owned());
+    }Ok(words.join(" / "))
+}
+fn log(handle:H,program:bool)->String{
+    unsafe{
+        let mut n=0;if program{glGetProgramiv(handle,0x8b84,&mut n)}else{glGetShaderiv(handle,0x8b84,&mut n)}
+        if n<=0{return String::new()}let cap=n.min(1024*1024);let mut buf=vec![0u8;cap as usize];let mut used=0;
+        if program{glGetProgramInfoLog(handle,cap,&mut used,buf.as_mut_ptr().cast())}
+        else{glGetShaderInfoLog(handle,cap,&mut used,buf.as_mut_ptr().cast())}
+        buf.truncate(used.clamp(0,cap) as usize);String::from_utf8_lossy(&buf).into_owned()
+    }
+}
+pub fn shader(kind:u32,text:&str)->Result<H,String>{
+    if text.len()>i32::MAX as usize{return Err("shader source too long".into())}
+    unsafe{
+        let s=glCreateShader(kind);if s==0{return Err("shader allocation failed".into())}
+        let a=text.as_ptr().cast::<c_char>();let n=text.len() as i32;
+        glShaderSource(s,1,&a,&n);glCompileShader(s);let mut good=0;glGetShaderiv(s,0x8b81,&mut good);
+        if good==0{let msg=log(s,false);glDeleteShader(s);Err(msg)}else{Ok(s)}
+    }
+}
+// Optional entry point, resolved per bound context; do not make it an initialization requirement.
+pub type DrawInstances=unsafe extern "C" fn(u32,i32,u32,*const c_void,i32);
+pub fn optional_instancing(resolve:fn(&str)->*const c_void)->Option<DrawInstances>{
+    let p=resolve("glDrawElementsInstanced");
+    if p.is_null(){None}else{Some(unsafe{std::mem::transmute::<*const c_void,DrawInstances>(p)})}
+}
+// A program is never relinked in place. Replacing a linked owner therefore also
+// replaces every stored location, including optimized-out (-1) results.
+pub struct Program(pub H,RefCell<BTreeMap<String,i32>>);
+impl Program {
+    pub fn link(v:&str,f:&str,compile_name:&str,link_name:&str)->Result<Self,String>{
+        unsafe{
+            let p=glCreateProgram();if p==0{return Err("program allocation failed".into())}let owner=Program(p,RefCell::new(BTreeMap::new()));
+            for (kind,text) in [(VERT,v),(FRAG,f)]{let s=shader(kind,text).map_err(|e|format!("{compile_name}{}",e.trim()))?;
+                glAttachShader(p,s);glDeleteShader(s);}
+            glLinkProgram(p);let mut linked=0;glGetProgramiv(p,0x8b82,&mut linked);
+            if linked==0{return Err(format!("{link_name}{}",log(p,true)))}Ok(owner)
+        }
+    }
+    pub fn loc(&self,name:&str)->i32 {
+        if let Some(&v)=self.1.borrow().get(name){return v;}
+        let v=match CString::new(name){Ok(n)=>unsafe{glGetUniformLocation(self.0,n.as_c_str().as_ptr())},Err(_)=>-1};
+        self.1.borrow_mut().insert(name.to_owned(),v);v
+    }
+    pub fn v3(&self,n:&str,v:[f32;3]) {unsafe{glUniform3f(self.loc(n),v[0],v[1],v[2])}}
+    pub fn scalar(&self,n:&str,x:f32){unsafe{glUniform1f(self.loc(n),x)}}
+    pub fn integer(&self,n:&str,x:i32){unsafe{glUniform1i(self.loc(n),x)}}
+    pub fn matrix(&self,n:&str,m:&[f32;16]){unsafe{glUniformMatrix4fv(self.loc(n),1,0,m.as_ptr())}}
+}
+impl Drop for Program{fn drop(&mut self){unsafe{glDeleteProgram(self.0)}}}
+pub struct Vao(pub H);pub struct Texture(pub H);pub struct Buffer(pub H);
+impl Vao{pub fn new()->Result<Self,String>{let mut id=0;unsafe{glGenVertexArrays(1,&mut id)}if id==0{Err("vertex array allocation failed".into())}else{Ok(Self(id))}}}
+impl Texture{pub fn new()->Result<Self,String>{let mut id=0;unsafe{glGenTextures(1,&mut id)}if id==0{Err("texture allocation failed".into())}else{Ok(Self(id))}}}
+impl Buffer{pub fn new()->Result<Self,String>{let mut id=0;unsafe{glGenBuffers(1,&mut id)}if id==0{Err("buffer allocation failed".into())}else{Ok(Self(id))}}}
+impl Drop for Vao{fn drop(&mut self){unsafe{glDeleteVertexArrays(1,&self.0)}}}
+impl Drop for Texture{fn drop(&mut self){unsafe{glDeleteTextures(1,&self.0)}}}
+impl Drop for Buffer{fn drop(&mut self){unsafe{glDeleteBuffers(1,&self.0)}}}
+pub fn full_view(w:u32,h:u32){unsafe{glViewport(0,0,w as i32,h as i32);glDisable(SCISSOR);glDisable(CULL);glDisable(BLEND);glColorMask(1,1,1,1);}}
+pub fn nearest(){unsafe{glTexParameteri(TEX,0x2801,NEAREST);glTexParameteri(TEX,0x2800,NEAREST);}}

@@ -1,0 +1,7 @@
+{
+  "ceramic_min_y_m": 0.10103826746421704,
+  "support_top_y_m": 0.1008894,
+  "clearance_m": 0.00014886746421703678,
+  "all_footprint_inside_mat": true,
+  "assumed_mat_horizontal": true
+}

@@ -1,0 +1,55 @@
+#![dialect(Rust)]
+use std::fs::{self,File,OpenOptions};use std::io::{self,ErrorKind,Read,Seek,SeekFrom,Write};
+use std::path::{Path,PathBuf};use std::sync::atomic::{AtomicU64,Ordering};
+pub struct Published{pub cleanup_warning:Option<String>,pub directory_sync_warning:Option<String>}
+impl Published {pub fn report(&self){
+ if let Some(msg)=&self.cleanup_warning{eprintln!("Temporary save cleanup failed: {msg}");}
+ if let Some(msg)=&self.directory_sync_warning{eprintln!("Save created, but directory sync failed: {msg}");}
+}}
+fn parent(p:&Path)->&Path{p.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."))}
+pub fn preflight_output(p:&Path)->Result<PathBuf,String>{
+ let name=p.file_name().ok_or("output needs a file name")?;let dir=fs::canonicalize(parent(p)).map_err(|e|format!("output directory {}: {e}",parent(p).display()))?;
+ if !fs::metadata(&dir).map(|m|m.is_dir()).unwrap_or(false){return Err(format!("output parent {} is not a directory",dir.display()))}
+ let out=dir.join(name);match fs::symlink_metadata(&out){Ok(_)=>Err(format!("output {} already exists; choose a fresh path",p.display())),Err(e) if e.kind()==ErrorKind::NotFound=>Ok(out),Err(e)=>Err(format!("output {}: {e}",p.display()))}
+}
+pub fn preflight_distinct(paths:&[PathBuf])->Result<(),String>{
+ let mut seen=std::collections::BTreeSet::new();for p in paths{if !seen.insert(preflight_output(p.as_path())?){return Err("output paths must be distinct; choose a separate file for each result".into())}}Ok(())
+}
+fn admitted(m:fs::Metadata,cap:u64)->Result<(),String>{
+ if !m.is_file(){Err("input must be a regular file".into())}else if m.len()>cap{Err("input too large".into())}else{Ok(())}
+}
+pub fn read_capped(p:&Path,max:u64)->Result<Vec<u8>,String>{
+ admitted(fs::metadata(p).map_err(|e|e.to_string())?,max)?;
+ let mut f=File::open(p).map_err(|e|e.to_string())?;admitted(f.metadata().map_err(|e|e.to_string())?,max)?;
+ let mut bytes=Vec::new();let mut block=[0u8;8192];
+ loop{
+  let budget=max-(bytes.len()as u64);let count=budget.saturating_add(1).min(block.len()as u64)as usize;
+  let n=match f.read(&mut block[..count]){Ok(n)=>n,Err(e)if e.kind()==ErrorKind::Interrupted=>continue,Err(e)=>return Err(e.to_string())};
+  if n==0 {return Ok(bytes)}if n as u64>budget{return Err("input too large".into())}bytes.extend_from_slice(&block[..n]);
+ }
+}
+static NONCE:AtomicU64=AtomicU64::new(0);
+pub fn write_save_new(p:&Path,data:&[u8],session:&str)->Result<Published,String>{publish(p,data,session,|_,_|{})}
+pub fn publish(p:&Path,data:&[u8],session:&str,mut stage:impl FnMut(&str,&Path))->Result<Published,String>{
+ let _=p.file_name().ok_or("save needs a file name")?;
+ if session.is_empty()||session.bytes().any(|b|b==b'/'||b==0){return Err("invalid scratch session".into())}
+ let dir=parent(p);let tmp=dir.join(format!(".aero-save-{}-{}",session,NONCE.fetch_add(1,Ordering::Relaxed)));
+ let mut f=OpenOptions::new().create_new(true).write(true).read(true).open(&tmp).map_err(|e|e.to_string())?;
+ stage("created",tmp.as_path());
+ let result=(||->Result<(),String>{
+  let mid=data.len()/2;f.write_all(&data[..mid]).map_err(|e|e.to_string())?;stage("partial",tmp.as_path());
+  f.write_all(&data[mid..]).map_err(|e|e.to_string())?;stage("written",tmp.as_path());
+  f.sync_all().map_err(|e|e.to_string())?;stage("synced",tmp.as_path());
+  f.seek(SeekFrom::Start(0)).map_err(|e|e.to_string())?;
+  let mut block=[0u8;8192];let mut pos=0;
+  loop{let n=match f.read(&mut block){Ok(n)=>n,Err(e) if e.kind()==ErrorKind::Interrupted=>continue,Err(e)=>return Err(e.to_string())};
+   if n==0{break}if n>data.len()-pos||block[..n]!=data[pos..pos+n]{return Err("save readback mismatch".into())}pos+=n;}
+  if pos!=data.len(){return Err("save readback mismatch".into())}stage("verified",tmp.as_path());
+  fs::hard_link(&tmp,p).map_err(|e|e.to_string())?;stage("published",tmp.as_path());Ok(())
+ })();
+ drop(f);
+ let cleanup_warning=fs::remove_file(&tmp).err().map(|e|e.to_string());
+ if let Err(e)=result{if let Some(w)=cleanup_warning{eprintln!("Temporary save cleanup failed: {w}")}return Err(e)}
+ stage("cleaned",p);let directory_sync_warning=File::open(dir).and_then(|fd|fd.sync_all()).err().map(|e|e.to_string());
+ stage("complete",p);Ok(Published{cleanup_warning,directory_sync_warning})
+}

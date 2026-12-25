@@ -1,0 +1,23 @@
+{
+  "01.json": {
+    "objects": 661,
+    "meshes": 42,
+    "skin": 4,
+    "surface_maps": 3,
+    "allIDsRigidAndSkinnedEqual": true
+  },
+  "03.json": {
+    "objects": 290,
+    "meshes": 22,
+    "skin": 2,
+    "surface_maps": 0,
+    "allIDsRigidAndSkinnedEqual": true
+  },
+  "04.json": {
+    "objects": 259,
+    "meshes": 39,
+    "skin": 3,
+    "surface_maps": 2,
+    "allIDsRigidAndSkinnedEqual": true
+  }
+}

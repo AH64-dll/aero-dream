@@ -1,0 +1,4 @@
+load("@rattle//bazel:rules.bzl","rattle_binary")
+load("@rules_cc//cc:cc_library.bzl","cc_library")
+cc_library(name="gate_posix",srcs=["src/gate.c"],visibility=["//visibility:private"])
+rattle_binary(name="xtask",srcs=["src/main.rt"],deps=["@rattle//library/std","//composition","//kernel","//content","//presentation","//simulation","//dev","//verification"],cc_deps=[":gate_posix","//:crypto"],proved=False,tags=["manual"],visibility=["//visibility:private"])

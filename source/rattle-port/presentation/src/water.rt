@@ -1,0 +1,15 @@
+#![dialect(Rust)]
+pub const SIDE:usize=96;
+pub const CELLS:usize=SIDE*SIDE;
+pub const MAX_HEIGHT:f32=0.16;
+pub const MAX_TICK:u32=480;
+#[derive(Clone,Copy,Debug)]
+pub struct Stats{pub tick:u32,pub entries:u32,pub wake_steps:u32,pub active:u32,pub peak:f32,pub rms:f32,pub edge_rms:f32,pub center:[f32;2]}
+pub struct Field{pub bounds:[f32;4],pub height:Vec<f32>,pub stats:Stats}
+impl Field {
+ pub fn validate(&self)->Result<(),String>{
+   if self.height.len()!=CELLS||!self.bounds.iter().all(|n|n.is_finite())||self.bounds[0]>=self.bounds[2]||self.bounds[1]>=self.bounds[3]||!self.height.iter().all(|v|v.abs()<=MAX_HEIGHT){
+      return Err("invalid shallow-water upload".into())
+   }Ok(())
+ }
+}

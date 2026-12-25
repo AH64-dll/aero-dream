@@ -1,0 +1,58 @@
+#![dialect(Rust)]
+// Three-stage lobby moves and a separate numerical K3 corpus, not the campaign.
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub struct RuleInput { pub mask:u32, pub tick:u32, pub closing:u32, pub hp:u32, pub damage:u32 }
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub enum RuleError {Revision,Length,Mask,Damage,Table}
+pub fn apply_batch(revision:u32,input:&[RuleInput],out:&mut [u32])->Result<(),RuleError>{
+    if revision!=1 && revision!=2 {return Err(RuleError::Revision)}
+    if input.len()!=out.len() || input.len()>65536 {return Err(RuleError::Length)}
+    for row in input {
+        if row.mask>31{return Err(RuleError::Mask)}
+        if row.damage==0 || row.damage>2{return Err(RuleError::Damage)}
+    }
+    for (slot,row) in out.iter_mut().zip(input.iter()) {
+        *slot=crate::contact_value::damage_after_contact(revision,row.mask,row.tick,row.closing,row.hp,row.damage);
+    }
+    Ok(())
+}
+#[derive(Clone,Debug,PartialEq,Eq,Hash)]
+pub struct Attack {pub clip:String,pub total:u16,pub begin:u16,pub end:u16,pub chain:Option<u16>,pub damage:u8,pub hitstop:u8}
+#[derive(Clone,Debug,PartialEq,Eq,Hash)]
+pub struct Rules {pub revision:u32,pub attacks:[Attack;3]}
+impl Attack{
+    fn parse_row(row:&str,stage:usize)->Result<Self,RuleError>{
+        let t=RuleError::Table;
+        let mut f=row.split(',');
+        let clip=f.next().ok_or(t)?;
+        if clip!=["ren.clip.a","ren.clip.b","ren.clip.c"][stage]{return Err(t)}
+        let total=f.next().ok_or(t)?.parse::<u16>().map_err(|_|t)?;
+        let begin=f.next().ok_or(t)?.parse::<u16>().map_err(|_|t)?;
+        let end=f.next().ok_or(t)?.parse::<u16>().map_err(|_|t)?;
+        let c=f.next().ok_or(t)?;
+        let chain=if c=="none"{None}else{Some(c.parse::<u16>().map_err(|_|t)?)};
+        let damage=f.next().ok_or(t)?.parse::<u8>().map_err(|_|t)?;
+        let hitstop=f.next().ok_or(t)?.parse::<u8>().map_err(|_|t)?;
+        let a=Self{clip:clip.into(),total,begin,end,chain,damage,hitstop};
+        if f.next().is_some() || !a.valid(stage){return Err(t)} Ok(a)
+    }
+    pub(crate) fn valid(&self,stage:usize)->bool{
+        stage<3 && self.clip==["ren.clip.a","ren.clip.b","ren.clip.c"][stage]
+        && self.total<=3600 && self.begin<self.end && self.end<=self.total && self.damage!=0
+        && self.hitstop<=60 && self.chain.is_some()==(stage<2)
+        && self.chain.map_or(true,|t|t>=self.end && t<self.total)
+    }
+}
+impl Rules{
+    pub fn parse(revision:u32,text:&str)->Result<Self,RuleError>{
+        if revision==0{return Err(RuleError::Revision)}
+        let mut rows=text.lines();
+        if rows.next()!=Some("clip,total,begin,end,chain,damage,hitstop"){return Err(RuleError::Table)}
+        let a=Attack::parse_row(rows.next().ok_or(RuleError::Table)?,0)?;
+        let b=Attack::parse_row(rows.next().ok_or(RuleError::Table)?,1)?;
+        let c=Attack::parse_row(rows.next().ok_or(RuleError::Table)?,2)?;
+        if rows.next().is_some(){return Err(RuleError::Table)}
+        Ok(Self{revision,attacks:[a,b,c]})
+    }
+    pub(crate) fn valid(&self)->bool{self.revision!=0 && self.attacks.iter().enumerate().all(|(i,a)|a.valid(i))}
+}

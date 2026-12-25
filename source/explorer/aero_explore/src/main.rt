@@ -1,0 +1,57 @@
+#![dialect(Rust)]
+mod nav; mod render;
+use nav::{Nav,Pose,Input};
+use std::{path::{Path,PathBuf},time::{Instant,Duration},io::Write,fs::OpenOptions};
+type R<T>=Result<T,String>;
+// SDL owns this array until SDL_Quit. Read on the main window thread immediately after SDL_PollEvent.
+// Keys are only consumed while this window has focus; a held look key is disarmed on loss until released.
+unsafe extern "C"{fn SDL_GetKeyboardState(n:*mut i32)->*const u8;}
+fn held_look()->(i8,i8){unsafe{let mut n=0;let p=SDL_GetKeyboardState(&mut n);if p.is_null()||n<=82{return(0,0)}
+ let k=|i:usize|(*p.add(i)!=0)as i8;(k(8)-k(20),k(82)-k(81))}}
+
+fn load(p:&Path,cap:u64)->R<Vec<u8>>{storage::read_capped(p,cap)}
+fn text(v:&[u8])->R<&str>{std::str::from_utf8(v).map_err(|_|"expected UTF-8".into())}
+struct Args {scene:PathBuf,walk:PathBuf,cat:PathBuf,spawn:String,input:Option<PathBuf>,capture:Option<PathBuf>,show:bool,w:u32}
+fn parse()->R<Args>{
+ let args:Vec<String>=std::env::args().skip(1).collect();if args.first().map(String::as_str)!=Some("--explore")||args.len()<2{return Err("usage: aero_explore --explore SHOT.json --walk SHOT.walk --catalog CATALOG [--spawn NAME] [--replay INPUT] [--capture NEW.ppm] [--show-replay] [--size PIXELS]".into())}
+ let (mut walk,mut cat,mut inp,mut cap)=(None,None,None,None);let mut spawn="start".to_owned();let mut w=568;let mut i=2;let mut seen=std::collections::BTreeSet::new();let mut show=false;
+ while i<args.len(){let k=&args[i];i+=1;if !seen.insert(k){return Err("duplicate Explore option".into())}if k=="--show-replay"{show=true;continue}let v=args.get(i).ok_or("missing argument")?;i+=1;
+ match k.as_str(){"--walk"=>walk=Some(PathBuf::from(v)),"--catalog"=>cat=Some(PathBuf::from(v)),"--spawn"=>spawn=v.clone(),"--replay"=>inp=Some(PathBuf::from(v)),"--capture"=>cap=Some(PathBuf::from(v)),"--size"=>{w=v.parse::<u32>().map_err(|_|"bad resolution")?;if !(160..=1080).contains(&w){return Err("use 160..1080 pixels".into())}},_=>return Err(format!("unknown Explore option: {k}"))}}
+ if (cap.is_some()||show)&&inp.is_none(){return Err("--capture and --show-replay require --replay".into())}
+ Ok(Args{scene:args[1].clone().into(),walk:walk.ok_or("--walk is required; refusing unbounded free flight")?,cat:cat.ok_or("--catalog is required")?,spawn,input:inp,capture:cap,show,w})}
+fn publish(path:&Path,data:&[u8])->R<()>{
+ let mut f=OpenOptions::new().write(true).create_new(true).open(path).map_err(|e|format!("capture not created: {e}"))?;f.write_all(data).and_then(|_|f.sync_all()).map_err(|e|e.to_string())}
+fn draw(g:&mut renderer::OfflineRenderer,d:&scene::document::Document,rel:&composition::ReleaseResources,digest:&str,p:Pose,tick:u32)->R<presentation::Capture>{
+ // Render through precisely the same authored geometry, motion & water paths as scene preview.
+ let anim=tick%150;let tag=presentation::FrameTag{session:rel.ids.session.clone(),build:rel.ids.image.clone(),content:digest.into(),rule:"explore.grounded-v1".into(),shader:rel.ids.presentation.clone(),camera:"walker".into(),generation:1,tick:u64::from(anim),frame:1};
+ let mut v=d.view(tag,anim,false)?;let y=p.p[1]+nav::EYE;let (sn,cs)=p.yaw.sin_cos();let(sp,cp)=p.pitch.sin_cos();v.camera.eye=[p.p[0],y,p.p[2]];v.camera.target=[p.p[0]+sn*cp,y+sp,p.p[2]-cs*cp]; // Preserve authored FOV, up vector and far plane.
+ let water=d.water(anim,false)?;let f=g.render_authored_water(&v,d.light,d.air.and_then(|a|a.canal.map(|c|(c,a.curve))),water.as_ref())?;f.require(&v.tag)?;Ok(f)}
+fn run()->R<()>{
+ let args=parse()?;let bytes=load(&args.scene,scene::document::LIMIT as u64)?;let h=composition::hash(&bytes)?;let cat=load(&args.cat,content::MAX_BYTES as u64)?;let ch=composition::hash(&cat)?;let nav=Nav::parse(text(&load(&args.walk,4*1024*1024)?)?,&h,&ch)?;
+ let catalog=content::Manifest::parse(text(&cat)?).map_err(|e|e.to_string())?;let doc=scene::document::Document::read(&wire::parse(&bytes,scene::document::LIMIT).map_err(|_|"bad scene JSON")?,&catalog)?;
+ let mut p=*nav.spawns.get(&args.spawn).ok_or("unknown named spawn")?;let start=p.p;let mut tick=0u32;
+ if let Some(f)=&args.input{
+  for k in nav::replay(text(&load(f,512*1024)?)?)?{nav.step(&mut p,k);tick+=1;}
+  if args.capture.is_some()||args.show{
+   let rel=composition::ReleaseResources::scene(false,true)?;let mut gpu=renderer::OfflineRenderer::new(args.w,args.w,&rel.root)?;render::configure(&mut gpu,&doc)?;
+   let frm=draw(&mut gpu,&doc,&rel,&h,p,tick)?;
+   if let Some(path)=&args.capture{publish(path,&frm.ppm())?;}if args.show{let mut w=platform::Window::new(args.w,args.w)?;w.set_title("Aero Dream | Explore replay | Esc exit")?;w.show(platform::PixelView{width:args.w,height:args.w,stride:4*args.w,rgba:&frm.pixels})?; /* Replay probe intentionally presents exactly one final frame. */}
+  }
+ }else{
+  let rel=composition::ReleaseResources::scene(false,true)?;let mut win=platform::Window::new(args.w,args.w)?;win.set_title("Aero Dream | Explore | WASD move, Q/E turn, Up/Down look, Esc close")?;
+  let mut gpu=renderer::OfflineRenderer::new(args.w,args.w,&rel.root)?;render::configure(&mut gpu,&doc)?;let mut clock=Instant::now();let mut rem=0.;let mut look_armed=true;
+  loop{let k=win.poll();if k.quit{break}
+   let now=Instant::now();let dt=(now-clock).as_secs_f64().min(0.14);clock=now;
+   if k.unfocused||k.focus_reset{rem=0.;look_armed=false;std::thread::sleep(Duration::from_millis(16));continue}
+   // Instantaneous physical SDL edges are preserved even on frames with no simulation tick.
+   let (mut turn,mut tilt)=held_look();if !look_armed{if turn==0&&tilt==0{look_armed=true}else{turn=0;tilt=0}}
+   if k.turn!=0 && turn==0{p.yaw+=f32::from(k.turn)*0.10}
+   if let Some(sc)=k.pressed_key{if sc==82 && tilt==0{p.pitch=(p.pitch+0.08).min(1.24)}else if sc==81 && tilt==0{p.pitch=(p.pitch-0.08).max(-1.24)}else if sc==74{p.pitch=0.}}
+   let t=Input{f:k.forward,s:k.side,turn,pitch:tilt};rem+=dt;
+   while rem>=1./60.{nav.step(&mut p,t);rem-=1./60.;tick=tick.wrapping_add(1)}
+   let frm=draw(&mut gpu,&doc,&rel,&h,p,tick)?;win.show(platform::PixelView{width:args.w,height:args.w,stride:4*args.w,rgba:&frm.pixels})?;
+   std::thread::sleep(Duration::from_millis(2));
+  }
+ }
+ println!("{{\"scene_sha256\":\"{}\",\"catalog_sha256\":\"{}\",\"ticks\":{},\"blocked_ticks\":{},\"start\":[{:.6},{:.6},{:.6}],\"feet\":[{:.6},{:.6},{:.6}],\"yaw\":{:.6},\"pitch\":{:.6},\"grounded\":true}}",h,ch,tick,p.blocked,start[0],start[1],start[2],p.p[0],p.p[1],p.p[2],p.yaw,p.pitch);Ok(())}
+fn main(){if let Err(e)=run(){eprintln!("Explore: {e}");std::process::exit(1);}}

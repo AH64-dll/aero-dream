@@ -1,0 +1,29 @@
+#![dialect(Rust)]
+use crate::state::{Runtime,Button,Edge,parse_actions};use contracts::ErrorCode as E;use simulation::{World,Event};use wire::Value as J;
+pub fn route_restores_and_100_replays(world:&World,route:&str)->Result<bool,E>{
+ let mut r=Runtime::new(world.clone(),"a","b");for e in parse_actions(route)?{r.schedule(e)?}
+ let mut events=Vec::new();for _ in 0..65{events.extend(r.tick()?.events.into_iter().map(|x|x.event));}
+ let before=r.checkpoint()?;let mut hashes=Vec::new();for _ in 0..30{let s=r.tick()?;hashes.push(s.hash);events.extend(s.events.into_iter().map(|x|x.event));}
+ if !events.contains(&Event::Valve)||!events.contains(&Event::Blocked)||!events.iter().any(|x|matches!(x,Event::Hit{..})){return Ok(false)}
+ for _ in 0..100{let mut next=Runtime::new(world.clone(),"a","b");next.restore(&before)?;for expected in &hashes{if next.tick()?.hash!=*expected{return Ok(false)}}}
+ let mut wrong=Runtime::new(world.clone(),"wrong","b");if wrong.restore(&before).is_ok(){return Ok(false)}
+ let old=r.hash()?;let mut damaged=before;let byte=damaged.get_mut(90).ok_or(E::InvalidSchema)?;*byte^=1;
+ Ok(r.restore(&damaged).is_err()&&r.hash()?==old)
+}
+pub fn loss_of_focus_releases_held_and_future_capture(world:&World)->Result<bool,E>{
+ let mut r=Runtime::new(world.clone(),"a","b");for e in parse_actions("1 forward down\n2 focus up\n3 attack down\n4 focus down")?.into_iter().rev(){r.schedule(e)?}
+ if r.tick()?.state.z_mm!=-100{return Ok(false)}for _ in 0..3{let st=r.tick()?.state;if st.z_mm!=-100||st.stage.is_some(){return Ok(false)}}
+ Ok(r.schedule(Edge{source:0,seq:1,tick:1,btn:Button::Forward,down:false}).is_err())
+}
+fn mutable<'a>(j:&'a mut J,k:&str)->Result<&'a mut J,E>{if let J::Object(v)=j{for(n,x)in v{if n==k{return Ok(x)}}}Err(E::InvalidSchema)}
+pub fn exhausted_tick_leaves_pending_and_saved_state_untouched(world:&World)->Result<bool,E>{
+ let mut r=Runtime::new(world.clone(),"a","b");let mut seal=wire::parse(&r.checkpoint()?,2000000).map_err(|_|E::InvalidSchema)?;
+ let mut wrapped=wire::parse_value(&world.checkpoint().map_err(|_|E::InvalidValue)?,16384).map_err(|_|E::InvalidSchema)?;
+ *mutable(mutable(&mut wrapped,"world")?,"tick")?=J::Number((u64::MAX-2).to_string());
+ let world_bytes=wire::encode(&wrapped,16384).map_err(|_|E::InvalidSchema)?;
+ let p=mutable(&mut seal,"payload")?;*mutable(p,"world")?=J::List(world_bytes.iter().map(|v|J::Number(v.to_string())).collect());
+ let sha=digest::sha256(&wire::encode(p,2000000).map_err(|_|E::InvalidSchema)?).map_err(|_|E::NotAssessed)?;
+ *mutable(&mut seal,"sha256")?=J::Text(sha);r.restore(&wire::encode(&seal,2000000).map_err(|_|E::InvalidSchema)?)?;
+ r.schedule(Edge{tick:u64::MAX-1,source:0,seq:1,btn:Button::Attack,down:true})?;
+ let before=r.checkpoint()?;Ok(r.tick().is_err()&&r.checkpoint()?==before)
+}

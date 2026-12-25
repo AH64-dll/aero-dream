@@ -1,0 +1,38 @@
+#![dialect(Rust)]
+use crate::campaign_values::*;
+impl Adventure{
+ pub fn view(&self)->AdventureView{
+  let objective=if self.dead{"Defeated: retry the encounter"}else{match self.area{
+   0 if self.valves.len()<3=>"Turn the three distinct pump valves",0=>"Take the unlocked drain",
+   1 if !self.desk_opened=>"Use the desk to scatter it; walk inside and out",1 if !self.ever_flipped=>"Operate the gravity console",1 if !self.desk_remade=>"Leave the desk footprint until it reforms",1=>"Use the lab exit",
+   2 if self.memories.len()<6=>"Collect six neighborhood memories",2 if !self.tuner=>"Use the television to collect the tuner",2=>"Sit at the sofa",
+   3 if self.boss==0=>"The heart is quiet. Use the arcade gate",3 if self.open_until.is_none()=>"As Scientist, face each of five toys and tune it before any regathers",3=>"Swap to Ren and strike the open heart",
+   4 if self.progress<3=>"Touch the beacons in order: green, blue, apricot",4=>"Use the return portal for a stamp",_=>"Reach the overlook; your arcade stamp is saved"}};
+  let wet=self.pool();let floor=if self.flipped{3200}else{self.support()};
+  AdventureView{tick:self.tick,area:AREAS[self.area as usize].into(),x_mm:self.x,y_mm:self.y,z_mm:self.z,
+   eye_y_mm:if self.flipped{self.y-1550}else if self.seated{self.y+1150+self.rules.seat_camera_lift_mm}else{self.y+1550},facing:self.facing,grounded:!wet&&self.y==floor,swimming:wet,submerged:wet&&self.y+1550< -220,
+   prompt:if self.dead{Some("retry".into())}else if self.seated{Some("stand".into())}else{self.nearest(false,self.rules.use_radius_mm,Self::usable).map(|o|o.id.clone())},seated:self.seated,
+   scatter_age_ticks:self.effect_born.and_then(|b|{let age=self.tick-b;if age<self.effect_ticks as u64{Some(age as u16)}else{None}}),scatter_duration_ticks:self.effect_ticks,scatter_seed:self.effect_seed,
+   tv_hum_millidb:if self.area==2&&self.memories.len()==6{Some(self.rules.tv_hum_millidb)}else{None},drain_completed:self.drain_completed,upside_down:self.flipped,actor:if self.ren{"Ren"}else{"Scientist"}.into(),hp:self.hp,boss_hp:self.boss,verse:self.verse,toy_mask:self.mask,open:self.open_until.is_some(),stamps:self.stamp as u8,objective:objective.into()}
+ }
+ pub fn objects(&self)->Vec<AdventureObject>{
+  let mut out=Vec::new();
+  for s in self.assets.sites.iter().filter(|s|s.area==self.area){let mut o=s.o.clone();let [x,z]=self.rules.center(&o);o.center[0]=x;o.center[2]=z;
+   match o.kind.as_str(){
+    "desk"=>{o.solid=self.desk_due.is_none();o.active=o.solid;if !o.solid{o.tint_rgb=[77,199,221]}},
+    "valve" if self.valves.contains(&o.id)=>{o.active=false;o.tint_rgb=[72,179,91]},
+    "memory" if self.memories.contains(&o.id)=>{o.active=false;o.tint_rgb=[58,62,78]},
+    "toy"=>{if let Some(i)=TOYS.iter().position(|t|*t==o.id){if self.mask&(1u8<<i)!=0{o.active=false;o.tint_rgb=[58,62,78]}}},
+    "enemy"=>{o.active=self.boss>0;o.tint_rgb=if self.open_until.is_some(){[255,163,80]}else{[139,61,103]}},
+    "beacon" if self.area==4=>{if let Some(i)=LIGHTS.iter().position(|t|*t==o.id){o.active=i==self.progress as usize;o.tint_rgb=if o.active{[[44,202,106],[71,152,255],[255,158,79]][i]}else{[67,75,82]}}},
+    _=>{}
+   }out.push(o)
+  }out
+ }
+ pub fn lullaby_cue(&self)->Option<LullabyCue>{
+  if self.area!=3||self.boss==0||self.dead{return None}
+  let tune_target=if self.tuner&&!self.ren&&self.open_until.is_none(){self.toy().and_then(|o|{let i=TOYS.iter().position(|id|*id==o.id)?;if self.mask&(1u8<<i)==0{Some(o.id.clone())}else{None}})}else{None};
+  let age=self.tick-self.last_slam;
+  Some(LullabyCue{tune_target,slam_warning:self.open_until.is_none()&&age>=self.slam_clock[0] as u64&&age<(self.slam_clock[1] as u64),in_slam_zone:self.slam_range(),strike_aligned:self.heart(),open_ticks:self.open_until.map(|t|t.saturating_sub(self.tick)),regather_ticks:self.gather_until.map(|t|t.saturating_sub(self.tick))})
+ }
+}

@@ -1,0 +1,38 @@
+#![dialect(Rust)]
+use super::art::ArtPack;
+use std::{collections::BTreeMap,fs,io::Read,path::{Path,PathBuf},sync::Arc,time::Instant};
+#[derive(Debug,Clone,Default)]pub struct Telemetry{pub loaded:u64,pub hits:u64,pub evicted:u64,pub reclaimed_bytes:u64,pub storage_bytes:u64,pub resident_bytes:usize,pub max_resident_bytes:usize,pub max_old_plus_staged_bytes:usize,pub storage_read_ns:u128,pub hash_check_ns:u128}
+#[derive(Debug,Clone)]pub struct CellData{pub id:String,pub generation:u64,pub files:BTreeMap<String,Vec<u8>>,pub bytes:usize}
+struct Resident{data:Arc<CellData>,priority:i32,retiring:bool,last:u64}
+#[derive(Debug,Clone,PartialEq,Eq)]pub enum Unload{Absent,Removed,Deferred(usize)}
+pub struct CellCache{root:PathBuf,sources:BTreeMap<String,String>,spec:BTreeMap<String,(i32,Vec<String>)>,limit:usize,generation:u64,lru:u64,active:BTreeMap<String,Resident>,stats:Telemetry}
+impl CellCache{
+    pub fn from_art(root:&Path,a:&ArtPack,max_bytes:usize)->Result<Self,String>{
+        let mut spec=BTreeMap::new();for c in &a.valley.cells{
+            if c.files.is_empty()||c.files.iter().any(|p|!a.sources.contains_key(p)||p.is_empty()||p=="."||p==".."||!p.bytes().all(|x|x.is_ascii_alphanumeric()||b".-_".contains(&x))){return Err("cell has unresolved file".into())}
+            if spec.insert(c.id.clone(),(c.priority,c.files.clone())).is_some(){return Err("duplicate cell".into())}}
+        Ok(Self{root:root.to_path_buf(),sources:a.sources.clone(),spec,limit:max_bytes,generation:0,lru:0,active:BTreeMap::new(),stats:Telemetry::default()})
+    }
+    pub fn telemetry(&self)->&Telemetry{&self.stats}
+    pub fn acquire(&mut self,id:&str)->Result<Arc<CellData>,String>{
+        self.lru=self.lru.checked_add(1).ok_or("lru exhausted")?;if let Some(r)=self.active.get_mut(id){if r.retiring{return Err("cell pending retirement".into())}self.stats.hits+=1;r.last=self.lru;return Ok(Arc::clone(&r.data))}
+        let(priority,files)=self.spec.get(id).ok_or("unknown cell")?.clone();let mut staged=BTreeMap::new();let mut footprint=0usize;
+        for file in files{let p=self.root.join(&file);let meta=fs::symlink_metadata(&p).map_err(|_|format!("missing cell file: {file}"))?;if !meta.is_file()||meta.len()>1048576{return Err("invalid cell file or size".into())}
+            let n=meta.len() as usize;footprint=footprint.checked_add(n).ok_or("cell size overflow")?;if footprint>self.limit{return Err("cell larger than residency budget".into())}
+            let start=Instant::now();let mut bytes=Vec::new();fs::File::open(&p).map_err(|e|e.to_string())?.take(n as u64+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+            self.stats.storage_read_ns+=start.elapsed().as_nanos();self.stats.storage_bytes+=bytes.len() as u64;
+            self.stats.max_old_plus_staged_bytes=self.stats.max_old_plus_staged_bytes.max(self.stats.resident_bytes.checked_add(footprint).ok_or("cell size overflow")?);
+            let start=Instant::now();let ok=bytes.len()==n&&digest::sha256(&bytes).map_err(|_|"digest backend")?==*self.sources.get(&file).ok_or("cell has unresolved file")?;
+            self.stats.hash_check_ns+=start.elapsed().as_nanos();if !ok{return Err(format!("source hash mismatch: {file}"))}if staged.insert(file,bytes).is_some(){return Err("duplicate file in cell".into())}
+        }
+        let mut reclaim:Vec<_>=self.active.iter().filter(|(_,r)|Arc::strong_count(&r.data)==1&&(r.priority<=priority||r.retiring)).map(|(id,r)|(r.priority,r.last,id.clone(),r.data.bytes)).collect();
+        reclaim.sort();let mut used=self.stats.resident_bytes;let mut take=Vec::new();for(_,_,id,n)in reclaim{if footprint<=self.limit-used{break}used-=n;take.push(id)}
+        if footprint>self.limit-used{return Err("residency budget pinned or higher priority".into())}
+        let g=self.generation.checked_add(1).ok_or("cell generation exhausted")?;for v in take{self.remove(&v)}
+        self.generation=g;let data=Arc::new(CellData{id:id.into(),generation:g,files:staged,bytes:footprint});
+        self.active.insert(id.into(),Resident{data:Arc::clone(&data),priority,retiring:false,last:self.lru});self.stats.resident_bytes+=footprint;self.stats.max_resident_bytes=self.stats.max_resident_bytes.max(self.stats.resident_bytes);self.stats.loaded+=1;Ok(data)
+    }
+    fn remove(&mut self,id:&str){if let Some(old)=self.active.remove(id){self.stats.resident_bytes-=old.data.bytes;self.stats.reclaimed_bytes+=old.data.bytes as u64;self.stats.evicted+=1;}}
+    pub fn unload(&mut self,id:&str)->Unload{if let Some(r)=self.active.get_mut(id){let n=Arc::strong_count(&r.data)-1;if n>0{r.retiring=true;return Unload::Deferred(n)}self.remove(id);Unload::Removed}else{Unload::Absent}}
+    pub fn collect(&mut self){let mut ids=Vec::new();for (k,r) in &self.active{if r.retiring&&Arc::strong_count(&r.data)==1{ids.push(k.clone())}}for id in ids{self.remove(&id)}}
+}

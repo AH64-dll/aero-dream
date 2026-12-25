@@ -1,0 +1,3 @@
+load("@rattle//bazel:rules.bzl","rattle_binary")
+package(default_visibility=["//visibility:public"])
+rattle_binary(name="adventure_held",proved=False,cc_deps=["//:crypto"],deps=["//composition","//simulation","@rattle//library/std"])

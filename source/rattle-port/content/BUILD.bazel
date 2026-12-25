@@ -1,0 +1,2 @@
+load("@rattle//bazel:rules.bzl","rattle_library")
+rattle_library(name="content",const_eval=True,deps=["@rattle//library/std","//contracts","//wire","//digest","//resources"],visibility=["//visibility:public"])

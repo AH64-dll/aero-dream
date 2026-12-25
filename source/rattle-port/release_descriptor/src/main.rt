@@ -1,0 +1,53 @@
+#![dialect(Rust)]
+// Destination-only distribution assembly; no invocation as part of this handoff.
+// Output contains fingerprints, never secret keys. Operator is responsible for a
+// trusted, immutable source/resource staging tree; refuse symlinks at any leaf.
+use std::{fs,path::Path,collections::BTreeMap};use wire::Value as J;
+type R<T>=Result<T,String>;fn io(e:std::io::Error)->String{e.to_string()}
+fn st(s:&str)->J{J::Text(s.to_string())}fn pair(k:&str,v:J)->(String,J){(k.into(),v)}
+fn digest_file(p:&Path)->R<String>{let f=fs::File::open(p).map_err(io)?;if !f.metadata().map_err(io)?.is_file(){return Err("not a regular source input".into())}digest::hash_reader(f)}
+fn add(root:&Path,name:&str,rows:&mut BTreeMap<String,String>)->R<()>{
+ let p=root.join(name);let m=fs::symlink_metadata(&p).map_err(io)?;if m.file_type().is_symlink(){return Err(format!("release source symlink {name}"))}
+ if m.is_dir(){for e in fs::read_dir(&p).map_err(io)?{let id=e.map_err(io)?.file_name().into_string().map_err(|_|"non-UTF8 source path")?;
+ if id.is_empty()||id=="."||id==".."||id.contains('/') {return Err("bad source path".into())}add(root,&format!("{name}/{id}"),rows)?;}}
+ else if m.is_file(){rows.insert(name.into(),digest_file(&p)?);}else{return Err(format!("irregular source input {name}"))}Ok(())
+}
+fn items(src:&BTreeMap<String,String>)->J{J::List(src.iter().map(|(path,sha)|J::Object(vec![pair("path",st(path)),pair("sha256",st(sha))])).collect())}
+fn make()->R<()>{
+ let args:Vec<_>=std::env::args_os().skip(1).collect();if args.len()!=4{return Err("usage: release_descriptor IMMUTABLE_RATTLE_SOURCE_REV SOURCE_ROOT RESOURCE_ROOT NEW_aero-release.json".into())}
+ let rev=args[0].to_str().ok_or("invalid revision")?;if !identity::valid_revision(rev){return Err("provide the immutable revision of this Rattle rewrite, not an upstream pin".into())}
+ let root=fs::canonicalize(Path::new(&args[1])).map_err(io)?;let resources_root=fs::canonicalize(Path::new(&args[2])).map_err(io)?;
+ let mut a=BTreeMap::new();let mut p=BTreeMap::new();
+ // A source path may intentionally participate in both domains. The renderer can
+ // change without silently erasing the gameplay content inputs or vice versa.
+ for f in ["identity","contracts","storage","wire","digest","resources","content","simulation","kernel","progress","composition","session_core","player_cli","aero_app_headless","session","aero_app","MODULE.bazel","BUILD.bazel"]{add(&root,f,&mut a)?;}
+ for f in ["presentation","renderer","platform","scene","sound","session","identity","wire","digest","resources","content","aero_app_graphical","aero_app","aero_lab","MODULE.bazel","BUILD.bazel"]{add(&root,f,&mut p)?;}
+ // Record the versioned Bazel entry policy, tool versions and descriptor producer in both
+ // domains. No environment, absolute host path or previous descriptor is a substitute.
+ // Both package lists already include their own BUILD.bazel files and native source.
+ for f in [".bazelrc",".bazelversion","release_descriptor","compat.py"]{add(&root,f,&mut a)?;add(&root,f,&mut p)?;}
+ // Files beneath the staged shader directory are potential presentation inputs. Reject
+ // unexpected files rather than silently blessing a shader that Root cannot admit.
+ let shader_dir=resources_root.join("shaders");
+ if !fs::symlink_metadata(&shader_dir).map_err(io)?.is_dir(){return Err("shader root must be a real directory".into())}
+ for ent in fs::read_dir(&shader_dir).map_err(io)?{
+    let ent=ent.map_err(io)?;let leaf=ent.file_name().into_string().map_err(|_|"non-UTF8 shader name")?;
+    let id=format!("shaders/{leaf}");if !ent.file_type().map_err(io)?.is_file()||
+       (!resources::CORE.contains(&id.as_str())&&!resources::SUPPORT.contains(&id.as_str())){
+       return Err(format!("uncatalogued shader entry: {id}"))
+    }
+ }
+ let mut ar=BTreeMap::new();let mut pr=BTreeMap::new();let mut catalog=BTreeMap::new();
+ for &id in resources::CORE.iter().chain(resources::SUPPORT.iter()){
+ let path=resources_root.join(id);let real=fs::canonicalize(&path).map_err(io)?;if real!=path||!real.starts_with(&resources_root){return Err(format!("resource link not allowed: {id}"))}
+ let m=fs::symlink_metadata(&path).map_err(io)?;if !m.is_file()||m.len()>4194304{return Err(format!("bad resource: {id}"))}let h=digest_file(&path)?;
+ if id.starts_with("shaders/")||id.starts_with("fixtures/content/cooked/"){pr.insert(id.to_owned(),h.clone());}else{ar.insert(id.to_owned(),h.clone());}
+ catalog.insert(id.to_owned(),J::Object(vec![pair("id",st(id)),pair("bytes",J::Number(m.len().to_string())),pair("sha256",st(&h))]));
+ }
+ let dom=|f:&BTreeMap<String,String>,r:&BTreeMap<String,String>|J::Object(vec![pair("files",items(f)),pair("resources",items(r))]);
+ let j=J::Object(vec![pair("format",st("aero-rattle-release/1")),pair("engine_base",st(identity::ENGINE_BASE)),pair("language_base",st(identity::LANGUAGE_BASE)),pair("implementation",st(rev)),pair("authority",dom(&a,&ar)),pair("presentation",dom(&p,&pr)),pair("resource_pins",J::List(catalog.into_values().collect()))]);
+ let raw=wire::encode(&j,4194304).map_err(|_|"release descriptor exceeds bound")?;let dest=Path::new(&args[3]);
+ // No update of an existing installed descriptor; stage a fresh release directory.
+ storage::write_save_new(dest,&raw,&format!("descriptor-{}",std::process::id()))?.report();Ok(())
+}
+fn main(){if let Err(e)=make(){eprintln!("{e}");std::process::exit(2)}}

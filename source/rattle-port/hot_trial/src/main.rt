@@ -1,0 +1,20 @@
+#![dialect(Rust)]
+// Runs a candidate module away from the live game, since a panic in Rattle ends its process.
+// usage: hot_trial MODULE [STATE.json] [--same]    --same also requires the built-in rules' exact results
+use simulation::adventure::{Adventure,AdventureInput,parse_adventure_input};
+fn main(){match run(){Ok(s)=>println!("{s}"),Err(e)=>{eprintln!("trial: {e}");std::process::exit(1)}}}
+fn run()->Result<String,String>{
+ let args:Vec<String>=std::env::args().skip(1).collect();let path=args.first().ok_or("usage: hot_trial MODULE [STATE.json] [--same]")?;let same=args.iter().any(|a|a=="--same");
+ let b=composition::Boot::open(false)?;let read=|id:&str|b.root.read(id).map_err(|_|format!("missing {id}"));
+ let mut m=hot_module::Module::open(path,&read("fixtures/gameplay/adventure/rooms.csv")?,&read("rules/adventure.v1.json")?)?;
+ let route=parse_adventure_input(b.text("fixtures/gameplay/adventure/scripted-normal.csv")?)?;
+ let mut w=Adventure::new(&b.campaign);let mut plain=w.clone();let mut events=0;let start=std::time::Instant::now();
+ for i in &route{let e=m.step(&mut w,&b.campaign,*i)?;events+=e.len();if same{let p=plain.step(*i).map_err(str::to_string)?;if p!=e||plain!=w{return Err(format!("differs from the built-in rules at tick {}",w.tick()))}}}
+ let us=start.elapsed().as_micros() as u64/route.len() as u64;let mut extra=0;
+ for a in args.iter().skip(1).filter(|a|*a!="--same"){
+  let mut w=Adventure::restore(&b.campaign,&std::fs::read(a).map_err(|e|e.to_string())?).map_err(str::to_string)?;
+  // Every action, alone and while moving, from where the player is now.
+  for n in 0..600u32{let on=|k:u32|n%17==k;let i=AdventureInput{side:(n/90%3) as i8-1,forward:(n/30%3) as i8-1,turn:if n%45==0{1}else{0},interact:on(1),attack:on(3),jump:on(5),dash:on(7),dive:on(9),glide:on(10),slide:on(11),tune:on(13),swap:n%211==3,retry:on(15),interrupt:on(16),unfocused:false};m.step(&mut w,&b.campaign,i)?;extra+=1;}
+ }
+ Ok(format!("ok: {} route ticks, {events} events, {extra} ticks from the live state, {us} us per tick{}",route.len(),if same{", identical to the built-in rules"}else{""}))
+}

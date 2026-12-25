@@ -1,0 +1,38 @@
+#![dialect(Rust)]
+// Fixed ordinary-input controls, not a blind playthrough and never in player startup.
+use simulation::adventure::{Adventure,AdventureInput as I,AdventureRules,CampaignAssets};
+type R<T>=Result<T,String>;
+fn until(a:&CampaignAssets,m:&[I],n:usize)->R<Adventure>{let mut w=Adventure::new(a);for c in m.get(..n).ok_or("route too short")?{w.step(*c)?;}Ok(w)}
+fn edit(w:&mut Adventure,f:impl FnOnce(&mut AdventureRules))->R<()>{let (r,v)=w.active_rules();let mut settings=v.clone();f(&mut settings);w.commit_rules(r,settings)?;Ok(())}
+pub fn de4_delayed_exit_saves_once_and_releases_normal_controls(a:&CampaignAssets,m:&[I])->R<bool>{
+ let mut normal=until(a,m,136)?;let mut changed=until(a,m,136)?;let use_key=I{interact:true,..Default::default()};
+ if !normal.step(use_key)?.iter().any(|e|e.kind=="enter"&&e.tick==137){return Ok(false)}edit(&mut changed,|r|r.exit_fade_ticks+=12)?;
+ if !changed.step(use_key)?.iter().any(|e|e.kind=="fade"&&e.value==12){return Ok(false)}
+ let mut count=0;for t in 138..=149{if t==143{changed=Adventure::restore(a,&changed.checkpoint()?)?}let ev=changed.step(I{forward:1,..use_key})?;
+ if t<149&&(changed.view().drain_completed||!ev.is_empty()){return Ok(false)}for e in ev{if e.kind=="enter"{if e.subject!="dream-lab"||e.tick!=149{return Ok(false)}count+=1}}}
+ if count!=1||!changed.view().drain_completed{return Ok(false)}let z=changed.view().z_mm;let ev=changed.step(I{forward:1,..Default::default()})?;
+ Ok(!ev.iter().any(|e|e.kind=="enter")&&changed.view().z_mm!=z&&Adventure::restore(a,&changed.checkpoint()?)?.view().drain_completed)
+}
+pub fn dl4_new_effect_seed_restores_phase_and_exact_authority(a:&CampaignAssets,m:&[I])->R<bool>{
+ let mut changed=until(a,m,152)?;let mut baseline=until(a,m,152)?;edit(&mut changed,|r|r.effect_seed+=1)?;
+ for c in m.get(152..161).ok_or("short route")?{changed.step(*c)?;baseline.step(*c)?;}
+ if changed.view().scatter_age_ticks!=Some(8)||changed.view().scatter_seed!=baseline.view().scatter_seed+1{return Ok(false)}
+ let raw=changed.checkpoint()?;if composition::hash(&raw)?==composition::hash(&baseline.checkpoint()?)?{return Ok(false)}
+ let mut resumed=Adventure::restore(a,&raw)?;for c in m.get(161..245).ok_or("short route")?{if changed.step(*c)?!=resumed.step(*c)?||changed.view().scatter_age_ticks!=resumed.view().scatter_age_ticks||changed.checkpoint()?!=resumed.checkpoint()?{return Ok(false)}}Ok(true)
+}
+pub fn lu4_real_defeat_delayed_retry_one_win_one_saved_stamp(a:&CampaignAssets,m:&[I])->R<bool>{
+ let mut w=Adventure::new(a);for c in m{w.step(*c)?;if w.view().area=="lullaby"{break}}let enter=w.view().tick as usize;
+ edit(&mut w,|r|r.retry_delay_ticks+=9)?;for _ in 0..45{w.step(I{forward:1,..Default::default()})?;}
+ let mut hurts=0;for _ in 0..500{for e in w.step(I::default())?{if e.kind=="hurt"{hurts+=1}}if w.view().hp==0{break}}
+ if w.view().hp!=0||hurts!=3{return Ok(false)}let raw=w.checkpoint()?;let mut bad=wire::parse(&raw,8192).map_err(|_|"schema")?;
+ if let wire::Value::Object(pairs)=&mut bad{for(k,v)in pairs{if k=="dead"{*v=wire::Value::Bool(false)}}}
+ if Adventure::restore(a,&wire::encode(&bad,8192).map_err(|_|"schema")?).is_ok(){return Ok(false)}
+ let mut base=Adventure::restore(a,&raw)?;edit(&mut base,|r|r.retry_delay_ticks=0)?;
+ let key=I{retry:true,..Default::default()};let at=base.step(key)?.into_iter().find(|e|e.kind=="retry").ok_or("retry missing")?.tick;
+ let mut w=Adventure::restore(a,&raw)?;let mut retries=0;
+ for j in 0..=9u64{if j==4{w=Adventure::restore(a,&w.checkpoint()?)?}
+ for e in w.step(key)?{if e.kind=="retry"{if e.tick!=at+9{return Ok(false)}retries+=1}}
+ if j<9&&w.view().hp!=0{return Ok(false)}}if retries!=1||w.view().hp!=3{return Ok(false)}
+ let(mut wins,mut stamps)=(0,0);for c in m.get(enter..).ok_or("route index")?{for e in w.step(*c)?{if e.kind=="defeated"&&e.subject=="lullaby-heart"{wins+=1}if e.kind=="stamp"{stamps+=1}}}
+ Ok((wins,stamps)==(1,1)&&w.view().boss_hp==0&&Adventure::restore(a,&w.checkpoint()?)?.view().stamps==1)
+}

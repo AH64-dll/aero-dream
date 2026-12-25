@@ -1,0 +1,36 @@
+use super::*;
+fn press()->I{I{interact:true,..I::default()}}
+pub fn desk(p:&Path,b:&Boot)->R<V>{
+ let mut a=Adventure::new(&b.campaign);for i in route(b)?{if a.step(i)?.iter().any(|e|e.kind=="scatter"){break;}}
+ req(a.view().scatter_age_ticks==Some(0),"first scatter missing")?;wait(&mut a,5)?;let mut next=copy_state(b,&a)?;let old=a.view().scatter_duration_ticks;edit(&mut next,|r|r.scatter_ticks+=12)?;
+ let seed=a.view().scatter_seed;let mut g=gpu(b,1920,1080)?;let mut s=inputs(b)?;let left=shot(&mut g,&a,&mut s)?;let right=shot(&mut g,&next,&mut s)?;
+ req(pixels(&left,&right)?==0,"revision reset burst image")?;image(p,"dl1-pinned",&left)?;
+ while a.view().scatter_age_ticks.is_some(){let v=a.view();let w=next.view();req((v.scatter_age_ticks,v.scatter_seed)==(w.scatter_age_ticks,w.scatter_seed),"old effect changed")?;wait(&mut a,1)?;wait(&mut next,1)?;}
+ req(next.view().scatter_age_ticks.is_none(),"old burst lasted longer")?;let end=a.tick();wait(&mut a,80)?;wait(&mut next,80)?;
+ for world in [&mut a,&mut next]{let ev=world.step(press())?;req(ev.iter().any(|e|e.kind=="scatter"),"second desk use not accepted")?;}
+ let birth=a.tick();let fresh=a.view().scatter_seed;req(seed!=fresh&&fresh==next.view().scatter_seed,"new seeds wrong")?;
+ wait(&mut a,u32::from(old))?;wait(&mut next,u32::from(old))?;req(a.view().scatter_age_ticks.is_none()&&next.view().scatter_age_ticks==Some(old),"new burst expiry not shifted")?;
+ let left=shot(&mut g,&a,&mut s)?;let right=shot(&mut g,&next,&mut s)?;image(p,"dl1-original-expired",&left)?;image(p,"dl1-extended",&right)?;let delta=pixels(&left,&right)?;
+ req(delta>0,"extended effect not visible from player camera")?;wait(&mut next,12)?;req(next.view().scatter_age_ticks.is_none(),"new burst did not expire")?;
+ Ok(obj(vec![("first_expired",n(end)),("next_born",n(birth)),("old_ticks",n(old)),("new_ticks",n(old+12)),("new_expired",n(next.tick())),("seed_before",n(seed)),("seed_next",n(fresh)),("old_in_flight_frame_changed_pixels",n(0)),("new_effect_changed_pixels",n(delta)),("backend",t(&g.driver))]))
+}
+pub fn seat(p:&Path,b:&Boot)->R<V>{
+ let mut a=area(b,"neighborhood")?;walk(&mut a,-2700,-4400)?;let mut next=copy_state(b,&a)?;edit(&mut next,|r|r.seat_camera_lift_mm+=200)?;let stand=a.view();
+ for world in [&mut a,&mut next]{world.step(press())?;req(world.view().seated,"could not seat")?;}
+ let av=a.view();let bv=next.view();req(bv.eye_y_mm-av.eye_y_mm==200,"not a .20m lift")?;let mut g=gpu(b,1920,1080)?;let mut s=inputs(b)?;
+ let ca=shot(&mut g,&a,&mut s)?;let cb=shot(&mut g,&next,&mut s)?;let delta=pixels(&ca,&cb)?;req(delta>0,"wrong visual camera")?;image(p,"nb2-seated-base",&ca)?;image(p,"nb2-seated-lift",&cb)?;
+ let mut wrong=ca.tag.clone();wrong.camera="secondary non-player".into();req(ca.require(&wrong).is_err(),"wrong-camera ticket passed")?;
+ for world in [&mut a,&mut next]{world.step(I{side:1,forward:1,turn:1,..I::default()})?;let v=world.view();req(v.seated&&(v.x_mm,v.z_mm,v.facing)==(stand.x_mm,stand.z_mm,stand.facing),"seat let player move")?;
+ world.step(press())?;req(!world.view().seated&&world.view().eye_y_mm==stand.eye_y_mm,"stand did not restore camera")?;world.step(I{side:1,..I::default()})?;let v=world.view();req((v.x_mm,v.z_mm)!=(stand.x_mm,stand.z_mm),"stand controls not restored")?;}
+ let x=shot(&mut g,&a,&mut s)?;let y=shot(&mut g,&next,&mut s)?;req(pixels(&x,&y)?==0,"stand did not restore rendered camera")?;
+ Ok(obj(vec![("tick",n(av.tick)),("baseline_eye_mm",n(av.eye_y_mm)),("edited_eye_mm",n(bv.eye_y_mm)),("stood_eye_mm",n(a.view().eye_y_mm)),("seated_changed_pixels",n(delta)),("stood_changed_pixels",n(0)),("wrong_camera",t("rejected")),("blocked_and_restored_input",V::Bool(true))]))
+}
+pub fn gain(p:&Path,b:&Boot)->R<V>{
+ let rows=route(b)?;let mut a=Adventure::new(&b.campaign);let mut onset=None;for (k,&i)in rows.iter().enumerate(){if a.step(i)?.iter().any(|e|e.kind=="audio"&&e.subject=="tv-hum"){onset=Some(k+1);break}}
+ let j=onset.ok_or("normal sixth memory did not start TV")?;let mut next=copy_state(b,&a)?;edit(&mut next,|r|r.tv_hum_millidb-=6000)?;
+ let mut x=sound::mix(a.tick(),24,&[])?;let mut y=sound::mix(next.tick(),24,&[])?;x.add(&sound::tv_loop(a.tick(),24,a.view().tv_hum_millidb)?)?;y.add(&sound::tv_loop(next.tick(),24,next.view().tv_hum_millidb)?)?;
+ wr(p,"nb3-orig.wav",&x.wav())?;wr(p,"nb3-edit.wav",&y.wav())?;let rx=rms(&x.pcm)?;let ry=rms(&y.pcm)?;let db=20.*(ry/rx).log10();req((db+6.).abs()<=1.,"wrong change in PCM")?;req(sound::tv_loop(a.tick(),24,None)?.peak==0,"null control not silent")?;
+ let objective=a.view().objective;let mut equip=0;let mut sofa=0;for &i in &rows[j..]{let events=a.step(i)?;req(events==next.step(i)?,"gain changed authoritative event")?;if events.iter().any(|e|e.kind=="equip"&&e.subject=="tuner"){equip=a.tick()}if a.view().area=="lullaby"{sofa=a.tick();break}}
+ req(equip>0&&sofa>equip,"missing TV/sofa progression")?;
+ Ok(obj(vec![("sixth_memory_tick",n(j)),("window_samples",n(x.pcm.len())),("mono_pcm_rms_db_change",f(db)?),("objective_after_six",t(&objective)),("equip_tick",n(equip)),("sofa_to_lullaby_tick",n(sofa)),("null_or_physical_sink",t("unassessed (no physical speaker); null PCM zero, not credited")),("baseline_rms",f(rx)?),("edited_rms",f(ry)?)]))
+}

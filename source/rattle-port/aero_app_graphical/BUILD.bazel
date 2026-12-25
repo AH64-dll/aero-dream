@@ -1,0 +1,4 @@
+load("@rattle//bazel:rules.bzl","rattle_binary","rattle_library")
+package(default_visibility=["//visibility:public"])
+rattle_library(name="graphical_mode",deps=["@rattle//library/std","//composition","//player_cli","//content","//kernel","//session","//session_core","//renderer","//scene"])
+rattle_binary(name="aero_app_graphical",deps=["@rattle//library/std",":graphical_mode"],cc_deps=["//:crypto","//:gl","//:egl","//:sdl2"],proved=False)

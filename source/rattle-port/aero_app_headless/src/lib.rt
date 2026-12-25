@@ -1,0 +1,15 @@
+#![dialect(Rust)]
+use composition::Boot;use player_cli::{Mode,R};use content::Manifest;use kernel::state::{Runtime,Snapshot};
+use session_core::SessionContext;
+fn ctx(b:&Boot)->SessionContext<'_>{SessionContext{assets:&b.campaign,resources:&b.root,authority:&b.ids.authority,build:&b.ids.image,session:&b.ids.session,shader:&b.ids.presentation,layout:&b.layout}}
+struct Headless(Option<session_core::rehearsal::ReadEdits>);
+impl Mode for Headless{
+ fn desktop(&self)->bool{false}fn renders(&self)->bool{false}
+ fn rehearsal(&mut self,b:&Boot,a:&[String])->R<()>{session_core::rehearsal::run(a,&ctx(b),&mut session_core::rehearsal::NoFrames,self.0)}
+ fn adventure(&mut self,_:&Boot,_:&[String])->R<()>{Err("use the aero_app desktop binary for interactive game; use adventure-demo for ordinary recorded route".into())}
+ fn import(&mut self,b:&Boot,a:&[String])->R<()>{session_core::envelope::import_v2(a,&b.campaign,&b.ids.authority,&b.ids.session)?.report();Ok(())}
+ fn play(&mut self,_:&Boot,_:&Manifest,_:&mut Runtime,_:&[String])->R<()>{Err("desktop renderer not compiled; build with --features desktop".into())}
+ fn start_capture(&mut self,_:&Boot)->R<()>{Err("headless build cannot produce visual evidence; use aero_app_graphical or aero_app".into())}
+ fn capture(&mut self,b:&Boot,_:&Manifest,_:&Snapshot,_:&str,_:&str)->R<()>{self.start_capture(b)}
+}
+pub fn entry(edits:Option<session_core::rehearsal::ReadEdits>){player_cli::entry(&mut Headless(edits));}

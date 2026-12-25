@@ -1,0 +1,98 @@
+#![dialect(Rust)]
+// Offline value-only evidence oracle. No transport or engine instance is accepted.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Mode { Play, Assisted, Privileged, Replay }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Origin { Synthetic, Engine }
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct Stamp { pub run:String, pub build:String, pub content:String, pub camera:String, pub tick:u64 }
+#[derive(Clone,Copy,Debug)]
+pub enum Event { Move, Aim, Toy(u8,bool), Open(u64), SwapRen, Attack(u32), Contact(u32),
+    Hp {attack:u32,before:u16,after:u16}, Quest, Forced, Focus(bool) }
+#[derive(Clone,Debug)]
+pub struct Run {
+    pub origin:Origin, pub mode:Mode, pub fresh_context:bool, pub seed_revealed:bool,
+    pub stamp:Stamp, pub frame:Option<Stamp>, pub frame_completed:bool,
+    pub audible:Option<bool>, pub hp_initial:u16, pub events:Vec<(u64,Event)>
+}
+#[derive(Clone,Debug)]
+pub struct Claim { pub origin:Origin,pub discovery:bool,pub needs_audio:bool,pub expected_stamp:Stamp }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Score { Pass,Fail(&'static str),Unassessed(&'static str) }
+impl Score {
+    pub fn tag(&self)->&'static str {
+        match self {Self::Pass=>"pass",Self::Fail(_)=>"fail",Self::Unassessed(_)=>"unassessed"}
+    }
+}
+fn stamp_gate(r:&Run,c:&Claim)->Option<Score> {
+    use Score::{Fail,Unassessed};
+    if r.origin!=c.origin {return Some(Unassessed("origin_mismatch"));}
+    if r.mode!=Mode::Play {
+        return Some(Fail(if r.mode==Mode::Replay && c.discovery {"replay_not_discovery"} else {"not_ordinary_input"}));
+    }
+    if c.discovery && (!r.fresh_context || r.seed_revealed) {return Some(Fail("discovery_not_blind"));}
+    if r.stamp.run.is_empty() || r.stamp.build.is_empty() || r.stamp.content.is_empty() || r.stamp.camera.is_empty() {
+        return Some(Unassessed("missing_provenance"));
+    }
+    match &r.frame {
+        None=>return Some(Unassessed("no_frame")),
+        Some(f) if f!=&r.stamp=>return Some(Fail("stale_or_wrong_frame")),
+        _=>{}
+    }
+    if r.stamp!=c.expected_stamp {return Some(Fail("wrong_expected_view_or_run"));}
+    if !r.frame_completed {return Some(Unassessed("no_completed_frame"));}
+    if c.needs_audio && r.audible!=Some(true) {return Some(Unassessed("no_measured_audio"));}
+    None
+}
+// Only set membership matters, not iteration order. Use a Vec of unique IDs, not a
+// bitset addressed by caller-controlled u32. The list grows only with actual events.
+fn insert_id(ids:&mut Vec<u32>,id:u32)->bool {
+    if ids.contains(&id) {false} else {ids.push(id); true}
+}
+pub fn score(r:&Run,c:Claim)->Score {
+    use Score::Fail;
+    if let Some(status)=stamp_gate(r,&c) {return status;}
+    let mut moved=false; let mut aimed=false; let mut focused=true;
+    let mut mask=0u8;let mut close=0u64;let mut ren=false;let mut hp=r.hp_initial;
+    let mut won=false;let mut last=0u64;
+    let mut attacks=Vec::new();let mut contacts=Vec::new();let mut hits=Vec::new();
+    for &(tick,e) in &r.events {
+        if tick<last || tick>r.stamp.tick {return Fail("unordered_or_future_event");}
+        last=tick;
+        match e {
+            Event::Forced=>return Fail("forced_state"),
+            Event::Focus(on)=>{focused=on;if !on {attacks.clear();contacts.clear();}},
+            Event::Move|Event::Aim|Event::Attack(_)|Event::SwapRen if !focused=>return Fail("unfocused_input"),
+            Event::Move=>moved=true,Event::Aim=>aimed=true,
+            Event::Toy(i,unmade)=>{
+                if i>=5 {return Fail("unknown_toy");}
+                if !moved || !aimed {return Fail("no_player_approach");}
+                let bit=1u8<<i; if unmade {mask|=bit} else {mask&=!bit}
+            }
+            Event::Open(end)=>{
+                if mask!=31 {return Fail("missing_distinct_toys");}
+                if end<=tick || tick<close {return Fail("invalid_open_interval");} close=end;
+            }
+            Event::SwapRen=>ren=true,
+            Event::Attack(id)=>{
+                if !ren || tick>=close {return Fail("illegal_attack");}
+                if !insert_id(&mut attacks,id) {return Fail("duplicate_attack");}
+            }
+            Event::Contact(id)=>{
+                if !attacks.contains(&id) || tick>=close || !insert_id(&mut contacts,id) {
+                    return Fail("invalid_or_duplicate_contact");
+                }
+            }
+            Event::Hp{attack,before,after}=>{
+                if !contacts.contains(&attack) || !insert_id(&mut hits,attack) {return Fail("hp_without_unique_contact");}
+                if before!=hp || after>=hp {return Fail("wrong_hp_delta");} hp=after;
+            }
+            Event::Quest=>{
+                if hp!=0 || hits.is_empty() || won {return Fail("premature_or_duplicate_quest");} won=true;
+            }
+        }
+    }
+    if won {Score::Pass} else {Fail("no_legitimate_victory")}
+}
+mod fixtures;
+pub use fixtures::{fixture, expected, g0_probe};

@@ -1,0 +1,93 @@
+#![dialect(Rust)]
+// Bounded damped, linearized shallow-water surface. Leaves velocities and rigid actors outside this model.
+// Explicit kick/drift. Courant ratio is validated before stepping. Fixed 60 Hz, no wall clock/no RNG.
+use presentation::water::{Field,Stats,SIDE,CELLS,MAX_HEIGHT,MAX_TICK};
+use presentation::V3;
+const DT:f32=1./60.;
+#[derive(Clone,Copy)]pub struct Config{pub bounds:[f32;4],pub speed:f32,pub damping:f32}
+#[derive(Clone,Copy)]pub struct Probe{pub radius:f32,pub strength:f32}
+#[derive(Clone,Copy)]pub struct Pos{pub p:V3,pub probe:Probe}
+fn sub(a:[f32;2],b:[f32;2])->[f32;2]{[a[0]-b[0],a[1]-b[1]]}
+impl Config{
+ pub fn validate(&self,canal:[f32;5])->Result<(),String>{
+  let b=self.bounds;
+  if !b.iter().all(|v|v.is_finite())||b[0]<canal[0]||b[1]<canal[1]||b[2]>canal[2]||b[3]>canal[3]||!(0.8..=20.).contains(&(b[2]-b[0]))||!(0.8..=20.).contains(&(b[3]-b[1])){
+   return Err("water simulation rectangle must be 0.8 to 20m per side, inside authored pool".into())
+  }
+  if !(0.20..=2.4).contains(&self.speed)||!(0.35..=4.0).contains(&self.damping){return Err("water wave speed/damping out of range".into())}
+  let [a,b]=self.steps();let c=self.speed*DT;let n=c*c*(1./(a*a)+1./(b*b));
+  if n>0.42{return Err("water Courant limit exceeded; use a larger area or lower wave speed".into())}Ok(())
+ }
+ fn steps(&self)->[f32;2]{[(self.bounds[2]-self.bounds[0])/(SIDE-1) as f32,(self.bounds[3]-self.bounds[1])/(SIDE-1) as f32]}
+}
+struct Sim{h:Vec<f32>,v:Vec<f32>,sponge:Vec<f32>,inv:[f32;2],dx:[f32;2],decay:f32,cfg:Config,entries:u32,wake_steps:u32,active:u32}
+impl Sim{
+ fn new(cfg:Config)->Self{
+  let dx=cfg.steps();let mut sponge=vec![1.;CELLS];
+  for z in 0..SIDE{for x in 0..SIDE{
+   let d=x.min(SIDE-1-x).min(z.min(SIDE-1-z));
+   if d<8{let t=(8-d) as f32/8.;sponge[z*SIDE+x]=1.-0.35*t*t;}
+  }}
+  Self{h:vec![0.;CELLS],v:vec![0.;CELLS],sponge,inv:[1./(dx[0]*dx[0]),1./(dx[1]*dx[1])],dx,decay:1.-cfg.damping*DT,cfg,entries:0,wake_steps:0,active:0}
+ }
+ fn kernel(&mut self,xy:[f32;2],r:f32,strength:f32){
+   let b=self.cfg.bounds;let cx=(xy[0]-b[0])/self.dx[0];let cz=(xy[1]-b[1])/self.dx[1];let reach=2.7*r;
+   // Float-to-int happens after inputs have been constrained by contact and the rectangle.
+   let x0=((cx-reach/self.dx[0]).floor() as i32).clamp(1,(SIDE-2)as i32);
+   let x1=((cx+reach/self.dx[0]).ceil() as i32).clamp(1,(SIDE-2)as i32);
+   let z0=((cz-reach/self.dx[1]).floor() as i32).clamp(1,(SIDE-2)as i32);
+   let z1=((cz+reach/self.dx[1]).ceil() as i32).clamp(1,(SIDE-2)as i32);
+   for z in z0..=z1{for x in x0..=x1{
+    let ux=(x as f32-cx)*self.dx[0]/r;let uz=(z as f32-cz)*self.dx[1]/r;let q=ux*ux+uz*uz;
+    // Compact bell footprint rather than every contact applying force to the entire pool.
+    if q<7.29{let g=1.-q/7.29;let k=z as usize*SIDE+x as usize;
+      self.v[k]=(self.v[k]+strength*g*g*g*g*g).clamp(-1.8,1.8);}
+   }}
+ }
+ fn step(&mut self){
+  let c=self.cfg.speed*self.cfg.speed*DT;
+  for z in 1..SIDE-1{for x in 1..SIDE-1{let k=z*SIDE+x;let center=self.h[k];let lap=(self.h[k-1]+self.h[k+1]-2.*center)*self.inv[0]+(self.h[k-SIDE]+self.h[k+SIDE]-2.*center)*self.inv[1];self.v[k]=(self.v[k]+c*lap)*self.decay*self.sponge[k];}}
+  for k in 0..CELLS{self.h[k]=((self.h[k]+self.v[k]*DT)*self.sponge[k]).clamp(-MAX_HEIGHT,MAX_HEIGHT);}
+ }
+ fn field(self,tick:u32)->Field{
+  let(mut max,mut energy,mut edge,mut count,mut sx,mut sz)=(0f32,0f32,0f32,0u32,0f32,0f32);
+  for z in 0..SIDE{for x in 0..SIDE{let h=self.h[z*SIDE+x];let e=h*h;max=max.max(h.abs());energy+=e;sx+=e*x as f32;sz+=e*z as f32;
+    if x<8||z<8||x>=SIDE-8||z>=SIDE-8{edge+=e;count+=1;}
+  }}
+  let center=if energy>1e-20{[self.cfg.bounds[0]+self.dx[0]*sx/energy,self.cfg.bounds[1]+self.dx[1]*sz/energy]}else{[0.;2]};
+  Field{bounds:self.cfg.bounds,height:self.h,stats:Stats{tick,entries:self.entries,wake_steps:self.wake_steps,active:self.active,peak:max,rms:(energy/CELLS as f32).sqrt(),edge_rms:(edge/count as f32).sqrt(),center}}
+ }
+}
+fn local(p:V3,k:f32)->[f32;2]{[p[0]-k*p[2]*p[2],p[2]]}
+fn open(x:[f32;2],b:[f32;4])->bool{x[0]>b[0]&&x[0]<b[2]&&x[1]>b[1]&&x[1]<b[3]}
+fn touch(p:&Pos,level:f32,b:[f32;4],k:f32)->bool{(p.p[1]-level).abs()<p.probe.radius&&open(local(p.p,k),b)}
+pub fn solve(cfg:Config,canal:[f32;5],curve:f32,tick:u32,len:usize,mut at:impl FnMut(usize,u32)->Result<Pos,String>)->Result<Field,String>{
+ cfg.validate(canal)?;
+ if tick>MAX_TICK||len>12{return Err("water preview limited to 480 ticks and 12 movers".into())}
+ let mut sim=Sim::new(cfg);let mut prev=Vec::with_capacity(len);
+ for i in 0..len{prev.push(at(i,0)?);}
+ sim.active=prev.iter().filter(|p|touch(p,canal[4],cfg.bounds,curve)).count()as u32;
+ for t in 1..=tick{
+  sim.active=0;
+  for (i,last) in prev.iter_mut().enumerate(){
+   let cur=at(i,t)?;let a=local(last.p,curve);let b=local(cur.p,curve);let was=touch(last,canal[4],cfg.bounds,curve);let is=touch(&cur,canal[4],cfg.bounds,curve);
+   let move_xy=sub(b,a);let len=(move_xy[0]*move_xy[0]+move_xy[1]*move_xy[1]).sqrt();let r=cur.probe.radius.max(0.064);
+   if is{sim.active+=1;
+    // Only an actual vertical crossing/downward entry excites the entry kernel.
+    if !was&&(last.p[1]-canal[4]).abs()>=cur.probe.radius&&cur.p[1]<last.p[1]&&open(a,cfg.bounds){
+      let entry=(last.p[1]-cur.p[1])*60.;sim.kernel(b,r,cur.probe.strength*entry.min(2.8)*0.41);sim.entries+=1;
+    }
+    // Speed-proportional bow/trough dipole. A stationary object is water-neutral.
+    if len>0.00005{
+     let f=cur.probe.strength*(60.*len).min(3.4)*0.032;
+     let dir=[move_xy[0]/len,move_xy[1]/len];
+     sim.kernel([b[0]+dir[0]*r*0.69,b[1]+dir[1]*r*0.69],r,f);
+     sim.kernel([b[0]-dir[0]*r*0.56,b[1]-dir[1]*r*0.56],r,-f*0.88);
+     sim.wake_steps+=1;
+    }
+   }
+   *last=cur;
+  }
+  sim.step();
+ }let field=sim.field(tick);field.validate()?;Ok(field)
+}

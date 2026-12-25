@@ -1,0 +1,43 @@
+#![dialect(Rust)]
+pub mod clock;pub mod modules;pub mod resource;pub mod state;
+pub mod state_cases;
+use contracts::{Handle,ErrorCode};
+pub struct Arena<T>{items:Vec<(u32,Option<T>)>}
+impl<T:Default> Default for Arena<T>{fn default()->Self{Self::new()}}
+pub fn g0()->bool{g0_probe().is_ok()}
+impl<T> Arena<T>{
+ pub fn new()->Self{Self{items:vec![]}}
+ pub fn insert(&mut self,item:T)->Result<Handle,ErrorCode>{
+  for(i,(g,x))in self.items.iter_mut().enumerate(){if x.is_none()&&*g!=u32::MAX{*g+=1;*x=Some(item);return Ok(Handle{slot:i as u32,generation:*g})}}
+  let slot=u32::try_from(self.items.len()).map_err(|_|ErrorCode::InvalidValue)?;
+  self.items.push((1,Some(item)));Ok(Handle{slot,generation:1})
+ }
+ pub fn get(&self,h:Handle)->Result<&T,ErrorCode>{match self.items.get(h.slot as usize){Some((g,Some(x))) if *g==h.generation=>Ok(x),_=>Err(ErrorCode::StaleHandle)}}
+ pub fn remove(&mut self,h:Handle)->Result<T,ErrorCode>{match self.items.get_mut(h.slot as usize){Some((g,x)) if *g==h.generation=>x.take().ok_or(ErrorCode::StaleHandle),_=>Err(ErrorCode::StaleHandle)}}
+}
+pub fn seconds_to_ticks_60(s:&str)->Result<u64,ErrorCode>{
+ let (w,f)=s.split_once('.').unwrap_or((s,""));if w.is_empty()||s.ends_with('.')||f.len()>9{return Err(ErrorCode::InvalidValue)}
+ let mut whole=0u64;
+ for b in w.bytes(){if !b.is_ascii_digit(){return Err(ErrorCode::InvalidValue)}
+ whole=whole.checked_mul(10).and_then(|x|x.checked_add((b-b'0') as u64)).ok_or(ErrorCode::InvalidValue)?;}
+ let mut den=1u64;let mut frac=0u64;for b in f.bytes(){if !b.is_ascii_digit(){return Err(ErrorCode::InvalidValue)}frac=frac*10+(b-b'0')as u64;den*=10;}
+ whole.checked_mul(60).and_then(|v|v.checked_add((frac*60+den-1)/den)).ok_or(ErrorCode::InvalidValue)
+}
+pub fn g0_probe()->Result<(),String>{
+ use modules::{profile,module,resolve};contracts::g0_probe()?;
+ let mut arena=Arena::new();let h=arena.insert(1).map_err(|e|e.to_string())?;
+ arena.remove(h).map_err(|e|e.to_string())?;let h2=arena.insert(2).map_err(|e|e.to_string())?;
+ if h.slot!=h2.slot||arena.get(h)!=Err(ErrorCode::StaleHandle){return Err("generational handle not protected".into())}
+ resolve(&profile(false)).map_err(|e|format!("valid graph {e}"))?;
+ for (mods,expect) in [
+ (vec![module("m","x",&[("y",1)]),module("n","y",&[("x",1)])],ErrorCode::DependencyCycle),
+ (vec![module("game","game",&[("collision",1)])],ErrorCode::MissingCapability),
+ (vec![module("a","collision",&[]),module("b","collision",&[])],ErrorCode::DuplicateProvider),
+ (vec![module("a","x",&[]),module("b","y",&[("x",2)])],ErrorCode::IncompatibleVersion)]{
+ if resolve(&mods)!=Err(expect){return Err(format!("failed guard {expect}"))}
+ }Ok(())
+}
+pub fn exact_durations()->bool{
+ for (s,n) in [("0.25",15),("0.27",17),("0.000000001",1),("1",60)] {if seconds_to_ticks_60(s)!=Ok(n){return false}}
+ for s in ["-1","NaN",".2","1.","1.2345678901","18446744073709551615"]{if seconds_to_ticks_60(s).is_ok(){return false}}true
+}

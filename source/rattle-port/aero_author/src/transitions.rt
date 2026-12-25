@@ -1,0 +1,85 @@
+use super::*;
+use content::overlay::Edit as FieldEdit;
+use std::io::Write;
+fn code(p:content::Problem)->String{format!("{}:{}",p.code,p.field)}
+fn timing(t:u128)->V{V::Number(t.to_string())}
+pub(super) fn edit<G:Pictures>(h:&mut Host<G>,c:&Edit)->R<V>{
+    match c{
+        Edit::Stage{base,fog_milli,sword_start}=>{
+            if h.pending.len()>=128{return Err("transaction-budget".into());}let mut list=Vec::new();
+            if let Some(f)=fog_milli{list.push(FieldEdit::fog_milli(u32::from(*f)));}if let Some(t)=sword_start{list.push(FieldEdit::start_ticks(u32::from(*t)));}
+            let timer=std::time::Instant::now();let p=h.ws.stage(*base,h.ws.digest(),&list).map_err(code)?;let validated=timer.elapsed().as_micros();
+            let mut w=h.run.world.clone();w.update_rules_from_manifest(w.view().revision,p.manifest(),&h.defaults).map_err(label)?;
+            let id=h.next;let next=id.checked_add(1).ok_or("transaction-budget")?;
+            let out=obj(vec![("transaction",n(id)),("base",n(*base)),("digest",t(p.digest())),("affected",V::List(p.affected().iter().map(|v|t(v)).collect())),("changed",n(p.diff().len() as u64)),("status",t("prepared"))]);
+            h.next=next;h.pending.insert(id,p);h.phase("stage",obj(vec![("validate_authored_change",timing(validated)),("total",timing(timer.elapsed().as_micros()))]));Ok(out)
+        }
+        Edit::Apply{base,transaction}=>{
+            let p=h.pending.get(transaction).ok_or("unknown-transaction")?;if h.ws.revision()!=*base{return Err("stale-base".into());}
+            let need=(p.diff().iter().any(|d|d.id=="lobby.fog"),p.diff().iter().any(|d|d.id=="ren.combo.a"));
+            let mut next=h.ws.clone();next.apply(p).map_err(code)?;commit(h,next,need)?;
+            h.active=Some(*transaction);Ok(obj(vec![("generation",n(h.ws.revision())),("transaction",n(*transaction)),("tick",n(h.tick())),("status",t("committed-not-accepted")),("pixel_effect",V::Bool(h.proof.0)),("new_hit",V::Bool(h.proof.1))]))
+        }
+        Edit::Compare{transaction}=>{
+            let p=h.pending.get(transaction).ok_or("unknown-transaction")?;let active=h.active==Some(*transaction);
+            let changes=p.diff().iter().map(|d|obj(vec![("id",t(&d.id)),("field",t(&d.field)),("old",t(&d.before)),("new",t(&d.after))])).collect();
+            Ok(obj(vec![("active",V::Bool(active)),("source",t(h.ws.authored_digest())),("candidate",t(p.digest())),("generation",n(h.ws.revision())),("pixel_effect",V::Bool(active&&h.proof.0)),("new_hit",V::Bool(active&&h.proof.1)),("changes",V::List(changes))]))
+        }
+        Edit::Revert{base,transaction}=>{
+            if h.active!=Some(*transaction){return Err("not-active".into());}let mut ws=h.ws.clone();ws.rollback(*base).map_err(code)?;
+            commit(h,ws,(false,false))?;h.active=None;Ok(obj(vec![("status",t("reverted")),("generation",n(h.ws.revision())),("tick",n(h.tick()))]))
+        }
+        Edit::Promote{base,transaction}=>{
+            if h.active!=Some(*transaction)||*base!=h.ws.revision(){return Err("stale-base".into());}
+            if (h.need.0&&!h.proof.0)||(h.need.1&&!h.proof.1){return Err("proof-required".into());}
+            h.source_current()?;let dir=h.published.as_ref().ok_or("promotion-destination-not-configured")?;
+            if !dir.is_dir(){return Err("promotion-directory-absent".into());}
+            let mut ws=h.ws.clone();let data=ws.promote(*base,&h.source_base).map_err(code)?;
+            if Manifest::parse(&data).map_err(code)?.encode()!=h.map.encode(){return Err("clean-rebuild-mismatch".into());}
+            let id=ws.digest().to_string();let name=format!("lobby-{id}.aero");let dest=dir.join(&name);
+            let scratch=dir.join(format!(".aero-pending-{}-{}",std::process::id(),transaction));
+            let mut fd=std::fs::OpenOptions::new().write(true).create_new(true).open(&scratch).map_err(|e|format!("destination-conflict:{e}"))?;
+            let publish=(||->R<()>{
+                fd.write_all(data.as_bytes()).and_then(|_|fd.sync_all()).map_err(|e|e.to_string())?;
+                h.source_current()?;std::fs::hard_link(&scratch,&dest).map_err(|e|format!("destination-conflict:{e}"))
+            })();drop(fd);let _=std::fs::remove_file(&scratch);publish?;
+            h.source_base=ws.authored_digest().into();h.ws=ws;
+            Ok(obj(vec![("status",t("exported-new-source")),("digest",t(&id)),("file",t(&name))]))
+        }
+    }
+}
+fn window<G:Pictures>(h:&Host<G>,m:&Manifest)->R<u64>{
+    let expected=m.get("ren.combo.a").ok_or("missing rule")?.ticks("start").map_err(|e|e.to_string())? as u64;
+    let id=hash(m.encode().as_bytes())?;
+    for contact in [true,false] {
+        let world=simulation::World::from_manifest(m,&h.defaults).map_err(label)?;
+        let mut r=Runtime::new(world,&h.boot.ids.authority,&id);
+        let trace=if contact{h.boot.text("scenarios/lobby-normal.tsv")?}else{"1 attack down\n2 attack up"};
+        for edge in kernel::state::parse_actions(trace).map_err(label)?{r.schedule(edge).map_err(label)?;}
+        let mut start=BTreeMap::new();let mut hits=Vec::new();
+        for _ in 0..95{for e in r.tick().map_err(label)?.events{match e.event{
+            Event::Stage{index:0,swing,..}=>{start.insert(swing,e.tick);}
+            Event::Hit{index:0,swing,..}=>{hits.push(e.tick.checked_sub(*start.get(&swing).ok_or("unmatched stage")?).ok_or("unmatched stage")?);}
+            _=>{}
+        }}}
+        if (contact&&(hits.len()!=1||hits[0]!=expected))||(!contact&&!hits.is_empty()){return Err("paired-hit-window-failed".into());}
+    }Ok(expected)
+}
+fn commit<G:Pictures>(h:&mut Host<G>,ws:Workspace,need:(bool,bool))->R<()>{
+    let timer=std::time::Instant::now();let paired=need.1&&window(h,&h.map)?!=window(h,ws.active())?;let stage1=timer.elapsed().as_micros();
+    let mut next=h.run.clone();let revision=next.world.view().revision;
+    next.world.update_rules_from_manifest(revision,ws.active(),&h.defaults).map_err(label)?;
+    next.rebind_content(&hash(ws.active().encode().as_bytes())?).map_err(label)?;
+    let stage2=timer.elapsed().as_micros();let mut visual=false;
+    if G::ENABLED{
+        let tentative=h.scene(ws.active(),&next)?;
+        if need.0{let (current,_)=h.capture()?;let _=current;}
+        let base_done=timer.elapsed().as_micros();let density=ws.active().get("lobby.fog").ok_or("missing-fog")?.float("density").map_err(|e|e.to_string())?;
+        let baseline=if need.0{h.completed.as_ref()}else{None};
+        let (cap,changed,ready,read)=h.gpu.candidate(ws.revision(),density,tentative,baseline,&timer)?;
+        h.completed=Some(cap);visual=changed;
+        h.phase("commit-render",obj(vec![("build_tentative_snapshot",timing(base_done-stage2)),("prepare_shader",timing(ready-base_done)),("preview_readback",timing(read-ready)),("publish_render",timing(timer.elapsed().as_micros()-read))]));
+    }else if need.0{return Err("no-render:cannot-prepare-dependent-visual".into());}
+    h.run=next;h.map=ws.active().clone();h.ws=ws;h.need=need;h.witness=None;h.paired=paired;h.proof=(need.0&&visual,false);
+    h.phase("commit",obj(vec![("witness_controls",timing(stage1)),("build_tentative_world",timing(stage2-stage1)),("total",timing(timer.elapsed().as_micros()))]));Ok(())
+}

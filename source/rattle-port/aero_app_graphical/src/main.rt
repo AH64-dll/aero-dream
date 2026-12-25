@@ -1,0 +1,2 @@
+#![dialect(Rust)]
+fn main(){graphical_mode::entry(None);}

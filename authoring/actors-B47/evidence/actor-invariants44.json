@@ -1,0 +1,67 @@
+{
+  "ticks_per_shot": 151,
+  "frame_keypoints": [
+    3,
+    17,
+    31,
+    53
+  ],
+  "notes": "Independent source-space pose/skin invariants, separate from matching native engine receipts.",
+  "1": {
+    "uvMappedMeshes": [
+      "hero-ginger-cc0-curled",
+      "hero-cc0-silver-head",
+      "hero-silver-body"
+    ],
+    "skinMaxAbsCoordinate": 0.7328335055175639,
+    "plantedFootPositions_m": {
+      "near": [
+        -0.71518,
+        0.045,
+        -2.71488
+      ],
+      "far": [
+        -0.82297,
+        0.045,
+        -2.72239
+      ]
+    },
+    "forepawContactAtTick76": {
+      "fridge-coin-press": {
+        "targetGap_m": 2.2728639041163605e-06,
+        "tip_m": [
+          -0.9530361446149435,
+          0.7874020240732991,
+          -2.5564728303665984
+        ],
+        "centerOffset_magnitude_m": 0.03361731976997422
+      },
+      "fridge-coin-bezel support": {
+        "targetGap_m": 2.33516074117607e-06,
+        "tip_m": [
+          -0.9845264567300641,
+          0.7554005993741933,
+          -2.526585308022474
+        ],
+        "centerOffset_magnitude_m": 0.03861129150005924
+      }
+    },
+    "maxHockToFootIKDriftBetweenKeys_m": 0.0025741138015833113
+  },
+  "3": {
+    "uvMappedMeshes": [],
+    "skinMaxAbsCoordinate": 0.9396643881507595,
+    "minWettedBodyClearance_m": 0.05232747018401662
+  },
+  "4": {
+    "uvMappedMeshes": [
+      "woven-mat",
+      "hero-mint-shiba-body",
+      "hero-mint-shiba-head",
+      "hero-mint-shiba-jaw"
+    ],
+    "skinMaxAbsCoordinate": 0.6667378765221107,
+    "minSoleWorldHeight_m": 0.1015041956846828,
+    "maxSoleWorldHeight_m": 0.1015041956846828
+  }
+}

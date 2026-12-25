@@ -1,0 +1,19 @@
+#![dialect(Rust)]
+use std::{path::Path,time::Instant};
+use content::{art::original_art,cells::{CellCache,Unload}};
+fn run()->Result<(),String>{
+    let arg=std::env::args().nth(1).ok_or("isolated input directory required")?;let root=Path::new(&arg);let boot=composition::Boot::open(true)?;let a=original_art(&boot.root)?;
+    let mut c=CellCache::from_art(root,&a,3500)?;let dock="valley.dock";let garden="valley.garden";
+    let h=digest::sha256(&std::fs::read(root.join("garden-stack.png")).map_err(|e|e.to_string())?).map_err(|_|"digest backend")?;if Some(&h)!=a.sources.get("garden-stack.png"){return Err("garden digest".into())}
+    println!("round,elapsed_ns,loaded,hits,evicted,resident_bytes,resident_peak_bytes,staging_overlap_peak_bytes,storage_bytes,hash_check_ns,read_ns");
+    for i in 1..=100{let start=Instant::now();let low=c.acquire(garden)?;let old=low.generation;
+        if !c.acquire(dock).unwrap_err().contains("pinned"){return Err("expected pinned".into())}let other=c.acquire(garden)?;
+        if other.generation!=old||c.unload(garden)!=Unload::Deferred(2){return Err("lease count".into())}
+        drop(low);c.collect();if c.unload(garden)!=Unload::Deferred(1){return Err("retiring".into())}drop(other);c.collect();if c.telemetry().resident_bytes!=0{return Err("resident bytes".into())}
+        let anchor=c.acquire(dock)?;if c.acquire(garden).is_ok()||c.acquire(dock)?.generation!=anchor.generation||anchor.generation<=old||c.telemetry().resident_bytes!=anchor.bytes{return Err("bad pressure accounting".into())}
+        let h=digest::sha256(anchor.files.get("signal-lamp.glb").ok_or("lamp missing")?).map_err(|_|"digest backend")?;if a.sources.get("signal-lamp.glb")!=Some(&h){return Err("lamp digest".into())}
+        drop(anchor);if c.unload(dock)!=Unload::Removed{return Err("expected removal".into())}let s=c.telemetry();if s.max_resident_bytes>3500||s.max_old_plus_staged_bytes<=3500||s.max_old_plus_staged_bytes>7001||s.evicted!=2*i{return Err("pressure peak".into())}
+        println!("{},{},{},{},{},{},{},{},{},{},{}",i,start.elapsed().as_nanos(),s.loaded,s.hits,s.evicted,s.resident_bytes,s.max_resident_bytes,s.max_old_plus_staged_bytes,s.storage_bytes,s.hash_check_ns,s.storage_read_ns);
+    }Ok(())
+}
+fn main()->Result<(),String>{run()}

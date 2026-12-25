@@ -1,0 +1,119 @@
+hero-mint-shiba-body 2024 4031
+hero-mint-shiba-head 1278 2433
+hero-mint-shiba-jaw 300 530
+hero-mint-shiba-body textured faces 4031 authored interior 0 vertices old/new 2024 3324
+hero-mint-shiba-head textured faces 2433 authored interior 0 vertices old/new 1278 1621
+hero-mint-shiba-jaw textured faces 218 authored interior 312 vertices old/new 300 329
+exact weld seafront-block0 saved bytes 1728 remaining 2127536
+exact weld seafront-block3 saved bytes 1248 remaining 2126288
+exact weld harbor-tram saved bytes 29376 remaining 2096912
+hero-ginger-cc0-curled textured faces 3590 authored interior 0 vertices old/new 1749 3236
+hero-cc0-silver-head textured faces 1333 authored interior 596 vertices old/new 1009 1450
+exact weld dayline-express-hull saved bytes 48 remaining 2037572
+exact weld station-clear-canopy saved bytes 40416 remaining 1997156
+{
+  "0": [
+    [
+      0,
+      0.02085648137884642,
+      0.005751313994148716
+    ],
+    [
+      8,
+      0.02105241701143601,
+      0.007073377164670329
+    ],
+    [
+      22,
+      0.030442517120489797,
+      0.00790093812384692
+    ],
+    [
+      42,
+      0.03215187925793767,
+      0.005090004059112605
+    ],
+    [
+      60,
+      0.03521429635898449,
+      0.003952463453842083
+    ],
+    [
+      78,
+      0.022869380495345776,
+      0.0018309267672509484
+    ],
+    [
+      100,
+      0.024881088748494495,
+      0.0011996460918295324
+    ],
+    [
+      118,
+      0.02276479452084333,
+      0.000965084858546384
+    ],
+    [
+      132,
+      0.017007334221356946,
+      0.002635246773845077
+    ],
+    [
+      150,
+      0.024580705197690542,
+      0.0010340377764071554
+    ]
+  ],
+  "1": [
+    [
+      0,
+      0.009212928984645806,
+      0.0009224546782495871
+    ],
+    [
+      8,
+      0.0029459940194434746,
+      0.0008165154065121716
+    ],
+    [
+      22,
+      0.01275510933830621,
+      0.0020242234197854047
+    ],
+    [
+      42,
+      0.005558480578665637,
+      0.005350590228648838
+    ],
+    [
+      60,
+      0.008636253740003274,
+      0.0008478612719293648
+    ],
+    [
+      78,
+      0.008557921638530024,
+      0.0011666743869401808
+    ],
+    [
+      100,
+      0.019391149130389265,
+      0.0025291707564398494
+    ],
+    [
+      118,
+      0.02391216774347551,
+      0.004140350995373883
+    ],
+    [
+      132,
+      0.0357516880854951,
+      0.0004188198649460029
+    ],
+    [
+      150,
+      0.02308682175841449,
+      0.0004504589092726454
+    ]
+  ]
+}

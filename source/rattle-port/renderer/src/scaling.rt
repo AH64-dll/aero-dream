@@ -1,0 +1,216 @@
+#![dialect(Rust)]
+// All policies in this module are visual-only. No simulation tick, RNG, actor or save input.
+use super::{Key,mesh_key,world_gpu,Surface};
+use presentation::{Shape,MeshKind,Material,PlayerCamera,FrameTag,SceneView};
+use presentation::imported::ImportedArt;
+use presentation::meshes::{dot,sub,CpuMesh};
+use std::collections::{BTreeMap,BTreeSet};
+
+pub(super) const LITE:Key=7;
+const MAX_PARTICLES:usize=2048;
+const MAX_FULL:usize=256;
+const UP:f32=12.0;
+const DOWN:f32=8.0;
+const GEOMETRY_BYTES:usize=64*1024*1024;
+const ART_BYTES:usize=64*1024*1024;
+pub(super) fn lane(s:Surface)->usize{match s{Surface::Active=>0,Surface::Preview=>1,Surface::Desktop=>2}}
+
+fn vector_bytes<T>(v:&Vec<T>)->usize{v.capacity().saturating_mul(std::mem::size_of::<T>())}
+pub(super) fn art_bytes(a:&ImportedArt)->usize{
+    let mut n=std::mem::size_of::<ImportedArt>().saturating_add(vector_bytes(&a.lamp_poses));
+    for p in &a.lamp_poses{n=n.saturating_add(vector_bytes(p))}
+    n=n.saturating_add(vector_bytes(&a.lamp_normals)).saturating_add(vector_bytes(&a.lamp_indices)).saturating_add(vector_bytes(&a.layers));
+    for p in &a.layers{n=n.saturating_add(vector_bytes(p))}n
+}
+pub(super) fn admit_art(old:Option<&ImportedArt>,new:&ImportedArt)->Result<(),String>{
+    if old.map_or(0,art_bytes).saturating_add(art_bytes(new))>ART_BYTES{return Err("old plus staged CPU art exceeds 64 MiB".into())}Ok(())
+}
+fn upper_bytes(key:Key,m:MeshKind,art:Option<&ImportedArt>,authored:&[CpuMesh])->Result<usize,String>{
+    if key==LITE{return Ok(6*48+24*4)}
+    // Fixed built-in generators all produce fewer than 2,048 vertices and 8,192 indices.
+    match m{
+        MeshKind::Lamp(i)=>{let a=art.ok_or("unresolved lamp")?;
+            let p=a.lamp_poses.get(i as usize).ok_or("unresolved lamp pose")?;
+            Ok(p.len()*48+a.lamp_indices.len()*4)}
+        MeshKind::Stack(i)=>{let a=art.ok_or("unresolved stack")?;
+            let p=a.layers.get(i as usize).ok_or("unresolved layer")?;
+            // garden() omits empty texels; four vertices/six indices per opaque texel.
+            Ok(p.iter().filter(|v|v[3]!=0).count()*(4*48+6*4))}
+        MeshKind::Authored(i)=>{let n=authored.get(i as usize).ok_or("unresolved authored mesh")?;Ok(n.pos.len()*(if n.surface.is_some()&&!n.sky8.is_empty(){52}else{48})+n.ix.len()*4)},
+        MeshKind::Meadow|MeshKind::RefinedMeadow|MeshKind::LeafCluster=>Ok(16384*48+32768*4),
+        _=>Ok(2048*48+8192*4),
+    }
+}
+#[derive(Default)]
+pub(super) struct Residency {
+    // Lease sets are separate for captures, overlay previews and desktop submissions.
+    pins:[BTreeSet<Key>;3]
+}
+impl Residency {
+    pub(super) fn clear_imports(&mut self){for set in &mut self.pins{set.retain(|k|*k<256 || *k>=768)}}
+    pub(super) fn clear_authored(&mut self){for set in &mut self.pins{set.retain(|k|!(768..832).contains(k));}}
+    pub(super) fn drop_preview(&mut self,cache:&mut BTreeMap<Key,world_gpu::Model>){
+        self.pins[1].clear();self.trim(cache);
+    }
+    fn trim(&self,cache:&mut BTreeMap<Key,world_gpu::Model>){
+        cache.retain(|k,_|*k<256 || self.pins.iter().any(|set|set.contains(k)));
+    }
+    // A frame's visible cell is its declared scene/room view, including imported art extras.
+    // Mesh keys are the shared GPU resources, not the shapes; identical keys are uploaded once.
+    // Do not release any previously published lease until every requested upload is admitted.
+    pub(super) fn acquire(&mut self,cache:&mut BTreeMap<Key,world_gpu::Model>,target:Option<usize>,
+                          want:&BTreeMap<Key,MeshKind>,art:Option<&ImportedArt>,authored:&[CpuMesh])->Result<(),String>{
+        let mut resident=cache.values().fold(0usize,|n,m|n.saturating_add(m.gpu_bytes()));
+        let mut staged=BTreeMap::new();
+        for (&key,&kind) in want {
+            if cache.contains_key(&key){continue}
+            let ceiling=upper_bytes(key,kind,art,authored)?;
+            if resident.saturating_add(ceiling)>GEOMETRY_BYTES{return Err("old plus staged mesh buffers exceed 64 MiB".into())}
+            let model=if key==LITE{world_gpu::Model::new_mote()?}else{world_gpu::Model::new(kind,art,authored)?};
+            let actual=model.gpu_bytes();if actual>ceiling{return Err("mesh generator exceeded its admission bound".into())}
+            resident+=actual;staged.insert(key,model);
+        }
+        cache.append(&mut staged);
+        if let Some(slot)=target{self.pins[slot]=want.keys().copied().collect();}
+        self.trim(cache);Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct History {tag:Option<FrameTag>,zone:Option<i32>,keys:BTreeMap<u32,bool>}
+impl History{
+    fn reusable(&self,tag:&FrameTag,zone:Option<i32>)->bool{
+        self.zone==zone && self.tag.as_ref().is_some_and(|p|p.session==tag.session&&p.build==tag.build&&
+            p.content==tag.content&&p.rule==tag.rule&&p.shader==tag.shader&&p.camera==tag.camera&&
+            p.generation==tag.generation&&tag.tick>=p.tick&&tag.frame>=p.frame)
+    }
+}
+// A small header per validated art generation, built once at install, not once per draw.
+// Radius is around the imported local origin so rotations and off-center geometry stay enclosed.
+#[derive(Default)]
+pub(super) struct ArtRadii{lamp:Vec<f32>,stack:f32,layers:usize}
+impl ArtRadii{
+    pub(super) fn new(a:&ImportedArt)->Self{
+        Self{lamp:a.lamp_poses.iter().map(|p|p.iter().map(|v|dot(*v,*v)).fold(0.0,f32::max).sqrt()).collect(),
+            stack:(a.half_m[0]*a.half_m[0]+a.half_m[2]*a.half_m[2]).sqrt(),layers:a.layers.len()}
+    }
+    fn get(&self,m:MeshKind)->Result<Option<f32>,String>{match m {
+        MeshKind::Lamp(i)=>self.lamp.get(i as usize).copied().map(Some).ok_or_else(||"unresolved lamp pose".into()),
+        MeshKind::Stack(i)=>if (i as usize)<self.layers{Ok(Some(self.stack))}else{Err("unresolved sprite layer".into())},
+        _=>Ok(None)
+    }}
+}
+struct Projection{eye:[f32;3],f:[f32;3],right:[f32;3],up:[f32;3],tx:f32,ty:f32,height:f32,far:f32,valid:bool}
+impl Projection{
+    fn new(c:&PlayerCamera,w:u32,h:u32)->Self{
+        let (f,right,up)=super::sky::basis(c);
+        let ty=(0.5*c.fov_deg.to_radians()).tan();let tx=ty*w as f32/h as f32;
+        Self{eye:c.eye,f,right,up,tx,ty,far:c.far_m,height:h as f32,valid:dot(up,up)>0.99&&tx.is_finite()&&tx>0.&&ty>0.}
+    }
+    // max semiaxis bounds the geometry of an ellipsoid. 2% margin also covers allowed
+    // quaternion roundoff. Intersection with the eye/near plane is never projected with a divide by zero.
+    fn pixels(&self,s:&Shape)->Option<f32>{
+        self.project(s,1.0)
+    }
+    fn project(&self,s:&Shape,local_radius:f32)->Option<f32>{
+        let radius=0.51*local_radius*s.size[0].max(s.size[1]).max(s.size[2]);
+        if !self.valid||!radius.is_finite(){return Some(f32::INFINITY)}
+        let delta=sub(s.center,self.eye);let z=dot(delta,self.f);let x=dot(delta,self.right).abs();let y=dot(delta,self.up).abs();
+        if !z.is_finite()||!x.is_finite()||!y.is_finite(){return Some(f32::INFINITY)}
+        if z+radius<0.04||z-radius>self.far || x>z*self.tx+radius*(1.+self.tx*self.tx).sqrt() ||
+            y>z*self.ty+radius*(1.+self.ty*self.ty).sqrt(){return None}
+        if z-radius<=0.04{return Some(f32::INFINITY)}
+        // Conservative edge-of-frame correction: projection has both transverse and axial derivatives.
+        let off=1.+(x.max(y)+radius)/(z-radius);
+        Some(self.height*radius*off/(self.ty*(z-radius)))
+    }
+}
+pub(super) struct FramePlan{
+    pub(super) models:BTreeMap<Key,MeshKind>,
+    glass_eye:[f32;3],choices:BTreeMap<usize,bool>, // source ordinal, never a duplicate producer key
+    history:History,
+}
+impl FramePlan{
+    pub(super) fn new(v:&SceneView,extra:&[Shape],zone:Option<i32>,w:u32,h:u32,previous:&History,radii:&ArtRadii)->Result<Self,String>{
+        let camera=Projection::new(&v.camera,w,h);let reuse=previous.reusable(&v.tag,zone);
+        let mut keys=BTreeMap::new();let mut choices=BTreeMap::new();let mut full=0usize;let mut models=BTreeMap::new();
+        for (ordinal,shape) in v.shapes.iter().chain(extra).enumerate(){
+            let mut key=mesh_key(shape.mesh);
+            if let Some(id)=shape.particle_id{
+                if keys.len()>=MAX_PARTICLES{continue}
+                let Some(p)=camera.pixels(shape) else {continue};
+                let old=reuse && previous.keys.get(&id)==Some(&true);
+                let hi=full<MAX_FULL && if old{p>=DOWN}else{p>=UP};if hi{full+=1}else{key=LITE}
+                if keys.insert(id,hi).is_some(){return Err("duplicate visible particle key".into())}
+                choices.insert(ordinal,hi);
+            }else if let Some(radius)=radii.get(shape.mesh)?{
+                if camera.project(shape,radius).is_none(){continue}
+            }
+            models.insert(key,shape.mesh);
+        }
+        Ok(Self{models,glass_eye:v.camera.eye,choices,history:History{tag:Some(v.tag.clone()),zone,keys}})
+    }
+    fn key(&self,ordinal:usize,s:&Shape)->Option<Key>{
+        match s.particle_id{None=>{let key=mesh_key(s.mesh);self.models.contains_key(&key).then_some(key)},Some(_)=>self.choices.get(&ordinal).map(|&hi|if hi{1}else{LITE})}
+    }
+    pub(super) fn commit(self,dst:&mut History){*dst=self.history;}
+    pub(super) fn submit<'a,I>(&self,shapes:I,models:&BTreeMap<Key,world_gpu::Model>,world:&world_gpu::WorldPass,art:Option<&ImportedArt>,defer_glass:bool)->Result<(),String>
+    where I:IntoIterator<Item=&'a Shape>{
+        let mut run:Vec<&Shape>=Vec::with_capacity(world_gpu::MAX_INSTANCES);
+        let mut state=None;
+        let mut glass=Vec::new();
+        for (ordinal,s) in shapes.into_iter().enumerate(){
+            let Some(k)=self.key(ordinal,s) else{flush(&mut run,state,world,models)?;state=None;continue};
+            if s.material.is_glass(){if !defer_glass{glass.push((k,s));}continue;}
+            let next=Signature::new(k,s,art)?;
+            if state!=Some(next)||run.len()==world_gpu::MAX_INSTANCES||!compatible(&run,s){
+                flush(&mut run,state,world,models)?;state=Some(next);
+            }
+            run.push(s);
+        }
+        flush(&mut run,state,world,models)?;
+        self.draw_glass(glass,models,world,art,false)
+    }
+    pub(super) fn submit_deferred_glass<'a,I>(&self,shapes:I,models:&BTreeMap<Key,world_gpu::Model>,world:&world_gpu::WorldPass,art:Option<&ImportedArt>,nearest_coat:bool)->Result<(),String>
+    where I:IntoIterator<Item=&'a Shape>{
+        let glass=shapes.into_iter().enumerate().filter_map(|(i,s)|{
+            if s.material.is_glass(){self.key(i,s).map(|k|(k,s))}else{None}
+        }).collect();
+        self.draw_glass(glass,models,world,art,nearest_coat)
+    }
+    fn draw_glass(&self,mut glass:Vec<(Key,&Shape)>,models:&BTreeMap<Key,world_gpu::Model>,world:&world_gpu::WorldPass,art:Option<&ImportedArt>,nearest_coat:bool)->Result<(),String>{
+        if !glass.is_empty(){
+            glass.sort_by(|a,b| {let d=|s:&Shape|{let x=sub(s.center,self.glass_eye);dot(x,x)};d(b.1).total_cmp(&d(a.1))});
+           world.blend_glass(true);let result=(||->Result<(),String>{for(k,s)in glass{let a=Signature::new(k,s,art)?;let m=models.get(&k).ok_or("missing glass mesh")?;
+              if (nearest_coat && matches!(s.material,Material::LowEGlass|Material::SilverGlass|Material::LaminatedGlazing)) || s.material==Material::CoatedMirror{
+                unsafe{crate::gl::glDepthMask(1);crate::gl::glColorMask(0,0,0,0);}
+                world.draw(m,s,a.rough,a.metal);
+                unsafe{crate::gl::glColorMask(1,1,1,1);crate::gl::glDepthMask(0);crate::gl::glDepthFunc(0x0203);}
+                world.draw(m,s,a.rough,a.metal);unsafe{crate::gl::glDepthFunc(crate::gl::LESS);}
+              }else{world.draw(m,s,a.rough,a.metal);}}Ok(())})();world.blend_glass(false);result?;
+        }Ok(())
+    }
+}
+#[derive(Clone,Copy,PartialEq)]
+struct Signature {key:Key,material:Material,color:[u8;3],rough:f32,metal:f32}
+impl Signature{
+    fn new(key:Key,s:&Shape,art:Option<&ImportedArt>)->Result<Self,String>{
+        let is_metal=s.material==Material::Metal;let rough=s.roughness.unwrap_or(if is_metal{0.24}else{0.65});
+        let metal=match s.mesh{MeshKind::Lamp(_)=>art.ok_or("unresolved lamp")?.lamp_metallic,_=>if is_metal{0.72}else{0.04}};
+        Ok(Self{key,material:s.material,color:s.color,rough,metal})
+    }
+}
+fn compatible(run:&[&Shape],s:&Shape)->bool{
+    // Restrict batching to known opaque, unit-bounded meshes. Never gather across another draw.
+    if !matches!(s.mesh,MeshKind::Box|MeshKind::Sphere|MeshKind::Bevel){return false}
+    let bound=|a:&Shape|0.51*dot(a.size,a.size).sqrt();
+    let r=bound(s);
+    run.iter().all(|t|{let d=sub(s.center,t.center);let reach=r+bound(t);
+        let d2=dot(d,d);d2.is_finite()&&reach.is_finite()&&d2>reach*reach})
+}
+fn flush(run:&mut Vec<&Shape>,state:Option<Signature>,world:&world_gpu::WorldPass,models:&BTreeMap<Key,world_gpu::Model>)->Result<(),String>{
+    if run.is_empty(){return Ok(())}
+    let s=state.ok_or("missing draw state")?;let m=models.get(&s.key).ok_or("missing frame lease")?;
+    if run.len()==1{world.draw(m,run[0],s.rough,s.metal)}else{world.draw_batch(m,run,s.rough,s.metal)}
+    run.clear();Ok(())
+}

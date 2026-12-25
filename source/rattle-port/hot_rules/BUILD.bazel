@@ -1,0 +1,8 @@
+load("@rattle//bazel:rules.bzl","rattle_library","rattle_exports","rattle_join")
+load("@rules_cc//cc:cc_binary.bzl","cc_binary")
+# Development only: the gameplay rules as a shared object that a running aero_app_live can swap.
+rattle_library(name="hot_rules",deps=["@rattle//library/std","//simulation"],cc_deps=[],const_eval=True,proved=False)
+rattle_exports(name="hot_exports",crate=":hot_rules")
+# A joined object has to stay loaded, see compiler/backend/abi/ffi/README.md.
+cc_binary(name="hot_image.so",linkshared=True,linkopts=["-Wl,-z,nodelete"],deps=[":hot_exports","//:crypto"])
+rattle_join(name="hot.so",crate=":hot_rules",image=":hot_image.so",visibility=["//visibility:public"])

@@ -1,0 +1,66 @@
+#![dialect(Rust)]
+use dev::live::{Access,Bound,Command,GameIo,Key,Photo,PlayInput,Segment,Pulse,Transport,Wire,serve};
+use wire::Value as V;
+use std::io::{BufReader,Cursor};
+#[derive(Default)] struct Clock{at:u64,stop:Option<u64>,refuse:Option<u64>,steps:Vec<PlayInput>}
+impl GameIo for Clock{
+    fn tick(&self)->u64{self.at}fn focus(&self)->bool{self.stop.is_none_or(|t|self.at<t)}
+    fn step(&mut self,i:PlayInput)->Result<(),String>{if self.refuse==Some(self.at){return Err("local clock fixture refused".into());}self.at+=1;self.steps.push(i);Ok(())}
+    fn frame(&mut self)->Result<Photo,String>{Err("fixture has no video; never used as rendered evidence".into())}
+}
+fn cmd(id:u32,op:Command)->Wire{Wire{v:1,id,op}}
+fn step(id:u32,ticks:u8)->Wire{cmd(id,Command::Step{ticks,pulse:None})}
+fn prop<'a>(v:&'a V,k:&str)->&'a V{v.required(k).unwrap()}
+fn val<'a>(v:&'a V,k:&str)->&'a str{prop(v,k).text().unwrap()}
+fn progress(v:&V,count:u64){
+    let p=prop(v,"progress");assert_eq!(p.object().unwrap().len(),4);
+    assert_eq!(prop(p,"accepted_ticks").u64().unwrap(),count);assert_eq!(val(p,"tick"),count.to_string());assert_eq!(val(p,"seq"),count.to_string());assert_eq!(val(p,"proof"),"intent_only");
+}
+#[test] fn partial_focus_abort_says_exactly_how_many_ticks_already_happened(){
+    let mut c=Clock{stop:Some(2),..Default::default()};let mut s=Bound::new(Access::Player);
+    assert_eq!(val(&s.request(&mut c,cmd(1,Command::Hold{key:Key::Right,down:true})),"status"),"ok");
+    let req=step(2,6);let reply=s.request(&mut c,req.clone());assert_eq!(val(&reply,"code"),"focus-lost-partial");progress(&reply,2);
+    assert_eq!(c.steps.iter().map(|i|i.side).collect::<Vec<_>>(),[1,1]);
+    c.stop=None;assert_eq!(s.request(&mut c,req),reply);assert_eq!(c.tick(),2);
+    assert_eq!(val(prop(&s.request(&mut c,step(3,1)),"result"),"tick"),"3");assert_eq!(c.steps[2].side,0);
+}
+#[test] fn refusal_after_some_ticks_is_not_reported_as_an_atomic_noop(){
+    let mut c=Clock{refuse:Some(3),..Default::default()};let mut s=Bound::new(Access::Player);let req=step(5,7);
+    let r=s.request(&mut c,req.clone());assert_eq!(val(&r,"code"),"runtime-refused");progress(&r,3);assert_eq!(s.request(&mut c,req),r);
+    c.refuse=None;assert_eq!(val(prop(&s.request(&mut c,step(6,1)),"result"),"tick"),"4");assert_eq!(c.steps.len(),4);
+}
+fn drive(id:u32,ticks:u8)->Wire{cmd(id,Command::Drive{segments:vec![Segment{side:1,forward:0,pulse:Some(Pulse::Attack),ticks:2},Segment{side:0,forward:1,pulse:None,ticks}]})}
+#[test] fn drive_is_bounded_and_idempotent(){
+    let mut c=Clock::default();let mut s=Bound::new(Access::Player);
+    assert_eq!(val(&s.request(&mut c,drive(1,59)),"code"),"tick-budget");assert_eq!(c.at,0);
+    assert_eq!(val(&s.request(&mut c,cmd(2,Command::Probe)),"code"),"forbidden");
+    let r=s.request(&mut c,drive(3,3));assert_eq!(val(&r,"status"),"ok");assert_eq!(s.request(&mut c,drive(3,3)),r);
+    assert_eq!(c.at,5);assert!(c.steps[0].attack&&!c.steps[1].attack);assert_eq!(c.steps[2].forward,1);
+    c.refuse=Some(8);let r=s.request(&mut c,drive(4,3));assert_eq!(prop(prop(&r,"progress"),"accepted_ticks").u64(),Ok(3));
+    c.refuse=None;let _=s.request(&mut c,step(5,1));assert_eq!(c.steps.last(),Some(&PlayInput::default()));
+}
+#[test] fn all_line_endings_share_the_same_payload_boundary_and_recover(){
+    for tr in [Transport::Cli,Transport::Mcp]{
+        let mut input=Vec::new();
+        if tr==Transport::Mcp{
+            input.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":\"init\",\"method\":\"initialize\"}\r\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n");
+        }
+        for (id,len,end) in [(1,4096,&b"\r\n"[..]),(2,4097,&b"\r\n"[..]),(3,4096,&b"\n"[..]),(4,4097,&b"\n"[..]),(5,4096,&b""[..])]{
+            let r=format!("{{\"v\":1,\"id\":{id},\"op\":{{\"verb\":\"step\",\"ticks\":1}}}}");
+            let message=if tr==Transport::Mcp{format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"tools/call\",\"params\":{{\"name\":\"aero_play\",\"arguments\":{r}}}}}")}else{r};
+            let mut b=message.into_bytes();b.resize(len,32);input.extend_from_slice(&b);input.extend_from_slice(end);
+        }
+        let mut c=Clock::default();let mut out=Vec::new();serve(&mut c,Access::Player,tr,BufReader::with_capacity(103,Cursor::new(input)),&mut out).unwrap();
+        let parsed:Vec<V>=std::str::from_utf8(&out).unwrap().lines().map(|s|wire::parse(s.as_bytes(),4194304).unwrap()).collect();
+        let rows=if tr==Transport::Mcp{&parsed[1..]}else{&parsed[..]};assert_eq!(rows.len(),5);
+        for j in [0usize,2,4]{
+            let v=if tr==Transport::Mcp{wire::parse(val(&prop(prop(&rows[j],"result"),"content").list().unwrap()[0],"text").as_bytes(),4194304).unwrap()}else{rows[j].clone()};
+            assert_eq!(prop(&v,"id").u64(),Ok(1+j as u64));assert_eq!(val(prop(&v,"result"),"tick"),(j/2+1).to_string());
+        }
+        for j in [1usize,3]{let r=&rows[j];
+            if tr==Transport::Cli{assert_eq!(r.object().unwrap().len(),2);assert_eq!(val(r,"status"),"error");assert_eq!(val(r,"code"),"payload-too-large");}
+            else{assert_eq!(r.object().unwrap().len(),3);assert_eq!(prop(r,"id"),&V::Null);assert_eq!(val(r,"jsonrpc"),"2.0");
+                let e=prop(r,"error");assert_eq!(e.object().unwrap().len(),2);assert_eq!(val(e,"message"),"payload-too-large");assert_eq!(prop(e,"code").i64(),Ok(-32600));}
+        }assert_eq!(c.tick(),3);
+    }
+}

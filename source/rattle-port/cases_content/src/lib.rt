@@ -1,0 +1,3 @@
+#![dialect(Rust)]
+// Inactive source only: not a dependency of the player.
+pub mod cache;pub mod cells;pub mod manifest;pub mod overlay;

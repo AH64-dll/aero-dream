@@ -1,0 +1,18 @@
+#![dialect(Rust)]
+// Historical producer cda9dd5 is NOT present. Clients must supply its real bytes;
+// never call the schema-3 engine or fabricate schema-2 state.
+use simulation::adventure::{parse_adventure_input,AdventureInput,AdventureEvent};
+pub trait HistoricalV2{
+ fn checkpoint_v2(&self)->Result<Vec<u8>,String>;
+ fn step_old(&mut self,input:AdventureInput)->Result<Vec<AdventureEvent>,String>;
+}
+pub trait ArchiveSink{fn write_entry(&mut self,name:&str,bytes:&[u8])->Result<(),String>;}
+pub fn export(old:&mut impl HistoricalV2,route:&str,sink:&mut impl ArchiveSink)->Result<(),String>{
+ let inputs=parse_adventure_input(route)?;let mut events=Vec::new();
+ for cut in 0..=inputs.len(){
+  if [0usize,170,660,1250,1331].contains(&cut){sink.write_entry(&format!("{cut}.json"),&old.checkpoint_v2()?)?}
+  if let Some(i)=inputs.get(cut){events.extend(old.step_old(*i)?)}
+ }
+ let mut out=Vec::new();for e in events{out.extend(wire::encode(&e.to_value(),usize::MAX).map_err(|_|"event encoding")?);out.push(b'\n')}
+ sink.write_entry("events.ndjson",&out)
+}

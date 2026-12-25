@@ -1,0 +1,3 @@
+load("@rattle//bazel:rules.bzl","rattle_library")
+package(default_visibility=["//visibility:public"])
+rattle_library(name="hot_host",deps=["@rattle//library/std","//simulation","//composition","//session","//wire","//storage","//hot_module"],proved=False)

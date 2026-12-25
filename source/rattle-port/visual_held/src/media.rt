@@ -1,0 +1,19 @@
+use super::*;
+use std::ffi::{CString,c_char,c_void};use std::ptr::null_mut;
+unsafe extern "C" {
+ fn aero_video_open(kind:u32,dest:*const c_char)->*mut c_void;
+ fn aero_video_bytes(writer:*mut c_void,data:*const u8,n:usize)->i32;
+ fn aero_video_close(writer:*mut c_void)->i32;
+ fn aero_video_mux(pic:*const c_char,wav:*const c_char,dest:*const c_char)->i32;
+}
+fn native(p:&Path)->R<CString>{let full=if p.is_absolute(){p.to_owned()}else{std::env::current_dir().map_err(|e|e.to_string())?.join(p)};
+ CString::new(full.as_os_str().as_encoded_bytes()).map_err(|_|"media pathname contains NUL".into())}
+pub enum Format{RoutePpm,SensoryRgb}
+pub struct Encoder{handle:*mut c_void}
+impl Encoder {
+ pub fn new(format:Format,p:&Path)->R<Self>{let p=native(p)?;let h=unsafe{aero_video_open(match format{Format::RoutePpm=>0,Format::SensoryRgb=>1},p.as_c_str().as_ptr())};if h.is_null(){Err("video encoder launch failed".into())}else{Ok(Self{handle:h})}}
+ pub fn frame(&mut self,data:&[u8])->R<()>{if self.handle.is_null()||unsafe{aero_video_bytes(self.handle,data.as_ptr(),data.len())}!=0{Err("encoder input failed".into())}else{Ok(())}}
+ pub fn finish(mut self)->R<()>{let h=std::mem::replace(&mut self.handle,null_mut());if unsafe{aero_video_close(h)}==0{Ok(())}else{Err("video encoder failed".into())}}
+}
+impl Drop for Encoder{fn drop(&mut self){if !self.handle.is_null(){let h=std::mem::replace(&mut self.handle,null_mut());unsafe{aero_video_close(h);}}}}
+pub fn mux(pic:&Path,wav:&Path,dest:&Path)->R<()>{let a=native(pic)?;let b=native(wav)?;let c=native(dest)?;if unsafe{aero_video_mux(a.as_c_str().as_ptr(),b.as_c_str().as_ptr(),c.as_c_str().as_ptr())}!=0{return Err("video mux failed".into())}Ok(())}

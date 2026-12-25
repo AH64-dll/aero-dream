@@ -1,0 +1,4 @@
+# Pin the channel selected by the dated nightly registration in MODULE.bazel.
+build --@rules_rust//rust/toolchain/channel=nightly
+build --incompatible_strict_action_env
+build --sandbox_default_allow_network=false

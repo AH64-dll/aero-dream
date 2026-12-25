@@ -1,0 +1,40 @@
+#![dialect(Rust)]
+use contracts::ErrorCode;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)] pub struct Tuning {pub generation:u64,pub fog_milli:u32,pub attack_ticks:u32}
+impl Tuning{
+ pub fn to_value(&self)->wire::Value{use wire::Value as J;J::Object(vec![("generation".into(),J::Number(self.generation.to_string())),("fog_milli".into(),J::Number(self.fog_milli.to_string())),("attack_ticks".into(),J::Number(self.attack_ticks.to_string()))])}
+ pub fn from_value(v:&wire::Value)->Result<Self,ErrorCode>{let alt=wire::positional_record(v,&["generation","fog_milli","attack_ticks"]).map_err(|_|ErrorCode::InvalidSchema)?;let j=alt.as_ref().unwrap_or(v);
+ let n=|k:&str|j.required(k).and_then(|x|x.u64()).map_err(|_|ErrorCode::InvalidSchema);
+ Ok(Self{generation:n("generation")?,fog_milli:u32::try_from(n("fog_milli")?).map_err(|_|ErrorCode::InvalidSchema)?,attack_ticks:u32::try_from(n("attack_ticks")?).map_err(|_|ErrorCode::InvalidSchema)?})}
+}
+#[derive(Clone,Copy,Debug,Default)] pub struct Patch {pub fog_milli:Option<u32>,pub attack_ticks:Option<u32>}
+#[derive(Clone,Debug)] pub struct Prepared {base:u64,proposal:Tuning,key:String}
+#[derive(Clone)] pub struct Store {active:Tuning,applied:std::collections::BTreeMap<String,(u64,Tuning)>}
+impl Default for Store {fn default()->Self{Self{active:Tuning{generation:1,fog_milli:35,attack_ticks:15},applied:std::collections::BTreeMap::new()}}}
+impl Store {
+ // Return an immutable independent 16-byte value. There is no address identity contract.
+ pub fn lease(&self)->Tuning {self.active}
+ pub fn prepare(&self,key:&str,base:u64,p:Patch,ready:bool)->Result<Prepared,ErrorCode>{
+  if key.is_empty()||key.len()>128||(p.fog_milli.is_none()&&p.attack_ticks.is_none()){return Err(ErrorCode::InvalidValue)}
+  if base!=self.active.generation{return Err(ErrorCode::Conflict)}
+  let mut v=self.active;
+  if let Some(n)=p.fog_milli{if n>1000{return Err(ErrorCode::InvalidValue)}v.fog_milli=n;}
+  if let Some(n)=p.attack_ticks{if n==0||n>600{return Err(ErrorCode::InvalidValue)}v.attack_ticks=n;}
+  if !ready{return Err(ErrorCode::NotAssessed)}
+  v.generation=base.checked_add(1).ok_or(ErrorCode::InvalidValue)?;
+  Ok(Prepared{base,proposal:v,key:key.to_owned()})
+ }
+ pub fn commit_at_boundary(&mut self,p:Prepared)->Result<u64,ErrorCode>{
+  // A retry must precede the current-generation check, even after later commits.
+  if let Some((base,old))=self.applied.get(&p.key){return if *base==p.base&&*old==p.proposal{Ok(old.generation)}else{Err(ErrorCode::DuplicateRequest)}}
+  if self.active.generation!=p.base{return Err(ErrorCode::Conflict)}
+  let v=p.proposal;self.applied.insert(p.key,(p.base,v));self.active=v;Ok(v.generation)
+ }
+ pub fn accept_async(&self,g:u64)->Result<(),ErrorCode>{if g==self.active.generation{Ok(())}else{Err(ErrorCode::Conflict)}}
+}
+pub fn old_active_while_preparing_then_exactly_one_winner()->Result<bool,ErrorCode>{
+ let mut s=Store::default();let old=s.lease();let p=Patch{fog_milli:Some(99),attack_ticks:Some(17)};
+ if s.prepare("a",1,p,false).is_ok()||s.lease()!=old{return Ok(false)}
+ let a=s.prepare("a",1,p,true)?;let b=s.prepare("b",1,p,true)?;
+ Ok(s.commit_at_boundary(a.clone())==Ok(2)&&s.commit_at_boundary(b)==Err(ErrorCode::Conflict)&&s.commit_at_boundary(a)==Ok(2)&&old.attack_ticks==15&&s.lease().attack_ticks==17&&s.accept_async(1)==Err(ErrorCode::Conflict))
+}

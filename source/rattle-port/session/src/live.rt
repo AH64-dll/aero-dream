@@ -1,0 +1,170 @@
+use crate::{adventure::{SessionContext,record_line,cue},settings::{self,Settings,Menu,Outcome},pending::PendingInput,camera::CameraRig,scene::{SceneInputs,scene_options,install_art,ContactNotice}};
+use simulation::adventure::{Adventure,AdventureInput,parse_adventure_input};
+use std::{path::{Path,PathBuf},fs::OpenOptions,collections::BTreeSet,io::{Write,BufWriter},time::{Instant,Duration}};
+use platform::{Window,WindowInput,PixelView,LiveOutput};use renderer::{AirQuality,OfflineRenderer};
+type R<T>=Result<T,String>;
+struct Options {save:Option<PathBuf>,preferences:Option<PathBuf>,slot:Option<PathBuf>,recover:Option<u64>,record:Option<PathBuf>,replay:Option<Vec<AdventureInput>>,limit:Option<u64>,trace:Option<PathBuf>,settings:Settings,w:u32,h:u32,present:String,samples:u8,air_quality:Option<AirQuality>,vsync:bool,uncapped:bool,reduced:bool}
+impl Options{
+    fn parse(args:&[String],ctx:&SessionContext,world:&mut Adventure)->R<Self>{
+        let mut o=Self{save:None,preferences:None,slot:None,recover:None,record:None,replay:None,limit:None,trace:None,settings:Settings::default(),w:800,h:450,present:"auto".into(),samples:0,air_quality:None,vsync:false,uncapped:false,reduced:false};
+        let mut seen=BTreeSet::new();let mut at=0;while at<args.len(){let key=args[at].as_str();at+=1;
+            if !seen.insert(key){return Err(format!("duplicate option {key}"));}match key{"--reduced-motion"=>{o.reduced=true;continue},"--vsync"=>{o.vsync=true;continue},"--uncapped"=>{o.uncapped=true;continue},_=>{}}
+            let val=args.get(at).ok_or("missing option value")?;at+=1;
+            match key{
+                "--size"=>{let(w,h)=val.split_once('x').ok_or("expected WIDTHxHEIGHT")?;o.w=w.parse().map_err(|_|"invalid width")?;o.h=h.parse().map_err(|_|"invalid height")?;if !(320..=4096).contains(&o.w)||!(180..=2160).contains(&o.h){return Err("unsupported dimensions".into());}}
+                "--air-quality"=>{o.air_quality=Some(match val.as_str(){"legacy"=>AirQuality::Legacy,"low"=>AirQuality::Low,"standard"=>AirQuality::Standard,"enhanced"=>AirQuality::Enhanced,_=>return Err("air quality must be legacy, low, standard or enhanced".into())});}
+                "--msaa"=>{o.samples=match val.as_str(){"0"=>0,"2"=>2,"4"=>4,"8"=>8,_=>return Err("MSAA must be 0, 2, 4 or 8".into())};}
+                "--present" if matches!(val.as_str(),"auto"|"direct"|"copy")=>o.present=val.clone(),
+                "--settings"|"--preferences"=>{if seen.contains("--settings")&&seen.contains("--preferences"){return Err("choose --settings or --preferences".into());}o.settings=Settings::load(Path::new(val))?;if key=="--preferences"{o.preferences=Some(PathBuf::from(val));}}
+                "--trace"=>o.trace=Some(val.into()),"--slot"=>o.slot=Some(val.into()),"--recover"=>o.recover=Some(val.parse().map_err(|_|"invalid generation")?),
+                "--save"=>o.save=Some(val.into()),"--load"=>*world=crate::envelope::restore(&storage::read_capped(Path::new(val),2_000_000)?,ctx.authority,ctx.assets)?,
+                "--record"=>o.record=Some(val.into()),"--replay"=>o.replay=Some(parse_adventure_input(&String::from_utf8(storage::read_capped(Path::new(val),2_000_000)?).map_err(|e|e.to_string())?)?),
+                "--stop"=>o.limit=Some(val.parse::<u64>().map_err(|e|e.to_string())?),_=>return Err(format!("unknown option {key}"))
+            }
+        }
+        if o.slot.is_some()&&(seen.contains("--load")||o.save.is_some()||o.replay.is_some()||o.record.is_some()||o.trace.is_some()){return Err("slots require a separate live session without replay, trace, record, save or load".into());}
+        if o.recover.is_some()&&o.slot.is_none(){return Err("--recover requires --slot".into());}Ok(o)
+    }
+}
+fn host<'a>(copy:&'a mut Option<Window>,g:&'a mut OfflineRenderer)->R<&'a mut Window>{match copy{Some(w)=>Ok(w),None=>g.window()}}
+fn present(g:&mut OfflineRenderer,copy:&mut Option<Window>,v:&presentation::SceneView,s:&simulation::adventure::AdventureView,reduced:bool,n:Option<&ContactNotice>)->R<()>{
+    if let Some(w)=copy{let mut c=g.render_area(v,&s.area,reduced)?;c.require(&v.tag)?;if let Some(n)=n{n.display(&mut c,s);}w.show(PixelView{width:c.width,height:c.height,stride:c.width*4,rgba:&c.pixels})}
+    else{g.present_area(v,&s.area,reduced,n.and_then(|n|n.cue(s))).map(|_|())}
+}
+fn output(path:&Option<PathBuf>,header:&str)->R<Option<BufWriter<std::fs::File>>>{if let Some(p)=path{
+    let mut f=BufWriter::new(OpenOptions::new().write(true).create_new(true).open(p).map_err(|e|e.to_string())?);
+    writeln!(f,"{header}").map_err(|e|e.to_string())?;Ok(Some(f))}else{Ok(None)}}
+struct AudioState{fx:sound::LiveMix,dialog:sound::LiveMix,xf:sound::AmbienceCrossfader,output:LiveOutput,hit:Option<u64>,caption:Option<(u64,String)>}
+impl AudioState{
+    fn new()->Self{
+        Self{fx:sound::LiveMix::new(),dialog:sound::LiveMix::new(),xf:sound::AmbienceCrossfader::default(),output:LiveOutput::new(),hit:None,caption:None}}
+    fn quiet(&mut self){
+        self.output.suspend();self.fx.clear();self.dialog.clear();self.xf.reset();
+        // Captions, feedback and simulation ticks are not audio-device state.
+    }
+    fn update(&mut self,world:&Adventure,events:&[simulation::adventure::AdventureEvent],cfg:&Settings)->R<()>{
+        for ev in events{let k=ev.kind.as_str();if k=="retry"||k=="enter"{self.fx.clear();self.dialog.clear();if k=="retry"{self.xf.reset();}}
+            if k=="hit"{self.hit=Some(ev.tick);}
+            if cfg.captions&&!matches!(k,"guard"|"hurt"|"warn"|"closed"|"regather"|"hit"|"miss"){let txt=if k=="memory"{format!("MEMORY: {}",ev.subject.strip_suffix("-memory").unwrap_or(&ev.subject).to_uppercase())}else{format!("{} {}",k,ev.subject)};self.caption=Some((ev.tick+90,txt));}
+            let (t,g,d)=cue(ev);let mixer=if k=="memory"{&mut self.dialog}else{&mut self.fx};mixer.emit(&format!("{}-{}",ev.tick,ev.ordinal),ev.tick,t,g,d)?;
+        }
+        let v=world.view();let mut b=self.fx.block(v.tick,1)?.volume(cfg.effects);b.add(&self.dialog.block(v.tick,1)?.volume(cfg.dialogue))?;
+        let amb=match v.area.as_str(){"deep-end"=>sound::water_loop(v.tick,1,v.submerged),"dream-lab"=>sound::dream_lab_loop(v.tick,1,world.desk_scattered()),
+            "broken-sky"=>sound::broken_sky_loop(v.tick,1),_=>sound::mix(v.tick,1,&[])}?.volume(cfg.ambience);b.add(&self.xf.apply(&v.area,amb))?;
+        let music=match v.area.as_str(){"lullaby"=>sound::lullaby_music_loop(v.tick,1,v.verse,v.open),"arcade"=>sound::arcade_loop(v.tick,1,world.arcade_progress()),_=>sound::mix(v.tick,1,&[])}?.volume(cfg.music);b.add(&music)?;
+        if v.tv_hum_millidb.is_some(){b.add(&sound::tv_loop(v.tick,1,v.tv_hum_millidb)?.volume(cfg.dialogue))?;}
+        self.output.submit(&b.pcm);Ok(())
+    }
+}
+/// What a development root may do between frames. Shipping roots only ever pass `BuiltIn`.
+pub trait Host{
+    fn step(&mut self,world:&mut Adventure,i:AdventureInput)->R<Vec<simulation::adventure::AdventureEvent>>;
+    /// Runs on every pass of the loop, also while the game is paused or in the background.
+    fn service(&mut self,_world:&mut Adventure)->Service{Service::default()}
+    /// The answer to a `Service` that asked for a picture: width, height and a PPM file.
+    fn captured(&mut self,_picture:R<Vec<u8>>){}
+}
+#[derive(Clone,Copy,Default)] pub struct Service{pub redraw:bool,pub capture:bool}
+struct BuiltIn;
+impl Host for BuiltIn{fn step(&mut self,w:&mut Adventure,i:AdventureInput)->R<Vec<simulation::adventure::AdventureEvent>>{w.step(i).map_err(str::to_string)}}
+pub fn desktop_session(args:&[String],world:Adventure,title:&str,ctx:&SessionContext)->R<()>{desktop_session_with(args,world,title,ctx,&mut BuiltIn)}
+pub fn desktop_session_with(args:&[String],mut world:Adventure,title:&str,ctx:&SessionContext,live:&mut dyn Host)->R<()>{
+    let mut o=Options::parse(args,ctx,&mut world)?;let mut slot=if let Some(dir)=&o.slot{let (s,w)=progress::Slot::open(dir,o.recover,ctx.assets,ctx.layout,ctx.session)?;world=w;Some(s)}else{None};
+    let initial=world.tick();if o.record.is_some()&&initial!=0{return Err("record from a fresh spawn (restored prefixes are not known)".into());}
+    if o.limit.is_none(){o.limit=o.replay.as_ref().map(|r|r.len() as u64);}
+    if o.limit.is_some_and(|n|n<=initial||n>100000||o.replay.as_ref().is_some_and(|r|n>r.len() as u64)){return Err("invalid stop tick".into());}
+    let paths:Vec<PathBuf>=[&o.save,&o.record,&o.trace].iter().filter_map(|p|p.as_ref().cloned()).collect();storage::preflight_distinct(&paths)?;
+    let direct=if o.present=="copy"{None}else{match OfflineRenderer::desktop_player(o.w,o.h,o.vsync,o.samples,ctx.resources){Ok(g)=>Some(g),Err(e)if o.present=="auto"&&!o.vsync=>{eprintln!("Direct presentation unavailable ({e}), using copy");None},Err(e)=>return Err(e)}};
+    let (mut gfx,mut copy)=if let Some(g)=direct{(g,None)}else{if o.vsync{return Err("vsync requires direct presentation".into());}if o.samples!=0{eprintln!("Copy presentation uses a single-sample offscreen surface");}let w=Window::new(o.w,o.h)?;(OfflineRenderer::new(o.w,o.h,ctx.resources)?,Some(w))};
+    if let Some(q)=o.air_quality{gfx.set_air_quality(q);}
+    let mut cfg=o.settings;let w=host(&mut copy,&mut gfx)?;w.configure_controls(&cfg.bindings,cfg.dead_zone,&cfg.controller_bindings,cfg.stick_sensitivity)?;w.set_title(title)?;let driver=w.driver.clone();
+    eprintln!("presentation={} {}x{} {} renderer={}",if copy.is_some(){"copy"}else{"direct"},o.w,o.h,driver,gfx.driver);
+    gfx.hud_style=presentation::HudStyle{scale:cfg.text_scale,contrast:cfg.high_contrast};install_art(&mut gfx,ctx.resources)?;gfx.warm_up()?;
+    let mut log=output(&o.record,"tick,side,forward,turn,action")?;let mut audio=AudioState::new();
+    let mut trace=output(&o.trace,"elapsed_us,tick,area,steps,poll_us,simulation_audio_us,scene_us,submit_us,readback_us,hud_us,present_path_us,work_us,swap_return_interval_us,discarded_ns")?;
+    let profile=content::scene_profile::Profile::load(ctx.resources).map_err(|e|format!("scene profile: {e:?}"))?;let mut inputs=SceneInputs::new(ctx)?;
+    let mut clock=kernel::clock::StepClock::new();let t0=Instant::now();let mut last=t0;let mut previous:Option<Instant>=None;
+    let mut pending=PendingInput::new();let mut rig=CameraRig::default();let mut notice=ContactNotice::default();
+    let mut saved=None;let mut paused=false;let mut failed=false;let mut message=String::new();let mut options:Option<Menu>=None;
+    let mut reduced=o.reduced||cfg.reduced_motion;
+    loop{
+        let frame=Instant::now();let dt=frame.duration_since(last);last=frame;let k=host(&mut copy,&mut gfx)?.poll_audio(audio.output.id());let polled=Instant::now();
+        let service=live.service(&mut world);
+        if service.capture{let s=world.view();let v=scene_options(&world,&profile,reduced,&mut inputs)?;live.captured(gfx.render_area(&v,&s.area,reduced).map(|c|c.ppm()));}
+        let closing=k.close_requested||(k.quit&&options.is_none());
+        if closing{
+            if failed&&k.quit&&k.slide&&!k.unfocused&&!k.close_requested{return Err("player chose to exit with unsaved changes".into());}
+            if let Some(active)=slot.as_mut().filter(|_|saved!=Some(world.tick())){
+                match active.publish(&world){
+                    Ok(n)=>{saved=Some(world.tick());println!("Saved progress generation {n}");break;}
+                    Err(e)=>{eprintln!("Exit postponed, save failed: {e}");failed=true;paused=true;options=None;reduced=o.reduced||cfg.reduced_motion;
+                        gfx.hud_style=presentation::HudStyle{scale:cfg.text_scale,contrast:cfg.high_contrast};let reason=if e.contains("stale slot writer"){"NEWER SAVE EXISTS"}else if e.contains("os error 28"){"DISK FULL"}else{"CHECK SAVE FOLDER"};
+                        message=format!("SAVE FAILED: {reason}\n{} / Y    RETRY SAVE\nHOLD {} AND PRESS {} TO DISCARD",settings::key(&cfg,"interact"),settings::key(&cfg,"slide"),settings::key(&cfg,"quit"));host(&mut copy,&mut gfx)?.set_title("Aero Engine | SAVE FAILED")?;}
+                }
+            }else{break;}
+        }
+        let editing=options.is_some();let toggle=!closing&&k.pause&&!editing&&o.replay.is_none()&&!k.unfocused;
+        if toggle{paused=!paused;failed=false;pending.clear();message=if saved==Some(world.tick()){"SAVED".into()}else if slot.is_some(){format!("{} / Y SAVE",settings::key(&cfg,"interact"))}else{"NO PROGRESS SLOT".into()};
+            host(&mut copy,&mut gfx)?.set_title(if paused{"Aero Engine | PAUSED"}else{title})?;}
+        // A focus-loss/regain in one event batch still discards old audio.
+        let quiet=paused||(k.unfocused&&o.replay.is_none());
+        if quiet || (k.focus_reset&&o.replay.is_none()){audio.quiet();}
+        if !quiet{audio.output.resume();}
+        // Retrying a missing native device must not advance the game clock.
+        last=last+audio.output.service(k.audio_removed);
+        if quiet{
+            pending.clear();if paused&&!k.unfocused{
+                if let Some(editor)=options.as_mut(){match editor.input(&k){Outcome::Editing=>{},Outcome::Cancel=>options=None,Outcome::Apply=>{
+                    let next=editor.draft.clone();let result=if let Some(p)=&o.preferences{settings::persist(p,&cfg,&next,ctx.session)}else{Ok(None)};
+                    match result{Ok(warning)=>{if let Some(w)=warning{eprintln!("{w}");}host(&mut copy,&mut gfx)?.configure_controls(&next.bindings,next.dead_zone,&next.controller_bindings,next.stick_sensitivity)?;
+                        cfg=next;if !cfg.captions{audio.caption=None;}options=None;let state=if o.preferences.is_some(){"OPTIONS SAVED"}else{"SESSION OPTIONS"};
+                        message=if slot.is_some()&&saved!=Some(world.tick()){format!("{state}\n{} / Y    SAVE",settings::key(&cfg,"interact"))}else{state.into()};}
+                        Err(e)=>{eprintln!("Preferences not saved: {e}");editor.warning=Some("SAVE FAILED - CANCEL OR RETRY".into());}}
+                }}}
+                else if k.swap&&!toggle&&!closing&&!failed{options=Some(Menu::new(&cfg));}
+                let preview=options.as_ref().map_or(&cfg,|m|&m.draft);reduced=o.reduced||preview.reduced_motion;
+                gfx.hud_style=presentation::HudStyle{scale:preview.text_scale,contrast:preview.high_contrast};
+                if k.interact&&!closing&&!toggle&&!editing&&options.is_none(){if let Some(slot)=slot.as_mut(){if saved!=Some(world.tick()){
+                    match slot.publish(&world){Ok(n)=>{saved=Some(world.tick());if failed{failed=false;host(&mut copy,&mut gfx)?.set_title("Aero Engine | PAUSED")?;}message=format!("SAVED GENERATION {n}");},
+                        Err(e)=>{eprintln!("Save failed: {e}");if failed{continue;}message=format!("SAVE FAILED\n{} / Y    RETRY",settings::key(&cfg,"interact"));}}
+                }}}
+                let s=world.view();let mut v=scene_options(&world,&profile,reduced,&mut inputs)?;v.camera=rig.update(&v.camera,&s.area,s.upside_down,&world.objects(),0.,reduced);
+                v.prompt=Some(if let Some(menu)=&options{menu.prompt(&cfg)}else if failed{format!("PAUSED\n{message}\n{} / START    RESUME",settings::key(&cfg,"pause"))}
+                    else{format!("PAUSED\n{message}\n{} / BACK    OPTIONS\n{} / START    RESUME",settings::key(&cfg,"swap"),settings::key(&cfg,"pause"))});
+                present(&mut gfx,&mut copy,&v,&s,reduced,None)?;
+            }else if service.redraw{
+                // The window is in the background, but an edit should still show.
+                let s=world.view();let mut v=scene_options(&world,&profile,reduced,&mut inputs)?;v.camera=rig.update(&v.camera,&s.area,s.upside_down,&world.objects(),0.,reduced);
+                present(&mut gfx,&mut copy,&v,&s,reduced,None)?;
+            }
+            std::thread::sleep(Duration::from_millis(if paused{50}else{8}));last=Instant::now();continue;
+        }
+        if toggle{last=Instant::now();continue;}pending.poll(&k);let steps=if previous.is_none(){0}else{clock.advance(dt.as_nanos())};
+        if steps==0&&!o.uncapped&&previous.is_some(){std::thread::sleep(Duration::from_nanos(clock.remaining_ns().min(2000000)));continue;}
+        let first_tick=world.tick();let stop=first_tick.saturating_add(steps).min(o.limit.unwrap_or(u64::MAX));
+        while world.tick()<stop{
+            let cmd=if let Some(r)=&o.replay{*r.get(world.tick() as usize).ok_or("invalid stop tick")?}else{pending.take()};
+            let e=live.step(&mut world,cmd)?;if let Some(f)=&mut log{f.write_all(record_line(world.tick(),cmd).as_bytes()).map_err(|e|e.to_string())?;}
+            notice.observe(&world.view(),cmd.attack,&e);rig.tick_shake();rig.observe_events(&e,reduced,cfg.flash_intensity);audio.update(&world,&e,&cfg)?;
+        }
+        let sim=Instant::now();let s=world.view();let mut v=scene_options(&world,&profile,reduced,&mut inputs)?;
+        if !reduced&&audio.hit.is_some_and(|t|s.tick>=t&&s.tick<t+3){v.shapes.retain(|sh|!sh.id.starts_with("rig.ren."));let hv=presentation::RoomVisualState{hitstop_active:true,flash_intensity:cfg.flash_intensity,..Default::default()};
+            presentation::adventure_feedback_ex(&mut v,&s.area,s.actor=="Ren",world.presentation_phase(),reduced,&hv);}
+        if world.flip_pending(){if let Some(p)=&mut v.prompt{*p=format!("GRAVITY SHIFT | {p}");}}
+        v.camera=rig.update(&v.camera,&s.area,s.upside_down,&world.objects(),dt.as_secs_f32(),reduced);notice.annotate(&mut v);
+        if let Some(p)=&mut v.prompt{
+            if !cfg.bindings.is_empty(){let mut words=Vec::new();for part in p.split(" | "){
+                let mut value=part.to_owned();for(name,original,suffix)in[("retry","ENTER",":"),("interact","F",":"),("swap","TAB"," /"),("tune","R"," /"),("attack","J"," /")]{
+                    if let Some(code)=cfg.bindings.get(name){if let Some(rest)=part.strip_prefix(original){if rest.starts_with(suffix){value=format!("{}{rest}",Window::key_name(*code));break;}}}}
+                words.push(value);}*p=words.join(" | ");}
+            if let Some((until,text))=&audio.caption{if *until>s.tick{*p=format!("{text} | {p}");}}
+        }
+        let built=Instant::now();present(&mut gfx,&mut copy,&v,&s,reduced,Some(&notice))?;let now=Instant::now();
+        if let Some(f)=&mut trace{let m=gfx.last_timing();writeln!(f,"{},{},{},{},{},{},{},{},{},{},{},{},{},{}",(now-t0).as_micros(),s.tick,s.area,s.tick-first_tick,(polled-frame).as_micros(),(sim-polled).as_micros(),(built-sim).as_micros(),m.submit_micros,m.readback_micros,m.hud_pack_micros,(now-built).as_micros(),(now-frame).as_micros(),previous.map_or(0,|p|(now-p).as_micros()),clock.discarded_ns).map_err(|e|e.to_string())?;}
+        if previous.is_none(){last=now;}previous=Some(now);if o.limit==Some(s.tick){break;}if o.uncapped&&copy.is_some(){std::thread::yield_now();}
+    }
+    if let Some(f)=&mut trace{f.flush().map_err(|e|e.to_string())?;}
+    if let Some(s)=slot.as_mut().filter(|_|saved!=Some(world.tick())){let generation=s.publish(&world)?;println!("Saved progress generation {generation}");}
+    if let Some(path)=o.save{let result=storage::write_save_new(&path,&crate::envelope::save(&world,ctx.authority)?,ctx.session)?;for w in [result.cleanup_warning,result.directory_sync_warning].into_iter().flatten(){eprintln!("{w}");}}
+    if let Some(f)=&mut log{f.flush().map_err(|e|e.to_string())?;}println!("Exited at tick {} · area {} · stamps {}",world.tick(),world.view().area,world.view().stamps);Ok(())
+}

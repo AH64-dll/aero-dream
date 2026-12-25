@@ -1,0 +1,15 @@
+#![dialect(Rust)]
+use simulation::{World,Rules,Input};use content::{Manifest,cooker::{cook,load}};use std::path::PathBuf;
+fn walk(m:&Manifest,r:&Rules)->i32{let mut w=World::from_manifest(m,r).unwrap();for _ in 0..50{w.step(Input{forward:1,..Input::default()}).unwrap();}w.view().z_mm}
+fn main(){
+ let root=match std::env::args_os().nth(1){
+  Some(path)=>PathBuf::from(path),
+  None=>{eprintln!("usage: cook_peer NEW_CACHE_DIRECTORY");std::process::exit(2)}
+ };
+ let b=composition::Boot::open(true).unwrap();let raw=b.text("fixtures/content/src/lobby.aero").unwrap();let r=Rules::parse(1,b.text("rules/attacks.v1.csv").unwrap()).unwrap();
+ let old=cook(&Manifest::parse(raw).unwrap(),&root,|_|false).unwrap();let moved=Manifest::parse(&raw.replace("position=0,1,-1.5","position=0,1,-2.5")).unwrap();
+ assert_eq!(cook(&moved,&root,|n|n>=2).unwrap_err().code,"canceled");assert_eq!(walk(&load(&root,&old.digest).unwrap(),&r),-1000);
+ let changed=cook(&moved,&root,|_|false).unwrap();assert_ne!(old.digest,changed.digest);let new=load(&root,&changed.digest).unwrap();assert_eq!(walk(&new,&r),-2000);assert_eq!(new.box_geometry("lobby.pillar.collider").unwrap().center[2],-2.5);
+ let warm=cook(&moved,&root,|_|false).unwrap();assert!(warm.written.is_empty());assert_eq!(walk(&load(&root,&old.digest).unwrap(),&r),-1000);
+ println!("D->B cold {} writes, warm {} writes, canceled=canceled. Successful moved pillar z=-2.5m gave actual stop z=-2000mm vs old -1000mm, old source preserved and runnable. Changed writes {}, retained hits {}.",old.written.len(),warm.written.len(),changed.written.len(),changed.hits);
+}

@@ -1,0 +1,33 @@
+//! Plain value transformation. One tick is one billion phase units.
+//! No discarded wall time advances authoritative tick or consumes input.
+#[derive(Default)] pub struct StepClock { phase: u64, pub discarded_ns: u128 }
+impl StepClock {
+    pub const HZ:u64=60;pub const MAX_STEPS:u64=8;
+    pub fn new() -> Self { Self { phase: 0, discarded_ns: 0 } }
+    pub fn advance(&mut self, elapsed_ns: u128) -> u64 {
+        // 8 * 1e9 / 60 rounded down plus one, as in the original.
+        let wall = if elapsed_ns > 133333334 { 133333334 } else { elapsed_ns };
+        let discarded = elapsed_ns - wall;
+        self.discarded_ns = self.discarded_ns.wrapping_add(discarded);
+        let phase = self.phase + (wall as u64) * 60;
+        self.phase = phase % 1000000000;
+        let steps = phase / 1000000000;
+        if steps > 8 { 8 } else { steps }
+    }
+    pub fn remaining_ns(&self) -> u64 { (1000000000 - self.phase + 59) / 60 }
+}
+// The existing presentation-rate case is an inert callable, not an installed test.
+pub fn presentation_rate_does_not_change_simulation() -> bool {
+    for fps in [15u64,30,60,90,144,240] {
+        let mut clock = StepClock::new(); let mut steps = 0u64;
+        let mut i = 1u64;
+        while i <= fps {
+            let left = (i - 1) * 1000000000 / fps;
+            let right = i * 1000000000 / fps;
+            steps += clock.advance((right-left) as u128); i += 1;
+        }
+        if steps != 60 || clock.advance(90000000000) != 8 ||
+           clock.advance(0) != 0 || clock.discarded_ns <= 89000000000 { return false; }
+    }
+    true
+}

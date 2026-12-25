@@ -1,0 +1,2 @@
+# Cook an editable clear-air / cumulus environment
+This deterministic C++17 CPU tool integrates a 3D water-density field and solar attenuation into a direction-only radiance texture. Objects, glass, and water all view a single world environment. No reference media goes into the cook. This is not a dynamic per-frame weather solver. The in-engine sample yaw and family are artist-adjustable. Rebuild with an optimizing C++17 compiler (-O3, -fopenmp) and run the resulting executable with the output path. The texture is a horizontally wrapping lat/long RGB8 panorama (2048 by 512).

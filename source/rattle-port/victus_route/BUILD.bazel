@@ -1,0 +1,2 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+rattle_binary(name="victus_route",deps=["@rattle//library/std","//composition","//player_cli","//simulation","//renderer","//session","//session_core","//wire","//digest"],cc_deps=["//:crypto","//:egl","//:gl","//:sdl2"],proved=False,visibility=["//visibility:public"])

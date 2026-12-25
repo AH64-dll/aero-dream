@@ -1,0 +1,13 @@
+# Tick/action/edge, authored from published geometry before observing G or R results; regression not discovery.
+1	interact	down
+1	forward	down
+2	interact	up
+19	forward	up
+19	right	down
+39	right	up
+39	forward	down
+59	forward	up
+59	interact	down
+60	interact	up
+61	attack	down
+62	attack	up

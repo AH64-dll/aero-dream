@@ -1,0 +1,168 @@
+#![dialect(Rust)]
+// Local live transport, accessible only from explicit developer binaries.
+use wire::Value as V;
+use std::collections::BTreeMap;
+pub mod schema;
+pub mod transport;
+pub use transport::{serve,start_stdio};
+type Fault= &'static str;
+type R<T>=Result<T,Fault>;
+const FRAME:usize=262144;const CACHE:usize=4194304;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum Access{Player,Author}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum Transport{Cli,Mcp}
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Default)] pub struct PlayInput{pub side:i8,pub forward:i8,pub turn:i8,pub interact:bool,pub attack:bool,pub interrupt:bool,pub dash:bool}
+#[derive(Clone,Debug)] pub struct Photo{pub tick:u64,pub generation:u64,pub camera:String,pub origin:String,pub png:Vec<u8>}
+#[derive(Clone,Debug,PartialEq,Eq)] pub struct FrameContext{pub session:String,pub build:String,pub content:String,pub rule:String,pub shader:String,pub generation:u64}
+impl FrameContext{
+    fn valid(&self)->bool{self.generation!=0 && [&self.session,&self.build,&self.content,&self.rule,&self.shader].iter().all(|s|!s.is_empty()&&s.len()<=128)}
+    pub fn value(&self)->V{obj(vec![("session",t(&self.session)),("build",t(&self.build)),("content",t(&self.content)),("rule",t(&self.rule)),("shader",t(&self.shader)),("generation",n(self.generation))])}
+}
+pub trait GameIo{
+    fn tick(&self)->u64;
+    fn step(&mut self,i:PlayInput)->Result<(),String>;
+    fn frame(&mut self)->Result<Photo,String>;
+    fn frame_context(&self)->Option<FrameContext>{None}
+    fn focus(&self)->bool{true}
+    fn pixel_digest(&mut self)->Result<String,String>{Err("no-render".into())}
+    fn replay(&mut self,_:&[PlayInput])->Result<bool,String>{Err("replay-unavailable".into())}
+    fn inspect(&self,_:&str)->Result<V,String>{Err("inspect-unavailable".into())}
+    fn edit(&mut self,_:&Edit)->Result<V,String>{Err("edits-unavailable".into())}
+}
+#[derive(Clone,Debug,PartialEq,Eq)] pub enum Edit{Stage{base:u64,fog_milli:Option<u16>,sword_start:Option<u16>},
+    Apply{base:u64,transaction:u64},Compare{transaction:u64},Revert{base:u64,transaction:u64},Promote{base:u64,transaction:u64}}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum Key{Forward,Back,Left,Right}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum Pulse{Use,Attack,TurnLeft,TurnRight,Dash,Interrupt}
+#[derive(Clone,Debug,PartialEq,Eq)] pub struct Segment{pub ticks:u8,pub side:i8,pub forward:i8,pub pulse:Option<Pulse>}
+#[derive(Clone,Debug,PartialEq,Eq)] pub enum Command{Discover{topic:Option<String>,cursor:Option<u16>,limit:Option<u8>},
+    Hold{key:Key,down:bool},Step{ticks:u8,pulse:Option<Pulse>},Release,Observe,Bookmark,Probe,
+    Drive{segments:Vec<Segment>},Replay,Inspect{key:String},Edit{change:Edit}}
+#[derive(Clone,Debug,PartialEq,Eq)] pub struct Wire{pub v:u8,pub id:u32,pub op:Command}
+pub(super) fn obj(rows:Vec<(&str,V)>)->V{let mut pairs:Vec<(String,V)>=rows.into_iter().map(|(k,v)|(k.to_string(),v)).collect();pairs.sort_by(|a,b|a.0.cmp(&b.0));V::Object(pairs)}
+pub(super) fn n(x:u64)->V{V::Number(x.to_string())}
+pub(super) fn t(x:&str)->V{V::Text(x.to_string())}
+fn st(x:u64)->V{V::Text(x.to_string())}
+pub(super) fn err(code:&str)->V{obj(vec![("status",t("error")),("code",t(code))])}
+fn clean_fault(msg:&str)->Fault{
+    let name=msg.split(':').next().unwrap_or("");
+    for &code in &["stale-base","conflict","stale-revision","invalid-base","stale-transaction","source-conflict","stale-source","not-active","unknown-transaction","transaction-budget","bad-edit","invalid-window","out-of-range","missing-dependency","cycle","no-render","proof-required","promotion-destination-not-configured","promotion-directory-absent","destination-conflict","clean-rebuild-mismatch","edits-unavailable","human-overlay-conflict","generation-conflict"]{if code==name{return code;}}
+    "edit-refused"
+}
+fn base64(x:&[u8])->String{
+    let alpha=b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out=String::new();
+    for b in x.chunks(3){let k=(u32::from(b[0])<<16)|(u32::from(*b.get(1).unwrap_or(&0))<<8)|u32::from(*b.get(2).unwrap_or(&0));
+        for (j,shift) in [18,12,6,0].iter().enumerate(){out.push(if j>b.len(){'='}else{alpha[((k>>*shift)&63) as usize] as char});}
+    }
+    out
+}
+pub struct Bound{role:Access,held:[bool;4],seq:u64,history:Vec<PlayInput>,cache:BTreeMap<u32,(Wire,V)>,bytes:usize,closed:bool}
+impl Bound{
+    pub fn new(role:Access)->Self{Self{role,held:[false;4],seq:0,history:Vec::new(),cache:BTreeMap::new(),bytes:0,closed:false}}
+    pub fn focus_lost(&mut self){self.held=[false;4];}
+    pub fn disconnect(&mut self){self.focus_lost();self.closed=true;}
+    pub fn request<G:GameIo>(&mut self,g:&mut G,r:Wire)->V{
+        if self.closed{return err("disconnected");}if !g.focus(){self.focus_lost();}
+        if r.v!=1{return err("unsupported-version");}
+        if let Some((key,receipt))=self.cache.get(&r.id){return if key==&r {receipt.clone()}else{err("idempotency-conflict")};}
+        let reserve=if matches!(&r.op,Command::Observe){((FRAME+2)/3)*4+2048}else{16384};
+        if self.cache.len()>=1024 || self.bytes>CACHE-reserve{return err("session-full");}
+        let start=self.seq;let mut rows=vec![("v",n(1)),("id",n(u64::from(r.id)))];
+        match self.run(g,&r.op){
+            Ok(data)=>{rows.push(("status",t("ok")));rows.push(("result",data));}
+            Err(c)=>{
+                rows.push(("status",t("error")));rows.push(("code",t(c)));
+                if matches!(&r.op,Command::Drive{..}|Command::Step{..}){
+                    rows.push(("progress",obj(vec![("accepted_ticks",n(self.seq-start)),("tick",st(g.tick())),("seq",st(self.seq)),("proof",t("intent_only"))])));
+                }
+                if self.role==Access::Author && matches!(&r.op,Command::Inspect{..}|Command::Edit{..}){
+                    if let Some(ctx)=g.frame_context(){rows.push(("retained_generation",st(ctx.generation)));}
+                }
+            }
+        }
+        let receipt=obj(rows);
+        // Reservation is an admission estimate, not the serialized receipt length.
+        // Escapes in five valid identity strings can exceed the Observe estimate.
+        // The accepted response is still replayable even if its size fills the session.
+        let actual=wire::encode(&receipt,CACHE).map(|v|v.len()).unwrap_or(CACHE);
+        self.bytes=self.bytes.saturating_add(actual);
+        self.cache.insert(r.id,(r,receipt.clone()));receipt
+    }
+    fn step<G:GameIo>(&mut self,g:&mut G,ticks:u8,pulse:Option<Pulse>)->R<V>{
+        if !g.focus(){return Err("focus-lost");}if ticks==0 || ticks>60{return Err("tick-budget");}
+        if self.history.len()>36000-usize::from(ticks){return Err("replay-budget");}
+        let [f,b,l,r]=self.held;
+        for j in 0..ticks{
+            if !g.focus(){self.focus_lost();return Err("focus-lost-partial");}
+            let p=if j==0{pulse}else{None};
+            let i=PlayInput{side:r as i8-l as i8,forward:f as i8-b as i8,turn:(p==Some(Pulse::TurnRight))as i8-(p==Some(Pulse::TurnLeft))as i8,
+                interact:p==Some(Pulse::Use),attack:p==Some(Pulse::Attack),dash:p==Some(Pulse::Dash),interrupt:p==Some(Pulse::Interrupt)};
+            g.step(i).map_err(|_|"runtime-refused")?;self.seq+=1;self.history.push(i);
+        }
+        Ok(obj(vec![("seq",st(self.seq)),("tick",st(g.tick())),("proof",t("intent_only"))]))
+    }
+    fn run<G:GameIo>(&mut self,g:&mut G,c:&Command)->R<V>{
+        use Command::*;
+        match c{
+            Discover{topic,cursor,limit}=>{
+                let lim=limit.unwrap_or(3);let topic=topic.as_deref().unwrap_or("");
+                if !(1..=4).contains(&lim)||topic.len()>32{return Err("bad-page");}
+                let keys:&[&str]=match (self.role,topic){
+                    (Access::Author,"fog")=>&["lobby.fog/density"],(Access::Author,"sword")=>&["ren.combo.a/start"],
+                    (Access::Author,_)=>&["discover","hold","step","release","observe","bookmark","replay","inspect","edit","probe","drive"],
+                    (Access::Player,_)=>&["discover","hold","step","release","observe","drive"]};
+                let field=self.role==Access::Author&&(topic=="fog"||topic=="sword");
+                let selected:Vec<_>=keys.iter().filter(|k|field||topic.is_empty()||**k==topic).collect();
+                let start=usize::from(cursor.unwrap_or(0));
+                let rows:Vec<V>=selected.iter().skip(start).take(usize::from(lim)).map(|s|t(s)).collect();
+                let end=start+rows.len();let more=end<selected.len();
+                Ok(obj(vec![("entries",V::List(rows)),("truncated",V::Bool(more)),("next_cursor",if more{n(end as u64)}else{V::Null})]))
+            }
+            Hold{key,down}=>{if !g.focus(){return Err("focus-lost");}self.held[*key as usize]=*down;Ok(obj(vec![("input",t("latched")),("proof",t("intent_only"))]))}
+            Release=>{self.focus_lost();Ok(obj(vec![("released",V::Bool(true))]))}
+            Step{ticks,pulse}=>self.step(g,*ticks,*pulse),
+            Drive{segments}=>{
+                if segments.is_empty()||segments.len()>32{return Err("bad-segment");}
+                let mut total=0usize;
+                for s in segments{if !(1..=60).contains(&s.ticks)||!(-1..=1).contains(&s.forward)||!(-1..=1).contains(&s.side){return Err("bad-segment");}total+=usize::from(s.ticks);}
+                if total>60{return Err("tick-budget");}if self.history.len()>36000-total{return Err("replay-budget");}
+                let mut last=V::Null;
+                for s in segments{
+                    self.held=[s.forward>0,s.forward<0,s.side<0,s.side>0];
+                    let v=self.step(g,s.ticks,s.pulse);self.focus_lost();last=v?;
+                }
+                Ok(last)
+            }
+            Observe|Bookmark=>{
+                let bookmark=matches!(c,Bookmark);if bookmark&&self.role!=Access::Author{return Err("forbidden");}
+                let f=g.frame().map_err(|_|"no-render")?;
+                if f.tick!=g.tick()||f.camera!="player"||(f.origin!="offscreen"&&f.origin!="displayed")||f.generation==0{return Err("stale-or-wrong-frame");}
+                if f.png.len()>FRAME{return Err("image-budget");}if f.png.len()<24||!f.png.starts_with(b"\x89PNG\r\n\x1a\n"){return Err("invalid-png");}
+                let mut rows=vec![("camera",t(&f.camera)),("origin",t(&f.origin)),("tick",st(f.tick)),("seq",st(self.seq)),("generation",st(f.generation)),("mime",t("image/png")),("byte_count",n(f.png.len() as u64)),("truncated",V::Bool(false))];
+                if let Some(ctx)=g.frame_context(){if !ctx.valid()||ctx.generation!=f.generation{return Err("frame-context-mismatch");}rows.push(("context",ctx.value()));rows.push(("proof",t("completed-frame")));}
+                else if bookmark{return Err("unbound-frame-context");}else{rows.push(("proof",t("preview_only")));}
+                if !bookmark{rows.push(("data",V::Text(base64(&f.png))));}Ok(obj(rows))
+            }
+            Probe=>{
+                if self.role!=Access::Author{return Err("forbidden");}
+                let ctx=g.frame_context().ok_or("unbound-frame-context")?;let tick=g.tick();let d=g.pixel_digest().map_err(|_|"no-render")?;
+                if tick!=g.tick()||g.frame_context().as_ref()!=Some(&ctx)||!ctx.valid()||d.len()!=64||!d.bytes().all(|v|v.is_ascii_hexdigit()){return Err("frame-context-mismatch");}
+                Ok(obj(vec![("tick",st(tick)),("context",ctx.value()),("camera",t("player")),("proof",t("rgb8-sha256")),("digest",V::Text(d))]))
+            }
+            Replay=>{
+                if self.role!=Access::Author{return Err("forbidden");}if self.history.is_empty(){return Err("empty-replay");}
+                let matched=g.replay(&self.history).map_err(|_|"replay-unavailable")?;
+                Ok(obj(vec![("matched",V::Bool(matched)),("steps",n(self.history.len() as u64)),("mode",t("replay")),("discovery",V::Bool(false))]))
+            }
+            Inspect{key}=>{
+                if self.role!=Access::Author{return Err("forbidden");}
+                if !["lobby.fog/density","ren.combo.a/start","lobby.valve"].contains(&key.as_str()){return Err("unknown-key");}
+                let v=g.inspect(key).map_err(|_|"inspect-unavailable")?;wire::encode(&v,8192).map_err(|_|"reply-budget")?;Ok(v)
+            }
+            Edit{change}=>{
+                if self.role!=Access::Author{return Err("forbidden");}
+                if let self::Edit::Stage{fog_milli,sword_start,..}=change{if (fog_milli.is_none()&&sword_start.is_none())||fog_milli.is_some_and(|x|x>1000)||sword_start.is_some_and(|x|x>240){return Err("edit-range");}}
+                let v=g.edit(change).map_err(|s|clean_fault(&s))?;wire::encode(&v,8192).map_err(|_|"reply-budget")?;Ok(v)
+            }
+        }
+    }
+}

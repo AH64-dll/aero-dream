@@ -1,0 +1,75 @@
+use super::*;
+use std::io::{self,BufRead,Write};
+fn prop<'a>(v:&'a V,k:&str)->&'a V{v.field(k).ok().flatten().unwrap_or(&V::Null)}
+fn rpc_err(id:&V,code:i32,msg:&str)->V{
+    obj(vec![("jsonrpc",t("2.0")),("id",id.clone()),("error",obj(vec![("code",V::Number(code.to_string())),("message",t(msg))]))])
+}
+fn unique(v:&V)->bool{
+    match v {V::List(a)=>a.iter().all(unique),V::Object(rows)=>{
+        for (i,(k,x)) in rows.iter().enumerate(){if !unique(x)||rows[..i].iter().any(|(s,_)|s==k){return false;}}true
+    },_=>true}
+}
+fn metadata(resp:&V)->Result<(V,Option<V>),()>{
+    let mut small=resp.clone();let mut png=None;
+    if let V::Object(rows)=&mut small{
+        for (k,v) in rows {if k=="result"{if let V::Object(pairs)=v{
+            if let Some(at)=pairs.iter().position(|(key,_)|key=="data"){png=Some(pairs.remove(at).1);}
+        }}}
+    }
+    let s=String::from_utf8(wire::encode(&small,4194304).map_err(|_|())?).map_err(|_|())?;
+    Ok((obj(vec![("type",t("text")),("text",V::Text(s))]),png))
+}
+const TOOLS:&[u8]=br#"{"tools":[{"description":"Bound local game input. Discover verbs from this connection.","inputSchema":{"additionalProperties":false,"properties":{"id":{"minimum":0,"type":"integer"},"op":{"type":"object"},"v":{"const":1,"type":"integer"}},"required":["v","id","op"],"type":"object"},"name":"aero_play"}]}"#;
+fn mcp<G:GameIo>(g:&mut G,s:&mut Bound,phase:&mut u8,buf:&[u8])->Option<V>{
+    // The historical strict visitor checked every duplicate before producing a
+    // sorted generic Value, including numeric normalization for echoed IDs.
+    let envelope=match wire::parse(buf,4096){
+        Ok(v) if unique(&v)=>match wire::normalize_value(v){Ok(v)=>v,_=>return Some(rpc_err(&V::Null,-32700,"parse error"))},
+        _=>return Some(rpc_err(&V::Null,-32700,"parse error"))
+    };
+    let id=prop(&envelope,"id");let method=prop(&envelope,"method").text().unwrap_or("");
+    if prop(&envelope,"jsonrpc").text()!=Ok("2.0"){return Some(rpc_err(id,-32600,"invalid request"));}
+    if matches!(id,V::Null){if method=="notifications/initialized" && *phase==1{*phase=2;}return None;}
+    let value=match method {
+        "initialize" if *phase==0=>{*phase=1;obj(vec![("protocolVersion",t("2025-06-18")),("capabilities",obj(vec![("tools",obj(vec![]))])),("serverInfo",obj(vec![("name",t("aero-local")),("version",t("0.1.0"))]))])}
+        "ping"=>obj(vec![]),
+        _ if *phase!=2=>return Some(rpc_err(id,-32001,"not initialized")),
+        "tools/list"=>match wire::parse(TOOLS,4096){Ok(v)=>v,Err(_)=>return Some(rpc_err(id,-32603,"declaration unavailable"))},
+        "tools/call" if prop(prop(&envelope,"params"),"name").text()==Ok("aero_play")=>{
+            let response=match schema::decode(prop(prop(&envelope,"params"),"arguments")){Ok(w)=>s.request(g,w),Err(_)=>err("invalid-request")};
+            let (message,png)=match metadata(&response){Ok(v)=>v,Err(())=>return Some(rpc_err(id,-32603,"reply encoding"))};
+            let mut content=vec![message];
+            if let Some(data)=png{content.push(obj(vec![("data",data),("mimeType",t("image/png")),("type",t("image"))]));}
+            obj(vec![("content",V::List(content)),("isError",V::Bool(prop(&response,"status").text()==Ok("error")))])
+        }
+        _=>return Some(rpc_err(id,-32601,"unknown method or tool"))
+    };
+    Some(obj(vec![("jsonrpc",t("2.0")),("id",id.clone()),("result",value)]))
+}
+pub fn start_stdio<G:GameIo>(g:&mut G,role:Access,transport:Transport)->io::Result<()>{
+    serve(g,role,transport,io::stdin().lock(),io::stdout().lock())
+}
+pub fn serve<G:GameIo,I:BufRead,O:Write>(g:&mut G,role:Access,transport:Transport,mut input:I,mut output:O)->io::Result<()>{
+    let mut state=Bound::new(role);let mut phase=0u8;
+    loop{
+        let mut data=Vec::new();let mut excess=false;let mut eof=false;
+        loop{
+            let b=input.fill_buf()?;if b.is_empty(){eof=true;break;}
+            let newline=b.iter().position(|&x|x==10);let take=newline.map_or(b.len(),|i|i+1);
+            if !excess{if take>4098-data.len(){excess=true;}else{data.extend_from_slice(&b[..take]);}}
+            input.consume(take);if newline.is_some(){break;}
+        }
+        if eof && data.is_empty() && !excess{break;}
+        if data.last()==Some(&10){data.pop();if data.last()==Some(&13){data.pop();}}
+        let output_value=if excess||data.len()>4096{Some(match transport{Transport::Cli=>err("payload-too-large"),Transport::Mcp=>rpc_err(&V::Null,-32600,"payload-too-large")})}
+        else if transport==Transport::Cli{Some(match wire::parse(&data,4096).ok().and_then(|v|schema::decode(&v).ok()){
+            Some(w)=>state.request(g,w),None=>err("invalid-request")
+        })}else{mcp(g,&mut state,&mut phase,&data)};
+        if let Some(v)=output_value{
+            let raw=wire::encode(&v,4194304).map_err(|_|io::Error::other("reply encoding"))?;
+            output.write_all(&raw)?;output.write_all(b"\n")?;output.flush()?;
+        }
+        if eof{break;}
+    }
+    state.disconnect();Ok(())
+}

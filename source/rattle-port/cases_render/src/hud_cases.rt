@@ -1,0 +1,16 @@
+// Original cases only. No test runner or initializers.
+use presentation::{Pixel,hud::{Style,panel_impl,prompt_lines}};
+fn panel(p:&mut[Pixel],w:u32,h:u32,s:&str){panel_impl(p,w,h,s,false,Style::default());}
+pub fn short_bottom_help_unchanged_and_long_key_prompt_wraps(){
+ let msg="DREAM-LAB | Use the desk to scatter it; leave the footprint and solve the console | F: retry";
+ let lines=prompt_lines(msg,78,3);assert_eq!(lines.join(" "),msg);assert!(lines[1].ends_with("F: retry"));
+ assert_eq!(prompt_lines("Valve open | J: strike",78,3),vec!["Valve open | J: strike".to_string()]);
+ let(w,h)=(640usize,360usize);let mut p=vec![[222,200,180,255];w*h];panel(&mut p,w as u32,h as u32,msg);
+ for (a,b) in [(322,335),(340,353)]{assert!(p[a*w..b*w].contains(&[213,247,241,255]));}assert_eq!(p[100],[222,200,180,255]);
+}
+pub fn paused_options_fit_small_windows_and_match_gpu_mask(){
+ let msg="OPTIONS    07 / 26\nDEAD ZONE: 12000\nKEY IN USE OR INVALID - TRY AGAIN\nQ E / LB RB    SELECT\nF / Y    INCREASE\nJ / X    DECREASE\nTAB / BACK    APPLY\nP / START    CANCEL";
+ for(w,h)in[(320usize,180usize),(800,450),(1920,1080)]{let style=Style{scale:5,contrast:true};let mut p=vec![[0;4];w*h];let mut mask=p.clone();
+  panel_impl(&mut p,w as u32,h as u32,msg,false,style);panel_impl(&mut mask,w as u32,h as u32,msg,true,style);assert_eq!(p,mask);
+  let(mut runs,mut lit)=(0,false);for row in p.chunks_exact(w){let now=row.contains(&[248,253,255,255]);if now&&!lit{runs+=1}lit=now}assert_eq!(runs,7);}
+}

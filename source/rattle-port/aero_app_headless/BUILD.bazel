@@ -1,0 +1,4 @@
+load("@rattle//bazel:rules.bzl", "rattle_library","rattle_binary")
+package(default_visibility=["//visibility:public"])
+rattle_library(name="headless_mode",deps=["@rattle//library/std","//composition","//player_cli","//content","//kernel","//session_core"])
+rattle_binary(name="aero_app_headless",deps=["@rattle//library/std",":headless_mode"],cc_deps=["//:crypto"],proved=False)

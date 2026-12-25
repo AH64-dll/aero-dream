@@ -1,0 +1,4 @@
+load("@rattle//bazel:rules.bzl", "rattle_library","rattle_binary")
+package(default_visibility=["//visibility:public"])
+rattle_library(name="desktop_mode",deps=["@rattle//library/std","//composition","//player_cli","//content","//kernel","//session","//session_core","//renderer","//scene","//sound","//platform","//simulation","//wire","//storage"])
+rattle_binary(name="aero_app",deps=["@rattle//library/std",":desktop_mode"],cc_deps=["//:crypto","//:gl","//:egl","//:sdl2"],proved=False)

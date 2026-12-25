@@ -1,2 +1,6 @@
-engine/target/
-engine/.aero/
+.rattle/
+source/rattle
+source/rattle-port/bazel-*
+__pycache__/
+target/
+.aero/

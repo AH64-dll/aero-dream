@@ -1,0 +1,117 @@
+#![dialect(Rust)]
+use std::collections::{BTreeMap,BTreeSet};
+pub mod k2;
+pub mod overlay;
+pub mod art;
+pub mod cooker;
+pub mod cells;
+pub mod scene_profile;
+pub const FORMAT:&str="aero-content-v1";
+pub const MAX_BYTES:usize=4194304;
+pub const MAX_RECORDS:usize=8192;
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct Problem{pub code:&'static str,pub source:Option<String>,pub line:usize,pub id:String,pub field:String,pub detail:String}
+pub fn problem(code:&'static str,line:usize,id:&str,field:&str,detail:&str)->Problem{Problem{code,line,id:id.into(),field:field.into(),detail:detail.into(),source:None}}
+impl std::fmt::Display for Problem{
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{write!(f,"{} source={} line={} id={} field={}: {}",self.code,self.source.as_deref().unwrap_or("<manifest>"),self.line,self.id,self.field,self.detail)}
+}
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub enum Kind{Room,Material,Transform,Collider,Clip,Attack,Effect,Trigger,Prop,Camera}
+impl Kind{
+    pub fn name(self)->&'static str{match self{Self::Room=>"room",Self::Material=>"material",Self::Transform=>"transform",Self::Collider=>"collider",Self::Clip=>"clip",Self::Attack=>"attack",Self::Effect=>"effect",Self::Trigger=>"trigger",Self::Prop=>"prop",Self::Camera=>"camera"}}
+    fn parse(s:&str)->Option<Self>{match s{"room"=>Some(Self::Room),"material"=>Some(Self::Material),"transform"=>Some(Self::Transform),"collider"=>Some(Self::Collider),"clip"=>Some(Self::Clip),"attack"=>Some(Self::Attack),"effect"=>Some(Self::Effect),"trigger"=>Some(Self::Trigger),"prop"=>Some(Self::Prop),"camera"=>Some(Self::Camera),_=>None}}
+    pub fn reload_class(self)->&'static str{match self{Self::Material|Self::Effect|Self::Prop|Self::Camera=>"after-presentation-ready",Self::Clip|Self::Attack=>"next-action",_=>"tick-boundary"}}
+    fn keys(self)->&'static [&'static str]{use Kind::*;match self{Room=>&["camera"],Material=>&["albedo","roughness"],Transform=>&["position","rotation"],Collider=>&["transform","half"],Clip=>&["duration"],Attack=>&["clip","start","end","chain"],Effect=>&["density"],Trigger=>&["collider","action"],Prop=>&["transform","material","half"],Camera=>&["transform","fov"]}}
+}
+#[derive(Clone,Debug,PartialEq)]
+pub struct Record{pub id:String,pub kind:Kind,pub license:String,pub credit:String,pub source:String,pub fields:BTreeMap<String,String>,pub deps:BTreeSet<String>,pub line:usize}
+impl Record{
+    fn err(&self,code:&'static str,k:&str,d:&str)->Problem{let mut e=problem(code,self.line,&self.id,k,d);e.source=Some(self.source.clone());e}
+    pub fn field(&self,k:&str)->Result<&str,Problem>{self.fields.get(k).map(|s|s.as_str()).ok_or_else(||self.err("missing-field",k,"required under this kind"))}
+    fn scalar(&self,k:&str,s:&str)->Result<f32,Problem>{match s.parse::<f32>(){Ok(x) if x.is_finite()=>Ok(x),_=>Err(self.err("invalid-number",k,"expected a finite f32"))}}
+    pub fn float(&self,k:&str)->Result<f32,Problem>{self.scalar(k,self.field(k)?)}
+    pub fn ticks(&self,k:&str)->Result<u32,Problem>{match self.field(k)?.parse::<u32>(){Ok(n) if n<=3600000=>Ok(n),_=>Err(self.err("invalid-tick",k,"expected unsigned decimal simulation ticks (<=3600000)"))}}
+    pub fn vector<const N:usize>(&self,k:&str)->Result<[f32;N],Problem>{let mut a=[0.0;N];let mut parts=self.field(k)?.split(',');for x in &mut a{*x=self.scalar(k,parts.next().ok_or_else(||self.err("bad-vector",k,"too few components"))?)?}if parts.next().is_some(){return Err(self.err("bad-vector",k,"too many components"))}Ok(a)}
+    pub fn encode(&self)->String{let mut s=format!("{}\t{}\t{}\t{}\t{}\t",self.id,self.kind.name(),self.license,self.credit,self.source);
+        for (i,(k,v)) in self.fields.iter().enumerate(){if i>0{s.push(';')}s.push_str(k);s.push('=');s.push_str(v)}
+        s.push('\t');if self.deps.is_empty(){s.push('-')}for(i,d) in self.deps.iter().enumerate(){if i>0{s.push(',')}s.push_str(d)}s}
+}
+fn id_ok(s:&str)->bool{s.len()<=128&&!s.is_empty()&&s.split('.').all(|p|!p.is_empty()&&p.bytes().all(|c|c.is_ascii_lowercase()||c.is_ascii_digit()||c==b'_'||c==b'-'))}
+fn path_ok(s:&str)->bool{s.starts_with("src/")&&s.len()<=256&&s.split('/').all(|p|!p.is_empty()&&p!="."&&p!=".."&&p.bytes().all(|c|c.is_ascii_alphanumeric()||b"._-".contains(&c)))}
+#[derive(Clone,Debug)]
+pub struct Manifest { records:BTreeMap<String,Record> }
+impl Manifest{
+    pub fn parse(input:&str)->Result<Self,Problem>{
+        if input.len()>MAX_BYTES{return Err(problem("too-large",0,"","manifest","4 MiB cap"))}
+        let mut lines=input.lines();if lines.next()!=Some(FORMAT){return Err(problem("wrong-version",1,"","schema","expected aero-content-v1"))}
+        let mut out=Self{records:BTreeMap::new()};
+        for (i,line) in lines.enumerate(){let n=i+2;if line.is_empty()||line.starts_with('#'){continue}
+            if out.records.len()>=MAX_RECORDS||line.len()>8192{return Err(problem("too-large",n,"","record","record size/count cap"))}
+            let cols:Vec<&str>=line.split('\t').collect();if cols.len()!=7{return Err(problem("bad-row",n,"","record","need seven TAB fields"))}
+            let id=cols[0];if !id_ok(id){return Err(problem("bad-id",n,id,"id","invalid authored ID"))}
+            let kind=Kind::parse(cols[1]).ok_or_else(||problem("bad-kind",n,id,"kind","unknown kind"))?;
+            if !matches!(cols[2],"LicenseRef-ProjectFixture"|"CC0-1.0"|"CC-BY-4.0"|"MIT"){return Err(problem("unsupported-license",n,id,"license","not in reviewed policy"))}
+            if cols[3].trim().is_empty()||cols[3].chars().any(|x|x.is_control()){return Err(problem("bad-credit",n,id,"credit","required printable attribution"))}
+            if !path_ok(cols[4]){return Err(problem("bad-path",n,id,"source","expected relative src/ provenance locator"))}
+            let mut fields=BTreeMap::new();
+            for pair in cols[5].split(';'){let(k,v)=pair.split_once('=').ok_or_else(||problem("bad-field",n,id,"fields","expected key=value"))?;
+                if k.is_empty()||v.is_empty()||v.chars().any(|x|x.is_control())||fields.insert(k.to_string(),v.to_string()).is_some(){return Err(problem("bad-field",n,id,k,"duplicate, empty or invalid field"))}}
+            let mut deps=BTreeSet::new();if cols[6]!="-"{for dep in cols[6].split(','){if !id_ok(dep)||!deps.insert(dep.to_string()){return Err(problem("bad-dep",n,id,"deps","invalid or duplicate dependency"))}}}
+            let row=Record{id:id.into(),kind,license:cols[2].into(),credit:cols[3].into(),source:cols[4].into(),fields,deps,line:n};
+            if out.records.insert(id.to_string(),row).is_some(){return Err(problem("duplicate-id",n,id,"id","already authored"))}
+        }
+        if out.records.is_empty(){return Err(problem("empty-manifest",1,"","records","need at least one record"))}
+        out.order()?;for r in out.records.values(){out.check(r)?}Ok(out)
+    }
+    pub fn get(&self,id:&str)->Option<&Record>{self.records.get(id)}
+    pub fn records(&self)->impl Iterator<Item=&Record>{self.records.values()}
+    pub fn encode(&self)->String{let mut s=String::from("aero-content-v1\n");for r in self.records(){s.push_str(&r.encode());s.push('\n')}s}
+    pub fn order(&self)->Result<Vec<String>,Problem>{
+        let mut counts=BTreeMap::new();let mut dependents:BTreeMap<&str,Vec<&str>>=BTreeMap::new();let mut ready=BTreeSet::new();
+        for r in self.records(){counts.insert(r.id.as_str(),r.deps.len());if r.deps.is_empty(){ready.insert(r.id.as_str());}for d in &r.deps{
+            if !self.records.contains_key(d){return Err(r.err("missing-dependency","deps",d))}
+            dependents.entry(d.as_str()).or_default().push(r.id.as_str());}}
+        let mut ordered=Vec::new();while let Some(id)=ready.iter().next().copied(){ready.remove(id);ordered.push(id.to_string());
+            if let Some(users)=dependents.get(id){for &user in users{if let Some(n)=counts.get_mut(user){*n-=1;if *n==0{ready.insert(user);}}}}}
+        if ordered.len()!=counts.len(){for(id,n)in counts{if n!=0{if let Some(r)=self.get(id){return Err(r.err("dependency-cycle","deps","graph contains a cycle"))}}}}
+        Ok(ordered)
+    }
+    pub fn affected(&self,changed:&BTreeSet<String>)->Result<BTreeSet<String>,Problem>{
+        let mut impacted=changed.clone();for id in changed{if self.get(id).is_none(){return Err(problem("unknown-edit",0,id,"id","ID not in candidate"))}}
+        for id in self.order()?{if let Some(r)=self.get(&id){if r.deps.iter().any(|d|impacted.contains(d)){impacted.insert(id);}}}Ok(impacted)
+    }
+    fn reference<'a>(&'a self,r:&Record,k:&str,kind:Kind)->Result<&'a Record,Problem>{
+        let id=r.field(k)?;let target=self.get(id).ok_or_else(||r.err("missing-reference",k,id))?;
+        if !r.deps.contains(id)||target.kind!=kind{return Err(r.err("reference-mismatch",k,"declare dependency and use correct resource type"))}Ok(target)
+    }
+    fn check(&self,r:&Record)->Result<(),Problem>{use Kind::*;
+        let ks=r.kind.keys();for k in r.fields.keys(){if !ks.contains(&k.as_str()){return Err(r.err("unknown-field",k,"not part of this schema"))}}
+        for k in ks{r.field(k)?;}
+        match r.kind{
+            Room=>{self.reference(r,"camera",Camera)?;}
+            Transform=>{if r.vector::<3>("position")?.iter().any(|p|p.abs()>1000000.0){return Err(r.err("out-of-range","position","outside world budget"))}
+                let q=r.vector::<4>("rotation")?;let d=q.iter().map(|x|x*x).sum::<f32>();if (d-1.0).abs()>0.0001{return Err(r.err("out-of-range","rotation","must be unit quaternion xyzw"))}}
+            Collider|Prop=>{self.reference(r,"transform",Transform)?;if r.kind==Prop{self.reference(r,"material",Material)?;}
+                if r.vector::<3>("half")?.iter().any(|x|*x<=0.0||*x>1000000.0){return Err(r.err("invalid-bounds","half","expected positive half extents in metres"))}}
+            Material=>{if !r.vector::<3>("albedo")?.iter().all(|x|(0.0..=1.0).contains(x)){return Err(r.err("out-of-range","albedo","linear RGB components in [0,1]"))}if !(0.0..=1.0).contains(&r.float("roughness")?){return Err(r.err("out-of-range","roughness","expected [0,1]"))}}
+            Clip=>{if r.ticks("duration")?==0{return Err(r.err("out-of-range","duration","positive ticks required"))}}
+            Attack=>{let clip=self.reference(r,"clip",Clip)?;let start=r.ticks("start")?;let end=r.ticks("end")?;
+                if r.field("chain")?!="none"{let c=r.ticks("chain")?;if c<end||c>=clip.ticks("duration")?{return Err(r.err("invalid-chain","chain","require end <= chain < duration or none"))}}
+                if start>=end||end>clip.ticks("duration")?{return Err(r.err("invalid-window","end","require start < exclusive end <= clip duration"))}}
+            Effect=>{if !(0.0..=1.0).contains(&r.float("density")?){return Err(r.err("out-of-range","density","expected [0,1]"))}}
+            Trigger=>{self.reference(r,"collider",Collider)?;if !matches!(r.field("action")?,"turn-valve"|"enter-route"|"hit-target"){return Err(r.err("unknown-action","action","not a supported fixture action"))}}
+            Camera=>{self.reference(r,"transform",Transform)?;if !(15.0..=120.0).contains(&r.float("fov")?){return Err(r.err("out-of-range","fov","vertical FOV degrees [15,120]"))}}
+        }Ok(())
+    }
+}
+pub fn g0_probe(root:&resources::Root)->Result<(),String>{
+    let r=contracts::decode_reference(contracts::REFERENCE_V1).map_err(|e|e.to_string())?;
+    if r.tick!=9007199254740993||contracts::decode_reference(contracts::REFERENCE_BAD_VERSION)!=Err(contracts::ErrorCode::InvalidSchema){return Err("K1 reference changed".into())}
+    let text=std::str::from_utf8(root.view("fixtures/content/src/lobby.aero").map_err(|_|"missing lobby resource")?).map_err(|_|"invalid lobby UTF-8")?;
+    let m=Manifest::parse(text).map_err(|p|p.to_string())?;
+    let valve=m.get(r.id.as_str()).ok_or("missing shared valve ID")?;
+    if valve.kind!=Kind::Prop||valve.source!="src/lobby.aero"{return Err("valve metadata mismatch".into())}
+    let changed=text.replace("ren.clip.a\tclip","missing.clip\tclip");match Manifest::parse(&changed){Err(p) if p.code=="missing-dependency"=>Ok(()),_=>Err("missing clip incorrectly accepted".into())}
+}
+// Inactive carryover of the original lone unit assertion (never called by the player).
+pub fn shared_probe(root:&resources::Root)->bool{g0_probe(root).is_ok()}

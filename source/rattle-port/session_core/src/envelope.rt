@@ -1,0 +1,34 @@
+// Strict restore and explicit historical importer are two different admissions.
+// Rust's json! object is key-sorted, unlike its typed struct encoders.
+use std::path::Path;
+use simulation::adventure::{Adventure,CampaignAssets};
+use wire::Value;
+fn last<'a>(v:&'a Value,key:&str)->Option<&'a Value>{v.object().ok()?.iter().rev().find(|(k,_)|k==key).map(|(_,v)|v)}
+fn world_bytes(root:&Value)->Result<Vec<u8>,String>{let array=last(root,"world").ok_or("missing world")?.list().map_err(|_|"invalid world")?;let mut out=Vec::with_capacity(array.len());for n in array{let x=n.u64().map_err(|_|"invalid world byte")?;out.push(u8::try_from(x).map_err(|_|"invalid world byte")?);}Ok(out)}
+fn digest(bytes:&[u8])->Result<String,String>{digest::sha256(bytes).map_err(|_|"cannot compute world digest".to_string())}
+pub fn save(world:&Adventure,authority:&str)->Result<Vec<u8>,String>{
+    if authority.is_empty(){return Err("missing authority identity".into());}
+    let raw=world.checkpoint().map_err(str::to_string)?;let hash=digest(&raw)?;
+    let mut bytes=Vec::with_capacity(raw.len());for b in raw{bytes.push(Value::Number(b.to_string()));}
+    let env=Value::Object(vec![("authority".into(),Value::Text(authority.into())),("schema".into(),Value::Number("1".into())),
+        ("world".into(),Value::List(bytes)),("world_sha256".into(),Value::Text(hash))]);
+    wire::encode(&env,2_000_000).map_err(|_|"cannot encode adventure save".into())
+}
+pub fn restore(raw:&[u8],authority:&str,assets:&CampaignAssets)->Result<Adventure,String>{
+    let j=wire::parse_value(raw,2_000_000).map_err(|_|"invalid adventure save")?;
+    if authority.is_empty()||last(&j,"schema").and_then(|v|v.u64().ok())!=Some(1)||last(&j,"authority").and_then(|v|v.text().ok())!=Some(authority){return Err("incompatible adventure save".into());}
+    let bytes=world_bytes(&j)?;let hash=digest(&bytes)?;
+    if last(&j,"world_sha256").and_then(|v|v.text().ok())!=Some(hash.as_str()){return Err("corrupt adventure save".into());}
+    Adventure::restore(assets,&bytes).map_err(str::to_string)
+}
+pub fn import_v2(args:&[String],assets:&CampaignAssets,authority:&str,session:&str)->Result<storage::Published,String>{
+    if args.len()!=2{return Err("usage: import-standalone-v2 OLD_RAW.json NEW_SAVE.json".into());}
+    let dest=Path::new(&args[1]);storage::preflight_output(dest)?;
+    let source=storage::read_capped(Path::new(&args[0]),2_000_000)?;
+    let j=wire::parse_value(&source,2_000_000).map_err(|_|"invalid previous save")?;
+    let inner=if last(&j,"world").is_some_and(|v|v.list().is_ok()) && last(&j,"schema").and_then(|v|v.u64().ok())==Some(1){
+        let bytes=world_bytes(&j)?;let hash=digest(&bytes)?;if last(&j,"world_sha256").and_then(|v|v.text().ok())!=Some(hash.as_str()){return Err("corrupt prior game envelope".into());}bytes
+    }else{source};
+    let world=simulation::migration::import_standalone_v2(assets,&inner).map_err(str::to_string)?;
+    let published=storage::write_save_new(dest,&save(&world,authority)?,session)?;println!("Imported original standalone V2 save at tick {}; original retained. This is an explicit migration, not same-build replay evidence.",world.tick());Ok(published)
+}

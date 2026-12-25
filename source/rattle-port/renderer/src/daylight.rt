@@ -1,0 +1,112 @@
+#![dialect(Rust)]
+// Actual opaque mesh silhouettes rendered into a fixed directional depth map.
+// Artist-directed hemisphere irradiance + finite strip-lights and distance haze; not full GI.
+use crate::{gl::*,world_gpu,mesh_key,Key}; use presentation::{Shape,Material,V3}; use presentation::meshes::{cross,dot,norm};
+use std::collections::BTreeMap;use std::ptr::null;
+const SIZE:i32=1536;const UNIT:u32=7;const FBO:u32=0x8D40;
+unsafe extern "C"{
+ fn glGenFramebuffers(n:i32,o:*mut u32);fn glDeleteFramebuffers(n:i32,p:*const u32);fn glBindFramebuffer(t:u32,id:u32);
+ fn glFramebufferTexture2D(t:u32,a:u32,target:u32,tex:u32,l:i32);fn glCheckFramebufferStatus(t:u32)->u32;
+ fn glDrawBuffer(b:u32);fn glReadBuffer(b:u32);fn glGetIntegerv(p:u32,v:*mut i32);fn glPolygonOffset(f:f32,u:f32);
+}
+#[derive(Clone,Copy,Debug,Default)]pub struct StripEmitter{pub specular_fraction:f32,pub facing:V3,pub range_m:f32,pub a:V3,pub b:V3,pub color:V3,pub radius:f32,pub power:f32}
+#[derive(Clone,Copy,Debug)]pub struct Daylight{pub far_shadow:Option<[f32;4]>,pub glazing_through:f32,pub lens:[f32;3],pub film:[f32;3],pub center:V3,pub span:f32,pub strength:f32,pub softness:f32,pub sky:V3,pub ground:V3,pub haze:V3,pub extinction:f32,pub haze_start:f32,pub strips:[StripEmitter;8],pub strip_count:usize}
+impl Daylight{pub fn validate(&self)->Result<(),String>{
+ if let Some(s)=self.far_shadow{if !s[..3].iter().all(|v|(-10000.0..=10000.).contains(v))||!(2.0..=600.).contains(&s[3]){return Err("invalid far shadow volume".into())}}
+ if !(0.0..=1.).contains(&self.glazing_through){return Err("invalid glazing transmission".into())}
+ if !(0.35..=120.).contains(&self.lens[0])||!(0.0..=42.).contains(&self.lens[1])||!(0.0..=1.).contains(&self.lens[2]){return Err("invalid studio camera lens".into())}
+ if !self.film.iter().all(|v|(0.0..=1.).contains(v)){return Err("invalid film settings".into())}
+ if self.strip_count>8{return Err("at most eight strip emitters".into())}
+ for e in &self.strips[..self.strip_count]{let d=[e.a[0]-e.b[0],e.a[1]-e.b[1],e.a[2]-e.b[2]];
+ if !(0.0..=1.).contains(&e.specular_fraction)||!e.facing.iter().all(|v|(-1.0..=1.).contains(v))||!(0.0..=250.).contains(&e.range_m)||!e.a.iter().chain(e.b.iter()).all(|v|(-10000.0..=10000.).contains(v))||!(0.0025..=2500.).contains(&dot(d,d))||!e.color.iter().all(|v|(0.0..=1.).contains(v))||!(0.01..=4.).contains(&e.radius)||!(0.0..=64.).contains(&e.power){return Err("invalid strip emitter".into())}}
+ if !self.center.iter().all(|v|(-10000.0..=10000.).contains(v))||!(2.0..=250.).contains(&self.span)||!(0.0..=1.).contains(&self.strength)||!(0.0..=0.8).contains(&self.softness)||![self.sky,self.ground,self.haze].iter().flatten().all(|v|(0.0..=1.).contains(v))||!(0.0..=0.16).contains(&self.extinction)||!(0.0..=200.).contains(&self.haze_start){return Err("daylight parameters out of bounds".into())}Ok(())}}
+struct Fbo(u32);impl Drop for Fbo{fn drop(&mut self){unsafe{glDeleteFramebuffers(1,&self.0)}}}
+struct RestoreFbo{i:i32,j:i32}impl RestoreFbo{fn new()->Self{let(mut i,mut j)=(0,0);unsafe{glGetIntegerv(0x8CAA,&mut i);glGetIntegerv(0x8CA6,&mut j);}Self{i,j}}}
+impl Drop for RestoreFbo{fn drop(&mut self){unsafe{glBindFramebuffer(0x8CA8,self.i as u32);glBindFramebuffer(0x8CA9,self.j as u32)}}}
+fn matrix(c:&Daylight,d:V3)->[f32;16]{let f=norm(d);let r=norm(cross(f,if f[1].abs()<0.94{[0.,1.,0.]}else{[0.,0.,1.]}));let u=cross(r,f);let k=2./c.span;let kd=1./(2.*c.span+64.);
+[k*r[0],k*u[0],kd*f[0],0.,k*r[1],k*u[1],kd*f[1],0.,k*r[2],k*u[2],kd*f[2],0.,-k*dot(r,c.center),-k*dot(u,c.center),-kd*dot(f,c.center),1.]}
+pub(super) struct ShadowMap{far:Option<Box<ShadowMap>>,far_active:bool,glazing:Option<Box<ShadowMap>>,glazing_active:bool,fbo:Fbo,depth:Texture,caster:Program,world:[f32;16]}
+impl ShadowMap{pub(super) fn new()->Result<Self,String>{let _restore=RestoreFbo::new();let caster=Program::link(&"#version 330 core\nlayout(location=0)in vec3 p;layout(location=3)in vec4 color;uniform mat4 world,model;out float alpha;uniform int surfaceKind; uniform float storyTime; /* PLANT_WIND */ void main(){alpha=color.a;vec4 q=model*vec4(p,1.);q.xyz+=plantBend(p,q.xyz,model,surfaceKind,storyTime);gl_Position=world*q;}".replace("/* PLANT_WIND */",world_gpu::WIND_GLSL),"#version 330 core\nin float alpha;void main(){if(alpha<.5)discard;}","sun depth shader: ","sun depth link: ")?;
+ let depth=Texture::new()?;let mut id=0;unsafe{glGenFramebuffers(1,&mut id);}if id==0{return Err("no daylight framebuffer".into())}let fbo=Fbo(id);
+ unsafe{glActiveTexture(TEX0+UNIT);glBindTexture(TEX,depth.0);glTexImage2D(TEX,0,0x81A6,SIZE,SIZE,0,DEPTH_FMT,0x1405,null());
+ for(a,b)in[(0x2801,0x2601),(0x2800,0x2601),(0x2802,0x812F),(0x2803,0x812F),(0x884C,0x884E),(0x884D,0x0203)]{glTexParameteri(TEX,a,b)}
+ glBindFramebuffer(FBO,fbo.0);glFramebufferTexture2D(FBO,0x8D00,TEX,depth.0,0);glDrawBuffer(0);glReadBuffer(0);let status=glCheckFramebufferStatus(FBO);glBindTexture(TEX,0);glActiveTexture(TEX0);if status!=0x8CD5||glGetError()!=0{return Err(format!("daylight framebuffer unavailable: 0x{status:x}"))}}
+ Ok(Self{far:None,far_active:false,glazing:None,glazing_active:false,fbo,depth,caster,world:[0.;16]})}
+ pub(super) fn render<'a>(&mut self,c:&Daylight,sun:V3,tick:u64,shapes:impl Iterator<Item=&'a Shape>+Clone,models:&BTreeMap<Key,world_gpu::Model>)->Result<(),String>{
+ let see=c.glazing_through<0.999 && shapes.clone().any(|s|s.particle_id.is_none()&&matches!(s.material,Material::FrostedGlass|Material::FilteredGlass|Material::OpalGlass|Material::LowEGlass|Material::SilverGlass|Material::LaminatedGlazing));
+ self.far_active=false;
+ if let Some(x)=c.far_shadow{let cfg=Daylight{far_shadow:None,center:[x[0],x[1],x[2]],span:x[3],glazing_through:1.,..*c};
+  if self.far.is_none(){self.far=Some(Box::new(Self::new()?));}
+  self.far.as_mut().ok_or("far shadow target missing")?.render_layer(&cfg,sun,tick,shapes.clone(),models,false)?;self.far_active=true;
+ }
+ self.glazing_active=false;
+ if see{if self.glazing.is_none(){self.glazing=Some(Box::new(Self::new()?));}
+ let g=self.glazing.as_mut().ok_or("coated-glazing depth missing")?;g.render_layer(c,sun,tick,shapes.clone(),models,true)?;self.glazing_active=true;}
+ self.render_layer(c,sun,tick,shapes,models,false)}
+ fn render_layer<'a>(&mut self,c:&Daylight,sun:V3,tick:u64,shapes:impl Iterator<Item=&'a Shape>,models:&BTreeMap<Key,world_gpu::Model>,glazing:bool)->Result<(),String>{
+ self.world=matrix(c,sun);let _restore=RestoreFbo::new();unsafe{glActiveTexture(TEX0+12);glBindTexture(TEX,0);glActiveTexture(TEX0+14);glBindTexture(TEX,0);glActiveTexture(TEX0+UNIT);glBindTexture(TEX,0);glActiveTexture(TEX0);glBindFramebuffer(FBO,self.fbo.0);full_view(SIZE as u32,SIZE as u32);glEnable(DEPTH);glDepthMask(1);glDepthFunc(LESS);glClearDepth(1.);glClear(0x0100);glEnable(0x8037);glPolygonOffset(1.25,2.);glUseProgram(self.caster.0);self.caster.matrix("world",&self.world);}
+ unsafe{glUniform1f(self.caster.loc("storyTime"),(tick%360000)as f32/60.);}
+ let loc=self.caster.loc("model");for s in shapes{self.caster.integer("surfaceKind",match s.material{Material::Foliage=>9,Material::WindBlades=>11,_=>0});if s.particle_id.is_none() && (if glazing{matches!(s.material,Material::FrostedGlass|Material::FilteredGlass|Material::OpalGlass|Material::LowEGlass|Material::SilverGlass|Material::LaminatedGlazing)}else{(!s.material.is_glass()||s.material==Material::CoatedMirror)&&s.material!=Material::Glow}){if let Some(m)=models.get(&mesh_key(s.mesh)){m.draw_shadow(s,loc)}}}
+ unsafe{glBindVertexArray(0);glDisable(0x8037);glUseProgram(0);if glGetError()!=0{return Err("daylight casting failed".into())}}Ok(())}
+ pub(super) fn bind(&self){unsafe{glActiveTexture(TEX0+12);glBindTexture(TEX,if self.far_active{self.far.as_ref().map_or(0,|s|s.depth.0)}else{0});glActiveTexture(TEX0+UNIT);glBindTexture(TEX,self.depth.0);glActiveTexture(TEX0+14);glBindTexture(TEX,if self.glazing_active{self.glazing.as_ref().map_or(0,|g|g.depth.0)}else{0});glActiveTexture(TEX0);}}}
+pub(super) fn upload(p:&Program,frame:Option<(&Daylight,&ShadowMap)>){p.integer("farSunDepth",12);p.integer("farOn",0);p.integer("glazingDepth",14);p.integer("sunDepth",UNIT as i32);p.integer("dayOn",frame.is_some() as i32);if let Some((c,s))=frame{
+unsafe{glUniform1f(p.loc("glazingThrough"),if s.glazing_active{c.glazing_through}else{1.});}p.integer("stripCount",c.strip_count as i32);for(i,e)in c.strips.iter().take(c.strip_count).enumerate(){p.scalar(&format!("stripSpecular[{i}]"),e.specular_fraction);p.v3(&format!("stripFace[{i}]"),e.facing);p.v3(&format!("stripA[{i}]"),e.a);p.v3(&format!("stripB[{i}]"),e.b);p.v3(&format!("stripColor[{i}]"),e.color);p.v3(&format!("stripParams[{i}]"),[e.radius,e.power,e.range_m]);}
+if let (Some(x),Some(f))=(c.far_shadow,s.far.as_ref()){if s.far_active{p.integer("farOn",1);p.matrix("farDayMatrix",&f.world);p.v3("farParams",[c.strength,(c.softness*SIZE as f32/x[3]).clamp(0.6,8.),x[3]]);}}p.matrix("dayMatrix",&s.world);p.v3("dayParams",[c.strength,(c.softness*SIZE as f32/c.span).clamp(0.,12.),c.span]);p.v3("daySky",c.sky);p.v3("dayGround",c.ground);p.v3("dayHaze",c.haze);p.v3("dayAir",[c.extinction,c.haze_start,0.]);}}
+pub(super) const VISIBILITY_GLSL:&str=r#"
+uniform int farOn;uniform mat4 farDayMatrix;uniform vec3 farParams;uniform sampler2DShadow farSunDepth;
+float remoteSun(vec3 p,float nl){
+ if(farOn==0)return 1.;
+ vec3 c=(farDayMatrix*vec4(p,1.)).xyz*.5+.5;
+ if(any(lessThanEqual(c,vec3(0.)))||any(greaterThanEqual(c,vec3(1.))))return 1.;
+ float texel=1./float(textureSize(farSunDepth,0).x);
+ // Derivative correction places filter taps on a sloping or nearly parallel receiving plane.
+ vec3 dx=dFdx(c),dy=dFdy(c);float det=dx.x*dy.y-dx.y*dy.x;
+ vec2 dz=abs(det)>1.e-14?clamp(vec2(dx.z*dy.y-dx.y*dy.z,dx.x*dy.z-dx.z*dy.x)/det,vec2(-3.),vec2(3.)):vec2(0.);
+ float b=farParams.z*texel*(.22+1.2*(1.-nl))/(4.*farParams.z+128.);
+ float z=c.z-b-dot(abs(dz),vec2(texel)),r=texel*farParams.y,vis=0.;
+ for(int i=0;i<8;i++){float a=float(i)*2.399963;vec2 t=vec2(cos(a),sin(a))*r*sqrt((float(i)+.5)*.125);vis+=texture(farSunDepth,vec3(c.xy+t,z+dot(dz,t)));}
+ float edge=smoothstep(0.,(farParams.y+2.)*texel,min(min(c.x,c.y),min(1.-c.x,1.-c.y)));return mix(1.,vis*.125,farParams.x*edge);
+}
+uniform int dayOn;uniform sampler2DShadow sunDepth,glazingDepth;uniform float glazingThrough;uniform mat4 dayMatrix;uniform vec3 dayParams,sunDirectionShadow;
+float sunVisible(vec3 p,vec3 N,vec3 incoming){
+ if(dayOn==0)return 1.;
+ vec3 coord=(dayMatrix*vec4(p,1.)).xyz*.5+.5;if(any(lessThanEqual(coord,vec3(0.)))||any(greaterThanEqual(coord,vec3(1.))))return remoteSun(p,clamp(dot(N,-incoming),0.,1.));
+ float nl=clamp(dot(N,-incoming),0.,1.);float texel=1./float(textureSize(sunDepth,0).x);
+ float depthBias=dayParams.z*texel*(.15+1.1*(1.-nl))/(4.*dayParams.z+128.);// Reproject each PCF tap onto the receiver's geometric tangent plane, or a
+ // sloping bare floor darkens its own filter kernel. No dFdx of shaded normals.
+ vec3 dx=dFdx(coord),dy=dFdy(coord);float det=dx.x*dy.y-dx.y*dy.x;
+ vec2 dz=abs(det)>1.e-14?clamp(vec2(dx.z*dy.y-dx.y*dy.z,dx.x*dy.z-dx.z*dy.x)/det,vec2(-3.),vec2(3.)):vec2(0.);
+ float z=coord.z-depthBias-dot(abs(dz),vec2(texel)),s=0.;
+ const vec2 disc[12]=vec2[](vec2(-.327,.105),vec2(.109,-.285),vec2(.339,.219),vec2(-.54,-.36),vec2(-.23,.62),vec2(.19,-.69),vec2(.61,-.12),vec2(.53,.63),vec2(-.81,.41),vec2(.89,.17),vec2(-.11,-.93),vec2(-.38,.89));
+ for(int i=0;i<12;i++){vec2 stepUV=disc[i]*dayParams.y*texel;s+=texture(sunDepth,vec3(coord.xy+stepUV,z+dot(dz,stepUV)));}
+ float e=smoothstep(0.,(dayParams.y+2.)*texel,min(min(coord.x,coord.y),min(1.-coord.x,1.-coord.y)));float solid=mix(1.,s/12.,dayParams.x*e);
+ if(farOn!=0 && e<1.)solid=mix(remoteSun(p,nl),mix(1.,s/12.,dayParams.x),e);
+ if(glazingThrough<.999){
+  // Sample the first tinted pane along the very same light ray. Separate from opaque
+  // occlusion so a single distant pane can never remove ambient sky or all reflection.
+  float exposed=0.;for(int i=0;i<8;i++){vec2 delta=disc[i]*max(1.,dayParams.y)*texel;exposed+=texture(glazingDepth,vec3(coord.xy+delta,z+dot(dz,delta)));}
+  solid*=mix(1.,mix(glazingThrough,1.,exposed*.125),e);
+ }
+ return solid;}
+"#;
+pub(super) const SURFACE_GLSL:&str=r#"
+uniform vec3 daySky,dayGround,dayHaze,dayAir;uniform int stripCount;uniform float stripSpecular[8];uniform vec3 stripA[8],stripB[8],stripColor[8],stripParams[8],stripFace[8];
+vec3 stripLighting(vec3 p,vec3 V,vec3 N,vec3 rgb,float rough,float metal){
+ vec3 sum=vec3(0.),R=reflect(-V,N);
+ for(int i=0;i<stripCount;i++){vec3 seg=stripB[i]-stripA[i],q=stripA[i]-p;float ll=dot(seg,seg);
+ vec3 T=seg-R*dot(R,seg),perp=q-R*dot(R,q);float t=clamp(-dot(T,perp)/max(1e-8,dot(T,T)),0.,1.);float td=clamp(-dot(seg,q)/max(1e-8,ll),0.,1.);
+ vec3 s=q+t*seg,d=q+td*seg;float ds=max(length(s),1e-4),dd=max(length(d),1e-4),radius=stripParams[i].x,power=stripParams[i].y,len=sqrt(ll);
+ float beam=max(.025,.26*rough+.64*rough*rough),blur=max(0.,length(R-s/ds)-radius/ds)/beam;
+ float highlight=exp(-.5*min(blur*blur,60.))*min(1.,radius/(ds*beam))*clamp(dot(N,s/ds)*8.,0.,1.);
+ vec3 F0=mix(vec3(.04),rgb,metal),F=F0+(1.-F0)*pow(1.-clamp(dot(V,N),0.,1.),5.);
+ float diff=clamp(dot(N,d/dd)*.5+.5,0.,1.)*len/(len+dd)*radius/(radius+dd);
+ float faceMag=dot(stripFace[i],stripFace[i]);
+ if(faceMag>.000001){vec3 axis=stripFace[i]*inversesqrt(faceMag);
+ // A broad fixture reflector, not a hard spotlight edge: source intensity scales by its
+ // apparent bright face toward the receiver, while a small back scatter is retained.
+ diff*=.08+.92*pow(max(0.,dot(-d/dd,axis)),.72);highlight*=.08+.92*pow(max(0.,dot(-s/ds,axis)),.72);}
+ float limit=stripParams[i].z;
+ if(limit>0.){float a=clamp(1.-pow(dd/limit,4.),0.,1.),b=clamp(1.-pow(ds/limit,4.),0.,1.);diff*=a*a;highlight*=b*b;}
+ sum+=power*stripColor[i]*(lightWaterPath(p,p+s)*stripSpecular[i]*highlight*F+lightWaterPath(p,p+d)*diff*.32*rgb*(1.-metal));}return sum;}
+"#;
+

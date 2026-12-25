@@ -1,0 +1,21 @@
+#![dialect(Rust)]
+use simulation::adventure::{Adventure,AdventureRules,parse_adventure_input};
+use std::{fs,collections::BTreeMap};use wire::Value;
+fn run()->Result<(),String>{let args:Vec<_>=std::env::args().skip(1).collect();if !(1..=2).contains(&args.len()){return Err("pose_trace INPUT.csv [AUTHORIZED_RULES.json]".into())}
+ let boot=composition::Boot::open(true)?;let tape=parse_adventure_input(&fs::read_to_string(&args[0]).map_err(|e|e.to_string())?)?;
+ let mut sched=BTreeMap::new();if let Some(path)=args.get(1){
+  let data=fs::read(path).map_err(|e|e.to_string())?;let v=wire::parse(&data,data.len()).map_err(|e|format!("{e:?}"))?;
+  for raw in v.list().map_err(|e|format!("{e:?}"))?{let projected=wire::positional_record(raw,&["before_tick","expected_revision","rules"]).map_err(|_|"schedule schema")?;let row=projected.as_ref().unwrap_or(raw);
+   let fields=row.object().map_err(|_|"schedule schema")?;if fields.len()!=3{return Err("schedule schema".into())}
+   let n=|k|row.required(k).and_then(|x|x.u64()).map_err(|_|"schedule schema");let rev=u32::try_from(n("expected_revision")?).map_err(|_|"schedule schema")?;
+   let rules=AdventureRules::from_value(row.required("rules").map_err(|_|"schedule schema")?)?;sched.insert(n("before_tick")?,(rev,rules));
+  }
+ }
+ let mut game=Adventure::new(&boot.campaign);for i in tape{
+  if let Some((rev,r))=sched.remove(&(game.tick()+1)){game.commit_rules(rev,r)?;}
+  game.step(i)?;let v=game.view();let details=v.to_value();let mut sorted=BTreeMap::new();
+  for k in ["tick","area","x_mm","y_mm","z_mm","facing","grounded","upside_down","hp","boss_hp","toy_mask","open","stamps","seated","drain_completed","scatter_age_ticks","scatter_duration_ticks","scatter_seed"]{sorted.insert(k.to_string(),details.required(k).map_err(|_|"view encoding")?.clone());}
+  sorted.insert("desk_solid".to_string(),Value::Bool(v.area=="dream-lab"&&game.objects().iter().any(|o|o.id=="desk"&&o.solid)));
+  let bytes=wire::encode(&Value::Object(sorted.into_iter().collect()),usize::MAX).map_err(|_|"view encoding")?;println!("{}",std::str::from_utf8(&bytes).map_err(|_|"view encoding")?);
+ }if !sched.is_empty(){return Err("rule schedule had out-of-range activation".into())}Ok(())}
+fn main(){if let Err(e)=run(){eprintln!("{e}");std::process::exit(1)}}

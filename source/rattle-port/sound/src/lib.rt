@@ -1,0 +1,96 @@
+#![dialect(Rust)]
+// CPU PCM and markers only. No audio device calls; sample zero is the block origin.
+use std::f32::consts::{TAU,PI};
+pub const RATE:u32=48000;
+const FRAME:usize=800;
+#[derive(Clone,Copy,PartialEq,Eq)]
+pub enum Timbre{Impact,Warning,Deflect,Miss,Chime,Hum}
+pub struct Cue<'a>{pub id:&'a str,pub tick:u64,pub timbre:Timbre,pub gain:f32,pub duration_ticks:u32}
+pub struct Mix{pub pcm:Vec<i16>,pub markers:Vec<(String,u64)>,pub peak:i16}
+fn peak(s:&[i16])->i16{let mut p=0;for v in s{p=p.max(v.saturating_abs());}p}
+fn count(t:u32)->Result<usize,String>{if t>3600{Err("render at most 60 seconds per offline block".into())}else{Ok(t as usize*FRAME)}}
+fn phase(i:usize)->f32{TAU*((i%FRAME)as f32)/FRAME as f32}
+pub fn mix(start:u64,ticks:u32,cues:&[Cue])->Result<Mix,String>{
+    let n=count(ticks)?;let mut acc=vec![0f32;n];let mut markers=Vec::new();let mut ids=std::collections::BTreeSet::new();
+    for c in cues{
+        if c.id.is_empty() || !ids.insert(c.id) || !(0.0..=1.0).contains(&c.gain) || !(1..=3600).contains(&c.duration_ticks){return Err("invalid/duplicate cue".into());}
+        let offset=(c.tick as i128-start as i128)*800;let dur=c.duration_ticks as i128*800;
+        let lo=offset.max(0);let hi=(offset+dur).min(n as i128);if lo>=hi{continue;}
+        if offset>=0{markers.push((c.id.into(),offset as u64));}
+        for i in lo..hi{
+            let t=(i-offset) as f32/48000.;let u=(i-offset) as f32/dur as f32;
+            let (freq,env)=match c.timbre{
+                Timbre::Hum=>(60.,1.),Timbre::Chime=>(660.,(-3.*u).exp()),
+                Timbre::Warning=>(210.+160.*u,0.65+0.35*(u*TAU*2.).cos()),
+                Timbre::Deflect=>(970.-75.*u,(-7.*u).exp()),Timbre::Miss=>(300.-115.*u,(u*PI).sin()),
+                Timbre::Impact=>(115.+30.*(1.-u),(-5.*u).exp())
+            };
+            let e=(t*400.).min(1.)*((1.-u)*60.).min(1.)*env;
+            acc[i as usize]+=c.gain*e*(TAU*freq*t).sin();
+        }
+    }
+    let mut pcm=Vec::with_capacity(n);for v in acc{pcm.push((v.clamp(-1.,1.)*32767.).round() as i16);}
+    Ok(Mix{peak:peak(&pcm),pcm,markers})
+}
+impl Mix{
+    pub fn volume(mut self,level:u8)->Self{if level<100{for x in &mut self.pcm{*x=(*x as i32*level as i32/100) as i16;}self.peak=peak(&self.pcm);}self}
+    pub fn add(&mut self,next:&Mix)->Result<(),String>{if self.pcm.len()!=next.pcm.len(){return Err("mismatched PCM span".into());}
+        for (v,n) in self.pcm.iter_mut().zip(&next.pcm){*v=v.saturating_add(*n);}self.peak=peak(&self.pcm);self.markers.extend(next.markers.iter().cloned());Ok(())}
+    pub fn wav(&self)->Vec<u8>{let size=self.pcm.len() as u32*2;let mut b=Vec::with_capacity(44+self.pcm.len()*2);
+        b.extend_from_slice(b"RIFF");b.extend_from_slice(&(36+size).to_le_bytes());b.extend_from_slice(b"WAVEfmt ");
+        b.extend_from_slice(&16u32.to_le_bytes());b.extend_from_slice(&1u16.to_le_bytes());b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&RATE.to_le_bytes());b.extend_from_slice(&(RATE*2).to_le_bytes());b.extend_from_slice(&2u16.to_le_bytes());
+        b.extend_from_slice(&16u16.to_le_bytes());b.extend_from_slice(b"data");b.extend_from_slice(&size.to_le_bytes());
+        for x in &self.pcm{b.extend_from_slice(&x.to_le_bytes());}b}
+}
+struct Voice {id:String,tick:u64,kind:Timbre,gain:f32,duration:u32}
+pub struct LiveMix{voices:Vec<Voice>}
+impl LiveMix{
+    pub fn new()->Self{Self{voices:Vec::new()}}
+    pub fn clear(&mut self){self.voices.clear();}
+    pub fn emit(&mut self,id:&str,tick:u64,kind:Timbre,gain:f32,duration:u32)->Result<(),String>{
+        if self.voices.len()>=128||id.is_empty()||id.len()>160||self.voices.iter().any(|v|v.id==id)||!(0.0..=1.0).contains(&gain)||!(1..=3600).contains(&duration){return Err("K4 invalid, duplicate, or over-budget live audio cue".into());}
+        self.voices.push(Voice{id:id.into(),tick,kind,gain,duration});Ok(())
+    }
+    pub fn block(&mut self,start:u64,ticks:u32)->Result<Mix,String>{
+        let stop=start.checked_add(ticks as u64).ok_or("tick overflow")?;
+        let m={let mut cues=Vec::with_capacity(self.voices.len());for v in &self.voices{cues.push(Cue{id:v.id.as_str(),tick:v.tick,timbre:v.kind,gain:v.gain,duration_ticks:v.duration});}mix(start,ticks,&cues)?};
+        self.voices.retain(|v|v.tick.saturating_add(v.duration as u64)>stop);Ok(m)
+    }
+}
+enum Loop{Tv(f32),Water(bool),Desk(bool),Music(u8,bool),Arcade(u8),Sky}
+fn render_loop(ticks:u32,loop_:Loop)->Result<Mix,String>{let n=count(ticks)?;let mut pcm=Vec::with_capacity(n);
+    for i in 0..n{let p=phase(i);let v=match &loop_{
+        Loop::Tv(g)=>(p.sin()*0.85+(p*2.).sin()*0.15)* *g,
+        Loop::Water(sub)=>0.055*(p*2.).sin()+(if *sub{0.007}else{0.040})*(p*16.).sin(),
+        Loop::Desk(sc)=>0.035*p.sin()+(if *sc{0.032}else{0.011})*(p*5.).sin(),
+        Loop::Music(verse,open)=>{let h=match *verse{0|1=>6.,2=>7.,_=>8.};0.030*(p*h).sin()+(if *open{0.030}else{0.010})*(p*(h+3.)).sin()},
+        Loop::Arcade(progress)=>0.028*(p*3.).sin()+0.018*(p*(4.+(*progress).min(3) as f32*2.)).sin(),
+        Loop::Sky=>0.024*(p*2.).sin()+0.010*(p*9.).sin(),
+    };pcm.push((v*32767.).round() as i16);}Ok(Mix{peak:peak(&pcm),pcm,markers:Vec::new()})}
+pub fn tv_loop(_tick:u64,ticks:u32,gain:Option<i32>)->Result<Mix,String>{if ticks>3600||gain.is_some_and(|g|!(-96000..=0).contains(&g)){return Err("K4 invalid TV mixer span/level".into());}render_loop(ticks,Loop::Tv(gain.map_or(0.,|g|10f32.powf(g as f32/20000.))*0.72))}
+pub fn water_loop(_tick:u64,ticks:u32,sub:bool)->Result<Mix,String>{render_loop(ticks,Loop::Water(sub))}
+pub fn dream_lab_loop(_tick:u64,ticks:u32,scatter:bool)->Result<Mix,String>{render_loop(ticks,Loop::Desk(scatter))}
+pub fn lullaby_music_loop(_tick:u64,ticks:u32,verse:u8,open:bool)->Result<Mix,String>{render_loop(ticks,Loop::Music(verse,open))}
+pub fn arcade_loop(_tick:u64,ticks:u32,progress:u8)->Result<Mix,String>{render_loop(ticks,Loop::Arcade(progress))}
+pub fn broken_sky_loop(_tick:u64,ticks:u32)->Result<Mix,String>{render_loop(ticks,Loop::Sky)}
+pub fn azimuth_from_facing(face:u8,px:i32,pz:i32,ox:i32,oz:i32)->f32{
+    let x=(i64::from(ox)-i64::from(px))as f32;let z=(i64::from(oz)-i64::from(pz))as f32;
+    let (forward,right)=match face%4{0=>(-z,x),1=>(x,z),2=>(z,-x),_=>(-x,-z)};right.atan2(forward.max(0.001))}
+pub fn pan_mono_to_stereo(mono:&[i16],angle:f32)->Vec<[i16;2]>{let a=(angle.sin().clamp(-1.,1.)+1.)*0.25*PI;let l=a.cos();let r=a.sin();
+    let mut out=Vec::with_capacity(mono.len());for &v in mono{let v=v as f32;out.push([(v*l).clamp(-32767.,32767.).round() as i16,(v*r).clamp(-32767.,32767.).round() as i16]);}out}
+#[derive(Default)]
+pub struct AmbienceCrossfader{prev:Option<String>,left:u16,last:Vec<i16>}
+impl AmbienceCrossfader{
+    pub const FADE_TICKS:u16=30;
+    pub fn reset(&mut self){self.prev=None;self.left=0;self.last.clear();}
+    pub fn apply(&mut self,area:&str,mut next:Mix)->Mix{
+        if self.prev.as_deref().is_some_and(|p|p!=area){self.left=30;}self.prev=Some(area.into());
+        if self.left>0 && next.pcm.len()==self.last.len(){
+            let old=self.left as i32;let new=31-old;
+            for (v,p) in next.pcm.iter_mut().zip(&self.last){*v=((*p as i32*old+*v as i32*new)/30).clamp(-32767,32767) as i16;}
+            self.left-=1;next.peak=peak(&next.pcm);
+        }self.last.clone_from(&next.pcm);next
+    }
+}
+impl Default for LiveMix { fn default()->Self{Self::new()} }

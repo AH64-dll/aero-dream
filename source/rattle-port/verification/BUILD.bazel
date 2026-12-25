@@ -1,0 +1,3 @@
+load("@rattle//bazel:rules.bzl","rattle_library")
+# Value-only scorer. No key to a player, renderer, provider, author or process is exposed.
+rattle_library(name="verification",deps=["@rattle//library/std","//contracts"],visibility=["//verification_cli:__pkg__","//camera_gate:__pkg__","//gameplay_deps:__pkg__","//xtask:__pkg__"])
