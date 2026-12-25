@@ -21,6 +21,10 @@ impl System for Physics {
     }
 
     fn load(&mut self, world: &World, bytes: &[u8]) -> crate::Result<()> {
+        if bytes.is_empty() {
+            self.0 = Mechanics::new();
+            return Ok(());
+        }
         self.0.load(world, bytes)
     }
 
