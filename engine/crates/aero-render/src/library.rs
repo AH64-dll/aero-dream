@@ -7,6 +7,7 @@ use aero_assets::{cook_shape, AssetState, Assets, CookedModelData, Handle, Loade
 use aero_cluster::Shape;
 use aero_jobs::Pool;
 use crate::air_plan::AirPlan;
+use crate::water_plan::WaterPlan;
 use aero_math::{Affine, Mat4, Quat, Vec2, Vec3};
 use aero_world::Entity;
 use std::cell::RefCell;
@@ -41,6 +42,7 @@ struct Inner {
     pool: Option<Pool>,
     broken: BTreeMap<u32, Broken>,
     air: AirPlan,
+    water: WaterPlan,
     /// Goes up when anything has changed.
     changes: u32,
 }
@@ -153,6 +155,11 @@ impl Library {
     /// Where smoke is, and what happened to it since the last picture. Whoever knows what is solid tells it in each tick.
     pub fn air<T>(&self, f: impl FnOnce(&mut AirPlan) -> T) -> T {
         f(&mut self.0.borrow_mut().air)
+    }
+
+    /// Where water is, its surface heightfields and recent splashes.
+    pub fn water<T>(&self, f: impl FnOnce(&mut WaterPlan) -> T) -> T {
+        f(&mut self.0.borrow_mut().water)
     }
 
     pub(crate) fn broken_shapes(&self) -> Vec<String> {

@@ -31,6 +31,7 @@ mod snapshot;
 mod snapshot_extra;
 mod sync;
 mod walker;
+mod water;
 mod writeback;
 
 pub use solids_near::{SolidKind, SolidNear};
@@ -40,6 +41,7 @@ pub use components::{
 };
 pub use extras::SweepReport;
 pub use rubble::RubbleView;
+pub use water::{Splash, WaterView};
 pub use mesh::{MeshData, MeshSource, NoMeshes};
 
 use aero_jobs::Pool;
@@ -200,6 +202,11 @@ pub struct Mechanics {
     pub booms: Vec<(Vec3, f32)>,
     pub(crate) patterns: Vec<std::sync::Arc<aero_physics::Pattern>>,
     pub(crate) last_breakable_ver: u64,
+    pub(crate) water_slots: Vec<water::WaterSlot>,
+    /// What went into the water in the last tick.
+    pub splashes: Vec<Splash>,
+    /// Walkers in water by their index: how deep, how the water moves, and which part of them is in it.
+    pub(crate) swims: Vec<(u32, aero_physics::SwimState, Vec3, f32)>,
     /// Some have no body yet.
     pub(crate) rubble_waits: bool,
 }
@@ -257,6 +264,9 @@ impl Mechanics {
             booms: Vec::new(),
             patterns: Vec::new(),
             last_breakable_ver: u64::MAX,
+            water_slots: Vec::new(),
+            splashes: Vec::new(),
+            swims: Vec::new(),
             rubble_waits: false,
         }
     }
@@ -319,6 +329,7 @@ impl Mechanics {
         }
         self.phys.settings.gravity = Vec3::new(0.0, -gravity, 0.0);
         self.sim_time += dt;
+        self.booms.clear();
 
         let place_ver = world.tables()[po.table].version;
         let body_ver = self.offsets.body.map(|bo| world.tables()[bo.table].version).unwrap_or(0);
@@ -356,7 +367,8 @@ impl Mechanics {
             || !self.cloth_slots.is_empty()
             || !self.rope_slots.is_empty()
             || !self.sweep_slots.is_empty()
-            || !self.rubble.is_empty();
+            || !self.rubble.is_empty()
+            || !self.water_slots.is_empty();
 
         if body_or_model_dirty || has_walkers || any_extras {
             self.scan_stamp = self.scan_stamp.wrapping_add(1);
@@ -385,9 +397,9 @@ impl Mechanics {
             self.sync_doors(world, st);
             self.sync_lifts(world, st);
             self.step_vehicles(world, dt, st);
-            self.step_waters(world, dt, gravity);
             self.spawn_new_ragdolls(world, st);
             self.step_blasts(world, pool);
+            self.step_waters(world, dt, gravity);
         }
 
         self.timings = self.phys.step_timed(pool, dt);
@@ -497,3 +509,5 @@ impl Mechanics {
 mod tests;
 #[cfg(test)]
 mod tests_game;
+#[cfg(test)]
+mod tests_water;

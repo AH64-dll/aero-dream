@@ -15,7 +15,7 @@ fn discover(root: &Path, folder: &Path, files: &mut BTreeMap<String, String>) ->
         if kind.is_dir() {
             discover(root, &path, files)?;
         }
-        if kind.is_file() && path.extension().is_some_and(|ext| ext == "glsl") {
+        if path.is_file() && path.extension().is_some_and(|ext| ext == "glsl") {
             let name = path
                 .strip_prefix(root)
                 .map_err(|e| e.to_string())?

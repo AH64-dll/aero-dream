@@ -400,6 +400,33 @@ impl GpuEmitter {
         self.pending_spawn = self.pending_spawn.saturating_add(count);
     }
 
+    /// Spawn `count` particles right now using `self.desc` without advancing existing particles.
+    pub fn spawn_burst(&mut self, cmd: &mut Commands, sys: &GpuFxSystem, count: u32) -> Result<()> {
+        let spawn_n = count.min(self.capacity as u32);
+        if spawn_n == 0 {
+            return Ok(());
+        }
+        let (cfg, _, _) = pack_config(&self.desc, 0.0, self.emitter_time, self.style.flags, self.style.additive_mix, self.style.stretch);
+        let cfg_addr = cmd.data(&[cfg])?;
+        let sp_push = SpawnPush {
+            cfg: cfg_addr,
+            particles: self.particles.address,
+            dead: self.dead.address,
+            counters: self.counters.address,
+            mesh_verts: self.mesh_verts.map_or(sys.dummy_buf.address, |b| b.address),
+            mesh_indices: self.mesh_indices.map_or(sys.dummy_buf.address, |b| b.address),
+            sub_rules: self.sub_rules.address,
+            sub_events: self.sub_events.address,
+            spawn_count: spawn_n,
+            seed: self.rng.u32(),
+            origin_override: 0,
+            pad: 0,
+        };
+        cmd.dispatch(&sys.spawn_pipe, &sp_push, [spawn_n.div_ceil(64), 1, 1]);
+        cmd.barrier(Commands::COMPUTE, Commands::COMPUTE);
+        Ok(())
+    }
+
     /// Upload explicit `GpuParticle` state (for CPU-vs-GPU parity tests and 1M benchmarks).
     pub fn upload_particles(&mut self, gpu: &mut Gpu, items: &[GpuParticle]) -> Result<()> {
         let n = items.len().min(self.capacity);

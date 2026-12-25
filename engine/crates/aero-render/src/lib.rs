@@ -21,8 +21,11 @@ mod scene;
 mod sights;
 mod targets;
 mod textures;
+mod water;
+mod water_plan;
 
 pub use air_plan::{AirPlan, Solid};
+pub use water_plan::{WaterGridRef, WaterPlan, WaterSplash};
 pub use camera::Eye;
 pub use draw::Renderer;
 pub use flat::Tag;

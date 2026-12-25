@@ -5,7 +5,9 @@ use crate::extras::{SweepSlot, VehicleSlot};
 use crate::joints::{DoorSlot, JointSlot, LiftSlot};
 use crate::rubble::{stuff, BlastSlot, Link, Piece, Rubble};
 use crate::snapshot::{R, W};
+use crate::water::WaterSlot;
 use crate::Mechanics;
+use aero_physics::water::WaterGrid;
 use aero_physics::{
     stress::Six, BodyId, Cut, DistanceLink, Drivetrain, JointId, PbdSystem, ParticlePin, Pattern, QueryFilter, Ragdoll, ShapeId, Stress,
     Vehicle, WheelDesc, WheelState,
@@ -97,6 +99,7 @@ fn read_pbd(r: &mut R<'_>) -> Result<PbdSlot, String> {
 pub(crate) fn save_extras(m: &Mechanics, w: &mut W) {
     w.f32(m.sim_time);
     w.vec3(m.last_wind);
+    write_waters(w, &m.water_slots);
     w.u32(m.joint_slots.len() as u32);
     for s in &m.joint_slots {
         write_entity(w, s.entity); write_entity(w, s.target);
@@ -203,6 +206,46 @@ fn write_rubble(m: &Mechanics, w: &mut W) {
     }
 }
 
+fn write_waters(w: &mut W, slots: &[WaterSlot]) {
+    w.u32(slots.len() as u32);
+    for s in slots {
+        write_entity(w, s.entity);
+        w.vec3(s.made_for.0); w.vec3(s.made_for.1); w.f32(s.made_for.2);
+        w.f32(s.grid.corner[0]); w.f32(s.grid.corner[1]); w.f32(s.grid.cell);
+        w.u32(s.grid.size[0] as u32); w.u32(s.grid.size[1] as u32);
+        w.u64(s.ground_key); w.bool(s.grid.is_open); w.bool(s.grid.is_still);
+        w.u32(s.wet.len() as u32);
+        s.wet.iter().for_each(|b| { w.u32(b.index); w.u32(b.gen); });
+        s.grid.state().for_each(|v| w.f32(v));
+    }
+}
+
+fn read_waters(r: &mut R<'_>) -> Result<Vec<WaterSlot>, String> {
+    let mut all = Vec::new();
+    for _ in 0..r.count()? {
+        let entity = read_entity(r)?;
+        let made_for = (r.vec3()?, r.vec3()?, r.f32()?);
+        let (corner, cell) = ([r.f32()?, r.f32()?], r.f32()?);
+        let size = [r.u32()? as usize, r.u32()? as usize];
+        if !size.iter().all(|n| (4..=1024).contains(n)) || !(cell > 0.0) || (r.data.len() - r.pos) / 32 < size[0] * size[1] {
+            return Err("water of an impossible size".into());
+        }
+        let mut grid = WaterGrid::new([0.0; 2], [size[0] as f32, size[1] as f32], (size[0] * size[1]) as f32, 0.0);
+        if grid.size != size {
+            return Err("water of an impossible size".into());
+        }
+        (grid.corner, grid.cell) = (corner, cell);
+        let ground_key = r.u64()?;
+        (grid.is_open, grid.is_still) = (r.bool()?, r.bool()?);
+        let wet = (0..r.count()?).map(|_| Ok(BodyId { index: r.u32()?, gen: r.u32()? })).collect::<Result<Vec<_>, String>>()?;
+        if !grid.set_state(std::iter::from_fn(|| r.f32().ok())) {
+            return Err("water is cut off".into());
+        }
+        all.push(WaterSlot { entity, grid, made_for, ground_key, wet });
+    }
+    Ok(all)
+}
+
 fn read_rubble(r: &mut R<'_>) -> Result<(Vec<BlastSlot>, bool, BTreeMap<u32, Rubble>, Vec<Arc<Pattern>>), String> {
     fn six(r: &mut R<'_>) -> Result<Vec<Six>, String> {
         (0..r.count()?).map(|_| Ok(Six(r.vec3()?, r.vec3()?))).collect()
@@ -263,6 +306,7 @@ fn read_rubble(r: &mut R<'_>) -> Result<(Vec<BlastSlot>, bool, BTreeMap<u32, Rub
 pub(crate) fn load_extras(m: &mut Mechanics, r: &mut R<'_>) -> Result<(), String> {
     let sim_time = r.f32()?;
     let last_wind = r.vec3()?;
+    let waters = read_waters(r)?;
     let jn = r.count()?;
     let mut joint_slots = Vec::with_capacity(jn);
     for _ in 0..jn {
@@ -405,6 +449,7 @@ pub(crate) fn load_extras(m: &mut Mechanics, r: &mut R<'_>) -> Result<(), String
     m.rubble = rubble;
     m.patterns = patterns;
     m.last_breakable_ver = u64::MAX;
+    m.water_slots = waters;
     m.sim_time = sim_time;
     m.last_wind = last_wind;
     m.joint_slots = joint_slots;

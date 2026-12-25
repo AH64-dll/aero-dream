@@ -105,18 +105,34 @@ component! {
         grounded_wheels: u32 = 0, 0.0..=4.0;
     }
 
-    /// Box-shaped water volume applying buoyancy and hydrodynamic drag.
+    /// Water in a box: it has a surface with waves, flows over what stands in it and through holes, and carries what is
+    /// lighter. Bodies, walkers and blasts move it. It is under the surface that it is in `Walker`s' way.
     pub struct Water("water") {
-        /// Half extents in metres. Surface is at `place.position.y + half.y`.
+        /// Half sizes in metres. The place is in the middle. The sides hold it, and so do walls.
         half: Vec3 = Vec3::new(10.0, 2.0, 10.0), 0.01..=10000.0;
-        /// Fluid density in kg/m^3.
+        /// Metres of water above the bottom of the box. 0 fills it to the top.
+        full: f32 = 0.0, 0.0..=10000.0;
+        /// Where it starts to fill, from the middle of the box: only what is connected to there gets wet.
+        from: Vec3 = Vec3::ZERO;
+        /// Cubic metres that come out at `from` in a second, or go away there.
+        pours: f32 = 0.0, -1000.0..=1000.0;
+        /// 1 lets waves go on over the sides, as in the sea.
+        open: u32 = 0, 0.0..=1.0;
+        /// kg/m^3.
         density: f32 = 1000.0, 1.0..=20000.0;
         linear_drag: f32 = 2.5, 0.0..=50.0;
         angular_drag: f32 = 1.5, 0.0..=50.0;
-        /// Current velocity in m/s.
+        /// How fast all of it goes by, as in a river.
         flow: Vec3 = Vec3::ZERO;
+        /// Metres from the middle to the crest of waves that come from far away.
         wave_amp: f32 = 0.0, 0.0..=10.0;
-        wave_freq: f32 = 1.0, 0.0..=10.0;
+        /// Radians per second of the longest of them. Slower ones are longer.
+        wave_freq: f32 = 1.0, 0.05..=10.0;
+        color: Vec3 = Vec3::new(0.02, 0.1, 0.12), 0.0..=1.0;
+        /// Metres that one can see through it.
+        clear: f32 = 4.0, 0.01..=1000.0;
+        /// 0.1 to 8 times as many cells as usual, for finer waves.
+        detail: f32 = 1.0, 0.1..=8.0;
     }
 
     /// Articulated humanoid ragdoll spawned from an animated pose and velocity.

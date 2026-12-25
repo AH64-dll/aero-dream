@@ -16,7 +16,7 @@
 //! ```
 
 pub mod body;
-pub mod buoyancy;
+pub mod water;
 pub mod character;
 pub mod collide;
 mod solids;
@@ -58,7 +58,6 @@ mod world_solve;
 mod world_step;
 
 pub use body::BodyDesc;
-pub use buoyancy::{apply_buoyancy, WaterVolume};
 pub use character::{CharacterController, CharacterMoveResult, CharacterSettings, SwimState};
 pub use explosion::{apply_explosion, ExplosionDesc, ExplosionFalloff};
 pub use fracture::{fracture_voronoi, random_seeds_in_hull, spawn_fracture_chunks, FractureChunk};

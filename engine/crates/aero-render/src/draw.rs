@@ -22,7 +22,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const COMPUTE: [&str; 33] = [
+const COMPUTE: [&str; 34] = [
     "render/air_wall.comp",
     "render/air_turns.comp",
     "render/air_move.comp",
@@ -32,6 +32,7 @@ const COMPUTE: [&str; 33] = [
     "render/air_lit.comp",
     "render/air_seen.comp",
     "render/air_over.comp",
+    "render/water.comp",
     "render/bend.comp",
     "render/spheres.comp",
     "render/mirror.comp",
@@ -99,6 +100,7 @@ pub struct Renderer {
     white: Image,
     effects: Effects,
     airs: crate::air::Airs,
+    waters: crate::water::Waters,
     has_effects: bool,
     /// The last frame's data, while its commands are recorded.
     frame: u64,
@@ -173,6 +175,7 @@ impl Renderer {
         }
         self.effects.destroy(gpu);
         self.airs.destroy(gpu);
+        self.waters.destroy(gpu);
         gpu.destroy_image(&self.letters.image);
         gpu.destroy_image(&self.white);
         self.rays.destroy(gpu);
@@ -197,7 +200,7 @@ impl Renderer {
         let white = gpu.image(&ImageDesc { width: 1, height: 1, ..Default::default() })?;
         gpu.now(|c| c.write_image(&white, 0, 0, &[255; 4]))?;
         let (letters, effects) = (Letters::new(gpu)?, Effects::new(gpu)?);
-        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), letters, white, effects, airs: Default::default(), has_effects: false, library: Default::default(), waits: true, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), bends: Default::default(), poses: Default::default(), book, lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
+        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), letters, white, effects, airs: Default::default(), waters: Default::default(), has_effects: false, library: Default::default(), waits: true, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), bends: Default::default(), poses: Default::default(), book, lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
     }
 
     /// Uploads what the scene shows and isn't there yet, or has changed.
@@ -445,10 +448,13 @@ impl Renderer {
         let lamps = if rays != 0 { targets.lamps_calm[targets.frames as usize % 2].map(|i| i.texture) } else { [0; 2] };
 
         let air = self.airs.step(c, &self.book, &self.library, scene, part, self.waits)?;
+        let water = self.waters.step(c, &self.library, scene, part)?;
         let (fog_color, fog) = fog(&scene.sky);
         let [history, next] = if targets.frames % 2 == 0 { targets.steady } else { [targets.steady[1], targets.steady[0]] };
-        let is_topped = !(scene.sprites.is_empty() && scene.words.is_empty() && self.tags.is_empty() && scene.effects.is_empty() && !self.has_effects);
-        self.has_effects = !scene.effects.is_empty();
+        let now = scene.seconds + (part as f64 - 1.0) * scene.dt as f64;
+        let has_splashes = self.effects.has_splashes(now, &self.library);
+        let is_topped = !(scene.sprites.is_empty() && scene.words.is_empty() && self.tags.is_empty() && scene.effects.is_empty() && !self.has_effects && !has_splashes);
+        self.has_effects = !scene.effects.is_empty() || has_splashes;
         let shown = if is_topped { targets.topped.texture } else { next.texture };
         let look = &scene.look;
         let frame = FrameData {
@@ -597,8 +603,22 @@ impl Renderer {
             c.barrier(from, to);
         }
         let light = get("render/light.comp")?;
-        c.zone("light", |c| c.dispatch(&light, &To { frame, to: [targets.light.storage, 0] }, small));
+        let lit_to = if water.count > 0 { targets.mirror[0].storage } else { targets.light.storage };
+        c.zone("light", |c| c.dispatch(&light, &To { frame, to: [lit_to, 0] }, small));
         c.barrier(from, to);
+        if water.count > 0 {
+            let shade = get("render/water.comp")?;
+            let push = crate::water::WaterPush {
+                frame,
+                waters: water.list,
+                count: water.count,
+                behind: targets.mirror[0].texture,
+                to: targets.light.storage,
+                motion: targets.motion.storage,
+            };
+            c.zone("water", |c| c.dispatch(&shade, &push, small));
+            c.barrier(from, to);
+        }
         if air.count > 0 {
             let (seen, over) = (get("render/air_seen.comp")?, get("render/air_over.comp")?);
             c.zone("air seen", |c| {
@@ -652,7 +672,7 @@ impl Renderer {
     /// Sprites, words and particles on top of the joined frames.
     fn draw_flat(&mut self, c: &mut Commands, targets: &Targets, scene: &Scene, eye: &Eye, part: f32, matrix: aero_math::Mat4) -> Result<()> {
         let sky = self.sky.texture;
-        let (effects, view) = c.zone("effects", |c| self.effects.step(c, targets, scene, eye, matrix, sky, part, &self.airs))?;
+        let (effects, view) = c.zone("effects", |c| self.effects.step(c, targets, scene, eye, matrix, sky, part, &self.airs, &self.library))?;
         let mut images = Vec::with_capacity(scene.pictures.len());
         for name in &scene.pictures {
             let nothing = Loaded { texture: self.white.texture, size: [1, 1] };

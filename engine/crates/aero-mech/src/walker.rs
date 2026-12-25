@@ -103,7 +103,13 @@ impl Mechanics {
                 } else {
                     Vec3::new(wish.x, slot.ctrl.velocity.y - gravity * dt, wish.z)
                 };
-                let clear_jump = jump > 0.0 && (slot.ctrl.grounded || flying);
+                let swims = self.swims.iter().find(|s| s.0 == e_idx && !flying).copied();
+                let clear_jump = jump > 0.0 && (slot.ctrl.grounded || flying || swims.is_some_and(|s| s.1.in_water));
+                if let Some((_, _, flow, part)) = swims {
+                    // Wading is slower, and the water takes one along.
+                    let slower = 1.0 - 0.45 * part;
+                    desired = Vec3::new(desired.x * slower + flow.x * part, desired.y, desired.z * slower + flow.z * part);
+                }
                 if clear_jump {
                     desired.y = jump;
                 }
@@ -116,7 +122,7 @@ impl Mechanics {
                         slot.shove = Vec3::ZERO;
                     }
                 }
-                let res = slot.ctrl.move_character(&mut self.phys, desired, dt, None);
+                let res = slot.ctrl.move_character(&mut self.phys, desired, dt, swims.map(|s| s.1));
                 self.walker_step_queue.push(WalkerWriteCmd {
                     entity_idx: e_idx,
                     pos: res.position,

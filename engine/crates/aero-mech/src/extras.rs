@@ -1,10 +1,10 @@
-//! Vehicles, water buoyancy volumes, and swept fight hitboxes.
+//! Vehicles and swept fight hitboxes.
 
-use crate::components::{Car, HitSweep, Water};
+use crate::components::{Car, HitSweep};
 use crate::Mechanics;
-use aero_math::{Aabb, Vec3};
+use aero_math::Vec3;
 use aero_physics::{
-    apply_buoyancy, BodyId, Drivetrain, QueryFilter, Shape, Vehicle, VehicleInput, WaterVolume, WheelDesc,
+    BodyId, Drivetrain, QueryFilter, Shape, Vehicle, VehicleInput, WheelDesc,
 };
 use aero_script::{row_of, rows, Component, Place};
 use aero_world::{Entity, Event, Text, Value, World};
@@ -107,44 +107,6 @@ impl Mechanics {
             let _ = world.set(e, Car::NAME, "gear", &Value::I32(gear));
             let _ = world.set(e, Car::NAME, "rpm", &Value::F32(rpm));
             let _ = world.set(e, Car::NAME, "grounded_wheels", &Value::U32(grounded));
-        }
-    }
-
-    pub(crate) fn step_waters(&mut self, world: &World, dt: f32, gravity: f32) {
-        if world.table(Water::NAME).is_err() { return; }
-        let (ents, list) = rows::<Water>(world);
-        if list.is_empty() { return; }
-        let mut overlap = Vec::new();
-        let mut filter = QueryFilter::default();
-        filter.include_static = false;
-        filter.include_kinematic = false;
-        let t = self.sim_time;
-        for (row, w) in list.iter().enumerate() {
-            let Some(place) = row_of::<Place>(world, ents[row]) else { continue };
-            let half = Vec3::new(w.half.x.max(0.01), w.half.y.max(0.01), w.half.z.max(0.01));
-            let surf_y = place.position.y + half.y;
-            let amp = w.wave_amp.max(0.0);
-            let bb = Aabb {
-                min: place.position - half,
-                max: Vec3::new(place.position.x + half.x, surf_y + amp, place.position.z + half.z),
-            };
-            self.phys.overlap_aabb(&bb, &filter, &mut overlap);
-            if overlap.is_empty() { continue; }
-            let vol = WaterVolume {
-                density: w.density.max(1.0),
-                linear_drag: w.linear_drag.max(0.0),
-                angular_drag: w.angular_drag.max(0.0),
-                flow_velocity: w.flow,
-                gravity_y: gravity.abs(),
-            };
-            let freq = w.wave_freq;
-            apply_buoyancy(&mut self.phys, &overlap, &vol, dt, |x, z| {
-                if amp > 0.0 {
-                    surf_y + amp * aero_math::sin(x * 0.4 + z * 0.25 + t * freq)
-                } else {
-                    surf_y
-                }
-            });
         }
     }
 

@@ -101,6 +101,6 @@ impl Setup {
 /// Next to the program in a finished game, else where the engine was built.
 fn shaders() -> PathBuf {
     let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("shaders")));
-    let built = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../shaders"));
-    [beside, Some(built)].into_iter().flatten().find(|p| p.is_dir()).unwrap_or_else(|| "shaders".into())
+    let built = option_env!("CARGO_MANIFEST_DIR").map(|d| PathBuf::from(d).join("../../shaders"));
+    [beside, built].into_iter().flatten().find(|p| p.is_dir()).unwrap_or_else(|| "shaders".into())
 }

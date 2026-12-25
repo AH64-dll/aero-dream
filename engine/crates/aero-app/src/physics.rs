@@ -4,7 +4,7 @@ use aero_math::{Aabb, Vec4};
 use aero_mech::{SolidKind, SolidNear, Mechanics, MeshData, MeshSource, Pattern};
 use aero_mech2d::{is_flat_world, Mechanics2D};
 use aero_minds::Minds;
-use aero_render::{Library, Shape, Solid};
+use aero_render::{Library, Shape, Solid, WaterGridRef};
 use aero_script::abi::{RayAsk, RayHit};
 use aero_script::{row_of, rows, Place, Smoke};
 use aero_world::World;
@@ -49,6 +49,7 @@ impl Physics {
         self.mechanics = Mechanics::with_meshes(Box::new(shapes));
         self.show_broken(false);
         self.library.air(|air| air.clear());
+        self.library.water(|water| water.clear());
     }
 
     /// Hands what is broken to the renderer.
@@ -77,6 +78,36 @@ impl Physics {
             let (still, moving) = self.mechanics.solids_near(bounds);
             (still.iter().map(solid).collect(), moving.iter().map(solid).collect())
         }));
+    }
+
+    /// Hands simulated water surfaces and splashes to the renderer.
+    fn show_water(&self, world: &World, dt: f32, with_splashes: bool) {
+        let now = world.tick as f64 * dt as f64;
+        if !self.is_on {
+            self.library.water(|water| water.clear());
+            return;
+        }
+        let splashes = if with_splashes { &self.mechanics.splashes[..] } else { &[] };
+        self.library.water(|water| {
+            water.tick(
+                self.mechanics.waters().map(|v| WaterGridRef {
+                    entity: v.entity,
+                    corner: v.grid.corner,
+                    cell: v.grid.cell,
+                    size: v.grid.size,
+                    ground: &v.grid.ground,
+                    depth: &v.grid.depth,
+                    along_x: &v.grid.along_x,
+                    along_z: &v.grid.along_z,
+                    rise: &v.grid.rise,
+                    foam: &v.grid.foam,
+                    is_still: v.grid.is_still,
+                    sim_time: v.time,
+                }),
+                splashes.iter().map(|s| (s.at, s.size, s.speed)),
+                now,
+            );
+        });
     }
 }
 
@@ -124,6 +155,7 @@ impl System for Physics {
             self.show_broken(true);
         }
         self.show_air(world, around.dt);
+        self.show_water(world, around.dt, true);
     }
 
     fn save(&self) -> Vec<u8> {
@@ -139,6 +171,7 @@ impl System for Physics {
         self.mechanics.load(world, bytes)?;
         self.show_broken(false);
         self.library.air(|air| air.clear());
+        self.show_water(world, 1.0 / 60.0, false);
         Ok(())
     }
 

@@ -120,7 +120,7 @@ fn character_stairs_crouch_and_platform() {
 }
 
 #[test]
-fn vehicle_ragdoll_pbd_buoyancy_explosion_fracture_softbody() {
+fn vehicle_ragdoll_pbd_explosion_fracture_softbody() {
     let pool = Pool::new(2);
     let mut w = World::new(WorldSettings { enable_sleeping: false, ..WorldSettings::default() });
     let road = w.add_shape(Shape::cuboid(Vec3::new(80.0, 0.5, 20.0)).unwrap());
@@ -155,17 +155,6 @@ fn vehicle_ragdoll_pbd_buoyancy_explosion_fracture_softbody() {
     cloth.pin_world(0); cloth.pin_world(5); cloth.wind = Vec3::new(0.0, 0.0, -6.0);
     for i in 0..60 { cloth.step(&wr, 1.0 / 60.0, i as f32 / 60.0); }
     assert!(cloth.positions[35].z < -0.1, "wind did not move cloth");
-
-    let mut wb = World::new(WorldSettings { enable_sleeping: false, ..WorldSettings::default() });
-    let wood_s = wb.add_shape(Shape::cuboid(Vec3::splat(0.5)).unwrap());
-    let mut wd = BodyDesc::dynamic(wood_s, Vec3::new(0.0, -2.0, 0.0));
-    wd.density = 400.0;
-    let wood = wb.add_body(wd).unwrap();
-    for _ in 0..120 {
-        apply_buoyancy(&mut wb, &[wood], &WaterVolume::default(), 1.0 / 60.0, |_x, _z| 0.0);
-        wb.step(&pool, 1.0 / 60.0);
-    }
-    assert!(wb.position(wood).unwrap().y > -0.5, "buoyancy failed to float wood");
 
     let mut we = World::new(WorldSettings::default());
     let bx = we.add_shape(Shape::cuboid(Vec3::splat(0.3)).unwrap());

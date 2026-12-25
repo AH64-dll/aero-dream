@@ -1,0 +1,430 @@
+#version 460
+// Water surfaces: heightfield intersection, refraction, depth colour, caustics, reflections, foam and underwater view.
+#include "render/frame.glsl"
+#include "render/bsdf.glsl"
+#include "render/around.glsl"
+#include "render/air.glsl"
+#include "render/water.glsl"
+#ifdef RAYS
+#include "render/trace.glsl"
+#endif
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(push_constant, scalar) uniform Push { Frame frame; Waters waters; uint count; uint behind; uint to; uint motion; } push;
+
+vec3 sky_at(Frame f, vec3 way, float level) {
+    return textureLod(sampler2D(textures[f.sky], samplers[SMOOTH_REPEAT]), sky_uv(way), level).rgb * f.sky_light;
+}
+
+vec3 sky_with_sun(Frame f, vec3 way) {
+    vec3 s = textureLod(sampler2D(textures[f.sky], samplers[SMOOTH_REPEAT]), sky_uv(way), 0.0).rgb;
+    float toward = dot(way, f.sun);
+    float edge = cos(max(f.sun_size, 0.004));
+    s += f.sun_color * 12.0 * smoothstep(edge - 0.000004, edge + 0.000008, toward) * smoothstep(-0.01, 0.02, f.sun.y) * (1.0 - f.clouds);
+    return s;
+}
+
+float smoke_shadow(Frame f, vec3 at, uvec2 pixel) {
+    float sum = 0.0;
+    for (uint n = 0u; n < f.air_count; n++) {
+        Air a = Airs(f.airs).at[n];
+        float near, far;
+        if (!air_hit(a, at, f.sun, near, far)) continue;
+        float gap = (far - near) / 10.0, first = dither(pixel, f.number);
+        for (int i = 0; i < 10; i++) sum += air_thick(air_at(a, at + f.sun * (near + gap * (float(i) + first)))) * gap;
+    }
+    return exp(-sum);
+}
+
+// Reconstruct world position from a screen depth pixel.
+vec3 world_at(Frame f, vec2 uv, float depth) {
+    vec2 ndc = uv * 2.0 - 1.0;
+    vec4 clip = f.inverse_matrix * vec4(ndc, max(depth, 1e-7), 1.0);
+    return clip.xyz / clip.w;
+}
+
+// Outward normal of the closest vertical box wall for an open-sided water volume.
+vec3 side_normal(Water w, vec3 p) {
+    vec2 far = w.corner + vec2(w.size) * w.cell;
+    float dx0 = abs(p.x - w.corner.x), dx1 = abs(far.x - p.x);
+    float dz0 = abs(p.z - w.corner.y), dz1 = abs(far.y - p.z);
+    float mx = min(dx0, dx1), mz = min(dz0, dz1);
+    if (mx < mz) return dx0 < dx1 ? vec3(-1, 0, 0) : vec3(1, 0, 0);
+    return dz0 < dz1 ? vec3(0, 0, -1) : vec3(0, 0, 1);
+}
+
+// Intersects ray `(from, way)` with water `w` up to `max_t`. Returns hit distance `< 0` if missed.
+float intersect_water(Water w, vec3 from, vec3 way, float max_t, bool underwater, out bool is_side) {
+    is_side = false;
+    float pad = w.wave_amp + 0.06;
+    float low_y = underwater ? (w.low_y - 0.1) : (w.surf_min - pad);
+    float high_y = w.surf_max + pad;
+    float t_near, t_far;
+    if (!water_box_hit(w, low_y, high_y, from, way, t_near, t_far)) return -1.0;
+    float t_end = min(t_far, max_t);
+    if (t_end <= t_near) return -1.0;
+
+    float t = t_near;
+    vec3 p = from + way * t;
+    vec4 s = water_sample(w, p.xz);
+    bool outside = (p.y > s.x) || (s.y <= WATER_FILM);
+
+    // Ray entered a vertical side of an uncontained water block below its surface.
+    if (!underwater && !outside) {
+        is_side = true;
+        return t_near;
+    }
+
+    float prev_t = t;
+    bool prev_out = outside;
+    for (int i = 0; i < 72; i++) {
+        if (t >= t_end) break;
+        float diff = abs(p.y - s.x);
+        float min_step = max(w.cell * 0.35, t * 0.012);
+        float max_step = max(w.cell * 3.0, t * 0.08);
+        float step_t = clamp(diff * 0.65 / (abs(way.y) + 1.2), min_step, max_step);
+        if (s.y <= WATER_FILM) step_t = max(step_t, w.cell * 0.6);
+        prev_t = t;
+        prev_out = outside;
+        t = min(t + step_t, t_end);
+        p = from + way * t;
+        s = water_sample(w, p.xz);
+        outside = (p.y > s.x) || (s.y <= WATER_FILM);
+
+        bool crossed = underwater ? (!prev_out && outside) : (prev_out && !outside);
+        if (crossed) {
+            float lo = prev_t, hi = t;
+            for (int b = 0; b < 6; b++) {
+                float mid = 0.5 * (lo + hi);
+                vec3 mp = from + way * mid;
+                vec4 ms = water_sample(w, mp.xz);
+                bool m_out = (mp.y > ms.x) || (ms.y <= WATER_FILM);
+                if (m_out == prev_out) lo = mid; else hi = mid;
+            }
+            return underwater ? lo : hi;
+        }
+    }
+    return -1.0;
+}
+
+vec3 ambient_light(Frame f, vec3 at, vec3 n, uint seed) {
+    Around known = around(f, at, n, n, false, chance(seed));
+    if (known.known > 0.0) return arrives(known.r, known.g, known.b, n);
+    return (sky_at(f, n, 5.0) * 0.6 + sky_at(f, normalize(n + vec3(0, 0.6, 0)), 5.0) * 0.4);
+}
+
+vec3 trace_reflection(Frame f, vec3 from, vec3 way, float rough, inout uint seed) {
+#ifdef RAYS
+    if (f.rays != 0ul) {
+        Hit hit;
+        if (trace(f, from, way, 400.0, hit)) {
+            vec3 came = lit(f, found(f, hit, from, way), way, seed, false);
+            if (f.fog > 0.0) {
+                came = mix(f.fog_color * luminance(sky_at(f, vec3(0, 1, 0), 5.0)) * 1.5, came, exp(-hit.far * f.fog));
+            }
+            return came;
+        }
+        return sky_with_sun(f, way);
+    }
+#endif
+    vec3 sky = sky_at(f, way, rough * 4.0);
+    Around known = around(f, from, vec3(0, 1, 0), way, false, chance(seed));
+    if (known.known > 0.0) {
+        vec3 env = arrives(known.r, known.g, known.b, way);
+        float bright = luminance(env), whole = luminance(sky_at(f, way, 5.0));
+        return mix(env, sky, clamp(bright / max(whole, 1e-5) * 1.5 - 0.5, 0.0, 1.0));
+    }
+    return sky;
+}
+
+float sun_visibility(Frame f, vec3 at, uvec2 pixel) {
+    if (f.sun.y <= -0.05) return 0.0;
+    float lit = smoothstep(-0.05, 0.02, f.sun.y);
+#ifdef RAYS
+    if (f.rays != 0ul && is_blocked(f, at, f.sun, 500.0)) lit = 0.0;
+#endif
+    if (f.air_count > 0u && lit > 0.0) lit *= smoke_shadow(f, at, pixel);
+    return lit;
+}
+
+void main() {
+    Frame f = push.frame;
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, ivec2(f.size)))) return;
+    vec2 uv = (vec2(pixel) + 0.5) / f.size;
+    vec3 behind = texelFetch(textures[push.behind], pixel, 0).rgb;
+    float depth = texelFetch(textures[f.depth], pixel, 0).r;
+    bool is_sky = depth <= 0.0;
+
+    vec3 from = f.eye;
+    vec3 scene_at = world_at(f, uv, depth);
+    if (f.flat_height > 0.0) {
+        vec4 start = f.inverse_matrix * vec4(uv * 2.0 - 1.0, 1.0, 1.0);
+        from = start.xyz / start.w;
+    }
+    float reach = is_sky ? 1e5 : distance(scene_at, from);
+    vec3 way = normalize(scene_at - from);
+    if (is_sky && f.flat_height <= 0.0) {
+        vec3 far_pt = world_at(f, uv, 1e-6);
+        way = normalize(far_pt - from);
+    }
+
+    // Check if the camera is submerged inside any water volume.
+    int under_idx = -1;
+    for (uint i = 0u; i < push.count; i++) {
+        Water w = push.waters.at[i];
+        if (water_inside_xz(w, from.xz)) {
+            vec4 eye_s = water_sample(w, from.xz);
+            if (eye_s.y > WATER_FILM && from.y < eye_s.x && from.y >= w.low_y - 0.1) {
+                under_idx = int(i);
+                break;
+            }
+        }
+    }
+
+    uint seed = stir(uint(pixel.x) + uint(pixel.y) * 8192u) ^ stir(f.number * 9781u + 13u);
+
+    // Underwater view: absorption, caustics on submerged surfaces, and Snell's window looking up.
+    if (under_idx >= 0) {
+        Water w = push.waters.at[uint(under_idx)];
+        bool is_side = false;
+        float hit_t = intersect_water(w, from, way, reach, true, is_side);
+        vec3 absorb = water_absorb(w);
+        vec3 amb = ambient_light(f, from, vec3(0, 1, 0), seed);
+        vec3 scatter = w.color * (amb * 0.9 + f.sun_color * smoothstep(-0.05, 0.1, f.sun.y) * 0.12);
+        vec3 result;
+        if (hit_t > 0.0 && hit_t < reach) {
+            // Looking up at the underside of the water surface.
+            vec3 at = from + way * hit_t;
+            vec2 flow_cell = look_level(w.flow_tex, SMOOTH_CLAMP, water_uv(w, at.xz), 0.0).rg;
+            vec2 drift = w.flow.xz + flow_cell;
+            float px_size = max(hit_t * 2.0 / max(f.size.y, 1.0), 0.002);
+            vec4 hs = water_sample(w, at.xz);
+            vec3 n = water_normal(w, at.xz, drift, hs.w, px_size);
+            vec3 under_n = -n;
+            if (dot(under_n, -way) < 0.02) under_n = normalize(under_n - way * (0.02 - dot(under_n, -way)));
+            vec3 out_way = refract(way, under_n, 1.333);
+            vec3 refl_way = reflect(way, under_n);
+            vec3 internal_col = scatter;
+            float trans_len = max(hit_t, 0.0);
+            vec3 tr = exp(-absorb * trans_len);
+            if (dot(out_way, out_way) > 1e-4) {
+                float nv = max(dot(under_n, -way), 0.0);
+                float fresnel = clamp(0.02 + 0.98 * pow(1.0 - nv, 5.0), 0.0, 1.0);
+                vec3 above = trace_reflection(f, at + vec3(0, 0.03, 0), normalize(out_way), 0.04, seed);
+                result = mix(above, internal_col, fresnel) * tr + scatter * (1.0 - tr);
+            } else {
+                // Total internal reflection outside Snell's window: mirror the submerged scene underneath.
+                vec3 deep_refl = scatter * 0.7;
+#ifdef RAYS
+                if (f.rays != 0ul) {
+                    Hit thit;
+                    float treach = min(w.clear * 3.0, 24.0);
+                    if (trace(f, at - vec3(0, 0.03, 0), normalize(refl_way), treach, thit)) {
+                        vec3 tcol = lit(f, found(f, thit, at - vec3(0, 0.03, 0), normalize(refl_way)), normalize(refl_way), seed, false);
+                        vec3 ttr = exp(-absorb * thit.far);
+                        deep_refl = tcol * ttr + scatter * (1.0 - ttr);
+                    }
+                }
+#endif
+                result = deep_refl * tr + scatter * (1.0 - tr);
+            }
+        } else {
+            // Looking at submerged geometry (or open deep water).
+            vec3 col = behind;
+            if (!is_sky && f.sun.y > -0.02) {
+                vec4 ws = water_sample(w, scene_at.xz);
+                float sub_d = max(ws.x - scene_at.y, 0.0);
+                vec3 sub_n = texelFetch(textures[f.normal], pixel, 0).xyz;
+                float n_sun = max(dot(sub_n, f.sun), 0.0);
+                if (sub_d > 0.01 && n_sun > 0.0) {
+                    float sun_lit = smoothstep(-0.02, 0.12, f.sun.y) * (1.0 - f.clouds * 0.75);
+#ifdef RAYS
+                    if (f.sun_seen != 0u) sun_lit *= texelFetch(textures[f.sun_seen], pixel, 0).r;
+#endif
+                    if (sun_lit > 0.001) {
+                        vec2 c_xz = scene_at.xz + f.sun.xz * (sub_d / max(f.sun.y, 0.2));
+                        vec2 drift = w.flow.xz + look_level(w.flow_tex, SMOOTH_CLAMP, water_uv(w, c_xz), 0.0).rg;
+                        float caust = water_caustics(w, c_xz, drift, sub_d, w.time);
+                        vec3 alb = texelFetch(textures[f.color], pixel, 0).rgb;
+                        alb *= alb;
+                        float depth_fade = smoothstep(0.02, 0.25, sub_d) * exp(-sub_d * 0.5 / max(w.clear, 0.2));
+                        col += alb * f.sun_color * (caust * n_sun * sun_lit * depth_fade * 0.42);
+                    }
+                }
+            }
+            float dist = min(reach, w.clear * 6.0);
+            vec3 tr = exp(-absorb * dist);
+            result = col * tr + scatter * (1.0 - tr);
+        }
+        imageStore(images[push.to], pixel, vec4(min(result, vec3(6e4)), 1.0));
+        return;
+    }
+
+    // Above water: find the closest water surface intersection in front of opaque geometry.
+    int best_idx = -1;
+    float best_t = reach;
+    bool best_side = false;
+    for (uint i = 0u; i < push.count; i++) {
+        bool side = false;
+        float t = intersect_water(push.waters.at[i], from, way, best_t, false, side);
+        if (t > 0.0 && t < best_t) {
+            best_t = t;
+            best_idx = int(i);
+            best_side = side;
+        }
+    }
+
+    if (best_idx < 0) {
+        imageStore(images[push.to], pixel, vec4(behind, 1.0));
+        return;
+    }
+
+    Water w = push.waters.at[uint(best_idx)];
+    vec3 at = from + way * best_t;
+    vec2 w_uv = water_uv(w, at.xz);
+    vec4 hs = water_sample(w, at.xz);
+    vec2 flow_cell = look_level(w.flow_tex, SMOOTH_CLAMP, w_uv, 0.0).rg;
+    vec2 drift = w.flow.xz + flow_cell;
+    float px_size = f.flat_height > 0.0 ? (f.flat_height / max(f.size.y, 1.0)) : max(best_t * 2.0 / max(f.size.y, 1.0), 0.002);
+
+    vec3 n = best_side ? side_normal(w, at) : water_normal(w, at.xz, drift, hs.w, px_size);
+    vec3 v = -way;
+    // Keep normal facing the eye so reflections never dive below the horizon.
+    if (dot(n, v) < 0.02) n = normalize(n + v * (0.02 - dot(n, v)));
+
+    // Screen-space refraction with foreground occlusion guard.
+    float raw_path = is_sky ? (w.clear * 5.0) : max(reach - best_t, 0.0);
+    vec3 refr_dir = refract(way, n, 0.75);
+    float refr_dist = min(raw_path * 0.45, 1.8);
+    vec4 refr_clip = f.matrix * vec4(at + refr_dir * refr_dist, 1.0);
+    vec2 refr_uv = (refr_clip.xy / max(refr_clip.w, 1e-5)) * 0.5 + 0.5;
+    vec2 use_uv = uv;
+    float water_path = raw_path;
+    vec3 sub_at = scene_at;
+    bool sub_is_sky = is_sky;
+    ivec2 sub_px = pixel;
+
+    if (all(greaterThan(refr_uv, vec2(0.001))) && all(lessThan(refr_uv, vec2(0.999))) && refr_clip.w > 0.0) {
+        ivec2 rpx = clamp(ivec2(refr_uv * f.size), ivec2(0), ivec2(f.size) - 1);
+        float rd = texelFetch(textures[f.depth], rpx, 0).r;
+        if (rd <= 0.0) {
+            use_uv = refr_uv;
+            water_path = w.clear * 5.0;
+            sub_is_sky = true;
+            sub_px = rpx;
+        } else {
+            vec3 rat = world_at(f, (vec2(rpx) + 0.5) / f.size, rd);
+            float rdist = distance(rat, from);
+            if (rdist > best_t + 0.01) {
+                use_uv = refr_uv;
+                water_path = max(rdist - best_t, 0.0);
+                sub_at = rat;
+                sub_is_sky = false;
+                sub_px = rpx;
+            }
+        }
+    }
+
+    vec3 under_col = look_level(push.behind, SMOOTH_CLAMP, use_uv, 0.0).rgb;
+
+    // Animated underwater caustics on submerged geometry.
+    if (!sub_is_sky && f.sun.y > -0.02) {
+        float sub_depth = max(hs.x - sub_at.y, 0.0);
+        vec3 sub_n = texelFetch(textures[f.normal], sub_px, 0).xyz;
+        float n_sun = max(dot(sub_n, f.sun), 0.0);
+        if (sub_depth > 0.01 && n_sun > 0.0) {
+            float sun_lit = smoothstep(-0.02, 0.12, f.sun.y) * (1.0 - f.clouds * 0.75);
+#ifdef RAYS
+            if (f.sun_seen != 0u) sun_lit *= texelFetch(textures[f.sun_seen], sub_px, 0).r;
+#endif
+            if (sun_lit > 0.001) {
+                vec2 c_xz = sub_at.xz + f.sun.xz * (sub_depth / max(f.sun.y, 0.2));
+                vec2 c_drift = w.flow.xz + look_level(w.flow_tex, SMOOTH_CLAMP, water_uv(w, c_xz), 0.0).rg;
+                float caust = water_caustics(w, c_xz, c_drift, sub_depth, w.time);
+                vec3 alb = texelFetch(textures[f.color], sub_px, 0).rgb;
+                alb *= alb;
+                float depth_fade = smoothstep(0.02, 0.22, sub_depth) * exp(-water_path * 0.5 / max(w.clear, 0.2));
+                under_col += alb * f.sun_color * (caust * n_sun * sun_lit * depth_fade * 0.48);
+            }
+        }
+    }
+
+    // Beer-Lambert depth absorption and underwater volume scattering.
+    float sun_vis = sun_visibility(f, at + vec3(0, 0.025, 0), uvec2(pixel));
+    vec3 amb = ambient_light(f, at + vec3(0, 0.05, 0), vec3(0, 1, 0), seed);
+    vec3 absorb = water_absorb(w);
+    vec3 tr = exp(-absorb * water_path);
+    vec3 scatter = w.color * (amb * 0.85 + f.sun_color * sun_vis * 0.22);
+    // Backlit turquoise wave-crest subsurface glow when looking toward the sun.
+    if (sun_vis > 0.0) {
+        float crest = clamp((hs.x - w.base_y) / max(w.wave_amp + 0.15, 0.15), 0.0, 1.0);
+        float back_lit = pow(clamp(dot(-v, f.sun + n * 0.35), 0.0, 1.0), 4.0);
+        scatter += w.color * f.sun_color * (sun_vis * (0.25 + 0.75 * crest) * back_lit * 1.8);
+    }
+    vec3 refracted = under_col * tr + scatter * (1.0 - tr);
+
+    // Distance-aware micro-roughness so distant waves glitter naturally instead of aliasing.
+    float water_rough = clamp(0.028 + smoothstep(0.01, 0.22, px_size) * 0.14, 0.028, 0.22);
+    vec3 refl_dir = reflect(way, n);
+    if (!best_side && refl_dir.y < 0.005) {
+        refl_dir = normalize(vec3(refl_dir.x, 0.005, refl_dir.z));
+    }
+    vec3 reflected = trace_reflection(f, at + n * 0.025, refl_dir, water_rough, seed);
+
+    // Direct sun and nearby lamp specular highlights (including explosion flashes).
+    vec3 spec = vec3(0.0);
+    if (sun_vis > 0.0 && dot(n, f.sun) > 0.0) {
+        spec += surface(n, v, f.sun, vec3(0.0), vec3(0.02), water_rough) * f.sun_color * sun_vis;
+    }
+    vec3 lamp_diffuse = vec3(0.0);
+    uvec2 near_lamps = lamps_near(f, at);
+    for (uint i = 0u; i < near_lamps.y; i++) {
+        vec3 l;
+        float far;
+        vec3 power = lamp_at(f.lights.at[f.cells.list.at[near_lamps.x + i]], at, l, far);
+        if (power == vec3(0.0)) continue;
+        float nl = max(dot(n, l), 0.0);
+        if (nl <= 0.0) continue;
+        spec += surface(n, v, l, vec3(0.0), vec3(0.02), max(water_rough, 0.05)) * power;
+        lamp_diffuse += power * (nl / PI);
+    }
+
+    float nv = max(dot(n, v), 0.0);
+    float fresnel = 0.02 + 0.98 * pow(1.0 - nv, 5.0);
+    vec3 water_col = mix(refracted, reflected, fresnel) + spec;
+
+    // Whitewater foam from simulation wakes/splashes plus shoreline contact foam.
+    float shore = 0.0;
+    if (!sub_is_sky && !best_side) {
+        float sub_depth = max(hs.x - sub_at.y, 0.0);
+        float near_edge = min(water_path, sub_depth * 1.4 + 0.02);
+        float motion_act = clamp(0.55 * length(drift) + 0.9 * abs(hs.w) + 1.4 * w.wave_amp, 0.0, 1.0);
+        float reach_edge = mix(0.06, 0.2, motion_act);
+        shore = (1.0 - smoothstep(0.0, reach_edge, near_edge)) * mix(0.18, 0.85, motion_act);
+    }
+    float foam_raw = clamp(max(hs.z, shore), 0.0, 1.0);
+    if (foam_raw > 0.02) {
+        float lacy = water_foam_pattern(at.xz, drift, w.time);
+        float foam = smoothstep(0.18, 0.78, foam_raw * 0.85 + (lacy - 0.35) * 0.55) * smoothstep(0.02, 0.25, foam_raw);
+        vec3 foam_lit = vec3(0.92, 0.95, 0.98) * (amb + f.sun_color * sun_vis * max(dot(n, f.sun), 0.0) / PI + lamp_diffuse);
+        water_col = mix(water_col, foam_lit, clamp(foam * 0.92, 0.0, 0.92));
+    }
+
+    // Scene distance fog.
+    if (f.fog > 0.0) {
+        float seen = exp(-best_t * f.fog);
+        water_col = mix(f.fog_color * luminance(sky_at(f, vec3(0, 1, 0), 5.0)) * 1.5, water_col, seen);
+    }
+
+    // Smooth feathering right where shallow water meets dry ground or solid hulls.
+    float edge_alpha = best_side ? 1.0 : (smoothstep(WATER_FILM, 0.028, hs.y) * smoothstep(0.0, 0.022, raw_path));
+    vec3 final_col = mix(behind, water_col, edge_alpha);
+    imageStore(images[push.to], pixel, vec4(min(final_col, vec3(6e4)), 1.0));
+
+    // Reproject water surface motion so TAA tracks waves cleanly as the camera moves.
+    if (edge_alpha > 0.35) {
+        vec4 now_clip = f.steady * vec4(at, 1.0), before_clip = f.steady_before * vec4(at, 1.0);
+        vec2 motion = f.flat_height > 0.0 ? vec2(0.0) : (now_clip.xy / now_clip.w - before_clip.xy / before_clip.w) * 0.5;
+        imageStore(images[push.motion], pixel, vec4(motion, 0.0, 0.0));
+    }
+}
