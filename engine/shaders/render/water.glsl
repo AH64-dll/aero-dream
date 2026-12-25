@@ -77,39 +77,40 @@ bool water_box_hit(Water w, float low_y, float high_y, vec3 from, vec3 way, out 
     return far > near;
 }
 
-// Multi-directional animated capillary ripples, distance-antialiased by pixel footprint.
-vec2 water_ripples_once(vec2 p, float t, float px_size) {
-    const vec4 waves[5] = vec4[5](
-        vec4( 0.86,  0.51, 3.1, 1.5),
-        vec4(-0.62,  0.78, 5.3, 2.2),
-        vec4( 0.28, -0.96, 8.7, 3.1),
-        vec4(-0.92, -0.39, 14.2, 4.3),
-        vec4( 0.45,  0.89, 23.0, 5.7)
-    );
-    const float amps[5] = float[5](0.011, 0.0085, 0.006, 0.004, 0.0025);
-    vec2 grad = vec2(0.0);
-    for (int i = 0; i < 5; i++) {
-        vec4 wv = waves[i];
-        float wl = 2.0 * PI / wv.z;
-        float aa = 1.0 - smoothstep(wl * 0.22, wl * 0.85, px_size);
-        if (aa <= 0.0) continue;
-        float ph = dot(wv.xy, p) * wv.z - t * wv.w + float(i) * 1.9;
-        // Slight crest sharpening makes glints look like real water rather than pure sine waves.
-        float c = cos(ph) + 0.25 * cos(2.0 * ph);
-        grad += wv.xy * (c * amps[i] * wv.z * aa);
+// Small waves that the grid is too coarse for. Each one drags the next along, which keeps them from looking regular.
+// Those smaller than a pixel aren't drawn: `lost` is the square of the slopes that they would have had.
+vec2 water_ripples_once(Water w, vec2 p, float px_size, out float lost) {
+    vec2 wind = length(w.wind) > 0.1 ? normalize(w.wind) : vec2(0.8, 0.6), slope = vec2(0);
+    float k = 1.7, angle = 0.4, high = 0.075;
+    lost = 0.0;
+    for (int i = 0; i < 12; i++) {
+        vec2 own = vec2(cos(angle), sin(angle));
+        // Most go with the wind, and few against it.
+        float along = dot(own, wind), steep = high * (along > 0.0 ? 1.0 : 0.45);
+        float seen = 1.0 - smoothstep(0.25, 0.9, px_size * k * 0.3);
+        lost += steep * steep * 0.3 * (1.0 - seen * seen);
+        if (seen > 0.0) {
+            float x = dot(own, p) * k - w.time * sqrt(9.81 * k) + float(i) * 1.9;
+            float d = exp(sin(x) - 1.0) * cos(x) * steep;
+            slope += own * (d * seen);
+            p -= own * (d * 4.0 / k);
+        }
+        angle += 2.39996;
+        k *= 1.27;
+        high *= 0.95;
     }
-    return grad;
+    return slope * 1.6;
 }
 
-// Dual-phase flow-advected capillary ripple gradient.
-vec2 water_ripples(vec2 xz, vec2 drift, float t, float strength, float px_size) {
-    float period = 3.0;
-    float p0 = fract(t / period);
-    float p1 = fract(p0 + 0.5);
-    float blend = abs(2.0 * p0 - 1.0);
-    vec2 g0 = water_ripples_once(xz - drift * (p0 * period), t, px_size);
-    vec2 g1 = water_ripples_once(xz - drift * (p1 * period), t, px_size);
-    return mix(g0, g1, blend) * strength;
+// They go with the water. Where its speed differs from place to place they would be stretched, so they start again
+// every few seconds, in two layers that hide this.
+vec2 water_ripples(Water w, vec2 xz, vec2 local, float px_size, out float lost) {
+    const float period = 3.0;
+    vec2 p = xz - w.flow.xz * w.time;
+    float p0 = fract(w.time / period), p1 = fract(p0 + 0.5);
+    vec2 a = water_ripples_once(w, p - local * (p0 * period), px_size, lost);
+    if (dot(local, local) < 1e-5) return a;
+    return mix(a, water_ripples_once(w, p - local * (p1 * period), px_size, lost), abs(2.0 * p0 - 1.0));
 }
 
 // Smooth 2D value noise for lacy foam breakup.
@@ -169,7 +170,7 @@ float water_caustics(Water w, vec2 c_xz, vec2 drift, float sub_depth, float t) {
 }
 
 // Normal of the water surface at world `xz`, combining grid waves, swell and fine ripples.
-vec3 water_normal(Water w, vec2 xz, vec2 drift, float rise, float px_size) {
+vec3 water_normal(Water w, vec2 xz, vec2 local, float rise, float px_size, out float lost) {
     vec2 uv = water_uv(w, xz);
     vec2 duv = 1.0 / vec2(w.size);
     float hl = look_level(w.height_tex, SMOOTH_CLAMP, uv - vec2(duv.x, 0.0), 0.0).r;
@@ -182,8 +183,11 @@ vec3 water_normal(Water w, vec2 xz, vec2 drift, float rise, float px_size) {
     water_swell(w, xz, swell_grad);
     swell_grad *= smoothstep(0.0, 0.18, depth);
     float wind_speed = length(w.wind);
-    float stir = clamp(0.18 + 0.38 * length(drift) + 0.14 * wind_speed + 0.85 * w.wave_amp + 0.55 * abs(rise), 0.18, 2.2);
-    vec2 rip_grad = water_ripples(xz, drift + w.wind * 0.12, w.time, stir, px_size);
+    float strength = clamp(0.3 + 0.3 * length(local + w.flow.xz) + 0.12 * wind_speed + 0.6 * w.wave_amp + 0.4 * abs(rise), 0.3, 1.8);
+    // Shallow water has only small ones.
+    strength *= smoothstep(0.0, 0.25, depth) * 0.8 + 0.2;
+    vec2 rip_grad = water_ripples(w, xz, local, px_size, lost) * strength;
+    lost *= strength * strength;
     vec2 total = clamp(sim_grad + swell_grad + rip_grad, vec2(-2.2), vec2(2.2));
     return normalize(vec3(-total.x, 1.0, -total.y));
 }

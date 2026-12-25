@@ -1,9 +1,121 @@
 //! Incremental bounded subtree rebuilds for `DynamicTree`.
 
 use crate::tree::{DynamicTree, NULL_NODE};
-use aero_math::Aabb;
+use aero_math::{Aabb, Vec3};
+
+/// Spreads ten bits, with two free ones after each.
+fn spread(mut x: u32) -> u32 {
+    x = (x | x << 16) & 0x0300_00ff;
+    x = (x | x << 8) & 0x0300_f00f;
+    x = (x | x << 4) & 0x030c_30c3;
+    (x | x << 2) & 0x0924_9249
+}
+
+/// Fits all boxes anew this often before the whole tree is built again.
+const FITS: u32 = 6;
 
 impl DynamicTree {
+    /// Many proxies at once, each with its box and how far it is going to move. When most things fly around, moving them
+    /// in the tree one by one costs more than everything else.
+    pub fn update_many(&mut self, all: impl Iterator<Item = (u32, Aabb, Vec3)>) {
+        let mut changed = std::mem::take(&mut self.changed);
+        changed.clear();
+        changed.extend(all.filter_map(|(proxy, tight, way)| Some((proxy, self.outgrown(proxy, tight, way)?))));
+        if changed.len() < 256 || changed.len() * 12 < self.len() {
+            changed.iter().for_each(|(proxy, fat)| self.put(*proxy, *fat));
+        } else {
+            changed.iter().for_each(|(proxy, fat)| self.nodes[*proxy as usize].set_bounds(*fat));
+            self.stale += 1;
+            if self.stale > FITS {
+                self.build_whole();
+            } else {
+                self.fit_whole();
+            }
+        }
+        self.changed = changed;
+    }
+
+    /// All nodes in an order in which parents come before what is under them.
+    fn collect_whole(&mut self) {
+        self.rebuild_leaves.clear();
+        self.rebuild_internals.clear();
+        self.rebuild_stack.clear();
+        if self.root != NULL_NODE {
+            self.rebuild_stack.push(self.root);
+        }
+        while let Some(cur) = self.rebuild_stack.pop() {
+            let n = &self.nodes[cur as usize];
+            if n.is_leaf() {
+                self.rebuild_leaves.push(cur);
+            } else {
+                self.rebuild_internals.push(cur);
+                self.rebuild_stack.push(n.c1);
+                self.rebuild_stack.push(n.c2);
+            }
+        }
+    }
+
+    fn fit_whole(&mut self) {
+        self.collect_whole();
+        for i in self.rebuild_internals.iter().rev() {
+            let n = self.nodes[*i as usize];
+            let both = self.nodes[n.c1 as usize].bounds().join(self.nodes[n.c2 as usize].bounds());
+            self.nodes[*i as usize].set_bounds(both);
+        }
+    }
+
+    /// Builds it from nothing: leaves in the order of a curve that keeps near things together.
+    fn build_whole(&mut self) {
+        self.stale = 0;
+        self.collect_whole();
+        if self.rebuild_leaves.len() < 2 {
+            return;
+        }
+        let mut around = Aabb::EMPTY;
+        for l in &self.rebuild_leaves {
+            let c = self.nodes[*l as usize].bounds().center();
+            around = Aabb { min: around.min.min(c), max: around.max.max(c) };
+        }
+        let whole = (around.max - around.min).max(Vec3::splat(1e-3));
+        let mut keys = std::mem::take(&mut self.keys);
+        keys.clear();
+        keys.extend(self.rebuild_leaves.iter().map(|l| {
+            let c = self.nodes[*l as usize].bounds().center() - around.min;
+            let cell = |v: f32, w: f32| spread((v / w * 1023.0) as u32);
+            (cell(c.x, whole.x) << 2 | cell(c.y, whole.y) << 1 | cell(c.z, whole.z), *l)
+        }));
+        keys.sort_unstable();
+        let mut internals = std::mem::take(&mut self.rebuild_internals);
+        self.root = self.build_range(&keys, &mut internals);
+        self.meta[self.root as usize].parent = NULL_NODE;
+        self.rebuild_internals = internals;
+        self.keys = keys;
+    }
+
+    fn build_range(&mut self, keys: &[(u32, u32)], internals: &mut Vec<u32>) -> u32 {
+        if let [one] = keys {
+            return one.1;
+        }
+        let (first, last) = (keys[0].0, keys[keys.len() - 1].0);
+        // Where the highest bit that differs changes, or in the middle if none does.
+        let split = if first == last {
+            keys.len() / 2
+        } else {
+            let bit = 31 - (first ^ last).leading_zeros();
+            keys.partition_point(|k| k.0 >> bit == first >> bit)
+        };
+        let c1 = self.build_range(&keys[..split], internals);
+        let c2 = self.build_range(&keys[split..], internals);
+        let id = internals.pop().unwrap_or_else(|| self.alloc_node());
+        let both = self.nodes[c1 as usize].bounds().join(self.nodes[c2 as usize].bounds());
+        let n = &mut self.nodes[id as usize];
+        n.set_bounds(both);
+        (n.c1, n.c2) = (c1, c2);
+        self.meta[id as usize].height = 1 + self.meta[c1 as usize].height.max(self.meta[c2 as usize].height);
+        (self.meta[c1 as usize].parent, self.meta[c2 as usize].parent) = (id, id);
+        id
+    }
+
     /// Rebuilds a bounded subtree slice using reusable buffers (zero per-step allocations).
     pub fn rebuild_incremental(&mut self, budget: usize) {
         if self.root == NULL_NODE || self.nodes.len() < 8 || budget == 0 {

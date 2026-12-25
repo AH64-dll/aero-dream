@@ -6,6 +6,7 @@ use crate::mass::MassProps;
 use crate::trimesh::TriMesh;
 use crate::types::{clean_nonneg, hash_f32, hash_quat, hash_u32, hash_vec3, PhysicsError};
 use aero_math::{Aabb, Affine, Quat, Vec3};
+use std::sync::Arc;
 
 /// One child shape placed inside a `Compound`.
 #[derive(Clone, Debug)]
@@ -24,7 +25,8 @@ pub enum Shape {
     Box { half: Vec3 },
     /// Cylinder aligned along local Y.
     Cylinder { half_height: f32, radius: f32 },
-    ConvexHull(ConvexHull),
+    /// Shared, since many pieces of the same thing use the same one.
+    ConvexHull(Arc<ConvexHull>),
     /// Static-only concave mesh accelerated by a BVH.
     TriMesh(TriMesh),
     /// Static-only regular height field grid.

@@ -15,6 +15,7 @@ use crate::types::{
 };
 use crate::world::{CachedContact, World};
 use aero_jobs::Pool;
+use crate::world_step::SyncMutPtr;
 use aero_math::Vec3;
 
 #[allow(clippy::too_many_arguments)]
@@ -190,6 +191,71 @@ impl World {
             ixz: self.bodies.ixz.as_ptr(),
             iyz: self.bodies.iyz.as_ptr(),
         }
+    }
+
+    /// Gravity, forces and damping, for all that is awake.
+    pub(crate) fn speed_up(&mut self, pool: &Pool, h: f32, gravity: Vec3) {
+        let (view, bodies) = (self.vel_view(), &self.bodies);
+        // Sound: each body is in the list once, and nobody reads these speeds meanwhile.
+        pool.slices(&mut self.active_bodies, 512, |_, some| {
+            let view: &BodyVelView = &view;
+            for i in some.iter().map(|i| *i as usize).filter(|i| bodies.is_dynamic(*i) && !bodies.is_asleep(*i)) {
+                let (im, gs) = (bodies.inv_mass[i], bodies.gravity_scale[i]);
+                let force = Vec3::new(bodies.fx[i], bodies.fy[i], bodies.fz[i]);
+                let twist = Vec3::new(bodies.tx[i], bodies.ty[i], bodies.tz[i]);
+                let dw = if twist == Vec3::ZERO { twist } else { bodies.apply_world_inv_inertia(i, twist) * h };
+                let ld = (1.0 / (1.0 + h * bodies.linear_damping[i])).clamp(0.0, 1.0);
+                let ad = (1.0 / (1.0 + h * bodies.angular_damping[i])).clamp(0.0, 1.0);
+                unsafe {
+                    for (v, g, f) in [(view.vx, gravity.x, force.x), (view.vy, gravity.y, force.y), (view.vz, gravity.z, force.z)] {
+                        *v.add(i) = (*v.add(i) + (g * gs + f * im) * h) * ld;
+                    }
+                    for (w, d) in [(view.wx, dw.x), (view.wy, dw.y), (view.wz, dw.z)] {
+                        *w.add(i) = (*w.add(i) + d) * ad;
+                    }
+                }
+            }
+        });
+    }
+
+    /// Goes on for `h` seconds with the speeds as they are.
+    pub(crate) fn move_on(&mut self, pool: &Pool, h: f32) {
+        let b = &mut self.bodies;
+        let to = [&mut b.px, &mut b.py, &mut b.pz, &mut b.dpx, &mut b.dpy, &mut b.dpz, &mut b.dqx, &mut b.dqy, &mut b.dqz, &mut b.qx, &mut b.qy, &mut b.qz, &mut b.qw]
+            .map(|v| SyncMutPtr(v.as_mut_ptr()));
+        let (vel, spin) = ([&b.vx, &b.vy, &b.vz], [&b.wx, &b.wy, &b.wz]);
+        let (kind, flags) = (&b.kind, &b.flags);
+        // Sound: each body is in the list once.
+        pool.slices(&mut self.active_bodies, 512, |_, some| {
+            for i in some.iter().map(|i| *i as usize) {
+                if flags[i] & crate::body::FLAG_ASLEEP != 0 || kind[i] == BodyKind::Static as u8 {
+                    continue;
+                }
+                let at = |k: usize| unsafe { &mut *to[k].get().add(i) };
+                for k in 0..3 {
+                    *at(k) += vel[k][i] * h;
+                    *at(3 + k) += vel[k][i] * h;
+                    *at(6 + k) += spin[k][i] * h;
+                }
+                let q = aero_math::Quat { x: *at(9), y: *at(10), z: *at(11), w: *at(12) };
+                let q = q.integrate(Vec3::new(spin[0][i], spin[1][i], spin[2][i]), h);
+                (*at(9), *at(10), *at(11), *at(12)) = (q.x, q.y, q.z, q.w);
+            }
+        });
+    }
+
+    /// Turns the inertia of all that is awake with the bodies.
+    pub(crate) fn turn_inertia(&mut self, pool: &Pool) {
+        let b = &mut self.bodies;
+        let to = [&mut b.ixx, &mut b.iyy, &mut b.izz, &mut b.ixy, &mut b.ixz, &mut b.iyz].map(|v| SyncMutPtr(v.as_mut_ptr()));
+        let b = &self.bodies;
+        // Sound: each body is in the list once.
+        pool.slices(&mut self.active_bodies, 512, |_, some| {
+            for i in some.iter().map(|i| *i as usize).filter(|i| b.is_dynamic(*i) && !b.is_asleep(*i)) {
+                let new = b.world_inertia(i);
+                (0..6).for_each(|k| unsafe { *to[k].get().add(i) = new[k] });
+            }
+        });
     }
 
     pub(crate) fn warm_start(&mut self, pool: &Pool) {

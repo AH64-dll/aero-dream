@@ -198,6 +198,7 @@ pub struct Mechanics {
     /// By the index of their entity.
     pub(crate) rubble: BTreeMap<u32, rubble::Rubble>,
     pub(crate) blast_slots: Vec<rubble::BlastSlot>,
+    pub(crate) waves: Vec<rubble::Wave>,
     /// Where something exploded in the last tick, and how many kilograms.
     pub booms: Vec<(Vec3, f32)>,
     pub(crate) patterns: Vec<std::sync::Arc<aero_physics::Pattern>>,
@@ -261,6 +262,7 @@ impl Mechanics {
             rope_slots: Vec::new(),
             rubble: BTreeMap::new(),
             blast_slots: Vec::new(),
+            waves: Vec::new(),
             booms: Vec::new(),
             patterns: Vec::new(),
             last_breakable_ver: u64::MAX,

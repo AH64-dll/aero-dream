@@ -3,7 +3,7 @@
 use crate::deform::{PbdSlot, RagdollSlot};
 use crate::extras::{SweepSlot, VehicleSlot};
 use crate::joints::{DoorSlot, JointSlot, LiftSlot};
-use crate::rubble::{stuff, BlastSlot, Link, Piece, Rubble};
+use crate::rubble::{stuff, BlastSlot, Boom, Link, Piece, Rubble, Wave};
 use crate::snapshot::{R, W};
 use crate::water::WaterSlot;
 use crate::Mechanics;
@@ -179,6 +179,13 @@ fn write_rubble(m: &Mechanics, w: &mut W) {
     };
     w.u32(m.blast_slots.len() as u32);
     for s in &m.blast_slots { write_entity(w, s.entity); w.u32(s.fired); }
+    w.u32(m.waves.len() as u32);
+    for v in &m.waves {
+        let b = &v.boom;
+        write_entity(w, b.entity); w.vec3(b.at); w.f32(b.power); w.f32(b.throws); w.f32(b.push);
+        w.u32(v.age); w.u32(v.left.len() as u32);
+        v.left.iter().for_each(|i| w.u32(*i));
+    }
     w.bool(m.rubble_waits);
     w.u32(m.rubble.len() as u32);
     for r in m.rubble.values() {
@@ -246,11 +253,18 @@ fn read_waters(r: &mut R<'_>) -> Result<Vec<WaterSlot>, String> {
     Ok(all)
 }
 
-fn read_rubble(r: &mut R<'_>) -> Result<(Vec<BlastSlot>, bool, BTreeMap<u32, Rubble>, Vec<Arc<Pattern>>), String> {
+fn read_rubble(r: &mut R<'_>) -> Result<(Vec<BlastSlot>, Vec<Wave>, bool, BTreeMap<u32, Rubble>, Vec<Arc<Pattern>>), String> {
     fn six(r: &mut R<'_>) -> Result<Vec<Six>, String> {
         (0..r.count()?).map(|_| Ok(Six(r.vec3()?, r.vec3()?))).collect()
     }
     let blasts = (0..r.count()?).map(|_| Ok(BlastSlot { entity: read_entity(r)?, fired: r.u32()? })).collect::<Result<Vec<_>, String>>()?;
+    let mut waves = Vec::new();
+    for _ in 0..r.count()? {
+        let boom = Boom { entity: read_entity(r)?, at: r.vec3()?, power: r.f32()?, throws: r.f32()?, push: r.f32()? };
+        let age = r.u32()?;
+        let left = (0..r.count()?).map(|_| r.u32()).collect::<Result<Vec<_>, _>>()?;
+        waves.push(Wave { boom, age, left, hits: Vec::new() });
+    }
     let waits = r.bool()?;
     let mut patterns: Vec<Arc<Pattern>> = Vec::new();
     let mut all = BTreeMap::new();
@@ -299,7 +313,7 @@ fn read_rubble(r: &mut R<'_>) -> Result<(Vec<BlastSlot>, bool, BTreeMap<u32, Rub
         let stress = Stress { is_calm: r.bool()?, moved: six(r)?, way: six(r)?, left: six(r)? };
         all.insert(entity.index, Rubble { entity, stuff, pattern, strength, density, place, turn, is_fixed, is_open, health, stands, posts, grounded, links, burden, pieces, stress });
     }
-    Ok((blasts, waits, all, patterns))
+    Ok((blasts, waves, waits, all, patterns))
 }
 
 
@@ -442,9 +456,10 @@ pub(crate) fn load_extras(m: &mut Mechanics, r: &mut R<'_>) -> Result<(), String
     let mut rope_slots = Vec::with_capacity(rpn);
     for _ in 0..rpn { rope_slots.push(read_pbd(r)?); }
 
-    let (blast_slots, rubble_waits, rubble, patterns) = read_rubble(r)?;
+    let (blast_slots, waves, rubble_waits, rubble, patterns) = read_rubble(r)?;
 
     m.blast_slots = blast_slots;
+    m.waves = waves;
     m.rubble_waits = rubble_waits;
     m.rubble = rubble;
     m.patterns = patterns;

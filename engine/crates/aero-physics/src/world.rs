@@ -100,7 +100,7 @@ pub struct World {
     pub(crate) cand_prev: Vec<i32>,
     pub(crate) prev_cache: Vec<CachedPair>,
     pub(crate) prev_poses: Vec<CachedPairPose>,
-    pub(crate) manifolds_scratch: Vec<Manifold>,
+    pub(crate) pair_outs: Vec<crate::world_pairs::PairOut>,
     pub(crate) constraints: Vec<ContactConstraint>,
     pub(crate) manifold_groups: Vec<ManifoldGroup>,
     pub(crate) group_color_hints: Vec<u8>,
@@ -153,7 +153,7 @@ impl World {
             cand_prev: Vec::new(),
             prev_cache: Vec::new(),
             prev_poses: Vec::new(),
-            manifolds_scratch: Vec::new(),
+            pair_outs: Vec::new(),
             constraints: Vec::new(),
             manifold_groups: Vec::new(),
             group_color_hints: Vec::new(),
@@ -207,8 +207,7 @@ impl World {
             return Err(PhysicsError::new("non-finite value in body descriptor"));
         }
         let shape = self.shape(desc.shape)
-            .ok_or_else(|| PhysicsError::new("invalid shape id"))?
-            .clone();
+            .ok_or_else(|| PhysicsError::new("invalid shape id"))?;
         if desc.kind == BodyKind::Dynamic && !shape.is_convex()
             && !matches!(shape, Shape::Compound(_))
         {

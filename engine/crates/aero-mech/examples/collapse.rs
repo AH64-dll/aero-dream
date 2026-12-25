@@ -49,7 +49,7 @@ fn main() {
         }
     }
     let mut m = Mechanics::new();
-    let mut run = |w: &mut World, m: &mut Mechanics, name: &str, ticks: usize| {
+    let run = |w: &mut World, m: &mut Mechanics, name: &str, ticks: usize| {
         let (mut all, mut worst) = (0.0, 0.0f64);
         let mut parts = [0.0f64; 9];
         for _ in 0..ticks {
@@ -81,8 +81,10 @@ fn main() {
             w.set(e, "blast", "go", &Value::U32(1)).unwrap();
         }
     }
-    run(&mut w, &mut m, "blast", 1);
-    for k in 0..6 {
+    for k in 0..8 {
+        run(&mut w, &mut m, &format!("blast {k}"), 1);
+    }
+    for k in 0..4 {
         run(&mut w, &mut m, &format!("after {}", k * 60), 60);
     }
 }

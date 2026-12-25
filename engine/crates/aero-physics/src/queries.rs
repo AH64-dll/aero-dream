@@ -130,6 +130,24 @@ impl World {
             })
         }
     }
+    /// Whether anything is in the way. Quicker than `raycast`, since any hit will do.
+    pub fn is_blocked(&self, ray: &Ray, max_t: f32, filter: &QueryFilter) -> bool {
+        if !ray.origin.is_finite() || !(ray.direction.length_squared() > 1e-20) || !(max_t >= 0.0) {
+            return false;
+        }
+        let mut found = false;
+        self.tree.query_ray(ray, max_t, |bi, _| {
+            let i = bi as usize;
+            if !found && self.passes_filter(i, filter) {
+                let shape = self.shape(self.bodies.shape[i]);
+                found = shape.is_some_and(|s| raycast_shape(s, self.bodies.pos(i), self.bodies.rot(i), ray, max_t).is_some());
+            }
+            // Nothing is nearer than this, which ends the search.
+            if found { -1.0 } else { max_t }
+        });
+        found
+    }
+
 
     /// Collects all bodies hit by `ray` up to `max_t`, sorted deterministically by `(t, body.index)`.
     pub fn raycast_all(&self, ray: &Ray, max_t: f32, filter: &QueryFilter, out: &mut Vec<CastHit>) {

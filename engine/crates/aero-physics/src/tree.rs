@@ -102,6 +102,10 @@ pub struct DynamicTree {
     pub(crate) rebuild_leaves: Vec<u32>,
     pub(crate) rebuild_internals: Vec<u32>,
     pub(crate) rebuild_stack: Vec<u32>,
+    pub(crate) changed: Vec<(u32, Aabb)>,
+    pub(crate) keys: Vec<(u32, u32)>,
+    /// How often all boxes were changed since the whole tree was built.
+    pub(crate) stale: u32,
 }
 
 impl Default for DynamicTree {
@@ -122,6 +126,9 @@ impl DynamicTree {
             rebuild_leaves: Vec::new(),
             rebuild_internals: Vec::new(),
             rebuild_stack: Vec::new(),
+            changed: Vec::new(),
+            keys: Vec::new(),
+            stale: 0,
         }
     }
 
@@ -189,32 +196,27 @@ impl DynamicTree {
 
     /// Updates a proxy only if `tight` leaves its fat box or bloated past 4x margin.
     pub fn update(&mut self, proxy: u32, tight: Aabb, displacement: Vec3) -> bool {
-        if proxy as usize >= self.nodes.len() || self.meta[proxy as usize].height != 0 {
-            return false;
-        }
-        let n = self.nodes[proxy as usize];
-        if n.min_x <= tight.min.x && n.min_y <= tight.min.y && n.min_z <= tight.min.z
-            && n.max_x >= tight.max.x && n.max_y >= tight.max.y && n.max_z >= tight.max.z
-        {
-            let fat = expand_fat(tight, displacement);
-            let huge = fat.grow(FAT_MARGIN * 4.0);
-            if huge.min.x <= n.min_x && huge.min.y <= n.min_y && huge.min.z <= n.min_z
-                && huge.max.x >= n.max_x && huge.max.y >= n.max_y && huge.max.z >= n.max_z
-            {
-                return false;
-            }
-            self.remove_leaf(proxy);
-            self.nodes[proxy as usize].set_bounds(fat);
-            self.meta[proxy as usize].moved = true;
-            self.insert_leaf(proxy);
-            return true;
-        }
-        let fat = expand_fat(tight, displacement);
+        let Some(fat) = self.outgrown(proxy, tight, displacement) else { return false };
+        self.put(proxy, fat);
+        true
+    }
+
+    pub(crate) fn put(&mut self, proxy: u32, fat: Aabb) {
         self.remove_leaf(proxy);
         self.nodes[proxy as usize].set_bounds(fat);
         self.meta[proxy as usize].moved = true;
         self.insert_leaf(proxy);
-        true
+    }
+
+    /// The new box of a proxy that no longer fits its old one, or fits it far too loosely.
+    pub(crate) fn outgrown(&self, proxy: u32, tight: Aabb, displacement: Vec3) -> Option<Aabb> {
+        if proxy as usize >= self.nodes.len() || self.meta[proxy as usize].height != 0 {
+            return None;
+        }
+        let holds = |a: &Aabb, b: &Aabb| a.min.min(b.min) == a.min && a.max.max(b.max) == a.max;
+        let (now, fat) = (self.nodes[proxy as usize].bounds(), expand_fat(tight, displacement));
+        let is_good = holds(&now, &tight) && holds(&fat.grow(FAT_MARGIN * 4.0), &now);
+        (!is_good).then_some(fat)
     }
 
     pub fn fat_bounds(&self, proxy: u32) -> Aabb {

@@ -389,6 +389,30 @@ fn a_house_stands_until_a_blast_takes_its_walls() {
 }
 
 #[test]
+fn a_shock_wave_takes_its_time_and_can_be_saved_on_its_way() {
+    let (pool, (mut w, parts)) = (Pool::new(3), house());
+    let mut m = Mechanics::new();
+    let mut tick = |m: &mut Mechanics, w: &mut World| {
+        m.step(w, &pool, 1.0 / 60.0);
+        w.end_tick();
+    };
+    tick(&mut m, &mut w);
+    // The far wall is at 30 metres, which sound needs five ticks for.
+    blast(&mut w, Vec3::new(0.0, 0.5, 0.0), 3000.0);
+    (0..3).for_each(|_| tick(&mut m, &mut w));
+    assert_eq!(loose(&w, parts[3]), 0);
+    assert!(loose(&w, parts[0]) > 50);
+    let (mut w2, mut m2) = (World::load(&w.save()).unwrap(), Mechanics::new());
+    m2.load(&w2, &m.save()).unwrap();
+    for _ in 0..12 {
+        tick(&mut m, &mut w);
+        tick(&mut m2, &mut w2);
+    }
+    assert!(loose(&w, parts[3]) > 10, "{}", loose(&w, parts[3]));
+    assert_eq!(w.hash(), w2.hash());
+}
+
+#[test]
 fn a_heavy_ball_goes_through_a_wall() {
     let pool = Pool::new(1);
     let (mut w, parts) = house();

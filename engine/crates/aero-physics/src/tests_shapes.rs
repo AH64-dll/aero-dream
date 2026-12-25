@@ -16,7 +16,7 @@ fn make_hull() -> Shape {
         Vec3::new(-0.35, 0.5, -0.35), Vec3::new(0.35, 0.5, -0.35),
         Vec3::new(0.35, 0.5, 0.35), Vec3::new(-0.35, 0.5, 0.35),
     ];
-    Shape::ConvexHull(ConvexHull::from_points(&pts).unwrap())
+    Shape::ConvexHull(ConvexHull::from_points(&pts).unwrap().into())
 }
 
 fn make_flat_mesh() -> Shape {

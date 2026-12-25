@@ -91,7 +91,7 @@ impl Mechanics {
                         }
                         pts.push(v * sc);
                     }
-                    ConvexHull::from_points(&pts).ok().map(Shape::ConvexHull)
+                    ConvexHull::from_points(&pts).ok().map(|h| Shape::ConvexHull(h.into()))
                 });
                 built.unwrap_or(Shape::Box { half: unit_half })
             }
@@ -111,7 +111,7 @@ impl Mechanics {
                     } else if is_dynamic {
                         ConvexHull::from_points(&verts)
                             .ok()
-                            .map(Shape::ConvexHull)
+                            .map(|h| Shape::ConvexHull(h.into()))
                             .unwrap_or(Shape::Box { half: unit_half })
                     } else {
                         TriMesh::new(verts, md.indices.to_vec())

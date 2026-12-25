@@ -191,7 +191,7 @@ pub(crate) fn read_shape(r: &mut Reader<'_>, depth: usize) -> Result<Shape, Phys
             if n > 262_144 { return Err(PhysicsError::new("invalid hull face count")); }
             let mut faces = Vec::with_capacity(n);
             for _ in 0..n { faces.push([r.u32()?, r.u32()?, r.u32()?]); }
-            Ok(Shape::ConvexHull(hull_of(pts, faces)?))
+            Ok(Shape::ConvexHull(hull_of(pts, faces)?.into()))
         }
         6 => {
             let nv = r.count()?;

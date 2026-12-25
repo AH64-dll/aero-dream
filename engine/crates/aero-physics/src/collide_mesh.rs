@@ -173,7 +173,7 @@ fn convex_triangle(
         _ => {
             let center = (v0 + v1 + v2) * (1.0 / 3.0);
             let hull = ConvexHull::from_points(&[v0, v1, v2, center - tri_n * 0.05]).ok()?;
-            let g = gjk_epa(sa, pa, ra, &Shape::ConvexHull(hull), Vec3::ZERO, Quat::IDENTITY);
+            let g = gjk_epa(sa, pa, ra, &Shape::ConvexHull(hull.into()), Vec3::ZERO, Quat::IDENTITY);
             if g.distance > spec { return None; }
             let mut m = Manifold::empty();
             m.normal = if g.normal.dot(tri_n) < 0.0 { g.normal } else { -tri_n };

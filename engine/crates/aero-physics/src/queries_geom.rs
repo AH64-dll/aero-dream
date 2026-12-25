@@ -267,7 +267,7 @@ fn cast_convex_tri(
 ) -> Option<(f32, Vec3, Vec3)> {
     let center = (a + b + c) * (1.0 / 3.0);
     let hull = crate::hull::ConvexHull::from_points(&[a, b, c, center - tri_n * 0.02]).ok()?;
-    gjk_cast(sa, pa, ra, disp, &Shape::ConvexHull(hull), Vec3::ZERO, Quat::IDENTITY, max_t)
+    gjk_cast(sa, pa, ra, disp, &Shape::ConvexHull(hull.into()), Vec3::ZERO, Quat::IDENTITY, max_t)
 }
 
 pub(crate) fn closest_point_shape(

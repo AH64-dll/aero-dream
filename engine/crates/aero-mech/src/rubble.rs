@@ -115,15 +115,42 @@ const FAINT: f32 = 8.0;
 /// Rounds of the stress solver times bonds, for all things together in one tick.
 const STRESS_WORK: usize = 60_000;
 
-/// A blast that goes off in this tick.
+/// Metres that a shock wave goes in one tick.
+const SHOCK: f32 = 340.0 / 60.0;
+/// Bonds that blasts break in one tick, more or less. What is further away waits for the next: nobody sees that it came
+/// a moment later, but everybody would see the picture stop.
+const BREAKS: usize = 1000;
+/// Things that are looked at together until that many are broken.
+const TOGETHER: usize = 8;
+
+/// A blast.
 #[derive(Clone, Copy, Debug)]
-struct Boom {
-    entity: Entity,
-    at: Vec3,
-    power: f32,
-    throws: f32,
+pub(crate) struct Boom {
+    pub entity: Entity,
+    pub at: Vec3,
+    pub power: f32,
+    pub throws: f32,
     /// How hard it pushes on one square metre at one metre, in pascal seconds.
-    push: f32,
+    pub push: f32,
+}
+
+/// What a blast has still to do.
+#[derive(Clone, Debug)]
+pub(crate) struct Wave {
+    pub boom: Boom,
+    /// Ticks since it went off.
+    pub age: u32,
+    /// Breakable things that it hasn't reached, sorted.
+    pub left: Vec<u32>,
+    /// Those that it reached in this tick, sorted.
+    pub hits: Vec<u32>,
+}
+
+impl Wave {
+    /// Whether it throws a body of this owner now.
+    fn throws(&self, owner: u32) -> bool {
+        self.hits.binary_search(&owner).is_ok() || self.age == 0 && self.left.binary_search(&owner).is_err()
+    }
 }
 
 impl Boom {
@@ -448,27 +475,83 @@ impl Mechanics {
         }
         let blast_event = if fired.is_empty() { Text(0) } else { world.texts.put("blast") };
         self.booms = fired.iter().map(|b| (b.at, b.power)).collect();
-        if !fired.is_empty() {
-            self.blast_rubble(&fired, pool, &mut broke);
+        for boom in &fired {
+            let left = self.rubble.iter().filter(|(_, r)| r.health.iter().any(|h| *h > 0.0)).map(|(i, _)| *i).collect();
+            self.waves.push(Wave { boom: *boom, age: 0, left, hits: Vec::new() });
+        }
+        if !self.waves.is_empty() {
+            self.spread(pool, &mut broke);
         }
         for b in &fired {
             world.events.send(Event { kind: blast_event, source: b.entity, target: b.entity, value: b.power, at: b.at });
         }
         self.come_off(world, &broke);
-        if !fired.is_empty() {
-            self.blast_bodies(&fired, pool);
+        if !self.waves.is_empty() {
+            self.blast_bodies(pool);
+            self.waves.iter_mut().for_each(|w| w.age += 1);
+            self.waves.retain(|w| !w.left.is_empty());
         }
     }
 
-    /// Cracks everything breakable that a blast reaches.
-    fn blast_rubble(&mut self, fired: &[Boom], pool: &Pool, broke: &mut Vec<(Entity, Entity, Vec3)>) {
-        let (phys, slots) = (&self.phys, &self.body_slots);
-        let mut all: Vec<(&mut Rubble, Option<(Entity, Vec3)>)> = self.rubble.values_mut().map(|r| (r, None)).collect();
+    /// Lets the shock waves go on: near things break first, until it is enough for one tick.
+    fn spread(&mut self, pool: &Pool, broke: &mut Vec<(Entity, Entity, Vec3)>) {
+        self.waves.iter_mut().for_each(|w| w.hits.clear());
+        // Whatever a wave has got to, by how near it is.
+        let mut order: Vec<(f32, u32)> = Vec::new();
+        let mut waiting = vec![Vec::new(); self.waves.len()];
+        for (index, r) in &self.rubble {
+            let bounds = Shape::Box { half: r.pattern.cut.half }.world_bounds(r.place, r.turn);
+            let is_loose = !r.is_fixed || !r.pieces.is_empty();
+            let mut nearest = f32::MAX;
+            for (w, waits) in self.waves.iter().zip(&mut waiting) {
+                if w.left.binary_search(index).is_err() {
+                    continue;
+                }
+                // Loose pieces may be anywhere by now.
+                let far = if is_loose { 0.0 } else { bounds.closest(w.boom.at).distance(w.boom.at) };
+                if far > w.boom.reach() {
+                    continue;
+                }
+                waits.push(*index);
+                if far <= (w.age + 1) as f32 * SHOCK {
+                    nearest = nearest.min(far);
+                }
+            }
+            if nearest < f32::MAX {
+                order.push((nearest, *index));
+            }
+        }
+        self.waves.iter_mut().zip(waiting).for_each(|(w, waits)| w.left = waits);
+        order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let mut count = 0;
+        for some in order.chunks(TOGETHER) {
+            let mut some: Vec<u32> = some.iter().map(|o| o.1).collect();
+            some.sort_unstable();
+            for w in &mut self.waves {
+                let (hits, left) = std::mem::take(&mut w.left).into_iter().partition::<Vec<u32>, _>(|i| {
+                    some.binary_search(i).is_ok() && self.rubble.get(i).is_some_and(|r| {
+                        let bounds = Shape::Box { half: r.pattern.cut.half }.world_bounds(r.place, r.turn);
+                        !r.is_fixed || !r.pieces.is_empty() || bounds.closest(w.boom.at).distance(w.boom.at) <= (w.age + 1) as f32 * SHOCK
+                    })
+                });
+                w.left = left;
+                w.hits.extend(hits);
+                w.hits.sort_unstable();
+            }
+            count += self.blast_rubble(&some, pool, broke);
+            if count >= BREAKS {
+                break;
+            }
+        }
+    }
+
+    /// Cracks these things with the waves that hit them. Gives how many bonds broke.
+    fn blast_rubble(&mut self, some: &[u32], pool: &Pool, broke: &mut Vec<(Entity, Entity, Vec3)>) -> usize {
+        let (phys, slots, waves) = (&self.phys, &self.body_slots, &self.waves);
+        let mut all: Vec<(&mut Rubble, Option<(Entity, Vec3)>, usize)> = self.rubble.iter_mut().filter(|(i, _)| some.binary_search(i).is_ok()).map(|(_, r)| (r, None, 0)).collect();
         pool.slices(&mut all, 1, |_, some| {
-            for (r, hit) in some {
-                let bounds = Shape::Box { half: r.pattern.cut.half }.world_bounds(r.place, r.turn);
-                let reaches = |f: &&Boom| !r.is_fixed || !r.pieces.is_empty() || bounds.closest(f.at).distance(f.at) < f.reach();
-                let near: Vec<&Boom> = fired.iter().filter(reaches).collect();
+            for (r, hit, count) in some {
+                let near: Vec<&Boom> = waves.iter().filter(|w| w.hits.binary_search(&r.entity.index).is_ok()).map(|w| &w.boom).collect();
                 if near.is_empty() || r.health.iter().all(|h| *h <= 0.0) {
                     continue;
                 }
@@ -514,20 +597,29 @@ impl Mechanics {
                             }
                         }
                     }
+                    *count += (*health <= 0.0) as usize;
                 }
             }
         });
-        for (r, hit) in all {
+        let mut sum = 0;
+        for (r, hit, count) in all {
+            sum += count;
             broke.extend(hit.map(|(source, at)| (r.entity, source, at)));
         }
+        sum
     }
 
     /// Throws whatever is loose. All blasts of a tick together, as each body has to be looked at only once.
-    fn blast_bodies(&mut self, fired: &[Boom], pool: &Pool) {
+    fn blast_bodies(&mut self, pool: &Pool) {
+        let waves: Vec<Wave> = self.waves.iter().filter(|w| w.age == 0 || !w.hits.is_empty()).cloned().collect();
+        if waves.is_empty() {
+            return;
+        }
+        let fired: Vec<Boom> = waves.iter().map(|w| w.boom).collect();
         let mut filter = QueryFilter::default();
         (filter.include_static, filter.include_kinematic) = (false, false);
         let mut all = Aabb::EMPTY;
-        for b in fired {
+        for b in &fired {
             all = all.join(Aabb::around(b.at, Vec3::splat(b.reach())));
         }
         let mut near = Vec::new();
@@ -535,7 +627,7 @@ impl Mechanics {
         (filter.include_static, filter.include_dynamic) = (true, false);
         let own: Vec<Option<BodyId>> = fired.iter().map(|f| self.body_of(f.entity)).collect();
         let mut pushed: Vec<(BodyId, Vec3, Vec3)> = near.into_iter().map(|b| (b, Vec3::ZERO, Vec3::ZERO)).collect();
-        let (phys, own, filter) = (&self.phys, &own, &filter);
+        let (phys, own, filter, waves, owners, fired) = (&self.phys, &own, &filter, &waves, &self.body_to_entity, &fired);
         pool.slices(&mut pushed, 64, |_, some| {
             for (body, impulse, spot) in some {
                 let i = body.index as usize;
@@ -545,17 +637,28 @@ impl Mechanics {
                 let small = half.min_element();
                 let area = 2.0 * (half.x * half.y + half.y * half.z + half.z * half.x);
                 let mass = 1.0 / phys.bodies.inv_mass[i].max(1e-9);
-                let gets = |f: &Boom, own: &Option<BodyId>| {
+                let owner = owners.get(i).map_or(u32::MAX, |e| if e.is_none() { u32::MAX } else { e.index });
+                let gets = |w: &Wave, own: &Option<BodyId>| {
+                    let f = &w.boom;
                     let push = f.push_at(middle.distance(f.at) - small);
-                    if push < FAINT || Some(*body) == *own { 0.0 } else { push * area * f.throws / mass }
+                    if push < FAINT || Some(*body) == *own || !w.throws(owner) { 0.0 } else { push * area * f.throws / mass }
                 };
-                let strongest = fired.iter().zip(own).map(|(f, own)| gets(f, own)).fold(0.0, f32::max);
+                // The two that push hardest. For others it doesn't matter much what is in their way.
+                let (mut strongest, mut second) = (0.0f32, 0.0f32);
+                for (w, own) in waves.iter().zip(own) {
+                    let g = gets(w, own);
+                    if g > strongest {
+                        (strongest, second) = (g, strongest);
+                    } else {
+                        second = second.max(g);
+                    }
+                }
                 if strongest < 0.3 {
                     continue;
                 }
                 let mut speed = Vec3::ZERO;
-                for (f, own) in fired.iter().zip(own) {
-                    let gets = gets(f, own);
+                for ((f, w), own) in fired.iter().zip(waves).zip(own) {
+                    let gets = gets(w, own);
                     if gets < 0.05 {
                         continue;
                     }
@@ -563,9 +666,9 @@ impl Mechanics {
                     let distance = way.length();
                     let way = if distance > 1e-3 { way / distance } else { Vec3::Y };
                     // Behind a wall there is only what comes round it. Next to a stronger blast nobody notices.
-                    let shade = if gets < strongest * 0.25 {
+                    let shade = if gets < second || gets < strongest * 0.25 {
                         0.5
-                    } else if distance > 1.0 && phys.raycast(&Ray { origin: f.at, direction: way }, distance - small, filter).is_some() {
+                    } else if distance > 1.0 && phys.is_blocked(&Ray { origin: f.at, direction: way }, distance - small, filter) {
                         0.15
                     } else {
                         1.0
@@ -587,8 +690,8 @@ impl Mechanics {
                 self.phys.apply_impulse_at(body, impulse, spot);
             }
         }
-        for b in fired {
-            self.blast_walkers(b);
+        for w in waves.iter().filter(|w| w.age == 0) {
+            self.blast_walkers(&w.boom);
         }
     }
 
@@ -767,6 +870,7 @@ impl Mechanics {
         let Some(mut r) = self.rubble.remove(&index) else { return Vec::new() };
         let pattern = r.pattern.clone();
         let mut lost: Vec<u32> = Vec::new();
+        let mut is_lost = vec![false; pattern.cells.len()];
         // Bodies to make: the cells, and how the body that they were part of moves around which point.
         let mut new: Vec<(Vec<u32>, Quat, Vec3, Vec3, Vec3, Vec3)> = Vec::new();
         let (mut gone, mut shapes) = (Vec::new(), Vec::new());
@@ -790,6 +894,7 @@ impl Mechanics {
                 new.extend(islands.into_iter().map(|c| (c, r.turn, r.place, Vec3::ZERO, self.phys.bodies.vel(i), self.phys.bodies.ang_vel(i))));
             }
         }
+        lost.iter().for_each(|c| is_lost[*c as usize] = true);
         if !lost.is_empty() && !r.is_open {
             r.is_open = true;
             if let Some(slot) = self.body_slots.get_mut(r.entity.index as usize) {
@@ -799,7 +904,7 @@ impl Mechanics {
             if r.is_fixed {
                 r.posts = vec![(BodyId::INVALID, ShapeId::INVALID); pattern.cells.len()];
                 for (c, cell) in pattern.cells.iter().enumerate() {
-                    if lost.binary_search(&(c as u32)).is_ok() || lost.contains(&(c as u32)) {
+                    if is_lost[c] {
                         continue;
                     }
                     let shape = self.phys.add_shape(cell.shape.clone());

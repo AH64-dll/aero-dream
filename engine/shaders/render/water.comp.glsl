@@ -196,10 +196,10 @@ void main() {
             // Looking up at the underside of the water surface.
             vec3 at = from + way * hit_t;
             vec2 flow_cell = look_level(w.flow_tex, SMOOTH_CLAMP, water_uv(w, at.xz), 0.0).rg;
-            vec2 drift = w.flow.xz + flow_cell;
+            float lost;
             float px_size = max(hit_t * 2.0 / max(f.size.y, 1.0), 0.002);
             vec4 hs = water_sample(w, at.xz);
-            vec3 n = water_normal(w, at.xz, drift, hs.w, px_size);
+            vec3 n = water_normal(w, at.xz, flow_cell, hs.w, px_size, lost);
             vec3 under_n = -n;
             if (dot(under_n, -way) < 0.02) under_n = normalize(under_n - way * (0.02 - dot(under_n, -way)));
             vec3 out_way = refract(way, under_n, 1.333);
@@ -287,7 +287,8 @@ void main() {
     vec2 drift = w.flow.xz + flow_cell;
     float px_size = f.flat_height > 0.0 ? (f.flat_height / max(f.size.y, 1.0)) : max(best_t * 2.0 / max(f.size.y, 1.0), 0.002);
 
-    vec3 n = best_side ? side_normal(w, at) : water_normal(w, at.xz, drift, hs.w, px_size);
+    float lost = 0.0;
+    vec3 n = best_side ? side_normal(w, at) : water_normal(w, at.xz, flow_cell, hs.w, px_size, lost);
     vec3 v = -way;
     // Keep normal facing the eye so reflections never dive below the horizon.
     if (dot(n, v) < 0.02) n = normalize(n + v * (0.02 - dot(n, v)));
@@ -298,6 +299,9 @@ void main() {
     float refr_dist = min(raw_path * 0.45, 1.8);
     vec4 refr_clip = f.matrix * vec4(at + refr_dir * refr_dist, 1.0);
     vec2 refr_uv = (refr_clip.xy / max(refr_clip.w, 1e-5)) * 0.5 + 0.5;
+    // What lies outside the picture isn't known. It bends less and less towards the sides.
+    vec2 inside = min(uv, 1.0 - uv);
+    refr_uv = clamp(mix(uv, refr_uv, smoothstep(0.0, 0.18, min(inside.x, inside.y))), vec2(0.002), vec2(0.998));
     vec2 use_uv = uv;
     float water_path = raw_path;
     vec3 sub_at = scene_at;
@@ -364,8 +368,10 @@ void main() {
     vec3 refracted = under_col * tr + scatter * (1.0 - tr);
 
     // Distance-aware micro-roughness so distant waves glitter naturally instead of aliasing.
-    float water_rough = clamp(0.028 + smoothstep(0.01, 0.22, px_size) * 0.14, 0.028, 0.22);
+    float water_rough = clamp(sqrt(0.0008 + sqrt(2.0 * lost)), 0.028, 0.45);
     vec3 refl_dir = reflect(way, n);
+    // Waves too small to see lean towards the eye more often than away, and show higher parts of the sky.
+    refl_dir = normalize(refl_dir + vec3(0, 1.6 * sqrt(lost), 0));
     if (!best_side && refl_dir.y < 0.005) {
         refl_dir = normalize(vec3(refl_dir.x, 0.005, refl_dir.z));
     }
@@ -390,7 +396,8 @@ void main() {
     }
 
     float nv = max(dot(n, v), 0.0);
-    float fresnel = 0.02 + 0.98 * pow(1.0 - nv, 5.0);
+    float leans = sqrt(lost);
+    float fresnel = 0.02 + 0.98 * pow(1.0 - nv, 5.0 * exp(-2.69 * leans)) / (1.0 + 22.7 * leans * sqrt(leans));
     vec3 water_col = mix(refracted, reflected, fresnel) + spec;
 
     // Whitewater foam from simulation wakes/splashes plus shoreline contact foam.

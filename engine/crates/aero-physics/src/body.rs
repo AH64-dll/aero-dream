@@ -291,18 +291,16 @@ impl BodyStore {
     }
 
     pub fn update_world_inertia(&mut self, i: usize) {
-        let im = self.inv_mass[i];
-        if im <= 0.0 || self.kind[i] != BodyKind::Dynamic as u8 {
-            self.ixx[i] = 0.0; self.iyy[i] = 0.0; self.izz[i] = 0.0;
-            self.ixy[i] = 0.0; self.ixz[i] = 0.0; self.iyz[i] = 0.0;
-            return;
+        [self.ixx[i], self.iyy[i], self.izz[i], self.ixy[i], self.ixz[i], self.iyz[i]] = self.world_inertia(i);
+    }
+
+    /// XX, YY, ZZ, XY, XZ and YZ of the inverse.
+    pub(crate) fn world_inertia(&self, i: usize) -> [f32; 6] {
+        if self.inv_mass[i] <= 0.0 || self.kind[i] != BodyKind::Dynamic as u8 {
+            return [0.0; 6];
         }
-        let m = crate::types::rotate_inertia_inv(
-            self.rot(i),
-            Vec3::new(self.inv_ix[i], self.inv_iy[i], self.inv_iz[i]),
-        );
-        self.ixx[i] = m.x.x; self.iyy[i] = m.y.y; self.izz[i] = m.z.z;
-        self.ixy[i] = m.x.y; self.ixz[i] = m.x.z; self.iyz[i] = m.y.z;
+        let m = crate::types::rotate_inertia_inv(self.rot(i), Vec3::new(self.inv_ix[i], self.inv_iy[i], self.inv_iz[i]));
+        [m.x.x, m.y.y, m.z.z, m.x.y, m.x.z, m.y.z]
     }
 
     #[inline]

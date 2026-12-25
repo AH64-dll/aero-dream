@@ -99,7 +99,7 @@ pub fn spawn_fracture_chunks(
 
     let mut spawned = Vec::with_capacity(chunks.len());
     for ch in chunks {
-        let shape_id = world.add_shape(Shape::ConvexHull(ch.hull.clone()));
+        let shape_id = world.add_shape(Shape::ConvexHull(ch.hull.clone().into()));
         let r_w = rot * ch.offset;
         let mut bd = BodyDesc::dynamic(shape_id, pos + r_w);
         bd.rotation = rot;

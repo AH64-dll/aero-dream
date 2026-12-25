@@ -47,11 +47,12 @@ impl World {
                 self.bodies.dqx[i] = 0.0; self.bodies.dqy[i] = 0.0; self.bodies.dqz[i] = 0.0;
                 self.bodies.pvx[i] = 0.0; self.bodies.pvy[i] = 0.0; self.bodies.pvz[i] = 0.0;
                 self.bodies.pwx[i] = 0.0; self.bodies.pwy[i] = 0.0; self.bodies.pwz[i] = 0.0;
-                if awake_dyn { self.bodies.update_world_inertia(i); }
                 self.active_bodies.push(i as u32);
                 self.active_flags[i] = true;
             }
         }
+
+        self.turn_inertia(pool);
 
         let has_mouse = self.joints.iter().any(|j| {
             j.alive && !j.broken && matches!(j.kind, JointKind::Mouse { .. })
@@ -65,26 +66,26 @@ impl World {
         let t_bp = Instant::now();
         let active_len = self.active_bodies.len();
         let _ = active_len;
-        for i in 0..n {
-            if !self.bodies.alive[i] { continue; }
-            // Most bodies lie still in most steps.
-            let still = !self.active_flags[i];
-            if still && self.sap_known[i] == self.bodies.gen[i] {
-                continue;
-            }
-            self.sap_known[i] = if still { self.bodies.gen[i] } else { u32::MAX };
-            let si = self.bodies.shape[i];
-            if let Some(shape) = self.shapes.get(si.index as usize).and_then(|s| s.shape.as_ref()) {
-                let mut bb = shape.world_bounds(self.bodies.pos(i), self.bodies.rot(i)).grow(spec);
-                if self.active_flags[i] {
-                    let dx = self.bodies.vx[i] * dt;
-                    let dy = self.bodies.vy[i] * dt;
-                    let dz = self.bodies.vz[i] * dt;
-                    if dx < 0.0 { bb.min.x += dx; } else { bb.max.x += dx; }
-                    if dy < 0.0 { bb.min.y += dy; } else { bb.max.y += dy; }
-                    if dz < 0.0 { bb.min.z += dz; } else { bb.max.z += dz; }
+        let (bodies, shapes, flags, known) = (&self.bodies, &self.shapes, &self.active_flags, &self.sap_known);
+        pool.slices(&mut self.sap_bounds[..n], 1024, |start, some| {
+            for (i, out) in (start..).zip(some) {
+                // Most bodies lie still in most steps.
+                if !bodies.alive[i] || !flags[i] && known[i] == bodies.gen[i] {
+                    continue;
                 }
-                self.sap_bounds[i] = bb;
+                let Some(shape) = shapes.get(bodies.shape[i].index as usize).and_then(|s| s.shape.as_ref()) else { continue };
+                let mut bb = shape.world_bounds(bodies.pos(i), bodies.rot(i)).grow(spec);
+                if flags[i] {
+                    let way = bodies.vel(i) * dt;
+                    bb.min += way.min(Vec3::ZERO);
+                    bb.max += way.max(Vec3::ZERO);
+                }
+                *out = bb;
+            }
+        });
+        for i in 0..n {
+            if self.bodies.alive[i] {
+                self.sap_known[i] = if self.active_flags[i] { u32::MAX } else { self.bodies.gen[i] };
             }
         }
         self.sap.collect_pairs(
@@ -268,36 +269,7 @@ impl World {
         self.manifold_groups.clear();
         self.group_color_hints.clear();
         self.group_pair_idx.clear();
-        let mut prev_i = 0usize;
-        let mut wide_i = 0usize;
-        for pi_cand in 0..self.candidate_pairs.len() {
-            let (a, b) = self.candidate_pairs[pi_cand];
-            while prev_i < self.prev_cache.len()
-                && (self.prev_cache[prev_i].a, self.prev_cache[prev_i].b) < (a, b)
-            {
-                self.drain_prev_pair(prev_i);
-                prev_i += 1;
-            }
-            let cached = if prev_i < self.prev_cache.len()
-                && self.prev_cache[prev_i].a == a && self.prev_cache[prev_i].b == b
-            {
-                let c = self.prev_cache[prev_i];
-                prev_i += 1;
-                Some(c)
-            } else {
-                None
-            };
-            let mut wide = None;
-            if self.wide_pairs.get(wide_i) == Some(&(pi_cand as u32)) {
-                wide = Some(wide_i);
-                wide_i += 1;
-            }
-            self.process_candidate_pair(pi_cand, a, b, wide, cached);
-        }
-        while prev_i < self.prev_cache.len() {
-            self.drain_prev_pair(prev_i);
-            prev_i += 1;
-        }
+        self.merge_pairs(pool);
         for &w in &self.wake_list {
             if self.bodies.is_asleep(w as usize) {
                 self.bodies.wake(w as usize);
@@ -385,22 +357,7 @@ impl World {
         let has_joints = self.joints.iter().any(|j| j.alive && !j.broken);
 
         for sub_idx in 0..sub_steps {
-            for &bi in &self.active_bodies {
-                let i = bi as usize;
-                if !self.bodies.is_dynamic(i) || self.bodies.is_asleep(i) { continue; }
-                let im = self.bodies.inv_mass[i];
-                let gs = self.bodies.gravity_scale[i];
-                self.bodies.vx[i] += (gravity.x * gs + self.bodies.fx[i] * im) * h;
-                self.bodies.vy[i] += (gravity.y * gs + self.bodies.fy[i] * im) * h;
-                self.bodies.vz[i] += (gravity.z * gs + self.bodies.fz[i] * im) * h;
-                let t = Vec3::new(self.bodies.tx[i], self.bodies.ty[i], self.bodies.tz[i]);
-                let dw = self.bodies.apply_world_inv_inertia(i, t) * h;
-                self.bodies.wx[i] += dw.x; self.bodies.wy[i] += dw.y; self.bodies.wz[i] += dw.z;
-                let ld = (1.0 / (1.0 + h * self.bodies.linear_damping[i])).clamp(0.0, 1.0);
-                let ad = (1.0 / (1.0 + h * self.bodies.angular_damping[i])).clamp(0.0, 1.0);
-                self.bodies.vx[i] *= ld; self.bodies.vy[i] *= ld; self.bodies.vz[i] *= ld;
-                self.bodies.wx[i] *= ad; self.bodies.wy[i] *= ad; self.bodies.wz[i] *= ad;
-            }
+            self.speed_up(pool, h, gravity);
             if has_joints && sub_idx == 0 {
                 for j in &mut self.joints {
                     j.accum_lin_impulse = 0.0;
@@ -420,24 +377,7 @@ impl World {
                 self.solve_all_contacts(pool, sp, rev);
             }
             let rev = (sub_idx & 1) == 1;
-            for &bi in &self.active_bodies {
-                let i = bi as usize;
-                if self.bodies.is_asleep(i) || self.bodies.kind[i] == BodyKind::Static as u8 { continue; }
-                let (vx, vy, vz) = (self.bodies.vx[i], self.bodies.vy[i], self.bodies.vz[i]);
-                let (wx, wy, wz) = (self.bodies.wx[i], self.bodies.wy[i], self.bodies.wz[i]);
-                self.bodies.px[i] += vx * h;
-                self.bodies.py[i] += vy * h;
-                self.bodies.pz[i] += vz * h;
-                self.bodies.dpx[i] += vx * h;
-                self.bodies.dpy[i] += vy * h;
-                self.bodies.dpz[i] += vz * h;
-                self.bodies.dqx[i] += wx * h;
-                self.bodies.dqy[i] += wy * h;
-                self.bodies.dqz[i] += wz * h;
-                let q = self.bodies.rot(i).integrate(Vec3::new(wx, wy, wz), h);
-                self.bodies.qx[i] = q.x; self.bodies.qy[i] = q.y;
-                self.bodies.qz[i] = q.z; self.bodies.qw[i] = q.w;
-            }
+            self.move_on(pool, h);
             if has_joints {
                 crate::joint_ball::project_ball_positions(&self.joints, &mut self.bodies);
             }
@@ -466,12 +406,7 @@ impl World {
         self.unpin_asleep();
         // Keep world-space inverse inertia synchronized with post-integration rotation
         // so between-step impulses (vehicles, buoyancy) match save/restore exactly.
-        for &bi in &self.active_bodies {
-            let i = bi as usize;
-            if self.bodies.is_dynamic(i) && !self.bodies.is_asleep(i) {
-                self.bodies.update_world_inertia(i);
-            }
-        }
+        self.turn_inertia(pool);
         tim.solver_ms = t_sol.elapsed().as_secs_f64() * 1000.0;
 
         // 7. Continuous collision sweep for CCD-marked bodies.
@@ -492,13 +427,10 @@ impl World {
                 *bb = shape.map_or(Aabb::EMPTY, |s| s.world_bounds(bodies.pos(i), bodies.rot(i)));
             }
         });
-        for (bi, bb) in self.active_bodies.iter().zip(&self.moved_bounds) {
-            let i = *bi as usize;
-            if bb.min.x <= bb.max.x {
-                // Room for some steps of the way it is going, or fast things would change the tree in each.
-                self.tree.update(self.bodies.proxy[i], *bb, self.bodies.vel(i) * (dt * 4.0));
-            }
-        }
+        let bodies = &self.bodies;
+        let moved = self.active_bodies.iter().zip(&self.moved_bounds).filter(|(_, bb)| bb.min.x <= bb.max.x);
+        // Room for some steps of the way it is going, or fast things would change the tree in each.
+        self.tree.update_many(moved.map(|(i, bb)| (bodies.proxy[*i as usize], *bb, bodies.vel(*i as usize) * (dt * 4.0))));
         self.tree.rebuild_incremental(16);
         tim.tree_update_ms = t_tree.elapsed().as_secs_f64() * 1000.0;
 
@@ -528,9 +460,9 @@ impl World {
 
 }
 
-struct SyncMutPtr<T>(*mut T);
+pub(crate) struct SyncMutPtr<T>(pub *mut T);
 unsafe impl<T> Sync for SyncMutPtr<T> {}
 unsafe impl<T> Send for SyncMutPtr<T> {}
 impl<T> SyncMutPtr<T> {
-    #[inline] fn get(&self) -> *mut T { self.0 }
+    #[inline] pub(crate) fn get(&self) -> *mut T { self.0 }
 }

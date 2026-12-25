@@ -347,7 +347,7 @@ impl Pattern {
             } else {
                 points.iter_mut().for_each(|p| *p = *p * slim);
                 match ConvexHull::from_points(&points) {
-                    Ok(hull) => Shape::ConvexHull(hull),
+                    Ok(hull) => Shape::ConvexHull(hull.into()),
                     Err(_) => continue,
                 }
             };
