@@ -81,8 +81,13 @@ impl GpuFxSystem {
         })?;
 
         let mut flipbooks = Vec::with_capacity(FlipbookKind::ALL.len());
-        for kind in FlipbookKind::ALL {
-            let atlas = generate_flipbook(kind, 128);
+        // Each takes some 50 ms, so they are made side by side.
+        let atlases: Vec<_> = std::thread::scope(|scope| {
+            let all: Vec<_> = FlipbookKind::ALL.into_iter().map(|kind| scope.spawn(move || generate_flipbook(kind, 128))).collect();
+            all.into_iter().map(|one| one.join()).collect()
+        });
+        for atlas in atlases {
+            let atlas = atlas.map_err(|_| "drawing a flipbook failed".to_string())?;
             let img = gpu.image(&ImageDesc {
                 width: atlas.width,
                 height: atlas.height,

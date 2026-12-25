@@ -106,8 +106,26 @@ impl Agent {
 
     fn send(&self, role: &str, commands: &str) -> Result<String, String> {
         let live = self.folder()?.join(".aero/live");
-        let said = aero_live::ask(&live.to_string_lossy(), &self.who, role, commands)
-            .map_err(|why| if why.starts_with("no game is running") { "the game isn't running. Use: open".into() } else { why })?;
+        let output = || std::fs::read_to_string(self.folder().unwrap_or(Path::new("")).join(".aero/output")).unwrap_or_default();
+        let before = output().len();
+        let said = match aero_live::ask(&live.to_string_lossy(), &self.who, role, commands) {
+            Ok(said) => said,
+            Err(why) if why.starts_with("no game is running") => return Err("the game isn't running. Use: open".into()),
+            Err(why) if !why.contains("ended before") => return Err(why),
+            // It crashed. Its last words say more than that it is gone.
+            Err(_) => {
+                let started = Instant::now();
+                let ask = || aero_live::ask(&live.to_string_lossy(), &self.who, "builder", "pace");
+                while ask().is_err() && started.elapsed() < Duration::from_secs(5) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                return Err(format!("the game crashed:\n{}", last_words(output().get(before..).unwrap_or(""))));
+            }
+        };
+        const ELSEWHERE: &str = " The message is in the program's output.";
+        if said.contains(ELSEWHERE) {
+            return Err(format!("{}\n{}", said.replace(ELSEWHERE, ""), last_words(output().get(before..).unwrap_or(""))));
+        }
         if said.lines().any(|line| line.starts_with("ERROR ")) { Err(said) } else { Ok(said) }
     }
 
@@ -215,6 +233,20 @@ impl Agent {
         }
         Ok(format!("running after {} ms{notes}", started.elapsed().as_millis()))
     }
+}
+
+/// Where and why a program panicked, without what is the same each time.
+fn last_words(output: &str) -> String {
+    let mut out = Vec::new();
+    for line in output.lines().filter(|l| !l.trim().is_empty() && !l.starts_with("note: run with")) {
+        let place = line.split_once(" panicked at ").map(|(_, at)| at);
+        out.push(match place {
+            Some(at) => at.rsplit_once("/code/").map_or(at.to_string(), |(_, at)| format!("code/{at}")),
+            None => line.to_string(),
+        });
+    }
+    out.truncate(8);
+    out.join("\n")
 }
 
 /// The game's commands, and what follows them from the first own verb on. Braces and quotes stay whole.

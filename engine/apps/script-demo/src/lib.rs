@@ -55,8 +55,8 @@ fn trouble(g: &Game) {
         }
     }
     if cfg!(feature = "wild") {
-        unsafe { (16 as *mut u32).write_volatile(1) };
+        unsafe { *std::hint::black_box(16 as *mut u32) = 1 };
     }
 }
 
-script! { components: [Mover, Place], systems: [go, trouble] }
+script! { components: [Mover], systems: [go, trouble] }

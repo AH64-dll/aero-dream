@@ -27,7 +27,7 @@ pub fn build(game: &Path) -> Result<PathBuf, String> {
     let file = out.join(format!("game-{number}.so"));
     let mut command = Command::new("rustc");
     command.args(["--edition=2021", "--crate-type=cdylib", "--crate-name=game", "--error-format=json"]);
-    command.args(["-Copt-level=2", "-Cpanic=abort", "-Ccodegen-units=16", "-Cdebuginfo=0", "-Cstrip=debuginfo"]);
+    command.args(["-Copt-level=2", "-Ctarget-cpu=x86-64-v3", "-Cpanic=abort", "-Ccodegen-units=16", "-Cdebuginfo=0", "-Cstrip=debuginfo"]);
     command.args(["--cfg", "feature=\"module\"", "--check-cfg", "cfg(feature, values(any()))"]);
     command.arg(format!("-Cincremental={}", out.join("kept").display()));
     command.arg("--extern").arg(format!("aero_script={}", script.display()));

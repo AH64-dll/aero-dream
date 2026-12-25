@@ -124,13 +124,15 @@ macro_rules! component {
 
 /// Makes a crate a script module. `systems` run once per tick, in this order.
 ///
+/// `components` lists the crate's own ones. Those of the engine are always there.
 /// It defines `describe` and `run`, and exports them to C if the crate's feature `module` is on.
 #[macro_export]
 macro_rules! script {
     (components: [$($component:ty),* $(,)?], systems: [$($system:ident),* $(,)?]) => {
         /// The components, as bytes for `World::load_schemas`.
         pub fn describe() -> Vec<u8> {
-            let all: Vec<$crate::Schema> = vec![$(<$component as $crate::Component>::schema(),)*];
+            let all = $crate::parts::needed(vec![$($crate::parts::Needed::of::<$component>(),)*]);
+            let all: Vec<$crate::Schema> = all.iter().map(|n| (n.schema)()).collect();
             $crate::parts::World::save_schemas(&all)
         }
 
@@ -143,10 +145,10 @@ macro_rules! script {
         /// `call` is what this module was described to need.
         pub unsafe extern "C" fn run(call: *const $crate::abi::Call) {
             let call = unsafe { &*call };
-            let slots: Vec<&'static $crate::parts::AtomicU32> = vec![$(<$component as $crate::Component>::slot(),)*];
-            for (i, slot) in slots.iter().enumerate().take(call.table_count as usize) {
+            let all = $crate::parts::needed(vec![$($crate::parts::Needed::of::<$component>(),)*]);
+            for (i, needed) in all.iter().enumerate().take(call.table_count as usize) {
                 let table = unsafe { *call.tables.add(i) };
-                slot.store(table + 1, $crate::parts::Ordering::Relaxed);
+                (needed.slot)().store(table + 1, $crate::parts::Ordering::Relaxed);
             }
             let game = unsafe { $crate::Game::new(call) };
             let all: Vec<fn(&$crate::Game)> = vec![$($system as fn(&$crate::Game),)*];

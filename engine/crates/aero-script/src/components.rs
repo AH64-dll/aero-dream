@@ -300,24 +300,29 @@ impl Controls {
     }
 }
 
-/// All of the above, for the host to define first.
-pub fn engine_schemas() -> Vec<aero_world::Schema> {
-    use crate::Component;
+/// All of the above.
+pub fn engine_components() -> Vec<crate::parts::Needed> {
+    use crate::parts::Needed;
     vec![
-        Place::schema(),
-        Model::schema(),
-        Material::schema(),
-        Light::schema(),
-        Camera::schema(),
-        Body::schema(),
-        Walker::schema(),
-        Animator::schema(),
-        Sound::schema(),
-        Effect::schema(),
-        Label::schema(),
-        Sprite::schema(),
-        Controls::schema(),
-        Sky::schema(),
-        Look::schema(),
+        Needed::of::<Place>(),
+        Needed::of::<Model>(),
+        Needed::of::<Material>(),
+        Needed::of::<Light>(),
+        Needed::of::<Camera>(),
+        Needed::of::<Body>(),
+        Needed::of::<Walker>(),
+        Needed::of::<Animator>(),
+        Needed::of::<Sound>(),
+        Needed::of::<Effect>(),
+        Needed::of::<Label>(),
+        Needed::of::<Sprite>(),
+        Needed::of::<Controls>(),
+        Needed::of::<Sky>(),
+        Needed::of::<Look>(),
     ]
+}
+
+/// For the host to define first.
+pub fn engine_schemas() -> Vec<aero_world::Schema> {
+    engine_components().iter().map(|n| (n.schema)()).collect()
 }

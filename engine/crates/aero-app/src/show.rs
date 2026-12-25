@@ -51,7 +51,20 @@ impl Show {
             }
             None => None,
         };
+        // What the driver compiled in earlier runs, for all games on this machine.
+        let cache = cache_file(&gpu.name);
+        let old = cache.as_ref().and_then(|path| std::fs::read(path).ok()).unwrap_or_default();
+        if !old.is_empty() {
+            gpu.load_cache(&old)?;
+        }
         let mut renderer = Renderer::new(&mut gpu, &setup.shaders)?;
+        let new = gpu.save_cache();
+        if let Some(path) = cache.filter(|_| new.len() != old.len()) {
+            // Only speed is lost if this can't be written.
+            let part = path.with_extension(format!("part{}", std::process::id()));
+            let _ = path.parent().map(std::fs::create_dir_all);
+            let _ = std::fs::write(&part, &new).and_then(|_| std::fs::rename(&part, &path));
+        }
         renderer.assets = Some(setup.folder.clone());
         renderer.models = models;
         let size = match &window {
@@ -168,6 +181,12 @@ impl Show {
         let things = self.scene.items.len();
         format!("gpu {:.2} ms at {w}x{h}, {things} things, {} clusters: {}", t.total, self.renderer.clusters, zones.join(", "))
     }
+}
+
+fn cache_file(gpu: &str) -> Option<std::path::PathBuf> {
+    let own = std::env::var("XDG_CACHE_HOME").or_else(|_| std::env::var("HOME").map(|h| format!("{h}/.cache"))).ok()?;
+    let name: String = gpu.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    Some(std::path::Path::new(&own).join("aero").join(format!("{name}.pipelines")))
 }
 
 /// Only what has a name, and not the ground, which is always there.

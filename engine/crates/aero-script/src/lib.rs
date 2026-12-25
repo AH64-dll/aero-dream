@@ -37,6 +37,31 @@ pub use game::{Each, Game, Mut, Spawned};
 /// Used by the macros.
 #[doc(hidden)]
 pub mod parts {
+    use crate::Component;
     pub use aero_world::World;
     pub use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// A component that a module uses.
+    pub struct Needed {
+        pub name: &'static str,
+        pub schema: fn() -> crate::Schema,
+        pub slot: fn() -> &'static AtomicU32,
+    }
+
+    impl Needed {
+        pub fn of<T: Component>() -> Needed {
+            Needed { name: T::NAME, schema: T::schema, slot: T::slot }
+        }
+    }
+
+    /// The module's own components and all of the engine, each once.
+    pub fn needed(own: Vec<Needed>) -> Vec<Needed> {
+        let mut out: Vec<Needed> = Vec::new();
+        for one in own.into_iter().chain(crate::components::engine_components()) {
+            if !out.iter().any(|n| n.name == one.name) {
+                out.push(one);
+            }
+        }
+        out
+    }
 }

@@ -18,6 +18,7 @@ const RTLD_NOW: c_int = 2;
 const WNOHANG: c_int = 1;
 const SIGKILL: c_int = 9;
 const PR_SET_PDEATHSIG: c_int = 1;
+const PR_SET_DUMPABLE: c_int = 4;
 
 /// It is never unloaded: old code is small, and something might still point into it.
 #[derive(Clone, Copy)]
@@ -68,6 +69,8 @@ impl Child {
         if pid == 0 {
             unsafe {
                 prctl(PR_SET_PDEATHSIG, SIGKILL as usize);
+                // Else the system spends seconds on writing the memory of a crash to the disk, while the player waits.
+                prctl(PR_SET_DUMPABLE, 0);
                 alarm(seconds);
             }
             let code = work();
