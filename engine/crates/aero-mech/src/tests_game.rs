@@ -392,7 +392,7 @@ fn a_house_stands_until_a_blast_takes_its_walls() {
 fn a_shock_wave_takes_its_time_and_can_be_saved_on_its_way() {
     let (pool, (mut w, parts)) = (Pool::new(3), house());
     let mut m = Mechanics::new();
-    let mut tick = |m: &mut Mechanics, w: &mut World| {
+    let tick = |m: &mut Mechanics, w: &mut World| {
         m.step(w, &pool, 1.0 / 60.0);
         w.end_tick();
     };

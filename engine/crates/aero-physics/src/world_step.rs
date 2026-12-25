@@ -356,21 +356,26 @@ impl World {
         let gravity = self.settings.gravity;
         let has_joints = self.joints.iter().any(|j| j.alive && !j.broken);
 
+        for j in &mut self.joints {
+            (j.accum_lin_impulse, j.accum_ang_impulse) = (Vec3::ZERO, Vec3::ZERO);
+        }
+        self.balls.gather(&self.joints, &self.bodies);
+        let has_balls = !self.balls.is_empty();
+        self.balls.moved(pool, &self.joints, &mut self.bodies, false);
+
         for sub_idx in 0..sub_steps {
+            let is_last = sub_idx + 1 == sub_steps;
             self.speed_up(pool, h, gravity);
-            if has_joints && sub_idx == 0 {
-                for j in &mut self.joints {
-                    j.accum_lin_impulse = 0.0;
-                    j.accum_ang_impulse = 0.0;
-                }
-            }
             if has_joints {
-                let check_b = sub_idx + 1 == sub_steps;
-                solve_joints(&mut self.joints, &mut self.bodies, h, &mut self.broken_joints, check_b);
+                solve_joints(&mut self.joints, &mut self.bodies, h, &mut self.broken_joints, is_last.then_some(dt));
+            }
+            if has_balls {
+                self.balls.solve(pool, &mut self.bodies, 1);
+                self.balls.damp(pool, &mut self.bodies, (12.0 * h).min(0.2));
             }
             for it in 0..vel_iters {
-                if has_joints && it > 0 {
-                    crate::joint_ball::relax_ball_joints(&mut self.joints, &mut self.bodies);
+                if has_balls && it > 0 {
+                    self.balls.solve(pool, &mut self.bodies, 1);
                 }
                 let rev = ((it + sub_idx) & 1) == 1;
                 let sp = if rev { soft_rev } else { soft_fwd };
@@ -378,25 +383,22 @@ impl World {
             }
             let rev = (sub_idx & 1) == 1;
             self.move_on(pool, h);
-            if has_joints {
-                crate::joint_ball::project_ball_positions(&self.joints, &mut self.bodies);
-            }
             let rp = if rev { relax_fwd } else { relax_rev };
-            if has_joints {
-                // Converge articulated chains against floor contacts without extra contact passes.
-                for ri in 0..4 {
-                    crate::joint_ball::relax_ball_joints(&mut self.joints, &mut self.bodies);
-                    if ri == 1 || ri == 3 {
-                        self.solve_all_contacts(pool, rp, (ri & 2) == 0);
-                    }
-                }
-                crate::joint_ball::damp_ball_joints(&self.joints, &mut self.bodies, (8.0 * h).min(0.06));
-                crate::joint_ball::relax_ball_joints(&mut self.joints, &mut self.bodies);
+            if has_balls {
+                self.balls.moved(pool, &self.joints, &mut self.bodies, true);
+                // Chains need more turns than contacts until they agree with the floor.
+                self.balls.solve(pool, &mut self.bodies, 2);
+                self.solve_all_contacts(pool, rp, true);
+                self.balls.solve(pool, &mut self.bodies, 2);
+                self.solve_all_contacts(pool, rp, false);
+                self.balls.damp(pool, &mut self.bodies, (8.0 * h).min(0.06));
+                self.balls.solve(pool, &mut self.bodies, 1);
                 self.solve_all_contacts(pool, rp, rev);
             } else {
                 self.solve_all_contacts(pool, rp, !rev);
             }
         }
+        self.balls.break_some(&mut self.joints, &mut self.bodies, dt, &mut self.broken_joints);
         for &bi in &self.active_bodies {
             let i = bi as usize;
             self.bodies.fx[i] = 0.0; self.bodies.fy[i] = 0.0; self.bodies.fz[i] = 0.0;

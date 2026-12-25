@@ -83,6 +83,7 @@ pub struct World {
     pub(crate) joints: Vec<JointSlot>,
     joint_free: Vec<u32>,
     pub(crate) broken_joints: Vec<u32>,
+    pub(crate) balls: crate::joint_ball::BallJoints,
     pub events: Vec<ContactEvent>,
 
     // Reusable per-step scratch buffers so settled steps perform zero heap allocations.
@@ -140,6 +141,7 @@ impl World {
             joints: Vec::new(),
             joint_free: Vec::new(),
             broken_joints: Vec::new(),
+            balls: Default::default(),
             events: Vec::new(),
             active_bodies: Vec::new(),
             active_flags: Vec::new(),

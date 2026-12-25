@@ -84,6 +84,8 @@ mod tests_extras;
 #[cfg(test)]
 mod tests_pieces;
 #[cfg(test)]
+mod tests_ragdolls;
+#[cfg(test)]
 mod tests_more;
 #[cfg(test)]
 mod tests_shapes;

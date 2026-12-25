@@ -1,238 +1,390 @@
-//! Ball joint 3x3 block solver, cone/twist limits, and post-contact angular damping.
+//! Ball joints, as in ragdolls and chains. What depends only on places is worked out once per sub-step, and
+//! bodies that no joint links are solved on different cores, with the same result as one after another.
 
 use crate::body::BodyStore;
 use crate::joint::{JointKind, JointSlot};
-use crate::joint_solve::{
-    apply_lin_impulse, eff_ang_mass, rel_vel_at, solve_ang_1dof_clamped, MAX_BALL_ANG_BIAS,
-};
+use crate::world_step::SyncMutPtr;
+use aero_jobs::Pool;
 use aero_math::{Quat, Vec3};
 
-/// Zero-bias relaxation pass for Ball joints so joint+contact velocities converge cleanly.
-pub(crate) fn relax_ball_joints(joints: &mut [JointSlot], bodies: &mut BodyStore) {
-    for j in joints.iter_mut() {
-        if !j.alive || j.broken {
-            continue;
+/// About so many joints are solved in 20 microseconds.
+const PIECE: usize = 160;
+/// How far a joint may be beyond its limit or apart, in radians and metres, before it is moved back.
+const SLACK_TURN: f32 = 0.05;
+const SLACK: f32 = 0.003;
+
+/// A limit that is reached now: no turning on around `axis`.
+#[derive(Clone, Copy, Default)]
+struct Limit {
+    axis: Vec3,
+    /// What a push around `axis` does to the spin of each body.
+    spin_a: Vec3,
+    spin_b: Vec3,
+    mass: f32,
+    /// The sign of the pushes that are allowed, 0 without a limit.
+    way: f32,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Lane {
+    joint: u32,
+    a: u32,
+    b: u32,
+    /// 0 for bodies that can't be moved.
+    ma: f32,
+    mb: f32,
+    ra: Vec3,
+    rb: Vec3,
+    /// The spin that a push along each axis at the joint gives.
+    spin_a: [Vec3; 3],
+    spin_b: [Vec3; 3],
+    /// Symmetric: xx xy xz yy yz zz.
+    push: [f32; 6],
+    limits: [Limit; 2],
+    /// All pushes and twists of this step together.
+    lin: Vec3,
+    ang: Vec3,
+}
+
+/// The columns of the store that joints change, for several threads.
+struct View<'a> {
+    bodies: &'a BodyStore,
+    v: [SyncMutPtr<f32>; 6],
+    p: [SyncMutPtr<f32>; 13],
+}
+
+impl<'a> View<'a> {
+    fn new(b: &'a mut BodyStore) -> Self {
+        let v = [&mut b.vx, &mut b.vy, &mut b.vz, &mut b.wx, &mut b.wy, &mut b.wz].map(|c| SyncMutPtr(c.as_mut_ptr()));
+        let p = [
+            &mut b.px, &mut b.py, &mut b.pz, &mut b.dpx, &mut b.dpy, &mut b.dpz, &mut b.dqx, &mut b.dqy, &mut b.dqz,
+            &mut b.qx, &mut b.qy, &mut b.qz, &mut b.qw,
+        ]
+        .map(|c| SyncMutPtr(c.as_mut_ptr()));
+        // Only the columns that aren't above are read through this.
+        View { bodies: b, v, p }
+    }
+
+    // SAFETY of all these: indices were checked in `gather`, and a body that can be moved belongs to one thread.
+    fn get(&self, from: &[SyncMutPtr<f32>], k: usize, i: u32) -> Vec3 {
+        unsafe { Vec3::new(*from[k].get().add(i as usize), *from[k + 1].get().add(i as usize), *from[k + 2].get().add(i as usize)) }
+    }
+
+    fn add(&self, to: &[SyncMutPtr<f32>], k: usize, i: u32, by: Vec3) {
+        for (n, by) in [by.x, by.y, by.z].into_iter().enumerate() {
+            unsafe { *to[k + n].get().add(i as usize) += by };
         }
-        let JointKind::Ball { cone_limit, twist_limit } = j.kind else { continue };
-        let (a, b) = (j.a.index as usize, j.b.index as usize);
-        if !bodies.is_valid(j.a) || !bodies.is_valid(j.b) { continue; }
-        if bodies.is_asleep(a) && bodies.is_asleep(b) { continue; }
-        if bodies.inv_mass[a] <= 0.0 && bodies.inv_mass[b] <= 0.0 { continue; }
-        let ra = bodies.rot(a) * j.anchor_a;
-        let rb = bodies.rot(b) * j.anchor_b;
-        let qa = (bodies.rot(a) * j.frame_a).normalize();
-        let qb = (bodies.rot(b) * j.frame_b).normalize();
-        // Zero positional bias: cancel only relative velocity fighting the anchor or limit.
-        solve_ball_3x3(bodies, a, b, ra, rb, Vec3::ZERO, 0.0, 0.0, j);
-        solve_cone_twist(bodies, a, b, qa, qb, cone_limit, twist_limit, 0.0, j);
+    }
+
+    fn vel(&self, i: u32) -> Vec3 { self.get(&self.v, 0, i) }
+    fn spin(&self, i: u32) -> Vec3 { self.get(&self.v, 3, i) }
+    fn pos(&self, i: u32) -> Vec3 { self.get(&self.p, 0, i) }
+
+    fn rot(&self, i: u32) -> Quat {
+        let at = |k: usize| unsafe { *self.p[k].get().add(i as usize) };
+        Quat { x: at(9), y: at(10), z: at(11), w: at(12) }
+    }
+
+    fn turn(&self, i: u32, by: Vec3) {
+        let q = self.rot(i).integrate(by, 1.0);
+        for (k, new) in [(9, q.x), (10, q.y), (11, q.z), (12, q.w)] {
+            unsafe { *self.p[k].get().add(i as usize) = new };
+        }
+        self.add(&self.p, 6, i, by);
+    }
+
+    /// The spin from a twist. Nothing for what can't be moved.
+    fn give(&self, i: u32, m: f32, twist: Vec3) -> Vec3 {
+        if m > 0.0 { self.bodies.apply_world_inv_inertia(i as usize, twist) } else { Vec3::ZERO }
     }
 }
 
-/// Pure positional projection for Ball joints (fixes anchor & limit drift without velocity bias).
-pub(crate) fn project_ball_positions(joints: &[JointSlot], bodies: &mut BodyStore) {
-    for j in joints {
-        if !j.alive || j.broken { continue; }
-        let JointKind::Ball { cone_limit, twist_limit } = j.kind else { continue };
-        let (a, b) = (j.a.index as usize, j.b.index as usize);
-        if !bodies.is_valid(j.a) || !bodies.is_valid(j.b) { continue; }
-        if bodies.is_asleep(a) && bodies.is_asleep(b) { continue; }
-        let (ma, mb) = (bodies.inv_mass[a], bodies.inv_mass[b]);
-        if ma <= 0.0 && mb <= 0.0 { continue; }
-        let ra = bodies.rot(a) * j.anchor_a;
-        let rb = bodies.rot(b) * j.anchor_b;
-        let err = (bodies.pos(b) + rb) - (bodies.pos(a) + ra);
-        let el = err.length();
-        if el > 0.003 {
-            // Soft fraction keeps joints tight while avoiding fighting resting floor contacts.
-            let c = err * ((el - 0.003) * 0.2 / el);
-            let inv_sum = ma + mb;
-            let pa = c * (ma / inv_sum);
-            let pb = c * (mb / inv_sum);
-            if ma > 0.0 {
-                bodies.px[a] += pa.x; bodies.py[a] += pa.y; bodies.pz[a] += pa.z;
-                bodies.dpx[a] += pa.x; bodies.dpy[a] += pa.y; bodies.dpz[a] += pa.z;
+/// All ball joints that work in this step.
+#[derive(Default)]
+pub(crate) struct BallJoints {
+    lanes: Vec<Lane>,
+    /// Ends of the pieces for the threads. No body that can be moved is in two of them.
+    ends: Vec<u32>,
+    parent: Vec<u32>,
+    /// For each root the number of its group.
+    group: Vec<u32>,
+    starts: Vec<u32>,
+    unsorted: Vec<Lane>,
+}
+
+impl BallJoints {
+    pub fn is_empty(&self) -> bool {
+        self.lanes.is_empty()
+    }
+
+    fn root(&mut self, mut i: u32) -> u32 {
+        while self.parent[i as usize] != i {
+            self.parent[i as usize] = self.parent[self.parent[i as usize] as usize];
+            i = self.parent[i as usize];
+        }
+        i
+    }
+
+    /// Finds the joints that matter and puts those that share bodies next to each other, in the order of their numbers.
+    pub fn gather(&mut self, joints: &[JointSlot], bodies: &BodyStore) {
+        self.lanes.clear();
+        self.ends.clear();
+        self.unsorted.clear();
+        self.parent.resize(bodies.len(), 0);
+        self.group.resize(bodies.len(), 0);
+        for (i, j) in joints.iter().enumerate() {
+            if !j.alive || j.broken || !matches!(j.kind, JointKind::Ball { .. }) || !bodies.is_valid(j.a) || !bodies.is_valid(j.b) {
+                continue;
             }
-            if mb > 0.0 {
-                bodies.px[b] -= pb.x; bodies.py[b] -= pb.y; bodies.pz[b] -= pb.z;
-                bodies.dpx[b] -= pb.x; bodies.dpy[b] -= pb.y; bodies.dpz[b] -= pb.z;
+            let (a, b) = (j.a.index as usize, j.b.index as usize);
+            let (ma, mb) = (bodies.inv_mass[a], bodies.inv_mass[b]);
+            if a == b || bodies.is_asleep(a) && bodies.is_asleep(b) || ma <= 0.0 && mb <= 0.0 {
+                continue;
+            }
+            self.unsorted.push(Lane { joint: i as u32, a: a as u32, b: b as u32, ma, mb, ..Lane::default() });
+            for i in [a, b] {
+                (self.parent[i], self.group[i]) = (i as u32, u32::MAX);
             }
         }
-        // Soft positional angular projection for cone & twist limits.
-        let qa = (bodies.rot(a) * j.frame_a).normalize();
-        let qb = (bodies.rot(b) * j.frame_b).normalize();
-        let axis_a = qa * Vec3::X;
-        let axis_b = qb * Vec3::X;
-        if cone_limit < aero_math::PI - 1e-4 {
-            let angle = aero_math::acos(axis_a.dot(axis_b).clamp(-1.0, 1.0));
-            let lim = cone_limit.max(0.0) + 0.05;
-            if angle > lim {
-                let n = axis_a.cross(axis_b).normalize_or(axis_a.basis().0);
-                let corr = ((angle - lim) * 0.15).min(0.08);
-                apply_pos_rot(bodies, a, b, n, corr);
+        for i in 0..self.unsorted.len() {
+            let l = self.unsorted[i];
+            // Things that can't be moved link nothing: whoever hangs on them doesn't feel the others.
+            if l.ma > 0.0 && l.mb > 0.0 {
+                let (a, b) = (self.root(l.a), self.root(l.b));
+                self.parent[a.max(b) as usize] = a.min(b);
             }
         }
-        if twist_limit < aero_math::PI - 1e-4 {
-            let tw = twist_angle(qa, qb, axis_a);
-            let lim = twist_limit.max(0.0) + 0.05;
-            if tw > lim {
-                apply_pos_rot(bodies, a, b, axis_a, ((tw - lim) * 0.15).min(0.08));
-            } else if tw < -lim {
-                apply_pos_rot(bodies, a, b, axis_a, ((tw + lim) * 0.15).max(-0.08));
+        self.starts.clear();
+        for i in 0..self.unsorted.len() {
+            let l = self.unsorted[i];
+            let root = self.root(if l.ma > 0.0 { l.a } else { l.b }) as usize;
+            if self.group[root] == u32::MAX {
+                self.group[root] = self.starts.len() as u32;
+                self.starts.push(0);
+            }
+            self.starts[self.group[root] as usize] += 1;
+        }
+        let mut at = 0u32;
+        for start in &mut self.starts {
+            (*start, at) = (at, at + *start);
+            if at as usize >= self.ends.last().map_or(0, |e| *e as usize) + PIECE {
+                self.ends.push(at);
+            }
+        }
+        if self.ends.last() != Some(&at) && at > 0 {
+            self.ends.push(at);
+        }
+        self.lanes.resize(at as usize, Lane::default());
+        for i in 0..self.unsorted.len() {
+            let l = self.unsorted[i];
+            let root = self.root(if l.ma > 0.0 { l.a } else { l.b }) as usize;
+            let to = &mut self.starts[self.group[root] as usize];
+            self.lanes[*to as usize] = l;
+            *to += 1;
+        }
+    }
+
+    fn each(&mut self, pool: &Pool, work: impl Fn(&mut [Lane]) + Sync) {
+        let (lanes, ends) = (SyncMutPtr(self.lanes.as_mut_ptr()), &self.ends);
+        pool.run(ends.len(), 1, &|range| {
+            for i in range {
+                let (from, to) = (if i == 0 { 0 } else { ends[i - 1] as usize }, ends[i] as usize);
+                // SAFETY: the pieces don't overlap, and each is given to one thread.
+                work(unsafe { std::slice::from_raw_parts_mut(lanes.get().add(from), to - from) });
+            }
+        });
+    }
+
+    /// After something moved: optionally brings together what drifted apart, then works out what the solving needs.
+    pub fn moved(&mut self, pool: &Pool, joints: &[JointSlot], bodies: &mut BodyStore, repair: bool) {
+        let view = View::new(bodies);
+        let view = &view;
+        self.each(pool, |lanes| {
+            if repair {
+                lanes.iter().for_each(|l| l.repair(view, &joints[l.joint as usize]));
+            }
+            lanes.iter_mut().for_each(|l| l.prepare(view, &joints[l.joint as usize]));
+        });
+    }
+
+    /// Takes away the speeds that would part the joints or pass their limits, `times` times over.
+    pub fn solve(&mut self, pool: &Pool, bodies: &mut BodyStore, times: usize) {
+        let view = View::new(bodies);
+        let view = &view;
+        self.each(pool, |lanes| {
+            for _ in 0..times {
+                lanes.iter_mut().for_each(|l| l.solve(view));
+            }
+        });
+    }
+
+    /// Slows the turning of the joints down by a part of it.
+    pub fn damp(&mut self, pool: &Pool, bodies: &mut BodyStore, part: f32) {
+        let view = View::new(bodies);
+        let view = &view;
+        self.each(pool, |lanes| lanes.iter_mut().for_each(|l| l.damp(view, part)));
+    }
+
+    /// Breaks what was pulled too hard in this step of `dt` seconds.
+    pub fn break_some(&self, joints: &mut [JointSlot], bodies: &mut BodyStore, dt: f32, broken: &mut Vec<u32>) {
+        let before = broken.len();
+        for l in &self.lanes {
+            let j = &mut joints[l.joint as usize];
+            let is_over = |limit: f32, had: Vec3| limit > 0.0 && had.length() > limit * dt;
+            if is_over(j.break_force, l.lin) || is_over(j.break_torque, l.ang) {
+                j.broken = true;
+                broken.push(l.joint);
+                bodies.wake(l.a as usize);
+                bodies.wake(l.b as usize);
+            }
+        }
+        broken[before..].sort_unstable();
+    }
+}
+
+impl Lane {
+    fn prepare(&mut self, view: &View, j: &JointSlot) {
+        let JointKind::Ball { cone_limit, twist_limit } = j.kind else { return };
+        let (rot_a, rot_b) = (view.rot(self.a), view.rot(self.b));
+        (self.ra, self.rb) = (rot_a * j.anchor_a, rot_b * j.anchor_b);
+        let axes = [Vec3::X, Vec3::Y, Vec3::Z];
+        self.spin_a = axes.map(|x| view.give(self.a, self.ma, self.ra.cross(x)));
+        self.spin_b = axes.map(|x| view.give(self.b, self.mb, self.rb.cross(x)));
+        // How much speed a push along each axis makes at the joint. A little more lets it give way to the ground.
+        let sum = self.ma + self.mb;
+        let k = [0, 1, 2].map(|c| axes[c] * (sum * 1.008 + 1e-6) + self.spin_a[c].cross(self.ra) + self.spin_b[c].cross(self.rb));
+        let (xx, xy, xz, yy, yz, zz) = (k[0].x, k[1].x, k[2].x, k[1].y, k[2].y, k[2].z);
+        let (c0, c1, c2) = (yy * zz - yz * yz, yz * xz - xy * zz, xy * yz - yy * xz);
+        let det = xx * c0 + xy * c1 + xz * c2;
+        let inv = if det.abs() < 1e-12 { 0.0 } else { 1.0 / det };
+        self.push = [c0, c1, c2, xx * zz - xz * xz, xy * xz - xx * yz, xx * yy - xy * xy].map(|c| c * inv);
+
+        self.limits = [Limit::default(); 2];
+        let qa = (rot_a * j.frame_a).normalize();
+        let qb = (rot_b * j.frame_b).normalize();
+        for (limit, over) in self.limits.iter_mut().zip(over_limits(qa, qb, cone_limit, twist_limit)) {
+            let Some((axis, by)) = over else { continue };
+            let (spin_a, spin_b) = (view.give(self.a, self.ma, axis), view.give(self.b, self.mb, axis));
+            let k = (spin_a + spin_b).dot(axis);
+            let mass = if k > 1e-10 { 1.0 / k } else { 0.0 };
+            *limit = Limit { axis, spin_a, spin_b, mass, way: if by > 0.0 { -1.0 } else { 1.0 } };
+        }
+    }
+
+    fn solve(&mut self, view: &View) {
+        let (mut va, mut wa) = (view.vel(self.a), view.spin(self.a));
+        let (mut vb, mut wb) = (view.vel(self.b), view.spin(self.b));
+        let v = (va + wa.cross(self.ra)) - (vb + wb.cross(self.rb));
+        let p = &self.push;
+        let push = Vec3::new(
+            p[0] * v.x + p[1] * v.y + p[2] * v.z,
+            p[1] * v.x + p[3] * v.y + p[4] * v.z,
+            p[2] * v.x + p[4] * v.y + p[5] * v.z,
+        );
+        va -= push * self.ma;
+        vb += push * self.mb;
+        wa -= self.spin_a[0] * push.x + self.spin_a[1] * push.y + self.spin_a[2] * push.z;
+        wb += self.spin_b[0] * push.x + self.spin_b[1] * push.y + self.spin_b[2] * push.z;
+        self.lin += push;
+        for l in self.limits.iter().filter(|l| l.way != 0.0) {
+            let twist = -(wb - wa).dot(l.axis) * l.mass;
+            if twist * l.way > 0.0 {
+                wa -= l.spin_a * twist;
+                wb += l.spin_b * twist;
+                self.ang += l.axis * twist;
+            }
+        }
+        self.store(view, va, wa, vb, wb);
+    }
+
+    fn damp(&mut self, view: &View, part: f32) {
+        let (wa, wb) = (view.spin(self.a), view.spin(self.b));
+        let speed = (wb - wa).length();
+        if speed <= 1e-5 {
+            return;
+        }
+        let axis = (wb - wa) / speed;
+        let (spin_a, spin_b) = (view.give(self.a, self.ma, axis), view.give(self.b, self.mb, axis));
+        let k = (spin_a + spin_b).dot(axis);
+        if k > 1e-10 {
+            let twist = speed * part / k;
+            self.ang -= axis * twist;
+            self.store(view, view.vel(self.a), wa + spin_a * twist, view.vel(self.b), wb - spin_b * twist);
+        }
+    }
+
+    fn store(&self, view: &View, va: Vec3, wa: Vec3, vb: Vec3, wb: Vec3) {
+        for (i, m, v, w) in [(self.a, self.ma, va, wa), (self.b, self.mb, vb, wb)] {
+            // What can't be moved may belong to several threads.
+            if m > 0.0 {
+                for (k, new) in [v.x, v.y, v.z, w.x, w.y, w.z].into_iter().enumerate() {
+                    unsafe { *view.v[k].get().add(i as usize) = new };
+                }
+            }
+        }
+    }
+
+    /// Moves both a little towards where they belong. It doesn't change speeds, so it brings no energy in.
+    fn repair(&self, view: &View, j: &JointSlot) {
+        let JointKind::Ball { cone_limit, twist_limit } = j.kind else { return };
+        let (rot_a, rot_b) = (view.rot(self.a), view.rot(self.b));
+        let apart = (view.pos(self.b) + rot_b * j.anchor_b) - (view.pos(self.a) + rot_a * j.anchor_a);
+        let far = apart.length();
+        if far > SLACK {
+            // Softly, or it fights with the ground that they rest on.
+            let by = apart * ((far - SLACK) * 0.2 / (far * (self.ma + self.mb)));
+            for (i, by, m) in [(self.a, by, self.ma), (self.b, -by, self.mb)] {
+                if m > 0.0 {
+                    view.add(&view.p, 0, i, by * m);
+                    view.add(&view.p, 3, i, by * m);
+                }
+            }
+        }
+        let qa = (rot_a * j.frame_a).normalize();
+        let qb = (rot_b * j.frame_b).normalize();
+        for (axis, by) in over_limits(qa, qb, cone_limit, twist_limit).into_iter().flatten() {
+            let ka = view.give(self.a, self.ma, axis).dot(axis);
+            let kb = view.give(self.b, self.mb, axis).dot(axis);
+            if ka + kb < 1e-10 {
+                continue;
+            }
+            let by = (by * 0.15).clamp(-0.08, 0.08) / (ka + kb);
+            for (i, by, k) in [(self.a, by, ka), (self.b, -by, kb)] {
+                if k > 0.0 {
+                    view.turn(i, axis * (by * k));
+                }
             }
         }
     }
 }
 
-fn apply_pos_rot(b: &mut BodyStore, ia: usize, ib: usize, axis: Vec3, corr: f32) {
-    let ka = if b.inv_mass[ia] > 0.0 { b.apply_world_inv_inertia(ia, axis).dot(axis) } else { 0.0 };
-    let kb = if b.inv_mass[ib] > 0.0 { b.apply_world_inv_inertia(ib, axis).dot(axis) } else { 0.0 };
-    let sum = ka + kb;
-    if sum < 1e-10 { return; }
-    let da = corr * (ka / sum);
-    let db = corr * (kb / sum);
-    if ka > 0.0 {
-        let q = b.rot(ia).integrate(axis * da, 1.0);
-        b.qx[ia] = q.x; b.qy[ia] = q.y; b.qz[ia] = q.z; b.qw[ia] = q.w;
-        b.dqx[ia] += axis.x * da; b.dqy[ia] += axis.y * da; b.dqz[ia] += axis.z * da;
+/// How far the second body is beyond the cone and the twist that it is allowed, and around which axes.
+fn over_limits(qa: Quat, qb: Quat, cone: f32, twist: f32) -> [Option<(Vec3, f32)>; 2] {
+    const NONE: f32 = aero_math::PI - 1e-4;
+    let mut out = [None, None];
+    let axis = qa * Vec3::X;
+    if cone < NONE {
+        let other = qb * Vec3::X;
+        let most = cone.max(0.0) + SLACK_TURN;
+        let angle = aero_math::acos(axis.dot(other).clamp(-1.0, 1.0));
+        if angle > most {
+            out[0] = Some((axis.cross(other).normalize_or(axis.basis().0), angle - most));
+        }
     }
-    if kb > 0.0 {
-        let q = b.rot(ib).integrate(axis * -db, 1.0);
-        b.qx[ib] = q.x; b.qy[ib] = q.y; b.qz[ib] = q.z; b.qw[ib] = q.w;
-        b.dqx[ib] -= axis.x * db; b.dqy[ib] -= axis.y * db; b.dqz[ib] -= axis.z * db;
+    if twist < NONE {
+        let most = twist.max(0.0) + SLACK_TURN;
+        let angle = twist_angle(qa, qb, axis);
+        if angle.abs() > most {
+            out[1] = Some((axis, if angle > 0.0 { angle - most } else { angle + most }));
+        }
     }
+    out
 }
 
-/// Post-contact relative angular velocity damping for Ball joints so ragdolls settle cleanly.
-pub(crate) fn damp_ball_joints(joints: &[JointSlot], bodies: &mut BodyStore, factor: f32) {
-    for j in joints {
-        if !j.alive || j.broken || !matches!(j.kind, JointKind::Ball { .. }) {
-            continue;
-        }
-        let (a, b) = (j.a.index as usize, j.b.index as usize);
-        if !bodies.is_valid(j.a) || !bodies.is_valid(j.b) { continue; }
-        if bodies.is_asleep(a) && bodies.is_asleep(b) { continue; }
-        if bodies.inv_mass[a] <= 0.0 && bodies.inv_mass[b] <= 0.0 { continue; }
-        let w_rel = bodies.ang_vel(b) - bodies.ang_vel(a);
-        let wl = w_rel.length();
-        if wl <= 1e-5 { continue; }
-        let ax = w_rel / wl;
-        let m_ang = eff_ang_mass(bodies, a, b, ax);
-        let imp = ax * (-wl * factor * m_ang);
-        if bodies.inv_mass[a] > 0.0 {
-            let dw = bodies.apply_world_inv_inertia(a, imp);
-            bodies.wx[a] -= dw.x; bodies.wy[a] -= dw.y; bodies.wz[a] -= dw.z;
-        }
-        if bodies.inv_mass[b] > 0.0 {
-            let dw = bodies.apply_world_inv_inertia(b, imp);
-            bodies.wx[b] += dw.x; bodies.wy[b] += dw.y; bodies.wz[b] += dw.z;
-        }
-    }
-}
-
-/// Solves all live, unbroken joints once per iteration in canonical index order.
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn solve_ball_3x3(
-    b: &mut BodyStore, ia: usize, ib: usize, ra: Vec3, rb: Vec3,
-    err: Vec3, bias_scale: f32, max_bias: f32, j: &mut JointSlot,
-) {
-    // Sub-millimeter deadband stops resting contact slop from feeding perpetual spin into limbs.
-    let err_len = err.length();
-    let eff_err = if bias_scale > 0.0 && err_len > 0.002 {
-        err * ((err_len - 0.002) / err_len)
-    } else {
-        Vec3::ZERO
-    };
-    let bias = Vec3::new(
-        (eff_err.x * bias_scale).clamp(-max_bias, max_bias),
-        (eff_err.y * bias_scale).clamp(-max_bias, max_bias),
-        (eff_err.z * bias_scale).clamp(-max_bias, max_bias),
-    );
-    let rhs = -(rel_vel_at(b, ia, ib, ra, rb) + bias);
-    // Build symmetric 3x3 effective inverse mass matrix K = (ma+mb)I + [ra]^T Ia^-1 [ra] + ...
-    let cols = [Vec3::X, Vec3::Y, Vec3::Z];
-    let inv_m_sum = b.inv_mass[ia] + b.inv_mass[ib];
-    let mut k = [[0.0f32; 3]; 3];
-    for c in 0..3 {
-        let f = cols[c];
-        let v_a = b.apply_world_inv_inertia(ia, ra.cross(f)).cross(ra);
-        let v_b = b.apply_world_inv_inertia(ib, rb.cross(f)).cross(rb);
-        // Since `(I^-1 (r x f)) x r = -r x (I^-1 (r x f))`, wait: dv = w x r = (I^-1 (r x f)) x r.
-        // Force on B adds `+f`, torque `rb x f`, dv_b = f*mb + (Ib^-1(rb x f)) x rb.
-        let dv = f * inv_m_sum + v_a + v_b;
-        k[0][c] = dv.x; k[1][c] = dv.y; k[2][c] = dv.z;
-    }
-    // Mild diagonal regularization absorbs joint-vs-ground fighting without energy spikes.
-    let reg = inv_m_sum * 0.008 + 1e-6;
-    k[0][0] += reg; k[1][1] += reg; k[2][2] += reg;
-    let c00 = k[1][1] * k[2][2] - k[1][2] * k[2][1];
-    let c01 = k[1][2] * k[2][0] - k[1][0] * k[2][2];
-    let c02 = k[1][0] * k[2][1] - k[1][1] * k[2][0];
-    let det = k[0][0] * c00 + k[0][1] * c01 + k[0][2] * c02;
-    if det.abs() < 1e-12 {
-        return;
-    }
-    let inv_det = 1.0 / det;
-    let c11 = k[0][0] * k[2][2] - k[0][2] * k[2][0];
-    let c12 = k[0][2] * k[1][0] - k[0][0] * k[1][2];
-    let c22 = k[0][0] * k[1][1] - k[0][1] * k[1][0];
-    let imp = Vec3::new(
-        (c00 * rhs.x + c01 * rhs.y + c02 * rhs.z) * inv_det,
-        (c01 * rhs.x + c11 * rhs.y + c12 * rhs.z) * inv_det,
-        (c02 * rhs.x + c12 * rhs.y + c22 * rhs.z) * inv_det,
-    );
-    apply_lin_impulse(b, ia, ib, ra, rb, imp, j);
-}
-
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn solve_cone_twist(
-    b: &mut BodyStore, ia: usize, ib: usize, qa: Quat, qb: Quat,
-    cone_limit: f32, twist_limit: f32, bias_scale: f32, j: &mut JointSlot,
-) {
-    let axis_a = qa * Vec3::X;
-    let axis_b = qb * Vec3::X;
-    if cone_limit < aero_math::PI - 1e-4 {
-        let d = axis_a.dot(axis_b).clamp(-1.0, 1.0);
-        let angle = aero_math::acos(d);
-        let limit = cone_limit.max(0.0) + 0.05;
-        if angle > limit {
-            let n = axis_a.cross(axis_b).normalize_or(axis_a.basis().0);
-            let bias = ((angle - limit) * bias_scale).min(MAX_BALL_ANG_BIAS);
-            solve_ang_1dof_clamped(b, ia, ib, n, bias, false, j);
-        }
-    }
-    if twist_limit < aero_math::PI - 1e-4 {
-        let tw = twist_angle(qa, qb, axis_a);
-        let lim = twist_limit.max(0.0) + 0.05;
-        if tw > lim {
-            let bias = ((tw - lim) * bias_scale).min(MAX_BALL_ANG_BIAS);
-            solve_ang_1dof_clamped(b, ia, ib, axis_a, bias, false, j);
-        } else if tw < -lim {
-            let bias = ((tw + lim) * bias_scale).max(-MAX_BALL_ANG_BIAS);
-            solve_ang_1dof_clamped(b, ia, ib, axis_a, bias, true, j);
-        }
-    }
-}
-
-pub(crate) fn twist_angle(qa: Quat, qb: Quat, axis_a: Vec3) -> f32 {
-    let mut q_rel = (qb * qa.conjugate()).normalize();
-    if q_rel.w < 0.0 {
-        q_rel = Quat::new(-q_rel.x, -q_rel.y, -q_rel.z, -q_rel.w);
-    }
-    let proj = axis_a * q_rel.vector().dot(axis_a);
-    let len2 = proj.length_squared() + q_rel.w * q_rel.w;
-    if len2 < 1e-8 {
-        return 0.0;
-    }
-    let twist = Quat::new(proj.x, proj.y, proj.z, q_rel.w).normalize();
-    let s = twist.vector().dot(axis_a);
-    let angle = 2.0 * aero_math::atan2(s, twist.w);
-    if angle > aero_math::PI {
-        angle - aero_math::TAU
-    } else if angle < -aero_math::PI {
-        angle + aero_math::TAU
-    } else {
-        angle
-    }
+/// How far `qb` is turned from `qa` around an axis.
+pub(crate) fn twist_angle(qa: Quat, qb: Quat, axis: Vec3) -> f32 {
+    let q = qb * qa.conjugate();
+    let (s, w) = if q.w < 0.0 { (-q.vector().dot(axis), -q.w) } else { (q.vector().dot(axis), q.w) };
+    // Half turned over there is no twist to speak of.
+    if s * s + w * w < 1e-8 { 0.0 } else { 2.0 * aero_math::atan2(s, w) }
 }

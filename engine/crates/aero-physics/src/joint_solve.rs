@@ -1,24 +1,25 @@
-//! Sequential-impulse joint solver with soft-clamped Ball limits and viscous damping.
+//! Sequential-impulse solver for all joints but the ball, which has `joint_ball.rs`.
 
 use crate::body::BodyStore;
 use crate::joint::{JointKind, JointSlot};
 use crate::types::clean_f32;
-use crate::joint_ball::{solve_ball_3x3, solve_cone_twist, twist_angle};
+use crate::joint_ball::twist_angle;
 use aero_math::{Quat, Vec3};
 
 const MAX_BALL_LIN_BIAS: f32 = 1.2;
-pub(crate) const MAX_BALL_ANG_BIAS: f32 = 0.6;
+const MAX_BALL_ANG_BIAS: f32 = 0.6;
 
 pub(crate) fn solve_joints(
     joints: &mut [JointSlot],
     bodies: &mut BodyStore,
     h: f32,
     broken_out: &mut Vec<u32>,
-    check_break: bool,
+    // The time of the whole step, after its last part.
+    check_break: Option<f32>,
 ) {
     let inv_h = if h > 1e-8 { 1.0 / h } else { 0.0 };
     for (ji, j) in joints.iter_mut().enumerate() {
-        if !j.alive || j.broken {
+        if !j.alive || j.broken || matches!(j.kind, JointKind::Ball { .. }) {
             continue;
         }
         let a = j.a.index as usize;
@@ -55,21 +56,6 @@ pub(crate) fn solve_joints(
             JointKind::Fixed => {
                 solve_point_3dof(bodies, a, b, r_a, r_b, wb - wa, inv_h * 0.25, f32::MAX, j);
                 solve_orientation_3dof(bodies, a, b, qa, qb, inv_h * 0.25, j);
-            }
-            JointKind::Ball { cone_limit, twist_limit } => {
-                // Zero-bias velocity solve (position drift is projected separately without energy pump).
-                solve_ball_3x3(bodies, a, b, r_a, r_b, Vec3::ZERO, 0.0, 0.0, j);
-                solve_cone_twist(bodies, a, b, qa, qb, cone_limit, twist_limit, 0.0, j);
-                // Mild h-scaled viscous damping kills jitter without freezing gravity collapse.
-                let w_rel = bodies.ang_vel(b) - bodies.ang_vel(a);
-                let wl = w_rel.length();
-                if wl > 1e-4 {
-                    let ax = w_rel / wl;
-                    let m_ang = eff_ang_mass(bodies, a, b, ax);
-                    let damp_k = (12.0 * h).min(0.2);
-                    let d_imp = -wl * damp_k * m_ang;
-                    apply_ang_impulse(bodies, a, b, ax * d_imp, j);
-                }
             }
             JointKind::Hinge {
                 limit_enabled, min_angle, max_angle, motor_enabled, motor_speed,
@@ -209,15 +195,16 @@ pub(crate) fn solve_joints(
                         let ib = bodies.apply_world_inv_inertia(b, ax_b * imp);
                         bodies.wx[b] += ib.x; bodies.wy[b] += ib.y; bodies.wz[b] += ib.z;
                     }
-                    j.accum_ang_impulse += imp.abs();
+                    j.accum_ang_impulse += ax_b * imp;
                 }
             }
-            JointKind::Mouse { .. } => {}
+            // `BallJoints` does those.
+            JointKind::Mouse { .. } | JointKind::Ball { .. } => {}
         }
 
-        if check_break {
-            let force = j.accum_lin_impulse * inv_h;
-            let torque = j.accum_ang_impulse * inv_h;
+        if let Some(dt) = check_break {
+            let force = j.accum_lin_impulse.length() / dt;
+            let torque = j.accum_ang_impulse.length() / dt;
             if (j.break_force > 0.0 && force > j.break_force)
                 || (j.break_torque > 0.0 && torque > j.break_torque)
             {
@@ -262,7 +249,7 @@ fn solve_mouse(
     bodies.vz[a] += imp.z * im;
     let dw = bodies.apply_world_inv_inertia(a, r.cross(imp));
     bodies.wx[a] += dw.x; bodies.wy[a] += dw.y; bodies.wz[a] += dw.z;
-    j.accum_lin_impulse += imp.length();
+    j.accum_lin_impulse += imp;
 }
 
 #[inline]
@@ -272,7 +259,7 @@ fn spring_params(hertz: f32, damping_ratio: f32) -> (f32, f32) {
 }
 
 #[inline]
-pub(crate) fn rel_vel_at(b: &BodyStore, ia: usize, ib: usize, ra: Vec3, rb: Vec3) -> Vec3 {
+fn rel_vel_at(b: &BodyStore, ia: usize, ib: usize, ra: Vec3, rb: Vec3) -> Vec3 {
     (b.vel(ib) + b.ang_vel(ib).cross(rb)) - (b.vel(ia) + b.ang_vel(ia).cross(ra))
 }
 
@@ -287,13 +274,13 @@ fn eff_lin_mass(b: &BodyStore, ia: usize, ib: usize, ra: Vec3, rb: Vec3, axis: V
 }
 
 #[inline]
-pub(crate) fn eff_ang_mass(b: &BodyStore, ia: usize, ib: usize, axis: Vec3) -> f32 {
+fn eff_ang_mass(b: &BodyStore, ia: usize, ib: usize, axis: Vec3) -> f32 {
     let k = b.apply_world_inv_inertia(ia, axis).dot(axis)
         + b.apply_world_inv_inertia(ib, axis).dot(axis);
     if k > 1e-10 { 1.0 / k } else { 0.0 }
 }
 
-pub(crate) fn apply_lin_impulse(
+fn apply_lin_impulse(
     b: &mut BodyStore, ia: usize, ib: usize, ra: Vec3, rb: Vec3, imp: Vec3, j: &mut JointSlot,
 ) {
     let (ma, mb) = (b.inv_mass[ia], b.inv_mass[ib]);
@@ -307,7 +294,7 @@ pub(crate) fn apply_lin_impulse(
         let dw = b.apply_world_inv_inertia(ib, rb.cross(imp));
         b.wx[ib] += dw.x; b.wy[ib] += dw.y; b.wz[ib] += dw.z;
     }
-    j.accum_lin_impulse += imp.length();
+    j.accum_lin_impulse += imp;
 }
 
 fn apply_ang_impulse(b: &mut BodyStore, ia: usize, ib: usize, imp: Vec3, j: &mut JointSlot) {
@@ -319,7 +306,7 @@ fn apply_ang_impulse(b: &mut BodyStore, ia: usize, ib: usize, imp: Vec3, j: &mut
         let dw = b.apply_world_inv_inertia(ib, imp);
         b.wx[ib] += dw.x; b.wy[ib] += dw.y; b.wz[ib] += dw.z;
     }
-    j.accum_ang_impulse += imp.length();
+    j.accum_ang_impulse += imp;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -371,7 +358,7 @@ fn solve_ang_1dof(
     apply_ang_impulse(b, ia, ib, axis * imp, j);
 }
 
-pub(crate) fn solve_ang_1dof_clamped(
+fn solve_ang_1dof_clamped(
     b: &mut BodyStore, ia: usize, ib: usize, axis: Vec3, bias: f32, push_pos: bool, j: &mut JointSlot,
 ) {
     let m = eff_ang_mass(b, ia, ib, axis);

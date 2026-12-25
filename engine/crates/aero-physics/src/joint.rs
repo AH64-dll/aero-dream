@@ -110,8 +110,9 @@ pub(crate) struct JointSlot {
     pub break_force: f32,
     pub break_torque: f32,
     pub broken: bool,
-    pub accum_lin_impulse: f32,
-    pub accum_ang_impulse: f32,
+    /// All pushes of this step together.
+    pub accum_lin_impulse: Vec3,
+    pub accum_ang_impulse: Vec3,
 }
 
 impl JointSlot {
@@ -129,8 +130,8 @@ impl JointSlot {
             break_force: 0.0,
             break_torque: 0.0,
             broken: false,
-            accum_lin_impulse: 0.0,
-            accum_ang_impulse: 0.0,
+            accum_lin_impulse: Vec3::ZERO,
+            accum_ang_impulse: Vec3::ZERO,
         }
     }
 
@@ -148,8 +149,8 @@ impl JointSlot {
             break_force: clean_nonneg(desc.break_force, 0.0),
             break_torque: clean_nonneg(desc.break_torque, 0.0),
             broken: false,
-            accum_lin_impulse: 0.0,
-            accum_ang_impulse: 0.0,
+            accum_lin_impulse: Vec3::ZERO,
+            accum_ang_impulse: Vec3::ZERO,
         }
     }
 
@@ -262,7 +263,7 @@ impl JointSlot {
         };
         Ok(Self {
             alive: true, gen, a, b, anchor_a, anchor_b, frame_a, frame_b, kind,
-            break_force, break_torque, broken, accum_lin_impulse: 0.0, accum_ang_impulse: 0.0,
+            break_force, break_torque, broken, accum_lin_impulse: Vec3::ZERO, accum_ang_impulse: Vec3::ZERO,
         })
     }
 }

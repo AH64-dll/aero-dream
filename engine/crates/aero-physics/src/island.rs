@@ -167,6 +167,9 @@ impl IslandSolver {
             let ay = bodies.dqy[i] * inv_dt;
             let az = bodies.dqz[i] * inv_dt;
             let eff_w2 = ax * ax + ay * ay + az * az;
+            // What counts is the speed that turning gives to the body's mass: a finger may turn faster than a door.
+            let least = bodies.inv_ix[i].min(bodies.inv_iy[i]).min(bodies.inv_iz[i]);
+            let ang2 = ang2.max((lin2 * least / bodies.inv_mass[i].max(1e-12)).min(ang2 * 25.0));
             // Allow sleep when solver speed is small, or net motion is near zero and solver
             // speed is purely minor vertical stack bias (<= 3x threshold).
             let lin_ok = v2 <= lin2 || (eff_v2 <= lin2 && v2 <= lin2 * 9.0);
