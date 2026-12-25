@@ -1,6 +1,6 @@
 # Motion, fourth round: hear it, walk on it
 
-Read `COMMON3.md` first. What is new since your last round: your four crates are committed. They pass under Rattle (55, 7, 40, 10). `engine/.aero/sdk` now exists, so check yourself: `cargo aero rattle aero-audio`. **`System::load` with empty bytes means "start again from nothing"** (used by `restart`). `open`, `keep`, `restart`, `play`, `shot` work: read `cargo aero help` and `crates/aero-game/src/commands.rs`, and use a hidden `aero-run` with a scratch folder to try things in the real game.
+Read `COMMON4.md` first (not `COMMON3.md`). What is new since your last round: your four crates are committed. They pass under Rattle (55, 7, 40, 10). `engine/.aero/sdk` now exists, so check yourself: `cargo aero rattle aero-audio`. **`System::load` with empty bytes means "start again from nothing"** (used by `restart`). `open`, `keep`, `restart`, `play`, `shot` work: read `cargo aero help` and `crates/aero-game/src/commands.rs`, and use a hidden `aero-run` with a scratch folder to try things in the real game.
 
 You own `aero-audio`, `aero-sound`, `aero-shape`, `aero-terrain`, and the new `aero-speaker`.
 

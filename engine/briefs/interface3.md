@@ -1,6 +1,6 @@
 # Interface, third round: materials from nothing, one particle system, a HUD in the game
 
-Read `COMMON3.md` first (`COMMON2.md` too). New since your last round: `aero-render` draws `effects` through your `GpuEmitter` (`crates/aero-render/src/effects.rs`), sprites and labels through `flat.rs`, and `aero_shader::AERO_GLSL` is the shared include. `engine/.aero/sdk` exists: `cargo aero rattle CRATE` checks a crate with Rattle, and all yours pass today. Shaders in `.aero/spirv` are compiled by your own compiler. `cargo aero help` lists the tools; a hidden `aero-run` on a scratch folder shows the real game.
+Read `COMMON4.md` first (not `COMMON3.md`).md` too). New since your last round: `aero-render` draws `effects` through your `GpuEmitter` (`crates/aero-render/src/effects.rs`), sprites and labels through `flat.rs`, and `aero_shader::AERO_GLSL` is the shared include. `engine/.aero/sdk` exists: `cargo aero rattle CRATE` checks a crate with Rattle, and all yours pass today. Shaders in `.aero/spirv` are compiled by your own compiler. `cargo aero help` lists the tools; a hidden `aero-run` on a scratch folder shows the real game.
 
 You own `aero-shader`, `aero-ui`, `aero-fx`, `aero-draw` and the new `aero-paint`.
 
