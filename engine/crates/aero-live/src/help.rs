@@ -41,21 +41,21 @@ pub fn help(engine: &mut dyn Engine, role: Role, args: &[String]) -> Result<Stri
     if let Some(v) = VERBS.iter().find(|v| v.0 == word) {
         return Ok(format!("{} - {}", v.1, v.2));
     }
-    if let Some(c) = commands.iter().find(|c| c.0 == word) {
-        return Ok(c.2.into());
-    }
+    let command = commands.iter().find(|c| c.0 == word).map(|c| c.2);
     if role == Role::Player {
-        return Err(format!("no command '{word}'"));
+        return command.map(String::from).ok_or(format!("no command '{word}'"));
     }
     let name = word.split('.').next().unwrap_or(word);
     let world = engine.world();
     let Ok(table) = world.table(name) else {
         let all = VERBS.iter().map(|v| v.0).chain(world.tables().iter().map(|t| t.schema().name.as_str()));
         let near = closest(word, all).map(|n| format!(", did you mean '{n}'?")).unwrap_or_default();
-        return Err(format!("no command or component '{word}'{near}"));
+        return command.map(String::from).ok_or(format!("no command or component '{word}'{near}"));
     };
     let schema = table.schema();
-    let mut out = vec![format!("{} x{}: {}", schema.name, table.len(), schema.help)];
+    // Some words are both, such as `look`.
+    let mut out: Vec<String> = command.map(|c| format!("command: {c}")).into_iter().collect();
+    out.push(format!("{} x{}: {}", schema.name, table.len(), schema.help));
     for f in &schema.fields {
         let default = f.default.show(&world.texts, &|_| "none".into());
         let range = f.range.map(|(least, most)| format!(" ({least} to {most})")).unwrap_or_default();

@@ -10,6 +10,13 @@ use aero_script::{Component, Controls};
 use aero_world::World;
 use std::time::Instant;
 
+/// What a system answers to a command of its own.
+pub enum Said {
+    Words(String),
+    /// Changes belong into the world: this `add`, `set` or `del` runs instead, so `undo`, `keep` and saves know it.
+    Edit(String),
+}
+
 /// A part of the engine that works on the world in every tick, such as physics.
 pub trait System {
     fn name(&self) -> &'static str;
@@ -26,8 +33,12 @@ pub trait System {
     }
     /// What the player heard in this tick, such as `footstep behind`.
     fn heard(&self, _world: &World, _out: &mut Vec<String>) {}
+    /// The verbs that `command` understands, with a line of help each.
+    fn commands(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
     /// Commands of its own, such as `ground`. `None` for those it doesn't know.
-    fn command(&mut self, _world: &World, _verb: &str, _args: &[String], _pool: &Pool) -> Option<Result<String>> {
+    fn command(&mut self, _world: &World, _verb: &str, _args: &[String], _pool: &Pool) -> Option<Result<Said>> {
         None
     }
 }
@@ -77,6 +88,8 @@ pub struct Shot {
     pub width: u32,
     /// Writes the names of things into the picture.
     pub names: bool,
+    /// Says what is in view instead of writing a file.
+    pub in_words: bool,
 }
 
 pub(crate) struct Playing {

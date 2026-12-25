@@ -20,8 +20,8 @@ impl Engine for Stage {
     fn command(&mut self, _: &str, _: &str, _: &[String]) -> Option<Reply> {
         None
     }
-    fn commands(&self) -> &'static [(&'static str, bool, &'static str)] {
-        &[]
+    fn commands(&self) -> Vec<(&'static str, bool, &'static str)> {
+        Vec::new()
     }
 }
 

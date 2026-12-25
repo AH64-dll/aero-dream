@@ -1,6 +1,6 @@
 //! The ground in a world: solid near what stands on it, seen from afar, changed by commands.
 use crate::*;
-use aero_game::{Around, System};
+use aero_game::{Around, Said, System};
 use aero_jobs::Pool;
 use aero_math::{Vec2, Vec3};
 use aero_script::components::{engine_schemas, Camera, Place};
@@ -27,7 +27,9 @@ fn step(system: &mut TerrainSystem, world: &mut World, pool: &Pool) {
 
 fn say(system: &mut TerrainSystem, world: &World, line: &str) -> Result<String, String> {
     let words: Vec<String> = line.split(' ').map(String::from).collect();
-    system.command(world, &words[0], &words[1..], &Pool::new(2)).unwrap()
+    match system.command(world, &words[0], &words[1..], &Pool::new(2)).unwrap()? {
+        Said::Words(words) | Said::Edit(words) => Ok(words),
+    }
 }
 
 fn stamps(system: &TerrainSystem) -> Vec<(aero_render::GroundKey, u64)> {

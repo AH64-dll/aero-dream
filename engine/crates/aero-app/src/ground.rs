@@ -1,6 +1,6 @@
 //! Ground without end in the running game: what is solid goes to physics, and what is in sight to the picture.
 use crate::Result;
-use aero_game::{Around, System};
+use aero_game::{Around, Said, System};
 use aero_jobs::Pool;
 use aero_render::Library;
 use aero_terrain::{SolidSquare, TerrainSystem};
@@ -57,8 +57,12 @@ impl System for Ground {
         done
     }
 
+    fn commands(&self) -> &'static [(&'static str, &'static str)] {
+        &[("ground", "ground raise X,Z RADIUS METRES, flatten X,Z RADIUS HEIGHT, smooth X,Z RADIUS, paint LOOK X,Z RADIUS, road|river X,Z X,Z.. [WIDTH], at X,Z, undo")]
+    }
+
     /// Changes are seen at once, also while time stands still.
-    fn command(&mut self, world: &World, verb: &str, args: &[String], pool: &Pool) -> Option<Result<String>> {
+    fn command(&mut self, world: &World, verb: &str, args: &[String], pool: &Pool) -> Option<Result<Said>> {
         let done = self.terrain.command(world, verb, args, pool)?;
         self.show();
         Some(done)

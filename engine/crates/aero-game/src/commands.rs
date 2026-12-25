@@ -1,13 +1,14 @@
 //! The live link's commands that need the running game.
 use crate::game::{Pace, Playing, Shot, Swapping, TICKS_PER_SECOND};
-use crate::{Game, Recording, Result};
+use crate::{Game, Recording, Result, Said};
 use aero_host::Trial;
 use aero_live::{ticks, Engine, Pilot, Reply};
 use aero_world::World;
 
-const COMMANDS: [(&str, bool, &str); 12] = [
+const COMMANDS: [(&str, bool, &str); 13] = [
     ("play", true, "play forward+sprint 2s, look left 30, face door 1s, jump, until see guard or hurt - acts as the player, then tells what is seen and heard"),
     ("shot", true, "shot [CAMERA] [WIDTH] [names] - a picture, 512 wide. names: writes on things what they are called"),
+    ("look", true, "look [CAMERA] - what is in view, in words. Cheaper than a picture"),
     ("pace", false, "pace step|slow|real|0.5 - step: time waits for you. real: full speed"),
     ("step", false, "step [2s|10t] - lets time go on, and at once if no window is open"),
     ("save", false, "save NAME"),
@@ -71,8 +72,9 @@ impl Engine for Game {
         Ok(format!("kept {} edits{left}", good.len()))
     }
 
-    fn commands(&self) -> &'static [(&'static str, bool, &'static str)] {
-        &COMMANDS
+    fn commands(&self) -> Vec<(&'static str, bool, &'static str)> {
+        let others = self.systems.iter().flat_map(|s| s.commands()).map(|c| (c.0, false, c.1));
+        COMMANDS.iter().copied().chain(others).collect()
     }
 
     fn command(&mut self, _who: &str, verb: &str, args: &[String]) -> Option<Reply> {
@@ -80,6 +82,7 @@ impl Engine for Game {
         Some(match verb {
             "play" => later(self.start_play(&args.join(" "))),
             "shot" => later(self.start_shot(args)),
+            "look" => later(self.start_look(first)),
             "step" => later(self.start_steps(first)),
             "module" => later(self.start_swap(args)),
             "pace" => Reply::Now(self.set_pace(first)),
@@ -95,7 +98,11 @@ impl Engine for Game {
             }
             _ => {
                 let (world, pool) = (&self.world, &self.pool);
-                Reply::Now(self.systems.iter_mut().find_map(|s| s.command(world, verb, args, pool))?)
+                match self.systems.iter_mut().find_map(|s| s.command(world, verb, args, pool))? {
+                    Ok(Said::Edit(same)) => Reply::Edit(same),
+                    Ok(Said::Words(words)) => Reply::Now(Ok(words)),
+                    Err(why) => Reply::Now(Err(why)),
+                }
             }
         })
     }
@@ -150,8 +157,18 @@ impl Game {
         Ok(reply)
     }
 
+    fn start_look(&mut self, from: Option<&str>) -> Result<u64> {
+        let from = from.unwrap_or("");
+        if !from.is_empty() {
+            self.world.find(from)?;
+        }
+        let reply = self.promise();
+        self.shots.push(Shot { reply, from: from.into(), width: 256, names: false, in_words: true });
+        Ok(reply)
+    }
+
     fn start_shot(&mut self, args: &[String]) -> Result<u64> {
-        let mut shot = Shot { reply: 0, from: String::new(), width: 512, names: false };
+        let mut shot = Shot { reply: 0, from: String::new(), width: 512, names: false, in_words: false };
         for word in args {
             match word.parse::<u32>() {
                 Ok(width) if (64..=3840).contains(&width) => shot.width = width,

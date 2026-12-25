@@ -3,7 +3,7 @@
 use crate::edits::{apply_edit_to_tile, bounds, decode_edits, encode_edits, parse_ground_command, with_heights, GroundCmd, TerrainEdit};
 use crate::heightfield::{TerrainKind, TerrainTile};
 use crate::splat::{looks, material_name};
-use aero_game::{Around, System};
+use aero_game::{Around, Said, System};
 use aero_jobs::Pool;
 use aero_math::{Vec2, Vec3};
 use aero_render::{GroundKey, GroundMesh, GroundSquare};
@@ -396,7 +396,7 @@ impl System for TerrainSystem {
         Ok(())
     }
 
-    fn command(&mut self, world: &World, verb: &str, args: &[String], pool: &Pool) -> Option<Result<String, String>> {
+    fn command(&mut self, world: &World, verb: &str, args: &[String], pool: &Pool) -> Option<Result<Said, String>> {
         if verb != "ground" {
             return None;
         }
@@ -412,6 +412,6 @@ impl System for TerrainSystem {
             GroundCmd::Undo => Err("nothing to undo".into()),
             GroundCmd::At(at) => self.query_at(at, pool).map(|(h, slope, look)| format!("height {h:.2}, slope {slope:.2}, {look}")),
             GroundCmd::Edit(_) => Err("there is no terrain. Give an entity the component 'terrain'".into()),
-        }))
+        }).map(Said::Words))
     }
 }

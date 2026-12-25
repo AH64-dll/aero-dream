@@ -28,8 +28,8 @@ impl Engine for Fake {
             _ => None,
         }
     }
-    fn commands(&self) -> &'static [(&'static str, bool, &'static str)] {
-        &[("step", false, "step 10 - play some ticks"), ("play", true, "play forward 2s")]
+    fn commands(&self) -> Vec<(&'static str, bool, &'static str)> {
+        vec![("step", false, "step 10 - play some ticks"), ("play", true, "play forward 2s")]
     }
 }
 
