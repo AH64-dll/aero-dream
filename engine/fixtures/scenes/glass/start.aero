@@ -1,0 +1,12 @@
+# Glass: a ball, a box, a pane, a coloured and a frosted one, in front of a wall of boxes.
+add sun sky hour=15 clouds=0.2 look
+add floor place position=0,-0.5,0 scale=60,1,60 model shape=box material color=0.5,0.48,0.44 roughness=0.8 body kind=0
+add back place position=0,2,-5 scale=12,4,0.3 model shape=box material color=0.7,0.68,0.62 roughness=0.9 body kind=0
+add red place position=-3,0.6,-3 scale=1.2,1.2,1.2 model shape=box material color=0.8,0.12,0.08 body kind=0
+add green place position=0,0.6,-3 scale=1.2,1.2,1.2 model shape=box material color=0.15,0.6,0.2 body kind=0
+add blue place position=3,0.6,-3 scale=1.2,1.2,1.2 model shape=box material color=0.1,0.25,0.8 body kind=0
+add ball place position=-2.2,0.8,0 scale=1.6,1.6,1.6 model shape=sphere material color=1,1,1 clear=1 roughness=0.02
+add cube place position=0,0.6,0 rotation=30,0 scale=1.1,1.1,1.1 model shape=box material color=0.75,0.95,0.85 clear=1 roughness=0.02
+add pane place position=2,1.1,0 rotation=-15,0 scale=1.6,2.2,0.04 model shape=box material color=0.95,0.6,0.25 clear=1 roughness=0.02
+add frost place position=3.9,1.1,0 rotation=-15,0 scale=1.6,2.2,0.04 model shape=box material color=0.95,0.97,1 clear=1 roughness=0.35
+add player place position=0.4,1.7,5.5 rotation=0,-8 camera controls

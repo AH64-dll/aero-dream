@@ -33,17 +33,17 @@ bool is_hidden(Frame f, uvec2 column, float z) {
     return f.near / z < farthest;
 }
 
-bool sun_reaches(Frame f, vec3 at) {
+float sun_reaches(Frame f, vec3 at) {
 #ifdef RAYS
-    return !is_blocked(f, at, f.sun, 1000.0);
+    return gets_through(f, at, f.sun, 1000.0);
 #else
     for (uint i = 0u; i < 4u; i++) {
         vec4 clip = f.views.at[i + 1u].matrix * vec4(at, 1);
         vec3 p = vec3(clip.xy * 0.5 + 0.5, clip.z);
         if (any(lessThan(p, vec3(0.01, 0.01, 0))) || any(greaterThan(p, vec3(0.99, 0.99, 1)))) continue;
-        return look_level(f.shadows, SHARP_CLAMP, (p.xy + vec2(i & 1u, i >> 1)) * 0.5, 0.0).r <= p.z;
+        return look_level(f.shadows, SHARP_CLAMP, (p.xy + vec2(i & 1u, i >> 1)) * 0.5, 0.0).r <= p.z ? 1.0 : 0.0;
     }
-    return true;
+    return 1.0;
 #endif
 }
 
@@ -103,7 +103,7 @@ void main() {
     vec3 open = fog_open(f);
     vec3 light = open * openness(f, at, luminance(open) / max(luminance(f.fog_color), 1e-3), seed);
     vec3 sunny = fog_sunny(f, way);
-    if (f.sun.y > -0.05 && luminance(sunny) > 0.0 && sun_reaches(f, at)) light += sunny;
+    if (f.sun.y > -0.05 && luminance(sunny) > 0.0) light += sunny * sun_reaches(f, at);
 
     uvec2 near = lamps_near(f, at);
     float sum = 0.0, weight = 0.0, chosen_far = 0.0;
@@ -121,11 +121,11 @@ void main() {
         if (chance(seed) * sum < w) { weight = w; power = one; chosen = l; chosen_far = far - max(lamp.size * 1.5, 0.08); }
     }
     if (weight > 0.0) {
-        bool reaches = true;
+        float reaches = 1.0;
 #ifdef RAYS
-        reaches = chosen_far <= 0.0 || !is_blocked(f, at, chosen, chosen_far);
+        if (chosen_far > 0.0) reaches = gets_through(f, at, chosen, chosen_far);
 #endif
-        if (reaches) light += f.fog_color * power * (sum / weight);
+        light += f.fog_color * power * (sum / weight * reaches);
     }
     float count = min(old.a + 1.0, MOST);
     imageStore(image_volumes[push.to], ivec3(cell), vec4(min(mix(old.rgb, light, 1.0 / count), vec3(3e4)), count));

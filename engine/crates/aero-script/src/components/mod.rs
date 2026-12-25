@@ -44,7 +44,7 @@ component! {
         /// 0 is a mirror, 1 is chalk.
         roughness: f32 = 0.6, 0.0..=1.0;
         metal: f32 = 0.0, 0.0..=1.0;
-        /// Lets light through, as glass does.
+        /// How much light it lets through, as glass does. Its colour tints what is seen through it, and roughness frosts it.
         clear: f32 = 0.0, 0.0..=1.0;
         /// An image asset. Empty for none.
         image: Text = Text(0);

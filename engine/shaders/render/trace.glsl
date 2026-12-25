@@ -4,11 +4,13 @@
 
 struct Hit { float far; uint instance; uint triangle; vec2 share; };
 
-// Whether there is no hole where a ray meets a triangle. Only asked for things that can have some.
-bool is_solid(Frame f, uint number, uint triangle, vec2 where) {
+// Whether there is no hole where a ray meets a triangle. Only asked for things that can have some. Glass is a hole, unless
+// the ray looks for it.
+bool is_solid(Frame f, uint number, uint triangle, vec2 where, bool sees_glass) {
     Instance instance = f.instances.at[number];
     Mesh mesh = f.meshes.at[instance.mesh];
     Material m = f.materials.at[instance.material];
+    if (m.clear > 0.5) return sees_glass;
     vec3 share = vec3(1.0 - where.x - where.y, where);
     vec2 uv = vec2(0);
     float alpha = m.color.a;
@@ -17,22 +19,28 @@ bool is_solid(Frame f, uint number, uint triangle, vec2 where) {
     return alpha > ((m.flags & THIN) != 0u ? 0.5 : m.cutoff);
 }
 
-bool is_blocked(Frame f, vec3 from, vec3 way, float reach) {
+// How much light gets along a ray: nothing past solid things, and less with each side of glass.
+float gets_through(Frame f, vec3 from, vec3 way, float reach) {
     rayQueryEXT ray;
     rayQueryInitializeEXT(ray, accelerationStructureEXT(f.rays), gl_RayFlagsTerminateOnFirstHitEXT, 0xffu, from, 0.0, way, reach);
+    float light = 1.0;
     while (rayQueryProceedEXT(ray)) {
-        if (is_solid(f, uint(rayQueryGetIntersectionInstanceCustomIndexEXT(ray, false)), uint(rayQueryGetIntersectionPrimitiveIndexEXT(ray, false)), rayQueryGetIntersectionBarycentricsEXT(ray, false))) {
+        uint number = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(ray, false));
+        if (f.materials.at[f.instances.at[number].material].clear > 0.5) {
+            light *= 0.85;
+        } else if (is_solid(f, number, uint(rayQueryGetIntersectionPrimitiveIndexEXT(ray, false)), rayQueryGetIntersectionBarycentricsEXT(ray, false), false)) {
             rayQueryConfirmIntersectionEXT(ray);
         }
     }
-    return rayQueryGetIntersectionTypeEXT(ray, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+    return rayQueryGetIntersectionTypeEXT(ray, true) != gl_RayQueryCommittedIntersectionNoneEXT ? 0.0 : light;
 }
+bool is_blocked(Frame f, vec3 from, vec3 way, float reach) { return gets_through(f, from, way, reach) <= 0.0; }
 
-bool trace(Frame f, vec3 from, vec3 way, float reach, out Hit hit) {
+bool trace_to(Frame f, vec3 from, vec3 way, float reach, bool sees_glass, out Hit hit) {
     rayQueryEXT ray;
     rayQueryInitializeEXT(ray, accelerationStructureEXT(f.rays), gl_RayFlagsNoneEXT, 0xffu, from, 0.0, way, reach);
     while (rayQueryProceedEXT(ray)) {
-        if (is_solid(f, uint(rayQueryGetIntersectionInstanceCustomIndexEXT(ray, false)), uint(rayQueryGetIntersectionPrimitiveIndexEXT(ray, false)), rayQueryGetIntersectionBarycentricsEXT(ray, false))) {
+        if (is_solid(f, uint(rayQueryGetIntersectionInstanceCustomIndexEXT(ray, false)), uint(rayQueryGetIntersectionPrimitiveIndexEXT(ray, false)), rayQueryGetIntersectionBarycentricsEXT(ray, false), sees_glass)) {
             rayQueryConfirmIntersectionEXT(ray);
         }
     }
@@ -46,6 +54,8 @@ bool trace(Frame f, vec3 from, vec3 way, float reach, out Hit hit) {
     hit.share = rayQueryGetIntersectionBarycentricsEXT(ray, true);
     return true;
 }
+
+bool trace(Frame f, vec3 from, vec3 way, float reach, out Hit hit) { return trace_to(f, from, way, reach, false, hit); }
 
 struct Found { vec3 at; vec3 normal; vec3 face; vec3 color; float rough; float metal; vec3 glow; bool is_back; };
 
@@ -113,8 +123,8 @@ vec3 lit(Frame f, Found p, vec3 way, inout uint seed, bool asks) {
     vec3 from = p.at + p.face * (0.002 + 0.0005 * distance(p.at, f.eye));
     vec3 light = vec3(0);
     float toward = dot(p.normal, f.sun);
-    if (toward > 0.0 && f.sun.y > -0.05 && !is_blocked(f, from, f.sun, 1000.0)) {
-        light += f.sun_color * toward * smoothstep(-0.05, 0.02, f.sun.y);
+    if (toward > 0.0 && f.sun.y > -0.05) {
+        light += f.sun_color * (toward * smoothstep(-0.05, 0.02, f.sun.y) * gets_through(f, from, f.sun, 1000.0));
     }
     // One lamp, chosen by how much it matters.
     uvec2 near = lamps_near(f, p.at);
@@ -130,7 +140,7 @@ vec3 lit(Frame f, Found p, vec3 way, inout uint seed, bool asks) {
         sum += w;
         if (chance(seed) * sum < w) { chosen = power; chosen_way = l; chosen_far = far; chosen_weight = w; }
     }
-    if (chosen_weight > 0.0 && !is_blocked(f, from, chosen_way, max(chosen_far - 0.05, 0.0))) light += chosen * (sum / chosen_weight);
+    if (chosen_weight > 0.0) light += chosen * (sum / chosen_weight * gets_through(f, from, chosen_way, max(chosen_far - 0.05, 0.0)));
     vec3 result = p.glow + matt * light / PI;
     Around known = around(f, p.at, p.normal, -way, asks, chance(seed));
     result += matt * arrives(known.r, known.g, known.b, p.normal);

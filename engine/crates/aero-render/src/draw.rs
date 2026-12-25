@@ -23,7 +23,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const COMPUTE: [&str; 36] = [
+const COMPUTE: [&str; 37] = [
     "render/air_wall.comp",
     "render/air_turns.comp",
     "render/air_move.comp",
@@ -44,6 +44,7 @@ const COMPUTE: [&str; 36] = [
     "render/lamps_calm.comp",
     "render/fog.comp",
     "render/fog_sum.comp",
+    "render/glass.comp",
     "render/lamps.comp",
     "render/probe_pick.comp",
     "render/probe_trace.comp",
@@ -425,7 +426,7 @@ impl Renderer {
                 total += clusters;
                 scene_entities.push(item.entity);
                 let size = [matrix.x, matrix.y, matrix.z].iter().map(|a| a.xyz().length()).fold(0.0, f32::max);
-                let is_holed = materials[material as usize].flags & (HOLES | THIN) != 0;
+                let is_holed = materials[material as usize].flags & (HOLES | THIN) != 0 || materials[material as usize].clear > 0.5;
                 self.rays.add(&self.stocks[name].meshes[number as usize], bent, number, item.entity, now, instances.len() as u32, is_holed);
                 instances.push(Instance { rows: now, before, mesh: mesh_number, material, entity: item.entity.index, size });
             }
@@ -482,6 +483,7 @@ impl Renderer {
 
         let air = self.airs.step(c, &self.book, &self.library, scene, part, self.waits)?;
         let water = self.waters.step(c, &self.library, scene, part)?;
+        let has_glass = materials.iter().any(|m| m.clear > 0.0);
         let (fog_color, fog, fog_thins) = fog(&scene.sky);
         // Flat pictures look along their fog, not through it.
         let has_fog = fog > 0.0 && eye.camera.flat <= 0.0;
@@ -654,6 +656,11 @@ impl Renderer {
         let lit_to = if water.count > 0 { targets.mirror[0].storage } else { targets.light.storage };
         c.zone("light", |c| c.dispatch(&light, &To { frame, to: [lit_to, 0] }, small));
         c.barrier(from, to);
+        if has_glass {
+            let glass = get("render/glass.comp")?;
+            c.zone("glass", |c| c.dispatch(&glass, &To { frame, to: [lit_to, 0] }, small));
+            c.barrier(from, to);
+        }
         if water.count > 0 {
             let shade = get("render/water.comp")?;
             let push = crate::water::WaterPush {

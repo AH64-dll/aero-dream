@@ -31,7 +31,7 @@ void main() {
             vec3 a, b;
             sides(f.sun, a, b);
             float turn = chance(seed) * 2.0 * PI, r = sqrt(chance(seed)) * f.sun_size;
-            sun = is_blocked(f, from, normalize(f.sun + (a * cos(turn) + b * sin(turn)) * r), 1000.0) ? 0.0 : 1.0;
+            sun = gets_through(f, from, normalize(f.sun + (a * cos(turn) + b * sin(turn)) * r), 1000.0);
         }
         uvec2 near = lamps_near(f, at);
         float sum = 0.0, weight = 0.0;
@@ -58,8 +58,7 @@ void main() {
             float far = length(to);
             // Things right at the lamp, like its own bulb, don't hide it.
             float reach = far - max(light.size * 1.5, 0.08);
-            bool open = reach <= 0.0 || !is_blocked(f, from, to / far, reach);
-            if (open) came = whole;
+            came = reach <= 0.0 ? whole : whole * gets_through(f, from, to / far, reach);
         }
     }
     // The distance goes along, to tell later whether a pixel shows the same thing.

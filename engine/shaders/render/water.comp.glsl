@@ -150,7 +150,7 @@ float sun_visibility(Frame f, vec3 at, uvec2 pixel) {
     if (f.sun.y <= -0.05) return 0.0;
     float lit = smoothstep(-0.05, 0.02, f.sun.y);
 #ifdef RAYS
-    if (f.rays != 0ul && is_blocked(f, at, f.sun, 500.0)) lit = 0.0;
+    if (f.rays != 0ul) lit *= gets_through(f, at, f.sun, 500.0);
 #endif
     if (f.air_count > 0u && lit > 0.0) lit *= smoke_shadow(f, at, pixel);
     return lit;

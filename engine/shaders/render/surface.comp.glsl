@@ -144,6 +144,8 @@ void main() {
         }
     }
     vec3 glow = m.glow * color.rgb + m.shine;
+    // What lets light through sends none of it back.
+    color.rgb *= 1.0 - m.clear * (1.0 - metal);
     if (m.shine_image != 0u) {
         glow = m.glow * color.rgb + m.shine * textureGrad(sampler2D(textures[nonuniformEXT(m.shine_image)], samplers[SMOOTH_REPEAT]), uv * m.repeat, uv_x * m.repeat, uv_y * m.repeat).rgb;
     }
