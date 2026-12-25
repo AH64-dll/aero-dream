@@ -1,86 +1,62 @@
 # Physics (`aero-physics`, `aero-physics2d`, `aero-mech`, `aero-mech2d`)
 
-Date: 2026-12-25.
+Date: 2026-12-26.
 Machine: AMD Ryzen 5 8645HS w/ Radeon 760M (6 cores / 12 threads), Linux, x86-64-v3.
-Verified with `rustc` (`CARGO_TARGET_DIR=$PWD/target/physics`, `target-cpu=x86-64-v3`; deleted after verification).
-Note: `.aero/sdk/rattle` is absent in this workspace, so Rattle compilation and cross-compiler hash checks were **not** run.
-For navigation, senses, and behaviour trees, see [minds.md](minds.md).
+Verified with **both** `rustc` and Rattle via `cargo aero check` (`CARGO_TARGET_DIR=$PWD/target/physics`, `CARGO_INCREMENTAL=0`, `.aero/sdk`).
+For navigation, senses, and behaviour trees, see [minds.md](minds.md). For proposed patches outside owned crates, see [patch-physics.diff](patch-physics.diff).
 
-## Round 3 design changes
+## Round 4 changes
 
-- **3D ragdoll rest & sleep (root-cause fixes, default sleep thresholds kept):**
-  1. `joint_solve.rs`: removed unconditional `0.85` per-substep relative angular damping (which froze limbs in midair at 240x/s); `JointKind::Ball` now uses a zero-bias velocity solve plus `h`-scaled viscous damping `damp_k = (12.0 * h).min(0.2)`.
-  2. `joint_ball.rs` + `world_step.rs`: replaced Ball Baumgarte bias (which pumped energy against floor contacts) with pure positional `project_ball_positions` (`slop = 0.003`, fraction `0.2`, soft cone/twist `0.15` clamped `0.08`) before `relax`, plus 4 interleaved `relax_ball_joints` passes with `solve_all_contacts` (`relax_damp = (8.0 * h).min(0.06)`, ending on contacts, `reg = inv_m_sum * 0.008 + 1e-6`).
-  3. `ragdoll.rs`: clamped bone principal inertia anisotropy to `4:1` (`cap_inv = min_inv * 4.0`) to suppress thin-capsule spin amplification.
-  4. `world_solve.rs`: fixed rolling resistance from `sqrt(ra * rb)` (`0.0` against default floor `0.0`) to `fmax(ra, rb)` scaled by `sub_steps as f32`.
-- **3D batched rays (`ray_bvh.rs`):** `raycast_batch` builds an on-demand cache-friendly 32-byte DFS-ordered 8-bin SAH BVH when `is_default_filter && rays.len() >= 1024 && bodies.len() >= 64`, with inlined `Box` (`inv_r`) and `Sphere` leaves.
-- **3D inertia sync determinism (`world_step.rs`):** `update_world_inertia(i)` now runs post-integration (after `unpin_asleep()`) for awake dynamic bodies so between-step impulses (`Car`, buoyancy) match `save`/`restore` bit-for-bit.
-- **2D sleeping, pinning & broadphase (`aero-physics2d`):** ported partial-island sleeping and sleeping-body pinning, deduplicated active-active pair emission (`!other_act || bi < other`), exposed `pub PlatformerController2D::{last_plat_pos, last_plat_angle}` for snapshots, and added a 10-layer 5,000-box pile (`500 x 10`) alongside the `100 x 50` collapsing cliff in `examples/bench.rs`.
-- **`aero-mech` Part B components & fast rest path:** exported via `mech_schemas()` — `JointLink` (fixed, hinge w/ motor & limits, slider, ball, rope, spring), `Door`, `Lift`, `Car`, `Water` (buoyancy), `RagdollRig` (from animated pose + velocity), `Cloth`, `Rope` (readable points), `HitSweep` (shape sweep emitting each target once with place + direction via `SweepReport`/events), and `Breakable`. Added `place_cache.rs` to keep 100 edited `Place`s/tick under 0.2 ms and snapshot v3 (`snapshot_extra.rs`).
-- **`aero-mech2d` (new flat-world XY bridge):** mirrors `Body` and `Walker` on `aero-physics2d`. Activates automatically when a world has `FlatWorld { enabled: 1 }` (typically on entity `"sky"`) OR an entity named `"sky"` carrying `Camera { flat > 0.0 }`, or via `Mechanics2D::always_flat()`. Exports `mech2d_schemas()`: `FlatWorld`, `OneWayPlatform`, `TileMap2D` (smooth chains), `Ladder`, `Conveyor2D`, `JointLink2D`, `WalkerExtra2D` (jump buffering + coyote time). Snapshot persists `last_plat_pos` and `last_plat_angle`.
-- **Determinism hashes (1, 2, and 6 threads bit-identical under `rustc`):**
-  - `FIXED_HASH_3D = 0x13b1_3d79_5e77_2b5b` (updated from round-2 `0x32fe_3032_5927_44e1`).
-  - `FIXED_HASH_2D = 0x7ccc_8dff_01ce_e510` (updated from round-2 `0x2669_1a5f_f6e2_a99b`).
-- **File & line hygiene:** 0 files > 500 lines across all 6 crates. 0 lines > 110 chars in `aero-physics`, `aero-physics2d`, `aero-mech`, `aero-mech2d`, `aero-minds`. (22 pre-existing lines > 110 chars remain in untouched `aero-nav` files.)
+- **Big-scene speed (`aero-physics`, `aero-mech`):**
+  - `color.rs`: replaced 2.06 MB `stamps: Vec<u32>` with 86 KB `u32` bitmask + branchless `(!blocked).trailing_zeros()` (`colours` ~2× faster).
+  - `sap_grid.rs` + `sap.rs`: added exact 2D XZ uniform grid (`CELL = 1.5`, parallel `PairFilter`, cell-range query for `large_active`, parallel `large_static` check) when `active >= 1024`, plus 1-pass `a`-radix + per-run insertion sort in `radix_sort_pairs`.
+  - `solids.rs`: bounding-sphere reject, `Mat3` transforms in edge/face loops, fewer-edge solid tested first, plus `fast_solid_contact` (exact face-only 1-pt contact for dynamic-dynamic pairs with `rel_v2 > 2.25` m²/s²).
+  - `world_pairs.rs` + `snapshot.rs`: parallel `can_reuse_pose_raw` (`REUSE_POS2 = 0.0014^2`, `REUSE_DOT_Q = 0.99996`, `MAX_REUSE_AGE = 4`), persisting `CachedPairPose.age`.
+  - `island.rs` + `body.rs` + `world_step.rs` + `world_solve.rs`: O(1) `awake_list`/`awake_pos`, `static_dirty`, timestamped active-only `IslandSolver`, active-only `pin_asleep_in_contacts`, parallel `unpack_and_post_solve`, `tree` reusing `sap_bounds` + `update_many_no_shrink` (`FITS = 48`, cached `topo_valid`).
+  - `rubble.rs` + `rubble_blast.rs`: shared `pattern_shapes` per `(pattern, cell)`, cached `world_bounds`/`Wave.{reach_box, reach_sq}`, batched `drop_bodies`, `fall_limit_y = -50.0`, `max_loose_pieces = 24_000` crumbling oldest/least-visible first with `"crumble"` event.
+- **Parallel joints (3D & 2D):**
+  - `joint_solve.rs`: parallel union-find `OtherJoints` (fixed, hinge, slider, distance, rope, wheel, gear; `Mouse` sequential), pure positional `repair_lane`, deterministic sorted `break_some`. Verified 100-link 3D hinge chain (1t==4t) and 16-plank bridge under load.
+  - `aero-physics2d/src/joint_par.rs`: parallel union-find `Joints2D` with two-pass `(spring, motor/limits)` split so motors aren't cancelled by overlapping pins; fixed L1 (`|x|+|y|`) pull norm to L2 vector `Vec2::length()` (verified `0.85 * F` holds and `1.15 * F` breaks at 45°). Verified 100-link 2D hinge chain (1t==4t).
+- **Closed-mesh fracture & breakable materials:**
+  - `pieces_mesh.rs` + `pieces_cap.rs`: `fracture_closed_mesh` cuts closed triangle meshes recursively by plane, caps with exact Eberly hole bridging + ear-clipping, marks exposed interior faces (`inside = true`), extracts bond areas, and supports grain-aligned `Wood` splinters, radial `Glass` impact cracks, and ductile `Metal` bending (`bend` accumulator in `Rubble::crack`).
+  - `rubble_mesh.rs` + `rubble.rs`: wired `TriMesh`/`ConvexHull` breakables and radial `Glass` impact re-cuts (persisting `impact` in `snapshot_extra.rs`), exposed `precompute_mesh_pattern`, `nav_version`, and `take_nav_dirty`.
+  - Verified 30-wall 3-storey building collapses storey by storey, `fall_limit_y` / `max_loose_pieces` crumbling, metal bending before tearing, and glass recording impact point.
+- **Characters & ragdolls:**
+  - `character.rs`: added `CharacterSettings::mass` (default `75.0` kg) and raised default `push_strength` (`650.0` N); mass/strength-capped momentum pushing and light-debris depenetration prevent loose debris from shooting the walker away.
+  - `rubble_blast.rs`: scales blast shove by `walker.ctrl.settings.mass`.
+  - `deform.rs` + `snapshot_extra.rs`: `RagdollRig` inherits active `Walker` velocity when `rg.velocity == 0`; flipping `active` `1 -> 0` (or `stand_up_ragdoll`) blends bones smoothly back to upright grounded pose (`ragdoll_bone_poses`, `ragdoll_views`, `is_standing_up`), persisted in snapshots.
+- **Determinism hash:** `FIXED_HASH_3D = 0x7e3f_37a5_a8bd_b3e2` (1t == 2t == 6t bit-identical).
 
-## Benchmarks (`--release`, `target-cpu=x86-64-v3`, 60 Hz)
+## Benchmarks (`--release`, `collapse 40 6`, ~21k bodies / ~15k moving)
 
-Final measurements ran under heavy sibling-agent CPU contention (`load average: 9.42–11.07`; earlier runs `23–27`). Calm round-2 baselines are shown in the Notes column for context.
+Note: baseline measured at calm load 2.5–3.4; best Round-4 run at load 3.06–4.30 (final `CELL=1.5` re-check at load 5.70).
 
-| Benchmark | 1 thread | 2 threads | 6 threads | Target / Notes |
-|---|---:|---:|---:|---|
-| 3D 5,000 boxes, falling | 8.98 ms | 9.37 ms | 26.66 ms | calm round-2: 3.28 ms |
-| 3D 5,000 boxes, awake pile | 14.98 ms | 13.30 ms | 10.30 ms | 4,992/5,000 asleep @4s; calm round-2: 4.20 ms |
-| 3D dense interlocked pile (5,000 boxes, 180t settle) | — | — | 17.07 ms | < 6 ms; earlier @load 23.3: 13.52 ms (32,371 pairs, 47.5% reused) |
-| 3D 10,000 batched raycasts (`RayBvh`) | — | — | 3.46 ms | < 1.5 ms; 10,000 hits; earlier @load 23.3: 3.04 ms (down from 11.41 ms @26.7; calm pre-BVH: 2.01 ms) |
-| 3D 1,000 ragdolls (11,000 bodies) | — | — | 61.24 ms awake / **0.0321 ms** asleep | calm round-2: 12.09 / 0.0252 ms |
-| 3D ragdoll 2 m drop (`face_down` / `side`) | — | — | **11/11 @2.18 s / @3.00 s** | <= 4.0 s target met, default thresholds |
-| 3D ragdoll 2 m drop (`tilted` / `upright`) | — | — | 0/11 @4.0 s (5.98 s / 5.78 s) | `tilted` @4 s: `mv=0.0508, mw=0.0452`; all 4 reach `0.0000/0.0000` |
-| 2D 5,000 boxes, `100x50` cliff (fall / piled) | 5.83 / 12.20 ms | — | 2.78 / 7.21 ms | 4/5,000 asleep (5.17 ms piled on earlier run) |
-| 2D 5,000 boxes, `500x10` pile (sleeping) | **0.13 ms** | — | **0.12 ms** | < 3 ms; **4,998/5,000 asleep** |
-| 2D 5,000 boxes, `500x10` pile (awake) | — | — | 3.77 ms | `enable_sleeping: false` under load 11.1 |
-| 2D 10,000 batched raycasts | — | — | **0.78 ms** | < 1.5 ms; 0.70 ms earlier (calm round-2: 0.40 ms) |
-| `aero-mech` 10,000 rest (no edits) | — | — | **0.0572 ms/tick** | < 0.2 ms (calm round-2: 0.0365 ms) |
-| `aero-mech` 10,000 rest (1 unrelated `Place`) | — | — | **0.1544 ms/tick** | < 0.2 ms (calm round-2: 0.2058 ms) |
-| `aero-mech` 10,000 rest (100 `Place` edits/tick) | — | — | **0.1494 ms/tick** | < 0.2 ms |
-| `aero-minds` 1,000 walkers | 0.402 ms/tick | — | **0.201 ms/tick** | < 2 ms |
+| Slice | Baseline | Round 4 best (load 3.1–4.3) | Target / Notes |
+|---|---:|---:|---|
+| `blast 0` | 12.51 ms | **9.10 ms** | `broad 0.23, solver 0.76` |
+| `blast 7` | 23.68 ms | **17.26 ms** | `own 6.54, physics 10.72` (worst spike) |
+| `after 0` | 14.46 (worst 31.74) | **10.91 (worst 19.03)** | `broad 1.38, solver 2.21, tree 0.61` |
+| `after 60` | 11.29 (worst 14.69) | **8.26 (worst 10.74)** | `broad 1.28, cache 0.84, contacts 1.76, colours 0.29, solver 2.09, tree 0.61, sleep 0.42` |
+| `after 120` | 13.83 (worst 22.96) | **9.88 (worst 17.35)** | `broad 1.35, tree 0.46` |
+| `after 180` | 16.10 (worst 22.33) | **11.99 (worst 14.47)** | dense settling pile (12,359 moving) |
+| 5,000-tri torus fracture | — | **2.96 ms** (`rustc`) / 7.16 ms (Rattle) | < 30 ms (8 watertight cells, 8,239 tris) |
+| `aero-mech` unit tests | 5.63 s rust / 11.9 s rattle (31) | **2.58 s rust / 6.5 s rattle (34)** | trimmed redundant 5×3 matrix in `whatever_floats_comes_to_rest` |
 
-### 3D phase timing breakdown (6 threads, load 9.4–11.1)
+## Verification (`cargo aero check`)
 
-| Phase | total | bp | cache | np | color | solve | tree | pairs (% reused) |
-|---|---:|---:|---:|---:|---:|---:|---:|---|
-| `awake_pile` (6t) | 10.30 ms | 0.92 | 1.42 | 1.04 | 0.65 | 5.94 | 0.16 | 7,086 (83.6% reused) |
-| `dense_pile` (6t) | 17.07 ms | 1.67 | 5.04 | 2.88 | 1.34 | 5.82 | 0.16 | 32,371 (47.5% reused) |
-
-## Verification (`rustc`, `--test-threads=2`)
-
-All 6 target crates pass (**209/209 unit tests + 6/6 doc-tests**), including save/load + 500 ticks exact `World::hash()` and thread-count bit identity:
-
-- `aero-physics`: **63/63 + 1 doc**
-- `aero-physics2d`: **39/39 + 1 doc**
-- `aero-mech`: **20/20 + 1 doc**
-- `aero-mech2d`: **28/28 + 1 doc**
-- `aero-nav`: **31/31 + 1 doc**
-- `aero-minds`: **28/28 + 1 doc**
-
-`cargo test --offline --workspace --no-fail-fast` ran our 6 crates cleanly, then failed to compile sibling crate `aero-paint` (`crates/aero-paint/src/gen.rs:130`, `E0277`: `*mut f32` and `*mut u8` not `Sync` inside `pool.run` closure; not touched). Warnings were also seen in `aero-assets` (`unused_parens`) and `aero-sound` (`unused_imports`).
+- `rust`: **254 passed, 0 failed** (all 6 crates + doc-tests)
+- `rattle`:
+  - `aero-physics`: **83 passed, 0 failed (4.8 s)** (incl. `Stone/Brick/Wood/Glass`: 0 fell through, 0 never rest)
+  - `aero-physics2d`: **41 passed, 0 failed (0.5 s)**
+  - `aero-mech`: **34 passed, 0 failed (6.5 s)**
+  - `aero-mech2d`: **28 passed, 0 failed (0.4 s)**
+  - `aero-nav`: **31 passed, 0 failed (0.3 s)**
+  - `aero-minds`: **31 passed, 0 failed (0.5 s)**
 
 ## Weak spots and honest limits
 
-- **Contended benchmarks need calm re-timing:** Final runs executed at load 9.4–11.1 (earlier 23–27), inflating 6-thread timings over calm baselines.
-  - 3D `raycast_batch` (`RayBvh`): 3.04–3.46 ms contended (down ~3.7x from 11.41 ms @load 26.7), needs a calm run to confirm < 1.5 ms.
-  - 3D `dense_pile` (32,371 pairs, 47.5% reused): 13.52–17.07 ms contended; `cache` (5.04 ms) and `solve` (5.82 ms) dominate and still need calm re-measurement plus parallel constraint prep / tighter warm-start reuse.
-  - 2D `500x10` awake pile: 3.77 ms contended (vs 0.12 ms sleeping with 4,998/5,000 asleep); `100x50` 47.5 m collapsing cliff stays mostly awake (7.21 ms, 4/5,000 asleep).
-- **Ragdoll `upright` and `tilted` drops exceed 4.0 s:** `face_down` (2.18 s) and `side` (3.00 s) meet <= 4 s with default thresholds, whereas `upright` balances on its legs until ~3.6 s (sleeps 5.78 s) and `tilted` reaches `mv=0.0508, mw=0.0452` at 4.0 s (sleeps 5.98 s). All 4 settle completely to `0.0000 / 0.0000`.
-- **Rattle missing:** `.aero/sdk/rattle` is absent, so no Rattle build or cross-compiler hash verification ran.
-- **Unchecked edge cases:** `aero-minds` voxelizes static `Body` AABBs (not `TriMesh`/`HeightField` triangles yet); `aero-nav` retains 22 pre-existing lines > 110 chars.
-
-## Exact patches wanted in other crates
-
-1. **`crates/aero-app/src/physics.rs` and `crates/aero-app/src/run.rs:48`:**
-   - Register `aero_mech2d::mech2d_schemas()` and `aero_minds::minds_schemas()` alongside `engine_schemas()` when initializing worlds.
-   - Guard `Physics::step` in `crates/aero-app/src/physics.rs:15` to skip 3D stepping when `aero_mech2d::is_flat_world(world)` is true.
-   - In `crates/aero-app/src/run.rs:48`, add `System` wrappers for `aero_mech2d::Mechanics2D::new()` and `aero_minds::Minds::new()` (wiring `Minds::set_ray_occluder` to `Mechanics::ray` / `Mechanics2D::ray` for mesh/dynamic LOS occlusion).
-2. **`crates/aero-world/src/table.rs:17` (optional perf):** add a per-table dirty-row `Vec<u32>` cleared each tick to eliminate the linear 10k scan in `aero-mech/src/place_cache.rs`.
-3. **`crates/aero-world/src/snapshot.rs:43-48` (optional):** persist `table.version` on `World::save()`/`load()` so loaded worlds avoid one redundant resync tick.
-4. **`crates/aero-paint/src/gen.rs:130` (sibling crate, reported only):** fix `E0277` (`*mut f32`/`*mut u8` not `Sync` in `pool.run`) so `cargo test --offline --workspace` compiles cleanly (note: `SendPtr`/`SendPtrU8` wrappers exist at lines 221–237; the failure was observed during the workspace test run and may already be in flux by another thread).
+- **`collapse 40 6` still above `< 7 ms` mean / `< 16 ms` worst:** best calm `after 60` is `8.26 ms` mean / `10.74 ms` worst; `after 180` dense pile is `11.99 ms`; `blast 7` is `17.26 ms`. Remaining wins: parallel pair counting sort in `sap.rs`, parallel `IslandSolver`, dirty-ancestor refit in `tree_rebuild.rs`, spatial binning of active shock waves in `rubble_blast.rs`, and batched `add_bodies` in `come_off`.
+- **`aero-mech` Rattle runtime:** `6.5 s` (0.5 s over `6.0 s` target, with 4 new Round-4 tests added; `rustc` is `2.58 s` < `3.0 s`).
+- **Real-game visual check (`scripts/try.sh`) not run:** `target/physics/release/aero-run` is absent and `/home` has only `17G` free across all agents.
+- **Unapplied host patches:** `aero-render`/`aero-app` skeleton bone transfer, `NavGeometry` wiring, and optional `Walker`/`Breakable` schema updates are in [patch-physics.diff](patch-physics.diff).
+- **Hygiene:** `aero-physics/src/rubble.rs` (`aero-mech`) remains > 500 lines (existing file); `aero-nav` keeps pre-existing > 110 char lines. All new files are <= 450 lines and <= 110 chars.

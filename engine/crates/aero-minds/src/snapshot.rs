@@ -3,10 +3,11 @@
 use crate::bt_text::parse_bt_text;
 use crate::crowd::GoalSlot;
 use crate::mind::MindSlot;
-use crate::nav_builder::{NavLinkSlot, StaticBox};
+use crate::nav_builder::NavLinkSlot;
+use crate::nav_shapes::{quat_bits, vec3_bits, StaticShapeKey, StaticSolid};
 use crate::senses::{EarSlot, EyeSlot};
 use crate::Minds;
-use aero_math::{Aabb, Vec2, Vec3};
+use aero_math::{Aabb, Quat, Vec2, Vec3};
 use aero_nav::{
     Blackboard, BtInstance, BtValue, LinkKind, MemoryEntry, NavLink, NavMesh, NavPoly, NavTile,
     PolyNeighbor, PolyRef, SenseKind, SenseMemory, MAX_AREAS,
@@ -15,7 +16,7 @@ use aero_world::{Entity, World};
 use std::collections::BTreeMap;
 
 const MAGIC: &[u8; 8] = b"AEROMIND";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ITEMS: usize = 4_000_000;
 
@@ -35,6 +36,7 @@ impl W {
     fn f32(&mut self, v: f32) { self.buf.extend_from_slice(&v.to_le_bytes()); }
     fn vec2(&mut self, v: Vec2) { self.f32(v.x); self.f32(v.y); }
     fn vec3(&mut self, v: Vec3) { self.f32(v.x); self.f32(v.y); self.f32(v.z); }
+    fn quat(&mut self, q: Quat) { self.f32(q.x); self.f32(q.y); self.f32(q.z); self.f32(q.w); }
     fn entity(&mut self, e: Entity) { self.u32(e.index); self.u32(e.generation); }
     fn str(&mut self, s: &str) { self.u32(s.len() as u32); self.buf.extend_from_slice(s.as_bytes()); }
     fn finish(mut self) -> Vec<u8> {
@@ -89,6 +91,9 @@ impl<'a> R<'a> {
     }
     fn vec2(&mut self) -> Result<Vec2, String> { Ok(Vec2::new(self.f32()?, self.f32()?)) }
     fn vec3(&mut self) -> Result<Vec3, String> { Ok(Vec3::new(self.f32()?, self.f32()?, self.f32()?)) }
+    fn quat(&mut self) -> Result<Quat, String> {
+        Ok(Quat::new(self.f32()?, self.f32()?, self.f32()?, self.f32()?))
+    }
     fn entity(&mut self) -> Result<Entity, String> {
         Ok(Entity { index: self.u32()?, generation: self.u32()? })
     }
@@ -139,7 +144,8 @@ fn read_poly_ref(r: &mut R<'_>) -> Result<Option<PolyRef>, String> {
 pub(crate) fn save_minds(m: &Minds) -> Vec<u8> {
     let mut w = W::new();
     w.u32(m.scan_stamp); w.bool(m.nav_initialized);
-    w.u64(m.last_nav_place_ver); w.u64(m.last_nav_body_ver);
+    w.u64(m.last_nav_place_ver); w.u64(m.last_nav_body_ver); w.u64(m.last_geo_ver);
+    w.u64(m.last_door_ver); w.u64(m.last_jump_ver); w.u64(m.last_link_place_ver);
     w.u64(m.nav_version); w.u64(m.obs_cache_version);
     w.u32(m.rebuilt_tiles_total as u32);
     w.u32(m.ev_sees); w.u32(m.ev_loses); w.u32(m.ev_hears);
@@ -179,7 +185,18 @@ pub(crate) fn save_minds(m: &Minds) -> Vec<u8> {
         write_poly_ref(&mut w, l.start_poly); write_poly_ref(&mut w, l.end_poly);
     }
     w.u32(m.static_boxes.len() as u32);
-    for sb in &m.static_boxes { w.u32(sb.entity); w.vec3(sb.min); w.vec3(sb.max); }
+    for sb in &m.static_boxes {
+        w.u32(sb.entity); w.vec3(sb.min); w.vec3(sb.max);
+        w.vec3(sb.pos); w.quat(sb.rot); w.u32(sb.shape); w.vec3(sb.half);
+    }
+    w.u32(m.static_keys.len() as u32);
+    for sk in &m.static_keys {
+        w.u32(sk.entity); w.u32(sk.shape);
+        for x in sk.pos_bits { w.u32(x); }
+        for x in sk.rot_bits { w.u32(x); }
+        for x in sk.scale_bits { w.u32(x); }
+        for x in sk.half_bits { w.u32(x); }
+    }
     w.u32(m.tile_sigs.len() as u32);
     for (&(tx, tz), &sig) in &m.tile_sigs { w.i32(tx); w.i32(tz); w.u64(sig); }
     w.u32(m.dirty_tiles.len() as u32);
@@ -247,7 +264,8 @@ pub(crate) fn save_minds(m: &Minds) -> Vec<u8> {
 pub(crate) fn load_minds(m: &mut Minds, world: &World, data: &[u8]) -> Result<(), String> {
     let mut r = R::new(data)?;
     let scan_stamp = r.u32()?; let nav_initialized = r.bool()?;
-    let last_nav_place_ver = r.u64()?; let last_nav_body_ver = r.u64()?;
+    let last_nav_place_ver = r.u64()?; let last_nav_body_ver = r.u64()?; let last_geo_ver = r.u64()?;
+    let last_door_ver = r.u64()?; let last_jump_ver = r.u64()?; let last_link_place_ver = r.u64()?;
     let nav_version = r.u64()?; let obs_cache_version = r.u64()?;
     let rebuilt_tiles_total = r.u32()? as usize;
     let ev_sees = r.u32()?; let ev_loses = r.u32()?; let ev_hears = r.u32()?;
@@ -300,7 +318,22 @@ pub(crate) fn load_minds(m: &mut Minds, world: &World, data: &[u8]) -> Result<()
     let sbn = r.count()?;
     let mut static_boxes = Vec::with_capacity(sbn);
     for _ in 0..sbn {
-        static_boxes.push(StaticBox { entity: r.u32()?, min: r.vec3()?, max: r.vec3()? });
+        static_boxes.push(StaticSolid {
+            entity: r.u32()?, min: r.vec3()?, max: r.vec3()?,
+            pos: r.vec3()?, rot: r.quat()?, shape: r.u32()?, half: r.vec3()?,
+        });
+    }
+    let skn = r.count()?;
+    let mut static_keys = Vec::with_capacity(skn);
+    for _ in 0..skn {
+        let entity = r.u32()?;
+        let shape = r.u32()?;
+        let pos_bits = [r.u32()?, r.u32()?, r.u32()?];
+        let rot_bits = [r.u32()?, r.u32()?, r.u32()?, r.u32()?];
+        let scale_bits = [r.u32()?, r.u32()?, r.u32()?];
+        let half_bits = [r.u32()?, r.u32()?, r.u32()?];
+        let _ = (vec3_bits, quat_bits);
+        static_keys.push(StaticShapeKey { entity, shape, pos_bits, rot_bits, scale_bits, half_bits });
     }
     let tsn = r.count()?;
     let mut tile_sigs = BTreeMap::new();
@@ -411,12 +444,15 @@ pub(crate) fn load_minds(m: &mut Minds, world: &World, data: &[u8]) -> Result<()
     }
     m.nav = nav; m.scan_stamp = scan_stamp; m.nav_initialized = nav_initialized;
     m.last_nav_place_ver = last_nav_place_ver; m.last_nav_body_ver = last_nav_body_ver;
+    m.last_geo_ver = last_geo_ver; m.last_door_ver = last_door_ver;
+    m.last_jump_ver = last_jump_ver; m.last_link_place_ver = last_link_place_ver;
     m.nav_version = nav_version; m.obs_cache_version = u64::MAX;
     let _ = obs_cache_version;
     m.rebuilt_tiles_total = rebuilt_tiles_total;
     m.ev_sees = ev_sees; m.ev_loses = ev_loses; m.ev_hears = ev_hears;
     m.ev_arrived = ev_arrived; m.ev_stuck = ev_stuck;
-    m.static_boxes = static_boxes; m.tile_sigs = tile_sigs; m.dirty_tiles = dirty_tiles;
+    m.static_boxes = static_boxes; m.static_keys = static_keys;
+    m.tile_sigs = tile_sigs; m.dirty_tiles = dirty_tiles;
     m.link_slots = link_slots; m.goal_slots = goal_slots;
     m.eye_slots = eye_slots; m.ear_slots = ear_slots;
     m.noise_triggers = noise_triggers; m.mind_slots = mind_slots;

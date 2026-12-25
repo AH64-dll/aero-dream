@@ -9,7 +9,7 @@ use crate::collide::{closest_points_segments, ContactPoint, Manifold};
 use crate::collide_extra::{clip_poly_buf, PolyBuf};
 use crate::collide_mesh::reduce_to_four;
 use crate::hull::ConvexHull;
-use aero_math::{Quat, Vec3};
+use aero_math::{Mat3, Quat, Vec3};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Solid<'a> {
@@ -155,6 +155,15 @@ impl Solid<'_> {
         }
     }
 
+    /// Bounding sphere center and radius in local space (`INFINITY` for triangles).
+    fn bound_sphere(&self) -> (Vec3, f32) {
+        match self {
+            Solid::Hull(h) => (h.local_bounds.center(), h.local_bounds.half().length()),
+            Solid::Box(half) => (Vec3::ZERO, half.length()),
+            Solid::Triangle(..) => (Vec3::ZERO, f32::INFINITY),
+        }
+    }
+
     fn bounds(&self) -> (Vec3, Vec3) {
         match self {
             Solid::Hull(h) => (h.local_bounds.min, h.local_bounds.max),
@@ -209,21 +218,21 @@ fn over(s: &Solid, face: usize, p: Vec3) -> bool {
 }
 
 /// The edges of `s`, moved into the other's space, that pass within `reach` of the other's bounds.
-fn near_edges(s: &Solid, at: Vec3, rot: Quat, other: &Solid, reach: f32, out: &mut [Edge; MOST_EDGES]) -> usize {
+fn near_edges(s: &Solid, at: Vec3, m: &Mat3, other: &Solid, reach: f32, out: &mut [Edge; MOST_EDGES]) -> usize {
     let (lo, hi) = other.bounds();
     let grow = Vec3::splat(reach);
     let (lo, hi) = (lo - grow, hi + grow);
     let mut n = 0;
     for i in 0..s.edges() {
         let (a, b) = s.edge(i);
-        let (a, b) = (at + rot * a, at + rot * b);
+        let (a, b) = (at + *m * a, at + *m * b);
         let (least, most) = (a.min(b), a.max(b));
         if least.x > hi.x || least.y > hi.y || least.z > hi.z || most.x < lo.x || most.y < lo.y || most.z < lo.z {
             continue;
         }
         if n < MOST_EDGES {
             let [l, r] = s.sides(i);
-            let sides = [rot * l, rot * r];
+            let sides = [*m * l, *m * r];
             out[n] = Edge { from: a, to: b, sides, turn: sides[1].cross(sides[0]) };
             n += 1;
         }
@@ -231,21 +240,112 @@ fn near_edges(s: &Solid, at: Vec3, rot: Quat, other: &Solid, reach: f32, out: &m
     n
 }
 
+/// Fast 1-point contact for fast-moving dynamic rubble pairs (`rel_speed > 3 m/s`).
+/// Tests exact face normals only (no edge crosses, no polygon clipping) so flying pieces
+/// stay non-penetrating at a fraction of narrowphase and solver cost; slow pairs still
+/// receive full multi-point `solid_solid` manifolds.
+pub(crate) fn fast_solid_contact(
+    sa: &crate::shape::Shape, pa: Vec3, ra: Quat,
+    sb: &crate::shape::Shape, pb: Vec3, rb: Quat,
+    spec: f32,
+) -> Option<Manifold> {
+    use crate::shape::Shape;
+    let a = match sa {
+        Shape::Box { half } => Solid::Box(*half),
+        Shape::ConvexHull(h) => Solid::Hull(h),
+        _ => return None,
+    };
+    let b = match sb {
+        Shape::Box { half } => Solid::Box(*half),
+        Shape::ConvexHull(h) => Solid::Hull(h),
+        _ => return None,
+    };
+    let (ca_l, r_a) = a.bound_sphere();
+    let (cb_l, r_b) = b.bound_sphere();
+    let dc = (pb + rb * cb_l) - (pa + ra * ca_l);
+    let max_d = r_a + r_b + spec;
+    let d2 = dc.length_squared();
+    if d2 > max_d * max_d {
+        return None;
+    }
+    // Quick exact separating check along center-to-center axis before face loops.
+    let back = rb.conjugate();
+    let at = back * (pa - pb);
+    let rot = (back * ra).normalize();
+    let m_rot = Mat3::from_quat(rot);
+    let m_into_a = m_rot.transpose();
+    let (mut best_s, mut best_n, mut from_b) = (f32::MIN, Vec3::Y, true);
+    if d2 > 1e-8 {
+        let dir_b = back * (dc * (1.0 / d2.sqrt()));
+        let sep_c = dir_b.dot(-at) - (a.reach(m_into_a * dir_b) + b.reach(-dir_b));
+        if sep_c > spec {
+            return None;
+        }
+        best_s = sep_c;
+        best_n = dir_b;
+        from_b = true;
+    }
+    let b_from_a = m_into_a * -at;
+    for i in 0..b.faces() {
+        let (n, off) = b.face(i);
+        let s = n.dot(at) - a.reach(m_into_a * -n) - off;
+        if s > spec { return None; }
+        if s > best_s { (best_s, best_n, from_b) = (s, n, true); }
+    }
+    for i in 0..a.faces() {
+        let (n, off) = a.face(i);
+        let out = m_rot * n;
+        let s = n.dot(b_from_a) - b.reach(-out) - off;
+        if s > spec { return None; }
+        if s > best_s { (best_s, best_n, from_b) = (s, out, false); }
+    }
+    // Normal points from A to B in B's space; pick single deepest support point.
+    let way_b = if from_b { -best_n } else { best_n };
+    let (pt_a_b, pt_b_b) = if from_b {
+        let (ca, _) = a.outermost(m_into_a * -best_n);
+        let pa_in_b = at + m_rot * ca;
+        (pa_in_b, pa_in_b - best_n * best_s)
+    } else {
+        let (cb, _) = b.outermost(-best_n);
+        (cb + best_n * best_s, cb)
+    };
+    let mut m = Manifold::empty();
+    m.normal = rb * way_b;
+    m.push(ContactPoint {
+        point_a: pb + rb * pt_a_b,
+        point_b: pb + rb * pt_b_b,
+        separation: best_s,
+        id: 0x7000_0001,
+    });
+    Some(m)
+}
+
 /// Contacts of two solids, with the direction from A to B, or nothing when they are farther
 /// apart than `spec`.
 pub(crate) fn solid_solid(a: &Solid, pa: Vec3, ra: Quat, b: &Solid, pb: Vec3, rb: Quat, spec: f32) -> Option<Manifold> {
+    // Fast bounding-sphere reject before rotating vertices or checking separating planes.
+    let (ca_l, r_a) = a.bound_sphere();
+    let (cb_l, r_b) = b.bound_sphere();
+    if r_a.is_finite() && r_b.is_finite() {
+        let max_d = r_a + r_b + spec;
+        let dc = (pa + ra * ca_l) - (pb + rb * cb_l);
+        if dc.length_squared() > max_d * max_d {
+            return None;
+        }
+    }
     // Everything is measured in the space of B, which holds the ground more often than not.
     let back = rb.conjugate();
     let at = back * (pa - pb);
     let rot = (back * ra).normalize();
-    let into_a = rot.conjugate();
-    let b_from_a = into_a * -at;
+    let m_rot = Mat3::from_quat(rot);
+    let m_into_a = m_rot.transpose();
+    let b_from_a = m_into_a * -at;
     let one_sided = if let Solid::Triangle(_, n) = b { Some(*n) } else { None };
 
     let (mut sep_b, mut face_b) = (f32::MIN, 0);
     for i in 0..b.faces() {
         let (n, off) = b.face(i);
-        let s = n.dot(at) - a.reach(into_a * -n) - off;
+        let s = n.dot(at) - a.reach(m_into_a * -n) - off;
         if s > spec {
             return None;
         }
@@ -257,7 +357,7 @@ pub(crate) fn solid_solid(a: &Solid, pa: Vec3, ra: Quat, b: &Solid, pb: Vec3, rb
     let (mut sep_a, mut face_a) = (f32::MIN, 0);
     for i in 0..a.faces() {
         let (n, off) = a.face(i);
-        let out = rot * n;
+        let out = m_rot * n;
         let s = n.dot(b_from_a) - b.reach(-out) - off;
         if s > spec {
             return None;
@@ -272,14 +372,24 @@ pub(crate) fn solid_solid(a: &Solid, pa: Vec3, ra: Quat, b: &Solid, pb: Vec3, rb
     let mut ea = [blank; MOST_EDGES];
     let mut eb = [blank; MOST_EDGES];
     let close = spec + flat.min(0.0).abs();
-    let na = near_edges(a, at, rot, b, close, &mut ea);
-    let nb = if na == 0 { 0 } else { near_edges(b, b_from_a, into_a, a, close, &mut eb) };
-    for e in &mut eb[..nb] {
-        (e.from, e.to) = (at + rot * e.from, at + rot * e.to);
-        e.sides = e.sides.map(|s| rot * s);
-        e.turn = rot * e.turn;
+    // Test B's edges first when B has fewer (e.g. a box floor): skips all of A's edges when interior.
+    let (na, nb) = if b.edges() <= a.edges() {
+        let nb = near_edges(b, b_from_a, &m_into_a, a, close, &mut eb);
+        let na = if nb == 0 { 0 } else { near_edges(a, at, &m_rot, b, close, &mut ea) };
+        (na, nb)
+    } else {
+        let na = near_edges(a, at, &m_rot, b, close, &mut ea);
+        let nb = if na == 0 { 0 } else { near_edges(b, b_from_a, &m_into_a, a, close, &mut eb) };
+        (na, nb)
+    };
+    if na > 0 {
+        for e in &mut eb[..nb] {
+            (e.from, e.to) = (at + m_rot * e.from, at + m_rot * e.to);
+            e.sides = e.sides.map(|s| m_rot * s);
+            e.turn = m_rot * e.turn;
+        }
     }
-    let between = b.center() - (at + rot * a.center());
+    let between = b.center() - (at + m_rot * a.center());
     let mut best = (f32::MIN, Vec3::ZERO, 0, 0);
     for i in 0..na {
         let da = ea[i].to - ea[i].from;
@@ -308,7 +418,7 @@ pub(crate) fn solid_solid(a: &Solid, pa: Vec3, ra: Quat, b: &Solid, pb: Vec3, rb
                     continue;
                 }
                 // Only edges that are the outermost of both along the way count.
-                -b.reach(-n) - (n.dot(at) + a.reach(into_a * n))
+                -b.reach(-n) - (n.dot(at) + a.reach(m_into_a * n))
             } else {
                 s
             };

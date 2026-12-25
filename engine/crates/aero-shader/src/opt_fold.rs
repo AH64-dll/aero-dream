@@ -210,6 +210,41 @@ fn try_fold(
         other => Some((other.clone(), inst.ty)),
     };
     match inst.op {
+        spirv::OP_CONVERT_S_TO_F if inst.ops.len() == 1 && ty_def == (TypeDef::Float { width: 32 }) => {
+            let CVal::Scalar32(x) = get(0)? else { return None };
+            Some(module.const_f32((*x as i32) as f32))
+        }
+        spirv::OP_CONVERT_U_TO_F if inst.ops.len() == 1 && ty_def == (TypeDef::Float { width: 32 }) => {
+            let CVal::Scalar32(x) = get(0)? else { return None };
+            Some(module.const_f32(*x as f32))
+        }
+        spirv::OP_CONVERT_F_TO_S if inst.ops.len() == 1 && ty_def == (TypeDef::Int { width: 32, signed: true }) => {
+            let CVal::Scalar32(x) = get(0)? else { return None };
+            let f = f32::from_bits(*x);
+            if !f.is_finite() || f < (i32::MIN as f32) || f >= 2147483648.0 { return None; }
+            Some(module.const_i32(f as i32))
+        }
+        spirv::OP_CONVERT_F_TO_U if inst.ops.len() == 1 && ty_def == (TypeDef::Int { width: 32, signed: false }) => {
+            let CVal::Scalar32(x) = get(0)? else { return None };
+            let f = f32::from_bits(*x);
+            if !f.is_finite() || f < 0.0 || f >= 4294967296.0 { return None; }
+            Some(module.const_u32(f as u32))
+        }
+        spirv::OP_F_NEGATE if inst.ops.len() == 1 => {
+            let (et_def, et_id) = elem_ty?;
+            if et_def != (TypeDef::Float { width: 32 }) { return None; }
+            match get(0)? {
+                CVal::Scalar32(x) => Some(module.const_f32(-f32::from_bits(*x))),
+                CVal::Vec32(xs) => {
+                    let els: Vec<u32> = xs
+                        .iter()
+                        .map(|&x| module.const_scalar_bits(et_id, (-f32::from_bits(x)).to_bits() as u64, false))
+                        .collect();
+                    Some(module.const_composite(inst.ty, els))
+                }
+                _ => None,
+            }
+        }
         spirv::OP_COMPOSITE_CONSTRUCT => {
             if !matches!(ty_def, TypeDef::Vector { .. }) {
                 return None;

@@ -99,6 +99,42 @@ fn hot_reload_broken_new_version_keeps_old_asset() {
 }
 
 #[test]
+fn hot_reload_half_written_file_keeps_old_then_swaps() {
+    let dir = temp_dir("hot_half");
+    let cache = temp_dir("hot_half_c");
+    std::fs::write(dir.join("data.json"), r#"{"ok":1}"#).unwrap();
+    let mut a = Assets::new(&dir, &cache);
+    let h = a.get("data");
+    wait_for_ready(&mut a, h);
+    let v0 = a.version(h);
+
+    std::fs::write(dir.join("data.json"), b"{\"ok\":").unwrap();
+    std::thread::sleep(Duration::from_millis(120));
+    a.poll();
+    assert_eq!(a.state(h), Some(&AssetState::Ready));
+    assert_eq!(a.version(h), v0);
+    assert!(a.error(h).is_some());
+
+    std::fs::write(dir.join("data.json"), r#"{"ok":99}"#).unwrap();
+    let start = Instant::now();
+    loop {
+        a.poll();
+        if a.version(h) > v0 {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_millis(400), "did not recover after complete write");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(a.state(h), Some(&AssetState::Ready));
+    match a.asset(h).unwrap() {
+        LoadedAsset::Json { value, .. } => assert_eq!(value.get("ok").and_then(|v| v.as_f64()), Some(99.0)),
+        other => panic!("expected json, got {other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+#[test]
 fn hot_reload_detects_removal_within_300ms() {
     let dir = temp_dir("hot_rm");
     let cache = temp_dir("hot_rm_c");

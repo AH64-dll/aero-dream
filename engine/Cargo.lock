@@ -319,7 +319,12 @@ dependencies = [
 name = "aero-ui"
 version = "0.1.0"
 dependencies = [
+ "aero-codec",
+ "aero-game",
+ "aero-jobs",
  "aero-math",
+ "aero-script",
+ "aero-world",
 ]
 
 [[package]]

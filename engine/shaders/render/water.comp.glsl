@@ -112,20 +112,29 @@ vec3 ambient_light(Frame f, vec3 at, vec3 n, uint seed) {
     return (sky_at(f, n, 5.0) * 0.6 + sky_at(f, normalize(n + vec3(0, 0.6, 0)), 5.0) * 0.4);
 }
 
-vec3 trace_reflection(Frame f, vec3 from, vec3 way, float rough, inout uint seed) {
+// What a path through water still needs: light from one ray. All paths share a single place that follows it, because
+// that code is large. The colour is `base + take * light`.
+struct Rest { vec3 base; vec3 take; vec3 from; vec3 way; float rough; };
+
+// `clear` is above 0 inside water: how much of each colour a metre takes away. Beyond `reach` there is only `murk` then.
+vec3 trace_reflection(Frame f, vec3 from, vec3 way, float reach, float rough, vec3 clear, vec3 murk, inout uint seed) {
+    bool inside = clear.x + clear.y + clear.z > 0.0;
 #ifdef RAYS
     if (f.rays != 0ul) {
         Hit hit;
-        if (trace(f, from, way, 400.0, hit)) {
+        if (trace(f, from, way, reach, hit)) {
             vec3 came = lit(f, found(f, hit, from, way), way, seed, false);
-            if (f.fog > 0.0) {
+            if (inside) {
+                came = mix(murk, came, exp(-clear * hit.far));
+            } else if (f.fog > 0.0) {
                 came = mix(f.fog_color * luminance(sky_at(f, vec3(0, 1, 0), 5.0)) * 1.5, came, exp(-hit.far * f.fog));
             }
             return came;
         }
-        return sky_with_sun(f, way);
+        return inside ? murk * 0.7 : sky_with_sun(f, way);
     }
 #endif
+    if (inside) return murk * 0.7;
     vec3 sky = sky_at(f, way, rough * 4.0);
     Around known = around(f, from, vec3(0, 1, 0), way, false, chance(seed));
     if (known.known > 0.0) {
@@ -183,6 +192,10 @@ void main() {
 
     uint seed = stir(uint(pixel.x) + uint(pixel.y) * 8192u) ^ stir(f.number * 9781u + 13u);
 
+    Rest rest = Rest(vec3(0), vec3(0), from, way, 0.0);
+    float reaches = 400.0;
+    vec3 inside_absorb = vec3(0), inside_murk = vec3(0);
+
     // Underwater view: absorption, caustics on submerged surfaces, and Snell's window looking up.
     if (under_idx >= 0) {
         Water w = push.waters.at[uint(under_idx)];
@@ -191,7 +204,6 @@ void main() {
         vec3 absorb = water_absorb(w);
         vec3 amb = ambient_light(f, from, vec3(0, 1, 0), seed);
         vec3 scatter = w.color * (amb * 0.9 + f.sun_color * smoothstep(-0.05, 0.1, f.sun.y) * 0.12);
-        vec3 result;
         if (hit_t > 0.0 && hit_t < reach) {
             // Looking up at the underside of the water surface.
             vec3 at = from + way * hit_t;
@@ -204,29 +216,24 @@ void main() {
             if (dot(under_n, -way) < 0.02) under_n = normalize(under_n - way * (0.02 - dot(under_n, -way)));
             vec3 out_way = refract(way, under_n, 1.333);
             vec3 refl_way = reflect(way, under_n);
-            vec3 internal_col = scatter;
-            float trans_len = max(hit_t, 0.0);
-            vec3 tr = exp(-absorb * trans_len);
+            vec3 tr = exp(-absorb * max(hit_t, 0.0));
+            rest.base = scatter * (1.0 - tr);
+            rest.rough = 0.04;
             if (dot(out_way, out_way) > 1e-4) {
                 float nv = max(dot(under_n, -way), 0.0);
                 float fresnel = clamp(0.02 + 0.98 * pow(1.0 - nv, 5.0), 0.0, 1.0);
-                vec3 above = trace_reflection(f, at + vec3(0, 0.03, 0), normalize(out_way), 0.04, seed);
-                result = mix(above, internal_col, fresnel) * tr + scatter * (1.0 - tr);
+                rest.base += scatter * tr * fresnel;
+                rest.take = tr * (1.0 - fresnel);
+                rest.from = at + vec3(0, 0.03, 0);
+                rest.way = normalize(out_way);
             } else {
                 // Total internal reflection outside Snell's window: mirror the submerged scene underneath.
-                vec3 deep_refl = scatter * 0.7;
-#ifdef RAYS
-                if (f.rays != 0ul) {
-                    Hit thit;
-                    float treach = min(w.clear * 3.0, 24.0);
-                    if (trace(f, at - vec3(0, 0.03, 0), normalize(refl_way), treach, thit)) {
-                        vec3 tcol = lit(f, found(f, thit, at - vec3(0, 0.03, 0), normalize(refl_way)), normalize(refl_way), seed, false);
-                        vec3 ttr = exp(-absorb * thit.far);
-                        deep_refl = tcol * ttr + scatter * (1.0 - ttr);
-                    }
-                }
-#endif
-                result = deep_refl * tr + scatter * (1.0 - tr);
+                rest.take = tr;
+                rest.from = at - vec3(0, 0.03, 0);
+                rest.way = normalize(refl_way);
+                reaches = min(w.clear * 3.0, 24.0);
+                inside_absorb = absorb;
+                inside_murk = scatter;
             }
         } else {
             // Looking at submerged geometry (or open deep water).
@@ -254,11 +261,9 @@ void main() {
             }
             float dist = min(reach, w.clear * 6.0);
             vec3 tr = exp(-absorb * dist);
-            result = col * tr + scatter * (1.0 - tr);
+            rest.base = col * tr + scatter * (1.0 - tr);
         }
-        imageStore(images[push.to], pixel, vec4(min(result, vec3(6e4)), 1.0));
-        return;
-    }
+    } else {
 
     // Above water: find the closest water surface intersection in front of opaque geometry.
     int best_idx = -1;
@@ -375,7 +380,9 @@ void main() {
     if (!best_side && refl_dir.y < 0.005) {
         refl_dir = normalize(vec3(refl_dir.x, 0.005, refl_dir.z));
     }
-    vec3 reflected = trace_reflection(f, at + n * 0.025, refl_dir, water_rough, seed);
+    rest.from = at + n * 0.025;
+    rest.way = refl_dir;
+    rest.rough = water_rough;
 
     // Direct sun and nearby lamp specular highlights (including explosion flashes).
     vec3 spec = vec3(0.0);
@@ -398,7 +405,8 @@ void main() {
     float nv = max(dot(n, v), 0.0);
     float leans = sqrt(lost);
     float fresnel = 0.02 + 0.98 * pow(1.0 - nv, 5.0 * exp(-2.69 * leans)) / (1.0 + 22.7 * leans * sqrt(leans));
-    vec3 water_col = mix(refracted, reflected, fresnel) + spec;
+    vec3 water_col = refracted * (1.0 - fresnel) + spec;
+    float take = fresnel;
 
     // Whitewater foam from simulation wakes/splashes plus shoreline contact foam.
     float shore = 0.0;
@@ -414,19 +422,22 @@ void main() {
         float lacy = water_foam_pattern(at.xz, drift, w.time);
         float foam = smoothstep(0.18, 0.78, foam_raw * 0.85 + (lacy - 0.35) * 0.55) * smoothstep(0.02, 0.25, foam_raw);
         vec3 foam_lit = vec3(0.92, 0.95, 0.98) * (amb + f.sun_color * sun_vis * max(dot(n, f.sun), 0.0) / PI + lamp_diffuse);
-        water_col = mix(water_col, foam_lit, clamp(foam * 0.92, 0.0, 0.92));
+        float white = clamp(foam * 0.92, 0.0, 0.92);
+        water_col = mix(water_col, foam_lit, white);
+        take *= 1.0 - white;
     }
 
     // Scene distance fog.
     if (f.fog > 0.0) {
         float seen = exp(-best_t * f.fog);
         water_col = mix(f.fog_color * luminance(sky_at(f, vec3(0, 1, 0), 5.0)) * 1.5, water_col, seen);
+        take *= seen;
     }
 
     // Smooth feathering right where shallow water meets dry ground or solid hulls.
     float edge_alpha = best_side ? 1.0 : (smoothstep(WATER_FILM, 0.028, hs.y) * smoothstep(0.0, 0.022, raw_path));
-    vec3 final_col = mix(behind, water_col, edge_alpha);
-    imageStore(images[push.to], pixel, vec4(min(final_col, vec3(6e4)), 1.0));
+    rest.base = mix(behind, water_col, edge_alpha);
+    rest.take = vec3(take * edge_alpha);
 
     // Reproject water surface motion so TAA tracks waves cleanly as the camera moves.
     if (edge_alpha > 0.35) {
@@ -434,4 +445,11 @@ void main() {
         vec2 motion = f.flat_height > 0.0 ? vec2(0.0) : (now_clip.xy / now_clip.w - before_clip.xy / before_clip.w) * 0.5;
         imageStore(images[push.motion], pixel, vec4(motion, 0.0, 0.0));
     }
+    }
+
+    vec3 seen = rest.base;
+    if (rest.take.x + rest.take.y + rest.take.z > 0.0) {
+        seen += rest.take * trace_reflection(f, rest.from, rest.way, reaches, rest.rough, inside_absorb, inside_murk, seed);
+    }
+    imageStore(images[push.to], pixel, vec4(min(seen, vec3(6e4)), 1.0));
 }

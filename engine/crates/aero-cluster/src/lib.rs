@@ -16,6 +16,7 @@
 //! let cut = shape.cut().unwrap();
 //! assert_eq!(cut.clusters.len(), 1);
 //! ```
+pub mod compact;
 pub mod cut;
 pub mod foliage;
 pub mod levels;
@@ -29,6 +30,10 @@ mod tests;
 #[cfg(test)]
 mod tests_hostile;
 
+pub use compact::{
+    fold_oct8, pack_cone8, unfold_oct8, unpack_cone8, unpack_triangle_3b, CompactBytes,
+    CompactCluster, CompactCut, CompactVertex,
+};
 pub use types::{
     fold, unfold, Cluster, ClusterError, Cut, Result, Shape, Vertex, MOST_TRIANGLES, MOST_VERTICES,
 };

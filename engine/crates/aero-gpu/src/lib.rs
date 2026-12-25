@@ -23,7 +23,7 @@ pub mod vk;
 
 pub use commands::{Commands, Pass, Target};
 pub use device::{Gpu, Options, Prefer};
-pub use pipeline::{ComputeDesc, Cull, Pipeline, RasterDesc, Shader, Stage};
+pub use pipeline::{Compiler, ComputeDesc, Cull, Pipeline, RasterDesc, Shader, Stage};
 pub use rays::{Geometry, Instance, Structure};
 pub use resources::{Buffer, Format, Image, ImageDesc, Memory, Slice};
 pub use swapchain::Swapchain;

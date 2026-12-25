@@ -24,6 +24,14 @@ pub fn detect_kind(bytes: &[u8]) -> Result<AssetKind> {
     if bytes.starts_with(b"#?RADIANCE") || bytes.starts_with(b"#?RGBE") {
         return Ok(AssetKind::Hdr);
     }
+    if bytes.len() >= 128 && &bytes[0..4] == b"DDS " {
+        return Ok(AssetKind::Dds);
+    }
+    if bytes.len() >= 80
+        && bytes[0..12] == [0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A]
+    {
+        return Ok(AssetKind::Ktx2);
+    }
     if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
         return Ok(AssetKind::Wav);
     }
@@ -179,6 +187,8 @@ pub fn explain_error(kind: AssetKind, path_label: &str, detail: &str) -> AssetEr
         AssetKind::Png => "re-export as valid 8/16-bit PNG (non-truncated IDAT and CRC)",
         AssetKind::Jpg => "re-export as baseline or progressive JPEG (no CMYK/corrupt SOS)",
         AssetKind::Hdr => "re-export as Radiance RGBE .hdr starting with #?RADIANCE",
+        AssetKind::Dds => "export DDS as DX9 DXT1/DXT5/BC4U/BC5U or DX10 BC1-BC7 2D texture",
+        AssetKind::Ktx2 => "export KTX2 2D texture with supercompression 0 and BC1-BC7/RGBA8 format",
         AssetKind::Tga => "re-export as uncompressed or RLE 8/24/32-bit TGA",
         AssetKind::Wav => "re-export as PCM 8/16/24/32-bit or IEEE float WAV",
         AssetKind::Ogg => "re-encode as valid Ogg Vorbis audio stream",

@@ -2,8 +2,8 @@
 
 use crate::components::{Cloth, RagdollRig, Rope};
 use crate::Mechanics;
-use aero_math::{Quat, Vec3};
-use aero_physics::{PbdSystem, Ragdoll};
+use aero_math::{Quat, Ray, Vec3};
+use aero_physics::{PbdSystem, QueryFilter, Ragdoll};
 use aero_script::{row_of, rows, Component, Place};
 use aero_world::{Entity, Value, World};
 
@@ -11,8 +11,21 @@ use aero_world::{Entity, Value, World};
 pub(crate) struct RagdollSlot {
     pub entity: Entity,
     pub ragdoll: Ragdoll,
+    pub scale: f32,
     pub poses: Vec<(Vec3, Quat)>,
     pub seen: u32,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct StandUpSlot {
+    pub entity: Entity,
+    pub from: Vec<(Vec3, Quat)>,
+    pub to: Vec<(Vec3, Quat)>,
+    pub poses: Vec<(Vec3, Quat)>,
+    pub root_pos: Vec3,
+    pub root_rot: Quat,
+    pub elapsed: f32,
+    pub duration: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -34,9 +47,70 @@ impl Mechanics {
         self.pending_ragdoll_poses.push((entity, poses, vels));
     }
 
-    /// Reads current physics world poses `(pos, rot)` for every bone of an active ragdoll.
+    /// Reads current physics world poses `(pos, rot)` for every bone of an active or standing ragdoll.
     pub fn ragdoll_bone_poses(&self, entity: Entity) -> Option<&[(Vec3, Quat)]> {
-        self.ragdoll_slots.iter().find(|s| s.entity == entity).map(|s| s.poses.as_slice())
+        if let Some(s) = self.ragdoll_slots.iter().find(|s| s.entity == entity) {
+            return Some(s.poses.as_slice());
+        }
+        self.standup_slots.iter().find(|s| s.entity == entity).map(|s| s.poses.as_slice())
+    }
+
+    /// Iterates every active or standing-up ragdoll with its world-space bone poses `(pos, rot)`.
+    pub fn ragdoll_views(&self) -> impl Iterator<Item = (Entity, &[(Vec3, Quat)])> {
+        self.ragdoll_slots.iter().map(|s| (s.entity, s.poses.as_slice()))
+            .chain(self.standup_slots.iter().map(|s| (s.entity, s.poses.as_slice())))
+    }
+
+    /// True while a ragdoll is actively blending from its lying pose back to standing upright.
+    pub fn is_standing_up(&self, entity: Entity) -> bool {
+        self.standup_slots.iter().any(|s| s.entity == entity)
+    }
+
+    /// Transitions an active ragdoll back to standing upright over `blend_secs`.
+    pub fn stand_up_ragdoll(&mut self, entity: Entity, blend_secs: f32) -> bool {
+        let Some(idx) = self.ragdoll_slots.iter().position(|s| s.entity == entity) else {
+            return false;
+        };
+        let slot = self.ragdoll_slots.swap_remove(idx);
+        let dur = if blend_secs.is_finite() { blend_secs.clamp(0.05, 5.0) } else { 0.35 };
+        self.begin_stand_up(slot, dur);
+        true
+    }
+
+    fn begin_stand_up(&mut self, slot: RagdollSlot, duration: f32) {
+        let pelvis = slot.poses.first().copied().unwrap_or((Vec3::ZERO, Quat::IDENTITY));
+        let torso = slot.poses.get(1).copied().unwrap_or(pelvis);
+        let fwd_raw = torso.1 * -Vec3::Z;
+        let flat = Vec3::new(fwd_raw.x, 0.0, fwd_raw.z);
+        let yaw = if flat.length_squared() > 1e-4 {
+            aero_math::atan2(-flat.x, -flat.z)
+        } else {
+            let pf = pelvis.1 * -Vec3::Z;
+            aero_math::atan2(-pf.x, -pf.z)
+        };
+        let root_rot = Quat::from_axis_angle(Vec3::Y, yaw);
+        let ignore_group = slot.ragdoll.ignore_group;
+        for b in slot.ragdoll.bodies { self.phys.remove_body(b); }
+        for j in slot.ragdoll.joints { self.phys.remove_joint(j); }
+        let mut filter = QueryFilter::default();
+        filter.include_dynamic = false;
+        let ground_y = self.phys.raycast(
+            &Ray { origin: Vec3::new(pelvis.0.x, pelvis.0.y + 1.0, pelvis.0.z), direction: -Vec3::Y },
+            4.0,
+            &filter,
+        ).map_or((pelvis.0.y - 0.1 * slot.scale).max(0.0), |h| h.point.y);
+        let _ = ignore_group;
+        let root_pos = Vec3::new(pelvis.0.x, ground_y, pelvis.0.z);
+        let tmpl = Ragdoll::humanoid_template(slot.scale);
+        let to: Vec<(Vec3, Quat)> = tmpl.iter()
+            .map(|b| (root_pos + root_rot * b.position, (root_rot * b.rotation).normalize()))
+            .collect();
+        let poses = slot.poses.clone();
+        self.standup_slots.retain(|s| s.entity != slot.entity);
+        self.standup_slots.push(StandUpSlot {
+            entity: slot.entity, from: slot.poses, to, poses, root_pos, root_rot,
+            elapsed: 0.0, duration,
+        });
     }
 
     /// Reads current XPBD cloth particle positions in world space for rendering.
@@ -70,12 +144,19 @@ impl Mechanics {
                 self.ragdoll_slots[p].seen = stamp;
                 continue;
             }
-            let tmpl = Ragdoll::humanoid_template(rg.scale.max(0.1));
+            let scale = rg.scale.max(0.1);
+            let tmpl = Ragdoll::humanoid_template(scale);
             let ig = (ea.index + 1) | 0x4000_0000;
             let Ok(rag) = Ragdoll::build(&mut self.phys, &tmpl, place.position, place.rotation, ig)
             else { continue };
+            self.standup_slots.retain(|s| s.entity != ea);
             let pending_pos = self.pending_ragdoll_poses.iter().position(|(e, _, _)| *e == ea);
             let pending = pending_pos.map(|pi| self.pending_ragdoll_poses.swap_remove(pi));
+            let walker_vel = self.walker_slots.get(ea.index as usize)
+                .filter(|w| w.active && w.entity_gen == ea.generation)
+                .map(|w| w.ctrl.velocity + w.shove)
+                .unwrap_or(Vec3::ZERO);
+            let base_vel = if rg.velocity != Vec3::ZERO { rg.velocity } else { walker_vel };
             for (bi, &bid) in rag.bodies.iter().enumerate() {
                 if let Some((_, ref poses, ref vels)) = pending {
                     if let Some(&(bp, br)) = poses.get(bi) {
@@ -84,26 +165,27 @@ impl Mechanics {
                     if let Some(Some(&(bv, bw))) = vels.as_ref().map(|vs| vs.get(bi)) {
                         self.phys.set_velocity(bid, bv, bw);
                     } else {
-                        self.phys.set_velocity(bid, rg.velocity, rg.spin);
+                        self.phys.set_velocity(bid, base_vel, rg.spin);
                     }
                 } else {
-                    self.phys.set_velocity(bid, rg.velocity, rg.spin);
+                    self.phys.set_velocity(bid, base_vel, rg.spin);
                 }
             }
             let poses = rag.bodies.iter().map(|&bid| (
                 self.phys.position(bid).unwrap_or(place.position),
                 self.phys.rotation(bid).unwrap_or(place.rotation),
             )).collect();
-            self.ragdoll_slots.push(RagdollSlot { entity: ea, ragdoll: rag, poses, seen: stamp });
+            self.ragdoll_slots.push(RagdollSlot { entity: ea, ragdoll: rag, scale, poses, seen: stamp });
         }
     }
 
-    pub(crate) fn update_ragdolls(&mut self, world: &mut World, stamp: u32) {
+    pub(crate) fn update_ragdolls(&mut self, world: &mut World, stamp: u32, dt: f32) {
         if world.table(RagdollRig::NAME).is_err() {
             for s in self.ragdoll_slots.drain(..) {
                 for b in s.ragdoll.bodies { self.phys.remove_body(b); }
                 for j in s.ragdoll.joints { self.phys.remove_joint(j); }
             }
+            self.standup_slots.clear();
             return;
         }
         let mut updates: Vec<(Entity, u32, u32, Option<(Vec3, Quat)>)> = Vec::new();
@@ -132,12 +214,20 @@ impl Mechanics {
             }
         }
         let mut i = 0;
+        let mut stand_ups = Vec::new();
         while i < self.ragdoll_slots.len() {
             if self.ragdoll_slots[i].seen != stamp {
                 let s = self.ragdoll_slots.swap_remove(i);
-                for b in s.ragdoll.bodies { self.phys.remove_body(b); }
-                for j in s.ragdoll.joints { self.phys.remove_joint(j); }
+                if world.entity(s.entity.index) == Some(s.entity) {
+                    stand_ups.push(s);
+                } else {
+                    for b in s.ragdoll.bodies { self.phys.remove_body(b); }
+                    for j in s.ragdoll.joints { self.phys.remove_joint(j); }
+                }
             } else { i += 1; }
+        }
+        for s in stand_ups {
+            self.begin_stand_up(s, 0.35);
         }
         for (e, spawned, asleep, root) in updates {
             let _ = world.set(e, RagdollRig::NAME, "spawned", &Value::U32(spawned));
@@ -145,6 +235,44 @@ impl Mechanics {
             if let Some((rp, rq)) = root {
                 let _ = world.set(e, "place", "position", &Value::Vec3(rp));
                 let _ = world.set(e, "place", "rotation", &Value::Quat(rq));
+            }
+        }
+        // Advance stand-up bone blends and snap entity upright on ground.
+        let mut si = 0;
+        while si < self.standup_slots.len() {
+            let (done, entity, root_pos, root_rot) = {
+                let st = &mut self.standup_slots[si];
+                st.elapsed = (st.elapsed + dt).min(st.duration);
+                let t = (st.elapsed / st.duration).clamp(0.0, 1.0);
+                let k = t * t * (3.0 - 2.0 * t);
+                let n = st.from.len().min(st.to.len());
+                for bi in 0..n {
+                    let (fp, fq) = st.from[bi];
+                    let (tp, tq) = st.to[bi];
+                    st.poses[bi] = (fp.lerp(tp, k), fq.slerp(tq, k).normalize());
+                }
+                (t >= 1.0, st.entity, st.root_pos, st.root_rot)
+            };
+            let place_y = self.walker_slots.get(entity.index as usize)
+                .filter(|w| w.active && w.entity_gen == entity.generation)
+                .map(|w| root_pos.y + w.ctrl.settings.standing_half_height + w.ctrl.settings.radius)
+                .unwrap_or(root_pos.y);
+            let upright_pos = Vec3::new(root_pos.x, place_y, root_pos.z);
+            let _ = world.set(entity, "place", "position", &Value::Vec3(upright_pos));
+            let _ = world.set(entity, "place", "rotation", &Value::Quat(root_rot));
+            if let Some(w) = self.walker_slots.get_mut(entity.index as usize)
+                .filter(|w| w.active && w.entity_gen == entity.generation)
+            {
+                w.ctrl.position = upright_pos;
+                w.ctrl.velocity = Vec3::ZERO;
+                w.shove = Vec3::ZERO;
+            }
+            if done {
+                let _ = world.set(entity, RagdollRig::NAME, "spawned", &Value::U32(0));
+                let _ = world.set(entity, RagdollRig::NAME, "asleep", &Value::U32(0));
+                self.standup_slots.swap_remove(si);
+            } else {
+                si += 1;
             }
         }
     }

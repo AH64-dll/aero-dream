@@ -1,18 +1,19 @@
 //! Persistent deterministic graph colouring for race-free parallel batches.
 //!
-//! Existing pairs try to reuse last tick's colour first so constraint ordering stays
-//! stable across frames and only new or conflicting edges run the greedy search.
+//! Uses a single 32-bit colour bitmask per body (fitting in L1/L2 even at 20k bodies)
+//! so cached edges stay on last tick's colour and conflicts pick the lowest free bit
+//! via `trailing_zeros()` in canonical order.
 
 /// Number of parallel colour buckets; overflow spills to the scalar bucket.
 pub const PARALLEL_COLORS: usize = 24;
 pub const OVERFLOW_COLOR: usize = PARALLEL_COLORS;
 pub const TOTAL_COLORS: usize = PARALLEL_COLORS + 1;
+const ALL_COLORS_MASK: u32 = (1u32 << PARALLEL_COLORS) - 1;
 
-/// Reusable timestamp table for zero-allocation persistent colouring.
+/// Reusable bitmask table for zero-allocation persistent colouring.
 pub struct GraphColorer {
-    words_per_color: usize,
-    stamps: Vec<u32>,
-    cur_stamp: u32,
+    /// Bit `c` is set when body `i` already participates in a constraint of colour `c`.
+    used_mask: Vec<u32>,
     pub counts: [usize; TOTAL_COLORS],
     pub offsets: [usize; TOTAL_COLORS],
     pub cursor: [usize; TOTAL_COLORS],
@@ -31,9 +32,7 @@ impl Default for GraphColorer {
 impl GraphColorer {
     pub fn new() -> Self {
         Self {
-            words_per_color: 0,
-            stamps: Vec::new(),
-            cur_stamp: 0,
+            used_mask: Vec::new(),
             counts: [0; TOTAL_COLORS],
             offsets: [0; TOTAL_COLORS],
             cursor: [0; TOTAL_COLORS],
@@ -45,21 +44,11 @@ impl GraphColorer {
 
     /// Resets per-step occupancy without allocating once warmed up.
     pub fn begin(&mut self, body_count: usize, constraint_count: usize) {
-        self.words_per_color = body_count.max(1);
-        let needed = PARALLEL_COLORS * self.words_per_color;
-        if self.stamps.len() < needed {
-            // Old marks would come true again once the count gets back to them.
-            self.stamps.clear();
-            self.stamps.resize(needed + needed / 2, 0);
-            self.cur_stamp = 0;
+        let n = body_count.max(1);
+        if self.used_mask.len() < n {
+            self.used_mask.resize(n + n / 2, 0);
         }
-        self.cur_stamp = self.cur_stamp.wrapping_add(1);
-        if self.cur_stamp == 0 {
-            for s in &mut self.stamps {
-                *s = 0;
-            }
-            self.cur_stamp = 1;
-        }
+        self.used_mask[..n].fill(0);
         self.counts = [0; TOTAL_COLORS];
         self.assigned.clear();
         self.assigned.resize(constraint_count, OVERFLOW_COLOR as u8);
@@ -87,15 +76,12 @@ impl GraphColorer {
         }
         let c = hint as usize;
         if c < PARALLEL_COLORS {
-            let stamp = self.cur_stamp;
-            let base = c * self.words_per_color;
-            let ai = a as usize;
-            let bi = b as usize;
-            let a_busy = dyn_a && self.stamps[base + ai] == stamp;
-            let b_busy = dyn_b && self.stamps[base + bi] == stamp;
-            if !a_busy && !b_busy {
-                if dyn_a { self.stamps[base + ai] = stamp; }
-                if dyn_b { self.stamps[base + bi] = stamp; }
+            let bit = 1u32 << c;
+            let blocked = (if dyn_a { self.used_mask[a as usize] } else { 0 })
+                | (if dyn_b { self.used_mask[b as usize] } else { 0 });
+            if (blocked & bit) == 0 {
+                if dyn_a { self.used_mask[a as usize] |= bit; }
+                if dyn_b { self.used_mask[b as usize] |= bit; }
                 self.assigned[idx as usize] = c as u8;
                 self.counts[c] += 1;
                 return true;
@@ -107,24 +93,21 @@ impl GraphColorer {
 
     /// Greedily assigns the lowest free colour to every deferred constraint in canonical order.
     pub fn assign_queued(&mut self) {
-        let stamp = self.cur_stamp;
-        let stride = self.words_per_color;
+        let mask_slice = &mut self.used_mask;
         for i in 0..self.pending.len() {
             let (idx, a, b, dyn_a, dyn_b) = self.pending[i];
-            let ai = a as usize;
-            let bi = b as usize;
-            let mut chosen = OVERFLOW_COLOR;
-            for c in 0..PARALLEL_COLORS {
-                let base = c * stride;
-                let a_busy = dyn_a && self.stamps[base + ai] == stamp;
-                let b_busy = dyn_b && self.stamps[base + bi] == stamp;
-                if !a_busy && !b_busy {
-                    if dyn_a { self.stamps[base + ai] = stamp; }
-                    if dyn_b { self.stamps[base + bi] = stamp; }
-                    chosen = c;
-                    break;
-                }
-            }
+            let blocked = (if dyn_a { mask_slice[a as usize] } else { 0 })
+                | (if dyn_b { mask_slice[b as usize] } else { 0 });
+            let free = (!blocked) & ALL_COLORS_MASK;
+            let chosen = if free != 0 {
+                let c = free.trailing_zeros() as usize;
+                let bit = 1u32 << c;
+                if dyn_a { mask_slice[a as usize] |= bit; }
+                if dyn_b { mask_slice[b as usize] |= bit; }
+                c
+            } else {
+                OVERFLOW_COLOR
+            };
             self.counts[chosen] += 1;
             self.assigned[idx as usize] = chosen as u8;
         }

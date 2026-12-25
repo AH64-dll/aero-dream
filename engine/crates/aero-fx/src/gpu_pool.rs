@@ -1,9 +1,11 @@
 //! Single-pool multi-emitter GPU particle system: 1 spawn, 1 sim, 1 counting sort, 1 indirect draw.
-use crate::desc::{generate_beam_points, BeamDesc, EmitShape, EmitterDesc, RibbonDesc};
+use crate::desc::{generate_beam_points, BeamDesc, EmitterDesc, RibbonDesc};
 use crate::flipbook_gen::{generate_flipbook, FlipbookKind};
-use crate::gpu_pool_shaders::{
-    pool_prefix_glsl, pool_render_frag_glsl, pool_render_vert_glsl, pool_scatter_glsl,
-    pool_sim_glsl, pool_spawn_glsl,
+use crate::gpu_pool_render_sh::{pool_render_frag_glsl, pool_render_vert_glsl};
+use crate::gpu_pool_shaders::{pool_prefix_glsl, pool_scatter_glsl, pool_sim_glsl, pool_spawn_glsl};
+use crate::gpu_pool_types::{
+    pack_row, PoolCamGpu, PoolCounters, PoolEmitterHandle, PoolParticle, PoolRow, PrefixPush,
+    RenderPush, ScatterPush, SimPush, SpawnJob, SpawnPush, DEPTH_SLICES, MAX_POOL_EMITTERS,
 };
 use crate::gpu_shaders::{fx_ribbon_frag_glsl, fx_ribbon_vert_glsl};
 use crate::gpu_types::{
@@ -15,125 +17,6 @@ use aero_gpu::{
     Result, Shader, Stage,
 };
 use aero_shader::{compile, Options as ShOpts, Stage as ShStage, AERO_GLSL};
-
-pub const MAX_POOL_EMITTERS: usize = 1024;
-pub const DEPTH_SLICES: u32 = 32;
-const SLICE_MIN_M: f32 = 0.05;
-const SLICE_MAX_M: f32 = 120.0;
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct PoolParticle {
-    pub pos_age: [f32; 4],
-    pub vel_life: [f32; 4],
-    pub misc: [f32; 4],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct PoolRow {
-    pub gravity_drag: [f32; 4],
-    pub wind_turb: [f32; 4],
-    pub origin_tscale: [f32; 4],
-    pub dir_bounce: [f32; 4],
-    pub life_speed: [f32; 4],
-    pub size_rot: [f32; 4],
-    pub spin_fric: [f32; 4],
-    pub shape_a: [f32; 4],
-    pub shape_b: [f32; 4],
-    pub light_cfg: [f32; 4],
-    pub render_cfg: [f32; 4],
-    pub tint: [f32; 4],
-    pub flip_cfg: [u32; 4],
-    pub state: [u32; 4],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SpawnJob {
-    pub emitter: u32,
-    pub count: u32,
-    pub seed: u32,
-    pub offset: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PoolCounters {
-    pub dead_top: u32,
-    pub live_count: u32,
-    pub light_count: u32,
-    pub evicted: u32,
-    pub total_sorted: u32,
-    pub pad0: u32,
-    pub pad1: u32,
-    pub pad2: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-struct PoolCamGpu {
-    view_proj: [[f32; 4]; 4],
-    inv_view_proj: [[f32; 4]; 4],
-    cam_pos_thick: [f32; 4],
-    cam_right_soft: [f32; 4],
-    cam_up_tex: [f32; 4],
-    light_dir_w: [f32; 4],
-    light_col_h: [f32; 4],
-    ambient_pad: [f32; 4],
-    extra: [f32; 4],
-}
-
-impl PoolCamGpu {
-    fn from_view(v: &FxView, time: f32) -> Self {
-        Self {
-            view_proj: v.view_proj,
-            inv_view_proj: v.inv_view_proj,
-            cam_pos_thick: [v.camera_pos[0], v.camera_pos[1], v.camera_pos[2], v.depth_thickness],
-            cam_right_soft: [v.camera_right[0], v.camera_right[1], v.camera_right[2], v.soft_depth],
-            cam_up_tex: [v.camera_up[0], v.camera_up[1], v.camera_up[2], f32::from_bits(v.depth_tex)],
-            light_dir_w: [v.light_dir[0], v.light_dir[1], v.light_dir[2], v.screen_size[0] as f32],
-            light_col_h: [v.light_color[0], v.light_color[1], v.light_color[2], v.screen_size[1] as f32],
-            ambient_pad: [v.ambient[0], v.ambient[1], v.ambient[2], 0.0],
-            extra: [v.gain, f32::from_bits(v.sky_tex), v.sky_light, time],
-        }
-    }
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct SpawnPush {
-    rows: u64, parts: u64, dead: u64, cnt: u64, jobs: u64, cam: u64,
-    job_count: u32, total_spawns: u32, cap: u32, pad: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct SimPush {
-    rows: u64, parts: u64, dead: u64, cnt: u64, slice_of: u64, hist: u64, lights: u64, cam: u64,
-    dt: f32, cap: u32, time: f32, pad: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct PrefixPush { hist: u64, cursor: u64, cmds: u64, cnt: u64 }
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct ScatterPush { slice_of: u64, cursor: u64, sorted: u64, cap: u32, pad: u32 }
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct RenderPush {
-    rows: u64, parts: u64, sorted: u64, size_luts: u64, col_luts: u64, lights: u64, cnt: u64, cam: u64,
-}
-
-/// Stable O(1) handle referencing one row in `GpuPoolFx`'s emitter table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct PoolEmitterHandle {
-    pub slot: u32,
-    pub generation: u32,
-}
 
 struct SlotState {
     gen: u32,
@@ -160,79 +43,6 @@ fn compile_sh(src: &str, name: &str, stage: ShStage) -> Result<Vec<u32>> {
     Ok(res.spirv)
 }
 
-/// Log-depth slice index (`0` = farthest `>=120m`, `31` = nearest `<=0.05m`).
-pub fn slice_of_dist(dist_m: f32) -> u32 {
-    let d = dist_m.max(SLICE_MIN_M);
-    let norm = ((d / SLICE_MIN_M).ln() / (SLICE_MAX_M / SLICE_MIN_M).ln()).clamp(0.0, 0.9999);
-    31 - ((norm * 32.0) as u32).min(31)
-}
-
-/// Depth interval `(near_m, far_m)` owned by one slice (`0` farthest, `31` nearest).
-pub fn slice_bounds(slice: u32) -> (f32, f32) {
-    let s = slice.min(31);
-    let inv = 31 - s;
-    let k = (SLICE_MAX_M / SLICE_MIN_M).ln();
-    let near = if s == 31 { 0.0 } else { SLICE_MIN_M * ((inv as f32 / 32.0) * k).exp() };
-    let far = if s == 0 { f32::INFINITY } else { SLICE_MIN_M * (((inv + 1) as f32 / 32.0) * k).exp() };
-    (near, far)
-}
-
-fn kind_mode_and_mix(desc: &EmitterDesc) -> (u32, f32, f32, u32) {
-    // Returns (mode, additive_mix, stretch, extra_flags).
-    match desc.name.as_str() {
-        "fire" => (1, 0.72, 0.0, 0),
-        "smoke" => (2, 0.0, 0.0, 0),
-        "dust" => (3, 0.15, 0.0, 0),
-        "water_splash" | "splash" => (4, 0.18, 0.55, 4),
-        "magic" | "portal" => (5, 0.88, 0.0, 0),
-        "sparks" | "blood_free_hit" => (6, 0.94, 1.45, 4),
-        "explosion" => (7, 0.28, 0.0, 0),
-        "rain" => (8, 0.18, 3.2, 4),
-        _ => (0, 0.0, 0.0, 0),
-    }
-}
-
-fn pack_row(slot: u32, st: &SlotState, flip_tex: u32) -> PoolRow {
-    let d = &st.desc;
-    let (shape_kind, shape_a, shape_b) = match &d.shape {
-        EmitShape::Point => (0u32, [0.0; 4], [0.0; 4]),
-        EmitShape::Cone { angle_rad, radius } => (1u32, [*angle_rad, *radius, 0.0, 0.0], [0.0; 4]),
-        EmitShape::Box(h) => (2u32, [h.x, h.y, h.z, 0.0], [0.0; 4]),
-        EmitShape::Sphere { radius, shell } => {
-            (3u32, [*radius, if *shell { 1.0 } else { 0.0 }, 0.0, 0.0], [0.0; 4])
-        }
-        EmitShape::Line { start, end } => (4u32, [start.x, start.y, start.z, 0.0], [end.x, end.y, end.z, 0.0]),
-        EmitShape::MeshSurface { .. } => (0u32, [0.0; 4], [0.0; 4]),
-    };
-    let dir = if d.direction.length_squared() > 1e-6 {
-        d.direction.normalize()
-    } else {
-        aero_math::Vec3::new(0.0, 1.0, 0.0)
-    };
-    let (cols, rows, fps) = match d.flipbook {
-        Some(fb) => (fb.cols.max(1), fb.rows.max(1), fb.fps),
-        None => (4, 4, 16.0),
-    };
-    let (mode, add_mix, stretch, xflags) = kind_mode_and_mix(d);
-    let flags = xflags | if st.bounces { 2 } else { 0 };
-    PoolRow {
-        gravity_drag: [d.gravity.x, d.gravity.y, d.gravity.z, d.drag],
-        wind_turb: [d.wind.x, d.wind.y, d.wind.z, d.turbulence_strength],
-        origin_tscale: [d.origin.x, d.origin.y, d.origin.z, d.turbulence_scale],
-        dir_bounce: [dir.x, dir.y, dir.z, d.bounce],
-        life_speed: [d.life.min.max(0.02), d.life.max.max(0.02), d.speed.min, d.speed.max],
-        size_rot: [d.size.min, d.size.max, d.rotation.min, d.rotation.max],
-        spin_fric: [d.spin.min, d.spin.max, d.friction, 0.35],
-        shape_a,
-        shape_b,
-        light_cfg: [d.light_chance, d.light_radius, d.light_intensity, add_mix],
-        render_cfg: [stretch, fps, mode as f32, 0.0],
-        tint: st.tint,
-        flip_cfg: [flip_tex, cols, rows, flags],
-        state: [st.active as u32, st.gen & 0x3f, shape_kind, slot],
-    }
-}
-
 /// One shared GPU particle pool serving up to `MAX_POOL_EMITTERS` emitters simultaneously.
 pub struct GpuPoolFx {
     capacity: usize,
@@ -257,6 +67,7 @@ pub struct GpuPoolFx {
     lights: Buffer,
     slots: Vec<Option<SlotState>>,
     free_slots: Vec<u32>,
+    dirty_clear: Vec<u32>,
     next_gen: Vec<u32>,
     time: f32,
     frame_seed: u32,
@@ -310,7 +121,7 @@ impl GpuPoolFx {
         let size_luts = gpu.buffer((MAX_POOL_EMITTERS * LUT_SAMPLES * 4) as u64, Memory::Gpu)?;
         let col_luts = gpu.buffer((MAX_POOL_EMITTERS * LUT_SAMPLES * 16) as u64, Memory::Gpu)?;
         let slice_of = gpu.buffer((cap * 4) as u64, Memory::Gpu)?;
-        let hist = gpu.buffer((DEPTH_SLICES * 4) as u64, Memory::Gpu)?;
+        let hist = gpu.buffer(((DEPTH_SLICES + 1) * 4) as u64, Memory::Gpu)?;
         let cursor = gpu.buffer((DEPTH_SLICES * 4) as u64, Memory::Gpu)?;
         let sorted = gpu.buffer((cap * 4) as u64, Memory::Gpu)?;
         let indirect_cmds = gpu.buffer(((DEPTH_SLICES + 1) * 16) as u64, Memory::Gpu)?;
@@ -339,6 +150,7 @@ impl GpuPoolFx {
             flipbooks, parts, dead, cnt, rows_buf, size_luts, col_luts, slice_of, hist, cursor,
             sorted, indirect_cmds, lights, slots,
             free_slots: (0..MAX_POOL_EMITTERS as u32).rev().collect(),
+            dirty_clear: Vec::new(),
             next_gen: vec![1u32; MAX_POOL_EMITTERS],
             time: 0.0,
             frame_seed: 1,
@@ -373,6 +185,7 @@ impl GpuPoolFx {
             self.next_gen[idx] = (self.next_gen[idx].wrapping_add(1)) & 0x3f;
             if self.next_gen[idx] == 0 { self.next_gen[idx] = 1; }
             self.free_slots.push(h.slot);
+            self.dirty_clear.push(h.slot);
         }
     }
 
@@ -412,17 +225,32 @@ impl GpuPoolFx {
         self.frame_seed = self.frame_seed.wrapping_mul(1664525).wrapping_add(1013904223);
         let mut jobs = Vec::new();
         let mut total_spawns = 0u32;
-        let mut wrote_any = false;
+        if !self.dirty_clear.is_empty() {
+            let cleared = std::mem::take(&mut self.dirty_clear);
+            for slot in cleared {
+                if self.slots[slot as usize].is_some() { continue; }
+                let sl = cmd.room(std::mem::size_of::<PoolRow>() as u64)?;
+                sl.write(0, &[PoolRow::default()]);
+                cmd.copy(&sl, &self.rows_buf, (slot as usize * std::mem::size_of::<PoolRow>()) as u64);
+            }
+        }
         for slot in 0..MAX_POOL_EMITTERS {
             let Some(st) = self.slots[slot].as_mut() else { continue };
             if st.dirty_row {
                 let kind = FlipbookKind::for_name(&st.desc.name);
-                let row = pack_row(slot as u32, st, self.flipbooks[kind.index()].texture);
+                let row = pack_row(
+                    slot as u32,
+                    st.gen,
+                    st.active,
+                    st.bounces,
+                    &st.desc,
+                    st.tint,
+                    self.flipbooks[kind.index()].texture,
+                );
                 let sl = cmd.room(std::mem::size_of::<PoolRow>() as u64)?;
                 sl.write(0, &[row]);
                 cmd.copy(&sl, &self.rows_buf, (slot * std::mem::size_of::<PoolRow>()) as u64);
                 st.dirty_row = false;
-                wrote_any = true;
             }
             if st.dirty_lut {
                 let sz_lut = bake_size_lut(&st.desc);
@@ -434,7 +262,6 @@ impl GpuPoolFx {
                 s1.write(0, &c_lut);
                 cmd.copy(&s1, &self.col_luts, (slot * LUT_SAMPLES * 16) as u64);
                 st.dirty_lut = false;
-                wrote_any = true;
             }
             let prev = st.time;
             st.time += dt;
@@ -466,15 +293,8 @@ impl GpuPoolFx {
                 total_spawns = total_spawns.saturating_add(count);
             }
         }
-        let z_hist = cmd.room((DEPTH_SLICES * 4) as u64)?;
-        z_hist.write(0, &[0u32; DEPTH_SLICES as usize]);
-        cmd.copy(&z_hist, &self.hist, 0);
-        let z_light = cmd.room(4)?;
-        z_light.write(0, &[0u32]);
-        cmd.copy(&z_light, &self.cnt, 8); // offset of light_count
-        if wrote_any || !jobs.is_empty() {
-            cmd.barrier(Commands::COPY, Commands::COMPUTE);
-        }
+        cmd.fill(&self.hist, 0);
+        cmd.barrier(Commands::COPY, Commands::COMPUTE);
         let cam_addr = cmd.data(&[PoolCamGpu::from_view(view, self.time)])?;
         if !jobs.is_empty() && total_spawns > 0 {
             let job_addr = cmd.data(&jobs)?;
@@ -555,14 +375,14 @@ impl GpuPoolFx {
         if pts.len() < 2 { return Ok(()); }
         let denom = (pts.len() - 1) as f32;
         let halo: Vec<FxRibbonVert> = pts.iter().enumerate().map(|(i, p)| FxRibbonVert {
-            pos_width: [p.x, p.y, p.z, desc.width * 2.8],
-            color: [desc.color.x, desc.color.y, desc.color.z, desc.color.w * 0.45],
-            uv_misc: [i as f32 / denom, 0.0, 1.8, 1.8],
+            pos_width: [p.x, p.y, p.z, desc.width * 3.0],
+            color: [desc.color.x * 0.45, desc.color.y * 0.72, 1.0, desc.color.w * 0.52],
+            uv_misc: [i as f32 / denom, 0.0, 1.6, 1.6],
         }).collect();
         let core: Vec<FxRibbonVert> = pts.iter().enumerate().map(|(i, p)| FxRibbonVert {
-            pos_width: [p.x, p.y, p.z, desc.width * 0.75],
-            color: [1.0, 1.0, 1.0, desc.color.w],
-            uv_misc: [i as f32 / denom, 0.0, 5.5, 3.6],
+            pos_width: [p.x, p.y, p.z, desc.width * 0.55],
+            color: [0.92, 0.97, 1.0, desc.color.w],
+            uv_misc: [i as f32 / denom, 0.0, 6.0, 2.8],
         }).collect();
         self.draw_verts(cmd, &halo, view, t, true)?;
         self.draw_verts(cmd, &core, view, t, true)?;

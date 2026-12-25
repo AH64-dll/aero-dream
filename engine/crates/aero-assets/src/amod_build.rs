@@ -463,6 +463,7 @@ pub fn cook_shape(shape: &Shape, pool: &Pool) -> Result<CookedModelData> {
         skin: (bones > 0).then_some(0),
         camera: None,
         light: None,
+        instances: Vec::new(),
     };
     let bone = aero_model::Node { mesh: None, skin: None, ..node.clone() };
     let mut nodes = vec![node];

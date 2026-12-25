@@ -237,14 +237,16 @@ pub(crate) fn eval_edge_cost(
     let na = attr_norm(vf, base, attrs, nv);
     let nb = attr_norm(vt, base, attrs, nv);
     let ndiff = (1.0 - na.dot(nb)).max(0.0) as f64;
-    let norm_err = (elen * ndiff * 0.35).powi(2);
+    // Penalize sharp creases/silhouette breaks more strongly than gentle shading bends.
+    let norm_weight = if ndiff > 0.25 { 0.85 } else { 0.4 };
+    let norm_err = (elen * ndiff * norm_weight).powi(2);
     let uv_err = (attr_uv(vf, base, attrs, nv).distance(attr_uv(vt, base, attrs, nv)) as f64 * elen * 0.15)
         .powi(2);
     let col_err = if !attrs.colors.is_empty() {
-        (attr_col(vf, base, attrs, nv) - attr_col(vt, base, attrs, nv)).length_squared() as f64
-            * elen
-            * elen
-            * 0.25
+        let cd = (attr_col(vf, base, attrs, nv) - attr_col(vt, base, attrs, nv)).length_squared() as f64;
+        // Strongly protect sharp vertex-color borders so stripes/paint edges stay crisp across LODs.
+        let border_mult = if cd > 0.04 { 16.0 } else { 0.35 };
+        cd * elen * elen * border_mult
     } else {
         0.0
     };

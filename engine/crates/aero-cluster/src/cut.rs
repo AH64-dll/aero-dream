@@ -283,14 +283,50 @@ fn parallel_sort_keys(keys: &mut [(u32, u32, u32)], pool: &Pool) {
         keys.sort_unstable();
         return;
     }
-    let mut counts = [0usize; BUCKETS];
-    let bkt = |k: (u32, u32, u32)| (k.1 >> 22) as usize & 255;
     let first_mat = keys[0].0;
     let single_mat = keys.iter().all(|k| k.0 == first_mat);
     if !single_mat {
+        // Bucket deterministically by material id, then sort each material slice in parallel.
+        let mut mats: Vec<u32> = keys.iter().map(|k| k.0).collect();
+        mats.sort_unstable();
+        mats.dedup();
+        if mats.len() <= 256 {
+            let mut counts = vec![0usize; mats.len()];
+            for &k in keys.iter() {
+                if let Ok(mi) = mats.binary_search(&k.0) {
+                    counts[mi] += 1;
+                }
+            }
+            let mut offsets = vec![0usize; mats.len() + 1];
+            for i in 0..mats.len() {
+                offsets[i + 1] = offsets[i] + counts[i];
+            }
+            let mut wp = offsets.clone();
+            let mut buf = vec![(0u32, 0u32, 0u32); n];
+            for &k in keys.iter() {
+                if let Ok(mi) = mats.binary_search(&k.0) {
+                    buf[wp[mi]] = k;
+                    wp[mi] += 1;
+                }
+            }
+            let bptr = SyncPtr(buf.as_mut_ptr());
+            pool.run(mats.len(), 1, &|range| {
+                for m in range {
+                    let (s, e) = (offsets[m], offsets[m + 1]);
+                    if e - s > 1 {
+                        let slice = unsafe { std::slice::from_raw_parts_mut(bptr.get().add(s), e - s) };
+                        slice.sort_unstable();
+                    }
+                }
+            });
+            keys.copy_from_slice(&buf);
+            return;
+        }
         keys.sort_unstable();
         return;
     }
+    let mut counts = [0usize; BUCKETS];
+    let bkt = |k: (u32, u32, u32)| (k.1 >> 22) as usize & 255;
     for &k in keys.iter() {
         counts[bkt(k)] += 1;
     }

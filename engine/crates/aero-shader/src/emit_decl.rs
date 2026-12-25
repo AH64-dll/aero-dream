@@ -41,7 +41,7 @@ impl<'a> Emitter<'a> {
             crate::ir::TypeDef::Pointer { storage: spirv::SC_PHYSICAL_STORAGE_BUFFER, pointee: sid },
         );
         let idx = self.brefs.len();
-        let align = b.qual.buffer_reference_align.unwrap_or(8);
+        let align = b.qual.buffer_reference_align.unwrap_or(16);
         let rule = b.qual.mem_layout.unwrap_or(MemLayout::Scalar);
         self.brefs.push(BufferRefInfo {
             name: b.block_name.clone(),
@@ -84,6 +84,9 @@ impl<'a> Emitter<'a> {
                 self.module.add_member_name(sid, mi as u32, &f.name);
             }
             self.module.member_decorate(sid, mi as u32, spirv::DEC_OFFSET, vec![f.offset]);
+            if self.brefs[idx].readonly {
+                self.module.member_decorate(sid, mi as u32, spirv::DEC_NON_WRITABLE, Vec::new());
+            }
             if let Some(ms) = f.matrix_stride {
                 let maj = if f.row_major { spirv::DEC_ROW_MAJOR } else { spirv::DEC_COL_MAJOR };
                 self.module.member_decorate(sid, mi as u32, maj, Vec::new());

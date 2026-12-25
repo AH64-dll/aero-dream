@@ -10,8 +10,9 @@ use aero_jobs::Pool;
 use aero_math::Vec3;
 
 /// Relative-pose change thresholds below which cached convex contacts are reused directly.
-const REUSE_POS2: f32 = 0.0008 * 0.0008;
-const REUSE_DOT_Q: f32 = 0.999998;
+const REUSE_POS2: f32 = 0.0014 * 0.0014;
+const REUSE_DOT_Q: f32 = 0.99996;
+const MAX_REUSE_AGE: u8 = 4;
 
 /// What a run of neighbouring pairs gives. Numbers of pairs and constraints count from the start of the run.
 #[derive(Default)]
@@ -70,6 +71,23 @@ fn join<T: Copy + Send + Sync>(pool: &Pool, outs: &[PairOut], to: &mut Vec<T>, p
     });
     // All of them were written above.
     unsafe { to.set_len(sum) };
+}
+
+pub(crate) fn can_reuse_pose_raw(
+    bodies: &crate::body::BodyStore, ai: usize, bi: usize, old_p: &CachedPairPose,
+) -> bool {
+    if old_p.age >= MAX_REUSE_AGE {
+        return false;
+    }
+    let ra = bodies.rot(ai);
+    let rb = bodies.rot(bi);
+    let rel_p = ra.conjugate() * (bodies.pos(bi) - bodies.pos(ai));
+    let dp = rel_p - old_p.rel_p;
+    if dp.length_squared() > REUSE_POS2 {
+        return false;
+    }
+    let rel_q = ra.conjugate() * rb;
+    rel_q.dot(old_p.rel_q).abs() >= REUSE_DOT_Q
 }
 
 impl World {
@@ -138,20 +156,6 @@ impl World {
         self.pair_outs = outs;
     }
 
-    #[inline]
-    pub(crate) fn can_reuse_pose(&self, ai: usize, bi: usize, old_p: &CachedPairPose) -> bool {
-        let ra = self.bodies.rot(ai);
-        let rb = self.bodies.rot(bi);
-        let rel_p = ra.conjugate() * (self.bodies.pos(bi) - self.bodies.pos(ai));
-        let dp = rel_p - old_p.rel_p;
-        if dp.length_squared() > REUSE_POS2 {
-            return false;
-        }
-        let rel_q = ra.conjugate() * rb;
-        let dot = rel_q.dot(old_p.rel_q).abs();
-        dot >= REUSE_DOT_Q
-    }
-
     pub(crate) fn drain_prev_pair(&self, prev_i: usize, out: &mut PairOut) {
         let old = self.prev_cache[prev_i];
         let a_i = old.a as usize;
@@ -215,7 +219,9 @@ impl World {
         let ra_inv = ra.conjugate();
         let rb_inv = rb.conjugate();
         let reused_pose = if self.cand_reuse[pi_cand] >= 0 {
-            Some(self.prev_poses[self.cand_reuse[pi_cand] as usize])
+            let mut p = self.prev_poses[self.cand_reuse[pi_cand] as usize];
+            p.age = p.age.saturating_add(1);
+            Some(p)
         } else {
             None
         };

@@ -1,55 +1,38 @@
 # Navigation and Decisions (`aero-minds`, `aero-nav`)
 
-Date: 2026-12-25.
+Date: 2026-12-26.
 Machine: AMD Ryzen 5 8645HS w/ Radeon 760M (6 cores / 12 threads), Linux, x86-64-v3.
-Note: `.aero/sdk/rattle` is absent in this workspace; Rattle compatibility was followed by convention (`aero_math` trig/exp/pow, no `mul_add`, no `HashMap` order dependence, bounds checks, zero steady-state allocations on hot paths) and was **not** checked by the Rattle compiler.
+Verified with **both** `rustc` and Rattle via `cargo aero check` (`CARGO_TARGET_DIR=$PWD/target/physics`, `.aero/sdk`).
+`aero-minds` is already integrated into `crates/aero-app/src/physics.rs` (`Creatures` system passing `around.ray`).
 
-## Architecture & components (`component!`, exported by `minds_schemas()`)
+## Round 4 changes
 
-- **`Goal("goal")`**: `active`, `target` (`Entity`), `position` (`Vec3`), `speed`, `radius`, `stop_dist`, `state` (`0` idle, `1` moving, `2` traversing link, `3` arrived, `4` stuck), `repath`, `jump_speed`. Steers a `Walker` (writes `Walker.wish` and `Walker.jump`) or advances `Place.position` directly when an entity lacks `Walker`. Uses an `O(1)` `goal_slot_map` indexed by entity index, parallel deterministic `aero_nav::OrcaSim`, and cached `NavMesh` obstacle segments.
-- **`Eyes("eyes")`**: `range`, `half_fov`, `half_pitch`, `eye_height`, `memory_time`, `mask`, `best_target`, `best_pos`, `seeing`. Uses sight cone + ray occlusion (static body AABBs by default, or custom `Minds::set_ray_occluder`) + `SenseMemory` exponential decay.
-- **`Ears("ears")`**: `threshold`, `range_mult`, `memory_time`, `last_source`, `last_pos`, `heard_loudness`. Detects `Noise` pulses (bump `trigger`) and `Minds::emit_sound(...)`.
-- **`SenseTag("sense_tag")`**: opt-in `bits` bitmask matched against `Eyes.mask` (when no `SenseTag` rows exist, all `Place` entities are eligible).
-- **`Noise("noise")`**: `radius`, `loudness`, `tag`, `trigger`.
-- **`NavDoor("nav_door")`**: `end_offset`, `open`, `cost`, `bidirectional`. Toggle `open` while running to enable/disable the `LinkKind::Door` off-mesh link and force affected agents to repath.
-- **`NavJump("nav_jump")`**: `end_offset`, `enabled`, `cost`, `bidirectional`. Triggers `Walker.jump = Goal.jump_speed` when crossed.
-- **`Mind("mind")`**: `tree` (`Text` ID in `World::texts`), `active`, `status` (`0` success, `1` failure, `2` running), `action` (`Text`), `version`. Hot-reloads whenever `tree` or `version` changes.
+- **Zero-idle cost (`lib.rs`, `nav_builder.rs`):**
+  - Previously, any dynamic `Place` edit bumped `Place::version`, forcing `refresh_static_boxes_and_dirty_tiles` to re-scan all `Body` rows, sort, rebuild `BTreeMap` tile signatures across entire floors, and run empty table scans (`0.1–1 ms` in nearly empty scenes).
+  - Now `Minds::step_with_geo` skips `sync_nav_links`, `step_senses`, `step_minds`, and `step_goals` completely when no thinkers/links/slots exist; `sync_nav_links` caches `(door_ver, jump_ver, place_ver)`; and `update_nav` caches `StaticShapeKey` raw transform words so dynamic-body movement does 1 integer-slice compare per static body with zero allocations. Verified `< 80 us/tick` with 100 moving dynamic bodies over a 240×240 m floor.
+- **Real shapes & dynamic broken-wall/terrain rebuilds (`nav_shapes.rs`, `nav_builder.rs`):**
+  - `StaticSolid::push_tris` now tessellates real oriented boxes (with interior clearance slices), spheres, capsules, and cylinders instead of axis-aligned body bounding boxes.
+  - Added `pub trait NavGeometry: Sync` and `Minds::step_with_geo` / `flush_nav_with` / `mark_region_dirty(bounds)` so host code can supply exact `ConvexHull`/`TriMesh`/`HeightField` triangles, broken walls, and changing terrain. Only tiles overlapping `dirty_bounds()` rebuild, respecting `tiles_per_tick` in sorted `(tx, tz)` order.
+  - Snapshot bumped to `AEROMIND` v2 (`snapshot.rs`) persisting `StaticSolid`, `StaticShapeKey`, and cached version counters.
 
-## Short-text behaviour tree syntax (`bt_text.rs`)
+## Architecture & components (`minds_schemas()`)
 
-- Comments: `// ...` to end of line.
-- Composites: `seq(...)` / `sequence(...)`, `sel(...)` / `selector(...)`, `mseq(...)` / `mem_seq(...)`, `msel(...)` / `mem_sel(...)`, `par(required, ...)`.
-- Decorators: `not(x)` / `invert(x)`, `repeat(n, x)`, `until_ok(x)`, `until_fail(x)`, `cooldown(seconds, x)`.
-- Conditions: `?flag` (bool == true), `cond(key op val)` where `op` is `==`, `!=`, `<`, `<=`, `>`, `>=` (bool/int/float; rejects NaN/Inf).
-- Actions: `!name` or `action(name)` or bare identifier `wait` / `fail` / `patrol` / `chase` / `investigate` / `stop` / `idle`.
-- Built-in blackboard facts synced from senses/goal: `sees_target`, `heard_sound`, `has_goal`, `arrived`, `stuck`, `target_dist`. Scripts/host can also read/write via `Minds::blackboard_get` / `blackboard_set`.
-- Built-in actions: `chase` / `goto_target`, `investigate`, `stop` / `idle`, `wait`, `fail`; unknown action names return `Running` and still publish `Mind.action` for scripts.
-- Depth cap (32) and empty/malformed syntax checks reject invalid text safely without panicking.
+- **`Goal("goal")`**: pathfinds over `NavMesh` with `O(1)` `goal_slot_map`, parallel deterministic `OrcaSim`, door/jump links, steering `Walker.wish`/`Walker.jump` or `Place.position`.
+- **`Eyes("eyes")`** / **`Ears("ears")`** / **`SenseTag("sense_tag")`** / **`Noise("noise")`**: sight cone + ray occlusion (`Sight` callback or `StaticSolid` bounds), sound falloff, fading `SenseMemory`.
+- **`NavDoor("nav_door")`** / **`NavJump("nav_jump")`**: off-mesh links toggled live at runtime.
+- **`Mind("mind")`**: hot-reloaded text behaviour trees (`bt_text.rs`, depth cap 32, rejects NaN/Inf).
 
-## Incremental background navmesh (`nav_builder.rs`)
+## Verification (`cargo aero check`)
 
-- Tracks only static (`Body.kind == 0`), non-sensor bodies. Dynamic/kinematic bodies are ignored.
-- Hashes world AABBs into per-tile `(tx, tz)` FNV-1a signatures (`tile_cells = 16`, `cell_size = 0.4` -> `6.4 m` tiles). Only tiles whose signature changed or disappeared are queued in `dirty_tiles` (sorted order).
-- `Minds::tiles_per_tick` (default `2`) caps tile rebuilds per tick deterministically; `Minds::flush_nav` finishes all pending tiles immediately. Parallel tile builds commit in strictly sorted `(tx, tz)` order.
-- Solid static boxes emit interior horizontal filler plates every `0.5 m` so `voxel.rs` clearance filtering rejects hollow interiors under tall box roofs (fixes agents pathing straight through solid walls).
+- `aero-nav`: **31 passed, 0 failed** (`rattle`: `0.3 s`) + doc-test (`rustc`)
+- `aero-minds`: **31 passed, 0 failed** (`rattle`: `0.5 s`) + doc-test (`rustc`), including:
+  - `idle_scene_with_moving_dynamic_bodies_costs_near_zero`
+  - `real_shapes_cylinder_sphere_and_capsule_carve_walkable_space`
+  - `navmesh_follows_broken_wall_and_changing_ground_tile_by_tile`
+  - `save_load_500_ticks_exact_hash_and_thread_identity`
 
-## Fixes made in `aero-nav` during integration
+## Remaining limits & host patch
 
-- **`relink_local` & tile-index shifting (`crates/aero-nav/src/navmesh.rs`):** `set_tile` / `remove_tile` now insert/remove with `partition_point` and remap `PolyRef.tile` indices for portals pointing outside the `3x3` neighborhood, and `relink_local` only clears portals whose target lies inside `local`. Previously, rebuilding a neighbor erased outer portals one-way (causing partial paths on flat floors).
-- **ORCA exact head-on tie-break (`crates/aero-nav/src/orca.rs`):** On the cutoff circle when `|rel_pos.cross(w)| < 0.05 * w_len * dist`, rotates `dir` by a fixed CCW angle (`sin = 0.15`) so both agents steer to their own right instead of stalling nose-to-nose.
-- **`BtInstance` snapshot helpers (`crates/aero-nav/src/bt.rs`):** Added `Blackboard::entries()`, `clear()`, `BtInstance::export_state()`, and `import_state()`.
-
-## Events, snapshots, and benchmarks
-
-- Events emitted to `World::events`: `sees`, `loses`, `hears`, `arrived`, `stuck`.
-- Snapshot (`AEROMIND`, v1, FNV-1a checksum, bounds/non-finite checks): saves navmesh tiles, links, static AABBs, tile signatures, dirty queue, link/goal/eye/ear/mind slots, BT runtime memory/repeat/cooldown arrays, and blackboard entries. Fixed swapped `seen`/`memory` order in `load_minds` for `ear_slots`.
-- **1,000 steered walkers (`--release`, `target-cpu=x86-64-v3`, load avg 9.4–11.1 on 6 cores):**
-  - 1 thread: **0.402 ms/tick**
-  - 6 threads: **0.201 ms/tick** (target < 2 ms)
-- **Verification:** `aero-minds` **28/28** unit tests + **1/1** doc-test passed; `aero-nav` **31/31** unit tests + **1/1** doc-test passed (including save/load + 500 ticks exact `World::hash()` across 1 vs 6 threads).
-
-## Limits and host integration
-
-- `nav_builder.rs` voxelizes static `Body` world AABBs (not arbitrary `TriMesh` / `HeightField` triangles yet) and clamps huge floors (`span > 64` tiles) to `-16..=16` tiles to avoid OOM tile spam.
-- `Eyes` default LOS raycaster tests `static_boxes` linearly; supply `Minds::set_ray_occluder` pointing at `Mechanics::ray` for mesh/dynamic occlusion in large worlds.
-- `aero-minds` is not yet registered as a system in `crates/aero-app/src/run.rs` (see proposed host patch in `notes/physics.md`).
+- `crates/aero-app/src/physics.rs` currently calls `Minds::step_with` (sight ray only). Proposed patch to pass `NavGeometry` backed by `Mechanics::nav_version()`, `take_nav_dirty()`, and `solids_near()` is in [patch-physics.diff](patch-physics.diff).
+- Huge static floors (`> 64` tiles wide) are still clamped to `-16..=16` tiles to avoid OOM tile spam.
+- `Eyes` default standalone LOS raycaster uses `StaticSolid` AABBs when no `Sight` callback is supplied (the app supplies `around.ray`).

@@ -24,6 +24,7 @@ mod interp_math;
 pub mod ir;
 pub mod lexer;
 pub mod opt;
+mod opt_cse;
 mod opt_fold;
 mod opt_inline;
 mod opt_mem2reg;

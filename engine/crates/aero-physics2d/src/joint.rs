@@ -42,7 +42,8 @@ pub(crate) struct JointSlot2D {
     pub kind: JointKind2D,
     pub break_force: f32, pub break_torque: f32,
     pub broken: bool,
-    accum_lin: f32, accum_ang: f32,
+    pub(crate) accum_lin_vec: Vec2,
+    pub(crate) accum_ang: f32,
 }
 
 impl JointSlot2D {
@@ -51,7 +52,8 @@ impl JointSlot2D {
             alive: false, gen, a: BodyId2D::INVALID, b: BodyId2D::INVALID,
             anchor_a: Vec2::ZERO, anchor_b: Vec2::ZERO,
             kind: JointKind2D::Fixed { ref_angle: 0.0 },
-            break_force: 0.0, break_torque: 0.0, broken: false, accum_lin: 0.0, accum_ang: 0.0,
+            break_force: 0.0, break_torque: 0.0, broken: false,
+            accum_lin_vec: Vec2::ZERO, accum_ang: 0.0,
         }
     }
     pub fn from_desc(d: &JointDesc2D, gen: u32) -> Self {
@@ -61,7 +63,7 @@ impl JointSlot2D {
             kind: d.kind,
             break_force: clean_nonneg(d.break_force, 0.0),
             break_torque: clean_nonneg(d.break_torque, 0.0),
-            broken: false, accum_lin: 0.0, accum_ang: 0.0,
+            broken: false, accum_lin_vec: Vec2::ZERO, accum_ang: 0.0,
         }
     }
     pub fn tag(&self) -> u8 {
@@ -148,11 +150,12 @@ impl JointSlot2D {
         };
         Ok(Self {
             alive: true, gen, a, b, anchor_a, anchor_b, kind,
-            break_force, break_torque, broken, accum_lin: 0.0, accum_ang: 0.0,
+            break_force, break_torque, broken, accum_lin_vec: Vec2::ZERO, accum_ang: 0.0,
         })
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn solve_joints_2d(
     joints: &mut [JointSlot2D], bodies: &mut BodyStore2D, h: f32, broken_out: &mut Vec<u32>,
 ) {
@@ -160,7 +163,7 @@ pub(crate) fn solve_joints_2d(
     for (ji, j) in joints.iter_mut().enumerate() {
         if !j.alive || j.broken || !bodies.is_valid(j.a) { continue; }
         let a = j.a.index as usize;
-        j.accum_lin = 0.0; j.accum_ang = 0.0;
+        j.accum_lin_vec = Vec2::ZERO; j.accum_ang = 0.0;
         if let JointKind2D::Mouse { target, hertz, damping, max_force } = j.kind {
             if bodies.inv_mass[a] <= 0.0 { continue; }
             bodies.wake(a);
@@ -174,7 +177,7 @@ pub(crate) fn solve_joints_2d(
             bodies.vx[a] += imp.x * bodies.inv_mass[a];
             bodies.vy[a] += imp.y * bodies.inv_mass[a];
             bodies.w[a] += r.cross(imp) * bodies.inv_inertia[a];
-            j.accum_lin += imp.length();
+            j.accum_lin_vec += imp;
             continue;
         }
         if !bodies.is_valid(j.b) { continue; }
@@ -286,7 +289,7 @@ pub(crate) fn solve_joints_2d(
             }
             JointKind2D::Mouse { .. } => {}
         }
-        if (j.break_force > 0.0 && j.accum_lin * inv_h > j.break_force)
+        if (j.break_force > 0.0 && j.accum_lin_vec.length() * inv_h > j.break_force)
             || (j.break_torque > 0.0 && j.accum_ang * inv_h > j.break_torque)
         {
             j.broken = true;
@@ -319,7 +322,7 @@ fn apply_lin(b: &mut BodyStore2D, a: usize, bi: usize, ra: Vec2, rb: Vec2, imp: 
         b.vx[bi] += imp.x * b.inv_mass[bi]; b.vy[bi] += imp.y * b.inv_mass[bi];
         b.w[bi] += rb.cross(imp) * b.inv_inertia[bi];
     }
-    j.accum_lin += imp.length();
+    j.accum_lin_vec += imp;
 }
 #[allow(clippy::too_many_arguments)]
 fn lin_1d(

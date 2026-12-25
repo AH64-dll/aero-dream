@@ -12,6 +12,7 @@ mod bc7_common;
 pub mod bc7_dec;
 mod bc7_tables;
 pub mod bc_dec;
+pub mod dds;
 pub mod deflate;
 mod deflate_huff;
 pub mod error;
@@ -24,6 +25,7 @@ pub mod jpeg;
 mod jpeg_huff;
 mod jpeg_scan;
 pub mod json;
+pub mod ktx2;
 pub mod lz;
 pub mod mip;
 pub mod ogg;
@@ -38,12 +40,15 @@ pub mod zlib_gzip;
 #[cfg(test)]
 mod tests_bc_ogg;
 #[cfg(test)]
+mod tests_fuzz;
+#[cfg(test)]
 mod tests_media;
 
 pub use bc::{encode_bc1, encode_bc3, encode_bc4, encode_bc5, BcFormat};
 pub use bc7::encode_bc7;
 pub use bc7_dec::decode_bc7;
 pub use bc_dec::{decode_bc1, decode_bc3, decode_bc4, decode_bc5};
+pub use dds::{decode_dds, CompressedTexture};
 pub use deflate::deflate_compress;
 pub use error::{CodecError, ErrorKind, Result};
 pub use hash::{
@@ -54,6 +59,7 @@ pub use image::{AudioBuffer, HdrImage, RgbaImage};
 pub use inflate::{deflate_decompress, deflate_decompress_prefix};
 pub use jpeg::decode_jpeg;
 pub use json::{parse_json, write_json, JsonValue};
+pub use ktx2::decode_ktx2;
 pub use lz::{lz_compress, lz_decompress, lz_decompress_unchecked};
 pub use mip::{
     alpha_coverage, generate_cutout_mip_chain, generate_mip_chain, generate_normal_and_orm_mips,

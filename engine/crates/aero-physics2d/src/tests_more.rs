@@ -328,3 +328,85 @@ fn overlap_closest_point_and_raycast_batch_2d() {
     w.raycast_batch(&pool, &rays, &f, &mut out);
     assert!(out.iter().all(|h| h.is_some()));
 }
+
+#[test]
+fn diagonal_joint_break_force_uses_l2_norm_2d() {
+    let pool = Pool::new(2);
+    // Test 0.85 * F holds while 1.15 * F breaks when pulled at 45 degrees (L1 would break 0.85*F!).
+    for (scale, expect_broken) in [(0.85f32, false), (1.15f32, true)] {
+        let mut w = World2D::new(WorldSettings2D {
+            gravity: Vec2::ZERO,
+            sub_steps: 1,
+            ..WorldSettings2D::default()
+        });
+        let s = w.add_shape(Shape2D::circle(0.25).unwrap());
+        let a = w.add_body(BodyDesc2D::static_body(s, Vec2::ZERO)).unwrap();
+        let mut bd = BodyDesc2D::dynamic(s, Vec2::ZERO);
+        bd.mass_override = 1.0;
+        let b = w.add_body(bd).unwrap();
+        let f_limit = 600.0;
+        let jid = w.add_joint(JointDesc2D {
+            a, b, anchor_a: Vec2::ZERO, anchor_b: Vec2::ZERO,
+            kind: JointKind2D::Hinge {
+                limit_enabled: false, min_angle: -3.0, max_angle: 3.0,
+                motor_enabled: false, motor_speed: 0.0, max_motor_torque: 0.0,
+            },
+            break_force: f_limit, break_torque: 0.0,
+        }).unwrap();
+        let diag = Vec2::new(1.0, 1.0).normalize();
+        // Force applied over one tick must match impulse = F * dt.
+        let dt = 1.0 / 60.0;
+        w.apply_impulse(b, diag * (f_limit * scale * dt));
+        w.step(&pool, dt);
+        assert_eq!(
+            w.is_joint_broken(jid),
+            Some(expect_broken),
+            "scale={scale} broken={:?}", w.is_joint_broken(jid)
+        );
+    }
+}
+
+#[test]
+fn hinge_chain_100_links_and_thread_identity_2d() {
+    let build = |threads: usize| {
+        let mut w = World2D::new(WorldSettings2D::default());
+        let pool = Pool::new(threads);
+        let seg = w.add_shape(Shape2D::box_shape(Vec2::new(0.25, 0.08)).unwrap());
+        let anchor = w.add_body(BodyDesc2D::static_body(seg, Vec2::ZERO)).unwrap();
+        let mut prev = anchor;
+        let mut bodies = Vec::with_capacity(100);
+        for i in 1..=100 {
+            let b = w.add_body(BodyDesc2D::dynamic(seg, Vec2::new(i as f32 * 0.55, 0.0))).unwrap();
+            w.add_joint(JointDesc2D {
+                a: prev, b, anchor_a: Vec2::new(0.275, 0.0), anchor_b: Vec2::new(-0.275, 0.0),
+                kind: JointKind2D::Hinge {
+                    limit_enabled: false, min_angle: -3.0, max_angle: 3.0,
+                    motor_enabled: false, motor_speed: 0.0, max_motor_torque: 0.0,
+                },
+                break_force: 0.0, break_torque: 0.0,
+            }).unwrap();
+            bodies.push(b);
+            prev = b;
+        }
+        for _ in 0..180 {
+            w.step(&pool, 1.0 / 60.0);
+        }
+        let mut prev_id = anchor;
+        for &bid in &bodies {
+            let (pa, ra) = (w.position(prev_id).unwrap(), w.angle(prev_id).unwrap());
+            let (pb, rb) = (w.position(bid).unwrap(), w.angle(bid).unwrap());
+            let (sa, ca) = aero_math::sin_cos(ra);
+            let (sb, cb) = aero_math::sin_cos(rb);
+            let aa = pa + Vec2::new(0.275 * ca, 0.275 * sa);
+            let ab = pb + Vec2::new(-0.275 * cb, -0.275 * sb);
+            let gap = (aa - ab).length();
+            assert!(pa.is_finite() && pb.is_finite() && gap < 0.25, "2d chain gap {gap}");
+            prev_id = bid;
+        }
+        bodies.iter().map(|b| {
+            let p = w.position(*b).unwrap();
+            [p.x.to_bits(), p.y.to_bits()]
+        }).collect::<Vec<_>>()
+    };
+    assert_eq!(build(1), build(4));
+}

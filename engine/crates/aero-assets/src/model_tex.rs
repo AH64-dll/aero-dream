@@ -5,7 +5,7 @@ use crate::cache::DiskCache;
 use crate::convert::{cook_cutout_bc7, cook_normal_and_orm, cook_orm_bc7, cook_rgba_bc7, read_stable};
 use crate::sniff::detect_kind;
 use crate::types::{AssetError, AssetKind, Result, TextureAsset};
-use aero_codec::{decode_jpeg, decode_png, decode_tga, generate_mip_chain, MipKind, RgbaImage};
+use aero_codec::{decode_dds, decode_hdr, decode_jpeg, decode_ktx2, decode_png, decode_tga, generate_mip_chain, MipKind, RgbaImage};
 use aero_jobs::Pool;
 use aero_model::{load_gltf, load_image_bytes, load_obj, read_safe_relative, Model};
 use std::path::{Path, PathBuf};
@@ -120,24 +120,46 @@ impl TextureCook {
     fn cook(&mut self, job: &TextureJob, texture: ModelTexture, cache: &DiskCache, pool: &Pool) -> Result<()> {
         let model = self.model(job)?;
         let folder = job.path.parent().unwrap_or_else(|| Path::new("."));
-        let image = |number: u32| -> Result<RgbaImage> {
+        let load_raw = |number: u32| -> Result<Vec<u8>> {
             let data = model.images.get(number as usize).ok_or_else(|| AssetError::new("a material names an image that isn't there", "export the model again"))?;
-            let bytes = load_image_bytes(folder, data).map_err(|e| AssetError::new(e.message, "keep the model's images next to it"))?;
-            decode_picture(&bytes)
+            load_image_bytes(folder, data).map_err(|e| AssetError::new(e.message, "keep the model's images next to it"))
+        };
+        let image = |number: u32| -> Result<RgbaImage> { decode_picture(&load_raw(number)?) };
+        let try_direct_bc = |texture: ModelTexture, i: u32| -> Result<bool> {
+            let raw = load_raw(i)?;
+            let kind = detect_kind(&raw)?;
+            if !matches!(kind, AssetKind::Dds | AssetKind::Ktx2) {
+                return Ok(false);
+            }
+            let ct = match kind {
+                AssetKind::Dds => decode_dds(&raw, MAX_DECODED_BYTES),
+                _ => decode_ktx2(&raw, MAX_DECODED_BYTES),
+            }
+            .map_err(|e| AssetError::new(e.to_string(), "re-export DDS/KTX2 with BC1-BC7 data"))?;
+            let flags = if ct.srgb { crate::stream_tex::ATEX_FLAG_SRGB } else { 0 };
+            let atex = crate::stream_tex::encode_atex(ct.width, ct.height, ct.format, flags, &ct.mips);
+            cache.store_atex(&texture.file_name(&job.key), &atex);
+            Ok(true)
         };
         let store = |texture: ModelTexture, cooked: &TextureAsset| cache.store_atex(&texture.file_name(&job.key), &cooked.atex);
         match texture {
             ModelTexture::Color { image: i } | ModelTexture::Glow { image: i } => {
-                let p = image(i)?;
-                store(texture, &cook_rgba_bc7(p.width, p.height, &p.pixels, true, pool)?);
+                if !try_direct_bc(texture, i)? {
+                    let p = image(i)?;
+                    store(texture, &cook_rgba_bc7(p.width, p.height, &p.pixels, true, pool)?);
+                }
             }
             ModelTexture::Holes { image: i, cutoff } => {
-                let p = image(i)?;
-                store(texture, &cook_cutout_bc7(p.width, p.height, &p.pixels, cutoff as f32 / 100.0, pool)?);
+                if !try_direct_bc(texture, i)? {
+                    let p = image(i)?;
+                    store(texture, &cook_cutout_bc7(p.width, p.height, &p.pixels, cutoff as f32 / 100.0, pool)?);
+                }
             }
             ModelTexture::Normal { image: i } => {
-                let p = image(i)?;
-                store(texture, &crate::convert::cook_normal_bc5(p.width, p.height, &p.pixels, pool)?);
+                if !try_direct_bc(texture, i)? {
+                    let p = image(i)?;
+                    store(texture, &crate::convert::cook_normal_bc5(p.width, p.height, &p.pixels, pool)?);
+                }
             }
             ModelTexture::Surface { rough, dark, normal } => {
                 let load = |i: u32| if i == NONE_U32 { Ok(None) } else { image(i).map(Some) };
@@ -189,7 +211,18 @@ pub fn decode_picture(bytes: &[u8]) -> Result<RgbaImage> {
         AssetKind::Png => decode_png(bytes, MAX_DECODED_BYTES),
         AssetKind::Jpg => decode_jpeg(bytes, MAX_DECODED_BYTES),
         AssetKind::Tga => decode_tga(bytes, MAX_DECODED_BYTES),
-        _ => return Err(AssetError::new(format!("a {} can't be a picture of a model", kind.as_str()), "use PNG or JPEG images")),
+        AssetKind::Hdr => decode_hdr(bytes, MAX_DECODED_BYTES).map(|hdr| {
+            let mut pixels = Vec::with_capacity((hdr.width as usize) * (hdr.height as usize) * 4);
+            for p in hdr.pixels.chunks_exact(3) {
+                for &c in p {
+                    let m = aero_math::powf(c.max(0.0) / (1.0 + c.max(0.0)), 1.0 / 2.2);
+                    pixels.push((m.clamp(0.0, 1.0) * 255.0).round() as u8);
+                }
+                pixels.push(255);
+            }
+            RgbaImage { width: hdr.width, height: hdr.height, pixels }
+        }),
+        _ => return Err(AssetError::new(format!("a {} can't be a picture of a model", kind.as_str()), "use PNG, JPEG, HDR, DDS, or KTX2 images")),
     };
     let mut image = made.map_err(|e| AssetError::new(e.message, "save the image again as PNG or JPEG"))?;
     while image.width.max(image.height) > MOST_SIDE {

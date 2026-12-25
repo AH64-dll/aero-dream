@@ -16,7 +16,7 @@ use crate::types::{
 use crate::world::{CachedContact, World};
 use aero_jobs::Pool;
 use crate::world_step::SyncMutPtr;
-use aero_math::Vec3;
+use aero_math::{Aabb, Vec3};
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_constraint_raw(
@@ -94,40 +94,32 @@ impl World {
     /// so awake neighbors resting on them cannot inject phantom velocity into sleeping bodies.
     pub(crate) fn pin_asleep_in_contacts(&mut self) {
         self.pinned_bodies.clear();
-        let mut any = false;
         for g in &self.manifold_groups {
-            if self.bodies.is_asleep(g.a as usize) || self.bodies.is_asleep(g.b as usize) {
-                any = true;
-                break;
+            for idx in [g.a, g.b] {
+                let i = idx as usize;
+                if self.bodies.is_asleep(i) && self.bodies.inv_mass[i] > 0.0 {
+                    self.pinned_bodies.push((
+                        idx,
+                        self.bodies.inv_mass[i],
+                        self.bodies.ixx[i],
+                        self.bodies.iyy[i],
+                        self.bodies.izz[i],
+                        self.bodies.ixy[i],
+                        self.bodies.ixz[i],
+                        self.bodies.iyz[i],
+                    ));
+                    self.bodies.inv_mass[i] = 0.0;
+                    self.bodies.ixx[i] = 0.0;
+                    self.bodies.iyy[i] = 0.0;
+                    self.bodies.izz[i] = 0.0;
+                    self.bodies.ixy[i] = 0.0;
+                    self.bodies.ixz[i] = 0.0;
+                    self.bodies.iyz[i] = 0.0;
+                }
             }
         }
-        if !any {
+        if self.pinned_bodies.is_empty() {
             return;
-        }
-        for i in 0..self.bodies.len() {
-            if !self.bodies.alive[i] || !self.bodies.is_asleep(i) {
-                continue;
-            }
-            if self.bodies.inv_mass[i] == 0.0 {
-                continue;
-            }
-            self.pinned_bodies.push((
-                i as u32,
-                self.bodies.inv_mass[i],
-                self.bodies.ixx[i],
-                self.bodies.iyy[i],
-                self.bodies.izz[i],
-                self.bodies.ixy[i],
-                self.bodies.ixz[i],
-                self.bodies.iyz[i],
-            ));
-            self.bodies.inv_mass[i] = 0.0;
-            self.bodies.ixx[i] = 0.0;
-            self.bodies.iyy[i] = 0.0;
-            self.bodies.izz[i] = 0.0;
-            self.bodies.ixy[i] = 0.0;
-            self.bodies.ixz[i] = 0.0;
-            self.bodies.iyz[i] = 0.0;
         }
         for ci in 0..self.constraints.len() {
             let c = self.constraints[ci];
@@ -303,77 +295,131 @@ impl World {
         }
     }
 
-    pub(crate) fn unpack_and_post_solve(&mut self) {
+    pub(crate) fn unpack_and_post_solve(&mut self, pool: &Pool) {
+        let cons_ptr = SyncMutPtr(self.constraints.as_mut_ptr());
+        let groups_ref = &self.manifold_groups;
+        let blocks_ref = &self.wide_blocks;
+        let order_ref = &self.colorer.order;
         for c in 0..PARALLEL_COLORS {
             let r = self.colorer.color_range(c);
             let br = self.color_block_ranges[c].clone();
-            unpack_color(
-                &self.wide_blocks[br], &self.manifold_groups,
-                &self.colorer.order[r], &mut self.constraints,
-            );
+            if br.is_empty() { continue; }
+            if br.len() >= 32 {
+                let ord = &order_ref[r];
+                pool.run(br.len(), 16, &|range| {
+                    for bi in range {
+                        let w = &blocks_ref[br.start + bi];
+                        let base = bi * 8;
+                        for lane in 0..8 {
+                            if base + lane >= ord.len() { break; }
+                            let g = groups_ref[ord[base + lane] as usize];
+                            for p in 0..(g.count as usize).min(4) {
+                                unsafe {
+                                    let dst = cons_ptr.get().add(g.first as usize + p);
+                                    (*dst).normal_impulse = w.n_imp[p][lane];
+                                    (*dst).t1_impulse = w.t1_imp[p][lane];
+                                    (*dst).t2_impulse = w.t2_imp[p][lane];
+                                }
+                            }
+                        }
+                    }
+                });
+            } else {
+                unpack_color(
+                    &self.wide_blocks[br], &self.manifold_groups,
+                    &self.colorer.order[r], &mut self.constraints,
+                );
+            }
         }
         let thresh = self.settings.restitution_threshold;
         let roll_scale = self.settings.sub_steps.max(1) as f32;
-        for c in &mut self.constraints {
-            let (a, b) = (c.a as usize, c.b as usize);
-            let n = Vec3::new(c.nx, c.ny, c.nz);
-            let ra = Vec3::new(c.rax, c.ray, c.raz);
-            let rb = Vec3::new(c.rbx, c.rby, c.rbz);
-            if c.restitution > 0.0 && c.vn0 < -thresh {
-                let vr = (self.bodies.vel(b) + self.bodies.ang_vel(b).cross(rb))
-                    - (self.bodies.vel(a) + self.bodies.ang_vel(a).cross(ra));
-                let vn = vr.dot(n);
-                let target_vn = -c.restitution * c.vn0;
-                if vn < target_vn {
-                    let imp = n * ((target_vn - vn) * c.normal_mass);
-                    let (ma, mb) = (self.bodies.inv_mass[a], self.bodies.inv_mass[b]);
-                    if ma > 0.0 {
-                        self.bodies.vx[a] -= imp.x * ma;
-                        self.bodies.vy[a] -= imp.y * ma;
-                        self.bodies.vz[a] -= imp.z * ma;
-                        let dw = self.bodies.apply_world_inv_inertia(a, ra.cross(imp));
-                        self.bodies.wx[a] -= dw.x; self.bodies.wy[a] -= dw.y; self.bodies.wz[a] -= dw.z;
-                    }
-                    if mb > 0.0 {
-                        self.bodies.vx[b] += imp.x * mb;
-                        self.bodies.vy[b] += imp.y * mb;
-                        self.bodies.vz[b] += imp.z * mb;
-                        let dw = self.bodies.apply_world_inv_inertia(b, rb.cross(imp));
-                        self.bodies.wx[b] += dw.x; self.bodies.wy[b] += dw.y; self.bodies.wz[b] += dw.z;
-                    }
-                }
-            }
-            if c.rolling_res > 0.0 && c.normal_impulse > 0.0 {
-                let w_rel = self.bodies.ang_vel(b) - self.bodies.ang_vel(a);
-                let w_len = w_rel.length();
-                if w_len > 1e-6 {
-                    let axis = w_rel / w_len;
-                    let k = self.bodies.apply_world_inv_inertia(a, axis).dot(axis)
-                        + self.bodies.apply_world_inv_inertia(b, axis).dot(axis);
-                    if k > 1e-10 {
-                        // Scale per-substep normal impulse to full-tick impulse so rolling friction
-                        // is independent of `sub_steps`.
-                        let max_imp = c.rolling_res * c.normal_impulse * c.anchor_radius * roll_scale;
-                        let imp = axis * (w_len / k).min(max_imp);
-                        if self.bodies.inv_mass[a] > 0.0 {
-                            let dw = self.bodies.apply_world_inv_inertia(a, imp);
-                            self.bodies.wx[a] += dw.x; self.bodies.wy[a] += dw.y; self.bodies.wz[a] += dw.z;
+        let any_rest_roll = self.constraints.iter()
+            .any(|c| (c.restitution > 0.0 && c.vn0 < -thresh) || c.rolling_res > 0.0);
+        if any_rest_roll {
+            for c in &mut self.constraints {
+                if c.restitution > 0.0 && c.vn0 < -thresh {
+                    let (a, b) = (c.a as usize, c.b as usize);
+                    let n = Vec3::new(c.nx, c.ny, c.nz);
+                    let ra = Vec3::new(c.rax, c.ray, c.raz);
+                    let rb = Vec3::new(c.rbx, c.rby, c.rbz);
+                    let vr = (self.bodies.vel(b) + self.bodies.ang_vel(b).cross(rb))
+                        - (self.bodies.vel(a) + self.bodies.ang_vel(a).cross(ra));
+                    let vn = vr.dot(n);
+                    let target_vn = -c.restitution * c.vn0;
+                    if vn < target_vn {
+                        let imp = n * ((target_vn - vn) * c.normal_mass);
+                        let (ma, mb) = (self.bodies.inv_mass[a], self.bodies.inv_mass[b]);
+                        if ma > 0.0 {
+                            self.bodies.vx[a] -= imp.x * ma;
+                            self.bodies.vy[a] -= imp.y * ma;
+                            self.bodies.vz[a] -= imp.z * ma;
+                            let dw = self.bodies.apply_world_inv_inertia(a, ra.cross(imp));
+                            self.bodies.wx[a] -= dw.x; self.bodies.wy[a] -= dw.y; self.bodies.wz[a] -= dw.z;
                         }
-                        if self.bodies.inv_mass[b] > 0.0 {
-                            let dw = self.bodies.apply_world_inv_inertia(b, imp);
-                            self.bodies.wx[b] -= dw.x; self.bodies.wy[b] -= dw.y; self.bodies.wz[b] -= dw.z;
+                        if mb > 0.0 {
+                            self.bodies.vx[b] += imp.x * mb;
+                            self.bodies.vy[b] += imp.y * mb;
+                            self.bodies.vz[b] += imp.z * mb;
+                            let dw = self.bodies.apply_world_inv_inertia(b, rb.cross(imp));
+                            self.bodies.wx[b] += dw.x; self.bodies.wy[b] += dw.y; self.bodies.wz[b] += dw.z;
                         }
                     }
                 }
+                if c.rolling_res > 0.0 && c.normal_impulse > 0.0 {
+                    let (a, b) = (c.a as usize, c.b as usize);
+                    let w_rel = self.bodies.ang_vel(b) - self.bodies.ang_vel(a);
+                    let w_len = w_rel.length();
+                    if w_len > 1e-6 {
+                        let axis = w_rel / w_len;
+                        let k = self.bodies.apply_world_inv_inertia(a, axis).dot(axis)
+                            + self.bodies.apply_world_inv_inertia(b, axis).dot(axis);
+                        if k > 1e-10 {
+                            let max_imp = c.rolling_res * c.normal_impulse * c.anchor_radius * roll_scale;
+                            let imp = axis * (w_len / k).min(max_imp);
+                            if self.bodies.inv_mass[a] > 0.0 {
+                                let dw = self.bodies.apply_world_inv_inertia(a, imp);
+                                self.bodies.wx[a] += dw.x; self.bodies.wy[a] += dw.y; self.bodies.wz[a] += dw.z;
+                            }
+                            if self.bodies.inv_mass[b] > 0.0 {
+                                let dw = self.bodies.apply_world_inv_inertia(b, imp);
+                                self.bodies.wx[b] -= dw.x; self.bodies.wy[b] -= dw.y; self.bodies.wz[b] -= dw.z;
+                            }
+                        }
+                    }
+                }
             }
-            let pi = c.pair_idx as usize;
-            let ps = c.pt_slot as usize;
-            if pi < self.pair_cache.len() && ps < self.pair_cache[pi].count as usize {
-                let dst = &mut self.pair_cache[pi].points[ps];
-                dst.normal_impulse = c.normal_impulse;
-                dst.t1_impulse = c.t1_impulse;
-                dst.t2_impulse = c.t2_impulse;
-                dst.roll_impulse = c.roll_impulse;
+        }
+        let pc_ptr = SyncMutPtr(self.pair_cache.as_mut_ptr());
+        let pc_len = self.pair_cache.len();
+        let cons = &self.constraints;
+        if cons.len() >= 1024 {
+            pool.run(cons.len(), 256, &|range| {
+                for ci in range {
+                    let c = &cons[ci];
+                    let (pi, ps) = (c.pair_idx as usize, c.pt_slot as usize);
+                    if pi < pc_len {
+                        unsafe {
+                            let p = &mut *pc_ptr.get().add(pi);
+                            if ps < p.count as usize {
+                                p.points[ps].normal_impulse = c.normal_impulse;
+                                p.points[ps].t1_impulse = c.t1_impulse;
+                                p.points[ps].t2_impulse = c.t2_impulse;
+                                p.points[ps].roll_impulse = c.roll_impulse;
+                            }
+                        }
+                    }
+                }
+            });
+        } else {
+            for c in cons {
+                let (pi, ps) = (c.pair_idx as usize, c.pt_slot as usize);
+                if pi < pc_len && ps < self.pair_cache[pi].count as usize {
+                    let dst = &mut self.pair_cache[pi].points[ps];
+                    dst.normal_impulse = c.normal_impulse;
+                    dst.t1_impulse = c.t1_impulse;
+                    dst.t2_impulse = c.t2_impulse;
+                    dst.roll_impulse = c.roll_impulse;
+                }
             }
         }
     }
@@ -460,15 +506,26 @@ impl World {
     pub(crate) fn rebuild_tree(&mut self) {
         self.tree.clear();
         let n = self.bodies.len();
+        self.body_nonconvex.clear();
+        self.body_nonconvex.resize(n, 0);
+        self.sap_bounds.clear();
+        self.sap_bounds.resize(n, Aabb::EMPTY);
+        self.sap_known.clear();
+        self.sap_known.resize(n, u32::MAX);
         for i in 0..n {
             if !self.bodies.alive[i] { continue; }
             if let Some(shape) = self.shape(self.bodies.shape[i]) {
+                let nc = u8::from(!shape.is_convex());
                 let bb = shape.world_bounds(self.bodies.pos(i), self.bodies.rot(i));
+                self.body_nonconvex[i] = nc;
+                self.sap_bounds[i] = bb.grow(self.settings.speculative_distance);
                 let proxy = self.tree.insert(bb, i as u32);
                 self.bodies.proxy[i] = proxy;
             }
             self.bodies.update_world_inertia(i);
         }
+        self.bodies.rebuild_awake();
+        self.sap.mark_static_dirty();
     }
 
     /// Exact deterministic 64-bit hash covering all simulation state for replay checks.

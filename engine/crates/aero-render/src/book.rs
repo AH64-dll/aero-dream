@@ -1,9 +1,10 @@
 //! All shaders by name, compiled from their files. A saved file takes effect while the game runs, and a broken one
 //! keeps what was there.
 use crate::Result;
-use aero_gpu::{ComputeDesc, Cull, Format, Gpu, Pipeline, RasterDesc, Shader, Stage};
+use aero_gpu::{Compiler, ComputeDesc, Cull, Format, Gpu, Pipeline, RasterDesc, Shader, Stage};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Clone)]
@@ -14,9 +15,18 @@ struct Drawing {
     blend: bool,
 }
 
+/// A stage and its SPIR-V.
+type Code = (Stage, Vec<u32>);
+
+struct Made {
+    pipeline: Pipeline,
+    code: Vec<Code>,
+}
+
 pub struct Book {
     folder: PathBuf,
-    pipelines: BTreeMap<&'static str, Pipeline>,
+    pipelines: BTreeMap<&'static str, Made>,
+    has_rays: bool,
     drawings: BTreeMap<&'static str, Drawing>,
     looked: Instant,
     newest: Option<SystemTime>,
@@ -51,8 +61,8 @@ fn newest(folder: &Path) -> Option<SystemTime> {
 
 impl Book {
     pub(crate) fn destroy(self, gpu: &mut Gpu) {
-        for (_, pipeline) in self.pipelines {
-            gpu.destroy_pipeline(pipeline);
+        for (_, made) in self.pipelines {
+            gpu.destroy_pipeline(made.pipeline);
         }
     }
 
@@ -62,6 +72,7 @@ impl Book {
             folder: folder.into(),
             pipelines: BTreeMap::new(),
             drawings: BTreeMap::new(),
+            has_rays: gpu.has_ray_query,
             looked: Instant::now(),
             newest: newest(folder),
             trouble: String::new(),
@@ -70,12 +81,11 @@ impl Book {
             book.drawings.insert(name, Drawing { shaders: shaders.to_vec(), colors: colors.to_vec(), blend: shaders[0].ends_with(".vert") });
         }
         let names: Vec<&'static str> = compute.iter().copied().chain(drawings.iter().map(|d| d.0)).collect();
-        for name in names {
-            if !gpu.has_ray_query && NEEDS_RAYS.contains(&name) {
-                continue;
+        let names: Vec<_> = names.into_iter().filter(|n| gpu.has_ray_query || !NEEDS_RAYS.contains(n)).collect();
+        for (name, made) in names.iter().zip(book.make(gpu, &names)) {
+            if let Some(made) = made? {
+                book.pipelines.insert(name, made);
             }
-            let made = book.make(gpu, name)?;
-            book.pipelines.insert(name, made);
         }
         Ok(book)
     }
@@ -96,21 +106,48 @@ impl Book {
         made.map(|out| out.spirv).map_err(|e| e.to_string())
     }
 
-    fn make(&self, gpu: &Gpu, name: &str) -> Result<Pipeline> {
-        let Some(drawing) = self.drawings.get(name) else {
-            let code = self.compile(name, gpu.has_ray_query)?;
-            return gpu.compute(&ComputeDesc { shader: Shader { stage: Stage::Compute, code: &code }, constants: &[] });
+    /// On all cores, as a driver may need a second for a single large shader. `None` for what is the same as before.
+    fn make(&self, gpu: &Gpu, names: &[&'static str]) -> Vec<Result<Option<Made>>> {
+        let (compiler, next) = (gpu.compiler(), AtomicUsize::new(0));
+        let work = || {
+            let mut out = Vec::new();
+            while let Some(name) = names.get(next.fetch_add(1, Ordering::Relaxed)) {
+                out.push((*name, self.make_one(&compiler, name)));
+            }
+            out
         };
-        let mut codes = Vec::new();
-        for shader in &drawing.shaders {
-            codes.push((stage(shader)?.1, self.compile(shader, gpu.has_ray_query)?));
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(names.len().max(1));
+        let mut all: BTreeMap<_, _> = std::thread::scope(|s| {
+            let others: Vec<_> = (0..threads).map(|_| s.spawn(work)).collect();
+            others.into_iter().flat_map(|t| t.join().unwrap_or_default()).collect()
+        });
+        names.iter().map(|n| all.remove(n).unwrap_or_else(|| Err(format!("{n}: compiling it failed")))).collect()
+    }
+
+    fn make_one(&self, compiler: &Compiler, name: &str) -> Result<Option<Made>> {
+        let drawing = self.drawings.get(name);
+        let mut code = Vec::new();
+        match drawing {
+            None => code.push((Stage::Compute, self.compile(name, self.has_rays)?)),
+            Some(drawing) => {
+                for shader in &drawing.shaders {
+                    code.push((stage(shader)?.1, self.compile(shader, self.has_rays)?));
+                }
+            }
         }
-        let shaders: Vec<Shader> = codes.iter().map(|(stage, code)| Shader { stage: *stage, code }).collect();
-        gpu.raster(&RasterDesc { shaders: &shaders, colors: &drawing.colors, depth: !drawing.blend, blend: drawing.blend, cull: Cull::None, ..Default::default() })
+        if self.pipelines.get(name).is_some_and(|old| old.code == code) {
+            return Ok(None);
+        }
+        let shaders: Vec<Shader> = code.iter().map(|(stage, code)| Shader { stage: *stage, code }).collect();
+        let pipeline = match drawing {
+            None => compiler.compute(&ComputeDesc { shader: Shader { stage: Stage::Compute, code: &code[0].1 }, constants: &[] })?,
+            Some(d) => compiler.raster(&RasterDesc { shaders: &shaders, colors: &d.colors, depth: !d.blend, blend: d.blend, cull: Cull::None, ..Default::default() })?,
+        };
+        Ok(Some(Made { pipeline, code }))
     }
 
     pub fn get(&self, name: &str) -> Result<Pipeline> {
-        self.pipelines.get(name).copied().ok_or_else(|| format!("no shader called {name}"))
+        self.pipelines.get(name).map(|m| m.pipeline).ok_or_else(|| format!("no shader called {name}"))
     }
 
     /// Now and then: compiles everything again if a file has changed. Gives a line to log if so.
@@ -127,22 +164,26 @@ impl Book {
         let started = Instant::now();
         let names: Vec<&'static str> = self.pipelines.keys().copied().collect();
         let mut made = Vec::new();
-        for name in names {
-            match self.make(gpu, name) {
-                Ok(pipeline) => made.push((name, pipeline)),
-                Err(why) => {
-                    made.into_iter().for_each(|(_, p)| gpu.destroy_pipeline(p));
-                    self.trouble = why.clone();
-                    return Some(format!("the old shaders stay: {why}"));
-                }
+        let mut trouble = None;
+        for (name, result) in names.iter().zip(self.make(gpu, &names)) {
+            match result {
+                Ok(Some(new)) => made.push((*name, new)),
+                Ok(None) => {}
+                Err(why) => trouble = trouble.or(Some(why)),
             }
         }
-        for (name, pipeline) in made {
-            if let Some(old) = self.pipelines.insert(name, pipeline) {
-                gpu.destroy_pipeline(old);
+        if let Some(why) = trouble {
+            made.into_iter().for_each(|(_, m)| gpu.destroy_pipeline(m.pipeline));
+            self.trouble = why.clone();
+            return Some(format!("the old shaders stay: {why}"));
+        }
+        let count = made.len();
+        for (name, new) in made {
+            if let Some(old) = self.pipelines.insert(name, new) {
+                gpu.destroy_pipeline(old.pipeline);
             }
         }
         self.trouble.clear();
-        Some(format!("shaders swapped in {} ms", started.elapsed().as_millis()))
+        Some(format!("{count} shaders swapped in {} ms", started.elapsed().as_millis()))
     }
 }

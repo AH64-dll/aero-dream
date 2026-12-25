@@ -3,6 +3,7 @@
 use crate::types::{clean_nonneg, clean_quat, clean_vec3, BodyId, PhysicsError};
 use aero_math::{Quat, Vec3};
 
+#[allow(unused_imports)]
 pub(crate) use crate::joint_solve::solve_joints;
 
 /// Parameters defining a joint between two bodies (or one body and the world for `Mouse`).

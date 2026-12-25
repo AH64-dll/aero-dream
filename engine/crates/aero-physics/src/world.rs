@@ -50,6 +50,7 @@ pub(crate) struct CachedPairPose {
     pub local_a: [Vec3; 4],
     pub local_b: [Vec3; 4],
     pub sep: [f32; 4],
+    pub age: u8,
 }
 
 impl Default for CachedPairPose {
@@ -61,6 +62,7 @@ impl Default for CachedPairPose {
             local_a: [Vec3::ZERO; 4],
             local_b: [Vec3::ZERO; 4],
             sep: [0.0; 4],
+            age: 0,
         }
     }
 }
@@ -84,6 +86,7 @@ pub struct World {
     joint_free: Vec<u32>,
     pub(crate) broken_joints: Vec<u32>,
     pub(crate) balls: crate::joint_ball::BallJoints,
+    pub(crate) others: crate::joint_solve::OtherJoints,
     pub events: Vec<ContactEvent>,
 
     // Reusable per-step scratch buffers so settled steps perform zero heap allocations.
@@ -120,6 +123,7 @@ pub struct World {
     pub(crate) overlap_scratch: Vec<u32>,
     pub(crate) hit_events_scratch: Vec<ContactEvent>,
     pub(crate) pinned_bodies: Vec<(u32, f32, f32, f32, f32, f32, f32, f32)>,
+    pub(crate) body_nonconvex: Vec<u8>,
 }
 
 impl World {
@@ -142,6 +146,7 @@ impl World {
             joint_free: Vec::new(),
             broken_joints: Vec::new(),
             balls: Default::default(),
+            others: Default::default(),
             events: Vec::new(),
             active_bodies: Vec::new(),
             active_flags: Vec::new(),
@@ -174,6 +179,7 @@ impl World {
             overlap_scratch: Vec::new(),
             hit_events_scratch: Vec::new(),
             pinned_bodies: Vec::new(),
+            body_nonconvex: Vec::new(),
         }
     }
 
@@ -236,10 +242,24 @@ impl World {
         let pos = desc.position;
         let rot = desc.rotation.normalize();
         let bounds = shape.world_bounds(pos, rot);
+        let nonconvex = u8::from(!shape.is_convex());
         let id = self.bodies.alloc_slot(&desc, inv_m, inv_i, com, NULL_NODE);
+        let i = id.index as usize;
+        if i >= self.body_nonconvex.len() {
+            self.body_nonconvex.resize(i + 1, 0);
+        }
+        self.body_nonconvex[i] = nonconvex;
+        if i >= self.sap_known.len() {
+            self.sap_known.resize(i + 1, u32::MAX);
+        }
+        self.sap_known[i] = u32::MAX;
+        if i >= self.sap_bounds.len() {
+            self.sap_bounds.resize(i + 1, Aabb::EMPTY);
+        }
+        self.sap_bounds[i] = bounds.grow(self.settings.speculative_distance);
         let proxy = self.tree.insert(bounds, id.index);
-        self.bodies.proxy[id.index as usize] = proxy;
-        self.bodies.update_world_inertia(id.index as usize);
+        self.bodies.proxy[i] = proxy;
+        self.bodies.update_world_inertia(i);
         Ok(id)
     }
 
@@ -266,6 +286,8 @@ impl World {
                 self.tree.remove(proxy);
             }
             self.bodies.alive[i] = false;
+            self.bodies.remove_awake(i);
+            self.bodies.static_dirty = true;
             self.bodies.free_list.push(id.index);
             (gone[i], any) = (true, true);
         }
@@ -339,6 +361,7 @@ impl World {
         if let Some(known) = self.sap_known.get_mut(i) {
             *known = u32::MAX;
         }
+        self.bodies.static_dirty = true;
         let q = rot.normalize();
         let disp = pos - self.bodies.pos(i);
         self.bodies.px[i] = pos.x; self.bodies.py[i] = pos.y; self.bodies.pz[i] = pos.z;
@@ -347,6 +370,9 @@ impl World {
         self.bodies.update_world_inertia(i);
         if let Some(shape) = self.shape(self.bodies.shape[i]) {
             let bb = shape.world_bounds(pos, q);
+            if i < self.sap_bounds.len() {
+                self.sap_bounds[i] = bb.grow(self.settings.speculative_distance);
+            }
             self.tree.update(self.bodies.proxy[i], bb, disp);
         }
     }

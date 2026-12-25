@@ -1,0 +1,92 @@
+//! Unit tests for `ui_doc`, `ui_bind`, and `UiSystem` (`aero_game::System`, live reload, `see`, `press`).
+use super::*;
+use aero_game::{Around, System};
+use aero_jobs::Pool;
+use aero_math::Vec2;
+use aero_world::{Field, Kind, Schema, Value, World};
+
+fn make_world() -> World {
+    let mut w = World::new();
+    let health = Schema::new(
+        "health",
+        vec![
+            Field::new("now", Kind::F32).default(Value::F32(60.0)),
+            Field::new("max", Kind::F32).default(Value::F32(100.0)),
+        ],
+    )
+    .unwrap();
+    let score = Schema::new("score", vec![Field::new("now", Kind::I32).default(Value::I32(120))]).unwrap();
+    let ht = w.define(health).unwrap();
+    let st = w.define(score).unwrap();
+    let p = w.spawn(Some("player"));
+    w.add(p, ht).unwrap();
+    w.add(p, st).unwrap();
+    w
+}
+
+#[test]
+fn ui_doc_parse_live_bindings_see_and_press() {
+    let src = r#"
+screen hud fade=0.2 slide=16 bg=#0b1020
+  column pad=16 gap=8 anchor=top_left
+    text "Health" size=18 bold=true
+    bar label="health" value=player.health.now max=player.health.max w=240 h=22
+    text prefix="Score: " bind=player.score.now
+    button "Play" does=start w=160 h=44
+"#;
+    let mut world = make_world();
+    let mut ui = UiSystem::from_text(src);
+    assert!(ui.error.is_none(), "{:?}", ui.error);
+    let pool = Pool::new(1);
+    for _ in 0..30 {
+        ui.step(&mut world, &Around::alone(&pool, 1.0 / 60.0));
+    }
+    let mut dl = DrawList::default();
+    ui.paint_to(Vec2::new(1280.0, 720.0), &BitmapTestFont, &mut dl);
+    let seen = ui.see();
+    assert!(seen.contains("button Play (focused)"), "{seen}");
+    assert!(seen.contains("health 60/100"), "{seen}");
+    assert!(seen.contains("Score: 120"), "{seen}");
+
+    assert!(ui.press("Play"));
+    ui.step(&mut world, &Around::alone(&pool, 1.0 / 60.0));
+    assert!(world.events.now().iter().any(|e| world.texts.get(e.kind) == "start"));
+
+    // Smooth numeric binding interpolation.
+    let p = world.names().get("player").copied().unwrap();
+    world.set(p, "health", "now", &Value::F32(20.0)).unwrap();
+    ui.step(&mut world, &Around::alone(&pool, 1.0 / 60.0));
+    let mid = ui.binds.read_num("player.health.now", 0.0);
+    assert!(mid > 20.0 && mid < 60.0, "expected smooth interpolation, got {mid}");
+
+    // Bad syntax preserves last valid screen and reports error in `see()` and `log`.
+    assert!(!ui.apply_source("bogus_widget foo=1"));
+    assert!(ui.error.is_some());
+    assert!(ui.see().contains("error ui line 1"));
+    assert!(ui.see().contains("button Play"));
+
+    // Save / load round-trip.
+    let saved = ui.save();
+    let mut ui2 = UiSystem::from_text(src);
+    ui2.font_scale = 2.0;
+    ui2.load(&world, &saved).unwrap();
+    assert_eq!(ui2.active_screen, "hud");
+    assert!((ui2.font_scale - 1.0).abs() < 1e-4);
+}
+
+#[test]
+fn ui_doc_hot_reload_and_never_panics() {
+    let dir = std::env::temp_dir().join("aero_ui_hot_reload_test");
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("ui");
+    std::fs::write(&path, "screen menu\n  button \"Go\" does=go\n").unwrap();
+    let mut ui = UiSystem::new(Some(path.clone()));
+    let mut w = make_world();
+    ui.update(&mut w, 0.016);
+    assert!(ui.see().contains("button Go"));
+    // Fuzz arbitrary garbage into parser: never panics.
+    for s in ["", "\"unterminated", "screen", "button bg=#zzz", "row pad=1,2,3", "bar unknown=1", "   }"] {
+        let _ = parse_ui(s);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

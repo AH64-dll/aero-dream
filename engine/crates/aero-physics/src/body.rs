@@ -131,6 +131,11 @@ pub struct BodyStore {
     pub still: Vec<[f32; 8]>,
     pub island: Vec<u32>,
     pub user_data: Vec<u64>,
+    /// Awake dynamic and kinematic body indices maintained in O(1) (rebuilt on load).
+    pub(crate) awake_list: Vec<u32>,
+    pub(crate) awake_pos: Vec<u32>,
+    /// Set whenever a static/sleeping proxy changes, forcing SAP static cache rebuild.
+    pub(crate) static_dirty: bool,
 }
 
 impl BodyStore {
@@ -244,6 +249,7 @@ impl BodyStore {
             self.still[i] = [f32::MAX; 8];
             self.island[i] = u32::MAX;
             self.user_data[i] = 0;
+            self.awake_pos[i] = u32::MAX;
             slot
         } else {
             let slot = self.alive.len() as u32;
@@ -285,9 +291,16 @@ impl BodyStore {
             self.still.push([f32::MAX; 8]);
             self.island.push(u32::MAX);
             self.user_data.push(0);
+            self.awake_pos.push(u32::MAX);
             slot
         };
-        BodyId { index: idx, gen: self.gen[idx as usize] }
+        let i = idx as usize;
+        if self.is_dynamic(i) || self.kind[i] == BodyKind::Kinematic as u8 {
+            self.add_awake(i);
+        } else {
+            self.static_dirty = true;
+        }
+        BodyId { index: idx, gen: self.gen[i] }
     }
 
     pub fn update_world_inertia(&mut self, i: usize) {
@@ -312,10 +325,60 @@ impl BodyStore {
         )
     }
 
+    #[inline]
+    pub(crate) fn add_awake(&mut self, i: usize) {
+        if i >= self.awake_pos.len() {
+            self.awake_pos.resize(self.alive.len(), u32::MAX);
+        }
+        if self.awake_pos[i] == u32::MAX {
+            self.awake_pos[i] = self.awake_list.len() as u32;
+            self.awake_list.push(i as u32);
+            self.static_dirty = true;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn remove_awake(&mut self, i: usize) {
+        if i >= self.awake_pos.len() {
+            return;
+        }
+        let pos = self.awake_pos[i];
+        if pos != u32::MAX {
+            let p = pos as usize;
+            let last = self.awake_list.pop().unwrap();
+            if p < self.awake_list.len() {
+                self.awake_list[p] = last;
+                self.awake_pos[last as usize] = pos;
+            }
+            self.awake_pos[i] = u32::MAX;
+            self.static_dirty = true;
+        }
+    }
+
+    pub(crate) fn rebuild_awake(&mut self) {
+        self.awake_list.clear();
+        self.awake_pos.clear();
+        self.awake_pos.resize(self.alive.len(), u32::MAX);
+        for i in 0..self.alive.len() {
+            if self.alive[i]
+                && ((self.is_dynamic(i) && !self.is_asleep(i))
+                    || self.kind[i] == BodyKind::Kinematic as u8)
+            {
+                self.awake_pos[i] = self.awake_list.len() as u32;
+                self.awake_list.push(i as u32);
+            }
+        }
+        self.static_dirty = true;
+    }
+
     pub fn wake(&mut self, i: usize) {
+        let was_asleep = (self.flags[i] & FLAG_ASLEEP) != 0;
         self.flags[i] &= !FLAG_ASLEEP;
         self.sleep_timer[i] = 0.0;
         self.still[i][7] = 0.0;
+        if was_asleep && self.alive[i] && self.is_dynamic(i) {
+            self.add_awake(i);
+        }
     }
 
     /// Counts how long the body has kept to one place, whatever its speed: trembling is no way to go anywhere.
@@ -341,5 +404,6 @@ impl BodyStore {
         self.pwx[i] = 0.0; self.pwy[i] = 0.0; self.pwz[i] = 0.0;
         self.fx[i] = 0.0; self.fy[i] = 0.0; self.fz[i] = 0.0;
         self.tx[i] = 0.0; self.ty[i] = 0.0; self.tz[i] = 0.0;
+        self.remove_awake(i);
     }
 }

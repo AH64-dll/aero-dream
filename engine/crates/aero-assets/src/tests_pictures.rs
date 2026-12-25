@@ -60,7 +60,7 @@ fn pictures_of_a_model_follow_its_geometry() {
 fn clips_step_curve_and_drive_many_weights() {
     let pool = aero_jobs::Pool::new(1);
     let mut model = Model::default();
-    let node = Node { name: "n".into(), transform: Affine::IDENTITY, raw_matrix: None, children: vec![], mesh: None, skin: None, camera: None, light: None };
+    let node = Node { name: "n".into(), transform: Affine::IDENTITY, raw_matrix: None, children: vec![], mesh: None, skin: None, camera: None, light: None, instances: vec![] };
     model.nodes.push(node);
     let channel = |path, interp, times: &[f32], values| AnimChannel { target_node: 0, path, interp, times: times.to_vec(), values };
     let turn = |a: f32| Quat::from_axis_angle(Vec3::Y, a);

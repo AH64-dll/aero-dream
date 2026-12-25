@@ -134,7 +134,28 @@ impl Constants {
     }
 }
 
+/// Makes pipelines from many threads at once.
+pub struct Compiler<'a>(&'a Gpu);
+
+// Sound because its two calls read only what never changes after the start: the handles, the functions and the
+// layout. Vulkan guards the pipeline cache itself, and the list of what is alive has a lock.
+unsafe impl Sync for Compiler<'_> {}
+
+impl Compiler<'_> {
+    pub fn compute(&self, desc: &ComputeDesc) -> Result<Pipeline> {
+        self.0.compute(desc)
+    }
+
+    pub fn raster(&self, desc: &RasterDesc) -> Result<Pipeline> {
+        self.0.raster(desc)
+    }
+}
+
 impl Gpu {
+    pub fn compiler(&self) -> Compiler<'_> {
+        Compiler(self)
+    }
+
     pub fn compute(&self, desc: &ComputeDesc) -> Result<Pipeline> {
         let mut modules = Modules { gpu: self, all: Vec::new() };
         let main = CString::new("main").map_err(|e| e.to_string())?;

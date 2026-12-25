@@ -17,16 +17,19 @@ mod components;
 mod crowd;
 mod mind;
 mod nav_builder;
+mod nav_shapes;
 mod senses;
 mod snapshot;
 
 pub use bt_text::{parse_bt_text, CompiledBt};
 pub use components::{minds_schemas, Ears, Eyes, Goal, Mind, NavDoor, NavJump, Noise, SenseTag};
 pub use crowd::{STATE_ARRIVED, STATE_IDLE, STATE_LINK, STATE_MOVING, STATE_STUCK};
+pub use nav_shapes::NavGeometry;
 
 use aero_jobs::Pool;
-use aero_math::Vec3;
+use aero_math::{Aabb, Vec3};
 use aero_nav::{NavConfig, NavMesh, OrcaAgent, OrcaObstacle, OrcaSim};
+use aero_script::Component;
 use aero_world::{Entity, World};
 use std::collections::BTreeMap;
 
@@ -50,9 +53,14 @@ pub struct Minds {
     pub(crate) nav_initialized: bool,
     pub(crate) last_nav_place_ver: u64,
     pub(crate) last_nav_body_ver: u64,
+    pub(crate) last_geo_ver: u64,
+    pub(crate) last_door_ver: u64,
+    pub(crate) last_jump_ver: u64,
+    pub(crate) last_link_place_ver: u64,
     pub(crate) nav_version: u64,
     pub(crate) scan_stamp: u32,
-    pub(crate) static_boxes: Vec<nav_builder::StaticBox>,
+    pub(crate) static_boxes: Vec<nav_shapes::StaticSolid>,
+    pub(crate) static_keys: Vec<nav_shapes::StaticShapeKey>,
     pub(crate) tile_sigs: BTreeMap<(i32, i32), u64>,
     pub(crate) dirty_tiles: Vec<(i32, i32)>,
     pub(crate) link_slots: Vec<nav_builder::NavLinkSlot>,
@@ -91,9 +99,14 @@ impl Minds {
             nav_initialized: false,
             last_nav_place_ver: u64::MAX,
             last_nav_body_ver: u64::MAX,
+            last_geo_ver: u64::MAX,
+            last_door_ver: u64::MAX,
+            last_jump_ver: u64::MAX,
+            last_link_place_ver: u64::MAX,
             nav_version: 0,
             scan_stamp: 0,
             static_boxes: Vec::new(),
+            static_keys: Vec::new(),
             tile_sigs: BTreeMap::new(),
             dirty_tiles: Vec::new(),
             link_slots: Vec::new(),
@@ -113,19 +126,55 @@ impl Minds {
         self.dirty_tiles.len()
     }
 
+    /// Marks navmesh tiles intersecting `bounds` dirty for background rebuilds.
+    pub fn mark_region_dirty(&mut self, bounds: Aabb) {
+        self.enqueue_bounds(bounds);
+    }
+
     /// Rebuilds every pending dirty navmesh tile immediately (deterministic across thread counts).
     pub fn flush_nav(&mut self, world: &World, pool: &Pool) {
-        self.update_nav(world, pool, usize::MAX);
+        self.update_nav(world, pool, usize::MAX, None);
+    }
+
+    /// Rebuilds every pending dirty navmesh tile using an external real-shape geometry source.
+    pub fn flush_nav_with(&mut self, world: &World, pool: &Pool, geo: Option<&dyn NavGeometry>) {
+        self.update_nav(world, pool, usize::MAX, geo);
     }
 
     /// Steps tile navmesh builds, links, senses, behaviour trees, and parallel crowd steering.
     pub fn step(&mut self, world: &mut World, pool: &Pool, dt: f32) {
-        self.step_with(world, pool, dt, None)
+        self.step_with_geo(world, pool, dt, None, None)
     }
 
     /// With a better test of what blocks sight than boxes around still things.
     pub fn step_with(&mut self, world: &mut World, pool: &Pool, dt: f32, sight: Option<Sight>) {
+        self.step_with_geo(world, pool, dt, sight, None)
+    }
+
+    /// Steps with optional ray-sight callback and external real-shape/rubble/terrain geometry.
+    pub fn step_with_geo(
+        &mut self,
+        world: &mut World,
+        pool: &Pool,
+        dt: f32,
+        sight: Option<Sight>,
+        geo: Option<&dyn NavGeometry>,
+    ) {
         if !dt.is_finite() || dt <= 0.0 { return; }
+        let any_doors = world.table(NavDoor::NAME).is_ok_and(|t| !t.is_empty());
+        let any_jumps = world.table(NavJump::NAME).is_ok_and(|t| !t.is_empty());
+        let any_eyes = world.table(Eyes::NAME).is_ok_and(|t| !t.is_empty());
+        let any_ears = world.table(Ears::NAME).is_ok_and(|t| !t.is_empty());
+        let any_minds = world.table(Mind::NAME).is_ok_and(|t| !t.is_empty());
+        let any_goals = world.table(Goal::NAME).is_ok_and(|t| !t.is_empty());
+        let any_thinkers = any_eyes || any_ears || any_minds || any_goals
+            || !self.eye_slots.is_empty() || !self.ear_slots.is_empty()
+            || !self.mind_slots.is_empty() || !self.goal_slots.is_empty();
+        let any_links = any_doors || any_jumps || !self.link_slots.is_empty();
+        if !any_thinkers && !any_links {
+            self.update_nav(world, pool, self.tiles_per_tick, geo);
+            return;
+        }
         self.scan_stamp = self.scan_stamp.wrapping_add(1);
         if self.scan_stamp == 0 {
             self.scan_stamp = 1;
@@ -136,11 +185,19 @@ impl Minds {
             for s in &mut self.mind_slots { s.seen = 0; }
         }
         let stamp = self.scan_stamp;
-        self.update_nav(world, pool, self.tiles_per_tick);
-        self.sync_nav_links(world, stamp);
-        self.step_senses(world, dt, stamp, sight);
-        self.step_minds(world, dt, stamp);
-        self.step_goals(world, pool, dt, stamp);
+        self.update_nav(world, pool, self.tiles_per_tick, geo);
+        if any_links {
+            self.sync_nav_links(world, stamp);
+        }
+        if any_eyes || any_ears || !self.eye_slots.is_empty() || !self.ear_slots.is_empty() {
+            self.step_senses(world, dt, stamp, sight);
+        }
+        if any_minds || !self.mind_slots.is_empty() {
+            self.step_minds(world, dt, stamp);
+        }
+        if any_goals || !self.goal_slots.is_empty() {
+            self.step_goals(world, pool, dt, stamp);
+        }
     }
 
     pub fn save(&self) -> Vec<u8> { snapshot::save_minds(self) }
@@ -153,3 +210,5 @@ impl Minds {
 mod tests;
 #[cfg(test)]
 mod tests_more;
+#[cfg(test)]
+mod tests_round4;

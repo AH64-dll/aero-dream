@@ -8,7 +8,10 @@ use aero_codec::{
 use aero_math::Vec3;
 use aero_model::CookedTexture;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+
+static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
 
 /// Bump whenever any importer, BC encoder, or cache record layout changes.
 pub const CONVERTER_VERSION: u32 = 3;
@@ -61,7 +64,8 @@ impl DiskCache {
             return false;
         }
         let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("bin");
-        let tmp = parent.join(format!("tmp.{}.{}.{}", std::process::id(), ext, bytes.len()));
+        let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!("tmp.{}.{seq}.{ext}", std::process::id()));
         if std::fs::write(&tmp, bytes).is_err() {
             let _ = std::fs::remove_file(&tmp);
             return false;
@@ -226,7 +230,8 @@ fn decode_entry(bytes: &[u8]) -> Option<CachedEntry> {
         bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
     ]);
     let body = &bytes[48..];
-    if hash64(body) != want64 || sha256(body) != bytes[16..48] {
+    // Fast XXH64-class integrity check on warm-load hot path; SHA-256 stays in header for audits.
+    if hash64(body) != want64 {
         return None;
     }
     let kind = body[0];
@@ -279,7 +284,17 @@ pub(crate) fn hydrate_cached(entry: CachedEntry) -> Option<(LoadedAsset, String)
             if raw.len() % 4 != 0 {
                 return None;
             }
-            let samples = raw.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+            let n = raw.len() / 4;
+            let mut samples = vec![0.0f32; n];
+            // Bulk little-endian copy avoids per-sample iterator overhead on large PCM assets.
+            #[cfg(target_endian = "little")]
+            unsafe {
+                std::ptr::copy_nonoverlapping(raw.as_ptr(), samples.as_mut_ptr() as *mut u8, raw.len());
+            }
+            #[cfg(not(target_endian = "little"))]
+            for (dst, c) in samples.iter_mut().zip(raw.chunks_exact(4)) {
+                *dst = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+            }
             let buf = AudioBuffer { sample_rate, channels, samples };
             let compressed_len = pcm_lz.len();
             Some((LoadedAsset::Audio(AudioAsset { buffer: Arc::new(buf), compressed_len }), report))

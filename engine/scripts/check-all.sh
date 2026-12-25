@@ -18,7 +18,7 @@ for gpu in fast integrated; do
     part animation-$gpu scripts/check-animation.sh $gpu
 done
 boom=$(for i in {0..11}; do echo "set b${i}_a.blast.go=1"; echo "set b${i}_b.blast.go=1"; done)
-for game in games/chase games/platformer fixtures/scenes/sea fixtures/scenes/mist fixtures/scenes/street; do
+for game in games/chase games/platformer fixtures/scenes/sea fixtures/scenes/mist fixtures/scenes/street fixtures/scenes/hills; do
     name=$(basename $game); cp -r $game "$out/$name.game"; rm -rf "$out/$name.game/.aero"
     more=""; [ "$name" = street ] && more=$boom
     for gpu in fast integrated rattle; do

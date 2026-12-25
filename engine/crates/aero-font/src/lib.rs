@@ -29,6 +29,8 @@ mod var;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_fuzz;
+#[cfg(test)]
 mod tests_hard;
 #[cfg(test)]
 mod tests_hard_b;

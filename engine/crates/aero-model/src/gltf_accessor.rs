@@ -10,12 +10,55 @@ pub(crate) struct BufferView {
     pub stride: Option<usize>,
 }
 
-pub(crate) fn parse_buffer_views(root: &JsonValue) -> Result<Vec<BufferView>> {
+pub(crate) fn parse_buffer_views(root: &JsonValue, buffers: &mut Vec<Vec<u8>>) -> Result<Vec<BufferView>> {
     let mut out = Vec::new();
     let Some(arr) = root.get("bufferViews").and_then(JsonValue::as_array) else {
         return Ok(out);
     };
     for v in arr {
+        if let Some(ext) = v.get("extensions").and_then(|e| e.get("EXT_meshopt_compression")) {
+            let src_buf = ext
+                .get("buffer")
+                .and_then(JsonValue::as_usize)
+                .ok_or_else(|| ModelError::new("EXT_meshopt_compression missing buffer"))?;
+            let src_off = ext.get("byteOffset").and_then(JsonValue::as_usize).unwrap_or(0);
+            let src_len = ext
+                .get("byteLength")
+                .and_then(JsonValue::as_usize)
+                .ok_or_else(|| ModelError::new("EXT_meshopt_compression missing byteLength"))?;
+            let stride = ext
+                .get("byteStride")
+                .and_then(JsonValue::as_usize)
+                .ok_or_else(|| ModelError::new("EXT_meshopt_compression missing byteStride"))?;
+            let count = ext
+                .get("count")
+                .and_then(JsonValue::as_usize)
+                .ok_or_else(|| ModelError::new("EXT_meshopt_compression missing count"))?;
+            let mode = crate::meshopt::MeshoptMode::parse(
+                ext.get("mode").and_then(JsonValue::as_str).unwrap_or(""),
+            )?;
+            let filter = crate::meshopt::MeshoptFilter::parse(
+                ext.get("filter").and_then(JsonValue::as_str),
+            )?;
+            let src_end = src_off
+                .checked_add(src_len)
+                .ok_or_else(|| ModelError::new("EXT_meshopt_compression offset overflow"))?;
+            let src = buffers
+                .get(src_buf)
+                .and_then(|b| b.get(src_off..src_end))
+                .ok_or_else(|| ModelError::new("EXT_meshopt_compression source span out of bounds"))?;
+            let decoded = crate::meshopt::decode_meshopt(src, count, stride, mode, filter)?;
+            let decoded_len = decoded.len();
+            let new_buf = buffers.len();
+            buffers.push(decoded);
+            out.push(BufferView {
+                buffer: new_buf,
+                offset: 0,
+                length: decoded_len,
+                stride: v.get("byteStride").and_then(JsonValue::as_usize),
+            });
+            continue;
+        }
         let buffer = v
             .get("buffer")
             .and_then(JsonValue::as_usize)
@@ -325,8 +368,8 @@ mod tests {
             "values":{"bufferView":1}}}],"bufferViews":[{"buffer":0,"byteLength":2},
             {"buffer":0,"byteOffset":2,"byteLength":2}]}"#;
         let doc = aero_codec::parse_json(json, 16).unwrap();
-        let mut views = parse_buffer_views(&doc).unwrap();
-        let data = [vec![1, 2, 7, 9]];
+        let mut data = vec![vec![1, 2, 7, 9]];
+        let mut views = parse_buffer_views(&doc, &mut data).unwrap();
         assert_eq!(read_accessor_u32(&doc, &views, &data, 0).unwrap().0, [0, 7, 9]);
         assert!(read_accessor_u32(&doc, &views, &[vec![2, 1, 7, 9]], 0).is_err());
         views[1].length = 1;
@@ -343,9 +386,10 @@ mod tests {
                 "byteLength":4,"byteStride":{stride}}}]}}"#
             );
             let doc = aero_codec::parse_json(&json, 16).unwrap();
-            let views = parse_buffer_views(&doc).unwrap();
-            assert!(read_accessor_u32(&doc, &views, &[vec![0; 4]], 0).is_err());
-            assert!(read_accessor_f32(&doc, &views, &[vec![0; 4]], 0).is_err());
+            let mut bufs = vec![vec![0; 4]];
+            let views = parse_buffer_views(&doc, &mut bufs).unwrap();
+            assert!(read_accessor_u32(&doc, &views, &bufs, 0).is_err());
+            assert!(read_accessor_f32(&doc, &views, &bufs, 0).is_err());
         }
     }
 }

@@ -99,32 +99,21 @@ Ground ground_near(Frame f, uint first, vec4 a, vec4 b, vec3 p, vec3 normal, vec
     Ground g = Ground(vec3(0), 0.0, vec3(0), 1.0);
     vec3 orm = vec3(0), bump = vec3(0);
     bool has_bumps = false;
-    for (uint i = 0u; i < 3u; i++) {
-        if (part[i] <= 0.0) continue;
-        Material m = f.materials.at[first + which[i]];
+    // One loop with one call: written out nine times it took the driver seconds to compile.
+    side = max(side - 0.04, 0.0);
+    side /= side.x + side.y + side.z;
+    for (uint i = 0u; i < 9u; i++) {
+        uint k = i / 3u, axis = i % 3u;
+        float weight = part[k] * side[axis];
+        if (weight <= 0.0) continue;
+        Material m = f.materials.at[first + which[k]];
         has_bumps = has_bumps || m.bumps != 0u;
         vec2 lean = vec2(0);
-        float rest = 0.0;
-        if (side.y > 0.04) {
-            ground_side(m, p.xz, px.xz, py.xz, part[i] * side.y, g.color, orm, lean);
-            bump += vec3(lean.x, 0, lean.y);
-            rest += side.y;
-        }
-        if (side.x > 0.04) {
-            lean = vec2(0);
-            ground_side(m, p.zy, px.zy, py.zy, part[i] * side.x, g.color, orm, lean);
-            bump += vec3(0, lean.y, lean.x);
-            rest += side.x;
-        }
-        if (side.z > 0.04) {
-            lean = vec2(0);
-            ground_side(m, p.xy, px.xy, py.xy, part[i] * side.z, g.color, orm, lean);
-            bump += vec3(lean.x, lean.y, 0);
-            rest += side.z;
-        }
-        float missing = part[i] * (1.0 - rest);
-        g.color += missing * m.color.rgb * (m.image != 0u ? 0.0 : 1.0);
-        orm += missing * vec3(1, m.roughness, 0);
+        vec2 at = axis == 0u ? p.zy : axis == 1u ? p.xz : p.xy;
+        vec2 dx = axis == 0u ? px.zy : axis == 1u ? px.xz : px.xy;
+        vec2 dy = axis == 0u ? py.zy : axis == 1u ? py.xz : py.xy;
+        ground_side(m, at, dx, dy, weight, g.color, orm, lean);
+        bump += axis == 0u ? vec3(0, lean.y, lean.x) : axis == 1u ? vec3(lean.x, 0, lean.y) : vec3(lean, 0);
     }
     if (!has_bumps) {
         // Without pictures the ground still has clods and grains.

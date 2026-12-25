@@ -136,6 +136,7 @@ pub fn load_obj(text: &str, load_mtl: &mut dyn FnMut(&str) -> Result<String>) ->
             skin: None,
             camera: None,
             light: None,
+            instances: Vec::new(),
         });
         model.scenes.push(SceneDef { name: "default".into(), roots: vec![0] });
         model.default_scene = Some(0);

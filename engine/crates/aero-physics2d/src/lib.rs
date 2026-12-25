@@ -22,6 +22,7 @@ mod collide_seg;
 pub mod color;
 pub mod island;
 pub mod joint;
+mod joint_par;
 pub mod queries;
 pub mod shape;
 pub mod snapshot;

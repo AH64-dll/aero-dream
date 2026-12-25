@@ -698,8 +698,10 @@ impl<'a> Emitter<'a> {
                         .cloned()
                         .unwrap_or((SemType::Scalar(ScalarKind::F32), true, false));
                     if is_out {
-                        if av.storage == spirv::SC_FUNCTION && av.swizzle.is_none() && av.ptr_id.is_some() {
-                            arg_ids.push(av.ptr_id.unwrap());
+                        // SPIR-V takes only a whole variable here, not a part of a struct or an array.
+                        let whole = matches!(args[i].kind, ExprKind::Ident(_)) && av.storage == spirv::SC_FUNCTION && av.swizzle.is_none();
+                        if let (true, Some(variable)) = (whole, av.ptr_id) {
+                            arg_ids.push(variable);
                         } else {
                             let base_spv = self.lower_type(&pty, None);
                             let (tmp, _) = self.alloc_local(base_spv, "");
