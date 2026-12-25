@@ -50,17 +50,23 @@ impl Shape {
         if !self.positions.iter().all(|p| p.is_finite()) {
             return Err("a vertex isn't at a finite place".into());
         }
-        let bounds = Aabb::of(&self.positions);
-        let mut out = Cut { bounds, ..Cut::default() };
+        let mut vertices = Vec::with_capacity(count);
         for i in 0..count {
             let normal = self.normals[i].normalize_or(Vec3::Y);
-            out.vertices.push(Vertex { position: self.positions[i], normal: fold(normal), uv: self.uvs[i] });
+            vertices.push(Vertex { position: self.positions[i], normal: fold(normal), uv: self.uvs[i] });
         }
+        Ok(self.cut_packed(vertices))
+    }
+
+    /// Inputs already validated by the shape or model loader.
+    pub(crate) fn cut_packed(&self, vertices: Vec<Vertex>) -> Cut {
+        let bounds = Aabb::of(&self.positions);
+        let mut out = Cut { vertices, bounds, ..Cut::default() };
         let places = self.places();
         let cone_works = self.is_closed(&places);
         self.cut_into(&mut out, &self.triangles, cone_works);
         self.add_levels(&mut out, &places, cone_works);
-        Ok(out)
+        out
     }
 
     /// Adds clusters of these triangles. They are drawn at any distance until something says otherwise.

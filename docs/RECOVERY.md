@@ -7,16 +7,32 @@ on the same disk share a failure risk.
 ## Verified in this checkout
 
 From engine/, run `. ../../env.sh` and `export CARGO_TARGET_DIR=$PWD/target/core`.
-The command `cargo test --offline --workspace --no-fail-fast` passed 231 tests including doctests,
+The command `cargo test --offline --workspace --no-fail-fast` passed 237 tests including doctests,
 with zero ignored. The release app and live client built. Both GPU preferences passed
 [scripts/check-lamp.sh](../engine/scripts/check-lamp.sh) with empty validation logs.
 See [the asset skill](../.claude/skills/vulkan-assets/SKILL.md) for reproduction.
 
 The lamp and texture came from the handoff's resources/fixtures/content/src/sceneart directory.
-The lamp has 24 vertices and 36 triangles. Static geometry uses the selected glTF scene, embedded
-buffers and the entity material. The test supplies the material explicitly. Skinning, clip playback,
-per-primitive material import, external buffers and automatic reloading of successful imports at
+The lamp has 24 vertices and 36 triangles. Geometry uses the selected glTF scene, embedded
+buffers and the entity material. The test supplies the material explicitly. Per-primitive material import, external buffers and automatic reloading of successful imports at
 the same path remain open. Import failures can interrupt drawing until the reference is corrected.
+
+## Animation and shader checks
+
+The model importer and renderer sample translation, scale, rotation and morph channels, including
+step, linear and cubic keys. CPU skinning uses four joint influences per vertex. The app advances
+the animator during simulation, including headless replay. Both device preferences passed
+[check-animation.sh](../engine/scripts/check-animation.sh) with empty validation logs. The 30-tick
+replay reproduced the world and the captured PNG on each device. Two instances sharing the
+lamp mesh moved independently by 25 pixels at 640 by 360. A missing clip was corrected live.
+
+The build tool compiled 19 stages with aero-shader. External SPIR-V validation passed both cold
+and warm runs. The compute, mesh draw and resource churn checks passed on the RTX 4050, Radeon
+760M and llvmpipe with zero Vulkan validation messages.
+
+The current animated path uses the original triangle topology with updated cluster bounds.
+Per-vertex motion vectors, clip transitions, compressed skeletal blending, IK, ragdoll integration
+and the 1,000-character benchmark are still open. The incomplete aero-anim crate remains separate.
 
 ## Gates still requiring evidence
 

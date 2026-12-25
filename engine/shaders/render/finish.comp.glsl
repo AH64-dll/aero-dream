@@ -24,20 +24,6 @@ vec3 tones(vec3 c) {
 void main() {
     Frame f = push.frame;
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-    if (pixel == ivec2(0)) {
-        // The eye gets used to the light in the middle of the picture. One pixel does it for the next frame.
-        float sum = 0.0, weights = 0.0;
-        for (int y = 0; y < 8; y++) {
-            for (int x = 0; x < 8; x++) {
-                vec2 uv = (vec2(x, y) + 0.5) / 8.0;
-                float w = exp(-3.0 * dot(uv - 0.5, uv - 0.5));
-                sum += w * log2(max(luminance(look_level(f.bloom, SMOOTH_CLAMP, uv, 4.0).rgb), 1e-4));
-                weights += w;
-            }
-        }
-        float light = sum / weights, old = push.meter.light;
-        push.meter.light = (f.flags & FIRST_FRAME) != 0u ? light : mix(old, light, 1.0 - exp(-push.seconds * (light > old ? 3.0 : 1.2)));
-    }
     if (any(greaterThanEqual(pixel, ivec2(f.output_size)))) return;
     vec2 uv = (vec2(pixel) + 0.5) / f.output_size;
     vec3 c = texelFetch(textures[f.resolved], pixel, 0).rgb;

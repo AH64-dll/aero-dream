@@ -14,6 +14,7 @@ mod gltf_meta;
 pub mod obj;
 pub mod path;
 pub mod process;
+mod sample;
 pub mod simplify;
 pub mod types;
 #[cfg(test)]

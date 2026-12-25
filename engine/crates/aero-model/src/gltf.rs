@@ -247,15 +247,17 @@ fn parse_primitive(
     }
     if let Some(ji) = attrs.get("JOINTS_0").and_then(JsonValue::as_usize) {
         let (j, _, nc) = read_accessor_u32(root, views, buffers, ji)?;
-        if nc == 4 {
-            mesh.joints = j
+        if nc != 4 || j.iter().any(|&index| index > u16::MAX as u32) {
+            return Err(ModelError::new("expected four 16-bit joint indices"));
+        }
+        mesh.joints = j
                 .chunks_exact(4)
                 .map(|c| [c[0] as u16, c[1] as u16, c[2] as u16, c[3] as u16])
                 .collect();
-        }
     }
     if let Some(wi) = attrs.get("WEIGHTS_0").and_then(JsonValue::as_usize) {
         let (f, _, nc) = read_accessor_f32(root, views, buffers, wi)?;
+        if nc != 4 { return Err(ModelError::new("expected four skin weights")); }
         mesh.weights = to_vec4(&f, nc)?;
     }
     let raw_mode = p.get("mode").and_then(JsonValue::as_usize).unwrap_or(4);
@@ -346,20 +348,24 @@ fn parse_animation(
             let interp = match samp.get("interpolation").and_then(JsonValue::as_str) {
                 Some("STEP") => AnimInterp::Step,
                 Some("CUBICSPLINE") => AnimInterp::CubicSpline,
-                _ => AnimInterp::Linear,
+                None | Some("LINEAR") => AnimInterp::Linear,
+                _ => return Err(ModelError::new("unsupported interpolation")),
             };
             let in_i = samp.get("input").and_then(JsonValue::as_usize)
                 .ok_or_else(|| ModelError::new("sampler missing input"))?;
             let out_i = samp.get("output").and_then(JsonValue::as_usize)
                 .ok_or_else(|| ModelError::new("sampler missing output"))?;
-            let (times, _, _) = read_accessor_f32(root, views, buffers, in_i)?;
+            let (times, _, dims) = read_accessor_f32(root, views, buffers, in_i)?;
+            if dims != 1 { return Err(ModelError::new("animation input must be scalar")); }
             let (vals, _, nc) = read_accessor_f32(root, views, buffers, out_i)?;
             let values = match path {
                 AnimPath::Translation | AnimPath::Scale => AnimValues::Vec3(to_vec3(&vals, nc)?),
                 AnimPath::Rotation => AnimValues::Quat(to_quat(&vals, nc)?),
                 AnimPath::Weights => AnimValues::Scalars(vals),
             };
-            channels.push(AnimChannel { target_node: node, path, interp, times, values });
+            let channel = AnimChannel { target_node: node, path, interp, times, values };
+            channel.validate()?;
+            channels.push(channel);
         }
     }
     Ok(Animation { name: str_field(a, "name"), channels })

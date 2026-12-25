@@ -46,6 +46,8 @@ impl Running {
         let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
         let mut game = Game::new(kept, Pool::new((cores / 2).clamp(1, 8)))?;
         game.add_system(Box::new(crate::physics::Physics(aero_mech::Mechanics::new())));
+        let models = aero_render::Models::default();
+        game.add_system(Box::new(crate::animation::Playback { models: models.clone(), folder: setup.folder.clone() }));
         prepare(&mut game)?;
         let modules = after.as_ref().map_or(&setup.modules, |a| &a.modules);
         for (name, path) in modules {
@@ -63,7 +65,7 @@ impl Running {
         }
         let folder = setup.folder.join(".aero");
         let server = Server::open(&folder.join("live").to_string_lossy())?;
-        let show = Show::open(setup)?;
+        let show = Show::open(setup, models)?;
         Ok(Running { game, show, server, hands: Hands::default(), folder, is_full: false })
     }
 

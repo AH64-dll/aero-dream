@@ -1,58 +1,140 @@
-//! Compiles `shaders/NAME.STAGE.glsl` to `.aero/spirv/NAME.STAGE.spv`, only those that changed.
+//! Build the same SPIR-V as the live renderer, preserving subdirectories and checking cache hits.
 use crate::plan::Plan;
+use aero_shader::Stage;
+use std::collections::BTreeMap;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::process::Command;
-use std::time::SystemTime;
 
-pub fn build() -> Result<(), String> {
-    let plan = Plan::read()?;
-    let (from, to) = (plan.root.join("shaders"), plan.root.join(".aero/spirv"));
-    fs::create_dir_all(&to).map_err(|e| e.to_string())?;
-    let mut sources = Vec::new();
-    let mut included = SystemTime::UNIX_EPOCH;
-    for entry in fs::read_dir(&from).map_err(|e| format!("{}: {e}", from.display()))?.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        let changed = entry.metadata().and_then(|m| m.modified()).map_err(|e| e.to_string())?;
-        // A name with no stage is only for `#include`, so every shader depends on it.
-        match name.strip_suffix(".glsl") {
-            Some(stem) if stem.contains('.') => sources.push((stem.to_string(), changed)),
-            Some(_) => included = included.max(changed),
-            None => {}
+fn discover(root: &Path, folder: &Path, files: &mut BTreeMap<String, String>) -> Result<(), String> {
+    for entry in fs::read_dir(folder).map_err(|e| format!("{}: {e}", folder.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        let path = entry.path();
+        if kind.is_dir() {
+            discover(root, &path, files)?;
+        }
+        if kind.is_file() && path.extension().is_some_and(|ext| ext == "glsl") {
+            let name = path
+                .strip_prefix(root)
+                .map_err(|e| e.to_string())?
+                .to_str()
+                .ok_or("invalid shader path")?;
+            let source = fs::read_to_string(&path).map_err(|e| format!("{name}: {e}"))?;
+            files.insert(name.into(), source);
         }
     }
-    sources.sort();
-    let (mut built, mut errors) = (0, Vec::new());
-    for (stem, changed) in &sources {
-        let out = to.join(format!("{stem}.spv"));
-        let done = fs::metadata(&out).and_then(|m| m.modified()).is_ok_and(|t| t > *changed && t > included);
-        if done {
-            continue;
-        }
-        built += 1;
-        if let Err(why) = one(&plan.root, &from.join(format!("{stem}.glsl")), stem, &out) {
-            errors.push(why);
-        }
-    }
-    println!("{} shaders, {built} compiled", sources.len());
-    if errors.is_empty() { Ok(()) } else { Err(errors.join("\n")) }
+    Ok(())
 }
 
-fn one(root: &Path, source: &Path, stem: &str, out: &Path) -> Result<(), String> {
-    let stage = stem.rsplit('.').next().unwrap_or("");
-    let part = out.with_extension("part");
-    let borrowed = root.join(".aero/borrowed/usr/bin/glslang");
-    let tool = if borrowed.exists() { borrowed } else { "glslang".into() };
-    let result = Command::new(tool)
-        .args(["--target-env", "vulkan1.3", "--quiet", "-S", stage, "-g0", "-P#extension GL_GOOGLE_include_directive : require"])
-        .arg(format!("-I{}", root.join("shaders").display()))
-        .arg("-o")
-        .arg(&part)
-        .arg(source)
-        .output()
-        .map_err(|e| format!("glslang: {e}"))?;
-    if !result.status.success() {
-        return Err(String::from_utf8_lossy(&result.stdout).trim().to_string());
+fn stage(name: &str) -> Result<Option<Stage>, String> {
+    let stem = name.strip_suffix(".glsl").ok_or("missing .glsl")?;
+    Ok(match Path::new(stem).extension().and_then(|s| s.to_str()) {
+        None => None,
+        Some("comp") => Some(Stage::Compute),
+        Some("mesh") => Some(Stage::Mesh),
+        Some("frag") => Some(Stage::Fragment),
+        Some("vert") => Some(Stage::Vertex),
+        Some("task") => Some(Stage::Task),
+        _ => return Err(format!("unknown shader stage: {name}")),
+    })
+}
+
+fn key(value: impl Hash) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
+pub fn build(validate: bool) -> Result<(), String> {
+    let plan = Plan::read()?;
+    let root = plan.root.join("shaders");
+    let mut files = BTreeMap::new();
+    discover(&root, &root, &mut files)?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let compiler = fs::metadata(exe)
+        .and_then(|m| m.modified())
+        .map_err(|e| e.to_string())?;
+    let headers = key(files
+        .iter()
+        .filter(|(name, _)| matches!(stage(name), Ok(None)))
+        .collect::<Vec<_>>());
+    let include = |file: &str, _: &str, _: bool| {
+        files
+            .get(file)
+            .cloned()
+            .ok_or_else(|| format!("missing include {file}"))
+    };
+    let mut count = 0;
+    let mut built = 0;
+    for (name, source) in &files {
+        let Some(stage) = stage(name)? else { continue };
+        count += 1;
+        let stem = name.strip_suffix(".glsl").unwrap();
+        let out = plan.out.join("spirv").join(format!("{stem}.spv"));
+        let stamp = out.with_extension("stamp");
+        let id = key((compiler, name, source, headers));
+        let cached = fs::read(&out)
+            .ok()
+            .is_some_and(|data| fs::read_to_string(&stamp).is_ok_and(|s| s == format!("{id} {}", key(data))));
+        if !cached {
+            let compiled = aero_shader::compile(source, stem, stage, &Default::default(), Some(&include))
+                .map_err(|e| format!("{name}: {e}"))?;
+            aero_shader::validate(&compiled.spirv).map_err(|e| format!("{name}: {}", e.join("\n")))?;
+            let bytes: Vec<u8> = compiled.spirv.iter().flat_map(|w| w.to_le_bytes()).collect();
+            fs::create_dir_all(out.parent().unwrap()).map_err(|e| e.to_string())?;
+            let part = out.with_extension(format!("{}.part", std::process::id()));
+            fs::write(&part, &bytes).map_err(|e| e.to_string())?;
+            if validate {
+                if let Err(e) = check(&plan.root, &part) {
+                    let _ = fs::remove_file(&part);
+                    return Err(format!("{name}: {e}"));
+                }
+            }
+            fs::rename(part, &out).map_err(|e| e.to_string())?;
+            fs::write(stamp, format!("{id} {}", key(bytes))).map_err(|e| e.to_string())?;
+            built += 1;
+        } else if validate {
+            check(&plan.root, &out)?;
+        }
     }
-    fs::rename(&part, out).map_err(|e| e.to_string())
+    if count == 0 {
+        return Err("no shader stages found".into());
+    }
+    println!(
+        "{count} shaders, {built} compiled, {} externally validated",
+        if validate { count } else { 0 }
+    );
+    Ok(())
+}
+
+fn check(root: &Path, path: &Path) -> Result<(), String> {
+    let local = root.join(".aero/borrowed/usr/bin/spirv-val");
+    let tool = if local.exists() { local } else { "spirv-val".into() };
+    let result = Command::new(tool)
+        .args(["--target-env", "vulkan1.4", "--scalar-block-layout"])
+        .arg(path)
+        .output()
+        .map_err(|e| format!("spirv-val: {e}"))?;
+    if !result.status.success() {
+        return Err(format!(
+            "{}: {}{}",
+            path.display(),
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn render_stages_and_headers() {
+    let root = Path::new("../../shaders");
+    let mut files = BTreeMap::new();
+    discover(root, root, &mut files).unwrap();
+    assert!(files.contains_key("render/meter.comp.glsl"));
+    assert_eq!(stage("render/frame.glsl").unwrap(), None);
+    assert_eq!(stage("render/cluster.mesh.glsl").unwrap(), Some(Stage::Mesh));
+    assert!(files.keys().filter(|n| stage(n).unwrap().is_some()).count() >= 19);
 }

@@ -39,7 +39,7 @@ impl Show {
         self.renderer.destroy(&mut self.gpu);
     }
 
-    pub fn open(setup: &Setup) -> Result<Show> {
+    pub fn open(setup: &Setup, models: aero_render::Models) -> Result<Show> {
         let [w, h] = setup.size;
         let window = if setup.hidden { None } else { Some(Window::open(&setup.title, w, h)?) };
         let extensions = window.as_ref().map_or(Ok(Vec::new()), |w| w.extensions())?;
@@ -53,6 +53,7 @@ impl Show {
         };
         let mut renderer = Renderer::new(&mut gpu, &setup.shaders)?;
         renderer.assets = Some(setup.folder.clone());
+        renderer.models = models;
         let size = match &window {
             Some(window) => window.pixels(),
             None => [HIDDEN_WIDTH, (HIDDEN_WIDTH * h / w).max(64)],

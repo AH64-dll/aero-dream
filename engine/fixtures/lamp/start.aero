@@ -1,6 +1,6 @@
 pace step
 add player place position=0,0.55,2.5 camera controls
 add glass material color=0.08,0.69,0.55 metal=0.12 roughness=0.25
-add lamp place model shape=signal-lamp.glb material=glass
+add lamp place model shape=signal-lamp.glb material=glass animator clip=pulse
 add tiles material image=garden-stack.png
 add wall place position=0,0.6,-1.5 scale=6,3,0.1 model shape=box material=tiles

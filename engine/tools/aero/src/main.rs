@@ -13,7 +13,7 @@ aero rattle [CRATE..]       only the Rattle half of check
 aero build BIN [--release]  a native Rattle executable, in .aero/bin
 aero run BIN [--release] -- ARGS..
 aero module CRATE           a hot-swappable shared object, in .aero/bin
-aero shaders                compile shaders/ to .aero/spirv
+aero shaders [--validate]   compile all stages with aero-shader, optionally run spirv-val
 aero sdk                    copy the Rattle compiler and its library into .aero/sdk";
 
 fn main() -> ExitCode {
@@ -47,7 +47,7 @@ fn run(args: &[String], rest: &[String]) -> Result<(), String> {
             Ok(())
         }
         Some("sdk") => sdk::copy(),
-        Some("shaders") => shaders::build(),
+        Some("shaders") => shaders::build(args.iter().any(|a| a == "--validate")),
         Some("check") => {
             cargo_tests(&names)?;
             rattle::test(&plan::Plan::read()?, &names)

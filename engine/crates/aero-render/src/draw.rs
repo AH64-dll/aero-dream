@@ -11,7 +11,7 @@ use aero_math::{Vec2, Vec4};
 use aero_world::Entity;
 use std::path::Path;
 
-const COMPUTE: [&str; 11] = [
+const COMPUTE: [&str; 12] = [
     "render/cull.comp",
     "render/pyramid.comp",
     "render/surface.comp",
@@ -22,6 +22,7 @@ const COMPUTE: [&str; 11] = [
     "render/steady.comp",
     "render/bloom.comp",
     "render/finish.comp",
+    "render/meter.comp",
     "render/seen.comp",
 ];
 
@@ -38,6 +39,7 @@ pub struct Renderer {
     pub book: Book,
     /// Base directory for static glTF models and PNG material maps.
     pub assets: Option<std::path::PathBuf>,
+    pub models: crate::Models,
     maps: crate::assets::Maps,
     /// Latest import failure, for the live log.
     pub asset_error: Option<String>,
@@ -132,7 +134,7 @@ impl Renderer {
         let sky = gpu.image(&ImageDesc { width, height, mips: 7, format: Format::Rgba16f, ..Default::default() })?;
         let shadows =
             gpu.image(&ImageDesc { width: 4096, height: 4096, format: Format::Depth, target: true, ..Default::default() })?;
-        Ok(Renderer { assets: None, maps: Default::default(), asset_error: None, book, meshes: Vec::new(), known: Vec::new(), names: Vec::new(), lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
+        Ok(Renderer { models: Default::default(), assets: None, maps: Default::default(), asset_error: None, book, meshes: Vec::new(), known: Vec::new(), names: Vec::new(), lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
     }
 
     /// Gives a name to triangles, for models that ask for it. It replaces an older one.
@@ -163,19 +165,21 @@ impl Renderer {
             if self.known[index].is_some() { continue; }
             let name = &scene.shapes[index];
             if !self.names.contains(name) {
-                let shape = match &self.assets {
-                    Some(root) if name.ends_with(".glb") || name.ends_with(".gltf") =>
-                        match crate::assets::shape(root, name) {
-                            Ok(shape) => Some(shape),
+                let cut = match &self.assets {
+                    Some(root) if name.ends_with(".glb") || name.ends_with(".gltf") => {
+                        let loaded = self.models.get(root,name).and_then(|rig| rig.borrow_mut().cut());
+                        match loaded {
+                            Ok(cut) => Some(cut),
                             Err(e) => {
                                 self.asset_error = Some(e.clone());
                                 return Err(e);
                             }
-                        },
-                    _ => make(name),
+                        }
+                    }
+                    _ => make(name).map(|shape| shape.cut()).transpose()?,
                 };
-                if let Some(shape) = shape {
-                    let mesh = Mesh::upload(c, &shape.cut()?)?;
+                if let Some(cut) = cut {
+                    let mesh = Mesh::upload(c, &cut)?;
                     self.names.push(name.clone());
                     self.meshes.push(mesh);
                 }
@@ -218,6 +222,7 @@ impl Renderer {
 
         // What there is to draw.
         let (mut instances, mut chunks, mut total) = (Vec::with_capacity(scene.items.len()), Vec::new(), 0u32);
+        let mut meshes: Vec<MeshData> = self.meshes.iter().map(|m| m.data).collect();
         let mut scene_entities = Vec::with_capacity(scene.items.len());
         for item in &scene.items {
             let Some(Some(mesh)) = self.known.get(item.shape as usize).copied() else { continue };
@@ -230,7 +235,20 @@ impl Renderer {
             let (generation, old) = targets.moved[i];
             let before = if generation == item.entity.generation && targets.frames > 0 { old } else { now };
             targets.moved[i] = (item.entity.generation, now);
-            let clusters = self.meshes[mesh as usize].cluster_count;
+            let (mesh, clusters) = if let (Some(root),Some((clip,time))) = (&self.assets,&item.animation) {
+                let name = &scene.shapes[item.shape as usize];
+                let pose = self.models.get(root,name).and_then(|rig| {
+                    rig.borrow_mut().write(c,meshes[mesh as usize],clip,*time)
+                });
+                let (data,count) = pose.map_err(|e| {
+                    self.asset_error = Some(e.clone());
+                    e
+                })?;
+                meshes.push(data);
+                (meshes.len() as u32 - 1, count)
+            } else {
+                (mesh,self.meshes[mesh as usize].cluster_count)
+            };
             for first in (0..clusters).step_by(64) {
                 chunks.push(Chunk { instance: instances.len() as u32, first, count: (clusters - first).min(64) });
             }
@@ -258,7 +276,7 @@ impl Renderer {
         let mut views = vec![view(matrix, steady_before, eye.place.position, hides, eye.detail(size))];
         views.extend(squares.iter().map(|s| view(s.0, s.0, eye.place.position, false, 1.0 / s.2)));
         let lights = scene.lights(part);
-        let meshes: Vec<MeshData> = self.meshes.iter().map(|m| m.data).collect();
+
         let (fog_color, fog) = fog(&scene.sky);
         let [history, next] = if targets.frames % 2 == 0 { targets.steady } else { [targets.steady[1], targets.steady[0]] };
         let look = &scene.look;
@@ -371,9 +389,12 @@ impl Renderer {
             }
         });
         c.barrier(from, to);
+        let meter = get("render/meter.comp")?;
         let finish = get("render/finish.comp")?;
         c.zone("finish", |c| {
             let push = FinishPush { frame, meter: targets.meter.address, to: targets.output.storage, seconds };
+            c.dispatch(&meter, &push, [1, 1, 1]);
+            c.barrier(Commands::COMPUTE, Commands::COMPUTE);
             c.dispatch(&finish, &push, full);
         });
         c.barrier(from, Commands::ALL);
@@ -450,31 +471,6 @@ impl Renderer {
         let seen = self.book.get("render/seen.comp")?;
         c.dispatch(&seen, &To { frame: self.frame, to: [to.address as u32, (to.address >> 32) as u32] }, groups(level_size(targets.size, 1)));
         Ok(())
-    }
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct FinishPush {
-    frame: u64,
-    meter: u64,
-    to: u32,
-    seconds: f32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct BloomPush {
-    image: u32,
-    level: u32,
-    to: u32,
-    size: [u32; 2],
-    part: f32,
-}
-
-impl From<(u32, u32, u32, [u32; 2], f32)> for BloomPush {
-    fn from((image, level, to, size, part): (u32, u32, u32, [u32; 2], f32)) -> Self {
-        Self { image, level, to, size, part }
     }
 }
 

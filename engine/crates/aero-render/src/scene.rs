@@ -15,12 +15,13 @@ struct Track {
 }
 
 /// One thing to draw.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Item {
     pub entity: Entity,
     /// The number of its shape in `Scene::shapes`.
     pub shape: u32,
     pub material: u32,
+    pub animation: Option<(String, f32)>,
 }
 
 #[derive(Default)]
@@ -132,7 +133,10 @@ impl Scene {
                 });
                 materials.len() as u32 - 1
             });
-            self.items.push(Item { entity, shape, material });
+            let animation = row_of::<aero_script::Animator>(world, *index)
+                .filter(|a| a.clip.0 != 0)
+                .map(|a| (world.texts.get(a.clip).to_string(),a.time));
+            self.items.push(Item { entity, shape, material, animation });
         }
         let with = |table: &str| world.table(table).is_ok_and(|t| !t.is_empty());
         self.sky = if with(Sky::NAME) { rows::<Sky>(world).1[0] } else { Sky::start() };

@@ -182,3 +182,28 @@ pub fn fold(n: Vec3) -> u32 {
     let short = |v: f32| (v.clamp(-1.0, 1.0) * 32767.0).round() as i32 as u32 & 0xffff;
     short(x) | short(y) << 16
 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct FinishPush {
+    pub frame: u64,
+    pub meter: u64,
+    pub to: u32,
+    pub seconds: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct BloomPush {
+    image: u32,
+    level: u32,
+    pub to: u32,
+    size: [u32; 2],
+    part: f32,
+}
+
+impl From<(u32, u32, u32, [u32; 2], f32)> for BloomPush {
+    fn from((image, level, to, size, part): (u32, u32, u32, [u32; 2], f32)) -> Self {
+        Self { image, level, to, size, part }
+    }
+}
