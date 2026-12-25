@@ -1,0 +1,11 @@
+# Physics, fifth round
+
+You own: `aero-physics`, `aero-physics2d`, `aero-mech`, `aero-mech2d`, `aero-nav`, `aero-minds`, `aero-app/src/physics.rs`, `Library::set_ragdolls` in `aero-render/src/library.rs` with the few lines in `draw.rs`/`pose.rs` that use it. Your fourth round is merged with the new ground (`aero-mech/src/ground.rs`, `aero-physics/src/collide_round.rs`): read both first.
+
+1. **Wire what waits in `notes/patch-physics.diff`.** Ragdoll bones on screen: a character that is hit by a blast falls as a ragdoll, is drawn with its bones, and stands up again. Then `NavGeometry` in `aero-app`: creatures walk over the new ground, through holes in broken walls and around rubble that lies still. The ground gives its triangles from the solid squares, and where there are none it asks the terrain for heights, so that a path can lead further than 24 m. Test each in the real game with a picture.
+2. **No tick above 16 ms, whatever explodes.** `collapse 40 6`: `blast 7` is 17.3 ms and `after 180` 12.0 ms. Aim for 8 ms and 7 ms. You named the ways: parallel pair sort, parallel islands, dirty ancestors in the tree, bodies added in batches, waves by place. Then spread the making of pieces over several ticks if one tick must do too much: the wall may start to crack a tick later, but in the same way in each run.
+3. **Shapes on ground and on meshes.** Boxes, cylinders and hulls against triangles still go through EPA in the slow case. Write exact or clipped contacts (SAT with face clipping for box and hull against triangle), with one manifold per body and ground square instead of one per triangle, and no bumps when a body slides over inner edges. Measure 500 crates that slide down a hill in `hills`.
+4. **Water and ground together.** Water should lie in valleys that the ground forms, run down a slope, and fill a pit that `ground lower` has just dug. Look at how `water.rs` reads the ground below it, and use heights from the ground squares.
+5. **Vehicles.** If time is left: wheels with rays, springs, tyre grip with slip, engine and steering, as a `vehicle` component (`aero-script/src/components/mech.rs`), on ground and rubble. Look first whether a part of it is there.
+
+Same results with 1, 2 and 6 threads, and after save and load in the middle, for everything.
