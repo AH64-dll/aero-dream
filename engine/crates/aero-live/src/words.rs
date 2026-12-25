@@ -1,6 +1,6 @@
 //! Splits what an agent wrote into commands and words.
 
-/// Commands end with a line or with `;`, but not inside quotes or braces. `play` goes on to the end of its line.
+/// Commands end with a line or with `;`, but not inside quotes or braces.
 pub fn commands(text: &str) -> Vec<String> {
     let (mut out, mut now) = (Vec::new(), String::new());
     let (mut quoted, mut depth) = (false, 0u32);
@@ -11,8 +11,7 @@ pub fn commands(text: &str) -> Vec<String> {
             '}' if !quoted => depth = depth.saturating_sub(1),
             _ => {}
         }
-        let is_play = now.trim_start().starts_with("play");
-        if (c == '\n' || (c == ';' && !is_play)) && !quoted && depth == 0 {
+        if (c == '\n' || c == ';') && !quoted && depth == 0 {
             out.push(std::mem::take(&mut now));
         } else {
             now.push(c);

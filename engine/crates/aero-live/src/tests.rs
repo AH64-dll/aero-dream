@@ -148,7 +148,7 @@ fn claims_and_players() {
     assert_eq!(bob(Role::Builder, "ls door-1"), "door-1: place");
     assert_eq!(bob(Role::Player, "ls"), "ERROR a player can't 'ls'. You have: play");
     assert_eq!(bob(Role::Player, "help place"), "ERROR no command 'place'");
-    assert_eq!(bob(Role::Player, "play forward 1s; jump"), "played");
+    assert_eq!(bob(Role::Player, "play forward 1s, jump"), "played");
 }
 
 #[test]

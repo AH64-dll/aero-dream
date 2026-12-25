@@ -1,0 +1,56 @@
+//! A whole game in bytes: the world, and what each system remembers.
+use crate::{Game, Result};
+use aero_world::bytes::{put, put_text, put_words, Reader};
+
+const MAGIC: u32 = u32::from_le_bytes(*b"AGAM");
+
+pub(crate) fn join(world: &[u8], systems: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(world.len() + 64);
+    put_words(&mut out, &[MAGIC, 1, world.len() as u32]);
+    out.extend_from_slice(world);
+    put(&mut out, systems.len() as u32);
+    for (name, bytes) in systems {
+        put_text(&mut out, name);
+        put(&mut out, bytes.len() as u32);
+        out.extend_from_slice(bytes);
+    }
+    out
+}
+
+impl Game {
+    pub fn save(&self) -> Vec<u8> {
+        let systems: Vec<(String, Vec<u8>)> = self.systems.iter().map(|s| (s.name().to_string(), s.save())).collect();
+        join(&self.world.save(), &systems)
+    }
+
+    /// If it fails, the game goes on as it was.
+    pub fn load(&mut self, bytes: &[u8]) -> Result<()> {
+        let mut r = Reader::new(bytes);
+        if r.u32()? != MAGIC || r.u32()? != 1 {
+            return Err("this isn't a saved game".into());
+        }
+        let length = r.u32()? as usize;
+        let mut world = self.world.load_into(r.take(length)?)?;
+        let mut parts = Vec::new();
+        for _ in 0..r.count(8)? {
+            let name = r.text()?;
+            let length = r.u32()? as usize;
+            parts.push((name, r.take(length)?));
+        }
+        self.scripts.attach(&mut world)?;
+        let before: Vec<Vec<u8>> = self.systems.iter().map(|s| s.save()).collect();
+        for i in 0..self.systems.len() {
+            // A system that is new since the save starts with nothing.
+            let bytes = parts.iter().find(|p| p.0 == self.systems[i].name()).map_or(&[][..], |p| p.1);
+            if let Err(why) = self.systems[i].load(&world, bytes) {
+                for (system, bytes) in self.systems.iter_mut().zip(&before) {
+                    let _ = system.load(&self.world, bytes);
+                }
+                let _ = self.scripts.attach(&mut self.world);
+                return Err(why);
+            }
+        }
+        self.world = world;
+        Ok(())
+    }
+}

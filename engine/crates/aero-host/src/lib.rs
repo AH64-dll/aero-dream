@@ -10,6 +10,7 @@ mod trial;
 #[cfg(test)]
 mod tests;
 
+pub use library::{Child, Ended};
 pub use module::Module;
 pub use scripts::{Clock, Scripts, Side, Swap};
 pub use trial::{Trial, Verdict};

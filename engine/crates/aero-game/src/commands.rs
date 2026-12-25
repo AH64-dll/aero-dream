@@ -1,0 +1,207 @@
+//! The live link's commands that need the running game.
+use crate::game::{Pace, Playing, Shot, Swapping, TICKS_PER_SECOND};
+use crate::{Game, Recording, Result};
+use aero_host::Trial;
+use aero_live::{ticks, Engine, Pilot, Reply};
+use aero_world::World;
+
+const COMMANDS: [(&str, bool, &str); 12] = [
+    ("play", true, "play forward+sprint 2s, look left 30, face door 1s, jump, until see guard or hurt - acts as the player, then tells what is seen and heard"),
+    ("shot", true, "shot [CAMERA] [WIDTH] [names] - a picture, 512 wide"),
+    ("pace", false, "pace step|slow|real|0.5 - step: time waits for you. real: full speed"),
+    ("step", false, "step [2s|10t] - lets time go on, for pace step"),
+    ("save", false, "save NAME"),
+    ("load", false, "load NAME"),
+    ("record", false, "record NAME, record stop - controls of every tick"),
+    ("replay", false, "replay NAME - must end the same, or something isn't deterministic"),
+    ("module", false, "module NAME FILE.so - tries new code on a copy, then swaps it"),
+    ("log", false, "log [LINES] - what scripts wrote"),
+    ("perf", false, "perf - microseconds per tick"),
+    ("quit", false, "quit"),
+];
+
+impl Engine for Game {
+    fn world(&mut self) -> &mut World {
+        &mut self.world
+    }
+
+    fn edited(&mut self) {
+        self.stop_recording("the world was edited");
+    }
+
+    fn simulate(&mut self, world: World, count: u32) -> Result<World> {
+        let before = self.save();
+        let recorder = self.recorder.take();
+        let lines = self.log.len();
+        let mine = std::mem::replace(&mut self.world, world);
+        for _ in 0..count {
+            self.play(Default::default());
+        }
+        let after = std::mem::replace(&mut self.world, mine);
+        self.log.truncate(lines);
+        // The systems remember the copy now, so they get their own state back.
+        self.load(&before)?;
+        self.recorder = recorder;
+        Ok(after)
+    }
+
+    fn commands(&self) -> &'static [(&'static str, bool, &'static str)] {
+        &COMMANDS
+    }
+
+    fn command(&mut self, _who: &str, verb: &str, args: &[String]) -> Option<Reply> {
+        let first = args.first().map(String::as_str);
+        Some(match verb {
+            "play" => later(self.start_play(&args.join(" "))),
+            "shot" => later(self.start_shot(args)),
+            "step" => later(self.start_steps(first)),
+            "module" => later(self.start_swap(args)),
+            "pace" => Reply::Now(self.set_pace(first)),
+            "save" => Reply::Now(self.save_as(first)),
+            "load" => Reply::Now(self.load_from(first)),
+            "record" => Reply::Now(self.record(first)),
+            "replay" => Reply::Now(self.replay_file(first)),
+            "log" => Reply::Now(self.last_lines(first)),
+            "perf" => Reply::Now(Ok(self.costs())),
+            "quit" => {
+                self.quit = true;
+                Reply::Now(Ok("bye".into()))
+            }
+            _ => return None,
+        })
+    }
+}
+
+fn later(number: Result<u64>) -> Reply {
+    match number {
+        Ok(number) => Reply::Later(number),
+        Err(why) => Reply::Now(Err(why)),
+    }
+}
+
+impl Game {
+    fn start_play(&mut self, words: &str) -> Result<u64> {
+        let pilot = Pilot::read(words)?;
+        if self.player().is_none() {
+            return Err("nobody can be played: no entity has 'controls'".into());
+        }
+        if self.playing.is_some() {
+            return Err("somebody else is playing. Wait until they stop".into());
+        }
+        let reply = self.promise();
+        self.playing = Some(Playing { reply, pilot, heard: Vec::new(), all_heard: Vec::new() });
+        Ok(reply)
+    }
+
+    fn start_shot(&mut self, args: &[String]) -> Result<u64> {
+        let mut shot = Shot { reply: 0, from: String::new(), width: 512, names: false };
+        for word in args {
+            match word.parse::<u32>() {
+                Ok(width) if (64..=3840).contains(&width) => shot.width = width,
+                Ok(width) => return Err(format!("a picture is 64 to 3840 wide, not {width}")),
+                Err(_) if word == "names" => shot.names = true,
+                Err(_) => {
+                    self.world.find(word)?;
+                    shot.from = word.clone();
+                }
+            }
+        }
+        shot.reply = self.promise();
+        self.shots.push(shot.clone());
+        Ok(shot.reply)
+    }
+
+    fn start_steps(&mut self, count: Option<&str>) -> Result<u64> {
+        let count = count.map_or(Some(1), ticks).filter(|c| *c > 0).ok_or("write: step 2s, or: step 10t")?;
+        if self.steps.is_some() {
+            return Err("somebody else is stepping. Try again".into());
+        }
+        let reply = self.promise();
+        self.steps = Some((count, reply));
+        Ok(reply)
+    }
+
+    fn start_swap(&mut self, args: &[String]) -> Result<u64> {
+        let [name, path] = args else { return Err("write: module NAME FILE.so".into()) };
+        if self.swapping.is_some() {
+            return Err("another swap is being tried. Try again".into());
+        }
+        // Loading a file again under the same path gives the old code.
+        if self.paths.iter().any(|p| p.1 == *path) {
+            return Err(format!("{path} runs already. A new build needs a new file name"));
+        }
+        let trial = Trial::start(&self.world, &self.scripts.modules(), name, path, self.clock, 2 * TICKS_PER_SECOND)?;
+        let reply = self.promise();
+        self.swapping = Some(Swapping { reply, name: name.clone(), path: path.clone(), trial });
+        Ok(reply)
+    }
+
+    fn set_pace(&mut self, word: Option<&str>) -> Result<String> {
+        self.pace = match word {
+            Some("step") => Pace::Step,
+            Some("slow") => Pace::Flow(0.25),
+            Some("real") => Pace::Flow(1.0),
+            Some(other) => match other.parse::<f32>() {
+                Ok(speed) if (0.01..=10.0).contains(&speed) => Pace::Flow(speed),
+                _ => return Err(format!("pace is step, slow, real or 0.01 to 10, not '{other}'")),
+            },
+            None => self.pace,
+        };
+        Ok(match self.pace {
+            Pace::Step => "pace step".into(),
+            Pace::Flow(speed) => format!("pace {speed}"),
+        })
+    }
+
+    fn save_as(&mut self, name: Option<&str>) -> Result<String> {
+        let bytes = self.save();
+        self.folder.write(&format!("{}.save", name.ok_or("write: save NAME")?), &bytes)?;
+        Ok(format!("{} KB", bytes.len().div_ceil(1024)))
+    }
+
+    fn load_from(&mut self, name: Option<&str>) -> Result<String> {
+        let bytes = self.folder.read(&format!("{}.save", name.ok_or("write: load NAME")?))?;
+        self.stop_recording("another game was loaded");
+        self.load(&bytes)?;
+        Ok(format!("tick {}", self.world.tick))
+    }
+
+    fn record(&mut self, name: Option<&str>) -> Result<String> {
+        match name {
+            None => Err("write: record NAME, or: record stop".into()),
+            Some("stop") => {
+                let (name, recording) = self.end_recording().ok_or("nothing is being recorded")?;
+                self.folder.write(&format!("{name}.rec"), &recording.save())?;
+                Ok(format!("{name}: {} ticks", recording.ticks()))
+            }
+            Some(name) => {
+                self.folder.file(name)?;
+                self.start_recording(name);
+                Ok(String::new())
+            }
+        }
+    }
+
+    fn replay_file(&mut self, name: Option<&str>) -> Result<String> {
+        let bytes = self.folder.read(&format!("{}.rec", name.ok_or("write: replay NAME")?))?;
+        let recording = Recording::load(&bytes)?;
+        self.stop_recording("a replay began");
+        let is_same = self.replay(&recording)?;
+        let ticks = recording.ticks();
+        if is_same { Ok(format!("{ticks} ticks, the same end")) } else { Err(format!("after {ticks} ticks the end differs")) }
+    }
+
+    fn last_lines(&self, count: Option<&str>) -> Result<String> {
+        let count = count.map_or(Ok(20), |c| c.parse::<usize>().map_err(|_| "write: log 20"))?;
+        let from = self.log.len().saturating_sub(count);
+        Ok(if self.log.is_empty() { "empty".into() } else { self.log[from..].join("\n") })
+    }
+
+    fn costs(&self) -> String {
+        let mut all: Vec<(String, f32)> = self.scripts.costs().chain(self.costs.iter().cloned()).collect();
+        let sum: f32 = all.iter().map(|c| c.1).sum();
+        all.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let part = all.iter().take(15).map(|(name, cost)| format!("{name} {cost:.0}"));
+        format!("tick {sum:.0} us of {}: {}", 1_000_000 / TICKS_PER_SECOND, part.collect::<Vec<_>>().join(", "))
+    }
+}

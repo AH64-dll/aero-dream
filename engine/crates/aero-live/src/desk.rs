@@ -146,8 +146,16 @@ impl Desk {
             "changes" => diff::changes(engine.world(), &mut agent.known, &args),
             "try" => diff::attempt(engine, &args),
             "claim" | "unclaim" => edit::claim(self, who, verb == "claim", &args),
-            "set" | "add" | "del" | "copy" | "rename" => edit::edit(self, engine.world(), who, verb, &args),
-            "undo" => edit::undo(self, engine.world(), who),
+            "set" | "add" | "del" | "copy" | "rename" | "undo" => {
+                let done = match verb {
+                    "undo" => edit::undo(self, engine.world(), who),
+                    _ => edit::edit(self, engine.world(), who, verb, &args),
+                };
+                if done.is_ok() {
+                    engine.edited();
+                }
+                done
+            }
             _ => match engine.command(who, verb, &args) {
                 Some(reply) => return reply,
                 None => {

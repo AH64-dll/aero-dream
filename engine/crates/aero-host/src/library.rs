@@ -10,12 +10,14 @@ unsafe extern "C" {
     fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
     fn kill(pid: c_int, signal: c_int) -> c_int;
     fn alarm(seconds: u32) -> u32;
+    fn prctl(option: c_int, value: usize) -> c_int;
     fn _exit(code: c_int) -> !;
 }
 
 const RTLD_NOW: c_int = 2;
 const WNOHANG: c_int = 1;
 const SIGKILL: c_int = 9;
+const PR_SET_PDEATHSIG: c_int = 1;
 
 /// It is never unloaded: old code is small, and something might still point into it.
 #[derive(Clone, Copy)]
@@ -56,14 +58,18 @@ pub enum Ended {
 }
 
 impl Child {
-    /// Runs `work` in the copy, which then ends with the code that it gives. The copy is killed after `seconds`.
+    /// Runs `work` in the copy, which then ends with the code that it gives. The copy is killed after
+    /// `seconds`, unless that is 0, and when this program ends.
     pub fn start(seconds: u32, work: impl FnOnce() -> i32) -> Result<Child> {
         let pid = unsafe { fork() };
         if pid < 0 {
             return Err("can't fork".into());
         }
         if pid == 0 {
-            unsafe { alarm(seconds.max(1)) };
+            unsafe {
+                prctl(PR_SET_PDEATHSIG, SIGKILL as usize);
+                alarm(seconds);
+            }
             let code = work();
             // Not `exit`: that would close the window and the GPU, which belong to the parent.
             unsafe { _exit(code) }
@@ -71,12 +77,27 @@ impl Child {
         Ok(Child { pid })
     }
 
+    /// Doesn't wait.
     pub fn ended(&mut self) -> Ended {
+        self.look(WNOHANG)
+    }
+
+    /// Waits for the end.
+    pub fn wait(&mut self) -> Ended {
+        loop {
+            match self.look(0) {
+                Ended::Not => {}
+                end => return end,
+            }
+        }
+    }
+
+    fn look(&mut self, options: c_int) -> Ended {
         if self.pid == 0 {
             return Ended::Code(-1);
         }
         let mut status = 0;
-        let got = unsafe { waitpid(self.pid, &mut status, WNOHANG) };
+        let got = unsafe { waitpid(self.pid, &mut status, options) };
         if got == 0 {
             return Ended::Not;
         }

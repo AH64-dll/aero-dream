@@ -1,0 +1,16 @@
+[package]
+name = "aero-game"
+version.workspace = true
+edition.workspace = true
+
+[features]
+rattle = []
+module = []
+
+[dependencies]
+aero-math = { path = "../aero-math" }
+aero-jobs = { path = "../aero-jobs" }
+aero-world = { path = "../aero-world" }
+aero-script = { path = "../aero-script" }
+aero-host = { path = "../aero-host" }
+aero-live = { path = "../aero-live" }

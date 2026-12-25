@@ -17,6 +17,7 @@ mod words;
 
 pub use desk::{Call, Desk, Reply, Role};
 pub use find::where_is;
+pub use words::ticks;
 pub use play::{Ears, Ended, Pilot, Seen};
 pub use server::{ask, Server};
 
@@ -27,6 +28,8 @@ pub type Result<T> = std::result::Result<T, String>;
 /// What the link needs from the running game.
 pub trait Engine {
     fn world(&mut self) -> &mut World;
+    /// Called after each edit from outside.
+    fn edited(&mut self) {}
     /// Plays a copy of the world for some ticks, for `try`.
     fn simulate(&mut self, world: World, ticks: u32) -> Result<World>;
     /// Commands that only the engine knows, such as `shot`, `step` and `import`. `None` if there is no such one.

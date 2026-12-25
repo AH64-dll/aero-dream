@@ -1,0 +1,17 @@
+//! The running game without a window: the world, its scripts and systems, time, saves, recordings and the
+//! commands of the live link that need them. The app adds pictures, sound and input.
+mod commands;
+mod game;
+mod record;
+mod report;
+mod rescue;
+mod save;
+#[cfg(test)]
+mod tests;
+
+pub use game::{Game, Pace, Shot, System};
+pub use record::Recording;
+pub use report::sight;
+pub use rescue::{guard, After, Folder};
+
+pub type Result<T> = std::result::Result<T, String>;

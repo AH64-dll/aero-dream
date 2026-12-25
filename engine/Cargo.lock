@@ -24,6 +24,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aero-game"
+version = "0.1.0"
+dependencies = [
+ "aero-host",
+ "aero-jobs",
+ "aero-live",
+ "aero-math",
+ "aero-script",
+ "aero-world",
+]
+
+[[package]]
 name = "aero-gpu"
 version = "0.1.0"
 dependencies = [

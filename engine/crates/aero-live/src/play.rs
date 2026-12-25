@@ -78,7 +78,7 @@ const LONGEST: u32 = 60 * 120;
 impl Pilot {
     pub fn read(words: &str) -> Result<Pilot> {
         let mut pilot = Pilot { steps: Vec::new(), until: Vec::new(), step: 0, inside: 0, total: 0, still: 0 };
-        let parts = words.split(|c| c == ',' || c == ';').map(str::trim).filter(|p| !p.is_empty());
+        let parts = words.split(',').map(str::trim).filter(|p| !p.is_empty());
         for part in parts {
             match part.strip_prefix("until ") {
                 Some(rest) => {
