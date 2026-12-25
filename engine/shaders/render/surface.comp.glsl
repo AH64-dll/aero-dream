@@ -59,7 +59,12 @@ void main() {
     vec3 r0 = instance.rows[0].xyz, r1 = instance.rows[1].xyz, r2 = instance.rows[2].xyz;
     normal = normalize(vec3(dot(cross(r1, r2), normal), dot(cross(r2, r0), normal), dot(cross(r0, r1), normal)));
     vec3 position = share.x * world[0] + share.y * world[1] + share.z * world[2];
-    vec3 to_eye = f.flat_height > 0.0 ? normalize(f.eye - position) : f.eye - position;
+    vec3 to_eye = f.eye - position;
+    if (f.flat_height > 0.0) {
+        // Everything is seen from the same direction.
+        vec4 front = f.inverse_matrix * vec4(0, 0, 0.9, 1), back = f.inverse_matrix * vec4(0, 0, 0.1, 1);
+        to_eye = front.xyz / front.w - back.xyz / back.w;
+    }
     vec3 face = cross(world[1] - world[0], world[2] - world[0]);
     if (dot(face, to_eye) < 0.0 && dot(normal, to_eye) < 0.0) normal = -normal;
 

@@ -231,6 +231,8 @@ component! {
         fade: f32 = 1.0, 0.0..=1.0;
         /// Shakes the camera. It dies away by itself.
         shake: f32 = 0.0, 0.0..=1.0;
+        /// Pictures per second to aim for. Slow GPUs draw fewer pixels to reach it. 0 always draws all of them.
+        rate: f32 = 60.0, 0.0..=1000.0;
         /// Game time against real time.
         pace: f32 = 1.0, 0.0..=4.0;
     }

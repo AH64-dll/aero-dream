@@ -1,3 +1,4 @@
+use crate::pixels::Pixels;
 use crate::{Result, Setup};
 use aero_codec::{encode_png, PngColor};
 use aero_game::{Game, Shot};
@@ -17,7 +18,7 @@ pub struct Show {
     screen: Option<Swapchain>,
     pub gpu: Gpu,
     pub window: Option<Window>,
-    scale: f32,
+    pixels: Pixels,
     size: [u32; 2],
     shots: u32,
     reported: Option<String>,
@@ -71,7 +72,7 @@ impl Show {
             Some(window) => window.pixels(),
             None => [HIDDEN_WIDTH, (HIDDEN_WIDTH * h / w).max(64)],
         };
-        let targets = Targets::new(&mut gpu, size, setup.scale)?;
+        let targets = Targets::new(&mut gpu, size, 1.0)?;
         Ok(Show {
             renderer,
             scene: Scene::new(),
@@ -80,7 +81,7 @@ impl Show {
             screen,
             gpu,
             window,
-            scale: setup.scale,
+            pixels: Pixels::new(setup.scale),
             size,
             shots: 0,
             reported: None,
@@ -109,7 +110,7 @@ impl Show {
         if let Some(screen) = &mut self.screen {
             screen.resize(size);
         }
-        let new = Targets::new(&mut self.gpu, size, self.scale)?;
+        let new = Targets::new(&mut self.gpu, size, 1.0)?;
         std::mem::replace(&mut self.targets, new).destroy(&mut self.gpu);
         Ok(())
     }
@@ -120,6 +121,11 @@ impl Show {
             return Ok(Vec::new());
         }
         let eye = self.scene.eye(None, part);
+        if self.window.is_some() {
+            let cost = self.gpu.timings().total;
+            let scale = self.pixels.next(cost, self.scene.look.rate);
+            self.targets.set_scale(scale);
+        }
         let mut c = self.gpu.begin()?;
         let sights = if sync { Vec::new() } else { self.sights.hear() };
         if let Err(e) = self.renderer.draw(&mut c, &mut self.targets, &self.scene, &eye, part, seconds) {

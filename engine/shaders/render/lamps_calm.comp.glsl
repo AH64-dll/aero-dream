@@ -27,7 +27,7 @@ void main() {
     }
     // What this pixel was.
     vec2 motion = texelFetch(textures[f.motion], pixel, 0).xy;
-    vec2 at = (vec2(pixel) + 0.5) - motion * f.size - 0.5;
+    vec2 at = ((vec2(pixel) + 0.5) / f.size - motion) * f.size_before - 0.5;
     ivec2 base = ivec2(floor(at));
     vec2 share = at - vec2(base);
     vec4 old_came = vec4(0), old_whole = vec4(0);
@@ -35,7 +35,7 @@ void main() {
     if ((f.flags & FIRST_FRAME) == 0u) {
         for (int i = 0; i < 4; i++) {
             ivec2 step = ivec2(i & 1, i >> 1), p = base + step;
-            if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, ivec2(f.size)))) continue;
+            if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, ivec2(f.size_before)))) continue;
             vec4 c = texelFetch(textures[push.old_came], p, 0);
             if (abs(c.a - far) > 0.08 * far) continue;
             vec2 w2 = mix(1.0 - share, share, vec2(step));
@@ -65,8 +65,10 @@ void main() {
         float facing = dot(texelFetch(textures[f.normal], p, 0).xyz, n);
         float w = exp(-abs(c.a - far) / (0.01 * far) * 0.7) * smoothstep(0.8, 0.98, facing);
         if (c.a <= 0.0 || w < 0.01) continue;
-        came.rgb += c.rgb * w;
-        whole.rgb += texelFetch(textures[push.whole], p, 0).rgb * w;
+        if (f.light_count != 0u) {
+            came.rgb += c.rgb * w;
+            whole.rgb += texelFetch(textures[push.whole], p, 0).rgb * w;
+        }
         sun += texelFetch(textures[push.sun], p, 0).r * w;
         weights += w;
     }

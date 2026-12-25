@@ -2,7 +2,7 @@
 // Joins this frame with those before it: smooth edges, less noise, and sharp pictures from fewer pixels.
 #include "render/frame.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
-layout(push_constant, scalar) uniform Push { Frame frame; uint to; uint also; } push;
+layout(push_constant, scalar) uniform Push { Frame frame; uint to; uint also; uint depth; } push;
 
 vec3 calm(vec3 c) { return c / (1.0 + luminance(c)); }
 vec3 excite(vec3 c) { return c / max(1.0 - luminance(c), 1e-3); }
@@ -76,5 +76,8 @@ void main() {
     vec4 joined = vec4(excite(clamp(from_y(result), vec3(0), vec3(0.9999))), count);
     imageStore(images[push.to], pixel, joined);
     // Sprites and particles go on top of a copy, so that later frames don't remember them.
-    if (push.also != 0u) imageStore(images[push.also], pixel, joined);
+    if (push.also != 0u) {
+        imageStore(images[push.also], pixel, joined);
+        imageStore(images[push.depth], pixel, vec4(texelFetch(textures[f.depth], clamp(middle, ivec2(0), end), 0).r));
+    }
 }

@@ -6,7 +6,7 @@ layout(push_constant, scalar) uniform Push { Frame frame; uint to; } push;
 
 vec3 where(vec2 uv, out float depth) {
     Frame f = push.frame;
-    depth = textureLod(sampler2D(textures[f.depth], samplers[SHARP_CLAMP]), uv, 0.0).r;
+    depth = textureLod(sampler2D(textures[f.depth], samplers[SHARP_CLAMP]), min(uv, 1.0 - 0.5 / f.size) * f.size / vec2(textureSize(textures[f.depth], 0)), 0.0).r;
     vec4 p = f.inverse_matrix * vec4(uv * 2.0 - 1.0, max(depth, 1e-7), 1);
     return p.xyz / p.w;
 }

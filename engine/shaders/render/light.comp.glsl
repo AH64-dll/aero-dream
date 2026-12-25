@@ -2,7 +2,6 @@
 // All light that reaches the eye from each pixel's surface.
 #include "render/frame.glsl"
 #include "render/bsdf.glsl"
-#include "render/around.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(push_constant, scalar) uniform Push { Frame frame; uint to; } push;
 
@@ -11,6 +10,7 @@ vec3 sky_from(vec3 way, float level) {
     return textureLod(sampler2D(textures[f.sky], samplers[SMOOTH_REPEAT]), sky_uv(way), level).rgb;
 }
 
+#ifndef RAYS
 // Each cascade has a quarter of the shadow image.
 vec2 quarter(vec2 uv, uint i) {
     return (clamp(uv, vec2(0.0005), vec2(0.9995)) + vec2(i & 1u, i >> 1)) * 0.5;
@@ -49,6 +49,7 @@ float sun_shadow(vec3 at, vec3 normal, uvec2 pixel) {
     }
     return 1.0;
 }
+#endif
 
 // What a mirror sees: the sky as far as light arrives from there, and otherwise what is known of the surroundings.
 vec3 under(vec3 sky, vec3 there, vec3 r) {
@@ -59,7 +60,9 @@ vec3 under(vec3 sky, vec3 there, vec3 r) {
 // Gathered light from the nearest pixels on the same surface that have it, for a matt surface and towards `r`.
 bool gathered(Frame f, ivec2 pixel, vec3 at, vec3 n, vec3 r, out vec3 from_all, out vec3 mirror) {
     from_all = mirror = vec3(0);
-    if (f.gathered == 0u) return false;
+#ifndef RAYS
+    return false;
+#else
     vec2 where = (vec2(pixel) + 0.5) * 0.5 - 0.25;
     ivec2 base = ivec2(floor(where)), end = (ivec2(f.size) + 1) / 2;
     vec2 share = where - vec2(base);
@@ -78,7 +81,7 @@ bool gathered(Frame f, ivec2 pixel, vec3 at, vec3 n, vec3 r, out vec3 from_all, 
         normal += other * w;
         sum += w;
     }
-    if (sum < 2e-5) return false;
+    if (sum <= 0.0) return false;
     from_all /= sum;
     lean /= sum * max(luminance(from_all), 1e-6);
     normal /= sum;
@@ -86,6 +89,7 @@ bool gathered(Frame f, ivec2 pixel, vec3 at, vec3 n, vec3 r, out vec3 from_all, 
     mirror = from_all * clamp(1.0 + 1.5 * dot(lean, r - normal), 0.05, 2.5);
     from_all *= clamp(1.0 + 1.5 * dot(lean, n - normal), 0.3, 2.0);
     return true;
+#endif
 }
 
 void main() {
@@ -117,7 +121,11 @@ void main() {
         result = glow.rgb;
 
         if (dot(n, f.sun) > 0.0 && f.sun.y > -0.05) {
-            float lit = f.sun_seen != 0u ? texelFetch(textures[f.sun_seen], pixel, 0).r : sun_shadow(at, n, uvec2(pixel));
+            #ifdef RAYS
+            float lit = texelFetch(textures[f.sun_seen], pixel, 0).r;
+#else
+            float lit = sun_shadow(at, n, uvec2(pixel));
+#endif
             result += lit * surface(n, v, f.sun, matt, shine, rough) * f.sun_color * smoothstep(-0.05, 0.02, f.sun.y);
         }
         uvec2 near = lamps_near(f, at);
@@ -128,11 +136,13 @@ void main() {
             vec3 power = lamp_at(f.lights.at[f.cells.list.at[near.x + i]], at, l, far);
             if (power != vec3(0)) lamps += surface(n, v, l, matt, shine, rough) * power;
         }
-        if (f.sun_seen != 0u && lamps != vec3(0)) {
+#ifdef RAYS
+        if (lamps != vec3(0)) {
             // The part of it that isn't in shadow.
             vec3 came = texelFetch(textures[f.lamps], pixel, 0).rgb, whole = texelFetch(textures[f.lamps_whole], pixel, 0).rgb;
             lamps *= clamp(came / max(whole, vec3(1e-6)), vec3(0), vec3(1));
         }
+#endif
         result += lamps;
 
         // Light from everywhere else.
@@ -141,26 +151,25 @@ void main() {
         vec3 from_all, mirror;
         float shine_open = 1.0;
         if (!gathered(f, pixel, at, n, r, from_all, mirror)) {
-            float open = texelFetch(textures[f.dark], pixel, 0).r;
             from_all = (sky_from(n, 5.0) * 0.6 + sky_from(normalize(n + vec3(0, 0.6, 0)), 5.0) * 0.4) * f.sky_light;
             mirror = sky_from(r, rough * 6.0) * f.sky_light;
-            Around known = around(f, at, n, v, false, dither(uvec2(pixel), f.number));
-            if (known.known > 0.0) {
-                from_all = arrives(known.r, known.g, known.b, n);
-                mirror = under(mirror, arrives(known.r, known.g, known.b, r), r);
-            }
+#ifndef RAYS
             // Bright surfaces send light into their own corners.
+            float open = texelFetch(textures[f.dark], pixel, 0).r;
             vec3 albedo = matt + shine * 0.4;
             from_all *= max(vec3(open), ((open * (2.0404 * albedo - 0.3324) + (-4.7951 * albedo + 0.6417)) * open + (2.7552 * albedo + 0.6903)) * open);
             shine_open = clamp(pow(nv + open, exp2(-16.0 * rough - 1.0)) - 1.0 + open, 0.0, 1.0);
+#endif
         } else {
             mirror = under(sky_from(r, rough * 6.0) * f.sky_light, mirror, r);
         }
-        if (f.mirror != 0u && rough < MIRROR_END) {
+#ifdef RAYS
+        if (rough < MIRROR_END) {
             float part = smoothstep(MIRROR_START, MIRROR_END, rough);
             mirror = mix(texelFetch(textures[f.mirror], pixel, 0).rgb, mirror * shine_open, part);
             shine_open = 1.0;
         }
+#endif
         result += matt * from_all;
         result += mirrored(shine, rough, nv) * mirror * shine_open;
         if (f.fog > 0.0) {

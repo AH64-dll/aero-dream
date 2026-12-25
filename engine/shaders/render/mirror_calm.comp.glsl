@@ -53,8 +53,8 @@ void main() {
     float count = 0.0;
     vec3 result = sum;
     if ((f.flags & FIRST_FRAME) == 0u && all(greaterThan(before, vec2(0))) && all(lessThan(before, vec2(1)))) {
-        vec4 old = look_level(push.old, SMOOTH_CLAMP, before, 0.0);
-        float far = texelFetch(textures[push.old_far], ivec2(before * f.size), 0).a, mine = 1.0 / texelFetch(textures[f.depth], pixel, 0).r;
+        vec4 old = look_level(push.old, SMOOTH_CLAMP, min(before * f.size_before, f.size_before - 0.5) / vec2(textureSize(textures[push.old], 0)), 0.0);
+        float far = texelFetch(textures[push.old_far], ivec2(before * f.size_before), 0).a, mine = 1.0 / texelFetch(textures[f.depth], pixel, 0).r;
         if (old.a > 0.5 && abs(far - mine) < 0.1 * mine) {
             vec3 room = spread * mix(1.2, 2.5, clamp(rough * 3.0, 0.0, 1.0)) + 0.004;
             vec3 there = calm(old.rgb), held = clamp(there, mean - room, mean + room);

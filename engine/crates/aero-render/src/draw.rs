@@ -329,7 +329,7 @@ impl Renderer {
         targets.probes.prepare(c);
         let cells = self.cells.fill(&lights, eye.place.position);
         let (starts, list) = (c.data(&self.cells.starts)?, c.data(&self.cells.list)?);
-        let cells = c.data(&[(cells, starts, list)])?;
+        let cells = c.data(&[crate::cells::Table { head: cells, starts, list }])?;
         let (this, last) = (targets.frames as usize % 2, 1 - targets.frames as usize % 2);
         let lamps = if rays != 0 { targets.lamps_calm[targets.frames as usize % 2].map(|i| i.texture) } else { [0; 2] };
 
@@ -405,6 +405,7 @@ impl Renderer {
             probes: targets.probes.lights.address,
             spans: targets.probes.spans.address,
             wanted: targets.probes.wanted.address,
+            size_before: Vec2::new(targets.size_before[0] as f32, targets.size_before[1] as f32),
             traced: TracedImages { lamps: lamps[0], lamps_whole: lamps[1], gathered: if rays != 0 { targets.gathered[4][0].texture } else { 0 }, mirror: if rays != 0 { targets.mirror[1 + this].texture } else { 0 }, gathered_lean: targets.gathered[4][1].texture, sun_seen: if rays != 0 { targets.sun_seen[1 + this].texture } else { 0 }, ..Default::default() },
         };
         let frame = c.data(&[frame])?;
@@ -481,7 +482,7 @@ impl Renderer {
         c.barrier(from, to);
         let join = get("render/steady.comp")?;
         let also = if is_topped { targets.topped.storage } else { 0 };
-        c.zone("steady", |c| c.dispatch(&join, &To { frame, to: [next.storage, also] }, full));
+        c.zone("steady", |c| c.dispatch(&join, &To { frame, to: [next.storage, also, targets.topped_depth.storage] }, full));
         c.barrier(from, to);
         if is_topped {
             self.draw_flat(c, targets, scene, eye, part, steady)?;
@@ -515,6 +516,7 @@ impl Renderer {
         c.barrier(Commands::ALL, Commands::ALL);
         targets.frames += 1;
         targets.before = steady;
+        targets.size_before = targets.size;
         Ok(())
     }
 
@@ -544,7 +546,7 @@ impl Renderer {
                 match *run {
                     Run::Flats(first, count) => {
                         let list = self.flat_list + first as u64 * std::mem::size_of::<Flat>() as u64;
-                        c.draw(&pipeline, &(self.frame, list), 6, count);
+                        c.draw(&pipeline, &[self.frame, list], 6, count);
                     }
                     Run::Effect(index) => self.effects.draw(c, index, &view)?,
                 }
@@ -565,7 +567,7 @@ impl Renderer {
         let list = self.flat_list + self.flats.screen as u64 * std::mem::size_of::<Flat>() as u64;
         c.barrier(Commands::COMPUTE, Commands::RASTER);
         c.begin(&Pass { colors: &[Target::keep(&targets.output)], ..Default::default() });
-        c.draw(&pipeline, &(self.frame, list), 6, count);
+        c.draw(&pipeline, &[self.frame, list], 6, count);
         c.end();
         Ok(())
     }
@@ -607,7 +609,8 @@ impl Renderer {
             } else {
                 (Target::keep(&targets.visible), Target::keep(&targets.depth))
             };
-            c.begin(&Pass { colors: &[visible], depth: Some(depth), ..Default::default() });
+            let area = Some([0, 0, targets.size[0], targets.size[1]]);
+            c.begin(&Pass { colors: &[visible], depth: Some(depth), area, ..Default::default() });
             let push = DrawPush { frame, list: lists.drawn[list].address, view: 0, pad: 0 };
             c.draw_mesh_indirect(&clusters, &push, &lists.drawn[list], 0);
             c.end();
@@ -649,7 +652,7 @@ impl Renderer {
                 patch
             };
             let list: Vec<Patch> = self.flats.patches.iter().enumerate().map(numbered).collect();
-            let push = (self.frame, to.address, c.data(&list)?, list.len() as u64);
+            let push = [self.frame, to.address, c.data(&list)?, list.len() as u64];
             c.dispatch(&self.book.get("render/seen_flat.comp")?, &push, [(list.len() as u32).div_ceil(64), 1, 1]);
         }
         Ok(())
@@ -673,7 +676,8 @@ fn depth_levels(c: &mut Commands, pyramid: &Pipeline, targets: &Targets) {
             c.barrier(Commands::COMPUTE, Commands::COMPUTE);
         }
         let size = level_size(image.size(), level);
-        let (from, above) = if level == 0 { (targets.depth.texture, 0) } else { (image.texture, level - 1) };
-        c.dispatch(pyramid, &(from, above, image.storage + level, size[0], size[1]), groups(size));
+        let (from, above, full) = if level == 0 { (targets.depth.texture, 0, targets.size) } else { (image.texture, level - 1, level_size(image.size(), level - 1)) };
+        let [w, h] = size;
+        c.dispatch(pyramid, &[from, above, image.storage + level, w, h, full[0], full[1]], groups(size));
     }
 }

@@ -5,6 +5,7 @@ mod physics;
 mod run;
 mod setup;
 mod show;
+mod pixels;
 
 pub use run::run;
 pub use setup::Setup;

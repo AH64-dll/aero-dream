@@ -6,6 +6,9 @@ use aero_math::Mat4;
 pub struct Targets {
     /// What is drawn, and what comes out.
     pub size: [u32; 2],
+    /// How many pixels there is room for. `size` may change from frame to frame up to that.
+    pub room: [u32; 2],
+    pub size_before: [u32; 2],
     pub output_size: [u32; 2],
     pub visible: Image,
     pub depth: Image,
@@ -19,6 +22,8 @@ pub struct Targets {
     pub steady: [Image; 2],
     /// The joined frames with sprites and particles on top.
     pub topped: Image,
+    /// How far everything is, for those on top.
+    pub topped_depth: Image,
     pub bloom: Image,
     /// The picture, ready to be shown.
     pub output: Image,
@@ -77,6 +82,7 @@ impl Targets {
             gpu.image(&ImageDesc { format: Format::Rgba16f, ..full })?,
         ];
         let topped = gpu.image(&ImageDesc { format: Format::Rgba16f, target: true, ..full })?;
+        let topped_depth = gpu.image(&ImageDesc { format: Format::R32f, ..full })?;
         let small = output_size.map(|n| n.div_ceil(2));
         let bloom = gpu.image(&ImageDesc {
             width: small[0],
@@ -96,6 +102,8 @@ impl Targets {
             sun_seen,
             probes,
             size,
+            room: size,
+            size_before: size,
             output_size,
             visible,
             depth,
@@ -108,6 +116,7 @@ impl Targets {
             light,
             steady,
             topped,
+            topped_depth,
             bloom,
             output,
             meter,
@@ -122,6 +131,11 @@ impl Targets {
         self.probes.learn(c, &other.probes);
     }
 
+    /// Draws fewer pixels, or more again, from the next frame on: 1 is all that there is room for.
+    pub fn set_scale(&mut self, part: f32) {
+        self.size = self.room.map(|n| ((n as f32 * part.clamp(0.25, 1.0)) as u32).clamp(16, n));
+    }
+
     /// Forgets earlier frames, for a cut to another view.
     pub fn cut(&mut self) {
         self.frames = 0;
@@ -133,7 +147,7 @@ impl Targets {
         self.probes.destroy(gpu);
         for image in [
             self.visible, self.depth, self.pyramid, self.color, self.normal, self.motion, self.glow, self.dark,
-            self.light, a, b, self.topped, self.bloom, self.output,
+            self.light, a, b, self.topped, self.topped_depth, self.bloom, self.output,
         ] {
             gpu.destroy_image(&image);
         }

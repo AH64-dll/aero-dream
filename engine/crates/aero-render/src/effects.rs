@@ -61,7 +61,7 @@ impl Effects {
             camera_right: right.to_array(),
             camera_up: up.to_array(),
             screen_size: targets.output_size,
-            depth_tex: targets.depth.texture,
+            depth_tex: targets.topped_depth.texture,
             light_dir: sun.to_array(),
             light_color: (sun_color * (1.0 / std::f32::consts::PI)).to_array(),
             gain: SHINES,

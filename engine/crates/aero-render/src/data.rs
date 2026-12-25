@@ -140,6 +140,7 @@ pub struct FrameData {
     pub spans: u64,
     pub wanted: u64,
     pub traced: TracedImages,
+    pub size_before: Vec2,
 }
 
 /// Images that rays filled, by their numbers.

@@ -42,7 +42,7 @@ impl Rays {
         self.list.push(Instance { rows, number_mask: number & 0xff_ffff | 0xff00_0000, flags: Instance::FLAGS, structure: structure.address });
     }
 
-    /// Gives the address of the whole scene's structure, or 0 if there is nothing to hit.
+    /// Gives the address of the whole scene's structure, or 0 if this GPU can't trace rays.
     pub fn build(&mut self, c: &mut Commands) -> Result<u64> {
         let mut gone = Vec::new();
         self.moving.retain(|_, m| {
@@ -72,7 +72,7 @@ impl Rays {
         c.build(&mut scene, true)?;
         self.scene = scene[0].1;
         c.barrier(Commands::RAYS, Commands::COMPUTE | Commands::RASTER);
-        Ok(if count == 0 { 0 } else { self.scene.map_or(0, |s| s.address) })
+        Ok(self.scene.map_or(0, |s| s.address))
     }
 
     pub fn destroy(self, gpu: &mut Gpu) {

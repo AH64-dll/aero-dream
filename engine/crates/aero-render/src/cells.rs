@@ -18,6 +18,15 @@ pub struct Head {
     pub sizes: [f32; GRIDS],
 }
 
+/// What the shaders get. Matches `Cells` in frame.glsl.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Table {
+    pub head: Head,
+    pub starts: u64,
+    pub list: u64,
+}
+
 /// Reused from frame to frame.
 #[derive(Default)]
 pub struct Cells {

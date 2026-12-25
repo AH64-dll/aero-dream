@@ -9,10 +9,10 @@ layout(local_size_x = 64) in;
 layout(buffer_reference, scalar) buffer Picked { uvec3 groups; uint asked; uint every; uint pad[3]; uint at[]; };
 layout(push_constant, scalar) uniform Push { Frame frame; Picked picked; } push;
 
-const uint RAYS = 64u;
+const uint COUNT = 64u;
 const uint DEAD = 255u;
-shared vec3 came[RAYS];
-shared vec4 ways[RAYS];     // direction, and distance. Below 0 if the ray met something's back
+shared vec3 came[COUNT];
+shared vec4 ways[COUNT];     // direction, and distance. Below 0 if the ray met something's back
 
 vec4 joined(vec4 old, vec4 new, float part) { return min(mix(old, new, part), vec4(6e4)); }
 
@@ -32,7 +32,7 @@ void main() {
     float z0 = chance(turn_seed) * 2.0 - 1.0, a0 = chance(turn_seed) * 2.0 * PI, spin = chance(turn_seed) * 2.0 * PI;
     vec3 pole = vec3(cos(a0) * sqrt(1.0 - z0 * z0), sin(a0) * sqrt(1.0 - z0 * z0), z0), east, north;
     sides(pole, east, north);
-    float up = 1.0 - (2.0 * float(me) + 1.0) / float(RAYS), around_ = float(me) * 2.39996323 + spin, wide = sqrt(1.0 - up * up);
+    float up = 1.0 - (2.0 * float(me) + 1.0) / float(COUNT), around_ = float(me) * 2.39996323 + spin, wide = sqrt(1.0 - up * up);
     vec3 way = normalize(east * cos(around_) * wide + north * sin(around_) * wide + pole * up);
 
     Hit hit;
@@ -53,7 +53,7 @@ void main() {
     vec3 toward = from_square((vec2(me % 8u, me / 8u) + 0.5) / 8.0);
     vec2 sum = vec2(0);
     float weight = 0.0;
-    for (uint j = 0u; j < RAYS; j++) {
+    for (uint j = 0u; j < COUNT; j++) {
         float w = pow(max(dot(toward, ways[j].xyz), 0.0), 60.0);
         float d = min(abs(ways[j].w), most);
         sum += vec2(d, d * d) * w;
@@ -70,8 +70,8 @@ void main() {
     uint backs = 0u;
     float closest_back = 1e9, closest = 1e9;
     vec3 out_way = vec3(0), away = vec3(0);
-    for (uint j = 0u; j < RAYS; j++) {
-        vec4 band = vec4(0.282095, 0.488603 * ways[j].xyz) * (4.0 * PI / float(RAYS));
+    for (uint j = 0u; j < COUNT; j++) {
+        vec4 band = vec4(0.282095, 0.488603 * ways[j].xyz) * (4.0 * PI / float(COUNT));
         r += band * came[j].r;
         g += band * came[j].g;
         b += band * came[j].b;
@@ -83,7 +83,7 @@ void main() {
     }
     // One inside of something moves out if it can, and one that touches something moves away a little.
     vec3 moved = (from / gap - PROBE_SHIFT - vec3(cell)) / 0.45;
-    bool is_inside = backs > RAYS / 5u;
+    bool is_inside = backs > COUNT / 5u;
     vec3 goal = moved;
     if (is_inside) goal = moved + out_way * (closest_back / gap + 0.1) / 0.45;
     else if (closest < gap * 0.15) goal = moved - away * (0.15 - closest / gap) / 0.45;

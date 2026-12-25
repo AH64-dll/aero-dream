@@ -175,6 +175,7 @@ layout(buffer_reference, scalar) readonly buffer Frame {
     uint gathered_lean;
     uint sun_seen;      // 0 if shadows come from the shadow image
     uint pad;
+    vec2 size_before;   // of the last frame, which may have had more or fewer pixels
 };
 
 const uint FIRST_FRAME = 1;

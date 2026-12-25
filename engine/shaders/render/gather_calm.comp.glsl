@@ -18,7 +18,7 @@ void main() {
         return;
     }
     vec2 motion = texelFetch(textures[f.motion], pixel, 0).xy;
-    vec2 at = ((vec2(pixel) + 0.5) / f.size - motion) * f.size * 0.5 - 0.25;
+    vec2 at = ((vec2(pixel) + 0.5) / f.size - motion) * f.size_before * 0.5 - 0.25;
     ivec2 base = ivec2(floor(at));
     vec2 share = at - vec2(base);
     vec4 old_came = vec4(0), old_lean = vec4(0);
@@ -26,7 +26,7 @@ void main() {
     if ((f.flags & FIRST_FRAME) == 0u) {
         for (int i = 0; i < 4; i++) {
             ivec2 step = ivec2(i & 1, i >> 1), p = base + step;
-            if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, end))) continue;
+            if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, (ivec2(f.size_before) + 1) / 2))) continue;
             vec4 c = texelFetch(textures[push.old_came], p, 0);
             if (abs(c.a - far) > 0.08 * far) continue;
             vec2 w2 = mix(1.0 - share, share, vec2(step));

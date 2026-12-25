@@ -80,7 +80,7 @@ impl Book {
         Ok(book)
     }
 
-    fn compile(&self, name: &str) -> Result<Vec<u32>> {
+    fn compile(&self, name: &str, rays: bool) -> Result<Vec<u32>> {
         let path = self.folder.join(format!("{name}.glsl"));
         let source = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let include = |file: &str, _: &str, _: bool| {
@@ -90,18 +90,20 @@ impl Book {
             }
             std::fs::read_to_string(self.folder.join(file)).map_err(|e| format!("{file}: {e}"))
         };
-        let made = aero_shader::compile(&source, name, stage(name)?.0, &aero_shader::Options::default(), Some(&include));
+        let defines: &[(&str, &str)] = if rays { &[("RAYS", "1")] } else { &[] };
+        let options = aero_shader::Options { defines, ..Default::default() };
+        let made = aero_shader::compile(&source, name, stage(name)?.0, &options, Some(&include));
         made.map(|out| out.spirv).map_err(|e| e.to_string())
     }
 
     fn make(&self, gpu: &Gpu, name: &str) -> Result<Pipeline> {
         let Some(drawing) = self.drawings.get(name) else {
-            let code = self.compile(name)?;
+            let code = self.compile(name, gpu.has_ray_query)?;
             return gpu.compute(&ComputeDesc { shader: Shader { stage: Stage::Compute, code: &code }, constants: &[] });
         };
         let mut codes = Vec::new();
         for shader in &drawing.shaders {
-            codes.push((stage(shader)?.1, self.compile(shader)?));
+            codes.push((stage(shader)?.1, self.compile(shader, gpu.has_ray_query)?));
         }
         let shaders: Vec<Shader> = codes.iter().map(|(stage, code)| Shader { stage: *stage, code }).collect();
         gpu.raster(&RasterDesc { shaders: &shaders, colors: &drawing.colors, depth: !drawing.blend, blend: drawing.blend, cull: Cull::None, ..Default::default() })
