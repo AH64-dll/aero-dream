@@ -1,5 +1,5 @@
 use crate::Result;
-use aero_gpu::{Buffer, Format, Gpu, Image, ImageDesc, Memory};
+use aero_gpu::{Buffer, Commands, Format, Gpu, Image, ImageDesc, Memory};
 use aero_math::Mat4;
 
 /// The images of one view. The screen has its own, and so has each kind of picture, since they remember frames.
@@ -23,6 +23,16 @@ pub struct Targets {
     /// The picture, ready to be shown.
     pub output: Image,
     pub meter: Buffer,
+    /// Lamps' light that arrives, and all of it.
+    pub lamps: [Image; 2],
+    /// The same without noise, of this frame and the last one, by turns.
+    pub lamps_calm: [[Image; 2]; 2],
+    /// Whether the sun is seen: raw, then calm ones by turns.
+    pub sun_seen: [Image; 3],
+    /// Light from everywhere, and where it leans, at every second pixel: raw, then calm ones by turns, then
+    /// smooth ones for the picture.
+    pub gathered: [[Image; 2]; 5],
+    pub probes: crate::probes::Probes,
     /// Frames drawn so far.
     pub frames: u32,
     pub before: Mat4,
@@ -46,6 +56,15 @@ impl Targets {
         let (color, normal) = (image(Format::Rgba8, false)?, image(Format::Rgba16f, false)?);
         let (motion, glow) = (image(Format::Rg16f, false)?, image(Format::Rgba16f, false)?);
         let (dark, light) = (image(Format::R8, false)?, image(Format::Rgba16f, false)?);
+        let lamps = [image(Format::Rgba16f, false)?, image(Format::Rgba16f, false)?];
+        let sun_seen = [image(Format::R8, false)?, image(Format::R8, false)?, image(Format::R8, false)?];
+        let mut two = || Ok::<_, String>([image(Format::Rgba16f, false)?, image(Format::Rgba16f, false)?]);
+        let lamps_calm = [two()?, two()?];
+        let mut two = || {
+            let desc = ImageDesc { width: size[0].div_ceil(2), height: size[1].div_ceil(2), format: Format::Rgba16f, ..Default::default() };
+            Ok::<_, String>([gpu.image(&desc)?, gpu.image(&desc)?])
+        };
+        let gathered = [two()?, two()?, two()?, two()?, two()?];
         let half = size.map(|n| n.div_ceil(2).next_power_of_two());
         let pyramid = gpu.image(&ImageDesc { width: half[0], height: half[1], mips: levels(half), format: Format::R32f, ..base })?;
         let [width, height] = output_size;
@@ -65,7 +84,13 @@ impl Targets {
         })?;
         let output = gpu.image(&ImageDesc { target: true, ..full })?;
         let meter = gpu.buffer(16, Memory::Gpu)?;
+        let probes = crate::probes::Probes::new(gpu)?;
         Ok(Targets {
+            lamps,
+            lamps_calm,
+            gathered,
+            sun_seen,
+            probes,
             size,
             output_size,
             visible,
@@ -88,6 +113,11 @@ impl Targets {
         })
     }
 
+    /// Starts with the light in the air that another view already knows.
+    pub fn learn(&mut self, c: &mut Commands, other: &Targets) {
+        self.probes.learn(c, &other.probes);
+    }
+
     /// Forgets earlier frames, for a cut to another view.
     pub fn cut(&mut self) {
         self.frames = 0;
@@ -95,6 +125,8 @@ impl Targets {
 
     pub fn destroy(self, gpu: &mut Gpu) {
         let [a, b] = self.steady;
+        self.lamps.iter().chain(self.lamps_calm.iter().flatten()).chain(&self.sun_seen).chain(self.gathered.iter().flatten()).for_each(|i| gpu.destroy_image(i));
+        self.probes.destroy(gpu);
         for image in [
             self.visible, self.depth, self.pyramid, self.color, self.normal, self.motion, self.glow, self.dark,
             self.light, a, b, self.topped, self.bloom, self.output,

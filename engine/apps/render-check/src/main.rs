@@ -56,6 +56,29 @@ add lamp place position=2.5,2.2,2 light power=60 color=1,0.6,0.25 reach=8
 add eye place position=1.5,2.6,8.5 rotation=6,-10 camera angle=0.9
 ";
 
+/// A closed room with a window, coloured walls and two lamps behind things.
+const ROOM: &str = "
+add white material color=0.8,0.8,0.8 roughness=0.9
+add red material color=0.75,0.08,0.06 roughness=0.9
+add green material color=0.1,0.6,0.12 roughness=0.9
+add wood material color=0.45,0.26,0.13 roughness=0.35
+add steel material color=0.9,0.9,0.92 metal=1 roughness=0.12
+add floor place position=0,-0.1,0 scale=8.4,0.2,10.4 model shape=box material=wood
+add roof place position=0,4.1,0 scale=8.4,0.2,10.4 model shape=box material=white
+add left place position=-4.1,2,0 scale=0.2,4,10.4 model shape=box material=red
+add right-a place position=4.1,2,-3.6 scale=0.2,4,3.2 model shape=box material=green
+add right-b place position=4.1,2,3.1 scale=0.2,4,4.2 model shape=box material=green
+add right-c place position=4.1,0.5,-0.5 scale=0.2,1,3 model shape=box material=green
+add right-d place position=4.1,3.6,-0.5 scale=0.2,0.8,3 model shape=box material=green
+add back place position=0,2,-5.1 scale=8.4,4,0.2 model shape=box material=white
+add front place position=0,2,5.1 scale=8.4,4,0.2 model shape=box material=white
+add tall place position=-1.6,1.2,-2.4 rotation=20 scale=1.3,2.4,1.3 model shape=box material=white
+add low place position=1.2,0.5,-1.2 rotation=-25 scale=1,1,1 model shape=box material=white
+add ball place position=1.2,1.35,-1.2 scale=0.7,0.7,0.7 model shape=sphere material=steel
+add cup place position=-0.4,0.35,0.6 scale=0.7,0.7,0.7 model shape=sphere material=red
+add eye place position=-0.6,1.7,4.7 rotation=3,-4 camera angle=1.15
+";
+
 fn write(folder: &str, name: &str, picture: &Picture) -> Result<()> {
     let bytes = encode_png(picture.width, picture.height, PngColor::Rgba, &picture.pixels).map_err(|e| e.to_string())?;
     let path = format!("{folder}/{name}.png");
@@ -79,8 +102,13 @@ fn check(args: &[String]) -> Result<()> {
         ("fog", "add sky sky hour=9 fog=14 clouds=0.8"),
         ("flat", "set eye.camera.flat=8"),
     ];
-    for (name, more) in views {
-        let world = stage(&format!("{YARD}{more}"))?;
+    let rooms = [
+        ("room", "add sky sky hour=15; add sun place rotation=70,-38 light kind=2 power=20"),
+        ("room-lamps", "add sky sky hour=0; add lamp place position=-3,3.2,-3.5 light power=70 color=1,0.65,0.35 reach=14; add lamp-2 place position=2.9,0.5,-3.6 light power=25 color=0.3,0.5,1 reach=10; add tube place position=2.8,0.15,1.5 scale=0.2,0.2,1.5 model shape=box glow=8 tint=1,0.2,0.5,1"),
+    ];
+    let all = views.iter().map(|v| (YARD, v)).chain(rooms.iter().map(|v| (ROOM, v)));
+    for (base, (name, more)) in all {
+        let world = stage(&format!("{base}{more}"))?;
         let mut scene = Scene::new();
         scene.update(&world, 1.0 / 60.0);
         let picture = Picture::take(&mut gpu, &mut renderer, &scene, &scene.eye(None, 1.0), [960, 540])?;
@@ -110,6 +138,7 @@ fn check(args: &[String]) -> Result<()> {
     println!("  {}", zones.join(", "));
     write(folder, "many", &Picture::copy(&mut gpu, &targets)?)?;
     targets.destroy(&mut gpu);
+    renderer.destroy(&mut gpu);
     println!("{} validation messages", Gpu::messages());
     Ok(())
 }

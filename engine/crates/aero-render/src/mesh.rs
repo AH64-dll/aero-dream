@@ -1,7 +1,7 @@
 //! Triangles, cut into clusters that the GPU can cull one by one.
 use crate::data::{fold, Cluster, MeshData, Vertex};
 use crate::Result;
-use aero_gpu::{Buffer, Commands, Memory};
+use aero_gpu::{Buffer, Commands, Geometry, Memory, Structure};
 use aero_math::{Aabb, Vec2, Vec3, Vec4};
 use std::collections::BTreeMap;
 
@@ -26,11 +26,39 @@ pub struct Cut {
     pub bounds: Aabb,
 }
 
+/// Rays need fewer triangles than eyes.
+const MOST_RAY_TRIANGLES: usize = 20_000;
+
+impl Cut {
+    /// The triangles of the finest version that has no more than `most`, or of the coarsest there is, and its error.
+    pub fn for_rays(&self, most: usize) -> (Vec<[u32; 3]>, f32) {
+        let mut errors: Vec<f32> = self.clusters.iter().map(|c| c.own_error).collect();
+        errors.sort_unstable_by(f32::total_cmp);
+        errors.dedup();
+        let has = |c: &Cluster, e: f32| c.own_error <= e && c.above_error > e;
+        let count = |e: f32| self.clusters.iter().filter(|c| has(c, e)).map(|c| c.triangles as usize).sum::<usize>();
+        let first = errors.partition_point(|e| count(*e) > most).min(errors.len().saturating_sub(1));
+        let error = errors.get(first).copied().unwrap_or(0.0);
+        let mut out = Vec::new();
+        for c in self.clusters.iter().filter(|c| has(c, error)) {
+            for t in 0..c.triangles {
+                let packed = self.triangles[(c.first_triangle + t) as usize];
+                out.push([0, 8, 16].map(|shift| self.corners[(c.first_vertex + (packed >> shift & 255)) as usize]));
+            }
+        }
+        (out, error)
+    }
+}
+
 /// A mesh on the GPU.
 pub struct Mesh {
     pub data: MeshData,
     pub cluster_count: u32,
     pub bounds: Aabb,
+    pub vertex_count: u32,
+    /// Triangles that rays hit.
+    pub ray_count: u32,
+    pub structure: Option<Structure>,
     buffer: Buffer,
 }
 
@@ -184,8 +212,9 @@ impl Mesh {
         fn bytes<T>(all: &[T]) -> u64 {
             (all.len() * std::mem::size_of::<T>()) as u64
         }
-        let sizes = [bytes(&cut.vertices), bytes(&cut.clusters), bytes(&cut.corners), bytes(&cut.triangles)];
-        let mut starts = [0u64; 4];
+        let (rays, ray_error) = cut.for_rays(MOST_RAY_TRIANGLES);
+        let sizes = [bytes(&cut.vertices), bytes(&cut.clusters), bytes(&cut.corners), bytes(&cut.triangles), bytes(&rays)];
+        let mut starts = [0u64; 5];
         let mut size = 0u64;
         for (start, bytes) in starts.iter_mut().zip(sizes) {
             *start = size.next_multiple_of(16);
@@ -197,15 +226,31 @@ impl Mesh {
         room.write(starts[1], &cut.clusters);
         room.write(starts[2], &cut.corners);
         room.write(starts[3], &cut.triangles);
+        room.write(starts[4], &rays);
         c.copy(&room, &buffer, 0);
         c.barrier(Commands::COPY, Commands::ALL);
-        let [vertices, clusters, corners, triangles] = starts.map(|s| buffer.address + s);
-        let data = MeshData { vertices, clusters, corners, triangles };
-        Ok(Mesh { data, cluster_count: cut.clusters.len() as u32, bounds: cut.bounds, buffer })
+        let [vertices, clusters, corners, triangles, ray_corners] = starts.map(|s| buffer.address + s);
+        let data = MeshData { vertices, clusters, corners, triangles, rays: ray_corners, ray_error, pad: 0.0 };
+        let (vertex_count, ray_count) = (cut.vertices.len() as u32, rays.len() as u32);
+        let mut mesh = Mesh { data, cluster_count: cut.clusters.len() as u32, bounds: cut.bounds, vertex_count, ray_count, structure: None, buffer };
+        if c.gpu.has_ray_query {
+            let mut list = [(mesh.geometry(data.vertices), None)];
+            c.build(&mut list, false)?;
+            mesh.structure = list[0].1;
+        }
+        Ok(mesh)
     }
 
-    #[allow(dead_code)]
+    /// Its triangles for rays, with these vertices.
+    pub fn geometry(&self, vertices: u64) -> Geometry {
+        let stride = std::mem::size_of::<Vertex>() as u32;
+        Geometry::Triangles { vertices, stride, vertex_count: self.vertex_count, corners: self.data.rays, count: self.ray_count }
+    }
+
     pub fn destroy(self, gpu: &mut aero_gpu::Gpu) {
+        if let Some(structure) = self.structure {
+            gpu.destroy_structure(structure);
+        }
         gpu.destroy_buffer(&self.buffer);
     }
 }

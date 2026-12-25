@@ -9,6 +9,9 @@ pub struct Picture {
     pub pixels: Vec<u8>,
 }
 
+/// Enough for smooth edges, and for light to get round a few corners.
+const FRAMES: u32 = 24;
+
 impl Picture {
     /// Draws a scene that stands still a few times, so that its edges and shadows are as smooth as in a game.
     pub fn take(
@@ -32,10 +35,10 @@ impl Picture {
     ) -> Result<Picture> {
         let mut targets = Targets::new(gpu, size, 1.0)?;
         let picture = (|| {
-            for i in 0..16 {
+            for i in 0..FRAMES {
                 let mut c = gpu.begin()?;
                 renderer.draw(&mut c, &mut targets, scene, eye, 1.0, 1.0)?;
-                let Some(name) = name.filter(|_| i == 14) else {
+                let Some(name) = name.filter(|_| i == FRAMES - 2) else {
                     c.submit()?;
                     continue;
                 };

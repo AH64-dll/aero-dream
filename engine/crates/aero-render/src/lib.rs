@@ -3,6 +3,7 @@
 mod assets;
 mod book;
 mod camera;
+mod cells;
 mod data;
 mod draw;
 mod effects;
@@ -10,6 +11,8 @@ mod flat;
 mod levels;
 mod mesh;
 mod picture;
+mod probes;
+mod rays;
 mod rig;
 mod scene;
 mod shapes;

@@ -31,6 +31,11 @@ pub struct MeshData {
     pub clusters: u64,
     pub corners: u64,
     pub triangles: u64,
+    /// Three numbers of vertices for each triangle that rays hit.
+    pub rays: u64,
+    /// How far those triangles may be from the finest ones, in metres.
+    pub ray_error: f32,
+    pub pad: f32,
 }
 
 pub type Rows = [Vec4; 3];
@@ -128,6 +133,28 @@ pub struct FrameData {
     pub images: Images,
     pub look: LookData,
     pub meter: u64,
+    /// The structure that rays run through, or 0.
+    pub rays: u64,
+    pub cells: u64,
+    pub probes: u64,
+    pub spans: u64,
+    pub wanted: u64,
+    pub traced: TracedImages,
+}
+
+/// Images that rays filled, by their numbers.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TracedImages {
+    /// Light of lamps that arrives, and what would arrive without shadows.
+    pub lamps: u32,
+    pub lamps_whole: u32,
+    pub mirror: u32,
+    pub fog: u32,
+    pub gathered: u32,
+    pub gathered_lean: u32,
+    pub sun_seen: u32,
+    pub pad: u32,
 }
 
 /// Numbers of images in the shaders' tables.

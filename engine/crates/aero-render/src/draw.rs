@@ -1,5 +1,7 @@
 //! One frame, pass by pass.
 use crate::book::Book;
+use crate::cells::Cells;
+use crate::rays::Rays;
 use crate::camera::{cascades, jitter, view, Eye, CASCADES};
 use crate::data::*;
 use crate::effects::Effects;
@@ -13,7 +15,14 @@ use aero_math::{Vec2, Vec4};
 use aero_world::Entity;
 use std::path::Path;
 
-const COMPUTE: [&str; 13] = [
+const COMPUTE: [&str; 20] = [
+    "render/gather_smooth.comp",
+    "render/gather.comp",
+    "render/gather_calm.comp",
+    "render/lamps_calm.comp",
+    "render/lamps.comp",
+    "render/probe_pick.comp",
+    "render/probe_trace.comp",
     "render/cull.comp",
     "render/pyramid.comp",
     "render/surface.comp",
@@ -49,8 +58,11 @@ pub struct Renderer {
     meshes: Vec<Mesh>,
     /// The mesh for each of the scene's shapes. `None` if there is no such shape.
     known: Vec<Option<u32>>,
+    known_for: Vec<String>,
     names: Vec<String>,
     lists: Option<Lists>,
+    rays: Rays,
+    cells: Cells,
     sky: Image,
     shadows: Image,
     /// Clusters looked at in the last frame.
@@ -135,6 +147,7 @@ impl Renderer {
         self.effects.destroy(gpu);
         gpu.destroy_image(&self.letters.image);
         gpu.destroy_image(&self.white);
+        self.rays.destroy(gpu);
         gpu.destroy_image(&self.sky);
         gpu.destroy_image(&self.shadows);
     }
@@ -154,7 +167,7 @@ impl Renderer {
         let white = gpu.image(&ImageDesc { width: 1, height: 1, ..Default::default() })?;
         gpu.now(|c| c.write_image(&white, 0, 0, &[255; 4]))?;
         let (letters, effects) = (Letters::new(gpu)?, Effects::new(gpu)?);
-        Ok(Renderer { flats: Flats::default(), flat_list: 0, tags: Vec::new(), letters, white, effects, has_effects: false, models: Default::default(), assets: None, maps: Default::default(), asset_error: None, book, meshes: Vec::new(), known: Vec::new(), names: Vec::new(), lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
+        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), letters, white, effects, has_effects: false, models: Default::default(), assets: None, maps: Default::default(), asset_error: None, book, meshes: Vec::new(), known: Vec::new(), known_for: Vec::new(), names: Vec::new(), lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
     }
 
     /// Gives a name to triangles, for models that ask for it. It replaces an older one.
@@ -179,6 +192,13 @@ impl Renderer {
     }
 
     fn find_shapes(&mut self, c: &mut Commands, scene: &Scene) -> Result<()> {
+        // Another scene counts its shapes in another order.
+        if !scene.shapes.starts_with(&self.known_for) {
+            self.known.clear();
+        }
+        if self.known_for.len() != scene.shapes.len() || self.known.is_empty() {
+            self.known_for.clone_from(&scene.shapes);
+        }
         self.known.resize(scene.shapes.len(), None);
         for item in &scene.items {
             let index = item.shape as usize;
@@ -256,6 +276,7 @@ impl Renderer {
             let (generation, old) = targets.moved[i];
             let before = if generation == item.entity.generation && targets.frames > 0 { old } else { now };
             targets.moved[i] = (item.entity.generation, now);
+            let still = mesh;
             let (mesh, clusters) = if let (Some(root),Some((clip,time))) = (&self.assets,&item.animation) {
                 let name = &scene.shapes[item.shape as usize];
                 let pose = self.models.get(root,name).and_then(|rig| {
@@ -280,6 +301,7 @@ impl Renderer {
             total += clusters;
             scene_entities.push(item.entity);
             let size = place.scale.abs().max_element();
+            self.rays.add(&self.meshes[still as usize], meshes[mesh as usize].vertices, item.entity, now, instances.len() as u32);
             instances.push(Instance { rows: now, before, mesh, material: item.material, entity: item.entity.index, size });
         }
         self.clusters = total;
@@ -301,6 +323,13 @@ impl Renderer {
         let mut views = vec![view(matrix, steady_before, eye.place.position, hides, eye.detail(size))];
         views.extend(squares.iter().map(|s| view(s.0, s.0, eye.place.position, false, 1.0 / s.2)));
         let lights = scene.lights(part);
+        let rays = c.zone("ray structures", |c| self.rays.build(c))?;
+        targets.probes.prepare(c);
+        let cells = self.cells.fill(&lights, eye.place.position);
+        let (starts, list) = (c.data(&self.cells.starts)?, c.data(&self.cells.list)?);
+        let cells = c.data(&[(cells, starts, list)])?;
+        let (this, last) = (targets.frames as usize % 2, 1 - targets.frames as usize % 2);
+        let lamps = if rays != 0 { targets.lamps_calm[targets.frames as usize % 2].map(|i| i.texture) } else { [0; 2] };
 
         let (fog_color, fog) = fog(&scene.sky);
         let [history, next] = if targets.frames % 2 == 0 { targets.steady } else { [targets.steady[1], targets.steady[0]] };
@@ -369,11 +398,17 @@ impl Renderer {
                 flat_height: eye.camera.flat,
             },
             meter: targets.meter.address,
+            rays,
+            cells,
+            probes: targets.probes.lights.address,
+            spans: targets.probes.spans.address,
+            wanted: targets.probes.wanted.address,
+            traced: TracedImages { lamps: lamps[0], lamps_whole: lamps[1], gathered: if rays != 0 { targets.gathered[4][0].texture } else { 0 }, gathered_lean: targets.gathered[4][1].texture, sun_seen: if rays != 0 { targets.sun_seen[1 + this].texture } else { 0 }, ..Default::default() },
         };
         let frame = c.data(&[frame])?;
         self.frame = frame;
 
-        self.cull_and_draw(c, targets, frame, chunks.len() as u32)?;
+        self.cull_and_draw(c, targets, frame, chunks.len() as u32, rays == 0)?;
         let get = |name: &str| self.book.get(name);
         c.barrier(Commands::RASTER, Commands::COMPUTE);
         let (from, to) = COMPUTE_TO_COMPUTE;
@@ -393,8 +428,44 @@ impl Renderer {
             smaller(c, &half, &self.sky, true, 3e4);
         });
         c.barrier(from, to);
-        let dark = get("render/dark.comp")?;
-        c.zone("dark", |c| c.dispatch(&dark, &To { frame, to: [targets.dark.storage, 0] }, small));
+        if rays == 0 {
+            let dark = get("render/dark.comp")?;
+            c.zone("dark", |c| c.dispatch(&dark, &To { frame, to: [targets.dark.storage, 0] }, small));
+        }
+        if lamps[0] != 0 {
+            let trace = get("render/lamps.comp")?;
+            let calm = get("render/lamps_calm.comp")?;
+            let raw = [targets.lamps[0], targets.lamps[1], targets.sun_seen[0]];
+            c.zone("direct", |c| c.dispatch(&trace, &To { frame, to: raw.map(|i| i.storage) }, small));
+            c.barrier(from, to);
+            c.zone("direct calm", |c| {
+                let ([a, b], [old_a, old_b]) = (targets.lamps, targets.lamps_calm[last]);
+                let [to_a, to_b] = targets.lamps_calm[this];
+                let sun = [targets.sun_seen[0].texture, targets.sun_seen[1 + last].texture, targets.sun_seen[1 + this].storage];
+                c.dispatch(&calm, &To { frame, to: [a.texture, b.texture, old_a.texture, old_b.texture, to_a.storage, to_b.storage, sun[0], sun[1], sun[2]] }, small);
+            });
+        }
+        if rays != 0 {
+            let (pick, trace) = (get("render/probe_pick.comp")?, get("render/probe_trace.comp")?);
+            let (gather, calm) = (get("render/gather.comp")?, get("render/gather_calm.comp")?);
+            let ([a, b], [old_a, old_b], [to_a, to_b]) = (targets.gathered[0], targets.gathered[1 + last], targets.gathered[1 + this]);
+            let half = groups(targets.size.map(|n| n.div_ceil(2)));
+            c.zone("gather", |c| c.dispatch(&gather, &To { frame, to: [a.storage, b.storage] }, half));
+            c.barrier(from, to);
+            c.zone("gather calm", |c| c.dispatch(&calm, &To { frame, to: [a.texture, b.texture, old_a.texture, old_b.texture, to_a.storage, to_b.storage] }, half));
+            let smooth = get("render/gather_smooth.comp")?;
+            c.zone("gather smooth", |c| {
+                let mut from_pair = targets.gathered[1 + this];
+                for (step, to_pair) in [(1u32, targets.gathered[4]), (2, targets.gathered[3]), (4, targets.gathered[4])] {
+                    c.barrier(from, to);
+                    let [a, b] = from_pair.map(|i| i.texture);
+                    let [to_a, to_b] = to_pair.map(|i| i.storage);
+                    c.dispatch(&smooth, &To { frame, to: [a, b, to_a, to_b, step, 0] }, half);
+                    from_pair = to_pair;
+                }
+            });
+            c.zone("probes", |c| targets.probes.refresh(c, &pick, &trace, frame));
+        }
         c.barrier(from, to);
         let light = get("render/light.comp")?;
         c.zone("light", |c| c.dispatch(&light, &To { frame, to: [targets.light.storage, 0] }, small));
@@ -490,7 +561,7 @@ impl Renderer {
         Ok(())
     }
 
-    fn cull_and_draw(&self, c: &mut Commands, targets: &Targets, frame: u64, chunks: u32) -> Result<()> {
+    fn cull_and_draw(&self, c: &mut Commands, targets: &Targets, frame: u64, chunks: u32, shadows_from_image: bool) -> Result<()> {
         let lists = self.lists.as_ref().ok_or("no lists")?;
         let cull = self.book.get("render/cull.comp")?;
         let (clusters, shadows) = (self.book.get("clusters")?, self.book.get("shadows")?);
@@ -515,7 +586,8 @@ impl Renderer {
         };
         let ready = Commands::INDIRECT | Commands::RASTER | Commands::COMPUTE;
         c.zone("cull", |c| {
-            for (list, view) in [(0, 0), (2, 1), (3, 2), (4, 3), (5, 4)] {
+            let views = if shadows_from_image { 1 + CASCADES } else { 1 };
+            for (list, view) in [(0, 0), (2, 1), (3, 2), (4, 3), (5, 4)].into_iter().take(views) {
                 c.dispatch(&cull, &push(list, view, 0), count);
             }
         });
@@ -541,6 +613,9 @@ impl Renderer {
         // The next frame hides things behind all of this one's depth.
         c.barrier(Commands::RASTER, Commands::COMPUTE);
         c.zone("pyramid", |c| depth_levels(c, &pyramid, targets));
+        if !shadows_from_image {
+            return Ok(());
+        }
         c.zone("shadows", |c| {
             for i in 0..CASCADES {
                 let area = Some([(i as u32 & 1) * 2048, (i as u32 >> 1) * 2048, 2048, 2048]);

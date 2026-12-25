@@ -24,6 +24,9 @@ pub struct Book {
     pub trouble: String,
 }
 
+/// Left out on GPUs that can't trace rays.
+pub const NEEDS_RAYS: [&str; 3] = ["render/gather.comp", "render/lamps.comp", "render/probe_trace.comp"];
+
 fn stage(name: &str) -> Result<(aero_shader::Stage, Stage)> {
     Ok(match name.rsplit('.').next() {
         Some("comp") => (aero_shader::Stage::Compute, Stage::Compute),
@@ -68,6 +71,9 @@ impl Book {
         }
         let names: Vec<&'static str> = compute.iter().copied().chain(drawings.iter().map(|d| d.0)).collect();
         for name in names {
+            if !gpu.has_ray_query && NEEDS_RAYS.contains(&name) {
+                continue;
+            }
             let made = book.make(gpu, name)?;
             book.pipelines.insert(name, made);
         }

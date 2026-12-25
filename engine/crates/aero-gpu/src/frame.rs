@@ -37,6 +37,7 @@ pub(crate) struct Frames {
     pub mip_views: Vec<(u64, u64)>,
     trash: Vec<(u64, Trash)>,
     pub timings: Timings,
+    scratch: Option<Buffer>,
 }
 
 const ARENA: u64 = 16 << 20;
@@ -67,6 +68,7 @@ impl Frames {
             mip_views: Vec::new(),
             trash: Vec::new(),
             timings: Timings::default(),
+            scratch: None,
         })
     }
 }
@@ -84,6 +86,9 @@ impl Gpu {
             if let Some(arena) = self.frames.slots[i].arena.take() {
                 self.destroy_buffer(&arena);
             }
+        }
+        if let Some(scratch) = self.frames.scratch.take() {
+            self.destroy_buffer(&scratch);
         }
         self.empty_trash(u64::MAX);
         for slot in &self.frames.slots {
@@ -204,8 +209,20 @@ impl Gpu {
         self.discard(Trash::Pipeline(pipeline.handle));
     }
 
-    pub(crate) fn destroy_structure(&mut self, handle: u64) {
+    pub(crate) fn discard_structure(&mut self, handle: u64) {
         self.discard(Trash::Structure(handle));
+    }
+
+    /// Room that ray structures are built in. Only one batch of builds uses it at a time.
+    pub(crate) fn scratch(&mut self, size: u64) -> Result<u64> {
+        if let Some(there) = self.frames.scratch.filter(|b| b.size >= size) {
+            return Ok(there.address);
+        }
+        let new = self.buffer(size.next_power_of_two().max(1 << 20), Memory::Gpu)?;
+        if let Some(old) = self.frames.scratch.replace(new) {
+            self.destroy_buffer(&old);
+        }
+        Ok(new.address)
     }
 
     fn empty_trash(&mut self, done: u64) {

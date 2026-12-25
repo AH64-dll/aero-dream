@@ -42,7 +42,7 @@ pub struct Pass<'a> {
 /// The frame being recorded. Dropping it without `submit` or `present` sends it too.
 pub struct Commands<'a> {
     pub gpu: &'a mut Gpu,
-    list: *mut c_void,
+    pub(crate) list: *mut c_void,
     sent: bool,
 }
 

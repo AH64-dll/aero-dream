@@ -21,12 +21,16 @@ struct Cluster {
 layout(buffer_reference, scalar) readonly buffer Vertices { Vertex at[]; };
 layout(buffer_reference, scalar) readonly buffer Clusters { Cluster at[]; };
 layout(buffer_reference, scalar) readonly buffer Words { uint at[]; };
+layout(buffer_reference, scalar) buffer Counters { uint at[]; };
 
 struct Mesh {
     Vertices vertices;
     Clusters clusters;
     Words corners;      // numbers of vertices, for each cluster
     Words triangles;    // three corners of the cluster, 8 bits each
+    Words rays;         // three vertices for each triangle that rays hit
+    float ray_error;    // metres between those triangles and the finest ones, at scale 1
+    float pad;
 };
 
 struct Instance {
@@ -79,6 +83,22 @@ layout(buffer_reference, scalar) readonly buffer Materials { Material at[]; };
 layout(buffer_reference, scalar) readonly buffer Lights { Light at[]; };
 layout(buffer_reference, scalar) readonly buffer Chunks { Chunk at[]; };
 layout(buffer_reference, scalar) readonly buffer Views { View at[]; };
+
+// Which lamps reach where. Matches cells.rs.
+layout(buffer_reference, scalar) readonly buffer Cells {
+    ivec3 corners[4];
+    float sizes[4];
+    Words starts;
+    Words list;
+};
+
+// Light that arrives at a point in the air from all sides. Matches probes.rs.
+struct Probe {
+    uint light[6];      // for each colour, four 16-bit numbers: the mean, and how it leans
+    uint key;           // where it is in the world, to notice when its place is given to another
+    uint place;         // 8 bits each: how far it is moved from its corner of the grid, and how often it was refreshed. 255: useless
+};
+layout(buffer_reference, scalar) buffer Probes { Probe at[]; };
 
 // How bright the picture is, for exposure.
 layout(buffer_reference, scalar) buffer Meter { float light; float pad[3]; };
@@ -142,6 +162,19 @@ layout(buffer_reference, scalar) readonly buffer Frame {
     float fade;
     float flat_height;
     Meter meter;
+    uint64_t rays;      // 0 if nothing can be traced
+    Cells cells;
+    Probes probes;
+    Counters spans;     // 64 for each probe: how far things are around it, and the square of that
+    Counters wanted;    // for each probe the last frame in which somebody asked for it
+    uint lamps;
+    uint lamps_whole;
+    uint mirror;
+    uint fog_air;
+    uint gathered;      // light from everywhere at every second pixel, or 0
+    uint gathered_lean;
+    uint sun_seen;      // 0 if shadows come from the shadow image
+    uint pad;
 };
 
 const uint FIRST_FRAME = 1;
