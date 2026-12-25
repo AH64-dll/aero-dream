@@ -172,8 +172,10 @@ pub fn is_flat_world(world: &World) -> bool {
             }
         }
     }
-    if let Ok(sky) = world.find("sky") {
-        if let Ok(aero_world::Value::F32(flat)) = world.get(sky, "camera", "flat") {
+    // Not `World::find`: without a sky it would search all names for one like it.
+    let sky = world.names().get("sky").filter(|e| world.table("camera").is_ok_and(|t| t.row_of(e.index).is_some()));
+    if let Some(sky) = sky {
+        if let Ok(aero_world::Value::F32(flat)) = world.get(*sky, "camera", "flat") {
             if flat.is_finite() && flat > 0.0 {
                 return true;
             }
