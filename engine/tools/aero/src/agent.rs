@@ -1,5 +1,6 @@
 //! What agents can do with a game: everything that the running game understands, and a few things around it.
 use crate::code;
+use std::env::consts::EXE_SUFFIX;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -139,7 +140,7 @@ impl Agent {
                 let window = words.contains(&"window");
                 let folder = words.iter().filter(|w| **w != "window").copied().collect::<Vec<_>>().join(" ");
                 if !folder.is_empty() {
-                    self.game = Some(std::fs::canonicalize(&folder).map_err(|e| format!("{folder}: {e}"))?);
+                    self.game = Some(code::whole(&folder).map_err(|e| format!("{folder}: {e}"))?);
                 }
                 self.open(window)
             }
@@ -153,7 +154,7 @@ impl Agent {
                 std::fs::create_dir_all(path.join("code")).map_err(failed)?;
                 std::fs::write(path.join("start.aero"), FIRST_WORLD.replace("camera controls", "camera controls visitor")).map_err(failed)?;
                 std::fs::write(path.join("code/lib.rs"), FIRST_CODE).map_err(failed)?;
-                self.game = Some(std::fs::canonicalize(path).map_err(failed)?);
+                self.game = Some(code::whole(path).map_err(failed)?);
                 Ok(format!("{folder}: start.aero builds the first world, code/lib.rs is the game's Rust. Now: open"))
             }
             "code" => {
@@ -164,7 +165,7 @@ impl Agent {
                 if !self.is_running() {
                     return Ok(format!("builds in {built} ms. The game isn't running"));
                 }
-                let said = self.send("builder", &format!("module game \"{}\"", file.display()))?;
+                let said = self.send("builder", &format!("module game \"{}\"", code::slashes(&file)))?;
                 Ok(format!("built in {built} ms. {said}"))
             }
             "import" => {
@@ -174,7 +175,7 @@ impl Agent {
                     Some(name) => name.to_string(),
                     None => from.file_name().ok_or("that isn't a file")?.to_string_lossy().to_string(),
                 };
-                if name.starts_with('/') || name.split('/').any(|p| p == ".." || p == ".aero") {
+                if !is_inside(&name) {
                     return Err(format!("'{name}' is outside of the game"));
                 }
                 let to = game.join(&name);
@@ -198,7 +199,7 @@ impl Agent {
         }
         let mut notes = String::new();
         let own = std::env::current_exe().map_err(|e| e.to_string())?;
-        let program = own.with_file_name("aero-run");
+        let program = own.with_file_name(format!("aero-run{EXE_SUFFIX}"));
         if !program.is_file() {
             return Err(format!("no {}. Build it: cargo build --release -p aero-run", program.display()));
         }
@@ -219,8 +220,7 @@ impl Agent {
         let log = game.join(".aero/output");
         let output = std::fs::File::create(&log).map_err(|e| e.to_string())?;
         let errors = output.try_clone().map_err(|e| e.to_string())?;
-        // Its own group, so that the game goes on when the agent's program ends.
-        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        go_on_alone(&mut command);
         let mut child = command.stdin(Stdio::null()).stdout(output).stderr(errors).spawn().map_err(|e| e.to_string())?;
         let started = Instant::now();
         while !self.is_running() {
@@ -235,13 +235,47 @@ impl Agent {
     }
 }
 
+/// A file name that stays in the game's folder, on every system.
+fn is_inside(name: &str) -> bool {
+    let is_whole = name.starts_with(['/', '\\']) || name.contains(':');
+    !is_whole && !name.split(['/', '\\']).any(|p| p == ".." || p.eq_ignore_ascii_case(".aero"))
+}
+
+/// Its own group, so that the game goes on when the agent's program ends.
+#[cfg(unix)]
+fn go_on_alone(command: &mut Command) {
+    std::os::unix::process::CommandExt::process_group(command, 0);
+}
+
+/// No console window, no Ctrl+C from ours. The game would also inherit our output, and whoever reads that would
+/// wait for the game's end instead of ours.
+#[cfg(windows)]
+fn go_on_alone(command: &mut Command) {
+    const NEW_GROUP: u32 = 0x200;
+    const NO_WINDOW: u32 = 0x0800_0000;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(which: u32) -> *mut std::ffi::c_void;
+        fn SetHandleInformation(handle: *mut std::ffi::c_void, mask: u32, flags: u32) -> i32;
+    }
+    const INHERIT: u32 = 1;
+    // Input, output and errors.
+    for which in [-10i32, -11, -12] {
+        unsafe { SetHandleInformation(GetStdHandle(which as u32), INHERIT, 0) };
+    }
+    std::os::windows::process::CommandExt::creation_flags(command, NEW_GROUP | NO_WINDOW);
+}
+
 /// Where and why a program panicked, without what is the same each time.
 fn last_words(output: &str) -> String {
     let mut out = Vec::new();
     for line in output.lines().filter(|l| !l.trim().is_empty() && !l.starts_with("note: run with")) {
         let place = line.split_once(" panicked at ").map(|(_, at)| at);
         out.push(match place {
-            Some(at) => at.rsplit_once("/code/").map_or(at.to_string(), |(_, at)| format!("code/{at}")),
+            Some(at) => {
+                let at = if cfg!(windows) || at.contains(":\\") { at.replace('\\', "/") } else { at.to_string() };
+                at.rsplit_once("/code/").map_or(at.clone(), |(_, at)| format!("code/{at}"))
+            }
             None => line.to_string(),
         });
     }
@@ -273,7 +307,24 @@ fn split_before_own(text: &str) -> (&str, &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::split_before_own;
+    use super::{is_inside, last_words, split_before_own};
+
+    #[test]
+    fn imports_stay_in_the_game() {
+        for good in ["a.png", "art/a.png", "a..b.png", "art\\a.png"] {
+            assert!(is_inside(good), "{good}");
+        }
+        for bad in ["/a", "\\a", "../a", "art/../../a", "art\\..\\a", "C:/a", "C:a", ".aero/live", "a.png:hidden", ".AERO/live"] {
+            assert!(!is_inside(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn last_words_name_the_place_on_every_system() {
+        let said = |at: &str| last_words(&format!("\nthread 'main' panicked at {at}:3:5:\nno luck\nnote: run with x\n"));
+        assert_eq!(said("/home/me/game/code/lib.rs"), "code/lib.rs:3:5:\nno luck");
+        assert_eq!(said(r"C:\me\game\code\lib.rs"), "code/lib.rs:3:5:\nno luck");
+    }
 
     #[test]
     fn own_verbs_are_cut_out() {

@@ -1,30 +1,24 @@
-//! The socket. Only for this machine, only for this user, and only in development.
+//! The socket. Only for this machine, only for who can read the game's folder, and only in development.
 //!
 //! A message is its length as 4 little-endian bytes, then text. A request is `NAME ROLE`, a line end and commands.
 use crate::desk::{Desk, Role};
 use crate::{Engine, Result};
 use std::io::{ErrorKind, Read, Write};
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
-#[cfg(unix)]
-use std::os::unix::net::{UnixListener, UnixStream};
-#[cfg(unix)]
-use std::path::Path;
-#[cfg(windows)]
-use std::net::{TcpListener, TcpStream};
+use std::time::Duration;
 
-#[cfg(unix)]
-type Listener = UnixListener;
-#[cfg(windows)]
-type Listener = TcpListener;
-#[cfg(unix)]
-type Stream = UnixStream;
-#[cfg(windows)]
-type Stream = TcpStream;
+#[cfg_attr(unix, path = "socket_unix.rs")]
+#[cfg_attr(windows, path = "socket_windows.rs")]
+mod socket;
+pub use socket::Stream;
+
+/// How long a game on this machine may take to take a call.
+const PATIENCE: Duration = Duration::from_millis(300);
 
 struct Client {
     id: u64,
     stream: Stream,
+    /// Has said the listener's secret, if that has one.
+    is_trusted: bool,
     received: Vec<u8>,
     unsent: Vec<u8>,
     gone: bool,
@@ -32,7 +26,7 @@ struct Client {
 
 pub struct Server {
     path: String,
-    listener: Listener,
+    listener: socket::Listener,
     clients: Vec<Client>,
     next: u64,
     pub desk: Desk,
@@ -46,52 +40,36 @@ fn text(e: std::io::Error) -> String {
 }
 
 impl Server {
-    /// A socket that a crashed game left behind is replaced. One that still answers isn't.
-    #[cfg(unix)]
+    /// What a crashed game left behind is replaced. A game that still answers isn't.
     pub fn open(path: &str) -> Result<Server> {
-        if short(path, |p| UnixStream::connect(p)).is_ok() {
+        if socket::connect(path, PATIENCE).is_ok() {
             return Err(format!("another game already answers at {path}"));
         }
-        use std::os::unix::fs::FileTypeExt;
-        if let Ok(meta) = std::fs::symlink_metadata(path) {
-            if !meta.file_type().is_socket() {
-                return Err(format!("{path} is not a socket"));
-            }
-            std::fs::remove_file(path).map_err(text)?;
-        }
-        let listener = short(path, |p| UnixListener::bind(p)).map_err(|e| format!("{path}: {e}"))?;
-        listener.set_nonblocking(true).map_err(text)?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(text)?;
-        Ok(Server { path: path.into(), listener, clients: Vec::new(), next: 1, desk: Desk::new() })
-    }
-
-    /// A socket that a crashed game left behind is replaced. One that still answers isn't.
-    #[cfg(windows)]
-    pub fn open(path: &str) -> Result<Server> {
-        if let Ok(addr) = std::fs::read_to_string(path) {
-            if TcpStream::connect(addr.trim()).is_ok() {
-                return Err(format!("another game already answers at {path}"));
-            }
-            let _ = std::fs::remove_file(path);
-        }
-        let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("{path}: {e}"))?;
-        listener.set_nonblocking(true).map_err(text)?;
-        let addr = listener.local_addr().map_err(text)?;
-        std::fs::write(path, addr.to_string()).map_err(|e| format!("{path}: {e}"))?;
+        let listener = socket::Listener::open(path)?;
         Ok(Server { path: path.into(), listener, clients: Vec::new(), next: 1, desk: Desk::new() })
     }
 
     /// Once per frame. It never waits.
     pub fn work(&mut self, engine: &mut dyn Engine) {
-        while let Ok((stream, _)) = self.listener.accept() {
+        while let Some(stream) = self.listener.accept() {
             if self.clients.len() >= MOST_CLIENTS || stream.set_nonblocking(true).is_err() {
                 continue;
             }
-            self.clients.push(Client { id: self.next, stream, received: Vec::new(), unsent: Vec::new(), gone: false });
+            self.clients.push(Client {
+                id: self.next,
+                stream,
+                is_trusted: false,
+                received: Vec::new(),
+                unsent: Vec::new(),
+                gone: false,
+            });
             self.next += 1;
         }
         for client in &mut self.clients {
             client.receive();
+            if !client.trust(self.listener.secret()) {
+                continue;
+            }
             while let Some(message) = client.message() {
                 let (head, commands) = message.split_once('\n').unwrap_or((&message, ""));
                 let (who, role) = head.split_once(' ').unwrap_or((head, ""));
@@ -142,6 +120,20 @@ impl Client {
         }
     }
 
+    /// Until the secret has arrived whole, nothing else is read. A wrong one ends the call.
+    fn trust(&mut self, secret: &[u8]) -> bool {
+        if !self.is_trusted {
+            let said = &self.received[..self.received.len().min(secret.len())];
+            if said != &secret[..said.len()] {
+                self.gone = true;
+            } else if said.len() == secret.len() {
+                self.received.drain(..secret.len());
+                self.is_trusted = true;
+            }
+        }
+        self.is_trusted
+    }
+
     fn message(&mut self) -> Option<String> {
         let head = self.received.get(..4)?;
         let length = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize;
@@ -174,28 +166,9 @@ fn valid(who: &str, role: &str) -> bool {
         && matches!(role, "builder" | "player")
 }
 
-/// Sockets allow only about 100 letters in a path. A longer one goes through its open folder.
-#[cfg(unix)]
-fn short<T>(path: &str, work: impl FnOnce(&Path) -> std::io::Result<T>) -> std::io::Result<T> {
-    use std::os::fd::AsRawFd;
-    let path = Path::new(path);
-    if path.as_os_str().len() < 100 {
-        return work(path);
-    }
-    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else { return work(path) };
-    let folder = std::fs::File::open(folder)?;
-    work(&Path::new(&format!("/proc/self/fd/{}", folder.as_raw_fd())).join(name))
-}
-
-#[cfg(unix)]
-fn connect(path: &str) -> Result<Stream> {
-    short(path, |p| UnixStream::connect(p)).map_err(|_| format!("no game is running at {path}"))
-}
-
-#[cfg(windows)]
-fn connect(path: &str) -> Result<Stream> {
-    let addr = std::fs::read_to_string(path).map_err(|_| format!("no game is running at {path}"))?;
-    TcpStream::connect(addr.trim()).map_err(|_| format!("no game is running at {path}"))
+/// Opens the way to a running game. Requests and answers are framed as described above.
+pub fn connect(path: &str) -> Result<Stream> {
+    socket::connect(path, PATIENCE)
 }
 
 /// Sends commands to a running game and waits for its answer.

@@ -298,7 +298,9 @@ macro_rules! vk_extern {
         #[cfg(feature = "rattle")]
         unsafe extern "C" { $($items)* }
         #[cfg(all(not(feature = "rattle")))]
-        #[link(name = "vulkan")]
+        // On Windows the graphics driver brings the library, and only the loader's file name is known.
+        #[cfg_attr(not(windows), link(name = "vulkan"))]
+        #[cfg_attr(windows, link(name = "vulkan-1", kind = "raw-dylib"))]
         extern "C" { $($items)* }
     };
 }

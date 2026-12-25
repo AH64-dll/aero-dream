@@ -42,13 +42,13 @@ fn run(args: &[String], rest: &[String]) -> Result<(), String> {
     let one = || names.first().copied().ok_or_else(|| HELP.to_string());
     match args.first().map(String::as_str) {
         Some("mcp") => {
-            let game = names.first().map(std::fs::canonicalize).transpose().map_err(|e| e.to_string())?;
+            let game = names.first().map(code::whole).transpose().map_err(|e| e.to_string())?;
             let mut agent = agent::Agent { game, who: format!("agent-{}", std::process::id()) };
             mcp::serve(&mut agent)
         }
         Some("do") => {
             let role = if names.get(1) == Some(&"player") { "player" } else { "builder" };
-            let mut agent = agent::Agent { game: std::fs::canonicalize(one()?).ok(), who: "shell".into() };
+            let mut agent = agent::Agent { game: code::whole(one()?).ok(), who: "shell".into() };
             println!("{}", agent.run(role, &rest.join(" "))?.text);
             Ok(())
         }

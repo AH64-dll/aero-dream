@@ -367,3 +367,10 @@ version = "0.1.0"
 dependencies = [
  "aero-script",
 ]
+
+[[package]]
+name = "shader-check"
+version = "0.1.0"
+dependencies = [
+ "aero-shader",
+]

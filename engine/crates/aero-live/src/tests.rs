@@ -228,3 +228,34 @@ fn understands_how_people_say_it() {
     assert_eq!(end("right 2s until heard coin").len(), 1);
     assert!(Pilot::read("right fly 1s").is_err());
 }
+
+/// Any program of this machine can reach the port, so the secret in the file must come first.
+#[cfg(windows)]
+#[test]
+fn strangers_and_leftovers() {
+    use crate::{ask, Server};
+    use std::io::{Read, Write};
+    let path = std::env::temp_dir().join(format!("aero-live-{}", std::process::id()));
+    let name = path.to_string_lossy().to_string();
+    // The file of a crashed game is replaced, but nothing else is.
+    std::fs::write(&path, "somebody's notes").unwrap();
+    assert!(Server::open(&name).is_err());
+    std::fs::write(&path, format!("127.0.0.1:9 {}", "0".repeat(32))).unwrap();
+    assert!(ask(&name, "me", "builder", "ls").unwrap_err().contains("no game"));
+    let mut server = Server::open(&name).unwrap();
+    assert!(Server::open(&name).is_err(), "it still answers");
+
+    let address = std::fs::read_to_string(&path).unwrap().split_once(' ').unwrap().0.to_string();
+    let mut stranger = std::net::TcpStream::connect(address).unwrap();
+    stranger.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
+    let friend = std::thread::spawn(move || ask(&name, "me", "builder", "ls"));
+    let mut game = fake();
+    while !friend.is_finished() {
+        server.work(&mut game);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(friend.join().unwrap().is_ok());
+    assert!(matches!(stranger.read(&mut [0; 8]), Ok(0) | Err(_)), "hung up without a word");
+    drop(server);
+    assert!(!path.exists());
+}

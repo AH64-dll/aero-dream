@@ -218,9 +218,11 @@ impl Game {
     /// One tick with these controls. A replay comes here too, so everything that decides the game is in here.
     pub(crate) fn play(&mut self, controls: Controls) {
         self.give(controls);
-        let Game { world, scripts, systems, clock, log, pool, costs, .. } = self;
+        let Game { world, scripts, systems, clock, log, pool, costs, folder, .. } = self;
         let ray = |ask: &RayAsk| systems.iter().find_map(|s| s.ray(ask));
+        folder.scripts_run(true);
         scripts.run(world, *clock, &mut Side { ray: &ray, log });
+        folder.scripts_run(false);
         costs.resize(systems.len(), (String::new(), 0.0));
         for (number, cost) in costs.iter_mut().enumerate() {
             let started = Instant::now();
@@ -352,12 +354,24 @@ impl Game {
         self.answer(reply, done);
     }
 
+    /// The modules that a game begins with, also after a crash. Gives a line for each.
+    pub fn begin_modules(&mut self, modules: &[(String, String)]) -> Result<Vec<String>> {
+        let said = modules.iter().map(|(name, path)| self.put_module(name, path)).collect::<Result<_>>()?;
+        self.folder.began(&self.paths);
+        Ok(said)
+    }
+
     /// Loads a shared object without a trial.
     pub fn open_module(&mut self, name: &str, path: &str) -> Result<String> {
+        let said = self.put_module(name, path)?;
+        self.folder.swapped(&self.paths);
+        Ok(said)
+    }
+
+    fn put_module(&mut self, name: &str, path: &str) -> Result<String> {
         let swap = self.scripts.put(&mut self.world, Module::open(name, path)?)?;
         self.paths.retain(|p| p.0 != name);
         self.paths.push((name.into(), path.into()));
-        self.folder.swapped(&self.paths);
         self.folder.invalidate();
         self.stop_recording("the code changed");
         let mut text = format!("{name} {}", if swap.is_new { "runs" } else { "swapped" });

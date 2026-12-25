@@ -71,8 +71,22 @@ mod win_sdl {
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn LoadLibraryA(name: *const c_char) -> *mut c_void;
+        fn LoadLibraryW(name: *const u16) -> *mut c_void;
         fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *const c_void;
+    }
+
+    /// The one beside the program or in a folder above it, as in `engine/` for `engine/target/release`. Else Windows
+    /// looks, among other places in PATH.
+    fn library() -> *mut c_void {
+        use std::os::windows::ffi::OsStrExt;
+        let load = |path: &std::path::Path| {
+            let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+            // The name ends with a zero, and SDL's own start code may run on any thread.
+            unsafe { LoadLibraryW(name.as_ptr()) }
+        };
+        let own = std::env::current_exe().unwrap_or_default();
+        let near = own.ancestors().skip(1).take(4).map(|f| f.join("SDL2.dll")).filter(|f| f.is_file());
+        near.map(|f| load(&f)).find(|dll| !dll.is_null()).unwrap_or_else(|| load("SDL2.dll".as_ref()))
     }
 
     macro_rules! sdl_table {
@@ -85,8 +99,8 @@ mod win_sdl {
             fn lib() -> &'static SdlLib {
                 static LIB: OnceLock<SdlLib> = OnceLock::new();
                 LIB.get_or_init(|| unsafe {
-                    let dll = LoadLibraryA(c"SDL2.dll".as_ptr());
-                    assert!(!dll.is_null(), "SDL2.dll not found — place SDL2.dll next to the executable or in PATH");
+                    let dll = library();
+                    assert!(!dll.is_null(), "SDL2.dll not found: put it next to the program or in PATH");
                     SdlLib {
                         $(
                             $name: {

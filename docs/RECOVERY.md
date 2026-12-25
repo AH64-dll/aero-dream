@@ -44,6 +44,14 @@ on 100,000 entities, rejection of five broken modules and rollback after a delay
 The supervised world lost two ticks. Guarded p95 is 0.79 to 0.87 ms, below the 1 ms target; the first
 guarded tick takes 4 to 5 ms and single ticks reach 2 ms.
 
+## Windows and the small games
+
+The engine builds, plays and recovers from crashes on Windows. See [the notes](../engine/notes/windows.md).
+The third small game, the 2.5D side-scroller `games/embers`, exists now. `python scripts/check-play.py` finishes
+the arena, the platformer and the side-scroller through the player role on both GPUs, which is the gate of step 7
+apart from streaming. 5,000 falling boxes take 4.9 ms a tick on 6 threads and 4,992 of them sleep after 4 s.
+The interlocked pile takes 22 ms, over the 16.7 ms of a tick.
+
 ## Gates still requiring evidence
 
 - The compiled Rattle SDK is missing. The internal toolchain archive contains source and cache.
@@ -52,5 +60,5 @@ guarded tick takes 4 to 5 ms and single ticks reach 2 ms.
   scene comparisons. The small lamp and drop fixtures cannot establish those results.
 - Recover missing audio, font and shape modules from the incomplete copies or rebuild them.
   Verify the integrated physics and animation targets, UI and cinematic, lighting and streaming,
-  three test games, Rune editor and replacement of borrowed components against ENGINE-PLAN.md.
+  Rune editor and replacement of borrowed components against ENGINE-PLAN.md.
 - The first real game remains a decision with the user.

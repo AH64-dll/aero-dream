@@ -12,6 +12,7 @@ const CLOCK: Clock = Clock {
 };
 
 fn main() -> ExitCode {
+    aero_host::begin();
     let paths: Vec<String> = std::env::args().skip(1).collect();
     let result = match paths.as_slice() {
         [flag, folder, good, late] if flag == "--rescue" => rescue(folder, good, late),
@@ -157,7 +158,7 @@ fn check(paths: &[String]) -> Result<(), String> {
                 other => break other,
             }
         };
-        let name = path.rsplit('/').next().unwrap_or(path);
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
         println!("{name}: {verdict:?}");
         if !matches!(verdict, Verdict::Bad(_)) || w.hash() != before {
             return Err(format!("{name} should have been refused without a trace"));
@@ -218,7 +219,7 @@ fn rescue(folder: &str, good: &str, late: &str) -> Result<(), String> {
             if restart.modules != [("demo".to_string(), good.to_string())] {
                 return Err("wrong module after crash".into());
             }
-            game.open_module("demo", good)?;
+            game.begin_modules(&restart.modules)?;
             game.load(&restart.save.ok_or("no checkpoint")?)?;
             let saved = game.world.tick;
             if saved > 137 || 137 - saved >= 60 {
@@ -242,7 +243,7 @@ fn rescue(folder: &str, good: &str, late: &str) -> Result<(), String> {
             );
             return Ok(());
         }
-        game.open_module("demo", good)?;
+        game.begin_modules(&[("demo".into(), good.into())])?;
         let e = game.world.spawn(Some("probe"));
         for table in ["place", "mover"] {
             game.world.add(e, game.world.table_number(table)?)?;

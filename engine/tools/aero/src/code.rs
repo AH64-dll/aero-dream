@@ -1,5 +1,6 @@
 //! Compiles a game's own Rust, `GAME/code/lib.rs`, into a shared object that the running game swaps in.
 use aero_codec::{parse_json, JsonValue};
+use std::env::consts::DLL_EXTENSION;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -8,6 +9,24 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub fn engine() -> PathBuf {
     let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     std::env::var_os("AERO_ENGINE").map(PathBuf::from).unwrap_or(own)
+}
+
+/// The whole path. Windows gives it a prefix that rustc and people can't handle well.
+pub fn whole(path: impl AsRef<Path>) -> std::io::Result<PathBuf> {
+    let path = std::fs::canonicalize(path)?;
+    if cfg!(windows) {
+        let text = path.to_string_lossy();
+        if let Some(plain) = text.strip_prefix(r"\\?\").filter(|p| p.as_bytes().get(1) == Some(&b':')) {
+            return Ok(plain.into());
+        }
+    }
+    Ok(path)
+}
+
+/// With slashes on every system, as agents write and read it.
+pub fn slashes(path: &Path) -> String {
+    let text = path.display().to_string();
+    if cfg!(windows) { text.replace('\\', "/") } else { text }
 }
 
 pub fn exists(game: &Path) -> bool {
@@ -24,8 +43,10 @@ pub fn build(game: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let (script, below) = library()?;
     let number = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
-    let file = out.join(format!("game-{number}.so"));
+    let file = out.join(format!("game-{number}.{DLL_EXTENSION}"));
     let mut command = Command::new("rustc");
+    // The engine's folder names the compiler that built `aero_script`. Another one can't read that.
+    command.current_dir(engine());
     command.args(["--edition=2021", "--crate-type=cdylib", "--crate-name=game", "--error-format=json"]);
     command.args(["-Copt-level=2", "-Ctarget-cpu=x86-64-v3", "-Cpanic=abort", "-Ccodegen-units=16", "-Cdebuginfo=0", "-Cstrip=debuginfo"]);
     command.args(["--cfg", "feature=\"module\"", "--check-cfg", "cfg(feature, values(any()))"]);
@@ -39,12 +60,12 @@ pub fn build(game: &Path) -> Result<PathBuf, String> {
     }
     // Older builds may still be mapped, but their names aren't needed. The last few stay for crashes.
     let mut old: Vec<PathBuf> = std::fs::read_dir(&out).into_iter().flatten().flatten().map(|e| e.path()).collect();
-    old.retain(|p| p.extension().is_some_and(|e| e == "so"));
+    old.retain(|p| p.extension().is_some_and(|e| e == DLL_EXTENSION));
     old.sort();
     for path in old.iter().rev().skip(4) {
         let _ = std::fs::remove_file(path);
     }
-    std::fs::canonicalize(&file).map_err(|e| e.to_string())
+    whole(&file).map_err(|e| e.to_string())
 }
 
 /// `aero_script` as a library for rustc. Cargo finds out within a moment that it is up to date.
@@ -56,11 +77,11 @@ fn library() -> Result<(PathBuf, PathBuf), String> {
         return Err(format!("the engine's own script crate fails:\n{}", String::from_utf8_lossy(&done.stderr)));
     }
     for line in String::from_utf8_lossy(&done.stdout).lines().rev() {
-        // Only one line names this file, and quotes can't occur in it.
+        // Only one line names this file, and quotes can't occur in it. Backslashes are written twice.
         if let Some(at) = line.find("libaero_script").filter(|_| line.contains(".rlib")) {
             let start = line[..at].rfind('"').map_or(0, |i| i + 1);
             let end = at + line[at..].find('"').ok_or("cargo's answer is cut off")?;
-            let path = PathBuf::from(&line[start..end]);
+            let path = PathBuf::from(line[start..end].replace("\\\\", "\\"));
             let below = path.parent().ok_or("no folder")?.join("deps");
             return Ok((path, below));
         }
@@ -89,7 +110,7 @@ fn mistakes(said: &str, game: &Path) -> String {
         if let Some(s) = spans.iter().find(|s| s.get("is_primary").and_then(JsonValue::as_bool) == Some(true)) {
             let number = |key: &str| s.get(key).and_then(JsonValue::as_f64).unwrap_or(0.0) as u32;
             let file = text(s, "file_name");
-            let file = Path::new(&file).strip_prefix(game).map_or(file.clone(), |p| p.display().to_string());
+            let file = Path::new(&file).strip_prefix(game).map_or(file.clone(), slashes);
             let label = text(s, "label");
             // The same mistake in another place needs only the place.
             if let Some((_, i)) = known.iter().find(|k| k.0 == message) {

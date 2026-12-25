@@ -19,7 +19,7 @@ pub use desk::{Call, Desk, Reply, Role};
 pub use find::where_is;
 pub use words::ticks;
 pub use play::{Ears, Ended, Pilot, Seen};
-pub use server::{ask, Server};
+pub use server::{ask, connect, Server, Stream};
 
 use aero_world::World;
 

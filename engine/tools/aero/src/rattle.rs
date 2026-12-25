@@ -4,7 +4,6 @@ use crate::sdk::{Sdk, LIBRARY};
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -313,7 +312,12 @@ fn run_one(exe: &Path, id: &str, folder: &Path) -> Result<(Option<i32>, i32), St
     let end = Instant::now() + Duration::from_secs(60);
     loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-            return Ok((status.code(), status.signal().unwrap_or(0)));
+            // Rattle makes programs only for Linux. Elsewhere this never runs.
+            #[cfg(unix)]
+            let signal = std::os::unix::process::ExitStatusExt::signal(&status).unwrap_or(0);
+            #[cfg(not(unix))]
+            let signal = 0;
+            return Ok((status.code(), signal));
         }
         if Instant::now() > end {
             let _ = child.kill();

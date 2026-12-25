@@ -1,77 +1,107 @@
-//! Linux shared anonymous mapping inherited across fork. The game publishes one slot
-//! at a time. The supervisor reads only after waitpid has reaped the game.
-use std::ffi::c_void;
+//! Memory that a game shares with its supervisor. The game publishes one slot at a time, and the supervisor reads
+//! only after the game has ended. Linux hands an anonymous mapping down through fork. Windows hands down the
+//! handle of one.
 use std::io::{Error, Result};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[cfg(unix)]
-unsafe extern "C" {
-    fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut c_void;
-    fn munmap(addr: *mut c_void, len: usize) -> i32;
-}
-
-#[cfg(windows)]
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn VirtualAlloc(addr: *mut c_void, size: usize, alloc_type: u32, protect: u32) -> *mut c_void;
-    fn VirtualFree(addr: *mut c_void, size: usize, free_type: u32) -> i32;
-}
+#[cfg_attr(unix, path = "memory_unix.rs")]
+#[cfg_attr(windows, path = "memory_windows.rs")]
+mod memory;
 
 const MAX: usize = 256 * 1024 * 1024;
 const HEADER: usize = 4096;
 const TOTAL: usize = HEADER + 2 * MAX;
-#[cfg(unix)]
-const READ_WRITE: i32 = 3;
-#[cfg(unix)]
-const SHARED_ANONYMOUS: i32 = 1 | 0x20;
-#[cfg(windows)]
-const MEM_COMMIT_RESERVE: u32 = 0x3000;
-#[cfg(windows)]
-const PAGE_READWRITE: u32 = 0x04;
-#[cfg(windows)]
-const MEM_RELEASE: u32 = 0x8000;
 
-pub(crate) struct Checkpoint(NonNull<u8>);
+pub(crate) struct Checkpoint {
+    memory: memory::Shared,
+    /// How much of each slot was made usable.
+    ready: [usize; 2],
+}
 
 // Ownership can move between threads. Writes require exclusive access, with the
 // Folder mutex guarding clones in the same process. No references escape a call.
 unsafe impl Send for Checkpoint {}
 
+/// The slot that is being filled. It becomes real memory only as far as it is used.
+struct Slot<'a> {
+    at: NonNull<u8>,
+    ready: &'a mut usize,
+}
+
+impl Slot<'_> {
+    /// The first `end` bytes. Fresh ones are zero.
+    fn upto(&mut self, end: usize) -> Result<&mut [u8]> {
+        if end > MAX {
+            return Err(Error::other("checkpoint exceeds slot capacity"));
+        }
+        if end > *self.ready {
+            let more = end.next_multiple_of(1 << 20).min(MAX);
+            unsafe { memory::make_usable(self.at.as_ptr(), more)? };
+            *self.ready = more;
+        }
+        // Usable pages are initialized, the slot is disjoint from the header and the published slot, and the
+        // exclusive borrow prevents simultaneous writers.
+        Ok(unsafe { std::slice::from_raw_parts_mut(self.at.as_ptr(), end) })
+    }
+}
+
 impl Checkpoint {
     pub fn new() -> Result<Self> {
-        // Only touched pages consume physical memory. Anonymous mappings start zeroed.
-        #[cfg(unix)]
-        let raw = unsafe { mmap(std::ptr::null_mut(), TOTAL, READ_WRITE, SHARED_ANONYMOUS, -1, 0) };
-        #[cfg(windows)]
-        let raw = unsafe { VirtualAlloc(std::ptr::null_mut(), TOTAL, MEM_COMMIT_RESERVE, PAGE_READWRITE) };
-        if raw.is_null() || raw as isize == -1 {
-            return Err(Error::other("no address space for checkpoints"));
-        }
-        let ptr = NonNull::new(raw.cast()).ok_or_else(|| Error::other("null rescue mapping"))?;
-        Ok(Self(ptr))
+        Self::over(memory::Shared::new(TOTAL)?)
+    }
+
+    /// The supervisor's memory, in the game that it started.
+    #[cfg(windows)]
+    pub fn inherited(handle: usize) -> Result<Self> {
+        Self::over(memory::Shared::open(handle, TOTAL)?)
+    }
+
+    /// What a game that this program starts needs to share the memory.
+    #[cfg(windows)]
+    pub fn handle(&self) -> usize {
+        self.memory.handle()
+    }
+
+    fn over(memory: memory::Shared) -> Result<Self> {
+        unsafe { memory::make_usable(memory.at().as_ptr(), HEADER)? };
+        Ok(Self { memory, ready: [0; 2] })
     }
 
     fn tag(&self) -> &AtomicUsize {
-        // mmap returns a page-aligned address. Only atomic accesses touch the first word.
-        unsafe { &*self.0.as_ptr().cast::<AtomicUsize>() }
+        // The address starts a page. Only atomic accesses touch the first word.
+        unsafe { &*self.memory.at().as_ptr().cast::<AtomicUsize>() }
     }
 
-    fn slot(&self, index: usize) -> *mut u8 {
+    /// Counts how often scripts began and ended: odd while they run. Lies behind the first word.
+    fn turns(&self) -> &AtomicUsize {
+        unsafe { &*self.memory.at().as_ptr().cast::<AtomicUsize>().add(1) }
+    }
+
+    /// The game says that its scripts begin or end.
+    pub fn scripts_run(&self, run: bool) {
+        let old = self.turns().load(Ordering::Relaxed);
+        self.turns().store((old | 1) + !run as usize, Ordering::Release);
+    }
+
+    /// For the supervisor: the same number twice means that the same scripts still run.
+    pub fn running_scripts(&self) -> Option<usize> {
+        Some(self.turns().load(Ordering::Acquire)).filter(|n| n % 2 == 1)
+    }
+
+    fn slot(&self, index: usize) -> NonNull<u8> {
         debug_assert!(index < 2);
         // Both slots and the header fit in TOTAL.
-        unsafe { self.0.as_ptr().add(HEADER + index * MAX) }
+        unsafe { self.memory.at().add(HEADER + index * MAX) }
     }
 
     /// Length and slot number are committed together. A crash before the release store
     /// leaves the previous slot active even if the inactive slot has been partially written.
-    fn write(&mut self, fill: impl FnOnce(&mut [u8]) -> Result<usize>) -> Result<()> {
+    fn write(&mut self, fill: impl FnOnce(&mut Slot) -> Result<usize>) -> Result<()> {
         let next = (self.tag().load(Ordering::Acquire) & 1) ^ 1;
-        // Anonymous pages are initialized, the slot is disjoint from the header and
-        // published slot, and the exclusive borrow prevents simultaneous writers.
-        let slot = unsafe { std::slice::from_raw_parts_mut(self.slot(next), MAX) };
-        let len = fill(slot)?;
-        if len == 0 || len > MAX {
+        let at = self.slot(next);
+        let len = fill(&mut Slot { at, ready: &mut self.ready[next] })?;
+        if len == 0 || len > self.ready[next] {
             return Err(Error::other("invalid checkpoint size"));
         }
         self.tag().store((len << 1) | next, Ordering::Release);
@@ -90,10 +120,12 @@ impl Checkpoint {
             put_words(scratch, &[crate::save::MAGIC, 1]);
             put(scratch, 0);
             let mut used = 0;
+            let mut failed = None;
             let mut emit = |bytes: &[u8]| {
                 let end = used + bytes.len();
-                if end <= slot.len() {
-                    slot[used..end].copy_from_slice(bytes);
+                match slot.upto(end) {
+                    Ok(slot) => slot[used..end].copy_from_slice(bytes),
+                    Err(why) => failed = Some(why),
                 }
                 used = end;
             };
@@ -113,10 +145,11 @@ impl Checkpoint {
             let world_length = used - 12;
             scratch.clear();
             crate::save::append_systems(scratch, systems);
-            let end = used + scratch.len();
-            if end > slot.len() {
-                return Err(Error::other("checkpoint exceeds slot capacity"));
+            if let Some(why) = failed {
+                return Err(why);
             }
+            let end = used + scratch.len();
+            let slot = slot.upto(end)?;
             slot[8..12].copy_from_slice(&(world_length as u32).to_le_bytes());
             slot[used..end].copy_from_slice(scratch);
             Ok(end)
@@ -130,17 +163,7 @@ impl Checkpoint {
             return Err(Error::other("no valid checkpoint"));
         }
         // The published prefix is initialized and the child has exited before recovery.
-        Ok(unsafe { std::slice::from_raw_parts(self.slot(tag & 1), len) }.to_vec())
-    }
-}
-
-impl Drop for Checkpoint {
-    fn drop(&mut self) {
-        // This process's final owner releases exactly the mapping allocated in new.
-        #[cfg(unix)]
-        unsafe { munmap(self.0.as_ptr().cast(), TOTAL) };
-        #[cfg(windows)]
-        unsafe { VirtualFree(self.0.as_ptr().cast(), 0, MEM_RELEASE) };
+        Ok(unsafe { std::slice::from_raw_parts(self.slot(tag & 1).as_ptr(), len) }.to_vec())
     }
 }
 
@@ -149,24 +172,24 @@ fn partial_write_keeps_last_published_slot() {
     let mut data = Checkpoint::new().unwrap();
     assert!(data.latest().is_err());
     data.write(|slot| {
-        slot[..5].copy_from_slice(b"first");
+        slot.upto(5)?.copy_from_slice(b"first");
         Ok(5)
     })
     .unwrap();
     data.write(|slot| {
-        slot[..6].copy_from_slice(b"second");
+        slot.upto(6)?.copy_from_slice(b"second");
         Ok(6)
     })
     .unwrap();
     assert!(data
         .write(|slot| {
-            slot[..32].fill(0xff);
+            slot.upto(32)?.fill(0xff);
             Err(Error::other("interrupted"))
         })
         .is_err());
     assert_eq!(data.latest().unwrap(), b"second");
     data.write(|slot| {
-        slot[..2].copy_from_slice(b"ok");
+        slot.upto(2)?.copy_from_slice(b"ok");
         Ok(2)
     })
     .unwrap();
@@ -205,4 +228,52 @@ fn streamed_game_matches_normal_save_across_slot_reuse() {
         data.publish(&world, &systems, &mut scratch).unwrap();
         assert_eq!(data.latest().unwrap(), expected);
     }
+}
+
+#[test]
+fn each_run_of_scripts_has_its_own_number() {
+    let data = Checkpoint::new().unwrap();
+    assert_eq!(data.running_scripts(), None);
+    data.scripts_run(true);
+    let first = data.running_scripts();
+    assert!(first.is_some());
+    assert_eq!(data.running_scripts(), first);
+    data.scripts_run(false);
+    assert_eq!(data.running_scripts(), None);
+    data.scripts_run(true);
+    assert!(data.running_scripts() > first);
+    // The next game begins in the middle of what the last one didn't end.
+    data.scripts_run(true);
+    data.scripts_run(false);
+    assert_eq!(data.running_scripts(), None);
+}
+
+#[test]
+fn a_slot_grows_and_stops_at_its_end() {
+    let mut data = Checkpoint::new().unwrap();
+    let long = (3 << 20) + 7;
+    data.write(|slot| {
+        slot.upto(1)?[0] = 9;
+        slot.upto(long)?[long - 1] = 5;
+        assert!(slot.upto(MAX + 1).is_err());
+        Ok(long)
+    })
+    .unwrap();
+    let read = data.latest().unwrap();
+    assert_eq!((read.len(), read[0], read[1], read[long - 1]), (long, 9, 0, 5));
+    // More than was ever made usable can't be published.
+    assert!(data.write(|slot| slot.upto(1).map(|_| MAX)).is_err());
+}
+
+/// Windows tells the game a handle. Here both ends are in one program.
+#[cfg(windows)]
+#[test]
+fn the_other_end_reads_what_was_published() {
+    let supervisor = Checkpoint::new().unwrap();
+    let mut game = Checkpoint::inherited(supervisor.handle()).unwrap();
+    game.write(|slot| slot.upto(4).map(|s| s.copy_from_slice(b"tick")).map(|_| 4)).unwrap();
+    assert_eq!(supervisor.latest().unwrap(), b"tick");
+    // The game gives back only its own view.
+    std::mem::forget(game);
+    assert!(Checkpoint::inherited(0x7fff_fff0).is_err());
 }

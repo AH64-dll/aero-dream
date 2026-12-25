@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 /// Runs until the window closes or somebody says `quit`. Gives the program's exit code.
 /// `prepare` adds what a certain game needs: systems, linked scripts, shapes.
 pub fn run(setup: &Setup, prepare: &dyn Fn(&mut Game) -> Result<()>) -> i32 {
+    aero_host::begin();
     let folder = match Folder::new(&setup.folder.join(".aero"), setup.guard) {
         Ok(folder) => folder,
         Err(why) => {
@@ -59,12 +60,14 @@ impl Running {
         game.start = setup.folder.join("start.aero");
         prepare(&mut game)?;
         let modules = after.as_ref().map_or(&setup.modules, |a| &a.modules);
-        for (name, path) in modules {
-            let said = game.open_module(name, path)?;
+        for said in game.begin_modules(modules)? {
             game.log.push(said);
         }
         match after {
-            Some(After { why, save, .. }) => {
+            Some(After { why, save, stands_still, .. }) => {
+                if stands_still {
+                    game.pace = Pace::Step;
+                }
                 game.log.push(format!("WARNING {why}"));
                 if let Some(save) = save {
                     game.load(&save)?;

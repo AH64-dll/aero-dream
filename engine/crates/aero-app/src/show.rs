@@ -190,7 +190,10 @@ impl Show {
         self.shots = self.shots % 64 + 1;
         let path = folder.join(format!("shot-{}.png", self.shots));
         std::fs::write(&path, png).map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok(format!("{} {}x{height}", path.display(), shot.width))
+        // With slashes on every system, so that agents and shells take it as it is.
+        let path = path.display().to_string();
+        let path = if cfg!(windows) { path.replace('\\', "/") } else { path };
+        Ok(format!("{path} {}x{height}", shot.width))
     }
 
     /// A line for the log if shaders have changed.
@@ -214,7 +217,11 @@ impl Show {
 }
 
 fn cache_file(gpu: &str) -> Option<std::path::PathBuf> {
-    let own = std::env::var("XDG_CACHE_HOME").or_else(|_| std::env::var("HOME").map(|h| format!("{h}/.cache"))).ok()?;
+    let own = if cfg!(windows) {
+        std::env::var("LOCALAPPDATA").ok()?
+    } else {
+        std::env::var("XDG_CACHE_HOME").or_else(|_| std::env::var("HOME").map(|h| format!("{h}/.cache"))).ok()?
+    };
     let name: String = gpu.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     Some(std::path::Path::new(&own).join("aero").join(format!("{name}.pipelines")))
 }

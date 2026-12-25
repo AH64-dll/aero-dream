@@ -1,6 +1,6 @@
 //! The child publishes recovery snapshots in shared memory and keeps a slower disk fallback.
 //! If it crashes, the parent starts another one from the last save, with the scripts that ran before the last swap
-//! if that was recent.
+//! if that was recent. If it goes on crashing, time stands still in the next one, so that somebody can repair it.
 use crate::checkpoint::Checkpoint;
 use crate::game::System;
 use std::sync::{Arc, Mutex};
@@ -25,6 +25,14 @@ pub struct Folder {
 const EVERY: Duration = Duration::from_secs(5);
 /// A crash this soon after a swap is blamed on the new code.
 const SUSPICIOUS: Duration = Duration::from_secs(60);
+/// Crashes within `LATELY` after which time stands still, and after which the game stays closed.
+const STANDS: usize = 3;
+const CLOSES: usize = 10;
+const LATELY: Duration = Duration::from_secs(30);
+/// Scripts that take longer for one tick will never end. It is what a game with a debugger needs `--no-guard` for.
+const HANGS: Duration = Duration::from_secs(10);
+/// What an alarm would send.
+const HUNG: i32 = 14;
 const LAST: &str = "last.save";
 const MODULES: &str = "modules";
 const BEFORE: &str = "modules.before";
@@ -33,7 +41,7 @@ impl Folder {
     pub fn new(path: &Path, is_on: bool) -> Result<Folder> {
         std::fs::create_dir_all(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let memory = if is_on {
-            Some(Arc::new(Mutex::new(Checkpoint::new().map_err(|e| format!("supervisor memory: {e}"))?)))
+            Some(Arc::new(Mutex::new(shared().map_err(|e| format!("supervisor memory: {e}"))?)))
         } else {
             None
         };
@@ -81,6 +89,12 @@ impl Folder {
         }
     }
 
+    pub(crate) fn scripts_run(&self, run: bool) {
+        if let Some(memory) = &self.memory {
+            memory.lock().unwrap().scripts_run(run);
+        }
+    }
+
     pub(crate) fn invalidate(&mut self) {
         self.saved = None;
     }
@@ -100,6 +114,14 @@ impl Folder {
             // If the disk is full, the game goes on without a new save.
             let _ = folder.write(LAST, &save::join(&world.save(), &bytes));
         });
+    }
+
+    /// The code that a game begins with, also after a crash. There is none from before it to go back to.
+    pub(crate) fn began(&self, paths: &[(String, String)]) {
+        self.swapped(paths);
+        if self.is_on {
+            let _ = std::fs::remove_file(self.path.join(BEFORE));
+        }
     }
 
     pub(crate) fn swapped(&self, paths: &[(String, String)]) {
@@ -130,46 +152,133 @@ pub struct After {
     pub why: String,
     pub save: Option<Vec<u8>>,
     pub modules: Vec<(String, String)>,
+    /// It crashed again and again, so time shouldn't go on by itself.
+    pub stands_still: bool,
+}
+
+/// Why the last game ended, which the next one needs to know.
+struct Crash {
+    signal: i32,
+    /// It came soon after a swap, so the code from before that swap runs again.
+    blames_code: bool,
+    stands_still: bool,
+}
+
+impl Crash {
+    fn recover(&self, folder: &Folder) -> After {
+        let what = match self.signal {
+            HUNG => format!("the game crashed: its code took more than {} s for one tick. It", HANGS.as_secs()),
+            n => format!("the game crashed (signal {n}) and"),
+        };
+        let mut why = format!("{what} goes on from its last save");
+        if self.blames_code {
+            why += ", with the code from before the last swap";
+        }
+        if self.stands_still {
+            why += &format!(". It crashed {STANDS} times in a short time, so time stands still. ");
+            why += "Repair the code or the world, then: pace real";
+        }
+        eprintln!("{why}");
+        let modules = folder.modules(if self.blames_code { BEFORE } else { MODULES });
+        let save = folder.memory.as_ref().and_then(|m| m.lock().ok()?.latest().ok()).or_else(|| folder.read(LAST).ok());
+        After { why, save, modules, stands_still: self.stands_still }
+    }
+}
+
+/// A supervised game on Windows opens the memory of its supervisor.
+fn shared() -> std::io::Result<Checkpoint> {
+    #[cfg(windows)]
+    if let Some((handle, _)) = told() {
+        return Checkpoint::inherited(handle);
+    }
+    Checkpoint::new()
+}
+
+/// `HANDLE`, or `HANDLE SIGNAL BLAMES_CODE STANDS_STILL` after a crash.
+#[cfg(windows)]
+fn told() -> Option<(usize, Option<Crash>)> {
+    let mut words = aero_host::supervised()?.split(' ');
+    let handle = words.next()?.parse().ok()?;
+    let crash = words.next().and_then(|n| n.parse().ok());
+    let (blames_code, stands_still) = (words.next() == Some("true"), words.next() == Some("true"));
+    Some((handle, crash.map(|signal| Crash { signal, blames_code, stands_still })))
+}
+
+/// Linux forks this program. The copy plays and never returns from here.
+#[cfg(unix)]
+fn start(folder: &Folder, crash: Option<Crash>, play: &impl Fn(Option<After>) -> i32) -> Result<Child> {
+    let after = crash.map(|c| c.recover(folder));
+    Child::start(0, || play(after))
+}
+
+/// Windows starts this program again, which comes to `guard` too and plays there.
+#[cfg(windows)]
+fn start(folder: &Folder, crash: Option<Crash>, _: &impl Fn(Option<After>) -> i32) -> Result<Child> {
+    let memory = folder.memory.as_ref().ok_or("a folder that keeps nothing can't be guarded")?;
+    let handle = memory.lock().map_err(|e| e.to_string())?.handle();
+    Child::game(&match crash {
+        Some(c) => format!("{handle} {} {} {}", c.signal, c.blames_code, c.stands_still),
+        None => handle.to_string(),
+    })
+}
+
+/// Waits for the game's end, and ends it if its scripts don't come back.
+fn watch(child: &mut Child, folder: &Folder) -> Ended {
+    const NAP: Duration = Duration::from_millis(10);
+    let (mut same, mut stuck, mut last) = (None, Duration::ZERO, Instant::now());
+    loop {
+        match child.ended() {
+            Ended::Not => std::thread::sleep(NAP),
+            end => return end,
+        }
+        // The whole computer may have slept, and that isn't the game's fault.
+        let passed = last.elapsed().min(NAP * 10);
+        last = Instant::now();
+        let now = folder.memory.as_ref().and_then(|m| m.lock().ok()?.running_scripts());
+        stuck = if now.is_some() && now == same { stuck + passed } else { Duration::ZERO };
+        same = now;
+        if stuck > HANGS {
+            // The next one replaces it, and that ends it.
+            return Ended::Signal(HUNG);
+        }
+    }
 }
 
 /// Runs the game in a child, again and again as long as it crashes. `play` gets `None` the first time.
-/// Call it before anything starts a thread or opens the GPU.
+/// Call it before anything starts a thread or opens the GPU. On Windows everything in `main` before this call
+/// happens in the child once more.
 pub fn guard(folder: &Folder, play: impl Fn(Option<After>) -> i32) -> i32 {
+    #[cfg(windows)]
+    if let Some((_, crash)) = told() {
+        return play(crash.map(|c| c.recover(folder)));
+    }
     for name in [LAST, MODULES, BEFORE] {
         let _ = std::fs::remove_file(folder.path.join(name));
     }
-    let mut after = None;
+    let mut crash = None;
     let mut crashes: Vec<Instant> = Vec::new();
     loop {
-        let start = after.take();
-        let mut child = match Child::start(0, || play(start)) {
+        let mut child = match start(folder, crash.take(), &play) {
             Ok(child) => child,
             Err(why) => {
                 eprintln!("{why}");
                 return 1;
             }
         };
-        let signal = match child.wait() {
+        let signal = match watch(&mut child, folder) {
             Ended::Code(code) => return code,
             // Somebody wanted it to end.
             Ended::Signal(n @ (1 | 2 | 9 | 15)) => return 128 + n,
             Ended::Signal(n) => n,
             Ended::Not => continue,
         };
-        crashes.retain(|c| c.elapsed() < Duration::from_secs(30));
+        crashes.retain(|c| c.elapsed() < LATELY);
         crashes.push(Instant::now());
-        if crashes.len() > 4 {
-            eprintln!("the game crashed {} times in 30 s, so it stays closed", crashes.len());
+        if crashes.len() >= CLOSES {
+            eprintln!("the game crashed {CLOSES} times in {} s, so it stays closed", LATELY.as_secs());
             return 128 + signal;
         }
         let blames_code = folder.was_swapped_lately() && folder.read(BEFORE).is_ok();
-        let mut why = format!("the game crashed (signal {signal}) and goes on from its last save");
-        if blames_code {
-            why += ", with the code from before the last swap";
-        }
-        eprintln!("{why}");
-        let modules = folder.modules(if blames_code { BEFORE } else { MODULES });
-        let save = folder.memory.as_ref().and_then(|m| m.lock().ok()?.latest().ok()).or_else(|| folder.read(LAST).ok());
-        after = Some(After { why, save, modules });
+        crash = Some(Crash { signal, blames_code, stands_still: crashes.len() >= STANDS });
     }
 }

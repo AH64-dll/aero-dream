@@ -1,6 +1,6 @@
-//! Low-latency stereo speaker output loaded at run time (`libasound.so.2`, PipeWire via `default`).
+//! Low-latency stereo speaker output: ALSA on Linux (loaded at run time, PipeWire via `default`), WASAPI on Windows.
 //!
-//! Zero compile-time linking (`#[link]`), zero external crates, zero allocation/locking/logging on the
+//! Zero external crates, zero allocation/locking/logging on the
 //! audio thread. Falls back cleanly to a silent real-time clock when no device exists and retries
 //! once per second if a device disappears.
 //!
@@ -12,12 +12,19 @@
 //! ```
 #[cfg(all(unix, not(feature = "rattle")))]
 mod alsa;
+#[cfg(all(unix, not(feature = "rattle")))]
+use alsa::AlsaPcm as Device;
+#[cfg(windows)]
+mod wasapi;
+#[cfg(windows)]
+use wasapi::{raise_thread_priority, WasapiPcm as Device};
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+const HARDWARE: &str = if cfg!(windows) { "wasapi" } else { "alsa" };
 const BLOCK_FRAMES: usize = 128; // 2.67 ms at 48 kHz
 const TARGET_LATENCY_US: u32 = 12_000; // 12 ms target (< 20 ms budget)
 const RETRY_INTERVAL: Duration = Duration::from_secs(1);
@@ -42,7 +49,7 @@ pub struct Speaker {
 }
 
 impl Speaker {
-    /// Opens the system default output device (`default`, routing to PipeWire via ALSA) at `rate` Hz.
+    /// Opens the system default output device at `rate` Hz.
     /// Falls back to a silent paced thread when no sound device is available.
     pub fn open(rate: u32, fill: impl FnMut(&mut [f32]) + Send + 'static) -> Self {
         Self::open_named("default", rate, fill)
@@ -106,7 +113,7 @@ impl Speaker {
     }
 
     pub fn backend_name(&self) -> &'static str {
-        if self.shared.hw_active.load(Ordering::Acquire) { "alsa" } else { "silent" }
+        if self.shared.hw_active.load(Ordering::Acquire) { HARDWARE } else { "silent" }
     }
 
     pub fn rate(&self) -> u32 {
@@ -159,7 +166,7 @@ fn raise_thread_priority() {
     }
 }
 
-#[cfg(any(not(unix), feature = "rattle"))]
+#[cfg(all(unix, feature = "rattle"))]
 fn raise_thread_priority() {}
 
 fn run_loop(
@@ -173,11 +180,11 @@ fn run_loop(
     let mut buf = vec![0.0f32; BLOCK_FRAMES * 2];
     let block_dur = Duration::from_nanos((BLOCK_FRAMES as u64 * 1_000_000_000) / rate.max(1) as u64);
 
-    #[cfg(all(unix, not(feature = "rattle")))]
-    let mut pcm = if allow_hw { alsa::AlsaPcm::open(&device, rate, TARGET_LATENCY_US) } else { None };
-    #[cfg(any(not(unix), feature = "rattle"))]
+    #[cfg(any(windows, not(feature = "rattle")))]
+    let mut pcm = if allow_hw { Device::open(&device, rate, TARGET_LATENCY_US) } else { None };
+    #[cfg(all(unix, feature = "rattle"))]
     let _ = (&device, allow_hw);
-    #[cfg(all(unix, not(feature = "rattle")))]
+    #[cfg(any(windows, not(feature = "rattle")))]
     shared.hw_active.store(pcm.is_some(), Ordering::Release);
 
     let mut next_retry = Instant::now() + RETRY_INTERVAL;
@@ -195,7 +202,7 @@ fn run_loop(
         }
         shared.peak_bits.store(max_peak.to_bits(), Ordering::Relaxed);
 
-        #[cfg(all(unix, not(feature = "rattle")))]
+        #[cfg(any(windows, not(feature = "rattle")))]
         {
             if let Some(dev) = pcm.as_mut() {
                 let mut written = 0usize;
@@ -231,12 +238,12 @@ fn run_loop(
                     continue;
                 }
             } else if allow_hw && Instant::now() >= next_retry {
-                pcm = alsa::AlsaPcm::open(&device, rate, TARGET_LATENCY_US);
+                pcm = Device::open(&device, rate, TARGET_LATENCY_US);
                 shared.hw_active.store(pcm.is_some(), Ordering::Release);
                 next_retry = Instant::now() + RETRY_INTERVAL;
             }
         }
-        #[cfg(any(not(unix), feature = "rattle"))]
+        #[cfg(all(unix, feature = "rattle"))]
         let _ = &mut next_retry;
 
         // Silent paced fallback keeps simulation clock progressing steadily with zero blocking.
@@ -299,7 +306,11 @@ mod tests {
                 phase = (phase + step) % std::f32::consts::TAU;
             }
         });
-        thread::sleep(Duration::from_millis(200));
+        // A busy computer takes longer to open the device.
+        let started = std::time::Instant::now();
+        while spk.frames_written() < 9600 && started.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(10));
+        }
         let frames = spk.frames_written();
         let peak = spk.peak_written();
         let lat_ms = spk.latency() * 1000.0;
