@@ -11,7 +11,7 @@ use aero_world::World;
 /// Everything that makes pictures.
 pub struct Show {
     // Dropped in this order: the window goes last.
-    renderer: Renderer,
+    pub(crate) renderer: Renderer,
     pub scene: Scene,
     targets: Targets,
     sights: Sights,
@@ -24,7 +24,7 @@ pub struct Show {
     /// Troubles that the log has.
     reported: Vec<String>,
     /// The state of the world that `scene` has.
-    known: u64,
+    pub(crate) known: u64,
 }
 
 /// Agents rarely need more to know what is where, and it is drawn in a millisecond.

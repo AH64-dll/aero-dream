@@ -11,6 +11,7 @@ mod help;
 mod play;
 mod read;
 mod server;
+pub mod view;
 #[cfg(test)]
 mod tests;
 mod words;
@@ -19,7 +20,7 @@ pub use desk::{Call, Desk, Reply, Role};
 pub use find::where_is;
 pub use words::ticks;
 pub use play::{Ears, Ended, Pilot, Seen};
-pub use server::{ask, Server};
+pub use server::{ask, ask_within, Server};
 
 use aero_world::World;
 

@@ -3,7 +3,7 @@ use crate::rescue::Folder;
 use crate::Result;
 use aero_host::{Clock, Module, Scripts, Side, Trial, Verdict};
 use aero_jobs::Pool;
-use aero_live::{Ears, Pilot, Seen};
+use aero_live::{view::Feed, Ears, Pilot, Seen};
 use aero_math::Vec2;
 use aero_script::abi::{RayAsk, RayHit};
 use aero_script::{Component, Controls};
@@ -126,6 +126,8 @@ pub struct Game {
     pub seen: Vec<Seen>,
     pub log: Vec<String>,
     pub shots: Vec<Shot>,
+    /// Moving pictures for other programs. The app draws them, and drops those that nobody watches.
+    pub views: Vec<Feed>,
     pub(crate) playing: Option<Playing>,
     pub(crate) swapping: Option<Swapping>,
     /// Ticks that a `step` still has to run, and whom to tell.
@@ -166,6 +168,7 @@ impl Game {
             seen: Vec::new(),
             log: Vec::new(),
             shots: Vec::new(),
+            views: Vec::new(),
             playing: None,
             swapping: None,
             steps: None,

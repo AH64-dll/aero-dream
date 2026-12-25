@@ -148,6 +148,17 @@ impl Gpu {
         Ok(Commands::new(self))
     }
 
+    /// The number of the last frame that was sent, for `is_done`.
+    pub fn sent(&self) -> u64 {
+        self.frames.value
+    }
+
+    /// Whether the GPU has finished that frame. Never waits.
+    pub fn is_done(&self, frame: u64) -> bool {
+        let mut done = 0;
+        (self.dt.get_semaphore_counter_value)(self.device, self.frames.timeline, &mut done) == 0 && done >= frame
+    }
+
     pub(crate) fn finish(&mut self, screen: Option<&mut Swapchain>) -> Result<()> {
         self.frames.recording = false;
         let slot = &self.frames.slots[self.frames.current];

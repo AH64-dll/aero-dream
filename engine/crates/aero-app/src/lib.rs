@@ -6,6 +6,7 @@ mod physics;
 mod run;
 mod setup;
 mod show;
+mod view;
 mod pixels;
 mod sound;
 

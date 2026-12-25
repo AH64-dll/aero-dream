@@ -2,6 +2,7 @@ use crate::hands::Hands;
 use crate::ground::{Floor, Ground};
 use crate::physics::{Creatures, Physics, Physics2D};
 use crate::show::Show;
+use crate::view::Views;
 use crate::{Result, Setup};
 use aero_game::{guard, After, Folder, Game, Pace};
 use aero_jobs::Pool;
@@ -39,6 +40,7 @@ struct Running {
     /// Sounds stop when it goes.
     _speaker: Option<Speaker>,
     is_full: bool,
+    views: Views,
 }
 
 impl Running {
@@ -81,11 +83,12 @@ impl Running {
         let server = Server::open(&folder.join("live").to_string_lossy())?;
         let show = Show::open(setup, library)?;
         game.is_watched = show.window.is_some();
-        Ok(Running { game, show, server, hands: Hands::default(), folder, _speaker: speaker, is_full: false })
+        Ok(Running { game, show, server, hands: Hands::default(), folder, _speaker: speaker, is_full: false, views: Views::default() })
     }
 
     fn go(mut self) -> Result<()> {
         let result = self.frames();
+        self.views.close(&mut self.show.gpu);
         self.show.close();
         result
     }
@@ -121,11 +124,14 @@ impl Running {
                 ticks.push(world.tick);
             });
             show.update(&self.game.world, dt);
+            self.views.show(show, &mut self.game, if stepped { 1.0 } else { part }, seconds)?;
+            self.game.is_watched = self.show.window.is_some() || self.views.any();
             for (reply, text) in self.game.take_answers() {
                 self.server.desk.answer(reply, text);
             }
             self.shots();
             if let Some(line) = self.show.refresh() {
+                self.views.renew();
                 self.game.log.push(line);
             }
             // Without a window nobody looks, unless an agent plays.

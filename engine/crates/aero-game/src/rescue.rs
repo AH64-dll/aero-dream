@@ -40,6 +40,10 @@ impl Folder {
         Ok(Folder { path: path.into(), kept: Instant::now(), is_on, memory, scratch: Vec::new(), saved: None })
     }
 
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// Names come from agents, so they can't lead out of the folder.
     pub fn file(&self, name: &str) -> Result<PathBuf> {
         let is_good = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
