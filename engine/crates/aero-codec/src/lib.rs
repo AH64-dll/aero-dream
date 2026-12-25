@@ -55,7 +55,10 @@ pub use inflate::{deflate_decompress, deflate_decompress_prefix};
 pub use jpeg::decode_jpeg;
 pub use json::{parse_json, write_json, JsonValue};
 pub use lz::{lz_compress, lz_decompress, lz_decompress_unchecked};
-pub use mip::{generate_mip_chain, MipKind};
+pub use mip::{
+    alpha_coverage, generate_cutout_mip_chain, generate_mip_chain, generate_normal_and_orm_mips,
+    pack_orm, MipKind,
+};
 pub use ogg::{decode_ogg_vorbis, OggVorbisStream};
 pub use png::{decode_png, decode_png_raw, encode_png, encode_png_rgba8, PngColor, PngImage};
 pub use tga::decode_tga;

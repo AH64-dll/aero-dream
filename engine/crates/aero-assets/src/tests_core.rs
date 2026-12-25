@@ -421,10 +421,17 @@ fn report_format_matches_agent_style() {
     })
     .unwrap();
     let parts = model.extract_parts().unwrap();
+    let cooked = crate::amod_build::cook_full_model(
+        &model,
+        &parts,
+        &["skin.png".to_string(), "bump.png".to_string()],
+        &aero_jobs::Pool::new(1),
+    )
+    .unwrap();
     let a = LoadedAsset::Model(ModelAsset {
-        model: std::sync::Arc::new(model),
-        parts: std::sync::Arc::new(parts),
-        cooked_primary: Vec::new(),
+        cooked: std::sync::Arc::new(cooked),
+        model: None,
+        parts: None,
         missing_textures: vec!["skin.png".to_string(), "bump.png".to_string()],
         triangles: 48_200,
         bone_count: 41,
@@ -438,7 +445,7 @@ fn report_format_matches_agent_style() {
 fn report_formats_all_other_kinds() {
     let tex = LoadedAsset::Texture(TextureAsset {
         width: 64, height: 64, format: Some(aero_codec::BcFormat::Bc7), srgb: true,
-        mips: vec![vec![0u8; 4096]], cooked: Vec::new(),
+        cutout_alpha: false, mips: vec![vec![0u8; 4096]], cooked: Vec::new(), atex: Vec::new(),
     });
     assert!(format_report("wall.png", &tex).contains("BC7 sRGB"));
     let lvl = LoadedAsset::Level(LevelAsset {

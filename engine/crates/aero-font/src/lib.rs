@@ -6,6 +6,8 @@
 //! assert_eq!(classes.last().copied(), Some(aero_font::BreakOpportunity::Mandatory));
 //! ```
 pub mod bidi;
+pub mod builtin;
+mod builtin_data;
 mod cff;
 mod cff_vm;
 mod glyf;
@@ -28,8 +30,12 @@ mod var;
 mod tests;
 #[cfg(test)]
 mod tests_hard;
+#[cfg(test)]
+mod tests_hard_b;
 
 pub use bidi::{bidi_class, bidi_mirror, resolve_bidi, visual_runs, BidiResult, BidiRun};
+pub use builtin::builtin_font_bytes;
+pub use builtin_data::BUILTIN_FONT_LEN;
 pub use linebreak::{line_break_class, line_breaks, wrap_lines, BreakOpportunity};
 pub use msdf::{generate_msdf, msdf_median};
 pub use raster::rasterize_coverage;
