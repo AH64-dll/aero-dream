@@ -5,6 +5,23 @@ bin=${CARGO_TARGET_DIR:-target}/release
 dir=$(mktemp -d)
 echo "Animation captures and validation log in $dir"
 cp fixtures/lamp/* "$dir/"
+# Give the temporary model a second named clip sharing the same keys.
+# Paused cursors at different times isolate blending from playback.
+python3 - "$dir/signal-lamp.glb" <<'GLB'
+import json, struct, sys
+from pathlib import Path
+path = Path(sys.argv[1])
+data = path.read_bytes()
+end = 20 + struct.unpack_from('<I', data, 12)[0]
+model = json.loads(data[20:end])
+lower = dict(model['animations'][0], name='lower')
+lower['samplers'] = [dict(s, interpolation='STEP') for s in lower['samplers']]
+model['animations'].append(lower)
+chunk = json.dumps(model, separators=(',', ':')).encode()
+chunk += b' ' * (-len(chunk) % 4)
+body = struct.pack('<I', len(chunk)) + b'JSON' + chunk + data[end:]
+path.write_bytes(data[:8] + struct.pack('<I', len(body) + 12) + body)
+GLB
 "$bin/aero-run" "$dir" --hidden --no-guard --validate --gpu "${1:-fast}" >"$dir/log" 2>&1 &
 pid=$!
 cleanup() {
@@ -63,6 +80,46 @@ grep 'missing clip' "$dir/error"
 live 'set twin.animator.clip=pulse'
 shot
 cmp "$captures/shot-7.png" "$captures/shot-8.png"
+live 'set twin.animator.clip=lower'
+live 'step 6t'
+expect 'get twin.animator.previous' pulse
+expect 'get twin.animator.previous_time' 0.5
+expect 'get twin.animator.time' 0
+shot
+live 'save midway'
+live 'record fade'
+live 'step 3t'
+live 'record stop'
+shot
+live 'load midway'
+shot
+cmp "$captures/shot-9.png" "$captures/shot-11.png"
+expect 'replay fade' '3 ticks, the same end'
+shot
+cmp "$captures/shot-10.png" "$captures/shot-12.png"
+live 'step 3t'
+shot
+# Compare the endpoint with an unfaded reference at the same scene time.
+live 'set twin.animator.blend=0'
+live 'set twin.animator.clip=pulse'
+shot
+cmp "$captures/shot-14.png" "$captures/shot-13.png"
+live 'step 1t'
+expect 'get twin.animator.blend_elapsed' 0
+live 'set twin.animator.speed=-1'
+live 'set twin.animator.blend=1'
+live 'set twin.animator.time=0.75'
+shot
+live 'set twin.animator.clip=lower'
+shot
+cmp "$captures/shot-15.png" "$captures/shot-16.png"
+live 'step 30t'
+expect 'get twin.animator.previous' pulse
+expect 'get twin.animator.previous_time' 0.25
+expect 'get twin.animator.time' 0.5
+live 'step 30t'
+expect 'get twin.animator.blend_elapsed' 0
+expect 'get twin.animator.time' 0
 live 'quit'
 wait "$pid"
 pid=
@@ -81,4 +138,8 @@ a,b,c=map(tops,[5,6,7])
 print('Top pixels of each instance',a,b,c)
 assert a[0]+10 < b[0] and abs(a[1]-b[1]) <= 1
 assert c[1]+10 < b[1] and abs(c[0]-b[0]) <= 1
+half, late, end = map(tops, [9, 10, 13])
+print('Transition top pixels', half, late, end)
+assert abs(half[1] - (c[1] + b[1]) / 2) <= 2
+assert half[1] < late[1] < end[1] and end == b
 PY

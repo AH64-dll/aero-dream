@@ -27,3 +27,7 @@ cargo run --release --offline -p aero-anim --example bench
 - Check the live Animator separately with scripts/check-animation.sh fast and integrated
   after building the app and live client. Simulation owns clip time. Verify headless replay
   and two independent entities sharing one model before claiming renderer integration.
+- For transition regressions pause clip speed, switch between distinct cursors, then step
+  the simulation. Compare PNG bytes at identical scene times. Across different ticks
+  compare joint positions or silhouettes because time-dependent shading can change pixels.
+  Exercise a draw after the edit and before the next tick to catch single-frame flashes.

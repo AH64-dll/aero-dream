@@ -22,6 +22,7 @@ pub struct Item {
     pub shape: u32,
     pub material: u32,
     pub animation: Option<(String, f32)>,
+    pub outgoing: Option<(String, f32, f32)>,
 }
 
 #[derive(Default)]
@@ -133,10 +134,23 @@ impl Scene {
                 });
                 materials.len() as u32 - 1
             });
-            let animation = row_of::<aero_script::Animator>(world, *index)
-                .filter(|a| a.clip.0 != 0)
-                .map(|a| (world.texts.get(a.clip).to_string(),a.time));
-            self.items.push(Item { entity, shape, material, animation });
+            let player = row_of::<aero_script::Animator>(world, *index).filter(|a| a.clip.0 != 0);
+            let animation = player.map(|a| (world.texts.get(a.clip).to_string(), a.time));
+            let outgoing = player.and_then(|a| {
+                if a.active_shape != model.shape || a.blend <= 0.0 {
+                    return None;
+                }
+                // A live edit may be drawn before the simulation consumes the request.
+                if a.active != a.clip && a.active.0 != 0 {
+                    return Some((world.texts.get(a.active).to_string(), a.time, 0.0));
+                }
+                (a.previous.0 != 0).then(|| (
+                    world.texts.get(a.previous).to_string(),
+                    a.previous_time,
+                    a.blend_elapsed / a.blend,
+                ))
+            });
+            self.items.push(Item { entity, shape, material, animation, outgoing });
         }
         let with = |table: &str| world.table(table).is_ok_and(|t| !t.is_empty());
         self.sky = if with(Sky::NAME) { rows::<Sky>(world).1[0] } else { Sky::start() };

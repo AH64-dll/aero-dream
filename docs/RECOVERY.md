@@ -7,7 +7,7 @@ on the same disk share a failure risk.
 ## Verified in this checkout
 
 From engine/, run `. ../../env.sh` and `export CARGO_TARGET_DIR=$PWD/target/core`.
-The command `cargo test --offline --workspace --no-fail-fast` passed 273 tests including doctests,
+The command `cargo test --offline --workspace --no-fail-fast` passed 275 tests including doctests,
 with zero ignored. The release app and live client built. Both GPU preferences passed
 [scripts/check-lamp.sh](../engine/scripts/check-lamp.sh) with empty validation logs.
 See [the asset skill](../.claude/skills/vulkan-assets/SKILL.md) for reproduction.
@@ -33,7 +33,8 @@ and warm runs. The compute, mesh draw and resource churn checks passed on the RT
 The current animated path uses the original triangle topology with updated cluster bounds.
 The recovered aero-anim library passed its debug and release tests. See the
 [animation measurements](../engine/notes/animation.md) for timing, error and fixture corrections.
-The GLB player still needs clip transitions, compressed blending, IK and ragdoll integration.
+The GLB player passed timed crossfades and mid-transition replay on both GPU preferences.
+Compressed playback, IK and ragdoll integration remain open.
 Per-vertex motion vectors remain open.
 
 ## Gates still requiring evidence

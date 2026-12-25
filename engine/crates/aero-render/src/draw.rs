@@ -238,7 +238,8 @@ impl Renderer {
             let (mesh, clusters) = if let (Some(root),Some((clip,time))) = (&self.assets,&item.animation) {
                 let name = &scene.shapes[item.shape as usize];
                 let pose = self.models.get(root,name).and_then(|rig| {
-                    rig.borrow_mut().write(c,meshes[mesh as usize],clip,*time)
+                    let outgoing = item.outgoing.as_ref().map(|(name,t,w)| (name.as_str(),*t,*w));
+                    rig.borrow_mut().write(c,meshes[mesh as usize],clip,*time,outgoing)
                 });
                 let (data,count) = pose.map_err(|e| {
                     self.asset_error = Some(e.clone());

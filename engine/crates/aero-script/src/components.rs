@@ -120,6 +120,12 @@ component! {
         /// Seconds to blend.
         blend: f32 = 0.2, 0.0..=5.0;
         looping: u32 = 1, 0.0..=1.0;
+        /// Simulation-owned playback state, saved with the world for mid-fade replays.
+        active: Text = Text(0);
+        active_shape: Text = Text(0);
+        previous: Text = Text(0);
+        previous_time: f32 = 0.0;
+        blend_elapsed: f32 = 0.0;
         /// Seconds into the clip.
         time: f32 = 0.0;
         /// The engine says 1 when a clip that doesn't loop has ended.

@@ -16,3 +16,4 @@ aero-script = { path = "../aero-script" }
 aero-live = { path = "../aero-live" }
 aero-model = { path = "../aero-model" }
 aero-codec = { path = "../aero-codec" }
+aero-anim = { path = "../aero-anim" }

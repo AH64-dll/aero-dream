@@ -38,11 +38,65 @@ struct Pose {
     weights: Vec<Vec<f32>>,
 }
 
+// Allocated once on the first crossfade, shared by sequential draws of this model.
+struct Fade {
+    old: Pose,
+    from: aero_anim::Pose,
+    to: aero_anim::Pose,
+    mixed: aero_anim::Pose,
+}
+
+impl Fade {
+    fn new(n: usize) -> Self {
+        Self {
+            old: Pose::default(),
+            from: aero_anim::Pose::new(n, 0),
+            to: aero_anim::Pose::new(n, 0),
+            mixed: aero_anim::Pose::new(n, 0),
+        }
+    }
+
+    fn apply(&mut self, model: &Model, pose: &mut Pose, weight: f32) -> Result<()> {
+        for i in 0..model.nodes.len() {
+            self.from.set_joint(i, self.old.local[i]);
+            self.to.set_joint(i, pose.local[i]);
+        }
+        aero_anim::crossfade(&self.from, &self.to, weight, &mut self.mixed);
+        for (i, node) in model.nodes.iter().enumerate() {
+            pose.local[i] = self.mixed.joint(i);
+            let Some(mesh) = node.mesh.and_then(|j| model.meshes.get(j)) else {
+                continue;
+            };
+            let from = &self.old.weights[i];
+            let to = &mut pose.weights[i];
+            if from.is_empty() && to.is_empty() {
+                continue;
+            }
+            let n = from.len().max(to.len());
+            for len in [from.len(), to.len(), mesh.morph_weights.len()] {
+                if len != 0 && len != n {
+                    return Err("inconsistent morph counts in transition".into());
+                }
+            }
+            let default = |k| mesh.morph_weights.get(k).copied().unwrap_or(0.0);
+            let authored = !to.is_empty();
+            to.resize(n, 0.0);
+            for (k, value) in to.iter_mut().enumerate() {
+                let a = from.get(k).copied().unwrap_or_else(|| default(k));
+                let b = if authored { *value } else { default(k) };
+                *value = a + (b - a) * weight;
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct Rig {
     model: Model,
     order: Vec<(usize, Option<usize>)>,
     world: Vec<Mat4>,
     pose: Pose,
+    fade: Option<Fade>,
     palette: Vec<Mat4>,
     vertices: Vec<Vertex>,
     clusters: Vec<Cluster>,
@@ -119,6 +173,7 @@ impl Rig {
             order,
             world,
             pose: Pose::default(),
+            fade: None,
             palette: Vec::new(),
             vertices: Vec::new(),
             clusters: Vec::new(),
@@ -135,6 +190,14 @@ impl Rig {
     }
 
     fn evaluate(&mut self, clip: Option<(&str, f32)>) -> Result<()> {
+        self.evaluate_transition(clip, None)
+    }
+
+    fn evaluate_transition(
+        &mut self,
+        clip: Option<(&str, f32)>,
+        old: Option<(&str, f32, f32)>,
+    ) -> Result<()> {
         if let Some((name, time)) = clip {
             let anim = &self.model.animations[self.clip(name)?];
             anim.sample(
@@ -144,6 +207,18 @@ impl Rig {
                 &mut self.pose.weights,
             )
             .map_err(|e| e.message)?;
+            if let Some((previous, cursor, weight)) = old {
+                let anim = &self.model.animations[self.clip(previous)?];
+                let fade = self.fade.get_or_insert_with(|| Fade::new(self.model.nodes.len()));
+                anim.sample(
+                    &self.model.nodes,
+                    cursor,
+                    &mut fade.old.local,
+                    &mut fade.old.weights,
+                )
+                .map_err(|e| e.message)?;
+                fade.apply(&self.model, &mut self.pose, weight.clamp(0.0, 1.0))?;
+            }
         } else {
             self.pose.local.clear();
             self.pose
@@ -266,8 +341,9 @@ impl Rig {
         base: MeshData,
         clip: &str,
         time: f32,
+        outgoing: Option<(&str, f32, f32)>,
     ) -> Result<(MeshData, u32)> {
-        self.evaluate(Some((clip, time)))?;
+        self.evaluate_transition(Some((clip, time)), outgoing)?;
         for cluster in &mut self.clusters {
             let start = cluster.first_vertex as usize;
             let corners = &self.corners[start..start + cluster.vertices as usize];
@@ -324,72 +400,4 @@ fn skin_matrix(palette: &[Mat4], joints: [u16; 4], weights: Vec4) -> Result<Mat4
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    fn lamp() -> Model {
-        let root = Path::new("../../fixtures/lamp");
-        assert!(crate::assets::bytes(root, "%2e%2e/drop/start.aero").is_err());
-        let data = crate::assets::bytes(root, "signal-lamp.glb").unwrap();
-        aero_model::load_gltf(&data, &mut |_| unreachable!()).unwrap()
-    }
-
-    #[test]
-    fn lamp_geometry_and_transform() {
-        let mut model = lamp();
-        model.nodes[1].skin = None;
-        let mut original = Rig::new(model.clone()).unwrap();
-        let cut = original.cut().unwrap();
-        assert_eq!((cut.vertices.len(), cut.triangles.len()), (24, 36));
-        assert!(!cut.clusters.is_empty());
-        model.nodes[0].transform.position.x = 3.0;
-        model.nodes[1].transform.scale.x = -1.0;
-        let moved = Rig::new(model.clone()).unwrap().cut().unwrap();
-        assert_eq!(moved.vertices[0].position.x, 3.0 - cut.vertices[0].position.x);
-        // Recover the original indices from the packed cluster, independent of centroid ordering.
-        let triangles = |c: &Cut, flip: bool| {
-            let mut tris = Vec::new();
-            for &tri in &c.triangles {
-                let at = |shift: u32| c.corners[((tri >> shift) & 255) as usize];
-                let mut t = [at(0), at(8), at(16)];
-                if flip {
-                    t.swap(1, 2);
-                }
-                tris.push(t);
-            }
-            tris.sort();
-            tris
-        };
-        assert_eq!(triangles(&cut, false), triangles(&moved, true));
-        model.nodes[1].children.push(0);
-        assert!(Rig::new(model).is_err());
-    }
-
-    #[test]
-    fn pulse_moves_exactly_the_top_two_rings() {
-        let mut rig = Rig::new(lamp()).unwrap();
-        let rest = rig.cut().unwrap();
-        for t in [0.5, 0.0, 0.25, 1.0, 0.5] {
-            rig.evaluate(Some(("pulse", t))).unwrap();
-            for (i, v) in rig.vertices.iter().enumerate() {
-                let delta = v.position - rest.vertices[i].position;
-                let y = if i < 12 { 0.0 } else { 0.38 * t.min(1.0 - t) };
-                assert!(delta.distance(Vec3::Y * y) < 1e-6, "vertex {i} at {t}: {delta:?}");
-            }
-        }
-        assert!(rig.evaluate(Some(("missing", 0.0))).is_err());
-    }
-
-    #[test]
-    fn inverse_bind_and_joint_errors() {
-        let mut model = lamp();
-        model.skins[0].inverse_bind_matrices = vec![Mat4::IDENTITY, Affine::at(-Vec3::Y * 0.19).matrix()];
-        let expected = model.meshes[0].primitives[0].mesh.positions[20];
-        let mut rig = Rig::new(model.clone()).unwrap();
-        rig.evaluate(Some(("pulse", 0.5))).unwrap();
-        assert!(rig.vertices[20].position.distance(expected) < 1e-6);
-        model.meshes[0].primitives[0].mesh.joints[0][0] = 65535;
-        assert!(Rig::new(model.clone()).unwrap().cut().is_err());
-        model.skins[0].joints.push(99);
-        assert!(Rig::new(model).is_err());
-    }
-}
+mod tests;

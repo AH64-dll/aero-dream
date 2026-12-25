@@ -38,3 +38,24 @@ The original source remains in the internal incomplete/aero-anim rescue director
 
 Four added regressions cover scratch capacity, cache reuse, malformed inputs and long root
 motion jumps. Rattle and integrated character movement, IK and ragdoll remain unverified.
+
+## Live transitions, 25 December 2026
+
+Set animator.clip to switch clips. The simulation advances the incoming and outgoing
+cursors with the same speed and looping policy. The blend uses simulation seconds even
+when speed is zero. Initial playback respects an authored time. Subsequent clips start
+at zero, or at the end when reversing. Blend zero switches immediately on the next tick.
+A second switch during a transition replaces the outgoing source with the current active
+clip, so rapid interruptions can still jump. Changing model discards the outgoing cursor.
+
+The GLB renderer samples each original channel with its authored interpolation, crossfades
+local transforms through aero-anim and fills missing morph channels from mesh defaults.
+The reusable scratch poses belong to the rig. Each entity owns its cursors in the world.
+Compressed playback and batched evaluation remain separate from this rendering path.
+
+Both scripts/check-animation.sh fast and integrated passed with empty validation logs.
+The script adds a STEP clip in a temporary copy of the lamp. At 640 × 360 the moving
+instance's top row progressed from 84 to 96, 102 and 109 at 0%, 50%, 75% and 100% of
+a 12-tick transition. The other instance stayed at 109. Midpoint load and three-tick
+replay each matched the corresponding PNG exactly. A separate reverse switch advanced
+both cursors and cleared the outgoing state at one second. The workspace passed 275 tests.

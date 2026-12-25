@@ -159,6 +159,7 @@ dependencies = [
 name = "aero-render"
 version = "0.1.0"
 dependencies = [
+ "aero-anim",
  "aero-codec",
  "aero-gpu",
  "aero-live",
