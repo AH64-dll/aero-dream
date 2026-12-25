@@ -1,20 +1,20 @@
 //! Capsule-box, convex-hull clipping, and triangle closest-point collision helpers.
 
 use crate::collide::{ContactPoint, Manifold};
-use crate::collide_mesh::{clip_poly_plane, reduce_to_four};
-use crate::hull::ConvexHull;
 use aero_math::{Quat, Vec3};
 
 #[derive(Clone, Copy)]
 pub(crate) struct PolyBuf {
-    pub pts: [(Vec3, u32); 16],
+    pub pts: [(Vec3, u32); PolyBuf::MOST],
     pub len: usize,
 }
 
 impl PolyBuf {
-    pub fn new() -> Self { Self { pts: [(Vec3::ZERO, 0); 16], len: 0 } }
+    pub const MOST: usize = 24;
+
+    pub fn new() -> Self { Self { pts: [(Vec3::ZERO, 0); Self::MOST], len: 0 } }
     pub fn push(&mut self, p: Vec3, id: u32) {
-        if self.len < 16 { self.pts[self.len] = (p, id); self.len += 1; }
+        if self.len < Self::MOST { self.pts[self.len] = (p, id); self.len += 1; }
     }
 }
 
@@ -193,61 +193,6 @@ pub(crate) fn capsule_box(
             });
         }
     }
-    if m.count == 0 { None } else { Some(m) }
-}
-
-pub(crate) fn hull_hull_manifold(
-    ha: &ConvexHull, pa: Vec3, ra: Quat,
-    hb: &ConvexHull, pb: Vec3, rb: Quat,
-    normal: Vec3, spec: f32,
-) -> Option<Manifold> {
-    let na_local = ra.conjugate() * normal;
-    let nb_local = rb.conjugate() * -normal;
-    let (mut best_a, mut dot_a) = (0usize, -f32::MAX);
-    for (i, p) in ha.polygons.iter().enumerate() {
-        let d = p.normal.dot(na_local);
-        if d > dot_a { dot_a = d; best_a = i; }
-    }
-    let (mut best_b, mut dot_b) = (0usize, -f32::MAX);
-    for (i, p) in hb.polygons.iter().enumerate() {
-        let d = p.normal.dot(nb_local);
-        if d > dot_b { dot_b = d; best_b = i; }
-    }
-    if dot_a < 0.9 && dot_b < 0.9 { return None; }
-    let ref_is_a = dot_a >= dot_b;
-    let (rh, rp, rr, ri, ih, ip, ir, ii) = if ref_is_a {
-        (ha, pa, ra, best_a, hb, pb, rb, best_b)
-    } else {
-        (hb, pb, rb, best_b, ha, pa, ra, best_a)
-    };
-    let rpoly = &rh.polygons[ri];
-    let ipoly = &ih.polygons[ii];
-    let ref_n = rr * rpoly.normal;
-    let ref_off = ref_n.dot(rp + rr * (rpoly.normal * rpoly.offset));
-    let mut poly: Vec<(Vec3, u32)> = ipoly.verts.iter().enumerate()
-        .map(|(k, &vi)| (ip + ir * ih.vertices[vi as usize], k as u32))
-        .collect();
-    let nv = rpoly.verts.len();
-    for k in 0..nv {
-        let a = rp + rr * rh.vertices[rpoly.verts[k] as usize];
-        let b = rp + rr * rh.vertices[rpoly.verts[(k + 1) % nv] as usize];
-        let side_n = (b - a).cross(ref_n).normalize_or(Vec3::ZERO);
-        if side_n.length_squared() < 0.5 { continue; }
-        poly = clip_poly_plane(&poly, side_n, side_n.dot(a), k as u32 * 7 + 1);
-        if poly.is_empty() { return None; }
-    }
-    let mut m = Manifold::empty();
-    m.normal = if ref_is_a { ref_n } else { -ref_n };
-    let mut cands = Vec::with_capacity(poly.len());
-    for (p, pid) in poly {
-        let sep = ref_n.dot(p) - ref_off;
-        if sep <= spec {
-            let p_ref = p - ref_n * sep;
-            let (point_a, point_b) = if ref_is_a { (p_ref, p) } else { (p, p_ref) };
-            cands.push(ContactPoint { point_a, point_b, separation: sep, id: 5000 + pid });
-        }
-    }
-    reduce_to_four(&mut cands, m.normal, &mut m);
     if m.count == 0 { None } else { Some(m) }
 }
 

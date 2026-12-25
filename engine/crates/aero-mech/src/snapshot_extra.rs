@@ -3,13 +3,16 @@
 use crate::deform::{PbdSlot, RagdollSlot};
 use crate::extras::{SweepSlot, VehicleSlot};
 use crate::joints::{DoorSlot, JointSlot, LiftSlot};
+use crate::rubble::{stuff, BlastSlot, Link, Piece, Rubble};
 use crate::snapshot::{R, W};
 use crate::Mechanics;
 use aero_physics::{
-    BodyId, DistanceLink, Drivetrain, JointId, PbdSystem, ParticlePin, QueryFilter, Ragdoll,
+    stress::Six, BodyId, Cut, DistanceLink, Drivetrain, JointId, PbdSystem, ParticlePin, Pattern, QueryFilter, Ragdoll, ShapeId, Stress,
     Vehicle, WheelDesc, WheelState,
 };
 use aero_world::Entity;
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 fn write_entity(w: &mut W, e: Entity) { w.u32(e.index); w.u32(e.generation); }
 fn read_entity(r: &mut R<'_>) -> Result<Entity, String> {
@@ -162,7 +165,100 @@ pub(crate) fn save_extras(m: &Mechanics, w: &mut W) {
     for s in &m.cloth_slots { write_pbd(w, s); }
     w.u32(m.rope_slots.len() as u32);
     for s in &m.rope_slots { write_pbd(w, s); }
+    write_rubble(m, w);
 }
+
+fn write_rubble(m: &Mechanics, w: &mut W) {
+    let bits = |w: &mut W, all: &[bool]| all.iter().for_each(|b| w.bool(*b));
+    let six = |w: &mut W, all: &[Six]| {
+        w.u32(all.len() as u32);
+        all.iter().for_each(|s| { w.vec3(s.0); w.vec3(s.1); });
+    };
+    w.u32(m.blast_slots.len() as u32);
+    for s in &m.blast_slots { write_entity(w, s.entity); w.u32(s.fired); }
+    w.bool(m.rubble_waits);
+    w.u32(m.rubble.len() as u32);
+    for r in m.rubble.values() {
+        write_entity(w, r.entity);
+        let cut = r.pattern.cut;
+        w.u32(cut.kind as u32); w.vec3(cut.half); w.f32(cut.size); w.u32(cut.seed);
+        w.f32(r.strength); w.f32(r.density); w.vec3(r.place); w.quat(r.turn);
+        w.bool(r.is_fixed); w.bool(r.is_open);
+        w.u32(r.pattern.cells.len() as u32); w.u32(r.health.len() as u32);
+        r.health.iter().for_each(|h| w.f32(*h));
+        bits(w, &r.stands); bits(w, &r.grounded);
+        r.burden.iter().for_each(|b| w.f32(*b));
+        w.u32(r.posts.len() as u32);
+        for (b, s) in &r.posts { w.u32(b.index); w.u32(b.gen); w.u32(s.index); w.u32(s.gen); }
+        w.u32(r.links.len() as u32);
+        for l in &r.links { w.u32(l.cell); write_entity(w, l.below); w.u32(l.below_cell); }
+        w.u32(r.pieces.len() as u32);
+        for p in &r.pieces {
+            w.u32(p.body.index); w.u32(p.body.gen); w.u32(p.shape.index); w.u32(p.shape.gen);
+            w.vec3(p.origin); w.u32(p.cells.len() as u32);
+            p.cells.iter().for_each(|c| w.u32(*c));
+        }
+        w.bool(r.stress.is_calm);
+        six(w, &r.stress.moved); six(w, &r.stress.way); six(w, &r.stress.left);
+    }
+}
+
+fn read_rubble(r: &mut R<'_>) -> Result<(Vec<BlastSlot>, bool, BTreeMap<u32, Rubble>, Vec<Arc<Pattern>>), String> {
+    fn six(r: &mut R<'_>) -> Result<Vec<Six>, String> {
+        (0..r.count()?).map(|_| Ok(Six(r.vec3()?, r.vec3()?))).collect()
+    }
+    let blasts = (0..r.count()?).map(|_| Ok(BlastSlot { entity: read_entity(r)?, fired: r.u32()? })).collect::<Result<Vec<_>, String>>()?;
+    let waits = r.bool()?;
+    let mut patterns: Vec<Arc<Pattern>> = Vec::new();
+    let mut all = BTreeMap::new();
+    for _ in 0..r.count()? {
+        let entity = read_entity(r)?;
+        let name = ["stone", "brick", "wood", "glass"].get(r.u32()? as usize).ok_or("unknown kind of rubble")?;
+        let stuff = stuff(name);
+        let cut = Cut { kind: stuff.kind, half: r.vec3()?, size: r.f32()?, seed: r.u32()? };
+        let pattern = match patterns.iter().find(|p| p.cut == cut) {
+            Some(old) => old.clone(),
+            None => {
+                patterns.push(Arc::new(Pattern::new(cut)));
+                patterns[patterns.len() - 1].clone()
+            }
+        };
+        let (strength, density, place, turn) = (r.f32()?, r.f32()?, r.vec3()?, r.quat()?);
+        let (is_fixed, is_open) = (r.bool()?, r.bool()?);
+        let count = pattern.cells.len();
+        if r.count()? != count || r.count()? != pattern.bonds.len() {
+            return Err("rubble doesn't fit its pattern".into());
+        }
+        let inside = |c: u32| if (c as usize) < count { Ok(c) } else { Err(String::from("rubble cell out of range")) };
+        let health = (0..pattern.bonds.len()).map(|_| r.f32()).collect::<Result<Vec<_>, _>>()?;
+        let stands = (0..count).map(|_| r.bool()).collect::<Result<Vec<_>, _>>()?;
+        let grounded = (0..count).map(|_| r.bool()).collect::<Result<Vec<_>, _>>()?;
+        let burden = (0..count).map(|_| r.f32()).collect::<Result<Vec<_>, _>>()?;
+        let mut posts = Vec::new();
+        for _ in 0..r.count()? {
+            posts.push((BodyId { index: r.u32()?, gen: r.u32()? }, ShapeId { index: r.u32()?, gen: r.u32()? }));
+        }
+        if !posts.is_empty() && posts.len() != count {
+            return Err("rubble doesn't fit its pattern".into());
+        }
+        let mut links = Vec::new();
+        for _ in 0..r.count()? {
+            links.push(Link { cell: inside(r.u32()?)?, below: read_entity(r)?, below_cell: r.u32()? });
+        }
+        let mut pieces = Vec::new();
+        for _ in 0..r.count()? {
+            let body = BodyId { index: r.u32()?, gen: r.u32()? };
+            let shape = ShapeId { index: r.u32()?, gen: r.u32()? };
+            let origin = r.vec3()?;
+            let cells = (0..r.count()?).map(|_| inside(r.u32()?)).collect::<Result<Vec<_>, String>>()?;
+            pieces.push(Piece { body, shape, origin, cells });
+        }
+        let stress = Stress { is_calm: r.bool()?, moved: six(r)?, way: six(r)?, left: six(r)? };
+        all.insert(entity.index, Rubble { entity, stuff, pattern, strength, density, place, turn, is_fixed, is_open, health, stands, posts, grounded, links, burden, pieces, stress });
+    }
+    Ok((blasts, waits, all, patterns))
+}
+
 
 pub(crate) fn load_extras(m: &mut Mechanics, r: &mut R<'_>) -> Result<(), String> {
     let sim_time = r.f32()?;
@@ -302,6 +398,13 @@ pub(crate) fn load_extras(m: &mut Mechanics, r: &mut R<'_>) -> Result<(), String
     let mut rope_slots = Vec::with_capacity(rpn);
     for _ in 0..rpn { rope_slots.push(read_pbd(r)?); }
 
+    let (blast_slots, rubble_waits, rubble, patterns) = read_rubble(r)?;
+
+    m.blast_slots = blast_slots;
+    m.rubble_waits = rubble_waits;
+    m.rubble = rubble;
+    m.patterns = patterns;
+    m.last_breakable_ver = u64::MAX;
     m.sim_time = sim_time;
     m.last_wind = last_wind;
     m.joint_slots = joint_slots;

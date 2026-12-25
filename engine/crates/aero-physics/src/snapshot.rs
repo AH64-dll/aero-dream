@@ -8,7 +8,7 @@ use crate::world::{CachedContact, CachedPair, CachedPairPose, ShapeSlot, World};
 use aero_math::{Quat, Vec3};
 
 pub(crate) const MAGIC: &[u8; 8] = b"AEROPH3D";
-pub(crate) const VERSION: u32 = 2;
+pub(crate) const VERSION: u32 = 3;
 pub(crate) const MAX_ITEMS: u32 = 2_000_000;
 pub(crate) const MAX_SNAPSHOT_BYTES: usize = 256 * 1024 * 1024;
 
@@ -38,6 +38,12 @@ pub fn save_world(world: &World) -> Vec<u8> {
         if let Some(ref shape) = slot.shape {
             write_shape(&mut w, shape);
         }
+    }
+
+    // New things take the places that were left last, so the order counts.
+    for free in [&world.shape_free, &world.bodies.free_list] {
+        w.u32(free.len() as u32);
+        for i in free { w.u32(*i); }
     }
 
     let b = &world.bodies;
@@ -70,6 +76,7 @@ pub fn save_world(world: &World) -> Vec<u8> {
         w.u32(b.shape[i].index);
         w.u32(b.shape[i].gen);
         w.f32(b.sleep_timer[i]);
+        for x in b.still[i] { w.f32(x); }
         w.u64(b.user_data[i]);
     }
 
@@ -149,10 +156,19 @@ pub fn load_world(world: &mut World, data: &[u8]) -> Result<(), PhysicsError> {
         shapes.push(ShapeSlot { gen, shape });
     }
 
+    let mut free = [Vec::new(), Vec::new()];
+    for list in &mut free {
+        for _ in 0..r.count()? { list.push(r.u32()?); }
+    }
+    let [shape_free, free_bodies] = free;
+    if shape_free.iter().any(|i| shapes.get(*i as usize).is_none_or(|s| s.shape.is_some())) {
+        return Err(PhysicsError::new("free shape in use in snapshot"));
+    }
+
     let body_count = r.count()?;
     let mut bodies = BodyStore::default();
-    let mut free_bodies = Vec::new();
-    for i in 0..body_count {
+    let mut dead = 0;
+    for _ in 0..body_count {
         let alive = r.bool()?;
         let gen = r.u32()?;
         let kind_u8 = r.u8()?;
@@ -182,6 +198,8 @@ pub fn load_world(world: &mut World, data: &[u8]) -> Result<(), PhysicsError> {
         let ignore_group = r.u32()?;
         let shape_id = ShapeId { index: r.u32()?, gen: r.u32()? };
         let sleep_timer = r.f32()?.max(0.0);
+        let mut still = [0.0; 8];
+        for x in &mut still { *x = r.f32()?; }
         let user_data = r.u64()?;
         if alive {
             let si = shape_id.index as usize;
@@ -189,7 +207,7 @@ pub fn load_world(world: &mut World, data: &[u8]) -> Result<(), PhysicsError> {
                 return Err(PhysicsError::new("body references invalid shape in snapshot"));
             }
         } else {
-            free_bodies.push(i as u32);
+            dead += 1;
         }
         bodies.alive.push(alive); bodies.gen.push(gen);
         bodies.kind.push(kind_u8); bodies.flags.push(flags); bodies.allow_sleep.push(allow_sleep);
@@ -216,8 +234,11 @@ pub fn load_world(world: &mut World, data: &[u8]) -> Result<(), PhysicsError> {
         bodies.svx.push(sv.x); bodies.svy.push(sv.y); bodies.svz.push(sv.z);
         bodies.layer.push(layer); bodies.mask.push(mask); bodies.ignore_group.push(ignore_group);
         bodies.shape.push(shape_id); bodies.proxy.push(crate::tree::NULL_NODE);
-        bodies.sleep_timer.push(sleep_timer); bodies.island.push(u32::MAX);
+        bodies.sleep_timer.push(sleep_timer); bodies.still.push(still); bodies.island.push(u32::MAX);
         bodies.user_data.push(user_data);
+    }
+    if free_bodies.len() != dead || free_bodies.iter().any(|i| bodies.alive.get(*i as usize) != Some(&false)) {
+        return Err(PhysicsError::new("free body in use in snapshot"));
     }
     bodies.free_list = free_bodies;
 
@@ -258,7 +279,7 @@ pub fn load_world(world: &mut World, data: &[u8]) -> Result<(), PhysicsError> {
         }
         pairs_all.push((CachedPair { a, b, was_touching, count, color, points }, pose));
     }
-    pairs_all.sort_unstable_by_key(|(p, _)| (p.a, p.b));
+    pairs_all.sort_by_key(|(p, _)| (p.a, p.b));
     let mut pair_cache = Vec::with_capacity(pair_count);
     let mut pair_poses = Vec::with_capacity(pair_count);
     for (p, pose) in pairs_all {
@@ -308,6 +329,7 @@ pub fn load_world(world: &mut World, data: &[u8]) -> Result<(), PhysicsError> {
     world.settings = settings;
     world.step_count = step_count;
     world.shapes = shapes;
+    world.shape_free = shape_free;
     world.bodies = bodies;
     world.pair_cache = pair_cache;
     world.pair_poses = pair_poses;

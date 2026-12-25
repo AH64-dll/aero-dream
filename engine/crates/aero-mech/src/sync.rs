@@ -126,6 +126,14 @@ impl Mechanics {
                         .unwrap_or(0),
                     _ => 0,
                 };
+                // Something that broke has bodies of its own.
+                if let Some(slot) = self.body_slots.get_mut(ei) {
+                    let same = world.entity(e_idx).is_some_and(|e| e.generation == slot.entity_gen);
+                    if slot.active && !slot.body_id.is_valid() && same {
+                        slot.seen = stamp;
+                        continue;
+                    }
+                }
                 // Fast word-equality path skips float validation & world lookups for unchanged bodies.
                 if let Some(slot) = self.body_slots.get_mut(ei) {
                     if slot.active && parent.is_none() && slot.last_parent.is_none() {

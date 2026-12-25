@@ -83,6 +83,7 @@ impl Mechanics {
                         last_vel_w: vel_bits,
                         last_jump_w: 0,
                         last_grounded: 0,
+                        shove: Vec3::ZERO,
                     };
                 } else {
                     slot.seen = stamp;
@@ -105,6 +106,15 @@ impl Mechanics {
                 let clear_jump = jump > 0.0 && (slot.ctrl.grounded || flying);
                 if clear_jump {
                     desired.y = jump;
+                }
+                if slot.shove != Vec3::ZERO {
+                    desired += slot.shove;
+                    // Lifts only once, and wears off sooner on the ground.
+                    slot.shove.y = 0.0;
+                    slot.shove = slot.shove * (1.0 - (if slot.ctrl.grounded { 6.0 } else { 1.0 } * dt).min(1.0));
+                    if slot.shove.length_squared() < 0.01 {
+                        slot.shove = Vec3::ZERO;
+                    }
                 }
                 let res = slot.ctrl.move_character(&mut self.phys, desired, dt, None);
                 self.walker_step_queue.push(WalkerWriteCmd {

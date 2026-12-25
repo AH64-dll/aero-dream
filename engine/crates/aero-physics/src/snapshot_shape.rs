@@ -1,7 +1,7 @@
 //! Binary reader/writer primitives and recursive shape codec for snapshots.
 
 use crate::heightfield::HeightField;
-use crate::hull::ConvexHull;
+use crate::hull::hull_of;
 use crate::shape::{CompoundChild, Shape};
 use crate::snapshot::{MAGIC, MAX_ITEMS, MAX_SNAPSHOT_BYTES, VERSION};
 use crate::trimesh::TriMesh;
@@ -141,6 +141,8 @@ pub(crate) fn write_shape(w: &mut Writer, s: &Shape) {
             w.u8(5);
             w.u32(h.vertices.len() as u32);
             for &v in &h.vertices { w.vec3(v); }
+            w.u32(h.faces.len() as u32);
+            for f in &h.faces { w.u32(f[0]); w.u32(f[1]); w.u32(f[2]); }
         }
         Shape::TriMesh(ref m) => {
             w.u8(6);
@@ -185,7 +187,11 @@ pub(crate) fn read_shape(r: &mut Reader<'_>, depth: usize) -> Result<Shape, Phys
             }
             let mut pts = Vec::with_capacity(n);
             for _ in 0..n { pts.push(r.vec3()?); }
-            Ok(Shape::ConvexHull(ConvexHull::from_points(&pts)?))
+            let n = r.count()?;
+            if n > 262_144 { return Err(PhysicsError::new("invalid hull face count")); }
+            let mut faces = Vec::with_capacity(n);
+            for _ in 0..n { faces.push([r.u32()?, r.u32()?, r.u32()?]); }
+            Ok(Shape::ConvexHull(hull_of(pts, faces)?))
         }
         6 => {
             let nv = r.count()?;

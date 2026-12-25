@@ -2,10 +2,11 @@
 
 use crate::gjk::gjk_epa;
 use crate::shape::Shape;
+use crate::solids::{solid_solid, Solid};
 use aero_math::{Mat3, Quat, Vec3};
 
 pub(crate) use crate::collide_extra::{capsule_box, closest_point_triangle};
-use crate::collide_extra::{clip_poly_buf, hull_hull_manifold, PolyBuf};
+use crate::collide_extra::{clip_poly_buf, PolyBuf};
 use crate::collide_mesh::{collide_convex_hf, collide_convex_mesh, reduce_to_four};
 
 /// One contact point in world space belonging to a pair manifold.
@@ -48,7 +49,39 @@ pub fn collide_shapes(
     speculative: f32,
     out: &mut Vec<Manifold>,
 ) {
+    let before = out.len();
     collide_inner(sa, pa, ra, 0, sb, pb, rb, 0, speculative, out);
+    if out.len() - before > MOST_MANIFOLDS && (matches!(sa, Shape::Compound(_)) || matches!(sb, Shape::Compound(_))) {
+        keep_supporting(out, before);
+    }
+}
+
+/// Two bodies made of many parts need no more contacts than this to rest on each other.
+const MOST_MANIFOLDS: usize = 8;
+
+/// Keeps the deepest manifold, and then always the one that is furthest from those kept.
+fn keep_supporting(out: &mut Vec<Manifold>, first: usize) {
+    let all = &mut out[first..];
+    let middle = |m: &Manifold| m.points[..m.count].iter().fold(Vec3::ZERO, |s, p| s + p.point_a) / m.count.max(1) as f32;
+    let depth = |m: &Manifold| m.points[..m.count].iter().fold(f32::MAX, |s, p| s.min(p.separation));
+    let mut far = vec![f32::MAX; all.len()];
+    for kept in 0..MOST_MANIFOLDS {
+        let mut best = (kept, f32::MIN);
+        for i in kept..all.len() {
+            // Deep ones count as if they were further away, so that nothing sinks in.
+            let score = if kept == 0 { -depth(&all[i]) } else { far[i] * (1.0 - 50.0 * depth(&all[i]).min(0.0)) };
+            if score > best.1 {
+                best = (i, score);
+            }
+        }
+        all.swap(kept, best.0);
+        far.swap(kept, best.0);
+        let at = middle(&all[kept]);
+        for i in kept + 1..all.len() {
+            far[i] = far[i].min((middle(&all[i]) - at).length_squared());
+        }
+    }
+    out.truncate(first + MOST_MANIFOLDS);
 }
 
 fn collide_inner(
@@ -58,17 +91,25 @@ fn collide_inner(
     out: &mut Vec<Manifold>,
 ) {
     if let Shape::Compound(ref children) = *sa {
+        let other = sb.world_bounds(pb, rb).grow(spec);
         for (i, c) in children.iter().enumerate() {
             let wp = pa + ra * c.offset;
             let wr = (ra * c.rotation).normalize();
+            if !c.shape.world_bounds(wp, wr).overlaps(&other) {
+                continue;
+            }
             collide_inner(&c.shape, wp, wr, (id_a << 5) ^ (i as u32 + 1), sb, pb, rb, id_b, spec, out);
         }
         return;
     }
     if let Shape::Compound(ref children) = *sb {
+        let other = sa.world_bounds(pa, ra).grow(spec);
         for (i, c) in children.iter().enumerate() {
             let wp = pb + rb * c.offset;
             let wr = (rb * c.rotation).normalize();
+            if !c.shape.world_bounds(wp, wr).overlaps(&other) {
+                continue;
+            }
             collide_inner(sa, pa, ra, id_a, &c.shape, wp, wr, (id_b << 5) ^ (i as u32 + 1), spec, out);
         }
         return;
@@ -161,15 +202,19 @@ fn collide_convex_pair(
         (Shape::Box { half: h1 }, Shape::Box { half: h2 }) => {
             box_box(pa, ra, *h1, pb, rb, *h2, spec)
         }
+        (Shape::ConvexHull(a), Shape::ConvexHull(b)) => {
+            solid_solid(&Solid::Hull(a), pa, ra, &Solid::Hull(b), pb, rb, spec)
+        }
+        (Shape::ConvexHull(a), Shape::Box { half }) => {
+            solid_solid(&Solid::Hull(a), pa, ra, &Solid::Box(*half), pb, rb, spec)
+        }
+        (Shape::Box { half }, Shape::ConvexHull(b)) => {
+            solid_solid(&Solid::Box(*half), pa, ra, &Solid::Hull(b), pb, rb, spec)
+        }
         _ => {
             let g = gjk_epa(sa, pa, ra, sb, pb, rb);
             if g.distance > spec {
                 return None;
-            }
-            if let (Shape::ConvexHull(ha), Shape::ConvexHull(hb)) = (sa, sb) {
-                if let Some(m) = hull_hull_manifold(ha, pa, ra, hb, pb, rb, g.normal, spec) {
-                    return Some(m);
-                }
             }
             let mut m = Manifold::empty();
             m.normal = g.normal;
@@ -272,7 +317,7 @@ pub(crate) fn closest_point_segment(p: Vec3, a: Vec3, b: Vec3) -> Vec3 {
     a + ab * ((p - a).dot(ab) / len2).clamp(0.0, 1.0)
 }
 
-fn closest_points_segments(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (Vec3, Vec3) {
+pub(crate) fn closest_points_segments(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (Vec3, Vec3) {
     let d1 = q1 - p1;
     let d2 = q2 - p2;
     let r = p1 - p2;

@@ -207,7 +207,9 @@ impl World {
         out.clear();
         self.tree.query_aabb(aabb, &mut |bi| {
             let i = bi as usize;
-            if self.passes_filter(i, filter) {
+            // The tree has room around everything that moves, and how much depends on the past.
+            let shape = self.shape(self.bodies.shape[i]);
+            if self.passes_filter(i, filter) && shape.is_some_and(|s| s.world_bounds(self.bodies.pos(i), self.bodies.rot(i)).overlaps(aabb)) {
                 out.push(BodyId { index: bi, gen: self.bodies.gen[i] });
             }
         });

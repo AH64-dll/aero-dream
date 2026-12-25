@@ -1,6 +1,5 @@
 //! Pair-cache merge, pose-reuse checks, contact event emission, and filter predicates.
 
-use crate::collide::collide_shapes;
 use crate::color::OVERFLOW_COLOR;
 use crate::solver_wide::ManifoldGroup;
 use crate::types::{BodyId, BodyKind, ContactEvent, ContactEventKind};
@@ -62,7 +61,7 @@ impl World {
         pi_cand: usize,
         a: u32,
         b: u32,
-        spec: f32,
+        wide: Option<usize>,
         cached: Option<CachedPair>,
     ) {
         let (ai, bi) = (a as usize, b as usize);
@@ -78,11 +77,7 @@ impl World {
                 self.manifolds_scratch.push(m);
             }
         } else {
-            collide_shapes(
-                shape_a, self.bodies.pos(ai), self.bodies.rot(ai),
-                shape_b, self.bodies.pos(bi), self.bodies.rot(bi),
-                spec, &mut self.manifolds_scratch,
-            );
+            self.manifolds_scratch.extend(wide.iter().flat_map(|w| self.wide_results[*w].iter().copied()));
         }
         let mut new_entry = CachedPair {
             a, b, was_touching: false, count: 0, color: color_hint,

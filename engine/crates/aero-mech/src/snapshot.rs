@@ -9,7 +9,7 @@ use aero_world::{Entity, World};
 use std::collections::BTreeMap;
 
 const MAGIC: &[u8; 8] = b"AEROMECH";
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ITEMS: usize = 4_000_000;
 
@@ -172,6 +172,7 @@ pub(crate) fn save_mech(m: &Mechanics) -> Vec<u8> {
             for &x in &s.last_vel_w { w.u32(x); }
             w.u32(s.last_jump_w);
             w.u32(s.last_grounded);
+            w.vec3(s.shove);
         }
     }
 
@@ -229,7 +230,8 @@ pub(crate) fn load_mech(m: &mut Mechanics, world: &World, data: &[u8]) -> Result
         }
         let entity_gen = r.u32()?;
         let body_id = BodyId { index: r.u32()?, gen: r.u32()? };
-        if !phys.is_valid(body_id) {
+        // Something broken has pieces and no body of its own.
+        if body_id != BodyId::INVALID && !phys.is_valid(body_id) {
             return Err("body slot references invalid physics body".into());
         }
         let last_pos_w = [r.u32()?, r.u32()?, r.u32()?];
@@ -290,6 +292,7 @@ pub(crate) fn load_mech(m: &mut Mechanics, world: &World, data: &[u8]) -> Result
         let last_vel_w = [r.u32()?, r.u32()?, r.u32()?];
         let last_jump_w = r.u32()?;
         let last_grounded = r.u32()?;
+        let shove = r.vec3()?;
         let mut settings = CharacterSettings::default();
         settings.radius = radius.max(0.05);
         settings.standing_half_height = half_h.max(0.05);
@@ -305,7 +308,7 @@ pub(crate) fn load_mech(m: &mut Mechanics, world: &World, data: &[u8]) -> Result
         ctrl.last_platform_rot = last_platform_rot;
         walker_slots.push(WalkerSlot {
             active: true, entity_gen, seen, ctrl,
-            last_pos_w, last_vel_w, last_jump_w, last_grounded,
+            last_pos_w, last_vel_w, last_jump_w, last_grounded, shove,
         });
     }
 

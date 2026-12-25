@@ -48,12 +48,14 @@ impl GraphColorer {
         self.words_per_color = body_count.max(1);
         let needed = PARALLEL_COLORS * self.words_per_color;
         if self.stamps.len() < needed {
-            self.stamps.resize(needed, 0);
+            // Old marks would come true again once the count gets back to them.
+            self.stamps.clear();
+            self.stamps.resize(needed + needed / 2, 0);
             self.cur_stamp = 0;
         }
         self.cur_stamp = self.cur_stamp.wrapping_add(1);
         if self.cur_stamp == 0 {
-            for s in &mut self.stamps[..needed] {
+            for s in &mut self.stamps {
                 *s = 0;
             }
             self.cur_stamp = 1;

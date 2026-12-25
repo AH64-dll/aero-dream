@@ -23,6 +23,7 @@ mod extras;
 mod joints;
 mod mesh;
 mod place_cache;
+mod rubble;
 mod schema_map;
 mod shape_build;
 mod snapshot;
@@ -32,9 +33,10 @@ mod walker;
 mod writeback;
 
 pub use components::{
-    mech_schemas, Breakable, Car, Cloth, Door, HitSweep, JointLink, Lift, RagdollRig, Rope, Water,
+    mech_schemas, Blast, Breakable, Car, Cloth, Door, HitSweep, JointLink, Lift, RagdollRig, Rope, Water,
 };
 pub use extras::SweepReport;
+pub use rubble::RubbleView;
 pub use mesh::{MeshData, MeshSource, NoMeshes};
 
 use aero_jobs::Pool;
@@ -127,6 +129,8 @@ pub(crate) struct WalkerSlot {
     pub last_vel_w: [u32; 3],
     pub last_jump_w: u32,
     pub last_grounded: u32,
+    /// What a blast gave it, until it has worn off.
+    pub shove: Vec3,
 }
 
 impl Default for WalkerSlot {
@@ -140,6 +144,7 @@ impl Default for WalkerSlot {
             last_vel_w: [0; 3],
             last_jump_w: 0,
             last_grounded: 0,
+            shove: Vec3::ZERO,
         }
     }
 }
@@ -147,6 +152,8 @@ impl Default for WalkerSlot {
 /// Owns the 3D physics simulation synced against a `World`'s components.
 pub struct Mechanics {
     pub(crate) phys: PhysWorld,
+    /// Where the time of the last tick went.
+    pub timings: aero_physics::StepTimings,
     pub(crate) meshes: Option<Box<dyn MeshSource>>,
     pub(crate) offsets: SchemaOffsets,
     pub(crate) last_place_ver: u64,
@@ -183,6 +190,13 @@ pub struct Mechanics {
     pub(crate) pending_ragdoll_poses: Vec<(Entity, Vec<(Vec3, Quat)>, Option<Vec<(Vec3, Vec3)>>)>,
     pub(crate) cloth_slots: Vec<deform::PbdSlot>,
     pub(crate) rope_slots: Vec<deform::PbdSlot>,
+    /// By the index of their entity.
+    pub(crate) rubble: BTreeMap<u32, rubble::Rubble>,
+    pub(crate) blast_slots: Vec<rubble::BlastSlot>,
+    pub(crate) patterns: Vec<std::sync::Arc<aero_physics::Pattern>>,
+    pub(crate) last_breakable_ver: u64,
+    /// Some have no body yet.
+    pub(crate) rubble_waits: bool,
 }
 
 impl Default for Mechanics {
@@ -196,6 +210,7 @@ impl Mechanics {
     pub fn new() -> Self {
         Self {
             phys: PhysWorld::new(WorldSettings::default()),
+            timings: Default::default(),
             meshes: None,
             offsets: SchemaOffsets::default(),
             last_place_ver: u64::MAX,
@@ -232,6 +247,11 @@ impl Mechanics {
             pending_ragdoll_poses: Vec::new(),
             cloth_slots: Vec::new(),
             rope_slots: Vec::new(),
+            rubble: BTreeMap::new(),
+            blast_slots: Vec::new(),
+            patterns: Vec::new(),
+            last_breakable_ver: u64::MAX,
+            rubble_waits: false,
         }
     }
 
@@ -245,6 +265,12 @@ impl Mechanics {
     /// Replaces the mesh source used when newly created or rebuilt bodies need geometry.
     pub fn set_meshes(&mut self, meshes: Option<Box<dyn MeshSource>>) {
         self.meshes = meshes;
+    }
+
+    /// All bodies, and those of them that move.
+    pub fn body_counts(&self) -> (usize, usize) {
+        let b = &self.phys.bodies;
+        (self.phys.body_count(), (0..b.len()).filter(|i| b.alive[*i] && b.is_dynamic(*i) && !b.is_asleep(*i)).count())
     }
 
     /// Syncs world changes, steps physics by `dt`, writes transforms back, and emits events.
@@ -312,7 +338,7 @@ impl Mechanics {
             components::JointLink::NAME, components::Door::NAME, components::Lift::NAME,
             components::Car::NAME, components::Water::NAME, components::RagdollRig::NAME,
             components::Cloth::NAME, components::Rope::NAME, components::HitSweep::NAME,
-            components::Breakable::NAME,
+            components::Breakable::NAME, components::Blast::NAME,
         ];
         let any_extras = extra_tables.iter().any(|nm| {
             world.table(nm).map(|t| !t.is_empty()).unwrap_or(false)
@@ -323,7 +349,8 @@ impl Mechanics {
             || !self.ragdoll_slots.is_empty()
             || !self.cloth_slots.is_empty()
             || !self.rope_slots.is_empty()
-            || !self.sweep_slots.is_empty();
+            || !self.sweep_slots.is_empty()
+            || !self.rubble.is_empty();
 
         if body_or_model_dirty || has_walkers || any_extras {
             self.scan_stamp = self.scan_stamp.wrapping_add(1);
@@ -354,13 +381,14 @@ impl Mechanics {
             self.step_vehicles(world, dt, st);
             self.step_waters(world, dt, gravity);
             self.spawn_new_ragdolls(world, st);
+            self.step_blasts(world, pool);
         }
 
-        self.phys.step(pool, dt);
+        self.timings = self.phys.step_timed(pool, dt);
 
         if any_extras {
             let st = self.scan_stamp;
-            self.step_breakables(world);
+            self.step_rubble(world, pool);
             self.update_ragdolls(world, st);
             self.step_cloth_and_ropes(world, dt, gravity, wind, st);
             self.step_sweeps(world, st);

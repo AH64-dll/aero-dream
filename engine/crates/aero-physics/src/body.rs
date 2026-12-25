@@ -127,6 +127,8 @@ pub struct BodyStore {
     pub shape: Vec<ShapeId>,
     pub proxy: Vec<u32>,
     pub sleep_timer: Vec<f32>,
+    /// Where the body was when it last got away from its place, how it was turned, and the seconds since.
+    pub still: Vec<[f32; 8]>,
     pub island: Vec<u32>,
     pub user_data: Vec<u64>,
 }
@@ -239,6 +241,7 @@ impl BodyStore {
             self.shape[i] = desc.shape;
             self.proxy[i] = proxy;
             self.sleep_timer[i] = 0.0;
+            self.still[i] = [f32::MAX; 8];
             self.island[i] = u32::MAX;
             self.user_data[i] = 0;
             slot
@@ -279,6 +282,7 @@ impl BodyStore {
             self.shape.push(desc.shape);
             self.proxy.push(proxy);
             self.sleep_timer.push(0.0);
+            self.still.push([f32::MAX; 8]);
             self.island.push(u32::MAX);
             self.user_data.push(0);
             slot
@@ -313,6 +317,22 @@ impl BodyStore {
     pub fn wake(&mut self, i: usize) {
         self.flags[i] &= !FLAG_ASLEEP;
         self.sleep_timer[i] = 0.0;
+        self.still[i][7] = 0.0;
+    }
+
+    /// Counts how long the body has kept to one place, whatever its speed: trembling is no way to go anywhere.
+    pub(crate) fn stays(&mut self, i: usize, dt: f32) -> bool {
+        const LONG: f32 = 1.0;
+        let [x, y, z, qx, qy, qz, qw, _] = self.still[i];
+        let (dx, dy, dz) = (self.px[i] - x, self.py[i] - y, self.pz[i] - z);
+        let turn = qx * self.qx[i] + qy * self.qy[i] + qz * self.qz[i] + qw * self.qw[i];
+        // One centimetre, and two degrees.
+        if dx * dx + dy * dy + dz * dz < 1e-4 && turn.abs() > 0.99985 {
+            self.still[i][7] += dt;
+            return self.still[i][7] > LONG;
+        }
+        self.still[i] = [self.px[i], self.py[i], self.pz[i], self.qx[i], self.qy[i], self.qz[i], self.qw[i], 0.0];
+        false
     }
 
     pub fn sleep(&mut self, i: usize) {

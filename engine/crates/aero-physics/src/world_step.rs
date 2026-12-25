@@ -34,8 +34,8 @@ impl World {
         self.active_bodies.clear();
         self.active_flags.clear();
         self.active_flags.resize(n, false);
-        self.sap_bounds.clear();
         self.sap_bounds.resize(n, Aabb::EMPTY);
+        self.sap_known.resize(n, u32::MAX);
         let spec = self.settings.speculative_distance;
 
         for i in 0..n {
@@ -67,6 +67,12 @@ impl World {
         let _ = active_len;
         for i in 0..n {
             if !self.bodies.alive[i] { continue; }
+            // Most bodies lie still in most steps.
+            let still = !self.active_flags[i];
+            if still && self.sap_known[i] == self.bodies.gen[i] {
+                continue;
+            }
+            self.sap_known[i] = if still { self.bodies.gen[i] } else { u32::MAX };
             let si = self.bodies.shape[i];
             if let Some(shape) = self.shapes.get(si.index as usize).and_then(|s| s.shape.as_ref()) {
                 let mut bb = shape.world_bounds(self.bodies.pos(i), self.bodies.rot(i)).grow(spec);
@@ -228,6 +234,33 @@ impl World {
                 }
             }
         });
+        // Meshes and bodies of many parts can touch in many places at once.
+        self.wide_pairs.clear();
+        for (k, &(a, b)) in self.candidate_pairs.iter().enumerate() {
+            let convex = |i: u32| {
+                let shape = self.shapes[self.bodies.shape[i as usize].index as usize].shape.as_ref();
+                shape.is_none_or(|s| s.is_convex())
+            };
+            if !convex(a) || !convex(b) {
+                self.wide_pairs.push(k as u32);
+            }
+        }
+        if self.wide_results.len() < self.wide_pairs.len() {
+            self.wide_results.resize_with(self.wide_pairs.len(), Vec::new);
+        }
+        let (wide, pairs, shapes, bodies) = (&self.wide_pairs, &self.candidate_pairs, &self.shapes, &self.bodies);
+        let count = wide.len();
+        pool.slices(&mut self.wide_results[..count], 4, |start, chunk| {
+            for (k, out) in chunk.iter_mut().enumerate() {
+                out.clear();
+                let (a, b) = pairs[wide[start + k] as usize];
+                let (a, b) = (a as usize, b as usize);
+                let of = |i: usize| shapes[bodies.shape[i].index as usize].shape.as_ref();
+                if let (Some(sa), Some(sb)) = (of(a), of(b)) {
+                    collide_shapes(sa, bodies.pos(a), bodies.rot(a), sb, bodies.pos(b), bodies.rot(b), spec, out);
+                }
+            }
+        });
         tim.narrowphase_ms = t_np.elapsed().as_secs_f64() * 1000.0;
 
         // 4. Two-pointer merge building `pair_cache` and `pair_poses` in sorted order (no re-sort!).
@@ -236,6 +269,7 @@ impl World {
         self.group_color_hints.clear();
         self.group_pair_idx.clear();
         let mut prev_i = 0usize;
+        let mut wide_i = 0usize;
         for pi_cand in 0..self.candidate_pairs.len() {
             let (a, b) = self.candidate_pairs[pi_cand];
             while prev_i < self.prev_cache.len()
@@ -253,7 +287,12 @@ impl World {
             } else {
                 None
             };
-            self.process_candidate_pair(pi_cand, a, b, spec, cached);
+            let mut wide = None;
+            if self.wide_pairs.get(wide_i) == Some(&(pi_cand as u32)) {
+                wide = Some(wide_i);
+                wide_i += 1;
+            }
+            self.process_candidate_pair(pi_cand, a, b, wide, cached);
         }
         while prev_i < self.prev_cache.len() {
             self.drain_prev_pair(prev_i);
@@ -444,12 +483,20 @@ impl World {
 
         // 8. Update dynamic BVH bounds for queries between steps.
         let t_tree = Instant::now();
-        for &bi in &self.active_bodies {
-            let i = bi as usize;
-            let si = self.bodies.shape[i];
-            if let Some(shape) = self.shapes.get(si.index as usize).and_then(|s| s.shape.as_ref()) {
-                let bb = shape.world_bounds(self.bodies.pos(i), self.bodies.rot(i));
-                self.tree.update(self.bodies.proxy[i], bb, Vec3::ZERO);
+        let (bodies, shapes, active) = (&self.bodies, &self.shapes, &self.active_bodies);
+        self.moved_bounds.resize(active.len(), Aabb::EMPTY);
+        pool.slices(&mut self.moved_bounds, 256, |start, some| {
+            for (bb, i) in some.iter_mut().zip(&active[start..]) {
+                let i = *i as usize;
+                let shape = shapes.get(bodies.shape[i].index as usize).and_then(|s| s.shape.as_ref());
+                *bb = shape.map_or(Aabb::EMPTY, |s| s.world_bounds(bodies.pos(i), bodies.rot(i)));
+            }
+        });
+        for (bi, bb) in self.active_bodies.iter().zip(&self.moved_bounds) {
+            let i = *bi as usize;
+            if bb.min.x <= bb.max.x {
+                // Room for some steps of the way it is going, or fast things would change the tree in each.
+                self.tree.update(self.bodies.proxy[i], *bb, self.bodies.vel(i) * (dt * 4.0));
             }
         }
         self.tree.rebuild_incremental(16);

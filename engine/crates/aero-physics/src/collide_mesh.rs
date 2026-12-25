@@ -5,6 +5,7 @@ use crate::collide_extra::closest_point_triangle;
 use crate::gjk::gjk_epa;
 use crate::hull::ConvexHull;
 use crate::shape::Shape;
+use crate::solids::{solid_solid, Solid};
 use crate::types::{fmax, fmin};
 use aero_math::{Aabb, Mat3, Quat, Vec3};
 
@@ -59,7 +60,10 @@ pub(crate) fn reduce_to_four(cands: &mut [ContactPoint], normal: Vec3, out: &mut
             + (cands[i].point_a - cands[i2].point_a).length_squared();
         if d > score_max { score_max = d; i3 = i; }
     }
-    for &idx in &[i0, i1, i2, i3] { out.push(cands[idx]); }
+    let kept = [i0, i1, i2, i3];
+    for (k, &idx) in kept.iter().enumerate() {
+        if !kept[..k].contains(&idx) { out.push(cands[idx]); }
+    }
 }
 
 pub(crate) fn collide_convex_mesh(
@@ -159,6 +163,13 @@ fn convex_triangle(
             Some(m)
         }
         Shape::Box { half } => box_triangle(pa, ra, half, v0, v1, v2, tri_n, spec, tri_id),
+        Shape::ConvexHull(ref hull) => {
+            if tri_n.dot(pa + ra * hull.center - v0) < -0.5 { return None; }
+            let ground = Solid::Triangle([v0, v1, v2], tri_n);
+            let mut m = solid_solid(&Solid::Hull(hull), pa, ra, &ground, Vec3::ZERO, Quat::IDENTITY, spec)?;
+            for p in &mut m.points[..m.count] { p.id ^= tri_id.wrapping_mul(0x9e37_79b1); }
+            Some(m)
+        }
         _ => {
             let center = (v0 + v1 + v2) * (1.0 / 3.0);
             let hull = ConvexHull::from_points(&[v0, v1, v2, center - tri_n * 0.05]).ok()?;

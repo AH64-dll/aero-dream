@@ -71,7 +71,7 @@ pub(crate) struct Stock {
 impl Stock {
     pub fn upload(c: &mut Commands, model: Rc<Loaded>) -> Result<Stock> {
         fn bytes<T>(all: &[T]) -> u64 {
-            std::mem::size_of_val::<[T]>(all) as u64
+            (all.len() * std::mem::size_of::<T>()) as u64
         }
         let m = &model.cooked;
         // Every part counts its vertices from its own first one, so that bent copies need room for nothing else.

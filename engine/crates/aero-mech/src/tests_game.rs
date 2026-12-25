@@ -288,27 +288,123 @@ fn hit_sweep_reports_each_target_once_with_place_and_direction() {
 }
 
 #[test]
-fn breakable_shatters_into_shards_on_impact() {
+fn a_dropped_vase_breaks_into_pieces() {
     let pool = Pool::new(1);
     let mut w = new_world();
     let _floor = spawn_body(&mut w, 0, 1, Vec3::new(0.0, -0.5, 0.0), Vec3::new(20.0, 0.5, 20.0));
     let vase = spawn_body(&mut w, 2, 1, Vec3::new(0.0, 5.0, 0.0), Vec3::splat(0.5));
     w.add(vase, w.table_number(Breakable::NAME).unwrap()).unwrap();
-    w.set(vase, Breakable::NAME, "threshold", &Value::F32(3.0)).unwrap();
-    w.set(vase, Breakable::NAME, "chunks", &Value::U32(4)).unwrap();
     let mut m = Mechanics::new();
-    let mut shattered = false;
-    let ev_sh = w.texts.put("shatter");
-    for _ in 0..90 {
+    for _ in 0..200 {
         m.step(&mut w, &pool, 1.0 / 60.0);
-        if w.events.last().iter().any(|e| e.kind == ev_sh && e.source == vase) {
-            shattered = true;
-            break;
-        }
         w.end_tick();
     }
-    assert!(shattered, "breakable did not shatter on impact");
-    assert!(w.table("body").unwrap().len() >= 5, "shards were not spawned");
+    let Ok(Value::U32(loose)) = w.get(vase, Breakable::NAME, "loose") else { panic!() };
+    assert!(loose > 4, "{loose}");
+    let views = m.rubble();
+    assert_eq!(views.len(), 1);
+    for ((turn, shift), cell) in views[0].cells.iter().zip(&views[0].pattern.cells) {
+        let at = *turn * cell.at + *shift;
+        assert!(at.y > 0.0 && at.y < 1.2, "{at:?}");
+    }
+}
+
+/// Two walls with a roof on them, and one more wall further away.
+fn house() -> (World, [Entity; 4]) {
+    let mut w = new_world();
+    spawn_body(&mut w, 0, 1, Vec3::new(0.0, -0.5, 0.0), Vec3::new(60.0, 0.5, 60.0));
+    let parts = [
+        spawn_body(&mut w, 0, 1, Vec3::new(-2.0, 1.5, 0.0), Vec3::new(0.15, 1.5, 2.5)),
+        spawn_body(&mut w, 0, 1, Vec3::new(2.0, 1.5, 0.0), Vec3::new(0.15, 1.5, 2.5)),
+        spawn_body(&mut w, 0, 1, Vec3::new(0.0, 3.1, 0.0), Vec3::new(2.15, 0.1, 2.5)),
+        spawn_body(&mut w, 0, 1, Vec3::new(30.0, 1.5, 0.0), Vec3::new(0.15, 1.5, 2.5)),
+    ];
+    for p in parts {
+        w.add(p, w.table_number(Breakable::NAME).unwrap()).unwrap();
+        w.set(p, "body", "density", &Value::F32(2000.0)).unwrap();
+        w.set(p, Breakable::NAME, "strength", &Value::F32(3.0)).unwrap();
+    }
+    (w, parts)
+}
+
+fn blast(w: &mut World, at: Vec3, power: f32) -> Entity {
+    let e = w.spawn(None);
+    for t in ["place", "blast"] {
+        w.add(e, w.table_number(t).unwrap()).unwrap();
+    }
+    w.set(e, "place", "position", &Value::Vec3(at)).unwrap();
+    w.set(e, "blast", "power", &Value::F32(power)).unwrap();
+    w.set(e, "blast", "go", &Value::U32(1)).unwrap();
+    e
+}
+
+fn loose(w: &World, e: Entity) -> u32 {
+    match w.get(e, Breakable::NAME, "loose") {
+        Ok(Value::U32(n)) => n,
+        _ => panic!(),
+    }
+}
+
+#[test]
+fn a_house_stands_until_a_blast_takes_its_walls() {
+    let pool = Pool::new(4);
+    let (mut w, parts) = house();
+    let mut m = Mechanics::new();
+    for _ in 0..120 {
+        m.step(&mut w, &pool, 1.0 / 60.0);
+        w.end_tick();
+    }
+    assert_eq!(parts.map(|p| loose(&w, p)), [0; 4]);
+    for x in [-1.5, 1.5] {
+        for z in [-1.5, 1.5] {
+            blast(&mut w, Vec3::new(x, 0.5, z), 40.0);
+        }
+    }
+    // The state in the middle of a collapse can be saved and goes on in the same way.
+    for _ in 0..40 {
+        m.step(&mut w, &pool, 1.0 / 60.0);
+        w.end_tick();
+    }
+    let ends = |m: &Mechanics| m.rubble().iter().flat_map(|r| r.cells.clone()).collect::<Vec<_>>();
+    let mut w2 = World::load(&w.save()).unwrap();
+    let mut m2 = Mechanics::new();
+    m2.load(&w2, &m.save()).unwrap();
+    for i in 0..200 {
+        m.step(&mut w, &pool, 1.0 / 60.0);
+        w.end_tick();
+        m2.step(&mut w2, &Pool::new(1), 1.0 / 60.0);
+        assert!(ends(&m) == ends(&m2), "the loaded one goes another way after {i} ticks");
+        w2.end_tick();
+    }
+    let now = parts.map(|p| loose(&w, p));
+    println!("loose {now:?} of {:?}", m.rubble().iter().map(|r| r.cells.len()).collect::<Vec<_>>());
+    assert!(now[0] > 40 && now[1] > 40 && now[2] > 60, "{now:?}");
+    // Only what flies over to it may hit the one far away.
+    assert!(now[3] < 10, "{now:?}");
+    assert_eq!(w.hash(), w2.hash());
+    let views = m.rubble();
+    let roof = views.iter().find(|v| v.entity == parts[2]).unwrap();
+    let left = roof.cells.iter().zip(&roof.pattern.cells).filter(|((q, t), c)| (*q * c.at + *t).distance(Vec3::new(0.0, 3.1, 0.0)) < 3.5).count();
+    assert!(left * 5 < roof.cells.len(), "{left} pieces of the roof are still up there");
+}
+
+#[test]
+fn a_heavy_ball_goes_through_a_wall() {
+    let pool = Pool::new(1);
+    let (mut w, parts) = house();
+    let ball = spawn_body(&mut w, 2, 2, Vec3::new(36.0, 1.5, 0.0), Vec3::splat(0.4));
+    w.set(ball, "body", "density", &Value::F32(7000.0)).unwrap();
+    w.set(ball, "body", "velocity", &Value::Vec3(Vec3::new(-30.0, 1.5, 0.0))).unwrap();
+    let mut m = Mechanics::new();
+    for _ in 0..40 {
+        m.step(&mut w, &pool, 1.0 / 60.0);
+        w.end_tick();
+    }
+    let Ok(Value::Vec3(at)) = w.get(ball, "place", "position") else { panic!() };
+    println!("ball at {at:?}, loose {}", loose(&w, parts[3]));
+    assert!(at.x < 29.0, "{at:?}");
+    let off = loose(&w, parts[3]);
+    assert!(off > 3 && off < 60, "{off}");
 }
 
 #[test]

@@ -13,6 +13,8 @@ pub struct ConvexHull {
     pub offsets: Vec<f32>,
     /// Coplanar polygon loops merged from `faces`, used for manifold clipping.
     pub polygons: Vec<HullPolygon>,
+    /// Every edge between two polygons once.
+    pub edges: Vec<(u32, u32)>,
     pub center: Vec3,
     pub local_bounds: Aabb,
 }
@@ -400,9 +402,10 @@ fn compact_hull(pts: &[Vec3], tris: &[QFace], interior: Vec3) -> Result<ConvexHu
         let mut n = n_raw / len;
         let mut off = n.dot(pa);
         if n.dot(interior) > off {
-            n = -n;
-            off = -off;
+            // Reckoned anew, not negated, so that the same faces give the same hull to the last bit.
             tri.swap(1, 2);
+            n = (vertices[tri[1] as usize] - pa).cross(vertices[tri[2] as usize] - pa) / len;
+            off = n.dot(pa);
         }
         faces.push(tri);
         normals.push(n);
@@ -411,14 +414,52 @@ fn compact_hull(pts: &[Vec3], tris: &[QFace], interior: Vec3) -> Result<ConvexHu
     if faces.len() < 4 || vertices.len() < 4 {
         return Err(PhysicsError::new("convex hull collapsed during build"));
     }
+    Ok(finish(vertices, faces, normals, offsets))
+}
+
+/// The hull of faces that were made before, exactly as it was then.
+pub(crate) fn hull_of(vertices: Vec<Vec3>, faces: Vec<[u32; 3]>) -> Result<ConvexHull, PhysicsError> {
+    if vertices.len() < 4 || faces.len() < 4 || faces.iter().flatten().any(|i| *i as usize >= vertices.len()) {
+        return Err(PhysicsError::new("invalid convex hull"));
+    }
+    let (mut normals, mut offsets) = (Vec::with_capacity(faces.len()), Vec::with_capacity(faces.len()));
+    for t in &faces {
+        let [a, b, c] = t.map(|i| vertices[i as usize]);
+        let raw = (b - a).cross(c - a);
+        let len = raw.length();
+        if !(len > 0.0) {
+            return Err(PhysicsError::new("convex hull has an empty face"));
+        }
+        let n = raw / len;
+        normals.push(n);
+        offsets.push(n.dot(a));
+    }
+    Ok(finish(vertices, faces, normals, offsets))
+}
+
+fn finish(vertices: Vec<Vec3>, faces: Vec<[u32; 3]>, normals: Vec<Vec3>, offsets: Vec<f32>) -> ConvexHull {
     let mut center = Vec3::ZERO;
     for &v in &vertices {
         center += v;
     }
     center /= vertices.len() as f32;
     let local_bounds = Aabb::of(&vertices);
-    let polygons = build_polygons(&vertices, &faces, &normals, &offsets);
-    Ok(ConvexHull { vertices, faces, normals, offsets, polygons, center, local_bounds })
+    let mut polygons = build_polygons(&vertices, &faces, &normals, &offsets);
+    // Slivers have poor normals. A plane that cuts through its own hull would report a gap where there is none.
+    for p in &mut polygons {
+        for v in &vertices {
+            p.offset = fmax(p.offset, v.dot(p.normal));
+        }
+    }
+    let mut edges: Vec<(u32, u32)> = Vec::with_capacity(vertices.len() + polygons.len());
+    for p in &polygons {
+        for k in 0..p.verts.len() {
+            let (a, b) = (p.verts[k], p.verts[(k + 1) % p.verts.len()]);
+            let e = (a.min(b), a.max(b));
+            if !edges.contains(&e) { edges.push(e); }
+        }
+    }
+    ConvexHull { vertices, faces, normals, offsets, polygons, edges, center, local_bounds }
 }
 
 /// Groups coplanar triangles into ordered convex polygon loops for clean face clipping.
@@ -429,7 +470,14 @@ fn build_polygons(
     offsets: &[f32],
 ) -> Vec<HullPolygon> {
     let mut groups: Vec<(Vec3, f32, Vec<[u32; 3]>)> = Vec::new();
-    for i in 0..faces.len() {
+    // The largest first, as their normals are the best.
+    let area = |i: usize| {
+        let [a, b, c] = faces[i].map(|k| vertices[k as usize]);
+        (b - a).cross(c - a).length_squared()
+    };
+    let mut order: Vec<usize> = (0..faces.len()).collect();
+    order.sort_by(|a, b| area(*b).total_cmp(&area(*a)).then(a.cmp(b)));
+    for i in order {
         let n = normals[i];
         let off = offsets[i];
         let mut placed = false;

@@ -1,11 +1,10 @@
-//! Vehicles, water buoyancy volumes, swept fight hitboxes, and Voronoi breakables.
+//! Vehicles, water buoyancy volumes, and swept fight hitboxes.
 
-use crate::components::{Breakable, Car, HitSweep, Water};
+use crate::components::{Car, HitSweep, Water};
 use crate::Mechanics;
 use aero_math::{Aabb, Vec3};
 use aero_physics::{
-    apply_buoyancy, fracture_voronoi, random_seeds_in_hull, BodyId, ConvexHull, Drivetrain,
-    Material, QueryFilter, Shape, Vehicle, VehicleInput, WaterVolume, WheelDesc,
+    apply_buoyancy, BodyId, Drivetrain, QueryFilter, Shape, Vehicle, VehicleInput, WaterVolume, WheelDesc,
 };
 use aero_script::{row_of, rows, Component, Place};
 use aero_world::{Entity, Event, Text, Value, World};
@@ -263,98 +262,5 @@ impl Mechanics {
 
     fn body_layer_set(&mut self, id: BodyId, layer: u32) {
         self.phys.set_body_layer(id, layer);
-    }
-
-    pub(crate) fn step_breakables(&mut self, world: &mut World) {
-        if world.table(Breakable::NAME).is_err() { return; }
-        let mut to_break: Vec<(Entity, Entity, f32, Vec3, u32, u32)> = Vec::new();
-        {
-            let (ents, list) = rows::<Breakable>(world);
-            for (row, br) in list.iter().enumerate() {
-                let Some(ea) = world.entity(ents[row]) else { continue };
-                let Some(bid) = self.body_of(ea) else { continue };
-                if br.broken != 0 {
-                    let at = self.phys.position(bid).unwrap_or(Vec3::ZERO);
-                    to_break.push((ea, ea, br.threshold, at, br.chunks.clamp(2, 16), br.seed));
-                    continue;
-                }
-                for ev in &self.phys.events {
-                    if ev.is_sensor || ev.speed < br.threshold { continue; }
-                    if ev.a == bid || ev.b == bid {
-                        let other_b = if ev.a == bid { ev.b } else { ev.a };
-                        let other_e = self.body_to_entity
-                            .get(other_b.index as usize)
-                            .copied()
-                            .unwrap_or(ea);
-                        to_break.push((ea, other_e, ev.speed, ev.point, br.chunks.clamp(2, 16), br.seed));
-                        break;
-                    }
-                }
-            }
-        }
-        if to_break.is_empty() { return; }
-        let ev_shatter = Text(world.texts.put("shatter").0);
-        let pt_tbl = world.table_number("place").ok();
-        let bt_tbl = world.table_number("body").ok();
-        for (ea, other, speed, hit_pt, chunk_cnt, seed) in to_break {
-            let Some(bid) = self.body_of(ea) else { continue };
-            let (Some(pos), Some(rot)) = (self.phys.position(bid), self.phys.rotation(bid)) else {
-                continue;
-            };
-            let vel = self.phys.linear_velocity(bid).unwrap_or(Vec3::ZERO);
-            let ang = self.phys.angular_velocity(bid).unwrap_or(Vec3::ZERO);
-            let half = match world.get(ea, "body", "half") {
-                Ok(Value::Vec3(h)) if h.x > 0.01 && h.y > 0.01 && h.z > 0.01 => h,
-                _ => Vec3::splat(0.5),
-            };
-            let density = match world.get(ea, "body", "density") {
-                Ok(Value::F32(d)) if d > 0.1 => d,
-                _ => 400.0,
-            };
-            let corners = [
-                Vec3::new(-half.x, -half.y, -half.z), Vec3::new(half.x, -half.y, -half.z),
-                Vec3::new(half.x, half.y, -half.z), Vec3::new(-half.x, half.y, -half.z),
-                Vec3::new(-half.x, -half.y, half.z), Vec3::new(half.x, -half.y, half.z),
-                Vec3::new(half.x, half.y, half.z), Vec3::new(-half.x, half.y, half.z),
-            ];
-            let Ok(hull) = ConvexHull::from_points(&corners) else { continue };
-            let seeds = random_seeds_in_hull(&hull, chunk_cnt as usize, seed as u64 + 17);
-            let chunks = fracture_voronoi(&hull, &seeds);
-            let _ = world.set(ea, Breakable::NAME, "broken", &Value::U32(1));
-            let _ = world.set(ea, "body", "sensor", &Value::U32(1));
-            if let (Some(pt), Some(bt)) = (pt_tbl, bt_tbl) {
-                let mut mat = Material::default();
-                mat.friction = 0.6;
-                let spawned = aero_physics::spawn_fracture_chunks(
-                    &mut self.phys, bid, &chunks, mat, 1, u32::MAX,
-                );
-                // Detach original entity from its removed body so sync won't double-remove it.
-                if let Some(s) = self.body_slots.get_mut(ea.index as usize) {
-                    s.active = false;
-                }
-                for (ci, sbid) in spawned.into_iter().enumerate() {
-                    let sp = self.phys.position(sbid).unwrap_or(pos);
-                    let sr = self.phys.rotation(sbid).unwrap_or(rot);
-                    let sv = self.phys.linear_velocity(sbid).unwrap_or(vel);
-                    let sw = self.phys.angular_velocity(sbid).unwrap_or(ang);
-                    let shalf = chunks.get(ci).map(|c| c.hull.local_bounds.half()).unwrap_or(half * 0.5);
-                    self.phys.remove_body(sbid);
-                    let e_sh = world.spawn(None);
-                    let _ = world.add(e_sh, pt);
-                    let _ = world.add(e_sh, bt);
-                    let _ = world.set(e_sh, "place", "position", &Value::Vec3(sp));
-                    let _ = world.set(e_sh, "place", "rotation", &Value::Quat(sr));
-                    let _ = world.set(e_sh, "body", "kind", &Value::U32(2));
-                    let _ = world.set(e_sh, "body", "shape", &Value::U32(1));
-                    let _ = world.set(e_sh, "body", "half", &Value::Vec3(shalf.max(Vec3::splat(0.05))));
-                    let _ = world.set(e_sh, "body", "velocity", &Value::Vec3(sv));
-                    let _ = world.set(e_sh, "body", "spin", &Value::Vec3(sw));
-                    let _ = world.set(e_sh, "body", "density", &Value::F32(density));
-                }
-            }
-            world.events.send(Event {
-                kind: ev_shatter, source: ea, target: other, value: speed, at: hit_pt,
-            });
-        }
     }
 }

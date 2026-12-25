@@ -19,6 +19,7 @@ pub mod body;
 pub mod buoyancy;
 pub mod character;
 pub mod collide;
+mod solids;
 mod collide_extra;
 mod collide_mesh;
 pub mod color;
@@ -43,6 +44,8 @@ pub mod snapshot;
 mod snapshot_shape;
 pub mod softbody;
 mod solver_scalar;
+pub mod pieces;
+pub mod stress;
 pub mod solver_wide;
 pub mod tree;
 mod tree_rebuild;
@@ -63,6 +66,8 @@ pub use heightfield::HeightField;
 pub use hull::ConvexHull;
 pub use joint::{JointDesc, JointKind};
 pub use mass::MassProps;
+pub use pieces::{Cut, Pattern, PatternBond, PatternCell, PatternKind};
+pub use stress::Stress;
 pub use pbd::{DistanceLink, ParticlePin, PbdSystem};
 pub use queries::{CastHit, ClosestPointHit};
 pub use ragdoll::{Ragdoll, RagdollBone};
@@ -77,6 +82,8 @@ pub use world::World;
 
 #[cfg(test)]
 mod tests_extras;
+#[cfg(test)]
+mod tests_pieces;
 #[cfg(test)]
 mod tests_more;
 #[cfg(test)]

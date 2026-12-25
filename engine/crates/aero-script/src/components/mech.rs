@@ -1,7 +1,7 @@
 //! Joints, doors, cars and what else moves by itself.
 use crate::component;
 use aero_math::*;
-use aero_world::Entity;
+use aero_world::{Entity, Text};
 
 component! {
     /// Connects this entity's `Body` to `target`'s `Body` with a physics joint.
@@ -180,13 +180,29 @@ component! {
         hits: u32 = 0;
     }
 
-    /// Breaks a dynamic or static `Body` into Voronoi shards on hard impact or script trigger.
+    /// A `body` that breaks into pieces where something hits it, and falls where nothing carries it any more.
     pub struct Breakable("breakable") {
-        /// Minimum closing impact speed to shatter (m/s).
-        threshold: f32 = 6.0, 0.1..=1000.0;
-        chunks: u32 = 4, 2.0..=16.0;
+        /// stone, brick, wood or glass.
+        kind: Text = Text(0);
+        /// About how long a piece is, in metres.
+        piece: f32 = 0.4, 0.02..=100.0;
+        /// How much more than usual it holds.
+        strength: f32 = 1.0, 0.001..=1000.0;
+        /// Another number breaks it in another way.
         seed: u32 = 1;
-        /// Set to 1 to force shatter; set to 1 by engine once broken.
-        broken: u32 = 0, 0.0..=1.0;
+        /// Set it to 1, and everything falls apart.
+        shatter: u32 = 0, 0.0..=1.0;
+        /// Pieces that came off, written by the engine.
+        loose: u32 = 0;
+    }
+
+    /// An explosion. It throws bodies and walkers, breaks what is `breakable`, and pushes smoke and water away.
+    pub struct Blast("blast") {
+        /// Kilograms of explosive: a grenade has 0.2, a car bomb 100.
+        power: f32 = 5.0, 0.001..=100000.0;
+        /// How much further than usual it throws things.
+        push: f32 = 1.0, 0.0..=100.0;
+        /// Goes up for one explosion. One that begins with 1 goes off at once.
+        go: u32 = 0;
     }
 }

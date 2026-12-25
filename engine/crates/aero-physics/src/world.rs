@@ -75,8 +75,8 @@ pub struct World {
     pub settings: WorldSettings,
     pub step_count: u64,
     pub(crate) shapes: Vec<ShapeSlot>,
-    shape_free: Vec<u32>,
-    pub(crate) bodies: BodyStore,
+    pub(crate) shape_free: Vec<u32>,
+    pub bodies: BodyStore,
     pub(crate) tree: DynamicTree,
     pub(crate) pair_cache: Vec<CachedPair>,
     pub(crate) pair_poses: Vec<CachedPairPose>,
@@ -89,6 +89,11 @@ pub struct World {
     pub(crate) active_bodies: Vec<u32>,
     pub(crate) active_flags: Vec<bool>,
     pub(crate) sap_bounds: Vec<Aabb>,
+    /// The generation of the body that a bound was made for, while that body lies still.
+    pub(crate) sap_known: Vec<u32>,
+    /// Pairs with contacts in many places, and those contacts.
+    pub(crate) wide_pairs: Vec<u32>,
+    pub(crate) wide_results: Vec<Vec<crate::collide::Manifold>>,
     pub(crate) sap: SapBroadphase,
     pub(crate) candidate_pairs: Vec<(u32, u32)>,
     pub(crate) cand_reuse: Vec<i32>,
@@ -107,6 +112,7 @@ pub struct World {
     pub(crate) wide_blocks: Vec<WideManifold8>,
     pub(crate) color_block_ranges: [std::ops::Range<usize>; PARALLEL_COLORS],
     pub(crate) sleep_edges: Vec<(u32, u32)>,
+    pub(crate) moved_bounds: Vec<aero_math::Aabb>,
     pub(crate) joint_edges: Vec<(u32, u32)>,
     pub(crate) islands: IslandSolver,
     pub(crate) wake_list: Vec<u32>,
@@ -138,6 +144,9 @@ impl World {
             active_bodies: Vec::new(),
             active_flags: Vec::new(),
             sap_bounds: Vec::new(),
+            sap_known: Vec::new(),
+            wide_pairs: Vec::new(),
+            wide_results: Vec::new(),
             sap: SapBroadphase::new(),
             candidate_pairs: Vec::new(),
             cand_reuse: Vec::new(),
@@ -156,6 +165,7 @@ impl World {
             wide_blocks: Vec::new(),
             color_block_ranges: empty_ranges,
             sleep_edges: Vec::new(),
+            moved_bounds: Vec::new(),
             joint_edges: Vec::new(),
             islands: IslandSolver::default(),
             wake_list: Vec::new(),
@@ -232,38 +242,57 @@ impl World {
         Ok(id)
     }
 
-    pub fn remove_body(&mut self, id: BodyId) -> bool {
-        if !self.bodies.is_valid(id) {
-            return false;
-        }
-        let i = id.index as usize;
-        let p = self.bodies.proxy[i];
-        if p != NULL_NODE {
-            self.tree.remove(p);
-            self.bodies.proxy[i] = NULL_NODE;
-        }
-        // Wake touching dynamic bodies so nothing stays floating asleep.
-        for pair in &self.pair_cache {
-            if pair.a == id.index && (pair.b as usize) < self.bodies.len() {
-                self.bodies.wake(pair.b as usize);
-            } else if pair.b == id.index && (pair.a as usize) < self.bodies.len() {
-                self.bodies.wake(pair.a as usize);
+    /// Forgets a shape. No body may still use it.
+    pub fn remove_shape(&mut self, id: ShapeId) {
+        if let Some(slot) = self.shapes.get_mut(id.index as usize) {
+            if slot.gen == id.gen && slot.shape.take().is_some() {
+                self.shape_free.push(id.index);
             }
         }
-        self.bodies.alive[i] = false;
-        self.bodies.free_list.push(id.index);
+    }
+
+    /// Removes many at once, which is far quicker than one by one, and wakes what touched them.
+    pub fn remove_bodies(&mut self, ids: &[BodyId]) {
+        let mut gone = vec![false; self.bodies.len()];
+        let mut any = false;
+        for id in ids {
+            if !self.bodies.is_valid(*id) {
+                continue;
+            }
+            let i = id.index as usize;
+            let proxy = std::mem::replace(&mut self.bodies.proxy[i], NULL_NODE);
+            if proxy != NULL_NODE {
+                self.tree.remove(proxy);
+            }
+            self.bodies.alive[i] = false;
+            self.bodies.free_list.push(id.index);
+            (gone[i], any) = (true, true);
+        }
+        if !any {
+            return;
+        }
         let mut keep = 0usize;
-        for idx in 0..self.pair_cache.len() {
-            let pair = self.pair_cache[idx];
-            if pair.a != id.index && pair.b != id.index {
-                self.pair_cache[keep] = pair;
-                self.pair_poses[keep] = self.pair_poses[idx];
-                keep += 1;
+        for k in 0..self.pair_cache.len() {
+            let pair = self.pair_cache[k];
+            match (gone[pair.a as usize], gone[pair.b as usize]) {
+                (false, false) => {
+                    self.pair_cache[keep] = pair;
+                    self.pair_poses[keep] = self.pair_poses[k];
+                    keep += 1;
+                }
+                (true, false) => self.bodies.wake(pair.b as usize),
+                (false, true) => self.bodies.wake(pair.a as usize),
+                _ => {}
             }
         }
         self.pair_cache.truncate(keep);
         self.pair_poses.truncate(keep);
-        true
+    }
+
+    pub fn remove_body(&mut self, id: BodyId) -> bool {
+        let was_there = self.bodies.is_valid(id);
+        self.remove_bodies(&[id]);
+        was_there
     }
 
     pub fn body_count(&self) -> usize {
@@ -306,6 +335,9 @@ impl World {
             return;
         }
         let i = id.index as usize;
+        if let Some(known) = self.sap_known.get_mut(i) {
+            *known = u32::MAX;
+        }
         let q = rot.normalize();
         let disp = pos - self.bodies.pos(i);
         self.bodies.px[i] = pos.x; self.bodies.py[i] = pos.y; self.bodies.pz[i] = pos.z;

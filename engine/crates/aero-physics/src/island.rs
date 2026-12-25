@@ -171,7 +171,8 @@ impl IslandSolver {
             // speed is purely minor vertical stack bias (<= 3x threshold).
             let lin_ok = v2 <= lin2 || (eff_v2 <= lin2 && v2 <= lin2 * 9.0);
             let ang_ok = w2 <= ang2 || (eff_w2 <= ang2 && w2 <= ang2 * 4.0);
-            if bodies.allow_sleep[i] && lin_ok && ang_ok {
+            let stays = bodies.stays(i, dt);
+            if bodies.allow_sleep[i] && (lin_ok && ang_ok || stays) {
                 bodies.sleep_timer[i] += dt;
             } else {
                 bodies.sleep_timer[i] = 0.0;
@@ -180,7 +181,7 @@ impl IslandSolver {
                 self.joint_ok[root] = false;
             }
             // Seed the awake barrier with bodies undergoing real motion or disallowed from sleep.
-            if !bodies.allow_sleep[i] || eff_v2 > lin2 * 4.0 || eff_w2 > ang2 * 4.0 || !lin_ok || !ang_ok {
+            if !bodies.allow_sleep[i] || !stays && (eff_v2 > lin2 * 4.0 || eff_w2 > ang2 * 4.0 || !lin_ok || !ang_ok) {
                 self.awake_dist[i] = 0;
                 self.queue.push(i as u32);
             }
