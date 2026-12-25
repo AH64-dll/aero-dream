@@ -1,0 +1,168 @@
+use crate::schema::Schema;
+use crate::{Kind, Value};
+
+pub(crate) const NOWHERE: u32 = u32::MAX;
+
+/// All components of one kind: one row for each entity that has it, side by side, in no special order.
+#[derive(Clone)]
+pub struct Table {
+    schema: Schema,
+    /// Rows as words, since every field is aligned to 4.
+    words: Vec<u32>,
+    entities: Vec<u32>,
+    /// The row of each entity, by its index.
+    rows: Vec<u32>,
+    default_row: Vec<u32>,
+    /// Goes up whenever something here may have changed.
+    pub version: u64,
+}
+
+fn to_words(bytes: &[u8]) -> Vec<u32> {
+    bytes.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
+}
+
+impl Table {
+    pub fn new(schema: Schema) -> Self {
+        let default_row = to_words(&schema.default_row());
+        Self { schema, words: Vec::new(), entities: Vec::new(), rows: Vec::new(), default_row, version: 0 }
+    }
+
+    pub fn schema(&self) -> &Schema {
+        &self.schema
+    }
+    pub fn len(&self) -> usize {
+        self.entities.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.entities.is_empty()
+    }
+    /// The index of the entity in each row.
+    pub fn entities(&self) -> &[u32] {
+        &self.entities
+    }
+    /// Words in a row.
+    pub fn stride(&self) -> usize {
+        self.schema.size() / 4
+    }
+    pub fn words(&self) -> &[u32] {
+        &self.words
+    }
+    pub fn words_mut(&mut self) -> &mut [u32] {
+        self.version += 1;
+        &mut self.words
+    }
+    /// The row of each entity index, or `u32::MAX`. It may be shorter than the highest index.
+    pub fn row_numbers(&self) -> &[u32] {
+        &self.rows
+    }
+
+    pub fn row_of(&self, entity: u32) -> Option<usize> {
+        self.rows.get(entity as usize).filter(|r| **r != NOWHERE).map(|r| *r as usize)
+    }
+
+    /// Adds a row of defaults, or gives the row that is there.
+    pub(crate) fn add(&mut self, entity: u32) -> usize {
+        if let Some(row) = self.row_of(entity) {
+            return row;
+        }
+        self.version += 1;
+        if self.rows.len() <= entity as usize {
+            self.rows.resize(entity as usize + 1, NOWHERE);
+        }
+        let row = self.entities.len();
+        self.rows[entity as usize] = row as u32;
+        self.entities.push(entity);
+        self.words.extend_from_slice(&self.default_row);
+        row
+    }
+
+    /// The last row moves into the hole.
+    pub(crate) fn remove(&mut self, entity: u32) -> bool {
+        let Some(row) = self.row_of(entity) else { return false };
+        self.version += 1;
+        let (last, stride) = (self.entities.len() - 1, self.stride());
+        if row != last {
+            let moved = self.entities[last];
+            self.words.copy_within(last * stride..(last + 1) * stride, row * stride);
+            self.entities[row] = moved;
+            self.rows[moved as usize] = row as u32;
+        }
+        self.words.truncate(last * stride);
+        self.entities.pop();
+        self.rows[entity as usize] = NOWHERE;
+        true
+    }
+
+    pub(crate) fn get(&self, row: usize, field: usize) -> Value {
+        let f = &self.schema.fields[field];
+        let at = row * self.stride() + f.offset as usize / 4;
+        let mut bytes = [0u8; 16];
+        for (i, word) in self.words[at..at + f.kind.size() as usize / 4].iter().enumerate() {
+            bytes[i * 4..i * 4 + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        Value::from_bytes(f.kind, &bytes)
+    }
+
+    pub(crate) fn set(&mut self, row: usize, field: usize, value: Value) {
+        let f = &self.schema.fields[field];
+        let (count, at) = (f.kind.size() as usize / 4, row * self.stride() + f.offset as usize / 4);
+        self.words[at..at + count].copy_from_slice(&to_words(&value.to_bytes())[..count]);
+        self.version += 1;
+    }
+
+    /// Takes a new list of fields. A field keeps its values if its name stays and its kind is the same or a
+    /// number that converts. New fields get their defaults, and others go.
+    pub(crate) fn migrate(&mut self, schema: Schema) {
+        if self.schema.same_layout(&schema) {
+            self.default_row = to_words(&schema.default_row());
+            self.schema = schema;
+            return;
+        }
+        let mut next = Table::new(schema);
+        next.words.reserve(self.len() * next.stride());
+        let sources: Vec<Option<usize>> =
+            next.schema.fields.iter().map(|f| self.schema.fields.iter().position(|o| o.name == f.name)).collect();
+        for (row, entity) in self.entities.iter().enumerate() {
+            next.add(*entity);
+            for (field, source) in sources.iter().enumerate() {
+                let old = source.map(|s| self.get(row, s));
+                if let Some(value) = old.and_then(|v| convert(v, next.schema.fields[field].kind)) {
+                    next.set(row, field, value);
+                }
+            }
+        }
+        next.version = self.version + 1;
+        *self = next;
+    }
+
+    pub(crate) fn put_rows(&mut self, entities: Vec<u32>, words: Vec<u32>) {
+        self.rows.clear();
+        for (row, entity) in entities.iter().enumerate() {
+            if self.rows.len() <= *entity as usize {
+                self.rows.resize(*entity as usize + 1, NOWHERE);
+            }
+            self.rows[*entity as usize] = row as u32;
+        }
+        self.entities = entities;
+        self.words = words;
+        self.version += 1;
+    }
+}
+
+fn convert(value: Value, kind: Kind) -> Option<Value> {
+    if value.kind() == kind {
+        return Some(value);
+    }
+    let number = match value {
+        Value::F32(v) => v as f64,
+        Value::I32(v) => v as f64,
+        Value::U32(v) => v as f64,
+        _ => return None,
+    };
+    match kind {
+        Kind::F32 => Some(Value::F32(number as f32)),
+        Kind::I32 => Some(Value::I32(number as i32)),
+        Kind::U32 => Some(Value::U32(number as u32)),
+        _ => None,
+    }
+}
