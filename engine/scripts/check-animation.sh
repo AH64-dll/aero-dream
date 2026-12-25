@@ -17,6 +17,7 @@ model = json.loads(data[20:end])
 lower = dict(model['animations'][0], name='lower')
 lower['samplers'] = [dict(s, interpolation='STEP') for s in lower['samplers']]
 model['animations'].append(lower)
+model['animations'].append(dict(model['animations'][0], name='third'))
 chunk = json.dumps(model, separators=(',', ':')).encode()
 chunk += b' ' * (-len(chunk) % 4)
 body = struct.pack('<I', len(chunk)) + b'JSON' + chunk + data[end:]
@@ -120,6 +121,41 @@ expect 'get twin.animator.time' 0.5
 live 'step 30t'
 expect 'get twin.animator.blend_elapsed' 0
 expect 'get twin.animator.time' 0
+# A live reversal must keep the exact displayed pose until the next tick.
+live 'set twin.animator.speed=0'
+live 'set twin.animator.time=0.5'
+live 'set twin.animator.blend=0.2'
+live 'set twin.animator.clip=pulse'
+live 'step 3t'
+shot
+live 'set twin.animator.clip=lower'
+shot
+cmp "$captures/shot-17.png" "$captures/shot-18.png"
+live 'step 1t'
+expect 'get twin.animator.active' lower
+expect 'get twin.animator.time' 0.5
+expect 'get twin.animator.previous' pulse
+shot
+# Queue a third clip during the reversed fade and replay across the handoff.
+live 'set twin.animator.clip=third'
+shot
+cmp "$captures/shot-19.png" "$captures/shot-20.png"
+live 'save interrupted'
+live 'record interruptions'
+live 'step 1t'
+expect 'get twin.animator.active' lower
+live 'step 1t'
+expect 'get twin.animator.active' lower
+live 'step 6t'
+live 'record stop'
+expect 'get twin.animator.active' third
+expect 'get twin.animator.previous' lower
+expect 'get twin.animator.previous_time' 0.5
+shot
+live 'load interrupted'
+expect 'replay interruptions' '8 ticks, the same end'
+shot
+cmp "$captures/shot-21.png" "$captures/shot-22.png"
 live 'quit'
 wait "$pid"
 pid=
@@ -142,4 +178,9 @@ half, late, end = map(tops, [9, 10, 13])
 print('Transition top pixels', half, late, end)
 assert abs(half[1] - (c[1] + b[1]) / 2) <= 2
 assert half[1] < late[1] < end[1] and end == b
+before, reverse, queued = map(tops, [17, 19, 21])
+print('Interrupted transition top pixels', before, reverse, queued)
+assert c[1] < reverse[1] < before[1] < half[1]
+assert abs(queued[1] - half[1]) <= 1
+assert before[0] == reverse[0] == queued[0] == b[0]
 PY

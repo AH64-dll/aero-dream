@@ -31,3 +31,7 @@ cargo run --release --offline -p aero-anim --example bench
   the simulation. Compare PNG bytes at identical scene times. Across different ticks
   compare joint positions or silhouettes because time-dependent shading can change pixels.
   Exercise a draw after the edit and before the next tick to catch single-frame flashes.
+- During an interruption, animator.clip is the request and animator.active is the sampled
+  destination. Keep sampling active at its own duration until a third request takes over.
+  For a reversal swap both times and complement the weight. Compare the pre-tick frames,
+  then verify the direction of the first tick and replay through the queued switch.

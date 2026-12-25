@@ -114,7 +114,8 @@ component! {
 
     /// Plays animations of its model.
     pub struct Animator("animator") {
-        /// The clip to play. Changing it blends over.
+        /// Request a clip. Returning to the outgoing clip reverses the fade.
+        /// A third clip waits for the current fade to finish. Set blend to zero for a cut.
         clip: Text = Text(0);
         speed: f32 = 1.0, -10.0..=10.0;
         /// Seconds to blend.

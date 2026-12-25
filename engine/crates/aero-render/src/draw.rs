@@ -238,6 +238,9 @@ impl Renderer {
             let (mesh, clusters) = if let (Some(root),Some((clip,time))) = (&self.assets,&item.animation) {
                 let name = &scene.shapes[item.shape as usize];
                 let pose = self.models.get(root,name).and_then(|rig| {
+                    if let Some(request) = &item.pending {
+                        rig.borrow().clip(request)?;
+                    }
                     let outgoing = item.outgoing.as_ref().map(|(name,t,w)| (name.as_str(),*t,*w));
                     rig.borrow_mut().write(c,meshes[mesh as usize],clip,*time,outgoing)
                 });

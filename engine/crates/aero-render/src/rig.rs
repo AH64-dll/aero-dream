@@ -181,7 +181,7 @@ impl Rig {
         })
     }
 
-    fn clip(&self, name: &str) -> Result<usize> {
+    pub(crate) fn clip(&self, name: &str) -> Result<usize> {
         self.model
             .animations
             .iter()

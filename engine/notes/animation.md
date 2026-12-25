@@ -45,8 +45,11 @@ Set animator.clip to switch clips. The simulation advances the incoming and outg
 cursors with the same speed and looping policy. The blend uses simulation seconds even
 when speed is zero. Initial playback respects an authored time. Subsequent clips start
 at zero, or at the end when reversing. Blend zero switches immediately on the next tick.
-A second switch during a transition replaces the outgoing source with the current active
-clip, so rapid interruptions can still jump. Changing model discards the outgoing cursor.
+Requesting the outgoing clip swaps both cursors and complements the blend weight.
+A third clip waits for the fade to finish. The latest request wins and the next fade
+starts on the following tick. This bounds sampling at two clips and can delay a request
+by the remaining fade time. Set blend to zero for an immediate cut. Changing the model
+discards the outgoing cursor.
 
 The GLB renderer samples each original channel with its authored interpolation, crossfades
 local transforms through aero-anim and fills missing morph channels from mesh defaults.
@@ -58,4 +61,9 @@ The script adds a STEP clip in a temporary copy of the lamp. At 640 × 360 the m
 instance's top row progressed from 84 to 96, 102 and 109 at 0%, 50%, 75% and 100% of
 a 12-tick transition. The other instance stayed at 109. Midpoint load and three-tick
 replay each matched the corresponding PNG exactly. A separate reverse switch advanced
-both cursors and cleared the outgoing state at one second. The workspace passed 275 tests.
+both cursors and cleared the outgoing state at one second. The workspace passed 277 tests.
+
+Both devices also passed the interrupted transition checks. The silhouette moved from
+row 90 to 88 on the first reversed tick and reached 96 halfway into the queued fade.
+Captures immediately before and after each request matched byte for byte. An eight-tick
+replay from a save with a pending third clip reproduced the world and the final PNG.
