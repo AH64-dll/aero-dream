@@ -88,6 +88,8 @@ vec3 lit(Frame f, Found p, vec3 way, inout uint seed, bool asks) {
     vec3 result = p.glow + matt * light / PI;
     Around known = around(f, p.at, p.normal, -way, asks, chance(seed));
     result += matt * arrives(known.r, known.g, known.b, p.normal);
+    vec3 shine = p.color * p.metal * 0.5;
+    if (p.metal > 0.0) result += shine * arrives(known.r, known.g, known.b, reflect(way, p.normal));
     return result;
 }
 

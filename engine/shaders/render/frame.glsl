@@ -178,6 +178,8 @@ layout(buffer_reference, scalar) readonly buffer Frame {
 };
 
 const uint FIRST_FRAME = 1;
+// Smoother surfaces than the first mirror with rays of their own, rougher ones than the last guess from gathered light.
+const float MIRROR_START = 0.32, MIRROR_END = 0.42;
 
 vec3 place(vec4 rows[3], vec3 p) {
     vec4 v = vec4(p, 1);

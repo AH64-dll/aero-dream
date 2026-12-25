@@ -32,6 +32,8 @@ pub struct Targets {
     /// Light from everywhere, and where it leans, at every second pixel: raw, then calm ones by turns, then
     /// smooth ones for the picture.
     pub gathered: [[Image; 2]; 5],
+    /// Mirrored light: raw, then calm ones by turns.
+    pub mirror: [Image; 3],
     pub probes: crate::probes::Probes,
     /// Frames drawn so far.
     pub frames: u32,
@@ -57,6 +59,7 @@ impl Targets {
         let (motion, glow) = (image(Format::Rg16f, false)?, image(Format::Rgba16f, false)?);
         let (dark, light) = (image(Format::R8, false)?, image(Format::Rgba16f, false)?);
         let lamps = [image(Format::Rgba16f, false)?, image(Format::Rgba16f, false)?];
+        let mirror = [image(Format::Rgba16f, false)?, image(Format::Rgba16f, false)?, image(Format::Rgba16f, false)?];
         let sun_seen = [image(Format::R8, false)?, image(Format::R8, false)?, image(Format::R8, false)?];
         let mut two = || Ok::<_, String>([image(Format::Rgba16f, false)?, image(Format::Rgba16f, false)?]);
         let lamps_calm = [two()?, two()?];
@@ -88,6 +91,7 @@ impl Targets {
         Ok(Targets {
             lamps,
             lamps_calm,
+            mirror,
             gathered,
             sun_seen,
             probes,
@@ -125,7 +129,7 @@ impl Targets {
 
     pub fn destroy(self, gpu: &mut Gpu) {
         let [a, b] = self.steady;
-        self.lamps.iter().chain(self.lamps_calm.iter().flatten()).chain(&self.sun_seen).chain(self.gathered.iter().flatten()).for_each(|i| gpu.destroy_image(i));
+        self.lamps.iter().chain(self.lamps_calm.iter().flatten()).chain(&self.sun_seen).chain(&self.mirror).chain(self.gathered.iter().flatten()).for_each(|i| gpu.destroy_image(i));
         self.probes.destroy(gpu);
         for image in [
             self.visible, self.depth, self.pyramid, self.color, self.normal, self.motion, self.glow, self.dark,

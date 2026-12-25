@@ -15,7 +15,9 @@ use aero_math::{Vec2, Vec4};
 use aero_world::Entity;
 use std::path::Path;
 
-const COMPUTE: [&str; 20] = [
+const COMPUTE: [&str; 22] = [
+    "render/mirror.comp",
+    "render/mirror_calm.comp",
     "render/gather_smooth.comp",
     "render/gather.comp",
     "render/gather_calm.comp",
@@ -403,7 +405,7 @@ impl Renderer {
             probes: targets.probes.lights.address,
             spans: targets.probes.spans.address,
             wanted: targets.probes.wanted.address,
-            traced: TracedImages { lamps: lamps[0], lamps_whole: lamps[1], gathered: if rays != 0 { targets.gathered[4][0].texture } else { 0 }, gathered_lean: targets.gathered[4][1].texture, sun_seen: if rays != 0 { targets.sun_seen[1 + this].texture } else { 0 }, ..Default::default() },
+            traced: TracedImages { lamps: lamps[0], lamps_whole: lamps[1], gathered: if rays != 0 { targets.gathered[4][0].texture } else { 0 }, mirror: if rays != 0 { targets.mirror[1 + this].texture } else { 0 }, gathered_lean: targets.gathered[4][1].texture, sun_seen: if rays != 0 { targets.sun_seen[1 + this].texture } else { 0 }, ..Default::default() },
         };
         let frame = c.data(&[frame])?;
         self.frame = frame;
@@ -463,6 +465,13 @@ impl Renderer {
                     c.dispatch(&smooth, &To { frame, to: [a, b, to_a, to_b, step, 0] }, half);
                     from_pair = to_pair;
                 }
+            });
+            let (mirror, calm) = (get("render/mirror.comp")?, get("render/mirror_calm.comp")?);
+            c.zone("mirror", |c| c.dispatch(&mirror, &To { frame, to: [targets.mirror[0].storage, 0] }, small));
+            c.barrier(from, to);
+            c.zone("mirror calm", |c| {
+                let [raw, old, new] = [targets.mirror[0].texture, targets.mirror[1 + last].texture, targets.mirror[1 + this].storage];
+                c.dispatch(&calm, &To { frame, to: [raw, old, targets.lamps_calm[last][0].texture, new] }, small);
             });
             c.zone("probes", |c| targets.probes.refresh(c, &pick, &trace, frame));
         }

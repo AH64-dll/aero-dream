@@ -156,6 +156,11 @@ void main() {
         } else {
             mirror = under(sky_from(r, rough * 6.0) * f.sky_light, mirror, r);
         }
+        if (f.mirror != 0u && rough < MIRROR_END) {
+            float part = smoothstep(MIRROR_START, MIRROR_END, rough);
+            mirror = mix(texelFetch(textures[f.mirror], pixel, 0).rgb, mirror * shine_open, part);
+            shine_open = 1.0;
+        }
         result += matt * from_all;
         result += mirrored(shine, rough, nv) * mirror * shine_open;
         if (f.fog > 0.0) {
