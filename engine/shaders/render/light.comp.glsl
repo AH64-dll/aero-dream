@@ -67,6 +67,34 @@ float sun_shadow(vec3 at, vec3 normal, uvec2 pixel) {
 }
 #endif
 
+#ifdef RAYS
+// How much of the sun a pixel sees. Where that is only a part, few rays have told so, and neighbours on the same
+// surface know more. Sharp borders of shadows stay sharp.
+float sun_seen(Frame f, ivec2 pixel, vec3 n, float depth) {
+    float own = texelFetch(textures[f.sun_seen], pixel, 0).r;
+    if (own <= 0.004 || own >= 0.996) {
+        bool is_soft = false;
+        for (int i = 0; i < 4; i++) {
+            float off = abs(texelFetch(textures[f.sun_seen], clamp(pixel + ivec2(i < 2 ? i * 4 - 2 : 0, i < 2 ? 0 : i * 4 - 10), ivec2(0), ivec2(f.size) - 1), 0).r - own);
+            is_soft = is_soft || (off > 0.004 && off < 0.4);
+        }
+        if (!is_soft) return own;
+    }
+    const ivec2 around[12] = ivec2[12](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1), ivec2(1, 1), ivec2(-1, 1), ivec2(1, -1), ivec2(-1, -1),
+        ivec2(2, 0), ivec2(-2, 0), ivec2(0, 2), ivec2(0, -2));
+    float sum = own, weights = 1.0;
+    for (int i = 0; i < 12; i++) {
+        ivec2 p = clamp(pixel + around[i], ivec2(0), ivec2(f.size) - 1);
+        float other = texelFetch(textures[f.depth], p, 0).r;
+        if (abs(other - depth) > 0.02 * depth || dot(texelFetch(textures[f.normal], p, 0).xyz, n) < 0.95) continue;
+        float w = i < 4 ? 0.8 : i < 8 ? 0.6 : 0.4;
+        sum += texelFetch(textures[f.sun_seen], p, 0).r * w;
+        weights += w;
+    }
+    return sum / weights;
+}
+#endif
+
 // What a mirror sees: the sky as far as light arrives from there, and otherwise what is known of the surroundings.
 vec3 under(vec3 sky, vec3 there, vec3 r) {
     float bright = luminance(there), whole = luminance(sky_from(r, 5.0)) * push.frame.sky_light;
@@ -139,7 +167,7 @@ void main() {
 
         if (dot(n, f.sun) > 0.0 && f.sun.y > -0.05) {
             #ifdef RAYS
-            float lit = texelFetch(textures[f.sun_seen], pixel, 0).r;
+            float lit = sun_seen(f, pixel, n, depth);
 #else
             float lit = sun_shadow(at, n, uvec2(pixel));
 #endif

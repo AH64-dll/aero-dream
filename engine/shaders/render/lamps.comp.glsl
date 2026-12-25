@@ -26,11 +26,13 @@ void main() {
         float off = 0.002 + 0.0007 * distance(at, f.eye) + f.meshes.at[instance.mesh].ray_error * instance.size;
         if (f.flat_height > 0.0) off = 0.002 + 0.0007 * f.flat_height + f.meshes.at[instance.mesh].ray_error * instance.size;
         vec3 from = at + n * off;
+        // Each pixel goes evenly over the face of a lamp or the sun, and its neighbours start elsewhere.
+        vec2 even = fract(vec2(dither(uvec2(pixel), 0u), dither(uvec2(pixel.yx) + 71u, 0u)) + float(f.number & 4095u) * vec2(0.7548776662, 0.5698402910));
         if (dot(n, f.sun) > 0.0 && f.sun.y > -0.05) {
             // Some point of the sun's face.
             vec3 a, b;
             sides(f.sun, a, b);
-            float turn = chance(seed) * 2.0 * PI, r = sqrt(chance(seed)) * f.sun_size;
+            float turn = even.x * 2.0 * PI, r = sqrt(even.y) * f.sun_size;
             sun = gets_through(f, from, normalize(f.sun + (a * cos(turn) + b * sin(turn)) * r), 1000.0);
         }
         uvec2 near = lamps_near(f, at);
@@ -53,7 +55,7 @@ void main() {
             // Some point of the lamp, so that shadows get softer with distance.
             vec3 to = light.position - from, l = normalize(to), a, b;
             sides(l, a, b);
-            float turn = chance(seed) * 2.0 * PI, r = sqrt(chance(seed)) * light.size;
+            float turn = even.x * 2.0 * PI, r = sqrt(even.y) * light.size;
             to += (a * cos(turn) + b * sin(turn)) * r;
             float far = length(to);
             // Things right at the lamp, like its own bulb, don't hide it.

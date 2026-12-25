@@ -74,7 +74,8 @@ impl Targets {
         let (dark, light) = (image(Format::R8, false)?, image(Format::Rgba16f, false)?);
         let lamps = [image(Format::Rgba16f, false)?, image(Format::Rgba16f, false)?];
         let mirror = [image(Format::Rgba16f, false)?, image(Format::Rgba16f, false)?, image(Format::Rgba16f, false)?];
-        let sun_seen = [image(Format::R8, false)?, image(Format::R8, false)?, image(Format::R8, false)?];
+        // With 8 bits, the last steps to light or shadow would be lost.
+        let sun_seen = [image(Format::R8, false)?, image(Format::R16f, false)?, image(Format::R16f, false)?];
         let mut two = || Ok::<_, String>([image(Format::Rgba16f, false)?, image(Format::Rgba16f, false)?]);
         let lamps_calm = [two()?, two()?];
         let mut two = || {
