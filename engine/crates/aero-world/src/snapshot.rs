@@ -19,15 +19,21 @@ impl World {
 
     /// Append directly into a supervisor or save-game buffer without copying the world twice.
     pub fn append_save(&self, out: &mut Vec<u8>) {
+        self.append_save_with(out, put_words);
+    }
+
+    /// For streaming snapshots, the sink can flush preceding bytes and then emit each
+    /// contiguous block of little-endian words. The final tail stays in out.
+    pub fn append_save_with(&self, out: &mut Vec<u8>, mut block: impl FnMut(&mut Vec<u8>, &[u32])) {
         out.extend_from_slice(MAGIC);
         put_words(out, &[self.tick as u32, (self.tick >> 32) as u32, self.texts.all().len() as u32]);
         for text in self.texts.all() {
             put_text(out, text);
         }
         put(out, self.generations.len() as u32);
-        put_words(out, &self.generations);
+        block(out, &self.generations);
         put(out, self.free.len() as u32);
-        put_words(out, &self.free);
+        block(out, &self.free);
         put(out, self.names.len() as u32);
         for (name, e) in &self.names {
             put(out, e.index);
@@ -37,8 +43,8 @@ impl World {
         for table in &self.tables {
             save_schema(out, table.schema());
             put(out, table.len() as u32);
-            put_words(out, table.entities());
-            put_words(out, table.words());
+            block(out, table.entities());
+            block(out, table.words());
         }
         for list in [self.events.last(), self.events.now()] {
             put(out, list.len() as u32);

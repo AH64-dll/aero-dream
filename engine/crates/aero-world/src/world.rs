@@ -302,6 +302,31 @@ mod tests {
     }
 
     #[test]
+    fn migration_preserves_sparse_rows_and_exact_bits() {
+        let mut w = World::new();
+        let table = w.define(schema(&[("id", Kind::U32), ("sign", Kind::F32)])).unwrap();
+        let entities: Vec<_> = (0..6).map(|_| w.spawn(None)).collect();
+        for &i in &[4, 1, 3, 0] {
+            let e = entities[i];
+            w.add(e, table).unwrap();
+            w.set(e, "thing", "id", &Value::U32(u32::MAX - i as u32)).unwrap();
+            w.set(e, "thing", "sign", &Value::F32(-0.0)).unwrap();
+        }
+        assert!(w.remove(entities[1], table));
+        let order = w.tables()[table].entities().to_vec();
+        let rows = w.tables()[table].row_numbers().to_vec();
+        w.define(schema(&[("sign", Kind::F32), ("fresh", Kind::Vec3), ("id", Kind::U32)])).unwrap();
+        let migrated = &w.tables()[table];
+        assert_eq!(migrated.entities(), order);
+        assert_eq!(migrated.row_numbers(), rows);
+        for (&index, words) in order.iter().zip(migrated.words().chunks_exact(5)) {
+            assert_eq!(words, &[(-0.0f32).to_bits(), 0, 0, 0, u32::MAX - index]);
+        }
+        w.add(entities[1], table).unwrap();
+        assert_eq!(w.get(entities[1], "thing", "id"), Ok(Value::U32(0)));
+    }
+
+    #[test]
     fn new_fields_while_running() {
         let mut w = World::new();
         let t = w.define(schema(&[("speed", Kind::I32), ("at", Kind::Vec3), ("old", Kind::Bool)])).unwrap();

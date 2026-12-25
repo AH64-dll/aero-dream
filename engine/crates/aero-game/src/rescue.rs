@@ -3,7 +3,7 @@
 //! if that was recent.
 use crate::checkpoint::Checkpoint;
 use crate::game::System;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use crate::{save, Result};
 use aero_host::{Child, Ended};
 use aero_world::World;
@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 pub struct Folder {
     path: PathBuf,
     kept: Instant,
-    memory: Option<Arc<Checkpoint>>,
+    memory: Option<Arc<Mutex<Checkpoint>>>,
     saved: Option<(u64, Instant)>,
     scratch: Vec<u8>,
     /// Tests and shipped games keep nothing.
@@ -33,7 +33,7 @@ impl Folder {
     pub fn new(path: &Path, is_on: bool) -> Result<Folder> {
         std::fs::create_dir_all(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let memory = if is_on {
-            Some(Arc::new(Checkpoint::new().map_err(|e| format!("supervisor memory: {e}"))?))
+            Some(Arc::new(Mutex::new(Checkpoint::new().map_err(|e| format!("supervisor memory: {e}"))?)))
         } else {
             None
         };
@@ -76,8 +76,7 @@ impl Folder {
             }
         }
         self.saved = Some((world.tick, Instant::now()));
-        save::encode(&mut self.scratch, world, systems);
-        if let Err(e) = memory.publish(&self.scratch) {
+        if let Err(e) = memory.lock().unwrap().publish(world, systems, &mut self.scratch) {
             eprintln!("cannot publish rescue checkpoint: {e}");
         }
     }
@@ -170,7 +169,7 @@ pub fn guard(folder: &Folder, play: impl Fn(Option<After>) -> i32) -> i32 {
         }
         eprintln!("{why}");
         let modules = folder.modules(if blames_code { BEFORE } else { MODULES });
-        let save = folder.memory.as_ref().and_then(|m| m.latest().ok()).or_else(|| folder.read(LAST).ok());
+        let save = folder.memory.as_ref().and_then(|m| m.lock().ok()?.latest().ok()).or_else(|| folder.read(LAST).ok());
         after = Some(After { why, save, modules });
     }
 }

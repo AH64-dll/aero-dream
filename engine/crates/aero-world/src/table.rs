@@ -106,7 +106,10 @@ impl Table {
     pub(crate) fn set(&mut self, row: usize, field: usize, value: Value) {
         let f = &self.schema.fields[field];
         let (count, at) = (f.kind.size() as usize / 4, row * self.stride() + f.offset as usize / 4);
-        self.words[at..at + count].copy_from_slice(&to_words(&value.to_bytes())[..count]);
+        let bytes = value.to_bytes();
+        for (dst, src) in self.words[at..at + count].iter_mut().zip(bytes.chunks_exact(4)) {
+            *dst = u32::from_le_bytes([src[0], src[1], src[2], src[3]]);
+        }
         self.version += 1;
     }
 
@@ -119,18 +122,36 @@ impl Table {
             return;
         }
         let mut next = Table::new(schema);
-        next.words.reserve(self.len() * next.stride());
-        let sources: Vec<Option<usize>> =
-            next.schema.fields.iter().map(|f| self.schema.fields.iter().position(|o| o.name == f.name)).collect();
-        for (row, entity) in self.entities.iter().enumerate() {
-            next.add(*entity);
-            for (field, source) in sources.iter().enumerate() {
-                let old = source.map(|s| self.get(row, s));
-                if let Some(value) = old.and_then(|v| convert(v, next.schema.fields[field].kind)) {
-                    next.set(row, field, value);
+        // Entity order is unchanged. Build the new layout from defaults and only
+        // convert fields whose kind changed. Equal kinds retain their exact word bits.
+        let (old_stride, new_stride) = (self.stride(), next.stride());
+        next.words = next.default_row.repeat(self.len());
+        for field in 0..next.schema.fields.len() {
+            let dest = &next.schema.fields[field];
+            let Some(source) = self.schema.fields.iter().position(|f| f.name == dest.name) else {
+                continue;
+            };
+            let old = &self.schema.fields[source];
+            let kind = dest.kind;
+            if old.kind == kind {
+                let src = old.offset as usize / 4;
+                let dst = dest.offset as usize / 4;
+                let size = kind.size() as usize / 4;
+                for (from, to) in self.words.chunks_exact(old_stride)
+                    .zip(next.words.chunks_exact_mut(new_stride))
+                {
+                    to[dst..dst + size].copy_from_slice(&from[src..src + size]);
+                }
+            } else {
+                for row in 0..self.len() {
+                    if let Some(value) = convert(self.get(row, source), kind) {
+                        next.set(row, field, value);
+                    }
                 }
             }
         }
+        next.entities = std::mem::take(&mut self.entities);
+        next.rows = std::mem::take(&mut self.rows);
         next.version = self.version + 1;
         *self = next;
     }

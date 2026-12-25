@@ -74,9 +74,11 @@ impl Quat {
         }
         .normalize()
     }
+    #[inline]
     pub fn dot(self, o: Self) -> f32 {
         self.x * o.x + self.y * o.y + self.z * o.z + self.w * o.w
     }
+    #[inline]
     pub fn normalize(self) -> Self {
         let length = self.dot(self).sqrt();
         if length > 1e-20 && length.is_finite() {
@@ -106,6 +108,7 @@ impl Quat {
         Self::new(self.x * a + o.x * b, self.y * a + o.y * b, self.z * a + o.z * b, self.w * a + o.w * b).normalize()
     }
     /// The rotation after turning at an angular velocity for a short time.
+    #[inline]
     pub fn integrate(self, angular: Vec3, dt: f32) -> Self {
         let h = angular * (dt * 0.5);
         let d = Self::new(h.x, h.y, h.z, 0.0) * self;
@@ -119,6 +122,7 @@ impl Quat {
 impl Mul for Quat {
     type Output = Self;
     /// Turns by `o` first.
+    #[inline]
     fn mul(self, o: Self) -> Self {
         Self::new(
             self.w * o.x + self.x * o.w + self.y * o.z - self.z * o.y,

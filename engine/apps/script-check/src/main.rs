@@ -58,7 +58,7 @@ fn measure(s: &mut Scripts, w: &mut World, label: &str, gain: f32) -> Result<(),
         ms(499)
     );
     let (_, rows) = aero_script::rows::<aero_script::Place>(w);
-    let before: Vec<_> = rows.iter().map(|r| r.position).collect();
+    let before: Vec<_> = rows.iter().map(|r| (r.position, r.rotation)).collect();
     tick(s, w);
     let (ids, rows) = aero_script::rows::<aero_script::Place>(w);
     if rows.len() != 100_000 {
@@ -69,7 +69,11 @@ fn measure(s: &mut Scripts, w: &mut World, label: &str, gain: f32) -> Result<(),
         let Value::Vec3(v) = w.get(e, "mover", "speed")? else {
             return Err("bad speed".into());
         };
-        let expected = before[i] + v * (CLOCK.dt * gain);
+        let expected = before[i].0 + v * (CLOCK.dt * gain);
+        let rotation = before[i].1.integrate(Vec3::Y, CLOCK.dt * gain);
+        if row.rotation != rotation || before[i].1 == rotation {
+            return Err(format!("incorrect turn of mover {i}"));
+        }
         if v == Vec3::ZERO || row.position != expected {
             return Err(format!("incorrect motion of mover {i}"));
         }
@@ -167,16 +171,33 @@ fn check(paths: &[String]) -> Result<(), String> {
         let mut game = aero_game::Game::new(folder, aero_jobs::Pool::new(1))?;
         game.world = w;
         game.open_module("demo", good)?;
-        for _ in 0..45 { game.tick(); }
+        let start = Instant::now();
+        game.tick();
+        let cold = start.elapsed();
+        for _ in 1..45 {
+            game.tick();
+        }
         let mut samples = [0u64; 500];
         for ns in &mut samples {
             let start = Instant::now();
             game.tick();
             *ns = start.elapsed().as_nanos() as u64;
         }
+        let mut snapshots: Vec<_> = samples.iter().step_by(15).copied().collect();
+        snapshots.sort_unstable();
+        println!(
+            "first guarded tick {:.3} ms, {} scheduled checkpoint ticks, median {:.3} ms",
+            ms(cold),
+            snapshots.len(),
+            snapshots[snapshots.len() / 2] as f64 / 1e6
+        );
         samples.sort_unstable();
-        println!("guarded game tick: median {:.3}, p95 {:.3}, max {:.3} ms",
-            samples[249] as f64 / 1e6, samples[474] as f64 / 1e6, samples[499] as f64 / 1e6);
+        println!(
+            "guarded game tick: median {:.3}, p95 {:.3}, max {:.3} ms",
+            samples[249] as f64 / 1e6,
+            samples[474] as f64 / 1e6,
+            samples[499] as f64 / 1e6
+        );
     }
     println!("all as expected");
     Ok(())

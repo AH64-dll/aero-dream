@@ -142,6 +142,18 @@ impl<'a> Game<'a> {
         Self { call, host: unsafe { &*call.host }, later: RefCell::new(Vec::new()), rng: Cell::new(seed) }
     }
 
+    /// Like each2 when no entity handle is needed. Skip the host generation callback.
+    /// Join through the second table's row index, including for differently ordered tables.
+    pub fn pairs<A: Component, B: Component>(&'a self) -> impl Iterator<Item = (Mut<'a, A>, Mut<'a, B>)> + 'a {
+        let first = self.table::<A>();
+        let second = self.table::<B>();
+        assert_ne!(self.number::<A>(), self.number::<B>(), "pairs requires distinct tables");
+        (0..first.view.len as usize).filter_map(move |i| {
+            let j = second.row(first.entity(i))?;
+            Some((first.at(i), second.at(j)))
+        })
+    }
+
     fn number<T: Component>(&self) -> u32 {
         match T::slot().load(Ordering::Relaxed) {
             0 => panic!("{} is missing from the list of components in script!", T::NAME),

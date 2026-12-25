@@ -22,7 +22,7 @@ component! {
 
 fn go(g: &Game) {
     let (dt, limit) = (g.dt(), 100.0);
-    for (_, mut mover, mut place) in g.each2::<Mover, Place>() {
+    for (mut mover, mut place) in g.pairs::<Mover, Place>() {
         #[cfg(feature = "fast")]
         let dt = dt * mover.gain;
         let at = place.position + mover.speed * dt;

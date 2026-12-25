@@ -2,7 +2,7 @@
 use crate::{Game, Result};
 use aero_world::bytes::{put, put_text, put_words, Reader};
 
-const MAGIC: u32 = u32::from_le_bytes(*b"AGAM");
+pub(crate) const MAGIC: u32 = u32::from_le_bytes(*b"AGAM");
 
 pub(crate) fn join(world: &[u8], systems: &[(String, Vec<u8>)]) -> Vec<u8> {
     let mut out = Vec::with_capacity(world.len() + 64);
@@ -23,6 +23,10 @@ pub(crate) fn encode(out: &mut Vec<u8>, world: &aero_world::World, systems: &[Bo
     world.append_save(out);
     let length = (out.len() - 12) as u32;
     out[8..12].copy_from_slice(&length.to_le_bytes());
+    append_systems(out, systems);
+}
+
+pub(crate) fn append_systems(out: &mut Vec<u8>, systems: &[Box<dyn crate::System>]) {
     put(out, systems.len() as u32);
     for system in systems {
         let bytes = system.save();

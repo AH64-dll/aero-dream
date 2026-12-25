@@ -57,7 +57,7 @@ mod second {
         }
     }
     fn go(g: &Game) {
-        for (_, mover, mut place) in g.each2::<Mover, Place>() {
+        for (mover, mut place) in g.pairs::<Mover, Place>() {
             place.position += mover.speed * (2.0 * g.dt());
         }
     }
@@ -167,4 +167,20 @@ fn refuses_other_engine_fields() {
     let bad = load(wrong::describe(), wrong::SYSTEMS, wrong::run);
     assert!(s.put(&mut w, bad).unwrap_err().contains("'place'"));
     assert_eq!((w.hash(), s.names().count()), (before, 0));
+}
+
+#[test]
+fn handle_free_join_matches_sparse_entities_after_row_reordering() {
+    let (mut w, mut s) = (world(), Scripts::new());
+    s.put(&mut w, two()).unwrap();
+    let a = give(&mut w, "a", &["mover"]);
+    let b = give(&mut w, "b", &["place", "mover"]);
+    let c = give(&mut w, "c", &["place"]);
+    give(&mut w, "d", &["mover"]);
+    w.add(a, w.table_number("place").unwrap()).unwrap();
+    w.set(a, "mover", "speed", &Value::Vec3(Vec3::Z)).unwrap();
+    tick(&mut s, &mut w);
+    assert_eq!(w.get(a, "place", "position"), Ok(Value::Vec3(Vec3::Z * 0.5)));
+    assert_eq!(w.get(b, "place", "position"), Ok(Value::Vec3(Vec3::X * 0.5)));
+    assert_eq!(w.get(c, "place", "position"), Ok(Value::Vec3(Vec3::ZERO)));
 }

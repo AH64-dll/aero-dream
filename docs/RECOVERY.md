@@ -7,7 +7,7 @@ on the same disk share a failure risk.
 ## Verified in this checkout
 
 From engine/, run `. ../../env.sh` and `export CARGO_TARGET_DIR=$PWD/target/core`.
-The command `cargo test --offline --workspace --no-fail-fast` passed 278 tests including doctests,
+The command `cargo test --offline --workspace --no-fail-fast` passed 377 tests including doctests,
 with zero ignored. The release app and live client built. Both GPU preferences passed
 [scripts/check-lamp.sh](../engine/scripts/check-lamp.sh) with empty validation logs.
 See [the asset skill](../.claude/skills/vulkan-assets/SKILL.md) for reproduction.
@@ -41,7 +41,8 @@ Per-vertex motion vectors remain open.
 
 The [supervisor measurements](../engine/notes/supervisor.md) cover a live field insertion
 on 100,000 entities, rejection of five broken modules and rollback after a delayed crash.
-The supervised world lost two ticks. Guarded p95 was 2.190 ms, above the 1 ms target.
+The supervised world lost two ticks. Guarded p95 is 0.79 to 0.87 ms, below the 1 ms target; the first
+guarded tick takes 4 to 5 ms and single ticks reach 2 ms.
 
 ## Gates still requiring evidence
 
@@ -52,6 +53,4 @@ The supervised world lost two ticks. Guarded p95 was 2.190 ms, above the 1 ms ta
 - Recover missing audio, font and shape modules from the incomplete copies or rebuild them.
   Verify the integrated physics and animation targets, UI and cinematic, lighting and streaming,
   three test games, Rune editor and replacement of borrowed components against ENGINE-PLAN.md.
-- Keep the interrupted physics changes in the separate comparison directory until they pass the
-  unchanged determinism and stability tests. The working tree uses the restored solver.
 - The first real game remains a decision with the user.
