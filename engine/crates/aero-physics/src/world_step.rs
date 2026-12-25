@@ -113,6 +113,8 @@ impl World {
         let pair_len = self.candidate_pairs.len();
         self.cand_reuse.clear();
         self.cand_reuse.resize(pair_len, -1);
+        self.cand_prev.clear();
+        self.cand_prev.resize(pair_len, -1);
         let mut prev_scan = 0usize;
         let mut reused = 0usize;
         for (k, &(a, b)) in self.candidate_pairs.iter().enumerate() {
@@ -125,6 +127,7 @@ impl World {
                 && self.prev_cache[prev_scan].a == a
                 && self.prev_cache[prev_scan].b == b
             {
+                self.cand_prev[k] = prev_scan as i32;
                 let old_c = self.prev_cache[prev_scan];
                 let old_p = self.prev_poses[prev_scan];
                 let (ai, bi) = (a as usize, b as usize);
@@ -139,17 +142,26 @@ impl World {
         tim.pairs_reused = reused;
         tim.pair_cache_ms = t_pc.elapsed().as_secs_f64() * 1000.0;
 
-        // 3. Parallel narrowphase for non-reused convex-convex pairs.
+        // 3. Parallel narrowphase and constraint preparation for convex-convex pairs.
         let t_np = Instant::now();
         self.narrow_results.clear();
         self.narrow_results.resize(pair_len, None);
+        if self.narrow_cons.len() < pair_len {
+            self.narrow_cons.resize(pair_len, [crate::solver_wide::ContactConstraint::default(); 4]);
+        }
+        self.narrow_con_counts.clear();
+        self.narrow_con_counts.resize(pair_len, 0);
         let pairs_ref = &self.candidate_pairs;
         let reuse_ref = &self.cand_reuse;
+        let prev_idx_ref = &self.cand_prev;
         let prev_c_ref = &self.prev_cache;
         let prev_p_ref = &self.prev_poses;
         let shapes_ref = &self.shapes;
         let bodies_np = &self.bodies;
-        pool.slices(&mut self.narrow_results[..pair_len], 64, |start, chunk| {
+        let cons_ptr = SyncMutPtr(self.narrow_cons.as_mut_ptr());
+        let cnt_ptr = SyncMutPtr(self.narrow_con_counts.as_mut_ptr());
+        let grain_np = if pair_len >= 512 { 64 } else { 1024 };
+        pool.slices(&mut self.narrow_results[..pair_len], grain_np, |start, chunk| {
             let mut local_ms = Vec::with_capacity(2);
             for (k, slot) in chunk.iter_mut().enumerate() {
                 let idx = start + k;
@@ -163,7 +175,7 @@ impl World {
                     continue;
                 }
                 let r_idx = reuse_ref[idx];
-                if r_idx >= 0 {
+                let m_opt = if r_idx >= 0 {
                     let old_c = prev_c_ref[r_idx as usize];
                     let old_p = prev_p_ref[r_idx as usize];
                     let (pa, ra) = (bodies_np.pos(ai), bodies_np.rot(ai));
@@ -186,16 +198,34 @@ impl World {
                             id: old_c.points[pi].id,
                         };
                     }
-                    *slot = Some(m);
-                    continue;
+                    Some(m)
+                } else {
+                    local_ms.clear();
+                    collide_shapes(
+                        sa, bodies_np.pos(ai), bodies_np.rot(ai),
+                        sb, bodies_np.pos(bi), bodies_np.rot(bi),
+                        spec, &mut local_ms,
+                    );
+                    local_ms.first().copied()
+                };
+                *slot = m_opt;
+                if let Some(m) = m_opt {
+                    if !bodies_np.is_sensor(ai) && !bodies_np.is_sensor(bi) && m.count > 0 {
+                        let pidx = prev_idx_ref[idx];
+                        let cached = if pidx >= 0 { Some(&prev_c_ref[pidx as usize]) } else { None };
+                        let out_c = unsafe { &mut *cons_ptr.get().add(idx) };
+                        for ps in 0..m.count.min(4) {
+                            let cp = &m.points[ps];
+                            let warm = cached.and_then(|old| {
+                                old.points[..old.count as usize].iter().find(|p| p.id == cp.id)
+                            });
+                            out_c[ps] = crate::world_solve::prepare_constraint_raw(
+                                bodies_np, a, b, 0, ps as u8, m.normal, cp, warm,
+                            );
+                        }
+                        unsafe { *cnt_ptr.get().add(idx) = m.count.min(4) as u8; }
+                    }
                 }
-                local_ms.clear();
-                collide_shapes(
-                    sa, bodies_np.pos(ai), bodies_np.rot(ai),
-                    sb, bodies_np.pos(bi), bodies_np.rot(bi),
-                    spec, &mut local_ms,
-                );
-                *slot = local_ms.first().copied();
             }
         });
         tim.narrowphase_ms = t_np.elapsed().as_secs_f64() * 1000.0;
@@ -283,7 +313,7 @@ impl World {
             let r = self.colorer.color_range(c);
             let br = self.color_block_ranges[c].clone();
             if br.is_empty() { continue; }
-            if br.len() >= 16 {
+            if br.len() >= 24 {
                 let dst = &mut self.wide_blocks[br];
                 pool.slices(dst, 8, |start_b, chunk| {
                     let lo = r.start + start_b * 8;
@@ -343,6 +373,9 @@ impl World {
                 solve_joints(&mut self.joints, &mut self.bodies, h, &mut self.broken_joints, check_b);
             }
             for it in 0..vel_iters {
+                if has_joints && it > 0 {
+                    crate::joint_ball::relax_ball_joints(&mut self.joints, &mut self.bodies);
+                }
                 let rev = ((it + sub_idx) & 1) == 1;
                 let sp = if rev { soft_rev } else { soft_fwd };
                 self.solve_all_contacts(pool, sp, rev);
@@ -366,10 +399,23 @@ impl World {
                 self.bodies.qx[i] = q.x; self.bodies.qy[i] = q.y;
                 self.bodies.qz[i] = q.z; self.bodies.qw[i] = q.w;
             }
-            let rp = if rev { relax_fwd } else { relax_rev };
-            self.solve_all_contacts(pool, rp, !rev);
             if has_joints {
-                crate::joint_ball::damp_ball_joints(&self.joints, &mut self.bodies, 0.35);
+                crate::joint_ball::project_ball_positions(&self.joints, &mut self.bodies);
+            }
+            let rp = if rev { relax_fwd } else { relax_rev };
+            if has_joints {
+                // Converge articulated chains against floor contacts without extra contact passes.
+                for ri in 0..4 {
+                    crate::joint_ball::relax_ball_joints(&mut self.joints, &mut self.bodies);
+                    if ri == 1 || ri == 3 {
+                        self.solve_all_contacts(pool, rp, (ri & 2) == 0);
+                    }
+                }
+                crate::joint_ball::damp_ball_joints(&self.joints, &mut self.bodies, (8.0 * h).min(0.06));
+                crate::joint_ball::relax_ball_joints(&mut self.joints, &mut self.bodies);
+                self.solve_all_contacts(pool, rp, rev);
+            } else {
+                self.solve_all_contacts(pool, rp, !rev);
             }
         }
         for &bi in &self.active_bodies {
@@ -379,6 +425,14 @@ impl World {
         }
         self.unpack_and_post_solve();
         self.unpin_asleep();
+        // Keep world-space inverse inertia synchronized with post-integration rotation
+        // so between-step impulses (vehicles, buoyancy) match save/restore exactly.
+        for &bi in &self.active_bodies {
+            let i = bi as usize;
+            if self.bodies.is_dynamic(i) && !self.bodies.is_asleep(i) {
+                self.bodies.update_world_inertia(i);
+            }
+        }
         tim.solver_ms = t_sol.elapsed().as_secs_f64() * 1000.0;
 
         // 7. Continuous collision sweep for CCD-marked bodies.
@@ -425,4 +479,11 @@ impl World {
         tim
     }
 
+}
+
+struct SyncMutPtr<T>(*mut T);
+unsafe impl<T> Sync for SyncMutPtr<T> {}
+unsafe impl<T> Send for SyncMutPtr<T> {}
+impl<T> SyncMutPtr<T> {
+    #[inline] fn get(&self) -> *mut T { self.0 }
 }

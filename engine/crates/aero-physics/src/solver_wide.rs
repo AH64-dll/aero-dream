@@ -11,7 +11,7 @@ use aero_math::F32x8;
 pub use crate::solver_scalar::{solve_scalar, warm_start_scalar};
 
 /// One prepared scalar contact point belonging to a manifold.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct ContactConstraint {
     pub a: u32,
     pub b: u32,
@@ -203,6 +203,10 @@ pub fn unpack_color(
 /// Applies cached warm-start impulses in parallel across one disjoint colour batch.
 pub fn warm_start_color_wide(pool: &Pool, blocks: &mut [WideManifold8], view: &BodyVelView) {
     if blocks.is_empty() { return; }
+    if blocks.len() < 32 {
+        for w in blocks { warm_block_8(w, view); }
+        return;
+    }
     pool.slices(blocks, 24, |_start, chunk| {
         for w in chunk { warm_block_8(w, view); }
     });
@@ -271,6 +275,10 @@ pub fn solve_color_wide(
     params: SoftParams,
 ) {
     if blocks.is_empty() { return; }
+    if blocks.len() < 16 {
+        for w in blocks { solve_block_8(w, view, params); }
+        return;
+    }
     pool.slices(blocks, 8, |_start, chunk| {
         for w in chunk { solve_block_8(w, view, params); }
     });

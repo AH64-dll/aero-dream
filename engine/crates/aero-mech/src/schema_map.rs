@@ -57,6 +57,7 @@ pub(crate) struct SkyOffsets {
     pub table: usize,
     pub schema_len: usize,
     pub gravity: usize,
+    pub wind: Option<usize>,
 }
 
 /// Cached word offsets resolved once per schema change from `World::tables()`.
@@ -186,7 +187,8 @@ impl SchemaOffsets {
                 }
                 "sky" => {
                     if let Some(gravity) = word_off(sc, "gravity", Kind::F32) {
-                        self.sky = Some(SkyOffsets { table: idx, schema_len: fl, gravity });
+                        let wind = word_off(sc, "wind", Kind::Vec3);
+                        self.sky = Some(SkyOffsets { table: idx, schema_len: fl, gravity, wind });
                     }
                 }
                 _ => {}

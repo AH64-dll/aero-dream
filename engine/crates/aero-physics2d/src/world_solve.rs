@@ -10,6 +10,53 @@ use crate::world::{CachedContact2D, World2D};
 use aero_jobs::Pool;
 use aero_math::Vec2;
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prep_constraint_raw(
+    bodies: &crate::body::BodyStore2D,
+    a: u32,
+    b: u32,
+    pi: u32,
+    slot: u8,
+    n: Vec2,
+    cp: &ContactPoint2D,
+    warm: Option<&CachedContact2D>,
+) -> ContactConstraint2D {
+    let (ai, bi) = (a as usize, b as usize);
+    let mid = (cp.point_a + cp.point_b) * 0.5;
+    let ra = mid - bodies.pos(ai);
+    let rb = mid - bodies.pos(bi);
+    let t = Vec2::new(-n.y, n.x);
+    let (rna, rnb) = (ra.cross(n), rb.cross(n));
+    let kn = bodies.inv_mass[ai]
+        + bodies.inv_mass[bi]
+        + rna * rna * bodies.inv_inertia[ai]
+        + rnb * rnb * bodies.inv_inertia[bi];
+    let (rta, rtb) = (ra.cross(t), rb.cross(t));
+    let kt = bodies.inv_mass[ai]
+        + bodies.inv_mass[bi]
+        + rta * rta * bodies.inv_inertia[ai]
+        + rtb * rtb * bodies.inv_inertia[bi];
+    let va = bodies.vel(ai) + Vec2::new(-bodies.w[ai] * ra.y, bodies.w[ai] * ra.x);
+    let vb = bodies.vel(bi) + Vec2::new(-bodies.w[bi] * rb.y, bodies.w[bi] * rb.x);
+    let (ni, ti) = match warm {
+        Some(w) => (w.n_imp, w.t_imp),
+        None => (0.0, 0.0),
+    };
+    ContactConstraint2D {
+        a, b, pair_idx: pi, pt_slot: slot,
+        nx: n.x, ny: n.y, rax: ra.x, ray: ra.y, rbx: rb.x, rby: rb.y,
+        sep0: cp.separation,
+        n_mass: if kn > 1e-10 { 1.0 / kn } else { 0.0 },
+        t_mass: if kt > 1e-10 { 1.0 / kt } else { 0.0 },
+        friction: (bodies.friction[ai] * bodies.friction[bi]).sqrt(),
+        restitution: fmax(bodies.restitution[ai], bodies.restitution[bi]),
+        rolling_res: (bodies.rolling_res[ai] * bodies.rolling_res[bi]).sqrt(),
+        vn0: (vb - va).dot(n),
+        n_imp: ni, t_imp: ti,
+        surface_speed: bodies.surface_speed[bi] - bodies.surface_speed[ai],
+    }
+}
+
 impl World2D {
     pub(crate) fn pair_allowed(&self, a: usize, b: usize) -> bool {
         let bs = &self.bodies;
@@ -28,62 +75,51 @@ impl World2D {
         bs.ignore_group[a] == 0 || bs.ignore_group[a] != bs.ignore_group[b]
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn prep_constraint(
-        &self,
-        a: u32,
-        b: u32,
-        pi: u32,
-        slot: u8,
-        n: Vec2,
-        cp: &ContactPoint2D,
-        warm: Option<&CachedContact2D>,
-    ) -> ContactConstraint2D {
-        let (ai, bi) = (a as usize, b as usize);
-        let mid = (cp.point_a + cp.point_b) * 0.5;
-        let ra = mid - self.bodies.pos(ai);
-        let rb = mid - self.bodies.pos(bi);
-        let t = Vec2::new(-n.y, n.x);
-        let (rna, rnb) = (ra.cross(n), rb.cross(n));
-        let kn = self.bodies.inv_mass[ai]
-            + self.bodies.inv_mass[bi]
-            + rna * rna * self.bodies.inv_inertia[ai]
-            + rnb * rnb * self.bodies.inv_inertia[bi];
-        let (rta, rtb) = (ra.cross(t), rb.cross(t));
-        let kt = self.bodies.inv_mass[ai]
-            + self.bodies.inv_mass[bi]
-            + rta * rta * self.bodies.inv_inertia[ai]
-            + rtb * rtb * self.bodies.inv_inertia[bi];
-        let va = self.bodies.vel(ai)
-            + Vec2::new(-self.bodies.w[ai] * ra.y, self.bodies.w[ai] * ra.x);
-        let vb = self.bodies.vel(bi)
-            + Vec2::new(-self.bodies.w[bi] * rb.y, self.bodies.w[bi] * rb.x);
-        let (ni, ti) = match warm {
-            Some(w) => (w.n_imp, w.t_imp),
-            None => (0.0, 0.0),
-        };
-        ContactConstraint2D {
-            a,
-            b,
-            pair_idx: pi,
-            pt_slot: slot,
-            nx: n.x,
-            ny: n.y,
-            rax: ra.x,
-            ray: ra.y,
-            rbx: rb.x,
-            rby: rb.y,
-            sep0: cp.separation,
-            n_mass: if kn > 1e-10 { 1.0 / kn } else { 0.0 },
-            t_mass: if kt > 1e-10 { 1.0 / kt } else { 0.0 },
-            friction: (self.bodies.friction[ai] * self.bodies.friction[bi]).sqrt(),
-            restitution: fmax(self.bodies.restitution[ai], self.bodies.restitution[bi]),
-            rolling_res: (self.bodies.rolling_res[ai] * self.bodies.rolling_res[bi]).sqrt(),
-            vn0: (vb - va).dot(n),
-            n_imp: ni,
-            t_imp: ti,
-            surface_speed: self.bodies.surface_speed[bi] - self.bodies.surface_speed[ai],
+    /// Pins asleep bodies touched by active contacts so awake neighbors cannot disturb them.
+    pub(crate) fn pin_asleep_in_contacts(&mut self) {
+        self.pinned_bodies.clear();
+        let mut any = false;
+        for c in &self.constraints {
+            if self.bodies.is_asleep(c.a as usize) || self.bodies.is_asleep(c.b as usize) {
+                any = true;
+                break;
+            }
         }
+        if !any { return; }
+        for i in 0..self.bodies.len() {
+            if !self.bodies.alive[i] || !self.bodies.is_asleep(i) { continue; }
+            if self.bodies.inv_mass[i] == 0.0 && self.bodies.inv_inertia[i] == 0.0 { continue; }
+            self.pinned_bodies.push((i as u32, self.bodies.inv_mass[i], self.bodies.inv_inertia[i]));
+            self.bodies.inv_mass[i] = 0.0;
+            self.bodies.inv_inertia[i] = 0.0;
+        }
+        for c in &mut self.constraints {
+            let (ai, bi) = (c.a as usize, c.b as usize);
+            if !self.bodies.is_asleep(ai) && !self.bodies.is_asleep(bi) { continue; }
+            let n = Vec2::new(c.nx, c.ny);
+            let t = Vec2::new(-n.y, n.x);
+            let ra = Vec2::new(c.rax, c.ray);
+            let rb = Vec2::new(c.rbx, c.rby);
+            let (rna, rnb) = (ra.cross(n), rb.cross(n));
+            let kn = self.bodies.inv_mass[ai] + self.bodies.inv_mass[bi]
+                + rna * rna * self.bodies.inv_inertia[ai]
+                + rnb * rnb * self.bodies.inv_inertia[bi];
+            let (rta, rtb) = (ra.cross(t), rb.cross(t));
+            let kt = self.bodies.inv_mass[ai] + self.bodies.inv_mass[bi]
+                + rta * rta * self.bodies.inv_inertia[ai]
+                + rtb * rtb * self.bodies.inv_inertia[bi];
+            c.n_mass = if kn > 1e-10 { 1.0 / kn } else { 0.0 };
+            c.t_mass = if kt > 1e-10 { 1.0 / kt } else { 0.0 };
+        }
+    }
+
+    pub(crate) fn unpin_asleep(&mut self) {
+        for &(idx, im, ii) in &self.pinned_bodies {
+            let i = idx as usize;
+            self.bodies.inv_mass[i] = im;
+            self.bodies.inv_inertia[i] = ii;
+        }
+        self.pinned_bodies.clear();
     }
 
     pub(crate) fn warm_start(&mut self) {

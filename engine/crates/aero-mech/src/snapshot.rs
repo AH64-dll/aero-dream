@@ -9,26 +9,27 @@ use aero_world::{Entity, World};
 use std::collections::BTreeMap;
 
 const MAGIC: &[u8; 8] = b"AEROMECH";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ITEMS: usize = 4_000_000;
 
-struct W { buf: Vec<u8> }
+pub(crate) struct W { pub buf: Vec<u8> }
 impl W {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let mut buf = Vec::with_capacity(1024);
         buf.extend_from_slice(MAGIC);
         buf.extend_from_slice(&VERSION.to_le_bytes());
         Self { buf }
     }
-    fn bool(&mut self, v: bool) { self.buf.push(if v { 1 } else { 0 }); }
-    fn u32(&mut self, v: u32) { self.buf.extend_from_slice(&v.to_le_bytes()); }
-    fn u64(&mut self, v: u64) { self.buf.extend_from_slice(&v.to_le_bytes()); }
-    fn f32(&mut self, v: f32) { self.buf.extend_from_slice(&v.to_le_bytes()); }
-    fn vec3(&mut self, v: Vec3) { self.f32(v.x); self.f32(v.y); self.f32(v.z); }
-    fn quat(&mut self, q: Quat) { self.f32(q.x); self.f32(q.y); self.f32(q.z); self.f32(q.w); }
-    fn bytes(&mut self, b: &[u8]) { self.u32(b.len() as u32); self.buf.extend_from_slice(b); }
-    fn finish(mut self) -> Vec<u8> {
+    pub(crate) fn bool(&mut self, v: bool) { self.buf.push(if v { 1 } else { 0 }); }
+    pub(crate) fn i32(&mut self, v: i32) { self.buf.extend_from_slice(&v.to_le_bytes()); }
+    pub(crate) fn u32(&mut self, v: u32) { self.buf.extend_from_slice(&v.to_le_bytes()); }
+    pub(crate) fn u64(&mut self, v: u64) { self.buf.extend_from_slice(&v.to_le_bytes()); }
+    pub(crate) fn f32(&mut self, v: f32) { self.buf.extend_from_slice(&v.to_le_bytes()); }
+    pub(crate) fn vec3(&mut self, v: Vec3) { self.f32(v.x); self.f32(v.y); self.f32(v.z); }
+    pub(crate) fn quat(&mut self, q: Quat) { self.f32(q.x); self.f32(q.y); self.f32(q.z); self.f32(q.w); }
+    pub(crate) fn bytes(&mut self, b: &[u8]) { self.u32(b.len() as u32); self.buf.extend_from_slice(b); }
+    pub(crate) fn finish(mut self) -> Vec<u8> {
         let mut sum = 0xcbf2_9ce4_8422_2325u64;
         for &b in &self.buf {
             sum ^= b as u64;
@@ -39,9 +40,9 @@ impl W {
     }
 }
 
-struct R<'a> { data: &'a [u8], pos: usize }
+pub(crate) struct R<'a> { pub data: &'a [u8], pub pos: usize }
 impl<'a> R<'a> {
-    fn new(data: &'a [u8]) -> Result<Self, String> {
+    pub(crate) fn new(data: &'a [u8]) -> Result<Self, String> {
         if data.len() > MAX_BYTES { return Err("mech snapshot exceeds maximum size".into()); }
         if data.len() < 20 { return Err("mech snapshot too short".into()); }
         if &data[0..8] != MAGIC { return Err("invalid mech snapshot magic".into()); }
@@ -58,36 +59,39 @@ impl<'a> R<'a> {
         if r.u32()? != VERSION { return Err("unsupported mech snapshot version".into()); }
         Ok(r)
     }
-    fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
+    pub(crate) fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
         let end = self.pos.checked_add(n).ok_or("mech snapshot overflow")?;
         if end > self.data.len() { return Err("unexpected end of mech snapshot".into()); }
         let s = &self.data[self.pos..end];
         self.pos = end;
         Ok(s)
     }
-    fn bool(&mut self) -> Result<bool, String> {
+    pub(crate) fn bool(&mut self) -> Result<bool, String> {
         match self.take(1)?[0] {
             0 => Ok(false),
             1 => Ok(true),
             _ => Err("invalid bool byte".into()),
         }
     }
-    fn u32(&mut self) -> Result<u32, String> {
+    pub(crate) fn i32(&mut self) -> Result<i32, String> {
+        let mut b = [0u8; 4]; b.copy_from_slice(self.take(4)?); Ok(i32::from_le_bytes(b))
+    }
+    pub(crate) fn u32(&mut self) -> Result<u32, String> {
         let mut b = [0u8; 4]; b.copy_from_slice(self.take(4)?); Ok(u32::from_le_bytes(b))
     }
-    fn u64(&mut self) -> Result<u64, String> {
+    pub(crate) fn u64(&mut self) -> Result<u64, String> {
         let mut b = [0u8; 8]; b.copy_from_slice(self.take(8)?); Ok(u64::from_le_bytes(b))
     }
-    fn f32(&mut self) -> Result<f32, String> {
+    pub(crate) fn f32(&mut self) -> Result<f32, String> {
         let mut b = [0u8; 4]; b.copy_from_slice(self.take(4)?);
         let v = f32::from_le_bytes(b);
         if !v.is_finite() { return Err("non-finite float in mech snapshot".into()); }
         Ok(v)
     }
-    fn vec3(&mut self) -> Result<Vec3, String> {
+    pub(crate) fn vec3(&mut self) -> Result<Vec3, String> {
         Ok(Vec3::new(self.f32()?, self.f32()?, self.f32()?))
     }
-    fn quat(&mut self) -> Result<Quat, String> {
+    pub(crate) fn quat(&mut self) -> Result<Quat, String> {
         let q = Quat::new(self.f32()?, self.f32()?, self.f32()?, self.f32()?);
         let len2 = q.dot(q);
         if len2 < 1e-6 {
@@ -96,7 +100,7 @@ impl<'a> R<'a> {
         // Preserve exact IEEE-754 bits for already-normalized quaternions.
         if (len2 - 1.0).abs() <= 1e-4 { Ok(q) } else { Ok(q.normalize()) }
     }
-    fn count(&mut self) -> Result<usize, String> {
+    pub(crate) fn count(&mut self) -> Result<usize, String> {
         let n = self.u32()? as usize;
         if n > MAX_ITEMS { return Err("mech snapshot count exceeds limit".into()); }
         Ok(n)
@@ -192,6 +196,7 @@ pub(crate) fn save_mech(m: &Mechanics) -> Vec<u8> {
     for &ei in &m.kin_moving_indices {
         w.u32(ei);
     }
+    crate::snapshot_extra::save_extras(m, &mut w);
     w.finish()
 }
 
@@ -338,6 +343,7 @@ pub(crate) fn load_mech(m: &mut Mechanics, world: &World, data: &[u8]) -> Result
         kin_moving_indices.push(ei);
     }
 
+    crate::snapshot_extra::load_extras(m, &mut r)?;
     if r.pos != r.data.len() {
         return Err("trailing bytes in mech snapshot".into());
     }
@@ -362,6 +368,8 @@ pub(crate) fn load_mech(m: &mut Mechanics, world: &World, data: &[u8]) -> Result
     m.detach_queue.clear();
     m.new_body_queue.clear();
     m.walker_step_queue.clear();
+    m.place_cache.clear();
+    m.dirty_place_rows.clear();
     m.offsets.resolve(world);
     Ok(())
 }

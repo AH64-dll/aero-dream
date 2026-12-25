@@ -41,6 +41,14 @@ impl Blackboard {
     pub fn get(&self, key: &str) -> Option<BtValue> {
         self.entries.iter().find(|(k, _)| k == key).map(|(_, v)| *v)
     }
+
+    pub fn entries(&self) -> &[(String, BtValue)] {
+        &self.entries
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
 }
 
 /// Plain-data node inside a `BtTree`.
@@ -137,6 +145,21 @@ impl BtInstance {
         self.memory.fill(0);
         self.repeats.fill(0);
         self.cooldowns.fill(0.0);
+    }
+
+    pub fn export_state(&self) -> (&[usize], &[u32], &[f32]) {
+        (&self.memory, &self.repeats, &self.cooldowns)
+    }
+
+    pub fn import_state(&mut self, memory: &[usize], repeats: &[u32], cooldowns: &[f32]) {
+        if memory.len() == self.memory.len()
+            && repeats.len() == self.repeats.len()
+            && cooldowns.len() == self.cooldowns.len()
+        {
+            self.memory.copy_from_slice(memory);
+            self.repeats.copy_from_slice(repeats);
+            self.cooldowns.copy_from_slice(cooldowns);
+        }
     }
 
     /// Ticks the tree over `dt`, calling `action_fn(action_id, &mut blackboard)` on leaf actions.

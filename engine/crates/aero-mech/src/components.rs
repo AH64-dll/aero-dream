@@ -1,0 +1,209 @@
+//! `aero-mech` world components declared with `aero_script::component!`.
+
+use aero_math::Vec3;
+use aero_script::{component, Component};
+use aero_world::{Entity, Schema};
+
+component! {
+    /// Connects this entity's `Body` to `target`'s `Body` with a physics joint.
+    pub struct JointLink("joint_link") {
+        /// Other entity (must have a `Body`).
+        target: Entity = Entity::NONE;
+        /// 0 fixed, 1 hinge, 2 slider, 3 ball, 4 rope, 5 spring (distance).
+        kind: u32 = 0, 0.0..=5.0;
+        /// Local anchor offset on this entity.
+        anchor_a: Vec3 = Vec3::ZERO;
+        /// Local anchor offset on `target`.
+        anchor_b: Vec3 = Vec3::ZERO;
+        /// Local axis on this entity (hinge axis, slider axis, or ball cone axis).
+        axis: Vec3 = Vec3::Y;
+        /// 1 enables limits (angle, slide distance, or ball cone/twist).
+        limit_on: u32 = 0, 0.0..=1.0;
+        /// Min angle (rad), min slide (m), or ball twist limit (rad).
+        min_val: f32 = -1.57;
+        /// Max angle (rad), max slide (m), max rope length (m), or ball cone limit (rad).
+        max_val: f32 = 1.57;
+        /// Rest length for spring/distance joints (m).
+        rest_len: f32 = 1.0, 0.0..=1000.0;
+        /// Spring stiffness in Hz (0 disables spring softness).
+        spring_hz: f32 = 0.0, 0.0..=60.0;
+        /// Spring damping ratio.
+        spring_damp: f32 = 0.5, 0.0..=10.0;
+        /// 1 enables the hinge or slider motor.
+        motor_on: u32 = 0, 0.0..=1.0;
+        /// Target motor speed (rad/s for hinge, m/s for slider).
+        motor_speed: f32 = 0.0, -100.0..=100.0;
+        /// Maximum motor torque (N*m) or force (N).
+        motor_force: f32 = 50.0, 0.0..=100000.0;
+        /// Force threshold at which the joint breaks (0 is unbreakable).
+        break_force: f32 = 0.0, 0.0..=1000000.0;
+        /// Torque threshold at which the joint breaks (0 is unbreakable).
+        break_torque: f32 = 0.0, 0.0..=1000000.0;
+        /// 1 suppresses collisions between the two joined bodies.
+        ignore_pair: u32 = 1, 0.0..=1.0;
+        /// Written to 1 by the engine once the joint has broken.
+        broken: u32 = 0, 0.0..=1.0;
+    }
+
+    /// Hinged door driven toward closed (0) or `open_angle` (open = 1).
+    pub struct Door("door") {
+        /// Frame entity the door hangs from (must have a `Body`).
+        frame: Entity = Entity::NONE;
+        /// Hinge anchor offset in this door's local space.
+        hinge_offset: Vec3 = Vec3::ZERO;
+        /// Hinge rotation axis in local space.
+        axis: Vec3 = Vec3::Y;
+        /// Angle in radians when open.
+        open_angle: f32 = 1.57, -3.14..=3.14;
+        /// Swing speed in rad/s.
+        speed: f32 = 3.0, 0.1..=20.0;
+        /// Motor torque holding or swinging the door.
+        torque: f32 = 120.0, 0.0..=100000.0;
+        /// Set to 1 to open, 0 to close.
+        open: u32 = 0, 0.0..=1.0;
+        /// Current angle relative to closed, written by engine.
+        angle: f32 = 0.0;
+    }
+
+    /// Motorized lift sliding along `axis` between `min_height` and `max_height`.
+    pub struct Lift("lift") {
+        /// Anchor/rail entity (must have a `Body`, usually static).
+        rail: Entity = Entity::NONE;
+        /// Slide axis in rail local space.
+        axis: Vec3 = Vec3::Y;
+        /// Minimum displacement along `axis` (m).
+        min_height: f32 = 0.0;
+        /// Maximum displacement along `axis` (m).
+        max_height: f32 = 4.0;
+        /// Travel speed in m/s.
+        speed: f32 = 2.0, 0.05..=50.0;
+        /// Maximum actuator force (N).
+        force: f32 = 2000.0, 0.0..=1000000.0;
+        /// Target displacement along `axis` (m).
+        target: f32 = 0.0;
+        /// Current displacement along `axis`, written by engine.
+        position: f32 = 0.0;
+    }
+
+    /// Raycast four-wheel vehicle attached to an entity with a dynamic `Body`.
+    pub struct Car("car") {
+        throttle: f32 = 0.0, 0.0..=1.0;
+        brake: f32 = 0.0, 0.0..=1.0;
+        steer: f32 = 0.0, -1.0..=1.0;
+        handbrake: u32 = 0, 0.0..=1.0;
+        wheel_radius: f32 = 0.4, 0.05..=5.0;
+        wheel_base: f32 = 2.6, 0.2..=20.0;
+        track_width: f32 = 1.6, 0.2..=10.0;
+        rest_length: f32 = 0.35, 0.05..=5.0;
+        suspension: f32 = 35000.0, 100.0..=500000.0;
+        damping: f32 = 4500.0, 10.0..=50000.0;
+        engine_torque: f32 = 450.0, 0.0..=50000.0;
+        /// Current gear, written by engine.
+        gear: i32 = 1;
+        /// Current engine RPM, written by engine.
+        rpm: f32 = 900.0;
+        /// Count of wheels touching ground, written by engine.
+        grounded_wheels: u32 = 0, 0.0..=4.0;
+    }
+
+    /// Box-shaped water volume applying buoyancy and hydrodynamic drag.
+    pub struct Water("water") {
+        /// Half extents in metres. Surface is at `place.position.y + half.y`.
+        half: Vec3 = Vec3::new(10.0, 2.0, 10.0), 0.01..=10000.0;
+        /// Fluid density in kg/m^3.
+        density: f32 = 1000.0, 1.0..=20000.0;
+        linear_drag: f32 = 2.5, 0.0..=50.0;
+        angular_drag: f32 = 1.5, 0.0..=50.0;
+        /// Current velocity in m/s.
+        flow: Vec3 = Vec3::ZERO;
+        wave_amp: f32 = 0.0, 0.0..=10.0;
+        wave_freq: f32 = 1.0, 0.0..=10.0;
+    }
+
+    /// Articulated humanoid ragdoll spawned from an animated pose and velocity.
+    pub struct RagdollRig("ragdoll") {
+        /// Set to 1 to activate physics ragdoll from current pose and speed.
+        active: u32 = 0, 0.0..=1.0;
+        scale: f32 = 1.0, 0.1..=10.0;
+        velocity: Vec3 = Vec3::ZERO;
+        spin: Vec3 = Vec3::ZERO;
+        /// Written to 1 once physics bones are active.
+        spawned: u32 = 0, 0.0..=1.0;
+        /// Written to 1 when every bone is asleep.
+        asleep: u32 = 0, 0.0..=1.0;
+    }
+
+    /// XPBD cloth grid reacting to gravity, wind, and world collisions.
+    pub struct Cloth("cloth") {
+        cols: u32 = 6, 2.0..=64.0;
+        rows: u32 = 6, 2.0..=64.0;
+        spacing: f32 = 0.25, 0.02..=5.0;
+        node_mass: f32 = 0.1, 0.001..=100.0;
+        /// Stretch ratio that tears a link (0 is untearable).
+        tear_ratio: f32 = 0.0, 0.0..=20.0;
+        /// 1 pins the top row to `Place` or `pin_body`.
+        pin_top: u32 = 1, 0.0..=1.0;
+        pin_body: Entity = Entity::NONE;
+        wind_drag: f32 = 1.5, 0.0..=20.0;
+        /// Torn constraint count, written by engine.
+        torn: u32 = 0;
+    }
+
+    /// XPBD rope chain reacting to gravity, wind, and world collisions.
+    pub struct Rope("rope") {
+        /// End offset relative to `Place.position` on creation.
+        end_offset: Vec3 = Vec3::new(0.0, -3.0, 0.0);
+        segments: u32 = 8, 1.0..=128.0;
+        node_mass: f32 = 0.1, 0.001..=100.0;
+        /// Stretch ratio that tears a link (0 is untearable).
+        tear_ratio: f32 = 0.0, 0.0..=20.0;
+        pin_start: u32 = 1, 0.0..=1.0;
+        pin_end: u32 = 0, 0.0..=1.0;
+        start_body: Entity = Entity::NONE;
+        end_body: Entity = Entity::NONE;
+        /// Torn constraint count, written by engine.
+        torn: u32 = 0;
+    }
+
+    /// Swept fight hitbox reporting each hit entity once per `trigger` with place and direction.
+    pub struct HitSweep("hit_sweep") {
+        active: u32 = 0, 0.0..=1.0;
+        /// Increment to start a fresh swing and clear already-hit entities.
+        trigger: u32 = 0;
+        /// 0 sphere, 1 box, 2 capsule.
+        shape: u32 = 0, 0.0..=2.0;
+        half: Vec3 = Vec3::new(0.4, 0.4, 0.4), 0.01..=50.0;
+        /// Sweep displacement relative to entity orientation.
+        move_vec: Vec3 = Vec3::new(0.0, 0.0, -2.0);
+        /// Attacker entity ignored by this sweep.
+        ignore: Entity = Entity::NONE;
+        /// Unique entities hit during the current trigger, written by engine.
+        hits: u32 = 0;
+    }
+
+    /// Breaks a dynamic or static `Body` into Voronoi shards on hard impact or script trigger.
+    pub struct Breakable("breakable") {
+        /// Minimum closing impact speed to shatter (m/s).
+        threshold: f32 = 6.0, 0.1..=1000.0;
+        chunks: u32 = 4, 2.0..=16.0;
+        seed: u32 = 1;
+        /// Set to 1 to force shatter; set to 1 by engine once broken.
+        broken: u32 = 0, 0.0..=1.0;
+    }
+}
+
+/// All extra schemas owned by `aero-mech`, to define alongside `engine_schemas()`.
+pub fn mech_schemas() -> Vec<Schema> {
+    vec![
+        JointLink::schema(),
+        Door::schema(),
+        Lift::schema(),
+        Car::schema(),
+        Water::schema(),
+        RagdollRig::schema(),
+        Cloth::schema(),
+        Rope::schema(),
+        HitSweep::schema(),
+        Breakable::schema(),
+    ]
+}

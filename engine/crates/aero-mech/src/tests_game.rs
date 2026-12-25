@@ -1,0 +1,347 @@
+//! Tests for `aero-mech` Part B features: joints, doors, lifts, cars, water, ragdolls,
+//! cloth, ropes, fight hit sweeps, breakables, save/load 500-tick hash, and thread identity.
+
+use crate::*;
+use aero_jobs::Pool;
+use aero_math::Vec3;
+use aero_script::components::engine_schemas;
+use aero_script::Component;
+use aero_world::{Entity, Value, World};
+
+fn new_world() -> World {
+    let mut w = World::new();
+    for s in engine_schemas() { w.define(s).unwrap(); }
+    for s in mech_schemas() { w.define(s).unwrap(); }
+    w
+}
+
+fn spawn_body(w: &mut World, kind: u32, shape: u32, pos: Vec3, half: Vec3) -> Entity {
+    let pt = w.table_number("place").unwrap();
+    let bt = w.table_number("body").unwrap();
+    let e = w.spawn(None);
+    w.add(e, pt).unwrap();
+    w.add(e, bt).unwrap();
+    w.set(e, "place", "position", &Value::Vec3(pos)).unwrap();
+    w.set(e, "body", "kind", &Value::U32(kind)).unwrap();
+    w.set(e, "body", "shape", &Value::U32(shape)).unwrap();
+    w.set(e, "body", "half", &Value::Vec3(half)).unwrap();
+    e
+}
+
+fn pos_of(w: &World, e: Entity) -> Vec3 {
+    match w.get(e, "place", "position").unwrap() {
+        Value::Vec3(v) => v,
+        _ => panic!("expected vec3"),
+    }
+}
+
+fn add_joint(w: &mut World, a: Entity, b: Entity, kind: u32) {
+    let jt = w.table_number(JointLink::NAME).unwrap();
+    w.add(a, jt).unwrap();
+    w.set(a, JointLink::NAME, "target", &Value::Entity(b)).unwrap();
+    w.set(a, JointLink::NAME, "kind", &Value::U32(kind)).unwrap();
+}
+
+#[test]
+fn joint_fixed_holds_two_entities_together() {
+    let pool = Pool::new(2);
+    let mut w = new_world();
+    let a = spawn_body(&mut w, 0, 1, Vec3::new(0.0, 4.0, 0.0), Vec3::splat(0.5));
+    let b = spawn_body(&mut w, 2, 1, Vec3::new(1.5, 4.0, 0.0), Vec3::splat(0.4));
+    add_joint(&mut w, a, b, 0);
+    w.set(a, JointLink::NAME, "anchor_a", &Value::Vec3(Vec3::new(0.75, 0.0, 0.0))).unwrap();
+    w.set(a, JointLink::NAME, "anchor_b", &Value::Vec3(Vec3::new(-0.75, 0.0, 0.0))).unwrap();
+    let mut m = Mechanics::new();
+    for _ in 0..90 { m.step(&mut w, &pool, 1.0 / 60.0); }
+    let d = (pos_of(&w, b) - pos_of(&w, a)).length();
+    assert!((d - 1.5).abs() < 0.15, "fixed joint drifted: d={d}");
+}
+
+#[test]
+fn joint_hinge_motor_and_limits() {
+    let pool = Pool::new(2);
+    let mut w = new_world();
+    let a = spawn_body(&mut w, 0, 1, Vec3::new(0.0, 3.0, 0.0), Vec3::splat(0.3));
+    let b = spawn_body(&mut w, 2, 1, Vec3::new(0.0, 3.0, 0.0), Vec3::new(0.8, 0.2, 0.2));
+    add_joint(&mut w, a, b, 1);
+    w.set(a, JointLink::NAME, "axis", &Value::Vec3(Vec3::Y)).unwrap();
+    w.set(a, JointLink::NAME, "limit_on", &Value::U32(1)).unwrap();
+    w.set(a, JointLink::NAME, "min_val", &Value::F32(0.0)).unwrap();
+    w.set(a, JointLink::NAME, "max_val", &Value::F32(1.0)).unwrap();
+    w.set(a, JointLink::NAME, "motor_on", &Value::U32(1)).unwrap();
+    w.set(a, JointLink::NAME, "motor_speed", &Value::F32(4.0)).unwrap();
+    w.set(a, JointLink::NAME, "motor_force", &Value::F32(100.0)).unwrap();
+    let mut m = Mechanics::new();
+    for _ in 0..60 { m.step(&mut w, &pool, 1.0 / 60.0); }
+    let q = match w.get(b, "place", "rotation").unwrap() { Value::Quat(q) => q, _ => unreachable!() };
+    let ang = 2.0 * aero_math::atan2(q.vector().length(), q.w.abs());
+    assert!(ang > 0.5 && ang < 1.25, "hinge motor/limit out of range: ang={ang}");
+}
+
+#[test]
+fn joint_slider_ball_rope_and_spring() {
+    let pool = Pool::new(2);
+    let mut w = new_world();
+    // Slider
+    let s0 = spawn_body(&mut w, 0, 1, Vec3::new(-6.0, 5.0, 0.0), Vec3::splat(0.3));
+    let s1 = spawn_body(&mut w, 2, 1, Vec3::new(-6.0, 5.0, 0.0), Vec3::splat(0.3));
+    add_joint(&mut w, s0, s1, 2);
+    w.set(s0, JointLink::NAME, "axis", &Value::Vec3(Vec3::X)).unwrap();
+    w.set(s0, JointLink::NAME, "limit_on", &Value::U32(1)).unwrap();
+    w.set(s0, JointLink::NAME, "min_val", &Value::F32(0.0)).unwrap();
+    w.set(s0, JointLink::NAME, "max_val", &Value::F32(2.0)).unwrap();
+    w.set(s0, JointLink::NAME, "motor_on", &Value::U32(1)).unwrap();
+    w.set(s0, JointLink::NAME, "motor_speed", &Value::F32(4.0)).unwrap();
+    w.set(s0, JointLink::NAME, "motor_force", &Value::F32(200.0)).unwrap();
+    // Ball
+    let b0 = spawn_body(&mut w, 0, 1, Vec3::new(0.0, 6.0, 0.0), Vec3::splat(0.2));
+    let b1 = spawn_body(&mut w, 2, 2, Vec3::new(0.0, 4.5, 0.0), Vec3::splat(0.3));
+    add_joint(&mut w, b0, b1, 3);
+    w.set(b0, JointLink::NAME, "anchor_b", &Value::Vec3(Vec3::new(0.0, 1.5, 0.0))).unwrap();
+    // Rope
+    let r0 = spawn_body(&mut w, 0, 1, Vec3::new(6.0, 6.0, 0.0), Vec3::splat(0.2));
+    let r1 = spawn_body(&mut w, 2, 2, Vec3::new(6.0, 4.5, 0.0), Vec3::splat(0.3));
+    add_joint(&mut w, r0, r1, 4);
+    w.set(r0, JointLink::NAME, "max_val", &Value::F32(2.0)).unwrap();
+    // Spring (distance)
+    let d0 = spawn_body(&mut w, 0, 1, Vec3::new(12.0, 6.0, 0.0), Vec3::splat(0.2));
+    let d1 = spawn_body(&mut w, 2, 2, Vec3::new(12.0, 3.0, 0.0), Vec3::splat(0.3));
+    add_joint(&mut w, d0, d1, 5);
+    w.set(d0, JointLink::NAME, "rest_len", &Value::F32(2.0)).unwrap();
+    w.set(d0, JointLink::NAME, "spring_hz", &Value::F32(4.0)).unwrap();
+    w.set(d0, JointLink::NAME, "spring_damp", &Value::F32(0.8)).unwrap();
+
+    let mut m = Mechanics::new();
+    for _ in 0..90 { m.step(&mut w, &pool, 1.0 / 60.0); }
+    assert!(pos_of(&w, s1).x > -4.3 && pos_of(&w, s1).x < -3.8, "slider={:?}", pos_of(&w, s1));
+    assert!((pos_of(&w, b1) - pos_of(&w, b0)).length() < 1.65, "ball drifted");
+    assert!((pos_of(&w, r1) - pos_of(&w, r0)).length() < 2.35, "rope stretched");
+    assert!(pos_of(&w, d1).y > 3.2 && pos_of(&w, d1).y < 4.5, "spring={:?}", pos_of(&w, d1));
+}
+
+#[test]
+fn door_opens_and_closes() {
+    let pool = Pool::new(1);
+    let mut w = new_world();
+    let frame = spawn_body(&mut w, 0, 1, Vec3::new(-0.55, 1.0, 0.0), Vec3::new(0.1, 1.0, 0.1));
+    let door = spawn_body(&mut w, 2, 1, Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.5, 1.0, 0.08));
+    let dtbl = w.table_number(Door::NAME).unwrap();
+    w.add(door, dtbl).unwrap();
+    w.set(door, Door::NAME, "frame", &Value::Entity(frame)).unwrap();
+    w.set(door, Door::NAME, "hinge_offset", &Value::Vec3(Vec3::new(-0.5, 0.0, 0.0))).unwrap();
+    w.set(door, Door::NAME, "open_angle", &Value::F32(1.4)).unwrap();
+    w.set(door, Door::NAME, "open", &Value::U32(1)).unwrap();
+    let mut m = Mechanics::new();
+    for _ in 0..90 { m.step(&mut w, &pool, 1.0 / 60.0); }
+    let ang_open = match w.get(door, Door::NAME, "angle").unwrap() { Value::F32(v) => v, _ => 0.0 };
+    assert!(ang_open > 0.9, "door failed to open: angle={ang_open}");
+    w.set(door, Door::NAME, "open", &Value::U32(0)).unwrap();
+    for _ in 0..120 { m.step(&mut w, &pool, 1.0 / 60.0); }
+    let ang_closed = match w.get(door, Door::NAME, "angle").unwrap() { Value::F32(v) => v, _ => 1.0 };
+    assert!(ang_closed.abs() < 0.35, "door failed to close: angle={ang_closed}");
+}
+
+#[test]
+fn lift_travels_to_target_height() {
+    let pool = Pool::new(1);
+    let mut w = new_world();
+    let rail = spawn_body(&mut w, 0, 1, Vec3::new(0.0, 0.0, 0.0), Vec3::splat(0.2));
+    let plat = spawn_body(&mut w, 2, 1, Vec3::new(0.0, 0.5, 0.0), Vec3::new(1.5, 0.2, 1.5));
+    let lt = w.table_number(Lift::NAME).unwrap();
+    w.add(plat, lt).unwrap();
+    w.set(plat, Lift::NAME, "rail", &Value::Entity(rail)).unwrap();
+    w.set(plat, Lift::NAME, "max_height", &Value::F32(4.0)).unwrap();
+    w.set(plat, Lift::NAME, "target", &Value::F32(3.0)).unwrap();
+    w.set(plat, Lift::NAME, "force", &Value::F32(50000.0)).unwrap();
+    let mut m = Mechanics::new();
+    for _ in 0..180 { m.step(&mut w, &pool, 1.0 / 60.0); }
+    let p = pos_of(&w, plat).y;
+    assert!(p > 2.8 && p < 4.1, "lift missed target height: y={p}");
+}
+
+#[test]
+fn car_accelerates_forward_on_flat_ground() {
+    let pool = Pool::new(2);
+    let mut w = new_world();
+    let _floor = spawn_body(&mut w, 0, 1, Vec3::new(0.0, -0.5, 0.0), Vec3::new(200.0, 0.5, 200.0));
+    let car = spawn_body(&mut w, 2, 1, Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.9, 0.4, 2.0));
+    w.set(car, "body", "density", &Value::F32(250.0)).unwrap();
+    let ct = w.table_number(Car::NAME).unwrap();
+    w.add(car, ct).unwrap();
+    w.set(car, Car::NAME, "throttle", &Value::F32(1.0)).unwrap();
+    let mut m = Mechanics::new();
+    for _ in 0..120 { m.step(&mut w, &pool, 1.0 / 60.0); }
+    let p = pos_of(&w, car);
+    let grounded = match w.get(car, Car::NAME, "grounded_wheels").unwrap() { Value::U32(n) => n, _ => 0 };
+    assert!(grounded >= 2, "car not grounded: {grounded}");
+    assert!(p.z < -2.0, "car failed to drive along -Z: pos={p:?}");
+}
+
+#[test]
+fn water_floats_light_box_and_sinks_heavy_box() {
+    let pool = Pool::new(1);
+    let mut w = new_world();
+    let wt = w.table_number(Water::NAME).unwrap();
+    let pt = w.table_number("place").unwrap();
+    let water = w.spawn(Some("pond"));
+    w.add(water, pt).unwrap();
+    w.add(water, wt).unwrap();
+    w.set(water, "place", "position", &Value::Vec3(Vec3::new(0.0, -2.0, 0.0))).unwrap();
+    w.set(water, Water::NAME, "half", &Value::Vec3(Vec3::new(20.0, 2.0, 20.0))).unwrap();
+    let wood = spawn_body(&mut w, 2, 1, Vec3::new(-2.0, -1.0, 0.0), Vec3::splat(0.5));
+    w.set(wood, "body", "density", &Value::F32(300.0)).unwrap();
+    let iron = spawn_body(&mut w, 2, 1, Vec3::new(2.0, -0.2, 0.0), Vec3::splat(0.5));
+    w.set(iron, "body", "density", &Value::F32(3000.0)).unwrap();
+    let mut m = Mechanics::new();
+    for _ in 0..180 { m.step(&mut w, &pool, 1.0 / 60.0); }
+    assert!(pos_of(&w, wood).y > -0.2, "light box sank: {:?}", pos_of(&w, wood));
+    assert!(pos_of(&w, iron).y < -2.0, "heavy box floated: {:?}", pos_of(&w, iron));
+}
+
+#[test]
+fn ragdoll_starts_from_animated_pose_and_velocity() {
+    let pool = Pool::new(2);
+    let mut w = new_world();
+    let _floor = spawn_body(&mut w, 0, 1, Vec3::new(0.0, -0.5, 0.0), Vec3::new(40.0, 0.5, 40.0));
+    let pt = w.table_number("place").unwrap();
+    let rt = w.table_number(RagdollRig::NAME).unwrap();
+    let e = w.spawn(Some("hero"));
+    w.add(e, pt).unwrap();
+    w.add(e, rt).unwrap();
+    w.set(e, "place", "position", &Value::Vec3(Vec3::new(0.0, 2.0, 0.0))).unwrap();
+    w.set(e, RagdollRig::NAME, "active", &Value::U32(1)).unwrap();
+    let mut m = Mechanics::new();
+    let shift = Vec3::new(3.0, 2.0, -1.0);
+    let tmpl = aero_physics::Ragdoll::humanoid_template(1.0);
+    let custom_pelvis = shift + tmpl[0].position;
+    let poses: Vec<_> = tmpl.iter().map(|b| (shift + b.position, b.rotation)).collect();
+    let vels = vec![(Vec3::new(5.0, 0.0, 0.0), Vec3::ZERO); tmpl.len()];
+    m.set_ragdoll_pose(e, poses, Some(vels));
+    m.step(&mut w, &pool, 1.0 / 60.0);
+    let bones = m.ragdoll_bone_poses(e).expect("ragdoll spawned");
+    assert_eq!(bones.len(), 11);
+    assert!(
+        (bones[0].0.x - custom_pelvis.x).abs() < 0.3 && (bones[0].0.y - custom_pelvis.y).abs() < 0.3,
+        "pelvis={:?}", bones[0].0,
+    );
+    assert!(bones[0].0.x > custom_pelvis.x, "ragdoll ignored initial velocity");
+}
+
+#[test]
+fn cloth_and_rope_expose_readable_points_and_react_to_wind() {
+    let pool = Pool::new(1);
+    let mut w = new_world();
+    let pt = w.table_number("place").unwrap();
+    let sky = w.spawn(Some("sky"));
+    w.add(sky, w.table_number("sky").unwrap()).unwrap();
+    w.set(sky, "sky", "wind", &Value::Vec3(Vec3::new(8.0, 0.0, 0.0))).unwrap();
+    let cloth = w.spawn(Some("flag"));
+    w.add(cloth, pt).unwrap();
+    w.add(cloth, w.table_number(Cloth::NAME).unwrap()).unwrap();
+    w.set(cloth, "place", "position", &Value::Vec3(Vec3::new(0.0, 4.0, 0.0))).unwrap();
+    let rope = w.spawn(Some("rope"));
+    w.add(rope, pt).unwrap();
+    w.add(rope, w.table_number(Rope::NAME).unwrap()).unwrap();
+    w.set(rope, "place", "position", &Value::Vec3(Vec3::new(4.0, 4.0, 0.0))).unwrap();
+    let mut m = Mechanics::new();
+    for _ in 0..60 { m.step(&mut w, &pool, 1.0 / 60.0); }
+    let cpts = m.cloth_points(cloth).expect("cloth points");
+    let rpts = m.rope_points(rope).expect("rope points");
+    assert_eq!(cpts.len(), 36);
+    assert_eq!(rpts.len(), 9);
+    assert!(cpts[35].x > 0.2, "cloth did not blow in wind: {:?}", cpts[35]);
+    assert!(rpts[8].x > 4.1, "rope did not swing in wind: {:?}", rpts[8]);
+}
+
+#[test]
+fn hit_sweep_reports_each_target_once_with_place_and_direction() {
+    let pool = Pool::new(1);
+    let mut w = new_world();
+    let t1 = spawn_body(&mut w, 0, 1, Vec3::new(0.0, 1.0, -1.5), Vec3::splat(0.5));
+    let t2 = spawn_body(&mut w, 0, 1, Vec3::new(0.0, 1.0, -3.5), Vec3::splat(0.5));
+    let attacker = w.spawn(Some("sword"));
+    w.add(attacker, w.table_number("place").unwrap()).unwrap();
+    w.add(attacker, w.table_number(HitSweep::NAME).unwrap()).unwrap();
+    w.set(attacker, "place", "position", &Value::Vec3(Vec3::new(0.0, 1.0, 0.0))).unwrap();
+    w.set(attacker, HitSweep::NAME, "active", &Value::U32(1)).unwrap();
+    w.set(attacker, HitSweep::NAME, "move_vec", &Value::Vec3(Vec3::new(0.0, 0.0, -5.0))).unwrap();
+    let mut m = Mechanics::new();
+    m.step(&mut w, &pool, 1.0 / 60.0);
+    w.end_tick();
+    let ev_hit = w.texts.put("sweep_hit");
+    let ev_norm = w.texts.put("sweep_normal");
+    let hits: Vec<_> = w.events.last().iter().filter(|e| e.kind == ev_hit).collect();
+    let norms: Vec<_> = w.events.last().iter().filter(|e| e.kind == ev_norm).collect();
+    assert_eq!(hits.len(), 2, "expected 2 unique hits");
+    assert_eq!(norms.len(), 2);
+    assert!(hits.iter().any(|e| e.target == t1) && hits.iter().any(|e| e.target == t2));
+    assert!(norms[0].at.length() > 0.9);
+    // Second tick with same trigger must not re-report already hit entities.
+    m.step(&mut w, &pool, 1.0 / 60.0);
+    w.end_tick();
+    assert_eq!(w.events.last().iter().filter(|e| e.kind == ev_hit).count(), 0);
+    // Bumping trigger clears history and reports again.
+    w.set(attacker, HitSweep::NAME, "trigger", &Value::U32(1)).unwrap();
+    m.step(&mut w, &pool, 1.0 / 60.0);
+    w.end_tick();
+    assert_eq!(w.events.last().iter().filter(|e| e.kind == ev_hit).count(), 2);
+}
+
+#[test]
+fn breakable_shatters_into_shards_on_impact() {
+    let pool = Pool::new(1);
+    let mut w = new_world();
+    let _floor = spawn_body(&mut w, 0, 1, Vec3::new(0.0, -0.5, 0.0), Vec3::new(20.0, 0.5, 20.0));
+    let vase = spawn_body(&mut w, 2, 1, Vec3::new(0.0, 5.0, 0.0), Vec3::splat(0.5));
+    w.add(vase, w.table_number(Breakable::NAME).unwrap()).unwrap();
+    w.set(vase, Breakable::NAME, "threshold", &Value::F32(3.0)).unwrap();
+    w.set(vase, Breakable::NAME, "chunks", &Value::U32(4)).unwrap();
+    let mut m = Mechanics::new();
+    let mut shattered = false;
+    let ev_sh = w.texts.put("shatter");
+    for _ in 0..90 {
+        m.step(&mut w, &pool, 1.0 / 60.0);
+        if w.events.last().iter().any(|e| e.kind == ev_sh && e.source == vase) {
+            shattered = true;
+            break;
+        }
+        w.end_tick();
+    }
+    assert!(shattered, "breakable did not shatter on impact");
+    assert!(w.table("body").unwrap().len() >= 5, "shards were not spawned");
+}
+
+#[test]
+fn save_load_500_ticks_exact_hash_and_thread_identity() {
+    let build = || -> (World, Mechanics) {
+        let mut w = new_world();
+        let _floor = spawn_body(&mut w, 0, 1, Vec3::new(0.0, -0.5, 0.0), Vec3::new(40.0, 0.5, 40.0));
+        let frame = spawn_body(&mut w, 0, 1, Vec3::new(-0.55, 1.0, 0.0), Vec3::new(0.1, 1.0, 0.1));
+        let door = spawn_body(&mut w, 2, 1, Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.5, 1.0, 0.08));
+        w.add(door, w.table_number(Door::NAME).unwrap()).unwrap();
+        w.set(door, Door::NAME, "frame", &Value::Entity(frame)).unwrap();
+        w.set(door, Door::NAME, "open", &Value::U32(1)).unwrap();
+        let car = spawn_body(&mut w, 2, 1, Vec3::new(6.0, 1.0, 0.0), Vec3::new(0.9, 0.4, 2.0));
+        w.add(car, w.table_number(Car::NAME).unwrap()).unwrap();
+        w.set(car, Car::NAME, "throttle", &Value::F32(0.5)).unwrap();
+        let cloth = w.spawn(None);
+        w.add(cloth, w.table_number("place").unwrap()).unwrap();
+        w.add(cloth, w.table_number(Cloth::NAME).unwrap()).unwrap();
+        w.set(cloth, "place", "position", &Value::Vec3(Vec3::new(-5.0, 4.0, 0.0))).unwrap();
+        (w, Mechanics::new())
+    };
+    let (mut w1, mut m1) = build();
+    let p1 = Pool::new(1);
+    for _ in 0..30 { m1.step(&mut w1, &p1, 1.0 / 60.0); w1.end_tick(); }
+    let w_snap = w1.save();
+    let m_snap = m1.save();
+    let mut w2 = World::load(&w_snap).unwrap();
+    let mut m2 = Mechanics::new();
+    m2.load(&w2, &m_snap).unwrap();
+    let p6 = Pool::new(6);
+    for _ in 0..500 {
+        m1.step(&mut w1, &p1, 1.0 / 60.0); w1.end_tick();
+        m2.step(&mut w2, &p6, 1.0 / 60.0); w2.end_tick();
+    }
+    assert_eq!(w1.hash(), w2.hash());
+}

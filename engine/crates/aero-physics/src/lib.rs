@@ -36,6 +36,7 @@ pub mod pbd;
 pub mod queries;
 mod queries_geom;
 pub mod ragdoll;
+mod ray_bvh;
 pub mod sap;
 pub mod shape;
 pub mod snapshot;

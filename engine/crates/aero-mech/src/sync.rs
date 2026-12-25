@@ -29,7 +29,7 @@ pub(crate) fn clean_q(q: Quat) -> Quat {
     if ok { q.normalize() } else { Quat::IDENTITY }
 }
 
-fn is_valid_quat(q: Quat) -> bool {
+pub(crate) fn is_valid_quat(q: Quat) -> bool {
     q.x.is_finite() && q.y.is_finite() && q.z.is_finite() && q.w.is_finite() && q.dot(q) > 1e-8
 }
 
@@ -45,7 +45,7 @@ pub(crate) fn upright_quat(q: Quat) -> Quat {
 }
 
 /// Angular velocity carrying `old_q` to `new_q` in `dt` seconds.
-fn quat_delta_ang_vel(old_q: Quat, new_q: Quat, dt: f32) -> Vec3 {
+pub(crate) fn quat_delta_ang_vel(old_q: Quat, new_q: Quat, dt: f32) -> Vec3 {
     let mut dq = new_q * old_q.conjugate();
     if dq.w < 0.0 {
         dq = Quat::new(-dq.x, -dq.y, -dq.z, -dq.w);
@@ -81,6 +81,7 @@ impl Mechanics {
         self.detach_queue.clear();
         self.new_body_queue.clear();
         self.kin_moving_indices.clear();
+        self.has_any_parent = false;
 
         // Read rows directly from `Table` word slices with zero `Value` boxing.
         {
@@ -104,6 +105,9 @@ impl Mechanics {
                 let rot_bits = read_quat_bits(p_words, pb, po.rotation);
                 let scale_bits = read_vec3_bits(p_words, pb, po.scale);
                 let parent = read_entity_w(p_words, pb, po.parent);
+                if !parent.is_none() {
+                    self.has_any_parent = true;
+                }
                 let kind_raw = read_u32(b_words, bb, bo.kind);
                 let shape_kind = read_u32(b_words, bb, bo.shape);
                 let half_bits = read_vec3_bits(b_words, bb, bo.half);

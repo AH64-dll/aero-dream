@@ -42,7 +42,10 @@ pub struct SapBroadphase {
     huge_bodies: Vec<(u32, Aabb, bool)>,
     chunk_pairs: Vec<Vec<(u32, u32)>>,
     huge_pairs: Vec<(u32, u32)>,
+    pair_scratch: Vec<(u32, u32)>,
     hist: Vec<[usize; RADIX_BITS]>,
+    pair_hist_b: Vec<usize>,
+    pair_hist_a: Vec<usize>,
 }
 
 impl SapBroadphase {
@@ -223,6 +226,8 @@ impl SapBroadphase {
         }
 
         // Merge in deterministic chunk order, then sort canonically by `(a, b)`.
+        // Pairs are strictly unique because regular sweeps visit `i < j` and huge proxies
+        // are disjoint from `entries`, so no `dedup()` pass is needed.
         let mut total = self.huge_pairs.len();
         for c in &self.chunk_pairs[..num_chunks] {
             total += c.len();
@@ -233,8 +238,59 @@ impl SapBroadphase {
             out_pairs.extend_from_slice(c);
         }
         if out_pairs.len() > 1 {
-            out_pairs.sort_unstable();
-            out_pairs.dedup();
+            if out_pairs.len() >= 1024 && n <= 32768 {
+                self.radix_sort_pairs(out_pairs);
+            } else {
+                out_pairs.sort_unstable();
+            }
+        }
+    }
+
+    fn radix_sort_pairs(&mut self, pairs: &mut Vec<(u32, u32)>) {
+        let m = pairs.len();
+        if self.pair_scratch.len() < m {
+            self.pair_scratch.resize(m, (0, 0));
+        }
+        // Two 16-bit LSD passes (first on `b`, then on `a`) sort strictly canonically in O(m).
+        let mut max_b = 0u32;
+        let mut max_a = 0u32;
+        for &(a, b) in pairs.iter() {
+            if a > max_a { max_a = a; }
+            if b > max_b { max_b = b; }
+        }
+        let nb = max_b as usize + 1;
+        let na = max_a as usize + 1;
+        self.pair_hist_b.clear();
+        self.pair_hist_b.resize(nb, 0);
+        for &(_, b) in pairs.iter() {
+            self.pair_hist_b[b as usize] += 1;
+        }
+        let mut sum = 0usize;
+        for c in self.pair_hist_b.iter_mut() {
+            let v = *c;
+            *c = sum;
+            sum += v;
+        }
+        for &(a, b) in pairs.iter() {
+            let dst = self.pair_hist_b[b as usize];
+            self.pair_scratch[dst] = (a, b);
+            self.pair_hist_b[b as usize] = dst + 1;
+        }
+        self.pair_hist_a.clear();
+        self.pair_hist_a.resize(na, 0);
+        for &(a, _) in &self.pair_scratch[..m] {
+            self.pair_hist_a[a as usize] += 1;
+        }
+        let mut sum_a = 0usize;
+        for c in self.pair_hist_a.iter_mut() {
+            let v = *c;
+            *c = sum_a;
+            sum_a += v;
+        }
+        for &(a, b) in &self.pair_scratch[..m] {
+            let dst = self.pair_hist_a[a as usize];
+            pairs[dst] = (a, b);
+            self.pair_hist_a[a as usize] = dst + 1;
         }
     }
 

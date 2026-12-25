@@ -53,7 +53,21 @@ impl Ragdoll {
             bd.linear_damping = 0.25;
             bd.angular_damping = 0.85;
             bd.material.rolling_resistance = 0.08;
-            bodies.push(world.add_body(bd)?);
+            let bid = world.add_body(bd)?;
+            // Stabilize thin capsule limbs (like Jolt/PhysX) by bounding principal inertia anisotropy
+            // to 4:1 so torso-to-forearm joints cannot pump residual impulses into rapid axial spin.
+            let bi = bid.index as usize;
+            let min_inv = world.bodies.inv_ix[bi]
+                .min(world.bodies.inv_iy[bi])
+                .min(world.bodies.inv_iz[bi]);
+            if min_inv > 0.0 {
+                let cap_inv = min_inv * 4.0;
+                world.bodies.inv_ix[bi] = world.bodies.inv_ix[bi].min(cap_inv);
+                world.bodies.inv_iy[bi] = world.bodies.inv_iy[bi].min(cap_inv);
+                world.bodies.inv_iz[bi] = world.bodies.inv_iz[bi].min(cap_inv);
+                world.bodies.update_world_inertia(bi);
+            }
+            bodies.push(bid);
         }
         let mut joints = Vec::new();
         for (i, b) in bones.iter().enumerate() {

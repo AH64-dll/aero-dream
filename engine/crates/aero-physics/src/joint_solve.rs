@@ -57,16 +57,17 @@ pub(crate) fn solve_joints(
                 solve_orientation_3dof(bodies, a, b, qa, qb, inv_h * 0.25, j);
             }
             JointKind::Ball { cone_limit, twist_limit } => {
-                // Simultaneous 3x3 block solve with mild compliance prevents axis whipping on impact.
-                solve_ball_3x3(bodies, a, b, r_a, r_b, wb - wa, inv_h * 0.15, MAX_BALL_LIN_BIAS, j);
-                solve_cone_twist(bodies, a, b, qa, qb, cone_limit, twist_limit, inv_h * 0.03, j);
-                // Unclamped viscous damping (factor < 1 is unconditionally stable at any speed).
+                // Zero-bias velocity solve (position drift is projected separately without energy pump).
+                solve_ball_3x3(bodies, a, b, r_a, r_b, Vec3::ZERO, 0.0, 0.0, j);
+                solve_cone_twist(bodies, a, b, qa, qb, cone_limit, twist_limit, 0.0, j);
+                // Mild h-scaled viscous damping kills jitter without freezing gravity collapse.
                 let w_rel = bodies.ang_vel(b) - bodies.ang_vel(a);
                 let wl = w_rel.length();
                 if wl > 1e-4 {
                     let ax = w_rel / wl;
                     let m_ang = eff_ang_mass(bodies, a, b, ax);
-                    let d_imp = -wl * 0.85 * m_ang;
+                    let damp_k = (12.0 * h).min(0.2);
+                    let d_imp = -wl * damp_k * m_ang;
                     apply_ang_impulse(bodies, a, b, ax * d_imp, j);
                 }
             }

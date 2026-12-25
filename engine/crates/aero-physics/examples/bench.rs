@@ -124,6 +124,30 @@ fn main() {
             let ray_ms = tr.elapsed().as_secs_f64() * 1000.0;
             let hits = out.iter().filter(|h| h.is_some()).count();
             println!("10000 raycasts (6t): {ray_ms:.2} ms ({hits} hits)");
+
+            // Dense interlocked brick-pattern pile of 5,000 boxes (awake + sleep).
+            let mut wd = World::new(WorldSettings { enable_sleeping: false, ..WorldSettings::default() });
+            let fd = wd.add_shape(Shape::cuboid(Vec3::new(100.0, 0.5, 100.0)).unwrap());
+            wd.add_body(BodyDesc::static_body(fd, Vec3::new(0.0, -0.5, 0.0))).unwrap();
+            let bd_sh = wd.add_shape(Shape::cuboid(Vec3::new(0.65, 0.45, 0.45)).unwrap());
+            let mut rd = Rng::new(314);
+            for i in 0..5000 {
+                let layer = i / 500;
+                let row = (i % 500) / 25;
+                let col = i % 25;
+                let stagger = if (layer & 1) == 1 { 0.65 } else { 0.0 };
+                let x = col as f32 * 1.32 - 16.0 + stagger;
+                let z = row as f32 * 0.94 - 9.0 + if (layer & 2) != 0 { 0.35 } else { 0.0 };
+                let y = 0.45 + layer as f32 * 0.905;
+                let mut bd = BodyDesc::dynamic(bd_sh, Vec3::new(x, y, z));
+                bd.rotation = Quat::from_euler(0.0, rd.range(-0.01, 0.01), 0.0);
+                wd.add_body(bd).unwrap();
+            }
+            for _ in 0..180 { wd.step(&pool, dt); }
+            let mut d_acc = StepTimings::default();
+            for _ in 0..30 { add_timings(&mut d_acc, wd.step_timed(&pool, dt)); }
+            let d_avg = avg_timings(d_acc, 30);
+            print_phases("dense_pile(6t)", &d_avg);
         }
     }
 
