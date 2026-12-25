@@ -1,0 +1,3 @@
+interface:
+  display_name: "Aero Animation"
+  short_description: "Verify Aero pose caches, IK and skeletal blending"

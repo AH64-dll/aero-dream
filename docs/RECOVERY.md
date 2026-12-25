@@ -7,7 +7,7 @@ on the same disk share a failure risk.
 ## Verified in this checkout
 
 From engine/, run `. ../../env.sh` and `export CARGO_TARGET_DIR=$PWD/target/core`.
-The command `cargo test --offline --workspace --no-fail-fast` passed 237 tests including doctests,
+The command `cargo test --offline --workspace --no-fail-fast` passed 273 tests including doctests,
 with zero ignored. The release app and live client built. Both GPU preferences passed
 [scripts/check-lamp.sh](../engine/scripts/check-lamp.sh) with empty validation logs.
 See [the asset skill](../.claude/skills/vulkan-assets/SKILL.md) for reproduction.
@@ -31,8 +31,10 @@ and warm runs. The compute, mesh draw and resource churn checks passed on the RT
 760M and llvmpipe with zero Vulkan validation messages.
 
 The current animated path uses the original triangle topology with updated cluster bounds.
-Per-vertex motion vectors, clip transitions, compressed skeletal blending, IK, ragdoll integration
-and the 1,000-character benchmark are still open. The incomplete aero-anim crate remains separate.
+The recovered aero-anim library passed its debug and release tests. See the
+[animation measurements](../engine/notes/animation.md) for timing, error and fixture corrections.
+The GLB player still needs clip transitions, compressed blending, IK and ragdoll integration.
+Per-vertex motion vectors remain open.
 
 ## Gates still requiring evidence
 
@@ -40,7 +42,7 @@ and the 1,000-character benchmark are still open. The incomplete aero-anim crate
   Repeat the dual-compiler suite and live Wayland shader swap on both devices when available.
 - Reproduce the full campaign through the player role, the token benchmark and the five original
   scene comparisons. The small lamp and drop fixtures cannot establish those results.
-- Recover missing animation, audio, font and shape modules from the incomplete copies or rebuild them.
+- Recover missing audio, font and shape modules from the incomplete copies or rebuild them.
   Verify the integrated physics and animation targets, UI and cinematic, lighting and streaming,
   three test games, Rune editor and replacement of borrowed components against ENGINE-PLAN.md.
 - Keep the interrupted physics changes in the separate comparison directory until they pass the

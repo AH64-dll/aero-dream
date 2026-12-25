@@ -11,6 +11,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aero-anim"
+version = "0.1.0"
+dependencies = [
+ "aero-jobs",
+ "aero-math",
+]
+
+[[package]]
 name = "aero-app"
 version = "0.1.0"
 dependencies = [
