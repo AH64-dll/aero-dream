@@ -113,8 +113,10 @@ fn downsample(w: u32, h: u32, src: &[u8], max_dim: u32) -> (u32, u32, Vec<u8>) {
 pub fn locate_aero_run() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let near = dir.join("aero-run");
-            if near.is_file() { return Some(near); }
+            for rel in ["aero-run", "../../release/aero-run", "../release/aero-run"] {
+                let near = dir.join(rel);
+                if near.is_file() { return Some(near); }
+            }
         }
     }
     for rel in [

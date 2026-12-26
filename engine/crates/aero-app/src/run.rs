@@ -146,7 +146,10 @@ impl Running {
                 self.show.resize()?;
             }
             self.hands.learn(&self.game.world);
-            self.hands.controls(&mut self.game.person, seconds);
+            // Whoever plays in the editor's window comes first.
+            if !self.views.apply_input(&mut self.game) {
+                self.hands.controls(&mut self.game.person, seconds);
+            }
             turns.part("window", 0.0);
             if let Some(server) = &mut self.server {
                 server.work(&mut self.game);

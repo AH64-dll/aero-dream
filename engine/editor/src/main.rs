@@ -11,10 +11,11 @@ use rune::{App, AppSpec};
 use std::time::Duration;
 use ui::AppState;
 
-fn parse_cli(args: &[String]) -> (String, bool, Option<String>) {
+fn parse_cli(args: &[String]) -> (String, bool, Option<String>, Vec<String>) {
     let mut folder = String::new();
     let mut auto_start = true;
     let mut select = None;
+    let mut flags = Vec::new();
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
@@ -23,20 +24,25 @@ fn parse_cli(args: &[String]) -> (String, bool, Option<String>) {
         } else if a == "--select" && i + 1 < args.len() {
             select = Some(args[i + 1].clone());
             i += 1;
+        } else if matches!(a.as_str(), "--land" | "--play") {
+            flags.push(a.clone());
+        } else if matches!(a.as_str(), "--tab" | "--right" | "--bottom") && i + 1 < args.len() {
+            flags.push(format!("{a}={}", args[i + 1]));
+            i += 1;
         } else if !a.starts_with('-') && folder.is_empty() {
             folder = a.clone();
         }
         i += 1;
     }
-    (folder, auto_start, select)
+    (folder, auto_start, select, flags)
 }
 
 fn main() {
     let args = rune::extra_args();
-    let (folder, auto_start, initial_select) = parse_cli(args);
+    let (folder, auto_start, initial_select, flags) = parse_cli(args);
 
     let spec = AppSpec::<AppState> {
-        min_size: Some((1024.0, 640.0)),
+        min_size: Some((840.0, 480.0)),
         scenes: ui::scenes(),
         setup: Some(ui::setup),
         poll: Some(ui::poll),
@@ -46,9 +52,22 @@ fn main() {
     App::new_with(spec, move || {
         let mut st = AppState::new(folder.clone(), auto_start);
         st.initial_select = initial_select.clone();
+        for f in &flags {
+            match f.as_str() {
+                "--land" => st.model.terrain.active = true,
+                "--play" => st.model.play_mode = true,
+                "--tab=create" => st.model.left_tab = model::LeftTab::Create,
+                "--tab=files" => st.model.left_tab = model::LeftTab::Files,
+                "--tab=agents" | "--tab=changes" => st.model.left_tab = model::LeftTab::Changes,
+                "--right=tuning" => st.model.right_tab = model::RightTab::Tuning,
+                "--bottom=perf" => st.model.bottom_tab = model::BottomTab::Perf,
+                "--bottom=log" | "--bottom=issues" => st.model.bottom_tab = model::BottomTab::Log,
+                _ => {}
+            }
+        }
         st
     })
-    .settle_ready(Duration::from_secs(12), |s| {
+    .settle_ready(Duration::from_secs(14), |s| {
         if s.demo_mode || s.model.folder.is_empty() {
             return true;
         }

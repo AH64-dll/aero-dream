@@ -5,8 +5,10 @@ use crate::model::assets::AssetEntry;
 use crate::model::commands::AssetKind;
 use crate::model::parse::{
     ComponentSchema, DiffKind, DiffLine, EntityData, LogLine, PerfSample, parse_changes,
-    parse_help_index, parse_log, parse_ls_entities, parse_perf, parse_schema, parse_shot,
+    parse_claim_conflict, parse_help_index, parse_log, parse_ls_entities, parse_perf, parse_schema,
+    parse_shot,
 };
+use crate::model::terrain::{cmd_ground_at, parse_ground_at};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -18,7 +20,7 @@ const MAX_IMG_BYTES: usize = 64 * 1024 * 1024;
 const THUMB_SIZE: u32 = 56;
 /// Idle cadence for `changes` polling (calm enough that 5,000 entities average <0.1 ms/frame).
 const CHANGES_POLL_MS: u64 = 1800;
-const SLOW_POLL_MS: u64 = 1200;
+const SLOW_POLL_MS: u64 = 650;
 
 #[derive(Clone)]
 pub enum LinkReq {
@@ -30,6 +32,7 @@ pub enum LinkReq {
     Command { text: String, from_console: bool },
     /// Coalesced drag preview edit; `undo_prev` wraps it as `undo; <cmd>` for single-step undo.
     DragSet { undo_prev: bool, cmd: String },
+    QueryGroundAt { x: f32, z: f32 },
     Shot { width: u32 },
     PlayStep(String),
     LoadThumbs { assets: Vec<AssetEntry> },
@@ -40,12 +43,15 @@ pub enum LinkEvent {
     Connecting { reconnecting: bool },
     Starting,
     Connected { latency_ms: f32 },
+    Latency(f32),
     Disconnected { why: String },
     ViewPath(PathBuf),
     HelpIndex { verbs: Vec<String> },
     Schema(ComponentSchema),
     Entities { entities: Vec<EntityData>, tick: u64 },
     EntityPatch { upsert: Vec<EntityData>, removed: Vec<String>, tick: u64 },
+    GroundAt { x: f32, z: f32, height: f32, slope: f32, look: String },
+    ClaimConflict { who: String, pattern: String },
     Perf(PerfSample),
     Log(Vec<LogLine>),
     Changes(Vec<DiffLine>),
@@ -103,6 +109,7 @@ struct Worker {
     backoff_ms: u64,
     shot_want: Option<u32>,
     pending_drag: Option<(bool, String)>,
+    pending_ground: Option<(f32, f32)>,
     pending_play: Option<String>,
     active: bool,
     last_tick: u64,
@@ -124,6 +131,7 @@ impl Worker {
             backoff_ms: 150,
             shot_want: None,
             pending_drag: None,
+            pending_ground: None,
             pending_play: None,
             active: false,
             last_tick: 0,
@@ -178,14 +186,12 @@ impl Worker {
 
     fn try_handshake(&mut self, tx: &Sender<LinkEvent>, wake: &dyn Fn()) {
         if !self.active || self.connected || Instant::now() < self.next_reconnect { return; }
-        let start = Instant::now();
-        match ask_timeout(&self.sock, "editor", "builder", "help", 1500) {
+        match ask_paged(&self.sock, "help", 1500, 16) {
             Ok(reply) => {
                 self.connected = true;
                 self.backoff_ms = 150;
                 self.known_schemas.clear();
-                let ms = start.elapsed().as_secs_f32() * 1000.0;
-                let _ = tx.send(LinkEvent::Connected { latency_ms: ms });
+                let _ = tx.send(LinkEvent::Connected { latency_ms: 0.0 });
                 let (verbs, comps) = parse_help_index(&reply);
                 let _ = tx.send(LinkEvent::HelpIndex { verbs });
                 for c in comps {
@@ -236,7 +242,7 @@ impl Worker {
     }
 
     fn fetch_schema(&mut self, comp: &str, tx: &Sender<LinkEvent>) {
-        if let Ok(reply) = ask_timeout(&self.sock, "editor", "builder", &format!("help {comp}"), 1500) {
+        if let Ok(reply) = ask_paged(&self.sock, &format!("help {comp}"), 1500, 16) {
             if let Some(sc) = parse_schema(&reply) {
                 self.known_schemas.insert(comp.to_string());
                 let _ = tx.send(LinkEvent::Schema(sc));
@@ -276,7 +282,7 @@ impl Worker {
         let Some(tick) = self.fetch_overview_tick() else {
             return false;
         };
-        let Ok(all_text) = ask_paged(&self.sock, "ls *", 2000, 128) else {
+        let Ok(all_text) = ask_paged(&self.sock, "ls *", 3000, 1024) else {
             return false;
         };
         let entities = parse_ls_entities(&all_text);
@@ -312,7 +318,7 @@ impl Worker {
         let mut upsert = Vec::new();
         for chunk in dirty.chunks(20) {
             let cmd = format!("ls {}", chunk.join(" "));
-            if let Ok(raw) = ask_paged(&self.sock, &cmd, 1500, 8) {
+            if let Ok(raw) = ask_paged(&self.sock, &cmd, 1500, 32) {
                 upsert.extend(parse_ls_entities(&raw));
             }
         }
@@ -324,9 +330,12 @@ impl Worker {
     }
 
     fn poll_slow(&mut self, tx: &Sender<LinkEvent>) -> bool {
+        let t0 = Instant::now();
         let Ok(perf_raw) = ask_timeout(&self.sock, "editor", "builder", "perf", 1500) else {
             return false;
         };
+        let rtt = t0.elapsed().as_secs_f32() * 1000.0;
+        let _ = tx.send(LinkEvent::Latency(rtt));
         if let Some(sample) = parse_perf(&perf_raw) {
             let _ = tx.send(LinkEvent::Perf(sample));
         }
@@ -415,6 +424,9 @@ fn worker(rx: Receiver<LinkReq>, tx: Sender<LinkEvent>, wake: impl Fn() + Send +
             let wire = if undo_prev { format!("undo; {cmd}") } else { cmd };
             match ask_timeout(&w.sock, "editor", "builder", &wire, 2000) {
                 Ok(reply) if reply.contains("ERROR") => {
+                    if let Some((who, pattern)) = parse_claim_conflict(&reply) {
+                        let _ = tx.send(LinkEvent::ClaimConflict { who, pattern });
+                    }
                     let _ = tx.send(LinkEvent::Error(reply));
                     wake();
                 }
@@ -425,9 +437,17 @@ fn worker(rx: Receiver<LinkReq>, tx: Sender<LinkEvent>, wake: impl Fn() + Send +
                 _ => {}
             }
         }
+        if let Some((gx, gz)) = w.pending_ground.take() {
+            if let Ok(reply) = ask_timeout(&w.sock, "editor", "builder", &cmd_ground_at(gx, gz), 800) {
+                if let Some((height, slope, look)) = parse_ground_at(&reply) {
+                    let _ = tx.send(LinkEvent::GroundAt { x: gx, z: gz, height, slope, look });
+                    wake();
+                }
+            }
+        }
         if let Some(play_cmd) = w.pending_play.take() {
-            if let Ok(reply) = ask_timeout(&w.sock, "editor", "builder", &play_cmd, 3000) {
-                if reply.contains("ERROR") {
+            if let Ok(reply) = ask_timeout(&w.sock, "editor", "builder", &play_cmd, 2500) {
+                if reply.contains("ERROR") && !reply.contains("somebody else is playing") {
                     let _ = tx.send(LinkEvent::Info(reply));
                     wake();
                 }
@@ -485,7 +505,7 @@ fn handle_req(w: &mut Worker, req: LinkReq, tx: &Sender<LinkEvent>, wake: &dyn F
         LinkReq::RefreshAll => {
             if w.connected {
                 if w.full_sync(tx) {
-                    if let Ok(help_raw) = ask_timeout(&w.sock, "editor", "builder", "help", 1500) {
+                    if let Ok(help_raw) = ask_paged(&w.sock, "help", 1500, 16) {
                         let (verbs, comps) = parse_help_index(&help_raw);
                         let _ = tx.send(LinkEvent::HelpIndex { verbs });
                         for c in comps {
@@ -502,6 +522,9 @@ fn handle_req(w: &mut Worker, req: LinkReq, tx: &Sender<LinkEvent>, wake: &dyn F
             // Preserve `undo_prev` if an earlier queued preview already wanted to undo.
             let keep_undo = w.pending_drag.as_ref().is_some_and(|p| p.0) || undo_prev;
             w.pending_drag = Some((keep_undo, cmd));
+        }
+        LinkReq::QueryGroundAt { x, z } => {
+            w.pending_ground = Some((x, z));
         }
         LinkReq::Shot { width } => {
             w.shot_want = Some(width);
@@ -520,6 +543,9 @@ fn handle_req(w: &mut Worker, req: LinkReq, tx: &Sender<LinkEvent>, wake: &dyn F
             }
             match ask_timeout(&w.sock, "editor", "builder", &text, 5000) {
                 Ok(reply) => {
+                    if let Some((who, pattern)) = parse_claim_conflict(&reply) {
+                        let _ = tx.send(LinkEvent::ClaimConflict { who, pattern });
+                    }
                     if from_console {
                         let _ = tx.send(LinkEvent::Console { sent: text.clone(), reply: reply.clone() });
                     } else if reply.contains("ERROR") {

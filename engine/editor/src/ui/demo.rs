@@ -84,17 +84,21 @@ env-look: look bloom=0.28 contrast=1.08 saturation=1.12 warmth=0.14 vignette=0.2
     s.model.now_secs = 51.0;
     s.model.push_change("editor", "set signal-lamp.light.power=420", "signal-lamp", None, true);
     s.model.now_secs = 55.0;
-    s.model.undo_stack.push("set signal-lamp.light.power=420".into());
+    s.model.undo_stack.push(crate::model::UndoEntry::Single("set signal-lamp.light.power=420".into()));
 
     s.model.logs = vec![
         LogLine { level: LogLevel::Info, text: "loaded signal-lamp.glb (2480 tris, 1 clip: pulse)".into() },
         LogLine { level: LogLevel::Warn, text: "WARNING courtyard missing collider; falling back to bounds".into() },
         LogLine { level: LogLevel::Info, text: "shader finish.comp reloaded in 18 ms".into() },
-        LogLine { level: LogLevel::Error, text: "ERROR missing audio source 'door-creak.ogg'".into() },
+        LogLine { level: LogLevel::Error, text: "ERROR signal-lamp missing audio source 'door-creak.ogg'".into() },
     ];
     s.model.push_console("set signal-lamp.light.power=420", "ok");
     s.model.push_console("ls signal-lamp", "signal-lamp: place rotation=18,0,0 | model shape=signal-lamp.glb | light power=420");
     s.cmd_edit.text = "set signal-lamp.".into();
+    s.model.note_claim("builder-ai", "wall-north");
+    s.model.note_claim("editor", "signal-lamp");
+    s.rebuild_tree_cache();
+    s.refresh_material_ball();
 
     for i in 0..48 {
         let wave = (i as f32 * 0.27).sin();
@@ -128,6 +132,19 @@ pub fn scenes() -> &'static [(&'static str, fn(&mut AppState))] {
             seed_demo_state(s);
             s.model.right_tab = RightTab::Tuning;
             s.model.left_tab = LeftTab::Changes;
+            s.model.bottom_tab = BottomTab::Perf;
+        }),
+        ("create", |s| {
+            seed_demo_state(s);
+            s.model.left_tab = LeftTab::Create;
+            s.model.bottom_tab = BottomTab::Log;
+        }),
+        ("land", |s| {
+            seed_demo_state(s);
+            s.model.terrain.active = true;
+            s.model.terrain.hover_hit = Some(crate::model::math::Vec3::new(0.0, 0.0, 0.0));
+            s.model.terrain.hover_info = "slope 0.08 grass".into();
+            s.model.left_tab = LeftTab::Things;
             s.model.bottom_tab = BottomTab::Perf;
         }),
     ]

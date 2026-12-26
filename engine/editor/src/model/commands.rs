@@ -116,6 +116,7 @@ pub fn cmd_place_asset(rel_path: &str, kind: AssetKind, pos: Vec3, selected: Opt
     let path_q = quote_if_needed(rel_path);
     match kind {
         AssetKind::Model => format!("add {name}+ place position={p} model shape={path_q}"),
+        AssetKind::Prefab => format!("add {name}+ place position={p} group file={path_q}"),
         AssetKind::Image => {
             if let Some(sel) = selected {
                 format!("add {name}-mat material image={path_q}; set {sel}.model.material={name}-mat")
@@ -130,22 +131,88 @@ pub fn cmd_place_asset(rel_path: &str, kind: AssetKind, pos: Vec3, selected: Opt
     }
 }
 
+pub fn cmd_pack_group(file: &str, entities: &[String]) -> String {
+    let fname = file.trim();
+    let fname = if fname.ends_with(".aero") { fname.to_string() } else { format!("{fname}.aero") };
+    format!("pack {} {}", quote_if_needed(&fname), entities.join(" "))
+}
+
+pub fn cmd_paste_entities(items: &[EntityData], offset: Vec3) -> Vec<String> {
+    let mut cmds = Vec::new();
+    for ent in items {
+        let base = safe_entity_name(&ent.name);
+        let mut parts = vec![format!("add {base}+")];
+        for (comp, fields) in &ent.components {
+            parts.push(comp.clone());
+            for (k, v) in fields {
+                if comp == "place" && k == "position" {
+                    let pv = crate::model::parse::parse_vec3(v, [0.0; 3]);
+                    let np = Vec3::new(pv[0] + offset.x, pv[1] + offset.y, pv[2] + offset.z);
+                    parts.push(format!("position={}", fmt_vec(&np.to_array())));
+                } else {
+                    parts.push(format!("{k}={}", quote_if_needed(v)));
+                }
+            }
+        }
+        cmds.push(parts.join(" "));
+    }
+    cmds
+}
+
+/// Copies an external dropped file into `<game_folder>/assets/<filename>` (deduping if needed).
+/// Returns the relative path inside `game_folder`.
+pub fn import_dropped_file(src: &std::path::Path, game_folder: &str) -> Result<String, String> {
+    if game_folder.is_empty() {
+        return Err("no game folder open".into());
+    }
+    let root = std::path::Path::new(game_folder);
+    let root_canon = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let src_canon = std::fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
+    if let Ok(rel) = src_canon.strip_prefix(&root_canon) {
+        return Ok(rel.to_string_lossy().replace('\\', "/"));
+    }
+    let fname = src.file_name().and_then(|n| n.to_str()).ok_or("invalid file name")?;
+    let assets_dir = root.join("assets");
+    std::fs::create_dir_all(&assets_dir).map_err(|e| format!("create assets/: {e}"))?;
+    let mut target = assets_dir.join(fname);
+    if target.exists() {
+        let stem = src.file_stem().and_then(|n| n.to_str()).unwrap_or("asset");
+        let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("");
+        for n in 2..=99 {
+            let cand = if ext.is_empty() {
+                assets_dir.join(format!("{stem}-{n}"))
+            } else {
+                assets_dir.join(format!("{stem}-{n}.{ext}"))
+            };
+            if !cand.exists() {
+                target = cand;
+                break;
+            }
+        }
+    }
+    std::fs::copy(src, &target).map_err(|e| format!("copy failed: {e}"))?;
+    let rel = target.strip_prefix(root).unwrap_or(&target);
+    Ok(rel.to_string_lossy().replace('\\', "/"))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AssetKind {
     Model,
     Image,
     Audio,
     Font,
+    Prefab,
     Other,
 }
 
 pub fn classify_asset(path: &str) -> AssetKind {
     let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
-        "glb" | "gltf" => AssetKind::Model,
+        "glb" | "gltf" | "obj" | "shape" => AssetKind::Model,
         "png" | "jpg" | "jpeg" | "tga" | "hdr" => AssetKind::Image,
         "wav" | "ogg" => AssetKind::Audio,
         "ttf" | "otf" => AssetKind::Font,
+        "aero" => AssetKind::Prefab,
         _ => AssetKind::Other,
     }
 }

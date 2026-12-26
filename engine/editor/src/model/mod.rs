@@ -3,8 +3,11 @@
 pub mod assets;
 pub mod commands;
 pub mod complete;
+pub mod mat_preview;
 pub mod math;
+pub mod palette;
 pub mod parse;
+pub mod terrain;
 pub mod tree;
 
 #[cfg(test)]
@@ -13,8 +16,11 @@ mod tests;
 use aero_live::view::Eyes;
 use assets::AssetEntry;
 use math::{CamView, Vec3};
+use palette::PaletteCategory;
 use parse::{ComponentSchema, DiffLine, EntityData, LogLine, PerfSample};
 use std::collections::{BTreeMap, BTreeSet};
+use terrain::TerrainBrush;
+use tree::TreeFilter;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConnState {
@@ -28,8 +34,35 @@ pub enum ConnState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LeftTab {
     Things,
+    Create,
     Files,
     Changes,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogFilter {
+    All,
+    Warn,
+    Error,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangesFilter {
+    All,
+    Editor,
+    Others,
+}
+
+#[derive(Clone, Debug)]
+pub struct ClaimInfo {
+    pub who: String,
+    pub pattern: String,
+}
+
+#[derive(Clone, Debug)]
+pub enum UndoEntry {
+    Single(String),
+    Batch(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,9 +141,20 @@ pub struct EditorModel {
     pub selection: Vec<String>,
     pub select_anchor: Option<String>,
     pub collapsed: BTreeSet<String>,
+    pub hidden_local: BTreeSet<String>,
+    pub locked: BTreeSet<String>,
+    pub clipboard: Vec<EntityData>,
+    pub tree_filter: TreeFilter,
     pub search_query: String,
     pub asset_filter: String,
-    pub log_warn_only: bool,
+    pub palette_cat: PaletteCategory,
+    pub palette_search: String,
+    pub palette_speech: String,
+    pub log_filter: LogFilter,
+    pub changes_filter: ChangesFilter,
+    pub sky_bar_open: bool,
+    pub claims: Vec<ClaimInfo>,
+    pub terrain: TerrainBrush,
 
     pub left_tab: LeftTab,
     pub right_tab: RightTab,
@@ -125,6 +169,9 @@ pub struct EditorModel {
     pub snap_scale: f32,
     pub free_cam: bool,
     pub play_mode: bool,
+    pub play_mouse_locked: bool,
+    pub play_started_secs: f64,
+    pub play_has_snapshot: bool,
     pub cam: CamView,
     pub cam_vel: Vec3,
     pub held_keys: BTreeSet<String>,
@@ -140,6 +187,7 @@ pub struct EditorModel {
     pub view_alive: bool,
     pub shot_ms: f32,
     pub box_select: Option<([f32; 2], [f32; 2])>,
+    pub window_w: f32,
 
     pub logs: Vec<LogLine>,
     pub perf: Vec<PerfSample>,
@@ -147,11 +195,12 @@ pub struct EditorModel {
     pub cmd_history: Vec<String>,
     pub cmd_hist_idx: Option<usize>,
 
-    pub undo_stack: Vec<String>,
+    pub undo_stack: Vec<UndoEntry>,
     pub redo_stack: Vec<String>,
     pub changes: Vec<ChangeRecord>,
     pub next_change_id: u64,
     pub now_secs: f64,
+    pub entities_rev: u64,
 }
 
 impl Default for EditorModel {
@@ -195,9 +244,20 @@ impl EditorModel {
             selection: Vec::new(),
             select_anchor: None,
             collapsed: BTreeSet::new(),
+            hidden_local: BTreeSet::new(),
+            locked: BTreeSet::new(),
+            clipboard: Vec::new(),
+            tree_filter: TreeFilter::All,
             search_query: String::new(),
             asset_filter: String::new(),
-            log_warn_only: false,
+            palette_cat: PaletteCategory::All,
+            palette_search: String::new(),
+            palette_speech: "Hello!".into(),
+            log_filter: LogFilter::All,
+            changes_filter: ChangesFilter::All,
+            sky_bar_open: true,
+            claims: Vec::new(),
+            terrain: TerrainBrush::default(),
             left_tab: LeftTab::Things,
             right_tab: RightTab::Details,
             bottom_tab: BottomTab::Console,
@@ -211,6 +271,9 @@ impl EditorModel {
             snap_scale: 0.1,
             free_cam: false,
             play_mode: false,
+            play_mouse_locked: false,
+            play_started_secs: 0.0,
+            play_has_snapshot: false,
             cam,
             cam_vel: Vec3::ZERO,
             held_keys: BTreeSet::new(),
@@ -224,6 +287,7 @@ impl EditorModel {
             view_alive: false,
             shot_ms: 0.0,
             box_select: None,
+            window_w: 1440.0,
             logs: Vec::new(),
             perf: Vec::new(),
             console: Vec::new(),
@@ -234,7 +298,50 @@ impl EditorModel {
             changes: Vec::new(),
             next_change_id: 1,
             now_secs: 0.0,
+            entities_rev: 0,
         }
+    }
+
+    pub fn has_terrain(&self) -> bool {
+        self.entities.iter().any(|e| e.components.contains_key("terrain"))
+    }
+
+    pub fn is_hidden(&self, name: &str) -> bool {
+        if self.hidden_local.contains(name) {
+            return true;
+        }
+        self.entities
+            .iter()
+            .find(|e| e.name == name)
+            .and_then(|e| e.components.get("model"))
+            .and_then(|m| m.get("visible"))
+            .is_some_and(|v| v == "0" || v == "false")
+    }
+
+    pub fn is_locked(&self, name: &str) -> bool {
+        self.locked.contains(name)
+    }
+
+    pub fn note_claim(&mut self, who: &str, pattern: &str) {
+        if let Some(c) = self.claims.iter_mut().find(|c| c.pattern == pattern) {
+            c.who = who.to_string();
+        } else {
+            self.claims.push(ClaimInfo { who: who.to_string(), pattern: pattern.to_string() });
+        }
+    }
+
+    pub fn clear_claim(&mut self, who: &str, pattern: &str) {
+        self.claims.retain(|c| !(c.who == who && (pattern.is_empty() || c.pattern == pattern)));
+    }
+
+    pub fn sky_field_f32(&self, field: &str, default: f32) -> f32 {
+        self.entities
+            .iter()
+            .find(|e| e.components.contains_key("sky"))
+            .and_then(|e| e.components.get("sky"))
+            .and_then(|m| m.get(field))
+            .map(|s| parse::parse_numbers(s, 1)[0])
+            .unwrap_or(default)
     }
 
     pub fn set_folder(&mut self, folder: String) {
@@ -265,27 +372,48 @@ impl EditorModel {
                 self.entities.push(ent);
             }
         }
+        self.entities_rev = self.entities_rev.wrapping_add(1);
         self.sync_selection();
     }
 
     pub fn note_editor_edit(&mut self, cmd: &str) {
         let trimmed = cmd.trim();
         if trimmed.is_empty() { return; }
-        self.undo_stack.push(trimmed.to_string());
+        self.undo_stack.push(UndoEntry::Single(trimmed.to_string()));
         if self.undo_stack.len() > 100 { self.undo_stack.remove(0); }
         self.redo_stack.clear();
-        self.push_change("editor", trimmed, "", None, true);
+        let ent = trimmed
+            .split_whitespace()
+            .nth(1)
+            .map(|t| t.split('.').next().unwrap_or(t).trim_end_matches('+'))
+            .unwrap_or("");
+        self.push_change("editor", trimmed, ent, None, true);
+    }
+
+    pub fn note_editor_batch(&mut self, count: usize, label: &str) {
+        if count == 0 { return; }
+        self.undo_stack.push(UndoEntry::Batch(count));
+        if self.undo_stack.len() > 100 { self.undo_stack.remove(0); }
+        self.redo_stack.clear();
+        self.push_change("editor", label, "land", None, true);
     }
 
     pub fn pop_undo(&mut self) -> Option<String> {
-        let cmd = self.undo_stack.pop()?;
-        self.redo_stack.push(cmd);
-        Some("undo".into())
+        match self.undo_stack.pop()? {
+            UndoEntry::Single(cmd) => {
+                self.redo_stack.push(cmd);
+                Some("undo".into())
+            }
+            UndoEntry::Batch(count) => {
+                let n = count.clamp(1, 200);
+                Some(std::iter::repeat_n("undo", n).collect::<Vec<_>>().join("; "))
+            }
+        }
     }
 
     pub fn pop_redo(&mut self) -> Option<String> {
         let cmd = self.redo_stack.pop()?;
-        self.undo_stack.push(cmd.clone());
+        self.undo_stack.push(UndoEntry::Single(cmd.clone()));
         Some(cmd)
     }
 
@@ -322,7 +450,7 @@ impl EditorModel {
     }
 
     pub fn prune_changes(&mut self) {
-        let cutoff = self.now_secs - 60.0;
+        let cutoff = self.now_secs - 300.0;
         self.changes.retain(|c| c.time_secs >= cutoff);
     }
 
@@ -377,7 +505,15 @@ impl EditorModel {
     }
 
     pub fn tree_rows(&self) -> Vec<tree::TreeRow> {
-        tree::build_tree(&self.entities, &self.search_query, &self.collapsed, true)
+        tree::build_tree_filtered(
+            &self.entities,
+            &self.search_query,
+            self.tree_filter,
+            &self.hidden_local,
+            &self.locked,
+            &self.collapsed,
+            true,
+        )
     }
 
     pub fn sync_selection(&mut self) {

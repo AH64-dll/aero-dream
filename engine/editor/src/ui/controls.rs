@@ -27,10 +27,10 @@ pub fn field_row(
     let addr = format!("{ent_name}.{comp}.{fname}");
 
     let label = row()
-        .w(86.0)
+        .w(74.0)
         .shrink()
         .items_center()
-        .gap(4.0)
+        .gap(3.0)
         .child(
             el().size(4.0, 4.0)
                 .radius(2.0)

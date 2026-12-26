@@ -5,45 +5,64 @@ Desktop editor for Aero built in plain Rust with Rune (`fe9b5cfd5409a32d66958d3e
 ## How to run
 
 ```sh
-cd engine/editor
-CARGO_TARGET_DIR=$PWD/../target/editor CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 cargo run -- ../fixtures/scenes/materials
-# Connect to an already running game instead of launching aero-run:
-cargo run -- ../fixtures/scenes/materials --connect
-# Headless live screenshot connected to a running aero-run --hidden:
-aero-editor FOLDER --connect --select paint --size 1920x1080 --scale 1 --settle --snap out.png
-# Unit + live aero-run --hidden tests (10 tests incl. Viewer stream, pick, single-step drag undo):
-cargo test -- --nocapture
+source /home/amrhares/engine-work/bin/env.sh
+cd /home/amrhares/engine-work/now-agents/engine/editor
+CARGO_TARGET_DIR=$PWD/../target/editor CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_DEBUG=0 cargo build --release
+../target/editor/release/aero-editor ../fixtures/scenes/materials
+# Connect to an already running aero-run --hidden and capture a headless snapshot:
+../target/editor/release/aero-editor FOLDER --connect --select paint --size 1920x1080 --scale 1 --settle --snap out.png
+# Optional snapshot flags: --land, --play, --tab create|files|agents, --right tuning, --bottom perf|log
+# Tests (11 tests incl. live aero-run --hidden Viewer stream, pick, edits, undo, terrain/palette/material/drop):
+CARGO_TARGET_DIR=$PWD/../target/editor CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_DEBUG=0 cargo test --release -- --nocapture
 ```
 
-## Round 2 measurements (real `aero-run --hidden`, `materials` scene & 5,000-entity scene)
+## Round 3 results (commit `219fccd` + `editor/` changes; live `aero-run --hidden --gpu fast`)
 
-| Metric | Before (round 1 `shot` + `ls *`) | After (round 2 `Viewer` + `changes`) |
-|---|---|---|
-| Viewport streaming | PNG `shot` ~1/s (16 acc frames + PNG decode) | `aero_live::view::Viewer`: **58.8 fps** (235 frames / 4 s at 960×540), **16.4 ms** median camera-to-picture latency |
-| Editor pixel hand-off | Full PNG decode + `Pixels::set` copy | `Pixels::replace` buffer recycling: **1.0 us** mean (0 extra copies, 0 allocs/frame) |
-| Live editor viewport FPS (captured offscreen) | ~1 fps | 756×498: **92 fps** · 1134×746 (150%): **51 fps** · 1396×858: **60 fps** · 2036×1218: **47 fps** |
-| UI thread `poll()` cost per frame | N/A | **0.00–0.01 ms** EMA |
-| Pixel picking | Projected center-dot guess (<26 px) | `Viewer::pick` exact to the pixel: **6.2 ms** (`hero` test) / **11.0 ms** (`floor` watch) |
-| Idle world sync (5,000 entities) | `ls *` paged every 260 ms (11.0 ms first page; up to 33 pages / >100 ms) | `changes` every 1.8 s (**8.7 ms, 19 bytes** idle = **0.08 ms/frame avg**); targeted `ls NAME` **3.2 ms, 25 bytes** |
-| Drag edits & `undo` | Multiple `set` entries or end-only preview | Coalesced 1 `set`/shown frame via atomic `undo; set ...` -> **1 undo step** for entire drag |
-| World pollution | Added `editor-cam` entity to world | **Zero** editor entities added (`Eyes` lives only in `Viewer` wish) |
+### Bugs fixed for today's engine
+1. **`editor/Cargo.toml`**: added Rune `"tooling"` feature (previously `--snap` failed trying to open Wayland/X11 in release builds).
+2. **`editor/src/link.rs`**: bare `help` is now 3 pages (>1.8 KB, `components:` sits on page 3) and `help {comp}` can exceed 1,400 bytes. Switched both to `ask_paged` and raised `ls *` `max_pages` from `128` to `1024` so 2,965-entity `town` loads completely.
+3. **`editor/src/model/parse.rs`**: `parse_schema` now skips leading `command:` lines (so `help look` parses under `"look"` instead of `"command:"`, restoring all `look` sliders in `Tuning`).
+4. **`editor/src/link_io.rs`**: `locate_aero_run` also checks `exe.parent()/../../release/aero-run`.
 
-## What works
+### Features added
+- **Play in the editor (`F5`)**: saves `_editor_play_snap` before playing, runs `pace real`, hides edit chrome (`vp-tools`, `terrain_bar`), captures mouse via Rune's `El::pointer_lock`, `Escape` frees the mouse (click resumes; second `Escape` or `F5` stops and restores `_editor_play_snap`). Spawns `aero-run` unmuted so sound plays. Exact per-frame input patch for `aero-live`/`aero-app` is in `notes/patch-editor.diff`.
+- **Land brushes (`T`, `src/model/terrain.rs`, `src/ui/terrain_bar.rs`)**: `Raise`, `Lower`, `Flat`, `Smooth`, `Paint` (8 engine materials), `Road`, `River` (multi-point spline preview + Apply/Pop/Clear), `Plant` (8 kinds), `Clear`; `Size` (`[`/`]`), `Power`/`Width`, brush ring projected onto live `ground at X,Z` height, single-step batch undo (`UndoEntry::Batch`) for an entire stroke.
+- **Create palette & file drops (`src/model/palette.rs`, `src/ui/palette_view.rs`)**: 80+ ready-made items (shapes, people with custom speech words, props/furniture, world props, lights, water, smoke, fire, explosion, marks, sounds, AI/creatures) draggable onto the viewport; external OS file drops copy into `<game_folder>/assets/`, rescan, and place in the world.
+- **Material & light (`src/model/mat_preview.rs`, `src/ui/material_panel.rs`, `src/ui/atmosphere.rs`)**: cached live software PBR preview sphere (`96×96` Cook-Torrance GGX + coat/fuzz/waxy/clear/glow) inside `material` cards, 24 clickable PBR look swatches (`oak` through `neon`), and slim top Atmosphere bar (`Hour` with day/night gradient + needle pill, `Cloud`, `Rain`, `Snow`, plus `Dawn/Noon/Dusk/Night/Storm/Snow` presets).
+- **Tree, prefabs, perf, issues & agents**:
+  - `Things` uses Rune `virtual_rows`: **2,965-house `town` dropped from `13,574` → `975` layout nodes (13.9× reduction)**.
+  - Category filter chips (`All/Model/Light/Group/FX/Hid/Lock`, compact single-row labels at narrow widths), indent guides, `G` prefab icon/badge, per-row eye (hide via `model.visible` / local), padlock (lock prevents pick/drag/delete), `Ctrl+C`/`Ctrl+V`/`Ctrl+A`/`F2`, and `Pack` (`pack FILE.aero ...`).
+  - `Perf`: auto-scaled dual CPU+GPU graph, sorted CPU systems + GPU pass zones bars, single-sample marker.
+  - `Issues`: `All/Warn/Err` filters and clickable entity-name chips that select the entity.
+  - `Agents` (`Changes`): 5-minute history (`All/Me/Other`), clickable entity links, and active `Claims` panel (`Claim sel`/`Free` + conflict parsing).
 
-- **Dedicated `Viewer` thread (`src/viewer.rs`)**: streams `Frame` pixels straight into `rune::Pixels::replace`, resizes `wish.size` to panel size × display scale (rounded even, clamped to `[64, MOST]`), detects `!is_alive()` and requests a fresh `view`, tracks rolling FPS & latency. PNG `shot` stays solely for the **Shot** button.
-- **Camera controls**: RMB look + WASD/QE smooth time-based flight (Shift 3×, wheel adjusts fly speed while looking), MMB pan, Alt+LMB orbit selection pivot, wheel dolly, `F` frame selected, `1/3/7` axis views (Shift for opposite), `5` flat/perspective toggle, `0` (or pill button) back to game camera.
-- **Picking & selection**: exact pixel `Viewer::pick` (Ctrl/Cmd toggles/adds), marquee box-select drag projecting from `Frame::eyes`, `Escape` exits play/closes inline edits/selects nothing.
-- **Gizmos (`src/ui/viewport_gizmo.rs`)**: drawn strictly from `Frame::eyes` (zero swim, works in both perspective and flat/orthographic). Move/Rotate/Scale with X/Y/Z axes and XY/YZ/XZ plane quads, exact 3D ray-line / ray-plane drag math, World/Local toggle (`X`), Snap toggle (`G`, Ctrl temporarily inverts), 1 `set` per shown frame, atomic `undo; set ...` single-step undo, Escape cancels & reverts.
-- **Less talk (`src/link.rs` + `src/link_io.rs`)**: initial `ls *` handshake only; idle polling uses `changes` every 1.8 s and calls `ls NAME...` only for changed/added entities while removing deleted entities locally. Auto-discovers schemas for newly invented/merged components (e.g. `trail`, new `look` fields, `ui`).
-- **Schema-driven UI & polish**: `Details` places `place` first and builds all remaining components purely from `help COMPONENT` (never hardcoded field lists). `Tuning` renders `sky` and `look` from live schema. Hover fills, focus rings, consistent spacing verified at 1280×720 (100% & 150%), 1920×1080, and 2560×1440.
-- **Play mode**: viewport `Play` button forwards WASD/Shift/Space/drag-look as `play` command bursts (`Escape` exits).
-- **10 passing tests** (`cargo test -- --nocapture`), including live `aero-run --hidden` edit/undo/shot/perf, `Viewer` stream + pick + single-step drag undo, flat/perspective `Eyes` projection & 3D axis ray math, incremental patch sync, and smooth camera stepping.
+## Numbers
 
-## Known weaknesses / patches needed elsewhere
+| Metric | Value |
+|---|---|
+| `cargo test --release` in `engine/editor` | **11 passed, 0 failed** (7.62 s), **0 compiler warnings** |
+| Live `Viewer` stream (test scene) | **55.0 fps** (110 frames / 2 s), `Pixels::replace` mean **1.6 us** |
+| Live exact `Viewer::pick` | **4.2 ms** (`hero`) |
+| `town` (2,965 entities) layout nodes | **13,574 → 975** (via `virtual_rows`) |
+| Live viewport FPS (during `--snap`) | `materials`: 68–77 fps · `hills`: 75 fps · `street`: 81 fps · `weather`: 74 fps · `town`: 32 fps |
+| `target/editor` peak size | **1.6 GB** (release + test binaries; deleted at end) |
 
-- **Single-tick hitch in `aero-live` `changes` on 5,000 entities**: `diff::changes` in `crates/aero-live/src/diff.rs` clones the entire `World` and diffs every row (**8.7 ms** per call on 5,000 entities). Averaged over 1.8 s it is **0.08 ms/frame**, below 0.1 ms/frame, but still causes one 8.7 ms hitch on that tick. A lightweight dirty-generation counter in `aero-world` / `aero-live` (skipping `World::clone` when unchanged) would drop idle cost to ~0.01 ms.
-- **No raw real-time player input command**: `play` is scripted (`play forward 0.2s`), rejects concurrent calls while running, and cannot drive continuous mouse look or arbitrary keys without latency. A live `input` command (e.g. `input keys=w,shift dx=2 dy=-1` or a shared-memory input ring like `Viewer`) is needed for responsive play-in-editor.
-- **No per-agent edit journal or link `redo`**: `aero-live` still lacks `history`/`redo`, so external diffs show as `agent/sim`.
-- **Module sizes**: `src/ui/mod.rs` (727 lines), `src/ui/viewport.rs` (564 lines), `src/link.rs` (539 lines), and `src/ui/controls.rs` (537 lines) are slightly over 500 lines and could be split further if they grow.
-- **Rotation gizmo drag**: uses horizontal screen delta rather than tangent angle projection around the active ring.
-- **UI `gpu 0.00 ms` in headless `perf`**: `aero-run --hidden` with `view` reported `tick 25 us` in `perf` without GPU pass times when tested.
+## Best snapshots (all inspected at full size)
+- `/tmp/aero-ed-snaps/r2-materials-1080.png` (1920×1080: material preview orb, 24 look swatches, atmosphere bar, Perf)
+- `/tmp/aero-ed-snaps/r2-town-things-1080.png` (1920×1080: 2,965 houses virtualized tree, `G` prefab badges, `group` card)
+- `/tmp/aero-ed-snaps/r2-hills-land-1080.png` (1920×1080: Land brush bar + ring lying on snowy mountain)
+- `/tmp/aero-ed-snaps/r2-weather-1080.png` (1920×1080: rain, wet ground, dry crate under roof, `Storm` active)
+- `/tmp/aero-ed-snaps/r2-create-1080.png` (1920×1080: Create palette)
+- `/tmp/aero-ed-snaps/r3-street-1080.png` (1920×1080: terracotta material orb + auto-scaled Perf graph showing `physics 2.10ms`)
+- `/tmp/aero-ed-snaps/r3-play-1080.png` (1920×1080: unobstructed Play mode viewport + Stop pill + mouse-free hint)
+- `/tmp/aero-ed-snaps/r3-mat-720-tuning.png` (1280×720: Tuning presets + swatches + Agents claims panel)
+- `/tmp/aero-ed-snaps/r3-mat-853-150.png` (1280×720 physical @ 150% scale: zero overlaps, single-row chips, pill around `17:00`)
+
+## Known weaknesses / patches needed outside `engine/editor`
+- **Apply `notes/patch-editor.diff`** (`git apply --check` clean) to add:
+  1. Lock-free per-frame `LiveInput` (`walk`, cumulative `look`, `held`) on `aero-live::view::{Feed, Viewer}` (`crates/aero-live/src/view.rs`, `crates/aero-app/src/view.rs`, `crates/aero-app/src/run.rs`). Until applied, Play mode falls back to coalesced `play` burst commands.
+  2. Read-only `claims` verb in `crates/aero-live/src/desk.rs` so all other agents' claims show up before a conflict happens.
+- **No live 3D raycast command on `aero-live`**: palette drops and terrain brush hover estimate height via plane intersection + async `ground at X,Z` (exact on terrain; flat `y=0` on non-terrain scenes without surface hit depth).
+- **Initial handshake RTT**: the `ms` pill reflects the first `perf` call's RTT while pipelines finish warming up (~250–620 ms on first tick) rather than only steady-state IPC latency.
+- **Headless `gpu 0.00 ms`**: `--hidden` with `view` reported CPU tick costs (`physics 2.10ms`) without GPU pass zone timings in these runs.
+- **No `who` field in `changes`**: external diffs still display as `agent/sim` until `aero-live` records edit author names.

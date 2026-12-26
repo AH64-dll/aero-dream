@@ -225,6 +225,15 @@ impl Desk {
                 done
             }
             "claim" | "unclaim" => edit::claim(self, who, verb == "claim", &args),
+            "claims" => {
+                let lines: Vec<String> = self
+                    .agents
+                    .iter()
+                    .filter(|(_, a)| !a.claims.is_empty())
+                    .map(|(name, a)| format!("{name}: {}", a.claims.join(" ")))
+                    .collect();
+                Ok(if lines.is_empty() { "no claims".into() } else { lines.join("\n") })
+            }
             _ if is_edit(verb) => {
                 engine.bring(command);
                 let done = match verb {

@@ -236,13 +236,92 @@ fn undo_redo_and_change_pruning() {
     assert_eq!(m.pop_undo().as_deref(), Some("undo"));
     assert_eq!(m.pop_redo().as_deref(), Some("set crate.place.position=1,2,3"));
     assert_eq!(m.undo_stack.len(), 1);
-    m.now_secs = 75.0;
+    m.note_editor_batch(3, "terrain Raise (3 dabs)");
+    assert_eq!(m.pop_undo().as_deref(), Some("undo; undo; undo"));
+    m.now_secs = 320.0;
     m.prune_changes();
     assert!(m.changes.is_empty());
 }
 
+#[test]
+fn round3_schema_terrain_palette_material_claims_prefabs() {
+    // 1. `help look` skips leading `command:` line.
+    let look_schema = parse_schema(
+        "command: look [CAMERA] - what is in view\n\
+         look x1: The last look.\n\
+           bloom: f32 = 0.15 (0 to 2)\n\
+           bands: f32 = 0 (0 to 16)",
+    )
+    .unwrap();
+    assert_eq!(look_schema.name, "look");
+    assert!(look_schema.field("bands").is_some());
+
+    // 2. Terrain commands and `ground at` parser.
+    let mut tb = crate::model::terrain::TerrainBrush::default();
+    tb.radius = 6.0;
+    tb.strength = 2.0;
+    assert_eq!(tb.cmd_dab(1.0, 2.0, 100.0).as_deref(), Some("ground raise 1.00,2.00 6.00 2.00"));
+    tb.tool = crate::model::terrain::TerrainTool::Lower;
+    assert_eq!(tb.cmd_dab(1.0, 2.0, 100.0).as_deref(), Some("ground raise 1.00,2.00 6.00 -2.00"));
+    tb.tool = crate::model::terrain::TerrainTool::Paint;
+    tb.material_idx = 2; // rock
+    assert_eq!(tb.cmd_dab(1.0, 2.0, 100.0).as_deref(), Some("ground paint rock 1.00,2.00 6.00"));
+    tb.tool = crate::model::terrain::TerrainTool::Road;
+    tb.path_points = vec![Vec3::new(0.0, 10.0, 0.0), Vec3::new(5.0, 10.0, 8.0)];
+    assert_eq!(tb.cmd_path().as_deref(), Some("ground road 0.00,0.00 5.00,8.00 4.50"));
+    let (h, sl, lk) = crate::model::terrain::parse_ground_at("height 107.35, slope 0.02, snow").unwrap();
+    assert!((h - 107.35).abs() < 0.01 && (sl - 0.02).abs() < 0.001 && lk == "snow");
+
+    // 3. Palette spawns valid commands with bottom-Y resting offset.
+    let person = crate::model::palette::palette_items().iter().find(|i| i.id == "person").unwrap();
+    let pcmd = person.spawn_command(Vec3::new(2.0, 10.0, 3.0), "Welcome!");
+    assert!(pcmd.contains("humanoid") && pcmd.contains("label text=Welcome!"));
+    let boom = crate::model::palette::palette_items().iter().find(|i| i.id == "fx-explosion").unwrap();
+    assert!(boom.spawn_command(Vec3::ZERO, "").contains("blast power="));
+
+    // 4. PBR material preview sphere produces non-empty shaded RGBA pixels.
+    let preset = &crate::model::mat_preview::LOOK_PRESETS[0];
+    let rgba = crate::model::mat_preview::render_sphere_rgba(&preset.params, 32);
+    assert_eq!(rgba.len(), 32 * 32 * 4);
+    assert_eq!(rgba[3], 255);
+    assert!(preset.params.apply_cmd("ball").contains("set ball.material color="));
+
+    // 5. Claim conflict parser & log entity mention extraction.
+    assert_eq!(
+        parse_claim_conflict("ERROR builder-ai has claimed 'house-*'"),
+        Some(("builder-ai".into(), "house-*".into()))
+    );
+    let ents = parse_ls_entities("signal-lamp: place | model\ncourtyard: place | group file=yard.aero");
+    assert_eq!(find_entity_mentions("WARNING courtyard missing collider", &ents), vec!["courtyard"]);
+
+    // 6. Tree category filter & group badge.
+    let mut hid = BTreeSet::new();
+    hid.insert("signal-lamp".into());
+    let grp_rows = crate::model::tree::build_tree_filtered(
+        &ents, "", crate::model::tree::TreeFilter::Groups, &hid, &BTreeSet::new(), &BTreeSet::new(), true,
+    );
+    assert_eq!(grp_rows.len(), 1);
+    assert_eq!(grp_rows[0].group_file.as_deref(), Some("yard.aero"));
+    assert_eq!(cmd_pack_group("yard", &["a".into(), "b".into()]), "pack yard.aero a b");
+    let pasted = cmd_paste_entities(&ents[..1], Vec3::new(1.5, 0.0, 0.0));
+    assert!(pasted[0].starts_with("add signal-lamp+"));
+
+    // 7. Dropping an external file copies it into game/assets/.
+    let tmp = std::env::temp_dir().join(format!("aero-ed-drop-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let game = tmp.join("game");
+    std::fs::create_dir_all(&game).unwrap();
+    let src = tmp.join("rock.glb");
+    std::fs::write(&src, b"glbdata").unwrap();
+    let rel = import_dropped_file(&src, &game.to_string_lossy()).unwrap();
+    assert_eq!(rel, "assets/rock.glb");
+    assert!(game.join("assets/rock.glb").is_file());
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 fn find_aero_run() -> Option<PathBuf> {
     let candidates = [
+        "/tmp/aero-editor-bin/aero-run",
         "../target/core/release/aero-run",
         "../target/core/debug/aero-run",
         "../target/release/aero-run",

@@ -27,6 +27,16 @@ pub struct Wish {
     pub eyes: Option<Eyes>,
 }
 
+/// Real-time player input sent from viewer to game every frame.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct LiveInput {
+    pub walk: [f32; 2],
+    /// Cumulative mouse-look radians (game consumes delta from its last seen value).
+    pub look: [f32; 2],
+    pub held: u32,
+    pub active: bool,
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Frame {
     pub number: u64,
@@ -52,6 +62,8 @@ const PICKED: u64 = 256;
 const WISH: u64 = 64;
 const WISH_BYTES: usize = 56;
 const PICK: u64 = 128;
+const INPUT: u64 = 512;
+const INPUT_BYTES: usize = 28;
 /// A viewer that is quiet for so long is gone.
 const QUIET: Duration = Duration::from_secs(3);
 
@@ -99,6 +111,8 @@ pub struct Feed {
     pulse: u64,
     newest: u64,
     picked: u32,
+    input_seq: u32,
+    input_look: [f32; 2],
 }
 
 impl Feed {
@@ -126,7 +140,7 @@ impl Feed {
 
     fn start(file: File, path: PathBuf) -> Result<Feed> {
         let now = Instant::now();
-        let feed = Feed { file, path, beat: 0, heard: now, told: now, pulse: 0, newest: 0, picked: 0 };
+        let feed = Feed { file, path, beat: 0, heard: now, told: now, pulse: 0, newest: 0, picked: 0, input_seq: 0, input_look: [0.0; 2] };
         // Only the pages that are written take memory.
         feed.file.set_len(FIRST + ROOM * PLACES).map_err(|e| e.to_string())?;
         let mut head = Vec::new();
@@ -194,6 +208,31 @@ impl Feed {
         at.iter().all(|x| (0.0..1.0).contains(x)).then_some(at)
     }
 
+    /// Latest per-frame player input if the viewer wrote a newer sequence.
+    /// Returns `(input, look_delta)` so mouse deltas are never dropped or double-counted.
+    pub fn take_input(&mut self) -> Option<(LiveInput, [f32; 2])> {
+        let mut bytes = [0u8; INPUT_BYTES];
+        self.file.read_exact_at(&mut bytes, INPUT).ok()?;
+        let seq = word(&bytes, 0);
+        if seq == 0 || seq == self.input_seq {
+            return None;
+        }
+        self.input_seq = seq;
+        let f = |k: usize| f32::from_bits(word(&bytes, k));
+        let look = [f(4), f(5)];
+        let delta = if look[0].is_finite() && look[1].is_finite() {
+            [look[0] - self.input_look[0], look[1] - self.input_look[1]]
+        } else { [0.0; 2] };
+        if look[0].is_finite() && look[1].is_finite() { self.input_look = look; }
+        let input = LiveInput {
+            active: word(&bytes, 1) != 0,
+            walk: [f(2), f(3)].map(|v| if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 }),
+            look: self.input_look,
+            held: word(&bytes, 6),
+        };
+        Some((input, delta))
+    }
+
     /// The name of what is there, or nothing.
     pub fn answer(&mut self, name: &str) -> Result<()> {
         let mut bytes = Vec::new();
@@ -229,6 +268,8 @@ pub struct Viewer {
     shown: u64,
     asked: u32,
     game: (u64, Instant),
+    input_seq: u32,
+    input_look: [f32; 2],
 }
 
 impl Viewer {
@@ -239,7 +280,7 @@ impl Viewer {
         if word(&head, 0) != MAGIC || word(&head, 1) != PLACES as u32 {
             return Err(format!("{} isn't a view of this version", path.display()));
         }
-        Ok(Viewer { file, beat: 0, shown: 0, asked: 0, game: (0, Instant::now()) })
+        Ok(Viewer { file, beat: 0, shown: 0, asked: 0, game: (0, Instant::now()), input_seq: 0, input_look: [0.0; 2] })
     }
 
     pub fn wish(&mut self, wish: &Wish) -> Result<()> {
@@ -248,6 +289,21 @@ impl Viewer {
         put(&mut bytes, &[self.beat, wish.size[0], wish.size[1], wish.eyes.is_some() as u32]);
         wish.eyes.unwrap_or_default().put(&mut bytes);
         self.file.write_all_at(&bytes, WISH).map_err(|e| e.to_string())
+    }
+
+    /// Sends real-time play input (walk, cumulative look delta in radians, held button bits).
+    pub fn send_input(&mut self, walk: [f32; 2], look_delta: [f32; 2], held: u32, active: bool) -> Result<()> {
+        self.input_look[0] += look_delta[0];
+        self.input_look[1] += look_delta[1];
+        self.input_seq = self.input_seq.wrapping_add(1).max(1);
+        let mut bytes = Vec::with_capacity(INPUT_BYTES);
+        put(&mut bytes, &[
+            self.input_seq, active as u32,
+            walk[0].clamp(-1.0, 1.0).to_bits(), walk[1].clamp(-1.0, 1.0).to_bits(),
+            self.input_look[0].to_bits(), self.input_look[1].to_bits(),
+            held,
+        ]);
+        self.file.write_all_at(&bytes, INPUT).map_err(|e| e.to_string())
     }
 
     /// The newest frame, if there is one that this viewer hasn't had. `into` keeps its memory.

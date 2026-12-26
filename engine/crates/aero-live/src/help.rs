@@ -3,7 +3,7 @@ use crate::{Engine, Result};
 use aero_world::closest;
 
 /// Name, how to write it, what it does.
-pub const VERBS: [(&str, &str, &str); 19] = [
+pub const VERBS: [(&str, &str, &str); 20] = [
     ("ls", "ls [NAME|COMPONENT|NAME.COMPONENT]..", "what there is, without default values"),
     ("get", "get NAME.COMPONENT.FIELD..", "exact values"),
     ("find", "find WORDS", "search names, components, fields and texts"),
@@ -21,6 +21,7 @@ pub const VERBS: [(&str, &str, &str); 19] = [
     ("try", "try 2s { EDITS }", "on a copy: shows only what they would change"),
     ("claim", "claim NAME..", "others can't edit these. unclaim gives them back"),
     ("unclaim", "unclaim [NAME]..", ""),
+    ("claims", "claims", "who has claimed what"),
     ("more", "more", "the rest of a long reply"),
     ("help", "help [COMMAND|COMPONENT]", ""),
 ];

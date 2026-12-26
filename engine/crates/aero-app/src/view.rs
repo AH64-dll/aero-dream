@@ -36,6 +36,7 @@ struct View {
     drawn: Instant,
     known: (u64, Wish),
     calm: u32,
+    input_active: bool,
 }
 
 #[derive(Default)]
@@ -64,12 +65,33 @@ impl Views {
         self.all.iter_mut().for_each(|v| v.calm = 0);
     }
 
+    /// Applies any active viewer play-in-editor input before `game.frame(...)`.
+    /// Returns true when a viewer is actively driving player input.
+    pub fn apply_input(&mut self, game: &mut Game) -> bool {
+        let mut any = false;
+        for v in &mut self.all {
+            if let Some((input, look_delta)) = v.feed.take_input() {
+                if input.active {
+                    v.input_active = true;
+                    game.person.walk = aero_math::Vec2::new(input.walk[0], input.walk[1]);
+                    game.person.look += aero_math::Vec2::new(look_delta[0], look_delta[1]);
+                    game.person.held = input.held;
+                } else if v.input_active {
+                    v.input_active = false;
+                    game.person = Default::default();
+                }
+            }
+            any |= v.input_active;
+        }
+        any
+    }
+
     pub fn show(&mut self, show: &mut Show, game: &mut Game, part: f32, seconds: f32) -> Result<()> {
         for feed in std::mem::take(&mut game.views) {
             let long_ago = Instant::now() - NOW_AND_THEN;
             let targets = Targets::new(&mut show.gpu, [640, 360], 1.0)?;
             let known = (u64::MAX, Wish { size: [640, 360], eyes: None });
-            self.all.push(View { feed, targets, sent: Vec::new(), spare: Vec::new(), drawn: long_ago, known, calm: 0 });
+            self.all.push(View { feed, targets, sent: Vec::new(), spare: Vec::new(), drawn: long_ago, known, calm: 0, input_active: false });
         }
         let mut i = 0;
         while i < self.all.len() {

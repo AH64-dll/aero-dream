@@ -189,8 +189,81 @@ pub fn build_overlay(m: &EditorModel, vw: f32, vh: f32, ox: f32, oy: f32, rw: f3
         sh = sh.stroke(ring, 1.5, theme::ACCENT);
     }
 
+    // Terrain brush ring lying on the land + Road/River spline preview.
+    if !m.play_mode && m.terrain.active {
+        if let Some(hit) = m.terrain.hover_hit {
+            let r = m.terrain.radius.max(0.5);
+            let ring_c = match m.terrain.tool {
+                crate::model::terrain::TerrainTool::Lower => theme::ERR,
+                crate::model::terrain::TerrainTool::Paint => {
+                    let (_, hx) = crate::model::terrain::TERRAIN_MATERIALS
+                        .get(m.terrain.material_idx)
+                        .copied()
+                        .unwrap_or(("grass", 0x5E9BFF));
+                    theme::hex(hx)
+                }
+                crate::model::terrain::TerrainTool::Clear => theme::WARN,
+                crate::model::terrain::TerrainTool::Plant => theme::OK,
+                _ => theme::ACCENT,
+            };
+            let segs = 32;
+            let mut outer = Vec::with_capacity(segs + 1);
+            let mut inner = Vec::with_capacity(segs + 1);
+            let ri = r * 0.35;
+            for i in 0..=segs {
+                let a = i as f32 * std::f32::consts::TAU / segs as f32;
+                let (ca, sa) = (a.cos(), a.sin());
+                if let Some(p) = project_eyes(&m.shown_eyes, Vec3::new(hit.x + ca * r, hit.y + 0.08, hit.z + sa * r), rw, rh) {
+                    outer.push([ox + p[0], oy + p[1]]);
+                }
+                if let Some(p) = project_eyes(&m.shown_eyes, Vec3::new(hit.x + ca * ri, hit.y + 0.08, hit.z + sa * ri), rw, rh) {
+                    inner.push([ox + p[0], oy + p[1]]);
+                }
+            }
+            if outer.len() >= 2 {
+                sh = sh.stroke(outer.clone(), 3.6, theme::hexa(0x0B0D11, 0.55));
+                sh = sh.stroke(outer, 1.9, ring_c);
+            }
+            if inner.len() >= 2 {
+                sh = sh.stroke(inner, 1.1, Color { a: 0.45, ..ring_c });
+            }
+            if let Some(cp) = project_eyes(&m.shown_eyes, Vec3::new(hit.x, hit.y + 0.08, hit.z), rw, rh) {
+                let (cx, cy) = (ox + cp[0], oy + cp[1]);
+                sh = sh.line([cx - 6.0, cy], [cx + 6.0, cy], 1.4, LineCap::Round, ring_c);
+                sh = sh.line([cx, cy - 6.0], [cx, cy + 6.0], 1.4, LineCap::Round, ring_c);
+            }
+        }
+        // Road / River queued spline points.
+        let pts = &m.terrain.path_points;
+        if !pts.is_empty() {
+            let path_c = if m.terrain.tool == crate::model::terrain::TerrainTool::River {
+                theme::ACCENT
+            } else {
+                theme::WARN
+            };
+            let mut screen_pts = Vec::with_capacity(pts.len());
+            for wp in pts {
+                if let Some(p) = project_eyes(&m.shown_eyes, Vec3::new(wp.x, wp.y + 0.15, wp.z), rw, rh) {
+                    screen_pts.push([ox + p[0], oy + p[1]]);
+                }
+            }
+            if screen_pts.len() >= 2 {
+                sh = sh.stroke(screen_pts.clone(), 4.5, theme::hexa(0x0B0D11, 0.6));
+                sh = sh.stroke(screen_pts.clone(), 2.4, path_c);
+            }
+            for sp in screen_pts {
+                let mut dot = Vec::with_capacity(12);
+                for i in 0..12 {
+                    let a = i as f32 * std::f32::consts::TAU / 12.0;
+                    dot.push([sp[0] + a.cos() * 4.5, sp[1] + a.sin() * 4.5]);
+                }
+                sh = sh.fill(dot, theme::TEXT);
+            }
+        }
+    }
+
     // Active transform gizmo drawn strictly from `Frame::eyes`.
-    if !m.play_mode && m.gizmo_mode != GizmoMode::Select {
+    if !m.play_mode && !m.terrain.active && m.gizmo_mode != GizmoMode::Select {
         if let Some(gf) = gizmo_frame(m, rw, rh) {
             let o = [ox + gf.origin_px[0], oy + gf.origin_px[1]];
 

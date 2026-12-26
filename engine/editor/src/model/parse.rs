@@ -133,7 +133,10 @@ pub fn parse_help_index(text: &str) -> (Vec<String>, Vec<String>) {
 /// Reads `help COMPONENT` into a `ComponentSchema`.
 pub fn parse_schema(text: &str) -> Option<ComponentSchema> {
     let mut lines = text.lines();
-    let head = lines.next()?.trim();
+    let mut head = lines.next()?.trim();
+    while head.is_empty() || head.starts_with("command:") {
+        head = lines.next()?.trim();
+    }
     if head.starts_with("ERROR") { return None; }
     let (left, help) = head.split_once(':').map(|(a, b)| (a.trim(), b.trim())).unwrap_or((head, ""));
     let mut parts = left.split_whitespace();
@@ -466,4 +469,27 @@ pub fn wildcard_match(pattern: &str, text: &str) -> bool {
         }
     }
     pb[i..].iter().all(|&c| c == b'*')
+}
+
+/// Parses `"<agent> has claimed '<pattern>'"` from an `aero-live` reply.
+pub fn parse_claim_conflict(reply: &str) -> Option<(String, String)> {
+    let idx = reply.find(" has claimed '")?;
+    let head = &reply[..idx];
+    let who = head.rsplit("ERROR ").next().unwrap_or(head).trim().to_string();
+    let tail = &reply[idx + " has claimed '".len()..];
+    let pat = tail.split('\'').next()?.trim().to_string();
+    if who.is_empty() || pat.is_empty() { None } else { Some((who, pat)) }
+}
+
+/// Finds known entity names mentioned as whole words inside a log or error line.
+pub fn find_entity_mentions(line: &str, entities: &[EntityData]) -> Vec<String> {
+    let mut found = Vec::new();
+    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    for tok in line.split(|c: char| !is_word(c)).filter(|t| t.len() >= 2) {
+        if entities.iter().any(|e| e.name == tok) && !found.iter().any(|f| f == tok) {
+            found.push(tok.to_string());
+            if found.len() >= 4 { break; }
+        }
+    }
+    found
 }

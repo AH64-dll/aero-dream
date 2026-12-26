@@ -30,6 +30,7 @@ fn walk_dir(root: &Path, dir: &Path, depth: usize, out: &mut Vec<AssetEntry>) {
             walk_dir(root, &path, depth + 1, out);
             continue;
         }
+        if depth == 0 && fname == "start.aero" { continue; }
         let kind = classify_asset(fname);
         if kind == AssetKind::Other { continue; }
         let Ok(rel) = path.strip_prefix(root) else { continue };

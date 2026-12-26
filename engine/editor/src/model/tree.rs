@@ -1,7 +1,66 @@
-//! Entity hierarchy built from `place.parent`, wildcard search, and multi-selection.
+//! Entity hierarchy built from `place.parent`, wildcard search, category filters, and multi-selection.
 
 use crate::model::parse::{EntityData, wildcard_match};
 use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreeFilter {
+    All,
+    Models,
+    Lights,
+    Groups,
+    Fx,
+    Hidden,
+    Locked,
+}
+
+impl TreeFilter {
+    pub const ALL: [Self; 7] = [
+        Self::All,
+        Self::Models,
+        Self::Lights,
+        Self::Groups,
+        Self::Fx,
+        Self::Hidden,
+        Self::Locked,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Models => "Model",
+            Self::Lights => "Light",
+            Self::Groups => "Group",
+            Self::Fx => "FX",
+            Self::Hidden => "Hid",
+            Self::Locked => "Lock",
+        }
+    }
+
+    pub fn matches(self, e: &EntityData, hidden: &BTreeSet<String>, locked: &BTreeSet<String>) -> bool {
+        match self {
+            Self::All => true,
+            Self::Models => e.components.contains_key("model"),
+            Self::Lights => e.components.contains_key("light"),
+            Self::Groups => e.components.contains_key("group"),
+            Self::Fx => {
+                e.components.contains_key("effect")
+                    || e.components.contains_key("smoke")
+                    || e.components.contains_key("water")
+                    || e.components.contains_key("blast")
+                    || e.components.contains_key("sound")
+            }
+            Self::Hidden => {
+                hidden.contains(&e.name)
+                    || e.components
+                        .get("model")
+                        .and_then(|m| m.get("visible"))
+                        .is_some_and(|v| v == "0" || v == "false")
+            }
+            Self::Locked => locked.contains(&e.name),
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TreeRow {
@@ -11,11 +70,26 @@ pub struct TreeRow {
     pub expanded: bool,
     pub matched: bool,
     pub components: Vec<String>,
+    pub group_file: Option<String>,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn build_tree(
     entities: &[EntityData],
     filter: &str,
+    collapsed: &BTreeSet<String>,
+    show_editor_cam: bool,
+) -> Vec<TreeRow> {
+    let empty = BTreeSet::new();
+    build_tree_filtered(entities, filter, TreeFilter::All, &empty, &empty, collapsed, show_editor_cam)
+}
+
+pub fn build_tree_filtered(
+    entities: &[EntityData],
+    filter: &str,
+    cat: TreeFilter,
+    hidden: &BTreeSet<String>,
+    locked: &BTreeSet<String>,
     collapsed: &BTreeSet<String>,
     show_editor_cam: bool,
 ) -> Vec<TreeRow> {
@@ -43,19 +117,25 @@ pub fn build_tree(
     }
 
     let q = filter.trim();
+    let active_filter = !q.is_empty() || cat != TreeFilter::All;
     let direct_match: BTreeSet<&str> = visible
         .iter()
         .filter(|e| {
-            q.is_empty()
+            let text_ok = q.is_empty()
                 || wildcard_match(q, &e.name)
                 || e.components.keys().any(|c| wildcard_match(q, c))
+                || e.components
+                    .get("group")
+                    .and_then(|g| g.get("file"))
+                    .is_some_and(|f| wildcard_match(q, f));
+            text_ok && cat.matches(e, hidden, locked)
         })
         .map(|e| e.name.as_str())
         .collect();
 
-    // Keep ancestors of matched entities visible when searching.
+    // Keep ancestors of matched entities visible when searching or filtering.
     let mut keep: BTreeSet<&str> = direct_match.clone();
-    if !q.is_empty() {
+    if active_filter {
         for &m in &direct_match {
             let mut cur = by_name.get(m).and_then(|e| e.parent());
             for _ in 0..32 {
@@ -68,13 +148,14 @@ pub fn build_tree(
 
     let mut out = Vec::new();
     let mut visited = BTreeSet::new();
+    let q_flag = if active_filter { "1" } else { "" };
     for root in roots {
-        walk(root, 0, &by_name, &children, &direct_match, &keep, collapsed, q, &mut visited, &mut out);
+        walk(root, 0, &by_name, &children, &direct_match, &keep, collapsed, q_flag, &mut visited, &mut out);
     }
     // Any entity trapped in a parent cycle still appears at root depth.
     for e in &visible {
         if !visited.contains(e.name.as_str()) && keep.contains(e.name.as_str()) {
-            walk(&e.name, 0, &by_name, &children, &direct_match, &keep, collapsed, q, &mut visited, &mut out);
+            walk(&e.name, 0, &by_name, &children, &direct_match, &keep, collapsed, q_flag, &mut visited, &mut out);
         }
     }
     out
@@ -98,6 +179,12 @@ fn walk<'a>(
     let kids = children.get(name);
     let has_children = kids.is_some_and(|v| v.iter().any(|k| keep.contains(k)));
     let expanded = !query.is_empty() || !collapsed.contains(name);
+    let group_file = ent
+        .components
+        .get("group")
+        .and_then(|g| g.get("file"))
+        .map(|s| s.trim_matches('"').to_string())
+        .filter(|s| !s.is_empty());
     out.push(TreeRow {
         name: name.to_string(),
         depth,
@@ -105,6 +192,7 @@ fn walk<'a>(
         expanded,
         matched: direct_match.contains(name),
         components: ent.components.keys().cloned().collect(),
+        group_file,
     });
     if expanded {
         if let Some(list) = kids {

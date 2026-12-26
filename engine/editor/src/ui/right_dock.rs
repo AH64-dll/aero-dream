@@ -1,4 +1,5 @@
-//! Right dock: schema-driven `Details` inspector and `Tuning` (`sky` & `look` + preview).
+//! Right dock: schema-driven `Details` inspector (with live PBR material ball & look swatches)
+//! and `Tuning` (`sky` & `look` + look presets).
 
 use crate::model::RightTab;
 use crate::model::commands::{cmd_add_component, cmd_del_component, cmd_tuning_set};
@@ -6,11 +7,21 @@ use crate::model::parse::{EntityData, FieldSchema};
 use crate::theme;
 use crate::ui::AppState;
 use crate::ui::controls::field_row;
+use crate::ui::icons::{icon_eye, icon_lock};
+use crate::ui::material_panel::{look_swatch_grid, material_preview_section};
 use crate::ui::widgets::{badge, btn, icon_btn, tab_btn};
 use rune::{Cursor, El, SurfaceFit, col, el, row, text};
 
 pub fn view(s: &AppState) -> El {
     let tab = s.model.right_tab;
+    let dock_w = if s.model.window_w < 920.0 {
+        244.0
+    } else if s.model.window_w < 1100.0 {
+        268.0
+    } else {
+        296.0
+    };
+
     let tabs = row()
         .w_full()
         .h(28.0)
@@ -31,7 +42,7 @@ pub fn view(s: &AppState) -> El {
 
     col()
         .key("right-dock")
-        .w(292.0)
+        .w(dock_w)
         .h_full()
         .min_h(0.0)
         .fill(theme::PANEL)
@@ -58,36 +69,63 @@ fn details_view(s: &AppState) -> El {
     };
 
     let sel_count = s.model.selection.len();
+    let hidden = s.model.is_hidden(&ent.name);
+    let locked = s.model.is_locked(&ent.name);
+    let ent_eye = ent.name.clone();
+    let ent_lock = ent.name.clone();
+    let ent_mat = ent.name.clone();
+    let needs_mat = ent.components.contains_key("model") && !ent.components.contains_key("material");
+
     let header = row()
         .w_full()
         .h(32.0)
-        .px(8.0)
+        .px(7.0)
+        .gap(4.0)
         .items_center()
         .justify_between()
         .border_sides([0.0, 0.0, 1.0, 0.0], theme::BORDER)
         .child(
             row()
-                .gap(6.0)
+                .gap(5.0)
                 .items_center()
                 .min_w(0.0)
                 .shrink()
-                .child(text(&ent.name).font(theme::ui(12.5, 600.0)).color(theme::TEXT).truncate())
+                .child(text(&ent.name).font(theme::ui(12.0, 600.0)).color(theme::TEXT).truncate())
                 .child(if sel_count > 1 {
-                    badge(format!("{sel_count} sel"), theme::ACCENT, theme::ACCENT_SOFT)
+                    badge(format!("{sel_count}"), theme::ACCENT, theme::ACCENT_SOFT)
                 } else {
                     el()
                 }),
         )
-        .child(btn(
-            "det-add-comp",
-            if s.show_add_comp { "Close" } else { "+ Comp" },
-            s.show_add_comp,
-            |s: &mut AppState| {
-                s.show_add_comp = !s.show_add_comp;
-            },
-        ));
+        .child(
+            row()
+                .gap(2.0)
+                .items_center()
+                .child(icon_btn(
+                    "det-eye",
+                    icon_eye(!hidden, if hidden { theme::WARN } else { theme::TEXT_DIM }),
+                    "Hide / Show",
+                    hidden,
+                    move |s: &mut AppState| s.toggle_entity_hidden(&ent_eye),
+                ))
+                .child(icon_btn(
+                    "det-lock",
+                    icon_lock(locked, if locked { theme::ACCENT } else { theme::TEXT_DIM }),
+                    "Lock / Unlock",
+                    locked,
+                    move |s: &mut AppState| s.toggle_entity_locked(&ent_lock),
+                ))
+                .child(btn(
+                    "det-add-comp",
+                    if s.show_add_comp { "×" } else { "+ Comp" },
+                    s.show_add_comp,
+                    |s: &mut AppState| {
+                        s.show_add_comp = !s.show_add_comp;
+                    },
+                )),
+        );
 
-    let mut list = col().w_full().padding(6.0).gap(5.0);
+    let mut list = col().w_full().padding(6.0).gap(6.0);
     if s.show_add_comp {
         let mut picker = row()
             .w_full()
@@ -118,8 +156,32 @@ fn details_view(s: &AppState) -> El {
         list = list.child(picker);
     }
 
+    if needs_mat {
+        list = list.child(
+            row()
+                .w_full()
+                .padding(6.0)
+                .items_center()
+                .justify_between()
+                .radius(5.0)
+                .fill(theme::SURFACE)
+                .border_sides([1.0; 4], theme::BORDER)
+                .child(text("No custom material").font(theme::ui(10.5, 400.0)).color(theme::TEXT_DIM))
+                .child(btn("det-add-mat", "+ Material", true, move |s: &mut AppState| {
+                    s.send_edit(&cmd_add_component(&ent_mat, "material"));
+                })),
+        );
+    }
+
     let mut comp_names: Vec<&String> = ent.components.keys().collect();
-    comp_names.sort_by_key(|c| (c.as_str() != "place", c.as_str()));
+    comp_names.sort_by_key(|c| match c.as_str() {
+        "place" => (0, c.as_str()),
+        "material" => (1, c.as_str()),
+        "model" => (2, c.as_str()),
+        "light" => (3, c.as_str()),
+        "terrain" => (0, c.as_str()),
+        _ => (9, c.as_str()),
+    });
     for comp_name in comp_names {
         list = list.child(component_card(s, ent, comp_name));
     }
@@ -169,7 +231,7 @@ fn component_card(s: &AppState, ent: &EntityData, comp_name: &str) -> El {
                     }
                 })
                 .child(rune::canvas(theme::icon_chevron(!collapsed, theme::TEXT_DIM)).size(10.0, 10.0))
-                .child(text(title).font(theme::ui(11.5, 600.0)).color(theme::TEXT)),
+                .child(text(title).font(theme::ui(11.0, 600.0)).color(theme::TEXT)),
         )
         .child(icon_btn(
             format!("rm-{comp_name}"),
@@ -190,9 +252,15 @@ fn component_card(s: &AppState, ent: &EntityData, comp_name: &str) -> El {
     if collapsed { return card; }
 
     let mut body = col().w_full().padding(6.0).gap(4.0);
+
+    // Live PBR material preview ball & look-preset pictures directly inside `material`.
+    if comp_name == "material" {
+        body = body.child(material_preview_section(s, ent));
+    }
+
     if let Some(sc) = schema {
-        if !sc.help.is_empty() {
-            body = body.child(text(&sc.help).font(theme::ui(10.0, 400.0)).color(theme::TEXT_MUTE).wrap());
+        if !sc.help.is_empty() && comp_name != "material" {
+            body = body.child(text(&sc.help).font(theme::ui(9.5, 400.0)).color(theme::TEXT_MUTE).wrap());
         }
         if sc.fields.is_empty() {
             body = body.child(
@@ -219,8 +287,8 @@ fn component_card(s: &AppState, ent: &EntityData, comp_name: &str) -> El {
                 row()
                     .w_full()
                     .justify_between()
-                    .child(text(&fake.name).font(theme::ui(11.0, 400.0)).color(theme::TEXT_DIM))
-                    .child(text(v).font(theme::mono(11.0, 400.0)).color(theme::TEXT)),
+                    .child(text(&fake.name).font(theme::ui(10.5, 400.0)).color(theme::TEXT_DIM))
+                    .child(text(v).font(theme::mono(10.5, 400.0)).color(theme::TEXT)),
             );
         }
     }
@@ -232,7 +300,7 @@ fn tuning_view(s: &AppState) -> El {
     let img_sz = s.viewport_pixels.size();
     let preview = if img_sz.0 > 0 && img_sz.1 > 0 {
         el().w_full()
-            .h(157.0)
+            .h(142.0)
             .radius(5.0)
             .fill(theme::WELL)
             .border_sides([1.0; 4], theme::BORDER)
@@ -240,7 +308,7 @@ fn tuning_view(s: &AppState) -> El {
             .pixels_fit(&s.viewport_pixels, SurfaceFit::Fit)
     } else {
         el().w_full()
-            .h(100.0)
+            .h(96.0)
             .radius(5.0)
             .fill(theme::WELL)
             .border_sides([1.0; 4], theme::BORDER)
@@ -250,33 +318,38 @@ fn tuning_view(s: &AppState) -> El {
 
     let presets = row()
         .w_full()
-        .gap(4.0)
-        .child(btn("pre-dawn", "Dawn", false, |s: &mut AppState| {
-            let cmd = cmd_tuning_set(&s.model.entities, "sky", "hour", "6.2");
-            s.send_edit(&cmd);
-            let w = cmd_tuning_set(&s.model.entities, "look", "warmth", "0.35");
-            s.send_edit(&w);
-        }).grow(1.0))
-        .child(btn("pre-noon", "Noon", false, |s: &mut AppState| {
-            let cmd = cmd_tuning_set(&s.model.entities, "sky", "hour", "12.5");
-            s.send_edit(&cmd);
-            let w = cmd_tuning_set(&s.model.entities, "look", "warmth", "0");
-            s.send_edit(&w);
-        }).grow(1.0))
-        .child(btn("pre-dusk", "Dusk", false, |s: &mut AppState| {
-            let cmd = cmd_tuning_set(&s.model.entities, "sky", "hour", "18.2");
-            s.send_edit(&cmd);
-            let w = cmd_tuning_set(&s.model.entities, "look", "warmth", "0.45");
-            s.send_edit(&w);
-        }).grow(1.0))
-        .child(btn("pre-night", "Night", false, |s: &mut AppState| {
-            let cmd = cmd_tuning_set(&s.model.entities, "sky", "hour", "23.0");
-            s.send_edit(&cmd);
-            let w = cmd_tuning_set(&s.model.entities, "look", "warmth", "-0.35");
-            s.send_edit(&w);
-        }).grow(1.0));
+        .gap(3.0)
+        .flex_wrap()
+        .child(btn("pre-film", "Film", false, |s: &mut AppState| {
+            apply_look_preset(s, 0.25, 1.08, 1.05, 0.12, 0.0, 0.0, 0.0);
+        }))
+        .child(btn("pre-toon", "Toon", false, |s: &mut AppState| {
+            apply_look_preset(s, 0.05, 1.12, 1.25, 0.0, 3.0, 2.0, 0.0);
+        }))
+        .child(btn("pre-retro", "Retro", false, |s: &mut AppState| {
+            apply_look_preset(s, 0.1, 1.1, 0.9, 0.15, 0.0, 0.0, 180.0);
+        }))
+        .child(btn("pre-clean", "Clean", false, |s: &mut AppState| {
+            apply_look_preset(s, 0.15, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+        }));
 
     let mut content = col().w_full().padding(6.0).gap(6.0).child(preview).child(presets);
+
+    // Quick look-preset sphere grid to apply onto currently selected entity.
+    if let Some(sel) = s.model.selection.first() {
+        content = content.child(
+            col()
+                .w_full()
+                .padding(6.0)
+                .gap(4.0)
+                .radius(5.0)
+                .fill(theme::SURFACE)
+                .border_sides([1.0; 4], theme::BORDER)
+                .child(text(format!("Looks -> {sel}")).font(theme::ui(10.5, 600.0)).color(theme::TEXT_DIM))
+                .child(look_swatch_grid(s, sel, true)),
+        );
+    }
+
     // Schema-driven: automatically displays every field of `sky` and `look`, including newly merged fields.
     for comp_name in ["sky", "look"] {
         if let Some(sc) = s.model.schemas.get(comp_name) {
@@ -297,10 +370,10 @@ fn tuning_view(s: &AppState) -> El {
                         .justify_between()
                         .fill(theme::SURFACE_ALT)
                         .border_sides([0.0, 0.0, 1.0, 0.0], theme::BORDER)
-                        .child(text(comp_name).font(theme::ui(11.5, 600.0)).color(theme::TEXT))
+                        .child(text(comp_name).font(theme::ui(11.0, 600.0)).color(theme::TEXT))
                         .child(
                             text(if ent.is_some() { ent_name } else { "auto-create" })
-                                .font(theme::mono(10.0, 400.0))
+                                .font(theme::mono(9.5, 400.0))
                                 .color(theme::TEXT_MUTE),
                         ),
                 );
@@ -329,4 +402,29 @@ fn tuning_view(s: &AppState) -> El {
                 .scroll(rune::ScrollSpec::default())
                 .child(content),
         )
+}
+
+fn apply_look_preset(
+    s: &mut AppState,
+    bloom: f32,
+    contrast: f32,
+    sat: f32,
+    warmth: f32,
+    bands: f32,
+    line: f32,
+    pixels: f32,
+) {
+    for (field, val) in [
+        ("bloom", bloom),
+        ("contrast", contrast),
+        ("saturation", sat),
+        ("warmth", warmth),
+        ("bands", bands),
+        ("line", line),
+        ("pixels", pixels),
+    ] {
+        let cmd = cmd_tuning_set(&s.model.entities, "look", field, &crate::model::parse::fmt_num(val));
+        s.send_edit(&cmd);
+    }
+    s.model.last_info = "applied look preset".into();
 }
