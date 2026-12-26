@@ -6,6 +6,7 @@
 mod desk;
 mod diff;
 mod edit;
+mod expect;
 mod find;
 mod help;
 mod play;
@@ -17,6 +18,7 @@ mod tests;
 mod words;
 
 pub use desk::{Call, Desk, Reply, Role};
+pub use expect::Expectation;
 pub use find::{entities, where_is};
 pub use words::ticks;
 pub use play::{Ears, Ended, Pilot, Seen};

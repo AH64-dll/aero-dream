@@ -93,6 +93,18 @@ fn plays_by_controller() {
 }
 
 #[test]
+fn waits_for_what_is_expected() {
+    let mut g = game("expects");
+    // The counter makes it bigger by one in each tick.
+    assert_eq!(say(&mut g, "expect hero.place.scale.x >= 30 within 2s; get hero.place.scale.x"), "yes, after 0.50s\n30");
+    assert_eq!(say(&mut g, "expect no hero within 0.5s; ls"), "ERROR not within 0.50s: hero is there\nnot run: 1");
+    assert_eq!(g.world.tick, 60);
+    assert_eq!(say(&mut g, "expect hero.place.scale.x == 60; step 1t"), "yes\ntick 61");
+    assert!(say(&mut g, "expect hero.place.scael.x > 90 within 2s").starts_with("ERROR"));
+    assert_eq!(g.world.tick, 61);
+}
+
+#[test]
 fn recordings_replay_exactly() {
     let mut g = game("replay");
     say(&mut g, "record run; play forward 2s, jump, look left 45, left+sprint 1s; record stop");

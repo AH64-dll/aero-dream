@@ -3,11 +3,12 @@ use crate::{Engine, Result};
 use aero_world::closest;
 
 /// Name, how to write it, what it does.
-pub const VERBS: [(&str, &str, &str); 18] = [
+pub const VERBS: [(&str, &str, &str); 19] = [
     ("ls", "ls [NAME|COMPONENT|NAME.COMPONENT]..", "what there is, without default values"),
     ("get", "get NAME.COMPONENT.FIELD..", "exact values"),
     ("find", "find WORDS", "search names, components, fields and texts"),
     ("near", "near NAME METRES [COMPONENT]", "what is around it: how far, and x,y,z from it"),
+    ("expect", "expect CONDITION [and ..] [within 3s]", "an error unless it is true: expect player.position.y > 2, expect no crate-1 within 5s, expect count crate* >= 4. within lets time go on until then"),
     ("changes", "changes [NAME]..", "what differs since you last asked"),
     ("set", "set NAME.COMPONENT.FIELD=VALUE..", "or NAME.COMPONENT FIELD=VALUE FIELD=VALUE... Also += -= *=. Names may hold *"),
     ("add", "add NAME COMPONENT FIELD=VALUE.. COMPONENT..", "new entity, or more for an old one"),

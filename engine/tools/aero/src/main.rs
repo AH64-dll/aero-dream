@@ -78,11 +78,11 @@ fn run(args: &[String], rest: &[String]) -> Result<(), String> {
         }
         Some("sdk") => sdk::copy(),
         Some("shaders") => shaders::build(args.iter().any(|a| a == "--validate")),
-        Some("check") => {
+        Some("check") => tidy(|| {
             cargo_tests(&names)?;
             rattle::test(&plan::Plan::read()?, &names)
-        }
-        Some("rattle") => rattle::test(&plan::Plan::read()?, &names),
+        }),
+        Some("rattle") => tidy(|| rattle::test(&plan::Plan::read()?, &names)),
         Some("build") => rattle::binary(&plan::Plan::read()?, one()?, release).map(|p| println!("{}", p.display())),
         Some("module") => rattle::module(&plan::Plan::read()?, one()?).map(|p| println!("{}", p.display())),
         Some("run") => {
@@ -92,6 +92,17 @@ fn run(args: &[String], rest: &[String]) -> Result<(), String> {
         }
         _ => Err(HELP.to_string()),
     }
+}
+
+/// Tests put files into a folder that goes away afterwards.
+fn tidy(work: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    let folder = std::env::temp_dir().join(format!("aero-tests-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    // Nothing else runs in this program yet.
+    unsafe { std::env::set_var("TMPDIR", &folder) };
+    let done = work();
+    let _ = std::fs::remove_dir_all(&folder);
+    done
 }
 
 fn cargo_tests(names: &[&str]) -> Result<(), String> {

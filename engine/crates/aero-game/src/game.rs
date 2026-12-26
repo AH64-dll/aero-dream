@@ -233,6 +233,8 @@ pub struct Game {
     pub(crate) swapping: Option<Swapping>,
     /// Ticks that a `step` still has to run, and whom to tell.
     pub(crate) steps: Option<(u32, u64)>,
+    /// What the steps are for: they end when it is true. With the tick of their beginning.
+    pub(crate) goal: Option<(aero_live::Expectation, u64)>,
     pub(crate) answers: Vec<(u64, Result<String>)>,
     pub(crate) next_reply: u64,
     pub(crate) recorder: Option<Recorder>,
@@ -286,6 +288,7 @@ impl Game {
             playing: None,
             swapping: None,
             steps: None,
+            goal: None,
             answers: Vec::new(),
             next_reply: 1,
             recorder: None,
@@ -400,12 +403,29 @@ impl Game {
         self.work_slots();
         if let Some((left, reply)) = self.steps {
             self.steps = if left > 1 { Some((left - 1, reply)) } else { None };
-            if left <= 1 {
+            if self.reached(left <= 1, reply) {
+                self.steps = None;
+            } else if left <= 1 {
                 let paused = if self.is_paused { ", paused by a menu" } else { "" };
                 let text = format!("tick {}{paused}", self.world.tick);
                 self.answer(reply, Ok(text));
             }
         }
+    }
+
+    /// Whether an `expect .. within 3s` is over, and tells how it went.
+    fn reached(&mut self, is_last: bool, reply: u64) -> bool {
+        let Some((goal, since)) = &self.goal else { return false };
+        let seconds = self.world.tick.saturating_sub(*since) as f32 / TICKS_PER_SECOND as f32;
+        let said = match goal.differs(&self.world) {
+            Ok(None) => Ok(format!("yes, after {seconds:.2}s")),
+            Ok(Some(_)) if !is_last => return false,
+            Ok(Some(why)) => Err(format!("not within {seconds:.2}s: {why}")),
+            Err(why) => Err(why),
+        };
+        self.goal = None;
+        self.answer(reply, said);
+        true
     }
 
     pub(crate) fn after_tick(&mut self) {

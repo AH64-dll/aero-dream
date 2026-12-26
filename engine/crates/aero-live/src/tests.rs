@@ -306,3 +306,26 @@ fn cost_of_looking_at_a_large_world() {
         ms("save", &mut || drop(std::hint::black_box(w.save())));
     }
 }
+
+#[test]
+fn says_whether_something_is_true() {
+    let (mut d, mut e) = (Desk::new(), fake());
+    let mut say = |t: &str| say(&mut d, &mut e, t);
+    say("add crate place position=1,5,-2.5 body friction=0.3; copy crate 3 by 0,1,0; add door place position=0,2,0 label text=\"way out\"");
+    assert_eq!(say("expect crate.place.position.y > 4.9; expect crate.friction==0.3 and crate.position = 1,5,-2.5"), "yes\nyes");
+    assert_eq!(say("expect crate*.place.position.y<=7"), "ERROR no: crate-4.place.position.y is 8, not <= 7");
+    assert_eq!(say("expect crate.place.position.y > door.place.position.y and count crate* >= 4 and count *.label == 1"), "yes");
+    assert_eq!(say("expect no crate-9 and door and door.label and no door.body and door.label.text == \"way out\""), "yes");
+    assert_eq!(say("expect no crate; ls"), "ERROR no: crate is there\nnot run: 1");
+    assert_eq!(say("expect no crat*"), "ERROR no: 4 things are 'crat*'");
+    assert!(say("expect lamp").starts_with("ERROR no: "));
+    // What can't become true by waiting is a mistake in the words.
+    assert!(say("expect crate.bdy.friction > 1").starts_with("ERROR") && say("expect no crate.bdy").contains("bdy"));
+    assert!(say("expect crate.place.position > 1").contains("isn't one number"));
+    assert!(say("expect crate.place.position.y => 1").contains("compares nothing"));
+    assert!(say("expect crate.place.position.y > high").contains("neither a number"));
+    assert!(say("expect the crate is high").contains("For example"));
+    assert!(say("expect crate.place.position == 1,2").contains("write it as"));
+    assert!(say("expect").contains("ERROR") && say("expect door within soon").contains("isn't a time"));
+    assert_eq!(say("expect door within 3s"), "yes");
+}

@@ -1,7 +1,7 @@
 //! Takes calls, runs their commands one after another, and keeps what each agent did.
 use crate::edit::Undo;
 use crate::words::{commands, words};
-use crate::{diff, edit, help, read, Engine, Result};
+use crate::{diff, edit, help, read, Engine, Expectation, Result};
 use aero_world::World;
 use std::collections::BTreeMap;
 
@@ -204,6 +204,16 @@ impl Desk {
             "get" => read::get(engine.world(), &args),
             "find" => read::find(engine.world(), &args),
             "near" => read::near(engine.world(), &args),
+            "expect" => match expect(engine.world(), &args) {
+                Ok(Some(ticks)) => {
+                    // The game tries again after each tick.
+                    let conditions = &args[..args.len() - 2];
+                    let wait: Vec<String> = [format!("{ticks}t"), "until".into()].iter().chain(conditions).cloned().collect();
+                    return engine.command(who, "step", &wait).unwrap_or(Reply::Now(Err("nothing here can wait".into())));
+                }
+                Ok(None) => Ok("yes".into()),
+                Err(why) => Err(why),
+            },
             "changes" => diff::changes(engine.world(), &mut agent.known, &args),
             "try" => diff::attempt(engine, &args),
             "keep" | "restart" => {
@@ -251,6 +261,16 @@ impl Desk {
     }
 }
 
+/// Nothing if it is true, or how long to wait for it.
+fn expect(world: &World, args: &[String]) -> Result<Option<u32>> {
+    let (expectation, most) = Expectation::read(args)?;
+    match (expectation.differs(world)?, most) {
+        (None, _) => Ok(None),
+        (Some(_), Some(ticks)) => Ok(Some(ticks)),
+        (Some(why), None) => Err(format!("no: {why}")),
+    }
+}
+
 fn other_word(verb: &str) -> Option<&'static str> {
     Some(match verb {
         "remove" | "delete" | "rm" | "destroy" | "despawn" => "del",
@@ -258,6 +278,7 @@ fn other_word(verb: &str) -> Option<&'static str> {
         "list" => "ls",
         "duplicate" | "clone" => "copy",
         "screenshot" => "shot",
+        "assert" => "expect",
         _ => return None,
     })
 }

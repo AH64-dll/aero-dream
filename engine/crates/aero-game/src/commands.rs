@@ -2,7 +2,7 @@
 use crate::game::{Pace, Playing, Shot, Swapping, TICKS_PER_SECOND};
 use crate::{Game, Recording, Result, Said};
 use aero_host::Trial;
-use aero_live::{ticks, view::Feed, Engine, Pilot, Reply};
+use aero_live::{ticks, view::Feed, Engine, Expectation, Pilot, Reply};
 use aero_world::World;
 
 const COMMANDS: [(&str, bool, &str); 18] = [
@@ -109,7 +109,7 @@ impl Engine for Game {
             "shot" => later(self.start_shot(args)),
             "view" => Reply::Now(self.start_view()),
             "look" => later(self.start_look(first)),
-            "step" => later(self.start_steps(first)),
+            "step" => later(self.start_steps(args)),
             "module" => later(self.start_swap(args)),
             "pace" => Reply::Now(self.set_pace(first)),
             "save" => Reply::Now(self.save_as(first)),
@@ -246,13 +246,18 @@ impl Game {
         Ok(shot.reply)
     }
 
-    fn start_steps(&mut self, count: Option<&str>) -> Result<u64> {
-        let count = count.map_or(Some(1), ticks).filter(|c| *c > 0).ok_or("write: step 2s, or: step 10t")?;
+    fn start_steps(&mut self, args: &[String]) -> Result<u64> {
+        let goal = match args.get(1).map(String::as_str) {
+            Some("until") => Some(Expectation::read(&args[2..])?.0),
+            _ => None,
+        };
+        let count = args.first().map_or(Some(1), |a| ticks(a)).filter(|c| *c > 0).ok_or("write: step 2s, or: step 10t")?;
         if self.steps.is_some() {
             return Err("somebody else is stepping. Try again".into());
         }
         let reply = self.promise();
         self.steps = Some((count, reply));
+        self.goal = goal.map(|g| (g, self.world.tick));
         // Who steps wants to know the time. It must not run on while an agent thinks.
         if !self.is_watched {
             self.pace = Pace::Step;
