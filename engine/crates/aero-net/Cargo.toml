@@ -1,0 +1,12 @@
+[package]
+name = "aero-net"
+version.workspace = true
+edition.workspace = true
+
+[features]
+rattle = []
+
+[dependencies]
+aero-math = { path = "../aero-math" }
+aero-world = { path = "../aero-world" }
+aero-codec = { path = "../aero-codec" }
