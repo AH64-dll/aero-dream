@@ -78,7 +78,7 @@ void snowed(Frame f, inout Found o) {
     if (f.weather == 0ul) return;
     Weather w = Weather(f.weather);
     if (w.white <= 0.0 || o.normal.y < 0.2) return;
-    float lies = smoothstep(0.0, 0.22, o.normal.y - mix(1.15, 0.3, w.white * exposed_at(w, o.at, 1.0, 0.0, 0.0)));
+    float lies = smoothstep(0.0, 0.22, o.normal.y - mix(1.15, 0.3, w.white * exposed_at(w, f.eye, o.at, 1.0, 0.0, 0.0)));
     o.color = mix(o.color, vec3(0.80, 0.84, 0.90), lies);
     o.rough = mix(o.rough, 0.8, lies);
     o.metal *= 1.0 - lies;

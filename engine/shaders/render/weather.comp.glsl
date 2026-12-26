@@ -23,7 +23,7 @@ void main() {
     float up = smoothstep(-0.35, 0.5, n.y);
     if (up <= 0.0) return;
     float steep = min(sqrt(max(1.0 - n.y * n.y, 0.0)) / max(abs(n.y), 0.1), 2.5), turned = dither(uvec2(pixel), f.number);
-    float open = up * exposed_at(w, at + vec3(n.x, 0, n.z) * 0.3, steep, 0.4, turned);
+    float open = up * exposed_at(w, f.eye, at + vec3(n.x, 0, n.z) * 0.3, steep, 0.4, turned);
     if (open <= 0.0) return;
 
     float wet = w.wet * open * mix(0.6, 1.0, smoothstep(0.2, 0.9, n.y));
@@ -31,9 +31,10 @@ void main() {
     if (wet > 0.0 && n.y > 0.9) {
         level = smoothstep(0.93, 0.985, n.y);
         // Only on ground that goes on: not on top of a box or a fence.
-        if (w.above != 0u) for (int i = 0; i < 4; i++) {
+        float far = beyond(at.xz - f.eye.xz);
+        if (w.above != 0u && far < 1.0) for (int i = 0; i < 4; i++) {
             vec2 side = vec2(i < 2 ? i * 2 - 1 : 0, i < 2 ? 0 : i * 2 - 5) * 0.6;
-            level *= 1.0 - smoothstep(0.03, 0.09, abs(highest(w, at.xz + side) - at.y));
+            level *= 1.0 - (1.0 - far) * smoothstep(0.03, 0.09, abs(highest(w, at.xz + side) - at.y));
         }
         level *= smoothstep(0.0, 0.05, rough_lumps(at.xz / 1.9, 5u) - mix(1.0, 0.5, w.wet * open));
     }

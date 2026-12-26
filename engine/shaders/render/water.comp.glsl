@@ -303,7 +303,7 @@ void main() {
     if (f.weather != 0ul && !best_side) {
         // Drops make rings, further away only a rougher surface.
         Weather falls = Weather(f.weather);
-        float part = falls.rain > 0.0 ? falls.rain * exposed_at(falls, at, 0.0, 0.0, 0.0) : 0.0;
+        float part = falls.rain > 0.0 ? falls.rain * exposed_at(falls, f.eye, at, 0.0, 0.0, 0.0) : 0.0;
         if (part > 0.0) {
             float near = exp(-best_t * 0.08);
             vec2 lean = rings(at.xz, f.time, part) * near;

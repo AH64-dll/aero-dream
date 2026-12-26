@@ -53,7 +53,7 @@ void main() {
     if (veil > 0.002) {
         // Not under roofs, but over things that stand on the ground.
         float open = 0.0;
-        for (int i = 0; i < 4; i++) open += 0.25 * exposed_at(w, f.eye + way * min(reach, 30.0) * (0.2 + 0.25 * float(i)) + vec3(0, 1.5, 0), 0.0, 0.0, 0.0);
+        for (int i = 0; i < 4; i++) open += 0.25 * exposed_at(w, f.eye, f.eye + way * min(reach, 30.0) * (0.2 + 0.25 * float(i)) + vec3(0, 1.5, 0), 0.0, 0.0, 0.0);
         veil *= open;
         vec3 grey = sky_look(f, normalize(vec3(way.x, max(way.y, 0.05) + 0.05, way.z)), 5.0).rgb * f.sky_light;
         seen = mix(seen, grey, veil * 0.8);
@@ -87,7 +87,7 @@ void main() {
             part = (1.0 - smoothstep(0.3 * wide, 1.3 * wide, beside)) * (1.0 - smoothstep(0.25, 0.5, abs(height) / length_));
             part *= min(size / wide, 1.0) * 0.35;
         }
-        if (part < 0.004 || exposed_at(w, at, 0.0, 0.0, 0.0) <= 0.0) continue;
+        if (part < 0.004 || exposed_at(w, f.eye, at, 0.0, 0.0, 0.0) <= 0.0) continue;
         if (light.x < 0.0) light = air_light(f, at, turned);
         // A drop shows the whole sky, small.
         seen = mix(seen, light * (is_snow ? 0.9 : 1.15), part);

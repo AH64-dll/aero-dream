@@ -12,12 +12,17 @@ const float ABOVE_CELL = 0.25;      // metres
 
 float highest(Weather w, vec2 xz) { return texelFetch(textures[w.above], ivec2(floor(xz / ABOVE_CELL)) & (ABOVE - 1), 0).r; }
 
+// 1 where the map no longer reaches: it goes around, so places further off would read those of others.
+float beyond(vec2 from_eye) { return smoothstep(0.80, 0.94, max(abs(from_eye.x), abs(from_eye.y)) / (float(ABOVE) * ABOVE_CELL * 0.5)); }
+
 // How much of what falls gets to a point: nothing under a roof. Softer over so many metres.
-float exposed_at(Weather w, vec3 at, float steep, float soft, float turned) {
+float exposed_at(Weather w, vec3 eye, vec3 at, float steep, float soft, float turned) {
     if (w.above == 0u) return 1.0;
-    float open = 0.0, room = 0.12 + steep * (soft + ABOVE_CELL * 0.75);
+    float far = beyond(at.xz - eye.xz), open = 0.0;
+    if (far >= 1.0) return 1.0;
+    float room = 0.12 + steep * (soft + ABOVE_CELL * 0.75);
     for (uint i = 0u; i < 4u; i++) open += step(highest(w, at.xz + disc(i, 4u, turned) * soft), at.y + room) * 0.25;
-    return open;
+    return mix(open, 1.0, far);
 }
 
 float rough_lumps(vec2 p, uint seed) {
