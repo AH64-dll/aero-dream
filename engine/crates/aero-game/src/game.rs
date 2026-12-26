@@ -340,6 +340,10 @@ impl Game {
         for system in &self.systems {
             system.heard(&self.world, &mut playing.heard);
         }
+        // What was in view a moment ago and isn't there any more: a coin that was taken, a crate that broke.
+        for one in self.seen.iter().filter(|s| self.world.lookup(&s.name).is_none()) {
+            playing.heard.push(format!("{} gone", one.name));
+        }
         // Only the last place of each sound, or a walk past a stream would fill the report.
         for what in &playing.heard {
             let name = |s: &String| s.split(' ').next().unwrap_or("").to_string();
