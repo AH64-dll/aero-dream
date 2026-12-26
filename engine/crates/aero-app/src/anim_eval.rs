@@ -12,7 +12,7 @@ use aero_world::{Entity, Text, Value, World};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-const STATE_MAGIC: &[u8; 4] = b"AAN5";
+const STATE_MAGIC: &[u8; 4] = b"AAN6";
 
 pub(crate) struct Job {
     pub entity: Entity,
@@ -23,6 +23,8 @@ pub(crate) struct Job {
     pub base_clip: Option<(usize, f32, bool)>,
     pub prev_clip: Option<(usize, f32, bool, f32)>,
     pub base_move: Option<Move>,
+    /// Only if `base_move` is one for the water.
+    pub afloat: Option<Afloat>,
     pub prev_move: Option<(Move, f32)>,
     /// A clip of the model or a move, then its time and weight, and whether it repeats.
     pub layer: Option<(Option<usize>, Option<Move>, f32, f32, bool)>,
@@ -99,6 +101,25 @@ pub(crate) enum Move {
     /// Its name and seconds since it began.
     Code(String, f32),
     Recorded { finder: Arc<Finder>, moment: usize, part: f32, grasp: Option<Grasp>, rises: bool },
+}
+
+/// How somebody lies in the water.
+#[derive(Clone, Copy)]
+pub(crate) struct Afloat {
+    /// How high the hips are above the middle of the body, and how far the head points up, in radians.
+    pub lift: f32,
+    pub climb: f32,
+}
+
+impl Afloat {
+    /// `climb` is that of the tick before, and goes on.
+    fn lay(&self, climb: &mut f32, dt: f32, pose: &mut Pose) {
+        let p = aero_anim::H_PELVIS;
+        pose.py[p] += self.lift;
+        *climb += (self.climb - *climb) * (1.0 - aero_math::exp(-4.0 * dt));
+        let q = Quat::from_axis_angle(Vec3::X, *climb) * Quat::new(pose.rx[p], pose.ry[p], pose.rz[p], pose.rw[p]);
+        (pose.rx[p], pose.ry[p], pose.rz[p], pose.rw[p]) = (q.x, q.y, q.z, q.w);
+    }
 }
 
 /// What the hands hold on to, seen from the body: a point of the edge, and the way along it to the right.
@@ -323,7 +344,7 @@ pub(crate) fn eval_base_pose(job: &Job, figure: &mut Option<Figure>, ws: &mut Wo
         if rig.is_humanoid {
             evaluate_humanoid(skel, &loco.gait, &mut ws.out);
             // An edge or a small step isn't a jump yet.
-            if matches!(job.base_move, Some(Move::Recorded { .. })) {
+            if job.base_move.is_some() {
                 source = Some(2);
             } else if !loco.gait.grounded && (loco.gait.air_time > 0.1 || loco.gait.climb > 1.0) {
                 source = Some(1);
@@ -392,6 +413,9 @@ pub(crate) fn eval_base_pose(job: &Job, figure: &mut Option<Figure>, ws: &mut Wo
         let below = if matches!(base, Move::Recorded { .. }) { &ws.out } else { &skel.rest_soa };
         ws.pose.reset_from(below);
         if base.write(skel, &mut ws.pose) {
+            if let (Some(a), Some(p), Some(f)) = (&job.afloat, &job.person, figure.as_mut()) {
+                a.lay(&mut f.climb, p.want.dt, &mut ws.pose);
+            }
             source = Some(if let Move::Recorded { moment, finder, .. } = base { 3 + finder.motions.take_of(*moment).map_or(0, |t| t.first) } else { 2 });
             if let Some((before, blend)) = &job.prev_move {
                 ws.other.reset_from(&skel.rest_soa);
@@ -407,6 +431,9 @@ pub(crate) fn eval_base_pose(job: &Job, figure: &mut Option<Figure>, ws: &mut Wo
     }
     if let (Some(p), Some(f)) = (&job.person, figure.as_mut()) {
         f.follow(source, p.want.dt, &mut ws.out);
+        if job.afloat.is_some() {
+            f.soften();
+        }
     }
 }
 

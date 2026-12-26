@@ -137,7 +137,7 @@ component! {
         step: f32 = 0.35, 0.0..=5.0;
         /// The steepest slope it stands on, in radians.
         slope: f32 = 0.87, 0.0..=1.5;
-        /// Where a script wants it to go, in metres per second. Y counts only if `flying`.
+        /// Where a script wants it to go, in metres per second. Y counts only if `flying`, or where it swims: then it dives.
         wish: Vec3 = Vec3::ZERO;
         /// What it really does.
         velocity: Vec3 = Vec3::ZERO;
@@ -147,6 +147,8 @@ component! {
         flying: u32 = 0, 0.0..=2.0;
         /// The engine says 1 while it stands on something.
         grounded: u32 = 0, 0.0..=1.0;
+        /// The engine says how many metres of water are above its soles. It swims from 1.2 on if it can't stand.
+        depth: f32 = 0.0;
     }
 
     /// Lets `controls` walk this `walker` without a script: a whole player is `place walker controls mover`, and a camera with `place parent=NAME position=0,0.7,0`.
@@ -493,6 +495,14 @@ pub fn own<T: crate::Component>(world: &aero_world::World) -> Option<T> {
     let is_mine = |id: &u32| crate::row_of::<Guests>(world, *id).is_some_and(|g| g.player == world.me);
     let at = if world.me == 0 { None } else { ids.iter().position(is_mine) };
     all.get(at.unwrap_or(0)).copied()
+}
+
+impl Walker {
+    /// Whether it is in water that is too deep to stand in. On the ground far below the surface it still swims.
+    pub fn swims(&self) -> bool {
+        let stands = self.grounded != 0 && self.depth < self.height * 1.1;
+        self.depth > self.height * 0.66 && !stands && self.flying == 0
+    }
 }
 
 /// The cameras that somebody sees through. The same on every computer, unlike the view of the player who sits there.

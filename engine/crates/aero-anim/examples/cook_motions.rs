@@ -1,7 +1,7 @@
 //! Packs recordings into a file that the engine reads: `cook_motions OUT.amov [OPTION..] [NAME=]FILE.bvh[:FROM:TO]...`.
 //! The part of a name before the first underscore is its style. FROM after TO turns it around in time. Options are for the files after them: `--look-up DEGREES`,
 //! `--mirror` to add each a second time as in a mirror, `--plain` to stop that, `--rises`
-//! for moves that leave the floor. `--stays` for somebody who stays where they are. `--in SECONDS` shortens the next one, most where the person hardly moves,
+//! for moves that leave the floor. `--stays` for somebody who stays where they are, `--afloat` for swimmers. `--in SECONDS` shortens the next one, most where the person hardly moves,
 //! and `--upright PART` takes so much of the next one's lean away. `--other-side` turns the next one around as in a mirror,
 //! `--facing DEGREES` turns it to the left, and with `--loop SECONDS` it goes round: its first seconds are used up for that.
 //! `NAME=FILE.bvh:A:B:C:D` makes NAME_in, NAME that goes round from B to C, and NAME_out.
@@ -11,7 +11,7 @@ use std::time::Instant;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() < 2 {
-        eprintln!("cook_motions OUT.amov [--look-up DEGREES] [--mirror] [--plain] [--rises] [--stays] [--in SECONDS] [--upright PART] [--other-side] [--facing DEGREES] [--loop SECONDS] [NAME=]FILE.bvh[:FROM:TO]...");
+        eprintln!("cook_motions OUT.amov [--look-up DEGREES] [--mirror] [--plain] [--rises] [--stays] [--afloat] [--in SECONDS] [--upright PART] [--other-side] [--facing DEGREES] [--loop SECONDS] [NAME=]FILE.bvh[:FROM:TO]...");
         std::process::exit(2);
     }
     let (skeleton, _) = humanoid_skeleton();
@@ -23,8 +23,9 @@ fn main() {
         match word.as_str() {
             "--mirror" => is_mirrored = true,
             "--plain" => is_mirrored = false,
-            "--rises" => (motions.rises, motions.stays) = (true, false),
-            "--stays" => (motions.rises, motions.stays) = (false, true),
+            "--rises" => (motions.rises, motions.stays, motions.afloat) = (true, false, false),
+            "--stays" => (motions.rises, motions.stays, motions.afloat) = (false, true, false),
+            "--afloat" => (motions.rises, motions.stays, motions.afloat) = (false, true, true),
             "--other-side" => is_other_side = true,
             "--facing" => motions.facing = words.next().and_then(|w| w.parse::<f32>().ok()).expect("degrees").to_radians(),
             "--loop" => lead = words.next().and_then(|w| w.parse::<f32>().ok()).map(|s| (s * RATE) as usize),

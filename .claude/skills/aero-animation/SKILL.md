@@ -59,6 +59,7 @@ A person with `locomotion` moves by motion matching. The way of a pose, each tic
   figures of the BVH from the side, cook `NAME=FILE.bvh:FROM:TO` after `--rises` (it prints distance, height and contacts;
   FROM after TO turns time around; `--in SECONDS` shortens where nothing happens; `--upright PART` takes lean away), name it
   in `shown`, and test it in `it_finds_the_way_over_and_under`. CMU's 2,500 takes are free; their first frame is a T.
+- A stroke for swimmers: cook after `--afloat`; `stroke` in `animation.rs` chooses it by speed and `walker.depth`.
 - A gesture: cook after `--stays`, with `--loop 0.3` if it goes round, or `NAME=FILE:A:B:C:D` for a way in, a part that goes round
   and a way out. Look at it in rows of people with `rotation=180` (they face the camera): who strikes to the side needs
   `--facing DEGREES` (to its left), the wrong hand `--other-side`. Names of moves with fists: `FISTS` in `anim_eval.rs`.

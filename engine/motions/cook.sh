@@ -24,4 +24,6 @@ cargo run --release -q -p aero-anim --example cook_motions -- motions/moves.amov
   --facing 50 "aim=$c/79_96.bvh:115:245:385:480" "throw=$c/33_01.bvh:461:600" --facing -35 "pickup=$c/137_27.bvh:616:860" \
   "sit=$c/14_31.bvh:150:370:800:961" "drink=$c/13_09.bvh:1:530" --loop 0.4 "talk=$c/18_08.bvh:1171:1600" \
   "yawn=$c/143_30.bvh:12" --loop 0.4 "laugh=$c/13_14.bvh:451:900" "cry=$c/79_72.bvh:31:200:600:661" \
-  --loop 0.3 "dance=$c/143_35.bvh:91:631" --loop 0.3 "dance2=$c/141_12.bvh:91:500"
+  --loop 0.3 "dance=$c/143_35.bvh:91:631" --loop 0.3 "dance2=$c/141_12.bvh:91:500" \
+  --afloat --loop 0.3 "swim=$c/125_06.bvh:2100:2820" --loop 0.3 "swim_breast=$c/126_05.bvh:340:860" \
+  --loop 0.3 "swim_back=$c/126_01.bvh:760:1240"

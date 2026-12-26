@@ -506,3 +506,44 @@ fn hands_lie_on_a_wall_that_is_pushed_and_hold_what_reach_says() {
         assert!((wrist_of(b, aero_anim::H_HAND_L) - at).length() > 0.4);
     }
 }
+
+#[test]
+fn swimmers_lie_in_the_water_and_turn_without_a_jump() {
+    let (mut world, lib) = make_world(1);
+    let e = world.find("h0").unwrap();
+    let mut pb = Playback::new(lib.clone());
+    let pool = Pool::new(1);
+    let (skeleton, _) = aero_anim::humanoid_skeleton();
+    let mut go = |world: &mut World, depth: f32, velocity: Vec3, ticks: usize| {
+        for (field, value) in [("depth", Value::F32(depth)), ("velocity", Value::Vec3(velocity)), ("grounded", Value::U32((depth == 0.0) as u32))] {
+            world.set(e, "walker", field, &value).unwrap();
+        }
+        let mut bones: Vec<Vec<Vec3>> = Vec::new();
+        for _ in 0..ticks {
+            pb.step(world, &Around::alone(&pool, 1.0 / 60.0));
+            world.end_tick();
+            bones.push(lib.pose_of(e).unwrap().iter().zip(&skeleton.bind_model).map(|(p, bind)| p.point(bind.position)).collect());
+        }
+        bones
+    };
+    // How much higher the head is than the hips, and how far before them.
+    let lies = |b: &Vec<Vec3>| (b[aero_anim::H_HEAD].y - b[aero_anim::H_PELVIS].y, b[aero_anim::H_PELVIS].z - b[aero_anim::H_HEAD].z);
+    let mut all = go(&mut world, 0.0, Vec3::new(0.0, 0.0, -2.0), 60);
+    all.extend(go(&mut world, 1.35, Vec3::new(0.0, 0.0, -1.6), 120));
+    let (up, before) = lies(all.last().unwrap());
+    assert!(up < 0.4 && before > 0.35, "crawl: {up} {before}");
+    all.extend(go(&mut world, 1.35, Vec3::ZERO, 120));
+    let (up, _) = lies(all.last().unwrap());
+    assert!(up > 0.45, "tread: {up}");
+    all.extend(go(&mut world, 3.0, Vec3::new(0.0, -1.2, -0.8), 120));
+    let (up, _) = lies(all.last().unwrap());
+    assert!(up < -0.1, "dive: {up}");
+    all.extend(go(&mut world, 1.35, Vec3::new(0.0, 0.0, 1.0), 120));
+    let (_, before) = lies(all.last().unwrap());
+    assert!(before < -0.35, "on the back the head goes first: {before}");
+    for (tick, two) in all.windows(2).enumerate() {
+        for (bone, (a, b)) in two[0].iter().zip(&two[1]).take(aero_anim::MOVED).enumerate() {
+            assert!((*b - *a).length() < 0.2, "bone {bone} jumps {} m in tick {tick}", (*b - *a).length());
+        }
+    }
+}

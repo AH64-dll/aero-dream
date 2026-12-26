@@ -6,7 +6,7 @@ pub(crate) mod people_cook;
 use aero_anim::hands::Touch;
 use aero_anim::worn::{Hang, Weather, STEPS};
 use eval::{
-    advance, advance_time, commit_animator, lay_hands, Grip, decode_state, encode_state, eval_base_pose,
+    Afloat, advance, advance_time, commit_animator, lay_hands, Grip, decode_state, encode_state, eval_base_pose,
     select_clip, Job, JobOut, Grasp, LocoInput, Move, Person, SpringInput, Wears, WorkerScratch,
 };
 
@@ -19,7 +19,7 @@ use aero_anim::{
 use aero_assets::{CookedModelData, PictureFile};
 use aero_game::{Around, Said, System};
 use aero_jobs::Pool;
-use aero_math::{Affine, Vec3};
+use aero_math::{atan2, Affine, Vec3};
 use aero_render::Library;
 use aero_script::abi::RayAsk;
 use aero_script::{
@@ -280,6 +280,20 @@ impl Playback {
             }
         };
         Some((rig, loaded.cooked.clone()))
+    }
+}
+
+/// How somebody swims who moves like that, and how fast.
+fn stroke(velocity: Vec3, ahead: f32, is_under: bool) -> (&'static str, f32) {
+    let speed = velocity.length();
+    if speed < 0.3 {
+        ("tread", 0.9)
+    } else if ahead < -0.2 {
+        ("swim_back", (speed / 1.2).clamp(0.7, 1.4))
+    } else if speed < 1.35 || is_under {
+        ("swim_breast", (speed / 1.1).clamp(0.75, 1.4))
+    } else {
+        ("swim", (speed / 1.8).clamp(0.8, 1.5))
     }
 }
 
@@ -714,10 +728,12 @@ impl Playback {
             let (grip_left, grip_right) = grip_map.get(&index).map(|x| *x).unwrap_or((0.0, 0.0));
 
             let (mut loco_in, mut quad_gait, mut foot_deltas, mut person) = (None, None, None, None);
+            let mut water = None;
             // Whoever is far away moves on by several ticks at once.
             let ticks = if dist >= lod_far * 2.0 { 4.0 } else if dist >= lod_far { 2.0 } else { 1.0 };
             if let Some(l) = row_of::<Locomotion>(world, index) {
-                let grounded = walker.map_or(true, |w| w.grounded != 0 || w.flying == 2);
+                let swims = walker.is_some_and(Walker::swims);
+                let grounded = walker.map_or(true, |w| w.grounded != 0 || w.flying == 2 || swims);
                 let fwd = Vec3::new(vel.x, 0.0, vel.z).dot(forward_w);
                 let side = Vec3::new(vel.x, 0.0, vel.z).dot(right_w);
                 let spd = (fwd * fwd + side * side).sqrt();
@@ -729,7 +745,23 @@ impl Playback {
                     humanoid_stride(spd, l.walk_speed, l.run_speed)
                 };
                 let next_p = l.phase + if spd > 0.08 && grounded { dt * spd / stride } else { 0.0 };
-                let phase = if spd > 0.08 { next_p - next_p.floor() } else { l.phase };
+                let mut phase = if spd > 0.08 { next_p - next_p.floor() } else { l.phase };
+                if let Some(w) = walker.filter(|_| swims && rig.is_humanoid) {
+                    let (stroke, rate) = stroke(vel, fwd, w.depth > w.height * 1.05);
+                    let seconds = self.recorded_seconds(stroke).or_else(|| move_info(stroke).map(|m| m.0)).unwrap_or(2.0);
+                    phase = l.phase + dt * rate / seconds;
+                    phase -= phase.floor();
+                    // The hips are a bit under the surface. Deep down they are in the middle.
+                    let (below, tips) = match stroke {
+                        "tread" => (0.5, 0.0),
+                        "swim_breast" => (0.18, 1.0),
+                        "swim_back" => (0.02, -1.0),
+                        _ => (0.14, 1.0),
+                    };
+                    let climb = tips * atan2(vel.y, spd.max(0.3)).clamp(-1.3, 1.3);
+                    let lift = (w.depth - w.height * 0.5 - below).min(0.36 - below * 0.2);
+                    water = self.move_at(stroke, phase * seconds).map(|m| (m, Afloat { lift, climb }));
+                }
                 if (phase - l.phase).abs() > 1e-6 || (air_time - l.air_time).abs() > 1e-6 || (land_time - l.land_time).abs() > 1e-6 {
                     phase_updates.push((entity, phase, air_time, land_time));
                 }
@@ -755,7 +787,7 @@ impl Playback {
                         jump: pick(l.jump, rig.auto.jump), fall: pick(l.fall, rig.auto.fall),
                         land: pick(l.land, rig.auto.land), crouch: pick(l.crouch, rig.auto.crouch),
                     });
-                    let looks_down = !lod_skip && dist <= 15.0 && l.foot_ik != 0 && grounded && walker.is_none_or(|w| w.flying != 2);
+                    let looks_down = !lod_skip && dist <= 15.0 && l.foot_ik != 0 && grounded && !swims && walker.is_none_or(|w| w.flying != 2);
                     if looks_down && !rig.is_humanoid && rig.leg_bones.is_some() {
                         let foot_y = place.position.y;
                         let cast = |ox: f32| {
@@ -849,6 +881,12 @@ impl Playback {
                 }
             }
 
+            let mut afloat = None;
+            if base_clip.is_none() && base_move.is_none() {
+                if let Some((stroke, how)) = water {
+                    (base_move, afloat) = (Some(stroke), Some(how));
+                }
+            }
             if let Some(a) = row_of::<Agile>(world, index).filter(|a| a.doing.0 != 0 && a.long > 0.0 && rig.is_humanoid) {
                 let name = world.texts.get(a.doing);
                 let unturned = place.rotation.conjugate();
@@ -863,7 +901,7 @@ impl Playback {
                     Some(Move::Recorded { finder, moment, part, grasp, rises: matches!(name, "roll" | "duck" | "up_front" | "up_back") })
                 };
                 if let Some(shown) = agile::shown(a, name) {
-                    base_move = of(shown.take, shown.part, shown.holds);
+                    (base_move, afloat) = (of(shown.take, shown.part, shown.holds), None);
                     prev_move = shown.before.and_then(|(share, blend)| Some((of("pull", share, 0.0)?, blend)));
                     (base_clip, prev_clip) = (None, None);
                 }
@@ -895,7 +933,7 @@ impl Playback {
             });
             let touches = if person.is_some() && !lod_skip { self.touches(world, around, entity, &rig, base_move.is_some()) } else { [None; 2] };
             jobs.push((Job {
-                entity, rig, cooked, lod_skip, needs_sockets, base_clip, prev_clip, base_move, prev_move,
+                entity, rig, cooked, lod_skip, needs_sockets, base_clip, prev_clip, base_move, afloat, prev_move,
                 layer, additive, loco: loco_in, quad_gait, foot_deltas, look_target, spring, spring_prev, person, wears, touches,
             }, mask_name));
         }

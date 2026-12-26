@@ -43,6 +43,7 @@ pub(crate) struct WalkerOffsets {
     pub jump: usize,
     pub flying: usize,
     pub grounded: usize,
+    pub depth: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -162,7 +163,7 @@ impl SchemaOffsets {
                 "walker" => {
                     if let (
                         Some(radius), Some(height), Some(step), Some(slope),
-                        Some(wish), Some(velocity), Some(jump), Some(flying), Some(grounded),
+                        Some(wish), Some(velocity), Some(jump), Some(flying), Some(grounded), Some(depth),
                     ) = (
                         word_off(sc, "radius", Kind::F32),
                         word_off(sc, "height", Kind::F32),
@@ -173,10 +174,11 @@ impl SchemaOffsets {
                         word_off(sc, "jump", Kind::F32),
                         word_off(sc, "flying", Kind::U32),
                         word_off(sc, "grounded", Kind::U32),
+                        word_off(sc, "depth", Kind::F32),
                     ) {
                         self.walker = Some(WalkerOffsets {
                             table: idx, schema_len: fl, radius, height, step, slope,
-                            wish, velocity, jump, flying, grounded,
+                            wish, velocity, jump, flying, grounded, depth,
                         });
                     }
                 }

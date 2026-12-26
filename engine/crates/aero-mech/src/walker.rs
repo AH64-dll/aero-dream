@@ -17,6 +17,8 @@ pub(crate) struct WalkerWriteCmd {
     pub vel: Vec3,
     pub grounded: u32,
     pub clear_jump: bool,
+    /// Metres of water above its soles.
+    pub depth: f32,
 }
 
 impl Mechanics {
@@ -39,6 +41,7 @@ impl Mechanics {
         one.position = place.position;
         Some((0..count).map(|_| {
             let (wish, jump) = asks(one.grounded);
+            let swims = swims.map(|s| dives(s, one.position, wish));
             let wish = desired(&one, wish, jump, flies, swims, self.last_gravity, dt).0 + shoved(&mut shove, one.grounded, dt);
             one.foresee(&self.phys, wish, dt, swims.map(|s| s.1)).position
         }).collect())
@@ -139,10 +142,10 @@ impl Mechanics {
                     slot.ctrl.grounded = false;
                     (slot.was_grounded, slot.prev_vy, slot.step_last_pos) = (false, 0.0, pos);
                     (slot.last_pos_w, slot.last_vel_w) = (pos_bits, vel_bits);
-                    self.walker_step_queue.push(WalkerWriteCmd { entity_idx: e_idx, pos, vel: slot.ctrl.velocity, grounded: 0, clear_jump: jump > 0.0 });
+                    self.walker_step_queue.push(WalkerWriteCmd { entity_idx: e_idx, pos, vel: slot.ctrl.velocity, grounded: 0, clear_jump: jump > 0.0, depth: 0.0 });
                     continue;
                 }
-                let swims = self.swims.iter().find(|s| s.0 == e_idx && !flying).copied();
+                let swims = self.swims.iter().find(|s| s.0 == e_idx && !flying).map(|s| dives(*s, slot.ctrl.position, wish));
                 let (wanted, clear_jump) = desired(&slot.ctrl, wish, jump, flying, swims, gravity, dt);
                 let desired = wanted + shoved(&mut slot.shove, slot.ctrl.grounded, dt);
                 slot.ctrl.settings.filter.ignore_group = if self.has_carried { crate::sync::CARRIED | e_idx } else { 0 };
@@ -229,6 +232,7 @@ impl Mechanics {
                     vel: res.velocity,
                     grounded: res.grounded as u32,
                     clear_jump,
+                    depth: swims.map_or(0.0, |s| (s.1.surface_y - res.position.y + half_h + radius).max(0.0)),
                 });
             }
         }
@@ -360,9 +364,12 @@ impl Mechanics {
             }
             if let Some(wrow) = wt.row_of(cmd.entity_idx) {
                 let vw = vec3_words(cmd.vel);
+                let wb = wrow * ws;
+                if wt.words()[wb + wo.depth] != cmd.depth.to_bits() {
+                    wt.words_mut()[wb + wo.depth] = cmd.depth.to_bits();
+                }
                 if vw != s.last_vel_w || cmd.grounded != s.last_grounded || cmd.clear_jump {
                     let words = wt.words_mut();
-                    let wb = wrow * ws;
                     write_vec3_w(words, wb, wo.velocity, cmd.vel);
                     words[wb + wo.grounded] = cmd.grounded;
                     if cmd.clear_jump {
@@ -377,10 +384,25 @@ impl Mechanics {
     }
 }
 
+/// Somebody who wants to go down or up in the water isn't carried up by it. At the surface nobody swims into the air.
+fn dives(mut swims: (u32, SwimState, Vec3, f32), at: Vec3, wish: Vec3) -> (u32, SwimState, Vec3, f32) {
+    let state = &mut swims.1;
+    if state.in_water && (wish.y < -0.05 || wish.y > 0.05 && state.surface_y - at.y > 0.6) {
+        state.buoyancy = 0.0;
+    }
+    swims
+}
+
 /// The speed that a walker's wish comes to, and whether it jumps.
 fn desired(one: &CharacterController, wish: Vec3, jump: f32, flies: bool, swims: Option<(u32, SwimState, Vec3, f32)>, gravity: f32, dt: f32) -> (Vec3, bool) {
     let mut out = if flies { wish } else { Vec3::new(wish.x, one.velocity.y - gravity * dt, wish.z) };
     let jumps = jump > 0.0 && (one.grounded || flies || swims.is_some_and(|s| s.1.in_water));
+    if let Some((_, SwimState { in_water: true, buoyancy, drag, .. }, ..)) = swims {
+        if buoyancy == 0.0 {
+            // As fast as it wants, up or down: the drag is still to come.
+            out.y = wish.y * (1.0 + drag * dt);
+        }
+    }
     if let Some((_, _, flow, part)) = swims {
         // Wading is slower, and the water takes one along.
         let slower = 1.0 - 0.45 * part;

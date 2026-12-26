@@ -394,7 +394,16 @@ impl Mechanics {
             if part <= 0.0 || at.y - tall > height || at.y + tall < bottom {
                 continue;
             }
-            lift(&mut slot.grid, &shape, at, Quat::IDENTITY, part * std::f32::consts::PI * s.radius * s.radius * 2.0 * tall, &level);
+            // Who swims lies in the water, and pushes no more of it away than a body is big: the capsule has room to spare.
+            let along = Vec3::new(walker.ctrl.velocity.x, 0.0, walker.ctrl.velocity.z);
+            let (turned, share) = if part > 0.66 && !walker.ctrl.grounded { (Quat::from_to(Vec3::Y, (Vec3::Y * 0.3 + along).normalize()), 0.2) } else { (Quat::IDENTITY, 0.6) };
+            lift(&mut slot.grid, &shape, at, turned, share * part * std::f32::consts::PI * s.radius * s.radius * 2.0 * tall, &level);
+            // The feet of somebody who swims fast beat the water white.
+            let fast = along.length();
+            if share < 0.5 && fast > 0.9 && height - at.y < 0.8 {
+                let feet = at - along / fast * 0.9;
+                slot.grid.add_foam(feet.x, feet.z, 0.4, ((fast - 0.9) * 0.6).min(0.55));
+            }
             let state = SwimState { in_water: part > 0.5, surface_y: height, buoyancy: gravity * 2.2, drag: 3.5 };
             self.swims.push((index as u32, state, speed * part, part));
         }

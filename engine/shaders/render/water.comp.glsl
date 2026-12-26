@@ -161,6 +161,26 @@ float sun_visibility(Frame f, vec3 at, uvec2 pixel) {
     return lit;
 }
 
+// How many steps the bent way under water is followed.
+const int BENT_STEPS = 8;
+
+// Where the point after `t` metres of the bent way is in the picture.
+vec2 bent_uv(Frame f, vec3 at, vec3 way, vec3 bends, float t) {
+    vec4 clip = f.matrix * vec4(at + way * t + bends * min(t * 0.45, 1.8), 1.0);
+    return clip.xy / max(clip.w, 1e-5) * 0.5 + 0.5;
+}
+
+// How far that point is behind what the picture shows there. What stands before the water doesn't count.
+float bent_gap(Frame f, vec3 at, vec3 way, vec3 bends, float t, vec3 from, float surface_t) {
+    vec2 to = bent_uv(f, at, way, bends, t);
+    ivec2 px = clamp(ivec2(to * f.size), ivec2(0), ivec2(f.size) - 1);
+    float d = texelFetch(textures[f.depth], px, 0).r;
+    if (d <= 0.0) return -1.0;
+    float seen = distance(world_at(f, (vec2(px) + 0.5) / f.size, d), from);
+    if (seen < surface_t + 0.01) return 1e6;
+    return distance(at + way * t + bends * min(t * 0.45, 1.8), from) - seen;
+}
+
 void main() {
     Frame f = push.frame;
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
@@ -318,39 +338,82 @@ void main() {
     // Screen-space refraction with foreground occlusion guard.
     float raw_path = is_sky ? (w.clear * 5.0) : max(reach - best_t, 0.0);
     float leaves_near, leaves;
-    if (water_box_hit(w, w.low_y - 0.1, w.surf_max + w.wave_amp + 0.06, from, way, leaves_near, leaves)) raw_path = min(raw_path, max(leaves - best_t, 0.0));
+    bool in_box = water_box_hit(w, w.low_y - 0.1, w.surf_max + w.wave_amp + 0.06, from, way, leaves_near, leaves);
+    if (in_box) raw_path = min(raw_path, max(leaves - best_t, 0.0));
     float longest = raw_path;
     vec3 refr_dir = refract(way, n, 0.75);
-    // Seen from the side, things stand at any depth, and all shift alike: otherwise some would be there twice.
-    float refr_dist = best_side ? min(max(leaves - best_t, 0.0) * 0.25, 0.8) : min(raw_path * 0.45, 1.8);
-    vec4 refr_clip = f.matrix * vec4(at + refr_dir * refr_dist, 1.0);
-    vec2 refr_uv = (refr_clip.xy / max(refr_clip.w, 1e-5)) * 0.5 + 0.5;
-    // What lies outside the picture isn't known. It bends less and less towards the sides.
-    vec2 inside = min(uv, 1.0 - uv);
-    refr_uv = clamp(mix(uv, refr_uv, smoothstep(0.0, 0.18, min(inside.x, inside.y))), vec2(0.002), vec2(0.998));
     vec2 use_uv = uv;
     float water_path = raw_path;
     vec3 sub_at = scene_at;
     bool sub_is_sky = is_sky;
     ivec2 sub_px = pixel;
 
-    if (all(greaterThan(refr_uv, vec2(0.001))) && all(lessThan(refr_uv, vec2(0.999))) && refr_clip.w > 0.0) {
-        ivec2 rpx = clamp(ivec2(refr_uv * f.size), ivec2(0), ivec2(f.size) - 1);
-        float rd = texelFetch(textures[f.depth], rpx, 0).r;
-        if (rd <= 0.0) {
-            use_uv = refr_uv;
-            water_path = w.clear * 5.0;
-            sub_is_sky = true;
-            sub_px = rpx;
-        } else {
-            vec3 rat = world_at(f, (vec2(rpx) + 0.5) / f.size, rd);
-            float rdist = distance(rat, from);
-            if (rdist > best_t + 0.01) {
+    if (best_side) {
+        // Seen from the side, things stand at any depth, and all shift alike: otherwise some would be there twice.
+        float refr_dist = min(max(leaves - best_t, 0.0) * 0.25, 0.8);
+        vec4 refr_clip = f.matrix * vec4(at + refr_dir * refr_dist, 1.0);
+        vec2 refr_uv = (refr_clip.xy / max(refr_clip.w, 1e-5)) * 0.5 + 0.5;
+        // What lies outside the picture isn't known. It bends less and less towards the sides.
+        vec2 inside = min(uv, 1.0 - uv);
+        refr_uv = clamp(mix(uv, refr_uv, smoothstep(0.0, 0.18, min(inside.x, inside.y))), vec2(0.002), vec2(0.998));
+        if (all(greaterThan(refr_uv, vec2(0.001))) && all(lessThan(refr_uv, vec2(0.999))) && refr_clip.w > 0.0) {
+            ivec2 rpx = clamp(ivec2(refr_uv * f.size), ivec2(0), ivec2(f.size) - 1);
+            float rd = texelFetch(textures[f.depth], rpx, 0).r;
+            if (rd <= 0.0) {
                 use_uv = refr_uv;
-                water_path = max(rdist - best_t, 0.0);
-                sub_at = rat;
-                sub_is_sky = false;
+                water_path = w.clear * 5.0;
+                sub_is_sky = true;
                 sub_px = rpx;
+            } else {
+                vec3 rat = world_at(f, (vec2(rpx) + 0.5) / f.size, rd);
+                float rdist = distance(rat, from);
+                if (rdist > best_t + 0.01) {
+                    use_uv = refr_uv;
+                    water_path = max(rdist - best_t, 0.0);
+                    sub_at = rat;
+                    sub_is_sky = false;
+                    sub_px = rpx;
+                }
+            }
+        }
+    } else {
+        // The bent way goes down step by step until something is in front of it. What is near the surface shifts less than
+        // the ground, and nothing is there twice.
+        longest = in_box ? max(leaves - best_t, 0.0) : raw_path;
+        longest = min(longest, w.clear * 5.0);
+        vec2 inside = min(uv, 1.0 - uv);
+        vec3 bends = (refr_dir - way) * smoothstep(0.0, 0.18, min(inside.x, inside.y));
+        float before = 0.0, now = 0.0, clear_to = 0.0;
+        bool is_hit = false;
+        for (int i = 1; i <= BENT_STEPS && !is_hit; i++) {
+            float part = float(i) / float(BENT_STEPS);
+            now = longest * part * part;
+            float gap = bent_gap(f, at, way, bends, now, from, best_t);
+            if (gap > 0.0 && gap < 0.35 + (now - before)) {
+                float lo = before, hi = now;
+                for (int k = 0; k < 5; k++) {
+                    float mid = (lo + hi) * 0.5;
+                    if (bent_gap(f, at, way, bends, mid, from, best_t) > 0.0) hi = mid; else lo = mid;
+                }
+                // Where the picture jumps from one thing to another, the way went by behind the nearer one.
+                is_hit = bent_gap(f, at, way, bends, hi, from, best_t) < 0.02 + (hi - lo) * 1.5;
+                if (is_hit) clear_to = hi;
+            } else if (gap <= 0.0) {
+                clear_to = now;
+            }
+            before = now;
+        }
+        if (is_hit || clear_to > 0.0) {
+            vec2 to = bent_uv(f, at, way, bends, clear_to);
+            ivec2 rpx = clamp(ivec2(to * f.size), ivec2(0), ivec2(f.size) - 1);
+            float rd = texelFetch(textures[f.depth], rpx, 0).r;
+            vec3 rat = rd > 0.0 ? world_at(f, (vec2(rpx) + 0.5) / f.size, rd) : vec3(0);
+            if (rd <= 0.0 || distance(rat, from) > best_t + 0.01) {
+                use_uv = clamp(to, vec2(0.002), vec2(0.998));
+                sub_px = rpx;
+                sub_is_sky = rd <= 0.0;
+                sub_at = sub_is_sky ? scene_at : rat;
+                water_path = sub_is_sky ? w.clear * 5.0 : distance(rat, at);
             }
         }
     }

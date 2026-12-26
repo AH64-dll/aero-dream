@@ -44,6 +44,9 @@ pub struct Motions {
     /// Recordings that are added from now on are of somebody who stays where they are: all swaying and stepping is in
     /// the pose, seen from where they began.
     pub stays: bool,
+    /// Recordings that are added from now on are of somebody who swims: no foot stands, and the hips are on the whole
+    /// where the middle of the body is.
+    pub afloat: bool,
     /// Radians by which recordings that stay are turned to the left. Whoever begins looks ahead, but strikes elsewhere.
     pub facing: f32,
     /// 1 left foot stands, 2 right foot stands, 4 left hand holds something, 8 right hand does. `ROUND` is for the whole take.
@@ -287,7 +290,10 @@ impl Motions {
             let body = Vec3::new(path_x[b] - path_x[a], hips[b].y - hips[a].y, path_z[b] - path_z[a]).length() * per;
             (hand[b] - hand[a]).length() * per < (body * 0.5).min(0.4)
         };
-        let stands = [stands_on(&toes[0], floor, second), stands_on(&toes[1], floor, second)];
+        let mut stands = [stands_on(&toes[0], floor, second), stands_on(&toes[1], floor, second)];
+        if self.afloat {
+            stands.iter_mut().for_each(|s| s.fill(false));
+        }
 
         // A foot that stands is flat, whatever its joints say.
         for (side, bones) in [[H_FOOT_L, H_TOE_L], [H_FOOT_R, H_TOE_R]].into_iter().enumerate() {
@@ -305,6 +311,7 @@ impl Motions {
         }
 
         let first = self.len();
+        let lift = if self.afloat { -(0..count).map(|i| (hips[i] - globals[i][H_PELVIS] * hip).y).sum::<f32>() / count as f32 } else { lift };
         for i in (0..count).step_by(every) {
             let g = &globals[i];
             let away = heading_turn(-heading[i]);
@@ -317,7 +324,7 @@ impl Motions {
             let pelvis = away * pelvis + Vec3::Y * lift;
             self.pelvis.push(pelvis.to_array().map(|v| (v / FINE).clamp(-32767.0, 32767.0) as i16));
             self.path.push([path_x[i], rise[i], path_z[i], heading[i]]);
-            let held = (holds(&hands[0], i) as u8) << 2 | (holds(&hands[1], i) as u8) << 3;
+            let held = if self.afloat { 0 } else { (holds(&hands[0], i) as u8) << 2 | (holds(&hands[1], i) as u8) << 3 };
             self.stands.push(stands[0][i] as u8 | (stands[1][i] as u8) << 1 | held);
         }
         self.takes.push(Take { name: name.to_string(), first: first as u32, count: (self.len() - first) as u32 });

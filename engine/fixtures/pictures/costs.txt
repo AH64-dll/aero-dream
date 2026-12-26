@@ -880,84 +880,83 @@ platformer-rattle 250 gpu: steady
 platformer-rattle 140 gpu: surface
 platformer-rattle 522 picture
 platformer-rattle 520 picture: for the gpu
-sea-fast 1900 gpu
+sea-fast 1990 gpu
 sea-fast 60 gpu: direct calm
-sea-fast 100 gpu: effects
+sea-fast 110 gpu: effects
 sea-fast 60 gpu: gather
 sea-fast 50 gpu: gather smooth
 sea-fast 60 gpu: light
 sea-fast 410 gpu: probes
-sea-fast 340 gpu: sky
+sea-fast 350 gpu: sky
 sea-fast 60 gpu: surface
-sea-fast 310 gpu: water
-sea-fast 720 picture
-sea-fast 718 picture: for the gpu
-sea-fast 506 tick
-sea-fast 498 tick: physics
-sea-integrated 10680 gpu
-sea-integrated 110 gpu: bloom
-sea-integrated 230 gpu: direct
-sea-integrated 350 gpu: direct calm
+sea-fast 380 gpu: water
+sea-fast 1328 picture
+sea-fast 1321 picture: for the gpu
+sea-fast 673 tick
+sea-fast 657 tick: physics
+sea-integrated 11450 gpu
+sea-integrated 130 gpu: bloom
+sea-integrated 240 gpu: direct
+sea-integrated 370 gpu: direct calm
 sea-integrated 110 gpu: draw
-sea-integrated 480 gpu: effects
+sea-integrated 550 gpu: effects
 sea-integrated 190 gpu: effects half
 sea-integrated 120 gpu: finish
 sea-integrated 290 gpu: gather
-sea-integrated 220 gpu: gather calm
-sea-integrated 200 gpu: gather smooth
-sea-integrated 310 gpu: light
-sea-integrated 70 gpu: mirror
-sea-integrated 70 gpu: mirror calm
-sea-integrated 310 gpu: motion blur
+sea-integrated 240 gpu: gather calm
+sea-integrated 220 gpu: gather smooth
+sea-integrated 320 gpu: light
+sea-integrated 80 gpu: mirror
+sea-integrated 80 gpu: mirror calm
+sea-integrated 300 gpu: motion blur
 sea-integrated 2010 gpu: probes
 sea-integrated 190 gpu: pyramid
-sea-integrated 300 gpu: ray structures
-sea-integrated 1670 gpu: sky
-sea-integrated 250 gpu: steady
+sea-integrated 310 gpu: ray structures
+sea-integrated 1710 gpu: sky
+sea-integrated 280 gpu: steady
 sea-integrated 380 gpu: surface
-sea-integrated 2500 gpu: water
-sea-integrated 548 picture
-sea-integrated 546 picture: for the gpu
-sea-integrated 497 tick
-sea-integrated 491 tick: physics
-sea-norays 1200 gpu
+sea-integrated 2960 gpu: water
+sea-integrated 998 picture
+sea-integrated 991 picture: for the gpu
+sea-integrated 737 tick
+sea-integrated 719 tick: physics
+sea-norays 1270 gpu
 sea-norays 90 gpu: dark
-sea-norays 100 gpu: effects
+sea-norays 110 gpu: effects
 sea-norays 70 gpu: light
 sea-norays 90 gpu: shadows
 sea-norays 330 gpu: sky
-sea-norays 60 gpu: surface
-sea-norays 140 gpu: water
-sea-norays 592 picture
-sea-norays 590 picture: for the gpu
-sea-norays 466 tick
-sea-norays 460 tick: physics
-sea-rattle 9890 gpu
-sea-rattle 120 gpu: bloom
-sea-rattle 210 gpu: direct
-sea-rattle 330 gpu: direct calm
+sea-norays 70 gpu: surface
+sea-norays 210 gpu: water
+sea-norays 1054 picture
+sea-norays 1047 picture: for the gpu
+sea-norays 821 tick
+sea-norays 801 tick: physics
+sea-rattle 11570 gpu
+sea-rattle 140 gpu: bloom
+sea-rattle 240 gpu: direct
+sea-rattle 360 gpu: direct calm
 sea-rattle 110 gpu: draw
-sea-rattle 480 gpu: effects
-sea-rattle 170 gpu: effects half
-sea-rattle 110 gpu: finish
-sea-rattle 260 gpu: gather
-sea-rattle 210 gpu: gather calm
-sea-rattle 200 gpu: gather smooth
-sea-rattle 280 gpu: light
-sea-rattle 70 gpu: mirror
-sea-rattle 70 gpu: mirror calm
-sea-rattle 290 gpu: motion blur
-sea-rattle 1860 gpu: probes
-sea-rattle 170 gpu: pyramid
-sea-rattle 300 gpu: ray structures
-sea-rattle 1510 gpu: sky
-sea-rattle 230 gpu: steady
-sea-rattle 350 gpu: surface
-sea-rattle 2240 gpu: water
-sea-rattle 637 picture
-sea-rattle 633 picture: for the gpu
-sea-rattle 556 tick
-sea-rattle 544 tick: physics
+sea-rattle 580 gpu: effects
+sea-rattle 190 gpu: effects half
+sea-rattle 130 gpu: finish
+sea-rattle 290 gpu: gather
+sea-rattle 250 gpu: gather calm
+sea-rattle 230 gpu: gather smooth
+sea-rattle 310 gpu: light
+sea-rattle 90 gpu: mirror
+sea-rattle 90 gpu: mirror calm
+sea-rattle 310 gpu: motion blur
+sea-rattle 2030 gpu: probes
+sea-rattle 190 gpu: pyramid
+sea-rattle 310 gpu: ray structures
+sea-rattle 1710 gpu: sky
+sea-rattle 270 gpu: steady
+sea-rattle 380 gpu: surface
+sea-rattle 2970 gpu: water
+sea-rattle 1010 picture
+sea-rattle 1003 picture: for the gpu
+sea-rattle 1075 tick
 shapes-fast 1740 gpu
 shapes-fast 50 gpu: direct
 shapes-fast 60 gpu: direct calm

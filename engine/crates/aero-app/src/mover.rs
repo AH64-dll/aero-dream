@@ -88,7 +88,12 @@ pub(crate) fn steer(m: &mut Mover, controls: &Controls, walker: &Walker, rotatio
     let speed = m.speed * if controls.holds(Controls::SPRINT) { m.sprint } else { 1.0 };
     let walk = controls.walk;
     let wish = match m.view {
-        EYES | BEHIND => Quat::from_axis_angle(Vec3::Y, m.turn) * Vec3::new(walk.x, 0.0, -walk.y),
+        EYES | BEHIND => {
+            // Who swims dives where it looks, and comes up again with the key to jump.
+            let down = if walker.swims() && (m.tilt < -0.35 || walker.depth > walker.height * 1.1) { m.tilt } else { 0.0 };
+            let up = if walker.swims() && controls.holds(Controls::JUMP) { Vec3::Y * 0.6 } else { Vec3::ZERO };
+            Quat::from_axis_angle(Vec3::Y, m.turn) * (Quat::from_axis_angle(Vec3::X, down) * Vec3::new(walk.x, 0.0, -walk.y)) + up
+        }
         SIDE => Vec3::X * walk.x,
         _ if is_flat => Vec3::new(walk.x, walk.y, 0.0),
         _ => Vec3::new(walk.x, 0.0, -walk.y),
@@ -108,7 +113,7 @@ pub(crate) fn steer(m: &mut Mover, controls: &Controls, walker: &Walker, rotatio
     m.kept.y = m.kept.y.min(1.0);
     let facing = match m.view {
         EYES => Some(Quat::from_axis_angle(Vec3::Y, m.turn)),
-        _ if wish.length() < 0.1 || is_flat => None,
+        _ if wish.x.hypot(wish.z) < 0.1 || is_flat => None,
         _ => {
             let to = aero_math::atan2(-wish.x, -wish.z);
             Some(Quat::from_axis_angle(Vec3::Y, towards(yaw(rotation), to, (12.0 * dt).min(1.0))))

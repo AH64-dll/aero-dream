@@ -457,3 +457,20 @@ climbs down, turned around in time.
 - The component `reach` says it for a game. What hangs at a bone of the same body (a gun) is done after the hand that carries it.
 - Who walks against something and hardly gets on puts the hands there by itself (`Playback::touches`): two to six rays, only then.
 - It comes last, after the feet (`stand`) and before the look.
+
+## Swimming (26 December 2026)
+
+- Physics says how deep somebody is in water: `walker.depth` is metres of water above the soles. `Walker::swims()` is what
+  everything asks: too deep to stand (0.66 of the height), or on the ground more than 1.1 heights down.
+- `animation.rs` (`stroke`) chooses: `tread` below 0.3 m/s (made by code), `swim_back` backwards, `swim_breast` up to 1.35 m/s
+  or below the surface, `swim` (crawl) faster. `locomotion.phase` goes round once per recorded loop, faster with the speed.
+- Cook strokes with `--afloat`: no foot stands, no hand holds, and the hips are on the mean where the middle of the body is.
+  `Afloat` puts them just under the surface and turns the body the way it goes; `Figure.climb` eases that turn, because the
+  ground stops a dive from one tick to the next. Changes of stroke take twice the time (`Figure::soften`).
+- While a move has the whole body the search for steps doesn't run (`eval_base_pose`). It once did, and spun a treading man.
+- `wish.y` dives and rises in water; near the surface nobody is pushed out of it. `mover` dives where the player looks and
+  comes up with the key to jump.
+- A swimmer pushes 0.2 of its capsule's volume away and lies along its way; before, the upright capsule left a carpet of foam.
+- Seen from above, `water.comp.glsl` follows the bent way in 8 growing steps and 5 halvings (`bent_gap`). One sample alone drew
+  bright rims below bodies and a second outline above them. Where the way goes by behind something, the last clear step
+  is shown, not the edge: the edge smears.

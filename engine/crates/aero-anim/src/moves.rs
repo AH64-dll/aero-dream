@@ -54,7 +54,7 @@ fn plant_legs_bent(p: &mut Pose, bend: f32, stance_yaw: f32) {
 /// All canonical humanoid move names supported by `animator clip=NAME`.
 pub const MOVE_NAMES: &[&str] = &[
     "idle", "idle1", "idle2", "idle3", "talk", "wave", "point", "sit", "crouch",
-    "climb", "pickup", "push", "swim", "slash1", "slash2", "block", "shoot",
+    "climb", "pickup", "push", "swim", "tread", "slash1", "slash2", "block", "shoot",
     "hit_front", "hit_back", "hit_left", "hit_right", "die1", "die2", "dance", "cheer",
 ];
 
@@ -83,6 +83,7 @@ pub fn move_info(name: &str) -> Option<(f32, bool)> {
         "pickup" | "pick" | "grab" => Some((1.3, false)),
         "push" => Some((1.6, true)),
         "swim" => Some((1.8, true)),
+        "tread" => Some((2.0, true)),
         "slash1" | "strike" | "attack" | "swing" => Some((0.72, false)),
         "slash2" | "backhand" => Some((0.76, false)),
         "block" | "guard" => Some((1.5, true)),
@@ -152,6 +153,34 @@ fn write_move(name: &str, time: f32, pose: &mut Pose) -> bool {
             sr(pose, H_THIGH_L, yxz(0.12, 0.10, 0.08));
             sr(pose, H_SHIN_L, Quat::from_axis_angle(Vec3::X, -0.20));
             sr(pose, H_FOOT_L, Quat::from_axis_angle(Vec3::X, 0.10));
+            true
+        }
+
+        // Upright in deep water: the legs go round one after the other, the hands press the water down and out.
+        "tread" => {
+            let (s, c) = (sin(t * TAU / 2.0), cos(t * TAU / 2.0));
+            pose.py[H_PELVIS] += 0.02 * sin(t * TAU);
+            sr(pose, H_PELVIS, yxz(0.05 * s, -0.12, 0.0));
+            sr(pose, H_TORSO, yxz(-0.07 * s, -0.06, 0.02 * c));
+            sr(pose, H_HEAD, yxz(0.03 * c, 0.16, 0.0));
+            for (thigh, shin, foot, side, s, c) in [
+                (H_THIGH_L, H_SHIN_L, H_FOOT_L, -1.0, s, c),
+                (H_THIGH_R, H_SHIN_R, H_FOOT_R, 1.0, -s, -c),
+            ] {
+                sr(pose, thigh, yxz(-side * 0.25, 0.75 + 0.35 * s, side * (0.28 + 0.12 * c)));
+                sr(pose, shin, Quat::from_axis_angle(Vec3::X, -1.05 - 0.55 * c));
+                sr(pose, foot, Quat::from_axis_angle(Vec3::X, -0.45 - 0.25 * s));
+            }
+            let sweep = sin(t * TAU);
+            let press = cos(t * TAU);
+            for (is_right, arm, forearm, hand, side) in [
+                (false, H_UPPER_ARM_L, H_FOREARM_L, H_HAND_L, -1.0),
+                (true, H_UPPER_ARM_R, H_FOREARM_R, H_HAND_R, 1.0),
+            ] {
+                sr(pose, arm, arm_rot_apose(is_right, 0.62 - 0.14 * sweep, 0.62 + 0.24 * sweep));
+                sr(pose, forearm, elbow_rot_apose(is_right, 0.95 - 0.25 * sweep));
+                sr(pose, hand, Quat::from_axis_angle(Vec3::Z, side * 0.18 * press));
+            }
             true
         }
 

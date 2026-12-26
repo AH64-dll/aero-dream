@@ -298,6 +298,8 @@ pub struct Figure {
     feet: [Foot; 2],
     /// What its hands are on.
     pub hands: [Hand; 2],
+    /// How far up it swims, in radians.
+    pub climb: f32,
     /// How it gives way to blows. `stand` lowers the body by its `sink`.
     pub sway: Sway,
 }
@@ -307,7 +309,7 @@ impl Default for Figure {
         Figure {
             source: 0, moment: 0, part: 0.0, wait: 0.0, rate: 1.0, was: [([[0; 3]; MOVED], Vec3::ZERO); 2], known: 0,
             off: [(Vec3::ZERO, Vec3::ZERO); MOVED], off_pelvis: (Vec3::ZERO, Vec3::ZERO), is_settled: true, half: HALF_LIFE, slant: 0.0, high: f32::NAN,
-            feet: [Foot::default(); 2], hands: [Hand::default(); 2], sway: Sway::default(),
+            feet: [Foot::default(); 2], hands: [Hand::default(); 2], climb: 0.0, sway: Sway::default(),
         }
     }
 }
@@ -574,6 +576,11 @@ impl Figure {
         self.known = (self.known + 1).min(2);
     }
 
+    /// Lets the change that goes on now take its time, as in water.
+    pub fn soften(&mut self) {
+        self.half = SLOW;
+    }
+
     /// Fits the legs to the world: steps as long as the figure is fast, standing feet that stay where they are, and
     /// feet on the ground that is there. `finder` is for poses that come from recordings.
     pub fn stand(&mut self, finder: Option<&Finder>, want: &Want, skeleton: &Skeleton, pose: &mut Pose, model: &mut [Affine]) {
@@ -679,7 +686,7 @@ impl Figure {
             }
         }
         out.extend_from_slice(&self.half.to_le_bytes());
-        self.hands.iter().flat_map(|h| h.words()).for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
+        self.hands.iter().flat_map(|h| h.words()).chain([self.climb]).for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
     }
 
     /// What `save` wrote.
@@ -724,13 +731,14 @@ impl Figure {
             words.iter_mut().enumerate().for_each(|(k, w)| *w = f32::from_bits(word(i + 4 + (side * HAND_WORDS + k) * 4)));
             out.hands[side] = Hand::from_words(words)?;
         }
+        out.climb = float(i + 4 + 2 * HAND_WORDS * 4)?;
         out.is_settled = offs.iter().all(|v| *v == Vec3::ZERO);
         Some(out)
     }
 }
 
 /// How many bytes `Figure::save` writes.
-pub const SAVED: usize = 144 + 2 * (12 + MOVED * 6) + crate::sway::WORDS * 4 + (MOVED * 2 + 2) * 12 + 4 + 2 * HAND_WORDS * 4;
+pub const SAVED: usize = 144 + 2 * (12 + MOVED * 6) + crate::sway::WORDS * 4 + (MOVED * 2 + 2) * 12 + 8 + 2 * HAND_WORDS * 4;
 
 /// Puts an ankle somewhere. The knee stays on its side, and the foot keeps its turn, but for the slope of the ground.
 /// Brings the hands to places of the model, by how much of the way each is to go. `model` is the pose's, and is again afterwards.

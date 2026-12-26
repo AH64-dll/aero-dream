@@ -137,6 +137,29 @@ fn walkers_swim_where_they_cannot_stand() {
 }
 
 #[test]
+fn swimmers_dive_and_come_up_again() {
+    let (pool, mut w) = (Pool::new(1), new_world());
+    pond(&mut w, Vec3::new(6.0, 2.0, 6.0), &[]);
+    solid(&mut w, "bed", Vec3::new(0.0, -0.5, 0.0), Vec3::new(8.0, 0.5, 8.0), 0, 2000.0);
+    let man = with(&mut w, "man", Vec3::new(0.0, 5.0, 0.0), Walker::NAME, &[]);
+    let mut m = Mechanics::new();
+    let mut goes = |w: &mut World, y: f32, ticks: usize| {
+        w.set(man, Walker::NAME, "wish", &Value::Vec3(Vec3::new(0.0, y, 0.0))).unwrap();
+        (0..ticks).for_each(|_| m.step(w, &pool, DT));
+        (at(w, man).y, *aero_script::row_of::<Walker>(w, man.index).unwrap())
+    };
+    let (top, up) = goes(&mut w, 0.0, 240);
+    assert!(up.swims() && (1.2..1.6).contains(&up.depth), "{}", up.depth);
+    let (low, down) = goes(&mut w, -1.0, 60);
+    assert!((top - low - 1.0).abs() < 0.25 && down.swims() && down.depth > 2.0, "{top} {low}");
+    // On the ground it is still a swimmer, and comes up by itself, but not out of the water.
+    let (_, bottom) = goes(&mut w, -1.0, 240);
+    assert!(bottom.swims());
+    let (back, _) = goes(&mut w, 1.0, 300);
+    assert!((back - top).abs() < 0.25, "{top} {back}");
+}
+
+#[test]
 fn a_save_in_the_middle_of_a_storm_goes_on_exactly() {
     let (pool, mut w) = (Pool::new(1), new_world());
     pond(&mut w, Vec3::new(4.0, 1.0, 4.0), &[("wave_amp", Value::F32(0.2)), ("open", Value::U32(1))]);
