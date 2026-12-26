@@ -87,6 +87,14 @@ impl PreparedClip {
     }
 }
 
+/// Where the bones of a person of these words are.
+pub(crate) fn anchors_of(words: &str) -> [Vec3; HUMANOID_BONES] {
+    match parse_body_spec(words) {
+        Ok(BodySpec::Human(h)) => aero_shape::people::anchors_for(&aero_shape::people::measures_for(&h)).as_array(),
+        _ => humanoid_skeleton().1,
+    }
+}
+
 /// Cached animation metadata and SoA clips for one version of a model shape.
 pub(crate) struct RigData {
     pub version: u32,

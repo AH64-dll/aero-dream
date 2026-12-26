@@ -185,6 +185,7 @@ impl Mechanics {
             3 => JointKind::Ball {
                 cone_limit: if lim { c.max_val.max(0.0) } else { aero_math::PI },
                 twist_limit: if lim { c.min_val.abs() } else { aero_math::PI },
+                side_limit: aero_math::PI,
             },
             4 => JointKind::Rope { max_length: c.max_val.max(0.01) },
             _ => JointKind::Distance {

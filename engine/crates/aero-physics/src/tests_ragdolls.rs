@@ -19,26 +19,28 @@ fn heap(count: u32) -> (World, Vec<Ragdoll>) {
     (w, all)
 }
 
+/// One that starts on its feet folds up first and may take 5 s, most need less than 3 s.
 #[test]
-fn ragdoll_2m_drop_sleeps_once_fallen() {
+fn every_fallen_body_goes_to_sleep() {
     let bones = Ragdoll::humanoid_template(1.0);
-    // Spawn tilted so the humanoid falls immediately rather than balancing upright on its feet.
-    let (mut w, pool) = (World::new(WorldSettings::default()), Pool::new(1));
-    let floor = w.add_shape(Shape::cuboid(Vec3::new(30.0, 0.5, 30.0)).unwrap());
-    w.add_body(BodyDesc::static_body(floor, Vec3::new(0.0, -0.5, 0.0))).unwrap();
-    let rag = Ragdoll::build(&mut w, &bones, Vec3::new(0.0, 0.2, 0.0), Quat::from_euler(0.45, 0.0, 0.25), 1).unwrap();
-    let mut slept_at = None;
-    for t in 0..240 {
-        w.step(&pool, DT);
-        if slept_at.is_none() && rag.bodies.iter().all(|&b| w.is_asleep(b) == Some(true)) {
-            slept_at = Some(t);
-        }
+    let pool = Pool::new(1);
+    let mut all = 0;
+    for k in 0..12 {
+        let mut w = World::new(WorldSettings::default());
+        let floor = w.add_shape(Shape::cuboid(Vec3::new(30.0, 0.5, 30.0)).unwrap());
+        w.add_body(BodyDesc::static_body(floor, Vec3::new(0.0, -0.5, 0.0))).unwrap();
+        let (up, turn) = match k {
+            0 => (0.2, Quat::from_euler(0.45, 0.0, 0.25)),
+            _ => (2.0, Quat::from_euler(k as f32 * 0.37, k as f32 * 0.6, 0.25)),
+        };
+        let rag = Ragdoll::build(&mut w, &bones, Vec3::new(0.0, up, 0.0), turn, 1).unwrap();
+        let ticks = (0..300).find(|_| {
+            w.step(&pool, DT);
+            rag.bodies.iter().all(|&b| w.is_asleep(b) == Some(true))
+        });
+        all += ticks.unwrap_or_else(|| panic!("fall {k} never rests"));
     }
-    assert!(
-        slept_at.is_some(),
-        "ragdoll dropped near ground must sleep within 4 s, with its fall (max_w={:.3})",
-        rag.bodies.iter().map(|&b| w.angular_velocity(b).unwrap().length()).fold(0.0f32, f32::max),
-    );
+    assert!(all < 12 * 180, "{} ticks until they rest", all / 12);
 }
 
 #[test]
@@ -89,7 +91,7 @@ fn a_chain_hangs_and_breaks_when_it_is_pulled_too_hard() {
     let mut links = Vec::new();
     for i in 1..=8 {
         let next = w.add_body(BodyDesc::dynamic(ball, Vec3::new(i as f32 * 0.3, 0.0, 0.0))).unwrap();
-        let kind = JointKind::Ball { cone_limit: 4.0, twist_limit: 4.0 };
+        let kind = JointKind::Ball { cone_limit: 4.0, twist_limit: 4.0, side_limit: 4.0 };
         let mut joint = JointDesc::simple(last, next, Vec3::X * 0.15, Vec3::X * -0.15, kind);
         joint.break_force = 5000.0;
         links.push(w.add_joint(joint).unwrap());
@@ -207,5 +209,44 @@ fn bridge_of_planks_holds_heavy_load_under_hinges() {
     for &p in &planks {
         let py = w.position(p).unwrap().y;
         assert!(py > -3.0 && py < 1.0, "plank dropped through: y={py}");
+    }
+}
+
+/// Elbows and knees only bend the way they do in people, and no arm ends up behind the neck.
+#[test]
+fn limbs_bend_the_way_they_do_in_people() {
+    let bones = Ragdoll::humanoid_template(1.0);
+    let pool = Pool::new(2);
+    for k in 0..12u32 {
+        let mut w = World::new(WorldSettings::default());
+        let floor = w.add_shape(Shape::cuboid(Vec3::new(60.0, 0.5, 60.0)).unwrap());
+        w.add_body(BodyDesc::static_body(floor, Vec3::new(0.0, -0.5, 0.0))).unwrap();
+        let k = k as f32;
+        let turn = Quat::from_euler(k * 0.3, k * 0.9, k * 0.2);
+        let r = Ragdoll::build(&mut w, &bones, Vec3::Y * 1.5, turn, 1).unwrap();
+        for b in &r.bodies {
+            w.set_velocity(*b, Vec3::new(k - 6.0, 0.0, 3.0), Vec3::new(0.0, 2.0, k * 0.4));
+        }
+        for t in 0..150 {
+            w.step(&pool, DT);
+            if t < 20 {
+                continue;
+            }
+            // How each bone is turned from its rest.
+            let turned = |i: usize| w.rotation(r.bodies[i]).unwrap() * bones[i].rotation.conjugate();
+            let along = |i: usize| (bones[i].position - bones[i].joint_anchor).normalize_or(Vec3::Y);
+            for i in [4, 6, 8, 10] {
+                let above = bones[i].parent.unwrap();
+                let now = turned(above).conjugate() * turned(i) * along(i);
+                let (straight, axis) = (along(above), bones[i].hinge.unwrap());
+                let ahead = bones[i].middle - straight * bones[i].middle.dot(straight);
+                assert!(now.dot(ahead) > -0.3, "{} bends the wrong way in tick {t} of fall {k}", bones[i].name);
+                assert!(now.dot(axis).abs() < 0.45, "{} bends sideways in tick {t} of fall {k}", bones[i].name);
+            }
+            for i in [3, 5] {
+                let now = turned(1).conjugate() * turned(i) * along(i);
+                assert!(now.y < 0.8, "{} points straight up in tick {t} of fall {k}", bones[i].name);
+            }
+        }
     }
 }

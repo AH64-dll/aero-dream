@@ -19,8 +19,14 @@ pub struct RagdollBone {
     /// Joint anchor point in ragdoll root space connecting this bone to its parent.
     pub joint_anchor: Vec3,
     pub density: f32,
+    /// The middle of all directions that it may take from its joint, in ragdoll root space. Bodies are not made like
+    /// cones around the pose they rest in: a knee bends back and never forward.
+    pub middle: Vec3,
+    /// How far from the middle, in radians.
     pub cone_limit: f32,
     pub twist_limit: f32,
+    /// What bends like a hinge, and around which axis.
+    pub hinge: Option<Vec3>,
 }
 
 /// Spawned ragdoll handles for cleanup, pose sync, and wake/sleep control.
@@ -80,18 +86,28 @@ impl Ragdoll {
             let ra = world.rotation(bodies[pi]).unwrap_or(Quat::IDENTITY);
             let pb = world.position(bodies[i]).unwrap_or(Vec3::ZERO);
             let rb = world.rotation(bodies[i]).unwrap_or(Quat::IDENTITY);
-            // Align both joint frames along the bone direction so rest pose has zero cone error.
+            // Both frames look along the bone. In the first that is the middle of its range, and the second is turned from
+            // there to where the bone is now, so that nothing is twisted at rest.
             let dir_w = (pb - anchor_w).normalize_or((root_rot * Vec3::Y).normalize_or(Vec3::Y));
-            let (u, v) = dir_w.basis();
-            let q_frame_w = Quat::from_mat3(Mat3 { x: dir_w, y: u, z: v }).normalize();
+            let middle = (root_rot * b.middle).normalize_or(dir_w);
+            let up = b.hinge.map_or(middle.basis().0, |h| {
+                let h = root_rot * h;
+                (h - middle * h.dot(middle)).normalize_or(middle.basis().0)
+            });
+            let middle_w = Quat::from_mat3(Mat3 { x: middle, y: up, z: middle.cross(up) }).normalize();
+            let q_frame_w = (Quat::from_to(middle, dir_w) * middle_w).normalize();
             let jd = JointDesc {
                 a: bodies[pi],
                 b: bodies[i],
                 anchor_a: ra.conjugate() * (anchor_w - pa),
                 anchor_b: rb.conjugate() * (anchor_w - pb),
-                frame_a: (ra.conjugate() * q_frame_w).normalize(),
+                frame_a: (ra.conjugate() * middle_w).normalize(),
                 frame_b: (rb.conjugate() * q_frame_w).normalize(),
-                kind: JointKind::Ball { cone_limit: b.cone_limit, twist_limit: b.twist_limit },
+                kind: JointKind::Ball {
+                    cone_limit: b.cone_limit,
+                    twist_limit: b.twist_limit,
+                    side_limit: if b.hinge.is_some() { 0.06 } else { aero_math::PI },
+                },
                 break_force: 0.0,
                 break_torque: 0.0,
             };
@@ -100,82 +116,63 @@ impl Ragdoll {
         Ok(Self { bodies, joints, ignore_group })
     }
 
-    /// Standard 11-bone humanoid ragdoll template scaled by `scale`.
+    /// The 11 large bones of a person of 1.75 m, times `scale`: standing on y = 0, arms 35 degrees out and elbows a
+    /// little bent, joints where `aero_anim::humanoid_skeleton` has them. What is seen goes along with these bodies, so
+    /// they have to lie inside it.
     pub fn humanoid_template(scale: f32) -> Vec<RagdollBone> {
         let s = scale.max(0.1);
-        let cap = |hh: f32, r: f32| Shape::Capsule { half_height: hh * s, radius: r * s };
-        let bx = |x: f32, y: f32, z: f32| Shape::Box { half: Vec3::new(x * s, y * s, z * s) };
-        vec![
-            RagdollBone {
-                name: "pelvis", parent: None, shape: bx(0.16, 0.10, 0.10),
-                position: Vec3::new(0.0, 1.0 * s, 0.0), rotation: Quat::IDENTITY,
-                joint_anchor: Vec3::new(0.0, 1.0 * s, 0.0), density: 950.0,
-                cone_limit: 0.0, twist_limit: 0.0,
-            },
-            RagdollBone {
-                name: "torso", parent: Some(0), shape: bx(0.18, 0.22, 0.11),
-                position: Vec3::new(0.015 * s, 1.35 * s, -0.025 * s), rotation: Quat::IDENTITY,
-                joint_anchor: Vec3::new(0.0, 1.12 * s, 0.0), density: 950.0,
-                cone_limit: 0.5, twist_limit: 0.4,
-            },
-            RagdollBone {
-                name: "head", parent: Some(1), shape: Shape::Sphere { radius: 0.12 * s },
-                position: Vec3::new(0.02 * s, 1.71 * s, -0.045 * s), rotation: Quat::IDENTITY,
-                joint_anchor: Vec3::new(0.0, 1.58 * s, 0.0), density: 900.0,
-                cone_limit: 0.6, twist_limit: 0.5,
-            },
-            RagdollBone {
-                name: "upper_arm_l", parent: Some(1), shape: cap(0.13, 0.05),
-                position: Vec3::new(-0.34 * s, 1.44 * s, -0.03 * s),
-                rotation: Quat::from_axis_angle(Vec3::Z, aero_math::PI * 0.5),
-                joint_anchor: Vec3::new(-0.2 * s, 1.48 * s, 0.0), density: 850.0,
-                cone_limit: 1.2, twist_limit: 0.8,
-            },
-            RagdollBone {
-                name: "forearm_l", parent: Some(3), shape: cap(0.12, 0.045),
-                position: Vec3::new(-0.62 * s, 1.40 * s, -0.05 * s),
-                rotation: Quat::from_axis_angle(Vec3::Z, aero_math::PI * 0.5),
-                joint_anchor: Vec3::new(-0.48 * s, 1.45 * s, -0.02 * s), density: 800.0,
-                cone_limit: 1.1, twist_limit: 0.2,
-            },
-            RagdollBone {
-                name: "upper_arm_r", parent: Some(1), shape: cap(0.13, 0.05),
-                position: Vec3::new(0.34 * s, 1.43 * s, 0.02 * s),
-                rotation: Quat::from_axis_angle(Vec3::Z, aero_math::PI * 0.5),
-                joint_anchor: Vec3::new(0.2 * s, 1.48 * s, 0.0), density: 850.0,
-                cone_limit: 1.2, twist_limit: 0.8,
-            },
-            RagdollBone {
-                name: "forearm_r", parent: Some(5), shape: cap(0.12, 0.045),
-                position: Vec3::new(0.62 * s, 1.39 * s, 0.04 * s),
-                rotation: Quat::from_axis_angle(Vec3::Z, aero_math::PI * 0.5),
-                joint_anchor: Vec3::new(0.48 * s, 1.44 * s, 0.02 * s), density: 800.0,
-                cone_limit: 1.1, twist_limit: 0.2,
-            },
-            RagdollBone {
-                name: "thigh_l", parent: Some(0), shape: cap(0.18, 0.07),
-                position: Vec3::new(-0.1 * s, 0.68 * s, -0.03 * s), rotation: Quat::IDENTITY,
-                joint_anchor: Vec3::new(-0.1 * s, 0.9 * s, 0.0), density: 950.0,
-                cone_limit: 0.9, twist_limit: 0.4,
-            },
-            RagdollBone {
-                name: "shin_l", parent: Some(7), shape: cap(0.18, 0.06),
-                position: Vec3::new(-0.1 * s, 0.26 * s, 0.04 * s), rotation: Quat::IDENTITY,
-                joint_anchor: Vec3::new(-0.1 * s, 0.47 * s, -0.02 * s), density: 900.0,
-                cone_limit: 1.1, twist_limit: 0.15,
-            },
-            RagdollBone {
-                name: "thigh_r", parent: Some(0), shape: cap(0.18, 0.07),
-                position: Vec3::new(0.1 * s, 0.68 * s, -0.02 * s), rotation: Quat::IDENTITY,
-                joint_anchor: Vec3::new(0.1 * s, 0.9 * s, 0.0), density: 950.0,
-                cone_limit: 0.9, twist_limit: 0.4,
-            },
-            RagdollBone {
-                name: "shin_r", parent: Some(9), shape: cap(0.18, 0.06),
-                position: Vec3::new(0.1 * s, 0.26 * s, 0.045 * s), rotation: Quat::IDENTITY,
-                joint_anchor: Vec3::new(0.1 * s, 0.47 * s, -0.015 * s), density: 900.0,
-                cone_limit: 1.1, twist_limit: 0.15,
-            },
-        ]
+        let v = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
+        let bx = |x: f32, y: f32, z: f32| Shape::Box { half: v(x, y, z) * s };
+        let bone = |name, parent, shape, joint: Vec3, at: Vec3, middle: Vec3, limits: [f32; 2], hinge: Option<Vec3>, density| RagdollBone {
+            name,
+            parent,
+            shape,
+            position: at * s,
+            rotation: Quat::IDENTITY,
+            joint_anchor: joint * s,
+            density,
+            middle: middle.normalize_or(Vec3::Y),
+            cone_limit: limits[0],
+            twist_limit: limits[1],
+            hinge,
+        };
+        // A limb from one end to the other. Capsules stand upright.
+        let limb = |name, parent, ends: [Vec3; 2], radius: f32, middle, limits, hinge, density| {
+            let along = ends[1] - ends[0];
+            let half = (along.length() * 0.5 - radius).max(0.01);
+            let shape = Shape::Capsule { half_height: half * s, radius: radius * s };
+            let mut b = bone(name, Some(parent), shape, ends[0], (ends[0] + ends[1]) * 0.5, middle, limits, hinge, density);
+            b.rotation = Quat::from_to(Vec3::Y, -along.normalize_or(-Vec3::Y));
+            b
+        };
+        let mut all = vec![
+            bone("pelvis", None, bx(0.14, 0.09, 0.09), v(0.0, 0.94, 0.0), v(0.0, 0.94, 0.0), Vec3::Y, [0.0; 2], None, 950.0),
+            bone("torso", Some(0), bx(0.15, 0.20, 0.095), v(0.0, 1.094, 0.0), v(0.0, 1.27, -0.012), v(0.0, 1.0, -0.3), [0.6, 0.5], None, 950.0),
+            bone("head", Some(1), Shape::Sphere { radius: 0.105 * s }, v(0.0, 1.465, 0.006), v(0.0, 1.635, -0.03), v(0.0, 1.0, -0.15), [0.65, 0.8], None, 900.0),
+        ];
+        for (side, arm) in [(-1.0, 3), (1.0, 5)] {
+            // 35 degrees out, and 12 degrees more bent forward at the elbow.
+            let down = v(side * 0.573_576, -0.819_152, 0.0);
+            let fore = (down * 0.978_148 + v(0.0, 0.0, -0.207_912)).normalize_or(down);
+            let shoulder = v(side * 0.188, 1.403, 0.004);
+            let elbow = shoulder + down * 0.309;
+            // Forward, out and down. Neither straight up nor far behind the back.
+            let middle = v(side * 0.6, -0.6, -0.5);
+            all.push(limb(["upper_arm_l", "upper_arm_r"][(arm > 3) as usize], 1, [shoulder, elbow], 0.045, middle, [1.25, 0.8], None, 900.0));
+            // An elbow goes from straight to 145 degrees forward: the middle is halfway.
+            let axis = v(0.819_152, side * 0.573_576, 0.0);
+            let middle = Quat::from_axis_angle(axis, 1.27) * down;
+            all.push(limb(["forearm_l", "forearm_r"][(arm > 3) as usize], arm, [elbow, elbow + fore * 0.38], 0.04, middle, [1.22, 0.6], Some(axis), 900.0));
+        }
+        for (side, leg) in [(-1.0, 7), (1.0, 9)] {
+            // The knee is a little in front of the line that weight goes along, so that legs give way forward.
+            let (hip, knee, sole) = (v(side * 0.084, 0.899, 0.0), v(side * 0.084, 0.481, -0.02), v(side * 0.084, 0.0, 0.01));
+            let middle = v(side * 0.12, -0.80, -0.55);
+            all.push(limb(["thigh_l", "thigh_r"][(leg > 7) as usize], 0, [hip, knee], 0.07, middle, [0.95, 0.4], None, 950.0));
+            // And a knee from straight to 140 degrees back.
+            let middle = Quat::from_axis_angle(-Vec3::X, 1.22) * -Vec3::Y;
+            all.push(limb(["shin_l", "shin_r"][(leg > 7) as usize], leg, [knee, sole], 0.055, middle, [1.20, 0.2], Some(Vec3::X), 900.0));
+        }
+        all
     }
 }

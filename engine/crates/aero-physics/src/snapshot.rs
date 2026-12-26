@@ -8,7 +8,7 @@ use crate::world::{CachedContact, CachedPair, CachedPairPose, ShapeSlot, World};
 use aero_math::{Quat, Vec3};
 
 pub(crate) const MAGIC: &[u8; 8] = b"AEROPH3D";
-pub(crate) const VERSION: u32 = 5;
+pub(crate) const VERSION: u32 = 6;
 pub(crate) const MAX_ITEMS: u32 = 2_000_000;
 pub(crate) const MAX_SNAPSHOT_BYTES: usize = 256 * 1024 * 1024;
 

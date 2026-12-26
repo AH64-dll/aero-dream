@@ -40,7 +40,7 @@ struct Lane {
     spin_b: [Vec3; 3],
     /// Symmetric: xx xy xz yy yz zz.
     push: [f32; 6],
-    limits: [Limit; 2],
+    limits: [Limit; 3],
     /// All pushes and twists of this step together.
     lin: Vec3,
     ang: Vec3,
@@ -249,7 +249,7 @@ impl BallJoints {
 
 impl Lane {
     fn prepare(&mut self, view: &View, j: &JointSlot) {
-        let JointKind::Ball { cone_limit, twist_limit } = j.kind else { return };
+        let JointKind::Ball { cone_limit, twist_limit, side_limit } = j.kind else { return };
         let (rot_a, rot_b) = (view.rot(self.a), view.rot(self.b));
         (self.ra, self.rb) = (rot_a * j.anchor_a, rot_b * j.anchor_b);
         let axes = [Vec3::X, Vec3::Y, Vec3::Z];
@@ -264,10 +264,10 @@ impl Lane {
         let inv = if det.abs() < 1e-12 { 0.0 } else { 1.0 / det };
         self.push = [c0, c1, c2, xx * zz - xz * xz, xy * xz - xx * yz, xx * yy - xy * xy].map(|c| c * inv);
 
-        self.limits = [Limit::default(); 2];
+        self.limits = [Limit::default(); 3];
         let qa = (rot_a * j.frame_a).normalize();
         let qb = (rot_b * j.frame_b).normalize();
-        for (limit, over) in self.limits.iter_mut().zip(over_limits(qa, qb, cone_limit, twist_limit)) {
+        for (limit, over) in self.limits.iter_mut().zip(over_limits(qa, qb, cone_limit, twist_limit, side_limit)) {
             let Some((axis, by)) = over else { continue };
             let (spin_a, spin_b) = (view.give(self.a, self.ma, axis), view.give(self.b, self.mb, axis));
             let k = (spin_a + spin_b).dot(axis);
@@ -333,7 +333,7 @@ impl Lane {
 
     /// Moves both a little towards where they belong. It doesn't change speeds, so it brings no energy in.
     fn repair(&self, view: &View, j: &JointSlot) {
-        let JointKind::Ball { cone_limit, twist_limit } = j.kind else { return };
+        let JointKind::Ball { cone_limit, twist_limit, side_limit } = j.kind else { return };
         let (rot_a, rot_b) = (view.rot(self.a), view.rot(self.b));
         let apart = (view.pos(self.b) + rot_b * j.anchor_b) - (view.pos(self.a) + rot_a * j.anchor_a);
         let far = apart.length();
@@ -349,7 +349,7 @@ impl Lane {
         }
         let qa = (rot_a * j.frame_a).normalize();
         let qb = (rot_b * j.frame_b).normalize();
-        for (axis, by) in over_limits(qa, qb, cone_limit, twist_limit).into_iter().flatten() {
+        for (axis, by) in over_limits(qa, qb, cone_limit, twist_limit, side_limit).into_iter().flatten() {
             let ka = view.give(self.a, self.ma, axis).dot(axis);
             let kb = view.give(self.b, self.mb, axis).dot(axis);
             if ka + kb < 1e-10 {
@@ -365,10 +365,10 @@ impl Lane {
     }
 }
 
-/// How far the second body is beyond the cone and the twist that it is allowed, and around which axes.
-fn over_limits(qa: Quat, qb: Quat, cone: f32, twist: f32) -> [Option<(Vec3, f32)>; 2] {
+/// How far the second body is beyond the cone, the twist and the plane that it is allowed, and around which axes.
+fn over_limits(qa: Quat, qb: Quat, cone: f32, twist: f32, side: f32) -> [Option<(Vec3, f32)>; 3] {
     const NONE: f32 = aero_math::PI - 1e-4;
-    let mut out = [None, None];
+    let mut out = [None; 3];
     let axis = qa * Vec3::X;
     if cone < NONE {
         let other = qb * Vec3::X;
@@ -383,6 +383,14 @@ fn over_limits(qa: Quat, qb: Quat, cone: f32, twist: f32) -> [Option<(Vec3, f32)
         let angle = twist_angle(qa, qb, axis);
         if angle.abs() > most {
             out[1] = Some((axis, if angle > 0.0 { angle - most } else { angle + most }));
+        }
+    }
+    if side < NONE {
+        let (other, up) = (qb * Vec3::X, qa * Vec3::Y);
+        let most = side.max(0.0) + SLACK_TURN;
+        let angle = aero_math::asin(other.dot(up).clamp(-1.0, 1.0));
+        if angle.abs() > most {
+            out[2] = Some((other.cross(up).normalize_or(axis), if angle > 0.0 { angle - most } else { angle + most }));
         }
     }
     out

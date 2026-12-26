@@ -498,3 +498,11 @@ climbs down, turned around in time.
 - A wall thinner than a step of the sculpting grid comes out torn: a collar is a full ring, the neck inside hides it.
 - Hidden runs make all new people at the same time (24 of them: 26 s -> 5 s), windows with up to four workers behind stand-ins.
 - Tried and left out: a second highlight along the hair costs a lookup for every pixel of the picture.
+
+## Falling bodies and what they wear (27 December 2026)
+
+- The ragdoll's skeleton starts from the A-pose the people are modelled in. It was a T-pose, so every arm that hung was "60 degrees off".
+- `JointKind::Ball.side_limit`: with a cone and a narrow side limit a ball joint is a hinge. Knees and elbows bend one way only.
+- `body_from_ragdoll` takes turns from the physics but places from the person's own bones, so no build tears at the shoulder.
+- `worn.rs`: a sheet around legs follows the nearest limbs (`near_legs`), more towards the hem; it was tied to the hips and flew up.
+- A test body must start above the floor: one that starts inside falls through forever, which looks like "never sleeps".

@@ -971,13 +971,13 @@ impl Playback {
             let needs_sockets = socket_parents.contains(&index);
             let wears = rig.worn.is_some().then(|| {
                 let limp = self.library.ragdoll_bones(entity);
-                let is_near = dist <= CLOTH_CUTOFF_M && !lod_skip;
+                let (is_near, is_limp) = (dist <= CLOTH_CUTOFF_M && !lod_skip, limp.is_some());
                 let hips = limp.as_ref().and_then(|b| b.first()).map_or(place.position, |b| b.0 * rig.humanoid_anchors[0] + b.1);
                 let ask = RayAsk { from: hips + Vec3::Y * 0.2, direction: -Vec3::Y, reach: 2.2, ignore: entity };
                 let ground = if is_near { around.ray(&ask).map(|hit| hit.point.y) } else { None };
                 let jolt = row_of::<Locomotion>(world, index).map_or(Vec3::ZERO, |l| l.jolt);
                 let hang = self.hangs.get(&index).filter(|h| h.0 == entity.generation && is_near).map(|h| h.1.clone());
-                Wears { limp, hang, place, is_near, weather: Weather { wind: gust(sky_wind, hips, world.tick as f32 * dt), ground, jolt, dt, steps: if dist < 12.0 { STEPS } else if dist < 20.0 { 3 } else { 2 } } }
+                Wears { limp, hang, place, is_near, weather: Weather { wind: gust(sky_wind, hips, world.tick as f32 * dt), ground, jolt, dt, steps: if dist < 12.0 { STEPS } else if dist < 20.0 { 3 } else { 2 }, is_limp } }
             });
             let touches = if person.is_some() && !lod_skip { self.touches(world, around, entity, &rig, base_move.is_some()) } else { [None; 2] };
             jobs.push((Job {

@@ -78,6 +78,10 @@ pub struct Worn {
     pub holds: Vec<[(u16, f32); 2]>,
     pub limbs: Vec<Limb>,
     turns: Vec<Quat>,
+    /// What a knot of a skirt goes along with if the legs move: more and more the nearest of them, down to the hem.
+    legs: Vec<[(u16, f32); 4]>,
+    /// How far each is from what holds it.
+    drop: Vec<f32>,
     /// Which way each knot is off the body, at rest.
     outward: Vec<Vec3>,
     /// Of each row of each sheet.
@@ -108,6 +112,8 @@ pub struct Weather {
     pub dt: f32,
     /// Fewer than `STEPS` for somebody far away.
     pub steps: usize,
+    /// Nothing holds the body up: what is around its legs stays there, however it falls.
+    pub is_limp: bool,
 }
 
 /// The nearest point of a line and how far along it is.
@@ -247,12 +253,17 @@ fn thread(a: &Row, b: &Row, long: &Lane, size: f32, pulled: f32, pushed: f32) ->
 
 impl Worn {
     pub fn new(sheets: Vec<Sheet>, rest: Vec<Vec3>, holds: Vec<[(u16, f32); 2]>, limbs: Vec<Limb>) -> Worn {
-        let mut worn = Worn { turns: vec![Quat::IDENTITY; rest.len()], gaps: Vec::new(), outward: Vec::new(), sheets, rest, holds, limbs, weaves: Vec::new() };
+        let mut worn = Worn { turns: vec![Quat::IDENTITY; rest.len()], gaps: Vec::new(), outward: Vec::new(), legs: Vec::new(), drop: Vec::new(), sheets, rest, holds, limbs, weaves: Vec::new() };
         for s in &worn.sheets {
             assert!(s.across <= LANES, "a sheet has at most {LANES} columns");
             s.turns(&worn.rest, |k, turn| worn.turns[k] = turn);
             let outward = (s.first..s.first + s.across * s.down).map(|k| if s.faces == Vec3::ZERO { worn.turns[k] * Vec3::Z } else { s.faces });
             worn.outward.extend(outward);
+            for k in s.first..s.first + s.across * s.down {
+                let row = (k - s.first) / s.across;
+                worn.drop.push((worn.rest[k] - worn.rest[s.knot(0, (k - s.first) % s.across)]).length());
+                worn.legs.push(worn.near_legs(s, k, row as f32 / (s.down - 1).max(1) as f32));
+            }
             let last = if s.is_round { s.across } else { s.across - 1 };
             let rest = |row: usize, column: usize| worn.rest[s.knot(row, column)];
             for row in 0..s.down {
@@ -282,6 +293,30 @@ impl Worn {
         worn
     }
 
+    /// The limbs around which a knot hangs, and how much it goes along with each.
+    fn near_legs(&self, s: &Sheet, k: usize, low: f32) -> [(u16, f32); 4] {
+        let mut out = [(self.holds[k][0].0, 0.0f32); 4];
+        let share = if s.faces == Vec3::ZERO { (low * 1.6).min(1.0) } else { 0.0 };
+        if share > 0.0 {
+            for l in (0..self.limbs.len()).filter(|l| s.touches >> l & 1 != 0) {
+                let l = &self.limbs[l];
+                let far = (self.rest[k] - nearest(self.rest[k], l.ends[0], l.ends[1]).0).length_squared().max(1e-4);
+                let near = 1.0 / (far * far);
+                let to = match out.iter().position(|o| o.1 > 0.0 && o.0 as usize == l.bone) {
+                    Some(same) => same,
+                    // The weakest makes room.
+                    None => (0..4).min_by(|a, b| out[*a].1.total_cmp(&out[*b].1)).unwrap_or(0),
+                };
+                if near > out[to].1 {
+                    out[to] = (l.bone as u16, near);
+                }
+            }
+        }
+        let sum: f32 = out.iter().map(|o| o.1).sum();
+        out.iter_mut().for_each(|o| o.1 *= share / sum.max(1e-9));
+        out
+    }
+
     pub fn knots(&self) -> usize {
         self.rest.len()
     }
@@ -294,8 +329,10 @@ impl Worn {
     /// in the world.
     fn wanted(&self, bones: &[Affine], out: &mut Vec<Vec3>) {
         out.clear();
-        out.extend(self.rest.iter().zip(&self.holds).map(|(p, holds)| {
-            holds.iter().filter(|h| h.1 > 0.0).map(|(bone, share)| bones[*bone as usize].point(*p) * *share).fold(Vec3::ZERO, |a, b| a + b)
+        out.extend(self.rest.iter().zip(&self.holds).zip(&self.legs).map(|((p, holds), legs)| {
+            let sum = |all: &[(u16, f32)]| all.iter().filter(|h| h.1 > 0.0).map(|(bone, share)| bones[*bone as usize].point(*p) * *share).fold(Vec3::ZERO, |a, b| a + b);
+            let share: f32 = legs.iter().map(|l| l.1).sum();
+            if share > 0.0 { sum(holds) * (1.0 - share) + sum(legs) } else { sum(holds) }
         }));
     }
 
@@ -385,7 +422,10 @@ impl Worn {
             let mut out = Row::ZERO;
             for c in 0..wide {
                 let k = s.knot(row, c);
-                out.set(c, bones[self.holds[k][0].0 as usize].rotation * self.outward[k]);
+                let own = bones[self.holds[k][0].0 as usize].rotation * self.outward[k];
+                let share: f32 = self.legs[k].iter().map(|l| l.1).sum();
+                let turned = self.legs[k].iter().filter(|l| l.1 > 0.0).fold(own * (1.0 - share), |a, l| a + bones[l.0 as usize].rotation * self.outward[k] * l.1);
+                out.set(c, turned.normalize_or(own));
             }
             out
         }).collect();
@@ -515,6 +555,21 @@ impl Worn {
                     for row in [row, row + 1] {
                         at[row].add(&push, 0.5);
                         at[row].add(&push.last(wide), 0.5);
+                    }
+                }
+            }
+            if s.faces == Vec3::ZERO {
+                let (some, more) = if weather.is_limp { (0.03, 0.28) } else { (0.06, 0.8) };
+                for row in held..s.down {
+                    let (at, goal) = (&mut at[row], &goal[row]);
+                    for i in 0..wide {
+                        let most = some * size + more * size * self.drop[s.knot(row, i)];
+                        let (x, y, z) = (at.x[i] - goal.x[i], at.y[i] - goal.y[i], at.z[i] - goal.z[i]);
+                        let far = (x * x + y * y + z * z).max(1e-10).sqrt();
+                        let back = ((far - most) / far).max(0.0) * 0.4;
+                        at.x[i] -= x * back;
+                        at.y[i] -= y * back;
+                        at.z[i] -= z * back;
                     }
                 }
             }

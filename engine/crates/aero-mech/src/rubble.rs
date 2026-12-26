@@ -1141,7 +1141,7 @@ impl Mechanics {
                             post_id, slab_id,
                             ra.conjugate() * (anchor_w - pa),
                             rb.conjugate() * (anchor_w - pb),
-                            aero_physics::JointKind::Ball { cone_limit: 1.4, twist_limit: 0.8 },
+                            aero_physics::JointKind::Ball { cone_limit: 1.4, twist_limit: 0.8, side_limit: aero_math::PI },
                         );
                         let wt = (mass * self.last_gravity.abs()).max(50.0);
                         jd.break_force = wt * 2.2;

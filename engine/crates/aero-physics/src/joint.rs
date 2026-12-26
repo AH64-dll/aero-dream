@@ -15,6 +15,9 @@ pub enum JointKind {
         cone_limit: f32,
         /// Symmetric twist half-limit in radians (`>= PI` disables twist limit).
         twist_limit: f32,
+        /// How far the second body may leave the plane that `frame_a`'s Y stands on, in radians (`>= PI`: as it likes).
+        /// With a cone around the middle of the range this is an elbow or a knee.
+        side_limit: f32,
     },
     Hinge {
         limit_enabled: bool,
@@ -174,8 +177,8 @@ impl JointSlot {
         wb.clear();
         match self.kind {
             JointKind::Fixed => {}
-            JointKind::Ball { cone_limit, twist_limit } => {
-                wf.push(cone_limit); wf.push(twist_limit);
+            JointKind::Ball { cone_limit, twist_limit, side_limit } => {
+                wf.push(cone_limit); wf.push(twist_limit); wf.push(side_limit);
             }
             JointKind::Hinge {
                 limit_enabled, min_angle, max_angle, motor_enabled, motor_speed,
@@ -216,7 +219,7 @@ impl JointSlot {
     pub fn param_counts(tag: u8) -> Option<(usize, usize)> {
         match tag {
             1 => Some((0, 0)),
-            2 => Some((2, 0)),
+            2 => Some((3, 0)),
             3 => Some((7, 2)),
             4 => Some((7, 2)),
             5 => Some((3, 0)),
@@ -237,7 +240,7 @@ impl JointSlot {
     ) -> Result<Self, PhysicsError> {
         let kind = match tag {
             1 => JointKind::Fixed,
-            2 => JointKind::Ball { cone_limit: fs[0], twist_limit: fs[1] },
+            2 => JointKind::Ball { cone_limit: fs[0], twist_limit: fs[1], side_limit: fs[2] },
             3 => JointKind::Hinge {
                 limit_enabled: bs[0], min_angle: fs[0], max_angle: fs[1],
                 motor_enabled: bs[1], motor_speed: fs[2], max_motor_torque: fs[3],

@@ -172,7 +172,7 @@ fn ball_cone_and_twist_limits_3d() {
     let b = w.add_body(BodyDesc::dynamic(s, Vec3::new(1.0, 0.0, 0.0))).unwrap();
     w.add_joint(JointDesc::simple(
         a, b, Vec3::new(0.5, 0.0, 0.0), Vec3::new(-0.5, 0.0, 0.0),
-        JointKind::Ball { cone_limit: 0.4, twist_limit: 0.3 },
+        JointKind::Ball { cone_limit: 0.4, twist_limit: 0.3, side_limit: 4.0 },
     )).unwrap();
     w.apply_torque(b, Vec3::new(0.0, 0.0, 5000.0));
     for _ in 0..60 { w.step(&pool, 1.0 / 60.0); }
@@ -183,7 +183,7 @@ fn ball_cone_and_twist_limits_3d() {
     let c = w.add_body(BodyDesc::dynamic(s, Vec3::new(1.0, 3.0, 0.0))).unwrap();
     w.add_joint(JointDesc::simple(
         a, c, Vec3::new(0.5, 3.0, 0.0), Vec3::new(-0.5, 0.0, 0.0),
-        JointKind::Ball { cone_limit: 0.4, twist_limit: 0.3 },
+        JointKind::Ball { cone_limit: 0.4, twist_limit: 0.3, side_limit: 4.0 },
     )).unwrap();
     w.set_velocity(c, Vec3::ZERO, Vec3::new(8.0, 0.0, 0.0));
     for _ in 0..60 { w.step(&pool, 1.0 / 60.0); }

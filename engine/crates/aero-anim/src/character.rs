@@ -45,20 +45,35 @@ pub const RAGDOLL_BONES: [usize; 11] = [
 ];
 
 /// All bones of a body whose 11 large ones are moved by physics. The others go along with what they hang on, and the
-/// neck bends halfway.
+/// neck bends halfway. Physics says how each bone is turned, and where the hips are: from there on every joint stays
+/// together, for anybody's build.
 pub fn body_from_ragdoll(large: &[(Quat, Vec3)], anchors: &[Vec3; HUMANOID_BONES]) -> Vec<(Quat, Vec3)> {
     const HOLDS: [usize; HUMANOID_BONES] = [
         0, 1, 1, 1, 2, 1, 3, 4, 4, 1, 5, 6, 6, 7, 8, 8, 8, 9, 10, 10, 10, 2, 2, 2, 2, 2, 4, 4, 6, 6, 2,
     ];
+    /// What each of the 11 hangs on, and the one of all bones whose place is that joint.
+    const JOINTS: [(usize, usize); 11] = [
+        (0, H_PELVIS), (0, H_TORSO), (1, H_NECK), (1, H_UPPER_ARM_L), (3, H_FOREARM_L), (1, H_UPPER_ARM_R), (5, H_FOREARM_R),
+        (0, H_THIGH_L), (7, H_SHIN_L), (0, H_THIGH_R), (9, H_SHIN_R),
+    ];
     if large.len() != RAGDOLL_BONES.len() {
         return large.to_vec();
     }
-    let mut out: Vec<(Quat, Vec3)> = HOLDS.iter().map(|b| large[*b]).collect();
-    // The neck keeps its foot where the chest has it.
-    let (chest, head) = (out[H_CHEST], out[H_HEAD]);
-    let foot = chest.0 * anchors[H_NECK] + chest.1;
-    let turn = chest.0.slerp(head.0, 0.5);
-    out[H_NECK] = (turn, foot - turn * anchors[H_NECK]);
+    let hips = large[0].0 * Vec3::new(0.0, 0.019, 0.0) + large[0].1;
+    let mut held = [(Quat::IDENTITY, Vec3::ZERO); 11];
+    held[0] = (large[0].0, hips - large[0].0 * anchors[H_PELVIS]);
+    for (i, (above, joint)) in JOINTS.into_iter().enumerate().skip(1) {
+        let at = held[above].0 * anchors[joint] + held[above].1;
+        held[i] = (large[i].0, at - large[i].0 * anchors[joint]);
+    }
+    // The neck turns half as far as the head, which sits on its end.
+    let turn = held[1].0.slerp(held[2].0, 0.5);
+    let foot = held[1].0 * anchors[H_NECK] + held[1].1;
+    let neck = (turn, foot - turn * anchors[H_NECK]);
+    let top = turn * anchors[H_HEAD] + neck.1;
+    held[2].1 = top - held[2].0 * anchors[H_HEAD];
+    let mut out: Vec<(Quat, Vec3)> = HOLDS.iter().map(|b| held[*b]).collect();
+    out[H_NECK] = neck;
     out
 }
 
