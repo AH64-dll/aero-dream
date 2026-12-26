@@ -68,6 +68,8 @@ pub struct Scene {
     pub seconds: f64,
     lights: Vec<(Entity, Light)>,
     cameras: Vec<(Entity, Camera)>,
+    /// How far each camera went in the last tick, or `None` if it jumped: that is a cut, and not a fast flight.
+    paces: Vec<(Entity, Option<f32>)>,
     tick: Option<u64>,
 }
 
@@ -104,6 +106,21 @@ impl Scene {
         let others = self.tracks.update(world, is_new_tick, follows, &mut changes.moved);
         self.things.update(world, &self.tracks, others, changes);
         self.collect(world);
+        if is_new_tick {
+            self.find_cuts();
+        }
+    }
+
+    fn find_cuts(&mut self) {
+        let old = std::mem::take(&mut self.paces);
+        self.paces = self.cameras.iter().filter_map(|(entity, _)| {
+            let (from, to) = (self.place(*entity, 0.0)?, self.place(*entity, 1.0)?);
+            let way = (to.position - from.position).length();
+            let known = old.iter().find(|o| o.0 == *entity).and_then(|o| o.1).unwrap_or(0.0);
+            // Nothing that is looked from starts so suddenly or turns more than 60 degrees in a tick.
+            let jumps = way > 1.0 + known * 3.0 || from.rotation.dot(to.rotation).abs() < 0.866;
+            Some((*entity, (!jumps).then_some(way)))
+        }).collect();
     }
 
     /// What became different after the update with this number, or `None` if that is forgotten.
@@ -179,7 +196,8 @@ impl Scene {
             Some(e) => Some((e, self.cameras.iter().find(|c| c.0 == e).map_or(Camera::default(), |c| c.1))),
             None => self.cameras.iter().max_by_key(|c| (c.1.rank, u32::MAX - c.0.index)).copied(),
         };
-        match found.and_then(|(e, camera)| Some((self.place(e, part)?, camera))) {
+        let jumps = |e: Entity| self.paces.iter().any(|p| p.0 == e && p.1.is_none());
+        match found.and_then(|(e, camera)| Some((self.place(e, if jumps(e) { 1.0 } else { part })?, camera))) {
             Some((place, camera)) => Eye { place: if from.is_none() { self.shaken(place, &camera, part) } else { place }, camera },
             None => Eye::default_view(),
         }

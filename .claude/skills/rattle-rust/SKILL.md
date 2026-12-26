@@ -32,7 +32,7 @@ Engine code is ordinary `.rs`. Rattle compiles it too, in its Rust dialect. You 
 
 ## Robust
 - Files, network and script data are hostile: check every length and offset, use `get`, `checked_add` and size limits, and return an error that says what was wrong and where. No input may panic, hang or allocate without a limit.
-- Overflow panics in development builds. Say `wrapping_` where wrapping is meant.
+- Overflow panics in development builds. Say `wrapping_` where wrapping is meant. `rustc --release` wraps silently, so only the Rattle build shows such a mistake: hashes and seeds need `wrapping_mul`.
 
 ## When only Rattle refuses
 Read the first error. Then try, in this order: give the type explicitly, replace a long iterator chain by a loop, split a closure into a function, replace a rare std method. Write what you learned in `engine/notes/AREA.md` as `symptom -> fix`.

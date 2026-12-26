@@ -161,7 +161,7 @@ impl Rng {
 /// `4` palm frond, `5` hazel bush, `6` fern frond, `7` juniper/dry shrub).
 pub fn paint_slot(slot: usize) -> SlotCanvas {
     let mut c = SlotCanvas::new();
-    let mut rng = Rng(0xA11A_0001u32 ^ (slot as u32 * 0x27D4_EB2D));
+    let mut rng = Rng(0xA11A_0001u32 ^ (slot as u32).wrapping_mul(0x27D4_EB2D));
     let pi2 = std::f32::consts::FRAC_PI_2;
     match slot {
         0 => {

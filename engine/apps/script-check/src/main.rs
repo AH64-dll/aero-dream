@@ -66,7 +66,7 @@ fn measure(s: &mut Scripts, w: &mut World, label: &str, gain: f32) -> Result<(),
     }
     for (i, row) in rows.iter().enumerate() {
         let e = w.entity(ids[i]).ok_or("dead mover")?;
-        let Value::Vec3(v) = w.get(e, "mover", "speed")? else {
+        let Value::Vec3(v) = w.get(e, "drifter", "speed")? else {
             return Err("bad speed".into());
         };
         let expected = before[i].0 + v * (CLOCK.dt * gain);
@@ -92,13 +92,13 @@ fn check(paths: &[String]) -> Result<(), String> {
     let started = Instant::now();
     s.put(&mut w, Module::open("demo", good)?)?;
     println!("loaded in {:.2} ms", started.elapsed().as_secs_f32() * 1000.0);
-    let (mover, place) = (w.table_number("mover")?, w.table_number("place")?);
+    let (mover, place) = (w.table_number("drifter")?, w.table_number("place")?);
     for i in 0..100_000 {
         let e = w.spawn(None);
         w.add(e, mover)?;
         w.add(e, place)?;
         if i % 2 == 0 {
-            w.set(e, "mover", "speed", &Value::Vec3(Vec3::new(0.0, 0.0, 2.0)))?;
+            w.set(e, "drifter", "speed", &Value::Vec3(Vec3::new(0.0, 0.0, 2.0)))?;
         }
     }
     measure(&mut s, &mut w, "original", 1.0)?;
@@ -124,16 +124,16 @@ fn check(paths: &[String]) -> Result<(), String> {
         return Err("the good module was refused".into());
     }
     let old = s.modules();
-    let rows = w.table("mover")?.words().to_vec();
+    let rows = w.table("drifter")?.words().to_vec();
     let places = w.table("place")?.words().to_vec();
     let tick_before = w.tick;
     let swapped = Instant::now();
     let swap = s.put(&mut w, Module::open("demo", fast)?)?;
     println!("field migration: {:.3} ms", ms(swapped.elapsed()));
-    if swap.changed != ["mover"] || w.tick != tick_before || w.table("place")?.words() != places {
+    if swap.changed != ["drifter"] || w.tick != tick_before || w.table("place")?.words() != places {
         return Err("swap did not preserve the world".into());
     }
-    let migrated = w.table("mover")?;
+    let migrated = w.table("drifter")?;
     if migrated.len() != 100_000 || migrated.stride() != 5 {
         return Err("bad migrated table".into());
     }
@@ -144,7 +144,7 @@ fn check(paths: &[String]) -> Result<(), String> {
     }
     measure(&mut s, &mut w, "migrated", 2.0)?;
     s.put(&mut w, old[0].clone())?;
-    if w.table("mover")?.words() != rows {
+    if w.table("drifter")?.words() != rows {
         return Err("rollback changed mover data".into());
     }
 
@@ -244,7 +244,7 @@ fn rescue(folder: &str, good: &str, late: &str) -> Result<(), String> {
         }
         game.open_module("demo", good)?;
         let e = game.world.spawn(Some("probe"));
-        for table in ["place", "mover"] {
+        for table in ["place", "drifter"] {
             game.world.add(e, game.world.table_number(table)?)?;
         }
         let mut trial = Trial::start(&game.world, &[], "demo", late, CLOCK, 60)?;

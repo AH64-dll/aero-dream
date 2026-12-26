@@ -4,7 +4,7 @@ use aero_script::*;
 #[cfg(not(feature = "fast"))]
 component! {
     /// Moves in a straight line and turns.
-    pub struct Mover("mover") {
+    pub struct Mover("drifter") {
         speed: Vec3 = Vec3::X;
         turn: f32 = 1.0;
     }
@@ -13,7 +13,7 @@ component! {
 #[cfg(feature = "fast")]
 component! {
     /// Inserts a field between the original fields so migration must follow their names.
-    pub struct Mover("mover") {
+    pub struct Mover("drifter") {
         speed: Vec3 = Vec3::X;
         gain: f32 = 2.0;
         turn: f32 = 1.0;
