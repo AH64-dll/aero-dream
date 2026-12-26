@@ -110,7 +110,7 @@ fn mistakes_explain_themselves_and_change_nothing() {
         assert_eq!(say(&mut d, &mut e, "ls door"), "door: place | light");
     }
     assert_eq!(World::load(&before).unwrap().names().len(), e.world.names().len());
-    assert_eq!(say(&mut d, &mut e, "ls nobody; del door"), "ERROR no entity 'nobody'\nnot run: 1");
+    assert_eq!(say(&mut d, &mut e, "ls nobody; del door"), "ERROR no entity or component 'nobody', did you mean 'body'?\nnot run: 1");
 }
 
 #[test]

@@ -7,7 +7,7 @@ pub const VERBS: [(&str, &str, &str); 18] = [
     ("ls", "ls [NAME|COMPONENT|NAME.COMPONENT]..", "what there is, without default values"),
     ("get", "get NAME.COMPONENT.FIELD..", "exact values"),
     ("find", "find WORDS", "search names, components, fields and texts"),
-    ("near", "near NAME METRES [COMPONENT]", "what is around it"),
+    ("near", "near NAME METRES [COMPONENT]", "what is around it: how far, and x,y,z from it"),
     ("changes", "changes [NAME]..", "what differs since you last asked"),
     ("set", "set NAME.COMPONENT.FIELD=VALUE..", "or NAME.COMPONENT FIELD=VALUE FIELD=VALUE... Also += -= *=. Names may hold *"),
     ("add", "add NAME COMPONENT FIELD=VALUE.. COMPONENT..", "new entity, or more for an old one"),

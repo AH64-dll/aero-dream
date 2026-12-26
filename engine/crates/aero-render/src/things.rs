@@ -197,6 +197,9 @@ pub struct Item {
     pub animation: Option<(String, f32)>,
     pub outgoing: Option<(String, f32, f32)>,
     pub pending: Option<String>,
+    /// Seconds of its clip for each second, and whether it starts again after the end.
+    pub rate: f32,
+    pub repeats: bool,
     /// It never moves by itself.
     pub is_still: bool,
     shape_text: u32,
@@ -370,7 +373,7 @@ impl Things {
                 Some(n) => self.items[n].material,
                 None => self.material(None, key),
             };
-            let new = Item { entity, shape, material, animation: None, outgoing: None, pending: None, is_still: true, shape_text: model.shape.0, key, seen: self.turn, played: 0 };
+            let new = Item { entity, shape, material, animation: None, outgoing: None, pending: None, rate: 0.0, repeats: false, is_still: true, shape_text: model.shape.0, key, seen: self.turn, played: 0 };
             match old {
                 Some(n) => self.items[n] = new,
                 None => {
@@ -521,6 +524,8 @@ impl Things {
                 out.born.push(*index);
             }
             item.played = self.turn;
+            item.rate = if a.ended != 0 { 0.0 } else { a.speed };
+            item.repeats = a.looping != 0;
             item.pending = waits.then(|| word(a.clip));
             item.animation = Some((word(if waits { a.active } else { a.clip }), a.time));
             item.outgoing = (is_blending && a.previous.0 != 0).then(|| (word(a.previous), a.previous_time, a.blend_elapsed / a.blend));

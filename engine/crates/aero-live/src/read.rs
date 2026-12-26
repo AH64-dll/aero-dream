@@ -50,6 +50,12 @@ pub fn ls(world: &World, args: &[String]) -> Result<String> {
             continue;
         }
         let a = address(word)?;
+        if a.component.is_none() && !word.contains(['*', '#']) && world.lookup(word).is_none() {
+            let tables = world.tables().iter().map(|t| t.schema().name.as_ref());
+            let near = tables.chain(world.names().keys().map(|n| n.as_str())).collect::<Vec<_>>();
+            let near = aero_world::closest(word, near.into_iter()).map(|n| format!(", did you mean '{n}'?"));
+            return Err(format!("no entity or component '{word}'{}", near.unwrap_or_default()));
+        }
         for e in entities(world, a.entity, a.component)? {
             lines.push(match (a.component, a.field) {
                 (None, _) => entity(world, e)?,

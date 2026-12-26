@@ -392,7 +392,12 @@ impl Renderer {
                     clip_of(request);
                 }
                 let before = item.outgoing.as_ref().and_then(|(name, time, done)| Some((clip_of(name)?, *time, *done)));
-                Some(Playing { clip: clip_of(clip)?, time: *time, before })
+                let clip = clip_of(clip)?;
+                // Between two ticks clips are as far as everything else that moves.
+                let (length, now) = (model.cooked.clips()[clip].duration, time - (1.0 - part) * scene.dt * item.rate);
+                let is_inside = (0.0..=length).contains(&now);
+                let now = if is_inside { now } else if item.repeats && length > 0.0 { now.rem_euclid(length) } else { now.clamp(0.0, length.max(0.0)) };
+                Some(Playing { clip, time: now, before })
             });
             let [pose, other] = &mut self.poses;
             match playing {
