@@ -76,26 +76,26 @@ pub fn eval_garments(
     let lz = p.z / k;
     let pl = Vec3::new(lx, ly, lz);
 
-    // Shirt: offset shell over torso, shoulders, and upper/half-lower arms with collar cutout.
+    // Shirt: proud offset shell over torso, shoulders, and upper/half-lower arms with collar cutout.
     if spec.shirt.is_some() {
-        let in_torso = ly > 0.08 && ly < 0.625 && lx.abs() < (w_chest + 0.055);
-        let in_sleeve = ly > 0.44 && ly < 0.66 && lx.abs() > 0.12 && lx.abs() < 0.66;
+        let in_torso = ly > 0.08 && ly < 0.625 && lx.abs() < (w_chest + 0.065);
+        let in_sleeve = ly > 0.44 && ly < 0.66 && lx.abs() > 0.12 && lx.abs() < 0.65;
         if in_torso || in_sleeve {
-            let cut_lo = (0.10 - ly).max(0.0);
-            let cut_neck = if lx.abs() < 0.085 && lz < 0.04 { (ly - 0.605).max(0.0) } else { (ly - 0.625).max(0.0) };
-            let cut_cuff = (lx.abs() - 0.64).max(0.0);
-            let offset = 0.0075 * k;
+            let cut_lo = (0.095 - ly).max(0.0);
+            let cut_neck = if lx.abs() < 0.082 && lz < 0.04 { (ly - 0.592).max(0.0) } else { (ly - 0.622).max(0.0) };
+            let cut_cuff = (lx.abs() - 0.625).max(0.0);
+            let offset = 0.0115 * k;
             let raw = (body_d - offset).max(cut_lo * k).max(cut_neck * k).max(cut_cuff * k);
             take(raw, REG_SHIRT);
         }
     }
 
-    // Trousers: offset shell from pelvis/waist down to shoe collar.
+    // Trousers: proud offset shell from pelvis/waist down to shoe collar.
     if spec.trousers.is_some() {
-        if ly > -0.78 && ly < 0.16 && lx.abs() < (w_hip + 0.08) {
-            let cut_hi = (ly - 0.145).max(0.0);
-            let cut_lo = (-0.77 - ly).max(0.0);
-            let offset = 0.0085 * k;
+        if ly > -0.785 && ly < 0.155 && lx.abs() < (w_hip + 0.09) {
+            let cut_hi = (ly - 0.135).max(0.0);
+            let cut_lo = (-0.775 - ly).max(0.0);
+            let offset = 0.0125 * k;
             let raw = (body_d - offset).max(cut_hi * k).max(cut_lo * k);
             take(raw, REG_TROUSERS);
         }
@@ -103,50 +103,50 @@ pub fn eval_garments(
 
     // Skirt: flared pleated bell shell over waist, hips, and thighs.
     if spec.skirt.is_some() {
-        let pleats = sin(aero_math::atan2(lz, lx) * 14.0) * 0.006;
+        let pleats = sin(aero_math::atan2(lz, lx) * 14.0) * 0.008;
         let d_skirt = sd_vertical_loft(
             pl,
             &[
-                (-0.34, 0.010, w_hip + 0.085 + pleats, 0.170 + b * 0.03 + pleats),
-                (-0.12, 0.012, w_hip + 0.042 + pleats * 0.6, 0.145 + b * 0.025),
-                (0.08, 0.010, w_hip + 0.014, 0.122 + b * 0.02),
-                (0.19, 0.000, w_waist + 0.010, 0.108 + b * 0.02),
+                (-0.36, 0.010, w_hip + 0.095 + pleats, 0.180 + b * 0.03 + pleats),
+                (-0.12, 0.012, w_hip + 0.048 + pleats * 0.6, 0.152 + b * 0.025),
+                (0.08, 0.010, w_hip + 0.022, 0.132 + b * 0.02),
+                (0.185, 0.000, w_waist + 0.016, 0.118 + b * 0.02),
             ],
-            0.008,
+            0.009,
         ) * k;
         take(d_skirt, REG_SKIRT);
     }
 
-    // Coat: longer offset outer jacket wrapping shoulders, arms, torso, and upper thighs.
+    // Coat: proud outer jacket wrapping shoulders, arms, torso, and upper thighs.
     if spec.coat.is_some() {
-        let in_coat = ly > -0.22 && ly < 0.635 && (lx.abs() < w_chest + 0.08 || (ly > 0.43 && lx.abs() < 0.68));
+        let in_coat = ly > -0.22 && ly < 0.635 && (lx.abs() < w_chest + 0.09 || (ly > 0.43 && lx.abs() < 0.67));
         if in_coat {
             let cut_lo = (-0.20 - ly).max(0.0);
             let cut_hi = (ly - 0.625).max(0.0);
-            let cut_cuff = (lx.abs() - 0.66).max(0.0);
-            let front_gap = if ly < 0.48 && lz < -0.04 && lx.abs() < 0.022 { 0.018 } else { 0.0 };
-            let flare = if ly < 0.12 { (0.12 - ly) * 0.045 } else { 0.0 };
-            let offset = (0.016 + flare) * k;
+            let cut_cuff = (lx.abs() - 0.65).max(0.0);
+            let front_gap = if ly < 0.46 && lz < -0.05 && lx.abs() < 0.020 { 0.020 } else { 0.0 };
+            let flare = if ly < 0.12 { (0.12 - ly) * 0.05 } else { 0.0 };
+            let offset = (0.021 + flare) * k;
             let raw = (body_d - offset).max(cut_lo * k).max(cut_hi * k).max(cut_cuff * k) + front_gap * k;
             take(raw, REG_COAT);
         }
     }
 
-    // Armour: sculpted cuirass, rounded shoulder pauldrons, and shin greaves.
+    // Armour: clean sculpted chest cuirass, proud pauldrons over shoulders, and shin greaves.
     if spec.armour.is_some() {
         let cuirass = sd_vertical_loft(
             pl,
             &[
-                (0.18, 0.000, w_waist + 0.026, 0.118 + b * 0.025),
-                (0.36, -0.006, w_chest + 0.028, 0.132 + b * 0.025),
-                (0.55, 0.002, w_chest + 0.024, 0.120 + b * 0.02),
+                (0.16, 0.000, w_waist + 0.036, 0.130 + b * 0.026),
+                (0.36, -0.006, w_chest + 0.038, 0.146 + b * 0.026),
+                (0.55, 0.002, w_chest + 0.032, 0.132 + b * 0.022),
             ],
-            0.012,
+            0.014,
         ) * k;
-        let paul_l = sd_ellipsoid(pl, Vec3::new(-(w_chest + 0.032), 0.568, 0.0), Vec3::new(0.082, 0.068, 0.088)) * k;
-        let paul_r = sd_ellipsoid(pl, Vec3::new(w_chest + 0.032, 0.568, 0.0), Vec3::new(0.082, 0.068, 0.088)) * k;
-        let greave_l = sd_round_cone(pl, Vec3::new(-0.10, -0.45, -0.015), Vec3::new(-0.10, -0.77, -0.012), 0.068, 0.052) * k;
-        let greave_r = sd_round_cone(pl, Vec3::new(0.10, -0.45, -0.015), Vec3::new(0.10, -0.77, -0.012), 0.068, 0.052) * k;
+        let paul_l = sd_ellipsoid(pl, Vec3::new(-(w_chest + 0.034), 0.568, 0.0), Vec3::new(0.092, 0.076, 0.098)) * k;
+        let paul_r = sd_ellipsoid(pl, Vec3::new(w_chest + 0.034, 0.568, 0.0), Vec3::new(0.092, 0.076, 0.098)) * k;
+        let greave_l = sd_round_cone(pl, Vec3::new(-0.10, -0.45, -0.018), Vec3::new(-0.10, -0.77, -0.014), 0.076, 0.058) * k;
+        let greave_r = sd_round_cone(pl, Vec3::new(0.10, -0.45, -0.018), Vec3::new(0.10, -0.77, -0.014), 0.076, 0.058) * k;
         let arm_d = smin(cuirass, smin(paul_l, paul_r, 0.02 * k), 0.02 * k).min(greave_l.min(greave_r));
         take(arm_d, REG_ARMOUR);
     }
@@ -156,27 +156,27 @@ pub fn eval_garments(
         match spec.hair {
             HairStyle::Bald => {}
             HairStyle::Short => {
-                let cap = sd_ellipsoid(pl, Vec3::new(0.0, 0.770, 0.016), Vec3::new(0.086, 0.095, 0.102));
-                let back = sd_ellipsoid(pl, Vec3::new(0.0, 0.735, 0.045), Vec3::new(0.078, 0.068, 0.072));
-                let hairline = (0.768 - (ly + lz * 0.42)).max(0.0);
-                let cut_face = if lz < -0.03 { hairline } else { 0.0 };
-                let d_hair = smin(cap, back, 0.018).max(cut_face - 0.008) * k;
+                let cap = sd_ellipsoid(pl, Vec3::new(0.0, 0.776, 0.014), Vec3::new(0.090, 0.098, 0.105));
+                let back = sd_ellipsoid(pl, Vec3::new(0.0, 0.735, 0.048), Vec3::new(0.082, 0.072, 0.076));
+                let hairline = (0.776 - (ly + lz * 0.48)).max(0.0);
+                let cut_face = if lz < -0.015 { hairline } else { 0.0 };
+                let d_hair = smin(cap, back, 0.018).max(cut_face - 0.006) * k;
                 take(d_hair, REG_HAIR);
             }
             HairStyle::Long => {
-                let cap = sd_ellipsoid(pl, Vec3::new(0.0, 0.772, 0.016), Vec3::new(0.090, 0.098, 0.106));
+                let cap = sd_ellipsoid(pl, Vec3::new(0.0, 0.778, 0.014), Vec3::new(0.094, 0.102, 0.110));
                 let drape = sd_vertical_loft(
                     pl,
                     &[
-                        (0.49, 0.072, 0.092, 0.046),
-                        (0.60, 0.064, 0.095, 0.056),
-                        (0.71, 0.042, 0.092, 0.078),
-                        (0.78, 0.018, 0.088, 0.096),
+                        (0.49, 0.074, 0.098, 0.050),
+                        (0.60, 0.066, 0.100, 0.060),
+                        (0.71, 0.044, 0.096, 0.082),
+                        (0.78, 0.018, 0.092, 0.100),
                     ],
                     0.014,
                 );
                 let front_cut = (-0.018 - lz).max(0.0);
-                let face_cut = if ly < 0.765 && lz < 0.01 { (0.04 - lz).max(0.0) } else { 0.0 };
+                let face_cut = if ly < 0.772 && lz < 0.015 { (0.042 - lz).max(0.0) } else { 0.0 };
                 let d_hair = smin(cap, drape.max(front_cut * 0.5), 0.025).max(face_cut * 0.4) * k;
                 take(d_hair, REG_HAIR);
             }
@@ -209,7 +209,7 @@ pub fn eval_garments(
     (best_d, best_reg)
 }
 
-/// Perturbs vertex normals for cloth drape folds, seams, and hair grooves.
+/// Perturbs vertex normals gently for cloth drape folds, pleats, and hair grooves (no moiré).
 pub fn apply_surface_detail_normal(p: Vec3, n: Vec3, k: f32, region: u8) -> Vec3 {
     let lx = p.x / k;
     let ly = (p.y + 0.90) / k - 0.90;
@@ -217,30 +217,29 @@ pub fn apply_surface_detail_normal(p: Vec3, n: Vec3, k: f32, region: u8) -> Vec3
     let mut dn = Vec3::ZERO;
     match region {
         REG_SHIRT => {
-            let chest_fold = sin(ly * 72.0 + sin(lx * 24.0) * 1.4) * 0.07;
-            let sleeve_fold = if lx.abs() > 0.25 { cos(lx * 85.0 + ly * 18.0) * 0.09 } else { 0.0 };
-            dn = Vec3::new(sleeve_fold, chest_fold, chest_fold * 0.5);
+            let fold = sin(ly * 28.0 + sin(lx * 14.0)) * 0.035;
+            let sleeve = if lx.abs() > 0.28 { cos(lx * 34.0) * 0.04 } else { 0.0 };
+            dn = Vec3::new(sleeve, fold, fold * 0.35);
         }
         REG_TROUSERS => {
             let knee_mask = (1.0 - ((ly + 0.43).abs() / 0.14)).clamp(0.0, 1.0);
-            let crease = sin(ly * 92.0 + sin(lx * 30.0)) * (0.04 + 0.16 * knee_mask);
-            let seam = if (lx.abs() - 0.10).abs() > 0.062 { 0.06 } else { 0.0 };
-            dn = Vec3::new(seam, crease, crease * 0.6);
+            let crease = sin(ly * 38.0) * (0.02 + 0.08 * knee_mask);
+            dn = Vec3::new(0.0, crease, crease * 0.4);
         }
         REG_SKIRT => {
             let ang = aero_math::atan2(lz, lx);
-            let pleat = cos(ang * 14.0) * 0.28;
-            dn = Vec3::new(-sin(ang) * pleat, 0.02 * sin(ly * 40.0), cos(ang) * pleat);
+            let pleat = cos(ang * 14.0) * 0.18;
+            dn = Vec3::new(-sin(ang) * pleat, 0.0, cos(ang) * pleat);
         }
         REG_COAT => {
             let ang = aero_math::atan2(lz, lx);
-            let drape = cos(ang * 9.0) * 0.16 + sin(ly * 58.0) * 0.06;
-            dn = Vec3::new(-sin(ang) * drape, drape * 0.3, cos(ang) * drape);
+            let drape = cos(ang * 8.0) * 0.10;
+            dn = Vec3::new(-sin(ang) * drape, 0.0, cos(ang) * drape);
         }
         REG_HAIR => {
             let ang = aero_math::atan2(lz, lx);
-            let groove = sin(ang * 36.0 + ly * 22.0) * 0.18;
-            dn = Vec3::new(-sin(ang) * groove, 0.04 * cos(ly * 50.0), cos(ang) * groove);
+            let groove = sin(ang * 24.0) * 0.10;
+            dn = Vec3::new(-sin(ang) * groove, 0.0, cos(ang) * groove);
         }
         _ => {}
     }
@@ -261,7 +260,7 @@ pub fn region_color(spec: &HumanoidSpec, tag: u8) -> Vec3 {
         REG_HAT => spec.hat.unwrap_or(srgb_hex(0x3a, 0x2c, 0x20)),
         REG_HELMET => spec.helmet.unwrap_or(srgb_hex(0x60, 0x64, 0x6c)),
         REG_ARMOUR => spec.armour.unwrap_or(srgb_hex(0x7c, 0x80, 0x88)),
-        REG_LIPS => spec.skin_color * Vec3::new(0.92, 0.56, 0.56),
+        REG_LIPS => spec.skin_color * 0.65 + srgb_hex(0xb0, 0x5c, 0x58) * 0.35,
         REG_BROW => spec.hair_color * 0.85,
         REG_EYE_SCLERA => srgb_hex(0xe8, 0xe4, 0xde),
         REG_EYE_IRIS => spec.eye_color,
@@ -271,13 +270,13 @@ pub fn region_color(spec: &HumanoidSpec, tag: u8) -> Vec3 {
     }
 }
 
-/// Appends watertight eyeballs (sclera + iris + pupil) and upper eyelids into recessed eye sockets.
+/// Appends watertight eyeballs (sclera + iris + pupil) and upper eyelids tucked naturally in sockets.
 pub fn append_eyes_and_lids(body: &mut SkinnedBody, k: f32, spec: &HumanoidSpec, lod: u8) {
     let segs = if lod == 0 { 14 } else { 8 };
     let rings = if lod == 0 { 10 } else { 6 };
-    let r_eye = 0.0145 * k;
+    let r_eye = 0.012 * k;
     for &(sx, eye_bone, lid_bone) in &[(-1.0f32, B_EYE_L, B_EYELID_L), (1.0f32, B_EYE_R, B_EYELID_R)] {
-        let center = Vec3::new(sx * 0.031 * k, -0.90 + 1.644 * k, -0.078 * k);
+        let center = Vec3::new(sx * 0.030 * k, -0.90 + 1.654 * k, -0.079 * k);
         let mut eye = ShapeMesh::new();
         let mut reg_per_v = Vec::new();
         for ri in 0..=rings {
@@ -293,9 +292,9 @@ pub fn append_eyes_and_lids(body: &mut SkinnedBody, k: f32, spec: &HumanoidSpec,
                 eye.uvs.push(Vec2::new(si as f32 / segs as f32, ri as f32 / rings as f32));
                 eye.tangents.push(Vec4::new(cos(theta), 0.0, sin(theta), 1.0));
                 let front = -n.z;
-                let tag = if front > 0.96 {
+                let tag = if front > 0.975 {
                     REG_EYE_PUPIL
-                } else if front > 0.85 {
+                } else if front > 0.905 {
                     REG_EYE_IRIS
                 } else {
                     REG_EYE_SCLERA
@@ -314,7 +313,6 @@ pub fn append_eyes_and_lids(body: &mut SkinnedBody, k: f32, spec: &HumanoidSpec,
                 eye.indices.extend_from_slice(&[a, c, b, b, c, d]);
             }
         }
-        let base_v = body.mesh.positions.len();
         body.mesh.merge(&eye);
         for tag in reg_per_v {
             let col = region_color(spec, tag);
@@ -324,19 +322,18 @@ pub fn append_eyes_and_lids(body: &mut SkinnedBody, k: f32, spec: &HumanoidSpec,
             body.region_tags.push(tag);
             body.ao.push(1.0);
         }
-        let _ = base_v;
 
-        // Upper eyelid cap (rotates down around X on `eyelid_l/r` to blink smoothly).
+        // Upper eyelid cap resting naturally over top 20% of eyeball; rotates down to blink.
         let mut lid = ShapeMesh::new();
-        let lr = r_eye * 1.14;
+        let lr = r_eye * 1.18;
         let l_segs = if lod == 0 { 10 } else { 6 };
         let l_rings = 4usize;
         for ri in 0..=l_rings {
-            let phi = 0.25 + (PI * 0.5 - 0.25) * (ri as f32 / l_rings as f32);
+            let phi = 0.05 + (PI * 0.5 - 0.05) * (ri as f32 / l_rings as f32);
             let cp = cos(phi);
             let sp = sin(phi);
             for si in 0..=l_segs {
-                let theta = -PI * 0.45 + PI * 0.90 * (si as f32 / l_segs as f32);
+                let theta = -PI * 0.48 + PI * 0.96 * (si as f32 / l_segs as f32);
                 let n = Vec3::new(sin(theta) * cp, sp, -cos(theta) * cp);
                 lid.positions.push(center + n * lr);
                 lid.normals.push(n);
@@ -354,7 +351,7 @@ pub fn append_eyes_and_lids(body: &mut SkinnedBody, k: f32, spec: &HumanoidSpec,
                 lid.indices.extend_from_slice(&[a, c, b, b, c, d]);
             }
         }
-        append_rigid_part(body, lid, lid_bone, REG_EYELID, spec.skin_color, 0.86);
+        append_rigid_part(body, lid, lid_bone, REG_EYELID, spec.skin_color, 0.88);
     }
 }
 

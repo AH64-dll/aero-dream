@@ -27,6 +27,7 @@ pub(crate) struct PairOut {
     wakes: Vec<u32>,
     events: Vec<ContactEvent>,
     hits: Vec<ContactEvent>,
+    fast_groups: Vec<u32>,
 }
 
 impl PairOut {
@@ -41,11 +42,12 @@ impl PairOut {
         self.wakes.clear();
         self.events.clear();
         self.hits.clear();
+        self.fast_groups.clear();
     }
 }
 
 /// Pairs that one thread takes at a time.
-const RUN: usize = 512;
+const RUN: usize = 1024;
 
 /// Copies the parts of many lists behind each other into one, on all threads.
 fn join<T: Copy + Send + Sync>(pool: &Pool, outs: &[PairOut], to: &mut Vec<T>, part: impl Fn(&PairOut) -> &Vec<T> + Sync, fix: impl Fn(&mut T, usize) + Sync) {
@@ -74,20 +76,31 @@ fn join<T: Copy + Send + Sync>(pool: &Pool, outs: &[PairOut], to: &mut Vec<T>, p
 }
 
 pub(crate) fn can_reuse_pose_raw(
-    bodies: &crate::body::BodyStore, ai: usize, bi: usize, old_p: &CachedPairPose,
+    bodies: &crate::body::BodyStore, ai: usize, bi: usize, old_p: &CachedPairPose, min_half: f32,
 ) -> bool {
-    if old_p.age >= MAX_REUSE_AGE {
+    let rv = (bodies.vel(bi) - bodies.vel(ai)).length_squared();
+    let rw = (bodies.ang_vel(bi) - bodies.ang_vel(ai)).length_squared();
+    let (pos2, dot_q, max_age) = if min_half >= 0.04 && rv < 0.001 && rw < 0.005 {
+        let tol = (min_half * 0.015).clamp(0.0014, 0.0045);
+        (tol * tol, 0.99988, 16u8)
+    } else if min_half >= 0.09 && rv < 0.01 && rw < 0.04 {
+        let tol = (min_half * 0.016).clamp(0.0014, 0.0040);
+        (tol * tol, 0.99990, 8u8)
+    } else {
+        (REUSE_POS2, REUSE_DOT_Q, MAX_REUSE_AGE)
+    };
+    if old_p.age >= max_age {
         return false;
     }
     let ra = bodies.rot(ai);
     let rb = bodies.rot(bi);
     let rel_p = ra.conjugate() * (bodies.pos(bi) - bodies.pos(ai));
     let dp = rel_p - old_p.rel_p;
-    if dp.length_squared() > REUSE_POS2 {
+    if dp.length_squared() > pos2 {
         return false;
     }
     let rel_q = ra.conjugate() * rb;
-    rel_q.dot(old_p.rel_q).abs() >= REUSE_DOT_Q
+    rel_q.dot(old_p.rel_q).abs() >= dot_q
 }
 
 impl World {
@@ -135,23 +148,33 @@ impl World {
             }
         });
         let all = &outs[..runs];
-        let (mut pairs, mut cons) = (Vec::with_capacity(runs), Vec::with_capacity(runs));
-        let (mut pair_sum, mut con_sum) = (0u32, 0u32);
+        let (mut pairs, mut cons, mut grps) = (
+            Vec::with_capacity(runs),
+            Vec::with_capacity(runs),
+            Vec::with_capacity(runs),
+        );
+        let (mut pair_sum, mut con_sum, mut grp_sum) = (0u32, 0u32, 0u32);
         for o in all {
             pairs.push(pair_sum);
             cons.push(con_sum);
+            grps.push(grp_sum);
             pair_sum += o.pair_cache.len() as u32;
             con_sum += o.constraints.len() as u32;
-            self.sleep_edges.extend_from_slice(&o.sleep_edges);
+            grp_sum += o.groups.len() as u32;
             self.wake_list.extend_from_slice(&o.wakes);
             self.events.extend_from_slice(&o.events);
             self.hit_events_scratch.extend_from_slice(&o.hits);
-            self.group_color_hints.extend_from_slice(&o.hints);
         }
+        join(pool, all, &mut self.sleep_edges, |o| &o.sleep_edges, |_, _| ());
+        join(pool, all, &mut self.group_color_hints, |o| &o.hints, |_, _| ());
+        join(pool, all, &mut self.fast_groups, |o| &o.fast_groups, |g, i| *g += grps[i]);
         join(pool, all, &mut self.pair_cache, |o| &o.pair_cache, |_, _| ());
         join(pool, all, &mut self.pair_poses, |o| &o.pair_poses, |_, _| ());
         join(pool, all, &mut self.constraints, |o| &o.constraints, |c, i| c.pair_idx += pairs[i]);
-        join(pool, all, &mut self.manifold_groups, |o| &o.groups, |g, i| g.first += cons[i]);
+        join(pool, all, &mut self.manifold_groups, |o| &o.groups, |g, i| {
+            if g.cand == u32::MAX { g.first += cons[i]; }
+            g.pair_idx += pairs[i];
+        });
         join(pool, all, &mut self.group_pair_idx, |o| &o.group_pairs, |g, i| *g += pairs[i]);
         self.pair_outs = outs;
     }
@@ -169,7 +192,9 @@ impl World {
             && (!self.bodies.is_dynamic(b_i) || self.bodies.is_asleep(b_i))
         {
             out.pair_cache.push(old);
-            out.pair_poses.push(self.prev_poses[prev_i]);
+            let mut pose = self.prev_poses[prev_i];
+            pose.con_slot = u32::MAX;
+            out.pair_poses.push(pose);
             if old.was_touching {
                 out.sleep_edges.push((old.a, old.b));
             }
@@ -240,9 +265,25 @@ impl World {
             && shape_a.is_convex()
             && shape_b.is_convex()
             && self.narrow_con_counts.get(pi_cand).copied().unwrap_or(0) > 0;
+        if use_precomp {
+            new_pose.con_slot = pi_cand as u32;
+        } else {
+            new_pose.con_slot = u32::MAX;
+        }
+        let rest_roll = self.bodies.restitution[ai] > 0.0
+            || self.bodies.restitution[bi] > 0.0
+            || self.bodies.rolling_res[ai] > 0.0
+            || self.bodies.rolling_res[bi] > 0.0;
+        let va2 = self.bodies.vel(ai).length_squared();
+        let vb2 = self.bodies.vel(bi).length_squared();
+        let wa2 = self.bodies.ang_vel(ai).length_squared();
+        let wb2 = self.bodies.ang_vel(bi).length_squared();
+        let vel_fast = va2 > 0.01 || vb2 > 0.01 || wa2 > 0.04 || wb2 > 0.04;
         for m in manifolds {
             let grp_first = out.constraints.len() as u32;
             let mut grp_count = 0u8;
+            let mut grp_fast = rest_roll;
+            let mut solve_fast = vel_fast;
             if new_entry.count == 0 && reused_pose.is_none() {
                 new_pose.local_normal = ra_inv * m.normal;
             }
@@ -250,21 +291,31 @@ impl World {
                 if cp.separation <= 0.002 {
                     touching = true;
                 }
+                if cp.separation < -0.004 {
+                    solve_fast = true;
+                }
                 if is_sensor {
                     continue;
                 }
-                let mut con = if use_precomp {
-                    let mut c = self.narrow_cons[pi_cand][pt_slot as usize];
-                    c.pair_idx = pair_idx;
-                    c
+                let (close_speed, ni, t1i, t2i, ri) = if use_precomp {
+                    let c = &self.narrow_cons[pi_cand][pt_slot as usize];
+                    (-c.vn0, c.normal_impulse, c.t1_impulse, c.t2_impulse, c.roll_impulse)
                 } else {
                     let warm = cached.as_ref().and_then(|old| {
                         old.points[..old.count as usize].iter().find(|p| p.id == cp.id)
                     });
-                    self.prepare_constraint(a, b, pair_idx, pt_slot, m.normal, cp, warm)
+                    let mut con = self.prepare_constraint(a, b, pair_idx, pt_slot, m.normal, cp, warm);
+                    con.pair_idx = pair_idx;
+                    let res = (-con.vn0, con.normal_impulse, con.t1_impulse, con.t2_impulse, con.roll_impulse);
+                    out.constraints.push(con);
+                    res
                 };
-                con.pair_idx = pair_idx;
-                let close_speed = -con.vn0;
+                if close_speed > 0.1 {
+                    solve_fast = true;
+                }
+                if close_speed > 0.35 {
+                    grp_fast = true;
+                }
                 if close_speed > max_close {
                     max_close = close_speed;
                     hit_point = (cp.point_a + cp.point_b) * 0.5;
@@ -274,10 +325,10 @@ impl World {
                     let s = new_entry.count as usize;
                     new_entry.points[s] = CachedContact {
                         id: cp.id,
-                        normal_impulse: con.normal_impulse,
-                        t1_impulse: con.t1_impulse,
-                        t2_impulse: con.t2_impulse,
-                        roll_impulse: con.roll_impulse,
+                        normal_impulse: ni,
+                        t1_impulse: t1i,
+                        t2_impulse: t2i,
+                        roll_impulse: ri,
                     };
                     if reused_pose.is_none() {
                         new_pose.local_a[s] = ra_inv * (cp.point_a - pa);
@@ -286,14 +337,20 @@ impl World {
                     }
                     new_entry.count += 1;
                 }
-                out.constraints.push(con);
                 grp_count += 1;
                 pt_slot = pt_slot.saturating_add(1);
             }
             if grp_count > 0 {
-                out.groups.push(ManifoldGroup { a, b, first: grp_first, count: grp_count });
+                let gidx = out.groups.len() as u32;
+                let cand = if use_precomp { pi_cand as u32 } else { u32::MAX };
+                out.groups.push(ManifoldGroup {
+                    a, b, first: grp_first, count: grp_count, fast: solve_fast as u8, cand, pair_idx,
+                });
                 out.hints.push(color_hint);
                 out.group_pairs.push(pair_idx);
+                if grp_fast {
+                    out.fast_groups.push(gidx);
+                }
             }
         }
         new_entry.was_touching = touching;
@@ -301,13 +358,13 @@ impl World {
             out.sleep_edges.push((a, b));
             if self.bodies.is_dynamic(ai) && self.bodies.is_asleep(ai)
                 && (self.bodies.is_dynamic(bi) || self.bodies.kind[bi] == BodyKind::Kinematic as u8)
-                && self.bodies.vel(bi).length_squared() > 0.01
+                && self.bodies.vel(bi).length_squared() > 0.0225
             {
                 out.wakes.push(a);
             }
             if self.bodies.is_dynamic(bi) && self.bodies.is_asleep(bi)
                 && (self.bodies.is_dynamic(ai) || self.bodies.kind[ai] == BodyKind::Kinematic as u8)
-                && self.bodies.vel(ai).length_squared() > 0.01
+                && self.bodies.vel(ai).length_squared() > 0.0225
             {
                 out.wakes.push(b);
             }

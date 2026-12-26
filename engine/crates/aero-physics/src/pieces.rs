@@ -100,10 +100,10 @@ impl Lump {
     }
 
     /// Takes away what lies in front of the plane. The new face remembers who made it.
-    fn clip(&mut self, normal: Vec3, distance: f32, other: u32) {
+    fn clip(&mut self, normal: Vec3, distance: f32, other: u32) -> bool {
         let side: Vec<f32> = self.points.iter().map(|p| p.dot(normal) - distance).collect();
         if side.iter().all(|d| *d <= 1e-6) {
-            return;
+            return false;
         }
         let mut made: Vec<((u32, u32), u32)> = Vec::new();
         let mut rim: Vec<u32> = Vec::new();
@@ -150,6 +150,7 @@ impl Lump {
             turned.sort_by(|a, b| a.0.total_cmp(&b.0));
             self.faces.push(Face { other, corners: turned.into_iter().map(|t| t.1).collect() });
         }
+        true
     }
 
     /// The area as a vector along the normal, and the middle.
@@ -185,36 +186,86 @@ impl Lump {
 }
 
 /// Points spread over a grid of boxes one unit wide, each somewhere in its own box of the grid.
+/// `multiscale` merges some neighbours into slabs and splits others into clustered small rubble.
 struct Grid {
     counts: [i32; 3],
     points: Vec<Vec3>,
+    cell_lists: Vec<Vec<u32>>,
 }
 
 impl Grid {
-    fn new(counts: [i32; 3], half: Vec3, wild: f32, rng: &mut Rng) -> Grid {
-        let mut points = Vec::new();
+    fn new(counts: [i32; 3], half: Vec3, wild: f32, multiscale: bool, rng: &mut Rng) -> Grid {
+        let total = (counts[0] * counts[1] * counts[2]) as usize;
+        let mut points = Vec::with_capacity(total);
+        let mut cell_lists = vec![Vec::new(); total];
+        let allow_multi = multiscale && total >= 8;
         for z in 0..counts[2] {
             for y in 0..counts[1] {
                 for x in 0..counts[0] {
-                    let mut spot = |i: i32, n: i32| i as f32 + 0.5 + if n > 1 { rng.range(-wild, wild) } else { 0.0 };
-                    points.push(Vec3::new(spot(x, counts[0]), spot(y, counts[1]), spot(z, counts[2])) - half);
+                    let ci = (x + counts[0] * (y + counts[1] * z)) as usize;
+                    let mut spot = |i: i32, n: i32| {
+                        i as f32 + 0.5 + if n > 1 { rng.range(-wild, wild) } else { 0.0 }
+                    };
+                    let base = Vec3::new(spot(x, counts[0]), spot(y, counts[1]), spot(z, counts[2])) - half;
+                    if allow_multi {
+                        let roll = rng.range(0.0, 1.0);
+                        // Drop ~16% of seeds so neighbours expand into large slabs; split ~28% into
+                        // clusters of small rubble while keeping varied medium lumps between them.
+                        if roll < 0.16 && !points.is_empty() {
+                            continue;
+                        }
+                        let pid = points.len() as u32;
+                        points.push(base);
+                        cell_lists[ci].push(pid);
+                        if roll > 0.72 && points.len() + 2 <= MOST_CELLS {
+                            let extra = if roll > 0.88 { 2 } else { 1 };
+                            for _ in 0..extra {
+                                let jitter = Vec3::new(
+                                    if counts[0] > 1 { rng.range(-0.42, 0.42) } else { 0.0 },
+                                    if counts[1] > 1 { rng.range(-0.42, 0.42) } else { 0.0 },
+                                    if counts[2] > 1 { rng.range(-0.42, 0.42) } else { 0.0 },
+                                );
+                                let lo = -half + Vec3::splat(0.08);
+                                let hi = half - Vec3::splat(0.08);
+                                let p2 = (base + jitter).max(lo).min(hi);
+                                // Keep extra rubble seeds well spaced so no microscopic sliver
+                                // forms (which would get extreme inverse inertia and launch fast).
+                                let far_enough = cell_lists[ci].iter()
+                                    .all(|&id| (p2 - points[id as usize]).length_squared() > 0.28);
+                                if far_enough {
+                                    let pid2 = points.len() as u32;
+                                    points.push(p2);
+                                    cell_lists[ci].push(pid2);
+                                }
+                            }
+                        }
+                    } else {
+                        let pid = points.len() as u32;
+                        points.push(base);
+                        cell_lists[ci].push(pid);
+                    }
                 }
             }
         }
-        Grid { counts, points }
+        Grid { counts, points, cell_lists }
     }
 
     /// Those whose cells may touch that of point `i`, nearest first.
-    fn near(&self, i: usize) -> Vec<(f32, u32)> {
+    fn near(&self, i: usize, half: Vec3, multiscale: bool) -> Vec<(f32, u32)> {
         let [nx, ny, nz] = self.counts;
-        let at = [i as i32 % nx, i as i32 / nx % ny, i as i32 / nx / ny];
+        let p = self.points[i];
+        let coord = |v: f32, h: f32, n: i32| ((v + h).floor() as i32).clamp(0, n - 1);
+        let at = [coord(p.x, half.x, nx), coord(p.y, half.y, ny), coord(p.z, half.z, nz)];
+        let r = if multiscale { 3 } else { 2 };
         let mut out = Vec::with_capacity(64);
-        for z in (at[2] - 2).max(0)..(at[2] + 3).min(nz) {
-            for y in (at[1] - 2).max(0)..(at[1] + 3).min(ny) {
-                for x in (at[0] - 2).max(0)..(at[0] + 3).min(nx) {
-                    let j = (x + nx * (y + ny * z)) as usize;
-                    if j != i {
-                        out.push((self.points[i].distance(self.points[j]), j as u32));
+        for z in (at[2] - r).max(0)..(at[2] + r + 1).min(nz) {
+            for y in (at[1] - r).max(0)..(at[1] + r + 1).min(ny) {
+                for x in (at[0] - r).max(0)..(at[0] + r + 1).min(nx) {
+                    let ci = (x + nx * (y + ny * z)) as usize;
+                    for &j in &self.cell_lists[ci] {
+                        if j as usize != i {
+                            out.push((p.distance(self.points[j as usize]), j));
+                        }
                     }
                 }
             }
@@ -225,24 +276,29 @@ impl Grid {
 }
 
 /// The parts of Voronoi's diagram inside the box. It is made in a space where pieces are as wide as high, and then stretched.
-fn lumps(half: Vec3, sizes: Vec3, wild: f32, seed: u32) -> Vec<Lump> {
-    let counts = [(half.x, sizes.x), (half.y, sizes.y), (half.z, sizes.z)].map(|(h, s)| ((h * 2.0 / s).round() as i32).clamp(1, 256));
+fn lumps(half: Vec3, sizes: Vec3, wild: f32, multiscale: bool, seed: u32) -> Vec<Lump> {
+    let counts = [(half.x, sizes.x), (half.y, sizes.y), (half.z, sizes.z)]
+        .map(|(h, s)| ((h * 2.0 / s).round() as i32).clamp(1, 256));
     let box_half = Vec3::new(counts[0] as f32, counts[1] as f32, counts[2] as f32) * 0.5;
     let stretch = Vec3::new(half.x / box_half.x, half.y / box_half.y, half.z / box_half.z);
-    let grid = Grid::new(counts, box_half, wild, &mut Rng::new(seed as u64 + 1));
-    let reach = Vec3::splat(3.0);
+    let grid = Grid::new(counts, box_half, wild, multiscale, &mut Rng::new(seed as u64 + 1));
+    let reach = Vec3::splat(if multiscale { 4.0 } else { 3.0 });
     (0..grid.points.len()).map(|i| {
         let p = grid.points[i];
         let mut lump = Lump::block((p - reach).max(-box_half), (p + reach).min(box_half));
-        for (distance, j) in grid.near(i) {
+        let mut furthest = lump.faces.iter().flat_map(|f| &f.corners)
+            .map(|c| lump.points[*c as usize].distance(p)).fold(0.0f32, f32::max);
+        for (distance, j) in grid.near(i, box_half, multiscale) {
             // Whoever is further than twice the furthest corner can't cut anything any more.
-            let furthest = lump.faces.iter().flat_map(|f| &f.corners).map(|c| lump.points[*c as usize].distance(p)).fold(0.0, f32::max);
             if distance > furthest * 2.0 {
                 break;
             }
             let q = grid.points[j as usize];
             let normal = (q - p) / distance.max(1e-9);
-            lump.clip(normal, normal.dot((p + q) * 0.5), j);
+            if lump.clip(normal, normal.dot((p + q) * 0.5), j) {
+                furthest = lump.faces.iter().flat_map(|f| &f.corners)
+                    .map(|c| lump.points[*c as usize].distance(p)).fold(0.0f32, f32::max);
+            }
         }
         lump.points.iter_mut().for_each(|p| *p = *p * stretch);
         lump
@@ -305,30 +361,40 @@ fn touching(lumps: &[Lump]) -> Vec<PatternBond> {
 
 impl Pattern {
     pub fn new(cut: Cut) -> Pattern {
-        let half = cut.half.max(Vec3::splat(0.005));
+        let lo = Vec3::splat(0.005);
+        let hi = Vec3::splat(500.0);
+        let half = Vec3::new(
+            if cut.half.x.is_finite() { cut.half.x.clamp(lo.x, hi.x) } else { 0.5 },
+            if cut.half.y.is_finite() { cut.half.y.clamp(lo.y, hi.y) } else { 0.5 },
+            if cut.half.z.is_finite() { cut.half.z.clamp(lo.z, hi.z) } else { 0.5 },
+        );
         let volume = half.x * half.y * half.z * 8.0;
         let longest = half.x.max(half.y).max(half.z);
         // Larger pieces rather than too many of them. A thin thing has only one layer.
         let mut size = if cut.size.is_finite() { cut.size.clamp(0.02, longest) } else { longest * 0.25 };
         let many = |size: f32| [half.x, half.y, half.z].iter().map(|h| (h * 2.0 / size).round().max(1.0)).product::<f32>();
-        while many(size) * if cut.kind == PatternKind::Brick { 2.2 } else { 1.0 } > MOST_CELLS as f32 {
-            size *= 1.1;
+        let mut guard = 0u32;
+        while size < longest && guard < 256
+            && many(size) * if cut.kind == PatternKind::Brick { 2.2 } else { 1.0 } > MOST_CELLS as f32
+        {
+            size = (size * 1.15).min(longest);
+            guard += 1;
         }
         let thinnest = half.x.min(half.y).min(half.z);
         let lumps = match cut.kind {
             PatternKind::Brick => bricks(half, size),
-            PatternKind::Stone => lumps(half, Vec3::splat(size), 0.42, cut.seed),
+            PatternKind::Stone => lumps(half, Vec3::splat(size), 0.46, true, cut.seed),
             PatternKind::Glass => {
                 let sizes = [half.x, half.y, half.z].map(|h| if h == thinnest { h * 4.0 } else { size });
-                lumps(half, Vec3::from_array(sizes), 0.48, cut.seed)
+                lumps(half, Vec3::from_array(sizes), 0.48, false, cut.seed)
             }
             PatternKind::Wood => {
                 let sizes = [half.x, half.y, half.z].map(|h| if h == longest { size * 3.0 } else { size * 0.5 });
-                lumps(half, Vec3::from_array(sizes), 0.4, cut.seed)
+                lumps(half, Vec3::from_array(sizes), 0.4, false, cut.seed)
             }
             PatternKind::Metal => {
                 let sizes = [half.x, half.y, half.z].map(|h| if h == thinnest { h * 3.5 } else { size * 1.15 });
-                lumps(half, Vec3::from_array(sizes), 0.3, cut.seed)
+                lumps(half, Vec3::from_array(sizes), 0.3, false, cut.seed)
             }
         };
         let least = volume / lumps.len().max(1) as f32 * 1e-3;

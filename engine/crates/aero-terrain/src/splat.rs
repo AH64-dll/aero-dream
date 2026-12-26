@@ -50,16 +50,16 @@ pub fn rules_for_kind(kind: TerrainKind, max_height: f32) -> [MaterialRule; MAX_
         ],
         TerrainKind::Mountains => [
             // Valley grass below alpine line, yielding to dirt/scree and granite rock on slopes.
-            MaterialRule { min_height: -h, max_height: h * 0.44, max_slope: 0.20, weight: 1.25, ..Default::default() },
-            MaterialRule { min_height: -h, max_height: h * 0.62, min_slope: 0.08, max_slope: 0.30, weight: 1.0, ..Default::default() },
+            MaterialRule { min_height: -h, max_height: h * 0.46, max_slope: 0.20, weight: 1.25, ..Default::default() },
+            MaterialRule { min_height: -h, max_height: h * 0.64, min_slope: 0.07, max_slope: 0.28, weight: 1.05, ..Default::default() },
             // Rock dominates steep cliffs at every elevation, cutting sharply through snowfields.
-            MaterialRule { min_slope: 0.17, max_slope: 1.0, weight: 1.95, ..Default::default() },
+            MaterialRule { min_slope: 0.13, max_slope: 1.0, weight: 2.15, ..Default::default() },
             MaterialRule { weight: 0.0, ..Default::default() }, // sand
             // Snow crowns high ridges and shaded pockets; steep faces shed snow to expose rock.
-            MaterialRule { min_height: h * 0.58, max_height: h * 2.0, max_slope: 0.22, weight: 1.50, ..Default::default() },
-            MaterialRule { min_height: -h, max_height: h * 0.26, min_wetness: 0.68, max_slope: 0.16, weight: 0.45, ..Default::default() },
+            MaterialRule { min_height: h * 0.54, max_height: h * 2.0, max_slope: 0.19, weight: 1.50, ..Default::default() },
+            MaterialRule { min_height: -h, max_height: h * 0.24, min_wetness: 0.68, max_slope: 0.15, weight: 0.45, ..Default::default() },
             MaterialRule { weight: 0.0, ..Default::default() }, // road
-            MaterialRule { min_height: -h, max_height: h * 0.24, min_wetness: 0.92, max_slope: 0.12, weight: 0.55, ..Default::default() },
+            MaterialRule { min_height: -h, max_height: h * 0.22, min_wetness: 0.92, max_slope: 0.12, weight: 0.55, ..Default::default() },
         ],
         TerrainKind::Islands => [
             MaterialRule { min_height: 3.5, max_height: h * 1.2, max_slope: 0.26, weight: 1.25, ..Default::default() },

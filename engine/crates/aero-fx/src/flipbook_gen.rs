@@ -75,7 +75,7 @@ pub struct VolumetricFlipbook {
     pub light_bf_mv: Vec<u8>,
 }
 
-const CACHE_MAGIC: &[u8; 8] = b"AEROFLV6";
+const CACHE_MAGIC: &[u8; 8] = b"AEROFLV7";
 
 fn clamp01(x: f32) -> f32 {
     x.clamp(0.0, 1.0)
@@ -124,79 +124,91 @@ fn billow(p: Vec3, seed: u32, octaves: u32) -> f32 {
 fn density_at(kind: FlipbookKind, dx: f32, dy: f32, dz: f32, t: f32) -> (f32, f32) {
     let r = (dx * dx + dy * dy + dz * dz).sqrt();
     let r2d = (dx * dx + dy * dy).sqrt();
-    // Smooth border fade keeps every cell strictly zero-alpha at its edges.
-    let border = smoothstep(0.96, 0.56, r2d);
+    // Generous soft border keeps every cell strictly zero-alpha well before its edges (zero discs!).
+    let border = smoothstep(0.90, 0.40, r2d);
     match kind {
         FlipbookKind::Smoke => {
-            // Asymmetric wispy cauliflower lobe: warped by fbm so silhouettes never read as circles.
-            let rad = 0.48 + powf(t, 0.68) * 0.42;
-            let lift = Vec3::new(dx * 2.0 + t * 0.35, dy * 2.0 + t * 0.72, dz * 2.0 + t * 1.15);
+            // Feathery billowing cauliflower lobe with broken wispy edges and internal density holes.
+            let rad = 0.46 + powf(t, 0.65) * 0.40;
+            let lift = Vec3::new(dx * 2.15 + t * 0.38, dy * 2.15 + t * 0.78, dz * 2.15 + t * 1.18);
             let w = Vec3::new(
                 fbm(lift + Vec3::new(4.1, 0.0, 0.0), 401, 2) - 0.5,
                 fbm(lift + Vec3::new(0.0, 7.3, 0.0), 409, 2) - 0.5,
                 fbm(lift + Vec3::new(0.0, 0.0, 11.7), 419, 2) - 0.5,
-            ) * 0.72;
+            ) * 0.92;
             let b = billow(lift + w, 431, 4);
-            let n = fbm(lift * 1.45 + w * 0.8, 443, 3);
-            let lobe = b * 0.58 + n * 0.42;
-            let erode = t * 0.38;
-            let sd = r / rad - (lobe - 0.47) * 1.28 + erode * 0.28;
-            let dens = smoothstep(1.02, 0.16, sd) * border;
-            let fade = smoothstep(0.0, 0.12, t + 0.08) * smoothstep(1.0, 0.48, t);
-            (clamp01(dens * fade * 1.08), lobe)
+            let n = fbm(lift * 1.65 + w * 0.9, 443, 3);
+            let fine = fbm(lift * 3.1 + w * 0.6, 457, 2);
+            let lobe = b * 0.48 + n * 0.34 + fine * 0.18;
+            let erode = t * 0.44;
+            let sd = r / rad - (lobe - 0.48) * 1.55 + erode * 0.34;
+            let dens = smoothstep(1.04, 0.22, sd) * border;
+            let fade = smoothstep(0.0, 0.10, t + 0.08) * smoothstep(1.0, 0.42, t);
+            (clamp01(dens * fade * 1.06), lobe)
         }
         FlipbookKind::Explosion => {
-            // Rolling fuel fireball: turbulent incandescent fissures wrapped in thick soot lobes.
-            let rad = 0.38 + powf(t, 0.44) * 0.56;
-            let p = Vec3::new(dx * 2.35, dy * 2.35 + t * 0.42, dz * 2.35 + t * 1.8);
+            // Rolling fuel fireball: blazing core fissures wrapped in thick turbulent soot lobes.
+            let rad = 0.44 + powf(t, 0.40) * 0.50;
+            let p = Vec3::new(dx * 2.45, dy * 2.45 + t * 0.48, dz * 2.45 + t * 1.9);
             let warp = Vec3::new(
                 fbm(p + Vec3::new(2.7, 0.0, 0.0), 877, 2) - 0.5,
                 fbm(p + Vec3::new(0.0, 5.1, 0.0), 881, 2) - 0.5,
                 fbm(p + Vec3::new(0.0, 0.0, 9.3), 887, 2) - 0.5,
-            ) * 0.68;
+            ) * 0.85;
             let b = billow(p + warp, 907, 4);
-            let fine = fbm(p * 2.0 + warp, 919, 3);
-            let lobe = b * 0.62 + fine * 0.38;
-            let erode = t * t * 0.34;
-            let sd = r / rad - (lobe - 0.46) * 1.18 + erode;
-            let dens = smoothstep(1.02, 0.18, sd) * border;
-            let fade = smoothstep(1.0, 0.46, t * 0.88);
-            // Hot core fissures stay bright through crevices; outer rolled crests cool into soot.
+            let fine = fbm(p * 2.3 + warp, 919, 3);
+            let crack = 1.0 - (noise::perlin(p * 2.8 + warp * 1.2, 929)).abs();
+            let lobe = b * 0.56 + fine * 0.44;
+            let erode = t * t * 0.38;
+            let sd = r / rad - (lobe - 0.47) * 1.42 + erode;
+            let dens = smoothstep(1.04, 0.20, sd) * border;
+            let fade = smoothstep(1.0, 0.44, t * 0.86);
+            // Deep cracks glow hot longer while outer billowing crests cool into charcoal soot.
             let heat = clamp01(
-                (1.0 - t * 1.05) * 1.08 + (1.0 - (r / rad).min(1.0)) * 0.42
-                    + (fine - 0.5) * 0.58 - (1.0 - b) * 0.52,
+                (1.0 - t * 0.95) * 1.06
+                    + (1.0 - (r / rad).min(1.0)) * 0.46
+                    + (crack - 0.55) * 0.65
+                    - (1.0 - b) * 0.48,
             );
-            (clamp01(dens * fade * 1.18), heat)
+            (clamp01(dens * fade * 1.22), heat)
         }
         FlipbookKind::Fire => {
-            // Rising curl-advected flame licks with ragged detached tips and white-hot base.
+            // Thin flickering S-curve flame tongues that pinch off and detach into wisps at the tip.
             let y_up = clamp01(0.5 - dy * 0.5);
-            let env = 0.60 * (1.0 - y_up * 0.78) * smoothstep(0.0, 0.18, y_up).max(0.20);
-            let p = Vec3::new(dx * 2.8, y_up * 2.5 - t * 3.0, dz * 2.4 + t * 1.7);
-            let warp = fbm(p, 211, 3) - 0.5;
-            let b = billow(p * 1.45 + Vec3::new(warp * 1.4, -t * 2.1, 0.0), 307, 4);
-            let dist_h = (dx + warp * (0.30 + y_up * 0.74)).abs() / env.max(0.06);
+            let taper = powf((1.0 - y_up).max(0.02), 0.72);
+            let base_round = smoothstep(0.0, 0.16, y_up).max(0.32);
+            let env = 0.48 * taper * base_round;
+            let p = Vec3::new(dx * 2.6, y_up * 3.1 - t * 3.6, dz * 2.4 + t * 2.1);
+            let sway = (fbm(Vec3::new(dx * 1.8, y_up * 2.2 - t * 2.8, dz * 1.5), 211, 2) - 0.5)
+                * (0.22 + y_up * 0.92);
+            let b = billow(p * 1.55 + Vec3::new(sway * 1.8, -t * 2.4, 0.0), 307, 4);
+            let pinch = fbm(p * 2.4 + Vec3::new(sway, -t * 3.2, 0.7), 317, 3);
+            let dist_h = (dx + sway).abs() / env.max(0.045);
+            let tongue = smoothstep(1.05, 0.14, dist_h);
+            // Pinch breaks the upper flame into crisp detached licking tips.
+            let detach_cut = smoothstep(0.98, 0.18, y_up + (1.0 - b) * 0.68 + (0.48 - pinch) * 0.52);
             let z_cut = smoothstep(0.85, 0.15, dz.abs());
-            let shape = smoothstep(1.08, 0.12, dist_h)
-                * smoothstep(1.02, 0.10, y_up + (1.0 - b) * 0.60)
-                * z_cut;
-            let life = smoothstep(0.0, 0.14, t + 0.16) * smoothstep(1.0, 0.50, t * 0.78);
-            let dens = clamp01(shape * border * life * 1.45);
+            let shape = tongue * detach_cut * z_cut;
+            let life = smoothstep(0.0, 0.10, t + 0.18) * smoothstep(1.0, 0.44, t * 0.80);
+            let dens = clamp01(shape * border * life * 1.55);
+            // Hotter near the inner base; cools swiftly along detached upper tips.
             let heat = clamp01(
-                (1.0 - y_up * 0.92) * 0.66 + (1.0 - dist_h) * 0.44 + (b - 0.42) * 0.58,
+                (1.0 - y_up * 1.05) * 0.78
+                    + (1.0 - dist_h.min(1.0)) * 0.42
+                    + (b - 0.44) * 0.52,
             );
             (dens, heat)
         }
         FlipbookKind::SoftGlow => {
-            // Irregular wispy dust/mist puff (never a plain round dot or square).
-            let p = Vec3::new(dx * 2.1, dy * 2.1, dz * 2.1 + t * 1.4);
-            let b = billow(p, 101, 3);
-            let n = fbm(p * 1.7, 131, 3);
-            let lobe = b * 0.5 + n * 0.5;
-            let rad = 0.52 + t * 0.34;
-            let sd = r / rad - (lobe - 0.45) * 1.15;
-            let dens = smoothstep(1.02, 0.14, sd) * border;
-            (clamp01(dens * (0.68 + 0.32 * n)), lobe)
+            // Irregular wispy dust cloud lobe with broken ragged rim (never a smooth disc).
+            let p = Vec3::new(dx * 2.3, dy * 2.3, dz * 2.3 + t * 1.5);
+            let b = billow(p, 101, 4);
+            let n = fbm(p * 2.0, 131, 3);
+            let lobe = b * 0.54 + n * 0.46;
+            let rad = 0.50 + t * 0.34;
+            let sd = r / rad - (lobe - 0.48) * 1.48;
+            let dens = smoothstep(1.02, 0.18, sd) * border;
+            (clamp01(dens * (0.64 + 0.36 * n)), lobe)
         }
         _ => (0.0, 0.0),
     }

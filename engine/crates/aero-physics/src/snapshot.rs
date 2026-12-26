@@ -8,7 +8,7 @@ use crate::world::{CachedContact, CachedPair, CachedPairPose, ShapeSlot, World};
 use aero_math::{Quat, Vec3};
 
 pub(crate) const MAGIC: &[u8; 8] = b"AEROPH3D";
-pub(crate) const VERSION: u32 = 3;
+pub(crate) const VERSION: u32 = 4;
 pub(crate) const MAX_ITEMS: u32 = 2_000_000;
 pub(crate) const MAX_SNAPSHOT_BYTES: usize = 256 * 1024 * 1024;
 
@@ -100,10 +100,27 @@ pub fn save_world(world: &World) -> Vec<u8> {
         w.quat(pose.rel_q);
         w.vec3(pose.local_normal);
         w.u8(pose.age);
+        let con_slot = pose.con_slot as usize;
+        let has_con = con_slot < world.narrow_cons.len();
+        w.bool(has_con);
         for k in 0..p.count as usize {
             w.vec3(pose.local_a[k]);
             w.vec3(pose.local_b[k]);
             w.f32(pose.sep[k]);
+            if has_con {
+                let c = &world.narrow_cons[con_slot][k];
+                w.vec3(Vec3::new(c.t1x, c.t1y, c.t1z));
+                w.vec3(Vec3::new(c.t2x, c.t2y, c.t2z));
+                w.f32(c.normal_mass);
+                w.f32(c.t1_mass);
+                w.f32(c.t2_mass);
+                w.f32(c.friction);
+                w.f32(c.restitution);
+                w.f32(c.rolling_res);
+                w.f32(c.sv_t1);
+                w.f32(c.sv_t2);
+                w.f32(c.anchor_radius);
+            }
         }
     }
 
@@ -155,7 +172,8 @@ pub fn load_world(world: &mut World, data: &[u8]) -> Result<(), PhysicsError> {
         let gen = r.u32()?;
         let present = r.bool()?;
         let shape = if present { Some(read_shape(&mut r, 0)?) } else { None };
-        shapes.push(ShapeSlot { gen, shape });
+        let min_half = shape.as_ref().map_or(0.0, |s| s.local_bounds().half().min_element().max(0.0));
+        shapes.push(ShapeSlot { gen, shape, min_half });
     }
 
     let mut free = [Vec::new(), Vec::new()];
@@ -248,6 +266,7 @@ pub fn load_world(world: &mut World, data: &[u8]) -> Result<(), PhysicsError> {
 
     let pair_count = r.count()?;
     let mut pairs_all = Vec::with_capacity(pair_count);
+    let mut narrow_cons = Vec::new();
     for _ in 0..pair_count {
         let a = r.u32()?;
         let b = r.u32()?;
@@ -270,17 +289,45 @@ pub fn load_world(world: &mut World, data: &[u8]) -> Result<(), PhysicsError> {
                 roll_impulse: r.f32()?,
             };
         }
+        let rel_p = r.vec3()?;
+        let rel_q = r.quat()?;
+        let local_normal = r.vec3()?;
+        let age = r.u8()?;
+        let has_con = r.bool()?;
         let mut pose = CachedPairPose {
-            rel_p: r.vec3()?,
-            rel_q: r.quat()?,
-            local_normal: r.vec3()?,
-            age: r.u8()?,
+            rel_p,
+            rel_q,
+            local_normal,
+            age,
+            con_slot: u32::MAX,
             ..CachedPairPose::default()
         };
+        let mut con_arr = [crate::solver_wide::ContactConstraint::default(); 4];
         for k in 0..count as usize {
             pose.local_a[k] = r.vec3()?;
             pose.local_b[k] = r.vec3()?;
             pose.sep[k] = r.f32()?;
+            if has_con {
+                let t1 = r.vec3()?;
+                let t2 = r.vec3()?;
+                let mut c = crate::solver_wide::ContactConstraint::default();
+                c.t1x = t1.x; c.t1y = t1.y; c.t1z = t1.z;
+                c.t2x = t2.x; c.t2y = t2.y; c.t2z = t2.z;
+                c.normal_mass = r.f32()?;
+                c.t1_mass = r.f32()?;
+                c.t2_mass = r.f32()?;
+                c.friction = r.f32()?;
+                c.restitution = r.f32()?;
+                c.rolling_res = r.f32()?;
+                c.sv_t1 = r.f32()?;
+                c.sv_t2 = r.f32()?;
+                c.anchor_radius = r.f32()?;
+                con_arr[k] = c;
+            }
+        }
+        if has_con {
+            pose.con_slot = narrow_cons.len() as u32;
+            narrow_cons.push(con_arr);
         }
         pairs_all.push((CachedPair { a, b, was_touching, count, color, points }, pose));
     }
@@ -338,6 +385,7 @@ pub fn load_world(world: &mut World, data: &[u8]) -> Result<(), PhysicsError> {
     world.bodies = bodies;
     world.pair_cache = pair_cache;
     world.pair_poses = pair_poses;
+    world.narrow_cons = narrow_cons;
     world.joints = joints;
     world.rebuild_tree();
     world.events.clear();

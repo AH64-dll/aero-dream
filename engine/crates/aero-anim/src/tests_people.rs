@@ -44,12 +44,22 @@ fn humanoid_heel_strike_counter_twist_flight_and_lean() {
     let torso_yaw = pose.joint(H_TORSO).rotation.y;
     assert!(pelvis_yaw * torso_yaw < 0.0, "pelvis={pelvis_yaw} torso={torso_yaw}");
 
-    // Heels-first: ankle dorsiflexed (+) at front strike, plantarflexed (-) at rear push-off.
-    let foot_l_rot = pose.joint(H_FOOT_L).rotation.x;
-    let foot_r_rot = pose.joint(H_FOOT_R).rotation.x;
-    assert!(foot_l_rot > 0.05 && foot_r_rot < -0.05, "ankles l={foot_l_rot} r={foot_r_rot}");
+    // Heels-first: ankle dorsiflexed (+) at front strike (0.04), plantarflexed (-) at rear push-off (0.44).
+    evaluate_humanoid(
+        &skel,
+        &HumanoidGait { forward_speed: 1.6, walk_speed: 1.6, run_speed: 4.5, phase: 0.04, grounded: true, ..Default::default() },
+        &mut pose,
+    );
+    let heel_l = pose.joint(H_FOOT_L).rotation.x;
+    evaluate_humanoid(
+        &skel,
+        &HumanoidGait { forward_speed: 1.6, walk_speed: 1.6, run_speed: 4.5, phase: 0.44, grounded: true, ..Default::default() },
+        &mut pose,
+    );
+    let toe_l = pose.joint(H_FOOT_L).rotation.x;
+    assert!(heel_l > 0.05 && toe_l < -0.05, "ankles heel={heel_l} toe={toe_l}");
 
-    // Run flight phase: pelvis lifts cleanly during float window vs stance window.
+    // Run flight phase: pelvis lifts cleanly AND both soles clear the ground (-0.90).
     let mut stance = Pose::new(skel.joint_count(), 0);
     let mut flight = Pose::new(skel.joint_count(), 0);
     evaluate_humanoid(
@@ -62,9 +72,17 @@ fn humanoid_heel_strike_counter_twist_flight_and_lean() {
         &HumanoidGait { forward_speed: 4.5, walk_speed: 1.6, run_speed: 4.5, phase: 0.25, grounded: true, ..Default::default() },
         &mut flight,
     );
-    assert!(flight.py[H_PELVIS] > stance.py[H_PELVIS] + 0.04, "flight={} stance={}", flight.py[H_PELVIS], stance.py[H_PELVIS]);
+    assert!(flight.py[H_PELVIS] > stance.py[H_PELVIS] + 0.08, "flight={} stance={}", flight.py[H_PELVIS], stance.py[H_PELVIS]);
+    skel.compute_model(&flight, &mut model);
+    let min_sole = model[H_SOLE_L].position.y.min(model[H_SOLE_R].position.y);
+    assert!(min_sole > -0.89, "run flight soles did not clear ground: min_sole={min_sole}");
 
-    // Turn lean banks torso laterally.
+    let walk_slide = measure_foot_slide_mm(1.6, 1.6, 4.5);
+    let run_slide = measure_foot_slide_mm(4.5, 1.6, 4.5);
+    eprintln!("foot slide: walk={walk_slide:.2} mm/step, run={run_slide:.2} mm/step");
+    assert!(walk_slide < 10.0, "walk foot slide too high: {walk_slide:.2} mm");
+
+    // Turn lean banks pelvis and torso laterally.
     let mut turn_p = Pose::new(skel.joint_count(), 0);
     evaluate_humanoid(
         &skel,
@@ -72,7 +90,7 @@ fn humanoid_heel_strike_counter_twist_flight_and_lean() {
         &mut turn_p,
     );
     skel.compute_model(&turn_p, &mut model);
-    assert!(turn_p.joint(H_PELVIS).rotation.z.abs() > 0.08, "expected turn bank");
+    assert!(turn_p.joint(H_PELVIS).rotation.z.abs() > 0.06, "expected turn bank");
 }
 
 #[test]

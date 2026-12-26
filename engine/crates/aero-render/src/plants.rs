@@ -5,8 +5,9 @@ use crate::data::{MaterialData, HOLES};
 use crate::draw::SHINE;
 use crate::kept::Kept;
 use crate::mesh::Stock;
-use crate::plant_impostor::{ImpostorFrame, IMP_SPECIES};
-use aero_gpu::{Buffer, Commands, Gpu, Memory, Structure};
+use crate::plant_atlas::PlantAtlasPaths;
+use crate::plant_impostor::{upload_impostor_atex, ImpostorAtlas, ImpostorFrame, IMP_SPECIES};
+use aero_gpu::{Buffer, Commands, Gpu, Image, Memory, Structure};
 use aero_math::{Affine, Mat4, Quat, Vec2, Vec3, Vec4};
 use aero_world::Entity;
 use std::collections::BTreeSet;
@@ -15,9 +16,9 @@ use std::collections::BTreeSet;
 pub const GRASS_GROUPS_PER_PATCH: u32 = 16;
 /// Far cutoff in metres beyond which grass blades have thinned smoothly to zero.
 pub const GRASS_MAX_DIST: f32 = 96.0;
-/// Near impostor crossfade band matching the 3D tree cutoff (~115 m).
-pub const IMP_NEAR_START: f32 = 82.0;
-pub const IMP_NEAR_END: f32 = 112.0;
+/// Near impostor crossfade band matching the 3D tree cutoff (~112 m).
+pub const IMP_NEAR_START: f32 = 104.0;
+pub const IMP_NEAR_END: f32 = 124.0;
 /// Far horizon impostor fade blending seamlessly into darkened forest-floor ground.
 pub const IMP_FAR_START: f32 = 1050.0;
 pub const IMP_FAR_END: f32 = 1480.0;
@@ -131,6 +132,7 @@ pub struct ImpostorDrawPush {
     pub near_end: f32,
     pub far_start: f32,
     pub far_end: f32,
+    pub wind: [f32; 2],
 }
 
 /// A tree that no longer stands: where it stood, and its trunk, or the logs that are left of it.
@@ -197,6 +199,10 @@ pub(crate) struct Plants {
     vis_cap: u64,
     pub args_buf: Option<Buffer>,
     frame_buf: Option<Buffer>,
+    imp_color_img: Option<Image>,
+    imp_normal_img: Option<Image>,
+    foliage_imgs: [Option<Image>; 3],
+    birch_imgs: [Option<Image>; 3],
     pub imp_cull_push: ImpostorCullPush,
     pub imp_draw_push: ImpostorDrawPush,
 }
@@ -290,6 +296,34 @@ impl Plants {
         Ok(true)
     }
 
+    /// Uploads resident full-resolution foliage cutout and birch bark atlases once so near trees start sharp.
+    pub fn ensure_plant_images(&mut self, c: &mut Commands, pa: &PlantAtlasPaths) -> crate::Result<([u32; 4], [u32; 4])> {
+        let srgb = [true, false, false];
+        for i in 0..3 {
+            if self.foliage_imgs[i].is_none() {
+                self.foliage_imgs[i] = Some(upload_impostor_atex(c, &pa.foliage[i], srgb[i])?);
+            }
+            if self.birch_imgs[i].is_none() {
+                self.birch_imgs[i] = Some(upload_impostor_atex(c, &pa.birch_bark[i], srgb[i])?);
+            }
+        }
+        let ids = |arr: &[Option<Image>; 3]| {
+            [arr[0].as_ref().unwrap().texture, arr[1].as_ref().unwrap().texture, arr[2].as_ref().unwrap().texture, 0]
+        };
+        Ok((ids(&self.foliage_imgs), ids(&self.birch_imgs)))
+    }
+
+    /// Uploads resident full-resolution impostor albedo/normal atlases once so distant trees never start blurry.
+    pub fn ensure_impostor_images(&mut self, c: &mut Commands, imp: &ImpostorAtlas) -> crate::Result<(u32, u32)> {
+        if self.imp_color_img.is_none() {
+            self.imp_color_img = Some(upload_impostor_atex(c, &imp.color, true)?);
+        }
+        if self.imp_normal_img.is_none() {
+            self.imp_normal_img = Some(upload_impostor_atex(c, &imp.normal, false)?);
+        }
+        Ok((self.imp_color_img.as_ref().unwrap().texture, self.imp_normal_img.as_ref().unwrap().texture))
+    }
+
     /// Uploads compact horizon impostor tree instances when changed and resets indirect draw args.
     #[allow(clippy::too_many_arguments)]
     pub fn prepare_impostors(
@@ -300,6 +334,7 @@ impl Plants {
         frames: &[ImpostorFrame; IMP_SPECIES],
         color_tex: u32,
         normal_tex: u32,
+        wind: Vec3,
         time: f32,
     ) -> crate::Result<u32> {
         if plan.style_simple || plan.impostors.is_empty() || color_tex == 0 || normal_tex == 0 {
@@ -365,6 +400,7 @@ impl Plants {
             color_tex, normal_tex, time, time_before,
             near_start: IMP_NEAR_START, near_end: IMP_NEAR_END,
             far_start: IMP_FAR_START, far_end: IMP_FAR_END,
+            wind: [wind.x, wind.z],
         };
         Ok(self.tree_count)
     }
@@ -372,6 +408,12 @@ impl Plants {
     pub fn destroy(self, gpu: &mut Gpu) {
         for b in [self.patch_buf, self.env_buf, self.tree_buf, self.vis_buf, self.args_buf, self.frame_buf] {
             if let Some(buf) = b { gpu.destroy_buffer(&buf); }
+        }
+        for i in [self.imp_color_img, self.imp_normal_img] {
+            if let Some(img) = i { gpu.destroy_image(&img); }
+        }
+        for i in self.foliage_imgs.into_iter().chain(self.birch_imgs) {
+            if let Some(img) = i { gpu.destroy_image(&img); }
         }
     }
 }

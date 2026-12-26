@@ -100,6 +100,16 @@ pub fn where_is(world: &World, e: Entity) -> Option<Affine> {
         Some((Affine { position, rotation, scale }, parent))
     };
     let (mut at, mut parent) = one(e)?;
+    if let Ok(Value::Text(j)) = world.get(e, "place", "joint") {
+        if j.0 != 0 {
+            if let (Ok(Value::Vec3(p)), Ok(Value::Quat(r))) = (
+                world.get(e, "socket_pose", "position"),
+                world.get(e, "socket_pose", "rotation"),
+            ) {
+                return Some(Affine { position: p, rotation: r, scale: at.scale });
+            }
+        }
+    }
     // The limit is for parents that go in a circle.
     for _ in 0..64 {
         let Some((above, next)) = one(parent) else { break };

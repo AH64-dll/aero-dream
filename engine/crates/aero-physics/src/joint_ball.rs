@@ -117,6 +117,11 @@ impl BallJoints {
         self.lanes.is_empty()
     }
 
+    /// True when any active ball joint needs tight interleaved floor-contact passes (ragdolls).
+    pub fn has_tight_chains(&self, joints: &[JointSlot]) -> bool {
+        self.lanes.iter().any(|l| joints[l.joint as usize].break_force == 0.0)
+    }
+
     fn root(&mut self, mut i: u32) -> u32 {
         while self.parent[i as usize] != i {
             self.parent[i as usize] = self.parent[self.parent[i as usize] as usize];

@@ -79,9 +79,9 @@ fn each(head: &Head, lights: &[(Vec3, f32)], mut found: impl FnMut(usize, u32)) 
         let at = middle.to_array();
         for (grid, (corner, size)) in head.corners.iter().zip(head.sizes).enumerate() {
             let range = |axis: usize| {
-                let low = ((at[axis] - reach) / size).floor() as i32 - corner[axis];
-                let high = ((at[axis] + reach) / size).floor() as i32 - corner[axis];
-                low.max(0)..(high + 1).min(ACROSS)
+                // Also for lamps that are absurdly far away or large.
+                let cell = |v: f32| ((v / size).floor() as i64 - corner[axis] as i64).clamp(-1, ACROSS as i64) as i32;
+                cell(at[axis] - reach).max(0)..(cell(at[axis] + reach) + 1).min(ACROSS)
             };
             for z in range(2) {
                 for y in range(1) {

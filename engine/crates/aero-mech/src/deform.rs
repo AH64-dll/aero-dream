@@ -144,7 +144,7 @@ impl Mechanics {
                 self.ragdoll_slots[p].seen = stamp;
                 continue;
             }
-            let scale = rg.scale.max(0.1);
+            let scale = if rg.scale.is_finite() { rg.scale.clamp(0.1, 20.0) } else { 1.0 };
             let tmpl = Ragdoll::humanoid_template(scale);
             let ig = (ea.index + 1) | 0x4000_0000;
             let walker_info = self.walker_slots.get(ea.index as usize)
@@ -161,19 +161,27 @@ impl Mechanics {
             let walker_vel = walker_info
                 .map(|w| w.ctrl.velocity + w.shove)
                 .unwrap_or(Vec3::ZERO);
-            let base_vel = if rg.velocity != Vec3::ZERO { rg.velocity } else { walker_vel };
+            let base_vel = crate::sync::clamp_vec(
+                if rg.velocity != Vec3::ZERO { rg.velocity } else { walker_vel },
+                500.0,
+            );
+            let base_spin = crate::sync::clamp_vec(rg.spin, 100.0);
             for (bi, &bid) in rag.bodies.iter().enumerate() {
                 if let Some((_, ref poses, ref vels)) = pending {
                     if let Some(&(bp, br)) = poses.get(bi) {
                         self.phys.set_transform(bid, bp, br);
                     }
                     if let Some(Some(&(bv, bw))) = vels.as_ref().map(|vs| vs.get(bi)) {
-                        self.phys.set_velocity(bid, bv, bw);
+                        self.phys.set_velocity(
+                            bid,
+                            crate::sync::clamp_vec(bv, 500.0),
+                            crate::sync::clamp_vec(bw, 100.0),
+                        );
                     } else {
-                        self.phys.set_velocity(bid, base_vel, rg.spin);
+                        self.phys.set_velocity(bid, base_vel, base_spin);
                     }
                 } else {
-                    self.phys.set_velocity(bid, base_vel, rg.spin);
+                    self.phys.set_velocity(bid, base_vel, base_spin);
                 }
             }
             let poses = rag.bodies.iter().map(|&bid| (
@@ -304,9 +312,11 @@ impl Mechanics {
                     let rows_c = cl.rows.clamp(2, 64) as usize;
                     let right = place.rotation * Vec3::X;
                     let down = place.rotation * -Vec3::Y;
+                    let spacing = if cl.spacing.is_finite() { cl.spacing.clamp(0.02, 10.0) } else { 0.25 };
+                    let nmass = if cl.node_mass.is_finite() { cl.node_mass.clamp(0.001, 1000.0) } else { 0.2 };
+                    let tear = if cl.tear_ratio.is_finite() { cl.tear_ratio.clamp(0.0, 100.0) } else { 0.0 };
                     let mut sys = PbdSystem::cloth(
-                        place.position, right, down, cols, rows_c,
-                        cl.spacing.max(0.02), cl.node_mass.max(0.001), cl.tear_ratio.max(0.0),
+                        place.position, right, down, cols, rows_c, spacing, nmass, tear,
                     );
                     if cl.pin_top != 0 {
                         let pin_b = self.body_of(cl.pin_body);
@@ -350,11 +360,12 @@ impl Mechanics {
                     p
                 } else {
                     let segs = rp.segments.clamp(1, 128) as usize;
-                    let start = place.position;
-                    let end = place.position + place.rotation * rp.end_offset;
-                    let mut sys = PbdSystem::rope(
-                        start, end, segs, rp.node_mass.max(0.001), rp.tear_ratio.max(0.0),
-                    );
+                    let start = crate::sync::clean_pos(place.position, Vec3::ZERO);
+                    let off = crate::sync::clamp_vec(rp.end_offset, 200.0);
+                    let end = start + place.rotation * off;
+                    let nmass = if rp.node_mass.is_finite() { rp.node_mass.clamp(0.001, 1000.0) } else { 0.2 };
+                    let tear = if rp.tear_ratio.is_finite() { rp.tear_ratio.clamp(0.0, 100.0) } else { 0.0 };
+                    let mut sys = PbdSystem::rope(start, end, segs, nmass, tear);
                     if rp.pin_start != 0 {
                         if let Some(bid) = self.body_of(rp.start_body) {
                             let bp = self.phys.position(bid).unwrap_or(start);

@@ -212,3 +212,110 @@ and `aero-app` without modifying physics or ragdoll ownership:
   multi-clip character asset is committed in `fixtures/` to visually inspect glTF skinning.
 - `humanoid` has a small (3 cm) rest-pose gap between pelvis and torso boxes inherited from
   `Ragdoll::humanoid_template`.
+
+## Sixth round: SDF bodies, clothes, quadrupeds, life, gait & DQS, 26 December 2026
+
+Replaced the box humanoid with smooth, watertight, skinned procedural people and quadrupeds built
+by code with zero asset files:
+
+- **SDF body builder (`crates/aero-shape/src/people/`)**:
+  - `sdf.rs`: `aero_math` SDF primitives (`sd_sphere`, `sd_ellipsoid`, `sd_capsule`,
+    `sd_round_cone`, `sd_vertical_loft`), polynomial `smin`/`smax`, non-uniform rectilinear
+    `SdfGrid`, coarse 4x4x4 block-skipped **Marching Tetrahedra** (Kuhn 6-tet decomposition,
+    O(1) shared edge table, exact-zero perturbation), Newton surface projection, Taubin
+    shrink-free smoothing, and area-weighted vertex normals. Core humanoid SDF is verified
+    watertight closed 2-manifold (`is_closed_manifold() == true`, `euler_characteristic() == 2`,
+    `degen=0, dup=0, unpaired=0`).
+  - `spec.rs`: word parser for `humanoid` (`height`, `build`, `male`/`female`/`sex`, `age`,
+    `skin`, `hair short|long|bald [#hex]`, `shirt`, `trousers`, `skirt`, `coat`, `hat`,
+    `helmet`, `armour`/`armor`, `shoes`, `eyes`, `seed`) and `quadruped` (`dog`, `horse`,
+    `height`, `build`, `coat`, `mane`, `eyes`, `seed`). Reuses `aero_shape::look`.
+  - `human.rs` + `human_details.rs`: 7.5-head adult proportions (soles flush at `y = -0.90`,
+    crown ~`+0.85`), smooth overlapping torso ellipsoids/cones (no flat shoulder shelves or hard
+    `if` SDF cutoffs), neck, face planes (brow, nose, jaw, cheeks, ears, eye sockets, lips),
+    articulated eyeballs (sclera/iris/pupil) + upper eyelids, jaw weighting, sleek calves, shoes,
+    continuous offset clothes (`shirt`, `trousers`, `coat`) + sculpted `skirt` (pleated),
+    `armour` (cuirass, pauldrons, greaves), `hair`, `hat`, `helmet`, subtle fold normals, gentle
+    SDF AO (floor `0.72`–`0.76`), 1-pass anti-aliased garment color borders, and articulated
+    hands (5 fingers at LOD 0, mitten + thumb + index at LOD >= 1).
+  - `quadruped.rs`: dog and horse from the same SDF + MT + Laplacian weight builder (15 bones,
+    feet flush at `y = 0`).
+  - `skin.rs`: inverse-distance 4-bone weights with Laplacian surface smoothing (locking shoes,
+    eyes, eyelids, jaw).
+  - `mod.rs`: `HUMAN_CACHE` / `QUAD_CACHE` keyed by geometry key so color variants reuse the
+    SDF mesh, normals, UVs, and skin weights in ~1.1 ms (`recolor_humanoid` / `recolor_quadruped`).
+- **Animation, DQS, life, grip & quadrupeds (`crates/aero-anim/src/`, `crates/aero-render/src/pose.rs`)**:
+  - `skin.rs`: `DualQuat` shortest-arc blending and closed-tube joint volume measurement.
+  - `character.rs`: extended `HUMANOID_BONES` to 24 (preserving ragdoll bones `0..11`, adding
+    wrists, ankles, jaw, eyes, eyelids, fingers, thumbs + 2 virtual sole tips). Added
+    inverted-pendulum stance-locked two-bone leg IK (from actual stance foot Z), heel-strike
+    dorsiflexion / flat mid-stance / toe-off plantarflexion, pelvis-torso counter-rotation,
+    delayed elbow swing, real run flight phase (both soles airborne), turn banking lean,
+    per-entity seeded blinking, breathing, idle weight shifts, eye gaze, speech jaw, and
+    held-item finger grip.
+  - `quadruped.rs`: 15-bone skeleton + speed-matched 4-beat walk, 2-beat diagonal trot, and
+    3-beat bound gallop with spine flex, flight phase, neck pump, and wagging/streaming tail.
+  - `pose.rs`: propagates 11-bone ragdoll transforms onto child bones `12..=24` so hands,
+    fingers, feet, jaw, eyes, and eyelids never detach during ragdoll physics.
+- **Engine wiring (`crates/aero-app/src/{animation,anim_rig,anim_eval}.rs`)**:
+  - `Playback::new` replaces the box humanoid installed by `Physics::new` unconditionally.
+  - On-demand registration of `humanoid ...` and `quadruped ...` word specs with `has_morphs:
+    false` for full cluster LODs; `rig_by_text` cache (no per-tick String allocs), joint-index
+    socket lists, `mem::take` pose transfer, 15 m foot-IK ray cutoff, 25 m life cutoff, look
+    targets from `locomotion.look_at` -> `eyes` -> `goal`, speech detection from `sound`, and
+    automatic hand grip when `place parent=... joint=hand_l|hand_r` is present.
+- **Skinning architecture choice (`aero-render/src/bend.rs` + `shaders/render/bend.comp.glsl`)**:
+  - The renderer already runs skinning **once per tick in a compute pass (`bend.comp.glsl`)**
+    only when `pose != bent.pose || weights != bent.weights`, sharing bent vertices across
+    main, shadow, reflection, and ray passes. Kept that design over mesh-shader skinning (which
+    would re-skin every vertex per view and per cluster). Added a `git apply`-verified GPU DQS
+    patch inside `notes/patch-people.diff` needing zero changes to `bend.rs`, `draw.rs`, or
+    `data.rs` (falls back to LBS for non-uniform scale).
+
+### Measurements (AMD Ryzen 5 8645HS, Linux, RTX 4050 `fast`, 26 December 2026)
+
+| Metric | Before | After |
+|---|---:|---:|
+| Humanoid LOD 0 SDF build (cold) | 372.34 ms (75,052 tris, 4,295 KB) | 194.06 ms (35,584 tris, 2,041 KB) |
+| Humanoid LOD 1 / LOD 2 SDF build | 53.32 ms / 28.62 ms | 38.37 ms (10,856 tris) / 20.59 ms (6,048 tris) |
+| Cached color variant (same `geom_key`) | 1.55 ms | 1.12 ms |
+| Extra GPU `Bent` buffer per instance (LOD 0) | 1,763.0 KB | 837.9 KB |
+| Dog / Horse LOD 0 SDF build | 131.90 ms (25k) / 142.87 ms (26k) | 80.35 ms (13.5k) / 88.35 ms (14.2k) |
+| Joint volume loss: `elbow_90` (LBS vs DQS) | 5.70% | 0.72% |
+| Joint volume loss: `elbow_120` (LBS vs DQS) | 8.61% | 1.32% |
+| Joint volume loss: `twist_120` (LBS vs DQS) | 16.41% | 1.72% |
+| Joint volume loss: `bend_twist` (LBS vs DQS) | 11.23% | 1.64% |
+| Foot sliding (stance ankle, walk / run) | 920.7 / 1,569.8 mm (pre-IK) | 0.00 / 0.00 mm/step |
+| `aero-anim` release bench, 200 humanoids + IK (6 threads) | 0.103 ms (11-bone) | 0.242 ms (24-bone + stance IK) |
+| `aero-app` `bench_200_walking_humanoids` (debug, 6 threads) | 0.771 ms/tick | 0.472 ms/tick |
+| `aero-run` 200-person 8-archetype crowd `animation` system | 1,833 us (`tick 2,170 us`) | 903–1,209 us (`tick 1,243–1,554 us`) |
+
+Final `cargo aero check aero-shape aero-anim aero-render aero-app`:
+- rustc: 143 passed, 0 failed
+- Rattle: `aero-shape` 52, `aero-anim` 53, `aero-render` 20, `aero-app` 15 (all 0 failed)
+
+Real-game validated screenshots (`scripts/try.sh` on `fast`, exit 0):
+- `.aero/people-shots/lineup.png`, `woman_2m.png`, `knight_2m.png`, `horse_lady.png`,
+  `far_30m.png`, `walk_10.png` (10-frame side-view stride), `run_6.png` (flight phase),
+  `crowd_200.png`.
+
+### Patches in `notes/patch-people.diff` (`git apply --check` clean)
+
+1. `crates/aero-app/src/physics.rs`: match `humanoid ` prefix in `show_ragdolls`.
+2. `crates/aero-live/src/find.rs`: resolve `place.joint` via `socket_pose` in `where_is`.
+3. `crates/aero-render/src/library.rs`: expose `Library::ragdoll_bone` so `Playback` keeps
+   props attached to active ragdoll hands.
+4. `shaders/render/bend.comp.glsl`: GPU Dual Quaternion Skinning (rigid-bone fast path, LBS
+   fallback).
+
+### Remaining gaps
+
+- `aero-run` 200-person crowd `animation` system is 0.90–1.21 ms (full ECS `world.set` + rays)
+  vs the 0.5 ms target; batching `phase_updates` and persistent per-worker scratch would push
+  it lower. Headless `player` disconnects immediately after `look`, so `show.costs()` GPU &
+  CPU picture timings were not captured directly via live `perf`.
+- Eyes sit slightly recessed in brow shadows at 2 m; horse ear tips show mild voxel thinning
+  at `0.038 * h`; all garment regions share one `CookedMaterial` roughness/metalness until
+  per-part materials are enabled in `cook_shape`.
+- Applying `notes/patch-people.diff` is required for live GPU DQS, `where_is` joint lookup,
+  and ragdoll hand-prop following.

@@ -199,25 +199,27 @@ fn grow_deciduous(
     }
     let slot = if is_birch { SLOT_BIRCH } else { SLOT_OAK };
     if depth == 0 {
-        let rad = if is_birch { 1.48 } else { 1.85 } * (0.76 + len * 0.34);
-        add_card_cluster(outer, p, rad, 6, slot, rng);
-        add_card_cluster(inner, p - d * 0.35, rad * 0.92, 4, slot, rng);
+        let rad = if is_birch { 1.62 } else { 2.08 } * (0.80 + len * 0.34);
+        add_card_cluster(outer, p, rad, 7, slot, rng);
+        add_card_cluster(inner, p - d * 0.38, rad * 0.96, 5, slot, rng);
         return;
     }
-    let kids = if depth >= 2 { 4 } else { 3 };
-    let spread = if is_birch { 0.48 } else { 0.88 };
+    let kids = if depth >= 2 { 5 } else { 4 };
+    let spread = if is_birch { 0.54 } else { 0.92 };
     let base_yaw = rng.range(0.0, TAU);
     let (u, v) = perp_basis(d);
     for k in 0..kids {
         let yaw = base_yaw + k as f32 / kids as f32 * TAU + rng.range(-0.35, 0.35);
-        let lean = spread * rng.range(0.50, 1.00);
-        let up_bias = if is_birch { 0.62 } else { 0.26 };
-        let kd = (d * 0.76 + (u * cos(yaw) + v * sin(yaw)) * lean + Vec3::Y * up_bias).normalize_or(Vec3::Y);
-        grow_deciduous(wood, inner, outer, p, kd, len * rng.range(0.68, 0.86), (r * rng.range(0.65, 0.76)).max(0.02), depth - 1, is_birch, rng);
+        let lean = spread * rng.range(0.48, 1.02);
+        let up_bias = if is_birch { 0.56 } else { 0.32 };
+        let kd = (d * 0.72 + (u * cos(yaw) + v * sin(yaw)) * lean + Vec3::Y * up_bias).normalize_or(Vec3::Y);
+        let attach = if depth >= 2 && k < 2 { start.lerp(p, rng.range(0.55, 0.85)) } else { p };
+        grow_deciduous(wood, inner, outer, attach, kd, len * rng.range(0.70, 0.88), (r * rng.range(0.66, 0.76)).max(0.02), depth - 1, is_birch, rng);
     }
     if depth == 1 {
-        let rad = if is_birch { 1.32 } else { 1.65 };
-        add_card_cluster(inner, p + Vec3::Y * 0.20, rad, 4, slot, rng);
+        let rad = if is_birch { 1.48 } else { 1.88 };
+        add_card_cluster(inner, p + Vec3::Y * 0.12, rad, 5, slot, rng);
+        add_card_cluster(outer, p + Vec3::Y * 0.42, rad * 0.92, 4, slot, rng);
     }
 }
 
@@ -262,13 +264,13 @@ fn build_pine(age: u8, seed: u32) -> NamedShape {
     }
     let top = *pts.last().unwrap_or(&Vec3::new(0.0, height, 0.0));
     add_card_cluster(&mut outer, top, 1.15 * age_k, 4, SLOT_PINE, &mut rng);
-    let center = Vec3::new(0.0, height * 0.64, 0.0);
-    apply_crown_normals(&mut inner, center, 0.30);
-    apply_crown_normals(&mut outer, center, 0.38);
+    let center = Vec3::new(0.0, height * 0.62, 0.0);
+    apply_crown_normals(&mut inner, center, 0.42);
+    apply_crown_normals(&mut outer, center, 0.48);
     let mut out = NamedShape::default();
     push_part(&mut out, &wood, "trunk", "bark");
-    push_part(&mut out, &inner, "needle_pine_inner", "#5a6856 rough 0.88 waxy 0.42");
-    push_part(&mut out, &outer, "needle_pine_outer", "#e2f0d8 rough 0.82 waxy 0.58");
+    push_part(&mut out, &inner, "needle_pine_inner", "#6c7f64 rough 0.86 waxy 0.56");
+    push_part(&mut out, &outer, "needle_pine_outer", "#e6f2dc rough 0.80 waxy 0.66");
     out
 }
 
@@ -278,18 +280,18 @@ fn build_oak(age: u8, seed: u32) -> NamedShape {
     let mut wood = ShapeMesh::new();
     let mut inner = ShapeMesh::new();
     let mut outer = ShapeMesh::new();
-    let trunk_h = rng.range(3.0, 4.0) * age_k;
+    let trunk_h = rng.range(2.6, 3.5) * age_k;
     let trunk_r = 0.36 * age_k;
-    add_branch_seg(&mut wood, Vec3::new(0.0, -0.35, 0.0), Vec3::new(0.0, 0.58 * age_k, 0.0), trunk_r * 1.48, trunk_r, 8);
-    grow_deciduous(&mut wood, &mut inner, &mut outer, Vec3::new(0.0, 0.45 * age_k, 0.0), Vec3::new(rng.range(-0.07, 0.07), 1.0, rng.range(-0.07, 0.07)), trunk_h, trunk_r, 2, false, &mut rng);
-    let center = Vec3::new(0.0, trunk_h * 1.45, 0.0);
-    apply_crown_normals(&mut inner, center, 0.25);
-    apply_crown_normals(&mut outer, center, 0.35);
+    add_branch_seg(&mut wood, Vec3::new(0.0, -0.35, 0.0), Vec3::new(0.0, 0.55 * age_k, 0.0), trunk_r * 1.48, trunk_r, 8);
+    grow_deciduous(&mut wood, &mut inner, &mut outer, Vec3::new(0.0, 0.42 * age_k, 0.0), Vec3::new(rng.range(-0.07, 0.07), 1.0, rng.range(-0.07, 0.07)), trunk_h, trunk_r, 2, false, &mut rng);
+    let center = Vec3::new(0.0, trunk_h * 1.35, 0.0);
+    apply_crown_normals(&mut inner, center, 0.44);
+    apply_crown_normals(&mut outer, center, 0.48);
     let mut out = NamedShape::default();
     push_part(&mut out, &wood, "trunk", "bark");
-    push_part(&mut out, &inner, "leaf_oak_inner", "#52614a rough 0.86 waxy 0.46");
-    let tint = if age == 2 { "#e4ecc8" } else { "#f2f8d8" };
-    push_part(&mut out, &outer, "leaf_oak_outer", &format!("{tint} rough 0.78 waxy 0.70"));
+    push_part(&mut out, &inner, "leaf_oak_inner", "#6e8260 rough 0.84 waxy 0.62");
+    let tint = if age == 2 { "#e4ecc8" } else { "#eef6d6" };
+    push_part(&mut out, &outer, "leaf_oak_outer", &format!("{tint} rough 0.78 waxy 0.76"));
     out
 }
 
@@ -299,16 +301,16 @@ fn build_birch(age: u8, seed: u32) -> NamedShape {
     let mut wood = ShapeMesh::new();
     let mut inner = ShapeMesh::new();
     let mut outer = ShapeMesh::new();
-    let trunk_h = rng.range(4.3, 5.4) * age_k;
+    let trunk_h = rng.range(3.6, 4.6) * age_k;
     let lean = Vec3::new(rng.range(-0.09, 0.09), 1.0, rng.range(-0.09, 0.09)).normalize();
-    grow_deciduous(&mut wood, &mut inner, &mut outer, Vec3::new(0.0, -0.25, 0.0), lean, trunk_h, 0.18 * age_k, 2, true, &mut rng);
-    let center = Vec3::new(0.0, trunk_h * 1.35, 0.0);
-    apply_crown_normals(&mut inner, center, 0.30);
-    apply_crown_normals(&mut outer, center, 0.38);
+    grow_deciduous(&mut wood, &mut inner, &mut outer, Vec3::new(0.0, -0.25, 0.0), lean, trunk_h, 0.19 * age_k, 2, true, &mut rng);
+    let center = Vec3::new(0.0, trunk_h * 1.25, 0.0);
+    apply_crown_normals(&mut inner, center, 0.46);
+    apply_crown_normals(&mut outer, center, 0.50);
     let mut out = NamedShape::default();
     push_part(&mut out, &wood, "trunk_birch", "#d8d2c6 rough 0.85");
-    push_part(&mut out, &inner, "leaf_birch_inner", "#6c7a56 rough 0.84 waxy 0.50");
-    push_part(&mut out, &outer, "leaf_birch_outer", "#f5f8d4 rough 0.74 waxy 0.72");
+    push_part(&mut out, &inner, "leaf_birch_inner", "#829466 rough 0.82 waxy 0.64");
+    push_part(&mut out, &outer, "leaf_birch_outer", "#f4f8d4 rough 0.74 waxy 0.78");
     out
 }
 

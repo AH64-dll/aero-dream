@@ -73,12 +73,12 @@ impl Running {
         game.add_system(Box::new(crate::mover::Follow));
         game.add_system(Box::new(Creatures::new(nav)));
         game.add_system(Box::new(crate::animation::Playback::new(library.clone())));
-        let (sound, speaker) = crate::sound::open(setup, hits)?;
+        let (sound, speaker) = crate::sound::open(setup, hits.clone())?;
         game.add_system(sound);
         let ui_path = interface::find_ui_file(&setup.folder);
         let ui = std::rc::Rc::new(std::cell::RefCell::new(aero_ui::UiSystem::new(ui_path)));
-        let impacts: interface::SharedImpacts = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        game.add_system(Box::new(Interface::new(ui.clone(), impacts.clone())));
+        let impacts = interface::SharedImpacts::default();
+        game.add_system(Box::new(Interface::new(ui.clone(), impacts.clone(), hits)));
         game.start = setup.folder.join("start.aero");
         prepare(&mut game)?;
         let modules = after.as_ref().map_or(&setup.modules, |a| &a.modules);
@@ -158,9 +158,11 @@ impl Running {
             show.update(&self.game.world, dt);
             {
                 let mut pending = self.impacts.borrow_mut();
-                if !pending.is_empty() {
-                    show.renderer.queue_impact_dust(&pending);
-                    pending.clear();
+                show.renderer.queue_impact_dust(&pending.dust);
+                pending.dust.clear();
+                let stuff = |word: &str| aero_game::STUFF.iter().position(|s| *s == word).unwrap_or(0) as u8;
+                for h in pending.hits.drain(..) {
+                    show.renderer.hit(h.at, h.normal, h.impulse, stuff(h.of), stuff(h.on));
                 }
             }
             self.views.show(show, &mut self.game, if stepped { 1.0 } else { part }, seconds)?;

@@ -4,7 +4,7 @@ use crate::schema_map::{
     read_f32_w, read_u32, read_vec3_bits, read_vec3_w, vec3_words, write_vec3_w, PlaceOffsets,
     WalkerOffsets,
 };
-use crate::sync::{clean_f, clean_v};
+use crate::sync::clean_f;
 use crate::{Mechanics, WalkerSlot};
 use aero_math::{Quat, Vec3};
 use aero_physics::{BodyId, CharacterController, CharacterSettings, QueryFilter};
@@ -54,14 +54,14 @@ impl Mechanics {
                 let height = clean_f(read_f32_w(ww, wb, wo.height), 1.8).clamp(0.1, 50.0);
                 let step_h = clean_f(read_f32_w(ww, wb, wo.step), 0.35).clamp(0.0, 5.0);
                 let slope = clean_f(read_f32_w(ww, wb, wo.slope), 0.87).clamp(0.0, 1.5);
-                let wish = clean_v(read_vec3_w(ww, wb, wo.wish), Vec3::ZERO);
+                let wish = crate::sync::clamp_vec(read_vec3_w(ww, wb, wo.wish), 200.0);
                 let vel_raw = read_vec3_w(ww, wb, wo.velocity);
                 let vel_bits = read_vec3_bits(ww, wb, wo.velocity);
                 let jump = clean_f(read_f32_w(ww, wb, wo.jump), 0.0).clamp(0.0, 100.0);
                 let flying = read_u32(ww, wb, wo.flying) != 0;
                 let pos_bits = read_vec3_bits(pw, pb, po.position);
                 let pos_raw = read_vec3_w(pw, pb, po.position);
-                let pos = clean_v(pos_raw, Vec3::ZERO);
+                let pos = crate::sync::clean_pos(pos_raw, Vec3::ZERO);
 
                 let ei = e_idx as usize;
                 if ei >= self.walker_slots.len() {

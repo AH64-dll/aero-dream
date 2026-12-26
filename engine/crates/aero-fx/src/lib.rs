@@ -17,6 +17,7 @@ pub mod gpu_pool_shaders;
 pub mod gpu_pool_types;
 pub mod gpu_shaders;
 pub mod gpu_types;
+pub mod hit;
 pub mod pool;
 pub mod presets;
 pub mod screen;
@@ -36,6 +37,10 @@ pub use gpu_pool::GpuPoolFx;
 pub use gpu_pool_types::{
     slice_bounds, slice_of_dist, FxBody, PoolCounters, PoolEmitterHandle, PoolParticle, PoolRow,
     DEPTH_SLICES, MAX_FX_BODIES, MAX_POOL_EMITTERS,
+};
+pub use hit::{
+    classify_hit, HitEvent, HitJob, HitKind, HitQueue, MAT_BRICK, MAT_DIRT, MAT_FLESH, MAT_GLASS,
+    MAT_METAL, MAT_STONE, MAT_WATER, MAT_WOOD, MAX_HITS_PER_TICK,
 };
 pub use gpu_types::{FxCounters, FxLight, FxRibbonVert, FxSubEvent, FxView};
 pub use pool::{CollisionFn, ParticlePool, PendingSubEmit, RibbonPoint};

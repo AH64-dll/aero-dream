@@ -152,15 +152,23 @@ impl Rubble {
             return 0.0;
         }
         let is_metal = self.stuff.kind == PatternKind::Metal;
+        let is_brick = self.stuff.kind == PatternKind::Brick;
         let mut left = energy;
         for (distance, bond) in near {
             let far = (distance / reach).max(1.0);
             if far > 2.0 { break; }
             let bi = bond as usize;
             let cost = cost * (far * far) * (far * far);
+            // Brick walls tear preferentially along vertical mortar head joints, creating
+            // stair-stepped breaks instead of straight horizontal slices.
+            let mortar = if is_brick {
+                if p.bonds[bi].normal.y.abs() < 0.5 { 0.62 } else { 0.88 }
+            } else {
+                1.0
+            };
             let area = p.bonds[bi].area;
             let health = &mut self.health[bi];
-            let all = cost * area * *health;
+            let all = cost * area * mortar * *health;
             if is_metal && self.bend[bi] < 1.0 && left < all * 1.5 {
                 // Ductile metal absorbs energy into plastic bending before tearing apart.
                 let gain = (left / (all * 0.8).max(1e-6)).min(1.0);
@@ -284,7 +292,7 @@ impl Mechanics {
         shapes
     }
 
-    pub(crate) fn sync_rubble(&mut self, world: &World) {
+    pub(crate) fn sync_rubble(&mut self, world: &World, pool: &Pool) {
         let Ok(table) = world.table(Breakable::NAME) else { return };
         let version = table.version;
         let is_new = version != self.last_breakable_ver;
@@ -305,6 +313,37 @@ impl Mechanics {
                     slot.active = false;
                     self.last_body_ver = u64::MAX;
                 }
+            }
+        }
+        // Prebuild all unique missing box fracture patterns in parallel to cut first-tick spikes.
+        let mut missing_cuts: Vec<Cut> = Vec::new();
+        for (row, b) in list.iter().enumerate() {
+            let Some(entity) = world.entity(entities[row]) else { continue };
+            let made_of = stuff(world.texts.get(b.kind));
+            if let Some(old) = self.rubble.get(&entity.index) {
+                if old.is_open || (old.stuff == made_of && old.strength == b.strength
+                    && old.pattern.cut.size == b.piece && old.pattern.cut.seed == b.seed)
+                {
+                    continue;
+                }
+            }
+            let Some(body) = self.body_of(entity).filter(|b| self.phys.is_valid(*b)) else { continue };
+            let Some(shape) = self.phys.shape(self.phys.bodies.shape[body.index as usize]) else { continue };
+            if !matches!(shape, Shape::Box { .. }) { continue; }
+            let cut = Cut { kind: made_of.kind, half: shape.local_bounds().half(), size: b.piece, seed: b.seed };
+            if !self.patterns.iter().any(|p| p.cut == cut) && !missing_cuts.contains(&cut) {
+                missing_cuts.push(cut);
+            }
+        }
+        if missing_cuts.len() >= 2 && pool.threads() > 1 {
+            let mut built: Vec<Option<Arc<Pattern>>> = vec![None; missing_cuts.len()];
+            pool.slices(&mut built, 1, |start, chunk| {
+                for (k, slot) in chunk.iter_mut().enumerate() {
+                    *slot = Some(Arc::new(Pattern::new(missing_cuts[start + k])));
+                }
+            });
+            for pat in built.into_iter().flatten() {
+                self.patterns.push(pat);
             }
         }
         let mut fresh = Vec::new();
@@ -431,10 +470,16 @@ impl Mechanics {
             }
         }
         if links.is_empty() && !grounded.contains(&true) {
-            let lowest = r.pattern.cells.iter()
-                .map(|c| (r.turn * c.at).y).fold(f32::MAX, f32::min);
-            grounded = r.pattern.cells.iter()
-                .map(|c| (r.turn * c.at).y < lowest + r.pattern.cut.size * 0.5).collect();
+            let lowest_w = r.pattern.cells.iter()
+                .map(|c| r.to_world(c.at).y - c.half.y).fold(f32::MAX, f32::min);
+            // Only auto-ground objects actually resting near the floor so missing-support
+            // lintels/roofs never glue themselves to mid-air.
+            if lowest_w < 0.25 {
+                let lowest = r.pattern.cells.iter()
+                    .map(|c| (r.turn * c.at).y).fold(f32::MAX, f32::min);
+                grounded = r.pattern.cells.iter()
+                    .map(|c| (r.turn * c.at).y < lowest + r.pattern.cut.size * 0.5).collect();
+            }
         }
         if let Some(r) = self.rubble.get_mut(&index) {
             (r.grounded, r.links) = (grounded, links);
@@ -797,11 +842,47 @@ impl Mechanics {
         r.pieces = kept;
         let mut piece_descs = Vec::with_capacity(new.len());
         let mut piece_meta = Vec::with_capacity(new.len());
+        let mut rebar_hints: Vec<(usize, Vec3, f32)> = Vec::new();
         for (cells, turn, place, origin, v, w) in new {
             let volume: f32 = cells.iter().map(|c| pattern.cells[*c as usize].volume).sum();
             let middle = cells.iter().fold(Vec3::ZERO, |s, c| {
                 s + pattern.cells[*c as usize].at * pattern.cells[*c as usize].volume
             }) / volume.max(1e-12);
+            let mut tip_w = w;
+            if r.is_fixed && cells.len() >= 4 {
+                // Find the last connecting corner bond to standing cells/ground so detached
+                // upper sections sag and tilt toward their unsupported side rather than dropping flat.
+                let mut pivot = Vec3::ZERO;
+                let mut p_w = 0.0f32;
+                let mut min_y_pt = middle;
+                for &ci in &cells {
+                    let cp = pattern.cells[ci as usize].at;
+                    if cp.y < min_y_pt.y { min_y_pt = cp; }
+                    for &bi in pattern.bonds_of(ci) {
+                        let b = &pattern.bonds[bi as usize];
+                        let other = if b.a == ci { b.b } else { b.a };
+                        if !is_lost[other as usize] && r.stands[other as usize] {
+                            pivot += b.at;
+                            p_w += 1.0;
+                        }
+                    }
+                }
+                if p_w > 0.0 {
+                    pivot /= p_w;
+                } else {
+                    pivot = min_y_pt;
+                }
+                let arm_local = middle - pivot;
+                let arm_w = turn * arm_local;
+                let tip_axis = Vec3::Y.cross(arm_w);
+                let tip_len = tip_axis.length();
+                if tip_len > 0.05 {
+                    tip_w += (tip_axis / tip_len) * (0.65 / (cells.len() as f32).sqrt().max(1.0));
+                }
+                if r.stuff.kind == PatternKind::Stone && cells.len() >= 8 && p_w > 0.0 && arm_local.y > -0.15 {
+                    rebar_hints.push((piece_descs.len(), place + turn * (pivot - origin), volume * r.density));
+                }
+            }
             let (shape, shared_shape) = match cells.as_slice() {
                 [one] => {
                     let cell = &pattern.cells[*one as usize];
@@ -830,11 +911,22 @@ impl Mechanics {
             let arm = turn * (middle - origin);
             let mut desc = BodyDesc::dynamic(shape, place + arm);
             desc.rotation = turn;
-            desc.linear_velocity = v + w.cross(arm);
-            desc.angular_velocity = w;
-            desc.mass_override = volume * r.density;
+            desc.linear_velocity = v + tip_w.cross(arm);
+            desc.angular_velocity = tip_w;
+            // Floor tiny rubble mass so thin fragments never receive extreme inverse inertia.
+            desc.mass_override = (volume * r.density).max(1.0);
             desc.density = r.density;
-            desc.material.friction = r.stuff.friction;
+            desc.material.friction = match r.stuff.kind {
+                PatternKind::Stone => 0.90,
+                PatternKind::Brick => 0.86,
+                PatternKind::Wood => 0.65,
+                _ => r.stuff.friction,
+            };
+            // Rely on friction + angular damping for rubble heap stability so resting piles
+            // stay on the wide SIMD fast path without triggering scalar rolling-resistance sweeps.
+            desc.material.rolling_resistance = 0.0;
+            desc.linear_damping = 0.08;
+            desc.angular_damping = 0.42;
             desc.material.kind = mat_kind_of(r.stuff.kind);
             piece_descs.push(desc);
             piece_meta.push((shape, shared_shape, middle, cells));
@@ -842,6 +934,32 @@ impl Mechanics {
         if !piece_descs.is_empty() {
             match self.phys.add_bodies(&piece_descs) {
                 Ok(ids) => {
+                    // Briefly hang large concrete slabs on a breakable rebar hinge to a nearby post.
+                    for (pidx, anchor_w, mass) in rebar_hints {
+                        let Some(&slab_id) = ids.get(pidx) else { continue };
+                        let Some((post_id, _, _)) = r.posts.iter()
+                            .filter(|p| p.0.is_valid() && self.phys.is_valid(p.0))
+                            .filter_map(|p| {
+                                let pp = self.phys.position(p.0)?;
+                                let d2 = (pp - anchor_w).length_squared();
+                                (d2 < 1.2 * 1.2).then_some((p.0, pp, d2))
+                            })
+                            .min_by(|a, b| a.2.total_cmp(&b.2)) else { continue };
+                        let (Some(pa), Some(ra), Some(pb), Some(rb)) = (
+                            self.phys.position(post_id), self.phys.rotation(post_id),
+                            self.phys.position(slab_id), self.phys.rotation(slab_id),
+                        ) else { continue };
+                        let mut jd = aero_physics::JointDesc::simple(
+                            post_id, slab_id,
+                            ra.conjugate() * (anchor_w - pa),
+                            rb.conjugate() * (anchor_w - pb),
+                            aero_physics::JointKind::Ball { cone_limit: 1.4, twist_limit: 0.8 },
+                        );
+                        let wt = (mass * self.last_gravity.abs()).max(50.0);
+                        jd.break_force = wt * 1.6;
+                        jd.break_torque = wt * 0.9;
+                        let _ = self.phys.add_joint(jd);
+                    }
                     for ((shape, shared_shape, origin, cells), body) in piece_meta.into_iter().zip(ids) {
                         self.own(body, r.entity);
                         r.pieces.push(Piece { body, shape, shared_shape, born_tick: tick, origin, cells });

@@ -6,7 +6,7 @@ use crate::gjk::gjk_cast;
 use crate::queries::shape_cast_against;
 use crate::solver_wide::{
     solve_color_wide, solve_scalar, unpack_color, warm_start_color_wide, warm_start_scalar,
-    BodyVelView, ContactConstraint, SoftParams,
+    BodyVelView, ContactConstraint, SoftParams, WideManifold8,
 };
 use crate::snapshot::{load_world, save_world};
 use crate::types::{
@@ -127,20 +127,35 @@ impl World {
         if self.pinned_bodies.is_empty() {
             return;
         }
-        for ci in 0..self.constraints.len() {
-            let c = self.constraints[ci];
-            let (ai, bi) = (c.a as usize, c.b as usize);
+        for gi in 0..self.manifold_groups.len() {
+            let g = self.manifold_groups[gi];
+            let (ai, bi) = (g.a as usize, g.b as usize);
             if !self.bodies.is_asleep(ai) && !self.bodies.is_asleep(bi) {
                 continue;
             }
-            let ra = Vec3::new(c.rax, c.ray, c.raz);
-            let rb = Vec3::new(c.rbx, c.rby, c.rbz);
-            let n = Vec3::new(c.nx, c.ny, c.nz);
-            let t1 = Vec3::new(c.t1x, c.t1y, c.t1z);
-            let t2 = Vec3::new(c.t2x, c.t2y, c.t2z);
-            self.constraints[ci].normal_mass = self.eff_mass(ai, bi, ra, rb, n);
-            self.constraints[ci].t1_mass = self.eff_mass(ai, bi, ra, rb, t1);
-            self.constraints[ci].t2_mass = self.eff_mass(ai, bi, ra, rb, t2);
+            for ps in 0..g.count as usize {
+                let c = if g.cand != u32::MAX {
+                    self.narrow_cons[g.cand as usize][ps]
+                } else {
+                    self.constraints[g.first as usize + ps]
+                };
+                let ra = Vec3::new(c.rax, c.ray, c.raz);
+                let rb = Vec3::new(c.rbx, c.rby, c.rbz);
+                let n = Vec3::new(c.nx, c.ny, c.nz);
+                let t1 = Vec3::new(c.t1x, c.t1y, c.t1z);
+                let t2 = Vec3::new(c.t2x, c.t2y, c.t2z);
+                let nm = self.eff_mass(ai, bi, ra, rb, n);
+                let t1m = self.eff_mass(ai, bi, ra, rb, t1);
+                let t2m = self.eff_mass(ai, bi, ra, rb, t2);
+                let dst = if g.cand != u32::MAX {
+                    &mut self.narrow_cons[g.cand as usize][ps]
+                } else {
+                    &mut self.constraints[g.first as usize + ps]
+                };
+                dst.normal_mass = nm;
+                dst.t1_mass = t1m;
+                dst.t2_mass = t2m;
+            }
         }
     }
 
@@ -267,9 +282,15 @@ impl World {
         let ov = self.colorer.color_range(OVERFLOW_COLOR);
         for &gi in &self.colorer.order[ov] {
             let g = self.manifold_groups[gi as usize];
-            let end = g.first as usize + g.count as usize;
-            for ci in g.first as usize..end {
-                warm_start_scalar(&self.constraints[ci], &view);
+            if g.cand != u32::MAX {
+                for ps in 0..g.count as usize {
+                    warm_start_scalar(&self.narrow_cons[g.cand as usize][ps], &view);
+                }
+            } else {
+                let end = g.first as usize + g.count as usize;
+                for ci in g.first as usize..end {
+                    warm_start_scalar(&self.constraints[ci], &view);
+                }
             }
         }
     }
@@ -278,14 +299,20 @@ impl World {
         let view = self.vel_view();
         if reverse {
             for c in (0..PARALLEL_COLORS).rev() {
-                let br = self.color_block_ranges[c].clone();
+                let mut br = self.color_block_ranges[c].clone();
+                if params.skip_quiet {
+                    br.end = br.start + self.color_fast_blocks[c];
+                }
                 if !br.is_empty() {
                     solve_color_wide(pool, &mut self.wide_blocks[br], &view, params);
                 }
             }
         } else {
             for c in 0..PARALLEL_COLORS {
-                let br = self.color_block_ranges[c].clone();
+                let mut br = self.color_block_ranges[c].clone();
+                if params.skip_quiet {
+                    br.end = br.start + self.color_fast_blocks[c];
+                }
                 if !br.is_empty() {
                     solve_color_wide(pool, &mut self.wide_blocks[br], &view, params);
                 }
@@ -294,171 +321,194 @@ impl World {
         let ov = self.colorer.color_range(OVERFLOW_COLOR);
         for &gi in &self.colorer.order[ov] {
             let g = self.manifold_groups[gi as usize];
-            let end = g.first as usize + g.count as usize;
-            for ci in g.first as usize..end {
-                solve_scalar(&mut self.constraints[ci], &view, params);
+            if g.cand != u32::MAX {
+                for ps in 0..g.count as usize {
+                    solve_scalar(&mut self.narrow_cons[g.cand as usize][ps], &view, params);
+                }
+            } else {
+                let end = g.first as usize + g.count as usize;
+                for ci in g.first as usize..end {
+                    solve_scalar(&mut self.constraints[ci], &view, params);
+                }
             }
         }
     }
 
     pub(crate) fn unpack_and_post_solve(&mut self, pool: &Pool) {
-        let cons_ptr = SyncMutPtr(self.constraints.as_mut_ptr());
+        let pc_ptr = SyncMutPtr(self.pair_cache.as_mut_ptr());
+        let pc_len = self.pair_cache.len();
         let groups_ref = &self.manifold_groups;
         let blocks_ref = &self.wide_blocks;
         let order_ref = &self.colorer.order;
+        let has_fast = !self.fast_groups.is_empty();
         for c in 0..PARALLEL_COLORS {
             let r = self.colorer.color_range(c);
             let br = self.color_block_ranges[c].clone();
             if br.is_empty() { continue; }
-            if br.len() >= 32 {
-                let ord = &order_ref[r];
-                pool.run(br.len(), 16, &|range| {
-                    for bi in range {
-                        let w = &blocks_ref[br.start + bi];
-                        let base = bi * 8;
-                        for lane in 0..8 {
-                            if base + lane >= ord.len() { break; }
-                            let g = groups_ref[ord[base + lane] as usize];
-                            for p in 0..(g.count as usize).min(4) {
-                                unsafe {
-                                    let dst = cons_ptr.get().add(g.first as usize + p);
-                                    (*dst).normal_impulse = w.n_imp[p][lane];
-                                    (*dst).t1_impulse = w.t1_imp[p][lane];
-                                    (*dst).t2_impulse = w.t2_imp[p][lane];
+            let fast_b = self.color_fast_blocks[c];
+            let ord = &order_ref[r.clone()];
+            let mut fast_count = 0usize;
+            for bi in 0..fast_b {
+                let w = &blocks_ref[br.start + bi];
+                for lane in 0..8 {
+                    if w.active[lane] { fast_count += 1; }
+                }
+            }
+            let (fast_blocks, quiet_blocks) = blocks_ref[br].split_at(fast_b);
+            let (ord_fast, ord_quiet) = ord.split_at(fast_count.min(ord.len()));
+            let unpack_slice = |blks: &[WideManifold8], ords: &[u32]| {
+                if blks.is_empty() { return; }
+                let write_blk = |bi: usize| {
+                    let w = &blks[bi];
+                    let base = bi * 8;
+                    for lane in 0..8 {
+                        if !w.active[lane] || base + lane >= ords.len() { break; }
+                        let g = groups_ref[ords[base + lane] as usize];
+                        let pi = g.pair_idx as usize;
+                        if pi < pc_len {
+                            unsafe {
+                                let p_dst = &mut *pc_ptr.get().add(pi);
+                                let n = (g.count as usize).min(p_dst.count as usize).min(4);
+                                for p in 0..n {
+                                    p_dst.points[p].normal_impulse = w.n_imp[p][lane];
+                                    p_dst.points[p].t1_impulse = w.t1_imp[p][lane];
+                                    p_dst.points[p].t2_impulse = w.t2_imp[p][lane];
                                 }
                             }
                         }
                     }
-                });
-            } else {
-                unpack_color(
-                    &self.wide_blocks[br], &self.manifold_groups,
-                    &self.colorer.order[r], &mut self.constraints,
-                );
+                };
+                if blks.len() >= 32 {
+                    pool.run(blks.len(), 16, &|range| {
+                        for bi in range { write_blk(bi); }
+                    });
+                } else {
+                    for bi in 0..blks.len() { write_blk(bi); }
+                }
+            };
+            unpack_slice(fast_blocks, ord_fast);
+            unpack_slice(quiet_blocks, ord_quiet);
+        }
+        // Write back overflow color impulses to pair_cache.
+        let ov = self.colorer.color_range(OVERFLOW_COLOR);
+        for &gi in &self.colorer.order[ov] {
+            let g = self.manifold_groups[gi as usize];
+            let pi = g.pair_idx as usize;
+            if pi >= pc_len { continue; }
+            for p in 0..(g.count as usize).min(self.pair_cache[pi].count as usize).min(4) {
+                let c = if g.cand != u32::MAX {
+                    &self.narrow_cons[g.cand as usize][p]
+                } else {
+                    &self.constraints[g.first as usize + p]
+                };
+                let dst = &mut self.pair_cache[pi].points[p];
+                dst.normal_impulse = c.normal_impulse;
+                dst.t1_impulse = c.t1_impulse;
+                dst.t2_impulse = c.t2_impulse;
+                dst.roll_impulse = c.roll_impulse;
             }
         }
         let thresh = self.settings.restitution_threshold;
         let roll_scale = self.settings.sub_steps.max(1) as f32;
-        let any_rest_roll = self.constraints.iter()
-            .any(|c| (c.restitution > 0.0 && c.vn0 < -thresh) || c.rolling_res > 0.0);
-        if any_rest_roll {
-            for c in &mut self.constraints {
-                if c.restitution > 0.0 && c.vn0 < -thresh {
-                    let (a, b) = (c.a as usize, c.b as usize);
-                    let n = Vec3::new(c.nx, c.ny, c.nz);
-                    let ra = Vec3::new(c.rax, c.ray, c.raz);
-                    let rb = Vec3::new(c.rbx, c.rby, c.rbz);
-                    let vr = (self.bodies.vel(b) + self.bodies.ang_vel(b).cross(rb))
-                        - (self.bodies.vel(a) + self.bodies.ang_vel(a).cross(ra));
-                    let vn = vr.dot(n);
-                    let target_vn = -c.restitution * c.vn0;
-                    if vn < target_vn {
-                        let imp = n * ((target_vn - vn) * c.normal_mass);
-                        let (ma, mb) = (self.bodies.inv_mass[a], self.bodies.inv_mass[b]);
-                        if ma > 0.0 {
-                            self.bodies.vx[a] -= imp.x * ma;
-                            self.bodies.vy[a] -= imp.y * ma;
-                            self.bodies.vz[a] -= imp.z * ma;
-                            let dw = self.bodies.apply_world_inv_inertia(a, ra.cross(imp));
-                            self.bodies.wx[a] -= dw.x; self.bodies.wy[a] -= dw.y; self.bodies.wz[a] -= dw.z;
-                        }
-                        if mb > 0.0 {
-                            self.bodies.vx[b] += imp.x * mb;
-                            self.bodies.vy[b] += imp.y * mb;
-                            self.bodies.vz[b] += imp.z * mb;
-                            let dw = self.bodies.apply_world_inv_inertia(b, rb.cross(imp));
-                            self.bodies.wx[b] += dw.x; self.bodies.wy[b] += dw.y; self.bodies.wz[b] += dw.z;
+        if has_fast {
+            for fidx in 0..self.fast_groups.len() {
+                let g = self.manifold_groups[self.fast_groups[fidx] as usize];
+                for ps in 0..g.count as usize {
+                    let c = if g.cand != u32::MAX {
+                        &self.narrow_cons[g.cand as usize][ps]
+                    } else {
+                        &self.constraints[g.first as usize + ps]
+                    };
+                    if c.restitution > 0.0 && c.vn0 < -thresh {
+                        let (a, b) = (c.a as usize, c.b as usize);
+                        let n = Vec3::new(c.nx, c.ny, c.nz);
+                        let ra = Vec3::new(c.rax, c.ray, c.raz);
+                        let rb = Vec3::new(c.rbx, c.rby, c.rbz);
+                        let vr = (self.bodies.vel(b) + self.bodies.ang_vel(b).cross(rb))
+                            - (self.bodies.vel(a) + self.bodies.ang_vel(a).cross(ra));
+                        let vn = vr.dot(n);
+                        let target_vn = -c.restitution * c.vn0;
+                        if vn < target_vn {
+                            let imp = n * ((target_vn - vn) * c.normal_mass);
+                            let (ma, mb) = (self.bodies.inv_mass[a], self.bodies.inv_mass[b]);
+                            if ma > 0.0 {
+                                self.bodies.vx[a] -= imp.x * ma;
+                                self.bodies.vy[a] -= imp.y * ma;
+                                self.bodies.vz[a] -= imp.z * ma;
+                                let dw = self.bodies.apply_world_inv_inertia(a, ra.cross(imp));
+                                self.bodies.wx[a] -= dw.x; self.bodies.wy[a] -= dw.y; self.bodies.wz[a] -= dw.z;
+                            }
+                            if mb > 0.0 {
+                                self.bodies.vx[b] += imp.x * mb;
+                                self.bodies.vy[b] += imp.y * mb;
+                                self.bodies.vz[b] += imp.z * mb;
+                                let dw = self.bodies.apply_world_inv_inertia(b, rb.cross(imp));
+                                self.bodies.wx[b] += dw.x; self.bodies.wy[b] += dw.y; self.bodies.wz[b] += dw.z;
+                            }
                         }
                     }
-                }
-                if c.rolling_res > 0.0 && c.normal_impulse > 0.0 {
-                    let (a, b) = (c.a as usize, c.b as usize);
-                    let w_rel = self.bodies.ang_vel(b) - self.bodies.ang_vel(a);
-                    let w_len = w_rel.length();
-                    if w_len > 1e-6 {
-                        let axis = w_rel / w_len;
-                        let k = self.bodies.apply_world_inv_inertia(a, axis).dot(axis)
-                            + self.bodies.apply_world_inv_inertia(b, axis).dot(axis);
-                        if k > 1e-10 {
-                            let max_imp = c.rolling_res * c.normal_impulse * c.anchor_radius * roll_scale;
-                            let imp = axis * (w_len / k).min(max_imp);
-                            if self.bodies.inv_mass[a] > 0.0 {
-                                let dw = self.bodies.apply_world_inv_inertia(a, imp);
-                                self.bodies.wx[a] += dw.x; self.bodies.wy[a] += dw.y; self.bodies.wz[a] += dw.z;
-                            }
-                            if self.bodies.inv_mass[b] > 0.0 {
-                                let dw = self.bodies.apply_world_inv_inertia(b, imp);
-                                self.bodies.wx[b] -= dw.x; self.bodies.wy[b] -= dw.y; self.bodies.wz[b] -= dw.z;
+                    let n_imp = self.pair_cache.get(g.pair_idx as usize)
+                        .and_then(|pc| pc.points.get(ps))
+                        .map_or(c.normal_impulse, |pt| pt.normal_impulse);
+                    if c.rolling_res > 0.0 && n_imp > 0.0 {
+                        let (a, b) = (c.a as usize, c.b as usize);
+                        let w_rel = self.bodies.ang_vel(b) - self.bodies.ang_vel(a);
+                        let w_len2 = w_rel.length_squared();
+                        if w_len2 > 1e-4 {
+                            let w_len = w_len2.sqrt();
+                            let axis = w_rel / w_len;
+                            let k = self.bodies.apply_world_inv_inertia(a, axis).dot(axis)
+                                + self.bodies.apply_world_inv_inertia(b, axis).dot(axis);
+                            if k > 1e-10 {
+                                let max_imp = c.rolling_res * n_imp * c.anchor_radius * roll_scale;
+                                let imp = axis * (w_len / k).min(max_imp);
+                                if self.bodies.inv_mass[a] > 0.0 {
+                                    let dw = self.bodies.apply_world_inv_inertia(a, imp);
+                                    self.bodies.wx[a] += dw.x; self.bodies.wy[a] += dw.y; self.bodies.wz[a] += dw.z;
+                                }
+                                if self.bodies.inv_mass[b] > 0.0 {
+                                    let dw = self.bodies.apply_world_inv_inertia(b, imp);
+                                    self.bodies.wx[b] -= dw.x; self.bodies.wy[b] -= dw.y; self.bodies.wz[b] -= dw.z;
+                                }
                             }
                         }
                     }
                 }
             }
         }
-        let pc_ptr = SyncMutPtr(self.pair_cache.as_mut_ptr());
-        let pc_len = self.pair_cache.len();
-        let cons = &self.constraints;
-        if cons.len() >= 1024 {
-            pool.run(cons.len(), 256, &|range| {
-                for ci in range {
-                    let c = &cons[ci];
-                    let (pi, ps) = (c.pair_idx as usize, c.pt_slot as usize);
-                    if pi < pc_len {
-                        unsafe {
-                            let p = &mut *pc_ptr.get().add(pi);
-                            if ps < p.count as usize {
-                                p.points[ps].normal_impulse = c.normal_impulse;
-                                p.points[ps].t1_impulse = c.t1_impulse;
-                                p.points[ps].t2_impulse = c.t2_impulse;
-                                p.points[ps].roll_impulse = c.roll_impulse;
-                            }
-                        }
-                    }
-                }
-            });
-        } else {
-            for c in cons {
-                let (pi, ps) = (c.pair_idx as usize, c.pt_slot as usize);
-                if pi < pc_len && ps < self.pair_cache[pi].count as usize {
-                    let dst = &mut self.pair_cache[pi].points[ps];
-                    dst.normal_impulse = c.normal_impulse;
-                    dst.t1_impulse = c.t1_impulse;
-                    dst.t2_impulse = c.t2_impulse;
-                    dst.roll_impulse = c.roll_impulse;
-                }
-            }
-        }
-        self.collect_impacts();
+        let _ = unpack_color;
+        self.collect_impacts_fast();
     }
 
-    /// Gathers the strongest per-pair impact impulses into `self.impacts` (sorted, capped at `MAX_IMPACTS`).
-    fn collect_impacts(&mut self) {
-        let cons = &self.constraints;
-        if cons.is_empty() {
+    /// Gathers the strongest per-pair impact impulses strictly from `fast_groups`.
+    fn collect_impacts_fast(&mut self) {
+        if self.fast_groups.is_empty() {
             return;
         }
         let bodies = &self.bodies;
         let mut out = std::mem::take(&mut self.impacts);
         out.clear();
-        let mut ci = 0usize;
-        while ci < cons.len() {
-            let pair_idx = cons[ci].pair_idx;
-            let a = cons[ci].a;
-            let b = cons[ci].b;
+        for &gi in &self.fast_groups {
+            let g = self.manifold_groups[gi as usize];
+            let (a, b) = (g.a, g.b);
             let mut total_imp = 0.0f32;
             let mut max_speed = 0.0f32;
             let mut pt_acc = Vec3::ZERO;
-            let mut best_n = Vec3::new(cons[ci].nx, cons[ci].ny, cons[ci].nz);
+            let mut best_n = Vec3::Y;
             let mut best_imp = 0.0f32;
-            while ci < cons.len() && cons[ci].pair_idx == pair_idx {
-                let c = &cons[ci];
-                let imp = c.normal_impulse;
+            for ps in 0..g.count as usize {
+                let c = if g.cand != u32::MAX {
+                    &self.narrow_cons[g.cand as usize][ps]
+                } else {
+                    &self.constraints[g.first as usize + ps]
+                };
+                let imp = self.pair_cache.get(g.pair_idx as usize)
+                    .and_then(|pc| pc.points.get(ps))
+                    .map_or(c.normal_impulse, |pt| pt.normal_impulse);
                 if imp > 0.05 && c.vn0 < -0.35 {
                     total_imp += imp;
                     let spd = -c.vn0;
-                    if spd > max_speed {
-                        max_speed = spd;
-                    }
+                    if spd > max_speed { max_speed = spd; }
                     let pt = bodies.pos(a as usize) + Vec3::new(c.rax, c.ray, c.raz);
                     pt_acc += pt * imp;
                     if imp > best_imp {
@@ -466,7 +516,6 @@ impl World {
                         best_n = Vec3::new(c.nx, c.ny, c.nz);
                     }
                 }
-                ci += 1;
             }
             if total_imp > 0.1 {
                 let (ai, bi) = (a as usize, b as usize);
@@ -483,9 +532,7 @@ impl World {
                 };
                 if out.len() < crate::types::MAX_IMPACTS {
                     out.push(hit);
-                    if out.len() == crate::types::MAX_IMPACTS {
-                        out.sort_by(cmp_impact);
-                    }
+                    if out.len() == crate::types::MAX_IMPACTS { out.sort_by(cmp_impact); }
                 } else if cmp_impact(&hit, &out[crate::types::MAX_IMPACTS - 1]).is_lt() {
                     out[crate::types::MAX_IMPACTS - 1] = hit;
                     out.sort_by(cmp_impact);

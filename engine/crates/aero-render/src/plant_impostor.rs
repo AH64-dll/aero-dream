@@ -2,13 +2,14 @@
 //! the engine's own 3D tree models so far forests match near trees seamlessly.
 use crate::plant_atlas::{build_foliage_pixels, FoliagePixels};
 use crate::Result;
-use aero_assets::stream_tex::{encode_atex, ATEX_FLAG_CUTOUT_ALPHA, ATEX_FLAG_SRGB};
+use aero_assets::stream_tex::{encode_atex, AtexHeader, ATEX_FLAG_CUTOUT_ALPHA, ATEX_FLAG_SRGB};
 use aero_assets::{CookedModelData, DiskCache};
 use aero_codec::{generate_cutout_mip_chain, generate_mip_chain, MipKind, RgbaImage};
+use aero_gpu::{Commands, Format, Image, ImageDesc};
 use aero_math::{cos, sin, Vec3, TAU};
 use std::path::{Path, PathBuf};
 
-pub const IMP_VER: u32 = 2;
+pub const IMP_VER: u32 = 3;
 pub const IMP_DIRS: usize = 8;
 pub const IMP_SPECIES: usize = 6;
 pub const IMP_CELL: usize = 128;
@@ -320,4 +321,28 @@ pub fn ensure_impostor_atlas(
     }
     save_meta(&m_path, &frames);
     Ok(Some(ImpostorAtlas { color: c_path, normal: n_path, frames }))
+}
+
+/// Uploads the full mip chain of one uncompressed `ATEX` impostor atlas directly to a resident GPU image,
+/// bypassing the 64x64 streaming base mip that turns distant trees into blurry 8x8 cones on early frames.
+pub fn upload_impostor_atex(c: &mut Commands, path: &Path, srgb: bool) -> Result<Image> {
+    let (hdr, base_mips) = AtexHeader::read_base_from_file(path).map_err(|e| e.to_string())?;
+    let mips = hdr.mip_count() as u32;
+    let base_mip = hdr.base_mip;
+    let format = if srgb { Format::Rgba8Srgb } else { Format::Rgba8 };
+    let img = c.gpu.image(&ImageDesc { width: hdr.width, height: hdr.height, mips, format, ..Default::default() })?;
+    for level in 0..mips {
+        let res = if level >= base_mip {
+            c.write_image(&img, level, 0, &base_mips[(level - base_mip) as usize])
+        } else {
+            let bytes = hdr.read_mip_from_file(path, level as usize).map_err(|e| e.to_string())?;
+            c.write_image(&img, level, 0, &bytes)
+        };
+        if let Err(e) = res {
+            c.gpu.destroy_image(&img);
+            return Err(e);
+        }
+    }
+    c.barrier(Commands::COPY, Commands::COMPUTE | Commands::RASTER);
+    Ok(img)
 }

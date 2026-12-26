@@ -364,6 +364,16 @@ impl Library {
         self.0.borrow().ragdolls.get(&entity.index).filter(|r| r.entity == entity).map(f)
     }
 
+    /// Current world-space `(rotation, position)` delta for one ragdoll bone, if active.
+    pub fn ragdoll_bone(&self, entity: Entity, bone: usize) -> Option<(Quat, Vec3)> {
+        self.0
+            .borrow()
+            .ragdolls
+            .get(&entity.index)
+            .filter(|r| r.entity == entity)
+            .and_then(|r| r.now.get(bone).map(|x| *x))
+    }
+
     /// The indices of all entities that carry an evaluated pose or joint attachment, sorted.
     pub(crate) fn posed_or_attached(&self, list: &mut Vec<u32>) {
         let inner = self.0.borrow();

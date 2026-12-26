@@ -28,6 +28,7 @@ layout(push_constant, scalar) uniform Push {
     float near_end;
     float far_start;
     float far_end;
+    vec2 wind;
 } push;
 
 layout(location = 0) out vec2 out_uv[];
@@ -68,34 +69,37 @@ void main() {
     float fade_out = smoothstep(push.far_end, push.far_start, dist);
     float fade = fade_in * fade_out;
 
-    // Pick closest of 8 baked azimuth views relative to tree's local yaw.
+    // Pick closest of 8 baked azimuth views using integer wrap (no float remainder across GPUs).
     float cam_ang = atan(to_eye.x, to_eye.z) - yaw;
-    float dir_f = mod(cam_ang / 6.283185 + 1.0, 1.0) * 8.0;
-    uint dir_i = uint(mod(floor(dir_f + 0.5), 8.0));
+    int dir_raw = int(floor(cam_ang * 1.27323954 + 0.5));
+    uint dir_i = uint(dir_raw) & 7u;
     float u0 = float(dir_i) * 0.125;
     float u1 = u0 + 0.125;
     float v0 = fr.row * 0.125;
     float v1 = v0 + 0.125;
 
-    // Horizontal camera-facing billboard right vector (keeps trees upright).
+    // Horizontal camera-facing billboard right vector with gentle aerial pitch tilt so high shots stay full.
     vec2 r2 = normalize(vec2(to_eye.z, -to_eye.x) + vec2(1e-5, 0.0));
     vec3 right = vec3(r2.x, 0.0, r2.y);
+    float pitch_k = clamp((to_eye.y / max(dist, 1.0) - 0.35) * 0.65, 0.0, 0.40);
+    vec3 up_dir = normalize(mix(vec3(0.0, 1.0, 0.0), normalize(to_eye - right * dot(to_eye, right)), pitch_k));
 
-    // Subtle wind sway matching near 3D trees.
-    float spd = length(vec2(0.8, 0.3));
+    // Wind sway driven by `sky.wind`, matching near 3D trees.
+    float spd = min(length(push.wind), 18.0);
+    vec2 wdir = spd > 0.05 ? push.wind / spd : vec2(1.0, 0.0);
     float phase = root.x * 0.13 + root.z * 0.17;
-    float sway = sin(push.time * 1.4 + phase) * 0.22 * scale;
-    float sway_old = sin(push.time_before * 1.4 + phase) * 0.22 * scale;
-    vec3 woff = right * sway * spd;
-    vec3 woff_old = right * sway_old * spd;
+    float sway = sin(push.time * (1.1 + spd * 0.11) + phase) * 0.032 * spd * scale;
+    float sway_old = sin(push.time_before * (1.1 + spd * 0.11) + phase) * 0.032 * spd * scale;
+    vec3 woff = vec3(wdir.x, 0.0, wdir.y) * sway;
+    vec3 woff_old = vec3(wdir.x, 0.0, wdir.y) * sway_old;
 
     vec3 mid = root + vec3(0.0, mid_y, 0.0);
-    vec3 p0 = mid - right * hw - vec3(0.0, hh, 0.0);
-    vec3 p1 = mid + right * hw - vec3(0.0, hh, 0.0);
-    vec3 p2 = mid - right * hw + vec3(0.0, hh, 0.0) + woff;
-    vec3 p3 = mid + right * hw + vec3(0.0, hh, 0.0) + woff;
-    vec3 p2_old = mid - right * hw + vec3(0.0, hh, 0.0) + woff_old;
-    vec3 p3_old = mid + right * hw + vec3(0.0, hh, 0.0) + woff_old;
+    vec3 p0 = mid - right * hw - up_dir * hh;
+    vec3 p1 = mid + right * hw - up_dir * hh;
+    vec3 p2 = mid - right * hw + up_dir * hh + woff;
+    vec3 p3 = mid + right * hw + up_dir * hh + woff;
+    vec3 p2_old = mid - right * hw + up_dir * hh + woff_old;
+    vec3 p3_old = mid + right * hw + up_dir * hh + woff_old;
 
     vec4 c0 = f.steady * vec4(p0, 1.0);
     vec4 c0o = f.steady_before * vec4(p0, 1.0);

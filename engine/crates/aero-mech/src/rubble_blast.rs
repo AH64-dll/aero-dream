@@ -71,7 +71,7 @@ impl Wave {
 impl Mechanics {
     /// Before bodies move: shatter requests, blast triggers, shock waves, and throw impulses.
     pub(crate) fn step_blasts(&mut self, world: &mut World, pool: &Pool) {
-        self.sync_rubble(world);
+        self.sync_rubble(world, pool);
         let mut told: Vec<(Entity, Vec3)> = Vec::new();
         if world.table(Breakable::NAME).is_ok_and(|t| !t.is_empty()) {
             let (entities, list) = rows::<Breakable>(world);
@@ -108,11 +108,12 @@ impl Mechanics {
                 if slot.fired != blast.go {
                     slot.fired = blast.go;
                     if blast.go != 0 {
-                        let pw = blast.power.max(1e-6);
+                        let pw = if blast.power.is_finite() { blast.power.clamp(1e-6, 1.0e5) } else { 1.0 };
+                        let throws = if blast.push.is_finite() { blast.push.clamp(0.0, 100.0) } else { 1.0 } * THROWS;
                         let push = PUSHES * aero_math::exp(aero_math::ln(pw) * (2.0 / 3.0));
                         fired.push(Boom {
-                            entity, at: place.position, power: blast.power,
-                            throws: blast.push * THROWS, push,
+                            entity, at: crate::sync::clean_pos(place.position, Vec3::ZERO),
+                            power: pw, throws, push,
                         });
                     }
                 }
@@ -356,9 +357,12 @@ impl Mechanics {
         let at = blast.at;
         let mut filter = QueryFilter::default();
         filter.include_dynamic = false;
-        let mut triggered: Vec<(Entity, Vec3, Vec3)> = Vec::new();
+        let mut triggered: Vec<(Entity, Vec3, Vec3, Vec<(Vec3, Vec3)>)> = Vec::new();
         let has_ragdolls = world.table(crate::components::RagdollRig::NAME)
             .is_ok_and(|t| !t.is_empty());
+        // Core-heavy multipliers so arms, forearms, head, and lower legs visibly trail on tick 1.
+        const BONE_GAIN: [f32; 11] = [1.12, 1.08, 0.85, 0.56, 0.34, 0.59, 0.37, 0.78, 0.44, 0.81, 0.46];
+        const BONE_WHIP: [f32; 11] = [0.25, 0.35, 1.4, -1.6, -2.5, 1.5, 2.3, 1.0, 1.8, -0.9, -1.6];
         for (ei, walker) in self.walker_slots.iter_mut().enumerate().filter(|(_, w)| w.active) {
             let way = walker.ctrl.position - at;
             let distance = way.length();
@@ -378,14 +382,39 @@ impl Mechanics {
                         && !self.standup_slots.iter().any(|s| s.entity == ent)
                         && matches!(world.get(ent, crate::components::RagdollRig::NAME, "active"), Ok(Value::U32(0)))
                     {
-                        let tumble = Vec3::Y.cross(dir).normalize_or(Vec3::X) * (speed * 0.4).min(6.0);
-                        triggered.push((ent, walker.ctrl.velocity + walker.shove, tumble));
+                        let scale = match world.get(ent, crate::components::RagdollRig::NAME, "scale") {
+                            Ok(Value::F32(s)) if s.is_finite() => s.max(0.1),
+                            _ => 1.0,
+                        };
+                        let root_rot = row_of::<Place>(world, ent.index)
+                            .map_or(aero_math::Quat::IDENTITY, |p| p.rotation);
+                        let foot_off = walker.ctrl.settings.standing_half_height + walker.ctrl.settings.radius;
+                        let feet = walker.ctrl.position - Vec3::Y * foot_off;
+                        let tmpl = aero_physics::Ragdoll::humanoid_template(scale);
+                        let tumble_axis = Vec3::Y.cross(dir).normalize_or(Vec3::X);
+                        let base_tumble = tumble_axis * (speed * 0.45).min(7.0);
+                        let mut bone_vels = Vec::with_capacity(tmpl.len());
+                        for (bi, bone) in tmpl.iter().enumerate() {
+                            let bp = feet + root_rot * bone.position;
+                            let bway = bp - at;
+                            let bdist = bway.length();
+                            let bdir = bway / bdist.max(1e-3);
+                            let bpush = blast.push_at(bdist);
+                            let gain = BONE_GAIN.get(bi).copied().unwrap_or(0.6);
+                            let whip = BONE_WHIP.get(bi).copied().unwrap_or(0.0);
+                            let bspd = (bpush * 0.7 * blast.throws * shade * gain / mass).min(22.0);
+                            let bv = walker.ctrl.velocity + (bdir + Vec3::Y * 0.42).normalize() * bspd;
+                            let bw = base_tumble + Vec3::Y * (whip * 0.45) + bdir.cross(Vec3::Y) * whip * 0.5;
+                            bone_vels.push((bv, bw));
+                        }
+                        triggered.push((ent, walker.ctrl.velocity + walker.shove, base_tumble, bone_vels));
                     }
                 }
             }
         }
         let mut any = false;
-        for (ent, vel, spin) in triggered {
+        for (ent, vel, spin, bone_vels) in triggered {
+            self.set_ragdoll_pose(ent, Vec::new(), Some(bone_vels));
             let _ = world.set(ent, crate::components::RagdollRig::NAME, "active", &Value::U32(1));
             let _ = world.set(ent, crate::components::RagdollRig::NAME, "velocity", &Value::Vec3(vel));
             let _ = world.set(ent, crate::components::RagdollRig::NAME, "spin", &Value::Vec3(spin));

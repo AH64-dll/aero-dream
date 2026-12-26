@@ -39,7 +39,8 @@ pub struct SapBroadphase {
     axis: usize,
     ax_b: usize,
     ax_c: usize,
-    static_valid: bool,
+    sap_static_valid: bool,
+    grid_static_valid: bool,
     active_entries: Vec<SapEntry>,
     static_entries: Vec<SapEntry>,
     static_blk_max: Vec<f32>,
@@ -63,7 +64,8 @@ impl SapBroadphase {
     /// Marks cached static/sleeping entries stale after add/remove/teleport/sleep/wake.
     #[inline]
     pub fn mark_static_dirty(&mut self) {
-        self.static_valid = false;
+        self.sap_static_valid = false;
+        self.grid_static_valid = false;
     }
 
     pub(crate) fn collect_pairs_filtered(
@@ -85,13 +87,11 @@ impl SapBroadphase {
             return;
         }
 
-        // Rebuild cached stationary entries (and re-pick sweep axis) only when they changed.
-        if !self.static_valid {
-            self.rebuild_static(alive, active_flag, bounds, n);
-        }
-
         // Fast exact 2D XZ uniform grid when many bodies are active (avoids 1D slab overlap).
         if active_list.len() >= 1024 {
+            if !self.grid_static_valid {
+                self.rebuild_grid_static(alive, active_flag, bounds, n);
+            }
             self.grid.begin_active();
             for &bi in active_list {
                 let i = bi as usize;
@@ -110,6 +110,9 @@ impl SapBroadphase {
                 }
             }
             return;
+        }
+        if !self.sap_static_valid {
+            self.rebuild_static(alive, active_flag, bounds, n);
         }
         self.collect_pairs_sap(pool, alive, active_flag, active_list, bounds, n, out_pairs);
     }
@@ -133,7 +136,7 @@ impl SapBroadphase {
         if n == 0 {
             return;
         }
-        if !self.static_valid {
+        if !self.sap_static_valid {
             self.rebuild_static(alive, active_flag, bounds, n);
         }
         self.collect_pairs_sap(pool, alive, active_flag, active_list, bounds, n, out_pairs);
@@ -330,6 +333,22 @@ impl SapBroadphase {
         }
     }
 
+    fn rebuild_grid_static(&mut self, alive: &[bool], active_flag: &[bool], bounds: &[Aabb], n: usize) {
+        self.grid.clear_static();
+        for i in 0..n {
+            if !alive[i] || active_flag[i] {
+                continue;
+            }
+            let bb = bounds[i];
+            if !bb.min.is_finite() || !bb.max.is_finite() {
+                continue;
+            }
+            self.grid.push_static(i as u32, bb);
+        }
+        self.grid.finalize_static();
+        self.grid_static_valid = true;
+    }
+
     fn rebuild_static(&mut self, alive: &[bool], active_flag: &[bool], bounds: &[Aabb], n: usize) {
         // Choose sweep axis with maximum centroid variance across live bodies (sampled if large).
         let step = (n / 2048).max(1);
@@ -403,7 +422,8 @@ impl SapBroadphase {
             self.static_blk_max.push(mx);
             s = e;
         }
-        self.static_valid = true;
+        self.sap_static_valid = true;
+        self.grid_static_valid = true;
     }
 
     fn radix_sort_pairs(&mut self, pool: &Pool, pairs: &mut Vec<(u32, u32)>) {
@@ -491,7 +511,8 @@ impl SapBroadphase {
                     }
                 }
             });
-            pairs[..m].copy_from_slice(&self.pair_scratch[..m]);
+            self.pair_scratch.truncate(m);
+            std::mem::swap(pairs, &mut self.pair_scratch);
             return;
         }
         // Single-pass counting sort on `a`, followed by tiny in-place sort of each `a` run on `b`.
@@ -524,7 +545,8 @@ impl SapBroadphase {
             }
             start = end;
         }
-        pairs[..m].copy_from_slice(src);
+        self.pair_scratch.truncate(m);
+        std::mem::swap(pairs, &mut self.pair_scratch);
     }
 
     fn radix_sort_entries(

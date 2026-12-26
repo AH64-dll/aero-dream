@@ -1,5 +1,5 @@
 //! Connects `aero-ui`'s `UiSystem` to the running game, input routing, mouse capture, and `UiOverlay`.
-use aero_game::{Around, Said, System};
+use aero_game::{Around, Hit, Hits, Said, System};
 use aero_jobs::Pool;
 use aero_math::{Mat4, Vec2};
 use aero_render::{ImpactDust, UiOverlay};
@@ -11,7 +11,14 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 pub(crate) type SharedUi = Rc<RefCell<UiSystem>>;
-pub(crate) type SharedImpacts = Rc<RefCell<Vec<ImpactDust>>>;
+/// What the next picture has to show of things that hit each other.
+#[derive(Default)]
+pub(crate) struct Blows {
+    pub hits: Vec<Hit>,
+    /// In flat worlds, whose physics only says that something was hit.
+    pub dust: Vec<ImpactDust>,
+}
+pub(crate) type SharedImpacts = Rc<RefCell<Blows>>;
 
 /// Finds the game's declarative `.ui` file if present (`ui.ui`, `game.ui`, `main.ui`, `hud.ui`, or first `*.ui`).
 pub(crate) fn find_ui_file(folder: &Path) -> Option<PathBuf> {
@@ -34,14 +41,15 @@ pub(crate) fn find_ui_file(folder: &Path) -> Option<PathBuf> {
 pub(crate) struct Interface {
     ui: SharedUi,
     impacts: SharedImpacts,
+    hits: Hits,
     last_err: Option<String>,
     /// The text of the `screen` component when it was looked at last.
     asked: Option<aero_world::Text>,
 }
 
 impl Interface {
-    pub fn new(ui: SharedUi, impacts: SharedImpacts) -> Self {
-        Self { ui, impacts, last_err: None, asked: Some(aero_world::Text(0)) }
+    pub fn new(ui: SharedUi, impacts: SharedImpacts, hits: Hits) -> Self {
+        Self { ui, impacts, hits, last_err: None, asked: Some(aero_world::Text(0)) }
     }
 }
 
@@ -52,6 +60,42 @@ fn screen(world: &World) -> Option<(aero_world::Entity, aero_script::Screen)> {
 }
 
 impl Interface {
+    /// The hits of this tick, for the next picture.
+    fn collect(&mut self, world: &World) {
+        let known = self.hits.borrow();
+        let mut blows = self.impacts.borrow_mut();
+        let blows = &mut *blows;
+        let is_known = known.of(world.tick).inspect(|all| {
+            // A foot only stirs up earth.
+            let shows = |h: &&Hit| if h.is_step { h.on == "dirt" } else { h.impulse * h.speed > 2.0 };
+            let room = 64usize.saturating_sub(blows.hits.len());
+            blows.hits.extend(all.iter().filter(shows).take(room));
+        }).is_some();
+        drop(known);
+        let dust = &mut blows.dust;
+        for ev in world.events.now() {
+            if is_known || dust.len() >= 12 {
+                break;
+            }
+            if ev.value >= 2.2 && world.texts.get(ev.kind) == "hit" && ev.at.is_finite() {
+                let color = world
+                    .get(ev.target, "material", "color")
+                    .ok()
+                    .or_else(|| world.get(ev.source, "material", "color").ok())
+                    .and_then(|v| match v {
+                        Value::Vec3(c) => Some([
+                            c.x * 0.65 + 0.76 * 0.35,
+                            c.y * 0.65 + 0.70 * 0.35,
+                            c.z * 0.65 + 0.58 * 0.35,
+                        ]),
+                        _ => None,
+                    })
+                    .unwrap_or([0.76, 0.70, 0.58]);
+                dust.push(ImpactDust { at: ev.at, speed: ev.value, color });
+            }
+        }
+    }
+
     /// Scripts say what is shown by changing the component.
     fn show_asked(&mut self, world: &World) {
         let Some((_, screen)) = screen(world) else { return };
@@ -85,30 +129,7 @@ impl System for Interface {
     }
 
     fn step(&mut self, world: &mut World, around: &Around) {
-        // Collect strong physics `hit` events emitted by `aero-mech` for material-tinted impact dust.
-        let mut dust = self.impacts.borrow_mut();
-        for ev in world.events.now() {
-            if dust.len() >= 12 {
-                break;
-            }
-            if ev.value >= 2.2 && world.texts.get(ev.kind) == "hit" && ev.at.is_finite() {
-                let color = world
-                    .get(ev.target, "material", "color")
-                    .ok()
-                    .or_else(|| world.get(ev.source, "material", "color").ok())
-                    .and_then(|v| match v {
-                        Value::Vec3(c) => Some([
-                            c.x * 0.65 + 0.76 * 0.35,
-                            c.y * 0.65 + 0.70 * 0.35,
-                            c.z * 0.65 + 0.58 * 0.35,
-                        ]),
-                        _ => None,
-                    })
-                    .unwrap_or([0.76, 0.70, 0.58]);
-                dust.push(ImpactDust { at: ev.at, speed: ev.value, color });
-            }
-        }
-        drop(dust);
+        self.collect(world);
         self.show_asked(world);
         self.ui.borrow_mut().step(world, around);
         self.tell_shown(world);

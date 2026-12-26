@@ -7,11 +7,12 @@ use crate::gpu_pool_render_sh::{
 };
 use crate::gpu_pool_shaders::{pool_prefix_glsl, pool_scatter_glsl, pool_sim_glsl, pool_spawn_glsl};
 use crate::gpu_pool_types::{
-    bake_noise_3d, pack_row, push_explosion_jobs, snap_cloud_origin, FxBody, PoolCamGpu,
-    PoolCounters, PoolEmitterHandle, PoolParticle, PoolRow, PrefixPush, RenderPush, ScatterPush,
-    SimPush, SpawnJob, SpawnPush, CLOUD_CELLS, CLOUD_CELL_M, DEPTH_SLICES, MAX_FX_BODIES,
-    MAX_POOL_EMITTERS,
+    bake_noise_3d, pack_row, push_explosion_jobs, push_fire_jobs, snap_cloud_origin, FxBody,
+    PoolCamGpu, PoolCounters, PoolEmitterHandle, PoolParticle, PoolRow, PrefixPush, RenderPush,
+    ScatterPush, SimPush, SpawnJob, SpawnPush, CLOUD_CELLS, CLOUD_CELL_M, DEPTH_SLICES,
+    MAX_FX_BODIES, MAX_POOL_EMITTERS,
 };
+use crate::hit::{HitEvent, HitJob, HitQueue, MAX_HITS_PER_TICK, SPAWN_FLAG_HIT};
 use crate::gpu_shaders::{fx_ribbon_frag_glsl, fx_ribbon_vert_glsl};
 use crate::gpu_types::{
     bake_color_lut, bake_size_lut, FxLight, FxRibbonVert, FxView, RibbonPush, LUT_SAMPLES,
@@ -68,6 +69,11 @@ pub struct GpuPoolFx {
     scene_lights_count: u32,
     bodies_buf: Buffer,
     body_count: u32,
+    hits_buf: Buffer,
+    hit_queue: HitQueue,
+    hit_slot: PoolEmitterHandle,
+    spare: bool,
+    scene_color_tex: u32,
     near_plane: f32,
     cloud_dens: Buffer,
     cloud_glow: Buffer,
@@ -173,6 +179,7 @@ impl GpuPoolFx {
         let indirect_cmds = gpu.buffer(((DEPTH_SLICES + 1) * 16) as u64, Memory::Gpu)?;
         let lights = gpu.buffer((64 * std::mem::size_of::<FxLight>()) as u64, Memory::Gpu)?;
         let bodies_buf = gpu.buffer((MAX_FX_BODIES * std::mem::size_of::<FxBody>()) as u64, Memory::Gpu)?;
+        let hits_buf = gpu.buffer((MAX_HITS_PER_TICK * std::mem::size_of::<HitJob>()) as u64, Memory::Gpu)?;
         let cloud_dens = gpu.buffer((CLOUD_CELLS * 4) as u64, Memory::Gpu)?;
         let cloud_glow = gpu.buffer((CLOUD_CELLS * 4) as u64, Memory::Gpu)?;
 
@@ -187,6 +194,7 @@ impl GpuPoolFx {
             c.fill(&cloud_dens, 0);
             c.fill(&cloud_glow, 0);
             c.fill(&bodies_buf, 0);
+            c.fill(&hits_buf, 0);
             c.copy_buffer(&up_dead, &dead, (cap * 4) as u64);
             let sl = c.room(std::mem::size_of::<PoolCounters>() as u64)?;
             sl.write(0, &[PoolCounters { dead_top: cap as u32, ..Default::default() }]);
@@ -197,11 +205,13 @@ impl GpuPoolFx {
 
         let mut slots = Vec::with_capacity(MAX_POOL_EMITTERS);
         for _ in 0..MAX_POOL_EMITTERS { slots.push(None); }
-        Ok(Self {
+        let mut out = Self {
             capacity: cap, spawn_pipe, sim_pipe, prefix_pipe, scatter_pipe, render_pipe, merge_pipe, ribbon_pipe,
             color_format, half_target: None, quarter_target: None, noise_3d,
             flipbooks, flipbooks_rlub, flipbooks_bf_mv, scene_lights_count: 0,
-            bodies_buf, body_count: 0, near_plane: 0.05, cloud_dens, cloud_glow,
+            bodies_buf, body_count: 0, hits_buf, hit_queue: HitQueue::new(),
+            hit_slot: PoolEmitterHandle { slot: 0, generation: 1 }, spare: false, scene_color_tex: 0,
+            near_plane: 0.05, cloud_dens, cloud_glow,
             parts, dead, cnt, rows_buf, size_luts, col_luts, slice_of, hist, cursor,
             sorted, indirect_cmds, lights, slots,
             free_slots: (0..MAX_POOL_EMITTERS as u32).rev().collect(),
@@ -209,11 +219,41 @@ impl GpuPoolFx {
             next_gen: vec![1u32; MAX_POOL_EMITTERS],
             time: 0.0,
             frame_seed: 1,
-        })
+        };
+        let mut hit_desc = EmitterDesc::default();
+        hit_desc.name = "hit_fx".into();
+        hit_desc.rate = 0.0;
+        hit_desc.looping = true;
+        out.hit_slot = out.add_emitter(hit_desc, 0x4170_0001, true)?;
+        Ok(out)
     }
 
     pub fn capacity(&self) -> usize { self.capacity }
     pub fn live_emitters(&self) -> usize { MAX_POOL_EMITTERS - self.free_slots.len() }
+
+    /// Enables the slow-GPU / `--spare` fast path (quarter-res clouds, no detail fetches, fewer puffs).
+    pub fn set_spare(&mut self, spare: bool) {
+        self.spare = spare;
+    }
+
+    /// Supplies the opaque scene albedo texture handle so explosion dust rings match the ground color.
+    pub fn set_scene_color(&mut self, tex: u32) {
+        self.scene_color_tex = tex;
+    }
+
+    /// Queues one material-aware impact burst (<= 6 particles; capped at 64 strongest hits/tick).
+    pub fn hit(&mut self, at: aero_math::Vec3, normal: aero_math::Vec3, impulse: f32, mat_a: u8, mat_b: u8) {
+        self.hit_queue.push(HitEvent { at, normal, impulse, mat_a, mat_b });
+    }
+
+    /// Queues a pre-built `HitEvent` into this tick's hit batch.
+    pub fn hit_event(&mut self, ev: HitEvent) {
+        self.hit_queue.push(ev);
+    }
+
+    pub fn pending_hits(&self) -> usize {
+        self.hit_queue.len()
+    }
 
     /// Configures camera near plane for accurate linear-depth bilateral upsampling.
     pub fn set_near_plane(&mut self, near: f32) {
@@ -306,10 +346,13 @@ impl GpuPoolFx {
     fn make_cam(&self, view: &FxView, lod_mode: f32) -> PoolCamGpu {
         let [rx, ry, rz] = view.camera_right;
         let [ux, uy, uz] = view.camera_up;
-        // `fwd = cross(up, right)` points forward into the scene (`-Z` in view space).
         let fwd = [uy * rz - uz * ry, uz * rx - ux * rz, ux * ry - uy * rx];
         let co = snap_cloud_origin(view.camera_pos, fwd, CLOUD_CELL_M);
-        PoolCamGpu::from_view(view, self.time, co, self.near_plane, self.body_count, lod_mode, self.noise_3d.texture)
+        let smoke_tex = self.flipbooks[FlipbookKind::Smoke.index()].texture;
+        PoolCamGpu::from_view(
+            view, self.time, co, self.near_plane, self.body_count, lod_mode,
+            self.noise_3d.texture, smoke_tex, self.scene_color_tex, self.spare, self.hit_slot.slot,
+        )
     }
 
     /// Upload dirty rows, clear cloud grids, then run spawn, sim (+ cloud splat + hist), prefix, scatter.
@@ -370,7 +413,9 @@ impl GpuPoolFx {
             if n > 0 {
                 let seed = self.frame_seed ^ (st.seed as u32) ^ (slot as u32 * 97);
                 if st.desc.name == "explosion" {
-                    push_explosion_jobs(slot as u32, n, seed, self.capacity as u32, &mut jobs, &mut total_spawns);
+                    push_explosion_jobs(slot as u32, n, seed, self.capacity as u32, self.spare, &mut jobs, &mut total_spawns);
+                } else if st.desc.name == "fire" {
+                    push_fire_jobs(slot as u32, n, seed, self.capacity as u32, self.spare, &mut jobs, &mut total_spawns);
                 } else {
                     let count = n.min((self.capacity as u32).saturating_sub(total_spawns));
                     if count > 0 {
@@ -378,6 +423,24 @@ impl GpuPoolFx {
                         total_spawns = total_spawns.saturating_add(count);
                     }
                 }
+            }
+        }
+        let (hit_jobs, _) = self.hit_queue.drain_jobs(self.frame_seed, self.spare);
+        let has_hits = !hit_jobs.is_empty();
+        if has_hits {
+            let sl = cmd.room((hit_jobs.len() * std::mem::size_of::<HitJob>()) as u64)?;
+            sl.write(0, hit_jobs);
+            cmd.copy(&sl, &self.hits_buf, 0);
+            for (hi, hj) in hit_jobs.iter().enumerate() {
+                let count = (hj.counts_seed[0] + hj.counts_seed[1]).min((self.capacity as u32).saturating_sub(total_spawns));
+                if count == 0 { continue; }
+                jobs.push(SpawnJob {
+                    emitter: SPAWN_FLAG_HIT | ((hi as u32) << 10) | (self.hit_slot.slot & 0x3ff),
+                    count,
+                    seed: hj.counts_seed[2],
+                    offset: total_spawns,
+                });
+                total_spawns = total_spawns.saturating_add(count);
             }
         }
         cmd.fill(&self.hist, 0);
@@ -389,7 +452,7 @@ impl GpuPoolFx {
             let job_addr = cmd.data(&jobs)?;
             let sp = SpawnPush {
                 rows: self.rows_buf.address, parts: self.parts.address, dead: self.dead.address,
-                cnt: self.cnt.address, jobs: job_addr, cam: cam_addr,
+                cnt: self.cnt.address, jobs: job_addr, cam: cam_addr, hits: self.hits_buf.address,
                 job_count: jobs.len() as u32, total_spawns, cap: self.capacity as u32, pad: 0,
             };
             cmd.dispatch(&self.spawn_pipe, &sp, [total_spawns.div_ceil(64), 1, 1]);
@@ -461,17 +524,14 @@ impl GpuPoolFx {
     }
 
     /// Draw a subset of slices using quarter-res for near/large clouds and half-res for the rest.
+    /// On `spare`, draws everything in a single quarter-res pass + merge.
     pub fn draw_slices_half(&mut self, cmd: &mut Commands, target: &Image, target_size: [u32; 2], depth_tex: u32, slices: &[u32], view: &FxView) -> Result<()> {
         if slices.is_empty() { return Ok(()); }
         let q_sz = target_size.map(|n| n.div_ceil(4).max(16));
-        let h_sz = target_size.map(|n| n.div_ceil(2).max(16));
         let q_img = Self::ensure_target(&mut self.quarter_target, cmd.gpu, self.color_format, q_sz)?;
-        let h_img = Self::ensure_target(&mut self.half_target, cmd.gpu, self.color_format, h_sz)?;
-        let (mut qview, mut hview) = (*view, *view);
+        let mut qview = *view;
         qview.screen_size = q_sz;
-        hview.screen_size = h_sz;
         let qpush = self.render_push(cmd, &qview, 2.0)?;
-        let hpush = self.render_push(cmd, &hview, 1.0)?;
 
         cmd.begin(&aero_gpu::Pass { colors: &[aero_gpu::Target::clear(&q_img, [0.0; 4])], ..Default::default() });
         for &s in slices {
@@ -479,7 +539,13 @@ impl GpuPoolFx {
         }
         cmd.end();
         self.merge_scaled(cmd, target, q_img, q_sz, target_size, depth_tex, 4);
+        if self.spare { return Ok(()); }
 
+        let h_sz = target_size.map(|n| n.div_ceil(2).max(16));
+        let h_img = Self::ensure_target(&mut self.half_target, cmd.gpu, self.color_format, h_sz)?;
+        let mut hview = *view;
+        hview.screen_size = h_sz;
+        let hpush = self.render_push(cmd, &hview, 1.0)?;
         cmd.barrier(Commands::RASTER, Commands::RASTER);
         cmd.begin(&aero_gpu::Pass { colors: &[aero_gpu::Target::clear(&h_img, [0.0; 4])], ..Default::default() });
         for &s in slices {
@@ -491,22 +557,25 @@ impl GpuPoolFx {
     }
 
     /// Draw all live particles with quarter-res mega-cloud pass + half-res detail pass + linear merge.
+    /// On `spare`, draws everything in a single quarter-res pass + merge.
     pub fn draw_all_half(&mut self, cmd: &mut Commands, target: &Image, target_size: [u32; 2], depth_tex: u32, view: &FxView) -> Result<()> {
         let q_sz = target_size.map(|n| n.div_ceil(4).max(16));
-        let h_sz = target_size.map(|n| n.div_ceil(2).max(16));
         let q_img = Self::ensure_target(&mut self.quarter_target, cmd.gpu, self.color_format, q_sz)?;
-        let h_img = Self::ensure_target(&mut self.half_target, cmd.gpu, self.color_format, h_sz)?;
-        let (mut qview, mut hview) = (*view, *view);
+        let mut qview = *view;
         qview.screen_size = q_sz;
-        hview.screen_size = h_sz;
         let qpush = self.render_push(cmd, &qview, 2.0)?;
-        let hpush = self.render_push(cmd, &hview, 1.0)?;
 
         cmd.begin(&aero_gpu::Pass { colors: &[aero_gpu::Target::clear(&q_img, [0.0; 4])], ..Default::default() });
         cmd.draw_indirect(&self.render_pipe, &qpush, &self.indirect_cmds, (DEPTH_SLICES * 16) as u64, 1);
         cmd.end();
         self.merge_scaled(cmd, target, q_img, q_sz, target_size, depth_tex, 4);
+        if self.spare { return Ok(()); }
 
+        let h_sz = target_size.map(|n| n.div_ceil(2).max(16));
+        let h_img = Self::ensure_target(&mut self.half_target, cmd.gpu, self.color_format, h_sz)?;
+        let mut hview = *view;
+        hview.screen_size = h_sz;
+        let hpush = self.render_push(cmd, &hview, 1.0)?;
         cmd.barrier(Commands::RASTER, Commands::RASTER);
         cmd.begin(&aero_gpu::Pass { colors: &[aero_gpu::Target::clear(&h_img, [0.0; 4])], ..Default::default() });
         cmd.draw_indirect(&self.render_pipe, &hpush, &self.indirect_cmds, (DEPTH_SLICES * 16) as u64, 1);
@@ -606,7 +675,7 @@ impl GpuPoolFx {
         for b in [
             &self.parts, &self.dead, &self.cnt, &self.rows_buf, &self.size_luts, &self.col_luts,
             &self.slice_of, &self.hist, &self.cursor, &self.sorted, &self.indirect_cmds, &self.lights,
-            &self.bodies_buf, &self.cloud_dens, &self.cloud_glow,
+            &self.bodies_buf, &self.hits_buf, &self.cloud_dens, &self.cloud_glow,
         ] {
             gpu.destroy_buffer(b);
         }

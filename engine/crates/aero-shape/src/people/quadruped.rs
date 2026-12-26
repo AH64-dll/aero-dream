@@ -109,29 +109,34 @@ pub fn eval_quadruped_sdf(p: Vec3, spec: &QuadrupedSpec) -> (f32, u8) {
     );
     let mut dist = smin(d_barrel, smin(d_chest, d_rump, h * 0.05), h * 0.05);
 
-    // Arched neck & head/snout/muzzle.
-    let neck_base = Vec3::new(0.0, d.shoulder_y * 1.02, d.front_z - h * 0.04);
+    // Arched neck & refined head/jaw/snout/muzzle.
+    let neck_base = Vec3::new(0.0, d.shoulder_y * 1.00, d.front_z - h * 0.03);
     let d_neck = sd_round_cone(
         p,
         neck_base,
         d.neck_top,
-        d.r_body * if d.is_horse { 0.62 } else { 0.56 },
-        h * if d.is_horse { 0.078 } else { 0.095 },
+        d.r_body * if d.is_horse { 0.56 } else { 0.54 },
+        h * if d.is_horse { 0.072 } else { 0.090 },
     );
     let head_back = d.neck_top + Vec3::new(0.0, h * 0.03, h * 0.02);
     let d_skull = sd_ellipsoid(
         p,
         head_back,
-        Vec3::new(h * if d.is_horse { 0.072 } else { 0.088 }, h * 0.082, h * 0.092),
+        Vec3::new(h * if d.is_horse { 0.068 } else { 0.088 }, h * 0.080, h * 0.090),
+    );
+    let d_cheek = sd_ellipsoid(
+        p,
+        head_back + Vec3::new(0.0, -h * 0.035, -h * 0.015),
+        Vec3::new(h * if d.is_horse { 0.070 } else { 0.084 }, h * 0.056, h * 0.062),
     );
     let d_snout = sd_round_cone(
         p,
-        head_back + Vec3::new(0.0, -h * 0.02, -h * 0.04),
+        head_back + Vec3::new(0.0, -h * 0.025, -h * 0.04),
         d.head_tip,
-        h * if d.is_horse { 0.068 } else { 0.062 },
-        h * if d.is_horse { 0.044 } else { 0.036 },
+        h * if d.is_horse { 0.056 } else { 0.058 },
+        h * if d.is_horse { 0.038 } else { 0.032 },
     );
-    let d_head = smin(d_skull, d_snout, h * 0.025);
+    let d_head = smin(smin(d_skull, d_cheek, h * 0.025), d_snout, h * 0.024);
     dist = smin(dist, smin(d_neck, d_head, h * 0.03), h * 0.035);
 
     // Ears.
@@ -208,9 +213,9 @@ pub fn build_quadruped_body(spec: &QuadrupedSpec, lod: u8) -> SkinnedBody {
     let h = spec.height;
     let d = QuadDims::from_spec(spec);
     let step = match lod {
-        0 => h * 0.028,
-        1 => h * 0.042,
-        _ => h * 0.058,
+        0 => h * 0.038,
+        1 => h * 0.052,
+        _ => h * 0.068,
     };
     let lo = Vec3::new(-h * 0.34, -h * 0.05, -h * 1.02);
     let hi = Vec3::new(h * 0.34, h * 1.15, h * 0.90);
@@ -285,11 +290,11 @@ pub fn build_quadruped_body(spec: &QuadrupedSpec, lod: u8) -> SkinnedBody {
         ao,
     };
 
-    // Add glossy eyes bound to `Q_HEAD`.
+    // Add glossy eyes tucked naturally inside skull sockets, bound to `Q_HEAD`.
     let head_back = d.neck_top + Vec3::new(0.0, h * 0.03, h * 0.02);
     for sx in [-1.0f32, 1.0f32] {
-        let mut eye = icosphere(h * 0.020, 1);
-        let pos = head_back + Vec3::new(sx * h * 0.056, h * 0.024, -h * 0.056);
+        let mut eye = icosphere(h * (if d.is_horse { 0.015 } else { 0.016 }), 1);
+        let pos = head_back + Vec3::new(sx * h * (if d.is_horse { 0.050 } else { 0.052 }), h * 0.022, -h * 0.050);
         for p in &mut eye.positions {
             *p += pos;
         }

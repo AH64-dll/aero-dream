@@ -585,6 +585,11 @@ impl Mechanics {
         &self.impacts
     }
 
+    /// Whose body this is, for `impacts`.
+    pub fn entity_of(&self, body: BodyId) -> Entity {
+        self.body_to_entity.get(body.index as usize).copied().unwrap_or(Entity::NONE)
+    }
+
     fn merge_impacts(&mut self) {
         self.impacts.clear();
         self.impacts.extend_from_slice(&self.phys.impacts);
@@ -654,3 +659,5 @@ mod tests_round4;
 mod tests_round5;
 #[cfg(test)]
 mod tests_round6;
+#[cfg(test)]
+mod tests_round7;

@@ -32,30 +32,30 @@ pub fn build_spruce(age: u8, seed: u32) -> NamedShape {
         p = next;
         pts.push(p);
     }
-    let tiers = match age { 0 => 8, 1 => 11, _ => 14 };
+    let tiers = match age { 0 => 9, 1 => 13, _ => 16 };
     for ti in 0..tiers {
         let u = ti as f32 / (tiers - 1).max(1) as f32;
-        let hf = 0.12 + u * 0.82;
+        let hf = 0.08 + u * 0.86;
         let idx = (hf * trunk_segs as f32).floor() as usize;
         let st = hf * trunk_segs as f32 - idx as f32;
         let origin = pts[idx.min(trunk_segs)].lerp(pts[(idx + 1).min(trunk_segs)], st);
-        let reach = (1.0 - u * 0.82) * 3.1 * age_k * rng.range(0.90, 1.12);
+        let reach = (1.0 - u * 0.82) * 3.15 * age_k * rng.range(0.88, 1.15);
         let limbs = if u < 0.6 { 6 } else if u < 0.85 { 5 } else { 4 };
         let base_yaw = ti as f32 * 1.18 + rng.range(0.0, 0.4);
         for k in 0..limbs {
-            let yaw = base_yaw + k as f32 / limbs as f32 * TAU + rng.range(-0.18, 0.18);
+            let yaw = base_yaw + k as f32 / limbs as f32 * TAU + rng.range(-0.22, 0.22);
             let out = Vec3::new(cos(yaw), 0.0, sin(yaw));
-            let droop = -0.34 + u * 0.40;
-            let tip = origin + out * reach + Vec3::Y * (droop * reach * 0.55);
+            let droop = -0.44 + u * 0.48 + rng.range(-0.08, 0.08);
+            let tip = origin + out * reach + Vec3::Y * (droop * reach * 0.58);
             add_branch_seg(&mut wood, origin, tip, 0.06 * (1.0 - u * 0.6) * age_k, 0.016, 4);
             let fwd = (tip - origin).normalize_or(out);
-            let inner_p = origin.lerp(tip, 0.34);
-            let outer_p = origin.lerp(tip, 0.68);
-            add_leaf_card_uv(&mut inner, inner_p, fwd, Vec3::Y, reach * 1.12, reach * 1.25, SLOT_SPRUCE, 0.28);
-            add_leaf_card_uv(&mut outer, outer_p, fwd, Vec3::Y, reach * 1.18, reach * 1.32, SLOT_SPRUCE, 0.24);
+            let inner_p = origin.lerp(tip, 0.30);
+            let outer_p = origin.lerp(tip, 0.64);
+            add_leaf_card_uv(&mut inner, inner_p, fwd, Vec3::Y, reach * 1.24, reach * 1.38, SLOT_SPRUCE, 0.30);
+            add_leaf_card_uv(&mut outer, outer_p, fwd, Vec3::Y, reach * 1.28, reach * 1.44, SLOT_SPRUCE, 0.28);
             let side = out.cross(Vec3::Y).normalize_or(Vec3::X);
-            add_leaf_card_uv(&mut outer, outer_p, (fwd + side * 0.42 - Vec3::Y * 0.16).normalize(), Vec3::Y, reach * 0.92, reach * 1.08, SLOT_SPRUCE, 0.24);
-            add_leaf_card_uv(&mut outer, outer_p, (fwd - side * 0.42 - Vec3::Y * 0.16).normalize(), Vec3::Y, reach * 0.92, reach * 1.08, SLOT_SPRUCE, 0.24);
+            add_leaf_card_uv(&mut outer, outer_p, (fwd + side * 0.42 - Vec3::Y * 0.22).normalize(), Vec3::Y, reach * 0.98, reach * 1.16, SLOT_SPRUCE, 0.26);
+            add_leaf_card_uv(&mut outer, outer_p, (fwd - side * 0.42 - Vec3::Y * 0.22).normalize(), Vec3::Y, reach * 0.98, reach * 1.16, SLOT_SPRUCE, 0.26);
         }
     }
     let top = *pts.last().unwrap_or(&Vec3::new(0.0, height, 0.0));
@@ -64,13 +64,13 @@ pub fn build_spruce(age: u8, seed: u32) -> NamedShape {
         let fwd = Vec3::new(cos(yaw) * 0.35, 0.94, sin(yaw) * 0.35).normalize();
         add_leaf_card_uv(&mut outer, top - Vec3::Y * 0.7, fwd, Vec3::new(-sin(yaw), 0.0, cos(yaw)), 0.95 * age_k, 1.8 * age_k, SLOT_SPRUCE, 0.08);
     }
-    let center = Vec3::new(0.0, height * 0.48, 0.0);
-    apply_crown_normals(&mut inner, center, 0.28);
-    apply_crown_normals(&mut outer, center, 0.36);
+    let center = Vec3::new(0.0, height * 0.46, 0.0);
+    apply_crown_normals(&mut inner, center, 0.40);
+    apply_crown_normals(&mut outer, center, 0.46);
     let mut out = NamedShape::default();
     push_part(&mut out, &wood, "trunk", "bark");
-    push_part(&mut out, &inner, "needle_spruce_inner", "#5a6e64 rough 0.88 waxy 0.42");
-    push_part(&mut out, &outer, "needle_spruce_outer", "#e6f5ed rough 0.80 waxy 0.58");
+    push_part(&mut out, &inner, "needle_spruce_inner", "#6e8476 rough 0.86 waxy 0.56");
+    push_part(&mut out, &outer, "needle_spruce_outer", "#e6f5ed rough 0.78 waxy 0.66");
     out
 }
 

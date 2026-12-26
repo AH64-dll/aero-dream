@@ -1,4 +1,4 @@
-//! Fixed-tick character animation: clip transitions, locomotion, foot IK, layers, springs, and sockets.
+//! Fixed-tick character animation: clips, procedural bodies, life (<25m), quadrupeds, grip, IK, sockets.
 #[path = "anim_eval.rs"]
 mod eval;
 use eval::{
@@ -6,10 +6,11 @@ use eval::{
     select_clip, Job, JobOut, LocoInput, SpringInput, WorkerScratch,
 };
 
-use crate::anim_rig::{eval_humanoid_action, norm, RigData};
+use crate::anim_rig::{ensure_body_registered, eval_humanoid_action, norm, RigData};
 use aero_anim::{
     apply_foot_ik_and_hip_drop, apply_look_at_chain, blend_additive, blend_masked,
-    find_joint_chain, humanoid_stride, HumanoidGait, Pose, SpringBoneChain, HUMANOID_BONES,
+    find_joint_chain, humanoid_stride, quadruped_stride, HumanoidGait, Pose, QuadrupedGait,
+    SpringBoneChain, HUMANOID_BONES,
 };
 use aero_game::{Around, Said, System};
 use aero_jobs::Pool;
@@ -17,20 +18,26 @@ use aero_math::{Affine, Vec3};
 use aero_render::Library;
 use aero_script::abi::RayAsk;
 use aero_script::{
-    row_of, rows, Animator, Body, Camera, Locomotion, Model, Place, Sky, SpringBone, Walker,
+    row_of, rows, Animator, Body, Camera, Eyes, Goal, Locomotion, Model, Place, Sky, Sound,
+    SpringBone, Walker,
 };
+use aero_shape::people::is_body_shape;
 use aero_world::{Entity, Text, Value, World};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-type LodEntry = (u32, bool, Vec<Affine>, Vec<f32>, Vec<(String, Affine)>);
+const LIFE_CUTOFF_M: f32 = 25.0;
+
+type LodEntry = (u32, bool, Vec<Affine>, Vec<f32>, Vec<(usize, Affine)>);
 
 pub(crate) struct Playback {
     pub library: Library,
     checked: BTreeSet<Text>,
     rigs: BTreeMap<String, Arc<RigData>>,
+    rig_by_text: BTreeMap<Text, (u32, Arc<RigData>, Arc<aero_assets::CookedModelData>)>,
     last_pos: BTreeMap<u32, (u32, Vec3)>,
     last_yaw: BTreeMap<u32, (u32, f32)>,
+    sound_state: BTreeMap<u32, (u32, u32, f32)>,
     springs: BTreeMap<u32, (u32, String, SpringBoneChain)>,
     saved_springs: BTreeMap<u32, (u32, Vec<Vec3>, Vec<Vec3>)>,
     lod_cache: BTreeMap<u32, LodEntry>,
@@ -40,12 +47,18 @@ pub(crate) struct Playback {
 
 impl Playback {
     pub fn new(library: Library) -> Playback {
+        // Always replace the box humanoid installed by `Physics::new` with our smooth 24-bone SDF body.
+        if let Ok(shape) = crate::anim_rig::body_to_shape("humanoid", 0) {
+            let _ = library.put("humanoid", &shape);
+        }
         Playback {
             library,
             checked: BTreeSet::new(),
             rigs: BTreeMap::new(),
+            rig_by_text: BTreeMap::new(),
             last_pos: BTreeMap::new(),
             last_yaw: BTreeMap::new(),
+            sound_state: BTreeMap::new(),
             springs: BTreeMap::new(),
             saved_springs: BTreeMap::new(),
             lod_cache: BTreeMap::new(),
@@ -54,7 +67,21 @@ impl Playback {
         }
     }
 
+    fn rig_for_text(&mut self, world: &World, shape_id: Text) -> Option<(Arc<RigData>, Arc<aero_assets::CookedModelData>)> {
+        if let Some((_, rig, cooked)) = self.rig_by_text.get(&shape_id) {
+            return Some((rig.clone(), cooked.clone()));
+        }
+        let shape = world.texts.get(shape_id);
+        let (rig, cooked) = self.rig_for(shape)?;
+        let ver = rig.version;
+        self.rig_by_text.insert(shape_id, (ver, rig.clone(), cooked.clone()));
+        Some((rig, cooked))
+    }
+
     fn rig_for(&mut self, shape: &str) -> Option<(Arc<RigData>, Arc<aero_assets::CookedModelData>)> {
+        if is_body_shape(shape) && !self.library.has(shape) {
+            let _ = ensure_body_registered(&self.library, shape, 0);
+        }
         let loaded = self.library.get(shape, true).ok().flatten()?;
         let cached = self.rigs.get(shape).filter(|r| r.version == loaded.version).cloned();
         let rig = match cached {
@@ -81,7 +108,15 @@ impl System for Playback {
             rows::<Model>(world).1.iter().map(|m| m.shape).filter(|t| t.0 != 0).collect();
         let wrong = all
             .difference(&self.checked)
-            .filter_map(|t| self.library.get(world.texts.get(*t), false).err())
+            .filter_map(|t| {
+                let name = world.texts.get(*t);
+                if is_body_shape(name) && !self.library.has(name) {
+                    if let Err(why) = ensure_body_registered(&self.library, name, 0) {
+                        return Some(why);
+                    }
+                }
+                self.library.get(name, false).err()
+            })
             .collect();
         self.checked = all;
         wrong
@@ -89,7 +124,16 @@ impl System for Playback {
 
     fn command(&mut self, _: &World, verb: &str, args: &[String], _: &Pool) -> Option<Result<Said, String>> {
         self.library.poll();
-        (verb == "shape").then(|| crate::models::shape(&self.library, &args.join(" ")).map(Said::Words))
+        if verb != "shape" {
+            return None;
+        }
+        let words = args.join(" ");
+        if is_body_shape(&words) && !self.library.has(&words) {
+            if let Err(why) = ensure_body_registered(&self.library, &words, 0) {
+                return Some(Err(why));
+            }
+        }
+        Some(crate::models::shape(&self.library, &words).map(Said::Words))
     }
 
     fn save(&self) -> Vec<u8> {
@@ -99,6 +143,8 @@ impl System for Playback {
     fn load(&mut self, _world: &World, bytes: &[u8]) -> Result<(), String> {
         self.last_pos.clear();
         self.last_yaw.clear();
+        self.rig_by_text.clear();
+        self.sound_state.clear();
         self.springs.clear();
         self.saved_springs.clear();
         self.lod_cache.clear();
@@ -186,12 +232,35 @@ impl Playback {
     }
 
     fn build_jobs(&mut self, world: &mut World, around: &Around, dt: f32) -> Vec<(Job, Option<String>)> {
+        // Scan attachments once: record which parents need sockets and which hands grip a held prop.
+        let mut grip_map: BTreeMap<u32, (f32, f32)> = BTreeMap::new();
+        let mut socket_parents: BTreeSet<u32> = BTreeSet::new();
+        {
+            let (_, places) = rows::<Place>(world);
+            for p in places {
+                if p.parent.is_none() || p.joint.0 == 0 || !world.is_alive(p.parent) {
+                    continue;
+                }
+                socket_parents.insert(p.parent.index);
+                let j = world.texts.get(p.joint);
+                let entry = grip_map.entry(p.parent.index).or_insert((0.0, 0.0));
+                if j.contains("hand_l") || j.contains("forearm_l") {
+                    entry.0 = 1.0;
+                } else if j.contains("hand_r") || j.contains("forearm_r") {
+                    entry.1 = 1.0;
+                }
+            }
+        }
+
         let mut wanted = BTreeSet::new();
         for &i in rows::<Locomotion>(world).0 { wanted.insert(i); }
         for &i in rows::<SpringBone>(world).0 { wanted.insert(i); }
         for (&i, a) in rows::<Animator>(world).0.iter().zip(rows::<Animator>(world).1) {
             if a.layer_clip.0 != 0 || a.additive_clip.0 != 0 { wanted.insert(i); }
         }
+        // Any entity holding a prop needs its sockets evaluated.
+        for &pi in &socket_parents { wanted.insert(pi); }
+
         let sky_wind = rows::<Sky>(world).1.first().map_or(Vec3::ZERO, |s| s.wind);
         let eye_pos = rows::<Camera>(world).0.iter().zip(rows::<Camera>(world).1)
             .max_by_key(|(i, c)| (c.rank, u32::MAX - **i))
@@ -204,11 +273,11 @@ impl Playback {
             let Some(entity) = world.entity(index) else { continue };
             let Some(model) = row_of::<Model>(world, index) else { continue };
             let Some(place_c) = row_of::<Place>(world, index) else { continue };
-            let shape_name = world.texts.get(model.shape).to_string();
-            let Some((rig, cooked)) = self.rig_for(&shape_name) else { continue };
+            let Some((rig, cooked)) = self.rig_for_text(world, model.shape) else { continue };
             let place = place_c.affine();
 
             let dist = place.position.distance(eye_pos);
+            let life_enabled = dist <= LIFE_CUTOFF_M;
             let lod_far = row_of::<Locomotion>(world, index).map_or(35.0, |l| l.lod_far);
             let lod_skip = if dist >= lod_far * 2.0 {
                 (world.tick + index as u64) % 4 != 0
@@ -237,7 +306,50 @@ impl Playback {
                 } else { Vec3::ZERO };
             self.last_pos.insert(index, (entity.generation, place.position));
 
-            let (mut loco_in, mut foot_deltas, mut look_target) = (None, None, None);
+            // Detect speech from `Sound` component (looping or recently triggered).
+            let speaking = if life_enabled {
+                if let Some(snd) = row_of::<Sound>(world, index) {
+                    let st = self.sound_state.entry(index).or_insert((entity.generation, snd.play, 0.0));
+                    if st.0 != entity.generation { *st = (entity.generation, snd.play, 0.0); }
+                    if snd.play != st.1 { st.1 = snd.play; st.2 = 1.4; }
+                    else { st.2 = (st.2 - dt).max(0.0); }
+                    snd.source.0 != 0 && (snd.looping != 0 || st.2 > 0.0)
+                } else { false }
+            } else { false };
+
+            // Resolve look target from `locomotion.look_at`, `eyes`, or `goal`.
+            let mut look_world: Option<Vec3> = None;
+            if let Some(l) = row_of::<Locomotion>(world, index) {
+                if !l.look_at.is_none() && world.is_alive(l.look_at) {
+                    look_world = row_of::<Place>(world, l.look_at.index).map(|p| p.position);
+                }
+            }
+            if look_world.is_none() && life_enabled {
+                if let Some(eyes) = row_of::<Eyes>(world, index) {
+                    if eyes.seeing != 0 {
+                        if !eyes.best_target.is_none() && world.is_alive(eyes.best_target) {
+                            look_world = row_of::<Place>(world, eyes.best_target.index).map(|p| p.position);
+                        } else if eyes.best_pos.is_finite() {
+                            look_world = Some(eyes.best_pos);
+                        }
+                    }
+                }
+            }
+            if look_world.is_none() && life_enabled {
+                if let Some(goal) = row_of::<Goal>(world, index) {
+                    if goal.active != 0 && goal.state == 1 {
+                        if !goal.target.is_none() && world.is_alive(goal.target) {
+                            look_world = row_of::<Place>(world, goal.target.index).map(|p| p.position);
+                        } else if goal.position.is_finite() {
+                            look_world = Some(goal.position);
+                        }
+                    }
+                }
+            }
+            let look_target = look_world.map(|tp| place.rotation.conjugate() * (tp - place.position));
+            let (grip_left, grip_right) = grip_map.get(&index).map(|x| *x).unwrap_or((0.0, 0.0));
+
+            let (mut loco_in, mut quad_gait, mut foot_deltas) = (None, None, None);
             if let Some(l) = row_of::<Locomotion>(world, index) {
                 let grounded = walker.map_or(true, |w| w.grounded != 0);
                 let fwd = Vec3::new(vel.x, 0.0, vel.z).dot(forward_w);
@@ -245,37 +357,46 @@ impl Playback {
                 let spd = (fwd * fwd + side * side).sqrt();
                 let air_time = if grounded { 0.0 } else { l.air_time + dt };
                 let land_time = if grounded && l.air_time > 0.15 { 0.25 } else { (l.land_time - dt).max(0.0) };
-                let stride = humanoid_stride(spd, l.walk_speed, l.run_speed);
-                let phase = if spd > 0.08 { (l.phase + dt * spd / stride).rem_euclid(1.0) } else { l.phase };
+                let stride = if rig.is_quadruped {
+                    quadruped_stride(spd, rig.height, rig.quad_is_horse)
+                } else {
+                    humanoid_stride(spd, l.walk_speed, l.run_speed)
+                };
+                let next_p = l.phase + if spd > 0.08 { dt * spd / stride } else { 0.0 };
+                let phase = if spd > 0.08 { next_p - next_p.floor() } else { l.phase };
                 if (phase - l.phase).abs() > 1e-6 || (air_time - l.air_time).abs() > 1e-6 || (land_time - l.land_time).abs() > 1e-6 {
                     phase_updates.push((entity, phase, air_time, land_time));
                 }
-                let pick = |t: Text, fb: Option<usize>| if t.0 != 0 { rig.clip_index(world.texts.get(t)) } else { fb };
-                loco_in = Some(LocoInput {
-                    gait: HumanoidGait {
-                        forward_speed: fwd, side_speed: side, turn_rate,
-                        walk_speed: l.walk_speed, run_speed: l.run_speed, phase,
-                        grounded, air_time, land_time, crouching: l.crouching != 0,
-                        time: world.tick as f32 * dt,
-                    },
-                    idle: pick(l.idle, rig.auto.idle), walk: pick(l.walk, rig.auto.walk),
-                    run: pick(l.run, rig.auto.run), strafe_l: pick(l.strafe_left, rig.auto.strafe_left),
-                    strafe_r: pick(l.strafe_right, rig.auto.strafe_right), back: pick(l.back, rig.auto.back),
-                    jump: pick(l.jump, rig.auto.jump), fall: pick(l.fall, rig.auto.fall),
-                    land: pick(l.land, rig.auto.land), crouch: pick(l.crouch, rig.auto.crouch),
-                });
-                if !lod_skip && l.foot_ik != 0 && grounded && rig.leg_bones.is_some() {
-                    let foot_y = place.position.y - if rig.is_humanoid { 0.9 } else { 0.0 };
-                    let cast = |ox: f32| {
-                        let xz = place.position + place.rotation * Vec3::new(ox, 0.0, 0.0);
-                        let ask = RayAsk { from: Vec3::new(xz.x, foot_y + 0.55, xz.z), direction: -Vec3::Y, reach: 1.2, ignore: entity };
-                        around.ray(&ask).map_or(0.0, |hit| (hit.point.y - foot_y).clamp(-0.35, 0.35))
-                    };
-                    foot_deltas = Some((cast(-0.1), cast(0.1)));
-                }
-                if !l.look_at.is_none() && world.is_alive(l.look_at) {
-                    if let Some(tp) = row_of::<Place>(world, l.look_at.index) {
-                        look_target = Some(place.rotation.conjugate() * (tp.position - place.position));
+                if rig.is_quadruped {
+                    quad_gait = Some(QuadrupedGait {
+                        forward_speed: fwd, turn_rate, phase, height: rig.height,
+                        is_horse: rig.quad_is_horse, time: world.tick as f32 * dt,
+                    });
+                } else {
+                    let pick = |t: Text, fb: Option<usize>| if t.0 != 0 { rig.clip_index(world.texts.get(t)) } else { fb };
+                    loco_in = Some(LocoInput {
+                        gait: HumanoidGait {
+                            forward_speed: fwd, side_speed: side, turn_rate,
+                            walk_speed: l.walk_speed, run_speed: l.run_speed, phase,
+                            grounded, air_time, land_time, crouching: l.crouching != 0,
+                            time: world.tick as f32 * dt, life_enabled,
+                            entity_seed: index.wrapping_add(1), speaking,
+                            eye_target: look_target, grip_left, grip_right,
+                        },
+                        idle: pick(l.idle, rig.auto.idle), walk: pick(l.walk, rig.auto.walk),
+                        run: pick(l.run, rig.auto.run), strafe_l: pick(l.strafe_left, rig.auto.strafe_left),
+                        strafe_r: pick(l.strafe_right, rig.auto.strafe_right), back: pick(l.back, rig.auto.back),
+                        jump: pick(l.jump, rig.auto.jump), fall: pick(l.fall, rig.auto.fall),
+                        land: pick(l.land, rig.auto.land), crouch: pick(l.crouch, rig.auto.crouch),
+                    });
+                    if !lod_skip && dist <= 15.0 && l.foot_ik != 0 && grounded && rig.leg_bones.is_some() {
+                        let foot_y = place.position.y - if rig.is_humanoid { 0.9 } else { 0.0 };
+                        let cast = |ox: f32| {
+                            let xz = place.position + place.rotation * Vec3::new(ox, 0.0, 0.0);
+                            let ask = RayAsk { from: Vec3::new(xz.x, foot_y + 0.55, xz.z), direction: -Vec3::Y, reach: 1.2, ignore: entity };
+                            around.ray(&ask).map_or(0.0, |hit| (hit.point.y - foot_y).clamp(-0.35, 0.35))
+                        };
+                        foot_deltas = Some((cast(-0.1), cast(0.1)));
                     }
                 }
             }
@@ -317,7 +438,11 @@ impl Playback {
             let spring_prev = self.springs.get(&index).filter(|s| s.0 == entity.generation)
                 .map(|s| (s.2.positions.clone(), s.2.previous_positions().to_vec()))
                 .or_else(|| self.saved_springs.remove(&index).filter(|s| s.0 == entity.generation).map(|s| (s.1, s.2)));
-            jobs.push((Job { entity, rig, cooked, lod_skip, base_clip, prev_clip, layer, additive, loco: loco_in, foot_deltas, look_target, spring, spring_prev }, mask_name));
+            let needs_sockets = socket_parents.contains(&index);
+            jobs.push((Job {
+                entity, rig, cooked, lod_skip, needs_sockets, base_clip, prev_clip,
+                layer, additive, loco: loco_in, quad_gait, foot_deltas, look_target, spring, spring_prev,
+            }, mask_name));
         }
 
         for (e, phase, air_time, land_time) in phase_updates {
@@ -396,34 +521,38 @@ impl Playback {
                         out.spring_state = Some((chain, sb.positions.clone(), prev_out, sp.stiffness, sp.damping));
                     }
                 }
-                skel.compute_model(&ws.out, &mut ws.model);
-                for (j, name) in skel.names.iter().enumerate() {
-                    if !name.is_empty() { out.socket_joints.push((norm(name), ws.model[j])); }
+                if job.needs_sockets {
+                    skel.compute_model(&ws.out, &mut ws.model);
+                    for j in 0..skel.joint_count() {
+                        out.socket_joints.push((j, ws.model[j]));
+                    }
                 }
                 rig.write_node_transforms(&ws.out, &job.cooked, &mut ws.model, &mut out.transforms, &mut out.weights);
-                out.is_world = rig.is_humanoid;
+                out.is_world = rig.is_humanoid || rig.is_quadruped;
                 out.has_pose = true;
             }
         });
 
         let mut poses_out = Vec::with_capacity(jobs.len());
-        let mut sockets: BTreeMap<u32, (Entity, BTreeMap<String, Affine>)> = BTreeMap::new();
-        for (idx, out) in self.results[..jobs.len()].iter().enumerate() {
+        let mut sockets: BTreeMap<u32, (Entity, usize)> = BTreeMap::new();
+        for (idx, out) in self.results[..jobs.len()].iter_mut().enumerate() {
             let e = out.entity;
             if out.has_pose {
-                let sock_map: BTreeMap<String, Affine> = out.socket_joints.iter().cloned().collect();
-                self.lod_cache.insert(e.index, (e.generation, out.is_world, out.transforms.clone(), out.weights.clone(), out.socket_joints.clone()));
-                poses_out.push((e, out.transforms.clone(), out.weights.clone(), out.is_world));
-                sockets.insert(e.index, (e, sock_map));
+                if jobs[idx].0.needs_sockets {
+                    sockets.insert(e.index, (e, idx));
+                }
                 if let Some((chain, pos, prev, stiff, damp)) = &out.spring_state {
                     let mut sb = SpringBoneChain::new(&jobs[idx].0.rig.skeleton, chain.clone(), *stiff, *damp);
                     sb.restore_positions(pos, prev);
                     self.springs.insert(e.index, (e.generation, String::new(), sb));
                 }
-            } else if let Some((gen, is_w, trs, wts, sjs)) = self.lod_cache.get(&e.index) {
+                if jobs[idx].0.needs_sockets {
+                    self.lod_cache.insert(e.index, (e.generation, out.is_world, out.transforms.clone(), out.weights.clone(), out.socket_joints.clone()));
+                }
+                poses_out.push((e, std::mem::take(&mut out.transforms), std::mem::take(&mut out.weights), out.is_world));
+            } else if let Some((gen, is_w, trs, wts, _)) = self.lod_cache.get(&e.index) {
                 if *gen == e.generation {
                     poses_out.push((e, trs.clone(), wts.clone(), *is_w));
-                    sockets.insert(e.index, (e, sjs.iter().cloned().collect()));
                 }
             }
         }
@@ -436,8 +565,14 @@ impl Playback {
             let Some(child) = world.entity(idx) else { continue };
             let Some(parent_place) = row_of::<Place>(world, p.parent.index) else { continue };
             let jname = norm(world.texts.get(p.joint));
-            let joint_model = sockets.get(&p.parent.index).filter(|(pe, _)| *pe == p.parent)
-                .and_then(|(_, m)| m.get(&jname).copied()).unwrap_or(Affine::IDENTITY);
+            let joint_model = sockets
+                .get(&p.parent.index)
+                .filter(|(pe, _)| *pe == p.parent)
+                .and_then(|(_, job_idx)| {
+                    let jidx = jobs[*job_idx].0.rig.joint_index(&jname)?;
+                    self.results[*job_idx].socket_joints.iter().find(|(j, _)| *j == jidx).map(|(_, a)| *a)
+                })
+                .unwrap_or(Affine::IDENTITY);
             attached_out.push((child, parent_place.affine().child(&joint_model).child(&p.affine())));
         }
         self.library.set_attached(attached_out.into_iter(), follows);

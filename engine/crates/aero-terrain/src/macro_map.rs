@@ -14,7 +14,7 @@ pub const MACRO_CELL: f32 = 16.0;
 /// Half span in world metres covered by the coarse map.
 pub const MACRO_HALF: f32 = (MACRO_SIZE as f32 - 1.0) * 0.5 * MACRO_CELL;
 const CACHE_MAGIC: &[u8; 4] = b"AMAC";
-const CACHE_VER: u32 = 3;
+const CACHE_VER: u32 = 5;
 const D8: [(isize, isize, f32); 8] = [
     (-1, 0, 1.0), (1, 0, 1.0), (0, -1, 1.0), (0, 1, 1.0),
     (-1, -1, 1.4142), (1, -1, 1.4142), (-1, 1, 1.4142), (1, 1, 1.4142),

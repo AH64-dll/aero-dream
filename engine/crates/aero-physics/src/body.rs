@@ -386,7 +386,7 @@ impl BodyStore {
 
     /// Counts how long the body has kept to one place, whatever its speed: trembling is no way to go anywhere.
     pub(crate) fn stays(&mut self, i: usize, dt: f32) -> bool {
-        const LONG: f32 = 1.0;
+        const LONG: f32 = 0.35;
         let [x, y, z, qx, qy, qz, qw, _] = self.still[i];
         let (dx, dy, dz) = (self.px[i] - x, self.py[i] - y, self.pz[i] - z);
         let turn = qx * self.qx[i] + qy * self.qy[i] + qz * self.qz[i] + qw * self.qw[i];

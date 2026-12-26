@@ -682,20 +682,7 @@ impl Renderer {
             }
         }
         let (fol_ids, birch_ids) = match &self.plant_atlases {
-            Some(pa) => (
-                [
-                    self.textures.number(&PictureFile::Ready(pa.foliage[0].clone())),
-                    self.textures.number(&PictureFile::Ready(pa.foliage[1].clone())),
-                    self.textures.number(&PictureFile::Ready(pa.foliage[2].clone())),
-                    0,
-                ],
-                [
-                    self.textures.number(&PictureFile::Ready(pa.birch_bark[0].clone())),
-                    self.textures.number(&PictureFile::Ready(pa.birch_bark[1].clone())),
-                    self.textures.number(&PictureFile::Ready(pa.birch_bark[2].clone())),
-                    0,
-                ],
-            ),
+            Some(pa) => self.plants.ensure_plant_images(c, pa)?,
             None => ([0; 4], [0; 4]),
         };
         let bark_ids = if !plant_items.is_empty() || !felled.is_empty() {
@@ -717,7 +704,7 @@ impl Renderer {
                     s if s.starts_with("plant_bush") || s.starts_with("plant_simple_bush") => 140.0,
                     "plant_boulder" => 260.0,
                     _ if plant_simple => 260.0,
-                    _ => 116.0,
+                    _ => 112.0,
                 };
                 let lies = if fallen.is_empty() { None } else { fallen.get(&spot(item.position.x, item.position.z)) };
                 if lies.is_some_and(|f| f.is_broken) {
@@ -961,10 +948,9 @@ impl Renderer {
             c.barrier(Commands::RASTER, Commands::COMPUTE);
         }
         let imp_count = if let Some(imp) = &self.impostor_atlas {
-            let ic = self.textures.number(&PictureFile::Ready(imp.color.clone()));
-            let in_ = self.textures.number(&PictureFile::Ready(imp.normal.clone()));
+            let (ic, in_) = self.plants.ensure_impostor_images(c, imp)?;
             library.plants(|plan| {
-                self.plants.prepare_impostors(c, frame, plan, &imp.frames, ic, in_, now as f32)
+                self.plants.prepare_impostors(c, frame, plan, &imp.frames, ic, in_, scene.sky.wind, now as f32)
             })?
         } else { 0 };
         if imp_count > 0 {
@@ -1208,9 +1194,15 @@ impl Renderer {
         self.effects.queue_impacts(items);
     }
 
+    /// What flies off where two things hit each other. The materials are numbered as in `aero_game::STUFF`.
+    pub fn hit(&mut self, at: Vec3, normal: Vec3, impulse: f32, of: u8, on: u8) {
+        self.effects.hit(at, normal, impulse, of, on);
+    }
+
     /// Sprites, words and particles on top of the joined frames.
     fn draw_flat(&mut self, c: &mut Commands, targets: &Targets, scene: &Scene, eye: &Eye, part: f32, matrix: aero_math::Mat4, sun_seen: u32) -> Result<()> {
         let sky = self.skies.seen();
+        self.effects.set_spare(self.spares);
         let (mut effects, view) = c.zone("effects", |c| self.effects.step(c, targets, scene, eye, matrix, sky, sun_seen, part, &self.airs, &self.library))?;
         let mut knots: Vec<Knot> = Vec::new();
         let trails = self.library.trails(|t| t.collect(scene, eye, part, &mut knots));

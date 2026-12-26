@@ -160,7 +160,13 @@ pub fn evaluate_quadruped(skel: &Skeleton, g: &QuadrupedGait, out: &mut Pose) {
     };
 
     let move_t = (spd / 0.5).clamp(0.0, 1.0);
-    let bob = -bob_amp * (1.0 - cos(tau * 2.0)) * 0.5;
+    let is_bouncy = matches!(kind, QuadGaitKind::Trot | QuadGaitKind::Gallop);
+    let bob = if is_bouncy {
+        // Spring-mass bounce: lowest at stance (0, 0.5), airborne peak at float (0.25, 0.75).
+        -bob_amp * cos(tau * 2.0) * 0.45
+    } else {
+        -bob_amp * (1.0 - cos(tau * 2.0)) * 0.5
+    };
     let flight = if flight_amp > 0.0 { sin(tau).max(0.0) * flight_amp } else { 0.0 };
     let lean = -(spd * g.turn_rate / 9.81).clamp(-0.28, 0.28);
 

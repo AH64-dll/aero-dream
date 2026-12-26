@@ -1,17 +1,25 @@
 //! GLSL 4.60 shaders for the single-pool multi-emitter GPU particle system:
-//! 7-layer explosions, shared 32x16x32 cloud shadow/glow grid, and moving-body wake physics.
+//! timed 7-layer explosions, toroidal mushroom roll, continuous debris ribbons,
+//! burning fire (blue base, detached tongues, above smoke, sparks), 64-hit material bursts,
+//! shared 32x16x32 cloud shadow/glow grid, and moving-body wake physics.
 
 /// Shared scalar-layout structs, RNG, cloud grid helpers, and slice helpers matching `gpu_pool_types.rs`.
 pub(crate) const POOL_COMMON: &str = r#"
 struct PoolParticle {
-    vec4 pos_age;   // xyz = world pos, w = age
+    vec4 pos_age;   // xyz = world pos, w = age (negative = start delay, hidden until >= 0)
     vec4 vel_life;  // xyz = vel, w = life (<=0 means dead)
-    vec4 misc;      // x = base_size, y = rot, z = spin, w = bitcast(emitter10 | gen6<<10 | role3<<16 | seed13<<19)
+    vec4 misc;      // x = base_size, y = rot, z = spin, w = bitcast(emitter10 | gen6<<10 | role3<<16 | flag1<<19 | seed12<<20)
 };
 
 struct FxBody {
     vec4 pos_radius; // xyz = world pos, w = radius
     vec4 vel_halfh;  // xyz = velocity, w = half height
+};
+
+struct HitJob {
+    vec4 pos_strength; // xyz = pos, w = strength scale
+    vec4 normal_kind;  // xyz = normal, w = bitcast(HitKind)
+    uvec4 counts_seed; // x = primary, y = dust, z = seed, w = reserved
 };
 
 struct PoolRow {
@@ -32,7 +40,7 @@ struct PoolRow {
 };
 
 struct SpawnJob {
-    uint emitter;   // low 10 = slot, bits 16..19 = role
+    uint emitter;   // low 10 = slot, bits 16..19 = role, bit 24 = hit batch flag
     uint count;
     uint seed;
     uint offset;
@@ -73,11 +81,13 @@ struct PoolCam {
     vec4 extra;             // [gain, sky_tex, sky_light, time]
     vec4 cloud_origin;      // [min_x, min_y, min_z, cell_m]
     vec4 near_cfg;          // [near_plane, bitcast(body_count), lod_mode, bitcast(noise_3d_tex)]
+    uvec4 aux_cfg;          // [smoke_tex, scene_color_tex, spare_flag, hit_slot]
 };
 
 layout(buffer_reference, scalar) buffer PPartBuf { PoolParticle v[]; };
 layout(buffer_reference, scalar) readonly buffer PRowBuf { PoolRow v[]; };
 layout(buffer_reference, scalar) readonly buffer PJobBuf { SpawnJob v[]; };
+layout(buffer_reference, scalar) readonly buffer PHitBuf { HitJob v[]; };
 layout(buffer_reference, scalar) readonly buffer PBodyBuf { FxBody v[]; };
 layout(buffer_reference, scalar) buffer PU32Buf { uint v[]; };
 layout(buffer_reference, scalar) buffer PCntBuf { PoolCounters v; };
@@ -141,8 +151,8 @@ float p_cloud_cell(PU32Buf buf, ivec3 c) {
     return float(buf.v[c.x + (c.z << 5) + (c.y << 10)]) * 0.01;
 }
 float p_cloud_read(PU32Buf buf, vec3 wp, vec4 co) {
-    // Trilinear interpolation eliminates coarse 2 m grid-block seams inside clouds.
     vec3 g = (wp - co.xyz) / max(co.w, 0.25) - 0.5;
+    if (g.x < -1.0 || g.x > 32.0 || g.y < -1.0 || g.y > 16.0 || g.z < -1.0 || g.z > 32.0) return 0.0;
     ivec3 b = ivec3(floor(g));
     vec3 f = g - vec3(b);
     float c000 = p_cloud_cell(buf, b + ivec3(0, 0, 0));
@@ -157,7 +167,20 @@ float p_cloud_read(PU32Buf buf, vec3 wp, vec4 co) {
     float x10 = mix(c010, c110, f.x);
     float x01 = mix(c001, c101, f.x);
     float x11 = mix(c011, c111, f.x);
-    return mix(mix(x00, x10, f.y), mix(x01, x11, f.y), f.z);
+    float raw = mix(mix(x00, x10, f.y), mix(x01, x11, f.y), f.z);
+    // Smooth fade over outer 2 cells prevents grid-boundary box edges at any explosion scale.
+    float ex = smoothstep(0.0, 2.0, g.x) * smoothstep(31.0, 29.0, g.x);
+    float ey = smoothstep(0.0, 1.5, g.y) * smoothstep(15.0, 13.0, g.y);
+    float ez = smoothstep(0.0, 2.0, g.z) * smoothstep(31.0, 29.0, g.z);
+    return raw * ex * ey * ez;
+}
+vec3 p_cone_dir(vec3 n, float spread, inout uint rng) {
+    vec3 up = abs(n.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 t = normalize(cross(n, up));
+    vec3 b = cross(n, t);
+    float th = p_rand(rng) * 6.2831853;
+    float sp = sqrt(p_rand(rng)) * spread;
+    return normalize(n * cos(sp) + (t * cos(th) + b * sin(th)) * sin(sp));
 }
 "#;
 
@@ -174,6 +197,7 @@ layout(push_constant, scalar) uniform Push {{
     PCntBuf cnt;
     PJobBuf jobs;
     PCamBuf cam;
+    PHitBuf hits;
     uint job_count;
     uint total_spawns;
     uint cap;
@@ -190,10 +214,12 @@ void main() {{
     }}
     SpawnJob job = pc.jobs.v[lo];
     if (tid >= job.offset + job.count) return;
+    uint local_i = tid - job.offset;
+    bool is_hit_job = (job.emitter & (1u << 24u)) != 0u;
     uint slot_id = job.emitter & 0x3ffu;
     uint role = (job.emitter >> 16u) & 0x7u;
     PoolRow row = pc.rows.v[slot_id];
-    if (row.state.x == 0u) return;
+    if (!is_hit_job && row.state.x == 0u) return;
 
     uint cur = pc.cnt.v.dead_top;
     while (cur > 0u) {{
@@ -218,7 +244,7 @@ void main() {{
             float score = -1.0;
             if (gp.vel_life.w > 0.0) {{
                 vec3 dd = gp.pos_age.xyz - cp;
-                float rem = max(1.0 - gp.pos_age.w / gp.vel_life.w, 0.0);
+                float rem = max(1.0 - max(gp.pos_age.w, 0.0) / gp.vel_life.w, 0.0);
                 score = gp.misc.x * rem / (dot(dd, dd) + 0.5);
             }}
             if (score < best_score) {{ best_score = score; slot = cand; }}
@@ -226,113 +252,228 @@ void main() {{
         atomicAdd(pc.cnt.v.evicted, 1u);
     }}
 
-    uint mode = uint(row.render_cfg.z);
-    uint shape = row.state.z;
-    vec3 bd = row.dir_bounce.xyz;
-    vec3 off = vec3(0.0);
-    vec3 dir = bd;
-    float spd = mix(row.life_speed.z, row.life_speed.w, p_rand(rng));
-    float lf = max(mix(row.life_speed.x, row.life_speed.y, p_rand(rng)), 0.02);
-    float sz = mix(row.size_rot.x, row.size_rot.y, p_rand(rng));
-    float rot = mix(row.size_rot.z, row.size_rot.w, p_rand(rng));
-    float spin = mix(row.spin_fric.x, row.spin_fric.y, p_rand(rng));
-    vec3 pos = row.origin_tscale.xyz;
-    vec3 vel = bd * spd;
+    vec3 pos = vec3(0.0);
+    vec3 vel = vec3(0.0);
+    float lf = 0.5;
+    float sz = 0.1;
+    float rot = p_rand(rng) * 6.2831853;
+    float spin = 0.0;
     float age = 0.0;
+    uint flag1 = 0u;
+    uint gen6 = row.state.y & 0x3fu;
 
-    if (mode == 7u) {{
-        // Explosion 7-layer cinematic expansion, scale-invariant from 1 m to 30 m.
-        float sc = clamp(row.size_rot.y / 1.65, 0.15, 35.0);
-        float qk = sqrt(sc);
-        float ang = p_rand(rng) * 6.2831853;
-        vec3 hdir = vec3(cos(ang), 0.0, sin(ang));
-        if (role == 0u) {{
-            // Flash (1-3 frames, huge bright core).
-            pos += vec3(0.0, 0.35 * sc, 0.0);
-            vel = vec3(0.0, 0.4 * qk, 0.0);
-            sz = (2.8 + p_rand(rng) * 1.4) * sc;
-            lf = 0.055 + p_rand(rng) * 0.035;
-        }} else if (role == 1u) {{
-            // Dense unified rolling fireball dome -> cooling soot mushroom cap.
-            vec3 d = p_rand_dir(rng);
-            d.y = abs(d.y) * 0.86 + 0.10;
-            d = normalize(d);
-            off = d * (0.14 + p_rand(rng) * 0.34) * sc;
-            pos += off + vec3(0.0, 0.08 * sc, 0.0);
-            vel = d * (1.25 + p_rand(rng) * 2.45) * qk + vec3(0.0, 1.55 * qk, 0.0);
-            sz = (1.35 + p_rand(rng) * 1.15) * sc;
-            lf = 1.2 + p_rand(rng) * 0.95;
-            spin = (p_rand(rng) - 0.5) * 0.55;
-        }} else if (role == 2u) {{
-            // Ground shock ring of dust rolling radially outward as one continuous skirt.
-            pos += hdir * (0.22 + p_rand(rng) * 0.38) * sc + vec3(0.0, (0.16 + p_rand(rng) * 0.24) * sc, 0.0);
-            vel = hdir * (3.0 + p_rand(rng) * 2.6) * qk + vec3(0.0, (0.25 + p_rand(rng) * 0.40) * qk, 0.0);
-            sz = (1.22 + p_rand(rng) * 0.78) * sc;
-            lf = 1.45 + p_rand(rng) * 0.85;
-            spin = (p_rand(rng) - 0.5) * 0.45;
-        }} else if (role == 3u) {{
-            // Fast incandescent sparks radiating outward with gravity & bounce.
-            vec3 d = p_rand_dir(rng);
-            d.y = abs(d.y) * 0.88 + 0.15;
-            d = normalize(d);
-            pos += d * 0.25 * sc;
-            vel = d * (8.5 + p_rand(rng) * 12.5) * qk;
-            sz = (0.075 + p_rand(rng) * 0.075) * clamp(qk, 0.5, 4.0);
-            lf = 0.42 + p_rand(rng) * 0.70;
-        }} else if (role == 4u) {{
-            // Dark angular thrown debris chunks (bounded scale so 30 m blasts never spawn giant ovals).
-            vec3 d = p_rand_dir(rng);
-            d.y = abs(d.y) * 0.92 + 0.28;
-            d = normalize(d);
-            pos += d * 0.3 * sc;
-            vel = d * (6.8 + p_rand(rng) * 8.2) * qk;
-            sz = (0.07 + p_rand(rng) * 0.08) * clamp(qk, 0.65, 3.2);
-            lf = 1.15 + p_rand(rng) * 0.95;
-            spin = (p_rand(rng) - 0.5) * 9.0;
-        }} else if (role == 5u) {{
-            // Rising buoyant smoke column drifting with sky.wind.
-            vec3 d = p_rand_dir(rng);
-            d.y = abs(d.y) * 0.9 + 0.35;
-            pos += vec3(d.x * 0.5, (0.3 + p_rand(rng) * 0.9), d.z * 0.5) * sc;
-            vel = vec3(d.x * 1.1, 2.2 + p_rand(rng) * 3.0, d.z * 1.1) * qk;
-            sz = (1.35 + p_rand(rng) * 1.15) * sc;
-            lf = 2.4 + p_rand(rng) * 1.65;
-            spin = (p_rand(rng) - 0.5) * 0.35;
+    if (is_hit_job) {{
+        // Material-aware hit burst (up to 64 hits/tick in one dispatch, <= 6 particles each).
+        uint hit_i = (job.emitter >> 10u) & 0x3fffu;
+        HitJob hj = pc.hits.v[hit_i];
+        uint kind = floatBitsToUint(hj.normal_kind.w) & 0x7u;
+        bool is_dust = (local_i >= hj.counts_seed.x);
+        role = kind;
+        flag1 = is_dust ? 1u : 0u;
+        vec3 n = normalize(hj.normal_kind.xyz + vec3(0.0, 1e-4, 0.0));
+        float st = clamp(hj.pos_strength.w, 0.35, 2.2);
+        pos = hj.pos_strength.xyz + n * (is_dust ? 0.08 : 0.04);
+        slot_id = pc.cam.v.aux_cfg.w & 0x3ffu;
+        gen6 = pc.rows.v[slot_id].state.y & 0x3fu;
+        if (is_dust || kind == 6u) {{
+            vec3 d = p_cone_dir(n, 1.25, rng);
+            vel = d * (0.65 + p_rand(rng) * 1.45) * st + vec3(0.0, 0.25, 0.0);
+            sz = (kind == 6u ? 0.24 : 0.28) * (0.75 + p_rand(rng) * 0.55) * sqrt(st);
+            lf = 0.42 + p_rand(rng) * 0.38;
+            spin = (p_rand(rng) - 0.5) * 0.6;
+        }} else if (kind == 0u) {{
+            // Metal sparks.
+            vel = p_cone_dir(n, 0.95, rng) * (4.5 + p_rand(rng) * 7.5) * st;
+            sz = (0.045 + p_rand(rng) * 0.045) * clamp(sqrt(st), 0.7, 1.5);
+            lf = 0.22 + p_rand(rng) * 0.32;
+        }} else if (kind == 1u || kind == 2u) {{
+            // Stone / brick angular chips.
+            vel = p_cone_dir(n, 0.85, rng) * (2.2 + p_rand(rng) * 4.4) * st;
+            sz = (0.055 + p_rand(rng) * 0.055) * clamp(sqrt(st), 0.7, 1.6);
+            lf = 0.48 + p_rand(rng) * 0.55;
+            spin = (p_rand(rng) - 0.5) * 14.0;
+        }} else if (kind == 3u) {{
+            // Wood splinters.
+            vel = p_cone_dir(n, 0.9, rng) * (2.4 + p_rand(rng) * 4.6) * st;
+            sz = (0.075 + p_rand(rng) * 0.065) * clamp(sqrt(st), 0.7, 1.6);
+            lf = 0.52 + p_rand(rng) * 0.55;
+            spin = (p_rand(rng) - 0.5) * 12.0;
+        }} else if (kind == 4u) {{
+            // Glass glitter.
+            vel = p_cone_dir(n, 1.05, rng) * (2.8 + p_rand(rng) * 5.2) * st;
+            sz = (0.042 + p_rand(rng) * 0.040) * clamp(sqrt(st), 0.7, 1.4);
+            lf = 0.45 + p_rand(rng) * 0.50;
+            spin = (p_rand(rng) - 0.5) * 18.0;
         }} else {{
-            // Slow glowing embers rising and swirling in the wind.
-            vec3 d = p_rand_dir(rng);
-            d.y = abs(d.y) * 0.8 + 0.3;
-            pos += d * (0.4 + p_rand(rng) * 1.0) * sc;
-            vel = vec3(d.x * 1.6, 1.8 + p_rand(rng) * 3.4, d.z * 1.6) * qk;
-            sz = (0.055 + p_rand(rng) * 0.055) * max(qk, 0.45);
-            lf = 1.9 + p_rand(rng) * 1.8;
+            // Water droplets.
+            vel = p_cone_dir(n, 0.72, rng) * (2.6 + p_rand(rng) * 4.8) * st;
+            sz = (0.055 + p_rand(rng) * 0.050) * clamp(sqrt(st), 0.7, 1.5);
+            lf = 0.42 + p_rand(rng) * 0.45;
         }}
     }} else {{
-        if (shape == 1u) {{
+        uint mode = uint(row.render_cfg.z);
+        uint shape = row.state.z;
+        vec3 bd = row.dir_bounce.xyz;
+        vec3 off = vec3(0.0);
+        vec3 dir = bd;
+        float spd = mix(row.life_speed.z, row.life_speed.w, p_rand(rng));
+        lf = max(mix(row.life_speed.x, row.life_speed.y, p_rand(rng)), 0.02);
+        sz = mix(row.size_rot.x, row.size_rot.y, p_rand(rng));
+        rot = mix(row.size_rot.z, row.size_rot.w, p_rand(rng));
+        spin = mix(row.spin_fric.x, row.spin_fric.y, p_rand(rng));
+        pos = row.origin_tscale.xyz;
+        vel = bd * spd;
+
+        if (mode == 7u) {{
+            // Explosion 7-layer expansion with exact real-time ordering (scale-invariant 1 m..30 m).
+            float sc = clamp(row.size_rot.y / 1.65, 0.15, 35.0);
+            float qk = sqrt(sc);
+            float ang = p_rand(rng) * 6.2831853;
+            vec3 hdir = vec3(cos(ang), 0.0, sin(ang));
+            float phase = float(p_hash(slot_id * 19349663u) & 0xffu) * 0.02454;
+            if (role == 0u) {{
+                // Uneven flash core (1-2 frames, drives real bloom lens glow!).
+                pos += vec3(0.0, 0.42 * sc, 0.0);
+                vel = vec3(0.0, 0.35 * qk, 0.0);
+                sz = (1.6 + p_rand(rng) * 1.1) * sc;
+                lf = 0.042 + p_rand(rng) * 0.020;
+            }} else if (role == 1u) {{
+                // Fireball dome: full brightness at 0.03 s, expands fast to 0.25 s, curls into mushroom.
+                vec3 d = p_rand_dir(rng);
+                d.y = abs(d.y) * 0.88 + 0.12;
+                d = normalize(d);
+                off = d * (0.08 + p_rand(rng) * 0.28) * sc;
+                pos += off + vec3(0.0, 0.22 * sc, 0.0);
+                vel = d * (2.6 + p_rand(rng) * 3.8) * qk + vec3(0.0, 2.3 * qk, 0.0);
+                sz = (1.15 + p_rand(rng) * 0.95) * sc;
+                lf = 1.6 + p_rand(rng) * 1.3;
+                spin = (p_rand(rng) - 0.5) * 0.65;
+            }} else if (role == 2u) {{
+                // Dust ring: delayed until 0.08..0.14 s AFTER the fire!
+                // Lobed azimuthal waves create thick plumes separated by real gaps/holes.
+                float l1 = 0.5 + 0.5 * sin(ang * 5.0 + phase);
+                float l2 = 0.5 + 0.5 * cos(ang * 9.0 - phase * 1.7);
+                float lobe = l1 * 0.72 + l2 * 0.28;
+                // Concentrate puffs into lobes while leaving visible gaps.
+                if (lobe < 0.34 && (p_rand(rng) < 0.75)) {{
+                    ang += 0.42 * (p_rand(rng) > 0.5 ? 1.0 : -1.0);
+                    hdir = vec3(cos(ang), 0.0, sin(ang));
+                    lobe = 0.72;
+                }}
+                float tall = (0.18 + pow(lobe, 1.4) * 0.88 + p_rand(rng) * 0.38);
+                pos += hdir * (0.35 + p_rand(rng) * 0.45) * sc + vec3(0.0, tall * 0.42 * sc, 0.0);
+                vel = hdir * (3.6 + lobe * 4.2 + p_rand(rng) * 1.8) * qk
+                    + vec3(0.0, (0.55 + lobe * 1.25 + p_rand(rng) * 0.55) * qk, 0.0);
+                sz = (0.95 + lobe * 0.95 + p_rand(rng) * 0.55) * sc;
+                lf = 1.7 + p_rand(rng) * 1.6;
+                age = -(0.08 + p_rand(rng) * 0.06);
+                spin = (p_rand(rng) - 0.5) * 0.55;
+            }} else if (role == 3u) {{
+                // Incandescent sparks radiating outward.
+                vec3 d = p_rand_dir(rng);
+                d.y = abs(d.y) * 0.88 + 0.16;
+                d = normalize(d);
+                pos += d * 0.22 * sc;
+                vel = d * (9.5 + p_rand(rng) * 13.5) * qk;
+                sz = (0.065 + p_rand(rng) * 0.065) * clamp(qk, 0.55, 3.6);
+                lf = 0.45 + p_rand(rng) * 0.72;
+            }} else if (role == 4u) {{
+                // Angular dark thrown debris chunks that draw continuous tapered smoke ribbons.
+                vec3 d = p_rand_dir(rng);
+                d.y = abs(d.y) * 0.92 + 0.32;
+                d = normalize(d);
+                pos += d * 0.32 * sc;
+                vel = d * (7.2 + p_rand(rng) * 8.5) * qk;
+                sz = (0.07 + p_rand(rng) * 0.075) * clamp(qk, 0.65, 2.8);
+                lf = 1.25 + p_rand(rng) * 1.1;
+                spin = (p_rand(rng) - 0.5) * 10.0;
+            }} else if (role == 5u) {{
+                // Buoyant mushroom column: gentle rise + long 5..8 s life so full plume stays framed at 4 s.
+                float rr = (0.14 + p_rand(rng) * 0.48) * sc;
+                pos += vec3(cos(ang) * rr, (0.15 + p_rand(rng) * 0.55) * sc, sin(ang) * rr);
+                vel = vec3(cos(ang) * (0.28 + p_rand(rng) * 0.58), 0.75 + p_rand(rng) * 1.15, sin(ang) * (0.28 + p_rand(rng) * 0.58)) * qk;
+                sz = (1.35 + p_rand(rng) * 1.15) * sc;
+                lf = 5.4 + p_rand(rng) * 3.0;
+                age = -(0.18 + p_rand(rng) * 0.22);
+                spin = (p_rand(rng) - 0.5) * 0.42;
+            }} else {{
+                // Swirling hot embers.
+                vec3 d = p_rand_dir(rng);
+                d.y = abs(d.y) * 0.8 + 0.3;
+                pos += d * (0.35 + p_rand(rng) * 0.95) * sc;
+                vel = vec3(d.x * 1.6, 2.0 + p_rand(rng) * 3.6, d.z * 1.6) * qk;
+                sz = (0.05 + p_rand(rng) * 0.05) * max(qk, 0.45);
+                lf = 2.1 + p_rand(rng) * 2.0;
+            }}
+        }} else if (mode == 1u) {{
+            // Burning fire: thin flames, blue-hot foot core, smoke starting ABOVE, dancing sparks.
+            float fsc = clamp(row.size_rot.y / 0.78, 0.25, 12.0);
             float th = p_rand(rng) * 6.2831853;
-            float r = sqrt(p_rand(rng)) * row.shape_a.y;
-            float sp = p_rand(rng) * row.shape_a.x;
-            vec3 up = abs(bd.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-            vec3 t = normalize(cross(bd, up)); vec3 b = cross(bd, t);
-            vec3 rad = t * cos(th) + b * sin(th);
-            off = rad * r; dir = normalize(bd * cos(sp) + rad * sin(sp));
-        }} else if (shape == 2u) {{
-            vec3 h = row.shape_a.xyz;
-            off = vec3(p_rand(rng)*2.0-1.0, p_rand(rng)*2.0-1.0, p_rand(rng)*2.0-1.0) * h;
-        }} else if (shape == 3u) {{
-            vec3 d = p_rand_dir(rng);
-            float rr = row.shape_a.y > 0.5 ? row.shape_a.x : row.shape_a.x * pow(p_rand(rng), 0.3333);
-            off = d * rr; dir = d;
-        }} else if (shape == 4u) {{
-            off = mix(row.shape_a.xyz, row.shape_b.xyz, p_rand(rng));
+            float r_rad = (shape == 1u) ? row.shape_a.y : (shape == 2u ? max(row.shape_a.x, row.shape_a.z) : 0.26 * fsc);
+            float rr = sqrt(p_rand(rng)) * r_rad;
+            vec3 base_off = vec3(cos(th) * rr, 0.0, sin(th) * rr);
+            if (shape == 2u) {{
+                vec3 h = row.shape_a.xyz;
+                base_off = vec3((p_rand(rng) * 2.0 - 1.0) * h.x, (p_rand(rng) * 2.0 - 1.0) * h.y * 0.2, (p_rand(rng) * 2.0 - 1.0) * h.z);
+            }}
+            pos += base_off;
+            if (role == 1u) {{
+                // Blue-hot hydrocarbon foot core.
+                pos.y += 0.04 * fsc;
+                vel = vec3((p_rand(rng) - 0.5) * 0.35, 0.7 + p_rand(rng) * 0.8, (p_rand(rng) - 0.5) * 0.35) * sqrt(fsc);
+                sz = (0.28 + p_rand(rng) * 0.20) * fsc;
+                lf = 0.24 + p_rand(rng) * 0.16;
+            }} else if (role == 2u) {{
+                // Smoke starts ABOVE the flame tongues.
+                pos.y += (1.15 + p_rand(rng) * 0.45) * fsc;
+                vel = vec3((p_rand(rng) - 0.5) * 0.65, 1.3 + p_rand(rng) * 1.1, (p_rand(rng) - 0.5) * 0.65) * sqrt(fsc);
+                sz = (0.65 + p_rand(rng) * 0.55) * fsc;
+                lf = 2.1 + p_rand(rng) * 1.6;
+                spin = (p_rand(rng) - 0.5) * 0.35;
+            }} else if (role == 3u) {{
+                // Dancing sparks/embers spiraling above the fire.
+                pos.y += 0.25 * fsc;
+                vel = vec3((p_rand(rng) - 0.5) * 1.6, 2.4 + p_rand(rng) * 2.8, (p_rand(rng) - 0.5) * 1.6) * sqrt(fsc);
+                sz = (0.04 + p_rand(rng) * 0.035) * max(sqrt(fsc), 0.65);
+                lf = 0.85 + p_rand(rng) * 0.95;
+            }} else {{
+                // Thin licking flames.
+                float lean = (p_rand(rng) - 0.5) * 0.55;
+                vel = vec3(lean * 0.9, (1.6 + p_rand(rng) * 2.1), (p_rand(rng) - 0.5) * 0.55) * sqrt(fsc);
+                sz = (0.36 + p_rand(rng) * 0.34) * fsc;
+                lf = 0.38 + p_rand(rng) * 0.46;
+                rot = lean * 0.45;
+                spin = (p_rand(rng) - 0.5) * 0.55;
+            }}
+        }} else {{
+            if (shape == 1u) {{
+                float th = p_rand(rng) * 6.2831853;
+                float r = sqrt(p_rand(rng)) * row.shape_a.y;
+                float sp = p_rand(rng) * row.shape_a.x;
+                vec3 up = abs(bd.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+                vec3 t = normalize(cross(bd, up)); vec3 b = cross(bd, t);
+                vec3 rad = t * cos(th) + b * sin(th);
+                off = rad * r; dir = normalize(bd * cos(sp) + rad * sin(sp));
+            }} else if (shape == 2u) {{
+                vec3 h = row.shape_a.xyz;
+                off = vec3(p_rand(rng)*2.0-1.0, p_rand(rng)*2.0-1.0, p_rand(rng)*2.0-1.0) * h;
+            }} else if (shape == 3u) {{
+                vec3 d = p_rand_dir(rng);
+                float rr = row.shape_a.y > 0.5 ? row.shape_a.x : row.shape_a.x * pow(p_rand(rng), 0.3333);
+                off = d * rr; dir = d;
+            }} else if (shape == 4u) {{
+                off = mix(row.shape_a.xyz, row.shape_b.xyz, p_rand(rng));
+            }}
+            pos += off;
+            vel = dir * spd;
         }}
-        pos += off;
-        vel = dir * spd;
     }}
+
     uint meta = (slot_id & 0x3ffu)
-        | ((row.state.y & 0x3fu) << 10u)
+        | (gen6 << 10u)
         | ((role & 0x7u) << 16u)
-        | ((p_hash(rng) & 0x1fffu) << 19u);
+        | ((flag1 & 0x1u) << 19u)
+        | ((p_hash(rng) & 0xfffu) << 20u);
     PoolParticle out_p;
     out_p.pos_age = vec4(pos, age);
     out_p.vel_life = vec4(vel, lf);
@@ -384,7 +525,8 @@ void main() {{
             uint ei = meta & 0x3ffu;
             uint eg = (meta >> 10u) & 0x3fu;
             uint role = (meta >> 16u) & 0x7u;
-            uint ps = meta >> 19u;
+            uint flag1 = (meta >> 19u) & 0x1u;
+            uint ps = meta >> 20u;
             PoolRow row = pc.rows.v[ei];
             if (row.state.y != eg || row.state.x == 0u) {{
                 gp.vel_life.w = 0.0;
@@ -393,13 +535,18 @@ void main() {{
                 if (di < pc.cap) pc.dead.v[di] = i;
             }} else {{
                 float age = gp.pos_age.w + pc.dt;
-                if (age >= life) {{
+                if (age < 0.0) {{
+                    // Delayed phase (dust ring / smoke column): wait silently until ignition moment.
+                    gp.pos_age.w = age;
+                    pc.parts.v[i] = gp;
+                }} else if (age >= life) {{
                     gp.vel_life.w = 0.0;
                     pc.parts.v[i] = gp;
                     uint di = atomicAdd(pc.cnt.v.dead_top, 1u);
                     if (di < pc.cap) pc.dead.v[di] = i;
                 }} else {{
                     uint mode = uint(row.render_cfg.z);
+                    bool is_spare = (pc.cam.v.aux_cfg.z != 0u);
                     vec3 pos = gp.pos_age.xyz;
                     vec3 vel = gp.vel_life.xyz;
                     vec3 grav = row.gravity_drag.xyz;
@@ -407,17 +554,72 @@ void main() {{
                     vec3 wind = row.wind_turb.xyz;
                     float turb_k = row.wind_turb.w;
                     float t_norm = age / life;
+                    vec3 orig = row.origin_tscale.xyz;
 
                     if (mode == 7u) {{
-                        // Per-role physics for cohesive multi-phase explosion.
-                        if (role == 0u) {{ grav = vec3(0.0); drag_k = 1.0; turb_k = 0.0; }}
-                        else if (role == 1u) {{ grav = vec3(0.0, 2.2, 0.0); drag_k = 2.4; wind *= 0.25; }}
-                        else if (role == 2u) {{ grav = vec3(0.0, -0.25, 0.0); drag_k = 2.2; wind *= 0.35; }}
-                        else if (role == 3u) {{ grav = vec3(0.0, -11.5, 0.0); drag_k = 0.45; turb_k = 0.4; }}
-                        else if (role == 4u) {{ grav = vec3(0.0, -12.5, 0.0); drag_k = 0.25; turb_k = 0.0; }}
-                        else if (role == 5u) {{ grav = vec3(0.0, 1.55, 0.0); drag_k = 0.95; wind *= 0.72; }}
-                        else if (role == 6u) {{ grav = vec3(0.0, 0.45, 0.0); drag_k = 1.4; wind *= 0.45; }}
-                        else {{ grav = vec3(0.0, 0.75, 0.0); drag_k = 0.85; turb_k = 2.2; wind *= 0.85; }}
+                        float sc = clamp(row.size_rot.y / 1.65, 0.15, 35.0);
+                        vec3 rel = pos - orig;
+                        float r_xz = length(rel.xz);
+                        vec3 out_xz = (r_xz > 0.05) ? vec3(rel.x / r_xz, 0.0, rel.z / r_xz) : vec3(0.0);
+                        if (role == 0u) {{
+                            grav = vec3(0.0); drag_k = 1.0; turb_k = 0.0;
+                        }} else if (role == 1u) {{
+                            // Fireball: fast outward surge then gentle buoyancy + toroidal mushroom curl.
+                            grav = vec3(0.0, age < 0.25 ? 2.8 : 1.05, 0.0);
+                            drag_k = age < 0.25 ? 2.2 : 3.4;
+                            wind *= 0.22;
+                            float cap_h = rel.y / max(sc, 0.25);
+                            if (cap_h > 0.8 && r_xz > 0.65 * sc) {{
+                                vel += (out_xz * 0.55 - vec3(0.0, 1.1, 0.0)) * pc.dt * sqrt(sc);
+                            }} else if (cap_h < 0.6) {{
+                                vel += (-out_xz * 0.35 + vec3(0.0, 0.8, 0.0)) * pc.dt * sqrt(sc);
+                            }}
+                        }} else if (role == 2u) {{
+                            // Ground dust ring: surges radially outward, decelerates, curls up at rim.
+                            grav = vec3(0.0, -0.35, 0.0);
+                            drag_k = 2.05;
+                            wind *= 0.35;
+                            vel += vec3(0.0, clamp(length(vel.xz) * 0.16, 0.0, 1.8), 0.0) * pc.dt;
+                        }} else if (role == 3u) {{
+                            grav = vec3(0.0, -11.5, 0.0); drag_k = 0.45; turb_k = 0.4;
+                        }} else if (role == 4u) {{
+                            grav = vec3(0.0, -12.5, 0.0); drag_k = 0.24; turb_k = 0.0;
+                        }} else if (role == 5u) {{
+                            // Rising mushroom column with authentic toroidal stem+cap roll (framed at 4 s!).
+                            float h_sc = rel.y / max(sc, 0.25);
+                            float cap_turn = smoothstep(1.2, 2.8, h_sc);
+                            float rim_down = smoothstep(0.9, 2.4, r_xz / max(sc, 0.25)) * cap_turn;
+                            vec3 curl = mix(
+                                -out_xz * 0.55 + vec3(0.0, 0.95, 0.0),
+                                out_xz * (1.25 - rim_down * 1.05) + vec3(0.0, 0.15 - rim_down * 1.25, 0.0),
+                                cap_turn
+                            );
+                            grav = vec3(0.0, 0.34 * (1.0 - cap_turn * 0.75), 0.0);
+                            vel += curl * (pc.dt * sqrt(sc) * 0.85);
+                            drag_k = 1.38;
+                            wind *= mix(0.20, 0.55, cap_turn);
+                        }} else if (role == 6u) {{
+                            // Debris ribbon trail: slows quickly and lingers softly as it tears apart.
+                            grav = vec3(0.0, 0.25, 0.0); drag_k = 3.2; wind *= 0.55; turb_k = 0.65;
+                        }} else {{
+                            grav = vec3(0.0, 0.85, 0.0); drag_k = 0.85; turb_k = 2.4; wind *= 0.85;
+                        }}
+                    }} else if (mode == 1u) {{
+                        if (role == 1u) {{ grav = vec3(0.0, 2.0, 0.0); drag_k = 1.4; turb_k = 0.8; wind *= 0.15; }}
+                        else if (role == 2u) {{ grav = vec3(0.0, 1.0, 0.0); drag_k = 0.65; turb_k = 0.9; wind *= 0.72; }}
+                        else if (role == 3u) {{ grav = vec3(0.0, 1.8, 0.0); drag_k = 0.8; turb_k = 3.2; wind *= 0.65; }}
+                        else {{
+                            // Flames lean inward slightly then detach/flicker upward.
+                            vec2 to_c = (orig.xz - pos.xz);
+                            vel.xz += to_c * (1.8 * pc.dt * (1.0 - t_norm));
+                            grav = vec3(0.0, 3.8, 0.0); drag_k = 0.9; turb_k = 2.2; wind *= 0.35;
+                        }}
+                    }} else if (mode == 13u) {{
+                        if (flag1 == 1u || role == 6u) {{
+                            grav = vec3(0.0, 0.15, 0.0); drag_k = 2.6; turb_k = 0.35;
+                        }} else {{
+                            grav = vec3(0.0, -10.8, 0.0); drag_k = 0.28; turb_k = 0.0;
+                        }}
                     }}
 
                     vel += (grav + wind * 0.72) * pc.dt;
@@ -431,15 +633,13 @@ void main() {{
                         vel += turb * (turb_k * pc.dt);
                     }}
 
-                    // Wake impulse from moving bodies / walkers passing through smoke, dust, leaves, or embers.
                     uint n_bodies = floatBitsToUint(pc.cam.v.near_cfg.y);
                     bool feels_wake = (mode == 2u || mode == 3u || mode == 7u || mode == 9u || mode == 10u);
                     if (feels_wake && n_bodies > 0u) {{
                         for (uint bi = 0u; bi < min(n_bodies, 32u); bi++) {{
                             FxBody b = pc.bodies.v[bi];
                             vec3 d = pos - b.pos_radius.xyz;
-                            float dy = abs(d.y);
-                            if (dy > b.vel_halfh.w + 1.8) continue;
+                            if (abs(d.y) > b.vel_halfh.w + 1.8) continue;
                             float dist2 = dot(d.xz, d.xz);
                             float rad = b.pos_radius.w + 1.5;
                             if (dist2 < rad * rad && dist2 > 1e-4) {{
@@ -459,31 +659,32 @@ void main() {{
                     vel *= drag;
                     vec3 next_pos = pos + vel * pc.dt;
 
-                    // Debris chunks probabilistically emit tiny smoke/ember trail puffs into the dead stack.
-                    if (mode == 7u && role == 4u && t_norm < 0.72 && length(vel) > 2.2) {{
-                        uint tr_rng = p_hash(i ^ uint(pc.time * 120.0) ^ ps);
-                        if ((tr_rng & 3u) == 0u) {{
-                            uint cur = pc.cnt.v.dead_top;
-                            if (cur > 0u) {{
-                                uint prev = atomicCompSwap(pc.cnt.v.dead_top, cur, cur - 1u);
-                                if (prev == cur) {{
-                                    uint ts = pc.dead.v[cur - 1u];
-                                    if (ts < pc.cap) {{
-                                        PoolParticle tp;
-                                        tp.pos_age = vec4(pos, 0.0);
-                                        tp.vel_life = vec4(vel * 0.08 + vec3(0.0, 0.35, 0.0), 0.65);
-                                        uint tmeta = (ei & 0x3ffu) | (eg << 10u) | (6u << 16u) | ((tr_rng & 0x1fffu) << 19u);
-                                        tp.misc = vec4(gp.misc.x * 4.2, p_rand(tr_rng) * 6.28, (p_rand(tr_rng) - 0.5) * 0.5, uintBitsToFloat(tmeta));
-                                        pc.parts.v[ts] = tp;
-                                    }}
+                    // Continuous tapered smoke ribbon spawned behind every flying debris chunk!
+                    if (!is_spare && mode == 7u && role == 4u && t_norm < 0.78 && length(vel) > 1.8) {{
+                        uint cur = pc.cnt.v.dead_top;
+                        if (cur > 0u) {{
+                            uint prev = atomicCompSwap(pc.cnt.v.dead_top, cur, cur - 1u);
+                            if (prev == cur) {{
+                                uint ts = pc.dead.v[cur - 1u];
+                                if (ts < pc.cap) {{
+                                    uint tr_rng = p_hash(i ^ uint(pc.time * 120.0) ^ ps);
+                                    PoolParticle tp;
+                                    vec3 step_v = vel * pc.dt;
+                                    // Place centered along the segment just traveled so ribbons never gap!
+                                    tp.pos_age = vec4(pos + step_v * 0.5, 0.0);
+                                    // Carry debris direction inside vel so the vertex shader stretches a ribbon.
+                                    tp.vel_life = vec4(vel * 0.55 + vec3(0.0, 0.12, 0.0), 0.36 + p_rand(tr_rng) * 0.24);
+                                    uint tmeta = (ei & 0x3ffu) | (eg << 10u) | (6u << 16u) | ((tr_rng & 0xfffu) << 20u);
+                                    tp.misc = vec4(gp.misc.x * 2.1, p_rand(tr_rng) * 6.28, (p_rand(tr_rng) - 0.5) * 0.4, uintBitsToFloat(tmeta));
+                                    pc.parts.v[ts] = tp;
                                 }}
                             }}
                         }}
                     }}
 
-                    // Depth-buffer collision: puffs flatten & roll outward on ground; rain makes subtle low mist.
+                    // Depth-buffer collision.
                     uint depth_tex = floatBitsToUint(pc.cam.v.cam_up_tex.w);
-                    if ((row.flip_cfg.w & 2u) != 0u && depth_tex != 0u && !(mode == 7u && role == 0u)) {{
+                    if (((row.flip_cfg.w & 2u) != 0u || mode == 13u) && depth_tex != 0u && !(mode == 7u && role == 0u)) {{
                         vec4 clip = pc.cam.v.view_proj * vec4(next_pos, 1.0);
                         if (clip.w > 0.05) {{
                             vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
@@ -500,7 +701,6 @@ void main() {{
                                         float sdn = look_level(depth_tex, SHARP_CLAMP, uv + vec2(0.0, 1.0 / pc.cam.v.light_col_h.w), 0.0).r;
                                         vec3 n = normalize(vec3((sl - sr) * 18.0, (sdn - su) * 18.0, 1.0));
                                         if (mode == 8u && life > 0.22) {{
-                                            // Subtle ground splash mist puff (no mid-air blue bubbles).
                                             uint srng = p_hash(ps ^ i ^ uint(pc.time * 1000.0));
                                             float ang = p_rand(srng) * 6.2831853;
                                             vel = vec3(cos(ang) * 0.45, 0.35 + p_rand(srng) * 0.28, sin(ang) * 0.45);
@@ -509,15 +709,14 @@ void main() {{
                                             life = 0.14 + p_rand(srng) * 0.07;
                                             gp.misc.x = max(gp.misc.x * 3.0, 0.09);
                                         }} else if (mode == 2u || mode == 3u || (mode == 7u && (role == 1u || role == 2u || role == 5u))) {{
-                                            // Roll tangentially outward instead of bouncing vertically like a ball.
                                             vec3 horiz = vec3(vel.x, 0.0, vel.z);
                                             float hlen = length(horiz);
                                             vec3 out_h = hlen > 0.01 ? horiz / hlen : p_rand_dir(ps);
                                             out_h.y = 0.0;
-                                            vel = out_h * max(hlen * 1.12, abs(vel.y) * 0.45) + vec3(0.0, max(vel.y * 0.04, 0.0), 0.0);
+                                            vel = out_h * max(hlen * 1.10, abs(vel.y) * 0.42) + vec3(0.0, max(vel.y * 0.06, 0.08), 0.0);
                                             next_pos = pos + vec3(0.0, 0.04, 0.0);
                                         }} else {{
-                                            vel = reflect(vel, n) * row.dir_bounce.w;
+                                            vel = reflect(vel, n) * (mode == 13u ? 0.42 : row.dir_bounce.w);
                                             vel *= max(1.0 - row.spin_fric.z * 0.4, 0.0);
                                             next_pos = pos + n * 0.03;
                                         }}
@@ -527,20 +726,20 @@ void main() {{
                         }}
                     }}
 
-                    // Splat volumetric puffs into shared 32x16x32 cloud density & glow grids for unified shadowing.
-                    if (mode == 2u || mode == 3u || (mode == 7u && (role <= 2u || role == 5u || role == 6u))) {{
+                    // Splat volumetric puffs into shared 32x16x32 cloud density & glow grids.
+                    if (mode == 2u || mode == 3u || (mode == 7u && (role <= 2u || role == 5u))) {{
                         int ci = p_cloud_idx(next_pos, pc.cam.v.cloud_origin);
                         if (ci >= 0) {{
-                            float dens_w = (mode == 7u && role == 0u) ? 0.0 : clamp(gp.misc.x * 0.55 * (1.0 - t_norm * 0.5), 0.05, 2.5);
+                            float dens_w = (mode == 7u && role == 0u) ? 0.0 : clamp(gp.misc.x * 0.65 * (1.0 - t_norm * 0.45), 0.05, 3.2);
                             if (dens_w > 0.01) atomicAdd(pc.cloud_dens.v[ci], uint(dens_w * 100.0));
                             float heat_w = 0.0;
-                            if (mode == 7u && role == 0u) heat_w = 8.0 * (1.0 - t_norm);
-                            else if (mode == 7u && role == 1u && t_norm < 0.65) heat_w = 3.6 * (1.0 - t_norm * 1.4);
+                            if (mode == 7u && role == 0u) heat_w = 9.0 * (1.0 - t_norm);
+                            else if (mode == 7u && role == 1u && age < 0.72) heat_w = 3.2 * pow(max(1.0 - age / 0.72, 0.0), 1.6);
                             if (heat_w > 0.01) atomicAdd(pc.cloud_glow.v[ci], uint(heat_w * 100.0));
                         }}
-                    }} else if (mode == 1u) {{
+                    }} else if (mode == 1u && role == 0u) {{
                         int ci = p_cloud_idx(next_pos, pc.cam.v.cloud_origin);
-                        if (ci >= 0) atomicAdd(pc.cloud_glow.v[ci], uint(clamp((1.0 - t_norm) * 90.0, 4.0, 90.0)));
+                        if (ci >= 0) atomicAdd(pc.cloud_glow.v[ci], uint(clamp((1.0 - t_norm) * 75.0, 4.0, 75.0)));
                     }}
 
                     gp.pos_age = vec4(next_pos, age);
@@ -551,18 +750,37 @@ void main() {{
                     slice = p_depth_slice(dist);
                     atomicAdd(wg_hist[slice], 1u);
 
-                    // Flash drives an instant intense point light; fire/sparks/fireball emit fading lights.
-                    bool force_light = (mode == 7u && role == 0u);
-                    bool chance_light = row.light_cfg.x > 0.0 && !(mode == 7u && role != 1u)
+                    // Dynamic lights: explosion follows fireball brightness (peak 0..0.05s, cracks to 0.85s).
+                    // Fire flickers with the exact same continuous turbulence noise field!
+                    bool exp_light = (mode == 7u && role == 1u && (ps & 15u) == 0u && age < 0.90);
+                    bool flash_light = (mode == 7u && role == 0u);
+                    bool chance_light = row.light_cfg.x > 0.0 && mode != 7u && !(mode == 1u && role != 0u)
                         && (p_hash(ps ^ ei) & 0xffu) < uint(row.light_cfg.x * 255.0);
-                    if (force_light || chance_light) {{
+                    if (flash_light || exp_light || chance_light) {{
                         uint li = pc.scene_lights + atomicAdd(pc.hist.v[32u], 1u);
                         if (li < 64u) {{
-                            float fade = force_light
-                                ? (1.0 - t_norm) * (1.0 - t_norm) * 4.5
-                                : sin(clamp(t_norm, 0.0, 1.0) * 3.1415926);
-                            vec3 lcol = force_light ? vec3(1.0, 0.90, 0.65) : row.tint.rgb;
-                            pc.lights.v[li].pos_radius = vec4(next_pos, row.light_cfg.y * (force_light ? 1.8 : 1.0));
+                            float fade = 1.0;
+                            vec3 lcol = row.tint.rgb;
+                            float rad = row.light_cfg.y;
+                            if (flash_light) {{
+                                fade = pow(max(1.0 - t_norm, 0.0), 2.5) * 6.5;
+                                lcol = vec3(1.0, 0.92, 0.72);
+                                rad *= 2.2;
+                            }} else if (exp_light) {{
+                                float flick = 0.82 + 0.18 * p_noise(vec3(pc.time * 14.0, float(ei), float(ps)));
+                                fade = pow(max(1.0 - age / 0.90, 0.0), 2.1) * 2.4 * flick;
+                                lcol = mix(vec3(1.0, 0.36, 0.06), vec3(1.0, 0.76, 0.32), max(1.0 - age / 0.35, 0.0));
+                                rad *= 1.45;
+                            }} else if (mode == 1u) {{
+                                float flick = 0.62
+                                    + 0.24 * p_noise(vec3(pc.time * 5.2, float(ei) * 1.7, 0.0))
+                                    + 0.14 * p_noise(vec3(pc.time * 13.0, 2.3, float(ei)));
+                                fade = sin(clamp(t_norm, 0.0, 1.0) * 3.1415926) * clamp(flick, 0.28, 1.15);
+                                lcol = vec3(1.0, 0.56, 0.14);
+                            }} else {{
+                                fade = sin(clamp(t_norm, 0.0, 1.0) * 3.1415926);
+                            }}
+                            pc.lights.v[li].pos_radius = vec4(next_pos, rad);
                             pc.lights.v[li].color_intensity = vec4(lcol, row.light_cfg.z * fade);
                         }}
                     }}

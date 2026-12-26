@@ -106,7 +106,7 @@ fn auto_clips_look_at_and_joint_chain() {
     assert_eq!(c.crouch, Some(6));
 
     let (skel, _) = humanoid_skeleton();
-    assert_eq!(find_joint_chain(&skel, "upper_arm_r", 4), vec![H_UPPER_ARM_R, H_FOREARM_R, H_HAND_R]);
+    assert_eq!(find_joint_chain(&skel, "upper_arm_r", 4), vec![H_UPPER_ARM_R, H_FOREARM_R, H_HAND_R, H_FINGERS_R]);
     assert_eq!(find_joint_by_name(&skel, "HAND_R"), Some(H_HAND_R));
 
     let mut pose = skel.rest_soa.clone();

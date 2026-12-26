@@ -194,7 +194,9 @@ impl IslandSolver {
             let lin_ok = v2 <= lin2 || (eff_v2 <= lin2 && v2 <= lin2 * 9.0);
             let ang_ok = w2 <= eff_ang2 || (eff_w2 <= eff_ang2 && w2 <= eff_ang2 * 4.0);
             let stays = bodies.stays(i, dt);
-            if bodies.allow_sleep[i] && (lin_ok && ang_ok || stays) {
+            if bodies.allow_sleep[i] && stays {
+                bodies.sleep_timer[i] = bodies.sleep_timer[i].max(sleep_time);
+            } else if bodies.allow_sleep[i] && lin_ok && ang_ok {
                 bodies.sleep_timer[i] += dt;
             } else {
                 bodies.sleep_timer[i] = 0.0;
@@ -210,13 +212,13 @@ impl IslandSolver {
             }
         }
 
-        // 4. Propagate 2-hop awake barrier over touched contact graph.
+        // 4. Propagate 1-hop awake barrier over touched contact graph so settled rubble sleeps.
         let mut head = 0usize;
         while head < self.queue.len() {
             let u = self.queue[head];
             head += 1;
             let d = self.awake_dist[u as usize];
-            if d >= 2 { continue; }
+            if d >= 1 { continue; }
             let lo = self.adj_head[u as usize] as usize;
             let hi = lo + self.adj_count[u as usize] as usize;
             for &v in &self.adj_nbrs[lo..hi] {
@@ -230,7 +232,7 @@ impl IslandSolver {
         for k in 0..self.touched.len() {
             let i = self.touched[k] as usize;
             let root = bodies.island[i] as usize;
-            if self.awake_dist[i] <= 2 {
+            if self.awake_dist[i] <= 1 {
                 self.joint_ok[root] = false;
             }
         }
@@ -241,7 +243,7 @@ impl IslandSolver {
             let i = self.touched[k] as usize;
             if (bodies.flags[i] & FLAG_ASLEEP) != 0 { continue; }
             let root = bodies.island[i] as usize;
-            if self.joint_ok[root] && self.awake_dist[i] > 2 {
+            if self.joint_ok[root] && self.awake_dist[i] > 1 {
                 bodies.sleep(i);
                 any_slept = true;
             }

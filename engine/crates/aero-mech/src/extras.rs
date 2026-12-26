@@ -34,12 +34,13 @@ pub struct SweepReport {
 }
 
 fn default_wheels(c: &Car) -> Vec<WheelDesc> {
-    let hb = (c.wheel_base * 0.5).max(0.1);
-    let hw = (c.track_width * 0.5).max(0.1);
-    let r = c.wheel_radius.max(0.05);
-    let rl = c.rest_length.max(0.05);
-    let sp = c.suspension.max(100.0);
-    let dm = c.damping.max(10.0);
+    let cl = |v: f32, lo: f32, hi: f32, fb: f32| if v.is_finite() { v.clamp(lo, hi) } else { fb };
+    let hb = cl(c.wheel_base, 0.2, 40.0, 2.6) * 0.5;
+    let hw = cl(c.track_width, 0.2, 20.0, 1.6) * 0.5;
+    let r = cl(c.wheel_radius, 0.05, 5.0, 0.35);
+    let rl = cl(c.rest_length, 0.05, 5.0, 0.45);
+    let sp = cl(c.suspension, 100.0, 1.0e7, 25_000.0);
+    let dm = cl(c.damping, 10.0, 1.0e6, 2500.0);
     let mk = |x: f32, z: f32, steered: bool, driven: bool, pair: usize| WheelDesc {
         anchor_local: Vec3::new(x, 0.0, z),
         suspension_dir_local: -Vec3::Y,

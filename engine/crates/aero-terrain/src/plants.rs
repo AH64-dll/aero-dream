@@ -237,9 +237,9 @@ fn is_tree_valid(kind: TerrainKind, pk: u8, h: f32, slope: f32, look: [u8; MAX_M
             h > 4.0 && slope < 0.25 && (look[MAT_GRASS as usize] as u32 + look[MAT_DIRT as usize] as u32) > 120
         }
         TerrainKind::Mountains => {
-            if pk == 9 { return h > max_height * 0.34 && h < max_height * 0.56 && slope < 0.26; }
-            slope < 0.25 && look[MAT_SNOW as usize] < 36 && h < max_height * 0.48
-                && (look[MAT_GRASS as usize] as u32 + look[MAT_DIRT as usize] as u32) > 110
+            if pk == 9 { return h > max_height * 0.32 && h < max_height * 0.56 && slope < 0.24; }
+            slope < 0.22 && look[MAT_SNOW as usize] < 32 && h < max_height * 0.52
+                && (look[MAT_GRASS as usize] as u32 + look[MAT_DIRT as usize] as u32) > 100
         }
         TerrainKind::Hills | TerrainKind::Flat => {
             slope < 0.26 && (look[MAT_GRASS as usize] as u32 + look[MAT_DIRT as usize] as u32) > 130
@@ -320,8 +320,8 @@ pub fn scatter_plants_styled(
                                 _ => (look[MAT_GRASS as usize] as u32 + look[MAT_DIRT as usize] as u32) > 110,
                             }
                     }
-                    4 => slope < 0.55 && (look[MAT_ROCK as usize] > 50 || look[MAT_DIRT as usize] > 70 || look[MAT_SAND as usize] > 80),
-                    5 => slope < 0.42 && !matches!(kind, TerrainKind::Dunes) && (look[MAT_ROCK as usize] > 65 || look[MAT_DIRT as usize] > 95),
+                    4 => look[MAT_SNOW as usize] < 24 && slope < 0.55 && (look[MAT_ROCK as usize] > 50 || look[MAT_DIRT as usize] > 70 || look[MAT_SAND as usize] > 80),
+                    5 => look[MAT_SNOW as usize] < 24 && slope < 0.42 && !matches!(kind, TerrainKind::Dunes) && (look[MAT_ROCK as usize] > 65 || look[MAT_DIRT as usize] > 95),
                     6 => matches!(kind, TerrainKind::Hills | TerrainKind::Islands | TerrainKind::Flat) && slope < 0.16 && look[MAT_GRASS as usize] > 175,
                     _ => false,
                 };
@@ -488,7 +488,7 @@ pub fn build_grass_patches(
                     if dx * dx + dz * dz <= (radius + patch_span * 0.5).powi(2) { density = density.max(0.95); }
                 }
             }
-            if density < 0.12 { continue; }
+            if density < 0.08 { continue; }
             let pseed = hash3(seed, 777, (cx / patch_span).floor() as i32, (cz / patch_span).floor() as i32);
             out.push(GrassPatch { corner: Vec2::new(origin.x + lx0, origin.z + lz0), span: w.max(h), min_y, max_y: max_y + 0.75, density: density.clamp(0.0, 1.0), seed: pseed, heights });
         }

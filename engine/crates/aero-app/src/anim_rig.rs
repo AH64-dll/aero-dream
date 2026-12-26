@@ -1,14 +1,48 @@
-//! Builds and caches `aero-anim` skeletons, compressed clips, masks, and procedural actions per model.
+//! Builds and caches `aero-anim` skeletons, compressed clips, masks, and procedural bodies per model.
 use aero_anim::{
-    humanoid_skeleton, match_locomotion_clips, AutoClips, BoneMask, Clip, CompressedClip, JointDesc,
-    JointTrack, Pose, QuatTrack, ScalarTrack, Skeleton, Vec3Track, HUMANOID_BONES, H_FOREARM_L,
-    H_FOREARM_R, H_HEAD, H_TORSO, H_UPPER_ARM_L, H_UPPER_ARM_R, NO_PARENT,
+    humanoid_skeleton, match_locomotion_clips, quadruped_bone_deltas, quadruped_skeleton,
+    AutoClips, BoneMask, Clip, CompressedClip, JointDesc, JointTrack, Pose, QuatTrack,
+    ScalarTrack, Skeleton, Vec3Track, HUMANOID_BONES, H_FOREARM_L, H_FOREARM_R, H_HEAD, H_TORSO,
+    H_UPPER_ARM_L, H_UPPER_ARM_R, NO_PARENT, QUADRUPED_BONES,
 };
 use aero_assets::{CookedModelData, NONE_U32};
 use aero_math::{sin, Affine, Quat, Vec3, TAU};
-use aero_render::Loaded;
+use aero_render::{Library, Loaded, Shape};
+use aero_shape::people::{build_body_from_words, is_body_shape, parse_body_spec, BodySpec, QuadKind};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+/// Converts a procedural `SkinnedBody` into an `aero_render::Shape` (with continuous cluster LODs).
+pub(crate) fn body_to_shape(words: &str, lod: u8) -> Result<Shape, String> {
+    let body = build_body_from_words(words, lod)?;
+    let triangles: Vec<[u32; 3]> = body
+        .mesh
+        .indices
+        .chunks_exact(3)
+        .map(|c| [c[0], c[1], c[2]])
+        .collect();
+    Ok(Shape {
+        positions: body.mesh.positions,
+        normals: body.mesh.normals,
+        uvs: body.mesh.uvs,
+        triangles,
+        colors: body.colors,
+        materials: Vec::new(),
+        joints: body.joints,
+        weights: body.weights,
+        has_morphs: false,
+        is_foliage: false,
+    })
+}
+
+/// Ensures a procedural body (`humanoid ...`, `quadruped ...`, `dog`, `horse`) is registered in `library`.
+pub(crate) fn ensure_body_registered(library: &Library, name: &str, lod: u8) -> Result<(), String> {
+    if !is_body_shape(name) || library.has(name) {
+        return Ok(());
+    }
+    let shape = body_to_shape(name, lod)?;
+    library.put(name, &shape)
+}
 
 /// Either an SoA-cached compressed clip or a raw clip fallback when compression rejects an edge case.
 pub(crate) enum PreparedClip {
@@ -36,10 +70,13 @@ impl PreparedClip {
 pub(crate) struct RigData {
     pub version: u32,
     pub is_humanoid: bool,
+    pub is_quadruped: bool,
+    pub height: f32,
+    pub quad_is_horse: bool,
     pub humanoid_anchors: [Vec3; HUMANOID_BONES],
+    pub quad_anchors: [Vec3; QUADRUPED_BONES],
     pub skeleton: Skeleton,
     pub joint_to_node: Vec<usize>,
-    pub _node_count: usize,
     pub clip_names: Vec<String>,
     pub clips: Vec<PreparedClip>,
     pub auto: AutoClips,
@@ -48,16 +85,55 @@ pub(crate) struct RigData {
     pub torso_bone: Option<usize>,
     pub root_bone: usize,
     pub bone_names: BTreeMap<String, usize>,
-    pub _morph_offsets: Vec<(usize, usize)>,
 }
 
 impl RigData {
-    /// Builds `RigData` for either the built-in 11-bone humanoid or any cooked glTF model.
+    /// Builds `RigData` for the 24-bone humanoid, 15-bone quadruped, or any cooked glTF model.
     pub fn build(shape_name: &str, loaded: &Loaded) -> Option<Arc<RigData>> {
         let cooked = &loaded.cooked;
-        let is_humanoid = shape_name == "humanoid"
-            || (cooked.clips().is_empty() && cooked.skins().is_empty() && cooked.nodes().len() == 12);
+        let parsed = if is_body_shape(shape_name) {
+            parse_body_spec(shape_name).ok()
+        } else {
+            None
+        };
+        if let Some(BodySpec::Quad(qspec)) = parsed {
+            let is_horse = qspec.kind == QuadKind::Horse;
+            let (skeleton, quad_anchors) = quadruped_skeleton(qspec.height, is_horse);
+            let mut bone_names = BTreeMap::new();
+            for (i, n) in skeleton.names.iter().enumerate() {
+                bone_names.insert(norm(n), i);
+            }
+            return Some(Arc::new(RigData {
+                version: loaded.version,
+                is_humanoid: false,
+                is_quadruped: true,
+                height: qspec.height,
+                quad_is_horse: is_horse,
+                humanoid_anchors: [Vec3::ZERO; HUMANOID_BONES],
+                quad_anchors,
+                joint_to_node: (1..=QUADRUPED_BONES).collect(),
+                clip_names: Vec::new(),
+                clips: Vec::new(),
+                auto: AutoClips::default(),
+                leg_bones: None,
+                head_bone: Some(aero_anim::Q_HEAD),
+                torso_bone: Some(aero_anim::Q_NECK),
+                root_bone: aero_anim::Q_PELVIS,
+                bone_names,
+                skeleton,
+            }));
+        }
+
+        let is_humanoid = matches!(parsed, Some(BodySpec::Human(_)))
+            || shape_name == "humanoid"
+            || (cooked.clips().is_empty()
+                && (cooked.nodes().len() == HUMANOID_BONES + 1
+                    || (cooked.skins().is_empty() && cooked.nodes().len() == 12)));
         if is_humanoid {
+            let height = match parsed {
+                Some(BodySpec::Human(h)) => h.height,
+                _ => 1.75,
+            };
             let (skeleton, humanoid_anchors) = humanoid_skeleton();
             let mut bone_names = BTreeMap::new();
             for (i, n) in skeleton.names.iter().enumerate() {
@@ -74,9 +150,12 @@ impl RigData {
             return Some(Arc::new(RigData {
                 version: loaded.version,
                 is_humanoid: true,
+                is_quadruped: false,
+                height,
+                quad_is_horse: false,
                 humanoid_anchors,
+                quad_anchors: [Vec3::ZERO; QUADRUPED_BONES],
                 joint_to_node: (1..=HUMANOID_BONES).collect(),
-                _node_count: cooked.nodes().len(),
                 clip_names: Vec::new(),
                 clips: Vec::new(),
                 auto: AutoClips::default(),
@@ -85,7 +164,6 @@ impl RigData {
                 torso_bone: Some(H_TORSO),
                 root_bone: aero_anim::H_PELVIS,
                 bone_names,
-                _morph_offsets: Vec::new(),
                 skeleton,
             }));
         }
@@ -111,7 +189,7 @@ impl RigData {
         if name.is_empty() {
             return None;
         }
-        self.bone_names.get(&norm(name)).copied()
+        self.bone_names.get(&norm(name)).map(|x| *x)
     }
 
     pub fn mask_for(&self, joint_name: &str) -> BoneMask {
@@ -122,7 +200,7 @@ impl RigData {
             .unwrap_or_else(|_| BoneMask::filled(self.skeleton.joint_count(), 1.0))
     }
 
-    /// Writes local TRS + morph arrays into renderer order for `Library::set_poses`.
+    /// Writes local TRS + morph arrays (or bone deltas for procedural rigs) for `Library::set_poses`.
     pub fn write_node_transforms(
         &self,
         pose: &Pose,
@@ -136,6 +214,17 @@ impl RigData {
                 &self.skeleton,
                 pose,
                 &self.humanoid_anchors,
+                model_scratch,
+                out_trs,
+            );
+            out_weights.clear();
+            return;
+        }
+        if self.is_quadruped {
+            quadruped_bone_deltas(
+                &self.skeleton,
+                pose,
+                &self.quad_anchors,
                 model_scratch,
                 out_trs,
             );
@@ -236,7 +325,7 @@ fn build_cooked(loaded: &Loaded) -> Option<Arc<RigData>> {
 
     let mut clip_names = Vec::with_capacity(cooked.clips().len());
     let mut clips = Vec::with_capacity(cooked.clips().len());
-        let mut buf: Vec<f32> = Vec::new();
+    let mut buf: Vec<f32> = Vec::new();
     for (ci, cc) in cooked.clips().iter().enumerate() {
         let cname = cooked.string(cc.name).to_string();
         clip_names.push(cname.clone());
@@ -256,10 +345,9 @@ fn build_cooked(loaded: &Loaded) -> Option<Arc<RigData>> {
             }
             let j = node_to_joint[ch.target_node as usize];
             if ch.path <= 2 {
-            let mut entry = joint_map.entry(j).or_insert_with(|| {
-                (false, false, false, Vec::new(), Vec::new(), Vec::new())
-            });
-            let _ = &mut entry;
+                let entry = joint_map.entry(j).or_insert_with(|| {
+                    (false, false, false, Vec::new(), Vec::new(), Vec::new())
+                });
                 let rest = skeleton.bind_local[j];
                 match ch.path {
                     0 => {
@@ -317,21 +405,9 @@ fn build_cooked(loaded: &Loaded) -> Option<Arc<RigData>> {
             .into_iter()
             .map(|(j, (ht, hr, hs, pos, rot, sca))| JointTrack {
                 joint: j as u32,
-                translation: if ht {
-                    Vec3Track { times: times.clone(), values: pos }
-                } else {
-                    Vec3Track { times: vec![], values: vec![] }
-                },
-                rotation: if hr {
-                    QuatTrack { times: times.clone(), values: rot }
-                } else {
-                    QuatTrack { times: vec![], values: vec![] }
-                },
-                scale: if hs {
-                    Vec3Track { times: times.clone(), values: sca }
-                } else {
-                    Vec3Track { times: vec![], values: vec![] }
-                },
+                translation: if ht { Vec3Track { times: times.clone(), values: pos } } else { Vec3Track { times: vec![], values: vec![] } },
+                rotation: if hr { QuatTrack { times: times.clone(), values: rot } } else { QuatTrack { times: vec![], values: vec![] } },
+                scale: if hs { Vec3Track { times: times.clone(), values: sca } } else { Vec3Track { times: vec![], values: vec![] } },
             })
             .collect();
         let morph_tracks: Vec<(usize, ScalarTrack)> = morph_map
@@ -371,10 +447,13 @@ fn build_cooked(loaded: &Loaded) -> Option<Arc<RigData>> {
     Some(Arc::new(RigData {
         version: loaded.version,
         is_humanoid: false,
+        is_quadruped: false,
+        height: 1.75,
+        quad_is_horse: false,
         humanoid_anchors: [Vec3::ZERO; HUMANOID_BONES],
+        quad_anchors: [Vec3::ZERO; QUADRUPED_BONES],
         skeleton,
         joint_to_node: order,
-        _node_count: nodes.len(),
         clip_names,
         clips,
         auto,
@@ -383,7 +462,6 @@ fn build_cooked(loaded: &Loaded) -> Option<Arc<RigData>> {
         torso_bone,
         root_bone,
         bone_names,
-        _morph_offsets: morph_offsets,
     }))
 }
 
@@ -407,11 +485,7 @@ pub(crate) fn eval_humanoid_action(name: &str, time: f32, pose: &mut Pose) -> bo
         "aim" => {
             set(pose, H_UPPER_ARM_R, Quat::from_axis_angle(Vec3::Y, 1.48));
             set(pose, H_FOREARM_R, Quat::IDENTITY);
-            set(
-                pose,
-                H_UPPER_ARM_L,
-                Quat::from_axis_angle(Vec3::Y, -1.0) * Quat::from_axis_angle(Vec3::Z, 0.35),
-            );
+            set(pose, H_UPPER_ARM_L, Quat::from_axis_angle(Vec3::Y, -1.0) * Quat::from_axis_angle(Vec3::Z, 0.35));
             set(pose, H_FOREARM_L, Quat::from_axis_angle(Vec3::Y, -0.7));
             true
         }
@@ -419,12 +493,7 @@ pub(crate) fn eval_humanoid_action(name: &str, time: f32, pose: &mut Pose) -> bo
             let p = (time * 3.0).clamp(0.0, 1.0);
             let swing = sin(p * aero_math::PI);
             set(pose, H_TORSO, Quat::from_axis_angle(Vec3::Y, -0.45 * (swing * 2.0 - 0.5)));
-            set(
-                pose,
-                H_UPPER_ARM_R,
-                Quat::from_axis_angle(Vec3::X, -0.9 + swing * 2.2)
-                    * Quat::from_axis_angle(Vec3::Z, -0.4),
-            );
+            set(pose, H_UPPER_ARM_R, Quat::from_axis_angle(Vec3::X, -0.9 + swing * 2.2) * Quat::from_axis_angle(Vec3::Z, -0.4));
             set(pose, H_FOREARM_R, Quat::from_axis_angle(Vec3::Y, 0.3 + swing * 0.5));
             true
         }

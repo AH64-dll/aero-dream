@@ -23,6 +23,12 @@ pub const ROLE_SMOKE_COL: u32 = 5;
 pub const ROLE_TRAIL: u32 = 6;
 pub const ROLE_EMBERS: u32 = 7;
 
+/// Internal fire sub-roles (reusing the 3-bit role field on `mode == 1`).
+pub const FIRE_FLAME: u32 = 0;
+pub const FIRE_CORE: u32 = 1;
+pub const FIRE_SMOKE: u32 = 2;
+pub const FIRE_SPARK: u32 = 3;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PoolParticle {
@@ -98,6 +104,9 @@ pub(crate) struct PoolCamGpu {
     /// `x`: near plane, `y`: bitcast(body_count), `z`: lod_mode (0=all, 1=half, 2=quarter),
     /// `w`: bitcast(noise_3d_tex).
     pub near_cfg: [f32; 4],
+    /// `x`: bitcast(smoke_tex), `y`: bitcast(scene_color_tex), `z`: bitcast(spare_flag),
+    /// `w`: bitcast(hit_slot).
+    pub aux_cfg: [u32; 4],
 }
 
 impl PoolCamGpu {
@@ -109,6 +118,10 @@ impl PoolCamGpu {
         body_count: u32,
         lod_mode: f32,
         noise_3d_tex: u32,
+        smoke_tex: u32,
+        scene_color_tex: u32,
+        spare: bool,
+        hit_slot: u32,
     ) -> Self {
         Self {
             view_proj: v.view_proj,
@@ -122,31 +135,33 @@ impl PoolCamGpu {
             extra: [v.gain, f32::from_bits(v.sky_tex), v.sky_light, time],
             cloud_origin,
             near_cfg: [near_plane, f32::from_bits(body_count), lod_mode, f32::from_bits(noise_3d_tex)],
+            aux_cfg: [smoke_tex, scene_color_tex, spare as u32, hit_slot],
         }
     }
 }
 
 /// Computes the cell-snapped min world corner of the 32x16x32 shared cloud density grid,
-/// centered ahead of the camera and scaled gently for large elevated scenes.
+/// centered ahead of the camera with finer resolution near small blasts.
 pub(crate) fn snap_cloud_origin(cam_pos: [f32; 3], cam_fwd: [f32; 3], cell_m: f32) -> [f32; 4] {
-    let cm = (cell_m.max(cam_pos[1].abs() * 0.25)).clamp(2.0, 8.0);
+    let cm = (cell_m.max(cam_pos[1].abs() * 0.25)).clamp(0.75, 8.0);
     let focus = [
-        cam_pos[0] + cam_fwd[0] * (8.0 * cm),
+        cam_pos[0] + cam_fwd[0] * (12.0 * cm),
         cam_pos[1],
-        cam_pos[2] + cam_fwd[2] * (8.0 * cm),
+        cam_pos[2] + cam_fwd[2] * (12.0 * cm),
     ];
     let half_x = CLOUD_NX as f32 * 0.5 * cm;
     let half_z = CLOUD_NZ as f32 * 0.5 * cm;
     let sx = (focus[0] / cm).floor() * cm;
     let sy = (focus[1] / cm).floor() * cm;
     let sz = (focus[2] / cm).floor() * cm;
-    [sx - half_x, (sy - 8.0 * cm).max(-3.0 * cm), sz - half_z, cm]
+    [sx - half_x, (sy - 6.0 * cm).max(-2.0 * cm), sz - half_z, cm]
 }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct SpawnPush {
     pub rows: u64, pub parts: u64, pub dead: u64, pub cnt: u64, pub jobs: u64, pub cam: u64,
+    pub hits: u64,
     pub job_count: u32, pub total_spawns: u32, pub cap: u32, pub pad: u32,
 }
 
@@ -211,27 +226,31 @@ pub(crate) fn kind_mode_and_mix(desc: &EmitterDesc) -> (u32, f32, f32, u32) {
         "rain" => (8, 0.06, 3.8, 4),
         "snow" => (9, 0.0, 0.0, 0),
         "leaves" => (10, 0.0, 0.0, 0),
+        "hit_fx" => (13, 0.0, 0.0, 0),
         _ => (0, 0.0, 0.0, 0),
     }
 }
 
 /// Expands one explosion burst count into 7 synchronized sub-layer spawn jobs.
+/// On slow GPUs (`spare`), trims particle counts by ~45% while preserving the full silhouette.
 pub(crate) fn push_explosion_jobs(
     slot: u32,
     base_n: u32,
     seed: u32,
     cap: u32,
+    spare: bool,
     jobs: &mut Vec<SpawnJob>,
     total: &mut u32,
 ) {
+    let k = if spare { 0.55 } else { 1.0 };
     let layers: [(u32, u32); 7] = [
-        (ROLE_FLASH, 2),
-        (ROLE_FIREBALL, ((base_n as f32 * 0.50) as u32).clamp(30, 84)),
-        (ROLE_SHOCK_RING, ((base_n as f32 * 0.34) as u32).clamp(22, 56)),
-        (ROLE_SPARKS, ((base_n as f32 * 0.34) as u32).clamp(22, 64)),
-        (ROLE_DEBRIS, ((base_n as f32 * 0.14) as u32).clamp(10, 24)),
-        (ROLE_SMOKE_COL, ((base_n as f32 * 0.36) as u32).clamp(24, 60)),
-        (ROLE_EMBERS, ((base_n as f32 * 0.18) as u32).clamp(12, 32)),
+        (ROLE_FLASH, if spare { 2 } else { 3 }),
+        (ROLE_FIREBALL, ((base_n as f32 * 0.56 * k) as u32).clamp(18, 92)),
+        (ROLE_SHOCK_RING, ((base_n as f32 * 0.42 * k) as u32).clamp(16, 68)),
+        (ROLE_SPARKS, ((base_n as f32 * 0.28 * k) as u32).clamp(10, 48)),
+        (ROLE_DEBRIS, ((base_n as f32 * 0.11 * k) as u32).clamp(5, 18)),
+        (ROLE_SMOKE_COL, ((base_n as f32 * 0.44 * k) as u32).clamp(16, 72)),
+        (ROLE_EMBERS, ((base_n as f32 * 0.14 * k) as u32).clamp(6, 26)),
     ];
     for (role, raw_c) in layers {
         let count = raw_c.min(cap.saturating_sub(*total));
@@ -242,6 +261,39 @@ pub(crate) fn push_explosion_jobs(
             emitter: (slot & 0x3ff) | ((role & 0x7) << 16),
             count,
             seed: seed.wrapping_add(role.wrapping_mul(0x9e37_79b9)),
+            offset: *total,
+        });
+        *total = total.saturating_add(count);
+    }
+}
+
+/// Splits continuous fire spawning into flames, blue-hot core foot, above-flame smoke, and sparks.
+pub(crate) fn push_fire_jobs(
+    slot: u32,
+    base_n: u32,
+    seed: u32,
+    cap: u32,
+    spare: bool,
+    jobs: &mut Vec<SpawnJob>,
+    total: &mut u32,
+) {
+    let n_flame = ((base_n as f32 * 0.64).ceil() as u32).max(1);
+    let n_core = if (seed & 3) == 0 { 1 } else { 0 };
+    let n_smoke = if !spare && (seed & 3) == 1 { 1 } else if spare && (seed & 7) == 1 { 1 } else { 0 };
+    let n_spark = if !spare && (seed & 7) == 2 { 1 } else { 0 };
+    let layers = [
+        (FIRE_FLAME, n_flame),
+        (FIRE_CORE, n_core),
+        (FIRE_SMOKE, n_smoke),
+        (FIRE_SPARK, n_spark),
+    ];
+    for (role, raw_c) in layers {
+        let count = raw_c.min(cap.saturating_sub(*total));
+        if count == 0 { continue; }
+        jobs.push(SpawnJob {
+            emitter: (slot & 0x3ff) | ((role & 0x7) << 16),
+            count,
+            seed: seed.wrapping_add(role.wrapping_mul(0x85eb_ca6b)),
             offset: *total,
         });
         *total = total.saturating_add(count);

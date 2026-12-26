@@ -104,10 +104,23 @@ impl Effects {
         }
     }
 
+    /// Queues one material-aware physics hit burst (metal sparks, stone/brick chips, wood
+    /// splinters, glass glitter, water drops, or small earth dust puffs).
+    pub fn hit(&mut self, at: Vec3, normal: Vec3, impulse: f32, mat_a: u8, mat_b: u8) {
+        self.pool.hit(at, normal, impulse, mat_a, mat_b);
+        self.dust_until = self.dust_until.max(self.time + 1.2);
+    }
+
+    /// Switches particle quality to the slow-GPU / `--spare` fast path.
+    pub fn set_spare(&mut self, spare: bool) {
+        self.pool.set_spare(spare);
+    }
+
     pub fn has_splashes(&self, now: f64, library: &Library) -> bool {
         now <= self.splash_until
             || now <= self.dust_until
             || !self.pending_dust.is_empty()
+            || self.pool.pending_hits() > 0
             || library.water(|w| w.has_recent_splashes(now))
     }
 
@@ -171,6 +184,7 @@ impl Effects {
             ..FxView::default()
         };
         self.pool.set_near_plane(eye.camera.near);
+        self.pool.set_scene_color(targets.color.texture);
         let booms: Vec<(Vec3, f32, f64)> = library.air(|plan| {
             plan.booms.iter().map(|b| (b.at, crate::air_plan::fireball(b.power), b.since)).collect()
         });
@@ -204,8 +218,8 @@ impl Effects {
         }
         any_live |= self.queue_splashes(scene, library, now);
         any_live |= self.drain_impact_dust(scene, now);
-        if any_live || now <= self.splash_until || now <= self.dust_until {
-            // Collect moving bodies (from `AirPlan` solids and `scene.moving()`) for particle wakes.
+        let had_hits = self.pool.pending_hits() > 0;
+        if any_live || now <= self.splash_until || now <= self.dust_until || had_hits {
             let mut fx_bodies: Vec<FxBody> = Vec::with_capacity(MAX_FX_BODIES);
             library.air(|plan| {
                 for b in &plan.boxes {
@@ -284,7 +298,7 @@ impl Effects {
             }
         }
         let mut order = Vec::with_capacity(DEPTH_SLICES as usize);
-        if any_live || now <= self.splash_until || now <= self.dust_until {
+        if any_live || now <= self.splash_until || now <= self.dust_until || had_hits {
             for slice in 0..DEPTH_SLICES {
                 let (near, far) = slice_bounds(slice);
                 let mid = if far.is_finite() { 0.5 * (near + far) } else { near + 40.0 };

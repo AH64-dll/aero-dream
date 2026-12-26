@@ -16,10 +16,15 @@ impl Mechanics {
         half: Vec3,
         scale: Vec3,
     ) -> ShapeId {
-        let sx = scale.x.abs().max(1e-4);
-        let sy = scale.y.abs().max(1e-4);
-        let sz = scale.z.abs().max(1e-4);
+        let sx = if scale.x.is_finite() { scale.x.abs().clamp(1e-4, 1.0e4) } else { 1.0 };
+        let sy = if scale.y.is_finite() { scale.y.abs().clamp(1e-4, 1.0e4) } else { 1.0 };
+        let sz = if scale.z.is_finite() { scale.z.abs().clamp(1e-4, 1.0e4) } else { 1.0 };
         let sc = Vec3::new(sx, sy, sz);
+        let half = Vec3::new(
+            if half.x.is_finite() { half.x.clamp(0.0, 1.0e4) } else { 0.0 },
+            if half.y.is_finite() { half.y.clamp(0.0, 1.0e4) } else { 0.0 },
+            if half.z.is_finite() { half.z.clamp(0.0, 1.0e4) } else { 0.0 },
+        );
         let key = ShapeKey {
             shape_kind,
             model_text,

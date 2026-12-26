@@ -90,8 +90,8 @@ impl GridTable {
         self.items.reserve(m);
         self.next.reserve(m);
         for &(body, bb) in bodies {
-            let cx = (bb.min.x * INV_CELL).floor() as i32;
-            let cz = (bb.min.z * INV_CELL).floor() as i32;
+            let cx = (bb.min.x * INV_CELL).floor().clamp(-1.0e6, 1.0e6) as i32;
+            let cz = (bb.min.z * INV_CELL).floor().clamp(-1.0e6, 1.0e6) as i32;
             let idx = self.items.len() as u32;
             let b = cell_bucket(cx, cz, self.mask);
             self.next.push(self.heads[b]);

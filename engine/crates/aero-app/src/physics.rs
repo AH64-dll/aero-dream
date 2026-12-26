@@ -428,7 +428,7 @@ impl Physics {
             views.map(|(entity, poses)| {
                 let is_proc = row_of::<Model>(world, entity.index)
                     .map(|m| world.texts.get(m.shape))
-                    .is_some_and(|s| s == HUMANOID_SHAPE);
+                    .is_some_and(|s| s == HUMANOID_SHAPE || s.starts_with("humanoid "));
                 let bones: Vec<(Quat, Vec3)> = if is_proc && poses.len() == tmpl.len() {
                     poses.iter().zip(&tmpl).map(|(&(p, q), b)| {
                         let turn = q * b.rotation.conjugate();

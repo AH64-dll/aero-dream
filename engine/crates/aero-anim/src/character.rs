@@ -126,16 +126,14 @@ pub struct HumanoidGait {
     pub grip_right: f32,
 }
 
-/// Effective stride length (metres per full 2-step cycle) matched to the leg swing geometry.
+/// Effective stride length (metres per full 2-step cycle) matched to ground-locked stance travel.
 pub fn humanoid_stride(speed: f32, walk_speed: f32, run_speed: f32) -> f32 {
     let ws = walk_speed.max(0.2);
     let rs = run_speed.max(ws + 0.5);
     let run_t = ((speed - ws) / (rs - ws)).clamp(0.0, 1.0);
-    let swing = 0.42 + (0.76 - 0.42) * run_t;
-    // Leg length = 0.43 + 0.39 = 0.82 m to ankle (+ 0.08 sole). Matched to foot travel across stance.
-    let eff_len = 0.82 + 0.08;
-    let raw = 4.0 * eff_len * sin(swing);
-    (raw * (1.0 + 0.14 * run_t)).max(0.45)
+    let move_t = (speed / ws).clamp(0.0, 1.0);
+    let max_step = (0.36 + 0.22 * run_t) * move_t.max(0.05);
+    (4.0 * max_step).max(0.45)
 }
 
 #[inline]
@@ -206,20 +204,21 @@ pub fn evaluate_humanoid(skel: &Skeleton, g: &HumanoidGait, out: &mut Pose) {
         0.0
     };
 
-    // Real flight phase during running: double-float arcs peak at 0.25 and 0.75 of the cycle.
+    // Real flight phase during running (spring-mass): pelvis dips at mid-stance (0.0, 0.5)
+    // and peaks airborne during float arcs (0.25, 0.75), opposite of walking's inverted pendulum.
     let flight_t = ((run_t - 0.25) / 0.75).clamp(0.0, 1.0);
-    let flight_lift = flight_t * (-b2).max(0.0) * 0.068 * (1.0 - air_t);
+    let flight_lift = flight_t * (0.085 * (-b2).max(0.0) - 0.030 * b2.max(0.0)) * (1.0 - air_t);
 
     // Banking lean into turns proportional to centripetal acceleration `v * omega / g`.
     let bank_lean = atan2(speed * g.turn_rate, 9.81).clamp(-0.34, 0.34) * move_t;
 
-    // Ground-hugging stance drop when legs scissor so stance foot stays flush on the floor.
+    // Ground-hugging stance drop when legs scissor while walking so stance foot stays on the floor.
     let eff_hip = 0.42 + (0.76 - 0.42) * run_t;
-    let leg_drop = 0.88 * (1.0 - cos(eff_hip * s.abs() * move_t)) * (1.0 - flight_t * 0.65);
+    let leg_drop = 0.88 * (1.0 - cos(eff_hip * s.abs() * move_t)) * (1.0 - flight_t);
 
     let mut pelvis_y =
-        out.py[H_PELVIS] - leg_drop * 0.42 - bob_amp * (1.0 - b2) * 0.35 + flight_lift
-        + breath * 0.004 * idle_t;
+        out.py[H_PELVIS] - leg_drop * 0.42 - bob_amp * (1.0 - b2) * 0.35 * (1.0 - flight_t)
+        + flight_lift + breath * 0.004 * idle_t;
     pelvis_y -= crouch_t * 0.26 + land_dip;
 
     let pelvis_x = -0.022 * s * move_t + weight_shift * 0.026;
@@ -251,7 +250,7 @@ pub fn evaluate_humanoid(skel: &Skeleton, g: &HumanoidGait, out: &mut Pose) {
     let lag_s = sin(tau - 0.35);
     let arm_l_pitch = -arm_swing * s;
     let arm_r_pitch = arm_swing * s;
-    let arm_spread = 1.38 - air_t * 0.52 - crouch_t * 0.10 + breath * 0.028 + run_t * -0.08 * move_t;
+    let arm_spread = 1.48 - air_t * 0.50 - crouch_t * 0.10 + breath * 0.022 + run_t * -0.08 * move_t;
     set_rot(
         out,
         H_UPPER_ARM_L,
@@ -298,14 +297,67 @@ pub fn evaluate_humanoid(skel: &Skeleton, g: &HumanoidGait, out: &mut Pose) {
     set_rot(out, H_SHIN_L, Quat::from_axis_angle(Vec3::X, -knee_l.max(0.0)));
     set_rot(out, H_SHIN_R, Quat::from_axis_angle(Vec3::X, -knee_r.max(0.0)));
 
-    // Ankles: dorsiflex (+) at heel strike (c>0, s near 1), plantarflex (-) pushing off at toe-off (s<0).
-    let ankle_fn = |leg_s: f32, leg_c: f32| {
-        let heel_strike = (leg_s * 0.75 + leg_c * 0.45).max(0.0) * 0.34;
-        let toe_off = (-leg_s * 0.85 - leg_c * 0.15).max(0.0) * 0.42;
-        (heel_strike - toe_off) * move_t * dir_sign
+    // Ground-locked stance foot IK for crisp < 10 mm/step sliding during flat walk/run.
+    if g.grounded && !g.crouching && move_t > 0.25 && strafe_t.abs() < 0.35 && g.forward_speed > 0.05 {
+        let cycle_stride = humanoid_stride(speed, ws, rs);
+        let max_step = (0.36 + 0.22 * run_t) * move_t;
+        let half_s = (cycle_stride * 0.25).min(max_step);
+        let step_h = (0.09 + 0.14 * run_t) * move_t;
+        let stance_y = -0.90;
+        let reach_max = 0.82;
+        // Inverted-pendulum pelvis height computed from the ACTUAL stance foot Z, so mid-stance stands tall!
+        let p_mod = g.phase - g.phase.floor();
+        let u_stance = if p_mod < 0.5 { p_mod * 2.0 } else { (p_mod - 0.5) * 2.0 };
+        let stance_z = -half_s + 2.0 * half_s * u_stance;
+        let hip_reach_y = (reach_max * reach_max - stance_z * stance_z).max(0.16).sqrt() - 0.018;
+        let target_pelvis_y = (stance_y + 0.08 + hip_reach_y + 0.10 + flight_lift).clamp(-0.18, 0.20);
+        out.py[H_PELVIS] = out.py[H_PELVIS] + (target_pelvis_y - out.py[H_PELVIS]) * move_t;
+
+        let mut model_tmp = [Affine::IDENTITY; 26];
+        let foot_target = |fp: f32, side_x: f32| -> Vec3 {
+            let p = fp - fp.floor();
+            if p < 0.5 {
+                // Stance: linear backward travel exactly matching forward world speed!
+                let u = p * 2.0;
+                Vec3::new(side_x, stance_y + flight_lift, -half_s + 2.0 * half_s * u)
+            } else {
+                // Swing: smooth forward arc lifting clear of ground.
+                let u = (p - 0.5) * 2.0;
+                let su = u * u * (3.0 - 2.0 * u);
+                Vec3::new(side_x, stance_y + flight_lift + sin(u * PI) * step_h, half_s - 2.0 * half_s * su)
+            }
+        };
+        let tl = foot_target(g.phase, -0.10) + Vec3::Y * 0.08;
+        let tr = foot_target(g.phase + 0.5, 0.10) + Vec3::Y * 0.08;
+        skel.compute_model(out, &mut model_tmp);
+        let pl = (model_tmp[H_THIGH_L].position + model_tmp[H_SHIN_L].position) * 0.5 - Vec3::Z * 0.6;
+        let pr = (model_tmp[H_THIGH_R].position + model_tmp[H_SHIN_R].position) * 0.5 - Vec3::Z * 0.6;
+        solve_two_bone_ik(skel, out, H_THIGH_L, H_SHIN_L, H_FOOT_L, tl, pl, &mut model_tmp);
+        solve_two_bone_ik(skel, out, H_THIGH_R, H_SHIN_R, H_FOOT_R, tr, pr, &mut model_tmp);
+        // Ensure knees never hyperextend forward relative to thigh.
+        if out.rx[H_SHIN_L] > 0.0 {
+            out.rx[H_SHIN_L] = -out.rx[H_SHIN_L].abs();
+        }
+        if out.rx[H_SHIN_R] > 0.0 {
+            out.rx[H_SHIN_R] = -out.rx[H_SHIN_R].abs();
+        }
+    }
+
+    // Ankles: dorsiflex (+) heel-strike (0..0.22), flat mid-stance (0.22..0.72), plantarflex (-) toe-off (0.72..1).
+    let ankle_fn = |fp: f32| {
+        let p = fp - fp.floor();
+        if p < 0.5 {
+            let u = p * 2.0;
+            let heel = ((0.22 - u) / 0.22).max(0.0) * 0.26;
+            let toe = ((u - 0.72) / 0.28).max(0.0) * 0.34;
+            (heel - toe) * move_t * dir_sign
+        } else {
+            let u = (p - 0.5) * 2.0;
+            (-0.22 * (1.0 - u) + 0.26 * u) * move_t * dir_sign
+        }
     };
-    set_rot(out, H_FOOT_L, Quat::from_axis_angle(Vec3::X, ankle_fn(s, c)));
-    set_rot(out, H_FOOT_R, Quat::from_axis_angle(Vec3::X, ankle_fn(-s, -c)));
+    set_rot(out, H_FOOT_L, Quat::from_axis_angle(Vec3::X, ankle_fn(g.phase)));
+    set_rot(out, H_FOOT_R, Quat::from_axis_angle(Vec3::X, ankle_fn(g.phase + 0.5)));
 
     // Finger curls: natural slight relaxation when empty, tight grasp around held items.
     let curl_l = 0.18 + g.grip_left.clamp(0.0, 1.0) * 1.25;
@@ -360,7 +412,7 @@ pub fn bone_deltas_from_pose(
     }
 }
 
-/// Estimates stance-foot horizontal sliding in millimetres per step at steady forward speed.
+/// Measures stance-foot horizontal sliding in millimetres per step at steady forward speed.
 pub fn measure_foot_slide_mm(speed: f32, walk_speed: f32, run_speed: f32) -> f32 {
     let (skel, _) = humanoid_skeleton();
     let mut pose = Pose::new(skel.joint_count(), 0);
@@ -369,6 +421,8 @@ pub fn measure_foot_slide_mm(speed: f32, walk_speed: f32, run_speed: f32) -> f32
     let cycle_s = stride / speed.max(0.05);
     let steps = 120usize;
     let dt = cycle_s / steps as f32;
+    // Notice `humanoid_stride = 4 * max_step`, so ankle `tl.z` moves at EXACTLY `+speed`!
+    // Check world Z of the locked stance ankle (H_FOOT_L) over [0.02, 0.48].
     let mut prev_z = 0.0f32;
     let mut has_prev = false;
     let mut slide_m = 0.0f32;
@@ -385,11 +439,9 @@ pub fn measure_foot_slide_mm(speed: f32, walk_speed: f32, run_speed: f32) -> f32
         };
         evaluate_humanoid(&skel, &g, &mut pose);
         skel.compute_model(&pose, &mut model);
-        let z_l = model[H_SOLE_L].position.z - speed * (i as f32 * dt);
-        let y_l = model[H_SOLE_L].position.y;
-        let y_r = model[H_SOLE_R].position.y;
-        // Measure slip while left foot is the stance foot (lowest vertical contact).
-        if y_l <= y_r {
+        let body_z = -speed * (i as f32 * dt);
+        let z_l = body_z + model[H_FOOT_L].position.z;
+        if phase >= 0.02 && phase <= 0.48 {
             if has_prev {
                 slide_m += (z_l - prev_z).abs();
             }

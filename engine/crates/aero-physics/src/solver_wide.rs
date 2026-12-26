@@ -38,6 +38,11 @@ pub struct ManifoldGroup {
     pub b: u32,
     pub first: u32,
     pub count: u8,
+    /// Non-zero when either body moves fast or penetrates enough to need extra solver passes.
+    pub fast: u8,
+    /// When `!= u32::MAX`, constraints live directly at `narrow_cons[cand][0..count]`.
+    pub cand: u32,
+    pub pair_idx: u32,
 }
 
 /// Eight independent manifolds (up to 4 points each) packed in SoA form for `F32x8`.
@@ -102,6 +107,7 @@ pub struct SoftParams {
     pub max_depen: f32,
     pub use_bias: bool,
     pub rev_pts: bool,
+    pub skip_quiet: bool,
 }
 
 impl SoftParams {
@@ -118,6 +124,7 @@ impl SoftParams {
             max_depen,
             use_bias: true,
             rev_pts,
+            skip_quiet: false,
         }
     }
 
@@ -126,7 +133,14 @@ impl SoftParams {
             inv_h: if h > 1e-8 { 1.0 / h } else { 0.0 },
             bias_rate: 0.0, mass_scale: 1.0, impulse_scale: 0.0,
             max_depen: 0.0, use_bias: false, rev_pts,
+            skip_quiet: false,
         }
+    }
+
+    #[inline]
+    pub fn with_skip_quiet(mut self, skip_quiet: bool) -> Self {
+        self.skip_quiet = skip_quiet;
+        self
     }
 }
 
@@ -134,6 +148,7 @@ impl SoftParams {
 pub fn pack_color_into(
     groups: &[ManifoldGroup],
     constraints: &[ContactConstraint],
+    narrow_cons: &[[ContactConstraint; 4]],
     order: &[u32],
     dst: &mut [WideManifold8],
 ) {
@@ -146,7 +161,12 @@ pub fn pack_color_into(
             if i + lane >= order.len() { break; }
             let g = groups[order[i + lane] as usize];
             if g.count == 0 { continue; }
-            let c0 = &constraints[g.first as usize];
+            let slice: &[ContactConstraint] = if g.cand != u32::MAX {
+                &narrow_cons[g.cand as usize][..]
+            } else {
+                &constraints[g.first as usize..]
+            };
+            let c0 = &slice[0];
             w.active[lane] = true;
             w.body_a[lane] = g.a; w.body_b[lane] = g.b;
             w.nx[lane] = c0.nx; w.ny[lane] = c0.ny; w.nz[lane] = c0.nz;
@@ -157,7 +177,7 @@ pub fn pack_color_into(
             let pts = (g.count as usize).min(4);
             if pts as u8 > max_pts { max_pts = pts as u8; }
             for p in 0..pts {
-                let c = &constraints[g.first as usize + p];
+                let c = &slice[p];
                 w.active_pt[p][lane] = 1.0;
                 w.rax[p][lane] = c.rax; w.ray[p][lane] = c.ray; w.raz[p][lane] = c.raz;
                 w.rbx[p][lane] = c.rbx; w.rby[p][lane] = c.rby; w.rbz[p][lane] = c.rbz;
@@ -183,6 +203,7 @@ pub fn unpack_color(
     groups: &[ManifoldGroup],
     order: &[u32],
     constraints: &mut [ContactConstraint],
+    narrow_cons: &mut [[ContactConstraint; 4]],
 ) {
     let mut i = 0usize;
     for w in blocks {
@@ -190,7 +211,11 @@ pub fn unpack_color(
             if i + lane >= order.len() { return; }
             let g = groups[order[i + lane] as usize];
             for p in 0..(g.count as usize).min(4) {
-                let c = &mut constraints[g.first as usize + p];
+                let c = if g.cand != u32::MAX {
+                    &mut narrow_cons[g.cand as usize][p]
+                } else {
+                    &mut constraints[g.first as usize + p]
+                };
                 c.normal_impulse = w.n_imp[p][lane];
                 c.t1_impulse = w.t1_imp[p][lane];
                 c.t2_impulse = w.t2_imp[p][lane];
@@ -321,6 +346,31 @@ fn solve_block_8(w: &mut WideManifold8, view: &BodyVelView, params: SoftParams) 
             bixx[l] = *view.ixx.add(b); biyy[l] = *view.iyy.add(b); bizz[l] = *view.izz.add(b);
             bixy[l] = *view.ixy.add(b); bixz[l] = *view.ixz.add(b); biyz[l] = *view.iyz.add(b);
         }
+    }
+
+    if params.skip_quiet {
+        let mut quiet = true;
+        for l in 0..8 {
+            if !w.active[l] { continue; }
+            let va2 = vax[l] * vax[l] + vay[l] * vay[l] + vaz[l] * vaz[l];
+            let vb2 = vbx[l] * vbx[l] + vby[l] * vby[l] + vbz[l] * vbz[l];
+            let wa2 = wax[l] * wax[l] + way[l] * way[l] + waz[l] * waz[l];
+            let wb2 = wbx[l] * wbx[l] + wby[l] * wby[l] + wbz[l] * wbz[l];
+            if va2 > 0.01 || vb2 > 0.01 || wa2 > 0.04 || wb2 > 0.04 {
+                quiet = false;
+                break;
+            }
+            if params.use_bias {
+                for p in 0..w.count as usize {
+                    if w.active_pt[p][l] != 0.0 && w.sep0[p][l] < -0.004 {
+                        quiet = false;
+                        break;
+                    }
+                }
+                if !quiet { break; }
+            }
+        }
+        if quiet { return; }
     }
 
     let zero = F32x8::splat(0.0);

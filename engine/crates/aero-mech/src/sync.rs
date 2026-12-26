@@ -11,6 +11,9 @@ use aero_physics::{BodyDesc, Material};
 use aero_world::{Entity, World};
 
 const MAX_KIN_SPEED: f32 = 100.0;
+const MAX_POS: f32 = 1.0e5;
+const MAX_LIN_VEL: f32 = 500.0;
+const MAX_ANG_VEL: f32 = 100.0;
 
 #[inline]
 pub(crate) fn clean_f(v: f32, fallback: f32) -> f32 {
@@ -20,6 +23,28 @@ pub(crate) fn clean_f(v: f32, fallback: f32) -> f32 {
 #[inline]
 pub(crate) fn clean_v(v: Vec3, fallback: Vec3) -> Vec3 {
     if v.is_finite() { v } else { fallback }
+}
+
+#[inline]
+pub(crate) fn clean_pos(v: Vec3, fallback: Vec3) -> Vec3 {
+    if v.is_finite() {
+        Vec3::new(v.x.clamp(-MAX_POS, MAX_POS), v.y.clamp(-MAX_POS, MAX_POS), v.z.clamp(-MAX_POS, MAX_POS))
+    } else {
+        fallback
+    }
+}
+
+#[inline]
+pub(crate) fn clamp_vec(v: Vec3, max_len: f32) -> Vec3 {
+    if !v.is_finite() {
+        return Vec3::ZERO;
+    }
+    let len2 = v.length_squared();
+    if len2 > max_len * max_len {
+        v * (max_len / len2.sqrt())
+    } else {
+        v
+    }
 }
 
 #[inline]
@@ -181,10 +206,11 @@ impl Mechanics {
                     .filter(|s| s.active && s.entity_gen == entity.generation);
                 if existing.is_none() {
                     let (wp, wq, ws) = if !parent.is_none() {
-                        self.held.get(&e_idx).copied().unwrap_or_else(|| world_transform(place_t, &po, e_idx))
+                        let (p, q, s) = self.held.get(&e_idx).copied().unwrap_or_else(|| world_transform(place_t, &po, e_idx));
+                        (clean_pos(p, Vec3::ZERO), clean_q(q), clean_v(s, Vec3::ONE))
                     } else {
                         (
-                            clean_v(read_vec3_w(p_words, pb, po.position), Vec3::ZERO),
+                            clean_pos(read_vec3_w(p_words, pb, po.position), Vec3::ZERO),
                             clean_q(read_quat_w(p_words, pb, po.rotation)),
                             clean_v(read_vec3_w(p_words, pb, po.scale), Vec3::ONE),
                         )
@@ -196,8 +222,8 @@ impl Mechanics {
                     self.new_body_queue.push(NewBodyCmd {
                         entity, wp, wq, ws, kind, shape_kind, model_text,
                         half: clean_v(half_raw, Vec3::ZERO),
-                        vel: clean_v(vel_raw, Vec3::ZERO),
-                        spin: clean_v(spin_raw, Vec3::ZERO),
+                        vel: clamp_vec(vel_raw, MAX_LIN_VEL),
+                        spin: clamp_vec(spin_raw, MAX_ANG_VEL),
                         density, friction, bounce, g_scale, sensor, upright,
                         parent: if leave_parent { Entity::NONE } else { parent },
                     });
@@ -208,10 +234,11 @@ impl Mechanics {
                 slot.seen = stamp;
                 let bid = slot.body_id;
                 let (wp, wq, ws) = if !parent.is_none() {
-                    self.held.get(&e_idx).copied().unwrap_or_else(|| world_transform(place_t, &po, e_idx))
+                    let (p, q, s) = self.held.get(&e_idx).copied().unwrap_or_else(|| world_transform(place_t, &po, e_idx));
+                    (clean_pos(p, vec3_from_words(slot.last_world_pos_w)), clean_q(q), clean_v(s, vec3_from_words(slot.last_scale_w)))
                 } else {
                     (
-                        clean_v(
+                        clean_pos(
                             read_vec3_w(p_words, pb, po.position),
                             vec3_from_words(slot.last_world_pos_w),
                         ),
@@ -238,8 +265,8 @@ impl Mechanics {
                     self.new_body_queue.push(NewBodyCmd {
                         entity, wp, wq, ws, kind, shape_kind, model_text,
                         half: clean_v(half_raw, Vec3::ZERO),
-                        vel: clean_v(vel_raw, Vec3::ZERO),
-                        spin: clean_v(spin_raw, Vec3::ZERO),
+                        vel: clamp_vec(vel_raw, MAX_LIN_VEL),
+                        spin: clamp_vec(spin_raw, MAX_ANG_VEL),
                         density, friction, bounce, g_scale, sensor, upright,
                         parent: if leave_parent { Entity::NONE } else { parent },
                     });
@@ -306,7 +333,7 @@ impl Mechanics {
 
                 if vel_bits != slot.last_vel_w || spin_bits != slot.last_spin_w {
                     if vel_raw.is_finite() && spin_raw.is_finite() {
-                        self.phys.set_velocity(bid, vel_raw, spin_raw);
+                        self.phys.set_velocity(bid, clamp_vec(vel_raw, MAX_LIN_VEL), clamp_vec(spin_raw, MAX_ANG_VEL));
                         slot.last_vel_w = vel_bits;
                         slot.last_spin_w = spin_bits;
                         if kind == 1 {

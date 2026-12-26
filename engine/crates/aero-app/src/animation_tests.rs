@@ -217,3 +217,44 @@ fn bench_200_walking_humanoids() {
     eprintln!("200 walking humanoids (6 threads): {ms:.3} ms/tick");
     assert!(ms < 20.0, "unexpectedly slow debug tick: {ms:.3} ms");
 }
+
+#[test]
+fn custom_humanoid_and_quadruped_register_and_tick() {
+    let mut world = World::new();
+    for s in aero_script::engine_schemas() {
+        world.define(s).unwrap();
+    }
+    let lib = Library::default();
+    let mut pb = Playback::new(lib.clone());
+    assert!(lib.has("humanoid"), "Playback::new must register smooth SDF humanoid");
+
+    let t_place = world.table_number("place").unwrap();
+    let t_model = world.table_number("model").unwrap();
+    let t_walker = world.table_number("walker").unwrap();
+    let t_loco = world.table_number("locomotion").unwrap();
+
+    for (name, spec, speed, y) in [
+        ("woman", "humanoid height 1.8 build 0.6 female shirt #234 trousers #333 hair short #211 skin 0.4", 1.6, 0.9),
+        ("dog", "quadruped dog height 0.6 coat #853", 2.5, 0.0),
+        ("horse", "quadruped horse height 1.6 coat #532", 6.0, 0.0),
+    ] {
+        let e = world.spawn(Some(name));
+        for t in [t_place, t_model, t_walker, t_loco] {
+            world.add(e, t).unwrap();
+        }
+        let sid = world.texts.put(spec);
+        world.set(e, "place", "position", &Value::Vec3(Vec3::new(0.0, y, 0.0))).unwrap();
+        world.set(e, "model", "shape", &Value::Text(sid)).unwrap();
+        world.set(e, "walker", "velocity", &Value::Vec3(Vec3::new(0.0, 0.0, -speed))).unwrap();
+        world.set(e, "walker", "grounded", &Value::U32(1)).unwrap();
+    }
+
+    let pool = Pool::new(2);
+    pb.step(&mut world, &Around::alone(&pool, 1.0 / 60.0));
+    world.end_tick();
+    assert!(lib.has("quadruped dog height 0.6 coat #853"));
+    assert!(lib.has("quadruped horse height 1.6 coat #532"));
+    let dog = world.find("dog").unwrap();
+    let Value::F32(dp) = world.get(dog, "locomotion", "phase").unwrap() else { panic!() };
+    assert!(dp > 0.0, "dog phase did not advance");
+}

@@ -1,6 +1,9 @@
 //! Worker job types, clip cursor helpers, parallel pose evaluation, and animation state serialization.
 use crate::anim_rig::RigData;
-use aero_anim::{blend_three, crossfade, evaluate_humanoid, HumanoidGait, Pose, SpringBoneChain};
+use aero_anim::{
+    blend_three, crossfade, evaluate_humanoid, evaluate_quadruped, HumanoidGait, Pose,
+    QuadrupedGait, SpringBoneChain,
+};
 use aero_math::{Affine, Vec3};
 use aero_script::Animator;
 use aero_world::{Entity, Text, Value, World};
@@ -14,11 +17,13 @@ pub(crate) struct Job {
     pub rig: Arc<RigData>,
     pub cooked: Arc<aero_assets::CookedModelData>,
     pub lod_skip: bool,
+    pub needs_sockets: bool,
     pub base_clip: Option<(usize, f32, bool)>,
     pub prev_clip: Option<(usize, f32, bool, f32)>,
     pub layer: Option<(Option<usize>, String, f32, f32, bool)>,
     pub additive: Option<(Option<usize>, String, f32, f32, bool)>,
     pub loco: Option<LocoInput>,
+    pub quad_gait: Option<QuadrupedGait>,
     pub foot_deltas: Option<(f32, f32)>,
     pub look_target: Option<Vec3>,
     pub spring: Option<SpringInput>,
@@ -56,7 +61,8 @@ pub(crate) struct JobOut {
     pub transforms: Vec<Affine>,
     pub weights: Vec<f32>,
     pub spring_state: Option<(Vec<usize>, Vec<Vec3>, Vec<Vec3>, f32, f32)>,
-    pub socket_joints: Vec<(String, Affine)>,
+    /// Joint-index-keyed sockets (zero String allocations per tick!).
+    pub socket_joints: Vec<(usize, Affine)>,
 }
 
 pub(crate) struct WorkerScratch {
@@ -97,7 +103,7 @@ pub(crate) fn advance(a: &Animator, duration: f32, dt: f32) -> (f32, u32) {
         next = 0.0;
     }
     if a.looping != 0 {
-        let t = next.rem_euclid(duration);
+        let t = next - (next / duration).floor() * duration;
         (if t >= duration { 0.0 } else { t }, 0)
     } else {
         let done = if a.speed < 0.0 { next <= 0.0 } else { next >= duration };
@@ -111,14 +117,13 @@ pub(crate) fn advance_time(time: f32, speed: f32, looping: bool, duration: f32, 
     }
     let next = time + speed * dt;
     if looping {
-        let t = next.rem_euclid(duration);
+        let t = next - (next / duration).floor() * duration;
         if t >= duration { 0.0 } else { t }
     } else {
         next.clamp(0.0, duration)
     }
 }
 
-/// Keep at most two cursors. The requested clip itself is the latest pending request.
 pub(crate) fn select_clip(a: &mut Animator, shape: Text, duration: f32) {
     let same_model = a.active_shape == shape;
     if same_model && a.active == a.clip {
@@ -147,7 +152,9 @@ pub(crate) fn eval_base_pose(job: &Job, ws: &mut WorkerScratch) {
     let skel = &rig.skeleton;
     ws.fit(skel.joint_count(), skel.morph_count());
     ws.out.reset_from(&skel.rest_soa);
-    if let Some(loco) = &job.loco {
+    if let Some(qg) = &job.quad_gait {
+        evaluate_quadruped(skel, qg, &mut ws.out);
+    } else if let Some(loco) = &job.loco {
         if rig.is_humanoid {
             evaluate_humanoid(skel, &loco.gait, &mut ws.out);
         } else {

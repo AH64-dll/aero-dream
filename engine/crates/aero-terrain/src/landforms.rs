@@ -119,18 +119,17 @@ pub fn erosion_fbm(x: f32, z: f32, octaves: u32, slope_damp: f32, seed: u32) -> 
     (sum, dx, dz)
 }
 
-/// Smooth ridged multifractal `(0..~1.0)` with soft rounded arêtes (zero razor-thin foil creases).
+/// Smooth ridged multifractal `(0..~1.0)` with customizable crest sharpness via `floor_sq`.
 #[inline(always)]
-pub fn ridged_fbm(x: f32, z: f32, octaves: u32, slope_damp: f32, seed: u32) -> f32 {
+fn ridged_fbm_sharp(x: f32, z: f32, octaves: u32, slope_damp: f32, floor_sq: f32, seed: u32) -> f32 {
     let (mut px, mut pz) = (x, z);
     let (mut sum, mut norm) = (0.0f32, 0.0f32);
     let (mut amp, mut weight) = (0.58f32, 1.0f32);
     let (mut dx, mut dz) = (0.0f32, 0.0f32);
     for i in 0..octaves {
         let (n, nx, nz) = noise_d(px, pz, seed.wrapping_add(i.wrapping_mul(1571) ^ 0x5A3C));
-        // Wider softening floor prevents 1-cell razor-sharp crease artifacts on alpine ridges.
-        let root = (n * n + 0.045).sqrt();
-        let r = ((1.08 - root) * 0.96).clamp(0.0, 1.0);
+        let root = (n * n + floor_sq).sqrt();
+        let r = ((1.04 - root) * 0.98).clamp(0.0, 1.0);
         let r2 = r * r;
         let inv_root = -n / root;
         dx += nx * inv_root * amp;
@@ -139,13 +138,19 @@ pub fn ridged_fbm(x: f32, z: f32, octaves: u32, slope_damp: f32, seed: u32) -> f
         let sig = r2 * weight * atten;
         sum += sig * amp;
         norm += amp;
-        weight = (r * 1.40).clamp(0.25, 1.0);
+        weight = (r * 1.48).clamp(0.22, 1.0);
         let (rx, rz) = rot(px, pz);
-        px = rx * 2.02 + 21.3;
-        pz = rz * 2.02 + 9.1;
-        amp *= 0.46;
+        px = rx * 2.04 + 21.3;
+        pz = rz * 2.04 + 9.1;
+        amp *= 0.47;
     }
     if norm > 1e-6 { sum / norm } else { 0.0 }
+}
+
+/// Smooth ridged multifractal `(0..~1.0)` with soft rounded arêtes (zero razor-thin foil creases).
+#[inline(always)]
+pub fn ridged_fbm(x: f32, z: f32, octaves: u32, slope_damp: f32, seed: u32) -> f32 {
+    ridged_fbm_sharp(x, z, octaves, slope_damp, 0.045, seed)
 }
 
 /// Two-octave domain warp offsetting `(x, z)` so ranges, bays, and canyons curve naturally.
@@ -176,9 +181,10 @@ fn strata_curve(h: f32, step: f32, wobble: f32) -> f32 {
     let t = y / step;
     let k = t.floor();
     let f = t - k;
-    // Steep riser for the lower third, gently sloping shale bench for the upper two thirds.
+    // Smooth S-curve riser for the lower third, gently sloping shale bench for the upper two thirds.
     let bench = if f < 0.30 {
-        f * 2.35
+        let u = f / 0.30;
+        0.705 * (u * u * (3.0 - 2.0 * u))
     } else {
         let u = (f - 0.30) / 0.70;
         0.705 + 0.295 * (u * u * (3.0 - 2.0 * u))
@@ -224,27 +230,31 @@ pub fn macro_base(kind: TerrainKind, wx: f32, wz: f32, max_height: f32, seed: u3
             MacroBase { height: h, rain: 0.45 + 0.45 * plain_mask, scree_hint: 0.0, wet_hint: wet }
         }
         TerrainKind::Mountains => {
-            // Dramatic Alps: sweeping curving primary ridges, constant-rotated branching spurs,
-            // sharp granite peaks, and broad flat-floored U-shaped glacial valleys.
-            let (ux, uz) = warp_xz(x, z, 0.00042, 420.0, seed);
-            let (chain_n, _, _) = noise_d(ux * 0.00050 + 3.1, uz * 0.00050 - 1.7, seed ^ 17);
-            let chain_val = 1.0 - (chain_n * chain_n + 0.055).sqrt();
-            let (basin_n, _, _) = erosion_fbm(ux * 0.00046 - 2.4, uz * 0.00046 + 4.3, 2, 0.7, seed ^ 53);
-            let range_t = sstep(0.16, 0.80, chain_val * 0.82 + (basin_n * 0.5 + 0.5) * 0.34);
-            // Smooth glacial valley floor transitions steeply into sweeping concave mountain walls.
-            let u_valley = range_t * range_t * (0.42 + 0.58 * range_t);
-            // Constant-rotated secondary ridges branch naturally with zero coordinate-warp rippling.
+            // Alpine massifs: sweeping primary chains, crisp branching arêtes/spurs, steep granite
+            // cliffs (0.30-0.65+ slopes), glacial cirques, and broad flat-floored U-shaped valleys.
+            let (ux, uz) = warp_xz(x, z, 0.00050, 360.0, seed);
+            let (chain_n, _, _) = noise_d(ux * 0.00058 + 3.1, uz * 0.00058 - 1.7, seed ^ 17);
+            let chain_val = 1.0 - (chain_n * chain_n + 0.022).sqrt();
+            let (basin_n, _, _) = erosion_fbm(ux * 0.00052 - 2.4, uz * 0.00052 + 4.3, 2, 0.65, seed ^ 53);
+            let range_t = sstep(0.18, 0.78, chain_val * 0.86 + (basin_n * 0.5 + 0.5) * 0.28);
+            // Flat U-shaped glacial valley floor transitioning steeply up concave mountain walls.
+            let u_valley = range_t * range_t * (0.28 + 0.72 * range_t);
+            // Sharp rotated primary spines and secondary branching spurs carve real alpine peaks.
             let (sx, sz) = rot(ux, uz);
-            let spine = ridged_fbm(ux * 0.0014, uz * 0.0014, 3, 1.35, seed ^ 97);
-            let spurs = ridged_fbm(sx * 0.0029 + 4.2, sz * 0.0021 - 2.8, 3, 1.45, seed ^ 71);
-            let (mass, _, _) = erosion_fbm(ux * 0.00095, uz * 0.00095, 2, 1.0, seed ^ 131);
+            let spine = ridged_fbm_sharp(ux * 0.0019, uz * 0.0019, 4, 0.56, 0.024, seed ^ 97);
+            let spurs = ridged_fbm_sharp(sx * 0.0038 + 4.2, sz * 0.0029 - 2.8, 3, 0.68, 0.030, seed ^ 71);
+            let (couloir, _, _) = noise_d(ux * 0.0065 - 1.2, uz * 0.0065 + 5.7, seed ^ 113);
+            let chute = (1.0 - (couloir * couloir + 0.14).sqrt()).clamp(0.0, 1.0);
+            let (mass, _, _) = erosion_fbm(ux * 0.0011, uz * 0.0011, 2, 0.85, seed ^ 131);
             let (meadow, _, _) = erosion_fbm(ux * 0.0085, uz * 0.0085, 2, 1.1, seed ^ 149);
-            let valley_floor = 0.04 + meadow * 0.022 * (1.0 - range_t) + (mass * 0.5 + 0.5) * 0.04 * range_t;
-            let alpine = u_valley * (0.18 + 0.72 * spine + 0.42 * spurs * (0.42 + 0.58 * spine));
-            let peak = (valley_floor + alpine).clamp(0.0, 1.25);
-            let scree = (range_t * (1.0 - sstep(0.28, 0.62, peak)) * 0.74).clamp(0.0, 1.0);
-            let wet = ((1.0 - sstep(0.0, 0.28, range_t)) * 0.42).clamp(0.0, 1.0);
-            MacroBase { height: peak * h_max, rain: 0.35 + 0.9 * range_t, scree_hint: scree, wet_hint: wet }
+            let valley_floor = 0.04 + meadow * 0.018 * (1.0 - range_t) + (mass * 0.5 + 0.5) * 0.03 * range_t;
+            // Dramatic vertical relief so steep granite ribs burst cleanly through high snowfields.
+            let peaks = 0.14 + 0.88 * spine + 0.54 * spurs * (0.35 + 0.65 * spine) - 0.05 * chute * range_t;
+            let alpine = u_valley * peaks.max(0.0);
+            let peak = (valley_floor + alpine).clamp(0.0, 1.45);
+            let scree = (range_t * (1.0 - sstep(0.24, 0.58, peak)) * 0.82).clamp(0.0, 1.0);
+            let wet = ((1.0 - sstep(0.0, 0.24, range_t)) * 0.45).clamp(0.0, 1.0);
+            MacroBase { height: peak * h_max, rain: 0.35 + 0.95 * range_t, scree_hint: scree, wet_hint: wet }
         }
         TerrainKind::Islands => {
             // Central volcanic island plus satellite islets warped into bays and headlands.
@@ -329,16 +339,16 @@ pub fn fine_detail(
                 * h_max * (0.55 + 0.45 * calm_valley)
         }
         TerrainKind::Mountains => {
-            let crag = if steep > 0.10 {
-                (ridged_fbm(wx * 0.009, wz * 0.009, 2, 1.6, seed ^ 601) - 0.35) * 0.65
+            let crag = if steep > 0.08 {
+                (ridged_fbm_sharp(wx * 0.011, wz * 0.011, 2, 0.95, 0.034, seed ^ 601) - 0.36) * 0.72
             } else {
-                noise_v(wx * 0.009, wz * 0.009, seed ^ 601) * 0.22
+                noise_v(wx * 0.010, wz * 0.010, seed ^ 601) * 0.14
             };
-            let slope_n = noise_v(wx * 0.019, wz * 0.019, seed ^ 617) * 0.4;
-            let river_calm = 1.0 - sstep(0.28, 0.80, flow) * 0.90;
-            let scree_smooth = 1.0 - deposit * 0.62;
-            let amp = (0.012 + 0.052 * steep * scree_smooth) * river_calm;
-            (crag * amp + slope_n * (0.008 + 0.016 * steep) * river_calm) * h_max
+            let slope_n = noise_v(wx * 0.021, wz * 0.021, seed ^ 617) * 0.42;
+            let river_calm = 1.0 - sstep(0.28, 0.80, flow) * 0.92;
+            let scree_smooth = 1.0 - deposit * 0.68;
+            let amp = (0.010 + 0.068 * steep * scree_smooth) * river_calm;
+            (crag * amp + slope_n * (0.006 + 0.018 * steep) * river_calm) * h_max
         }
         TerrainKind::Islands => {
             let (n, _, _) = erosion_fbm(wx * 0.013, wz * 0.013, 2, 1.8, seed ^ 701);

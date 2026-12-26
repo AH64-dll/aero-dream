@@ -19,6 +19,8 @@ use aero_math::{Aabb, Quat, Vec3};
 pub(crate) struct ShapeSlot {
     pub gen: u32,
     pub shape: Option<Shape>,
+    /// Minimum local-bounds half-extent used to scale pose-reuse tolerances without walking hulls.
+    pub min_half: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -51,6 +53,8 @@ pub(crate) struct CachedPairPose {
     pub local_b: [Vec3; 4],
     pub sep: [f32; 4],
     pub age: u8,
+    /// Index into `prev_cons` holding cached effective masses & tangent basis (`u32::MAX` = none).
+    pub con_slot: u32,
 }
 
 impl Default for CachedPairPose {
@@ -63,6 +67,7 @@ impl Default for CachedPairPose {
             local_b: [Vec3::ZERO; 4],
             sep: [0.0; 4],
             age: 0,
+            con_slot: u32::MAX,
         }
     }
 }
@@ -113,10 +118,15 @@ pub struct World {
     pub(crate) group_pair_idx: Vec<u32>,
     pub(crate) narrow_results: Vec<Option<Manifold>>,
     pub(crate) narrow_cons: Vec<[ContactConstraint; 4]>,
+    pub(crate) prev_cons: Vec<[ContactConstraint; 4]>,
     pub(crate) narrow_con_counts: Vec<u8>,
     pub(crate) colorer: GraphColorer,
     pub(crate) wide_blocks: Vec<WideManifold8>,
     pub(crate) color_block_ranges: [std::ops::Range<usize>; PARALLEL_COLORS],
+    pub(crate) color_fast_blocks: [usize; PARALLEL_COLORS],
+    pub(crate) fast_groups: Vec<u32>,
+    pub(crate) fast_order_tmp: Vec<u32>,
+    pub(crate) quiet_order_tmp: Vec<u32>,
     pub(crate) sleep_edges: Vec<(u32, u32)>,
     pub(crate) moved_bounds: Vec<aero_math::Aabb>,
     pub(crate) joint_edges: Vec<(u32, u32)>,
@@ -170,10 +180,15 @@ impl World {
             group_pair_idx: Vec::new(),
             narrow_results: Vec::new(),
             narrow_cons: Vec::new(),
+            prev_cons: Vec::new(),
             narrow_con_counts: Vec::new(),
             colorer: GraphColorer::new(),
             wide_blocks: Vec::new(),
             color_block_ranges: empty_ranges,
+            color_fast_blocks: [0; PARALLEL_COLORS],
+            fast_groups: Vec::new(),
+            fast_order_tmp: Vec::new(),
+            quiet_order_tmp: Vec::new(),
             sleep_edges: Vec::new(),
             moved_bounds: Vec::new(),
             joint_edges: Vec::new(),
@@ -187,14 +202,16 @@ impl World {
     }
 
     pub fn add_shape(&mut self, shape: Shape) -> ShapeId {
+        let min_half = shape.local_bounds().half().min_element().max(0.0);
         let idx = if let Some(slot) = self.shape_free.pop() {
             let s = &mut self.shapes[slot as usize];
             s.gen = s.gen.wrapping_add(1);
             s.shape = Some(shape);
+            s.min_half = min_half;
             slot
         } else {
             let slot = self.shapes.len() as u32;
-            self.shapes.push(ShapeSlot { gen: 1, shape: Some(shape) });
+            self.shapes.push(ShapeSlot { gen: 1, shape: Some(shape), min_half });
             slot
         };
         ShapeId { index: idx, gen: self.shapes[idx as usize].gen }

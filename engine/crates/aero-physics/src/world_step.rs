@@ -118,9 +118,11 @@ impl World {
         let t_pc = Instant::now();
         std::mem::swap(&mut self.prev_cache, &mut self.pair_cache);
         std::mem::swap(&mut self.prev_poses, &mut self.pair_poses);
+        std::mem::swap(&mut self.prev_cons, &mut self.narrow_cons);
         self.pair_cache.clear();
         self.pair_poses.clear();
         self.constraints.clear();
+        self.fast_groups.clear();
         self.wake_list.clear();
         self.sleep_edges.clear();
         self.joint_edges.clear();
@@ -184,6 +186,7 @@ impl World {
         let prev_idx_ref = &self.cand_prev;
         let prev_c_ref = &self.prev_cache;
         let prev_p_ref = &self.prev_poses;
+        let prev_cons_ref = &self.prev_cons;
         let shapes_ref = &self.shapes;
         let bodies_np = &self.bodies;
         let nonconvex_ref = &self.body_nonconvex;
@@ -200,14 +203,14 @@ impl World {
                 if nonconvex_ref[ai] != 0 || nonconvex_ref[bi] != 0 {
                     continue;
                 }
-                let (Some(sa), Some(sb)) = (
-                    shapes_ref[bodies_np.shape[ai].index as usize].shape.as_ref(),
-                    shapes_ref[bodies_np.shape[bi].index as usize].shape.as_ref(),
-                ) else { continue };
+                let slot_a = &shapes_ref[bodies_np.shape[ai].index as usize];
+                let slot_b = &shapes_ref[bodies_np.shape[bi].index as usize];
+                let (Some(sa), Some(sb)) = (slot_a.shape.as_ref(), slot_b.shape.as_ref()) else { continue };
+                let min_half = slot_a.min_half.min(slot_b.min_half);
                 let pidx = prev_idx_ref[idx];
                 let can_reuse = pidx >= 0
                     && prev_c_ref[pidx as usize].count > 0
-                    && crate::world_pairs::can_reuse_pose_raw(bodies_np, ai, bi, &prev_p_ref[pidx as usize]);
+                    && crate::world_pairs::can_reuse_pose_raw(bodies_np, ai, bi, &prev_p_ref[pidx as usize], min_half);
                 let m_opt = if can_reuse {
                     unsafe { *reuse_ptr.get().add(idx) = pidx; }
                     let old_c = prev_c_ref[pidx as usize];
@@ -259,15 +262,41 @@ impl World {
                 if let Some(m) = m_opt {
                     if !bodies_np.is_sensor(ai) && !bodies_np.is_sensor(bi) && m.count > 0 {
                         let cached = if pidx >= 0 { Some(&prev_c_ref[pidx as usize]) } else { None };
+                        let cached_slot = if can_reuse {
+                            let s = prev_p_ref[pidx as usize].con_slot as usize;
+                            (s < prev_cons_ref.len()).then_some(s)
+                        } else {
+                            None
+                        };
                         let out_c = unsafe { &mut *cons_ptr.get().add(idx) };
                         for ps in 0..m.count.min(4) {
                             let cp = &m.points[ps];
                             let warm = cached.and_then(|old| {
                                 old.points[..old.count as usize].iter().find(|p| p.id == cp.id)
                             });
-                            out_c[ps] = crate::world_solve::prepare_constraint_raw(
-                                bodies_np, a, b, 0, ps as u8, m.normal, cp, warm,
-                            );
+                            if let (Some(slot), Some(w)) = (cached_slot, warm) {
+                                let mut c = prev_cons_ref[slot][ps];
+                                let mid = (cp.point_a + cp.point_b) * 0.5;
+                                let ra = mid - bodies_np.pos(ai);
+                                let rb = mid - bodies_np.pos(bi);
+                                let vr = (bodies_np.vel(bi) + bodies_np.ang_vel(bi).cross(rb))
+                                    - (bodies_np.vel(ai) + bodies_np.ang_vel(ai).cross(ra));
+                                c.a = a; c.b = b; c.pt_slot = ps as u8;
+                                c.nx = m.normal.x; c.ny = m.normal.y; c.nz = m.normal.z;
+                                c.rax = ra.x; c.ray = ra.y; c.raz = ra.z;
+                                c.rbx = rb.x; c.rby = rb.y; c.rbz = rb.z;
+                                c.sep0 = cp.separation;
+                                c.vn0 = vr.dot(m.normal);
+                                c.normal_impulse = w.normal_impulse;
+                                c.t1_impulse = w.t1_impulse;
+                                c.t2_impulse = w.t2_impulse;
+                                c.roll_impulse = w.roll_impulse * 0.5;
+                                out_c[ps] = c;
+                            } else {
+                                out_c[ps] = crate::world_solve::prepare_constraint_raw(
+                                    bodies_np, a, b, 0, ps as u8, m.normal, cp, warm,
+                                );
+                            }
                         }
                         unsafe { *cnt_ptr.get().add(idx) = m.count.min(4) as u8; }
                     }
@@ -330,7 +359,7 @@ impl World {
             let g = self.manifold_groups[gi];
             let da = self.bodies.is_dynamic(g.a as usize);
             let db = self.bodies.is_dynamic(g.b as usize);
-            self.colorer.try_keep(gi as u32, g.a, da, g.b, db, OVERFLOW_COLOR as u8);
+            self.colorer.try_keep(gi as u32, g.a, da, g.b, db, self.group_color_hints[gi]);
         }
         self.colorer.assign_queued();
         self.colorer.finalize();
@@ -344,9 +373,28 @@ impl World {
         // Pin asleep bodies participating in active boundary pairs before packing wide blocks.
         self.pin_asleep_in_contacts();
         let mut total_blocks = 0usize;
+        let mut fast_counts = [0usize; PARALLEL_COLORS];
         for c in 0..PARALLEL_COLORS {
-            let len = self.colorer.color_range(c).len();
-            let blocks_c = (len + 7) / 8;
+            let r = self.colorer.color_range(c);
+            let len = r.len();
+            self.fast_order_tmp.clear();
+            self.quiet_order_tmp.clear();
+            for &gi in &self.colorer.order[r.clone()] {
+                if self.manifold_groups[gi as usize].fast != 0 {
+                    self.fast_order_tmp.push(gi);
+                } else {
+                    self.quiet_order_tmp.push(gi);
+                }
+            }
+            let fast_n = self.fast_order_tmp.len();
+            fast_counts[c] = fast_n;
+            let ord_dst = &mut self.colorer.order[r];
+            ord_dst[..fast_n].copy_from_slice(&self.fast_order_tmp);
+            ord_dst[fast_n..].copy_from_slice(&self.quiet_order_tmp);
+            let fast_blocks = (fast_n + 7) / 8;
+            let quiet_blocks = (len - fast_n + 7) / 8;
+            let blocks_c = fast_blocks + quiet_blocks;
+            self.color_fast_blocks[c] = fast_blocks;
             self.color_block_ranges[c] = total_blocks..total_blocks + blocks_c;
             total_blocks += blocks_c;
         }
@@ -355,20 +403,36 @@ impl World {
         }
         let groups_ref = &self.manifold_groups;
         let cons_ref = &self.constraints;
+        let narrow_ref = &self.narrow_cons;
         let order_ref = &self.colorer.order;
         for c in 0..PARALLEL_COLORS {
             let r = self.colorer.color_range(c);
             let br = self.color_block_ranges[c].clone();
             if br.is_empty() { continue; }
-            if br.len() >= 24 {
-                let dst = &mut self.wide_blocks[br];
-                pool.slices(dst, 8, |start_b, chunk| {
-                    let lo = r.start + start_b * 8;
-                    let hi = (lo + chunk.len() * 8).min(r.end);
-                    pack_color_into(groups_ref, cons_ref, &order_ref[lo..hi], chunk);
-                });
-            } else {
-                pack_color_into(groups_ref, cons_ref, &order_ref[r], &mut self.wide_blocks[br]);
+            let fast_b = self.color_fast_blocks[c];
+            let fast_end_idx = r.start + fast_counts[c];
+            let (fast_dst, quiet_dst) = self.wide_blocks[br].split_at_mut(fast_b);
+            if !fast_dst.is_empty() {
+                if fast_dst.len() >= 24 {
+                    pool.slices(fast_dst, 8, |start_b, chunk| {
+                        let lo = r.start + start_b * 8;
+                        let hi = (lo + chunk.len() * 8).min(fast_end_idx);
+                        pack_color_into(groups_ref, cons_ref, narrow_ref, &order_ref[lo..hi], chunk);
+                    });
+                } else {
+                    pack_color_into(groups_ref, cons_ref, narrow_ref, &order_ref[r.start..fast_end_idx], fast_dst);
+                }
+            }
+            if !quiet_dst.is_empty() {
+                if quiet_dst.len() >= 24 {
+                    pool.slices(quiet_dst, 8, |start_b, chunk| {
+                        let lo = fast_end_idx + start_b * 8;
+                        let hi = (lo + chunk.len() * 8).min(r.end);
+                        pack_color_into(groups_ref, cons_ref, narrow_ref, &order_ref[lo..hi], chunk);
+                    });
+                } else {
+                    pack_color_into(groups_ref, cons_ref, narrow_ref, &order_ref[fast_end_idx..r.end], quiet_dst);
+                }
             }
         }
         tim.coloring_ms = t_col.elapsed().as_secs_f64() * 1000.0;
@@ -399,6 +463,7 @@ impl World {
         self.balls.gather(&self.joints, &self.bodies);
         let has_others = !self.others.is_empty();
         let has_balls = !self.balls.is_empty();
+        let tight_balls = has_balls && self.balls.has_tight_chains(&self.joints);
         if has_others {
             self.others.moved(pool, &self.joints, &mut self.bodies, false);
         }
@@ -418,16 +483,18 @@ impl World {
                     self.balls.solve(pool, &mut self.bodies, 1);
                 }
                 let rev = ((it + sub_idx) & 1) == 1;
-                let sp = if rev { soft_rev } else { soft_fwd };
+                let sp = (if rev { soft_rev } else { soft_fwd })
+                    .with_skip_quiet(!tight_balls && !has_others && it > 0);
                 self.solve_all_contacts(pool, sp, rev);
             }
             let rev = (sub_idx & 1) == 1;
             self.move_on(pool, h);
-            let rp = if rev { relax_fwd } else { relax_rev };
+            let rp = (if rev { relax_fwd } else { relax_rev })
+                .with_skip_quiet(!tight_balls && !has_others && sub_idx != 0 && sub_idx != 2);
             if has_others {
                 self.others.moved(pool, &self.joints, &mut self.bodies, true);
             }
-            if has_balls {
+            if tight_balls {
                 self.balls.moved(pool, &self.joints, &mut self.bodies, true);
                 // Chains need more turns than contacts until they agree with the floor.
                 self.balls.solve(pool, &mut self.bodies, 2);
@@ -437,6 +504,12 @@ impl World {
                 self.balls.damp(pool, &mut self.bodies, (18.0 * h).min(0.18));
                 self.balls.solve(pool, &mut self.bodies, 1);
                 self.solve_all_contacts(pool, rp, rev);
+            } else if has_balls {
+                self.balls.moved(pool, &self.joints, &mut self.bodies, true);
+                self.balls.solve(pool, &mut self.bodies, 2);
+                self.solve_all_contacts(pool, rp, !rev);
+                self.balls.damp(pool, &mut self.bodies, (18.0 * h).min(0.18));
+                self.balls.solve(pool, &mut self.bodies, 1);
             } else {
                 self.solve_all_contacts(pool, rp, !rev);
             }

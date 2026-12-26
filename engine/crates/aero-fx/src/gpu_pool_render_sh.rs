@@ -1,6 +1,7 @@
 //! Vertex, fragment, and linear-depth bilateral merge shaders for `GpuPoolFx`.
-//! Features unified 3D cloud shadowing + internal glow, world-space continuous noise erosion,
-//! `air_seen.comp.glsl`-matched materials, 7-layer explosions, and half/quarter-res LOD.
+//! Delivers: zero-disc eroded smoke/ribbons, timed outside-in cooling fireballs,
+//! lobed/shadowed ground-colored dust rings, uneven HDR bloom flashes, burning fire
+//! (blue base, detached tongues, above smoke, sparks), 64-hit material bursts, and spare/iGPU fast path.
 use crate::gpu_pool_shaders::POOL_COMMON;
 
 pub fn pool_render_vert_glsl() -> String {
@@ -27,21 +28,29 @@ layout(location = 2) flat out uvec4 v_meta; // tex, cols, rows, render_mode
 layout(location = 3) out vec4 v_misc;       // age_t, add_mix, world_sz, view_z
 layout(location = 4) out vec3 v_world;
 layout(location = 5) flat out uvec2 v_vol;  // rlub_tex, bf_mv_tex
-layout(location = 6) flat out float v_radpx; // projected screen radius in pixels
+layout(location = 6) flat out vec4 v_extra; // rad_px, real_age_s, role_or_kind, origin_sc
 
 void main() {{
     uint slot = pc.sorted.v[gl_InstanceIndex];
     PoolParticle gp = pc.parts.v[slot];
-    if (gp.vel_life.w <= 0.0) {{ gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }}
+    if (gp.vel_life.w <= 0.0 || gp.pos_age.w < 0.0) {{
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        return;
+    }}
     uint meta = floatBitsToUint(gp.misc.w);
     uint ei = meta & 0x3ffu;
     uint role = (meta >> 16u) & 0x7u;
+    uint flag1 = (meta >> 19u) & 0x1u;
     PoolRow row = pc.rows.v[ei];
-    float t = clamp(gp.pos_age.w / gp.vel_life.w, 0.0, 1.0);
+    float age_s = gp.pos_age.w;
+    float t = clamp(age_s / gp.vel_life.w, 0.0, 1.0);
     uint lut_b = row.state.w * 64u;
     float tf = t * 63.0; uint i0 = uint(tf); uint i1 = min(i0 + 1u, 63u); float fr = tf - float(i0);
     uint base_mode = uint(row.render_cfg.z);
     uint mode = base_mode;
+    uint tex_use = row.flip_cfg.x;
+    uint smoke_tex = pc.cam.v.aux_cfg.x;
+    bool is_spare = (pc.cam.v.aux_cfg.z != 0u);
     float sz = gp.misc.x * mix(pc.size_luts.v[lut_b + i0], pc.size_luts.v[lut_b + i1], fr);
     vec4 col = mix(pc.col_luts.v[lut_b + i0], pc.col_luts.v[lut_b + i1], fr) * row.tint;
     float add_mix = row.light_cfg.w;
@@ -50,53 +59,159 @@ void main() {{
     bool is_rain_splash = (base_mode == 8u && gp.vel_life.w <= 0.25);
     float squash_x = 1.0;
     float squash_y = 1.0;
+    float origin_sc = clamp(row.size_rot.y / 1.65, 0.15, 35.0);
+    vec3 pos = gp.pos_age.xyz;
+    vec3 orig = row.origin_tscale.xyz;
 
     if (base_mode == 7u) {{
-        // Map each explosion sub-role to its dedicated shader path and visual envelope.
+        // Explosion timed layers: exact seconds-based envelopes!
         if (role == 0u) {{
+            // Uneven HDR flash core (drives bloom lens glow, never a big round disc).
             mode = 11u;
-            sz = gp.misc.x * (1.0 + t * 0.55);
-            col = vec4(1.0, 0.94, 0.78, (1.0 - t * t) * 0.95);
+            sz = gp.misc.x * (0.95 + t * 0.45);
+            col = vec4(1.0, 0.96, 0.84, pow(max(1.0 - t, 0.0), 2.2));
             add_mix = 1.0;
         }} else if (role == 1u) {{
+            // Fireball dome: full brightness at 0.03 s! Fast grow to 0.25 s, then slower.
             mode = 7u;
-            sz = gp.misc.x * (0.68 + pow(t, 0.55) * 1.65);
-            col = vec4(0.55, 0.55, 0.55, smoothstep(0.0, 0.06, t) * smoothstep(1.0, 0.52, t) * 0.88);
+            float grow = (age_s < 0.25)
+                ? mix(0.46, 1.38, pow(clamp(age_s / 0.25, 0.0, 1.0), 0.58))
+                : 1.38 + (age_s - 0.25) * 0.55;
+            sz = gp.misc.x * grow;
+            float a_out = smoothstep(1.0, 0.44, t);
+            col = vec4(0.55, 0.55, 0.55, a_out);
         }} else if (role == 2u) {{
+            // Dust ring: body (NOT pancake!), samples real ground color from opaque G-buffer.
             mode = 3u;
-            sz = gp.misc.x * (0.72 + pow(t, 0.48) * 1.65);
-            squash_x = 1.28; squash_y = 0.72;
-            col = vec4(0.46, 0.40, 0.33, smoothstep(0.0, 0.08, t) * smoothstep(1.0, 0.35, t) * 0.52);
+            if (smoke_tex != 0u) tex_use = smoke_tex;
+            sz = gp.misc.x * (0.68 + pow(t, 0.52) * 1.45);
+            squash_x = 1.12; squash_y = 0.88;
+            vec3 ground_c = vec3(0.46, 0.40, 0.33);
+            uint sc_tex = pc.cam.v.aux_cfg.y;
+            if (sc_tex != 0u) {{
+                vec4 gc = pc.cam.v.view_proj * vec4(vec3(pos.x, max(orig.y - 0.05, pos.y - sz * 0.35), pos.z), 1.0);
+                if (gc.w > 0.05) {{
+                    vec2 guv = gc.xy / gc.w * 0.5 + 0.5;
+                    if (guv.x > 0.01 && guv.x < 0.99 && guv.y > 0.01 && guv.y < 0.99) {{
+                        vec3 srgb = look_level(sc_tex, SMOOTH_CLAMP, guv, 0.0).rgb;
+                        vec3 lin = srgb * srgb;
+                        ground_c = mix(vec3(0.46, 0.40, 0.33), clamp(lin * 1.15, vec3(0.10), vec3(0.85)), 0.65);
+                    }}
+                }}
+            }}
+            col = vec4(ground_c, smoothstep(0.0, 0.06, t) * smoothstep(1.0, 0.34, t) * 0.72);
         }} else if (role == 3u) {{
             mode = 6u;
             sz = gp.misc.x;
-            col = vec4(1.0, mix(0.88, 0.25, t), mix(0.45, 0.04, t), (1.0 - t) * 0.95);
+            col = vec4(1.0, mix(0.90, 0.25, t), mix(0.48, 0.04, t), (1.0 - t) * 0.95);
             add_mix = 0.94; stretch_vel = true; stretch_k = 1.85;
         }} else if (role == 4u) {{
             mode = 12u;
             sz = gp.misc.x;
-            col = vec4(0.10, 0.09, 0.09, smoothstep(1.0, 0.82, t));
+            col = vec4(0.10, 0.09, 0.08, smoothstep(1.0, 0.80, t));
             add_mix = 0.0;
         }} else if (role == 5u) {{
-            // Delay smoke column fade-in so the early fireball shines through unobstructed.
+            // Mushroom smoke column: real neutral Smoke flipbook, thick opaque heart, feathery rim.
             mode = 2u;
-            sz = gp.misc.x * (0.72 + pow(t, 0.65) * 1.9);
-            float col_in = smoothstep(0.16, 0.36, t);
-            float col_out = smoothstep(1.0, 0.52, t);
-            vec3 soot_mix = mix(vec3(0.14, 0.13, 0.12), vec3(0.42, 0.41, 0.40), smoothstep(0.25, 0.78, t));
-            col = vec4(soot_mix, col_in * col_out * 0.72);
+            if (smoke_tex != 0u) tex_use = smoke_tex;
+            sz = gp.misc.x * (0.78 + pow(t, 0.62) * 1.95);
+            float col_in = smoothstep(0.0, 0.12, t);
+            float col_out = smoothstep(1.0, 0.42, t);
+            vec3 soot_mix = mix(vec3(0.11, 0.10, 0.10), vec3(0.45, 0.44, 0.43), smoothstep(0.14, 0.65, t));
+            col = vec4(soot_mix, col_in * col_out * 0.88);
         }} else if (role == 6u) {{
-            mode = 2u;
-            sz = gp.misc.x * (0.85 + t * 1.9);
-            col = vec4(0.32, 0.30, 0.28, smoothstep(0.0, 0.12, t) * smoothstep(1.0, 0.20, t) * 0.24);
+            // Debris ribbon smoke trail: velocity-stretched, dark at stone, widens & tears to nothing!
+            mode = 14u;
+            if (smoke_tex != 0u) tex_use = smoke_tex;
+            sz = gp.misc.x * (0.72 + t * 2.15);
+            float a = smoothstep(0.0, 0.05, t) * pow(max(1.0 - t, 0.0), 1.45) * 0.52;
+            vec3 tc = mix(vec3(0.09, 0.08, 0.08), vec3(0.42, 0.41, 0.40), smoothstep(0.0, 0.55, t));
+            col = vec4(tc, a);
+            stretch_vel = true; stretch_k = 3.2;
         }} else {{
             mode = 6u;
             sz = gp.misc.x * (0.85 + 0.35 * sin(t * 18.0 + float(slot)));
-            col = vec4(1.0, mix(0.65, 0.22, t), 0.05, smoothstep(0.0, 0.08, t) * smoothstep(1.0, 0.35, t) * 0.88);
+            col = vec4(1.0, mix(0.68, 0.20, t), 0.05, smoothstep(0.0, 0.06, t) * smoothstep(1.0, 0.32, t) * 0.90);
             add_mix = 0.92; stretch_vel = false;
+        }}
+    }} else if (base_mode == 1u) {{
+        // Burning fire sub-roles.
+        if (role == 1u) {{
+            // Blue-cyan-violet foot core tucked softly at the base of the flame.
+            mode = 15u;
+            sz = gp.misc.x * (0.68 + t * 0.16);
+            col = vec4(0.20, 0.50, 1.0, smoothstep(0.0, 0.14, t) * smoothstep(1.0, 0.30, t) * 0.48);
+            add_mix = 0.25;
+            squash_x = 0.88; squash_y = 0.52;
+        }} else if (role == 2u) {{
+            // Dark wispy smoke rising ABOVE flames (never glowing white!).
+            mode = 2u;
+            if (smoke_tex != 0u) tex_use = smoke_tex;
+            sz = gp.misc.x * (0.78 + pow(t, 0.65) * 1.9);
+            col = vec4(0.18, 0.17, 0.17, smoothstep(0.0, 0.22, t) * smoothstep(1.0, 0.38, t) * 0.58);
+            add_mix = 0.0;
+        }} else if (role == 3u) {{
+            // Dancing bright sparks.
+            mode = 6u;
+            sz = gp.misc.x;
+            col = vec4(1.0, mix(0.85, 0.32, t), 0.08, smoothstep(0.0, 0.08, t) * (1.0 - t) * 0.95);
+            add_mix = 0.94; stretch_vel = true; stretch_k = 1.2;
+        }} else {{
+            // Thin tall licking flame tongues that pinch & detach (zero add_mix avoids night whiteout!).
+            mode = 1u;
+            sz = gp.misc.x * mix(0.80, 1.10, sin(t * 2.4));
+            squash_x = 0.68; squash_y = 1.56;
+            col = vec4(1.0, 0.72, 0.30, smoothstep(0.0, 0.08, t) * smoothstep(1.0, 0.28, t) * 0.82);
+            add_mix = 0.0;
+        }}
+    }} else if (base_mode == 13u) {{
+        // Material-aware hit bursts (flag1 == 1 means secondary soft dust wisp).
+        if (flag1 == 1u || role == 6u) {{
+            mode = 3u;
+            if (smoke_tex != 0u) tex_use = smoke_tex;
+            sz = gp.misc.x * (0.7 + t * 1.6);
+            vec3 dc = (role == 2u) ? vec3(0.58, 0.26, 0.18)
+                : (role == 3u) ? vec3(0.46, 0.34, 0.22)
+                : (role == 6u) ? vec3(0.40, 0.32, 0.22)
+                : vec3(0.48, 0.46, 0.43);
+            col = vec4(dc, smoothstep(0.0, 0.10, t) * smoothstep(1.0, 0.28, t) * 0.48);
+            add_mix = 0.0;
+        }} else if (role == 0u) {{
+            // Metal sparks.
+            mode = 6u;
+            sz = gp.misc.x;
+            col = vec4(1.0, mix(0.92, 0.35, t), mix(0.52, 0.05, t), (1.0 - t));
+            add_mix = 0.95; stretch_vel = true; stretch_k = 2.0;
+        }} else if (role == 1u || role == 2u) {{
+            // Stone / brick chips.
+            mode = 12u;
+            sz = gp.misc.x;
+            vec3 cc = (role == 2u) ? vec3(0.56, 0.22, 0.14) : vec3(0.42, 0.40, 0.37);
+            col = vec4(cc, smoothstep(1.0, 0.72, t));
+            add_mix = 0.0;
+        }} else if (role == 3u) {{
+            // Wood splinters.
+            mode = 12u;
+            sz = gp.misc.x;
+            squash_x = 1.9; squash_y = 0.36;
+            col = vec4(0.42, 0.27, 0.14, smoothstep(1.0, 0.72, t));
+            add_mix = 0.0;
+        }} else if (role == 4u) {{
+            // Glass glitter!
+            mode = 16u;
+            sz = gp.misc.x * (0.8 + 0.4 * sin(t * 26.0 + float(slot)));
+            col = vec4(0.84, 0.95, 1.0, (1.0 - t * 0.85));
+            add_mix = 0.78;
+        }} else {{
+            // Water droplets.
+            mode = 4u;
+            sz = gp.misc.x;
+            col = vec4(0.76, 0.90, 1.0, (1.0 - t * 0.65) * 0.88);
+            add_mix = 0.12; stretch_vel = true; stretch_k = 0.85;
         }}
     }} else if (is_rain_splash) {{
         mode = 3u;
+        if (smoke_tex != 0u) tex_use = smoke_tex;
         col = vec4(0.68, 0.76, 0.84, (1.0 - t) * 0.26);
         squash_x = 1.6; squash_y = 0.42;
         stretch_vel = false;
@@ -106,7 +221,6 @@ void main() {{
         col.a *= birth * death;
     }}
 
-    vec3 pos = gp.pos_age.xyz;
     vec3 cam_pos = pc.cam.v.cam_pos_thick.xyz;
     vec3 right = pc.cam.v.cam_right_soft.xyz;
     vec3 up = pc.cam.v.cam_up_tex.xyz;
@@ -114,48 +228,46 @@ void main() {{
     float view_z = dot(pos - cam_pos, -fwd);
     if (view_z < -sz) {{ gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }}
 
-    // Gently squash smoke/dust puffs near ground plane so they roll rather than bisect the floor.
+    // Gently flatten smoke/dust touching the ground so puffs roll instead of bisecting the floor.
     bool is_cloud = (mode == 2u || mode == 3u || mode == 7u);
-    if (is_cloud && pos.y < sz * 0.65 && pos.y >= -0.25) {{
-        float g = clamp(1.0 - pos.y / max(sz * 0.65, 0.1), 0.0, 1.0);
-        squash_x *= mix(1.0, 1.32, g);
-        squash_y *= mix(1.0, 0.68, g);
+    if (is_cloud && pos.y < sz * 0.48 && pos.y >= -0.25) {{
+        float g = clamp(1.0 - pos.y / max(sz * 0.48, 0.1), 0.0, 1.0);
+        squash_x *= mix(1.0, 1.18, g);
+        squash_y *= mix(1.0, 0.82, g);
     }}
 
-    // Smooth near-camera fade keeps walking through smoke velvety and avoids fillrate spikes.
-    float near_fade = is_cloud ? smoothstep(0.18, 1.10, max(view_z, 0.0)) : 1.0;
+    float near_fade = is_cloud ? smoothstep(0.18, 1.05, max(view_z, 0.0)) : 1.0;
     col.a *= near_fade;
     if (col.a < 0.008) {{ gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }}
 
-    // Project approximate screen radius (px) for LOD split, sub-pixel culling, and overdraw cap.
     vec2 vp_sz = max(vec2(pc.cam.v.light_dir_w.w, pc.cam.v.light_col_h.w), vec2(1.0));
     float proj_scale = max(abs(pc.cam.v.view_proj[1][1]), 0.5);
     float rad_px = sz * 0.5 * squash_x * proj_scale * vp_sz.y / max(view_z, 0.25);
-    if (rad_px < 0.65 && mode != 6u && mode != 8u) {{ gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }}
+    if (rad_px < 0.65 && mode != 6u && mode != 8u && mode != 16u) {{
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        return;
+    }}
 
-    // Adaptive overdraw decimation deep inside thick clouds: fewer & larger puffs read as one body.
+    // Adaptive overdraw decimation deep inside dense clouds.
     if (is_cloud) {{
         float ld = p_cloud_read(pc.cloud_dens, pos, pc.cam.v.cloud_origin);
         if (ld > 18.0) {{
             if ((slot & 3u) != 0u) {{ gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }}
-            sz *= 1.52;
-            col.a = min(col.a * 1.12, 0.92);
+            sz *= 1.50; col.a = min(col.a * 1.12, 0.94);
         }} else if (ld > 8.5) {{
             if ((slot & 1u) != 0u) {{ gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }}
-            sz *= 1.26;
-            col.a = min(col.a * 1.06, 0.90);
+            sz *= 1.24; col.a = min(col.a * 1.06, 0.92);
         }}
     }}
 
-    // Two-tier resolution split: lod_mode 1 = half-res, lod_mode 2 = quarter-res (near & large clouds).
+    // Two-tier resolution split; on slow GPUs (`is_spare`), ALL live particles draw in one quarter-res pass!
     uint lod_mode = uint(pc.cam.v.near_cfg.z + 0.5);
-    bool is_mega = is_cloud && (rad_px >= 90.0 || (view_z < 5.5 && sz >= 0.9));
+    bool is_mega = is_spare || (is_cloud && (rad_px >= 90.0 || (view_z < 5.5 && sz >= 0.9)));
     if ((lod_mode == 1u && is_mega) || (lod_mode == 2u && !is_mega)) {{
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         return;
     }}
-    // Cap absurd screen-filling near quads so camera-inside-smoke stays <= 3 ms at 1080p.
-    float max_rad = (lod_mode == 2u) ? (vp_sz.y * 0.48) : (vp_sz.y * 0.72);
+    float max_rad = (lod_mode == 2u) ? (vp_sz.y * (is_spare ? 0.36 : 0.48)) : (vp_sz.y * 0.72);
     if (is_cloud && rad_px > max_rad) {{
         float clamp_k = max_rad / max(rad_px, 1.0);
         sz *= clamp_k;
@@ -174,10 +286,12 @@ void main() {{
         vec3 view = normalize(cam_pos - pos);
         vec3 side = cross(view, dir);
         side = dot(side, side) > 1e-5 ? normalize(side) : right;
-        float len = max(sz * (1.0 + length(gp.vel_life.xyz) * stretch_k * 0.18), sz);
-        // Clamp minimum screen width so distant sparks/rain never break into dotted pixels at half-res.
-        float min_w = (mode == 6u || mode == 8u) ? (2.6 * max(view_z, 0.25) / (proj_scale * vp_sz.y)) : 0.0;
-        float w = max(sz * 0.60, min_w);
+        float vlen = length(gp.vel_life.xyz);
+        float len = (mode == 14u)
+            ? max(sz * 1.45, vlen * 0.22 + sz * 0.8)
+            : max(sz * (1.0 + vlen * stretch_k * 0.18), sz);
+        float min_w = (mode == 6u || mode == 8u) ? ((view_z > 24.0 ? 3.5 : 2.6) * max(view_z, 0.25) / (proj_scale * vp_sz.y)) : 0.0;
+        float w = (mode == 14u) ? max(sz * 0.62, 0.06) : max(sz * 0.60, min_w);
         wp = pos + side * (q.x * w) + dir * (q.y * len);
     }} else {{
         vec2 rq = vec2(q.x * c - q.y * sn, q.x * sn + q.y * c);
@@ -189,10 +303,10 @@ void main() {{
     v_col = col;
     uint packed_vol = floatBitsToUint(row.render_cfg.w);
     v_vol = uvec2(packed_vol & 0xffffu, (packed_vol >> 16u) & 0xffffu);
-    v_meta = uvec4(row.flip_cfg.x, row.flip_cfg.y, row.flip_cfg.z, mode);
+    v_meta = uvec4(tex_use, row.flip_cfg.y, row.flip_cfg.z, mode);
     v_misc = vec4(t, add_mix, sz * max(squash_x, squash_y), max(clip.w, 0.05));
     v_world = wp;
-    v_radpx = rad_px;
+    v_extra = vec4(rad_px, age_s, float(role + ei * 8u), origin_sc);
 }}
 "#
     )
@@ -222,24 +336,22 @@ layout(location = 2) flat in uvec4 v_meta;
 layout(location = 3) in vec4 v_misc;
 layout(location = 4) in vec3 v_world;
 layout(location = 5) flat in uvec2 v_vol;
-layout(location = 6) flat in float v_radpx;
+layout(location = 6) flat in vec4 v_extra;
 layout(location = 0) out vec4 out_color;
 
 vec3 blackbody(float heat) {{
-    // ACES-friendly saturated combustion ramp: dark soot -> crimson -> fierce orange -> gold -> white core.
-    float h = clamp(heat, 0.0, 1.35);
-    vec3 soot = vec3(0.035, 0.030, 0.028);
-    vec3 red = vec3(0.95, 0.11, 0.008);
-    vec3 orange = vec3(1.0, 0.30, 0.022);
-    vec3 gold = vec3(1.0, 0.64, 0.10);
-    vec3 white = vec3(1.0, 0.94, 0.78);
+    float h = clamp(heat, 0.0, 1.45);
+    vec3 soot = vec3(0.025, 0.022, 0.020);
+    vec3 red = vec3(0.96, 0.10, 0.008);
+    vec3 orange = vec3(1.0, 0.34, 0.022);
+    vec3 gold = vec3(1.0, 0.68, 0.12);
+    vec3 white = vec3(1.0, 0.96, 0.84);
     vec3 c = mix(soot, red, smoothstep(0.08, 0.28, h));
-    c = mix(c, orange, smoothstep(0.24, 0.52, h));
-    c = mix(c, gold, smoothstep(0.50, 0.86, h));
-    return mix(c, white, smoothstep(0.86, 1.24, h));
+    c = mix(c, orange, smoothstep(0.22, 0.50, h));
+    c = mix(c, gold, smoothstep(0.48, 0.84, h));
+    return mix(c, white, smoothstep(0.84, 1.24, h));
 }}
 
-// Dual-lobe Henyey-Greenstein phase matching `shaders/render/air_seen.comp.glsl`.
 float hg_phase(float g, float cos_t) {{
     float g2 = g * g;
     return (1.0 - g2) / (12.5663706 * pow(max(1.0 + g2 - 2.0 * g * cos_t, 1e-3), 1.5));
@@ -250,23 +362,56 @@ float light_6way(vec3 dir_local, vec4 rlub, vec2 bf) {{
     float ty = (dir_local.y > 0.0) ? rlub.b : rlub.a;
     float tz = (dir_local.z > 0.0) ? bf.x : bf.y;
     vec3 w = dir_local * dir_local;
-    return clamp(w.x * tx + w.y * ty + w.z * tz, 0.18, 1.0);
+    return clamp(w.x * tx + w.y * ty + w.z * tz, 0.20, 1.0);
+}}
+
+// Smooth ray-cylinder shadow cast by the explosion's rising fireball/column onto dust rings.
+float column_shadow(vec3 p, vec3 orig, float sc, vec3 ldir, float age_s) {{
+    vec3 d = p - orig;
+    float col_h = max(2.2 * sc, (1.6 + age_s * 3.8) * sc);
+    float col_r = max(0.85 * sc, (0.75 + min(age_s, 1.2) * 0.95) * sc);
+    float h_len2 = dot(ldir.xz, ldir.xz);
+    float proj = dot(-d.xz, ldir.xz) / max(h_len2, 1e-4);
+    float in_front = smoothstep(-col_r * 0.4, col_r * 0.9, proj);
+    vec3 hit = p + ldir * max(proj, 0.0);
+    float y_ok = smoothstep(orig.y - col_r * 0.5, orig.y + col_r * 0.3, hit.y)
+        * smoothstep(orig.y + col_h + col_r * 0.9, orig.y + col_h - col_r * 0.6, hit.y);
+    float dist = length(hit.xz - orig.xz);
+    float umbra = smoothstep(col_r * 0.35, col_r * 1.55, dist);
+    float dense_k = clamp(0.38 + age_s * 0.22, 0.38, 0.78) * in_front * y_ok;
+    return mix(1.0, 1.0 - dense_k, 1.0 - umbra);
+}}
+
+float sample_erosion(uint n3d, vec3 wp, float sz, float time, float scroll_y) {{
+    if (n3d == 0u) return 0.5;
+    // Two high-contrast octaves scaled to THIS puff's diameter shred round silhouettes into wisps!
+    float n_freq = 1.85 / max(sz, 0.20);
+    vec3 np = wp * n_freq + vec3(0.0, -time * scroll_y, 0.0);
+    float n0 = textureLod(sampler3D(texture_volumes[nonuniformEXT(n3d)], samplers[SMOOTH_REPEAT]), np, 0.0).r;
+    float n1 = textureLod(sampler3D(texture_volumes[nonuniformEXT(n3d)], samplers[SMOOTH_REPEAT]), np * 2.55 + vec3(0.31, 0.17, 0.47), 0.0).r;
+    return n0 * 0.54 + n1 * 0.46;
 }}
 
 void main() {{
     uint tex = v_meta.x; uint cols = max(v_meta.y, 1u); uint rows = max(v_meta.z, 1u);
     uint mode = v_meta.w;
     bool is_cloud = (mode == 2u || mode == 3u || mode == 7u);
+    bool is_spare = (pc.cam.v.aux_cfg.z != 0u);
+    uint ei_role = uint(v_extra.z + 0.5);
+    uint role = ei_role & 7u;
+    uint ei = ei_role >> 3u;
+    float age_s = v_extra.y;
+    float sc = v_extra.w;
+    uint n3d = floatBitsToUint(pc.cam.v.near_cfg.w);
 
-    // Fast analytic modes avoid flipbook sampling altogether.
     vec4 smp = vec4(1.0);
     vec4 rlub = vec4(0.78);
     vec2 bf_z = vec2(0.78);
     uint lod_mode = uint(pc.cam.v.near_cfg.z + 0.5);
-    bool use_detail = (v_vol.x != 0u && v_vol.y != 0u) && is_cloud
-        && v_misc.w < 20.0 && v_radpx >= 24.0 && lod_mode != 2u;
+    bool use_detail = !is_spare && (v_vol.x != 0u && v_vol.y != 0u) && is_cloud
+        && v_misc.w < 20.0 && v_extra.x >= 24.0 && lod_mode != 2u && mode != 3u && mode != 2u;
 
-    if (mode == 11u || mode == 5u || mode == 6u || mode == 8u || mode == 9u || mode == 10u || mode == 12u) {{
+    if (mode >= 5u && mode != 7u && mode != 14u) {{
         smp = vec4(1.0);
     }} else {{
         float total_f = float(cols * rows);
@@ -274,26 +419,25 @@ void main() {{
         uint f0 = uint(f); uint f1 = min(f0 + 1u, cols * rows - 1u); float bf = fract(f);
         vec2 cell = vec2(1.0 / float(cols), 1.0 / float(rows));
         vec2 o0 = vec2(float(f0 % cols), float(f0 / cols));
+        // FlipbookKind::Fire has flame base at v=1 and pinched tip at v=0; flip so tongues point UP!
+        vec2 f_uv = (mode == 1u) ? vec2(v_uv.x, 1.0 - v_uv.y) : v_uv;
         if (use_detail) {{
-            vec4 mv0_s = look_level(v_vol.y, SMOOTH_CLAMP, (o0 + v_uv) * cell, 0.0);
+            vec4 mv0_s = look_level(v_vol.y, SMOOTH_CLAMP, (o0 + f_uv) * cell, 0.0);
             vec2 mv0 = (mv0_s.ba * 2.0 - 1.0) * 0.06;
             vec2 o1 = vec2(float(f1 % cols), float(f1 / cols));
-            vec2 uv_a = clamp(v_uv - mv0 * bf, vec2(0.01), vec2(0.99));
-            vec2 uv_b = clamp(v_uv + mv0 * (1.0 - bf), vec2(0.01), vec2(0.99));
-            vec4 s0 = look_level(tex, SMOOTH_CLAMP, (o0 + uv_a) * cell, 0.0);
-            vec4 s1 = look_level(tex, SMOOTH_CLAMP, (o1 + uv_b) * cell, 0.0);
-            smp = mix(s0, s1, bf);
-            if (smp.a * v_col.a < 0.009) discard;
+            vec2 uv_a = clamp(f_uv - mv0 * bf, vec2(0.01), vec2(0.99));
+            vec2 uv_b = clamp(f_uv + mv0 * (1.0 - bf), vec2(0.01), vec2(0.99));
+            smp = mix(look_level(tex, SMOOTH_CLAMP, (o0 + uv_a) * cell, 0.0), look_level(tex, SMOOTH_CLAMP, (o1 + uv_b) * cell, 0.0), bf);
+            if (smp.a * v_col.a < 0.008) discard;
             rlub = look_level(v_vol.x, SMOOTH_CLAMP, (o0 + uv_a) * cell, 0.0);
             bf_z = mv0_s.rg;
         }} else {{
-            // Fast 1-fetch path for far/small/quarter-res puffs.
-            smp = look_level(tex, SMOOTH_CLAMP, (o0 + v_uv) * cell, 0.0);
-            if (smp.a * v_col.a < 0.009) discard;
+            smp = look_level(tex, SMOOTH_CLAMP, (o0 + f_uv) * cell, 0.0);
+            if (smp.a * v_col.a < 0.008) discard;
         }}
     }}
 
-    // Soft depth intersection scaled by actual puff diameter (no hard horizontal stairs on floor!).
+    // Soft depth intersection scaled by actual puff diameter (no hard floor steps).
     float soft_k = 1.0;
     uint depth_tex = floatBitsToUint(pc.cam.v.cam_up_tex.w);
     if (depth_tex != 0u && mode != 11u) {{
@@ -306,8 +450,8 @@ void main() {{
             float sw = p_lin_depth(pc.cam.v.inv_view_proj, d_uv, sd);
             float dz = sw - v_misc.w;
             if (dz <= 0.0) discard;
-            float fade_scale = is_cloud ? 0.68 : 0.32;
-            float fade_dist = max(v_misc.z * fade_scale, is_cloud ? 0.22 : 0.05);
+            float fade_scale = is_cloud ? 0.65 : 0.30;
+            float fade_dist = max(v_misc.z * fade_scale, is_cloud ? 0.20 : 0.05);
             float t_s = clamp(dz / fade_dist, 0.0, 1.0);
             soft_k = t_s * t_s * (3.0 - 2.0 * t_s);
             if (soft_k < 0.006) discard;
@@ -318,13 +462,13 @@ void main() {{
     vec3 lcol = pc.cam.v.light_col_h.rgb;
     vec3 amb = pc.cam.v.ambient_pad.rgb;
     uint sky_tex = floatBitsToUint(pc.cam.v.extra.y);
-    if (sky_tex != 0u && is_cloud) {{
+    if (sky_tex != 0u && (is_cloud || mode == 14u)) {{
         vec3 sdir = vec3(0.0, 0.92, 0.39);
         vec2 suv = vec2(atan(sdir.z, sdir.x) / 6.2831853 + 0.5, acos(clamp(sdir.y, -1.0, 1.0)) / 3.1415926);
-        amb = look_level(sky_tex, SMOOTH_REPEAT, suv, 5.0).rgb * pc.cam.v.extra.z * 0.56;
+        amb = look_level(sky_tex, SMOOTH_REPEAT, suv, 5.0).rgb * pc.cam.v.extra.z * 0.58;
     }}
     uint sun_tex = floatBitsToUint(pc.cam.v.ambient_pad.w);
-    if (sun_tex != 0u && is_cloud) {{
+    if (sun_tex != 0u && (is_cloud || mode == 14u)) {{
         vec2 whole = max(vec2(pc.cam.v.light_dir_w.w, pc.cam.v.light_col_h.w), vec2(1.0));
         float vis = look_level(sun_tex, SMOOTH_CLAMP, gl_FragCoord.xy / whole, 0.0).r;
         lcol *= mix(0.28, 1.0, clamp(vis, 0.0, 1.0));
@@ -340,17 +484,31 @@ void main() {{
     float mask_a = smp.a;
 
     if (mode == 11u) {{
-        // Instant explosion flash burst with strict radial zero-border fade (never a diamond/square).
+        // Uneven jagged starburst flash outputting high HDR radiance for the real `bloom` pass!
         vec2 qc = v_uv * 2.0 - 1.0;
-        float r2 = dot(qc, qc);
-        float edge = smoothstep(0.95, 0.30, sqrt(r2));
-        mask_a = exp(-r2 * 7.5) * edge;
-        rgb = vec3(1.0, 0.88, 0.56) * (max(gain, 1.5) * (2.2 + exp(-r2 * 16.0) * 3.2));
+        float r = length(qc);
+        float ang = atan(qc.y, qc.x) + float(ei) * 1.1;
+        float rays = 0.48 + 0.34 * cos(ang * 5.0 + 0.4) + 0.24 * sin(ang * 9.0 - 0.8) + 0.16 * cos(ang * 13.0);
+        float warped_r = r / max(rays, 0.24);
+        float core = exp(-r * r * 18.0);
+        float spikes = exp(-warped_r * warped_r * 8.5) * smoothstep(0.96, 0.22, r);
+        mask_a = clamp(core * 0.95 + spikes * 0.82, 0.0, 1.0);
+        // True HDR output drives `render/bloom.comp.glsl` lens glow without turning into a round disc.
+        rgb = mix(vec3(1.0, 0.72, 0.26), vec3(1.0, 0.97, 0.90), core) * (max(gain, 2.0) * (2.6 + core * 14.0));
+    }} else if (mode == 15u) {{
+        // Subtle hydrocarbon blue-cyan foot core tucked inside the base of burning flames.
+        vec2 qc = v_uv * 2.0 - 1.0;
+        float r = length(vec2(qc.x * 1.15, qc.y * 1.45 + 0.12));
+        mask_a = exp(-r * r * 6.5) * smoothstep(0.88, 0.2, r);
+        rgb = mix(vec3(0.12, 0.38, 0.95), vec3(0.58, 0.82, 1.0), mask_a) * clamp(gain * 0.24, 0.45, 1.35);
     }} else if (mode == 1u) {{
-        // Fire: saturated licking orange-amber tongues with hot core (resists ACES peach washout).
-        float heat = clamp(smp.r * 1.08 * (1.0 - v_misc.x * 0.68), 0.0, 1.15);
-        rgb = blackbody(heat) * (0.24 + heat * 1.25) * clamp(gain * 0.16, 0.42, 1.18);
-        mask_a = smoothstep(0.16, 0.64, smp.a);
+        // Fire: saturated licking orange-amber tongues with hot inner base (zero ACES whiteout!).
+        float wn = sample_erosion(n3d, v_world, v_misc.z, pc.cam.v.extra.w, 1.4);
+        float raw_h = sqrt(max(smp.r, 0.0));
+        float base_hot = smoothstep(0.58, 0.04, v_uv.y);
+        float heat = clamp(raw_h * (0.88 - v_misc.x * 0.56) + base_hot * 0.20 + (wn - 0.5) * 0.36, 0.0, 0.96);
+        rgb = blackbody(heat) * (0.20 + heat * 0.72);
+        mask_a = smoothstep(0.18, 0.62, smp.a * (0.48 + 0.95 * wn));
     }} else if (mode == 5u) {{
         vec2 qc = v_uv * 2.0 - 1.0;
         float r2 = dot(qc, qc);
@@ -359,22 +517,42 @@ void main() {{
         mask_a = clamp(glow * 0.92, 0.0, 1.0);
         rgb = mix(v_col.rgb * 0.9, vec3(0.88, 0.96, 1.0), core) * (gain * (0.85 + core * 1.2));
     }} else if (mode == 6u) {{
-        // Sparks & embers (soft core prevents diagonal pixel-skipping at half-res).
+        // Razor-tapered sparks with zero blunt rectangular quad ends!
         vec2 qc = v_uv * 2.0 - 1.0;
-        float spark = exp(-(qc.x * qc.x * 5.5 + qc.y * qc.y * 2.6));
+        float end_fade = (1.0 - smoothstep(0.42, 1.0, abs(qc.y))) * (1.0 - smoothstep(0.35, 1.0, abs(qc.x)));
+        float spark = exp(-(qc.x * qc.x * 6.5 + qc.y * qc.y * 3.4)) * end_fade;
         mask_a = spark;
-        rgb = mix(v_col.rgb, vec3(1.0, 0.96, 0.84), spark * 0.58) * (max(gain, 1.0) * 1.45);
+        rgb = mix(v_col.rgb, vec3(1.0, 0.96, 0.84), spark * 0.62) * (max(gain, 1.0) * 1.75);
+    }} else if (mode == 16u) {{
+        // Glass glitter: crisp sharp specular glint that twinkles strongly.
+        vec2 qc = v_uv * 2.0 - 1.0;
+        float star = max(exp(-(abs(qc.x) * 8.0 + abs(qc.y) * 2.5)), exp(-(abs(qc.y) * 8.0 + abs(qc.x) * 2.5)));
+        float shard = smoothstep(0.55, 0.22, abs(qc.x) * 1.3 + abs(qc.y));
+        mask_a = clamp(star * 0.85 + shard * 0.75, 0.0, 1.0);
+        rgb = v_col.rgb * (max(gain, 1.0) * (1.2 + star * 2.4));
     }} else if (mode == 12u) {{
-        // Angular dark tumbling shrapnel shard (no hollow orange ring/donut).
+        // Angular tumbling shrapnel / stone chip / brick chip / wood splinter.
         vec2 qc = v_uv * 2.0 - 1.0;
         float ang = atan(qc.y, qc.x);
         float poly = 0.62 + 0.18 * cos(ang * 3.0 + 0.7) + 0.10 * sin(ang * 5.0);
         float d = length(vec2(qc.x * 1.18, qc.y * 0.85)) / max(poly, 0.35);
         mask_a = smoothstep(0.95, 0.65, d);
         float face = clamp(0.45 + dot(normalize(vec2(qc.x, -qc.y) + 1e-4), vec2(0.5, 0.7)) * 0.45, 0.15, 1.0);
-        rgb = vec3(0.055, 0.050, 0.046) * (amb * 0.8 + lcol * 0.6 * face + 0.04);
+        rgb = v_col.rgb * (amb * 0.85 + lcol * 0.75 * face + 0.04);
+    }} else if (mode == 14u) {{
+        // Tapered continuous debris smoke ribbon: thick/dark at stone, widens, thins, and tears!
+        vec2 qc = v_uv * 2.0 - 1.0;
+        float along = v_uv.y; // 0 = older tail, 1 = close to flying stone
+        float half_w = mix(0.95, 0.30, along);
+        float across = abs(qc.x) / max(half_w, 0.12);
+        float wn = sample_erosion(n3d, v_world, max(v_misc.z * 0.75, 0.18), pc.cam.v.extra.w, 0.12);
+        float taper = smoothstep(0.0, 0.25, along) * smoothstep(1.0, 0.82, along);
+        float body = smoothstep(1.0, 0.08, across) * taper;
+        float tear = body * (0.38 + 1.15 * wn) - (0.58 - wn) * (0.48 - along * 0.22);
+        mask_a = smoothstep(0.10, 0.72, tear * smp.a);
+        if (mask_a * v_col.a < 0.008) discard;
+        rgb = v_col.rgb * (amb * 0.72 + lcol * 0.58);
     }} else if (mode == 8u) {{
-        // Rain streak: crisp delicate backlit streaks.
         vec2 qc = v_uv * 2.0 - 1.0;
         float streak = (1.0 - smoothstep(0.04, 0.24, abs(qc.x))) * (1.0 - smoothstep(0.20, 1.0, abs(qc.y)));
         mask_a = streak * 0.42;
@@ -391,44 +569,49 @@ void main() {{
         float vein = 1.0 - 0.25 * smoothstep(0.08, 0.0, abs(qc.x));
         rgb = v_col.rgb * vein * (amb * 0.65 + lcol * 0.75);
     }} else if (is_cloud) {{
-        // Unified cloud shading shared across smoke, dust, and explosion soot.
-        // 1. Scale-adaptive continuous 3D world-space noise dissolves circular puff boundaries at 1 m and 30 m.
-        uint n3d = floatBitsToUint(pc.cam.v.near_cfg.w);
-        float wn = 0.5;
-        if (n3d != 0u) {{
-            float n_freq = 0.46 / clamp(v_misc.z * 0.36, 0.65, 14.0);
-            vec3 np = v_world * n_freq + vec3(0.0, -pc.cam.v.extra.w * 0.06, 0.0);
-            float n0 = textureLod(sampler3D(texture_volumes[nonuniformEXT(n3d)], samplers[SMOOTH_REPEAT]), np, 0.0).r;
-            float n1 = textureLod(sampler3D(texture_volumes[nonuniformEXT(n3d)], samplers[SMOOTH_REPEAT]), np * 2.3 + vec3(0.31, 0.17, 0.47), 0.0).r;
-            wn = n0 * 0.62 + n1 * 0.38;
-        }}
-        float eroded = smp.a * (0.42 + 1.18 * wn) - (0.56 - wn) * 0.34;
-        mask_a = smoothstep(0.04, 0.56, eroded);
+        // 1. Scale-relative continuous 3D erosion + radial soft rim: wispy cauliflower, opaque core!
+        vec2 qc = v_uv * 2.0 - 1.0;
+        float r2d = length(qc);
+        float rim_soft = (mode == 7u) ? (1.0 - smoothstep(0.46, 0.96, r2d)) : (1.0 - smoothstep(0.28, 0.94, r2d));
+        float wn = sample_erosion(n3d, v_world, v_misc.z, pc.cam.v.extra.w, 0.08);
+        float eroded = smp.a * rim_soft * (0.34 + 1.55 * wn) - (0.58 - wn) * 0.36;
+        float edge_lo = (mode == 7u) ? 0.04 : 0.08;
+        float edge_hi = (mode == 7u) ? 0.34 : 0.62;
+        mask_a = smoothstep(edge_lo, edge_hi, eroded);
         if (mask_a * v_col.a < 0.008) discard;
 
-        // 2. Shared 3D cloud density shadow raymarch (smooth trilinear, matches `air_lit.comp.glsl`).
+        // 2. Self-shadowing: 1-tap on spare/iGPU, 3-tap raymarch on fast, plus analytical column shadow!
         vec4 co = pc.cam.v.cloud_origin;
         float cell_m = max(co.w, 0.25);
-        float tau = p_cloud_read(pc.cloud_dens, v_world + ldir * (cell_m * 0.9), co) * 0.62
-            + p_cloud_read(pc.cloud_dens, v_world + ldir * (cell_m * 2.3), co) * 0.82
-            + p_cloud_read(pc.cloud_dens, v_world + ldir * (cell_m * 4.4), co) * 0.92;
-        float sun_cloud = mix(exp(-tau * 0.65), exp(-tau * 0.20), 0.32);
+        float tau = p_cloud_read(pc.cloud_dens, v_world + ldir * (cell_m * 1.1), co) * 0.85;
+        if (!is_spare) {{
+            tau += p_cloud_read(pc.cloud_dens, v_world + ldir * (cell_m * 2.4), co) * 0.75
+                + p_cloud_read(pc.cloud_dens, v_world + ldir * (cell_m * 4.2), co) * 0.85;
+        }}
+        float sun_cloud = mix(exp(-tau * 0.68), exp(-tau * 0.20), 0.30);
+        vec3 orig = pc.rows.v[ei].origin_tscale.xyz;
+        if (mode == 3u && role == 2u) {{
+            sun_cloud *= column_shadow(v_world, orig, sc, ldir, age_s);
+        }}
         float up_tau = p_cloud_read(pc.cloud_dens, v_world + vec3(0.0, cell_m * 1.4, 0.0), co);
-        float sky_occ = mix(0.22, 1.0, exp(-up_tau * 0.28));
-        float glow_raw = p_cloud_read(pc.cloud_glow, v_world, co) * 0.6
-            + p_cloud_read(pc.cloud_glow, v_world + vec3(0.0, -cell_m * 0.7, 0.0), co) * 0.4;
-        float glow_k = (mode == 3u) ? 0.085 : 0.12;
-        vec3 inner_glow = vec3(1.0, 0.46, 0.11) * min(glow_raw * glow_k, 1.35);
+        float sky_occ = mix(0.24, 1.0, exp(-up_tau * 0.30));
 
-        // 3. Dual-lobe HG phase matching `air_seen.comp.glsl` + subtle 6-way crevice lighting.
+        // 3. Pure blackbody warm internal glow (gated so weak stray glow never turns sky-lit smoke pink!).
+        float glow_raw = p_cloud_read(pc.cloud_glow, v_world, co);
+        float glow_gate = smoothstep(0.45, 2.2, glow_raw);
+        float glow_k = (mode == 3u) ? 0.095 : 0.14;
+        vec3 inner_glow = vec3(1.0, 0.56, 0.14) * (glow_gate * min(glow_raw * glow_k, 1.65));
+
+        // 4. Directional hemisphere normal shading gives dust rings & columns true lit & shaded sides!
+        vec3 surf_n = normalize(right * qc.x * 0.65 + up * (-qc.y * 0.75 + 0.45) + fwd * max(sqrt(max(1.0 - r2d * r2d, 0.0)), 0.15));
+        float ndl = clamp(dot(surf_n, ldir) * 0.5 + 0.5, 0.0, 1.0);
         float toward = dot(-vdir, ldir);
         float hg = mix(hg_phase(-0.2, toward), hg_phase(0.65, toward), 0.6) * 2.8;
-        float sun_6 = use_detail ? light_6way(ldir_local, rlub, bf_z) : 0.84;
-        float sun_term = sun_cloud * sun_6 * (0.64 + hg * 0.48);
+        float sun_6 = use_detail ? light_6way(ldir_local, rlub, bf_z) : mix(0.45, 1.0, ndl);
+        float sun_term = sun_cloud * sun_6 * (0.52 + ndl * 0.38 + hg * 0.46);
 
-        // 4. Local lamp/flash lighting from slots 0..nl.
         vec3 dyn_l = vec3(0.0);
-        uint nl = min(pc.cnt.v.light_count, 12u);
+        uint nl = is_spare ? 0u : min(pc.cnt.v.light_count, 10u);
         for (uint li = 0u; li < nl; li++) {{
             FxLight l = pc.lights.v[li];
             vec3 d = l.pos_radius.xyz - v_world;
@@ -436,32 +619,44 @@ void main() {{
             float r2 = l.pos_radius.w * l.pos_radius.w;
             if (dist2 < r2 && dist2 > 1e-4) {{
                 float att = 1.0 - dist2 / r2;
-                dyn_l += l.color_intensity.rgb * (l.color_intensity.w * att * att / (dist2 + 1.8)) * 0.07;
+                dyn_l += l.color_intensity.rgb * (l.color_intensity.w * att * att / (dist2 + 1.8)) * 0.075;
             }}
         }}
-        dyn_l = min(dyn_l, vec3(1.3));
+        dyn_l = min(dyn_l, vec3(1.5));
 
-        vec3 total_l = amb * (0.34 + 0.66 * sky_occ) + lcol * sun_term + dyn_l + inner_glow;
+        vec3 total_l = amb * (0.30 + 0.70 * sky_occ * (0.72 + 0.28 * ndl)) + lcol * sun_term + dyn_l + inner_glow;
         if (mode == 2u) {{
-            // Smoke: exact `air_seen` linear neutral grey, soft charcoal underbelly near cloud base.
-            vec3 base = v_col.rgb * (0.82 + 0.18 * smp.r) * mix(0.65, 1.0, sky_occ);
+            // Smoke: true neutral linear albedo (uses neutral `smoke_tex` so never heat-tinted!).
+            vec3 base = v_col.rgb * (0.78 + 0.22 * smp.r) * mix(0.62, 1.0, sky_occ);
             rgb = base * total_l;
         }} else if (mode == 3u) {{
-            // Dust: exact `air_seen` linear earth tone `(0.46, 0.40, 0.33)`.
-            rgb = v_col.rgb * (total_l * (0.90 + 0.14 * hg));
+            // Dust ring: ground-sampled albedo with bold lit top vs shaded underside & column shadow.
+            float lift = mix(0.58, 1.15, clamp(0.5 - qc.y * 0.5, 0.0, 1.0));
+            rgb = v_col.rgb * lift * total_l;
         }} else {{
-            // Explosion fireball: white -> gold -> orange -> crimson fissures -> dark charcoal soot -> smoke.
-            float age_t = v_misc.x;
-            float heat = clamp(smp.r * (1.18 - age_t * 1.62) + (wn - 0.50) * 0.42, 0.0, 1.24);
-            vec3 soot_c = mix(vec3(0.018, 0.016, 0.015), vec3(0.36, 0.35, 0.34), smoothstep(0.45, 0.95, age_t));
-            vec3 lit_soot = soot_c * (0.65 + 0.35 * smp.g) * total_l;
-            vec3 fire_c = blackbody(heat) * (0.30 + heat * 1.12) * clamp(gain * 0.24, 0.65, 1.32);
-            rgb = mix(lit_soot, fire_c, smoothstep(0.20, 0.64, heat));
+            // Fireball: scale-invariant outside-in cooling (matches velocity scaling sqrt(sc)!).
+            float raw_h = sqrt(max(smp.r, 0.0));
+            float ball_r = max(sc * 1.1 + sqrt(sc) * 1.6 * age_s, 0.35);
+            float r_frac = clamp(length(v_world - orig) / ball_r, 0.0, 1.35);
+            float cool_out = r_frac * smoothstep(0.06, 0.55, age_s) * 0.62;
+            float time_cool = smoothstep(0.14, 1.05, age_s);
+            float turb = (wn - 0.48) * 0.72;
+            float heat = clamp(raw_h * (1.22 - time_cool * 0.85 - cool_out) + turb, 0.0, 1.08);
+            // Deep glowing ember cracks survive until ~0.85 s while outer lobes turn charcoal soot.
+            float ember_cracks = smoothstep(0.50, 0.80, wn) * (1.0 - smoothstep(0.70, 1.12, age_s)) * (1.0 - r_frac * 0.30);
+            heat = max(heat, ember_cracks * 0.84);
+            vec3 soot_c = mix(vec3(0.022, 0.020, 0.019), vec3(0.36, 0.35, 0.34), smoothstep(0.75, 1.85, age_s));
+            vec3 lit_soot = soot_c * (0.62 + 0.38 * smp.g) * total_l;
+            // Saturated ACES fuel ramp: blazing orange/crimson/gold (never flat beige-grey!).
+            vec3 fire_c = blackbody(heat * 0.92) * (0.36 + heat * 1.35);
+            // Subtle white-hot inner flash core only at the very start (0..0.10 s).
+            float young_core = (1.0 - smoothstep(0.02, 0.12, age_s)) * (1.0 - smoothstep(0.0, 0.72, r_frac));
+            fire_c += vec3(1.0, 0.82, 0.42) * young_core * 1.8;
+            rgb = mix(lit_soot, fire_c, smoothstep(0.28, 0.58, heat));
         }}
-        // Gentle horizon aerial lift prevents hard dark cut-out rims against bright sky.
-        float dist_k = clamp(v_misc.w / 140.0, 0.0, 0.32);
-        rgb = mix(rgb, amb * 1.15, dist_k * (1.0 - mask_a * 0.5));
-        float qb = smoothstep(0.0, 0.10, min(min(v_uv.x, 1.0 - v_uv.x), min(v_uv.y, 1.0 - v_uv.y)));
+        float dist_k = clamp(v_misc.w / 140.0, 0.0, 0.30);
+        rgb = mix(rgb, amb * 1.10, dist_k * (1.0 - mask_a * 0.5));
+        float qb = smoothstep(0.0, 0.12, min(min(v_uv.x, 1.0 - v_uv.x), min(v_uv.y, 1.0 - v_uv.y)));
         mask_a *= qb;
     }} else if (mode == 4u) {{
         vec2 qc = v_uv * 2.0 - 1.0;
