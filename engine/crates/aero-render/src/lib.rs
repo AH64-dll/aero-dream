@@ -38,7 +38,7 @@ mod water;
 mod water_plan;
 mod weather;
 
-pub use air_plan::{AirPlan, Solid};
+pub use air_plan::{AirPlan, ShowBoom, Solid};
 pub use water_plan::{WaterGridRef, WaterPlan, WaterSplash};
 pub use camera::Eye;
 pub use draw::Renderer;

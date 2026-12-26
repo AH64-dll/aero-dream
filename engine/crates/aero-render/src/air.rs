@@ -287,6 +287,7 @@ impl Airs {
         let smokes: Vec<_> = scene.smokes.iter().filter_map(|(e, s)| Some((*e, *s, scene.place(*e, 1.0)?.position))).collect();
         library.air(|plan| {
             plan.sync(&smokes, scene.seconds);
+            plan.eye = scene.eye(None, part).place.position;
             let old = std::mem::take(&mut self.live);
             for live in old {
                 if plan.boxes.iter().any(|b| b.id == live.id) {

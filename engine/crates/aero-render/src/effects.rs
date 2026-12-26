@@ -18,6 +18,11 @@ const SPLASH_LIFE: f64 = 1.15;
 const DUST_SLOTS: usize = 12;
 const DUST_LIFE: f64 = 1.6;
 const CATCH_UP: f64 = 2.0;
+/// Explosions whose particles are alive at the same time.
+const BOOM_SLOTS: usize = 64;
+const BOOM_LIFE: f64 = 4.5;
+/// How far the fire of the preset goes.
+const BOOM_FIRE: f32 = 3.2;
 const SHINES: f32 = 5.0;
 
 /// One physics impact event rendered as a material-tinted dust puff.
@@ -51,6 +56,11 @@ pub(crate) struct Effects {
     dust_desc: EmitterDesc,
     pending_dust: Vec<ImpactDust>,
     dust_until: f64,
+    booms: Vec<PoolEmitterHandle>,
+    boom_next: usize,
+    boom_desc: EmitterDesc,
+    last_boom: u64,
+    boom_until: f64,
     time: f64,
     any_new: bool,
 }
@@ -83,6 +93,11 @@ impl Effects {
             dust_desc,
             pending_dust: Vec::new(),
             dust_until: 0.0,
+            booms: Vec::new(),
+            boom_next: 0,
+            boom_desc: presets::explosion(),
+            last_boom: 0,
+            boom_until: 0.0,
             time: 0.0,
             any_new: false,
         })
@@ -117,8 +132,8 @@ impl Effects {
     }
 
     pub fn has_splashes(&self, now: f64, library: &Library) -> bool {
-        now <= self.splash_until
-            || now <= self.dust_until
+        self.is_busy(now)
+            || library.air(|a| a.booms.last().is_some_and(|b| b.number > self.last_boom))
             || !self.pending_dust.is_empty()
             || self.pool.pending_hits() > 0
             || library.water(|w| w.has_recent_splashes(now))
@@ -147,11 +162,14 @@ impl Effects {
         if is_past {
             self.last_splash = 0;
             self.splash_until = 0.0;
-            self.dust_until = 0.0;
+            (self.dust_until, self.boom_until) = (0.0, 0.0);
             self.pending_dust.clear();
             self.any_new = false;
             for &h in self.splashes.iter().chain(&self.dusts) {
                 self.pool.restart(h);
+            }
+            for h in self.booms.drain(..) {
+                self.pool.remove_emitter(h);
             }
         }
         let gone: Vec<u32> = self
@@ -185,25 +203,23 @@ impl Effects {
         };
         self.pool.set_near_plane(eye.camera.near);
         self.pool.set_scene_color(targets.color.texture);
-        let booms: Vec<(Vec3, f32, f64)> = library.air(|plan| {
-            plan.booms.iter().map(|b| (b.at, crate::air_plan::fireball(b.power), b.since)).collect()
-        });
+        // What came since the last picture starts at its own time, not at that of the picture.
+        let last = self.last_boom;
+        let booms = library.air(|a| a.booms.iter().filter(|b| b.number > last).map(|b| b.since).fold(now, f64::min));
+        let others = scene.effects.iter().filter(|e| !self.live.contains_key(&e.entity.index)).map(|e| e.since);
+        // The tick that brings something ends at its time.
+        let birth = (others.fold(booms, f64::min) - scene.dt as f64).clamp(now - passed, now);
+        let is_busy = !self.live.is_empty() || self.is_busy(now - passed);
+        if is_busy {
+            self.flow(c, birth - (now - passed), &view)?;
+        }
+        let passed = now - birth;
         let mut any_live = false;
         for seen in &scene.effects {
             let Some(place) = scene.place(seen.entity, part) else { continue };
             let at = if seen.is_weather() { eye.place.position + Vec3::Y * 6.0 } else { place.position };
-            if airs.takes(&seen.kind, at) {
-                continue;
-            }
-            // Avoid double explosions when a physics `blast` already owns this event in `AirPlan`.
-            if seen.kind == "explosion"
-                && booms.iter().any(|&(bat, r, bsince)| {
-                    (now - bsince).abs() < 1.2 && at.distance(bat) <= (r * 1.5).max(2.5)
-                })
-            {
-                if let Some(old) = self.live.remove(&seen.entity.index) {
-                    self.pool.remove_emitter(old.handle);
-                }
+            // The air plan has all explosions, those of `blast`s too.
+            if seen.kind == "explosion" || airs.takes(&seen.kind, at) {
                 continue;
             }
             if !self.ready(seen, now)? {
@@ -218,8 +234,9 @@ impl Effects {
         }
         any_live |= self.queue_splashes(scene, library, now);
         any_live |= self.drain_impact_dust(scene, now);
+        any_live |= self.throw_bits(scene, library, now);
         let had_hits = self.pool.pending_hits() > 0;
-        if any_live || now <= self.splash_until || now <= self.dust_until || had_hits {
+        if any_live || self.is_busy(now) || had_hits {
             let mut fx_bodies: Vec<FxBody> = Vec::with_capacity(MAX_FX_BODIES);
             library.air(|plan| {
                 for b in &plan.boxes {
@@ -286,19 +303,15 @@ impl Effects {
             });
             fx_lights.truncate(48);
             self.pool.set_scene_lights(c, &fx_lights)?;
-            let mut left = passed.min(CATCH_UP);
+            let mut left = passed;
             if left <= 1e-6 && self.any_new {
                 left = scene.dt.max(1.0 / 60.0) as f64;
             }
             self.any_new = false;
-            while left > 1e-6 {
-                let step = if left > 0.05 { 1.0 / 30.0 } else { left };
-                self.pool.step(c, step as f32, &view)?;
-                left -= step;
-            }
+            self.flow(c, left, &view)?;
         }
         let mut order = Vec::with_capacity(DEPTH_SLICES as usize);
-        if any_live || now <= self.splash_until || now <= self.dust_until || had_hits {
+        if any_live || self.is_busy(now) || had_hits {
             for slice in 0..DEPTH_SLICES {
                 let (near, far) = slice_bounds(slice);
                 let mid = if far.is_finite() { 0.5 * (near + far) } else { near + 40.0 };
@@ -306,6 +319,55 @@ impl Effects {
             }
         }
         Ok((order, view))
+    }
+
+    fn is_busy(&self, now: f64) -> bool {
+        now <= self.splash_until || now <= self.dust_until || now <= self.boom_until
+    }
+
+    fn flow(&mut self, c: &mut Commands, long: f64, view: &FxView) -> Result<()> {
+        let mut left = long.min(CATCH_UP);
+        while left > 1e-6 {
+            let step = if left > 0.05 { 1.0 / 30.0 } else { left };
+            self.pool.step(c, step as f32, view)?;
+            left -= step;
+        }
+        Ok(())
+    }
+
+    /// Sparks, stones and embers of the explosions since the last picture. Where the air has no room for the fire and
+    /// smoke of one, those are particles too.
+    fn throw_bits(&mut self, scene: &Scene, library: &Library, now: f64) -> bool {
+        let last = self.last_boom;
+        let fresh: Vec<_> = library.air(|a| a.booms.iter().filter(|b| b.number > last).copied().collect());
+        for boom in fresh {
+            self.last_boom = self.last_boom.max(boom.number);
+            if now - boom.since > CATCH_UP || boom.power < 0.02 {
+                continue;
+            }
+            // An old number would let the sparks of an older one jump to this size.
+            if self.booms.len() == BOOM_SLOTS {
+                self.pool.remove_emitter(self.booms[self.boom_next % BOOM_SLOTS]);
+            }
+            let k = crate::air_plan::fireball(boom.power) / BOOM_FIRE;
+            let mut desc = self.boom_desc.clone();
+            if boom.is_in_air {
+                desc.name = "blast_bits".into();
+            }
+            desc.origin = boom.at;
+            desc.size = RangeF32::new(desc.size.min * k, desc.size.max * k);
+            desc.wind = scene.sky.wind;
+            let Ok(handle) = self.pool.add_emitter(desc, 0xb00_0001 + boom.number, true) else { break };
+            if self.booms.len() == BOOM_SLOTS {
+                self.booms[self.boom_next % BOOM_SLOTS] = handle;
+                self.boom_next += 1;
+            } else {
+                self.booms.push(handle);
+            }
+            self.any_new = true;
+            self.boom_until = self.boom_until.max(now + if boom.is_in_air { BOOM_LIFE } else { self.boom_desc.duration as f64 });
+        }
+        now <= self.boom_until
     }
 
     fn drain_impact_dust(&mut self, scene: &Scene, now: f64) -> bool {
@@ -415,7 +477,7 @@ impl Effects {
             let Some(base) = presets::by_name(&seen.kind) else { return Ok(false) };
             let bounces = matches!(
                 seen.kind.as_str(),
-                "sparks" | "rain" | "splash" | "water_splash" | "explosion" | "leaves" | "snow"
+                "sparks" | "rain" | "splash" | "water_splash" | "leaves" | "snow"
             );
             let handle = self.pool.add_emitter(base.clone(), index as u64 + 1, bounces)?;
             self.any_new = true;
@@ -465,7 +527,6 @@ fn aim(base: &EmitterDesc, seen: &EffectSeen, at: Vec3, turn: aero_math::Quat, s
         other => other.clone(),
     };
     let feels = match seen.kind.as_str() {
-        "explosion" => 1.0,
         "smoke" | "snow" | "leaves" => 0.55,
         "rain" | "fire" | "dust" => 0.25,
         _ => 0.0,

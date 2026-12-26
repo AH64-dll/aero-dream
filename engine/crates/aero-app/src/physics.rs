@@ -8,9 +8,9 @@ use aero_mech::{
 };
 use aero_mech2d::{is_flat_world, Mechanics2D};
 use aero_minds::{Minds, NavGeometry};
-use aero_render::{Felled, GroundMesh, Library, Log, Shape, Solid, WaterGridRef};
+use aero_render::{Felled, GroundMesh, Library, Log, Shape, ShowBoom, Solid, WaterGridRef};
 use aero_script::abi::{RayAsk, RayHit};
-use aero_script::{row_of, rows, Body, Model, Place, Smoke, Terrain};
+use aero_script::{row_of, rows, Body, Effect, Model, Place, Smoke, Terrain};
 use aero_terrain::{apply_edit_to_tile, SolidSquare, TerrainEdit, TerrainKind, TerrainTile};
 use aero_world::{Entity, Text, World};
 use std::cell::RefCell;
@@ -537,7 +537,11 @@ impl Physics {
         let (entities, all) = rows::<Smoke>(world);
         let smokes: Vec<_> = entities.iter().zip(all).filter_map(|(i, s)| Some((world.entity(*i)?, *s, row_of::<Place>(world, *i)?.position))).collect();
         let booms: &[_] = if self.is_on { &self.mechanics.booms } else { &[] };
-        self.library.air(|air| air.tick(&smokes, world.tick as f64 * dt as f64, booms.iter().copied(), |bounds| {
+        let (entities, all) = rows::<Effect>(world);
+        let shows: Vec<_> = entities.iter().zip(all).filter(|(_, e)| e.on != 0 && world.texts.get(e.kind) == "explosion").filter_map(|(i, e)| {
+            Some(ShowBoom { entity: world.entity(*i)?, burst: e.burst, at: row_of::<Place>(world, *i)?.position, size: e.size })
+        }).collect();
+        self.library.air(|air| air.tick(&smokes, &shows, world.tick as f64 * dt as f64, booms.iter().copied(), |bounds| {
             if !self.is_on {
                 return Default::default();
             }

@@ -412,8 +412,8 @@ impl GpuPoolFx {
             }
             if n > 0 {
                 let seed = self.frame_seed ^ (st.seed as u32) ^ (slot as u32 * 97);
-                if st.desc.name == "explosion" {
-                    push_explosion_jobs(slot as u32, n, seed, self.capacity as u32, self.spare, &mut jobs, &mut total_spawns);
+                if matches!(st.desc.name.as_str(), "explosion" | "blast_bits") {
+                    push_explosion_jobs(slot as u32, n, seed, self.capacity as u32, self.spare, st.desc.name == "blast_bits", &mut jobs, &mut total_spawns);
                 } else if st.desc.name == "fire" {
                     push_fire_jobs(slot as u32, n, seed, self.capacity as u32, self.spare, &mut jobs, &mut total_spawns);
                 } else {

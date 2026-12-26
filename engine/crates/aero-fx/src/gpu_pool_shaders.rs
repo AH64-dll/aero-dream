@@ -374,9 +374,11 @@ void main() {{
                 d.y = abs(d.y) * 0.88 + 0.16;
                 d = normalize(d);
                 pos += d * 0.22 * sc;
-                vel = d * (9.5 + p_rand(rng) * 13.5) * qk;
-                sz = (0.065 + p_rand(rng) * 0.065) * clamp(qk, 0.55, 3.6);
-                lf = 0.45 + p_rand(rng) * 0.72;
+                // A few fly very far.
+                float fast = p_rand(rng);
+                vel = d * (12.0 + fast * fast * 34.0) * qk;
+                sz = (0.055 + p_rand(rng) * 0.06) * clamp(qk, 0.55, 3.6);
+                lf = 0.5 + p_rand(rng) * 1.0;
             }} else if (role == 4u) {{
                 // Angular dark thrown debris chunks that draw continuous tapered smoke ribbons.
                 vec3 d = p_rand_dir(rng);

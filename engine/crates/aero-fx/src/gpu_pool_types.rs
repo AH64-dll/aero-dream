@@ -222,7 +222,7 @@ pub(crate) fn kind_mode_and_mix(desc: &EmitterDesc) -> (u32, f32, f32, u32) {
         "water_splash" | "splash" => (4, 0.14, 0.55, 4),
         "magic" | "portal" => (5, 0.88, 0.0, 0),
         "sparks" | "blood_free_hit" => (6, 0.94, 1.55, 4),
-        "explosion" => (7, 0.0, 0.0, 0),
+        "explosion" | "blast_bits" => (7, 0.0, 0.0, 0),
         "rain" => (8, 0.06, 3.8, 4),
         "snow" => (9, 0.0, 0.0, 0),
         "leaves" => (10, 0.0, 0.0, 0),
@@ -239,6 +239,7 @@ pub(crate) fn push_explosion_jobs(
     seed: u32,
     cap: u32,
     spare: bool,
+    only_bits: bool,
     jobs: &mut Vec<SpawnJob>,
     total: &mut u32,
 ) {
@@ -254,7 +255,7 @@ pub(crate) fn push_explosion_jobs(
     ];
     for (role, raw_c) in layers {
         let count = raw_c.min(cap.saturating_sub(*total));
-        if count == 0 {
+        if count == 0 || only_bits && !matches!(role, ROLE_SPARKS | ROLE_DEBRIS | ROLE_EMBERS) {
             continue;
         }
         jobs.push(SpawnJob {

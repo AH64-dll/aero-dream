@@ -47,6 +47,21 @@ pub(crate) struct Boom {
     pub at: Vec3,
     pub power: f32,
     pub since: f64,
+    /// Goes up with each one.
+    pub number: u64,
+    /// Of an `effect`: it pushes nothing and leaves no soot.
+    pub is_look: bool,
+    /// Whether a box shows its fire and smoke. If all boxes are taken elsewhere, flat pictures have to do.
+    pub is_in_air: bool,
+}
+
+/// An `effect` that is an explosion.
+#[derive(Clone, Copy, Debug)]
+pub struct ShowBoom {
+    pub entity: Entity,
+    pub burst: u32,
+    pub at: Vec3,
+    pub size: f32,
 }
 
 /// What moved in a box at some time.
@@ -82,10 +97,17 @@ const MOVING: usize = 200_000;
 /// Cells for speed in a box of usual detail.
 const CELLS: f32 = 90_000.0;
 /// Boxes of explosions at the same time. More explosions share them.
-const BLAST_BOXES: usize = 3;
+const BLAST_BOXES: usize = 6;
 pub const MOST: usize = 8;
 /// Seconds that the smoke of an explosion stays.
 const BLAST_LASTS: f64 = 14.0;
+
+/// How far the fire of an `effect` of size 1 goes.
+const SHOW_FIRE: f32 = 3.2;
+
+fn is_same_place(boom: &Boom, at: Vec3, power: f32) -> bool {
+    boom.at.distance(at) < (fireball(boom.power.max(power)) * 1.5).max(2.5)
+}
 
 fn root3(x: f32) -> f32 {
     aero_math::powf(x.max(1e-9), 1.0 / 3.0)
@@ -141,14 +163,25 @@ pub struct AirPlan {
     pub(crate) booms: Vec<Boom>,
     next: u32,
     time: f64,
+    /// Which `effect`s have already gone off, and when.
+    shown: Vec<(Entity, u32, f64)>,
+    ticked: f64,
+    last_boom: u64,
+    /// Where the last picture was seen from.
+    pub(crate) eye: Vec3,
 }
 
 impl AirPlan {
     /// After each tick: explosions of this tick with their power, and what is solid in a box. That is what never moves,
     /// and what may.
-    pub fn tick(&mut self, smokes: &[(Entity, Smoke, Vec3)], now: f64, blasts: impl Iterator<Item = (Vec3, f32)>, solids: impl Fn(&Aabb) -> (Vec<Solid>, Vec<Solid>)) {
+    pub fn tick(&mut self, smokes: &[(Entity, Smoke, Vec3)], shows: &[ShowBoom], now: f64, blasts: impl Iterator<Item = (Vec3, f32)>, solids: impl Fn(&Aabb) -> (Vec<Solid>, Vec<Solid>)) {
         self.sync(smokes, now);
-        self.booms.extend(blasts.map(|(at, power)| Boom { at, power, since: now }));
+        for (at, power) in blasts {
+            // Whoever made an effect for this blast by hand gets one explosion, not two.
+            self.booms.retain(|b| !(b.is_look && is_same_place(b, at, power)));
+            self.add_boom(at, power, now, false);
+        }
+        self.show(shows, now);
         self.for_booms(now);
         for b in &mut self.boxes {
             let (still, moving) = solids(&b.bounds());
@@ -163,9 +196,36 @@ impl AirPlan {
         }
     }
 
+    fn add_boom(&mut self, at: Vec3, power: f32, now: f64, is_look: bool) {
+        self.last_boom += 1;
+        self.booms.push(Boom { at, power, since: now, number: self.last_boom, is_look, is_in_air: false });
+    }
+
+    /// Lets each `effect` go off when it is new, or when its `burst` was changed.
+    fn show(&mut self, shows: &[ShowBoom], now: f64) {
+        if now <= self.ticked {
+            // Back in time: what went off later has not yet done so.
+            self.shown.retain(|s| s.2 < now);
+        }
+        self.ticked = now;
+        self.shown.retain(|s| shows.iter().any(|o| o.entity == s.0));
+        for one in shows {
+            match self.shown.iter_mut().find(|s| s.0 == one.entity) {
+                Some(s) if s.1 == one.burst => continue,
+                Some(s) => (s.1, s.2) = (one.burst, now),
+                None => self.shown.push((one.entity, one.burst, now)),
+            }
+            let size = one.size.clamp(0.05, 100.0) * (SHOW_FIRE / 1.7);
+            let power = size * size * size;
+            if one.at.is_finite() && !self.booms.iter().any(|b| !b.is_look && is_same_place(b, one.at, power)) {
+                self.add_boom(one.at, power, now, true);
+            }
+        }
+    }
+
     /// The explosions of the last tick, with their power.
     pub fn booms_now(&self) -> impl Iterator<Item = (Vec3, f32)> + '_ {
-        self.booms.iter().filter(|b| b.since == self.time).map(|b| (b.at, b.power))
+        self.booms.iter().filter(|b| b.since == self.time && !b.is_look).map(|b| (b.at, b.power))
     }
 
     /// Another game, or another time in it.
@@ -200,19 +260,32 @@ impl AirPlan {
 
     /// Explosions bring smoke of their own if they are in nobody's box.
     fn for_booms(&mut self, now: f64) {
-        let mut lost: Vec<Boom> = Vec::new();
-        for boom in self.booms.iter().filter(|b| b.power >= 0.02 && now - b.since < 0.01) {
-            let room = fireball(boom.power);
-            match self.boxes.iter_mut().find(|b| b.holds(boom.at + Vec3::Y * room, room * 0.8)) {
-                Some(b) if b.owner.is_none() => b.until = b.until.max(boom.since + BLAST_LASTS),
-                Some(_) => {}
-                None => lost.push(*boom),
+        loop {
+            let mut lost: Vec<Boom> = Vec::new();
+            for boom in self.booms.iter().filter(|b| b.power >= 0.02 && now - b.since < 0.01) {
+                let room = fireball(boom.power);
+                match self.boxes.iter_mut().find(|b| b.holds(boom.at + Vec3::Y * room, room * 0.8)) {
+                    Some(b) if b.owner.is_none() => b.until = b.until.max(boom.since + BLAST_LASTS),
+                    Some(_) => {}
+                    None => lost.push(*boom),
+                }
             }
+            let eye = self.eye;
+            let looks = |b: &Boom| fireball(b.power) / (b.at.distance(eye) + 5.0);
+            let Some(first) = lost.iter().copied().max_by(|a, b| looks(a).total_cmp(&looks(b))) else { break };
+            let others = self.boxes.iter().filter(|b| b.owner.is_none()).count();
+            if self.boxes.len() >= MOST || others >= BLAST_BOXES {
+                break;
+            }
+            self.make_room(first, lost, now, others);
         }
-        let Some(first) = lost.iter().copied().max_by(|a, b| a.power.total_cmp(&b.power)) else { return };
-        if self.boxes.len() >= MOST || self.boxes.iter().filter(|b| b.owner.is_none()).count() >= BLAST_BOXES {
-            return;
+        for boom in self.booms.iter_mut().filter(|b| now - b.since < 0.01) {
+            let fire = fireball(boom.power);
+            boom.is_in_air = self.boxes.iter().any(|b| b.holds(boom.at + Vec3::Y * (fire * 0.5), -0.2 * fire));
         }
+    }
+
+    fn make_room(&mut self, first: Boom, mut lost: Vec<Boom>, now: f64, others: usize) {
         // One box around the strongest and all that are near enough to it.
         let reach = |b: &Boom| fireball(b.power) * 3.2;
         let mut bounds = Aabb::around(first.at, Vec3::splat(reach(&first)));
@@ -230,7 +303,7 @@ impl AirPlan {
         // The ground isn't far below an explosion, and smoke rises.
         let (bottom, top) = (low - (fire * 0.8).min(4.0), bounds.max.y + fire * 1.6);
         let half = Vec3::new((bounds.max.x - bounds.min.x) * 0.5, (top - bottom) * 0.5, (bounds.max.z - bounds.min.z) * 0.5);
-        let look = Smoke { half, color: Vec3::splat(0.55), lasts: 4.5, dusty: 0.6, detail: 1.6, ..Smoke::default() };
+        let look = Smoke { half, color: Vec3::splat(0.55), lasts: 4.5, dusty: 0.6, detail: 1.6 / (1 + others) as f32, ..Smoke::default() };
         self.next += 1;
         let middle = Vec3::new(bounds.center().x, bottom + half.y, bounds.center().z);
         let mut new = AirBox::new(self.next, None, look, middle, now - 1.0 / 60.0);
@@ -276,14 +349,37 @@ mod tests {
         let mut plan = AirPlan::default();
         let nothing = |_: &Aabb| (Vec::new(), Vec::new());
         let all = (0..80).map(|i| (Vec3::new((i % 10) as f32 * 4.0, 1.0, (i / 10) as f32 * 4.0), 3.0));
-        plan.tick(&[], 1.0, all, nothing);
+        plan.tick(&[], &[], 1.0, all, nothing);
         for tick in 1..10 {
-            plan.tick(&[], 1.0 + tick as f64 / 60.0, std::iter::empty(), nothing);
+            plan.tick(&[], &[], 1.0 + tick as f64 / 60.0, std::iter::empty(), nothing);
         }
         assert!(!plan.boxes.is_empty() && plan.boxes.len() <= BLAST_BOXES);
         assert_eq!(plan.boxes[0].moments.len(), 10);
         assert_eq!(plan.flashes(1.1).len(), 80);
-        plan.tick(&[], 20.0, std::iter::empty(), nothing);
+        plan.tick(&[], &[], 20.0, std::iter::empty(), nothing);
         assert!(plan.boxes.is_empty() && plan.booms.is_empty());
+    }
+
+    #[test]
+    fn effects_go_off_once() {
+        let mut plan = AirPlan::default();
+        let nothing = |_: &Aabb| (Vec::new(), Vec::new());
+        let one = |index, burst, x| ShowBoom { entity: Entity { index, generation: 1 }, burst, at: Vec3::new(x, 1.0, 0.0), size: 1.0 };
+        let mut count = |shows: &[ShowBoom], now: f64, blast: Option<(Vec3, f32)>| {
+            let before = plan.last_boom;
+            plan.tick(&[], shows, now, blast.into_iter(), nothing);
+            assert!(plan.booms.iter().all(|b| b.is_in_air));
+            plan.last_boom - before
+        };
+        assert_eq!(count(&[one(1, 0, 0.0)], 1.0, None), 1);
+        assert_eq!(count(&[one(1, 0, 0.0)], 1.1, None), 0);
+        assert_eq!(count(&[one(1, 1, 0.0)], 1.2, None), 1);
+        // Back to where it was there, and to where it was not.
+        assert_eq!(count(&[one(1, 0, 0.0)], 1.05, None), 1);
+        assert_eq!(count(&[], 0.5, None), 0);
+        assert_eq!(count(&[one(1, 0, 0.0)], 1.0, None), 1);
+        // With a blast at the same place there is only that one.
+        assert_eq!(count(&[one(1, 0, 0.0), one(2, 0, 30.0)], 2.0, Some((Vec3::new(30.0, 1.0, 0.0), 20.0))), 1);
+        assert_eq!(plan.booms_now().count(), 1);
     }
 }

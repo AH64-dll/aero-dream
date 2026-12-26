@@ -99,12 +99,13 @@ void main() {{
                     }}
                 }}
             }}
-            col = vec4(ground_c, smoothstep(0.0, 0.06, t) * smoothstep(1.0, 0.34, t) * 0.72);
+            col = vec4(ground_c, smoothstep(0.0, 0.06, t) * smoothstep(1.0, 0.34, t) * 0.5);
         }} else if (role == 3u) {{
             mode = 6u;
             sz = gp.misc.x;
-            col = vec4(1.0, mix(0.90, 0.25, t), mix(0.48, 0.04, t), (1.0 - t) * 0.95);
-            add_mix = 0.94; stretch_vel = true; stretch_k = 1.85;
+            // Glowing steel cools from yellow to red, and flies too fast to be seen as a point.
+            col = vec4(1.0, mix(0.58, 0.10, sqrt(t)), mix(0.20, 0.01, sqrt(t)), (1.0 - t * t) * 0.95);
+            add_mix = 0.45; stretch_vel = true; stretch_k = 4.2;
         }} else if (role == 4u) {{
             mode = 12u;
             sz = gp.misc.x;
@@ -290,7 +291,7 @@ void main() {{
         float len = (mode == 14u)
             ? max(sz * 1.45, vlen * 0.22 + sz * 0.8)
             : max(sz * (1.0 + vlen * stretch_k * 0.18), sz);
-        float min_w = (mode == 6u || mode == 8u) ? ((view_z > 24.0 ? 3.5 : 2.6) * max(view_z, 0.25) / (proj_scale * vp_sz.y)) : 0.0;
+        float min_w = (mode == 6u || mode == 8u) ? ((view_z > 24.0 ? 4.6 : 4.2) * max(view_z, 0.25) / (proj_scale * vp_sz.y)) : 0.0;
         float w = (mode == 14u) ? max(sz * 0.62, 0.06) : max(sz * 0.60, min_w);
         wp = pos + side * (q.x * w) + dir * (q.y * len);
     }} else {{
@@ -522,7 +523,8 @@ void main() {{
         float end_fade = (1.0 - smoothstep(0.42, 1.0, abs(qc.y))) * (1.0 - smoothstep(0.35, 1.0, abs(qc.x)));
         float spark = exp(-(qc.x * qc.x * 6.5 + qc.y * qc.y * 3.4)) * end_fade;
         mask_a = spark;
-        rgb = mix(v_col.rgb, vec3(1.0, 0.96, 0.84), spark * 0.62) * (max(gain, 1.0) * 1.75);
+        float hot = spark * 0.62 * (1.0 - v_misc.x) * (1.0 - v_misc.x);
+        rgb = mix(v_col.rgb, vec3(1.0, 0.92, 0.72), hot) * (max(gain, 1.0) * mix(1.75, 0.7, sqrt(v_misc.x)));
     }} else if (mode == 16u) {{
         // Glass glitter: crisp sharp specular glint that twinkles strongly.
         vec2 qc = v_uv * 2.0 - 1.0;
@@ -648,13 +650,13 @@ void main() {{
             vec3 soot_c = mix(vec3(0.022, 0.020, 0.019), vec3(0.36, 0.35, 0.34), smoothstep(0.75, 1.85, age_s));
             vec3 lit_soot = soot_c * (0.62 + 0.38 * smp.g) * total_l;
             // Saturated ACES fuel ramp: blazing orange/crimson/gold (never flat beige-grey!).
-            vec3 fire_c = blackbody(heat * 0.92) * (0.36 + heat * 1.35);
+            vec3 fire_c = blackbody(heat * 0.92) * vec3(1.0, 0.72, 0.5) * (0.36 + heat * 1.35) * (max(gain, 1.0) * 0.7);
             // Subtle white-hot inner flash core only at the very start (0..0.10 s).
             float young_core = (1.0 - smoothstep(0.02, 0.12, age_s)) * (1.0 - smoothstep(0.0, 0.72, r_frac));
             fire_c += vec3(1.0, 0.82, 0.42) * young_core * 1.8;
             rgb = mix(lit_soot, fire_c, smoothstep(0.28, 0.58, heat));
         }}
-        float dist_k = clamp(v_misc.w / 140.0, 0.0, 0.30);
+        float dist_k = clamp(v_misc.w / 900.0, 0.0, 0.30);
         rgb = mix(rgb, amb * 1.10, dist_k * (1.0 - mask_a * 0.5));
         float qb = smoothstep(0.0, 0.12, min(min(v_uv.x, 1.0 - v_uv.x), min(v_uv.y, 1.0 - v_uv.y)));
         mask_a *= qb;

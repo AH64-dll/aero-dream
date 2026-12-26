@@ -272,7 +272,8 @@ impl Minds {
             while gi < self.goal_slots.len() {
                 if self.goal_slots[gi].seen != stamp {
                     let dead_ei = self.goal_slots[gi].entity.index as usize;
-                    if dead_ei < self.goal_slot_map.len() {
+                    // Somebody new may already have its number.
+                    if self.goal_slot_map.get(dead_ei) == Some(&(gi as u32)) {
                         self.goal_slot_map[dead_ei] = u32::MAX;
                     }
                     self.goal_slots.swap_remove(gi);
