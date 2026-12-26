@@ -488,17 +488,19 @@ impl Physics {
         }
         self.last_had_ragdolls = true;
         let tmpl = Ragdoll::humanoid_template(1.0);
+        let (_, anchors) = aero_anim::humanoid_skeleton();
         self.library.set_ragdolls(
             views.map(|(entity, poses)| {
                 let is_proc = row_of::<Model>(world, entity.index)
                     .map(|m| world.texts.get(m.shape))
                     .is_some_and(|s| s == HUMANOID_SHAPE || s.starts_with("humanoid "));
                 let bones: Vec<(Quat, Vec3)> = if is_proc && poses.len() == tmpl.len() {
-                    poses.iter().zip(&tmpl).map(|(&(p, q), b)| {
+                    let large: Vec<(Quat, Vec3)> = poses.iter().zip(&tmpl).map(|(&(p, q), b)| {
                         let turn = q * b.rotation.conjugate();
                         let rest = b.position - Vec3::Y * 0.9;
                         (turn, p - turn * rest)
-                    }).collect()
+                    }).collect();
+                    aero_anim::body_from_ragdoll(&large, &anchors)
                 } else {
                     poses.iter().map(|&(p, q)| (q, p)).collect()
                 };

@@ -101,6 +101,12 @@ pub fn move_info(name: &str) -> Option<(f32, bool)> {
 
 /// Evaluates any built-in humanoid move into `pose` (starting from `rest_soa` before calling).
 pub fn evaluate_move(name: &str, time: f32, pose: &mut Pose) -> bool {
+    let is_known = write_move(name, time, pose);
+    share_spine(pose);
+    is_known
+}
+
+fn write_move(name: &str, time: f32, pose: &mut Pose) -> bool {
     let key = norm_key(name);
     let t = time;
     drop_arms(pose, 0.16, 0.24);

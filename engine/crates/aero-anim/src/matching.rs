@@ -1,0 +1,672 @@
+//! Finds the moment of a recording that fits what a figure does and wants to do next, and goes on from there without a
+//! jump. This is "motion matching": nobody says which recording follows which.
+use crate::character::*;
+use crate::motions::*;
+use crate::skeleton::{Pose, Skeleton};
+use aero_math::{atan2, cos, exp, sin, Affine, Quat, Vec3};
+
+/// What is compared: feet (6), their speed (6), the hips' speed (3), and where the path (6) and the view (6) go. The
+/// rest is zero, to fill four times eight lanes.
+const WIDTH: usize = 32;
+const FEET: usize = 0;
+const FEET_SPEED: usize = 6;
+const HIPS_SPEED: usize = 12;
+const AHEAD: usize = 15;
+const VIEW: usize = 21;
+type Traits = [f32; WIDTH];
+/// How many moments ahead the path is compared.
+const LATER: [usize; 3] = [10, 20, 30];
+/// The last moments of a take don't know where it would have gone.
+const TAIL: usize = 20;
+const SMALL: usize = 16;
+const LARGE: usize = 4;
+/// Seconds between two searches of a figure.
+const PATIENCE: f32 = 0.1;
+/// Half of a jump between two recordings is gone after so many seconds.
+const HALF_LIFE: f32 = 0.09;
+/// The middle of a body is so high above its soles.
+const MIDDLE: f32 = 0.9;
+
+#[derive(Clone, Copy)]
+struct Bounds {
+    low: Traits,
+    high: Traits,
+}
+
+struct Section {
+    style: String,
+    first: usize,
+    /// Moments that may be chosen.
+    count: usize,
+    /// Its first block of `SMALL` moments, and its first one of `LARGE` of those.
+    small: usize,
+    large: usize,
+}
+
+/// Recordings that can be searched.
+pub struct Finder {
+    pub motions: Motions,
+    traits: Vec<Traits>,
+    middle: Traits,
+    scale: Traits,
+    small: Vec<Bounds>,
+    large: Vec<Bounds>,
+    sections: Vec<Section>,
+    /// How high the pelvis of the common body is.
+    pelvis: f32,
+}
+
+/// The part of a take's name before the last underscore.
+pub fn style_of(take: &str) -> &str {
+    take.rsplit_once('_').map_or(take, |(style, _)| style)
+}
+
+fn local(v: Vec3, heading: f32) -> Vec3 {
+    let (s, c) = (sin(heading), cos(heading));
+    Vec3::new(c * v.x - s * v.z, v.y, s * v.x + c * v.z)
+}
+
+fn ahead(heading: f32) -> Vec3 {
+    Vec3::new(-sin(heading), 0.0, -cos(heading))
+}
+
+#[inline]
+fn apart(a: &Traits, b: &Traits) -> f32 {
+    let mut lanes = [0.0f32; 8];
+    for k in 0..WIDTH / 8 {
+        for i in 0..8 {
+            let d = a[k * 8 + i] - b[k * 8 + i];
+            lanes[i] += d * d;
+        }
+    }
+    lanes.iter().sum()
+}
+
+/// How near a box is at best.
+#[inline]
+fn apart_from(a: &Traits, b: &Bounds) -> f32 {
+    let mut lanes = [0.0f32; 8];
+    for k in 0..WIDTH / 8 {
+        for i in 0..8 {
+            let v = a[k * 8 + i];
+            let d = (b.low[k * 8 + i] - v).max(v - b.high[k * 8 + i]).max(0.0);
+            lanes[i] += d * d;
+        }
+    }
+    lanes.iter().sum()
+}
+
+fn around(all: &[Traits]) -> Bounds {
+    let mut out = Bounds { low: [f32::MAX; WIDTH], high: [f32::MIN; WIDTH] };
+    for t in all {
+        for i in 0..WIDTH {
+            out.low[i] = out.low[i].min(t[i]);
+            out.high[i] = out.high[i].max(t[i]);
+        }
+    }
+    out
+}
+
+impl Finder {
+    pub fn new(motions: Motions) -> Finder {
+        let (skeleton, _) = humanoid_skeleton();
+        let mut feet = Vec::with_capacity(motions.len());
+        for m in 0..motions.len() {
+            let pelvis = Affine { position: motions.pelvis_at(m), rotation: motions.turn_at(m, H_PELVIS), scale: Vec3::ONE };
+            let foot = |bones: [usize; 3]| bones.iter().fold(pelvis, |above, bone| {
+                above.child(&Affine { position: skeleton.bind_local[*bone].position, rotation: motions.turn_at(m, *bone), scale: Vec3::ONE })
+            }).position;
+            feet.push([foot([H_THIGH_L, H_SHIN_L, H_FOOT_L]), foot([H_THIGH_R, H_SHIN_R, H_FOOT_R])]);
+        }
+        let mut traits = vec![[0.0; WIDTH]; motions.len()];
+        for take in &motions.takes {
+            let (first, end) = (take.first as usize, (take.first + take.count) as usize);
+            for m in first..end {
+                let [x, z, heading] = motions.path_at(m);
+                let at = Vec3::new(x, 0.0, z);
+                // Where something is, seen from this moment.
+                let seen = |other: usize, v: Vec3| {
+                    let [x, z, h] = motions.path_at(other);
+                    local(Vec3::new(x, 0.0, z) + local(v, -h) - at, heading)
+                };
+                let (a, b) = (m.max(first + 1) - 1, (m + 1).min(end - 1));
+                let speed = RATE / (b - a).max(1) as f32;
+                let t = &mut traits[m];
+                for side in 0..2 {
+                    put(t, FEET + side * 3, feet[m][side]);
+                    put(t, FEET_SPEED + side * 3, (seen(b, feet[b][side]) - seen(a, feet[a][side])) * speed);
+                }
+                put(t, HIPS_SPEED, (seen(b, motions.pelvis_at(b)) - seen(a, motions.pelvis_at(a))) * speed);
+                for (k, later) in LATER.iter().enumerate() {
+                    let l = (m + later).min(end - 1);
+                    let to = seen(l, Vec3::ZERO);
+                    let view = ahead(motions.path_at(l)[2] - heading);
+                    (t[AHEAD + k * 2], t[AHEAD + k * 2 + 1]) = (to.x, to.z);
+                    (t[VIEW + k * 2], t[VIEW + k * 2 + 1]) = (view.x, view.z);
+                }
+            }
+        }
+        // Each kind of thing gets one scale, so that its parts keep their proportions.
+        let count = traits.len().max(1) as f32;
+        let (mut middle, mut scale) = ([0.0; WIDTH], [0.0; WIDTH]);
+        let kinds: [(usize, usize, f32); 11] = [
+            (0, 3, 0.75), (3, 3, 0.75), (6, 3, 1.0), (9, 3, 1.0), (12, 3, 1.0),
+            (15, 2, 1.0), (17, 2, 1.0), (19, 2, 1.0), (21, 2, 1.5), (23, 2, 1.5), (25, 2, 1.5),
+        ];
+        for (first, long, weight) in kinds {
+            let mut spread = 0.0;
+            for i in first..first + long {
+                middle[i] = traits.iter().map(|t| t[i]).sum::<f32>() / count;
+                spread += (traits.iter().map(|t| (t[i] - middle[i]) * (t[i] - middle[i])).sum::<f32>() / count).sqrt();
+            }
+            scale[first..first + long].fill(weight / (spread / long as f32).max(1e-3));
+        }
+        for t in &mut traits {
+            for i in 0..WIDTH {
+                t[i] = (t[i] - middle[i]) * scale[i];
+            }
+        }
+        let (mut small, mut large, mut sections) = (Vec::new(), Vec::new(), Vec::new());
+        for take in &motions.takes {
+            let (first, count) = (take.first as usize, (take.count as usize).max(TAIL + 1) - TAIL);
+            sections.push(Section { style: style_of(&take.name).to_string(), first, count, small: small.len(), large: large.len() });
+            for block in traits[first..first + count].chunks(SMALL * LARGE) {
+                large.push(around(block));
+                small.extend(block.chunks(SMALL).map(around));
+            }
+        }
+        let pelvis = skeleton.bind_model[H_PELVIS].position.y;
+        Finder { motions, traits, middle, scale, small, large, sections, pelvis }
+    }
+
+    pub fn has_style(&self, style: &str) -> bool {
+        self.sections.iter().any(|s| s.style == style)
+    }
+
+    /// The moment nearest to what is asked for, if it is nearer than `limit`.
+    fn nearest(&self, asked: &Traits, style: &str, limit: f32) -> Option<(usize, f32)> {
+        let (mut best, mut found) = (limit, None);
+        for s in self.sections.iter().filter(|s| s.style == style) {
+            for l in 0..s.count.div_ceil(SMALL * LARGE) {
+                if apart_from(asked, &self.large[s.large + l]) >= best {
+                    continue;
+                }
+                for b in l * LARGE..((l + 1) * LARGE).min(s.count.div_ceil(SMALL)) {
+                    if apart_from(asked, &self.small[s.small + b]) >= best {
+                        continue;
+                    }
+                    for m in s.first + b * SMALL..s.first + ((b + 1) * SMALL).min(s.count) {
+                        let cost = apart(asked, &self.traits[m]);
+                        if cost < best {
+                            (best, found) = (cost, Some((m, cost)));
+                        }
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// Metres in a second along the path, seen from the body.
+    pub fn speed_at(&self, moment: usize) -> Vec3 {
+        let Some(take) = self.motions.take_of(moment) else { return Vec3::ZERO };
+        let (first, last) = (take.first as usize, (take.first + take.count) as usize - 1);
+        let (a, b) = (moment.max(first + 3) - 3, (moment + 3).min(last));
+        let ([ax, az, _], [bx, bz, _]) = (self.motions.path_at(a), self.motions.path_at(b));
+        local(Vec3::new(bx - ax, 0.0, bz - az), self.motions.path_at(moment)[2]) * (RATE / (b - a).max(1) as f32)
+    }
+
+    fn scaled(&self, traits: &mut Traits, first: usize) {
+        for i in first..WIDTH {
+            traits[i] = (traits[i] - self.middle[i]) * self.scale[i];
+        }
+    }
+}
+
+fn put(t: &mut Traits, at: usize, v: Vec3) {
+    (t[at], t[at + 1], t[at + 2]) = (v.x, v.y, v.z);
+}
+
+/// What a figure does in a tick, in the world.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Want {
+    pub at: Vec3,
+    pub velocity: Vec3,
+    /// The velocity that it is about to have.
+    pub wish: Vec3,
+    pub heading: f32,
+    /// Radians in a second.
+    pub turning: f32,
+    /// How high and how steep the ground is under each foot, against the ground under the body.
+    pub ground: Option<[(f32, Vec3); 2]>,
+    /// It stands, instead of being in the air.
+    pub grounded: bool,
+    /// Metres that it sinks into its knees.
+    pub dip: f32,
+    pub dt: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Foot {
+    /// Where the ball of the foot is.
+    ball: Vec3,
+    /// Where it stands, as long as it does.
+    held: Option<Vec3>,
+    /// How far it is from where the recording would have it.
+    off: Vec3,
+    lift: f32,
+    slope: Vec3,
+}
+
+/// A moving figure: what of the recordings it does, and the rest of the last jump between two of them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Figure {
+    /// 0 for none. Another number than before means that poses come from elsewhere now.
+    source: u32,
+    moment: u32,
+    part: f32,
+    wait: f32,
+    /// How fast the recording runs.
+    rate: f32,
+    /// The last two poses, the newer one first.
+    was: [([[u16; 3]; MOVED], Vec3); 2],
+    known: u32,
+    /// What has to be added to the pose, and how fast that changes.
+    off: [(Vec3, Vec3); MOVED],
+    off_pelvis: (Vec3, Vec3),
+    is_settled: bool,
+    /// How far the hips are turned out of the way of the chest, because the recording goes in another direction.
+    slant: f32,
+    /// How high the body is, as if it went up a step gradually.
+    high: f32,
+    feet: [Foot; 2],
+}
+
+impl Default for Figure {
+    fn default() -> Figure {
+        Figure {
+            source: 0, moment: 0, part: 0.0, wait: 0.0, rate: 1.0, was: [([[0; 3]; MOVED], Vec3::ZERO); 2], known: 0,
+            off: [(Vec3::ZERO, Vec3::ZERO); MOVED], off_pelvis: (Vec3::ZERO, Vec3::ZERO), is_settled: true, slant: 0.0, high: f32::NAN,
+            feet: [Foot::default(); 2],
+        }
+    }
+}
+
+/// A turn as an axis times an angle, the short way around.
+fn log(q: Quat) -> Vec3 {
+    let q = if q.w < 0.0 { Quat::new(-q.x, -q.y, -q.z, -q.w) } else { q };
+    let v = q.vector();
+    let long = v.length();
+    if long < 1e-4 { v * 2.0 } else { v * (2.0 * atan2(long, q.w) / long) }
+}
+
+fn turn_by(v: Vec3) -> Quat {
+    let angle = v.length();
+    if angle < 1e-4 {
+        return Quat::new(v.x * 0.5, v.y * 0.5, v.z * 0.5, 1.0).normalize();
+    }
+    let s = sin(angle * 0.5) / angle;
+    Quat::new(v.x * s, v.y * s, v.z * s, cos(angle * 0.5))
+}
+
+/// Goes back to nothing without a jerk.
+fn fade(v: &mut (Vec3, Vec3), rate: f32, left: f32, dt: f32) {
+    let j = v.1 + v.0 * rate;
+    *v = ((v.0 + j * dt) * left, (v.1 - j * (rate * dt)) * left);
+}
+
+fn turn(pose: &Pose, bone: usize) -> Quat {
+    Quat::new(pose.rx[bone], pose.ry[bone], pose.rz[bone], pose.rw[bone])
+}
+
+fn set_turn(pose: &mut Pose, bone: usize, q: Quat) {
+    (pose.rx[bone], pose.ry[bone], pose.rz[bone], pose.rw[bone]) = (q.x, q.y, q.z, q.w);
+}
+
+const RECORDED: u32 = 1;
+
+impl Figure {
+    /// Where on the ground its feet are, for whoever looks how high it is there.
+    pub fn balls(&self) -> Option<[Vec3; 2]> {
+        (self.known > 0).then(|| [self.feet[0].ball, self.feet[1].ball])
+    }
+
+    /// From now on its recordings are other ones.
+    pub fn elsewhere(&mut self) {
+        self.source = u32::MAX;
+    }
+
+    /// How fast it goes through the recording, against how fast that was.
+    pub fn rate(&self) -> f32 {
+        self.rate
+    }
+
+    /// The moment of the recordings that it shows, if it does.
+    pub fn moment(&self) -> Option<usize> {
+        (self.source == RECORDED).then_some(self.moment as usize)
+    }
+
+    /// Goes on in the recordings, or to a better place there. False if there are none of this style.
+    pub fn go(&mut self, finder: &Finder, style: &str, want: &Want, skeleton: &Skeleton) -> bool {
+        let was_recorded = (self.source == RECORDED || self.source == AGAIN) && (self.moment as usize) < finder.motions.len();
+        let legs = (skeleton.bind_model[H_PELVIS].position.y + MIDDLE) / (finder.pelvis + MIDDLE);
+        let mut must = !was_recorded || !finder.motions.take_of(self.moment as usize).is_some_and(|t| style_of(&t.name) == style);
+        let speed = Vec3::new(want.velocity.x, 0.0, want.velocity.z).length();
+        if was_recorded {
+            let recorded = finder.speed_at(self.moment as usize).length() * legs;
+            let rate = if recorded > 0.3 && speed > 0.2 { (speed / recorded).clamp(0.8, 1.25 + (speed - 2.0).clamp(0.0, 3.0) * 0.05) } else { 1.0 };
+            self.rate += (rate - self.rate) * (want.dt * 8.0).min(1.0);
+            self.part += want.dt * RATE * self.rate;
+            while self.part >= 1.0 {
+                self.part -= 1.0;
+                let next = finder.motions.next(self.moment as usize) as u32;
+                must |= next == self.moment;
+                self.moment = next;
+            }
+        }
+        self.wait -= want.dt;
+        let slant = if was_recorded { self.slant_for(finder, want) } else { 0.0 };
+        self.slant += (slant - self.slant) * (want.dt * 8.0).min(1.0);
+        if !must && self.wait > 0.0 {
+            return true;
+        }
+        self.wait = PATIENCE;
+        let mut asked = if was_recorded { finder.traits[self.moment as usize] } else { self.stance(want, finder, skeleton) };
+        // It nears the wished velocity like a person does. A game may be quicker than that.
+        let (now, wish) = (local(want.velocity, want.heading) * (1.0 / legs), local(want.wish, want.heading) * (1.0 / legs));
+        for (k, later) in LATER.iter().enumerate() {
+            let t = *later as f32 / RATE;
+            let (left, turned) = (1.0 - exp(-6.0 * t), (1.0 - exp(-5.0 * t)) / 5.0);
+            let to = wish * t + (now - wish) * (left / 6.0);
+            let view = ahead(want.turning * turned);
+            (asked[AHEAD + k * 2], asked[AHEAD + k * 2 + 1]) = (to.x, to.z);
+            (asked[VIEW + k * 2], asked[VIEW + k * 2 + 1]) = (view.x, view.z);
+        }
+        finder.scaled(&mut asked, AHEAD);
+        // To go on as it is costs nothing, so something else has to be clearly better.
+        let limit = if must { f32::MAX } else { apart(&asked, &finder.traits[self.moment as usize]) * 0.9 - 0.15 };
+        let Some((moment, _)) = finder.nearest(&asked, style, limit) else { return !must };
+        if !must && moment.abs_diff(self.moment as usize) < 6 {
+            return true;
+        }
+        (self.moment, self.part) = (moment as u32, 0.0);
+        self.source = u32::MAX;
+        self.slant = self.slant_for(finder, want);
+        true
+    }
+
+    /// How far the way of a figure is from that of its recording, if they can be brought together.
+    fn slant_for(&self, finder: &Finder, want: &Want) -> f32 {
+        let (own, asked) = (finder.speed_at(self.moment as usize), local(want.velocity, want.heading));
+        if Vec3::new(asked.x, 0.0, asked.z).length() < 0.4 || own.length() < 0.4 {
+            return 0.0;
+        }
+        let off = angle_to(atan2(-own.x, -own.z), atan2(-asked.x, -asked.z));
+        if off.abs() < 1.0 { off } else { 0.0 }
+    }
+
+    /// The first traits, from the last two poses.
+    fn stance(&self, want: &Want, finder: &Finder, skeleton: &Skeleton) -> Traits {
+        let mut t = [0.0; WIDTH];
+        let now = local(want.velocity, want.heading);
+        if self.known < 2 || want.dt <= 0.0 {
+            for side in 0..2 {
+                put(&mut t, FEET + side * 3, skeleton.bind_model[[H_FOOT_L, H_FOOT_R][side]].position);
+                put(&mut t, FEET_SPEED + side * 3, now);
+            }
+            put(&mut t, HIPS_SPEED, now);
+        } else {
+            let foot = |pose: usize, bones: [usize; 3]| {
+                let (turns, pelvis) = &self.was[pose];
+                let start = Affine { position: *pelvis, rotation: unpack_turn(turns[H_PELVIS]), scale: Vec3::ONE };
+                bones.iter().fold(start, |above, bone| {
+                    above.child(&Affine { position: skeleton.bind_local[*bone].position, rotation: unpack_turn(turns[*bone]), scale: Vec3::ONE })
+                }).position
+            };
+            for (side, bones) in [[H_THIGH_L, H_SHIN_L, H_FOOT_L], [H_THIGH_R, H_SHIN_R, H_FOOT_R]].into_iter().enumerate() {
+                let (a, b) = (foot(1, bones), foot(0, bones));
+                put(&mut t, FEET + side * 3, b);
+                put(&mut t, FEET_SPEED + side * 3, (b - a) * (1.0 / want.dt) + now);
+            }
+            put(&mut t, HIPS_SPEED, (self.was[0].1 - self.was[1].1) * (1.0 / want.dt) + now);
+        }
+        let end = AHEAD;
+        for i in 0..end {
+            t[i] = (t[i] - finder.middle[i]) * finder.scale[i];
+        }
+        t
+    }
+
+    /// Writes the recorded pose. Bones that recordings don't move stay as they are.
+    pub fn write(&self, finder: &Finder, skeleton: &Skeleton, pose: &mut Pose) {
+        finder.motions.sample(self.moment as usize, self.part, pose);
+        let high = skeleton.bind_model[H_PELVIS].position.y + MIDDLE;
+        let legs = high / (finder.pelvis + MIDDLE);
+        pose.px[H_PELVIS] *= legs;
+        pose.py[H_PELVIS] = (pose.py[H_PELVIS] + MIDDLE) * legs - MIDDLE;
+        pose.pz[H_PELVIS] *= legs;
+        if self.slant.abs() > 1e-3 {
+            // The hips and legs go where the figure goes, and the back turns the chest to where it looks.
+            let (whole, half) = (heading_turn(self.slant), heading_turn(self.slant * 0.5));
+            let hips = turn(pose, H_PELVIS);
+            let back = hips * turn(pose, H_TORSO);
+            let chest = back * turn(pose, H_CHEST);
+            let at = whole * Vec3::new(pose.px[H_PELVIS], pose.py[H_PELVIS], pose.pz[H_PELVIS]);
+            (pose.px[H_PELVIS], pose.pz[H_PELVIS]) = (at.x, at.z);
+            let (hips, back) = (whole * hips, half * back);
+            set_turn(pose, H_PELVIS, hips.normalize());
+            set_turn(pose, H_TORSO, (hips.conjugate() * back).normalize());
+            set_turn(pose, H_CHEST, (back.conjugate() * chest).normalize());
+        }
+    }
+
+    /// Lets a pose follow the last one without a jump. `source` says where it comes from: `None` for the recordings,
+    /// else a number of the caller. Whenever that changes, the difference is kept and fades away.
+    pub fn follow(&mut self, source: Option<u32>, dt: f32, pose: &mut Pose) {
+        let source = source.map_or(RECORDED, |s| s.wrapping_add(2).max(2).min(u32::MAX - 1));
+        let pelvis = Vec3::new(pose.px[H_PELVIS], pose.py[H_PELVIS], pose.pz[H_PELVIS]);
+        if source != self.source && self.known > 0 {
+            let along = if self.known > 1 && dt > 0.0 { 1.0 } else { 0.0 };
+            let per = along / dt.max(1e-4);
+            for bone in 0..MOVED {
+                let (now, before) = (unpack_turn(self.was[0].0[bone]), unpack_turn(self.was[1].0[bone]));
+                // What it would be now, had it gone on. The speed is a bit less, because nobody knows what the new pose does.
+                let step = log(now * before.conjugate()) * along;
+                self.off[bone] = (log(turn_by(step) * now * turn(pose, bone).conjugate()), step * (per * 0.5));
+            }
+            let step = (self.was[0].1 - self.was[1].1) * along;
+            self.off_pelvis = (self.was[0].1 + step - pelvis, step * (per * 0.5));
+            self.is_settled = false;
+        } else if !self.is_settled {
+            let rate = 2.0 * std::f32::consts::LN_2 / HALF_LIFE;
+            let left = exp(-rate * dt);
+            let mut most = 0.0f32;
+            for off in &mut self.off {
+                fade(off, rate, left, dt);
+                most = most.max(off.0.length_squared()).max(off.1.length_squared() * 0.01);
+            }
+            fade(&mut self.off_pelvis, rate, left, dt);
+            most = most.max(self.off_pelvis.0.length_squared()).max(self.off_pelvis.1.length_squared() * 0.01);
+            self.is_settled = most < 1e-6;
+        }
+        self.source = source;
+        if !self.is_settled {
+            for bone in 0..MOVED {
+                set_turn(pose, bone, (turn_by(self.off[bone].0) * turn(pose, bone)).normalize());
+            }
+            let p = pelvis + self.off_pelvis.0;
+            (pose.px[H_PELVIS], pose.py[H_PELVIS], pose.pz[H_PELVIS]) = (p.x, p.y, p.z);
+        }
+        self.was[1] = self.was[0];
+        for bone in 0..MOVED {
+            self.was[0].0[bone] = pack_turn(turn(pose, bone));
+        }
+        self.was[0].1 = Vec3::new(pose.px[H_PELVIS], pose.py[H_PELVIS], pose.pz[H_PELVIS]);
+        self.known = (self.known + 1).min(2);
+    }
+
+    /// Fits the legs to the world: steps as long as the figure is fast, standing feet that stay where they are, and
+    /// feet on the ground that is there. `finder` is for poses that come from recordings.
+    pub fn stand(&mut self, finder: Option<&Finder>, want: &Want, skeleton: &Skeleton, pose: &mut Pose, model: &mut [Affine]) {
+        const LEGS: [[usize; 4]; 2] = [[H_THIGH_L, H_SHIN_L, H_FOOT_L, H_TOE_L], [H_THIGH_R, H_SHIN_R, H_FOOT_R, H_TOE_R]];
+        skeleton.compute_model(pose, model);
+        let (facing, dt) = (heading_turn(want.heading), want.dt);
+        let velocity = local(Vec3::new(want.velocity.x, 0.0, want.velocity.z), want.heading);
+        let recorded = finder.filter(|_| self.source == RECORDED);
+        let mut stretch = 0.0;
+        let mut stands = 0;
+        if let Some(finder) = recorded {
+            let legs = (skeleton.bind_model[H_PELVIS].position.y + MIDDLE) / (finder.pelvis + MIDDLE);
+            let own = finder.speed_at(self.moment as usize).length() * legs * self.rate;
+            if own > 0.4 && velocity.length() > 0.4 {
+                stretch = (velocity.length() / own).clamp(0.6, 1.5) - 1.0;
+            }
+            stands = finder.motions.stands_at(self.moment as usize);
+        }
+        let way = velocity.normalize_or(Vec3::ZERO);
+        let hips = (model[H_THIGH_L].position + model[H_THIGH_R].position) * 0.5;
+        // Further than so from the hips a foot doesn't stay behind.
+        let reach = (hips.y - model[H_FOOT_L].position.y.min(model[H_FOOT_R].position.y)).max(0.1) * 0.62;
+        let mut to = [Vec3::ZERO; 2];
+        let mut is_same = true;
+        for (side, bones) in LEGS.iter().enumerate() {
+            let foot = &mut self.feet[side];
+            let (ankle, ball) = (model[bones[2]].position, model[bones[3]].position);
+            let shift = way * ((ankle - hips).dot(way) * stretch);
+            let free = want.at + facing * (ball + shift);
+            let (left, soon) = (exp(-9.0 * dt), 1.0 - exp(-16.0 * dt));
+            foot.off = foot.off * left;
+            if stands & (1 << side) != 0 {
+                let at = foot.held.unwrap_or(free + foot.off);
+                let off = Vec3::new(at.x - free.x, 0.0, at.z - free.z);
+                // Whoever is pushed or turns on the spot has to lift the foot at some point.
+                let far = Vec3::new(at.x - want.at.x, 0.0, at.z - want.at.z) - facing * Vec3::new(hips.x, 0.0, hips.z);
+                if off.length() < 0.22 && far.length() < reach {
+                    (foot.held, foot.off) = (Some(at), off);
+                } else {
+                    foot.held = None;
+                }
+            } else {
+                foot.held = None;
+            }
+            let (lift, slope) = want.ground.map_or((0.0, Vec3::Y), |g| g[side]);
+            foot.lift += (lift.clamp(-0.4, 0.4) - foot.lift) * soon;
+            let slope = facing.conjugate() * slope;
+            foot.slope = (foot.slope + (slope - foot.slope) * soon).normalize_or(Vec3::Y);
+            foot.ball = free + foot.off;
+            to[side] = ankle + shift + facing.conjugate() * foot.off + Vec3::Y * foot.lift;
+            is_same &= (to[side] - ankle).length_squared() < 1e-6 && foot.slope.y > 0.9999;
+        }
+        // A step lifts the body at once. What is seen of it rises like a person does.
+        let gap = self.high - want.at.y;
+        self.high = if want.grounded && gap.abs() < 0.6 { want.at.y + gap * exp(-14.0 * dt) } else { want.at.y };
+        let rise = (self.high - want.at.y).clamp(-0.35, 0.35);
+        // The body comes down as far as the lower foot needs it.
+        let lower = self.feet[0].lift.min(self.feet[1].lift).min(0.0);
+        let mut down = Vec3::Y * (if rise < 0.0 { rise.min(lower) } else { rise + lower } - want.dip);
+        if is_same && down.y.abs() < 1e-3 {
+            return;
+        }
+        for (side, [thigh, shin, foot, _]) in LEGS.into_iter().enumerate() {
+            let hip = model[thigh].position + down;
+            let long = (model[shin].position - model[thigh].position).length() + (model[foot].position - model[shin].position).length();
+            let was = (model[foot].position - model[thigh].position).length();
+            let flat = Vec3::new(to[side].x - hip.x, 0.0, to[side].z - hip.z).length_squared();
+            // A leg is never more stretched than recorded, or nearly straight.
+            let most = was.max(long * 0.985);
+            let high = hip.y - to[side].y;
+            if flat + high * high > most * most && flat < most * most {
+                down.y -= (high - (most * most - flat).sqrt()).clamp(0.0, 0.05 + self.feet[side].lift.abs());
+            }
+        }
+        pose.py[H_PELVIS] += down.y;
+        for (side, bones) in LEGS.iter().enumerate() {
+            let tilt = Quat::from_to(Vec3::Y, self.feet[side].slope);
+            bend(skeleton, pose, model, *bones, down, to[side], tilt);
+        }
+    }
+
+    pub fn save(&self, out: &mut Vec<u8>) {
+        let mut word = |v: u32| out.extend_from_slice(&v.to_le_bytes());
+        for v in [self.source, self.moment, self.part.to_bits(), self.wait.to_bits(), self.rate.to_bits(), self.known, self.high.to_bits(), self.slant.to_bits()] {
+            word(v);
+        }
+        for foot in &self.feet {
+            word(foot.held.is_some() as u32);
+            for v in [foot.ball, foot.held.unwrap_or(Vec3::ZERO), foot.off, foot.slope] {
+                v.to_array().iter().for_each(|v| word(v.to_bits()));
+            }
+            word(foot.lift.to_bits());
+        }
+        for (turns, pelvis) in &self.was {
+            pelvis.to_array().iter().for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
+            turns.iter().flatten().for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
+        }
+    }
+
+    /// What `save` wrote. The rest of the last jump is found again from the last poses.
+    pub fn load(bytes: &[u8]) -> Option<Figure> {
+        if bytes.len() != SAVED {
+            return None;
+        }
+        let word = |i: usize| u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
+        let float = |i: usize| Some(f32::from_bits(word(i))).filter(|v| v.is_finite());
+        let vector = |i: usize| Some(Vec3::new(float(i)?, float(i + 4)?, float(i + 8)?));
+        let mut out = Figure {
+            source: word(0), moment: word(4), part: float(8)?.clamp(0.0, 1.0), wait: float(12)?, rate: float(16)?.clamp(0.5, 2.0),
+            known: word(20).min(2), high: f32::from_bits(word(24)), slant: float(28)?, ..Figure::default()
+        };
+        for side in 0..2 {
+            let i = 32 + side * 56;
+            let held = if word(i) == 1 { Some(vector(i + 16)?) } else { None };
+            out.feet[side] = Foot { ball: vector(i + 4)?, held, off: vector(i + 28)?, slope: vector(i + 40)?, lift: float(i + 52)? };
+        }
+        for pose in 0..2 {
+            let i = 144 + pose * (12 + MOVED * 6);
+            out.was[pose].1 = vector(i)?;
+            for (k, v) in out.was[pose].0.iter_mut().flatten().enumerate() {
+                *v = u16::from_le_bytes([bytes[i + 12 + k * 2], bytes[i + 13 + k * 2]]);
+            }
+        }
+        // Recordings go on where they were, but as if they were something new.
+        if out.source == RECORDED {
+            out.source = AGAIN;
+        }
+        Some(out)
+    }
+}
+
+/// How many bytes `Figure::save` writes.
+pub const SAVED: usize = 144 + 2 * (12 + MOVED * 6);
+const AGAIN: u32 = u32::MAX - 1;
+
+/// Puts an ankle somewhere. The knee stays on its side, and the foot keeps its turn, but for the slope of the ground.
+fn bend(skeleton: &Skeleton, pose: &mut Pose, model: &[Affine], [thigh, shin, foot, _]: [usize; 4], down: Vec3, to: Vec3, tilt: Quat) {
+    let (hip, knee, ankle) = (model[thigh].position + down, model[shin].position + down, model[foot].position + down);
+    let (upper, lower) = ((knee - hip).length(), (ankle - knee).length());
+    if upper < 1e-4 || lower < 1e-4 {
+        return;
+    }
+    let way = (to - hip).normalize_or(-Vec3::Y);
+    let far = (to - hip).length().clamp((upper - lower).abs() + 1e-3, upper + lower - 1e-4);
+    // Which way the knee points. A straight leg doesn't say, so the shin's front does.
+    let before = (ankle - hip).normalize_or(-Vec3::Y);
+    let front = model[shin].rotation * -Vec3::Z;
+    let side = (knee - hip) - before * (knee - hip).dot(before) + front * 0.02;
+    let side = (Quat::from_to(before, way) * side).normalize_or(-Vec3::Z);
+    let side = (side - way * side.dot(way)).normalize_or(-Vec3::Z);
+    let along = (upper * upper - lower * lower + far * far) / (2.0 * far);
+    let knee_to = hip + way * along + side * (upper * upper - along * along).max(0.0).sqrt();
+    let ankle_to = hip + way * far;
+    let thigh_turn = Quat::from_to((knee - hip) * (1.0 / upper), (knee_to - hip) * (1.0 / upper)) * model[thigh].rotation;
+    let shin_turn = Quat::from_to((ankle - knee) * (1.0 / lower), (ankle_to - knee_to).normalize_or(-Vec3::Y)) * model[shin].rotation;
+    let foot_turn = tilt * model[foot].rotation;
+    let above = model[skeleton.parents[thigh] as usize].rotation;
+    set_turn(pose, thigh, (above.conjugate() * thigh_turn).normalize());
+    set_turn(pose, shin, (thigh_turn.conjugate() * shin_turn).normalize());
+    set_turn(pose, foot, (shin_turn.conjugate() * foot_turn).normalize());
+}
+
+#[cfg(test)]
+#[path = "tests_matching.rs"]
+mod tests;

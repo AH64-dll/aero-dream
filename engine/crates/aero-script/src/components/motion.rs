@@ -19,6 +19,9 @@ component! {
         fall: Text = Text(0);
         land: Text = Text(0);
         crouch: Text = Text(0);
+        /// Which recordings a person moves like. Empty for the engine's own ones, `code` for movement without recordings,
+        /// else a name: `old` reads `old.amov`, or all of `old_*.bvh`, in the game's `motions` folder.
+        style: Text = Text(0);
         /// Reference metres/second for the walk clip, so feet don't slide.
         walk_speed: f32 = 1.6, 0.05..=20.0;
         /// Reference metres/second for the run clip.

@@ -1,37 +1,66 @@
-//! Procedural 24-bone humanoid skeleton, high-craft gait synthesis, life, grip, IK, and look-at.
+//! Procedural 31-bone humanoid skeleton, high-craft gait synthesis, life, grip, IK, and look-at.
 use crate::ik::{solve_look_at, solve_two_bone_ik};
 use crate::skeleton::{JointDesc, Pose, Skeleton, NO_PARENT};
 use aero_math::{atan2, cos, sin, Affine, Quat, Vec3, PI, TAU};
 
 pub const H_PELVIS: usize = 0;
 pub const H_TORSO: usize = 1;
-pub const H_HEAD: usize = 2;
-pub const H_UPPER_ARM_L: usize = 3;
-pub const H_FOREARM_L: usize = 4;
-pub const H_UPPER_ARM_R: usize = 5;
-pub const H_FOREARM_R: usize = 6;
-pub const H_THIGH_L: usize = 7;
-pub const H_SHIN_L: usize = 8;
-pub const H_THIGH_R: usize = 9;
-pub const H_SHIN_R: usize = 10;
-pub const H_HAND_L: usize = 11;
+pub const H_CHEST: usize = 2;
+pub const H_NECK: usize = 3;
+pub const H_HEAD: usize = 4;
+pub const H_COLLAR_L: usize = 5;
+pub const H_UPPER_ARM_L: usize = 6;
+pub const H_FOREARM_L: usize = 7;
+pub const H_HAND_L: usize = 8;
+pub const H_COLLAR_R: usize = 9;
+pub const H_UPPER_ARM_R: usize = 10;
+pub const H_FOREARM_R: usize = 11;
 pub const H_HAND_R: usize = 12;
-pub const H_FOOT_L: usize = 13;
-pub const H_FOOT_R: usize = 14;
-pub const H_JAW: usize = 15;
-pub const H_EYE_L: usize = 16;
-pub const H_EYE_R: usize = 17;
-pub const H_EYELID_L: usize = 18;
-pub const H_EYELID_R: usize = 19;
-pub const H_FINGERS_L: usize = 20;
-pub const H_THUMB_L: usize = 21;
-pub const H_FINGERS_R: usize = 22;
-pub const H_THUMB_R: usize = 23;
-pub const H_HAIR: usize = 24;
-pub const H_SOLE_L: usize = 25;
-pub const H_SOLE_R: usize = 26;
-/// First 11 bones match `Ragdoll::humanoid_template(1.0)`; bones 11..25 drive hands, feet, face, fingers, hair.
-pub const HUMANOID_BONES: usize = 25;
+pub const H_THIGH_L: usize = 13;
+pub const H_SHIN_L: usize = 14;
+pub const H_FOOT_L: usize = 15;
+pub const H_TOE_L: usize = 16;
+pub const H_THIGH_R: usize = 17;
+pub const H_SHIN_R: usize = 18;
+pub const H_FOOT_R: usize = 19;
+pub const H_TOE_R: usize = 20;
+pub const H_JAW: usize = 21;
+pub const H_EYE_L: usize = 22;
+pub const H_EYE_R: usize = 23;
+pub const H_EYELID_L: usize = 24;
+pub const H_EYELID_R: usize = 25;
+pub const H_FINGERS_L: usize = 26;
+pub const H_THUMB_L: usize = 27;
+pub const H_FINGERS_R: usize = 28;
+pub const H_THUMB_R: usize = 29;
+pub const H_HAIR: usize = 30;
+pub const H_SOLE_L: usize = 31;
+pub const H_SOLE_R: usize = 32;
+/// The bones that a body's vertices follow. The order is that of `aero_shape::people::BodyAnchors::as_array`.
+pub const HUMANOID_BONES: usize = 31;
+
+/// Which bone each of the 11 bodies of `Ragdoll::humanoid_template` moves.
+pub const RAGDOLL_BONES: [usize; 11] = [
+    H_PELVIS, H_TORSO, H_HEAD, H_UPPER_ARM_L, H_FOREARM_L, H_UPPER_ARM_R, H_FOREARM_R, H_THIGH_L, H_SHIN_L, H_THIGH_R, H_SHIN_R,
+];
+
+/// All bones of a body whose 11 large ones are moved by physics. The others go along with what they hang on, and the
+/// neck bends halfway.
+pub fn body_from_ragdoll(large: &[(Quat, Vec3)], anchors: &[Vec3; HUMANOID_BONES]) -> Vec<(Quat, Vec3)> {
+    const HOLDS: [usize; HUMANOID_BONES] = [
+        0, 1, 1, 1, 2, 1, 3, 4, 4, 1, 5, 6, 6, 7, 8, 8, 8, 9, 10, 10, 10, 2, 2, 2, 2, 2, 4, 4, 6, 6, 2,
+    ];
+    if large.len() != RAGDOLL_BONES.len() {
+        return large.to_vec();
+    }
+    let mut out: Vec<(Quat, Vec3)> = HOLDS.iter().map(|b| large[*b]).collect();
+    // The neck keeps its foot where the chest has it.
+    let (chest, head) = (out[H_CHEST], out[H_HEAD]);
+    let foot = chest.0 * anchors[H_NECK] + chest.1;
+    let turn = chest.0.slerp(head.0, 0.5);
+    out[H_NECK] = (turn, foot - turn * anchors[H_NECK]);
+    out
+}
 
 /// Rest pose arm spread from vertical (35 deg) and natural elbow flexion (12 deg).
 pub const APOSE_ARM_FROM_VERT: f32 = 35.0 * PI / 180.0;
@@ -58,7 +87,7 @@ pub fn arm_rot_apose(is_right: bool, pitch_fwd: f32, side_out: f32) -> Quat {
     (Quat::from_axis_angle(Vec3::X, pitch_fwd) * Quat::from_axis_angle(Vec3::Z, delta_z)).normalize()
 }
 
-/// Builds a 25-bone humanoid skeleton from explicit rest-pose anchors (in 35-deg A-pose).
+/// Builds a 31-bone humanoid skeleton from explicit rest-pose anchors (in 35-deg A-pose).
 pub fn humanoid_skeleton_from_anchors(anchors: [Vec3; HUMANOID_BONES]) -> Skeleton {
     let j = |name: &str, parent: u32, pos: Vec3| JointDesc {
         name: name.into(),
@@ -68,38 +97,44 @@ pub fn humanoid_skeleton_from_anchors(anchors: [Vec3; HUMANOID_BONES]) -> Skelet
     let sole_l_off = Vec3::new(0.0, (-0.90 - anchors[H_FOOT_L].y).min(-0.04), 0.0);
     let sole_r_off = Vec3::new(0.0, (-0.90 - anchors[H_FOOT_R].y).min(-0.04), 0.0);
     let joints = [
-        j("pelvis", NO_PARENT, anchors[0]),
-        j("torso", 0, anchors[1] - anchors[0]),
-        j("head", 1, anchors[2] - anchors[1]),
-        j("upper_arm_l", 1, anchors[3] - anchors[1]),
-        j("forearm_l", 3, anchors[4] - anchors[3]),
-        j("upper_arm_r", 1, anchors[5] - anchors[1]),
-        j("forearm_r", 5, anchors[6] - anchors[5]),
-        j("thigh_l", 0, anchors[7] - anchors[0]),
-        j("shin_l", 7, anchors[8] - anchors[7]),
-        j("thigh_r", 0, anchors[9] - anchors[0]),
-        j("shin_r", 9, anchors[10] - anchors[9]),
-        j("hand_l", 4, anchors[11] - anchors[4]),
-        j("hand_r", 6, anchors[12] - anchors[6]),
-        j("foot_l", 8, anchors[13] - anchors[8]),
-        j("foot_r", 10, anchors[14] - anchors[10]),
-        j("jaw", 2, anchors[15] - anchors[2]),
-        j("eye_l", 2, anchors[16] - anchors[2]),
-        j("eye_r", 2, anchors[17] - anchors[2]),
-        j("eyelid_l", 2, anchors[18] - anchors[2]),
-        j("eyelid_r", 2, anchors[19] - anchors[2]),
-        j("fingers_l", 11, anchors[20] - anchors[11]),
-        j("thumb_l", 11, anchors[21] - anchors[11]),
-        j("fingers_r", 12, anchors[22] - anchors[12]),
-        j("thumb_r", 12, anchors[23] - anchors[12]),
-        j("hair", 2, anchors[24] - anchors[2]),
-        j("sole_l", 13, sole_l_off),
-        j("sole_r", 14, sole_r_off),
+        j("pelvis", NO_PARENT, anchors[H_PELVIS]),
+        j("torso", H_PELVIS as u32, anchors[H_TORSO] - anchors[H_PELVIS]),
+        j("chest", H_TORSO as u32, anchors[H_CHEST] - anchors[H_TORSO]),
+        j("neck", H_CHEST as u32, anchors[H_NECK] - anchors[H_CHEST]),
+        j("head", H_NECK as u32, anchors[H_HEAD] - anchors[H_NECK]),
+        j("collar_l", H_CHEST as u32, anchors[H_COLLAR_L] - anchors[H_CHEST]),
+        j("upper_arm_l", H_COLLAR_L as u32, anchors[H_UPPER_ARM_L] - anchors[H_COLLAR_L]),
+        j("forearm_l", H_UPPER_ARM_L as u32, anchors[H_FOREARM_L] - anchors[H_UPPER_ARM_L]),
+        j("hand_l", H_FOREARM_L as u32, anchors[H_HAND_L] - anchors[H_FOREARM_L]),
+        j("collar_r", H_CHEST as u32, anchors[H_COLLAR_R] - anchors[H_CHEST]),
+        j("upper_arm_r", H_COLLAR_R as u32, anchors[H_UPPER_ARM_R] - anchors[H_COLLAR_R]),
+        j("forearm_r", H_UPPER_ARM_R as u32, anchors[H_FOREARM_R] - anchors[H_UPPER_ARM_R]),
+        j("hand_r", H_FOREARM_R as u32, anchors[H_HAND_R] - anchors[H_FOREARM_R]),
+        j("thigh_l", H_PELVIS as u32, anchors[H_THIGH_L] - anchors[H_PELVIS]),
+        j("shin_l", H_THIGH_L as u32, anchors[H_SHIN_L] - anchors[H_THIGH_L]),
+        j("foot_l", H_SHIN_L as u32, anchors[H_FOOT_L] - anchors[H_SHIN_L]),
+        j("toe_l", H_FOOT_L as u32, anchors[H_TOE_L] - anchors[H_FOOT_L]),
+        j("thigh_r", H_PELVIS as u32, anchors[H_THIGH_R] - anchors[H_PELVIS]),
+        j("shin_r", H_THIGH_R as u32, anchors[H_SHIN_R] - anchors[H_THIGH_R]),
+        j("foot_r", H_SHIN_R as u32, anchors[H_FOOT_R] - anchors[H_SHIN_R]),
+        j("toe_r", H_FOOT_R as u32, anchors[H_TOE_R] - anchors[H_FOOT_R]),
+        j("jaw", H_HEAD as u32, anchors[H_JAW] - anchors[H_HEAD]),
+        j("eye_l", H_HEAD as u32, anchors[H_EYE_L] - anchors[H_HEAD]),
+        j("eye_r", H_HEAD as u32, anchors[H_EYE_R] - anchors[H_HEAD]),
+        j("eyelid_l", H_HEAD as u32, anchors[H_EYELID_L] - anchors[H_HEAD]),
+        j("eyelid_r", H_HEAD as u32, anchors[H_EYELID_R] - anchors[H_HEAD]),
+        j("fingers_l", H_HAND_L as u32, anchors[H_FINGERS_L] - anchors[H_HAND_L]),
+        j("thumb_l", H_HAND_L as u32, anchors[H_THUMB_L] - anchors[H_HAND_L]),
+        j("fingers_r", H_HAND_R as u32, anchors[H_FINGERS_R] - anchors[H_HAND_R]),
+        j("thumb_r", H_HAND_R as u32, anchors[H_THUMB_R] - anchors[H_HAND_R]),
+        j("hair", H_HEAD as u32, anchors[H_HAIR] - anchors[H_HEAD]),
+        j("sole_l", H_FOOT_L as u32, sole_l_off),
+        j("sole_r", H_FOOT_R as u32, sole_r_off),
     ];
     Skeleton::new(&joints, Vec::new()).expect("valid humanoid skeleton")
 }
 
-/// Builds the default 1.75 m adult male 25-bone humanoid skeleton in 35-deg A-pose.
+/// Builds the default 1.75 m adult male 31-bone humanoid skeleton in 35-deg A-pose.
 pub fn humanoid_skeleton() -> (Skeleton, [Vec3; HUMANOID_BONES]) {
     let sa = sin(APOSE_ARM_FROM_VERT);
     let ca = cos(APOSE_ARM_FROM_VERT);
@@ -118,27 +153,37 @@ pub fn humanoid_skeleton() -> (Skeleton, [Vec3; HUMANOID_BONES]) {
     let tip_l = wr_l + dir_fl * 0.177;
     let tip_r = wr_r + dir_fr * 0.177;
     let anchors = [
-        Vec3::new(0.0, 0.019, 0.0),      // 0 pelvis
-        Vec3::new(0.0, 0.194, 0.0),      // 1 torso
-        Vec3::new(0.0, 0.635, 0.006),    // 2 head
-        sh_l, el_l, sh_r, el_r,
-        Vec3::new(-0.084, -0.001, 0.0),  // 7 thigh_l
-        Vec3::new(-0.084, -0.419, 0.0),  // 8 shin_l
-        Vec3::new(0.084, -0.001, 0.0),   // 9 thigh_r
-        Vec3::new(0.084, -0.419, 0.0),   // 10 shin_r
-        wr_l, wr_r,
-        Vec3::new(-0.084, -0.809, 0.0),  // 13 foot_l
-        Vec3::new(0.084, -0.809, 0.0),   // 14 foot_r
-        Vec3::new(0.0, 0.673, -0.028),   // 15 jaw
-        Vec3::new(-0.033, 0.733, -0.084), // 16 eye_l
-        Vec3::new(0.033, 0.733, -0.084),  // 17 eye_r
-        Vec3::new(-0.033, 0.733, -0.084), // 18 eyelid_l
-        Vec3::new(0.033, 0.733, -0.084),  // 19 eyelid_r
-        wr_l + (tip_l - wr_l) * 0.48,
-        wr_l + (tip_l - wr_l) * 0.24 + Vec3::new(0.0, 0.0, -0.020),
-        wr_r + (tip_r - wr_r) * 0.48,
-        wr_r + (tip_r - wr_r) * 0.24 + Vec3::new(0.0, 0.0, -0.020),
-        Vec3::new(0.0, 0.747, 0.084),    // 24 hair
+        Vec3::new(0.0, 0.019, 0.0), // pelvis
+        Vec3::new(0.0, 0.194, 0.0), // torso
+        Vec3::new(0.0, 0.333, 0.0), // chest
+        Vec3::new(0.0, 0.565, 0.006), // neck
+        Vec3::new(0.0, 0.635, 0.006), // head
+        Vec3::new(-0.026, 0.508, 0.0), // collar_l
+        sh_l, // upper_arm_l
+        el_l, // forearm_l
+        wr_l, // hand_l
+        Vec3::new(0.026, 0.508, 0.0), // collar_r
+        sh_r, // upper_arm_r
+        el_r, // forearm_r
+        wr_r, // hand_r
+        Vec3::new(-0.084, -0.001, 0.0), // thigh_l
+        Vec3::new(-0.084, -0.419, 0.0), // shin_l
+        Vec3::new(-0.084, -0.809, 0.0), // foot_l
+        Vec3::new(-0.084, -0.872, -0.142), // toe_l
+        Vec3::new(0.084, -0.001, 0.0), // thigh_r
+        Vec3::new(0.084, -0.419, 0.0), // shin_r
+        Vec3::new(0.084, -0.809, 0.0), // foot_r
+        Vec3::new(0.084, -0.872, -0.142), // toe_r
+        Vec3::new(0.0, 0.673, -0.028), // jaw
+        Vec3::new(-0.033, 0.733, -0.084), // eye_l
+        Vec3::new(0.033, 0.733, -0.084), // eye_r
+        Vec3::new(-0.033, 0.733, -0.084), // eyelid_l
+        Vec3::new(0.033, 0.733, -0.084), // eyelid_r
+        wr_l + (tip_l - wr_l) * 0.48, // fingers_l
+        wr_l + (tip_l - wr_l) * 0.24 + Vec3::new(0.0, 0.0, -0.020), // thumb_l
+        wr_r + (tip_r - wr_r) * 0.48, // fingers_r
+        wr_r + (tip_r - wr_r) * 0.24 + Vec3::new(0.0, 0.0, -0.020), // thumb_r
+        Vec3::new(0.0, 0.747, 0.084), // hair
     ];
     let skel = humanoid_skeleton_from_anchors(anchors);
     (skel, anchors)
@@ -155,6 +200,8 @@ pub struct HumanoidGait {
     pub phase: f32,
     pub grounded: bool,
     pub air_time: f32,
+    /// Metres in a second upwards.
+    pub climb: f32,
     pub land_time: f32,
     pub crouching: bool,
     pub time: f32,
@@ -196,6 +243,29 @@ fn quat_yxz(yaw: f32, pitch: f32, roll: f32) -> Quat {
         * Quat::from_axis_angle(Vec3::X, pitch)
         * Quat::from_axis_angle(Vec3::Z, roll))
     .normalize()
+}
+
+/// Moves are written with one bone for the trunk, one for the head and none for the collarbones. This spreads each turn
+/// over the bones that share it in a body: back and chest, neck and head, and collarbones that rise with the arms.
+pub(crate) fn share_spine(pose: &mut Pose) {
+    let rot = |p: &Pose, j: usize| Quat::new(p.rx[j], p.ry[j], p.rz[j], p.rw[j]);
+    let trunk = Quat::IDENTITY.slerp(rot(pose, H_TORSO), 0.5);
+    set_rot(pose, H_TORSO, trunk);
+    set_rot(pose, H_CHEST, trunk);
+    let head = rot(pose, H_HEAD);
+    let neck = Quat::IDENTITY.slerp(head, 0.45);
+    set_rot(pose, H_NECK, neck);
+    set_rot(pose, H_HEAD, neck.conjugate() * head);
+    let (sa, ca) = (sin(APOSE_ARM_FROM_VERT), cos(APOSE_ARM_FROM_VERT));
+    for (collar, arm, side) in [(H_COLLAR_L, H_UPPER_ARM_L, -1.0), (H_COLLAR_R, H_UPPER_ARM_R, 1.0)] {
+        let q = rot(pose, arm);
+        let way = q * Vec3::new(sa * side, -ca, 0.0);
+        // From where the arm is 40 degrees from hanging down.
+        let rise = (way.y + 0.77).clamp(0.0, 1.6) * 0.26;
+        let lift = Quat::from_axis_angle(Vec3::Z, side * rise) * Quat::from_axis_angle(Vec3::Y, -side * way.z * 0.12);
+        set_rot(pose, collar, lift);
+        set_rot(pose, arm, lift.conjugate() * q);
+    }
 }
 
 /// Smooth blink envelope in `[0, 1]` (0 open, 1 closed), seeded per entity for natural variety.
@@ -357,7 +427,7 @@ pub fn evaluate_humanoid(skel: &Skeleton, g: &HumanoidGait, out: &mut Pose) {
         let target_pelvis_y = (stance_y + ankle_h + hip_reach_y + hip_off_y + flight_lift).clamp(-0.28, 0.20);
         out.py[H_PELVIS] = out.py[H_PELVIS] + (target_pelvis_y - out.py[H_PELVIS]) * move_t;
 
-        let mut model_tmp = [Affine::IDENTITY; 27];
+        let mut model_tmp = [Affine::IDENTITY; HUMANOID_BONES + 2];
         let foot_target = |fp: f32, side_x: f32| -> Vec3 {
             let p = fp - fp.floor();
             if p < 0.5 {
@@ -441,6 +511,47 @@ pub fn evaluate_humanoid(skel: &Skeleton, g: &HumanoidGait, out: &mut Pose) {
             }
         }
     }
+    if !g.grounded {
+        fly(g, out);
+    }
+    share_spine(out);
+}
+
+/// Somebody in the air: pushes off with one leg, draws both up, and reaches for the ground. The phase of the walk, which
+/// rests meanwhile, says with which leg.
+fn fly(g: &HumanoidGait, out: &mut Pose) {
+    let (rise, fall) = ((g.climb / 3.5).clamp(0.0, 1.0), (-g.climb / 4.5).clamp(0.0, 1.0));
+    let tuck = 1.0 - rise - fall;
+    let run = (g.forward_speed / 4.0).clamp(-0.5, 1.0);
+    let mix = |up: f32, top: f32, down: f32| up * rise + top * tuck + down * fall;
+    // Who falls for long looks for balance.
+    let long = ((g.air_time - 0.7) * 1.5).clamp(0.0, 1.0);
+    let wave = sin(g.time * 7.0 + g.entity_seed as f32) * long;
+    let is_left = g.phase < 0.5;
+    let turn_x = |angle: f32| Quat::from_axis_angle(Vec3::X, angle);
+    let lead = (mix(0.85 + 0.35 * run, 0.80 + 0.2 * run, 0.35 + 0.30 * run) + wave * 0.15, mix(1.25, 1.15, 0.45));
+    let trail = (mix(-0.20 - 0.40 * run, 0.15 - 0.45 * run, 0.12 - 0.15 * run) - wave * 0.15, mix(0.30, 0.85, 0.50));
+    let foot = [mix(-0.15, -0.10, 0.10), mix(-0.55, -0.40, -0.05)];
+    let (left, right) = if is_left { ((lead, foot[0]), (trail, foot[1])) } else { ((trail, foot[1]), (lead, foot[0])) };
+    for ([thigh, shin, ankle], ((hip, knee), foot), out_by) in [([H_THIGH_L, H_SHIN_L, H_FOOT_L], left, -0.06), ([H_THIGH_R, H_SHIN_R, H_FOOT_R], right, 0.06)] {
+        set_rot(out, thigh, turn_x(hip) * Quat::from_axis_angle(Vec3::Z, out_by));
+        set_rot(out, shin, turn_x(-knee));
+        set_rot(out, ankle, turn_x(foot));
+    }
+    let lean = mix(-0.10 - 0.12 * run, -0.22, -0.16);
+    let twist = if is_left { 0.12 } else { -0.12 } * mix(1.0, 0.7, 0.2);
+    set_rot(out, H_PELVIS, quat_yxz(-twist * 0.6, 0.02, 0.0));
+    set_rot(out, H_TORSO, quat_yxz(twist * 1.6, lean, 0.0));
+    set_rot(out, H_HEAD, quat_yxz(-twist, -lean * 0.6 - fall * 0.22, 0.0));
+    // The arm across from the leading leg goes along with it.
+    let (across, beside) = (mix(1.0, 0.75, 0.45), mix(-0.55, -0.1, 0.25));
+    let (arm_l, arm_r) = if is_left { (beside, across) } else { (across, beside) };
+    let side = mix(0.28, 0.50, 0.85) + long * 0.35;
+    set_rot(out, H_UPPER_ARM_L, arm_rot_apose(false, arm_l + wave * 0.4, side));
+    set_rot(out, H_UPPER_ARM_R, arm_rot_apose(true, arm_r - wave * 0.4, side));
+    let elbow = mix(1.15, 0.95, 0.60);
+    set_rot(out, H_FOREARM_L, elbow_rot_apose(false, elbow));
+    set_rot(out, H_FOREARM_R, elbow_rot_apose(true, elbow));
 }
 
 trait EyePosHelper {
@@ -448,15 +559,12 @@ trait EyePosHelper {
 }
 impl EyePosHelper for Pose {
     fn position_of_eye(&self, skel: &Skeleton) -> Vec3 {
-        let p = skel.bind_local[H_PELVIS].position
-            + skel.bind_local[H_TORSO].position
-            + skel.bind_local[H_HEAD].position
-            + skel.bind_local[H_EYE_L].position;
+        let p = skel.bind_model[H_EYE_L].position;
         Vec3::new(0.0, p.y, p.z)
     }
 }
 
-/// Converts a solved humanoid `Pose` into 24 rigid bone-delta transforms (`model[i] * translate(-rest[i])`).
+/// Converts a solved humanoid `Pose` into rigid bone-delta transforms (`model[i] * translate(-rest[i])`).
 pub fn bone_deltas_from_pose(
     skel: &Skeleton,
     pose: &Pose,

@@ -389,6 +389,12 @@ pub fn y_at(h_from_sole: f32) -> f32 {
 pub struct BodyAnchors {
     pub pelvis: Vec3,
     pub torso: Vec3,
+    pub chest: Vec3,
+    pub neck: Vec3,
+    pub collar_l: Vec3,
+    pub collar_r: Vec3,
+    pub ball_l: Vec3,
+    pub ball_r: Vec3,
     pub head: Vec3,
     pub shoulder_l: Vec3,
     pub elbow_l: Vec3,
@@ -413,7 +419,7 @@ pub struct BodyAnchors {
 
 impl BodyAnchors {
     /// Returns the 25-bone anchor array matching `aero_anim::character::HUMANOID_BONES`.
-    pub fn as_array(&self) -> [Vec3; 25] {
+    pub fn as_array(&self) -> [Vec3; 31] {
         let finger_l = self.wrist_l + (self.hand_tip_l - self.wrist_l) * 0.48;
         let finger_r = self.wrist_r + (self.hand_tip_r - self.wrist_r) * 0.48;
         let thumb_l = self.wrist_l + (self.hand_tip_l - self.wrist_l) * 0.24 + Vec3::new(0.0, 0.0, -0.020);
@@ -421,19 +427,25 @@ impl BodyAnchors {
         [
             self.pelvis,
             self.torso,
+            self.chest,
+            self.neck,
             self.head,
+            self.collar_l,
             self.shoulder_l,
             self.elbow_l,
+            self.wrist_l,
+            self.collar_r,
             self.shoulder_r,
             self.elbow_r,
+            self.wrist_r,
             self.hip_l,
             self.knee_l,
+            self.ankle_l,
+            self.ball_l,
             self.hip_r,
             self.knee_r,
-            self.wrist_l,
-            self.wrist_r,
-            self.ankle_l,
             self.ankle_r,
+            self.ball_r,
             self.jaw,
             self.eye_l,
             self.eye_r,
@@ -481,6 +493,12 @@ pub fn anchors_for(m: &BodyMeasures) -> BodyAnchors {
     BodyAnchors {
         pelvis: Vec3::new(0.0, y_at(m.h_hip), 0.0),
         torso: Vec3::new(0.0, y_at(m.h_waist), 0.0),
+        chest: Vec3::new(0.0, y_at(m.h_waist + (m.h_shoulder - m.h_waist) * 0.45), 0.004),
+        neck: Vec3::new(0.0, y_at(m.h_neck_base - m.head_h * 0.04), 0.008),
+        collar_l: Vec3::new(-m.neck_w * 0.24, sh_y + m.head_h * 0.02, 0.004),
+        collar_r: Vec3::new(m.neck_w * 0.24, sh_y + m.head_h * 0.02, 0.004),
+        ball_l: Vec3::new(-hx, SOLE_Y + 0.028, 0.020 - m.foot_len * 0.62),
+        ball_r: Vec3::new(hx, SOLE_Y + 0.028, 0.020 - m.foot_len * 0.62),
         head: Vec3::new(0.0, y_at(m.h_chin + m.head_h * 0.08), 0.006),
         shoulder_l: sh_l,
         elbow_l: el_l,

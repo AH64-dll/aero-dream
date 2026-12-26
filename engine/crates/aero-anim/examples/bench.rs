@@ -1,6 +1,6 @@
 use aero_anim::{
-    evaluate_blended_batch, BlendJob3, Clip, CompressedClip, JointDesc, JointTrack, MotionDatabase,
-    MotionFrame, Pose, QuatTrack, Skeleton, Vec3Track, MAX_FEATURES, NO_PARENT,
+    evaluate_blended_batch, BlendJob3, Clip, CompressedClip, JointDesc, JointTrack, 
+    Pose, QuatTrack, Skeleton, Vec3Track, NO_PARENT,
 };
 use aero_jobs::Pool;
 use aero_math::{sin, Affine, Mat4, Quat, Vec3, TAU};
@@ -132,25 +132,6 @@ fn main() {
         skel.compute_skinning(p, &mut model, &mut skin);
     }
     println!("skinning matrices 1,000 chars (1 thread): {:.3} ms", t0.elapsed().as_secs_f64() * 1000.0);
-
-    let frames: Vec<MotionFrame> = (0..10_000)
-        .map(|i| {
-            let mut f = [0.0f32; MAX_FEATURES];
-            for d in 0..12 { f[d] = sin(i as f32 * 0.07 + d as f32); }
-            MotionFrame { clip_index: 0, time: i as f32 * 0.016, features: f }
-        })
-        .collect();
-    let db = MotionDatabase::new(12, &[1.0; 12], frames);
-    let q = [0.2f32; 12];
-    let t0 = Instant::now();
-    let mut hits = 0usize;
-    for _ in 0..1000 {
-        if db.search(&q).is_some() { hits += 1; }
-    }
-    println!(
-        "motion matching 10k frames x 12 dims ({hits} queries): {:.3} us/query",
-        t0.elapsed().as_secs_f64() * 1_000_000.0 / 1000.0
-    );
 
     let (hskel, hanchors) = aero_anim::humanoid_skeleton();
     let hchars = 200usize;

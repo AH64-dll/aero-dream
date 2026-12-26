@@ -270,7 +270,7 @@ fn round7_async_worker_build_moves_and_help_words() {
         world.define(s).unwrap();
     }
     let lib = Library::default();
-    let mut pb = Playback::with_waits(lib.clone(), false);
+    let mut pb = Playback::with_waits(lib.clone(), false, "../../motions".into());
     let e = world.spawn(Some("lady"));
     for name in ["place", "model", "animator"] {
         world.add(e, world.table_number(name).unwrap()).unwrap();

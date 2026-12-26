@@ -7,6 +7,7 @@ Source supplied here is for the custom Aero Dream Engine and five editable scene
 - [ambientCG · LeafSet016](https://ambientcg.com/view?id=LeafSet016), CC0: sampled outlines and pigment for folded volumetric oak leaves; not a billboard photo.
 - [Mint · Shiba Inu](https://mint.gg/free-3d-models/shiba-inu-dog) and [sleeping curled cat](https://mint.gg/free-3d-models/sleeping-curled-cat), CC0: model surfaces adapted, rigged and re-posed in the engine. Not the original video's assets. Other animals are modeled and animated in this project unless noted in the accompanying asset list.
 - Ambience combines CC0 field recordings by TRP, roisin.gleeson and CHallSmith. File-level credits and licenses are in `licenses/field-recordings.json`. No original reference soundtrack.
+- [100STYLE](https://www.ianxmason.com/100style/) by Ian Mason, Sebastian Starke and Taku Komura, CC BY 4.0: how people walk, run, sidestep, stand and sneak. See `engine/motions/NOTICE.md`.
 - Previous engine dependency notices retained in `licenses/`. These upstream source licenses are distinct from the original reference video.
 
 **Rebuild** on Linux x86-64 with Python 3, system Rust 1.93/Cargo, pkg-config, GCC/ar, development linker files for SDL2, EGL/OpenGL, libcrypto and zlib. From this folder, choose previously unused `$WORK`:

@@ -1,8 +1,8 @@
 //! Worker job types, clip cursor helpers, parallel pose evaluation, and animation state serialization.
 use crate::anim_rig::RigData;
 use aero_anim::{
-    blend_three, crossfade, evaluate_humanoid, evaluate_quadruped, HumanoidGait, Pose,
-    QuadrupedGait, SpringBoneChain,
+    blend_three, crossfade, evaluate_humanoid, evaluate_quadruped, Figure, Finder, HumanoidGait, Pose,
+    QuadrupedGait, SpringBoneChain, Want,
 };
 use aero_math::{Affine, Vec3};
 use aero_script::Animator;
@@ -10,7 +10,7 @@ use aero_world::{Entity, Text, Value, World};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-const STATE_MAGIC: &[u8; 4] = b"AAN1";
+const STATE_MAGIC: &[u8; 4] = b"AAN2";
 
 pub(crate) struct Job {
     pub entity: Entity,
@@ -30,6 +30,15 @@ pub(crate) struct Job {
     pub look_target: Option<Vec3>,
     pub spring: Option<SpringInput>,
     pub spring_prev: Option<(Vec<Vec3>, Vec<Vec3>)>,
+    pub person: Option<Person>,
+}
+
+/// Somebody whose movement goes on from tick to tick.
+pub(crate) struct Person {
+    pub figure: Figure,
+    pub want: Want,
+    /// The recordings and which of their styles, or none for movement by code.
+    pub recorded: Option<(Arc<Finder>, String)>,
 }
 
 pub(crate) struct LocoInput {
@@ -62,6 +71,7 @@ pub(crate) struct JobOut {
     pub is_world: bool,
     pub transforms: Vec<Affine>,
     pub weights: Vec<f32>,
+    pub figure: Option<Figure>,
     pub spring_state: Option<(Vec<usize>, Vec<Vec3>, Vec<Vec3>, f32, f32)>,
     /// Joint-index-keyed sockets (zero String allocations per tick!).
     pub socket_joints: Vec<(usize, Affine)>,
@@ -149,7 +159,10 @@ pub(crate) fn select_clip(a: &mut Animator, shape: Text, duration: f32) {
     a.active_shape = shape;
 }
 
-pub(crate) fn eval_base_pose(job: &Job, ws: &mut WorkerScratch) {
+/// `figure` is that of the job's person, and goes on.
+pub(crate) fn eval_base_pose(job: &Job, figure: &mut Option<Figure>, ws: &mut WorkerScratch) {
+    // Where the pose comes from: a change of that is smoothed.
+    let mut source = Some(0);
     let rig = &job.rig;
     let skel = &rig.skeleton;
     ws.fit(skel.joint_count(), skel.morph_count());
@@ -159,6 +172,17 @@ pub(crate) fn eval_base_pose(job: &Job, ws: &mut WorkerScratch) {
     } else if let Some(loco) = &job.loco {
         if rig.is_humanoid {
             evaluate_humanoid(skel, &loco.gait, &mut ws.out);
+            // An edge or a small step isn't a jump yet.
+            if !loco.gait.grounded && (loco.gait.air_time > 0.1 || loco.gait.climb > 1.0) {
+                source = Some(1);
+            } else if let (Some(p), Some(f)) = (&job.person, figure.as_mut()) {
+                if let Some((finder, style)) = &p.recorded {
+                    if f.go(finder, style, &p.want, skel) {
+                        f.write(finder, skel, &mut ws.out);
+                        source = None;
+                    }
+                }
+            }
         } else {
             let g = &loco.gait;
             let spd = (g.forward_speed * g.forward_speed + g.side_speed * g.side_speed).sqrt();
@@ -214,6 +238,7 @@ pub(crate) fn eval_base_pose(job: &Job, ws: &mut WorkerScratch) {
         // Blend procedural humanoid move over locomotion/idle/previous move with smooth crossfade!
         ws.pose.reset_from(&skel.rest_soa);
         if aero_anim::evaluate_move(name, time, &mut ws.pose) {
+            source = Some(2);
             if let Some((ref pname, pt, blend)) = job.prev_move {
                 ws.other.reset_from(&skel.rest_soa);
                 if aero_anim::evaluate_move(pname, pt, &mut ws.other) {
@@ -225,6 +250,9 @@ pub(crate) fn eval_base_pose(job: &Job, ws: &mut WorkerScratch) {
                 ws.out.reset_from(&ws.pose);
             }
         }
+    }
+    if let (Some(p), Some(f)) = (&job.person, figure.as_mut()) {
+        f.follow(source, p.want.dt, &mut ws.out);
     }
 }
 
@@ -258,6 +286,7 @@ pub(crate) fn encode_state(
     last_pos: &BTreeMap<u32, (u32, Vec3)>,
     last_yaw: &BTreeMap<u32, (u32, f32)>,
     springs: &BTreeMap<u32, (u32, String, SpringBoneChain)>,
+    figures: &BTreeMap<u32, (u32, Text, Figure)>,
 ) -> Vec<u8> {
     let mut b = Vec::from(*STATE_MAGIC);
     b.extend_from_slice(&(last_pos.len() as u32).to_le_bytes());
@@ -287,6 +316,11 @@ pub(crate) fn encode_state(
             for v in [p.x, p.y, p.z] { b.extend_from_slice(&v.to_le_bytes()); }
         }
     }
+    b.extend_from_slice(&(figures.len() as u32).to_le_bytes());
+    for (&idx, (gen, style, figure)) in figures {
+        for v in [idx, *gen, style.0] { b.extend_from_slice(&v.to_le_bytes()); }
+        figure.save(&mut b);
+    }
     b
 }
 
@@ -295,6 +329,7 @@ pub(crate) fn decode_state(
     last_pos: &mut BTreeMap<u32, (u32, Vec3)>,
     last_yaw: &mut BTreeMap<u32, (u32, f32)>,
     saved_springs: &mut BTreeMap<u32, (u32, Vec<Vec3>, Vec<Vec3>)>,
+    figures: &mut BTreeMap<u32, (u32, Text, Figure)>,
 ) -> Result<(), String> {
     if bytes.is_empty() { return Ok(()); }
     if bytes.len() < 4 || &bytes[..4] != STATE_MAGIC {
@@ -336,6 +371,14 @@ pub(crate) fn decode_state(
         let mut prev = Vec::with_capacity(count);
         for _ in 0..count { prev.push(Vec3::new(r_f32(&mut at)?, r_f32(&mut at)?, r_f32(&mut at)?)); }
         saved_springs.insert(idx, (gen, pos, prev));
+    }
+    let nf = r_u32(&mut at)?;
+    if nf > 100_000 { return Err("too many saved figures".into()); }
+    for _ in 0..nf {
+        let (idx, gen, style) = (r_u32(&mut at)?, r_u32(&mut at)?, r_u32(&mut at)?);
+        let figure = bytes.get(at..at + aero_anim::FIGURE_SAVED).and_then(Figure::load).ok_or("bad saved figure")?;
+        at += aero_anim::FIGURE_SAVED;
+        figures.insert(idx, (gen, Text(style), figure));
     }
     Ok(())
 }

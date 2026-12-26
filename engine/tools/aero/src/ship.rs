@@ -52,6 +52,7 @@ pub fn ship(game: &Path, out: Option<&str>) -> Result<String, String> {
             put(module, &data.join(".aero/code/game.so"))?;
         }
         copy(&code::engine().join("shaders"), &new.join("shaders"), &mut |path, _| !path.contains("check_"))?;
+        copy(&code::engine().join("motions"), &new.join("motions"), &mut |_, _| true)?;
         let exe = new.join(&name);
         put(&program, &exe)?;
         // Smaller, if the tool is there.

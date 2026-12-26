@@ -3,16 +3,18 @@
 mod eval;
 #[path = "people_cook.rs"]
 pub(crate) mod people_cook;
+#[path = "recordings.rs"]
+mod recordings;
 use eval::{
     advance, advance_time, commit_animator, decode_state, encode_state, eval_base_pose,
-    select_clip, Job, JobOut, LocoInput, SpringInput, WorkerScratch,
+    select_clip, Job, JobOut, LocoInput, Person, SpringInput, WorkerScratch,
 };
 
 use crate::anim_rig::{ensure_body_registered, eval_humanoid_action, norm, RigData};
 use aero_anim::{
     apply_foot_ik_and_hip_drop, apply_look_at_chain, blend_additive, blend_masked,
-    find_joint_chain, humanoid_stride, move_info, quadruped_stride, HumanoidGait, Pose,
-    QuadrupedGait, SpringBoneChain, HUMANOID_BONES,
+    find_joint_chain, humanoid_stride, move_info, quadruped_stride, Figure, HumanoidGait, Pose,
+    QuadrupedGait, SpringBoneChain, Want, HUMANOID_BONES,
 };
 use aero_assets::{CookedModelData, PictureFile};
 use aero_game::{Around, Said, System};
@@ -26,11 +28,14 @@ use aero_script::{
 };
 use aero_shape::people::{is_body_shape, parse_body_spec, BodySpec};
 use aero_world::{Entity, Text, Value, World};
+use recordings::{Recordings, USUAL};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
+/// The takes of somebody who crouches, in a file of movements.
+const DUCKING: &str = "crouched";
 const LIFE_CUTOFF_M: f32 = 25.0;
 
 type LodEntry = (u32, bool, Vec<Affine>, Vec<f32>, Vec<(usize, Affine)>);
@@ -53,6 +58,9 @@ pub(crate) struct Playback {
     springs: BTreeMap<u32, (u32, String, SpringBoneChain)>,
     saved_springs: BTreeMap<u32, (u32, Vec<Vec3>, Vec<Vec3>)>,
     lod_cache: BTreeMap<u32, LodEntry>,
+    recordings: Recordings,
+    /// The style is that of its `locomotion`.
+    figures: BTreeMap<u32, (u32, Text, Figure)>,
     last_tick: Option<u64>,
     results: Vec<JobOut>,
 }
@@ -80,17 +88,21 @@ impl Playback {
     /// Creates `Playback` waiting synchronously for high-res people (used by tests and hidden runs).
     #[cfg(test)]
     pub fn new(library: Library) -> Playback {
-        Self::with_waits(library, true)
+        Self::with_waits(library, true, PathBuf::from("../../motions"))
     }
 
     /// Creates `Playback`. When `waits == false`, new people build on a background worker while showing a fast stand-in.
-    pub fn with_waits(library: Library, waits: bool) -> Playback {
+    /// `motions` is the folder of the engine's recordings.
+    pub fn with_waits(library: Library, waits: bool, motions: PathBuf) -> Playback {
         let cache_dir = people_cook::people_cache_dir(library.folder());
         let (cook_tx, cook_rx) = spawn_cook_worker();
         // Who is still being made is somebody plain for a moment, so that nothing waits.
         let standin = || aero_assets::cook_shape(&crate::anim_rig::body_to_shape("humanoid", 2).ok()?, &Pool::new(1)).ok();
         let standin_cooked = if waits { None } else { standin() };
+        let recordings = Recordings::new(library.folder(), motions, waits);
         Playback {
+            recordings,
+            figures: BTreeMap::new(),
             library,
             waits,
             cache_dir,
@@ -205,7 +217,7 @@ impl System for Playback {
             .difference(&self.checked)
             .map(|t| world.texts.get(*t).to_string())
             .collect();
-        let mut wrong = Vec::new();
+        let mut wrong = std::mem::take(&mut self.recordings.wrong);
         for name in names {
             if is_body_shape(&name) {
                 if let Err(why) = self.ensure_registered(&name) {
@@ -236,7 +248,7 @@ impl System for Playback {
     }
 
     fn save(&self) -> Vec<u8> {
-        encode_state(&self.last_pos, &self.last_yaw, &self.springs)
+        encode_state(&self.last_pos, &self.last_yaw, &self.springs, &self.figures)
     }
 
     fn load(&mut self, _world: &World, bytes: &[u8]) -> Result<(), String> {
@@ -246,9 +258,10 @@ impl System for Playback {
         self.sound_state.clear();
         self.springs.clear();
         self.saved_springs.clear();
+        self.figures.clear();
         self.lod_cache.clear();
         self.last_tick = None;
-        decode_state(bytes, &mut self.last_pos, &mut self.last_yaw, &mut self.saved_springs)
+        decode_state(bytes, &mut self.last_pos, &mut self.last_yaw, &mut self.saved_springs, &mut self.figures)
     }
 
     fn step(&mut self, world: &mut World, around: &Around) {
@@ -258,6 +271,10 @@ impl System for Playback {
         let follows = self.last_tick.is_some_and(|t| world.tick == t + 1);
         self.last_tick = Some(world.tick);
         self.step_animators(world, dt);
+        if !self.waits && world.tick % 128 == 0 {
+            self.recordings.look_again();
+            self.figures.retain(|index, f| world.entity(*index).is_some_and(|e| e.generation == f.0));
+        }
         let (jobs, phases) = self.build_jobs(world, around, dt);
         for (e, phase, air_time, land_time) in phases {
             for (field, value) in [("phase", phase), ("air_time", air_time), ("land_time", land_time)] {
@@ -271,10 +288,12 @@ impl System for Playback {
         // As the next tick would see it, and then as if nobody had looked. Whoever was put somewhere else didn't run there.
         let (pos, yaw) = (std::mem::take(&mut self.last_pos), std::mem::take(&mut self.last_yaw));
         let (sounds, springs, saved) = (self.sound_state.clone(), self.springs.clone(), self.saved_springs.clone());
+        let figures = self.figures.clone();
         let (mut jobs, _) = self.build_jobs(world, around, around.dt);
         jobs.iter_mut().for_each(|j| j.0.lod_skip = false);
         self.eval_and_commit(world, around, around.dt, false, jobs);
         (self.last_pos, self.last_yaw, self.sound_state, self.springs, self.saved_springs) = (pos, yaw, sounds, springs, saved);
+        self.figures = figures;
     }
 }
 
@@ -516,7 +535,9 @@ impl Playback {
             let look_target = look_world.map(|tp| place.rotation.conjugate() * (tp - place.position));
             let (grip_left, grip_right) = grip_map.get(&index).map(|x| *x).unwrap_or((0.0, 0.0));
 
-            let (mut loco_in, mut quad_gait, mut foot_deltas) = (None, None, None);
+            let (mut loco_in, mut quad_gait, mut foot_deltas, mut person) = (None, None, None, None);
+            // Whoever is far away moves on by several ticks at once.
+            let ticks = if dist >= lod_far * 2.0 { 4.0 } else if dist >= lod_far { 2.0 } else { 1.0 };
             if let Some(l) = row_of::<Locomotion>(world, index) {
                 let grounded = walker.map_or(true, |w| w.grounded != 0);
                 let fwd = Vec3::new(vel.x, 0.0, vel.z).dot(forward_w);
@@ -529,7 +550,7 @@ impl Playback {
                 } else {
                     humanoid_stride(spd, l.walk_speed, l.run_speed)
                 };
-                let next_p = l.phase + if spd > 0.08 { dt * spd / stride } else { 0.0 };
+                let next_p = l.phase + if spd > 0.08 && grounded { dt * spd / stride } else { 0.0 };
                 let phase = if spd > 0.08 { next_p - next_p.floor() } else { l.phase };
                 if (phase - l.phase).abs() > 1e-6 || (air_time - l.air_time).abs() > 1e-6 || (land_time - l.land_time).abs() > 1e-6 {
                     phase_updates.push((entity, phase, air_time, land_time));
@@ -545,7 +566,7 @@ impl Playback {
                         gait: HumanoidGait {
                             forward_speed: fwd, side_speed: side, turn_rate,
                             walk_speed: l.walk_speed, run_speed: l.run_speed, phase,
-                            grounded, air_time, land_time, crouching: l.crouching != 0,
+                            grounded, air_time, climb: vel.y, land_time, crouching: l.crouching != 0,
                             time: world.tick as f32 * dt, life_enabled,
                             entity_seed: index.wrapping_add(1), speaking,
                             eye_target: look_target, grip_left, grip_right,
@@ -556,14 +577,51 @@ impl Playback {
                         jump: pick(l.jump, rig.auto.jump), fall: pick(l.fall, rig.auto.fall),
                         land: pick(l.land, rig.auto.land), crouch: pick(l.crouch, rig.auto.crouch),
                     });
-                    if !lod_skip && dist <= 15.0 && l.foot_ik != 0 && grounded && rig.leg_bones.is_some() {
-                        let foot_y = place.position.y - if rig.is_humanoid { 0.9 } else { 0.0 };
+                    let looks_down = !lod_skip && dist <= 15.0 && l.foot_ik != 0 && grounded;
+                    if looks_down && !rig.is_humanoid && rig.leg_bones.is_some() {
+                        let foot_y = place.position.y;
                         let cast = |ox: f32| {
                             let xz = place.position + place.rotation * Vec3::new(ox, 0.0, 0.0);
                             let ask = RayAsk { from: Vec3::new(xz.x, foot_y + 0.55, xz.z), direction: -Vec3::Y, reach: 1.2, ignore: entity };
                             around.ray(&ask).map_or(0.0, |hit| (hit.point.y - foot_y).clamp(-0.35, 0.35))
                         };
                         foot_deltas = Some((cast(-0.1), cast(0.1)));
+                    }
+                    if rig.is_humanoid && !lod_skip {
+                        let mut want = Want {
+                            at: place.position, velocity: vel, wish: walker.map_or(vel, |w| w.wish), heading: yaw, turning: turn_rate,
+                            ground: None, grounded, dip: aero_math::sin((land_time / 0.25).clamp(0.0, 1.0) * aero_math::PI) * 0.14
+                                + if l.crouching != 0 { 0.17 } else { 0.0 }, dt: dt * ticks,
+                        };
+                        let style = match world.texts.get(l.style) {
+                            "" => USUAL,
+                            other => other,
+                        };
+                        let finder = self.recordings.get(style);
+                        let known = self.figures.get(&index).filter(|f| f.0 == entity.generation);
+                        let mut figure = known.map_or_else(Figure::default, |f| f.2.clone());
+                        if known.is_some_and(|f| f.1 != l.style) {
+                            figure.elsewhere();
+                        }
+                        // How high it is where the feet were in the last tick.
+                        if let Some(balls) = figure.balls().filter(|_| looks_down) {
+                            let foot_y = place.position.y - 0.9;
+                            want.ground = Some([0, 1].map(|side| {
+                                let mut at = balls[side];
+                                if (at - place.position).length() > 1.8 {
+                                    at = place.position + place.rotation * Vec3::new(side as f32 * 0.2 - 0.1, 0.0, 0.0);
+                                }
+                                let ask = RayAsk { from: Vec3::new(at.x, foot_y + 0.55, at.z), direction: -Vec3::Y, reach: 1.2, ignore: entity };
+                                around.ray(&ask).filter(|hit| hit.distance > 0.0).map_or((0.0, Vec3::Y), |hit| (hit.point.y - foot_y, if hit.normal.y > 0.5 { hit.normal } else { Vec3::Y }))
+                            }));
+                        }
+                        let recorded = finder.and_then(|f| {
+                            // The usual recordings also have somebody who ducks.
+                            let own = f.motions.takes.first().map_or("", |t| aero_anim::style_of(&t.name)).to_string();
+                            let is_ducking = l.crouching != 0;
+                            if is_ducking && !f.has_style(DUCKING) { None } else { Some((f, if is_ducking { DUCKING.to_string() } else { own })) }
+                        });
+                        person = Some(Person { figure, want, recorded });
                     }
                 }
             }
@@ -618,7 +676,7 @@ impl Playback {
             let needs_sockets = socket_parents.contains(&index);
             jobs.push((Job {
                 entity, rig, cooked, lod_skip, needs_sockets, base_clip, prev_clip, base_move, prev_move,
-                layer, additive, loco: loco_in, quad_gait, foot_deltas, look_target, spring, spring_prev,
+                layer, additive, loco: loco_in, quad_gait, foot_deltas, look_target, spring, spring_prev, person,
             }, mask_name));
         }
 
@@ -640,8 +698,10 @@ impl Playback {
                 out.has_pose = false;
                 out.socket_joints.clear();
                 out.spring_state = None;
+                out.figure = None;
                 if job.lod_skip { continue; }
-                eval_base_pose(job, &mut ws);
+                out.figure = job.person.as_ref().map(|p| p.figure.clone());
+                eval_base_pose(job, &mut out.figure, &mut ws);
                 let (rig, skel) = (&job.rig, &job.rig.skeleton);
                 if let Some((clip_opt, ref cname, ltime, lweight, lloop)) = job.layer {
                     ws.other.reset_from(&skel.rest_soa);
@@ -679,6 +739,9 @@ impl Playback {
                 if let (Some((dl, dr)), Some([tl, sl, fl, tr, sr, fr])) = (job.foot_deltas, rig.leg_bones) {
                     apply_foot_ik_and_hip_drop(skel, &mut ws.out, rig.root_bone, tl, sl, fl, tr, sr, fr, dl, dr, -Vec3::Z * 0.5, &mut ws.model);
                 }
+                if let (Some(p), Some(f)) = (&job.person, out.figure.as_mut()) {
+                    f.stand(p.recorded.as_ref().map(|r| &*r.0), &p.want, skel, &mut ws.out, &mut ws.model);
+                }
                 if let (Some(target), Some(head)) = (job.look_target, rig.head_bone) {
                     apply_look_at_chain(skel, &mut ws.out, head, rig.torso_bone, target, 0.72, 0.42, &mut ws.model);
                 }
@@ -709,6 +772,10 @@ impl Playback {
         let mut sockets: BTreeMap<u32, (Entity, usize)> = BTreeMap::new();
         for (idx, out) in self.results[..jobs.len()].iter_mut().enumerate() {
             let e = out.entity;
+            if let Some(figure) = out.figure.take() {
+                let style = row_of::<Locomotion>(world, e.index).map_or(Text(0), |l| l.style);
+                self.figures.insert(e.index, (e.generation, style, figure));
+            }
             if out.has_pose {
                 if jobs[idx].0.needs_sockets {
                     sockets.insert(e.index, (e, idx));

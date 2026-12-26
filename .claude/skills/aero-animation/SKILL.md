@@ -1,6 +1,6 @@
 ---
 name: aero-animation
-description: Change or verify Aero skeletal animation, pose caching, IK and compressed clip benchmarks. Use when working across aero-anim and the GLB playback path.
+description: Change or verify how people and models move in Aero - recordings (BVH, motion matching), feet on the ground, poses by code, clips of GLB files, IK. Use when working on aero-anim or aero-app's animation.
 ---
 # Aero animation
 
@@ -35,3 +35,26 @@ cargo run --release --offline -p aero-anim --example bench
   destination. Keep sampling active at its own duration until a third request takes over.
   For a reversal swap both times and complement the weight. Compare the pre-tick frames,
   then verify the direction of the first tick and replay through the queued switch.
+
+## People: recordings, not clips
+
+A person with `locomotion` moves by motion matching. The way of a pose, each tick (`anim_eval.rs`, `animation.rs`):
+1. `Figure::go` advances in the recording, and every 0.1 s looks for a moment that fits better: feet, hips and the next
+   second of the path (`matching.rs`). To stay is favoured (`limit`), else it jitters between equals.
+2. `Figure::write` samples it and turns the hips towards the real way. In the air, in moves (`wave`) and with
+   `style=code` the pose comes from code instead; `source` in `follow` is a number for where it comes from.
+3. `Figure::follow` hides every change of source or moment: the difference to the last two poses fades (half in 0.09 s).
+   So never blend by hand between sources. A saved figure is only its last two poses; loading counts as a change.
+4. `Figure::stand` fits the legs: longer steps, standing feet held in the world, feet on the ground below them.
+
+- Numbers first, pictures after: `cargo run --release -p aero-anim --example follow_motions motions/neutral.amov neutral`
+  prints for 14 ways of going the jumps per second (1 to 3 is good), how much standing feet slide (m/s), the worst jerk and
+  the time (3 µs a person). `bench_200_walking_humanoids` in aero-app has the whole step.
+- Then a strip: `step 8t; shot 640` many times from the side, put side by side with `magick montage`. One picture never
+  shows a fault of movement. Try start, stop, stairs (boxes 0.17 high), sideways, jump, `crouching=1`.
+- `motions/cook.sh FOLDER` makes the engine's own recordings. A game gets a style from `motions/NAME_*.bvh` in its folder
+  by itself (names of joints: `FITS` in `motions.rs`; packed into `.aero/cache/motions`).
+- 31 bones in the order of `H_*` (`character.rs`), the same as `B_*` in aero-shape and `BodyAnchors::as_array`. Change all
+  three together. The first 21 are what recordings move. Poses by code write one trunk and one head; `share_spine` spreads that.
+- Recordings of a suit rest in a T with straight bones, ours in an A with bent ones. `LIMBS` says which bones are turned to fit.
+  Heads of actors look at the floor: `--look-up`.

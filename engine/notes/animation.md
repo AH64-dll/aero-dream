@@ -10,7 +10,6 @@ Each batch samples three clips for 1,000 characters with 60 joints each.
 | Cached sampling and blending, one thread | 0.634 ms |
 | Cached sampling and blending, six threads | 0.115 ms |
 | Skin matrices for 1,000 characters, one thread, one pass | 1.602 ms |
-| Motion search, 10,000 frames, 12 dimensions, same query repeated | 28.972 µs/query |
 
 These are local CPU timings. They exclude rendering and simulation. The dense cache
 uses 61 × 64 × 10 × 4 = 156,160 bytes per benchmark clip for joint channels alone.
@@ -93,9 +92,6 @@ replay from a save with a pending third clip reproduced the world and the final 
   interrupted crossfade residuals without popping (using `0.2 * duration` half-life).
 - `ik.rs` + `ik/spring.rs`: normalize active-ragdoll delta quaternions before `atan2`;
   guard `SpringBoneChain::step_all` if public `positions`/`previous` vectors are shortened.
-- `motion_match.rs`: return `None` for non-finite queries, skip NaN frame costs, relax
-  bound pruning to `lb > best_cost`, guard non-finite `TrajectoryPredictor::predict`
-  inputs, and wrap `MotionMatcher::current_time` with circular delta checks on loops.
 - `timeline.rs`: reject non-finite `speed`/`duration` and key times; raise cubic Bézier
   solver loop from 10 to 16 iterations; fix `collect_markers` for `LoopMode::None`
   endpoints, `Repeat` wraps/full loops, `PingPong` bounces (no boundary double-fire) and
@@ -401,3 +397,9 @@ Real-game validated screenshots (`scripts/try.sh`, Vulkan validation, exit 0 on 
   center by ~0.04 and widening cheek fullness slightly will soften portraits further.
 - `aero-anim` release benchmark ran under concurrent multi-agent CPU load; re-measure on a
   quiet machine before comparing against round six's 0.242 ms.
+
+## Recorded people (26 December 2026)
+
+23,238 moments (13 minutes at 30 a second) in 3.3 MB, ready 12 ms after reading. A person costs 3 µs a tick for search, pose,
+smoothing and feet; 200 people in the whole animation step 0.48 ms with six threads. Standing feet slide 4 to 40 mm/s up to
+3 m/s; at 4.5 m/s the recordings are too slow (they end near 3 m/s) and feet are let go. A faster recording would fix that.

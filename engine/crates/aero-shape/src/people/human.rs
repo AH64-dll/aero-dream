@@ -380,8 +380,12 @@ pub fn build_humanoid_body(spec: &HumanoidSpec, lod: u8) -> SkinnedBody {
     // Skin weights computed cleanly against exact `BodyAnchors` for this person's proportions.
     let segs = [
         BoneSeg { bone: B_PELVIS, a: a.pelvis - Vec3::Y * 0.06, b: a.pelvis + Vec3::Y * 0.06, scale: 0.95 * k },
-        BoneSeg { bone: B_TORSO, a: a.torso, b: Vec3::new(0.0, y_at(m.h_neck_base), 0.0), scale: 1.15 * k },
-        BoneSeg { bone: B_HEAD, a: a.head, b: Vec3::new(0.0, y_at(m.h_crown), 0.0), scale: 0.90 * k },
+        BoneSeg { bone: B_TORSO, a: a.torso, b: a.chest - Vec3::Y * 0.03, scale: 1.05 * k },
+        BoneSeg { bone: B_CHEST, a: a.chest + Vec3::Y * 0.03, b: a.neck - Vec3::Y * 0.05, scale: 1.15 * k },
+        BoneSeg { bone: B_NECK, a: a.neck, b: a.head, scale: 0.70 * k },
+        BoneSeg { bone: B_HEAD, a: a.head + Vec3::Y * 0.02, b: Vec3::new(0.0, y_at(m.h_crown), 0.0), scale: 0.90 * k },
+        BoneSeg { bone: B_COLLAR_L, a: a.collar_l + (a.shoulder_l - a.collar_l) * 0.45, b: a.collar_l + (a.shoulder_l - a.collar_l) * 0.80, scale: 0.62 * k },
+        BoneSeg { bone: B_COLLAR_R, a: a.collar_r + (a.shoulder_r - a.collar_r) * 0.45, b: a.collar_r + (a.shoulder_r - a.collar_r) * 0.80, scale: 0.62 * k },
         BoneSeg { bone: B_UPPER_ARM_L, a: a.shoulder_l, b: a.elbow_l, scale: 0.72 * k },
         BoneSeg { bone: B_FOREARM_L, a: a.elbow_l, b: a.wrist_l, scale: 0.68 * k },
         BoneSeg { bone: B_UPPER_ARM_R, a: a.shoulder_r, b: a.elbow_r, scale: 0.72 * k },
@@ -406,8 +410,11 @@ pub fn build_humanoid_body(spec: &HumanoidSpec, lod: u8) -> SkinnedBody {
         let p = body.mesh.positions[i];
         let tag = body.region_tags[i];
         if tag == REG_SHOES || tag == REG_SOLE {
-            body.joints[i] = [if p.x < 0.0 { B_FOOT_L } else { B_FOOT_R }, 0, 0, 0];
-            body.weights[i] = Vec4::new(1.0, 0.0, 0.0, 0.0);
+            // The shoe bends at the ball of the foot.
+            let (foot, toe, ball) = if p.x < 0.0 { (B_FOOT_L, B_TOE_L, a.ball_l) } else { (B_FOOT_R, B_TOE_R, a.ball_r) };
+            let bend = ((ball.z - p.z) / (0.05 * k) + 0.5).clamp(0.0, 1.0);
+            body.joints[i] = [foot, toe, 0, 0];
+            body.weights[i] = Vec4::new(1.0 - bend, bend, 0.0, 0.0);
             locked[i] = true;
         } else if tag == REG_HELMET || tag == REG_HAT {
             body.joints[i] = [B_HEAD, 0, 0, 0];

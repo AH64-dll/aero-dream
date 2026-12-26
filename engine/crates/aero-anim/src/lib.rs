@@ -15,6 +15,7 @@ pub mod anim2d;
 pub mod author;
 pub mod blend;
 pub mod blend_space;
+pub mod bvh;
 pub mod character;
 pub mod clip;
 pub mod compress;
@@ -22,7 +23,8 @@ pub mod compress_soa;
 pub mod graph;
 pub mod ik;
 pub mod inertial;
-pub mod motion_match;
+pub mod matching;
+pub mod motions;
 pub mod moves;
 pub mod quadruped;
 pub mod retarget;
@@ -37,6 +39,7 @@ pub use blend::{
 };
 pub use blend_space::{BlendSpace1D, BlendSpace2D, SyncGroup};
 pub use character::{
+    body_from_ragdoll, RAGDOLL_BONES, H_CHEST, H_COLLAR_L, H_COLLAR_R, H_NECK, H_TOE_L, H_TOE_R,
     apply_foot_ik_and_hip_drop, apply_look_at_chain, arm_rot_apose, blink_amount,
     bone_deltas_from_pose, elbow_rot_apose, evaluate_humanoid, find_joint_by_name,
     find_joint_chain, humanoid_skeleton, humanoid_skeleton_from_anchors, humanoid_stride,
@@ -68,9 +71,9 @@ pub use ik::{
     SpringBoneChain,
 };
 pub use inertial::InertialBlender;
-pub use motion_match::{
-    MatchResult, MotionDatabase, MotionFrame, MotionMatcher, TrajectoryPredictor, MAX_FEATURES,
-};
+pub use bvh::Bvh;
+pub use matching::{style_of, Figure, Finder, Want, SAVED as FIGURE_SAVED};
+pub use motions::{Motions, Take};
 pub use retarget::{JointPair, RetargetMap};
 pub use skeleton::{AnimError, JointDesc, Pose, Skeleton, MAX_JOINTS, MAX_MORPHS, NO_PARENT, pad8};
 pub use timeline::{
@@ -294,7 +297,7 @@ mod tests {
     }
 
     #[test]
-    fn ik_spring_ragdoll_and_motion_matching() {
+    fn ik_spring_and_ragdoll() {
         let skel = test_chain(4);
         let mut pose = skel.rest_soa.clone();
         let mut scratch = vec![Affine::IDENTITY; 4];
@@ -318,18 +321,6 @@ mod tests {
         compute_active_ragdoll_targets(&pose, &rots, &vels, 10.0, 2.0, &mut torques);
         assert!(torques.iter().all(|t| t.is_finite()));
 
-        let mut frames = Vec::new();
-        for i in 0..24 {
-            let mut f = [0.0f32; MAX_FEATURES];
-            f[0] = i as f32 * 0.5;
-            frames.push(MotionFrame { clip_index: 0, time: i as f32 * 0.1, features: f });
-        }
-        let db = MotionDatabase::new(2, &[1.0, 1.0], frames);
-        let m = db.search(&[5.1, 0.0]).unwrap();
-        assert_eq!(m.frame_index, 10);
-        let mut pred = TrajectoryPredictor::new(5.0, 0.2);
-        pred.step(Vec2::new(1.0, 0.0), 0.1);
-        assert!(pred.vel.x > 0.0 && pred.pos.x > 0.0);
     }
 
     #[test]

@@ -305,37 +305,9 @@ fn graph_validation_trigger_ne_and_anystate_crossfade() {
 }
 
 #[test]
-fn motion_match_nan_loop_and_spring_truncated_buffers() {
-    let mut frames = Vec::new();
-    let mut f0 = [0.0; MAX_FEATURES];
-    f0[0] = f32::NAN;
-    frames.push(MotionFrame { clip_index: 0, time: 0.0, features: f0 });
-    let mut f1 = [0.0; MAX_FEATURES];
-    f1[0] = 1.0;
-    frames.push(MotionFrame { clip_index: 0, time: 0.5, features: f1 });
-    let db = MotionDatabase::new(2, &[1.0, 1.0], frames);
-    assert!(db.search(&[f32::NAN, 0.0]).is_none());
-    assert_eq!(db.search(&[1.1, 0.0]).unwrap().frame_index, 1);
-
-    let pred = TrajectoryPredictor::new(5.0, 0.2);
-    let (d, v) = pred.predict(Vec2::new(f32::NAN, 0.0), 0.1);
-    assert_eq!(d, Vec2::ZERO);
-    assert_eq!(v, Vec2::ZERO);
-
+fn spring_with_truncated_buffers() {
     let skel = chain(4, 0.2);
-    let clip = CompressedClip::compress(&swinging_clip(&skel, "loop", 1.0, 0.0), &skel, 2.0).unwrap();
-    let mut mm = MotionMatcher::new(4, 2, 0.1, 0.0);
-    mm.current_time = 0.98;
     let mut out = Pose::new(4, 2);
-    let mut near = [0.0; MAX_FEATURES];
-    near[0] = 0.02;
-    let db2 = MotionDatabase::new(
-        1, &[1.0],
-        vec![MotionFrame { clip_index: 0, time: 0.02, features: near }],
-    );
-    // Wrapping from 0.98 + 0.03 = 0.01 is only 0.01 s from 0.02, not a jump.
-    assert!(mm.update(&db2, &[clip], &near, 0.03, &mut out).is_none());
-
     let mut sb = SpringBoneChain::new(&skel, vec![0, 1, 2], 4.0, 0.2);
     sb.positions.truncate(1);
     let mut scr = vec![Affine::IDENTITY; 4];

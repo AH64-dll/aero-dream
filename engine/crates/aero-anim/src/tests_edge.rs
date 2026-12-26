@@ -1,42 +1,5 @@
 use super::*;
-use aero_math::{Affine, Quat, Rng, Vec2, Vec3};
-
-#[test]
-fn motion_matching_matches_brute_force() {
-    let mut rng = Rng::new(12345);
-    let mut frames = Vec::new();
-    for i in 0..120 {
-        let mut f = [0.0f32; MAX_FEATURES];
-        for d in 0..10 {
-            f[d] = rng.range(-5.0, 5.0);
-        }
-        frames.push(MotionFrame { clip_index: i % 3, time: i as f32 * 0.05, features: f });
-    }
-    let weights = [1.0, 2.0, 0.5, 1.5, 1.0, 3.0, 0.2, 1.0, 1.2, 0.8];
-    let db = MotionDatabase::new(10, &weights, frames.clone());
-    for _ in 0..30 {
-        let mut q = [0.0f32; 10];
-        for slot in &mut q {
-            *slot = rng.range(-6.0, 6.0);
-        }
-        let fast = db.search(&q).unwrap();
-        let mut slow_idx = 0;
-        let mut slow_cost = f32::MAX;
-        for (i, fr) in frames.iter().enumerate() {
-            let mut c = 0.0;
-            for d in 0..10 {
-                let diff = fr.features[d] - q[d];
-                c += diff * diff * weights[d];
-            }
-            if c < slow_cost {
-                slow_cost = c;
-                slow_idx = i;
-            }
-        }
-        assert_eq!(fast.frame_index, slow_idx);
-        assert!((fast.cost - slow_cost).abs() < 1e-3);
-    }
-}
+use aero_math::{Affine, Quat, Vec2, Vec3};
 
 #[test]
 fn adversarial_clips_ik_sprites_and_long_runs() {
