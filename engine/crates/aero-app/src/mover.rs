@@ -40,6 +40,34 @@ fn yaw(q: Quat) -> f32 {
     aero_math::atan2(-ahead.x, -ahead.z)
 }
 
+/// What its camera takes for the place of the body, which follows a bit later, and how it dips: for eyes X is how high they
+/// are above theirs on stairs, for a camera behind it X belongs to that. Y is how deep it goes after a fall, Z how it leans.
+fn give_way(m: &Mover, walker: &Walker, at: Vec3, dt: f32) -> (Vec3, Vec3, f32) {
+    if m.feel <= 0.0 || m.seen == Vec3::ZERO || (m.seen - at).length() > 2.5 + m.feel {
+        return (at, Vec3::new(if m.view == EYES { 0.0 } else { m.dip.x }, 0.0, 0.0), 0.0);
+    }
+    let soon = |rate: f32| 1.0 - aero_math::exp(-rate * dt / m.feel);
+    let off = at - m.seen;
+    // In the air the camera goes with the body, or one would not see where it lands.
+    let mut seen = m.seen + Vec3::new(off.x * soon(9.0), off.y * soon(if walker.grounded == 1 { 11.0 } else { 26.0 }), off.z * soon(9.0));
+    if (seen - at).length() < 0.002 {
+        seen = at;
+    }
+    // This is the tick in which it landed, after so many seconds in the air.
+    let mut dipping = m.dipping - if walker.grounded == 1 && m.kept.y > 0.25 { m.feel * m.kept.y * 3.5 } else { 0.0 };
+    dipping = (dipping - m.dip.y * (196.0 * dt)) * aero_math::exp(-20.0 * dt);
+    let mut deep = m.dip.y + dipping * dt;
+    let ahead = Quat::from_axis_angle(Vec3::Y, m.turn) * Vec3::X;
+    let mut lean = m.dip.z + (walker.velocity.dot(ahead) * -0.004 * m.feel - m.dip.z) * soon(8.0);
+    if deep.abs() < 1e-3 && dipping.abs() < 0.02 {
+        (deep, dipping) = (0.0, 0.0);
+    }
+    if lean.abs() < 1e-4 {
+        lean = 0.0;
+    }
+    (seen, Vec3::new(if m.view == EYES { seen.y - at.y } else { m.dip.x }, deep, lean), dipping)
+}
+
 /// What somebody who is steered wants in a tick.
 pub(crate) struct Steps {
     pub wish: Vec3,
@@ -137,21 +165,43 @@ impl System for Follow {
             let own = ids.iter().find_map(|i| Some((world.entity(*i)?, *row_of::<Place>(world, *i)?)).filter(|c| c.1.parent == e));
             let (Some((camera, mut at)), Some(place)) = (own, row_of::<Place>(world, e.index).copied()) else { continue };
             let before = at;
+            let walker = row_of::<Walker>(world, e.index).copied();
+            let (seen, dip, dipping) = give_way(&m, &walker.unwrap_or_else(Walker::start), place.position, around.dt);
             if m.view == EYES {
-                at.rotation = Quat::from_axis_angle(Vec3::X, m.tilt);
+                at.rotation = Quat::from_axis_angle(Vec3::Z, dip.z) * Quat::from_axis_angle(Vec3::X, m.tilt);
+                // Its place is that of the game, plus what was added in the last tick.
+                let added = |m: &Mover, seen: Vec3, dip: Vec3| if m.kept.x == 0.0 || seen == Vec3::ZERO { 0.0 } else { dip.x + dip.y };
+                at.position.y += added(&m, seen, dip) - added(&m, m.seen, m.dip);
             } else {
                 // Over the shoulder of who stands there, never behind a wall.
                 let turn = Quat::from_axis_angle(Vec3::Y, m.turn) * Quat::from_axis_angle(Vec3::X, m.tilt);
-                let height = row_of::<Walker>(world, e.index).map_or(0.6, |w| w.height * 0.35);
-                let (pivot, back) = (place.position + Vec3::Y * height, turn * Vec3::Z);
+                let height = walker.map_or(0.6, |w| w.height * 0.35);
+                let (own, back) = (place.position + Vec3::Y * height, turn * Vec3::Z);
+                let late = seen - place.position + Vec3::Y * dip.y;
+                let blocked = around.ray(&RayAsk { from: own, direction: late.normalize_or(Vec3::Y), reach: late.length() + 0.2, ignore: e });
+                let pivot = own + late * blocked.map_or(1.0, |h| ((h.distance - 0.2) / late.length().max(0.01)).clamp(0.0, 1.0));
                 let hit = around.ray(&RayAsk { from: pivot, direction: back, reach: m.back + 0.25, ignore: e });
                 let room = hit.map_or(m.back, |h| (h.distance - 0.25).clamp(0.2, m.back));
-                let was = (before.position - Vec3::Y * height).length().min(m.back);
-                // In at once, and out again slowly.
+                // `x` is how much further away than that it was, so that it comes in at once and goes out slowly.
+                let was = m.back - dip.x;
                 let far = if room < was { room } else { was + (room - was) * (5.0 * around.dt).min(1.0) };
                 let inside = place.rotation.conjugate();
-                at.position = inside * (back * far) + Vec3::Y * height;
-                at.rotation = (inside * turn).normalize();
+                at.position = inside * (pivot - place.position + back * far);
+                at.rotation = (inside * turn * Quat::from_axis_angle(Vec3::Z, dip.z)).normalize();
+                let near = if m.back - far < 1e-3 { 0.0 } else { m.back - far };
+                if near != dip.x {
+                    set(world, e, Mover::NAME, "dip", Value::Vec3(Vec3::new(near, dip.y, dip.z)));
+                }
+            }
+            if dipping != m.dipping {
+                set(world, e, Mover::NAME, "dipping", Value::F32(dipping));
+            }
+            if seen != m.seen {
+                set(world, e, Mover::NAME, "seen", Value::Vec3(seen));
+            }
+            if dip != m.dip && (m.view == EYES || (dip.y, dip.z) != (m.dip.y, m.dip.z)) {
+                let x = if m.view == EYES { dip.x } else { row_of::<Mover>(world, e.index).map_or(0.0, |m| m.dip.x) };
+                set(world, e, Mover::NAME, "dip", Value::Vec3(Vec3::new(x, dip.y, dip.z)));
             }
             if at.position != before.position {
                 set(world, camera, Place::NAME, "position", Value::Vec3(at.position));
@@ -208,5 +258,53 @@ mod tests {
         let place = world.table("place").unwrap().version;
         step(&mut world, Vec2::ZERO, 0, 1);
         assert_eq!(world.table("place").unwrap().version, place);
+    }
+
+    #[test]
+    fn the_camera_glides_dips_and_comes_to_rest() {
+        let mut world = World::new();
+        aero_script::engine_schemas().into_iter().for_each(|s| assert!(world.define(s).is_ok()));
+        let mut add = |parts: &[&str]| {
+            let e = world.spawn(None);
+            for part in parts {
+                let table = world.table_number(part).unwrap();
+                world.add(e, table).unwrap();
+            }
+            e
+        };
+        let (e, eye) = (add(&["place", "walker", "controls", "mover"]), add(&["place", "camera"]));
+        world.set(eye, "place", "parent", &Value::Entity(e)).unwrap();
+        world.set(eye, "place", "position", &Value::Vec3(Vec3::Y * 0.7)).unwrap();
+        let pool = Pool::new(1);
+        for view in [EYES, BEHIND] {
+            world.set(e, "mover", "view", &Value::U32(view)).unwrap();
+            // Up a stair at once, then standing, then half a second in the air and down again.
+            let (mut high, mut last, mut most, mut deep) = (1.0f32, f32::NAN, 0.0f32, 0.0f32);
+            for i in 0..400 {
+                if i == 100 {
+                    high += 0.17;
+                }
+                let flies = (200..230).contains(&i);
+                world.set(e, "place", "position", &Value::Vec3(Vec3::Y * high)).unwrap();
+                world.set(e, "walker", "grounded", &Value::U32(!flies as u32)).unwrap();
+                Steer.step(&mut world, &Around::alone(&pool, 1.0 / 60.0));
+                world.set(e, "walker", "grounded", &Value::U32(!(200..229).contains(&i) as u32)).unwrap();
+                Follow.step(&mut world, &Around::alone(&pool, 1.0 / 60.0));
+                let sees = high + row_of::<Place>(&world, eye.index).unwrap().position.y;
+                if i > 60 {
+                    most = most.max((sees - last).abs());
+                    deep = deep.max(if i > 200 { last - sees } else { 0.0 });
+                }
+                last = sees;
+            }
+            let rest = if view == EYES { 0.7 } else { row_of::<Walker>(&world, e.index).unwrap().height * 0.35 };
+            assert!((last - high - rest).abs() < 1e-3, "{view}: {last} {high}");
+            assert!(most < 0.04 && deep > 0.005, "{view}: {most} {deep}");
+            let place = world.table("place").unwrap().version;
+            let mover = world.table("mover").unwrap().version;
+            Steer.step(&mut world, &Around::alone(&pool, 1.0 / 60.0));
+            Follow.step(&mut world, &Around::alone(&pool, 1.0 / 60.0));
+            assert_eq!((world.table("place").unwrap().version, world.table("mover").unwrap().version), (place, mover));
+        }
     }
 }

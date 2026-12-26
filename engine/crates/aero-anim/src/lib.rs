@@ -25,6 +25,7 @@ pub mod ik;
 pub mod inertial;
 pub mod matching;
 pub mod motions;
+mod sway;
 pub mod moves;
 pub mod quadruped;
 pub mod retarget;
@@ -73,6 +74,7 @@ pub use ik::{
 pub use inertial::InertialBlender;
 pub use bvh::Bvh;
 pub use matching::{reach_out, style_of, Figure, Finder, Want, SAVED as FIGURE_SAVED};
+pub use sway::Sway;
 pub use motions::{Motions, Take, RATE};
 pub use retarget::{JointPair, RetargetMap};
 pub use skeleton::{AnimError, JointDesc, Pose, Skeleton, MAX_JOINTS, MAX_MORPHS, NO_PARENT, pad8};

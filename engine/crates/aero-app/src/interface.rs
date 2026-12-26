@@ -71,7 +71,7 @@ impl Interface {
             let room = 64usize.saturating_sub(blows.hits.len());
             blows.hits.extend(all.iter().filter(shows).take(room));
             // Hard rubble/wall hits emit material-tinted dust clouds scaled by kinetic energy lost.
-            for h in all.iter().filter(|h| !h.is_step && h.impulse * h.speed > 35.0 && h.at.is_finite()) {
+            for h in all.iter().filter(|h| !h.is_step && h.impulse * h.speed > (if h.of == "flesh" || h.on == "flesh" { 400.0 } else { 35.0 }) && h.at.is_finite()) {
                 if blows.dust.len() >= 18 {
                     break;
                 }

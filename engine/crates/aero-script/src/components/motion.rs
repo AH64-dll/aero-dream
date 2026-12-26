@@ -37,6 +37,9 @@ component! {
         look_near: u32 = 0, 0.0..=1.0;
         /// 1 holds a crouching gait.
         crouching: u32 = 0, 0.0..=1.0;
+        /// Set it to a blow, in metres per second: the body gives way in that direction and comes back. The engine puts it
+        /// back to 0. Blasts, things that hit it, walls and landings do that by themselves.
+        jolt: Vec3 = Vec3::ZERO;
         /// Simulation-owned normalized gait cycle (0..1), saved with the world.
         phase: f32 = 0.0;
         /// Simulation-owned seconds airborne and landing recovery timer.

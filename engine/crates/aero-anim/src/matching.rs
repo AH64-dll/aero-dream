@@ -3,6 +3,7 @@
 use crate::character::*;
 use crate::motions::*;
 use crate::skeleton::{Pose, Skeleton};
+use crate::sway::Sway;
 use aero_math::{atan2, cos, exp, sin, Affine, Quat, Vec3};
 
 /// What is compared: feet (6), their speed (6), the hips' speed (3), and where the path (6) and the view (6) go. The
@@ -287,19 +288,23 @@ pub struct Figure {
     off: [(Vec3, Vec3); MOVED],
     off_pelvis: (Vec3, Vec3),
     is_settled: bool,
+    /// Half of a jump is gone after so many seconds.
+    half: f32,
     /// How far the hips are turned out of the way of the chest, because the recording goes in another direction.
     slant: f32,
     /// How high the body is, as if it went up a step gradually.
     high: f32,
     feet: [Foot; 2],
+    /// How it gives way to blows. `stand` lowers the body by its `sink`.
+    pub sway: Sway,
 }
 
 impl Default for Figure {
     fn default() -> Figure {
         Figure {
             source: 0, moment: 0, part: 0.0, wait: 0.0, rate: 1.0, was: [([[0; 3]; MOVED], Vec3::ZERO); 2], known: 0,
-            off: [(Vec3::ZERO, Vec3::ZERO); MOVED], off_pelvis: (Vec3::ZERO, Vec3::ZERO), is_settled: true, slant: 0.0, high: f32::NAN,
-            feet: [Foot::default(); 2],
+            off: [(Vec3::ZERO, Vec3::ZERO); MOVED], off_pelvis: (Vec3::ZERO, Vec3::ZERO), is_settled: true, half: HALF_LIFE, slant: 0.0, high: f32::NAN,
+            feet: [Foot::default(); 2], sway: Sway::default(),
         }
     }
 }
@@ -336,6 +341,10 @@ fn set_turn(pose: &mut Pose, bone: usize, q: Quat) {
 }
 
 const RECORDED: u32 = 1;
+/// The last pose is that of a body that physics had moved.
+const FALLEN: u32 = u32::MAX - 1;
+const SLOW: f32 = 0.2;
+
 
 impl Figure {
     /// Where on the ground its feet are, for whoever looks how high it is there.
@@ -346,6 +355,43 @@ impl Figure {
     /// From now on its recordings are other ones.
     pub fn elsewhere(&mut self) {
         self.source = u32::MAX;
+    }
+
+    /// Goes on from where physics left the body: `bones` are turns and places in the world, as `body_from_ragdoll` gives
+    /// them, and `body` is where the body is now.
+    pub fn take_over(&mut self, bones: &[(Quat, Vec3)], body: &Affine, skeleton: &Skeleton) {
+        if bones.len() < MOVED {
+            return;
+        }
+        let back = body.rotation.conjugate();
+        let mut turns = [[0; 3]; MOVED];
+        for bone in 0..MOVED {
+            let above = skeleton.parents[bone] as usize;
+            let own = if above < MOVED { bones[above].0.conjugate() * bones[bone].0 } else { back * bones[bone].0 };
+            turns[bone] = pack_turn(own.normalize());
+        }
+        let (turn, at) = bones[H_PELVIS];
+        let pelvis = back * (turn * skeleton.bind_model[H_PELVIS].position + at - body.position);
+        *self = Figure { source: FALLEN, was: [(turns, pelvis); 2], known: 1, ..Figure::default() };
+    }
+
+    /// The 11 bones that physics moves, in the last pose or the one before it: how each is turned and shifted in the world.
+    pub fn large_bones(&self, before: bool, body: &Affine, skeleton: &Skeleton) -> Option<[(Quat, Vec3); RAGDOLL_BONES.len()]> {
+        if self.known < 1 + before as u32 {
+            return None;
+        }
+        let (turns, pelvis) = &self.was[before as usize];
+        let mut model = [Affine::IDENTITY; MOVED];
+        for bone in 0..MOVED {
+            let above = skeleton.parents[bone] as usize;
+            let rotation = unpack_turn(turns[bone]);
+            model[bone] = if above < MOVED {
+                model[above].child(&Affine { position: skeleton.bind_local[bone].position, rotation, scale: Vec3::ONE })
+            } else {
+                Affine { position: body.position + body.rotation * *pelvis, rotation: body.rotation * rotation, scale: Vec3::ONE }
+            };
+        }
+        Some(RAGDOLL_BONES.map(|b| (model[b].rotation, model[b].position - model[b].rotation * skeleton.bind_model[b].position)))
     }
 
     /// How fast it goes through the recording, against how fast that was.
@@ -360,7 +406,7 @@ impl Figure {
 
     /// Goes on in the recordings, or to a better place there. False if there are none of this style.
     pub fn go(&mut self, finder: &Finder, style: &str, want: &Want, skeleton: &Skeleton) -> bool {
-        let was_recorded = (self.source == RECORDED || self.source == AGAIN) && (self.moment as usize) < finder.motions.len();
+        let was_recorded = self.source == RECORDED && (self.moment as usize) < finder.motions.len();
         let legs = (skeleton.bind_model[H_PELVIS].position.y + MIDDLE) / (finder.pelvis + MIDDLE);
         let mut must = !was_recorded || !finder.motions.take_of(self.moment as usize).is_some_and(|t| style_of(&t.name) == style);
         let speed = Vec3::new(want.velocity.x, 0.0, want.velocity.z).length();
@@ -496,8 +542,9 @@ impl Figure {
             let step = (self.was[0].1 - self.was[1].1) * along;
             self.off_pelvis = (self.was[0].1 + step - pelvis, step * (per * 0.5));
             self.is_settled = false;
+            self.half = if self.source == FALLEN { SLOW } else { HALF_LIFE };
         } else if !self.is_settled {
-            let rate = 2.0 * std::f32::consts::LN_2 / HALF_LIFE;
+            let rate = 2.0 * std::f32::consts::LN_2 / self.half;
             let left = exp(-rate * dt);
             let mut most = 0.0f32;
             for off in &mut self.off {
@@ -582,7 +629,7 @@ impl Figure {
         let rise = (self.high - want.at.y).clamp(-0.35, 0.35);
         // The body comes down as far as the lower foot needs it.
         let lower = self.feet[0].lift.min(self.feet[1].lift).min(0.0);
-        let mut down = Vec3::Y * (if rise < 0.0 { rise.min(lower) } else { rise + lower } - want.dip);
+        let mut down = Vec3::Y * (if rise < 0.0 { rise.min(lower) } else { rise + lower } - want.dip - self.sway.sink);
         if is_same && down.y.abs() < 1e-3 {
             return;
         }
@@ -621,9 +668,17 @@ impl Figure {
             pelvis.to_array().iter().for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
             turns.iter().flatten().for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
         }
+        self.sway.words().iter().for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
+        for (off, change) in self.off.iter().chain([&self.off_pelvis]) {
+            let still = self.is_settled;
+            for v in [off, change] {
+                v.to_array().iter().for_each(|v| out.extend_from_slice(&if still { 0.0 } else { *v }.to_le_bytes()));
+            }
+        }
+        out.extend_from_slice(&self.half.to_le_bytes());
     }
 
-    /// What `save` wrote. The rest of the last jump is found again from the last poses.
+    /// What `save` wrote.
     pub fn load(bytes: &[u8]) -> Option<Figure> {
         if bytes.len() != SAVED {
             return None;
@@ -647,17 +702,25 @@ impl Figure {
                 *v = u16::from_le_bytes([bytes[i + 12 + k * 2], bytes[i + 13 + k * 2]]);
             }
         }
-        // Recordings go on where they were, but as if they were something new.
-        if out.source == RECORDED {
-            out.source = AGAIN;
+        let i = 144 + 2 * (12 + MOVED * 6);
+        let mut words = [0; crate::sway::WORDS];
+        words.iter_mut().enumerate().for_each(|(k, w)| *w = word(i + k * 4));
+        out.sway = Sway::from_words(words)?;
+        let i = i + crate::sway::WORDS * 4;
+        let mut offs = [Vec3::ZERO; MOVED * 2 + 2];
+        for (k, v) in offs.iter_mut().enumerate() {
+            *v = vector(i + k * 12)?;
         }
+        (0..MOVED).for_each(|b| out.off[b] = (offs[b * 2], offs[b * 2 + 1]));
+        out.off_pelvis = (offs[MOVED * 2], offs[MOVED * 2 + 1]);
+        out.half = float(i + (MOVED * 2 + 2) * 12)?.clamp(0.01, 2.0);
+        out.is_settled = offs.iter().all(|v| *v == Vec3::ZERO);
         Some(out)
     }
 }
 
 /// How many bytes `Figure::save` writes.
-pub const SAVED: usize = 144 + 2 * (12 + MOVED * 6);
-const AGAIN: u32 = u32::MAX - 1;
+pub const SAVED: usize = 144 + 2 * (12 + MOVED * 6) + crate::sway::WORDS * 4 + (MOVED * 2 + 2) * 12 + 4;
 
 /// Puts an ankle somewhere. The knee stays on its side, and the foot keeps its turn, but for the slope of the ground.
 /// Brings the hands to places of the model, by how much of the way each is to go. `model` is the pose's, and is again afterwards.

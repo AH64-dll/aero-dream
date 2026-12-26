@@ -19,6 +19,7 @@
 
 mod components;
 mod deform;
+pub use deform::{Fallen, FigureNow};
 mod extras;
 mod ground;
 mod ground_props;
@@ -232,6 +233,11 @@ pub struct Mechanics {
     pub(crate) last_sweep_reports: Vec<extras::SweepReport>,
     pub(crate) ragdoll_slots: Vec<deform::RagdollSlot>,
     pub(crate) standup_slots: Vec<deform::StandUpSlot>,
+    /// How the bodies of figures lie and move right now, by entity: whoever falls goes on from there.
+    pub figures_now: std::collections::BTreeMap<u32, FigureNow>,
+    /// Whoever gets up is handed over: see `fallen`.
+    pub hands_over: bool,
+    pub(crate) fallen: Vec<Fallen>,
     pub(crate) pending_ragdoll_poses: Vec<(Entity, Vec<(Vec3, Quat)>, Option<Vec<(Vec3, Vec3)>>)>,
     pub(crate) cloth_slots: Vec<deform::PbdSlot>,
     pub(crate) rope_slots: Vec<deform::PbdSlot>,
@@ -332,6 +338,9 @@ impl Mechanics {
             last_sweep_reports: Vec::new(),
             ragdoll_slots: Vec::new(),
             standup_slots: Vec::new(),
+            figures_now: Default::default(),
+            hands_over: false,
+            fallen: Vec::new(),
             pending_ragdoll_poses: Vec::new(),
             cloth_slots: Vec::new(),
             rope_slots: Vec::new(),

@@ -164,8 +164,14 @@ component! {
         /// Where it looks, in radians.
         turn: f32 = 0.0;
         tilt: f32 = 0.0, -1.5..=1.5;
+        /// How much its camera gives way: it follows a bit later, glides over stairs, dips after a fall and leans in curves.
+        /// 0 is fixed to the body.
+        feel: f32 = 1.0, 0.0..=3.0;
         /// Kept by the engine.
         kept: Vec3 = Vec3::ZERO;
+        seen: Vec3 = Vec3::ZERO;
+        dip: Vec3 = Vec3::ZERO;
+        dipping: f32 = 0.0;
     }
 
     /// Plays animations of its model.

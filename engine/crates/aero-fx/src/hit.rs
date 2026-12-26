@@ -86,7 +86,9 @@ fn kind_for_mat(m: u8) -> HitKind {
 /// Selects the hit visual style and tiny particle counts (`(kind, primary, secondary_dust)`).
 /// Total particles per hit never exceed 6 (or 3 on slow GPUs / `--spare`).
 pub fn classify_hit(mat_a: u8, mat_b: u8, impulse: f32, spare: bool) -> (HitKind, u32, u32) {
-    let pick = if mat_priority(mat_a) >= mat_priority(mat_b) { mat_a } else { mat_b };
+    // A soft body breaks nothing off.
+    let is_soft = (mat_a == MAT_FLESH || mat_b == MAT_FLESH) && mat_a != MAT_WATER && mat_b != MAT_WATER;
+    let pick = if is_soft { MAT_FLESH } else if mat_priority(mat_a) >= mat_priority(mat_b) { mat_a } else { mat_b };
     let kind = kind_for_mat(pick);
     let strong = impulse >= 8.0;
     let light = impulse < 1.8;

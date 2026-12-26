@@ -14,4 +14,5 @@ cargo run --release -q -p aero-anim --example cook_motions -- motions/neutral.am
   --look-up 10 --mirror "${runs[@]}"
 cargo run --release -q -p aero-anim --example cook_motions -- motions/moves.amov --look-up 10 --rises \
   "vault=$c/127_25.bvh:46:150" "hurdle=$c/127_33.bvh:64:150" "roll=$c/127_23.bvh:46:215" "duck=$c/127_29.bvh:37:163" \
-  --in 1.7 "climb=$c/81_14.bvh:1880:1250" "leap=$c/49_04.bvh:140:222" --in 1.1 --upright 0.7 "pull=$c/01_12.bvh:500:690"
+  --in 1.7 "climb=$c/81_14.bvh:1880:1250" "leap=$c/49_04.bvh:140:222" --in 1.1 --upright 0.7 "pull=$c/01_12.bvh:500:690" \
+  --in 1.9 "up_front=$c/139_16.bvh:140:430" --in 2.1 "up_back=$c/140_08.bvh:200:640"

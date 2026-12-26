@@ -21,12 +21,13 @@ use aero_math::{Affine, Vec3};
 use aero_render::Library;
 use aero_script::abi::RayAsk;
 use aero_script::{
-    row_of, rows, Agile, Animator, Body, Eyes, Goal, Locomotion, Model, Place, Sky, Sound,
+    row_of, rows, Agile, Animator, Body, Eyes, Goal, Locomotion, Model, Place, RagdollRig, Sky, Sound,
     SpringBone, Walker,
 };
 use aero_shape::people::{is_body_shape, parse_body_spec, BodySpec};
 use aero_world::{Entity, Text, Value, World};
 use crate::agile::{self, MOVES};
+use crate::physics::Figures;
 use crate::recordings::{Recordings, USUAL};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -60,6 +61,8 @@ pub(crate) struct Playback {
     recordings: Recordings,
     /// The style is that of its `locomotion`.
     figures: BTreeMap<u32, (u32, Text, Figure)>,
+    /// What physics is told of those who may fall.
+    limbs: Figures,
     last_tick: Option<u64>,
     results: Vec<JobOut>,
 }
@@ -102,6 +105,7 @@ impl Playback {
         Playback {
             recordings,
             figures: BTreeMap::new(),
+            limbs: Figures::default(),
             library,
             waits,
             cache_dir,
@@ -265,7 +269,7 @@ impl System for Playback {
         encode_state(&self.last_pos, &self.last_yaw, &self.springs, &self.figures)
     }
 
-    fn load(&mut self, _world: &World, bytes: &[u8]) -> Result<(), String> {
+    fn load(&mut self, world: &World, bytes: &[u8]) -> Result<(), String> {
         self.last_pos.clear();
         self.last_yaw.clear();
         self.rig_by_text.clear();
@@ -275,11 +279,16 @@ impl System for Playback {
         self.figures.clear();
         self.lod_cache.clear();
         self.last_tick = None;
-        decode_state(bytes, &mut self.last_pos, &mut self.last_yaw, &mut self.saved_springs, &mut self.figures)
+        decode_state(bytes, &mut self.last_pos, &mut self.last_yaw, &mut self.saved_springs, &mut self.figures)?;
+        self.tell_limbs(world, 1.0 / 60.0);
+        Ok(())
     }
 
     fn step(&mut self, world: &mut World, around: &Around) {
         let dt = around.dt;
+        if let Some(physics) = around.find::<crate::physics::Physics>() {
+            self.pick_up(world, physics.fallen());
+        }
         self.poll_cooked_people();
         self.library.poll();
         let follows = self.last_tick.is_some_and(|t| world.tick == t + 1);
@@ -296,6 +305,11 @@ impl System for Playback {
             }
         }
         self.eval_and_commit(world, around, dt, follows, jobs);
+        self.tell_limbs(world, dt);
+        let felt: Vec<u32> = rows::<Locomotion>(world).0.iter().zip(rows::<Locomotion>(world).1).filter(|l| l.1.jolt != Vec3::ZERO).map(|l| *l.0).collect();
+        for e in felt.into_iter().filter_map(|i| world.entity(i)).collect::<Vec<_>>() {
+            let _ = world.set(e, "locomotion", "jolt", &Value::Vec3(Vec3::ZERO));
+        }
     }
 
     fn look(&mut self, world: &World, around: &Around) {
@@ -315,6 +329,55 @@ impl System for Playback {
 type Phase = (Entity, f32, f32, f32);
 
 impl Playback {
+    pub fn with_figures(mut self, limbs: Figures) -> Playback {
+        self.limbs = limbs;
+        self
+    }
+
+    /// Goes on from how physics left those who get up.
+    fn pick_up(&mut self, world: &World, fallen: &[aero_mech::Fallen]) {
+        if fallen.is_empty() {
+            return;
+        }
+        let (skeleton, anchors) = aero_anim::humanoid_skeleton();
+        for one in fallen {
+            let Some(place) = row_of::<Place>(world, one.entity.index) else { continue };
+            let bones = aero_anim::body_from_ragdoll(&crate::physics::large_of(&one.poses), &anchors);
+            let style = row_of::<Locomotion>(world, one.entity.index).map_or(Text(0), |l| l.style);
+            let entry = self.figures.entry(one.entity.index).or_insert_with(|| (one.entity.generation, style, Figure::default()));
+            (entry.0, entry.1) = (one.entity.generation, style);
+            entry.2.take_over(&bones, &place.affine(), &skeleton);
+        }
+    }
+
+    /// How everybody who may fall is right now.
+    fn tell_limbs(&mut self, world: &World, dt: f32) {
+        let mut limbs = self.limbs.borrow_mut();
+        limbs.clear();
+        let (ids, rigs) = rows::<RagdollRig>(world);
+        if ids.is_empty() {
+            return;
+        }
+        let (skeleton, _) = aero_anim::humanoid_skeleton();
+        for index in ids.iter().zip(rigs).filter(|r| r.1.active == 0).map(|r| *r.0) {
+            let (Some(entity), Some((generation, _, figure)), Some(place)) = (world.entity(index), self.figures.get(&index), row_of::<Place>(world, index)) else { continue };
+            let body = place.affine();
+            let Some(now) = figure.large_bones(false, &body, &skeleton).filter(|_| *generation == entity.generation) else { continue };
+            let poses = crate::physics::bodies_of(&now);
+            let speeds = figure.large_bones(true, &body, &skeleton).map(|before| {
+                let per = 1.0 / dt.max(1e-3);
+                crate::physics::bodies_of(&before).iter().zip(&poses).map(|(a, b)| {
+                    let turn = b.1 * a.1.conjugate();
+                    let spin = turn.vector() * (2.0 * per * if turn.w < 0.0 { -1.0 } else { 1.0 });
+                    let limit = |v: Vec3, most: f32| v * (most / v.length().max(most));
+                    (limit((b.0 - a.0) * per, 8.0), limit(spin, 15.0))
+                }).collect::<Vec<_>>()
+            });
+            let speeds = speeds.unwrap_or_else(|| vec![(Vec3::ZERO, Vec3::ZERO); poses.len()]);
+            limbs.insert(index, aero_mech::FigureNow { entity, poses, speeds });
+        }
+    }
+
     fn step_animators(&mut self, world: &mut World, dt: f32) {
         for i in 0..rows::<Animator>(world).0.len() {
             let (ids, anims) = rows::<Animator>(world);
@@ -604,8 +667,7 @@ impl Playback {
                     if rig.is_humanoid && !lod_skip {
                         let mut want = Want {
                             at: place.position, velocity: vel, wish: walker.map_or(vel, |w| w.wish), heading: yaw, turning: turn_rate,
-                            ground: None, grounded, dip: aero_math::sin((land_time / 0.25).clamp(0.0, 1.0) * aero_math::PI) * 0.14
-                                + if l.crouching != 0 { 0.17 } else { 0.0 }, dt: dt * ticks,
+                            ground: None, grounded, dip: if l.crouching != 0 { 0.17 } else { 0.0 }, dt: dt * ticks,
                         };
                         let style = match world.texts.get(l.style) {
                             "" => USUAL,
@@ -617,6 +679,7 @@ impl Playback {
                         if known.is_some_and(|f| f.1 != l.style) {
                             figure.elsewhere();
                         }
+                        figure.sway.feel(vel, want.wish, l.jolt, grounded, walker.is_some_and(|w| w.flying == 2), want.dt);
                         // How high it is where the feet were in the last tick.
                         if let Some(balls) = figure.balls().filter(|_| looks_down) {
                             let foot_y = place.position.y - 0.9;
@@ -683,7 +746,7 @@ impl Playback {
                         at: unturned * (a.edge + Vec3::Y * 0.05 - place.position), along: Vec3::X, holds,
                     });
                     // On the ground the body rises by itself, elsewhere all of the figure goes up.
-                    Some(Move::Recorded { finder, moment, part, grasp, rises: matches!(name, "roll" | "duck") })
+                    Some(Move::Recorded { finder, moment, part, grasp, rises: matches!(name, "roll" | "duck" | "up_front" | "up_back") })
                 };
                 if let Some(shown) = agile::shown(a, name) {
                     base_move = of(shown.take, shown.part, shown.holds);
@@ -767,6 +830,9 @@ impl Playback {
                         ws.pose.reset_from(&ws.out);
                         blend_additive(&ws.pose, &ws.other, &ws.third, None, aweight, &mut ws.out);
                     }
+                }
+                if let (Some(p), Some(f)) = (&job.person, &out.figure) {
+                    f.sway.bend(p.want.heading, &mut ws.out);
                 }
                 if let (Some((dl, dr)), Some([tl, sl, fl, tr, sr, fr])) = (job.foot_deltas, rig.leg_bones) {
                     apply_foot_ik_and_hip_drop(skel, &mut ws.out, rig.root_bone, tl, sl, fl, tr, sr, fr, dl, dr, -Vec3::Z * 0.5, &mut ws.model);

@@ -66,14 +66,15 @@ impl Running {
         game.add_system(Box::new(Ground::new(library.clone(), floor.clone())));
         let hits = aero_game::Hits::default();
         let impacts = interface::SharedImpacts::default();
-        game.add_system(Box::new(Physics::new(library.clone(), floor.clone(), hits.clone(), impacts.clone())));
+        let figures = crate::physics::Figures::default();
+        game.add_system(Box::new(Physics::new(library.clone(), floor.clone(), hits.clone(), impacts.clone()).with_figures(figures.clone())));
         game.add_system(Box::new(crate::marks::Marks { library: library.clone() }));
         game.add_system(Box::new(crate::trails::Trails { library: library.clone() }));
         game.add_system(Box::<Physics2D>::default());
+        game.add_system(Box::new(crate::agile::Agility::new(library.folder(), setup.shaders.with_file_name("motions"))));
         game.add_system(Box::new(crate::mover::Follow));
         game.add_system(Box::<Creatures>::default());
-        game.add_system(Box::new(crate::agile::Agility::new(library.folder(), setup.shaders.with_file_name("motions"))));
-        game.add_system(Box::new(crate::animation::Playback::with_waits(library.clone(), setup.hidden, setup.shaders.with_file_name("motions"))));
+        game.add_system(Box::new(crate::animation::Playback::with_waits(library.clone(), setup.hidden, setup.shaders.with_file_name("motions")).with_figures(figures)));
         let (sound, speaker) = crate::sound::open(setup, hits.clone())?;
         game.add_system(sound);
         let ui_path = interface::find_ui_file(&setup.folder);

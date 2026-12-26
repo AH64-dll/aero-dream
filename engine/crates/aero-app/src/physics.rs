@@ -367,6 +367,25 @@ pub(crate) struct Physics {
     last_felled_ver: u64,
     felled_quiet: u32,
     pending_props: Vec<crate::soft::PendingProp>,
+    figures: Figures,
+    hands_over: bool,
+}
+
+/// How the figures of animation are right now, for physics, in case they fall.
+pub(crate) type Figures = std::rc::Rc<std::cell::RefCell<BTreeMap<u32, aero_mech::FigureNow>>>;
+
+/// The large bones of a figure as bodies of physics, and back.
+pub(crate) fn bodies_of(large: &[(Quat, Vec3)]) -> Vec<(Vec3, Quat)> {
+    let tmpl = Ragdoll::humanoid_template(1.0);
+    large.iter().zip(&tmpl).map(|(&(turn, at), b)| (turn * (b.position - Vec3::Y * 0.9) + at, (turn * b.rotation).normalize())).collect()
+}
+
+pub(crate) fn large_of(bodies: &[(Vec3, Quat)]) -> Vec<(Quat, Vec3)> {
+    let tmpl = Ragdoll::humanoid_template(1.0);
+    bodies.iter().zip(&tmpl).map(|(&(p, q), b)| {
+        let turn = q * b.rotation.conjugate();
+        (turn, p - turn * (b.position - Vec3::Y * 0.9))
+    }).collect()
 }
 
 /// Bodies that something else moves and that hang on a joint of a figure, such as a sword in a hand.
@@ -400,9 +419,22 @@ impl Physics {
             last_felled_ver: u64::MAX,
             felled_quiet: 0,
             pending_props: Vec::new(),
+            figures: Figures::default(),
+            hands_over: false,
         };
         out.clear();
         out
+    }
+
+    /// Whoever falls does so out of its pose, and gets up from how it lies.
+    pub fn with_figures(mut self, figures: Figures) -> Physics {
+        (self.figures, self.hands_over) = (figures, true);
+        self
+    }
+
+    /// Those who begin to get up in this tick.
+    pub fn fallen(&self) -> &[aero_mech::Fallen] {
+        self.mechanics.fallen()
     }
 
     fn clear(&mut self) {
@@ -495,12 +527,7 @@ impl Physics {
                     .map(|m| world.texts.get(m.shape))
                     .is_some_and(|s| s == HUMANOID_SHAPE || s.starts_with("humanoid "));
                 let bones: Vec<(Quat, Vec3)> = if is_proc && poses.len() == tmpl.len() {
-                    let large: Vec<(Quat, Vec3)> = poses.iter().zip(&tmpl).map(|(&(p, q), b)| {
-                        let turn = q * b.rotation.conjugate();
-                        let rest = b.position - Vec3::Y * 0.9;
-                        (turn, p - turn * rest)
-                    }).collect();
-                    aero_anim::body_from_ragdoll(&large, &anchors)
+                    aero_anim::body_from_ragdoll(&large_of(poses), &anchors)
                 } else {
                     poses.iter().map(|&(p, q)| (q, p)).collect()
                 };
@@ -602,6 +629,8 @@ impl System for Physics {
             if !self.pending_props.is_empty() {
                 crate::soft::flush_spawns(&mut self.pending_props, world, &mut self.mechanics);
             }
+            std::mem::swap(&mut self.mechanics.figures_now, &mut self.figures.borrow_mut());
+            self.mechanics.hands_over = self.hands_over;
             self.mechanics.step(world, around.pool, around.dt);
             crate::hits::list(&mut self.hits.borrow_mut(), &self.mechanics, self.floor.borrow().entity, world);
             self.show_felled(true);

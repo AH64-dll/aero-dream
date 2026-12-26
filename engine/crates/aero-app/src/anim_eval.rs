@@ -10,7 +10,7 @@ use aero_world::{Entity, Text, Value, World};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-const STATE_MAGIC: &[u8; 4] = b"AAN2";
+const STATE_MAGIC: &[u8; 4] = b"AAN3";
 
 pub(crate) struct Job {
     pub entity: Entity,

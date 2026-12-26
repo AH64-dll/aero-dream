@@ -35,6 +35,25 @@ pub(crate) struct PbdSlot {
     pub seen: u32,
 }
 
+/// The 11 bodies of a figure as animation has them, and how fast they move against the whole of it.
+#[derive(Clone, Debug)]
+pub struct FigureNow {
+    pub entity: Entity,
+    pub poses: Vec<(Vec3, Quat)>,
+    pub speeds: Vec<(Vec3, Vec3)>,
+}
+
+/// Somebody who lies on the ground and is about to get up.
+#[derive(Clone, Debug)]
+pub struct Fallen {
+    pub entity: Entity,
+    /// The ground below its pelvis.
+    pub feet: Vec3,
+    /// The middle of its walker is so high above its feet.
+    pub half: f32,
+    pub poses: Vec<(Vec3, Quat)>,
+}
+
 impl Mechanics {
     /// Queues an animated pose and optional bone velocities to seed a ragdoll on activation.
     pub fn set_ragdoll_pose(
@@ -113,6 +132,11 @@ impl Mechanics {
         });
     }
 
+    /// Those who begin to get up in this tick, if `hands_over`: physics lets go of them where they lie.
+    pub fn fallen(&self) -> &[Fallen] {
+        &self.fallen
+    }
+
     /// Reads current XPBD cloth particle positions in world space for rendering.
     pub fn cloth_points(&self, entity: Entity) -> Option<&[Vec3]> {
         self.cloth_slots.iter().find(|s| s.entity == entity).map(|s| s.sys.positions.as_slice())
@@ -166,12 +190,16 @@ impl Mechanics {
                 500.0,
             );
             let base_spin = crate::sync::clamp_vec(rg.spin, 100.0);
+            let now = self.figures_now.get(&ea.index).filter(|n| n.entity == ea && scale == 1.0 && n.poses.len() == rag.bodies.len());
             for (bi, &bid) in rag.bodies.iter().enumerate() {
+                if let Some(&(at, turn)) = now.map(|n| &n.poses[bi]) {
+                    self.phys.set_transform(bid, at, turn);
+                }
                 if let Some((_, ref poses, ref vels)) = pending {
                     if let Some(&(bp, br)) = poses.get(bi) {
                         self.phys.set_transform(bid, bp, br);
                     }
-                    if let Some(Some(&(bv, bw))) = vels.as_ref().map(|vs| vs.get(bi)) {
+                    if let Some(&(bv, bw)) = vels.as_ref().and_then(|vs| vs.get(bi)) {
                         self.phys.set_velocity(
                             bid,
                             crate::sync::clamp_vec(bv, 500.0),
@@ -181,9 +209,12 @@ impl Mechanics {
                         self.phys.set_velocity(bid, base_vel, base_spin);
                     }
                 } else {
-                    self.phys.set_velocity(bid, base_vel, base_spin);
+                    // What its limbs were doing goes on.
+                    let (moves, spins) = now.map_or((Vec3::ZERO, Vec3::ZERO), |n| n.speeds[bi]);
+                    self.phys.set_velocity(bid, base_vel + moves, base_spin + spins);
                 }
             }
+            rag.bodies.iter().for_each(|b| self.phys.bodies.mat_kind[b.index as usize] = aero_physics::MAT_FLESH);
             let poses = rag.bodies.iter().map(|&bid| (
                 self.phys.position(bid).unwrap_or(place.position),
                 self.phys.rotation(bid).unwrap_or(place.rotation),
@@ -193,6 +224,8 @@ impl Mechanics {
     }
 
     pub(crate) fn update_ragdolls(&mut self, world: &mut World, stamp: u32, dt: f32) {
+        self.fallen.clear();
+        let mut rises: Vec<(Entity, f32, bool)> = Vec::new();
         if world.table(RagdollRig::NAME).is_err() {
             for s in self.ragdoll_slots.drain(..) {
                 for b in s.ragdoll.bodies { self.phys.remove_body(b); }
@@ -223,7 +256,19 @@ impl Mechanics {
                     }
                 }
                 let root = slot.poses.first().copied();
+                if rg.rises > 0.0 {
+                    let is_calm = slot.ragdoll.bodies.first().is_some_and(|b| self.phys.bodies.vel(b.index as usize).length() < 0.35);
+                    let lying = if is_calm { rg.lying + dt } else { 0.0 };
+                    rises.push((ea, lying, lying >= rg.rises));
+                }
                 updates.push((ea, 1, all_asleep as u32, root));
+            }
+        }
+        for (e, lying, is_time) in rises {
+            let _ = world.set(e, RagdollRig::NAME, "lying", &Value::F32(if is_time { 0.0 } else { lying }));
+            if is_time {
+                // Physics lets go of it in the next tick.
+                let _ = world.set(e, RagdollRig::NAME, "active", &Value::U32(0));
             }
         }
         let mut i = 0;
@@ -240,7 +285,29 @@ impl Mechanics {
             } else { i += 1; }
         }
         for s in stand_ups {
-            self.begin_stand_up(s, 0.35);
+            let e = s.entity;
+            let is_person = row_of::<aero_script::Locomotion>(world, e.index).is_some()
+                && row_of::<aero_script::Model>(world, e.index).is_some_and(|m| world.texts.get(m.shape).split(' ').next() == Some("humanoid"));
+            let half = row_of::<aero_script::Walker>(world, e.index).map(|w| w.height.max(w.radius * 2.0 + 0.1) * 0.5);
+            let Some(half) = half.filter(|_| self.hands_over && is_person && s.scale == 1.0) else {
+                self.begin_stand_up(s, 0.35);
+                continue;
+            };
+            if let Some(w) = self.walker_slots.get_mut(e.index as usize) {
+                (w.ctrl.velocity, w.shove) = (Vec3::ZERO, Vec3::ZERO);
+            }
+            let _ = world.set(e, "walker", "velocity", &Value::Vec3(Vec3::ZERO));
+            for b in s.ragdoll.bodies { self.phys.remove_body(b); }
+            for j in s.ragdoll.joints { self.phys.remove_joint(j); }
+            let pelvis = s.poses.first().map_or(Vec3::ZERO, |p| p.0);
+            let mut filter = QueryFilter::default();
+            filter.include_dynamic = false;
+            let ray = Ray { origin: pelvis + Vec3::Y * 0.3, direction: -Vec3::Y };
+            let ground = self.phys.raycast(&ray, 4.0, &filter).map_or(pelvis.y - 0.1, |h| h.point.y);
+            self.fallen.push(Fallen { entity: e, feet: Vec3::new(pelvis.x, ground, pelvis.z), half, poses: s.poses });
+            for f in ["spawned", "asleep"] {
+                let _ = world.set(e, RagdollRig::NAME, f, &Value::U32(0));
+            }
         }
         for (e, spawned, asleep, root) in updates {
             let _ = world.set(e, RagdollRig::NAME, "spawned", &Value::U32(spawned));

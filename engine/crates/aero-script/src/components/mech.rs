@@ -150,6 +150,9 @@ component! {
         spawned: u32 = 0, 0.0..=1.0;
         /// Written to 1 when every bone is asleep.
         asleep: u32 = 0, 0.0..=1.0;
+        /// Gets up by itself after it has lain still for so many seconds. 0 waits until `active` is set to 0.
+        rises: f32 = 0.0, 0.0..=1000.0;
+        lying: f32 = 0.0;
     }
 
     /// XPBD cloth grid reacting to gravity, wind, and world collisions.

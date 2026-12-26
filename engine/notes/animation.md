@@ -412,3 +412,13 @@ walker is carried (`flying=2`) until it is done. The way is that of the recordin
 put above their middle, on a climb the hands stay at the edge and the body goes with them. Climbs above 1.35 m begin with a
 pull-up and go over into getting up from a low ledge; both are recordings of real people, that of the ledge is somebody who
 climbs down, turned around in time.
+
+## Blows, falls and getting up (26 December 2026)
+
+- `aero-anim/src/sway.rs`: two springs in every figure. Changes of speed that nobody asked for (a wall, a push, a blast, a
+  landing) and `locomotion.jolt` lean the trunk, throw the head late, bend the knees and put the arms out. It costs nothing
+  while nothing happens.
+- Physics takes a falling body over from the pose and the speeds of its limbs (`Figures` between `Playback` and `Physics`), and
+  hands it back where it lies (`Mechanics::fallen`). `agile` then plays `up_front` or `up_back`, recordings of people who get
+  up, and `Figure::take_over` fades from the limp pose, half in 0.2 s. `ragdoll.rises` is after how many calm seconds.
+- `Figure::save` has everything now, because the pose decides how somebody falls and so belongs to the game.

@@ -61,6 +61,9 @@ A person with `locomotion` moves by motion matching. The way of a pose, each tic
   in `shown`, and test it in `it_finds_the_way_over_and_under`. CMU's 2,500 takes are free; their first frame is a T.
 - A move that doesn't reach is fixed at its place first (`climbs`: the body follows from where the hands hold), and with the
   arms (`reach_out`) only for the last centimetres. Bending limbs over larger errors looks broken.
+- A blow, a wall, a landing: `Sway` in `sway.rs` (after `follow`, before `stand`). Try `set hero.locomotion.jolt 5,0,0`.
+- A person with `ragdoll rises=1` falls out of its pose and gets up by itself. What crosses between animation and physics are
+  the 11 large bones (`bodies_of`, `large_of` in aero-app's `physics.rs`).
 - 31 bones in the order of `H_*` (`character.rs`), the same as `B_*` in aero-shape and `BodyAnchors::as_array`. Change all
   three together. The first 21 are what recordings move. Poses by code write one trunk and one head; `share_spine` spreads that.
 - Recordings of a suit rest in a T with straight bones, ours in an A with bent ones. `LIMBS` says which bones are turned to fit.

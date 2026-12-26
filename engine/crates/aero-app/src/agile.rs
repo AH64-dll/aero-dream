@@ -5,7 +5,7 @@ use aero_anim::Finder;
 use aero_game::{Around, System};
 use aero_math::{atan2, smoothstep, Quat, Vec3};
 use aero_script::abi::{RayAsk, RayHit};
-use aero_script::{row_of, rows, Agile, Body, Component, Place, Walker};
+use aero_script::{row_of, rows, Agile, Body, Component, Place, RagdollRig, Walker};
 use aero_world::{Entity, Text, Value, World};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -65,6 +65,8 @@ pub(crate) fn shown(a: &Agile, name: &str) -> Option<Shown> {
     Some(match name {
         "vault" => whole("vault"),
         "leap" => whole("leap"),
+        "up_front" => whole("up_front"),
+        "up_back" => whole("up_back"),
         "duck" => whole("duck"),
         "hurdle" => whole("hurdle"),
         "roll" => whole("roll"),
@@ -117,6 +119,15 @@ impl<'a> Course<'a> {
         };
         let (a, b) = (of(i), of(i + 1));
         (a.0 + (b.0 - a.0) * part, a.1 + (b.1 - a.1) * part)
+    }
+
+    /// How far it has turned since the start, in radians.
+    fn turned(&self, seconds: f32) -> f32 {
+        let m = &self.finder.motions;
+        let frame = (seconds * aero_anim::RATE).clamp(0.0, (self.count - 1) as f32);
+        let (i, part) = (frame as usize, frame - frame.floor());
+        let of = |i: usize| m.path_at(self.first + i.min(self.count - 1))[2] - m.path_at(self.first)[2];
+        of(i) + (of(i + 1) - of(i)) * part
     }
 
     /// When it is highest, and how high.
@@ -317,7 +328,8 @@ impl Agility {
             set(world, e, Agile::NAME, "fall", Value::F32(fell));
         }
         let wish = Vec3::new(w.wish.x, 0.0, w.wish.z);
-        if w.flying != 0 || wish.length() < 0.5 || (!is_standing && w.velocity.y > 1.5) {
+        let is_limp = row_of::<RagdollRig>(world, e.index).is_some_and(|r| r.active != 0 || r.spawned != 0);
+        if is_limp || w.flying != 0 || wish.length() < 0.5 || (!is_standing && w.velocity.y > 1.5) {
             return;
         }
         let way = wish.normalize();
@@ -342,13 +354,15 @@ impl Agility {
     fn go_on(&self, world: &mut World, around: &Around, moves: &Finder, e: Entity, a: &Agile) {
         let (Some(w), Some(p)) = (row_of::<Walker>(world, e.index).copied(), row_of::<Place>(world, e.index).copied()) else { return };
         let name = world.texts.get(a.doing).to_string();
-        let course = Course::of(moves, &name).filter(|_| w.flying == CARRIED && a.long > 0.05);
+        let is_limp = row_of::<RagdollRig>(world, e.index).is_some_and(|r| r.active != 0);
+        let course = Course::of(moves, &name).filter(|_| w.flying == CARRIED && a.long > 0.05 && !is_limp);
         let Some(course) = course else {
-            // Somebody took it away in the middle.
+            // Somebody took it away in the middle, or it was knocked down.
             set(world, e, Agile::NAME, "doing", Value::Text(Text(0)));
             if w.flying == CARRIED {
                 set(world, e, Walker::NAME, "flying", Value::U32(0));
             }
+            self.leave(world, e, a);
             return;
         };
         let time = a.time + around.dt;
@@ -360,7 +374,8 @@ impl Agility {
         let level = |v: Vec3| Vec3::new(v.x, 0.0, v.z);
         let all = level(a.to - a.from);
         let way = all.normalize_or(p.rotation * -Vec3::Z);
-        let is_low = name == "roll" || name == "duck";
+        let is_up = name.starts_with("up_");
+        let is_low = is_up || name == "roll" || name == "duck";
         let mut feet = if name == "climb" {
             climbs(moves, a, time, all, way)
         } else if is_low {
@@ -386,7 +401,8 @@ impl Agility {
         }
         let is_done = part >= 1.0;
         let position = feet + Vec3::Y * (w.height * 0.5);
-        let turned = Quat::from_axis_angle(Vec3::Y, atan2(-way.x, -way.z));
+        // Whoever gets up keeps looking where it did, and turns as the recording does.
+        let turned = if is_up { Quat::from_axis_angle(Vec3::Y, a.edge.x + course.turned(part * whole)) } else { Quat::from_axis_angle(Vec3::Y, atan2(-way.x, -way.z)) };
         let mut velocity = (position - p.position) * (1.0 / around.dt.max(1e-4));
         if is_done {
             let wish = level(w.wish);
@@ -394,7 +410,7 @@ impl Agility {
         }
         set(world, e, Place::NAME, "position", Value::Vec3(position));
         // It turns there within the first moments.
-        let rotation = p.rotation.slerp(turned, (around.dt * 14.0).min(1.0));
+        let rotation = p.rotation.slerp(turned, if is_up { 1.0 } else { (around.dt * 14.0).min(1.0) });
         set(world, e, Place::NAME, "rotation", Value::Quat(rotation));
         set(world, e, Walker::NAME, "velocity", Value::Vec3(velocity));
         set(world, e, Agile::NAME, "time", Value::F32(time));
@@ -402,7 +418,56 @@ impl Agility {
             set(world, e, Agile::NAME, "doing", Value::Text(Text(0)));
             set(world, e, Agile::NAME, "fall", Value::F32(0.0));
             set(world, e, Walker::NAME, "flying", Value::U32(0));
+            self.leave(world, e, a);
         }
+    }
+
+    /// Takes the component away from whoever got it only to get up.
+    fn leave(&self, world: &mut World, e: Entity, a: &Agile) {
+        if (a.over, a.climb, a.leap, a.duck, a.roll) == (0.0, 0.0, 0.0, 0, 0.0) {
+            if let Ok(table) = world.table_number(Agile::NAME) {
+                world.remove(e, table);
+            }
+        }
+    }
+
+    /// Somebody lies there and gets up from now on.
+    fn get_up(&self, world: &mut World, moves: Option<&Finder>, one: &aero_mech::Fallen) {
+        let e = one.entity;
+        let Some(&(_, torso)) = one.poses.get(1) else { return };
+        let (front, spine) = (torso * -Vec3::Z, torso * Vec3::Y);
+        let is_on_back = front.y > 0.0;
+        // Whoever lies on its back looks to where its feet are when it stands.
+        let ahead = Vec3::new(front.x, 0.0, front.z) + Vec3::new(spine.x, 0.0, spine.z) * if is_on_back { -1.0 } else { 1.0 };
+        let yaw = atan2(-ahead.x, -ahead.z);
+        set(world, e, Place::NAME, "position", Value::Vec3(one.feet + Vec3::Y * one.half));
+        set(world, e, Place::NAME, "rotation", Value::Quat(Quat::from_axis_angle(Vec3::Y, yaw)));
+        let name = if is_on_back { "up_back" } else { "up_front" };
+        let Some(course) = moves.and_then(|m| Course::of(m, name)) else {
+            set(world, e, Walker::NAME, "flying", Value::U32(0));
+            return;
+        };
+        if row_of::<Agile>(world, e.index).is_none() {
+            let Ok(table) = world.table_number(Agile::NAME) else { return };
+            if world.add(e, table).is_err() {
+                return;
+            }
+            for (field, value) in [("over", Value::F32(0.0)), ("climb", Value::F32(0.0)), ("leap", Value::F32(0.0)), ("duck", Value::U32(0)), ("roll", Value::F32(0.0))] {
+                set(world, e, Agile::NAME, field, value);
+            }
+        }
+        let m = &course.finder.motions;
+        let ([ax, az, heading], [bx, bz, _]) = (m.path_at(course.first), m.path_at(course.first + course.count - 1));
+        let to = one.feet + Quat::from_axis_angle(Vec3::Y, yaw - heading) * Vec3::new(bx - ax, 0.0, bz - az);
+        let long = course.seconds();
+        let name = world.texts.put(name);
+        for (field, value) in [
+            ("doing", Value::Text(name)), ("time", Value::F32(0.0)), ("long", Value::F32(long)), ("from", Value::Vec3(one.feet)),
+            ("edge", Value::Vec3(Vec3::X * yaw)), ("to", Value::Vec3(to)), ("fall", Value::F32(0.0)),
+        ] {
+            set(world, e, Agile::NAME, field, value);
+        }
+        set(world, e, Walker::NAME, "flying", Value::U32(CARRIED));
     }
 }
 
@@ -417,6 +482,11 @@ impl System for Agility {
     }
 
     fn step(&mut self, world: &mut World, around: &Around) {
+        let fallen = around.find::<crate::physics::Physics>().map_or(&[][..], |p| p.fallen());
+        if !fallen.is_empty() {
+            let moves = self.recordings.get(MOVES);
+            fallen.iter().for_each(|one| self.get_up(world, moves.as_deref(), one));
+        }
         let (ids, all) = rows::<Agile>(world);
         if ids.is_empty() {
             return;
@@ -508,5 +578,61 @@ mod tests {
         assert!(did == ["leap"] && (at.y - 4.0).abs() < 0.08 && at.x > 5.2, "{did:?} {at:?}");
         let (did, at) = runs(4.0, Vec3::Y * 3.2, 220, &[shelf(-2.0, 1.0, 3.2), shelf(-5.0, 40.0, 0.0)]);
         assert!(did == ["roll"] && at.y.abs() < 0.08 && at.x > 6.0, "{did:?} {at:?}");
+    }
+
+    #[test]
+    fn whoever_fell_gets_up_by_itself() {
+        for back in [false, true] {
+            let mut world = World::new();
+            aero_script::engine_schemas().into_iter().chain(aero_mech::mech_schemas()).for_each(|s| drop(world.define(s)));
+            let mut add = |parts: &[&str], at: Vec3| {
+                let e = world.spawn(None);
+                for part in parts {
+                    let table = world.table_number(part).unwrap();
+                    world.add(e, table).unwrap();
+                }
+                world.set(e, "place", "position", &Value::Vec3(at)).unwrap();
+                e
+            };
+            let who = add(&["place", "model", "walker", "locomotion", "ragdoll"], Vec3::Y * 0.9);
+            let floor = add(&["place", "body"], Vec3::Y * -0.5);
+            let shape = Value::Text(world.texts.put("humanoid seed=5"));
+            for (e, part, field, value) in [
+                (floor, "body", "half", Value::Vec3(Vec3::new(30.0, 0.5, 30.0))), (floor, "body", "shape", Value::U32(1)), (floor, "body", "kind", Value::U32(0)),
+                (who, "model", "shape", shape), (who, "ragdoll", "rises", Value::F32(0.4)),
+            ] {
+                world.set(e, part, field, &value).unwrap();
+            }
+            let (pool, dt) = (Pool::new(1), 1.0 / 60.0);
+            let library = aero_render::Library::default();
+            let figures = crate::physics::Figures::default();
+            let physics = Physics::new(library.clone(), Floor::default(), aero_game::Hits::default(), crate::interface::SharedImpacts::default());
+            let mut earlier: Vec<Box<dyn System>> = vec![Box::new(physics.with_figures(figures.clone())), Box::new(Agility::new(None, "../../motions".into()))];
+            let mut show = crate::animation::Playback::with_waits(library, true, "../../motions".into()).with_figures(figures);
+            let mut did = Vec::new();
+            let mut lowest = f32::MAX;
+            for i in 0..500 {
+                if i == 30 {
+                    let way = if back { Vec3::Z } else { -Vec3::Z };
+                    for (field, value) in [("velocity", Value::Vec3(way * 3.0)), ("spin", Value::Vec3(Vec3::Y.cross(way) * 3.0)), ("active", Value::U32(1))] {
+                        world.set(who, "ragdoll", field, &value).unwrap();
+                    }
+                }
+                for k in 0..earlier.len() {
+                    let (before, now) = earlier.split_at_mut(k);
+                    now[0].step(&mut world, &Around::after(before, &pool, dt));
+                }
+                show.step(&mut world, &Around::after(&earlier, &pool, dt));
+                lowest = lowest.min(row_of::<Place>(&world, who.index).unwrap().position.y);
+                let name = row_of::<Agile>(&world, who.index).map_or(String::new(), |a| world.texts.get(a.doing).to_string());
+                if !name.is_empty() && did.last() != Some(&name) {
+                    did.push(name);
+                }
+            }
+            let (at, walker) = (row_of::<Place>(&world, who.index).unwrap(), row_of::<Walker>(&world, who.index).unwrap());
+            assert_eq!(did, [if back { "up_back" } else { "up_front" }]);
+            assert!(lowest < 0.35 && (at.position.y - 0.9).abs() < 0.05 && (at.rotation * Vec3::Y).y > 0.99, "{lowest} {:?}", at.position);
+            assert!(walker.flying == 0 && walker.grounded == 1 && row_of::<Agile>(&world, who.index).is_none());
+        }
     }
 }
