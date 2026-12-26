@@ -58,20 +58,36 @@ pub fn compare(folder: &Path, kept: &Path) -> Vec<String> {
         }
     }
     let mut out = Vec::new();
-    for (scene, now) in logs(folder) {
-        let Some(old) = before.get(&scene) else { continue };
+    let logs = logs(folder);
+    // Small chips change their clock as they like. If most scenes are as much faster, it is that.
+    let mut clocks: BTreeMap<&str, Vec<f32>> = BTreeMap::new();
+    for (scene, now) in &logs {
+        if let (Some(old), Some(new)) = (before.get(scene).and_then(|b| b.get("gpu")), now.get("gpu")) {
+            clocks.entry(scene.rsplit('-').next().unwrap_or("")).or_default().push(new / old.max(1.0));
+        }
+    }
+    let clocks: BTreeMap<&str, f32> = clocks.into_iter().map(|(gpu, mut all)| {
+        all.sort_by(f32::total_cmp);
+        (gpu, if all.len() < 5 { 1.0 } else { all[all.len() / 2] })
+    }).collect();
+    for (gpu, times) in clocks.iter().filter(|c| *c.1 > 1.25 || *c.1 < 0.8) {
+        out.push(format!("faster: {gpu}: half of all scenes took {times:.2} of the time or less on the GPU, so its clock was another. That is taken out below").replace("faster", if *times > 1.0 { "slower" } else { "faster" }));
+    }
+    for (scene, now) in &logs {
+        let Some(old) = before.get(scene) else { continue };
+        let clock = clocks.get(scene.rsplit('-').next().unwrap_or("")).copied().unwrap_or(1.0);
         for whole in ["tick", "picture", "gpu"] {
             let of = |costs: &Costs, what: &str| costs.get(what).copied().unwrap_or(0.0);
             // To wait for the graphics chip is no work, and what the chip does counts by itself.
             let work = |costs: &Costs| of(costs, whole) - if whole == "picture" { of(costs, WAIT) } else { 0.0 };
-            let (a, b) = (work(old), work(&now));
+            let (a, b) = (work(old) * if whole == "gpu" { clock } else { 1.0 }, work(now));
             if (a - b).abs() < LEAST || b < a * MORE && a < b * MORE {
                 continue;
             }
             let word = if b > a { "slower" } else { "faster" };
             let parts = now.keys().chain(old.keys()).filter(|k| k.strip_prefix(whole).is_some_and(|r| r.starts_with(": ")) && *k != WAIT);
-            let by = |k: &str| (of(&now, k) - of(old, k)) * (b - a).signum();
-            let most = parts.max_by(|x, y| by(x).total_cmp(&by(y))).map(|k| format!(", most of it {k}: {:.0} -> {:.0}", of(old, k), of(&now, k)));
+            let by = |k: &str| (of(now, k) - of(old, k) * if whole == "gpu" { clock } else { 1.0 }) * (b - a).signum();
+            let most = parts.max_by(|x, y| by(x).total_cmp(&by(y))).map(|k| format!(", most of it {k}: {:.0} -> {:.0}", of(old, k), of(now, k)));
             out.push(format!("{word}: {scene} {whole} {a:.0} -> {b:.0} us{}", most.unwrap_or_default()));
         }
     }

@@ -230,7 +230,7 @@ fn what_stands_still_is_told_once_and_the_same_after_loading() {
     let door = spawn_box(&mut w, Vec3::new(5.0, 1.0, 5.0), Vec3::new(0.5, 1.0, 0.1), 1, 1.0, None);
     let stone = spawn_box(&mut w, Vec3::new(-5.0, 0.6, 0.0), Vec3::splat(0.5), 2, 1.0, None);
     let mut still = StillSolids::default();
-    let mut step = |w: &mut World, m: &mut Mechanics, still: &mut StillSolids| {
+    let step = |w: &mut World, m: &mut Mechanics, still: &mut StillSolids| {
         m.step(w, &pool, DT);
         w.end_tick();
         still.look(m, w)

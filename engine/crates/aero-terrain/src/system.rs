@@ -272,8 +272,8 @@ impl TerrainSystem {
             let num = |v: f32| (v / s).floor() as i32;
             let area = [num(at.x - reach), num(at.x + reach), num(at.z - reach), num(at.z + reach)];
             if last.replace(area) != Some(area) {
-                for z in area[2]..=area[3].min(area[2] + 32) {
-                    out.extend((area[0]..=area[1].min(area[0] + 32)).map(|x| GroundKey { level: 0, x, z }));
+                for z in area[2]..=area[3].min(area[2].saturating_add(32)) {
+                    out.extend((area[0]..=area[1].min(area[0].saturating_add(32))).map(|x| GroundKey { level: 0, x, z }));
                 }
             }
         };

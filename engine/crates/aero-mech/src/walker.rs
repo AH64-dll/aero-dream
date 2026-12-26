@@ -7,7 +7,7 @@ use crate::schema_map::{
 use crate::sync::clean_f;
 use crate::{Mechanics, WalkerSlot};
 use aero_math::{Quat, Vec3};
-use aero_physics::{BodyId, CharacterController, CharacterSettings, QueryFilter};
+use aero_physics::{BodyId, CharacterController, CharacterSettings, QueryFilter, SwimState};
 use aero_world::{Entity, Event, Text, World};
 
 pub(crate) struct WalkerWriteCmd {
@@ -19,6 +19,25 @@ pub(crate) struct WalkerWriteCmd {
 }
 
 impl Mechanics {
+    /// Where a walker would be after each of the next ticks, if nothing else moved. `asks` gets whether it stands and
+    /// says its next wish and jump, as in its component.
+    pub fn foresee(&self, world: &World, who: Entity, count: usize, dt: f32, mut asks: impl FnMut(bool) -> (Vec3, f32)) -> Option<Vec<Vec3>> {
+        let slot = self.walker_slots.get(who.index as usize).filter(|s| s.active && s.entity_gen == who.generation)?;
+        let flies = aero_script::row_of::<aero_script::Walker>(world, who.index)?.flying != 0;
+        let place = aero_script::row_of::<aero_script::Place>(world, who.index)?;
+        if self.ragdoll_slots.iter().any(|r| r.entity == who) || self.standup_slots.iter().any(|s| s.entity == who) {
+            return None;
+        }
+        let swims = self.swims.iter().find(|s| s.0 == who.index && !flies).copied();
+        let (mut one, mut shove) = (slot.ctrl.clone(), slot.shove);
+        one.position = place.position;
+        Some((0..count).map(|_| {
+            let (wish, jump) = asks(one.grounded);
+            let wish = desired(&one, wish, jump, flies, swims, self.last_gravity, dt).0 + shoved(&mut shove, one.grounded, dt);
+            one.foresee(&self.phys, wish, dt, swims.map(|s| s.1)).position
+        }).collect())
+    }
+
     pub(crate) fn step_walkers(
         &mut self,
         world: &mut World,
@@ -108,30 +127,9 @@ impl Mechanics {
                         slot.ctrl.velocity = vel_raw;
                     }
                 }
-                let mut desired = if flying {
-                    wish
-                } else {
-                    Vec3::new(wish.x, slot.ctrl.velocity.y - gravity * dt, wish.z)
-                };
                 let swims = self.swims.iter().find(|s| s.0 == e_idx && !flying).copied();
-                let clear_jump = jump > 0.0 && (slot.ctrl.grounded || flying || swims.is_some_and(|s| s.1.in_water));
-                if let Some((_, _, flow, part)) = swims {
-                    // Wading is slower, and the water takes one along.
-                    let slower = 1.0 - 0.45 * part;
-                    desired = Vec3::new(desired.x * slower + flow.x * part, desired.y, desired.z * slower + flow.z * part);
-                }
-                if clear_jump {
-                    desired.y = jump;
-                }
-                if slot.shove != Vec3::ZERO {
-                    desired += slot.shove;
-                    // Lifts only once, and wears off sooner on the ground.
-                    slot.shove.y = 0.0;
-                    slot.shove = slot.shove * (1.0 - (if slot.ctrl.grounded { 6.0 } else { 1.0 } * dt).min(1.0));
-                    if slot.shove.length_squared() < 0.01 {
-                        slot.shove = Vec3::ZERO;
-                    }
-                }
+                let (wanted, clear_jump) = desired(&slot.ctrl, wish, jump, flying, swims, gravity, dt);
+                let desired = wanted + shoved(&mut slot.shove, slot.ctrl.grounded, dt);
                 slot.ctrl.settings.filter.ignore_group = if self.has_carried { crate::sync::CARRIED | e_idx } else { 0 };
                 let res = slot.ctrl.move_character(&mut self.phys, desired, dt, swims.map(|s| s.1));
                 let feet = res.position - Vec3::Y * (slot.ctrl.settings.standing_half_height + slot.ctrl.settings.radius);
@@ -324,4 +322,33 @@ impl Mechanics {
             }
         }
     }
+}
+
+/// The speed that a walker's wish comes to, and whether it jumps.
+fn desired(one: &CharacterController, wish: Vec3, jump: f32, flies: bool, swims: Option<(u32, SwimState, Vec3, f32)>, gravity: f32, dt: f32) -> (Vec3, bool) {
+    let mut out = if flies { wish } else { Vec3::new(wish.x, one.velocity.y - gravity * dt, wish.z) };
+    let jumps = jump > 0.0 && (one.grounded || flies || swims.is_some_and(|s| s.1.in_water));
+    if let Some((_, _, flow, part)) = swims {
+        // Wading is slower, and the water takes one along.
+        let slower = 1.0 - 0.45 * part;
+        out = Vec3::new(out.x * slower + flow.x * part, out.y, out.z * slower + flow.z * part);
+    }
+    if jumps {
+        out.y = jump;
+    }
+    (out, jumps)
+}
+
+/// What a blast still does to a walker in this tick.
+fn shoved(shove: &mut Vec3, stands: bool, dt: f32) -> Vec3 {
+    let now = *shove;
+    if now != Vec3::ZERO {
+        // Lifts only once, and wears off sooner on the ground.
+        shove.y = 0.0;
+        *shove = *shove * (1.0 - (if stands { 6.0 } else { 1.0 } * dt).min(1.0));
+        if shove.length_squared() < 0.01 {
+            *shove = Vec3::ZERO;
+        }
+    }
+    now
 }

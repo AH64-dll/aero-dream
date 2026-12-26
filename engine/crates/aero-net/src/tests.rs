@@ -113,6 +113,8 @@ struct Party {
     toy: Toy,
     past: Vec<Toy>,
     friends: Vec<Friend>,
+    /// How often the friends were asked what of their presses is still to come, and how often it was right.
+    foreseen: (u32, u32),
 }
 
 impl Party {
@@ -120,7 +122,7 @@ impl Party {
         let air = Rc::new(RefCell::new(Air { random: 7, loses, late, ..Air::default() }));
         let host = Host::new(Lossy(air.clone(), at(1)), 99, 5);
         let toy = Toy { presses: vec![0; 32], ..Toy::default() };
-        Party { host, toy: toy.clone(), past: vec![toy], friends: Vec::new(), air }
+        Party { host, toy: toy.clone(), past: vec![toy], friends: Vec::new(), air, foreseen: (0, 0) }
     }
 
     fn join(&mut self, game: u64) {
@@ -161,6 +163,13 @@ impl Party {
                     f.toy.play(&frame);
                     most -= 1;
                 }
+                // What it has pressed is in the game by now, or known to be on its way.
+                if f.net.is_playing() && f.toy.presses.len() > 1 {
+                    let coming: u32 = f.net.unseen().map(|i| (i.look.x * 20000.0).round() as u32).sum();
+                    let sum = f.toy.presses[f.net.player() as usize].wrapping_add(coming);
+                    self.foreseen.0 += 1;
+                    self.foreseen.1 += (sum == f.pressed) as u32;
+                }
             }
         }
     }
@@ -193,6 +202,13 @@ fn all_have_the_same_game_on_a_bad_wire() {
         assert_eq!(f.states, 1);
     }
     assert!(p.toy.acts > 30);
+    // Packets that got lost make it a guess for a moment.
+    let (asked, right) = p.foreseen;
+    assert!(right * 100 > asked * 85, "{right} of {asked}");
+    let mut p = Party::new(0, 0.05);
+    p.join(99);
+    p.play(400, true);
+    assert!(p.foreseen.0 > 300 && p.foreseen.0 - p.foreseen.1 < 5, "{:?}", p.foreseen);
 }
 
 #[test]

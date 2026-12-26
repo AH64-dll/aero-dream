@@ -3,12 +3,12 @@
 use crate::game::System;
 use crate::{Game, Result};
 use aero_codec::hash64;
-use aero_net::{address, Frame, Guest, Host, Input, Udp, CHECKS, MOST_ACTS, PORT};
+use aero_net::{Frame, Guest, Host, Input, Udp, CHECKS, MOST_ACTS, PORT};
 use aero_script::abi::RayAsk;
 use aero_script::{figure_of, row_of, rows, Camera, Component, Controls, Guests, Place};
 use aero_world::bytes::{put, put_text, Reader};
 use aero_world::{Entity, Event, Value, World};
-use aero_math::Vec2;
+use aero_math::{Vec2, Vec3};
 use std::collections::{BTreeSet, VecDeque};
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::time::Instant;
@@ -18,6 +18,14 @@ enum Side {
     Guest(Guest<Udp>),
 }
 
+/// How the figure of the person at this computer is shown before the host's frames have come.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct StepsAhead {
+    figure: Entity,
+    at: Vec3,
+    shift: Vec3,
+}
+
 pub(crate) struct Together {
     side: Side,
     began: Instant,
@@ -25,17 +33,13 @@ pub(crate) struct Together {
     is_starved: bool,
     /// Has had the host's game once.
     was_in: bool,
-    /// How far the person here turned in the last frames that were played, with their numbers.
-    turns: VecDeque<(u32, Vec2)>,
-    /// Ticks since they turned.
-    calm: u32,
     /// The settings of the person here, still to be told to the host. See `own_values`.
     tells: VecDeque<Vec<u8>>,
 }
 
 impl Together {
     fn new(side: Side) -> Together {
-        Together { side, began: Instant::now(), is_starved: false, was_in: false, turns: VecDeque::new(), calm: 0, tells: VecDeque::new() }
+        Together { side, began: Instant::now(), is_starved: false, was_in: false, tells: VecDeque::new() }
     }
 }
 
@@ -184,7 +188,7 @@ impl Game {
         if self.together.is_some() {
             return Err("already playing together. First: leave".into());
         }
-        let wire = Udp::open(port)?;
+        let wire = Udp::open(port)?.late(self.lag);
         let port = wire.port();
         self.stop_recording("others may join");
         self.together = Some(Together::new(Side::Host(Host::new(wire, self.kind_of_game(), dice()), port)));
@@ -200,11 +204,11 @@ impl Game {
         if self.together.is_some() {
             return Err("already playing together. First: leave".into());
         }
-        let to = match words {
-            Some(words) => address(words)?,
-            None => SocketAddr::from((Ipv4Addr::BROADCAST, PORT)),
+        let (wire, game) = (Udp::open(0)?.late(self.lag), self.kind_of_game());
+        let guest = match words {
+            Some(words) => Guest::to(wire, words, game),
+            None => Guest::new(wire, SocketAddr::from((Ipv4Addr::BROADCAST, PORT)), game),
         };
-        let guest = Guest::new(Udp::open(0)?, to, self.kind_of_game());
         self.stop_recording("the game of somebody else is joined");
         // These run in the host's time from now on.
         self.steps = None;
@@ -222,7 +226,7 @@ impl Game {
             Side::Guest(guest) => guest.close(),
         }
         self.world.me = 0;
-        self.ahead = [Vec2::ZERO; 2];
+        (self.ahead, self.steps_ahead) = ([Vec2::ZERO; 2], StepsAhead::default());
         Ok("alone again".into())
     }
 
@@ -311,8 +315,9 @@ impl Game {
                 let _ = self.leave();
                 return 1.0;
             }
-            self.look_back();
-            after(&self.world);
+            self.look_ahead(false);
+            self.ahead[0] = self.ahead[1];
+            self.shown(&mut *after);
         }
         let dt = self.clock.dt;
         self.debt = (self.debt + seconds.max(0.0) * self.tempo()).min(dt * 4.0);
@@ -329,11 +334,10 @@ impl Game {
         let started = Instant::now();
         let mut is_starved = is_starved && due == 0;
         loop {
-            self.ahead[0] = self.ahead[1];
-            if presses > 0 {
+            let is_pressed = presses > 0;
+            if is_pressed {
                 presses -= 1;
                 let input = self.input().rounded();
-                self.turn_ahead(input.look);
                 self.guest().map(|g| g.press(input));
             }
             let Some(guest) = self.guest() else { return 1.0 };
@@ -343,6 +347,9 @@ impl Game {
             let (is_late, Some(number)) = (guest.is_late(), guest.coming()) else {
                 is_starved = true;
                 due = 0;
+                if is_pressed {
+                    self.look_ahead(true);
+                }
                 if presses > 0 {
                     continue;
                 }
@@ -356,11 +363,10 @@ impl Game {
             let Some(frame) = self.guest().and_then(|g| g.next()) else { break };
             due = i32::max(due - 1, 0) + is_late as i32;
             self.folder.checkpoint(&self.world, &self.systems);
-            let own = frame.inputs.iter().find(|i| i.0 == self.world.me).map_or(Vec2::ZERO, |i| i.1.look);
             self.live(frame);
-            self.turned(number, own);
             self.after_tick();
-            after(&self.world);
+            self.look_ahead(is_pressed);
+            self.shown(&mut *after);
         }
         if let Some(together) = &mut self.together {
             together.is_starved = is_starved;
@@ -369,36 +375,42 @@ impl Game {
         if is_starved { 1.0 } else { self.debt / dt }
     }
 
-    /// The person here turned, but the host's frame with that comes later. The picture already shows it.
-    fn turn_ahead(&mut self, look: Vec2) {
-        let Some(together) = &mut self.together else { return };
-        together.calm = if look == Vec2::ZERO { together.calm + 1 } else { 0 };
-        self.ahead[1] += look;
-        // By now everything has come, or got lost.
-        if together.calm > 120 {
-            self.ahead = [Vec2::ZERO; 2];
-        }
+    /// The person here turned and walked, but the host's frames with that come later. The picture already shows it.
+    fn look_ahead(&mut self, is_pressed: bool) {
+        let me = self.world.me;
+        let Some(Together { side: Side::Guest(guest), .. }) = &self.together else { return };
+        self.ahead = [self.ahead[1], guest.unseen().fold(Vec2::ZERO, |sum, i| sum + i.look)];
+        let old = std::mem::take(&mut self.steps_ahead);
+        let Some(figure) = figure_of(&self.world, me) else { return };
+        let Some(place) = row_of::<Place>(&self.world, figure.index).copied() else { return };
+        let Some(own) = row_of::<Controls>(&self.world, figure.index).copied() else { return };
+        // As `give` will do it.
+        let mut down = own.down;
+        let inputs: Vec<Controls> = guest.unseen().map(|i| {
+            let now = Controls { walk: i.walk, look: i.look, held: i.held, pressed: i.held & !down, released: down & !i.held, down: i.held, ..own };
+            down = i.held;
+            now
+        }).collect();
+        let Some(way) = self.systems.iter().find_map(|s| s.foresee(&self.world, figure, &inputs, self.clock.dt)) else { return };
+        let now = way.last().map_or(place.position, |p| *p);
+        // Where it was shown, unless that was somebody else, or far away.
+        let known = if is_pressed { way.len().checked_sub(2).map_or(place.position, |i| way[i]) } else { now };
+        let wrong = if old.figure == figure { old.at - known } else { Vec3::ZERO };
+        // What was foreseen wrongly is made good little by little.
+        let wrong = if wrong.length() < 2.0 { wrong * 0.88 } else { Vec3::ZERO };
+        self.steps_ahead = StepsAhead { figure, at: now + wrong, shift: now + wrong - place.position };
     }
 
-    /// Now it is in the world.
-    fn turned(&mut self, number: u32, look: Vec2) {
-        let Some(together) = &mut self.together else { return };
-        together.turns.push_back((number, look));
-        if together.turns.len() > 600 {
-            together.turns.pop_front();
-        }
-        self.ahead[1] = self.ahead[1] - look;
-    }
-
-    /// The host's game is from a time that was played already: those frames come again.
-    fn look_back(&mut self) {
-        let Some(from) = self.guest().map(|g| g.next_number()) else { return };
-        let Some(together) = &mut self.together else { return };
-        while together.turns.back().is_some_and(|t| t.0 >= from) {
-            let Some((_, look)) = together.turns.pop_back() else { break };
-            self.ahead[1] += look;
-        }
-        self.ahead[0] = self.ahead[1];
+    /// Calls `f` with the world as the person here should see it: with the steps that the others don't know yet.
+    pub fn shown<T>(&mut self, f: impl FnOnce(&World) -> T) -> T {
+        let StepsAhead { figure, shift, .. } = self.steps_ahead;
+        let place = row_of::<Place>(&self.world, figure.index).copied().filter(|_| self.is_guest() && self.world.is_alive(figure) && shift.length_squared() > 1e-8);
+        let Some(place) = place else { return f(&self.world) };
+        let put = |at: Vec3, world: &mut World| drop(world.set(figure, Place::NAME, "position", &Value::Vec3(at)));
+        put(place.position + shift, &mut self.world);
+        let out = f(&self.world);
+        put(place.position, &mut self.world);
+        out
     }
 
     /// The host's game instead of ours. Only the first time also the menu that is open there.
@@ -460,7 +472,7 @@ impl Game {
     fn send(&mut self, kind: &str, player: u32) {
         let kind = self.world.texts.put(kind);
         let source = figure_of(&self.world, player).unwrap_or(Entity::NONE);
-        let at = row_of::<Place>(&self.world, source.index).filter(|_| self.world.is_alive(source)).map_or(aero_math::Vec3::ZERO, |p| p.position);
+        let at = row_of::<Place>(&self.world, source.index).filter(|_| self.world.is_alive(source)).map_or(Vec3::ZERO, |p| p.position);
         self.world.events.send(Event { kind, source, target: Entity::NONE, value: player as f32, at });
     }
 
@@ -484,7 +496,7 @@ impl Game {
         let place = row_of::<Place>(&self.world, root.index).copied();
         // Not into a wall.
         let way = guests.apart * player as f32;
-        let from = place.map_or(aero_math::Vec3::ZERO, |p| p.position);
+        let from = place.map_or(Vec3::ZERO, |p| p.position);
         let free = (way.length() > 0.01).then(|| {
             let ask = RayAsk { from, direction: way.normalize(), reach: way.length() + 0.5, ignore: root };
             crate::game::nearest(&self.systems, &ask).map_or(way, |hit| way.normalize() * (hit.distance - 0.5).max(0.0))

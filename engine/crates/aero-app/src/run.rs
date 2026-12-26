@@ -96,6 +96,7 @@ impl Running {
             }
             None => build(&mut game)?,
         }
+        game.lag = setup.lag;
         if let Some(port) = setup.host {
             let said = game.host(port)?;
             game.log.push(said);
@@ -162,7 +163,7 @@ impl Running {
                 show.update(world, dt);
                 ticks.push(world.tick);
             });
-            show.update(&self.game.world, dt);
+            self.game.shown(|world| show.update(world, dt));
             show.scene.ahead = self.game.ahead;
             {
                 let mut pending = self.impacts.borrow_mut();

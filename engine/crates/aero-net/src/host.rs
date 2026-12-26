@@ -208,9 +208,10 @@ impl<W: Wire> Host<W> {
             old = input.clone();
             if first.checked_add(number) == Some(seat.next_input) {
                 seat.next_input += 1;
-                if seat.waiting.len() < 120 {
-                    seat.waiting.push_back(input);
+                if seat.waiting.len() >= 120 {
+                    seat.waiting.pop_front();
                 }
+                seat.waiting.push_back(input);
             }
         }
         Ok(())
@@ -255,7 +256,7 @@ impl<W: Wire> Host<W> {
             for round in 0..8 {
                 let mut out = Vec::with_capacity(PACKET);
                 put_words(&mut out, &[MAGIC, FRAMES, seat.token as u32, (seat.token >> 32) as u32]);
-                put_words(&mut out, &[seat.must, seat.next_input, first_kept.saturating_add(from as u32)]);
+                put_words(&mut out, &[seat.must, seat.next_input, self.next, seat.next_input - seat.waiting.len() as u32, first_kept.saturating_add(from as u32)]);
                 let count_at = out.len();
                 out.push(0);
                 let nothing = Frame::default();

@@ -2,7 +2,9 @@ use crate::{Around, Folder, Game, Pace, Recording, System};
 use aero_host::Module;
 use aero_jobs::Pool;
 use aero_live::{Desk, Role};
-use aero_world::{Value, World};
+use aero_math::{Vec2, Vec3};
+use aero_script::{row_of, Controls, Place};
+use aero_world::{Entity, Value, World};
 
 mod code {
     use aero_script::*;
@@ -26,7 +28,7 @@ mod code {
 }
 
 /// Counts in its own memory, which a save must not forget.
-struct Counter(u32);
+struct Counter(u32, bool);
 
 impl System for Counter {
     fn name(&self) -> &'static str {
@@ -44,13 +46,18 @@ impl System for Counter {
         self.0 = u32::from_le_bytes(bytes.try_into().map_err(|_| "counter: bad save")?);
         Ok(())
     }
+    /// What `walk` will do. Only for the test about that.
+    fn foresee(&self, world: &World, figure: Entity, inputs: &[Controls], dt: f32) -> Option<Vec<Vec3>> {
+        let mut at = row_of::<Place>(world, figure.index).filter(|_| self.1)?.position;
+        Some(inputs.iter().map(|c| { at += Vec3::new(c.walk.x, 0.0, -c.walk.y) * (4.0 * dt); at }).collect())
+    }
 }
 
 fn game(name: &str) -> Game {
     let path = std::env::temp_dir().join(format!("aero-game-{name}-{}", std::process::id()));
     let mut g = Game::new(Folder::new(&path, false).unwrap(), Pool::new(1)).unwrap();
     g.add_module(Module::linked("code", &code::describe(), code::SYSTEMS, code::run).unwrap()).unwrap();
-    g.add_system(Box::new(Counter(0)));
+    g.add_system(Box::new(Counter(0, name == "far")));
     g.pace = Pace::Step;
     say(&mut g, "add hero hero controls place label text=\"80 HP\" screen=1");
     g
@@ -424,4 +431,47 @@ fn say_in_time(g: &mut Game, text: &str) -> String {
     let mut desk = Desk::new();
     desk.take(1, "a", Role::Builder, text);
     desk.work(g).pop().unwrap().1
+}
+
+#[test]
+fn who_is_far_away_sees_own_steps_at_once() {
+    let (mut host, mut guest) = (game("near"), game("far"));
+    say(&mut host, "add hero guests; add eye place parent=hero camera");
+    host.pace = Pace::Flow(1.0);
+    host.host(0).unwrap();
+    let port = host.who_plays().unwrap().rsplit_once(' ').unwrap().1.to_string();
+    guest.lag = 0.1;
+    guest.join(Some(&format!("127.0.0.1:{port}"))).unwrap();
+    let dt = host.clock.dt;
+    let place = |w: &World| w.lookup("hero-p1").and_then(|e| row_of::<Place>(w, e.index).copied()).map(|p| Vec3::new(p.position.x, 0.0, p.position.z));
+    // Where it is shown and where it is, after each tick at the guest.
+    let mut seen: Vec<(Vec3, Vec3)> = Vec::new();
+    let mut began = 0;
+    for i in 0..400 {
+        if began == 0 && place(&guest.world).is_some() {
+            began = i;
+        }
+        // It stands, walks and stands again.
+        guest.person.walk = Vec2::new(0.0, if began > 0 && (60..120).contains(&(i - began)) { 1.0 } else { 0.0 });
+        if began > 0 && i - began > 180 {
+            break;
+        }
+        host.frame(dt, &mut |_| {});
+        let mut shown = None;
+        guest.frame(dt, &mut |w| shown = place(w));
+        // The first ticks after joining are caught up with.
+        if let (Some(shown), Some(real), true) = (shown, place(&guest.world), i > began + 40) {
+            seen.push((shown, real));
+        }
+        std::thread::sleep(std::time::Duration::from_secs_f32(dt));
+    }
+    let from = seen[0].1;
+    let starts = |of: &dyn Fn(&(Vec3, Vec3)) -> Vec3| seen.iter().position(|s| of(s).distance(from) > 1e-3).unwrap();
+    let (shown, real) = (starts(&|s| s.0), starts(&|s| s.1));
+    assert!(real >= shown + 5, "shown at {shown}, real at {real}");
+    let step = 4.0 * dt;
+    let most = seen.windows(2).map(|w| w[0].0.distance(w[1].0)).fold(0.0, f32::max);
+    assert!(most < step * 2.6, "it jumped by {most}, and a step is {step}");
+    let last = seen.last().unwrap();
+    assert!(last.0.distance(last.1) < 1e-3 && last.1.distance(from) > step * 40.0, "{last:?}");
 }

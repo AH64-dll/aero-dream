@@ -40,6 +40,55 @@ fn yaw(q: Quat) -> f32 {
     aero_math::atan2(-ahead.x, -ahead.z)
 }
 
+/// What somebody who is steered wants in a tick.
+pub(crate) struct Steps {
+    pub wish: Vec3,
+    pub jump: Option<f32>,
+    pub facing: Option<Quat>,
+}
+
+pub(crate) fn steer(m: &mut Mover, controls: &Controls, walker: &Walker, rotation: Quat, is_flat: bool, dt: f32) -> Steps {
+    if m.kept.x == 0.0 {
+        (m.kept, m.turn) = (Vec3::ONE, m.turn + yaw(rotation));
+    }
+    m.kept.y = if walker.grounded == 1 { 0.0 } else { m.kept.y + dt };
+    m.kept.z = if controls.presses(Controls::JUMP) { 0.0 } else { m.kept.z + dt };
+    if m.view == EYES || m.view == BEHIND {
+        m.turn = (m.turn - controls.look.x).rem_euclid(aero_math::TAU);
+        m.tilt = (m.tilt + controls.look.y).clamp(-1.45, 1.45);
+    }
+    let speed = m.speed * if controls.holds(Controls::SPRINT) { m.sprint } else { 1.0 };
+    let walk = controls.walk;
+    let wish = match m.view {
+        EYES | BEHIND => Quat::from_axis_angle(Vec3::Y, m.turn) * Vec3::new(walk.x, 0.0, -walk.y),
+        SIDE => Vec3::X * walk.x,
+        _ if is_flat => Vec3::new(walk.x, walk.y, 0.0),
+        _ => Vec3::new(walk.x, 0.0, -walk.y),
+    } * speed;
+    let part = (GRIP[(walker.grounded == 0) as usize] * dt).min(1.0);
+    // Vertical speed belongs to whoever flies.
+    let mut now = walker.wish + (wish - walker.wish) * part;
+    if (now - wish).length() < 0.01 {
+        now = wish;
+    }
+    let jumps = m.jump > 0.0 && m.kept.z < EARLY && m.kept.y < LATE;
+    if jumps {
+        (m.kept.y, m.kept.z) = (1.0, 1.0);
+    }
+    // Until it matters again, so that a player who stands still changes nothing.
+    m.kept.z = m.kept.z.min(1.0);
+    m.kept.y = m.kept.y.min(1.0);
+    let facing = match m.view {
+        EYES => Some(Quat::from_axis_angle(Vec3::Y, m.turn)),
+        _ if wish.length() < 0.1 || is_flat => None,
+        _ => {
+            let to = aero_math::atan2(-wish.x, -wish.z);
+            Some(Quat::from_axis_angle(Vec3::Y, towards(yaw(rotation), to, (12.0 * dt).min(1.0))))
+        }
+    };
+    Steps { wish: now, jump: jumps.then_some(m.jump), facing }
+}
+
 impl System for Steer {
     fn name(&self) -> &'static str {
         "mover"
@@ -57,45 +106,11 @@ impl System for Steer {
             else {
                 continue;
             };
-            if m.kept.x == 0.0 {
-                (m.kept, m.turn) = (Vec3::ONE, m.turn + yaw(place.rotation));
+            let Steps { wish, jump, facing } = steer(&mut m, &controls, &walker, place.rotation, is_flat, around.dt);
+            set(world, e, Walker::NAME, "wish", Value::Vec3(wish));
+            if let Some(jump) = jump {
+                set(world, e, Walker::NAME, "jump", Value::F32(jump));
             }
-            m.kept.y = if walker.grounded == 1 { 0.0 } else { m.kept.y + around.dt };
-            m.kept.z = if controls.presses(Controls::JUMP) { 0.0 } else { m.kept.z + around.dt };
-            if m.view == EYES || m.view == BEHIND {
-                m.turn = (m.turn - controls.look.x).rem_euclid(aero_math::TAU);
-                m.tilt = (m.tilt + controls.look.y).clamp(-1.45, 1.45);
-            }
-            let speed = m.speed * if controls.holds(Controls::SPRINT) { m.sprint } else { 1.0 };
-            let walk = controls.walk;
-            let wish = match m.view {
-                EYES | BEHIND => Quat::from_axis_angle(Vec3::Y, m.turn) * Vec3::new(walk.x, 0.0, -walk.y),
-                SIDE => Vec3::X * walk.x,
-                _ if is_flat => Vec3::new(walk.x, walk.y, 0.0),
-                _ => Vec3::new(walk.x, 0.0, -walk.y),
-            } * speed;
-            let part = (GRIP[(walker.grounded == 0) as usize] * around.dt).min(1.0);
-            // Vertical speed belongs to whoever flies.
-            let mut now = walker.wish + (wish - walker.wish) * part;
-            if (now - wish).length() < 0.01 {
-                now = wish;
-            }
-            set(world, e, Walker::NAME, "wish", Value::Vec3(now));
-            if m.jump > 0.0 && m.kept.z < EARLY && m.kept.y < LATE {
-                set(world, e, Walker::NAME, "jump", Value::F32(m.jump));
-                (m.kept.y, m.kept.z) = (1.0, 1.0);
-            }
-            // Until it matters again, so that a player who stands still changes nothing.
-            m.kept.z = m.kept.z.min(1.0);
-            m.kept.y = m.kept.y.min(1.0);
-            let facing = match m.view {
-                EYES => Some(Quat::from_axis_angle(Vec3::Y, m.turn)),
-                _ if wish.length() < 0.1 || is_flat => None,
-                _ => {
-                    let to = aero_math::atan2(-wish.x, -wish.z);
-                    Some(Quat::from_axis_angle(Vec3::Y, towards(yaw(place.rotation), to, (12.0 * around.dt).min(1.0))))
-                }
-            };
             if let Some(facing) = facing.filter(|f| *f != place.rotation) {
                 set(world, e, Place::NAME, "rotation", Value::Quat(facing));
             }

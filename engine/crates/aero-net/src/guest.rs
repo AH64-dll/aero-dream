@@ -5,6 +5,7 @@ use crate::*;
 use aero_world::bytes::{put_words, Reader};
 use std::collections::VecDeque;
 use std::net::IpAddr;
+use std::thread::JoinHandle;
 
 /// A larger state than this is a mistake or a lie.
 const MOST_BYTES: usize = 256 << 20;
@@ -12,6 +13,8 @@ const MOST_BYTES: usize = 256 << 20;
 const MOST_STATE: usize = 1 << 30;
 /// Inputs that are sent again until the host has them.
 const MOST_INPUTS: usize = 120;
+/// Ten seconds: longer than anybody is behind.
+const LOGGED: usize = 600;
 
 /// A state on its way here.
 struct Load {
@@ -31,6 +34,8 @@ struct Load {
 pub struct Guest<W: Wire> {
     pub wire: W,
     host: SocketAddr,
+    /// Looks up the host's name, which can take seconds.
+    asks: Option<JoinHandle<Result<SocketAddr>>>,
     game: u64,
     /// From the host, once it let us in.
     token: Option<u64>,
@@ -44,6 +49,11 @@ pub struct Guest<W: Wire> {
     next: u32,
     inputs: VecDeque<Input>,
     first_input: u32,
+    /// The last ones, whether the host has them or not, with the number of the first, and how many it had used before
+    /// which frame.
+    log: VecDeque<Input>,
+    first_logged: u32,
+    used: VecDeque<(u32, u32)>,
     /// Before which frame, one number for each part of the game, and in how many packets it was sent.
     check: (u32, Vec<u16>, u32),
     began: f64,
@@ -59,15 +69,35 @@ pub struct Guest<W: Wire> {
 impl<W: Wire> Guest<W> {
     pub fn new(wire: W, host: SocketAddr, game: u64) -> Guest<W> {
         Guest {
-            wire, host, game, token: None, player: 0, has: 0, load: None, state: None, frames: VecDeque::new(), next: 0,
-            inputs: VecDeque::new(), first_input: 0, check: (0, Vec::new(), 0), began: f64::MIN, heard: f64::MIN, sent: f64::MIN, now: 0.0,
+            wire, host, asks: None, game, token: None, player: 0, has: 0, load: None, state: None, frames: VecDeque::new(), next: 0,
+            inputs: VecDeque::new(), first_input: 0, log: VecDeque::new(), first_logged: 0, used: VecDeque::new(), check: (0, Vec::new(), 0), began: f64::MIN, heard: f64::MIN, sent: f64::MIN, now: 0.0,
             end: None, fewest: usize::MAX, extra: 0,
         }
+    }
+
+    /// To a host with this name or address.
+    pub fn to(wire: W, host: &str, game: u64) -> Guest<W> {
+        let mut out = Guest::new(wire, SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)), game);
+        let host = host.to_string();
+        out.asks = Some(std::thread::spawn(move || address(&host)));
+        out
     }
 
     /// Reads and answers. Call it once per picture.
     pub fn work(&mut self, now: f64) {
         self.now = now;
+        if self.asks.as_ref().is_some_and(|a| !a.is_finished()) || self.end.is_some() {
+            return;
+        }
+        if let Some(asks) = self.asks.take() {
+            match asks.join().unwrap_or_else(|_| Err("the host's name can't be looked up".into())) {
+                Ok(host) => self.host = host,
+                Err(why) => {
+                    self.end = Some(why);
+                    return;
+                }
+            }
+        }
         if self.began == f64::MIN {
             (self.began, self.heard) = (now, now);
         }
@@ -128,9 +158,16 @@ impl<W: Wire> Guest<W> {
     }
 
     fn take_frames(&mut self, r: &mut Reader) -> Result<()> {
-        let (must, input, first, count) = (r.u32()?, r.u32()?, r.u32()?, pack::u8_of(r)?);
+        let (must, input, newest, used, first, count) = (r.u32()?, r.u32()?, r.u32()?, r.u32()?, r.u32()?, pack::u8_of(r)?);
         while self.first_input < input && self.inputs.pop_front().is_some() {
             self.first_input += 1;
+        }
+        // Packets overtake each other.
+        if self.used.back().is_none_or(|u| u.0 < newest && u.1 <= used) {
+            self.used.push_back((newest, used));
+            if self.used.len() > LOGGED {
+                self.used.pop_front();
+            }
         }
         let known = self.load.as_ref().map_or(self.has, |l| l.id);
         if must > known && self.state.is_none() {
@@ -250,14 +287,33 @@ impl<W: Wire> Guest<W> {
         if self.has == 0 {
             return;
         }
+        let input = input.rounded();
         if self.inputs.len() >= MOST_INPUTS {
             // The host doesn't hear us. Only the newest matters then, but its number has to follow.
             if let Some(last) = self.inputs.back_mut() {
-                *last = input.rounded();
+                *last = input.clone();
             }
+            self.log.pop_back();
+            self.log.push_back(input);
             return;
         }
-        self.inputs.push_back(input.rounded());
+        self.inputs.push_back(input.clone());
+        self.log.push_back(input);
+        if self.log.len() > LOGGED {
+            self.log.pop_front();
+            self.first_logged += 1;
+        }
+    }
+
+    /// What the person here pressed and the game doesn't show yet, the oldest first.
+    pub fn unseen(&self) -> impl Iterator<Item = &Input> {
+        // Between two reports each frame used one.
+        let at = self.used.partition_point(|u| u.0 <= self.next);
+        let used = at.checked_sub(1).map_or(self.first_logged, |i| {
+            let most = self.used.get(at).map_or(self.first_input, |u| u.1);
+            self.used[i].1.wrapping_add(self.next - self.used[i].0).min(most)
+        });
+        self.log.iter().skip(used.saturating_sub(self.first_logged) as usize)
     }
 
     /// The game as the host has it. It replaces ours, and `next` goes on from there.

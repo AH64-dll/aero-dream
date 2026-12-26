@@ -4,10 +4,10 @@ use crate::Result;
 use aero_host::{Clock, Module, Scripts, Side, Trial, Verdict};
 use aero_jobs::Pool;
 use aero_live::{view::Feed, Ears, Pilot, Seen};
-use aero_math::Vec2;
+use aero_math::{Vec2, Vec3};
 use aero_script::abi::{RayAsk, RayHit};
 use aero_script::{Component, Controls};
-use aero_world::World;
+use aero_world::{Entity, World};
 use std::time::Instant;
 
 /// What a system answers to a command of its own.
@@ -39,6 +39,11 @@ pub trait System {
     /// See `aero_live::Engine::bring`. `is_first` while the first world is being built beside the running one.
     fn bring(&mut self, _world: &mut World, _command: &str, _is_first: bool) {}
     fn ray(&self, _ask: &RayAsk) -> Option<RayHit> {
+        None
+    }
+    /// Where a figure will be after each of these ticks, if nothing comes in its way that isn't there now. `None` if
+    /// this system doesn't move it.
+    fn foresee(&self, _world: &World, _figure: Entity, _inputs: &[Controls], _dt: f32) -> Option<Vec<Vec3>> {
         None
     }
     /// For systems that others look for with `Around::find`.
@@ -241,6 +246,9 @@ pub struct Game {
     /// How far the player here has turned already, although the world doesn't know it yet: at the last tick and now.
     /// Only for the picture, since the host's answer takes its time.
     pub ahead: [Vec2; 2],
+    /// Seconds that everything from other computers is kept back, to try out how it is with somebody far away.
+    pub lag: f32,
+    pub(crate) steps_ahead: crate::together::StepsAhead,
     pub(crate) together: Option<crate::together::Together>,
     /// The file whose commands build the first world.
     pub start: std::path::PathBuf,
@@ -284,6 +292,8 @@ impl Game {
             pictures: String::new(),
             quit: false,
             ahead: [Vec2::ZERO; 2],
+            steps_ahead: Default::default(),
+            lag: 0.0,
             together: None,
             start: std::path::PathBuf::new(),
         })

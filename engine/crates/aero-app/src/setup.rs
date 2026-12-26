@@ -36,11 +36,13 @@ pub struct Setup {
     pub host: Option<u16>,
     /// Whose game to join. Empty looks in the same network.
     pub join: Option<String>,
+    /// Seconds that everything from other players is kept back, to try out how it is with somebody far away.
+    pub lag: f32,
 }
 
 pub const USAGE: &str = "aero-run FOLDER [--hidden] [--size 1280x720] [--gpu fast|integrated|software] \
 [--module NAME=FILE.so] [--shaders FOLDER] [--scale 0.5] [--spare] [--no-vsync] [--no-rays] [--mute] [--no-guard] [--validate] [--live] \
-[--host PORT] [--join ADDRESS|any]
+[--host PORT] [--join ADDRESS|any] [--lag MILLISECONDS]
 FOLDER/start.aero holds the commands that build the first world.";
 
 impl Setup {
@@ -64,7 +66,7 @@ impl Setup {
             scale: 1.0,
             spare: false,
             host: None,
-            join: None,
+            join: None, lag: 0.0,
         };
         let mut args = args.iter();
         while let Some(arg) = args.next() {
@@ -82,6 +84,10 @@ impl Setup {
                     out.host = Some(port.parse().map_err(|_| format!("'{port}' isn't a port like 6464"))?);
                 }
                 "--join" => out.join = Some(value()?.clone()),
+                "--lag" => {
+                    let ms = value()?;
+                    out.lag = ms.parse::<f32>().map_err(|_| format!("'{ms}' isn't a number of milliseconds"))? / 1000.0;
+                }
                 "--no-guard" => out.guard = false,
                 "--shaders" => out.shaders = value()?.into(),
                 "--size" => {

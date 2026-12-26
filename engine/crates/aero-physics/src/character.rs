@@ -79,6 +79,36 @@ pub struct CharacterController {
     pub last_platform_rot: Quat,
 }
 
+/// The world that somebody walks through: they push things in it, or only find out where they would get.
+enum Ground<'a> {
+    Moved(&'a mut World),
+    Seen(&'a World),
+}
+
+impl std::ops::Deref for Ground<'_> {
+    type Target = World;
+    fn deref(&self) -> &World {
+        match self {
+            Ground::Moved(world) => world,
+            Ground::Seen(world) => world,
+        }
+    }
+}
+
+impl Ground<'_> {
+    fn apply_impulse_at(&mut self, body: BodyId, impulse: Vec3, at: Vec3) {
+        if let Ground::Moved(world) = self {
+            world.apply_impulse_at(body, impulse, at);
+        }
+    }
+
+    fn set_transform(&mut self, body: BodyId, at: Vec3, turn: Quat) {
+        if let Ground::Moved(world) = self {
+            world.set_transform(body, at, turn);
+        }
+    }
+}
+
 impl CharacterController {
     pub fn new(settings: CharacterSettings, position: Vec3) -> Self {
         Self {
@@ -140,6 +170,15 @@ impl CharacterController {
         dt: f32,
         swim: Option<SwimState>,
     ) -> CharacterMoveResult {
+        self.walk(Ground::Moved(world), desired_vel, dt, swim)
+    }
+
+    /// Where it would get, if nothing else moved meanwhile.
+    pub fn foresee(&mut self, world: &World, desired_vel: Vec3, dt: f32, swim: Option<SwimState>) -> CharacterMoveResult {
+        self.walk(Ground::Seen(world), desired_vel, dt, swim)
+    }
+
+    fn walk(&mut self, mut world: Ground, desired_vel: Vec3, dt: f32, swim: Option<SwimState>) -> CharacterMoveResult {
         if dt <= 0.0 || !dt.is_finite() {
             return self.result(false, swim.map(|s| s.in_water).unwrap_or(false));
         }
@@ -172,7 +211,7 @@ impl CharacterController {
         }
 
         let shape = self.current_shape();
-        self.depenetrate(world, &shape, dt);
+        self.depenetrate(&mut world, &shape, dt);
 
         let mut disp = vel * dt;
         let mut stepped_up = false;
@@ -322,7 +361,7 @@ impl CharacterController {
         self.result(stepped_up, in_water)
     }
 
-    fn depenetrate(&mut self, world: &mut World, shape: &Shape, dt: f32) {
+    fn depenetrate(&mut self, world: &mut Ground, shape: &Shape, dt: f32) {
         let mut overlaps = Vec::new();
         let mut manifolds = Vec::new();
         let cm = self.settings.mass.max(1.0);

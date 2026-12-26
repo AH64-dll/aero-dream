@@ -10,7 +10,7 @@ use aero_mech2d::{is_flat_world, Mechanics2D};
 use aero_minds::{Minds, NavGeometry};
 use aero_render::{Felled, GroundMesh, Library, Log, Shape, ShowBoom, Solid, WaterGridRef};
 use aero_script::abi::{RayAsk, RayHit};
-use aero_script::{row_of, rows, Body, Effect, Model, Place, Smoke, Terrain};
+use aero_script::{row_of, rows, Body, Controls, Effect, Model, Mover, Place, Smoke, Terrain, Walker};
 use aero_terrain::{apply_edit_to_tile, SolidSquare, TerrainEdit, TerrainKind, TerrainTile};
 use aero_world::{Entity, Text, World};
 use std::collections::BTreeMap;
@@ -698,6 +698,24 @@ impl System for Physics {
         Some(self)
     }
 
+    /// For those that `mover` steers. What a script does with its player nobody can know before.
+    fn foresee(&self, world: &World, figure: Entity, inputs: &[Controls], dt: f32) -> Option<Vec<Vec3>> {
+        if !self.is_on {
+            return None;
+        }
+        let (mut mover, mut walker) = (*row_of::<Mover>(world, figure.index)?, *row_of::<Walker>(world, figure.index)?);
+        let mut turn = row_of::<Place>(world, figure.index)?.rotation;
+        let mut coming = inputs.iter();
+        self.mechanics.foresee(world, figure, inputs.len(), dt, |stands| {
+            let Some(controls) = coming.next() else { return (walker.wish, 0.0) };
+            walker.grounded = stands as u32;
+            let steps = crate::mover::steer(&mut mover, controls, &walker, turn, false, dt);
+            walker.wish = steps.wish;
+            turn = steps.facing.unwrap_or(turn);
+            (steps.wish, steps.jump.unwrap_or(0.0))
+        })
+    }
+
     fn ray(&self, ask: &RayAsk) -> Option<RayHit> {
         if self.is_on { self.mechanics.ray(ask) } else { None }
     }
@@ -819,5 +837,55 @@ mod tests {
         );
         assert!(!indices.is_empty(), "far terrain > 24 m must emit nav triangles");
         assert!(verts.iter().all(|v| v.y.is_finite()));
+    }
+
+    #[test]
+    fn steps_are_foreseen_as_they_come() {
+        use aero_world::Value;
+        let mut world = World::new();
+        aero_script::engine_schemas().into_iter().chain(aero_mech::mech_schemas()).for_each(|s| drop(world.define(s)));
+        let mut add = |parts: &[&str], at: Vec3| {
+            let e = world.spawn(None);
+            for part in parts {
+                let table = world.table_number(part).unwrap();
+                world.add(e, table).unwrap();
+            }
+            world.set(e, "place", "position", &Value::Vec3(at)).unwrap();
+            e
+        };
+        let (floor, step) = (add(&["place", "body"], Vec3::new(0.0, -0.5, 0.0)), add(&["place", "body"], Vec3::new(0.0, 0.1, -3.0)));
+        let player = add(&["place", "walker", "controls", "mover"], Vec3::new(0.0, 1.0, 0.0));
+        world.set(floor, "body", "half", &Value::Vec3(Vec3::new(20.0, 0.5, 20.0))).unwrap();
+        world.set(step, "body", "half", &Value::Vec3(Vec3::new(2.0, 0.1, 0.5))).unwrap();
+        for e in [floor, step] {
+            world.set(e, "body", "shape", &Value::U32(1)).unwrap();
+            world.set(e, "body", "kind", &Value::U32(0)).unwrap();
+        }
+        let (pool, dt) = (Pool::new(1), 1.0 / 60.0);
+        let mut physics = Physics::new(Library::default(), Floor::default(), aero_game::Hits::default());
+        // Ahead and turning, with two jumps, one of them on the way over the step.
+        let inputs: Vec<Controls> = (0..150).map(|i| {
+            let held = |i: i32| if (30..34).contains(&i) || (90..95).contains(&i) { Controls::JUMP } else { 0 };
+            let (now, before) = (held(i), held(i - 1));
+            let walk = if i > 5 { Vec2::new(0.1, 1.0) } else { Vec2::ZERO };
+            Controls { walk, look: Vec2::new(0.002, 0.0), held: now, pressed: now & !before, released: before & !now, down: now, ..Controls::default() }
+        }).collect();
+        let mut foreseen: Vec<Vec<Vec3>> = Vec::new();
+        for (i, now) in inputs.iter().enumerate() {
+            if i > 0 {
+                foreseen.push(physics.foresee(&world, player, &inputs[i..inputs.len().min(i + 9)], dt).unwrap());
+            }
+            for (field, value) in [("walk", Value::Vec2(now.walk)), ("look", Value::Vec2(now.look)), ("held", Value::U32(now.held)), ("pressed", Value::U32(now.pressed))] {
+                world.set(player, "controls", field, &value).unwrap();
+            }
+            crate::mover::Steer.step(&mut world, &Around::alone(&pool, dt));
+            physics.step(&mut world, &Around::alone(&pool, dt));
+            let at = row_of::<Place>(&world, player.index).unwrap().position;
+            for (back, all) in foreseen.iter().rev().enumerate().take(9) {
+                assert!(all[back].distance(at) < 1e-4, "tick {i}, {} ticks before: {:?} and then {at:?}", back + 1, all[back]);
+            }
+        }
+        let end = row_of::<Place>(&world, player.index).unwrap().position;
+        assert!(end.z < -7.0, "{end:?}");
     }
 }
