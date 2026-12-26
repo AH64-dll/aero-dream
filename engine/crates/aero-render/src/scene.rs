@@ -3,7 +3,7 @@ use crate::camera::Eye;
 use crate::data::LightData;
 use crate::marks::MarkSeen;
 use crate::things::{Changes, Things, Tracks};
-use aero_math::{cos, sin, Affine, Vec3};
+use aero_math::{cos, sin, Affine, Quat, Vec3};
 use aero_script::{row_of, rows, Camera, Component, Effect, Label, Light, Look, Mark, Place, Sky, Smoke, Sprite, Water};
 use aero_world::{Entity, World};
 use std::collections::BTreeMap;
@@ -180,9 +180,26 @@ impl Scene {
             None => self.cameras.iter().max_by_key(|c| (c.1.rank, u32::MAX - c.0.index)).copied(),
         };
         match found.and_then(|(e, camera)| Some((self.place(e, part)?, camera))) {
-            Some((place, camera)) => Eye { place, camera },
+            Some((place, camera)) => Eye { place: if from.is_none() { self.shaken(place, &camera, part) } else { place }, camera },
             None => Eye::default_view(),
         }
+    }
+
+    /// A picture trembles, but nobody's aim does: only the eye moves.
+    fn shaken(&self, place: Affine, camera: &Camera, part: f32) -> Affine {
+        let much = self.look.shake * self.look.shake;
+        if much <= 0.0 {
+            return place;
+        }
+        let t = (self.seconds + (part as f64 - 1.0) * self.dt as f64) as f32;
+        // Two waves that never meet again.
+        let wave = |a: f32, b: f32| much * (sin(t * a) * 0.6 + sin(t * b + a) * 0.4);
+        if camera.flat > 0.0 {
+            let way = Vec3::new(wave(71.0, 113.3), wave(83.0, 127.1), 0.0) * (camera.flat * 0.03);
+            return Affine { position: place.position + place.rotation * way, ..place };
+        }
+        let turn = Quat::from_euler(wave(61.0, 97.3) * 0.035, wave(73.0, 109.7) * 0.045, wave(53.0, 89.9) * 0.03);
+        Affine { rotation: (place.rotation * turn).normalize(), ..place }
     }
 
     /// The direction to the sun or moon, its colour, and how large it is.

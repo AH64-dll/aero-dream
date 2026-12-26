@@ -263,6 +263,19 @@ component! {
         age: f32 = 0.0;
     }
 
+    /// A band that stays for a moment where this went: behind blades, shots, tyres and magic.
+    pub struct Trail("trail") {
+        /// Until its end is gone.
+        seconds: f32 = 0.4, 0.02..=60.0;
+        width: f32 = 0.15, 0.001..=100.0;
+        /// Of its end, as a part of its width.
+        tail: f32 = 0.0, 0.0..=1.0;
+        /// Colours above 1 shine.
+        color: Vec4 = Vec4::new(1.0, 1.0, 1.0, 0.8), 0.0..=100.0;
+        /// Its width as a way on the thing itself, such as 0,1.2,0 for a blade that is 1.2 m long. With 0,0,0 it faces the camera.
+        across: Vec3 = Vec3::ZERO;
+    }
+
     /// The last look of the picture.
     pub struct Look("look") {
         bloom: f32 = 0.15, 0.0..=2.0;
@@ -276,8 +289,15 @@ component! {
         motion_blur: f32 = 0.3, 0.0..=1.0;
         /// 0 is black, 1 is the whole picture.
         fade: f32 = 1.0, 0.0..=1.0;
-        /// Shakes the camera. It dies away by itself.
+        /// Shakes the camera: 0.3 is a step of a giant, 1 a bomb nearby. It dies away by itself.
         shake: f32 = 0.0, 0.0..=1.0;
+        /// Light in so many steps, as in drawings: 3 is a cartoon, 0 is real light.
+        bands: f32 = 0.0, 0.0..=16.0;
+        /// Width of lines around things and along their edges, for a picture 1000 lines high.
+        line: f32 = 0.0, 0.0..=10.0;
+        line_color: Vec3 = Vec3::ZERO, 0.0..=1.0;
+        /// Shows only so many rows of large pixels, as old games did. 0 shows all.
+        pixels: f32 = 0.0, 0.0..=4096.0;
         /// Pictures per second to aim for. Slow GPUs draw fewer pixels to reach it. 0 always draws all of them.
         rate: f32 = 60.0, 0.0..=1000.0;
         /// Game time against real time.
@@ -369,6 +389,7 @@ pub fn engine_components() -> Vec<crate::parts::Needed> {
         Needed::of::<Controls>(),
         Needed::of::<Sky>(),
         Needed::of::<Look>(),
+        Needed::of::<Trail>(),
         Needed::of::<JointLink>(),
         Needed::of::<Door>(),
         Needed::of::<Lift>(),

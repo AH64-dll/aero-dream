@@ -5,6 +5,12 @@ pub fn commands(text: &str) -> Vec<String> {
     let (mut out, mut now) = (Vec::new(), String::new());
     let (mut quoted, mut depth) = (false, 0u32);
     for c in text.chars() {
+        // A note goes on to the end of its line, whatever it says.
+        if c != '\n' && depth == 0 && !quoted && (c == '#' && now.trim().is_empty() || now.starts_with('#')) {
+            now.clear();
+            now.push('#');
+            continue;
+        }
         match c {
             '"' => quoted = !quoted,
             '{' if !quoted => depth += 1,
@@ -97,4 +103,15 @@ pub fn ticks(word: &str) -> Option<u32> {
     };
     // A bad number becomes no length at all, not an endless one.
     if (0.0..=36000.0).contains(&count) { Some(count.round() as u32) } else { None }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notes_may_say_anything() {
+        let text = "# first; set a.b 1 \"{\nadd x; # why; not\n  add y label text=\"a; # b\"; add z tint=#fff";
+        assert_eq!(commands(text), ["add x", "add y label text=\"a; # b\"", "add z tint=#fff"]);
+    }
 }

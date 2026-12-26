@@ -3,6 +3,7 @@ mod animation;
 mod ground;
 mod hands;
 mod marks;
+mod trails;
 mod models;
 mod physics;
 mod run;

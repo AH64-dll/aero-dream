@@ -13,8 +13,9 @@ use crate::kept::{source_of, Kept};
 use crate::library::Library;
 use crate::mesh::Stock;
 use crate::pose::{Playing, Pose};
-use crate::scene::{fog, Scene};
+use crate::scene::{fog, light as light_of, Scene};
 use crate::textures::Textures;
+use crate::trails::{Knot, TrailPush};
 use crate::{Result, Targets};
 use aero_gpu::{Buffer, Commands, Format, Gpu, Image, ImageDesc, Memory, Pass, Pipeline, Target};
 use aero_assets::{PictureFile, NONE_U32};
@@ -25,7 +26,8 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const COMPUTE: [&str; 43] = [
+const COMPUTE: [&str; 44] = [
+    "render/drawn.comp",
     "render/moved.comp",
     "render/blur.comp",
     "render/unsharp.comp",
@@ -185,6 +187,19 @@ struct LensPush<const N: usize> {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+struct DrawnPush {
+    frame: u64,
+    to: u32,
+    bands: f32,
+    line: f32,
+    ink: Vec3,
+}
+
+/// Numbers of what is mixed into the runs of flat things: bands come after the slices of particles.
+const TRAILS: u32 = 1 << 16;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 struct FocusPush {
     frame: u64,
     to: [u32; 3],
@@ -221,12 +236,13 @@ impl Renderer {
     }
 
     pub fn new(gpu: &mut Gpu, shaders: &Path) -> Result<Renderer> {
-        let drawings: [(&'static str, &[&'static str], &[Format]); 6] = [
+        let drawings: [(&'static str, &[&'static str], &[Format]); 7] = [
             ("clusters", &["render/cluster.mesh", "render/cluster.frag"], &[Format::Rg32u]),
             ("clusters with holes", &["render/cluster_holed.mesh", "render/cluster_holed.frag"], &[Format::Rg32u]),
             ("shadows", &["render/shadow.mesh"], &[]),
             ("shadows with holes", &["render/shadow_holed.mesh", "render/shadow_holed.frag"], &[]),
             ("flat in the world", &["render/flat.vert", "render/flat.frag"], &[Format::Rgba16f]),
+            ("trails", &["render/trail.vert", "render/trail.frag"], &[Format::Rgba16f]),
             ("flat on the screen", &["render/flat.vert", "render/flat.frag"], &[Format::Rgba8]),
         ];
         let book = Book::open(gpu, shaders, &COMPUTE, &drawings)?;
@@ -541,7 +557,7 @@ impl Renderer {
         let look = &scene.look;
         let blurs = look.motion_blur > 0.0 && targets.frames > 0;
         let is_focused = eye.camera.focus > 0.0 && eye.camera.soft > 0.0 && eye.camera.flat <= 0.0;
-        let is_topped = blurs || is_focused || !(scene.sprites.is_empty() && scene.words.is_empty() && self.tags.is_empty() && scene.effects.is_empty() && !self.has_effects && !has_splashes);
+        let is_topped = blurs || is_focused || !(scene.sprites.is_empty() && scene.words.is_empty() && self.tags.is_empty() && scene.effects.is_empty() && !self.has_effects && !has_splashes && self.library.trails(|t| t.is_empty()));
         self.has_effects = !scene.effects.is_empty() || has_splashes;
         let shown = if is_topped { targets.topped.texture } else { next.texture };
         let frame = FrameData {
@@ -712,6 +728,15 @@ impl Renderer {
         let lit_to = if water.count > 0 { targets.mirror[0].storage } else { targets.light.storage };
         c.zone("light", |c| c.dispatch(&light, &To { frame, to: [lit_to, 0] }, small));
         c.barrier(from, to);
+        if look.bands > 0.0 || look.line > 0.0 {
+            let drawn = get("render/drawn.comp")?;
+            let ink = {
+                let c = look.line_color;
+                Vec3::new(light_of(c.x), light_of(c.y), light_of(c.z))
+            };
+            c.zone("drawn", |c| c.dispatch(&drawn, &DrawnPush { frame, to: lit_to, bands: look.bands, line: look.line, ink }, small));
+            c.barrier(from, to);
+        }
         if has_glass {
             let glass = get("render/glass.comp")?;
             c.zone("glass", |c| c.dispatch(&glass, &To { frame, to: [lit_to, 0] }, small));
@@ -801,7 +826,7 @@ impl Renderer {
         let meter = get("render/meter.comp")?;
         let finish = get("render/finish.comp")?;
         c.zone("finish", |c| {
-            let push = FinishPush { frame, meter: targets.meter.address, to: targets.output.storage, seconds };
+            let push = FinishPush { frame, meter: targets.meter.address, to: targets.output.storage, seconds, rows: look.pixels };
             c.dispatch(&meter, &push, [1, 1, 1]);
             c.barrier(Commands::COMPUTE, Commands::COMPUTE);
             c.dispatch(&finish, &push, full);
@@ -817,7 +842,11 @@ impl Renderer {
     /// Sprites, words and particles on top of the joined frames.
     fn draw_flat(&mut self, c: &mut Commands, targets: &Targets, scene: &Scene, eye: &Eye, part: f32, matrix: aero_math::Mat4) -> Result<()> {
         let sky = self.sky.texture;
-        let (effects, view) = c.zone("effects", |c| self.effects.step(c, targets, scene, eye, matrix, sky, part, &self.airs, &self.library))?;
+        let (mut effects, view) = c.zone("effects", |c| self.effects.step(c, targets, scene, eye, matrix, sky, part, &self.airs, &self.library))?;
+        let mut knots: Vec<Knot> = Vec::new();
+        let trails = self.library.trails(|t| t.collect(scene, eye, part, &mut knots));
+        let knots = c.data(&knots)?;
+        effects.extend(trails.iter().zip(TRAILS..).map(|(t, n)| (t.far, n)));
         let mut images = Vec::with_capacity(scene.pictures.len());
         for name in &scene.pictures {
             let nothing = Loaded { texture: self.white.texture, size: [1, 1] };
@@ -837,7 +866,7 @@ impl Renderer {
         if self.flats.runs.is_empty() {
             return Ok(());
         }
-        let pipeline = self.book.get("flat in the world")?;
+        let (pipeline, bands) = (self.book.get("flat in the world")?, self.book.get("trails")?);
         c.zone("flat", |c| {
             c.barrier(Commands::COMPUTE, Commands::RASTER);
             c.begin(&Pass { colors: &[Target::keep(&targets.topped)], ..Default::default() });
@@ -846,6 +875,11 @@ impl Renderer {
                     Run::Flats(first, count) => {
                         let list = self.flat_list + first as u64 * std::mem::size_of::<Flat>() as u64;
                         c.draw(&pipeline, &[self.frame, list], 6, count);
+                    }
+                    Run::Effect(index) if index >= TRAILS => {
+                        let t = &trails[(index - TRAILS) as usize];
+                        let first = knots + t.first as u64 * std::mem::size_of::<Knot>() as u64;
+                        c.draw(&bands, &TrailPush { frame: self.frame, knots: first, color: t.color, count: t.count, tail: t.tail }, t.corners(), 1);
                     }
                     Run::Effect(index) => self.effects.draw(c, index, &view)?,
                 }
