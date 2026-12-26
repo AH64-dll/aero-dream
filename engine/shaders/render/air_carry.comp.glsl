@@ -33,7 +33,8 @@ void main() {
     float rest = air_mist(a, at.y);
     if (rest > 0.0) {
         // Mist lies in slow swathes.
-        vec3 p = at + vec3(0, float(a.number) * a.dt * 0.12, 0) - a.wind * float(a.number) * a.dt;
+        float time = float(a.number) / 60.0;
+        vec3 p = at + vec3(0, time * 0.12, 0) - a.wind * time;
         float swathe = lumps(p * 0.9, 1u) * 0.6 + lumps(p * 2.3, 2u) * 0.3 + lumps(p * 5.1, 3u) * 0.1;
         rest *= smoothstep(0.25, 0.75, swathe) * 1.6 + 0.2;
     }

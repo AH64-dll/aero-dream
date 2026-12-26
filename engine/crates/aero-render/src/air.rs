@@ -46,12 +46,19 @@ struct AirData {
     still_wall: u32,
     is_new: u32,
     gravity: f32,
+    press_too: [u32; 3],
+    to_press_too: [u32; 3],
 }
 
 // Places in `Live::images`: speed twice, pressure, turns, walls, smoke three times, light, and walls that stay.
 const PRESS: usize = 2;
 const SMOKE: usize = 5;
 const SMOKE_THREE: usize = 7;
+
+/// After the walls that stay: pressure of the first round, then pressure and openings of large cells.
+const PRESS_TOO: usize = 10;
+/// So many cells are one large one.
+const WIDE: u32 = 4;
 
 /// One box on the GPU.
 struct Live {
@@ -90,8 +97,10 @@ const STEP: f64 = 1.0 / 60.0;
 /// Steps in one picture while people play, and for pictures that may take a while.
 const HURRY: u32 = 4;
 const PATIENT: u32 = 150;
-/// Rounds for the pressure, each with both halves of the cells.
-const ROUNDS: u32 = 14;
+/// So many ticks may be one step while people play.
+const LONG: u32 = 3;
+/// Rounds for the pressure of large cells, each with both halves of them.
+const ROUNDS: u32 = 8;
 
 /// For each block of cells the numbers of the boxes that touch it: where its list starts, and all lists.
 fn sort(corner: Vec3, block: f32, size: [u32; 3], room: f32, boxes: impl Iterator<Item = Aabb>) -> (Vec<u32>, Vec<u32>) {
@@ -126,10 +135,14 @@ impl Live {
     fn new(c: &mut Commands, plan: &AirBox) -> Result<Live> {
         let size = plan.size;
         let mut images = Vec::new();
-        for i in 0..10 {
-            let format = if i == PRESS { Format::Rg16f } else { Format::Rgba16f };
-            let k = if (SMOKE..=SMOKE_THREE).contains(&i) { 2 } else { 1 };
-            let desc = ImageDesc { width: size[0] * k, height: size[1] * k, depth: size[2] * k, format, ..Default::default() };
+        for i in 0..13 {
+            let format = if matches!(i, PRESS | 10 | 11) { Format::Rg16f } else { Format::Rgba16f };
+            let [width, height, depth] = match i {
+                SMOKE..=SMOKE_THREE => size.map(|n| n * 2),
+                11.. => size.map(|n| n / WIDE),
+                _ => size,
+            };
+            let desc = ImageDesc { width, height, depth, format, ..Default::default() };
             match c.gpu.image(&desc) {
                 Ok(image) => images.push(image),
                 Err(why) => {
@@ -154,12 +167,13 @@ impl Live {
         Aabb { min: self.corner, max: self.far() }
     }
 
-    fn data(&self, plan: &AirBox, scene: &Scene) -> AirData {
+    fn data(&self, plan: &AirBox, scene: &Scene, dt: f64) -> AirData {
         let l = &plan.look;
         let mut order: [usize; 9] = std::array::from_fn(|i| i);
         if self.turn == 1 {
             order.swap(SMOKE, SMOKE + 1);
         }
+        let more = [PRESS_TOO, PRESS_TOO + 1, PRESS_TOO + 2];
         // What is left of an explosion goes away for good before its box does.
         let left = (plan.until - self.time) as f32;
         AirData {
@@ -168,7 +182,7 @@ impl Live {
             size: self.size.map(|n| n as i32),
             number: self.steps,
             wind: scene.sky.wind,
-            dt: STEP as f32,
+            dt: dt as f32,
             color: l.color,
             mist: l.mist,
             mist_top: if l.height > 0.0 { self.corner.y + self.cell + l.height } else { self.far().y * 2.0 - self.corner.y },
@@ -184,6 +198,8 @@ impl Live {
             still_wall: self.images[9].texture,
             is_new: (self.steps == 0) as u32,
             gravity: scene.sky.gravity.abs(),
+            press_too: more.map(|i| self.images[i].texture),
+            to_press_too: more.map(|i| self.images[i].storage),
         }
     }
 }
@@ -270,14 +286,14 @@ impl Airs {
                     steps = 1;
                 }
                 if steps > 0 {
-                    live.run(c, book, scene, plan, i, steps)?;
+                    live.run(c, book, scene, plan, i, steps, waits)?;
                 }
                 // The last one may be needed again.
                 let (time, moments) = (live.time, &mut plan.boxes[i].moments);
                 while moments.len() > 1 && moments[1].time <= time + 1e-4 {
                     moments.pop_front();
                 }
-                all.push(live.data(&plan.boxes[i], scene));
+                all.push(live.data(&plan.boxes[i], scene, STEP));
             }
             if all.is_empty() {
                 return Ok(Ready::default());
@@ -377,10 +393,10 @@ impl Live {
         all
     }
 
-    fn run(&mut self, c: &mut Commands, book: &Book, scene: &Scene, plan: &AirPlan, which: usize, steps: u32) -> Result<()> {
+    fn run(&mut self, c: &mut Commands, book: &Book, scene: &Scene, plan: &AirPlan, which: usize, steps: u32, waits: bool) -> Result<()> {
         let get = |name: &str| book.get(name);
         let (wall, turns, move_on) = (get("render/air_wall.comp")?, get("render/air_turns.comp")?, get("render/air_move.comp")?);
-        let (press, join, carry) = (get("render/air_press.comp")?, get("render/air_join.comp")?, get("render/air_carry.comp")?);
+        let (press, wide, join, carry) = (get("render/air_press.comp")?, get("render/air_wide.comp")?, get("render/air_join.comp")?, get("render/air_carry.comp")?);
         let solids = &plan.boxes[which];
         let groups = self.size.map(|n| n / 8);
         let fine = groups.map(|n| n * 2);
@@ -393,18 +409,23 @@ impl Live {
         if self.walls != solids.changes {
             self.walls = solids.changes;
             let by_block = sort(self.corner, block, self.size, room, solids.still.iter().map(Solid::bounds));
-            let mut data = self.data(solids, scene);
+            let mut data = self.data(solids, scene, STEP);
             data.still = list(c, &solids.still, by_block)?;
             let data = c.data(&[data])?;
             c.dispatch(&wall, &[data, 1], groups);
             wait(c);
         }
         let (mut known, mut moving, mut is_moved) = (None, [0u64; 3], true);
-        for step in 0..steps {
-            self.time += STEP;
+        // Where pictures come slowly, short steps would make them slower still. Long ones are hardly seen to be coarser.
+        let long = if waits { 1 } else { LONG };
+        let mut left = steps;
+        while left > 0 {
+            let ticks = left.div_ceil(left.div_ceil(long));
+            left -= ticks;
+            self.time += STEP * ticks as f64;
             // What moved at that time.
             let moment = solids.moments.iter().rposition(|m| m.time <= self.time + 1e-4).or((!solids.moments.is_empty()).then_some(0));
-            if moment != known || step == 0 {
+            if moment != known || is_moved {
                 known = moment;
                 let all: &[Solid] = moment.map_or(&[], |m| &solids.moments[m].moving);
                 moving = list(c, all, sort(self.corner, block, self.size, room, all.iter().map(Solid::bounds)))?;
@@ -413,7 +434,7 @@ impl Live {
             let sources = self.sources(plan, solids, scene, self.time);
             let boxes = sources.iter().map(|s| Aabb::around(s.at, Vec3::splat(s.radius)));
             let by_block = sort(self.corner, block, self.size, room, boxes);
-            let mut data = self.data(solids, scene);
+            let mut data = self.data(solids, scene, STEP * ticks as f64);
             data.solids = moving;
             data.sources = list(c, &sources, by_block)?;
             let data = c.data(&[data])?;
@@ -427,10 +448,14 @@ impl Live {
                 c.dispatch(&move_on, &data, groups);
                 wait(c);
                 c.dispatch(&press, &[data, 0], groups);
+                wait(c);
+                c.dispatch(&press, &[data, 1], groups);
                 for round in 0..ROUNDS * 2 {
                     wait(c);
-                    c.dispatch(&press, &[data, (round & 1) as u64 | (1 + round as u64) << 32], groups);
+                    c.dispatch(&wide, &[data, (round & 1) as u64], self.size.map(|n| (n / WIDE).div_ceil(4)));
                 }
+                wait(c);
+                c.dispatch(&press, &[data, 2], groups.map(|n| n + 1));
                 wait(c);
                 c.dispatch(&join, &data, groups);
                 wait(c);
@@ -442,7 +467,7 @@ impl Live {
                 wait(c);
             });
             self.turn = 1 - self.turn;
-            self.steps += 1;
+            self.steps += ticks;
         }
         Ok(())
     }

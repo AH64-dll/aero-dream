@@ -29,7 +29,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const COMPUTE: [&str; 46] = [
+const COMPUTE: [&str; 47] = [
     "render/drawn.comp",
     "render/moved.comp",
     "render/blur.comp",
@@ -40,6 +40,7 @@ const COMPUTE: [&str; 46] = [
     "render/air_turns.comp",
     "render/air_move.comp",
     "render/air_press.comp",
+    "render/air_wide.comp",
     "render/air_join.comp",
     "render/air_carry.comp",
     "render/air_lit.comp",

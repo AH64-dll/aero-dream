@@ -48,6 +48,8 @@ layout(buffer_reference, scalar) readonly buffer Air {
     uint to_still, still_wall;
     uint is_new;
     float gravity;
+    // Pressure of the first round, pressure of large cells, and how open they are towards each other
+    uint press_too, wide, ways, to_press_too, to_wide, to_ways;
 };
 layout(buffer_reference, scalar) readonly buffer Airs { Air at[]; };     // Addresses, since `Air` is one
 
