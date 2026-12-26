@@ -183,7 +183,8 @@ pub fn append_eyes_and_lids(body: &mut SkinnedBody, spec: &HumanoidSpec, m: &cra
     }
 }
 
-/// Appends anatomical hands oriented along the 35-degree A-pose forearm axis.
+/// Appends articulated hands oriented along the 35-degree A-pose forearm axis with distinct
+/// separated fingers, dorsal knuckles, fingernails, palm vs back shaping, and proper grip weights.
 pub fn append_hands_apose(
     body: &mut SkinnedBody,
     spec: &HumanoidSpec,
@@ -193,47 +194,89 @@ pub fn append_hands_apose(
 ) {
     let k = m.height / 1.75;
     let skin = spec.skin_color;
+    let nail_col = srgb_hex(0xe2, 0xcc, 0xc2);
     let sides = if lod == 0 { 8 } else { 6 };
     let rings = if lod == 0 { 2 } else { 1 };
-    let nail_col = srgb_hex(0xdf, 0xc8, 0xbf);
     for &(sx, hand_b, finger_b, thumb_b, wrist, tip) in &[
         (-1.0f32, B_HAND_L, B_FINGERS_L, B_THUMB_L, a.wrist_l, a.hand_tip_l),
         (1.0f32, B_HAND_R, B_FINGERS_R, B_THUMB_R, a.wrist_r, a.hand_tip_r),
     ] {
         let dir = (tip - wrist).normalize_or(-Vec3::Y);
-        // Thumb points forward (-Z) and palm faces inward toward torso (±X).
-        let fwd = Vec3::new(0.0, 0.0, -1.0);
-        let side_in = Vec3::new(-sx, 0.0, 0.0);
-        let palm_w = m.hand_len * 0.44;
-        let palm_end = wrist + dir * (m.hand_len * 0.48);
-        append_blended_capsule(body, wrist, palm_end, m.wrist_w * 0.42, palm_w * 0.40, sides, rings, hand_b, finger_b, PMAT_SKIN, skin, 0.98);
-        let pad_a = wrist + dir * (m.hand_len * 0.10) + fwd * (0.014 * k) + side_in * (0.008 * k);
-        let pad_b = wrist + dir * (m.hand_len * 0.28) + fwd * (0.022 * k) + side_in * (0.010 * k);
-        append_blended_capsule(body, pad_a, pad_b, 0.013 * k, 0.011 * k, sides, 1, hand_b, thumb_b, PMAT_SKIN, skin, 0.96);
-        let th0 = wrist + dir * (m.hand_len * 0.18) + fwd * (0.020 * k) + side_in * (0.006 * k);
-        let th1 = th0 + dir * (m.hand_len * 0.28) + fwd * (0.022 * k);
-        append_blended_capsule(body, th0, th1, 0.010 * k, 0.0075 * k, sides, rings, hand_b, thumb_b, PMAT_SKIN, skin, 0.96);
+        let fwd = Vec3::new(0.0, 0.0, -1.0); // thumb side (radial)
+        let side_in = Vec3::new(-sx, 0.0, 0.0); // palm normal faces inward toward thigh
+        let side_out = -side_in; // dorsal back of hand
+        let palm_len = m.hand_len * 0.49;
+        let palm_end = wrist + dir * palm_len;
+
+        // Broadened sculpted palm (dorsal flatter, palmar pads raised on thumb & pinky sides).
+        for &(zf, r0, r1) in &[
+            (0.018f32, 0.014f32, 0.016f32),
+            (0.000,    0.016,    0.017),
+            (-0.018,   0.014,    0.015),
+        ] {
+            let p0 = wrist + fwd * (zf * k * 0.72);
+            let p1 = palm_end + fwd * (zf * k);
+            append_blended_capsule(body, p0, p1, r0 * k, r1 * k, sides, 1, hand_b, hand_b, PMAT_SKIN, skin, 0.97);
+        }
+        // Thenar (thumb base) & hypothenar (pinky edge) palmar muscle pads (gives real palm shape!).
+        append_blended_capsule(
+            body,
+            wrist + dir * (m.hand_len * 0.08) + fwd * (0.017 * k) + side_in * (0.010 * k),
+            wrist + dir * (m.hand_len * 0.30) + fwd * (0.024 * k) + side_in * (0.012 * k),
+            0.014 * k, 0.011 * k, sides, 1, hand_b, thumb_b, PMAT_SKIN, skin, 0.95,
+        );
+        append_blended_capsule(
+            body,
+            wrist + dir * (m.hand_len * 0.08) - fwd * (0.018 * k) + side_in * (0.008 * k),
+            wrist + dir * (m.hand_len * 0.34) - fwd * (0.022 * k) + side_in * (0.009 * k),
+            0.012 * k, 0.010 * k, sides, 1, hand_b, hand_b, PMAT_SKIN, skin, 0.95,
+        );
+
+        // Opposed articulated thumb (metacarpal + phalanx + dorsal nail).
+        let th0 = wrist + dir * (m.hand_len * 0.16) + fwd * (0.024 * k) + side_in * (0.009 * k);
+        let th_m = th0 + dir * (m.hand_len * 0.17) + fwd * (0.018 * k) + side_in * (0.004 * k);
+        let th1 = th_m + dir * (m.hand_len * 0.16) + fwd * (0.010 * k) + side_in * (0.006 * k);
+        append_blended_capsule(body, th0, th_m, 0.0108 * k, 0.0094 * k, sides, rings, hand_b, thumb_b, PMAT_SKIN, skin, 0.96);
+        append_blended_capsule(body, th_m, th1, 0.0092 * k, 0.0074 * k, sides, 1, thumb_b, thumb_b, PMAT_SKIN, skin, 0.97);
         if lod == 0 {
+            let tn0 = th1 - dir * (0.011 * k) + side_out * (0.0052 * k);
+            let tn1 = th1 - dir * (0.002 * k) + side_out * (0.0048 * k);
+            append_blended_capsule(body, tn0, tn1, 0.0052 * k, 0.0042 * k, 5, 1, thumb_b, thumb_b, PMAT_SKIN, nail_col, 1.0);
+        }
+
+        // Four distinctly separated fingers (visible even at 2-3 m, never fused mittens!).
+        if lod < 2 {
+            // (z_offset, len_frac, r_base, r_tip, splay_z)
             let specs = [
-                (0.024f32, 0.44f32, 0.0088f32, 0.0064f32),
-                (0.007f32, 0.50f32, 0.0092f32, 0.0066f32),
-                (-0.010f32, 0.46f32, 0.0086f32, 0.0062f32),
-                (-0.025f32, 0.36f32, 0.0075f32, 0.0052f32),
+                (0.028f32,  0.46f32, 0.0094f32, 0.0068f32,  0.005f32), // index
+                (0.009,     0.52,    0.0098,    0.0070,     0.001),    // middle (longest)
+                (-0.010,    0.47,    0.0092,    0.0066,    -0.002),    // ring
+                (-0.027,    0.37,    0.0078,    0.0056,    -0.006),    // pinky
             ];
-            for (zf, lfrac, r0, r1) in specs {
-                let f0 = palm_end + fwd * (zf * k) - dir * (0.006 * k);
-                let f_mid = f0 + dir * (m.hand_len * lfrac * 0.52) + side_in * (0.003 * k);
-                let f1 = f0 + dir * (m.hand_len * lfrac) + side_in * (0.009 * k);
-                append_blended_capsule(body, f0, f_mid, r0 * k, (r0 * 0.88) * k, 7, 1, hand_b, finger_b, PMAT_SKIN, skin, 0.96);
-                append_blended_capsule(body, f_mid, f1, (r0 * 0.88) * k, r1 * k, 7, 1, hand_b, finger_b, PMAT_SKIN, skin, 0.96);
-                let n0 = f1 - dir * (0.010 * k) - side_in * (r1 * 0.65 * k);
-                let n1 = f1 - dir * (0.001 * k) - side_in * (r1 * 0.62 * k);
-                append_blended_capsule(body, n0, n1, r1 * 0.68 * k, r1 * 0.54 * k, 6, 1, finger_b, finger_b, PMAT_SKIN, nail_col, 1.0);
+            let f_sides = if lod == 0 { 7usize } else { 5usize };
+            for (zf, lfrac, r0, r1, splay) in specs {
+                let f0 = palm_end + fwd * (zf * k) - dir * (0.005 * k);
+                // Relaxed natural anatomical pre-curl so closing 1-bone fingers makes a curved grip!
+                let f_pip = f0 + dir * (m.hand_len * lfrac * 0.48) + fwd * (splay * 0.5 * k) + side_in * (0.011 * k);
+                let f_tip = f0 + dir * (m.hand_len * lfrac * 0.96) + fwd * (splay * k) + side_in * (0.032 * k);
+                // Smooth rounded dorsal MCP knuckle bump (no sharp hexagonal spikes!).
+                if lod == 0 {
+                    let kn = f0 + side_out * (0.0028 * k);
+                    append_blended_capsule(body, kn, kn + dir * (0.005 * k), r0 * 1.06 * k, r0 * 0.94 * k, 8, 1, hand_b, finger_b, PMAT_SKIN, skin, 0.93);
+                }
+                append_blended_capsule(body, f0, f_pip, r0 * k, (r0 * 0.88) * k, f_sides, 1, hand_b, finger_b, PMAT_SKIN, skin, 0.96);
+                append_blended_capsule(body, f_pip, f_tip, (r0 * 0.86) * k, r1 * k, f_sides, 1, finger_b, finger_b, PMAT_SKIN, skin, 0.97);
+                if lod == 0 {
+                    // Thin dorsal fingernail plate aligned to pre-curled fingertip.
+                    let n0 = f_tip - dir * (0.010 * k) + side_out * (r1 * 0.72 * k);
+                    let n1 = f_tip - dir * (0.0015 * k) + side_out * (r1 * 0.58 * k);
+                    append_blended_capsule(body, n0, n1, r1 * 0.64 * k, r1 * 0.50 * k, 5, 1, finger_b, finger_b, PMAT_SKIN, nail_col, 1.0);
+                }
             }
         } else {
             let m0 = palm_end - dir * (0.005 * k);
             let m1 = m0 + dir * (m.hand_len * 0.44);
-            append_blended_capsule(body, m0, m1, 0.019 * k, 0.014 * k, 6, 1, hand_b, finger_b, PMAT_SKIN, skin, 0.95);
+            append_blended_capsule(body, m0, m1, 0.020 * k, 0.015 * k, 5, 1, hand_b, finger_b, PMAT_SKIN, skin, 0.95);
         }
     }
 }

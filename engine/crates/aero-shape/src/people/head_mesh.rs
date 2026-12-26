@@ -4,7 +4,7 @@
 //! a front, a side and a back profile carries the face, which is a sum of small shapes over (`x`, `t`). The painter
 //! in `tex_head.rs` asks the same functions where the features are, so paint and shape always agree.
 use crate::people::anatomy::{y_at, BodyMeasures};
-use crate::people::human_details::{B_HEAD, B_JAW, PMAT_HEAD, REG_SKIN};
+use crate::people::human_details::{B_HEAD, B_CHEST, B_JAW, B_NECK, PMAT_HEAD, REG_SKIN};
 use crate::people::skin::SkinnedBody;
 use crate::people::spec::{BeardStyle, HumanoidSpec};
 use aero_math::{asin, atan2, cos, exp, ln, powf, sin, Vec2, Vec3, Vec4, PI, TAU};
@@ -415,20 +415,17 @@ pub fn eye_center(side: f32, m: &BodyMeasures) -> Vec3 {
     Vec3::new(side * EYE_X * m.head_h, y_at(m.h_chin) + T_EYE * m.head_h, -EYE_F * m.head_h)
 }
 
-fn push(body: &mut SkinnedBody, p: Vec3, uv: Vec2, turn: f32, jaw: f32) -> u32 {
+fn push(body: &mut SkinnedBody, m: &BodyMeasures, p: Vec3, uv: Vec2, turn: f32, jaw: f32) -> u32 {
     let i = body.mesh.positions.len() as u32;
     body.mesh.positions.push(p);
     body.mesh.normals.push(Vec3::ZERO);
     body.mesh.uvs.push(uv);
     body.mesh.tangents.push(Vec4::new(cos(turn), 0.0, sin(turn), 1.0));
     body.colors.push(Vec4::ONE);
-    if jaw > 0.01 {
-        body.joints.push([B_JAW, B_HEAD, 0, 0]);
-        body.weights.push(Vec4::new(jaw, 1.0 - jaw, 0.0, 0.0));
-    } else {
-        body.joints.push([B_HEAD, 0, 0, 0]);
-        body.weights.push(Vec4::new(1.0, 0.0, 0.0, 0.0));
-    }
+    let [chest, neck, head] = crate::people::human::neck_shares(p.y, m);
+    let jaw = if jaw > 0.01 { jaw * head } else { 0.0 };
+    body.joints.push(if jaw > 0.0 { [B_JAW, B_HEAD, B_NECK, B_CHEST] } else { [B_HEAD, B_NECK, B_CHEST, 0] });
+    body.weights.push(if jaw > 0.0 { Vec4::new(jaw, head - jaw, neck, chest) } else { Vec4::new(head, neck, chest, 0.0) });
     body.region_tags.push(REG_SKIN);
     body.ao.push(1.0);
     i
@@ -484,7 +481,7 @@ pub fn append_parametric_head(body: &mut SkinnedBody, spec: &HumanoidSpec, m: &B
     }
     for v in &rows {
         for turn in &turns {
-            push(body, sc.point(*turn, *v), Vec2::new(u_from_turn(*turn), 1.0 - v), *turn, sc.with_jaw(*turn, *v));
+            push(body, m, sc.point(*turn, *v), Vec2::new(u_from_turn(*turn), 1.0 - v), *turn, sc.with_jaw(*turn, *v));
         }
     }
     let at = |row: usize, col: usize| (first + row * wide + col) as u32;
@@ -532,7 +529,7 @@ pub fn append_parametric_head(body: &mut SkinnedBody, spec: &HumanoidSpec, m: &B
                 let (x, t) = (EYE_X + start[i].0 + (edge[i].0 - start[i].0) * s, T_EYE + start[i].1 + (edge[i].1 - start[i].1) * s);
                 let turn = sc.turn_at(x * side, t);
                 let v = sc.v_at(turn, t);
-                push(body, sc.point(turn, v), Vec2::new(u_from_turn(turn), 1.0 - v), turn, 0.0)
+                push(body, m, sc.point(turn, v), Vec2::new(u_from_turn(turn), 1.0 - v), turn, 0.0)
             }).collect();
             band(body, &outer, &inner);
             outer = inner;
@@ -546,7 +543,7 @@ pub fn append_parametric_head(body: &mut SkinnedBody, spec: &HumanoidSpec, m: &B
                 let rim = sc.point(turn, v);
                 let ball = (EYE_R * EYE_R - dx * dx - dt * dt).max(0.0).sqrt() + EYE_F;
                 let f = if deep > 0.01 { ball - 0.004 } else { (-rim.z / sc.size - deep).max(ball - 0.001) };
-                push(body, Vec3::new((EYE_X + dx) * side * sc.size, rim.y, -f * sc.size), Vec2::new(u_from_turn(turn), 1.0 - v), turn, 0.0)
+                push(body, m, Vec3::new((EYE_X + dx) * side * sc.size, rim.y, -f * sc.size), Vec2::new(u_from_turn(turn), 1.0 - v), turn, 0.0)
             }).collect();
             band(body, &outer, &inner);
             outer = inner;
@@ -607,7 +604,7 @@ pub fn append_ears(body: &mut SkinnedBody, _spec: &HumanoidSpec, m: &BodyMeasure
                 let lift = off * (1.0 - 0.75 * ahead) * (1.0 - 0.35 * lobe) + if *off > 0.0 { (back + 0.075).max(0.0) * 0.27 } else { 0.0 };
                 let p = Vec3::new(side * (wide * 0.955 - 0.004 + lift) * size, middle_y + up * size, (0.044 + back) * size);
                 let v = (0.004 + (V_EAR - 0.008) * ri as f32 / (rings.len() - 1) as f32).min(V_EAR);
-                let i = push(body, p, Vec2::new(si as f32 / segs as f32, 1.0 - v), 0.0, 0.0);
+                let i = push(body, m, p, Vec2::new(si as f32 / segs as f32, 1.0 - v), 0.0, 0.0);
                 body.mesh.tangents[i as usize] = Vec4::new(0.0, 0.0, 1.0, side);
             }
         }

@@ -19,6 +19,7 @@ pub mod spec;
 pub mod tex_common;
 pub mod tex_head;
 pub mod tex_parts;
+pub mod variety;
 pub mod worn;
 
 pub use anatomy::{anchors_for, measures_for, slice_bounds, BodyAnchors, BodyMeasures, ARM_REST_FROM_VERT, ELBOW_REST_BEND};
@@ -36,12 +37,13 @@ pub use spec::{
     face_preset, is_body_shape, parse_body_spec, BeardStyle, BodySpec, FaceParams, HairStyle,
     HumanoidSpec, QuadKind, QuadrupedSpec,
 };
+pub use variety::Fabric;
 pub use tex_common::PaintedTex;
 pub use worn::{hanging_of, BodyLimb, Garment, Hanging, Net};
 pub use tex_head::{head_uv, paint_head_texture, paint_head_with, HeadRow};
 pub use tex_parts::{
-    paint_cloth_texture, paint_eye_texture, paint_hair_texture, paint_leather_texture,
-    paint_metal_texture, paint_skin_texture,
+    paint_cloth_texture, paint_eye_texture, paint_fabric_texture, paint_hair_texture,
+    paint_leather_texture, paint_metal_texture, paint_skin_texture,
 };
 
 use aero_math::Vec4;

@@ -8,7 +8,7 @@ use aero_jobs::Pool;
 use aero_math::{Affine, Vec3, Vec4};
 use aero_model::{AlphaMode, Material, Mesh, MeshData, Model, Node, Primitive, PrimitiveMode, SceneDef, Skin};
 use aero_shape::people::{
-    build_humanoid_cached, paint_cloth_texture, paint_eye_texture, paint_head_with,
+    build_humanoid_cached, paint_eye_texture, paint_fabric_texture, paint_head_with,
     paint_hair_texture, paint_leather_texture, paint_metal_texture, paint_skin_texture,
     HumanoidSpec, PaintedTex, SkinnedBody, PMAT_CAPE, PMAT_COAT, PMAT_COUNT, PMAT_EYE,
     PMAT_HAIR, PMAT_HEAD, PMAT_LEATHER, PMAT_METAL, PMAT_SHIRT, PMAT_SKIN, PMAT_SKIRT,
@@ -16,6 +16,15 @@ use aero_shape::people::{
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+/// Others may be reading or making the same picture: it appears under its name when it is complete.
+fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let part = path.with_extension(format!("{}-{n}.part", std::process::id()));
+    std::fs::write(&part, bytes)?;
+    std::fs::rename(&part, path)
+}
 
 /// Writes one `PaintedTex` set `[albedo, normal, orm]` to `dir/<stem>-*.atex` (skips if already cached).
 fn store_tex(dir: &Path, stem: &str, tex: &PaintedTex) -> Result<[PictureFile; 4], String> {
@@ -33,7 +42,7 @@ fn store_tex(dir: &Path, stem: &str, tex: &PaintedTex) -> Result<[PictureFile; 4
         let bytes_a: Vec<Vec<u8>> = mips_a.into_iter().map(|m| m.pixels).collect();
         let flags_a = ATEX_FLAG_SRGB | if tex.cutout { ATEX_FLAG_CUTOUT_ALPHA } else { 0 };
         let atex_a = encode_atex(tex.width, tex.height, None, flags_a, &bytes_a);
-        std::fs::write(&p_a, atex_a).map_err(|e| format!("write {}: {e}", p_a.display()))?;
+        write_whole(&p_a, &atex_a).map_err(|e| format!("write {}: {e}", p_a.display()))?;
 
         let img_n = RgbaImage { width: tex.width, height: tex.height, pixels: tex.normal.clone() };
         let bytes_n: Vec<Vec<u8>> = generate_mip_chain(&img_n, MipKind::NormalMap)
@@ -41,7 +50,7 @@ fn store_tex(dir: &Path, stem: &str, tex: &PaintedTex) -> Result<[PictureFile; 4
             .map(|m| m.pixels)
             .collect();
         let atex_n = encode_atex(tex.width, tex.height, None, ATEX_FLAG_NORMAL, &bytes_n);
-        std::fs::write(&p_n, atex_n).map_err(|e| format!("write {}: {e}", p_n.display()))?;
+        write_whole(&p_n, &atex_n).map_err(|e| format!("write {}: {e}", p_n.display()))?;
 
         let img_o = RgbaImage { width: tex.width, height: tex.height, pixels: tex.orm.clone() };
         let bytes_o: Vec<Vec<u8>> = generate_mip_chain(&img_o, MipKind::Linear)
@@ -49,7 +58,7 @@ fn store_tex(dir: &Path, stem: &str, tex: &PaintedTex) -> Result<[PictureFile; 4
             .map(|m| m.pixels)
             .collect();
         let atex_o = encode_atex(tex.width, tex.height, None, ATEX_FLAG_ORM, &bytes_o);
-        std::fs::write(&p_o, atex_o).map_err(|e| format!("write {}: {e}", p_o.display()))?;
+        write_whole(&p_o, &atex_o).map_err(|e| format!("write {}: {e}", p_o.display()))?;
     }
     Ok([
         PictureFile::Ready(p_a),
@@ -150,13 +159,13 @@ fn bake_used_textures(
         let tex = match pmat {
             PMAT_HEAD => paint_head_with(spec, 1024, |rows, paint| pool.slices(rows, 16, |first, some| some.iter_mut().enumerate().for_each(|(i, row)| paint(first + i, row)))),
             PMAT_EYE => paint_eye_texture(spec, 256),
-            PMAT_HAIR => paint_hair_texture(spec, 256),
+            PMAT_HAIR => paint_hair_texture(spec, 512),
             PMAT_SKIN => paint_skin_texture(spec.skin_color, spec.seed.wrapping_add(11), 256),
-            PMAT_SHIRT => paint_cloth_texture(spec.shirt.unwrap_or(spec.skin_color), false, spec.seed.wrapping_add(23), 256),
-            PMAT_TROUSERS => paint_cloth_texture(spec.trousers.unwrap_or(spec.skin_color), false, spec.seed.wrapping_add(37), 256),
-            PMAT_SKIRT => paint_cloth_texture(spec.skirt.unwrap_or(spec.skin_color), false, spec.seed.wrapping_add(41), 256),
-            PMAT_COAT => paint_cloth_texture(spec.coat.unwrap_or(spec.skin_color), true, spec.seed.wrapping_add(53), 256),
-            PMAT_CAPE => paint_cloth_texture(spec.cape.unwrap_or(spec.skin_color), true, spec.seed.wrapping_add(59), 256),
+            PMAT_SHIRT => paint_fabric_texture(spec.shirt.unwrap_or(spec.skin_color), spec.shirt_fab, spec.seed.wrapping_add(23), 256),
+            PMAT_TROUSERS => paint_fabric_texture(spec.trousers.unwrap_or(spec.skin_color), spec.trousers_fab, spec.seed.wrapping_add(37), 256),
+            PMAT_SKIRT => paint_fabric_texture(spec.skirt.unwrap_or(spec.skin_color), spec.skirt_fab, spec.seed.wrapping_add(41), 256),
+            PMAT_COAT => paint_fabric_texture(spec.coat.unwrap_or(spec.skin_color), spec.coat_fab, spec.seed.wrapping_add(53), 256),
+            PMAT_CAPE => paint_fabric_texture(spec.cape.unwrap_or(spec.skin_color), aero_shape::people::Fabric::Wool, spec.seed.wrapping_add(59), 256),
             PMAT_LEATHER => paint_leather_texture(spec.belt.unwrap_or(spec.shoes), spec.seed.wrapping_add(67), 256),
             PMAT_METAL => {
                 let col = spec.armour.or(spec.helmet).unwrap_or_else(|| aero_shape::people::spec::srgb_hex(0x9a, 0x9e, 0xa8));
@@ -203,6 +212,8 @@ pub(crate) fn cook_humanoid_with_textures(
         let mut tangents = Vec::new();
         let mut joints = Vec::new();
         let mut weights = Vec::new();
+        let use_vcol = matches!(pid as u8, PMAT_HAIR | PMAT_SHIRT | PMAT_TROUSERS | PMAT_SKIRT | PMAT_COAT | PMAT_CAPE);
+        let mut colors = Vec::new();
         let mut indices = Vec::with_capacity(buckets[pid].len());
         for &old_v in &buckets[pid] {
             let new_v = match remap.get(&old_v) {
@@ -214,6 +225,14 @@ pub(crate) fn cook_humanoid_with_textures(
                     normals.push(body.mesh.normals[oi]);
                     uvs.push(body.mesh.uvs[oi]);
                     tangents.push(body.mesh.tangents[oi]);
+                    if use_vcol {
+                        if pid as u8 == PMAT_HAIR {
+                            colors.push(body.colors[oi]);
+                        } else {
+                            let occ = body.ao[oi].clamp(0.76, 1.0);
+                            colors.push(Vec4::new(occ, occ, occ, 1.0));
+                        }
+                    }
                     joints.push(body.joints[oi]);
                     weights.push(body.weights[oi]);
                     remap.insert(old_v, nv);
@@ -233,7 +252,7 @@ pub(crate) fn cook_humanoid_with_textures(
                 normals,
                 tangents,
                 uv0: uvs,
-                colors: Vec::new(), // empty => shader uses painted albedo texture un-tinted!
+                colors,
                 joints,
                 weights,
                 indices,

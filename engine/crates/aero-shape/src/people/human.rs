@@ -35,49 +35,66 @@ pub fn eval_torso_sdf(p: Vec3, m: &BodyMeasures, a: &BodyAnchors) -> f32 {
         (hip_y, 0.014, m.hip_w * 0.49 - 0.001, m.hip_d * 0.47 - 0.001),
         (waist_y, -0.006 + belly_z * 0.65, m.waist_w * 0.50 - 0.001, m.waist_d * 0.50 - 0.001),
         (chest_y, 0.006, m.chest_w * 0.50 - 0.001, m.chest_d * 0.49 - 0.001),
-        (sh_y + m.head_h * 0.02, 0.012, m.chest_w * 0.39 - 0.001, m.chest_d * 0.34 - 0.001),
-        (nb_y - m.head_h * 0.04, 0.008, m.neck_w * 0.49, m.neck_d * 0.48),
+        (sh_y + m.head_h * 0.01, 0.012, m.chest_w * 0.40 - 0.001, m.chest_d * 0.38 - 0.001),
+        (nb_y - m.head_h * 0.04, 0.008, m.neck_w * 0.48, m.neck_d * 0.47),
     ];
     let mut d = sd_vertical_loft(p, &stations, 0.001);
 
-    // Smooth downward trapezius slope from lower neck to glenohumeral shoulder joint (no flat tabletop!).
-    let trap_r0 = m.neck_w * 0.24;
-    let trap_r1 = m.upper_arm_w * 0.30;
+    // Smooth anatomical trapezius slope from neck sides down to glenohumeral shoulder joint.
+    let trap_r0 = m.neck_w * 0.26;
+    let trap_r1 = m.upper_arm_w * 0.28;
     let d_trap_l = sd_round_cone(
         p,
-        Vec3::new(-m.neck_w * 0.32, nb_y - m.head_h * 0.01, 0.012),
+        Vec3::new(-m.neck_w * 0.28, nb_y - m.head_h * 0.01, 0.012),
         a.shoulder_l + Vec3::new(0.0, -m.upper_arm_w * 0.14, 0.004),
         trap_r0,
         trap_r1,
     );
     let d_trap_r = sd_round_cone(
         p,
-        Vec3::new(m.neck_w * 0.32, nb_y - m.head_h * 0.01, 0.012),
+        Vec3::new(m.neck_w * 0.28, nb_y - m.head_h * 0.01, 0.012),
         a.shoulder_r + Vec3::new(0.0, -m.upper_arm_w * 0.14, 0.004),
         trap_r0,
         trap_r1,
     );
-    d = smin(d, d_trap_l.min(d_trap_r), 0.032);
+    d = smin(d, d_trap_l.min(d_trap_r), 0.022);
 
-    // Delicate collarbones tucked smoothly into the upper chest (stronger on slim/athletic).
-    let clav_vis = 0.0055 + (1.0 - m.fat.max(0.0)) * 0.002;
-    let sh_span = m.shoulder_joint_w * 0.42;
-    let clav_y = sh_y + m.head_h * 0.10;
+    // The breast muscle in front and the back muscle behind go from the ribs to the arm: without them the collarbones
+    // stand out over the chest as a ledge, and the arm has a groove beside it.
+    let mid_y = chest_y + (sh_y - chest_y) * 0.60;
+    let sling = |sx: f32, shoulder: Vec3, z: f32| {
+        sd_round_cone(
+            p,
+            Vec3::new(sx * m.chest_w * 0.20, mid_y, z * m.chest_d),
+            shoulder + Vec3::new(-sx * m.upper_arm_w * 0.10, -m.upper_arm_w * 0.32, z * m.chest_d * 0.35),
+            m.chest_d * 0.30,
+            m.upper_arm_w * 0.36,
+        )
+    };
+    for z in [-0.15, 0.14] {
+        d = smin(d, sling(-1.0, a.shoulder_l, z).min(sling(1.0, a.shoulder_r, z)), 0.022);
+    }
+
+    // Subtle anatomical collarbones (no puffy shelf under garments).
+    let clav_vis = 0.0042 + (1.0 - m.fat.max(0.0)) * 0.0012;
+    let sh_span = m.shoulder_joint_w * 0.39;
+    let clav_y = sh_y + m.head_h * 0.12;
     let d_clav_l = sd_capsule(
         p,
-        Vec3::new(-0.016, clav_y, -m.chest_d * 0.25),
-        Vec3::new(-sh_span, clav_y + 0.004, -m.chest_d * 0.12),
+        Vec3::new(-0.022, clav_y - 0.002, -m.chest_d * 0.24),
+        Vec3::new(-sh_span, clav_y + 0.004, -m.chest_d * 0.13),
         clav_vis,
     );
     let d_clav_r = sd_capsule(
         p,
-        Vec3::new(0.016, clav_y, -m.chest_d * 0.25),
-        Vec3::new(sh_span, clav_y + 0.004, -m.chest_d * 0.12),
+        Vec3::new(0.022, clav_y - 0.002, -m.chest_d * 0.24),
+        Vec3::new(sh_span, clav_y + 0.004, -m.chest_d * 0.13),
         clav_vis,
     );
-    d = smin(d, d_clav_l.min(d_clav_r), 0.014);
+    d = smin(d, d_clav_l.min(d_clav_r), 0.008);
 
-    // Sex-specific chest: flat broad planes on muscular men, soft natural bust on adult women ONLY.
+    // Sex-specific chest: well-proportioned subtle pec planes on muscular men (NEVER thin pancake
+    // ellipsoids + large smin which inflate into horizontal surfboards!), soft natural bust on women.
     if m.bust_proj > 0.002 {
         let bx = m.chest_w * 0.25;
         let by = chest_y - m.head_h * 0.04;
@@ -85,16 +102,16 @@ pub fn eval_torso_sdf(p: Vec3, m: &BodyMeasures, a: &BodyAnchors) -> f32 {
         let br = Vec3::new(m.chest_w * 0.25, m.head_h * 0.28, m.bust_proj * 0.96 + 0.030);
         let d_bl = sd_ellipsoid(p, Vec3::new(-bx, by, bz), br);
         let d_br = sd_ellipsoid(p, Vec3::new(bx, by, bz), br);
-        d = smin(d, smin(d_bl, d_br, 0.032), 0.044);
+        d = smin(d, smin(d_bl, d_br, 0.030), 0.038);
     } else if !m.is_child && m.muscle > 0.25 {
-        // Broad flat male pectoral planes only for muscular builds (zero rounded bumps on average/heavy men).
-        let px = m.chest_w * 0.20;
-        let py = chest_y + m.head_h * 0.04;
-        let pz = -m.chest_d * 0.39;
-        let pr = Vec3::new(m.chest_w * 0.30, m.head_h * 0.16, 0.008 + m.muscle * 0.009);
+        // Properly proportioned recessed chest planes (r.z = 0.032 avoids thin-ellipsoid smin blowup!).
+        let px = m.chest_w * 0.21;
+        let py = chest_y + m.head_h * 0.02;
+        let pz = -m.chest_d * 0.34 - m.muscle * 0.007;
+        let pr = Vec3::new(m.chest_w * 0.22, m.head_h * 0.18, 0.034);
         let d_pl = sd_ellipsoid(p, Vec3::new(-px, py, pz), pr);
         let d_pr = sd_ellipsoid(p, Vec3::new(px, py, pz), pr);
-        d = smin(d, smin(d_pl, d_pr, 0.042), 0.042);
+        d = smin(d, smin(d_pl, d_pr, 0.018), 0.020);
     }
 
     // Glutes projecting naturally behind the pelvis (above thigh crease).
@@ -106,6 +123,14 @@ pub fn eval_torso_sdf(p: Vec3, m: &BodyMeasures, a: &BodyAnchors) -> f32 {
     d = smin(d, smin(d_gl, d_gr, 0.020), 0.024);
 
     d
+}
+
+/// How much of a neck's skin, and of a collar around it, follows the chest, the neck and the head at a height.
+pub(crate) fn neck_shares(y: f32, m: &BodyMeasures) -> [f32; 3] {
+    let below = (y_at(m.h_chin) - y) / m.head_h;
+    let up = crate::people::clothes::smooth01((0.40 - below) / 0.24);
+    let head = crate::people::clothes::smooth01((0.17 - below) / 0.17);
+    [1.0 - up, up * (1.0 - head), up * head]
 }
 
 /// Evaluates the graceful visible neck (`1/3 head` tall) cleanly bridging torso and skull base.
@@ -381,12 +406,12 @@ pub fn build_humanoid_body(spec: &HumanoidSpec, lod: u8) -> SkinnedBody {
         BoneSeg { bone: B_CHEST, a: a.chest + Vec3::Y * 0.03, b: a.neck - Vec3::Y * 0.05, scale: 1.15 * k },
         BoneSeg { bone: B_NECK, a: a.neck, b: a.head, scale: 0.70 * k },
         BoneSeg { bone: B_HEAD, a: a.head + Vec3::Y * 0.02, b: Vec3::new(0.0, y_at(m.h_crown), 0.0), scale: 0.90 * k },
-        BoneSeg { bone: B_COLLAR_L, a: a.collar_l + (a.shoulder_l - a.collar_l) * 0.45, b: a.collar_l + (a.shoulder_l - a.collar_l) * 0.80, scale: 0.62 * k },
-        BoneSeg { bone: B_COLLAR_R, a: a.collar_r + (a.shoulder_r - a.collar_r) * 0.45, b: a.collar_r + (a.shoulder_r - a.collar_r) * 0.80, scale: 0.62 * k },
-        BoneSeg { bone: B_UPPER_ARM_L, a: a.shoulder_l, b: a.elbow_l, scale: 0.72 * k },
-        BoneSeg { bone: B_FOREARM_L, a: a.elbow_l, b: a.wrist_l, scale: 0.68 * k },
-        BoneSeg { bone: B_UPPER_ARM_R, a: a.shoulder_r, b: a.elbow_r, scale: 0.72 * k },
-        BoneSeg { bone: B_FOREARM_R, a: a.elbow_r, b: a.wrist_r, scale: 0.68 * k },
+        BoneSeg { bone: B_COLLAR_L, a: a.collar_l + (a.shoulder_l - a.collar_l) * 0.28, b: a.collar_l + (a.shoulder_l - a.collar_l) * 0.88, scale: 0.72 * k },
+        BoneSeg { bone: B_COLLAR_R, a: a.collar_r + (a.shoulder_r - a.collar_r) * 0.28, b: a.collar_r + (a.shoulder_r - a.collar_r) * 0.88, scale: 0.72 * k },
+        BoneSeg { bone: B_UPPER_ARM_L, a: a.shoulder_l, b: a.elbow_l, scale: 0.66 * k },
+        BoneSeg { bone: B_FOREARM_L, a: a.elbow_l, b: a.wrist_l, scale: 0.66 * k },
+        BoneSeg { bone: B_UPPER_ARM_R, a: a.shoulder_r, b: a.elbow_r, scale: 0.66 * k },
+        BoneSeg { bone: B_FOREARM_R, a: a.elbow_r, b: a.wrist_r, scale: 0.66 * k },
         BoneSeg { bone: B_THIGH_L, a: a.hip_l, b: a.knee_l, scale: 0.85 * k },
         BoneSeg { bone: B_SHIN_L, a: a.knee_l, b: a.ankle_l, scale: 0.80 * k },
         BoneSeg { bone: B_THIGH_R, a: a.hip_r, b: a.knee_r, scale: 0.85 * k },
@@ -423,11 +448,20 @@ pub fn build_humanoid_body(spec: &HumanoidSpec, lod: u8) -> SkinnedBody {
             body.joints[i] = [B_PELVIS, B_TORSO, 0, 0];
             body.weights[i] = Vec4::new(1.0 - wt, wt, 0.0, 0.0);
             locked[i] = true;
-        } else if matches!(tag, REG_SHIRT | REG_COAT | REG_TROUSERS | REG_ARMOUR)
-            && p.y < y_at(m.h_chest - m.head_h * 0.05)
-            && p.x.abs() < m.chest_w * 0.56
+        } else if p.y > y_at(m.h_neck_base - m.head_h * 0.16) && p.x.abs() < m.neck_w * 0.85 && p.z.abs() < m.neck_d * 1.1 {
+            // Here a neck turns inside a collar: both follow the same bones by height alone, so that neither goes through
+            // the other.
+            let [chest, neck, head] = neck_shares(p.y, &m);
+            body.joints[i] = [B_CHEST, B_NECK, B_HEAD, 0];
+            body.weights[i] = Vec4::new(chest, neck, head, 0.0);
+            locked[i] = true;
+        } else if matches!(tag, REG_SHIRT | REG_COAT | REG_TROUSERS | REG_ARMOUR | REG_SKIN)
+            && p.y > y_at(m.h_ankle + 0.08)
+            && p.y < y_at(m.h_shoulder - 0.02 * k)
+            && p.x.abs() < m.chest_w * 0.50
         {
-            // Keep lower torso garment vertices away from swinging hands/elbows!
+            // Keep torso, chest & lower garments clear of arm bones while letting outer shoulder
+            // deltoid blend smoothly between `B_COLLAR` and `B_UPPER_ARM` (no rigid shelf!).
             let mut sum_ok = 0.0f32;
             let j_arr = body.joints[i];
             let w_arr = [body.weights[i].x, body.weights[i].y, body.weights[i].z, body.weights[i].w];
@@ -446,13 +480,14 @@ pub fn build_humanoid_body(spec: &HumanoidSpec, lod: u8) -> SkinnedBody {
                 body.joints[i] = nj;
                 body.weights[i] = Vec4::new(nw[0] * inv, nw[1] * inv, nw[2] * inv, nw[3] * inv);
             } else {
-                body.joints[i] = [B_PELVIS, 0, 0, 0];
+                let fb = if p.y > waist_y { B_TORSO } else { B_PELVIS };
+                body.joints[i] = [fb, 0, 0, 0];
                 body.weights[i] = Vec4::new(1.0, 0.0, 0.0, 0.0);
             }
             locked[i] = true;
         }
     }
-    smooth_weights_surface(&body.mesh.indices, &mut body.joints[..clothes_end], &mut body.weights[..clothes_end], &locked, HUMANOID_BONE_COUNT as usize, 3, 0.45);
+    smooth_weights_surface(&body.mesh.indices, &mut body.joints[..clothes_end], &mut body.weights[..clothes_end], &locked, HUMANOID_BONE_COUNT as usize, 5, 0.52);
 
     // Parametric face, smooth rounded 3D ears, exact-proportion eyes/eyelids, oriented A-pose hands, and closed hair volume.
     append_parametric_head(&mut body, spec, &m, lod);

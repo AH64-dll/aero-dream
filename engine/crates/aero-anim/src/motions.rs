@@ -202,6 +202,13 @@ impl Motions {
         for (bone, end) in &LIMBS {
             let theirs = turned(rest[fits[*end]] - rest[fits[*bone]]).normalize_or(Vec3::Y);
             let ours = (skeleton.bind_model[*end].position - skeleton.bind_model[*bone].position).normalize_or(Vec3::Y);
+            // Some recordings hang the collarbones low on the spine, so that they point up at the shoulders. Ours start beside
+            // the neck: pointing up from there would be a shrug.
+            let theirs = if matches!(*bone, H_COLLAR_L | H_COLLAR_R) && theirs.y > 0.1 {
+                Vec3::new(ours.x, -0.2 * ours.x.abs(), ours.z).normalize_or(ours)
+            } else {
+                theirs
+            };
             aligned[*bone] = Quat::from_to(ours, theirs);
         }
         aligned[H_HAND_L] = aligned[H_FOREARM_L];

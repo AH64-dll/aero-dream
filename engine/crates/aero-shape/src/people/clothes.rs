@@ -14,7 +14,7 @@ use crate::people::worn::coat_seam;
 use aero_math::{atan2, cos, sin, Vec2, Vec3, Vec4, PI, TAU};
 
 #[inline]
-fn smooth01(t: f32) -> f32 {
+pub(crate) fn smooth01(t: f32) -> f32 {
     let c = t.clamp(0.0, 1.0);
     c * c * (3.0 - 2.0 * c)
 }
@@ -83,17 +83,23 @@ fn garment_uv(p: Vec3, m: &BodyMeasures, a: &BodyAnchors) -> Vec2 {
     }
 }
 
-/// Subtle anatomical cloth fold displacement near elbows, waist, and armpits.
+/// Subtle anatomical cloth fold displacement near elbows, armpits, waist, and torso seams.
 #[inline]
 fn cloth_fold_top(p: Vec3, m: &BodyMeasures, a: &BodyAnchors, amp: f32) -> f32 {
     let waist_y = y_at(m.h_waist);
-    let waist_m = (-((p.y - waist_y) / 0.08).powi(2)).exp();
-    let waist_f = sin((p.y - waist_y) * 90.0 + sin(p.x * 16.0) * 1.2) * waist_m * amp * 0.55;
+    let chest_y = y_at(m.h_chest);
+    let waist_m = (-((p.y - waist_y) / 0.085).powi(2)).exp();
+    let waist_f = sin((p.y - waist_y) * 95.0 + sin(p.x * 18.0) * 1.4) * waist_m * amp * 0.85;
     let dl = (p - a.elbow_l).length();
     let dr = (p - a.elbow_r).length();
     let el_m = (-(dl / 0.075).powi(2)).exp() + (-(dr / 0.075).powi(2)).exp();
-    let el_f = sin((p.x.abs() + p.y) * 105.0) * el_m * amp * 0.45;
-    waist_f + el_f
+    let el_f = sin((p.x.abs() + p.y) * 125.0) * el_m * amp * 0.90;
+    // Diagonal tension wrinkles radiating softly from armpits toward upper chest.
+    let pit_l = (p - Vec3::new(-m.chest_w * 0.48, chest_y - 0.03, 0.0)).length();
+    let pit_r = (p - Vec3::new(m.chest_w * 0.48, chest_y - 0.03, 0.0)).length();
+    let pit_m = (-(pit_l / 0.095).powi(2)).exp() + (-(pit_r / 0.095).powi(2)).exp();
+    let pit_f = sin((p.x.abs() * 0.7 + p.y) * 115.0) * pit_m * amp * 0.65;
+    waist_f + el_f + pit_f
 }
 
 /// Evaluates the closed single-surface shirt/coat top SDF: torso + sleeves + collar joined smoothly.
@@ -119,8 +125,13 @@ fn eval_top_garment_sdf(
     let drape = lo_t * flare_lo * if has_skirt { 0.45 } else { 1.0 };
     // Smooth waist ease so shirt/coat bridges natural waist curve slightly softly.
     let waist_ease = smooth01(1.0 - ((p.y - waist_y).abs() / 0.14).min(1.0)) * 0.004;
-    // Trim torso hem BEFORE joining sleeves so tucked waist shirts keep FULL sleeves!
-    let mut d_torso = eval_torso_sdf(p, m, a) - (ease_torso + drape + waist_ease);
+    // Fill only the tiny suprasternal hollow right at the neck base (ZERO chest pillow bulge!).
+    let yoke = sd_ellipsoid(
+        p,
+        Vec3::new(0.0, nb_y - 0.028, 0.006),
+        Vec3::new(m.neck_w * 0.60, 0.024, m.neck_d * 0.62),
+    );
+    let mut d_torso = smin(eval_torso_sdf(p, m, a), yoke, 0.014) - (ease_torso + drape + waist_ease);
     d_torso = smax(d_torso, hem_y - p.y, 0.007);
     let d_arm_l = eval_arm_sdf(p, -1.0, m, a, sleeve_t) - ease_arm;
     let d_arm_r = eval_arm_sdf(p, 1.0, m, a, sleeve_t) - ease_arm;
@@ -129,25 +140,26 @@ fn eval_top_garment_sdf(
     // Subtle sculpted fold ripples.
     d += cloth_fold_top(p, m, a, fold_amp);
 
-    // Raised smooth neck collar cleanly hugging the neck (zero front pinhole!).
-    let c_rx = m.neck_w * 0.60 + collar_thick;
-    let c_rz = m.neck_d * 0.62 + collar_thick;
-    let d_collar = sd_ellipse_cylinder(p, nb_y - 0.026, nb_y + collar_h, 0.0, 0.008, c_rx, c_rz, 0.007);
-    d = smin(d, d_collar, 0.020);
+    // Crisp standing collar offset slightly from neck (no bulky scarf/pillow puff!).
+    let c_rx = m.neck_w * 0.56 + collar_thick * 0.65;
+    let c_rz = m.neck_d * 0.58 + collar_thick * 0.65;
+    let d_collar = sd_ellipse_cylinder(p, nb_y - 0.026, nb_y + collar_h, 0.0, 0.006, c_rx, c_rz, 0.004);
+    d = smin(d, d_collar, 0.012);
 
-    // Clean bevelled trim at collar top and both sleeve cuffs (hem was already trimmed on torso).
-    d = smax(d, p.y - (nb_y + collar_h + 0.004), 0.005);
+    // Trim collar top cleanly & keep neck cutout strictly centered around the neck.
+    d = smax(d, p.y - (nb_y + collar_h + 0.003), 0.004);
     let d_neck_hole = sd_ellipse_cylinder(
         p,
-        nb_y - 0.04,
+        nb_y + 0.008,
         nb_y + collar_h + 0.06,
         0.0,
-        0.008,
-        m.neck_w * 0.50 + 0.003,
-        m.neck_d * 0.50 + 0.003,
-        0.004,
+        0.010,
+        // Well inside the neck: a thin wall comes out torn.
+        m.neck_w * 0.34,
+        m.neck_d * 0.34,
+        0.003,
     );
-    d = smax(d, -d_neck_hole, 0.004);
+    d = smax(d, -d_neck_hole, 0.003);
 
     // Trim sleeve cuffs cleanly perpendicular to the 35-deg forearm axes.
     for &(el, wr) in &[(a.elbow_l, a.wrist_l), (a.elbow_r, a.wrist_r)] {
@@ -174,9 +186,14 @@ fn eval_trousers_sdf(p: Vec3, m: &BodyMeasures, a: &BodyAnchors, ease: f32) -> f
     let d_r = eval_leg_sdf(p, 1.0, m, a) - leg_ease;
     let mut d = smin(d_pelvis, d_l.min(d_r), 0.022);
 
-    // Subtle knee/hip cloth crease ripples.
+    // Crease ripples at crotch/hip, knee, and ankle cuff.
+    let crotch_y = y_at(m.h_crotch);
+    let cr_m = (-((p.y - crotch_y) / 0.07).powi(2)).exp();
     let kn_m = (-((p.y - knee_y) / 0.07).powi(2)).exp();
-    d += sin((p.y - knee_y) * 95.0) * kn_m * 0.0018;
+    let ak_m = (-((p.y - ankle_y) / 0.055).powi(2)).exp();
+    d += sin((p.y - crotch_y) * 110.0 + sin(p.x * 20.0)) * cr_m * 0.0024;
+    d += sin((p.y - knee_y) * 115.0) * kn_m * 0.0026;
+    d += sin((p.y - ankle_y) * 145.0) * ak_m * 0.0020;
 
     // Trim cleanly at waistband (just below waist) and ankle cuffs.
     let top_y = (hip_y + waist_y) * 0.56;
@@ -247,7 +264,62 @@ fn append_lathe_hat(
     }
 }
 
-/// Appends a small flush metal detail (button or belt buckle) centered at `c`.
+/// Appends a smooth round bevelled sewn button disc facing `-Z` centered at `c`.
+fn append_round_button(body: &mut SkinnedBody, c: Vec3, radius: f32, thick: f32, part_id: u32, tag: u8) {
+    let segs = 12usize;
+    let base_v = body.mesh.positions.len() as u32;
+    // Front center vertex, front rim ring, back rim ring.
+    body.mesh.positions.push(c + Vec3::new(0.0, 0.0, -thick));
+    body.mesh.normals.push(-Vec3::Z);
+    body.mesh.uvs.push(Vec2::new(0.5, 0.5));
+    body.mesh.tangents.push(Vec4::new(1.0, 0.0, 0.0, 1.0));
+    for i in 0..segs {
+        let a = (i as f32 / segs as f32) * TAU;
+        let (sa, ca) = (sin(a), cos(a));
+        let p_f = c + Vec3::new(ca * radius, sa * radius, -thick * 0.72);
+        let p_b = c + Vec3::new(ca * radius, sa * radius, thick * 0.5);
+        let nf = Vec3::new(ca * 0.35, sa * 0.35, -0.94).normalize();
+        let nb = Vec3::new(ca, sa, -0.1).normalize();
+        body.mesh.positions.push(p_f);
+        body.mesh.normals.push(nf);
+        body.mesh.uvs.push(Vec2::new(0.5 + ca * 0.4, 0.5 + sa * 0.4));
+        body.mesh.tangents.push(Vec4::new(1.0, 0.0, 0.0, 1.0));
+        body.mesh.positions.push(p_b);
+        body.mesh.normals.push(nb);
+        body.mesh.uvs.push(Vec2::new(0.5 + ca * 0.45, 0.5 + sa * 0.45));
+        body.mesh.tangents.push(Vec4::new(1.0, 0.0, 0.0, 1.0));
+    }
+    let nv = 1 + segs * 2;
+    body.colors.resize(body.colors.len() + nv, Vec4::ONE);
+    body.joints.resize(body.joints.len() + nv, [0, 0, 0, 0]);
+    body.weights.resize(body.weights.len() + nv, Vec4::new(1.0, 0.0, 0.0, 0.0));
+    body.region_tags.resize(body.region_tags.len() + nv, tag);
+    body.ao.resize(body.ao.len() + nv, 1.0);
+    for i in 0..segs as u32 {
+        let ni = (i + 1) % segs as u32;
+        let f0 = base_v + 1 + i * 2;
+        let b0 = f0 + 1;
+        let f1 = base_v + 1 + ni * 2;
+        let b1 = f1 + 1;
+        body.mesh.indices.extend_from_slice(&[base_v, f0, f1, f0, b0, f1, f1, b0, b1]);
+        body.part_ids.extend_from_slice(&[part_id, part_id, part_id]);
+    }
+}
+
+/// Appends a smooth welded-normal lathe leather belt (zero vertical SDF slicing notches!).
+fn append_smooth_belt(body: &mut SkinnedBody, by: f32, rx: f32, rz: f32, half_h: f32, thick: f32, belt_col: Vec3, lod: u8) {
+    let prof = [
+        (rx - thick * 0.25, rz - thick * 0.25, by - half_h),
+        (rx + thick * 0.50, rz + thick * 0.50, by - half_h * 0.85),
+        (rx + thick * 0.62, rz + thick * 0.62, by),
+        (rx + thick * 0.50, rz + thick * 0.50, by + half_h * 0.85),
+        (rx - thick * 0.25, rz - thick * 0.25, by + half_h),
+    ];
+    append_lathe_hat(body, &prof, 0.004, if lod == 0 { 48 } else { 28 }, PMAT_LEATHER as u32, REG_BELT, belt_col);
+    // Fix lathe helper's default `B_HEAD` bone to pelvis/torso (human.rs re-locks REG_BELT!).
+}
+
+/// Appends a small flush metal detail (belt buckle or helmet crest) centered at `c`.
 fn append_bevel_detail(body: &mut SkinnedBody, c: Vec3, half: Vec3, part_id: u32, tag: u8) {
     let mut mesh = ShapeMesh::new();
     let faces: [(Vec3, Vec3, Vec3); 6] = [
@@ -303,7 +375,13 @@ pub fn append_clothes_and_armour(
 
     // 1. Shirt: ONE closed SDF surface (torso + sleeves + collar joined smoothly).
     if let Some(shirt_col) = spec.shirt {
-        let s_ease = if spec.female { 0.010 * k } else { (0.016 + m.fat.max(0.0) * 0.008) * k };
+        let s_ease = if spec.armour.is_some() {
+            0.007 * k
+        } else if spec.female {
+            0.010 * k
+        } else {
+            (0.015 + m.fat.max(0.0) * 0.008) * k
+        };
         if spec.coat.is_none() {
             // Tuck shirt cleanly inside skirt waistband when wearing a skirt so hems never z-fight!
             let hem_y = if spec.skirt.is_some() { waist_y - 0.022 * k } else { hip_y - 0.015 * k };
@@ -326,7 +404,7 @@ pub fn append_clothes_and_armour(
                         if eval_top_garment_sdf(bp, m, a, s_ease, 0.010 * k, s_flare, hem_y, 0.90, 0.022 * k, 0.011 * k, 0.0, spec.skirt.is_some()) > 0.003 { break; }
                         bp.z -= 0.008;
                     }
-                    append_bevel_detail(body, bp, Vec3::new(0.0034 * k, 0.0034 * k, 0.0018 * k), PMAT_METAL as u32, REG_ARMOUR);
+                    append_round_button(body, bp + Vec3::Z * (0.003 * k), 0.0052 * k, 0.0022 * k, PMAT_METAL as u32, REG_ARMOUR);
                 }
             }
         } else {
@@ -337,7 +415,7 @@ pub fn append_clothes_and_armour(
                 body, lo, hi, (step * 0.72).max(0.012),
                 |p| {
                     let outer = sd_ellipse_cylinder(p, nb_y - 0.015, nb_y + 0.024 * k, 0.0, 0.008, m.neck_w * 0.56 + 0.008 * k, m.neck_d * 0.56 + 0.008 * k, 0.004);
-                    let inner = sd_ellipse_cylinder(p, nb_y - 0.04, nb_y + 0.05, 0.0, 0.008, m.neck_w * 0.51 + 0.003 * k, m.neck_d * 0.51 + 0.003 * k, 0.003);
+                    let inner = sd_ellipse_cylinder(p, nb_y - 0.04, nb_y + 0.05, 0.0, 0.008, m.neck_w * 0.36, m.neck_d * 0.36, 0.003);
                     smax(outer, -inner, 0.003)
                 },
                 |p| garment_uv(p, m, a),
@@ -367,7 +445,7 @@ pub fn append_clothes_and_armour(
                     if eval_top_garment_sdf(bp, m, a, 0.018 * k, 0.017 * k, 0.022 * k, hem_y, 0.94, 0.034 * k, 0.015 * k, 0.0, spec.skirt.is_some()) > 0.002 { break; }
                     bp.z -= 0.008;
                 }
-                append_bevel_detail(body, bp, Vec3::new(0.0042 * k, 0.0042 * k, 0.0020 * k), PMAT_METAL as u32, REG_ARMOUR);
+                append_round_button(body, bp + Vec3::Z * (0.003 * k), 0.0068 * k, 0.0026 * k, PMAT_METAL as u32, REG_ARMOUR);
             }
         }
     }
@@ -400,34 +478,31 @@ pub fn append_clothes_and_armour(
         };
         let rx = m.waist_w * 0.50 + b_ease;
         let rz = m.waist_d * 0.50 + b_ease;
-        let lo = Vec3::new(-rx - 0.04, by - 0.036, -rz - 0.05);
-        let hi = Vec3::new(rx + 0.04, by + 0.036, rz + 0.05);
-        append_sdf_garment(
-            body, lo, hi, (step * 0.50).max(0.008),
-            |p| {
-                let outer = sd_ellipse_cylinder(p, by - 0.016 * k, by + 0.016 * k, 0.0, 0.0, rx, rz, 0.004);
-                let inner = sd_ellipse_cylinder(p, by - 0.04, by + 0.04, 0.0, 0.0, (rx - 0.012 * k).max(0.02), (rz - 0.012 * k).max(0.02), 0.003);
-                smax(outer, -inner, 0.003)
-            },
-            |p| Vec2::new((atan2(p.x, -p.z) / TAU + 0.5) * 4.0, (p.y - by) * 18.0 + 0.5),
-            PMAT_LEATHER as u32, REG_BELT, belt_col, lod,
-        );
-        append_bevel_detail(body, Vec3::new(0.0, by, -rz - 0.005 * k), Vec3::new(0.020 * k, 0.017 * k, 0.005 * k), PMAT_METAL as u32, REG_BELT);
+        append_smooth_belt(body, by, rx, rz, 0.017 * k, 0.009 * k, belt_col, lod);
+        // Proper hollow-looking metallic belt buckle frame (top/bot/left/right bars over leather!).
+        let bz = -rz - 0.006 * k;
+        let (bw, bh, bt) = (0.023 * k, 0.019 * k, 0.0042 * k);
+        append_bevel_detail(body, Vec3::new(0.0, by + bh - bt, bz), Vec3::new(bw, bt, 0.0045 * k), PMAT_METAL as u32, REG_BELT);
+        append_bevel_detail(body, Vec3::new(0.0, by - bh + bt, bz), Vec3::new(bw, bt, 0.0045 * k), PMAT_METAL as u32, REG_BELT);
+        append_bevel_detail(body, Vec3::new(-bw + bt, by, bz), Vec3::new(bt, bh, 0.0045 * k), PMAT_METAL as u32, REG_BELT);
+        append_bevel_detail(body, Vec3::new(bw - bt, by, bz), Vec3::new(bt, bh, 0.0045 * k), PMAT_METAL as u32, REG_BELT);
+        append_bevel_detail(body, Vec3::new(0.0, by, bz - 0.001 * k), Vec3::new(bw * 0.72, bt * 0.55, 0.0035 * k), PMAT_METAL as u32, REG_BELT);
     }
 
     // 6. Shiny steel plate armour: smooth SDF cuirass + pauldrons + vambraces + greaves!
     if let Some(arm_col) = spec.armour {
         let arm_step = if lod == 0 { 0.024 * k } else { step };
         // Cuirass with subtle keel ridge.
-        let c_lo = Vec3::new(-m.chest_w * 0.72, waist_y - 0.05 * k, -m.chest_d * 0.85);
+        let c_lo = Vec3::new(-m.chest_w * 0.72, waist_y - 0.06 * k, -m.chest_d * 0.85);
         let c_hi = Vec3::new(m.chest_w * 0.72, nb_y + 0.02 * k, m.chest_d * 0.85);
         append_sdf_garment(
             body, c_lo, c_hi, arm_step,
             |p| {
-                let d_base = eval_torso_sdf(p, m, a) - 0.022 * k;
-                let d_keel = sd_round_box(p, Vec3::new(0.0, y_at(m.h_chest - 0.04), -m.chest_d * 0.52 - 0.012 * k), Vec3::new(0.014 * k, 0.14 * k, 0.020 * k), 0.008 * k);
+                let yoke = sd_ellipsoid(p, Vec3::new(0.0, nb_y - 0.028, 0.006), Vec3::new(m.neck_w * 0.60, 0.024, m.neck_d * 0.62));
+                let d_base = smin(eval_torso_sdf(p, m, a), yoke, 0.014) - 0.018 * k;
+                let d_keel = sd_round_box(p, Vec3::new(0.0, y_at(m.h_chest - 0.04), -m.chest_d * 0.51 - 0.003 * k), Vec3::new(0.008 * k, 0.12 * k, 0.006 * k), 0.005 * k);
                 let mut d = smin(d_base, d_keel, 0.014);
-                d = smax(d, (waist_y - 0.03 * k) - p.y, 0.008);
+                d = smax(d, (waist_y - 0.04 * k) - p.y, 0.008);
                 d = smax(d, p.y - (nb_y - 0.01 * k), 0.008);
                 d
             },

@@ -1,13 +1,20 @@
 //! Parses word specs for procedural humans (`humanoid ...`) and quadrupeds (`quadruped ...`).
 use crate::look::look;
+use crate::people::variety::{apply_seed_variety, ExplicitFlags, Fabric};
 use aero_math::{powf, Vec3};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum HairStyle {
     Short,
+    Short2,
+    Buzz,
+    Part,
+    Curly,
+    Bob,
     Long,
     Tail,
-    Curly,
+    Bun,
+    Thinning,
     Bald,
 }
 
@@ -66,11 +73,15 @@ pub struct HumanoidSpec {
     pub hair_color_explicit: bool,
     pub beard: BeardStyle,
     pub shirt: Option<Vec3>,
+    pub shirt_fab: Fabric,
     pub trousers: Option<Vec3>,
+    pub trousers_fab: Fabric,
     pub skirt: Option<Vec3>,
+    pub skirt_fab: Fabric,
     /// How far down it goes: 0 for the usual, 1 for down to the feet.
     pub skirt_long: f32,
     pub coat: Option<Vec3>,
+    pub coat_fab: Fabric,
     pub coat_long: f32,
     pub cape: Option<Vec3>,
     pub hat: Option<Vec3>,
@@ -100,10 +111,14 @@ impl Default for HumanoidSpec {
             hair_color_explicit: false,
             beard: BeardStyle::None,
             shirt: Some(srgb_hex(0x3b, 0x56, 0x73)),
+            shirt_fab: Fabric::Cotton,
             trousers: Some(srgb_hex(0x28, 0x2c, 0x35)),
+            trousers_fab: Fabric::Denim,
             skirt: None,
+            skirt_fab: Fabric::Cotton,
             skirt_long: 0.0,
             coat: None,
+            coat_fab: Fabric::Wool,
             coat_long: 0.0,
             cape: None,
             hat: None,
@@ -151,7 +166,11 @@ impl HumanoidSpec {
             mix(h, (c.y.clamp(0.0, 2.0) * 255.0).round() as u64);
             mix(h, (c.z.clamp(0.0, 2.0) * 255.0).round() as u64);
         }
-        mix(&mut h, 23); // raise when anything is painted differently
+        mix(&mut h, 27); // raise when anything is painted differently
+        mix(&mut h, self.shirt_fab as u64);
+        mix(&mut h, self.trousers_fab as u64);
+        mix(&mut h, self.skirt_fab as u64);
+        mix(&mut h, self.coat_fab as u64);
         mix(&mut h, self.female as u64);
         mix(&mut h, self.is_child as u64);
         mix(&mut h, (self.muscle * 100.0).round() as u64);
@@ -329,6 +348,10 @@ fn parse_color_word(word: &str) -> Result<Vec3, String> {
         "green" | "olive" => return Ok(srgb_hex(0x3a, 0x56, 0x3a)),
         "crimson" | "burgundy" => return Ok(srgb_hex(0x78, 0x22, 0x26)),
         "tan" | "beige" | "khaki" => return Ok(srgb_hex(0xb2, 0x96, 0x70)),
+        "charcoal" => return Ok(srgb_hex(0x2c, 0x2e, 0x34)),
+        "denim" => return Ok(srgb_hex(0x30, 0x4a, 0x70)),
+        "wool" => return Ok(srgb_hex(0x4a, 0x44, 0x3e)),
+        "linen" => return Ok(srgb_hex(0xc8, 0xbe, 0xaa)),
         "purple" | "plum" => return Ok(srgb_hex(0x54, 0x30, 0x58)),
         "steel" | "iron" => return Ok(srgb_hex(0x9a, 0x9e, 0xa6)),
         "hazel" => return Ok(srgb_hex(0x6e, 0x5a, 0x30)),
@@ -342,10 +365,26 @@ fn parse_color_word(word: &str) -> Result<Vec3, String> {
 fn parse_hair_style(s: &str) -> Option<HairStyle> {
     match s {
         "short" => Some(HairStyle::Short),
+        "short2" | "crop" | "quiff" | "swept" => Some(HairStyle::Short2),
+        "buzz" | "fade" => Some(HairStyle::Buzz),
+        "part" | "sidepart" | "parted" => Some(HairStyle::Part),
+        "curly" | "curls" | "afro" => Some(HairStyle::Curly),
+        "bob" => Some(HairStyle::Bob),
         "long" => Some(HairStyle::Long),
         "tail" | "ponytail" => Some(HairStyle::Tail),
-        "curly" | "curls" | "afro" => Some(HairStyle::Curly),
+        "bun" => Some(HairStyle::Bun),
+        "thinning" | "thin" | "receding" => Some(HairStyle::Thinning),
         "bald" | "none" => Some(HairStyle::Bald),
+        _ => None,
+    }
+}
+
+fn fabric_from_word(word: &str) -> Option<Fabric> {
+    match word.to_ascii_lowercase().as_str() {
+        "denim" | "jeans" => Some(Fabric::Denim),
+        "wool" | "tweed" | "knit" => Some(Fabric::Wool),
+        "linen" => Some(Fabric::Linen),
+        "cotton" => Some(Fabric::Cotton),
         _ => None,
     }
 }
@@ -395,6 +434,7 @@ fn parse_humanoid(toks: &[&str]) -> Result<HumanoidSpec, String> {
         Ok((*v).to_string())
     };
     let (mut has_eyes, mut has_trousers) = (false, false);
+    let mut ex = ExplicitFlags::default();
     while i < toks.len() {
         let (raw_key, inline) = split_kv(toks[i]);
         let key = raw_key.to_ascii_lowercase();
@@ -404,9 +444,11 @@ fn parse_humanoid(toks: &[&str]) -> Result<HumanoidSpec, String> {
                 let v = take_val(inline, toks, &mut i, "height")?;
                 s.height = parse_f32(Some(&v), "height")?.clamp(0.95, 2.25);
                 height_explicit = true;
+                ex.height = true;
             }
             "build" | "b" => {
                 let v = take_val(inline, toks, &mut i, "build")?;
+                ex.build = true;
                 match v.to_ascii_lowercase().as_str() {
                     "slim" | "thin" | "lean" => { s.build = 0.12; s.muscle = 0.0; }
                     "average" | "avg" | "normal" => { s.build = 0.45; s.muscle = 0.0; }
@@ -415,13 +457,14 @@ fn parse_humanoid(toks: &[&str]) -> Result<HumanoidSpec, String> {
                     _ => { s.build = parse_f32(Some(&v), "build")?.clamp(0.0, 1.0); }
                 }
             }
-            "slim" | "thin" | "lean" => { s.build = 0.12; s.muscle = 0.0; }
-            "strong" | "athletic" | "muscular" => { s.build = 0.62; s.muscle = 1.0; }
-            "heavy" | "fat" | "large" | "stocky" => { s.build = 0.90; s.muscle = 0.0; }
+            "slim" | "thin" | "lean" => { s.build = 0.12; s.muscle = 0.0; ex.build = true; }
+            "strong" | "athletic" | "muscular" => { s.build = 0.62; s.muscle = 1.0; ex.build = true; }
+            "heavy" | "fat" | "large" | "stocky" => { s.build = 0.90; s.muscle = 0.0; ex.build = true; }
             "child" | "kid" => {
                 s.is_child = true;
                 s.age = 0.0;
                 s.beard = BeardStyle::None;
+                ex.child = true; ex.age = true; ex.beard = true;
                 if !height_explicit { s.height = 1.28; }
             }
             "boy" => {
@@ -429,6 +472,7 @@ fn parse_humanoid(toks: &[&str]) -> Result<HumanoidSpec, String> {
                 s.female = false;
                 s.age = 0.0;
                 s.beard = BeardStyle::None;
+                ex.child = true; ex.sex = true; ex.age = true; ex.beard = true;
                 if !height_explicit { s.height = 1.28; }
             }
             "girl" => {
@@ -436,26 +480,31 @@ fn parse_humanoid(toks: &[&str]) -> Result<HumanoidSpec, String> {
                 s.female = true;
                 s.age = 0.0;
                 s.beard = BeardStyle::None;
+                ex.child = true; ex.sex = true; ex.age = true; ex.beard = true;
                 if !height_explicit { s.height = 1.26; }
                 if s.hair == HairStyle::Short { s.hair = HairStyle::Long; }
             }
             "female" | "woman" => {
                 s.female = true;
+                ex.sex = true;
                 if !height_explicit && !s.is_child { s.height = 1.64; }
                 if s.hair == HairStyle::Short { s.hair = HairStyle::Long; }
             }
             "male" | "man" => {
                 s.female = false;
+                ex.sex = true;
                 if !height_explicit && !s.is_child { s.height = 1.75; }
             }
             "sex" => {
                 let v = take_val(inline, toks, &mut i, "sex")?.to_ascii_lowercase();
                 s.female = matches!(v.as_str(), "female" | "f" | "woman");
+                ex.sex = true;
             }
             "age" => {
                 let v = take_val(inline, toks, &mut i, "age")?;
                 let num = parse_f32(Some(&v), "age")?;
                 s.age = if num > 1.5 { ((num - 18.0) / 72.0).clamp(0.0, 1.0) } else { num.clamp(0.0, 1.0) };
+                ex.age = true;
             }
             "face" => {
                 let v = take_val(inline, toks, &mut i, "face")?.to_ascii_lowercase();
@@ -464,9 +513,11 @@ fn parse_humanoid(toks: &[&str]) -> Result<HumanoidSpec, String> {
                     "long" => 4, "strong" => 5, "soft" => 6, "aged" => 7,
                     other => other.parse::<u8>().map_err(|_| format!("unknown face '{other}' (0-7 or name)"))? % 8,
                 };
+                ex.face = true;
             }
             "skin" => {
                 let tok = take_val(inline, toks, &mut i, "skin")?;
+                ex.skin = true;
                 if let Ok(v) = tok.parse::<f32>() {
                     s.skin_tone = v.clamp(0.0, 1.0);
                     s.skin_color = skin_from_tone(s.skin_tone);
@@ -479,12 +530,14 @@ fn parse_humanoid(toks: &[&str]) -> Result<HumanoidSpec, String> {
                 let low = tok.to_ascii_lowercase();
                 if let Some(style) = parse_hair_style(&low) {
                     s.hair = style;
+                    ex.hair = true;
                     if inline.is_none() {
                         if let Some(&next) = toks.get(i) {
                             if !next.contains('=') && (next.starts_with('#') || next.contains(',') || parse_color_word(next).is_ok()) {
                                 if let Ok(c) = parse_color_word(next) {
                                     s.hair_color = c;
                                     s.hair_color_explicit = true;
+                                    ex.hair_color = true;
                                     i += 1;
                                 }
                             }
@@ -494,17 +547,20 @@ fn parse_humanoid(toks: &[&str]) -> Result<HumanoidSpec, String> {
                     // `hair=grey` or `hair brown` changes color directly!
                     s.hair_color = c;
                     s.hair_color_explicit = true;
+                    ex.hair_color = true;
                 } else {
-                    return Err(format!("unknown hair '{tok}' (use short, long, tail, curly, bald, or colour)"));
+                    return Err(format!("unknown hair '{tok}' (use short, short2, buzz, part, curls, bob, long, tail, bun, thinning, bald, or colour)"));
                 }
             }
             "hair_color" | "haircolor" => {
                 let tok = take_val(inline, toks, &mut i, "hair_color")?;
                 s.hair_color = parse_color_word(&tok)?;
                 s.hair_color_explicit = true;
+                ex.hair_color = true;
             }
             "beard" => {
                 let tok = take_val(inline, toks, &mut i, "beard")?.to_ascii_lowercase();
+                ex.beard = true;
                 s.beard = match tok.as_str() {
                     "none" | "clean" => BeardStyle::None,
                     "stubble" => BeardStyle::Stubble,
@@ -516,31 +572,44 @@ fn parse_humanoid(toks: &[&str]) -> Result<HumanoidSpec, String> {
             }
             "shirt" => {
                 let tok = take_val(inline, toks, &mut i, "shirt")?;
+                ex.shirt = true;
+                if let Some(f) = fabric_from_word(&tok) { s.shirt_fab = f; }
                 s.shirt = if tok == "none" { None } else { Some(parse_color_word(&tok)?) };
             }
             "trousers" | "pants" => {
                 let tok = take_val(inline, toks, &mut i, "trousers")?;
                 has_trousers = true;
+                ex.trousers = true;
+                if let Some(f) = fabric_from_word(&tok) { s.trousers_fab = f; }
                 s.trousers = if tok == "none" { None } else { Some(parse_color_word(&tok)?) };
             }
             "skirt" => {
                 let tok = take_val(inline, toks, &mut i, "skirt")?;
+                ex.skirt = true;
+                if let Some(f) = fabric_from_word(&tok) { s.skirt_fab = f; }
                 s.skirt = if tok == "none" { None } else { Some(parse_color_word(&tok)?) };
             }
             "coat" | "jacket" => {
                 let tok = take_val(inline, toks, &mut i, "coat")?;
+                ex.coat = true;
+                if let Some(f) = fabric_from_word(&tok) { s.coat_fab = f; }
                 s.coat = if tok == "none" { None } else { Some(parse_color_word(&tok)?) };
             }
             "longcoat" => {
                 let tok = take_val(inline, toks, &mut i, "longcoat")?;
+                ex.coat = true;
+                if let Some(f) = fabric_from_word(&tok) { s.coat_fab = f; }
                 (s.coat, s.coat_long) = (Some(parse_color_word(&tok)?), 0.5);
             }
             "longskirt" => {
                 let tok = take_val(inline, toks, &mut i, "longskirt")?;
+                ex.skirt = true;
+                if let Some(f) = fabric_from_word(&tok) { s.skirt_fab = f; }
                 (s.skirt, s.skirt_long) = (Some(parse_color_word(&tok)?), 1.0);
             }
             "gown" | "robe" | "dress" => {
                 let tok = take_val(inline, toks, &mut i, "gown")?;
+                ex.shirt = true; ex.skirt = true; ex.trousers = true;
                 let color = Some(parse_color_word(&tok)?);
                 (s.shirt, s.skirt, s.trousers) = (color, color, None);
                 s.skirt_long = if key == "dress" { 0.0 } else { 1.0 };
@@ -563,24 +632,29 @@ fn parse_humanoid(toks: &[&str]) -> Result<HumanoidSpec, String> {
             }
             "belt" => {
                 let tok = take_val(inline, toks, &mut i, "belt")?;
+                ex.belt = true;
                 s.belt = if tok == "none" { None } else { Some(parse_color_word(&tok)?) };
             }
             "shoes" | "boots" => {
                 let tok = take_val(inline, toks, &mut i, "shoes")?;
+                ex.shoes = true;
                 s.shoes = parse_color_word(&tok)?;
             }
             "eyes" => {
                 let tok = take_val(inline, toks, &mut i, "eyes")?;
                 s.eye_color = parse_color_word(&tok)?;
                 has_eyes = true;
+                ex.eyes = true;
             }
             "seed" => {
                 let v = take_val(inline, toks, &mut i, "seed")?;
                 s.seed = v.parse::<u32>().map_err(|_| format!("invalid seed '{v}'"))?;
+                ex.has_seed = true;
             }
             other => return Err(format!("unknown humanoid option '{other}'")),
         }
     }
+    apply_seed_variety(&mut s, &ex);
     if s.skirt.is_some() && !has_trousers {
         s.trousers = None;
     }

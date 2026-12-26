@@ -485,3 +485,16 @@ climbs down, turned around in time.
 - `aero_anim::hold_on` puts wrists and ankles there before `Figure::follow` smooths, so getting on and off needs no code of its own.
 - The top: ground beyond the edge starts the `climb` of `agile`. From above: walking out over a ladder with nothing below gets on it.
 - A swimmer at an edge up to 0.85 m above the water climbs out with `agile` as from a hang.
+
+## Ninth round: hair as locks, necks, hands, cloth, strangers by number (27 December 2026)
+
+- `humanoid seed=N` alone is a complete stranger (`variety.rs`): sex, age, build, skin, face, hair, matching clothes and cloth.
+- Hair (`hair_cards.rs`): a matt layer on the scalp and 300 to 760 bent strips. What made it look like hair and not like shingles:
+  starts spread over the whole height (not in rows), roots hardly darker than tips, locks that lie on the head until the hairline.
+- The recordings of CMU hang the collarbones low on the spine, so they point 15 to 35 degrees up; copied onto ours, everybody shrugged
+  while running or waving. `Motions::add` takes our own collarbone for these. After a change there: `motions/cook.sh`.
+- `neck_shares` gives the skin of the neck and the collar the same bones by height alone, so that no neck comes through a collar.
+- `sling` in `eval_torso_sdf` is the muscle from ribs to arm; without it the collarbones were a ledge.
+- A wall thinner than a step of the sculpting grid comes out torn: a collar is a full ring, the neck inside hides it.
+- Hidden runs make all new people at the same time (24 of them: 26 s -> 5 s), windows with up to four workers behind stand-ins.
+- Tried and left out: a second highlight along the hair costs a lookup for every pixel of the picture.

@@ -78,22 +78,39 @@ pub(crate) struct Playback {
     results: Vec<JobOut>,
 }
 
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
+}
+
+fn cook_person(words: &str, cache_dir: &std::path::Path, pool: &Pool) -> Result<(CookedModelData, Vec<[PictureFile; 4]>), String> {
+    match parse_body_spec(words)? {
+        BodySpec::Human(spec) => people_cook::cook_humanoid_with_textures(&spec, 0, cache_dir, pool),
+        BodySpec::Quad(_) => Err("quadruped uses direct shape".into()),
+    }
+}
+
 fn spawn_cook_worker() -> (Sender<(String, PathBuf)>, Receiver<CookDone>) {
     let (req_tx, req_rx) = channel::<(String, PathBuf)>();
     let (res_tx, res_rx) = channel::<CookDone>();
-    std::thread::spawn(move || {
-        let pool = Pool::new(2);
-        while let Ok((words, cache_dir)) = req_rx.recv() {
-            let res = match parse_body_spec(&words) {
-                Ok(BodySpec::Human(spec)) => {
-                    people_cook::cook_humanoid_with_textures(&spec, 0, &cache_dir, &pool)
+    let asked = Arc::new(std::sync::Mutex::new(req_rx));
+    for _ in 0..(cores() / 4).clamp(1, 4) {
+        let (asked, res_tx) = (asked.clone(), res_tx.clone());
+        std::thread::spawn(move || {
+            let pool = Pool::new(1);
+            loop {
+                // The lock is only held while waiting for the next one.
+                let next = match asked.lock() {
+                    Ok(from) => from.recv(),
+                    Err(_) => return,
+                };
+                let Ok((words, cache_dir)) = next else { return };
+                let res = cook_person(&words, &cache_dir, &pool);
+                if res_tx.send((words, res)).is_err() {
+                    return;
                 }
-                Ok(BodySpec::Quad(_)) => Err("quadruped uses direct shape".into()),
-                Err(e) => Err(e),
-            };
-            let _ = res_tx.send((words, res));
-        }
-    });
+            }
+        });
+    }
     (req_tx, res_rx)
 }
 
@@ -147,6 +164,29 @@ impl Playback {
                 let _ = self.library.put_cooked(&name, cooked, textures);
                 self.rigs.remove(&name);
                 self.rig_by_text.clear();
+            }
+        }
+    }
+
+    /// Makes many people at the same time, for those who wait for them.
+    fn make_all(&self, names: &[String]) {
+        let new: Vec<&String> =
+            names.iter().filter(|n| !self.library.has(n) && matches!(parse_body_spec(n), Ok(BodySpec::Human(_)))).collect();
+        if !self.waits || new.len() < 2 {
+            return;
+        }
+        let mut made: Vec<_> = new.iter().map(|_| None).collect();
+        let folder = &self.cache_dir;
+        Pool::new(cores().min(new.len())).slices(&mut made, 1, |first, some| {
+            let pool = Pool::new(1);
+            for (i, to) in some.iter_mut().enumerate() {
+                *to = cook_person(new[first + i], folder, &pool).ok();
+            }
+        });
+        // Who is missing now is tried once more by `ensure_registered`, which says what is wrong.
+        for (name, made) in new.iter().zip(made) {
+            if let Some((cooked, textures)) = made {
+                let _ = self.library.put_cooked(name, cooked, textures);
             }
         }
     }
@@ -311,6 +351,7 @@ impl System for Playback {
             .difference(&self.checked)
             .map(|t| world.texts.get(*t).to_string())
             .collect();
+        self.make_all(&names.iter().filter(|n| is_body_shape(n)).cloned().collect::<Vec<_>>());
         let mut wrong = std::mem::take(&mut self.recordings.wrong);
         for name in names {
             if is_body_shape(&name) {

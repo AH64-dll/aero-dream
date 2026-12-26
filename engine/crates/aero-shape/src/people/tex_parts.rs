@@ -1,5 +1,6 @@
 //! Paints eye (iris/pupil/sclera/glint), hair-strand cutout, body skin/nails, cloth, leather, and steel textures.
 use crate::people::spec::{srgb_hex, HumanoidSpec};
+use crate::people::variety::Fabric;
 use crate::people::tex_common::{
     fbm, height_to_normal, lin_to_srgb_u8, mix3, pfbm, pnoise, smoothstep, sstep_inv, unorm_u8,
     vnoise, PaintedTex,
@@ -83,52 +84,60 @@ pub fn paint_eye_texture(spec: &HumanoidSpec, size: u32) -> PaintedTex {
     tex
 }
 
-/// Paints a 256x512 alpha-cutout hair strand card texture with root-to-tip shading and serrated tips.
+/// Paints a 4-column alpha-cutout hair strip atlas (8-20 painted strands per card, darker roots,
+/// lighter tips, wispy tapered ends, varied roughness, and gentle strand-direction normals).
 pub fn paint_hair_texture(spec: &HumanoidSpec, size: u32) -> PaintedTex {
     let w = size;
     let h = size;
     let mut tex = PaintedTex::blank(w, h, true);
     let mut height = vec![0.5f32; (w * h) as usize];
     let base = spec.hair_color;
-    let root = base * 0.48;
-    let tip = mix3(base, srgb_hex(0xd8, 0xc8, 0xb0), 0.16);
-    let sheen = mix3(base, Vec3::ONE, 0.34);
+    let root = base * 0.74;
+    let tip = mix3(base, srgb_hex(0xdc, 0xca, 0xb2), 0.14);
+    let sheen = mix3(base, Vec3::ONE, 0.28);
     let seed = spec.seed.wrapping_add(555);
 
     for py in 0..h {
-        let v = py as f32 / h as f32; // 0 = root (top), 1 = tapered tips (bottom)
+        let v = py as f32 / h as f32; // 0 = root (top), 1 = tapered wispy tips (bottom)
         for px in 0..w {
-            let u = px as f32 / w as f32;
-            // Subtle wavy displacement across each card.
-            let wave = sin(v * PI * 2.5 + u * TAU * 2.0) * 0.015;
-            let uw = u + wave;
+            let u_all = px as f32 / w as f32;
+            let col_id = ((u_all * 4.0).floor() as u32).min(3);
+            let u = u_all * 4.0 - col_id as f32; // local 0..1 across one lock card
+            let c_seed = seed.wrapping_add(col_id.wrapping_mul(193));
 
-            // Multiple distinct hair strand bundles.
-            let lock = vnoise(uw * 18.0, v * 2.2, seed);
-            let strand = vnoise(uw * 96.0, v * 6.5, seed.wrapping_add(19));
-            let fine = vnoise(uw * 210.0, v * 12.0, seed.wrapping_add(47));
-            let fibers = lock * 0.30 + strand * 0.42 + fine * 0.28;
+            // Gentle per-column wave so neighboring cards never look identical.
+            let freq = 2.0 + col_id as f32 * 0.45;
+            let wave = sin(v * PI * freq + col_id as f32 * 1.7) * (0.022 + 0.008 * (col_id % 2) as f32);
+            let uw = (u + wave).clamp(0.0, 1.0);
 
-            // Solid opaque upper half (v < 0.55) for closed hair volumes; delicate serrated edge tips below!
-            let tip_reach = 0.66 + 0.30 * lock + 0.14 * (strand - 0.5);
-            let alpha = if v < 0.52 {
-                1.0
-            } else {
-                let edge_fade = smoothstep(0.02, 0.12, u) * sstep_inv(0.88, 0.98, u);
-                let tip_cut = sstep_inv(tip_reach - 0.08, tip_reach + 0.05, v);
-                let gap = smoothstep(0.18, 0.45, fibers + (1.0 - v) * 0.38);
-                (edge_fade * tip_cut * gap).clamp(0.0, 1.0)
-            };
+            // Soft silky strands per strip (no harsh black/white pinstripe noise!).
+            let clump = vnoise(uw * 5.0, v * 1.8, c_seed);
+            let strand_a = sin(uw * TAU * (6.0 + col_id as f32 * 1.5) + vnoise(uw * 6.0, v * 2.5, c_seed.wrapping_add(7)) * 1.8) * 0.5 + 0.5;
+            let strand_b = vnoise(uw * 14.0, v * 2.8, c_seed.wrapping_add(19));
+            let fine = vnoise(uw * 28.0, v * 4.0, c_seed.wrapping_add(47));
+            let fibers = strand_a * 0.36 + strand_b * 0.36 + fine * 0.28;
 
-            // Root darkening, anisotropic highlight band around v = 0.38, fine strand hue variation.
-            let mut col = mix3(root, base, smoothstep(0.0, 0.28, v));
-            col = mix3(col, tip, smoothstep(0.65, 1.0, v) * 0.45);
-            let band = (1.0 - ((v - 0.36) / 0.14).abs()).clamp(0.0, 1.0);
-            col = mix3(col, sheen, band * band * smoothstep(0.35, 0.85, strand) * 0.45);
-            col = col * (0.68 + 0.62 * fibers);
+            // Organic side taper + staggered wispy alpha-cutout tips (keeps hair soft & feathered!).
+            let center_dist = (u - 0.5).abs() * 2.0; // 0 center, 1 side edge
+            let width_taper = (1.0 - v * v * 0.52).max(0.28);
+            let side_keep = sstep_inv(width_taper * 0.72, width_taper * 1.02, center_dist);
+            let tip_reach = 0.58 + 0.38 * clump + 0.22 * (strand_a - 0.5) - center_dist * 0.22;
+            let root_fade = smoothstep(0.0, 0.08, v);
+            let tip_cut = sstep_inv(tip_reach - 0.14, tip_reach + 0.04, v);
+            let strand_gap = smoothstep(0.18 + v * 0.20, 0.48 + v * 0.22, fibers + (1.0 - v) * 0.14);
+            // Keep upper-middle dense enough so scalp isn't bald while edges & tips break into wisps!
+            let core_solid = sstep_inv(0.50, 0.78, center_dist) * sstep_inv(0.24, 0.56, v) * root_fade;
+            let alpha = (side_keep * tip_cut * strand_gap).max(core_solid).clamp(0.0, 1.0);
 
-            let ao = (0.45 + 0.55 * v).clamp(0.4, 1.0) * (0.72 + 0.28 * fibers);
-            let rough = 0.64 + (1.0 - fibers) * 0.22;
+            // Root darkening, slightly lighter tips, subtle strand hue/value break-up.
+            let mut col = mix3(root, base, smoothstep(0.0, 0.36, v));
+            col = mix3(col, tip, smoothstep(0.55, 1.0, v) * 0.42);
+            let hi_band = (1.0 - ((v - 0.38) / 0.16).abs()).clamp(0.0, 1.0);
+            col = mix3(col, sheen, hi_band * hi_band * smoothstep(0.45, 0.88, strand_a) * 0.36);
+            col = col * (0.80 + 0.36 * fibers);
+
+            let ao = (0.84 + 0.16 * v) * (0.78 + 0.22 * fibers);
+            let rough = (0.52 + (1.0 - fibers) * 0.22 + (col_id % 2) as f32 * 0.04).clamp(0.46, 0.86);
 
             let idx = (py * w + px) as usize;
             height[idx] = fibers;
@@ -143,8 +152,7 @@ pub fn paint_hair_texture(spec: &HumanoidSpec, size: u32) -> PaintedTex {
             tex.orm[o + 3] = 255;
         }
     }
-    // Tight subtle height strength so strands read silky instead of deep corrugated plastic pipes!
-    height_to_normal(&height, w, h, 1.15, false, &mut tex.normal);
+    height_to_normal(&height, w, h, 0.90, false, &mut tex.normal);
     tex
 }
 
@@ -177,25 +185,56 @@ pub fn paint_skin_texture(base: Vec3, seed: u32, size: u32) -> PaintedTex {
     tex
 }
 
-/// Paints a tileable fine woven cloth texture (256x256) with subtle linen/wool grain and soft shading.
-pub fn paint_cloth_texture(base: Vec3, heavy_wool: bool, seed: u32, size: u32) -> PaintedTex {
+/// Paints a tileable fabric texture tailored to `Fabric` so cotton, denim, wool, and linen read
+/// clearly differently from 2 m away (never one flat plastic jumper!).
+pub fn paint_fabric_texture(base: Vec3, fabric: Fabric, seed: u32, size: u32) -> PaintedTex {
     let mut tex = PaintedTex::blank(size, size, false);
     let mut height = vec![0.5f32; (size * size) as usize];
-    let freq = if heavy_wool { 96.0 } else { 128.0 };
     for py in 0..size {
         let v = py as f32 / size as f32;
         for px in 0..size {
             let u = px as f32 / size as f32;
-            let warp = sin(u * TAU * freq);
-            let weft = sin(v * TAU * freq + if heavy_wool { u * TAU * 4.0 } else { 0.0 });
-            let weave = (warp * 0.5 + 0.5) * (weft * 0.5 + 0.5);
             let heather = pfbm(u * 6.0, v * 6.0, 6, 3, seed);
-            let fold = sin(v * TAU * 2.0 + heather * 1.8) * 0.5 + 0.5;
-            let hval = 0.50 + weave * 0.06 + heather * 0.06 + fold * 0.06;
-            let col = base * (0.88 + 0.14 * heather + 0.04 * weave + 0.04 * fold);
-            let ao = 0.90 + 0.10 * weave * fold;
-            let rough = if heavy_wool { 0.88 } else { 0.80 } + (1.0 - weave) * 0.05;
-
+            let micro = pfbm(u * 24.0, v * 24.0, 24, 2, seed.wrapping_add(17));
+            // Multi-scale soft hanging crease shading in normal/AO.
+            let fold = (sin(v * TAU * 3.0 + heather * 2.2) * 0.5 + 0.5) * 0.65
+                + (sin(u * TAU * 4.0 + v * TAU * 2.0 + heather * 1.4) * 0.5 + 0.5) * 0.35;
+            let (col, hval, ao, rough) = match fabric {
+                Fabric::Denim => {
+                    // Authentic subtle indigo diagonal twill + delicate slub (zero white camo streaks!).
+                    let twill = sin((u + v) * TAU * 56.0) * 0.5 + 0.5;
+                    let warp_line = sin(u * TAU * 48.0) * 0.5 + 0.5;
+                    let slub = smoothstep(0.55, 0.92, pnoise(u * 12.0, v * 48.0, 12, 48, seed.wrapping_add(31)));
+                    let fade = pfbm(u * 3.0, v * 3.0, 3, 2, seed.wrapping_add(7));
+                    let warp = mix3(base * 0.90, mix3(base, srgb_hex(0xa8, 0xb8, 0xcc), 0.18), slub * 0.08 + twill * 0.10 + fade * 0.06);
+                    let c = warp * (0.90 + 0.14 * fold + 0.04 * warp_line);
+                    (c, 0.50 + twill * 0.10 + slub * 0.06 + fold * 0.10, 0.84 + 0.16 * fold, 0.86 + (1.0 - twill) * 0.06)
+                }
+                Fabric::Wool => {
+                    // Soft fine matte heather wool (zero chunky waffle bathmat grid!).
+                    let fine_k = sin(u * TAU * 84.0) * 0.5 + 0.5;
+                    let fuzz = micro * 0.55 + heather * 0.45;
+                    let c = base * (0.86 + 0.22 * fuzz + 0.03 * fine_k) * (0.90 + 0.14 * fold);
+                    (c, 0.48 + fuzz * 0.12 + fine_k * 0.05 + fold * 0.12, 0.82 + 0.18 * fold, 0.92 + (1.0 - fuzz) * 0.05)
+                }
+                Fabric::Linen => {
+                    // Airy slubbed cross-weave + organic crisp creases.
+                    let slub_x = pnoise(u * 52.0, v * 10.0, 52, 10, seed.wrapping_add(13));
+                    let slub_y = pnoise(u * 10.0, v * 52.0, 10, 52, seed.wrapping_add(29));
+                    let weave = 0.5 * (slub_x + slub_y);
+                    let crease = (sin(v * TAU * 5.0 + sin(u * TAU * 2.0) * 2.1) * 0.5 + 0.5).powf(2.0);
+                    let c = base * (0.90 + 0.12 * weave + 0.06 * heather) * (0.90 + 0.12 * crease);
+                    (c, 0.49 + weave * 0.10 + crease * 0.12, 0.86 + 0.14 * crease, 0.87 + (1.0 - weave) * 0.06)
+                }
+                Fabric::Cotton => {
+                    // Clean fine matte plain weave with natural drape shading.
+                    let warp = sin(u * TAU * 92.0) * 0.5 + 0.5;
+                    let weft = sin(v * TAU * 92.0) * 0.5 + 0.5;
+                    let weave = 0.5 * (warp + weft);
+                    let c = base * (0.89 + 0.14 * heather + 0.03 * weave) * (0.90 + 0.12 * fold);
+                    (c, 0.50 + weave * 0.06 + fold * 0.10, 0.85 + 0.15 * fold, 0.84 + (1.0 - weave) * 0.06)
+                }
+            };
             let idx = (py * size + px) as usize;
             height[idx] = hval;
             let o = idx * 4;
@@ -204,13 +243,24 @@ pub fn paint_cloth_texture(base: Vec3, heavy_wool: bool, seed: u32, size: u32) -
             tex.albedo[o + 2] = lin_to_srgb_u8(col.z);
             tex.albedo[o + 3] = 255;
             tex.orm[o] = unorm_u8(ao);
-            tex.orm[o + 1] = unorm_u8(rough);
+            tex.orm[o + 1] = unorm_u8(rough.clamp(0.78, 0.98));
             tex.orm[o + 2] = 0;
             tex.orm[o + 3] = 255;
         }
     }
-    height_to_normal(&height, size, size, 1.4, true, &mut tex.normal);
+    let n_str = match fabric {
+        Fabric::Denim => 2.0,
+        Fabric::Wool => 1.6,
+        Fabric::Linen => 1.8,
+        Fabric::Cotton => 1.4,
+    };
+    height_to_normal(&height, size, size, n_str, true, &mut tex.normal);
     tex
+}
+
+/// Paints a tileable woven cloth texture (cotton or heavy wool).
+pub fn paint_cloth_texture(base: Vec3, heavy_wool: bool, seed: u32, size: u32) -> PaintedTex {
+    paint_fabric_texture(base, if heavy_wool { Fabric::Wool } else { Fabric::Cotton }, seed, size)
 }
 
 /// Paints a tileable pebbled leather texture (256x256) with subtle grain and edge stitching.

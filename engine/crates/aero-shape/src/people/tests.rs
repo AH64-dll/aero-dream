@@ -129,8 +129,8 @@ fn round8_measures_match_table_within_1cm() {
         let BodySpec::Human(spec) = parse_body_spec(words).unwrap() else { panic!() };
         let (mesh, m, _) = human::build_humanoid_bare_mesh(&spec, 0);
         let hx = m.hip_joint_x;
-        // A child's armpit is as high as its chest: measure just below, where only the chest is.
-        let low = if spec.is_child { 0.048 } else { 0.0 };
+        // The armpit is as high as the chest: measure just below, where only the chest is.
+        let low = if spec.is_child { 0.048 } else { 0.035 };
         let checks = [
             ("neck", anatomy::slice_bounds(&mesh.positions, anatomy::y_at(m.h_neck_base + m.neck_h * 0.65), 0.012, -0.15, 0.15), m.neck_w, m.neck_d),
             ("chest", anatomy::slice_bounds(&mesh.positions, anatomy::y_at(m.h_chest - low), 0.018, -m.chest_w * 0.56, m.chest_w * 0.56), m.chest_w, m.chest_d + m.bust_proj),

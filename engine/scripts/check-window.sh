@@ -21,7 +21,10 @@ for _ in {1..150}; do [ -S "$out/.aero/live" ] && break; sleep .1; done
 # Whether a pixel of a picture is like that.
 lit() { python3 -c "import sys; from PIL import Image; r, g, b = Image.open(sys.argv[1]).getpixel(($2, $3)); sys.exit(not ($4))" "$1"; }
 say() { timeout 10 "$bin/aero" live "$out" test builder -- "$1"; }
-sleep 1.5; python3 scripts/see.py "$out/first.png"
+sleep 1
+for _ in {1..20}; do
+    python3 scripts/see.py "$out/first.png"; lit "$out/first.png" 960 480 "r > 90 and r > 2 * g" && break; sleep .4
+done
 at() { say "get hero.place.position" | cut -d, -f"$1"; }
 z=$(at 3)
 python3 scripts/hands.py "wait 0.3, at 960 560, wait 0.1, click, wait 0.2, key w 1, wait 0.3"

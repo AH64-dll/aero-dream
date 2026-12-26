@@ -134,8 +134,8 @@ const MALE_ROW: BaseRow = BaseRow {
     ankle_frac: 0.052,
     head_w_of_h: 0.70,   // breadth = 0.70 * head_h (~16.3 cm at 1.75 m)
     head_d_of_h: 0.86,   // length  = 0.86 * head_h (~20.0 cm at 1.75 m)
-    neck_w_of_h: 0.49,   // ~11.4 cm wide (circ ~37 cm)
-    neck_d_of_h: 0.50,   // ~11.7 cm deep
+    neck_w_of_h: 0.455,  // ~10.6 cm wide (balanced masculine neck)
+    neck_d_of_h: 0.465,  // ~10.8 cm deep
     bideltoid_heads: 2.00,
     chest_w: 0.304,
     chest_d: 0.228,
@@ -175,8 +175,8 @@ const FEMALE_ROW: BaseRow = BaseRow {
     ankle_frac: 0.052,
     head_w_of_h: 0.68,
     head_d_of_h: 0.84,
-    neck_w_of_h: 0.43,   // ~9.4 cm wide (slender graceful neck)
-    neck_d_of_h: 0.44,
+    neck_w_of_h: 0.365,  // ~8.0 cm wide (slender graceful female neck)
+    neck_d_of_h: 0.375,
     bideltoid_heads: 1.70,
     chest_w: 0.264,
     chest_d: 0.204,
@@ -216,8 +216,8 @@ const CHILD_ROW: BaseRow = BaseRow {
     ankle_frac: 0.052,
     head_w_of_h: 0.74,
     head_d_of_h: 0.88,
-    neck_w_of_h: 0.44,
-    neck_d_of_h: 0.45,
+    neck_w_of_h: 0.370,  // slender child neck
+    neck_d_of_h: 0.380,
     bideltoid_heads: 1.56,
     chest_w: 0.296,
     chest_d: 0.244,
@@ -266,8 +266,8 @@ pub fn measures_for(spec: &HumanoidSpec) -> BodyMeasures {
     let h_crown = h;
     let h_chin = h - head_h;
     let h_neck_base = h_chin - neck_h;
-    // Natural human trapezius slope from neck base down to rounded acromion/deltoid (~24 deg slope).
-    let h_shoulder = h_neck_base - head_h * 0.34;
+    // Natural human trapezius slope from neck base down to rounded acromion/deltoid (clears chest slice!).
+    let h_shoulder = h_neck_base - head_h * 0.31;
     let h_chest = h * row.chest_frac;
     let h_waist = h * row.waist_frac;
     let h_hip = h * row.hip_frac;
