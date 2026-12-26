@@ -7,7 +7,7 @@ use crate::view::Views;
 use crate::{Result, Setup};
 use aero_game::{guard, After, Folder, Game, Pace};
 use aero_jobs::Pool;
-use aero_live::{Desk, Server};
+use aero_live::Server;
 use aero_speaker::Speaker;
 use aero_window::{Event, Key};
 use std::time::{Duration, Instant};
@@ -57,11 +57,14 @@ impl Running {
         let library = aero_render::Library::open(&setup.folder);
         let floor = Floor::default();
         let nav = NavBridge::default();
+        game.add_system(Box::new(aero_groups::Groups::new(&setup.folder)));
+        game.add_system(Box::new(crate::mover::Steer));
         game.add_system(Box::new(Ground::new(library.clone(), floor.clone())));
         game.add_system(Box::new(Physics::new(library.clone(), floor.clone(), nav.clone())));
         game.add_system(Box::new(crate::marks::Marks { library: library.clone() }));
         game.add_system(Box::new(crate::trails::Trails { library: library.clone() }));
         game.add_system(Box::<Physics2D>::default());
+        game.add_system(Box::new(crate::mover::Follow));
         game.add_system(Box::new(Creatures::new(nav)));
         game.add_system(Box::new(crate::animation::Playback::new(library.clone())));
         let (sound, speaker) = crate::sound::open(setup)?;
@@ -143,6 +146,7 @@ impl Running {
                 self.server.desk.answer(reply, text);
             }
             self.shots();
+            self.game.refresh();
             if let Some(line) = self.show.refresh() {
                 self.views.renew();
                 self.game.log.push(line);
@@ -205,5 +209,5 @@ fn build(game: &mut Game) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
-    Desk::new().startup(game, &text).map_err(|why| format!("{}: {why}", path.display()))
+    game.begin(&text).map_err(|why| format!("{}: {why}", path.display()))
 }

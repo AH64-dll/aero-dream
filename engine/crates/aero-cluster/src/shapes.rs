@@ -58,10 +58,10 @@ fn cube() -> Shape {
     for (across, up) in [
         (Vec3::X, Vec3::Y),
         (-Vec3::X, Vec3::Y),
-        (Vec3::Z, Vec3::X),
+        (Vec3::X, -Vec3::Z),
         (Vec3::X, Vec3::Z),
-        (Vec3::Y, Vec3::Z),
-        (-Vec3::Y, Vec3::Z),
+        (-Vec3::Z, Vec3::Y),
+        (Vec3::Z, Vec3::Y),
     ] {
         face(&mut s, across.cross(up) * h, across * h, up * h);
     }

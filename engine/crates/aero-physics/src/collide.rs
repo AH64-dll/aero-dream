@@ -178,7 +178,7 @@ fn collide_convex_pair(
         }
         (Shape::Capsule { half_height, radius }, Shape::Box { half }) => {
             if let Some(m) = capsule_box(pa, ra, *half_height, *radius, pb, rb, *half, spec) {
-                return Some(m);
+                return m;
             }
             let g = gjk_epa(sa, pa, ra, sb, pb, rb);
             if g.distance > spec { return None; }
@@ -188,9 +188,11 @@ fn collide_convex_pair(
             Some(m)
         }
         (Shape::Box { half }, Shape::Capsule { half_height, radius }) => {
-            if let Some(mut m) = capsule_box(pb, rb, *half_height, *radius, pa, ra, *half, spec) {
-                flip_manifold(&mut m);
-                return Some(m);
+            if let Some(m) = capsule_box(pb, rb, *half_height, *radius, pa, ra, *half, spec) {
+                return m.map(|mut m| {
+                    flip_manifold(&mut m);
+                    m
+                });
             }
             let g = gjk_epa(sa, pa, ra, sb, pb, rb);
             if g.distance > spec { return None; }

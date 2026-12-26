@@ -130,6 +130,7 @@ impl Stock {
                     _ => NONE_U32,
                 },
                 unit: 1.0,
+                is_sided: all.iter().all(|v| [v.uv.x, v.uv.y].iter().all(|u| *u == 0.0 || *u == 1.0)) as u32,
                 ..Default::default()
             };
             meshes.push(Mesh { data, part: *part, ray_count, structure: None, joints: at(6, part.vertex_first, 8), weights: at(7, part.vertex_first, 8), sphere });

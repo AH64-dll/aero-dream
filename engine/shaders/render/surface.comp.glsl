@@ -72,6 +72,15 @@ void main() {
     if (dot(face, to_eye) < 0.0 && dot(normal, to_eye) < 0.0) normal = -normal;
 
     Material m = f.materials.at[instance.material];
+    if ((m.flags & METRIC) != 0u && mesh.is_sided == 1u) {
+        // Bricks stay as large as bricks on a wall of any size.
+        vec2 u1 = v[1].uv - v[0].uv, u2 = v[2].uv - v[0].uv;
+        vec3 e1 = world[1] - world[0], e2 = world[2] - world[0];
+        vec2 metres = vec2(length(e1 * u2.y - e2 * u1.y), length(e2 * u1.x - e1 * u2.x)) / max(abs(u1.x * u2.y - u2.x * u1.y), 1e-6);
+        uv *= metres;
+        uv_x *= metres;
+        uv_y *= metres;
+    }
     vec4 color = m.color;
     bool is_ground = (m.flags & GROUND) != 0u;
     if (uint64_t(mesh.colors) != 0 && !is_ground) {

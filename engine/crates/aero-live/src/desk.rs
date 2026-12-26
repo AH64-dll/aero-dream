@@ -188,6 +188,7 @@ impl Desk {
             }
             "claim" | "unclaim" => edit::claim(self, who, verb == "claim", &args),
             _ if is_edit(verb) => {
+                engine.bring(command);
                 let done = match verb {
                     "undo" => edit::undo(self, engine.world(), who),
                     _ => edit::edit(self, engine.world(), who, verb, &args),

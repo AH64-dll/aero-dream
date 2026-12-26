@@ -22,7 +22,8 @@ pub struct MeshData {
     pub unit: f32,
     /// The one cluster that stands for all others when they are far, or `NONE_U32`.
     pub top: u32,
-    pub pad: u32,
+    /// 1 if each side shows a picture exactly once, as on a box: then a scale stretches it, unless the material has a real size.
+    pub is_sided: u32,
 }
 
 pub type Rows = [Vec4; 3];
@@ -75,6 +76,8 @@ pub const COAT_ROUGH: f32 = 0.07;
 
 /// A floor without a material of its own shows metres.
 pub const GRID: u32 = 1;
+/// Its images have a real size: a metre of them is a metre of the thing, however it is stretched.
+pub const METRIC: u32 = 16;
 /// Parts of it are missing.
 pub const HOLES: u32 = 2;
 /// Some light goes through.

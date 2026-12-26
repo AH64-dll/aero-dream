@@ -451,6 +451,32 @@ mod big_floor {
         }
     }
 
+    /// One wrong contact in a hundred thousand is a player who falls out of the world.
+    #[test]
+    fn never_falls_through_however_far_it_walks() {
+        let mut rng = aero_math::Rng::new(5);
+        for half in [8.0, 100.0, 1000.0, 4000.0] {
+            let mut world = World::new(WorldSettings::default());
+            let floor = world.add_shape(Shape::Box { half: Vec3::new(half, 0.5, half) });
+            world.add_body(BodyDesc::static_body(floor, Vec3::new(0.0, -0.5, 0.0))).unwrap();
+            for walk in 0..25 {
+                let start = Vec3::new(rng.range(-0.5, 0.5) * half, 0.9 + rng.range(0.0, 1.0), rng.range(-0.5, 0.5) * half);
+                let mut man = CharacterController::new(CharacterSettings::default(), start);
+                let way = Vec3::new(rng.range(-1.0, 1.0), 0.0, rng.range(-1.0, 1.0)).normalize_or(Vec3::X) * rng.range(0.5, 9.0);
+                for tick in 0..900 {
+                    let is_out = man.position.x.abs().max(man.position.z.abs()) > half - 1.0;
+                    if is_out {
+                        break;
+                    }
+                    let before = man.position;
+                    man.move_character(&mut world, Vec3::new(way.x, man.velocity.y - 9.81 / 60.0, way.z), 1.0 / 60.0, None);
+                    let feet = man.position.y - 0.9;
+                    assert!(feet > -0.02, "half {half}, walk {walk}, tick {tick}: {before:?} -> {:?}", man.position);
+                }
+            }
+        }
+    }
+
     #[test]
     fn pushes_by_mass_and_strength_and_is_not_shot_away() {
         let mut world = World::new(WorldSettings::default());
@@ -484,5 +510,26 @@ mod big_floor {
         let before = m_light.position;
         m_light.move_character(&mut world, Vec3::ZERO, 1.0 / 60.0, None);
         assert!((m_light.position - before).length() < 0.25, "pebble launched walker");
+    }
+}
+
+#[cfg(test)]
+mod speed {
+    use super::*;
+    use crate::*;
+
+    /// Animations and sounds go by the speed that it says.
+    #[test]
+    fn says_the_speed_that_it_has() {
+        let mut world = World::new(WorldSettings::default());
+        let floor = world.add_shape(Shape::Box { half: Vec3::new(1000.0, 0.5, 1000.0) });
+        world.add_body(BodyDesc::static_body(floor, Vec3::new(0.0, -0.5, 0.0))).unwrap();
+        let mut man = CharacterController::new(CharacterSettings::default(), Vec3::new(0.0, 0.9, 12.0));
+        for tick in 0..300 {
+            let before = man.position;
+            man.move_character(&mut world, Vec3::new(0.0, man.velocity.y - 9.81 / 60.0, -6.8), 1.0 / 60.0, None);
+            let real = (man.position - before) * 60.0;
+            assert!(tick < 5 || (real.z - man.velocity.z).abs() < 0.2, "tick {tick}: {real:?} but says {:?}, normal {:?}", man.velocity, man.ground_normal);
+        }
     }
 }

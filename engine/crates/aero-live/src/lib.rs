@@ -17,7 +17,7 @@ mod tests;
 mod words;
 
 pub use desk::{Call, Desk, Reply, Role};
-pub use find::where_is;
+pub use find::{entities, where_is};
 pub use words::ticks;
 pub use play::{Ears, Ended, Pilot, Seen};
 pub use server::{ask, ask_within, Server};
@@ -31,6 +31,8 @@ pub trait Engine {
     fn world(&mut self) -> &mut World;
     /// Called after each edit from outside.
     fn edited(&mut self) {}
+    /// Comes before each edit: brings in what its words name but is only there when needed, such as things in a group.
+    fn bring(&mut self, _command: &str) {}
     /// What the edits of a call made wrong that no field can know, such as a model that isn't there. Each once.
     fn troubles(&mut self) -> Vec<String> {
         Vec::new()

@@ -35,8 +35,31 @@ fn support_diff(
     Support { p: a - b, a, b }
 }
 
+/// A box so much larger than the other shape that its far corners would cost precision.
+const LARGE: f32 = 8.0;
+
 /// Runs GJK between two convex shapes and calls EPA if they overlap.
 pub fn gjk_epa(
+    sa: &Shape, pa: Vec3, ra: Quat,
+    sb: &Shape, pb: Vec3, rb: Quat,
+) -> GjkResult {
+    // Of a floor of kilometres only the near part matters. With all of it, rounding invents contacts below it.
+    let part = |small: &Shape, ps: Vec3, rs: Quat, large: &Shape, pl: Vec3, rl: Quat| match *large {
+        Shape::Box { half } if half.x.max(half.y).max(half.z) > LARGE => {
+            nearby(small, ps, rs, Vec3::ZERO, half, pl, rl).filter(|p| p.0 != half).map(|p| (Shape::Box { half: p.0 }, p.1))
+        }
+        _ => None,
+    };
+    if let Some((near, at)) = part(sa, pa, ra, sb, pb, rb) {
+        return gjk_epa_near(sa, pa, ra, &near, at, rb);
+    }
+    if let Some((near, at)) = part(sb, pb, rb, sa, pa, ra) {
+        return gjk_epa_near(&near, at, ra, sb, pb, rb);
+    }
+    gjk_epa_near(sa, pa, ra, sb, pb, rb)
+}
+
+fn gjk_epa_near(
     sa: &Shape, pa: Vec3, ra: Quat,
     sb: &Shape, pb: Vec3, rb: Quat,
 ) -> GjkResult {
