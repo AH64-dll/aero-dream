@@ -15,6 +15,9 @@ const VERSION: u32 = 2;
 /// Metres in one step of a packed pelvis.
 const FINE: f32 = 1e-4;
 
+/// Marks the moments of a take that goes round: after its last moment it goes on after its first, which is the same.
+const ROUND: u8 = 16;
+
 /// Moments that follow each other.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Take {
@@ -38,7 +41,12 @@ pub struct Motions {
     /// Recordings that are added from now on leave the floor: the path rises with the lower foot. Without that it stays
     /// on the floor and only the pose rises.
     pub rises: bool,
-    /// 1 left foot stands, 2 right foot stands, 4 left hand holds something, 8 right hand does.
+    /// Recordings that are added from now on are of somebody who stays where they are: all swaying and stepping is in
+    /// the pose, seen from where they began.
+    pub stays: bool,
+    /// Radians by which recordings that stay are turned to the left. Whoever begins looks ahead, but strikes elsewhere.
+    pub facing: f32,
+    /// 1 left foot stands, 2 right foot stands, 4 left hand holds something, 8 right hand does. `ROUND` is for the whole take.
     stands: Vec<u8>,
 }
 
@@ -257,9 +265,15 @@ impl Motions {
         let floor = low[common];
 
         let second = 1.0 / bvh.frame_time;
-        let path_x = smooth(&hips.iter().map(|h| h.x).collect::<Vec<_>>(), second * 0.12);
-        let path_z = smooth(&hips.iter().map(|h| h.z).collect::<Vec<_>>(), second * 0.12);
-        let heading = smooth(&heading, second * 0.2);
+        let mut path_x = smooth(&hips.iter().map(|h| h.x).collect::<Vec<_>>(), second * 0.12);
+        let mut path_z = smooth(&hips.iter().map(|h| h.z).collect::<Vec<_>>(), second * 0.12);
+        let mut heading = smooth(&heading, second * 0.2);
+        if self.stays {
+            let (x, z, h) = (path_x[0], path_z[0], heading[0] - self.facing);
+            path_x.fill(x);
+            path_z.fill(z);
+            heading.fill(h);
+        }
         let base = skeleton.bind_model[H_FOOT_L].position.y - lift;
         let rise = if self.rises {
             smooth(&ankles[0].iter().zip(&ankles[1]).map(|(a, b)| (a.min(*b) - base - 0.05).max(0.0)).collect::<Vec<_>>(), second * 0.05)
@@ -319,6 +333,95 @@ impl Motions {
         self.pelvis[first..end].reverse();
         self.path[first..end].reverse();
         self.stands[first..end].reverse();
+    }
+
+    /// Makes several takes out of the last one: the first of them has `counts[0]` moments, and the last one the rest.
+    pub fn split(&mut self, names: &[&str], counts: &[usize]) -> Result<(), AnimError> {
+        let whole = self.takes.last().cloned().ok_or(AnimError::new("no take"))?;
+        let used: usize = counts.iter().sum();
+        if names.len() != counts.len() + 1 || counts.contains(&0) || used >= whole.count as usize {
+            return Err(AnimError::new("a take can't be split like that"));
+        }
+        self.takes.pop();
+        let mut first = whole.first;
+        for (i, name) in names.iter().enumerate() {
+            let count = counts.get(i).map_or(whole.count - used as u32, |c| *c as u32);
+            self.takes.push(Take { name: name.to_string(), first, count });
+            first += count;
+        }
+        Ok(())
+    }
+
+    /// Lets a take go round: its end becomes, over `lead` moments, what came before its beginning. So those have to be
+    /// there, in the take before it.
+    pub fn close(&mut self, take: usize, lead: usize) -> Result<(), AnimError> {
+        let Some(t) = self.takes.get(take).cloned() else { return Err(AnimError::new("no such take")) };
+        let (first, end) = (t.first as usize, (t.first + t.count) as usize);
+        let before = take.checked_sub(1).map_or(0, |b| self.takes[b].count as usize);
+        if lead == 0 || lead > before + 1 || lead * 2 > t.count as usize {
+            return Err(AnimError::new("too little to close a take with"));
+        }
+        for i in 0..lead {
+            let (to, from) = (end - lead + i, first + 1 + i - lead);
+            let part = (i + 1) as f32 / lead as f32;
+            let part = part * part * (3.0 - 2.0 * part);
+            for bone in 0..MOVED {
+                self.turns[to * MOVED + bone] = pack_turn(self.turn_at(to, bone).slerp(self.turn_at(from, bone), part));
+            }
+            for axis in 0..3 {
+                let (a, b) = (self.pelvis[to][axis] as f32, self.pelvis[from][axis] as f32);
+                self.pelvis[to][axis] = (a + (b - a) * part) as i16;
+            }
+            self.path[to][1] += (self.path[from][1] - self.path[to][1]) * part;
+            if part > 0.5 {
+                self.stands[to] = self.stands[from];
+            }
+        }
+        self.stands[first..end].iter_mut().for_each(|s| *s |= ROUND);
+        Ok(())
+    }
+
+    /// Whether a take goes round.
+    pub fn is_round(&self, take: &Take) -> bool {
+        self.stands.get(take.first as usize).is_some_and(|s| s & ROUND != 0)
+    }
+
+    /// Lets the last take go round, with its first `lead` moments used up for that.
+    pub fn round(&mut self, lead: usize) -> Result<(), AnimError> {
+        let name = self.takes.last().map_or(String::new(), |t| t.name.clone());
+        self.split(&["lead", &name], &[lead])?;
+        self.close(self.takes.len() - 1, lead)?;
+        self.remove(self.takes.len() - 2);
+        Ok(())
+    }
+
+    /// Takes over all of the others. Theirs replace those of the same name.
+    pub fn append(&mut self, others: &Motions) {
+        for t in &others.takes {
+            while let Some(old) = self.takes.iter().position(|own| own.name == t.name) {
+                self.remove(old);
+            }
+            let first = self.len() as u32;
+            let all = t.first as usize..(t.first + t.count) as usize;
+            self.turns.extend_from_slice(&others.turns[all.start * MOVED..all.end * MOVED]);
+            self.pelvis.extend_from_slice(&others.pelvis[all.clone()]);
+            self.path.extend_from_slice(&others.path[all.clone()]);
+            self.stands.extend_from_slice(&others.stands[all]);
+            self.takes.push(Take { name: t.name.clone(), first, count: t.count });
+        }
+    }
+
+    pub fn remove(&mut self, take: usize) {
+        if take >= self.takes.len() {
+            return;
+        }
+        let t = self.takes.remove(take);
+        let (first, end) = (t.first as usize, (t.first + t.count) as usize);
+        self.turns.drain(first * MOVED..end * MOVED);
+        self.pelvis.drain(first..end);
+        self.path.drain(first..end);
+        self.stands.drain(first..end);
+        self.takes[take..].iter_mut().for_each(|later| later.first -= t.count);
     }
 
     /// Takes some of the lean of the whole body out of the last take.
@@ -404,7 +507,7 @@ impl Motions {
             let [x, y, z, heading] = self.path[m];
             self.path.push([-x, y, z, -heading]);
             let s = self.stands[m];
-            self.stands.push((s & 5) << 1 | s >> 1 & 5);
+            self.stands.push((s & 5) << 1 | s >> 1 & 5 | s & ROUND);
         }
         self.takes.push(Take { name: name.to_string(), first, count: t.count });
         Ok(())

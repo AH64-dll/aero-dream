@@ -174,7 +174,13 @@ component! {
         dipping: f32 = 0.0;
     }
 
-    /// Plays animations of its model.
+    /// Plays animations of its model. People have recorded moves. Those that go on until another clip is asked for: `wave`, `cheer`,
+    /// `talk`, `laugh`, `cry`, `sit` (the seat is 0.45 high and 0.4 behind the place), `guard`, `block`, `aim`, `dance`, `dance2`. They sit
+    /// down and get up by themselves, `active` tells it. Those that end, and leave the body to `locomotion` again: `punch`, `punch2`,
+    /// `punch3`, `kick`, `kick2`, `slash1`, `slash2`, `slash3`, `throw`, `pickup`, `drink`, `yawn`. Once more: `time` 0. Made by code: `point`,
+    /// `shoot`, `push`, `crouch`, `climb`, `swim`, `hit_front`, `hit_back`, `hit_left`, `hit_right`, `die1`, `die2`, `idle1` to `idle3`.
+    /// While somebody walks: `layer_clip=wave layer_mask=upper_arm_r`, or `layer_mask=torso`. `motions/moves_salute.bvh` in the game is
+    /// one more, `salute`, and with `_loop` at the end of the name it goes on.
     pub struct Animator("animator") {
         /// Request a clip. Returning to the outgoing clip reverses the fade.
         /// A third clip waits for the current fade to finish. Set blend to zero for a cut.

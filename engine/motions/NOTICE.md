@@ -5,4 +5,4 @@ and, like all of `moves.amov`, from the **CMU Graphics Lab Motion Capture Databa
 commercial projects: "The data used in this project was obtained from mocap.cs.cmu.edu. The database was created with
 funding from NSF EIA-0196217."
 They were fitted to the engine's body, thinned to 30 moments a second, made to look up, some mirrored, turned around in
-time or shortened, and packed (`cook.sh`). Whoever gives a game to others has to keep this note with it.
+time, shortened or made to go round, and packed (`cook.sh`). Whoever gives a game to others has to keep this note with it.

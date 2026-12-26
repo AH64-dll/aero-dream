@@ -1,6 +1,6 @@
 //! Builds and caches `aero-anim` skeletons, compressed clips, masks, and procedural bodies per model.
 use aero_anim::{
-    evaluate_move, humanoid_skeleton, match_locomotion_clips, quadruped_bone_deltas,
+    humanoid_skeleton, match_locomotion_clips, quadruped_bone_deltas,
     quadruped_skeleton, AutoClips, BoneMask, Clip, CompressedClip, JointDesc, JointTrack, Pose,
     QuatTrack, ScalarTrack, Skeleton, Vec3Track, HUMANOID_BONES, H_HEAD, H_TORSO, NO_PARENT,
     QUADRUPED_BONES,
@@ -512,10 +512,6 @@ fn build_cooked(loaded: &Loaded) -> Option<Arc<RigData>> {
 }
 
 /// Synthesizes built-in procedural moves for `humanoid` (idles, talk, wave, point, sit, crouch, climb, pickup, push, swim, slashes, block, shoot, hits, deaths, dance, cheer).
-pub(crate) fn eval_humanoid_action(name: &str, time: f32, pose: &mut Pose) -> bool {
-    evaluate_move(name, time, pose)
-}
-
 pub(crate) fn norm(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {

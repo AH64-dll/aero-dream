@@ -23,8 +23,10 @@ pub(crate) struct Job {
     pub prev_clip: Option<(usize, f32, bool, f32)>,
     pub base_move: Option<Move>,
     pub prev_move: Option<(Move, f32)>,
-    pub layer: Option<(Option<usize>, String, f32, f32, bool)>,
-    pub additive: Option<(Option<usize>, String, f32, f32, bool)>,
+    /// A clip of the model or a move, then its time and weight, and whether it repeats.
+    pub layer: Option<(Option<usize>, Option<Move>, f32, f32, bool)>,
+    /// The move comes with how it begins.
+    pub additive: Option<(Option<usize>, Option<(Move, Move)>, f32, f32, bool)>,
     pub loco: Option<LocoInput>,
     pub quad_gait: Option<QuadrupedGait>,
     pub foot_deltas: Option<(f32, f32)>,
@@ -78,6 +80,9 @@ impl Wears {
     }
 }
 
+/// The beginnings of the names of moves with closed hands.
+const FISTS: [&str; 7] = ["punch", "kick", "slash", "block", "guard", "push", "ladder"];
+
 /// A whole-body move with a beginning and an end.
 pub(crate) enum Move {
     /// Its name and seconds since it began.
@@ -102,7 +107,7 @@ impl Move {
         Some(Move::Recorded { finder: finder.clone(), moment: take.first as usize + frame as usize, part: frame - frame.floor(), grasp: None, rises: true })
     }
 
-    fn write(&self, skel: &aero_anim::Skeleton, pose: &mut Pose) -> bool {
+    pub fn write(&self, skel: &aero_anim::Skeleton, pose: &mut Pose) -> bool {
         match self {
             Move::Code(name, time) => aero_anim::evaluate_move(name, *time, pose),
             Move::Recorded { finder, moment, part, rises, .. } => {
@@ -111,6 +116,11 @@ impl Move {
                     let m = &finder.motions;
                     let (a, b) = (m.rise_at(*moment), m.rise_at(m.next(*moment)));
                     pose.py[aero_anim::H_PELVIS] += a + (b - a) * part;
+                }
+                // Recordings know nothing of fingers.
+                let name = finder.motions.take_of(*moment).map_or("", |t| t.name.as_str());
+                if FISTS.iter().any(|f| name.starts_with(f)) {
+                    aero_anim::close_hands(pose, 1.0, 1.0);
                 }
                 true
             }

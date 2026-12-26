@@ -30,7 +30,7 @@ turn=$(say "get hero.place.rotation")
 python3 scripts/hands.py "wait 0.3, move 300 0, wait 0.2"; [ "$turn" != "$(say "get hero.place.rotation")" ] || fail "the mouse didn't turn"
 python3 scripts/hands.py "wait 0.3, key f11, wait 0.7"; python3 scripts/see.py "$out/full.png"
 lit "$out/full.png" 5 1075 "r + g + b > 60" || fail "F11 didn't fill the screen"
-python3 scripts/hands.py "wait 0.3, key f11, wait 0.5, key escape, at 1582 176, wait 0.1, click, wait 0.5"
+python3 scripts/hands.py "wait 0.3, key f11, wait 0.5, key escape, wait 0.4, at 1582 176, wait 0.2, click, wait 0.5"
 for _ in {1..30}; do kill -0 $run 2>/dev/null || break; sleep .1; done
 if kill -0 $run 2>/dev/null; then fail "the window didn't close"; python3 scripts/see.py "$out/last.png"; kill $run; fi
 wait $run || fail "it ended with an error"

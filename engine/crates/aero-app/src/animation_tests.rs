@@ -347,3 +347,108 @@ fn cloth_goes_on_the_same_after_loading_and_on_any_number_of_threads() {
     assert!(one == run(4, None), "threads differ");
     assert!(one == run(2, Some(11)), "loading differs");
 }
+
+/// Somebody who sits down, sits, gets up and waves, with all bones after each tick. Its clips are asked for at those ticks.
+fn acts(asks: &[(usize, &str)], ticks: usize) -> (Vec<String>, Vec<Vec<Vec3>>, World) {
+    let (mut world, lib) = make_world(1);
+    let e = world.find("h0").unwrap();
+    world.add(e, world.table_number("animator").unwrap()).unwrap();
+    world.set(e, "walker", "velocity", &Value::Vec3(Vec3::ZERO)).unwrap();
+    let mut pb = Playback::new(lib.clone());
+    let pool = Pool::new(2);
+    let (mut active, mut bones) = (Vec::new(), Vec::new());
+    for tick in 0..ticks {
+        for (_, clip) in asks.iter().filter(|a| a.0 == tick) {
+            let clip = world.texts.put(clip);
+            world.set(e, "animator", "clip", &Value::Text(clip)).unwrap();
+        }
+        pb.step(&mut world, &Around::alone(&pool, 1.0 / 60.0));
+        world.end_tick();
+        let a = *row_of::<Animator>(&world, e.index).unwrap();
+        active.push(world.texts.get(a.active).to_string());
+        let (skeleton, _) = aero_anim::humanoid_skeleton();
+        bones.push(lib.pose_of(e).unwrap().iter().zip(&skeleton.bind_model).map(|(p, bind)| p.point(bind.position)).collect());
+    }
+    (active, bones, world)
+}
+
+#[test]
+fn people_sit_down_before_they_sit_and_get_up_before_they_wave() {
+    let (active, bones, _) = acts(&[(20, "sit"), (200, "wave")], 330);
+    let mut order: Vec<&str> = active.iter().map(String::as_str).collect();
+    order.dedup();
+    assert_eq!(order, ["", "sit_in", "sit", "sit_out", "wave"]);
+    let hips = |tick: usize| bones[tick][aero_anim::H_PELVIS].y;
+    assert!(hips(190) < hips(10) - 0.35 && hips(320) > hips(10) - 0.06, "{} {} {}", hips(10), hips(190), hips(320));
+    for tick in 1..bones.len() {
+        for (bone, (a, b)) in bones[tick - 1].iter().zip(&bones[tick]).take(aero_anim::MOVED).enumerate() {
+            assert!((*b - *a).length() < 0.14, "bone {bone} jumps {} m in tick {tick}, {}", (*b - *a).length(), active[tick]);
+        }
+    }
+    // Whoever changes its mind while it sits down gets up again, and then has nothing to do.
+    let (active, _, world) = acts(&[(0, "sit"), (60, "")], 200);
+    let mut order: Vec<&str> = active.iter().map(String::as_str).collect();
+    order.dedup();
+    assert_eq!(order, ["sit_in", "sit_out", ""]);
+    let a = row_of::<Animator>(&world, world.find("h0").unwrap().index).unwrap();
+    assert_eq!((a.time, a.ended, a.previous), (0.0, 0, Text(0)));
+}
+
+#[test]
+fn a_move_that_nobody_has_is_told_once() {
+    let (mut world, lib) = make_world(1);
+    let e = world.find("h0").unwrap();
+    world.add(e, world.table_number("animator").unwrap()).unwrap();
+    let (clip, shape) = (world.texts.put("wavee"), world.texts.put("humanoid seed=1"));
+    world.set(e, "animator", "clip", &Value::Text(clip)).unwrap();
+    world.set(e, "model", "shape", &Value::Text(shape)).unwrap();
+    let mut pb = Playback::new(lib);
+    let pool = Pool::new(1);
+    let mut told = Vec::new();
+    for _ in 0..3 {
+        pb.step(&mut world, &Around::alone(&pool, 1.0 / 60.0));
+        world.end_tick();
+        told.extend(pb.troubles(&world));
+    }
+    assert!(told.len() == 1 && told[0].contains("wavee"), "{told:?}");
+}
+
+#[test]
+fn who_has_struck_stands_again() {
+    let (_, bones, world) = acts(&[(10, "punch")], 140);
+    let hand = |tick: usize| -bones[tick][aero_anim::H_HAND_L].z;
+    let farthest = (10..60).map(hand).fold(0.0, f32::max);
+    assert!(farthest > hand(5) + 0.35 && hand(139) < hand(5) + 0.15, "{} {farthest} {}", hand(5), hand(139));
+    // It doesn't strike again by itself, although it was asked to loop.
+    let a = row_of::<Animator>(&world, world.find("h0").unwrap().index).unwrap();
+    assert_eq!((a.looping, a.ended), (1, 1));
+}
+
+/// Somebody with stiff limbs who sways a bit for two seconds.
+fn recording() -> String {
+    let joint = |name: &str, x: f32, y: f32, inner: String| {
+        let end = if inner.is_empty() { "End Site\n{\nOFFSET 0 1 0\n}\n".to_string() } else { inner };
+        format!("JOINT {name}\n{{\nOFFSET {x} {y} {}\nCHANNELS 3 Yrotation Xrotation Zrotation\n{end}}}\n", if name.ends_with("Toe") { 15 } else { 0 })
+    };
+    let chain = |side: &str, s: f32, parts: &[(&str, f32, f32)]| parts.iter().rev().fold(String::new(), |inner, (name, x, y)| joint(&format!("{side}{name}"), x * s, *y, inner));
+    let arm = |side, s| chain(side, s, &[("Collar", 3.0, 15.0), ("Shoulder", 15.0, 0.0), ("Elbow", 28.0, 0.0), ("Wrist", 25.0, 0.0)]);
+    let leg = |side, s| chain(side, s, &[("Hip", 9.0, 0.0), ("Knee", 0.0, -42.0), ("Ankle", 0.0, -40.0), ("Toe", 0.0, -8.0)]);
+    let head = chain("", 1.0, &[("Neck", 0.0, 20.0), ("Head", 0.0, 10.0)]);
+    let chest = joint("Chest2", 0.0, 10.0, joint("Chest4", 0.0, 15.0, head + &arm("Right", -1.0) + &arm("Left", 1.0)));
+    let all = format!("HIERARCHY\nROOT Hips\n{{\nOFFSET 0 0 0\nCHANNELS 6 Xposition Yposition Zposition Yrotation Xrotation Zrotation\n{chest}{}{}}}\n", leg("Right", -1.0), leg("Left", 1.0));
+    let joints = all.matches("JOINT").count() + 1;
+    let frames = (0..121).map(|i| format!("{} 91 0{}\n", (i as f32 * 0.05).sin() * 5.0, " 0 0 0".repeat(joints)));
+    format!("{all}MOTION\nFrames: 121\nFrame Time: 0.0166667\n{}", frames.collect::<String>())
+}
+
+#[test]
+fn a_game_has_moves_of_its_own() {
+    let game = std::env::temp_dir().join(format!("aero-moves-{}", std::process::id()));
+    std::fs::create_dir_all(game.join("motions")).unwrap();
+    std::fs::write(game.join("motions/moves_salute_loop.bvh"), recording()).unwrap();
+    let mut all = Recordings::new(Some(game.clone()), "../../motions".into(), true);
+    let found = all.get(MOVES).unwrap();
+    let salute = found.motions.find("salute").unwrap();
+    assert!(found.motions.is_round(salute) && found.motions.find("sit_in").is_some() && all.wrong.is_empty(), "{:?}", all.wrong);
+    std::fs::remove_dir_all(&game).unwrap();
+}

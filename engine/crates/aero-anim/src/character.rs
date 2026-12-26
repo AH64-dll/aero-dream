@@ -282,6 +282,15 @@ pub fn blink_amount(time: f32, seed: u32) -> f32 {
     if u < 0.38 { u / 0.38 } else { 1.0 - (u - 0.38) / 0.62 }
 }
 
+/// How firmly the hands are closed, each from 0 to 1.
+pub fn close_hands(out: &mut Pose, left: f32, right: f32) {
+    let (left, right) = (left.clamp(0.0, 1.0), right.clamp(0.0, 1.0));
+    set_rot(out, H_FINGERS_L, Quat::from_axis_angle(Vec3::Z, 0.18 + left * 1.25));
+    set_rot(out, H_THUMB_L, Quat::from_axis_angle(Vec3::Y, -left * 0.65));
+    set_rot(out, H_FINGERS_R, Quat::from_axis_angle(Vec3::Z, -0.18 - right * 1.25));
+    set_rot(out, H_THUMB_R, Quat::from_axis_angle(Vec3::Y, right * 0.65));
+}
+
 /// Writes a full procedural idle/walk/run/strafe/crouch/jump/land pose into `out`.
 /// Features heel-strike/toe-off ankles, pelvis-shoulder counter-rotation, run flight phase,
 /// turn banking, loose delayed arms, life (blink/breath/weight-shift/jaw/eyes), and finger grip.
@@ -472,12 +481,7 @@ pub fn evaluate_humanoid(skel: &Skeleton, g: &HumanoidGait, out: &mut Pose) {
     set_rot(out, H_FOOT_R, Quat::from_axis_angle(Vec3::X, ankle_fn(g.phase + 0.5)));
 
     // Finger curls: natural slight relaxation when empty, tight grasp around held items.
-    let curl_l = 0.18 + g.grip_left.clamp(0.0, 1.0) * 1.25;
-    let curl_r = 0.18 + g.grip_right.clamp(0.0, 1.0) * 1.25;
-    set_rot(out, H_FINGERS_L, Quat::from_axis_angle(Vec3::Z, curl_l));
-    set_rot(out, H_THUMB_L, Quat::from_axis_angle(Vec3::Y, -g.grip_left.clamp(0.0, 1.0) * 0.65));
-    set_rot(out, H_FINGERS_R, Quat::from_axis_angle(Vec3::Z, -curl_r));
-    set_rot(out, H_THUMB_R, Quat::from_axis_angle(Vec3::Y, g.grip_right.clamp(0.0, 1.0) * 0.65));
+    close_hands(out, g.grip_left, g.grip_right);
 
     // Subtle swinging bounce on long hair / ponytail driven by gait cycle and turn rate.
     let hair_pitch = (-0.06 * run_t * move_t - 0.05 * b2 * move_t + breath * 0.02).clamp(-0.35, 0.35);

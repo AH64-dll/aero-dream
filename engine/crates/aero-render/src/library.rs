@@ -343,6 +343,11 @@ impl Library {
             .collect();
     }
 
+    /// How the bones of somebody are moved in this tick, from where they are at rest.
+    pub fn pose_of(&self, entity: Entity) -> Option<Vec<Affine>> {
+        self.0.borrow().posed.get(&entity.index).filter(|p| p.entity == entity).map(|p| p.now.clone())
+    }
+
     /// World-space transforms for entities attached to a parent's named joint (`place parent=... joint=...`).
     pub fn set_attached(&self, list: impl Iterator<Item = (Entity, Affine)>, follows: bool) {
         let mut inner = self.0.borrow_mut();

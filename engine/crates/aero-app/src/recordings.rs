@@ -1,5 +1,5 @@
 //! Finds recorded movement by the name of its style: first in the game's `motions` folder, where `.bvh` files may lie
-//! too, then in the engine's.
+//! too, then in the engine's. Whole moves are the style `moves`: `moves_salute.bvh` of a game is one more move, `salute`.
 use aero_anim::{humanoid_skeleton, Bvh, Finder, Motions};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -10,6 +10,12 @@ use std::sync::Arc;
 pub(crate) const USUAL: &str = "neutral";
 /// The style that is made by code and needs no recordings.
 pub(crate) const CODE: &str = "code";
+
+/// The style of whole moves.
+pub(crate) const MOVES: &str = "moves";
+/// The end of the name of a move that goes round, and how many moments that takes.
+const LOOP: &str = "_loop";
+const LEAD: usize = 9;
 
 type Read = Result<Option<Finder>, String>;
 
@@ -76,6 +82,15 @@ fn read(files: &[PathBuf], style: &str, stamp: u64, cache: Option<&Path>) -> Rea
         let text = std::fs::read_to_string(file).map_err(|e| wrong(file, &e))?;
         let bvh = Bvh::parse(&text).map_err(|e| wrong(file, &e))?;
         let stem = file.file_stem().map_or(String::new(), |s| s.to_string_lossy().to_lowercase());
+        if style == MOVES {
+            let name = stem.split_once('_').map_or(stem.as_str(), |s| s.1);
+            motions.stays = true;
+            motions.add(name.strip_suffix(LOOP).unwrap_or(name), &bvh, 0, bvh.frame_count, &skeleton).map_err(|e| wrong(file, &e))?;
+            if name.ends_with(LOOP) {
+                motions.round(LEAD).map_err(|e| wrong(file, &e))?;
+            }
+            continue;
+        }
         let take = if stem == style { format!("{style}_all") } else { stem };
         motions.add(&take, &bvh, 0, bvh.frame_count, &skeleton).map_err(|e| wrong(file, &e))?;
     }
@@ -94,12 +109,22 @@ impl Recordings {
 
     fn start(&self, style: &str) -> Style {
         let own = self.game.as_ref().map(|g| files(&g.join("motions"), style)).filter(|f| !f.0.is_empty());
-        let (files, stamp) = own.unwrap_or_else(|| files(&self.engine, style));
+        let more = own.is_some() && style == MOVES;
+        let engine = files(&self.engine, style);
+        let (files, stamp) = own.unwrap_or_else(|| engine.clone());
         let cache = self.game.as_ref().map(|g| g.join(".aero/cache/motions"));
         let (tell, coming) = channel();
         let name = style.to_string();
         std::thread::spawn(move || {
-            let _ = tell.send(read(&files, &name, stamp, cache.as_deref()));
+            let mut all = read(&files, &name, stamp, cache.as_deref());
+            if more {
+                // The moves of a game come to those of the engine.
+                if let (Ok(Some(own)), Ok(Some(mut usual))) = (&all, read(&engine.0, &name, engine.1, None)) {
+                    usual.motions.append(&own.motions);
+                    all = Ok(Some(Finder::new(std::mem::take(&mut usual.motions))));
+                }
+            }
+            let _ = tell.send(all);
         });
         Style { finder: None, coming: Some(coming), stamp }
     }

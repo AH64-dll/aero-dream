@@ -437,3 +437,14 @@ climbs down, turned around in time.
 - Knots are part of the saved state (`Hang`), so a loaded game goes on the same.
 - Found on the way: people further than `lod_far` had no pose in the ticks that they are left out of, and stood in their A
   every other tick; a tail of hair had always been cut off.
+
+## Recorded gestures (26 December 2026)
+
+- 30 more takes of CMU in `moves.amov` (283 KB for all): `animator clip=sit` and so on, listed in `help animator`. Those of
+  the same name that code made are only for when there are no recordings.
+- For gestures the path stands still (`Motions::stays`), so all swaying and stepping is in the pose and feet stay where they are.
+- `Motions::close` lets a take go round: over its last 0.3 s it becomes what came before its beginning. A mark on its moments
+  tells the player that it does; other takes end by themselves whatever `looping` says, and then `locomotion` has the body again.
+- `sit` has `sit_in` and `sit_out`. `Playback::find_way` plays them before and after, so games only say `sit`, and later
+  something else or nothing.
+- Layers and additive clips take recordings too. One that ends comes and goes by itself (0.25 s).

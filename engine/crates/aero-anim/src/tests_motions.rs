@@ -85,3 +85,36 @@ fn a_recording_fits_our_body() {
         let _ = Motions::from_bytes(&wrong);
     }
 }
+
+#[test]
+fn a_take_goes_round_without_a_jump_and_can_be_one_of_many() {
+    let (skeleton, _) = humanoid_skeleton();
+    let mut motions = Motions { stays: true, facing: 0.5, ..Motions::default() };
+    motions.add("other", &walker(1.0, 1.0), 0, 121, &skeleton).unwrap();
+    motions.facing = 0.0;
+    motions.add("step", &walker(0.3, 0.3), 0, 121, &skeleton).unwrap();
+    // Who stays is where it is, and all of the way is in the pose.
+    let first = motions.takes[1].first as usize;
+    assert_eq!(motions.path_at(first), motions.path_at(first + 60));
+    assert!(motions.pelvis_at(first + 60).z < motions.pelvis_at(first).z - 0.4);
+    assert!((motions.path_at(0)[2] + 0.5).abs() < 0.01);
+    motions.round(9).unwrap();
+    let t = motions.takes[1].clone();
+    assert_eq!((motions.takes.len(), t.name.as_str(), t.first, t.count), (2, "step", 61, 52));
+    let (start, end) = (t.first as usize, (t.first + t.count) as usize - 1);
+    assert!((motions.pelvis_at(start) - motions.pelvis_at(end)).length() < 1e-3);
+    assert!((0..MOVED).all(|bone| motions.turn_at(start, bone).dot(motions.turn_at(end, bone)).abs() > 0.99999));
+    assert!(motions.is_round(&t) && !motions.is_round(&motions.takes[0]));
+
+    let mut all = Motions::default();
+    all.stays = true;
+    all.add("step", &walker(1.0, 1.0), 0, 61, &skeleton).unwrap();
+    all.add("last", &walker(1.0, 1.0), 0, 61, &skeleton).unwrap();
+    all.append(&motions);
+    let names: Vec<_> = all.takes.iter().map(|t| (t.name.as_str(), t.first, t.count)).collect();
+    assert_eq!(names, [("last", 0, 31), ("other", 31, 61), ("step", 92, 52)]);
+    let again = Motions::from_bytes(&all.to_bytes()).unwrap();
+    assert!(again.is_round(&again.takes[2]) && again.len() == 144);
+    // Too short to go round.
+    assert!(all.round(60).is_err() && all.split(&["a", "b"], &[52]).is_err());
+}

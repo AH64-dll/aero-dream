@@ -9,7 +9,7 @@ use eval::{
     select_clip, Job, JobOut, Grasp, LocoInput, Move, Person, SpringInput, Wears, WorkerScratch,
 };
 
-use crate::anim_rig::{ensure_body_registered, eval_humanoid_action, norm, RigData};
+use crate::anim_rig::{ensure_body_registered, norm, RigData};
 use aero_anim::{
     apply_foot_ik_and_hip_drop, apply_look_at_chain, blend_additive, blend_masked,
     find_joint_chain, humanoid_stride, move_info, quadruped_stride, Figure, HumanoidGait, Pose,
@@ -27,9 +27,9 @@ use aero_script::{
 };
 use aero_shape::people::{is_body_shape, parse_body_spec, BodySpec};
 use aero_world::{Entity, Text, Value, World};
-use crate::agile::{self, MOVES};
+use crate::agile;
 use crate::physics::Figures;
-use crate::recordings::{Recordings, USUAL};
+use crate::recordings::{Recordings, MOVES, USUAL};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -40,6 +40,9 @@ const DUCKING: &str = "crouched";
 const LIFE_CUTOFF_M: f32 = 25.0;
 /// Farther away, cloth goes with the body like a part of it.
 const CLOTH_CUTOFF_M: f32 = 30.0;
+/// The ends of the names of recordings that lead into a move and out of it.
+const IN: &str = "_in";
+const OUT: &str = "_out";
 
 type LodEntry = (u32, bool, Vec<Affine>, Vec<f32>, Vec<(usize, Affine)>);
 type CookDone = (String, Result<(CookedModelData, Vec<[PictureFile; 4]>), String>);
@@ -62,6 +65,8 @@ pub(crate) struct Playback {
     saved_springs: BTreeMap<u32, (u32, Vec<Vec3>, Vec<Vec3>)>,
     lod_cache: BTreeMap<u32, LodEntry>,
     recordings: Recordings,
+    /// Clips that nobody has, and that were already complained about.
+    told: BTreeSet<Text>,
     /// The style is that of its `locomotion`.
     figures: BTreeMap<u32, (u32, Text, Figure)>,
     /// How coats, skirts and hair hang on those who are near.
@@ -109,6 +114,7 @@ impl Playback {
         let recordings = Recordings::new(library.folder(), motions, waits);
         Playback {
             recordings,
+            told: BTreeSet::new(),
             figures: BTreeMap::new(),
             hangs: BTreeMap::new(),
             limbs: Figures::default(),
@@ -184,6 +190,55 @@ impl Playback {
     fn move_at(&mut self, name: &str, seconds: f32) -> Option<Move> {
         let recorded = self.recordings.get(MOVES).and_then(|f| Move::recorded(&f, name, seconds));
         recorded.or_else(|| move_info(name).map(|_| Move::Code(name.to_string(), seconds)))
+    }
+
+    /// Whether a move ends by itself, however often it is asked to go on: a recorded one that doesn't go round.
+    fn is_done_once(&mut self, name: &str) -> bool {
+        self.recordings.get(MOVES).is_some_and(|f| f.motions.find(name).is_some_and(|t| !f.motions.is_round(t)))
+    }
+
+    /// The recorded way into a move or out of it, if it has one: `sit_in` and `sit_out` for `sit`.
+    fn way(&mut self, name: &str, end: &str) -> Option<String> {
+        let finder = self.recordings.get(MOVES).filter(|_| !name.is_empty())?;
+        let way = format!("{name}{end}");
+        finder.motions.find(&way).map(|_| way)
+    }
+
+    /// Chooses what goes on now, when that isn't simply the clip that is asked for: people sit down before they sit,
+    /// and get up before they do something else.
+    fn find_way(&mut self, world: &mut World, a: &mut Animator) {
+        let is_wanted = |own: &str, wanted: &str| own.strip_suffix(IN) == Some(wanted);
+        let (active, wanted) = (world.texts.get(a.active).to_string(), world.texts.get(a.clip).to_string());
+        let mut go = |a: &mut Animator, name: &str, fades: bool| {
+            (a.previous, a.previous_time) = if fades && a.blend > 0.0 { (a.active, a.time) } else { (Text(0), 0.0) };
+            (a.active, a.time, a.blend_elapsed, a.ended) = (world.texts.put(name), 0.0, 0.0, 0);
+        };
+        if active == wanted || a.speed <= 0.0 {
+            return;
+        }
+        let is_over = a.ended != 0;
+        if is_wanted(&active, &wanted) && self.way(&wanted, IN).is_some() {
+            if is_over {
+                go(a, &wanted, false);
+            }
+            return;
+        }
+        let is_on_way_out = active.strip_suffix(OUT).is_some_and(|of| self.way(of, OUT).is_some());
+        if is_on_way_out && !is_over {
+            return;
+        }
+        if !is_on_way_out {
+            if let Some(out) = self.way(active.strip_suffix(IN).unwrap_or(&active), OUT) {
+                go(a, &out, true);
+                return;
+            }
+        }
+        if let Some(way) = self.way(&wanted, IN) {
+            let fades = a.active.0 != 0;
+            go(a, &way, fades);
+        } else if is_on_way_out {
+            go(a, &wanted, true);
+        }
     }
 
     fn clip_duration(&mut self, shape_name: &str, clip_name: &str) -> Result<f32, String> {
@@ -403,10 +458,18 @@ impl Playback {
             let (ids, anims) = rows::<Animator>(world);
             let (index, a) = (ids[i], anims[i]);
             let Some(entity) = world.entity(index) else { continue };
-            let Some(model) = row_of::<Model>(world, index) else { continue };
-            let shape_name = world.texts.get(model.shape).to_string();
+            let Some(shape) = row_of::<Model>(world, index).map(|m| m.shape) else { continue };
+            let shape_name = world.texts.get(shape).to_string();
 
-            if a.clip.0 == 0 {
+            let mut next = a;
+            if a.active != a.clip && (is_body_shape(&shape_name) || shape_name == "humanoid") {
+                self.find_way(world, &mut next);
+            }
+            let is_on_way = next.active != a.clip && next.active.0 != 0 && {
+                let active = world.texts.get(next.active).to_string();
+                [IN, OUT].iter().any(|end| active.strip_suffix(end).is_some_and(|of| self.way(of, end).is_some()))
+            };
+            if a.clip.0 == 0 && !is_on_way {
                 if a.active.0 != 0 {
                     for f in ["active", "previous", "active_shape"] {
                         let _ = world.set(entity, "animator", f, &Value::Text(Text(0)));
@@ -416,10 +479,13 @@ impl Playback {
                     }
                     let _ = world.set(entity, "animator", "ended", &Value::U32(0));
                 }
-            } else if let Ok(req_dur) = self.clip_duration(&shape_name, world.texts.get(a.clip)) {
-                let mut next = a;
-                select_clip(&mut next, model.shape, req_dur);
-                let dur = if next.active == a.clip {
+            } else if let Ok(req_dur) = self.clip_duration(&shape_name, world.texts.get(if is_on_way { next.active } else { a.clip })) {
+                if is_on_way {
+                    next.active_shape = shape;
+                } else {
+                    select_clip(&mut next, shape, req_dur);
+                }
+                let dur = if is_on_way || next.active == a.clip {
                     req_dur
                 } else if let Ok(cur) = self.clip_duration(&shape_name, world.texts.get(next.active)) {
                     cur
@@ -429,7 +495,11 @@ impl Playback {
                     next.time = if a.speed < 0.0 { req_dur } else { 0.0 };
                     req_dur
                 };
-                let (time, ended) = advance(&next, dur, dt);
+                let mut going = next;
+                if a.looping != 0 && self.is_done_once(world.texts.get(next.active)) {
+                    going.looping = 0;
+                }
+                let (time, ended) = advance(&going, dur, dt);
                 if next.previous.0 != 0 {
                     next.blend_elapsed += dt;
                     if next.blend_elapsed + dt * 0.0001 >= a.blend {
@@ -447,17 +517,22 @@ impl Playback {
                     next.blend_elapsed = 0.0;
                 }
                 commit_animator(world, entity, &a, &next, time, ended);
+            } else if is_body_shape(&shape_name) && !self.told.contains(&a.clip) && self.recordings.get(MOVES).is_some() {
+                self.told.insert(a.clip);
+                self.recordings.wrong.push(format!("people have no move \"{}\": see `help animator`", world.texts.get(a.clip)));
             }
             if a.layer_clip.0 != 0 {
                 let dur = self.clip_duration(&shape_name, world.texts.get(a.layer_clip)).unwrap_or(0.0);
-                let nt = advance_time(a.layer_time, a.layer_speed, a.layer_looping != 0, dur, dt);
+                let is_looping = a.layer_looping != 0 && !self.is_done_once(world.texts.get(a.layer_clip));
+                let nt = advance_time(a.layer_time, a.layer_speed, is_looping, dur, dt);
                 if nt != a.layer_time {
                     let _ = world.set(entity, "animator", "layer_time", &Value::F32(nt));
                 }
             }
             if a.additive_clip.0 != 0 {
                 let dur = self.clip_duration(&shape_name, world.texts.get(a.additive_clip)).unwrap_or(0.0);
-                let nt = advance_time(a.additive_time, a.additive_speed, a.additive_looping != 0, dur, dt);
+                let is_looping = a.additive_looping != 0 && !self.is_done_once(world.texts.get(a.additive_clip));
+                let nt = advance_time(a.additive_time, a.additive_speed, is_looping, dur, dt);
                 if nt != a.additive_time {
                     let _ = world.set(entity, "animator", "additive_time", &Value::F32(nt));
                 }
@@ -732,7 +807,9 @@ impl Playback {
                 (None, None, None, None, None, None, None);
             if let Some(a) = row_of::<Animator>(world, index) {
                 let active_t = if a.active.0 != 0 { a.active } else { a.clip };
-                if active_t.0 != 0 {
+                // Who has done something goes on standing and walking.
+                let is_over = a.ended != 0 && person.is_some() && self.is_done_once(world.texts.get(active_t));
+                if active_t.0 != 0 && !is_over {
                     let aname = world.texts.get(active_t);
                     if let Some(ci) = rig.clip_index(aname) {
                         base_clip = Some((ci, a.time, a.looping != 0));
@@ -752,11 +829,22 @@ impl Playback {
                 if a.layer_clip.0 != 0 && a.layer_weight > 0.0 {
                     let cname = world.texts.get(a.layer_clip).to_string();
                     mask_name = (a.layer_mask.0 != 0).then(|| world.texts.get(a.layer_mask).to_string());
-                    layer = Some((rig.clip_index(&cname), cname, a.layer_time, a.layer_weight, a.layer_looping != 0));
+                    let index = rig.clip_index(&cname);
+                    let shown = if index.is_none() && rig.is_humanoid { self.move_at(&cname, a.layer_time) } else { None };
+                    let mut weight = a.layer_weight;
+                    if shown.is_some() && self.is_done_once(&cname) {
+                        // It comes and goes by itself.
+                        let long = self.recorded_seconds(&cname).unwrap_or(0.0);
+                        let part = (a.layer_time.min(long - a.layer_time) / 0.25).clamp(0.0, 1.0);
+                        weight *= part * part * (3.0 - 2.0 * part);
+                    }
+                    layer = Some((index, shown, a.layer_time, weight, a.layer_looping != 0));
                 }
                 if a.additive_clip.0 != 0 && a.additive_weight > 0.0 {
                     let cname = world.texts.get(a.additive_clip).to_string();
-                    additive = Some((rig.clip_index(&cname), cname, a.additive_time, a.additive_weight, a.additive_looping != 0));
+                    let index = rig.clip_index(&cname);
+                    let shown = if index.is_none() && rig.is_humanoid { self.move_at(&cname, a.additive_time).zip(self.move_at(&cname, 0.0)) } else { None };
+                    additive = Some((index, shown, a.additive_time, a.additive_weight, a.additive_looping != 0));
                 }
             }
 
@@ -835,12 +923,11 @@ impl Playback {
                 out.figure = job.person.as_ref().map(|p| p.figure.clone());
                 eval_base_pose(job, &mut out.figure, &mut ws);
                 let (rig, skel) = (&job.rig, &job.rig.skeleton);
-                if let Some((clip_opt, ref cname, ltime, lweight, lloop)) = job.layer {
-                    ws.other.reset_from(&skel.rest_soa);
+                if let Some((clip_opt, ref shown, ltime, lweight, lloop)) = job.layer {
+                    ws.other.reset_from(if matches!(shown, Some(Move::Recorded { .. })) { &ws.out } else { &skel.rest_soa });
                     let ok = match clip_opt {
                         Some(ci) => { rig.clips[ci].sample_into(skel, ltime, lloop, &mut ws.other); true }
-                        None if rig.is_humanoid => eval_humanoid_action(cname, ltime, &mut ws.other),
-                        None => false,
+                        None => shown.as_ref().is_some_and(|m| m.write(skel, &mut ws.other)),
                     };
                     if ok && lweight > 0.0 {
                         let mask = mask_name.as_deref().map_or_else(
@@ -851,7 +938,7 @@ impl Playback {
                         blend_masked(&ws.pose, &ws.other, &mask, lweight, &mut ws.out);
                     }
                 }
-                if let Some((clip_opt, ref cname, atime, aweight, aloop)) = job.additive {
+                if let Some((clip_opt, ref shown, atime, aweight, aloop)) = job.additive {
                     ws.other.reset_from(&skel.rest_soa);
                     ws.third.reset_from(&skel.rest_soa);
                     let ok = match clip_opt {
@@ -860,8 +947,8 @@ impl Playback {
                             rig.clips[ci].sample_into(skel, 0.0, false, &mut ws.third);
                             true
                         }
-                        None if rig.is_humanoid => eval_humanoid_action(cname, atime, &mut ws.other),
-                        None => false,
+                        // A recording is seen from how it begins.
+                        None => shown.as_ref().is_some_and(|(now, begun)| now.write(skel, &mut ws.other) && (matches!(begun, Move::Code(..)) || begun.write(skel, &mut ws.third))),
                     };
                     if ok && aweight > 0.0 {
                         ws.pose.reset_from(&ws.out);

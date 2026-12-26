@@ -1,6 +1,6 @@
 //! `agile`: a walker that gets over, under and up things by itself. Rays find out what is in its way, and a recorded
 //! move is bent until it fits: nobody has to mark anything in a level.
-use crate::recordings::Recordings;
+use crate::recordings::{Recordings, MOVES};
 use aero_anim::Finder;
 use aero_game::{Around, System};
 use aero_math::{atan2, smoothstep, Quat, Vec3};
@@ -10,7 +10,6 @@ use aero_world::{Entity, Text, Value, World};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub(crate) const MOVES: &str = "moves";
 /// Of `walker.flying`: somebody else moves it.
 const CARRIED: u32 = 2;
 

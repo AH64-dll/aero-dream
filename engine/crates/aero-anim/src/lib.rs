@@ -43,7 +43,7 @@ pub use blend_space::{BlendSpace1D, BlendSpace2D, SyncGroup};
 pub use character::{
     body_from_ragdoll, RAGDOLL_BONES, H_CHEST, H_COLLAR_L, H_COLLAR_R, H_NECK, H_TOE_L, H_TOE_R,
     apply_foot_ik_and_hip_drop, apply_look_at_chain, arm_rot_apose, blink_amount,
-    bone_deltas_from_pose, elbow_rot_apose, evaluate_humanoid, find_joint_by_name,
+    bone_deltas_from_pose, elbow_rot_apose, close_hands, evaluate_humanoid, find_joint_by_name,
     find_joint_chain, humanoid_skeleton, humanoid_skeleton_from_anchors, humanoid_stride,
     match_locomotion_clips, measure_foot_slide_mm, AutoClips, HumanoidGait, APOSE_ARM_FROM_VERT,
     APOSE_ELBOW_BEND, HUMANOID_BONES, H_EYE_L, H_EYE_R, H_EYELID_L, H_EYELID_R, H_FINGERS_L,
@@ -76,7 +76,7 @@ pub use inertial::InertialBlender;
 pub use bvh::Bvh;
 pub use matching::{reach_out, style_of, Figure, Finder, Want, SAVED as FIGURE_SAVED};
 pub use sway::Sway;
-pub use motions::{Motions, Take, RATE};
+pub use motions::{Motions, Take, MOVED, RATE};
 pub use retarget::{JointPair, RetargetMap};
 pub use skeleton::{AnimError, JointDesc, Pose, Skeleton, MAX_JOINTS, MAX_MORPHS, NO_PARENT, pad8};
 pub use timeline::{
