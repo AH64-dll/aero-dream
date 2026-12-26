@@ -1,6 +1,7 @@
-//! Splat weight generation for up to 8 ground materials by height, slope, wetness, and paint.
-use crate::heightfield::TerrainTile;
-use aero_math::{noise, Vec2, Vec3};
+//! Splat weight generation for up to 8 ground materials by kind, height, slope, aspect, wetness, and paint.
+use crate::heightfield::{TerrainKind, TerrainTile};
+use crate::landforms::noise_d;
+use aero_math::{Vec2, Vec3};
 
 pub const MAX_MATERIALS: usize = 8;
 pub const MAT_GRASS: u8 = 0;
@@ -28,19 +29,70 @@ pub fn material_index(name: &str) -> Option<u8> {
     MATERIAL_NAMES.iter().position(|&m| m == low).map(|i| i as u8)
 }
 
-/// Default 8-material rule stack scaled to `max_height`.
+/// Default 8-material rule stack scaled to `max_height` (used by generic tests and `Hills`).
 pub fn default_material_rules(max_height: f32) -> [MaterialRule; MAX_MATERIALS] {
+    rules_for_kind(TerrainKind::Hills, max_height)
+}
+
+/// Biome-specific 8-material rule stack scaled to `max_height`.
+pub fn rules_for_kind(kind: TerrainKind, max_height: f32) -> [MaterialRule; MAX_MATERIALS] {
     let h = max_height.max(10.0);
-    [
-        MaterialRule { min_height: 0.5, max_height: h * 0.55, max_slope: 0.35, ..Default::default() },
-        MaterialRule { min_height: -h, max_height: h * 0.70, min_slope: 0.25, max_slope: 0.55, ..Default::default() },
-        MaterialRule { min_slope: 0.42, max_slope: 1.0, weight: 1.3, ..Default::default() },
-        MaterialRule { min_height: -h, max_height: 2.5, max_slope: 0.30, ..Default::default() },
-        MaterialRule { min_height: h * 0.58, max_height: h * 2.0, max_slope: 0.45, ..Default::default() },
-        MaterialRule { min_wetness: 0.35, max_slope: 0.45, weight: 1.2, ..Default::default() },
-        MaterialRule { weight: 0.0, ..Default::default() }, // road (painted/carved)
-        MaterialRule { min_wetness: 0.85, weight: 1.1, ..Default::default() }, // river bed
-    ]
+    match kind {
+        TerrainKind::Hills | TerrainKind::Flat => [
+            MaterialRule { min_height: -h, max_height: h * 0.90, max_slope: 0.24, weight: 1.25, ..Default::default() },
+            MaterialRule { min_height: -h, max_height: h * 1.1, min_slope: 0.14, max_slope: 0.40, weight: 0.85, ..Default::default() },
+            MaterialRule { min_slope: 0.26, max_slope: 1.0, weight: 1.45, ..Default::default() },
+            MaterialRule { weight: 0.0, ..Default::default() }, // sand
+            MaterialRule { weight: 0.0, ..Default::default() }, // snow
+            MaterialRule { min_height: -h, max_height: h * 0.26, min_wetness: 0.62, max_slope: 0.18, weight: 0.55, ..Default::default() },
+            MaterialRule { weight: 0.0, ..Default::default() }, // road (painted/carved)
+            MaterialRule { min_height: -h, max_height: h * 0.22, min_wetness: 0.88, max_slope: 0.14, weight: 0.70, ..Default::default() },
+        ],
+        TerrainKind::Mountains => [
+            // Valley grass below alpine line, yielding to dirt/scree and granite rock on slopes.
+            MaterialRule { min_height: -h, max_height: h * 0.44, max_slope: 0.20, weight: 1.25, ..Default::default() },
+            MaterialRule { min_height: -h, max_height: h * 0.62, min_slope: 0.08, max_slope: 0.30, weight: 1.0, ..Default::default() },
+            // Rock dominates steep cliffs at every elevation, cutting sharply through snowfields.
+            MaterialRule { min_slope: 0.17, max_slope: 1.0, weight: 1.95, ..Default::default() },
+            MaterialRule { weight: 0.0, ..Default::default() }, // sand
+            // Snow crowns high ridges and shaded pockets; steep faces shed snow to expose rock.
+            MaterialRule { min_height: h * 0.58, max_height: h * 2.0, max_slope: 0.22, weight: 1.50, ..Default::default() },
+            MaterialRule { min_height: -h, max_height: h * 0.26, min_wetness: 0.68, max_slope: 0.16, weight: 0.45, ..Default::default() },
+            MaterialRule { weight: 0.0, ..Default::default() }, // road
+            MaterialRule { min_height: -h, max_height: h * 0.24, min_wetness: 0.92, max_slope: 0.12, weight: 0.55, ..Default::default() },
+        ],
+        TerrainKind::Islands => [
+            MaterialRule { min_height: 3.5, max_height: h * 1.2, max_slope: 0.26, weight: 1.25, ..Default::default() },
+            MaterialRule { min_height: 3.0, max_height: h * 1.2, min_slope: 0.18, max_slope: 0.40, weight: 0.85, ..Default::default() },
+            MaterialRule { min_height: 1.0, max_height: h * 2.0, min_slope: 0.28, max_slope: 1.0, weight: 1.5, ..Default::default() },
+            // Sandy seabed and coastal beach up past the waterline.
+            MaterialRule { min_height: -h * 2.0, max_height: 4.5, max_slope: 0.36, weight: 1.8, ..Default::default() },
+            MaterialRule { weight: 0.0, ..Default::default() }, // snow
+            MaterialRule { weight: 0.0, ..Default::default() }, // mud (keep beaches clean)
+            MaterialRule { weight: 0.0, ..Default::default() }, // road
+            MaterialRule { weight: 0.0, ..Default::default() }, // river
+        ],
+        TerrainKind::Canyon => [
+            MaterialRule { weight: 0.0, ..Default::default() }, // no lush green grass in desert canyon
+            MaterialRule { min_height: -h, max_height: h * 1.5, max_slope: 0.34, weight: 1.1, ..Default::default() }, // ochre benches/dirt
+            MaterialRule { min_slope: 0.22, max_slope: 1.0, weight: 1.65, ..Default::default() }, // sandstone cliffs
+            MaterialRule { min_height: -h, max_height: h * 0.35, max_slope: 0.22, weight: 1.35, ..Default::default() }, // canyon floor sand
+            MaterialRule { weight: 0.0, ..Default::default() }, // no snow
+            MaterialRule { min_height: -h, max_height: h * 0.18, min_wetness: 0.65, max_slope: 0.18, weight: 0.9, ..Default::default() },
+            MaterialRule { weight: 0.0, ..Default::default() }, // road
+            MaterialRule { min_height: -h, max_height: h * 0.14, min_wetness: 0.85, max_slope: 0.14, weight: 1.0, ..Default::default() },
+        ],
+        TerrainKind::Dunes => [
+            MaterialRule { weight: 0.0, ..Default::default() }, // no grass
+            MaterialRule { min_height: -h, max_height: h * 0.26, max_slope: 0.14, weight: 0.45, ..Default::default() }, // gravel trough
+            MaterialRule { weight: 0.0, ..Default::default() }, // no rock
+            MaterialRule { min_height: -h, max_height: h * 2.0, max_slope: 1.0, weight: 1.6, ..Default::default() }, // sand everywhere
+            MaterialRule { weight: 0.0, ..Default::default() }, // no snow
+            MaterialRule { weight: 0.0, ..Default::default() }, // no mud
+            MaterialRule { weight: 0.0, ..Default::default() }, // no road
+            MaterialRule { weight: 0.0, ..Default::default() }, // no river
+        ],
+    }
 }
 
 /// Rule scoring one ground material layer per terrain vertex.
@@ -67,32 +119,112 @@ impl Default for MaterialRule {
     }
 }
 
+#[inline(always)]
 fn band(val: f32, lo: f32, hi: f32, feather: f32) -> f32 {
     if val < lo - feather || val > hi + feather {
         return 0.0;
     }
-    let up = if val < lo { ((val - (lo - feather)) / feather.max(1e-4)).clamp(0.0, 1.0) } else { 1.0 };
-    let dn = if val > hi { (((hi + feather) - val) / feather.max(1e-4)).clamp(0.0, 1.0) } else { 1.0 };
+    let up = if val < lo {
+        let t = ((val - (lo - feather)) / feather.max(1e-4)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    } else {
+        1.0
+    };
+    let dn = if val > hi {
+        let t = (((hi + feather) - val) / feather.max(1e-4)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    } else {
+        1.0
+    };
     up.min(dn)
 }
 
-/// How much each look counts at one height, together 1. `uneven` from -0.5 to 0.5 moves the borders between them.
-fn weights(tile: &TerrainTile, ix: usize, iz: usize, rules: &[MaterialRule], uneven: f32) -> [f32; MAX_MATERIALS] {
+/// Computes normalized weights for one sample with natural noise, aspect-aware snowline, and scree aprons.
+fn weights_at(
+    tile: &TerrainTile,
+    ix: usize,
+    iz: usize,
+    rules: &[MaterialRule],
+    kind: TerrainKind,
+    max_height: f32,
+    uneven: f32,
+    sun_xz: Vec2,
+) -> [f32; MAX_MATERIALS] {
     let idx = iz * tile.size + ix;
-    let h = tile.heights[idx] + uneven * 5.0;
-    let slope = tile.slope_at_grid(ix, iz) + uneven * 0.12;
+    let h_raw = tile.heights[idx];
+    let h = h_raw + uneven * (max_height * 0.08).clamp(2.5, 14.0);
+    let slope_raw = tile.slope_at_grid(ix, iz);
+    let slope = (slope_raw + uneven * 0.08).clamp(0.0, 1.0);
     let wet = tile.wetness[idx];
+    let dep = tile.deposit[idx];
+
+    // Slope aspect relative to sun direction: sun-facing slopes melt snow higher; shaded faces hold snow lower.
+    let x0 = ix.saturating_sub(1);
+    let x1 = (ix + 1).min(tile.size - 1);
+    let z0 = iz.saturating_sub(1);
+    let z1 = (iz + 1).min(tile.size - 1);
+    let dx = (tile.heights[iz * tile.size + x1] - tile.heights[iz * tile.size + x0])
+        / ((x1 - x0).max(1) as f32 * tile.cell_size);
+    let dz = (tile.heights[z1 * tile.size + ix] - tile.heights[z0 * tile.size + ix])
+        / ((z1 - z0).max(1) as f32 * tile.cell_size);
+    let n = Vec3::new(-dx, 1.0, -dz).normalize_or(Vec3::Y);
+    let sun_face = (n.x * sun_xz.x + n.z * sun_xz.y).clamp(-1.0, 1.0);
+
+    let h_feather = (max_height * 0.075).clamp(2.5, 16.0);
     let mut w = [0.0f32; MAX_MATERIALS];
     let mut sum = 0.0f32;
-    for (to, r) in w.iter_mut().zip(rules) {
-        let is_wet = if r.min_wetness <= 0.0 { 1.0 } else { ((wet - (r.min_wetness - 0.15)) / 0.25).clamp(0.0, 1.0) };
-        *to = band(h, r.min_height, r.max_height, 2.0) * band(slope, r.min_slope, r.max_slope, 0.08) * is_wet * r.weight.max(0.0);
-        sum += *to;
+    for (li, (to, r)) in w.iter_mut().zip(rules).enumerate() {
+        if r.weight <= 0.0 {
+            continue;
+        }
+        let is_wet = if r.min_wetness <= 0.0 {
+            1.0
+        } else {
+            let t = ((wet - (r.min_wetness - 0.16)) / 0.28).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let mut lh = h;
+        let mut ls = slope;
+        if li == MAT_SNOW as usize {
+            // Shaded slopes accumulate snow much lower; sunlit slopes clear earlier.
+            lh -= sun_face * (max_height * 0.14);
+            // Steep rock walls shed snow cleanly to expose dark granite beneath.
+            ls = slope_raw + uneven * 0.04;
+        }
+        let hf = if li == MAT_SAND as usize && matches!(kind, TerrainKind::Islands) { 2.2 } else { h_feather };
+        let sf = if li == MAT_SNOW as usize { 0.09 } else { 0.10 };
+        let mut val = band(lh, r.min_height, r.max_height, hf)
+            * band(ls, r.min_slope, r.max_slope, sf)
+            * is_wet
+            * r.weight.max(0.0);
+        // Talus deposit aprons beneath cliffs favor dirt/scree and rock over lush valley grass.
+        if li == MAT_DIRT as usize && dep > 0.15 {
+            val += dep * 0.75;
+        } else if li == MAT_ROCK as usize && dep > 0.30 && !matches!(kind, TerrainKind::Dunes) {
+            val += (dep - 0.30) * 0.65;
+        } else if li == MAT_GRASS as usize && dep > 0.25 {
+            val *= (1.0 - (dep - 0.25) * 0.75).clamp(0.2, 1.0);
+        }
+        *to = val;
+        sum += val;
+    }
+    // Never let high-altitude snow get overlaid by mud or river tracks.
+    if w[MAT_SNOW as usize] > 0.05 && matches!(kind, TerrainKind::Mountains) {
+        let damp = (1.0 - (w[MAT_SNOW as usize] * 2.2).clamp(0.0, 1.0)).max(0.0);
+        sum -= w[MAT_MUD as usize] * (1.0 - damp) + w[MAT_RIVER as usize] * (1.0 - damp);
+        w[MAT_MUD as usize] *= damp;
+        w[MAT_RIVER as usize] *= damp;
     }
     if sum <= 1e-6 {
-        w[0] = 1.0;
+        let fallback = match kind {
+            TerrainKind::Dunes | TerrainKind::Islands => MAT_SAND as usize,
+            TerrainKind::Canyon => MAT_DIRT as usize,
+            _ => MAT_GRASS as usize,
+        };
+        w[fallback] = 1.0;
     } else {
-        w.iter_mut().for_each(|v| *v /= sum);
+        let inv = 1.0 / sum;
+        w.iter_mut().for_each(|v| *v *= inv);
     }
     let painted = tile.paint_amount[idx].clamp(0.0, 1.0);
     if painted > 0.0 {
@@ -105,19 +237,30 @@ fn weights(tile: &TerrainTile, ix: usize, iz: usize, rules: &[MaterialRule], une
 /// Computes normalized 8-layer splat weights for every vertex of `tile` (each row sums to `1.0`).
 pub fn compute_splat_weights(tile: &TerrainTile, rules: &[MaterialRule]) -> Vec<[f32; MAX_MATERIALS]> {
     let s = tile.size;
-    (0..s * s).map(|i| weights(tile, i % s, i / s, rules, 0.0)).collect()
+    let sun_xz = Vec2::new(0.7, 0.7).normalize();
+    (0..s * s).map(|i| weights_at(tile, i % s, i / s, rules, TerrainKind::Hills, 80.0, 0.0, sun_xz)).collect()
 }
 
-/// How much of each look every height has, of 255, without the margin. Borders between heights and slopes are uneven.
+/// Legacy wrapper for `Hills` rules.
 pub fn looks(wide: &TerrainTile, max_height: f32) -> Vec<[u8; MAX_MATERIALS]> {
+    looks_for_kind(wide, max_height, TerrainKind::Hills)
+}
+
+/// Biome-aware normalized 255-sum splat looks for every interior vertex of `wide`.
+pub fn looks_for_kind(wide: &TerrainTile, max_height: f32, kind: TerrainKind) -> Vec<[u8; MAX_MATERIALS]> {
     let (m, size, from) = (wide.margin, wide.size - 2 * wide.margin, wide.world_origin());
-    let rules = default_material_rules(max_height);
+    let rules = rules_for_kind(kind, max_height);
+    // Morning/midday sun from SE pushes snowline slightly higher on south-east slopes.
+    let sun_xz = Vec2::new(0.65, 0.76).normalize();
     let mut out = Vec::with_capacity(size * size);
     for z in m..m + size {
+        let wz = from.z + z as f32 * wide.cell_size;
         for x in m..m + size {
-            let at = Vec2::new(from.x + x as f32 * wide.cell_size, from.z + z as f32 * wide.cell_size);
-            let uneven = noise::fractal(Vec3::new(at.x * 0.09, 0.5, at.y * 0.09), 3, 7) * 0.5;
-            let w = weights(wide, x, z, &rules, uneven);
+            let wx = from.x + x as f32 * wide.cell_size;
+            let (n1, _, _) = noise_d(wx * 0.025, wz * 0.025, 7);
+            let (n2, _, _) = noise_d(wx * 0.085 + 11.3, wz * 0.085 - 4.7, 19);
+            let uneven = (n1 * 0.65 + n2 * 0.35) * 0.55;
+            let w = weights_at(wide, x, z, &rules, kind, max_height, uneven, sun_xz);
             let mut row = w.map(|v| (v * 255.0) as u8);
             // Exactly 255 together, or it would be darker there.
             let rest = 255 - row.iter().map(|v| *v as u32).sum::<u32>().min(255);

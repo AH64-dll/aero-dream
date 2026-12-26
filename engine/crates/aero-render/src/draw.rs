@@ -6,7 +6,8 @@ use crate::camera::{cascades, jitter, view, Eye, CASCADES};
 use crate::data::*;
 use crate::effects::Effects;
 use crate::marks::{Marks, MarksPush};
-use crate::ground::{whole_material, LAYERS, LOOKS};
+use crate::ground::{biome_tint, looks_for, whole_material, LAYERS};
+use crate::plants::{wind_rows, Plants, GRASS_GROUPS_PER_PATCH};
 use crate::flat::{collect, Flat, Flats, Letters, Loaded, Patch, Run, Tag};
 use crate::bend::Bends;
 use crate::kept::{source_of, Kept};
@@ -25,11 +26,12 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const COMPUTE: [&str; 43] = [
+const COMPUTE: [&str; 44] = [
     "render/moved.comp",
     "render/blur.comp",
     "render/unsharp.comp",
     "render/focus.comp",
+    "render/ui_blur.comp",
     "render/air_wall.comp",
     "render/air_turns.comp",
     "render/air_move.comp",
@@ -113,12 +115,17 @@ pub struct Renderer {
     flat_list: u64,
     /// Words to put on top of the next pictures.
     pub tags: Vec<Tag>,
+    /// Window-resolution UI overlay drawn after all post-processing passes.
+    pub overlay: Option<crate::overlay::UiOverlay>,
     letters: Letters,
     white: Image,
     effects: Effects,
     airs: crate::air::Airs,
     waters: crate::water::Waters,
     grounds: crate::ground::Grounds,
+    plants: Plants,
+    plant_mats: BTreeMap<(String, u32), u32>,
+    plant_scene: u64,
     has_effects: bool,
     /// The last frame's data, while its commands are recorded.
     frame: u64,
@@ -213,7 +220,11 @@ impl Renderer {
         self.airs.destroy(gpu);
         self.waters.destroy(gpu);
         self.grounds.destroy(gpu);
+        self.plants.destroy(gpu);
         self.letters.destroy(gpu);
+        if let Some(overlay) = self.overlay {
+            overlay.destroy(gpu);
+        }
         gpu.destroy_image(&self.white);
         self.rays.destroy(gpu);
         gpu.destroy_image(&self.sky);
@@ -221,13 +232,14 @@ impl Renderer {
     }
 
     pub fn new(gpu: &mut Gpu, shaders: &Path) -> Result<Renderer> {
-        let drawings: [(&'static str, &[&'static str], &[Format]); 6] = [
+        let drawings: [(&'static str, &[&'static str], &[Format]); 7] = [
             ("clusters", &["render/cluster.mesh", "render/cluster.frag"], &[Format::Rg32u]),
             ("clusters with holes", &["render/cluster_holed.mesh", "render/cluster_holed.frag"], &[Format::Rg32u]),
             ("shadows", &["render/shadow.mesh"], &[]),
             ("shadows with holes", &["render/shadow_holed.mesh", "render/shadow_holed.frag"], &[]),
             ("flat in the world", &["render/flat.vert", "render/flat.frag"], &[Format::Rgba16f]),
             ("flat on the screen", &["render/flat.vert", "render/flat.frag"], &[Format::Rgba8]),
+            ("grass", &["render/plant_grass.mesh", "render/plant_grass.frag"], &[Format::Rgba8, Format::Rgba16f, Format::Rgba16f, Format::Rgba16f]),
         ];
         let book = Book::open(gpu, shaders, &COMPUTE, &drawings)?;
         let [width, height] = SKY;
@@ -237,7 +249,7 @@ impl Renderer {
         let white = gpu.image(&ImageDesc { width: 1, height: 1, ..Default::default() })?;
         gpu.now(|c| c.write_image(&white, 0, 0, &[255; 4]))?;
         let (letters, effects) = (Letters::new(gpu)?, Effects::new(gpu)?);
-        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), letters, white, effects, airs: Default::default(), waters: Default::default(), grounds: Default::default(), has_effects: false, library: Default::default(), waits: true, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), poses: Default::default(), book, lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
+        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, effects, airs: Default::default(), waters: Default::default(), grounds: Default::default(), plants: Plants::default(), plant_mats: BTreeMap::new(), plant_scene: 0, has_effects: false, library: Default::default(), waits: true, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), poses: Default::default(), book, lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
     }
 
     /// Uploads what the scene shows and isn't there yet, or has changed.
@@ -245,7 +257,15 @@ impl Renderer {
         self.library.poll();
         // One that may be needed soon goes to the GPU before something breaks.
         let ahead = self.library.next_ahead();
-        for name in scene.things.shapes.iter().chain(&self.library.broken_shapes()).chain(&ahead) {
+        let mut plant_names: Vec<String> = Vec::new();
+        self.library.plants(|plan| {
+            for item in &plan.items {
+                if !plant_names.iter().any(|n| n == item.shape_name) {
+                    plant_names.push(item.shape_name.to_string());
+                }
+            }
+        });
+        for name in scene.things.shapes.iter().chain(&self.library.broken_shapes()).chain(&ahead).chain(&plant_names) {
             let model = match self.library.get(name, self.waits) {
                 Ok(Some(model)) => model,
                 Ok(None) => continue,
@@ -276,7 +296,9 @@ impl Renderer {
             return;
         }
         let broken = self.library.broken_shapes();
-        let is_used = |name: &String| scene.things.shapes.contains(name) || broken.contains(name);
+        let is_used = |name: &String| {
+            scene.things.shapes.contains(name) || broken.contains(name) || name.starts_with("plant_")
+        };
         let old: Vec<String> = self.stocks.keys().filter(|n| !is_used(n)).cloned().collect();
         if old.len() <= MOST {
             return;
@@ -290,6 +312,16 @@ impl Renderer {
     pub fn half_size(&self, name: &str) -> Option<aero_math::Vec3> {
         let (least, most) = self.stocks.get(name)?.model.bounds();
         Some((most - least) * 0.5)
+    }
+
+    /// Sets the GPU memory budget for streamed material textures in bytes.
+    pub fn set_texture_budget(&mut self, bytes: u64) {
+        self.textures.set_budget_bytes(bytes);
+    }
+
+    /// Returns `(resident_bytes, StreamStats)` for streamed material textures.
+    pub fn texture_stats(&self) -> (u64, aero_assets::StreamStats) {
+        (self.textures.resident_bytes(), self.textures.streamer_stats())
     }
 
     /// The scene's material with its images, or that of the file of the model with this name if nobody has chosen
@@ -333,7 +365,11 @@ impl Renderer {
                 if image.is_empty() {
                     return (out, false);
                 }
-                let files = when_done(Box::new(|| library.image(image)));
+                let files = if let Some(recipe) = image.strip_prefix("paint:") {
+                    when_done(Box::new(|| library.paint(recipe, aero_assets::paint_tex::DEFAULT_PAINT_SIZE)))
+                } else {
+                    when_done(Box::new(|| library.image(image)))
+                };
                 if files[2] != PictureFile::None {
                     (out.roughness, out.metal) = (1.0, 1.0);
                 }
@@ -354,11 +390,35 @@ impl Renderer {
         (out, files.iter().any(|f| *f != PictureFile::None))
     }
 
-    /// All looks of ground: those of entities called `ground-grass` and so on, or the built-in ones.
-    fn looks(&mut self, scene: &Scene) -> [MaterialData; LAYERS] {
+    /// All looks of ground: those of entities called `ground-grass` and so on, or painted BC7/BC5 defaults.
+    fn looks(&mut self, scene: &Scene, kind: u32) -> [MaterialData; LAYERS] {
+        let palette = looks_for(kind);
         std::array::from_fn(|i| match scene.things.looks_of_ground[i] {
             Some(chosen) => self.material(scene, (chosen, NONE_U32, NONE_U32), "").0,
-            None => MaterialData { color: LOOKS[i].1.extend(1.0), roughness: LOOKS[i].2, repeat: Vec2::ONE, ..Default::default() },
+            None => {
+                let (name, fallback_color, fallback_rough) = palette[i];
+                let Some((recipe, repeat)) = aero_assets::paint_tex::default_ground_recipe(name) else {
+                    return MaterialData { color: fallback_color.extend(1.0), roughness: fallback_rough, repeat: Vec2::ONE, ..Default::default() };
+                };
+                let (library, waits) = (&self.library, self.waits);
+                let start = Instant::now();
+                let files = loop {
+                    let files = library.paint(recipe, aero_assets::paint_tex::DEFAULT_PAINT_SIZE);
+                    if !waits || !files.contains(&PictureFile::Waiting) || start.elapsed() > Duration::from_secs(120) {
+                        break files;
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                    library.poll();
+                };
+                if files[0..3].iter().any(|f| !matches!(f, PictureFile::Ready(_))) {
+                    return MaterialData { color: fallback_color.extend(1.0), roughness: fallback_rough, repeat: Vec2::ONE, ..Default::default() };
+                }
+                let mut out = MaterialData { color: biome_tint(kind, i).extend(1.0), roughness: 1.0, metal: 1.0, repeat: Vec2::splat(repeat), ..Default::default() };
+                for (number, file) in out.images.iter_mut().zip(&files) {
+                    *number = self.textures.number(file);
+                }
+                out
+            }
         })
     }
 
@@ -487,10 +547,11 @@ impl Renderer {
         kept.follow(self, scene, part, targets.frames == 0);
         self.add_lively(c, kept, scene, part)?;
         let library = self.library.clone();
-        let (squares, whose) = library.ground(|plan| Ok::<_, String>((self.grounds.step(c, plan)?, plan.entity)))?;
+        self.letters.use_game_dir(c, library.folder().as_deref())?;
+        let (squares, whose, ground_kind) = library.ground(|plan| Ok::<_, String>((self.grounds.step(c, plan)?, plan.entity, plan.kind)))?;
         let has_ground = !squares.is_empty();
         if has_ground {
-            let mut looks = self.looks(scene).to_vec();
+            let mut looks = self.looks(scene, ground_kind).to_vec();
             looks.push(whole_material(kept.first_look()));
             let whole = kept.look(&looks) + LAYERS as u32;
             let first = kept.instance_count();
@@ -503,12 +564,89 @@ impl Renderer {
         self.clusters = kept.clusters;
         self.drawn.clone_from(&kept.owners);
         self.make_lists(c.gpu, kept.clusters)?;
+        self.textures.consume_feedback(c.gpu);
         self.textures.load(c, self.waits)?;
         // Those that were asked for just now may be there.
         kept.refresh(self, scene);
         if has_ground {
-            kept.look(&self.looks(scene));
+            kept.look(&self.looks(scene, ground_kind));
         }
+        // Push scattered trees, bushes, stones, and flowers with wind sway, motion vectors, and still rays.
+        if self.plant_scene != scene.number {
+            self.plant_mats.clear();
+            self.plant_scene = scene.number;
+        }
+        let now_s = (scene.seconds + (part as f64 - 1.0) * scene.dt as f64) as f32;
+        let prev_s = (scene.seconds + (part as f64 - 2.0) * scene.dt as f64) as f32;
+        let wind = scene.sky.wind;
+        let eye_pos = eye.place.position;
+        let plant_items = library.plants(|plan| (plan.entity, plan.items.clone()));
+        if !plant_items.1.is_empty() {
+            let plant_owner = plant_items.0;
+            for item in &plant_items.1 {
+                let max_d = match item.shape_name {
+                    "plant_flower" | "plant_stone" => 85.0,
+                    "plant_bush" => 170.0,
+                    "plant_boulder" => 260.0,
+                    _ => 420.0,
+                };
+                if (item.position - eye_pos).length_squared() > max_d * max_d {
+                    continue;
+                }
+                let Some(stock) = self.stocks.get(item.shape_name) else { continue };
+                let (m_now, _) = wind_rows(item.position, item.yaw, item.scale, item.wind_sway, wind, now_s);
+                let (m_old, _) = wind_rows(item.position, item.yaw, item.scale, item.wind_sway, wind, prev_s);
+                let (m_still, _) = wind_rows(item.position, item.yaw, item.scale, 0.0, wind, now_s);
+                let now_rows = rows(&m_now);
+                let old_rows = rows(&m_old);
+                let still_rows = rows(&m_still);
+                let meshes_info: Vec<_> = stock.meshes.iter().map(|m| {
+                    (m.data, m.part.cluster_count, m.part.material_index, m.structure)
+                }).collect();
+                let mats = stock.model.cooked.materials();
+                for (m_data, clusters, own, structure) in meshes_info {
+                    if clusters == 0 { continue; }
+                    let key = (item.shape_name.to_string(), own);
+                    let mat_idx = *self.plant_mats.entry(key).or_insert_with(|| {
+                        let cm = mats.get(own as usize).copied().unwrap_or_default();
+                        let md = MaterialData {
+                            color: Vec4::from_array(cm.base_color),
+                            shine: Vec3::from_array(cm.emissive) * (cm.emissive_strength * SHINE),
+                            roughness: cm.roughness,
+                            metal: cm.metallic,
+                            cutoff: cm.alpha_cutoff,
+                            clear: cm.transmission,
+                            coat: cm.clearcoat,
+                            coat_rough: cm.clearcoat_roughness.clamp(0.045, 0.3),
+                            fuzz: cm.fuzz,
+                            waxy: cm.waxy,
+                            repeat: Vec2::ONE,
+                            ..Default::default()
+                        };
+                        kept.push_material(md)
+                    });
+                    let mesh_idx = kept.push_mesh(m_data);
+                    let inst = Instance {
+                        rows: now_rows,
+                        before: old_rows,
+                        mesh: mesh_idx,
+                        material: mat_idx,
+                        entity: plant_owner.index,
+                        size: item.scale,
+                        flags: if item.is_still { STILL } else { 0 },
+                    };
+                    let inst_idx = kept.push(inst, plant_owner, clusters);
+                    if let Some(st) = structure {
+                        self.rays.add_still(st, still_rows, inst_idx);
+                    }
+                }
+            }
+        }
+        let (feedback, feedback_cols, feedback_rows) =
+            self.textures.prepare_feedback(c, targets.size[0], targets.size[1])?;
+        let min_lods = c.data(self.textures.min_lods())?;
+        let current_mips = c.data(self.textures.current_mips())?;
+        let tex_table_len = self.textures.min_lods().len().min(self.textures.current_mips().len()) as u32;
         self.troubles.append(&mut self.textures.troubles);
         c.zone("bend", |c| self.bends.run(c, &self.book))?;
         let lists = self.lists.as_ref().ok_or("no lists")?;
@@ -624,6 +762,13 @@ impl Renderer {
             airs: air.list,
             air_count: air.count,
             fog_thins,
+            feedback,
+            min_lods,
+            current_mips,
+            feedback_cols,
+            feedback_rows,
+            tex_table_len,
+            stream_pad: 0,
         };
         let frame = c.data(&[frame])?;
         self.frame = frame;
@@ -647,6 +792,26 @@ impl Renderer {
             c.barrier(from, to);
             let push = MarksPush { frame, cells, marks, to: [targets.color.storage, targets.normal.storage, targets.glow.storage] };
             c.zone("marks", |c| c.dispatch(&put, &push, small));
+        }
+        let has_grass = library.plants(|plan| {
+            self.plants.prepare(c, frame, plan, eye.place.position, matrix, scene.sky.wind, now as f32)
+        })?;
+        if has_grass {
+            let grass = get("grass")?;
+            c.barrier(from, Commands::RASTER);
+            let colors = [
+                Target::keep(&targets.color),
+                Target::keep(&targets.normal),
+                Target::keep(&targets.motion),
+                Target::keep(&targets.glow),
+            ];
+            let area = Some([0, 0, targets.size[0], targets.size[1]]);
+            c.zone("grass", |c| {
+                c.begin(&Pass { colors: &colors, depth: Some(Target::keep(&targets.depth)), area, ..Default::default() });
+                c.draw_mesh(&grass, &self.plants.push, [self.plants.patch_count, GRASS_GROUPS_PER_PATCH, 1]);
+                c.end();
+            });
+            c.barrier(Commands::RASTER, Commands::COMPUTE);
         }
         let sky = get("render/sky.comp")?;
         c.zone("sky", |c| {
@@ -788,7 +953,8 @@ impl Renderer {
             c.barrier(from, to);
         }
         if is_topped {
-            self.draw_flat(c, targets, scene, eye, part, steady)?;
+            let sun_seen = if rays != 0 && lamps[0] != 0 { targets.sun_seen[1 + this].texture } else { 0 };
+            self.draw_flat(c, targets, scene, eye, part, steady, sun_seen)?;
         }
 
         let get = |name: &str| self.book.get(name);
@@ -816,6 +982,9 @@ impl Renderer {
             c.dispatch(&finish, &push, full);
         });
         self.draw_screen(c, targets)?;
+        if let Some(overlay) = &mut self.overlay {
+            overlay.draw(c, &self.book, targets)?;
+        }
         c.barrier(Commands::ALL, Commands::ALL);
         targets.frames += 1;
         targets.before = steady;
@@ -824,9 +993,9 @@ impl Renderer {
     }
 
     /// Sprites, words and particles on top of the joined frames.
-    fn draw_flat(&mut self, c: &mut Commands, targets: &Targets, scene: &Scene, eye: &Eye, part: f32, matrix: aero_math::Mat4) -> Result<()> {
+    fn draw_flat(&mut self, c: &mut Commands, targets: &Targets, scene: &Scene, eye: &Eye, part: f32, matrix: aero_math::Mat4, sun_seen: u32) -> Result<()> {
         let sky = self.sky.texture;
-        let (effects, view) = c.zone("effects", |c| self.effects.step(c, targets, scene, eye, matrix, sky, part, &self.airs, &self.library))?;
+        let (effects, view) = c.zone("effects", |c| self.effects.step(c, targets, scene, eye, matrix, sky, sun_seen, part, &self.airs, &self.library))?;
         let mut images = Vec::with_capacity(scene.pictures.len());
         for name in &scene.pictures {
             let nothing = Loaded { texture: self.white.texture, size: [1, 1] };
@@ -840,16 +1009,31 @@ impl Renderer {
             });
         }
         let size = Vec2::new(targets.output_size[0] as f32, targets.output_size[1] as f32);
-        for is_again in [false, true] {
+        if !self.waits {
+            // Drain finished background glyphs before collecting so they show one frame earlier.
+            self.letters.sync(c, false)?;
             self.flats = collect(scene, &mut self.letters, &images, &effects, eye, part, size.x / size.y);
             crate::flat::tags(&self.tags, &mut self.letters, &mut self.flats.all, size);
-            // Letters that were asked for just now get their places. A shot waits for them.
-            if is_again || !self.letters.sync(c, self.waits)? || !self.waits {
-                break;
+        } else {
+            for is_again in [false, true] {
+                self.flats = collect(scene, &mut self.letters, &images, &effects, eye, part, size.x / size.y);
+                crate::flat::tags(&self.tags, &mut self.letters, &mut self.flats.all, size);
+                // Letters that were asked for just now get their places. A shot waits for them.
+                if is_again || !self.letters.sync(c, true)? {
+                    break;
+                }
             }
         }
         self.flat_list = c.data(&self.flats.all)?;
         if self.flats.runs.is_empty() {
+            return Ok(());
+        }
+        let has_world_flats = self.flats.runs.iter().any(|r| matches!(r, Run::Flats(..)));
+        let has_effects = !effects.is_empty();
+        if has_effects && !has_world_flats {
+            c.barrier(Commands::COMPUTE, Commands::RASTER);
+            c.zone("effects half", |c| self.effects.draw_half(c, targets, &view))?;
+            c.barrier(Commands::RASTER, Commands::COMPUTE);
             return Ok(());
         }
         let pipeline = self.book.get("flat in the world")?;

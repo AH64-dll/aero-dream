@@ -108,6 +108,7 @@ impl Show {
             gpu.load_cache(&old)?;
         }
         let mut renderer = Renderer::new(gpu, &setup.shaders)?;
+        renderer.overlay = Some(aero_render::UiOverlay::new(gpu, Some(&setup.folder))?);
         let new = gpu.save_cache();
         if let Some(path) = cache.filter(|_| new.len() != old.len()) {
             // Only speed is lost if this can't be written.
@@ -190,10 +191,19 @@ impl Show {
         Some([local.x, local.y])
     }
 
+    pub(crate) fn paint_ui(&mut self, ui: &crate::interface::SharedUi) {
+        if let Some(overlay) = &mut self.renderer.overlay {
+            crate::interface::paint_overlay(ui, overlay, self.targets.output_size);
+        }
+    }
+
     /// Writes a picture to a file and says where it is.
-    pub fn shoot(&mut self, game: &Game, shot: &Shot, folder: &std::path::Path) -> Result<String> {
+    pub fn shoot(&mut self, game: &Game, shot: &Shot, folder: &std::path::Path, ui: &crate::interface::SharedUi) -> Result<String> {
         let from = if shot.from.is_empty() { None } else { Some(game.world.find(&shot.from)?) };
         let height = (shot.width * self.size[1] / self.size[0]).clamp(64, 4096);
+        if let Some(overlay) = &mut self.renderer.overlay {
+            crate::interface::paint_overlay(ui, overlay, [shot.width, height]);
+        }
         let (eye, before) = (self.scene.eye(from, 1.0), self.scene.eye(from, 0.0));
         let name = |s: &Sight| seen(&game.world, s, None).map(|s| s.name);
         let name: Option<&dyn Fn(&Sight) -> Option<String>> = if shot.names { Some(&name) } else { None };

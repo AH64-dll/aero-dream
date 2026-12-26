@@ -5,7 +5,8 @@ use crate::edits::{
     encode_empty_header, parse_ground_command, with_heights, GroundCmd, TerrainEdit,
 };
 use crate::heightfield::{TerrainKind, TerrainTile};
-use crate::splat::{looks, material_name};
+use crate::plants::{build_grass_patches, scatter_plants, GrassPatch, PlantInstance, TreeCollider};
+use crate::splat::{looks_for_kind, material_name, MAX_MATERIALS};
 use aero_game::{Around, Said, System};
 use aero_jobs::Pool;
 use aero_math::{Vec2, Vec3};
@@ -33,11 +34,14 @@ pub struct SolidSquare {
     pub tile: Arc<TerrainTile>,
 }
 
-/// Cached tile storing both unedited base heights (for fast edit moves) and edited output.
+/// Cached tile storing base heights, edited output, splat looks, and scattered plants/grass.
 struct Kept {
     base_wide: Arc<TerrainTile>,
     wide: TerrainTile,
     tile: Arc<TerrainTile>,
+    looks: Vec<[u8; MAX_MATERIALS]>,
+    plants: Vec<PlantInstance>,
+    grass: Vec<GrassPatch>,
     stamp: u64,
     mesh: Arc<GroundMesh>,
 }
@@ -71,6 +75,7 @@ pub struct TerrainSystem {
     seen_from: Option<[i32; 2]>,
     is_whole: bool,
     round: u64,
+    version: u64,
     ask: Sender<Job>,
     answers: Receiver<Done>,
 }
@@ -102,6 +107,7 @@ impl Default for TerrainSystem {
             seen_from: None,
             is_whole: false,
             round: 0,
+            version: 0,
             ask,
             answers,
         }
@@ -123,7 +129,7 @@ fn apply_from_base(ground: &Terrain, base_wide: Arc<TerrainTile>, edits: &[Terra
             apply_edit_to_tile(&mut wide, e);
         }
     }
-    finish(ground, base_wide, wide)
+    finish(ground, base_wide, wide, edits)
 }
 
 fn make(ground: &Terrain, key: GroundKey, edits: &[TerrainEdit], pool: &Pool) -> Kept {
@@ -135,16 +141,25 @@ fn make(ground: &Terrain, key: GroundKey, edits: &[TerrainEdit], pool: &Pool) ->
     apply_from_base(ground, base_wide, edits)
 }
 
-fn finish(ground: &Terrain, base_wide: Arc<TerrainTile>, wide: TerrainTile) -> Kept {
+fn finish(ground: &Terrain, base_wide: Arc<TerrainTile>, wide: TerrainTile, edits: &[TerrainEdit]) -> Kept {
     let size = ground.size as usize;
+    let kind = TerrainKind::from_u32(ground.kind);
     let (skip, row) = (MARGIN - 1, size + 2);
     let heights: Vec<f32> = wide.heights.chunks(wide.size)
         .skip(skip).take(row)
         .flat_map(|r| &r[skip..skip + row])
         .copied()
         .collect();
-    let looks = looks(&wide, ground.height);
+    let looks = looks_for_kind(&wide, ground.height, kind);
     let tile = Arc::new(wide.cropped());
+    let (plants, grass) = if tile.cell_size <= 2.5 && !matches!(kind, TerrainKind::Flat) {
+        (
+            scatter_plants(&tile, &looks, kind, ground.height, ground.seed, edits),
+            build_grass_patches(&tile, &looks, kind, ground.seed, edits),
+        )
+    } else {
+        (Vec::new(), Vec::new())
+    };
     let square = GroundSquare {
         corner: tile.world_origin(), cell: tile.cell_size, size, heights: &heights, looks: &looks,
     };
@@ -152,7 +167,7 @@ fn finish(ground: &Terrain, base_wide: Arc<TerrainTile>, wide: TerrainTile) -> K
     let stamp = tile.heights.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
         (h ^ v.to_bits() as u64).wrapping_mul(0x100_0000_01b3)
     });
-    Kept { base_wide, wide, tile, stamp, mesh }
+    Kept { base_wide, wide, tile, looks, plants, grass, stamp, mesh }
 }
 
 fn hits_box(tile: &TerrainTile, least: Vec2, most: Vec2) -> bool {
@@ -188,22 +203,34 @@ fn next_order(world: &World) -> u32 {
     rows::<Earth>(world).1.iter().map(|e| e.order).max().map_or(1, |m| m.saturating_add(1))
 }
 
-fn dirty_height_boxes(old: &[EarthRow], new: &[EarthRow]) -> Vec<(Vec2, Vec2)> {
-    let mut boxes = Vec::new();
+fn dirty_boxes(old: &[EarthRow], new: &[EarthRow]) -> (Vec<(Vec2, Vec2)>, Vec<(Vec2, Vec2)>) {
+    let mut height_boxes = Vec::new();
+    let mut plant_boxes = Vec::new();
     let max_len = old.len().max(new.len());
     for i in 0..max_len {
         match (old.get(i), new.get(i)) {
             (Some(a), Some(b)) if a == b => {}
             (Some(a), Some(b)) => {
-                if a.3.affects_heights() { boxes.push(bounds(&a.3)); }
-                if b.3.affects_heights() { boxes.push(bounds(&b.3)); }
+                let (ba, bb) = (bounds(&a.3), bounds(&b.3));
+                if a.3.affects_heights() { height_boxes.push(ba); }
+                if b.3.affects_heights() { height_boxes.push(bb); }
+                plant_boxes.push(ba);
+                plant_boxes.push(bb);
             }
-            (Some(a), None) => if a.3.affects_heights() { boxes.push(bounds(&a.3)); },
-            (None, Some(b)) => if b.3.affects_heights() { boxes.push(bounds(&b.3)); },
+            (Some(a), None) => {
+                let ba = bounds(&a.3);
+                if a.3.affects_heights() { height_boxes.push(ba); }
+                plant_boxes.push(ba);
+            }
+            (None, Some(b)) => {
+                let bb = bounds(&b.3);
+                if b.3.affects_heights() { height_boxes.push(bb); }
+                plant_boxes.push(bb);
+            }
             (None, None) => {}
         }
     }
-    boxes
+    (height_boxes, plant_boxes)
 }
 
 impl TerrainSystem {
@@ -237,6 +264,43 @@ impl TerrainSystem {
         self.edits.len()
     }
 
+    /// Monotonic counter incremented whenever solid squares, seen squares, edits, or terrain config change.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Active terrain kind (0 hills, 1 mountains, 2 islands, 3 canyon, 4 dunes, 5 flat).
+    pub fn kind(&self) -> u32 {
+        self.ground.map_or(0, |g| g.kind)
+    }
+
+    /// Scattered plants and stones across all currently visible squares.
+    pub fn plants(&self) -> impl Iterator<Item = &PlantInstance> + '_ {
+        self.seen.iter().filter_map(|k| self.kept.get(k)).flat_map(|k| k.plants.iter())
+    }
+
+    /// Tightly bounded grass patches across all currently visible fine squares.
+    pub fn grass_patches(&self) -> impl Iterator<Item = &GrassPatch> + '_ {
+        self.seen.iter().filter_map(|k| self.kept.get(k)).flat_map(|k| k.grass.iter())
+    }
+
+    /// Solid tree trunks and boulders near `center` for physics (`aero-mech`).
+    pub fn tree_colliders(&self, center: Vec3, radius: f32) -> Vec<TreeCollider> {
+        let r2 = radius.max(0.0) * radius.max(0.0);
+        let mut out = Vec::new();
+        for key in &self.solid {
+            let Some(kept) = self.kept.get(key) else { continue };
+            for p in &kept.plants {
+                let Some(tr) = p.solid_radius() else { continue };
+                let (dx, dz) = (p.position.x - center.x, p.position.z - center.z);
+                if dx * dx + dz * dz <= r2 + tr * tr + 4.0 {
+                    out.push(TreeCollider { position: p.position, radius: tr, height: p.solid_height() });
+                }
+            }
+        }
+        out
+    }
+
     /// Waits until everything that is asked for in the background is there.
     pub fn finish_waiting(&mut self) {
         while !self.waiting.is_empty() {
@@ -258,15 +322,26 @@ impl TerrainSystem {
         if new_rows == self.applied_rows {
             return;
         }
-        let dirty = dirty_height_boxes(&self.applied_rows, &new_rows);
+        let (dirty, dirty_plants) = dirty_boxes(&self.applied_rows, &new_rows);
         let new_edits: Arc<Vec<TerrainEdit>> = Arc::new(new_rows.iter().map(|r| r.3.clone()).collect());
         self.applied_rows = new_rows;
         self.edits = new_edits;
         self.edit_stamp = self.edit_stamp.wrapping_add(1);
+        let Some(ground) = self.ground else { return };
         if dirty.is_empty() {
+            if !dirty_plants.is_empty() {
+                let kind = TerrainKind::from_u32(ground.kind);
+                let edits = &self.edits;
+                for kept in self.kept.values_mut() {
+                    if dirty_plants.iter().any(|&(a, b)| hits_box(&kept.tile, a, b)) {
+                        kept.plants = scatter_plants(&kept.tile, &kept.looks, kind, ground.height, ground.seed, edits);
+                        kept.grass = build_grass_patches(&kept.tile, &kept.looks, kind, ground.seed, edits);
+                    }
+                }
+                self.version = self.version.wrapping_add(1);
+            }
             return;
         }
-        let Some(ground) = self.ground else { return };
         // Invalidate background jobs whose squares may overlap the changed region.
         let mut stale_waiting = false;
         for key in &self.waiting {
@@ -288,12 +363,18 @@ impl TerrainSystem {
             .filter(|k| dirty.iter().any(|&(a, b)| hits_box(&k.wide, a, b)))
             .collect();
         if !hit.is_empty() {
-            pool.slices(&mut hit, 1, |_, all| {
-                for kept in all {
-                    let base = kept.base_wide.clone();
-                    **kept = apply_from_base(&ground, base, &edits);
-                }
-            });
+            if hit.len() >= 2 {
+                pool.slices(&mut hit, 1, |_, all| {
+                    for kept in all {
+                        let base = kept.base_wide.clone();
+                        **kept = apply_from_base(&ground, base, &edits);
+                    }
+                });
+            } else {
+                let base = hit[0].base_wide.clone();
+                *hit[0] = apply_from_base(&ground, base, &edits);
+            }
+            self.version = self.version.wrapping_add(1);
         }
     }
 
@@ -306,7 +387,12 @@ impl TerrainSystem {
     fn at(&mut self, at: Vec2, pool: &Pool) -> Option<&Kept> {
         let (ground, key) = (self.ground?, self.key_at(at));
         let edits = &self.edits;
-        Some(self.kept.entry(key).or_insert_with(|| make(&ground, key, edits, pool)))
+        if !self.kept.contains_key(&key) {
+            let kept = make(&ground, key, edits, pool);
+            self.kept.insert(key, kept);
+            self.version = self.version.wrapping_add(1);
+        }
+        self.kept.get(&key)
     }
 
     fn height(&mut self, at: Vec2, pool: &Pool) -> f32 {
@@ -315,14 +401,14 @@ impl TerrainSystem {
 
     /// Height, slope from 0 to 1, and what is there.
     pub fn query_at(&mut self, at: Vec2, pool: &Pool) -> Result<(f32, f32, &'static str), String> {
-        let height = self.ground.map_or(1.0, |g| g.height);
+        let (height, kind) = self.ground.map_or((1.0, TerrainKind::Hills), |g| (g.height, TerrainKind::from_u32(g.kind)));
         let kept = self.at(at, pool).ok_or("there is no terrain. Give an entity the component 'terrain'")?;
         let tile = &kept.tile;
         let from = tile.world_origin();
         let (x, z) = (at.x - from.x, at.y - from.z);
         let slope = (1.0 - tile.normal_at_local(x, z).y).clamp(0.0, 1.0);
         let near = |v: f32| ((v / tile.cell_size).round() as usize).min(tile.size - 1);
-        let parts = looks(&kept.wide, height)[near(z) * tile.size + near(x)];
+        let parts = looks_for_kind(&kept.wide, height, kind)[near(z) * tile.size + near(x)];
         let most = (0..parts.len()).max_by_key(|i| (parts[*i], usize::MAX - i)).unwrap_or(0);
         Ok((tile.height_at_local(x, z), slope, material_name(most)))
     }
@@ -332,6 +418,7 @@ impl TerrainSystem {
             return;
         }
         self.kept.entry(done.key).or_insert(done.kept);
+        self.version = self.version.wrapping_add(1);
     }
 
     fn choose_solid(&self, world: &World, ground: &Terrain) -> Vec<GroundKey> {
@@ -419,6 +506,7 @@ impl TerrainSystem {
         self.seen_from = None;
         self.last_versions = None;
         self.round += 1;
+        self.version = self.version.wrapping_add(1);
     }
 }
 
@@ -434,7 +522,11 @@ impl System for TerrainSystem {
             self.take(done);
         }
 
-        self.solid = self.choose_solid(world, &ground);
+        let new_solid = self.choose_solid(world, &ground);
+        if new_solid != self.solid {
+            self.solid = new_solid;
+            self.version = self.version.wrapping_add(1);
+        }
         let mut missing: Vec<GroundKey> =
             self.solid.iter().filter(|k| !self.kept.contains_key(k)).copied().collect();
         let camera = rows::<Camera>(world).0.iter().filter_map(|i| {
@@ -457,12 +549,32 @@ impl System for TerrainSystem {
             }
             self.seen_from = Some(from);
         }
-        let mut made: Vec<(GroundKey, Option<Kept>)> = missing.into_iter().map(|k| (k, None)).collect();
-        let edits = &self.edits;
-        around.pool.slices(&mut made, 1, |_, all| {
-            all.iter_mut().for_each(|(key, to)| *to = Some(make(&ground, *key, edits, &Pool::new(1))))
-        });
-        self.kept.extend(made.into_iter().filter_map(|(k, m)| Some((k, m?))));
+        if !missing.is_empty() {
+            let mut made: Vec<(GroundKey, Option<Kept>)> = missing.into_iter().map(|k| (k, None)).collect();
+            let edits = &self.edits;
+            around.pool.slices(&mut made, 1, |_, all| {
+                all.iter_mut().for_each(|(key, to)| *to = Some(make(&ground, *key, edits, &Pool::new(1))))
+            });
+            self.kept.extend(made.into_iter().filter_map(|(k, m)| Some((k, m?))));
+            self.version = self.version.wrapping_add(1);
+        }
+
+        // Prefetch the 1-square ring around active solid squares on the background thread
+        // so moving actors never trigger synchronous tile builds.
+        for &key in &self.solid {
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    if dx == 0 && dz == 0 {
+                        continue;
+                    }
+                    let nk = GroundKey { level: 0, x: key.x + dx, z: key.z + dz };
+                    if !self.kept.contains_key(&nk) && self.waiting.insert(nk) {
+                        let job = Job { key: nk, ground, edits: self.edits.clone(), round: self.round };
+                        let _ = self.ask.send(job);
+                    }
+                }
+            }
+        }
 
         if !wanted.is_empty() {
             self.is_whole = true;
@@ -477,10 +589,13 @@ impl System for TerrainSystem {
                 }
             }
             if self.is_whole {
-                self.seen = wanted;
+                if self.seen != wanted {
+                    self.seen = wanted;
+                    self.version = self.version.wrapping_add(1);
+                }
                 self.waiting.clear();
                 let used: BTreeSet<GroundKey> = self.seen.iter().chain(&self.solid).copied().collect();
-                if self.kept.len() > used.len() * 2 {
+                if self.kept.len() > used.len() * 2 + 16 {
                     self.kept.retain(|k, _| used.contains(k));
                 }
             }

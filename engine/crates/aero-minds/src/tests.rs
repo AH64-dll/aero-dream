@@ -47,6 +47,9 @@ pub(crate) fn wish_of(w: &World, e: Entity) -> Vec3 {
 fn navmesh_builds_from_static_bodies_incrementally() {
     let mut w = new_world();
     spawn_static_box(&mut w, Vec3::new(0.0, -0.5, 0.0), Vec3::new(10.0, 0.5, 10.0));
+    let agent = spawn_agent(&mut w, Vec3::new(0.0, 0.9, 0.0), false);
+    w.add(agent, w.table_number(Goal::NAME).unwrap()).unwrap();
+    w.set(agent, Goal::NAME, "position", &Value::Vec3(Vec3::new(8.0, 0.9, 0.0))).unwrap();
     let mut m = Minds::new();
     m.tiles_per_tick = 1;
     let pool = Pool::new(2);

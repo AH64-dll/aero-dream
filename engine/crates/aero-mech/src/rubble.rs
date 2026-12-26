@@ -174,6 +174,31 @@ impl Rubble {
 }
 
 impl Mechanics {
+    /// Monotonic counter bumped whenever open rubble changes (add/split/remove/crumble).
+    pub fn rubble_version(&self) -> u64 { self.rubble_ver }
+
+    /// True if any open broken object has at least one awake loose piece (O(min(awake, rubble))).
+    pub fn has_awake_rubble(&self) -> bool {
+        if self.phys.awake_indices().is_empty() || self.rubble.is_empty() {
+            return false;
+        }
+        let awake = self.phys.awake_indices();
+        if awake.len() <= self.last_piece_count.max(64) {
+            return awake.iter().any(|&bi| {
+                let i = bi as usize;
+                self.phys.bodies.is_dynamic(i)
+                    && self.body_to_entity.get(i).is_some_and(|e| {
+                        !e.is_none() && self.rubble.get(&e.index).is_some_and(|r| r.is_open)
+                    })
+            });
+        }
+        self.rubble.values().any(|r| {
+            r.is_open && r.pieces.iter().any(|p| {
+                self.phys.is_valid(p.body) && !self.phys.bodies.is_asleep(p.body.index as usize)
+            })
+        })
+    }
+
     /// Everything that has lost a piece.
     pub fn rubble(&self) -> Vec<RubbleView<'_>> {
         self.rubble.values().filter(|r| r.is_open).map(|r| {
@@ -516,7 +541,9 @@ impl Mechanics {
             }
         }
         self.strain(pool, &mut broke);
-        self.come_off(world, &broke);
+        if !broke.is_empty() || !self.pending_breaks.is_empty() {
+            self.come_off(world, &broke);
+        }
         for (body, way, speed) in through {
             if self.phys.is_valid(body) && self.phys.bodies.is_dynamic(body.index as usize) {
                 let i = body.index as usize;
@@ -556,10 +583,11 @@ impl Mechanics {
     }
 
     pub(crate) fn come_off(&mut self, world: &mut World, broke: &[(Entity, Entity, Vec3)]) {
-        if broke.is_empty() { return; }
+        if broke.is_empty() && self.pending_breaks.is_empty() { return; }
+        const MAX_NEW_BODIES_PER_TICK: usize = 700;
         let mut done: Vec<Broke> = Vec::new();
-        let mut open: Vec<(u32, Entity, Vec3)> = broke.iter()
-            .map(|b| (b.0.index, b.1, b.2)).collect();
+        let mut open: Vec<(u32, Entity, Vec3)> = std::mem::take(&mut self.pending_breaks);
+        open.extend(broke.iter().map(|b| (b.0.index, b.1, b.2)));
         open.sort_by_key(|o| o.0);
         open.dedup_by_key(|o| o.0);
         let mut shifted = false;
@@ -567,10 +595,17 @@ impl Mechanics {
         let mut all_gone: Vec<BodyId> = Vec::new();
         let mut all_drop_shapes: Vec<ShapeId> = Vec::new();
         let mut dirty_boxes: Vec<Aabb> = Vec::new();
+        let mut spawned_total = 0usize;
         while !open.is_empty() {
             let mut next: Vec<(u32, Entity, Vec3)> = Vec::new();
+            let mut deferred: Vec<(u32, Entity, Vec3)> = Vec::new();
             for (index, other, at) in open {
-                let mut lost = self.regroup(index, tick, &mut all_gone, &mut all_drop_shapes);
+                if spawned_total >= MAX_NEW_BODIES_PER_TICK {
+                    deferred.push((index, other, at));
+                    continue;
+                }
+                let (mut lost, spawned) = self.regroup(index, tick, &mut all_gone, &mut all_drop_shapes);
+                spawned_total += spawned;
                 lost.sort_unstable();
                 let Some(r) = self.rubble.get(&index) else { continue };
                 if lost.is_empty() { continue; }
@@ -587,6 +622,13 @@ impl Mechanics {
                     }
                 }
             }
+            if !deferred.is_empty() {
+                deferred.extend(next);
+                deferred.sort_by_key(|o| o.0);
+                deferred.dedup_by_key(|o| o.0);
+                self.pending_breaks = deferred;
+                break;
+            }
             open = next;
         }
         if !all_gone.is_empty() {
@@ -596,6 +638,7 @@ impl Mechanics {
         if shifted { self.share_burdens(); }
         for bb in dirty_boxes { self.mark_nav_dirty(bb); }
         if done.is_empty() { return; }
+        self.rubble_ver = self.rubble_ver.wrapping_add(1);
         let kind = world.texts.put("shatter");
         for b in done {
             world.events.send(Event {
@@ -614,10 +657,11 @@ impl Mechanics {
         tick: u64,
         all_gone: &mut Vec<BodyId>,
         all_drop_shapes: &mut Vec<ShapeId>,
-    ) -> Vec<u32> {
-        let Some(mut r) = self.rubble.remove(&index) else { return Vec::new() };
+    ) -> (Vec<u32>, usize) {
+        let Some(mut r) = self.rubble.remove(&index) else { return (Vec::new(), 0) };
         let pattern = r.pattern.clone();
         let cell_shapes = self.shared_cell_shapes(&pattern);
+        let mut spawned = 0usize;
         let mut lost: Vec<u32> = Vec::new();
         let mut is_lost = vec![false; pattern.cells.len()];
         let mut new: Vec<(Vec<u32>, Quat, Vec3, Vec3, Vec3, Vec3)> = Vec::new();
@@ -649,15 +693,24 @@ impl Mechanics {
             }
             if r.is_fixed {
                 r.posts = vec![(BodyId::INVALID, ShapeId::INVALID); pattern.cells.len()];
+                let mut post_descs = Vec::new();
+                let mut post_meta = Vec::new();
                 for (c, cell) in pattern.cells.iter().enumerate() {
                     if is_lost[c] { continue; }
                     let shape = cell_shapes[c];
                     let mut desc = BodyDesc::static_body(shape, r.to_world(cell.at));
                     desc.rotation = r.turn;
                     desc.material.friction = r.stuff.friction;
-                    if let Ok(body) = self.phys.add_body(desc) {
-                        r.posts[c] = (body, shape);
-                        self.own(body, r.entity);
+                    post_descs.push(desc);
+                    post_meta.push((c, shape));
+                }
+                if !post_descs.is_empty() {
+                    if let Ok(ids) = self.phys.add_bodies(&post_descs) {
+                        for ((c, shape), body) in post_meta.into_iter().zip(ids) {
+                            r.posts[c] = (body, shape);
+                            self.own(body, r.entity);
+                            spawned += 1;
+                        }
                     }
                 }
             }
@@ -688,6 +741,8 @@ impl Mechanics {
             if !piece.shared_shape { all_drop_shapes.push(piece.shape); }
         }
         r.pieces = kept;
+        let mut piece_descs = Vec::with_capacity(new.len());
+        let mut piece_meta = Vec::with_capacity(new.len());
         for (cells, turn, place, origin, v, w) in new {
             let volume: f32 = cells.iter().map(|c| pattern.cells[*c as usize].volume).sum();
             let middle = cells.iter().fold(Vec3::ZERO, |s, c| {
@@ -715,20 +770,39 @@ impl Mechanics {
             desc.mass_override = volume * r.density;
             desc.density = r.density;
             desc.material.friction = r.stuff.friction;
-            if let Ok(body) = self.phys.add_body(desc) {
-                self.own(body, r.entity);
-                r.pieces.push(Piece { body, shape, shared_shape, born_tick: tick, origin: middle, cells });
-            } else if !shared_shape {
-                self.phys.remove_shape(shape);
+            piece_descs.push(desc);
+            piece_meta.push((shape, shared_shape, middle, cells));
+        }
+        if !piece_descs.is_empty() {
+            match self.phys.add_bodies(&piece_descs) {
+                Ok(ids) => {
+                    for ((shape, shared_shape, origin, cells), body) in piece_meta.into_iter().zip(ids) {
+                        self.own(body, r.entity);
+                        r.pieces.push(Piece { body, shape, shared_shape, born_tick: tick, origin, cells });
+                        spawned += 1;
+                    }
+                }
+                Err(_) => {
+                    for (shape, shared_shape, _, _) in piece_meta {
+                        if !shared_shape { self.phys.remove_shape(shape); }
+                    }
+                }
             }
         }
         if !lost.is_empty() { r.stress.wake(); }
         self.rubble.insert(index, r);
-        lost
+        (lost, spawned)
     }
 
     /// Drops loose pieces below `fall_limit_y` and crumbles oldest/least-visible over budget.
     fn cull_and_crumble_pieces(&mut self, world: &mut World) {
+        if self.rubble.is_empty() {
+            self.last_piece_count = 0;
+            return;
+        }
+        if self.phys.awake_indices().is_empty() && self.last_piece_count <= self.max_loose_pieces {
+            return;
+        }
         let fall_y = self.fall_limit_y;
         let max_p = self.max_loose_pieces;
         let eye = self.view_origin;
@@ -809,7 +883,9 @@ impl Mechanics {
         if !drop_bodies.is_empty() {
             self.drop_bodies(&drop_bodies);
             drop_shapes.into_iter().for_each(|s| self.phys.remove_shape(s));
+            self.rubble_ver = self.rubble_ver.wrapping_add(1);
         }
+        self.last_piece_count = total.saturating_sub(drop_bodies.len());
         if !events.is_empty() {
             if self.ev_crumble == 0 {
                 self.ev_crumble = world.texts.put("crumble").0;

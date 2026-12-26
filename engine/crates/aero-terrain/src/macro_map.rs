@@ -86,6 +86,22 @@ fn bspline_weights(t: f32) -> [f32; 4] {
 }
 
 #[inline(always)]
+fn sample_bilinear(data: &[f32], gx: f32, gz: f32) -> f32 {
+    let max_i = (MACRO_SIZE - 1) as isize;
+    let ix = gx.floor() as isize;
+    let iz = gz.floor() as isize;
+    let fx = gx - ix as f32;
+    let fz = gz - iz as f32;
+    let x0 = ix.clamp(0, max_i) as usize;
+    let x1 = (ix + 1).clamp(0, max_i) as usize;
+    let z0 = iz.clamp(0, max_i) as usize * MACRO_SIZE;
+    let z1 = (iz + 1).clamp(0, max_i) as usize * MACRO_SIZE;
+    let a = data[z0 + x0] + (data[z0 + x1] - data[z0 + x0]) * fx;
+    let b = data[z1 + x0] + (data[z1 + x1] - data[z1 + x0]) * fx;
+    a + (b - a) * fz
+}
+
+#[inline(always)]
 fn sample_grid(data: &[f32], gx: f32, gz: f32) -> f32 {
     let max_i = (MACRO_SIZE - 1) as isize;
     let ix = gx.floor() as isize;
@@ -189,16 +205,17 @@ impl MacroMap {
             let accum = accumulate_flow(&filled, &rain);
             // 3. Stream-power channel incision and gentle alluvial deposit in low flat bends.
             let carve_scale = match kind {
-                TerrainKind::Mountains => 0.14 * h_max,
-                TerrainKind::Canyon => 0.12 * h_max,
-                TerrainKind::Hills => 0.08 * h_max,
-                TerrainKind::Islands => 0.07 * h_max,
+                TerrainKind::Mountains => 0.12 * h_max,
+                TerrainKind::Canyon => 0.10 * h_max,
+                TerrainKind::Hills => 0.045 * h_max,
+                TerrainKind::Islands => 0.05 * h_max,
                 _ => 0.0,
             };
             let river_thresh = match kind {
-                TerrainKind::Canyon => 28.0,
-                TerrainKind::Hills => 22.0,
-                _ => 18.0,
+                TerrainKind::Canyon => 36.0,
+                TerrainKind::Hills => 42.0,
+                TerrainKind::Mountains => 38.0,
+                _ => 24.0,
             };
             let mut raw_carve = vec![0.0f32; n];
             for iz in 1..MACRO_SIZE - 1 {
@@ -209,18 +226,26 @@ impl MacroMap {
                     let g = (gx * gx + gz * gz).sqrt();
                     slope[i] = g;
                     let a = accum[i];
-                    let f = ((ln(1.0 + a) - 1.6) / 5.4).clamp(0.0, 1.0);
+                    let f = ((ln(1.0 + a) - 2.0) / 5.4).clamp(0.0, 1.0);
                     flow[i] = f;
                     if matches!(kind, TerrainKind::Islands) && heights[i] < -1.0 {
                         wetness[i] = 1.0;
                         continue;
                     }
                     if a > river_thresh {
-                        let inc = ((a - river_thresh).sqrt() * 0.055 * (g.clamp(0.04, 0.9) + 0.15))
+                        let inc = ((a - river_thresh).sqrt() * 0.048 * (g.clamp(0.04, 0.85) + 0.12))
                             .min(1.0)
                             * carve_scale;
                         raw_carve[i] = -inc;
-                        wetness[i] = wetness[i].max(((f - 0.25) / 0.55).clamp(0.0, 1.0));
+                        // Keep high-elevation snowfields free of dark muddy drainage wetness.
+                        let low_mask = if heights[i] < h_max * 0.44 {
+                            1.0
+                        } else if heights[i] < h_max * 0.56 {
+                            (h_max * 0.56 - heights[i]) / (h_max * 0.12)
+                        } else {
+                            0.0
+                        };
+                        wetness[i] = wetness[i].max((((f - 0.38) / 0.52).clamp(0.0, 1.0)) * low_mask);
                         // Alluvial fan / silt deposition where heavy drainage slows across flats.
                         if g < 0.22 && f > 0.35 {
                             deposit[i] = (deposit[i] + f * (0.22 - g) * 2.5).clamp(0.0, 1.0);
@@ -304,10 +329,10 @@ impl MacroMap {
         let gz = (wz + MACRO_HALF) / MACRO_CELL;
         MacroSample {
             delta_h: sample_grid(&self.delta_h, gx, gz) * edge,
-            slope: sample_grid(&self.slope, gx, gz).max(0.0) * edge,
-            flow: sample_grid(&self.flow, gx, gz).clamp(0.0, 1.0) * edge,
-            deposit: sample_grid(&self.deposit, gx, gz).clamp(0.0, 1.0) * edge,
-            wetness: sample_grid(&self.wetness, gx, gz).clamp(0.0, 1.0) * edge,
+            slope: sample_bilinear(&self.slope, gx, gz).max(0.0) * edge,
+            flow: sample_bilinear(&self.flow, gx, gz).clamp(0.0, 1.0) * edge,
+            deposit: sample_bilinear(&self.deposit, gx, gz).clamp(0.0, 1.0) * edge,
+            wetness: sample_bilinear(&self.wetness, gx, gz).clamp(0.0, 1.0) * edge,
         }
     }
 }

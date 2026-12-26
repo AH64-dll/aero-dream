@@ -13,10 +13,10 @@ use aero_nav::{
     PolyNeighbor, PolyRef, SenseKind, SenseMemory, MAX_AREAS,
 };
 use aero_world::{Entity, World};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const MAGIC: &[u8; 8] = b"AEROMIND";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ITEMS: usize = 4_000_000;
 
@@ -33,6 +33,7 @@ impl W {
     fn i32(&mut self, v: i32) { self.buf.extend_from_slice(&v.to_le_bytes()); }
     fn u32(&mut self, v: u32) { self.buf.extend_from_slice(&v.to_le_bytes()); }
     fn u64(&mut self, v: u64) { self.buf.extend_from_slice(&v.to_le_bytes()); }
+    fn f64(&mut self, v: f64) { self.buf.extend_from_slice(&v.to_le_bytes()); }
     fn f32(&mut self, v: f32) { self.buf.extend_from_slice(&v.to_le_bytes()); }
     fn vec2(&mut self, v: Vec2) { self.f32(v.x); self.f32(v.y); }
     fn vec3(&mut self, v: Vec3) { self.f32(v.x); self.f32(v.y); self.f32(v.z); }
@@ -82,6 +83,12 @@ impl<'a> R<'a> {
     }
     fn u64(&mut self) -> Result<u64, String> {
         let mut b = [0u8; 8]; b.copy_from_slice(self.take(8)?); Ok(u64::from_le_bytes(b))
+    }
+    fn f64(&mut self) -> Result<f64, String> {
+        let mut b = [0u8; 8]; b.copy_from_slice(self.take(8)?);
+        let v = f64::from_le_bytes(b);
+        if !v.is_finite() { return Err("non-finite f64 in minds snapshot".into()); }
+        Ok(v)
     }
     fn f32(&mut self) -> Result<f32, String> {
         let mut b = [0u8; 4]; b.copy_from_slice(self.take(4)?);
@@ -201,6 +208,11 @@ pub(crate) fn save_minds(m: &Minds) -> Vec<u8> {
     for (&(tx, tz), &sig) in &m.tile_sigs { w.i32(tx); w.i32(tz); w.u64(sig); }
     w.u32(m.dirty_tiles.len() as u32);
     for &(tx, tz) in &m.dirty_tiles { w.i32(tx); w.i32(tz); }
+    w.f64(m.sim_time); w.f64(m.last_evict_time);
+    w.u32(m.tile_last_used.len() as u32);
+    for (&(tx, tz), &t) in &m.tile_last_used { w.i32(tx); w.i32(tz); w.f64(t); }
+    w.u32(m.goal_expand.len() as u32);
+    for (&k, &v) in &m.goal_expand { w.u32(k); w.i32(v); }
     w.u32(m.link_slots.len() as u32);
     for s in &m.link_slots {
         w.entity(s.entity); w.u32(s.link_id); w.bool(s.is_door);
@@ -339,8 +351,15 @@ pub(crate) fn load_minds(m: &mut Minds, world: &World, data: &[u8]) -> Result<()
     let mut tile_sigs = BTreeMap::new();
     for _ in 0..tsn { tile_sigs.insert((r.i32()?, r.i32()?), r.u64()?); }
     let dtn = r.count()?;
-    let mut dirty_tiles = Vec::with_capacity(dtn);
-    for _ in 0..dtn { dirty_tiles.push((r.i32()?, r.i32()?)); }
+    let mut dirty_tiles = BTreeSet::new();
+    for _ in 0..dtn { dirty_tiles.insert((r.i32()?, r.i32()?)); }
+    let sim_time = r.f64()?; let last_evict_time = r.f64()?;
+    let tlun = r.count()?;
+    let mut tile_last_used = BTreeMap::new();
+    for _ in 0..tlun { tile_last_used.insert((r.i32()?, r.i32()?), r.f64()?); }
+    let gen = r.count()?;
+    let mut goal_expand = BTreeMap::new();
+    for _ in 0..gen { goal_expand.insert(r.u32()?, r.i32()?); }
     let lsn = r.count()?;
     let mut link_slots = Vec::with_capacity(lsn);
     for _ in 0..lsn {
@@ -453,6 +472,10 @@ pub(crate) fn load_minds(m: &mut Minds, world: &World, data: &[u8]) -> Result<()
     m.ev_arrived = ev_arrived; m.ev_stuck = ev_stuck;
     m.static_boxes = static_boxes; m.static_keys = static_keys;
     m.tile_sigs = tile_sigs; m.dirty_tiles = dirty_tiles;
+    m.empty_tiles.clear();
+    m.sim_time = sim_time; m.last_evict_time = last_evict_time;
+    m.tile_last_used = tile_last_used; m.goal_expand = goal_expand;
+    m.rebuild_static_grid();
     m.link_slots = link_slots; m.goal_slots = goal_slots;
     m.eye_slots = eye_slots; m.ear_slots = ear_slots;
     m.noise_triggers = noise_triggers; m.mind_slots = mind_slots;

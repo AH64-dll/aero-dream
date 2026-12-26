@@ -145,11 +145,28 @@ impl Minds {
                                 slot.waypoints = res.waypoints;
                                 slot.used_links = res.used_links;
                                 slot.wp_index = if slot.waypoints.len() > 1 { 1 } else { 0 };
-                                slot.state = if res.partial && slot.waypoints.len() <= 1 {
-                                    STATE_STUCK
+                                if res.partial && slot.waypoints.len() <= 1 && !self.dirty_tiles.is_empty() {
+                                    // Corridor ahead is still building: advance toward the frontier.
+                                    let flat_dir = (dest - pos).xz().normalize_or(Vec2::ZERO);
+                                    let ahead = pos + Vec3::new(flat_dir.x, 0.0, flat_dir.y)
+                                        * self.nav.tile_world_size.max(2.0);
+                                    slot.waypoints = vec![pos, ahead];
+                                    slot.wp_index = 1;
+                                    slot.state = STATE_MOVING;
                                 } else {
-                                    STATE_MOVING
-                                };
+                                    slot.state = if res.partial && slot.waypoints.len() <= 1 {
+                                        STATE_STUCK
+                                    } else {
+                                        STATE_MOVING
+                                    };
+                                }
+                            } else if !self.dirty_tiles.is_empty() {
+                                let flat_dir = (dest - pos).xz().normalize_or(Vec2::ZERO);
+                                let ahead = pos + Vec3::new(flat_dir.x, 0.0, flat_dir.y)
+                                    * self.nav.tile_world_size.max(2.0);
+                                slot.waypoints = vec![pos, ahead];
+                                slot.wp_index = 1;
+                                slot.state = STATE_MOVING;
                             } else {
                                 slot.waypoints.clear();
                                 slot.used_links.clear();

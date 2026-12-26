@@ -119,7 +119,7 @@ uint p_depth_slice(float dist_m) {
 }
 float p_lin_depth(mat4 inv_vp, vec2 uv, float d) {
     vec4 wp = inv_vp * vec4(uv * 2.0 - 1.0, d, 1.0);
-    return wp.w;
+    return abs(wp.w) > 1e-6 ? 1.0 / wp.w : 1e6;
 }
 "#;
 

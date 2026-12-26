@@ -140,6 +140,8 @@ pub(crate) struct WalkerSlot {
     pub last_grounded: u32,
     /// What a blast gave it, until it has worn off.
     pub shove: Vec3,
+    /// Sensor entities currently overlapping this walker (sorted by index, generation).
+    pub sensors: Vec<Entity>,
 }
 
 impl Default for WalkerSlot {
@@ -154,6 +156,7 @@ impl Default for WalkerSlot {
             last_jump_w: 0,
             last_grounded: 0,
             shove: Vec3::ZERO,
+            sensors: Vec::new(),
         }
     }
 }
@@ -205,6 +208,8 @@ pub struct Mechanics {
     pub(crate) rubble: BTreeMap<u32, rubble::Rubble>,
     pub(crate) blast_slots: Vec<rubble::BlastSlot>,
     pub(crate) waves: Vec<rubble_blast::Wave>,
+    /// Deferred rubble breaks spread deterministically across ticks to bound spike time.
+    pub(crate) pending_breaks: Vec<(u32, Entity, Vec3)>,
     /// Where something exploded in the last tick, and how many kilograms.
     pub booms: Vec<(Vec3, f32)>,
     pub(crate) patterns: Vec<std::sync::Arc<aero_physics::Pattern>>,
@@ -220,6 +225,10 @@ pub struct Mechanics {
     pub(crate) ev_crumble: u32,
     pub(crate) nav_geo_ver: u64,
     pub(crate) nav_dirty_boxes: Vec<aero_math::Aabb>,
+    pub(crate) rubble_ver: u64,
+    pub(crate) last_piece_count: usize,
+    /// Physics body indices written while awake last tick (for zeroing velocity on sleep).
+    pub(crate) prev_awake: Vec<u32>,
     pub(crate) water_slots: Vec<water::WaterSlot>,
     /// What went into the water in the last tick.
     pub splashes: Vec<Splash>,
@@ -282,6 +291,7 @@ impl Mechanics {
             rubble: BTreeMap::new(),
             blast_slots: Vec::new(),
             waves: Vec::new(),
+            pending_breaks: Vec::new(),
             booms: Vec::new(),
             patterns: Vec::new(),
             pattern_shapes: Vec::new(),
@@ -292,6 +302,9 @@ impl Mechanics {
             ev_crumble: 0,
             nav_geo_ver: 0,
             nav_dirty_boxes: Vec::new(),
+            rubble_ver: 0,
+            last_piece_count: 0,
+            prev_awake: Vec::new(),
             water_slots: Vec::new(),
             splashes: Vec::new(),
             swims: Vec::new(),
@@ -547,3 +560,5 @@ mod tests_game;
 mod tests_water;
 #[cfg(test)]
 mod tests_round4;
+#[cfg(test)]
+mod tests_round5;

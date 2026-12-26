@@ -31,7 +31,7 @@ use aero_math::{Aabb, Vec3};
 use aero_nav::{NavConfig, NavMesh, OrcaAgent, OrcaObstacle, OrcaSim};
 use aero_script::Component;
 use aero_world::{Entity, World};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Whether the first can see the second along this line.
 pub type Sight<'a> = &'a dyn Fn(Entity, Entity, Vec3, Vec3) -> bool;
@@ -61,8 +61,15 @@ pub struct Minds {
     pub(crate) scan_stamp: u32,
     pub(crate) static_boxes: Vec<nav_shapes::StaticSolid>,
     pub(crate) static_keys: Vec<nav_shapes::StaticShapeKey>,
+    pub(crate) static_grid: BTreeMap<(i32, i32), Vec<u32>>,
+    pub(crate) large_statics: Vec<u32>,
     pub(crate) tile_sigs: BTreeMap<(i32, i32), u64>,
-    pub(crate) dirty_tiles: Vec<(i32, i32)>,
+    pub(crate) dirty_tiles: BTreeSet<(i32, i32)>,
+    pub(crate) empty_tiles: BTreeSet<(i32, i32)>,
+    pub(crate) sim_time: f64,
+    pub(crate) last_evict_time: f64,
+    pub(crate) tile_last_used: BTreeMap<(i32, i32), f64>,
+    pub(crate) goal_expand: BTreeMap<u32, i32>,
     pub(crate) link_slots: Vec<nav_builder::NavLinkSlot>,
     pub(crate) goal_slots: Vec<crowd::GoalSlot>,
     pub(crate) goal_slot_map: Vec<u32>,
@@ -107,8 +114,15 @@ impl Minds {
             scan_stamp: 0,
             static_boxes: Vec::new(),
             static_keys: Vec::new(),
+            static_grid: BTreeMap::new(),
+            large_statics: Vec::new(),
             tile_sigs: BTreeMap::new(),
-            dirty_tiles: Vec::new(),
+            dirty_tiles: BTreeSet::new(),
+            empty_tiles: BTreeSet::new(),
+            sim_time: 0.0,
+            last_evict_time: 0.0,
+            tile_last_used: BTreeMap::new(),
+            goal_expand: BTreeMap::new(),
             link_slots: Vec::new(),
             goal_slots: Vec::new(),
             goal_slot_map: Vec::new(),
@@ -133,12 +147,12 @@ impl Minds {
 
     /// Rebuilds every pending dirty navmesh tile immediately (deterministic across thread counts).
     pub fn flush_nav(&mut self, world: &World, pool: &Pool) {
-        self.update_nav(world, pool, usize::MAX, None);
+        self.update_nav(world, pool, usize::MAX, None, true);
     }
 
     /// Rebuilds every pending dirty navmesh tile using an external real-shape geometry source.
     pub fn flush_nav_with(&mut self, world: &World, pool: &Pool, geo: Option<&dyn NavGeometry>) {
-        self.update_nav(world, pool, usize::MAX, geo);
+        self.update_nav(world, pool, usize::MAX, geo, true);
     }
 
     /// Steps tile navmesh builds, links, senses, behaviour trees, and parallel crowd steering.
@@ -161,6 +175,7 @@ impl Minds {
         geo: Option<&dyn NavGeometry>,
     ) {
         if !dt.is_finite() || dt <= 0.0 { return; }
+        self.sim_time += dt as f64;
         let any_doors = world.table(NavDoor::NAME).is_ok_and(|t| !t.is_empty());
         let any_jumps = world.table(NavJump::NAME).is_ok_and(|t| !t.is_empty());
         let any_eyes = world.table(Eyes::NAME).is_ok_and(|t| !t.is_empty());
@@ -171,8 +186,11 @@ impl Minds {
             || !self.eye_slots.is_empty() || !self.ear_slots.is_empty()
             || !self.mind_slots.is_empty() || !self.goal_slots.is_empty();
         let any_links = any_doors || any_jumps || !self.link_slots.is_empty();
-        if !any_thinkers && !any_links {
-            self.update_nav(world, pool, self.tiles_per_tick, geo);
+        if !any_thinkers && !any_links && self.dirty_tiles.is_empty() && geo.is_none() {
+            // Evict expired tiles lazily if any remain after goals disappeared.
+            if !self.nav.tiles.is_empty() && self.sim_time - self.last_evict_time >= 5.0 {
+                self.evict_old_tiles();
+            }
             return;
         }
         self.scan_stamp = self.scan_stamp.wrapping_add(1);
@@ -185,7 +203,14 @@ impl Minds {
             for s in &mut self.mind_slots { s.seen = 0; }
         }
         let stamp = self.scan_stamp;
-        self.update_nav(world, pool, self.tiles_per_tick, geo);
+        if any_goals || !self.goal_slots.is_empty() || any_links || any_eyes || !self.dirty_tiles.is_empty() || geo.is_some() {
+            let build_budget = if any_goals || !self.goal_slots.is_empty() || !self.dirty_tiles.is_empty() || geo.is_some() {
+                self.tiles_per_tick
+            } else {
+                0
+            };
+            self.update_nav(world, pool, build_budget, geo, false);
+        }
         if any_links {
             self.sync_nav_links(world, stamp);
         }
@@ -197,6 +222,9 @@ impl Minds {
         }
         if any_goals || !self.goal_slots.is_empty() {
             self.step_goals(world, pool, dt, stamp);
+        }
+        if !self.nav.tiles.is_empty() && self.sim_time - self.last_evict_time >= 5.0 {
+            self.evict_old_tiles();
         }
     }
 
@@ -212,3 +240,5 @@ mod tests;
 mod tests_more;
 #[cfg(test)]
 mod tests_round4;
+#[cfg(test)]
+mod tests_round5;

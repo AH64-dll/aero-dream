@@ -48,10 +48,13 @@ pub fn discover_fonts(game_dir: Option<&Path>) -> FoundFonts {
     if let Some(arabic) = pick_arabic_font(&candidates) {
         system_fallbacks.push(arabic);
     }
+    if let Some(punct) = pick_symbol_font(&candidates, &system_fallbacks) {
+        system_fallbacks.push(punct);
+    }
     FoundFonts { game, system_fallbacks }
 }
 
-/// Loads game fonts (first), the built-in Aero Sans font, and system Arabic fallback font.
+/// Loads game fonts (first), the built-in Aero Sans font, and system Arabic/punctuation fallbacks.
 pub fn load_font_chain(game_dir: Option<&Path>) -> (Font, Vec<Font>) {
     let found = discover_fonts(game_dir);
     let mut primary: Option<Font> = None;
@@ -75,14 +78,19 @@ pub fn load_font_chain(game_dir: Option<&Path>) -> (Font, Vec<Font>) {
         }
         None => (builtin, fallbacks),
     };
-    let has_arabic = covers_arabic(&first) || rest.iter().any(covers_arabic);
-    if !has_arabic {
-        for path in &found.system_fallbacks {
-            if let Some(font) = read_font_file(path) {
-                if covers_arabic(&font) {
-                    rest.push(font);
-                    break;
-                }
+    let mut has_arabic = covers_arabic(&first) || rest.iter().any(covers_arabic);
+    let mut has_punct = covers_punct(&first) || rest.iter().any(covers_punct);
+    for path in &found.system_fallbacks {
+        if has_arabic && has_punct {
+            break;
+        }
+        if let Some(font) = read_font_file(path) {
+            let adds_ar = !has_arabic && covers_arabic(&font);
+            let adds_pu = !has_punct && covers_punct(&font);
+            if adds_ar || adds_pu {
+                has_arabic |= adds_ar;
+                has_punct |= adds_pu;
+                rest.push(font);
             }
         }
     }
@@ -221,6 +229,46 @@ fn read_font_file(path: &Path) -> Option<Font> {
 
 fn covers_arabic(font: &Font) -> bool {
     ['\u{0627}', '\u{0628}', '\u{0631}', '\u{0644}', '\u{0645}'].iter().all(|&c| font.glyph_id(c) != 0)
+}
+
+fn covers_punct(font: &Font) -> bool {
+    ['\u{2014}', '\u{2013}', '\u{2026}', '\u{2022}'].iter().all(|&c| font.glyph_id(c) != 0)
+}
+
+fn pick_symbol_font(candidates: &[PathBuf], already: &[PathBuf]) -> Option<PathBuf> {
+    let mut ranked: Vec<(i32, &PathBuf)> = candidates
+        .iter()
+        .filter(|p| !already.contains(*p))
+        .filter_map(|p| {
+            let name = p.file_name()?.to_str()?.to_ascii_lowercase();
+            let mut score = 0i32;
+            if name.contains("dejavusans") || name.contains("notosans-") || name.contains("notosans[") {
+                score += 40;
+            }
+            if name.contains("liberationsans") || name.contains("freesans") || name.contains("arial") || name.contains("segoe") {
+                score += 30;
+            }
+            if name.contains("regular") {
+                score += 15;
+            }
+            if name.contains("sans") {
+                score += 10;
+            }
+            if name.contains("bold") || name.contains("italic") || name.contains("black") || name.contains("mono") || name.contains("emoji") || name.contains("cjk") || name.contains("arabic") {
+                score -= 40;
+            }
+            (score > 0).then_some((score, p))
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+    for (_, path) in ranked.iter().take(24) {
+        if let Some(font) = read_font_file(path) {
+            if covers_punct(&font) {
+                return Some((*path).clone());
+            }
+        }
+    }
+    None
 }
 
 fn pick_arabic_font(candidates: &[PathBuf]) -> Option<PathBuf> {

@@ -14,7 +14,7 @@ pub const DEFAULT_PAINT_SIZE: u32 = 512;
 
 /// Default `aero-paint` recipes and world-space repeats matching `aero_render::LOOKS`.
 pub const DEFAULT_GROUND_RECIPES: [(&str, &str, f32); 8] = [
-    ("grass", "grass scale=2 seed=11 | normal 1.0", 0.30),
+    ("grass", "grass scale=2 seed=11", 0.30),
     ("dirt", "dirt scale=2 seed=23", 0.32),
     ("rock", "granite scale=2 seed=37 | dirt 0.18", 0.25),
     ("sand", "sand scale=2 seed=41", 0.28),

@@ -362,6 +362,11 @@ impl World {
         self.bodies.is_valid(id).then(|| self.bodies.is_asleep(id.index as usize))
     }
 
+    /// Indices of all currently awake dynamic and kinematic bodies.
+    pub fn awake_indices(&self) -> &[u32] {
+        &self.bodies.awake_list
+    }
+
     pub fn mass(&self, id: BodyId) -> Option<f32> {
         if !self.bodies.is_valid(id) { return None; }
         let im = self.bodies.inv_mass[id.index as usize];

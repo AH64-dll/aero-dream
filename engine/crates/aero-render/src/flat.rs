@@ -5,7 +5,7 @@ use aero_assets::{load_font_chain, DynamicSdfFont};
 use aero_gpu::{Format, Gpu, Image, ImageDesc};
 use aero_math::{Vec2, Vec3, Vec4};
 use aero_world::Entity;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const ON_SCREEN: u32 = 1;
@@ -49,6 +49,7 @@ pub struct Tag {
 pub(crate) struct Letters {
     font: DynamicSdfFont,
     pages: Vec<Image>,
+    game_dir: Option<PathBuf>,
 }
 
 /// A loaded picture: its number for shaders, and its size in pixels.
@@ -73,7 +74,30 @@ impl Letters {
         let (width, height, pixels) = font.page_r8(0).ok_or("no font page 0")?;
         let image = gpu.image(&ImageDesc { width, height, format: Format::R8, ..Default::default() })?;
         gpu.now(|c| c.write_image(&image, 0, 0, pixels))?;
-        Ok(Letters { font, pages: vec![image] })
+        let _ = font.take_dirty_pages();
+        Ok(Letters { font, pages: vec![image], game_dir: game_dir.map(Path::to_path_buf) })
+    }
+
+    /// Reloads fonts inside an active command buffer if the game folder changed.
+    /// Old page images retire safely once in-flight frames finish.
+    pub fn use_game_dir(&mut self, c: &mut aero_gpu::Commands, game_dir: Option<&Path>) -> Result<()> {
+        if self.game_dir.as_deref() == game_dir {
+            return Ok(());
+        }
+        let (primary, fallbacks) = load_font_chain(game_dir);
+        let mut font = DynamicSdfFont::new(primary, 512, 512, 48);
+        for fb in fallbacks {
+            font.add_fallback(fb);
+        }
+        let (width, height, pixels) = font.page_r8(0).ok_or("no font page 0")?;
+        let image = c.gpu.image(&ImageDesc { width, height, format: Format::R8, ..Default::default() })?;
+        c.write_image(&image, 0, 0, pixels)?;
+        c.barrier(aero_gpu::Commands::COPY, aero_gpu::Commands::RASTER);
+        let _ = font.take_dirty_pages();
+        let next = Letters { font, pages: vec![image], game_dir: game_dir.map(Path::to_path_buf) };
+        let old = std::mem::replace(self, next);
+        old.destroy(c.gpu);
+        Ok(())
     }
 
     /// Uploads finished SDF glyph pages. Returns `true` if any page changed.
@@ -88,6 +112,10 @@ impl Letters {
         if dirty.is_empty() {
             return Ok(false);
         }
+        // Prevent overwriting an atlas page while an earlier frame's fragment shader reads it.
+        if dirty.iter().any(|&pi| pi < self.pages.len()) {
+            c.barrier(aero_gpu::Commands::RASTER, aero_gpu::Commands::COPY);
+        }
         for pi in dirty {
             let Some((width, height, pixels)) = self.font.page_r8(pi) else { continue };
             while self.pages.len() <= pi {
@@ -100,6 +128,7 @@ impl Letters {
         Ok(true)
     }
 
+    #[allow(dead_code)]
     pub fn has_pending(&self) -> bool {
         self.font.pending_count() > 0
     }
@@ -127,14 +156,16 @@ impl Letters {
                 if g.w <= 0.0 {
                     continue;
                 }
-                let tex = self.pages.get(pg.page as usize).map_or(self.pages[0].texture, |i| i.texture);
+                let Some(img) = self.pages.get(pg.page as usize) else {
+                    continue;
+                };
                 // `gpos` y_offset is Y-up while `down` points Y-down.
                 out.push(Flat {
                     corner: start + right * (x0 + pg.x + g.offset_x) + down * (row_y - pg.y + g.offset_y),
                     across: right * g.w,
                     down: down * g.h,
                     uv: Vec4::from_array(g.uv),
-                    image: tex,
+                    image: img.texture,
                     how: base.how | LETTER,
                     ..base
                 });

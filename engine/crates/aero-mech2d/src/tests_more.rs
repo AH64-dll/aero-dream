@@ -257,3 +257,67 @@ fn save_load_500_ticks_exact_hash_and_thread_identity() {
     }
     assert_eq!(w1.hash(), w2.hash());
 }
+
+#[test]
+fn walker_sets_off_sensors_2d_and_persists_across_save_load() {
+    let pool = Pool::new(2);
+    let mut w = new_flat_world();
+    let mut m = Mechanics2D::always_flat();
+    spawn_body(&mut w, 0, 1, Vec3::new(0.0, -0.5, 0.0), Vec3::new(20.0, 0.5, 0.5));
+    let sens = spawn_body(&mut w, 0, 1, Vec3::new(3.0, 1.0, 0.0), Vec3::new(1.0, 1.5, 0.5));
+    w.set(sens, "body", "sensor", &Value::U32(1)).unwrap();
+    let walker = w.spawn(None);
+    w.add(walker, w.table_number("place").unwrap()).unwrap();
+    w.add(walker, w.table_number("walker").unwrap()).unwrap();
+    w.set(walker, "place", "position", &Value::Vec3(Vec3::new(0.0, 0.9, 0.0))).unwrap();
+    w.set(walker, "walker", "wish", &Value::Vec3(Vec3::new(4.0, 0.0, 0.0))).unwrap();
+
+    let (mut enters, mut leaves) = (0usize, 0usize);
+    let mut saved = None;
+    for t in 0..90 {
+        m.step(&mut w, &pool, 1.0 / 60.0);
+        for ev in w.events.now() {
+            let name = w.texts.get(ev.kind);
+            if name == "enter" && ev.source == walker && ev.target == sens { enters += 1; }
+            if name == "leave" && ev.source == walker && ev.target == sens { leaves += 1; }
+        }
+        w.end_tick();
+        if enters == 1 && leaves == 0 && saved.is_none() && t > 30 {
+            saved = Some((w.clone(), m.save()));
+        }
+    }
+    assert_eq!(enters, 1, "expected 1 enter in 2D, got {enters}");
+    assert_eq!(leaves, 1, "expected 1 leave in 2D, got {leaves}");
+
+    let (mut w2, bytes) = saved.expect("never saved while inside 2D sensor");
+    let mut m2 = Mechanics2D::always_flat();
+    m2.load(&w2, &bytes).unwrap();
+    let (mut e2, mut l2) = (0usize, 0usize);
+    for _ in 0..60 {
+        m2.step(&mut w2, &pool, 1.0 / 60.0);
+        for ev in w2.events.now() {
+            let name = w2.texts.get(ev.kind);
+            if name == "enter" && ev.source == walker && ev.target == sens { e2 += 1; }
+            if name == "leave" && ev.source == walker && ev.target == sens { l2 += 1; }
+        }
+        w2.end_tick();
+    }
+    assert_eq!(e2, 0, "duplicate enter after 2D load");
+    assert_eq!(l2, 1, "missing leave after 2D load");
+}
+
+#[test]
+fn sleeping_bodies_have_zero_velocity_and_spin_2d() {
+    let pool = Pool::new(2);
+    let mut w = new_flat_world();
+    let mut m = Mechanics2D::always_flat();
+    spawn_body(&mut w, 0, 1, Vec3::new(0.0, -0.5, 0.0), Vec3::new(20.0, 0.5, 0.5));
+    let b = spawn_body(&mut w, 2, 1, Vec3::new(0.0, 2.0, 0.0), Vec3::new(0.4, 0.4, 0.5));
+    w.set(b, "body", "velocity", &Value::Vec3(Vec3::new(0.4, 0.0, 0.0))).unwrap();
+    w.set(b, "body", "spin", &Value::Vec3(Vec3::new(0.0, 0.0, 1.5))).unwrap();
+    for _ in 0..240 { m.step(&mut w, &pool, 1.0 / 60.0); w.end_tick(); }
+    let v = match w.get(b, "body", "velocity").unwrap() { Value::Vec3(v) => v, _ => panic!() };
+    let sp = match w.get(b, "body", "spin").unwrap() { Value::Vec3(v) => v, _ => panic!() };
+    assert_eq!(v, Vec3::ZERO, "2D world Body.velocity non-zero after sleep: {v:?}");
+    assert_eq!(sp, Vec3::ZERO, "2D world Body.spin non-zero after sleep: {sp:?}");
+}

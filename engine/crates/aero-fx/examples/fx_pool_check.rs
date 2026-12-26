@@ -45,6 +45,7 @@ fn make_view(pos: Vec3, target: Vec3, w: u32, h: u32, light_dir: Vec3, light_col
         gain,
         sky_tex: 0,
         sky_light: 1.0,
+        sun_seen_tex: 0,
     }
 }
 
@@ -144,7 +145,29 @@ fn bench_pool(gpu: &mut Gpu) {
     if !times200.is_empty() {
         times200.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mid = times200[times200.len() / 2];
-        println!("RTX 4050 — 200 emitters / 200k particles: step+sort={:.3} ms  draw(1 call)={:.3} ms  total={:.3} ms",
+        println!("RTX 4050 — 200 emitters / 200k particles (full-res): step+sort={:.3} ms  draw(1 call)={:.3} ms  total={:.3} ms",
+            mid.0, mid.1, mid.0 + mid.1);
+    }
+    let mut times200h = Vec::new();
+    for it in 0..25 {
+        let mut c = gpu.begin().unwrap();
+        c.zone("pool200h_step", |c| pool200.step(c, 1.0 / 60.0, &view)).unwrap();
+        c.zone("pool200h_draw", |c| pool200.draw_all_half(c, &img, [1280, 720], 0, &view)).unwrap();
+        c.submit().unwrap();
+        if it >= 5 {
+            let mut step_ms = 0.0f32;
+            let mut draw_ms = 0.0f32;
+            for &(name, ms) in &gpu.timings().zones {
+                if name == "pool200h_step" { step_ms += ms; }
+                if name == "pool200h_draw" { draw_ms += ms; }
+            }
+            if step_ms > 0.0 { times200h.push((step_ms, draw_ms)); }
+        }
+    }
+    if !times200h.is_empty() {
+        times200h.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let mid = times200h[times200h.len() / 2];
+        println!("RTX 4050 — 200 emitters / 200k particles (half-res+merge): step+sort={:.3} ms  draw+merge={:.3} ms  total={:.3} ms",
             mid.0, mid.1, mid.0 + mid.1);
     }
     pool200.destroy(gpu);

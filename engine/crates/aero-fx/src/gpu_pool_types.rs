@@ -79,7 +79,7 @@ impl PoolCamGpu {
             cam_up_tex: [v.camera_up[0], v.camera_up[1], v.camera_up[2], f32::from_bits(v.depth_tex)],
             light_dir_w: [v.light_dir[0], v.light_dir[1], v.light_dir[2], v.screen_size[0] as f32],
             light_col_h: [v.light_color[0], v.light_color[1], v.light_color[2], v.screen_size[1] as f32],
-            ambient_pad: [v.ambient[0], v.ambient[1], v.ambient[2], 0.0],
+            ambient_pad: [v.ambient[0], v.ambient[1], v.ambient[2], f32::from_bits(v.sun_seen_tex)],
             extra: [v.gain, f32::from_bits(v.sky_tex), v.sky_light, time],
         }
     }
@@ -143,12 +143,14 @@ pub(crate) fn kind_mode_and_mix(desc: &EmitterDesc) -> (u32, f32, f32, u32) {
     match desc.name.as_str() {
         "fire" => (1, 0.72, 0.0, 0),
         "smoke" => (2, 0.0, 0.0, 0),
-        "dust" => (3, 0.15, 0.0, 0),
+        "dust" => (3, 0.12, 0.0, 0),
         "water_splash" | "splash" => (4, 0.18, 0.55, 4),
         "magic" | "portal" => (5, 0.88, 0.0, 0),
-        "sparks" | "blood_free_hit" => (6, 0.94, 1.45, 4),
+        "sparks" | "blood_free_hit" => (6, 0.94, 1.55, 4),
         "explosion" => (7, 0.0, 0.0, 0),
-        "rain" => (8, 0.18, 3.2, 4),
+        "rain" => (8, 0.12, 3.6, 4),
+        "snow" => (9, 0.0, 0.0, 0),
+        "leaves" => (10, 0.0, 0.0, 0),
         _ => (0, 0.0, 0.0, 0),
     }
 }

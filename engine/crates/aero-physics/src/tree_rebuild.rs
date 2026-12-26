@@ -124,6 +124,7 @@ impl DynamicTree {
         }
     }
 
+    #[allow(dead_code)]
     fn fit_whole(&mut self) {
         if !self.topo_valid {
             self.collect_whole();

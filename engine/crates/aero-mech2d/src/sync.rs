@@ -330,17 +330,10 @@ impl Mechanics2D {
     }
 
     pub(crate) fn write_bodies(&mut self, world: &mut World, po: PlaceOffsets, bo: BodyOffsets) {
-        let mut any = false;
-        for s in &self.body_slots {
-            if !s.active { continue; }
-            if (s.last_kind == 2 && self.phys.is_asleep(s.body_id) == Some(false))
-                || (s.last_kind == 1 && !s.kin_moved_by_place)
-            {
-                any = true;
-                break;
-            }
+        let active = self.phys.active_indices();
+        if active.is_empty() && self.prev_awake.is_empty() {
+            return;
         }
-        if !any { return; }
         let tables = world.tables_mut();
         let (pt, bt) = if po.table < bo.table {
             let (l, r) = tables.split_at_mut(bo.table);
@@ -350,11 +343,62 @@ impl Mechanics2D {
             (&mut r[0], &mut l[bo.table])
         };
         let (ps, bs) = (pt.stride(), bt.stride());
-        for (ei, s) in self.body_slots.iter_mut().enumerate() {
-            if !s.active { continue; }
-            let need_dyn = s.last_kind == 2 && self.phys.is_asleep(s.body_id) == Some(false);
+        let b2e = &self.body_to_entity;
+
+        // Zero velocity/spin in World for bodies that transitioned awake -> asleep.
+        for &bi in &self.prev_awake {
+            let i = bi as usize;
+            if !self.phys.is_slot_asleep(i) { continue; }
+            let Some(&entity) = b2e.get(i) else { continue };
+            if entity.is_none() { continue; }
+            let Some(s) = self.body_slots.get_mut(entity.index as usize) else { continue };
+            if !s.active || s.entity_gen != entity.generation || s.body_id.index != bi || s.last_kind != 2 {
+                continue;
+            }
+            let (Some(p), Some(a)) = (self.phys.position(s.body_id), self.phys.angle(s.body_id)) else {
+                continue;
+            };
+            let (pw, aw) = ([p.x.to_bits(), p.y.to_bits()], a.to_bits());
+            if pw != s.last_pos_w || aw != s.last_angle_w {
+                if let Some(prow) = pt.row_of(entity.index) {
+                    let q = angle_z_to_quat(a);
+                    let base = prow * ps;
+                    let words = pt.words_mut();
+                    write_vec3(words, base, po.position, Vec3::new(p.x, p.y, f32::from_bits(s.last_z_w)));
+                    write_quat(words, base, po.rotation, q);
+                    s.last_pos_w = pw;
+                    s.last_angle_w = aw;
+                    s.last_rot_w = [q.x.to_bits(), q.y.to_bits(), q.z.to_bits(), q.w.to_bits()];
+                }
+            }
+            let z2 = [0.0f32.to_bits(), 0.0f32.to_bits()];
+            let zw = 0.0f32.to_bits();
+            if s.last_vel_w != z2 || s.last_spin_w != zw {
+                if let Some(brow) = bt.row_of(entity.index) {
+                    let base = brow * bs;
+                    let words = bt.words_mut();
+                    write_vec3(words, base, bo.velocity, Vec3::ZERO);
+                    write_vec3(words, base, bo.spin, Vec3::ZERO);
+                    s.last_vel_w = z2;
+                    s.last_spin_w = zw;
+                }
+            }
+        }
+
+        self.prev_awake.clear();
+        for &bi in active {
+            let i = bi as usize;
+            if !self.phys.is_slot_alive(i) { continue; }
+            let Some(&entity) = b2e.get(i) else { continue };
+            if entity.is_none() { continue; }
+            let Some(s) = self.body_slots.get_mut(entity.index as usize) else { continue };
+            if !s.active || s.entity_gen != entity.generation || s.body_id.index != bi {
+                continue;
+            }
+            let need_dyn = s.last_kind == 2 && !self.phys.is_slot_asleep(i);
             let need_kin = s.last_kind == 1 && !s.kin_moved_by_place;
             if !need_dyn && !need_kin { continue; }
+            if need_dyn { self.prev_awake.push(bi); }
             let (Some(p), Some(a), Some(v), Some(w)) = (
                 self.phys.position(s.body_id), self.phys.angle(s.body_id),
                 self.phys.linear_velocity(s.body_id), self.phys.angular_velocity(s.body_id),
@@ -362,7 +406,7 @@ impl Mechanics2D {
             let pw = [p.x.to_bits(), p.y.to_bits()];
             let aw = a.to_bits();
             if pw != s.last_pos_w || aw != s.last_angle_w {
-                if let Some(prow) = pt.row_of(ei as u32) {
+                if let Some(prow) = pt.row_of(entity.index) {
                     let q = angle_z_to_quat(a);
                     let base = prow * ps;
                     let words = pt.words_mut();
@@ -376,7 +420,7 @@ impl Mechanics2D {
             let vw = [v.x.to_bits(), v.y.to_bits()];
             let ww = w.to_bits();
             if vw != s.last_vel_w || ww != s.last_spin_w {
-                if let Some(brow) = bt.row_of(ei as u32) {
+                if let Some(brow) = bt.row_of(entity.index) {
                     let base = brow * bs;
                     let words = bt.words_mut();
                     write_vec3(words, base, bo.velocity, Vec3::new(v.x, v.y, 0.0));

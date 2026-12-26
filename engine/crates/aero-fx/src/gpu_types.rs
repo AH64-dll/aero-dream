@@ -122,6 +122,8 @@ pub struct FxView {
     /// A sky map to take the ambient light from, and how much of it. `0` uses `ambient`.
     pub sky_tex: u32,
     pub sky_light: f32,
+    /// Optional screen-space sun visibility texture (`0` = fully sunlit).
+    pub sun_seen_tex: u32,
 }
 
 impl Default for FxView {
@@ -148,6 +150,7 @@ impl Default for FxView {
             gain: 1.0,
             sky_tex: 0,
             sky_light: 1.0,
+            sun_seen_tex: 0,
         }
     }
 }

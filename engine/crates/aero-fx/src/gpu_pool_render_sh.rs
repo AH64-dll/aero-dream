@@ -129,6 +129,12 @@ void main() {{
     }}
     vec3 ldir = normalize(pc.cam.v.light_dir_w.xyz);
     vec3 lcol = pc.cam.v.light_col_h.rgb;
+    uint sun_tex = floatBitsToUint(pc.cam.v.ambient_pad.w);
+    if (sun_tex != 0u) {{
+        vec2 whole = max(vec2(pc.cam.v.light_dir_w.w, pc.cam.v.light_col_h.w), vec2(1.0));
+        float vis = look_level(sun_tex, SMOOTH_CLAMP, gl_FragCoord.xy / whole, 0.0).r;
+        lcol *= mix(0.28, 1.0, clamp(vis, 0.0, 1.0));
+    }}
     vec3 amb = pc.cam.v.ambient_pad.rgb;
     uint sky_tex = floatBitsToUint(pc.cam.v.extra.y);
     if (sky_tex != 0u) {{
@@ -142,15 +148,46 @@ void main() {{
     vec3 fwd = normalize(cross(right, up));
     vec3 rgb = smp.rgb * v_col.rgb;
     float gain = pc.cam.v.extra.x;
+    float mask_a = smp.a;
 
     if (mode == 1u) {{
-        // Fire: rich deep-orange tongue edge into hot gold core (no flat white clipping).
-        float core = pow(max(smp.a, 1e-4), 1.65) * clamp(1.0 - v_misc.x * 0.72, 0.0, 1.0);
-        rgb = mix(vec3(0.88, 0.14, 0.015), vec3(1.0, 0.78, 0.24), core) * (gain * (0.65 + core * 0.85));
-    }} else if (mode == 5u || mode == 6u) {{
-        // Magic / sparks: emissive tinted core without wasted dynamic-light loop.
-        vec3 base_m = (mode == 5u) ? mix(vec3(0.28, 0.36, 1.0), vec3(0.72, 0.92, 1.0), smp.a) : rgb;
-        rgb = base_m * (gain * (mode == 5u ? 0.95 : 1.35));
+        // Fire: rich deep-orange tongue edge into hot gold core (glows through bloom).
+        float core = pow(max(smp.a, 1e-4), 1.55) * clamp(1.0 - v_misc.x * 0.7, 0.0, 1.0);
+        rgb = mix(vec3(0.90, 0.16, 0.015), vec3(1.0, 0.82, 0.28), core) * (gain * (0.7 + core * 1.1));
+    }} else if (mode == 5u) {{
+        // Magic / portal: soft luminous core with rich colored halo (no hollow ring bubbles).
+        vec2 qc = v_uv * 2.0 - 1.0;
+        float r2 = dot(qc, qc);
+        float glow = exp(-r2 * 3.8);
+        float core = exp(-r2 * 14.0);
+        mask_a = clamp(glow * 0.92, 0.0, 1.0);
+        rgb = mix(v_col.rgb * 0.9, vec3(0.88, 0.96, 1.0), core) * (gain * (0.85 + core * 1.2));
+    }} else if (mode == 6u) {{
+        // Sparks: hot stretched ember needle glowing cleanly through bloom.
+        vec2 qc = v_uv * 2.0 - 1.0;
+        float spark = exp(-(qc.x * qc.x * 16.0 + qc.y * qc.y * 2.6));
+        mask_a = max(mask_a, spark);
+        rgb = mix(rgb, vec3(1.0, 0.96, 0.82), spark * 0.65) * (gain * 1.55);
+    }} else if (mode == 8u) {{
+        // Rain: sleek antialiased tapered water streak along velocity.
+        vec2 qc = v_uv * 2.0 - 1.0;
+        float streak = (1.0 - smoothstep(0.18, 0.65, abs(qc.x))) * (1.0 - smoothstep(0.35, 1.0, abs(qc.y)));
+        mask_a = streak * 0.8;
+        rgb = mix(vec3(0.55, 0.72, 0.90), vec3(0.95, 0.98, 1.0), streak) * (amb * 0.65 + lcol * 0.55 + 0.08);
+    }} else if (mode == 9u) {{
+        // Snow: soft feathered crystal flake with gentle sun sparkle.
+        vec2 qc = v_uv * 2.0 - 1.0;
+        float d = length(qc);
+        mask_a = smoothstep(0.95, 0.12, d);
+        rgb = v_col.rgb * (amb * 0.85 + lcol * (0.75 + 0.35 * mask_a));
+    }} else if (mode == 10u) {{
+        // Autumn leaf: tapered elliptical blade with midrib shading.
+        vec2 qc = v_uv * 2.0 - 1.0;
+        float pinch = mix(0.22, 0.92, 1.0 - qc.y * qc.y);
+        float edge = length(vec2(qc.x / max(pinch, 0.15), qc.y * 1.05));
+        mask_a = smoothstep(0.92, 0.72, edge);
+        float vein = 1.0 - 0.25 * smoothstep(0.08, 0.0, abs(qc.x));
+        rgb = v_col.rgb * vein * (amb * 0.65 + lcol * 0.75);
     }} else {{
         vec3 dyn_l = vec3(0.0);
         uint nl = min(pc.cnt.v.light_count, 16u);
@@ -164,7 +201,7 @@ void main() {{
                 dyn_l += l.color_intensity.rgb * (l.color_intensity.w * att * att / (dist2 + 1.2)) * 0.14;
             }}
         }}
-        dyn_l = min(dyn_l, vec3(1.4));
+        dyn_l = min(dyn_l, vec3(1.6));
         if (mode == 2u) {{
             // Smoke: gradient normal lighting with Beer-Lambert self-shadow + forward scatter + fire bounce.
             vec2 e = cell * 0.08;
@@ -179,9 +216,12 @@ void main() {{
             float shadow_self = exp(-smp.a * 1.55);
             rgb *= (amb * 0.58 + lcol * (ndl * 0.42 * shadow_self + 0.08 + scatter) + dyn_l * 1.8);
         }} else if (mode == 3u) {{
-            // Dust in sunbeams: warm golden Mie forward scattering.
+            // Dust in sunbeams: warm soft golden Mie forward scattering.
+            vec2 qc = v_uv * 2.0 - 1.0;
+            float soft_dot = exp(-dot(qc, qc) * 3.2);
+            mask_a = max(mask_a * 0.6, soft_dot * 0.75);
             float mie = pow(max(dot(-vdir, ldir), 1e-4), 3.0);
-            rgb = mix(rgb, vec3(1.0, 0.88, 0.62), 0.55) * (amb * 0.6 + lcol * (0.85 + mie * 3.0) + dyn_l * 0.5);
+            rgb = mix(v_col.rgb, vec3(1.0, 0.88, 0.62), 0.55) * (amb * 0.65 + lcol * (0.9 + mie * 3.0) + dyn_l * 0.6);
         }} else if (mode == 4u) {{
             // Water splash: blue-tinted refractive body + crisp Fresnel rim & sun specular glint.
             vec2 qc = v_uv * 2.0 - 1.0;
@@ -192,21 +232,79 @@ void main() {{
             rgb = mix(vec3(0.28, 0.58, 0.80), rgb, 0.45) * (amb + lcol * 0.62)
                 + lcol * (spec * 1.6 + fres * 0.55) + dyn_l * 0.3;
         }} else if (mode == 7u) {{
-            // Explosion: incandescent orange-gold core cooling swiftly into dark billowing soot.
-            float heat = clamp(1.0 - v_misc.x * 2.35, 0.0, 1.0);
+            // Explosion: incandescent orange-gold bloom core cooling into dark billowing soot.
+            float heat = clamp(1.0 - v_misc.x * 2.25, 0.0, 1.0);
             vec3 soot = vec3(0.055, 0.050, 0.050) * (amb * 0.7 + lcol * 0.42 + dyn_l * 0.7);
-            vec3 fire_c = mix(vec3(0.85, 0.16, 0.015), vec3(1.0, 0.76, 0.26), pow(max(heat * smp.a, 1e-4), 1.4));
-            rgb = mix(soot, fire_c * min(gain, 1.45) * 0.78, smoothstep(0.10, 0.75, heat));
+            vec3 fire_c = mix(vec3(0.92, 0.18, 0.015), vec3(1.0, 0.84, 0.32), pow(max(heat * smp.a, 1e-4), 1.35));
+            rgb = mix(soot, fire_c * max(gain * 0.58, 1.25), smoothstep(0.08, 0.72, heat));
         }} else {{
             rgb *= (amb + lcol * 0.75 + dyn_l);
         }}
     }}
 
-    float a = clamp(smp.a * v_col.a * soft_k, 0.0, 1.0);
-    if (mode == 3u) a = clamp(a * 2.5, 0.0, 1.0);
+    float a = clamp(mask_a * v_col.a * soft_k, 0.0, 1.0);
+    if (mode == 3u) a = clamp(a * 1.85, 0.0, 1.0);
     float add = clamp(v_misc.y, 0.0, 1.0);
     out_color = vec4(rgb * a, a * (1.0 - add));
 }}
 "#
     )
+}
+
+/// Fullscreen triangle vertex shader for depth-aware half-resolution particle merge.
+pub fn pool_merge_vert_glsl() -> &'static str {
+    r#"#version 460
+#include "aero.glsl"
+layout(location = 0) out vec2 v_uv;
+void main() {
+    vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
+    v_uv = p;
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+"#
+}
+
+/// Bilateral depth-aware upsample merging half-res particles onto the full-res scene.
+pub fn pool_merge_frag_glsl() -> &'static str {
+    r#"#version 460
+#include "aero.glsl"
+layout(push_constant, scalar) uniform Push {
+    uint half_tex;
+    uint depth_tex;
+    vec2 inv_half;
+    vec2 full_size;
+    float edge_sharp;
+    uint pad;
+} pc;
+layout(location = 0) in vec2 v_uv;
+layout(location = 0) out vec4 out_color;
+void main() {
+    if (pc.depth_tex == 0u) {
+        out_color = look_level(pc.half_tex, SMOOTH_CLAMP, v_uv, 0.0);
+        return;
+    }
+    ivec2 fpx = ivec2(clamp(v_uv * pc.full_size, vec2(0.0), pc.full_size - 1.0));
+    float d_full = texelFetch(textures[nonuniformEXT(pc.depth_tex)], fpx, 0).r;
+    vec2 hpos = v_uv / pc.inv_half - 0.5;
+    vec2 base = floor(hpos);
+    vec2 f = fract(hpos);
+    ivec2 hmax = ivec2(textureSize(textures[nonuniformEXT(pc.half_tex)], 0)) - 1;
+    vec4 sum = vec4(0.0);
+    float wsum = 0.0;
+    for (int y = 0; y <= 1; y++) {
+        for (int x = 0; x <= 1; x++) {
+            ivec2 hp = clamp(ivec2(base) + ivec2(x, y), ivec2(0), hmax);
+            vec4 c = texelFetch(textures[nonuniformEXT(pc.half_tex)], hp, 0);
+            ivec2 dp = min(hp * 2 + ivec2(1), ivec2(pc.full_size) - 1);
+            float d_h = texelFetch(textures[nonuniformEXT(pc.depth_tex)], dp, 0).r;
+            float wb = ((x == 0) ? (1.0 - f.x) : f.x) * ((y == 0) ? (1.0 - f.y) : f.y);
+            float wd = exp(-abs(d_h - d_full) * pc.edge_sharp);
+            float w = wb * max(wd, 0.002);
+            sum += c * w;
+            wsum += w;
+        }
+    }
+    out_color = (wsum > 1e-5) ? (sum / wsum) : vec4(0.0);
+}
+"#
 }

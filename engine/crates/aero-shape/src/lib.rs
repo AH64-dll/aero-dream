@@ -17,6 +17,7 @@ pub mod examples_60;
 pub mod examples_60_more;
 pub mod look;
 pub mod mesh;
+pub mod plants;
 pub mod primitives;
 pub mod primitives_ext;
 pub mod spline;
@@ -28,6 +29,7 @@ pub use dsl::{clear_shape_cache, eval_dsl, eval_named, is_shape, shape};
 pub use dsl_ext::{mirror_mesh, prism, repeat_grid, repeat_line, repeat_ring, wedge, NamedShape, ShapeError, ShapePart};
 pub use look::{look, Look, LOOKS};
 pub use mesh::ShapeMesh;
+pub use plants::{plant_by_name, plant_shape};
 pub use primitives::{
     beveled_box, capsule, cone, cylinder, extrude_polygon, icosphere, sweep_profile, torus,
     tube_along_spline,
@@ -48,7 +50,8 @@ pub fn names() -> impl Iterator<Item = &'static str> {
 
 /// Makes one of them.
 pub fn ready_made(name: &str) -> Option<NamedShape> {
-    ready().find(|(n, _)| *n == name).map(|(_, make)| make())
+    plants::plant_by_name(name)
+        .or_else(|| ready().find(|(n, _)| *n == name).map(|(_, make)| make()))
 }
 
 /// All of them, with named parts and materials.

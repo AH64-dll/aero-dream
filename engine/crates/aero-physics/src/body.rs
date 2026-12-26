@@ -400,6 +400,8 @@ impl BodyStore {
         self.flags[i] |= FLAG_ASLEEP;
         self.vx[i] = 0.0; self.vy[i] = 0.0; self.vz[i] = 0.0;
         self.wx[i] = 0.0; self.wy[i] = 0.0; self.wz[i] = 0.0;
+        self.dpx[i] = 0.0; self.dpy[i] = 0.0; self.dpz[i] = 0.0;
+        self.dqx[i] = 0.0; self.dqy[i] = 0.0; self.dqz[i] = 0.0;
         self.pvx[i] = 0.0; self.pvy[i] = 0.0; self.pvz[i] = 0.0;
         self.pwx[i] = 0.0; self.pwy[i] = 0.0; self.pwz[i] = 0.0;
         self.fx[i] = 0.0; self.fy[i] = 0.0; self.fz[i] = 0.0;

@@ -178,6 +178,11 @@ impl Assets {
         self.index.entries.len()
     }
 
+    /// Root folder backing this asset manager.
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     /// Never blocks: returns a `Handle` immediately with a stand-in while converting on the job pool.
     pub fn get(&mut self, name: &str) -> Handle {
         self.clock += 1;

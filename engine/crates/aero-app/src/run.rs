@@ -1,5 +1,6 @@
 use crate::hands::Hands;
 use crate::ground::{Floor, Ground};
+use crate::interface::{self, Interface, SharedUi};
 use crate::physics::{Creatures, NavBridge, Physics, Physics2D};
 use crate::show::Show;
 use crate::view::Views;
@@ -41,6 +42,7 @@ struct Running {
     _speaker: Option<Speaker>,
     is_full: bool,
     views: Views,
+    ui: SharedUi,
 }
 
 impl Running {
@@ -63,6 +65,9 @@ impl Running {
         game.add_system(Box::new(crate::animation::Playback::new(library.clone())));
         let (sound, speaker) = crate::sound::open(setup)?;
         game.add_system(sound);
+        let ui_path = interface::find_ui_file(&setup.folder);
+        let ui = std::rc::Rc::new(std::cell::RefCell::new(aero_ui::UiSystem::new(ui_path)));
+        game.add_system(Box::new(Interface::new(ui.clone())));
         game.start = setup.folder.join("start.aero");
         prepare(&mut game)?;
         let modules = after.as_ref().map_or(&setup.modules, |a| &a.modules);
@@ -85,7 +90,7 @@ impl Running {
         let server = Server::open(&folder.join("live").to_string_lossy())?;
         let show = Show::open(setup, library)?;
         game.is_watched = show.window.is_some();
-        Ok(Running { game, show, server, hands: Hands::default(), folder, _speaker: speaker, is_full: false, views: Views::default() })
+        Ok(Running { game, show, server, hands: Hands::default(), folder, _speaker: speaker, is_full: false, views: Views::default(), ui })
     }
 
     fn go(mut self) -> Result<()> {
@@ -97,6 +102,7 @@ impl Running {
 
     fn frames(&mut self) -> Result<()> {
         let mut events = Vec::new();
+        let mut game_events = Vec::new();
         let mut last = Instant::now();
         let mut ticks = Vec::new();
         while !self.game.quit {
@@ -107,8 +113,11 @@ impl Running {
                 if window.closed() {
                     break;
                 }
-                events.iter().for_each(|e| self.hands.take(e));
-                self.window_keys(&events);
+                let (px, pt) = (window.pixels(), window.points());
+                let pscale = [px[0] as f32 / pt[0].max(1) as f32, px[1] as f32 / pt[1].max(1) as f32];
+                interface::filter_events(&self.ui, &events, &mut game_events, pscale);
+                game_events.iter().for_each(|e| self.hands.take(e));
+                self.window_keys(&game_events);
                 self.show.resize()?;
             }
             self.hands.controls(&mut self.game.person, seconds);
@@ -118,6 +127,7 @@ impl Running {
             let stepped = self.game.pace == Pace::Step && self.game.is_played();
             if stepped {
                 show.update(&self.game.world, dt);
+                show.paint_ui(&self.ui);
                 self.game.seen = show.draw(&self.game.world, 1.0, seconds, true, true)?;
                 self.game.pictures = show.costs();
             }
@@ -139,6 +149,7 @@ impl Running {
             // Without a window nobody looks, unless an agent plays.
             if !stepped && (self.show.window.is_some() || self.game.is_played()) {
                 // People see for themselves.
+                self.show.paint_ui(&self.ui);
                 self.game.seen = self.show.draw(&self.game.world, part, seconds, self.game.is_played(), false)?;
                 self.game.pictures = self.show.costs();
             } else if self.game.pace == Pace::Step && ticks.is_empty() {
@@ -173,7 +184,13 @@ impl Running {
 
     fn shots(&mut self) {
         for shot in std::mem::take(&mut self.game.shots) {
-            let done = self.show.shoot(&self.game, &shot, &self.folder);
+            let mut done = self.show.shoot(&self.game, &shot, &self.folder, &self.ui);
+            if shot.in_words {
+                let ui_words = interface::pressable_summary(&self.ui);
+                if !ui_words.is_empty() {
+                    done = done.map(|s| if s.is_empty() { ui_words.clone() } else { format!("{s}\n{ui_words}") });
+                }
+            }
             self.server.desk.answer(shot.reply, done);
         }
     }

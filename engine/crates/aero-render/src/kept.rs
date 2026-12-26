@@ -610,6 +610,18 @@ impl Kept {
         self.next_past.put(entity, rows.iter().copied());
     }
 
+    /// Adds a persistent material (used by procedural plants) once and returns its index.
+    pub fn push_material(&mut self, new: MaterialData) -> u32 {
+        let number = self.materials.all.len() as u32;
+        self.has_glass |= new.clear > 0.0;
+        self.has_rich |= new.is_rich();
+        self.materials.all.push(new);
+        self.materials.steady = self.materials.all.len();
+        self.materials.dirty.push(number);
+        self.sources.push((NONE_U32, 0, 0));
+        number
+    }
+
     /// A mesh for this picture only.
     pub fn push_mesh(&mut self, mesh: MeshData) -> u32 {
         self.meshes.all.push(mesh);

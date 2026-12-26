@@ -2,8 +2,10 @@
 use crate::Result;
 use aero_game::{Around, Said, System};
 use aero_jobs::Pool;
-use aero_render::Library;
-use aero_script::{rows, Terrain};
+use aero_math::Vec4;
+use aero_render::{GrassPatchDraw, Library, PlantDraw};
+use aero_script::components::{Place, Walker};
+use aero_script::{row_of, rows, Terrain};
 use aero_terrain::{SolidSquare, TerrainEdit, TerrainSystem};
 use aero_world::{Entity, World};
 use std::cell::RefCell;
@@ -27,17 +29,32 @@ pub(crate) struct Ground {
     terrain: TerrainSystem,
     library: Library,
     floor: Floor,
+    shown_version: u64,
+    shown_edit_stamp: u64,
 }
 
 impl Ground {
     pub fn new(library: Library, floor: Floor) -> Ground {
-        Ground { terrain: TerrainSystem::new(), library, floor }
+        Ground {
+            terrain: TerrainSystem::new(),
+            library,
+            floor,
+            shown_version: u64::MAX,
+            shown_edit_stamp: u64::MAX,
+        }
     }
 
-    fn show(&self, terrain_cfg: Option<Terrain>) {
+    fn show(&mut self, terrain_cfg: Option<Terrain>) {
+        let ver = self.terrain.version();
+        let stamp = self.terrain.edit_stamp();
+        let cfg_same = self.floor.borrow().terrain == terrain_cfg.or(self.floor.borrow().terrain);
+        if ver == self.shown_version && stamp == self.shown_edit_stamp && cfg_same {
+            return;
+        }
+        self.shown_version = ver;
+        self.shown_edit_stamp = stamp;
         let mut solid = self.floor.borrow_mut();
         let squares: Vec<SolidSquare> = self.terrain.solid().collect();
-        let stamp = self.terrain.edit_stamp();
         let edits_changed = stamp != solid.edit_stamp;
         if edits_changed {
             solid.edits = self.terrain.edits_arc();
@@ -56,8 +73,56 @@ impl Ground {
         drop(solid);
         self.library.ground(|plan| {
             plan.entity = self.terrain.entity;
+            plan.kind = self.terrain.kind();
             plan.squares = self.terrain.seen().collect();
         });
+        let kind = self.terrain.kind();
+        let entity = self.terrain.entity;
+        let items: Vec<PlantDraw> = self.terrain.plants().map(|p| PlantDraw {
+            position: p.position,
+            yaw: p.yaw,
+            scale: p.scale,
+            shape_name: p.shape_name(),
+            wind_sway: match p.kind { 0..=2 => 1.0, 3 => 0.7, 6 => 1.4, _ => 0.0 },
+            is_still: matches!(p.kind, 4 | 5),
+        }).collect();
+        let grass: Vec<GrassPatchDraw> = self.terrain.grass_patches().map(|g| GrassPatchDraw {
+            corner: [g.corner.x, g.corner.y],
+            span: g.span,
+            min_y: g.min_y,
+            max_y: g.max_y,
+            density: g.density,
+            seed: g.seed,
+            pad: 0,
+            heights: g.heights,
+            pad2: [0.0; 3],
+        }).collect();
+        let booms: Vec<Vec4> = self.library.air(|air| {
+            air.booms_now().map(|(at, power)| {
+                let r = (aero_math::powf(power.max(0.1), 1.0 / 3.0) * 5.5).clamp(2.0, 30.0);
+                Vec4::new(at.x, at.y, at.z, r)
+            }).collect()
+        });
+        self.library.plants(|plan| {
+            plan.entity = entity;
+            plan.kind = kind;
+            plan.version = ver;
+            plan.items = items;
+            plan.grass = grass;
+            if !booms.is_empty() {
+                plan.blasts = booms;
+            }
+        });
+    }
+
+    fn sync_walkers(&self, world: &World) {
+        let mut walkers = Vec::new();
+        for index in rows::<Walker>(world).0 {
+            if let Some(place) = row_of::<Place>(world, *index) {
+                walkers.push(Vec4::new(place.position.x, place.position.y, place.position.z, 1.3));
+            }
+        }
+        self.library.plants(|plan| plan.walkers = walkers);
     }
 }
 
@@ -70,6 +135,7 @@ impl System for Ground {
         self.terrain.step(world, around);
         let cfg = rows::<Terrain>(world).1.first().copied();
         self.show(cfg);
+        self.sync_walkers(world);
     }
 
     fn save(&self) -> Vec<u8> {

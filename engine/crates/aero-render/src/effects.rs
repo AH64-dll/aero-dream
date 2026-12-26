@@ -73,6 +73,7 @@ impl Effects {
         eye: &Eye,
         matrix: Mat4,
         sky: u32,
+        sun_seen: u32,
         part: f32,
         airs: &crate::air::Airs,
         library: &Library,
@@ -116,6 +117,7 @@ impl Effects {
             gain: SHINES,
             sky_tex: sky,
             sky_light: scene.sky.light,
+            sun_seen_tex: sun_seen,
             ..FxView::default()
         };
         let mut any_live = false;
@@ -196,6 +198,11 @@ impl Effects {
     /// Draws one back-to-front depth slice (`0` farthest, `31` nearest) inside an open pass.
     pub fn draw(&self, c: &mut Commands, slice: u32, view: &FxView) -> Result<()> {
         self.pool.draw_slice(c, slice, view)
+    }
+
+    /// Draws all live particles at half resolution and depth-aware merges onto `targets.topped`.
+    pub fn draw_half(&mut self, c: &mut Commands, targets: &Targets, view: &FxView) -> Result<()> {
+        self.pool.draw_all_half(c, &targets.topped, targets.output_size, targets.topped_depth.texture, view)
     }
 
     fn ready(&mut self, seen: &EffectSeen, now: f64) -> Result<bool> {

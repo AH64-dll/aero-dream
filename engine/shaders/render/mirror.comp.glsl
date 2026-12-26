@@ -44,8 +44,19 @@ void main() {
     vec3 from = at + n * off, came;
     Hit hit;
     if (trace(f, from, way, 500.0, hit)) {
-        came = lit(f, found(f, hit, from, way), way, seed, chance(seed) < 0.1);
+        Found p = found(f, hit, from, way);
+        came = lit(f, p, way, seed, chance(seed) < 0.1);
         came = fog_between(f, came, from, way, hit.far, false);
+        if ((f.number & 3u) == 3u && rough <= 0.25) {
+            Instance inst = f.instances.at[hit.instance];
+            Material hm = f.materials.at[inst.material];
+            if (hm.image != 0u && (hm.flags & GROUND) == 0u) {
+                float cur = tex_current_mip(f, hm.image);
+                float want = clamp(1.0 + log2(1.0 + hit.far), 1.0, 6.0);
+                uint rel = uint(clamp(int(floor(want - cur)) + 16, 0, 31));
+                write_feedback(f, pixel, (hm.image << 8u) | rel);
+            }
+        }
     } else {
         came = fog_between(f, sky_seen(f, way, rough * 4.0), from, way, 1e5, true);
         hit.far = 1000.0;

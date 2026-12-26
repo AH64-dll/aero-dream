@@ -266,5 +266,5 @@ fn determinism_1000_steps_threads_and_fixed_hash() {
     let h6 = run(6);
     assert_eq!(h1, h2);
     assert_eq!(h1, h6);
-    assert_eq!(h1, 0x7e3f_37a5_a8bd_b3e2, "FIXED_HASH_3D={h1:#x}");
+    assert_eq!(h1, 0xfaa5_2ac4_9e05_e4a1, "FIXED_HASH_3D={h1:#x}");
 }

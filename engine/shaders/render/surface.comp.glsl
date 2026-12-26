@@ -78,8 +78,13 @@ void main() {
         for (int i = 0; i < 3; i++) tone[i] = unpackUnorm4x8(mesh.colors.at[corner[i]]);
         color *= share.x * tone[0] + share.y * tone[1] + share.z * tone[2];
     }
+    uint fb_cands[4];
+    uint fb_count = 0u;
+    uint fb_entry = 0u;
     if (m.image != 0u) {
-        color *= textureGrad(sampler2D(textures[nonuniformEXT(m.image)], samplers[SMOOTH_REPEAT]), uv * m.repeat, uv_x * m.repeat, uv_y * m.repeat);
+        uint rel;
+        color *= sample_streamed(f, m.image, uv * m.repeat, uv_x * m.repeat, uv_y * m.repeat, rel);
+        fb_cands[fb_count++] = (m.image << 8u) | rel;
     }
     if ((m.flags & GRID) != 0u) {
         // A quiet grid of metres, for floors that have no material yet. Lines get thinner with distance, not jagged.
@@ -112,10 +117,12 @@ void main() {
     vec3 bend = share_x.x * unfold(v[0].normal) + share_x.y * unfold(v[1].normal) + share_x.z * unfold(v[2].normal);
     float rough = m.roughness, metal = m.metal, open = 1.0;
     if (m.surface != 0u) {
-        vec3 s = textureGrad(sampler2D(textures[nonuniformEXT(m.surface)], samplers[SMOOTH_REPEAT]), uv * m.repeat, uv_x * m.repeat, uv_y * m.repeat).rgb;
+        uint rel;
+        vec3 s = sample_streamed(f, m.surface, uv * m.repeat, uv_x * m.repeat, uv_y * m.repeat, rel).rgb;
         open = s.r;
         rough *= s.g;
         metal *= s.b;
+        fb_cands[fb_count++] = (m.surface << 8u) | rel;
     }
     if (is_ground) {
         vec4 looks[2] = vec4[2](vec4(0), vec4(0));
@@ -125,7 +132,7 @@ void main() {
         }
         vec3 px = share_x.x * world[0] + share_x.y * world[1] + share_x.z * world[2];
         vec3 py = share_y.x * world[0] + share_y.y * world[1] + share_y.z * world[2];
-        Ground g = ground_near(f, m.first_look, looks[0], looks[1], position, normal, px, py);
+        Ground g = ground_near(f, m.first_look, looks[0], looks[1], position, normal, px, py, fb_entry);
         color.rgb = g.color;
         rough = g.rough;
         open = g.open;
@@ -142,7 +149,9 @@ void main() {
         up -= normal * dot(normal, up);
         float a = dot(right, right), b = dot(up, up);
         if (a > 0.0 && b > 0.0) {
-            vec2 lean = textureGrad(sampler2D(textures[nonuniformEXT(m.bumps)], samplers[SMOOTH_REPEAT]), uv * m.repeat, uv_x * m.repeat, uv_y * m.repeat).rg * 2.0 - 1.0;
+            uint rel;
+            vec2 lean = sample_streamed(f, m.bumps, uv * m.repeat, uv_x * m.repeat, uv_y * m.repeat, rel).rg * 2.0 - 1.0;
+            fb_cands[fb_count++] = (m.bumps << 8u) | rel;
             vec3 bumped = right * (lean.x * inversesqrt(a)) + up * (lean.y * inversesqrt(b)) + normal * sqrt(max(1.0 - dot(lean, lean), 0.0));
             // Never away from the eye: such a point would be hidden by the bump itself.
             float away = min(dot(bumped, normalize(to_eye)), 0.0);
@@ -153,10 +162,16 @@ void main() {
     // What lets light through sends none of it back.
     color.rgb *= 1.0 - m.clear * (1.0 - metal);
     if (m.shine_image != 0u) {
-        glow = m.glow * color.rgb + m.shine * textureGrad(sampler2D(textures[nonuniformEXT(m.shine_image)], samplers[SMOOTH_REPEAT]), uv * m.repeat, uv_x * m.repeat, uv_y * m.repeat).rgb;
+        uint rel;
+        glow = m.glow * color.rgb + m.shine * sample_streamed(f, m.shine_image, uv * m.repeat, uv_x * m.repeat, uv_y * m.repeat, rel).rgb;
+        fb_cands[fb_count++] = (m.shine_image << 8u) | rel;
+    }
+    if (!is_ground && fb_count > 0u) {
+        fb_entry = fb_cands[f.number % fb_count];
     }
     imageStore(images[push.color], pixel, vec4(sqrt(color.rgb), metal)); // roots: eight bits are few for dark colours
     imageStore(images[push.normal], pixel, vec4(normal, rough));
     imageStore(images[push.motion], pixel, vec4(motion, lift, 0));
     imageStore(images[push.glow], pixel, vec4(glow, open));
+    write_feedback(f, pixel, fb_entry);
 }

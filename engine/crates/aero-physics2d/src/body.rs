@@ -109,6 +109,7 @@ impl BodyStore2D {
     pub fn sleep(&mut self, i: usize) {
         self.flags[i] |= FLAG_ASLEEP;
         self.vx[i] = 0.0; self.vy[i] = 0.0; self.w[i] = 0.0;
+        self.dpx[i] = 0.0; self.dpy[i] = 0.0; self.da[i] = 0.0;
         self.fx[i] = 0.0; self.fy[i] = 0.0; self.torque[i] = 0.0;
     }
 

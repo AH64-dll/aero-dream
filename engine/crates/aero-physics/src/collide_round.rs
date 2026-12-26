@@ -201,11 +201,9 @@ pub(crate) fn cylinder_triangle(
             if flat.length_squared() <= radius * radius + 1e-4 {
                 let d_plane = rel.dot(axis * down_sign);
                 if d_plane <= half_height * 2.0 + spec {
-                    let wp = corner - tn * tn.dot(corner - cap_c - axis * (half_height * -down_sign * 0.0));
                     let on_cyl = cap_c + flat;
                     let sep = tn.dot(on_cyl - corner);
                     if sep <= spec && sep >= -0.5 && cnt < 12 {
-                        let _ = wp;
                         cands[cnt] = ContactPoint { point_a: on_cyl, point_b: corner, separation: sep, id: code | (8 + k as u32) };
                         cnt += 1;
                     }
@@ -255,7 +253,9 @@ pub(crate) fn cylinder_triangle(
             return None;
         }
         let mut normal = if far > 1e-6 { (on_t - on_l) / far } else { -tn };
-        if (-normal).dot(tn) > 0.6 {
+        // Prefer the triangle face normal whenever the cylinder is above the triangle plane
+        // so sliding across internal heightfield diagonals never generates sideways ghost bumps.
+        if (-normal).dot(tn) > 0.6 || (d_tri >= -0.05 && abs_a > 0.5) {
             normal = -tn;
         }
         m.normal = normal;
@@ -315,6 +315,74 @@ mod tests {
             let (y, _) = field.sample(at.x, at.z).expect("it left the ground");
             assert!(at.y > y, "{:?} still {} under the ground", world.shape(thing), y - at.y);
             assert!(fastest < 20.0, "shot out at {fastest} m/s");
+        }
+    }
+
+    #[test]
+    fn five_hundred_crates_slide_down_hill_without_bumps_or_fallthrough() {
+        let cols = 65usize;
+        let cell = 1.5f32;
+        let heights: Vec<f32> = (0..cols * cols).map(|i| {
+            let x = (i % cols) as f32 * cell;
+            let z = (i / cols) as f32 * cell;
+            20.0 - x * 0.22 + aero_math::sin(z * 0.15) * 0.8
+        }).collect();
+        let field = HeightField::new(cols, cols, cell, cell, heights).unwrap();
+        let mut world = World::new(WorldSettings::default());
+        let g = world.add_shape(Shape::HeightField(field.clone()));
+        let half = (cols - 1) as f32 * cell * 0.5;
+        world.add_body(BodyDesc::static_body(g, Vec3::new(half, 0.0, half))).unwrap();
+        let bx = world.add_shape(Shape::Box { half: Vec3::splat(0.4) });
+        let mut descs = Vec::with_capacity(500);
+        for i in 0..500 {
+            let x = 8.0 + (i % 20) as f32 * 1.4;
+            let z = 12.0 + (i / 20) as f32 * 2.5;
+            let (hy, _) = field.sample(x - half, z - half).unwrap();
+            let mut d = BodyDesc::dynamic(bx, Vec3::new(x, hy + 0.5, z));
+            d.material.friction = 0.08;
+            descs.push(d);
+        }
+        let ids = world.add_bodies(&descs).unwrap();
+        let pool = aero_jobs::Pool::new(4);
+        let t0 = std::time::Instant::now();
+        for _ in 0..120 {
+            world.step(&pool, 1.0 / 60.0);
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1000.0 / 120.0;
+        let mut fell = 0usize;
+        let mut moved = 0usize;
+        for &id in &ids {
+            let p = world.position(id).unwrap();
+            let (hy, _) = field.sample(p.x - half, p.z - half).unwrap_or((-999.0, Vec3::Y));
+            if p.y < hy - 0.5 { fell += 1; }
+            if p.x > 10.0 { moved += 1; }
+        }
+        eprintln!("500 crates on hill: {ms:.2} ms/tick | fell={fell} moved={moved}/500");
+        assert_eq!(fell, 0, "{fell} crates fell through hill");
+        assert!(moved > 400, "crates got stuck on inner edges: moved={moved}/500");
+    }
+
+    #[test]
+    fn cylinder_and_hull_on_heightfield_merge_into_one_manifold() {
+        let cols = 17usize;
+        let heights = vec![0.0f32; cols * cols];
+        let hf = Shape::HeightField(HeightField::new(cols, cols, 1.0, 1.0, heights).unwrap());
+        let hull = ConvexHull::from_points(&[
+            Vec3::new(-0.5, -0.5, -0.5), Vec3::new(0.5, -0.5, -0.5),
+            Vec3::new(0.5, -0.5, 0.5), Vec3::new(-0.5, -0.5, 0.5),
+            Vec3::new(-0.4, 0.5, -0.4), Vec3::new(0.4, 0.5, -0.4),
+            Vec3::new(0.4, 0.5, 0.4), Vec3::new(-0.4, 0.5, 0.4),
+        ]).unwrap();
+        let shapes = [
+            Shape::Box { half: Vec3::splat(0.6) },
+            Shape::Cylinder { half_height: 0.5, radius: 0.6 },
+            Shape::ConvexHull(hull.into()),
+        ];
+        for s in &shapes {
+            let mut out = Vec::new();
+            crate::collide::collide_shapes(s, Vec3::new(0.1, 0.45, 0.1), Quat::IDENTITY, &hf, Vec3::ZERO, Quat::IDENTITY, 0.02, &mut out);
+            assert_eq!(out.len(), 1, "{s:?}: expected 1 merged manifold per ground square, got {}: normals={:?}", out.len(), out.iter().map(|m| m.normal).collect::<Vec<_>>());
+            assert!(out[0].count >= 1);
         }
     }
 }

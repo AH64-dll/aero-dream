@@ -9,7 +9,7 @@ use aero_world::{Entity, World};
 use std::collections::BTreeMap;
 
 const MAGIC: &[u8; 8] = b"AEROMECH";
-const VERSION: u32 = 7;
+const VERSION: u32 = 8;
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ITEMS: usize = 4_000_000;
 
@@ -173,6 +173,11 @@ pub(crate) fn save_mech(m: &Mechanics) -> Vec<u8> {
             w.u32(s.last_jump_w);
             w.u32(s.last_grounded);
             w.vec3(s.shove);
+            w.u32(s.sensors.len() as u32);
+            for &e in &s.sensors {
+                w.u32(e.index);
+                w.u32(e.generation);
+            }
         }
     }
 
@@ -294,6 +299,13 @@ pub(crate) fn load_mech(m: &mut Mechanics, world: &World, data: &[u8]) -> Result
         let last_jump_w = r.u32()?;
         let last_grounded = r.u32()?;
         let shove = r.vec3()?;
+        let sens_n = r.count()?;
+        let mut sensors = Vec::with_capacity(sens_n);
+        for _ in 0..sens_n {
+            sensors.push(Entity { index: r.u32()?, generation: r.u32()? });
+        }
+        sensors.sort_unstable_by_key(|e| (e.index, e.generation));
+        sensors.dedup();
         let mut settings = CharacterSettings::default();
         settings.radius = radius.max(0.05);
         settings.standing_half_height = half_h.max(0.05);
@@ -309,7 +321,7 @@ pub(crate) fn load_mech(m: &mut Mechanics, world: &World, data: &[u8]) -> Result
         ctrl.last_platform_rot = last_platform_rot;
         walker_slots.push(WalkerSlot {
             active: true, entity_gen, seen, ctrl,
-            last_pos_w, last_vel_w, last_jump_w, last_grounded, shove,
+            last_pos_w, last_vel_w, last_jump_w, last_grounded, shove, sensors,
         });
     }
 
@@ -376,6 +388,10 @@ pub(crate) fn load_mech(m: &mut Mechanics, world: &World, data: &[u8]) -> Result
     m.walker_step_queue.clear();
     m.place_cache.clear();
     m.dirty_place_rows.clear();
+    m.prev_awake.clear();
+    m.prev_awake.extend_from_slice(m.phys.awake_indices());
+    m.rubble_ver = m.rubble_ver.wrapping_add(1);
+    m.last_piece_count = m.rubble.values().map(|r| r.pieces.len()).sum();
     m.offsets.resolve(world);
     Ok(())
 }

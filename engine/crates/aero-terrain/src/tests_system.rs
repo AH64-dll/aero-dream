@@ -28,9 +28,7 @@ fn step(system: &mut TerrainSystem, world: &mut World, pool: &Pool) {
 
 fn say(system: &mut TerrainSystem, world: &mut World, line: &str) -> Result<Said, String> {
     let words: Vec<String> = line.split(' ').map(String::from).collect();
-    match system.command(world, &words[0], &words[1..], &Pool::new(2)).unwrap()? {
-        Said::Words(words) | Said::Edit(words) => Ok(words),
-    }
+    system.command(world, &words[0], &words[1..], &Pool::new(2)).unwrap()
 }
 
 /// Applies the `add earth-1+ place ... earth ...` string produced by `Said::Edit` directly to `world`.
@@ -48,7 +46,7 @@ fn apply_earth_cmd(world: &mut World, cmd: &str) -> aero_world::Entity {
             } else if k == "order" {
                 Value::U32(v.parse().unwrap())
             } else if matches!(k, "how" | "look" | "points") {
-                Value::Text(world.texts.intern(v))
+                Value::Text(world.texts.put(v))
             } else {
                 Value::F32(v.parse().unwrap())
             };
@@ -166,7 +164,7 @@ fn keep_and_restart_and_save_load_preserve_ground_with_empty_system_save() {
     let world_bytes = w.save();
 
     // Save + load roundtrip gives bit-identical ground.
-    let loaded_world = World::load(&world_bytes, &aero_script::components::engine_schemas()).unwrap();
+    let loaded_world = World::load(&world_bytes).unwrap();
     let mut other = TerrainSystem::new();
     other.load(&loaded_world, &sys_bytes).unwrap();
     let mut lw = loaded_world;
@@ -196,7 +194,7 @@ fn moving_an_edit_every_tick_stays_under_4ms() {
     for comp in [Place::NAME, Earth::NAME] {
         w.add(e, w.table_number(comp).unwrap()).unwrap();
     }
-    let how = w.texts.intern("raise");
+    let how = w.texts.put("raise");
     w.set(e, Earth::NAME, "how", &Value::Text(how)).unwrap();
     w.set(e, Earth::NAME, "radius", &Value::F32(10.0)).unwrap();
     w.set(e, Earth::NAME, "amount", &Value::F32(5.0)).unwrap();
@@ -259,6 +257,9 @@ fn bad_commands_say_what_is_wrong() {
         "ground undo",
         "ground at 1,1",
     ] {
-        assert!(!say(&mut system, &mut w, line).unwrap_err().is_empty(), "{line}");
+        match say(&mut system, &mut w, line) {
+            Err(msg) => assert!(!msg.is_empty(), "{line}"),
+            Ok(_) => panic!("expected error for '{line}'"),
+        }
     }
 }

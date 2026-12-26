@@ -162,6 +162,14 @@ pub struct FrameData {
     pub airs: u64,
     pub air_count: u32,
     pub fog_thins: f32,
+    /// GPU-steered texture streaming feedback (one u32 per 8x8 tile), per-tex min_lod and current_mip.
+    pub feedback: u64,
+    pub min_lods: u64,
+    pub current_mips: u64,
+    pub feedback_cols: u32,
+    pub feedback_rows: u32,
+    pub tex_table_len: u32,
+    pub stream_pad: u32,
 }
 
 /// Images that rays filled, by their numbers.

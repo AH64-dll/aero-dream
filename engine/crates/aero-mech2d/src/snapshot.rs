@@ -12,7 +12,7 @@ use aero_world::{Entity, World};
 use std::collections::BTreeMap;
 
 const MAGIC: &[u8; 8] = b"AEROM2D\0";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ITEMS: usize = 4_000_000;
 
@@ -136,6 +136,8 @@ pub(crate) fn save_mech2d(m: &Mechanics2D) -> Vec<u8> {
             w.u32(s.last_z_w);
             for &x in &s.last_vel_w { w.u32(x); }
             w.u32(s.last_grounded);
+            w.u32(s.sensors.len() as u32);
+            for &e in &s.sensors { w.entity(e); }
         }
     }
     w.u32(m.body_to_entity.len() as u32);
@@ -238,10 +240,16 @@ pub(crate) fn load_mech2d(m: &mut Mechanics2D, world: &World, data: &[u8]) -> Re
         ctrl.ground_body = gb; ctrl.time_since_grounded = tsg;
         ctrl.jump_buffer_timer = jbt; ctrl.drop_through_timer = dtt;
         ctrl.last_plat_pos = lpp; ctrl.last_plat_angle = lpa;
+        let last_pos_w = [r.u32()?, r.u32()?]; let last_z_w = r.u32()?;
+        let last_vel_w = [r.u32()?, r.u32()?]; let last_grounded = r.u32()?;
+        let sens_n = r.count()?;
+        let mut sensors = Vec::with_capacity(sens_n);
+        for _ in 0..sens_n { sensors.push(r.entity()?); }
+        sensors.sort_unstable_by_key(|e| (e.index, e.generation));
+        sensors.dedup();
         walker_slots.push(WalkerSlot2D {
             active: true, entity_gen, seen, ctrl,
-            last_pos_w: [r.u32()?, r.u32()?], last_z_w: r.u32()?,
-            last_vel_w: [r.u32()?, r.u32()?], last_grounded: r.u32()?,
+            last_pos_w, last_z_w, last_vel_w, last_grounded, sensors,
         });
     }
     let b2en = r.count()?;
@@ -313,6 +321,12 @@ pub(crate) fn load_mech2d(m: &mut Mechanics2D, world: &World, data: &[u8]) -> Re
     m.one_way_slots = one_way_slots; m.tile_data = tile_data;
     m.tile_slots = tile_slots; m.joint_slots = joint_slots;
     m.kin_moving = kin_moving;
+    m.prev_awake.clear();
+    for i in 0..m.phys.body_slot_count() {
+        if m.phys.is_slot_dynamic(i) && !m.phys.is_slot_asleep(i) {
+            m.prev_awake.push(i as u32);
+        }
+    }
     m.offsets.resolve(world);
     Ok(())
 }

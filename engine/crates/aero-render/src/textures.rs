@@ -71,6 +71,8 @@ struct FeedbackRing {
     snapshots: [BTreeMap<u32, (TextureHandle, u32)>; 3],
     tiles: u32,
     wrote_frame: [u64; 3],
+    sent_frame: [u64; 3],
+    consumed: [bool; 3],
 }
 
 impl Default for FeedbackRing {
@@ -80,6 +82,8 @@ impl Default for FeedbackRing {
             snapshots: [BTreeMap::new(), BTreeMap::new(), BTreeMap::new()],
             tiles: 0,
             wrote_frame: [u64::MAX; 3],
+            sent_frame: [u64::MAX; 3],
+            consumed: [true; 3],
         }
     }
 }
@@ -248,18 +252,35 @@ impl Textures {
         c.barrier(Commands::COPY, Commands::COMPUTE);
         self.feedback.snapshots[slot] = self.by_tex_id.clone();
         self.feedback.wrote_frame[slot] = self.frame;
+        self.feedback.sent_frame[slot] = c.gpu.sent() + 1;
+        self.feedback.consumed[slot] = false;
         self.feedback_active = true;
         Ok((addr, tw, th))
     }
 
-    /// Decodes signed feedback recorded two frames earlier using that frame's exact `current_mip`.
-    pub fn consume_feedback(&mut self) {
-        if self.frame < 2 {
-            return;
+    /// Decodes completed signed feedback buffers without waiting, using each frame's `current_mip`.
+    pub fn consume_feedback(&mut self, gpu: &Gpu) {
+        let mut latest_slot: Option<(u64, usize)> = None;
+        for slot in 0..3 {
+            if self.feedback.consumed[slot] || self.feedback.wrote_frame[slot] == u64::MAX {
+                continue;
+            }
+            let sent = self.feedback.sent_frame[slot];
+            if sent == u64::MAX || !gpu.is_done(sent) {
+                continue;
+            }
+            let wf = self.feedback.wrote_frame[slot];
+            if latest_slot.is_none_or(|(best, _)| wf > best) {
+                latest_slot = Some((wf, slot));
+            }
         }
-        let slot = ((self.frame + 1) % 3) as usize;
-        if self.feedback.wrote_frame[slot] + 2 != self.frame {
-            return;
+        let Some((_, slot)) = latest_slot else { return };
+        // Mark all older completed slots consumed so stale feedback cannot override newer views.
+        let picked_frame = self.feedback.wrote_frame[slot];
+        for s in 0..3 {
+            if !self.feedback.consumed[s] && self.feedback.wrote_frame[s] <= picked_frame {
+                self.feedback.consumed[s] = true;
+            }
         }
         let Some(buf) = &self.feedback.buffers[slot] else { return };
         let samples = buf.read::<u32>(0, self.feedback.tiles as usize);
@@ -533,7 +554,8 @@ impl Textures {
         let by_tex = &mut self.by_tex_id;
         let by_handle = &mut self.by_handle;
         self.known.retain(|_, k| {
-            let stays = !k.ready || now.wrapping_sub(k.seen) < KEEPS;
+            let at_base = k.header.as_ref().is_none_or(|h| k.current_mip >= h.base_mip);
+            let stays = !k.ready || !at_base || now.wrapping_sub(k.seen) < KEEPS;
             if !stays {
                 if let Some(img) = k.image.take() {
                     by_tex.remove(&img.texture);

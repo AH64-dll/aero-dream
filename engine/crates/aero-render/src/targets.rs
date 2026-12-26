@@ -73,8 +73,8 @@ impl Targets {
         let base = ImageDesc { width, height, ..Default::default() };
         let mut image = |format, target| gpu.image(&ImageDesc { format, target, ..base });
         let (visible, depth) = (image(Format::Rg32u, true)?, image(Format::Depth, true)?);
-        let (color, normal) = (image(Format::Rgba8, false)?, image(Format::Rgba16f, false)?);
-        let (motion, glow) = (image(Format::Rgba16f, false)?, image(Format::Rgba16f, false)?);
+        let (color, normal) = (image(Format::Rgba8, true)?, image(Format::Rgba16f, true)?);
+        let (motion, glow) = (image(Format::Rgba16f, true)?, image(Format::Rgba16f, true)?);
         let (dark, light) = (image(Format::R8, false)?, image(Format::Rgba16f, false)?);
         let lamps = [image(Format::Rgba16f, false)?, image(Format::Rgba16f, false)?];
         let mirror = [image(Format::Rgba16f, false)?, image(Format::Rgba16f, false)?, image(Format::Rgba16f, false)?];

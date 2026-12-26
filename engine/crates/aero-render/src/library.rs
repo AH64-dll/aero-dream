@@ -8,6 +8,7 @@ use aero_cluster::Shape;
 use aero_jobs::Pool;
 use crate::air_plan::AirPlan;
 use crate::ground::GroundPlan;
+use crate::plants::PlantPlan;
 use crate::water_plan::WaterPlan;
 use aero_math::{Affine, Mat4, Quat, Vec2, Vec3};
 use aero_world::Entity;
@@ -52,6 +53,7 @@ struct Inner {
     air: AirPlan,
     water: WaterPlan,
     ground: GroundPlan,
+    plants: PlantPlan,
     /// Goes up when anything has changed.
     changes: u32,
 }
@@ -218,6 +220,11 @@ impl Library {
         f(&mut self.0.borrow_mut().ground)
     }
 
+    /// The scattered plants, grass patches, walkers, and booms for foliage rendering.
+    pub fn plants<T>(&self, f: impl FnOnce(&mut PlantPlan) -> T) -> T {
+        f(&mut self.0.borrow_mut().plants)
+    }
+
     pub(crate) fn next_ahead(&self) -> Option<String> {
         self.0.borrow_mut().ahead.pop()
     }
@@ -309,6 +316,20 @@ impl Library {
     /// The file behind a name, for pictures that aren't compressed.
     pub fn find(&self, name: &str) -> Option<PathBuf> {
         self.0.borrow().assets.as_ref()?.path(name)
+    }
+
+    /// The game folder backing this library, if opened from disk.
+    pub fn folder(&self) -> Option<PathBuf> {
+        self.0.borrow().assets.as_ref().map(|a| a.folder().to_path_buf())
+    }
+
+    /// Bakes/caches `[albedo, normal, surface, none]` BC7/BC5 `ATEX` maps for an `aero-paint` recipe.
+    pub(crate) fn paint(&self, recipe: &str, size: u32) -> [PictureFile; 4] {
+        const NONE: [PictureFile; 4] = [PictureFile::None, PictureFile::None, PictureFile::None, PictureFile::None];
+        match &mut self.0.borrow_mut().assets {
+            Some(assets) => assets.paint_pictures(recipe, size),
+            None => NONE,
+        }
     }
 }
 

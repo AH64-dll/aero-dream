@@ -198,7 +198,68 @@ layout(buffer_reference, scalar) readonly buffer Frame {
     uint64_t airs;      // boxes of smoke, see air.glsl
     uint air_count;
     float fog_thins;    // how much thinner fog gets with each metre of height
+    uint64_t feedback;      // 1 uint per 8x8 tile: (tex_id << 8) | clamp(rel_lod + 16, 0, 31)
+    uint64_t min_lods;      // float min_lod per texture id (smooth fade-in)
+    uint64_t current_mips;  // uint top loaded mip index per texture id
+    uint feedback_cols;
+    uint feedback_rows;
+    uint tex_table_len;
+    uint stream_pad;
 };
+
+layout(buffer_reference, scalar) buffer StreamFeedback { uint at[]; };
+layout(buffer_reference, scalar) readonly buffer LodClamps { float at[]; };
+layout(buffer_reference, scalar) readonly buffer CurrentMips { uint at[]; };
+
+float tex_current_mip(Frame f, uint tex) {
+    float mip = 0.0;
+    if (f.current_mips != 0ul && tex < f.tex_table_len) {
+        mip = float(CurrentMips(f.current_mips).at[tex]);
+    }
+    return mip;
+}
+
+float tex_min_lod(Frame f, uint tex) {
+    float clamp_lod = 0.0;
+    if (f.min_lods != 0ul && tex < f.tex_table_len) {
+        clamp_lod = LodClamps(f.min_lods).at[tex];
+    }
+    return clamp_lod;
+}
+
+// Samples with 8x anisotropic filtering via textureGrad, lengthening gradients when min_lod clamps fade-in.
+// Returns signed relative mip biased by +16 (0..=31 encodes -16..=+15) in `rel_code`.
+vec4 sample_streamed(Frame f, uint tex, vec2 uv, vec2 ux, vec2 uy, out uint rel_code) {
+    vec2 sz = vec2(textureSize(textures[nonuniformEXT(tex)], 0));
+    vec2 dx = ux * sz, dy = uy * sz;
+    float d0 = length(dx), d1 = length(dy);
+    float rho = max(min(d0, d1), max(d0, d1) * 0.125);
+    float rel_lod = log2(max(rho, 1e-6));
+    rel_code = uint(clamp(int(floor(rel_lod)) + 16, 0, 31));
+    float clamp_lod = tex_min_lod(f, tex);
+    if (clamp_lod > 0.0) {
+        float target = exp2(clamp_lod);
+        if (rho < target) {
+            float k = target / max(rho, 1e-6);
+            ux *= k;
+            uy *= k;
+        }
+    }
+    return textureGrad(sampler2D(textures[nonuniformEXT(tex)], samplers[SMOOTH_REPEAT]), uv, ux, uy);
+}
+
+void write_feedback(Frame f, ivec2 pixel, uint fb_entry) {
+    if (f.feedback == 0ul || fb_entry == 0u) return;
+    uint rx = f.number & 7u;
+    uint ry = (f.number >> 3u) & 7u;
+    if (uint(pixel.x & 7) == rx && uint(pixel.y & 7) == ry) {
+        uint col = uint(pixel.x >> 3);
+        uint row = uint(pixel.y >> 3);
+        if (col < f.feedback_cols && row < f.feedback_rows) {
+            StreamFeedback(f.feedback).at[row * f.feedback_cols + col] = fb_entry;
+        }
+    }
+}
 
 const uint FIRST_FRAME = 1, RICH = 2;
 // Smoother surfaces than the first mirror with rays of their own, rougher ones than the last guess from gathered light.

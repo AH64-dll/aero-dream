@@ -294,6 +294,10 @@ pub(crate) struct Physics {
     nav_snap_ver: u64,
     last_sleep_rubble: Vec<(u32, Aabb)>,
     last_had_nav: bool,
+    last_rubble_ver: u64,
+    last_rubble_awake: bool,
+    last_pattern_count: usize,
+    last_had_ragdolls: bool,
 }
 
 impl Physics {
@@ -309,6 +313,10 @@ impl Physics {
             nav_snap_ver: 0,
             last_sleep_rubble: Vec::new(),
             last_had_nav: false,
+            last_rubble_ver: u64::MAX,
+            last_rubble_awake: false,
+            last_pattern_count: 0,
+            last_had_ragdolls: false,
         };
         out.clear();
         out
@@ -330,35 +338,59 @@ impl Physics {
         self.last_floor_ver = u64::MAX;
         self.last_sleep_rubble.clear();
         self.last_had_nav = false;
+        self.last_rubble_ver = u64::MAX;
+        self.last_rubble_awake = false;
+        self.last_pattern_count = 0;
+        self.last_had_ragdolls = false;
         *self.nav.0.borrow_mut() = None;
     }
 
-    /// Hands what is broken to the renderer.
-    fn show_broken(&self, follows: bool) {
-        // Made when the thing appears, not in the moment when it breaks.
-        for pattern in self.mechanics.patterns() {
-            let name = broken_name(pattern);
-            if !self.library.has(&name) {
-                if let Err(why) = self.library.put(&name, &broken_shape(pattern)) {
-                    eprintln!("pieces of {name}: {why}");
+    /// Hands what is broken to the renderer (zero allocations when nothing changed or moved).
+    fn show_broken(&mut self, follows: bool) {
+        let patterns = self.mechanics.patterns();
+        if patterns.len() != self.last_pattern_count {
+            for pattern in patterns {
+                let name = broken_name(pattern);
+                if !self.library.has(&name) {
+                    if let Err(why) = self.library.put(&name, &broken_shape(pattern)) {
+                        eprintln!("pieces of {name}: {why}");
+                    }
                 }
             }
+            self.last_pattern_count = patterns.len();
+        }
+        let ver = self.mechanics.rubble_version();
+        let awake = self.mechanics.has_awake_rubble();
+        if ver == self.last_rubble_ver && !self.last_rubble_awake && !awake {
+            return;
         }
         self.library.set_broken(self.mechanics.rubble().into_iter().map(|r| (r.entity, broken_name(r.pattern), r.cells)), follows);
+        self.last_rubble_ver = ver;
+        self.last_rubble_awake = awake;
     }
 
     /// Hands active and standing-up ragdoll bone poses to the renderer.
-    fn show_ragdolls(&self, world: &World, follows: bool) {
+    fn show_ragdolls(&mut self, world: &World, follows: bool) {
+        let mut views = self.mechanics.ragdoll_views().peekable();
+        if views.peek().is_none() {
+            if self.last_had_ragdolls {
+                self.library.set_ragdolls(std::iter::empty(), false);
+                self.last_had_ragdolls = false;
+            }
+            return;
+        }
+        self.last_had_ragdolls = true;
         let tmpl = Ragdoll::humanoid_template(1.0);
         self.library.set_ragdolls(
-            self.mechanics.ragdoll_views().map(|(entity, poses)| {
+            views.map(|(entity, poses)| {
                 let is_proc = row_of::<Model>(world, entity.index)
                     .map(|m| world.texts.get(m.shape))
                     .is_some_and(|s| s == HUMANOID_SHAPE);
                 let bones: Vec<(Quat, Vec3)> = if is_proc && poses.len() == tmpl.len() {
                     poses.iter().zip(&tmpl).map(|(&(p, q), b)| {
                         let turn = q * b.rotation.conjugate();
-                        (turn, p - turn * b.position)
+                        let rest = b.position - Vec3::Y * 0.9;
+                        (turn, p - turn * rest)
                     }).collect()
                 } else {
                     poses.iter().map(|&(p, q)| (q, p)).collect()
@@ -540,7 +572,7 @@ fn humanoid_shape() -> Shape {
     let tmpl = Ragdoll::humanoid_template(1.0);
     for (bone, spec) in tmpl.iter().enumerate() {
         let base = out.positions.len() as u32;
-        let (xform_p, xform_q) = (spec.position, spec.rotation);
+        let (xform_p, xform_q) = (spec.position - Vec3::Y * 0.9, spec.rotation);
         let add_box = |out: &mut Shape, h: Vec3| {
             let faces = [
                 (Vec3::X, [Vec3::new(h.x, -h.y, -h.z), Vec3::new(h.x, -h.y, h.z), Vec3::new(h.x, h.y, h.z), Vec3::new(h.x, h.y, -h.z)]),
@@ -618,6 +650,10 @@ impl System for Physics {
         }
         self.is_on = !is_flat_world(world);
         self.mechanics.load(world, bytes)?;
+        self.last_rubble_ver = u64::MAX;
+        self.last_rubble_awake = false;
+        self.last_pattern_count = 0;
+        self.last_had_ragdolls = false;
         self.show_broken(false);
         self.show_ragdolls(world, false);
         self.last_nav_ver = u64::MAX;
@@ -735,7 +771,9 @@ mod tests {
         let library = Library::default();
         library.put(HUMANOID_SHAPE, &humanoid_shape()).unwrap();
         let model = library.get(HUMANOID_SHAPE, true).unwrap().unwrap();
-        assert_eq!(model.cooked.skins()[0].joint_count, 11);
+        assert_eq!(model.cooked.nodes().len(), 12);
+        assert_eq!(model.cooked.parts().len(), 11);
+        assert!(model.cooked.parts().iter().enumerate().all(|(i, p)| p.node_index as usize == i + 1));
         let snap = NavSnapshot {
             version: 1,
             dirty: Vec::new(),

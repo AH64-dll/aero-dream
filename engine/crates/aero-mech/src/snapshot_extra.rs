@@ -229,6 +229,12 @@ fn write_rubble(m: &Mechanics, w: &mut W) {
         w.bool(r.stress.is_calm);
         six(w, &r.stress.moved); six(w, &r.stress.way); six(w, &r.stress.left);
     }
+    w.u32(m.pending_breaks.len() as u32);
+    for &(idx, ent, at) in &m.pending_breaks {
+        w.u32(idx);
+        write_entity(w, ent);
+        w.vec3(at);
+    }
 }
 
 fn write_waters(w: &mut W, slots: &[WaterSlot]) {
@@ -509,9 +515,15 @@ pub(crate) fn load_extras(m: &mut Mechanics, r: &mut R<'_>) -> Result<(), String
     for _ in 0..rpn { rope_slots.push(read_pbd(r)?); }
 
     let (blast_slots, waves, rubble_waits, rubble, patterns) = read_rubble(r)?;
+    let pbn = r.count()?;
+    let mut pending_breaks = Vec::with_capacity(pbn);
+    for _ in 0..pbn {
+        pending_breaks.push((r.u32()?, read_entity(r)?, r.vec3()?));
+    }
 
     m.blast_slots = blast_slots;
     m.waves = waves;
+    m.pending_breaks = pending_breaks;
     m.rubble_waits = rubble_waits;
     m.rubble = rubble;
     m.patterns = patterns;

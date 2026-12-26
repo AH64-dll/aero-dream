@@ -39,6 +39,7 @@ dependencies = [
  "aero-sound",
  "aero-speaker",
  "aero-terrain",
+ "aero-ui",
  "aero-window",
  "aero-world",
 ]
@@ -254,6 +255,7 @@ dependencies = [
  "aero-math",
  "aero-script",
  "aero-shader",
+ "aero-ui",
  "aero-world",
 ]
 

@@ -147,13 +147,18 @@ impl Mechanics {
             let scale = rg.scale.max(0.1);
             let tmpl = Ragdoll::humanoid_template(scale);
             let ig = (ea.index + 1) | 0x4000_0000;
-            let Ok(rag) = Ragdoll::build(&mut self.phys, &tmpl, place.position, place.rotation, ig)
+            let walker_info = self.walker_slots.get(ea.index as usize)
+                .filter(|w| w.active && w.entity_gen == ea.generation);
+            let foot_offset = walker_info
+                .map(|w| w.ctrl.settings.standing_half_height + w.ctrl.settings.radius)
+                .unwrap_or(0.0);
+            let spawn_pos = place.position - Vec3::Y * foot_offset;
+            let Ok(rag) = Ragdoll::build(&mut self.phys, &tmpl, spawn_pos, place.rotation, ig)
             else { continue };
             self.standup_slots.retain(|s| s.entity != ea);
             let pending_pos = self.pending_ragdoll_poses.iter().position(|(e, _, _)| *e == ea);
             let pending = pending_pos.map(|pi| self.pending_ragdoll_poses.swap_remove(pi));
-            let walker_vel = self.walker_slots.get(ea.index as usize)
-                .filter(|w| w.active && w.entity_gen == ea.generation)
+            let walker_vel = walker_info
                 .map(|w| w.ctrl.velocity + w.shove)
                 .unwrap_or(Vec3::ZERO);
             let base_vel = if rg.velocity != Vec3::ZERO { rg.velocity } else { walker_vel };

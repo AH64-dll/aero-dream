@@ -370,6 +370,36 @@ impl World2D {
         (j.alive && j.gen == id.gen).then_some(j.broken)
     }
 
+    /// Indices of active (awake dynamic and kinematic) bodies from the most recent step.
+    pub fn active_indices(&self) -> &[u32] {
+        &self.active
+    }
+
+    /// Number of allocated body slots.
+    pub fn body_slot_count(&self) -> usize {
+        self.bodies.alive.len()
+    }
+
+    /// True if slot `i` is alive.
+    pub fn is_slot_alive(&self, i: usize) -> bool {
+        i < self.bodies.alive.len() && self.bodies.alive[i]
+    }
+
+    /// True if slot `i` is alive and dynamic.
+    pub fn is_slot_dynamic(&self, i: usize) -> bool {
+        self.is_slot_alive(i) && self.bodies.is_dynamic(i)
+    }
+
+    /// True if slot `i` is alive and asleep.
+    pub fn is_slot_asleep(&self, i: usize) -> bool {
+        self.is_slot_alive(i) && self.bodies.is_asleep(i)
+    }
+
+    /// True if slot `i` is alive and a sensor.
+    pub fn is_slot_sensor(&self, i: usize) -> bool {
+        self.is_slot_alive(i) && self.bodies.is_sensor(i)
+    }
+
     pub fn snapshot(&self) -> Vec<u8> {
         save_world_2d(self)
     }

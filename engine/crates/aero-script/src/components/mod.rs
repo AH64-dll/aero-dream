@@ -107,13 +107,13 @@ component! {
         bounce: f32 = 0.0, 0.0..=1.0;
         /// Multiplies gravity.
         gravity: f32 = 1.0, -10.0..=10.0;
-        /// Notices others but doesn't stop them.
+        /// Notices others (including moving `walker`s) with `enter` and `leave` events, without stopping them.
         sensor: u32 = 0, 0.0..=1.0;
         /// 1 keeps it upright.
         upright: u32 = 0, 0.0..=1.0;
     }
 
-    /// Walks: slides along walls, climbs steps, stays on slopes. Needs a place, and no body.
+    /// Walks: slides along walls, climbs steps, stays on slopes, and sets off `sensor` bodies. Needs a place, and no body.
     pub struct Walker("walker") {
         radius: f32 = 0.35, 0.05..=10.0;
         height: f32 = 1.8, 0.1..=50.0;

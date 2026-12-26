@@ -271,71 +271,75 @@ impl Mechanics {
         }
         let mut near = Vec::new();
         self.phys.overlap_aabb(&all, &filter, &mut near);
-        if near.is_empty() { return; }
-        (filter.include_static, filter.include_dynamic) = (true, false);
-        let own: Vec<Option<BodyId>> = waves.iter().map(|w| self.body_of(w.boom.entity)).collect();
-        let mut pushed: Vec<(BodyId, Vec3, Vec3)> = near.into_iter()
-            .map(|b| (b, Vec3::ZERO, Vec3::ZERO)).collect();
-        let (phys, own, filter, waves, owners) = (&self.phys, &own, &filter, &waves, &self.body_to_entity);
-        pool.slices(&mut pushed, 64, |_, some| {
-            let mut local_waves: Vec<(usize, f32)> = Vec::with_capacity(8);
-            for (body, impulse, spot) in some {
-                let i = body.index as usize;
-                let Some(shape) = phys.shape(phys.bodies.shape[i]) else { continue };
-                let bounds = shape.world_bounds(phys.bodies.pos(i), phys.bodies.rot(i));
-                let (middle, half) = (bounds.center(), bounds.half());
-                let small = half.min_element();
-                let area = 2.0 * (half.x * half.y + half.y * half.z + half.z * half.x);
-                let mass = 1.0 / phys.bodies.inv_mass[i].max(1e-9);
-                let owner = owners.get(i)
-                    .map_or(u32::MAX, |e| if e.is_none() { u32::MAX } else { e.index });
-                local_waves.clear();
-                let (mut strongest, mut second) = (0.0f32, 0.0f32);
-                for (wi, (w, own_b)) in waves.iter().zip(own).enumerate() {
-                    if !w.reach_box.overlaps(&bounds) || Some(*body) == *own_b { continue; }
-                    let dist2 = (middle - w.boom.at).length_squared();
-                    if dist2 > w.reach_sq && dist2 > (w.boom.reach() + small).powi(2) { continue; }
-                    if !w.throws(owner) { continue; }
-                    let push = w.boom.push_at(dist2.sqrt() - small);
-                    if push < FAINT { continue; }
-                    let g = push * area * w.boom.throws / mass;
-                    local_waves.push((wi, g));
-                    if g > strongest {
-                        (strongest, second) = (g, strongest);
-                    } else {
-                        second = second.max(g);
+        if !near.is_empty() {
+            (filter.include_static, filter.include_dynamic) = (true, false);
+            let own: Vec<Option<BodyId>> = waves.iter().map(|w| self.body_of(w.boom.entity)).collect();
+            let mut pushed: Vec<(BodyId, Vec3, Vec3)> = near.into_iter()
+                .map(|b| (b, Vec3::ZERO, Vec3::ZERO)).collect();
+            let (phys, own, filter, waves, owners) = (&self.phys, &own, &filter, &waves, &self.body_to_entity);
+            pool.slices(&mut pushed, 64, |_, some| {
+                let mut local_waves: Vec<(usize, f32)> = Vec::with_capacity(8);
+                for (body, impulse, spot) in some {
+                    let i = body.index as usize;
+                    let Some(shape) = phys.shape(phys.bodies.shape[i]) else { continue };
+                    let bounds = shape.world_bounds(phys.bodies.pos(i), phys.bodies.rot(i));
+                    let (middle, half) = (bounds.center(), bounds.half());
+                    let small = half.min_element();
+                    let area = 2.0 * (half.x * half.y + half.y * half.z + half.z * half.x);
+                    let mass = 1.0 / phys.bodies.inv_mass[i].max(1e-9);
+                    let owner = owners.get(i)
+                        .map_or(u32::MAX, |e| if e.is_none() { u32::MAX } else { e.index });
+                    local_waves.clear();
+                    let (mut strongest, mut second) = (0.0f32, 0.0f32);
+                    for (wi, (w, own_b)) in waves.iter().zip(own).enumerate() {
+                        if !w.reach_box.overlaps(&bounds) || Some(*body) == *own_b { continue; }
+                        let dist2 = (middle - w.boom.at).length_squared();
+                        if dist2 > w.reach_sq && dist2 > (w.boom.reach() + small).powi(2) { continue; }
+                        if !w.throws(owner) { continue; }
+                        let push = w.boom.push_at(dist2.sqrt() - small);
+                        if push < FAINT { continue; }
+                        let g = push * area * w.boom.throws / mass;
+                        local_waves.push((wi, g));
+                        if g > strongest {
+                            (strongest, second) = (g, strongest);
+                        } else {
+                            second = second.max(g);
+                        }
                     }
+                    if strongest < 0.3 { continue; }
+                    let mut speed = Vec3::ZERO;
+                    for &(wi, gets) in &local_waves {
+                        if gets < 0.05 { continue; }
+                        let f = &waves[wi].boom;
+                        let way = middle - f.at;
+                        let distance = way.length();
+                        let way = if distance > 1e-3 { way / distance } else { Vec3::Y };
+                        let shade = if gets < second || gets < strongest * 0.25 {
+                            0.5
+                        } else if distance > 1.0 && phys.is_blocked(
+                            &Ray { origin: f.at, direction: way }, distance - small, filter,
+                        ) {
+                            0.15
+                        } else {
+                            1.0
+                        };
+                        speed += (way + Vec3::Y * 0.25).normalize() * (gets * shade);
+                    }
+                    let most = speed.length();
+                    if most > 22.0 { speed = speed * (22.0 / most); }
+                    let cur_along = phys.bodies.vel(i).dot(speed.normalize_or(Vec3::Y));
+                    if cur_along >= most.min(22.0) { continue; }
+                    let scale = ((most.min(22.0) - cur_along.max(0.0)) / most.max(1e-6)).clamp(0.0, 1.0);
+                    *impulse = speed * (mass * scale);
+                    *spot = middle + Vec3::new(
+                        (i % 7) as f32 - 3.0, (i % 5) as f32 - 2.0, (i % 3) as f32 - 1.0,
+                    ) * (small * 0.08);
                 }
-                if strongest < 0.3 { continue; }
-                let mut speed = Vec3::ZERO;
-                for &(wi, gets) in &local_waves {
-                    if gets < 0.05 { continue; }
-                    let f = &waves[wi].boom;
-                    let way = middle - f.at;
-                    let distance = way.length();
-                    let way = if distance > 1e-3 { way / distance } else { Vec3::Y };
-                    let shade = if gets < second || gets < strongest * 0.25 {
-                        0.5
-                    } else if distance > 1.0 && phys.is_blocked(
-                        &Ray { origin: f.at, direction: way }, distance - small, filter,
-                    ) {
-                        0.15
-                    } else {
-                        1.0
-                    };
-                    speed += (way + Vec3::Y * 0.25).normalize() * (gets * shade);
+            });
+            for (body, impulse, spot) in pushed {
+                if impulse != Vec3::ZERO {
+                    self.phys.apply_impulse_at(body, impulse, spot);
                 }
-                let most = speed.length();
-                if most > 60.0 { speed = speed * (60.0 / most); }
-                *impulse = speed * mass;
-                *spot = middle + Vec3::new(
-                    (i % 7) as f32 - 3.0, (i % 5) as f32 - 2.0, (i % 3) as f32 - 1.0,
-                ) * (small * 0.12);
-            }
-        });
-        for (body, impulse, spot) in pushed {
-            if impulse != Vec3::ZERO {
-                self.phys.apply_impulse_at(body, impulse, spot);
             }
         }
         let mut woke_ragdoll = false;
@@ -351,7 +355,7 @@ impl Mechanics {
         let at = blast.at;
         let mut filter = QueryFilter::default();
         filter.include_dynamic = false;
-        let mut triggered: Vec<(Entity, Vec3)> = Vec::new();
+        let mut triggered: Vec<(Entity, Vec3, Vec3)> = Vec::new();
         let has_ragdolls = world.table(crate::components::RagdollRig::NAME)
             .is_ok_and(|t| !t.is_empty());
         for (ei, walker) in self.walker_slots.iter_mut().enumerate().filter(|(_, w)| w.active) {
@@ -373,15 +377,17 @@ impl Mechanics {
                         && !self.standup_slots.iter().any(|s| s.entity == ent)
                         && matches!(world.get(ent, crate::components::RagdollRig::NAME, "active"), Ok(Value::U32(0)))
                     {
-                        triggered.push((ent, walker.ctrl.velocity + walker.shove));
+                        let tumble = Vec3::Y.cross(dir).normalize_or(Vec3::X) * (speed * 0.4).min(6.0);
+                        triggered.push((ent, walker.ctrl.velocity + walker.shove, tumble));
                     }
                 }
             }
         }
         let mut any = false;
-        for (ent, vel) in triggered {
+        for (ent, vel, spin) in triggered {
             let _ = world.set(ent, crate::components::RagdollRig::NAME, "active", &Value::U32(1));
             let _ = world.set(ent, crate::components::RagdollRig::NAME, "velocity", &Value::Vec3(vel));
+            let _ = world.set(ent, crate::components::RagdollRig::NAME, "spin", &Value::Vec3(spin));
             any = true;
         }
         any

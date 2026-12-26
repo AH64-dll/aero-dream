@@ -136,7 +136,7 @@ pub fn push_ui_list_with_font(
 }
 
 /// Simple ear-clipping triangulator for UI vector paths (handles convex & concave polygons).
-fn ear_clip(raw: &[Vec2]) -> Vec<(Vec2, Vec2, Vec2)> {
+pub fn ear_clip(raw: &[Vec2]) -> Vec<(Vec2, Vec2, Vec2)> {
     let mut pts: Vec<Vec2> = raw.to_vec();
     if pts.len() >= 2 && (pts[0] - *pts.last().unwrap()).length() < 1e-4 {
         pts.pop();

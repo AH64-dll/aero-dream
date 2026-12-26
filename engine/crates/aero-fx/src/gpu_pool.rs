@@ -1,7 +1,9 @@
 //! Single-pool multi-emitter GPU particle system: 1 spawn, 1 sim, 1 counting sort, 1 indirect draw.
 use crate::desc::{generate_beam_points, BeamDesc, EmitterDesc, RibbonDesc};
 use crate::flipbook_gen::{generate_flipbook, FlipbookKind};
-use crate::gpu_pool_render_sh::{pool_render_frag_glsl, pool_render_vert_glsl};
+use crate::gpu_pool_render_sh::{
+    pool_merge_frag_glsl, pool_merge_vert_glsl, pool_render_frag_glsl, pool_render_vert_glsl,
+};
 use crate::gpu_pool_shaders::{pool_prefix_glsl, pool_scatter_glsl, pool_sim_glsl, pool_spawn_glsl};
 use crate::gpu_pool_types::{
     pack_row, PoolCamGpu, PoolCounters, PoolEmitterHandle, PoolParticle, PoolRow, PrefixPush,
@@ -51,7 +53,10 @@ pub struct GpuPoolFx {
     prefix_pipe: Pipeline,
     scatter_pipe: Pipeline,
     render_pipe: Pipeline,
+    merge_pipe: Pipeline,
     ribbon_pipe: Pipeline,
+    color_format: Format,
+    half_target: Option<(Image, [u32; 2])>,
     flipbooks: Vec<Image>,
     parts: Buffer,
     dead: Buffer,
@@ -84,6 +89,8 @@ impl GpuPoolFx {
         let rf = compile_sh(&pool_render_frag_glsl(), "pool_render.frag", ShStage::Fragment)?;
         let bv = compile_sh(&fx_ribbon_vert_glsl(), "fx_ribbon.vert", ShStage::Vertex)?;
         let bf = compile_sh(&fx_ribbon_frag_glsl(), "fx_ribbon.frag", ShStage::Fragment)?;
+        let mv = compile_sh(pool_merge_vert_glsl(), "pool_merge.vert", ShStage::Vertex)?;
+        let mf = compile_sh(pool_merge_frag_glsl(), "pool_merge.frag", ShStage::Fragment)?;
 
         let spawn_pipe = gpu.compute(&ComputeDesc { shader: Shader { stage: Stage::Compute, code: &sp }, constants: &[] })?;
         let sim_pipe = gpu.compute(&ComputeDesc { shader: Shader { stage: Stage::Compute, code: &sm }, constants: &[] })?;
@@ -97,6 +104,12 @@ impl GpuPoolFx {
         })?;
         let ribbon_pipe = gpu.raster(&RasterDesc {
             shaders: &[Shader { stage: Stage::Vertex, code: &bv }, Shader { stage: Stage::Fragment, code: &bf }],
+            colors: &[color_format],
+            blend: true,
+            ..Default::default()
+        })?;
+        let merge_pipe = gpu.raster(&RasterDesc {
+            shaders: &[Shader { stage: Stage::Vertex, code: &mv }, Shader { stage: Stage::Fragment, code: &mf }],
             colors: &[color_format],
             blend: true,
             ..Default::default()
@@ -146,7 +159,8 @@ impl GpuPoolFx {
         let mut slots = Vec::with_capacity(MAX_POOL_EMITTERS);
         for _ in 0..MAX_POOL_EMITTERS { slots.push(None); }
         Ok(Self {
-            capacity: cap, spawn_pipe, sim_pipe, prefix_pipe, scatter_pipe, render_pipe, ribbon_pipe,
+            capacity: cap, spawn_pipe, sim_pipe, prefix_pipe, scatter_pipe, render_pipe, merge_pipe, ribbon_pipe,
+            color_format, half_target: None,
             flipbooks, parts, dead, cnt, rows_buf, size_luts, col_luts, slice_of, hist, cursor,
             sorted, indirect_cmds, lights, slots,
             free_slots: (0..MAX_POOL_EMITTERS as u32).rev().collect(),
@@ -338,6 +352,70 @@ impl GpuPoolFx {
         })
     }
 
+    /// Draw all live particles in one back-to-front pass at half resolution, then depth-aware merge onto `target`.
+    pub fn draw_all_half(
+        &mut self,
+        cmd: &mut Commands,
+        target: &Image,
+        target_size: [u32; 2],
+        depth_tex: u32,
+        view: &FxView,
+    ) -> Result<()> {
+        let half_sz = target_size.map(|n| n.div_ceil(2).max(16));
+        let half_img = match self.half_target {
+            Some((img, sz)) if sz == half_sz => img,
+            old => {
+                if let Some((img, _)) = old {
+                    cmd.gpu.destroy_image(&img);
+                }
+                let img = cmd.gpu.image(&ImageDesc {
+                    width: half_sz[0],
+                    height: half_sz[1],
+                    format: self.color_format,
+                    target: true,
+                    ..Default::default()
+                })?;
+                self.half_target = Some((img, half_sz));
+                img
+            }
+        };
+        let mut hview = *view;
+        hview.screen_size = half_sz;
+        let push = self.render_push(cmd, &hview)?;
+        cmd.begin(&aero_gpu::Pass {
+            colors: &[aero_gpu::Target::clear(&half_img, [0.0; 4])],
+            ..Default::default()
+        });
+        cmd.draw_indirect(&self.render_pipe, &push, &self.indirect_cmds, (DEPTH_SLICES * 16) as u64, 1);
+        cmd.end();
+        cmd.barrier(Commands::RASTER, Commands::RASTER);
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct MergePush {
+            half_tex: u32,
+            depth_tex: u32,
+            inv_half: [f32; 2],
+            full_size: [f32; 2],
+            edge_sharp: f32,
+            pad: u32,
+        }
+        let mpush = MergePush {
+            half_tex: half_img.texture,
+            depth_tex,
+            inv_half: [1.0 / half_sz[0] as f32, 1.0 / half_sz[1] as f32],
+            full_size: [target_size[0] as f32, target_size[1] as f32],
+            edge_sharp: 180.0,
+            pad: 0,
+        };
+        cmd.begin(&aero_gpu::Pass {
+            colors: &[aero_gpu::Target::keep(target)],
+            ..Default::default()
+        });
+        cmd.draw(&self.merge_pipe, &mpush, 3, 1);
+        cmd.end();
+        Ok(())
+    }
+
     /// Draw every live particle across all emitters in a single back-to-front indirect draw call.
     pub fn draw_all(&self, cmd: &mut Commands, view: &FxView) -> Result<()> {
         let push = self.render_push(cmd, view)?;
@@ -443,6 +521,7 @@ impl GpuPoolFx {
     }
 
     pub fn destroy(self, gpu: &mut Gpu) {
+        if let Some((img, _)) = self.half_target { gpu.destroy_image(&img); }
         for img in &self.flipbooks { gpu.destroy_image(img); }
         for b in [
             &self.parts, &self.dead, &self.cnt, &self.rows_buf, &self.size_luts, &self.col_luts,
@@ -452,7 +531,7 @@ impl GpuPoolFx {
         }
         for p in [
             self.spawn_pipe, self.sim_pipe, self.prefix_pipe, self.scatter_pipe,
-            self.render_pipe, self.ribbon_pipe,
+            self.render_pipe, self.merge_pipe, self.ribbon_pipe,
         ] {
             gpu.destroy_pipeline(p);
         }

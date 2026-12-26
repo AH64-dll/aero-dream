@@ -122,26 +122,10 @@ impl AeroFont {
         let pad = 1.0f32;
         let w = ((ol.max.x - ol.min.x) * scale + pad * 2.0).ceil().clamp(2.0, 512.0) as u32;
         let h = ((ol.max.y - ol.min.y) * scale + pad * 2.0).ceil().clamp(2.0, 512.0) as u32;
-        // Shift outline so (min_x, max_y) maps to (pad, pad) in Y-down bitmap coordinates.
+        // `rasterize_coverage` already flips Y-up outlines into Y-down bitmap coordinates.
         let ox = pad - ol.min.x * scale;
-        let oy = pad + ol.max.y * scale;
-        let mut ol_flipped = ol;
-        for cmd in &mut ol_flipped.cmds {
-            match cmd {
-                aero_font::PathCmd::MoveTo(p) | aero_font::PathCmd::LineTo(p) => p.y = -p.y,
-                aero_font::PathCmd::QuadTo(c, p) => {
-                    c.y = -c.y;
-                    p.y = -p.y;
-                }
-                aero_font::PathCmd::CubicTo(c1, c2, p) => {
-                    c1.y = -c1.y;
-                    c2.y = -c2.y;
-                    p.y = -p.y;
-                }
-                aero_font::PathCmd::Close => {}
-            }
-        }
-        let bmp = rasterize_coverage(&ol_flipped, w, h, scale, ox, oy);
+        let oy = pad - ol.min.y * scale;
+        let bmp = rasterize_coverage(&ol, w, h, scale, ox, oy);
         Some((bmp.width, bmp.height, bmp.pixels))
     }
 

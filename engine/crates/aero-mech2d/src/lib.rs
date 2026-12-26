@@ -101,6 +101,7 @@ pub(crate) struct WalkerSlot2D {
     pub last_z_w: u32,
     pub last_vel_w: [u32; 2],
     pub last_grounded: u32,
+    pub sensors: Vec<Entity>,
 }
 
 impl Default for WalkerSlot2D {
@@ -109,6 +110,7 @@ impl Default for WalkerSlot2D {
             active: false, entity_gen: 0, seen: 0,
             ctrl: PlatformerController2D::new(PlatformerSettings2D::default(), Vec2::ZERO),
             last_pos_w: [0; 2], last_z_w: 0, last_vel_w: [0; 2], last_grounded: 0,
+            sensors: Vec::new(),
         }
     }
 }
@@ -131,6 +133,7 @@ pub struct Mechanics2D {
     pub(crate) last_gravity: f32,
     pub(crate) last_place_ver: u64,
     pub(crate) last_body_ver: u64,
+    pub(crate) last_walker_ver: u64,
     pub(crate) last_sky_ver: u64,
     pub(crate) ev_hit: u32,
     pub(crate) ev_enter: u32,
@@ -144,6 +147,8 @@ pub struct Mechanics2D {
     pub(crate) tile_slots: Vec<tilemap::TileMapSlot>,
     pub(crate) joint_slots: Vec<joints::JointSlot2D>,
     pub(crate) kin_moving: Vec<u32>,
+    /// Dynamic 2D body indices written while awake last tick (for zeroing velocity on sleep).
+    pub(crate) prev_awake: Vec<u32>,
 }
 
 impl Default for Mechanics2D {
@@ -161,12 +166,14 @@ impl Mechanics2D {
             scan_stamp: 0,
             last_gravity: 9.81,
             ev_hit: 0, ev_enter: 0, ev_leave: 0,
-            last_place_ver: u64::MAX, last_body_ver: u64::MAX, last_sky_ver: u64::MAX,
+            last_place_ver: u64::MAX, last_body_ver: u64::MAX,
+            last_walker_ver: u64::MAX, last_sky_ver: u64::MAX,
             body_slots: Vec::new(), walker_slots: Vec::new(),
             body_to_entity: Vec::new(), shape_cache: BTreeMap::new(),
             one_way_slots: Vec::new(), tile_data: BTreeMap::new(),
             tile_slots: Vec::new(), joint_slots: Vec::new(),
             kin_moving: Vec::new(),
+            prev_awake: Vec::new(),
         }
     }
 
@@ -216,9 +223,11 @@ impl Mechanics2D {
             || place_ver != self.last_place_ver
             || body_ver != self.last_body_ver
             || conv_dirty;
+        let walker_ver = self.offsets.walker.map(|wo| world.tables()[wo.table].version).unwrap_or(0);
         let has_walkers = self.offsets.walker
             .map(|wo| !world.tables()[wo.table].is_empty())
-            .unwrap_or(false);
+            .unwrap_or(false)
+            || walker_ver != self.last_walker_ver;
 
         if !need_body_sync && !self.kin_moving.is_empty() {
             self.stop_idle_kinematics();
@@ -276,6 +285,9 @@ impl Mechanics2D {
         self.last_place_ver = world.tables()[po.table].version;
         if let Some(bo) = self.offsets.body {
             self.last_body_ver = world.tables()[bo.table].version;
+        }
+        if let Some(wo) = self.offsets.walker {
+            self.last_walker_ver = world.tables()[wo.table].version;
         }
         self.has_synced = true;
     }

@@ -1,0 +1,64 @@
+# Patch for aero-mech and aero-app/src/physics.rs: solid tree trunk & boulder colliders
+# `TerrainSystem::tree_colliders(center, radius)` returns `Vec<TreeCollider>` (position, radius, height).
+# Wire them as static cylinder shapes in `aero-mech/src/ground.rs` keyed by `(tile_key, idx)`.
+
+--- a/crates/aero-mech/src/ground.rs
++++ b/crates/aero-mech/src/ground.rs
+@@ -16,6 +16,13 @@ pub struct GroundSquare<'a> {
+     pub heights: &'a [f32],
+ }
+ 
++/// One solid tree trunk or boulder standing on a ground square.
++pub struct SolidProp {
++    pub position: Vec3,
++    pub radius: f32,
++    pub height: f32,
++}
++
+ pub(crate) struct Known {
+     stamp: u64,
+     body: BodyId,
+@@ -23,6 +30,27 @@ pub(crate) struct Known {
+ }
+ 
+ impl Mechanics {
++    /// Replaces static trunk/boulder cylinders near active bodies.
++    pub fn set_ground_props(&mut self, props: &[SolidProp]) {
++        for (body, shape) in self.ground_props.drain(..) {
++            if self.phys.is_valid(body) {
++                self.phys.remove_body(body);
++            }
++            self.phys.remove_shape(shape);
++        }
++        for p in props {
++            let half_h = (p.height * 0.5).max(0.2);
++            let shape = self.phys.add_shape(Shape::Cylinder {
++                radius: p.radius.max(0.05),
++                half_height: half_h,
++            });
++            let body = self.phys.add_body(BodyDesc::fixed(
++                p.position + Vec3::Y * half_h,
++                shape,
++            ));
++            self.ground_props.push((body, shape));
++        }
++    }
++
+     /// All squares that are solid from now on. What lay on those that are gone or changed wakes up.
+     pub fn set_ground<'a>(&mut self, entity: Entity, squares: impl Iterator<Item = GroundSquare<'a>>) {
+
+--- a/crates/aero-app/src/physics.rs
++++ b/crates/aero-app/src/physics.rs
+@@ -629,6 +629,12 @@ impl System for Physics {
+                 size: s.tile.size,
+                 heights: &s.tile.heights,
+             }));
++            // Pass solid tree trunks and boulders from `floor.props` (populated from `TerrainSystem::tree_colliders`).
++            let props: Vec<aero_mech::SolidProp> = floor.props.iter().map(|t| aero_mech::SolidProp {
++                position: t.position,
++                radius: t.radius,
++                height: t.height,
++            }).collect();
++            self.mechanics.set_ground_props(&props);
+             drop(floor);
+             self.mechanics.step(world, around.pool, around.dt);
