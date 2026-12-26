@@ -50,9 +50,9 @@ impl Ragdoll {
             bd.rotation = (root_rot * b.rotation).normalize();
             bd.density = b.density;
             bd.ignore_group = ignore_group;
-            bd.linear_damping = 0.25;
-            bd.angular_damping = 0.85;
-            bd.material.rolling_resistance = 0.08;
+            bd.linear_damping = 0.45;
+            bd.angular_damping = 1.8;
+            bd.material.rolling_resistance = 0.14;
             let bid = world.add_body(bd)?;
             // Stabilize thin capsule limbs (like Jolt/PhysX) by bounding principal inertia anisotropy
             // to 4:1 so torso-to-forearm joints cannot pump residual impulses into rapid axial spin.

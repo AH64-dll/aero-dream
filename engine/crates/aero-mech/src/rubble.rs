@@ -24,6 +24,16 @@ pub(crate) struct Stuff {
     pub friction: f32,
 }
 
+pub(crate) fn mat_kind_of(kind: PatternKind) -> u8 {
+    match kind {
+        PatternKind::Brick => aero_physics::MAT_BRICK,
+        PatternKind::Wood => aero_physics::MAT_WOOD,
+        PatternKind::Glass => aero_physics::MAT_GLASS,
+        PatternKind::Metal => aero_physics::MAT_METAL,
+        PatternKind::Stone => aero_physics::MAT_STONE,
+    }
+}
+
 pub(crate) fn stuff(name: &str) -> Stuff {
     match name {
         "brick" => Stuff { kind: PatternKind::Brick, holds: 0.3e6, costs: 700.0, friction: 0.7 },
@@ -455,9 +465,33 @@ impl Mechanics {
         for (index, burden) in new {
             if let Some(r) = self.rubble.get_mut(&index).filter(|r| r.burden != burden) {
                 r.burden = burden;
-                if r.health.iter().any(|h| *h < 1.0) { r.stress.wake(); }
+                // Any load change wakes stress so floors/roofs react when pillars disappear.
+                r.stress.wake();
             }
         }
+    }
+
+    /// Per-bond normalized stress ratios (`>= 1.0` overloaded) for a `breakable` entity.
+    pub fn bond_stresses(&self, entity: Entity) -> Option<&[f32]> {
+        self.rubble.get(&entity.index)
+            .filter(|r| r.entity == entity)
+            .map(|r| r.stress.bond_stress.as_slice())
+    }
+
+    /// World positions and stress ratios of visibly cracked or strained joints (`stress >= 0.65` or damaged).
+    pub fn cracked_joints(&self, entity: Entity) -> Vec<(Vec3, f32)> {
+        let Some(r) = self.rubble.get(&entity.index).filter(|r| r.entity == entity) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (i, b) in r.pattern.bonds.iter().enumerate() {
+            let h = r.health.get(i).copied().unwrap_or(1.0);
+            let s = r.stress.bond_stress.get(i).copied().unwrap_or(0.0);
+            if h > 0.0 && (h < 0.99 || s >= 0.65) {
+                out.push((r.to_world(b.at), s.max(1.0 - h)));
+            }
+        }
+        out
     }
 
     /// After bodies moved: knock cracking, structural stress, regrouping, and piece culling.
@@ -572,7 +606,26 @@ impl Mechanics {
                 let held = r.held();
                 let holds = r.stuff.holds * r.strength;
                 *over = r.stress.step(&r.pattern, &r.stands, &held, &r.health, &load, holds, rounds);
-                over.iter().for_each(|b| r.health[*b as usize] = 0.0);
+                // Gradual cracking before collapse: bonds weaken proportionally to overload first.
+                let mut broken_now = Vec::new();
+                for &b in over.iter() {
+                    let bi = b as usize;
+                    let ratio = r.stress.bond_stress.get(bi).copied().unwrap_or(1.5);
+                    if ratio > 2.6 || r.health[bi] <= 0.35 {
+                        r.health[bi] = 0.0;
+                        broken_now.push(b);
+                    } else {
+                        let dmg = ((ratio - 0.85) * 0.45).clamp(0.18, 0.72);
+                        r.health[bi] = (r.health[bi] - dmg).max(0.0);
+                        if r.health[bi] <= 0.0 {
+                            broken_now.push(b);
+                        }
+                    }
+                }
+                if !over.is_empty() {
+                    r.stress.wake();
+                }
+                *over = broken_now;
             }
         });
         for (r, over) in &busy {
@@ -701,6 +754,7 @@ impl Mechanics {
                     let mut desc = BodyDesc::static_body(shape, r.to_world(cell.at));
                     desc.rotation = r.turn;
                     desc.material.friction = r.stuff.friction;
+                    desc.material.kind = mat_kind_of(r.stuff.kind);
                     post_descs.push(desc);
                     post_meta.push((c, shape));
                 }
@@ -749,7 +803,18 @@ impl Mechanics {
                 s + pattern.cells[*c as usize].at * pattern.cells[*c as usize].volume
             }) / volume.max(1e-12);
             let (shape, shared_shape) = match cells.as_slice() {
-                [one] => (cell_shapes[*one as usize], true),
+                [one] => {
+                    let cell = &pattern.cells[*one as usize];
+                    let far_small = self.view_origin.is_some_and(|eye| {
+                        volume < 0.08 && (place + turn * (middle - origin) - eye).length_squared() > 28.0 * 28.0
+                    });
+                    if far_small {
+                        let rad = cell.shape.local_bounds().half().length().clamp(0.04, 0.5);
+                        (self.phys.add_shape(Shape::Sphere { radius: rad }), false)
+                    } else {
+                        (cell_shapes[*one as usize], true)
+                    }
+                }
                 _ => {
                     let s = Shape::Compound(cells.iter().map(|c| {
                         let cell = &pattern.cells[*c as usize];
@@ -770,6 +835,7 @@ impl Mechanics {
             desc.mass_override = volume * r.density;
             desc.density = r.density;
             desc.material.friction = r.stuff.friction;
+            desc.material.kind = mat_kind_of(r.stuff.kind);
             piece_descs.push(desc);
             piece_meta.push((shape, shared_shape, middle, cells));
         }

@@ -89,6 +89,10 @@ impl Mechanics {
                         last_jump_w: 0,
                         last_grounded: 0,
                         shove: Vec3::ZERO,
+                        step_dist: 0.0,
+                        step_last_pos: pos,
+                        was_grounded: false,
+                        prev_vy: 0.0,
                         sensors: Vec::new(),
                     };
                 } else {
@@ -129,6 +133,52 @@ impl Mechanics {
                     }
                 }
                 let res = slot.ctrl.move_character(&mut self.phys, desired, dt, swims.map(|s| s.1));
+                let feet = res.position - Vec3::Y * (slot.ctrl.settings.standing_half_height + slot.ctrl.settings.radius);
+                let ground_mat = if slot.ctrl.ground_body.is_valid() && self.phys.is_valid(slot.ctrl.ground_body) {
+                    self.phys.bodies.mat_kind[slot.ctrl.ground_body.index as usize]
+                } else {
+                    aero_physics::MAT_STONE
+                };
+                let landed = res.grounded && !slot.was_grounded && slot.prev_vy < -1.5;
+                let mut emit_step = false;
+                let mut step_spd = 0.0f32;
+                if res.grounded {
+                    let dx = res.position.x - slot.step_last_pos.x;
+                    let dz = res.position.z - slot.step_last_pos.z;
+                    let moved = (dx * dx + dz * dz).sqrt();
+                    if moved > 0.001 && moved < 3.0 {
+                        slot.step_dist += moved;
+                    }
+                    slot.step_last_pos = res.position;
+                    if landed {
+                        emit_step = true;
+                        step_spd = (-slot.prev_vy).max(1.5);
+                        slot.step_dist = 0.0;
+                    } else if slot.step_dist >= 0.72 {
+                        emit_step = true;
+                        step_spd = (res.velocity.x * res.velocity.x + res.velocity.z * res.velocity.z).sqrt().max(0.5);
+                        slot.step_dist -= 0.72;
+                    }
+                } else {
+                    slot.step_last_pos = res.position;
+                }
+                slot.was_grounded = res.grounded;
+                slot.prev_vy = res.velocity.y;
+                if emit_step {
+                    let mass = slot.ctrl.settings.mass.max(10.0);
+                    let imp = (mass * (if landed { step_spd * 0.4 } else { (step_spd * 0.14).clamp(0.18, 0.85) })).max(1.0);
+                    self.footsteps.push(aero_physics::Impact {
+                        point: feet,
+                        normal: if slot.ctrl.ground_normal.length_squared() > 0.1 { slot.ctrl.ground_normal } else { Vec3::Y },
+                        impulse: imp,
+                        speed: step_spd,
+                        mat_a: aero_physics::MAT_FLESH,
+                        mat_b: ground_mat,
+                        body_a: BodyId { index: e_idx, gen: entity.generation },
+                        body_b: slot.ctrl.ground_body,
+                        is_footstep: true,
+                    });
+                }
                 self.walker_step_queue.push(WalkerWriteCmd {
                     entity_idx: e_idx,
                     pos: res.position,

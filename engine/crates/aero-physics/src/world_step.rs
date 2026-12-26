@@ -27,6 +27,7 @@ impl World {
         }
         self.step_count = self.step_count.wrapping_add(1);
         self.events.clear();
+        self.impacts.clear();
         self.hit_events_scratch.clear();
         self.broken_joints.clear();
 
@@ -129,19 +130,42 @@ impl World {
         self.cand_reuse.resize(pair_len, -1);
         self.cand_prev.clear();
         self.cand_prev.resize(pair_len, -1);
-        let mut prev_scan = 0usize;
-        for (k, &(a, b)) in self.candidate_pairs.iter().enumerate() {
-            while prev_scan < self.prev_cache.len()
-                && (self.prev_cache[prev_scan].a, self.prev_cache[prev_scan].b) < (a, b)
-            {
-                prev_scan += 1;
-            }
-            if prev_scan < self.prev_cache.len()
-                && self.prev_cache[prev_scan].a == a
-                && self.prev_cache[prev_scan].b == b
-            {
-                self.cand_prev[k] = prev_scan as i32;
-                prev_scan += 1;
+        if pair_len >= 1024 && !self.prev_cache.is_empty() {
+            let pairs_s = &self.candidate_pairs;
+            let prev_s = &self.prev_cache;
+            pool.slices(&mut self.cand_prev[..pair_len], 512, |start, chunk| {
+                let mut prev_scan = prev_s.partition_point(|p| (p.a, p.b) < pairs_s[start]);
+                for (k, out) in chunk.iter_mut().enumerate() {
+                    let (a, b) = pairs_s[start + k];
+                    while prev_scan < prev_s.len()
+                        && (prev_s[prev_scan].a, prev_s[prev_scan].b) < (a, b)
+                    {
+                        prev_scan += 1;
+                    }
+                    if prev_scan < prev_s.len()
+                        && prev_s[prev_scan].a == a
+                        && prev_s[prev_scan].b == b
+                    {
+                        *out = prev_scan as i32;
+                        prev_scan += 1;
+                    }
+                }
+            });
+        } else {
+            let mut prev_scan = 0usize;
+            for (k, &(a, b)) in self.candidate_pairs.iter().enumerate() {
+                while prev_scan < self.prev_cache.len()
+                    && (self.prev_cache[prev_scan].a, self.prev_cache[prev_scan].b) < (a, b)
+                {
+                    prev_scan += 1;
+                }
+                if prev_scan < self.prev_cache.len()
+                    && self.prev_cache[prev_scan].a == a
+                    && self.prev_cache[prev_scan].b == b
+                {
+                    self.cand_prev[k] = prev_scan as i32;
+                    prev_scan += 1;
+                }
             }
         }
         tim.pairs_tested = pair_len;
@@ -387,7 +411,7 @@ impl World {
             }
             if has_balls {
                 self.balls.solve(pool, &mut self.bodies, 1);
-                self.balls.damp(pool, &mut self.bodies, (12.0 * h).min(0.2));
+                self.balls.damp(pool, &mut self.bodies, (26.0 * h).min(0.32));
             }
             for it in 0..vel_iters {
                 if has_balls && it > 0 {
@@ -410,7 +434,7 @@ impl World {
                 self.solve_all_contacts(pool, rp, true);
                 self.balls.solve(pool, &mut self.bodies, 2);
                 self.solve_all_contacts(pool, rp, false);
-                self.balls.damp(pool, &mut self.bodies, (8.0 * h).min(0.06));
+                self.balls.damp(pool, &mut self.bodies, (18.0 * h).min(0.18));
                 self.balls.solve(pool, &mut self.bodies, 1);
                 self.solve_all_contacts(pool, rp, rev);
             } else {

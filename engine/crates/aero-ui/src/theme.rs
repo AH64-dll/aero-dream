@@ -152,21 +152,32 @@ impl Theme {
     /// Built-in high-contrast dark theme suitable for HUDs and game menus.
     pub fn dark() -> Self {
         let mut t = Self { name: "dark".into(), colors: BTreeMap::new(), metrics: BTreeMap::new() };
-        t.colors.insert("bg".into(), srgb(18, 22, 30, 240));
-        t.colors.insert("surface".into(), srgb(30, 36, 48, 245));
-        t.colors.insert("surface.hover".into(), srgb(44, 52, 68, 250));
-        t.colors.insert("accent".into(), srgb(64, 156, 255, 255));
+        t.colors.insert("bg".into(), srgb(13, 18, 28, 232));
+        t.colors.insert("surface".into(), srgb(24, 32, 48, 240));
+        t.colors.insert("surface.hover".into(), srgb(38, 49, 72, 248));
+        t.colors.insert("surface.pressed".into(), srgb(18, 24, 37, 250));
+        t.colors.insert("accent".into(), srgb(59, 130, 246, 255));
+        t.colors.insert("accent.hover".into(), srgb(96, 165, 250, 255));
+        t.colors.insert("accent.pressed".into(), srgb(37, 99, 235, 255));
         t.colors.insert("accent.warn".into(), srgb(245, 166, 35, 255));
-        t.colors.insert("accent.danger".into(), srgb(235, 76, 76, 255));
-        t.colors.insert("accent.ok".into(), srgb(72, 199, 116, 255));
-        t.colors.insert("border".into(), srgb(72, 84, 108, 220));
-        t.colors.insert("text".into(), srgb(238, 242, 248, 255));
-        t.colors.insert("text.muted".into(), srgb(148, 162, 184, 255));
-        t.metrics.insert("radius.sm".into(), 4.0);
-        t.metrics.insert("radius.md".into(), 8.0);
-        t.metrics.insert("space.sm".into(), 6.0);
-        t.metrics.insert("space.md".into(), 12.0);
+        t.colors.insert("accent.danger".into(), srgb(220, 58, 66, 255));
+        t.colors.insert("accent.ok".into(), srgb(52, 199, 121, 255));
+        t.colors.insert("border".into(), srgb(100, 118, 148, 95));
+        t.colors.insert("border.focus".into(), srgb(125, 190, 255, 255));
+        t.colors.insert("text".into(), srgb(241, 245, 250, 255));
+        t.colors.insert("text.muted".into(), srgb(154, 168, 192, 255));
+        t.colors.insert("text.disabled".into(), srgb(112, 124, 146, 190));
+        t.metrics.insert("radius.sm".into(), 6.0);
+        t.metrics.insert("radius.md".into(), 10.0);
+        t.metrics.insert("radius.lg".into(), 14.0);
+        t.metrics.insert("space.xs".into(), 4.0);
+        t.metrics.insert("space.sm".into(), 8.0);
+        t.metrics.insert("space.md".into(), 16.0);
+        t.metrics.insert("space.lg".into(), 24.0);
+        t.metrics.insert("font.sm".into(), 13.0);
         t.metrics.insert("font.md".into(), 16.0);
+        t.metrics.insert("font.lg".into(), 22.0);
+        t.metrics.insert("font.title".into(), 28.0);
         t
     }
 

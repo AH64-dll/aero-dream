@@ -69,6 +69,7 @@ pub fn save_world(world: &World) -> Vec<u8> {
         w.f32(b.friction[i]);
         w.f32(b.restitution[i]);
         w.f32(b.rolling_res[i]);
+        w.u8(b.mat_kind[i]);
         w.vec3(Vec3::new(b.svx[i], b.svy[i], b.svz[i]));
         w.u32(b.layer[i]);
         w.u32(b.mask[i]);
@@ -193,6 +194,7 @@ pub fn load_world(world: &mut World, data: &[u8]) -> Result<(), PhysicsError> {
         let fr = r.f32()?.clamp(0.0, 10.0);
         let re = r.f32()?.clamp(0.0, 1.0);
         let rr = r.f32()?.clamp(0.0, 10.0);
+        let mat_kind = r.u8()?.min(crate::types::MAT_WATER);
         let sv = r.vec3()?;
         let layer = r.u32()?;
         let mask = r.u32()?;
@@ -232,6 +234,7 @@ pub fn load_world(world: &mut World, data: &[u8]) -> Result<(), PhysicsError> {
         bodies.linear_damping.push(ld); bodies.angular_damping.push(ad);
         bodies.gravity_scale.push(gs);
         bodies.friction.push(fr); bodies.restitution.push(re); bodies.rolling_res.push(rr);
+        bodies.mat_kind.push(mat_kind);
         bodies.svx.push(sv.x); bodies.svy.push(sv.y); bodies.svz.push(sv.z);
         bodies.layer.push(layer); bodies.mask.push(mask); bodies.ignore_group.push(ignore_group);
         bodies.shape.push(shape_id); bodies.proxy.push(crate::tree::NULL_NODE);

@@ -43,6 +43,8 @@ struct Running {
     is_full: bool,
     views: Views,
     ui: SharedUi,
+    impacts: interface::SharedImpacts,
+    film_queue: crate::scenes::FilmQueue,
 }
 
 impl Running {
@@ -57,6 +59,8 @@ impl Running {
         let library = aero_render::Library::open(&setup.folder);
         let floor = Floor::default();
         let nav = NavBridge::default();
+        let film_queue: crate::scenes::FilmQueue = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        game.add_system(Box::new(crate::scenes::Scenes::new(setup.folder.clone(), film_queue.clone())));
         game.add_system(Box::new(Ground::new(library.clone(), floor.clone())));
         game.add_system(Box::new(Physics::new(library.clone(), floor.clone(), nav.clone())));
         game.add_system(Box::new(crate::marks::Marks { library: library.clone() }));
@@ -68,7 +72,8 @@ impl Running {
         game.add_system(sound);
         let ui_path = interface::find_ui_file(&setup.folder);
         let ui = std::rc::Rc::new(std::cell::RefCell::new(aero_ui::UiSystem::new(ui_path)));
-        game.add_system(Box::new(Interface::new(ui.clone())));
+        let impacts: interface::SharedImpacts = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        game.add_system(Box::new(Interface::new(ui.clone(), impacts.clone())));
         game.start = setup.folder.join("start.aero");
         prepare(&mut game)?;
         let modules = after.as_ref().map_or(&setup.modules, |a| &a.modules);
@@ -91,7 +96,7 @@ impl Running {
         let server = Server::open(&folder.join("live").to_string_lossy())?;
         let show = Show::open(setup, library)?;
         game.is_watched = show.window.is_some();
-        Ok(Running { game, show, server, hands: Hands::default(), folder, _speaker: speaker, is_full: false, views: Views::default(), ui })
+        Ok(Running { game, show, server, hands: Hands::default(), folder, _speaker: speaker, is_full: false, views: Views::default(), ui, impacts, film_queue })
     }
 
     fn go(mut self) -> Result<()> {
@@ -117,6 +122,11 @@ impl Running {
                 let (px, pt) = (window.pixels(), window.points());
                 let pscale = [px[0] as f32 / pt[0].max(1) as f32, px[1] as f32 / pt[1].max(1) as f32];
                 interface::filter_events(&self.ui, &events, &mut game_events, pscale);
+                let free_mouse = interface::wants_free_mouse(&self.ui);
+                if free_mouse && self.hands.is_captured {
+                    self.hands.is_captured = false;
+                    window.capture_mouse(false);
+                }
                 game_events.iter().for_each(|e| self.hands.take(e));
                 self.window_keys(&game_events);
                 self.show.resize()?;
@@ -137,12 +147,20 @@ impl Running {
                 ticks.push(world.tick);
             });
             show.update(&self.game.world, dt);
+            {
+                let mut pending = self.impacts.borrow_mut();
+                if !pending.is_empty() {
+                    show.renderer.queue_impact_dust(&pending);
+                    pending.clear();
+                }
+            }
             self.views.show(show, &mut self.game, if stepped { 1.0 } else { part }, seconds)?;
             self.game.is_watched = self.show.window.is_some() || self.views.any();
             for (reply, text) in self.game.take_answers() {
                 self.server.desk.answer(reply, text);
             }
             self.shots();
+            self.films()?;
             if let Some(line) = self.show.refresh() {
                 self.views.renew();
                 self.game.log.push(line);
@@ -164,10 +182,11 @@ impl Running {
     }
 
     fn window_keys(&mut self, events: &[Event]) {
+        let free_mouse = interface::wants_free_mouse(&self.ui);
         let Some(window) = &mut self.show.window else { return };
         for event in events {
             let capture = match event {
-                Event::MouseButton { down: true, .. } => true,
+                Event::MouseButton { down: true, .. } if !free_mouse => true,
                 Event::Key { key: Key::Escape, down: true, .. } | Event::Focus(false) => false,
                 Event::Key { key: Key::F11, down: true, repeat: false } => {
                     self.is_full = !self.is_full;
@@ -194,6 +213,55 @@ impl Running {
             }
             self.server.desk.answer(shot.reply, done);
         }
+    }
+
+    fn films(&mut self) -> Result<()> {
+        let jobs: Vec<crate::scenes::FilmJob> = std::mem::take(&mut *self.film_queue.borrow_mut());
+        for job in jobs {
+            let before_world = self.game.save();
+            let tl_ent = self.game.world.find("film_timeline").ok().unwrap_or_else(|| {
+                let e = self.game.world.spawn(Some("film_timeline"));
+                if let Ok(num) = self.game.world.table_number("timeline") {
+                    let _ = self.game.world.add(e, num);
+                }
+                e
+            });
+            let tid = self.game.world.texts.put(&job.scene);
+            let _ = self.game.world.set(tl_ent, "timeline", "file", &aero_world::Value::Text(tid));
+            let _ = self.game.world.set(tl_ent, "timeline", "playing", &aero_world::Value::U32(1));
+            let _ = self.game.world.set(tl_ent, "timeline", "time", &aero_world::Value::F32(0.0));
+            let _ = self.game.world.set(tl_ent, "timeline", "ended", &aero_world::Value::U32(0));
+            let _ = self.game.world.set(tl_ent, "timeline", "skip", &aero_world::Value::U32(0));
+            let dt = self.game.clock.dt;
+            for frame in 1..=job.frames {
+                self.game.tick();
+                self.show.update(&self.game.world, dt);
+                let out_path = std::path::Path::new(&job.prefix);
+                if let Some(parent) = out_path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                }
+                let eye = self.show.scene.eye(None, 1.0);
+                let before = self.show.scene.eye(None, 0.0);
+                let pic = aero_render::Picture::named(
+                    &mut self.show.gpu,
+                    &mut self.show.renderer,
+                    &self.show.scene,
+                    &eye,
+                    &before,
+                    [640, 360],
+                    None,
+                )?;
+                let png = aero_codec::encode_png(pic.width, pic.height, aero_codec::PngColor::Rgba, &pic.pixels)
+                    .map_err(|e| e.to_string())?;
+                let file = format!("{}-{frame:05}.png", job.prefix);
+                std::fs::write(&file, png).map_err(|e| format!("{file}: {e}"))?;
+            }
+            let _ = self.game.load(&before_world);
+            self.game.log.push(format!("filmed {} ({} frames) -> {}-00001.png ..", job.scene, job.frames, job.prefix));
+        }
+        Ok(())
     }
 }
 

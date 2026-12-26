@@ -76,6 +76,12 @@ pub(crate) fn prepare_constraint_raw(
     }
 }
 
+fn cmp_impact(a: &crate::types::Impact, b: &crate::types::Impact) -> std::cmp::Ordering {
+    b.impulse.total_cmp(&a.impulse)
+        .then(a.body_a.index.cmp(&b.body_a.index))
+        .then(a.body_b.index.cmp(&b.body_b.index))
+}
+
 impl World {
     pub(crate) fn prepare_constraint(
         &self,
@@ -422,6 +428,74 @@ impl World {
                 }
             }
         }
+        self.collect_impacts();
+    }
+
+    /// Gathers the strongest per-pair impact impulses into `self.impacts` (sorted, capped at `MAX_IMPACTS`).
+    fn collect_impacts(&mut self) {
+        let cons = &self.constraints;
+        if cons.is_empty() {
+            return;
+        }
+        let bodies = &self.bodies;
+        let mut out = std::mem::take(&mut self.impacts);
+        out.clear();
+        let mut ci = 0usize;
+        while ci < cons.len() {
+            let pair_idx = cons[ci].pair_idx;
+            let a = cons[ci].a;
+            let b = cons[ci].b;
+            let mut total_imp = 0.0f32;
+            let mut max_speed = 0.0f32;
+            let mut pt_acc = Vec3::ZERO;
+            let mut best_n = Vec3::new(cons[ci].nx, cons[ci].ny, cons[ci].nz);
+            let mut best_imp = 0.0f32;
+            while ci < cons.len() && cons[ci].pair_idx == pair_idx {
+                let c = &cons[ci];
+                let imp = c.normal_impulse;
+                if imp > 0.05 && c.vn0 < -0.35 {
+                    total_imp += imp;
+                    let spd = -c.vn0;
+                    if spd > max_speed {
+                        max_speed = spd;
+                    }
+                    let pt = bodies.pos(a as usize) + Vec3::new(c.rax, c.ray, c.raz);
+                    pt_acc += pt * imp;
+                    if imp > best_imp {
+                        best_imp = imp;
+                        best_n = Vec3::new(c.nx, c.ny, c.nz);
+                    }
+                }
+                ci += 1;
+            }
+            if total_imp > 0.1 {
+                let (ai, bi) = (a as usize, b as usize);
+                let hit = crate::types::Impact {
+                    point: pt_acc / total_imp,
+                    normal: best_n,
+                    impulse: total_imp,
+                    speed: max_speed,
+                    mat_a: bodies.mat_kind[ai],
+                    mat_b: bodies.mat_kind[bi],
+                    body_a: BodyId { index: a, gen: bodies.gen[ai] },
+                    body_b: BodyId { index: b, gen: bodies.gen[bi] },
+                    is_footstep: false,
+                };
+                if out.len() < crate::types::MAX_IMPACTS {
+                    out.push(hit);
+                    if out.len() == crate::types::MAX_IMPACTS {
+                        out.sort_by(cmp_impact);
+                    }
+                } else if cmp_impact(&hit, &out[crate::types::MAX_IMPACTS - 1]).is_lt() {
+                    out[crate::types::MAX_IMPACTS - 1] = hit;
+                    out.sort_by(cmp_impact);
+                }
+            }
+        }
+        if out.len() < crate::types::MAX_IMPACTS {
+            out.sort_by(cmp_impact);
+        }
+        self.impacts = out;
     }
 
     pub(crate) fn run_ccd(&mut self, _dt: f32) {

@@ -216,6 +216,14 @@ impl Kept {
                 self.enlist(index);
             }
         }
+        let mut posed = Vec::new();
+        library.posed_or_attached(&mut posed);
+        for index in posed {
+            if self.thing(index).is_some() {
+                self.remove(index);
+                self.enlist(index);
+            }
+        }
         self.settle(r, scene, part);
     }
 
@@ -369,7 +377,7 @@ impl Kept {
                 return false;
             };
             let Some(form) = self.form(r, scene, item.shape) else { return true };
-            if form.bends || item.animation.is_some() || self.broken.binary_search(index).is_ok() || self.limp.binary_search(index).is_ok() {
+            if form.bends || item.animation.is_some() || item.is_posed || self.broken.binary_search(index).is_ok() || self.limp.binary_search(index).is_ok() {
                 return true;
             }
             let Some(place) = scene.place(item.entity, part) else { return true };
@@ -640,6 +648,14 @@ impl Kept {
 
     pub fn data_of(&self, material: u32) -> &MaterialData {
         &self.materials.all[material as usize]
+    }
+
+    pub fn try_data_of(&self, material: u32) -> Option<&MaterialData> {
+        self.materials.all.get(material as usize)
+    }
+
+    pub fn material_count(&self) -> usize {
+        self.materials.all.len()
     }
 
     /// Writes what is new to the GPU.

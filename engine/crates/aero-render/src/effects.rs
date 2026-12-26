@@ -1,11 +1,12 @@
-//! Particles of the world's `effect` components, sharing one GPU pool (`GpuPoolFx`).
+//! Particles of the world's `effect` components, sharing one GPU pool (`GpuPoolFx`),
+//! scene lamps, water splashes, and rate-limited physics impact dust bursts.
 use crate::library::Library;
 use crate::scene::{EffectSeen, Scene};
 use crate::water_plan::WaterSplash;
 use crate::{Eye, Result, Targets};
 use aero_fx::{
-    presets, slice_bounds, EmitShape, EmitterDesc, FxView, GpuPoolFx, PoolEmitterHandle, RangeF32,
-    DEPTH_SLICES,
+    presets, slice_bounds, EmitShape, EmitterDesc, FxLight, FxView, GpuPoolFx, PoolEmitterHandle,
+    RangeF32, DEPTH_SLICES,
 };
 use aero_gpu::{Commands, Format, Gpu};
 use aero_math::{Mat4, Vec3};
@@ -14,8 +15,18 @@ use std::collections::BTreeMap;
 const POOL_CAPACITY: usize = 200_000;
 const SPLASH_SLOTS: usize = 8;
 const SPLASH_LIFE: f64 = 1.15;
+const DUST_SLOTS: usize = 12;
+const DUST_LIFE: f64 = 1.6;
 const CATCH_UP: f64 = 2.0;
 const SHINES: f32 = 5.0;
+
+/// One physics impact event rendered as a material-tinted dust puff.
+#[derive(Clone, Copy, Debug)]
+pub struct ImpactDust {
+    pub at: Vec3,
+    pub speed: f32,
+    pub color: [f32; 3],
+}
 
 struct Live {
     generation: u32,
@@ -35,6 +46,11 @@ pub(crate) struct Effects {
     splash_desc: EmitterDesc,
     last_splash: u64,
     splash_until: f64,
+    dusts: Vec<PoolEmitterHandle>,
+    dust_next: usize,
+    dust_desc: EmitterDesc,
+    pending_dust: Vec<ImpactDust>,
+    dust_until: f64,
     time: f64,
 }
 
@@ -44,6 +60,15 @@ impl Effects {
         splash_desc.rate = 0.0;
         splash_desc.bursts.clear();
         splash_desc.looping = true;
+        let mut dust_desc = presets::dust();
+        dust_desc.rate = 0.0;
+        dust_desc.bursts.clear();
+        dust_desc.looping = true;
+        dust_desc.direction = Vec3::Y;
+        dust_desc.shape = EmitShape::Cone { angle_rad: 1.05, radius: 0.25 };
+        dust_desc.life = RangeF32::new(0.65, 1.5);
+        dust_desc.gravity = Vec3::new(0.0, 0.25, 0.0);
+        dust_desc.drag = 1.65;
         Ok(Effects {
             pool: GpuPoolFx::new(gpu, POOL_CAPACITY, Format::Rgba16f)?,
             live: BTreeMap::new(),
@@ -52,6 +77,11 @@ impl Effects {
             splash_desc,
             last_splash: 0,
             splash_until: 0.0,
+            dusts: Vec::new(),
+            dust_next: 0,
+            dust_desc,
+            pending_dust: Vec::new(),
+            dust_until: 0.0,
             time: 0.0,
         })
     }
@@ -60,11 +90,26 @@ impl Effects {
         self.pool.destroy(gpu);
     }
 
-    pub fn has_splashes(&self, now: f64, library: &Library) -> bool {
-        now <= self.splash_until || library.water(|w| w.has_recent_splashes(now))
+    /// Queues physics impact dust bursts (capped to prevent runaway spawning).
+    pub fn queue_impacts(&mut self, items: &[ImpactDust]) {
+        for &it in items.iter().take(DUST_SLOTS) {
+            if self.pending_dust.len() >= DUST_SLOTS * 2 {
+                break;
+            }
+            if it.speed >= 2.2 && it.at.is_finite() {
+                self.pending_dust.push(it);
+            }
+        }
     }
 
-    /// Steps the single GPU pool once and returns 32 back-to-front depth-slice ranges for `flat.rs`.
+    pub fn has_splashes(&self, now: f64, library: &Library) -> bool {
+        now <= self.splash_until
+            || now <= self.dust_until
+            || !self.pending_dust.is_empty()
+            || library.water(|w| w.has_recent_splashes(now))
+    }
+
+    /// Uploads scene lamps, steps the single GPU pool, and returns back-to-front depth slice ranges.
     pub fn step(
         &mut self,
         c: &mut Commands,
@@ -87,7 +132,9 @@ impl Effects {
         if is_past {
             self.last_splash = 0;
             self.splash_until = 0.0;
-            for &h in &self.splashes {
+            self.dust_until = 0.0;
+            self.pending_dust.clear();
+            for &h in self.splashes.iter().chain(&self.dusts) {
                 self.pool.restart(h);
             }
         }
@@ -135,7 +182,28 @@ impl Effects {
             any_live = true;
         }
         any_live |= self.queue_splashes(scene, library, now);
-        if any_live || now <= self.splash_until {
+        any_live |= self.drain_impact_dust(scene, now);
+        if any_live || now <= self.splash_until || now <= self.dust_until {
+            // Upload closest/brightest scene point and spot lamps so smoke/dust/explosion catch real lights.
+            let scene_lamps = scene.lights(part);
+            let mut fx_lights: Vec<FxLight> = scene_lamps
+                .iter()
+                .map(|l| {
+                    let intensity = (l.color.x.max(l.color.y).max(l.color.z)).max(0.0);
+                    let inv = if intensity > 1e-4 { 1.0 / intensity } else { 0.0 };
+                    FxLight {
+                        pos_radius: [l.position.x, l.position.y, l.position.z, l.reach.max(0.5)],
+                        color_intensity: [l.color.x * inv, l.color.y * inv, l.color.z * inv, intensity * 4.0],
+                    }
+                })
+                .collect();
+            fx_lights.sort_by(|a, b| {
+                let da = (Vec3::new(a.pos_radius[0], a.pos_radius[1], a.pos_radius[2]) - eye.place.position).length_squared();
+                let db = (Vec3::new(b.pos_radius[0], b.pos_radius[1], b.pos_radius[2]) - eye.place.position).length_squared();
+                da.total_cmp(&db)
+            });
+            fx_lights.truncate(48);
+            self.pool.set_scene_lights(c, &fx_lights)?;
             let mut left = passed.min(CATCH_UP);
             if left <= 1e-6 {
                 left = scene.dt.max(1.0 / 60.0) as f64;
@@ -147,7 +215,7 @@ impl Effects {
             }
         }
         let mut order = Vec::with_capacity(DEPTH_SLICES as usize);
-        if any_live || now <= self.splash_until {
+        if any_live || now <= self.splash_until || now <= self.dust_until {
             for slice in 0..DEPTH_SLICES {
                 let (near, far) = slice_bounds(slice);
                 let mid = if far.is_finite() { 0.5 * (near + far) } else { near + 40.0 };
@@ -155,6 +223,39 @@ impl Effects {
             }
         }
         Ok((order, view))
+    }
+
+    fn drain_impact_dust(&mut self, scene: &Scene, now: f64) -> bool {
+        if self.pending_dust.is_empty() {
+            return now <= self.dust_until;
+        }
+        let batch = std::mem::take(&mut self.pending_dust);
+        while self.dusts.len() < DUST_SLOTS {
+            let seed = 0xd057_1001 + self.dusts.len() as u64;
+            match self.pool.add_emitter(self.dust_desc.clone(), seed, false) {
+                Ok(h) => self.dusts.push(h),
+                Err(_) => break,
+            }
+        }
+        if self.dusts.is_empty() {
+            return false;
+        }
+        for d in batch.into_iter().take(DUST_SLOTS) {
+            self.dust_until = self.dust_until.max(now + DUST_LIFE);
+            let h = self.dusts[self.dust_next % self.dusts.len()];
+            self.dust_next = self.dust_next.wrapping_add(1);
+            let force = (d.speed * 0.18).clamp(0.4, 2.8);
+            let count = (12.0 + 18.0 * force).clamp(10.0, 56.0) as u32;
+            let mut desc = self.dust_desc.clone();
+            desc.origin = d.at + Vec3::Y * 0.08;
+            desc.speed = RangeF32::new(0.8 * force, 2.4 * force);
+            desc.size = RangeF32::new(0.32 * force.sqrt(), 0.72 * force.sqrt());
+            desc.wind = scene.sky.wind * 0.3;
+            let tint = [d.color[0].clamp(0.15, 1.0), d.color[1].clamp(0.15, 1.0), d.color[2].clamp(0.15, 1.0), 0.75];
+            self.pool.update_emitter(h, desc, tint, true);
+            self.pool.queue_burst(h, count);
+        }
+        true
     }
 
     fn queue_splashes(&mut self, scene: &Scene, library: &Library, now: f64) -> bool {
@@ -196,6 +297,7 @@ impl Effects {
     }
 
     /// Draws one back-to-front depth slice (`0` farthest, `31` nearest) inside an open pass.
+    #[allow(dead_code)]
     pub fn draw(&self, c: &mut Commands, slice: u32, view: &FxView) -> Result<()> {
         self.pool.draw_slice(c, slice, view)
     }
@@ -203,6 +305,17 @@ impl Effects {
     /// Draws all live particles at half resolution and depth-aware merges onto `targets.topped`.
     pub fn draw_half(&mut self, c: &mut Commands, targets: &Targets, view: &FxView) -> Result<()> {
         self.pool.draw_all_half(c, &targets.topped, targets.output_size, targets.topped_depth.texture, view)
+    }
+
+    /// Draws a contiguous run of slices at half resolution and depth-aware merges onto `targets.topped`.
+    pub fn draw_slices_half(
+        &mut self,
+        c: &mut Commands,
+        targets: &Targets,
+        slices: &[u32],
+        view: &FxView,
+    ) -> Result<()> {
+        self.pool.draw_slices_half(c, &targets.topped, targets.output_size, targets.topped_depth.texture, slices, view)
     }
 
     fn ready(&mut self, seen: &EffectSeen, now: f64) -> Result<bool> {

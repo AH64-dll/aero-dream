@@ -15,6 +15,7 @@ pub mod anim2d;
 pub mod author;
 pub mod blend;
 pub mod blend_space;
+pub mod character;
 pub mod clip;
 pub mod compress;
 pub mod compress_soa;
@@ -32,6 +33,13 @@ pub use blend::{
     blend_additive, blend_masked, blend_three, crossfade, evaluate_blended_batch, BlendJob3, BoneMask,
 };
 pub use blend_space::{BlendSpace1D, BlendSpace2D, SyncGroup};
+pub use character::{
+    apply_foot_ik_and_hip_drop, apply_look_at_chain, bone_deltas_from_pose, evaluate_humanoid,
+    find_joint_by_name, find_joint_chain, humanoid_skeleton, humanoid_stride,
+    match_locomotion_clips, AutoClips, HumanoidGait, HUMANOID_BONES, H_FOOT_L, H_FOOT_R,
+    H_FOREARM_L, H_FOREARM_R, H_HAND_L, H_HAND_R, H_HEAD, H_PELVIS, H_SHIN_L, H_SHIN_R,
+    H_THIGH_L, H_THIGH_R, H_TORSO, H_UPPER_ARM_L, H_UPPER_ARM_R,
+};
 pub use clip::{
     Clip, ClipEvent, JointTrack, QuatTrack, RootMotion, ScalarTrack, Vec3Track, wrap_time,
 };
@@ -58,6 +66,8 @@ pub use timeline::{
 
 #[cfg(test)]
 mod tests_audit;
+#[cfg(test)]
+mod tests_character;
 #[cfg(test)]
 mod tests_edge;
 #[cfg(test)]

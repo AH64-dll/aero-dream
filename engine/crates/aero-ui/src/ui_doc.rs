@@ -56,6 +56,10 @@ pub struct UiProps {
     pub suffix: String,
     pub items: Vec<String>,
     pub image: String,
+    pub icon: String,
+    pub variant: String,
+    pub nine_slice: Option<[f32; 4]>,
+    pub disabled: bool,
     pub width: Option<UiSize>,
     pub height: Option<UiSize>,
     pub gap: f32,
@@ -69,6 +73,7 @@ pub struct UiProps {
     pub accent: Option<Color>,
     pub anchor: Option<Anchor>,
     pub align_center: bool,
+    pub align_end: bool,
     pub bold: bool,
     pub min: f32,
     pub max_num: f32,
@@ -326,6 +331,13 @@ fn parse_props(tokens: &[String], line: usize) -> Result<UiProps, UiParseError> 
             "prefix" => p.prefix = v.into(),
             "suffix" => p.suffix = v.into(),
             "src" | "image" => p.image = v.into(),
+            "icon" => p.icon = v.into(),
+            "variant" => p.variant = v.into(),
+            "disabled" => p.disabled = v == "true" || v == "1",
+            "nine_slice" | "slice" => {
+                let e = parse_edges(v, line)?;
+                p.nine_slice = Some([e.left, e.right, e.top, e.bottom]);
+            }
             "items" => p.items = v.split('|').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
             "w" | "width" => p.width = Some(parse_size(v, line)?),
             "h" | "height" => p.height = Some(parse_size(v, line)?),
@@ -339,7 +351,10 @@ fn parse_props(tokens: &[String], line: usize) -> Result<UiProps, UiParseError> 
             "border" => p.border = Some(parse_color(v, line)?),
             "accent" => p.accent = Some(parse_color(v, line)?),
             "anchor" => p.anchor = Some(parse_anchor(v, line)?),
-            "align" => p.align_center = v == "center",
+            "align" => {
+                p.align_center = v == "center";
+                p.align_end = v == "end" || v == "right";
+            }
             "bold" => p.bold = v == "true" || v == "1",
             "checked" | "on" => p.checked = v == "true" || v == "1",
             "row_h" => p.row_h = parse_f32(v, k, line)?.max(14.0),

@@ -1,6 +1,9 @@
-//! Window-resolution UI overlay (`aero-ui` + `aero-draw`) with fast quarter-res Dual-Kawase backdrop blur.
+//! Window-resolution UI overlay (`aero-ui` + `aero-draw`) with quarter-res Dual-Kawase backdrop blur,
+//! shared `aero-assets` font discovery, image/nine-slice textures, and crisp antialiased glyph sampling.
 use crate::book::Book;
+use crate::library::Library;
 use crate::{Result, Targets};
+use aero_assets::load_font_chain;
 use aero_draw::ui_bridge::ear_clip;
 use aero_draw::{kind, Batch, Draw2d, DrawItem};
 use aero_gpu::{Commands, Format, Gpu, Image, ImageDesc};
@@ -10,7 +13,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 const ATLAS_SIZE: u32 = 1024;
-const ATLAS_PAD: u32 = 1;
+const ATLAS_PAD: u32 = 2;
+const MAX_UI_IMAGE_BYTES: usize = 32 * 1024 * 1024;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -119,13 +123,14 @@ impl GlyphAtlas {
     }
 }
 
-/// Manages `Draw2d`, dynamic Latin+Arabic glyph atlas, and quarter-res backdrop blur targets.
+/// Manages `Draw2d`, dynamic Latin+Arabic glyph atlas, UI textures, and quarter-res backdrop blur.
 pub struct UiOverlay {
     draw2d: Draw2d,
     font: AeroFont,
     atlas: GlyphAtlas,
     batch: Batch,
     blur: Option<([Image; 2], [u32; 2])>,
+    ui_images: BTreeMap<u32, (Image, String)>,
     pub list: DrawList,
     pub last_viewport: [u32; 2],
 }
@@ -135,7 +140,8 @@ impl UiOverlay {
         let draw2d = Draw2d::new(gpu, Format::Rgba8)?;
         let white_tex = draw2d.white.texture;
         let atlas = GlyphAtlas::new(gpu)?;
-        let font = AeroFont::system_or_builtin(font_dir);
+        let (primary, fallbacks) = load_font_chain(font_dir);
+        let font = AeroFont::from_chain(primary, fallbacks);
         let batch = Batch::new(1280.0, 720.0, white_tex, atlas.image.texture);
         Ok(Self {
             draw2d,
@@ -143,14 +149,59 @@ impl UiOverlay {
             atlas,
             batch,
             blur: None,
+            ui_images: BTreeMap::new(),
             list: DrawList::default(),
             last_viewport: [0, 0],
         })
     }
 
     pub fn set_font_dir(&mut self, font_dir: &Path) {
-        self.font = AeroFont::system_or_builtin(Some(font_dir));
+        let (primary, fallbacks) = load_font_chain(Some(font_dir));
+        self.font = AeroFont::from_chain(primary, fallbacks);
         self.atlas.clear();
+    }
+
+    /// Loads any `image=` / `src=` files declared by `.ui` screens into GPU textures keyed by 1-based ID.
+    pub fn sync_images(&mut self, gpu: &mut Gpu, library: &Library, names: &[String]) {
+        for (idx, name) in names.iter().enumerate() {
+            let id = idx as u32 + 1;
+            if self.ui_images.get(&id).is_some_and(|(_, old)| old == name) {
+                continue;
+            }
+            let Some(path) = library.find(name) else { continue };
+            let Ok(bytes) = std::fs::read(&path) else { continue };
+            let decoded = match path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+                "png" => aero_codec::decode_png(&bytes, MAX_UI_IMAGE_BYTES).ok(),
+                "jpg" | "jpeg" => aero_codec::decode_jpeg(&bytes, MAX_UI_IMAGE_BYTES).ok(),
+                "tga" => aero_codec::decode_tga(&bytes, MAX_UI_IMAGE_BYTES).ok(),
+                _ => None,
+            };
+            let Some(img_data) = decoded else { continue };
+            let desc = ImageDesc {
+                width: img_data.width,
+                height: img_data.height,
+                format: Format::Rgba8,
+                ..Default::default()
+            };
+            let Ok(img) = gpu.image(&desc) else { continue };
+            if gpu.now(|c| c.write_image(&img, 0, 0, &img_data.pixels)).is_err() {
+                gpu.destroy_image(&img);
+                continue;
+            }
+            if let Some((old, _)) = self.ui_images.insert(id, (img, name.clone())) {
+                gpu.destroy_image(&old);
+            }
+        }
+    }
+
+    /// Registers an RGBA8 image under `id` directly (for procedural UI textures or tests).
+    pub fn register_image(&mut self, gpu: &mut Gpu, id: u32, w: u32, h: u32, rgba: &[u8]) -> Result<()> {
+        let img = gpu.image(&ImageDesc { width: w, height: h, format: Format::Rgba8, ..Default::default() })?;
+        gpu.now(|c| c.write_image(&img, 0, 0, rgba))?;
+        if let Some((old, _)) = self.ui_images.insert(id, (img, String::new())) {
+            gpu.destroy_image(&old);
+        }
+        Ok(())
     }
 
     pub fn font(&self) -> &AeroFont {
@@ -161,6 +212,9 @@ impl UiOverlay {
         if let Some(([a, b], _)) = self.blur {
             gpu.destroy_image(&a);
             gpu.destroy_image(&b);
+        }
+        for (_, (img, _)) in self.ui_images {
+            gpu.destroy_image(&img);
         }
         self.atlas.destroy(gpu);
         self.draw2d.destroy(gpu);
@@ -253,6 +307,25 @@ impl UiOverlay {
             };
             if q.is_shadow {
                 flags |= kind::SHADOW;
+            } else if let Some(ns) = q.nine_slice {
+                if let Some((img, _)) = self.ui_images.get(&ns.image_id) {
+                    item.meta[1] = img.texture;
+                    item.color = if q.color.w > 0.001 { lin_to_srgb(q.color.to_array()) } else { [1.0; 4] };
+                    item.radii = [ns.left, ns.right, ns.top, ns.bottom];
+                    item.extra = ns.uv_border.to_array();
+                    flags |= kind::NINE_SLICE;
+                } else {
+                    flags |= kind::QUAD;
+                }
+            } else if let Some((img_id, uv)) = q.image {
+                if let Some((img, _)) = self.ui_images.get(&img_id) {
+                    item.meta[1] = img.texture;
+                    item.uv = uv.to_array();
+                    item.color = if q.color.w > 0.001 { lin_to_srgb(q.color.to_array()) } else { [1.0; 4] };
+                    flags |= kind::IMAGE;
+                } else {
+                    flags |= kind::QUAD;
+                }
             } else if let Some(g) = q.gradient {
                 match g {
                     Gradient::Linear { angle_rad, start, end } => {
@@ -307,7 +380,7 @@ impl UiOverlay {
             self.batch.items.truncate(glyph_base);
             let mut restarted = false;
             for g in &self.list.glyphs {
-                // `AeroFont` stores font pixel size in `uv_min.x`.
+                // `AeroFont` stores quantized font pixel size in `uv_min.x`.
                 let px_size = g.uv_min.x.max(8.0);
                 let (uv_opt, cleared) = self.atlas.get_or_raster(&self.font, g.glyph_id, px_size);
                 if cleared && attempt == 0 {
@@ -322,7 +395,8 @@ impl UiOverlay {
                     color,
                     uv,
                     xform: [0.0, 1.0, 1.0, g.opacity],
-                    meta: [kind::GLYPH_COV | blend_flag(g.blend), atlas_tex, 2, 0], // SHARP_CLAMP = 2
+                    // Use SMOOTH_CLAMP (1) with 2 px padded bitmaps for crisp antialiased stems.
+                    meta: [kind::GLYPH_COV | blend_flag(g.blend), atlas_tex, 1, 0],
                     ..Default::default()
                 });
                 if g.underline {

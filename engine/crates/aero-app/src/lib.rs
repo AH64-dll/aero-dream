@@ -1,4 +1,5 @@
 //! A whole game program: window, pictures, a person's hands, the live link, and a new start after a crash.
+mod anim_rig;
 mod animation;
 mod ground;
 mod hands;
@@ -8,6 +9,7 @@ mod trails;
 mod models;
 mod physics;
 mod run;
+mod scenes;
 mod setup;
 mod show;
 mod view;

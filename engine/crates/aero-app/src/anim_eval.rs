@@ -1,0 +1,317 @@
+//! Worker job types, clip cursor helpers, parallel pose evaluation, and animation state serialization.
+use crate::anim_rig::RigData;
+use aero_anim::{blend_three, crossfade, evaluate_humanoid, HumanoidGait, Pose, SpringBoneChain};
+use aero_math::{Affine, Vec3};
+use aero_script::Animator;
+use aero_world::{Entity, Text, Value, World};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+const STATE_MAGIC: &[u8; 4] = b"AAN1";
+
+pub(crate) struct Job {
+    pub entity: Entity,
+    pub rig: Arc<RigData>,
+    pub cooked: Arc<aero_assets::CookedModelData>,
+    pub lod_skip: bool,
+    pub base_clip: Option<(usize, f32, bool)>,
+    pub prev_clip: Option<(usize, f32, bool, f32)>,
+    pub layer: Option<(Option<usize>, String, f32, f32, bool)>,
+    pub additive: Option<(Option<usize>, String, f32, f32, bool)>,
+    pub loco: Option<LocoInput>,
+    pub foot_deltas: Option<(f32, f32)>,
+    pub look_target: Option<Vec3>,
+    pub spring: Option<SpringInput>,
+    pub spring_prev: Option<(Vec<Vec3>, Vec<Vec3>)>,
+}
+
+pub(crate) struct LocoInput {
+    pub gait: HumanoidGait,
+    pub idle: Option<usize>,
+    pub walk: Option<usize>,
+    pub run: Option<usize>,
+    pub strafe_l: Option<usize>,
+    pub strafe_r: Option<usize>,
+    pub back: Option<usize>,
+    pub jump: Option<usize>,
+    pub fall: Option<usize>,
+    pub land: Option<usize>,
+    pub crouch: Option<usize>,
+}
+
+pub(crate) struct SpringInput {
+    pub joint_name: String,
+    pub count: usize,
+    pub stiffness: f32,
+    pub damping: f32,
+    pub force_model: Vec3,
+    pub radius: f32,
+}
+
+#[derive(Default)]
+pub(crate) struct JobOut {
+    pub entity: Entity,
+    pub has_pose: bool,
+    pub is_world: bool,
+    pub transforms: Vec<Affine>,
+    pub weights: Vec<f32>,
+    pub spring_state: Option<(Vec<usize>, Vec<Vec3>, Vec<Vec3>, f32, f32)>,
+    pub socket_joints: Vec<(String, Affine)>,
+}
+
+pub(crate) struct WorkerScratch {
+    pub pose: Pose,
+    pub other: Pose,
+    pub third: Pose,
+    pub out: Pose,
+    pub model: Vec<Affine>,
+}
+
+impl WorkerScratch {
+    pub fn fit(&mut self, joints: usize, morphs: usize) {
+        if self.pose.joint_count < joints || self.pose.morphs.len() < morphs {
+            let j = joints.max(self.pose.joint_count);
+            let m = morphs.max(self.pose.morphs.len());
+            self.pose = Pose::new(j, m);
+            self.other = Pose::new(j, m);
+            self.third = Pose::new(j, m);
+            self.out = Pose::new(j, m);
+            self.model = vec![Affine::IDENTITY; j];
+        } else if self.model.len() < joints {
+            self.model.resize(joints, Affine::IDENTITY);
+        }
+    }
+}
+
+pub(crate) fn advance(a: &Animator, duration: f32, dt: f32) -> (f32, u32) {
+    if duration <= 0.0 {
+        return (0.0, (a.looping == 0) as u32);
+    }
+    let delta = a.speed * dt;
+    let mut next = a.time + delta;
+    let epsilon = (8.0 * f32::EPSILON * duration).min(delta.abs() * 0.001);
+    if delta > 0.0 && (duration - next).abs() <= epsilon {
+        next = duration;
+    }
+    if delta < 0.0 && next.abs() <= epsilon {
+        next = 0.0;
+    }
+    if a.looping != 0 {
+        let t = next.rem_euclid(duration);
+        (if t >= duration { 0.0 } else { t }, 0)
+    } else {
+        let done = if a.speed < 0.0 { next <= 0.0 } else { next >= duration };
+        (next.clamp(0.0, duration), done as u32)
+    }
+}
+
+pub(crate) fn advance_time(time: f32, speed: f32, looping: bool, duration: f32, dt: f32) -> f32 {
+    if duration <= 0.0 {
+        return (time + speed * dt).max(0.0);
+    }
+    let next = time + speed * dt;
+    if looping {
+        let t = next.rem_euclid(duration);
+        if t >= duration { 0.0 } else { t }
+    } else {
+        next.clamp(0.0, duration)
+    }
+}
+
+/// Keep at most two cursors. The requested clip itself is the latest pending request.
+pub(crate) fn select_clip(a: &mut Animator, shape: Text, duration: f32) {
+    let same_model = a.active_shape == shape;
+    if same_model && a.active == a.clip {
+        return;
+    }
+    if same_model && a.previous.0 != 0 && a.blend > 0.0 && a.blend_elapsed < a.blend {
+        if a.clip == a.previous {
+            std::mem::swap(&mut a.active, &mut a.previous);
+            std::mem::swap(&mut a.time, &mut a.previous_time);
+            a.blend_elapsed = a.blend - a.blend_elapsed;
+        }
+        return;
+    }
+    a.previous = if same_model { a.active } else { Text(0) };
+    a.previous_time = a.time;
+    a.blend_elapsed = 0.0;
+    if a.active.0 != 0 {
+        a.time = if a.speed < 0.0 { duration } else { 0.0 };
+    }
+    a.active = a.clip;
+    a.active_shape = shape;
+}
+
+pub(crate) fn eval_base_pose(job: &Job, ws: &mut WorkerScratch) {
+    let rig = &job.rig;
+    let skel = &rig.skeleton;
+    ws.fit(skel.joint_count(), skel.morph_count());
+    ws.out.reset_from(&skel.rest_soa);
+    if let Some(loco) = &job.loco {
+        if rig.is_humanoid {
+            evaluate_humanoid(skel, &loco.gait, &mut ws.out);
+        } else {
+            let g = &loco.gait;
+            let spd = (g.forward_speed * g.forward_speed + g.side_speed * g.side_speed).sqrt();
+            let ws_ref = g.walk_speed.max(0.2);
+            let rs_ref = g.run_speed.max(ws_ref + 0.5);
+            let sample = |idx: usize, p: &mut Pose, looping: bool| {
+                let dur = rig.clips[idx].duration().max(0.0);
+                let t = if looping && dur > 0.0 { g.phase * dur } else { g.air_time.min(dur) };
+                rig.clips[idx].sample_into(skel, t, looping, p);
+            };
+            let air_clip = if !g.grounded {
+                if g.air_time < 0.3 { loco.jump.or(loco.fall) } else { loco.fall.or(loco.jump) }
+            } else if g.land_time > 0.0 {
+                loco.land
+            } else {
+                None
+            };
+            if let Some(ci) = air_clip {
+                sample(ci, &mut ws.out, false);
+            } else if g.crouching {
+                if let Some(ci) = loco.crouch {
+                    sample(ci, &mut ws.out, true);
+                }
+            } else if let (Some(i_c), Some(w_c), Some(r_c)) = (loco.idle, loco.walk, loco.run) {
+                let w_idle = (1.0 - spd / ws_ref).clamp(0.0, 1.0);
+                let w_run = ((spd - ws_ref) / (rs_ref - ws_ref)).clamp(0.0, 1.0);
+                let w_walk = (1.0 - w_idle - w_run).max(0.0);
+                sample(i_c, &mut ws.pose, true);
+                let walk_pick = if g.forward_speed < -0.2 {
+                    loco.back.unwrap_or(w_c)
+                } else if g.side_speed.abs() > g.forward_speed.abs() * 1.2 {
+                    if g.side_speed < 0.0 { loco.strafe_l.unwrap_or(w_c) } else { loco.strafe_r.unwrap_or(w_c) }
+                } else {
+                    w_c
+                };
+                sample(walk_pick, &mut ws.other, true);
+                sample(r_c, &mut ws.third, true);
+                blend_three(&ws.pose, &ws.other, &ws.third, w_idle, w_walk, w_run, &mut ws.out);
+            } else if let Some(ci) = loco.walk.or(loco.idle).or(loco.run) {
+                sample(ci, &mut ws.out, true);
+            }
+        }
+    }
+    if let Some((ci, time, looping)) = job.base_clip {
+        rig.clips[ci].sample_into(skel, time, looping, &mut ws.pose);
+        if let Some((pi, pt, pl, blend)) = job.prev_clip {
+            rig.clips[pi].sample_into(skel, pt, pl, &mut ws.other);
+            crossfade(&ws.other, &ws.pose, blend, &mut ws.out);
+        } else {
+            ws.out.reset_from(&ws.pose);
+        }
+    }
+}
+
+pub(crate) fn commit_animator(world: &mut World, entity: Entity, a: &Animator, next: &Animator, time: f32, ended: u32) {
+    for (field, before, after) in [
+        ("active", a.active, next.active),
+        ("active_shape", a.active_shape, next.active_shape),
+        ("previous", a.previous, next.previous),
+    ] {
+        if before != after {
+            let _ = world.set(entity, "animator", field, &Value::Text(after));
+        }
+    }
+    for (field, before, after) in [
+        ("previous_time", a.previous_time, next.previous_time),
+        ("blend_elapsed", a.blend_elapsed, next.blend_elapsed),
+    ] {
+        if before != after {
+            let _ = world.set(entity, "animator", field, &Value::F32(after));
+        }
+    }
+    if time != a.time {
+        let _ = world.set(entity, "animator", "time", &Value::F32(time));
+    }
+    if ended != a.ended {
+        let _ = world.set(entity, "animator", "ended", &Value::U32(ended));
+    }
+}
+
+pub(crate) fn encode_state(
+    last_pos: &BTreeMap<u32, (u32, Vec3)>,
+    last_yaw: &BTreeMap<u32, (u32, f32)>,
+    springs: &BTreeMap<u32, (u32, String, SpringBoneChain)>,
+) -> Vec<u8> {
+    let mut b = Vec::from(*STATE_MAGIC);
+    b.extend_from_slice(&(last_pos.len() as u32).to_le_bytes());
+    for (&idx, &(gen, p)) in last_pos {
+        b.extend_from_slice(&idx.to_le_bytes());
+        b.extend_from_slice(&gen.to_le_bytes());
+        for v in [p.x, p.y, p.z] { b.extend_from_slice(&v.to_le_bytes()); }
+    }
+    b.extend_from_slice(&(last_yaw.len() as u32).to_le_bytes());
+    for (&idx, &(gen, y)) in last_yaw {
+        b.extend_from_slice(&idx.to_le_bytes());
+        b.extend_from_slice(&gen.to_le_bytes());
+        b.extend_from_slice(&y.to_le_bytes());
+    }
+    b.extend_from_slice(&(springs.len() as u32).to_le_bytes());
+    for (&idx, (gen, key, chain)) in springs {
+        b.extend_from_slice(&idx.to_le_bytes());
+        b.extend_from_slice(&gen.to_le_bytes());
+        let kb = key.as_bytes();
+        b.extend_from_slice(&(kb.len() as u32).to_le_bytes());
+        b.extend_from_slice(kb);
+        b.extend_from_slice(&(chain.positions.len() as u32).to_le_bytes());
+        for p in &chain.positions {
+            for v in [p.x, p.y, p.z] { b.extend_from_slice(&v.to_le_bytes()); }
+        }
+        for p in chain.previous_positions() {
+            for v in [p.x, p.y, p.z] { b.extend_from_slice(&v.to_le_bytes()); }
+        }
+    }
+    b
+}
+
+pub(crate) fn decode_state(
+    bytes: &[u8],
+    last_pos: &mut BTreeMap<u32, (u32, Vec3)>,
+    last_yaw: &mut BTreeMap<u32, (u32, f32)>,
+    saved_springs: &mut BTreeMap<u32, (u32, Vec<Vec3>, Vec<Vec3>)>,
+) -> Result<(), String> {
+    if bytes.is_empty() { return Ok(()); }
+    if bytes.len() < 4 || &bytes[..4] != STATE_MAGIC {
+        return Err("bad animation state header".into());
+    }
+    let mut at = 4usize;
+    let r_u32 = |at: &mut usize| -> Result<u32, String> {
+        let s = bytes.get(*at..*at + 4).ok_or("truncated animation state")?;
+        *at += 4;
+        Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+    };
+    let r_f32 = |at: &mut usize| Ok::<f32, String>(f32::from_bits(r_u32(at)?));
+    let np = r_u32(&mut at)?;
+    if np > 100_000 { return Err("too many saved animation positions".into()); }
+    for _ in 0..np {
+        let (idx, gen) = (r_u32(&mut at)?, r_u32(&mut at)?);
+        let p = Vec3::new(r_f32(&mut at)?, r_f32(&mut at)?, r_f32(&mut at)?);
+        last_pos.insert(idx, (gen, p));
+    }
+    let ny = r_u32(&mut at)?;
+    if ny > 100_000 { return Err("too many saved animation yaws".into()); }
+    for _ in 0..ny {
+        let (idx, gen, y) = (r_u32(&mut at)?, r_u32(&mut at)?, r_f32(&mut at)?);
+        last_yaw.insert(idx, (gen, y));
+    }
+    let ns = r_u32(&mut at)?;
+    if ns > 100_000 { return Err("too many saved spring states".into()); }
+    for _ in 0..ns {
+        let (idx, gen) = (r_u32(&mut at)?, r_u32(&mut at)?);
+        let klen = r_u32(&mut at)? as usize;
+        if klen > 256 || at.checked_add(klen).is_none_or(|end| end > bytes.len()) {
+            return Err("bad saved spring key".into());
+        }
+        at += klen;
+        let count = r_u32(&mut at)? as usize;
+        if count > 64 { return Err("too many saved spring joints".into()); }
+        let mut pos = Vec::with_capacity(count);
+        for _ in 0..count { pos.push(Vec3::new(r_f32(&mut at)?, r_f32(&mut at)?, r_f32(&mut at)?)); }
+        let mut prev = Vec::with_capacity(count);
+        for _ in 0..count { prev.push(Vec3::new(r_f32(&mut at)?, r_f32(&mut at)?, r_f32(&mut at)?)); }
+        saved_springs.insert(idx, (gen, pos, prev));
+    }
+    Ok(())
+}

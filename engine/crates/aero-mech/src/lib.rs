@@ -21,6 +21,7 @@ mod components;
 mod deform;
 mod extras;
 mod ground;
+mod ground_props;
 mod joints;
 mod mesh;
 mod place_cache;
@@ -44,6 +45,11 @@ pub use components::{
 };
 pub use extras::SweepReport;
 pub use ground::GroundSquare;
+pub use ground_props::{prop_id, FelledTreeView, SolidProp};
+pub use aero_physics::{
+    material_kind_from_name, material_name, Impact, MAT_BRICK, MAT_DIRT, MAT_FLESH, MAT_GLASS,
+    MAT_METAL, MAT_STONE, MAT_WATER, MAT_WOOD, MAX_IMPACTS,
+};
 pub use rubble::RubbleView;
 pub use water::{Splash, WaterView};
 pub use mesh::{MeshData, MeshSource, NoMeshes};
@@ -140,6 +146,11 @@ pub(crate) struct WalkerSlot {
     pub last_grounded: u32,
     /// What a blast gave it, until it has worn off.
     pub shove: Vec3,
+    /// Where a walker last stepped, and distance accumulated toward the next footstep.
+    pub step_dist: f32,
+    pub step_last_pos: Vec3,
+    pub was_grounded: bool,
+    pub prev_vy: f32,
     /// Sensor entities currently overlapping this walker (sorted by index, generation).
     pub sensors: Vec<Entity>,
 }
@@ -156,6 +167,10 @@ impl Default for WalkerSlot {
             last_jump_w: 0,
             last_grounded: 0,
             shove: Vec3::ZERO,
+            step_dist: 0.0,
+            step_last_pos: Vec3::ZERO,
+            was_grounded: false,
+            prev_vy: 0.0,
             sensors: Vec::new(),
         }
     }
@@ -187,6 +202,12 @@ pub struct Mechanics {
     pub(crate) body_to_entity: Vec<Entity>,
     pub(crate) shape_cache: BTreeMap<ShapeKey, ShapeId>,
     pub(crate) ground: BTreeMap<[i32; 2], ground::Known>,
+    pub(crate) ground_props: BTreeMap<[i32; 2], ground_props::SquareProps>,
+    pub(crate) felled_trees: BTreeMap<u64, ground_props::FelledTree>,
+    pub(crate) felled_hidden: Vec<Vec3>,
+    pub(crate) felled_version: u64,
+    pub(crate) impacts: Vec<aero_physics::Impact>,
+    pub(crate) footsteps: Vec<aero_physics::Impact>,
     pub(crate) kin_moving_indices: Vec<u32>,
     pub(crate) detach_queue: Vec<(u32, Vec3, Quat, Vec3)>,
     pub(crate) new_body_queue: Vec<NewBodyCmd>,
@@ -271,6 +292,12 @@ impl Mechanics {
             body_to_entity: Vec::new(),
             shape_cache: BTreeMap::new(),
             ground: BTreeMap::new(),
+            ground_props: BTreeMap::new(),
+            felled_trees: BTreeMap::new(),
+            felled_hidden: Vec::new(),
+            felled_version: 0,
+            impacts: Vec::new(),
+            footsteps: Vec::new(),
             kin_moving_indices: Vec::new(),
             detach_queue: Vec::new(),
             new_body_queue: Vec::new(),
@@ -376,6 +403,8 @@ impl Mechanics {
         self.phys.settings.gravity = Vec3::new(0.0, -gravity, 0.0);
         self.sim_time += dt;
         self.booms.clear();
+        self.impacts.clear();
+        self.footsteps.clear();
 
         let place_ver = world.tables()[po.table].version;
         let body_ver = self.offsets.body.map(|bo| world.tables()[bo.table].version).unwrap_or(0);
@@ -449,7 +478,9 @@ impl Mechanics {
             self.step_waters(world, dt, gravity);
         }
 
+        self.update_ground_props_near_active();
         self.timings = self.phys.step_timed(pool, dt);
+        self.step_felled_trees(dt);
 
         if any_extras {
             let st = self.scan_stamp;
@@ -468,6 +499,7 @@ impl Mechanics {
                 self.step_walkers(world, po, wo, dt, gravity);
             }
         }
+        self.merge_impacts();
         if place_cache_stale || place_dirty || world.tables()[po.table].version != place_ver {
             self.refresh_place_cache(world, po);
         }
@@ -508,6 +540,26 @@ impl Mechanics {
             self.last_model_ver = world.tables()[mo.table].version;
         }
         self.has_synced = true;
+    }
+
+    /// Strongest collision and footstep impacts from the last tick (sorted, at most 64).
+    pub fn impacts(&self) -> &[aero_physics::Impact] {
+        &self.impacts
+    }
+
+    fn merge_impacts(&mut self) {
+        self.impacts.clear();
+        self.impacts.extend_from_slice(&self.phys.impacts);
+        self.impacts.extend_from_slice(&self.footsteps);
+        if self.impacts.len() > 1 {
+            self.impacts.sort_by(|a, b| {
+                b.impulse.total_cmp(&a.impulse)
+                    .then(a.body_a.index.cmp(&b.body_a.index))
+                    .then(a.body_b.index.cmp(&b.body_b.index))
+                    .then(a.is_footstep.cmp(&b.is_footstep))
+            });
+            self.impacts.truncate(aero_physics::MAX_IMPACTS);
+        }
     }
 
     /// Latest swept-hitbox reports from the most recent tick.
@@ -562,3 +614,5 @@ mod tests_water;
 mod tests_round4;
 #[cfg(test)]
 mod tests_round5;
+#[cfg(test)]
+mod tests_round6;

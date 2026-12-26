@@ -218,11 +218,25 @@ impl PbdSystem {
             }
         }
 
-        // Update velocities from position change.
+        // Update velocities from position change, with quiet damping so hanging ropes settle.
         let inv_dt = 1.0 / dt;
+        let quiet_wind = wind_len < 1e-3;
+        let mut max_v2 = 0.0f32;
         for i in 0..n {
             if self.inv_mass[i] <= 0.0 { continue; }
-            self.velocities[i] = (self.positions[i] - self.prev_positions[i]) * inv_dt;
+            let v = (self.positions[i] - self.prev_positions[i]) * inv_dt;
+            let v = if quiet_wind { v * 0.96 } else { v };
+            self.velocities[i] = v;
+            let l2 = v.length_squared();
+            if l2 > max_v2 { max_v2 = l2; }
+        }
+        if quiet_wind && max_v2 < 0.04 * 0.04 {
+            for i in 0..n {
+                if self.inv_mass[i] > 0.0 {
+                    self.velocities[i] = Vec3::ZERO;
+                    self.prev_positions[i] = self.positions[i];
+                }
+            }
         }
     }
 

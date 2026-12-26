@@ -9,7 +9,7 @@ use aero_world::{Entity, World};
 use std::collections::BTreeMap;
 
 const MAGIC: &[u8; 8] = b"AEROMECH";
-const VERSION: u32 = 8;
+const VERSION: u32 = 9;
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ITEMS: usize = 4_000_000;
 
@@ -173,6 +173,10 @@ pub(crate) fn save_mech(m: &Mechanics) -> Vec<u8> {
             w.u32(s.last_jump_w);
             w.u32(s.last_grounded);
             w.vec3(s.shove);
+            w.f32(s.step_dist);
+            w.vec3(s.step_last_pos);
+            w.bool(s.was_grounded);
+            w.f32(s.prev_vy);
             w.u32(s.sensors.len() as u32);
             for &e in &s.sensors {
                 w.u32(e.index);
@@ -203,6 +207,7 @@ pub(crate) fn save_mech(m: &Mechanics) -> Vec<u8> {
         w.u32(ei);
     }
     m.save_ground(&mut w);
+    m.save_ground_props(&mut w);
     crate::snapshot_extra::save_extras(m, &mut w);
     w.finish()
 }
@@ -299,6 +304,10 @@ pub(crate) fn load_mech(m: &mut Mechanics, world: &World, data: &[u8]) -> Result
         let last_jump_w = r.u32()?;
         let last_grounded = r.u32()?;
         let shove = r.vec3()?;
+        let step_dist = r.f32()?;
+        let step_last_pos = r.vec3()?;
+        let was_grounded = r.bool()?;
+        let prev_vy = r.f32()?;
         let sens_n = r.count()?;
         let mut sensors = Vec::with_capacity(sens_n);
         for _ in 0..sens_n {
@@ -321,7 +330,8 @@ pub(crate) fn load_mech(m: &mut Mechanics, world: &World, data: &[u8]) -> Result
         ctrl.last_platform_rot = last_platform_rot;
         walker_slots.push(WalkerSlot {
             active: true, entity_gen, seen, ctrl,
-            last_pos_w, last_vel_w, last_jump_w, last_grounded, shove, sensors,
+            last_pos_w, last_vel_w, last_jump_w, last_grounded, shove,
+            step_dist, step_last_pos, was_grounded, prev_vy, sensors,
         });
     }
 
@@ -360,6 +370,8 @@ pub(crate) fn load_mech(m: &mut Mechanics, world: &World, data: &[u8]) -> Result
     }
 
     let ground = crate::ground::load_ground(&mut r, &phys)?;
+    let (ground_props, felled_trees, felled_hidden, felled_version) =
+        crate::ground_props::load_ground_props(&mut r, &phys)?;
     crate::snapshot_extra::load_extras(m, &mut r)?;
     if r.pos != r.data.len() {
         return Err("trailing bytes in mech snapshot".into());
@@ -382,6 +394,12 @@ pub(crate) fn load_mech(m: &mut Mechanics, world: &World, data: &[u8]) -> Result
     m.body_to_entity = body_to_entity;
     m.shape_cache = shape_cache;
     m.ground = ground;
+    m.ground_props = ground_props;
+    m.felled_trees = felled_trees;
+    m.felled_hidden = felled_hidden;
+    m.felled_version = felled_version;
+    m.impacts.clear();
+    m.footsteps.clear();
     m.kin_moving_indices = kin_moving_indices;
     m.detach_queue.clear();
     m.new_body_queue.clear();

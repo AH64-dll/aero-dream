@@ -20,6 +20,28 @@ fn heap(count: u32) -> (World, Vec<Ragdoll>) {
 }
 
 #[test]
+fn ragdoll_2m_drop_sleeps_once_fallen() {
+    let bones = Ragdoll::humanoid_template(1.0);
+    // Spawn tilted so the humanoid falls immediately rather than balancing upright on its feet.
+    let (mut w, pool) = (World::new(WorldSettings::default()), Pool::new(1));
+    let floor = w.add_shape(Shape::cuboid(Vec3::new(30.0, 0.5, 30.0)).unwrap());
+    w.add_body(BodyDesc::static_body(floor, Vec3::new(0.0, -0.5, 0.0))).unwrap();
+    let rag = Ragdoll::build(&mut w, &bones, Vec3::new(0.0, 0.2, 0.0), Quat::from_euler(0.45, 0.0, 0.25), 1).unwrap();
+    let mut slept_at = None;
+    for t in 0..240 {
+        w.step(&pool, DT);
+        if slept_at.is_none() && rag.bodies.iter().all(|&b| w.is_asleep(b) == Some(true)) {
+            slept_at = Some(t);
+        }
+    }
+    assert!(
+        slept_at.is_some(),
+        "ragdoll dropped near ground must sleep within 4 s, with its fall (max_w={:.3})",
+        rag.bodies.iter().map(|&b| w.angular_velocity(b).unwrap().length()).fold(0.0f32, f32::max),
+    );
+}
+
+#[test]
 fn a_heap_of_ragdolls_comes_to_rest_in_one_piece_each() {
     let (mut w, all) = heap(30);
     let pool = Pool::new(4);

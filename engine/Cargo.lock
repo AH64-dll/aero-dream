@@ -23,6 +23,8 @@ dependencies = [
 name = "aero-app"
 version = "0.1.0"
 dependencies = [
+ "aero-anim",
+ "aero-assets",
  "aero-codec",
  "aero-game",
  "aero-gpu",

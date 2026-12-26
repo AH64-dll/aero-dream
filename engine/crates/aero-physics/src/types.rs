@@ -66,6 +66,61 @@ impl BodyKind {
     }
 }
 
+/// Surface material identifiers carried into `Impact` events for audio and effects.
+pub const MAT_STONE: u8 = 0;
+pub const MAT_WOOD: u8 = 1;
+pub const MAT_METAL: u8 = 2;
+pub const MAT_GLASS: u8 = 3;
+pub const MAT_FLESH: u8 = 4;
+pub const MAT_DIRT: u8 = 5;
+pub const MAT_BRICK: u8 = 6;
+pub const MAT_WATER: u8 = 7;
+
+/// Maximum number of ranked impacts retained per tick.
+pub const MAX_IMPACTS: usize = 64;
+
+/// Maps a material identifier (`MAT_*`) to its canonical name.
+pub fn material_name(kind: u8) -> &'static str {
+    match kind {
+        MAT_WOOD => "wood",
+        MAT_METAL => "metal",
+        MAT_GLASS => "glass",
+        MAT_FLESH => "flesh",
+        MAT_DIRT => "dirt",
+        MAT_BRICK => "brick",
+        MAT_WATER => "water",
+        _ => "stone",
+    }
+}
+
+/// Maps a material name string to its `MAT_*` identifier.
+pub fn material_kind_from_name(name: &str) -> u8 {
+    match name {
+        "wood" => MAT_WOOD,
+        "metal" | "steel" | "iron" => MAT_METAL,
+        "glass" => MAT_GLASS,
+        "flesh" | "skin" | "body" => MAT_FLESH,
+        "dirt" | "soil" | "sand" | "grass" | "mud" | "snow" => MAT_DIRT,
+        "brick" => MAT_BRICK,
+        "water" => MAT_WATER,
+        _ => MAT_STONE,
+    }
+}
+
+/// Ranked collision or footstep impulse exposed to audio, effects, and gameplay.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Impact {
+    pub point: Vec3,
+    pub normal: Vec3,
+    pub impulse: f32,
+    pub speed: f32,
+    pub mat_a: u8,
+    pub mat_b: u8,
+    pub body_a: BodyId,
+    pub body_b: BodyId,
+    pub is_footstep: bool,
+}
+
 /// Collision surface material attached to each body.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Material {
@@ -74,6 +129,8 @@ pub struct Material {
     pub rolling_resistance: f32,
     /// Tangent linear velocity imparted to contacting bodies (conveyor belts).
     pub surface_velocity: Vec3,
+    /// Acoustic/effects surface kind (`MAT_STONE` .. `MAT_WATER`).
+    pub kind: u8,
 }
 
 impl Default for Material {
@@ -83,6 +140,7 @@ impl Default for Material {
             restitution: 0.0,
             rolling_resistance: 0.0,
             surface_velocity: Vec3::ZERO,
+            kind: MAT_STONE,
         }
     }
 }
@@ -95,6 +153,7 @@ impl Material {
             restitution: clean_nonneg(self.restitution, 0.0).min(1.0),
             rolling_resistance: clean_nonneg(self.rolling_resistance, 0.0).min(10.0),
             surface_velocity: clean_vec3(self.surface_velocity),
+            kind: self.kind.min(MAT_WATER),
         }
     }
 }

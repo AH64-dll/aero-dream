@@ -4,7 +4,7 @@ use aero_world::{Entity, Text};
 
 component! {
     /// Drives a character's clips or procedural humanoid gait from its real speed, direction and ground.
-    /// Leave clip fields empty to match clips by name (idle, walk, run, strafe, turn, jump, fall, land, crouch).
+    /// Leave clip fields empty to match clips by name (idle, walk, run, strafe, turn, jump, fall, land).
     pub struct Locomotion("locomotion") {
         /// Optional override clip names. Empty auto-discovers from the model's clips.
         idle: Text = Text(0);
@@ -55,7 +55,7 @@ component! {
         radius: f32 = 0.0, 0.0..=2.0;
     }
 
-    /// Plays a `.scene` text file: keyframes with easing, camera cuts/rails, clips, sounds, captions, events and skip.
+    /// Plays a `.scene` text file: keyframes, easing, camera cuts/rails, clips, sounds, captions and skip.
     /// Live commands: `scene play|stop|at 3.5|skip NAME` and `scene film NAME FILE`.
     pub struct Timeline("timeline") {
         /// Scene name or path (e.g. `intro` reads `intro.scene`). Reloads automatically when saved.

@@ -22,7 +22,8 @@ fn all_five_terrain_kinds_generate_finite_distinct_landforms() {
     ];
     let mut stds = Vec::new();
     for k in kinds {
-        let t = TerrainTile::generate_kind(0, 0, 65, 1.0, 0, k, 40.0, 7, &pool);
+        // Half a kilometre: one square alone may well be the floor of a valley.
+        let t = TerrainTile::generate_kind(0, 0, 65, 8.0, 0, k, 40.0, 7, &pool);
         assert!(t.heights.iter().all(|h| h.is_finite()));
         let mean = t.heights.iter().sum::<f32>() / t.heights.len() as f32;
         let var = t.heights.iter().map(|h| (h - mean) * (h - mean)).sum::<f32>() / t.heights.len() as f32;

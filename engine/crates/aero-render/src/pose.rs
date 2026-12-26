@@ -156,6 +156,35 @@ impl Rig {
         applied
     }
 
+    /// Applies an evaluated `aero-anim` pose: either model-space bone deltas (rigid pieces) or local TRS nodes.
+    pub fn apply_posed(
+        &self,
+        m: &CookedModelData,
+        pose: &mut Pose,
+        transforms: &[Affine],
+        weights: &[f32],
+        is_world: bool,
+    ) {
+        if is_world {
+            self.start(m, pose);
+            self.finish(m, pose);
+            if pose.world.len() == transforms.len() + 1 {
+                pose.world.iter_mut().skip(1).zip(transforms).for_each(|(dst, src)| *dst = src.matrix());
+            } else {
+                pose.world.iter_mut().zip(transforms).for_each(|(dst, src)| *dst = src.matrix());
+            }
+        } else {
+            self.start(m, pose);
+            let n = pose.local.len().min(transforms.len());
+            pose.local[..n].copy_from_slice(&transforms[..n]);
+            if !weights.is_empty() {
+                let wn = pose.weights.len().min(weights.len());
+                pose.weights[..wn].copy_from_slice(&weights[..wn]);
+            }
+            self.finish(m, pose);
+        }
+    }
+
     /// Fills the matrices that a part's vertices follow. False if it has no bones.
     pub fn palette(&self, m: &CookedModelData, part: &CookedPart, pose: &Pose, out: &mut Vec<Mat4>) -> bool {
         out.clear();

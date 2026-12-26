@@ -44,6 +44,17 @@ impl SpringBoneChain {
             damping,
         }
     }
+    /// Returns the previous Verlet particle positions for deterministic save/load.
+    pub fn previous_positions(&self) -> &[Vec3] {
+        &self.previous
+    }
+    /// Restores current and previous Verlet particle positions when lengths match.
+    pub fn restore_positions(&mut self, positions: &[Vec3], previous: &[Vec3]) {
+        if positions.len() == self.joints.len() && previous.len() == self.joints.len() {
+            self.positions.copy_from_slice(positions);
+            self.previous.copy_from_slice(previous);
+        }
+    }
     pub fn step(
         &mut self,
         s: &Skeleton,

@@ -90,6 +90,24 @@ impl Mechanics {
                 slot.vehicle.chassis = chassis;
                 slot.vehicle.filter.ignore_body = chassis;
                 slot.vehicle.drivetrain.max_engine_torque = c.engine_torque.max(0.0);
+                // Sample live water surface height under the vehicle for boats and hovercraft.
+                let vpos = self.phys.position(chassis).unwrap_or(Vec3::ZERO);
+                let mut wl: Option<f32> = None;
+                for ws in &self.water_slots {
+                    let g = &ws.grid;
+                    if vpos.x >= g.corner[0] && vpos.x <= g.corner[0] + g.cell * g.size[0] as f32
+                        && vpos.z >= g.corner[1] && vpos.z <= g.corner[1] + g.cell * g.size[1] as f32
+                    {
+                        let ix = ((vpos.x - g.corner[0]) / g.cell).floor().clamp(0.0, g.size[0].saturating_sub(1) as f32) as usize;
+                        let iz = ((vpos.z - g.corner[1]) / g.cell).floor().clamp(0.0, g.size[1].saturating_sub(1) as f32) as usize;
+                        let ci = g.at(ix, iz);
+                        if g.depth[ci] > aero_physics::water::FILM {
+                            let y = g.ground[ci] + g.depth[ci];
+                            wl = Some(wl.map_or(y, |prev| prev.max(y)));
+                        }
+                    }
+                }
+                slot.vehicle.water_level = wl;
                 let input = VehicleInput {
                     throttle: c.throttle.clamp(0.0, 1.0),
                     brake: c.brake.clamp(0.0, 1.0),

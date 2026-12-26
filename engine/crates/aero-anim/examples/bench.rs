@@ -151,4 +151,44 @@ fn main() {
         "motion matching 10k frames x 12 dims ({hits} queries): {:.3} us/query",
         t0.elapsed().as_secs_f64() * 1_000_000.0 / 1000.0
     );
+
+    let (hskel, hanchors) = aero_anim::humanoid_skeleton();
+    let hchars = 200usize;
+    let mut hdeltas: Vec<Vec<Affine>> = (0..hchars).map(|_| Vec::with_capacity(aero_anim::HUMANOID_BONES)).collect();
+    for threads in [1usize, 2, 6] {
+        let pool = Pool::new(threads);
+        let grain = (hchars / threads).max(4);
+        let run = |dst: &mut [Vec<Affine>]| {
+            pool.slices(dst, grain, |start, chunk| {
+                let mut pose = Pose::new(hskel.joint_count(), 0);
+                let mut model = vec![Affine::IDENTITY; hskel.joint_count()];
+                for (k, out) in chunk.iter_mut().enumerate() {
+                    let i = start + k;
+                    let g = aero_anim::HumanoidGait {
+                        forward_speed: 1.6 + (i % 5) as f32 * 0.6,
+                        walk_speed: 1.6,
+                        run_speed: 4.5,
+                        phase: (i as f32 * 0.037) % 1.0,
+                        grounded: true,
+                        time: i as f32 * 0.01,
+                        ..Default::default()
+                    };
+                    aero_anim::evaluate_humanoid(&hskel, &g, &mut pose);
+                    aero_anim::apply_foot_ik_and_hip_drop(
+                        &hskel, &mut pose,
+                        aero_anim::H_PELVIS, aero_anim::H_THIGH_L, aero_anim::H_SHIN_L, aero_anim::H_FOOT_L,
+                        aero_anim::H_THIGH_R, aero_anim::H_SHIN_R, aero_anim::H_FOOT_R,
+                        -0.08, 0.05, -Vec3::Z * 0.5, &mut model,
+                    );
+                    aero_anim::bone_deltas_from_pose(&hskel, &pose, &hanchors, &mut model, out);
+                }
+            });
+        };
+        for _ in 0..10 { run(&mut hdeltas); }
+        let iters = 200;
+        let t0 = Instant::now();
+        for _ in 0..iters { run(&mut hdeltas); }
+        let ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        println!("200 walking humanoids + foot IK ({threads} threads): {ms:.3} ms/tick");
+    }
 }

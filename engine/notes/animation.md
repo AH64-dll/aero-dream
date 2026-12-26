@@ -132,3 +132,83 @@ Verification (internal drive, `CARGO_TARGET_DIR=$PWD/target/anim`, offline rustc
   traversal at 64 half-cycle segments.
 - `aero-anim` still has no end-to-end character controller combining graphs, IK, root
   motion, spring bones and active ragdoll inside the live game.
+
+## Fifth round: live engine integration, 26 December 2026
+
+Wired `aero-anim` into the running game across `aero-anim`, `aero-script`, `aero-render`,
+and `aero-app` without modifying physics or ragdoll ownership:
+
+- **Components (`crates/aero-script/src/components/motion.rs`, `mod.rs`)**:
+  - Added `Locomotion` (optional clip overrides, `walk_speed`, `run_speed`, `turn_rate`,
+    `foot_ik`, `look_at`, `crouching`, saved `phase`/`air_time`/`land_time`, `lod_far`).
+  - Added `SpringBone` (`joint`, `count`, `stiffness`, `damping`, `gravity`, `wind`, `radius`).
+  - Added `Timeline` (`file`, `playing`, `time`, `speed`, `looping`, `lock_controls`, `skip`,
+    `ended`).
+  - Extended `Place` with `joint: Text` and `Animator` with `layer_*` (masked second clip)
+    and `additive_*` (hit reaction).
+- **Renderer (`library.rs`, `pose.rs`, `things.rs`, `kept.rs`, `draw.rs`, `lib.rs`)**:
+  - Added `Library::set_poses` / `with_pose` and `Library::set_attached` / `child_place`,
+    retaining previous-tick transforms for smooth interpolation and motion vectors.
+  - Marked entities with `Locomotion`, `SpringBone`, or `place.joint` as `Item::is_posed` so
+    `Kept::lively` updates them each frame.
+  - Pose priority in `add_lively`: `broken` > `ragdoll` > `posed` > legacy `playing` > `rest`.
+- **Character controller (`aero-anim/src/character.rs`, `aero-app/src/anim_rig.rs`,
+  `anim_eval.rs`, `animation.rs`)**:
+  - Built 15-joint humanoid skeleton matching `Ragdoll::humanoid_template(1.0)` (shifted
+    `-0.9` Y) plus virtual `hand_l`, `hand_r`, `foot_l`, `foot_r` leaf tips for IK and sockets.
+  - Procedural idle/walk/run/strafe/crouch/jump/land with stride-matched phase (`4 * 0.9 *
+    sin(swing)`), counter-swinging arms, torso counter-twist, and backward-bending knees
+    (`+X` swings leg toward `-Z`, `-X` bends knee toward `+Z`).
+  - Auto-discovers glTF locomotion clips by name and bakes them into `CompressedClip` +
+    fast 8-joint SoA cache (with raw `Clip` fallback).
+  - Foot IK rays via `Around::ray`, hip drop, head/torso look-at clamping, masked layers,
+    additive reactions (plus procedural `wave`, `aim`, `strike`, `cheer`, `hit` on `humanoid`),
+    Verlet `SpringBoneChain` with `sky.wind`, distance LOD throttling (every 2nd/4th tick),
+    and `Pool::slices` parallelism with exact `save`/`load` (including `previous_positions`).
+  - Joint attachments (`place parent=hero joint=hand_r`) resolved in `Playback` and sent to
+    renderer via `Library::set_attached`. Patches for `aero-live/src/find.rs` (`near`) and
+    `aero-app/src/physics.rs` (kinematic body sync) are in `engine/notes/patch-motion.diff`.
+- **Told scenes (`aero-app/src/scenes_parse.rs`, `scenes.rs`, `run.rs`)**:
+  - `.scene` DSL supporting keyframes with easing (`linear`, `in`, `out`, `smooth`, `bounce`,
+    `spring`, `step`), `cam cut|to|rail`, `play`, `sound`, `say` captions, `call` events,
+    `skip`, `end`, hot-reload, control locking/restoration, and line-numbered fix-it errors.
+  - Live commands: `scene play|stop|at SEC|skip NAME` and `scene film NAME FILE` (60 fps PNGs).
+
+### Measurements (AMD Ryzen 5 8645HS, Linux, 26 December 2026)
+
+| Test / Benchmark | Result |
+|---|---:|
+| `cargo aero check aero-anim` | rustc 50 passed, Rattle 49 passed (0.3 s) |
+| `cargo aero check aero-script` | rustc 1 passed, Rattle compiles |
+| `cargo aero check aero-render` | rustc + Rattle 18 passed (5.4 s) |
+| `cargo aero check aero-app` | rustc 12 passed, Rattle 12 passed (1.4 s) |
+| `aero-anim` release bench: 200 walking humanoids + foot IK (1 / 2 / 6 threads) | 0.491 / 0.264 / 0.103 ms/tick |
+| `aero-anim` release bench: 1,000 chars × 60 bones × 3 clips (1 / 6 threads) | 0.654 / 0.152 ms |
+| `aero-app` 200 walking humanoids, full ECS + Pool (6 threads): debug / Rattle | 0.744 / 0.409 ms/tick |
+| `aero-app` determinism: 1 vs 2 vs 6 threads & mid-walk save/load | bit-identical |
+
+### Real-game verification (`scripts/try.sh` on `fast`, Vulkan validation, exit 0)
+
+- Walk front 6-frame strip: `.aero/motion-shots/walk_front.png` — arms lowered, swinging,
+  gold sword attached to `hand_r`, smooth alternating stride.
+- Walk + `layer_clip=wave layer_mask=upper_arm_r` side 6-frame strip:
+  `.aero/motion-shots/walk_side.png` — right arm waves holding sword while left arm swings
+  and legs walk with knees bending strictly backward.
+- Told scene `scene at 0.8 intro`: `.aero/motion-shots/scene_at.png` — smooth camera rail
+  aimed at `hero`, centered caption `"Action: walking and waving!"`.
+- `scene film intro`: wrote 90 numbered 60 fps PNGs (`f-00001.png` .. `f-00090.png`);
+  midpoint checked in `.aero/motion-shots/film_00045.png`.
+
+### Remaining gaps
+
+- `place parent=... joint=...` is resolved for rendering; `near` (`aero-live/src/find.rs`)
+  and kinematic body sync (`aero-app/src/physics.rs`) require applying
+  `engine/notes/patch-motion.diff`.
+- When a parent entity is an active ragdoll, `Playback` does not yet pull the ragdoll's
+  world bone transform back into `sockets` for hand-held props.
+- `Playback::eval_and_commit` still clones per-entity pose/socket vectors on commit;
+  reusing pre-allocated buffers in `Library` will cut allocations further.
+- `scene` `sound` fires both a `sound` entity trigger and a world event; no real glTF
+  multi-clip character asset is committed in `fixtures/` to visually inspect glTF skinning.
+- `humanoid` has a small (3 cm) rest-pose gap between pelvis and torso boxes inherited from
+  `Ragdoll::humanoid_template`.

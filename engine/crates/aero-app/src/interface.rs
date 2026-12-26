@@ -1,16 +1,17 @@
-//! Connects `aero-ui`'s `UiSystem` to the running game, input routing, `look`, and `aero-render`'s `UiOverlay`.
+//! Connects `aero-ui`'s `UiSystem` to the running game, input routing, mouse capture, and `UiOverlay`.
 use aero_game::{Around, Said, System};
 use aero_jobs::Pool;
-use aero_math::Vec2;
-use aero_render::UiOverlay;
+use aero_math::{Mat4, Vec2};
+use aero_render::{ImpactDust, UiOverlay};
 use aero_ui::{hit_test, FocusDir, InputEvent, Key as UiKey, UiSystem, WidgetKind};
-use aero_window::{Button, Event, Key};
-use aero_world::World;
+use aero_window::{Axis, Button, Event, Key};
+use aero_world::{Value, World};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 pub(crate) type SharedUi = Rc<RefCell<UiSystem>>;
+pub(crate) type SharedImpacts = Rc<RefCell<Vec<ImpactDust>>>;
 
 /// Finds the game's declarative `.ui` file if present (`ui.ui`, `game.ui`, `main.ui`, `hud.ui`, or first `*.ui`).
 pub(crate) fn find_ui_file(folder: &Path) -> Option<PathBuf> {
@@ -32,12 +33,13 @@ pub(crate) fn find_ui_file(folder: &Path) -> Option<PathBuf> {
 
 pub(crate) struct Interface {
     ui: SharedUi,
+    impacts: SharedImpacts,
     last_err: Option<String>,
 }
 
 impl Interface {
-    pub fn new(ui: SharedUi) -> Self {
-        Self { ui, last_err: None }
+    pub fn new(ui: SharedUi, impacts: SharedImpacts) -> Self {
+        Self { ui, impacts, last_err: None }
     }
 }
 
@@ -47,13 +49,37 @@ impl System for Interface {
     }
 
     fn step(&mut self, world: &mut World, around: &Around) {
+        // Collect strong physics `hit` events emitted by `aero-mech` for material-tinted impact dust.
+        let mut dust = self.impacts.borrow_mut();
+        for ev in world.events.now() {
+            if dust.len() >= 12 {
+                break;
+            }
+            if ev.value >= 2.2 && world.texts.get(ev.kind) == "hit" && ev.at.is_finite() {
+                let color = world
+                    .get(ev.target, "material", "color")
+                    .ok()
+                    .or_else(|| world.get(ev.source, "material", "color").ok())
+                    .and_then(|v| match v {
+                        Value::Vec3(c) => Some([
+                            c.x * 0.65 + 0.76 * 0.35,
+                            c.y * 0.65 + 0.70 * 0.35,
+                            c.z * 0.65 + 0.58 * 0.35,
+                        ]),
+                        _ => None,
+                    })
+                    .unwrap_or([0.76, 0.70, 0.58]);
+                dust.push(ImpactDust { at: ev.at, speed: ev.value, color });
+            }
+        }
+        drop(dust);
         self.ui.borrow_mut().step(world, around);
     }
 
     fn commands(&self) -> &'static [(&'static str, &'static str)] {
         &[(
             "ui",
-            "ui [look|press NAME|screen NAME|scale F|reload|screens] - inspect, press or reload the interface",
+            "ui [look|press NAME|screen NAME|scale F|auto|reload|screens|name ENT TXT|damage ENT NUM|panel ENT SCREEN] - inspect, press or decorate UI",
         )]
     }
 
@@ -80,7 +106,7 @@ impl System for Interface {
 }
 
 /// Returns `true` if any visible, enabled interactive widget can receive focus or clicks.
-fn has_interactive(ui: &UiSystem) -> bool {
+pub(crate) fn has_interactive(ui: &UiSystem) -> bool {
     ui.tree.nodes.iter().any(|n| {
         n.visible
             && n.enabled
@@ -95,6 +121,12 @@ fn has_interactive(ui: &UiSystem) -> bool {
                     | WidgetKind::Tabs { .. }
             )
     })
+}
+
+/// Returns `true` when the mouse cursor should be freed so the player can click UI controls.
+pub(crate) fn wants_free_mouse(shared: &SharedUi) -> bool {
+    let ui = shared.borrow();
+    has_interactive(&ui) || ui.input.captured.is_some()
 }
 
 fn is_interactive_node(ui: &UiSystem, id: aero_ui::NodeId) -> bool {
@@ -140,7 +172,7 @@ pub(crate) fn filter_events(
                 if ui.tree.hovered != prev_hover {
                     ui.tree.paint_dirty = true;
                 }
-                used = ui.input.captured.is_some();
+                used = ui.input.captured.is_some() || ui.tree.hovered.is_some();
             }
             Event::MouseButton { button, down, x, y } => {
                 let pos = Vec2::new(*x * sx, *y * sy);
@@ -163,6 +195,19 @@ pub(crate) fn filter_events(
                     used = true;
                 }
             }
+            Event::Text(text) => {
+                let in_field = ui.tree.focused.is_some_and(|id| {
+                    matches!(ui.tree.nodes.get(id.0 as usize).map(|n| &n.widget), Some(WidgetKind::TextField(_)))
+                });
+                if in_field {
+                    for ch in text.chars() {
+                        if !ch.is_control() {
+                            ui.handle_input(InputEvent::KeyDown(UiKey::Char(ch)));
+                        }
+                    }
+                    used = true;
+                }
+            }
             Event::Key { key, down: true, .. } => {
                 let ui_ev = match key {
                     Key::Up => Some(InputEvent::FocusMove(FocusDir::Up)),
@@ -170,12 +215,15 @@ pub(crate) fn filter_events(
                     Key::Left => Some(InputEvent::FocusMove(FocusDir::Left)),
                     Key::Right => Some(InputEvent::FocusMove(FocusDir::Right)),
                     Key::Tab => Some(InputEvent::KeyDown(UiKey::Tab)),
+                    Key::Backspace => Some(InputEvent::KeyDown(UiKey::Backspace)),
                     Key::Enter | Key::Space => Some(InputEvent::Confirm),
                     Key::Escape => Some(InputEvent::Cancel),
                     _ => None,
                 };
                 if let Some(iev) = ui_ev {
-                    used = !ui.handle_input(iev).is_empty() || matches!(key, Key::Tab | Key::Enter | Key::Space);
+                    let evs = ui.handle_input(iev);
+                    used = !evs.is_empty()
+                        || matches!(key, Key::Tab | Key::Enter | Key::Space | Key::Up | Key::Down | Key::Left | Key::Right);
                 }
             }
             Event::PadButton { button, down: true, .. } => {
@@ -193,6 +241,21 @@ pub(crate) fn filter_events(
                     used = true;
                 }
             }
+            Event::PadAxis { axis, value, .. } => {
+                if value.abs() > 0.6 {
+                    let dir = match axis {
+                        Axis::LeftX if *value > 0.0 => Some(FocusDir::Right),
+                        Axis::LeftX => Some(FocusDir::Left),
+                        Axis::LeftY if *value > 0.0 => Some(FocusDir::Down),
+                        Axis::LeftY => Some(FocusDir::Up),
+                        _ => None,
+                    };
+                    if let Some(d) = dir {
+                        ui.handle_input(InputEvent::FocusMove(d));
+                        used = true;
+                    }
+                }
+            }
             _ => {}
         }
         if !used {
@@ -201,10 +264,15 @@ pub(crate) fn filter_events(
     }
 }
 
-/// Paints `UiSystem` into `overlay.list` at exact target pixel dimensions.
-pub(crate) fn paint_overlay(shared: &SharedUi, overlay: &mut UiOverlay, size: [u32; 2]) {
+/// Paints `UiSystem` (and optional projected world tags/damage/panels) into `overlay.list`.
+pub(crate) fn paint_overlay(
+    shared: &SharedUi,
+    overlay: &mut UiOverlay,
+    size: [u32; 2],
+    view_proj: Option<&Mat4>,
+) {
     let mut ui = shared.borrow_mut();
-    if ui.active_screen.is_empty() && ui.error.is_none() {
+    if !ui.has_visible_content() {
         overlay.list.clear();
         overlay.last_viewport = size;
         return;
@@ -215,7 +283,7 @@ pub(crate) fn paint_overlay(shared: &SharedUi, overlay: &mut UiOverlay, size: [u
     }
     let viewport = Vec2::new(size[0].max(1) as f32, size[1].max(1) as f32);
     let mut list = std::mem::take(&mut overlay.list);
-    ui.paint_to(viewport, overlay.font(), &mut list);
+    ui.paint_to_with_view(viewport, overlay.font(), view_proj, &mut list);
     overlay.list = list;
 }
 

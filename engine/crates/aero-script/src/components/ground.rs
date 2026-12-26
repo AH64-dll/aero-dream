@@ -17,6 +17,8 @@ component! {
         cell_size: f32 = 1.0, 0.25..=16.0;
         /// Metres that can be seen.
         view_dist: f32 = 1500.0, 32.0..=8192.0;
+        /// Foliage style: empty or `detailed` for leafy trees, `simple` for classic low-poly trees.
+        style: Text = Text(0);
     }
 
     /// One change to the ground or its plants. Its middle is the entity's `place`, so it moves, copies, animates and

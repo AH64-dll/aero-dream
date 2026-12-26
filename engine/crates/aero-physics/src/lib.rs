@@ -56,6 +56,7 @@ mod tree_rebuild;
 pub mod trimesh;
 pub mod types;
 pub mod vehicle;
+mod vehicle_kinds;
 pub mod world;
 mod world_pairs;
 mod world_solve;
@@ -78,10 +79,13 @@ pub use ragdoll::{Ragdoll, RagdollBone};
 pub use shape::{CompoundChild, Shape};
 pub use softbody::{SoftBody, TetCell};
 pub use types::{
-    BodyId, BodyKind, ContactEvent, ContactEventKind, JointId, Material, PhysicsError,
-    QueryFilter, ShapeId, StepTimings, WorldSettings,
+    material_kind_from_name, material_name, BodyId, BodyKind, ContactEvent, ContactEventKind,
+    Impact, JointId, Material, PhysicsError, QueryFilter, ShapeId, StepTimings, WorldSettings,
+    MAT_BRICK, MAT_DIRT, MAT_FLESH, MAT_GLASS, MAT_METAL, MAT_STONE, MAT_WATER, MAT_WOOD,
+    MAX_IMPACTS,
 };
-pub use vehicle::{Drivetrain, Vehicle, VehicleInput, WheelDesc, WheelState};
+pub use vehicle::{pacejka, Drivetrain, Vehicle, VehicleInput, WheelDesc, WheelState};
+pub use vehicle_kinds::VehicleKind;
 pub use world::World;
 
 #[cfg(test)]
@@ -98,6 +102,8 @@ mod tests_more;
 mod tests_shapes;
 #[cfg(test)]
 mod tests_truth;
+#[cfg(test)]
+mod tests_vehicles;
 
 #[cfg(test)]
 mod tests {

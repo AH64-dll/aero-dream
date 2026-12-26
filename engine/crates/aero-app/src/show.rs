@@ -193,7 +193,14 @@ impl Show {
 
     pub(crate) fn paint_ui(&mut self, ui: &crate::interface::SharedUi) {
         if let Some(overlay) = &mut self.renderer.overlay {
-            crate::interface::paint_overlay(ui, overlay, self.targets.output_size);
+            let sz = self.targets.output_size;
+            let eye = self.scene.eye(None, 1.0);
+            let vp = eye.matrix(aero_math::Vec2::new(sz[0].max(1) as f32, sz[1].max(1) as f32), aero_math::Vec2::ZERO);
+            crate::interface::paint_overlay(ui, overlay, sz, Some(&vp));
+            let imgs = ui.borrow().actions.images.clone();
+            if !imgs.is_empty() {
+                overlay.sync_images(&mut self.gpu, &self.renderer.library, &imgs);
+            }
         }
     }
 
@@ -201,10 +208,15 @@ impl Show {
     pub fn shoot(&mut self, game: &Game, shot: &Shot, folder: &std::path::Path, ui: &crate::interface::SharedUi) -> Result<String> {
         let from = if shot.from.is_empty() { None } else { Some(game.world.find(&shot.from)?) };
         let height = (shot.width * self.size[1] / self.size[0]).clamp(64, 4096);
-        if let Some(overlay) = &mut self.renderer.overlay {
-            crate::interface::paint_overlay(ui, overlay, [shot.width, height]);
-        }
         let (eye, before) = (self.scene.eye(from, 1.0), self.scene.eye(from, 0.0));
+        if let Some(overlay) = &mut self.renderer.overlay {
+            let vp = eye.matrix(aero_math::Vec2::new(shot.width.max(1) as f32, height.max(1) as f32), aero_math::Vec2::ZERO);
+            crate::interface::paint_overlay(ui, overlay, [shot.width, height], Some(&vp));
+            let imgs = ui.borrow().actions.images.clone();
+            if !imgs.is_empty() {
+                overlay.sync_images(&mut self.gpu, &self.renderer.library, &imgs);
+            }
+        }
         let name = |s: &Sight| seen(&game.world, s, None).map(|s| s.name);
         let name: Option<&dyn Fn(&Sight) -> Option<String>> = if shot.names { Some(&name) } else { None };
         self.renderer.waits = true;

@@ -119,6 +119,7 @@ pub struct BodyStore {
     pub friction: Vec<f32>,
     pub restitution: Vec<f32>,
     pub rolling_res: Vec<f32>,
+    pub mat_kind: Vec<u8>,
     pub svx: Vec<f32>, pub svy: Vec<f32>, pub svz: Vec<f32>,
 
     pub layer: Vec<u32>,
@@ -237,6 +238,7 @@ impl BodyStore {
             self.friction[i] = mat.friction;
             self.restitution[i] = mat.restitution;
             self.rolling_res[i] = mat.rolling_resistance;
+            self.mat_kind[i] = mat.kind;
             self.svx[i] = mat.surface_velocity.x;
             self.svy[i] = mat.surface_velocity.y;
             self.svz[i] = mat.surface_velocity.z;
@@ -279,6 +281,7 @@ impl BodyStore {
             self.friction.push(mat.friction);
             self.restitution.push(mat.restitution);
             self.rolling_res.push(mat.rolling_resistance);
+            self.mat_kind.push(mat.kind);
             self.svx.push(mat.surface_velocity.x);
             self.svy.push(mat.surface_velocity.y);
             self.svz.push(mat.surface_velocity.z);

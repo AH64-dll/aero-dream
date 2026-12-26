@@ -74,6 +74,9 @@ fn stamps(system: &TerrainSystem) -> Vec<(aero_render::GroundKey, u64)> {
 fn everything_in_sight_is_covered_once() {
     let (mut w, mut system, pool) = (world(), TerrainSystem::new(), Pool::new(4));
     step(&mut system, &mut w, &pool);
+    // Distant horizon tiles stream asynchronously so tick 1 stays fast; wait for them here.
+    system.finish_waiting();
+    step(&mut system, &mut w, &pool);
     let seen: Vec<_> = system.seen().collect();
     assert!(seen.iter().any(|s| s.0.level > 1), "far squares aren't larger");
     for i in 0..400 {

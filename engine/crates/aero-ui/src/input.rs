@@ -154,6 +154,12 @@ impl InputState {
                 }
             }
             InputEvent::FocusMove(dir) => {
+                if let Some(fid) = tree.focused {
+                    if let Some(ev) = adjust_focused_widget(tree, fid, dir) {
+                        out.push(ev);
+                        return out;
+                    }
+                }
                 let next = move_focus(tree, dir);
                 if next != tree.focused {
                     tree.focused = next;
@@ -212,9 +218,11 @@ impl InputState {
             return;
         }
         let rect = n.computed;
+        let rtl = n.layout.rtl;
         if let WidgetKind::Slider { value, min, max } = &mut n.widget {
             if rect.w > 1.0 {
-                let t = ((pos.x - rect.x) / rect.w).clamp(0.0, 1.0);
+                let raw = ((pos.x - rect.x) / rect.w).clamp(0.0, 1.0);
+                let t = if rtl { 1.0 - raw } else { raw };
                 let next = *min + (*max - *min) * t;
                 if (next - *value).abs() > 1e-5 {
                     *value = next;
@@ -262,6 +270,54 @@ fn find_drop_target(tree: &UiTree, pos: Vec2) -> Option<NodeId> {
         }
     }
     None
+}
+
+/// Lets gamepad/keyboard arrows nudge sliders (Left/Right) and move list selection (Up/Down).
+fn adjust_focused_widget(tree: &mut UiTree, fid: NodeId, dir: FocusDir) -> Option<UiEvent> {
+    let n = tree.nodes.get_mut(fid.0 as usize)?;
+    if !n.enabled || !n.visible {
+        return None;
+    }
+    let rtl = n.layout.rtl;
+    match (&mut n.widget, dir) {
+        (WidgetKind::Slider { value, min, max }, FocusDir::Left | FocusDir::Right) => {
+            let span = (*max - *min).max(1e-5);
+            let step = span * 0.05;
+            let inc = if rtl { dir == FocusDir::Left } else { dir == FocusDir::Right };
+            let next = if inc { *value + step } else { *value - step }.clamp(*min, *max);
+            if (next - *value).abs() <= 1e-6 {
+                return None;
+            }
+            *value = next;
+            tree.paint_dirty = true;
+            Some(UiEvent::SliderChanged(fid, next))
+        }
+        (WidgetKind::VirtualList { item_count, row_height, scroll_y, selected, .. }, FocusDir::Up | FocusDir::Down) => {
+            if *item_count == 0 {
+                return None;
+            }
+            let cur = selected.unwrap_or(0);
+            let next = if dir == FocusDir::Down {
+                if cur + 1 >= *item_count { return None; }
+                cur + 1
+            } else {
+                if cur == 0 { return None; }
+                cur - 1
+            };
+            *selected = Some(next);
+            let rh = (*row_height).max(1.0);
+            let vis_h = (n.computed.h / tree.last_scale.max(0.1)).max(rh);
+            let row_top = next as f32 * rh;
+            if row_top < *scroll_y {
+                *scroll_y = row_top;
+            } else if row_top + rh > *scroll_y + vis_h {
+                *scroll_y = row_top + rh - vis_h;
+            }
+            tree.paint_dirty = true;
+            Some(UiEvent::ListSelected(fid, next))
+        }
+        _ => None,
+    }
 }
 
 fn bubble_activate(tree: &mut UiTree, target: NodeId, pos: Vec2, out: &mut Vec<UiEvent>) {

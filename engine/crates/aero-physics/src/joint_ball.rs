@@ -306,8 +306,10 @@ impl Lane {
         let axis = (wb - wa) / speed;
         let (spin_a, spin_b) = (view.give(self.a, self.ma, axis), view.give(self.b, self.mb, axis));
         let k = (spin_a + spin_b).dot(axis);
+        // When the joint moves slowly near rest, bleed off micro-oscillations promptly.
+        let eff_part = if speed < 0.8 { (part * 1.8).min(0.65) } else { part };
         if k > 1e-10 {
-            let twist = speed * part / k;
+            let twist = speed * eff_part / k;
             self.ang -= axis * twist;
             self.store(view, view.vel(self.a), wa + spin_a * twist, view.vel(self.b), wb - spin_b * twist);
         }
@@ -348,7 +350,7 @@ impl Lane {
             if ka + kb < 1e-10 {
                 continue;
             }
-            let by = (by * 0.15).clamp(-0.08, 0.08) / (ka + kb);
+            let by = (by * 0.08).clamp(-0.04, 0.04) / (ka + kb);
             for (i, by, k) in [(self.a, by, ka), (self.b, -by, kb)] {
                 if k > 0.0 {
                     view.turn(i, axis * (by * k));
@@ -381,10 +383,12 @@ fn over_limits(qa: Quat, qb: Quat, cone: f32, twist: f32) -> [Option<(Vec3, f32)
     out
 }
 
-/// How far `qb` is turned from `qa` around an axis.
+/// Swing-twist decomposition: twist angle of `qb` relative to `qa` around `axis = qa * Vec3::X`.
 pub(crate) fn twist_angle(qa: Quat, qb: Quat, axis: Vec3) -> f32 {
     let q = qb * qa.conjugate();
-    let (s, w) = if q.w < 0.0 { (-q.vector().dot(axis), -q.w) } else { (q.vector().dot(axis), q.w) };
-    // Half turned over there is no twist to speak of.
+    let other = qb * Vec3::X;
+    let swing = Quat::from_to(axis, other);
+    let qt = (swing.conjugate() * q).normalize();
+    let (s, w) = if qt.w < 0.0 { (-qt.vector().dot(axis), -qt.w) } else { (qt.vector().dot(axis), qt.w) };
     if s * s + w * w < 1e-8 { 0.0 } else { 2.0 * aero_math::atan2(s, w) }
 }

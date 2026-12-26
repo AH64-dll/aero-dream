@@ -1,0 +1,46 @@
+# Cross-area patches proposed by `interface` (Round 5)
+# Apply only after reviewing with the owning areas (`aero-live`, `aero-font`, `aero-assets`).
+
+## 1. `play press NAME` in `crates/aero-live/src/play.rs` (and dispatch in `aero-game`)
+# Lets player-role agents press named UI controls through `play press Resume`.
+# Add variant `Press(String)` to `Act`, parse `["press", ..]` in `step()`, and store
+# `pub pressed_ui: Vec<String>` on `Controls` (or forward via `aero_game::Game::play`
+# calling `ui_system.press(name)` before ticking).
+--- a/crates/aero-live/src/play.rs
++++ b/crates/aero-live/src/play.rs
+@@ -35,6 +35,8 @@ enum Act {
+     Look(Vec2),
+     /// Turns until it is in the middle, and keeps it there.
+     Face(String),
++    /// Presses a visible UI button/toggle by label or event name.
++    Press(String),
+ }
+@@ -185,6 +187,10 @@ fn step(words: &str) -> Result<Step> {
+     for part in words.split('+').map(str::trim) {
+         let pieces: Vec<&str> = part.split_whitespace().collect();
+         match pieces[..] {
++            ["press", ..] if pieces.len() >= 2 => {
++                length = length.max(1);
++                acts.push(Act::Press(pieces[1..].join(" ")));
++            }
+             ["face", name] | ["look", "at", name] => {
+                 length = length.max(30);
+                 acts.push(Act::Face(name.into()));
+
+## 2. Single in-memory font instances shared between `Letters` and `UiOverlay`
+# `UiOverlay` already uses `aero_assets::load_font_chain(font_dir)` (same discovery and
+# priority chain as `Letters` in `aero-render/src/flat.rs`), eliminating duplicated
+# system font tables. To also avoid parsing the TTF bytes twice, return `Arc<Font>` from
+# `load_font_chain` (or derive/implement `Clone` for `aero_font::Font`) and expose
+# `DynamicSdfFont::fonts(&self) -> &[Arc<Font>]` so `UiOverlay` reuses `Letters`'s faces.
+--- a/crates/aero-assets/src/font_lookup.rs
++++ b/crates/aero-assets/src/font_lookup.rs
+@@ -55,7 +55,7 @@ pub fn discover_fonts(game_dir: Option<&Path>) -> FoundFonts {
+ }
+ 
+ /// Loads game fonts (first), the built-in Aero Sans font, and system Arabic/punctuation fallbacks.
+-pub fn load_font_chain(game_dir: Option<&Path>) -> (Font, Vec<Font>) {
++pub fn load_font_chain_shared(game_dir: Option<&Path>) -> (std::sync::Arc<Font>, Vec<std::sync::Arc<Font>>) {
++    let (primary, rest) = load_font_chain(game_dir);
++    (std::sync::Arc::new(primary), rest.into_iter().map(std::sync::Arc::new).collect())
++}

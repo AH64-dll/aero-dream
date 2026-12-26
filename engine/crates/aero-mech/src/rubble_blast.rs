@@ -141,6 +141,7 @@ impl Mechanics {
         }
         self.come_off(world, &broke);
         if !self.waves.is_empty() {
+            self.fell_trees_from_blasts();
             self.blast_bodies(world, pool);
             self.waves.iter_mut().for_each(|w| w.age += 1);
             self.waves.retain(|w| !w.left.is_empty());

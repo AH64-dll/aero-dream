@@ -10,7 +10,7 @@ use crate::shape::Shape;
 use crate::solver_wide::{ContactConstraint, ManifoldGroup, WideManifold8};
 use crate::tree::{DynamicTree, NULL_NODE};
 use crate::types::{
-    BodyId, BodyKind, ContactEvent,
+    BodyId, BodyKind, ContactEvent, Impact,
     JointId, Material, PhysicsError, ShapeId, WorldSettings,
 };
 use aero_math::{Aabb, Quat, Vec3};
@@ -88,6 +88,8 @@ pub struct World {
     pub(crate) balls: crate::joint_ball::BallJoints,
     pub(crate) others: crate::joint_solve::OtherJoints,
     pub events: Vec<ContactEvent>,
+    /// Strongest impacts from the most recent tick, sorted descending by impulse (at most 64).
+    pub impacts: Vec<Impact>,
 
     // Reusable per-step scratch buffers so settled steps perform zero heap allocations.
     pub(crate) active_bodies: Vec<u32>,
@@ -148,6 +150,7 @@ impl World {
             balls: Default::default(),
             others: Default::default(),
             events: Vec::new(),
+            impacts: Vec::new(),
             active_bodies: Vec::new(),
             active_flags: Vec::new(),
             sap_bounds: Vec::new(),
@@ -487,6 +490,30 @@ impl World {
         let dw = self.bodies.apply_world_inv_inertia(i, r.cross(impulse));
         self.bodies.wx[i] += dw.x; self.bodies.wy[i] += dw.y; self.bodies.wz[i] += dw.z;
         self.bodies.wake(i);
+    }
+
+    /// Applies a pure angular impulse (torque * dt) to a dynamic body.
+    pub fn apply_angular_impulse(&mut self, id: BodyId, impulse: Vec3) {
+        if !self.bodies.is_valid(id) || !impulse.is_finite() { return; }
+        let i = id.index as usize;
+        if self.bodies.inv_mass[i] <= 0.0 { return; }
+        let dw = self.bodies.apply_world_inv_inertia(i, impulse);
+        self.bodies.wx[i] += dw.x; self.bodies.wy[i] += dw.y; self.bodies.wz[i] += dw.z;
+        self.bodies.wake(i);
+    }
+
+    /// Applies an impulse at `world_point` without resetting sleep timers (for resting springs).
+    pub(crate) fn apply_impulse_at_no_wake(&mut self, id: BodyId, impulse: Vec3, world_point: Vec3) {
+        if !self.bodies.is_valid(id) || !impulse.is_finite() || !world_point.is_finite() { return; }
+        let i = id.index as usize;
+        let im = self.bodies.inv_mass[i];
+        if im <= 0.0 { return; }
+        let r = world_point - self.bodies.pos(i);
+        self.bodies.vx[i] += impulse.x * im;
+        self.bodies.vy[i] += impulse.y * im;
+        self.bodies.vz[i] += impulse.z * im;
+        let dw = self.bodies.apply_world_inv_inertia(i, r.cross(impulse));
+        self.bodies.wx[i] += dw.x; self.bodies.wy[i] += dw.y; self.bodies.wz[i] += dw.z;
     }
 
     pub fn wake_body(&mut self, id: BodyId) {

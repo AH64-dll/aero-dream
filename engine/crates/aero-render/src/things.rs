@@ -5,7 +5,7 @@ use crate::data::{MaterialData, COAT_ROUGH, GRID, THIN};
 use crate::ground::{LAYERS, LOOKS};
 use crate::scene::light;
 use aero_math::{Affine, Vec3, Vec4};
-use aero_script::{row_of, rows, Animator, Body, Component, Material, Model, Place, Walker};
+use aero_script::{row_of, rows, Animator, Body, Component, Locomotion, Material, Model, Place, SpringBone, Walker};
 use aero_world::{Entity, Text, World};
 use std::collections::BTreeMap;
 
@@ -207,6 +207,8 @@ pub struct Item {
     pub repeats: bool,
     /// It never moves by itself.
     pub is_still: bool,
+    /// Driven by `Locomotion`, `SpringBone`, or a joint attachment.
+    pub is_posed: bool,
     shape_text: u32,
     key: Key,
     /// The last updates that found its model and its animator.
@@ -378,7 +380,7 @@ impl Things {
                 Some(n) => self.items[n].material,
                 None => self.material(None, key),
             };
-            let new = Item { entity, shape, material, animation: None, outgoing: None, pending: None, rate: 0.0, repeats: false, is_still: true, shape_text: model.shape.0, key, seen: self.turn, played: 0 };
+            let new = Item { entity, shape, material, animation: None, outgoing: None, pending: None, rate: 0.0, repeats: false, is_still: true, is_posed: false, shape_text: model.shape.0, key, seen: self.turn, played: 0 };
             match old {
                 Some(n) => self.items[n] = new,
                 None => {
@@ -555,6 +557,24 @@ impl Things {
             out.gone.push(*index);
             out.born.push(*index);
         }
+        let loco = rows::<Locomotion>(world).0;
+        let springs = rows::<SpringBone>(world).0;
+        let (place_ids, places) = rows::<Place>(world);
+        let jointed = place_ids.iter().zip(places).filter(|(_, p)| p.joint.0 != 0).map(|(i, _)| *i);
+        let mut mark = Vec::with_capacity(loco.len() + springs.len());
+        mark.extend_from_slice(loco);
+        mark.extend_from_slice(springs);
+        mark.extend(jointed);
+        mark.sort_unstable();
+        mark.dedup();
+        for item in &mut self.items {
+            let want = mark.binary_search(&item.entity.index).is_ok();
+            if want != item.is_posed {
+                item.is_posed = want;
+                out.gone.push(item.entity.index);
+                out.born.push(item.entity.index);
+            }
+        }
     }
 
     /// Finds out which ones never move by themselves.
@@ -569,7 +589,7 @@ impl Things {
             }
         }
         for item in &mut self.items {
-            let is_still = !self.obeys[item.entity.index as usize] && item.animation.is_none();
+            let is_still = !self.obeys[item.entity.index as usize] && item.animation.is_none() && !item.is_posed;
             if is_still != item.is_still {
                 item.is_still = is_still;
                 out.restyled.push(item.entity.index);

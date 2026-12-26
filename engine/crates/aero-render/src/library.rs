@@ -47,6 +47,8 @@ struct Inner {
     pool: Option<Pool>,
     broken: BTreeMap<u32, Broken>,
     ragdolls: BTreeMap<u32, Broken>,
+    posed: BTreeMap<u32, Posed>,
+    attached: BTreeMap<u32, Attached>,
     /// Shapes made by code that may be needed soon.
     ahead: Vec<String>,
     /// The last one that something broken got.
@@ -84,6 +86,49 @@ impl Broken {
         // What lies still has to stay the same to the last bit, or it would be sent to the GPU again.
         let (turn, at) = if a == b || part >= 1.0 { *b } else { (a.0.nlerp(b.0, part), a.1.lerp(b.1, part)) };
         Affine { position: at, rotation: turn, scale: Vec3::ONE }.matrix()
+    }
+}
+
+/// Evaluated character pose from `aero-anim`, keeping both ticks for interpolation and motion vectors.
+pub struct Posed {
+    pub entity: Entity,
+    before: Vec<Affine>,
+    now: Vec<Affine>,
+    weights_before: Vec<f32>,
+    weights_now: Vec<f32>,
+    /// True for rigid-piece rigs whose transforms are model-space bone deltas; false for local TRS nodes.
+    pub(crate) is_world: bool,
+}
+
+impl Posed {
+    pub(crate) fn sample(&self, part: f32, out_transforms: &mut Vec<Affine>, out_weights: &mut Vec<f32>) {
+        out_transforms.clear();
+        let count = self.now.len();
+        out_transforms.reserve(count);
+        for i in 0..count {
+            let b = self.now[i];
+            let a = self.before.get(i).copied().unwrap_or(b);
+            let v = if a == b || part >= 1.0 { b } else { a.lerp(&b, part) };
+            out_transforms.push(v);
+        }
+        out_weights.clear();
+        for (i, &b) in self.weights_now.iter().enumerate() {
+            let a = self.weights_before.get(i).copied().unwrap_or(b);
+            out_weights.push(if a == b || part >= 1.0 { b } else { a + (b - a) * part });
+        }
+    }
+}
+
+/// World-space transform for an entity attached to a parent's named joint.
+pub struct Attached {
+    pub entity: Entity,
+    before: Affine,
+    now: Affine,
+}
+
+impl Attached {
+    pub(crate) fn sample(&self, part: f32) -> Affine {
+        if self.before == self.now || part >= 1.0 { self.now } else { self.before.lerp(&self.now, part) }
     }
 }
 
@@ -207,6 +252,50 @@ impl Library {
         }).collect();
     }
 
+    /// Evaluated animation poses from `aero-anim`. Ragdolls take priority in the renderer.
+    /// Each item is `(entity, transforms, morph_weights, is_world_delta)`.
+    pub fn set_poses(
+        &self,
+        list: impl Iterator<Item = (Entity, Vec<Affine>, Vec<f32>, bool)>,
+        follows: bool,
+    ) {
+        let mut inner = self.0.borrow_mut();
+        let mut old = std::mem::take(&mut inner.posed);
+        inner.posed = list
+            .map(|(entity, now, weights_now, is_world)| {
+                let last = old.remove(&entity.index).filter(|o| {
+                    follows && o.entity == entity && o.now.len() == now.len() && o.is_world == is_world
+                });
+                let (before, weights_before) = match last {
+                    Some(o) if o.weights_now.len() == weights_now.len() => (o.now, o.weights_now),
+                    Some(o) => (o.now, weights_now.clone()),
+                    None => (now.clone(), weights_now.clone()),
+                };
+                (entity.index, Posed { entity, before, now, weights_before, weights_now, is_world })
+            })
+            .collect();
+    }
+
+    /// World-space transforms for entities attached to a parent's named joint (`place parent=... joint=...`).
+    pub fn set_attached(&self, list: impl Iterator<Item = (Entity, Affine)>, follows: bool) {
+        let mut inner = self.0.borrow_mut();
+        let mut old = std::mem::take(&mut inner.attached);
+        inner.attached = list
+            .map(|(entity, now)| {
+                let before = old
+                    .remove(&entity.index)
+                    .filter(|o| follows && o.entity == entity)
+                    .map_or(now, |o| o.now);
+                (entity.index, Attached { entity, before, now })
+            })
+            .collect();
+    }
+
+    /// Interpolated world transform for a joint-attached entity, if any.
+    pub fn child_place(&self, entity: Entity, part: f32) -> Option<Affine> {
+        self.0.borrow().attached.get(&entity.index).filter(|a| a.entity == entity).map(|a| a.sample(part))
+    }
+
     /// Where smoke is, and what happened to it since the last picture. Whoever knows what is solid tells it in each tick.
     pub fn air<T>(&self, f: impl FnOnce(&mut AirPlan) -> T) -> T {
         f(&mut self.0.borrow_mut().air)
@@ -270,6 +359,20 @@ impl Library {
 
     pub(crate) fn with_ragdoll<T>(&self, entity: Entity, f: impl FnOnce(&Broken) -> T) -> Option<T> {
         self.0.borrow().ragdolls.get(&entity.index).filter(|r| r.entity == entity).map(f)
+    }
+
+    /// The indices of all entities that carry an evaluated pose or joint attachment, sorted.
+    pub(crate) fn posed_or_attached(&self, list: &mut Vec<u32>) {
+        let inner = self.0.borrow();
+        list.clear();
+        list.extend(inner.posed.keys());
+        list.extend(inner.attached.keys());
+        list.sort_unstable();
+        list.dedup();
+    }
+
+    pub(crate) fn with_pose<T>(&self, entity: Entity, f: impl FnOnce(&Posed) -> T) -> Option<T> {
+        self.0.borrow().posed.get(&entity.index).filter(|p| p.entity == entity).map(f)
     }
 
     /// All its triangles in the rest pose, for physics. Waits until it is loaded.

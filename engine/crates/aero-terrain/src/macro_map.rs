@@ -14,7 +14,7 @@ pub const MACRO_CELL: f32 = 16.0;
 /// Half span in world metres covered by the coarse map.
 pub const MACRO_HALF: f32 = (MACRO_SIZE as f32 - 1.0) * 0.5 * MACRO_CELL;
 const CACHE_MAGIC: &[u8; 4] = b"AMAC";
-const CACHE_VER: u32 = 1;
+const CACHE_VER: u32 = 3;
 const D8: [(isize, isize, f32); 8] = [
     (-1, 0, 1.0), (1, 0, 1.0), (0, -1, 1.0), (0, 1, 1.0),
     (-1, -1, 1.4142), (1, -1, 1.4142), (-1, 1, 1.4142), (1, 1, 1.4142),
@@ -253,17 +253,17 @@ impl MacroMap {
                     }
                 }
             }
-            // Widen carved trenches into natural river valleys with a 2-pass blur.
+            // Widen carved trenches into natural smooth river valleys with a 3-pass Gaussian blur (zero 1-cell cracks).
             let mut tmp = vec![0.0f32; n];
-            for _ in 0..2 {
+            for _ in 0..3 {
                 for iz in 1..MACRO_SIZE - 1 {
                     for ix in 1..MACRO_SIZE - 1 {
                         let i = iz * MACRO_SIZE + ix;
-                        tmp[i] = raw_carve[i] * 0.4
+                        tmp[i] = raw_carve[i] * 0.25
                             + (raw_carve[i - 1] + raw_carve[i + 1]
-                                + raw_carve[i - MACRO_SIZE] + raw_carve[i + MACRO_SIZE]) * 0.12
+                                + raw_carve[i - MACRO_SIZE] + raw_carve[i + MACRO_SIZE]) * 0.125
                             + (raw_carve[i - MACRO_SIZE - 1] + raw_carve[i - MACRO_SIZE + 1]
-                                + raw_carve[i + MACRO_SIZE - 1] + raw_carve[i + MACRO_SIZE + 1]) * 0.03;
+                                + raw_carve[i + MACRO_SIZE - 1] + raw_carve[i + MACRO_SIZE + 1]) * 0.0625;
                     }
                 }
                 std::mem::swap(&mut raw_carve, &mut tmp);

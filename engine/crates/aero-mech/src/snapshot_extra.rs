@@ -124,7 +124,11 @@ pub(crate) fn save_extras(m: &Mechanics, w: &mut W) {
         write_entity(w, s.entity); w.u32(s.seen);
         let v = &s.vehicle;
         w.u32(v.chassis.index); w.u32(v.chassis.gen);
-        w.i32(v.gear); w.f32(v.rpm); w.f32(v.max_steer_angle); w.f32(v.max_brake_force);
+        w.u32(v.kind as u32);
+        w.i32(v.gear); w.f32(v.rpm); w.f32(v.max_steer_angle); w.f32(v.steer_speed_falloff);
+        w.f32(v.max_brake_force);
+        w.bool(v.water_level.is_some());
+        w.f32(v.water_level.unwrap_or(0.0));
         let d = &v.drivetrain;
         w.f32(d.max_engine_torque); w.f32(d.idle_rpm); w.f32(d.redline_rpm);
         w.f32(d.final_drive); w.u32(d.gear_count as u32); w.f32(d.reverse_ratio);
@@ -228,6 +232,8 @@ fn write_rubble(m: &Mechanics, w: &mut W) {
         }
         w.bool(r.stress.is_calm);
         six(w, &r.stress.moved); six(w, &r.stress.way); six(w, &r.stress.left);
+        w.u32(r.stress.bond_stress.len() as u32);
+        for &bs in &r.stress.bond_stress { w.f32(bs); }
     }
     w.u32(m.pending_breaks.len() as u32);
     for &(idx, ent, at) in &m.pending_breaks {
@@ -347,7 +353,14 @@ fn read_rubble(r: &mut R<'_>) -> Result<(Vec<BlastSlot>, Vec<Wave>, bool, BTreeM
             let cells = (0..r.count()?).map(|_| inside(r.u32()?)).collect::<Result<Vec<_>, String>>()?;
             pieces.push(Piece { body, shape, shared_shape, born_tick, origin, cells });
         }
-        let stress = Stress { is_calm: r.bool()?, moved: six(r)?, way: six(r)?, left: six(r)? };
+        let is_calm = r.bool()?;
+        let moved = six(r)?;
+        let way = six(r)?;
+        let left = six(r)?;
+        let bsn = r.count()?;
+        let mut bond_stress = Vec::with_capacity(bsn);
+        for _ in 0..bsn { bond_stress.push(r.f32()?); }
+        let stress = Stress { is_calm, moved, way, left, bond_stress };
         all.insert(entity.index, Rubble {
             entity, stuff, pattern, strength, density, place, turn, world_bounds,
             is_fixed, is_open, impact, health, bend, stands, posts, grounded, links, burden, pieces, stress,
@@ -394,10 +407,15 @@ pub(crate) fn load_extras(m: &mut Mechanics, r: &mut R<'_>) -> Result<(), String
         let entity = read_entity(r)?;
         let seen = r.u32()?;
         let chassis = BodyId { index: r.u32()?, gen: r.u32()? };
+        let kind = aero_physics::VehicleKind::from_u32(r.u32()?);
         let gear = r.i32()?;
         let rpm = r.f32()?;
         let max_steer_angle = r.f32()?;
+        let steer_speed_falloff = r.f32()?;
         let max_brake_force = r.f32()?;
+        let has_wl = r.bool()?;
+        let wl_val = r.f32()?;
+        let water_level = has_wl.then_some(wl_val);
         let max_engine_torque = r.f32()?;
         let idle_rpm = r.f32()?;
         let redline_rpm = r.f32()?;
@@ -454,8 +472,8 @@ pub(crate) fn load_extras(m: &mut Mechanics, r: &mut R<'_>) -> Result<(), String
         vehicle_slots.push(VehicleSlot {
             entity, seen,
             vehicle: Vehicle {
-                chassis, drivetrain, wheels, states, gear, rpm,
-                max_steer_angle, max_brake_force, filter,
+                chassis, kind, drivetrain, wheels, states, gear, rpm,
+                max_steer_angle, steer_speed_falloff, max_brake_force, water_level, filter,
             },
         });
     }

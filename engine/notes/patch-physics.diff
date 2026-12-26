@@ -1,55 +1,73 @@
-# Exact proposed patches outside owned physics/minds crates
+# Exact proposed patches outside owned physics/minds crates (Round 6)
 
-## 1. `crates/aero-render/src/library.rs` — world-space bone pose overrides for ragdolls & stand-up blends
+## 1. Point 1 — Per-square solid tree/boulder props and hiding felled standing trees
+### `crates/aero-terrain/src/system.rs`
 ```diff
---- a/crates/aero-render/src/library.rs
-+++ b/crates/aero-render/src/library.rs
-@@ -148,6 +148,16 @@ impl Library {
-             (entity.index, Broken { entity, shape, before: last.map_or_else(|| now.clone(), |o| o.now), now })
-         }).collect();
-     }
-+
-+    /// Overrides skeleton bone poses in world space for active or standing-up ragdolls.
-+    /// Renderer uploads `now` (interpolated from `before` when `follows` is true) directly as
-+    /// the entity's skin joint transforms in place of the animation clip's pose.
-+    pub fn set_ragdolls(&self, list: impl Iterator<Item = (Entity, Vec<(Quat, Vec3)>)>, follows: bool) {
-+        let mut inner = self.0.borrow_mut();
-+        let mut old = std::mem::take(&mut inner.ragdolls);
-+        inner.ragdolls = list.map(|(entity, now)| {
-+            let last = old.remove(&entity.index).filter(|o| follows && o.entity == entity && o.now.len() == now.len());
-+            (entity.index, Broken { entity, shape: String::new(), before: last.map_or_else(|| now.clone(), |o| o.now), now })
-+        }).collect();
-+    }
-```
-(Add `ragdolls: BTreeMap<u32, Broken>` to `Library`'s inner state and, when drawing a skinned entity present in `inner.ragdolls`, build joint matrices from `(now[j].0, now[j].1)` times each joint's inverse bind matrix.)
-
-## 2. `crates/aero-app/src/physics.rs` — push ragdoll bones and pass real shapes + broken walls to `aero-minds`
-```diff
---- a/crates/aero-app/src/physics.rs
-+++ b/crates/aero-app/src/physics.rs
-@@ -64,6 +64,10 @@ impl Physics {
-             }
-         }
-         self.library.set_broken(self.mechanics.rubble().into_iter().map(|r| (r.entity, broken_name(r.pattern), r.cells)), follows);
-+        self.library.set_ragdolls(
-+            self.mechanics.ragdoll_views().map(|(e, poses)| (e, poses.iter().map(|&(p, q)| (q, p)).collect())),
-+            follows,
-+        );
+--- a/crates/aero-terrain/src/system.rs
++++ b/crates/aero-terrain/src/system.rs
+@@ -34,6 +34,7 @@
+ pub struct SolidSquare {
+     pub key: GroundKey,
+     pub stamp: u64,
+     pub tile: Arc<TerrainTile>,
++    pub props: Vec<TreeCollider>,
+ }
+@@ -88,7 +89,14 @@ impl TerrainSystem {
+     pub fn solid(&self) -> impl Iterator<Item = SolidSquare> + '_ {
+         self.solid.iter().filter_map(|key| {
+-            self.kept.get(key).map(|k| SolidSquare { key: *key, stamp: k.stamp, tile: k.tile.clone() })
++            self.kept.get(key).map(|k| {
++                let props = k.plants.iter().filter_map(|p| {
++                    let radius = p.solid_radius()?;
++                    Some(TreeCollider { position: p.position, radius, height: p.solid_height() })
++                }).collect();
++                SolidSquare { key: *key, stamp: k.stamp, tile: k.tile.clone(), props }
++            })
+         })
      }
 ```
-And to feed `aero_minds::NavGeometry` with `Mechanics::nav_version()`, `Mechanics::take_nav_dirty()`, and `Mechanics::solids_near(bounds)` (covering `ConvexHull`, `TriMesh`, `HeightField`, `Compound`, and broken-wall static posts), pass `Some(&nav_geo)` into `self.0.step_with_geo(world, around.pool, around.dt, Some(sight), Some(&nav_geo))` inside `Creatures::step` in `crates/aero-app/src/physics.rs`.
 
-## 3. `crates/aero-script/src/components/mech.rs` — optional schema doc/fields
+### `crates/aero-render/src/plants.rs` & `crates/aero-render/src/library.rs`
+Agree on `Library::set_hidden_plants(&self, positions: &[Vec3])` (matching quantized XZ `prop_id(p.position)` from `aero-mech`) and skip plants present in `plan.hidden` when populating `Kept` in `draw.rs`:
+```diff
+--- a/crates/aero-render/src/plants.rs
++++ b/crates/aero-render/src/plants.rs
+@@ -137,6 +137,8 @@ pub struct PlantPlan {
+     pub grass: Vec<GrassPatchDraw>,
+     pub walkers: Vec<Vec4>,
+     pub blasts: Vec<Vec4>,
++    /// Standing tree world positions hidden after felling (`aero-mech::felled_tree_positions`).
++    pub hidden: Vec<Vec3>,
+     pub kind: u32,
+     pub style_simple: bool,
+ }
+```
+(In `aero-app/src/physics.rs`, once `SolidSquare::props` and `Library::set_hidden_plants` exist, call `self.mechanics.set_ground_props(floor.entity, ...)` alongside `set_ground`, pass `self.mechanics.felled_tree_positions()` into `library.set_hidden_plants(...)`, and draw `self.mechanics.felled_tree_views()` cylinders as falling/broken logs.)
+
+## 2. Point 2 — Ranked impacts & footsteps into `aero-sound` and `aero-fx`
+`Mechanics::impacts(&self) -> &[aero_mech::Impact]` now returns up to 64 deterministic impacts sorted descending by `impulse`, carrying:
+- `point: Vec3`, `normal: Vec3`, `impulse: f32`, `speed: f32`
+- `mat_a: u8`, `mat_b: u8` (`aero_mech::material_name(m)`: `"stone" | "wood" | "metal" | "glass" | "flesh" | "dirt" | "brick" | "water"`)
+- `body_a: BodyId`, `body_b: BodyId`, `is_footstep: bool`
+
+Feed them from `aero-app/src/physics.rs` into a shared `Rc<RefCell<Vec<Impact>>>` read by:
+- **`aero-sound`**: for each `imp`, map `(material_name(imp.mat_a), material_name(imp.mat_b))` to the corresponding impact/footstep clip, with gain `(imp.impulse / 40.0).clamp(0.08, 1.0)` and pitch `(1.05 - (imp.impulse / 200.0).clamp(0.0, 0.35))` (plus `imp.is_footstep` -> soft step voice on `BUS_SFX`).
+- **`aero-fx`**: for non-footstep impacts above threshold (e.g., `imp.impulse > 4.0`), spawn a small burst of dust (`stone`/`dirt`/`brick`) or sparks (`metal`/`glass`) at `imp.point` oriented along `imp.normal`.
+
+## 3. Point 3 — Single `Car` component for all 5 vehicle types (`aero-script/src/components/mech.rs`)
 ```diff
 --- a/crates/aero-script/src/components/mech.rs
 +++ b/crates/aero-script/src/components/mech.rs
-@@ -182,7 +182,7 @@ component! {
-     /// A `body` that breaks into pieces where something hits it, and falls where nothing carries it any more.
-     pub struct Breakable("breakable") {
--        /// stone, brick, wood or glass.
-+        /// stone, brick, wood, glass or metal.
-         kind: Text = Text(0);
+@@ -86,10 +86,14 @@ component! {
+     /// Raycast four-wheel vehicle attached to an entity with a dynamic `Body`.
+     pub struct Car("car") {
++        /// 0 car, 1 motorbike, 2 boat, 3 hovercraft, 4 plane.
++        kind: u32 = 0, 0.0..=4.0;
+         throttle: f32 = 0.0, 0.0..=1.0;
+         brake: f32 = 0.0, 0.0..=1.0;
+         steer: f32 = 0.0, -1.0..=1.0;
++        /// Elevator pitch input (-1..=1) for planes.
++        pitch: f32 = 0.0, -1.0..=1.0;
+         handbrake: u32 = 0, 0.0..=1.0;
 ```
-Optional future `Walker` fields (currently defaulted in `CharacterSettings` to `mass = 75.0` kg, `push_strength = 650.0` N):
-- `mass: f32 = 75.0, 1.0..=5000.0;`
-- `strength: f32 = 650.0, 0.0..=50000.0;`
+Optional on `Body`: `material: Text = Text(0);` (`"stone"|"wood"|"metal"|"glass"|"flesh"|"dirt"|"brick"`) so non-breakable crates/barrels declare their acoustic/effect surface explicitly.

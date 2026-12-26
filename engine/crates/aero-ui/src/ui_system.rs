@@ -1,19 +1,49 @@
-//! `UiSystem`: live-reloaded `aero_game::System` managing screens, bindings, focus, events, and agent `see`/`press`.
-use crate::draw::DrawList;
+//! `UiSystem`: live-reloaded `aero_game::System` managing screens, world tags, damage numbers, and `press`.
+use crate::draw::{DrawGlyph, DrawList, DrawQuad, Rect};
 use crate::input::{InputEvent, InputState, UiEvent};
 use crate::layout::{Edges, NodeId, UiTree};
 use crate::motion::MotionState;
 use crate::paint::paint;
 use crate::text::FontProvider;
-use crate::theme::Theme;
+use crate::theme::{srgb, Theme, Transform2D};
 use crate::ui_bind::{apply_screen_transition, build_screen_tree, ActionMap, BindingState};
 use crate::ui_doc::{parse_ui, UiDoc};
 use crate::widgets::WidgetKind;
 use aero_game::{Around, Said, System};
-use aero_math::Vec2;
+use aero_math::{Mat4, Vec2, Vec3, Vec4};
 use aero_world::{Entity, Event, World};
 use std::path::PathBuf;
 use std::time::SystemTime;
+
+/// A floating label anchored to a 3D world position (sharp in overlay resolution).
+#[derive(Clone, Debug)]
+pub struct WorldTag {
+    pub entity: Option<Entity>,
+    pub entity_name: String,
+    pub pos: Vec3,
+    pub text: String,
+    pub color: Vec4,
+}
+
+/// A rising floating damage/score popup anchored to a 3D world position.
+#[derive(Clone, Debug)]
+pub struct WorldDamage {
+    pub pos: Vec3,
+    pub text: String,
+    pub color: Vec4,
+    pub life: f32,
+    pub max_life: f32,
+}
+
+/// A declarative UI screen attached to a 3D world entity quad.
+#[derive(Clone, Debug)]
+pub struct WorldScreen {
+    pub entity_name: String,
+    pub pos: Vec3,
+    pub screen: String,
+    pub size_m: Vec2,
+    pub res: Vec2,
+}
 
 /// Retained game UI runtime driven by a compact `ui` text file with live hot reload.
 pub struct UiSystem {
@@ -28,10 +58,15 @@ pub struct UiSystem {
     pub input: InputState,
     pub binds: BindingState,
     pub actions: ActionMap,
+    /// Explicit scale override when `Some`; `None` auto-scales from viewport height (`h / 1080`).
+    pub scale_override: Option<f32>,
     pub font_scale: f32,
     pub error: Option<String>,
     pub log: Vec<String>,
     pub pending_events: Vec<(String, f32)>,
+    pub world_tags: Vec<WorldTag>,
+    pub world_damage: Vec<WorldDamage>,
+    pub world_screens: Vec<WorldScreen>,
     fade_alpha: f32,
     slide_y: f32,
     dirty_tree: bool,
@@ -52,10 +87,14 @@ impl UiSystem {
             input: InputState::new(),
             binds: BindingState::default(),
             actions: ActionMap::default(),
+            scale_override: None,
             font_scale: 1.0,
             error: None,
             log: Vec::new(),
             pending_events: Vec::new(),
+            world_tags: Vec::new(),
+            world_damage: Vec::new(),
+            world_screens: Vec::new(),
             fade_alpha: 1.0,
             slide_y: 0.0,
             dirty_tree: true,
@@ -69,6 +108,20 @@ impl UiSystem {
         let mut s = Self::new(None);
         s.apply_source(text);
         s
+    }
+
+    /// Effective UI scale for `viewport`: explicit override or `height / 1080` clamped `0.5..=3.0`.
+    pub fn effective_scale(&self, viewport: Vec2) -> f32 {
+        self.scale_override.unwrap_or_else(|| (viewport.y / 1080.0).clamp(0.5, 3.0))
+    }
+
+    /// True if any overlay element (screen, error, tags, damage numbers, world screens) should draw.
+    pub fn has_visible_content(&self) -> bool {
+        !self.active_screen.is_empty()
+            || self.error.is_some()
+            || !self.world_tags.is_empty()
+            || !self.world_damage.is_empty()
+            || !self.world_screens.is_empty()
     }
 
     /// Re-read and parse the live `ui` file from disk, keeping the last valid screen on error.
@@ -113,8 +166,15 @@ impl UiSystem {
         self.doc.screens.iter().map(|s| s.name.as_str()).collect()
     }
 
-    /// Switch to another screen with its configured fade and slide transition.
+    /// Switch to another screen (or `""` / `"none"` to hide UI) with fade/slide transition.
     pub fn set_screen(&mut self, name: &str) -> bool {
+        if name.is_empty() || name.eq_ignore_ascii_case("none") || name.eq_ignore_ascii_case("off") {
+            self.active_screen.clear();
+            self.tree = UiTree::new();
+            self.actions = ActionMap::default();
+            self.dirty_tree = false;
+            return true;
+        }
         if !self.doc.screens.iter().any(|s| s.name == name) {
             return false;
         }
@@ -166,6 +226,9 @@ impl UiSystem {
 
     /// Press a button or toggle by visible label OR `does=` event name (for agents & tests).
     pub fn press(&mut self, name: &str) -> bool {
+        if self.dirty_tree {
+            self.rebuild_tree();
+        }
         let needle = name.trim().to_ascii_lowercase();
         let mut target: Option<NodeId> = None;
         for (id, ev_name) in &self.actions.events {
@@ -204,14 +267,15 @@ impl UiSystem {
                 continue;
             }
             let focused = if self.tree.focused == Some(n.id) { " (focused)" } else { "" };
+            let dis = if n.enabled { "" } else { " (disabled)" };
             match &n.widget {
-                WidgetKind::Button { label, .. } => parts.push(format!("button {label}{focused}")),
+                WidgetKind::Button { label, .. } => parts.push(format!("button {label}{focused}{dis}")),
                 WidgetKind::Toggle { label, checked } => {
-                    parts.push(format!("toggle {label} {}{focused}", if *checked { "on" } else { "off" }))
+                    parts.push(format!("toggle {label} {}{focused}{dis}", if *checked { "on" } else { "off" }))
                 }
                 WidgetKind::Slider { value, min, max } => {
                     let pct = ((*value - *min) / (*max - *min).max(1e-5) * 100.0).round();
-                    parts.push(format!("slider {} {pct:.0}%{focused}", n.label))
+                    parts.push(format!("slider {} {pct:.0}%{focused}{dis}", n.label))
                 }
                 WidgetKind::HealthBar { value, max, .. } => {
                     let lbl = if n.label.is_empty() { "bar" } else { n.label.as_str() };
@@ -229,6 +293,9 @@ impl UiSystem {
                 }
                 _ => {}
             }
+        }
+        for tag in &self.world_tags {
+            parts.push(format!("tag {} \"{}\"", tag.entity_name, tag.text));
         }
         parts.join(", ")
     }
@@ -271,7 +338,7 @@ impl UiSystem {
             self.error.as_deref(),
             self.fade_alpha,
             self.slide_y,
-            self.font_scale,
+            1.0,
         );
         if let Some(lbl) = focused_lbl {
             tree.focused = actions.labels.iter().find(|(_, l)| **l == lbl).map(|(id, _)| *id);
@@ -284,16 +351,149 @@ impl UiSystem {
         self.dirty_tree = false;
     }
 
-    /// Lay out and paint the active screen into `out` at `viewport` pixels.
+    /// Lay out and paint the active screen into `out` at `viewport` pixels (auto-scaled if unset).
     pub fn paint_to(&mut self, viewport: Vec2, font: &dyn FontProvider, out: &mut DrawList) -> bool {
+        self.paint_to_with_view(viewport, font, None, out)
+    }
+
+    /// Lay out and paint the active screen plus projected world tags, damage numbers, and world screens.
+    pub fn paint_to_with_view(
+        &mut self,
+        viewport: Vec2,
+        font: &dyn FontProvider,
+        view_proj: Option<&Mat4>,
+        out: &mut DrawList,
+    ) -> bool {
         if self.dirty_tree {
             self.rebuild_tree();
         }
-        self.tree.layout(viewport, Edges::all(0.0), 1.0, font);
-        paint(&mut self.tree, &self.theme, font, Some(&self.motion), out)
+        let scale = self.effective_scale(viewport);
+        self.tree.layout(viewport, Edges::all(0.0), scale, font);
+        let has_world = view_proj.is_some()
+            && (!self.world_tags.is_empty() || !self.world_damage.is_empty() || !self.world_screens.is_empty());
+        if has_world {
+            self.tree.paint_dirty = true;
+        }
+        let painted = paint(&mut self.tree, &self.theme, font, Some(&self.motion), out);
+        if let Some(vp) = view_proj {
+            self.paint_world_overlays(viewport, vp, scale, font, out);
+        }
+        painted || has_world
     }
 
-    /// Advance hot-reload, bindings, smooth transitions, and flush button events without needing `Around`.
+    fn paint_world_overlays(
+        &self,
+        viewport: Vec2,
+        vp: &Mat4,
+        scale: f32,
+        font: &dyn FontProvider,
+        out: &mut DrawList,
+    ) {
+        let clip = Rect::new(0.0, 0.0, viewport.x, viewport.y);
+        let project = |world: Vec3| -> Option<Vec2> {
+            let clip_p = *vp * Vec4::new(world.x, world.y, world.z, 1.0);
+            if clip_p.w <= 1e-4 {
+                return None;
+            }
+            let ndc = Vec2::new(clip_p.x / clip_p.w, clip_p.y / clip_p.w);
+            let z = clip_p.z / clip_p.w;
+            if !(0.0..=1.0).contains(&z) || ndc.x.abs() > 1.2 || ndc.y.abs() > 1.2 {
+                return None;
+            }
+            Some(Vec2::new((ndc.x * 0.5 + 0.5) * viewport.x, (ndc.y * 0.5 + 0.5) * viewport.y))
+        };
+        let push_label = |pos: Vec2, text: &str, sz: f32, color: Vec4, bg: Option<Vec4>, out: &mut DrawList| {
+            let rtl = crate::font_face::has_arabic(text);
+            let tl = font.layout_text(text, sz * scale, None, rtl);
+            let pad_x = 8.0 * scale;
+            let pad_y = 4.0 * scale;
+            let bw = tl.size.x + pad_x * 2.0;
+            let bh = tl.size.y + pad_y * 2.0;
+            let x = pos.x - bw * 0.5;
+            let y = pos.y - bh;
+            if let Some(bgc) = bg {
+                out.quads.push(DrawQuad {
+                    rect: Rect::new(x, y, bw, bh),
+                    clip,
+                    color: bgc,
+                    gradient: None,
+                    border_color: srgb(255, 255, 255, 48),
+                    border_width: 1.0 * scale,
+                    radii: [6.0 * scale; 4],
+                    image: None,
+                    nine_slice: None,
+                    is_shadow: false,
+                    shadow_blur: 0.0,
+                    transform: Transform2D::default(),
+                    opacity: 1.0,
+                    blend: crate::theme::BlendMode::Normal,
+                });
+            }
+            for g in tl.glyphs {
+                out.glyphs.push(DrawGlyph {
+                    rect: Rect::new(x + pad_x + g.pos.x, y + pad_y + g.pos.y, g.size.x, g.size.y),
+                    clip,
+                    ch: g.ch,
+                    glyph_id: g.glyph_id,
+                    uv_min: g.uv_min,
+                    uv_max: g.uv_max,
+                    color,
+                    opacity: color.w,
+                    underline: false,
+                    blend: crate::theme::BlendMode::Normal,
+                });
+            }
+        };
+        for ws in &self.world_screens {
+            let Some(sc) = self.doc.screens.iter().find(|s| s.name == ws.screen) else { continue };
+            let Some(center) = project(ws.pos) else { continue };
+            let (mut wtree, _) = build_screen_tree(sc, &self.binds, None, 1.0, 0.0, 1.0);
+            let wsize = ws.res * (0.45 * scale);
+            wtree.layout(wsize, Edges::all(0.0), 0.45 * scale, font);
+            let mut sub = DrawList::default();
+            paint(&mut wtree, &self.theme, font, None, &mut sub);
+            let off = Vec2::new(center.x - wsize.x * 0.5, center.y - wsize.y * 0.5);
+            for mut q in sub.quads {
+                q.rect.x += off.x;
+                q.rect.y += off.y;
+                q.clip = clip;
+                out.quads.push(q);
+            }
+            for mut g in sub.glyphs {
+                g.rect.x += off.x;
+                g.rect.y += off.y;
+                g.clip = clip;
+                out.glyphs.push(g);
+            }
+            for mut p in sub.paths {
+                for cmd in &mut p.path.cmds {
+                    match cmd {
+                        crate::draw::PathCmd::MoveTo(v) | crate::draw::PathCmd::LineTo(v) => *v += off,
+                        crate::draw::PathCmd::QuadTo(a, b) => { *a += off; *b += off; }
+                        crate::draw::PathCmd::CubicTo(a, b, c) => { *a += off; *b += off; *c += off; }
+                        crate::draw::PathCmd::Close => {}
+                    }
+                }
+                p.clip = clip;
+                out.paths.push(p);
+            }
+        }
+        for tag in &self.world_tags {
+            if let Some(p) = project(tag.pos) {
+                push_label(p, &tag.text, 14.0, tag.color, Some(srgb(15, 23, 42, 200)), out);
+            }
+        }
+        for dmg in &self.world_damage {
+            if let Some(p) = project(dmg.pos) {
+                let a = (dmg.life / dmg.max_life.max(1e-4)).clamp(0.0, 1.0);
+                let rise = (1.0 - a) * 34.0 * scale;
+                let col = Vec4::new(dmg.color.x, dmg.color.y, dmg.color.z, dmg.color.w * a);
+                push_label(Vec2::new(p.x, p.y - rise), &dmg.text, 22.0, col, None, out);
+            }
+        }
+    }
+
+    /// Advance hot-reload, bindings, smooth transitions, world tags/damage popups, and flush events.
     pub fn update(&mut self, world: &mut World, dt: f32) {
         self.poll_accum += dt.max(0.0);
         if self.poll_accum >= 0.25 {
@@ -312,6 +512,24 @@ impl UiSystem {
             }
             anim = (self.fade_alpha - was_a).abs() > 1e-4 || (self.slide_y - was_y).abs() > 1e-3;
         }
+        for tag in &mut self.world_tags {
+            if let Some(e) = tag.entity.or_else(|| world.names().get(&tag.entity_name).copied()) {
+                if let Ok(aero_world::Value::Vec3(pos)) = world.get(e, "place", "position") {
+                    tag.pos = pos + Vec3::new(0.0, 1.35, 0.0);
+                }
+            }
+        }
+        for ws in &mut self.world_screens {
+            if let Some(e) = world.names().get(&ws.entity_name).copied() {
+                if let Ok(aero_world::Value::Vec3(pos)) = world.get(e, "place", "position") {
+                    ws.pos = pos;
+                }
+            }
+        }
+        for dmg in &mut self.world_damage {
+            dmg.life -= dt.max(0.0);
+        }
+        self.world_damage.retain(|d| d.life > 0.0);
         if self.dirty_tree || anim {
             self.rebuild_tree();
         }
@@ -325,7 +543,7 @@ impl UiSystem {
                     source: Entity::NONE,
                     target: Entity::NONE,
                     value,
-                    at: aero_math::Vec3::ZERO,
+                    at: Vec3::ZERO,
                 });
             }
         }
@@ -344,11 +562,11 @@ impl System for UiSystem {
     fn commands(&self) -> &'static [(&'static str, &'static str)] {
         &[(
             "ui",
-            "ui [look|press NAME|screen NAME|scale F|reload|screens] - inspect, press or reload the interface",
+            "ui [look|press NAME|screen NAME|scale F|auto|reload|screens|name ENT TXT|damage ENT NUM|panel ENT SCREEN] - inspect, press or decorate UI",
         )]
     }
 
-    fn command(&mut self, _world: &World, verb: &str, args: &[String], _pool: &aero_jobs::Pool) -> Option<Result<Said, String>> {
+    fn command(&mut self, world: &World, verb: &str, args: &[String], _pool: &aero_jobs::Pool) -> Option<Result<Said, String>> {
         if verb != "ui" {
             return None;
         }
@@ -356,6 +574,9 @@ impl System for UiSystem {
         let rest = if args.len() > 1 { args[1..].join(" ") } else { String::new() };
         Some(match sub {
             "look" | "see" => {
+                if self.dirty_tree {
+                    self.rebuild_tree();
+                }
                 let s = self.see();
                 Ok(Said::Words(if s.is_empty() { "ui empty".into() } else { s }))
             }
@@ -376,14 +597,79 @@ impl System for UiSystem {
                     Err(format!("no screen called '{rest}' (have: {})", self.screens().join(" ")))
                 }
             }
-            "scale" => match rest.parse::<f32>() {
-                Ok(s) if (0.5..=3.0).contains(&s) => {
-                    self.font_scale = s;
+            "scale" => {
+                if rest.eq_ignore_ascii_case("auto") {
+                    self.scale_override = None;
                     self.dirty_tree = true;
-                    Ok(Said::Words(format!("ui scale {s}")))
+                    Ok(Said::Words("ui scale auto".into()))
+                } else {
+                    match rest.parse::<f32>() {
+                        Ok(s) if (0.5..=3.0).contains(&s) => {
+                            self.scale_override = Some(s);
+                            self.font_scale = s;
+                            self.dirty_tree = true;
+                            Ok(Said::Words(format!("ui scale {s}")))
+                        }
+                        _ => Err("write: ui scale 0.5 to 3.0 or auto".into()),
+                    }
                 }
-                _ => Err("write: ui scale 0.5 to 3.0".into()),
-            },
+            }
+            "name" => {
+                let ent = args.get(1).map(String::as_str).unwrap_or("");
+                let txt = if args.len() > 2 { args[2..].join(" ") } else { String::new() };
+                if ent.is_empty() || txt.is_empty() {
+                    return Some(Err("write: ui name ENTITY TEXT".into()));
+                }
+                let pos = world.names().get(ent)
+                    .and_then(|&e| world.get(e, "place", "position").ok())
+                    .and_then(|v| if let aero_world::Value::Vec3(p) = v { Some(p + Vec3::new(0.0, 1.35, 0.0)) } else { None })
+                    .unwrap_or(Vec3::new(0.0, 1.5, 0.0));
+                self.world_tags.retain(|t| t.entity_name != ent);
+                self.world_tags.push(WorldTag {
+                    entity: world.names().get(ent).copied(),
+                    entity_name: ent.to_string(),
+                    pos,
+                    text: txt,
+                    color: srgb(248, 250, 252, 255),
+                });
+                Ok(Said::Words(format!("tagged {ent}")))
+            }
+            "damage" => {
+                let ent = args.get(1).map(String::as_str).unwrap_or("");
+                let txt = args.get(2).map(String::as_str).unwrap_or("-25");
+                let pos = world.names().get(ent)
+                    .and_then(|&e| world.get(e, "place", "position").ok())
+                    .and_then(|v| if let aero_world::Value::Vec3(p) = v { Some(p + Vec3::new(0.0, 1.1, 0.0)) } else { None })
+                    .unwrap_or(Vec3::new(0.0, 1.2, 0.0));
+                self.world_damage.push(WorldDamage {
+                    pos,
+                    text: txt.to_string(),
+                    color: srgb(251, 191, 36, 255),
+                    life: 1.2,
+                    max_life: 1.2,
+                });
+                Ok(Said::Words(format!("damage {txt} on {ent}")))
+            }
+            "panel" => {
+                let ent = args.get(1).map(String::as_str).unwrap_or("");
+                let scr = args.get(2).map(String::as_str).unwrap_or("");
+                if ent.is_empty() || scr.is_empty() {
+                    return Some(Err("write: ui panel ENTITY SCREEN".into()));
+                }
+                let pos = world.names().get(ent)
+                    .and_then(|&e| world.get(e, "place", "position").ok())
+                    .and_then(|v| if let aero_world::Value::Vec3(p) = v { Some(p) } else { None })
+                    .unwrap_or(Vec3::new(0.0, 1.6, 0.0));
+                self.world_screens.retain(|w| w.entity_name != ent);
+                self.world_screens.push(WorldScreen {
+                    entity_name: ent.to_string(),
+                    pos,
+                    screen: scr.to_string(),
+                    size_m: Vec2::new(2.0, 1.2),
+                    res: Vec2::new(360.0, 260.0),
+                });
+                Ok(Said::Words(format!("panel {scr} on {ent}")))
+            }
             "reload" => {
                 self.last_mod = None;
                 let ok = self.reload();
@@ -395,7 +681,7 @@ impl System for UiSystem {
                     Ok(Said::Words("ui unchanged".into()))
                 }
             }
-            other => Err(format!("unknown ui command '{other}' (try: ui look|press|screen|scale|reload|screens)")),
+            other => Err(format!("unknown ui command '{other}'")),
         })
     }
 
@@ -404,7 +690,8 @@ impl System for UiSystem {
         let name = self.active_screen.as_bytes();
         out.extend_from_slice(&(name.len() as u32).to_le_bytes());
         out.extend_from_slice(name);
-        out.extend_from_slice(&self.font_scale.to_le_bytes());
+        let saved_scale = self.scale_override.unwrap_or(self.font_scale);
+        out.extend_from_slice(&saved_scale.to_le_bytes());
         out
     }
 
@@ -418,7 +705,9 @@ impl System for UiSystem {
         }
         let name = std::str::from_utf8(&bytes[4..4 + n]).map_err(|e| e.to_string())?.to_string();
         let scale = f32::from_le_bytes([bytes[4 + n], bytes[5 + n], bytes[6 + n], bytes[7 + n]]);
-        self.font_scale = scale.clamp(0.5, 3.0);
+        let clamped = scale.clamp(0.5, 3.0);
+        self.scale_override = Some(clamped);
+        self.font_scale = clamped;
         if !name.is_empty() {
             self.set_screen(&name);
         }

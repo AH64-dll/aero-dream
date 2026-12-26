@@ -47,9 +47,13 @@ impl Rays {
         self.list.push(new);
     }
 
-    /// Something that only its owner changes.
+    /// Something that only its owner changes (with its material so holed foliage lets rays pass through gaps).
     pub(crate) fn add_still(&mut self, structure: Structure, rows: Rows, number: u32) {
         self.list.push(ray_instance(structure.address, &rows, number, &MaterialData::default()));
+    }
+
+    pub(crate) fn add_still_mat(&mut self, structure: Structure, rows: Rows, number: u32, material: &MaterialData) {
+        self.list.push(ray_instance(structure.address, &rows, number, material));
     }
 
     /// Builds the structures of what was bent, and gives all that was added since the last time.

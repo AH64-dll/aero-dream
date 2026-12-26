@@ -6,7 +6,9 @@ use crate::camera::{cascades, jitter, view, Eye, CASCADES};
 use crate::data::*;
 use crate::effects::Effects;
 use crate::marks::{Marks, MarksPush};
-use crate::ground::{biome_tint, looks_for, whole_material, LAYERS};
+use crate::ground::{biome_tint, looks_for, whole_material_with_params, LAYERS};
+use crate::plant_atlas::{ensure_plant_atlases, FoliagePixels, PlantAtlasPaths};
+use crate::plant_impostor::{ensure_impostor_atlas, ImpostorAtlas, IMP_NAMES, IMP_SPECIES};
 use crate::plants::{wind_rows, Plants, GRASS_GROUPS_PER_PATCH};
 use crate::flat::{collect, Flat, Flats, Letters, Loaded, Patch, Run, Tag};
 use crate::bend::Bends;
@@ -27,7 +29,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const COMPUTE: [&str; 45] = [
+const COMPUTE: [&str; 46] = [
     "render/drawn.comp",
     "render/moved.comp",
     "render/blur.comp",
@@ -73,6 +75,7 @@ const COMPUTE: [&str; 45] = [
     "render/seen.comp",
     "render/seen_flat.comp",
     "render/seen_list.comp",
+    "render/plant_impostor_cull.comp",
 ];
 
 /// Clusters to draw: a header for the indirect command, then pairs of instance and cluster.
@@ -128,6 +131,9 @@ pub struct Renderer {
     plants: Plants,
     plant_mats: BTreeMap<(String, u32), u32>,
     plant_scene: u64,
+    plant_atlases: Option<PlantAtlasPaths>,
+    impostor_atlas: Option<ImpostorAtlas>,
+    foliage_pixels: Option<FoliagePixels>,
     has_effects: bool,
     /// The last frame's data, while its commands are recorded.
     frame: u64,
@@ -247,7 +253,7 @@ impl Renderer {
     }
 
     pub fn new(gpu: &mut Gpu, shaders: &Path) -> Result<Renderer> {
-        let drawings: [(&'static str, &[&'static str], &[Format]); 8] = [
+        let drawings: [(&'static str, &[&'static str], &[Format]); 9] = [
             ("clusters", &["render/cluster.mesh", "render/cluster.frag"], &[Format::Rg32u]),
             ("clusters with holes", &["render/cluster_holed.mesh", "render/cluster_holed.frag"], &[Format::Rg32u]),
             ("shadows", &["render/shadow.mesh"], &[]),
@@ -256,6 +262,7 @@ impl Renderer {
             ("trails", &["render/trail.vert", "render/trail.frag"], &[Format::Rgba16f]),
             ("flat on the screen", &["render/flat.vert", "render/flat.frag"], &[Format::Rgba8]),
             ("grass", &["render/plant_grass.mesh", "render/plant_grass.frag"], &[Format::Rgba8, Format::Rgba16f, Format::Rgba16f, Format::Rgba16f]),
+            ("impostors", &["render/plant_impostor.mesh", "render/plant_impostor.frag"], &[Format::Rgba8, Format::Rgba16f, Format::Rgba16f, Format::Rgba16f]),
         ];
         let book = Book::open(gpu, shaders, &COMPUTE, &drawings)?;
         let [width, height] = SKY;
@@ -265,7 +272,7 @@ impl Renderer {
         let white = gpu.image(&ImageDesc { width: 1, height: 1, ..Default::default() })?;
         gpu.now(|c| c.write_image(&white, 0, 0, &[255; 4]))?;
         let (letters, effects) = (Letters::new(gpu)?, Effects::new(gpu)?);
-        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, effects, airs: Default::default(), waters: Default::default(), grounds: Default::default(), plants: Plants::default(), plant_mats: BTreeMap::new(), plant_scene: 0, has_effects: false, library: Default::default(), waits: true, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), poses: Default::default(), book, lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
+        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, effects, airs: Default::default(), waters: Default::default(), grounds: Default::default(), plants: Plants::default(), plant_mats: BTreeMap::new(), plant_scene: 0, plant_atlases: None, impostor_atlas: None, foliage_pixels: None, has_effects: false, library: Default::default(), waits: true, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), poses: Default::default(), book, lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
     }
 
     /// Uploads what the scene shows and isn't there yet, or has changed.
@@ -278,6 +285,14 @@ impl Renderer {
             for item in &plan.items {
                 if !plant_names.iter().any(|n| n == item.shape_name) {
                     plant_names.push(item.shape_name.to_string());
+                }
+            }
+            if !plan.impostors.is_empty() && !plan.style_simple {
+                for sp in IMP_NAMES {
+                    let n = format!("plant_{sp}_1");
+                    if !plant_names.iter().any(|x| x == &n) {
+                        plant_names.push(n);
+                    }
                 }
             }
         });
@@ -478,33 +493,51 @@ impl Renderer {
                 None => self.library.with_ragdoll(item.entity, |r| r.pieces(part).collect::<Vec<_>>()),
             };
             let name = broken.as_ref().map_or(&scene.things.shapes[item.shape as usize], |b| &b.0);
-            let Some(place) = scene.place(item.entity, part) else { continue };
+            let Some(place) = self.library.child_place(item.entity, part).or_else(|| scene.place(item.entity, part)) else { continue };
             let Some(stock) = self.stocks.get(name) else { continue };
             let model = stock.model.clone();
             let shape = if broken.is_some() { kept.other_shape(name) } else { item.shape };
-            let playing = item.animation.as_ref().and_then(|(clip, time)| {
-                let mut clip_of = |name: &str| {
-                    let clip = model.clip(name);
-                    if clip.is_none() {
-                        self.troubles.push(model.no_clip(&scene.things.shapes[item.shape as usize], name));
+            let mut posed_trs = Vec::new();
+            let mut posed_weights = Vec::new();
+            let has_posed = if broken.is_some() || ragdoll.is_some() {
+                false
+            } else {
+                self.library
+                    .with_pose(item.entity, |p| {
+                        p.sample(part, &mut posed_trs, &mut posed_weights);
+                        p.is_world
+                    })
+                    .map(|is_world| {
+                        model.rig.apply_posed(&model.cooked, &mut self.poses[0], &posed_trs, &posed_weights, is_world);
+                        true
+                    })
+                    .unwrap_or(false)
+            };
+            if !has_posed {
+                let playing = item.animation.as_ref().and_then(|(clip, time)| {
+                    let mut clip_of = |name: &str| {
+                        let clip = model.clip(name);
+                        if clip.is_none() {
+                            self.troubles.push(model.no_clip(&scene.things.shapes[item.shape as usize], name));
+                        }
+                        clip
+                    };
+                    if let Some(request) = &item.pending {
+                        clip_of(request);
                     }
-                    clip
-                };
-                if let Some(request) = &item.pending {
-                    clip_of(request);
+                    let before = item.outgoing.as_ref().and_then(|(name, time, done)| Some((clip_of(name)?, *time, *done)));
+                    let clip = clip_of(clip)?;
+                    // Between two ticks clips are as far as everything else that moves.
+                    let (length, now) = (model.cooked.clips()[clip].duration, time - (1.0 - part) * scene.dt * item.rate);
+                    let is_inside = (0.0..=length).contains(&now);
+                    let now = if is_inside { now } else if item.repeats && length > 0.0 { now.rem_euclid(length) } else { now.clamp(0.0, length.max(0.0)) };
+                    Some(Playing { clip, time: now, before })
+                });
+                let [pose, other] = &mut self.poses;
+                match playing {
+                    Some(playing) => model.rig.evaluate(&model.cooked, playing, pose, other),
+                    None => model.rig.rest(&model.cooked, pose),
                 }
-                let before = item.outgoing.as_ref().and_then(|(name, time, done)| Some((clip_of(name)?, *time, *done)));
-                let clip = clip_of(clip)?;
-                // Between two ticks clips are as far as everything else that moves.
-                let (length, now) = (model.cooked.clips()[clip].duration, time - (1.0 - part) * scene.dt * item.rate);
-                let is_inside = (0.0..=length).contains(&now);
-                let now = if is_inside { now } else if item.repeats && length > 0.0 { now.rem_euclid(length) } else { now.clamp(0.0, length.max(0.0)) };
-                Some(Playing { clip, time: now, before })
-            });
-            let [pose, other] = &mut self.poses;
-            match playing {
-                Some(playing) => model.rig.evaluate(&model.cooked, playing, pose, other),
-                None => model.rig.rest(&model.cooked, pose),
             }
             let mut entity = place.matrix();
             if let Some((_, pieces)) = &broken {
@@ -564,11 +597,13 @@ impl Renderer {
         self.add_lively(c, kept, scene, part)?;
         let library = self.library.clone();
         self.letters.use_game_dir(c, library.folder().as_deref())?;
-        let (squares, whose, ground_kind) = library.ground(|plan| Ok::<_, String>((self.grounds.step(c, plan)?, plan.entity, plan.kind)))?;
+        let (squares, whose, ground_kind, ground_height) = library.ground(|plan| {
+            Ok::<_, String>((self.grounds.step(c, plan)?, plan.entity, plan.kind, plan.max_height))
+        })?;
         let has_ground = !squares.is_empty();
         if has_ground {
             let mut looks = self.looks(scene, ground_kind).to_vec();
-            looks.push(whole_material(kept.first_look()));
+            looks.push(whole_material_with_params(kept.first_look(), ground_kind, ground_height));
             let whole = kept.look(&looks) + LAYERS as u32;
             let first = kept.instance_count();
             self.grounds.trace(&mut self.rays, first, &squares);
@@ -577,18 +612,8 @@ impl Renderer {
                 kept.push(Instance { mesh, material: whole, ..square.instance }, whose, square.clusters);
             }
         }
-        self.clusters = kept.clusters;
-        self.drawn.clone_from(&kept.owners);
-        self.make_lists(c.gpu, kept.clusters)?;
-        self.textures.consume_feedback(c.gpu);
-        self.textures.load(c, self.waits)?;
-        // Those that were asked for just now may be there.
-        kept.refresh(self, scene);
-        if has_ground {
-            kept.look(&self.looks(scene, ground_kind));
-        }
-        // Push scattered trees, bushes, stones, and flowers with wind sway, motion vectors, and still rays.
-        if self.plant_scene != scene.number {
+        // Push scattered trees, bushes, stones, and flowers with leaf atlases, wind sway, and still rays.
+        if self.plant_scene != scene.number || targets.frames == 0 {
             self.plant_mats.clear();
             self.plant_scene = scene.number;
         }
@@ -596,51 +621,132 @@ impl Renderer {
         let prev_s = (scene.seconds + (part as f64 - 2.0) * scene.dt as f64) as f32;
         let wind = scene.sky.wind;
         let eye_pos = eye.place.position;
-        let plant_items = library.plants(|plan| (plan.entity, plan.items.clone()));
-        if !plant_items.1.is_empty() {
-            let plant_owner = plant_items.0;
-            for item in &plant_items.1 {
+        let (plant_owner, plant_items, plant_simple, has_impostors) =
+            library.plants(|plan| (plan.entity, plan.items.clone(), plan.style_simple, !plan.impostors.is_empty()));
+        if (!plant_items.is_empty() || has_impostors) && self.plant_atlases.is_none() {
+            if let Some(folder) = library.folder() {
+                let cache_dir = folder.join(".aero/cache");
+                if let Ok((paths, pixels)) = ensure_plant_atlases(&cache_dir) {
+                    self.foliage_pixels = pixels;
+                    self.plant_atlases = Some(paths);
+                }
+            }
+        }
+        if has_impostors && !plant_simple && self.impostor_atlas.is_none() {
+            if let Some(folder) = library.folder() {
+                let cache_dir = folder.join(".aero/cache");
+                let names: [String; IMP_SPECIES] = std::array::from_fn(|i| format!("plant_{}_1", IMP_NAMES[i]));
+                let models: [Option<&aero_assets::CookedModelData>; IMP_SPECIES] =
+                    std::array::from_fn(|i| self.stocks.get(&names[i]).map(|s| s.model.cooked.as_ref()));
+                if let Ok(Some(imp)) = ensure_impostor_atlas(&cache_dir, self.foliage_pixels.as_ref(), &models) {
+                    self.impostor_atlas = Some(imp);
+                    self.foliage_pixels = None;
+                }
+            }
+        }
+        let (fol_ids, birch_ids) = match &self.plant_atlases {
+            Some(pa) => (
+                [
+                    self.textures.number(&PictureFile::Ready(pa.foliage[0].clone())),
+                    self.textures.number(&PictureFile::Ready(pa.foliage[1].clone())),
+                    self.textures.number(&PictureFile::Ready(pa.foliage[2].clone())),
+                    0,
+                ],
+                [
+                    self.textures.number(&PictureFile::Ready(pa.birch_bark[0].clone())),
+                    self.textures.number(&PictureFile::Ready(pa.birch_bark[1].clone())),
+                    self.textures.number(&PictureFile::Ready(pa.birch_bark[2].clone())),
+                    0,
+                ],
+            ),
+            None => ([0; 4], [0; 4]),
+        };
+        let bark_ids = if !plant_items.is_empty() {
+            let files = library.paint("bark scale=2 seed=19", aero_assets::paint_tex::DEFAULT_PAINT_SIZE);
+            [
+                self.textures.number(&files[0]),
+                self.textures.number(&files[1]),
+                self.textures.number(&files[2]),
+                0,
+            ]
+        } else {
+            [0; 4]
+        };
+        if !plant_items.is_empty() {
+            for item in &plant_items {
+                let _is_tree = !item.shape_name.starts_with("plant_flower")
+                    && !item.shape_name.starts_with("plant_stone")
+                    && !item.shape_name.starts_with("plant_boulder")
+                    && !item.shape_name.starts_with("plant_bush");
                 let max_d = match item.shape_name {
-                    "plant_flower" | "plant_stone" => 85.0,
-                    "plant_bush" => 170.0,
+                    "plant_flower_0" | "plant_flower_1" | "plant_flower_2" | "plant_stone" => 78.0,
+                    s if s.starts_with("plant_bush") || s.starts_with("plant_simple_bush") => 140.0,
                     "plant_boulder" => 260.0,
-                    _ => 420.0,
+                    _ if plant_simple => 260.0,
+                    _ => 116.0,
                 };
-                if (item.position - eye_pos).length_squared() > max_d * max_d {
+                let d2 = (item.position - eye_pos).length_squared();
+                if d2 > max_d * max_d {
                     continue;
                 }
                 let Some(stock) = self.stocks.get(item.shape_name) else { continue };
                 let (m_now, _) = wind_rows(item.position, item.yaw, item.scale, item.wind_sway, wind, now_s);
                 let (m_old, _) = wind_rows(item.position, item.yaw, item.scale, item.wind_sway, wind, prev_s);
                 let (m_still, _) = wind_rows(item.position, item.yaw, item.scale, 0.0, wind, now_s);
-                let now_rows = rows(&m_now);
-                let old_rows = rows(&m_old);
-                let still_rows = rows(&m_still);
+                let (now_rows, old_rows, still_rows) = (rows(&m_now), rows(&m_old), rows(&m_still));
                 let meshes_info: Vec<_> = stock.meshes.iter().map(|m| {
                     (m.data, m.part.cluster_count, m.part.material_index, m.structure)
                 }).collect();
                 let mats = stock.model.cooked.materials();
+                let is_birch = item.shape_name.contains("birch");
+                let is_flower = item.shape_name.starts_with("plant_flower");
+                let is_stone = item.shape_name.starts_with("plant_stone") || item.shape_name.starts_with("plant_boulder");
+                let add_ray = d2 <= 82.0 * 82.0;
                 for (m_data, clusters, own, structure) in meshes_info {
                     if clusters == 0 { continue; }
+                    let cm = mats.get(own as usize).copied().unwrap_or_default();
+                    let is_leaf = !plant_simple && !is_flower && !is_stone && cm.waxy > 0.35;
+                    let is_bark = !is_leaf && !is_flower && !is_stone && cm.waxy <= 0.1;
+                    let tex_ready = if is_leaf { fol_ids[0] != 0 } else if is_bark && is_birch { birch_ids[0] != 0 } else if is_bark { bark_ids[0] != 0 } else { true };
+                    if !tex_ready {
+                        continue;
+                    }
                     let key = (item.shape_name.to_string(), own);
-                    let mat_idx = *self.plant_mats.entry(key).or_insert_with(|| {
-                        let cm = mats.get(own as usize).copied().unwrap_or_default();
-                        let md = MaterialData {
-                            color: Vec4::from_array(cm.base_color),
-                            shine: Vec3::from_array(cm.emissive) * (cm.emissive_strength * SHINE),
-                            roughness: cm.roughness,
-                            metal: cm.metallic,
-                            cutoff: cm.alpha_cutoff,
-                            clear: cm.transmission,
-                            coat: cm.clearcoat,
-                            coat_rough: cm.clearcoat_roughness.clamp(0.045, 0.3),
-                            fuzz: cm.fuzz,
-                            waxy: cm.waxy,
-                            repeat: Vec2::ONE,
-                            ..Default::default()
-                        };
-                        kept.push_material(md)
-                    });
+                    let mat_idx = match self.plant_mats.get(&key).copied() {
+                        Some(existing) if existing < kept.material_count() as u32 => existing,
+                        _ => {
+                            let mut md = MaterialData {
+                                color: Vec4::from_array(cm.base_color),
+                                shine: Vec3::from_array(cm.emissive) * (cm.emissive_strength * SHINE),
+                                roughness: cm.roughness,
+                                metal: 0.0,
+                                cutoff: 0.40,
+                                clear: cm.transmission,
+                                coat: cm.clearcoat,
+                                coat_rough: cm.clearcoat_roughness.clamp(0.045, 0.3),
+                                fuzz: cm.fuzz,
+                                waxy: cm.waxy,
+                                repeat: Vec2::ONE,
+                                ..Default::default()
+                            };
+                            if is_leaf && fol_ids[0] != 0 {
+                                md.images = fol_ids;
+                                md.flags |= HOLES;
+                                md.roughness = 0.92;
+                            } else if is_bark && is_birch && birch_ids[0] != 0 {
+                                md.images = birch_ids;
+                                md.color = Vec4::ONE;
+                                md.roughness = 1.0;
+                            } else if is_bark && bark_ids[0] != 0 {
+                                md.images = bark_ids;
+                                md.color = Vec4::new(0.86, 0.78, 0.70, 1.0);
+                                md.roughness = 1.0;
+                            }
+                            let idx = kept.push_material(md);
+                            self.plant_mats.insert(key, idx);
+                            idx
+                        }
+                    };
                     let mesh_idx = kept.push_mesh(m_data);
                     let inst = Instance {
                         rows: now_rows,
@@ -652,11 +758,24 @@ impl Renderer {
                         flags: if item.is_still { STILL } else { 0 },
                     };
                     let inst_idx = kept.push(inst, plant_owner, clusters);
-                    if let Some(st) = structure {
-                        self.rays.add_still(st, still_rows, inst_idx);
+                    if add_ray {
+                        if let (Some(st), Some(md)) = (structure, kept.try_data_of(mat_idx)) {
+                            let md = *md;
+                            self.rays.add_still_mat(st, still_rows, inst_idx, &md);
+                        }
                     }
                 }
             }
+        }
+        self.clusters = kept.clusters;
+        self.drawn.clone_from(&kept.owners);
+        self.make_lists(c.gpu, kept.clusters)?;
+        self.textures.consume_feedback(c.gpu);
+        self.textures.load(c, self.waits)?;
+        // Those that were asked for just now may be there.
+        kept.refresh(self, scene);
+        if has_ground {
+            kept.look(&self.looks(scene, ground_kind));
         }
         let (feedback, feedback_cols, feedback_rows) =
             self.textures.prepare_feedback(c, targets.size[0], targets.size[1])?;
@@ -825,6 +944,34 @@ impl Renderer {
             c.zone("grass", |c| {
                 c.begin(&Pass { colors: &colors, depth: Some(Target::keep(&targets.depth)), area, ..Default::default() });
                 c.draw_mesh(&grass, &self.plants.push, [self.plants.patch_count, GRASS_GROUPS_PER_PATCH, 1]);
+                c.end();
+            });
+            c.barrier(Commands::RASTER, Commands::COMPUTE);
+        }
+        let imp_count = if let Some(imp) = &self.impostor_atlas {
+            let ic = self.textures.number(&PictureFile::Ready(imp.color.clone()));
+            let in_ = self.textures.number(&PictureFile::Ready(imp.normal.clone()));
+            library.plants(|plan| {
+                self.plants.prepare_impostors(c, frame, plan, &imp.frames, ic, in_, now as f32)
+            })?
+        } else { 0 };
+        if imp_count > 0 {
+            let imp_cull = get("render/plant_impostor_cull.comp")?;
+            let imp_draw = get("impostors")?;
+            c.zone("impostors", |c| {
+                c.dispatch(&imp_cull, &self.plants.imp_cull_push, [imp_count.div_ceil(64), 1, 1]);
+                c.barrier(Commands::COMPUTE, Commands::INDIRECT | Commands::RASTER);
+                let colors = [
+                    Target::keep(&targets.color),
+                    Target::keep(&targets.normal),
+                    Target::keep(&targets.motion),
+                    Target::keep(&targets.glow),
+                ];
+                let area = Some([0, 0, targets.size[0], targets.size[1]]);
+                c.begin(&Pass { colors: &colors, depth: Some(Target::keep(&targets.depth)), area, ..Default::default() });
+                if let Some(args) = &self.plants.args_buf {
+                    c.draw_mesh_indirect(&imp_draw, &self.plants.imp_draw_push, args, 0);
+                }
                 c.end();
             });
             c.barrier(Commands::RASTER, Commands::COMPUTE);
@@ -1019,6 +1166,11 @@ impl Renderer {
         Ok(())
     }
 
+    /// Queues physics impact dust puffs for the next rendered frame.
+    pub fn queue_impact_dust(&mut self, items: &[crate::effects::ImpactDust]) {
+        self.effects.queue_impacts(items);
+    }
+
     /// Sprites, words and particles on top of the joined frames.
     fn draw_flat(&mut self, c: &mut Commands, targets: &Targets, scene: &Scene, eye: &Eye, part: f32, matrix: aero_math::Mat4, sun_seen: u32) -> Result<()> {
         let sky = self.sky.texture;
@@ -1068,24 +1220,38 @@ impl Renderer {
             return Ok(());
         }
         let (pipeline, bands) = (self.book.get("flat in the world")?, self.book.get("trails")?);
+        let mut slice_batch: Vec<u32> = Vec::with_capacity(32);
         c.zone("flat", |c| {
             c.barrier(Commands::COMPUTE, Commands::RASTER);
-            c.begin(&Pass { colors: &[Target::keep(&targets.topped)], ..Default::default() });
             for run in &self.flats.runs {
                 match *run {
-                    Run::Flats(first, count) => {
-                        let list = self.flat_list + first as u64 * std::mem::size_of::<Flat>() as u64;
-                        c.draw(&pipeline, &[self.frame, list], 6, count);
+                    Run::Effect(index) if index < TRAILS => slice_batch.push(index),
+                    other => {
+                        if !slice_batch.is_empty() {
+                            self.effects.draw_slices_half(c, targets, &slice_batch, &view)?;
+                            slice_batch.clear();
+                            c.barrier(Commands::RASTER, Commands::RASTER);
+                        }
+                        c.begin(&Pass { colors: &[Target::keep(&targets.topped)], ..Default::default() });
+                        match other {
+                            Run::Flats(first, count) => {
+                                let list = self.flat_list + first as u64 * std::mem::size_of::<Flat>() as u64;
+                                c.draw(&pipeline, &[self.frame, list], 6, count);
+                            }
+                            Run::Effect(index) => {
+                                let t = &trails[(index - TRAILS) as usize];
+                                let first = knots + t.first as u64 * std::mem::size_of::<Knot>() as u64;
+                                c.draw(&bands, &TrailPush { frame: self.frame, knots: first, color: t.color, count: t.count, tail: t.tail }, t.corners(), 1);
+                            }
+                        }
+                        c.end();
+                        c.barrier(Commands::RASTER, Commands::RASTER);
                     }
-                    Run::Effect(index) if index >= TRAILS => {
-                        let t = &trails[(index - TRAILS) as usize];
-                        let first = knots + t.first as u64 * std::mem::size_of::<Knot>() as u64;
-                        c.draw(&bands, &TrailPush { frame: self.frame, knots: first, color: t.color, count: t.count, tail: t.tail }, t.corners(), 1);
-                    }
-                    Run::Effect(index) => self.effects.draw(c, index, &view)?,
                 }
             }
-            c.end();
+            if !slice_batch.is_empty() {
+                self.effects.draw_slices_half(c, targets, &slice_batch, &view)?;
+            }
             c.barrier(Commands::RASTER, Commands::COMPUTE);
             Ok(())
         })

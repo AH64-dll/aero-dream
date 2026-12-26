@@ -1,0 +1,219 @@
+use super::*;
+use aero_math::Quat;
+use aero_render::Shape;
+use aero_script::abi::RayHit;
+use aero_script::Component;
+use aero_world::World;
+
+#[test]
+fn reverse_wrap_pause_and_finish() {
+    let mut a = Animator::start();
+    a.speed = -1.0;
+    assert_eq!(advance(&a, 1.0, 0.25), (0.75, 0));
+    a.looping = 0;
+    assert_eq!(advance(&a, 1.0, 0.25), (0.0, 1));
+    a.time = 0.75;
+    a.speed = 0.0;
+    assert_eq!(advance(&a, 1.0, 1.0), (0.75, 0));
+    a.speed = 2.0;
+    assert_eq!(advance(&a, 1.0, 0.25), (1.0, 1));
+}
+
+#[test]
+fn reverse_keeps_both_cursors_and_complements_the_weight() {
+    let mut a = Animator::start();
+    a.active_shape = Text(10);
+    a.active = Text(1);
+    a.previous = Text(2);
+    a.clip = Text(2);
+    a.time = 0.25;
+    a.previous_time = 1.5;
+    a.blend = 2.0;
+    a.blend_elapsed = 0.5;
+    select_clip(&mut a, Text(10), 3.0);
+    assert_eq!((a.active, a.previous), (Text(2), Text(1)));
+    assert_eq!((a.time, a.previous_time, a.blend_elapsed), (1.5, 0.25, 1.5));
+    a.clip = Text(1);
+    select_clip(&mut a, Text(10), 0.75);
+    assert_eq!((a.time, a.previous_time, a.blend_elapsed), (0.25, 1.5, 0.5));
+}
+
+#[test]
+fn pending_switch_can_be_replaced_cancelled_or_cut() {
+    let mut a = Animator::start();
+    a.active_shape = Text(10);
+    a.active = Text(1);
+    a.previous = Text(2);
+    a.blend_elapsed = 0.05;
+    a.time = 0.75;
+    for id in [3, 4, 1, 5] {
+        a.clip = Text(id);
+        select_clip(&mut a, Text(10), 2.0);
+        assert_eq!((a.active, a.previous, a.time), (Text(1), Text(2), 0.75));
+    }
+    a.blend = 0.0;
+    select_clip(&mut a, Text(10), 2.0);
+    assert_eq!((a.active, a.time), (Text(5), 0.0));
+    a.blend = 1.0;
+    a.speed = -1.0;
+    select_clip(&mut a, Text(11), 3.5);
+    assert_eq!((a.previous, a.active_shape, a.time), (Text(0), Text(11), 3.5));
+}
+
+struct StepFloor(f32);
+
+impl System for StepFloor {
+    fn name(&self) -> &'static str { "step_floor" }
+    fn step(&mut self, _: &mut World, _: &Around) {}
+    fn ray(&self, ask: &RayAsk) -> Option<RayHit> {
+        let y = if ask.from.x < 0.0 { self.0 } else { 0.0 };
+        let dist = ask.from.y - y;
+        (dist >= 0.0 && dist <= ask.reach).then(|| RayHit {
+            entity: Entity::NONE,
+            point: Vec3::new(ask.from.x, y, ask.from.z),
+            normal: Vec3::Y,
+            distance: dist,
+        })
+    }
+}
+
+fn make_world(count: usize) -> (World, Library) {
+    let mut world = World::new();
+    for s in aero_script::engine_schemas() {
+        world.define(s).unwrap();
+    }
+    let lib = Library::default();
+    let shape = make_test_humanoid();
+    lib.put("humanoid", &shape).unwrap();
+    let t_place = world.table_number("place").unwrap();
+    let t_model = world.table_number("model").unwrap();
+    let t_walker = world.table_number("walker").unwrap();
+    let t_loco = world.table_number("locomotion").unwrap();
+    let shape_id = world.texts.put("humanoid");
+    for i in 0..count {
+        let name = format!("h{i}");
+        let e = world.spawn(Some(&name));
+        for t in [t_place, t_model, t_walker, t_loco] {
+            world.add(e, t).unwrap();
+        }
+        world.set(e, "place", "position", &Value::Vec3(Vec3::new((i % 20) as f32 * 2.0, 0.9, (i / 20) as f32 * 2.0))).unwrap();
+        world.set(e, "model", "shape", &Value::Text(shape_id)).unwrap();
+        world.set(e, "walker", "velocity", &Value::Vec3(Vec3::new(0.0, 0.0, -2.0))).unwrap();
+        world.set(e, "walker", "grounded", &Value::U32(1)).unwrap();
+    }
+    (world, lib)
+}
+
+fn make_test_humanoid() -> Shape {
+    let mut out = Shape { has_morphs: true, ..Shape::default() };
+    for bone in 0..11u16 {
+        let y = -0.9 + bone as f32 * 0.15;
+        let base = out.positions.len() as u32;
+        out.positions.extend([
+            Vec3::new(-0.05, y, 0.0),
+            Vec3::new(0.05, y, 0.0),
+            Vec3::new(0.0, y + 0.1, 0.0),
+        ]);
+        out.normals.extend([Vec3::Z; 3]);
+        out.uvs.extend([aero_math::Vec2::ZERO; 3]);
+        out.colors.extend([aero_math::Vec4::ONE; 3]);
+        out.joints.extend([[bone, 0, 0, 0]; 3]);
+        out.weights.extend([aero_math::Vec4::new(1.0, 0.0, 0.0, 0.0); 3]);
+        out.triangles.push([base, base + 1, base + 2]);
+    }
+    out
+}
+
+#[test]
+fn deterministic_across_1_2_6_threads_and_save_load() {
+    let run = |threads: usize, save_at: Option<usize>| {
+        let (mut world, lib) = make_world(24);
+        let mut pb = Playback::new(lib.clone());
+        let pool = Pool::new(threads);
+        for tick in 0..20 {
+            if save_at == Some(tick) {
+                let state = pb.save();
+                let mut pb2 = Playback::new(lib.clone());
+                pb2.load(&world, &state).unwrap();
+                pb = pb2;
+            }
+            pb.step(&mut world, &Around::alone(&pool, 1.0 / 60.0));
+            world.end_tick();
+        }
+        let mut phases = Vec::new();
+        for i in 0..24 {
+            let e = world.find(&format!("h{i}")).unwrap();
+            let Value::F32(p) = world.get(e, "locomotion", "phase").unwrap() else { panic!() };
+            phases.push(p.to_bits());
+        }
+        phases
+    };
+    let p1 = run(1, None);
+    let p2 = run(2, None);
+    let p6 = run(6, None);
+    let ps = run(2, Some(10));
+    assert_eq!(p1, p2, "1 vs 2 threads differ");
+    assert_eq!(p1, p6, "1 vs 6 threads differ");
+    assert_eq!(p1, ps, "save/load mid-walk differs");
+}
+
+#[test]
+fn foot_ik_layers_springs_and_hand_attachment() {
+    let (mut world, lib) = make_world(1);
+    let hero = world.find("h0").unwrap();
+    world.set(hero, "place", "position", &Value::Vec3(Vec3::new(0.0, 0.9, 0.0))).unwrap();
+    let t_anim = world.table_number("animator").unwrap();
+    let t_spring = world.table_number("spring_bone").unwrap();
+    world.add(hero, t_anim).unwrap();
+    world.add(hero, t_spring).unwrap();
+    let wave = world.texts.put("wave");
+    let mask = world.texts.put("upper_arm_r");
+    let hit = world.texts.put("hit");
+    let tail = world.texts.put("upper_arm_l");
+    world.set(hero, "animator", "layer_clip", &Value::Text(wave)).unwrap();
+    world.set(hero, "animator", "layer_mask", &Value::Text(mask)).unwrap();
+    world.set(hero, "animator", "additive_clip", &Value::Text(hit)).unwrap();
+    world.set(hero, "animator", "additive_time", &Value::F32(0.1)).unwrap();
+    world.set(hero, "spring_bone", "joint", &Value::Text(tail)).unwrap();
+    world.set(hero, "spring_bone", "count", &Value::U32(3)).unwrap();
+
+    // Sword attached to hero's right hand.
+    let sword = world.spawn(Some("sword"));
+    let t_place = world.table_number("place").unwrap();
+    world.add(sword, t_place).unwrap();
+    let hand_r = world.texts.put("hand_r");
+    world.set(sword, "place", "parent", &Value::Entity(hero)).unwrap();
+    world.set(sword, "place", "joint", &Value::Text(hand_r)).unwrap();
+    world.set(sword, "place", "rotation", &Value::Quat(Quat::IDENTITY)).unwrap();
+
+    let mut pb = Playback::new(lib.clone());
+    let pool = Pool::new(2);
+    let earlier: Vec<Box<dyn System>> = vec![Box::new(StepFloor(-0.18))];
+    for _ in 0..4 {
+        pb.step(&mut world, &Around::after(&earlier, &pool, 1.0 / 60.0));
+        world.end_tick();
+    }
+    let hand_world = lib.child_place(sword, 1.0).expect("hand socket resolved");
+    assert!(hand_world.position.y > 0.5 && hand_world.position.is_finite(), "hand={:?}", hand_world.position);
+    assert!(!pb.springs.is_empty(), "spring chain not stepped");
+}
+
+#[test]
+fn bench_200_walking_humanoids() {
+    let (mut world, lib) = make_world(200);
+    let mut pb = Playback::new(lib);
+    let pool = Pool::new(6);
+    for _ in 0..5 {
+        pb.step(&mut world, &Around::alone(&pool, 1.0 / 60.0));
+        world.end_tick();
+    }
+    let started = std::time::Instant::now();
+    let ticks = 30;
+    for _ in 0..ticks {
+        pb.step(&mut world, &Around::alone(&pool, 1.0 / 60.0));
+        world.end_tick();
+    }
+    let ms = started.elapsed().as_secs_f64() * 1000.0 / ticks as f64;
+    eprintln!("200 walking humanoids (6 threads): {ms:.3} ms/tick");
+    assert!(ms < 20.0, "unexpectedly slow debug tick: {ms:.3} ms");
+}

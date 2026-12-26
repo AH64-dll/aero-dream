@@ -1,8 +1,18 @@
 //! Raycast vehicle controller with suspension, tire friction curves, engine, and gearbox.
 
 use crate::types::{BodyId, QueryFilter};
+use crate::vehicle_kinds::{step_bike_balance, step_boat, step_hovercraft, step_plane, VehicleKind};
 use crate::world::World;
 use aero_math::{Quat, Ray, Vec3};
+
+/// Pacejka Magic Formula producing normalized grip in `[-D..D]` from slip angle or ratio.
+#[inline]
+pub fn pacejka(slip: f32, stiffness_b: f32, shape_c: f32, peak_d: f32, curve_e: f32) -> f32 {
+    let bx = stiffness_b * slip;
+    let at = aero_math::atan2(bx, 1.0);
+    let arg = shape_c * aero_math::atan2(bx - curve_e * (bx - at), 1.0);
+    peak_d * aero_math::sin(arg)
+}
 
 /// Configuration for one wheel attached in chassis local coordinates.
 #[derive(Clone, Copy, Debug)]
@@ -95,17 +105,22 @@ pub struct VehicleInput {
     pub manual_gear: Option<i32>,
 }
 
-/// Stateful raycast vehicle bound to a dynamic chassis body in `World`.
+/// Stateful raycast vehicle supporting cars, motorbikes, boats, hovercraft, and simple planes.
 #[derive(Clone, Debug)]
 pub struct Vehicle {
     pub chassis: BodyId,
+    pub kind: VehicleKind,
     pub drivetrain: Drivetrain,
     pub wheels: Vec<WheelDesc>,
     pub states: Vec<WheelState>,
     pub gear: i32,
     pub rpm: f32,
     pub max_steer_angle: f32,
+    /// Speed (m/s) at which maximum steering angle halves for high-speed stability.
+    pub steer_speed_falloff: f32,
     pub max_brake_force: f32,
+    /// Optional water surface height sampled by boats and hovercraft.
+    pub water_level: Option<f32>,
     pub filter: QueryFilter,
 }
 
@@ -116,19 +131,27 @@ impl Vehicle {
         filter.ignore_body = chassis;
         Self {
             chassis,
+            kind: VehicleKind::Car,
             drivetrain,
             wheels,
             states: vec![WheelState { ground_body: BodyId::INVALID, ..WheelState::default() }; count],
             gear: 1,
             rpm: drivetrain.idle_rpm,
             max_steer_angle: 0.55,
+            steer_speed_falloff: 20.0,
             max_brake_force: 9000.0,
+            water_level: None,
             filter,
         }
     }
 
-    /// Steps suspension rays, anti-roll forces, engine RPM/gears, and tire impulses.
+    /// Steps suspension, tire slip curves, and specialized vehicle modes (`Bike`, `Boat`, `Hovercraft`, `Plane`).
     pub fn step(&mut self, world: &mut World, input: VehicleInput, dt: f32) {
+        self.step_with_pitch(world, input, 0.0, dt);
+    }
+
+    /// Steps vehicle dynamics with an optional airplane pitch input (`-1..=1`).
+    pub fn step_with_pitch(&mut self, world: &mut World, input: VehicleInput, pitch: f32, dt: f32) {
         if dt <= 0.0 || !dt.is_finite() || !world.is_valid(self.chassis) {
             return;
         }
@@ -136,11 +159,59 @@ impl Vehicle {
         let rot = world.rotation(self.chassis).unwrap_or(Quat::IDENTITY);
         let chassis_vel = world.linear_velocity(self.chassis).unwrap_or(Vec3::ZERO);
         let chassis_w = world.angular_velocity(self.chassis).unwrap_or(Vec3::ZERO);
-        let fwd_world = rot * -Vec3::Z;
-        let forward_speed = chassis_vel.dot(fwd_world);
         let throttle = input.throttle.clamp(0.0, 1.0);
         let brake = input.brake.clamp(0.0, 1.0);
         let steer_in = input.steer.clamp(-1.0, 1.0);
+        let max_thrust = (self.drivetrain.max_engine_torque * self.drivetrain.final_drive * 3.2).max(1500.0);
+
+        // Allow parked sleeping vehicles to stay asleep until driven, bumped, or unsupported.
+        let sleeping = world.is_asleep(self.chassis) == Some(true);
+        let no_input = throttle < 0.001 && brake < 0.001 && steer_in.abs() < 0.001 && pitch.abs() < 0.001;
+        if sleeping && no_input && matches!(self.kind, VehicleKind::Car | VehicleKind::Bike) {
+            let support_lost = self.states.iter().any(|s| s.grounded && !world.is_valid(s.ground_body));
+            if !support_lost {
+                return;
+            }
+            world.wake_body(self.chassis);
+        }
+
+        match self.kind {
+            VehicleKind::Boat => {
+                step_boat(
+                    world, self.chassis, pos, rot, chassis_vel, chassis_w,
+                    throttle, brake, steer_in, self.water_level, max_thrust, dt,
+                );
+                return;
+            }
+            VehicleKind::Hovercraft => {
+                step_hovercraft(
+                    world, self.chassis, pos, rot, chassis_vel, chassis_w,
+                    throttle, brake, steer_in, self.water_level, max_thrust, &self.filter, dt,
+                );
+                return;
+            }
+            VehicleKind::Plane => {
+                step_plane(
+                    world, self.chassis, pos, rot, chassis_vel, chassis_w,
+                    throttle, brake, steer_in, pitch.clamp(-1.0, 1.0), max_thrust, dt,
+                );
+                // Keep landing gear active while rolling on ground.
+                if pos.y > 40.0 {
+                    return;
+                }
+            }
+            VehicleKind::Bike => {
+                step_bike_balance(world, self.chassis, rot, chassis_vel, chassis_w, steer_in, dt);
+            }
+            VehicleKind::Car => {}
+        }
+
+        let fwd_world = rot * -Vec3::Z;
+        let forward_speed = chassis_vel.dot(fwd_world);
+        // Speed-dependent steering keeps low-speed turning tight and high-speed driving stable.
+        let falloff = self.steer_speed_falloff.max(4.0);
+        let speed_ratio = forward_speed.abs() / falloff;
+        let eff_max_steer = self.max_steer_angle / (1.0 + speed_ratio * speed_ratio);
 
         // Update gear selection & engine RPM from average driven wheel angular speed.
         if let Some(mg) = input.manual_gear {
@@ -188,10 +259,27 @@ impl Vehicle {
             let anchor_w = pos + rot * w.anchor_local;
             let dir_w = (rot * w.suspension_dir_local).normalize_or(-Vec3::Y);
             let max_len = w.rest_length + w.radius;
-            let ray = Ray { origin: anchor_w, direction: dir_w };
-            ray_hits[i] = world.raycast(&ray, max_len, &self.filter);
+            // Multi-ray curved wheel profile rolls cleanly over stairs and rubble edges.
+            let steer_a = if w.steered { steer_in * eff_max_steer } else { 0.0 };
+            let w_fwd = (rot * Quat::from_axis_angle(Vec3::Y, steer_a) * -Vec3::Z).normalize_or(fwd_world);
+            let mut best = world.raycast(&Ray { origin: anchor_w, direction: dir_w }, max_len, &self.filter);
+            for side in [-1.0f32, 1.0f32] {
+                let dx = side * (w.radius * 0.45);
+                let rim_drop = w.radius - (w.radius * w.radius - dx * dx).max(0.0).sqrt();
+                let side_origin = anchor_w + w_fwd * dx;
+                let side_len = (max_len - rim_drop).max(0.05);
+                if let Some(sh) = world.raycast(&Ray { origin: side_origin, direction: dir_w }, side_len, &self.filter) {
+                    let adj_t = sh.t + rim_drop;
+                    if best.is_none_or(|b| adj_t < b.t) {
+                        let mut h = sh;
+                        h.t = adj_t;
+                        best = Some(h);
+                    }
+                }
+            }
+            ray_hits[i] = best;
             self.states[i].prev_compression = self.states[i].compression;
-            self.states[i].steer_angle = if w.steered { steer_in * self.max_steer_angle } else { 0.0 };
+            self.states[i].steer_angle = steer_a;
         }
 
         // Apply suspension spring + damper forces.
@@ -245,7 +333,12 @@ impl Vehicle {
             }
             let dir_w = (rot * w.suspension_dir_local).normalize_or(-Vec3::Y);
             let push_dir = -dir_w;
-            world.apply_impulse_at(self.chassis, push_dir * (f_susp * dt), st.contact_point);
+            let resting = no_input && chassis_vel.length_squared() < 0.04 && chassis_w.length_squared() < 0.04;
+            if resting {
+                world.apply_impulse_at_no_wake(self.chassis, push_dir * (f_susp * dt), st.contact_point);
+            } else {
+                world.apply_impulse_at(self.chassis, push_dir * (f_susp * dt), st.contact_point);
+            }
 
             let wheel_rot = rot * Quat::from_axis_angle(Vec3::Y, st.steer_angle);
             let w_fwd = (wheel_rot * -Vec3::Z).normalize_or(fwd_world);
@@ -257,14 +350,22 @@ impl Vehicle {
             let v_long = rel_v.dot(w_fwd);
             let v_lat = rel_v.dot(w_right);
 
-            // Simplified Pacejka-style slip response saturated by load * grip.
+            // Pacejka Magic Formula tire slip curve with combined friction ellipse.
             let lat_grip = if input.handbrake && w.handbrake {
-                w.grip_lateral * 0.25
+                w.grip_lateral * 0.28
             } else {
                 w.grip_lateral
             };
             let max_lat = f_susp * lat_grip;
-            let f_lat = (-v_lat * chassis_mass * 2.5).clamp(-max_lat, max_lat);
+            let max_long = f_susp * w.grip_longitudinal;
+            let slip_angle = aero_math::atan2(v_lat, v_long.abs().max(0.6));
+            let lat_curve = pacejka(-slip_angle, 8.5, 1.4, 1.0, 0.92);
+            let max_lat_stop = (v_lat.abs() * chassis_mass) / (dt * n_wheels as f32).max(1e-4);
+            let mut f_lat = (lat_curve * max_lat).clamp(-max_lat_stop, max_lat_stop);
+            if v_long.abs() < 0.35 && v_lat.abs() < 0.35 && no_input {
+                // Static parking friction holds parked vehicles dead still so they sleep promptly.
+                f_lat = (-v_lat * chassis_mass / (dt * n_wheels as f32).max(1e-4)).clamp(-max_lat, max_lat);
+            }
 
             let mut f_long = if w.driven { driven_share / w.radius.max(0.05) } else { 0.0 };
             if brake > 0.0 || (input.handbrake && w.handbrake) {
@@ -276,12 +377,34 @@ impl Vehicle {
                 let sign = if v_long >= 0.0 { -1.0 } else { 1.0 };
                 let max_stop = (v_long.abs() * chassis_mass) / (dt * n_wheels as f32).max(1e-4);
                 f_long += sign * bf.min(max_stop);
+            } else if throttle < 0.001 && v_long.abs() < 0.4 {
+                let max_stop = (v_long.abs() * chassis_mass) / (dt * n_wheels as f32).max(1e-4);
+                f_long -= v_long.signum() * max_stop.min(max_long * 0.25);
             }
-            let max_long = f_susp * w.grip_longitudinal;
-            f_long = f_long.clamp(-max_long, max_long);
+            // Combined friction ellipse prevents simultaneous full braking and full cornering grip.
+            let nx = if max_long > 1e-4 { f_long / max_long } else { 0.0 };
+            let ny = if max_lat > 1e-4 { f_lat / max_lat } else { 0.0 };
+            let ell = (nx * nx + ny * ny).sqrt();
+            if ell > 1.0 {
+                f_long /= ell;
+                f_lat /= ell;
+            }
 
             let tire_imp = (w_fwd * f_long + w_right * f_lat) * dt;
-            world.apply_impulse_at(self.chassis, tire_imp, st.contact_point);
+            // For a balancing two-wheeler, apply lateral tire impulse near the roll center to avoid instant flip.
+            let tire_pt = if self.kind == VehicleKind::Bike {
+                let lat_off = w_fwd * (st.contact_point - pos).dot(w_fwd);
+                pos + lat_off
+            } else {
+                st.contact_point
+            };
+            if resting {
+                if tire_imp.length_squared() > 1e-8 {
+                    world.apply_impulse_at_no_wake(self.chassis, tire_imp, tire_pt);
+                }
+            } else if tire_imp.length_squared() > 1e-8 || !no_input {
+                world.apply_impulse_at(self.chassis, tire_imp, tire_pt);
+            }
             st.spin_speed = v_long / w.radius.max(0.05);
             st.spin_angle += st.spin_speed * dt;
         }

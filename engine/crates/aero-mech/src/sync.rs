@@ -314,7 +314,12 @@ impl Mechanics {
                 }
 
                 if friction.to_bits() != slot.last_friction_w || bounce.to_bits() != slot.last_bounce_w {
-                    let mat = Material { friction, restitution: bounce, ..Material::default() };
+                    let mat = Material {
+                        friction,
+                        restitution: bounce,
+                        kind: aero_physics::MAT_STONE,
+                        ..Material::default()
+                    };
                     self.phys.set_material(bid, mat);
                     slot.last_friction_w = friction.to_bits();
                     slot.last_bounce_w = bounce.to_bits();

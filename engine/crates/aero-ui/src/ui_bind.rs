@@ -1,8 +1,8 @@
 //! Live `entity.component.field` world binding, smooth value interpolation, and `UiTree` builder.
 use crate::layout::{Edges, LayoutMode, LayoutSpec, NodeId, SizeVal, UiTree};
 use crate::motion::MotionState;
-use crate::text::TextSpan;
-use crate::theme::{srgb, Shadow, Style};
+use crate::text::{TextAlign, TextSpan};
+use crate::theme::{srgb, Gradient, NineSlice, Shadow, Style};
 use crate::ui_doc::{UiNodeDoc, UiNodeKind, UiScreenDoc, UiSize};
 use crate::widgets::WidgetKind;
 use aero_math::{Vec2, Vec4};
@@ -106,24 +106,51 @@ fn lookup_world(world: &World, path: &str) -> Option<Value> {
     world.get(entity, comp, field).ok()
 }
 
-/// Maps retained `NodeId` to declared `does=` event name and optional label.
+/// Maps retained `NodeId` to declared `does=` event name, label, and image asset names.
 #[derive(Clone, Debug, Default)]
 pub struct ActionMap {
     pub events: BTreeMap<NodeId, String>,
     pub labels: BTreeMap<NodeId, String>,
+    /// Image asset paths referenced by `image=` / `src=`, indexed by `image_id` (`>= 1`).
+    pub images: Vec<String>,
 }
 
-/// Build a full `UiTree` from a parsed `UiScreenDoc` and current `BindingState`.
+impl ActionMap {
+    fn register_image(&mut self, name: &str, explicit_id: u32) -> u32 {
+        if explicit_id > 0 {
+            return explicit_id;
+        }
+        if name.is_empty() {
+            return 0;
+        }
+        if let Some(pos) = self.images.iter().position(|s| s == name) {
+            return pos as u32 + 1;
+        }
+        self.images.push(name.to_string());
+        self.images.len() as u32
+    }
+}
+
+fn subtree_has_rtl(doc: &UiNodeDoc) -> bool {
+    doc.props.rtl
+        || crate::font_face::has_arabic(&doc.props.label)
+        || crate::font_face::has_arabic(&doc.props.prefix)
+        || crate::font_face::has_arabic(&doc.props.suffix)
+        || doc.children.iter().any(subtree_has_rtl)
+}
+
+/// Build a `UiTree` in unscaled 1080p logical units; `UiTree::layout` scales every metric uniformly.
 pub fn build_screen_tree(
     screen: &UiScreenDoc,
     binds: &BindingState,
     error_banner: Option<&str>,
     opacity: f32,
     slide_y: f32,
-    font_scale: f32,
+    _font_scale: f32,
 ) -> (UiTree, ActionMap) {
     let mut tree = UiTree::new();
     let mut actions = ActionMap::default();
+    let screen_rtl = screen.children.iter().any(subtree_has_rtl);
     let root_style = Style {
         fill: screen.bg,
         opacity: opacity.clamp(0.0, 1.0),
@@ -134,18 +161,19 @@ pub fn build_screen_tree(
         width: SizeVal::Percent(1.0),
         height: SizeVal::Percent(1.0),
         pos: Vec2::new(0.0, slide_y),
+        rtl: screen_rtl,
         ..LayoutSpec::default()
     };
     let root = tree.add_node(None, WidgetKind::Container, root_layout, root_style);
     for child in &screen.children {
-        add_doc_node(&mut tree, &mut actions, root, child, binds, font_scale);
+        add_doc_node(&mut tree, &mut actions, root, child, binds, screen_rtl);
     }
     if let Some(err) = error_banner {
-        let banner = tree.add_node(
+        let _ = tree.add_node(
             Some(root),
             WidgetKind::Text {
-                spans: vec![TextSpan::plain(err, 14.0 * font_scale, srgb(255, 226, 226, 255).to_array())],
-                align: crate::text::TextAlign::Start,
+                spans: vec![TextSpan::plain(err, 14.0, srgb(255, 226, 226, 255).to_array())],
+                align: TextAlign::Start,
                 effect: None,
             },
             LayoutSpec {
@@ -160,7 +188,6 @@ pub fn build_screen_tree(
                 .with_border(1.5, srgb(248, 113, 113, 255))
                 .with_radius(8.0),
         );
-        let _ = banner;
     }
     (tree, actions)
 }
@@ -174,27 +201,30 @@ fn to_size(s: Option<UiSize>) -> SizeVal {
     }
 }
 
+fn lighten(c: Vec4, d: f32) -> Vec4 {
+    Vec4::new((c.x + d).clamp(0.0, 1.0), (c.y + d).clamp(0.0, 1.0), (c.z + d).clamp(0.0, 1.0), c.w)
+}
+
 fn add_doc_node(
     tree: &mut UiTree,
     actions: &mut ActionMap,
     parent: NodeId,
     doc: &UiNodeDoc,
     binds: &BindingState,
-    font_scale: f32,
+    parent_rtl: bool,
 ) -> NodeId {
     let p = &doc.props;
-    let is_light = false;
-    let text_col = p.color.unwrap_or_else(|| if is_light { srgb(15, 23, 42, 255) } else { srgb(241, 245, 249, 255) });
+    let text_col = p.color.unwrap_or_else(|| srgb(241, 245, 249, 255));
     let mut style = Style {
         fill: p.bg,
         border_color: p.border.unwrap_or(Vec4::ZERO),
-        border_width: if p.border.is_some() { p.border_w.max(1.5) } else { p.border_w },
+        border_width: if p.border.is_some() { p.border_w.max(1.0) } else { p.border_w },
         radii: [p.radius; 4],
         backdrop_blur: p.blur,
         text_color: text_col,
         ..Style::default()
     };
-    let auto_rtl = p.rtl || crate::font_face::has_arabic(&p.label) || crate::font_face::has_arabic(&p.prefix);
+    let node_rtl = parent_rtl || subtree_has_rtl(doc);
     let mut layout = LayoutSpec {
         mode: match doc.kind {
             UiNodeKind::Row => LayoutMode::Row,
@@ -203,29 +233,49 @@ fn add_doc_node(
         },
         width: to_size(p.width),
         height: to_size(p.height),
-        padding: p.pad.unwrap_or_default(),
+        padding: p.pad.unwrap_or_else(|| {
+            if matches!(doc.kind, UiNodeKind::Panel) { Edges::all(18.0) } else { Edges::default() }
+        }),
         gap: Vec2::new(p.gap, p.gap),
         anchor: p.anchor,
-        rtl: auto_rtl,
+        rtl: node_rtl,
         ..LayoutSpec::default()
     };
     if matches!(doc.kind, UiNodeKind::Panel) {
         if style.fill.is_none() {
-            style.fill = Some(srgb(15, 23, 42, 224));
+            style.fill = Some(srgb(15, 22, 36, 228));
+            style.gradient = Some(Gradient::Linear {
+                angle_rad: 1.5708,
+                start: srgb(22, 31, 49, 234),
+                end: srgb(11, 17, 29, 236),
+            });
         }
         if style.border_width == 0.0 {
-            style.border_color = srgb(100, 116, 139, 90);
+            style.border_color = srgb(148, 163, 184, 58);
             style.border_width = 1.0;
         }
         if p.radius == 0.0 {
-            style.radii = [12.0; 4];
+            style.radii = [14.0; 4];
         }
         style.shadow = Some(Shadow {
-            offset: Vec2::new(0.0, 8.0),
-            blur: 18.0,
+            offset: Vec2::new(0.0, 10.0),
+            blur: 24.0,
             spread: 0.0,
-            color: srgb(2, 6, 23, 140),
+            color: srgb(2, 6, 23, 150),
         });
+    }
+    if let Some(ns) = p.nine_slice {
+        let img_id = actions.register_image(&p.image, p.image_id);
+        if img_id > 0 {
+            style.nine_slice = Some(NineSlice {
+                image_id: img_id,
+                left: ns[0],
+                right: ns[1],
+                top: ns[2],
+                bottom: ns[3],
+                uv_border: Vec4::new(0.25, 0.25, 0.25, 0.25),
+            });
+        }
     }
 
     let widget = match doc.kind {
@@ -238,14 +288,16 @@ fn add_doc_node(
                 p.label.clone()
             };
             let align = if p.align_center {
-                crate::text::TextAlign::Center
+                TextAlign::Center
+            } else if p.align_end || node_rtl {
+                TextAlign::End
             } else {
-                crate::text::TextAlign::Start
+                TextAlign::Start
             };
             WidgetKind::Text {
                 spans: vec![TextSpan {
                     text: body,
-                    size: p.size * font_scale,
+                    size: p.size,
                     color: text_col.to_array(),
                     bold: p.bold,
                     italic: false,
@@ -259,7 +311,7 @@ fn add_doc_node(
             let val = binds.read_num(&p.value, 60.0);
             let max = binds.read_num(&p.max, 100.0).max(0.001);
             if layout.height == SizeVal::Auto {
-                layout.height = SizeVal::Px(22.0 * font_scale.max(1.0));
+                layout.height = SizeVal::Px(18.0);
             }
             if layout.width == SizeVal::Auto {
                 layout.width = SizeVal::Px(240.0);
@@ -273,23 +325,38 @@ fn add_doc_node(
         }
         UiNodeKind::Button => {
             if layout.height == SizeVal::Auto {
-                layout.height = SizeVal::Px((p.size * 2.4).max(40.0) * font_scale.min(1.35));
+                layout.height = SizeVal::Px((p.size * 2.6).max(42.0));
             }
             if layout.width == SizeVal::Auto {
-                layout.width = SizeVal::Px(190.0 * font_scale.min(1.25));
+                layout.width = SizeVal::Px(220.0);
             }
             if style.fill.is_none() {
-                style.fill = Some(srgb(37, 99, 235, 240));
+                let base = match p.variant.as_str() {
+                    "secondary" | "subtle" => srgb(38, 49, 72, 238),
+                    "danger" => srgb(185, 42, 52, 244),
+                    "ghost" => srgb(255, 255, 255, 18),
+                    _ => srgb(45, 114, 242, 245),
+                };
+                style.fill = Some(base);
+                style.gradient = Some(Gradient::Linear {
+                    angle_rad: 1.5708,
+                    start: lighten(base, 0.05),
+                    end: lighten(base, -0.04),
+                });
+            }
+            if style.border_width == 0.0 {
+                style.border_color = srgb(255, 255, 255, 36);
+                style.border_width = 1.0;
             }
             if style.radii[0] == 0.0 {
-                style.radii = [p.radius.max(8.0); 4];
+                style.radii = [p.radius.max(10.0); 4];
             }
-            WidgetKind::Button { label: p.label.clone(), font_size: p.size * font_scale, pressed: false }
+            WidgetKind::Button { label: p.label.clone(), font_size: p.size, pressed: false }
         }
         UiNodeKind::Toggle => {
             let checked = if !p.bind.is_empty() { binds.read_bool(&p.bind, p.checked) } else { p.checked };
             if layout.height == SizeVal::Auto {
-                layout.height = SizeVal::Px(32.0 * font_scale.min(1.3));
+                layout.height = SizeVal::Px(32.0);
             }
             WidgetKind::Toggle { label: p.label.clone(), checked }
         }
@@ -300,7 +367,7 @@ fn add_doc_node(
                 p.slider_val
             };
             if layout.height == SizeVal::Auto {
-                layout.height = SizeVal::Px(28.0 * font_scale.min(1.3));
+                layout.height = SizeVal::Px(28.0);
             }
             if layout.width == SizeVal::Auto {
                 layout.width = SizeVal::Px(220.0);
@@ -309,14 +376,18 @@ fn add_doc_node(
         }
         UiNodeKind::Image => {
             if layout.width == SizeVal::Auto {
-                layout.width = SizeVal::Px(96.0);
+                layout.width = SizeVal::Px(if p.icon.is_empty() { 96.0 } else { 24.0 });
             }
             if layout.height == SizeVal::Auto {
-                layout.height = SizeVal::Px(96.0);
+                layout.height = SizeVal::Px(if p.icon.is_empty() { 96.0 } else { 24.0 });
             }
-            style.image = Some((p.image_id, Vec4::new(0.0, 0.0, 1.0, 1.0)));
-            if style.fill.is_none() {
-                style.fill = Some(srgb(51, 65, 85, 220));
+            if p.icon.is_empty() {
+                let img_id = actions.register_image(&p.image, p.image_id);
+                if img_id > 0 && style.nine_slice.is_none() {
+                    style.image = Some((img_id, Vec4::new(0.0, 0.0, 1.0, 1.0)));
+                } else if style.fill.is_none() && style.nine_slice.is_none() {
+                    style.fill = Some(srgb(51, 65, 85, 220));
+                }
             }
             WidgetKind::Container
         }
@@ -325,17 +396,17 @@ fn add_doc_node(
                 layout.width = SizeVal::Px(300.0);
             }
             if layout.height == SizeVal::Auto {
-                layout.height = SizeVal::Px(220.0);
+                layout.height = SizeVal::Px(200.0);
             }
             if style.fill.is_none() {
-                style.fill = Some(srgb(15, 23, 42, 200));
+                style.fill = Some(srgb(15, 23, 42, 210));
             }
-            style.border_color = srgb(71, 85, 105, 140);
+            style.border_color = srgb(100, 116, 139, 95);
             style.border_width = 1.0;
-            style.radii = [p.radius.max(8.0); 4];
+            style.radii = [p.radius.max(10.0); 4];
             WidgetKind::VirtualList {
                 item_count: p.items.len(),
-                row_height: p.row_h * font_scale.min(1.3),
+                row_height: p.row_h,
                 scroll_y: 0.0,
                 selected: p.selected,
                 items: p.items.clone(),
@@ -345,6 +416,10 @@ fn add_doc_node(
     let id = tree.add_node(Some(parent), widget, layout, style);
     if let Some(n) = tree.get_mut(id) {
         n.label = if !p.label.is_empty() { p.label.clone() } else { p.id.clone() };
+        n.enabled = !p.disabled;
+        if !p.icon.is_empty() {
+            n.icon = Some(p.icon.clone());
+        }
     }
     if !p.does.is_empty() {
         actions.events.insert(id, p.does.clone());
@@ -355,16 +430,23 @@ fn add_doc_node(
         actions.labels.insert(id, p.id.clone());
     }
     for ch in &doc.children {
-        add_doc_node(tree, actions, id, ch, binds, font_scale);
+        add_doc_node(tree, actions, id, ch, binds, node_rtl);
     }
     id
 }
 
 /// Apply smooth screen fade/slide offsets on the root node via `MotionState`.
-pub fn apply_screen_transition(motion: &mut MotionState, _root: NodeId, alpha: &mut f32, slide: &mut f32, target_slide: f32, dt: f32, fade_s: f32) {
+pub fn apply_screen_transition(
+    _motion: &mut MotionState,
+    _root: NodeId,
+    alpha: &mut f32,
+    slide: &mut f32,
+    _target_slide: f32,
+    dt: f32,
+    fade_s: f32,
+) {
     let fade_rate = if fade_s > 0.01 { 1.0 / fade_s } else { 100.0 };
     *alpha = (*alpha + dt * fade_rate).clamp(0.0, 1.0);
-    let k = (1.0 - (-12.0 * dt.max(0.0)).exp()).clamp(0.0, 1.0);
+    let k = (1.0 - aero_math::exp(-12.0 * dt.max(0.0))).clamp(0.0, 1.0);
     *slide += (0.0 - *slide) * k;
-    let _ = (motion, target_slide);
 }

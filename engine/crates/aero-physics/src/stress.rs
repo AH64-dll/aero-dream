@@ -36,6 +36,8 @@ struct Beam {
 pub struct Stress {
     /// How far each cell has moved.
     pub moved: Vec<Six>,
+    /// Per-bond normalized stress ratio (`>= 1.0` means exceeding bond strength).
+    pub bond_stress: Vec<f32>,
     /// Nothing is left to do until something changes.
     pub is_calm: bool,
     /// Where the search is going, and what is left to balance. Empty after a change.
@@ -69,6 +71,7 @@ impl Stress {
     pub fn step(&mut self, p: &Pattern, stands: &[bool], held: &[bool], health: &[f32], load: &[Vec3], strength: f32, rounds: usize) -> Vec<u32> {
         let count = p.cells.len();
         self.moved.resize(count, Six::default());
+        self.bond_stress.resize(p.bonds.len(), 0.0);
         let free = |i: u32| stands[i as usize] && !held[i as usize];
         let mut beams = Vec::with_capacity(p.bonds.len());
         let mut numbers = Vec::with_capacity(p.bonds.len());
@@ -156,6 +159,7 @@ impl Stress {
             return Vec::new();
         }
         let mut over: Vec<(f32, u32)> = Vec::new();
+        self.bond_stress.fill(0.0);
         for (beam, i) in beams.iter().zip(&numbers) {
             let area = p.bonds[*i as usize].area;
             let (f, t) = force(beam, &self.moved);
@@ -166,6 +170,7 @@ impl Stress {
             let press = (bend - along / area) * 0.1;
             let slide = (f - beam.normal * along).length() / area * 0.7;
             let part = pull.max(press).max(slide) / (strength * health[*i as usize]).max(1.0);
+            self.bond_stress[*i as usize] = part.max(0.0);
             if part > 1.0 {
                 over.push((part, *i));
             }

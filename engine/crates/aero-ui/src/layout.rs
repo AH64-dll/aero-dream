@@ -111,6 +111,7 @@ pub struct UiNode {
     pub style: Style,
     pub widget: WidgetKind,
     pub label: String,
+    pub icon: Option<String>,
     pub focusable: bool,
     pub enabled: bool,
     pub visible: bool,
@@ -160,6 +161,7 @@ impl UiTree {
             style,
             widget,
             label: String::new(),
+            icon: None,
             focusable,
             enabled: true,
             visible: true,
@@ -356,7 +358,15 @@ impl UiTree {
         };
         let gap = spec.gap * scale;
         let intrinsic = self.measure_node(idx, font, scale, (avail.w - pad.left - pad.right).max(0.0), rtl);
-        let mut w = resolve_size(spec.width, avail.w, intrinsic.x + pad.left + pad.right, scale);
+        let stretch_text = matches!(
+            &self.nodes[idx].widget,
+            WidgetKind::Text { align, .. } if *align != crate::text::TextAlign::Start
+        ) && spec.width == SizeVal::Auto;
+        let mut w = if stretch_text {
+            avail.w.max(intrinsic.x + pad.left + pad.right)
+        } else {
+            resolve_size(spec.width, avail.w, intrinsic.x + pad.left + pad.right, scale)
+        };
         let mut h = resolve_size(spec.height, avail.h, intrinsic.y + pad.top + pad.bottom, scale);
         w = w.clamp(spec.min_size.x * scale, spec.max_size.x * scale);
         h = h.clamp(spec.min_size.y * scale, spec.max_size.y * scale);
