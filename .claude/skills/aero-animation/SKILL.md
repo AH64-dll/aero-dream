@@ -68,3 +68,6 @@ A person with `locomotion` moves by motion matching. The way of a pose, each tic
   three together. The first 21 are what recordings move. Poses by code write one trunk and one head; `share_spine` spreads that.
 - Recordings of a suit rest in a T with straight bones, ours in an A with bent ones. `LIMBS` says which bones are turned to fit.
   Heads of actors look at the floor: `--look-up`.
+- Loose cloth (`worn.rs` in aero-anim simulates, `worn.rs` in aero-shape sews): new garment = a `Cut` (surface over `u`, `t`), a net
+  size, which limbs it `touches`, `stiff`/`air`/`along`, and a surface in `append_hanging`. Judge it running (`wish 3.5,0,0`, side
+  view, 12 ticks apart), standing in wind, and as a ragdoll. A limb shows through: more `MARGIN` or thicker `limbs_of`, not more steps.

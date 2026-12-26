@@ -10,7 +10,7 @@ use aero_model::{AlphaMode, Material, Mesh, MeshData, Model, Node, Primitive, Pr
 use aero_shape::people::{
     build_humanoid_cached, paint_cloth_texture, paint_eye_texture, paint_head_with,
     paint_hair_texture, paint_leather_texture, paint_metal_texture, paint_skin_texture,
-    HumanoidSpec, PaintedTex, SkinnedBody, HUMANOID_BONE_COUNT, PMAT_COAT, PMAT_COUNT, PMAT_EYE,
+    HumanoidSpec, PaintedTex, SkinnedBody, PMAT_CAPE, PMAT_COAT, PMAT_COUNT, PMAT_EYE,
     PMAT_HAIR, PMAT_HEAD, PMAT_LEATHER, PMAT_METAL, PMAT_SHIRT, PMAT_SKIN, PMAT_SKIRT,
     PMAT_TROUSERS,
 };
@@ -104,6 +104,10 @@ fn pbr_material(pmat: u8) -> Material {
             m.name = "coat".into();
             m.sheen_color = Vec3::splat(0.34);
         }
+        PMAT_CAPE => {
+            m.name = "cape".into();
+            m.sheen_color = Vec3::splat(0.30);
+        }
         PMAT_LEATHER => {
             m.name = "leather".into();
             m.clearcoat = 0.16;
@@ -152,6 +156,7 @@ fn bake_used_textures(
             PMAT_TROUSERS => paint_cloth_texture(spec.trousers.unwrap_or(spec.skin_color), false, spec.seed.wrapping_add(37), 256),
             PMAT_SKIRT => paint_cloth_texture(spec.skirt.unwrap_or(spec.skin_color), false, spec.seed.wrapping_add(41), 256),
             PMAT_COAT => paint_cloth_texture(spec.coat.unwrap_or(spec.skin_color), true, spec.seed.wrapping_add(53), 256),
+            PMAT_CAPE => paint_cloth_texture(spec.cape.unwrap_or(spec.skin_color), true, spec.seed.wrapping_add(59), 256),
             PMAT_LEATHER => paint_leather_texture(spec.belt.unwrap_or(spec.shoes), spec.seed.wrapping_add(67), 256),
             PMAT_METAL => {
                 let col = spec.armour.or(spec.helmet).unwrap_or_else(|| aero_shape::people::spec::srgb_hex(0x9a, 0x9e, 0xa8));
@@ -238,8 +243,8 @@ pub(crate) fn cook_humanoid_with_textures(
         });
     }
 
-    // Build root node (0) + 25 bone nodes (1..=25) matching `aero_anim::humanoid_skeleton()`.
-    let bone_count = HUMANOID_BONE_COUNT as usize;
+    // A root, then the bones of `aero_anim::humanoid_skeleton()`, then the knots of loose cloth.
+    let bone_count = body.bone_count as usize;
     let mut nodes = Vec::with_capacity(bone_count + 1);
     nodes.push(Node {
         name: "humanoid".into(),

@@ -22,6 +22,7 @@ pub const REG_EYE_PUPIL: u8 = 14;
 pub const REG_EYELID: u8 = 15;
 pub const REG_SOLE: u8 = 16;
 pub const REG_BELT: u8 = 17;
+pub const REG_CAPE: u8 = 18;
 
 // Dedicated multi-material part IDs for textured PBR rendering (indices match `tex_set`).
 pub const PMAT_SKIN: u8 = 0;
@@ -34,7 +35,8 @@ pub const PMAT_SKIRT: u8 = 6;
 pub const PMAT_COAT: u8 = 7;
 pub const PMAT_LEATHER: u8 = 8;
 pub const PMAT_METAL: u8 = 9;
-pub const PMAT_COUNT: usize = 10;
+pub const PMAT_CAPE: u8 = 10;
+pub const PMAT_COUNT: usize = 11;
 
 // Bone indices matching `aero_anim::character::humanoid_skeleton()`.
 pub const B_PELVIS: u16 = 0;
@@ -78,6 +80,7 @@ pub fn region_color(spec: &HumanoidSpec, tag: u8) -> Vec3 {
         REG_TROUSERS => spec.trousers.unwrap_or(spec.skin_color),
         REG_SKIRT => spec.skirt.unwrap_or(spec.skin_color),
         REG_COAT => spec.coat.unwrap_or(spec.skin_color),
+        REG_CAPE => spec.cape.unwrap_or(spec.skin_color),
         REG_SHOES => spec.shoes,
         REG_SOLE => srgb_hex(0x14, 0x12, 0x12),
         REG_HAIR => spec.hair_color,

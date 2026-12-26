@@ -68,7 +68,11 @@ pub struct HumanoidSpec {
     pub shirt: Option<Vec3>,
     pub trousers: Option<Vec3>,
     pub skirt: Option<Vec3>,
+    /// How far down it goes: 0 for the usual, 1 for down to the feet.
+    pub skirt_long: f32,
     pub coat: Option<Vec3>,
+    pub coat_long: f32,
+    pub cape: Option<Vec3>,
     pub hat: Option<Vec3>,
     pub helmet: Option<Vec3>,
     pub armour: Option<Vec3>,
@@ -98,7 +102,10 @@ impl Default for HumanoidSpec {
             shirt: Some(srgb_hex(0x3b, 0x56, 0x73)),
             trousers: Some(srgb_hex(0x28, 0x2c, 0x35)),
             skirt: None,
+            skirt_long: 0.0,
             coat: None,
+            coat_long: 0.0,
+            cape: None,
             hat: None,
             helmet: None,
             armour: None,
@@ -127,7 +134,9 @@ impl HumanoidSpec {
         if self.helmet.is_some() { flags |= 32; }
         if self.armour.is_some() { flags |= 64; }
         if self.belt.is_some() { flags |= 128; }
-        (h_q, b_q, body_bits, self.face % 8, lod, self.hair, self.beard, flags, 0)
+        let long = |v: f32| (v * 7.0).round().clamp(0.0, 7.0) as u8;
+        let more = long(self.skirt_long) | long(self.coat_long) << 3 | (self.cape.is_some() as u8) << 6;
+        (h_q, b_q, body_bits, self.face % 8, lod, self.hair, self.beard, flags, more)
     }
 
     /// Deterministic hash identifying this person's painted textures.
@@ -154,7 +163,7 @@ impl HumanoidSpec {
         mc(&mut h, self.skin_color);
         mc(&mut h, self.hair_color);
         mc(&mut h, self.eye_color);
-        for opt in [self.shirt, self.trousers, self.skirt, self.coat, self.hat, self.helmet, self.armour, self.belt] {
+        for opt in [self.shirt, self.trousers, self.skirt, self.coat, self.cape, self.hat, self.helmet, self.armour, self.belt] {
             mix(&mut h, opt.is_some() as u64);
             if let Some(c) = opt { mc(&mut h, c); }
         }
@@ -385,7 +394,7 @@ fn parse_humanoid(toks: &[&str]) -> Result<HumanoidSpec, String> {
         *idx += 1;
         Ok((*v).to_string())
     };
-    let mut has_eyes = false;
+    let (mut has_eyes, mut has_trousers) = (false, false);
     while i < toks.len() {
         let (raw_key, inline) = split_kv(toks[i]);
         let key = raw_key.to_ascii_lowercase();
@@ -511,6 +520,7 @@ fn parse_humanoid(toks: &[&str]) -> Result<HumanoidSpec, String> {
             }
             "trousers" | "pants" => {
                 let tok = take_val(inline, toks, &mut i, "trousers")?;
+                has_trousers = true;
                 s.trousers = if tok == "none" { None } else { Some(parse_color_word(&tok)?) };
             }
             "skirt" => {
@@ -520,6 +530,24 @@ fn parse_humanoid(toks: &[&str]) -> Result<HumanoidSpec, String> {
             "coat" | "jacket" => {
                 let tok = take_val(inline, toks, &mut i, "coat")?;
                 s.coat = if tok == "none" { None } else { Some(parse_color_word(&tok)?) };
+            }
+            "longcoat" => {
+                let tok = take_val(inline, toks, &mut i, "longcoat")?;
+                (s.coat, s.coat_long) = (Some(parse_color_word(&tok)?), 0.5);
+            }
+            "longskirt" => {
+                let tok = take_val(inline, toks, &mut i, "longskirt")?;
+                (s.skirt, s.skirt_long) = (Some(parse_color_word(&tok)?), 1.0);
+            }
+            "gown" | "robe" | "dress" => {
+                let tok = take_val(inline, toks, &mut i, "gown")?;
+                let color = Some(parse_color_word(&tok)?);
+                (s.shirt, s.skirt, s.trousers) = (color, color, None);
+                s.skirt_long = if key == "dress" { 0.0 } else { 1.0 };
+            }
+            "cape" | "cloak" => {
+                let tok = take_val(inline, toks, &mut i, "cape")?;
+                s.cape = if tok == "none" { None } else { Some(parse_color_word(&tok)?) };
             }
             "hat" => {
                 let tok = take_val(inline, toks, &mut i, "hat")?;
@@ -552,6 +580,9 @@ fn parse_humanoid(toks: &[&str]) -> Result<HumanoidSpec, String> {
             }
             other => return Err(format!("unknown humanoid option '{other}'")),
         }
+    }
+    if s.skirt.is_some() && !has_trousers {
+        s.trousers = None;
     }
     if !has_eyes {
         // Most people have brown eyes; light ones come with light skin.

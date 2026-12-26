@@ -292,13 +292,29 @@ impl Library {
         let mut inner = self.0.borrow_mut();
         let mut old = std::mem::take(&mut inner.ragdolls);
         inner.ragdolls = list.map(|(entity, now)| {
-            let last = old.remove(&entity.index).filter(|o| follows && o.entity == entity && o.now.len() == now.len());
+            let last = old.remove(&entity.index).filter(|o| follows && o.entity == entity && o.now.len() >= now.len());
             (entity.index, Broken { entity, shape: String::new(), before: last.map_or_else(|| now.clone(), |o| o.now), now, stamp: 0, moves: true })
         }).collect();
     }
 
+    /// What hangs on a ragdoll goes after its bones, also in the world.
+    pub fn hang_on_ragdoll(&self, entity: Entity, knots: impl Iterator<Item = (Quat, Vec3)>) {
+        let mut inner = self.0.borrow_mut();
+        let Some(r) = inner.ragdolls.get_mut(&entity.index).filter(|r| r.entity == entity) else { return };
+        r.now.extend(knots);
+        let had = r.before.len();
+        if had < r.now.len() {
+            r.before.extend_from_slice(&r.now[had..]);
+        }
+    }
+
+    /// The bones of a ragdoll in this tick, in the world.
+    pub fn ragdoll_bones(&self, entity: Entity) -> Option<Vec<(Quat, Vec3)>> {
+        self.0.borrow().ragdolls.get(&entity.index).filter(|r| r.entity == entity).map(|r| r.now.clone())
+    }
+
     /// Evaluated animation poses from `aero-anim`. Ragdolls take priority in the renderer.
-    /// Each item is `(entity, transforms, morph_weights, is_world_delta)`.
+    /// Each item is `(entity, transforms, morph_weights, is_world_delta)`. Without transforms it stays as it was.
     pub fn set_poses(
         &self,
         list: impl Iterator<Item = (Entity, Vec<Affine>, Vec<f32>, bool)>,
@@ -308,7 +324,13 @@ impl Library {
         let mut old = std::mem::take(&mut inner.posed);
         inner.posed = list
             .map(|(entity, now, weights_now, is_world)| {
-                let last = old.remove(&entity.index).filter(|o| {
+                let mut last = old.remove(&entity.index);
+                if let Some(o) = last.as_mut().filter(|o| now.is_empty() && o.entity == entity) {
+                    o.before.clone_from(&o.now);
+                    o.weights_before.clone_from(&o.weights_now);
+                    return (entity.index, last.unwrap());
+                }
+                let last = last.filter(|o| {
                     follows && o.entity == entity && o.now.len() == now.len() && o.is_world == is_world
                 });
                 let (before, weights_before) = match last {
@@ -636,6 +658,18 @@ mod tests {
         for _ in 0..2 {
             let why = library.get("box 1 1 1 | minus", true).err().unwrap();
             assert!(why.contains("letter 13"), "{why}");
+        }
+    }
+
+    #[test]
+    fn whoever_is_left_out_of_a_tick_stays_as_they_were() {
+        let (library, who) = (Library::default(), Entity { index: 3, generation: 1 });
+        library.set_poses([(who, vec![Affine::at(Vec3::X)], Vec::new(), true)].into_iter(), true);
+        for _ in 0..2 {
+            library.set_poses([(who, Vec::new(), Vec::new(), true)].into_iter(), true);
+            let (mut all, mut weights) = (Vec::new(), Vec::new());
+            library.with_pose(who, |p| p.sample(0.5, &mut all, &mut weights)).unwrap();
+            assert_eq!(all, [Affine::at(Vec3::X)]);
         }
     }
 

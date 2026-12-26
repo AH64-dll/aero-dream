@@ -32,6 +32,7 @@ pub mod retarget;
 pub mod skeleton;
 pub mod skin;
 pub mod timeline;
+pub mod worn;
 
 pub use anim2d::{Skeleton2D, SkinVertex2D, SkinnedMesh2D, SpriteAnim, SpriteFrame, SpriteLoop, Transform2D};
 pub use author::{extract_additive_clip, extract_additive_pose, MorphCurve, MorphCurveSet, MorphKey};
@@ -93,6 +94,8 @@ mod tests_edge;
 mod tests_hard;
 #[cfg(test)]
 mod tests_people;
+#[cfg(test)]
+mod tests_worn;
 
 #[cfg(test)]
 mod tests {

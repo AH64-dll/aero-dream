@@ -19,6 +19,7 @@ pub mod spec;
 pub mod tex_common;
 pub mod tex_head;
 pub mod tex_parts;
+pub mod worn;
 
 pub use anatomy::{anchors_for, measures_for, slice_bounds, BodyAnchors, BodyMeasures, ARM_REST_FROM_VERT, ELBOW_REST_BEND};
 pub use human::{build_humanoid_body, build_humanoid_core_mesh, eval_humanoid_sdf};
@@ -26,7 +27,7 @@ pub use human_details::{
     HUMANOID_BONE_COUNT, B_CHEST, B_COLLAR_L, B_COLLAR_R, B_EYE_L, B_EYE_R, B_EYELID_L, B_EYELID_R, B_FINGERS_L, B_FINGERS_R,
     B_FOOT_L, B_FOOT_R, B_FOREARM_L, B_FOREARM_R, B_NECK, B_TOE_L, B_TOE_R, B_HAIR, B_HAND_L, B_HAND_R, B_HEAD, B_JAW,
     B_PELVIS, B_SHIN_L, B_SHIN_R, B_THIGH_L, B_THIGH_R, B_THUMB_L, B_THUMB_R, B_TORSO,
-    B_UPPER_ARM_L, B_UPPER_ARM_R, PMAT_COAT, PMAT_COUNT, PMAT_EYE, PMAT_HAIR, PMAT_HEAD,
+    B_UPPER_ARM_L, B_UPPER_ARM_R, PMAT_CAPE, PMAT_COAT, PMAT_COUNT, PMAT_EYE, PMAT_HAIR, PMAT_HEAD,
     PMAT_LEATHER, PMAT_METAL, PMAT_SHIRT, PMAT_SKIN, PMAT_SKIRT, PMAT_TROUSERS,
 };
 pub use quadruped::{build_quadruped_body, eval_quadruped_sdf, QuadDims, QUADRUPED_BONE_COUNT};
@@ -36,6 +37,7 @@ pub use spec::{
     HumanoidSpec, QuadKind, QuadrupedSpec,
 };
 pub use tex_common::PaintedTex;
+pub use worn::{hanging_of, BodyLimb, Garment, Hanging, Net};
 pub use tex_head::{head_uv, paint_head_texture, paint_head_with, HeadRow};
 pub use tex_parts::{
     paint_cloth_texture, paint_eye_texture, paint_hair_texture, paint_leather_texture,

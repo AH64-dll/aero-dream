@@ -5,11 +5,12 @@ use aero_anim::{
     QuatTrack, ScalarTrack, Skeleton, Vec3Track, HUMANOID_BONES, H_HEAD, H_TORSO, NO_PARENT,
     QUADRUPED_BONES,
 };
+use aero_anim::worn::{Feel, Limb, Sheet, Worn};
 use aero_assets::{CookedModelData, NONE_U32};
 use aero_jobs::Pool;
 use aero_math::{Affine, Quat, Vec3};
 use aero_render::{Library, Loaded, Shape};
-use aero_shape::people::{build_body_from_words, is_body_shape, parse_body_spec, BodySpec, QuadKind, PMAT_HAIR, PMAT_HEAD};
+use aero_shape::people::{build_body_from_words, is_body_shape, parse_body_spec, BodySpec, Hanging, QuadKind, PMAT_HAIR, PMAT_HEAD};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -96,6 +97,8 @@ pub(crate) struct RigData {
     pub humanoid_anchors: [Vec3; HUMANOID_BONES],
     pub quad_anchors: [Vec3; QUADRUPED_BONES],
     pub skeleton: Skeleton,
+    /// Skirts, coats and hair that hang on it.
+    pub worn: Option<Worn>,
     pub joint_to_node: Vec<usize>,
     pub clip_names: Vec<String>,
     pub clips: Vec<PreparedClip>,
@@ -141,6 +144,7 @@ impl RigData {
                 root_bone: aero_anim::Q_PELVIS,
                 bone_names,
                 skeleton,
+                worn: None,
             }));
         }
 
@@ -150,15 +154,16 @@ impl RigData {
                 && (cooked.nodes().len() == HUMANOID_BONES + 1
                     || (cooked.skins().is_empty() && cooked.nodes().len() == 12)));
         if is_humanoid {
-            let (skeleton, humanoid_anchors, height) = match parsed {
+            let (skeleton, humanoid_anchors, height, worn) = match parsed {
                 Some(BodySpec::Human(ref h)) => {
                     let m = aero_shape::people::measures_for(h);
-                    let anc = aero_shape::people::anchors_for(&m).as_array();
-                    (aero_anim::humanoid_skeleton_from_anchors(anc), anc, h.height)
+                    let anchors = aero_shape::people::anchors_for(&m);
+                    let anc = anchors.as_array();
+                    (aero_anim::humanoid_skeleton_from_anchors(anc), anc, h.height, worn_of(aero_shape::people::hanging_of(h, &m, &anchors)))
                 }
                 _ => {
                     let (sk, anc) = humanoid_skeleton();
-                    (sk, anc, 1.75)
+                    (sk, anc, 1.75, None)
                 }
             };
             let mut bone_names = BTreeMap::new();
@@ -191,6 +196,7 @@ impl RigData {
                 root_bone: aero_anim::H_PELVIS,
                 bone_names,
                 skeleton,
+                worn,
             }));
         }
         build_cooked(loaded)
@@ -273,6 +279,19 @@ impl RigData {
         out_weights.clear();
         out_weights.extend_from_slice(&pose.morphs);
     }
+}
+
+/// What the shape of a person tells about loose cloth, as the simulation wants it.
+fn worn_of(h: Hanging) -> Option<Worn> {
+    if h.nets.is_empty() {
+        return None;
+    }
+    let sheets = h.nets.iter().map(|n| Sheet {
+        first: n.first, across: n.across, down: n.down, is_round: n.is_round, held: n.held, buttons: n.buttons, touches: n.touches, faces: n.faces,
+        feel: Feel { stiff: n.stiff, air: n.air, along: n.along },
+    }).collect();
+    let limbs = h.limbs.iter().map(|l| Limb { bone: l.bone as usize, ends: l.ends, thick: l.thick }).collect();
+    Some(Worn::new(sheets, h.rest, h.holds, limbs))
 }
 
 fn build_cooked(loaded: &Loaded) -> Option<Arc<RigData>> {
@@ -487,6 +506,7 @@ fn build_cooked(loaded: &Loaded) -> Option<Arc<RigData>> {
         head_bone,
         torso_bone,
         root_bone,
+        worn: None,
         bone_names,
     }))
 }

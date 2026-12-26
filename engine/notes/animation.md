@@ -422,3 +422,18 @@ climbs down, turned around in time.
   hands it back where it lies (`Mechanics::fallen`). `agile` then plays `up_front` or `up_back`, recordings of people who get
   up, and `Figure::take_over` fades from the limp pose, half in 0.2 s. `ragdoll.rises` is after how many calm seconds.
 - `Figure::save` has everything now, because the pose decides how somebody falls and so belongs to the game.
+
+## Loose cloth and hair (26 December 2026)
+
+- `aero-anim/src/worn.rs`: skirts, the lower part of coats, capes, long hair and tails are nets of at most 16 columns of
+  knots. In each tick five small steps (three from 12 m, two from 20 m, none from 30 m): threads along, across, slanting and
+  over two rows, a pull towards the sewn shape, air against the broad side, and the limbs of the body as lines with a
+  thickness. A row is worked on at once, so the compiler makes AVX of it. 35 us for somebody in a long gown with a tail of hair
+  (115 knots), 0.7 ms a tick for 100 such people on six threads.
+- Collisions are one-sided: each knot has a way out of the body (`outward`), and is brought back there however fast a leg
+  went through. The middle between two knots and between four are pushed as well, or a knee comes out between them.
+- A net is made in `aero-shape/src/people/worn.rs` (`sew`), with the fine surface whose corners go with the four knots around
+  them. For the renderer knots are bones after the 31 of the body. Ragdolls: `Library::hang_on_ragdoll`.
+- Knots are part of the saved state (`Hang`), so a loaded game goes on the same.
+- Found on the way: people further than `lod_far` had no pose in the ticks that they are left out of, and stood in their A
+  every other tick; a tail of hair had always been cut off.

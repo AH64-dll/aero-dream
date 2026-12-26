@@ -1,5 +1,6 @@
 //! Worker job types, clip cursor helpers, parallel pose evaluation, and animation state serialization.
 use crate::anim_rig::RigData;
+use aero_anim::worn::{Hang, Weather, Worn};
 use aero_anim::{
     blend_three, crossfade, evaluate_humanoid, evaluate_quadruped, Figure, Finder, HumanoidGait, Pose,
     QuadrupedGait, SpringBoneChain, Want,
@@ -10,7 +11,7 @@ use aero_world::{Entity, Text, Value, World};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-const STATE_MAGIC: &[u8; 4] = b"AAN3";
+const STATE_MAGIC: &[u8; 4] = b"AAN4";
 
 pub(crate) struct Job {
     pub entity: Entity,
@@ -31,6 +32,50 @@ pub(crate) struct Job {
     pub spring: Option<SpringInput>,
     pub spring_prev: Option<(Vec<Vec3>, Vec<Vec3>)>,
     pub person: Option<Person>,
+    pub wears: Option<Wears>,
+}
+
+/// What somebody with a coat, a skirt or long hair needs to know.
+pub(crate) struct Wears {
+    /// The bones of a ragdoll, if it is one, in the world.
+    pub limp: Option<Vec<(aero_math::Quat, Vec3)>>,
+    pub hang: Option<Hang>,
+    pub place: Affine,
+    pub is_near: bool,
+    pub weather: Weather,
+}
+
+impl Wears {
+    /// Moves the cloth on by a tick, and puts its knots after the bones.
+    pub fn hang_on(&self, worn: &Worn, ws: &mut WorkerScratch, out: &mut JobOut) {
+        ws.bones.clear();
+        match &self.limp {
+            Some(limp) => ws.bones.extend(limp.iter().map(|b| Affine { position: b.1, rotation: b.0, scale: Vec3::ONE })),
+            None => ws.bones.extend(out.transforms.iter().map(|t| self.place.child(t))),
+        }
+        if ws.bones.len() < aero_anim::HUMANOID_BONES {
+            return;
+        }
+        if self.is_near {
+            let mut hang = self.hang.clone().unwrap_or_default();
+            worn.step(&ws.bones, &self.weather, &mut hang, &mut ws.knots);
+            out.hang = Some(hang);
+        }
+        ws.bones.truncate(aero_anim::HUMANOID_BONES);
+        let bones = std::mem::take(&mut ws.bones);
+        let first = ws.moves.len();
+        worn.moves(&bones, out.hang.as_ref(), &mut ws.moves);
+        ws.bones = bones;
+        if self.limp.is_some() {
+            out.limp_knots.extend(ws.moves[first..].iter().map(|m| (m.rotation, m.position)));
+        }
+        let (back, size) = (self.place.rotation.conjugate(), self.place.scale);
+        out.transforms.extend(ws.moves.drain(first..).map(|m| Affine {
+            position: self.place.inverse_point(m.position),
+            rotation: back * m.rotation,
+            scale: Vec3::new(m.scale.x / size.x, m.scale.y / size.y, m.scale.z / size.z),
+        }));
+    }
 }
 
 /// A whole-body move with a beginning and an end.
@@ -127,6 +172,9 @@ pub(crate) struct JobOut {
     pub transforms: Vec<Affine>,
     pub weights: Vec<f32>,
     pub figure: Option<Figure>,
+    pub hang: Option<Hang>,
+    /// Of cloth on a ragdoll, in the world.
+    pub limp_knots: Vec<(aero_math::Quat, Vec3)>,
     pub spring_state: Option<(Vec<usize>, Vec<Vec3>, Vec<Vec3>, f32, f32)>,
     /// Joint-index-keyed sockets (zero String allocations per tick!).
     pub socket_joints: Vec<(usize, Affine)>,
@@ -138,6 +186,9 @@ pub(crate) struct WorkerScratch {
     pub third: Pose,
     pub out: Pose,
     pub model: Vec<Affine>,
+    pub knots: Vec<Vec3>,
+    pub bones: Vec<Affine>,
+    pub moves: Vec<Affine>,
 }
 
 impl WorkerScratch {
@@ -346,6 +397,7 @@ pub(crate) fn encode_state(
     last_yaw: &BTreeMap<u32, (u32, f32)>,
     springs: &BTreeMap<u32, (u32, String, SpringBoneChain)>,
     figures: &BTreeMap<u32, (u32, Text, Figure)>,
+    hangs: &BTreeMap<u32, (u32, Hang)>,
 ) -> Vec<u8> {
     let mut b = Vec::from(*STATE_MAGIC);
     b.extend_from_slice(&(last_pos.len() as u32).to_le_bytes());
@@ -380,6 +432,11 @@ pub(crate) fn encode_state(
         for v in [idx, *gen, style.0] { b.extend_from_slice(&v.to_le_bytes()); }
         figure.save(&mut b);
     }
+    b.extend_from_slice(&(hangs.len() as u32).to_le_bytes());
+    for (&idx, (gen, hang)) in hangs {
+        for v in [idx, *gen] { b.extend_from_slice(&v.to_le_bytes()); }
+        hang.save(&mut b);
+    }
     b
 }
 
@@ -389,6 +446,7 @@ pub(crate) fn decode_state(
     last_yaw: &mut BTreeMap<u32, (u32, f32)>,
     saved_springs: &mut BTreeMap<u32, (u32, Vec<Vec3>, Vec<Vec3>)>,
     figures: &mut BTreeMap<u32, (u32, Text, Figure)>,
+    hangs: &mut BTreeMap<u32, (u32, Hang)>,
 ) -> Result<(), String> {
     if bytes.is_empty() { return Ok(()); }
     if bytes.len() < 4 || &bytes[..4] != STATE_MAGIC {
@@ -438,6 +496,14 @@ pub(crate) fn decode_state(
         let figure = bytes.get(at..at + aero_anim::FIGURE_SAVED).and_then(Figure::load).ok_or("bad saved figure")?;
         at += aero_anim::FIGURE_SAVED;
         figures.insert(idx, (gen, Text(style), figure));
+    }
+    let nh = r_u32(&mut at)?;
+    if nh > 100_000 { return Err("too much saved cloth".into()); }
+    for _ in 0..nh {
+        let (idx, gen) = (r_u32(&mut at)?, r_u32(&mut at)?);
+        let (hang, long) = bytes.get(at..).and_then(Hang::load).ok_or("bad saved cloth")?;
+        at += long;
+        hangs.insert(idx, (gen, hang));
     }
     Ok(())
 }

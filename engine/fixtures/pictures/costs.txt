@@ -763,6 +763,85 @@ mist-rattle 180 gpu: steady
 mist-rattle 250 gpu: surface
 mist-rattle 702 picture
 mist-rattle 700 picture: for the gpu
+people-fast 3200 gpu
+people-fast 120 gpu: bend
+people-fast 50 gpu: direct calm
+people-fast 100 gpu: effects
+people-fast 70 gpu: gather
+people-fast 60 gpu: light
+people-fast 60 gpu: motion blur
+people-fast 280 gpu: probes
+people-fast 1570 gpu: ray structures
+people-fast 360 gpu: sky
+people-fast 70 gpu: surface
+people-fast 1220 picture
+people-fast 1217 picture: for the gpu
+people-fast 1591 tick
+people-integrated 13250 gpu
+people-integrated 1350 gpu: bend
+people-integrated 90 gpu: bloom
+people-integrated 520 gpu: direct
+people-integrated 260 gpu: direct calm
+people-integrated 190 gpu: draw
+people-integrated 470 gpu: effects
+people-integrated 110 gpu: effects half
+people-integrated 70 gpu: finish
+people-integrated 560 gpu: gather
+people-integrated 140 gpu: gather calm
+people-integrated 180 gpu: gather smooth
+people-integrated 260 gpu: light
+people-integrated 260 gpu: mirror
+people-integrated 110 gpu: mirror calm
+people-integrated 250 gpu: motion blur
+people-integrated 770 gpu: probes
+people-integrated 130 gpu: pyramid
+people-integrated 5780 gpu: ray structures
+people-integrated 1010 gpu: sky
+people-integrated 200 gpu: steady
+people-integrated 340 gpu: surface
+people-integrated 1010 picture
+people-integrated 1006 picture: for the gpu
+people-integrated 1646 tick
+people-integrated 88 tick: physics
+people-norays 1210 gpu
+people-norays 130 gpu: bend
+people-norays 80 gpu: dark
+people-norays 110 gpu: effects
+people-norays 60 gpu: light
+people-norays 60 gpu: motion blur
+people-norays 80 gpu: shadows
+people-norays 330 gpu: sky
+people-norays 70 gpu: surface
+people-norays 835 picture
+people-norays 832 picture: for the gpu
+people-norays 1449 tick
+people-norays 59 tick: physics
+people-rattle 14300 gpu
+people-rattle 1420 gpu: bend
+people-rattle 90 gpu: bloom
+people-rattle 560 gpu: direct
+people-rattle 270 gpu: direct calm
+people-rattle 210 gpu: draw
+people-rattle 460 gpu: effects
+people-rattle 130 gpu: effects half
+people-rattle 80 gpu: finish
+people-rattle 640 gpu: gather
+people-rattle 150 gpu: gather calm
+people-rattle 150 gpu: gather smooth
+people-rattle 280 gpu: light
+people-rattle 260 gpu: mirror
+people-rattle 100 gpu: mirror calm
+people-rattle 280 gpu: motion blur
+people-rattle 910 gpu: probes
+people-rattle 140 gpu: pyramid
+people-rattle 6270 gpu: ray structures
+people-rattle 1100 gpu: sky
+people-rattle 190 gpu: steady
+people-rattle 370 gpu: surface
+people-rattle 913 picture
+people-rattle 907 picture: for the gpu
+people-rattle 1086 tick
+people-rattle 85 tick: physics
 platformer-fast 700 gpu
 platformer-fast 290 gpu: sky
 platformer-fast 705 picture

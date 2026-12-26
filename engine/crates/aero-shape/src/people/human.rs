@@ -12,6 +12,7 @@ use crate::people::sdf::{
 use crate::people::skin::{compute_bone_weights, smooth_weights_surface, BoneSeg, SkinnedBody};
 use crate::people::spec::HumanoidSpec;
 use crate::people::tex_head::head_uv;
+use crate::people::worn::append_hanging;
 use aero_math::{Vec2, Vec3, Vec4};
 
 /// Evaluates the bare torso SDF (pelvis, waist, ribcage, trapezius, clavicles, pecs/bust, glutes).
@@ -331,11 +332,7 @@ pub fn build_humanoid_body(spec: &HumanoidSpec, lod: u8) -> SkinnedBody {
     let mut part_ids = Vec::with_capacity(core_nt);
     let has_top = spec.shirt.is_some() || spec.coat.is_some();
     let has_tr = spec.trousers.is_some();
-    let cull_top_lo = if spec.coat.is_some() && spec.skirt.is_none() {
-        y_at(m.h_crotch - 0.06)
-    } else {
-        y_at(m.h_waist - 0.06)
-    };
+    let cull_top_lo = y_at(m.h_waist - 0.06);
     let cull_top_hi = y_at(m.h_neck_base - 0.01);
     let wrist_dist_cull = (m.upper_arm_len + m.forearm_len * 0.80).max(0.2);
 
@@ -426,13 +423,6 @@ pub fn build_humanoid_body(spec: &HumanoidSpec, lod: u8) -> SkinnedBody {
             body.joints[i] = [B_PELVIS, B_TORSO, 0, 0];
             body.weights[i] = Vec4::new(1.0 - wt, wt, 0.0, 0.0);
             locked[i] = true;
-        } else if tag == REG_SKIRT {
-            // Skirt follows pelvis/thighs smoothly, never hanging arms!
-            let wt_leg = ((hip_y - p.y) / (m.height * 0.25)).clamp(0.0, 0.55);
-            let leg_b = if p.x < 0.0 { B_THIGH_L } else { B_THIGH_R };
-            body.joints[i] = [B_PELVIS, leg_b, 0, 0];
-            body.weights[i] = Vec4::new(1.0 - wt_leg, wt_leg, 0.0, 0.0);
-            locked[i] = true;
         } else if matches!(tag, REG_SHIRT | REG_COAT | REG_TROUSERS | REG_ARMOUR)
             && p.y < y_at(m.h_chest - m.head_h * 0.05)
             && p.x.abs() < m.chest_w * 0.56
@@ -469,7 +459,9 @@ pub fn build_humanoid_body(spec: &HumanoidSpec, lod: u8) -> SkinnedBody {
     crate::people::head_mesh::append_ears(&mut body, spec, &m, lod);
     append_eyes_and_lids(&mut body, spec, &m, lod);
     append_hands_apose(&mut body, spec, &m, &a, lod);
-    append_hair_and_beard(&mut body, spec, &m, lod);
+    let hanging = append_hanging(&mut body, spec, &m, &a, lod);
+    append_hair_and_beard(&mut body, spec, &m, &hanging, lod);
+    body.bone_count = HUMANOID_BONE_COUNT + hanging.rest.len() as u16;
     body
 }
 

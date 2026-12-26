@@ -2,8 +2,8 @@
 add sun sky hour=15 look
 add floor place scale=40,1,40 model shape=plane material color=0.4,0.4,0.42 roughness=0.8 body kind=0
 add plain place position=-1.7,0.9,0 rotation=180 model shape=humanoid animator clip=wave looping=1
-add bald place position=-0.7,0.9,0 rotation=160 model shape="humanoid hair=bald seed=3" locomotion
-add falls place position=0.4,0.95,0.2 rotation=200 model shape="humanoid seed=5" ragdoll active=1
+add bald place position=-0.7,0.9,0 rotation=160 model shape="humanoid hair=bald seed=3 cape=red" locomotion
+add falls place position=0.4,0.95,0.2 rotation=200 model shape="humanoid female seed=5 gown=navy hair=tail" ragdoll active=1
 add dog place position=1.4,0,0.6 rotation=120 model shape=dog locomotion
 add horse place position=2.6,0,-2.5 rotation=140 model shape=horse locomotion
 add eye place position=0.3,1.3,4.6 rotation=0,-5 camera angle=0.75 controls

@@ -10,6 +10,7 @@ use crate::people::sdf::{
 };
 use crate::people::skin::SkinnedBody;
 use crate::people::spec::HumanoidSpec;
+use crate::people::worn::coat_seam;
 use aero_math::{atan2, cos, sin, Vec2, Vec3, Vec4, PI, TAU};
 
 #[inline]
@@ -184,98 +185,6 @@ fn eval_trousers_sdf(p: Vec3, m: &BodyMeasures, a: &BodyAnchors, ease: f32) -> f
     d
 }
 
-/// Appends a smooth solid pleated flared skirt mesh (closed top/bottom rims, welded normals, zero holes!).
-fn append_pleated_skirt(body: &mut SkinnedBody, m: &BodyMeasures, color: Vec3, lod: u8) {
-    let top_y = y_at(m.h_waist - 0.015);
-    let bot_y = y_at(m.h_knee - m.head_h * 0.28);
-    let rows = if lod == 0 { 10usize } else { 6 };
-    let sides = if lod == 0 { 48usize } else { 28 };
-    let base_v = body.mesh.positions.len() as u32;
-    let mid = PMAT_SKIRT as u32;
-    let mut normals = vec![Vec3::ZERO; (rows + 1) * (sides + 1)];
-    let mut pos_g = Vec::with_capacity((rows + 1) * (sides + 1));
-
-    for ri in 0..=rows {
-        let t = ri as f32 / rows as f32;
-        let y = top_y + (bot_y - top_y) * t;
-        let rx = m.waist_w * 0.54 + t * (m.hip_w * 0.36 + 0.088);
-        let rz = m.waist_d * 0.54 + t * (m.hip_d * 0.38 + 0.084);
-        let pleat_amp = 0.012 * t * t.sqrt();
-        for si in 0..=sides {
-            let u = si as f32 / sides as f32;
-            let th = PI + u * TAU; // seam at back (+Z)
-            let pl = sin(th * 12.0) * pleat_amp;
-            let p = Vec3::new(sin(th) * (rx + pl), y, -cos(th) * (rz + pl) + 0.008);
-            pos_g.push(p);
-            body.mesh.positions.push(p);
-            body.mesh.normals.push(Vec3::Z);
-            body.mesh.uvs.push(Vec2::new(u * 3.0, t * 1.6));
-            body.mesh.tangents.push(Vec4::new(cos(th), 0.0, sin(th), 1.0));
-            let ao = 0.86 + 0.14 * (sin(th * 12.0) * 0.5 + 0.5);
-            body.colors.push(Vec4::new(color.x * ao, color.y * ao, color.z * ao, 1.0));
-            body.joints.push([B_PELVIS, 0, 0, 0]);
-            body.weights.push(Vec4::new(1.0, 0.0, 0.0, 0.0));
-            body.region_tags.push(REG_SKIRT);
-            body.ao.push(ao);
-        }
-    }
-    let st = (sides + 1) as u32;
-    for ri in 0..rows as u32 {
-        for si in 0..sides as u32 {
-            let a = ri * st + si;
-            let b = a + 1;
-            let c = a + st;
-            let d = c + 1;
-            let fn1 = (pos_g[b as usize] - pos_g[a as usize]).cross(pos_g[c as usize] - pos_g[a as usize]);
-            let fn2 = (pos_g[d as usize] - pos_g[b as usize]).cross(pos_g[c as usize] - pos_g[b as usize]);
-            normals[a as usize] += fn1;
-            normals[b as usize] += fn1 + fn2;
-            normals[c as usize] += fn1 + fn2;
-            normals[d as usize] += fn2;
-            body.mesh.indices.extend_from_slice(&[base_v + a, base_v + b, base_v + c, base_v + b, base_v + d, base_v + c]);
-            body.part_ids.push(mid);
-            body.part_ids.push(mid);
-        }
-    }
-    // Weld seam normals across u=0/u=1.
-    for ri in 0..=rows {
-        let l = ri * (sides + 1);
-        let r = l + sides;
-        let avg = (normals[l] + normals[r]).normalize_or(Vec3::Z);
-        normals[l] = avg;
-        normals[r] = avg;
-    }
-    for (i, n) in normals.into_iter().enumerate() {
-        body.mesh.normals[base_v as usize + i] = n.normalize_or(Vec3::Z);
-    }
-    // Also add inner lining flipped so underside is never invisible from low angles!
-    let back_base = body.mesh.positions.len() as u32;
-    for i in 0..pos_g.len() {
-        let p = pos_g[i];
-        let n = -body.mesh.normals[base_v as usize + i];
-        body.mesh.positions.push(p + n * 0.004);
-        body.mesh.normals.push(n);
-        body.mesh.uvs.push(body.mesh.uvs[base_v as usize + i]);
-        body.mesh.tangents.push(body.mesh.tangents[base_v as usize + i]);
-        body.colors.push(body.colors[base_v as usize + i]);
-        body.joints.push([B_PELVIS, 0, 0, 0]);
-        body.weights.push(Vec4::new(1.0, 0.0, 0.0, 0.0));
-        body.region_tags.push(REG_SKIRT);
-        body.ao.push(0.80);
-    }
-    for ri in 0..rows as u32 {
-        for si in 0..sides as u32 {
-            let a = back_base + ri * st + si;
-            let b = a + 1;
-            let c = a + st;
-            let d = c + 1;
-            body.mesh.indices.extend_from_slice(&[a, c, b, b, c, d]);
-            body.part_ids.push(mid);
-            body.part_ids.push(mid);
-        }
-    }
-}
-
 /// Evaluates a smooth solid lathe revolution around `(cx, y, cz)` with given `(r_x, r_z, y)` profile rings.
 fn append_lathe_hat(
     body: &mut SkinnedBody,
@@ -338,25 +247,6 @@ fn append_lathe_hat(
     }
 }
 
-/// Evaluates a smooth closed pleated flared skirt SDF (unused; kept for reference).
-#[allow(dead_code)]
-fn eval_skirt_sdf(p: Vec3, m: &BodyMeasures) -> f32 {
-    let top_y = y_at(m.h_waist - 0.01);
-    let bot_y = y_at(m.h_knee - m.head_h * 0.24);
-    let t = ((top_y - p.y) / (top_y - bot_y).max(0.1)).clamp(0.0, 1.0);
-    let rx = m.waist_w * 0.54 + t * (m.hip_w * 0.34 + 0.075);
-    let rz = m.waist_d * 0.55 + t * (m.hip_d * 0.36 + 0.072);
-    let ang = atan2(p.x, -p.z);
-    let pleat = sin(ang * 12.0) * 0.010 * t;
-    let dx = p.x / (rx + pleat).max(0.04);
-    let dz = (p.z - 0.008) / (rz + pleat).max(0.04);
-    let k0 = (dx * dx + dz * dz).sqrt();
-    let d_outer = (k0 - 1.0) * rx.min(rz);
-    let d_inner = d_outer + 0.012;
-    let d_shell = smax(d_outer, -d_inner, 0.003);
-    smax(smax(d_shell, p.y - top_y, 0.005), bot_y - p.y, 0.005)
-}
-
 /// Appends a small flush metal detail (button or belt buckle) centered at `c`.
 fn append_bevel_detail(body: &mut SkinnedBody, c: Vec3, half: Vec3, part_id: u32, tag: u8) {
     let mut mesh = ShapeMesh::new();
@@ -390,7 +280,6 @@ fn append_bevel_detail(body: &mut SkinnedBody, c: Vec3, half: Vec3, part_id: u32
     body.part_ids.resize(body.part_ids.len() + nt, part_id);
 }
 
-/// Generates all crisp closed-SDF garments, belt/buckle, steel armour, hat, and sallet helmet.
 pub fn append_clothes_and_armour(
     body: &mut SkinnedBody,
     spec: &HumanoidSpec,
@@ -409,7 +298,6 @@ pub fn append_clothes_and_armour(
     let hip_y = y_at(m.h_hip);
     let waist_y = y_at(m.h_waist);
     let nb_y = y_at(m.h_neck_base);
-    let crotch_y = y_at(m.h_crotch);
     let ankle_y = y_at(m.h_ankle);
     let knee_y = y_at(m.h_knee);
 
@@ -460,7 +348,8 @@ pub fn append_clothes_and_armour(
 
     // 2. Coat / Jacket: ONE closed SDF surface, thicker & flared where cloth hangs free!
     if let Some(coat_col) = spec.coat {
-        let hem_y = if spec.skirt.is_some() { hip_y - 0.03 * k } else { crotch_y - 0.16 * k };
+        // Its lower part hangs loosely: see `worn.rs`.
+        let hem_y = coat_seam(m) - 0.022 * k;
         let lo = Vec3::new(-reach_x, hem_y - 0.04, -m.chest_d * 1.05);
         let hi = Vec3::new(reach_x, nb_y + 0.07 * k, m.chest_d * 1.05);
         let coat_step = if lod == 0 { 0.025 * k } else { step };
@@ -472,7 +361,7 @@ pub fn append_clothes_and_armour(
         );
         for sx in [-1.0f32, 1.0f32] {
             for bi in 0..3 {
-                let py = hip_y + 0.04 * k + bi as f32 * (0.105 * k);
+                let py = waist_y + 0.035 * k + bi as f32 * (0.095 * k);
                 let mut bp = Vec3::new(sx * 0.032 * k, py, -0.02);
                 for _ in 0..26 {
                     if eval_top_garment_sdf(bp, m, a, 0.018 * k, 0.017 * k, 0.022 * k, hem_y, 0.94, 0.034 * k, 0.015 * k, 0.0, spec.skirt.is_some()) > 0.002 { break; }
@@ -497,14 +386,9 @@ pub fn append_clothes_and_armour(
         );
     }
 
-    // 4. Skirt: crisp solid pleated flared frustum mesh (ZERO holes!).
-    if let Some(sk_col) = spec.skirt {
-        append_pleated_skirt(body, m, sk_col, lod);
-    }
-
     // 5. Belt wrapped smoothly around the exact outer garment waist + brass/steel buckle (tagged REG_BELT!).
     if let Some(belt_col) = spec.belt {
-        let by = if spec.skirt.is_some() || spec.armour.is_some() { waist_y - 0.016 * k } else { (hip_y + waist_y) * 0.52 };
+        let by = if spec.skirt.is_some() || spec.armour.is_some() || spec.coat.is_some() { waist_y - 0.016 * k } else { (hip_y + waist_y) * 0.52 };
         let b_ease = if spec.coat.is_some() {
             0.044 * k + m.fat.max(0.0) * 0.012 * k
         } else if spec.armour.is_some() {

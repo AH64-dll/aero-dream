@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Everything that must hold before a change is kept. About five minutes. `check-all.sh quick` leaves out the games.
+# `ONLY="people sea" check-all.sh` runs just these scenes with what is built.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 unset CARGO_TARGET_DIR
@@ -7,7 +8,7 @@ unset CARGO_TARGET_DIR
 find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'aero-check.*' -user "$USER" -mtime +0 -exec rm -rf {} + 2>/dev/null || true
 bad=0; out=$(mktemp -d -t aero-check.XXXXXX); echo "logs in $out"; export TMPDIR=$out
 say() { if [ "$2" = 0 ]; then echo "ok      $1"; else echo "FAILED  $1"; bad=1; fi; }
-part() { local name=$1; shift; "$@" >"$out/$name" 2>&1; say "$name" $?; }
+part() { local name=$1; shift; [ -n "${ONLY:-}" ] && [ $name != pictures ] && return; "$@" >"$out/$name" 2>&1; say "$name" $?; }
 part build cargo build --offline --release --workspace
 part rustc cargo test --offline --release --workspace --lib --bins --no-fail-fast
 part rattle cargo aero rattle
@@ -16,7 +17,7 @@ part shaders cargo aero shaders --validate
 part rattle-build cargo aero build aero-run --release
 part scripts scripts/check-scripts.sh
 # A finished game starts from its own folder, with its code and without the engine's tools.
-cp -r games/chase "$out/chase"; part ship target/release/aero ship "$out/chase"
+cp -r games/chase "$out/ship"; part ship target/release/aero ship "$out/ship"
 for gpu in fast integrated; do
     part lamp-$gpu scripts/check-lamp.sh $gpu
     part animation-$gpu scripts/check-animation.sh $gpu
@@ -27,7 +28,8 @@ part window-rattle env RUN=.aero/bin/aero-run scripts/check-window.sh fast
 part together env RUN=target/release/aero-run RUN2=.aero/bin/aero-run scripts/check-together.sh fast
 boom=$(for i in {0..11}; do echo "set b${i}_a.blast.go=1"; echo "set b${i}_b.blast.go=1"; done)
 for game in games/chase games/platformer fixtures/scenes/sea fixtures/scenes/mist fixtures/scenes/street fixtures/scenes/hills fixtures/scenes/fog fixtures/scenes/glass fixtures/scenes/tank fixtures/scenes/figures fixtures/scenes/people fixtures/scenes/shapes fixtures/scenes/marks fixtures/scenes/materials fixtures/scenes/lens fixtures/scenes/drawn fixtures/scenes/lamps2d fixtures/scenes/town fixtures/scenes/weather fixtures/scenes/menu; do
-    name=$(basename $game); cp -r $game "$out/$name.game"; rm -rf "$out/$name.game/.aero"
+    name=$(basename $game); [[ -n "${ONLY:-}" && " $ONLY " != *" $name "* ]] && continue
+    cp -r $game "$out/$name.game"; rm -rf "$out/$name.game/.aero"
     more=""; [ "$name" = street ] && more=$boom
     [ "$name" = drawn ] && more="set sun.look.bands=3 sun.look.line=2 sun.look.pixels=200 sun.look.shake=0.5"
     for gpu in fast integrated rattle norays; do

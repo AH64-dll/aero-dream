@@ -3,9 +3,10 @@
 mod eval;
 #[path = "people_cook.rs"]
 pub(crate) mod people_cook;
+use aero_anim::worn::{Hang, Weather, STEPS};
 use eval::{
     advance, advance_time, commit_animator, decode_state, encode_state, eval_base_pose,
-    select_clip, Job, JobOut, Grasp, LocoInput, Move, Person, SpringInput, WorkerScratch,
+    select_clip, Job, JobOut, Grasp, LocoInput, Move, Person, SpringInput, Wears, WorkerScratch,
 };
 
 use crate::anim_rig::{ensure_body_registered, eval_humanoid_action, norm, RigData};
@@ -37,6 +38,8 @@ use std::sync::Arc;
 /// The takes of somebody who crouches, in a file of movements.
 const DUCKING: &str = "crouched";
 const LIFE_CUTOFF_M: f32 = 25.0;
+/// Farther away, cloth goes with the body like a part of it.
+const CLOTH_CUTOFF_M: f32 = 30.0;
 
 type LodEntry = (u32, bool, Vec<Affine>, Vec<f32>, Vec<(usize, Affine)>);
 type CookDone = (String, Result<(CookedModelData, Vec<[PictureFile; 4]>), String>);
@@ -61,6 +64,8 @@ pub(crate) struct Playback {
     recordings: Recordings,
     /// The style is that of its `locomotion`.
     figures: BTreeMap<u32, (u32, Text, Figure)>,
+    /// How coats, skirts and hair hang on those who are near.
+    hangs: BTreeMap<u32, (u32, Hang)>,
     /// What physics is told of those who may fall.
     limbs: Figures,
     last_tick: Option<u64>,
@@ -105,6 +110,7 @@ impl Playback {
         Playback {
             recordings,
             figures: BTreeMap::new(),
+            hangs: BTreeMap::new(),
             limbs: Figures::default(),
             library,
             waits,
@@ -266,7 +272,7 @@ impl System for Playback {
     }
 
     fn save(&self) -> Vec<u8> {
-        encode_state(&self.last_pos, &self.last_yaw, &self.springs, &self.figures)
+        encode_state(&self.last_pos, &self.last_yaw, &self.springs, &self.figures, &self.hangs)
     }
 
     fn load(&mut self, world: &World, bytes: &[u8]) -> Result<(), String> {
@@ -277,9 +283,10 @@ impl System for Playback {
         self.springs.clear();
         self.saved_springs.clear();
         self.figures.clear();
+        self.hangs.clear();
         self.lod_cache.clear();
         self.last_tick = None;
-        decode_state(bytes, &mut self.last_pos, &mut self.last_yaw, &mut self.saved_springs, &mut self.figures)?;
+        decode_state(bytes, &mut self.last_pos, &mut self.last_yaw, &mut self.saved_springs, &mut self.figures, &mut self.hangs)?;
         self.tell_limbs(world, 1.0 / 60.0);
         Ok(())
     }
@@ -297,6 +304,9 @@ impl System for Playback {
         if !self.waits && world.tick % 128 == 0 {
             self.recordings.look_again();
             self.figures.retain(|index, f| world.entity(*index).is_some_and(|e| e.generation == f.0));
+        }
+        if world.tick % 128 == 0 {
+            self.hangs.retain(|index, h| world.entity(*index).is_some_and(|e| e.generation == h.0));
         }
         let (jobs, phases) = self.build_jobs(world, around, dt);
         for (e, phase, air_time, land_time) in phases {
@@ -316,13 +326,23 @@ impl System for Playback {
         // As the next tick would see it, and then as if nobody had looked. Whoever was put somewhere else didn't run there.
         let (pos, yaw) = (std::mem::take(&mut self.last_pos), std::mem::take(&mut self.last_yaw));
         let (sounds, springs, saved) = (self.sound_state.clone(), self.springs.clone(), self.saved_springs.clone());
-        let figures = self.figures.clone();
+        let (figures, hangs) = (self.figures.clone(), self.hangs.clone());
         let (mut jobs, _) = self.build_jobs(world, around, around.dt);
         jobs.iter_mut().for_each(|j| j.0.lod_skip = false);
         self.eval_and_commit(world, around, around.dt, false, jobs);
         (self.last_pos, self.last_yaw, self.sound_state, self.springs, self.saved_springs) = (pos, yaw, sounds, springs, saved);
-        self.figures = figures;
+        (self.figures, self.hangs) = (figures, hangs);
     }
+}
+
+/// Wind is never the same twice, nor at two places at once.
+fn gust(wind: Vec3, at: Vec3, seconds: f32) -> Vec3 {
+    if wind == Vec3::ZERO {
+        return wind;
+    }
+    let of = |fast: f32, wide: f32| aero_math::sin(seconds * fast + (at.x + at.z * 0.7) * wide);
+    let aside = wind.cross(Vec3::Y) * (of(1.9, 0.6) * 0.22 + of(4.3, 1.7) * 0.10);
+    wind * (0.85 + of(1.1, 0.35) * 0.30 + of(3.1, 0.9) * 0.22) + aside
 }
 
 /// How far a walk is, seconds in the air and since landing, of one figure after this tick.
@@ -475,6 +495,11 @@ impl Playback {
             if moves(a.clip) || moves(a.active) || a.layer_clip.0 != 0 || a.additive_clip.0 != 0 {
                 wanted.insert(i);
             }
+        }
+        // Cloth on whoever does nothing but fall.
+        for &i in rows::<RagdollRig>(world).0 {
+            let wears = row_of::<Model>(world, i).and_then(|m| self.rig_for_text(world, m.shape)).is_some_and(|r| r.0.worn.is_some());
+            if wears { wanted.insert(i); }
         }
         // Any entity holding a prop needs its sockets evaluated.
         for &pi in &socket_parents { wanted.insert(pi); }
@@ -769,9 +794,19 @@ impl Playback {
                 .map(|s| (s.2.positions.clone(), s.2.previous_positions().to_vec()))
                 .or_else(|| self.saved_springs.remove(&index).filter(|s| s.0 == entity.generation).map(|s| (s.1, s.2)));
             let needs_sockets = socket_parents.contains(&index);
+            let wears = rig.worn.is_some().then(|| {
+                let limp = self.library.ragdoll_bones(entity);
+                let is_near = dist <= CLOTH_CUTOFF_M && !lod_skip;
+                let hips = limp.as_ref().and_then(|b| b.first()).map_or(place.position, |b| b.0 * rig.humanoid_anchors[0] + b.1);
+                let ask = RayAsk { from: hips + Vec3::Y * 0.2, direction: -Vec3::Y, reach: 2.2, ignore: entity };
+                let ground = if is_near { around.ray(&ask).map(|hit| hit.point.y) } else { None };
+                let jolt = row_of::<Locomotion>(world, index).map_or(Vec3::ZERO, |l| l.jolt);
+                let hang = self.hangs.get(&index).filter(|h| h.0 == entity.generation && is_near).map(|h| h.1.clone());
+                Wears { limp, hang, place, is_near, weather: Weather { wind: gust(sky_wind, hips, world.tick as f32 * dt), ground, jolt, dt, steps: if dist < 12.0 { STEPS } else if dist < 20.0 { 3 } else { 2 } } }
+            });
             jobs.push((Job {
                 entity, rig, cooked, lod_skip, needs_sockets, base_clip, prev_clip, base_move, prev_move,
-                layer, additive, loco: loco_in, quad_gait, foot_deltas, look_target, spring, spring_prev, person,
+                layer, additive, loco: loco_in, quad_gait, foot_deltas, look_target, spring, spring_prev, person, wears,
             }, mask_name));
         }
 
@@ -785,7 +820,7 @@ impl Playback {
             let mut ws = WorkerScratch {
                 pose: Pose::new(HUMANOID_BONES + 4, 0), other: Pose::new(HUMANOID_BONES + 4, 0),
                 third: Pose::new(HUMANOID_BONES + 4, 0), out: Pose::new(HUMANOID_BONES + 4, 0),
-                model: vec![Affine::IDENTITY; HUMANOID_BONES + 4],
+                model: vec![Affine::IDENTITY; HUMANOID_BONES + 4], knots: Vec::new(), bones: Vec::new(), moves: Vec::new(),
             };
             for (k, out) in chunk.iter_mut().enumerate() {
                 let (job, mask_name) = &jobs[start + k];
@@ -794,6 +829,8 @@ impl Playback {
                 out.socket_joints.clear();
                 out.spring_state = None;
                 out.figure = None;
+                out.hang = None;
+                out.limp_knots.clear();
                 if job.lod_skip { continue; }
                 out.figure = job.person.as_ref().map(|p| p.figure.clone());
                 eval_base_pose(job, &mut out.figure, &mut ws);
@@ -864,6 +901,9 @@ impl Playback {
                     }
                 }
                 rig.write_node_transforms(&ws.out, &job.cooked, &mut ws.model, &mut out.transforms, &mut out.weights);
+                if let (Some(w), Some(worn)) = (&job.wears, &rig.worn) {
+                    w.hang_on(worn, &mut ws, out);
+                }
                 out.is_world = rig.is_humanoid || rig.is_quadruped;
                 out.has_pose = true;
             }
@@ -876,6 +916,14 @@ impl Playback {
             if let Some(figure) = out.figure.take() {
                 let style = row_of::<Locomotion>(world, e.index).map_or(Text(0), |l| l.style);
                 self.figures.insert(e.index, (e.generation, style, figure));
+            }
+            if let Some(hang) = out.hang.take() {
+                self.hangs.insert(e.index, (e.generation, hang));
+            } else if out.has_pose && jobs[idx].0.wears.is_some() {
+                self.hangs.remove(&e.index);
+            }
+            if !out.limp_knots.is_empty() {
+                self.library.hang_on_ragdoll(e, out.limp_knots.drain(..));
             }
             if out.has_pose {
                 if jobs[idx].0.needs_sockets {
@@ -894,6 +942,8 @@ impl Playback {
                 if *gen == e.generation {
                     poses_out.push((e, trs.clone(), wts.clone(), *is_w));
                 }
+            } else {
+                poses_out.push((e, Vec::new(), Vec::new(), true));
             }
         }
         self.library.set_poses(poses_out.into_iter(), follows);

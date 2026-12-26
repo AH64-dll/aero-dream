@@ -313,3 +313,37 @@ fn round7_async_worker_build_moves_and_help_words() {
     let Value::U32(ended) = world.get(e, "animator", "ended").unwrap() else { panic!() };
     assert_eq!(ended, 1, "slash1 one-shot should finish with ended=1");
 }
+
+#[test]
+fn cloth_goes_on_the_same_after_loading_and_on_any_number_of_threads() {
+    let run = |threads: usize, save_at: Option<usize>| {
+        let (mut world, lib) = make_world(6);
+        let words = world.texts.put("humanoid female gown=navy hair=tail cape=red");
+        for i in 0..6 {
+            let e = world.find(&format!("h{i}")).unwrap();
+            world.set(e, "model", "shape", &Value::Text(words)).unwrap();
+        }
+        let mut pb = Playback::new(lib.clone());
+        let pool = Pool::new(threads);
+        for tick in 0..24u32 {
+            if save_at == Some(tick as usize) {
+                let state = pb.save();
+                pb = Playback::new(lib.clone());
+                pb.load(&world, &state).unwrap();
+                assert_eq!(pb.save(), state);
+            }
+            for i in 0..6 {
+                let e = world.find(&format!("h{i}")).unwrap();
+                let at = Vec3::new(i as f32 * 2.0, 0.9, -2.0 * tick as f32 / 60.0);
+                world.set(e, "place", "position", &Value::Vec3(at)).unwrap();
+            }
+            pb.step(&mut world, &Around::alone(&pool, 1.0 / 60.0));
+            world.end_tick();
+        }
+        assert_eq!(pb.hangs.len(), 6);
+        pb.save()
+    };
+    let one = run(1, None);
+    assert!(one == run(4, None), "threads differ");
+    assert!(one == run(2, Some(11)), "loading differs");
+}

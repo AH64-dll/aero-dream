@@ -38,9 +38,24 @@ fn logs(folder: &Path) -> BTreeMap<String, Costs> {
     named.filter_map(|p| Some((p.file_name()?.to_string_lossy().to_string(), read(&std::fs::read_to_string(&p).ok()?)))).collect()
 }
 
+/// What was kept, by scene.
+fn known(kept: &Path) -> BTreeMap<String, Costs> {
+    let mut all: BTreeMap<String, Costs> = BTreeMap::new();
+    for line in std::fs::read_to_string(kept.join("costs.txt")).unwrap_or_default().lines() {
+        let mut words = line.splitn(3, ' ');
+        if let (Some(scene), Some(Ok(cost)), Some(what)) = (words.next(), words.next().map(str::parse), words.next()) {
+            all.entry(scene.into()).or_default().insert(what.into(), cost);
+        }
+    }
+    all
+}
+
+/// Scenes that weren't run keep what they had.
 pub fn keep(folder: &Path, kept: &Path) -> Result<(), String> {
     let mut text = String::new();
-    for (scene, costs) in logs(folder) {
+    let mut all = known(kept);
+    all.extend(logs(folder));
+    for (scene, costs) in all {
         for (what, cost) in costs.iter().filter(|c| *c.1 >= 50.0) {
             text += &format!("{scene} {cost:.0} {what}\n");
         }
@@ -50,13 +65,7 @@ pub fn keep(folder: &Path, kept: &Path) -> Result<(), String> {
 
 /// One line for each scene that is clearly slower or faster than before, with what changed most.
 pub fn compare(folder: &Path, kept: &Path) -> Vec<String> {
-    let mut before: BTreeMap<String, Costs> = BTreeMap::new();
-    for line in std::fs::read_to_string(kept.join("costs.txt")).unwrap_or_default().lines() {
-        let mut words = line.splitn(3, ' ');
-        if let (Some(scene), Some(Ok(cost)), Some(what)) = (words.next(), words.next().map(str::parse), words.next()) {
-            before.entry(scene.into()).or_default().insert(what.into(), cost);
-        }
-    }
+    let before = known(kept);
     let mut out = Vec::new();
     let logs = logs(folder);
     // Small chips change their clock as they like. If most scenes are as much faster, it is that.
