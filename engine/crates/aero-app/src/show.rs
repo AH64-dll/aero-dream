@@ -29,6 +29,8 @@ pub struct Show {
     /// Microseconds of the processor for one picture: taking it from the world, and telling the GPU.
     scene_cost: f32,
     draw_cost: f32,
+    /// Milliseconds that the last picture slept until the GPU or the screen was ready.
+    pub waited: f32,
 }
 
 /// Agents rarely need more to know what is where, and it is drawn in a millisecond.
@@ -91,6 +93,7 @@ impl Show {
             known: 0,
             scene_cost: 0.0,
             draw_cost: 0.0,
+            waited: 0.0,
         })
     }
 
@@ -163,11 +166,13 @@ impl Show {
         }
         self.targets.set_scale(self.pixels.scale);
         self.renderer.spares = self.pixels.spares;
+        let asleep = Instant::now();
         let mut c = self.gpu.begin()?;
         let start = Instant::now();
+        self.waited = (start - asleep).as_secs_f32() * 1e3;
         let sights = if sync || !asks { Vec::new() } else { self.sights.hear(&self.scene) };
-        // The first picture is complete, and later ones don't wait for anything new.
-        self.renderer.waits = self.window.is_none() || self.targets.frames == 0;
+        // The first picture is complete, and later ones don't wait for anything new while time goes on.
+        self.renderer.waits = sync || self.targets.frames == 0;
         self.renderer.draw(&mut c, &mut self.targets, &self.scene, &eye, part, seconds)?;
         if asks {
             self.sights.ask(&mut c, &self.renderer, &self.targets, &eye)?;
@@ -175,10 +180,12 @@ impl Show {
             self.sights.forget();
         }
         follow(&mut self.draw_cost, start);
+        let asleep = Instant::now();
         match &mut self.screen {
             Some(screen) => c.present(&self.targets.output, screen)?,
             None => c.submit()?,
         }
+        self.waited += asleep.elapsed().as_secs_f32() * 1e3;
         let sights = if sync { self.sights.latest(&self.gpu, &self.scene)? } else { sights };
         let own = self.player_in_view(world, &eye);
         Ok(sights.iter().filter_map(|s| seen(world, s, own)).collect())
@@ -258,6 +265,11 @@ impl Show {
             return Some(format!("ERROR loading asset: {new}"));
         }
         self.renderer.book.refresh(&mut self.gpu)
+    }
+
+    /// The first pictures take long, but nobody plays yet.
+    pub fn has_begun(&self) -> bool {
+        self.targets.frames > 5
     }
 
     pub fn costs(&self) -> String {

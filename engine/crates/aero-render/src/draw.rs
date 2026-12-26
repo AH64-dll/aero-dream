@@ -8,6 +8,7 @@ use crate::weather::Weather;
 use crate::effects::Effects;
 use crate::marks::{Marks, MarksPush};
 use crate::ground::{biome_tint, looks_for, whole_material_with_params, LAYERS};
+use crate::beside::Beside;
 use crate::plant_atlas::{ensure_plant_atlases, FoliagePixels, PlantAtlasPaths};
 use crate::plant_impostor::{ensure_impostor_atlas, ImpostorAtlas, IMP_NAMES, IMP_SPECIES};
 use crate::plants::{plant_parts, spot, wind_rows, Felled, PlantPart, Plants, GRASS_GROUPS_PER_PATCH};
@@ -147,6 +148,8 @@ pub struct Renderer {
     plant_atlases: Option<PlantAtlasPaths>,
     impostor_atlas: Option<ImpostorAtlas>,
     foliage_pixels: Option<FoliagePixels>,
+    painting: Beside<Result<(PlantAtlasPaths, Option<FoliagePixels>)>>,
+    baking: Beside<Result<Option<ImpostorAtlas>>>,
     has_effects: bool,
     /// The last frame's data, while its commands are recorded.
     frame: u64,
@@ -242,6 +245,9 @@ struct FocusPush {
 
 const COMPUTE_TO_COMPUTE: (u64, u64) = (Commands::COMPUTE, Commands::COMPUTE);
 
+/// How long one picture may take to put new models on the GPU.
+const STOCK_TIME: Duration = Duration::from_millis(2);
+
 impl Renderer {
     /// Retires all device resources after the last frame using them.
     pub fn destroy(self, gpu: &mut Gpu) {
@@ -292,7 +298,7 @@ impl Renderer {
         let white = gpu.image(&ImageDesc { width: 1, height: 1, ..Default::default() })?;
         gpu.now(|c| c.write_image(&white, 0, 0, &[255; 4]))?;
         let (letters, effects) = (Letters::new(gpu)?, Effects::new(gpu)?);
-        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, effects, airs: Default::default(), waters: Default::default(), weather: Default::default(), grounds: Default::default(), plants: Plants::default(), plant_atlases: None, impostor_atlas: None, foliage_pixels: None, has_effects: false, library: Default::default(), waits: true, spares: false, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), poses: Default::default(), book, lists: None, skies, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
+        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, effects, airs: Default::default(), waters: Default::default(), weather: Default::default(), grounds: Default::default(), plants: Plants::default(), plant_atlases: None, impostor_atlas: None, foliage_pixels: None, painting: Default::default(), baking: Default::default(), has_effects: false, library: Default::default(), waits: true, spares: false, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), poses: Default::default(), book, lists: None, skies, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
     }
 
     /// What is left of broken trees.
@@ -314,6 +320,7 @@ impl Renderer {
 
     /// Uploads what the scene shows and isn't there yet, or has changed.
     fn stock_up(&mut self, c: &mut Commands, scene: &Scene) -> Result<()> {
+        let started = Instant::now();
         self.library.poll();
         // One that may be needed soon goes to the GPU before something breaks.
         let ahead = self.library.next_ahead();
@@ -354,6 +361,10 @@ impl Renderer {
             if let Some(old) = self.stocks.insert(name.clone(), stock) {
                 old.destroy(c.gpu);
                 self.stock_changes += 1;
+            }
+            // A whole forest that comes into view at once would hold up the picture. The rest comes with the next ones.
+            if !self.waits && started.elapsed() > STOCK_TIME {
+                break;
             }
         }
         self.clear_out(c.gpu, scene);
@@ -662,22 +673,29 @@ impl Renderer {
         let fallen: BTreeMap<[i32; 2], &Felled> = felled.iter().map(|f| (spot(f.stood.x, f.stood.z), f)).collect();
         if (!plant_items.is_empty() || has_impostors) && self.plant_atlases.is_none() {
             if let Some(folder) = library.folder() {
-                let cache_dir = folder.join(".aero/cache");
-                if let Ok((paths, pixels)) = ensure_plant_atlases(&cache_dir) {
-                    self.foliage_pixels = pixels;
-                    self.plant_atlases = Some(paths);
+                let painted = self.painting.get(self.waits, || move || ensure_plant_atlases(&folder.join(".aero/cache")));
+                match painted {
+                    Some(Ok((paths, pixels))) => (self.foliage_pixels, self.plant_atlases) = (pixels, Some(paths)),
+                    Some(Err(why)) => self.troubles.push(format!("leaves: {why}")),
+                    None => {}
                 }
             }
         }
-        if has_impostors && !plant_simple && self.impostor_atlas.is_none() {
+        if has_impostors && !plant_simple && self.impostor_atlas.is_none() && self.plant_atlases.is_some() {
             if let Some(folder) = library.folder() {
-                let cache_dir = folder.join(".aero/cache");
-                let names: [String; IMP_SPECIES] = std::array::from_fn(|i| format!("plant_{}_1", IMP_NAMES[i]));
-                let models: [Option<&aero_assets::CookedModelData>; IMP_SPECIES] =
-                    std::array::from_fn(|i| self.stocks.get(&names[i]).map(|s| s.model.cooked.as_ref()));
-                if let Ok(Some(imp)) = ensure_impostor_atlas(&cache_dir, self.foliage_pixels.as_ref(), &models) {
-                    self.impostor_atlas = Some(imp);
-                    self.foliage_pixels = None;
+                let models: Vec<_> = IMP_NAMES.iter().filter_map(|n| self.stocks.get(&format!("plant_{n}_1"))).map(|s| s.model.cooked.clone()).collect();
+                // All of them, since a row without its tree would stay empty.
+                if let Ok(models) = <[_; IMP_SPECIES]>::try_from(models) {
+                    let leaves = &mut self.foliage_pixels;
+                    let baked = self.baking.get(self.waits, || {
+                        let leaves = leaves.take();
+                        move || ensure_impostor_atlas(&folder.join(".aero/cache"), leaves.as_ref(), &models.each_ref().map(|m| Some(m.as_ref())))
+                    });
+                    match baked {
+                        Some(Ok(baked)) => self.impostor_atlas = baked,
+                        Some(Err(why)) => self.troubles.push(format!("far trees: {why}")),
+                        None => {}
+                    }
                 }
             }
         }
@@ -696,7 +714,8 @@ impl Renderer {
         } else {
             [0; 4]
         };
-        if !plant_items.is_empty() {
+        // Trees without the picture of their leaves would be white squares.
+        if !plant_items.is_empty() && !self.painting.is_busy {
             let mut forms: BTreeMap<&'static str, Vec<PlantPart>> = BTreeMap::new();
             for item in &plant_items {
                 let max_d = match item.shape_name {

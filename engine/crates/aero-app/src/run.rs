@@ -124,6 +124,7 @@ impl Running {
         let mut game_events = Vec::new();
         let mut last = Instant::now();
         let mut ticks = Vec::new();
+        let mut turns = crate::turns::Turns::new();
         while !self.game.quit {
             let seconds = last.elapsed().as_secs_f32();
             last = Instant::now();
@@ -146,9 +147,11 @@ impl Running {
             }
             self.hands.learn(&self.game.world);
             self.hands.controls(&mut self.game.person, seconds);
+            turns.part("window", 0.0);
             if let Some(server) = &mut self.server {
                 server.work(&mut self.game);
             }
+            turns.part("agents", 0.0);
             let dt = self.game.clock.dt;
             let show = &mut self.show;
             let stepped = self.game.pace == Pace::Step && self.game.is_played();
@@ -158,12 +161,14 @@ impl Running {
                 show.paint_ui(&self.ui);
                 self.game.seen = show.draw(&self.game.world, 1.0, seconds, true, true)?;
                 self.game.pictures = show.costs();
+                turns.part("picture", show.waited);
             }
             let part = self.game.frame(seconds, &mut |world| {
                 show.update(world, dt);
                 ticks.push(world.tick);
             });
             self.game.shown(|world| show.update(world, dt));
+            turns.part("ticks", 0.0);
             show.scene.ahead = self.game.ahead;
             {
                 let mut pending = self.impacts.borrow_mut();
@@ -184,22 +189,27 @@ impl Running {
                 self.shots();
             }
             self.films()?;
+            turns.part("views and shots", 0.0);
             self.game.refresh();
             if let Some(line) = self.show.refresh() {
                 self.views.renew();
                 self.game.log.push(line);
             }
+            turns.part("files", 0.0);
             // Without a window nobody looks, unless an agent plays.
             if !stepped && (self.show.window.is_some() || self.game.is_played()) {
                 // People see for themselves.
                 self.show.paint_ui(&self.ui);
                 self.game.seen = self.show.draw(&self.game.world, part, seconds, self.game.is_played(), false)?;
-                self.game.pictures = self.show.costs();
+                turns.part("picture", self.show.waited);
+                self.game.pictures = self.show.costs() + &turns.words();
             } else if self.game.pace == Pace::Step && ticks.is_empty() {
                 std::thread::sleep(Duration::from_millis(3));
             } else {
                 std::thread::sleep(Duration::from_millis(1));
             }
+            // Hidden, many ticks may run in one turn, and nobody waits for them.
+            turns.end((self.game.is_watched || ticks.len() < 2) && self.show.has_begun());
             ticks.clear();
         }
         Ok(())

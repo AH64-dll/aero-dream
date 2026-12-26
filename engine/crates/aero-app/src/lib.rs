@@ -14,6 +14,7 @@ mod run;
 mod scenes;
 mod setup;
 mod show;
+mod turns;
 mod view;
 mod pixels;
 mod sound;
