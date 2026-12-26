@@ -36,6 +36,7 @@ mod things;
 mod trails;
 mod water;
 mod water_plan;
+mod weather;
 
 pub use air_plan::{AirPlan, Solid};
 pub use water_plan::{WaterGridRef, WaterPlan, WaterSplash};

@@ -300,6 +300,14 @@ fn pp_and_multi_error_and_hostile_inputs() {
     let cyc = "#include \"self.glsl\"\n";
     assert!(compile(cyc, "cyc.comp", Stage::Compute, &Options::default(), Some(&inc)).is_err());
 
+    // A file that is reached twice counts once, but two bodies are a mistake.
+    let once = |_: &str, _: &str, _: bool| -> Result<String, String> { Ok("float one() { return 1.0; }\n".into()) };
+    let twice = "#version 460\n#include \"a.glsl\"\n#include \"a.glsl\"\nlayout(local_size_x = 1) in;\nvoid main() { float a = one(); }\n";
+    let plain = Options { optimize: false, ..Options::default() };
+    spirv_val_check(&compile(twice, "once.comp", Stage::Compute, &plain, Some(&once)).expect("once").spirv, "once_comp");
+    let two = "#version 460\nfloat one() { return 1.0; }\nfloat one() { return 2.0; }\nlayout(local_size_x = 1) in;\nvoid main() { float a = one(); }\n";
+    assert!(compile_simple(two, "two.comp", Stage::Compute).unwrap_err().to_string().contains("already has a body"));
+
     let bad = "void main() {\n  int a = ;\n  float b = unknown_var;\n}\n";
     let errs = compile_simple(bad, "bad.comp", Stage::Compute).unwrap_err();
     assert!(errs.len() >= 2, "expected multiple errors, got:\n{errs}");

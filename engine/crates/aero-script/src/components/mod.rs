@@ -285,6 +285,13 @@ component! {
         /// Multiplies the light of the sky.
         light: f32 = 1.0, 0.0..=10.0;
         wind: Vec3 = Vec3::new(2.0, 0.0, 0.5), -100.0..=100.0;
+        /// How much of it falls. It brings its own clouds, the ground gets wet or white and later dry again, and what is
+        /// under a roof stays as it is. No `effect` is needed.
+        rain: f32 = 0.0, 0.0..=1.0;
+        snow: f32 = 0.0, 0.0..=1.0;
+        /// How wet the ground always is, with puddles above 0.5, and how much snow always lies.
+        wet: f32 = 0.0, 0.0..=1.0;
+        white: f32 = 0.0, 0.0..=1.0;
         gravity: f32 = 9.81, -100.0..=100.0;
     }
 

@@ -3,7 +3,9 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 unset CARGO_TARGET_DIR
-bad=0; out=$(mktemp -d); echo "logs in $out"
+# Logs of earlier runs go after a day. The smaller checks put theirs next to these.
+find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'aero-check.*' -user "$USER" -mtime +0 -exec rm -rf {} + 2>/dev/null || true
+bad=0; out=$(mktemp -d -t aero-check.XXXXXX); echo "logs in $out"; export TMPDIR=$out
 say() { if [ "$2" = 0 ]; then echo "ok      $1"; else echo "FAILED  $1"; bad=1; fi; }
 part() { local name=$1; shift; "$@" >"$out/$name" 2>&1; say "$name" $?; }
 part build cargo build --offline --release --workspace
@@ -20,7 +22,7 @@ for gpu in fast integrated; do
     part animation-$gpu scripts/check-animation.sh $gpu
 done
 boom=$(for i in {0..11}; do echo "set b${i}_a.blast.go=1"; echo "set b${i}_b.blast.go=1"; done)
-for game in games/chase games/platformer fixtures/scenes/sea fixtures/scenes/mist fixtures/scenes/street fixtures/scenes/hills fixtures/scenes/fog fixtures/scenes/glass fixtures/scenes/tank fixtures/scenes/figures fixtures/scenes/shapes fixtures/scenes/marks fixtures/scenes/materials fixtures/scenes/lens fixtures/scenes/drawn fixtures/scenes/lamps2d fixtures/scenes/town fixtures/scenes/menu; do
+for game in games/chase games/platformer fixtures/scenes/sea fixtures/scenes/mist fixtures/scenes/street fixtures/scenes/hills fixtures/scenes/fog fixtures/scenes/glass fixtures/scenes/tank fixtures/scenes/figures fixtures/scenes/shapes fixtures/scenes/marks fixtures/scenes/materials fixtures/scenes/lens fixtures/scenes/drawn fixtures/scenes/lamps2d fixtures/scenes/town fixtures/scenes/weather fixtures/scenes/menu; do
     name=$(basename $game); cp -r $game "$out/$name.game"; rm -rf "$out/$name.game/.aero"
     more=""; [ "$name" = street ] && more=$boom
     [ "$name" = drawn ] && more="set sun.look.bands=3 sun.look.line=2 sun.look.pixels=200 sun.look.shake=0.5"

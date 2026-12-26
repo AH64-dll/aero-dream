@@ -3,7 +3,7 @@ use crate::diag::{Diagnostics, SourceTable, Span};
 use crate::lexer::{lex, token_text, NumSuffix, TokKind, Token};
 use crate::pp_expr::{eval_expr, join_tokens, parse_macro_args};
 use crate::IncludeFn;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_INCLUDE_DEPTH: usize = 32;
 const MAX_EXPAND_DEPTH: usize = 64;
@@ -48,6 +48,7 @@ pub fn preprocess(
         diags,
         out: Vec::new(),
         include_depth: 0,
+        included: BTreeSet::new(),
         line_override: None,
     };
     pp.seed_builtin_macros(defines);
@@ -71,6 +72,8 @@ struct Preprocessor<'a> {
     diags: &'a mut Diagnostics,
     out: Vec<Token>,
     include_depth: usize,
+    /// Each file counts once, whichever way it is reached.
+    included: BTreeSet<String>,
     line_override: Option<(u32, u32, u32)>,
 }
 
@@ -308,6 +311,9 @@ impl<'a> Preprocessor<'a> {
                 return;
             }
         };
+        if !self.included.insert(path.clone()) {
+            return;
+        }
         match resolver(&path, file_name, is_system) {
             Ok(text) => {
                 let prev = self.line_override;

@@ -6,6 +6,8 @@
 #include "render/air.glsl"
 #include "render/water.glsl"
 #include "render/fog.glsl"
+#include "render/air_noise.glsl"
+#include "render/weather.glsl"
 #ifdef RAYS
 #include "render/trace.glsl"
 #endif
@@ -298,6 +300,17 @@ void main() {
 
     float lost = 0.0;
     vec3 n = best_side ? side_normal(w, at) : water_normal(w, at.xz, flow_cell, hs.w, px_size, lost);
+    if (f.weather != 0ul && !best_side) {
+        // Drops make rings, further away only a rougher surface.
+        Weather falls = Weather(f.weather);
+        float part = falls.rain > 0.0 ? falls.rain * exposed_at(falls, at, 0.0, 0.0, 0.0) : 0.0;
+        if (part > 0.0) {
+            float near = exp(-best_t * 0.08);
+            vec2 lean = rings(at.xz, f.time, part) * near;
+            n = normalize(n + vec3(lean.x, 0, lean.y));
+            lost += 0.004 * part * (1.0 - near);
+        }
+    }
     vec3 v = -way;
     // Keep normal facing the eye so reflections never dive below the horizon.
     if (dot(n, v) < 0.02) n = normalize(n + v * (0.02 - dot(n, v)));

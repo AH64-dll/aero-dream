@@ -4,6 +4,7 @@ use crate::cells::Cells;
 use crate::rays::Rays;
 use crate::camera::{cascades, jitter, view, Eye, CASCADES};
 use crate::data::*;
+use crate::weather::Weather;
 use crate::effects::Effects;
 use crate::marks::{Marks, MarksPush};
 use crate::ground::{biome_tint, looks_for, whole_material_with_params, LAYERS};
@@ -30,7 +31,10 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const COMPUTE: [&str; 53] = [
+const COMPUTE: [&str; 56] = [
+    "render/weather.comp",
+    "render/fall.comp",
+    "render/above.comp",
     "render/drawn.comp",
     "render/moved.comp",
     "render/blur.comp",
@@ -105,6 +109,7 @@ pub struct Renderer {
     pub waits: bool,
     /// Only half of the rays that look for light.
     pub spares: bool,
+    weather: Weather,
     maps: crate::assets::Maps,
     textures: Textures,
     /// What is wrong with files that are in use.
@@ -255,6 +260,7 @@ impl Renderer {
         self.effects.destroy(gpu);
         self.airs.destroy(gpu);
         self.waters.destroy(gpu);
+        self.weather.destroy(gpu);
         self.grounds.destroy(gpu);
         self.plants.destroy(gpu);
         self.letters.destroy(gpu);
@@ -286,7 +292,7 @@ impl Renderer {
         let white = gpu.image(&ImageDesc { width: 1, height: 1, ..Default::default() })?;
         gpu.now(|c| c.write_image(&white, 0, 0, &[255; 4]))?;
         let (letters, effects) = (Letters::new(gpu)?, Effects::new(gpu)?);
-        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, effects, airs: Default::default(), waters: Default::default(), grounds: Default::default(), plants: Plants::default(), plant_atlases: None, impostor_atlas: None, foliage_pixels: None, has_effects: false, library: Default::default(), waits: true, spares: false, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), poses: Default::default(), book, lists: None, skies, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
+        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, effects, airs: Default::default(), waters: Default::default(), weather: Default::default(), grounds: Default::default(), plants: Plants::default(), plant_atlases: None, impostor_atlas: None, foliage_pixels: None, has_effects: false, library: Default::default(), waits: true, spares: false, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), poses: Default::default(), book, lists: None, skies, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
     }
 
     /// What is left of broken trees.
@@ -817,10 +823,13 @@ impl Renderer {
         let [history, next] = if targets.frames % 2 == 0 { targets.steady } else { [targets.steady[1], targets.steady[0]] };
         let now = scene.seconds + (part as f64 - 1.0) * scene.dt as f64;
         let has_splashes = self.effects.has_splashes(now, &self.library);
+        let sky = Weather::sky(&scene.sky);
+        let weather = self.weather.data(c, &sky, eye.place.position, now, rays != 0)?;
+        let falls = sky.rain.max(sky.snow) > 0.0 && eye.camera.flat <= 0.0;
         let look = &scene.look;
         let blurs = !self.spares && look.motion_blur > 0.0 && targets.frames > 0;
         let is_focused = eye.camera.focus > 0.0 && eye.camera.soft > 0.0 && eye.camera.flat <= 0.0;
-        let is_topped = blurs || is_focused || !(scene.sprites.is_empty() && scene.words.is_empty() && self.tags.is_empty() && scene.effects.is_empty() && !self.has_effects && !has_splashes && self.library.trails(|t| t.is_empty()));
+        let is_topped = blurs || is_focused || falls || !(scene.sprites.is_empty() && scene.words.is_empty() && self.tags.is_empty() && scene.effects.is_empty() && !self.has_effects && !has_splashes && self.library.trails(|t| t.is_empty()));
         self.has_effects = !scene.effects.is_empty() || has_splashes;
         let shown = if is_topped { targets.topped.texture } else { next.texture };
         let frame = FrameData {
@@ -842,7 +851,7 @@ impl Renderer {
             jitter_before: jitter(targets.frames.wrapping_sub(1)),
             time: scene.seconds as f32,
             exposure: eye.camera.exposure,
-            clouds: scene.sky.clouds,
+            clouds: sky.clouds,
             number: targets.frames,
             light_count: lights.len() as u32,
             chunk_count: lists_at.chunk_count,
@@ -890,7 +899,7 @@ impl Renderer {
             spans: targets.probes.spans.address,
             wanted: targets.probes.wanted.address,
             size_before: Vec2::new(targets.size_before[0] as f32, targets.size_before[1] as f32),
-            traced: TracedImages { lamps: lamps[0], lamps_whole: lamps[1], fog: if has_fog { targets.fog[2].texture } else { 0 }, gathered: if rays != 0 { targets.gathered[4][0].texture } else { 0 }, mirror: if rays != 0 { targets.mirror[1 + this].texture } else { 0 }, gathered_lean: targets.gathered[4][1].texture, sun_seen: if rays != 0 { targets.sun_seen[1 + this].texture } else { 0 }, cloud_shade: self.skies.shade(&scene.sky) },
+            traced: TracedImages { lamps: lamps[0], lamps_whole: lamps[1], fog: if has_fog { targets.fog[2].texture } else { 0 }, gathered: if rays != 0 { targets.gathered[4][0].texture } else { 0 }, mirror: if rays != 0 { targets.mirror[1 + this].texture } else { 0 }, gathered_lean: targets.gathered[4][1].texture, sun_seen: if rays != 0 { targets.sun_seen[1 + this].texture } else { 0 }, cloud_shade: self.skies.shade(&sky) },
             airs: air.list,
             air_count: air.count,
             fog_thins,
@@ -904,6 +913,7 @@ impl Renderer {
             sun_above,
             water_count: water.count,
             waters: water.list,
+            weather,
         };
         let frame = c.data(&[frame])?;
         self.frame = frame;
@@ -978,7 +988,17 @@ impl Renderer {
             });
             c.barrier(Commands::RASTER, Commands::COMPUTE);
         }
-        c.zone("sky", |c| self.skies.step(c, &self.book, frame, &scene.sky, (sun, sun_above), eye.place.position, now))?;
+        if weather != 0 {
+            let lies = get("render/weather.comp")?;
+            c.barrier(from, to);
+            c.zone("weather", |c| -> Result<()> {
+                self.weather.look_down(c, &self.book, frame)?;
+                c.barrier(from, to);
+                c.dispatch(&lies, &To { frame, to: [targets.color.storage, targets.normal.storage, targets.glow.storage, 0] }, small);
+                Ok(())
+            })?;
+        }
+        c.zone("sky", |c| self.skies.step(c, &self.book, frame, &sky, (sun, sun_above), eye.place.position, now))?;
         c.barrier(from, to);
         if rays == 0 {
             let dark = get("render/dark.comp")?;
@@ -1136,6 +1156,11 @@ impl Renderer {
                 c.barrier(from, to);
                 c.dispatch(&focus, &FocusPush { frame, to: [seen.texture, depth, seen.storage], number, unsharp: half.texture }, full);
             });
+            c.barrier(from, to);
+        }
+        if falls {
+            let fall = get("render/fall.comp")?;
+            c.zone("rain and snow", |c| c.dispatch(&fall, &To { frame, to: [targets.topped.storage, 0] }, full));
             c.barrier(from, to);
         }
         if is_topped {

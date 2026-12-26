@@ -264,7 +264,8 @@ impl Show {
         let [w, h] = self.targets.size;
         let things = self.scene.count();
         let cpu = format!("picture {:.0} us: from the world {:.0}, for the gpu {:.0}", self.scene_cost + self.draw_cost, self.scene_cost, self.draw_cost);
-        format!("{cpu}\ngpu {:.2} ms at {w}x{h}, {things} things, {} clusters: {}", t.total, self.renderer.clusters, zones.join(", "))
+        let spares = if self.pixels.spares { " with half of the rays" } else { "" };
+        format!("{cpu}\ngpu {:.2} ms at {w}x{h}{spares}, {things} things, {} clusters: {}", t.total, self.renderer.clusters, zones.join(", "))
     }
 }
 

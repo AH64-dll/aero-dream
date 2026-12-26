@@ -1,0 +1,13 @@
+# A yard under open sky with a shed: rain wets the yard, and what is under its roof stays dry.
+add sun sky hour=16.5 rain=0.8 wind=1.5,0,0.5
+add floor place position=0,-0.5,0 scale=80,1,80 model shape=box material color=0.42,0.40,0.37 roughness=0.9 body kind=0
+add wall place position=0,1.5,-6 scale=14,3,0.3 model shape=box material color=0.60,0.33,0.24 roughness=0.85 body kind=0
+add roof place position=4.5,2.6,-3.4 scale=5,0.15,5 model shape=box material color=0.30,0.32,0.36 roughness=0.5 body kind=0
+add post_a place position=2.2,1.25,-1.1 scale=0.18,2.5,0.18 model shape=box material color=0.45,0.32,0.2 roughness=0.8
+add post_b place position=6.8,1.25,-1.1 scale=0.18,2.5,0.18 model shape=box material color=0.45,0.32,0.2 roughness=0.8
+add crate place position=4.2,0.5,-3.8 model shape=box material color=0.62,0.45,0.25 roughness=0.8
+add crate_out place position=-1.6,0.5,-2.6 rotation=0,0.2,0,0.98 model shape=box material color=0.62,0.45,0.25 roughness=0.8
+add ball place position=-3.6,0.6,-2 scale=1.2,1.2,1.2 model shape=sphere material color=0.7,0.12,0.1 roughness=0.35
+add dome place position=0.8,0.5,-1.2 model shape=sphere material color=0.85,0.85,0.88 metal=1 roughness=0.2
+add lamp place position=4.5,2.2,-3 light power=60 color=1,0.75,0.45
+add cam place position=0,1.7,5 camera rank=2 controls

@@ -208,6 +208,7 @@ layout(buffer_reference, scalar) readonly buffer Frame {
     vec3 sun_above;         // the sun's light before air takes some of it
     uint water_count;
     uint64_t waters;        // see water.glsl
+    uint64_t weather;       // see weather.glsl, or 0 when it is dry
 };
 
 layout(buffer_reference, scalar) buffer StreamFeedback { uint at[]; };

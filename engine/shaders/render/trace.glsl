@@ -1,6 +1,8 @@
 // Rays through the whole scene, and what they find. Needs frame.glsl, bsdf.glsl and around.glsl.
 #extension GL_EXT_ray_query : require
 #include "render/ground.glsl"
+#include "render/air_noise.glsl"
+#include "render/weather.glsl"
 
 // Matches kept.rs: 1 is anything solid, 2 is glass.
 struct Hit { float far; uint instance; uint triangle; vec2 share; };
@@ -71,6 +73,18 @@ bool trace(Frame f, vec3 from, vec3 way, float reach, out Hit hit) { return trac
 
 struct Found { vec3 at; vec3 normal; vec3 face; vec3 color; float rough; float metal; vec3 glow; bool is_back; };
 
+// Snow on what a ray met.
+void snowed(Frame f, inout Found o) {
+    if (f.weather == 0ul) return;
+    Weather w = Weather(f.weather);
+    if (w.white <= 0.0 || o.normal.y < 0.2) return;
+    float lies = smoothstep(0.0, 0.22, o.normal.y - mix(1.15, 0.3, w.white * exposed_at(w, o.at, 1.0, 0.0, 0.0)));
+    o.color = mix(o.color, vec3(0.80, 0.84, 0.90), lies);
+    o.rough = mix(o.rough, 0.8, lies);
+    o.metal *= 1.0 - lies;
+    o.glow *= 1.0 - lies;
+}
+
 Found found(Frame f, Hit hit, vec3 from, vec3 way) {
     Instance instance = f.instances.at[hit.instance];
     Mesh mesh = f.meshes.at[instance.mesh];
@@ -107,6 +121,7 @@ Found found(Frame f, Hit hit, vec3 from, vec3 way) {
         o.rough = g.rough;
         o.metal = 0.0;
         o.glow = vec3(0);
+        snowed(f, o);
         return o;
     }
     vec4 color = m.color * (share.x * tone[0] + share.y * tone[1] + share.z * tone[2]);
@@ -130,6 +145,7 @@ Found found(Frame f, Hit hit, vec3 from, vec3 way) {
         float cur = tex_current_mip(f, m.shine_image);
         o.glow = m.glow * color.rgb + m.shine * textureLod(sampler2D(textures[nonuniformEXT(m.shine_image)], samplers[SMOOTH_REPEAT]), uv, max(level - cur, 0.0)).rgb;
     }
+    snowed(f, o);
     return o;
 }
 

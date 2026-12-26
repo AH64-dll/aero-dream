@@ -176,6 +176,8 @@ pub struct FrameData {
     pub sun_above: Vec3,
     pub water_count: u32,
     pub waters: u64,
+    /// See weather.rs. 0 when it is dry.
+    pub weather: u64,
 }
 
 /// Images that rays filled, by their numbers.

@@ -526,8 +526,8 @@ impl<'a> Emitter<'a> {
         }
         if let Some(existing) = self.funcs.get(&f.name) {
             if let Some(found) = existing.iter().find(|s| same_sig(&s.params, &params)).cloned() {
-                if f.body.is_some() {
-                    self.func_defs.insert(found.id, f.clone());
+                if f.body.is_some() && self.func_defs.insert(found.id, f.clone()).is_some() {
+                    self.err(f.span, format!("'{}' already has a body", f.name));
                 }
                 return;
             }
