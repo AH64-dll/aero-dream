@@ -190,75 +190,90 @@ impl Mechanics {
             }
         }
         let mut sensor_events: Vec<(Entity, Entity, bool, f32, Vec3)> = Vec::new();
-        let mut overlap_buf: Vec<BodyId> = Vec::new();
-        let mut now_sensors: Vec<Entity> = Vec::new();
-        let mut sensor_filter = QueryFilter::default();
-        sensor_filter.include_sensors = true;
-        for (ei, s) in self.walker_slots.iter_mut().enumerate() {
-            if !s.active {
-                continue;
-            }
-            if s.seen != stamp {
-                s.active = false;
-                if !s.sensors.is_empty() {
-                    let walker_e = Entity { index: ei as u32, generation: s.entity_gen };
-                    for &sens in s.sensors.iter() {
-                        if world.entity(sens.index) == Some(sens) {
-                            sensor_events.push((walker_e, sens, false, 0.0, s.ctrl.position));
+        if self.sensor_count > 0 || self.has_walker_sensors {
+            let mut overlap_buf: Vec<BodyId> = Vec::new();
+            let mut now_sensors: Vec<Entity> = Vec::new();
+            let mut sensor_filter = QueryFilter::default();
+            sensor_filter.include_sensors = true;
+            let mut any_active_overlap = false;
+            for (ei, s) in self.walker_slots.iter_mut().enumerate() {
+                if !s.active {
+                    continue;
+                }
+                if s.seen != stamp {
+                    s.active = false;
+                    if !s.sensors.is_empty() {
+                        let walker_e = Entity { index: ei as u32, generation: s.entity_gen };
+                        for &sens in s.sensors.iter() {
+                            sensor_events.push((sens, walker_e, false, 0.0, s.ctrl.position));
+                        }
+                        s.sensors.clear();
+                    }
+                    continue;
+                }
+                let Some(walker_e) = world.entity(ei as u32).filter(|e| e.generation == s.entity_gen) else {
+                    s.active = false;
+                    if !s.sensors.is_empty() {
+                        let walker_e = Entity { index: ei as u32, generation: s.entity_gen };
+                        for &sens in s.sensors.iter() {
+                            sensor_events.push((sens, walker_e, false, 0.0, s.ctrl.position));
+                        }
+                        s.sensors.clear();
+                    }
+                    continue;
+                };
+                now_sensors.clear();
+                if self.sensor_count > 0 {
+                    overlap_buf.clear();
+                    let shape = s.ctrl.current_shape();
+                    self.phys.overlap_shape(&shape, s.ctrl.position, Quat::IDENTITY, &sensor_filter, &mut overlap_buf);
+                    for &bid in &overlap_buf {
+                        if !self.phys.bodies.is_sensor(bid.index as usize) {
+                            continue;
+                        }
+                        let se = self.body_to_entity.get(bid.index as usize).copied().unwrap_or(Entity::NONE);
+                        if !se.is_none() && se != walker_e {
+                            now_sensors.push(se);
+                        }
+                    }
+                    now_sensors.sort_unstable_by_key(|e| (e.index, e.generation));
+                    now_sensors.dedup();
+                }
+                if now_sensors != s.sensors {
+                    let speed = s.ctrl.velocity.length();
+                    let pos = s.ctrl.position;
+                    let (mut i, mut j) = (0usize, 0usize);
+                    while i < s.sensors.len() || j < now_sensors.len() {
+                        match (s.sensors.get(i), now_sensors.get(j)) {
+                            (Some(&a), Some(&b)) if a == b => { i += 1; j += 1; }
+                            (Some(&a), Some(&b)) if (a.index, a.generation) < (b.index, b.generation) => {
+                                sensor_events.push((a, walker_e, false, 0.0, pos));
+                                i += 1;
+                            }
+                            (Some(&a), None) => {
+                                sensor_events.push((a, walker_e, false, 0.0, pos));
+                                i += 1;
+                            }
+                            (_, Some(&b)) => {
+                                sensor_events.push((b, walker_e, true, speed, pos));
+                                j += 1;
+                            }
+                            _ => break,
                         }
                     }
                     s.sensors.clear();
+                    s.sensors.extend_from_slice(&now_sensors);
                 }
-                continue;
-            }
-            let Some(walker_e) = world.entity(ei as u32).filter(|e| e.generation == s.entity_gen) else {
-                s.active = false;
-                s.sensors.clear();
-                continue;
-            };
-            overlap_buf.clear();
-            let shape = s.ctrl.current_shape();
-            self.phys.overlap_shape(&shape, s.ctrl.position, Quat::IDENTITY, &sensor_filter, &mut overlap_buf);
-            now_sensors.clear();
-            for &bid in &overlap_buf {
-                if !self.phys.bodies.is_sensor(bid.index as usize) {
-                    continue;
-                }
-                let se = self.body_to_entity.get(bid.index as usize).copied().unwrap_or(Entity::NONE);
-                if !se.is_none() && se != walker_e {
-                    now_sensors.push(se);
+                if !s.sensors.is_empty() {
+                    any_active_overlap = true;
                 }
             }
-            now_sensors.sort_unstable_by_key(|e| (e.index, e.generation));
-            now_sensors.dedup();
-            if now_sensors != s.sensors {
-                let speed = s.ctrl.velocity.length();
-                let pos = s.ctrl.position;
-                let (mut i, mut j) = (0usize, 0usize);
-                while i < s.sensors.len() || j < now_sensors.len() {
-                    match (s.sensors.get(i), now_sensors.get(j)) {
-                        (Some(&a), Some(&b)) if a == b => { i += 1; j += 1; }
-                        (Some(&a), Some(&b)) if (a.index, a.generation) < (b.index, b.generation) => {
-                            if world.entity(a.index) == Some(a) {
-                                sensor_events.push((walker_e, a, false, 0.0, pos));
-                            }
-                            i += 1;
-                        }
-                        (Some(&a), None) => {
-                            if world.entity(a.index) == Some(a) {
-                                sensor_events.push((walker_e, a, false, 0.0, pos));
-                            }
-                            i += 1;
-                        }
-                        (_, Some(&b)) => {
-                            sensor_events.push((walker_e, b, true, speed, pos));
-                            j += 1;
-                        }
-                        _ => break,
-                    }
+            self.has_walker_sensors = any_active_overlap;
+        } else {
+            for s in &mut self.walker_slots {
+                if s.active && s.seen != stamp {
+                    s.active = false;
                 }
-                s.sensors.clear();
-                s.sensors.extend_from_slice(&now_sensors);
             }
         }
         if !sensor_events.is_empty() {
@@ -266,9 +281,9 @@ impl Mechanics {
                 self.ev_enter = world.texts.put("enter").0;
                 self.ev_leave = world.texts.put("leave").0;
             }
-            for (walker_e, sens_e, entered, speed, at) in sensor_events {
+            for (sens_e, walker_e, entered, speed, at) in sensor_events {
                 let kind = Text(if entered { self.ev_enter } else { self.ev_leave });
-                world.events.send(Event { kind, source: walker_e, target: sens_e, value: speed, at });
+                world.events.send(Event { kind, source: sens_e, target: walker_e, value: speed, at });
             }
         }
         if self.walker_step_queue.is_empty() {

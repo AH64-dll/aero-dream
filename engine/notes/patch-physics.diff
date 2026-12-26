@@ -71,3 +71,15 @@ Feed them from `aero-app/src/physics.rs` into a shared `Rc<RefCell<Vec<Impact>>>
          handbrake: u32 = 0, 0.0..=1.0;
 ```
 Optional on `Body`: `material: Text = Text(0);` (`"stone"|"wood"|"metal"|"glass"|"flesh"|"dirt"|"brick"`) so non-breakable crates/barrels declare their acoustic/effect surface explicitly.
+
+## 4. `Body.sensor` help text (`crates/aero-script/src/components/mod.rs`)
+```diff
+--- a/crates/aero-script/src/components/mod.rs
++++ b/crates/aero-script/src/components/mod.rs
+@@ -120,7 +120,7 @@ component! {
+         /// Multiplies gravity.
+         gravity: f32 = 1.0, -10.0..=10.0;
+-        /// Notices others (including moving `walker`s) with `enter` and `leave` events, without stopping them.
++        /// Notices others (including moving `walker`s) with `enter` and `leave` events (`source`: sensor, `target`: entering/leaving entity), without stopping them.
+         sensor: u32 = 0, 0.0..=1.0;
+```

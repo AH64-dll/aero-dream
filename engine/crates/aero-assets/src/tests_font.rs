@@ -35,6 +35,58 @@ fn dynamic_sdf_pages_grow_and_evict_with_fallback_chain() {
 }
 
 #[test]
+fn rtl_mixed_subrun_order_and_space_stay_attached() {
+    let (primary, fallbacks) = crate::font_lookup::load_font_chain(None);
+    let mut sdf = DynamicSdfFont::new(primary, 512, 512, 48);
+    for f in fallbacks {
+        sdf.add_fallback(f);
+    }
+    if sdf.font_count() < 2 {
+        return;
+    }
+    let text = "مرحبا بالعالم — نص عربي 60px";
+    let _ = sdf.shape_text(text, 60.0, None);
+    sdf.flush_all(Duration::from_secs(10));
+    let shaped = sdf.shape_text(text, 60.0, None);
+    // Visual order for RTL base direction: LTR "60px" sits on the left; Arabic "مرحبا" sits on the right.
+    let latin_max_x = shaped
+        .iter()
+        .filter(|pg| pg.cluster >= text.find("60px").unwrap() as u32)
+        .map(|pg| pg.x + pg.glyph.advance)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let arabic_min_x = shaped
+        .iter()
+        .filter(|pg| (pg.cluster as usize) < text.find('—').unwrap())
+        .map(|pg| pg.x)
+        .fold(f32::INFINITY, f32::min);
+    let dash_x = shaped
+        .iter()
+        .find(|pg| pg.cluster as usize == text.find('—').unwrap())
+        .map(|pg| pg.x);
+    let first_word_min_x = shaped
+        .iter()
+        .filter(|pg| (pg.cluster as usize) < text.find(' ').unwrap())
+        .map(|pg| pg.x)
+        .fold(f32::INFINITY, f32::min);
+    // Verify "60px" < Arabic phrase left edge < em-dash < "مرحبا" (rightmost).
+    assert!(latin_max_x <= arabic_min_x + 0.5, "latin_max={latin_max_x} arabic_min={arabic_min_x}");
+    if let Some(dx) = dash_x {
+        assert!(dx <= first_word_min_x + 0.5, "dash_x={dx} marhaba_min={first_word_min_x}");
+    }
+    // Check there is a real whitespace gap between "60px" and the rightmost Arabic word "عربي".
+    let arabi_start = text.find("عربي").unwrap() as u32;
+    let arabi_min_x = shaped
+        .iter()
+        .filter(|pg| pg.cluster >= arabi_start && (pg.cluster as usize) < text.find("60px").unwrap())
+        .map(|pg| pg.x)
+        .fold(f32::INFINITY, f32::min);
+    assert!(
+        arabi_min_x - latin_max_x >= 5.0,
+        "RTL/LTR seam gap too tight: arabi_min_x={arabi_min_x}, latin_max_x={latin_max_x}"
+    );
+}
+
+#[test]
 #[ignore]
 fn dynamic_sdf_5000_glyphs_under_1ms_frame_stall() {
     let mut sdf = DynamicSdfFont::with_builtin(512, 512, 24);

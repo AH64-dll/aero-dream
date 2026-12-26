@@ -312,10 +312,10 @@ fn events_hit_enter_leave_and_sky_gravity_and_body_gravity_scale() {
             if name == "hit" && (ev.source == ball || ev.target == ball) && ev.value > 0.5 {
                 saw_hit = true;
             }
-            if name == "enter" && (ev.source == sens || ev.target == sens) {
+            if name == "enter" && ev.source == sens && ev.target == ball {
                 saw_enter = true;
             }
-            if name == "leave" && (ev.source == sens || ev.target == sens) {
+            if name == "leave" && ev.source == sens && ev.target == ball {
                 saw_leave = true;
             }
         }

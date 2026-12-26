@@ -160,6 +160,11 @@ impl Mechanics2D {
                         self.body_to_entity[old.index as usize] = Entity::NONE;
                     }
                     self.phys.remove_body(old);
+                    if self.body_slots[ei].last_sensor != 0 {
+                        self.sensor_count = self.sensor_count.saturating_sub(1);
+                        self.body_slots[ei].last_sensor = 0;
+                    }
+                    self.body_slots[ei].active = false;
                 }
                 let sid = self.get_or_build_shape(shape_kind, half2, scale2);
                 let mut desc = match kind {
@@ -178,6 +183,9 @@ impl Mechanics2D {
                 };
                 desc.is_sensor = sensor;
                 let Ok(bid) = self.phys.add_body(desc) else { continue };
+                if sensor {
+                    self.sensor_count += 1;
+                }
                 if (bid.index as usize) >= self.body_to_entity.len() {
                     self.body_to_entity.resize(bid.index as usize + 1, Entity::NONE);
                 }
@@ -279,6 +287,10 @@ impl Mechanics2D {
                     self.body_to_entity[bid.index as usize] = Entity::NONE;
                 }
                 self.phys.remove_body(bid);
+                if self.body_slots[i].last_sensor != 0 {
+                    self.sensor_count = self.sensor_count.saturating_sub(1);
+                    self.body_slots[i].last_sensor = 0;
+                }
                 self.body_slots[i].active = false;
                 self.body_slots[i].kin_moved_by_place = false;
             }

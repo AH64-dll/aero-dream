@@ -342,6 +342,10 @@ impl Mechanics {
                     self.body_to_entity[bid.index as usize] = Entity::NONE;
                 }
                 self.phys.remove_body(bid);
+                if self.body_slots[i].last_sensor != 0 {
+                    self.sensor_count = self.sensor_count.saturating_sub(1);
+                    self.body_slots[i].last_sensor = 0;
+                }
                 self.body_slots[i].active = false;
                 self.body_slots[i].kin_moved_by_place = false;
             }
@@ -377,6 +381,11 @@ impl Mechanics {
                     self.body_to_entity[old_id.index as usize] = Entity::NONE;
                 }
                 self.phys.remove_body(old_id);
+                if self.body_slots[ei].last_sensor != 0 {
+                    self.sensor_count = self.sensor_count.saturating_sub(1);
+                    self.body_slots[ei].last_sensor = 0;
+                }
+                self.body_slots[ei].active = false;
             }
             let is_dyn = cmd.kind == 2;
             let sid = self.get_or_build_shape(
@@ -396,6 +405,9 @@ impl Mechanics {
             desc.material.restitution = cmd.bounce;
             desc.is_sensor = cmd.sensor;
             let Ok(bid) = self.phys.add_body(desc) else { continue };
+            if cmd.sensor {
+                self.sensor_count += 1;
+            }
             if (bid.index as usize) >= self.body_to_entity.len() {
                 self.body_to_entity.resize(bid.index as usize + 1, Entity::NONE);
             }

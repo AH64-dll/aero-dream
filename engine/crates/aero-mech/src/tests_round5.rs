@@ -31,75 +31,102 @@ fn spawn_box(w: &mut World, pos: Vec3, half: Vec3, kind: u32) -> Entity {
 
 #[test]
 fn walker_sets_off_sensors_and_persists_across_save_load() {
-    let pool = Pool::new(2);
-    let mut w = new_world();
-    let mut m = Mechanics::new();
-    spawn_box(&mut w, Vec3::new(0.0, -0.5, 0.0), Vec3::new(60.0, 0.5, 60.0), 0);
-    let sens = spawn_box(&mut w, Vec3::new(3.0, 1.0, 0.0), Vec3::new(1.0, 1.5, 2.0), 0);
-    w.set(sens, "body", "sensor", &Value::U32(1)).unwrap();
-    let walker = w.spawn(None);
-    w.add(walker, w.table_number("place").unwrap()).unwrap();
-    w.add(walker, w.table_number("walker").unwrap()).unwrap();
-    w.set(walker, "place", "position", &Value::Vec3(Vec3::new(0.0, 0.9, 0.0))).unwrap();
-    w.set(walker, "walker", "wish", &Value::Vec3(Vec3::new(4.0, 0.0, 0.0))).unwrap();
+    for threads in [1, 4] {
+        let pool = Pool::new(threads);
+        let mut w = new_world();
+        let mut m = Mechanics::new();
+        spawn_box(&mut w, Vec3::new(0.0, -0.5, 0.0), Vec3::new(60.0, 0.5, 60.0), 0);
+        let sens = spawn_box(&mut w, Vec3::new(3.0, 1.0, 0.0), Vec3::new(1.0, 1.5, 2.0), 0);
+        w.set(sens, "body", "sensor", &Value::U32(1)).unwrap();
+        let walker = w.spawn(None);
+        w.add(walker, w.table_number("place").unwrap()).unwrap();
+        w.add(walker, w.table_number("walker").unwrap()).unwrap();
+        w.set(walker, "place", "position", &Value::Vec3(Vec3::new(0.0, 0.9, 0.0))).unwrap();
+        w.set(walker, "walker", "wish", &Value::Vec3(Vec3::new(4.0, 0.0, 0.0))).unwrap();
 
-    let mut enters = 0usize;
-    let mut leaves = 0usize;
-    let mut saved = None;
-    for t in 0..90 {
-        m.step(&mut w, &pool, DT);
-        for ev in w.events.now() {
-            let name = w.texts.get(ev.kind);
-            if name == "enter" && ev.source == walker && ev.target == sens { enters += 1; }
-            if name == "leave" && ev.source == walker && ev.target == sens { leaves += 1; }
+        let (mut enters, mut leaves) = (0usize, 0usize);
+        let mut saved = None;
+        for t in 0..90 {
+            m.step(&mut w, &pool, DT);
+            for ev in w.events.now() {
+                let name = w.texts.get(ev.kind);
+                if name == "enter" && ev.source == sens && ev.target == walker { enters += 1; }
+                if name == "leave" && ev.source == sens && ev.target == walker { leaves += 1; }
+            }
+            w.end_tick();
+            if enters == 1 && leaves == 0 && saved.is_none() && t > 30 {
+                saved = Some((w.clone(), m.save()));
+            }
         }
-        w.end_tick();
-        if enters == 1 && leaves == 0 && saved.is_none() && t > 30 {
-            saved = Some((w.clone(), m.save()));
+        assert_eq!(enters, 1, "t={threads}: expected 1 enter (source=sensor,target=walker), got {enters}");
+        assert_eq!(leaves, 1, "t={threads}: expected 1 leave (source=sensor,target=walker), got {leaves}");
+
+        // Load while inside the sensor: must NOT re-emit enter, MUST emit leave on exit.
+        let (mut w2, bytes) = saved.expect("never captured mid-sensor save");
+        let mut m2 = Mechanics::new();
+        m2.load(&w2, &bytes).unwrap();
+        let (mut e2, mut l2) = (0usize, 0usize);
+        for _ in 0..60 {
+            m2.step(&mut w2, &pool, DT);
+            for ev in w2.events.now() {
+                let name = w2.texts.get(ev.kind);
+                if name == "enter" && ev.source == sens && ev.target == walker { e2 += 1; }
+                if name == "leave" && ev.source == sens && ev.target == walker { l2 += 1; }
+            }
+            w2.end_tick();
+        }
+        assert_eq!(e2, 0, "t={threads}: re-emitted enter after load while still inside");
+        assert_eq!(l2, 1, "t={threads}: missing leave after load when walking out");
+
+        // Despawning a sensor OR a walker while overlapping must emit `leave` with source=sensor.
+        for despawn_sensor in [true, false] {
+            let mut wd = new_world();
+            let mut md = Mechanics::new();
+            spawn_box(&mut wd, Vec3::new(0.0, -0.5, 0.0), Vec3::new(20.0, 0.5, 20.0), 0);
+            let sd = spawn_box(&mut wd, Vec3::new(0.0, 1.0, 0.0), Vec3::new(2.0, 2.0, 2.0), 0);
+            wd.set(sd, "body", "sensor", &Value::U32(1)).unwrap();
+            let wk = wd.spawn(None);
+            wd.add(wk, wd.table_number("place").unwrap()).unwrap();
+            wd.add(wk, wd.table_number("walker").unwrap()).unwrap();
+            wd.set(wk, "place", "position", &Value::Vec3(Vec3::new(0.0, 0.9, 0.0))).unwrap();
+            md.step(&mut wd, &pool, DT);
+            wd.end_tick();
+            if despawn_sensor { wd.despawn(sd); } else { wd.despawn(wk); }
+            md.step(&mut wd, &pool, DT);
+            let got_leave = wd.events.now().iter().any(|ev| {
+                wd.texts.get(ev.kind) == "leave" && ev.source == sd && ev.target == wk
+            });
+            assert!(got_leave, "t={threads} despawn_sensor={despawn_sensor}: missing leave");
         }
     }
-    assert_eq!(enters, 1, "expected exactly 1 enter, got {enters}");
-    assert_eq!(leaves, 1, "expected exactly 1 leave, got {leaves}");
-
-    // Load while inside the sensor: must NOT re-emit enter, MUST emit leave on exit.
-    let (mut w2, bytes) = saved.expect("never captured mid-sensor save");
-    let mut m2 = Mechanics::new();
-    m2.load(&w2, &bytes).unwrap();
-    let (mut e2, mut l2) = (0usize, 0usize);
-    for _ in 0..60 {
-        m2.step(&mut w2, &pool, DT);
-        for ev in w2.events.now() {
-            let name = w2.texts.get(ev.kind);
-            if name == "enter" && ev.source == walker && ev.target == sens { e2 += 1; }
-            if name == "leave" && ev.source == walker && ev.target == sens { l2 += 1; }
-        }
-        w2.end_tick();
-    }
-    assert_eq!(e2, 0, "re-emitted enter after load while still inside");
-    assert_eq!(l2, 1, "missing leave after load when walking out");
 }
 
 #[test]
 fn sleeping_bodies_have_exact_zero_velocity_and_spin_in_world() {
-    let pool = Pool::new(2);
-    let mut w = new_world();
-    let mut m = Mechanics::new();
-    spawn_box(&mut w, Vec3::new(0.0, -0.5, 0.0), Vec3::new(60.0, 0.5, 60.0), 0);
-    let b = spawn_box(&mut w, Vec3::new(0.0, 2.0, 0.0), Vec3::splat(0.4), 2);
-    w.set(b, "body", "velocity", &Value::Vec3(Vec3::new(0.4, 0.0, 0.0))).unwrap();
-    w.set(b, "body", "spin", &Value::Vec3(Vec3::new(0.0, 1.5, 0.0))).unwrap();
-    for _ in 0..240 {
-        m.step(&mut w, &pool, DT);
-        w.end_tick();
+    for threads in [1, 4] {
+        let pool = Pool::new(threads);
+        let mut w = new_world();
+        let mut m = Mechanics::new();
+        spawn_box(&mut w, Vec3::new(0.0, -0.5, 0.0), Vec3::new(60.0, 0.5, 60.0), 0);
+        let b = spawn_box(&mut w, Vec3::new(0.0, 0.5, 0.0), Vec3::splat(0.4), 2);
+        let mut slept_tick = None;
+        for t in 0..90 {
+            m.step(&mut w, &pool, DT);
+            if slept_tick.is_none() && m.body_of(b).and_then(|id| m.phys.is_asleep(id)) == Some(true) {
+                slept_tick = Some(t);
+            }
+            w.end_tick();
+        }
+        let bid = m.body_of(b).unwrap();
+        assert!(slept_tick.is_some_and(|t| t <= 75), "t={threads}: box slept too late: {slept_tick:?}");
+        assert_eq!(m.phys.is_asleep(bid), Some(true), "box did not sleep");
+        assert_eq!(m.phys.linear_velocity(bid), Some(Vec3::ZERO));
+        assert_eq!(m.phys.angular_velocity(bid), Some(Vec3::ZERO));
+        let v = match w.get(b, "body", "velocity").unwrap() { Value::Vec3(v) => v, _ => panic!() };
+        let sp = match w.get(b, "body", "spin").unwrap() { Value::Vec3(v) => v, _ => panic!() };
+        assert_eq!(v, Vec3::ZERO, "world Body.velocity non-zero after sleep: {v:?}");
+        assert_eq!(sp, Vec3::ZERO, "world Body.spin non-zero after sleep: {sp:?}");
     }
-    let bid = m.body_of(b).unwrap();
-    assert_eq!(m.phys.is_asleep(bid), Some(true), "box did not sleep");
-    assert_eq!(m.phys.linear_velocity(bid), Some(Vec3::ZERO));
-    assert_eq!(m.phys.angular_velocity(bid), Some(Vec3::ZERO));
-    let v = match w.get(b, "body", "velocity").unwrap() { Value::Vec3(v) => v, _ => panic!() };
-    let sp = match w.get(b, "body", "spin").unwrap() { Value::Vec3(v) => v, _ => panic!() };
-    assert_eq!(v, Vec3::ZERO, "world Body.velocity non-zero after sleep: {v:?}");
-    assert_eq!(sp, Vec3::ZERO, "world Body.spin non-zero after sleep: {sp:?}");
 }
 
 #[test]

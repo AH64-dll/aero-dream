@@ -149,6 +149,9 @@ pub struct Mechanics2D {
     pub(crate) kin_moving: Vec<u32>,
     /// Dynamic 2D body indices written while awake last tick (for zeroing velocity on sleep).
     pub(crate) prev_awake: Vec<u32>,
+    /// Live `body sensor=1` count and whether any walker overlaps a sensor (O(1) idle skip).
+    pub(crate) sensor_count: usize,
+    pub(crate) has_walker_sensors: bool,
 }
 
 impl Default for Mechanics2D {
@@ -174,6 +177,8 @@ impl Mechanics2D {
             tile_slots: Vec::new(), joint_slots: Vec::new(),
             kin_moving: Vec::new(),
             prev_awake: Vec::new(),
+            sensor_count: 0,
+            has_walker_sensors: false,
         }
     }
 
@@ -278,7 +283,23 @@ impl Mechanics2D {
                 };
                 let value = if ev.kind == ContactEventKind2D::End { 0.0 } else { ev.speed };
                 let at = Vec3::new(ev.point.x, ev.point.y, 0.0);
-                world.events.send(Event { kind, source: ea, target: eb, value, at });
+                let (mut src, mut tgt) = (ea, eb);
+                if ev.is_sensor {
+                    let sa = if self.phys.is_valid(ev.a) {
+                        self.phys.is_slot_sensor(ev.a.index as usize)
+                    } else {
+                        self.body_slots.get(ea.index as usize).is_some_and(|s| s.last_sensor != 0)
+                    };
+                    let sb = if self.phys.is_valid(ev.b) {
+                        self.phys.is_slot_sensor(ev.b.index as usize)
+                    } else {
+                        self.body_slots.get(eb.index as usize).is_some_and(|s| s.last_sensor != 0)
+                    };
+                    if sb && !sa {
+                        std::mem::swap(&mut src, &mut tgt);
+                    }
+                }
+                world.events.send(Event { kind, source: src, target: tgt, value, at });
             }
         }
 

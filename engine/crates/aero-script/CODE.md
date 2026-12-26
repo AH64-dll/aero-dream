@@ -17,6 +17,6 @@ dt() time() tick() every(0.5) random(0.0, 1.0) chance(0.1)      same in every re
 text("words") -> Text, read(text) -> String, log("for the developer")
 ray(from, direction, metres, ignore) -> Option<RayHit { entity, point, normal, distance }>
 send("kind", source, target, value, at), heard("kind") -> events of the last tick, with the same fields
-  engine kinds: hit (value: speed), enter, leave (sensors), shatter, crumble, splash, joint_break, sees, loses, hears, arrived, stuck
+  engine kinds: hit (value: speed), enter, leave (source: the sensor, target: who), shatter, crumble, splash, joint_break, sees, loses, hears, arrived, stuck
 Controls on the player: walk (right, forward), look (radians), holds(Controls::SPRINT), presses(Controls::JUMP | ATTACK | USE ..)
 Component names in code: place -> Place, walker -> Walker. Their fields: help COMPONENT

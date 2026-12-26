@@ -240,6 +240,11 @@ impl Textures {
             }
             self.feedback.tiles = tiles;
             self.feedback.wrote_frame = [u64::MAX; 3];
+            self.feedback.sent_frame = [u64::MAX; 3];
+            self.feedback.consumed = [true; 3];
+            for snap in &mut self.feedback.snapshots {
+                snap.clear();
+            }
         }
         let slot = (self.frame % 3) as usize;
         if self.feedback.buffers[slot].is_none() {

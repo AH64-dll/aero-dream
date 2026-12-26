@@ -170,7 +170,7 @@ fn hit_enter_leave_events_fire_correctly() {
     spawn_body(&mut w, 0, 1, Vec3::new(0.0, -0.5, 0.0), Vec3::new(10.0, 0.5, 0.0));
     let sens = spawn_body(&mut w, 0, 1, Vec3::new(0.0, 1.5, 0.0), Vec3::new(2.0, 0.5, 0.0));
     w.set(sens, "body", "sensor", &Value::U32(1)).unwrap();
-    let _ball = spawn_body(&mut w, 2, 2, Vec3::new(0.0, 3.0, 0.0), Vec3::new(0.4, 0.0, 0.0));
+    let ball = spawn_body(&mut w, 2, 2, Vec3::new(0.0, 3.0, 0.0), Vec3::new(0.4, 0.0, 0.0));
     let mut m = Mechanics2D::new();
     let (mut hit, mut enter, mut leave) = (false, false, false);
     let (kh, ke, kl) = (w.texts.put("hit"), w.texts.put("enter"), w.texts.put("leave"));
@@ -178,8 +178,8 @@ fn hit_enter_leave_events_fire_correctly() {
         m.step(&mut w, &Pool::new(1), 1.0 / 60.0);
         for ev in w.events.last() {
             if ev.kind == kh { hit = true; }
-            if ev.kind == ke { enter = true; }
-            if ev.kind == kl { leave = true; }
+            if ev.kind == ke && ev.source == sens && ev.target == ball { enter = true; }
+            if ev.kind == kl && ev.source == sens && ev.target == ball { leave = true; }
         }
         w.end_tick();
     }

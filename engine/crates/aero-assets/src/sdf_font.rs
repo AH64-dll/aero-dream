@@ -232,13 +232,40 @@ impl DynamicSdfFont {
         for run in runs {
             let run_chars = &chars[run.start..run.end];
             let run_dir = Some(if run.is_rtl() { 1u8 } else { 0u8 });
+            let mut sub_runs: Vec<(usize, usize, usize)> = Vec::new();
             let mut sub_start = 0usize;
             while sub_start < run_chars.len() {
-                let fi = self.pick_font(run_chars[sub_start]);
+                let ch0 = run_chars[sub_start];
+                let fi = if ch0 == ' ' {
+                    sub_runs
+                        .last()
+                        .map(|&(_, _, prev)| prev)
+                        .filter(|&prev| self.fonts[prev].glyph_id(' ') != 0)
+                        .unwrap_or_else(|| self.pick_font(ch0))
+                } else {
+                    self.pick_font(ch0)
+                };
                 let mut sub_end = sub_start + 1;
-                while sub_end < run_chars.len() && self.pick_font(run_chars[sub_end]) == fi {
+                while sub_end < run_chars.len() {
+                    let ch = run_chars[sub_end];
+                    let same = if ch == ' ' && self.fonts[fi].glyph_id(' ') != 0 {
+                        true
+                    } else {
+                        self.pick_font(ch) == fi
+                    };
+                    if !same {
+                        break;
+                    }
                     sub_end += 1;
                 }
+                sub_runs.push((sub_start, sub_end, fi));
+                sub_start = sub_end;
+            }
+            // In RTL runs, shape_text reverses glyphs within each sub-run; reverse the sub-run order too.
+            if run.is_rtl() {
+                sub_runs.reverse();
+            }
+            for (sub_start, sub_end, fi) in sub_runs {
                 let sub_chars = &run_chars[sub_start..sub_end];
                 let font = self.fonts[fi].clone();
                 let upem = font.units_per_em.max(1) as f32;
@@ -262,7 +289,6 @@ impl DynamicSdfFont {
                         });
                         pen_x += adv;
                     }
-                    sub_start = sub_end;
                     continue;
                 }
                 let sub_str: String = sub_chars.iter().collect();
@@ -282,7 +308,6 @@ impl DynamicSdfFont {
                     pen_x += adv;
                     pen_y += sg.y_advance as f32 * scale;
                 }
-                sub_start = sub_end;
             }
         }
         out

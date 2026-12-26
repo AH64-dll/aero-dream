@@ -327,6 +327,8 @@ pub(crate) fn load_mech2d(m: &mut Mechanics2D, world: &World, data: &[u8]) -> Re
             m.prev_awake.push(i as u32);
         }
     }
+    m.sensor_count = m.body_slots.iter().filter(|s| s.active && s.last_sensor != 0).count();
+    m.has_walker_sensors = m.walker_slots.iter().any(|s| s.active && !s.sensors.is_empty());
     m.offsets.resolve(world);
     Ok(())
 }

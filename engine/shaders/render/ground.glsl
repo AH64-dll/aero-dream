@@ -194,6 +194,8 @@ void ground_side(
     dx *= m.repeat;
     dy *= m.repeat;
     mat2 turned = mat2(0.2, 0.13, -0.13, 0.2);
+    // Transpose of normalized `turned` rotates sampled tangent-space bumps back into surface space.
+    mat2 unturn = mat2(0.8384436, -0.5449883, 0.5449883, 0.8384436);
     vec3 c = m.color.rgb;
     if (m.image != 0u) {
         uint rel0, rel1;
@@ -205,15 +207,17 @@ void ground_side(
     color += weight * c;
     vec3 s = vec3(1);
     if (m.surface != 0u) {
-        uint rel;
-        s = sample_streamed(f, m.surface, at, dx, dy, rel).rgb;
-        if (report_fb) ground_offer_fb(m.surface, rel, want, fb_seen, fb_pick);
+        uint rel0, rel1;
+        vec3 s0 = sample_streamed(f, m.surface, at, dx, dy, rel0).rgb;
+        vec3 s1 = sample_streamed(f, m.surface, turned * at, turned * dx, turned * dy, rel1).rgb;
+        s = 0.6 * s0 + 0.4 * s1;
+        if (report_fb) ground_offer_fb(m.surface, min(rel0, rel1), want, fb_seen, fb_pick);
     }
     orm += weight * vec3(s.r, s.g * m.roughness, s.b * m.metal);
     if (m.bumps != 0u) {
         uint rel0, rel1;
         vec2 b0 = sample_streamed(f, m.bumps, at, dx, dy, rel0).rg * 2.0 - 1.0;
-        vec2 b1 = sample_streamed(f, m.bumps, turned * at, turned * dx, turned * dy, rel1).rg * 2.0 - 1.0;
+        vec2 b1 = unturn * (sample_streamed(f, m.bumps, turned * at, turned * dx, turned * dy, rel1).rg * 2.0 - 1.0);
         lean += weight * (0.65 * b0 + 0.35 * b1);
         if (report_fb) ground_offer_fb(m.bumps, min(rel0, rel1), want, fb_seen, fb_pick);
     }

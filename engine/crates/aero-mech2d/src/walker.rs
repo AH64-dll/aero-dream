@@ -167,70 +167,86 @@ impl Mechanics2D {
             }
         }
         let mut sensor_events: Vec<(Entity, Entity, bool, f32, Vec3)> = Vec::new();
-        let mut overlap_buf: Vec<BodyId2D> = Vec::new();
-        let mut now_sensors: Vec<Entity> = Vec::new();
-        let mut sensor_filter = QueryFilter2D::default();
-        sensor_filter.include_sensors = true;
-        for (ei, s) in self.walker_slots.iter_mut().enumerate() {
-            if !s.active { continue; }
-            if s.seen != stamp {
-                s.active = false;
-                if !s.sensors.is_empty() {
-                    let we = Entity { index: ei as u32, generation: s.entity_gen };
+        if self.sensor_count > 0 || self.has_walker_sensors {
+            let mut overlap_buf: Vec<BodyId2D> = Vec::new();
+            let mut now_sensors: Vec<Entity> = Vec::new();
+            let mut sensor_filter = QueryFilter2D::default();
+            sensor_filter.include_sensors = true;
+            let mut any_active_overlap = false;
+            for (ei, s) in self.walker_slots.iter_mut().enumerate() {
+                if !s.active { continue; }
+                if s.seen != stamp {
+                    s.active = false;
+                    if !s.sensors.is_empty() {
+                        let we = Entity { index: ei as u32, generation: s.entity_gen };
+                        let at = Vec3::new(s.ctrl.position.x, s.ctrl.position.y, 0.0);
+                        for &sens in &s.sensors {
+                            sensor_events.push((sens, we, false, 0.0, at));
+                        }
+                        s.sensors.clear();
+                    }
+                    continue;
+                }
+                let Some(we) = world.entity(ei as u32).filter(|e| e.generation == s.entity_gen) else {
+                    s.active = false;
+                    if !s.sensors.is_empty() {
+                        let we = Entity { index: ei as u32, generation: s.entity_gen };
+                        let at = Vec3::new(s.ctrl.position.x, s.ctrl.position.y, 0.0);
+                        for &sens in &s.sensors {
+                            sensor_events.push((sens, we, false, 0.0, at));
+                        }
+                        s.sensors.clear();
+                    }
+                    continue;
+                };
+                now_sensors.clear();
+                if self.sensor_count > 0 {
+                    overlap_buf.clear();
+                    let shape = s.ctrl.shape();
+                    self.phys.overlap_shape(&shape, s.ctrl.position, 0.0, &sensor_filter, &mut overlap_buf);
+                    for &bid in &overlap_buf {
+                        if !self.phys.is_slot_sensor(bid.index as usize) { continue; }
+                        let se = self.body_to_entity.get(bid.index as usize).copied().unwrap_or(Entity::NONE);
+                        if !se.is_none() && se != we { now_sensors.push(se); }
+                    }
+                    now_sensors.sort_unstable_by_key(|e| (e.index, e.generation));
+                    now_sensors.dedup();
+                }
+                if now_sensors != s.sensors {
+                    let speed = s.ctrl.velocity.length();
                     let at = Vec3::new(s.ctrl.position.x, s.ctrl.position.y, 0.0);
-                    for &sens in &s.sensors {
-                        if world.entity(sens.index) == Some(sens) {
-                            sensor_events.push((we, sens, false, 0.0, at));
+                    let (mut i, mut j) = (0usize, 0usize);
+                    while i < s.sensors.len() || j < now_sensors.len() {
+                        match (s.sensors.get(i), now_sensors.get(j)) {
+                            (Some(&a), Some(&b)) if a == b => { i += 1; j += 1; }
+                            (Some(&a), Some(&b)) if (a.index, a.generation) < (b.index, b.generation) => {
+                                sensor_events.push((a, we, false, 0.0, at));
+                                i += 1;
+                            }
+                            (Some(&a), None) => {
+                                sensor_events.push((a, we, false, 0.0, at));
+                                i += 1;
+                            }
+                            (_, Some(&b)) => {
+                                sensor_events.push((b, we, true, speed, at));
+                                j += 1;
+                            }
+                            _ => break,
                         }
                     }
                     s.sensors.clear();
+                    s.sensors.extend_from_slice(&now_sensors);
                 }
-                continue;
-            }
-            let Some(we) = world.entity(ei as u32).filter(|e| e.generation == s.entity_gen) else {
-                s.active = false;
-                s.sensors.clear();
-                continue;
-            };
-            overlap_buf.clear();
-            let shape = s.ctrl.shape();
-            self.phys.overlap_shape(&shape, s.ctrl.position, 0.0, &sensor_filter, &mut overlap_buf);
-            now_sensors.clear();
-            for &bid in &overlap_buf {
-                if !self.phys.is_slot_sensor(bid.index as usize) { continue; }
-                let se = self.body_to_entity.get(bid.index as usize).copied().unwrap_or(Entity::NONE);
-                if !se.is_none() && se != we { now_sensors.push(se); }
-            }
-            now_sensors.sort_unstable_by_key(|e| (e.index, e.generation));
-            now_sensors.dedup();
-            if now_sensors != s.sensors {
-                let speed = s.ctrl.velocity.length();
-                let at = Vec3::new(s.ctrl.position.x, s.ctrl.position.y, 0.0);
-                let (mut i, mut j) = (0usize, 0usize);
-                while i < s.sensors.len() || j < now_sensors.len() {
-                    match (s.sensors.get(i), now_sensors.get(j)) {
-                        (Some(&a), Some(&b)) if a == b => { i += 1; j += 1; }
-                        (Some(&a), Some(&b)) if (a.index, a.generation) < (b.index, b.generation) => {
-                            if world.entity(a.index) == Some(a) {
-                                sensor_events.push((we, a, false, 0.0, at));
-                            }
-                            i += 1;
-                        }
-                        (Some(&a), None) => {
-                            if world.entity(a.index) == Some(a) {
-                                sensor_events.push((we, a, false, 0.0, at));
-                            }
-                            i += 1;
-                        }
-                        (_, Some(&b)) => {
-                            sensor_events.push((we, b, true, speed, at));
-                            j += 1;
-                        }
-                        _ => break,
-                    }
+                if !s.sensors.is_empty() {
+                    any_active_overlap = true;
                 }
-                s.sensors.clear();
-                s.sensors.extend_from_slice(&now_sensors);
+            }
+            self.has_walker_sensors = any_active_overlap;
+        } else {
+            for s in &mut self.walker_slots {
+                if s.active && s.seen != stamp {
+                    s.active = false;
+                }
             }
         }
         if !sensor_events.is_empty() {
@@ -238,9 +254,9 @@ impl Mechanics2D {
                 self.ev_enter = world.texts.put("enter").0;
                 self.ev_leave = world.texts.put("leave").0;
             }
-            for (we, se, entered, speed, at) in sensor_events {
+            for (se, we, entered, speed, at) in sensor_events {
                 let kind = Text(if entered { self.ev_enter } else { self.ev_leave });
-                world.events.send(Event { kind, source: we, target: se, value: speed, at });
+                world.events.send(Event { kind, source: se, target: we, value: speed, at });
             }
         }
         if !w_writes.is_empty() {

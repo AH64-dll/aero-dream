@@ -409,6 +409,8 @@ pub(crate) fn load_mech(m: &mut Mechanics, world: &World, data: &[u8]) -> Result
     m.dirty_place_rows.clear();
     m.prev_awake.clear();
     m.prev_awake.extend_from_slice(m.phys.awake_indices());
+    m.sensor_count = m.body_slots.iter().filter(|s| s.active && s.last_sensor != 0).count();
+    m.has_walker_sensors = m.walker_slots.iter().any(|s| s.active && !s.sensors.is_empty());
     m.rubble_ver = m.rubble_ver.wrapping_add(1);
     m.last_piece_count = m.rubble.values().map(|r| r.pieces.len()).sum();
     m.offsets.resolve(world);
