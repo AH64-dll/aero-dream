@@ -17,11 +17,12 @@ pub struct Answer {
 }
 
 /// Verbs that need no running game, with their help.
-const OWN: [(&str, &str); 5] = [
+const OWN: [(&str, &str); 6] = [
     ("open", "open [FOLDER] [window] - starts the game, builds its code first. Without window nobody sees it but you"),
     ("new", "new FOLDER - a small game to begin with"),
     ("code", "code - builds FOLDER/code/lib.rs and swaps it into the running game. help code: how to write it"),
     ("import", "import FILE [NAME] - copies a file into the game's folder. Files that change there are loaded again"),
+    ("ship", "ship [FOLDER] - makes the finished game: a program with everything it needs. Tries it, too"),
     ("close", "close - ends the game"),
 ];
 
@@ -213,6 +214,7 @@ impl Agent {
                 std::fs::rename(&part, &to).map_err(|e| e.to_string())?;
                 Ok(format!("{name}, {} KB", bytes.div_ceil(1024)))
             }
+            "ship" => crate::ship::ship(self.folder()?, words.first().copied()),
             _ => self.send("builder", "quit"),
         }
     }

@@ -13,6 +13,8 @@ part shaders cargo aero shaders --validate
 [ "${1:-}" = quick ] && exit $bad
 part rattle-build cargo aero build aero-run --release
 part scripts scripts/check-scripts.sh
+# A finished game starts from its own folder, with its code and without the engine's tools.
+cp -r games/chase "$out/chase"; part ship target/release/aero ship "$out/chase"
 for gpu in fast integrated; do
     part lamp-$gpu scripts/check-lamp.sh $gpu
     part animation-$gpu scripts/check-animation.sh $gpu

@@ -7,6 +7,10 @@ use std::path::{Path, PathBuf};
 pub struct Setup {
     /// The game's folder. What belongs only to this machine goes into its `.aero`.
     pub folder: PathBuf,
+    /// Where saves and pictures of this machine go: `.aero` in the folder, or the player's own place.
+    pub state: PathBuf,
+    /// Agents can connect. Not to a finished game, unless it is started with `--live`.
+    pub live: bool,
     pub shaders: PathBuf,
     pub title: String,
     pub size: [u32; 2],
@@ -27,13 +31,15 @@ pub struct Setup {
 }
 
 pub const USAGE: &str = "aero-run FOLDER [--hidden] [--size 1280x720] [--gpu fast|integrated|software] \
-[--module NAME=FILE.so] [--shaders FOLDER] [--scale 0.5] [--no-vsync] [--no-rays] [--mute] [--no-guard] [--validate]
+[--module NAME=FILE.so] [--shaders FOLDER] [--scale 0.5] [--no-vsync] [--no-rays] [--mute] [--no-guard] [--validate] [--live]
 FOLDER/start.aero holds the commands that build the first world.";
 
 impl Setup {
     pub fn read(args: &[String]) -> Result<Setup> {
         let mut out = Setup {
             folder: PathBuf::new(),
+            state: PathBuf::new(),
+            live: false,
             shaders: shaders(),
             title: String::new(),
             size: [1280, 720],
@@ -52,6 +58,7 @@ impl Setup {
             let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value\n{USAGE}"));
             match arg.as_str() {
                 "--hidden" => out.hidden = true,
+                "--live" => out.live = true,
                 "--mute" => out.mute = true,
                 "--validate" => out.validate = true,
                 "--no-rays" => out.no_rays = true,
@@ -88,8 +95,15 @@ impl Setup {
                 folder => out.folder = folder.into(),
             }
         }
+        let finished = finished();
         if out.folder.as_os_str().is_empty() {
-            return Err(USAGE.into());
+            let (folder, name) = finished.ok_or(USAGE)?;
+            out.state = own_place(&name)?;
+            out.modules.extend(newest_code(&folder).map(|code| ("game".into(), code)));
+            (out.folder, out.title) = (folder, name);
+        } else {
+            out.state = out.folder.join(".aero");
+            out.live = true;
         }
         if !out.folder.is_dir() {
             return Err(format!("{} isn't a folder", out.folder.display()));
@@ -106,9 +120,25 @@ impl Setup {
         if out.validate {
             find_validation();
         }
-        out.title = whole.file_name().map_or("game".into(), |n| n.to_string_lossy().to_string());
+        if out.title.is_empty() {
+            out.title = whole.file_name().map_or("game".into(), |n| n.to_string_lossy().to_string());
+        }
         Ok(out)
     }
+}
+
+/// The files beside the program, and the game's name, if this is a finished game.
+fn finished() -> Option<(PathBuf, String)> {
+    let exe = std::env::current_exe().ok()?;
+    let folder = exe.parent()?.join("data");
+    folder.join("start.aero").is_file().then(|| (folder, exe.file_name().map_or("game".into(), |n| n.to_string_lossy().to_string())))
+}
+
+/// Where a finished game keeps what belongs to its player.
+fn own_place(name: &str) -> Result<PathBuf> {
+    let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let shared = set("XDG_DATA_HOME").or_else(|| Some(set("HOME")?.join(".local/share")));
+    Ok(shared.ok_or("neither HOME nor XDG_DATA_HOME says where to keep saved games")?.join(name))
 }
 
 /// What `aero` built last. The names hold the time.

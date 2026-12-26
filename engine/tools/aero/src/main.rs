@@ -6,12 +6,14 @@ mod plan;
 mod rattle;
 mod sdk;
 mod shaders;
+mod ship;
 
 use std::process::{Command, ExitCode};
 
 const HELP: &str = "\
 aero mcp [GAME]             the tool for agents, on stdin and stdout
 aero do GAME [player] -- COMMANDS   the same from a shell: open, code, shot, play forward 2s ..
+aero ship GAME [FOLDER]     a finished game that players can start, without the tools
 aero live FOLDER NAME builder|player -- COMMANDS
 aero check [CRATE..]        cargo tests, then the same tests compiled by Rattle (default: all)
 aero rattle [CRATE..]       only the Rattle half of check
@@ -60,6 +62,10 @@ fn run(args: &[String], rest: &[String]) -> Result<(), String> {
                 return Err(answer);
             }
             println!("{answer}");
+            Ok(())
+        }
+        Some("ship") => {
+            println!("{}", ship::ship(std::path::Path::new(one()?), names.get(1).copied())?);
             Ok(())
         }
         Some("sdk") => sdk::copy(),

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 /// Runs until the window closes or somebody says `quit`. Gives the program's exit code.
 /// `prepare` adds what a certain game needs: systems, linked scripts, shapes.
 pub fn run(setup: &Setup, prepare: &dyn Fn(&mut Game) -> Result<()>) -> i32 {
-    let folder = match Folder::new(&setup.folder.join(".aero"), setup.guard) {
+    let folder = match Folder::new(&setup.state, setup.guard) {
         Ok(folder) => folder,
         Err(why) => {
             eprintln!("{why}");
@@ -35,7 +35,8 @@ pub fn run(setup: &Setup, prepare: &dyn Fn(&mut Game) -> Result<()>) -> i32 {
 struct Running {
     game: Game,
     show: Show,
-    server: Server,
+    /// Finished games have none.
+    server: Option<Server>,
     hands: Hands,
     folder: std::path::PathBuf,
     /// Sounds stop when it goes.
@@ -95,8 +96,8 @@ impl Running {
             }
             None => build(&mut game)?,
         }
-        let folder = setup.folder.join(".aero");
-        let server = Server::open(&folder.join("live").to_string_lossy())?;
+        let folder = setup.state.clone();
+        let server = setup.live.then(|| Server::open(&folder.join("live").to_string_lossy())).transpose()?;
         let show = Show::open(setup, library)?;
         game.is_watched = show.window.is_some();
         Ok(Running { game, show, server, hands: Hands::default(), folder, _speaker: speaker, is_full: false, views: Views::default(), ui, impacts, film_queue })
@@ -136,7 +137,9 @@ impl Running {
                 self.show.resize()?;
             }
             self.hands.controls(&mut self.game.person, seconds);
-            self.server.work(&mut self.game);
+            if let Some(server) = &mut self.server {
+                server.work(&mut self.game);
+            }
             let dt = self.game.clock.dt;
             let show = &mut self.show;
             let stepped = self.game.pace == Pace::Step && self.game.is_played();
@@ -162,7 +165,7 @@ impl Running {
             self.views.show(show, &mut self.game, if stepped { 1.0 } else { part }, seconds)?;
             self.game.is_watched = self.show.window.is_some() || self.views.any();
             for (reply, text) in self.game.take_answers() {
-                self.server.desk.answer(reply, text);
+                self.answer(reply, text);
             }
             if !self.game.shots.is_empty() {
                 self.game.catch_up();
@@ -217,6 +220,12 @@ impl Running {
         }
     }
 
+    fn answer(&mut self, reply: u64, text: Result<String>) {
+        if let Some(server) = &mut self.server {
+            server.desk.answer(reply, text);
+        }
+    }
+
     fn shots(&mut self) {
         for shot in std::mem::take(&mut self.game.shots) {
             let mut done = self.show.shoot(&self.game, &shot, &self.folder, &self.ui);
@@ -226,7 +235,7 @@ impl Running {
                     done = done.map(|s| if s.is_empty() { ui_words.clone() } else { format!("{s}\n{ui_words}") });
                 }
             }
-            self.server.desk.answer(shot.reply, done);
+            self.answer(shot.reply, done);
         }
     }
 
