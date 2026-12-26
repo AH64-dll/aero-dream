@@ -1,5 +1,6 @@
 //! `agile`: a walker that gets over, under and up things by itself. Rays find out what is in its way, and a recorded
 //! move is bent until it fits: nobody has to mark anything in a level.
+use crate::ladders;
 use crate::recordings::{Recordings, MOVES};
 use aero_anim::Finder;
 use aero_game::{Around, System};
@@ -11,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Of `walker.flying`: somebody else moves it.
-const CARRIED: u32 = 2;
+pub(crate) const CARRIED: u32 = 2;
 
 pub(crate) struct Agility {
     recordings: Recordings,
@@ -147,6 +148,8 @@ struct Look<'a> {
     way: Vec3,
     speed: f32,
     radius: f32,
+    /// How much further its hands are ahead: who swims lies.
+    lies: f32,
 }
 
 impl Look<'_> {
@@ -171,7 +174,7 @@ impl Look<'_> {
     }
 
     fn plan(&self, a: &Agile, step: f32, is_standing: bool) -> Option<Plan> {
-        let near = self.radius + 0.22 + self.speed * 0.2;
+        let near = self.radius + 0.22 + self.speed * 0.2 + self.lies;
         let up = |h: f32| self.feet + Vec3::Y * h;
         let hit = [0.45, 0.85, 1.25, 1.7].into_iter().filter(|h| *h < a.climb)
             .filter_map(|h| self.ray(up(h), self.way, near))
@@ -202,7 +205,7 @@ impl Look<'_> {
         if tall < step + 0.03 || tall > high {
             return None;
         }
-        let is_near = hit.distance < self.radius + 0.17 + self.speed * 0.08;
+        let is_near = hit.distance < self.radius + 0.17 + self.speed * 0.08 + self.lies;
         // Is there room above the edge?
         let above = wall - into * 0.3 + Vec3::Y * (tall + 0.45);
         if !self.is_free(self.feet + Vec3::Y * 0.5 - self.way * 0.02, Vec3::new(self.feet.x, above.y, self.feet.z)) || !self.is_free(above, above + into * 0.8) {
@@ -322,7 +325,8 @@ impl Agility {
     fn begin(&self, world: &mut World, around: &Around, moves: &Finder, e: Entity, a: &Agile) {
         let (Some(w), Some(p)) = (row_of::<Walker>(world, e.index).copied(), row_of::<Place>(world, e.index).copied()) else { return };
         let is_standing = w.grounded == 1;
-        let fell = if is_standing { 0.0 } else { a.fall.max(-w.velocity.y) };
+        // Water breaks a fall.
+        let fell = if is_standing || w.depth > 0.6 { 0.0 } else { a.fall.max(-w.velocity.y) };
         if fell != a.fall {
             set(world, e, Agile::NAME, "fall", Value::F32(fell));
         }
@@ -337,22 +341,22 @@ impl Agility {
         let plan = if is_standing && a.roll > 0.0 && a.fall >= a.roll && wish.length() > 1.0 {
             Some(Plan { name: "roll", edge: feet, to: feet + way * 2.6, long: 1.05 })
         } else {
-            Look { world: &*world, around, who: e, feet, way, speed, radius: w.radius }.plan(a, w.step, is_standing)
+            Look { world: &*world, around, who: e, feet, way, speed, radius: w.radius, lies: if w.swims() { 0.4 } else { 0.0 } }.plan(a, w.step, is_standing)
         };
         let Some(plan) = plan.filter(|plan| Course::of(moves, plan.name).is_some()) else { return };
-        let name = world.texts.put(plan.name);
-        for (field, value) in [
-            ("doing", Value::Text(name)), ("time", Value::F32(0.0)), ("long", Value::F32(plan.long)), ("from", Value::Vec3(feet)),
-            ("edge", Value::Vec3(plan.edge)), ("to", Value::Vec3(plan.to)),
-        ] {
-            set(world, e, Agile::NAME, field, value);
-        }
-        set(world, e, Walker::NAME, "flying", Value::U32(CARRIED));
+        do_it(world, e, feet, &plan);
     }
 
     fn go_on(&self, world: &mut World, around: &Around, moves: &Finder, e: Entity, a: &Agile) {
         let (Some(w), Some(p)) = (row_of::<Walker>(world, e.index).copied(), row_of::<Place>(world, e.index).copied()) else { return };
         let name = world.texts.get(a.doing).to_string();
+        if name == ladders::NAME {
+            return ladders::go_on(world, around, e, a);
+        }
+        if w.jump > 0.0 {
+            // Nobody jumps in the middle of it, or right after.
+            set(world, e, Walker::NAME, "jump", Value::F32(0.0));
+        }
         let is_limp = row_of::<RagdollRig>(world, e.index).is_some_and(|r| r.active != 0);
         let course = Course::of(moves, &name).filter(|_| w.flying == CARRIED && a.long > 0.05 && !is_limp);
         let Some(course) = course else {
@@ -361,7 +365,7 @@ impl Agility {
             if w.flying == CARRIED {
                 set(world, e, Walker::NAME, "flying", Value::U32(0));
             }
-            self.leave(world, e, a);
+            leave(world, e, a);
             return;
         };
         let time = a.time + around.dt;
@@ -417,16 +421,7 @@ impl Agility {
             set(world, e, Agile::NAME, "doing", Value::Text(Text(0)));
             set(world, e, Agile::NAME, "fall", Value::F32(0.0));
             set(world, e, Walker::NAME, "flying", Value::U32(0));
-            self.leave(world, e, a);
-        }
-    }
-
-    /// Takes the component away from whoever got it only to get up.
-    fn leave(&self, world: &mut World, e: Entity, a: &Agile) {
-        if (a.over, a.climb, a.leap, a.duck, a.roll) == (0.0, 0.0, 0.0, 0, 0.0) {
-            if let Ok(table) = world.table_number(Agile::NAME) {
-                world.remove(e, table);
-            }
+            leave(world, e, a);
         }
     }
 
@@ -446,14 +441,8 @@ impl Agility {
             set(world, e, Walker::NAME, "flying", Value::U32(0));
             return;
         };
-        if row_of::<Agile>(world, e.index).is_none() {
-            let Ok(table) = world.table_number(Agile::NAME) else { return };
-            if world.add(e, table).is_err() {
-                return;
-            }
-            for (field, value) in [("over", Value::F32(0.0)), ("climb", Value::F32(0.0)), ("leap", Value::F32(0.0)), ("duck", Value::U32(0)), ("roll", Value::F32(0.0))] {
-                set(world, e, Agile::NAME, field, value);
-            }
+        if !borrow(world, e) {
+            return;
         }
         let m = &course.finder.motions;
         let ([ax, az, heading], [bx, bz, _]) = (m.path_at(course.first), m.path_at(course.first + course.count - 1));
@@ -470,9 +459,50 @@ impl Agility {
     }
 }
 
-fn set(world: &mut World, e: Entity, component: &str, field: &str, value: Value) {
+pub(crate) fn set(world: &mut World, e: Entity, component: &str, field: &str, value: Value) {
     // It fails only if a script took the component away in the meantime.
     let _ = world.set(e, component, field, &value);
+}
+
+/// Begins it.
+fn do_it(world: &mut World, e: Entity, feet: Vec3, plan: &Plan) {
+    let name = world.texts.put(plan.name);
+    for (field, value) in [
+        ("doing", Value::Text(name)), ("time", Value::F32(0.0)), ("long", Value::F32(plan.long)), ("from", Value::Vec3(feet)),
+        ("edge", Value::Vec3(plan.edge)), ("to", Value::Vec3(plan.to)),
+    ] {
+        set(world, e, Agile::NAME, field, value);
+    }
+    set(world, e, Walker::NAME, "flying", Value::U32(CARRIED));
+}
+
+/// Climbs over an edge that the hands are on already.
+pub(crate) fn climb_to(world: &mut World, e: Entity, feet: Vec3, edge: Vec3, to: Vec3) {
+    do_it(world, e, feet, &Plan { name: "climb", edge, to, long: climb_times((edge.y - feet.y).max(0.3)).iter().sum() });
+}
+
+/// Gives the component to somebody only for what it does now. Says whether it has it.
+pub(crate) fn borrow(world: &mut World, e: Entity) -> bool {
+    if row_of::<Agile>(world, e.index).is_some() {
+        return true;
+    }
+    let Ok(table) = world.table_number(Agile::NAME) else { return false };
+    if world.add(e, table).is_err() {
+        return false;
+    }
+    for (field, value) in [("over", Value::F32(0.0)), ("climb", Value::F32(0.0)), ("leap", Value::F32(0.0)), ("duck", Value::U32(0)), ("roll", Value::F32(0.0))] {
+        set(world, e, Agile::NAME, field, value);
+    }
+    true
+}
+
+/// Takes it away again from whoever only borrowed it.
+pub(crate) fn leave(world: &mut World, e: Entity, a: &Agile) {
+    if (a.over, a.climb, a.leap, a.duck, a.roll) == (0.0, 0.0, 0.0, 0, 0.0) {
+        if let Ok(table) = world.table_number(Agile::NAME) {
+            world.remove(e, table);
+        }
+    }
 }
 
 impl System for Agility {
@@ -486,6 +516,7 @@ impl System for Agility {
             let moves = self.recordings.get(MOVES);
             fallen.iter().for_each(|one| self.get_up(world, moves.as_deref(), one));
         }
+        ladders::get_on(world, around);
         let (ids, all) = rows::<Agile>(world);
         if ids.is_empty() {
             return;
@@ -522,6 +553,7 @@ mod tests {
             e
         };
         let who = add(&["place", "walker", "agile"], from + Vec3::Y * 0.9);
+        let water = (from.y < -1.0).then(|| add(&["place", "water"], Vec3::new(-5.0, -2.0, 0.0)));
         let all: Vec<(Entity, Vec3)> = boxes.iter().map(|b| (add(&["place", "body"], b.0), b.1)).collect();
         for (e, half) in all {
             for (field, value) in [("half", Value::Vec3(half)), ("shape", Value::U32(1)), ("kind", Value::U32(0))] {
@@ -529,6 +561,9 @@ mod tests {
             }
         }
         world.set(who, "walker", "wish", &Value::Vec3(Vec3::X * speed)).unwrap();
+        if let Some(water) = water {
+            world.set(water, "water", "half", &Value::Vec3(Vec3::new(8.0, 2.0, 8.0))).unwrap();
+        }
         let (pool, dt) = (Pool::new(1), 1.0 / 60.0);
         let physics = Physics::new(aero_render::Library::default(), Floor::default(), aero_game::Hits::default(), crate::interface::SharedImpacts::default());
         let mut earlier: Vec<Box<dyn System>> = vec![Box::new(physics)];
@@ -568,6 +603,13 @@ mod tests {
             assert!((at.y - high).abs() < 0.08, "{does:?} ends at {at:?}, not {high}");
             assert!(at.z.abs() < 0.05 && (does.is_empty() || at.x > 3.3), "{does:?} ends at {at:?}");
         }
+    }
+
+    #[test]
+    fn it_climbs_out_of_the_water() {
+        let rim = (Vec3::new(13.0, -1.9, 0.0), Vec3::new(10.0, 2.15, 8.0));
+        let (did, at) = runs(1.5, Vec3::Y * -1.2, 400, &[(Vec3::new(0.0, -4.5, 0.0), Vec3::new(30.0, 0.5, 30.0)), rim]);
+        assert!(did == ["climb"] && (at.y - 0.25).abs() < 0.08 && at.x > 3.5, "{did:?} {at:?}");
     }
 
     #[test]

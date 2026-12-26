@@ -75,7 +75,7 @@ pub use ik::{
 };
 pub use inertial::InertialBlender;
 pub use bvh::Bvh;
-pub use matching::{reach_out, style_of, Figure, Finder, Want, SAVED as FIGURE_SAVED};
+pub use matching::{hold_on, reach_out, style_of, Figure, Finder, Want, SAVED as FIGURE_SAVED};
 pub use sway::Sway;
 pub use motions::{Motions, Take, MOVED, RATE};
 pub use retarget::{JointPair, RetargetMap};

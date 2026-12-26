@@ -142,7 +142,7 @@ impl Mechanics {
                     slot.ctrl.grounded = false;
                     (slot.was_grounded, slot.prev_vy, slot.step_last_pos) = (false, 0.0, pos);
                     (slot.last_pos_w, slot.last_vel_w) = (pos_bits, vel_bits);
-                    self.walker_step_queue.push(WalkerWriteCmd { entity_idx: e_idx, pos, vel: slot.ctrl.velocity, grounded: 0, clear_jump: jump > 0.0, depth: 0.0 });
+                    self.walker_step_queue.push(WalkerWriteCmd { entity_idx: e_idx, pos, vel: slot.ctrl.velocity, grounded: 0, clear_jump: false, depth: 0.0 });
                     continue;
                 }
                 let swims = self.swims.iter().find(|s| s.0 == e_idx && !flying).map(|s| dives(*s, slot.ctrl.position, wish));

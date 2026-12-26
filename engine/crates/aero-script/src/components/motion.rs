@@ -62,7 +62,7 @@ component! {
         duck: u32 = 1, 0.0..=1.0;
         /// How fast a fall has to be for a roll, in metres per second. 0 never rolls.
         roll: f32 = 6.5, 0.0..=100.0;
-        /// The engine says what it does (`vault`, `climb`, `leap`, `duck`, `roll`), or nothing. Meanwhile `walker.flying` is 2.
+        /// The engine says what it does (`vault`, `climb`, `leap`, `duck`, `roll`, `ladder`), or nothing. Meanwhile `walker.flying` is 2.
         doing: Text = Text(0);
         /// Seconds since it began, and how long all of it takes.
         time: f32 = 0.0;
@@ -73,6 +73,8 @@ component! {
         to: Vec3 = Vec3::ZERO;
         /// How fast it falls.
         fall: f32 = 0.0;
+        /// The ladder that it is on. `edge` is then the side of it, how high the feet are on it, and how fast it climbs.
+        on: Entity = Entity::NONE;
     }
 
     /// Cheap Verlet spring chain for hair, tails, cloaks and antennas, moved by sky wind and gravity.

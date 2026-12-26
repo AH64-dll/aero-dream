@@ -10,7 +10,7 @@ use crate::mesh::ShapeMesh;
 use crate::primitives::{
     beveled_box, capsule, cone, cylinder, icosphere, sweep_profile, torus, tube_along_spline,
 };
-use crate::primitives_ext::{arch, lathe, rounded_panel, stairs};
+use crate::primitives_ext::{arch, ladder, lathe, rounded_panel, stairs};
 use crate::spline::{Spline, SplineKind};
 use crate::subdiv::loop_subdivide;
 use aero_math::{Affine, Quat, Vec2, Vec3, PI};
@@ -136,9 +136,9 @@ pub fn is_shape(text: &str) -> bool {
     toks.len() > 1 && STARTS.contains(&toks[0].text.to_ascii_lowercase().as_str())
 }
 
-const STARTS: [&str; 17] = [
+const STARTS: [&str; 18] = [
     "box", "sphere", "cylinder", "cyl", "cone", "capsule", "torus", "stairs", "arch", "panel", "wedge", "prism",
-    "pipe", "tube", "lathe", "sweep", "ready",
+    "pipe", "tube", "lathe", "sweep", "ladder", "ready",
 ];
 
 /// No repeat makes more copies than this.
@@ -247,6 +247,13 @@ fn parse_stage(src: &str, toks: &[Tok<'_>]) -> Result<Vec<Part>, ShapeError> {
             let d = pos_num(src, toks, &mut i, "stairs depth")?;
             let st = pos_num(src, toks, &mut i, "stairs steps")?.clamp(1.0, 64.0) as usize;
             stairs(w, h, d, st)
+        }
+        "ladder" => {
+            let w = pos_num(src, toks, &mut i, "ladder width")?;
+            let h = pos_num(src, toks, &mut i, "ladder height")?;
+            let is_number = toks.get(i).is_some_and(|t| t.text.starts_with(|c: char| c.is_ascii_digit() || c == '.'));
+            let gap = if is_number { pos_num(src, toks, &mut i, "ladder gap between rungs")? } else { 0.3 };
+            ladder(w, h, gap)
         }
         "arch" => {
             let w = pos_num(src, toks, &mut i, "arch width")?;

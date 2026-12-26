@@ -881,7 +881,7 @@ impl Playback {
                 }
             }
 
-            let mut afloat = None;
+            let (mut afloat, mut rungs) = (None, None);
             if base_clip.is_none() && base_move.is_none() {
                 if let Some((stroke, how)) = water {
                     (base_move, afloat) = (Some(stroke), Some(how));
@@ -889,6 +889,13 @@ impl Playback {
             }
             if let Some(a) = row_of::<Agile>(world, index).filter(|a| a.doing.0 != 0 && a.long > 0.0 && rig.is_humanoid) {
                 let name = world.texts.get(a.doing);
+                if name == crate::ladders::NAME {
+                    rungs = crate::ladders::holds(world, a, &place, row_of::<Walker>(world, index).map_or(1.8, |w| w.height));
+                    if let Some(r) = &rungs {
+                        (base_move, prev_move, afloat) = (Some(Move::Code(name.to_string(), r.seconds)), None, None);
+                        (base_clip, prev_clip) = (None, None);
+                    }
+                }
                 let unturned = place.rotation.conjugate();
                 let mut of = |take: &str, share: f32, holds: f32| {
                     let seconds = self.recorded_seconds(take)? * share;
@@ -933,7 +940,7 @@ impl Playback {
             });
             let touches = if person.is_some() && !lod_skip { self.touches(world, around, entity, &rig, base_move.is_some()) } else { [None; 2] };
             jobs.push((Job {
-                entity, rig, cooked, lod_skip, needs_sockets, base_clip, prev_clip, base_move, afloat, prev_move,
+                entity, rig, cooked, lod_skip, needs_sockets, base_clip, prev_clip, base_move, afloat, rungs, prev_move,
                 layer, additive, loco: loco_in, quad_gait, foot_deltas, look_target, spring, spring_prev, person, wears, touches,
             }, mask_name));
         }

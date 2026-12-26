@@ -30,6 +30,29 @@ pub fn stairs(width: f32, height: f32, depth: f32, steps: usize) -> ShapeMesh {
     finalize(m, Some(0.5), 1.0)
 }
 
+/// Two rails along Y and rungs between them, `gap` from one to the next, the first so high above the lower end.
+pub fn ladder(width: f32, height: f32, gap: f32) -> ShapeMesh {
+    let (w, h, gap) = (width.abs().max(0.1), height.abs().max(0.1), gap.abs().max(0.08));
+    let mut m = ShapeMesh::new();
+    for side in [-0.5, 0.5] {
+        let mut rail = crate::beveled_box(Vec3::new(0.0175, h * 0.5, 0.035), 0.006, 1);
+        rail.transform(&aero_math::Affine { position: Vec3::X * (side * (w - 0.035)), ..aero_math::Affine::IDENTITY });
+        m.merge(&rail);
+    }
+    let along = aero_math::Quat::from_axis_angle(Vec3::Z, PI * 0.5);
+    for k in 1..=rungs(h, gap) {
+        let mut rung = crate::cylinder(0.016, w - 0.05, 10);
+        rung.transform(&aero_math::Affine { position: Vec3::Y * (k as f32 * gap - h * 0.5), rotation: along, scale: Vec3::ONE });
+        m.merge(&rung);
+    }
+    m
+}
+
+/// How many rungs a ladder has.
+pub fn rungs(height: f32, gap: f32) -> usize {
+    (((height - 0.05) / gap.max(0.08)) as usize).clamp(1, 400)
+}
+
 /// Closed stone arch spanning `width`, total height `height`, Z thickness `depth`, pillar `thickness`.
 pub fn arch(width: f32, height: f32, depth: f32, thickness: f32, segs: usize) -> ShapeMesh {
     let hw = width.abs().max(0.1) * 0.5;

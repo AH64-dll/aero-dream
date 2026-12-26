@@ -36,7 +36,7 @@ pub use primitives::{
     beveled_box, capsule, cone, cylinder, extrude_polygon, icosphere, sweep_profile, torus,
     tube_along_spline,
 };
-pub use primitives_ext::{arch, lathe, rounded_panel, stairs};
+pub use primitives_ext::{arch, ladder, lathe, rounded_panel, rungs, stairs};
 pub use spline::{Spline, SplineFrame, SplineKind};
 pub use subdiv::loop_subdivide;
 pub use triangulate::{polygon_area2d, triangulate_with_holes};

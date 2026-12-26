@@ -28,10 +28,17 @@ component! {
         version: u32 = 0;
     }
 
-    /// Climbable rectangular ladder volume suppressing gravity for overlapping `Walker`s.
+    /// Something to climb on, for every `walker` that goes at it. `add l place position=0,2,0 ladder half=0.25,2 model
+    /// shape="ladder 0.5 4"` stands along Y with its front to +Z, and may lean, move or hang at something that moves.
+    /// Going at it is up, going away from it down, a jump lets go. At its top people get off where there is ground, and from
+    /// there they get on by walking out over it. In flat worlds it is a rectangle in which `walker.wish` goes up and down.
     pub struct Ladder("ladder") {
+        /// Half of its width and height, in metres.
         half: Vec2 = Vec2::new(0.5, 2.0), 0.05..=100.0;
+        /// Metres per second. In 3D nobody is faster than 1.6.
         climb_speed: f32 = 4.0, 0.1..=50.0;
+        /// From one rung to the next, in metres. The first is so high above its lower end.
+        rung: f32 = 0.3, 0.1..=1.0;
     }
 
     /// Optional 2D platformer tuning and state companion for a `Walker` entity.

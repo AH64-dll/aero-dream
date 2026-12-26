@@ -38,6 +38,8 @@ pub(crate) struct Job {
     pub spring_prev: Option<(Vec<Vec3>, Vec<Vec3>)>,
     pub person: Option<Person>,
     pub wears: Option<Wears>,
+    /// Only for somebody on a ladder.
+    pub rungs: Option<crate::ladders::Holds>,
     /// What each hand is on.
     pub touches: [Option<Grip>; 2],
 }
@@ -415,6 +417,10 @@ pub(crate) fn eval_base_pose(job: &Job, figure: &mut Option<Figure>, ws: &mut Wo
         if base.write(skel, &mut ws.pose) {
             if let (Some(a), Some(p), Some(f)) = (&job.afloat, &job.person, figure.as_mut()) {
                 a.lay(&mut f.climb, p.want.dt, &mut ws.pose);
+            }
+            if let Some(r) = &job.rungs {
+                skel.compute_model(&ws.pose, &mut ws.model);
+                aero_anim::hold_on(skel, &mut ws.pose, &mut ws.model, r.hands, r.feet, r.part);
             }
             source = Some(if let Move::Recorded { moment, finder, .. } = base { 3 + finder.motions.take_of(*moment).map_or(0, |t| t.first) } else { 2 });
             if let Some((before, blend)) = &job.prev_move {

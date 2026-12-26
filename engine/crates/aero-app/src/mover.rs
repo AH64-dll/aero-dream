@@ -79,7 +79,7 @@ pub(crate) fn steer(m: &mut Mover, controls: &Controls, walker: &Walker, rotatio
     if m.kept.x == 0.0 {
         (m.kept, m.turn) = (Vec3::ONE, m.turn + yaw(rotation));
     }
-    m.kept.y = if walker.grounded == 1 { 0.0 } else { m.kept.y + dt };
+    m.kept.y = if walker.grounded == 1 || walker.flying == crate::agile::CARRIED { 0.0 } else { m.kept.y + dt };
     m.kept.z = if controls.presses(Controls::JUMP) { 0.0 } else { m.kept.z + dt };
     if m.view == EYES || m.view == BEHIND {
         m.turn = (m.turn - controls.look.x).rem_euclid(aero_math::TAU);

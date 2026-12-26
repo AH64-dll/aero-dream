@@ -753,6 +753,27 @@ pub fn reach_out(skeleton: &Skeleton, pose: &mut Pose, model: &mut [Affine], to:
     skeleton.compute_model(pose, model);
 }
 
+/// Brings wrists and ankles to places of the model, left before right, as somebody on a ladder does it: fists closed,
+/// elbows down and knees out. `model` is the pose's, and is again afterwards.
+pub fn hold_on(skeleton: &Skeleton, pose: &mut Pose, model: &mut [Affine], hands: [Vec3; 2], feet: [Vec3; 2], part: f32) {
+    for (side, out) in [(0, -1.0), (1, 1.0)] {
+        let arm = [[H_UPPER_ARM_L, H_FOREARM_L, H_HAND_L, H_FINGERS_L], [H_UPPER_ARM_R, H_FOREARM_R, H_HAND_R, H_FINGERS_R]][side];
+        let leg = [[H_THIGH_L, H_SHIN_L, H_FOOT_L, H_TOE_L], [H_THIGH_R, H_SHIN_R, H_FOOT_R, H_TOE_R]][side];
+        // The hand goes over the rung, with its back up, and the sole lies level on another.
+        let own = model[arm[2]].rotation;
+        let bind = |bone: usize| skeleton.bind_model[bone].position;
+        let along = skeleton.bind_model[arm[2]].rotation.conjugate() * (bind(arm[3]) - bind(arm[2])).normalize_or(-Vec3::Y);
+        let over = Quat::from_to(own * along, Vec3::new(0.0, 0.55, -0.83));
+        let wrist = model[arm[2]].position.lerp(hands[side], part);
+        bend(skeleton, pose, model, arm, Vec3::ZERO, wrist, Quat::IDENTITY.slerp(over, part), Vec3::new(out * 0.05, -0.12, 0.03) * part);
+        let level = skeleton.bind_model[leg[2]].rotation * model[leg[2]].rotation.conjugate();
+        let ankle = model[leg[2]].position.lerp(feet[side], part);
+        bend(skeleton, pose, model, leg, Vec3::ZERO, ankle, Quat::IDENTITY.slerp(level, part), Vec3::new(out * 0.12, 0.0, -0.1) * part);
+    }
+    close_hands(pose, part, part);
+    skeleton.compute_model(pose, model);
+}
+
 /// `pole` pulls the knee to its side.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn bend(skeleton: &Skeleton, pose: &mut Pose, model: &[Affine], [thigh, shin, foot, _]: [usize; 4], down: Vec3, to: Vec3, tilt: Quat, pole: Vec3) {

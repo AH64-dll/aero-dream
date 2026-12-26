@@ -474,3 +474,14 @@ climbs down, turned around in time.
 - Seen from above, `water.comp.glsl` follows the bent way in 8 growing steps and 5 halvings (`bent_gap`). One sample alone drew
   bright rims below bodies and a second outline above them. Where the way goes by behind something, the last clear step
   is shown, not the edge: the edge smears.
+
+## Ladders (27 December 2026)
+
+- `ladder half=0.25,2 rung=0.3` on anything with a place, `model shape="ladder 0.5 4"` for its looks. Every `walker` that goes at it
+  climbs; whoever has no `agile` borrows one for as long (`agile::borrow`, `leave`). `ladders.rs` holds all of it.
+- `Agile.edge` is the side, the height and the speed on it, seen from the ladder, so it may lean, move or hang at a ship.
+- No recording: `limb` says for a height which rung a hand or foot is on. Right foot and left hand go together. All is a function of
+  the height alone, so going down is going up backwards, and nothing has to be saved. Who stops drifts to a height with all four on rungs.
+- `aero_anim::hold_on` puts wrists and ankles there before `Figure::follow` smooths, so getting on and off needs no code of its own.
+- The top: ground beyond the edge starts the `climb` of `agile`. From above: walking out over a ladder with nothing below gets on it.
+- A swimmer at an edge up to 0.85 m above the water climbs out with `agile` as from a hang.

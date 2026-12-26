@@ -7,6 +7,7 @@ mod ground;
 mod hands;
 mod hits;
 mod interface;
+mod ladders;
 mod marks;
 mod ruins;
 mod trails;
