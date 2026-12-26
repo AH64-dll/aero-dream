@@ -89,13 +89,18 @@ impl Scene {
         self.tick = Some(world.tick);
         self.seconds = world.tick as f64 * dt as f64;
         self.dt = dt;
-        if self.number == 0 {
-            static NEXT: AtomicU64 = AtomicU64::new(1);
-            self.number = NEXT.fetch_add(1, Ordering::Relaxed);
-        }
         self.version += 1;
         let changes = &mut self.changes[self.version as usize % KEEPS];
         changes.clear();
+        let is_littered = self.things.is_littered();
+        if is_littered {
+            self.things.forget(changes);
+        }
+        if self.number == 0 || is_littered {
+            // Whoever follows starts again.
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            self.number = NEXT.fetch_add(1, Ordering::Relaxed);
+        }
         let others = self.tracks.update(world, is_new_tick, follows, &mut changes.moved);
         self.things.update(world, &self.tracks, others, changes);
         self.collect(world);

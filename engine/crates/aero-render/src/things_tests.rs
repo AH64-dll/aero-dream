@@ -99,7 +99,7 @@ fn following_is_as_good_as_looking() {
     let mut noted: BTreeMap<u32, Looks> = BTreeMap::new();
     for round in 0..3000 {
         for _ in 0..dice.below(6) {
-            change(&mut world, &mut dice, 40, &["box", "plane", "robot"]);
+            change(&mut world, &mut dice, 40, &["box", "plane", "robot", &format!("box {round}")]);
         }
         world.tick += (dice.below(4) != 0) as u64;
         if round % 500 == 499 {
@@ -130,4 +130,5 @@ fn following_is_as_good_as_looking() {
         let used: u32 = scene.things.keys.iter().skip(LAYERS).map(|k| k.1).sum();
         assert_eq!(used as usize, now.len(), "users of materials in round {round}");
     }
+    assert!(scene.things.shapes.len() < 100, "it remembers old shapes: {}", scene.things.shapes.len());
 }

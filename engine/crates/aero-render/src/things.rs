@@ -248,12 +248,37 @@ pub(crate) struct Things {
     /// What entities are called that change the looks of ground.
     ground_names: Vec<String>,
     obeys: Vec<bool>,
+    /// How many shapes there were when `is_littered` last looked.
+    checked: usize,
     turn: u64,
 }
 
 impl Things {
     pub fn get(&self, index: u32) -> Option<&Item> {
         self.items.get((*self.item_of.get(index as usize)? as usize).wrapping_sub(1))
+    }
+
+    /// Whether so many shapes were tried and given up that all numbers should be given out again.
+    pub fn is_littered(&mut self) -> bool {
+        const MOST: usize = if cfg!(test) { 2 } else { 64 };
+        if self.shapes.len() <= MOST || self.shapes.len() == self.checked {
+            return false;
+        }
+        self.checked = self.shapes.len();
+        let mut used = vec![false; self.shapes.len()];
+        self.items.iter().for_each(|i| used[i.shape as usize] = true);
+        let count = used.iter().filter(|u| **u).count();
+        self.shapes.len() > count * 2 + MOST
+    }
+
+    /// Forgets all things. The next update finds them again, and gives new numbers to their shapes.
+    pub fn forget(&mut self, out: &mut Changes) {
+        out.gone.extend(self.items.drain(..).map(|i| i.entity.index));
+        (self.item_of.clear(), self.shape_texts.clear(), self.names.clear(), self.known.clear());
+        (self.shapes.clear(), self.shape_numbers.clear(), self.stale.clear(), self.free.clear());
+        self.free.extend(LAYERS as u32..self.materials.len() as u32);
+        self.keys.iter_mut().skip(LAYERS).for_each(|k| k.1 = 0);
+        self.seen = [0; 5];
     }
 
     pub fn update(&mut self, world: &World, tracks: &Tracks, others: bool, out: &mut Changes) {
@@ -269,10 +294,7 @@ impl Things {
         let text = |n: &u32| world.texts.get(Text(*n));
         let is_strange = self.shape_texts.iter().any(|(n, s)| text(n) != s.0) || self.names.iter().any(|(n, s)| text(n) != s.0);
         if is_strange {
-            out.gone.extend(self.items.drain(..).map(|i| i.entity.index));
-            (self.item_of.clear(), self.shape_texts.clear(), self.names.clear(), self.known.clear());
-            (self.stale.clear(), self.free.clear());
-            self.free.extend(LAYERS as u32..self.materials.len() as u32);
+            self.forget(out);
         }
         let table = |name| world.table(name).map_or((0, 0), |t| (t.version, t.who));
         let (materials, bodies) = (table(Material::NAME), table(Body::NAME));

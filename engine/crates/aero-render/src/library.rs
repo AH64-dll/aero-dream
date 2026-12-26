@@ -30,6 +30,8 @@ pub struct Loaded {
 }
 
 struct Known {
+    /// It was made from words, which can make it again.
+    is_words: bool,
     file: Option<Handle>,
     model: Option<Rc<Loaded>>,
     trouble: Option<String>,
@@ -111,18 +113,18 @@ impl Library {
         let Inner { assets, known, pool, changes, .. } = &mut *inner;
         if !known.contains_key(name) {
             let pool = pool.get_or_insert_with(|| Pool::new(1));
-            let ready = |model: Result<Loaded>| model.map(|m| Known { file: None, model: Some(Rc::new(m)), trouble: None });
+            let ready = |model: Result<Loaded>| model.map(|m| Known { is_words: true, file: None, model: Some(Rc::new(m)), trouble: None });
             let file = assets.as_mut().filter(|a| a.has(name)).map(|a| a.get(name));
             // What a file is called comes before the ready-made things, so that a game can have its own chair.
             let new = match (aero_cluster::shapes::make(name), file) {
                 (Some(shape), _) => ready(loaded(&shape, 1, pool))?,
-                (None, Some(file)) => Known { file: Some(file), model: None, trouble: None },
+                (None, Some(file)) => Known { is_words: false, file: Some(file), model: None, trouble: None },
                 (None, None) => match (aero_assets::cook_words(name, pool), &mut *assets) {
                     // A mistake is remembered too, instead of trying it again for each picture.
                     (Some(made), _) => ready(made.and_then(|cooked| {
                         Ok(Loaded { rig: Rig::new(&cooked)?, cooked: Arc::new(cooked), version: 1 })
-                    })).unwrap_or_else(|why| Known { file: None, model: None, trouble: Some(why) }),
-                    (None, Some(assets)) if !name.is_empty() => Known { file: Some(assets.get(name)), model: None, trouble: None },
+                    })).unwrap_or_else(|why| Known { is_words: true, file: None, model: None, trouble: Some(why) }),
+                    (None, Some(assets)) if !name.is_empty() => Known { is_words: false, file: Some(assets.get(name)), model: None, trouble: None },
                     _ => return Err(format!("no shape called '{name}'")),
                 },
             };
@@ -163,7 +165,7 @@ impl Library {
         let version = inner.known.get(name).and_then(|k| k.model.as_ref()).map_or(1, |m| m.version + 1);
         let pool = inner.pool.get_or_insert_with(|| Pool::new(1));
         let model = Some(Rc::new(loaded(shape, version, pool)?));
-        inner.known.insert(name.into(), Known { file: None, model, trouble: None });
+        inner.known.insert(name.into(), Known { is_words: false, file: None, model, trouble: None });
         inner.ahead.push(name.into());
         inner.changes += 1;
         Ok(())
@@ -206,6 +208,16 @@ impl Library {
 
     pub(crate) fn next_ahead(&self) -> Option<String> {
         self.0.borrow_mut().ahead.pop()
+    }
+
+    /// Those of these shapes that words can make again, and that nobody holds.
+    pub(crate) fn forget(&self, names: &[String]) {
+        let mut inner = self.0.borrow_mut();
+        for name in names {
+            if inner.known.get(name).is_some_and(|k| k.is_words && k.model.as_ref().is_none_or(|m| Rc::strong_count(m) == 1)) {
+                inner.known.remove(name);
+            }
+        }
     }
 
     pub(crate) fn broken_shapes(&self) -> Vec<String> {

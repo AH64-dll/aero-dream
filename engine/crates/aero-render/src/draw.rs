@@ -244,7 +244,25 @@ impl Renderer {
                 self.stock_changes += 1;
             }
         }
+        self.clear_out(c.gpu, scene);
         Ok(())
+    }
+
+    /// Forgets shapes that nobody has shown for a while: whoever tries a hundred of them for a chair leaves many behind.
+    fn clear_out(&mut self, gpu: &mut Gpu, scene: &Scene) {
+        const MOST: usize = 64;
+        if self.stocks.len() <= scene.things.shapes.len() + MOST {
+            return;
+        }
+        let broken = self.library.broken_shapes();
+        let is_used = |name: &String| scene.things.shapes.contains(name) || broken.contains(name);
+        let old: Vec<String> = self.stocks.keys().filter(|n| !is_used(n)).cloned().collect();
+        if old.len() <= MOST {
+            return;
+        }
+        old.iter().filter_map(|n| self.stocks.remove(n)).for_each(|s| s.destroy(gpu));
+        self.stock_changes += 1;
+        self.library.forget(&old);
     }
 
     /// Half the size of a shape at scale 1, for physics and for editing.
