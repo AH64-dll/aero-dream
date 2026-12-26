@@ -138,6 +138,7 @@ templates = {t["id"]: t for t in doc["templates"]}
 styles = [templates.get(o.get("instance"), o) for o in doc["objects"]]
 thin = {s["mesh"].split(":")[-1] for s in styles if s["finish"] in ("foliage", "wind-blades", "grass", "caustic")}
 maps = {m["id"]: m for m in doc.get("surface_maps", [])}
+pictured = {m["id"] for m in doc["meshes"] if m.get("surface_map") in maps and ("uv16" in m or m.get("uvs"))}
 for m in doc["meshes"]:
     if "v12" in m:
         raw = np.frombuffer(bytes.fromhex(m["v12"]), np.uint8).reshape(-1, 12)
@@ -168,7 +169,7 @@ lines = [f"# {doc['id']}, from scenes/{number:02}.json by scripts/old_scene.py"]
 way = unit(np.array(lights["sun_direction"], float))
 turn = lambda d: say(math.degrees(math.atan2(-d[0], -d[2])), math.degrees(math.asin(d[1])))
 color = np.array(lights["sun_color"]) / 255
-lines += [f"add sun sky hour=12 clouds=0.45 fog={14 / max(lights['daylight']['extinction'], 1e-4):.0f} look saturation=1.15",
+lines += [f"add sun sky hour=12 clouds=0.45 fog={14 / max(lights['daylight']['extinction'], 1e-4):.0f} look",
           f"add sunlight place rotation={turn(way)} light kind=2 color={say(*line_(color))} power={lights['sun_intensity'] * 24:.0f} reach=1000"]
 eye, target = np.array(camera["eye"], float), np.array(camera["target"], float)
 lines.append(f"add eye place position={say(*eye)} rotation={turn(unit(target - eye))} camera angle={math.radians(camera["fov"]):.4f} controls")
@@ -208,7 +209,10 @@ for o, s in zip(doc["objects"], styles):
     glow = " glow=4" if s["finish"] == "glow" else ""
     at, turned = world(o)
     size = np.array(o["size"], float) / 2
-    lines.append(f"add {o['id']} place position={say(*at)} rotation={say(*turned)} scale={say(*size)} model shape={mesh}.glb{glow} "
-                 f"material color={say(*base)} roughness={s.get('surface_roughness', rough):.2f} {FINISH.get(s['finish'], '')}")
+    look = f"{glow} material color={say(*base)} roughness={s.get('surface_roughness', rough):.2f} {FINISH.get(s['finish'], '')}"
+    if mesh in pictured:
+        # A material of its own would take the place of the pictures in the file.
+        look = f" tint={say(*base, 1)}{glow}"
+    lines.append(f"add {o['id']} place position={say(*at)} rotation={say(*turned)} scale={say(*size)} model shape={mesh}.glb{look}")
 open(f"{out}/start.aero", "w").write("\n".join(lines) + "\n")
 print(f"{out}: {len(doc['objects'])} things, {len(doc['meshes'])} meshes")
