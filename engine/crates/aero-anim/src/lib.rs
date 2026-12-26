@@ -23,8 +23,10 @@ pub mod graph;
 pub mod ik;
 pub mod inertial;
 pub mod motion_match;
+pub mod quadruped;
 pub mod retarget;
 pub mod skeleton;
+pub mod skin;
 pub mod timeline;
 
 pub use anim2d::{Skeleton2D, SkinVertex2D, SkinnedMesh2D, SpriteAnim, SpriteFrame, SpriteLoop, Transform2D};
@@ -34,12 +36,21 @@ pub use blend::{
 };
 pub use blend_space::{BlendSpace1D, BlendSpace2D, SyncGroup};
 pub use character::{
-    apply_foot_ik_and_hip_drop, apply_look_at_chain, bone_deltas_from_pose, evaluate_humanoid,
-    find_joint_by_name, find_joint_chain, humanoid_skeleton, humanoid_stride,
-    match_locomotion_clips, AutoClips, HumanoidGait, HUMANOID_BONES, H_FOOT_L, H_FOOT_R,
-    H_FOREARM_L, H_FOREARM_R, H_HAND_L, H_HAND_R, H_HEAD, H_PELVIS, H_SHIN_L, H_SHIN_R,
-    H_THIGH_L, H_THIGH_R, H_TORSO, H_UPPER_ARM_L, H_UPPER_ARM_R,
+    apply_foot_ik_and_hip_drop, apply_look_at_chain, blink_amount, bone_deltas_from_pose,
+    evaluate_humanoid, find_joint_by_name, find_joint_chain, humanoid_skeleton, humanoid_stride,
+    match_locomotion_clips, measure_foot_slide_mm, AutoClips, HumanoidGait, HUMANOID_BONES,
+    H_EYE_L, H_EYE_R, H_EYELID_L, H_EYELID_R, H_FINGERS_L, H_FINGERS_R, H_FOOT_L, H_FOOT_R,
+    H_FOREARM_L, H_FOREARM_R, H_HAND_L, H_HAND_R, H_HEAD, H_JAW, H_PELVIS, H_SHIN_L, H_SHIN_R,
+    H_SOLE_L, H_SOLE_R, H_THIGH_L, H_THIGH_R, H_THUMB_L, H_THUMB_R, H_TORSO, H_UPPER_ARM_L,
+    H_UPPER_ARM_R,
 };
+pub use quadruped::{
+    evaluate_quadruped, quadruped_bone_deltas, quadruped_gait_kind, quadruped_skeleton,
+    quadruped_stride, QuadGaitKind, QuadrupedGait, QUADRUPED_BONES, Q_BL_LOWER, Q_BL_UPPER,
+    Q_BR_LOWER, Q_BR_UPPER, Q_CHEST, Q_FL_LOWER, Q_FL_UPPER, Q_FR_LOWER, Q_FR_UPPER, Q_HEAD,
+    Q_NECK, Q_PAW_BL, Q_PAW_BR, Q_PAW_FL, Q_PAW_FR, Q_PELVIS, Q_SPINE, Q_TAIL_0, Q_TAIL_1,
+};
+pub use skin::{make_joint_tube, mesh_signed_volume, skin_positions_dqs, skin_positions_lbs, DualQuat};
 pub use clip::{
     Clip, ClipEvent, JointTrack, QuatTrack, RootMotion, ScalarTrack, Vec3Track, wrap_time,
 };
@@ -72,6 +83,8 @@ mod tests_character;
 mod tests_edge;
 #[cfg(test)]
 mod tests_hard;
+#[cfg(test)]
+mod tests_people;
 
 #[cfg(test)]
 mod tests {

@@ -144,7 +144,7 @@ impl Heightfield {
                 for x in x0..=x1 {
                     let cx = self.origin_x + (x as f32 + 0.5) * self.cell_size;
                     if let Some(y) = sample_tri_y(a, b, c, cx, cz) {
-                        let iy = (y * inv_ch).round() as i32;
+                        let iy = (y * inv_ch).round().clamp(-1e9, 1e9) as i32;
                         self.add_span(x, z, Span { min_y: iy - 1, max_y: iy, area, walkable });
                     }
                 }

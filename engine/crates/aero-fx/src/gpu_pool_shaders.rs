@@ -136,9 +136,28 @@ int p_cloud_idx(vec3 wp, vec4 co) {
     if (c.x < 0 || c.x >= 32 || c.y < 0 || c.y >= 16 || c.z < 0 || c.z >= 32) return -1;
     return c.x + (c.z << 5) + (c.y << 10);
 }
+float p_cloud_cell(PU32Buf buf, ivec3 c) {
+    if (c.x < 0 || c.x >= 32 || c.y < 0 || c.y >= 16 || c.z < 0 || c.z >= 32) return 0.0;
+    return float(buf.v[c.x + (c.z << 5) + (c.y << 10)]) * 0.01;
+}
 float p_cloud_read(PU32Buf buf, vec3 wp, vec4 co) {
-    int idx = p_cloud_idx(wp, co);
-    return (idx >= 0) ? (float(buf.v[idx]) * 0.01) : 0.0;
+    // Trilinear interpolation eliminates coarse 2 m grid-block seams inside clouds.
+    vec3 g = (wp - co.xyz) / max(co.w, 0.25) - 0.5;
+    ivec3 b = ivec3(floor(g));
+    vec3 f = g - vec3(b);
+    float c000 = p_cloud_cell(buf, b + ivec3(0, 0, 0));
+    float c100 = p_cloud_cell(buf, b + ivec3(1, 0, 0));
+    float c010 = p_cloud_cell(buf, b + ivec3(0, 1, 0));
+    float c110 = p_cloud_cell(buf, b + ivec3(1, 1, 0));
+    float c001 = p_cloud_cell(buf, b + ivec3(0, 0, 1));
+    float c101 = p_cloud_cell(buf, b + ivec3(1, 0, 1));
+    float c011 = p_cloud_cell(buf, b + ivec3(0, 1, 1));
+    float c111 = p_cloud_cell(buf, b + ivec3(1, 1, 1));
+    float x00 = mix(c000, c100, f.x);
+    float x10 = mix(c010, c110, f.x);
+    float x01 = mix(c001, c101, f.x);
+    float x11 = mix(c011, c111, f.x);
+    return mix(mix(x00, x10, f.y), mix(x01, x11, f.y), f.z);
 }
 "#;
 

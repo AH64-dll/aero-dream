@@ -1,7 +1,7 @@
-//! Procedural humanoid skeleton, gait synthesis, clip auto-discovery, foot IK, and look-at helpers.
+//! Procedural 24-bone humanoid skeleton, high-craft gait synthesis, life, grip, IK, and look-at.
 use crate::ik::{solve_look_at, solve_two_bone_ik};
 use crate::skeleton::{JointDesc, Pose, Skeleton, NO_PARENT};
-use aero_math::{cos, sin, Affine, Quat, Vec3, PI, TAU};
+use aero_math::{atan2, cos, sin, Affine, Quat, Vec3, PI, TAU};
 
 pub const H_PELVIS: usize = 0;
 pub const H_TORSO: usize = 1;
@@ -18,23 +18,48 @@ pub const H_HAND_L: usize = 11;
 pub const H_HAND_R: usize = 12;
 pub const H_FOOT_L: usize = 13;
 pub const H_FOOT_R: usize = 14;
-pub const HUMANOID_BONES: usize = 11;
+pub const H_JAW: usize = 15;
+pub const H_EYE_L: usize = 16;
+pub const H_EYE_R: usize = 17;
+pub const H_EYELID_L: usize = 18;
+pub const H_EYELID_R: usize = 19;
+pub const H_FINGERS_L: usize = 20;
+pub const H_THUMB_L: usize = 21;
+pub const H_FINGERS_R: usize = 22;
+pub const H_THUMB_R: usize = 23;
+pub const H_SOLE_L: usize = 24;
+pub const H_SOLE_R: usize = 25;
+/// First 11 bones match `Ragdoll::humanoid_template(1.0)`; bones 11..24 drive hands, feet, face, fingers.
+pub const HUMANOID_BONES: usize = 24;
 
-/// Builds the 11-bone humanoid matching `Ragdoll::humanoid_template(1.0)` (shifted -0.9 Y),
-/// plus 4 virtual tip joints (`hand_l`, `hand_r`, `foot_l`, `foot_r`) for IK and sockets.
+/// Builds the 24-bone humanoid matching `Ragdoll::humanoid_template(1.0)` (shifted -0.9 Y) on bones 0..11,
+/// plus ankles, wrists, jaw, eyes, eyelids, finger/thumb curls, and 2 virtual sole tips (24..26).
 pub fn humanoid_skeleton() -> (Skeleton, [Vec3; HUMANOID_BONES]) {
     let anchors = [
-        Vec3::new(0.0, 0.10, 0.0),   // pelvis
-        Vec3::new(0.0, 0.22, 0.0),   // torso
-        Vec3::new(0.0, 0.68, 0.0),   // head
-        Vec3::new(-0.20, 0.58, 0.0), // upper_arm_l
-        Vec3::new(-0.48, 0.58, 0.0), // forearm_l
-        Vec3::new(0.20, 0.58, 0.0),  // upper_arm_r
-        Vec3::new(0.48, 0.58, 0.0),  // forearm_r
-        Vec3::new(-0.10, 0.00, 0.0), // thigh_l
-        Vec3::new(-0.10, -0.43, 0.0),// shin_l
-        Vec3::new(0.10, 0.00, 0.0),  // thigh_r
-        Vec3::new(0.10, -0.43, 0.0), // shin_r
+        Vec3::new(0.0, 0.10, 0.0),      // 0 pelvis
+        Vec3::new(0.0, 0.22, 0.0),      // 1 torso
+        Vec3::new(0.0, 0.68, 0.0),      // 2 head
+        Vec3::new(-0.20, 0.562, 0.0),   // 3 upper_arm_l
+        Vec3::new(-0.48, 0.562, 0.0),   // 4 forearm_l
+        Vec3::new(0.20, 0.562, 0.0),    // 5 upper_arm_r
+        Vec3::new(0.48, 0.562, 0.0),    // 6 forearm_r
+        Vec3::new(-0.10, 0.00, 0.0),    // 7 thigh_l
+        Vec3::new(-0.10, -0.43, 0.0),   // 8 shin_l
+        Vec3::new(0.10, 0.00, 0.0),     // 9 thigh_r
+        Vec3::new(0.10, -0.43, 0.0),    // 10 shin_r
+        Vec3::new(-0.72, 0.562, 0.0),   // 11 hand_l (wrist)
+        Vec3::new(0.72, 0.562, 0.0),    // 12 hand_r (wrist)
+        Vec3::new(-0.10, -0.82, 0.0),   // 13 foot_l (ankle)
+        Vec3::new(0.10, -0.82, 0.0),    // 14 foot_r (ankle)
+        Vec3::new(0.0, 0.695, -0.025),  // 15 jaw hinge
+        Vec3::new(-0.031, 0.744, -0.078), // 16 eye_l
+        Vec3::new(0.031, 0.744, -0.078),  // 17 eye_r
+        Vec3::new(-0.031, 0.744, -0.078), // 18 eyelid_l
+        Vec3::new(0.031, 0.744, -0.078),  // 19 eyelid_r
+        Vec3::new(-0.802, 0.558, 0.0),    // 20 fingers_l (knuckles)
+        Vec3::new(-0.748, 0.552, -0.024), // 21 thumb_l
+        Vec3::new(0.802, 0.558, 0.0),     // 22 fingers_r (knuckles)
+        Vec3::new(0.748, 0.552, -0.024),  // 23 thumb_r
     ];
     let j = |name: &str, parent: u32, pos: Vec3| JointDesc {
         name: name.into(),
@@ -53,135 +78,64 @@ pub fn humanoid_skeleton() -> (Skeleton, [Vec3; HUMANOID_BONES]) {
         j("shin_l", 7, anchors[8] - anchors[7]),
         j("thigh_r", 0, anchors[9] - anchors[0]),
         j("shin_r", 9, anchors[10] - anchors[9]),
-        j("hand_l", 4, Vec3::new(-0.28, 0.0, 0.0)),
-        j("hand_r", 6, Vec3::new(0.28, 0.0, 0.0)),
-        j("foot_l", 8, Vec3::new(0.0, -0.47, 0.0)),
-        j("foot_r", 10, Vec3::new(0.0, -0.47, 0.0)),
+        j("hand_l", 4, anchors[11] - anchors[4]),
+        j("hand_r", 6, anchors[12] - anchors[6]),
+        j("foot_l", 8, anchors[13] - anchors[8]),
+        j("foot_r", 10, anchors[14] - anchors[10]),
+        j("jaw", 2, anchors[15] - anchors[2]),
+        j("eye_l", 2, anchors[16] - anchors[2]),
+        j("eye_r", 2, anchors[17] - anchors[2]),
+        j("eyelid_l", 2, anchors[18] - anchors[2]),
+        j("eyelid_r", 2, anchors[19] - anchors[2]),
+        j("fingers_l", 11, anchors[20] - anchors[11]),
+        j("thumb_l", 11, anchors[21] - anchors[11]),
+        j("fingers_r", 12, anchors[22] - anchors[12]),
+        j("thumb_r", 12, anchors[23] - anchors[12]),
+        // Virtual sole contact points at y = -0.90 for exact heel/ground IK.
+        j("sole_l", 13, Vec3::new(0.0, -0.08, 0.0)),
+        j("sole_r", 14, Vec3::new(0.0, -0.08, 0.0)),
     ];
     let skel = Skeleton::new(&joints, Vec::new()).expect("valid humanoid skeleton");
     (skel, anchors)
 }
 
-/// Inputs for procedural humanoid gait synthesis (local character space: -Z forward, +Y up, +X right).
+/// Inputs for procedural humanoid gait, life, glances, and held-item grip (local: -Z fwd, +Y up, +X right).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HumanoidGait {
-    /// Forward ground speed in m/s (negative walks backward).
     pub forward_speed: f32,
-    /// Rightward strafe speed in m/s.
     pub side_speed: f32,
-    /// Yaw angular rate in rad/s (for subtle lean/twist).
     pub turn_rate: f32,
-    /// Reference walk and run speeds in m/s.
     pub walk_speed: f32,
     pub run_speed: f32,
-    /// Normalized gait cycle in [0, 1).
     pub phase: f32,
     pub grounded: bool,
     pub air_time: f32,
     pub land_time: f32,
     pub crouching: bool,
-    /// Monotonic time in seconds for idle breathing.
     pub time: f32,
+    /// When true (within 25 m), animates blinking, weight shift, breathing, eye gaze, and speech jaw.
+    pub life_enabled: bool,
+    /// Deterministic per-entity phase seed so crowds don't blink or breathe in unison.
+    pub entity_seed: u32,
+    /// When true, animates jaw articulation matching speech rhythm.
+    pub speaking: bool,
+    /// Optional eye look target in model space.
+    pub eye_target: Option<Vec3>,
+    /// 0..1 grip curl closing fingers and thumb around a held prop.
+    pub grip_left: f32,
+    pub grip_right: f32,
 }
 
-/// Effective stride length (metres per full 2-step cycle) matching the procedural leg swing angle.
+/// Effective stride length (metres per full 2-step cycle) matched to the leg swing geometry.
 pub fn humanoid_stride(speed: f32, walk_speed: f32, run_speed: f32) -> f32 {
     let ws = walk_speed.max(0.2);
     let rs = run_speed.max(ws + 0.5);
     let run_t = ((speed - ws) / (rs - ws)).clamp(0.0, 1.0);
-    let swing = 0.45 + (0.80 - 0.45) * run_t;
-    // Leg length = 0.43 + 0.47 = 0.90 m; two steps per cycle cover 4 * L * sin(swing).
-    (4.0 * 0.90 * sin(swing)).max(0.45)
-}
-
-/// Writes a full procedural idle/walk/run/strafe/crouch/jump/land pose into `out`.
-/// Uses right-hand rule: +X pitches legs forward toward -Z; -X bends knees backward toward +Z.
-pub fn evaluate_humanoid(skel: &Skeleton, g: &HumanoidGait, out: &mut Pose) {
-    out.reset_from(&skel.rest_soa);
-    let ws = g.walk_speed.max(0.2);
-    let rs = g.run_speed.max(ws + 0.5);
-    let speed = (g.forward_speed * g.forward_speed + g.side_speed * g.side_speed).sqrt();
-    let move_t = (speed / ws).clamp(0.0, 1.0);
-    let run_t = ((speed - ws) / (rs - ws)).clamp(0.0, 1.0);
-    let dir_sign = if g.forward_speed < -0.05 { -1.0 } else { 1.0 };
-    let strafe_t = if speed > 0.05 { (g.side_speed / speed).clamp(-1.0, 1.0) } else { 0.0 };
-
-    let tau = g.phase * TAU;
-    let s = sin(tau);
-    let c = cos(tau);
-    let b2 = cos(tau * 2.0);
-    let breath = sin(g.time * 2.1);
-
-    let swing_amp = (0.45 + (0.80 - 0.45) * run_t) * move_t;
-    let knee_swing = (0.65 + (1.18 - 0.65) * run_t) * move_t;
-    let stance_flex = (0.12 + 0.14 * run_t) * move_t;
-    let bob_amp = (0.032 + 0.038 * run_t) * move_t;
-
-    let crouch_t = if g.crouching { 1.0 } else { 0.0 };
-    let air_t = if !g.grounded { (g.air_time * 4.0).clamp(0.0, 1.0) } else { 0.0 };
-    let land_dip = if g.land_time > 0.0 { sin((g.land_time / 0.25).clamp(0.0, 1.0) * PI) * 0.14 } else { 0.0 };
-
-    let mut pelvis_y =
-        out.py[H_PELVIS] - bob_amp * (1.0 - b2) * 0.5 + breath * 0.006 * (1.0 - move_t);
-    pelvis_y -= crouch_t * 0.26 + land_dip;
-    let pelvis_x = -0.025 * s * move_t;
-    let pelvis_yaw = -0.10 * s * move_t * dir_sign;
-    let pelvis_roll = -0.045 * s * move_t + strafe_t * -0.08 * move_t;
-    let pelvis_pitch = crouch_t * 0.16;
-
-    out.px[H_PELVIS] += pelvis_x;
-    out.py[H_PELVIS] = pelvis_y;
-    set_rot(out, H_PELVIS, quat_yxz(pelvis_yaw, pelvis_pitch, pelvis_roll));
-
-    // Counter-twist torso and lean forward into a run or crouch.
-    let torso_pitch = -(0.06 + 0.18 * run_t) * move_t * dir_sign - crouch_t * 0.22 + breath * 0.02;
-    let torso_yaw = -pelvis_yaw * 1.4 + (g.turn_rate * 0.08).clamp(-0.25, 0.25);
-    let torso_roll = strafe_t * -0.07 * move_t + 0.02 * s * move_t;
-    set_rot(out, H_TORSO, quat_yxz(torso_yaw, torso_pitch, torso_roll));
-
-    // Head stabilizes against torso pitch and subtly tracks breathing.
-    set_rot(out, H_HEAD, quat_yxz(-torso_yaw * 0.5, -torso_pitch * 0.65 - breath * 0.015, 0.0));
-
-    // Relax T-pose arms down along sides (+Z lowers left arm, -Z lowers right arm).
-    let arm_swing = (0.38 + 0.42 * run_t) * move_t * dir_sign;
-    let arm_l_pitch = -arm_swing * s;
-    let arm_r_pitch = arm_swing * s;
-    let arm_spread = 1.38 - air_t * 0.55 - crouch_t * 0.12 + breath * 0.02;
-    // Lower arms first around Z, then swing forward/back around X in character space.
-    let q_arm_l = Quat::from_axis_angle(Vec3::X, arm_l_pitch) * Quat::from_axis_angle(Vec3::Z, arm_spread);
-    let q_arm_r = Quat::from_axis_angle(Vec3::X, arm_r_pitch) * Quat::from_axis_angle(Vec3::Z, -arm_spread);
-    set_rot(out, H_UPPER_ARM_L, q_arm_l);
-    set_rot(out, H_UPPER_ARM_R, q_arm_r);
-
-    // Slight elbow flexion forward toward -Z. In left arm local space, -Y bends -X -> -Z.
-    let elbow_base = 0.25 + 0.60 * run_t * move_t + crouch_t * 0.25;
-    let elbow_l = (elbow_base + 0.20 * move_t * (-s).max(0.0)).clamp(0.1, 1.8);
-    let elbow_r = (elbow_base + 0.20 * move_t * s.max(0.0)).clamp(0.1, 1.8);
-    set_rot(out, H_FOREARM_L, Quat::from_axis_angle(Vec3::Y, -elbow_l));
-    set_rot(out, H_FOREARM_R, Quat::from_axis_angle(Vec3::Y, elbow_r));
-
-    // Legs: +X swings leg forward (-Z), -X bends knee backward (+Z).
-    let side_hip = strafe_t * 0.22 * move_t * s;
-    let mut hip_l = swing_amp * s * dir_sign + crouch_t * 0.68 + air_t * 0.35;
-    let mut hip_r = -swing_amp * s * dir_sign + crouch_t * 0.68 + air_t * 0.15;
-    let mut knee_l = (knee_swing * c.max(0.0) + stance_flex * (-s).max(0.0)) * (1.0 - air_t);
-    let mut knee_r = (knee_swing * (-c).max(0.0) + stance_flex * s.max(0.0)) * (1.0 - air_t);
-    knee_l += crouch_t * 1.15 + air_t * 0.55 + land_dip * 2.4;
-    knee_r += crouch_t * 1.15 + air_t * 0.35 + land_dip * 2.4;
-    if g.forward_speed < -0.05 {
-        hip_l = -swing_amp * s + crouch_t * 0.68;
-        hip_r = swing_amp * s + crouch_t * 0.68;
-        knee_l = knee_swing * (-c).max(0.0) + stance_flex * s.max(0.0);
-        knee_r = knee_swing * c.max(0.0) + stance_flex * (-s).max(0.0);
-    }
-    set_rot(
-        out,
-        H_THIGH_L,
-        Quat::from_axis_angle(Vec3::X, hip_l) * Quat::from_axis_angle(Vec3::Z, side_hip),
-    );
-    set_rot(out, H_THIGH_R, Quat::from_axis_angle(Vec3::X, hip_r) * Quat::from_axis_angle(Vec3::Z, -side_hip));
-    set_rot(out, H_SHIN_L, Quat::from_axis_angle(Vec3::X, -knee_l.max(0.0)));
-    set_rot(out, H_SHIN_R, Quat::from_axis_angle(Vec3::X, -knee_r.max(0.0)));
+    let swing = 0.42 + (0.76 - 0.42) * run_t;
+    // Leg length = 0.43 + 0.39 = 0.82 m to ankle (+ 0.08 sole). Matched to foot travel across stance.
+    let eff_len = 0.82 + 0.08;
+    let raw = 4.0 * eff_len * sin(swing);
+    (raw * (1.0 + 0.14 * run_t)).max(0.45)
 }
 
 #[inline]
@@ -201,7 +155,195 @@ fn quat_yxz(yaw: f32, pitch: f32, roll: f32) -> Quat {
     .normalize()
 }
 
-/// Converts a solved humanoid `Pose` into 11 rigid bone-delta transforms (`model[i] * translate(-rest[i])`).
+/// Smooth blink envelope in `[0, 1]` (0 open, 1 closed), seeded per entity for natural variety.
+pub fn blink_amount(time: f32, seed: u32) -> f32 {
+    let period = 3.2 + ((seed.wrapping_mul(1103515245) & 0xFF) as f32 / 255.0) * 1.8;
+    let offset = ((seed.wrapping_mul(2654435761) & 0xFFFF) as f32 / 65536.0) * period;
+    let t = time + offset;
+    let cyc = t - (t / period).floor() * period;
+    let dur = 0.16;
+    if cyc >= dur {
+        return 0.0;
+    }
+    let u = cyc / dur;
+    if u < 0.38 { u / 0.38 } else { 1.0 - (u - 0.38) / 0.62 }
+}
+
+/// Writes a full procedural idle/walk/run/strafe/crouch/jump/land pose into `out`.
+/// Features heel-strike/toe-off ankles, pelvis-shoulder counter-rotation, run flight phase,
+/// turn banking, loose delayed arms, life (blink/breath/weight-shift/jaw/eyes), and finger grip.
+pub fn evaluate_humanoid(skel: &Skeleton, g: &HumanoidGait, out: &mut Pose) {
+    out.reset_from(&skel.rest_soa);
+    let ws = g.walk_speed.max(0.2);
+    let rs = g.run_speed.max(ws + 0.5);
+    let speed = (g.forward_speed * g.forward_speed + g.side_speed * g.side_speed).sqrt();
+    let move_t = (speed / ws).clamp(0.0, 1.0);
+    let run_t = ((speed - ws) / (rs - ws)).clamp(0.0, 1.0);
+    let dir_sign = if g.forward_speed < -0.05 { -1.0 } else { 1.0 };
+    let strafe_t = if speed > 0.05 { (g.side_speed / speed).clamp(-1.0, 1.0) } else { 0.0 };
+
+    let tau = g.phase * TAU;
+    let s = sin(tau);
+    let c = cos(tau);
+    let b2 = cos(tau * 2.0);
+    let idle_t = 1.0 - move_t;
+
+    let seed_phase = ((g.entity_seed.wrapping_mul(2654435761)) & 0xFFFF) as f32 / 65536.0 * TAU;
+    let breath_rate = 1.75 + run_t * 2.2;
+    let breath = if g.life_enabled { sin(g.time * breath_rate + seed_phase * 0.3) } else { 0.0 };
+    let weight_shift = if g.life_enabled { sin(g.time * 0.72 + seed_phase) * idle_t } else { 0.0 };
+
+    let swing_amp = (0.42 + (0.76 - 0.42) * run_t) * move_t;
+    let knee_swing = (0.62 + (1.20 - 0.62) * run_t) * move_t;
+    let stance_flex = (0.10 + 0.14 * run_t) * move_t;
+    let bob_amp = (0.026 + 0.032 * run_t) * move_t;
+
+    let crouch_t = if g.crouching { 1.0 } else { 0.0 };
+    let air_t = if !g.grounded { (g.air_time * 4.0).clamp(0.0, 1.0) } else { 0.0 };
+    let land_dip = if g.land_time > 0.0 {
+        sin((g.land_time / 0.25).clamp(0.0, 1.0) * PI) * 0.14
+    } else {
+        0.0
+    };
+
+    // Real flight phase during running: double-float arcs peak at 0.25 and 0.75 of the cycle.
+    let flight_t = ((run_t - 0.25) / 0.75).clamp(0.0, 1.0);
+    let flight_lift = flight_t * (-b2).max(0.0) * 0.068 * (1.0 - air_t);
+
+    // Banking lean into turns proportional to centripetal acceleration `v * omega / g`.
+    let bank_lean = atan2(speed * g.turn_rate, 9.81).clamp(-0.34, 0.34) * move_t;
+
+    // Ground-hugging stance drop when legs scissor so stance foot stays flush on the floor.
+    let eff_hip = 0.42 + (0.76 - 0.42) * run_t;
+    let leg_drop = 0.88 * (1.0 - cos(eff_hip * s.abs() * move_t)) * (1.0 - flight_t * 0.65);
+
+    let mut pelvis_y =
+        out.py[H_PELVIS] - leg_drop * 0.42 - bob_amp * (1.0 - b2) * 0.35 + flight_lift
+        + breath * 0.004 * idle_t;
+    pelvis_y -= crouch_t * 0.26 + land_dip;
+
+    let pelvis_x = -0.022 * s * move_t + weight_shift * 0.026;
+    // Strong hip yaw opposite shoulders; subtle pelvic list dropping toward swing leg.
+    let pelvis_yaw = -0.14 * s * move_t * dir_sign;
+    let pelvis_roll = -0.055 * s * move_t + strafe_t * -0.08 * move_t - bank_lean * 0.45 + weight_shift * 0.032;
+    let pelvis_pitch = crouch_t * 0.15 + 0.04 * run_t * move_t;
+
+    out.px[H_PELVIS] += pelvis_x;
+    out.py[H_PELVIS] = pelvis_y;
+    set_rot(out, H_PELVIS, quat_yxz(pelvis_yaw, pelvis_pitch, pelvis_roll));
+
+    // Upper torso counter-rotates against hips and leans into turns, runs, and breathing.
+    let torso_pitch = -(0.05 + 0.19 * run_t) * move_t * dir_sign - crouch_t * 0.20 + breath * 0.024;
+    let torso_yaw = -pelvis_yaw * 1.65 + (g.turn_rate * 0.07).clamp(-0.22, 0.22);
+    let torso_roll = strafe_t * -0.06 * move_t + 0.042 * s * move_t - bank_lean * 0.55 - weight_shift * 0.028;
+    set_rot(out, H_TORSO, quat_yxz(torso_yaw, torso_pitch, torso_roll));
+
+    // Head stabilizes smoothly against torso pitch/roll and counter-yaw.
+    let head_idle_drift = if g.life_enabled { sin(g.time * 0.48 + seed_phase * 1.7) * 0.055 * idle_t } else { 0.0 };
+    set_rot(
+        out,
+        H_HEAD,
+        quat_yxz(-torso_yaw * 0.55 + head_idle_drift, -torso_pitch * 0.68 - breath * 0.015, -torso_roll * 0.4),
+    );
+
+    // Relax arms down along sides (+Z lowers left, -Z lowers right), swing opposite legs with delayed elbows.
+    let arm_swing = (0.42 + 0.48 * run_t) * move_t * dir_sign;
+    let lag_s = sin(tau - 0.35);
+    let arm_l_pitch = -arm_swing * s;
+    let arm_r_pitch = arm_swing * s;
+    let arm_spread = 1.38 - air_t * 0.52 - crouch_t * 0.10 + breath * 0.028 + run_t * -0.08 * move_t;
+    set_rot(
+        out,
+        H_UPPER_ARM_L,
+        Quat::from_axis_angle(Vec3::X, arm_l_pitch) * Quat::from_axis_angle(Vec3::Z, arm_spread),
+    );
+    set_rot(
+        out,
+        H_UPPER_ARM_R,
+        Quat::from_axis_angle(Vec3::X, arm_r_pitch) * Quat::from_axis_angle(Vec3::Z, -arm_spread),
+    );
+
+    // Loose elbow follow-through lags behind upper arm swing.
+    let elbow_base = 0.22 + 0.72 * run_t * move_t + crouch_t * 0.22;
+    let elbow_l = (elbow_base + 0.28 * move_t * (-lag_s).max(0.0)).clamp(0.10, 1.85);
+    let elbow_r = (elbow_base + 0.28 * move_t * lag_s.max(0.0)).clamp(0.10, 1.85);
+    set_rot(out, H_FOREARM_L, Quat::from_axis_angle(Vec3::Y, -elbow_l));
+    set_rot(out, H_FOREARM_R, Quat::from_axis_angle(Vec3::Y, elbow_r));
+
+    // Subtle relaxed wrist hang/sway unless gripping tightly.
+    let wrist_sway = 0.08 * move_t * lag_s;
+    set_rot(out, H_HAND_L, Quat::from_axis_angle(Vec3::Z, 0.12 - g.grip_left * 0.12) * Quat::from_axis_angle(Vec3::X, -wrist_sway));
+    set_rot(out, H_HAND_R, Quat::from_axis_angle(Vec3::Z, -0.12 + g.grip_right * 0.12) * Quat::from_axis_angle(Vec3::X, wrist_sway));
+
+    // Legs: +X swings leg forward (-Z); -X bends knee backward (+Z).
+    let side_hip = strafe_t * 0.22 * move_t * s;
+    let mut hip_l = swing_amp * s * dir_sign + crouch_t * 0.65 + air_t * 0.35;
+    let mut hip_r = -swing_amp * s * dir_sign + crouch_t * 0.65 + air_t * 0.15;
+    let mut knee_l = (knee_swing * c.max(0.0) + stance_flex * (-s).max(0.0)) * (1.0 - air_t);
+    let mut knee_r = (knee_swing * (-c).max(0.0) + stance_flex * s.max(0.0)) * (1.0 - air_t);
+    knee_l += crouch_t * 1.12 + air_t * 0.52 + land_dip * 2.2;
+    knee_r += crouch_t * 1.12 + air_t * 0.35 + land_dip * 2.2;
+    if g.forward_speed < -0.05 {
+        hip_l = -swing_amp * s + crouch_t * 0.65;
+        hip_r = swing_amp * s + crouch_t * 0.65;
+        knee_l = knee_swing * (-c).max(0.0) + stance_flex * s.max(0.0);
+        knee_r = knee_swing * c.max(0.0) + stance_flex * (-s).max(0.0);
+    }
+    // Weight-shift knee unlock while standing idle.
+    knee_l += (-weight_shift).max(0.0) * 0.09;
+    knee_r += weight_shift.max(0.0) * 0.09;
+
+    set_rot(out, H_THIGH_L, Quat::from_axis_angle(Vec3::X, hip_l) * Quat::from_axis_angle(Vec3::Z, side_hip));
+    set_rot(out, H_THIGH_R, Quat::from_axis_angle(Vec3::X, hip_r) * Quat::from_axis_angle(Vec3::Z, -side_hip));
+    set_rot(out, H_SHIN_L, Quat::from_axis_angle(Vec3::X, -knee_l.max(0.0)));
+    set_rot(out, H_SHIN_R, Quat::from_axis_angle(Vec3::X, -knee_r.max(0.0)));
+
+    // Ankles: dorsiflex (+) at heel strike (c>0, s near 1), plantarflex (-) pushing off at toe-off (s<0).
+    let ankle_fn = |leg_s: f32, leg_c: f32| {
+        let heel_strike = (leg_s * 0.75 + leg_c * 0.45).max(0.0) * 0.34;
+        let toe_off = (-leg_s * 0.85 - leg_c * 0.15).max(0.0) * 0.42;
+        (heel_strike - toe_off) * move_t * dir_sign
+    };
+    set_rot(out, H_FOOT_L, Quat::from_axis_angle(Vec3::X, ankle_fn(s, c)));
+    set_rot(out, H_FOOT_R, Quat::from_axis_angle(Vec3::X, ankle_fn(-s, -c)));
+
+    // Finger curls: natural slight relaxation when empty, tight grasp around held items.
+    let curl_l = 0.18 + g.grip_left.clamp(0.0, 1.0) * 1.25;
+    let curl_r = 0.18 + g.grip_right.clamp(0.0, 1.0) * 1.25;
+    set_rot(out, H_FINGERS_L, Quat::from_axis_angle(Vec3::Z, curl_l));
+    set_rot(out, H_THUMB_L, Quat::from_axis_angle(Vec3::Y, -g.grip_left.clamp(0.0, 1.0) * 0.65));
+    set_rot(out, H_FINGERS_R, Quat::from_axis_angle(Vec3::Z, -curl_r));
+    set_rot(out, H_THUMB_R, Quat::from_axis_angle(Vec3::Y, g.grip_right.clamp(0.0, 1.0) * 0.65));
+
+    // Face life: blinking eyelids, eye gaze, speaking jaw (disabled beyond 25 m).
+    if g.life_enabled {
+        let blink = blink_amount(g.time, g.entity_seed);
+        let lid_x = -blink * 0.72;
+        set_rot(out, H_EYELID_L, Quat::from_axis_angle(Vec3::X, lid_x));
+        set_rot(out, H_EYELID_R, Quat::from_axis_angle(Vec3::X, lid_x));
+
+        if g.speaking {
+            let env = (sin(g.time * 14.5 + seed_phase) * 0.55
+                + sin(g.time * 23.0 + seed_phase * 2.0) * 0.30
+                + 0.45)
+                .clamp(0.0, 1.0);
+            set_rot(out, H_JAW, Quat::from_axis_angle(Vec3::X, -env * 0.24));
+        }
+        if let Some(target) = g.eye_target {
+            if target.is_finite() {
+                let rel = target - Vec3::new(0.0, 0.744, -0.078);
+                let dist_xz = (rel.x * rel.x + rel.z * rel.z).sqrt().max(0.05);
+                let yaw = atan2(-rel.x, -rel.z).clamp(-0.60, 0.60);
+                let pitch = atan2(rel.y, dist_xz).clamp(-0.42, 0.42);
+                let q_eye = quat_yxz(yaw, pitch, 0.0);
+                set_rot(out, H_EYE_L, q_eye);
+                set_rot(out, H_EYE_R, q_eye);
+            }
+        }
+    }
+}
+
+/// Converts a solved humanoid `Pose` into 24 rigid bone-delta transforms (`model[i] * translate(-rest[i])`).
 pub fn bone_deltas_from_pose(
     skel: &Skeleton,
     pose: &Pose,
@@ -218,7 +360,48 @@ pub fn bone_deltas_from_pose(
     }
 }
 
-/// Clip indices discovered automatically by name for a locomotion rig.
+/// Estimates stance-foot horizontal sliding in millimetres per step at steady forward speed.
+pub fn measure_foot_slide_mm(speed: f32, walk_speed: f32, run_speed: f32) -> f32 {
+    let (skel, _) = humanoid_skeleton();
+    let mut pose = Pose::new(skel.joint_count(), 0);
+    let mut model = vec![Affine::IDENTITY; skel.joint_count()];
+    let stride = humanoid_stride(speed, walk_speed, run_speed);
+    let cycle_s = stride / speed.max(0.05);
+    let steps = 120usize;
+    let dt = cycle_s / steps as f32;
+    let mut prev_z = 0.0f32;
+    let mut has_prev = false;
+    let mut slide_m = 0.0f32;
+    for i in 0..steps {
+        let phase = i as f32 / steps as f32;
+        let g = HumanoidGait {
+            forward_speed: speed,
+            walk_speed,
+            run_speed,
+            phase,
+            grounded: true,
+            time: i as f32 * dt,
+            ..Default::default()
+        };
+        evaluate_humanoid(&skel, &g, &mut pose);
+        skel.compute_model(&pose, &mut model);
+        let z_l = model[H_SOLE_L].position.z - speed * (i as f32 * dt);
+        let y_l = model[H_SOLE_L].position.y;
+        let y_r = model[H_SOLE_R].position.y;
+        // Measure slip while left foot is the stance foot (lowest vertical contact).
+        if y_l <= y_r {
+            if has_prev {
+                slide_m += (z_l - prev_z).abs();
+            }
+            prev_z = z_l;
+            has_prev = true;
+        } else {
+            has_prev = false;
+        }
+    }
+    slide_m * 1000.0
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AutoClips {
     pub idle: Option<usize>,
@@ -245,7 +428,6 @@ fn norm_name(s: &str) -> String {
     out
 }
 
-/// Auto-discovers locomotion clip indices by case/punctuation-insensitive name matching.
 pub fn match_locomotion_clips(names: &[&str]) -> AutoClips {
     let normed: Vec<String> = names.iter().map(|s| norm_name(s)).collect();
     let find = |patterns: &[&str], avoid: &[&str]| -> Option<usize> {
@@ -269,7 +451,6 @@ pub fn match_locomotion_clips(names: &[&str]) -> AutoClips {
     }
 }
 
-/// Lowers the pelvis to reach the lower foot hit and applies two-bone IK with a forward knee pole.
 #[allow(clippy::too_many_arguments)]
 pub fn apply_foot_ik_and_hip_drop(
     skel: &Skeleton,
@@ -304,7 +485,6 @@ pub fn apply_foot_ik_and_hip_drop(
     solve_two_bone_ik(skel, pose, thigh_r, shin_r, foot_r, tr, knee_r_pole, scratch);
 }
 
-/// Turns head (and optional partial torso share) toward `target_model`, respecting yaw/pitch limits.
 #[allow(clippy::too_many_arguments)]
 pub fn apply_look_at_chain(
     skel: &Skeleton,
@@ -325,7 +505,6 @@ pub fn apply_look_at_chain(
     solve_look_at(skel, pose, head, -Vec3::Z, target_model, max_yaw, max_pitch, 0.85, scratch);
 }
 
-/// Finds a named joint (case-insensitive) and follows its first child up to `count` joints.
 pub fn find_joint_chain(skel: &Skeleton, root_name: &str, count: usize) -> Vec<usize> {
     let want = norm_name(root_name);
     if want.is_empty() || count == 0 {
@@ -349,7 +528,6 @@ pub fn find_joint_chain(skel: &Skeleton, root_name: &str, count: usize) -> Vec<u
     chain
 }
 
-/// Finds a joint index by name (case/punctuation-insensitive).
 pub fn find_joint_by_name(skel: &Skeleton, name: &str) -> Option<usize> {
     let want = norm_name(name);
     if want.is_empty() {

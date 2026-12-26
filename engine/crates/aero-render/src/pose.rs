@@ -153,6 +153,28 @@ impl Rig {
             pose.world.iter_mut().skip(1).zip(joints).for_each(|(dst, src)| *dst = *src);
             applied = true;
         }
+        // When an 11-bone ragdoll drives our 24-bone humanoid, inherit parent ragdoll transforms
+        // onto hands, feet, jaw, eyes, eyelids, and fingers so no sub-parts stay behind at the origin.
+        if applied && joints.len() == 11 && pose.world.len() >= 25 {
+            let links: [(usize, usize); 13] = [
+                (12, 5),  // hand_l <- forearm_l
+                (13, 7),  // hand_r <- forearm_r
+                (14, 9),  // foot_l <- shin_l
+                (15, 11), // foot_r <- shin_r
+                (16, 3),  // jaw <- head
+                (17, 3),  // eye_l <- head
+                (18, 3),  // eye_r <- head
+                (19, 3),  // eyelid_l <- head
+                (20, 3),  // eyelid_r <- head
+                (21, 5),  // fingers_l <- forearm_l
+                (22, 5),  // thumb_l <- forearm_l
+                (23, 7),  // fingers_r <- forearm_r
+                (24, 7),  // thumb_r <- forearm_r
+            ];
+            for (dst, src) in links {
+                pose.world[dst] = pose.world[src];
+            }
+        }
         applied
     }
 

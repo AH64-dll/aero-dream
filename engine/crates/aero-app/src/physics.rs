@@ -206,14 +206,15 @@ fn push_solid_tris(s: &SolidNear, verts: &mut Vec<Vec3>, indices: &mut Vec<u32>,
                 indices.extend_from_slice(&[base + t[0], base + t[1], base + t[2]]);
                 areas.push(0);
             }
-            let mut y = -h.y + 0.5;
-            while y < h.y - 0.1 {
+            // Floors inside keep walkers out: closer to each other than a walker is tall, but never very many.
+            let apart = (h.y / 100.0).max(0.5);
+            for i in 1..((h.y * 2.0 - 0.1) / apart).ceil().max(1.0) as u32 {
+                let y = -h.y + i as f32 * apart;
                 let a = s.at + s.turn * Vec3::new(-h.x, y, -h.z);
                 let b = s.at + s.turn * Vec3::new(-h.x, y, h.z);
                 let c = s.at + s.turn * Vec3::new(h.x, y, h.z);
                 let d = s.at + s.turn * Vec3::new(h.x, y, -h.z);
                 push_quad(a, b, c, d, verts, indices, areas);
-                y += 0.5;
             }
         }
         SolidKind::Cylinder | SolidKind::Capsule => {

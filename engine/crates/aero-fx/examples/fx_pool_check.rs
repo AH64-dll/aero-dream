@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 fn out_dir() -> PathBuf {
-    let d = PathBuf::from("target/interface/out");
+    let d = PathBuf::from("target/effects/out");
     let _ = fs::create_dir_all(&d);
     d
 }
@@ -206,6 +206,44 @@ fn bench_pool(gpu: &mut Gpu) {
     }
     gpu.destroy_image(&img);
     pool1m.destroy(gpu);
+
+    // 5. Worst-case player stress: 10 explosions within 1 s, camera inside smoke @ 1920x1080.
+    let img1080 = gpu.image(&ImageDesc { width: 1920, height: 1080, format: Format::Rgba16f, target: true, ..Default::default() }).unwrap();
+    let v_in = make_view(Vec3::new(0.0, 1.4, 1.2), Vec3::new(0.0, 1.8, -4.0), 1920, 1080, Vec3::new(0.4, 0.8, 0.3), [1.2; 3], [0.25; 3], 1.5);
+    let mut p_boom = GpuPoolFx::new(gpu, 50_000, Format::Rgba16f).expect("pool booms");
+    let mut t_boom = Vec::new();
+    let mut fired = 0usize;
+    for tick in 0..60 {
+        if tick % 5 == 0 && fired < 10 {
+            let mut d = presets::explosion();
+            let ang = fired as f32 * 0.628;
+            d.origin = Vec3::new(ang.cos() * 2.4, 0.3, -1.8 + ang.sin() * 2.4);
+            d.size = aero_fx::RangeF32::new(1.4, 2.8);
+            p_boom.add_emitter(d, 100 + fired as u64, true).unwrap();
+            fired += 1;
+        }
+        let mut c = gpu.begin().unwrap();
+        c.zone("boom10_step", |c| p_boom.step(c, 1.0 / 60.0, &v_in)).unwrap();
+        c.zone("boom10_draw", |c| p_boom.draw_all_half(c, &img1080, [1920, 1080], 0, &v_in)).unwrap();
+        c.submit().unwrap();
+        if tick >= 15 {
+            let (mut s_ms, mut d_ms) = (0.0f32, 0.0f32);
+            for &(name, ms) in &gpu.timings().zones {
+                if name == "boom10_step" { s_ms += ms; }
+                if name == "boom10_draw" { d_ms += ms; }
+            }
+            if d_ms > 0.0 { t_boom.push((s_ms, d_ms)); }
+        }
+    }
+    if !t_boom.is_empty() {
+        t_boom.sort_by(|a, b| (a.0 + a.1).total_cmp(&(b.0 + b.1)));
+        let mid = t_boom[t_boom.len() / 2];
+        let mx = t_boom[t_boom.len() - 1];
+        println!("RTX 4050 — 10 explosions / 1 s, camera inside smoke @ 1080p: step={:.3} ms  draw+merge={:.3} ms  median_total={:.3} ms (max={:.3})",
+            mid.0, mid.1, mid.0 + mid.1, mx.0 + mx.1);
+    }
+    gpu.destroy_image(&img1080);
+    p_boom.destroy(gpu);
 }
 
 fn render_sheets(gpu: &mut Gpu) {
@@ -318,7 +356,7 @@ fn render_sheets(gpu: &mut Gpu) {
         fs::write(out_dir().join(format!("fx_{mood_name}.png")), png).unwrap();
     }
     gpu.destroy_image(&target);
-    println!("Wrote fx_day.png, fx_night.png, fx_bright.png to target/interface/out/");
+    println!("Wrote fx_day.png, fx_night.png, fx_bright.png to target/effects/out/");
 }
 
 fn main() {

@@ -117,7 +117,6 @@ impl NavMesh {
         let bounds = tile.bounds.grow(4.0);
         if let Some(pos) = self.tiles.iter().position(|t| (t.tx, t.tz) == key) {
             self.tiles[pos] = tile;
-            self.blocked_polys[pos] = vec![0; self.tiles[pos].polys.len()];
         } else {
             // Preserve existing portal refs pointing outside the relinked neighborhood.
             let insert_at = self.tiles.partition_point(|t| (t.tx, t.tz) < key);
@@ -133,8 +132,9 @@ impl NavMesh {
                     }
                 }
             }
-            self.sync_blocked_layout();
         }
+        // Also when nothing knew yet what is blocked, as after a loaded state.
+        self.sync_blocked_layout();
         self.relink_local(key.0, key.1);
         self.rebind_links_in(bounds);
         self.recarve_all_obstacles();

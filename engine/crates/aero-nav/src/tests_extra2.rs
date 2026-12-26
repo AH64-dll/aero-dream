@@ -161,3 +161,13 @@ fn orca_respects_static_wall_segment() {
     for _ in 0..80 { sim.step(&pool, &mut agents, &obs, 0.05); }
     assert!(agents[0].pos.y <= 1.75, "agent crossed wall: {:?}", agents[0].pos);
 }
+
+#[test]
+fn a_loaded_tile_can_be_built_again() {
+    // A saved state brings its tiles back without the list of what is blocked.
+    let tile = || crate::NavTile { tx: 0, tz: 0, bounds: aero_math::Aabb { min: Vec3::ZERO, max: Vec3::ONE }, polys: Vec::new() };
+    let mut mesh = NavMesh::new(8.0, 0.5);
+    mesh.tiles.push(tile());
+    mesh.set_tile(tile());
+    assert_eq!(mesh.tiles.len(), 1);
+}

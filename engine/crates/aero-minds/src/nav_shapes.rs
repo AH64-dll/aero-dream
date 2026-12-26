@@ -182,16 +182,15 @@ fn push_obb(
         indices.extend_from_slice(&[base + t[0], base + t[1], base + t[2]]);
         areas.push(0);
     }
-    // Fill solid interior with horizontal slices so voxel clearance blocks hollow tall boxes.
-    let step = 0.5f32;
-    let mut y = -h.y + step;
-    while y < h.y - 0.1 {
+    // Fill solid interior with horizontal slices so voxel clearance blocks hollow tall boxes: never very many.
+    let step = (h.y / 100.0).max(0.5);
+    for i in 1..((h.y * 2.0 - 0.1) / step).ceil().max(1.0) as u32 {
+        let y = -h.y + i as f32 * step;
         let a = pos + rot * Vec3::new(-h.x, y, -h.z);
         let b = pos + rot * Vec3::new(-h.x, y, h.z);
         let c = pos + rot * Vec3::new(h.x, y, h.z);
         let d = pos + rot * Vec3::new(h.x, y, -h.z);
         push_quad(a, b, c, d, verts, indices, areas);
-        y += step;
     }
 }
 

@@ -307,7 +307,7 @@ impl Lane {
         let (spin_a, spin_b) = (view.give(self.a, self.ma, axis), view.give(self.b, self.mb, axis));
         let k = (spin_a + spin_b).dot(axis);
         // When the joint moves slowly near rest, bleed off micro-oscillations promptly.
-        let eff_part = if speed < 0.8 { (part * 1.8).min(0.65) } else { part };
+        let eff_part = if speed < 0.8 { (part * 2.2).min(0.75) } else { part };
         if k > 1e-10 {
             let twist = speed * eff_part / k;
             self.ang -= axis * twist;

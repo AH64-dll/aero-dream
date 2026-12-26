@@ -34,8 +34,8 @@ pub use gpu::{
 pub use gpu_fx::{make_fx_view, GpuEmitter, GpuFxSystem};
 pub use gpu_pool::GpuPoolFx;
 pub use gpu_pool_types::{
-    slice_bounds, slice_of_dist, PoolCounters, PoolEmitterHandle, PoolParticle, PoolRow,
-    DEPTH_SLICES, MAX_POOL_EMITTERS,
+    slice_bounds, slice_of_dist, FxBody, PoolCounters, PoolEmitterHandle, PoolParticle, PoolRow,
+    DEPTH_SLICES, MAX_FX_BODIES, MAX_POOL_EMITTERS,
 };
 pub use gpu_types::{FxCounters, FxLight, FxRibbonVert, FxSubEvent, FxView};
 pub use pool::{CollisionFn, ParticlePool, PendingSubEmit, RibbonPoint};

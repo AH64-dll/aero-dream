@@ -5,8 +5,8 @@ use crate::scene::{EffectSeen, Scene};
 use crate::water_plan::WaterSplash;
 use crate::{Eye, Result, Targets};
 use aero_fx::{
-    presets, slice_bounds, EmitShape, EmitterDesc, FxLight, FxView, GpuPoolFx, PoolEmitterHandle,
-    RangeF32, DEPTH_SLICES,
+    presets, slice_bounds, EmitShape, EmitterDesc, FxBody, FxLight, FxView, GpuPoolFx,
+    PoolEmitterHandle, RangeF32, DEPTH_SLICES, MAX_FX_BODIES,
 };
 use aero_gpu::{Commands, Format, Gpu};
 use aero_math::{Mat4, Vec3};
@@ -167,11 +167,29 @@ impl Effects {
             sun_seen_tex: sun_seen,
             ..FxView::default()
         };
+        self.pool.set_near_plane(eye.camera.near);
+        let booms: Vec<(Vec3, f32, f64)> = library.air(|plan| {
+            plan.booms.iter().map(|b| (b.at, crate::air_plan::fireball(b.power), b.since)).collect()
+        });
         let mut any_live = false;
         for seen in &scene.effects {
             let Some(place) = scene.place(seen.entity, part) else { continue };
             let at = if seen.is_weather() { eye.place.position + Vec3::Y * 6.0 } else { place.position };
-            if airs.takes(&seen.kind, at) || !self.ready(seen, now)? {
+            if airs.takes(&seen.kind, at) {
+                continue;
+            }
+            // Avoid double explosions when a physics `blast` already owns this event in `AirPlan`.
+            if seen.kind == "explosion"
+                && booms.iter().any(|&(bat, r, bsince)| {
+                    (now - bsince).abs() < 1.2 && at.distance(bat) <= (r * 1.5).max(2.5)
+                })
+            {
+                if let Some(old) = self.live.remove(&seen.entity.index) {
+                    self.pool.remove_emitter(old.handle);
+                }
+                continue;
+            }
+            if !self.ready(seen, now)? {
                 continue;
             }
             let Some(live) = self.live.get_mut(&seen.entity.index) else { continue };
@@ -184,6 +202,53 @@ impl Effects {
         any_live |= self.queue_splashes(scene, library, now);
         any_live |= self.drain_impact_dust(scene, now);
         if any_live || now <= self.splash_until || now <= self.dust_until {
+            // Collect moving bodies (from `AirPlan` solids and `scene.moving()`) for particle wakes.
+            let mut fx_bodies: Vec<FxBody> = Vec::with_capacity(MAX_FX_BODIES);
+            library.air(|plan| {
+                for b in &plan.boxes {
+                    let Some(m) = b.moments.back() else { continue };
+                    for s in &m.moving {
+                        let spd = s.velocity.length_squared();
+                        if spd < 0.04 || !s.at.is_finite() { continue; }
+                        fx_bodies.push(FxBody {
+                            pos_radius: [s.at.x, s.at.y, s.at.z, s.half.x.max(s.half.z).clamp(0.25, 3.0)],
+                            vel_halfh: [s.velocity.x, s.velocity.y, s.velocity.z, s.half.y.clamp(0.25, 3.0)],
+                        });
+                    }
+                }
+            });
+            let inv_dt = 1.0 / scene.dt.max(1.0 / 240.0);
+            let moving = scene.moving();
+            if !moving.is_empty() && fx_bodies.len() < MAX_FX_BODIES {
+                for item in &scene.things.items {
+                    if !moving.contains(&item.entity.index) { continue; }
+                    let (Some(p0), Some(p1)) = (scene.place(item.entity, 0.0), scene.place(item.entity, 1.0)) else {
+                        continue;
+                    };
+                    let vel = (p1.position - p0.position) * inv_dt;
+                    if vel.length_squared() < 0.04 || !vel.is_finite() { continue; }
+                    let pos = p1.position;
+                    if fx_bodies.iter().any(|b| {
+                        let bp = Vec3::new(b.pos_radius[0], b.pos_radius[1], b.pos_radius[2]);
+                        bp.distance_squared(pos) < 0.16
+                    }) {
+                        continue;
+                    }
+                    fx_bodies.push(FxBody {
+                        pos_radius: [pos.x, pos.y, pos.z, 0.65],
+                        vel_halfh: [vel.x, vel.y, vel.z, 1.0],
+                    });
+                    if fx_bodies.len() >= MAX_FX_BODIES { break; }
+                }
+            }
+            fx_bodies.sort_by(|a, b| {
+                let da = (Vec3::new(a.pos_radius[0], a.pos_radius[1], a.pos_radius[2]) - eye.place.position).length_squared();
+                let db = (Vec3::new(b.pos_radius[0], b.pos_radius[1], b.pos_radius[2]) - eye.place.position).length_squared();
+                da.total_cmp(&db)
+            });
+            fx_bodies.truncate(MAX_FX_BODIES);
+            self.pool.set_moving_bodies(c, &fx_bodies)?;
+
             // Upload closest/brightest scene point and spot lamps so smoke/dust/explosion catch real lights.
             let scene_lamps = scene.lights(part);
             let mut fx_lights: Vec<FxLight> = scene_lamps
@@ -381,7 +446,8 @@ fn aim(base: &EmitterDesc, seen: &EffectSeen, at: Vec3, turn: aero_math::Quat, s
         other => other.clone(),
     };
     let feels = match seen.kind.as_str() {
-        "smoke" | "snow" | "leaves" => 0.5,
+        "explosion" => 1.0,
+        "smoke" | "snow" | "leaves" => 0.55,
         "rain" | "fire" | "dust" => 0.25,
         _ => 0.0,
     };

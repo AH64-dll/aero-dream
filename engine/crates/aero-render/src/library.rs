@@ -344,7 +344,10 @@ impl Library {
 
     /// By the index of the entity.
     pub(crate) fn each_broken(&self, f: impl FnMut(&Broken)) {
-        self.0.borrow().broken.values().for_each(f);
+        // Lent out, because `f` asks for pictures of materials here.
+        let all = std::mem::take(&mut self.0.borrow_mut().broken);
+        all.values().for_each(f);
+        self.0.borrow_mut().broken = all;
     }
 
     pub(crate) fn with_broken<T>(&self, entity: Entity, f: impl FnOnce(&Broken) -> T) -> Option<T> {
