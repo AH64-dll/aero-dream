@@ -1,5 +1,6 @@
 //! Character motion, secondary springs, and told scene timelines.
 use crate::component;
+use aero_math::Vec3;
 use aero_world::{Entity, Text};
 
 component! {
@@ -43,6 +44,32 @@ component! {
         land_time: f32 = 0.0;
         /// Distance in metres past which poses update less often for speed.
         lod_far: f32 = 35.0, 1.0..=500.0;
+    }
+
+    /// Lets a `walker` get over things by itself, without marks in the level: it vaults low walls that it runs against,
+    /// climbs on higher ones, leaps over gaps, ducks below beams and rolls off a fall. `walker.wish` says where it wants to go.
+    pub struct Agile("agile") {
+        /// How high a thin wall may be for a vault, in metres.
+        over: f32 = 1.2, 0.0..=3.0;
+        /// The highest edge it climbs on. 0 never climbs.
+        climb: f32 = 2.2, 0.0..=4.0;
+        /// The widest gap it leaps over, if there is ground beyond. 0 never leaps.
+        leap: f32 = 3.5, 0.0..=10.0;
+        /// 1 ducks below what is at the height of its head.
+        duck: u32 = 1, 0.0..=1.0;
+        /// How fast a fall has to be for a roll, in metres per second. 0 never rolls.
+        roll: f32 = 6.5, 0.0..=100.0;
+        /// The engine says what it does (`vault`, `climb`, `leap`, `duck`, `roll`), or nothing. Meanwhile `walker.flying` is 2.
+        doing: Text = Text(0);
+        /// Seconds since it began, and how long all of it takes.
+        time: f32 = 0.0;
+        long: f32 = 0.0;
+        /// Where its feet were, the top of what is in the way, and where its feet will be.
+        from: Vec3 = Vec3::ZERO;
+        edge: Vec3 = Vec3::ZERO;
+        to: Vec3 = Vec3::ZERO;
+        /// How fast it falls.
+        fall: f32 = 0.0;
     }
 
     /// Cheap Verlet spring chain for hair, tails, cloaks and antennas, moved by sky wind and gravity.

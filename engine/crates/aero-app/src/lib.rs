@@ -1,4 +1,5 @@
 //! A whole game program: window, pictures, a person's hands, the live link, and a new start after a crash.
+mod agile;
 mod anim_rig;
 mod animation;
 mod broken_looks;
@@ -12,6 +13,7 @@ mod trails;
 mod models;
 mod mover;
 mod physics;
+mod recordings;
 mod run;
 mod scenes;
 mod setup;

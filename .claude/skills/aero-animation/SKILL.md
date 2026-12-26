@@ -48,12 +48,19 @@ A person with `locomotion` moves by motion matching. The way of a pose, each tic
 4. `Figure::stand` fits the legs: longer steps, standing feet held in the world, feet on the ground below them.
 
 - Numbers first, pictures after: `cargo run --release -p aero-anim --example follow_motions motions/neutral.amov neutral`
-  prints for 14 ways of going the jumps per second (1 to 3 is good), how much standing feet slide (m/s), the worst jerk and
+  prints for 15 ways of going the jumps per second (1 to 3 is good), how much standing feet slide (m/s), the worst jerk and
   the time (3 µs a person). `bench_200_walking_humanoids` in aero-app has the whole step.
 - Then a strip: `step 8t; shot 640` many times from the side, put side by side with `magick montage`. One picture never
   shows a fault of movement. Try start, stop, stairs (boxes 0.17 high), sideways, jump, `crouching=1`.
-- `motions/cook.sh FOLDER` makes the engine's own recordings. A game gets a style from `motions/NAME_*.bvh` in its folder
+- `motions/cook.sh 100STYLE_FOLDER CMU_FOLDER` makes the engine's own recordings. A game gets a style from `motions/NAME_*.bvh` in its folder
   by itself (names of joints: `FITS` in `motions.rs`; packed into `.aero/cache/motions`).
+- A style is the part of a take's name before the first underscore. `moves.amov` has whole moves: `animator clip=roll` plays
+  one by name, `agile` (`aero-app/src/agile.rs`) bends them over what is in the way. To add one: find frames with stick
+  figures of the BVH from the side, cook `NAME=FILE.bvh:FROM:TO` after `--rises` (it prints distance, height and contacts;
+  FROM after TO turns time around; `--in SECONDS` shortens where nothing happens; `--upright PART` takes lean away), name it
+  in `shown`, and test it in `it_finds_the_way_over_and_under`. CMU's 2,500 takes are free; their first frame is a T.
+- A move that doesn't reach is fixed at its place first (`climbs`: the body follows from where the hands hold), and with the
+  arms (`reach_out`) only for the last centimetres. Bending limbs over larger errors looks broken.
 - 31 bones in the order of `H_*` (`character.rs`), the same as `B_*` in aero-shape and `BodyAnchors::as_array`. Change all
   three together. The first 21 are what recordings move. Poses by code write one trunk and one head; `share_spine` spreads that.
 - Recordings of a suit rest in a T with straight bones, ours in an A with bent ones. `LIMBS` says which bones are turned to fit.

@@ -11,7 +11,7 @@ pub const MOVED: usize = H_TOE_R + 1;
 pub const RATE: f32 = 30.0;
 const MAX_MOMENTS: usize = 1 << 20;
 const MAGIC: &[u8; 4] = b"AMOV";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 /// Metres in one step of a packed pelvis.
 const FINE: f32 = 1e-4;
 
@@ -30,12 +30,15 @@ pub struct Motions {
     turns: Vec<[u16; 3]>,
     /// The pelvis from the path, in steps of `FINE`. Its height is from the middle of a standing body.
     pelvis: Vec<[i16; 3]>,
-    /// Where on the ground the body is, and its heading as an angle about Y. Heading 0 looks along -Z.
-    path: Vec<[f32; 3]>,
+    /// Where the body is: X, how high it is off the floor, Z, and its heading as an angle about Y. Heading 0 looks along -Z.
+    path: Vec<[f32; 4]>,
     /// Radians by which recordings that are added from now on look up more than the person did. People in recordings
     /// often look at the floor. Who then still looks down does so less.
     pub look_up: f32,
-    /// 1 left foot stands, 2 right foot stands.
+    /// Recordings that are added from now on leave the floor: the path rises with the lower foot. Without that it stays
+    /// on the floor and only the pose rises.
+    pub rises: bool,
+    /// 1 left foot stands, 2 right foot stands, 4 left hand holds something, 8 right hand does.
     stands: Vec<u8>,
 }
 
@@ -91,16 +94,16 @@ pub(crate) fn angle_to(from: f32, to: f32) -> f32 {
 /// Which joint of a recording moves which bone. The names are those that motion capture suits commonly write.
 const FITS: [(usize, &[&str]); MOVED] = [
     (H_PELVIS, &["Hips"]),
-    (H_TORSO, &["Chest2", "Spine1", "Spine"]),
-    (H_CHEST, &["Chest4", "Spine2", "Spine3"]),
+    (H_TORSO, &["Chest2", "Spine"]),
+    (H_CHEST, &["Chest4", "Spine2", "Spine1"]),
     (H_NECK, &["Neck"]),
     (H_HEAD, &["Head"]),
     (H_COLLAR_L, &["LeftCollar", "LeftShoulder"]),
-    (H_UPPER_ARM_L, &["LeftShoulder", "LeftArm"]),
+    (H_UPPER_ARM_L, &["LeftArm", "LeftShoulder"]),
     (H_FOREARM_L, &["LeftElbow", "LeftForeArm"]),
     (H_HAND_L, &["LeftWrist", "LeftHand"]),
     (H_COLLAR_R, &["RightCollar", "RightShoulder"]),
-    (H_UPPER_ARM_R, &["RightShoulder", "RightArm"]),
+    (H_UPPER_ARM_R, &["RightArm", "RightShoulder"]),
     (H_FOREARM_R, &["RightElbow", "RightForeArm"]),
     (H_HAND_R, &["RightWrist", "RightHand"]),
     (H_THIGH_L, &["LeftHip", "LeftUpLeg"]),
@@ -163,8 +166,8 @@ impl Motions {
         if ((1.0 / RATE) / bvh.frame_time - every as f32).abs() > 0.05 {
             return Err(AnimError::new(format!("a recording needs a multiple of {RATE} frames each second")));
         }
-        if name.is_empty() || name.len() > 64 || from >= to || (to - from) / every < 30 {
-            return Err(AnimError::new("a recording needs a name of at most 64 letters, and a second or more"));
+        if name.is_empty() || name.len() > 64 || from >= to || (to - from) / every < 12 {
+            return Err(AnimError::new("a recording needs a name of at most 64 letters, and half a second or more"));
         }
         if self.len() + (to - from) / every + 1 > MAX_MOMENTS {
             return Err(AnimError::new("too many recordings"));
@@ -208,6 +211,7 @@ impl Motions {
         let (mut hips, mut heading) = (Vec::with_capacity(count), Vec::<f32>::with_capacity(count));
         let mut toes: [Vec<Vec3>; 2] = [Vec::with_capacity(count), Vec::with_capacity(count)];
         let mut ankles: [Vec<f32>; 2] = [Vec::with_capacity(count), Vec::with_capacity(count)];
+        let mut hands: [Vec<Vec3>; 2] = [Vec::with_capacity(count), Vec::with_capacity(count)];
         let mut placed = Vec::new();
         let offset = |bone: usize| skeleton.bind_local[bone].position;
         for frame in from..to {
@@ -233,6 +237,8 @@ impl Motions {
             heading.push(heading.last().map_or(raw, |last| last + angle_to(*last, raw)));
             toes[0].push(at(H_TOE_L));
             toes[1].push(at(H_TOE_R));
+            hands[0].push(at(H_HAND_L));
+            hands[1].push(at(H_HAND_R));
             globals.push(g);
             // The ankles of our own body, with its hips where theirs are.
             let hips = hips[hips.len() - 1];
@@ -242,18 +248,47 @@ impl Motions {
             }
         }
         // Where the ground is: standing feet are the most common low ones.
+        let common = if self.rises { count / 33 } else { count / 5 };
         let mut low: Vec<f32> = ankles[0].iter().zip(&ankles[1]).map(|(a, b)| a.min(*b)).collect();
         low.sort_by(|a, b| a.total_cmp(b));
-        let lift = skeleton.bind_model[H_FOOT_L].position.y - low[count / 5];
+        let lift = skeleton.bind_model[H_FOOT_L].position.y - low[common];
         let mut low: Vec<f32> = toes[0].iter().zip(&toes[1]).map(|(a, b)| a.y.min(b.y)).collect();
         low.sort_by(|a, b| a.total_cmp(b));
-        let floor = low[count / 5];
+        let floor = low[common];
 
         let second = 1.0 / bvh.frame_time;
         let path_x = smooth(&hips.iter().map(|h| h.x).collect::<Vec<_>>(), second * 0.12);
         let path_z = smooth(&hips.iter().map(|h| h.z).collect::<Vec<_>>(), second * 0.12);
         let heading = smooth(&heading, second * 0.2);
+        let base = skeleton.bind_model[H_FOOT_L].position.y - lift;
+        let rise = if self.rises {
+            smooth(&ankles[0].iter().zip(&ankles[1]).map(|(a, b)| (a.min(*b) - base - 0.05).max(0.0)).collect::<Vec<_>>(), second * 0.05)
+        } else {
+            vec![0.0; count]
+        };
+        // A hand that rests while the body moves holds something.
+        let holds = |hand: &[Vec3], i: usize| {
+            let (a, b) = (i.max(3) - 3, (i + 3).min(count - 1));
+            let per = second / (b - a).max(1) as f32;
+            let body = Vec3::new(path_x[b] - path_x[a], hips[b].y - hips[a].y, path_z[b] - path_z[a]).length() * per;
+            (hand[b] - hand[a]).length() * per < (body * 0.5).min(0.4)
+        };
         let stands = [stands_on(&toes[0], floor, second), stands_on(&toes[1], floor, second)];
+
+        // A foot that stands is flat, whatever its joints say.
+        for (side, bones) in [[H_FOOT_L, H_TOE_L], [H_FOOT_R, H_TOE_R]].into_iter().enumerate() {
+            for bone in bones {
+                let mut up = Vec3::ZERO;
+                for i in (0..count).filter(|i| stands[side][*i]) {
+                    up += globals[i][bone].conjugate() * Vec3::Y;
+                }
+                let up = up.normalize_or(Vec3::Y);
+                if up.y > 0.6 {
+                    let flat = Quat::from_to(Vec3::Y, up);
+                    globals.iter_mut().for_each(|g| g[bone] = (g[bone] * flat).normalize());
+                }
+            }
+        }
 
         let first = self.len();
         for i in (0..count).step_by(every) {
@@ -264,13 +299,114 @@ impl Motions {
                 let local = if above < MOVED { g[above].conjugate() * g[bone] } else { away * g[bone] };
                 self.turns.push(pack_turn(local.normalize()));
             }
-            let pelvis = hips[i] - g[H_PELVIS] * hip - Vec3::new(path_x[i], 0.0, path_z[i]);
+            let pelvis = hips[i] - g[H_PELVIS] * hip - Vec3::new(path_x[i], rise[i], path_z[i]);
             let pelvis = away * pelvis + Vec3::Y * lift;
             self.pelvis.push(pelvis.to_array().map(|v| (v / FINE).clamp(-32767.0, 32767.0) as i16));
-            self.path.push([path_x[i], path_z[i], heading[i]]);
-            self.stands.push(stands[0][i] as u8 | (stands[1][i] as u8) << 1);
+            self.path.push([path_x[i], rise[i], path_z[i], heading[i]]);
+            let held = (holds(&hands[0], i) as u8) << 2 | (holds(&hands[1], i) as u8) << 3;
+            self.stands.push(stands[0][i] as u8 | (stands[1][i] as u8) << 1 | held);
         }
         self.takes.push(Take { name: name.to_string(), first: first as u32, count: (self.len() - first) as u32 });
+        Ok(())
+    }
+
+    /// Turns a take around in time: who climbs down climbs up then.
+    pub fn reverse(&mut self, take: usize) {
+        let Some(t) = self.takes.get(take) else { return };
+        let (first, end) = (t.first as usize, (t.first + t.count) as usize);
+        self.turns[first * MOVED..end * MOVED].reverse();
+        self.turns[first * MOVED..end * MOVED].chunks_mut(MOVED).for_each(|m| m.reverse());
+        self.pelvis[first..end].reverse();
+        self.path[first..end].reverse();
+        self.stands[first..end].reverse();
+    }
+
+    /// Takes some of the lean of the whole body out of the last take.
+    pub fn straighten(&mut self, part: f32) {
+        let Some(t) = self.takes.last().cloned() else { return };
+        for m in t.first as usize..(t.first + t.count) as usize {
+            let q = self.turn_at(m, H_PELVIS);
+            let back = Quat::IDENTITY.slerp(Quat::from_to(q * Vec3::Y, Vec3::Y), part);
+            self.turns[m * MOVED + H_PELVIS] = pack_turn((back * q).normalize());
+        }
+    }
+
+    /// Makes the last take last `seconds`. Where the person hardly moves it is shortened most.
+    pub fn quicken(&mut self, seconds: f32) {
+        let Some(t) = self.takes.last().cloned() else { return };
+        let (first, count, new) = (t.first as usize, t.count as usize, (seconds * RATE) as usize + 1);
+        if first + count != self.len() || new < 12 || new >= count {
+            return;
+        }
+        let spot = |m: usize| Vec3::new(self.path[m][0], self.path[m][1], self.path[m][2]) + self.pelvis_at(m);
+        let mut moved = vec![0.0f32; count];
+        for i in 1..count {
+            let (a, b) = (first + i - 1, first + i);
+            let turned: f32 = (0..MOVED).map(|bone| 1.0 - self.turn_at(a, bone).dot(self.turn_at(b, bone)).abs().min(1.0)).map(|v| v.sqrt()).sum();
+            moved[i] = moved[i - 1] + turned * 0.1 + (spot(b) - spot(a)).length() * 2.0 + 0.002;
+        }
+        // Nobody starts and stops within a moment.
+        let mut at: Vec<f32> = (0..new).map(|k| {
+            let share = moved[count - 1] * k as f32 / (new - 1) as f32;
+            let i = moved.partition_point(|m| *m < share).clamp(1, count - 1);
+            (i - 1) as f32 + ((share - moved[i - 1]) / (moved[i] - moved[i - 1])).clamp(0.0, 1.0)
+        }).collect();
+        for _ in 0..4 {
+            for k in 1..new - 1 {
+                at[k] = (at[k - 1] + at[k] * 2.0 + at[k + 1]) * 0.25;
+            }
+        }
+        let (mut turns, mut pelvis, mut path, mut stands) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for at in at {
+            let (a, part) = (first + at as usize, at - at.floor());
+            let b = (a + 1).min(first + count - 1);
+            turns.extend((0..MOVED).map(|bone| pack_turn(self.turn_at(a, bone).nlerp(self.turn_at(b, bone), part))));
+            pelvis.push([0, 1, 2].map(|i| (self.pelvis[a][i] as f32 + (self.pelvis[b][i] as f32 - self.pelvis[a][i] as f32) * part) as i16));
+            let [ax, ay, az, ah] = self.path[a];
+            let [bx, by, bz, bh] = self.path[b];
+            path.push([ax + (bx - ax) * part, ay + (by - ay) * part, az + (bz - az) * part, ah + angle_to(ah, bh) * part]);
+            stands.push(self.stands[if part < 0.5 { a } else { b }]);
+        }
+        self.turns.truncate(first * MOVED);
+        self.pelvis.truncate(first);
+        self.path.truncate(first);
+        self.stands.truncate(first);
+        self.turns.extend(turns);
+        self.pelvis.extend(pelvis);
+        self.path.extend(path);
+        self.stands.extend(stands);
+        if let Some(t) = self.takes.last_mut() {
+            t.count = new as u32;
+        }
+    }
+
+    /// Adds a take once more, as in a mirror.
+    pub fn add_mirrored(&mut self, take: usize, name: &str) -> Result<(), AnimError> {
+        let Some(t) = self.takes.get(take).cloned() else { return Err(AnimError::new("no such take")) };
+        if self.len() + t.count as usize > MAX_MOMENTS || name.is_empty() || name.len() > 64 {
+            return Err(AnimError::new("too many recordings, or a name that is too long"));
+        }
+        let first = self.len() as u32;
+        for m in t.first as usize..(t.first + t.count) as usize {
+            for bone in 0..MOVED {
+                let other = match bone {
+                    H_COLLAR_L..=H_HAND_L => bone + 4,
+                    H_COLLAR_R..=H_HAND_R => bone - 4,
+                    H_THIGH_L..=H_TOE_L => bone + 4,
+                    H_THIGH_R..=H_TOE_R => bone - 4,
+                    _ => bone,
+                };
+                let q = self.turn_at(m, other);
+                self.turns.push(pack_turn(Quat::new(q.x, -q.y, -q.z, q.w)));
+            }
+            let [x, y, z] = self.pelvis[m];
+            self.pelvis.push([-x, y, z]);
+            let [x, y, z, heading] = self.path[m];
+            self.path.push([-x, y, z, -heading]);
+            let s = self.stands[m];
+            self.stands.push((s & 5) << 1 | s >> 1 & 5);
+        }
+        self.takes.push(Take { name: name.to_string(), first, count: t.count });
         Ok(())
     }
 
@@ -303,10 +439,20 @@ impl Motions {
 
     /// X and Z on the ground and the heading.
     pub fn path_at(&self, moment: usize) -> [f32; 3] {
-        self.path[moment]
+        let [x, _, z, heading] = self.path[moment];
+        [x, z, heading]
     }
 
-    /// Which feet stand: 1 left, 2 right.
+    /// How high the path is off the floor.
+    pub fn rise_at(&self, moment: usize) -> f32 {
+        self.path[moment][1]
+    }
+
+    pub fn find(&self, take: &str) -> Option<&Take> {
+        self.takes.iter().find(|t| t.name == take)
+    }
+
+    /// Which feet stand and which hands hold: 1 left foot, 2 right foot, 4 left hand, 8 right hand.
     pub fn stands_at(&self, moment: usize) -> u8 {
         self.stands[moment]
     }
@@ -355,16 +501,16 @@ impl Motions {
             first += n;
             at += 5 + long;
         }
-        if first as usize != count || bytes.len() != at + count * (MOVED * 6 + 6 + 12 + 1) {
+        if first as usize != count || bytes.len() != at + count * (MOVED * 6 + 6 + 16 + 1) {
             return Err(bad("the parts don't fit"));
         }
         let (turns, rest) = bytes[at..].split_at(count * MOVED * 6);
         let (pelvis, rest) = rest.split_at(count * 6);
-        let (path, stands) = rest.split_at(count * 12);
+        let (path, stands) = rest.split_at(count * 16);
         out.turns = turns.chunks_exact(6).map(|c| [u16::from_le_bytes([c[0], c[1]]), u16::from_le_bytes([c[2], c[3]]), u16::from_le_bytes([c[4], c[5]])]).collect();
         out.pelvis = pelvis.chunks_exact(6).map(|c| [i16::from_le_bytes([c[0], c[1]]), i16::from_le_bytes([c[2], c[3]]), i16::from_le_bytes([c[4], c[5]])]).collect();
         let float = |c: &[u8]| f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
-        out.path = path.chunks_exact(12).map(|c| [float(c), float(&c[4..]), float(&c[8..])]).collect();
+        out.path = path.chunks_exact(16).map(|c| [float(c), float(&c[4..]), float(&c[8..]), float(&c[12..])]).collect();
         if !out.path.iter().flatten().all(|v| v.is_finite() && v.abs() < 1e5) {
             return Err(bad("a path"));
         }

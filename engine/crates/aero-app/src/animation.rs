@@ -3,11 +3,9 @@
 mod eval;
 #[path = "people_cook.rs"]
 pub(crate) mod people_cook;
-#[path = "recordings.rs"]
-mod recordings;
 use eval::{
     advance, advance_time, commit_animator, decode_state, encode_state, eval_base_pose,
-    select_clip, Job, JobOut, LocoInput, Person, SpringInput, WorkerScratch,
+    select_clip, Job, JobOut, Grasp, LocoInput, Move, Person, SpringInput, WorkerScratch,
 };
 
 use crate::anim_rig::{ensure_body_registered, eval_humanoid_action, norm, RigData};
@@ -23,12 +21,13 @@ use aero_math::{Affine, Vec3};
 use aero_render::Library;
 use aero_script::abi::RayAsk;
 use aero_script::{
-    row_of, rows, Animator, Body, Eyes, Goal, Locomotion, Model, Place, Sky, Sound,
+    row_of, rows, Agile, Animator, Body, Eyes, Goal, Locomotion, Model, Place, Sky, Sound,
     SpringBone, Walker,
 };
 use aero_shape::people::{is_body_shape, parse_body_spec, BodySpec};
 use aero_world::{Entity, Text, Value, World};
-use recordings::{Recordings, USUAL};
+use crate::agile::{self, MOVES};
+use crate::recordings::{Recordings, USUAL};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -165,8 +164,23 @@ impl Playback {
         Ok(())
     }
 
-    fn clip_duration(&self, shape_name: &str, clip_name: &str) -> Result<f32, String> {
+    /// How long a recorded move is.
+    fn recorded_seconds(&mut self, name: &str) -> Option<f32> {
+        let finder = self.recordings.get(MOVES)?;
+        finder.motions.find(name).map(|t| (t.count - 1) as f32 / aero_anim::RATE)
+    }
+
+    /// Recorded moves go before those that code makes.
+    fn move_at(&mut self, name: &str, seconds: f32) -> Option<Move> {
+        let recorded = self.recordings.get(MOVES).and_then(|f| Move::recorded(&f, name, seconds));
+        recorded.or_else(|| move_info(name).map(|_| Move::Code(name.to_string(), seconds)))
+    }
+
+    fn clip_duration(&mut self, shape_name: &str, clip_name: &str) -> Result<f32, String> {
         if is_body_shape(shape_name) || shape_name == "humanoid" {
+            if let Some(seconds) = self.recorded_seconds(clip_name) {
+                return Ok(seconds);
+            }
             if let Some((dur, _)) = move_info(clip_name) {
                 return Ok(dur);
             }
@@ -394,7 +408,7 @@ impl Playback {
         for &i in rows::<SpringBone>(world).0 { wanted.insert(i); }
         for (&i, a) in rows::<Animator>(world).0.iter().zip(rows::<Animator>(world).1) {
             // The clips of a file are played by the renderer from the time in `animator`: only our own moves need joints.
-            let moves = |clip: Text| clip.0 != 0 && move_info(world.texts.get(clip)).is_some();
+            let mut moves = |clip: Text| clip.0 != 0 && (move_info(world.texts.get(clip)).is_some() || self.recorded_seconds(world.texts.get(clip)).is_some());
             if moves(a.clip) || moves(a.active) || a.layer_clip.0 != 0 || a.additive_clip.0 != 0 {
                 wanted.insert(i);
             }
@@ -539,7 +553,7 @@ impl Playback {
             // Whoever is far away moves on by several ticks at once.
             let ticks = if dist >= lod_far * 2.0 { 4.0 } else if dist >= lod_far { 2.0 } else { 1.0 };
             if let Some(l) = row_of::<Locomotion>(world, index) {
-                let grounded = walker.map_or(true, |w| w.grounded != 0);
+                let grounded = walker.map_or(true, |w| w.grounded != 0 || w.flying == 2);
                 let fwd = Vec3::new(vel.x, 0.0, vel.z).dot(forward_w);
                 let side = Vec3::new(vel.x, 0.0, vel.z).dot(right_w);
                 let spd = (fwd * fwd + side * side).sqrt();
@@ -577,7 +591,7 @@ impl Playback {
                         jump: pick(l.jump, rig.auto.jump), fall: pick(l.fall, rig.auto.fall),
                         land: pick(l.land, rig.auto.land), crouch: pick(l.crouch, rig.auto.crouch),
                     });
-                    let looks_down = !lod_skip && dist <= 15.0 && l.foot_ik != 0 && grounded;
+                    let looks_down = !lod_skip && dist <= 15.0 && l.foot_ik != 0 && grounded && walker.is_none_or(|w| w.flying != 2);
                     if looks_down && !rig.is_humanoid && rig.leg_bones.is_some() {
                         let foot_y = place.position.y;
                         let cast = |ox: f32| {
@@ -639,13 +653,11 @@ impl Playback {
                                 prev_clip = Some((pi, a.previous_time, a.looping != 0, (a.blend_elapsed / a.blend).clamp(0.0, 1.0)));
                             }
                         }
-                    } else if rig.is_humanoid && move_info(aname).is_some() {
-                        base_move = Some((aname.to_string(), a.time));
-                        if a.previous.0 != 0 && a.blend > 0.0 {
-                            let pname = world.texts.get(a.previous);
-                            if move_info(pname).is_some() {
-                                prev_move = Some((pname.to_string(), a.previous_time, (a.blend_elapsed / a.blend).clamp(0.0, 1.0)));
-                            }
+                    } else if rig.is_humanoid {
+                        base_move = self.move_at(aname, a.time);
+                        if base_move.is_some() && a.previous.0 != 0 && a.blend > 0.0 {
+                            let before = self.move_at(world.texts.get(a.previous), a.previous_time);
+                            prev_move = before.map(|b| (b, (a.blend_elapsed / a.blend).clamp(0.0, 1.0)));
                         }
                     }
                 }
@@ -657,6 +669,26 @@ impl Playback {
                 if a.additive_clip.0 != 0 && a.additive_weight > 0.0 {
                     let cname = world.texts.get(a.additive_clip).to_string();
                     additive = Some((rig.clip_index(&cname), cname, a.additive_time, a.additive_weight, a.additive_looping != 0));
+                }
+            }
+
+            if let Some(a) = row_of::<Agile>(world, index).filter(|a| a.doing.0 != 0 && a.long > 0.0 && rig.is_humanoid) {
+                let name = world.texts.get(a.doing);
+                let unturned = place.rotation.conjugate();
+                let mut of = |take: &str, share: f32, holds: f32| {
+                    let seconds = self.recorded_seconds(take)? * share;
+                    let Some(Move::Recorded { finder, moment, part, .. }) = self.move_at(take, seconds) else { return None };
+                    let grasp = (holds > 0.0).then(|| Grasp {
+                        // The palm lies on the edge, so the wrist is a bit above it and before it.
+                        at: unturned * (a.edge + Vec3::Y * 0.05 - place.position), along: Vec3::X, holds,
+                    });
+                    // On the ground the body rises by itself, elsewhere all of the figure goes up.
+                    Some(Move::Recorded { finder, moment, part, grasp, rises: matches!(name, "roll" | "duck") })
+                };
+                if let Some(shown) = agile::shown(a, name) {
+                    base_move = of(shown.take, shown.part, shown.holds);
+                    prev_move = shown.before.and_then(|(share, blend)| Some((of("pull", share, 0.0)?, blend)));
+                    (base_clip, prev_clip) = (None, None);
                 }
             }
 
@@ -741,6 +773,9 @@ impl Playback {
                 }
                 if let (Some(p), Some(f)) = (&job.person, out.figure.as_mut()) {
                     f.stand(p.recorded.as_ref().map(|r| &*r.0), &p.want, skel, &mut ws.out, &mut ws.model);
+                }
+                if let Some(m) = &job.base_move {
+                    m.hold(skel, &mut ws.out, &mut ws.model);
                 }
                 if let (Some(target), Some(head)) = (job.look_target, rig.head_bone) {
                     apply_look_at_chain(skel, &mut ws.out, head, rig.torso_bone, target, 0.72, 0.42, &mut ws.model);

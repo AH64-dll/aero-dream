@@ -143,7 +143,8 @@ component! {
         velocity: Vec3 = Vec3::ZERO;
         /// Set it to leave the ground at this speed. The engine puts it back to 0.
         jump: f32 = 0.0, 0.0..=100.0;
-        flying: u32 = 0, 0.0..=1.0;
+        /// 1 flies. 2 is for whoever moves it by its place: it neither walks nor falls then.
+        flying: u32 = 0, 0.0..=2.0;
         /// The engine says 1 while it stands on something.
         grounded: u32 = 0, 0.0..=1.0;
     }
@@ -490,6 +491,7 @@ pub fn engine_components() -> Vec<crate::parts::Needed> {
         Needed::of::<Mover>(),
         Needed::of::<Animator>(),
         Needed::of::<Locomotion>(),
+        Needed::of::<Agile>(),
         Needed::of::<SpringBone>(),
         Needed::of::<Timeline>(),
         Needed::of::<Sound>(),

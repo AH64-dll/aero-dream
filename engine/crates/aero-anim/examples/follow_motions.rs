@@ -10,9 +10,9 @@ fn main() {
     let (skeleton, _) = humanoid_skeleton();
     let mut model = vec![Affine::IDENTITY; skeleton.joint_count()];
     // Forward and to the right in metres a second, radians a second.
-    let tries: [(&str, f32, f32, f32); 14] = [
+    let tries: [(&str, f32, f32, f32); 15] = [
         ("stand", 0.0, 0.0, 0.0), ("stroll", 0.7, 0.0, 0.0), ("walk", 1.4, 0.0, 0.0), ("fast walk", 2.0, 0.0, 0.0), ("jog", 3.0, 0.0, 0.0),
-        ("run", 4.5, 0.0, 0.0), ("walk a curve", 1.4, 0.0, 1.0), ("run a curve", 3.5, 0.0, 1.5), ("back", -1.2, 0.0, 0.0),
+        ("run", 4.5, 0.0, 0.0), ("sprint", 6.5, 0.0, 0.0), ("walk a curve", 1.4, 0.0, 1.0), ("run a curve", 3.5, 0.0, 1.5), ("back", -1.2, 0.0, 0.0),
         ("run back", -2.5, 0.0, 0.0), ("left", 0.0, -1.2, 0.0), ("right", 0.0, 1.2, 0.0), ("slanted", 1.0, 1.0, 0.0), ("turn", 0.0, 0.0, 2.0),
     ];
     println!("{:14}{:>8}{:>8}{:>8}{:>8}{:>9}{:>9}  shows", "", "speed", "rate", "jumps/s", "slide", "jerk", "us");

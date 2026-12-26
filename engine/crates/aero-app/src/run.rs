@@ -72,6 +72,7 @@ impl Running {
         game.add_system(Box::<Physics2D>::default());
         game.add_system(Box::new(crate::mover::Follow));
         game.add_system(Box::<Creatures>::default());
+        game.add_system(Box::new(crate::agile::Agility::new(library.folder(), setup.shaders.with_file_name("motions"))));
         game.add_system(Box::new(crate::animation::Playback::with_waits(library.clone(), setup.hidden, setup.shaders.with_file_name("motions"))));
         let (sound, speaker) = crate::sound::open(setup, hits.clone())?;
         game.add_system(sound);

@@ -20,8 +20,8 @@ pub(crate) struct Job {
     pub needs_sockets: bool,
     pub base_clip: Option<(usize, f32, bool)>,
     pub prev_clip: Option<(usize, f32, bool, f32)>,
-    pub base_move: Option<(String, f32)>,
-    pub prev_move: Option<(String, f32, f32)>,
+    pub base_move: Option<Move>,
+    pub prev_move: Option<(Move, f32)>,
     pub layer: Option<(Option<usize>, String, f32, f32, bool)>,
     pub additive: Option<(Option<usize>, String, f32, f32, bool)>,
     pub loco: Option<LocoInput>,
@@ -31,6 +31,61 @@ pub(crate) struct Job {
     pub spring: Option<SpringInput>,
     pub spring_prev: Option<(Vec<Vec3>, Vec<Vec3>)>,
     pub person: Option<Person>,
+}
+
+/// A whole-body move with a beginning and an end.
+pub(crate) enum Move {
+    /// Its name and seconds since it began.
+    Code(String, f32),
+    Recorded { finder: Arc<Finder>, moment: usize, part: f32, grasp: Option<Grasp>, rises: bool },
+}
+
+/// What the hands hold on to, seen from the body: a point of the edge, and the way along it to the right.
+#[derive(Clone, Copy)]
+pub(crate) struct Grasp {
+    pub at: Vec3,
+    pub along: Vec3,
+    /// How firmly, from 0 to 1.
+    pub holds: f32,
+}
+
+impl Move {
+    /// `seconds` after it began.
+    pub fn recorded(finder: &Arc<Finder>, name: &str, seconds: f32) -> Option<Move> {
+        let take = finder.motions.find(name)?;
+        let frame = (seconds * aero_anim::RATE).clamp(0.0, (take.count - 1) as f32);
+        Some(Move::Recorded { finder: finder.clone(), moment: take.first as usize + frame as usize, part: frame - frame.floor(), grasp: None, rises: true })
+    }
+
+    fn write(&self, skel: &aero_anim::Skeleton, pose: &mut Pose) -> bool {
+        match self {
+            Move::Code(name, time) => aero_anim::evaluate_move(name, *time, pose),
+            Move::Recorded { finder, moment, part, rises, .. } => {
+                finder.pose(*moment, *part, skel, pose);
+                if *rises {
+                    let m = &finder.motions;
+                    let (a, b) = (m.rise_at(*moment), m.rise_at(m.next(*moment)));
+                    pose.py[aero_anim::H_PELVIS] += a + (b - a) * part;
+                }
+                true
+            }
+        }
+    }
+
+    /// Lets the hands take hold of what is there.
+    pub fn hold(&self, skel: &aero_anim::Skeleton, pose: &mut Pose, model: &mut [Affine]) {
+        let Move::Recorded { grasp: Some(g), .. } = self else { return };
+        if g.holds < 1e-3 {
+            return;
+        }
+        skel.compute_model(pose, model);
+        let to = [aero_anim::H_HAND_L, aero_anim::H_HAND_R].map(|hand| {
+            let aside = (model[hand].position - g.at).dot(g.along);
+            // A hand doesn't cross over to the other side.
+            g.at + g.along * if hand == aero_anim::H_HAND_L { aside.clamp(-0.4, -0.12) } else { aside.clamp(0.12, 0.4) }
+        });
+        aero_anim::reach_out(skel, pose, model, [(to[0], g.holds), (to[1], g.holds)]);
+    }
 }
 
 /// Somebody whose movement goes on from tick to tick.
@@ -173,7 +228,9 @@ pub(crate) fn eval_base_pose(job: &Job, figure: &mut Option<Figure>, ws: &mut Wo
         if rig.is_humanoid {
             evaluate_humanoid(skel, &loco.gait, &mut ws.out);
             // An edge or a small step isn't a jump yet.
-            if !loco.gait.grounded && (loco.gait.air_time > 0.1 || loco.gait.climb > 1.0) {
+            if matches!(job.base_move, Some(Move::Recorded { .. })) {
+                source = Some(2);
+            } else if !loco.gait.grounded && (loco.gait.air_time > 0.1 || loco.gait.climb > 1.0) {
                 source = Some(1);
             } else if let (Some(p), Some(f)) = (&job.person, figure.as_mut()) {
                 if let Some((finder, style)) = &p.recorded {
@@ -234,15 +291,17 @@ pub(crate) fn eval_base_pose(job: &Job, figure: &mut Option<Figure>, ws: &mut Wo
         } else {
             ws.out.reset_from(&ws.pose);
         }
-    } else if let Some((ref name, time)) = job.base_move {
+    } else if let Some(base) = &job.base_move {
         // Blend procedural humanoid move over locomotion/idle/previous move with smooth crossfade!
-        ws.pose.reset_from(&skel.rest_soa);
-        if aero_anim::evaluate_move(name, time, &mut ws.pose) {
-            source = Some(2);
-            if let Some((ref pname, pt, blend)) = job.prev_move {
+        // A recording says nothing about the face, so that stays as it was.
+        let below = if matches!(base, Move::Recorded { .. }) { &ws.out } else { &skel.rest_soa };
+        ws.pose.reset_from(below);
+        if base.write(skel, &mut ws.pose) {
+            source = Some(if let Move::Recorded { moment, finder, .. } = base { 3 + finder.motions.take_of(*moment).map_or(0, |t| t.first) } else { 2 });
+            if let Some((before, blend)) = &job.prev_move {
                 ws.other.reset_from(&skel.rest_soa);
-                if aero_anim::evaluate_move(pname, pt, &mut ws.other) {
-                    crossfade(&ws.other, &ws.pose, blend, &mut ws.out);
+                if before.write(skel, &mut ws.other) {
+                    crossfade(&ws.other, &ws.pose, *blend, &mut ws.out);
                 } else {
                     ws.out.reset_from(&ws.pose);
                 }

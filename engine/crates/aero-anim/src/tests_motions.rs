@@ -65,6 +65,14 @@ fn a_recording_fits_our_body() {
     assert!(arm.x < -0.4 && arm.y.abs() < 0.03, "{arm:?}");
     assert!(model[H_FOOT_L].position.x < 0.0 && model[H_HEAD].position.y > 0.4);
 
+    motions.add_mirrored(0, "test_mirrored").unwrap();
+    let mut other = skeleton.rest_soa.clone();
+    let mut across = model.clone();
+    motions.sample(61 + 10, 0.5, &mut other);
+    skeleton.compute_model(&other, &mut across);
+    let (a, b) = (model[H_HAND_L].position, across[H_HAND_R].position);
+    assert!((a.x + b.x).abs() < 0.01 && (a.y - b.y).abs() < 0.01 && (a.z - b.z).abs() < 0.01, "{a:?} {b:?}");
+
     let back = Motions::from_bytes(&motions.to_bytes()).unwrap();
     assert_eq!((back.takes.clone(), back.turns.clone(), back.path.clone()), (motions.takes.clone(), motions.turns.clone(), motions.path.clone()));
     let bytes = motions.to_bytes();

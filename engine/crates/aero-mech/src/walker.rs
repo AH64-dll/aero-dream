@@ -24,7 +24,12 @@ impl Mechanics {
     /// says its next wish and jump, as in its component.
     pub fn foresee(&self, world: &World, who: Entity, count: usize, dt: f32, mut asks: impl FnMut(bool) -> (Vec3, f32)) -> Option<Vec<Vec3>> {
         let slot = self.walker_slots.get(who.index as usize).filter(|s| s.active && s.entity_gen == who.generation)?;
-        let flies = aero_script::row_of::<aero_script::Walker>(world, who.index)?.flying != 0;
+        let flying = aero_script::row_of::<aero_script::Walker>(world, who.index)?.flying;
+        let flies = flying != 0;
+        if flying == 2 {
+            // Whoever moves it knows where it goes.
+            return None;
+        }
         let place = aero_script::row_of::<aero_script::Place>(world, who.index)?;
         if self.ragdoll_slots.iter().any(|r| r.entity == who) || self.standup_slots.iter().any(|s| s.entity == who) {
             return None;
@@ -79,7 +84,8 @@ impl Mechanics {
                 let vel_raw = read_vec3_w(ww, wb, wo.velocity);
                 let vel_bits = read_vec3_bits(ww, wb, wo.velocity);
                 let jump = clean_f(read_f32_w(ww, wb, wo.jump), 0.0).clamp(0.0, 100.0);
-                let flying = read_u32(ww, wb, wo.flying) != 0;
+                let flying = read_u32(ww, wb, wo.flying);
+                let (flying, is_carried) = (flying != 0, flying == 2);
                 let pos_bits = read_vec3_bits(pw, pb, po.position);
                 let pos_raw = read_vec3_w(pw, pb, po.position);
                 let pos = crate::sync::clean_pos(pos_raw, Vec3::ZERO);
@@ -128,6 +134,13 @@ impl Mechanics {
                     if vel_bits != slot.last_vel_w && vel_raw.is_finite() {
                         slot.ctrl.velocity = vel_raw;
                     }
+                }
+                if is_carried {
+                    slot.ctrl.grounded = false;
+                    (slot.was_grounded, slot.prev_vy, slot.step_last_pos) = (false, 0.0, pos);
+                    (slot.last_pos_w, slot.last_vel_w) = (pos_bits, vel_bits);
+                    self.walker_step_queue.push(WalkerWriteCmd { entity_idx: e_idx, pos, vel: slot.ctrl.velocity, grounded: 0, clear_jump: jump > 0.0 });
+                    continue;
                 }
                 let swims = self.swims.iter().find(|s| s.0 == e_idx && !flying).copied();
                 let (wanted, clear_jump) = desired(&slot.ctrl, wish, jump, flying, swims, gravity, dt);

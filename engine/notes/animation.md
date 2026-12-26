@@ -400,6 +400,15 @@ Real-game validated screenshots (`scripts/try.sh`, Vulkan validation, exit 0 on 
 
 ## Recorded people (26 December 2026)
 
-23,238 moments (13 minutes at 30 a second) in 3.3 MB, ready 12 ms after reading. A person costs 3 µs a tick for search, pose,
-smoothing and feet; 200 people in the whole animation step 0.48 ms with six threads. Standing feet slide 4 to 40 mm/s up to
-3 m/s; at 4.5 m/s the recordings are too slow (they end near 3 m/s) and feet are let go. A faster recording would fix that.
+35,851 moments (20 minutes at 30 a second) in 5.2 MB, ready 23 ms after reading. A person costs 4 µs a tick for search, pose,
+smoothing and feet. Standing feet slide 4 to 60 mm/s up to 3 m/s. With the runs of CMU the recordings go up to 6.5 m/s at
+their own speed. Weakest: slanted walking (0.22 m/s) and turning on the spot (0.4 m/s).
+
+## `agile`: over, under and up things without marks (26 December 2026)
+
+`aero-app/src/agile.rs`. While `walker.wish` goes somewhere, some rays ahead look for the wall, its edge, the room above it,
+the ground behind it. The plan (`Look::plan`) is kept in the component, so saves and network games have all of it, and the
+walker is carried (`flying=2`) until it is done. The way is that of the recording, bent: over things the highest moment is
+put above their middle, on a climb the hands stay at the edge and the body goes with them. Climbs above 1.35 m begin with a
+pull-up and go over into getting up from a low ledge; both are recordings of real people, that of the ledge is somebody who
+climbs down, turned around in time.

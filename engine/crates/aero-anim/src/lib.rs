@@ -72,8 +72,8 @@ pub use ik::{
 };
 pub use inertial::InertialBlender;
 pub use bvh::Bvh;
-pub use matching::{style_of, Figure, Finder, Want, SAVED as FIGURE_SAVED};
-pub use motions::{Motions, Take};
+pub use matching::{reach_out, style_of, Figure, Finder, Want, SAVED as FIGURE_SAVED};
+pub use motions::{Motions, Take, RATE};
 pub use retarget::{JointPair, RetargetMap};
 pub use skeleton::{AnimError, JointDesc, Pose, Skeleton, MAX_JOINTS, MAX_MORPHS, NO_PARENT, pad8};
 pub use timeline::{

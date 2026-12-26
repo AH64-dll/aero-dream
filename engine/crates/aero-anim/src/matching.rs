@@ -16,7 +16,7 @@ const VIEW: usize = 21;
 type Traits = [f32; WIDTH];
 /// How many moments ahead the path is compared.
 const LATER: [usize; 3] = [10, 20, 30];
-/// The last moments of a take don't know where it would have gone.
+/// The last moments of a take are too near to its end to begin there: so many, or a quarter of a short take.
 const TAIL: usize = 20;
 const SMALL: usize = 16;
 const LARGE: usize = 4;
@@ -56,9 +56,9 @@ pub struct Finder {
     pelvis: f32,
 }
 
-/// The part of a take's name before the last underscore.
+/// The part of a take's name before the first underscore.
 pub fn style_of(take: &str) -> &str {
-    take.rsplit_once('_').map_or(take, |(style, _)| style)
+    take.split_once('_').map_or(take, |(style, _)| style)
 }
 
 fn local(v: Vec3, heading: f32) -> Vec3 {
@@ -138,8 +138,11 @@ impl Finder {
                 }
                 put(t, HIPS_SPEED, (seen(b, motions.pelvis_at(b)) - seen(a, motions.pelvis_at(a))) * speed);
                 for (k, later) in LATER.iter().enumerate() {
+                    // Beyond the end it is taken to go on as it did there.
                     let l = (m + later).min(end - 1);
+                    let before = l.max(first + 6) - 6;
                     let to = seen(l, Vec3::ZERO);
+                    let to = to + (to - seen(before, Vec3::ZERO)) * ((m + later - l) as f32 / (l - before).max(1) as f32);
                     let view = ahead(motions.path_at(l)[2] - heading);
                     (t[AHEAD + k * 2], t[AHEAD + k * 2 + 1]) = (to.x, to.z);
                     (t[VIEW + k * 2], t[VIEW + k * 2 + 1]) = (view.x, view.z);
@@ -168,7 +171,7 @@ impl Finder {
         }
         let (mut small, mut large, mut sections) = (Vec::new(), Vec::new(), Vec::new());
         for take in &motions.takes {
-            let (first, count) = (take.first as usize, (take.count as usize).max(TAIL + 1) - TAIL);
+            let (first, count) = (take.first as usize, (take.count as usize - TAIL.min(take.count as usize / 4)).max(1));
             sections.push(Section { style: style_of(&take.name).to_string(), first, count, small: small.len(), large: large.len() });
             for block in traits[first..first + count].chunks(SMALL * LARGE) {
                 large.push(around(block));
@@ -177,6 +180,15 @@ impl Finder {
         }
         let pelvis = skeleton.bind_model[H_PELVIS].position.y;
         Finder { motions, traits, middle, scale, small, large, sections, pelvis }
+    }
+
+    /// One recorded pose, for a body with legs of another length.
+    pub fn pose(&self, moment: usize, part: f32, skeleton: &Skeleton, pose: &mut Pose) {
+        self.motions.sample(moment, part, pose);
+        let legs = (skeleton.bind_model[H_PELVIS].position.y + MIDDLE) / (self.pelvis + MIDDLE);
+        pose.px[H_PELVIS] *= legs;
+        pose.py[H_PELVIS] = (pose.py[H_PELVIS] + MIDDLE) * legs - MIDDLE;
+        pose.pz[H_PELVIS] *= legs;
     }
 
     pub fn has_style(&self, style: &str) -> bool {
@@ -374,6 +386,18 @@ impl Figure {
         let mut asked = if was_recorded { finder.traits[self.moment as usize] } else { self.stance(want, finder, skeleton) };
         // It nears the wished velocity like a person does. A game may be quicker than that.
         let (now, wish) = (local(want.velocity, want.heading) * (1.0 / legs), local(want.wish, want.heading) * (1.0 / legs));
+        if was_recorded {
+            // What is seen is as fast as the game wants it, not as the recording was.
+            let own = finder.speed_at(self.moment as usize).length();
+            let faster = if own > 0.3 { (now.length() / own).clamp(0.5, 3.0) } else { 1.0 };
+            for i in FEET_SPEED..HIPS_SPEED {
+                let raw = asked[i] / finder.scale[i] + finder.middle[i];
+                asked[i] = (raw * faster - finder.middle[i]) * finder.scale[i];
+            }
+            for (i, v) in [(HIPS_SPEED, now.x), (HIPS_SPEED + 2, now.z)] {
+                asked[i] = (v - finder.middle[i]) * finder.scale[i];
+            }
+        }
         for (k, later) in LATER.iter().enumerate() {
             let t = *later as f32 / RATE;
             let (left, turned) = (1.0 - exp(-6.0 * t), (1.0 - exp(-5.0 * t)) / 5.0);
@@ -439,12 +463,7 @@ impl Figure {
 
     /// Writes the recorded pose. Bones that recordings don't move stay as they are.
     pub fn write(&self, finder: &Finder, skeleton: &Skeleton, pose: &mut Pose) {
-        finder.motions.sample(self.moment as usize, self.part, pose);
-        let high = skeleton.bind_model[H_PELVIS].position.y + MIDDLE;
-        let legs = high / (finder.pelvis + MIDDLE);
-        pose.px[H_PELVIS] *= legs;
-        pose.py[H_PELVIS] = (pose.py[H_PELVIS] + MIDDLE) * legs - MIDDLE;
-        pose.pz[H_PELVIS] *= legs;
+        finder.pose(self.moment as usize, self.part, skeleton, pose);
         if self.slant.abs() > 1e-3 {
             // The hips and legs go where the figure goes, and the back turns the chest to where it looks.
             let (whole, half) = (heading_turn(self.slant), heading_turn(self.slant * 0.5));
@@ -641,6 +660,18 @@ pub const SAVED: usize = 144 + 2 * (12 + MOVED * 6);
 const AGAIN: u32 = u32::MAX - 1;
 
 /// Puts an ankle somewhere. The knee stays on its side, and the foot keeps its turn, but for the slope of the ground.
+/// Brings the hands to places of the model, by how much of the way each is to go. `model` is the pose's, and is again afterwards.
+pub fn reach_out(skeleton: &Skeleton, pose: &mut Pose, model: &mut [Affine], to: [(Vec3, f32); 2]) {
+    let arms = [[H_UPPER_ARM_L, H_FOREARM_L, H_HAND_L, H_FINGERS_L], [H_UPPER_ARM_R, H_FOREARM_R, H_HAND_R, H_FINGERS_R]];
+    for (arm, (to, weight)) in arms.into_iter().zip(to) {
+        if weight > 1e-3 {
+            let to = model[arm[2]].position.lerp(to, weight);
+            bend(skeleton, pose, model, arm, Vec3::ZERO, to, Quat::IDENTITY);
+        }
+    }
+    skeleton.compute_model(pose, model);
+}
+
 fn bend(skeleton: &Skeleton, pose: &mut Pose, model: &[Affine], [thigh, shin, foot, _]: [usize; 4], down: Vec3, to: Vec3, tilt: Quat) {
     let (hip, knee, ankle) = (model[thigh].position + down, model[shin].position + down, model[foot].position + down);
     let (upper, lower) = ((knee - hip).length(), (ankle - knee).length());
