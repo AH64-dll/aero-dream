@@ -304,7 +304,11 @@ impl GpuPoolFx {
     }
 
     fn make_cam(&self, view: &FxView, lod_mode: f32) -> PoolCamGpu {
-        let co = snap_cloud_origin(view.camera_pos, CLOUD_CELL_M);
+        let [rx, ry, rz] = view.camera_right;
+        let [ux, uy, uz] = view.camera_up;
+        // `fwd = cross(up, right)` points forward into the scene (`-Z` in view space).
+        let fwd = [uy * rz - uz * ry, uz * rx - ux * rz, ux * ry - uy * rx];
+        let co = snap_cloud_origin(view.camera_pos, fwd, CLOUD_CELL_M);
         PoolCamGpu::from_view(view, self.time, co, self.near_plane, self.body_count, lod_mode, self.noise_3d.texture)
     }
 
@@ -560,7 +564,7 @@ impl GpuPoolFx {
     }
 
     fn draw_verts(&self, cmd: &mut Commands, verts: &[FxRibbonVert], view: &FxView, t: f32, beam: bool) -> Result<()> {
-        let cam_addr = cmd.data(&[PoolCamGpu::from_view(view, t, snap_cloud_origin(view.camera_pos, CLOUD_CELL_M), self.near_plane, 0, 0.0, 0)])?;
+        let cam_addr = cmd.data(&[self.make_cam(view, 0.0)])?;
         let v_addr = cmd.data(verts)?;
         let push = RibbonPush { cam: cam_addr, verts: v_addr, count: verts.len() as u32, time: t, beam_mode: beam as u32, pad: 0 };
         cmd.draw(&self.ribbon_pipe, &push, 6, (verts.len() - 1) as u32);

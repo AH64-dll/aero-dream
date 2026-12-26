@@ -6,9 +6,9 @@ fuzz_live.py GAME [fast|integrated|software] [SEED] [ROUNDS]     The last comman
 import os, random, re, shutil, socket, struct, subprocess, sys, time
 
 game, gpu = sys.argv[1].rstrip("/"), (sys.argv[2:] + ["fast"])[0]
-seed, rounds = int((sys.argv[3:] + ["1"])[0]), int((sys.argv[4:] + ["400"])[0])
+seed, rounds = int((sys.argv[3:] + ["1"])[0]), int((sys.argv[4:] + ["2000"])[0])
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-run = os.path.join(os.environ.get("CARGO_TARGET_DIR", root + "/target"), "release/aero-run")
+run = os.environ.get("RUN") or os.path.join(os.environ.get("CARGO_TARGET_DIR", root + "/target"), "release/aero-run")
 place = "/tmp/aero-fuzz/" + os.path.basename(game)
 shutil.rmtree(place, ignore_errors=True)
 shutil.copytree(game, place, ignore=shutil.ignore_patterns(".aero"))
@@ -81,8 +81,7 @@ sent = open(place + "/sent.log", "w", errors="surrogateescape")
 slow, count, refused = [], 0, 0
 try:
     for i in range(rounds):
-        some = "; ".join(command() for _ in range(r.randint(1, 6)))
-        if r.random() < 0.15: some += "; shot 64"
+        some = command() if r.random() < 0.93 else "shot 64"     # one by one: a list ends at the first that is refused
         if re.search(r"\b(quit|keep|code|ship)\b", some): continue
         sent.write(some + "\n"); sent.flush()
         t = time.time(); reply = ask(some, r.choice(["builder"] * 9 + ["player"])); t = time.time() - t

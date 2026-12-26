@@ -1,0 +1,34 @@
+# Notes & optional cross-area patches from `effects` (Round 6)
+
+## 1. `play press NAME` (already present in working tree)
+No patch required: `Act::Press` + `Pilot::presses()` (`crates/aero-live/src/play.rs`),
+`System::press` + dispatch (`crates/aero-game/src/game.rs:54,403`),
+`Interface::press` (`crates/aero-app/src/interface.rs:137`), and regression test
+`recordings_know_what_was_pressed_in_menus` (`crates/aero-game/src/tests.rs:148`)
+are already implemented in the tree.
+
+## 2. Optional: expose `air::Ready` to `Effects::step` for direct GPU 3D `flow` sampling
+Currently `Effects::step` reads moving bodies from `Library::air` (`AirBox::moments`) and
+`scene.moving()`, which carves wakes through both simulated and particle smoke. To also
+advect particles directly by the GPU 3D Eulerian `flow` volume inside an `AirBox`, apply
+this minimal patch to `crates/aero-render/src/air.rs` and `crates/aero-render/src/draw.rs`:
+
+--- a/crates/aero-render/src/air.rs
++++ b/crates/aero-render/src/air.rs
+@@ -88,6 +88,7 @@
+ pub(crate) struct Airs {
+     live: Vec<Live>,
+     noise: Option<Image>,
++    pub(crate) last_ready: Ready,
+     number: u32,
+ }
+ 
+@@ -280,6 +281,7 @@
+         self.number += 1;
+         ...
+-        Ok(Ready { list: c.data(&places)?, places, count: all.len() as u32, noise: self.noise.map_or(0, |i| i.texture) })
++        let ready = Ready { list: c.data(&places)?, places, count: all.len() as u32, noise: self.noise.map_or(0, |i| i.texture) };
++        self.last_ready = ready;
++        Ok(ready)
+     }
+ }

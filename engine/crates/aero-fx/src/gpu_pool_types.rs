@@ -126,14 +126,21 @@ impl PoolCamGpu {
     }
 }
 
-/// Computes the cell-snapped min world corner of the 32x16x32 shared cloud density grid.
-pub(crate) fn snap_cloud_origin(cam_pos: [f32; 3], cell_m: f32) -> [f32; 4] {
-    let half_x = CLOUD_NX as f32 * 0.5 * cell_m;
-    let half_z = CLOUD_NZ as f32 * 0.5 * cell_m;
-    let sx = (cam_pos[0] / cell_m).floor() * cell_m;
-    let sy = (cam_pos[1] / cell_m).floor() * cell_m;
-    let sz = (cam_pos[2] / cell_m).floor() * cell_m;
-    [sx - half_x, (sy - 8.0 * cell_m).max(-3.0 * cell_m), sz - half_z, cell_m]
+/// Computes the cell-snapped min world corner of the 32x16x32 shared cloud density grid,
+/// centered ahead of the camera and scaled gently for large elevated scenes.
+pub(crate) fn snap_cloud_origin(cam_pos: [f32; 3], cam_fwd: [f32; 3], cell_m: f32) -> [f32; 4] {
+    let cm = (cell_m.max(cam_pos[1].abs() * 0.25)).clamp(2.0, 8.0);
+    let focus = [
+        cam_pos[0] + cam_fwd[0] * (8.0 * cm),
+        cam_pos[1],
+        cam_pos[2] + cam_fwd[2] * (8.0 * cm),
+    ];
+    let half_x = CLOUD_NX as f32 * 0.5 * cm;
+    let half_z = CLOUD_NZ as f32 * 0.5 * cm;
+    let sx = (focus[0] / cm).floor() * cm;
+    let sy = (focus[1] / cm).floor() * cm;
+    let sz = (focus[2] / cm).floor() * cm;
+    [sx - half_x, (sy - 8.0 * cm).max(-3.0 * cm), sz - half_z, cm]
 }
 
 #[repr(C)]
@@ -219,12 +226,12 @@ pub(crate) fn push_explosion_jobs(
 ) {
     let layers: [(u32, u32); 7] = [
         (ROLE_FLASH, 2),
-        (ROLE_FIREBALL, ((base_n as f32 * 0.36) as u32).clamp(18, 64)),
-        (ROLE_SHOCK_RING, ((base_n as f32 * 0.28) as u32).clamp(16, 48)),
-        (ROLE_SPARKS, ((base_n as f32 * 0.34) as u32).clamp(20, 64)),
-        (ROLE_DEBRIS, ((base_n as f32 * 0.12) as u32).clamp(8, 22)),
-        (ROLE_SMOKE_COL, ((base_n as f32 * 0.30) as u32).clamp(16, 52)),
-        (ROLE_EMBERS, ((base_n as f32 * 0.18) as u32).clamp(10, 32)),
+        (ROLE_FIREBALL, ((base_n as f32 * 0.50) as u32).clamp(30, 84)),
+        (ROLE_SHOCK_RING, ((base_n as f32 * 0.34) as u32).clamp(22, 56)),
+        (ROLE_SPARKS, ((base_n as f32 * 0.34) as u32).clamp(22, 64)),
+        (ROLE_DEBRIS, ((base_n as f32 * 0.14) as u32).clamp(10, 24)),
+        (ROLE_SMOKE_COL, ((base_n as f32 * 0.36) as u32).clamp(24, 60)),
+        (ROLE_EMBERS, ((base_n as f32 * 0.18) as u32).clamp(12, 32)),
     ];
     for (role, raw_c) in layers {
         let count = raw_c.min(cap.saturating_sub(*total));

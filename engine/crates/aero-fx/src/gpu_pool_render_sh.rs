@@ -64,9 +64,9 @@ void main() {{
             col = vec4(0.55, 0.55, 0.55, smoothstep(0.0, 0.06, t) * smoothstep(1.0, 0.52, t) * 0.88);
         }} else if (role == 2u) {{
             mode = 3u;
-            sz = gp.misc.x * (0.68 + pow(t, 0.5) * 1.85);
-            squash_x = 1.65; squash_y = 0.44;
-            col = vec4(0.46, 0.40, 0.33, smoothstep(0.0, 0.10, t) * smoothstep(1.0, 0.35, t) * 0.44);
+            sz = gp.misc.x * (0.72 + pow(t, 0.48) * 1.65);
+            squash_x = 1.28; squash_y = 0.72;
+            col = vec4(0.46, 0.40, 0.33, smoothstep(0.0, 0.08, t) * smoothstep(1.0, 0.35, t) * 0.52);
         }} else if (role == 3u) {{
             mode = 6u;
             sz = gp.misc.x;
@@ -78,13 +78,17 @@ void main() {{
             col = vec4(0.10, 0.09, 0.09, smoothstep(1.0, 0.82, t));
             add_mix = 0.0;
         }} else if (role == 5u) {{
+            // Delay smoke column fade-in so the early fireball shines through unobstructed.
             mode = 2u;
-            sz = gp.misc.x * (0.72 + pow(t, 0.65) * 1.85);
-            col = vec4(0.46, 0.45, 0.44, smoothstep(0.0, 0.14, t) * smoothstep(1.0, 0.50, t) * 0.68);
+            sz = gp.misc.x * (0.72 + pow(t, 0.65) * 1.9);
+            float col_in = smoothstep(0.16, 0.36, t);
+            float col_out = smoothstep(1.0, 0.52, t);
+            vec3 soot_mix = mix(vec3(0.14, 0.13, 0.12), vec3(0.42, 0.41, 0.40), smoothstep(0.25, 0.78, t));
+            col = vec4(soot_mix, col_in * col_out * 0.72);
         }} else if (role == 6u) {{
             mode = 2u;
-            sz = gp.misc.x * (0.8 + t * 1.7);
-            col = vec4(0.32, 0.30, 0.28, smoothstep(0.0, 0.08, t) * smoothstep(1.0, 0.25, t) * 0.42);
+            sz = gp.misc.x * (0.85 + t * 1.9);
+            col = vec4(0.32, 0.30, 0.28, smoothstep(0.0, 0.12, t) * smoothstep(1.0, 0.20, t) * 0.24);
         }} else {{
             mode = 6u;
             sz = gp.misc.x * (0.85 + 0.35 * sin(t * 18.0 + float(slot)));
@@ -171,7 +175,10 @@ void main() {{
         vec3 side = cross(view, dir);
         side = dot(side, side) > 1e-5 ? normalize(side) : right;
         float len = max(sz * (1.0 + length(gp.vel_life.xyz) * stretch_k * 0.18), sz);
-        wp = pos + side * (q.x * sz * 0.60) + dir * (q.y * len);
+        // Clamp minimum screen width so distant sparks/rain never break into dotted pixels at half-res.
+        float min_w = (mode == 6u || mode == 8u) ? (2.6 * max(view_z, 0.25) / (proj_scale * vp_sz.y)) : 0.0;
+        float w = max(sz * 0.60, min_w);
+        wp = pos + side * (q.x * w) + dir * (q.y * len);
     }} else {{
         vec2 rq = vec2(q.x * c - q.y * sn, q.x * sn + q.y * c);
         wp = pos + right * (rq.x * sz * squash_x) + up * (rq.y * sz * squash_y);
@@ -219,14 +226,17 @@ layout(location = 6) flat in float v_radpx;
 layout(location = 0) out vec4 out_color;
 
 vec3 blackbody(float heat) {{
+    // ACES-friendly saturated combustion ramp: dark soot -> crimson -> fierce orange -> gold -> white core.
     float h = clamp(heat, 0.0, 1.35);
     vec3 soot = vec3(0.035, 0.030, 0.028);
-    vec3 red = vec3(1.0, 0.20, 0.02);
-    vec3 gold = vec3(1.0, 0.68, 0.18);
-    vec3 white = vec3(1.0, 0.96, 0.86);
-    vec3 c = mix(soot, red, smoothstep(0.08, 0.34, h));
-    c = mix(c, gold, smoothstep(0.32, 0.72, h));
-    return mix(c, white, smoothstep(0.70, 1.12, h));
+    vec3 red = vec3(0.95, 0.11, 0.008);
+    vec3 orange = vec3(1.0, 0.30, 0.022);
+    vec3 gold = vec3(1.0, 0.64, 0.10);
+    vec3 white = vec3(1.0, 0.94, 0.78);
+    vec3 c = mix(soot, red, smoothstep(0.08, 0.28, h));
+    c = mix(c, orange, smoothstep(0.24, 0.52, h));
+    c = mix(c, gold, smoothstep(0.50, 0.86, h));
+    return mix(c, white, smoothstep(0.86, 1.24, h));
 }}
 
 // Dual-lobe Henyey-Greenstein phase matching `shaders/render/air_seen.comp.glsl`.
@@ -330,16 +340,17 @@ void main() {{
     float mask_a = smp.a;
 
     if (mode == 11u) {{
-        // Instant explosion flash burst.
+        // Instant explosion flash burst with strict radial zero-border fade (never a diamond/square).
         vec2 qc = v_uv * 2.0 - 1.0;
         float r2 = dot(qc, qc);
-        mask_a = exp(-r2 * 5.2);
-        rgb = vec3(1.0, 0.94, 0.72) * (max(gain, 1.5) * (2.6 + exp(-r2 * 14.0) * 3.5));
+        float edge = smoothstep(0.95, 0.30, sqrt(r2));
+        mask_a = exp(-r2 * 7.5) * edge;
+        rgb = vec3(1.0, 0.88, 0.56) * (max(gain, 1.5) * (2.2 + exp(-r2 * 16.0) * 3.2));
     }} else if (mode == 1u) {{
-        // Fire: vivid orange-amber tongues with hot yellow core.
-        float heat = clamp(smp.r * 1.04 * (1.0 - v_misc.x * 0.56), 0.0, 1.08);
-        rgb = blackbody(heat) * (0.30 + heat * 1.05) * (0.38 + clamp(gain, 0.5, 6.0) * 0.16);
-        mask_a = smoothstep(0.06, 0.52, smp.a);
+        // Fire: saturated licking orange-amber tongues with hot core (resists ACES peach washout).
+        float heat = clamp(smp.r * 1.08 * (1.0 - v_misc.x * 0.68), 0.0, 1.15);
+        rgb = blackbody(heat) * (0.24 + heat * 1.25) * clamp(gain * 0.16, 0.42, 1.18);
+        mask_a = smoothstep(0.16, 0.64, smp.a);
     }} else if (mode == 5u) {{
         vec2 qc = v_uv * 2.0 - 1.0;
         float r2 = dot(qc, qc);
@@ -348,24 +359,26 @@ void main() {{
         mask_a = clamp(glow * 0.92, 0.0, 1.0);
         rgb = mix(v_col.rgb * 0.9, vec3(0.88, 0.96, 1.0), core) * (gain * (0.85 + core * 1.2));
     }} else if (mode == 6u) {{
-        // Sparks & embers.
+        // Sparks & embers (soft core prevents diagonal pixel-skipping at half-res).
         vec2 qc = v_uv * 2.0 - 1.0;
-        float spark = exp(-(qc.x * qc.x * 16.0 + qc.y * qc.y * 2.8));
+        float spark = exp(-(qc.x * qc.x * 5.5 + qc.y * qc.y * 2.6));
         mask_a = spark;
         rgb = mix(v_col.rgb, vec3(1.0, 0.96, 0.84), spark * 0.58) * (max(gain, 1.0) * 1.45);
     }} else if (mode == 12u) {{
-        // Thrown dark debris chunk with subtle glowing trailing rim.
+        // Angular dark tumbling shrapnel shard (no hollow orange ring/donut).
         vec2 qc = v_uv * 2.0 - 1.0;
-        float d = length(vec2(qc.x * 1.15, qc.y * 0.82));
-        mask_a = smoothstep(0.88, 0.52, d);
-        float rim = smoothstep(0.35, 0.82, d) * (1.0 - v_misc.x);
-        rgb = v_col.rgb * (amb + lcol * 0.55) + vec3(1.0, 0.38, 0.06) * (rim * 0.9);
+        float ang = atan(qc.y, qc.x);
+        float poly = 0.62 + 0.18 * cos(ang * 3.0 + 0.7) + 0.10 * sin(ang * 5.0);
+        float d = length(vec2(qc.x * 1.18, qc.y * 0.85)) / max(poly, 0.35);
+        mask_a = smoothstep(0.95, 0.65, d);
+        float face = clamp(0.45 + dot(normalize(vec2(qc.x, -qc.y) + 1e-4), vec2(0.5, 0.7)) * 0.45, 0.15, 1.0);
+        rgb = vec3(0.055, 0.050, 0.046) * (amb * 0.8 + lcol * 0.6 * face + 0.04);
     }} else if (mode == 8u) {{
-        // Rain streak: thin, delicate, natural translucency.
+        // Rain streak: crisp delicate backlit streaks.
         vec2 qc = v_uv * 2.0 - 1.0;
-        float streak = (1.0 - smoothstep(0.03, 0.22, abs(qc.x))) * (1.0 - smoothstep(0.25, 1.0, abs(qc.y)));
-        mask_a = streak * 0.28;
-        rgb = mix(vec3(0.65, 0.74, 0.84), vec3(0.90, 0.94, 0.98), streak) * (amb * 0.75 + lcol * 0.38 + 0.06);
+        float streak = (1.0 - smoothstep(0.04, 0.24, abs(qc.x))) * (1.0 - smoothstep(0.20, 1.0, abs(qc.y)));
+        mask_a = streak * 0.42;
+        rgb = mix(vec3(0.66, 0.74, 0.84), vec3(0.92, 0.96, 1.0), streak) * (amb * 0.75 + lcol * 0.42 + 0.08);
     }} else if (mode == 9u) {{
         vec2 qc = v_uv * 2.0 - 1.0;
         mask_a = smoothstep(0.95, 0.12, length(qc));
@@ -379,15 +392,18 @@ void main() {{
         rgb = v_col.rgb * vein * (amb * 0.65 + lcol * 0.75);
     }} else if (is_cloud) {{
         // Unified cloud shading shared across smoke, dust, and explosion soot.
-        // 1. World-space continuous 3D noise erosion melts overlapping puffs into one volume.
+        // 1. Scale-adaptive continuous 3D world-space noise dissolves circular puff boundaries at 1 m and 30 m.
         uint n3d = floatBitsToUint(pc.cam.v.near_cfg.w);
         float wn = 0.5;
         if (n3d != 0u) {{
-            vec3 np = v_world * 0.16 + vec3(0.0, -pc.cam.v.extra.w * 0.04, 0.0);
-            wn = textureLod(sampler3D(texture_volumes[nonuniformEXT(n3d)], samplers[SMOOTH_REPEAT]), np, 0.0).r;
+            float n_freq = 0.46 / clamp(v_misc.z * 0.36, 0.65, 14.0);
+            vec3 np = v_world * n_freq + vec3(0.0, -pc.cam.v.extra.w * 0.06, 0.0);
+            float n0 = textureLod(sampler3D(texture_volumes[nonuniformEXT(n3d)], samplers[SMOOTH_REPEAT]), np, 0.0).r;
+            float n1 = textureLod(sampler3D(texture_volumes[nonuniformEXT(n3d)], samplers[SMOOTH_REPEAT]), np * 2.3 + vec3(0.31, 0.17, 0.47), 0.0).r;
+            wn = n0 * 0.62 + n1 * 0.38;
         }}
-        float eroded = smp.a * (0.58 + 0.82 * wn) - (0.52 - wn) * 0.24;
-        mask_a = smoothstep(0.05, 0.62, eroded);
+        float eroded = smp.a * (0.42 + 1.18 * wn) - (0.56 - wn) * 0.34;
+        mask_a = smoothstep(0.04, 0.56, eroded);
         if (mask_a * v_col.a < 0.008) discard;
 
         // 2. Shared 3D cloud density shadow raymarch (smooth trilinear, matches `air_lit.comp.glsl`).
@@ -401,7 +417,7 @@ void main() {{
         float sky_occ = mix(0.22, 1.0, exp(-up_tau * 0.28));
         float glow_raw = p_cloud_read(pc.cloud_glow, v_world, co) * 0.6
             + p_cloud_read(pc.cloud_glow, v_world + vec3(0.0, -cell_m * 0.7, 0.0), co) * 0.4;
-        float glow_k = (mode == 3u) ? 0.055 : 0.11;
+        float glow_k = (mode == 3u) ? 0.085 : 0.12;
         vec3 inner_glow = vec3(1.0, 0.46, 0.11) * min(glow_raw * glow_k, 1.35);
 
         // 3. Dual-lobe HG phase matching `air_seen.comp.glsl` + subtle 6-way crevice lighting.
@@ -434,13 +450,13 @@ void main() {{
             // Dust: exact `air_seen` linear earth tone `(0.46, 0.40, 0.33)`.
             rgb = v_col.rgb * (total_l * (0.90 + 0.14 * hg));
         }} else {{
-            // Explosion fireball: white -> gold -> orange -> crimson fissures -> dark soot -> smoke.
+            // Explosion fireball: white -> gold -> orange -> crimson fissures -> dark charcoal soot -> smoke.
             float age_t = v_misc.x;
-            float heat = clamp(smp.r * (1.16 - age_t * 1.48) + (wn - 0.48) * 0.34, 0.0, 1.18);
-            vec3 soot_c = mix(vec3(0.035, 0.030, 0.028), vec3(0.42, 0.40, 0.38), smoothstep(0.38, 0.94, age_t));
-            vec3 lit_soot = soot_c * (0.68 + 0.32 * smp.g) * total_l;
-            vec3 fire_c = blackbody(heat) * (0.32 + heat * 0.92) * clamp(gain * 0.28, 0.72, 1.45);
-            rgb = mix(lit_soot, fire_c, smoothstep(0.16, 0.62, heat));
+            float heat = clamp(smp.r * (1.18 - age_t * 1.62) + (wn - 0.50) * 0.42, 0.0, 1.24);
+            vec3 soot_c = mix(vec3(0.018, 0.016, 0.015), vec3(0.36, 0.35, 0.34), smoothstep(0.45, 0.95, age_t));
+            vec3 lit_soot = soot_c * (0.65 + 0.35 * smp.g) * total_l;
+            vec3 fire_c = blackbody(heat) * (0.30 + heat * 1.12) * clamp(gain * 0.24, 0.65, 1.32);
+            rgb = mix(lit_soot, fire_c, smoothstep(0.20, 0.64, heat));
         }}
         // Gentle horizon aerial lift prevents hard dark cut-out rims against bright sky.
         float dist_k = clamp(v_misc.w / 140.0, 0.0, 0.32);

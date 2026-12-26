@@ -52,6 +52,7 @@ pub(crate) struct Effects {
     pending_dust: Vec<ImpactDust>,
     dust_until: f64,
     time: f64,
+    any_new: bool,
 }
 
 impl Effects {
@@ -83,6 +84,7 @@ impl Effects {
             pending_dust: Vec::new(),
             dust_until: 0.0,
             time: 0.0,
+            any_new: false,
         })
     }
 
@@ -134,6 +136,7 @@ impl Effects {
             self.splash_until = 0.0;
             self.dust_until = 0.0;
             self.pending_dust.clear();
+            self.any_new = false;
             for &h in self.splashes.iter().chain(&self.dusts) {
                 self.pool.restart(h);
             }
@@ -230,7 +233,7 @@ impl Effects {
                     let pos = p1.position;
                     if fx_bodies.iter().any(|b| {
                         let bp = Vec3::new(b.pos_radius[0], b.pos_radius[1], b.pos_radius[2]);
-                        bp.distance_squared(pos) < 0.16
+                        (bp - pos).length_squared() < 0.16
                     }) {
                         continue;
                     }
@@ -270,9 +273,10 @@ impl Effects {
             fx_lights.truncate(48);
             self.pool.set_scene_lights(c, &fx_lights)?;
             let mut left = passed.min(CATCH_UP);
-            if left <= 1e-6 {
+            if left <= 1e-6 && self.any_new {
                 left = scene.dt.max(1.0 / 60.0) as f64;
             }
+            self.any_new = false;
             while left > 1e-6 {
                 let step = if left > 0.05 { 1.0 / 30.0 } else { left };
                 self.pool.step(c, step as f32, &view)?;
@@ -400,6 +404,7 @@ impl Effects {
                 "sparks" | "rain" | "splash" | "water_splash" | "explosion" | "leaves" | "snow"
             );
             let handle = self.pool.add_emitter(base.clone(), index as u64 + 1, bounces)?;
+            self.any_new = true;
             let live = Live {
                 generation: seen.entity.generation,
                 kind: seen.kind.clone(),

@@ -14,3 +14,5 @@ Trees have leaves now, are solid and can be felled. Begin with a picture of a fo
 6. **Things you left**: `booms_now()` lasts one tick (keep a list that fades), files over 500 lines, `perf gpu` in hidden games works if you ask after at least 30 pictures (`--hidden` draws only for `shot`: take several shots, or see `examples/bench.rs` in `aero-render`).
 
 Measure the picture's cost before and after with a camera inside a forest, at its border, and high above. Look at every picture at full size, and compare it in your mind with a photograph, not with your last picture.
+
+**Seen by the lead since:** the snow of `fixtures/scenes/hills` shows the same small wave again and again, like wallpaper, when you look down a slope (camera of the scene, 900 pixels wide). Break the repetition. In a hidden run `set world.sky.wet=1` or `white=1` shows how your ground looks in rain and snow: look at both.

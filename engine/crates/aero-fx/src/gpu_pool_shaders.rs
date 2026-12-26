@@ -253,42 +253,42 @@ void main() {{
             sz = (2.8 + p_rand(rng) * 1.4) * sc;
             lf = 0.055 + p_rand(rng) * 0.035;
         }} else if (role == 1u) {{
-            // Rolling incandescent fireball -> cooling soot mushroom cap.
+            // Dense unified rolling fireball dome -> cooling soot mushroom cap.
             vec3 d = p_rand_dir(rng);
-            d.y = abs(d.y) * 0.85 + 0.18;
+            d.y = abs(d.y) * 0.86 + 0.10;
             d = normalize(d);
-            off = d * (0.25 + p_rand(rng) * 0.55) * sc;
-            pos += off;
-            vel = d * (2.6 + p_rand(rng) * 5.8) * qk + vec3(0.0, 1.8 * qk, 0.0);
-            sz = (1.15 + p_rand(rng) * 1.05) * sc;
-            lf = 1.05 + p_rand(rng) * 0.95;
-            spin = (p_rand(rng) - 0.5) * 0.7;
+            off = d * (0.14 + p_rand(rng) * 0.34) * sc;
+            pos += off + vec3(0.0, 0.08 * sc, 0.0);
+            vel = d * (1.25 + p_rand(rng) * 2.45) * qk + vec3(0.0, 1.55 * qk, 0.0);
+            sz = (1.35 + p_rand(rng) * 1.15) * sc;
+            lf = 1.2 + p_rand(rng) * 0.95;
+            spin = (p_rand(rng) - 0.5) * 0.55;
         }} else if (role == 2u) {{
-            // Ground shock ring of dust rolling radially outward along the floor.
-            pos += hdir * (0.35 + p_rand(rng) * 0.45) * sc + vec3(0.0, (0.08 + p_rand(rng) * 0.14) * sc, 0.0);
-            vel = hdir * (6.2 + p_rand(rng) * 5.0) * qk + vec3(0.0, (0.18 + p_rand(rng) * 0.35) * qk, 0.0);
-            sz = (0.95 + p_rand(rng) * 0.75) * sc;
-            lf = 1.15 + p_rand(rng) * 0.75;
-            spin = (p_rand(rng) - 0.5) * 0.5;
+            // Ground shock ring of dust rolling radially outward as one continuous skirt.
+            pos += hdir * (0.22 + p_rand(rng) * 0.38) * sc + vec3(0.0, (0.16 + p_rand(rng) * 0.24) * sc, 0.0);
+            vel = hdir * (3.0 + p_rand(rng) * 2.6) * qk + vec3(0.0, (0.25 + p_rand(rng) * 0.40) * qk, 0.0);
+            sz = (1.22 + p_rand(rng) * 0.78) * sc;
+            lf = 1.45 + p_rand(rng) * 0.85;
+            spin = (p_rand(rng) - 0.5) * 0.45;
         }} else if (role == 3u) {{
             // Fast incandescent sparks radiating outward with gravity & bounce.
             vec3 d = p_rand_dir(rng);
             d.y = abs(d.y) * 0.88 + 0.15;
             d = normalize(d);
             pos += d * 0.25 * sc;
-            vel = d * (9.5 + p_rand(rng) * 14.0) * qk;
-            sz = (0.09 + p_rand(rng) * 0.09) * max(qk, 0.45);
-            lf = 0.42 + p_rand(rng) * 0.72;
+            vel = d * (8.5 + p_rand(rng) * 12.5) * qk;
+            sz = (0.075 + p_rand(rng) * 0.075) * clamp(qk, 0.5, 4.0);
+            lf = 0.42 + p_rand(rng) * 0.70;
         }} else if (role == 4u) {{
-            // Dark hot-edged thrown debris chunks (emit smoke trails during flight).
+            // Dark angular thrown debris chunks (bounded scale so 30 m blasts never spawn giant ovals).
             vec3 d = p_rand_dir(rng);
             d.y = abs(d.y) * 0.92 + 0.28;
             d = normalize(d);
             pos += d * 0.3 * sc;
-            vel = d * (7.2 + p_rand(rng) * 9.0) * qk;
-            sz = (0.14 + p_rand(rng) * 0.16) * max(sc * 0.55, 0.22);
+            vel = d * (6.8 + p_rand(rng) * 8.2) * qk;
+            sz = (0.07 + p_rand(rng) * 0.08) * clamp(qk, 0.65, 3.2);
             lf = 1.15 + p_rand(rng) * 0.95;
-            spin = (p_rand(rng) - 0.5) * 8.0;
+            spin = (p_rand(rng) - 0.5) * 9.0;
         }} else if (role == 5u) {{
             // Rising buoyant smoke column drifting with sky.wind.
             vec3 d = p_rand_dir(rng);
@@ -471,9 +471,9 @@ void main() {{
                                     if (ts < pc.cap) {{
                                         PoolParticle tp;
                                         tp.pos_age = vec4(pos, 0.0);
-                                        tp.vel_life = vec4(vel * 0.08 + vec3(0.0, 0.35, 0.0), 0.55);
+                                        tp.vel_life = vec4(vel * 0.08 + vec3(0.0, 0.35, 0.0), 0.65);
                                         uint tmeta = (ei & 0x3ffu) | (eg << 10u) | (6u << 16u) | ((tr_rng & 0x1fffu) << 19u);
-                                        tp.misc = vec4(gp.misc.x * 2.2, p_rand(tr_rng) * 6.28, (p_rand(tr_rng) - 0.5) * 0.6, uintBitsToFloat(tmeta));
+                                        tp.misc = vec4(gp.misc.x * 4.2, p_rand(tr_rng) * 6.28, (p_rand(tr_rng) - 0.5) * 0.5, uintBitsToFloat(tmeta));
                                         pc.parts.v[ts] = tp;
                                     }}
                                 }}

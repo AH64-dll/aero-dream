@@ -1,0 +1,14 @@
+# Physics, seventh round: the dense pile, and how a wall comes down
+
+Read `briefs/COMMON6.md`, `notes/physics.md`. You own what you owned in round six; all of it is merged. The lead wires `patch-physics.diff` (sound, sparks, `Body.material`), so leave that.
+
+The person who wants this engine asks for three things above all: walls that collapse really well, many big explosions at once, and many things flying around at the same time, all fast.
+
+1. **Measure honestly first.** Round six reported `after 180` as 11.81 -> 19.05 ms and called it noise. Others work on this machine, so compare like this: build the program of commit `0d8dfcd` and yours, run them in turns (old, new, old, new, ..) five times and take the smallest value of each. Say plainly if something became slower, and repair it.
+2. **The dense pile.** `collapse 40 6` (21,000 bodies): mean after the blasts below 8 ms, worst tick below 12. Count first where time goes (pairs, narrow phase, colouring, solver, own bookkeeping), in the notes as a table. Worth trying: contact points kept while a pair barely moves, with a tolerance that depends on the size and speed of the piece (the fixed wider one kept two splinters awake); the solver in lanes of 8 with data laid out by colour; fewer rounds for islands that hardly move; islands put to rest one by one; neighbours that lie still for 20 ticks joined into one body until something hits them hard.
+3. **How it looks.** Record a brick wall, a concrete wall with a door and a tower with 3 floors that are hit by a car, by a blast at the foot and by a heavy ball: pictures at 0, 0.2, 0.5, 1, 2 and 4 s, at 900 pixels. Compare in your mind with films of real demolitions. Pieces of one material must differ in size (big slabs, medium lumps, a lot of small rubble), edges must be irregular, bricks must break along the mortar, slabs must hang on their steel for a moment, the upper part must sag and tilt before it falls, and rubble must form a heap instead of a flat carpet. Repair what is weakest first.
+4. **Limp people.** Someone thrown by a blast is stiff with stretched arms while in the air. Limbs must move from the first tick: give each part the speed that the blast gives at its place, and let arms and legs trail. An upright one has to buckle at once, not after 3.5 s.
+5. **The first tick** of `fixtures/scenes/street` takes 19 ms, all others 5. Find out what it builds, and do it while loading or over several ticks.
+6. **Nothing may bring it down.** `scripts/fuzz_live.py GAME fast SEED ROUNDS` sends random and damaged commands. Run it with five seeds on `street`, `tank` and `shapes`, also with `RUN=.aero/bin/aero-run` when the lead has built that one. Repair each crash, hang and tick above 200 ms that comes from your crates: huge or tiny sizes, masses, speeds, thousands of links, things that contain themselves.
+
+Same results with 1, 2 and 6 threads, and after save and load in the middle, with both compilers.

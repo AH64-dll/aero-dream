@@ -192,12 +192,12 @@ pub fn rain() -> EmitterDesc {
         shape: EmitShape::Box(Vec3::new(14.0, 2.2, 12.0)),
         life: RangeF32::new(0.85, 1.45),
         speed: RangeF32::new(14.0, 18.0),
-        size: RangeF32::new(0.024, 0.040),
+        size: RangeF32::new(0.032, 0.052),
         direction: Vec3::new(0.0, -1.0, 0.0),
         gravity: Vec3::new(0.0, -9.81, 0.0),
         drag: 0.05,
         bounce: 0.1,
-        color_over_life: CurveColor::constant(Vec4::new(0.72, 0.80, 0.88, 0.38)),
+        color_over_life: CurveColor::constant(Vec4::new(0.74, 0.82, 0.90, 0.46)),
         ..EmitterDesc::default()
     }
 }
