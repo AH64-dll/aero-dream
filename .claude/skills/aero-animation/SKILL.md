@@ -64,6 +64,8 @@ A person with `locomotion` moves by motion matching. The way of a pose, each tic
   `--facing DEGREES` (to its left), the wrong hand `--other-side`. Names of moves with fists: `FISTS` in `anim_eval.rs`.
 - A move that doesn't reach is fixed at its place first (`climbs`: the body follows from where the hands hold), and with the
   arms (`reach_out`) only for the last centimetres. Bending limbs over larger errors looks broken.
+- Hands on things: `hands.rs`, last of all. In a hand -Y goes along the fingers: a gun is long in Y (`place parent=her joint=hand_r
+  position=0.02,-0.3,-0.03`), and `reach left=gun left_at=0,-0.45,0` brings the other hand.
 - A blow, a wall, a landing: `Sway` in `sway.rs` (after `follow`, before `stand`). Try `set hero.locomotion.jolt 5,0,0`.
 - A person with `ragdoll rises=1` falls out of its pose and gets up by itself. What crosses between animation and physics are
   the 11 large bones (`bodies_of`, `large_of` in aero-app's `physics.rs`).

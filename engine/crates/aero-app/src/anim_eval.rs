@@ -1,17 +1,18 @@
 //! Worker job types, clip cursor helpers, parallel pose evaluation, and animation state serialization.
 use crate::anim_rig::RigData;
+use aero_anim::hands::{lay_hand, lean_over, Hand, Touch};
 use aero_anim::worn::{Hang, Weather, Worn};
 use aero_anim::{
     blend_three, crossfade, evaluate_humanoid, evaluate_quadruped, Figure, Finder, HumanoidGait, Pose,
     QuadrupedGait, SpringBoneChain, Want,
 };
-use aero_math::{Affine, Vec3};
+use aero_math::{Affine, Quat, Vec3};
 use aero_script::Animator;
 use aero_world::{Entity, Text, Value, World};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-const STATE_MAGIC: &[u8; 4] = b"AAN4";
+const STATE_MAGIC: &[u8; 4] = b"AAN5";
 
 pub(crate) struct Job {
     pub entity: Entity,
@@ -35,6 +36,16 @@ pub(crate) struct Job {
     pub spring_prev: Option<(Vec<Vec3>, Vec<Vec3>)>,
     pub person: Option<Person>,
     pub wears: Option<Wears>,
+    /// What each hand is on.
+    pub touches: [Option<Grip>; 2],
+}
+
+/// Something that a hand is on.
+#[derive(Clone, Copy)]
+pub(crate) struct Grip {
+    pub touch: Touch,
+    /// If it hangs at a bone of the same body, `touch` is seen from that.
+    pub on: Option<usize>,
 }
 
 /// What somebody with a coat, a skirt or long hair needs to know.
@@ -143,10 +154,33 @@ impl Move {
     }
 }
 
+/// Puts the hands on what they are on. What hangs at the other hand comes last.
+pub(crate) fn lay_hands(job: &Job, person: &Person, hands: &mut [Hand; 2], ws: &mut WorkerScratch) {
+    if job.touches.iter().all(Option::is_none) && hands.iter().all(Hand::is_idle) {
+        return;
+    }
+    let skel = &job.rig.skeleton;
+    let place = Affine { position: person.want.at, rotation: person.rotation, scale: Vec3::ONE };
+    skel.compute_model(&ws.out, &mut ws.model);
+    lean_over(skel, &mut ws.out, &mut ws.model, &place, hands);
+    let hangs = |side: usize| job.touches[side].is_some_and(|g| g.on.is_some());
+    for side in if hangs(0) { [1, 0] } else { [0, 1] } {
+        let touch = job.touches[side].map(|g| match g.on {
+            Some(bone) => {
+                let from = place.child(&ws.model[bone]);
+                Touch { at: from.point(g.touch.at), palm: from.rotation * g.touch.palm, ..g.touch }
+            }
+            None => g.touch,
+        });
+        lay_hand(skel, &mut ws.out, &mut ws.model, &place, side, touch, &mut hands[side], person.want.dt);
+    }
+}
+
 /// Somebody whose movement goes on from tick to tick.
 pub(crate) struct Person {
     pub figure: Figure,
     pub want: Want,
+    pub rotation: Quat,
     /// The recordings and which of their styles, or none for movement by code.
     pub recorded: Option<(Arc<Finder>, String)>,
 }

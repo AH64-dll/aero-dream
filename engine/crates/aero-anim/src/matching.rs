@@ -1,6 +1,7 @@
 //! Finds the moment of a recording that fits what a figure does and wants to do next, and goes on from there without a
 //! jump. This is "motion matching": nobody says which recording follows which.
 use crate::character::*;
+use crate::hands::{Hand, HAND_WORDS};
 use crate::motions::*;
 use crate::skeleton::{Pose, Skeleton};
 use crate::sway::Sway;
@@ -295,6 +296,8 @@ pub struct Figure {
     /// How high the body is, as if it went up a step gradually.
     high: f32,
     feet: [Foot; 2],
+    /// What its hands are on.
+    pub hands: [Hand; 2],
     /// How it gives way to blows. `stand` lowers the body by its `sink`.
     pub sway: Sway,
 }
@@ -304,7 +307,7 @@ impl Default for Figure {
         Figure {
             source: 0, moment: 0, part: 0.0, wait: 0.0, rate: 1.0, was: [([[0; 3]; MOVED], Vec3::ZERO); 2], known: 0,
             off: [(Vec3::ZERO, Vec3::ZERO); MOVED], off_pelvis: (Vec3::ZERO, Vec3::ZERO), is_settled: true, half: HALF_LIFE, slant: 0.0, high: f32::NAN,
-            feet: [Foot::default(); 2], sway: Sway::default(),
+            feet: [Foot::default(); 2], hands: [Hand::default(); 2], sway: Sway::default(),
         }
     }
 }
@@ -648,7 +651,7 @@ impl Figure {
         pose.py[H_PELVIS] += down.y;
         for (side, bones) in LEGS.iter().enumerate() {
             let tilt = Quat::from_to(Vec3::Y, self.feet[side].slope);
-            bend(skeleton, pose, model, *bones, down, to[side], tilt);
+            bend(skeleton, pose, model, *bones, down, to[side], tilt, Vec3::ZERO);
         }
     }
 
@@ -676,6 +679,7 @@ impl Figure {
             }
         }
         out.extend_from_slice(&self.half.to_le_bytes());
+        self.hands.iter().flat_map(|h| h.words()).for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
     }
 
     /// What `save` wrote.
@@ -713,14 +717,20 @@ impl Figure {
         }
         (0..MOVED).for_each(|b| out.off[b] = (offs[b * 2], offs[b * 2 + 1]));
         out.off_pelvis = (offs[MOVED * 2], offs[MOVED * 2 + 1]);
-        out.half = float(i + (MOVED * 2 + 2) * 12)?.clamp(0.01, 2.0);
+        let i = i + (MOVED * 2 + 2) * 12;
+        out.half = float(i)?.clamp(0.01, 2.0);
+        for side in 0..2 {
+            let mut words = [0.0; HAND_WORDS];
+            words.iter_mut().enumerate().for_each(|(k, w)| *w = f32::from_bits(word(i + 4 + (side * HAND_WORDS + k) * 4)));
+            out.hands[side] = Hand::from_words(words)?;
+        }
         out.is_settled = offs.iter().all(|v| *v == Vec3::ZERO);
         Some(out)
     }
 }
 
 /// How many bytes `Figure::save` writes.
-pub const SAVED: usize = 144 + 2 * (12 + MOVED * 6) + crate::sway::WORDS * 4 + (MOVED * 2 + 2) * 12 + 4;
+pub const SAVED: usize = 144 + 2 * (12 + MOVED * 6) + crate::sway::WORDS * 4 + (MOVED * 2 + 2) * 12 + 4 + 2 * HAND_WORDS * 4;
 
 /// Puts an ankle somewhere. The knee stays on its side, and the foot keeps its turn, but for the slope of the ground.
 /// Brings the hands to places of the model, by how much of the way each is to go. `model` is the pose's, and is again afterwards.
@@ -729,13 +739,15 @@ pub fn reach_out(skeleton: &Skeleton, pose: &mut Pose, model: &mut [Affine], to:
     for (arm, (to, weight)) in arms.into_iter().zip(to) {
         if weight > 1e-3 {
             let to = model[arm[2]].position.lerp(to, weight);
-            bend(skeleton, pose, model, arm, Vec3::ZERO, to, Quat::IDENTITY);
+            bend(skeleton, pose, model, arm, Vec3::ZERO, to, Quat::IDENTITY, Vec3::ZERO);
         }
     }
     skeleton.compute_model(pose, model);
 }
 
-fn bend(skeleton: &Skeleton, pose: &mut Pose, model: &[Affine], [thigh, shin, foot, _]: [usize; 4], down: Vec3, to: Vec3, tilt: Quat) {
+/// `pole` pulls the knee to its side.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bend(skeleton: &Skeleton, pose: &mut Pose, model: &[Affine], [thigh, shin, foot, _]: [usize; 4], down: Vec3, to: Vec3, tilt: Quat, pole: Vec3) {
     let (hip, knee, ankle) = (model[thigh].position + down, model[shin].position + down, model[foot].position + down);
     let (upper, lower) = ((knee - hip).length(), (ankle - knee).length());
     if upper < 1e-4 || lower < 1e-4 {
@@ -747,7 +759,7 @@ fn bend(skeleton: &Skeleton, pose: &mut Pose, model: &[Affine], [thigh, shin, fo
     let before = (ankle - hip).normalize_or(-Vec3::Y);
     let front = model[shin].rotation * -Vec3::Z;
     let side = (knee - hip) - before * (knee - hip).dot(before) + front * 0.02;
-    let side = (Quat::from_to(before, way) * side).normalize_or(-Vec3::Z);
+    let side = (Quat::from_to(before, way) * side + pole).normalize_or(-Vec3::Z);
     let side = (side - way * side.dot(way)).normalize_or(-Vec3::Z);
     let along = (upper * upper - lower * lower + far * far) / (2.0 * far);
     let knee_to = hip + way * along + side * (upper * upper - along * along).max(0.0).sqrt();

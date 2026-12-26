@@ -32,6 +32,7 @@ pub mod retarget;
 pub mod skeleton;
 pub mod skin;
 pub mod timeline;
+pub mod hands;
 pub mod worn;
 
 pub use anim2d::{Skeleton2D, SkinVertex2D, SkinnedMesh2D, SpriteAnim, SpriteFrame, SpriteLoop, Transform2D};

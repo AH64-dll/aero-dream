@@ -215,6 +215,21 @@ component! {
         additive_looping: u32 = 0, 0.0..=1.0;
     }
 
+    /// The hands of a person with `locomotion` hold things or lie on them: a door handle, a wheel, the front of a gun that hangs at the
+    /// other hand. They let go of what is out of reach. Whoever pushes against a wall puts the hands on it without this.
+    pub struct Reach("reach") {
+        /// What each hand is on. Nobody lets go.
+        left: Entity = Entity::NONE;
+        right: Entity = Entity::NONE;
+        /// Where on it, seen from it and in its own size.
+        left_at: Vec3 = Vec3::ZERO;
+        right_at: Vec3 = Vec3::ZERO;
+        /// Where the palms look, seen from it. 0,0,0 leaves the hands turned as they were.
+        palm: Vec3 = Vec3::ZERO;
+        /// How far the fingers are closed.
+        closed: f32 = 0.6, 0.0..=1.0;
+    }
+
     /// Makes a sound from its place.
     pub struct Sound("sound") {
         /// A sound asset or a built-in one such as step, impact, wind, rain, fire, engine, magic.
@@ -506,6 +521,7 @@ pub fn engine_components() -> Vec<crate::parts::Needed> {
         Needed::of::<Agile>(),
         Needed::of::<SpringBone>(),
         Needed::of::<Timeline>(),
+        Needed::of::<Reach>(),
         Needed::of::<Sound>(),
         Needed::of::<Effect>(),
         Needed::of::<Mark>(),

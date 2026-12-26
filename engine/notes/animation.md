@@ -448,3 +448,12 @@ climbs down, turned around in time.
 - `sit` has `sit_in` and `sit_out`. `Playback::find_way` plays them before and after, so games only say `sit`, and later
   something else or nothing.
 - Layers and additive clips take recordings too. One that ends comes and goes by itself (0.25 s).
+
+## Hands on things (26 December 2026)
+
+- `aero-anim/src/hands.rs`: `Hand` is where a hand is on its way (saved with the figure), `Touch` what it is on. `lay_hand`
+  turns the palm flat, bends the arm with the elbow down, closes the fingers. A hand goes over to another thing without a
+  jump, and lets go of what is a quarter of a metre too far. `lean_over` bends the trunk to low things.
+- The component `reach` says it for a game. What hangs at a bone of the same body (a gun) is done after the hand that carries it.
+- Who walks against something and hardly gets on puts the hands there by itself (`Playback::touches`): two to six rays, only then.
+- It comes last, after the feet (`stand`) and before the look.

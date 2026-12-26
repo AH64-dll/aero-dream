@@ -124,7 +124,7 @@ impl Sway {
 }
 
 /// Turns a bone as seen from the body, and returns how it is turned there afterwards.
-fn turned(pose: &mut Pose, bone: usize, above: Quat, by: Quat) -> Quat {
+pub(crate) fn turned(pose: &mut Pose, bone: usize, above: Quat, by: Quat) -> Quat {
     let own = Quat::new(pose.rx[bone], pose.ry[bone], pose.rz[bone], pose.rw[bone]);
     let model = by * above * own;
     let q = (above.conjugate() * model).normalize();

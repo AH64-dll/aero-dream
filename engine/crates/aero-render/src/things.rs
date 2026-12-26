@@ -171,7 +171,6 @@ impl Tracks {
     }
 }
 
-/// With all its parents.
 /// Where it is with all its parents.
 pub fn whereabouts(world: &World, entity: Entity) -> Option<Affine> {
     Some(in_world(world, row_of::<Place>(world, entity.index)?))

@@ -452,3 +452,57 @@ fn a_game_has_moves_of_its_own() {
     assert!(found.motions.is_round(salute) && found.motions.find("sit_in").is_some() && all.wrong.is_empty(), "{:?}", all.wrong);
     std::fs::remove_dir_all(&game).unwrap();
 }
+
+/// A wall across Z at -0.5, up to `0`.
+struct Wall(f32);
+
+impl System for Wall {
+    fn name(&self) -> &'static str { "wall" }
+    fn step(&mut self, _: &mut World, _: &Around) {}
+    fn ray(&self, ask: &RayAsk) -> Option<RayHit> {
+        let far = (ask.from.z + 0.5) / -ask.direction.z;
+        (ask.direction.z < -0.1 && far > 0.0 && far <= ask.reach && ask.from.y < self.0).then(|| RayHit {
+            entity: Entity::NONE, point: ask.from + ask.direction * far, normal: Vec3::Z, distance: far,
+        })
+    }
+}
+
+#[test]
+fn hands_lie_on_a_wall_that_is_pushed_and_hold_what_reach_says() {
+    let pool = Pool::new(1);
+    for (top, high) in [(2.0, 1.26), (1.1, 0.98)] {
+        let (mut world, lib) = make_world(2);
+        let (a, b) = (world.find("h0").unwrap(), world.find("h1").unwrap());
+        for e in [a, b] {
+            world.set(e, "walker", "velocity", &Value::Vec3(Vec3::ZERO)).unwrap();
+        }
+        world.set(a, "walker", "wish", &Value::Vec3(Vec3::new(0.0, 0.0, -1.4))).unwrap();
+        let knob = world.spawn(Some("knob"));
+        for (e, table) in [(knob, "place"), (b, "reach")] {
+            let table = world.table_number(table).unwrap();
+            world.add(e, table).unwrap();
+        }
+        let at = Vec3::new(2.25, 1.1, -0.35);
+        world.set(knob, "place", "position", &Value::Vec3(at)).unwrap();
+        world.set(b, "reach", "right", &Value::Entity(knob)).unwrap();
+        let earlier: Vec<Box<dyn System>> = vec![Box::new(Wall(top))];
+        let mut pb = Playback::new(lib.clone());
+        for _ in 0..40 {
+            pb.step(&mut world, &Around::after(&earlier, &pool, 1.0 / 60.0));
+            world.end_tick();
+        }
+        let skeleton = pb.rig_for("humanoid").unwrap().0.skeleton.clone();
+        let wrist_of = |e: Entity, bone: usize| {
+            let wrist = lib.pose_of(e).unwrap()[bone].point(skeleton.bind_model[bone].position);
+            row_of::<Place>(&world, e.index).unwrap().position + wrist
+        };
+        for hand in [aero_anim::H_HAND_L, aero_anim::H_HAND_R] {
+            let wrist = wrist_of(a, hand);
+            // The wrist is below the palm, a bit before the wall.
+            assert!((wrist.z + 0.48).abs() < 0.03 && wrist.y > high - 0.13 && wrist.y < high, "{wrist:?} {high}");
+        }
+        let far = (wrist_of(b, aero_anim::H_HAND_R) - at).length();
+        assert!((far - 0.085).abs() < 0.01, "{far}");
+        assert!((wrist_of(b, aero_anim::H_HAND_L) - at).length() > 0.4);
+    }
+}

@@ -3,9 +3,10 @@
 mod eval;
 #[path = "people_cook.rs"]
 pub(crate) mod people_cook;
+use aero_anim::hands::Touch;
 use aero_anim::worn::{Hang, Weather, STEPS};
 use eval::{
-    advance, advance_time, commit_animator, decode_state, encode_state, eval_base_pose,
+    advance, advance_time, commit_animator, lay_hands, Grip, decode_state, encode_state, eval_base_pose,
     select_clip, Job, JobOut, Grasp, LocoInput, Move, Person, SpringInput, Wears, WorkerScratch,
 };
 
@@ -22,7 +23,7 @@ use aero_math::{Affine, Vec3};
 use aero_render::Library;
 use aero_script::abi::RayAsk;
 use aero_script::{
-    row_of, rows, Agile, Animator, Body, Eyes, Goal, Locomotion, Model, Place, RagdollRig, Sky, Sound,
+    row_of, rows, Agile, Animator, Body, Eyes, Goal, Locomotion, Model, Place, RagdollRig, Reach, Sky, Sound,
     SpringBone, Walker,
 };
 use aero_shape::people::{is_body_shape, parse_body_spec, BodySpec};
@@ -798,7 +799,7 @@ impl Playback {
                             let is_ducking = l.crouching != 0;
                             if is_ducking && !f.has_style(DUCKING) { None } else { Some((f, if is_ducking { DUCKING.to_string() } else { own })) }
                         });
-                        person = Some(Person { figure, want, recorded });
+                        person = Some(Person { figure, want, rotation: place.rotation, recorded });
                     }
                 }
             }
@@ -892,13 +893,47 @@ impl Playback {
                 let hang = self.hangs.get(&index).filter(|h| h.0 == entity.generation && is_near).map(|h| h.1.clone());
                 Wears { limp, hang, place, is_near, weather: Weather { wind: gust(sky_wind, hips, world.tick as f32 * dt), ground, jolt, dt, steps: if dist < 12.0 { STEPS } else if dist < 20.0 { 3 } else { 2 } } }
             });
+            let touches = if person.is_some() && !lod_skip { self.touches(world, around, entity, &rig, base_move.is_some()) } else { [None; 2] };
             jobs.push((Job {
                 entity, rig, cooked, lod_skip, needs_sockets, base_clip, prev_clip, base_move, prev_move,
-                layer, additive, loco: loco_in, quad_gait, foot_deltas, look_target, spring, spring_prev, person, wears,
+                layer, additive, loco: loco_in, quad_gait, foot_deltas, look_target, spring, spring_prev, person, wears, touches,
             }, mask_name));
         }
 
         (jobs, phase_updates)
+    }
+
+    /// What the hands of somebody are on: what `reach` says, or a wall that they push against.
+    fn touches(&self, world: &World, around: &Around, entity: Entity, rig: &RigData, acts: bool) -> [Option<Grip>; 2] {
+        let Some(place) = row_of::<Place>(world, entity.index) else { return [None; 2] };
+        if let Some(r) = row_of::<Reach>(world, entity.index) {
+            return [(r.left, r.left_at), (r.right, r.right_at)].map(|(thing, at)| {
+                let its = if thing.is_none() || !world.is_alive(thing) { None } else { row_of::<Place>(world, thing.index) }?;
+                // What hangs at a bone of this body goes with it, everything else is where it is.
+                let bone = if its.parent == entity && its.joint.0 != 0 { rig.joint_index(&norm(world.texts.get(its.joint))) } else { None };
+                let from = if bone.is_some() { its.affine() } else { aero_render::whereabouts(world, thing)? };
+                let touch = Touch { what: thing.index, at: from.point(at), palm: from.rotation * r.palm, closed: r.closed };
+                Some(Grip { touch, on: bone })
+            });
+        }
+        let Some(w) = row_of::<Walker>(world, entity.index).filter(|w| w.grounded != 0 && w.flying == 0 && !acts) else { return [None; 2] };
+        let hurry = w.wish.length();
+        if hurry < 0.5 || w.velocity.dot(w.wish) > hurry * hurry * 0.6 {
+            return [None; 2];
+        }
+        let ahead = Vec3::new(w.wish.x, 0.0, w.wish.z) * (1.0 / hurry);
+        if (place.rotation * -Vec3::Z).dot(ahead) < 0.7 {
+            return [None; 2];
+        }
+        let right = ahead.cross(Vec3::Y);
+        [-0.19, 0.19].map(|aside| {
+            // As high as the chest, or lower if what is there isn't.
+            let hit = [0.36, 0.08, -0.15].iter().find_map(|up| {
+                let ask = RayAsk { from: place.position + right * aside + Vec3::Y * *up, direction: ahead, reach: 0.75, ignore: entity };
+                around.ray(&ask).filter(|hit| hit.distance > 0.05 && hit.normal.dot(ahead) < -0.5)
+            })?;
+            Some(Grip { touch: Touch { what: hit.entity.index, at: hit.point, palm: -hit.normal, closed: 0.0 }, on: None })
+        })
     }
 
     fn eval_and_commit(&mut self, world: &World, around: &Around, dt: f32, follows: bool, jobs: Vec<(Job, Option<String>)>) {
@@ -966,6 +1001,9 @@ impl Playback {
                 }
                 if let Some(m) = &job.base_move {
                     m.hold(skel, &mut ws.out, &mut ws.model);
+                }
+                if let (Some(p), Some(f)) = (&job.person, out.figure.as_mut()) {
+                    lay_hands(job, p, &mut f.hands, &mut ws);
                 }
                 if let (Some(target), Some(head)) = (job.look_target, rig.head_bone) {
                     apply_look_at_chain(skel, &mut ws.out, head, rig.torso_bone, target, 0.72, 0.42, &mut ws.model);

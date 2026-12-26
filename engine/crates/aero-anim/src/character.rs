@@ -284,11 +284,16 @@ pub fn blink_amount(time: f32, seed: u32) -> f32 {
 
 /// How firmly the hands are closed, each from 0 to 1.
 pub fn close_hands(out: &mut Pose, left: f32, right: f32) {
-    let (left, right) = (left.clamp(0.0, 1.0), right.clamp(0.0, 1.0));
-    set_rot(out, H_FINGERS_L, Quat::from_axis_angle(Vec3::Z, 0.18 + left * 1.25));
-    set_rot(out, H_THUMB_L, Quat::from_axis_angle(Vec3::Y, -left * 0.65));
-    set_rot(out, H_FINGERS_R, Quat::from_axis_angle(Vec3::Z, -0.18 - right * 1.25));
-    set_rot(out, H_THUMB_R, Quat::from_axis_angle(Vec3::Y, right * 0.65));
+    close_hand(out, 0, left);
+    close_hand(out, 1, right);
+}
+
+pub(crate) fn close_hand(out: &mut Pose, side: usize, part: f32) {
+    let part = part.clamp(0.0, 1.0);
+    let (curl, thumb) = (0.18 + part * 1.25, part * 0.65);
+    let (fingers, sign) = if side == 0 { (H_FINGERS_L, 1.0) } else { (H_FINGERS_R, -1.0) };
+    set_rot(out, fingers, Quat::from_axis_angle(Vec3::Z, curl * sign));
+    set_rot(out, fingers + 1, Quat::from_axis_angle(Vec3::Y, -thumb * sign));
 }
 
 /// Writes a full procedural idle/walk/run/strafe/crouch/jump/land pose into `out`.
