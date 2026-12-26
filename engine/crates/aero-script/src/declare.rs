@@ -98,7 +98,7 @@ macro_rules! component {
                     let start = <$type as Default>::default();
                     let _ = start;
                     let fields = vec![$(
-                        $crate::Field::new(stringify!($field), <$kind as $crate::IsField>::KIND)
+                        $crate::Field::new(stringify!($field).trim_start_matches("r#"), <$kind as $crate::IsField>::KIND)
                             .default(<$kind as $crate::IsField>::value(start.$field))
                             $(.range($least, $most))?
                             .help(concat!($($field_help,)* "").trim()),

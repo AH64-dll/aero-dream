@@ -63,6 +63,19 @@ pub trait System {
     }
     /// Does that again, when the recording is played.
     fn redo(&mut self, _did: &[u8]) {}
+    /// When several play together: what the player did since the last call and everybody has to know. It is done by
+    /// `redo`, on all computers in the same tick. What concerns only this screen is done at once.
+    fn share(&mut self, _world: &World) -> Vec<u8> {
+        Vec::new()
+    }
+    /// Shows only what belongs to the person here, such as the menu that is open. A guest keeps its own.
+    fn is_personal(&self) -> bool {
+        false
+    }
+    /// `host`, `join`, `join ADDRESS` or `leave`, chosen in a menu.
+    fn wishes(&mut self) -> Vec<String> {
+        Vec::new()
+    }
     /// What it writes on the player's screen.
     fn words(&self) -> String {
         String::new()
@@ -87,17 +100,19 @@ pub trait System {
 pub struct Around<'a> {
     pub pool: &'a Pool,
     pub dt: f32,
+    /// Others play the same game at their computers. What only this one knows must not get into the world.
+    pub is_shared: bool,
     /// Those that came before in this tick.
     earlier: &'a [Box<dyn System>],
 }
 
 impl<'a> Around<'a> {
     pub fn alone(pool: &'a Pool, dt: f32) -> Around<'a> {
-        Around { pool, dt, earlier: &[] }
+        Around { pool, dt, is_shared: false, earlier: &[] }
     }
 
     pub fn after(earlier: &'a [Box<dyn System>], pool: &'a Pool, dt: f32) -> Around<'a> {
-        Around { pool, dt, earlier }
+        Around { pool, dt, is_shared: false, earlier }
     }
 
     /// Against the things as they are in this tick.
@@ -187,10 +202,9 @@ pub struct Game {
     /// Somebody sits at a window, so time should pass as it does for them.
     pub is_watched: bool,
     /// Seconds that real time is ahead of the game.
-    debt: f32,
-    /// What a person does. The app sets it; `pressed` and `released` are worked out here.
+    pub(crate) debt: f32,
+    /// What a person does. The app sets it; `pressed` and `released` are worked out in `give`.
     pub person: Controls,
-    held: u32,
     /// What the player's view shows. The app sets it after each picture.
     pub seen: Vec<Seen>,
     pub log: Vec<String>,
@@ -215,6 +229,10 @@ pub struct Game {
     /// What the last pictures cost. The app sets it, and `perf` shows it.
     pub pictures: String,
     pub quit: bool,
+    /// How far the player here has turned already, although the world doesn't know it yet: at the last tick and now.
+    /// Only for the picture, since the host's answer takes its time.
+    pub ahead: [Vec2; 2],
+    pub(crate) together: Option<crate::together::Together>,
     /// The file whose commands build the first world.
     pub start: std::path::PathBuf,
 }
@@ -238,7 +256,6 @@ impl Game {
             is_watched: false,
             debt: 0.0,
             person: Controls::default(),
-            held: 0,
             seen: Vec::new(),
             log: Vec::new(),
             shots: Vec::new(),
@@ -257,6 +274,8 @@ impl Game {
             is_paused: false,
             pictures: String::new(),
             quit: false,
+            ahead: [Vec2::ZERO; 2],
+            together: None,
             start: std::path::PathBuf::new(),
         })
     }
@@ -275,6 +294,9 @@ impl Game {
     pub fn frame(&mut self, seconds: f32, after: &mut dyn FnMut(&World)) -> f32 {
         self.finish_swap();
         self.folder.keep(&self.world, &self.systems, &self.paths);
+        if let Some(part) = self.meet(seconds, after) {
+            return part;
+        }
         let dt = self.clock.dt;
         // Without anybody at a window, only an agent waits for its steps: they need no real time.
         if self.pace == Pace::Step || (self.steps.is_some() && !self.is_watched) {
@@ -307,7 +329,7 @@ impl Game {
     }
 
     /// How fast the game itself wants time to go.
-    fn tempo(&self) -> f32 {
+    pub(crate) fn tempo(&self) -> f32 {
         aero_script::rows::<aero_script::Tempo>(&self.world).1.iter().map(|t| t.speed).reduce(f32::min).unwrap_or(1.0)
     }
 
@@ -334,13 +356,14 @@ impl Game {
 
     pub fn tick(&mut self) {
         self.folder.checkpoint(&self.world, &self.systems);
-        let controls = self.controls();
-        if let Some(recorder) = &mut self.recorder {
-            recorder.note(&controls, &self.systems);
+        if !self.host_tick() {
+            let controls = self.controls();
+            if let Some(recorder) = &mut self.recorder {
+                recorder.note(&controls, &self.systems);
+            }
+            self.pass(&[(0, controls)]);
         }
-        self.pass(controls);
-        self.quit |= self.systems.iter().any(|s| s.quits());
-        self.after_play();
+        self.after_tick();
         self.work_slots();
         if let Some((left, reply)) = self.steps {
             self.steps = if left > 1 { Some((left - 1, reply)) } else { None };
@@ -352,9 +375,14 @@ impl Game {
         }
     }
 
+    pub(crate) fn after_tick(&mut self) {
+        self.quit |= self.systems.iter().any(|s| s.quits());
+        self.after_play();
+    }
+
     /// One tick, or less if a menu holds time. A replay comes here too, so everything that decides the game is in here.
-    pub(crate) fn pass(&mut self, controls: Controls) {
-        self.is_paused = self.systems.iter().any(|s| s.pauses());
+    pub(crate) fn pass(&mut self, controls: &[(u32, Controls)]) {
+        self.is_paused = !self.is_shared() && self.systems.iter().any(|s| s.pauses());
         if !self.is_paused {
             return self.play(controls);
         }
@@ -368,8 +396,9 @@ impl Game {
         }
     }
 
-    pub(crate) fn play(&mut self, controls: Controls) {
+    pub(crate) fn play(&mut self, controls: &[(u32, Controls)]) {
         self.give(controls);
+        let is_shared = self.is_shared();
         let Game { world, scripts, systems, clock, log, pool, costs, .. } = self;
         let ray = |ask: &RayAsk| nearest(systems, ask);
         let began = Instant::now();
@@ -380,7 +409,7 @@ impl Game {
             let started = Instant::now();
             let (earlier, rest) = systems.split_at_mut(number);
             let system = &mut rest[0];
-            system.step(world, &Around { pool, dt: clock.dt, earlier });
+            system.step(world, &Around { pool, dt: clock.dt, is_shared, earlier });
             let time = started.elapsed().as_secs_f32() * 1e6;
             cost.add(system.name(), time);
         }
@@ -391,7 +420,7 @@ impl Game {
     }
 
     /// From the agent that plays, or else from the person.
-    fn controls(&mut self) -> Controls {
+    pub(crate) fn controls(&mut self) -> Controls {
         let mut out = self.person;
         // Mouse movement counts once, not again in every tick of a slow frame.
         self.person.look = Vec2::ZERO;
@@ -416,36 +445,38 @@ impl Game {
                 }
             }
         }
-        out.pressed = out.held & !self.held;
-        out.released = self.held & !out.held;
-        self.held = out.held;
         out
     }
 
-    fn give(&mut self, controls: Controls) {
+    /// Puts into the world what each player does. Whoever isn't in `all` does nothing.
+    fn give(&mut self, all: &[(u32, Controls)]) {
         let Ok(number) = self.world.table_number(Controls::NAME) else { return };
         let table = &mut self.world.tables_mut()[number];
-        if table.is_empty() {
+        let stride = std::mem::size_of::<Controls>() / 4;
+        if table.is_empty() || table.stride() != stride {
             return;
         }
-        let row = [
-            controls.walk.x.to_bits(),
-            controls.walk.y.to_bits(),
-            controls.look.x.to_bits(),
-            controls.look.y.to_bits(),
-            controls.held,
-            controls.pressed,
-            controls.released,
-        ];
-        let stride = table.stride();
         for to in table.words_mut().chunks_exact_mut(stride) {
+            let (player, down) = (to[7], to[8]);
+            let c = all.iter().find(|c| c.0 == player).map_or(Controls::default(), |c| c.1);
+            let row = [
+                c.walk.x.to_bits(),
+                c.walk.y.to_bits(),
+                c.look.x.to_bits(),
+                c.look.y.to_bits(),
+                c.held,
+                c.held & !down,
+                down & !c.held,
+                player,
+                c.held,
+            ];
             to.copy_from_slice(&row);
         }
     }
 
+    /// What the person at this computer controls.
     pub(crate) fn player(&self) -> Option<aero_world::Entity> {
-        let table = self.world.table(Controls::NAME).ok()?;
-        table.entities().first().and_then(|e| self.world.entity(*e))
+        aero_script::figure_of(&self.world, self.world.me)
     }
 
     fn player_speed(&self) -> f32 {

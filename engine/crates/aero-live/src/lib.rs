@@ -29,6 +29,10 @@ pub type Result<T> = std::result::Result<T, String>;
 /// What the link needs from the running game.
 pub trait Engine {
     fn world(&mut self) -> &mut World;
+    /// Whether this can be done now, or else why not.
+    fn allows(&self, _verb: &str) -> Result<()> {
+        Ok(())
+    }
     /// Called after each edit from outside.
     fn edited(&mut self) {}
     /// Comes before each edit: brings in what its words name but is only there when needed, such as things in a group.

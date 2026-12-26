@@ -32,10 +32,15 @@ pub struct Setup {
     pub scale: f32,
     /// Half of the rays from the start, as when the GPU can't keep up.
     pub spare: bool,
+    /// Others can join at this port.
+    pub host: Option<u16>,
+    /// Whose game to join. Empty looks in the same network.
+    pub join: Option<String>,
 }
 
 pub const USAGE: &str = "aero-run FOLDER [--hidden] [--size 1280x720] [--gpu fast|integrated|software] \
-[--module NAME=FILE.so] [--shaders FOLDER] [--scale 0.5] [--spare] [--no-vsync] [--no-rays] [--mute] [--no-guard] [--validate] [--live]
+[--module NAME=FILE.so] [--shaders FOLDER] [--scale 0.5] [--spare] [--no-vsync] [--no-rays] [--mute] [--no-guard] [--validate] [--live] \
+[--host PORT] [--join ADDRESS|any]
 FOLDER/start.aero holds the commands that build the first world.";
 
 impl Setup {
@@ -58,6 +63,8 @@ impl Setup {
             guard: true,
             scale: 1.0,
             spare: false,
+            host: None,
+            join: None,
         };
         let mut args = args.iter();
         while let Some(arg) = args.next() {
@@ -70,6 +77,11 @@ impl Setup {
                 "--no-rays" => out.no_rays = true,
                 "--no-vsync" => out.vsync = false,
                 "--spare" => out.spare = true,
+                "--host" => {
+                    let port = value()?;
+                    out.host = Some(port.parse().map_err(|_| format!("'{port}' isn't a port like 6464"))?);
+                }
+                "--join" => out.join = Some(value()?.clone()),
                 "--no-guard" => out.guard = false,
                 "--shaders" => out.shaders = value()?.into(),
                 "--size" => {

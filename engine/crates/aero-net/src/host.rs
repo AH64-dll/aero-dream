@@ -174,7 +174,9 @@ impl<W: Wire> Host<W> {
                 self.log.push(format!("player {} plays along, from {}", seat.player, seat.address));
             }
             let own = self.checks.iter().find(|c| c.0 == check_at).map(|c| c.1);
-            if check_at > seat.checked && own.is_some() {
+            // Not while a change is on its way, and not about ticks from before the newest state.
+            let is_fair = !self.is_changed && self.state.as_ref().is_some_and(|s| check_at >= s.next);
+            if check_at > seat.checked && own.is_some() && is_fair {
                 seat.checked = check_at;
                 if own != Some(check) {
                     self.log.push(format!("WARNING the game of player {} came out differently before tick {check_at}. It gets the state again", seat.player));
@@ -320,6 +322,11 @@ impl<W: Wire> Host<W> {
         frame
     }
 
+    /// Nobody else is here, and nobody is joining.
+    pub fn is_alone(&self) -> bool {
+        self.seats.is_empty() && self.went == 0
+    }
+
     pub fn players(&self) -> usize {
         1 + self.seats.iter().filter(|s| s.is_in).count()
     }
@@ -327,7 +334,7 @@ impl<W: Wire> Host<W> {
     /// One line for each guest.
     pub fn report(&self) -> Vec<String> {
         self.seats.iter().map(|s| {
-            let state = if s.is_in { format!("{} ticks behind", self.next.saturating_sub(s.next)) } else { "joining".into() };
+            let state = if s.is_in { format!("{} ticks behind, the same game at tick {}", self.next.saturating_sub(s.next), s.checked) } else { "joining".into() };
             format!("player {} {} {state}", s.player, s.address)
         }).collect()
     }
@@ -354,18 +361,18 @@ impl Seat {
     fn take(&mut self, frame: u32) -> Input {
         self.fewest = self.fewest.min(self.waiting.len());
         let mut out = self.waiting.pop_front().unwrap_or_else(|| self.last.kept());
-        // If some always wait, they come late for nothing. Two then become one.
-        if frame % 32 == 0 {
-            if self.fewest > 1 {
-                if let Some(next) = self.waiting.front() {
-                    // Not if a short press would get lost.
-                    if out.held & !self.last.held & !next.held == 0 && out.acts.len() + next.acts.len() <= MOST_ACTS {
-                        let look = Vec2::new(out.look.x + next.look.x, out.look.y + next.look.y);
-                        let acts = [&out.acts[..], &next.acts[..]].concat();
-                        out = Input { look, acts, ..next.clone() }.rounded();
-                        self.waiting.pop_front();
-                    }
+        // If some always wait, they come late for nothing. Several then become one.
+        if frame % 16 == 0 {
+            for _ in 0..if self.fewest > 1 { self.fewest.div_ceil(2).min(20) } else { 0 } {
+                let Some(next) = self.waiting.front() else { break };
+                // Not if a short press would get lost, or a fast turn.
+                let look = Vec2::new(out.look.x + next.look.x, out.look.y + next.look.y);
+                if out.held & !self.last.held & !next.held != 0 || out.acts.len() + next.acts.len() > MOST_ACTS || look.length() > 1.5 {
+                    break;
                 }
+                let acts = [&out.acts[..], &next.acts[..]].concat();
+                out = Input { look, acts, ..next.clone() }.rounded();
+                self.waiting.pop_front();
             }
             self.fewest = usize::MAX;
         }

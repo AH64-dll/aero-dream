@@ -323,3 +323,105 @@ fn a_changed_system_does_not_lose_the_world() {
     assert_eq!(new.world.tick, old.world.tick);
     assert!(new.log.iter().any(|l| l.contains("changed starts new")), "{:?}", new.log);
 }
+
+/// Two games in one program, through real sockets.
+#[test]
+fn two_play_together() {
+    let (mut host, mut guest) = (game("host"), game("guest"));
+    say(&mut host, "add hero guests; add eye place parent=hero camera; add sun place light");
+    for (g, who) in [(&mut host, "Ann"), (&mut guest, "Bob")] {
+        say(g, &format!("add prefs guests label text=\"{who}\" keys jump=k; set prefs.keys.mouse={}", who.len()));
+    }
+    say(&mut guest, "set prefs.keys.mouse=2.5 prefs.keys.jump=j");
+    host.pace = Pace::Flow(1.0);
+    let said = host.host(0).unwrap();
+    let port = host.who_plays().unwrap().rsplit_once(' ').unwrap().1.to_string();
+    assert!(said.contains(&port), "{said}");
+    guest.join(Some(&format!("127.0.0.1:{port}"))).unwrap();
+    let dt = host.clock.dt;
+    // The worlds after each tick, by their ticks.
+    let both = |host: &mut Game, guest: &mut Game, count: u32| {
+        let mut played = [std::collections::BTreeMap::new(), std::collections::BTreeMap::new()];
+        for _ in 0..count {
+            for (g, played) in [&mut *host, &mut *guest].into_iter().zip(&mut played) {
+                let is_in = g.world.lookup("eye").is_some();
+                g.frame(dt * 1.0001, &mut |w| if is_in { played.insert(w.tick, w.hash()); });
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let same = played[1].iter().filter(|(tick, hash)| played[0].get(tick) == Some(hash)).count();
+        let known = played[1].keys().filter(|t| played[0].contains_key(t)).count();
+        assert_eq!(same, known, "{:?}", host.log);
+        same
+    };
+    let mut rounds = 0;
+    while guest.world.lookup("hero-p1").is_none() {
+        both(&mut host, &mut guest, 10);
+        rounds += 1;
+        assert!(rounds < 200, "{:?} {:?}", host.who_plays(), guest.who_plays());
+    }
+    assert_eq!((host.world.me, guest.world.me), (0, 1));
+    let e = guest.world.find("hero-p1").unwrap();
+    assert_eq!((guest.player(), aero_script::view_of(&guest.world, 1)), (Some(e), guest.world.lookup("eye-p1")));
+    assert_eq!(aero_script::view_of(&host.world, 0), host.world.lookup("eye"));
+    assert!(guest.world.lookup("sun-p1").is_none());
+    // The guest walks and jumps, and the host's world knows it.
+    let at = |g: &Game, name: &str| match g.world.get(g.world.find(name).unwrap(), "place", "position") {
+        Ok(Value::Vec3(v)) => v,
+        other => panic!("{other:?}"),
+    };
+    let from = (at(&host, "hero"), at(&host, "hero-p1"));
+    assert!((from.1.x - from.0.x - 1.5).abs() < 0.01, "{from:?}");
+    guest.person.walk = aero_math::Vec2::new(0.0, 1.0);
+    guest.person.held = aero_script::Controls::JUMP;
+    assert!(both(&mut host, &mut guest, 60) > 10);
+    assert!(from.1.z - at(&host, "hero-p1").z > 3.0 && at(&host, "hero").z == from.0.z);
+    assert_eq!(host.world.get(host.world.find("hero-p1").unwrap(), "hero", "stamina"), Ok(Value::F32(40.0)));
+    // Each has their own settings.
+    let of = |g: &Game| aero_script::own::<aero_script::Keys>(&g.world).map(|k| (g.world.texts.get(k.jump).to_string(), k.mouse)).unwrap();
+    assert_eq!((of(&host), of(&guest)), (("k".into(), 3.0), ("j".into(), 2.5)));
+    // What an agent changes at the host arrives, and a guest can't change anything.
+    assert!(say_in_time(&mut guest, "set hero.hero.stamina=1").contains("belongs to the host"));
+    say_in_time(&mut host, "set hero.hero.stamina=77");
+    // It takes a moment, in which they aren't the same.
+    let has = |g: &Game| g.world.get(g.world.find("hero").unwrap(), "hero", "stamina") == Ok(Value::F32(77.0));
+    for _ in 0..500 {
+        for g in [&mut host, &mut guest] {
+            g.frame(dt, &mut |_| {});
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        if has(&guest) {
+            break;
+        }
+    }
+    assert!(has(&guest));
+    both(&mut host, &mut guest, 60);
+    // The person at the guest's computer sees at once how they turn, and what comes back from the host is taken off
+    // again, also if the host's whole game comes in between.
+    let mut most = 0.0f32;
+    for i in 0..220 {
+        guest.person.look = aero_math::Vec2::new(if (60..120).contains(&i) { 0.01 } else { 0.0 }, 0.0);
+        if i == 90 {
+            say_in_time(&mut host, "set hero.hero.stamina=78");
+        }
+        for g in [&mut guest, &mut host] {
+            g.frame(dt, &mut |_| {});
+        }
+        most = most.max(guest.ahead[1].x);
+        std::thread::sleep(std::time::Duration::from_millis(8));
+    }
+    assert!(most >= 0.01 && guest.ahead[1].length() < 1e-4, "{most} {:?}", guest.ahead);
+    guest.leave().unwrap();
+    both(&mut host, &mut Game::new(Folder::new(&std::env::temp_dir(), false).unwrap(), Pool::new(1)).unwrap(), 5);
+    assert!(host.world.lookup("prefs-p1").is_none() && host.world.lookup("hero-p1").is_none() && host.world.lookup("eye-p1").is_none() && host.world.lookup("eye").is_some());
+    assert_eq!(guest.world.me, 0);
+    host.leave().unwrap();
+    assert!(!host.log.iter().any(|l| l.contains("differently")), "{:?}", host.log);
+}
+
+/// Commands that need no ticks.
+fn say_in_time(g: &mut Game, text: &str) -> String {
+    let mut desk = Desk::new();
+    desk.take(1, "a", Role::Builder, text);
+    desk.work(g).pop().unwrap().1
+}

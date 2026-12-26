@@ -126,6 +126,7 @@ dependencies = [
  "aero-jobs",
  "aero-live",
  "aero-math",
+ "aero-net",
  "aero-script",
  "aero-world",
 ]
@@ -223,6 +224,15 @@ version = "0.1.0"
 dependencies = [
  "aero-jobs",
  "aero-math",
+]
+
+[[package]]
+name = "aero-net"
+version = "0.1.0"
+dependencies = [
+ "aero-codec",
+ "aero-math",
+ "aero-world",
 ]
 
 [[package]]

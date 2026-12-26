@@ -344,11 +344,8 @@ impl TerrainSystem {
 
     /// Chooses the ground in sight of the camera and orders what is missing, the closest first.
     fn look_around(&mut self, world: &World, ground: &Terrain) {
-        let camera = rows::<Camera>(world).0.iter().filter_map(|i| {
-            Some((row_of::<Camera>(world, *i)?.rank, row_of::<Place>(world, *i)?.position))
-        });
-        let eye = camera.fold(None, |best: Option<(i32, Vec3)>, c| if best.is_some_and(|b| b.0 >= c.0) { best } else { Some(c) });
-        let eye = eye.map_or(Vec2::ZERO, |(_, p)| Vec2::new(p.x, p.z));
+        let eye = aero_script::view_of(world, world.me).and_then(|e| row_of::<Place>(world, e.index));
+        let eye = eye.map_or(Vec2::ZERO, |p| Vec2::new(p.position.x, p.position.z));
         let quarter = side(ground) * 0.25;
         let from = [(eye.x / quarter).floor() as i32, (eye.y / quarter).floor() as i32];
         if self.seen_from != Some(from) || !self.is_whole {

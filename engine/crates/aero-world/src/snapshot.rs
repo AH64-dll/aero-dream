@@ -159,6 +159,7 @@ impl World {
     /// Takes a saved world but keeps today's fields: old saves work after a game has changed.
     pub fn load_into(&self, bytes: &[u8]) -> Result<World> {
         let mut world = World::load(bytes)?;
+        world.me = self.me;
         for table in &self.tables {
             world.define(table.schema().clone())?;
         }

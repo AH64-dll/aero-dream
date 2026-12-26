@@ -15,3 +15,4 @@ aero-world = { path = "../aero-world" }
 aero-script = { path = "../aero-script" }
 aero-host = { path = "../aero-host" }
 aero-live = { path = "../aero-live" }
+aero-net = { path = "../aero-net" }

@@ -4,6 +4,7 @@ use crate::pack::{self, Frame, Input};
 use crate::*;
 use aero_world::bytes::{put_words, Reader};
 use std::collections::VecDeque;
+use std::net::IpAddr;
 
 /// A larger state than this is a mistake or a lie.
 const MOST_BYTES: usize = 256 << 20;
@@ -51,6 +52,7 @@ pub struct Guest<W: Wire> {
     /// Why it is over.
     end: Option<String>,
     fewest: usize,
+    extra: usize,
 }
 
 impl<W: Wire> Guest<W> {
@@ -58,7 +60,7 @@ impl<W: Wire> Guest<W> {
         Guest {
             wire, host, game, token: None, player: 0, has: 0, load: None, state: None, frames: VecDeque::new(), next: 0,
             inputs: VecDeque::new(), first_input: 0, check: (0, 0), began: f64::MIN, heard: f64::MIN, sent: f64::MIN, now: 0.0,
-            end: None, fewest: usize::MAX,
+            end: None, fewest: usize::MAX, extra: 0,
         }
     }
 
@@ -71,19 +73,25 @@ impl<W: Wire> Guest<W> {
         let mut packet = [0u8; PACKET + 64];
         for _ in 0..8192 {
             let Some((from, count)) = self.wire.receive(&mut packet) else { break };
-            if from == self.host {
-                let _ = self.read(&packet[..count.min(PACKET + 64)]);
+            // Whoever answers first when we asked everybody.
+            if from == self.host || (self.token.is_none() && self.is_looking()) {
+                let _ = self.read(from, &packet[..count.min(PACKET + 64)]);
             }
         }
         if now - self.heard > SILENCE && self.end.is_none() {
-            self.end = Some(if self.token.is_some() { "the host doesn't answer any more".into() } else { format!("nobody plays at {}", self.host) });
+            self.end = Some(if self.is_looking() { "nobody hosts a game in this network".into() } else if self.token.is_some() { "the host doesn't answer any more".into() } else { format!("nobody plays at {}", self.host) });
         }
         if self.end.is_none() {
             self.tell();
         }
     }
 
-    fn read(&mut self, packet: &[u8]) -> Result<()> {
+    /// No address was given: everybody in this network is asked.
+    fn is_looking(&self) -> bool {
+        self.host.ip() == IpAddr::V4(Ipv4Addr::BROADCAST)
+    }
+
+    fn read(&mut self, from: SocketAddr, packet: &[u8]) -> Result<()> {
         let mut r = Reader::new(packet);
         if r.u32()? != MAGIC {
             return Err("not ours".into());
@@ -96,6 +104,7 @@ impl<W: Wire> Guest<W> {
             }
             (WELCOME, None) => {
                 self.token = Some(r.u64()?);
+                self.host = from;
                 self.player = r.u32()?.min(31);
                 self.heard = self.now;
                 return Ok(());
@@ -268,12 +277,20 @@ impl<W: Wire> Guest<W> {
         self.frames.len()
     }
 
+    /// The number of the frame that comes next, whether it is there or not.
+    pub fn next_number(&self) -> u32 {
+        self.next
+    }
+
     /// Whether frames have been waiting all the time lately, so that one more can be played to be nearer to the host.
     pub fn is_late(&mut self) -> bool {
-        if self.next % 32 != 0 {
-            return false;
+        if self.next % 32 == 0 {
+            // One waits as a reserve. The others are caught up with a little at a time, so that nobody sees it.
+            self.extra = std::mem::replace(&mut self.fewest, usize::MAX).min(self.frames.len()).saturating_sub(1);
         }
-        std::mem::replace(&mut self.fewest, usize::MAX).wrapping_add(1) > 2 && self.frames.len() > 1
+        let is_late = self.extra > 0 && self.next % 3 == 0 && self.frames.len() > 1;
+        self.extra -= is_late as usize;
+        is_late
     }
 
     /// What the world looks like before this frame.

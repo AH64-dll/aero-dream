@@ -18,7 +18,7 @@ use aero_math::{Affine, Vec3};
 use aero_render::Library;
 use aero_script::abi::RayAsk;
 use aero_script::{
-    row_of, rows, Animator, Body, Camera, Eyes, Goal, Locomotion, Model, Place, Sky, Sound,
+    row_of, rows, Animator, Body, Eyes, Goal, Locomotion, Model, Place, Sky, Sound,
     SpringBone, Walker,
 };
 use aero_shape::people::is_body_shape;
@@ -262,10 +262,11 @@ impl Playback {
         for &pi in &socket_parents { wanted.insert(pi); }
 
         let sky_wind = rows::<Sky>(world).1.first().map_or(Vec3::ZERO, |s| s.wind);
-        let eye_pos = rows::<Camera>(world).0.iter().zip(rows::<Camera>(world).1)
-            .max_by_key(|(i, c)| (c.rank, u32::MAX - **i))
-            .and_then(|(i, _)| row_of::<Place>(world, *i).map(|p| p.position))
-            .unwrap_or(Vec3::ZERO);
+        // Of everybody who plays: what is left out for one is left out on all computers.
+        let mut eyes: Vec<Vec3> = aero_script::views(world).iter().filter_map(|e| row_of::<Place>(world, e.index).map(|p| p.position)).collect();
+        if eyes.is_empty() {
+            eyes.push(Vec3::ZERO);
+        }
 
         let mut jobs = Vec::with_capacity(wanted.len());
         let mut phase_updates = Vec::new();
@@ -276,7 +277,7 @@ impl Playback {
             let Some((rig, cooked)) = self.rig_for_text(world, model.shape) else { continue };
             let place = place_c.affine();
 
-            let dist = place.position.distance(eye_pos);
+            let dist = eyes.iter().map(|e| place.position.distance(*e)).fold(f32::MAX, f32::min);
             let life_enabled = dist <= LIFE_CUTOFF_M;
             let lod_far = row_of::<Locomotion>(world, index).map_or(35.0, |l| l.lod_far);
             let lod_skip = if dist >= lod_far * 2.0 {

@@ -45,13 +45,15 @@ impl Game {
 
     /// If it fails, the game goes on as it was.
     pub fn load(&mut self, bytes: &[u8]) -> Result<()> {
-        self.restore(bytes)?;
+        self.restore(bytes, false)?;
+        self.tell_change();
         self.forget_slots();
         Ok(())
     }
 
-    /// The same game as a moment ago, after something was tried.
-    pub(crate) fn restore(&mut self, bytes: &[u8]) -> Result<()> {
+    /// The same game as a moment ago, after something was tried. `keeps_own`: a guest gets the host's world, but its
+    /// screen stays as it is.
+    pub(crate) fn restore(&mut self, bytes: &[u8], keeps_own: bool) -> Result<()> {
         let mut r = Reader::new(bytes);
         if r.u32()? != MAGIC || r.u32()? != 1 {
             return Err("this isn't a saved game".into());
@@ -67,6 +69,9 @@ impl Game {
         self.scripts.attach(&mut world)?;
         let before: Vec<Vec<u8>> = self.systems.iter().map(|s| s.save()).collect();
         for i in 0..self.systems.len() {
+            if keeps_own && self.systems[i].is_personal() {
+                continue;
+            }
             // A system that is new since the save starts with nothing.
             let bytes = parts.iter().find(|p| p.0 == self.systems[i].name()).map_or(&[][..], |p| p.1);
             let Err(why) = self.systems[i].load(&world, bytes) else { continue };

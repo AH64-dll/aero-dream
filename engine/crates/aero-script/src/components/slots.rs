@@ -30,4 +30,57 @@ component! {
         /// 0 leaves out what it holds until it is 1 again.
         on: u32 = 1, 0.0..=1.0;
     }
+
+    /// Which keys the player chose. An empty field takes the usual one, which is what the comment says. Several with
+    /// spaces: `jump="space pad_south"`. Others are q, digit1, leftshift, up, mouse_left, mouse_middle, mouse_right,
+    /// pad_east, pad_leftshoulder, pad_righttrigger.. In a menu, `button "Jump" bind=prefs.keys.jump prefix="Jump: "
+    /// does="listen prefs.keys.jump"` takes the next key that is pressed.
+    pub struct Keys("keys") {
+        /// w up
+        forward: Text = Text(0);
+        /// s down
+        back: Text = Text(0);
+        /// a left
+        left: Text = Text(0);
+        /// d right
+        right: Text = Text(0);
+        /// space pad_south
+        jump: Text = Text(0);
+        /// mouse_left pad_righttrigger
+        attack: Text = Text(0);
+        /// f pad_north
+        heavy: Text = Text(0);
+        /// mouse_right pad_lefttrigger pad_leftshoulder
+        block: Text = Text(0);
+        /// q pad_east
+        dash: Text = Text(0);
+        /// e pad_west
+        r#use: Text = Text(0);
+        /// c leftcontrol pad_rightstick
+        crouch: Text = Text(0);
+        /// leftshift pad_leftstick
+        sprint: Text = Text(0);
+        /// r pad_rightshoulder
+        reload: Text = Text(0);
+        /// mouse_right pad_lefttrigger
+        aim: Text = Text(0);
+        /// x pad_right
+        next: Text = Text(0);
+        /// z pad_left
+        last: Text = Text(0);
+        /// tab pad_start
+        menu: Text = Text(0);
+        /// digit1 pad_up
+        a: Text = Text(0);
+        /// digit2 pad_down
+        b: Text = Text(0);
+        /// digit3
+        c: Text = Text(0);
+        /// How fast the mouse turns the view.
+        mouse: f32 = 1.0, 0.05..=20.0;
+        /// How fast the stick does.
+        stick: f32 = 1.0, 0.05..=5.0;
+        /// Up is down when looking.
+        inverted: u32 = 0, 0.0..=1.0;
+    }
 }

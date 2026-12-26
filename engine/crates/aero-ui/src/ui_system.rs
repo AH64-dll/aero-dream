@@ -65,6 +65,12 @@ pub struct UiSystem {
     pub error: Option<String>,
     pub log: Vec<String>,
     pub pending_events: Vec<(String, Did)>,
+    /// What players did in their menus, the same on all computers, with their numbers.
+    agreed: Vec<(String, Did, u32)>,
+    /// Which `NAME.COMPONENT.FIELD` gets the name of the next key that is pressed.
+    pub listens: Option<String>,
+    /// `together host` and such, for the game.
+    pub wishes: Vec<String>,
     /// A button with does=quit was pressed.
     pub quits: bool,
     /// The screens before this one, for does=back.
@@ -97,6 +103,9 @@ impl UiSystem {
             error: None,
             log: Vec::new(),
             pending_events: Vec::new(),
+            agreed: Vec::new(),
+            listens: None,
+            wishes: Vec::new(),
             quits: false,
             before: Vec::new(),
             world_tags: Vec::new(),
@@ -218,8 +227,26 @@ impl UiSystem {
         }
     }
 
+    pub(crate) fn listen(&mut self, path: &str) {
+        self.listens = Some(path.into());
+        self.dirty_tree = true;
+    }
+
+    /// A menu asked for a key. Escape leaves the old one. True if somebody listened.
+    pub fn hear(&mut self, name: &str) -> bool {
+        let Some(path) = self.listens.take() else { return false };
+        self.dirty_tree = true;
+        if name != "escape" {
+            self.pending_events.push((format!("{path}={name}"), Did::Is(1.0)));
+        }
+        true
+    }
+
     /// A key or a button of a pad, called escape, e, f5, start, south. True if the screen uses it.
     pub fn key(&mut self, name: &str) -> bool {
+        if self.hear(name) {
+            return true;
+        }
         let screen = self.doc.screens.iter().find(|s| s.name == self.active_screen);
         let Some((_, does)) = screen.and_then(|s| s.keys.iter().find(|k| k.0 == name)) else { return false };
         self.pending_events.push((does.clone(), Did::Pressed));
@@ -253,6 +280,9 @@ impl UiSystem {
 
     /// Press a button or toggle by visible label OR `does=` event name (for agents & tests).
     pub fn press(&mut self, name: &str) -> bool {
+        if self.hear(&name.trim().to_ascii_lowercase()) {
+            return true;
+        }
         if self.dirty_tree {
             self.rebuild_tree();
         }
@@ -377,6 +407,12 @@ impl UiSystem {
         }
         if tree.focused.is_none() {
             tree.focused = tree.nodes.iter().find(|n| n.focusable && n.enabled && n.visible).map(|n| n.id);
+        }
+        if let Some(path) = &self.listens {
+            let button = actions.events.iter().find(|(_, does)| does.strip_prefix("listen ").is_some_and(|p| p.trim() == path)).map(|b| *b.0);
+            if let Some(WidgetKind::Button { label, .. }) = button.and_then(|id| tree.get_mut(id)).map(|n| &mut n.widget) {
+                *label = "press a key".into();
+            }
         }
         self.tree = tree;
         self.actions = actions;
@@ -525,6 +561,13 @@ impl UiSystem {
         }
     }
 
+    fn note(&mut self, done: Result<(), String>) {
+        if let Err(why) = done {
+            self.log.push(why.clone());
+            self.error = Some(why);
+        }
+    }
+
     /// Advance hot-reload, bindings, smooth transitions, world tags/damage popups, and flush events.
     pub fn update(&mut self, world: &mut World, dt: f32) {
         self.poll_accum += dt.max(0.0);
@@ -566,12 +609,18 @@ impl UiSystem {
             self.rebuild_tree();
         }
         self.motion.step(dt);
-        if !self.pending_events.is_empty() {
-            let drained = std::mem::take(&mut self.pending_events);
-            for (does, did) in drained {
-                if let Err(why) = crate::acts::act(self, world, &does, did) {
-                    self.log.push(why.clone());
-                    self.error = Some(why);
+        if !self.pending_events.is_empty() || !self.agreed.is_empty() {
+            let me = world.me;
+            for (does, did) in std::mem::take(&mut self.pending_events) {
+                crate::acts::click(world, did);
+                let done = crate::acts::act(self, world, &does, did, me);
+                self.note(done);
+            }
+            for (does, did, who) in std::mem::take(&mut self.agreed) {
+                let done = crate::acts::act(self, world, &does, did, who);
+                // Only who did it can do something about it.
+                if who == me {
+                    self.note(done);
                 }
             }
             // What a button changed is seen at once, also while time stands still.
@@ -730,15 +779,46 @@ impl System for UiSystem {
     }
 
     fn did(&self) -> Vec<u8> {
-        crate::acts::write(&self.pending_events)
+        crate::acts::write(&self.pending_events.iter().map(|(does, did)| (does.clone(), *did, None)).collect::<Vec<_>>())
     }
 
     fn redo(&mut self, did: &[u8]) {
-        self.pending_events.extend(crate::acts::read(did));
+        for (does, did, who) in crate::acts::read(did) {
+            match who {
+                Some(who) => self.agreed.push((does, did, who)),
+                None => self.pending_events.push((does, did)),
+            }
+        }
+    }
+
+    fn share(&mut self, world: &World) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (does, did) in std::mem::take(&mut self.pending_events) {
+            let mut left = Vec::new();
+            for one in does.split(';').map(str::trim).filter(|o| !o.is_empty()) {
+                match crate::acts::own(self, one) {
+                    Some(done) => self.note(done),
+                    None => left.push(crate::acts::mine(world, one)),
+                }
+            }
+            if !left.is_empty() {
+                out.push((left.join(";"), did, Some(world.me)));
+            }
+        }
+        crate::acts::write(&out)
+    }
+
+    fn wishes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.wishes)
+    }
+
+    fn is_personal(&self) -> bool {
+        true
     }
 
     fn load(&mut self, _world: &World, bytes: &[u8]) -> Result<(), String> {
         self.pending_events.clear();
+        self.agreed.clear();
         if bytes.is_empty() {
             self.scale_override = None;
             self.before.clear();

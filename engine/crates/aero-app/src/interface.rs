@@ -132,7 +132,10 @@ impl System for Interface {
         self.collect(world);
         self.show_asked(world);
         self.ui.borrow_mut().step(world, around);
-        self.tell_shown(world);
+        // Everybody may look at another screen.
+        if !around.is_shared {
+            self.tell_shown(world);
+        }
     }
 
     fn pauses(&self) -> bool {
@@ -149,6 +152,18 @@ impl System for Interface {
 
     fn redo(&mut self, did: &[u8]) {
         self.ui.borrow_mut().redo(did);
+    }
+
+    fn share(&mut self, world: &World) -> Vec<u8> {
+        self.ui.borrow_mut().share(world)
+    }
+
+    fn is_personal(&self) -> bool {
+        true
+    }
+
+    fn wishes(&mut self) -> Vec<String> {
+        self.ui.borrow_mut().wishes()
     }
 
     fn quits(&self) -> bool {
@@ -251,6 +266,12 @@ pub(crate) fn filter_events(
         matches!(ui.tree.nodes.get(id.0 as usize).map(|n| &n.widget), Some(WidgetKind::TextField(_)))
     });
     for ev in events {
+        if ui.listens.is_some() {
+            if let Some(input) = crate::hands::Input::pressed(ev) {
+                ui.hear(&input.name());
+                continue;
+            }
+        }
         let key = match ev {
             Event::Key { key, down: true, repeat: false } if !writes || *key == Key::Escape => format!("{key:?}"),
             Event::PadButton { button, down: true, .. } => format!("{button:?}"),

@@ -14,6 +14,7 @@
 //! ```
 /// Writing and careful reading of saved data.
 pub mod bytes;
+mod copy;
 mod events;
 mod schema;
 mod snapshot;

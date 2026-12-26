@@ -100,6 +100,8 @@ component! {
         rank: i32 = 0;
         /// How soft things get that are out of focus. 1 is a usual portrait lens.
         soft: f32 = 1.0, 0.0..=10.0;
+        /// Whose eye it is when several play together. The host is 0. With a higher rank, 0's is seen by all.
+        player: u32 = 0, 0.0..=15.0;
     }
 
     /// A solid thing that falls, collides and is pushed.
@@ -269,6 +271,24 @@ component! {
         pressed: u32 = 0;
         /// Those that went up in this tick.
         released: u32 = 0;
+        /// Who controls it when several play together. The host, or who plays alone, is 0.
+        player: u32 = 0, 0.0..=15.0;
+        /// Like `held`, but also while a scene keeps the player from doing anything.
+        down: u32 = 0;
+    }
+
+    /// On the entity that player 0 controls: whoever joins the game gets a copy of it, with all that hangs on it and
+    /// its camera. The copies of `hero` are called `hero-p1`, `hero-p2`.. and go when their player leaves. An entity
+    /// with settings, such as `keys` and `loudness`, is copied too, and each player keeps their own values.
+    pub struct Guests("guests") {
+        /// With the host.
+        most: u32 = 8, 1.0..=16.0;
+        /// Metres from one player to the next when they come.
+        apart: Vec3 = Vec3::new(1.5, 0.0, 0.0);
+        /// What this is a copy of.
+        copy_of: Entity = Entity::NONE;
+        /// Whose copy it is.
+        player: u32 = 0, 0.0..=15.0;
     }
 
     /// Air, light from the sky, and gravity. Put one on an entity called `sky`.
@@ -425,6 +445,37 @@ impl Controls {
     }
 }
 
+/// The camera that this player sees through.
+pub fn view_of(world: &aero_world::World, player: u32) -> Option<Entity> {
+    let (ids, all) = crate::rows::<Camera>(world);
+    let mine = ids.iter().zip(all).filter(|c| c.1.player == player || c.1.player == 0);
+    let best = mine.max_by_key(|(i, c)| (c.rank, c.player == player, u32::MAX - **i))?;
+    world.entity(*best.0)
+}
+
+/// What this player controls.
+pub fn figure_of(world: &aero_world::World, player: u32) -> Option<Entity> {
+    let (ids, all) = crate::rows::<Controls>(world);
+    world.entity(*ids.iter().zip(all).find(|c| c.1.player == player)?.0)
+}
+
+/// The row that belongs to the player at this computer: a copy for them, see `Guests`, or else the first.
+pub fn own<T: crate::Component>(world: &aero_world::World) -> Option<T> {
+    let (ids, all) = crate::rows::<T>(world);
+    let is_mine = |id: &u32| crate::row_of::<Guests>(world, *id).is_some_and(|g| g.player == world.me);
+    let at = if world.me == 0 { None } else { ids.iter().position(is_mine) };
+    all.get(at.unwrap_or(0)).copied()
+}
+
+/// The cameras that somebody sees through. The same on every computer, unlike the view of the player who sits there.
+pub fn views(world: &aero_world::World) -> Vec<Entity> {
+    let all = crate::rows::<Camera>(world).1.iter().fold(1u32, |bits, c| bits | 1 << (c.player & 31));
+    let mut out: Vec<Entity> = (0..32).filter(|p| all >> p & 1 == 1).filter_map(|p| view_of(world, p)).collect();
+    out.sort_by_key(|e| e.index);
+    out.dedup();
+    out
+}
+
 /// All of the above.
 pub fn engine_components() -> Vec<crate::parts::Needed> {
     use crate::parts::Needed;
@@ -447,6 +498,7 @@ pub fn engine_components() -> Vec<crate::parts::Needed> {
         Needed::of::<Label>(),
         Needed::of::<Sprite>(),
         Needed::of::<Controls>(),
+        Needed::of::<Guests>(),
         Needed::of::<Sky>(),
         Needed::of::<Look>(),
         Needed::of::<Trail>(),
@@ -482,6 +534,7 @@ pub fn engine_components() -> Vec<crate::parts::Needed> {
         Needed::of::<SoundMeta>(),
         Needed::of::<Room>(),
         Needed::of::<Loudness>(),
+        Needed::of::<Keys>(),
         Needed::of::<Group>(),
         Needed::of::<Filled>(),
         Needed::of::<Member>(),

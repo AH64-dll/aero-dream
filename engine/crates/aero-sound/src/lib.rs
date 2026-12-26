@@ -16,7 +16,7 @@ use aero_audio::{
 use aero_game::{Around, System};
 use aero_math::{Affine, Quat, Vec3};
 use aero_script::abi::RayAsk;
-use aero_script::components::{Controls, Sound};
+use aero_script::components::Sound;
 use aero_script::Component;
 use aero_world::{Entity, Value, World};
 use file_loader::AsyncAudioLoader;
@@ -459,8 +459,7 @@ impl System for SoundSystem {
 fn seed_of(seed: u64, name: &str) -> u64 { seed.wrapping_add(name.len() as u64) }
 
 fn player(world: &World) -> Entity {
-    let table = world.table(Controls::NAME).ok();
-    table.and_then(|t| t.entities().first().and_then(|e| world.entity(*e))).unwrap_or(Entity::NONE)
+    aero_script::figure_of(world, world.me).unwrap_or(Entity::NONE)
 }
 
 #[cfg(test)]

@@ -193,6 +193,9 @@ impl Desk {
                 return Reply::Now(Err(format!("a player can't '{verb}'. You have: {}", all.join(" "))));
             }
         }
+        if let Err(why) = engine.allows(verb) {
+            return Reply::Now(Err(why));
+        }
         let agent = self.agents.entry(who.into()).or_default();
         Reply::Now(match verb {
             "more" => Ok(std::mem::take(&mut agent.rest)),

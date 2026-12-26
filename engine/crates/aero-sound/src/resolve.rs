@@ -2,7 +2,7 @@
 use aero_audio::synth_bank::render_effect_by_name;
 use aero_audio::SoundBuffer;
 use aero_math::{Quat, Vec3};
-use aero_script::components::{Body, Camera, Place, Walker};
+use aero_script::components::{Body, Place, Walker};
 use aero_script::{row_of, Component};
 use aero_world::{Entity, Value, World};
 use crate::{Room, SoundMeta, BUS_AMBIENCE, BUS_MUSIC, BUS_SFX, BUS_SPEECH, BUS_UI};
@@ -33,17 +33,7 @@ pub(crate) fn infer_bus(name: &str, reach: f32, meta_bus: Option<usize>) -> usiz
 }
 
 pub(crate) fn pick_camera(world: &World) -> (Vec3, Quat) {
-    let Ok(cam_tbl) = world.table(Camera::NAME) else { return (Vec3::ZERO, Quat::IDENTITY) };
-    let mut best: Option<(i32, Vec3, Quat)> = None;
-    for &eid in cam_tbl.entities() {
-        let Some(e) = world.entity(eid) else { continue };
-        let rank = match world.get(e, Camera::NAME, "rank") { Ok(Value::I32(v)) => v, _ => 0 };
-        if best.is_none_or(|b| rank > b.0) {
-            let (pos, rot) = read_place(world, e);
-            best = Some((rank, pos, rot));
-        }
-    }
-    best.map_or((Vec3::ZERO, Quat::IDENTITY), |b| (b.1, b.2))
+    aero_script::view_of(world, world.me).map_or((Vec3::ZERO, Quat::IDENTITY), |e| read_place(world, e))
 }
 
 /// Where it is in the world. What hangs on something else has its place in the space of that.

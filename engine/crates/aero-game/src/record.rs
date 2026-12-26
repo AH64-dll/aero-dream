@@ -111,6 +111,7 @@ impl Game {
 
     /// An edit from outside can't be played again, so a recording ends before it.
     pub(crate) fn stop_recording(&mut self, why: &str) {
+        self.tell_change();
         if let Some((name, recording)) = self.end_recording() {
             let ticks = recording.ticks();
             let done = self.folder.write(&format!("{name}.rec"), &recording.save());
@@ -132,7 +133,7 @@ impl Game {
                 }
                 tick += 1;
                 self.folder.checkpoint(&self.world, &self.systems);
-                self.pass(*controls);
+                self.pass(&[(0, *controls)]);
             }
         }
         Ok(self.world.hash() == recording.end)

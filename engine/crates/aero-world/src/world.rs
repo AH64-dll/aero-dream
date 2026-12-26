@@ -34,6 +34,8 @@ pub struct World {
     pub texts: Texts,
     pub events: Events,
     pub tick: u64,
+    /// The number of the player at this computer. It isn't saved, and nothing that decides the game may ask for it.
+    pub me: u32,
 }
 
 impl World {

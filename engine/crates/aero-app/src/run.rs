@@ -97,6 +97,13 @@ impl Running {
             }
             None => build(&mut game)?,
         }
+        if let Some(port) = setup.host {
+            let said = game.host(port)?;
+            game.log.push(said);
+        }
+        if let Some(to) = &setup.join {
+            game.join((to != "any").then_some(to))?;
+        }
         let folder = setup.state.clone();
         let server = setup.live.then(|| Server::open(&folder.join("live").to_string_lossy())).transpose()?;
         let show = Show::open(setup, library)?;
@@ -137,6 +144,7 @@ impl Running {
                 self.window_keys(&game_events);
                 self.show.resize()?;
             }
+            self.hands.learn(&self.game.world);
             self.hands.controls(&mut self.game.person, seconds);
             if let Some(server) = &mut self.server {
                 server.work(&mut self.game);
@@ -156,6 +164,7 @@ impl Running {
                 ticks.push(world.tick);
             });
             show.update(&self.game.world, dt);
+            show.scene.ahead = self.game.ahead;
             {
                 let mut pending = self.impacts.borrow_mut();
                 show.renderer.queue_impact_dust(&pending.dust);

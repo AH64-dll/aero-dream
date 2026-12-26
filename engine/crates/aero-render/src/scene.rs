@@ -3,8 +3,8 @@ use crate::camera::Eye;
 use crate::data::LightData;
 use crate::marks::MarkSeen;
 use crate::things::{Changes, Things, Tracks};
-use aero_math::{cos, exp, sin, Affine, Quat, Vec3};
-use aero_script::{row_of, rows, Camera, Component, Effect, Label, Light, Look, Mark, Place, Sky, Smoke, Sprite, Water};
+use aero_math::{cos, exp, sin, Affine, Quat, Vec2, Vec3};
+use aero_script::{row_of, rows, Camera, Component, Effect, Label, Light, Look, Mark, Mover, Place, Sky, Smoke, Sprite, Walker, Water};
 use aero_world::{Entity, World};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -68,6 +68,12 @@ pub struct Scene {
     pub seconds: f64,
     lights: Vec<(Entity, Light)>,
     cameras: Vec<(Entity, Camera)>,
+    /// The one that the person here sees through.
+    view: Option<Entity>,
+    /// Whom it follows, if the engine moves it: that one, its `Mover`, and how high above its place the eye turns.
+    leader: Option<(Entity, Mover, f32)>,
+    /// How far that player has turned since, at the last tick and now. See `aero_game::Game::ahead`.
+    pub ahead: [Vec2; 2],
     /// How far each camera went in the last tick, or `None` if it jumped: that is a cut, and not a fast flight.
     paces: Vec<(Entity, Option<f32>)>,
     tick: Option<u64>,
@@ -158,6 +164,9 @@ impl Scene {
         self.look = if with(Look::NAME) { rows::<Look>(world).1[0] } else { Look::start() };
         self.lights = pairs(world);
         self.cameras = pairs(world);
+        self.view = aero_script::view_of(world, world.me);
+        let parent = self.view.and_then(|v| row_of::<Place>(world, v.index)).map(|p| p.parent).filter(|p| world.is_alive(*p));
+        self.leader = parent.and_then(|p| Some((p, *row_of::<Mover>(world, p.index)?, row_of::<Walker>(world, p.index).map_or(0.6, |w| w.height * 0.35))));
     }
 
     fn collect_flat(&mut self, world: &World) {
@@ -194,13 +203,31 @@ impl Scene {
     pub fn eye(&self, from: Option<Entity>, part: f32) -> Eye {
         let found = match from {
             Some(e) => Some((e, self.cameras.iter().find(|c| c.0 == e).map_or(Camera::default(), |c| c.1))),
-            None => self.cameras.iter().max_by_key(|c| (c.1.rank, u32::MAX - c.0.index)).copied(),
+            None => self.cameras.iter().find(|c| Some(c.0) == self.view).copied(),
         };
         let jumps = |e: Entity| self.paces.iter().any(|p| p.0 == e && p.1.is_none());
         match found.and_then(|(e, camera)| Some((self.place(e, if jumps(e) { 1.0 } else { part })?, camera))) {
-            Some((place, camera)) => Eye { place: if from.is_none() { self.shaken(place, &camera, part) } else { place }, camera },
+            Some((place, camera)) => Eye { place: if from.is_none() { self.shaken(self.turned(place, part), &camera, part) } else { place }, camera },
             None => Eye::default_view(),
         }
+    }
+
+    /// Where the eye is once the world knows how far its player has turned.
+    fn turned(&self, place: Affine, part: f32) -> Affine {
+        let look = self.ahead[0] + (self.ahead[1] - self.ahead[0]) * part;
+        let Some((leader, mover, height)) = self.leader.filter(|l| look != Vec2::ZERO && l.1.view < 2) else { return place };
+        let Some(at) = self.place(leader, part) else { return place };
+        let tilt = (mover.tilt + look.y).clamp(-1.45, 1.45) - mover.tilt;
+        let around = Quat::from_axis_angle(Vec3::Y, -look.x);
+        let rotation = (around * place.rotation * Quat::from_axis_angle(Vec3::X, tilt)).normalize();
+        let way = place.position - at.position;
+        let position = if mover.view == 0 {
+            at.position + around * way
+        } else {
+            let pivot = Vec3::Y * height;
+            at.position + pivot + rotation * (place.rotation.conjugate() * (way - pivot))
+        };
+        Affine { position, rotation, ..place }
     }
 
     /// A picture trembles, but nobody's aim does: only the eye moves.

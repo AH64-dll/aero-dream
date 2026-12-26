@@ -9,6 +9,7 @@ mod report;
 mod rescue;
 mod save;
 mod slots;
+mod together;
 #[cfg(test)]
 mod tests;
 

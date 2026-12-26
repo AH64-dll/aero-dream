@@ -103,7 +103,9 @@ fn lookup_world(world: &World, path: &str) -> Option<Value> {
     let entity_name = parts.next()?;
     let comp = parts.next()?;
     let field = parts.next()?;
-    let entity = world.names().get(entity_name).copied()?;
+    // Each player sees how their own figure is doing.
+    let own = if world.me > 0 { world.names().get(&format!("{entity_name}-p{}", world.me)) } else { None };
+    let entity = own.or_else(|| world.names().get(entity_name)).copied()?;
     world.get(entity, comp, field).ok()
 }
 

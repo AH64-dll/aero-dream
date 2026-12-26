@@ -12,23 +12,24 @@ pub enum Did {
     Is(f32),
 }
 
-/// For recordings.
-pub(crate) fn write(acts: &[(String, Did)]) -> Vec<u8> {
+/// For recordings, and for others who play along: those also learn which player it was.
+pub(crate) fn write(acts: &[(String, Did, Option<u32>)]) -> Vec<u8> {
     let mut out = Vec::new();
-    for (does, did) in acts {
+    for (does, did, who) in acts {
         put_text(&mut out, does);
         let (kind, value) = if let Did::Is(value) = did { (1, *value) } else { (0, 0.0) };
-        put_words(&mut out, &[kind, value.to_bits()]);
+        put_words(&mut out, &[kind | who.map_or(0, |w| (w + 1) << 8), value.to_bits()]);
     }
     out
 }
 
-pub(crate) fn read(bytes: &[u8]) -> Vec<(String, Did)> {
+pub(crate) fn read(bytes: &[u8]) -> Vec<(String, Did, Option<u32>)> {
     let mut r = Reader::new(bytes);
     let mut one = || {
         let does = r.text().ok()?.to_string();
         let (kind, value) = (r.u32().ok()?, f32::from_bits(r.u32().ok()?));
-        Some((does, if kind == 1 && value.is_finite() { Did::Is(value) } else { Did::Pressed }))
+        let did = if kind & 255 == 1 && value.is_finite() { Did::Is(value) } else { Did::Pressed };
+        Some((does, did, (kind >> 8).checked_sub(1)))
     };
     std::iter::from_fn(&mut one).collect()
 }
@@ -39,30 +40,60 @@ pub(crate) fn is_path(words: &str) -> bool {
     words.split('.').count() == 3 && words.split('.').all(good) && !words.starts_with(|c: char| c.is_ascii_digit())
 }
 
-/// Several things are separated by `;`: `go settings`, `back`, `quit`, `NAME.COMPONENT.FIELD=VALUE`, the same
-/// without a value (adds 1, or takes what the control shows), and anything else is an event with that name.
-pub(crate) fn act(ui: &mut UiSystem, world: &mut World, does: &str, did: Did) -> Result<(), String> {
+/// The copy of a thing that belongs to who sits here: `hero.health.left` is that of `hero-p1` for player 1.
+pub(crate) fn mine(world: &World, one: &str) -> String {
+    let (path, rest) = one.split_at(one.find('=').unwrap_or(one.len()));
+    let path = path.trim();
+    if world.me == 0 || !is_path(path) {
+        return one.into();
+    }
+    let (name, field) = path.split_once('.').unwrap_or((path, ""));
+    let own = format!("{name}-p{}", world.me);
+    if world.names().contains_key(&own) { format!("{own}.{field}{rest}") } else { one.into() }
+}
+
+/// What only concerns this screen: `go settings`, `back`, `quit`, `listen prefs.keys.jump`, `together host`. `None` if it is about the world.
+pub(crate) fn own(ui: &mut UiSystem, one: &str) -> Option<Result<(), String>> {
+    if one == "back" {
+        ui.go_back();
+    } else if one == "quit" {
+        ui.quits = true;
+    } else if let Some(path) = one.strip_prefix("listen ") {
+        ui.listen(path.trim());
+    } else if let Some(wish) = one.strip_prefix("together ") {
+        ui.wishes.push(wish.trim().into());
+    } else if let Some(name) = one.strip_prefix("go ") {
+        if !ui.set_screen(name.trim()) {
+            return Some(Err(format!("no screen called '{}' (have: {})", name.trim(), ui.screens().join(" "))));
+        }
+    } else {
+        return None;
+    }
+    Some(Ok(()))
+}
+
+/// For the sound that buttons make.
+pub(crate) fn click(world: &mut World, did: Did) {
     if did == Did::Pressed {
-        // For the sound that buttons make.
         let kind = world.texts.put("click");
         world.events.send(Event { kind, source: Entity::NONE, target: Entity::NONE, value: 1.0, at: Vec3::ZERO });
     }
+}
+
+/// Several things are separated by `;`: those of `own`, `NAME.COMPONENT.FIELD=VALUE`, the same without a value (adds 1,
+/// or takes what the control shows), and anything else is an event with that name, from what the player `who` controls.
+pub(crate) fn act(ui: &mut UiSystem, world: &mut World, does: &str, did: Did, who: u32) -> Result<(), String> {
     for one in does.split(';').map(str::trim).filter(|o| !o.is_empty()) {
         let (path, value) = one.split_once('=').map_or((one, None), |(p, v)| (p.trim(), Some(v.trim())));
-        if one == "back" {
-            ui.go_back();
-        } else if one == "quit" {
-            ui.quits = true;
-        } else if let Some(name) = one.strip_prefix("go ") {
-            if !ui.set_screen(name.trim()) {
-                return Err(format!("no screen called '{}' (have: {})", name.trim(), ui.screens().join(" ")));
-            }
+        if let Some(done) = own(ui, one) {
+            done?;
         } else if is_path(path) {
             set(world, path, value, did).map_err(|why| format!("does={one}: {why}"))?;
         } else {
             let value = if let Did::Is(value) = did { value } else { 1.0 };
             let kind = world.texts.put(one);
-            world.events.send(Event { kind, source: Entity::NONE, target: Entity::NONE, value, at: Vec3::ZERO });
+            let source = aero_script::figure_of(world, who).unwrap_or(Entity::NONE);
+            world.events.send(Event { kind, source, target: Entity::NONE, value, at: Vec3::ZERO });
         }
     }
     Ok(())

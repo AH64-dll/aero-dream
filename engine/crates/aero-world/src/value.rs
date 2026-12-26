@@ -136,7 +136,7 @@ impl Value {
     }
 
     /// Up to 16 bytes, little-endian.
-    pub(crate) fn to_bytes(self) -> [u8; 16] {
+    pub fn to_bytes(self) -> [u8; 16] {
         let mut out = [0u8; 16];
         let mut words = |all: &[u32]| {
             for (i, w) in all.iter().enumerate() {
@@ -157,7 +157,7 @@ impl Value {
         out
     }
 
-    pub(crate) fn from_bytes(kind: Kind, bytes: &[u8]) -> Value {
+    pub fn from_bytes(kind: Kind, bytes: &[u8]) -> Value {
         let word = |i: usize| match bytes.get(i * 4..i * 4 + 4) {
             Some(b) => u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
             None => 0,

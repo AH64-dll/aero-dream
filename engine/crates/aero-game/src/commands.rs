@@ -5,7 +5,7 @@ use aero_host::Trial;
 use aero_live::{ticks, view::Feed, Engine, Pilot, Reply};
 use aero_world::World;
 
-const COMMANDS: [(&str, bool, &str); 14] = [
+const COMMANDS: [(&str, bool, &str); 18] = [
     ("play", true, "play forward+sprint 2s, look left 30, face door 1s, jump, until see guard or hurt - acts as the player, then tells what is seen and heard"),
     ("shot", true, "shot [CAMERA] [WIDTH] [names] - a picture, 512 wide. names: writes on things what they are called"),
     ("look", true, "look [CAMERA] - what is in view, in words. Cheaper than a picture"),
@@ -19,12 +19,20 @@ const COMMANDS: [(&str, bool, &str); 14] = [
     ("module", false, "module NAME FILE.so - tries new code on a copy, then swaps it"),
     ("log", false, "log [LINES] - what scripts wrote"),
     ("perf", false, "perf - microseconds per tick, and the worst tick of the last ten seconds"),
+    ("host", false, "host [PORT] - others can join this game from their computers. The entity with 'guests' is copied for each"),
+    ("join", false, "join [ADDRESS[:PORT]] - plays in somebody's game. Without an address it looks in this network"),
+    ("players", true, "players - who plays together, and how far they are behind"),
+    ("leave", false, "leave - ends playing together"),
     ("quit", false, "quit"),
 ];
 
 impl Engine for Game {
     fn world(&mut self) -> &mut World {
         &mut self.world
+    }
+
+    fn allows(&self, verb: &str) -> Result<()> {
+        self.guest_may(verb)
     }
 
     fn edited(&mut self) {
@@ -49,12 +57,12 @@ impl Engine for Game {
         let lines = self.log.len();
         let mine = std::mem::replace(&mut self.world, world);
         for _ in 0..count {
-            self.play(Default::default());
+            self.play(&[]);
         }
         let after = std::mem::replace(&mut self.world, mine);
         self.log.truncate(lines);
         // The systems remember the copy now, so they get their own state back.
-        self.restore(&before)?;
+        self.restore(&before, false)?;
         self.recorder = recorder;
         Ok(after)
     }
@@ -110,6 +118,13 @@ impl Engine for Game {
             "replay" => Reply::Now(self.replay_file(first)),
             "log" => Reply::Now(self.last_lines(first)),
             "perf" => Reply::Now(Ok(self.costs())),
+            "host" => Reply::Now(match first.map_or(Ok(aero_net::PORT), str::parse) {
+                Ok(port) => self.host(port),
+                Err(_) => Err("write: host, or: host 6464".into()),
+            }),
+            "join" => Reply::Now(self.join(first)),
+            "players" => Reply::Now(self.who_plays()),
+            "leave" => Reply::Now(self.leave()),
             "quit" => {
                 self.quit = true;
                 Reply::Now(Ok("bye".into()))

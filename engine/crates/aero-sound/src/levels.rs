@@ -64,7 +64,7 @@ impl SoundSystem {
     }
 
     fn send_levels(&mut self, world: &World) {
-        let l = rows::<Loudness>(world).1.first().copied().unwrap_or_default();
+        let l = aero_script::components::own::<Loudness>(world).unwrap_or_default();
         let mut all = [1.0; 6];
         all[BUS_MASTER] = l.all;
         all[BUS_MUSIC] = l.music;

@@ -187,7 +187,7 @@ impl Show {
         if eye.camera.flat <= 0.0 {
             return None;
         }
-        let player = world.table("controls").ok()?.entities().first().and_then(|e| world.entity(*e))?;
+        let player = aero_script::figure_of(world, world.me)?;
         let place = self.scene.place(player, 1.0)?;
         let local = eye.place.rotation.conjugate() * (place.position - eye.place.position);
         Some([local.x, local.y])

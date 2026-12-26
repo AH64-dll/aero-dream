@@ -54,6 +54,8 @@ impl Udp {
     pub fn open(port: u16) -> Result<Udp> {
         let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).map_err(|e| format!("port {port}: {e}"))?;
         socket.set_nonblocking(true).map_err(|e| e.to_string())?;
+        // To look for hosts in the same network. Without it, only `join` without an address fails.
+        let _ = socket.set_broadcast(true);
         Ok(Udp(socket))
     }
 
