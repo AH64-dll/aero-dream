@@ -36,6 +36,52 @@ pub fn cook_full_model(
     cook(model, parts, missing_textures, false, pool)
 }
 
+/// Makes one vertex of all that are the same in everything that is drawn: many files and shapes have three for each
+/// triangle, and then only 21 triangles fit into a cluster.
+fn join_alike(m: &mut aero_model::MeshData) {
+    let count = m.positions.len();
+    let has = |n: usize| n == count;
+    let (uv, color, skin) = (has(m.uv0.len()), has(m.colors.len()), has(m.joints.len()) && has(m.weights.len()));
+    let key = |i: usize| {
+        let p = m.positions[i].to_array().map(|v| (v + 0.0).to_bits());
+        let u = if uv { m.uv0[i].to_array().map(|v| (v + 0.0).to_bits()) } else { [0; 2] };
+        let c = if color { m.colors[i].to_array().map(f32::to_bits) } else { [0; 4] };
+        let s = if skin { (m.joints[i], m.weights[i].to_array().map(f32::to_bits)) } else { ([0; 4], [0; 4]) };
+        (p, aero_cluster::fold(m.normals[i]), u, c, s)
+    };
+    let mut order: Vec<_> = (0..count).map(|i| (key(i), i as u32)).collect();
+    order.sort_unstable();
+    let mut first = vec![0u32; count];
+    for same in order.chunk_by(|a, b| a.0 == b.0) {
+        same.iter().for_each(|(_, i)| first[*i as usize] = same[0].1);
+    }
+    // The first ones move together, in their old order.
+    let mut to = vec![0u32; count];
+    let mut left = 0usize;
+    for i in 0..count {
+        if first[i] != i as u32 {
+            continue;
+        }
+        to[i] = left as u32;
+        m.positions[left] = m.positions[i];
+        m.normals[left] = m.normals[i];
+        if uv { m.uv0[left] = m.uv0[i]; }
+        if color { m.colors[left] = m.colors[i]; }
+        if skin { (m.joints[left], m.weights[left]) = (m.joints[i], m.weights[i]); }
+        left += 1;
+    }
+    m.positions.truncate(left);
+    m.normals.truncate(left);
+    if uv { m.uv0.truncate(left); }
+    if color { m.colors.truncate(left); }
+    if skin {
+        m.joints.truncate(left);
+        m.weights.truncate(left);
+    }
+    // Numbers past the end stay past the end, where they are found and refused.
+    m.indices.iter_mut().for_each(|i| *i = first.get(*i as usize).map_or(u32::MAX, |f| to[*f as usize]));
+}
+
 /// `is_exact` leaves out the coarser versions.
 fn cook(model: &Model, parts: &[DrawPart], missing_textures: &[String], is_exact: bool, pool: &Pool) -> Result<CookedModelData> {
     let mut strings = StrIntern::new();
@@ -75,8 +121,13 @@ fn cook(model: &Model, parts: &[DrawPart], missing_textures: &[String], is_exact
 
         if part.mode == PrimitiveMode::Triangles && !part.mesh.positions.is_empty() && !part.mesh.indices.is_empty() {
             let mut m = part.mesh.clone();
+            // Morphs and pieces of broken things count on the numbers of the vertices.
+            let keeps_numbers = has_m || is_exact;
             if m.normals.len() != m.positions.len() {
                 aero_model::compute_normals(&mut m);
+            }
+            if !keeps_numbers {
+                join_alike(&mut m);
             }
             let uvs = if m.uv0.len() == m.positions.len() {
                 m.uv0.clone()
@@ -98,7 +149,7 @@ fn cook(model: &Model, parts: &[DrawPart], missing_textures: &[String], is_exact
                 shape.joints = m.joints;
                 shape.weights = m.weights;
             }
-            shape.has_morphs = has_m || is_exact;
+            shape.has_morphs = keeps_numbers;
             if let Ok(cut) = shape.cut_parallel(pool) {
                 bounds.min = bounds.min.min(cut.bounds.min);
                 bounds.max = bounds.max.max(cut.bounds.max);

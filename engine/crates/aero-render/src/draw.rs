@@ -74,6 +74,8 @@ struct Lists {
     /// The camera's two passes, then one for each cascade.
     drawn: Vec<Buffer>,
     later: Buffer,
+    /// For each view, the parts of large things that need a look at their clusters.
+    large: Vec<Buffer>,
 }
 
 pub struct Renderer {
@@ -124,6 +126,7 @@ struct CullPush {
     frame: u64,
     list: u64,
     later: u64,
+    large: u64,
     view: u32,
     pass: u32,
 }
@@ -325,12 +328,14 @@ impl Renderer {
             return Ok(());
         }
         if let Some(old) = self.lists.take() {
-            old.drawn.iter().chain([&old.later]).for_each(|b| gpu.destroy_buffer(b));
+            old.drawn.iter().chain(&old.large).chain([&old.later]).for_each(|b| gpu.destroy_buffer(b));
         }
         let room = count.next_power_of_two().max(4096);
         let mut list = || gpu.buffer(32 + room as u64 * 8, Memory::Gpu);
         let drawn = (0..2 + CASCADES).map(|_| list()).collect::<Result<Vec<_>>>()?;
-        self.lists = Some(Lists { room, drawn, later: list()? });
+        let later = list()?;
+        let large = (0..1 + CASCADES).map(|_| gpu.buffer(16 + room as u64 * 4, Memory::Gpu)).collect::<Result<Vec<_>>>()?;
+        self.lists = Some(Lists { room, drawn, later, large });
         Ok(())
     }
 
@@ -801,20 +806,28 @@ impl Renderer {
         let none = c.room(16)?;
         none.write(0, &[0u32, 1, 1, 0]);
         c.copy(&none, &lists.later, 0);
+        for large in &lists.large {
+            c.copy(&none, large, 0);
+        }
         c.barrier(Commands::COPY, Commands::COMPUTE);
-        let count = [chunks.min(32768), chunks.div_ceil(32768).max(1), 1];
         let push = |list: usize, view: usize, pass: u32| CullPush {
             frame,
             list: lists.drawn[list].address,
             later: lists.later.address,
+            large: lists.large[view].address,
             view: view as u32,
             pass,
         };
         let ready = Commands::INDIRECT | Commands::RASTER | Commands::COMPUTE;
         c.zone("cull", |c| {
             let views = if shadows_from_image { 1 + CASCADES } else { 1 };
-            for (list, view) in [(0, 0), (2, 1), (3, 2), (4, 3), (5, 4)].into_iter().take(views) {
-                c.dispatch(&cull, &push(list, view, 0), count);
+            let all = [(0, 0), (2, 1), (3, 2), (4, 3), (5, 4)];
+            for (list, view) in all.into_iter().take(views) {
+                c.dispatch(&cull, &push(list, view, 0), [chunks.div_ceil(64).max(1), 1, 1]);
+            }
+            c.barrier(Commands::COMPUTE, Commands::COMPUTE | Commands::INDIRECT);
+            for (list, view) in all.into_iter().take(views) {
+                c.dispatch_indirect(&cull, &push(list, view, 2), &lists.large[view], 0);
             }
         });
         c.barrier(Commands::COMPUTE, ready);

@@ -20,6 +20,9 @@ pub struct MeshData {
     /// How far the triangles for rays may be from the finest ones, in metres.
     pub ray_error: f32,
     pub unit: f32,
+    /// The one cluster that stands for all others when they are far, or `NONE_U32`.
+    pub top: u32,
+    pub pad: u32,
 }
 
 pub type Rows = [Vec4; 3];

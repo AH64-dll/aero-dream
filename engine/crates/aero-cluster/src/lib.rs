@@ -20,6 +20,7 @@ pub mod compact;
 pub mod cut;
 pub mod foliage;
 pub mod levels;
+mod loose;
 pub mod simplify;
 mod simplify_math;
 mod topology;

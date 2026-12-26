@@ -7,13 +7,15 @@ use crate::types::{fold, Vertex};
 use aero_math::Vec3;
 use std::collections::BinaryHeap;
 
-/// Simplifies one group's triangles down toward `target`, locking `stays_places`.
+/// Simplifies one group's triangles down toward `target`, locking `stays_places`. `is_loose` lets hard edges and open
+/// borders move too: a corner without a partner takes the one that looks most like it.
 pub(crate) fn simplify_group(
     triangles: &[[u32; 3]],
     target: usize,
     attrs: &GroupAttrs<'_>,
     stays_places: &[bool],
     new_vert_base: u32,
+    is_loose: bool,
 ) -> SimplifyOut {
     let mut new_verts = GroupNewVerts::default();
     if triangles.is_empty() || target >= triangles.len() {
@@ -89,7 +91,7 @@ pub(crate) fn simplify_group(
         }
     }
 
-    lock_edges(&mut edge_cnt, &mut places, &tris, &adj);
+    lock_edges(&mut edge_cnt, &mut places, &tris, &adj, is_loose);
     for (pi, list) in adj.iter().enumerate() {
         if list.len() > 256 {
             places[pi].locked = true;
@@ -182,8 +184,14 @@ pub(crate) fn simplify_group(
             let t = tris[ti as usize];
             let Some(cf) = t.iter().find(|c| c.1 == from) else { continue };
             if !pairs.iter().any(|p| p.0 == cf.0) {
-                valid = false;
-                break;
+                let normal = attr_norm(cf.0, new_vert_base, attrs, &new_verts);
+                let all = adj[to as usize].iter().filter(|t| alive[**t as usize]).flat_map(|t| tris[*t as usize]).filter(|c| c.1 == to);
+                let like = |c: &(u32, u32)| attr_norm(c.0, new_vert_base, attrs, &new_verts).dot(normal);
+                let Some(best) = all.max_by(|a, b| like(a).total_cmp(&like(b))).filter(|_| is_loose) else {
+                    valid = false;
+                    break;
+                };
+                pairs.push((cf.0, best.0));
             }
             if !t.iter().any(|c| c.1 == to) && !tri_ok(t, from, to, opt_pos, &places) {
                 valid = false;
@@ -312,6 +320,7 @@ fn lock_edges(
     places: &mut [PlaceData],
     tris: &[[(u32, u32); 3]],
     adj: &[Vec<u32>],
+    is_loose: bool,
 ) {
     edge_cnt.sort_unstable();
     let mut i = 0usize;
@@ -340,9 +349,9 @@ fn lock_edges(
             let w = edge.length_squared() * 64.0;
             places[u as usize].planes.add(side, pa, w);
             places[v as usize].planes.add(side, pa, w);
-            places[u as usize].locked = true;
-            places[v as usize].locked = true;
-        } else if mult > 2 {
+            places[u as usize].locked |= !is_loose;
+            places[v as usize].locked |= !is_loose;
+        } else if mult > 2 && !is_loose {
             places[u as usize].locked = true;
             places[v as usize].locked = true;
         }

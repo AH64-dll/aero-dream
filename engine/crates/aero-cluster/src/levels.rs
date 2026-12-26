@@ -2,7 +2,8 @@
 use crate::cut::{cut_group_triangles, ChunkOut};
 use crate::foliage::simplify_foliage_group;
 use crate::simplify::simplify_group;
-use crate::simplify_math::{GroupAttrs, GroupNewVerts};
+use crate::loose::snap_group;
+use crate::simplify_math::{GroupAttrs, GroupNewVerts, SimplifyOut};
 use crate::types::Cut;
 use aero_jobs::Pool;
 use aero_math::{Aabb, Vec2, Vec3, Vec4};
@@ -92,7 +93,6 @@ pub(crate) fn add_levels(work: &mut WorkMesh, cut: &mut Cut, pool: &Pool) -> u32
             }
         }
 
-        let before = active.len();
         let groups_ref = &groups;
         let own_ref = &own;
         let clusters_ref = &cut.clusters;
@@ -144,12 +144,20 @@ pub(crate) fn add_levels(work: &mut WorkMesh, cut: &mut Cut, pool: &Pool) -> u32
                 is_seam: &work_ref.is_seam,
                 places: &work_ref.places,
             };
-            let simp = if work_ref.is_foliage {
+            let is_enough = |s: &SimplifyOut| s.triangles.len() * 10 <= tris.len() * 9;
+            let half = tris.len() / 2;
+            let mut simp = if work_ref.is_foliage {
                 simplify_foliage_group(&tris, &attrs, NEW_BASE)
             } else {
-                simplify_group(&tris, tris.len() / 2, &attrs, stays_ref, NEW_BASE)
+                simplify_group(&tris, half, &attrs, stays_ref, NEW_BASE, false)
             };
-            if simp.triangles.len() * 10 > tris.len() * 9 {
+            if !work_ref.is_foliage && !is_enough(&simp) {
+                simp = simplify_group(&tris, half, &attrs, stays_ref, NEW_BASE, true);
+                if !is_enough(&simp) {
+                    simp = snap_group(&tris, half, &attrs, stays_ref);
+                }
+            }
+            if !is_enough(&simp) {
                 res.kept = true;
                 return;
             }
@@ -303,7 +311,8 @@ pub(crate) fn add_levels(work: &mut WorkMesh, cut: &mut Cut, pool: &Pool) -> u32
         if any_merged {
             levels += 1;
         }
-        if !any_merged || active.len() >= before {
+        // Whatever merged has a tenth fewer triangles, so this ends even if the number of clusters stays for a while.
+        if !any_merged {
             break;
         }
     }

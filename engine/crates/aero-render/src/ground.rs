@@ -348,6 +348,7 @@ impl Grounds {
                 rays: shared.rays,
                 colors: buffer.address + starts[1],
                 unit: 1.0,
+                top: u32::MAX,
                 ..Default::default()
             };
             self.kept.insert(*key, Kept { mesh: mesh.clone(), data, buffer, structure: None });

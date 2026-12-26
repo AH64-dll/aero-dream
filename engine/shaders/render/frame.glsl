@@ -37,6 +37,8 @@ struct Mesh {
     vec4 whole;         // around all of a mesh that bends
     float ray_error;    // metres between the triangles for rays and the finest ones, at scale 1
     float unit;         // metres for a unit of the clusters' errors, at scale 1
+    uint top;           // the one cluster that stands for all others when they are far, or 0xffffffff
+    uint pad;
 };
 
 struct Instance {
