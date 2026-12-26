@@ -27,6 +27,10 @@ pub struct Targets {
     pub topped: Image,
     /// How far everything is, for those on top.
     pub topped_depth: Image,
+    /// The fastest movement in each square of 32 pixels, and near it.
+    pub moved: [Image; 2],
+    /// What is out of focus, from when somebody asks.
+    unsharp: Option<[Image; 2]>,
     pub bloom: Image,
     /// The picture, ready to be shown.
     pub output: Image,
@@ -96,6 +100,8 @@ impl Targets {
         ];
         let topped = gpu.image(&ImageDesc { format: Format::Rgba16f, target: true, ..full })?;
         let topped_depth = gpu.image(&ImageDesc { format: Format::R32f, ..full })?;
+        let squares = ImageDesc { width: width.div_ceil(32), height: height.div_ceil(32), format: Format::Rg16f, ..Default::default() };
+        let moved = [gpu.image(&squares)?, gpu.image(&squares)?];
         let small = output_size.map(|n| n.div_ceil(2));
         let bloom = gpu.image(&ImageDesc {
             width: small[0],
@@ -133,6 +139,8 @@ impl Targets {
             steady,
             topped,
             topped_depth,
+            moved,
+            unsharp: None,
             bloom,
             output,
             meter,
@@ -152,6 +160,17 @@ impl Targets {
         self.size = self.room.map(|n| ((n as f32 * part.clamp(0.25, 1.0)) as u32).clamp(16, n));
     }
 
+    pub(crate) fn unsharp(&mut self, gpu: &mut Gpu) -> Result<[Image; 2]> {
+        if let Some(known) = self.unsharp {
+            return Ok(known);
+        }
+        let [width, height] = self.output_size.map(|n| n.div_ceil(2));
+        let desc = ImageDesc { width, height, format: Format::Rgba16f, ..Default::default() };
+        let made = [gpu.image(&desc)?, gpu.image(&desc)?];
+        self.unsharp = Some(made);
+        Ok(made)
+    }
+
     /// Forgets earlier frames, for a cut to another view.
     pub fn cut(&mut self) {
         self.frames = 0;
@@ -159,7 +178,7 @@ impl Targets {
 
     pub fn destroy(self, gpu: &mut Gpu) {
         let [a, b] = self.steady;
-        self.lamps.iter().chain(self.lamps_calm.iter().flatten()).chain(&self.sun_seen).chain(&self.fog).chain(&self.mirror).chain(self.gathered.iter().flatten()).for_each(|i| gpu.destroy_image(i));
+        self.lamps.iter().chain(self.lamps_calm.iter().flatten()).chain(&self.sun_seen).chain(&self.fog).chain(&self.mirror).chain(&self.moved).chain(self.unsharp.iter().flatten()).chain(self.gathered.iter().flatten()).for_each(|i| gpu.destroy_image(i));
         self.probes.destroy(gpu);
         self.kept.destroy(gpu);
         for image in [

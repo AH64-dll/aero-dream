@@ -30,19 +30,27 @@ void main() {
     vec2 at = ((vec2(pixel) + 0.5) / f.size - motion) * f.size_before - 0.5;
     ivec2 base = ivec2(floor(at));
     vec2 share = at - vec2(base);
-    vec4 old_came = vec4(0), old_whole = vec4(0);
-    float sum = 0.0, sun = texelFetch(textures[push.sun], pixel, 0).r, old_sun = 0.0;
-    if ((f.flags & FIRST_FRAME) == 0u) {
+    bool has_lamps = f.light_count != 0u;
+    vec3 old_came = vec3(0), old_whole = vec3(0);
+    float sum = 0.0, sun = texelFetch(textures[push.sun], pixel, 0).r, old_sun = 0.0, old_count = 0.0;
+    if ((f.flags & FIRST_FRAME) == 0u && all(greaterThanEqual(base, ivec2(-1))) && all(lessThan(base, ivec2(f.size_before)))) {
+        // Four neighbours at once: below left, below right, above right, above left.
+        vec2 uv = vec2(base + 1) / vec2(textureSize(textures[push.old_came], 0));
+        const ivec2 steps[4] = ivec2[4](ivec2(0, 1), ivec2(1, 1), ivec2(1, 0), ivec2(0, 0));
+        vec4 fars = textureGather(sampler2D(textures[push.old_came], samplers[SHARP_CLAMP]), uv, 3);
+        vec4 counts = textureGather(sampler2D(textures[push.old_whole], samplers[SHARP_CLAMP]), uv, 3);
+        vec4 suns = textureGather(sampler2D(textures[push.old_sun], samplers[SHARP_CLAMP]), uv, 0);
         for (int i = 0; i < 4; i++) {
-            ivec2 step = ivec2(i & 1, i >> 1), p = base + step;
-            if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, ivec2(f.size_before)))) continue;
-            vec4 c = texelFetch(textures[push.old_came], p, 0);
-            if (abs(c.a - far) > 0.08 * far) continue;
-            vec2 w2 = mix(1.0 - share, share, vec2(step));
+            ivec2 p = base + steps[i];
+            if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, ivec2(f.size_before))) || abs(fars[i] - far) > 0.08 * far) continue;
+            vec2 w2 = mix(1.0 - share, share, vec2(steps[i]));
             float w = w2.x * w2.y;
-            old_came += c * w;
-            old_whole += texelFetch(textures[push.old_whole], p, 0) * w;
-            old_sun += texelFetch(textures[push.old_sun], p, 0).r * w;
+            if (has_lamps) {
+                old_came += texelFetch(textures[push.old_came], p, 0).rgb * w;
+                old_whole += texelFetch(textures[push.old_whole], p, 0).rgb * w;
+            }
+            old_sun += suns[i] * w;
+            old_count += counts[i] * w;
             sum += w;
         }
     }
@@ -51,21 +59,23 @@ void main() {
         old_came /= sum;
         old_whole /= sum;
         old_sun /= sum;
-        count = old_whole.a;
+        count = old_count / sum;
     }
     vec3 n = texelFetch(textures[f.normal], pixel, 0).xyz;
     // Fewer past frames, wider search.
     float radius = max(18.0 / (1.0 + count), 2.2) * clamp(f.size.y / 1080.0, 0.7, 2.0) + 0.8;
     float turned = dither(uvec2(pixel), f.number);
     float weights = 1.0;
-    for (uint i = 0u; i < 8u; i++) {
-        ivec2 p = pixel + ivec2(round(disc(i, 8u, turned) * radius));
+    // What has been seen often needs less help.
+    uint looks = count > 8.0 ? 4u : 8u;
+    for (uint i = 0u; i < looks; i++) {
+        ivec2 p = pixel + ivec2(round(disc(i, looks, turned) * radius));
         if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, ivec2(f.size)))) continue;
         vec4 c = texelFetch(textures[push.came], p, 0);
         float facing = dot(texelFetch(textures[f.normal], p, 0).xyz, n);
         float w = exp(-abs(c.a - far) / (0.01 * far) * 0.7) * smoothstep(0.8, 0.98, facing);
         if (c.a <= 0.0 || w < 0.01) continue;
-        if (f.light_count != 0u) {
+        if (has_lamps) {
             came.rgb += c.rgb * w;
             whole.rgb += texelFetch(textures[push.whole], p, 0).rgb * w;
         }
@@ -76,12 +86,12 @@ void main() {
     whole.rgb /= weights;
     sun /= weights;
     // Something moved: the past is worth less.
-    float now_lit = luminance(came.rgb) / max(luminance(whole.rgb), 1e-6), was_lit = luminance(old_came.rgb) / max(luminance(old_whole.rgb), 1e-6);
+    float now_lit = luminance(came.rgb) / max(luminance(whole.rgb), 1e-6), was_lit = luminance(old_came) / max(luminance(old_whole), 1e-6);
     float change = max(abs(now_lit - was_lit), abs(sun - old_sun)) - 1.2 / sqrt(weights);
     if (change > 0.0) count *= 1.0 - clamp(change * 3.0, 0.0, 0.8);
     count = min(count, LONGEST - 1.0);
     float part = 1.0 / (count + 1.0);
     imageStore(images[push.to_sun], pixel, vec4(mix(old_sun, sun, part)));
-    imageStore(images[push.to_came], pixel, vec4(mix(old_came.rgb, came.rgb, part), far));
-    imageStore(images[push.to_whole], pixel, vec4(mix(old_whole.rgb, whole.rgb, part), count + 1.0));
+    imageStore(images[push.to_came], pixel, vec4(mix(old_came, came.rgb, part), far));
+    imageStore(images[push.to_whole], pixel, vec4(mix(old_whole, whole.rgb, part), count + 1.0));
 }

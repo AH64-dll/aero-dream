@@ -86,6 +86,8 @@ component! {
         /// Metres to what is sharp. 0 keeps everything sharp.
         focus: f32 = 0.0, 0.0..=10000.0;
         rank: i32 = 0;
+        /// How soft things get that are out of focus. 1 is a usual portrait lens.
+        soft: f32 = 1.0, 0.0..=10.0;
     }
 
     /// A solid thing that falls, collides and is pushed.
@@ -270,6 +272,7 @@ component! {
         warmth: f32 = 0.0, -1.0..=1.0;
         vignette: f32 = 0.15, 0.0..=1.0;
         grain: f32 = 0.0, 0.0..=1.0;
+        /// How long the shutter is open: 0 never smears, 0.5 is what films do, 1 smears all of the way.
         motion_blur: f32 = 0.3, 0.0..=1.0;
         /// 0 is black, 1 is the whole picture.
         fade: f32 = 1.0, 0.0..=1.0;

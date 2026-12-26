@@ -194,7 +194,7 @@ impl Show {
     pub fn shoot(&mut self, game: &Game, shot: &Shot, folder: &std::path::Path) -> Result<String> {
         let from = if shot.from.is_empty() { None } else { Some(game.world.find(&shot.from)?) };
         let height = (shot.width * self.size[1] / self.size[0]).clamp(64, 4096);
-        let eye = self.scene.eye(from, 1.0);
+        let (eye, before) = (self.scene.eye(from, 1.0), self.scene.eye(from, 0.0));
         let name = |s: &Sight| seen(&game.world, s, None).map(|s| s.name);
         let name: Option<&dyn Fn(&Sight) -> Option<String>> = if shot.names { Some(&name) } else { None };
         self.renderer.waits = true;
@@ -205,10 +205,10 @@ impl Show {
                 all.borrow_mut().extend(seen(&game.world, s, own));
                 None
             };
-            Picture::named(&mut self.gpu, &mut self.renderer, &self.scene, &eye, [shot.width, height], Some(&note))?;
+            Picture::named(&mut self.gpu, &mut self.renderer, &self.scene, &eye, &before, [shot.width, height], Some(&note))?;
             return Ok(aero_game::sight(&all.borrow()));
         }
-        let picture = Picture::named(&mut self.gpu, &mut self.renderer, &self.scene, &eye, [shot.width, height], name)?;
+        let picture = Picture::named(&mut self.gpu, &mut self.renderer, &self.scene, &eye, &before, [shot.width, height], name)?;
         let png = encode_png(picture.width, picture.height, PngColor::Rgba, &picture.pixels).map_err(|e| e.to_string())?;
         // Old ones are written over, so that a long session doesn't fill the disk.
         self.shots = self.shots % 64 + 1;

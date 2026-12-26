@@ -25,7 +25,11 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const COMPUTE: [&str; 39] = [
+const COMPUTE: [&str; 43] = [
+    "render/moved.comp",
+    "render/blur.comp",
+    "render/unsharp.comp",
+    "render/focus.comp",
     "render/air_wall.comp",
     "render/air_turns.comp",
     "render/air_move.comp",
@@ -169,6 +173,23 @@ fn groups(size: [u32; 2]) -> [u32; 3] {
 
 fn level_size(size: [u32; 2], level: u32) -> [u32; 2] {
     size.map(|n| (n >> level).max(1))
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct LensPush<const N: usize> {
+    frame: u64,
+    to: [u32; N],
+    number: [f32; 2],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct FocusPush {
+    frame: u64,
+    to: [u32; 3],
+    number: [f32; 2],
+    unsharp: u32,
 }
 
 const COMPUTE_TO_COMPUTE: (u64, u64) = (Commands::COMPUTE, Commands::COMPUTE);
@@ -517,10 +538,12 @@ impl Renderer {
         let [history, next] = if targets.frames % 2 == 0 { targets.steady } else { [targets.steady[1], targets.steady[0]] };
         let now = scene.seconds + (part as f64 - 1.0) * scene.dt as f64;
         let has_splashes = self.effects.has_splashes(now, &self.library);
-        let is_topped = !(scene.sprites.is_empty() && scene.words.is_empty() && self.tags.is_empty() && scene.effects.is_empty() && !self.has_effects && !has_splashes);
+        let look = &scene.look;
+        let blurs = look.motion_blur > 0.0 && targets.frames > 0;
+        let is_focused = eye.camera.focus > 0.0 && eye.camera.soft > 0.0 && eye.camera.flat <= 0.0;
+        let is_topped = blurs || is_focused || !(scene.sprites.is_empty() && scene.words.is_empty() && self.tags.is_empty() && scene.effects.is_empty() && !self.has_effects && !has_splashes);
         self.has_effects = !scene.effects.is_empty() || has_splashes;
         let shown = if is_topped { targets.topped.texture } else { next.texture };
-        let look = &scene.look;
         let frame = FrameData {
             matrix,
             inverse_matrix: matrix.inverse(),
@@ -721,6 +744,40 @@ impl Renderer {
         let also = if is_topped { targets.topped.storage } else { 0 };
         c.zone("steady", |c| c.dispatch(&join, &To { frame, to: [next.storage, also, targets.topped_depth.storage] }, full));
         c.barrier(from, to);
+        if blurs {
+            // Pictures may come faster or slower than 60 times a second, but the shutter stays open for the same time.
+            let longer = look.motion_blur * (1.0 / 60.0 / seconds.max(1e-4)).clamp(0.1, 4.0);
+            let (moved, blur) = (get("render/moved.comp")?, get("render/blur.comp")?);
+            let [first, second] = &targets.moved;
+            c.zone("motion blur", |c| {
+                let squares = groups([first.desc.width, first.desc.height]);
+                c.dispatch(&moved, &LensPush { frame, to: [0, first.storage], number: [longer, 0.0] }, squares);
+                c.barrier(from, to);
+                c.dispatch(&moved, &LensPush { frame, to: [first.texture, second.storage], number: [longer, 0.0] }, squares);
+                c.barrier(from, to);
+                let to = [second.texture, next.texture, targets.topped_depth.texture, targets.topped.storage];
+                c.dispatch(&blur, &LensPush { frame, to, number: [longer, 0.0] }, full);
+            });
+            c.barrier(from, to);
+        }
+        if is_focused {
+            // 60 mm of glass in front of 85 mm, on film that is 24 mm high, sees 16 degrees. For the wider views of games
+            // a third of that looks as soft: the radius of a point's disc.
+            let wide = 0.07 * eye.camera.soft;
+            let (unsharp, focus) = (get("render/unsharp.comp")?, get("render/focus.comp")?);
+            let [first, half] = targets.unsharp(c.gpu)?;
+            let (seen, depth) = (targets.topped, targets.topped_depth.texture);
+            c.zone("focus", |c| {
+                let number = [eye.camera.focus, wide];
+                let size = groups([half.desc.width, half.desc.height]);
+                c.dispatch(&unsharp, &LensPush { frame, to: [seen.texture, depth, first.storage], number }, size);
+                c.barrier(from, to);
+                c.dispatch(&unsharp, &LensPush { frame, to: [first.texture, 0, half.storage], number }, size);
+                c.barrier(from, to);
+                c.dispatch(&focus, &FocusPush { frame, to: [seen.texture, depth, seen.storage], number, unsharp: half.texture }, full);
+            });
+            c.barrier(from, to);
+        }
         if is_topped {
             self.draw_flat(c, targets, scene, eye, part, steady)?;
         }
