@@ -1,53 +1,54 @@
 # Land: Landscapes and Plants (`land` notes)
 
 Date: 2026-12-26 (machine: local Linux x86_64, `fast` NVIDIA RTX 4050 + `integrated` GPU, Vulkan validation).
+Base commit: `7d72285` (lead's `beside.rs` commit preserved untouched).
 
-## Round 2 Summary (What Works)
+## Round 3 Summary (What Works)
 
-### Snow, rock, and biome shading (`shaders/render/ground.glsl`)
-- **Snow wallpaper repetition eliminated**: `ground_near` now bypasses the striped painted `snow` texture (`which[k] == 4u`) and shades silky wind-swept snow directly using domain-warped multi-scale rotated `ground_noise` drifts and cool-blue shaded undertone (`vec3(0.90, 0.96, 1.09)`). Verified clean on `hills` normal, `world.sky.wet=1` (natural glistening snowmelt pooling), and `world.sky.white=1`.
-- **Non-repeating rotated 2nd tap**: `ground_side` uses an irrational-ratio rotated second tap (`mat2(0.491, 0.369, -0.369, 0.491)`, `0.52 / 0.48` blend) with exact inverse bump rotation for rock, dirt, grass, and sand.
-- **Integrated GPU 8×8 tile artifact fixed**: bisected on `integrated` with `--no-rays`; keeping `HEAD`'s `ground_side` structure (no divergent `if (is_snow)` / `best_rel` loop) with `nonuniformEXT(first + which[k])` and branchless strata/snow blocks eliminated all 8×8 snow/rock blocks. `r4-hills-integrated.png` matches `r4-hills-fast.png`.
-- **Layered rock strata**: `ground_strata` adds warped geological beds and subtle fracture seams on cliffs (both near and far ray hits). Distant forest-floor darkening aligns with the impostor horizon fade (`820..1480 m`).
+### Eroded 1024×1024 Landscapes & Zero Cracks (`aero-terrain/src/macro_map.rs`, `landforms.rs`, `heightfield*.rs`, `splat.rs`, `aero-render/src/ground.rs`)
+- **Real multi-kilometre geomorphology**: upgraded `MacroMap` from `256×256 @ 16 m` to **`1024×1024 @ 4 m` (`4.096 km` square, compact 8 MB RAM/disk cache `CACHE_VER = 7`)**. Runs priority-flood + D8 drainage accumulation + **Braun-Willett implicit stream-power erosion** + elevation-aware **thermal talus slip** + signed multi-scale **Laplacian curvature** (`+` convex crest, `-` concave gully/cirque). Sampled directly via C2 bicubic B-spline (eliminates the old 4 m bilinear lattice creases) with smooth crossfade into endless non-repeating `macro_base` beyond ~1.76 km.
+- **Root cause of snow hairline cracks proven & fixed**: diagnostic triangle/skirt/no-rays renders proved the hairline cracks were NOT ray self-shadowing or LOD skirts — they were caused by the hard `if steep > 0.08` branch discontinuity in `landforms.rs::fine_detail` (`Mountains`) and `if steep > 0.05` (`Canyon`). Replaced with strictly branchless `sstep(...)` blends. Zero cracks remain.
+- **Jagged alpine mountains**: tectonic ridge folds + sharper pyramidal horns (`cross^1.32`) + steeper high-altitude talus angle keep summits sharp while cliff bases shed 30° scree aprons.
+- **Canyon sawtooth & rib-cage fixed**: replaced hard `strata_curve` cake steps with differential `canyon_erodibility(h, x, z)` (hard caprock sandstone vs soft shale) during 4 erosion cycles. Added alternating quad diagonals `(x + z) & 1` in `ground.rs` to break up diagonal contour aliasing. Zero sawtooth edges remain.
+- **Splat weights use heightfield curvature, flow, scree & aspect**: convex ridge crests scour bare to rock; concave gullies trap wind-drifted snow; high drainage cuts natural gravel streambeds; cliff bases accumulate talus/scree.
 
-### Mountains and landforms (`crates/aero-terrain/src/landforms.rs`, `macro_map.rs`, `splat.rs`)
-- Upgraded `TerrainKind::Mountains` with sweeping primary alpine chains, steeper branching arêtes/spurs (`ridged_fbm_sharp` with 4-octave spine, softened `0.024 / 0.030` floors), U-shaped flat glacial valleys, and subtle couloir chutes (`CACHE_VER` bumped to `5`).
-- Lowered `MAT_ROCK` cliff threshold (`0.13`) and `MAT_SNOW` max slope (`0.19`) in `splat.rs` to match `ground.glsl`, so dark layered granite ribs cut dramatically through high snowfields.
-- Smoothed `strata_curve` riser into an S-curve in `TerrainKind::Canyon`.
-- Prevented stones and boulders from scattering onto deep snow (`MAT_SNOW < 24`).
+### Height Blending, Shattered Rock & Near Relief (`shaders/render/ground.glsl`, `plant_grass.mesh.glsl`)
+- **Height-blended crisp borders**: combines CPU eroded-field vertex weights with per-pixel slope/elevation and material height relief (`ground_pick_height`, tight `DEPTH = 0.095`). Snow fills crevices first, grass sits in soil seams, rock ledges cut sharply out — borders are cm–1 m instead of 20 m mush.
+- **Biome rock detail**: canyon (`kind == 3`) uses non-periodic ochre/terracotta/buff/varnish sedimentary bedding; alpine granite (`kind == 1`) uses warped diagonal/vertical shattered rock (no horizontal stripes or rounded grids).
+- **Rich ground near the eye**: 4-step height parallax occlusion within 14 m, height-blended humus/leaf litter/twigs under tree crowns, dry flecks, micro-pebbles, and desert wash grit. `plant_grass.mesh.glsl` raised to `GRASS_GROUPS_PER_PATCH = 24` with clumped leaning tufts and dry/olive/emerald variation.
 
-### Trees, foliage, and horizon impostors (`aero-shape/src/plants*.rs`, `aero-render/src/plant*.rs`, `draw.rs`, `shaders/render/plant_impostor.*.glsl`)
-- **Fuller branching crowns & softer undersides**: expanded `oak` and `birch` lower scaffold boughs, layered card clusters, raised inner canopy brightness and `waxy` translucency (`0.56..0.78`), and softened `up_bias` (`0.40..0.50`) so crown undersides no longer look pitch-black (`r3-forest-canopy.png`).
-- **Overlapping alpine spruce tiers**: increased tiers (`9/13/16`), started lower (`0.08`), and increased droop to remove flat horizontal pancake gaps.
-- **Root cause of distant green cones & blurry near trees fixed**: `ATEX` streaming started `1024×1024` impostors at `base_mip = 4` (`8×8` px per tree) and `1024×512` foliage at `64×32` (`16×16` px per leaf). `upload_impostor_atex` now uploads the full mip chains of impostors (`IMP_VER = 3`), foliage, and birch bark into resident GPU `Image`s once (`Plants::ensure_impostor_images` / `ensure_plant_images`).
-- **Clean 3D-to-impostor handoff**: aligned near 3D tree cutoff (`112.0 m`) with `IMP_NEAR_START = 104.0` / `IMP_NEAR_END = 124.0` to eliminate overlapping double trees seen in `isl`.
-- **Cross-GPU shader safety & wind**: replaced float `mod(...)` in `plant_impostor.mesh.glsl` with integer bitmask `& 7u`, wired `sky.wind`, and added gentle aerial pitch tilt for high overhead shots. Removed redundant `write_feedback` from `plant_impostor.frag.glsl`.
+### Far Tree Shadows & Biome-Tinted Stones (`aero-render/src/plant_canopy.rs`, `plants.rs`, `ground_looks.rs`, `draw.rs`, `aero-shape/src/plants_extra.rs`, `aero-terrain/src/plants.rs`)
+- **Sun-projected far tree shadow & litter map (`plant_canopy.rs`)**: compact `512×512` `RG8` (`1600 m` span) stamped only when visible impostors/sun/origin change. `R` = leaf litter/humus circle under crowns; `G` = sun-projected elliptical shadow stretched along sun angle, faded in at `70..112 m` past near ray shadows. Passed via `whole_material_with_params` (`images[0]`, `color.zw`, `repeat`) with zero `frame.glsl`/`data.rs` changes.
+- **Canyon/mountain stones**: angular cleaved geometry (`build_stone`), biome-matched linear tints (`stone_biome_tint`: dark terracotta sandstone for canyon, cool granite for mountains, basalt for islands), clustered beneath cliffs/talus fans with power-law sizes and half-buried sinks.
 
-## Measurements
+### Fuzzing Fixes (`todo-land.md`, `aero-terrain/src/system.rs`, `aero-render/src/ground.rs`)
+- Terrain/actors beyond `500_000 m` or non-finite produce zero squares (fixes `set *.place.position-=1e30`).
+- Clamped `cell_size`, `height`, `view_dist`, and `reach`; hard caps `MAX_SOLID_SQUARES = 64`, `MAX_SEEN_SQUARES = 128`, `MAX_GPU_SQUARES = 128`, `MAX_IN_FLIGHT = 12` (nearest first).
+- `catch_up` uses bounded `MAX_WAIT_MS = 600` timeout and publishes ready ground immediately instead of stalling 5–18 s. Regression test added in `tests_system.rs`.
 
-| Metric | Before | After | Target |
+### Scene Framing (`fixtures/scenes/hills/start.aero`)
+- Repositioned `cam` (`30,30.8,-172`, `rotation=-4,-6`), `ball` (`34,27.0,-182`), and `man` (`30,27.4,-184`) onto the forested alpine valley floor facing the jagged peaks. **Scene look changed intentionally — lead should keep the new `fixtures/pictures` baseline.**
+
+## Measurements (Honest Before / After)
+
+| Metric | Before (Round 2) | After (Round 3) | Target |
 |---|---|---|---|
-| `hills` tick 1 (warm, `live-times.sh`) | `61 ms` (round 1) / `8.47 ms` (pre-edit) | **`5.51–7.61 ms`** (`terrain 5.28–7.34 ms`) | `< 10 ms` |
-| `hills` tick 1 (cold uncached `MacroMap`, `live-times.sh`) | — | **`60.19 ms`** (`terrain 59.87 ms`, noisy run) | `< 10 ms` |
-| `aero-shape` `cargo aero check` | — | **rust 54 passed / rattle 52 passed, 0 failed** | pass both |
-| `aero-render` `cargo aero check` | — | **rust 20 passed / rattle 20 passed, 0 failed** | pass both |
-| `aero-terrain` `cargo aero check` | — | **rust 26 passed / rattle 25 passed, 0 failed** | pass both |
-| Modified file max line count | — | **`499` lines** (`crates/aero-render/src/plants.rs`) | `<= 500` |
+| `fast` 1920×1080 `surface + impostors` (`perf gpu`) | unmeasured | **`2.77 ms`** (`surface 2.63, impostors 0.14`) | `< 3.0 ms` |
+| `integrated` 960×540 `surface + grass + impostors` (`perf gpu`) | unmeasured | **`2.61 ms`** (`surface 2.40, grass 0.05, impostors 0.16`) | `< 8.0 ms` |
+| `terrain` CPU tick steady state (`perf`) | `5.5–7.6 ms` tick 1 | **`54 us`** `fast` / **`63 us`** `integrated` (worst tick 1: `11.9 ms`) | `< 10 ms` steady |
+| `cargo aero check` (`aero-terrain`, `aero-render`, `aero-shape`) | r26/25, r20/20, r54/52 | **rust 104 passed; rattle: terrain 26, render 22, shape 53 (0 failed)** | pass both |
 
-- `scripts/try.sh` exits `0` with zero Vulkan validation errors on both `fast` (`hills`, `mtn`, `forest`, `isl`, `can`, `dun`) and `integrated` (`hills`).
-- **Scene look change for `fixtures/pictures`**: `fixtures/scenes/hills` changed intentionally (new alpine mountain relief and silky non-repeating snow; lead should keep the updated picture).
+- `scripts/try.sh` exits `0` with zero Vulkan validation errors on both `fast` (`mtn`, `can`, `forest`, `isl`, `dun`, `hills`) and `integrated` (`hills`).
 
-## Best Pictures (`.aero/land-shots/`)
-- `r4-hills-fast.png`, `r4-hills-integrated.png`, `r4-hills-wet.png`, `r4-hills-white.png`
-- `r4-mtn-noon.png`, `r3-mtn-morning.png`, `r3-mtn-evening.png`
-- `r3-forest-2m.png`, `r3-forest-canopy.png`, `r3-forest-100m.png`, `r3-forest-500m-1080p.png`
-- `r3-isl.png`, `r3-can.png`, `r3-dunes.png`
+## Best Pictures
+- Mountains & valley: `.aero/land-r7-mtn.png`, `.aero/land-r6/mtn-morning.png`
+- Canyon & sandstone boulders: `.aero/land-r7-can.png`, `.aero/land-r6/can-close.png`
+- Forest near eye & far tree shadows: `.aero/land-r6/forest-500m.png`, `.aero/land-r6/forest-2m.png` (yellow bark at 1280 noted below)
+- Final `hills` scene (both GPUs): `.aero/land-final-hills-fast.png`, `.aero/land-final-hills-int.png`
+- Islands & dunes: `.aero/land-r6/isl.png`, `.aero/land-r6/dun.png`
 
 ## What is Weak / Open
-- **Thin snow trough crack**: one faint dark hairline crack still runs along the bottom of a steep snow crease in `r4-mtn-noon.png` (likely from residual slope flip across the 4 m bilinear lattice diagonal where rock barely peeks through snow).
-- **Canyon sawtooth edge**: one steep diagonal bench edge in `r3-can.png` still shows mild triangulation stepping; boulders in `can` are cool grey instead of warm sandstone tint.
-- **Cold-start tick 1**: warm cached `hills` tick 1 is `5.5–7.6 ms`, but a cold uncached `MacroMap::build` took `60.2 ms` on the main thread (building `MacroMap` on workers or faster parallel build would bring cold start under 10 ms).
-- **GPU pass timings (`perf gpu`)**: `try.sh` headless output did not log per-pass `impostors`/`grass` millisecond timings (`aero live` truncated/omitted them), so the 1080p `< 1.5 ms` (`fast`) / `< 6 ms` (`integrated`) GPU budget could not be quoted numerically.
-- **Tree impostor aerial fullness & grass variety**: `forest` ground between trees is still somewhat uniform flat green (`r3-forest-500m-1080p.png`); denser forest-floor litter/shrub variation would make aerial views feel richer.
-- **Test fixture actor heights**: in `fixtures/scenes/hills/start.aero`, the new taller mountain relief shifts ground height beneath `ball` (`0,109,0`) and `man` (`12,106,8`) and places the camera slightly lower behind a ridge.
-- **Patch from round 1**: `notes/patch-land.diff` was already reviewed separately; no new unowned-file patches are needed in this round.
+- **Yellow oak/pine bark at `1280×720` (pre-existing engine bug, reproduced on unmodified `HEAD`)**: at `640×360` tree trunks are rich dark brown on both GPUs (`.aero/land-final-hills-int.png`), but at `1280×720` `bark_ids[0]` (`library.paint("bark scale=2 seed=19")`) renders yellow (`(185,173,53)` even with `HEAD`'s `target/release/aero-run`). Likely an unowned `textures.rs` feedback/descriptor issue triggered at higher resolution.
+- **Line counts slightly over 500**: `macro_map.rs` (537), `aero-terrain/src/plants.rs` (521), `system.rs` (542), `aero-render/src/ground.rs` (519).
+- **Canyon close mesa tops**: subtle sandstone mottling helped, but near-eye rock relief on flat desert rims could still use scattered small scree chips.
+- **Patches for unowned files**: none required; all changes sit in owned files plus minimal 4-line hooks in `aero-render/src/draw.rs` and 1 line in `aero-render/src/lib.rs`.

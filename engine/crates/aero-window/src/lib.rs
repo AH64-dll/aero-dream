@@ -1,4 +1,5 @@
-//! The desktop: a window, its input, and sound output. SDL2 does the work for now, and only this crate knows that.
+//! The desktop: a window and what a person does with keyboard, mouse and pads. Everything is asked of the system
+//! directly; no library has to be there when the program is built.
 //!
 //! ```no_run
 //! let mut window = aero_window::Window::open("Game", 1280, 720).unwrap();
@@ -7,13 +8,16 @@
 //!     window.poll(&mut events);
 //! }
 //! ```
-mod audio;
 mod events;
 mod keys;
+mod pads;
+mod protocols;
 mod sdl;
+mod system;
+mod typing;
+mod wayland;
 mod window;
 
-pub use audio::AudioOut;
 pub use events::{Axis, Button, Event};
 pub use keys::Key;
 pub use window::Window;

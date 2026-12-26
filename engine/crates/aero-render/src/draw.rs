@@ -245,6 +245,9 @@ struct FocusPush {
 
 const COMPUTE_TO_COMPUTE: (u64, u64) = (Commands::COMPUTE, Commands::COMPUTE);
 
+/// From how far the shadows of leaves are those of triangles, in metres.
+const EXACT_LEAVES: f32 = 24.0;
+
 /// How long one picture may take to put new models on the GPU.
 const STOCK_TIME: Duration = Duration::from_millis(2);
 
@@ -357,7 +360,8 @@ impl Renderer {
             if self.stocks.get(name).is_some_and(|s| Rc::ptr_eq(&s.model, &model)) {
                 continue;
             }
-            let stock = Stock::upload(c, model)?;
+            let is_tree = name.starts_with("plant_") && !name.starts_with("plant_simple") && !name.starts_with("plant_flower");
+            let stock = Stock::upload(c, model, |look| is_tree && look.waxy > 0.35)?;
             if let Some(old) = self.stocks.insert(name.clone(), stock) {
                 old.destroy(c.gpu);
                 self.stock_changes += 1;
@@ -653,8 +657,10 @@ impl Renderer {
         })?;
         let has_ground = !squares.is_empty();
         if has_ground {
+            let sun_way = scene.sun(part).way;
+            let canopy = library.plants(|plan| self.plants.update_canopy(c, plan, eye.place.position, sun_way))?;
             let mut looks = self.looks(scene, ground_kind).to_vec();
-            looks.push(whole_material_with_params(kept.first_look(), ground_kind, ground_height));
+            looks.push(whole_material_with_params(kept.first_look(), ground_kind, ground_height, canopy));
             let whole = kept.look(&looks) + LAYERS as u32;
             let first = kept.instance_count();
             self.grounds.trace(&mut self.rays, first, &squares);
@@ -734,7 +740,7 @@ impl Renderer {
                     continue;
                 }
                 let parts = forms.entry(item.shape_name).or_insert_with(|| {
-                    self.stocks.get(item.shape_name).map_or_else(Vec::new, |stock| plant_parts(kept, item.shape_name, stock, plant_simple, [fol_ids, birch_ids, bark_ids]))
+                    self.stocks.get(item.shape_name).map_or_else(Vec::new, |stock| plant_parts(kept, item.shape_name, stock, plant_simple, [fol_ids, birch_ids, bark_ids], ground_kind))
                 });
                 if parts.is_empty() {
                     continue;
@@ -769,7 +775,10 @@ impl Renderer {
                     if add_ray {
                         if let (Some(st), Some(md)) = (part.structure, kept.try_data_of(part.material)) {
                             let md = *md;
-                            self.rays.add_still_mat(st, still_rows, inst_idx, &md);
+                            match part.leaves {
+                                Some(rough) => self.rays.add_leaves(st, rough, still_rows, inst_idx, &md, d2 < EXACT_LEAVES * EXACT_LEAVES),
+                                None => self.rays.add_still_mat(st, still_rows, inst_idx, &md),
+                            }
                         }
                     }
                 }

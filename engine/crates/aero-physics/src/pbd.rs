@@ -154,6 +154,17 @@ impl PbdSystem {
 
     /// Advances XPBD constraints, tearing, wind, and world collisions by `dt`.
     pub fn step(&mut self, world: &World, dt: f32, time: f32) {
+        self.step_with_capsules(world, dt, time, &[]);
+    }
+
+    /// Advances XPBD constraints including collision against dynamic walker capsules `(a, b, r)`.
+    pub fn step_with_capsules(
+        &mut self,
+        world: &World,
+        dt: f32,
+        time: f32,
+        capsules: &[(Vec3, Vec3, f32)],
+    ) {
         if dt <= 0.0 || !dt.is_finite() {
             return;
         }
@@ -166,13 +177,20 @@ impl PbdSystem {
                 self.velocities[pin.particle] = Vec3::ZERO;
             }
         }
-        // Predict positions under gravity + turbulent wind drag.
+        // Predict positions under gravity + turbulent wind flutter.
         let wind_len = self.wind.length();
+        let wind_side = if wind_len > 1e-4 {
+            let wd = self.wind / wind_len;
+            wd.cross(Vec3::Y).normalize_or(Vec3::X)
+        } else {
+            Vec3::X
+        };
         for i in 0..n {
             if self.inv_mass[i] <= 0.0 { continue; }
             let gust = if wind_len > 1e-4 {
-                let phase = time * 2.3 + i as f32 * 0.37;
-                self.wind * (1.0 + 0.35 * aero_math::sin(phase))
+                let phase = time * 4.5 + i as f32 * 0.61;
+                let flutter = wind_side * (0.22 * wind_len * aero_math::sin(phase * 1.37));
+                self.wind * (1.0 + 0.35 * aero_math::sin(phase)) + flutter
             } else {
                 Vec3::ZERO
             };
@@ -205,16 +223,29 @@ impl PbdSystem {
                 if wa > 0.0 { self.positions[l.a] += corr * wa; }
                 if wb > 0.0 { self.positions[l.b] -= corr * wb; }
             }
-            // Project particles outside world geometry using closest-point queries.
+            // Project particles outside world geometry and walker capsules.
             for i in 0..n {
                 if self.inv_mass[i] <= 0.0 { continue; }
-                let p = self.positions[i];
+                let mut p = self.positions[i];
                 if let Some(hit) = world.closest_point(p, self.particle_radius, &self.filter) {
                     if hit.distance < self.particle_radius {
-                        let push = self.particle_radius - hit.distance;
-                        self.positions[i] += hit.normal * push;
+                        p += hit.normal * (self.particle_radius - hit.distance);
                     }
                 }
+                for &(ca, cb, cr) in capsules {
+                    let ab = cb - ca;
+                    let ab2 = ab.length_squared();
+                    let t = if ab2 > 1e-8 { ((p - ca).dot(ab) / ab2).clamp(0.0, 1.0) } else { 0.0 };
+                    let closest = ca + ab * t;
+                    let d = p - closest;
+                    let dist = d.length();
+                    let min_d = cr + self.particle_radius;
+                    if dist < min_d {
+                        let nrm = if dist > 1e-5 { d / dist } else { Vec3::X };
+                        p = closest + nrm * min_d;
+                    }
+                }
+                self.positions[i] = p;
             }
         }
 
@@ -238,6 +269,17 @@ impl PbdSystem {
                 }
             }
         }
+    }
+
+    /// Total unstretched length along sequential rope particles `0..n-1`.
+    pub fn total_rope_length(&self) -> f32 {
+        let mut sum = 0.0f32;
+        for l in &self.links {
+            if l.b == l.a + 1 && !l.torn {
+                sum += l.rest_length;
+            }
+        }
+        sum
     }
 
     pub fn torn_count(&self) -> usize {

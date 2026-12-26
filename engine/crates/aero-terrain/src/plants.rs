@@ -280,10 +280,10 @@ pub fn scatter_plants_styled(
     let span = tile.tile_span();
     let mut out = Vec::new();
     let extras: &[(u8, f32, f32, u32)] = match kind {
-        TerrainKind::Hills => &[(3, 7.5, 0.30, 23), (4, 9.0, 0.18, 29), (5, 22.0, 0.14, 31), (6, 6.2, 0.24, 37)],
-        TerrainKind::Mountains => &[(3, 9.0, 0.26, 43), (4, 8.0, 0.26, 47), (5, 17.0, 0.24, 53)],
-        TerrainKind::Islands => &[(3, 8.5, 0.30, 67), (4, 10.0, 0.20, 71), (5, 20.0, 0.20, 73), (6, 7.5, 0.18, 79)],
-        TerrainKind::Canyon => &[(3, 12.5, 0.22, 83), (4, 9.0, 0.28, 89), (5, 18.0, 0.28, 97)],
+        TerrainKind::Hills => &[(3, 7.5, 0.30, 23), (4, 8.0, 0.22, 29), (5, 20.0, 0.16, 31), (6, 6.2, 0.24, 37)],
+        TerrainKind::Mountains => &[(3, 8.5, 0.28, 43), (4, 6.5, 0.40, 47), (5, 13.5, 0.34, 53)],
+        TerrainKind::Islands => &[(3, 8.5, 0.30, 67), (4, 9.0, 0.26, 71), (5, 17.0, 0.24, 73), (6, 7.5, 0.18, 79)],
+        TerrainKind::Canyon => &[(3, 12.0, 0.24, 83), (4, 5.2, 0.52, 89), (5, 11.5, 0.46, 97)],
         TerrainKind::Dunes => &[(4, 24.0, 0.08, 101)],
         TerrainKind::Flat => &[],
     };
@@ -309,6 +309,9 @@ pub fn scatter_plants_styled(
                 let (lx, lz) = (wx - origin.x, wz - origin.z);
                 let y = tile.height_at_local(lx, lz);
                 let slope = (1.0 - tile.normal_at_local(lx, lz).y).clamp(0.0, 1.0);
+                let ix = ((lx / tile.cell_size).round() as usize).min(tile.size - 1);
+                let iz = ((lz / tile.cell_size).round() as usize).min(tile.size - 1);
+                let dep = tile.deposit[iz * tile.size + ix];
                 let look = sample_look(looks, tile, lx, lz);
                 let ok = match pk {
                     0 | 1 | 2 | 7 | 8 | 9 => is_tree_valid(kind, pk, y, slope, look, max_height),
@@ -316,31 +319,52 @@ pub fn scatter_plants_styled(
                         slope < 0.30 && look[MAT_SNOW as usize] < 35 && look[MAT_ROAD as usize] <= 70
                             && match kind {
                                 TerrainKind::Dunes => false,
-                                TerrainKind::Canyon => slope < 0.22 && look[MAT_DIRT as usize] > 100 && h_below(y, max_height, 0.40),
+                                TerrainKind::Canyon => slope < 0.22 && look[MAT_DIRT as usize] > 90 && h_below(y, max_height, 0.45),
                                 _ => (look[MAT_GRASS as usize] as u32 + look[MAT_DIRT as usize] as u32) > 110,
                             }
                     }
-                    4 => look[MAT_SNOW as usize] < 24 && slope < 0.55 && (look[MAT_ROCK as usize] > 50 || look[MAT_DIRT as usize] > 70 || look[MAT_SAND as usize] > 80),
-                    5 => look[MAT_SNOW as usize] < 24 && slope < 0.42 && !matches!(kind, TerrainKind::Dunes) && (look[MAT_ROCK as usize] > 65 || look[MAT_DIRT as usize] > 95),
+                    4 | 5 => {
+                        if look[MAT_SNOW as usize] >= 24 || matches!(kind, TerrainKind::Dunes) {
+                            false
+                        } else if matches!(kind, TerrainKind::Canyon | TerrainKind::Mountains) {
+                            // Cluster rock debris in talus/scree fans below cliffs (never uniform grid scatter).
+                            let (grp, _, _) = noise_d(wx * 0.036 - 4.1, wz * 0.036 + 7.2, seed ^ 421);
+                            let near_cliff = slope > 0.085 || dep > 0.20;
+                            let max_s = if pk == 4 { 0.56 } else { 0.44 };
+                            near_cliff && slope < max_s && grp > -0.18
+                                && (look[MAT_ROCK as usize] > 35 || look[MAT_DIRT as usize] > 55 || dep > 0.22)
+                        } else {
+                            let max_s = if pk == 4 { 0.55 } else { 0.42 };
+                            slope < max_s && (look[MAT_ROCK as usize] > 50 || look[MAT_DIRT as usize] > 70 || look[MAT_SAND as usize] > 80)
+                        }
+                    }
                     6 => matches!(kind, TerrainKind::Hills | TerrainKind::Islands | TerrainKind::Flat) && slope < 0.16 && look[MAT_GRASS as usize] > 175,
                     _ => false,
                 };
                 if !ok { continue; }
                 let h1 = hash3(seed, salt ^ 0x5555, cx, cz);
                 let yaw = u01(h1) * TAU;
+                let s_raw = u01(h1 >> 8);
                 let scale = match pk {
-                    0 | 1 | 2 | 7 | 8 | 9 => 0.78 + u01(h1 >> 8) * 0.52,
-                    3 => 0.75 + u01(h1 >> 8) * 0.65,
-                    4 => 0.65 + u01(h1 >> 8) * 0.95,
-                    5 => 0.70 + u01(h1 >> 8) * 0.85,
-                    _ => 0.80 + u01(h1 >> 8) * 0.50,
+                    0 | 1 | 2 | 7 | 8 | 9 => 0.78 + s_raw * 0.52,
+                    3 => 0.75 + s_raw * 0.65,
+                    // Power-law variety: lots of cobbles/small rocks, occasional large fallen slabs.
+                    4 => 0.36 + s_raw * s_raw * 1.45,
+                    5 => 0.42 + s_raw * s_raw * 1.85,
+                    _ => 0.80 + s_raw * 0.50,
+                };
+                // Bury stones and boulders partially into ground/scree so none look dropped on top.
+                let sink = match pk {
+                    4 => 0.14 * scale + slope * 0.16 * scale,
+                    5 => 0.46 * scale + slope * 0.38 * scale,
+                    _ => 0.0,
                 };
                 let age = if pk == 3 {
                     if matches!(kind, TerrainKind::Canyon) { 3 } else { ((h1 >> 16) % 3) as u8 }
                 } else {
                     ((h1 >> 16) % 3) as u8
                 };
-                out.push(PlantInstance { position: Vec3::new(wx, y, wz), yaw, scale, kind: pk, age, simple });
+                out.push(PlantInstance { position: Vec3::new(wx, y - sink, wz), yaw, scale, kind: pk, age, simple });
             }
         }
     }

@@ -2,10 +2,10 @@
 use crate::data::MeshData;
 use crate::library::Loaded;
 use crate::Result;
-use aero_assets::{CookedModelData, CookedPart, PictureFile, NONE_U32};
+use aero_assets::{CookedMaterial, CookedModelData, CookedPart, PictureFile, NONE_U32};
 use aero_cluster::{Cluster, Vertex};
 use aero_gpu::{Buffer, Commands, Geometry, Memory, Structure};
-use aero_math::Vec4;
+use aero_math::{Vec3, Vec4};
 use std::rc::Rc;
 
 /// Rays need fewer triangles than eyes.
@@ -31,6 +31,23 @@ fn for_rays(m: &CookedModelData, part: &CookedPart, most: usize) -> (Vec<[u32; 3
     (out, error)
 }
 
+/// How much of a triangle with leaves on it is leaf for a ray, which sees thin needles less than eyes do: with this,
+/// forests are as bright as with exact leaves. See `leaves_cover_this_much`.
+pub(crate) const LEAF_COVER: f32 = 0.15;
+
+/// Corners of triangles without holes that hide as much as those with leaves on them, one for each of `rays`: rays that
+/// ask for light from everywhere needn't look at a picture for each leaf.
+fn leaves(all: &[Vertex], rays: &[[u32; 3]]) -> Vec<Vec3> {
+    let shrink = LEAF_COVER.sqrt();
+    rays.iter()
+        .flat_map(|t| {
+            let p = t.map(|i| all[i as usize].position);
+            let middle = (p[0] + p[1] + p[2]) * (1.0 / 3.0);
+            p.map(|at| middle + (at - middle) * shrink)
+        })
+        .collect()
+}
+
 fn clusters<'a>(m: &'a CookedModelData, part: &CookedPart) -> &'a [Cluster] {
     &m.clusters()[part.cluster_first as usize..(part.cluster_first + part.cluster_count) as usize]
 }
@@ -41,6 +58,8 @@ pub(crate) struct Mesh {
     pub part: CookedPart,
     pub ray_count: u32,
     pub structure: Option<Structure>,
+    /// For rays that needn't be exact, if it has leaves.
+    pub leaves: Option<Structure>,
     /// Where its joints and weights are, or 0.
     pub joints: u64,
     pub weights: u64,
@@ -69,7 +88,8 @@ pub(crate) struct Stock {
 }
 
 impl Stock {
-    pub fn upload(c: &mut Commands, model: Rc<Loaded>) -> Result<Stock> {
+    /// `has_leaves` says which materials are pictures of leaves.
+    pub fn upload(c: &mut Commands, model: Rc<Loaded>, has_leaves: impl Fn(&CookedMaterial) -> bool) -> Result<Stock> {
         fn bytes<T>(all: &[T]) -> u64 {
             (all.len() * std::mem::size_of::<T>()) as u64
         }
@@ -78,19 +98,28 @@ impl Stock {
         let mut corners = m.corners().to_vec();
         let mut rays: Vec<[u32; 3]> = Vec::new();
         let mut made = Vec::with_capacity(m.part_count());
+        let mut small: Vec<Vec3> = Vec::new();
+        let mut leafy = Vec::new();
         for part in m.parts() {
             let (list, error) = for_rays(m, part, MOST_RAY_TRIANGLES);
+            if c.gpu.has_ray_query && !list.is_empty() && m.materials().get(part.material_index as usize).is_some_and(&has_leaves) {
+                let own = &m.vertices()[part.vertex_first as usize..(part.vertex_first + part.vertex_count) as usize];
+                leafy.push((made.len(), small.len() as u64, list.len() as u32));
+                small.extend(leaves(own, &list));
+            }
             made.push((rays.len() as u64, list.len() as u32, error));
             rays.extend(list);
             for c in clusters(m, part).iter().filter(|c| c.vertices > 0 && part.vertex_first > 0) {
                 corners[c.first_vertex as usize..(c.first_vertex + c.vertices) as usize].iter_mut().for_each(|v| *v -= part.vertex_first);
             }
         }
+        let most = leafy.iter().map(|l| l.2 * 3).max().unwrap_or(0);
+        let counted: Vec<u32> = (0..most).collect();
         let sizes = [
             bytes(m.vertices()), bytes(m.clusters()), bytes(&corners), bytes(m.triangles()),
-            bytes(&rays), bytes(m.colors()), bytes(m.joints()), bytes(m.weights()),
+            bytes(&rays), bytes(m.colors()), bytes(m.joints()), bytes(m.weights()), bytes(&small), bytes(&counted),
         ];
-        let mut starts = [0u64; 8];
+        let mut starts = [0u64; 10];
         let mut size = 0u64;
         for (start, bytes) in starts.iter_mut().zip(sizes) {
             *start = size.next_multiple_of(16);
@@ -106,6 +135,8 @@ impl Stock {
         room.write(starts[5], m.colors());
         room.write(starts[6], m.joints());
         room.write(starts[7], m.weights());
+        room.write(starts[8], &small);
+        room.write(starts[9], &counted);
         c.copy(&room, &buffer, 0);
         c.barrier(Commands::COPY, Commands::ALL);
         let at = |i: usize, first: u32, each: u64| if sizes[i] == 0 { 0 } else { buffer.address + starts[i] + first as u64 * each };
@@ -133,7 +164,7 @@ impl Stock {
                 is_sided: all.iter().all(|v| [v.uv.x, v.uv.y].iter().all(|u| *u == 0.0 || *u == 1.0)) as u32,
                 ..Default::default()
             };
-            meshes.push(Mesh { data, part: *part, ray_count, structure: None, joints: at(6, part.vertex_first, 8), weights: at(7, part.vertex_first, 8), sphere });
+            meshes.push(Mesh { data, part: *part, ray_count, structure: None, leaves: None, joints: at(6, part.vertex_first, 8), weights: at(7, part.vertex_first, 8), sphere });
         }
         if c.gpu.has_ray_query {
             let has_some = |mesh: &&mut Mesh| mesh.ray_count > 0;
@@ -142,13 +173,17 @@ impl Stock {
             for (mesh, structure) in meshes.iter_mut().filter(has_some).zip(made) {
                 mesh.structure = Some(structure);
             }
+            let list: Vec<_> = leafy.iter().map(|&(_, first, count)| Geometry::Triangles { vertices: at(8, first as u32, 12), stride: 12, vertex_count: count * 3, corners: at(9, 0, 4), count }).collect();
+            for (&(part, ..), structure) in leafy.iter().zip(c.build_set(&list)?) {
+                meshes[part].leaves = Some(structure);
+            }
         }
         let pictures = vec![None; m.material_count()];
         Ok(Stock { meshes, pictures, buffer, model })
     }
 
     pub fn destroy(self, gpu: &mut aero_gpu::Gpu) {
-        for structure in self.meshes.iter().filter_map(|m| m.structure) {
+        for structure in self.meshes.iter().flat_map(|m| [m.structure, m.leaves]).flatten() {
             gpu.destroy_structure(structure);
         }
         gpu.destroy_buffer(&self.buffer);

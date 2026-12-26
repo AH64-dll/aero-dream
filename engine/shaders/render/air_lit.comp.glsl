@@ -5,6 +5,7 @@
 #include "render/around.glsl"
 #include "render/air.glsl"
 #ifdef RAYS
+#define SOLID 4u
 #include "render/trace.glsl"
 #endif
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 8) in;

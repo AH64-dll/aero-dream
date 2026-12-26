@@ -13,9 +13,9 @@ fn print_phases(label: &str, t: &StepTimings) {
     };
     println!(
         "  {label}: total {:.2} ms | bp {:.2} | cache {:.2} | np {:.2} | color {:.2} \
-| solve {:.2} | ccd {:.2} | tree {:.2} | sleep {:.2} | pairs {} ({:.1}% reused)",
+| solve {:.2} | ccd {:.2} | tree {:.2} | sleep {:.2} | pairs {} ({:.1}% reused) | weld {}/{}",
         t.total_ms, t.broadphase_ms, t.pair_cache_ms, t.narrowphase_ms, t.coloring_ms,
-        t.solver_ms, t.ccd_ms, t.tree_update_ms, t.sleeping_ms, t.pairs_tested, reuse_pct,
+        t.solver_ms, t.ccd_ms, t.tree_update_ms, t.sleeping_ms, t.pairs_tested, reuse_pct, t.welded_bodies, t.weld_clusters,
     );
 }
 
@@ -30,7 +30,7 @@ fn add_timings(acc: &mut StepTimings, t: StepTimings) {
     acc.sleeping_ms += t.sleeping_ms;
     acc.total_ms += t.total_ms;
     acc.pairs_tested += t.pairs_tested;
-    acc.pairs_reused += t.pairs_reused;
+    acc.pairs_reused += t.pairs_reused; acc.weld_clusters += t.weld_clusters; acc.welded_bodies += t.welded_bodies;
 }
 
 fn avg_timings(mut acc: StepTimings, n: usize) -> StepTimings {
@@ -45,7 +45,7 @@ fn avg_timings(mut acc: StepTimings, n: usize) -> StepTimings {
     acc.sleeping_ms /= d;
     acc.total_ms /= d;
     acc.pairs_tested /= n;
-    acc.pairs_reused /= n;
+    acc.pairs_reused /= n; acc.weld_clusters /= n; acc.welded_bodies /= n;
     acc
 }
 

@@ -36,6 +36,8 @@ component! {
     /// pad_east, pad_leftshoulder, pad_righttrigger.. In a menu, `button "Jump" bind=prefs.keys.jump prefix="Jump: "
     /// does="listen prefs.keys.jump"` takes the next key that is pressed.
     pub struct Keys("keys") {
+        /// How strongly a pad shakes with `look.shake`.
+        rumble: f32 = 1.0, 0.0..=1.0;
         /// w up
         forward: Text = Text(0);
         /// s down

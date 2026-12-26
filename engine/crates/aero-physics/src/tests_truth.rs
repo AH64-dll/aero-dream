@@ -266,5 +266,55 @@ fn determinism_1000_steps_threads_and_fixed_hash() {
     let h6 = run(6);
     assert_eq!(h1, h2);
     assert_eq!(h1, h6);
-    assert_eq!(h1, 0xba62_c303_0cab_da90, "FIXED_HASH_3D={h1:#x}");
+    assert_eq!(h1, 0x5301_e61f_b97b_8456, "FIXED_HASH_3D={h1:#x}");
+}
+
+/// Whoever joins a game gets its state as bytes, and must go on exactly as everybody else.
+#[test]
+fn a_restored_pile_goes_on_the_same() {
+    (1..=4).for_each(restored_pile);
+}
+
+fn restored_pile(seed: u64) {
+    let pool = Pool::new(2);
+    let (mut w, _) = make_box_world();
+    let mut rng = Rng::new(seed);
+    let kinds: Vec<ShapeId> = (0..4)
+        .map(|i| w.add_shape(Shape::cuboid(Vec3::new(0.2 + 0.1 * i as f32, 0.25, 0.4 - 0.05 * i as f32)).unwrap()))
+        .collect();
+    let mut all = Vec::new();
+    for i in 0..140 {
+        let at = Vec3::new(rng.range(-1.6, 1.6), 0.5 + i as f32 * 0.09, rng.range(-1.6, 1.6));
+        let mut b = BodyDesc::dynamic(kinds[i % 4], at);
+        b.rotation = Quat::from_axis_angle(Vec3::Y, rng.range(0.0, 6.0));
+        all.push(w.add_body(b).unwrap());
+    }
+    let mut others: Vec<(u32, World)> = Vec::new();
+    let mut most = 0;
+    for tick in 0..420u32 {
+        if tick % 60 == 59 {
+            w.apply_impulse(all[(tick / 7) as usize], Vec3::new(40.0, 60.0, 10.0));
+            others.iter_mut().for_each(|(_, o)| o.apply_impulse(all[(tick / 7) as usize], Vec3::new(40.0, 60.0, 10.0)));
+        }
+        w.step(&pool, 1.0 / 60.0);
+        others.iter_mut().for_each(|(_, o)| {
+            o.step(&pool, 1.0 / 60.0);
+        });
+        most = most.max(w.weld_stats().1);
+        let now = w.snapshot();
+        for (from, o) in &others {
+            for b in &all {
+                assert_eq!(w.position(*b), o.position(*b), "restored at {from}, another at {tick}: body {}", b.index);
+            }
+            assert!(now == o.snapshot(), "restored at {from}, its bytes differ at {tick}");
+        }
+        others.retain(|(from, _)| tick < from + 60);
+        if tick % 13 == 5 {
+            let mut o = World::new(WorldSettings::default());
+            o.restore(&now).unwrap();
+            assert!(now == o.snapshot(), "restoring changes bytes at {tick}");
+            others.push((tick, o));
+        }
+    }
+    assert!(most > 20, "nothing was ever joined: {most}");
 }

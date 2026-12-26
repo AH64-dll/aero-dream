@@ -258,3 +258,59 @@ fn custom_humanoid_and_quadruped_register_and_tick() {
     let Value::F32(dp) = world.get(dog, "locomotion", "phase").unwrap() else { panic!() };
     assert!(dp > 0.0, "dog phase did not advance");
 }
+
+#[test]
+fn round7_async_worker_build_moves_and_help_words() {
+    let help = crate::models::SHAPE_HELP;
+    for word in ["female", "age", "face", "hair", "beard", "belt", "armour", "quadruped", "key=value"] {
+        assert!(help.contains(word), "help shape missing '{word}'");
+    }
+
+    let mut world = World::new();
+    for s in aero_script::engine_schemas() {
+        world.define(s).unwrap();
+    }
+    let lib = Library::default();
+    let mut pb = Playback::with_waits(lib.clone(), false);
+    let e = world.spawn(Some("lady"));
+    for name in ["place", "model", "animator"] {
+        world.add(e, world.table_number(name).unwrap()).unwrap();
+    }
+    let spec = "humanoid female age=60 hair=grey coat=brown face=3";
+    let sid = world.texts.put(spec);
+    let slash = world.texts.put("slash1");
+    world.set(e, "model", "shape", &Value::Text(sid)).unwrap();
+    world.set(e, "animator", "clip", &Value::Text(slash)).unwrap();
+    world.set(e, "animator", "looping", &Value::U32(0)).unwrap();
+
+    let pool = Pool::new(2);
+    let t0 = std::time::Instant::now();
+    pb.step(&mut world, &Around::alone(&pool, 1.0 / 60.0));
+    world.end_tick();
+    let first_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    assert!(lib.has(spec), "stand-in must register immediately");
+    eprintln!("first non-blocking frame (stand-in + enqueue worker): {first_ms:.2} ms");
+
+    // Wait briefly for worker to finish building high-res textured multi-material model.
+    let mut upgraded = false;
+    for _ in 0..200 {
+        pb.step(&mut world, &Around::alone(&pool, 1.0 / 60.0));
+        world.end_tick();
+        if let Ok(Some(m)) = lib.get(spec, false) {
+            if m.cooked.materials().len() >= 3 {
+                upgraded = true;
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    assert!(upgraded, "worker should upgrade stand-in to textured multi-material model");
+
+    // One-shot move `slash1` (0.72 s) completes and sets `ended = 1`.
+    for _ in 0..60 {
+        pb.step(&mut world, &Around::alone(&pool, 1.0 / 60.0));
+        world.end_tick();
+    }
+    let Value::U32(ended) = world.get(e, "animator", "ended").unwrap() else { panic!() };
+    assert_eq!(ended, 1, "slash1 one-shot should finish with ended=1");
+}

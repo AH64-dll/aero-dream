@@ -288,6 +288,7 @@ pub fn build_quadruped_body(spec: &QuadrupedSpec, lod: u8) -> SkinnedBody {
         bone_count: QUADRUPED_BONE_COUNT,
         region_tags,
         ao,
+        part_ids: Vec::new(),
     };
 
     // Add glossy eyes tucked naturally inside skull sockets, bound to `Q_HEAD`.

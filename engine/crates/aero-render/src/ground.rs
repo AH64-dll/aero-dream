@@ -69,6 +69,12 @@ struct Level {
     side: usize,
 }
 
+/// Which way a cell is cut into triangles, by its place in its cluster: all clusters share their triangles, and rays have
+/// to meet the same ones. Taking turns breaks up the teeth along steep ridges.
+fn is_turned(x: usize, z: usize) -> bool {
+    (x + z) & 1 == 1
+}
+
 /// Once around the four sides, so that walls look outwards.
 fn rim() -> impl Iterator<Item = [usize; 2]> {
     let side = |f: fn(usize) -> [usize; 2]| (0..CELLS).map(f);
@@ -118,7 +124,11 @@ impl Grid {
                     for x in 0..size - 1 {
                         let i = z * size + x;
                         let [a, b, c, d] = [i, i + 1, i + size, i + size + 1].map(|i| i as u32);
-                        out.rays.extend([[a, c, b], [b, c, d]]);
+                        if !is_turned(x % CELLS, z % CELLS) {
+                            out.rays.extend([[a, c, b], [b, c, d]]);
+                        } else {
+                            out.rays.extend([[a, c, d], [a, d, b]]);
+                        }
                     }
                 }
                 for i in 0..size - 1 {
@@ -136,7 +146,11 @@ impl Grid {
         for z in 0..CELLS {
             for x in 0..CELLS {
                 let i = z * CORNERS + x;
-                out.triangles.extend([three(i, i + CORNERS, i + 1), three(i + 1, i + CORNERS, i + CORNERS + 1)]);
+                if !is_turned(x, z) {
+                    out.triangles.extend([three(i, i + CORNERS, i + 1), three(i + 1, i + CORNERS, i + CORNERS + 1)]);
+                } else {
+                    out.triangles.extend([three(i, i + CORNERS, i + CORNERS + 1), three(i, i + CORNERS + 1, i + 1)]);
+                }
             }
         }
         let count = CELLS * 4;
@@ -202,7 +216,12 @@ impl GroundMesh {
                             let (x, z) = (from_x + i * step, from_z + j * step);
                             let [a, b, c, d] = [height(x, z), height(x + step, z), height(x, z + step), height(x + step, z + step)];
                             let size = cell * step as f32;
-                            let two = [Vec3::new(a - b, size, a - c).normalize(), Vec3::new(c - d, size, b - d).normalize()];
+                            let flip = is_turned(i, j);
+                            let two = if flip {
+                                [Vec3::new(c - d, size, a - c).normalize(), Vec3::new(a - b, size, b - d).normalize()]
+                            } else {
+                                [Vec3::new(a - b, size, a - c).normalize(), Vec3::new(c - d, size, b - d).normalize()]
+                            };
                             sum += two[0] + two[1];
                             normals[(j * CELLS + i) * 2] = two[0];
                             normals[(j * CELLS + i) * 2 + 1] = two[1];
@@ -210,7 +229,13 @@ impl GroundMesh {
                             for v in 0..step * (step > 1) as usize {
                                 for u in 0..step {
                                     let (p, q) = (u as f32 * part, v as f32 * part);
-                                    let flat = if p + q <= 1.0 { a + (b - a) * p + (c - a) * q } else { d + (c - d) * (1.0 - p) + (b - d) * (1.0 - q) };
+                                    let flat = if flip {
+                                        if p <= q { a + (c - a) * q + (d - c) * p } else { a + (b - a) * p + (d - b) * q }
+                                    } else if p + q <= 1.0 {
+                                        a + (b - a) * p + (c - a) * q
+                                    } else {
+                                        d + (c - d) * (1.0 - p) + (b - d) * (1.0 - q)
+                                    };
                                     error = error.max((flat - height(x + u, z + v)).abs());
                                 }
                             }
@@ -316,18 +341,25 @@ fn bytes<T>(all: &[T]) -> u64 {
     (all.len() * std::mem::size_of::<T>()) as u64
 }
 
+/// Hard limit on squares uploaded to the GPU simultaneously so extreme distances can't exhaust VRAM.
+const MAX_GPU_SQUARES: usize = 128;
+
 impl Grounds {
     /// Sends what is new, and gives everything that there is to draw.
     pub fn step(&mut self, c: &mut Commands, plan: &GroundPlan) -> Result<Vec<GroundPart>> {
-        let gone: Vec<GroundKey> = self.kept.iter().filter(|(k, old)| plan.squares.get(k).is_none_or(|new| !Arc::ptr_eq(new, &old.mesh))).map(|(k, _)| *k).collect();
+        let allowed: BTreeMap<GroundKey, &Arc<GroundMesh>> = plan.squares.iter()
+            .take(MAX_GPU_SQUARES)
+            .map(|(k, v)| (*k, v))
+            .collect();
+        let gone: Vec<GroundKey> = self.kept.iter().filter(|(k, old)| allowed.get(k).is_none_or(|new| !Arc::ptr_eq(new, &old.mesh))).map(|(k, _)| *k).collect();
         for key in gone {
             if let Some(old) = self.kept.remove(&key) {
                 old.destroy(c.gpu);
             }
         }
         let mut fresh = Vec::new();
-        for (key, mesh) in &plan.squares {
-            if self.kept.contains_key(key) {
+        for (key, mesh) in allowed {
+            if self.kept.contains_key(&key) {
                 continue;
             }
             self.share(c, mesh.size)?;
@@ -353,8 +385,8 @@ impl Grounds {
                 top: u32::MAX,
                 ..Default::default()
             };
-            self.kept.insert(*key, Kept { mesh: mesh.clone(), data, buffer, structure: None });
-            fresh.push(*key);
+            self.kept.insert(key, Kept { mesh: mesh.clone(), data, buffer, structure: None });
+            fresh.push(key);
         }
         if !fresh.is_empty() {
             c.barrier(Commands::COPY, Commands::ALL);
@@ -435,6 +467,23 @@ mod tests {
 
     fn wavy(x: f32, z: f32) -> f32 {
         aero_math::sin(x * 0.31) * 2.0 + aero_math::cos(z * 0.17 + x * 0.05) * 3.0
+    }
+
+    #[test]
+    fn rays_meet_what_is_drawn() {
+        let grid = Grid::new(29, 4);
+        let sorted = |mut t: [u32; 3]| {
+            t.sort_unstable();
+            t
+        };
+        let rays: std::collections::BTreeSet<_> = grid.rays.iter().map(|t| sorted(*t)).collect();
+        let own = CORNERS * CORNERS + CELLS * 8;
+        for cluster in 0..16 {
+            for packed in &grid.triangles[..TOP] {
+                let t = [0, 8, 16].map(|s| grid.corners[cluster * own + (packed >> s & 255) as usize]);
+                assert!(rays.contains(&sorted(t)), "{cluster}: {t:?}");
+            }
+        }
     }
 
     #[test]

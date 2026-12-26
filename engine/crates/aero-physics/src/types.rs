@@ -239,6 +239,9 @@ pub struct StepTimings {
     pub total_ms: f64,
     pub pairs_tested: usize,
     pub pairs_reused: usize,
+    /// Number of active still-neighbour weld clusters and total joined bodies.
+    pub weld_clusters: usize,
+    pub welded_bodies: usize,
 }
 
 /// Bitmask filter applied to contacts and scene queries.

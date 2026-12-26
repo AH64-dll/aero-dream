@@ -147,6 +147,12 @@ fn size_of(m: &Mat4) -> f32 {
 
 /// One for the structure of the whole scene. It isn't there for rays if it has no size, since its matrix can't be
 /// turned round then, or if `structure` is 0.
+/// The kinds of rays: those that go exactly where eyes and the sun look, those that look for glass, and those that only
+/// want to know how much light comes from everywhere. The last ones meet leaves without holes.
+pub(crate) const EXACT_RAYS: u32 = 1;
+pub(crate) const GLASS_RAYS: u32 = 2;
+pub(crate) const ROUGH_RAYS: u32 = 4;
+
 pub(crate) fn ray_instance(structure: u64, rows: &Rows, number: u32, material: &MaterialData) -> RayInstance {
     let [a, b, c] = rows.map(|r| Vec3::new(r.x, r.y, r.z));
     let is_flat = a.dot(b.cross(c)).abs() < 1e-12;
@@ -154,7 +160,7 @@ pub(crate) fn ray_instance(structure: u64, rows: &Rows, number: u32, material: &
     // Without a picture, nothing can have holes.
     let is_holed = material.flags & (HOLES | THIN) != 0 && (material.images[0] != 0 || material.color.w < 1.0) || is_glass;
     // Rays that go through glass anyway never even meet it. Matches trace.glsl.
-    let mask = if is_glass { 2 } else { 1 };
+    let mask = if is_glass { GLASS_RAYS } else { EXACT_RAYS | ROUGH_RAYS };
     RayInstance {
         rows: rows.map(|r| r.to_array()),
         number_mask: number & 0xff_ffff | mask << 24,

@@ -160,8 +160,8 @@ component! {
         node_mass: f32 = 0.1, 0.001..=100.0;
         /// Stretch ratio that tears a link (0 is untearable).
         tear_ratio: f32 = 0.0, 0.0..=20.0;
-        /// 1 pins the top row to `Place` or `pin_body`.
-        pin_top: u32 = 1, 0.0..=1.0;
+        /// 1 pins the top row to `Place` or `pin_body`, 2 the left edge, as a flag at its pole.
+        pin_top: u32 = 1, 0.0..=2.0;
         pin_body: Entity = Entity::NONE;
         wind_drag: f32 = 1.5, 0.0..=20.0;
         /// Torn constraint count, written by engine.

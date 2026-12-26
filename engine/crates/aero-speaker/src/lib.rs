@@ -10,7 +10,7 @@
 //! assert!(spk.is_alive());
 //! assert!(spk.latency() < 0.02);
 //! ```
-#[cfg(all(unix, not(feature = "rattle")))]
+#[cfg(unix)]
 mod alsa;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -141,7 +141,7 @@ impl Drop for Speaker {
     }
 }
 
-#[cfg(all(unix, not(feature = "rattle")))]
+#[cfg(unix)]
 fn raise_thread_priority() {
     // Best-effort SCHED_FIFO priority 10; harmlessly ignored when unprivileged (no rtkit required).
     #[repr(C)]
@@ -159,7 +159,7 @@ fn raise_thread_priority() {
     }
 }
 
-#[cfg(any(not(unix), feature = "rattle"))]
+#[cfg(not(unix))]
 fn raise_thread_priority() {}
 
 fn run_loop(
@@ -173,11 +173,11 @@ fn run_loop(
     let mut buf = vec![0.0f32; BLOCK_FRAMES * 2];
     let block_dur = Duration::from_nanos((BLOCK_FRAMES as u64 * 1_000_000_000) / rate.max(1) as u64);
 
-    #[cfg(all(unix, not(feature = "rattle")))]
+    #[cfg(unix)]
     let mut pcm = if allow_hw { alsa::AlsaPcm::open(&device, rate, TARGET_LATENCY_US) } else { None };
-    #[cfg(any(not(unix), feature = "rattle"))]
+    #[cfg(not(unix))]
     let _ = (&device, allow_hw);
-    #[cfg(all(unix, not(feature = "rattle")))]
+    #[cfg(unix)]
     shared.hw_active.store(pcm.is_some(), Ordering::Release);
 
     let mut next_retry = Instant::now() + RETRY_INTERVAL;
@@ -195,7 +195,7 @@ fn run_loop(
         }
         shared.peak_bits.store(max_peak.to_bits(), Ordering::Relaxed);
 
-        #[cfg(all(unix, not(feature = "rattle")))]
+        #[cfg(unix)]
         {
             if let Some(dev) = pcm.as_mut() {
                 let mut written = 0usize;
@@ -236,7 +236,7 @@ fn run_loop(
                 next_retry = Instant::now() + RETRY_INTERVAL;
             }
         }
-        #[cfg(any(not(unix), feature = "rattle"))]
+        #[cfg(not(unix))]
         let _ = &mut next_retry;
 
         // Silent paced fallback keeps simulation clock progressing steadily with zero blocking.

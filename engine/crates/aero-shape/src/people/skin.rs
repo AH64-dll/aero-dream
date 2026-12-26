@@ -25,6 +25,8 @@ pub struct SkinnedBody {
     pub region_tags: Vec<u8>,
     /// Baked AO factor per vertex (`0.55..=1.0`).
     pub ao: Vec<f32>,
+    /// Per-triangle material part id (`PMAT_*`) for multi-material textured rendering. Empty => single material 0.
+    pub part_ids: Vec<u32>,
 }
 
 /// Distance from `p` to segment `[a, b]`.
@@ -200,6 +202,10 @@ pub fn append_rigid_part(
     body.weights.resize(base_v + added, Vec4::new(1.0, 0.0, 0.0, 0.0));
     body.region_tags.resize(base_v + added, region);
     body.ao.resize(base_v + added, ao_val);
+    if !body.part_ids.is_empty() || region == crate::people::human_details::PMAT_EYE || region == crate::people::human_details::PMAT_HEAD {
+        let added_tris = mesh.indices.len() / 3;
+        body.part_ids.resize(body.part_ids.len() + added_tris, region as u32);
+    }
 }
 
 /// Appends a sub-part whose vertices take weights from a 2-bone blend based on parameter `t` in `[0, 1]`.
@@ -290,5 +296,11 @@ pub fn append_blended_capsule(
     for s in 0..sc {
         let ns = (s + 1) % sc;
         body.mesh.indices.extend_from_slice(&[e_pole, last_r + s, last_r + ns]);
+    }
+    if !body.part_ids.is_empty() {
+        let target_tris = body.mesh.indices.len() / 3;
+        if body.part_ids.len() < target_tris {
+            body.part_ids.resize(target_tris, region as u32);
+        }
     }
 }

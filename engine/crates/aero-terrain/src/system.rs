@@ -28,6 +28,17 @@ use std::sync::Arc;
 
 /// Metres around bodies and walkers where ground is guaranteed solid synchronously.
 const SOLID: f32 = 16.0;
+/// Maximum reach accepted from a single water/body entity when picking solid squares.
+const MAX_SOLID_REACH: f32 = 96.0;
+/// Hard caps preventing runaway allocations from huge `view_dist`, dozens of actors, or extreme positions.
+const MAX_SOLID_SQUARES: usize = 64;
+const MAX_SEEN_SQUARES: usize = 128;
+/// Maximum concurrent worker jobs queued at once (nearest first).
+const MAX_IN_FLIGHT: usize = 12;
+/// Beyond this world coordinate magnitude (metres), terrain generates no squares.
+const MAX_TERRAIN_DIST: f32 = 500_000.0;
+/// Maximum time `catch_up` / `finish_waiting` blocks before answering with whatever is ready.
+const MAX_WAIT_MS: u64 = 600;
 /// How often cells may double.
 const MOST_LEVELS: u32 = 7;
 
@@ -132,12 +143,24 @@ impl TerrainSystem {
         })
     }
 
-    /// Waits until all ground in sight is there.
+    /// Waits for all queued ground in sight (up to `MAX_WAIT_MS` in `catch_up` via `wait_ms`).
     pub fn finish_waiting(&mut self) {
+        self.finish_waiting_for(std::time::Duration::from_secs(30));
+    }
+
+    fn finish_waiting_for(&mut self, budget: std::time::Duration) {
+        let deadline = std::time::Instant::now() + budget;
         while self.wanted.iter().any(|k| !self.kept.contains_key(k)) {
-            match self.answers.recv() {
+            if let Some(ground) = self.ground {
+                for i in 0..self.wanted.len() {
+                    self.order(self.wanted[i], &ground);
+                }
+            }
+            if self.waiting.is_empty() { break; }
+            let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else { break };
+            match self.answers.recv_timeout(left) {
                 Ok(done) => self.take(done),
-                Err(_) => return,
+                Err(_) => break,
             }
         }
         self.publish_ready_seen();
@@ -265,62 +288,111 @@ impl TerrainSystem {
 
     fn choose_solid(&self, world: &World, ground: &Terrain) -> Vec<GroundKey> {
         let s = side(ground);
+        if !s.is_finite() || s <= 0.0 {
+            return Vec::new();
+        }
         let mut out = BTreeSet::new();
         let mut last = None;
-        let mut add = |at: Vec3, reach: f32| {
-            if !at.is_finite() { return; }
-            let num = |v: f32| (v / s).floor() as i32;
-            let area = [num(at.x - reach), num(at.x + reach), num(at.z - reach), num(at.z + reach)];
+        let mut add = |at: Vec3, reach: f32| -> bool {
+            if out.len() >= MAX_SOLID_SQUARES { return true; }
+            if !at.is_finite() || at.x.abs() > MAX_TERRAIN_DIST || at.z.abs() > MAX_TERRAIN_DIST {
+                return false;
+            }
+            let r = reach.clamp(0.0, MAX_SOLID_REACH);
+            let num = |v: f32| (v / s).floor().clamp(i32::MIN as f32 * 0.5, i32::MAX as f32 * 0.5) as i32;
+            let area = [num(at.x - r), num(at.x + r), num(at.z - r), num(at.z + r)];
             if last.replace(area) != Some(area) {
-                for z in area[2]..=area[3].min(area[2].saturating_add(32)) {
-                    out.extend((area[0]..=area[1].min(area[0].saturating_add(32))).map(|x| GroundKey { level: 0, x, z }));
+                let x_hi = area[1].min(area[0].saturating_add(16));
+                let z_hi = area[3].min(area[2].saturating_add(16));
+                for z in area[2]..=z_hi {
+                    for x in area[0]..=x_hi {
+                        out.insert(GroundKey { level: 0, x, z });
+                        if out.len() >= MAX_SOLID_SQUARES { return true; }
+                    }
                 }
             }
+            false
         };
-        for entities in [rows::<Body>(world).0, rows::<Walker>(world).0, rows::<Camera>(world).0] {
+        'actors: for entities in [rows::<Camera>(world).0, rows::<Walker>(world).0, rows::<Body>(world).0] {
             for index in entities {
-                if let Some(place) = row_of::<Place>(world, *index) { add(place.position, SOLID); }
+                if let Some(place) = row_of::<Place>(world, *index) {
+                    if add(place.position, SOLID) { break 'actors; }
+                }
             }
         }
         let (entities, waters) = rows::<Water>(world);
         for (index, water) in entities.iter().zip(waters) {
             if let Some(place) = row_of::<Place>(world, *index) {
-                add(place.position, water.half.x.max(water.half.z));
+                if add(place.position, water.half.x.max(water.half.z)) { break; }
             }
         }
         out.into_iter().collect()
     }
 
     fn choose_seen(ground: &Terrain, eye: Vec2) -> Vec<GroundKey> {
+        if !eye.is_finite() || eye.x.abs() > MAX_TERRAIN_DIST || eye.y.abs() > MAX_TERRAIN_DIST {
+            return Vec::new();
+        }
         let finest = side(ground);
-        let top = (0..MOST_LEVELS).find(|l| finest * (1u32 << l) as f32 >= ground.view_dist).unwrap_or(MOST_LEVELS);
+        let view = ground.view_dist.clamp(0.0, 6000.0);
+        if !finest.is_finite() || finest <= 0.0 || view <= 0.0 {
+            return Vec::new();
+        }
+        let top = (0..MOST_LEVELS).find(|l| finest * (1u32 << l) as f32 >= view).unwrap_or(MOST_LEVELS);
         let far = |key: &GroundKey| {
             let sz = finest * (1u32 << key.level) as f32;
             let off = |at: f32, n: i32| ((at - (n as f32 + 0.5) * sz).abs() - sz * 0.5).max(0.0);
             Vec2::new(off(eye.x, key.x), off(eye.y, key.z)).length()
         };
-        let mut out = Vec::new();
         let sz = finest * (1u32 << top) as f32;
-        let [x, z] = [eye.x, eye.y].map(|v| (v / sz).floor() as i32);
-        let mut open: Vec<GroundKey> = (-1..=1).flat_map(|i| (-1..=1).map(move |j| GroundKey { level: top, x: x + i, z: z + j })).collect();
+        let ix = (eye.x / sz).floor() as i64;
+        let iz = (eye.y / sz).floor() as i64;
+        if ix.abs() > (i32::MAX / 4) as i64 || iz.abs() > (i32::MAX / 4) as i64 {
+            return Vec::new();
+        }
+        let [x, z] = [ix as i32, iz as i32];
+        let mut out = Vec::new();
+        let mut open: Vec<GroundKey> = (-1..=1)
+            .flat_map(|i| (-1..=1).map(move |j| GroundKey { level: top, x: x + i, z: z + j }))
+            .collect();
         while let Some(key) = open.pop() {
             let distance = far(&key);
-            if distance > ground.view_dist { continue; }
-            if key.level == 0 || distance > finest * (1u32 << key.level) as f32 * 0.9 {
+            if distance > view { continue; }
+            if key.level == 0 || distance > finest * (1u32 << key.level) as f32 * 0.9 || open.len() + out.len() >= MAX_SEEN_SQUARES * 4 {
                 out.push(key);
             } else {
-                open.extend([[0, 0], [1, 0], [0, 1], [1, 1]].map(|[i, j]| GroundKey { level: key.level - 1, x: key.x * 2 + i, z: key.z * 2 + j }));
+                open.extend([[0, 0], [1, 0], [0, 1], [1, 1]].map(|[i, j]| GroundKey {
+                    level: key.level - 1,
+                    x: key.x.saturating_mul(2).saturating_add(i),
+                    z: key.z.saturating_mul(2).saturating_add(j),
+                }));
             }
         }
         out.sort_unstable_by(|a, b| far(a).total_cmp(&far(b)).then_with(|| a.cmp(b)));
+        out.truncate(MAX_SEEN_SQUARES);
         out
     }
 
     fn read(&mut self, world: &World) -> Option<Terrain> {
         let (entities, all) = rows::<Terrain>(world);
-        let found = entities.first().zip(all.first()).and_then(|(i, t)| Some((world.entity(*i)?, *t)));
+        let found = entities.first().zip(all.first()).and_then(|(i, t)| {
+            let ent = world.entity(*i)?;
+            // A terrain shifted to absurd world coordinates (e.g. `position-=1e30`) produces no squares.
+            if let Some(place) = row_of::<Place>(world, *i) {
+                let p = place.position;
+                if !p.is_finite() || p.x.abs() > MAX_TERRAIN_DIST || p.y.abs() > MAX_TERRAIN_DIST || p.z.abs() > MAX_TERRAIN_DIST {
+                    return None;
+                }
+            }
+            Some((ent, *t))
+        });
         self.entity = found.map_or(Entity::NONE, |f| f.0);
-        let ground = found.map(|(_, t)| Terrain { size: GroundMesh::fitting(t.size as usize) as u32, ..t });
+        let ground = found.map(|(_, t)| {
+            let cell_size = if t.cell_size.is_finite() { t.cell_size.clamp(0.25, 32.0) } else { 1.0 };
+            let height = if t.height.is_finite() { t.height.clamp(1.0, 2000.0) } else { 32.0 };
+            let view_dist = if t.view_dist.is_finite() { t.view_dist.clamp(0.0, 6000.0) } else { 1500.0 };
+            Terrain { size: GroundMesh::fitting(t.size as usize) as u32, cell_size, height, view_dist, ..t }
+        });
         let simple = ground.is_some_and(|g| world.texts.get(g.style).trim().eq_ignore_ascii_case("simple"));
         if self.ground != ground || self.simple != simple {
             self.clear();
@@ -360,8 +432,11 @@ impl TerrainSystem {
         }
     }
 
-    /// Lets a worker make a square, unless it is there or on its way.
+    /// Lets a worker make a square, unless it is there, on its way, or the in-flight queue is full.
     fn order(&mut self, key: GroundKey, ground: &Terrain) {
+        if self.waiting.len() >= MAX_IN_FLIGHT {
+            return;
+        }
         if !self.kept.contains_key(&key) && self.waiting.insert(key) {
             let _ = self.ask.send(Job { key, ground: *ground, simple: self.simple, edits: self.edits.clone(), round: self.round });
         }
@@ -434,7 +509,7 @@ impl System for TerrainSystem {
         let Some(ground) = self.read(world) else { return };
         self.sync_edits(world, around.pool);
         self.look_around(world, &ground);
-        self.finish_waiting();
+        self.finish_waiting_for(std::time::Duration::from_millis(MAX_WAIT_MS));
     }
 
     fn save(&self) -> Vec<u8> { encode_empty_header() }

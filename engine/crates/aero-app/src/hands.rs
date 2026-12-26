@@ -2,8 +2,9 @@
 use aero_math::Vec2;
 use aero_script::components::own;
 use aero_script::{Controls, Keys};
-use aero_window::{Axis, Button, Event, Key};
+use aero_window::{Axis, Button, Event, Key, Window};
 use aero_world::World;
+use std::time::{Duration, Instant};
 
 /// What a person holds down.
 #[derive(Default)]
@@ -23,6 +24,8 @@ pub struct Hands {
     map: Vec<(Input, u32)>,
     /// Whose map it is.
     chosen: Option<Keys>,
+    /// How strongly the pad shakes, and since when.
+    felt: Option<(f32, Instant)>,
 }
 
 /// Radians for one point of mouse movement, and for a second of a stick.
@@ -136,6 +139,19 @@ fn map(chosen: &[&str; 20]) -> Vec<(Input, u32)> {
 }
 
 impl Hands {
+    /// The pad shakes with the picture, as strongly as the player wants.
+    pub fn feel(&mut self, window: &mut Window, shake: f32) {
+        const EACH: Duration = Duration::from_millis(80);
+        let shake = shake * self.chosen.map_or(1.0, |k| k.rumble);
+        if self.is_away || shake < 0.03 {
+            self.felt = None;
+        } else if self.felt.is_none_or(|(old, at)| shake > old + 0.1 || at.elapsed() > EACH) {
+            // A little longer than until the next time, so that it has no gaps and ends by itself.
+            window.rumble(shake * shake, shake * 0.6, EACH.as_secs_f32() * 1.5);
+            self.felt = Some((shake, Instant::now()));
+        }
+    }
+
     /// Follows what the player chose in the game's settings.
     pub fn learn(&mut self, world: &World) {
         let keys = own::<Keys>(world).unwrap_or_default();

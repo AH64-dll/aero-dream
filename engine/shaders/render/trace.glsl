@@ -4,7 +4,11 @@
 #include "render/air_noise.glsl"
 #include "render/weather.glsl"
 
-// Matches kept.rs: 1 is anything solid, 2 is glass.
+// Matches kept.rs: 1 is anything solid, 2 is glass, 4 is anything solid with leaves that have no holes, which takes a third
+// of the time. Programs that only want to know what light comes from everywhere choose that before they include this.
+#ifndef SOLID
+#define SOLID 1u
+#endif
 struct Hit { float far; uint instance; uint triangle; vec2 share; };
 
 // Whether there is no hole where a ray meets a triangle. Only asked for things that can have some. Glass is a hole, unless
@@ -28,7 +32,7 @@ bool is_solid(Frame f, uint number, uint triangle, vec2 where, bool sees_glass) 
 // Whether something solid is on the way. Glass doesn't count.
 bool is_blocked(Frame f, vec3 from, vec3 way, float reach) {
     rayQueryEXT ray;
-    rayQueryInitializeEXT(ray, accelerationStructureEXT(f.rays), gl_RayFlagsTerminateOnFirstHitEXT, 1u, from, 0.0, way, reach);
+    rayQueryInitializeEXT(ray, accelerationStructureEXT(f.rays), gl_RayFlagsTerminateOnFirstHitEXT, SOLID, from, 0.0, way, reach);
     while (rayQueryProceedEXT(ray)) {
         uint number = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(ray, false));
         if (is_solid(f, number, uint(rayQueryGetIntersectionPrimitiveIndexEXT(ray, false)), rayQueryGetIntersectionBarycentricsEXT(ray, false), false)) rayQueryConfirmIntersectionEXT(ray);
@@ -52,7 +56,7 @@ float gets_through(Frame f, vec3 from, vec3 way, float reach) { return gets_thro
 
 bool trace_to(Frame f, vec3 from, vec3 way, float reach, bool sees_glass, out Hit hit) {
     rayQueryEXT ray;
-    rayQueryInitializeEXT(ray, accelerationStructureEXT(f.rays), gl_RayFlagsNoneEXT, sees_glass ? 3u : 1u, from, 0.0, way, reach);
+    rayQueryInitializeEXT(ray, accelerationStructureEXT(f.rays), gl_RayFlagsNoneEXT, sees_glass ? SOLID | 2u : SOLID, from, 0.0, way, reach);
     while (rayQueryProceedEXT(ray)) {
         if (is_solid(f, uint(rayQueryGetIntersectionInstanceCustomIndexEXT(ray, false)), uint(rayQueryGetIntersectionPrimitiveIndexEXT(ray, false)), rayQueryGetIntersectionBarycentricsEXT(ray, false), sees_glass)) {
             rayQueryConfirmIntersectionEXT(ray);

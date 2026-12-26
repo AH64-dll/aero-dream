@@ -57,6 +57,7 @@ pub mod trimesh;
 pub mod types;
 pub mod vehicle;
 mod vehicle_kinds;
+mod weld;
 pub mod world;
 mod world_pairs;
 mod world_solve;

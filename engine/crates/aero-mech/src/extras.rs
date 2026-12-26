@@ -14,6 +14,8 @@ pub(crate) struct VehicleSlot {
     pub entity: Entity,
     pub vehicle: Vehicle,
     pub seen: u32,
+    /// `0.0` (dry cabin, floats briefly) -> `1.0` (flooded, sinks naturally).
+    pub flood: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -96,7 +98,7 @@ impl Mechanics {
                     dt_cfg.max_engine_torque = c.engine_torque.max(0.0);
                     let mut veh = Vehicle::new(chassis, dt_cfg, default_wheels(c));
                     veh.kind = kind;
-                    self.vehicle_slots.push(VehicleSlot { entity: ea, vehicle: veh, seen: stamp });
+                    self.vehicle_slots.push(VehicleSlot { entity: ea, vehicle: veh, seen: stamp, flood: 0.0 });
                     self.vehicle_slots.len() - 1
                 };
                 let slot = &mut self.vehicle_slots[idx];

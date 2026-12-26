@@ -5,6 +5,7 @@
 #include "render/bsdf.glsl"
 #ifdef RAYS
 #include "render/around.glsl"
+#define SOLID 4u
 #include "render/trace.glsl"
 #endif
 #include "render/fog.glsl"

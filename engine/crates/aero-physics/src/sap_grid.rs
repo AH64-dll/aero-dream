@@ -22,6 +22,7 @@ pub(crate) struct PairFilter<'a> {
     pub layer: &'a [u32],
     pub mask: &'a [u32],
     pub ignore_group: &'a [u32],
+    pub weld_root: &'a [u32],
 }
 
 impl PairFilter<'_> {
@@ -41,6 +42,8 @@ impl PairFilter<'_> {
         }
         let ga = self.ignore_group[ai];
         if ga != 0 && ga == self.ignore_group[bi] { return false; }
+        let wa = self.weld_root.get(ai).copied().unwrap_or(0);
+        if wa != 0 && wa == self.weld_root.get(bi).copied().unwrap_or(0) { return false; }
         true
     }
 }

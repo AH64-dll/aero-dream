@@ -19,6 +19,7 @@ A new crate's `Cargo.toml`: `name`, `version.workspace = true`, `edition.workspa
 |---|---|
 | `cargo aero check [CRATE..]` | tests under rustc, then under Rattle |
 | `cargo aero build APP [--release]` | a native Rattle program in `.aero/bin` |
+| `scripts/hidden-desktop.sh [--scale 1.5] COMMAND` | a desktop that nobody sees, for anything that opens a window. In it, `scripts/hands.py "at 960 540, click, key w 1"` plays and `scripts/see.py FILE.png` looks. Never open test windows on the person's screen |
 | `scripts/check-all.sh [quick]` | everything: both compilers, shaders, games on both GPUs. Before each commit |
 | `scripts/try.sh FOLDER fast builder "step 5t"` | one scene, hidden and validated. Small ones lie in `fixtures/scenes` |
 | `scripts/live-times.sh FOLDER` | how long each live command takes |
@@ -40,7 +41,9 @@ A `System` (in `aero-game`) may give `commands()` (name, help: the first line is
 A scene may hold 10,000 things of which three move. `Table::version` is another number whenever any row may be different, `Table::who` whenever other entities have it: compare them first. The renderer follows the notes in `things.rs` (moved, born, gone, restyled, retinted) and keeps its lists on the GPU (`kept.rs`, `shelf.rs`). Whoever adds something that is drawn there writes such notes too. Tests for this kind of code make thousands of random changes and compare with one that starts from nothing.
 
 ## Passes that trace rays
-Shaders are read from `shaders/` at run time: change, run, measure, without a build. `play wait 2s` as player and then `perf` as builder gives milliseconds for each pass. Measure on both GPUs, at the size you will name. The last line of `perf` is the worst turn of the main loop in ten seconds and what it was busy with: means hide stumbles. `scripts/stumble.sh GAME fast "COMMANDS"` says what a live change costs. Whatever takes over 2 ms and isn't part of a tick goes to `aero-render/src/beside.rs` (a thread, once) or gets a budget for each picture, unless `renderer.waits`.
+Rays that only ask how much light comes from everywhere say `#define SOLID 4u` before `render/trace.glsl`: they meet leaves as small solid triangles, which takes a third of the time. What rays meet must be cut into the same triangles as what is drawn, or black patches appear.
+
+Shaders are read from `shaders/` at run time: change, run, measure, without a build. `play wait 2s` as player and then `perf` as builder gives milliseconds for each pass. Measure on both GPUs, at the size you will name, while nothing compiles (that alone turned a tick of 5 ms into 71). The last line of `perf` is the worst turn of the main loop in ten seconds and what it was busy with: means hide stumbles. `scripts/stumble.sh GAME fast "COMMANDS"` says what a live change costs. Whatever takes over 2 ms and isn't part of a tick goes to `aero-render/src/beside.rs` (a thread, once) or gets a budget for each picture, unless `renderer.waits`.
 - A group of lanes is as slow as its slowest one. Let whole groups rest instead of every second lane, give each lane a ray by listing pixels first (`picked.glsl`) or by a narrower dispatch (`spare_of`).
 - Neighbours trace together only at the same place in the program. One `if` with the ray behind it, whose start and way were chosen before, took half as long as two ifs with a ray each, and as a loop over both.
 - Glass has its own mask (2). A shadow ray stops at solid things (1) at once, and asks for glass only where someone would see it (`gets_through`, else `is_blocked`).
@@ -54,6 +57,9 @@ Shaders are read from `shaders/` at run time: change, run, measure, without a bu
 4. `examples/bench.rs` prints timings for realistic sizes, and `engine/notes/AREA.md` records them with the machine and date.
 5. Nothing is stubbed, faked or silently ignored. What isn't supported returns an error and is listed in the notes.
 - When you create a crate, write `src/lib.rs` before `Cargo.toml`. A manifest without a source file breaks everybody's build.
+
+## State that is saved
+Whoever joins a network game goes on from a snapshot, so everything that the next tick reads must be in it, or be worked out the same way: caches, what sleeps, what was found last tick. Test it like `a_restored_pile_goes_on_the_same`: restore at many ticks, step both, compare bytes. `record r`, `step 200t`, `record stop`, `replay r` does the same in a game.
 
 ## World or script changes
 

@@ -32,6 +32,8 @@ impl World {
         self.broken_joints.clear();
 
         let n = self.bodies.len();
+        self.weld_ensure_len(n);
+        self.break_fast_welds();
         self.active_bodies.clear();
         self.active_bodies.extend_from_slice(&self.bodies.awake_list);
         self.active_bodies.sort_unstable();
@@ -90,6 +92,7 @@ impl World {
             layer: &self.bodies.layer,
             mask: &self.bodies.mask,
             ignore_group: &self.bodies.ignore_group,
+            weld_root: &self.weld_root,
         };
         let used_grid = self.active_bodies.len() >= 1024;
         self.sap.collect_pairs_filtered(
@@ -187,6 +190,7 @@ impl World {
         let prev_c_ref = &self.prev_cache;
         let prev_p_ref = &self.prev_poses;
         let prev_cons_ref = &self.prev_cons;
+        let weld_root_ref = &self.weld_root;
         let shapes_ref = &self.shapes;
         let bodies_np = &self.bodies;
         let nonconvex_ref = &self.body_nonconvex;
@@ -262,9 +266,15 @@ impl World {
                 if let Some(m) = m_opt {
                     if !bodies_np.is_sensor(ai) && !bodies_np.is_sensor(bi) && m.count > 0 {
                         let cached = if pidx >= 0 { Some(&prev_c_ref[pidx as usize]) } else { None };
-                        let cached_slot = if can_reuse {
+                        let cached_slot = if can_reuse
+                            && weld_root_ref[ai] == 0
+                            && weld_root_ref[bi] == 0
+                        {
                             let s = prev_p_ref[pidx as usize].con_slot as usize;
-                            (s < prev_cons_ref.len()).then_some(s)
+                            (s < prev_cons_ref.len()
+                                && prev_cons_ref[s][0].a == a
+                                && prev_cons_ref[s][0].b == b)
+                                .then_some(s)
                         } else {
                             None
                         };
@@ -348,6 +358,140 @@ impl World {
             if j.alive && !j.broken && !matches!(j.kind, JointKind::Mouse { .. }) {
                 self.joint_edges.push((j.a.index, j.b.index));
             }
+        }
+        // Enter weld clusters: swap combined rigid states into roots and refresh contacts
+        // touching welded clusters so arms/effective masses use the cluster CoM & inertia.
+        let has_welds = !self.weld_clusters.is_empty();
+        if has_welds {
+            self.weld_enter_solve();
+            // Cap redundant member-to-member manifolds between the same cluster pair
+            // so dense interlocked piles never overflow the 24-colour parallel solver.
+            let g_len = self.manifold_groups.len();
+            let mut key_idx: Vec<(u32, u32, u32)> = Vec::with_capacity(g_len);
+            for gi in 0..g_len {
+                let g = self.manifold_groups[gi];
+                let (ea, eb) = if g.a <= g.b { (g.a, g.b) } else { (g.b, g.a) };
+                key_idx.push((ea, eb, gi as u32));
+            }
+            key_idx.sort_unstable();
+            let mut keep_grp = vec![true; g_len];
+            let mut rs = 0usize;
+            while rs < key_idx.len() {
+                let (ea, eb, _) = key_idx[rs];
+                let mut re = rs + 1;
+                while re < key_idx.len() && key_idx[re].0 == ea && key_idx[re].1 == eb {
+                    re += 1;
+                }
+                let run_len = re - rs;
+                if run_len > 2 {
+                    let is_stat = !self.bodies.is_dynamic(ea as usize)
+                        || !self.bodies.is_dynamic(eb as usize);
+                    let max_keep = if is_stat { 4usize } else { 2usize };
+                    if run_len > max_keep {
+                        for k in rs..re {
+                            keep_grp[key_idx[k].2 as usize] = false;
+                        }
+                        for s in 0..max_keep {
+                            let pick = rs + s * (run_len - 1) / (max_keep - 1).max(1);
+                            keep_grp[key_idx[pick].2 as usize] = true;
+                        }
+                    }
+                }
+                rs = re;
+            }
+            let mut write_g = 0usize;
+            for gi in 0..g_len {
+                if keep_grp[gi] {
+                    self.manifold_groups[write_g] = self.manifold_groups[gi];
+                    self.group_color_hints[write_g] = self.group_color_hints[gi];
+                    self.group_pair_idx[write_g] = self.group_pair_idx[gi];
+                    write_g += 1;
+                }
+            }
+            self.manifold_groups.truncate(write_g);
+            self.group_color_hints.truncate(write_g);
+            self.group_pair_idx.truncate(write_g);
+            // Also keep `fast_groups` consistent by rebuilding indices only for kept groups.
+            if write_g < g_len {
+                self.fast_groups.clear();
+                for gi in 0..write_g {
+                    if self.manifold_groups[gi].fast != 0 {
+                        self.fast_groups.push(gi as u32);
+                    }
+                }
+            }
+            let g_len = self.manifold_groups.len();
+            for gi in 0..g_len {
+                let g = self.manifold_groups[gi];
+                let pi = g.pair_idx as usize;
+                let (orig_a, orig_b) = (self.pair_cache[pi].a, self.pair_cache[pi].b);
+                if self.weld_root[orig_a as usize] == 0 && self.weld_root[orig_b as usize] == 0 {
+                    continue;
+                }
+                let (ea, eb) = (g.a, g.b);
+                let (pa, pb) = (self.bodies.pos(ea as usize), self.bodies.pos(eb as usize));
+                let (va, wa) = (self.bodies.vel(ea as usize), self.bodies.ang_vel(ea as usize));
+                let (vb, wb) = (self.bodies.vel(eb as usize), self.bodies.ang_vel(eb as usize));
+                let (ma, mb) = (self.bodies.inv_mass[ea as usize], self.bodies.inv_mass[eb as usize]);
+                let orig_a_welded = self.weld_root[orig_a as usize] != 0;
+                let (oa_pos, oa_rot) = if orig_a_welded && orig_a == ea {
+                    if let Some(wc) = self.weld_cluster_of(orig_a) {
+                        (wc.saved_root_pos, wc.saved_root_rot)
+                    } else {
+                        (self.bodies.pos(orig_a as usize), self.bodies.rot(orig_a as usize))
+                    }
+                } else {
+                    (self.bodies.pos(orig_a as usize), self.bodies.rot(orig_a as usize))
+                };
+                for ps in 0..g.count as usize {
+                    let c = if g.cand != u32::MAX {
+                        &mut self.narrow_cons[g.cand as usize][ps]
+                    } else {
+                        &mut self.constraints[g.first as usize + ps]
+                    };
+                    let mid = if orig_a_welded {
+                        (oa_rot * self.pair_poses[pi].local_a[ps]) + oa_pos
+                    } else {
+                        Vec3::new(c.rax, c.ray, c.raz) + oa_pos
+                    };
+                    let r_a = mid - pa;
+                    let r_b = mid - pb;
+                    let n = Vec3::new(c.nx, c.ny, c.nz);
+                    let t1 = Vec3::new(c.t1x, c.t1y, c.t1z);
+                    let t2 = Vec3::new(c.t2x, c.t2y, c.t2z);
+                    let eff = |axis: Vec3| {
+                        let rna = r_a.cross(axis);
+                        let rnb = r_b.cross(axis);
+                        let k = ma + mb
+                            + self.bodies.apply_world_inv_inertia(ea as usize, rna).dot(rna)
+                            + self.bodies.apply_world_inv_inertia(eb as usize, rnb).dot(rnb);
+                        if k > 1e-10 { 1.0 / k } else { 0.0 }
+                    };
+                    c.a = ea;
+                    c.b = eb;
+                    c.rax = r_a.x; c.ray = r_a.y; c.raz = r_a.z;
+                    c.rbx = r_b.x; c.rby = r_b.y; c.rbz = r_b.z;
+                    c.normal_mass = eff(n);
+                    c.t1_mass = eff(t1);
+                    c.t2_mass = eff(t2);
+                    let vr = (vb + wb.cross(r_b)) - (va + wa.cross(r_a));
+                    c.vn0 = vr.dot(n);
+                }
+                // Never let a cluster's effective mass leak into `prev_cons` after breaking.
+                self.pair_poses[pi].con_slot = u32::MAX;
+            }
+            self.saved_active_bodies.clear();
+            self.saved_active_bodies.extend_from_slice(&self.active_bodies);
+            let mut keep = 0usize;
+            for k in 0..self.active_bodies.len() {
+                let bi = self.active_bodies[k];
+                let wr = self.weld_root[bi as usize];
+                if wr == 0 || wr - 1 == bi {
+                    self.active_bodies[keep] = bi;
+                    keep += 1;
+                }
+            }
+            self.active_bodies.truncate(keep);
         }
         tim.pair_cache_ms += t_pc2.elapsed().as_secs_f64() * 1000.0;
 
@@ -526,6 +670,9 @@ impl World {
         }
         self.unpack_and_post_solve(pool);
         self.unpin_asleep();
+        if has_welds {
+            self.weld_exit_solve();
+        }
         // Keep world-space inverse inertia synchronized with post-integration rotation
         // so between-step impulses (vehicles, buoyancy) match save/restore exactly.
         self.turn_inertia(pool);
@@ -581,11 +728,22 @@ impl World {
             ) {
                 self.sap.mark_static_dirty();
             }
+            if has_welds {
+                self.sync_weld_sleep();
+            }
         }
+        if has_welds {
+            std::mem::swap(&mut self.active_bodies, &mut self.saved_active_bodies);
+        }
+        self.break_welds_from_hits();
+        self.update_welds();
         for &bi in &self.active_bodies {
             self.active_flags[bi as usize] = false;
         }
         tim.sleeping_ms = t_sl.elapsed().as_secs_f64() * 1000.0;
+        let (wc, wb) = self.weld_stats();
+        tim.weld_clusters = wc;
+        tim.welded_bodies = wb;
 
         self.events.sort_by(|x, y| {
             (x.a.index, x.b.index, x.kind as u8, x.is_sensor as u8)

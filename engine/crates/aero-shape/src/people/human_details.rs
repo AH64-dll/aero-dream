@@ -1,8 +1,7 @@
-//! Garment offset surfaces, cloth-fold normal perturbation, hair, eyes, eyelids, and articulated hands.
+//! Material part IDs, bone indices, glossy textured eyeballs/eyelids, and anatomical hands with knuckles & nails.
 use crate::mesh::ShapeMesh;
-use crate::people::sdf::{sd_capsule, sd_ellipsoid, sd_round_cone, sd_vertical_loft, smin};
 use crate::people::skin::{append_blended_capsule, append_rigid_part, SkinnedBody};
-use crate::people::spec::{srgb_hex, HairStyle, HumanoidSpec};
+use crate::people::spec::{srgb_hex, HumanoidSpec};
 use aero_math::{cos, sin, Vec2, Vec3, Vec4, PI, TAU};
 
 pub const REG_SKIN: u8 = 0;
@@ -22,6 +21,19 @@ pub const REG_EYE_IRIS: u8 = 13;
 pub const REG_EYE_PUPIL: u8 = 14;
 pub const REG_EYELID: u8 = 15;
 pub const REG_SOLE: u8 = 16;
+
+// Dedicated multi-material part IDs for textured PBR rendering (indices match `tex_set`).
+pub const PMAT_SKIN: u8 = 0;
+pub const PMAT_HEAD: u8 = 1;
+pub const PMAT_EYE: u8 = 2;
+pub const PMAT_HAIR: u8 = 3;
+pub const PMAT_SHIRT: u8 = 4;
+pub const PMAT_TROUSERS: u8 = 5;
+pub const PMAT_SKIRT: u8 = 6;
+pub const PMAT_COAT: u8 = 7;
+pub const PMAT_LEATHER: u8 = 8;
+pub const PMAT_METAL: u8 = 9;
+pub const PMAT_COUNT: usize = 10;
 
 // Bone indices matching `aero_anim::character::humanoid_skeleton()`.
 pub const B_PELVIS: u16 = 0;
@@ -48,205 +60,10 @@ pub const B_FINGERS_L: u16 = 20;
 pub const B_THUMB_L: u16 = 21;
 pub const B_FINGERS_R: u16 = 22;
 pub const B_THUMB_R: u16 = 23;
-pub const HUMANOID_BONE_COUNT: u16 = 24;
+pub const B_HAIR: u16 = 24;
+pub const HUMANOID_BONE_COUNT: u16 = 25;
 
-/// Evaluates offset garment, hair, hat, helmet, and armour SDFs around the bare body.
-/// Returns `(min_dist, region_tag)`.
-pub fn eval_garments(
-    p: Vec3,
-    k: f32,
-    spec: &HumanoidSpec,
-    body_d: f32,
-    w_hip: f32,
-    w_waist: f32,
-    w_chest: f32,
-    b: f32,
-) -> (f32, u8) {
-    let mut best_d = 1e4f32;
-    let mut best_reg = REG_SKIN;
-    let mut take = |d: f32, reg: u8| {
-        if d < best_d {
-            best_d = d;
-            best_reg = reg;
-        }
-    };
-    let y0 = -0.90;
-    let ly = (p.y - y0) / k - 0.90; // normalized adult Y in [-0.90, +0.85]
-    let lx = p.x / k;
-    let lz = p.z / k;
-    let pl = Vec3::new(lx, ly, lz);
-
-    // Shirt: proud offset shell over torso, shoulders, and upper/half-lower arms with collar cutout.
-    if spec.shirt.is_some() {
-        let in_torso = ly > 0.08 && ly < 0.625 && lx.abs() < (w_chest + 0.065);
-        let in_sleeve = ly > 0.44 && ly < 0.66 && lx.abs() > 0.12 && lx.abs() < 0.65;
-        if in_torso || in_sleeve {
-            let cut_lo = (0.095 - ly).max(0.0);
-            let cut_neck = if lx.abs() < 0.082 && lz < 0.04 { (ly - 0.592).max(0.0) } else { (ly - 0.622).max(0.0) };
-            let cut_cuff = (lx.abs() - 0.625).max(0.0);
-            let offset = 0.0115 * k;
-            let raw = (body_d - offset).max(cut_lo * k).max(cut_neck * k).max(cut_cuff * k);
-            take(raw, REG_SHIRT);
-        }
-    }
-
-    // Trousers: proud offset shell from pelvis/waist down to shoe collar.
-    if spec.trousers.is_some() {
-        if ly > -0.785 && ly < 0.155 && lx.abs() < (w_hip + 0.09) {
-            let cut_hi = (ly - 0.135).max(0.0);
-            let cut_lo = (-0.775 - ly).max(0.0);
-            let offset = 0.0125 * k;
-            let raw = (body_d - offset).max(cut_hi * k).max(cut_lo * k);
-            take(raw, REG_TROUSERS);
-        }
-    }
-
-    // Skirt: flared pleated bell shell over waist, hips, and thighs.
-    if spec.skirt.is_some() {
-        let pleats = sin(aero_math::atan2(lz, lx) * 14.0) * 0.008;
-        let d_skirt = sd_vertical_loft(
-            pl,
-            &[
-                (-0.36, 0.010, w_hip + 0.095 + pleats, 0.180 + b * 0.03 + pleats),
-                (-0.12, 0.012, w_hip + 0.048 + pleats * 0.6, 0.152 + b * 0.025),
-                (0.08, 0.010, w_hip + 0.022, 0.132 + b * 0.02),
-                (0.185, 0.000, w_waist + 0.016, 0.118 + b * 0.02),
-            ],
-            0.009,
-        ) * k;
-        take(d_skirt, REG_SKIRT);
-    }
-
-    // Coat: proud outer jacket wrapping shoulders, arms, torso, and upper thighs.
-    if spec.coat.is_some() {
-        let in_coat = ly > -0.22 && ly < 0.635 && (lx.abs() < w_chest + 0.09 || (ly > 0.43 && lx.abs() < 0.67));
-        if in_coat {
-            let cut_lo = (-0.20 - ly).max(0.0);
-            let cut_hi = (ly - 0.625).max(0.0);
-            let cut_cuff = (lx.abs() - 0.65).max(0.0);
-            let front_gap = if ly < 0.46 && lz < -0.05 && lx.abs() < 0.020 { 0.020 } else { 0.0 };
-            let flare = if ly < 0.12 { (0.12 - ly) * 0.05 } else { 0.0 };
-            let offset = (0.021 + flare) * k;
-            let raw = (body_d - offset).max(cut_lo * k).max(cut_hi * k).max(cut_cuff * k) + front_gap * k;
-            take(raw, REG_COAT);
-        }
-    }
-
-    // Armour: clean sculpted chest cuirass, proud pauldrons over shoulders, and shin greaves.
-    if spec.armour.is_some() {
-        let cuirass = sd_vertical_loft(
-            pl,
-            &[
-                (0.16, 0.000, w_waist + 0.036, 0.130 + b * 0.026),
-                (0.36, -0.006, w_chest + 0.038, 0.146 + b * 0.026),
-                (0.55, 0.002, w_chest + 0.032, 0.132 + b * 0.022),
-            ],
-            0.014,
-        ) * k;
-        let paul_l = sd_ellipsoid(pl, Vec3::new(-(w_chest + 0.034), 0.568, 0.0), Vec3::new(0.092, 0.076, 0.098)) * k;
-        let paul_r = sd_ellipsoid(pl, Vec3::new(w_chest + 0.034, 0.568, 0.0), Vec3::new(0.092, 0.076, 0.098)) * k;
-        let greave_l = sd_round_cone(pl, Vec3::new(-0.10, -0.45, -0.018), Vec3::new(-0.10, -0.77, -0.014), 0.076, 0.058) * k;
-        let greave_r = sd_round_cone(pl, Vec3::new(0.10, -0.45, -0.018), Vec3::new(0.10, -0.77, -0.014), 0.076, 0.058) * k;
-        let arm_d = smin(cuirass, smin(paul_l, paul_r, 0.02 * k), 0.02 * k).min(greave_l.min(greave_r));
-        take(arm_d, REG_ARMOUR);
-    }
-
-    // Hair (skipped under helmet to avoid clipping).
-    if spec.helmet.is_none() {
-        match spec.hair {
-            HairStyle::Bald => {}
-            HairStyle::Short => {
-                let cap = sd_ellipsoid(pl, Vec3::new(0.0, 0.776, 0.014), Vec3::new(0.090, 0.098, 0.105));
-                let back = sd_ellipsoid(pl, Vec3::new(0.0, 0.735, 0.048), Vec3::new(0.082, 0.072, 0.076));
-                let hairline = (0.776 - (ly + lz * 0.48)).max(0.0);
-                let cut_face = if lz < -0.015 { hairline } else { 0.0 };
-                let d_hair = smin(cap, back, 0.018).max(cut_face - 0.006) * k;
-                take(d_hair, REG_HAIR);
-            }
-            HairStyle::Long => {
-                let cap = sd_ellipsoid(pl, Vec3::new(0.0, 0.778, 0.014), Vec3::new(0.094, 0.102, 0.110));
-                let drape = sd_vertical_loft(
-                    pl,
-                    &[
-                        (0.49, 0.074, 0.098, 0.050),
-                        (0.60, 0.066, 0.100, 0.060),
-                        (0.71, 0.044, 0.096, 0.082),
-                        (0.78, 0.018, 0.092, 0.100),
-                    ],
-                    0.014,
-                );
-                let front_cut = (-0.018 - lz).max(0.0);
-                let face_cut = if ly < 0.772 && lz < 0.015 { (0.042 - lz).max(0.0) } else { 0.0 };
-                let d_hair = smin(cap, drape.max(front_cut * 0.5), 0.025).max(face_cut * 0.4) * k;
-                take(d_hair, REG_HAIR);
-            }
-        }
-    }
-
-    // Hat: crown + wide brim perched atop the head.
-    if spec.hat.is_some() {
-        let brim = sd_vertical_loft(
-            pl,
-            &[(0.785, 0.005, 0.155, 0.168), (0.800, 0.005, 0.152, 0.164)],
-            0.006,
-        );
-        let crown = sd_vertical_loft(
-            pl,
-            &[(0.798, 0.008, 0.096, 0.108), (0.875, 0.010, 0.086, 0.098), (0.905, 0.010, 0.062, 0.072)],
-            0.010,
-        );
-        take(smin(brim, crown, 0.012) * k, REG_HAT);
-    }
-
-    // Helmet: protective domed shell with brow visor and neck skirt.
-    if spec.helmet.is_some() {
-        let dome = sd_ellipsoid(pl, Vec3::new(0.0, 0.772, 0.008), Vec3::new(0.096, 0.104, 0.114));
-        let guard = sd_capsule(pl, Vec3::new(-0.068, 0.71, 0.055), Vec3::new(0.068, 0.71, 0.055), 0.042);
-        let brow_cut = if lz < -0.02 { (0.752 - ly).max(0.0) } else { (0.675 - ly).max(0.0) };
-        take(smin(dome, guard, 0.018).max(brow_cut) * k, REG_HELMET);
-    }
-
-    (best_d, best_reg)
-}
-
-/// Perturbs vertex normals gently for cloth drape folds, pleats, and hair grooves (no moiré).
-pub fn apply_surface_detail_normal(p: Vec3, n: Vec3, k: f32, region: u8) -> Vec3 {
-    let lx = p.x / k;
-    let ly = (p.y + 0.90) / k - 0.90;
-    let lz = p.z / k;
-    let mut dn = Vec3::ZERO;
-    match region {
-        REG_SHIRT => {
-            let fold = sin(ly * 28.0 + sin(lx * 14.0)) * 0.035;
-            let sleeve = if lx.abs() > 0.28 { cos(lx * 34.0) * 0.04 } else { 0.0 };
-            dn = Vec3::new(sleeve, fold, fold * 0.35);
-        }
-        REG_TROUSERS => {
-            let knee_mask = (1.0 - ((ly + 0.43).abs() / 0.14)).clamp(0.0, 1.0);
-            let crease = sin(ly * 38.0) * (0.02 + 0.08 * knee_mask);
-            dn = Vec3::new(0.0, crease, crease * 0.4);
-        }
-        REG_SKIRT => {
-            let ang = aero_math::atan2(lz, lx);
-            let pleat = cos(ang * 14.0) * 0.18;
-            dn = Vec3::new(-sin(ang) * pleat, 0.0, cos(ang) * pleat);
-        }
-        REG_COAT => {
-            let ang = aero_math::atan2(lz, lx);
-            let drape = cos(ang * 8.0) * 0.10;
-            dn = Vec3::new(-sin(ang) * drape, 0.0, cos(ang) * drape);
-        }
-        REG_HAIR => {
-            let ang = aero_math::atan2(lz, lx);
-            let groove = sin(ang * 24.0) * 0.10;
-            dn = Vec3::new(-sin(ang) * groove, 0.0, cos(ang) * groove);
-        }
-        _ => {}
-    }
-    (n + dn).normalize_or(n)
-}
-
-/// Maps a vertex region tag to its linear base color.
+/// Maps a vertex region tag to its linear base color (fallback for untextured preview/stand-in).
 pub fn region_color(spec: &HumanoidSpec, tag: u8) -> Vec3 {
     match tag {
         REG_SKIN => spec.skin_color,
@@ -258,27 +75,29 @@ pub fn region_color(spec: &HumanoidSpec, tag: u8) -> Vec3 {
         REG_SOLE => srgb_hex(0x14, 0x12, 0x12),
         REG_HAIR => spec.hair_color,
         REG_HAT => spec.hat.unwrap_or(srgb_hex(0x3a, 0x2c, 0x20)),
-        REG_HELMET => spec.helmet.unwrap_or(srgb_hex(0x60, 0x64, 0x6c)),
-        REG_ARMOUR => spec.armour.unwrap_or(srgb_hex(0x7c, 0x80, 0x88)),
+        REG_HELMET => spec.helmet.unwrap_or(srgb_hex(0x78, 0x7e, 0x86)),
+        REG_ARMOUR => spec.armour.unwrap_or(srgb_hex(0x88, 0x8e, 0x96)),
         REG_LIPS => spec.skin_color * 0.65 + srgb_hex(0xb0, 0x5c, 0x58) * 0.35,
         REG_BROW => spec.hair_color * 0.85,
         REG_EYE_SCLERA => srgb_hex(0xe8, 0xe4, 0xde),
         REG_EYE_IRIS => spec.eye_color,
         REG_EYE_PUPIL => Vec3::new(0.015, 0.015, 0.018),
-        REG_EYELID => spec.skin_color * 0.86,
+        REG_EYELID => spec.skin_color * 0.90,
         _ => spec.skin_color,
     }
 }
 
-/// Appends watertight eyeballs (sclera + iris + pupil) and upper eyelids tucked naturally in sockets.
+/// Appends textured glossy eyeballs seated snugly inside `head_mesh` orbital beds + upper eyelid rims.
 pub fn append_eyes_and_lids(body: &mut SkinnedBody, k: f32, spec: &HumanoidSpec, lod: u8) {
-    let segs = if lod == 0 { 14 } else { 8 };
-    let rings = if lod == 0 { 10 } else { 6 };
-    let r_eye = 0.012 * k;
+    let fp = spec.face_params();
+    let segs = if lod == 0 { 16 } else { 10 };
+    let rings = if lod == 0 { 12 } else { 8 };
+    let r_eye = 0.0124 * k * fp.eye_size.clamp(0.88, 1.12);
+
     for &(sx, eye_bone, lid_bone) in &[(-1.0f32, B_EYE_L, B_EYELID_L), (1.0f32, B_EYE_R, B_EYELID_R)] {
-        let center = Vec3::new(sx * 0.030 * k, -0.90 + 1.654 * k, -0.079 * k);
+        let cl = crate::people::head_mesh::eye_center_local(sx, spec);
+        let center = Vec3::new(cl.x * k, -0.90 + (cl.y + 0.90) * k, cl.z * k);
         let mut eye = ShapeMesh::new();
-        let mut reg_per_v = Vec::new();
         for ri in 0..=rings {
             let phi = -PI * 0.5 + PI * (ri as f32 / rings as f32);
             let cp = cos(phi);
@@ -287,19 +106,13 @@ pub fn append_eyes_and_lids(body: &mut SkinnedBody, k: f32, spec: &HumanoidSpec,
                 let theta = TAU * (si as f32 / segs as f32);
                 let n = Vec3::new(sin(theta) * cp, sp, -cos(theta) * cp);
                 let p = center + n * r_eye;
+                // Planar front-facing UV so iris/pupil/glint map crisply onto `-Z` hemisphere!
+                let u = if n.z < 0.0 { 0.5 + n.x * 0.52 } else { 0.05 };
+                let v = if n.z < 0.0 { 0.5 - n.y * 0.52 } else { 0.05 };
                 eye.positions.push(p);
                 eye.normals.push(n);
-                eye.uvs.push(Vec2::new(si as f32 / segs as f32, ri as f32 / rings as f32));
-                eye.tangents.push(Vec4::new(cos(theta), 0.0, sin(theta), 1.0));
-                let front = -n.z;
-                let tag = if front > 0.975 {
-                    REG_EYE_PUPIL
-                } else if front > 0.905 {
-                    REG_EYE_IRIS
-                } else {
-                    REG_EYE_SCLERA
-                };
-                reg_per_v.push(tag);
+                eye.uvs.push(Vec2::new(u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)));
+                eye.tangents.push(Vec4::new(1.0, 0.0, 0.0, 1.0));
             }
         }
         let sc = segs as u32;
@@ -314,26 +127,26 @@ pub fn append_eyes_and_lids(body: &mut SkinnedBody, k: f32, spec: &HumanoidSpec,
             }
         }
         body.mesh.merge(&eye);
-        for tag in reg_per_v {
-            let col = region_color(spec, tag);
-            body.colors.push(Vec4::new(col.x, col.y, col.z, 1.0));
-            body.joints.push([eye_bone, 0, 0, 0]);
-            body.weights.push(Vec4::new(1.0, 0.0, 0.0, 0.0));
-            body.region_tags.push(tag);
-            body.ao.push(1.0);
-        }
+        let nv = eye.positions.len();
+        let nt = eye.indices.len() / 3;
+        body.colors.resize(body.colors.len() + nv, Vec4::ONE);
+        body.joints.resize(body.joints.len() + nv, [eye_bone, 0, 0, 0]);
+        body.weights.resize(body.weights.len() + nv, Vec4::new(1.0, 0.0, 0.0, 0.0));
+        body.region_tags.resize(body.region_tags.len() + nv, PMAT_EYE);
+        body.ao.resize(body.ao.len() + nv, 1.0);
+        body.part_ids.resize(body.part_ids.len() + nt, PMAT_EYE as u32);
 
-        // Upper eyelid cap resting naturally over top 20% of eyeball; rotates down to blink.
+        // Relaxed upper eyelid covering top ~28% of eyeball at rest (rotates smoothly down to blink).
         let mut lid = ShapeMesh::new();
-        let lr = r_eye * 1.18;
-        let l_segs = if lod == 0 { 10 } else { 6 };
-        let l_rings = 4usize;
+        let lr = r_eye * 1.14;
+        let l_segs = if lod == 0 { 12 } else { 8 };
+        let l_rings = 5usize;
         for ri in 0..=l_rings {
-            let phi = 0.05 + (PI * 0.5 - 0.05) * (ri as f32 / l_rings as f32);
+            let phi = 0.08 + (PI * 0.5 - 0.08) * (ri as f32 / l_rings as f32);
             let cp = cos(phi);
             let sp = sin(phi);
             for si in 0..=l_segs {
-                let theta = -PI * 0.48 + PI * 0.96 * (si as f32 / l_segs as f32);
+                let theta = -PI * 0.46 + PI * 0.92 * (si as f32 / l_segs as f32);
                 let n = Vec3::new(sin(theta) * cp, sp, -cos(theta) * cp);
                 lid.positions.push(center + n * lr);
                 lid.normals.push(n);
@@ -351,50 +164,73 @@ pub fn append_eyes_and_lids(body: &mut SkinnedBody, k: f32, spec: &HumanoidSpec,
                 lid.indices.extend_from_slice(&[a, c, b, b, c, d]);
             }
         }
-        append_rigid_part(body, lid, lid_bone, REG_EYELID, spec.skin_color, 0.88);
+        let l_nt = lid.indices.len() / 3;
+        append_rigid_part(body, lid, lid_bone, PMAT_SKIN, spec.skin_color, 0.94);
+        let cur_tris = body.mesh.indices.len() / 3;
+        if body.part_ids.len() < cur_tris {
+            body.part_ids.resize(cur_tris - l_nt, PMAT_SKIN as u32);
+            body.part_ids.resize(cur_tris, PMAT_SKIN as u32);
+        }
     }
 }
 
-/// Appends articulated palm + 5 fingers at LOD 0, or mitten + thumb + index at LOD >= 1.
+/// Appends anatomical hands with knuckle bumps, palm pad, 5 fingers, and subtle nail plates (LOD 0).
 pub fn append_hands(body: &mut SkinnedBody, k: f32, spec: &HumanoidSpec, lod: u8, wrist_x: f32, arm_y: f32) {
     let skin = spec.skin_color;
     let sides = if lod == 0 { 8 } else { 6 };
     let rings = if lod == 0 { 2 } else { 1 };
+    let nail_col = srgb_hex(0xdf, 0xc8, 0xbf);
     for &(sx, hand_b, finger_b, thumb_b) in &[
         (-1.0f32, B_HAND_L, B_FINGERS_L, B_THUMB_L),
         (1.0f32, B_HAND_R, B_FINGERS_R, B_THUMB_R),
     ] {
         let wrist = Vec3::new(sx * wrist_x * k, arm_y, 0.0);
-        // Rounded palm wedge facing palm-down in T-pose.
-        let palm_end = wrist + Vec3::new(sx * 0.088 * k, -0.004 * k, 0.0);
-        append_blended_capsule(body, wrist, palm_end, 0.024 * k, 0.032 * k, sides, rings, hand_b, finger_b, REG_SKIN, skin, 0.96);
+        let palm_end = wrist + Vec3::new(sx * 0.082 * k, -0.004 * k, 0.0);
+        append_blended_capsule(body, wrist, palm_end, 0.021 * k, 0.029 * k, sides, rings, hand_b, finger_b, PMAT_SKIN, skin, 0.98);
 
-        // Opposable thumb angled slightly forward (-Z) and down.
-        let th0 = wrist + Vec3::new(sx * 0.028 * k, -0.010 * k, -0.024 * k);
-        let th1 = th0 + Vec3::new(sx * 0.048 * k, -0.014 * k, -0.026 * k);
-        append_blended_capsule(body, th0, th1, 0.011 * k, 0.0085 * k, sides, rings, hand_b, thumb_b, REG_SKIN, skin, 0.94);
+        // Thenar thumb muscle pad on palm side.
+        let pad_a = wrist + Vec3::new(sx * 0.018 * k, -0.010 * k, -0.018 * k);
+        let pad_b = wrist + Vec3::new(sx * 0.048 * k, -0.014 * k, -0.028 * k);
+        append_blended_capsule(body, pad_a, pad_b, 0.014 * k, 0.012 * k, sides, 1, hand_b, thumb_b, PMAT_SKIN, skin, 0.96);
+
+        // Opposable thumb + nail plate.
+        let th0 = wrist + Vec3::new(sx * 0.032 * k, -0.010 * k, -0.024 * k);
+        let th1 = th0 + Vec3::new(sx * 0.046 * k, -0.013 * k, -0.024 * k);
+        append_blended_capsule(body, th0, th1, 0.0105 * k, 0.0078 * k, sides, rings, hand_b, thumb_b, PMAT_SKIN, skin, 0.96);
 
         if lod == 0 {
-            // Five distinct fingers: index, middle, ring, pinky.
             let specs = [
-                (-0.026f32, 0.072f32, 0.0095f32, 0.0070f32),
-                (-0.008f32, 0.080f32, 0.0098f32, 0.0072f32),
-                (0.010f32,  0.074f32, 0.0092f32, 0.0068f32),
-                (0.026f32,  0.058f32, 0.0080f32, 0.0058f32),
+                (-0.025f32, 0.072f32, 0.0092f32, 0.0066f32),
+                (-0.007f32, 0.080f32, 0.0095f32, 0.0068f32),
+                (0.011f32,  0.074f32, 0.0089f32, 0.0064f32),
+                (0.026f32,  0.058f32, 0.0078f32, 0.0055f32),
             ];
             for (zf, len, r0, r1) in specs {
                 let f0 = palm_end + Vec3::new(sx * -0.006 * k, -0.002 * k, zf * k);
-                let f1 = f0 + Vec3::new(sx * len * k, -0.006 * k, zf * 0.14 * k);
-                append_blended_capsule(body, f0, f1, r0 * k, r1 * k, 7, 2, hand_b, finger_b, REG_SKIN, skin, 0.95);
+                let f_mid = f0 + Vec3::new(sx * len * 0.52 * k, -0.003 * k, zf * 0.08 * k);
+                let f1 = f0 + Vec3::new(sx * len * k, -0.007 * k, zf * 0.14 * k);
+                // Knuckle bump at MCP joint (visible at 1 m!).
+                let kn = f0 + Vec3::new(0.0, r0 * 0.35 * k, 0.0);
+                append_blended_capsule(body, kn, kn + Vec3::new(sx * 0.006 * k, 0.0, 0.0), r0 * 1.16 * k, r0 * 1.04 * k, 6, 1, hand_b, finger_b, PMAT_SKIN, skin, 0.94);
+                // Proximal + distal phalanx slight bend taper.
+                append_blended_capsule(body, f0, f_mid, r0 * k, (r0 * 0.88) * k, 7, 1, hand_b, finger_b, PMAT_SKIN, skin, 0.96);
+                append_blended_capsule(body, f_mid, f1, (r0 * 0.88) * k, r1 * k, 7, 1, hand_b, finger_b, PMAT_SKIN, skin, 0.96);
+                // Subtle glossy fingernail plate perched on top of fingertip.
+                let n0 = f1 - Vec3::new(sx * 0.012 * k, -r1 * 0.72 * k, 0.0);
+                let n1 = f1 - Vec3::new(sx * 0.001 * k, -r1 * 0.68 * k, 0.0);
+                append_blended_capsule(body, n0, n1, r1 * 0.72 * k, r1 * 0.58 * k, 6, 1, finger_b, finger_b, PMAT_SKIN, nail_col, 1.0);
             }
+            // Thumb nail.
+            let tn0 = th1 - Vec3::new(sx * 0.011 * k, -0.0055 * k, -0.002 * k);
+            let tn1 = th1 - Vec3::new(sx * 0.001 * k, -0.0052 * k, -0.001 * k);
+            append_blended_capsule(body, tn0, tn1, 0.0055 * k, 0.0046 * k, 6, 1, thumb_b, thumb_b, PMAT_SKIN, nail_col, 1.0);
         } else {
-            // LOD 1+: index finger + rounded mitten mass.
             let i0 = palm_end + Vec3::new(sx * -0.005 * k, -0.002 * k, -0.022 * k);
             let i1 = i0 + Vec3::new(sx * 0.070 * k, -0.005 * k, -0.010 * k);
-            append_blended_capsule(body, i0, i1, 0.010 * k, 0.0075 * k, 6, 1, hand_b, finger_b, REG_SKIN, skin, 0.95);
+            append_blended_capsule(body, i0, i1, 0.010 * k, 0.0072 * k, 6, 1, hand_b, finger_b, PMAT_SKIN, skin, 0.96);
             let m0 = palm_end + Vec3::new(sx * -0.006 * k, -0.002 * k, 0.010 * k);
             let m1 = m0 + Vec3::new(sx * 0.068 * k, -0.006 * k, 0.006 * k);
-            append_blended_capsule(body, m0, m1, 0.022 * k, 0.016 * k, 6, 1, hand_b, finger_b, REG_SKIN, skin, 0.94);
+            append_blended_capsule(body, m0, m1, 0.021 * k, 0.015 * k, 6, 1, hand_b, finger_b, PMAT_SKIN, skin, 0.95);
         }
     }
 }

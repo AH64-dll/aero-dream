@@ -295,3 +295,26 @@ fn bad_commands_say_what_is_wrong() {
         }
     }
 }
+
+#[test]
+fn extreme_distance_and_huge_view_dist_stay_bounded() {
+    let (mut w, mut system, pool) = (world(), TerrainSystem::new(), Pool::new(2));
+    let ground = w.find("ground").unwrap();
+    let cam = w.find("cam").unwrap();
+    w.add(ground, w.table_number(Place::NAME).unwrap()).unwrap();
+    // Move terrain & camera 1e30 away (matches fuzz_live `set *.place.position-=1e30`).
+    w.set(ground, Place::NAME, "position", &Value::Vec3(Vec3::splat(-1e30))).unwrap();
+    w.set(cam, Place::NAME, "position", &Value::Vec3(Vec3::splat(-1e30))).unwrap();
+    step(&mut system, &mut w, &pool);
+    assert_eq!(system.solid().count(), 0);
+    assert_eq!(system.seen().count(), 0);
+
+    // Move back to origin with absurd view_dist: squares stay strictly capped.
+    w.set(ground, Place::NAME, "position", &Value::Vec3(Vec3::ZERO)).unwrap();
+    w.set(cam, Place::NAME, "position", &Value::Vec3(Vec3::new(0.0, 20.0, 0.0))).unwrap();
+    w.set(ground, Terrain::NAME, "view_dist", &Value::F32(8192.0)).unwrap();
+    step(&mut system, &mut w, &pool);
+    system.finish_waiting();
+    assert!(system.seen().count() <= 96, "seen={}", system.seen().count());
+    assert!(system.solid().count() <= 64, "solid={}", system.solid().count());
+}

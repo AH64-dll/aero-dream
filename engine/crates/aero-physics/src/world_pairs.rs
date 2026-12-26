@@ -278,7 +278,7 @@ impl World {
         let vb2 = self.bodies.vel(bi).length_squared();
         let wa2 = self.bodies.ang_vel(ai).length_squared();
         let wb2 = self.bodies.ang_vel(bi).length_squared();
-        let vel_fast = va2 > 0.01 || vb2 > 0.01 || wa2 > 0.04 || wb2 > 0.04;
+        let vel_fast = va2 > 0.0025 || vb2 > 0.0025 || wa2 > 0.01 || wb2 > 0.01;
         for m in manifolds {
             let grp_first = out.constraints.len() as u32;
             let mut grp_count = 0u8;
@@ -343,8 +343,10 @@ impl World {
             if grp_count > 0 {
                 let gidx = out.groups.len() as u32;
                 let cand = if use_precomp { pi_cand as u32 } else { u32::MAX };
+                let ga = self.weld_eff_body(a);
+                let gb = self.weld_eff_body(b);
                 out.groups.push(ManifoldGroup {
-                    a, b, first: grp_first, count: grp_count, fast: solve_fast as u8, cand, pair_idx,
+                    a: ga, b: gb, first: grp_first, count: grp_count, fast: solve_fast as u8, cand, pair_idx,
                 });
                 out.hints.push(color_hint);
                 out.group_pairs.push(pair_idx);
@@ -355,7 +357,9 @@ impl World {
         }
         new_entry.was_touching = touching;
         if touching {
-            out.sleep_edges.push((a, b));
+            let ea = self.weld_eff_body(a);
+            let eb = self.weld_eff_body(b);
+            out.sleep_edges.push((ea, eb));
             if self.bodies.is_dynamic(ai) && self.bodies.is_asleep(ai)
                 && (self.bodies.is_dynamic(bi) || self.bodies.kind[bi] == BodyKind::Kinematic as u8)
                 && self.bodies.vel(bi).length_squared() > 0.0225
@@ -410,6 +414,8 @@ impl World {
         if (bs.layer[a] & bs.mask[b]) == 0 || (bs.layer[b] & bs.mask[a]) == 0 { return false; }
         let ga = bs.ignore_group[a];
         if ga != 0 && ga == bs.ignore_group[b] { return false; }
+        let wa = self.weld_root.get(a).copied().unwrap_or(0);
+        if wa != 0 && wa == self.weld_root.get(b).copied().unwrap_or(0) { return false; }
         true
     }
 

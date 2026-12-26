@@ -20,7 +20,9 @@ cp -r games/chase "$out/chase"; part ship target/release/aero ship "$out/chase"
 for gpu in fast integrated; do
     part lamp-$gpu scripts/check-lamp.sh $gpu
     part animation-$gpu scripts/check-animation.sh $gpu
+    part window-$gpu scripts/check-window.sh $gpu
 done
+part window-rattle env RUN=.aero/bin/aero-run scripts/check-window.sh fast
 # Two programs play one game: the host made by rustc, the guest by Rattle.
 part together env RUN=target/release/aero-run RUN2=.aero/bin/aero-run scripts/check-together.sh fast
 boom=$(for i in {0..11}; do echo "set b${i}_a.blast.go=1"; echo "set b${i}_b.blast.go=1"; done)

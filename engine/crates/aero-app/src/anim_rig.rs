@@ -1,15 +1,17 @@
 //! Builds and caches `aero-anim` skeletons, compressed clips, masks, and procedural bodies per model.
 use aero_anim::{
-    humanoid_skeleton, match_locomotion_clips, quadruped_bone_deltas, quadruped_skeleton,
-    AutoClips, BoneMask, Clip, CompressedClip, JointDesc, JointTrack, Pose, QuatTrack,
-    ScalarTrack, Skeleton, Vec3Track, HUMANOID_BONES, H_FOREARM_L, H_FOREARM_R, H_HEAD, H_TORSO,
-    H_UPPER_ARM_L, H_UPPER_ARM_R, NO_PARENT, QUADRUPED_BONES,
+    evaluate_move, humanoid_skeleton, match_locomotion_clips, quadruped_bone_deltas,
+    quadruped_skeleton, AutoClips, BoneMask, Clip, CompressedClip, JointDesc, JointTrack, Pose,
+    QuatTrack, ScalarTrack, Skeleton, Vec3Track, HUMANOID_BONES, H_HEAD, H_TORSO, NO_PARENT,
+    QUADRUPED_BONES,
 };
 use aero_assets::{CookedModelData, NONE_U32};
-use aero_math::{sin, Affine, Quat, Vec3, TAU};
+use aero_jobs::Pool;
+use aero_math::{Affine, Quat, Vec3};
 use aero_render::{Library, Loaded, Shape};
 use aero_shape::people::{build_body_from_words, is_body_shape, parse_body_spec, BodySpec, QuadKind};
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 
 /// Converts a procedural `SkinnedBody` into an `aero_render::Shape` (with continuous cluster LODs).
@@ -35,10 +37,20 @@ pub(crate) fn body_to_shape(words: &str, lod: u8) -> Result<Shape, String> {
     })
 }
 
-/// Ensures a procedural body (`humanoid ...`, `quadruped ...`, `dog`, `horse`) is registered in `library`.
-pub(crate) fn ensure_body_registered(library: &Library, name: &str, lod: u8) -> Result<(), String> {
+/// Ensures a procedural body (`humanoid ...`, `quadruped ...`, `dog`, `horse`) is registered in `library` synchronously.
+pub(crate) fn ensure_body_registered(
+    library: &Library,
+    name: &str,
+    lod: u8,
+    cache_dir: &Path,
+    pool: &Pool,
+) -> Result<(), String> {
     if !is_body_shape(name) || library.has(name) {
         return Ok(());
+    }
+    if let Ok(BodySpec::Human(spec)) = parse_body_spec(name) {
+        let (cooked, textures) = crate::animation::people_cook::cook_humanoid_with_textures(&spec, lod, cache_dir, pool)?;
+        return library.put_cooked(name, cooked, textures);
     }
     let shape = body_to_shape(name, lod)?;
     library.put(name, &shape)
@@ -465,54 +477,9 @@ fn build_cooked(loaded: &Loaded) -> Option<Arc<RigData>> {
     }))
 }
 
-/// Synthesizes built-in upper-body layer/additive clips for `humanoid` (`wave`, `aim`, `strike`, `hit`, `cheer`).
+/// Synthesizes built-in procedural moves for `humanoid` (idles, talk, wave, point, sit, crouch, climb, pickup, push, swim, slashes, block, shoot, hits, deaths, dance, cheer).
 pub(crate) fn eval_humanoid_action(name: &str, time: f32, pose: &mut Pose) -> bool {
-    let key = norm(name);
-    let set = |p: &mut Pose, j: usize, q: Quat| {
-        let q = q.normalize();
-        p.rx[j] = q.x;
-        p.ry[j] = q.y;
-        p.rz[j] = q.z;
-        p.rw[j] = q.w;
-    };
-    match key.as_str() {
-        "wave" => {
-            let s = sin(time * TAU * 2.0);
-            set(pose, H_UPPER_ARM_R, Quat::from_axis_angle(Vec3::Z, 0.95));
-            set(pose, H_FOREARM_R, Quat::from_axis_angle(Vec3::Z, 0.45 + s * 0.42));
-            true
-        }
-        "aim" => {
-            set(pose, H_UPPER_ARM_R, Quat::from_axis_angle(Vec3::Y, 1.48));
-            set(pose, H_FOREARM_R, Quat::IDENTITY);
-            set(pose, H_UPPER_ARM_L, Quat::from_axis_angle(Vec3::Y, -1.0) * Quat::from_axis_angle(Vec3::Z, 0.35));
-            set(pose, H_FOREARM_L, Quat::from_axis_angle(Vec3::Y, -0.7));
-            true
-        }
-        "strike" | "attack" | "swing" => {
-            let p = (time * 3.0).clamp(0.0, 1.0);
-            let swing = sin(p * aero_math::PI);
-            set(pose, H_TORSO, Quat::from_axis_angle(Vec3::Y, -0.45 * (swing * 2.0 - 0.5)));
-            set(pose, H_UPPER_ARM_R, Quat::from_axis_angle(Vec3::X, -0.9 + swing * 2.2) * Quat::from_axis_angle(Vec3::Z, -0.4));
-            set(pose, H_FOREARM_R, Quat::from_axis_angle(Vec3::Y, 0.3 + swing * 0.5));
-            true
-        }
-        "cheer" => {
-            let bounce = sin(time * TAU * 1.5).abs() * 0.15;
-            set(pose, H_UPPER_ARM_L, Quat::from_axis_angle(Vec3::Z, -0.95 - bounce));
-            set(pose, H_UPPER_ARM_R, Quat::from_axis_angle(Vec3::Z, 0.95 + bounce));
-            set(pose, H_FOREARM_L, Quat::from_axis_angle(Vec3::Z, -0.35));
-            set(pose, H_FOREARM_R, Quat::from_axis_angle(Vec3::Z, 0.35));
-            true
-        }
-        "hit" | "flinch" | "hurt" => {
-            let pulse = sin((time * 4.0).clamp(0.0, 1.0) * aero_math::PI);
-            set(pose, H_TORSO, Quat::from_axis_angle(Vec3::X, pulse * 0.35));
-            set(pose, H_HEAD, Quat::from_axis_angle(Vec3::X, pulse * 0.42));
-            true
-        }
-        _ => false,
-    }
+    evaluate_move(name, time, pose)
 }
 
 pub(crate) fn norm(s: &str) -> String {

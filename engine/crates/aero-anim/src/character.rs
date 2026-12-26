@@ -27,39 +27,41 @@ pub const H_FINGERS_L: usize = 20;
 pub const H_THUMB_L: usize = 21;
 pub const H_FINGERS_R: usize = 22;
 pub const H_THUMB_R: usize = 23;
-pub const H_SOLE_L: usize = 24;
-pub const H_SOLE_R: usize = 25;
-/// First 11 bones match `Ragdoll::humanoid_template(1.0)`; bones 11..24 drive hands, feet, face, fingers.
-pub const HUMANOID_BONES: usize = 24;
+pub const H_HAIR: usize = 24;
+pub const H_SOLE_L: usize = 25;
+pub const H_SOLE_R: usize = 26;
+/// First 11 bones match `Ragdoll::humanoid_template(1.0)`; bones 11..25 drive hands, feet, face, fingers, hair.
+pub const HUMANOID_BONES: usize = 25;
 
-/// Builds the 24-bone humanoid matching `Ragdoll::humanoid_template(1.0)` (shifted -0.9 Y) on bones 0..11,
-/// plus ankles, wrists, jaw, eyes, eyelids, finger/thumb curls, and 2 virtual sole tips (24..26).
+/// Builds the 25-bone humanoid matching `Ragdoll::humanoid_template(1.0)` (shifted -0.9 Y) on bones 0..11,
+/// plus ankles, wrists, jaw, eyes, eyelids, finger/thumb curls, hair swing bone, and 2 virtual sole tips (25..27).
 pub fn humanoid_skeleton() -> (Skeleton, [Vec3; HUMANOID_BONES]) {
     let anchors = [
         Vec3::new(0.0, 0.10, 0.0),      // 0 pelvis
         Vec3::new(0.0, 0.22, 0.0),      // 1 torso
         Vec3::new(0.0, 0.68, 0.0),      // 2 head
-        Vec3::new(-0.20, 0.562, 0.0),   // 3 upper_arm_l
-        Vec3::new(-0.48, 0.562, 0.0),   // 4 forearm_l
-        Vec3::new(0.20, 0.562, 0.0),    // 5 upper_arm_r
-        Vec3::new(0.48, 0.562, 0.0),    // 6 forearm_r
-        Vec3::new(-0.10, 0.00, 0.0),    // 7 thigh_l
-        Vec3::new(-0.10, -0.43, 0.0),   // 8 shin_l
-        Vec3::new(0.10, 0.00, 0.0),     // 9 thigh_r
-        Vec3::new(0.10, -0.43, 0.0),    // 10 shin_r
-        Vec3::new(-0.72, 0.562, 0.0),   // 11 hand_l (wrist)
-        Vec3::new(0.72, 0.562, 0.0),    // 12 hand_r (wrist)
-        Vec3::new(-0.10, -0.82, 0.0),   // 13 foot_l (ankle)
-        Vec3::new(0.10, -0.82, 0.0),    // 14 foot_r (ankle)
+        Vec3::new(-0.18, 0.556, 0.0),   // 3 upper_arm_l
+        Vec3::new(-0.455, 0.556, 0.0),  // 4 forearm_l
+        Vec3::new(0.18, 0.556, 0.0),    // 5 upper_arm_r
+        Vec3::new(0.455, 0.556, 0.0),   // 6 forearm_r
+        Vec3::new(-0.095, 0.00, 0.0),   // 7 thigh_l
+        Vec3::new(-0.095, -0.43, 0.0),  // 8 shin_l
+        Vec3::new(0.095, 0.00, 0.0),    // 9 thigh_r
+        Vec3::new(0.095, -0.43, 0.0),   // 10 shin_r
+        Vec3::new(-0.705, 0.556, 0.0),  // 11 hand_l (wrist)
+        Vec3::new(0.705, 0.556, 0.0),   // 12 hand_r (wrist)
+        Vec3::new(-0.095, -0.82, 0.0),  // 13 foot_l (ankle)
+        Vec3::new(0.095, -0.82, 0.0),   // 14 foot_r (ankle)
         Vec3::new(0.0, 0.695, -0.025),  // 15 jaw hinge
-        Vec3::new(-0.031, 0.744, -0.078), // 16 eye_l
-        Vec3::new(0.031, 0.744, -0.078),  // 17 eye_r
-        Vec3::new(-0.031, 0.744, -0.078), // 18 eyelid_l
-        Vec3::new(0.031, 0.744, -0.078),  // 19 eyelid_r
-        Vec3::new(-0.802, 0.558, 0.0),    // 20 fingers_l (knuckles)
-        Vec3::new(-0.748, 0.552, -0.024), // 21 thumb_l
-        Vec3::new(0.802, 0.558, 0.0),     // 22 fingers_r (knuckles)
-        Vec3::new(0.748, 0.552, -0.024),  // 23 thumb_r
+        Vec3::new(-0.0295, 0.754, -0.0755), // 16 eye_l
+        Vec3::new(0.0295, 0.754, -0.0755),  // 17 eye_r
+        Vec3::new(-0.0295, 0.754, -0.0755), // 18 eyelid_l
+        Vec3::new(0.0295, 0.754, -0.0755),  // 19 eyelid_r
+        Vec3::new(-0.785, 0.552, 0.0),   // 20 fingers_l (knuckles)
+        Vec3::new(-0.735, 0.546, -0.024), // 21 thumb_l
+        Vec3::new(0.785, 0.552, 0.0),    // 22 fingers_r (knuckles)
+        Vec3::new(0.735, 0.546, -0.024), // 23 thumb_r
+        Vec3::new(0.0, 0.77, 0.09),      // 24 hair (swing anchor for long/ponytail cards)
     ];
     let j = |name: &str, parent: u32, pos: Vec3| JointDesc {
         name: name.into(),
@@ -91,6 +93,7 @@ pub fn humanoid_skeleton() -> (Skeleton, [Vec3; HUMANOID_BONES]) {
         j("thumb_l", 11, anchors[21] - anchors[11]),
         j("fingers_r", 12, anchors[22] - anchors[12]),
         j("thumb_r", 12, anchors[23] - anchors[12]),
+        j("hair", 2, anchors[24] - anchors[2]),
         // Virtual sole contact points at y = -0.90 for exact heel/ground IK.
         j("sole_l", 13, Vec3::new(0.0, -0.08, 0.0)),
         j("sole_r", 14, Vec3::new(0.0, -0.08, 0.0)),
@@ -313,7 +316,7 @@ pub fn evaluate_humanoid(skel: &Skeleton, g: &HumanoidGait, out: &mut Pose) {
         let target_pelvis_y = (stance_y + 0.08 + hip_reach_y + 0.10 + flight_lift).clamp(-0.18, 0.20);
         out.py[H_PELVIS] = out.py[H_PELVIS] + (target_pelvis_y - out.py[H_PELVIS]) * move_t;
 
-        let mut model_tmp = [Affine::IDENTITY; 26];
+        let mut model_tmp = [Affine::IDENTITY; 27];
         let foot_target = |fp: f32, side_x: f32| -> Vec3 {
             let p = fp - fp.floor();
             if p < 0.5 {
@@ -366,6 +369,11 @@ pub fn evaluate_humanoid(skel: &Skeleton, g: &HumanoidGait, out: &mut Pose) {
     set_rot(out, H_THUMB_L, Quat::from_axis_angle(Vec3::Y, -g.grip_left.clamp(0.0, 1.0) * 0.65));
     set_rot(out, H_FINGERS_R, Quat::from_axis_angle(Vec3::Z, -curl_r));
     set_rot(out, H_THUMB_R, Quat::from_axis_angle(Vec3::Y, g.grip_right.clamp(0.0, 1.0) * 0.65));
+
+    // Subtle swinging bounce on long hair / ponytail driven by gait cycle and turn rate.
+    let hair_pitch = (-0.06 * run_t * move_t - 0.05 * b2 * move_t + breath * 0.02).clamp(-0.35, 0.35);
+    let hair_roll = (-0.08 * s * move_t - g.turn_rate * 0.05).clamp(-0.40, 0.40);
+    set_rot(out, H_HAIR, Quat::from_axis_angle(Vec3::X, hair_pitch) * Quat::from_axis_angle(Vec3::Z, hair_roll));
 
     // Face life: blinking eyelids, eye gaze, speaking jaw (disabled beyond 25 m).
     if g.life_enabled {

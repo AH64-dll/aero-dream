@@ -182,8 +182,9 @@ impl Show {
         follow(&mut self.draw_cost, start);
         let asleep = Instant::now();
         match &mut self.screen {
-            Some(screen) => c.present(&self.targets.output, screen)?,
-            None => c.submit()?,
+            // A desktop may let a picture wait until somebody can see the window again.
+            Some(screen) if self.window.as_ref().is_none_or(|w| w.is_seen()) => c.present(&self.targets.output, screen)?,
+            _ => c.submit()?,
         }
         self.waited += asleep.elapsed().as_secs_f32() * 1e3;
         let sights = if sync { self.sights.latest(&self.gpu, &self.scene)? } else { sights };

@@ -23,6 +23,7 @@ pub mod graph;
 pub mod ik;
 pub mod inertial;
 pub mod motion_match;
+pub mod moves;
 pub mod quadruped;
 pub mod retarget;
 pub mod skeleton;
@@ -40,10 +41,11 @@ pub use character::{
     evaluate_humanoid, find_joint_by_name, find_joint_chain, humanoid_skeleton, humanoid_stride,
     match_locomotion_clips, measure_foot_slide_mm, AutoClips, HumanoidGait, HUMANOID_BONES,
     H_EYE_L, H_EYE_R, H_EYELID_L, H_EYELID_R, H_FINGERS_L, H_FINGERS_R, H_FOOT_L, H_FOOT_R,
-    H_FOREARM_L, H_FOREARM_R, H_HAND_L, H_HAND_R, H_HEAD, H_JAW, H_PELVIS, H_SHIN_L, H_SHIN_R,
+    H_FOREARM_L, H_FOREARM_R, H_HAIR, H_HAND_L, H_HAND_R, H_HEAD, H_JAW, H_PELVIS, H_SHIN_L, H_SHIN_R,
     H_SOLE_L, H_SOLE_R, H_THIGH_L, H_THIGH_R, H_THUMB_L, H_THUMB_R, H_TORSO, H_UPPER_ARM_L,
     H_UPPER_ARM_R,
 };
+pub use moves::{evaluate_move, move_info, MOVE_NAMES};
 pub use quadruped::{
     evaluate_quadruped, quadruped_bone_deltas, quadruped_gait_kind, quadruped_skeleton,
     quadruped_stride, QuadGaitKind, QuadrupedGait, QUADRUPED_BONES, Q_BL_LOWER, Q_BL_UPPER,

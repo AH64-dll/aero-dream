@@ -91,6 +91,8 @@ pub(crate) struct Rubble {
     pub burden: Vec<f32>,
     pub pieces: Vec<Piece>,
     pub stress: Stress,
+    /// Temporary support pivot set by `release_unstable` so a tipping slab pivots over its edge.
+    pub tip_pivot: Option<Vec3>,
 }
 
 /// How a broken thing is drawn now.
@@ -303,8 +305,10 @@ impl Mechanics {
         let gone: Vec<u32> = self.rubble.iter()
             .filter(|(i, r)| world.entity(**i) != Some(r.entity) || !entities.contains(i))
             .map(|(i, _)| *i).collect();
+        let mut removed_entities: Vec<Entity> = Vec::new();
         for index in gone {
             let Some(old) = self.rubble.remove(&index) else { continue };
+            removed_entities.push(old.entity);
             self.clear_rubble(&old);
             if old.is_open {
                 if let Some(slot) = self.body_slots.get_mut(index as usize)
@@ -312,6 +316,18 @@ impl Mechanics {
                 {
                     slot.active = false;
                     self.last_body_ver = u64::MAX;
+                }
+            }
+        }
+        let mut unlinked = false;
+        if !removed_entities.is_empty() {
+            for (i, r) in &mut self.rubble {
+                let before = r.links.len();
+                r.links.retain(|l| !removed_entities.contains(&l.below));
+                if r.links.len() < before {
+                    r.stress.wake();
+                    self.pending_breaks.push((*i, removed_entities[0], r.place));
+                    unlinked = true;
                 }
             }
         }
@@ -399,6 +415,7 @@ impl Mechanics {
                 burden: vec![0.0; count],
                 pieces: Vec::new(),
                 stress: Stress { is_calm: true, ..Stress::default() },
+                tip_pivot: None,
                 pattern,
             });
             fresh.push(entity.index);
@@ -406,7 +423,7 @@ impl Mechanics {
         for index in &fresh {
             self.find_ground(*index);
         }
-        if !fresh.is_empty() {
+        if !fresh.is_empty() || unlinked {
             self.share_burdens();
         }
     }
@@ -454,14 +471,18 @@ impl Mechanics {
                 if !around.overlaps(&other_bounds) { continue; }
                 match other {
                     Some(other) => {
-                        let local = other.to_local(at);
+                        let pad = 0.04 + cell.half.min_element() * 0.06;
                         let near = other.pattern.cells.iter().enumerate()
-                            .filter(|(i, _)| other.stands[*i])
-                            .map(|(i, c)| ((c.at - local).length(), i))
+                            .filter(|(oi, oc)| {
+                                if !other.stands[*oi] { return false; }
+                                let o_at = other.to_world(oc.at);
+                                if o_at.y >= at.y - 0.01 { return false; }
+                                let o_bb = oc.shape.world_bounds(o_at, other.turn).grow(pad);
+                                around.overlaps(&o_bb)
+                            })
+                            .map(|(oi, oc)| ((other.to_world(oc.at) - at).length_squared(), oi))
                             .min_by(|a, b| a.0.total_cmp(&b.0));
-                        if let Some((_, k)) = near
-                            .filter(|n| other.to_world(other.pattern.cells[n.1].at).y < at.y - 0.01)
-                        {
+                        if let Some((_, k)) = near {
                             links.push(Link { cell: c as u32, below: other.entity, below_cell: k as u32 });
                         }
                     }
@@ -620,6 +641,7 @@ impl Mechanics {
             }
         }
         self.strain(pool, &mut broke);
+        self.release_unstable(&mut broke);
         if !broke.is_empty() || !self.pending_breaks.is_empty() {
             self.come_off(world, &broke);
         }
@@ -676,6 +698,80 @@ impl Mechanics {
         for (r, over) in &busy {
             if let Some(first) = over.first() {
                 broke.push((r.entity, r.entity, r.to_world(r.pattern.bonds[*first as usize].at)));
+            }
+        }
+    }
+
+    /// Releases ungrounded resting slabs/walls whose loaded CoM falls outside their supports.
+    fn release_unstable(&mut self, broke: &mut Vec<(Entity, Entity, Vec3)>) {
+        let gravity = self.last_gravity.abs().max(0.1);
+        let mut tip_list: Vec<(u32, Entity, Vec3)> = Vec::new();
+        for (&idx, r) in &self.rubble {
+            if !r.is_fixed || r.grounded.iter().any(|&g| g) || r.links.is_empty() {
+                continue;
+            }
+            let mut total_w = 0.0f32;
+            let mut com = Vec3::ZERO;
+            let mut sup_pts: Vec<[f32; 2]> = Vec::new();
+            let mut sup_y = 0.0f32;
+            for (c, cell) in r.pattern.cells.iter().enumerate() {
+                if !r.stands[c] { continue; }
+                let w = r.weight(c, gravity) + r.burden[c];
+                if w > 0.0 {
+                    let wp = r.to_world(cell.at);
+                    com += wp * w;
+                    total_w += w;
+                }
+            }
+            if total_w <= 1e-4 { continue; }
+            com /= total_w;
+            for l in &r.links {
+                let ci = l.cell as usize;
+                if !r.stands.get(ci).copied().unwrap_or(false) { continue; }
+                let (sup_c, sup_h) = if let Some(below) = self.rubble.get(&l.below.index) {
+                    let bc = l.below_cell as usize;
+                    if !below.stands.get(bc).copied().unwrap_or(false) { continue; }
+                    let bcell = &below.pattern.cells[bc];
+                    let bbb = bcell.shape.world_bounds(below.to_world(bcell.at), below.turn);
+                    (bbb.center(), bbb.half())
+                } else {
+                    let cell = &r.pattern.cells[ci];
+                    let cbb = cell.shape.world_bounds(r.to_world(cell.at), r.turn);
+                    (cbb.center(), cbb.half())
+                };
+                // Intersect horizontally with the cell itself so the support point never extends
+                // past the actual bearing face of the piece below.
+                let cell = &r.pattern.cells[ci];
+                let cbb = cell.shape.world_bounds(r.to_world(cell.at), r.turn);
+                let x0 = sup_c.x - sup_h.x;
+                let x1 = sup_c.x + sup_h.x;
+                let z0 = sup_c.z - sup_h.z;
+                let z1 = sup_c.z + sup_h.z;
+                let ox0 = x0.max(cbb.min.x);
+                let ox1 = x1.min(cbb.max.x);
+                let oz0 = z0.max(cbb.min.z);
+                let oz1 = z1.min(cbb.max.z);
+                let (px0, px1) = if ox0 <= ox1 { (ox0, ox1) } else { (sup_c.x, sup_c.x) };
+                let (pz0, pz1) = if oz0 <= oz1 { (oz0, oz1) } else { (sup_c.z, sup_c.z) };
+                sup_pts.push([px0, pz0]);
+                sup_pts.push([px1, pz0]);
+                sup_pts.push([px0, pz1]);
+                sup_pts.push([px1, pz1]);
+                sup_y += cbb.min.y;
+            }
+            if sup_pts.is_empty() { continue; }
+            sup_y /= (sup_pts.len() / 4) as f32;
+            let (out_dist, near_xz) = outside_convex_hull_xz([com.x, com.z], &mut sup_pts);
+            if out_dist > 0.08 {
+                tip_list.push((idx, r.entity, Vec3::new(near_xz[0], sup_y, near_xz[1])));
+            }
+        }
+        for (idx, ent, pivot_w) in tip_list {
+            if let Some(r) = self.rubble.get_mut(&idx) {
+                r.links.clear();
+                r.tip_pivot = Some(r.to_local(pivot_w));
+                r.stress.wake();
+                broke.push((ent, ent, pivot_w));
             }
         }
     }
@@ -849,9 +945,10 @@ impl Mechanics {
                 s + pattern.cells[*c as usize].at * pattern.cells[*c as usize].volume
             }) / volume.max(1e-12);
             let mut tip_w = w;
-            if r.is_fixed && cells.len() >= 4 {
-                // Find the last connecting corner bond to standing cells/ground so detached
-                // upper sections sag and tilt toward their unsupported side rather than dropping flat.
+            let saved_pivot = r.tip_pivot;
+            if r.is_fixed && (cells.len() >= 4 || saved_pivot.is_some()) {
+                // Find the last connecting corner bond to standing cells/ground (or hull pivot)
+                // so detached upper sections sag and tilt toward their unsupported side.
                 let mut pivot = Vec3::ZERO;
                 let mut p_w = 0.0f32;
                 let mut min_y_pt = middle;
@@ -867,7 +964,10 @@ impl Mechanics {
                         }
                     }
                 }
-                if p_w > 0.0 {
+                if let Some(tp) = saved_pivot {
+                    pivot = tp;
+                    p_w = 1.0;
+                } else if p_w > 0.0 {
                     pivot /= p_w;
                 } else {
                     pivot = min_y_pt;
@@ -877,9 +977,10 @@ impl Mechanics {
                 let tip_axis = Vec3::Y.cross(arm_w);
                 let tip_len = tip_axis.length();
                 if tip_len > 0.05 {
-                    tip_w += (tip_axis / tip_len) * (0.65 / (cells.len() as f32).sqrt().max(1.0));
+                    let gain = if saved_pivot.is_some() { 1.4 } else { 0.65 };
+                    tip_w += (tip_axis / tip_len) * (gain / (cells.len() as f32).sqrt().max(1.0));
                 }
-                if r.stuff.kind == PatternKind::Stone && cells.len() >= 8 && p_w > 0.0 && arm_local.y > -0.15 {
+                if saved_pivot.is_none() && r.stuff.kind == PatternKind::Stone && cells.len() >= 8 && p_w > 0.0 && arm_local.y > -0.15 {
                     rebar_hints.push((piece_descs.len(), place + turn * (pivot - origin), volume * r.density));
                 }
             }
@@ -974,6 +1075,7 @@ impl Mechanics {
             }
         }
         if !lost.is_empty() { r.stress.wake(); }
+        r.tip_pivot = None;
         self.rubble.insert(index, r);
         (lost, spawned)
     }
@@ -1094,4 +1196,62 @@ fn touches(a: &Shape, place_a: Vec3, turn_a: Quat, b: &Shape, place_b: Vec3, tur
     let mut out = Vec::new();
     aero_physics::collide::collide_shapes(a, place_a, turn_a, b, place_b, turn_b, 0.05, &mut out);
     out.iter().any(|m| m.count > 0)
+}
+
+/// Returns `(distance_outside, closest_point_on_hull)` for `pt` against the 2D convex hull of `pts`.
+fn outside_convex_hull_xz(pt: [f32; 2], pts: &mut Vec<[f32; 2]>) -> (f32, [f32; 2]) {
+    let cross = |o: [f32; 2], a: [f32; 2], b: [f32; 2]| {
+        (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    };
+    pts.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    pts.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4);
+    if pts.len() == 1 {
+        let d = ((pt[0] - pts[0][0]).powi(2) + (pt[1] - pts[0][1]).powi(2)).sqrt();
+        return (d, pts[0]);
+    }
+    let mut hull: Vec<[f32; 2]> = Vec::with_capacity(pts.len() * 2);
+    for &p in pts.iter() {
+        while hull.len() >= 2 && cross(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.0 {
+            hull.pop();
+        }
+        hull.push(p);
+    }
+    let lower = hull.len() + 1;
+    for &p in pts.iter().rev() {
+        while hull.len() >= lower && cross(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.0 {
+            hull.pop();
+        }
+        hull.push(p);
+    }
+    hull.pop();
+    if hull.len() < 3 {
+        let a = hull[0];
+        let b = hull[hull.len() - 1];
+        let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+        let l2 = dx * dx + dz * dz;
+        let t = if l2 > 1e-8 { (((pt[0] - a[0]) * dx + (pt[1] - a[1]) * dz) / l2).clamp(0.0, 1.0) } else { 0.0 };
+        let q = [a[0] + dx * t, a[1] + dz * t];
+        return (((pt[0] - q[0]).powi(2) + (pt[1] - q[1]).powi(2)).sqrt(), q);
+    }
+    // Check if inside CCW convex hull.
+    let mut inside = true;
+    let mut best_d2 = f32::MAX;
+    let mut best_q = hull[0];
+    for i in 0..hull.len() {
+        let a = hull[i];
+        let b = hull[(i + 1) % hull.len()];
+        if cross(a, b, pt) < 0.0 {
+            inside = false;
+        }
+        let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+        let l2 = dx * dx + dz * dz;
+        let t = if l2 > 1e-8 { (((pt[0] - a[0]) * dx + (pt[1] - a[1]) * dz) / l2).clamp(0.0, 1.0) } else { 0.0 };
+        let q = [a[0] + dx * t, a[1] + dz * t];
+        let d2 = (pt[0] - q[0]).powi(2) + (pt[1] - q[1]).powi(2);
+        if d2 < best_d2 {
+            best_d2 = d2;
+            best_q = q;
+        }
+    }
+    if inside { (0.0, pt) } else { (best_d2.sqrt(), best_q) }
 }

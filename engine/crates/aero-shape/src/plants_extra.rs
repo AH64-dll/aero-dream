@@ -281,24 +281,34 @@ fn add_petal(mesh: &mut ShapeMesh, center: Vec3, fwd: Vec3, w: f32, len: f32) {
 
 pub fn build_stone(large: bool, seed: u32) -> NamedShape {
     let mut rng = Rng(seed ^ 0x570E_8888);
-    let sx = rng.range(0.85, 1.35) * if large { 2.15 } else { 0.58 };
-    let sy = rng.range(0.55, 0.88) * if large { 1.45 } else { 0.38 };
-    let sz = rng.range(0.82, 1.30) * if large { 1.95 } else { 0.54 };
+    let sx = rng.range(0.88, 1.38) * if large { 2.20 } else { 0.56 };
+    let sy = rng.range(0.58, 0.92) * if large { 1.48 } else { 0.42 };
+    let sz = rng.range(0.84, 1.32) * if large { 1.98 } else { 0.52 };
     let (p1, p2, p3) = (rng.range(0.0, TAU), rng.range(0.0, TAU), rng.range(0.0, TAU));
     let mut m = icosphere(1.0, 2);
     for p in &mut m.positions {
         let d = p.normalize_or(Vec3::Y);
-        let n1 = sin(d.x * 3.1 + p1) * cos(d.z * 2.7 + p2);
-        let n2 = sin(d.y * 5.2 + d.x * 3.8 + p3) * 0.48;
-        let k = 1.0 + 0.24 * n1 + 0.14 * n2;
-        let y_flat = if d.y < -0.22 { d.y * 0.52 - 0.10 } else { d.y };
-        *p = Vec3::new(d.x * k * sx, y_flat * k * sy + sy * 0.14, d.z * k * sz);
+        // Faceted angular bedding planes + cleaved fracture faces (no smooth potato blobs).
+        let n1 = sin(d.x * 2.9 + p1) * aero_math::cos(d.z * 2.6 + p2);
+        let n2 = sin(d.y * 4.8 + d.x * 3.4 + p3) * 0.45;
+        let bed = sin(d.y * 3.2 + n1 * 0.55) * 0.08;
+        let k = (1.0 + 0.24 * n1 + 0.14 * n2 + bed).clamp(0.62, 1.32);
+        // Taper root slightly wider downward so rocks sit naturally half-buried in talus/soil.
+        let base_w = if d.y < 0.0 { 1.0 + (-d.y) * 0.22 } else { 1.0 - d.y * 0.16 };
+        let y_flat = if d.y < -0.35 { d.y * 0.72 - 0.10 } else { d.y };
+        *p = Vec3::new(d.x * k * sx * base_w, y_flat * k * sy, d.z * k * sz * base_w);
     }
-    m.recompute_normals_crease(0.75);
+    m.recompute_normals_crease(0.55);
     m.apply_box_uvs(1.0);
     m.recompute_tangents();
     let mut out = NamedShape::default();
-    push_part(&mut out, &m, if large { "boulder" } else { "stone" }, if large { "#575552 rough 0.86" } else { "#635f59 rough 0.88" });
+    // Neutral albedo lets `aero-render` tint stones to match biome rock (sandstone/granite/basalt).
+    push_part(
+        &mut out,
+        &m,
+        if large { "boulder" } else { "stone" },
+        if large { "#b4b0aa rough 0.88" } else { "#c0bcb5 rough 0.90" },
+    );
     out
 }
 

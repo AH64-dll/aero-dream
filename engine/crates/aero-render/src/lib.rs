@@ -23,6 +23,7 @@ mod picture;
 mod plants;
 mod plant_atlas;
 mod plant_atlas_draw;
+mod plant_canopy;
 mod plant_impostor;
 mod pose;
 mod probes;

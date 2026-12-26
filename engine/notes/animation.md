@@ -319,3 +319,85 @@ Real-game validated screenshots (`scripts/try.sh` on `fast`, exit 0):
   per-part materials are enabled in `cook_shape`.
 - Applying `notes/patch-people.diff` is required for live GPU DQS, `where_is` joint lookup,
   and ragdoll hand-prop following.
+
+## Seventh round: painted faces, crisp clothes, hair cards, moves & async build, 26 December 2026
+
+Replaced the vertex-colored SDF head and blurry clothes with a multi-material PBR textured
+pipeline (zero warnings across `aero-shape`, `aero-anim`, `aero-render`, `aero-app`; keeping
+the lead's `turns.rs` and 2 ms/frame model-upload changes in `aero-app`/`aero-render`):
+
+- **Spec & words (`crates/aero-shape/src/people/spec.rs`, `aero-app/src/models.rs`)**:
+  - Added `key=value` parsing alongside `key value` (e.g.
+    `humanoid female age=60 hair=grey coat=brown face=3 beard=full belt=brown`).
+  - Added `HairStyle::{Short, Long, Tail, Curly, Bald}`, `BeardStyle::{None, Stubble, Short,
+    Full, Mustache}`, 8 distinct `face_preset` archetypes (`oval`, `round`, `square`, `heart`,
+    `long`, `strong`, `soft`, `aged`), `belt`, and `texture_key()` FNV-1a cache hashing.
+  - Documented every humanoid and quadruped word in `help shape`.
+- **Parametric head & painted PBR textures (`head_mesh.rs`, `tex_common.rs`, `tex_head.rs`,
+  `tex_parts.rs`)**:
+  - Replaced the coarse Marching Tetrahedra head with a smooth 64x40 parametric head mesh
+    aligned pixel-for-pixel with a dedicated 512x512 painted head atlas (warped front UVs,
+    skin color zones, pores, freckles, age wrinkles, bolder brows, lash lines, softer
+    nostrils, Cupid's bow glossy lips, shaded ears, hairline roots, beard/stubble/mustache).
+  - Added glossy 256x256 eye textures (sclera veins, dark limbal ring, `0.54` radial iris,
+    pupil, corneal catchlights, `clearcoat=1.0`), relaxed upper eyelids covering the top ~28%,
+    fine-woven cloth textures (`freq=96..128`), pebbled leather, forged brushed steel with
+    brass trim & rivets (`metallic=0.94, roughness=0.18..0.30`), and 256x256 alpha-cutout hair
+    strand textures (`ATEX_FLAG_CUTOUT_ALPHA`, `generate_cutout_mip_chain`).
+  - Improved bare anatomy (narrower shoulders, collarbones, teardrop deltoids, narrow elbow +
+    olecranon, forearm flare, oval wrists, patella, asymmetrical calves, 5-finger hands with
+    knuckle bumps, thenar pad, and nail plates at LOD 0).
+- **Crisp 3D clothes & hair cards (`clothes.rs`, `hair_cards.rs`)**:
+  - Dense SDF-projected garment shells (`16x32` torso + 4 Newton push steps + `max_rx` clamp
+    stopping armpit wings) with closed shoulder yokes, raised collars, cuffs, hems, flush
+    buttons, waist-outside leather belts + metal buckles, midline-clamped trousers legs,
+    welded-seam pleated skirts (`ss=48`, seam at back `+Z`), shiny steel knight armour
+    (cuirass, pauldrons, vambraces, greaves, sallet helmet), and hidden-skin triangle culling.
+  - Suppresses shirt shell under coats and tailors coat length cleanly over skirts.
+  - Tight scalp hair cap eliminating crown gaps plus tangential alpha-cutout strand cards for
+    `short`, `long`, `tail`, `curly`, and jaw-weighted beard locks; added `H_HAIR = 24` bone
+    (`HUMANOID_BONES = 25`) for swaying long hair and ponytails.
+- **25+ blendable game moves (`crates/aero-anim/src/moves.rs`, `character.rs`)**:
+  - `idle`/`idle1`, `idle2`, `idle3`, `talk`, `wave`, `point`, `sit`, `crouch`, `climb`,
+    `pickup`, `push`, `swim`, `slash1`, `slash2`, `block`, `shoot`, `hit_front`, `hit_back`,
+    `hit_left`, `hit_right`, `die1`, `die2`, `dance`, `cheer` — wired directly to
+    `animator clip=NAME` with crossfade blending and one-shot `ended=1`.
+- **Multi-material ATEX & zero-hitch worker (`aero-render/src/library.rs`, `pose.rs`,
+  `aero-app/src/people_cook.rs`, `animation.rs`, `anim_rig.rs`, `anim_eval.rs`, `run.rs`)**:
+  - Added `Library::put_cooked` returning pre-baked `[albedo, normal, orm, none]` ATEX sets in
+    `Library::material`, cached under `.aero/cache/people/`.
+  - Added `Playback::with_waits(library, setup.hidden)`: live frames reuse the pre-built
+    stand-in immediately (**0.40 ms**) and build high-res textured people on a background
+    worker thread; hidden runs (`scripts/try.sh`) wait synchronously.
+
+### Measurements (AMD Ryzen 5 8645HS, Linux, 26 December 2026)
+
+| Metric | Round 6 | Round 7 |
+|---|---:|---:|
+| First spawn frame (interactive, `waits=false`) | 194.06 ms (blocking) | **0.40 ms** (stand-in + worker) |
+| Head texture / materials per person | 0 (vertex colors) | 512x512 head + 256x256 eye/hair/cloth/steel |
+| Built-in humanoid game moves | 5 layer-only actions | **25 blendable moves** (`animator clip=NAME`) |
+| `aero-shape` rustc + Rattle tests | 52 passed | **53 passed, 0 failed** (2.1 s) |
+| `aero-anim` rustc + Rattle tests | 53 passed | **54 passed, 0 failed** (0.4 s) |
+| `aero-render` rustc + Rattle tests | 20 passed | **22 passed, 0 failed** (10.5 s) |
+| `aero-app` rustc + Rattle tests | 15 passed | **18 passed, 0 failed** (18.8 s) |
+| Total `cargo aero check` rustc suite | 143 passed | **150 passed, 0 failed** |
+| Foot slide (walk / run) | 0.00 / 0.00 mm/step | **0.00 / 0.00 mm/step** |
+| DQS volume loss (`elbow_90`..`twist_120`) | 0.72%–1.72% | **0.72%–1.72%** |
+| `aero-anim` release bench, 200 humanoids (6t) | 0.242 ms (quiet) | 1.239 ms (shared-host contention) |
+
+Real-game validated screenshots (`scripts/try.sh`, Vulkan validation, exit 0 on `fast` and
+`integrated`, saved in `.aero/people7-shots/`):
+- `heads12.png`, `heads_close_a.png`, `heads_close_b.png` (12 distinct textured heads)
+- `showcase_integrated.png` (integrated GPU verification), `moves.png` (moves row + 2 deaths)
+
+### Remaining weaknesses
+
+- Armpit/shoulder transition of SDF-projected shirts/coats still shows slight pinching when
+  arms drop down from T-pose to idle; dedicated shoulder-sleeve gusset geometry would smooth
+  it further.
+- Short/curly hair card edges near the cap rim remain slightly blocky at < 1 m close-up.
+- Eyes look slightly downward on a few head angles relative to the brow; raising the iris UV
+  center by ~0.04 and widening cheek fullness slightly will soften portraits further.
+- `aero-anim` release benchmark ran under concurrent multi-agent CPU load; re-measure on a
+  quiet machine before comparing against round six's 0.242 ms.

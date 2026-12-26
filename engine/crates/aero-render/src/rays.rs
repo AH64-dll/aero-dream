@@ -1,6 +1,6 @@
 //! What rays can hit of the things that bend: triangles in other places in each picture.
 use crate::data::{MaterialData, Rows};
-use crate::kept::ray_instance;
+use crate::kept::{ray_instance, EXACT_RAYS, ROUGH_RAYS};
 use crate::mesh::Mesh;
 use crate::Result;
 use aero_gpu::{Commands, Geometry, Gpu, Instance, Structure};
@@ -54,6 +54,18 @@ impl Rays {
 
     pub(crate) fn add_still_mat(&mut self, structure: Structure, rows: Rows, number: u32, material: &MaterialData) {
         self.list.push(ray_instance(structure.address, &rows, number, material));
+    }
+
+    /// Leaves: exact ones for eyes and the sun if they are near, and for all else some without holes.
+    pub(crate) fn add_leaves(&mut self, exact: Structure, rough: Structure, rows: Rows, number: u32, material: &MaterialData, is_near: bool) {
+        let mut all = ray_instance(rough.address, &rows, number, &MaterialData::default());
+        if is_near {
+            let mut near = ray_instance(exact.address, &rows, number, material);
+            near.number_mask = number & 0xff_ffff | EXACT_RAYS << 24;
+            all.number_mask = number & 0xff_ffff | ROUGH_RAYS << 24;
+            self.list.push(near);
+        }
+        self.list.push(all);
     }
 
     /// Builds the structures of what was bent, and gives all that was added since the last time.

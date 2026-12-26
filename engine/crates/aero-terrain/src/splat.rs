@@ -49,17 +49,17 @@ pub fn rules_for_kind(kind: TerrainKind, max_height: f32) -> [MaterialRule; MAX_
             MaterialRule { min_height: -h, max_height: h * 0.22, min_wetness: 0.88, max_slope: 0.14, weight: 0.70, ..Default::default() },
         ],
         TerrainKind::Mountains => [
-            // Valley grass below alpine line, yielding to dirt/scree and granite rock on slopes.
-            MaterialRule { min_height: -h, max_height: h * 0.46, max_slope: 0.20, weight: 1.25, ..Default::default() },
-            MaterialRule { min_height: -h, max_height: h * 0.64, min_slope: 0.07, max_slope: 0.28, weight: 1.05, ..Default::default() },
-            // Rock dominates steep cliffs at every elevation, cutting sharply through snowfields.
-            MaterialRule { min_slope: 0.13, max_slope: 1.0, weight: 2.15, ..Default::default() },
+            // Valley grass below alpine line, yielding sharply to scree and dark granite cliffs.
+            MaterialRule { min_height: -h, max_height: h * 0.44, max_slope: 0.22, weight: 1.30, ..Default::default() },
+            MaterialRule { min_height: -h, max_height: h * 0.68, min_slope: 0.06, max_slope: 0.30, weight: 1.15, ..Default::default() },
+            // Exposed rock on steeper faces and wind-scoured convex ridge crests.
+            MaterialRule { min_slope: 0.14, max_slope: 1.0, weight: 2.35, ..Default::default() },
             MaterialRule { weight: 0.0, ..Default::default() }, // sand
-            // Snow crowns high ridges and shaded pockets; steep faces shed snow to expose rock.
-            MaterialRule { min_height: h * 0.54, max_height: h * 2.0, max_slope: 0.19, weight: 1.50, ..Default::default() },
+            // Snow fills high concave pockets, benches, and shaded slopes; sheds sharply from cliffs.
+            MaterialRule { min_height: h * 0.46, max_height: h * 2.0, max_slope: 0.20, weight: 1.55, ..Default::default() },
             MaterialRule { min_height: -h, max_height: h * 0.24, min_wetness: 0.68, max_slope: 0.15, weight: 0.45, ..Default::default() },
             MaterialRule { weight: 0.0, ..Default::default() }, // road
-            MaterialRule { min_height: -h, max_height: h * 0.22, min_wetness: 0.92, max_slope: 0.12, weight: 0.55, ..Default::default() },
+            MaterialRule { min_height: -h, max_height: h * 0.22, min_wetness: 0.88, max_slope: 0.12, weight: 0.65, ..Default::default() },
         ],
         TerrainKind::Islands => [
             MaterialRule { min_height: 3.5, max_height: h * 1.2, max_slope: 0.26, weight: 1.25, ..Default::default() },
@@ -157,6 +157,8 @@ fn weights_at(
     let slope = (slope_raw + uneven * 0.08).clamp(0.0, 1.0);
     let wet = tile.wetness[idx];
     let dep = tile.deposit[idx];
+    let flw = tile.flow[idx];
+    let curv = tile.curvature[idx]; // + convex crest, - concave gully/cirque
 
     // Slope aspect relative to sun direction: sun-facing slopes melt snow higher; shaded faces hold snow lower.
     let x0 = ix.saturating_sub(1);
@@ -170,7 +172,7 @@ fn weights_at(
     let n = Vec3::new(-dx, 1.0, -dz).normalize_or(Vec3::Y);
     let sun_face = (n.x * sun_xz.x + n.z * sun_xz.y).clamp(-1.0, 1.0);
 
-    let h_feather = (max_height * 0.075).clamp(2.5, 16.0);
+    let h_feather = (max_height * 0.045).clamp(1.5, 9.0);
     let mut w = [0.0f32; MAX_MATERIALS];
     let mut sum = 0.0f32;
     for (li, (to, r)) in w.iter_mut().zip(rules).enumerate() {
@@ -186,24 +188,32 @@ fn weights_at(
         let mut lh = h;
         let mut ls = slope;
         if li == MAT_SNOW as usize {
-            // Shaded slopes accumulate snow much lower; sunlit slopes clear earlier.
-            lh -= sun_face * (max_height * 0.14);
-            // Steep rock walls shed snow cleanly to expose dark granite beneath.
-            ls = slope_raw + uneven * 0.04;
+            // Shaded slopes hold snow much lower; concave gullies trap wind-drifted snow;
+            // convex ridge crests scour bare to expose dark granite arêtes.
+            lh -= sun_face * (max_height * 0.13);
+            lh += curv * (max_height * 0.11);
+            ls = slope_raw + curv.max(0.0) * 0.07 + uneven * 0.03;
+        } else if li == MAT_ROCK as usize {
+            // Convex ribs and eroded drainage chutes expose bedrock sharply.
+            ls = slope_raw + curv.max(0.0) * 0.10 + flw * 0.06 + uneven * 0.035;
         }
-        let hf = if li == MAT_SAND as usize && matches!(kind, TerrainKind::Islands) { 2.2 } else { h_feather };
-        let sf = if li == MAT_SNOW as usize { 0.09 } else { 0.10 };
+        let hf = if li == MAT_SAND as usize && matches!(kind, TerrainKind::Islands) { 1.8 } else { h_feather };
+        let sf = if li == MAT_SNOW as usize { 0.055 } else { 0.065 };
         let mut val = band(lh, r.min_height, r.max_height, hf)
             * band(ls, r.min_slope, r.max_slope, sf)
             * is_wet
             * r.weight.max(0.0);
-        // Talus deposit aprons beneath cliffs favor dirt/scree and rock over lush valley grass.
-        if li == MAT_DIRT as usize && dep > 0.15 {
-            val += dep * 0.75;
-        } else if li == MAT_ROCK as usize && dep > 0.30 && !matches!(kind, TerrainKind::Dunes) {
-            val += (dep - 0.30) * 0.65;
-        } else if li == MAT_GRASS as usize && dep > 0.25 {
-            val *= (1.0 - (dep - 0.25) * 0.75).clamp(0.2, 1.0);
+        // Talus deposit aprons beneath cliffs favor dirt/scree over lush valley grass.
+        if li == MAT_DIRT as usize && dep > 0.12 {
+            val += dep * 1.15;
+        } else if li == MAT_ROCK as usize && dep > 0.34 && !matches!(kind, TerrainKind::Dunes) {
+            val += (dep - 0.34) * 0.65;
+        } else if li == MAT_GRASS as usize && dep > 0.22 {
+            val *= (1.0 - (dep - 0.22) * 0.85).clamp(0.15, 1.0);
+        }
+        // High river drainage channels cut gravel/riverbed clearly through valley floors.
+        if li == MAT_RIVER as usize && flw > 0.64 && slope_raw < 0.11 && !matches!(kind, TerrainKind::Dunes) {
+            val += (flw - 0.64) * 2.1;
         }
         *to = val;
         sum += val;

@@ -356,7 +356,7 @@ fn solve_block_8(w: &mut WideManifold8, view: &BodyVelView, params: SoftParams) 
             let vb2 = vbx[l] * vbx[l] + vby[l] * vby[l] + vbz[l] * vbz[l];
             let wa2 = wax[l] * wax[l] + way[l] * way[l] + waz[l] * waz[l];
             let wb2 = wbx[l] * wbx[l] + wby[l] * wby[l] + wbz[l] * wbz[l];
-            if va2 > 0.01 || vb2 > 0.01 || wa2 > 0.04 || wb2 > 0.04 {
+            if va2 > 0.0025 || vb2 > 0.0025 || wa2 > 0.01 || wb2 > 0.01 {
                 quiet = false;
                 break;
             }

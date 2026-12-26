@@ -136,6 +136,13 @@ pub struct World {
     pub(crate) hit_events_scratch: Vec<ContactEvent>,
     pub(crate) pinned_bodies: Vec<(u32, f32, f32, f32, f32, f32, f32, f32)>,
     pub(crate) body_nonconvex: Vec<u8>,
+    pub(crate) still_ticks: Vec<u16>,
+    /// `0` = unwelded; otherwise `cluster_root + 1`.
+    pub(crate) weld_root: Vec<u32>,
+    /// Maps `cluster_root` body index -> index into `weld_clusters` (`u32::MAX` if none).
+    pub(crate) weld_slot: Vec<u32>,
+    pub(crate) weld_clusters: Vec<crate::weld::WeldCluster>,
+    pub(crate) saved_active_bodies: Vec<u32>,
 }
 
 impl World {
@@ -198,6 +205,11 @@ impl World {
             hit_events_scratch: Vec::new(),
             pinned_bodies: Vec::new(),
             body_nonconvex: Vec::new(),
+            still_ticks: Vec::new(),
+            weld_root: Vec::new(),
+            weld_slot: Vec::new(),
+            weld_clusters: Vec::new(),
+            saved_active_bodies: Vec::new(),
         }
     }
 
@@ -276,6 +288,9 @@ impl World {
         if i >= self.sap_bounds.len() {
             self.sap_bounds.resize(i + 1, Aabb::EMPTY);
         }
+        self.weld_ensure_len(i + 1);
+        self.weld_root[i] = 0;
+        self.still_ticks[i] = 0;
         self.sap_bounds[i] = bounds.grow(self.settings.speculative_distance);
         let proxy = self.tree.insert(bounds, id.index);
         self.bodies.proxy[i] = proxy;
@@ -317,6 +332,7 @@ impl World {
                 continue;
             }
             let i = id.index as usize;
+            self.break_weld_of(i);
             let proxy = std::mem::replace(&mut self.bodies.proxy[i], NULL_NODE);
             if proxy != NULL_NODE {
                 self.tree.remove(proxy);
@@ -399,6 +415,7 @@ impl World {
             return;
         }
         let i = id.index as usize;
+        self.break_weld_of(i);
         if let Some(known) = self.sap_known.get_mut(i) {
             *known = u32::MAX;
         }
@@ -424,6 +441,7 @@ impl World {
             return;
         }
         let i = id.index as usize;
+        self.break_weld_of(i);
         self.bodies.vx[i] = linear.x; self.bodies.vy[i] = linear.y; self.bodies.vz[i] = linear.z;
         self.bodies.wx[i] = angular.x; self.bodies.wy[i] = angular.y; self.bodies.wz[i] = angular.z;
         self.bodies.wake(i);
@@ -473,6 +491,7 @@ impl World {
     pub fn apply_force(&mut self, id: BodyId, force: Vec3) {
         if !self.bodies.is_valid(id) || !force.is_finite() { return; }
         let i = id.index as usize;
+        self.break_weld_of(i);
         self.bodies.fx[i] += force.x; self.bodies.fy[i] += force.y; self.bodies.fz[i] += force.z;
         if force.length_squared() > 0.0 { self.bodies.wake(i); }
     }
@@ -480,6 +499,7 @@ impl World {
     pub fn apply_torque(&mut self, id: BodyId, torque: Vec3) {
         if !self.bodies.is_valid(id) || !torque.is_finite() { return; }
         let i = id.index as usize;
+        self.break_weld_of(i);
         self.bodies.tx[i] += torque.x; self.bodies.ty[i] += torque.y; self.bodies.tz[i] += torque.z;
         if torque.length_squared() > 0.0 { self.bodies.wake(i); }
     }
@@ -487,6 +507,7 @@ impl World {
     pub fn apply_impulse(&mut self, id: BodyId, impulse: Vec3) {
         if !self.bodies.is_valid(id) || !impulse.is_finite() { return; }
         let i = id.index as usize;
+        self.break_weld_of(i);
         let im = self.bodies.inv_mass[i];
         if im <= 0.0 { return; }
         self.bodies.vx[i] += impulse.x * im;
@@ -498,6 +519,7 @@ impl World {
     pub fn apply_impulse_at(&mut self, id: BodyId, impulse: Vec3, world_point: Vec3) {
         if !self.bodies.is_valid(id) || !impulse.is_finite() || !world_point.is_finite() { return; }
         let i = id.index as usize;
+        self.break_weld_of(i);
         let im = self.bodies.inv_mass[i];
         if im <= 0.0 { return; }
         let r = world_point - self.bodies.pos(i);
@@ -513,6 +535,7 @@ impl World {
     pub fn apply_angular_impulse(&mut self, id: BodyId, impulse: Vec3) {
         if !self.bodies.is_valid(id) || !impulse.is_finite() { return; }
         let i = id.index as usize;
+        self.break_weld_of(i);
         if self.bodies.inv_mass[i] <= 0.0 { return; }
         let dw = self.bodies.apply_world_inv_inertia(i, impulse);
         self.bodies.wx[i] += dw.x; self.bodies.wy[i] += dw.y; self.bodies.wz[i] += dw.z;
@@ -534,13 +557,19 @@ impl World {
     }
 
     pub fn wake_body(&mut self, id: BodyId) {
-        if self.bodies.is_valid(id) { self.bodies.wake(id.index as usize); }
+        if self.bodies.is_valid(id) {
+            let i = id.index as usize;
+            self.break_weld_of(i);
+            self.bodies.wake(i);
+        }
     }
 
     /// Forces a dynamic body into the sleeping state immediately (e.g. spawning settled props).
     pub fn sleep_body(&mut self, id: BodyId) {
         if self.bodies.is_valid(id) && self.bodies.is_dynamic(id.index as usize) {
-            self.bodies.sleep(id.index as usize);
+            let i = id.index as usize;
+            self.break_weld_of(i);
+            self.bodies.sleep(i);
         }
     }
 
@@ -558,8 +587,12 @@ impl World {
         if !is_mouse && !self.bodies.is_valid(desc.b) {
             return Err(PhysicsError::new("joint body B is invalid"));
         }
+        self.break_weld_of(desc.a.index as usize);
         self.bodies.wake(desc.a.index as usize);
-        if !is_mouse { self.bodies.wake(desc.b.index as usize); }
+        if !is_mouse {
+            self.break_weld_of(desc.b.index as usize);
+            self.bodies.wake(desc.b.index as usize);
+        }
         let idx = if let Some(slot) = self.joint_free.pop() {
             let gen = self.joints[slot as usize].gen.wrapping_add(1);
             self.joints[slot as usize] = JointSlot::from_desc(&desc, gen);

@@ -298,6 +298,14 @@ impl Mechanics {
         wind: Vec3,
         stamp: u32,
     ) {
+        let walker_caps: Vec<(Vec3, Vec3, f32)> = self.walker_slots.iter()
+            .filter(|w| w.active)
+            .map(|w| {
+                let hh = w.ctrl.settings.standing_half_height;
+                let r = w.ctrl.settings.radius;
+                (w.ctrl.position - Vec3::Y * hh, w.ctrl.position + Vec3::Y * hh, r)
+            })
+            .collect();
         let mut cloth_torn: Vec<(Entity, u32)> = Vec::new();
         if world.table(Cloth::NAME).is_ok() {
             let (ents, list) = rows::<Cloth>(world);
@@ -318,7 +326,21 @@ impl Mechanics {
                     let mut sys = PbdSystem::cloth(
                         place.position, right, down, cols, rows_c, spacing, nmass, tear,
                     );
-                    if cl.pin_top != 0 {
+                    if cl.pin_top == 2 {
+                        // Flag mode: pin the hoist (left edge) so cloth streams horizontally in wind.
+                        let pin_b = self.body_of(cl.pin_body);
+                        for r_i in 0..rows_c {
+                            let pi = r_i * cols;
+                            if let Some(bid) = pin_b {
+                                let bp = self.phys.position(bid).unwrap_or(place.position);
+                                let br = self.phys.rotation(bid).unwrap_or(Quat::IDENTITY);
+                                let off = br.conjugate() * (sys.positions[pi] - bp);
+                                sys.pin_to_body(pi, bid, off);
+                            } else {
+                                sys.pin_world(pi);
+                            }
+                        }
+                    } else if cl.pin_top != 0 {
                         let pin_b = self.body_of(cl.pin_body);
                         for c in 0..cols {
                             if let Some(bid) = pin_b {
@@ -338,7 +360,7 @@ impl Mechanics {
                 slot.sys.gravity = Vec3::new(0.0, -gravity, 0.0);
                 slot.sys.wind = wind;
                 slot.sys.wind_drag = cl.wind_drag.max(0.0);
-                slot.sys.step(&self.phys, dt, self.sim_time);
+                slot.sys.step_with_capsules(&self.phys, dt, self.sim_time, &walker_caps);
                 cloth_torn.push((ea, slot.sys.torn_count() as u32));
             }
             self.cloth_slots.retain(|s| s.seen == stamp);
@@ -350,6 +372,7 @@ impl Mechanics {
         }
 
         let mut rope_torn: Vec<(Entity, u32)> = Vec::new();
+        let mut tethers: Vec<(aero_physics::BodyId, Vec3, f32)> = Vec::new();
         if world.table(Rope::NAME).is_ok() {
             let (ents, list) = rows::<Rope>(world);
             for (row, rp) in list.iter().enumerate() {
@@ -387,15 +410,57 @@ impl Mechanics {
                     self.rope_slots.push(PbdSlot { entity: ea, sys, seen: stamp });
                     self.rope_slots.len() - 1
                 };
-                let slot = &mut self.rope_slots[idx];
-                slot.sys.gravity = Vec3::new(0.0, -gravity, 0.0);
-                slot.sys.wind = wind;
-                slot.sys.step(&self.phys, dt, self.sim_time);
-                rope_torn.push((ea, slot.sys.torn_count() as u32));
+                let (tether_info, torn_n) = {
+                    let slot = &mut self.rope_slots[idx];
+                    slot.sys.gravity = Vec3::new(0.0, -gravity, 0.0);
+                    slot.sys.wind = wind;
+                    slot.sys.step_with_capsules(&self.phys, dt, self.sim_time, &walker_caps);
+                    let torn_n = slot.sys.torn_count() as u32;
+                    let ti = if rp.pin_start != 0 && rp.pin_end != 0 && torn_n == 0 {
+                        let rest = slot.sys.total_rope_length();
+                        let last = slot.sys.positions.len() - 1;
+                        (rest > 0.01).then_some((slot.sys.positions[0], slot.sys.positions[last], rest))
+                    } else {
+                        None
+                    };
+                    (ti, torn_n)
+                };
+                // Two-way tether: if one end is anchored and the other holds a dynamic body
+                // (e.g., a tyre on a rope), keep the body swinging within the rope's length.
+                if let Some((p0, p_last, rest)) = tether_info {
+                    if let Some(eb) = self.body_of(rp.end_body) {
+                        if self.phys.is_valid(eb) && self.phys.bodies.is_dynamic(eb.index as usize) {
+                            tethers.push((eb, p0, rest));
+                        }
+                    } else if let Some(sb) = self.body_of(rp.start_body) {
+                        if self.phys.is_valid(sb) && self.phys.bodies.is_dynamic(sb.index as usize) {
+                            tethers.push((sb, p_last, rest));
+                        }
+                    }
+                }
+                rope_torn.push((ea, torn_n));
             }
             self.rope_slots.retain(|s| s.seen == stamp);
         } else {
             self.rope_slots.clear();
+        }
+        for (bid, anchor, max_len) in tethers {
+            let (Some(pos), Some(vel), Some(mass)) = (
+                self.phys.position(bid), self.phys.linear_velocity(bid), self.phys.mass(bid),
+            ) else { continue };
+            let delta = pos - anchor;
+            let dist = delta.length();
+            if dist > max_len && dist > 1e-4 {
+                let dir = delta / dist;
+                let radial = vel.dot(dir);
+                if radial > 0.0 {
+                    let imp = -dir * (radial * mass);
+                    self.phys.apply_impulse(bid, imp);
+                }
+                let excess = dist - max_len;
+                let pull_v = (excess / dt.max(1e-4)).min(15.0);
+                self.phys.apply_impulse(bid, -dir * (pull_v * mass * 0.25));
+            }
         }
         for (e, t) in rope_torn {
             let _ = world.set(e, Rope::NAME, "torn", &Value::U32(t));

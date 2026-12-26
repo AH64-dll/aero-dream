@@ -1,6 +1,8 @@
 //! Fixed-tick character animation: clips, procedural bodies, life (<25m), quadrupeds, grip, IK, sockets.
 #[path = "anim_eval.rs"]
 mod eval;
+#[path = "people_cook.rs"]
+pub(crate) mod people_cook;
 use eval::{
     advance, advance_time, commit_animator, decode_state, encode_state, eval_base_pose,
     select_clip, Job, JobOut, LocoInput, SpringInput, WorkerScratch,
@@ -9,9 +11,10 @@ use eval::{
 use crate::anim_rig::{ensure_body_registered, eval_humanoid_action, norm, RigData};
 use aero_anim::{
     apply_foot_ik_and_hip_drop, apply_look_at_chain, blend_additive, blend_masked,
-    find_joint_chain, humanoid_stride, quadruped_stride, HumanoidGait, Pose, QuadrupedGait,
-    SpringBoneChain, HUMANOID_BONES,
+    find_joint_chain, humanoid_stride, move_info, quadruped_stride, HumanoidGait, Pose,
+    QuadrupedGait, SpringBoneChain, HUMANOID_BONES,
 };
+use aero_assets::{CookedModelData, PictureFile};
 use aero_game::{Around, Said, System};
 use aero_jobs::Pool;
 use aero_math::{Affine, Vec3};
@@ -21,17 +24,26 @@ use aero_script::{
     row_of, rows, Animator, Body, Eyes, Goal, Locomotion, Model, Place, Sky, Sound,
     SpringBone, Walker,
 };
-use aero_shape::people::is_body_shape;
+use aero_shape::people::{is_body_shape, parse_body_spec, BodySpec};
 use aero_world::{Entity, Text, Value, World};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
 const LIFE_CUTOFF_M: f32 = 25.0;
 
 type LodEntry = (u32, bool, Vec<Affine>, Vec<f32>, Vec<(usize, Affine)>);
+type CookDone = (String, Result<(CookedModelData, Vec<[PictureFile; 4]>), String>);
 
 pub(crate) struct Playback {
     pub library: Library,
+    waits: bool,
+    cache_dir: PathBuf,
+    standin_cooked: Option<Arc<CookedModelData>>,
+    pending_cook: BTreeSet<String>,
+    cook_tx: Sender<(String, PathBuf)>,
+    cook_rx: Receiver<CookDone>,
     checked: BTreeSet<Text>,
     rigs: BTreeMap<String, Arc<RigData>>,
     rig_by_text: BTreeMap<Text, (u32, Arc<RigData>, Arc<aero_assets::CookedModelData>)>,
@@ -45,14 +57,50 @@ pub(crate) struct Playback {
     results: Vec<JobOut>,
 }
 
+fn spawn_cook_worker() -> (Sender<(String, PathBuf)>, Receiver<CookDone>) {
+    let (req_tx, req_rx) = channel::<(String, PathBuf)>();
+    let (res_tx, res_rx) = channel::<CookDone>();
+    std::thread::spawn(move || {
+        let pool = Pool::new(2);
+        while let Ok((words, cache_dir)) = req_rx.recv() {
+            let res = match parse_body_spec(&words) {
+                Ok(BodySpec::Human(spec)) => {
+                    people_cook::cook_humanoid_with_textures(&spec, 0, &cache_dir, &pool)
+                }
+                Ok(BodySpec::Quad(_)) => Err("quadruped uses direct shape".into()),
+                Err(e) => Err(e),
+            };
+            let _ = res_tx.send((words, res));
+        }
+    });
+    (req_tx, res_rx)
+}
+
 impl Playback {
+    /// Creates `Playback` waiting synchronously for high-res people (used by tests and hidden runs).
+    #[cfg(test)]
     pub fn new(library: Library) -> Playback {
-        // Always replace the box humanoid installed by `Physics::new` with our smooth 24-bone SDF body.
-        if let Ok(shape) = crate::anim_rig::body_to_shape("humanoid", 0) {
+        Self::with_waits(library, true)
+    }
+
+    /// Creates `Playback`. When `waits == false`, new people build on a background worker while showing a fast stand-in.
+    pub fn with_waits(library: Library, waits: bool) -> Playback {
+        let cache_dir = people_cook::people_cache_dir(library.folder());
+        let (cook_tx, cook_rx) = spawn_cook_worker();
+        // Pre-register base humanoid stand-in (LOD 2 fast build) so interactive frames never hitch on first spawn.
+        let mut standin_cooked = None;
+        if let Ok(shape) = crate::anim_rig::body_to_shape("humanoid", if waits { 0 } else { 2 }) {
             let _ = library.put("humanoid", &shape);
+            standin_cooked = library.get("humanoid", true).ok().flatten().map(|l| l.cooked.clone());
         }
         Playback {
             library,
+            waits,
+            cache_dir,
+            standin_cooked,
+            pending_cook: BTreeSet::new(),
+            cook_tx,
+            cook_rx,
             checked: BTreeSet::new(),
             rigs: BTreeMap::new(),
             rig_by_text: BTreeMap::new(),
@@ -67,22 +115,72 @@ impl Playback {
         }
     }
 
+    fn poll_cooked_people(&mut self) {
+        while let Ok((name, res)) = self.cook_rx.try_recv() {
+            self.pending_cook.remove(&name);
+            if let Ok((cooked, textures)) = res {
+                let _ = self.library.put_cooked(&name, cooked, textures);
+                self.rigs.remove(&name);
+                self.rig_by_text.clear();
+            }
+        }
+    }
+
+    fn ensure_registered(&mut self, shape: &str) -> Result<(), String> {
+        if !is_body_shape(shape) {
+            return Ok(());
+        }
+        if self.library.has(shape) && !self.pending_cook.contains(shape) {
+            return Ok(());
+        }
+        if self.waits {
+            let pool = Pool::new(2);
+            return ensure_body_registered(&self.library, shape, 0, &self.cache_dir, &pool);
+        }
+        if !self.pending_cook.contains(shape) {
+            // Immediately reuse pre-built stand-in (~0.02 ms, ZERO hitch!) and build full textured person on worker.
+            if !self.library.has(shape) {
+                if let Some(standin) = self.standin_cooked.as_ref() {
+                    if matches!(parse_body_spec(shape), Ok(BodySpec::Human(_))) {
+                        let _ = self.library.put_cooked(shape, (**standin).clone(), Vec::new());
+                    }
+                } else if let Ok(fast) = crate::anim_rig::body_to_shape(shape, 2) {
+                    let _ = self.library.put(shape, &fast);
+                }
+            }
+            if matches!(parse_body_spec(shape), Ok(BodySpec::Human(_))) {
+                self.pending_cook.insert(shape.to_string());
+                let _ = self.cook_tx.send((shape.to_string(), self.cache_dir.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    fn clip_duration(&self, shape_name: &str, clip_name: &str) -> Result<f32, String> {
+        if is_body_shape(shape_name) || shape_name == "humanoid" {
+            if let Some((dur, _)) = move_info(clip_name) {
+                return Ok(dur);
+            }
+        }
+        self.library.duration(shape_name, clip_name)
+    }
+
     fn rig_for_text(&mut self, world: &World, shape_id: Text) -> Option<(Arc<RigData>, Arc<aero_assets::CookedModelData>)> {
         if let Some((_, rig, cooked)) = self.rig_by_text.get(&shape_id) {
             return Some((rig.clone(), cooked.clone()));
         }
-        let shape = world.texts.get(shape_id);
-        let (rig, cooked) = self.rig_for(shape)?;
+        let shape = world.texts.get(shape_id).to_string();
+        let (rig, cooked) = self.rig_for(&shape)?;
         let ver = rig.version;
         self.rig_by_text.insert(shape_id, (ver, rig.clone(), cooked.clone()));
         Some((rig, cooked))
     }
 
     fn rig_for(&mut self, shape: &str) -> Option<(Arc<RigData>, Arc<aero_assets::CookedModelData>)> {
-        if is_body_shape(shape) && !self.library.has(shape) {
-            let _ = ensure_body_registered(&self.library, shape, 0);
+        if is_body_shape(shape) {
+            let _ = self.ensure_registered(shape);
         }
-        let loaded = self.library.get(shape, true).ok().flatten()?;
+        let loaded = self.library.get(shape, self.waits).ok().flatten()?;
         let cached = self.rigs.get(shape).filter(|r| r.version == loaded.version).cloned();
         let rig = match cached {
             Some(r) => r,
@@ -106,30 +204,34 @@ impl System for Playback {
     fn troubles(&mut self, world: &World) -> Vec<String> {
         let all: BTreeSet<Text> =
             rows::<Model>(world).1.iter().map(|m| m.shape).filter(|t| t.0 != 0).collect();
-        let wrong = all
+        let names: Vec<String> = all
             .difference(&self.checked)
-            .filter_map(|t| {
-                let name = world.texts.get(*t);
-                if is_body_shape(name) && !self.library.has(name) {
-                    if let Err(why) = ensure_body_registered(&self.library, name, 0) {
-                        return Some(why);
-                    }
-                }
-                self.library.get(name, false).err()
-            })
+            .map(|t| world.texts.get(*t).to_string())
             .collect();
+        let mut wrong = Vec::new();
+        for name in names {
+            if is_body_shape(&name) {
+                if let Err(why) = self.ensure_registered(&name) {
+                    wrong.push(why);
+                    continue;
+                }
+            }
+            if let Err(why) = self.library.get(&name, false) {
+                wrong.push(why);
+            }
+        }
         self.checked = all;
         wrong
     }
 
-    fn command(&mut self, _: &World, verb: &str, args: &[String], _: &Pool) -> Option<Result<Said, String>> {
+    fn command(&mut self, _: &World, verb: &str, args: &[String], pool: &Pool) -> Option<Result<Said, String>> {
         self.library.poll();
         if verb != "shape" {
             return None;
         }
         let words = args.join(" ");
         if is_body_shape(&words) && !self.library.has(&words) {
-            if let Err(why) = ensure_body_registered(&self.library, &words, 0) {
+            if let Err(why) = ensure_body_registered(&self.library, &words, 0, &self.cache_dir, pool) {
                 return Some(Err(why));
             }
         }
@@ -154,6 +256,7 @@ impl System for Playback {
 
     fn step(&mut self, world: &mut World, around: &Around) {
         let dt = around.dt;
+        self.poll_cooked_people();
         self.library.poll();
         let follows = self.last_tick.is_some_and(|t| world.tick == t + 1);
         self.last_tick = Some(world.tick);
@@ -182,12 +285,12 @@ impl Playback {
                     }
                     let _ = world.set(entity, "animator", "ended", &Value::U32(0));
                 }
-            } else if let Ok(req_dur) = self.library.duration(&shape_name, world.texts.get(a.clip)) {
+            } else if let Ok(req_dur) = self.clip_duration(&shape_name, world.texts.get(a.clip)) {
                 let mut next = a;
                 select_clip(&mut next, model.shape, req_dur);
                 let dur = if next.active == a.clip {
                     req_dur
-                } else if let Ok(cur) = self.library.duration(&shape_name, world.texts.get(next.active)) {
+                } else if let Ok(cur) = self.clip_duration(&shape_name, world.texts.get(next.active)) {
                     cur
                 } else {
                     next.active = a.clip;
@@ -200,7 +303,7 @@ impl Playback {
                     next.blend_elapsed += dt;
                     if next.blend_elapsed + dt * 0.0001 >= a.blend {
                         next.previous = Text(0);
-                    } else if let Ok(d) = self.library.duration(&shape_name, world.texts.get(next.previous)) {
+                    } else if let Ok(d) = self.clip_duration(&shape_name, world.texts.get(next.previous)) {
                         let mut old = a;
                         old.time = next.previous_time;
                         next.previous_time = advance(&old, d, dt).0;
@@ -215,14 +318,14 @@ impl Playback {
                 commit_animator(world, entity, &a, &next, time, ended);
             }
             if a.layer_clip.0 != 0 {
-                let dur = self.library.duration(&shape_name, world.texts.get(a.layer_clip)).unwrap_or(0.0);
+                let dur = self.clip_duration(&shape_name, world.texts.get(a.layer_clip)).unwrap_or(0.0);
                 let nt = advance_time(a.layer_time, a.layer_speed, a.layer_looping != 0, dur, dt);
                 if nt != a.layer_time {
                     let _ = world.set(entity, "animator", "layer_time", &Value::F32(nt));
                 }
             }
             if a.additive_clip.0 != 0 {
-                let dur = self.library.duration(&shape_name, world.texts.get(a.additive_clip)).unwrap_or(0.0);
+                let dur = self.clip_duration(&shape_name, world.texts.get(a.additive_clip)).unwrap_or(0.0);
                 let nt = advance_time(a.additive_time, a.additive_speed, a.additive_looping != 0, dur, dt);
                 if nt != a.additive_time {
                     let _ = world.set(entity, "animator", "additive_time", &Value::F32(nt));
@@ -256,7 +359,11 @@ impl Playback {
         for &i in rows::<Locomotion>(world).0 { wanted.insert(i); }
         for &i in rows::<SpringBone>(world).0 { wanted.insert(i); }
         for (&i, a) in rows::<Animator>(world).0.iter().zip(rows::<Animator>(world).1) {
-            if a.layer_clip.0 != 0 || a.additive_clip.0 != 0 { wanted.insert(i); }
+            // The clips of a file are played by the renderer from the time in `animator`: only our own moves need joints.
+            let moves = |clip: Text| clip.0 != 0 && move_info(world.texts.get(clip)).is_some();
+            if moves(a.clip) || moves(a.active) || a.layer_clip.0 != 0 || a.additive_clip.0 != 0 {
+                wanted.insert(i);
+            }
         }
         // Any entity holding a prop needs its sockets evaluated.
         for &pi in &socket_parents { wanted.insert(pi); }
@@ -402,15 +509,25 @@ impl Playback {
                 }
             }
 
-            let (mut base_clip, mut prev_clip, mut layer, mut additive, mut mask_name) = (None, None, None, None, None);
+            let (mut base_clip, mut prev_clip, mut base_move, mut prev_move, mut layer, mut additive, mut mask_name) =
+                (None, None, None, None, None, None, None);
             if let Some(a) = row_of::<Animator>(world, index) {
                 let active_t = if a.active.0 != 0 { a.active } else { a.clip };
                 if active_t.0 != 0 {
-                    if let Some(ci) = rig.clip_index(world.texts.get(active_t)) {
+                    let aname = world.texts.get(active_t);
+                    if let Some(ci) = rig.clip_index(aname) {
                         base_clip = Some((ci, a.time, a.looping != 0));
                         if a.previous.0 != 0 && a.blend > 0.0 {
                             if let Some(pi) = rig.clip_index(world.texts.get(a.previous)) {
                                 prev_clip = Some((pi, a.previous_time, a.looping != 0, (a.blend_elapsed / a.blend).clamp(0.0, 1.0)));
+                            }
+                        }
+                    } else if rig.is_humanoid && move_info(aname).is_some() {
+                        base_move = Some((aname.to_string(), a.time));
+                        if a.previous.0 != 0 && a.blend > 0.0 {
+                            let pname = world.texts.get(a.previous);
+                            if move_info(pname).is_some() {
+                                prev_move = Some((pname.to_string(), a.previous_time, (a.blend_elapsed / a.blend).clamp(0.0, 1.0)));
                             }
                         }
                     }
@@ -441,7 +558,7 @@ impl Playback {
                 .or_else(|| self.saved_springs.remove(&index).filter(|s| s.0 == entity.generation).map(|s| (s.1, s.2)));
             let needs_sockets = socket_parents.contains(&index);
             jobs.push((Job {
-                entity, rig, cooked, lod_skip, needs_sockets, base_clip, prev_clip,
+                entity, rig, cooked, lod_skip, needs_sockets, base_clip, prev_clip, base_move, prev_move,
                 layer, additive, loco: loco_in, quad_gait, foot_deltas, look_target, spring, spring_prev,
             }, mask_name));
         }

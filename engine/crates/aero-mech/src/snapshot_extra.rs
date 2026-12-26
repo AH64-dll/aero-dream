@@ -8,6 +8,7 @@ use crate::rubble_blast::{Boom, Wave};
 use crate::snapshot::{R, W};
 use crate::water::WaterSlot;
 use crate::Mechanics;
+use aero_math::Vec3;
 use aero_physics::water::WaterGrid;
 use aero_physics::{
     stress::Six, BodyId, Cut, DistanceLink, Drivetrain, JointId, PbdSystem, ParticlePin, Pattern,
@@ -121,7 +122,7 @@ pub(crate) fn save_extras(m: &Mechanics, w: &mut W) {
     }
     w.u32(m.vehicle_slots.len() as u32);
     for s in &m.vehicle_slots {
-        write_entity(w, s.entity); w.u32(s.seen);
+        write_entity(w, s.entity); w.u32(s.seen); w.f32(s.flood);
         let v = &s.vehicle;
         w.u32(v.chassis.index); w.u32(v.chassis.gen);
         w.u32(v.kind as u32);
@@ -219,6 +220,7 @@ fn write_rubble(m: &Mechanics, w: &mut W) {
         r.bend.iter().for_each(|b| w.f32(*b));
         bits(w, &r.stands); bits(w, &r.grounded);
         r.burden.iter().for_each(|b| w.f32(*b));
+        w.bool(r.tip_pivot.is_some()); w.vec3(r.tip_pivot.unwrap_or(Vec3::ZERO));
         w.u32(r.posts.len() as u32);
         for (b, s) in &r.posts { w.u32(b.index); w.u32(b.gen); w.u32(s.index); w.u32(s.gen); }
         w.u32(r.links.len() as u32);
@@ -330,6 +332,8 @@ fn read_rubble(r: &mut R<'_>) -> Result<(Vec<BlastSlot>, Vec<Wave>, bool, BTreeM
         let stands = (0..count).map(|_| r.bool()).collect::<Result<Vec<_>, _>>()?;
         let grounded = (0..count).map(|_| r.bool()).collect::<Result<Vec<_>, _>>()?;
         let burden = (0..count).map(|_| r.f32()).collect::<Result<Vec<_>, _>>()?;
+        let has_pivot = r.bool()?;
+        let pivot = r.vec3()?;
         let mut posts = Vec::new();
         for _ in 0..r.count()? {
             posts.push((BodyId { index: r.u32()?, gen: r.u32()? }, ShapeId { index: r.u32()?, gen: r.u32()? }));
@@ -364,6 +368,7 @@ fn read_rubble(r: &mut R<'_>) -> Result<(Vec<BlastSlot>, Vec<Wave>, bool, BTreeM
         all.insert(entity.index, Rubble {
             entity, stuff, pattern, strength, density, place, turn, world_bounds,
             is_fixed, is_open, impact, health, bend, stands, posts, grounded, links, burden, pieces, stress,
+            tip_pivot: has_pivot.then_some(pivot),
         });
     }
     Ok((blasts, waves, waits, all, patterns))
@@ -406,6 +411,7 @@ pub(crate) fn load_extras(m: &mut Mechanics, r: &mut R<'_>) -> Result<(), String
     for _ in 0..vn {
         let entity = read_entity(r)?;
         let seen = r.u32()?;
+        let flood = r.f32()?.clamp(0.0, 1.0);
         let chassis = BodyId { index: r.u32()?, gen: r.u32()? };
         let kind = aero_physics::VehicleKind::from_u32(r.u32()?);
         let gear = r.i32()?;
@@ -470,7 +476,7 @@ pub(crate) fn load_extras(m: &mut Mechanics, r: &mut R<'_>) -> Result<(), String
             automatic, anti_roll_stiffness,
         };
         vehicle_slots.push(VehicleSlot {
-            entity, seen,
+            entity, seen, flood,
             vehicle: Vehicle {
                 chassis, kind, drivetrain, wheels, states, gear, rpm,
                 max_steer_angle, steer_speed_falloff, max_brake_force, water_level, filter,

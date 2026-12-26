@@ -36,6 +36,7 @@ struct Known {
     is_words: bool,
     file: Option<Handle>,
     model: Option<Rc<Loaded>>,
+    textures: Vec<[PictureFile; 4]>,
     trouble: Option<String>,
 }
 
@@ -163,18 +164,18 @@ impl Library {
         let Inner { assets, known, pool, changes, .. } = &mut *inner;
         if !known.contains_key(name) {
             let pool = pool.get_or_insert_with(|| Pool::new(1));
-            let ready = |model: Result<Loaded>| model.map(|m| Known { is_words: true, file: None, model: Some(Rc::new(m)), trouble: None });
+            let ready = |model: Result<Loaded>| model.map(|m| Known { is_words: true, file: None, model: Some(Rc::new(m)), textures: Vec::new(), trouble: None });
             let file = assets.as_mut().filter(|a| a.has(name)).map(|a| a.get(name));
             // What a file is called comes before the ready-made things, so that a game can have its own chair.
             let new = match (aero_cluster::shapes::make(name), file) {
                 (Some(shape), _) => ready(loaded(&shape, 1, pool))?,
-                (None, Some(file)) => Known { is_words: false, file: Some(file), model: None, trouble: None },
+                (None, Some(file)) => Known { is_words: false, file: Some(file), model: None, textures: Vec::new(), trouble: None },
                 (None, None) => match (aero_assets::cook_words(name, pool), &mut *assets) {
                     // A mistake is remembered too, instead of trying it again for each picture.
                     (Some(made), _) => ready(made.and_then(|cooked| {
                         Ok(Loaded { rig: Rig::new(&cooked)?, cooked: Arc::new(cooked), version: 1 })
-                    })).unwrap_or_else(|why| Known { is_words: true, file: None, model: None, trouble: Some(why) }),
-                    (None, Some(assets)) if !name.is_empty() => Known { is_words: false, file: Some(assets.get(name)), model: None, trouble: None },
+                    })).unwrap_or_else(|why| Known { is_words: true, file: None, model: None, textures: Vec::new(), trouble: Some(why) }),
+                    (None, Some(assets)) if !name.is_empty() => Known { is_words: false, file: Some(assets.get(name)), model: None, textures: Vec::new(), trouble: None },
                     _ => return Err(format!("no shape called '{name}'")),
                 },
             };
@@ -215,7 +216,24 @@ impl Library {
         let version = inner.known.get(name).and_then(|k| k.model.as_ref()).map_or(1, |m| m.version + 1);
         let pool = inner.pool.get_or_insert_with(|| Pool::new(1));
         let model = Some(Rc::new(loaded(shape, version, pool)?));
-        inner.known.insert(name.into(), Known { is_words: false, file: None, model, trouble: None });
+        inner.known.insert(name.into(), Known { is_words: false, file: None, model, textures: Vec::new(), trouble: None });
+        inner.ahead.push(name.into());
+        inner.changes += 1;
+        Ok(())
+    }
+
+    /// Registers a cooked multi-material model with pre-baked `[albedo, normal, surface, glow]` ATEX sets.
+    pub fn put_cooked(
+        &self,
+        name: &str,
+        cooked: CookedModelData,
+        textures: Vec<[PictureFile; 4]>,
+    ) -> Result<()> {
+        let mut inner = self.0.borrow_mut();
+        let version = inner.known.get(name).and_then(|k| k.model.as_ref()).map_or(1, |m| m.version + 1);
+        let rig = Rig::new(&cooked)?;
+        let model = Some(Rc::new(Loaded { cooked: Arc::new(cooked), rig, version }));
+        inner.known.insert(name.into(), Known { is_words: false, file: None, model, textures, trouble: None });
         inner.ahead.push(name.into());
         inner.changes += 1;
         Ok(())
@@ -406,10 +424,15 @@ impl Library {
         const NONE: [PictureFile; 4] = [PictureFile::None, PictureFile::None, PictureFile::None, PictureFile::None];
         let mut inner = self.0.borrow_mut();
         let Inner { assets, known, .. } = &mut *inner;
-        match (assets, known.get(name).and_then(|k| k.file)) {
-            (Some(assets), Some(file)) => assets.material_pictures(file, material),
-            _ => NONE,
+        if let Some(k) = known.get(name) {
+            if let Some(pic) = k.textures.get(material as usize) {
+                return pic.clone();
+            }
+            if let (Some(assets), Some(file)) = (assets, k.file) {
+                return assets.material_pictures(file, material);
+            }
         }
+        NONE
     }
 
     /// The same for one image. Its normal and surface are files next to it with `_normal` and `_orm` in their names.

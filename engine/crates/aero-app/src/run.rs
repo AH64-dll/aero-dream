@@ -71,7 +71,7 @@ impl Running {
         game.add_system(Box::<Physics2D>::default());
         game.add_system(Box::new(crate::mover::Follow));
         game.add_system(Box::<Creatures>::default());
-        game.add_system(Box::new(crate::animation::Playback::new(library.clone())));
+        game.add_system(Box::new(crate::animation::Playback::with_waits(library.clone(), setup.hidden)));
         let (sound, speaker) = crate::sound::open(setup, hits.clone())?;
         game.add_system(sound);
         let ui_path = interface::find_ui_file(&setup.folder);
@@ -150,6 +150,9 @@ impl Running {
             if !self.views.apply_input(&mut self.game) {
                 self.hands.controls(&mut self.game.person, seconds);
             }
+            if let Some(window) = &mut self.show.window {
+                self.hands.feel(window, self.show.scene.look.shake);
+            }
             turns.part("window", 0.0);
             if let Some(server) = &mut self.server {
                 server.work(&mut self.game);
@@ -199,8 +202,9 @@ impl Running {
                 self.game.log.push(line);
             }
             turns.part("files", 0.0);
-            // Without a window nobody looks, unless an agent plays.
-            if !stepped && (self.show.window.is_some() || self.game.is_played()) {
+            // Without a window, or behind others, nobody looks, unless an agent plays.
+            let is_seen = self.show.window.as_ref().is_some_and(|w| w.is_seen());
+            if !stepped && (is_seen || self.game.is_played()) {
                 // People see for themselves.
                 self.show.paint_ui(&self.ui);
                 self.game.seen = self.show.draw(&self.game.world, part, seconds, self.game.is_played(), false)?;
@@ -209,7 +213,7 @@ impl Running {
             } else if self.game.pace == Pace::Step && ticks.is_empty() {
                 std::thread::sleep(Duration::from_millis(3));
             } else {
-                std::thread::sleep(Duration::from_millis(1));
+                std::thread::sleep(Duration::from_millis(if self.show.window.is_some() { 4 } else { 1 }));
             }
             // Hidden, many ticks may run in one turn, and nobody waits for them.
             turns.end((self.game.is_watched || ticks.len() < 2) && self.show.has_begun());

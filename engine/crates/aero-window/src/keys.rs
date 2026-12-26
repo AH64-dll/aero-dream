@@ -148,3 +148,23 @@ mod tests {
         assert_eq!(Key::from_code(3), None);
     }
 }
+
+/// Linux' numbers from 0 to 126 in USB's, 0 for keys that games don't use.
+const LINUX: [u8; 127] = [
+    0, 41, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 45, 46, 42, 43, 20, 26, 8, 21, 23, 28, 24, 12, 18, 19, 47, 48, 40, 224, 4, 22,
+    7, 9, 10, 11, 13, 14, 15, 51, 52, 53, 225, 49, 29, 27, 6, 25, 5, 17, 16, 54, 55, 56, 229, 85, 226, 44, 57, 58, 59, 60, 61, 62,
+    63, 64, 65, 66, 67, 0, 0, 95, 96, 97, 86, 92, 93, 94, 87, 89, 90, 91, 98, 99, 0, 0, 0, 68, 69, 0, 0, 0, 0, 0, 0, 0,
+    88, 228, 84, 70, 230, 0, 74, 82, 75, 80, 79, 77, 81, 78, 73, 76, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 227, 231,
+];
+
+impl Key {
+    /// From the number in Linux' input events, which Wayland uses too.
+    pub fn from_linux(code: u32) -> Option<Key> {
+        LINUX.get(code as usize).and_then(|c| Key::from_code(*c as u32))
+    }
+
+    /// Those that change what others mean.
+    pub fn is_modifier(self) -> bool {
+        self as u8 >= 224 || self == Key::CapsLock
+    }
+}

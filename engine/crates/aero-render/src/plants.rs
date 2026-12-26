@@ -6,6 +6,7 @@ use crate::draw::SHINE;
 use crate::kept::Kept;
 use crate::mesh::Stock;
 use crate::plant_atlas::PlantAtlasPaths;
+use crate::plant_canopy::{stone_biome_tint, CanopyInfo, CanopyMap};
 use crate::plant_impostor::{upload_impostor_atex, ImpostorAtlas, ImpostorFrame, IMP_SPECIES};
 use aero_gpu::{Buffer, Commands, Gpu, Image, Memory, Structure};
 use aero_math::{Affine, Mat4, Quat, Vec2, Vec3, Vec4};
@@ -13,7 +14,7 @@ use aero_world::Entity;
 use std::collections::BTreeSet;
 
 /// How many grass workgroups may run per 16 m patch at closest range.
-pub const GRASS_GROUPS_PER_PATCH: u32 = 16;
+pub const GRASS_GROUPS_PER_PATCH: u32 = 24;
 /// Far cutoff in metres beyond which grass blades have thinned smoothly to zero.
 pub const GRASS_MAX_DIST: f32 = 96.0;
 /// Near impostor crossfade band matching the 3D tree cutoff (~112 m).
@@ -203,6 +204,7 @@ pub(crate) struct Plants {
     imp_normal_img: Option<Image>,
     foliage_imgs: [Option<Image>; 3],
     birch_imgs: [Option<Image>; 3],
+    canopy: CanopyMap,
     pub imp_cull_push: ImpostorCullPush,
     pub imp_draw_push: ImpostorDrawPush,
 }
@@ -405,16 +407,18 @@ impl Plants {
         Ok(self.tree_count)
     }
 
+    pub fn update_canopy(&mut self, c: &mut Commands, plan: &PlantPlan, eye: Vec3, sun: Vec3) -> crate::Result<CanopyInfo> {
+        if plan.style_simple || plan.impostors.is_empty() { return Ok(CanopyInfo::default()); }
+        self.canopy.update(c, &plan.impostors, (plan.impostor_version, plan.felled.len()), eye, sun)
+    }
+
     pub fn destroy(self, gpu: &mut Gpu) {
+        self.canopy.destroy(gpu);
         for b in [self.patch_buf, self.env_buf, self.tree_buf, self.vis_buf, self.args_buf, self.frame_buf] {
             if let Some(buf) = b { gpu.destroy_buffer(&buf); }
         }
-        for i in [self.imp_color_img, self.imp_normal_img] {
-            if let Some(img) = i { gpu.destroy_image(&img); }
-        }
-        for i in self.foliage_imgs.into_iter().chain(self.birch_imgs) {
-            if let Some(img) = i { gpu.destroy_image(&img); }
-        }
+        for i in [self.imp_color_img, self.imp_normal_img] { if let Some(img) = i { gpu.destroy_image(&img); } }
+        for i in self.foliage_imgs.into_iter().chain(self.birch_imgs) { if let Some(img) = i { gpu.destroy_image(&img); } }
     }
 }
 
@@ -449,51 +453,39 @@ pub(crate) struct PlantPart {
     pub material: u32,
     pub clusters: u32,
     pub structure: Option<Structure>,
+    pub leaves: Option<Structure>,
 }
 
 /// The parts of a shape whose images are there. `images` are those of leaves, of birch bark and of other bark.
-pub(crate) fn plant_parts(kept: &mut Kept, name: &'static str, stock: &Stock, is_simple: bool, images: [[u32; 4]; 3]) -> Vec<PlantPart> {
+pub(crate) fn plant_parts(kept: &mut Kept, name: &'static str, stock: &Stock, is_simple: bool, images: [[u32; 4]; 3], kind: u32) -> Vec<PlantPart> {
     let [leaf, birch, bark] = images;
     let looks = stock.model.cooked.materials();
-    let is_wooden = !["plant_flower", "plant_stone", "plant_boulder"].iter().any(|n| name.starts_with(n));
+    let is_stone = name == "plant_stone" || name == "plant_boulder";
+    let is_wooden = !is_stone && !name.starts_with("plant_flower");
     let mut out = Vec::new();
     for mesh in stock.meshes.iter().filter(|m| m.part.cluster_count > 0) {
         let own = mesh.part.material_index;
         let look = looks.get(own as usize).copied().unwrap_or_default();
-        let paint = if is_wooden && !is_simple && look.waxy > 0.35 {
-            Some((leaf, true))
-        } else if is_wooden && look.waxy <= 0.1 {
-            Some((if name.contains("birch") { birch } else { bark }, false))
-        } else {
-            None
-        };
-        if paint.is_some_and(|(images, _)| images[0] == 0) {
-            continue;
-        }
+        let paint = if is_wooden && !is_simple && look.waxy > 0.35 { Some((leaf, true)) }
+            else if is_wooden && look.waxy <= 0.1 { Some((if name.contains("birch") { birch } else { bark }, false)) }
+            else { None };
+        if paint.is_some_and(|(imgs, _)| imgs[0] == 0) { continue; }
         let material = kept.plant_material((name, own), || {
+            let color = if is_stone { stone_biome_tint(kind) } else { Vec4::from_array(look.base_color) };
             let plain = MaterialData {
-                color: Vec4::from_array(look.base_color),
-                shine: Vec3::from_array(look.emissive) * (look.emissive_strength * SHINE),
-                roughness: look.roughness,
-                cutoff: 0.4,
-                clear: look.transmission,
-                coat: look.clearcoat,
-                coat_rough: look.clearcoat_roughness.clamp(0.045, 0.3),
-                fuzz: look.fuzz,
-                waxy: look.waxy,
-                repeat: Vec2::ONE,
-                ..Default::default()
+                color, shine: Vec3::from_array(look.emissive) * (look.emissive_strength * SHINE),
+                roughness: look.roughness, cutoff: 0.4, clear: look.transmission, coat: look.clearcoat,
+                coat_rough: look.clearcoat_roughness.clamp(0.045, 0.3), fuzz: look.fuzz, waxy: look.waxy,
+                repeat: Vec2::ONE, ..Default::default()
             };
             match paint {
-                Some((images, true)) => MaterialData { images, flags: plain.flags | HOLES, roughness: 0.92, ..plain },
-                Some((images, false)) => {
-                    let color = if images == birch { Vec4::ONE } else { Vec4::new(0.86, 0.78, 0.70, 1.0) };
-                    MaterialData { images, color, roughness: 1.0, ..plain }
-                }
+                Some((imgs, true)) => MaterialData { images: imgs, flags: plain.flags | HOLES, roughness: 0.92, ..plain },
+                Some((imgs, false)) => MaterialData { images: imgs, roughness: 1.0,
+                    color: if imgs == birch { Vec4::ONE } else { Vec4::new(0.86, 0.78, 0.70, 1.0) }, ..plain },
                 None => plain,
             }
         });
-        out.push(PlantPart { mesh: kept.push_mesh(mesh.data), material, clusters: mesh.part.cluster_count, structure: mesh.structure });
+        out.push(PlantPart { mesh: kept.push_mesh(mesh.data), material, clusters: mesh.part.cluster_count, structure: mesh.structure, leaves: mesh.leaves.filter(|_| paint.is_some_and(|p| p.1)) });
     }
     out
 }

@@ -116,6 +116,8 @@ pub struct TerrainTile {
     pub wetness: Vec<f32>,
     pub flow: Vec<f32>,
     pub deposit: Vec<f32>,
+    /// Signed multi-scale curvature (`+` convex ridge crest, `-` concave gully/cirque).
+    pub curvature: Vec<f32>,
     pub paint_layer: Vec<u8>,
     pub paint_amount: Vec<f32>,
 }
@@ -135,6 +137,7 @@ impl TerrainTile {
             wetness: vec![0.0; n],
             flow: vec![0.0; n],
             deposit: vec![0.0; n],
+            curvature: vec![0.0; n],
             paint_layer: vec![0; n],
             paint_amount: vec![0.0; n],
         }
@@ -272,6 +275,7 @@ impl TerrainTile {
             wetness: vec![0.0; n],
             flow: vec![0.0; n],
             deposit: vec![0.0; n],
+            curvature: vec![0.0; n],
             paint_layer: vec![0; n],
             paint_amount: vec![0.0; n],
         }
@@ -393,6 +397,7 @@ impl TerrainTile {
             wetness: cut(&self.wetness, self.size, m, size),
             flow: cut(&self.flow, self.size, m, size),
             deposit: cut(&self.deposit, self.size, m, size),
+            curvature: cut(&self.curvature, self.size, m, size),
             paint_layer: cut(&self.paint_layer, self.size, m, size),
             paint_amount: cut(&self.paint_amount, self.size, m, size),
             ..*self

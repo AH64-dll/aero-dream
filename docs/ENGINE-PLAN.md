@@ -45,7 +45,7 @@ Later, we build the same test scenes in Godot and Unreal and publish both result
 
 **We cannot replace, only call:** the Linux kernel, the GPU driver through Vulkan, and the desktop's display and sound servers.
 
-**We borrow first and replace later:** SDL2 (windows, input, sound output), OpenSSL (hashing), zlib, and `glslang` as a development-only shader compiler. Each sits behind one small file of ours, so replacing it touches nothing else. A borrowed tool is also how we check that our own version gives correct answers.
+**We borrow first and replace later:** SDL2 (now only for desktops without Wayland, if it is there: windows, keyboard, mouse, pads and sound are our own), OpenSSL (hashing), zlib, and `glslang` as a development-only shader compiler. Each sits behind one small file of ours, so replacing it touches nothing else. A borrowed tool is also how we check that our own version gives correct answers.
 
 **Rule:** we study published techniques freely, write our own code, and check licences before copying anything.
 

@@ -8,7 +8,7 @@ use crate::world::{CachedContact, CachedPair, CachedPairPose, ShapeSlot, World};
 use aero_math::{Quat, Vec3};
 
 pub(crate) const MAGIC: &[u8; 8] = b"AEROPH3D";
-pub(crate) const VERSION: u32 = 4;
+pub(crate) const VERSION: u32 = 5;
 pub(crate) const MAX_ITEMS: u32 = 2_000_000;
 pub(crate) const MAX_SNAPSHOT_BYTES: usize = 256 * 1024 * 1024;
 
@@ -122,6 +122,28 @@ pub fn save_world(world: &World, out: &mut Vec<u8>) {
             for &v in &jfs { w.f32(v); }
             for &v in &jbs { w.bool(v); }
         }
+    }
+    w.u32(world.still_ticks.len() as u32);
+    for &st in &world.still_ticks {
+        w.u32(st as u32);
+    }
+    w.u32(world.weld_clusters.len() as u32);
+    for c in &world.weld_clusters {
+        w.u32(c.root);
+        w.u32(c.members.len() as u32);
+        for k in 0..c.members.len() {
+            w.u32(c.members[k]);
+            w.vec3(c.local_pos[k]);
+            w.quat(c.local_rot[k]);
+            w.f32(c.orig_inv_mass[k]);
+            w.vec3(c.orig_inv_i[k]);
+        }
+        w.vec3(c.com);
+        w.quat(c.rot);
+        w.vec3(c.vel);
+        w.vec3(c.ang_vel);
+        w.f32(c.inv_mass);
+        w.vec3(c.inv_i_local);
     }
     w.finish();
 }
@@ -291,6 +313,7 @@ pub fn load_world(world: &mut World, data: &[u8]) -> Result<(), PhysicsError> {
                 let t1 = r.vec3()?;
                 let t2 = r.vec3()?;
                 let mut c = crate::solver_wide::ContactConstraint::default();
+                c.a = a; c.b = b;
                 c.t1x = t1.x; c.t1y = t1.y; c.t1z = t1.z;
                 c.t2x = t2.x; c.t2y = t2.y; c.t2z = t2.z;
                 c.normal_mass = r.f32()?;
@@ -354,6 +377,53 @@ pub fn load_world(world: &mut World, data: &[u8]) -> Result<(), PhysicsError> {
         joints.push(slot);
     }
 
+    let still_len = r.count()?;
+    let mut still_ticks = Vec::with_capacity(still_len);
+    for _ in 0..still_len {
+        still_ticks.push(r.u32()?.min(u16::MAX as u32) as u16);
+    }
+    let cluster_len = r.count()?;
+    let mut weld_clusters = Vec::with_capacity(cluster_len);
+    for _ in 0..cluster_len {
+        let root = r.u32()?;
+        let mc = r.count()?;
+        let mut members = Vec::with_capacity(mc);
+        let mut local_pos = Vec::with_capacity(mc);
+        let mut local_rot = Vec::with_capacity(mc);
+        let mut orig_inv_mass = Vec::with_capacity(mc);
+        let mut orig_inv_i = Vec::with_capacity(mc);
+        for _ in 0..mc {
+            let m = r.u32()?;
+            if m as usize >= body_count {
+                return Err(PhysicsError::new("weld member out of range"));
+            }
+            members.push(m);
+            local_pos.push(r.vec3()?);
+            local_rot.push(r.quat()?);
+            orig_inv_mass.push(r.f32()?.max(0.0));
+            orig_inv_i.push(r.vec3()?);
+        }
+        let com = r.vec3()?;
+        let rot = r.quat()?;
+        let vel = r.vec3()?;
+        let ang_vel = r.vec3()?;
+        let inv_mass = r.f32()?.max(0.0);
+        let inv_i_local = r.vec3()?;
+        if root as usize >= body_count || mc < 2 {
+            return Err(PhysicsError::new("invalid weld cluster in snapshot"));
+        }
+        let ri = root as usize;
+        weld_clusters.push(crate::weld::WeldCluster {
+            root, members, local_pos, local_rot, orig_inv_mass, orig_inv_i,
+            com, rot, vel, ang_vel, inv_mass, inv_i_local,
+            saved_root_pos: bodies.pos(ri),
+            saved_root_rot: bodies.rot(ri),
+            saved_root_inv_m: bodies.inv_mass[ri],
+            saved_root_inv_i: Vec3::new(bodies.inv_ix[ri], bodies.inv_iy[ri], bodies.inv_iz[ri]),
+            saved_root_world_i: [0.0; 6],
+        });
+    }
+
     if r.pos != r.data.len() {
         return Err(PhysicsError::new("trailing bytes in snapshot"));
     }
@@ -367,6 +437,9 @@ pub fn load_world(world: &mut World, data: &[u8]) -> Result<(), PhysicsError> {
     world.pair_poses = pair_poses;
     world.narrow_cons = narrow_cons;
     world.joints = joints;
+    world.still_ticks = still_ticks;
+    world.weld_clusters = weld_clusters;
+    world.weld_rebuild_index();
     world.rebuild_tree();
     world.events.clear();
     world.broken_joints.clear();

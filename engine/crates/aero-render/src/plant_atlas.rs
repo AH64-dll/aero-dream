@@ -248,3 +248,35 @@ pub fn ensure_plant_atlases(cache_dir: &Path) -> Result<(PlantAtlasPaths, Option
     }
     Ok((PlantAtlasPaths { foliage: f_paths, birch_bark: b_paths }, pixels))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Rays meet triangles that are smaller by this instead of leaves with holes.
+    #[test]
+    fn leaves_cover_this_much() {
+        let (leaves, ..) = build_foliage_pixels();
+        let (mut all, mut leaf) = (0.0, 0.0);
+        for name in ["oak_1", "birch_1", "spruce_1", "pine_1"] {
+            let tree = aero_shape::plants::plant_by_name(&format!("plant_{name}")).unwrap();
+            for part in tree.parts.iter().filter(|p| p.name.contains("leaf") || p.name.contains("needle")) {
+                for t in tree.mesh.indices[part.tri_start * 3..][..part.tri_count * 3].chunks(3) {
+                    let [a, b, c] = [0, 1, 2].map(|i| t[i] as usize);
+                    let (p, uv) = (&tree.mesh.positions, &tree.mesh.uvs);
+                    let area = (p[b] - p[a]).cross(p[c] - p[a]).length();
+                    let hits = (0..64).filter(|i| {
+                        let (u, v) = ((i % 8) as f32 / 8.0 + 0.06, (i / 8) as f32 / 8.0 + 0.06);
+                        let (u, v) = if u + v > 1.0 { (1.0 - u, 1.0 - v) } else { (u, v) };
+                        let at = uv[a] * (1.0 - u - v) + uv[b] * u + uv[c] * v;
+                        leaves.sample(at.x, at.y).0[3] > 0.4
+                    });
+                    leaf += area * hits.count() as f32 / 64.0;
+                    all += area;
+                }
+            }
+        }
+        let cover = leaf / all;
+        assert!(all > 0.0 && (cover - crate::mesh::LEAF_COVER).abs() < 0.08, "{cover}");
+    }
+}

@@ -78,12 +78,18 @@ pub fn biome_tint(kind: u32, layer: usize) -> Vec3 {
     )
 }
 
-/// Encodes `(kind, max_height)` so `ground.glsl` computes smooth distance-invariant biome blending per pixel.
-pub(crate) fn whole_material_with_params(first_look: u32, kind: u32, max_height: f32) -> MaterialData {
+/// Encodes `(kind, max_height)` and canopy map info so `ground.glsl` blends crisp biomes and far tree shadows.
+pub(crate) fn whole_material_with_params(
+    first_look: u32,
+    kind: u32,
+    max_height: f32,
+    canopy: crate::plant_canopy::CanopyInfo,
+) -> MaterialData {
     MaterialData {
-        color: Vec4::new(max_height.max(1.0), kind as f32, 0.0, 1.0),
+        color: Vec4::new(max_height.max(1.0), kind as f32, canopy.origin_x, canopy.origin_z),
+        images: [canopy.tex, 0, 0, 0],
         roughness: 1.0,
-        repeat: Vec2::ONE,
+        repeat: Vec2::new(canopy.inv_span, if canopy.tex != 0 { 1.0 } else { 0.0 }),
         flags: GROUND,
         pad: first_look,
         ..Default::default()

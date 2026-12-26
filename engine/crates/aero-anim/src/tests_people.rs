@@ -150,3 +150,28 @@ fn quadruped_gaits_switch_with_speed_and_rest_identity() {
         assert!(pose.py[Q_PELVIS] > anchors[Q_PELVIS].y + height * 0.03, "expected gallop suspension");
     }
 }
+
+#[test]
+fn all_game_moves_are_valid_finite_and_distinct() {
+    let (skel, _) = humanoid_skeleton();
+    let mut pose = Pose::new(skel.joint_count(), 0);
+    let mut model = vec![Affine::IDENTITY; skel.joint_count()];
+    assert!(MOVE_NAMES.len() >= 22, "expected 20+ game moves, got {}", MOVE_NAMES.len());
+
+    for &name in MOVE_NAMES {
+        let (dur, _loops) = move_info(name).expect(name);
+        assert!(dur > 0.2 && dur < 10.0, "{name}: bad dur {dur}");
+        pose.reset_from(&skel.rest_soa);
+        assert!(evaluate_move(name, dur * 0.5, &mut pose), "{name} failed to evaluate");
+        skel.compute_model(&pose, &mut model);
+        for (ji, m) in model.iter().enumerate() {
+            assert!(m.position.is_finite() && m.rotation.x.is_finite() && m.rotation.w.is_finite(), "{name} joint {ji} non-finite");
+        }
+    }
+    // Deaths collapse pelvis close to floor.
+    for dname in ["die1", "die2"] {
+        pose.reset_from(&skel.rest_soa);
+        evaluate_move(dname, 1.4, &mut pose);
+        assert!(pose.py[H_PELVIS] < -0.5, "{dname} did not drop pelvis: {}", pose.py[H_PELVIS]);
+    }
+}

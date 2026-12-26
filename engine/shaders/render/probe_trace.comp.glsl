@@ -3,6 +3,7 @@
 #include "render/frame.glsl"
 #include "render/bsdf.glsl"
 #include "render/around.glsl"
+#define SOLID 4u
 #include "render/trace.glsl"
 layout(local_size_x = 64) in;
 

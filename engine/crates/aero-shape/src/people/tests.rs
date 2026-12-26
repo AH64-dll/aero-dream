@@ -67,6 +67,43 @@ fn word_parser_and_crowd_cache_sharing() {
 }
 
 #[test]
+fn round7_kv_parsing_faces_hair_and_painted_textures() {
+    let parsed = parse_body_spec("humanoid female age=60 hair=grey coat=brown face=3 beard=none").unwrap();
+    let BodySpec::Human(s) = parsed else { panic!("expected human") };
+    assert!(s.female);
+    assert!((s.age - (60.0 - 18.0) / 72.0).abs() < 1e-3);
+    assert!(s.coat.is_some());
+    assert_eq!(s.face, 3);
+    assert!(s.hair_color_explicit);
+
+    let p2 = parse_body_spec("humanoid hair=tail beard=full face=strong shirt=crimson belt=brown").unwrap();
+    let BodySpec::Human(s2) = p2 else { panic!("expected human") };
+    assert_eq!(s2.hair, HairStyle::Tail);
+    assert_eq!(s2.beard, BeardStyle::Full);
+    assert_eq!(s2.face, 5);
+
+    // 8 distinct face presets.
+    let f0 = face_preset(0, false, 0.2, 1);
+    let f2 = face_preset(2, false, 0.2, 1);
+    let f3 = face_preset(3, true, 0.2, 1);
+    assert!((f0.jaw_width - f2.jaw_width).abs() > 0.1);
+    assert!((f3.brow_arch - f2.brow_arch).abs() > 0.3);
+
+    // Painted textures are crisp, varied, and carry the right PBR channels.
+    let head = paint_head_texture(&s, 128);
+    assert_eq!(head.albedo.len(), 128 * 128 * 4);
+    assert_ne!(&head.albedo[..4], &head.albedo[head.albedo.len() / 2..head.albedo.len() / 2 + 4]);
+    let eye = paint_eye_texture(&s, 64);
+    assert!(eye.orm[(32 * 64 + 32) * 4 + 1] < 20, "pupil/iris must be glossy");
+    let hair = paint_hair_texture(&s, 64);
+    assert!(hair.cutout);
+    assert!(hair.albedo.chunks_exact(4).any(|p| p[3] < 40), "hair card needs alpha holes");
+    let steel = paint_metal_texture(spec::srgb_hex(0x9a, 0x9e, 0xa6), 1, 64);
+    assert!(steel.orm[(32 * 64 + 32) * 4 + 2] > 200, "steel armour must be metallic");
+    assert!(steel.orm[(32 * 64 + 32) * 4 + 1] < 100, "steel armour must be shiny");
+}
+
+#[test]
 fn quadruped_dog_and_horse_build_valid_watertight_bodies() {
     let dog_spec = match parse_body_spec("quadruped dog height 0.6 coat #853").unwrap() {
         BodySpec::Quad(q) => q,

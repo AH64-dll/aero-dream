@@ -20,6 +20,8 @@ pub(crate) struct Job {
     pub needs_sockets: bool,
     pub base_clip: Option<(usize, f32, bool)>,
     pub prev_clip: Option<(usize, f32, bool, f32)>,
+    pub base_move: Option<(String, f32)>,
+    pub prev_move: Option<(String, f32, f32)>,
     pub layer: Option<(Option<usize>, String, f32, f32, bool)>,
     pub additive: Option<(Option<usize>, String, f32, f32, bool)>,
     pub loco: Option<LocoInput>,
@@ -207,6 +209,21 @@ pub(crate) fn eval_base_pose(job: &Job, ws: &mut WorkerScratch) {
             crossfade(&ws.other, &ws.pose, blend, &mut ws.out);
         } else {
             ws.out.reset_from(&ws.pose);
+        }
+    } else if let Some((ref name, time)) = job.base_move {
+        // Blend procedural humanoid move over locomotion/idle/previous move with smooth crossfade!
+        ws.pose.reset_from(&skel.rest_soa);
+        if aero_anim::evaluate_move(name, time, &mut ws.pose) {
+            if let Some((ref pname, pt, blend)) = job.prev_move {
+                ws.other.reset_from(&skel.rest_soa);
+                if aero_anim::evaluate_move(pname, pt, &mut ws.other) {
+                    crossfade(&ws.other, &ws.pose, blend, &mut ws.out);
+                } else {
+                    ws.out.reset_from(&ws.pose);
+                }
+            } else {
+                ws.out.reset_from(&ws.pose);
+            }
         }
     }
 }

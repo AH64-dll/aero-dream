@@ -36,6 +36,7 @@ dependencies = [
  "aero-mech",
  "aero-mech2d",
  "aero-minds",
+ "aero-model",
  "aero-render",
  "aero-script",
  "aero-shape",
@@ -275,6 +276,7 @@ dependencies = [
  "aero-math",
  "aero-script",
  "aero-shader",
+ "aero-shape",
  "aero-ui",
  "aero-world",
 ]

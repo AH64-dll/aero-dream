@@ -217,7 +217,7 @@ impl Mechanics {
         let half = slot.made_for.1;
         let (bottom, top) = (place.y - half.y, place.y + half.y);
         let is_new = slot.ground_key == 0;
-        self.find_bed(slot, bottom, top + half.y.max(2.0));
+        self.find_bed(slot, bottom, top + half.y.max(2.0), water.density);
         let grid = &mut slot.grid;
         if is_new {
             let level = if water.full > 0.0 { bottom + water.full } else { top };
@@ -307,6 +307,12 @@ impl Mechanics {
                 continue;
             }
             let Some(level) = Level::beside(&shape.world_bounds(at, turn), slot.grid.cell, |x, z| surface(&slot.grid, x, z)) else { continue };
+            // Cars have trapped cabin air so they float briefly before flooding and sinking.
+            let car_slot = self.vehicle_slots.iter().position(|vs| vs.vehicle.chassis == body && vs.vehicle.kind == aero_physics::VehicleKind::Car);
+            let air_boost = car_slot.map_or(1.0, |ci| {
+                let f = self.vehicle_slots[ci].flood;
+                1.0 + (1.0 - f) * 2.4
+            });
             let (mut push, mut twist, mut wet, mut stirs) = (Vec3::ZERO, Vec3::ZERO, 0.0f32, 0.0f32);
             let mut surface_at = at;
             parts(shape, at, turn, &mut |part, place, turned| {
@@ -339,7 +345,7 @@ impl Mechanics {
                     let fast = slower.length();
                     let holds = if fast > 1e-4 { water.linear_drag.max(0.0) * 0.4 * (1.0 + 1.5 * fast / long(slower / fast).max(0.05)) } else { 0.0 };
                     let (flat, up) = (weighs * (1.0 - exp(-dt * holds)), mass * share / volume * (1.0 - exp(-dt * bobs)));
-                    let one = Vec3::new(slower.x * flat, -(v + w.cross(r)).y * flat.max(up) + under * water.density * gravity * dt, slower.z * flat);
+                    let one = Vec3::new(slower.x * flat, -(v + w.cross(r)).y * flat.max(up) + under * water.density * air_boost * gravity * dt, slower.z * flat);
                     push += one;
                     twist += r.cross(one);
                 }, own);
@@ -352,6 +358,9 @@ impl Mechanics {
                 continue;
             }
             wet_now.push(body);
+            if let Some(ci) = car_slot {
+                self.vehicle_slots[ci].flood = (self.vehicle_slots[ci].flood + dt / 3.5).min(1.0);
+            }
             let speed = v.length();
             if !was_wet && speed > 1.5 && self.splashes.len() < 64 {
                 self.splashes.push(Splash { at: Vec3::new(at.x, surface_at.y, at.z), size: volume, speed });
@@ -367,6 +376,12 @@ impl Mechanics {
             self.phys.set_velocity(body, v + push / mass, w * slows + turned);
         }
         slot.wet = wet_now;
+        // Slowly drain cars that leave the water.
+        for vs in &mut self.vehicle_slots {
+            if vs.flood > 0.0 && !slot.wet.contains(&vs.vehicle.chassis) {
+                vs.flood = (vs.flood - dt * 0.5).max(0.0);
+            }
+        }
 
         // Those who walk make waves too, and swim where they can't stand.
         for (index, walker) in self.walker_slots.iter().enumerate().filter(|w| w.1.active) {
@@ -386,14 +401,34 @@ impl Mechanics {
         slot.grid.step(dt, gravity);
     }
 
-    /// Looks at what stands in the water, if any of it has changed.
-    fn find_bed(&self, slot: &mut WaterSlot, bottom: f32, top: f32) {
+    /// Looks at what stands or rests heavily in the water, if any of it has changed.
+    fn find_bed(&self, slot: &mut WaterSlot, bottom: f32, top: f32, water_density: f32) {
         let grid = &mut slot.grid;
         let [x, z] = grid.corner;
         let far = [x + grid.size[0] as f32 * grid.cell, z + grid.size[1] as f32 * grid.cell];
         let bounds = Aabb { min: Vec3::new(x, bottom - 20.0, z), max: Vec3::new(far[0], top, far[1]) };
         let mut found = Vec::new();
-        self.phys.overlap_aabb(&bounds, &QueryFilter { include_dynamic: false, ..Default::default() }, &mut found);
+        self.phys.overlap_aabb(&bounds, &QueryFilter { include_dynamic: true, ..Default::default() }, &mut found);
+        // Only static geometry and settled sinking rubble/bodies act as a dam.
+        found.retain(|&b| {
+            let i = b.index as usize;
+            if !self.phys.bodies.is_dynamic(i) {
+                return true;
+            }
+            let settled = self.phys.bodies.is_asleep(i)
+                || self.phys.bodies.vel(i).length_squared() < 0.04;
+            if !settled {
+                return false;
+            }
+            let (Some(mass), Some(shape)) = (
+                self.phys.mass(b),
+                self.phys.shape(self.phys.bodies.shape[i]),
+            ) else {
+                return false;
+            };
+            let vol = shape.mass_props(1.0).mass.max(1e-6);
+            mass / vol > water_density * 1.05
+        });
         found.sort_unstable_by_key(|b| b.index);
         let mut key = 0xcbf2_9ce4_8422_2325u64;
         let mut mix = |v: u32| key = (key ^ v as u64).wrapping_mul(0x100_0000_01b3);
