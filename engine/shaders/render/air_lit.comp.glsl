@@ -34,7 +34,7 @@ void main() {
     if (f.sun.y > -0.05) {
         sun = 1.0;
 #ifdef RAYS
-        if (is_blocked(f, at, f.sun, 500.0)) sun = 0.0;
+        sun *= gets_through(f, at, f.sun, 500.0);
 #endif
         if (sun > 0.0) {
             float through = lost(a, at, f.sun, 30.0, 14, chance(seed));

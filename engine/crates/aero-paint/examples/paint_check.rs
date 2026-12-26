@@ -284,7 +284,7 @@ add sky sky hour=15.5 clouds=0.45
         fn world(&mut self) -> &mut World { &mut self.0 }
         fn simulate(&mut self, w: World, _: u32) -> Result<World, String> { Ok(w) }
         fn command(&mut self, _: &str, _: &str, _: &[String]) -> Option<aero_live::Reply> { None }
-        fn commands(&self) -> &'static [(&'static str, bool, &'static str)] { &[] }
+        fn commands(&self) -> Vec<(&'static str, bool, &'static str)> { Vec::new() }
     }
     let mut st = St(world);
     desk.take(0, "p", aero_live::Role::Builder, cmds);

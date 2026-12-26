@@ -5,6 +5,21 @@
 #include "render/bsdf.glsl"
 #include "render/around.glsl"
 #include "render/trace.glsl"
+// How much light from a direction comes out at a point on the far side of a waxy thing.
+float gets_out(Frame f, vec3 at, vec3 n, float off, vec3 way, float reach, uint own, float waxy) {
+    vec3 from = at - n * off;
+    Hit hit;
+    float thick = 0.0;
+    if (trace(f, from, way, reach, hit)) {
+        // Something else is right behind it.
+        if (hit.instance != own) return 0.0;
+        thick = hit.far;
+    }
+    float light = wanders(thick, waxy);
+    if (light < 0.01) return 0.0;
+    return light * gets_through(f, from + way * (thick + 2.0 * off), way, max(reach - thick - 2.0 * off, 0.0));
+}
+
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(push_constant, scalar) uniform Push { Frame frame; uint came; uint whole; uint sun; } push;
 
@@ -21,17 +36,19 @@ void main() {
         vec3 at = clip.xyz / clip.w;
         vec3 n = texelFetch(textures[f.normal], pixel, 0).xyz;
         uint seed = stir(uint(pixel.x) + uint(pixel.y) * 8192u) ^ stir(f.number * 9781u);
-        uvec2 owner = texelFetch(texture_ids[f.visible], pixel, 0).xy;
-        Instance instance = f.instances.at[owner.x - 1u];
-        float off = 0.002 + 0.0007 * distance(at, f.eye) + f.meshes.at[instance.mesh].ray_error * instance.size;
-        if (f.flat_height > 0.0) off = 0.002 + 0.0007 * f.flat_height + f.meshes.at[instance.mesh].ray_error * instance.size;
+        float off = texelFetch(textures[f.motion], pixel, 0).z;
+        uint own = texelFetch(texture_ids[f.visible], pixel, 0).x - 1u;
         vec3 from = at + n * off;
-        if (dot(n, f.sun) > 0.0 && f.sun.y > -0.05) {
+        // Each pixel goes evenly over the face of a lamp or the sun, and its neighbours start elsewhere.
+        vec2 even = fract(vec2(dither(uvec2(pixel), 0u), dither(uvec2(pixel.yx) + 71u, 0u)) + float(f.number & 4095u) * vec2(0.7548776662, 0.5698402910));
+        float waxy = rich_at(f, pixel).waxy;
+        if ((dot(n, f.sun) > 0.0 || waxy > 0.0) && f.sun.y > -0.05) {
             // Some point of the sun's face.
             vec3 a, b;
             sides(f.sun, a, b);
-            float turn = chance(seed) * 2.0 * PI, r = sqrt(chance(seed)) * f.sun_size;
-            sun = is_blocked(f, from, normalize(f.sun + (a * cos(turn) + b * sin(turn)) * r), 1000.0) ? 0.0 : 1.0;
+            float turn = even.x * 2.0 * PI, r = sqrt(even.y) * f.sun_size;
+            vec3 way = normalize(f.sun + (a * cos(turn) + b * sin(turn)) * r);
+            sun = dot(n, f.sun) > 0.0 ? gets_through(f, from, way, 1000.0) : gets_out(f, at, n, off, way, 1000.0, own, waxy);
         }
         uvec2 near = lamps_near(f, at);
         float sum = 0.0, weight = 0.0;
@@ -41,7 +58,7 @@ void main() {
             uint number = f.cells.list.at[near.x + i];
             vec3 l;
             float far;
-            vec3 one = lamp_at(f.lights.at[number], at, l, far) * (max(dot(n, l), 0.0) + 0.02);
+            vec3 one = lamp_at(f.lights.at[number], at, l, far) * ((waxy > 0.0 ? taken(dot(n, l), waxy) : max(dot(n, l), 0.0)) + 0.02);
             float w = luminance(one);
             if (w <= 0.0) continue;
             sum += w;
@@ -53,13 +70,13 @@ void main() {
             // Some point of the lamp, so that shadows get softer with distance.
             vec3 to = light.position - from, l = normalize(to), a, b;
             sides(l, a, b);
-            float turn = chance(seed) * 2.0 * PI, r = sqrt(chance(seed)) * light.size;
+            float turn = even.x * 2.0 * PI, r = sqrt(even.y) * light.size;
             to += (a * cos(turn) + b * sin(turn)) * r;
             float far = length(to);
             // Things right at the lamp, like its own bulb, don't hide it.
             float reach = far - max(light.size * 1.5, 0.08);
-            bool open = reach <= 0.0 || !is_blocked(f, from, to / far, reach);
-            if (open) came = whole;
+            if (dot(n, l) > 0.0 || waxy <= 0.0) came = reach <= 0.0 ? whole : whole * gets_through(f, from, to / far, reach);
+            else came = whole * gets_out(f, at, n, off, to / far, max(reach, 0.0), own, waxy);
         }
     }
     // The distance goes along, to tell later whether a pixel shows the same thing.

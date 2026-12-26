@@ -4,6 +4,7 @@
 #include "render/bsdf.glsl"
 #include "render/around.glsl"
 #include "render/trace.glsl"
+#include "render/fog.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(push_constant, scalar) uniform Push { Frame frame; uint to; } push;
 
@@ -13,7 +14,7 @@ void main() {
     if (any(greaterThanEqual(pixel, ivec2(f.size)))) return;
     float depth = texelFetch(textures[f.depth], pixel, 0).r;
     vec4 normal_rough = texelFetch(textures[f.normal], pixel, 0);
-    float rough = normal_rough.w;
+    float rough = outer_rough(rich_at(f, pixel), normal_rough.w);
     if (depth <= 0.0 || rough > MIRROR_END) {
         imageStore(images[push.to], pixel, vec4(0));
         return;
@@ -39,16 +40,14 @@ void main() {
         way = reflect(-v, a * h.x + b * h.y + n * h.z);
     }
     if (dot(way, n) < 0.01) way = normalize(way + n * (0.02 - dot(way, n)));
-    uvec2 owner = texelFetch(texture_ids[f.visible], pixel, 0).xy;
-    Instance instance = f.instances.at[owner.x - 1u];
-    float off = 0.002 + 0.0007 * (f.flat_height > 0.0 ? f.flat_height : distance(at, f.eye)) + f.meshes.at[instance.mesh].ray_error * instance.size;
+    float off = texelFetch(textures[f.motion], pixel, 0).z;
     vec3 from = at + n * off, came;
     Hit hit;
     if (trace(f, from, way, 500.0, hit)) {
         came = lit(f, found(f, hit, from, way), way, seed, chance(seed) < 0.1);
-        if (f.fog > 0.0) came = mix(f.fog_color * luminance(sky_seen(f, vec3(0, 1, 0), 5.0)) * 1.5, came, exp(-hit.far * f.fog));
+        came = fog_between(f, came, from, way, hit.far, false);
     } else {
-        came = sky_seen(f, way, rough * 4.0);
+        came = fog_between(f, sky_seen(f, way, rough * 4.0), from, way, 1e5, true);
         hit.far = 1000.0;
     }
     imageStore(images[push.to], pixel, vec4(min(came, vec3(6e4)), hit.far));

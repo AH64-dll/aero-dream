@@ -1,5 +1,6 @@
 //! What agents can do with a game: everything that the running game understands, and a few things around it.
 use crate::code;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -19,10 +20,13 @@ pub struct Answer {
 const OWN: [(&str, &str); 5] = [
     ("open", "open [FOLDER] [window] - starts the game, builds its code first. Without window nobody sees it but you"),
     ("new", "new FOLDER - a small game to begin with"),
-    ("code", "code - builds FOLDER/code/lib.rs and swaps it into the running game"),
+    ("code", "code - builds FOLDER/code/lib.rs and swaps it into the running game. help code: how to write it"),
     ("import", "import FILE [NAME] - copies a file into the game's folder. Files that change there are loaded again"),
     ("close", "close - ends the game"),
 ];
+
+/// How to write a script. Asked for with `help code`.
+const CODE: &str = include_str!("../../../crates/aero-script/CODE.md");
 
 const FIRST_WORLD: &str = "\
 add floor place scale=60,1,60 model shape=plane
@@ -56,7 +60,20 @@ script! { components: [Visitor], systems: [visit] }
 ";
 
 impl Agent {
+    /// Runs commands, and counts what they cost if the game's folder has a file `.aero/tally`.
     pub fn run(&mut self, role: &str, commands: &str) -> Result<Answer, String> {
+        let started = Instant::now();
+        let done = self.run_all(role, commands);
+        let file = self.game.as_ref().map(|g| g.join(".aero/tally")).filter(|f| f.is_file());
+        if let Some(mut file) = file.and_then(|f| std::fs::OpenOptions::new().append(true).open(f).ok()) {
+            let got = done.as_ref().map_or_else(|why| why.len(), |a| a.text.len());
+            let (sent, bad, ms) = (commands.len(), done.is_err() as u32, started.elapsed().as_millis());
+            let _ = writeln!(file, "{{\"sent\":{sent},\"got\":{got},\"bad\":{bad},\"ms\":{ms}}}");
+        }
+        done
+    }
+
+    fn run_all(&mut self, role: &str, commands: &str) -> Result<Answer, String> {
         let mut said: Vec<String> = Vec::new();
         let mut pictures = Vec::new();
         let mut left = commands.trim();
@@ -65,7 +82,10 @@ impl Agent {
             let (first, rest) = (left[..end].trim(), left[end..].trim_start_matches([';', '\n']).trim_start());
             let words: Vec<&str> = first.split_whitespace().collect();
             let own = words.first().filter(|w| OWN.iter().any(|o| o.0 == **w));
+            let asks = (words.first() == Some(&"help") && role != "player").then(|| words.get(1).and_then(|w| OWN.iter().find(|o| o.0 == *w))).flatten();
             let done = match own {
+                _ if asks.is_some_and(|o| o.0 == "code") => Ok((CODE.trim_end().to_string(), rest)),
+                _ if asks.is_some() => Ok((asks.map(|o| o.1.to_string()).unwrap_or_default(), rest)),
                 Some(_) if role == "player" => Err("a player only plays".to_string()),
                 Some(verb) => self.own(verb, &words[1..]).map(|text| (text, rest)),
                 // The game reads everything up to the next of our own verbs.

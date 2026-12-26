@@ -1,3 +1,4 @@
+use std::time::Instant;
 use crate::pixels::Pixels;
 use crate::{Result, Setup};
 use aero_codec::{encode_png, PngColor};
@@ -11,7 +12,7 @@ use aero_world::World;
 /// Everything that makes pictures.
 pub struct Show {
     // Dropped in this order: the window goes last.
-    renderer: Renderer,
+    pub(crate) renderer: Renderer,
     pub scene: Scene,
     targets: Targets,
     sights: Sights,
@@ -24,7 +25,10 @@ pub struct Show {
     /// Troubles that the log has.
     reported: Vec<String>,
     /// The state of the world that `scene` has.
-    known: u64,
+    pub(crate) known: u64,
+    /// Microseconds of the processor for one picture: taking it from the world, and telling the GPU.
+    scene_cost: f32,
+    draw_cost: f32,
 }
 
 /// Agents rarely need more to know what is where, and it is drawn in a millisecond.
@@ -55,7 +59,7 @@ impl Show {
         let [w, h] = setup.size;
         let window = if setup.hidden { None } else { Some(Window::open(&setup.title, w, h)?) };
         let extensions = window.as_ref().map_or(Ok(Vec::new()), |w| w.extensions())?;
-        let mut gpu = Gpu::new(&Options { prefer, validate: setup.validate, extensions })?;
+        let mut gpu = Gpu::new(&Options { prefer, validate: setup.validate, no_rays: setup.no_rays, extensions })?;
         let screen = match &window {
             Some(window) => {
                 let surface = window.surface(gpu.instance())?;
@@ -85,6 +89,8 @@ impl Show {
             shots: 0,
             reported: Vec::new(),
             known: 0,
+            scene_cost: 0.0,
+            draw_cost: 0.0,
         })
     }
 
@@ -123,7 +129,9 @@ impl Show {
         let now = world.tables().iter().fold(world.tick, |sum, t| sum.wrapping_mul(31).wrapping_add(t.version));
         if now != self.known {
             self.known = now;
+            let start = Instant::now();
             self.scene.update(world, dt);
+            follow(&mut self.scene_cost, start);
         }
     }
 
@@ -142,8 +150,8 @@ impl Show {
         Ok(())
     }
 
-    /// One picture on the screen. Gives what earlier ones showed.
-    pub fn draw(&mut self, world: &World, part: f32, seconds: f32, sync: bool) -> Result<Vec<Seen>> {
+    /// One picture on the screen. If somebody `asks`, it gives what earlier ones showed, or this one with `sync`.
+    pub fn draw(&mut self, world: &World, part: f32, seconds: f32, asks: bool, sync: bool) -> Result<Vec<Seen>> {
         let eye = self.scene.eye(None, part);
         if self.window.is_some() {
             let cost = self.gpu.timings().total;
@@ -151,16 +159,22 @@ impl Show {
             self.targets.set_scale(scale);
         }
         let mut c = self.gpu.begin()?;
-        let sights = if sync { Vec::new() } else { self.sights.hear() };
+        let start = Instant::now();
+        let sights = if sync || !asks { Vec::new() } else { self.sights.hear(&self.scene) };
         // The first picture is complete, and later ones don't wait for anything new.
         self.renderer.waits = self.window.is_none() || self.targets.frames == 0;
         self.renderer.draw(&mut c, &mut self.targets, &self.scene, &eye, part, seconds)?;
-        self.sights.ask(&mut c, &self.renderer, &self.targets, &self.scene, &eye)?;
+        if asks {
+            self.sights.ask(&mut c, &self.renderer, &self.targets, &eye)?;
+        } else {
+            self.sights.forget();
+        }
+        follow(&mut self.draw_cost, start);
         match &mut self.screen {
             Some(screen) => c.present(&self.targets.output, screen)?,
             None => c.submit()?,
         }
-        let sights = if sync { self.sights.latest(&self.gpu)? } else { sights };
+        let sights = if sync { self.sights.latest(&self.gpu, &self.scene)? } else { sights };
         let own = self.player_in_view(world, &eye);
         Ok(sights.iter().filter_map(|s| seen(world, s, own)).collect())
     }
@@ -180,7 +194,7 @@ impl Show {
     pub fn shoot(&mut self, game: &Game, shot: &Shot, folder: &std::path::Path) -> Result<String> {
         let from = if shot.from.is_empty() { None } else { Some(game.world.find(&shot.from)?) };
         let height = (shot.width * self.size[1] / self.size[0]).clamp(64, 4096);
-        let eye = self.scene.eye(from, 1.0);
+        let (eye, before) = (self.scene.eye(from, 1.0), self.scene.eye(from, 0.0));
         let name = |s: &Sight| seen(&game.world, s, None).map(|s| s.name);
         let name: Option<&dyn Fn(&Sight) -> Option<String>> = if shot.names { Some(&name) } else { None };
         self.renderer.waits = true;
@@ -191,10 +205,10 @@ impl Show {
                 all.borrow_mut().extend(seen(&game.world, s, own));
                 None
             };
-            Picture::named(&mut self.gpu, &mut self.renderer, &self.scene, &eye, [shot.width, height], Some(&note))?;
+            Picture::named(&mut self.gpu, &mut self.renderer, &self.scene, &eye, &before, [shot.width, height], Some(&note))?;
             return Ok(aero_game::sight(&all.borrow()));
         }
-        let picture = Picture::named(&mut self.gpu, &mut self.renderer, &self.scene, &eye, [shot.width, height], name)?;
+        let picture = Picture::named(&mut self.gpu, &mut self.renderer, &self.scene, &eye, &before, [shot.width, height], name)?;
         let png = encode_png(picture.width, picture.height, PngColor::Rgba, &picture.pixels).map_err(|e| e.to_string())?;
         // Old ones are written over, so that a long session doesn't fill the disk.
         self.shots = self.shots % 64 + 1;
@@ -223,9 +237,16 @@ impl Show {
         let t = self.gpu.timings();
         let zones: Vec<String> = t.zones.iter().filter(|z| z.1 >= 0.05).map(|z| format!("{} {:.2}", z.0, z.1)).collect();
         let [w, h] = self.targets.size;
-        let things = self.scene.items.len();
-        format!("gpu {:.2} ms at {w}x{h}, {things} things, {} clusters: {}", t.total, self.renderer.clusters, zones.join(", "))
+        let things = self.scene.count();
+        let cpu = format!("picture {:.0} us: from the world {:.0}, for the gpu {:.0}", self.scene_cost + self.draw_cost, self.scene_cost, self.draw_cost);
+        format!("{cpu}\ngpu {:.2} ms at {w}x{h}, {things} things, {} clusters: {}", t.total, self.renderer.clusters, zones.join(", "))
     }
+}
+
+/// Microseconds since `start`, as a mean that follows slowly.
+fn follow(mean: &mut f32, start: Instant) {
+    let now = start.elapsed().as_secs_f32() * 1e6;
+    *mean = if *mean == 0.0 { now } else { *mean * 0.9 + now * 0.1 };
 }
 
 fn cache_file(gpu: &str) -> Option<std::path::PathBuf> {

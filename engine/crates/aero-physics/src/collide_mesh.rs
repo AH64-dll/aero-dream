@@ -187,8 +187,8 @@ pub(crate) fn collide_convex_hf(
     } else if groups.iter().all(|g| g.normal.dot(groups[0].normal) > 0.5) {
         let mut all = MergedGroup::new(groups[0].normal);
         for g in groups {
-            let m = g.finish();
-            all.push_manifold(&m, g.weight);
+            let weight = g.weight;
+            all.push_manifold(&g.finish(), weight);
         }
         out.push(all.finish());
     } else {

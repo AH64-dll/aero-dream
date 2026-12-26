@@ -30,6 +30,7 @@ pub struct Call {
     left: Vec<String>,
     out: Vec<String>,
     waiting: Option<u64>,
+    has_edited: bool,
 }
 
 #[derive(Default)]
@@ -74,7 +75,7 @@ impl Desk {
             left.push("help".into());
         }
         left.reverse();
-        self.calls.push(Call { id, who, role, left, out, waiting: None });
+        self.calls.push(Call { id, who, role, left, out, waiting: None, has_edited: false });
     }
 
     /// Startup has no event loop to finish asynchronous commands or fetch more pages.
@@ -108,6 +109,7 @@ impl Desk {
         for call in &mut calls {
             while call.waiting.is_none() {
                 let Some(command) = call.left.pop() else { break };
+                call.has_edited |= is_edit(command.split_whitespace().next().unwrap_or(""));
                 match self.run(engine, &call.who, call.role, &command) {
                     Reply::Now(reply) => note(call, reply),
                     Reply::Later(number) => call.waiting = Some(number),
@@ -115,9 +117,12 @@ impl Desk {
                 }
             }
         }
-        calls.retain(|call| {
+        calls.retain_mut(|call| {
             let finished = call.waiting.is_none() && call.left.is_empty();
             if finished {
+                if call.has_edited {
+                    call.out.extend(engine.troubles().into_iter().take(8).map(|t| format!("BUT {t}")));
+                }
                 done.push((call.id, self.page(&call.who, call.out.join("\n"))));
             }
             !finished
@@ -182,7 +187,7 @@ impl Desk {
                 done
             }
             "claim" | "unclaim" => edit::claim(self, who, verb == "claim", &args),
-            "set" | "add" | "del" | "copy" | "rename" | "undo" => {
+            _ if is_edit(verb) => {
                 let done = match verb {
                     "undo" => edit::undo(self, engine.world(), who),
                     _ => edit::edit(self, engine.world(), who, verb, &args),
@@ -215,6 +220,10 @@ impl Desk {
             },
         })
     }
+}
+
+fn is_edit(verb: &str) -> bool {
+    matches!(verb, "set" | "add" | "del" | "copy" | "rename" | "undo")
 }
 
 /// Tuning sets the same number many times. Only the last one counts.

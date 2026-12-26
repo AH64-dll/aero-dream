@@ -5,9 +5,11 @@ use crate::rays::Rays;
 use crate::camera::{cascades, jitter, view, Eye, CASCADES};
 use crate::data::*;
 use crate::effects::Effects;
+use crate::marks::{Marks, MarksPush};
 use crate::ground::{whole_material, LAYERS, LOOKS};
 use crate::flat::{collect, Flat, Flats, Letters, Loaded, Patch, Run, Tag};
 use crate::bend::Bends;
+use crate::kept::{source_of, Kept};
 use crate::library::Library;
 use crate::mesh::Stock;
 use crate::pose::{Playing, Pose};
@@ -23,7 +25,11 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const COMPUTE: [&str; 34] = [
+const COMPUTE: [&str; 43] = [
+    "render/moved.comp",
+    "render/blur.comp",
+    "render/unsharp.comp",
+    "render/focus.comp",
     "render/air_wall.comp",
     "render/air_turns.comp",
     "render/air_move.comp",
@@ -42,12 +48,16 @@ const COMPUTE: [&str; 34] = [
     "render/gather.comp",
     "render/gather_calm.comp",
     "render/lamps_calm.comp",
+    "render/fog.comp",
+    "render/fog_sum.comp",
+    "render/glass.comp",
     "render/lamps.comp",
     "render/probe_pick.comp",
     "render/probe_trace.comp",
     "render/cull.comp",
     "render/pyramid.comp",
     "render/surface.comp",
+    "render/marks.comp",
     "render/sky.comp",
     "render/half.comp",
     "render/dark.comp",
@@ -58,6 +68,7 @@ const COMPUTE: [&str; 34] = [
     "render/meter.comp",
     "render/seen.comp",
     "render/seen_flat.comp",
+    "render/seen_list.comp",
 ];
 
 /// Clusters to draw: a header for the indirect command, then pairs of instance and cluster.
@@ -67,6 +78,8 @@ struct Lists {
     /// The camera's two passes, then one for each cascade.
     drawn: Vec<Buffer>,
     later: Buffer,
+    /// For each view, the parts of large things that need a look at their clusters.
+    large: Vec<Buffer>,
 }
 
 pub struct Renderer {
@@ -80,12 +93,15 @@ pub struct Renderer {
     /// What is wrong with files that are in use.
     pub troubles: Vec<String>,
     /// Uploaded models by their names.
-    stocks: BTreeMap<String, Stock>,
+    pub(crate) stocks: BTreeMap<String, Stock>,
+    /// Goes up when one of them is replaced.
+    pub(crate) stock_changes: u64,
     bends: Bends,
     poses: [Pose; 2],
     lists: Option<Lists>,
     rays: Rays,
     cells: Cells,
+    marks: Marks,
     sky: Image,
     shadows: Image,
     /// Clusters looked at in the last frame.
@@ -114,6 +130,7 @@ struct CullPush {
     frame: u64,
     list: u64,
     later: u64,
+    large: u64,
     view: u32,
     pass: u32,
 }
@@ -158,6 +175,23 @@ fn level_size(size: [u32; 2], level: u32) -> [u32; 2] {
     size.map(|n| (n >> level).max(1))
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct LensPush<const N: usize> {
+    frame: u64,
+    to: [u32; N],
+    number: [f32; 2],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct FocusPush {
+    frame: u64,
+    to: [u32; 3],
+    number: [f32; 2],
+    unsharp: u32,
+}
+
 const COMPUTE_TO_COMPUTE: (u64, u64) = (Commands::COMPUTE, Commands::COMPUTE);
 
 impl Renderer {
@@ -179,7 +213,7 @@ impl Renderer {
         self.airs.destroy(gpu);
         self.waters.destroy(gpu);
         self.grounds.destroy(gpu);
-        gpu.destroy_image(&self.letters.image);
+        self.letters.destroy(gpu);
         gpu.destroy_image(&self.white);
         self.rays.destroy(gpu);
         gpu.destroy_image(&self.sky);
@@ -203,13 +237,15 @@ impl Renderer {
         let white = gpu.image(&ImageDesc { width: 1, height: 1, ..Default::default() })?;
         gpu.now(|c| c.write_image(&white, 0, 0, &[255; 4]))?;
         let (letters, effects) = (Letters::new(gpu)?, Effects::new(gpu)?);
-        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), letters, white, effects, airs: Default::default(), waters: Default::default(), grounds: Default::default(), has_effects: false, library: Default::default(), waits: true, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), bends: Default::default(), poses: Default::default(), book, lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
+        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), letters, white, effects, airs: Default::default(), waters: Default::default(), grounds: Default::default(), has_effects: false, library: Default::default(), waits: true, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), poses: Default::default(), book, lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
     }
 
     /// Uploads what the scene shows and isn't there yet, or has changed.
     fn stock_up(&mut self, c: &mut Commands, scene: &Scene) -> Result<()> {
         self.library.poll();
-        for name in scene.shapes.iter().chain(&self.library.broken_shapes()) {
+        // One that may be needed soon goes to the GPU before something breaks.
+        let ahead = self.library.next_ahead();
+        for name in scene.things.shapes.iter().chain(&self.library.broken_shapes()).chain(&ahead) {
             let model = match self.library.get(name, self.waits) {
                 Ok(Some(model)) => model,
                 Ok(None) => continue,
@@ -226,9 +262,28 @@ impl Renderer {
             let stock = Stock::upload(c, model)?;
             if let Some(old) = self.stocks.insert(name.clone(), stock) {
                 old.destroy(c.gpu);
+                self.stock_changes += 1;
             }
         }
+        self.clear_out(c.gpu, scene);
         Ok(())
+    }
+
+    /// Forgets shapes that nobody has shown for a while: whoever tries a hundred of them for a chair leaves many behind.
+    fn clear_out(&mut self, gpu: &mut Gpu, scene: &Scene) {
+        const MOST: usize = 64;
+        if self.stocks.len() <= scene.things.shapes.len() + MOST {
+            return;
+        }
+        let broken = self.library.broken_shapes();
+        let is_used = |name: &String| scene.things.shapes.contains(name) || broken.contains(name);
+        let old: Vec<String> = self.stocks.keys().filter(|n| !is_used(n)).cloned().collect();
+        if old.len() <= MOST {
+            return;
+        }
+        old.iter().filter_map(|n| self.stocks.remove(n)).for_each(|s| s.destroy(gpu));
+        self.stock_changes += 1;
+        self.library.forget(&old);
     }
 
     /// Half the size of a shape at scale 1, for physics and for editing.
@@ -237,11 +292,12 @@ impl Renderer {
         Some((most - least) * 0.5)
     }
 
-    /// The scene's material with its images, or that of the model's file if nobody has chosen another.
-    fn material(&mut self, scene: &Scene, chosen: u32, name: &str, own: u32) -> MaterialData {
-        let mut out = scene.materials[chosen as usize];
+    /// The scene's material with its images, or that of the file of the model with this name if nobody has chosen
+    /// another. Also whether it has any images.
+    pub(crate) fn material(&mut self, scene: &Scene, (chosen, _, own): (u32, u32, u32), name: &str) -> (MaterialData, bool) {
+        let mut out = scene.things.materials[chosen as usize];
         let stock = self.stocks.get_mut(name);
-        let tint = scene.tints[chosen as usize];
+        let tint = scene.things.tints[chosen as usize];
         let (library, waits) = (&self.library, self.waits);
         // Pictures are made from the files the first time, which takes a while.
         let start = Instant::now();
@@ -254,12 +310,13 @@ impl Renderer {
             library.poll();
         };
         let files = match (tint, stock) {
-            (Some(tint), Some(stock)) if own != NONE_U32 => {
+            (Some(tint), Some(stock)) if (own as usize) < stock.pictures.len() => {
                 let m = stock.model.cooked.materials()[own as usize];
                 out.color = Vec4::from_array(m.base_color) * tint;
                 out.shine = Vec3::from_array(m.emissive) * (m.emissive_strength * SHINE);
                 (out.roughness, out.metal, out.cutoff) = (m.roughness, m.metallic, m.alpha_cutoff);
                 out.clear = m.transmission;
+                (out.coat, out.coat_rough, out.fuzz, out.waxy) = (m.clearcoat, m.clearcoat_roughness.clamp(0.045, 0.3), m.fuzz, m.waxy);
                 out.flags |= match m.alpha_mode {
                     1 => HOLES,
                     2 => THIN,
@@ -272,9 +329,9 @@ impl Renderer {
                 known.clone().unwrap_or_default()
             }
             _ => {
-                let image = &scene.images[chosen as usize];
+                let image = &scene.things.images[chosen as usize];
                 if image.is_empty() {
-                    return out;
+                    return (out, false);
                 }
                 let files = when_done(Box::new(|| library.image(image)));
                 if files[2] != PictureFile::None {
@@ -294,13 +351,13 @@ impl Renderer {
         if self.textures.has_holes(&files[0]) {
             out.flags |= HOLES;
         }
-        out
+        (out, files.iter().any(|f| *f != PictureFile::None))
     }
 
-    /// All looks of ground: those of entities called `ground grass` and so on, or the built-in ones.
+    /// All looks of ground: those of entities called `ground-grass` and so on, or the built-in ones.
     fn looks(&mut self, scene: &Scene) -> [MaterialData; LAYERS] {
-        std::array::from_fn(|i| match scene.looks_of_ground[i] {
-            Some(chosen) => self.material(scene, chosen, "", NONE_U32),
+        std::array::from_fn(|i| match scene.things.looks_of_ground[i] {
+            Some(chosen) => self.material(scene, (chosen, NONE_U32, NONE_U32), "").0,
             None => MaterialData { color: LOOKS[i].1.extend(1.0), roughness: LOOKS[i].2, repeat: Vec2::ONE, ..Default::default() },
         })
     }
@@ -310,60 +367,50 @@ impl Renderer {
             return Ok(());
         }
         if let Some(old) = self.lists.take() {
-            old.drawn.iter().chain([&old.later]).for_each(|b| gpu.destroy_buffer(b));
+            old.drawn.iter().chain(&old.large).chain([&old.later]).for_each(|b| gpu.destroy_buffer(b));
         }
         let room = count.next_power_of_two().max(4096);
         let mut list = || gpu.buffer(32 + room as u64 * 8, Memory::Gpu);
         let drawn = (0..2 + CASCADES).map(|_| list()).collect::<Result<Vec<_>>>()?;
-        self.lists = Some(Lists { room, drawn, later: list()? });
+        let later = list()?;
+        let large = (0..1 + CASCADES).map(|_| gpu.buffer(16 + room as u64 * 4, Memory::Gpu)).collect::<Result<Vec<_>>>()?;
+        self.lists = Some(Lists { room, drawn, later, large });
         Ok(())
     }
 
     /// Draws the scene into `targets.output`. `part` is how far it is between the last two ticks, `seconds` how
     /// long the last frame took.
     pub fn draw(&mut self, c: &mut Commands, targets: &mut Targets, scene: &Scene, eye: &Eye, part: f32, seconds: f32) -> Result<()> {
-        self.troubles = self.library.troubles();
-        self.flats = Flats::default();
-        self.maps.forget_changed(c);
-        self.stock_up(c, scene)?;
-        let size = Vec2::new(targets.size[0] as f32, targets.size[1] as f32);
-        let output = Vec2::new(targets.output_size[0] as f32, targets.output_size[1] as f32);
-        let shift = jitter(targets.frames);
-        let steady = eye.matrix(size, Vec2::ZERO);
-        let matrix = eye.matrix(size, shift);
-        let steady_before = if targets.frames == 0 { steady } else { targets.before };
+        let mut kept = std::mem::take(&mut targets.kept);
+        let done = self.draw_kept(c, targets, &mut kept, scene, eye, part, seconds);
+        if done.is_err() {
+            kept.spoil();
+        }
+        targets.kept = kept;
+        done
+    }
 
-        // What there is to draw.
-        let (mut instances, mut chunks, mut total) = (Vec::with_capacity(scene.items.len()), Vec::new(), 0u32);
-        let (mut meshes, mut materials): (Vec<MeshData>, Vec<MaterialData>) = (Vec::new(), Vec::new());
-        let mut scene_entities = Vec::with_capacity(scene.items.len());
-        let mut rows_now: Vec<Rows> = Vec::with_capacity(scene.items.len());
-        // Numbers in `meshes` and `materials` of what doesn't bend.
-        let mut first_mesh: BTreeMap<u32, u32> = BTreeMap::new();
-        let mut known: BTreeMap<(u32, u32, u32), u32> = BTreeMap::new();
-        for item in &scene.items {
+    /// Adds what needs work in each picture: things that bend, play a clip or lie in pieces, and the ground.
+    fn add_lively(&mut self, c: &mut Commands, kept: &mut Kept, scene: &Scene, part: f32) -> Result<()> {
+        for index in kept.lively() {
+            let Some(item) = scene.things.get(index) else { continue };
             let broken = self.library.with_broken(item.entity, |b| (b.shape.clone(), b.pieces(part).collect::<Vec<_>>()));
             let broken = broken.filter(|b| self.stocks.contains_key(&b.0));
-            let ragdoll = if broken.is_none() {
-                self.library.with_ragdoll(item.entity, |r| r.pieces(part).collect::<Vec<_>>())
-            } else {
-                None
+            // Nobody holds the joints of a ragdoll but physics.
+            let ragdoll = match broken {
+                Some(_) => None,
+                None => self.library.with_ragdoll(item.entity, |r| r.pieces(part).collect::<Vec<_>>()),
             };
-            let name = broken.as_ref().map_or(&scene.shapes[item.shape as usize], |b| &b.0);
+            let name = broken.as_ref().map_or(&scene.things.shapes[item.shape as usize], |b| &b.0);
             let Some(place) = scene.place(item.entity, part) else { continue };
             let Some(stock) = self.stocks.get(name) else { continue };
             let model = stock.model.clone();
-            // Broken things have only parts that bend, which don't use it.
-            let first = if broken.is_some() { 0 } else { *first_mesh.entry(item.shape).or_insert_with(|| {
-                meshes.extend(stock.meshes.iter().map(|m| m.data));
-                (meshes.len() - stock.meshes.len()) as u32
-            }) };
-            // Simple things don't need a pose.
+            let shape = if broken.is_some() { kept.other_shape(name) } else { item.shape };
             let playing = item.animation.as_ref().and_then(|(clip, time)| {
                 let mut clip_of = |name: &str| {
                     let clip = model.clip(name);
                     if clip.is_none() {
-                        self.troubles.push(model.no_clip(&scene.shapes[item.shape as usize], name));
+                        self.troubles.push(model.no_clip(&scene.things.shapes[item.shape as usize], name));
                     }
                     clip
                 };
@@ -371,7 +418,12 @@ impl Renderer {
                     clip_of(request);
                 }
                 let before = item.outgoing.as_ref().and_then(|(name, time, done)| Some((clip_of(name)?, *time, *done)));
-                Some(Playing { clip: clip_of(clip)?, time: *time, before })
+                let clip = clip_of(clip)?;
+                // Between two ticks clips are as far as everything else that moves.
+                let (length, now) = (model.cooked.clips()[clip].duration, time - (1.0 - part) * scene.dt * item.rate);
+                let is_inside = (0.0..=length).contains(&now);
+                let now = if is_inside { now } else if item.repeats && length > 0.0 { now.rem_euclid(length) } else { now.clamp(0.0, length.max(0.0)) };
+                Some(Playing { clip, time: now, before })
             });
             let [pose, other] = &mut self.poses;
             match playing {
@@ -388,86 +440,74 @@ impl Renderer {
                     entity = Mat4::IDENTITY;
                 }
             }
-            let index = item.entity.index as usize;
-            if targets.moved.len() <= index {
-                targets.moved.resize(index + 1, (0, 0, 0));
-            }
-            let (generation, old_first, old_count) = targets.moved[index];
             let count = stock.meshes.len() as u32;
-            let was_there = generation == item.entity.generation && targets.frames > 0 && old_count == count && broken.is_none() && ragdoll.is_none();
-            targets.moved[index] = (item.entity.generation, rows_now.len() as u32, count);
+            let mut rows_now: Vec<Rows> = Vec::with_capacity(count as usize);
             for number in 0..count {
-                let stock = &self.stocks[name];
-                let mesh = &stock.meshes[number as usize];
+                let mesh = &self.stocks[name].meshes[number as usize];
                 let has_bones = mesh.joints != 0 && mesh.part.skin_index != NONE_U32;
                 let matrix = if has_bones { entity } else { entity * self.poses[0].world[mesh.part.node_index as usize] };
                 let now = rows(&matrix);
-                let before = if was_there { targets.rows.get((old_first + number) as usize).copied().unwrap_or(now) } else { now };
+                let before = if broken.is_some() { None } else { kept.before(item.entity, number, count) };
                 rows_now.push(now);
                 let clusters = mesh.part.cluster_count;
                 if clusters == 0 {
                     continue;
                 }
+                let own = mesh.part.material_index;
                 let (mesh_number, bent) = if mesh.bends() {
-                    let (data, is_new) = self.bends.add(c, stock, number, item.entity, &self.poses[0])?;
-                    meshes.push(data);
-                    (meshes.len() as u32 - 1, Some((data.vertices, is_new)))
+                    let (data, is_new) = self.bends.add(c, &self.stocks[name], number, item.entity, &self.poses[0])?;
+                    (kept.push_mesh(data), Some((data.vertices, is_new)))
                 } else {
-                    (first + number, None)
+                    (kept.mesh(shape, number), None)
                 };
-                let own = if scene.tints[item.material as usize].is_some() { mesh.part.material_index } else { NONE_U32 };
-                let key = if own == NONE_U32 { (item.material, u32::MAX, own) } else { (item.material, item.shape, own) };
-                let material = match known.get(&key) {
-                    Some(number) => *number,
-                    None => {
-                        let made = self.material(scene, item.material, name, own);
-                        materials.push(made);
-                        known.insert(key, materials.len() as u32 - 1);
-                        materials.len() as u32 - 1
-                    }
-                };
-                for first in (0..clusters).step_by(64) {
-                    chunks.push(Chunk { instance: instances.len() as u32, first, count: (clusters - first).min(64) });
-                }
-                total += clusters;
-                scene_entities.push(item.entity);
+                let material = kept.material(self, scene, source_of(scene, item.material, shape, own));
                 let size = [matrix.x, matrix.y, matrix.z].iter().map(|a| a.xyz().length()).fold(0.0, f32::max);
-                let is_holed = materials[material as usize].flags & (HOLES | THIN) != 0;
-                self.rays.add(&self.stocks[name].meshes[number as usize], bent, number, item.entity, now, instances.len() as u32, is_holed);
-                instances.push(Instance { rows: now, before, mesh: mesh_number, material, entity: item.entity.index, size });
+                let new = Instance { rows: now, before: before.unwrap_or(now), mesh: mesh_number, material, entity: item.entity.index, size, flags: if item.is_still { STILL } else { 0 } };
+                let instance = kept.push(new, item.entity, clusters);
+                self.rays.add(&self.stocks[name].meshes[number as usize], bent, number, item.entity, now, instance, kept.data_of(material));
             }
+            kept.remember(item.entity, &rows_now);
         }
-        let mut first_look = None;
+        Ok(())
+    }
+
+    fn draw_kept(&mut self, c: &mut Commands, targets: &mut Targets, kept: &mut Kept, scene: &Scene, eye: &Eye, part: f32, seconds: f32) -> Result<()> {
+        self.troubles = self.library.troubles();
+        self.flats = Flats::default();
+        self.maps.forget_changed(c);
+        self.stock_up(c, scene)?;
+        let size = Vec2::new(targets.size[0] as f32, targets.size[1] as f32);
+        let output = Vec2::new(targets.output_size[0] as f32, targets.output_size[1] as f32);
+        let shift = jitter(targets.frames);
+        let steady = eye.matrix(size, Vec2::ZERO);
+        let matrix = eye.matrix(size, shift);
+        let steady_before = if targets.frames == 0 { steady } else { targets.before };
+
+        // What there is to draw.
+        kept.follow(self, scene, part, targets.frames == 0);
+        self.add_lively(c, kept, scene, part)?;
         let library = self.library.clone();
         let (squares, whose) = library.ground(|plan| Ok::<_, String>((self.grounds.step(c, plan)?, plan.entity)))?;
-        if !squares.is_empty() {
-            first_look = Some(materials.len());
-            materials.extend(self.looks(scene));
-            materials.push(whole_material(materials.len() as u32 - LAYERS as u32));
-            self.grounds.trace(&mut self.rays, instances.len() as u32, &squares);
+        let has_ground = !squares.is_empty();
+        if has_ground {
+            let mut looks = self.looks(scene).to_vec();
+            looks.push(whole_material(kept.first_look()));
+            let whole = kept.look(&looks) + LAYERS as u32;
+            let first = kept.instance_count();
+            self.grounds.trace(&mut self.rays, first, &squares);
+            for square in squares {
+                let mesh = kept.push_mesh(square.data);
+                kept.push(Instance { mesh, material: whole, ..square.instance }, whose, square.clusters);
+            }
         }
-        for square in squares {
-            let instance = instances.len() as u32;
-            chunks.extend((0..square.clusters).step_by(64).map(|first| Chunk { instance, first, count: (square.clusters - first).min(64) }));
-            total += square.clusters;
-            scene_entities.push(whose);
-            instances.push(Instance { mesh: meshes.len() as u32, material: materials.len() as u32 - 1, ..square.instance });
-            meshes.push(square.data);
-        }
-        targets.rows = rows_now;
-        self.clusters = total;
-        self.drawn = scene_entities;
-        self.make_lists(c.gpu, total)?;
+        self.clusters = kept.clusters;
+        self.drawn.clone_from(&kept.owners);
+        self.make_lists(c.gpu, kept.clusters)?;
         self.textures.load(c, self.waits)?;
-        if self.waits {
-            // Those that were asked for just now have their numbers now.
-            for ((chosen, shape, own), number) in &known {
-                let name = scene.shapes.get(*shape as usize).cloned().unwrap_or_default();
-                materials[*number as usize] = self.material(scene, *chosen, &name, *own);
-            }
-            if let Some(first) = first_look {
-                materials[first..first + LAYERS].copy_from_slice(&self.looks(scene));
-            }
+        // Those that were asked for just now may be there.
+        kept.refresh(self, scene);
+        if has_ground {
+            kept.look(&self.looks(scene));
         }
         self.troubles.append(&mut self.textures.troubles);
         c.zone("bend", |c| self.bends.run(c, &self.book))?;
@@ -479,24 +519,40 @@ impl Renderer {
         views.extend(squares.iter().map(|s| view(s.0, s.0, eye.place.position, false, 1.0 / s.2)));
         let mut lights = scene.lights(part);
         lights.extend(self.library.air(|air| air.flashes(scene.seconds + (part as f64 - 1.0) * scene.dt as f64)));
-        let rays = c.zone("ray structures", |c| self.rays.build(c))?;
+        let lists_at = kept.upload(c)?;
+        let rays = c.zone("ray structures", |c| {
+            let lively = self.rays.build(c)?;
+            kept.build_rays(c, &lively)
+        })?;
         targets.probes.prepare(c);
-        let cells = self.cells.fill(&lights, eye.place.position);
+        let cells = self.cells.fill(&lights.iter().map(|l| (l.position, l.reach)).collect::<Vec<_>>(), eye.place.position);
         let (starts, list) = (c.data(&self.cells.starts)?, c.data(&self.cells.list)?);
         let cells = c.data(&[crate::cells::Table { head: cells, starts, list }])?;
+        let (maps, library) = (&mut self.maps, &self.library);
+        let mut wrong = Vec::new();
+        let mut image = |c: &mut Commands, name: &str| {
+            maps.image(c, library, name).map(|i| (i.texture, i.size[0].max(i.size[1]))).map_err(|why| wrong.push(why)).ok()
+        };
+        let marks = self.marks.fill(c, scene, eye.place.position, part, &mut image, &mut self.troubles)?;
+        self.troubles.append(&mut wrong);
         let (this, last) = (targets.frames as usize % 2, 1 - targets.frames as usize % 2);
         let lamps = if rays != 0 { targets.lamps_calm[targets.frames as usize % 2].map(|i| i.texture) } else { [0; 2] };
 
         let air = self.airs.step(c, &self.book, &self.library, scene, part, self.waits)?;
         let water = self.waters.step(c, &self.library, scene, part)?;
-        let (fog_color, fog) = fog(&scene.sky);
+        let has_glass = kept.has_glass;
+        let (fog_color, fog, fog_thins) = fog(&scene.sky);
+        // Flat pictures look along their fog, not through it.
+        let has_fog = fog > 0.0 && eye.camera.flat <= 0.0;
         let [history, next] = if targets.frames % 2 == 0 { targets.steady } else { [targets.steady[1], targets.steady[0]] };
         let now = scene.seconds + (part as f64 - 1.0) * scene.dt as f64;
         let has_splashes = self.effects.has_splashes(now, &self.library);
-        let is_topped = !(scene.sprites.is_empty() && scene.words.is_empty() && self.tags.is_empty() && scene.effects.is_empty() && !self.has_effects && !has_splashes);
+        let look = &scene.look;
+        let blurs = look.motion_blur > 0.0 && targets.frames > 0;
+        let is_focused = eye.camera.focus > 0.0 && eye.camera.soft > 0.0 && eye.camera.flat <= 0.0;
+        let is_topped = blurs || is_focused || !(scene.sprites.is_empty() && scene.words.is_empty() && self.tags.is_empty() && scene.effects.is_empty() && !self.has_effects && !has_splashes);
         self.has_effects = !scene.effects.is_empty() || has_splashes;
         let shown = if is_topped { targets.topped.texture } else { next.texture };
-        let look = &scene.look;
         let frame = FrameData {
             matrix,
             inverse_matrix: matrix.inverse(),
@@ -519,15 +575,15 @@ impl Renderer {
             clouds: scene.sky.clouds,
             number: targets.frames,
             light_count: lights.len() as u32,
-            chunk_count: chunks.len() as u32,
-            flags: if targets.frames == 0 { FIRST_FRAME } else { 0 },
+            chunk_count: lists_at.chunk_count,
+            flags: if targets.frames == 0 { FIRST_FRAME } else { 0 } | if kept.has_rich { RICH } else { 0 },
             most_clusters: lists.room,
             cascades: squares.map(|s| Vec4::new(s.1, s.2, 0.0, 0.0)),
-            meshes: c.data(&meshes)?,
-            instances: c.data(&instances)?,
-            materials: c.data(&materials)?,
+            meshes: lists_at.meshes,
+            instances: lists_at.instances,
+            materials: lists_at.materials,
             lights: c.data(&lights)?,
-            chunks: c.data(&chunks)?,
+            chunks: lists_at.chunks,
             views: c.data(&views)?,
             images: Images {
                 visible: targets.visible.texture,
@@ -564,15 +620,15 @@ impl Renderer {
             spans: targets.probes.spans.address,
             wanted: targets.probes.wanted.address,
             size_before: Vec2::new(targets.size_before[0] as f32, targets.size_before[1] as f32),
-            traced: TracedImages { lamps: lamps[0], lamps_whole: lamps[1], gathered: if rays != 0 { targets.gathered[4][0].texture } else { 0 }, mirror: if rays != 0 { targets.mirror[1 + this].texture } else { 0 }, gathered_lean: targets.gathered[4][1].texture, sun_seen: if rays != 0 { targets.sun_seen[1 + this].texture } else { 0 }, ..Default::default() },
+            traced: TracedImages { lamps: lamps[0], lamps_whole: lamps[1], fog: if has_fog { targets.fog[2].texture } else { 0 }, gathered: if rays != 0 { targets.gathered[4][0].texture } else { 0 }, mirror: if rays != 0 { targets.mirror[1 + this].texture } else { 0 }, gathered_lean: targets.gathered[4][1].texture, sun_seen: if rays != 0 { targets.sun_seen[1 + this].texture } else { 0 }, ..Default::default() },
             airs: air.list,
             air_count: air.count,
-            pad: 0,
+            fog_thins,
         };
         let frame = c.data(&[frame])?;
         self.frame = frame;
 
-        self.cull_and_draw(c, targets, frame, chunks.len() as u32, rays == 0)?;
+        self.cull_and_draw(c, targets, frame, lists_at.chunk_count, rays == 0)?;
         let get = |name: &str| self.book.get(name);
         c.barrier(Commands::RASTER, Commands::COMPUTE);
         let (from, to) = COMPUTE_TO_COMPUTE;
@@ -586,6 +642,12 @@ impl Renderer {
             };
             c.dispatch(&surface, &push, small);
         });
+        if let Some((cells, marks)) = marks {
+            let put = get("render/marks.comp")?;
+            c.barrier(from, to);
+            let push = MarksPush { frame, cells, marks, to: [targets.color.storage, targets.normal.storage, targets.glow.storage] };
+            c.zone("marks", |c| c.dispatch(&put, &push, small));
+        }
         let sky = get("render/sky.comp")?;
         c.zone("sky", |c| {
             c.dispatch(&sky, &To { frame, to: [self.sky.storage, SKY[0], SKY[1], 0] }, groups(SKY));
@@ -642,10 +704,28 @@ impl Renderer {
             self.airs.light(c, &self.book, frame, air)?;
             c.barrier(from, to);
         }
+        if has_fog {
+            let (cells, sum) = (get("render/fog.comp")?, get("render/fog_sum.comp")?);
+            let [new, old, whole] = [targets.fog[this], targets.fog[last], targets.fog[2]];
+            let size = [new.desc.width, new.desc.height, new.desc.depth];
+            c.zone("fog", |c| {
+                let knows = targets.frames > 0 && targets.fog_known;
+                c.dispatch(&cells, &FogPush { frame, to: new.storage, from: old.texture, size, has_before: knows as u32 }, size.map(|n| n.div_ceil(4)));
+                c.barrier(from, to);
+                c.dispatch(&sum, &FogPush { frame, to: whole.storage, from: new.texture, size, has_before: 0 }, groups([size[0], size[1]]));
+                c.barrier(from, to);
+            });
+        }
+        targets.fog_known = has_fog;
         let light = get("render/light.comp")?;
         let lit_to = if water.count > 0 { targets.mirror[0].storage } else { targets.light.storage };
         c.zone("light", |c| c.dispatch(&light, &To { frame, to: [lit_to, 0] }, small));
         c.barrier(from, to);
+        if has_glass {
+            let glass = get("render/glass.comp")?;
+            c.zone("glass", |c| c.dispatch(&glass, &To { frame, to: [lit_to, 0] }, small));
+            c.barrier(from, to);
+        }
         if water.count > 0 {
             let shade = get("render/water.comp")?;
             let push = crate::water::WaterPush {
@@ -673,6 +753,40 @@ impl Renderer {
         let also = if is_topped { targets.topped.storage } else { 0 };
         c.zone("steady", |c| c.dispatch(&join, &To { frame, to: [next.storage, also, targets.topped_depth.storage] }, full));
         c.barrier(from, to);
+        if blurs {
+            // Pictures may come faster or slower than 60 times a second, but the shutter stays open for the same time.
+            let longer = look.motion_blur * (1.0 / 60.0 / seconds.max(1e-4)).clamp(0.1, 4.0);
+            let (moved, blur) = (get("render/moved.comp")?, get("render/blur.comp")?);
+            let [first, second] = &targets.moved;
+            c.zone("motion blur", |c| {
+                let squares = groups([first.desc.width, first.desc.height]);
+                c.dispatch(&moved, &LensPush { frame, to: [0, first.storage], number: [longer, 0.0] }, squares);
+                c.barrier(from, to);
+                c.dispatch(&moved, &LensPush { frame, to: [first.texture, second.storage], number: [longer, 0.0] }, squares);
+                c.barrier(from, to);
+                let to = [second.texture, next.texture, targets.topped_depth.texture, targets.topped.storage];
+                c.dispatch(&blur, &LensPush { frame, to, number: [longer, 0.0] }, full);
+            });
+            c.barrier(from, to);
+        }
+        if is_focused {
+            // 60 mm of glass in front of 85 mm, on film that is 24 mm high, sees 16 degrees. For the wider views of games
+            // a third of that looks as soft: the radius of a point's disc.
+            let wide = 0.07 * eye.camera.soft;
+            let (unsharp, focus) = (get("render/unsharp.comp")?, get("render/focus.comp")?);
+            let [first, half] = targets.unsharp(c.gpu)?;
+            let (seen, depth) = (targets.topped, targets.topped_depth.texture);
+            c.zone("focus", |c| {
+                let number = [eye.camera.focus, wide];
+                let size = groups([half.desc.width, half.desc.height]);
+                c.dispatch(&unsharp, &LensPush { frame, to: [seen.texture, depth, first.storage], number }, size);
+                c.barrier(from, to);
+                c.dispatch(&unsharp, &LensPush { frame, to: [first.texture, 0, half.storage], number }, size);
+                c.barrier(from, to);
+                c.dispatch(&focus, &FocusPush { frame, to: [seen.texture, depth, seen.storage], number, unsharp: half.texture }, full);
+            });
+            c.barrier(from, to);
+        }
         if is_topped {
             self.draw_flat(c, targets, scene, eye, part, steady)?;
         }
@@ -726,8 +840,14 @@ impl Renderer {
             });
         }
         let size = Vec2::new(targets.output_size[0] as f32, targets.output_size[1] as f32);
-        self.flats = collect(scene, &self.letters, &images, &effects, eye, part, size.x / size.y);
-        crate::flat::tags(&self.tags, &self.letters, &mut self.flats.all, size);
+        for is_again in [false, true] {
+            self.flats = collect(scene, &mut self.letters, &images, &effects, eye, part, size.x / size.y);
+            crate::flat::tags(&self.tags, &mut self.letters, &mut self.flats.all, size);
+            // Letters that were asked for just now get their places. A shot waits for them.
+            if is_again || !self.letters.sync(c, self.waits)? || !self.waits {
+                break;
+            }
+        }
         self.flat_list = c.data(&self.flats.all)?;
         if self.flats.runs.is_empty() {
             return Ok(());
@@ -781,20 +901,28 @@ impl Renderer {
         let none = c.room(16)?;
         none.write(0, &[0u32, 1, 1, 0]);
         c.copy(&none, &lists.later, 0);
+        for large in &lists.large {
+            c.copy(&none, large, 0);
+        }
         c.barrier(Commands::COPY, Commands::COMPUTE);
-        let count = [chunks.min(32768), chunks.div_ceil(32768).max(1), 1];
         let push = |list: usize, view: usize, pass: u32| CullPush {
             frame,
             list: lists.drawn[list].address,
             later: lists.later.address,
+            large: lists.large[view].address,
             view: view as u32,
             pass,
         };
         let ready = Commands::INDIRECT | Commands::RASTER | Commands::COMPUTE;
         c.zone("cull", |c| {
             let views = if shadows_from_image { 1 + CASCADES } else { 1 };
-            for (list, view) in [(0, 0), (2, 1), (3, 2), (4, 3), (5, 4)].into_iter().take(views) {
-                c.dispatch(&cull, &push(list, view, 0), count);
+            let all = [(0, 0), (2, 1), (3, 2), (4, 3), (5, 4)];
+            for (list, view) in all.into_iter().take(views) {
+                c.dispatch(&cull, &push(list, view, 0), [chunks.div_ceil(64).max(1), 1, 1]);
+            }
+            c.barrier(Commands::COMPUTE, Commands::COMPUTE | Commands::INDIRECT);
+            for (list, view) in all.into_iter().take(views) {
+                c.dispatch_indirect(&cull, &push(list, view, 2), &lists.large[view], 0);
             }
         });
         c.barrier(Commands::COMPUTE, ready);
@@ -838,9 +966,10 @@ impl Renderer {
         Ok(())
     }
 
-    pub(crate) fn count_pixels(&self, c: &mut Commands, targets: &Targets, to: &Buffer) -> Result<()> {
+    pub(crate) fn count_pixels(&self, c: &mut Commands, targets: &Targets, from: &Buffer, list: &Buffer, count: u32) -> Result<()> {
+        let to = from.address + 16;
         let seen = self.book.get("render/seen.comp")?;
-        c.dispatch(&seen, &To { frame: self.frame, to: [to.address as u32, (to.address >> 32) as u32] }, groups(level_size(targets.size, 1)));
+        c.dispatch(&seen, &To { frame: self.frame, to: [to as u32, (to >> 32) as u32] }, groups(level_size(targets.size, 1)));
         if !self.flats.patches.is_empty() {
             let first = self.drawn.len() as u32;
             let numbered = |(i, p): (usize, &(Entity, Patch))| {
@@ -849,9 +978,11 @@ impl Renderer {
                 patch
             };
             let list: Vec<Patch> = self.flats.patches.iter().enumerate().map(numbered).collect();
-            let push = [self.frame, to.address, c.data(&list)?, list.len() as u64];
+            let push = [self.frame, to, c.data(&list)?, list.len() as u64];
             c.dispatch(&self.book.get("render/seen_flat.comp")?, &push, [(list.len() as u32).div_ceil(64), 1, 1]);
         }
+        c.barrier(Commands::COMPUTE, Commands::COMPUTE);
+        c.dispatch(&self.book.get("render/seen_list.comp")?, &[from.address, list.address, count as u64], [count.div_ceil(64), 1, 1]);
         Ok(())
     }
 }

@@ -7,9 +7,9 @@ pub const VERBS: [(&str, &str, &str); 18] = [
     ("ls", "ls [NAME|COMPONENT|NAME.COMPONENT]..", "what there is, without default values"),
     ("get", "get NAME.COMPONENT.FIELD..", "exact values"),
     ("find", "find WORDS", "search names, components, fields and texts"),
-    ("near", "near NAME METRES [COMPONENT]", "what is around it"),
+    ("near", "near NAME METRES [COMPONENT]", "what is around it: how far, and x,y,z from it"),
     ("changes", "changes [NAME]..", "what differs since you last asked"),
-    ("set", "set NAME.COMPONENT.FIELD=VALUE..", "also += -= *=. Names may hold *"),
+    ("set", "set NAME.COMPONENT.FIELD=VALUE..", "or NAME.COMPONENT FIELD=VALUE FIELD=VALUE... Also += -= *=. Names may hold *"),
     ("add", "add NAME COMPONENT FIELD=VALUE.. COMPONENT..", "new entity, or more for an old one"),
     ("del", "del NAME|NAME.COMPONENT..", "remove"),
     ("copy", "copy NAME COUNT by X,Y,Z", "more of the same, in a row"),
@@ -24,6 +24,7 @@ pub const VERBS: [(&str, &str, &str); 18] = [
     ("help", "help [COMMAND|COMPONENT]", ""),
 ];
 
+/// Commands with more than one line of help show the first one in the list.
 pub fn help(engine: &mut dyn Engine, role: Role, args: &[String]) -> Result<String> {
     let commands = engine.commands();
     let Some(word) = args.first() else {
@@ -31,7 +32,7 @@ pub fn help(engine: &mut dyn Engine, role: Role, args: &[String]) -> Result<Stri
         if role == Role::Builder {
             out.extend(VERBS.iter().map(|v| if v.2.is_empty() { v.1.to_string() } else { format!("{} - {}", v.1, v.2) }));
         }
-        out.extend(commands.iter().filter(|c| c.1 || role == Role::Builder).map(|c| c.2.to_string()));
+        out.extend(commands.iter().filter(|c| c.1 || role == Role::Builder).map(|c| c.2.lines().next().unwrap_or("").to_string()));
         if role == Role::Builder {
             let names: Vec<&str> = engine.world().tables().iter().map(|t| t.schema().name.as_str()).collect();
             out.push(format!("components: {}", names.join(" ")));

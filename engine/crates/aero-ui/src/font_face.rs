@@ -94,8 +94,8 @@ impl AeroFont {
         }
         let font = self.font_for_slot(slot);
         let coords = default_coords(font);
-        let info = match font.outline(gid, &coords) {
-            Some(ol) if !ol.cmds.is_empty() && ol.max.x > ol.min.x && ol.max.y > ol.min.y => CachedOutline {
+        let info = match font.outline(gid as u16, &coords) {
+            Ok(ol) if !ol.cmds.is_empty() && ol.max.x > ol.min.x && ol.max.y > ol.min.y => CachedOutline {
                 min_x: ol.min.x,
                 min_y: ol.min.y,
                 max_x: ol.max.x,
@@ -114,7 +114,7 @@ impl AeroFont {
         let gid = packed_gid & FONT_SLOT_MASK;
         let font = self.font_for_slot(slot);
         let coords = default_coords(font);
-        let ol = font.outline(gid, &coords)?;
+        let ol = font.outline(gid as u16, &coords).ok()?;
         if ol.cmds.is_empty() || ol.max.x <= ol.min.x || ol.max.y <= ol.min.y {
             return None;
         }
@@ -171,15 +171,15 @@ impl AeroFont {
                 let scale = size / font.units_per_em.max(1) as f32;
                 let shaped = shape_text(font, &sub, dir_level);
                 for sg in shaped {
-                    let b = self.glyph_bounds(slot, sg.glyph_id);
+                    let b = self.glyph_bounds(slot, sg.glyph_id as u32);
                     let adv = sg.x_advance as f32 * scale;
                     if b.has_ink {
                         let gx = pen_x + sg.x_offset as f32 * scale + b.min_x * scale - 1.0;
                         let gy = baseline - sg.y_offset as f32 * scale - b.max_y * scale - 1.0;
                         let gw = ((b.max_x - b.min_x) * scale + 2.0).max(2.0);
                         let gh = ((b.max_y - b.min_y) * scale + 2.0).max(2.0);
-                        let packed = (slot << 24) | (sg.glyph_id & FONT_SLOT_MASK);
-                        let ch = chars.get(sub_start + sg.cluster).copied().unwrap_or(' ');
+                        let packed = (slot << 24) | sg.glyph_id as u32;
+                        let ch = chars.get(sub_start + sg.cluster as usize).copied().unwrap_or(' ');
                         out.push(ShapedGlyph {
                             glyph_id: packed,
                             ch,
@@ -274,7 +274,7 @@ impl FontProvider for AeroFont {
     }
 }
 
-fn default_coords(font: &Font) -> Vec<i16> {
+fn default_coords(font: &Font) -> Vec<f32> {
     if font.axes().is_empty() {
         Vec::new()
     } else {

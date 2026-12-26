@@ -7,9 +7,9 @@ use std::io::{BufRead, Write};
 const ABOUT: &str = "\
 Builds and plays games in the Aero engine while they run. `do` holds commands, separated by ; or newlines.
 Begin: new FOLDER, open [FOLDER] [window]. World: ls, set crate*.model.tint=1,0,0,1, add lamp place position=0,3,0 light power=200, del, copy, undo, try 2s { EDITS }.
-Look: shot [WIDTH] [names]. Play as a person: play forward 2s, look left 30, jump, until see door.
+Look: look [CAMERA] in words, shot [WIDTH] [names] as a picture. Play as a person: play forward 2s, look left 30, jump, until see door.
 Code: edit FOLDER/code/lib.rs with your own tools, then: code. Files: import FILE. Keep the world: keep.
-Details only when needed: help, help COMMAND, help COMPONENT.
+Details only when needed: help, help code, help COMMAND, help COMPONENT.
 as=player sees and does only what a player can: use it to judge the game honestly.";
 
 fn text(s: impl Into<String>) -> JsonValue {

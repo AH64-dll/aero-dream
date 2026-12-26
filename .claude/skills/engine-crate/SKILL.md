@@ -21,6 +21,10 @@ A new crate's `Cargo.toml`: `name`, `version.workspace = true`, `edition.workspa
 | `cargo aero build APP [--release]` | a native Rattle program in `.aero/bin` |
 | `scripts/check-all.sh [quick]` | everything: both compilers, shaders, games on both GPUs. Before each commit |
 | `scripts/try.sh FOLDER fast builder "step 5t"` | one scene, hidden and validated. Small ones lie in `fixtures/scenes` |
+| `scripts/live-times.sh FOLDER` | how long each live command takes |
+| `scripts/check-view.sh FOLDER fast` | the moving pictures that an editor shows |
+| `python3 scripts/agent-test.py new FOLDER`, later `check FOLDER` | 20 tasks for an agent that has never seen the engine |
+| `python3 scripts/closer.py OUT IN X Y [SIZE]` | a part of a picture, 4 times larger. `sheet.py` puts many side by side |
 | `cargo aero module CRATE` | a hot-swappable `.so` |
 | `cargo run --release --example bench -p CRATE` | that crate's benchmark |
 
@@ -28,6 +32,12 @@ When several agents work at once, each first runs `export CARGO_TARGET_DIR=$PWD/
 
 ## Conventions
 Metres, seconds, radians, kilograms. Y is up, -Z is forward, right-handed. Colours are linear. Time comes in as `dt` or a tick, never from a clock. Use `aero_math` types in every public interface.
+
+## A system with its own commands
+A `System` (in `aero-game`) may give `commands()` (name, help: the first line is shown in the list, the rest by `help NAME`) and `command()`. It answers `Said::Words`, or `Said::Edit("add ..")` when it changes something, so that `undo`, `keep` and saves know it. `troubles()` tells agents, right behind their edit, what no field can know: a model that isn't there. Each once.
+
+## Work only for what changed
+A scene may hold 10,000 things of which three move. `Table::version` is another number whenever any row may be different, `Table::who` whenever other entities have it: compare them first. The renderer follows the notes in `things.rs` (moved, born, gone, restyled, retinted) and keeps its lists on the GPU (`kept.rs`, `shelf.rs`). Whoever adds something that is drawn there writes such notes too. Tests for this kind of code make thousands of random changes and compare with one that starts from nothing.
 
 ## Finished means
 1. `cargo aero check` passes, with tests of behaviour that could really break, including bad input.

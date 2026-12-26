@@ -11,6 +11,7 @@ mod help;
 mod play;
 mod read;
 mod server;
+pub mod view;
 #[cfg(test)]
 mod tests;
 mod words;
@@ -19,7 +20,7 @@ pub use desk::{Call, Desk, Reply, Role};
 pub use find::where_is;
 pub use words::ticks;
 pub use play::{Ears, Ended, Pilot, Seen};
-pub use server::{ask, Server};
+pub use server::{ask, ask_within, Server};
 
 use aero_world::World;
 
@@ -30,6 +31,10 @@ pub trait Engine {
     fn world(&mut self) -> &mut World;
     /// Called after each edit from outside.
     fn edited(&mut self) {}
+    /// What the edits of a call made wrong that no field can know, such as a model that isn't there. Each once.
+    fn troubles(&mut self) -> Vec<String> {
+        Vec::new()
+    }
     /// Plays a copy of the world for some ticks, for `try`.
     fn simulate(&mut self, world: World, ticks: u32) -> Result<World>;
     /// Builds the first world again with these edits. It becomes the running one, or, for `keep`, the edits are

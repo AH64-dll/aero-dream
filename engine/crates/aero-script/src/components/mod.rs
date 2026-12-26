@@ -27,7 +27,7 @@ component! {
 
     /// Something to see.
     pub struct Model("model") {
-        /// An asset such as robot.glb, or a built-in shape: box, sphere, capsule, cylinder, cone, plane.
+        /// An asset such as robot.glb, a built-in shape (box, sphere, capsule, cylinder, cone, plane, wedge), something ready-made such as chair, or words: "box 1 2 1 mat oak | minus sphere 0.6". `help shape`.
         shape: Text = Text(0);
         /// The name of an entity with a material. Empty uses this entity's own, or else the model's.
         material: Text = Text(0);
@@ -44,12 +44,18 @@ component! {
         /// 0 is a mirror, 1 is chalk.
         roughness: f32 = 0.6, 0.0..=1.0;
         metal: f32 = 0.0, 0.0..=1.0;
-        /// Lets light through, as glass does.
+        /// How much light it lets through, as glass does. Its colour tints what is seen through it, and roughness frosts it.
         clear: f32 = 0.0, 0.0..=1.0;
         /// An image asset. Empty for none.
         image: Text = Text(0);
         /// How often the image repeats per metre.
         repeat: Vec2 = Vec2::ONE, 0.001..=1000.0;
+        /// A clear smooth layer on top: varnish, car paint, wet things. It mirrors, whatever is below.
+        coat: f32 = 0.0, 0.0..=1.0;
+        /// Soft fibres that shine at the edges: velvet, cloth, moss.
+        fuzz: f32 = 0.0, 0.0..=1.0;
+        /// Light goes into it and comes out elsewhere: leaves, skin, wax, marble, snow. Thin parts glow against the light.
+        waxy: f32 = 0.0, 0.0..=1.0;
     }
 
     /// A lamp. The sun is the light of kind 2.
@@ -80,6 +86,8 @@ component! {
         /// Metres to what is sharp. 0 keeps everything sharp.
         focus: f32 = 0.0, 0.0..=10000.0;
         rank: i32 = 0;
+        /// How soft things get that are out of focus. 1 is a usual portrait lens.
+        soft: f32 = 1.0, 0.0..=10.0;
     }
 
     /// A solid thing that falls, collides and is pushed.
@@ -196,6 +204,8 @@ component! {
         layer: i32 = 0;
         /// 1 always turns to the camera.
         facing: u32 = 0, 0.0..=1.0;
+        /// 1 is as bright as the lamps, the sun and the sky make it. 0 shows its own colours.
+        lit: u32 = 0, 0.0..=1.0;
         /// 1 is on the screen, where the place goes from 0,0 at the top left to 1,1, and sizes are parts of its height.
         screen: u32 = 0, 0.0..=1.0;
     }
@@ -223,10 +233,34 @@ component! {
         /// Metres until fog hides half of the light. 0 is none.
         fog: f32 = 0.0, 0.0..=100000.0;
         fog_color: Vec3 = Vec3::new(0.6, 0.7, 0.8), 0.0..=1.0;
+        /// Metres above 0 at which it is half as thick. 0 is the same at every height.
+        fog_height: f32 = 80.0, 0.0..=100000.0;
         /// Multiplies the light of the sky.
         light: f32 = 1.0, 0.0..=10.0;
         wind: Vec3 = Vec3::new(2.0, 0.0, 0.5), -100.0..=100.0;
         gravity: f32 = 9.81, -100.0..=100.0;
+    }
+
+    /// Something on the surfaces around it: soot, a crack, paint, a puddle or a picture. It lies on floors, walls and
+    /// ground by itself, whichever way they face, but not on what moves. With a parent it is only on that one.
+    pub struct Mark("mark") {
+        /// soot, crack, splat, puddle, hole, scratch or dirt.
+        kind: Text = Text(0);
+        /// A picture instead, with holes where it is transparent.
+        image: Text = Text(0);
+        /// Metres across.
+        size: f32 = 1.0, 0.01..=1000.0;
+        /// Of splats, dirt and pictures.
+        color: Vec3 = Vec3::ONE, 0.0..=1.0;
+        strength: f32 = 1.0, 0.0..=1.0;
+        /// Light that comes from it. Soot has embers then.
+        glow: f32 = 0.0, 0.0..=1000.0;
+        /// How far it reaches into things, in metres. 0 is a quarter of its size. Keep it below the thickness of a wall.
+        deep: f32 = 0.0, 0.0..=1000.0;
+        /// After so many it is gone. 0 stays.
+        seconds: f32 = 0.0, 0.0..=100000.0;
+        /// How old it is. The engine counts.
+        age: f32 = 0.0;
     }
 
     /// The last look of the picture.
@@ -238,6 +272,7 @@ component! {
         warmth: f32 = 0.0, -1.0..=1.0;
         vignette: f32 = 0.15, 0.0..=1.0;
         grain: f32 = 0.0, 0.0..=1.0;
+        /// How long the shutter is open: 0 never smears, 0.5 is what films do, 1 smears all of the way.
         motion_blur: f32 = 0.3, 0.0..=1.0;
         /// 0 is black, 1 is the whole picture.
         fade: f32 = 1.0, 0.0..=1.0;
@@ -328,6 +363,7 @@ pub fn engine_components() -> Vec<crate::parts::Needed> {
         Needed::of::<Animator>(),
         Needed::of::<Sound>(),
         Needed::of::<Effect>(),
+        Needed::of::<Mark>(),
         Needed::of::<Label>(),
         Needed::of::<Sprite>(),
         Needed::of::<Controls>(),

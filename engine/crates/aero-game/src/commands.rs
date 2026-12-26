@@ -2,13 +2,14 @@
 use crate::game::{Pace, Playing, Shot, Swapping, TICKS_PER_SECOND};
 use crate::{Game, Recording, Result, Said};
 use aero_host::Trial;
-use aero_live::{ticks, Engine, Pilot, Reply};
+use aero_live::{ticks, view::Feed, Engine, Pilot, Reply};
 use aero_world::World;
 
-const COMMANDS: [(&str, bool, &str); 13] = [
+const COMMANDS: [(&str, bool, &str); 14] = [
     ("play", true, "play forward+sprint 2s, look left 30, face door 1s, jump, until see guard or hurt - acts as the player, then tells what is seen and heard"),
     ("shot", true, "shot [CAMERA] [WIDTH] [names] - a picture, 512 wide. names: writes on things what they are called"),
     ("look", true, "look [CAMERA] - what is in view, in words. Cheaper than a picture"),
+    ("view", false, "view - moving pictures for a program, in a file. See aero_live::view::Viewer"),
     ("pace", false, "pace step|slow|real|0.5 - step: time waits for you. real: full speed"),
     ("step", false, "step [2s|10t] - lets time go on, and at once if no window is open"),
     ("save", false, "save NAME"),
@@ -72,6 +73,11 @@ impl Engine for Game {
         Ok(format!("kept {} edits{left}", good.len()))
     }
 
+    fn troubles(&mut self) -> Vec<String> {
+        let Self { systems, world, .. } = self;
+        systems.iter_mut().flat_map(|s| s.troubles(world)).collect()
+    }
+
     fn commands(&self) -> Vec<(&'static str, bool, &'static str)> {
         let others = self.systems.iter().flat_map(|s| s.commands()).map(|c| (c.0, false, c.1));
         COMMANDS.iter().copied().chain(others).collect()
@@ -82,6 +88,7 @@ impl Engine for Game {
         Some(match verb {
             "play" => later(self.start_play(&args.join(" "))),
             "shot" => later(self.start_shot(args)),
+            "view" => Reply::Now(self.start_view()),
             "look" => later(self.start_look(first)),
             "step" => later(self.start_steps(first)),
             "module" => later(self.start_swap(args)),
@@ -165,6 +172,16 @@ impl Game {
         let reply = self.promise();
         self.shots.push(Shot { reply, from: from.into(), width: 256, names: false, in_words: true });
         Ok(reply)
+    }
+
+    fn start_view(&mut self) -> Result<String> {
+        if self.views.len() >= 4 {
+            return Err("four programs watch already".into());
+        }
+        let feed = Feed::new(self.folder.path())?;
+        let path = feed.path.display().to_string();
+        self.views.push(feed);
+        Ok(path)
     }
 
     fn start_shot(&mut self, args: &[String]) -> Result<u64> {

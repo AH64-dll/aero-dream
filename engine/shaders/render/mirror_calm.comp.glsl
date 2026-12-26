@@ -12,7 +12,7 @@ void main() {
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(pixel, ivec2(f.size)))) return;
     vec4 came = texelFetch(textures[push.came], pixel, 0), normal_rough = texelFetch(textures[f.normal], pixel, 0);
-    float rough = normal_rough.w;
+    float rough = outer_rough(rich_at(f, pixel), normal_rough.w);
     if (came.a <= 0.0) {
         imageStore(images[push.to], pixel, vec4(0));
         return;
@@ -28,7 +28,7 @@ void main() {
         ivec2 p = clamp(pixel + ivec2(round(off)), ivec2(0), ivec2(f.size) - 1);
         vec4 c = texelFetch(textures[push.came], p, 0), other = texelFetch(textures[f.normal], p, 0);
         if (c.a <= 0.0) continue;
-        float w = pow(max(dot(other.xyz, n), 0.0), 8.0 / max(rough * rough, 0.004)) * exp(-abs(other.w - rough) * 20.0);
+        float w = pow(max(dot(other.xyz, n), 0.0), 8.0 / max(rough * rough, 0.004)) * exp(-abs(other.w - normal_rough.w) * 20.0);
         if (radius == 0.0) w *= 0.02;
         vec3 one = calm(c.rgb);
         sum += one * w;

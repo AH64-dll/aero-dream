@@ -1,6 +1,6 @@
 //! `set`, `add`, `del`, `copy`, `rename`, `undo` and claims.
 use crate::desk::Desk;
-use crate::find::{address, entities};
+use crate::find::{address, entities, split_part, with_component};
 use crate::words::matches;
 use crate::Result;
 use aero_world::{Entity, Kind, Value, World};
@@ -81,8 +81,18 @@ fn assign(world: &mut World, e: Entity, component: &str, words: &str, parts: &mu
     let (left, right) = words.split_once('=').ok_or_else(|| format!("'{words}' needs a value: FIELD=VALUE"))?;
     let how = left.chars().last().filter(|c| "+-*".contains(*c));
     let field = left.trim_end_matches(|c| "+-*".contains(c));
+    let (field, part) = split_part(field);
+    if let Some(i) = part {
+        let old = world.get(e, component, field)?;
+        let (Some(now), Ok(by)) = (old.part(i), right.parse::<f32>()) else {
+            return Err(format!("{component}.{field}: a part such as .x takes one number, and rotations are set as a whole"));
+        };
+        let new = match how { None => by, Some('+') => now + by, Some('-') => now - by, _ => now * by };
+        let value = old.with_part(i, new).unwrap_or(old);
+        return change(world, e, component, field, &value, parts);
+    }
     let kind = world.table(component)?.schema().field(field)?.kind;
-    let found = if kind == Kind::Entity { world.find(right).ok() } else { None };
+    let found = if kind == Kind::Entity { world.lookup(right) } else { None };
     let old = world.get(e, component, field)?;
     let read = |kind, words: &str, world: &mut World| {
         Value::parse(kind, words, &mut world.texts, &|_| found).map_err(|why| format!("{component}.{field}: {why}"))
@@ -110,8 +120,24 @@ fn set(world: &mut World, args: &[String], parts: &mut Vec<Back>) -> Result<Stri
     }
     let (mut count, mut said) = (0, 0);
     let mut words = args.iter().peekable();
+    // `set door.place position=1,0,2 scale=2,2,2` and `set door place position=1,0,2` name it once for all that follow.
+    let (mut whose, mut which) = ("", "");
     while let Some(word) = words.next() {
+        if !word.contains('=') && words.peek().is_some_and(|next| next.contains('=') || world.table_number(next).is_ok()) {
+            (whose, which) = match word.split_once('.') {
+                Some(both) => both,
+                None if !whose.is_empty() && world.table_number(word).is_ok() => (whose, word.as_str()),
+                None => (word.as_str(), ""),
+            };
+            if !which.is_empty() {
+                world.table_number(which)?;
+            }
+            continue;
+        }
         said += 1;
+        let first = word.split(['.', '=', '+', '-', '*']).next().unwrap_or("");
+        let is_short = !which.is_empty() && world.table(which)?.schema().field(first).is_ok();
+        let word = &if is_short { format!("{whose}.{which}.{word}") } else { word.clone() };
         // The value may hold dots, so the address ends at the first `=`. A space does as well.
         let (left, right) = match word.split_once('=') {
             Some(both) => both,
@@ -121,7 +147,8 @@ fn set(world: &mut World, args: &[String], parts: &mut Vec<Back>) -> Result<Stri
             }
         };
         let how: String = left.chars().rev().take_while(|c| "+-*".contains(*c) && !left.ends_with(".*")).collect();
-        let a = address(&left[..left.len() - how.len()])?;
+        let left = with_component(world, &left[..left.len() - how.len()])?;
+        let a = address(&left)?;
         let (Some(c), Some(f)) = (a.component, a.field) else {
             return Err(format!("'{left}' needs a component and a field: ENTITY.COMPONENT.FIELD=VALUE"));
         };
@@ -144,7 +171,7 @@ fn add(world: &mut World, args: &[String], parts: &mut Vec<Back>) -> Result<Stri
     if name.contains(|c| c == '.' || c == '=' || c == '*') {
         return Err(format!("'{name}' isn't a name. Write: add NAME COMPONENT FIELD=VALUE COMPONENT .."));
     }
-    let found = if new.is_some() { None } else { world.find(name).ok() };
+    let found = if new.is_some() { None } else { world.lookup(name) };
     let e = match found {
         Some(e) => e,
         None => {

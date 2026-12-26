@@ -11,6 +11,6 @@ struct Flat {
     vec4 color;
     vec4 edge;          // a letter's outline
 };
-const uint ON_SCREEN = 1, LETTER = 2, SHARP = 4;
+const uint ON_SCREEN = 1, LETTER = 2, SHARP = 4, LIT = 8;
 layout(buffer_reference, scalar) readonly buffer Flats { Flat at[]; };
 layout(push_constant, scalar) uniform Push { Frame frame; Flats flats; } push;

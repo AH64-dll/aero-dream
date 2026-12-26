@@ -88,6 +88,9 @@ pub(crate) fn parse_material(m: &JsonValue) -> Material {
             mat.clearcoat_roughness_tex = parse_tex_info(cc.get("clearcoatRoughnessTexture"));
             mat.clearcoat_normal_tex = parse_tex_info(cc.get("clearcoatNormalTexture"));
         }
+        if let Some(through) = ext.get("KHR_materials_diffuse_transmission") {
+            mat.waxy = through.get("diffuseTransmissionFactor").and_then(JsonValue::as_f64).unwrap_or(0.0) as f32;
+        }
         if let Some(ior) = ext.get("KHR_materials_ior") {
             if let Some(v) = ior.get("ior").and_then(JsonValue::as_f64) {
                 mat.ior = v as f32;

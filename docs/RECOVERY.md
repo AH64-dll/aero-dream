@@ -59,3 +59,10 @@ guarded tick takes 4 to 5 ms and single ticks reach 2 ms.
   Verify the integrated physics and animation targets, UI and cinematic, lighting and streaming,
   three test games, Rune editor and replacement of borrowed components against ENGINE-PLAN.md.
 - The first real game remains a decision with the user.
+
+## December 2026: the DATA drive
+
+`/dev/sdb1` stopped answering reads on 2026-12-25 and again on 2026-12-26 (input/output errors, the file system went
+read-only by itself). No committed work was lost. Work goes on in `/home/amrhares/engine-work/now` (branch `lead`) and
+`now-agents` (branch `agents`), both pushed to the bare repository `/home/amrhares/engine-work/backup.git`. When the
+drive is reliable again: fetch both branches there, run `engine/scripts/check-all.sh`, and only then work there.

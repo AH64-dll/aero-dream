@@ -6,7 +6,7 @@ use aero_math::{Vec3, Vec4};
 use std::mem::size_of;
 
 pub const AMOD_MAGIC: &[u8; 4] = b"AMOD";
-pub const AMOD_VERSION: u32 = 1;
+pub const AMOD_VERSION: u32 = 2;
 pub const AMOD_FLAG_MORPH_LEVEL0_ONLY: u32 = 1;
 pub const AMOD_FLAG_FOLIAGE: u32 = 2;
 pub(crate) const HEADER_LEN: usize = 64;
@@ -116,6 +116,10 @@ pub struct CookedMaterial {
     /// transmission, clearcoat, clearcoat_roughness, clearcoat_normal.
     pub tex_slots: [u32; 9],
     pub name: StrRef,
+    /// Soft fibres that shine at the edges, 0 to 1.
+    pub fuzz: f32,
+    /// How much light goes in and comes out elsewhere, 0 to 1.
+    pub waxy: f32,
     pub pad: u32,
 }
 

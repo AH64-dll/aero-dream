@@ -1,7 +1,7 @@
 //! `ls`, `get`, `find` and `near`.
-use crate::find::{address, entities, stem, where_is};
+use crate::find::{address, entities, split_part, stem, where_is, with_component};
 use crate::Result;
-use aero_world::{Entity, Schema, World};
+use aero_world::{Entity, Schema, Value, World};
 use std::collections::BTreeMap;
 
 fn components(world: &World, e: Entity) -> Vec<&str> {
@@ -10,6 +10,11 @@ fn components(world: &World, e: Entity) -> Vec<&str> {
 }
 
 pub fn show(world: &World, e: Entity, component: &str, field: &str) -> Result<String> {
+    let (field, part) = split_part(field);
+    if let Some(i) = part {
+        let one = world.get(e, component, field)?.part(i).ok_or_else(|| format!("{field} has no such part"))?;
+        return Ok(Value::F32(one).show(&world.texts, &|_| String::new()));
+    }
     Ok(world.get(e, component, field)?.show(&world.texts, &|e| world.name(e)))
 }
 
@@ -38,13 +43,19 @@ pub fn ls(world: &World, args: &[String]) -> Result<String> {
     let mut lines = Vec::new();
     for word in args {
         // A component's name lists those that have it, unless an entity has that name too.
-        if world.find(word).is_err() && world.table(word).is_ok() {
+        if world.lookup(word).is_none() && world.table(word).is_ok() {
             for e in entities(world, "*", Some(word))? {
                 lines.push(format!("{}: {}", world.name(e), fields(world, e, world.table(word)?.schema())?));
             }
             continue;
         }
         let a = address(word)?;
+        if a.component.is_none() && !word.contains(['*', '#']) && world.lookup(word).is_none() {
+            let tables = world.tables().iter().map(|t| t.schema().name.as_ref());
+            let near = tables.chain(world.names().keys().map(|n| n.as_str())).collect::<Vec<_>>();
+            let near = aero_world::closest(word, near.into_iter()).map(|n| format!(", did you mean '{n}'?"));
+            return Err(format!("no entity or component '{word}'{}", near.unwrap_or_default()));
+        }
         for e in entities(world, a.entity, a.component)? {
             lines.push(match (a.component, a.field) {
                 (None, _) => entity(world, e)?,
@@ -84,6 +95,7 @@ pub fn get(world: &World, args: &[String]) -> Result<String> {
     }
     let mut out = Vec::new();
     for word in args {
+        let word = &with_component(world, word)?;
         let a = address(word)?;
         let (Some(c), Some(f)) = (a.component, a.field) else {
             out.push(ls(world, std::slice::from_ref(word))?);

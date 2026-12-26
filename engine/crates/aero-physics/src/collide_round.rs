@@ -2,7 +2,7 @@
 //! nothing has to be searched for. Walkers ask this many times in every tick.
 use crate::collide::{closest_points_segments, ContactPoint, Manifold};
 use crate::collide_extra::closest_point_triangle;
-use aero_math::Vec3;
+use aero_math::{Quat, Vec3};
 
 pub(crate) struct Triangle {
     pub corners: [Vec3; 3],

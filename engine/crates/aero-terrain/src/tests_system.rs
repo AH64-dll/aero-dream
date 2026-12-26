@@ -28,7 +28,9 @@ fn step(system: &mut TerrainSystem, world: &mut World, pool: &Pool) {
 
 fn say(system: &mut TerrainSystem, world: &mut World, line: &str) -> Result<Said, String> {
     let words: Vec<String> = line.split(' ').map(String::from).collect();
-    system.command(world, &words[0], &words[1..], &Pool::new(2)).unwrap()
+    match system.command(world, &words[0], &words[1..], &Pool::new(2)).unwrap()? {
+        Said::Words(words) | Said::Edit(words) => Ok(words),
+    }
 }
 
 /// Applies the `add earth-1+ place ... earth ...` string produced by `Said::Edit` directly to `world`.

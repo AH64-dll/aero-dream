@@ -3,7 +3,7 @@ use crate::rescue::Folder;
 use crate::Result;
 use aero_host::{Clock, Module, Scripts, Side, Trial, Verdict};
 use aero_jobs::Pool;
-use aero_live::{Ears, Pilot, Seen};
+use aero_live::{view::Feed, Ears, Pilot, Seen};
 use aero_math::Vec2;
 use aero_script::abi::{RayAsk, RayHit};
 use aero_script::{Component, Controls};
@@ -36,6 +36,10 @@ pub trait System {
     /// The verbs that `command` understands, with a line of help each.
     fn commands(&self) -> &'static [(&'static str, &'static str)] {
         &[]
+    }
+    /// What agents' edits made wrong that only this system can know. Each once.
+    fn troubles(&mut self, _world: &World) -> Vec<String> {
+        Vec::new()
     }
     /// Commands of its own, such as `ground`. `None` for those it doesn't know.
     fn command(&mut self, _world: &World, _verb: &str, _args: &[String], _pool: &Pool) -> Option<Result<Said>> {
@@ -126,6 +130,8 @@ pub struct Game {
     pub seen: Vec<Seen>,
     pub log: Vec<String>,
     pub shots: Vec<Shot>,
+    /// Moving pictures for other programs. The app draws them, and drops those that nobody watches.
+    pub views: Vec<Feed>,
     pub(crate) playing: Option<Playing>,
     pub(crate) swapping: Option<Swapping>,
     /// Ticks that a `step` still has to run, and whom to tell.
@@ -166,6 +172,7 @@ impl Game {
             seen: Vec::new(),
             log: Vec::new(),
             shots: Vec::new(),
+            views: Vec::new(),
             playing: None,
             swapping: None,
             steps: None,

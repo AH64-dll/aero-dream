@@ -30,6 +30,8 @@ pub struct Loaded {
 }
 
 struct Known {
+    /// It was made from words, which can make it again.
+    is_words: bool,
     file: Option<Handle>,
     model: Option<Rc<Loaded>>,
     trouble: Option<String>,
@@ -43,6 +45,10 @@ struct Inner {
     pool: Option<Pool>,
     broken: BTreeMap<u32, Broken>,
     ragdolls: BTreeMap<u32, Broken>,
+    /// Shapes made by code that may be needed soon.
+    ahead: Vec<String>,
+    /// The last one that something broken got.
+    stamp: u64,
     air: AirPlan,
     water: WaterPlan,
     ground: GroundPlan,
@@ -57,16 +63,23 @@ pub struct Broken {
     pub shape: String,
     before: Vec<(Quat, Vec3)>,
     now: Vec<(Quat, Vec3)>,
+    /// Another number whenever `now` is something else.
+    pub(crate) stamp: u64,
+    /// Some pieces are somewhere else than at the last tick.
+    pub(crate) moves: bool,
 }
 
 impl Broken {
     /// The matrices of all pieces somewhere between the two ticks.
     pub(crate) fn pieces(&self, part: f32) -> impl Iterator<Item = Mat4> + '_ {
-        self.before.iter().zip(&self.now).map(move |(a, b)| {
-            // What lies still has to stay the same to the last bit, or it would be sent to the GPU again.
-            let (turn, at) = if a == b || part >= 1.0 { *b } else { (a.0.nlerp(b.0, part), a.1.lerp(b.1, part)) };
-            Affine { position: at, rotation: turn, scale: Vec3::ONE }.matrix()
-        })
+        (0..self.now.len()).map(move |i| self.piece(i, part))
+    }
+
+    pub(crate) fn piece(&self, i: usize, part: f32) -> Mat4 {
+        let (Some(a), Some(b)) = (self.before.get(i), self.now.get(i)) else { return Mat4::IDENTITY };
+        // What lies still has to stay the same to the last bit, or it would be sent to the GPU again.
+        let (turn, at) = if a == b || part >= 1.0 { *b } else { (a.0.nlerp(b.0, part), a.1.lerp(b.1, part)) };
+        Affine { position: at, rotation: turn, scale: Vec3::ONE }.matrix()
     }
 }
 
@@ -83,7 +96,7 @@ impl Library {
     }
 
     /// Takes in what was loaded since the last call. Gives a number that changes when any model did.
-    pub(crate) fn poll(&self) -> u32 {
+    pub fn poll(&self) -> u32 {
         let mut inner = self.0.borrow_mut();
         let Inner { assets, known, changes, .. } = &mut *inner;
         if let Some(assets) = assets {
@@ -100,13 +113,21 @@ impl Library {
         let mut inner = self.0.borrow_mut();
         let Inner { assets, known, pool, changes, .. } = &mut *inner;
         if !known.contains_key(name) {
-            let new = match (aero_cluster::shapes::make(name), &mut *assets) {
-                (Some(shape), _) => {
-                    let pool = pool.get_or_insert_with(|| Pool::new(1));
-                    Known { file: None, model: Some(Rc::new(loaded(&shape, 1, pool)?)), trouble: None }
-                }
-                (None, Some(assets)) if !name.is_empty() => Known { file: Some(assets.get(name)), model: None, trouble: None },
-                _ => return Err(format!("no shape called '{name}'")),
+            let pool = pool.get_or_insert_with(|| Pool::new(1));
+            let ready = |model: Result<Loaded>| model.map(|m| Known { is_words: true, file: None, model: Some(Rc::new(m)), trouble: None });
+            let file = assets.as_mut().filter(|a| a.has(name)).map(|a| a.get(name));
+            // What a file is called comes before the ready-made things, so that a game can have its own chair.
+            let new = match (aero_cluster::shapes::make(name), file) {
+                (Some(shape), _) => ready(loaded(&shape, 1, pool))?,
+                (None, Some(file)) => Known { is_words: false, file: Some(file), model: None, trouble: None },
+                (None, None) => match (aero_assets::cook_words(name, pool), &mut *assets) {
+                    // A mistake is remembered too, instead of trying it again for each picture.
+                    (Some(made), _) => ready(made.and_then(|cooked| {
+                        Ok(Loaded { rig: Rig::new(&cooked)?, cooked: Arc::new(cooked), version: 1 })
+                    })).unwrap_or_else(|why| Known { is_words: true, file: None, model: None, trouble: Some(why) }),
+                    (None, Some(assets)) if !name.is_empty() => Known { is_words: false, file: Some(assets.get(name)), model: None, trouble: None },
+                    _ => return Err(format!("no shape called '{name}'")),
+                },
             };
             known.insert(name.into(), new);
         }
@@ -119,7 +140,11 @@ impl Library {
         }
         match (&found.model, &found.trouble) {
             (Some(model), _) => Ok(Some(model.clone())),
-            (None, Some(why)) => Err(format!("{name}: {why}")),
+            (None, Some(why)) => {
+                let all = crate::BUILT_IN.into_iter().chain(aero_assets::ready_made());
+                let near = aero_world::closest(name, all).filter(|_| !name.contains(['.', ' ', '/']));
+                Err(format!("{name}: {why}{}", near.map(|n| format!(" Or the shape '{n}'?")).unwrap_or_default()))
+            }
             (None, None) => Ok(None),
         }
     }
@@ -130,13 +155,19 @@ impl Library {
         inner.known.iter().filter_map(|(name, k)| Some(format!("{name}: {}", k.trouble.as_ref()?))).collect()
     }
 
+    /// What is wrong with the newest version of a file, while an older one is still shown.
+    pub fn trouble(&self, name: &str) -> Option<String> {
+        self.0.borrow().known.get(name)?.trouble.clone()
+    }
+
     /// Gives a name to a shape that was made by code. It replaces an older one.
     pub fn put(&self, name: &str, shape: &Shape) -> Result<()> {
         let mut inner = self.0.borrow_mut();
         let version = inner.known.get(name).and_then(|k| k.model.as_ref()).map_or(1, |m| m.version + 1);
         let pool = inner.pool.get_or_insert_with(|| Pool::new(1));
         let model = Some(Rc::new(loaded(shape, version, pool)?));
-        inner.known.insert(name.into(), Known { file: None, model, trouble: None });
+        inner.known.insert(name.into(), Known { is_words: false, file: None, model, trouble: None });
+        inner.ahead.push(name.into());
         inner.changes += 1;
         Ok(())
     }
@@ -149,10 +180,16 @@ impl Library {
     pub fn set_broken(&self, list: impl Iterator<Item = (Entity, String, Vec<(Quat, Vec3)>)>, follows: bool) {
         let mut inner = self.0.borrow_mut();
         let mut old = std::mem::take(&mut inner.broken);
+        let mut stamp = inner.stamp;
         inner.broken = list.map(|(entity, shape, now)| {
-            let last = old.remove(&entity.index).filter(|o| follows && o.entity == entity && o.now.len() == now.len());
-            (entity.index, Broken { entity, shape, before: last.map_or_else(|| now.clone(), |o| o.now), now })
+            let last = old.remove(&entity.index).filter(|o| o.entity == entity && o.now.len() == now.len());
+            let is_same = last.as_ref().is_some_and(|o| o.now == now);
+            stamp += !is_same as u64;
+            let own = last.as_ref().filter(|_| is_same).map_or(stamp, |o| o.stamp);
+            let before = last.filter(|_| follows).map_or_else(|| now.clone(), |o| o.now);
+            (entity.index, Broken { entity, shape, moves: before != now, before, now, stamp: own })
         }).collect();
+        inner.stamp = stamp;
     }
 
     /// World-space bone poses `(rot, pos)` for active or standing-up ragdolls.
@@ -162,7 +199,7 @@ impl Library {
         let mut old = std::mem::take(&mut inner.ragdolls);
         inner.ragdolls = list.map(|(entity, now)| {
             let last = old.remove(&entity.index).filter(|o| follows && o.entity == entity && o.now.len() == now.len());
-            (entity.index, Broken { entity, shape: String::new(), before: last.map_or_else(|| now.clone(), |o| o.now), now })
+            (entity.index, Broken { entity, shape: String::new(), before: last.map_or_else(|| now.clone(), |o| o.now), now, stamp: 0, moves: true })
         }).collect();
     }
 
@@ -181,6 +218,20 @@ impl Library {
         f(&mut self.0.borrow_mut().ground)
     }
 
+    pub(crate) fn next_ahead(&self) -> Option<String> {
+        self.0.borrow_mut().ahead.pop()
+    }
+
+    /// Those of these shapes that words can make again, and that nobody holds.
+    pub(crate) fn forget(&self, names: &[String]) {
+        let mut inner = self.0.borrow_mut();
+        for name in names {
+            if inner.known.get(name).is_some_and(|k| k.is_words && k.model.as_ref().is_none_or(|m| Rc::strong_count(m) == 1)) {
+                inner.known.remove(name);
+            }
+        }
+    }
+
     pub(crate) fn broken_shapes(&self) -> Vec<String> {
         let mut all: Vec<String> = self.0.borrow().broken.values().map(|b| b.shape.clone()).collect();
         all.sort_unstable();
@@ -188,8 +239,19 @@ impl Library {
         all
     }
 
+    /// By the index of the entity.
+    pub(crate) fn each_broken(&self, f: impl FnMut(&Broken)) {
+        self.0.borrow().broken.values().for_each(f);
+    }
+
     pub(crate) fn with_broken<T>(&self, entity: Entity, f: impl FnOnce(&Broken) -> T) -> Option<T> {
         self.0.borrow().broken.get(&entity.index).filter(|b| b.entity == entity).map(f)
+    }
+
+    /// The indices of all entities that hang limp, sorted.
+    pub(crate) fn limp(&self, list: &mut Vec<u32>) {
+        list.clear();
+        list.extend(self.0.borrow().ragdolls.keys());
     }
 
     pub(crate) fn with_ragdoll<T>(&self, entity: Entity, f: impl FnOnce(&Broken) -> T) -> Option<T> {
@@ -288,6 +350,20 @@ fn loaded(shape: &Shape, version: u32, pool: &Pool) -> Result<Loaded> {
 }
 
 impl Loaded {
+    /// Its size, triangles, materials and clips in a few words.
+    pub fn describe(&self) -> String {
+        let (least, most) = self.bounds();
+        let show = |v: Vec3| [v.x, v.y, v.z].map(|n| ((n * 1000.0).round() / 1000.0 + 0.0).to_string()).join(",");
+        let cooked = &self.cooked;
+        let mut out = format!("size {} from {} to {}, {} triangles", show(most - least), show(least), show(most), cooked.triangle_count);
+        let mut list = |kind: &str, all: Vec<&str>| {
+            if !all.is_empty() { out += &format!("\n{kind}: {}", all.join(", ")); }
+        };
+        list("materials", cooked.materials().iter().map(|m| cooked.string(m.name)).filter(|n| !n.is_empty()).collect());
+        list("clips", cooked.clips().iter().map(|c| cooked.string(c.name)).collect());
+        out
+    }
+
     /// By its name, or by one that differs only in spaces, lines and capitals, or by its number.
     pub(crate) fn clip(&self, name: &str) -> Option<usize> {
         let clips = self.cooked.clips();
@@ -350,6 +426,19 @@ fn rest(model: &Loaded) -> Shape {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_and_ready_made_things_are_models() {
+        let library = Library::default();
+        let dice = library.get("box 1 1 1 mat #f00 | join sphere 0.7 mat gold", true).unwrap().unwrap();
+        assert_eq!(dice.cooked.materials().len(), 2);
+        assert!(dice.describe().starts_with("size 1.4,1.4,1.4"), "{}", dice.describe());
+        assert!(library.get("chair", true).unwrap().is_some());
+        for _ in 0..2 {
+            let why = library.get("box 1 1 1 | minus", true).err().unwrap();
+            assert!(why.contains("letter 13"), "{why}");
+        }
+    }
 
     #[test]
     fn shapes_come_back_whole() {

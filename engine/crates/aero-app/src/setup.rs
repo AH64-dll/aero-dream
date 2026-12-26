@@ -15,6 +15,7 @@ pub struct Setup {
     /// No sound from the speakers.
     pub mute: bool,
     pub prefer: Prefer,
+    pub no_rays: bool,
     pub validate: bool,
     pub vsync: bool,
     /// Compiled scripts, with their names.
@@ -26,7 +27,7 @@ pub struct Setup {
 }
 
 pub const USAGE: &str = "aero-run FOLDER [--hidden] [--size 1280x720] [--gpu fast|integrated|software] \
-[--module NAME=FILE.so] [--shaders FOLDER] [--scale 0.5] [--no-vsync] [--mute] [--no-guard] [--validate]
+[--module NAME=FILE.so] [--shaders FOLDER] [--scale 0.5] [--no-vsync] [--no-rays] [--mute] [--no-guard] [--validate]
 FOLDER/start.aero holds the commands that build the first world.";
 
 impl Setup {
@@ -39,6 +40,7 @@ impl Setup {
             hidden: false,
             mute: false,
             prefer: Prefer::Fast,
+            no_rays: false,
             validate: false,
             vsync: true,
             modules: Vec::new(),
@@ -52,6 +54,7 @@ impl Setup {
                 "--hidden" => out.hidden = true,
                 "--mute" => out.mute = true,
                 "--validate" => out.validate = true,
+                "--no-rays" => out.no_rays = true,
                 "--no-vsync" => out.vsync = false,
                 "--no-guard" => out.guard = false,
                 "--shaders" => out.shaders = value()?.into(),

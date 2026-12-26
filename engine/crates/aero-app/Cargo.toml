@@ -24,3 +24,4 @@ aero-minds = { path = "../aero-minds" }
 aero-sound = { path = "../aero-sound" }
 aero-speaker = { path = "../aero-speaker" }
 aero-terrain = { path = "../aero-terrain" }
+aero-shape = { path = "../aero-shape" }

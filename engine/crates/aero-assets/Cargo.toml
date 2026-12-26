@@ -13,5 +13,6 @@ aero-codec = { path = "../aero-codec" }
 aero-model = { path = "../aero-model" }
 aero-font = { path = "../aero-font" }
 aero-draw = { path = "../aero-draw" }
+aero-shape = { path = "../aero-shape" }
 aero-cluster = { path = "../aero-cluster" }
 aero-paint = { path = "../aero-paint" }

@@ -3,6 +3,7 @@
 #include "render/frame.glsl"
 #include "render/bsdf.glsl"
 #include "render/air.glsl"
+#include "render/fog.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(push_constant, scalar) uniform Push { Frame frame; uint to; } push;
 
@@ -63,6 +64,56 @@ float sun_shadow(vec3 at, vec3 normal, uvec2 pixel) {
         return lit / 12.0;
     }
     return 1.0;
+}
+#endif
+
+#ifndef RAYS
+// How much of the sun comes out on the far side of a waxy thing: what is nearer to the sun tells how thick it is.
+float sun_through(vec3 at, vec3 normal, uvec2 pixel, float waxy) {
+    Frame f = push.frame;
+    float turned = dither(pixel, f.number);
+    for (uint i = 0u; i < 4u; i++) {
+        vec4 cascade = f.cascades[i];
+        vec4 clip = f.views.at[i + 1u].matrix * vec4(at - normal * cascade.y, 1);
+        vec3 p = vec3(clip.xy * 0.5 + 0.5, clip.z);
+        if (any(lessThan(p, vec3(0.03, 0.03, 0))) || any(greaterThan(p, vec3(0.97, 0.97, 1)))) continue;
+        float deep = 1.0 / length(vec3(f.views.at[i + 1u].matrix[0].z, f.views.at[i + 1u].matrix[1].z, f.views.at[i + 1u].matrix[2].z));
+        float sum = 0.0;
+        for (uint j = 0u; j < 8u; j++) {
+            float d = look_level(f.shadows, SHARP_CLAMP, quarter(p.xy + disc(j, 8u, turned) * 1.5 / 2048.0, i), 0.0).r;
+            sum += wanders(max((d - p.z) * deep - cascade.y * 2.0, 0.0), waxy);
+        }
+        return sum / 8.0;
+    }
+    return 0.0;
+}
+#endif
+
+#ifdef RAYS
+// How much of the sun a pixel sees. Where that is only a part, few rays have told so, and neighbours on the same
+// surface know more. Sharp borders of shadows stay sharp.
+float sun_seen(Frame f, ivec2 pixel, vec3 n, float depth) {
+    float own = texelFetch(textures[f.sun_seen], pixel, 0).r;
+    if (own <= 0.004 || own >= 0.996) {
+        bool is_soft = false;
+        for (int i = 0; i < 4; i++) {
+            float off = abs(texelFetch(textures[f.sun_seen], clamp(pixel + ivec2(i < 2 ? i * 4 - 2 : 0, i < 2 ? 0 : i * 4 - 10), ivec2(0), ivec2(f.size) - 1), 0).r - own);
+            is_soft = is_soft || (off > 0.004 && off < 0.4);
+        }
+        if (!is_soft) return own;
+    }
+    const ivec2 around[12] = ivec2[12](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1), ivec2(1, 1), ivec2(-1, 1), ivec2(1, -1), ivec2(-1, -1),
+        ivec2(2, 0), ivec2(-2, 0), ivec2(0, 2), ivec2(0, -2));
+    float sum = own, weights = 1.0;
+    for (int i = 0; i < 12; i++) {
+        ivec2 p = clamp(pixel + around[i], ivec2(0), ivec2(f.size) - 1);
+        float other = texelFetch(textures[f.depth], p, 0).r;
+        if (abs(other - depth) > 0.02 * depth || dot(texelFetch(textures[f.normal], p, 0).xyz, n) < 0.95) continue;
+        float w = i < 4 ? 0.8 : i < 8 ? 0.6 : 0.4;
+        sum += texelFetch(textures[f.sun_seen], p, 0).r * w;
+        weights += w;
+    }
+    return sum / weights;
 }
 #endif
 
@@ -135,15 +186,17 @@ void main() {
         float rough = normal_rough.w, metal = color.a;
         vec3 matt = color.rgb * (1.0 - metal), shine = mix(vec3(0.04), color.rgb, metal);
         result = glow.rgb;
+        Rich rich = rich_at(f, pixel);
+        bool is_rich = rich.coat + rich.fuzz + rich.waxy > 0.0;
 
-        if (dot(n, f.sun) > 0.0 && f.sun.y > -0.05) {
+        if ((dot(n, f.sun) > 0.0 || rich.waxy > 0.0) && f.sun.y > -0.05) {
             #ifdef RAYS
-            float lit = texelFetch(textures[f.sun_seen], pixel, 0).r;
+            float lit = sun_seen(f, pixel, n, depth);
 #else
-            float lit = sun_shadow(at, n, uvec2(pixel));
+            float lit = dot(n, f.sun) > 0.0 ? sun_shadow(at, n, uvec2(pixel)) : sun_through(at, n, uvec2(pixel), rich.waxy);
 #endif
             if (f.air_count > 0u && lit > 0.0) lit *= through_smoke(at, uvec2(pixel));
-            result += lit * surface(n, v, f.sun, matt, shine, rough) * f.sun_color * smoothstep(-0.05, 0.02, f.sun.y);
+            result += lit * (is_rich ? surface_rich(n, v, f.sun, matt, shine, rough, rich) : surface(n, v, f.sun, matt, shine, rough)) * f.sun_color * smoothstep(-0.05, 0.02, f.sun.y);
         }
         uvec2 near = lamps_near(f, at);
         vec3 lamps = vec3(0);
@@ -151,7 +204,7 @@ void main() {
             vec3 l;
             float far;
             vec3 power = lamp_at(f.lights.at[f.cells.list.at[near.x + i]], at, l, far);
-            if (power != vec3(0)) lamps += surface(n, v, l, matt, shine, rough) * power;
+            if (power != vec3(0)) lamps += (is_rich ? surface_rich(n, v, l, matt, shine, rough, rich) : surface(n, v, l, matt, shine, rough)) * power;
         }
 #ifdef RAYS
         if (lamps != vec3(0)) {
@@ -167,6 +220,9 @@ void main() {
         vec3 r = reflect(-v, n);
         vec3 from_all, mirror;
         float shine_open = 1.0;
+        // What the coat mirrors, and how much of the light it keeps from the layer below.
+        vec3 on_coat = vec3(0);
+        float kept = rich.coat * mirrored(vec3(0.04), rich.coat_rough, nv).r;
         if (!gathered(f, pixel, at, n, r, from_all, mirror)) {
             from_all = (sky_from(n, 5.0) * 0.6 + sky_from(normalize(n + vec3(0, 0.6, 0)), 5.0) * 0.4) * f.sky_light;
             mirror = sky_from(r, rough * 6.0) * f.sky_light;
@@ -180,21 +236,34 @@ void main() {
         } else {
             mirror = under(sky_from(r, rough * 6.0) * f.sky_light, mirror, r);
         }
+        if (rich.coat > 0.0) {
 #ifdef RAYS
-        if (rough < MIRROR_END) {
+            on_coat = texelFetch(textures[f.mirror], pixel, 0).rgb;
+#else
+            on_coat = sky_from(r, rich.coat_rough * 6.0) * (f.sky_light * shine_open);
+#endif
+        }
+#ifdef RAYS
+        else if (rough < MIRROR_END) {
             float part = smoothstep(MIRROR_START, MIRROR_END, rough);
             mirror = mix(texelFetch(textures[f.mirror], pixel, 0).rgb, mirror * shine_open, part);
             shine_open = 1.0;
         }
 #endif
         // Its own image knows of corners that are too small for rays.
-        result += matt * from_all * glow.a;
-        shine_open *= clamp(pow(nv + glow.a, exp2(-16.0 * rough - 1.0)) - 1.0 + glow.a, 0.0, 1.0);
-        result += mirrored(shine, rough, nv) * mirror * shine_open;
-        if (f.fog > 0.0) {
-            float seen = exp(-distance(at, f.eye) * f.fog);
-            result = mix(f.fog_color * luminance(sky_from(vec3(0, 1, 0), 5.0)) * 1.5, result, seen);
+        vec3 all = matt * from_all * glow.a;
+        if (rich.fuzz > 0.0) {
+            all += sqrt(matt) * from_all * (glow.a * rich.fuzz * 0.7 * pow(1.0 - nv, 3.0));
+            shine *= 1.0 - 0.7 * rich.fuzz;
         }
+        shine_open *= clamp(pow(nv + glow.a, exp2(-16.0 * rough - 1.0)) - 1.0 + glow.a, 0.0, 1.0);
+        all += mirrored(shine, rough, nv) * mirror * shine_open;
+        result += all * (1.0 - kept) + on_coat * kept;
+    }
+    if (f.fog > 0.0) {
+        float far = depth > 0.0 ? distance(at, f.eye) : 1e5;
+        // Flat pictures have no fog in front of what is empty.
+        if (depth > 0.0 || f.flat_height <= 0.0) result = fog_over(f, result, (vec2(pixel) + 0.5 + f.jitter) / f.size, -v, far, dither(uvec2(pixel), f.number));
     }
     imageStore(images[push.to], pixel, vec4(min(result, vec3(6e4)), 1));
 }

@@ -5,6 +5,7 @@
 #include "render/around.glsl"
 #include "render/air.glsl"
 #include "render/water.glsl"
+#include "render/fog.glsl"
 #ifdef RAYS
 #include "render/trace.glsl"
 #endif
@@ -126,12 +127,12 @@ vec3 trace_reflection(Frame f, vec3 from, vec3 way, float reach, float rough, ve
             vec3 came = lit(f, found(f, hit, from, way), way, seed, false);
             if (inside) {
                 came = mix(murk, came, exp(-clear * hit.far));
-            } else if (f.fog > 0.0) {
-                came = mix(f.fog_color * luminance(sky_at(f, vec3(0, 1, 0), 5.0)) * 1.5, came, exp(-hit.far * f.fog));
+            } else {
+                came = fog_between(f, came, from, way, hit.far, false);
             }
             return came;
         }
-        return inside ? murk * 0.7 : sky_with_sun(f, way);
+        return inside ? murk * 0.7 : fog_between(f, sky_with_sun(f, way), from, way, 1e5, true);
     }
 #endif
     if (inside) return murk * 0.7;
@@ -149,7 +150,7 @@ float sun_visibility(Frame f, vec3 at, uvec2 pixel) {
     if (f.sun.y <= -0.05) return 0.0;
     float lit = smoothstep(-0.05, 0.02, f.sun.y);
 #ifdef RAYS
-    if (f.rays != 0ul && is_blocked(f, at, f.sun, 500.0)) lit = 0.0;
+    if (f.rays != 0ul) lit *= gets_through(f, at, f.sun, 500.0);
 #endif
     if (f.air_count > 0u && lit > 0.0) lit *= smoke_shadow(f, at, pixel);
     return lit;
@@ -429,9 +430,8 @@ void main() {
 
     // Scene distance fog.
     if (f.fog > 0.0) {
-        float seen = exp(-best_t * f.fog);
-        water_col = mix(f.fog_color * luminance(sky_at(f, vec3(0, 1, 0), 5.0)) * 1.5, water_col, seen);
-        take *= seen;
+        water_col = fog_over(f, water_col, uv + f.jitter / f.size, way, best_t, dither(uvec2(pixel), f.number));
+        take *= exp(-fog_sum(f, from.y, at.y, best_t));
     }
 
     // Smooth feathering right where shallow water meets dry ground or solid hulls.

@@ -1,11 +1,21 @@
 //! The fixed simulation tick owns clip time, including during headless replays.
-use aero_game::{Around, System};
+use aero_game::{Around, Said, System};
+use aero_jobs::Pool;
 use aero_render::Library;
 use aero_script::{row_of, rows, Animator, Model};
 use aero_world::{Text, Value, World};
+use std::collections::BTreeSet;
 
 pub(crate) struct Playback {
     pub library: Library,
+    /// The models that agents' edits were looked at with.
+    checked: BTreeSet<Text>,
+}
+
+impl Playback {
+    pub fn new(library: Library) -> Playback {
+        Playback { library, checked: BTreeSet::new() }
+    }
 }
 
 fn advance(a: &Animator, duration: f32, dt: f32) -> (f32, u32) {
@@ -66,8 +76,26 @@ impl System for Playback {
         "animation"
     }
 
+    fn commands(&self) -> &'static [(&'static str, &'static str)] {
+        &[("shape", crate::models::SHAPE_HELP)]
+    }
+
+    fn troubles(&mut self, world: &World) -> Vec<String> {
+        let all: BTreeSet<Text> = rows::<Model>(world).1.iter().map(|m| m.shape).filter(|t| t.0 != 0).collect();
+        let wrong = all.difference(&self.checked).filter_map(|t| self.library.get(world.texts.get(*t), false).err()).collect();
+        self.checked = all;
+        wrong
+    }
+
+    fn command(&mut self, _: &World, verb: &str, args: &[String], _: &Pool) -> Option<Result<Said, String>> {
+        self.library.poll();
+        (verb == "shape").then(|| crate::models::shape(&self.library, &args.join(" ")).map(Said::Words))
+    }
+
     fn step(&mut self, world: &mut World, around: &Around) {
         let dt = around.dt;
+        // Without a picture nobody else takes in files that were saved again.
+        self.library.poll();
         for i in 0..rows::<Animator>(world).0.len() {
             let (ids, rows) = rows::<Animator>(world);
             let index = ids[i];

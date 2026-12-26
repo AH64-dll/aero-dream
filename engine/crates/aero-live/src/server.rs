@@ -155,16 +155,28 @@ fn short<T>(path: &str, work: impl FnOnce(&Path) -> std::io::Result<T>) -> std::
     work(&Path::new(&format!("/proc/self/fd/{}", folder.as_raw_fd())).join(name))
 }
 
+/// Longer than anything that a game does for one message.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// Sends commands to a running game and waits for its answer.
 pub fn ask(path: &str, who: &str, role: &str, commands: &str) -> Result<String> {
+    ask_within(path, who, role, commands, PATIENCE)
+}
+
+/// The same, but a game that hangs is an error after some time.
+pub fn ask_within(path: &str, who: &str, role: &str, commands: &str, time: std::time::Duration) -> Result<String> {
     if !valid(who, role) || commands.len() + who.len() + role.len() + 2 > MOST_BYTES {
         return Err("expected a short agent name, builder or player, and at most 1 MiB".into());
     }
     let mut stream = short(path, |p| UnixStream::connect(p)).map_err(|_| format!("no game is running at {path}"))?;
+    stream.set_read_timeout(Some(time)).and_then(|_| stream.set_write_timeout(Some(time))).map_err(text)?;
     let message = format!("{who} {role}\n{commands}");
     stream.write_all(&(message.len() as u32).to_le_bytes()).map_err(text)?;
     stream.write_all(message.as_bytes()).map_err(text)?;
-    let ended = |_| "the game ended before it answered".to_string();
+    let ended = |e: std::io::Error| match e.kind() {
+        ErrorKind::WouldBlock | ErrorKind::TimedOut => format!("no answer for {} seconds: the game hangs", time.as_secs_f32()),
+        _ => "the game ended before it answered".to_string(),
+    };
     let mut head = [0u8; 4];
     stream.read_exact(&mut head).map_err(ended)?;
     let size = u32::from_le_bytes(head) as usize;

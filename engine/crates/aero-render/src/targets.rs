@@ -1,3 +1,4 @@
+use crate::kept::Kept;
 use crate::Result;
 use aero_gpu::{Buffer, Commands, Format, Gpu, Image, ImageDesc, Memory};
 use aero_math::Mat4;
@@ -26,6 +27,10 @@ pub struct Targets {
     pub topped: Image,
     /// How far everything is, for those on top.
     pub topped_depth: Image,
+    /// The fastest movement in each square of 32 pixels, and near it.
+    pub moved: [Image; 2],
+    /// What is out of focus, from when somebody asks.
+    unsharp: Option<[Image; 2]>,
     pub bloom: Image,
     /// The picture, ready to be shown.
     pub output: Image,
@@ -41,14 +46,19 @@ pub struct Targets {
     pub gathered: [[Image; 2]; 5],
     /// Mirrored light: raw, then calm ones by turns.
     pub mirror: [Image; 3],
+    /// Light in the cells of fog in front of the eye, by turns, and their sums.
+    pub fog: [Image; 3],
+    /// Whether the last frame had fog.
+    pub fog_known: bool,
     pub probes: crate::probes::Probes,
     /// Frames drawn so far.
     pub frames: u32,
     pub before: Mat4,
-    /// For each thing in this view's last frame, by its index: its generation, and which of `rows` were its own.
-    pub moved: Vec<(u32, u32, u32)>,
-    pub rows: Vec<crate::data::Rows>,
+    /// What this view draws.
+    pub(crate) kept: Kept,
 }
+
+const FOG_LAYERS: u32 = 64;
 
 fn levels(size: [u32; 2]) -> u32 {
     32 - size[0].max(size[1]).leading_zeros()
@@ -64,11 +74,12 @@ impl Targets {
         let mut image = |format, target| gpu.image(&ImageDesc { format, target, ..base });
         let (visible, depth) = (image(Format::Rg32u, true)?, image(Format::Depth, true)?);
         let (color, normal) = (image(Format::Rgba8, false)?, image(Format::Rgba16f, false)?);
-        let (motion, glow) = (image(Format::Rg16f, false)?, image(Format::Rgba16f, false)?);
+        let (motion, glow) = (image(Format::Rgba16f, false)?, image(Format::Rgba16f, false)?);
         let (dark, light) = (image(Format::R8, false)?, image(Format::Rgba16f, false)?);
         let lamps = [image(Format::Rgba16f, false)?, image(Format::Rgba16f, false)?];
         let mirror = [image(Format::Rgba16f, false)?, image(Format::Rgba16f, false)?, image(Format::Rgba16f, false)?];
-        let sun_seen = [image(Format::R8, false)?, image(Format::R8, false)?, image(Format::R8, false)?];
+        // With 8 bits, the last steps to light or shadow would be lost.
+        let sun_seen = [image(Format::R8, false)?, image(Format::R16f, false)?, image(Format::R16f, false)?];
         let mut two = || Ok::<_, String>([image(Format::Rgba16f, false)?, image(Format::Rgba16f, false)?]);
         let lamps_calm = [two()?, two()?];
         let mut two = || {
@@ -77,6 +88,8 @@ impl Targets {
         };
         let gathered = [two()?, two()?, two()?, two()?, two()?];
         let air = gpu.image(&ImageDesc { width: size[0].div_ceil(2), height: size[1].div_ceil(2), format: Format::Rgba16f, ..Default::default() })?;
+        let desc = ImageDesc { width: size[0].div_ceil(12), height: size[1].div_ceil(12), depth: FOG_LAYERS, format: Format::Rgba16f, ..Default::default() };
+        let fog = [gpu.image(&desc)?, gpu.image(&desc)?, gpu.image(&desc)?];
         let half = size.map(|n| n.div_ceil(2).next_power_of_two());
         let pyramid = gpu.image(&ImageDesc { width: half[0], height: half[1], mips: levels(half), format: Format::R32f, ..base })?;
         let [width, height] = output_size;
@@ -87,6 +100,8 @@ impl Targets {
         ];
         let topped = gpu.image(&ImageDesc { format: Format::Rgba16f, target: true, ..full })?;
         let topped_depth = gpu.image(&ImageDesc { format: Format::R32f, ..full })?;
+        let squares = ImageDesc { width: width.div_ceil(32), height: height.div_ceil(32), format: Format::Rg16f, ..Default::default() };
+        let moved = [gpu.image(&squares)?, gpu.image(&squares)?];
         let small = output_size.map(|n| n.div_ceil(2));
         let bloom = gpu.image(&ImageDesc {
             width: small[0],
@@ -104,6 +119,8 @@ impl Targets {
             mirror,
             gathered,
             sun_seen,
+            fog,
+            fog_known: false,
             probes,
             size,
             room: size,
@@ -122,13 +139,14 @@ impl Targets {
             steady,
             topped,
             topped_depth,
+            moved,
+            unsharp: None,
             bloom,
             output,
             meter,
             frames: 0,
             before: Mat4::IDENTITY,
-            moved: Vec::new(),
-            rows: Vec::new(),
+            kept: Kept::default(),
         })
     }
 
@@ -142,6 +160,17 @@ impl Targets {
         self.size = self.room.map(|n| ((n as f32 * part.clamp(0.25, 1.0)) as u32).clamp(16, n));
     }
 
+    pub(crate) fn unsharp(&mut self, gpu: &mut Gpu) -> Result<[Image; 2]> {
+        if let Some(known) = self.unsharp {
+            return Ok(known);
+        }
+        let [width, height] = self.output_size.map(|n| n.div_ceil(2));
+        let desc = ImageDesc { width, height, format: Format::Rgba16f, ..Default::default() };
+        let made = [gpu.image(&desc)?, gpu.image(&desc)?];
+        self.unsharp = Some(made);
+        Ok(made)
+    }
+
     /// Forgets earlier frames, for a cut to another view.
     pub fn cut(&mut self) {
         self.frames = 0;
@@ -149,8 +178,9 @@ impl Targets {
 
     pub fn destroy(self, gpu: &mut Gpu) {
         let [a, b] = self.steady;
-        self.lamps.iter().chain(self.lamps_calm.iter().flatten()).chain(&self.sun_seen).chain(&self.mirror).chain(self.gathered.iter().flatten()).for_each(|i| gpu.destroy_image(i));
+        self.lamps.iter().chain(self.lamps_calm.iter().flatten()).chain(&self.sun_seen).chain(&self.fog).chain(&self.mirror).chain(&self.moved).chain(self.unsharp.iter().flatten()).chain(self.gathered.iter().flatten()).for_each(|i| gpu.destroy_image(i));
         self.probes.destroy(gpu);
+        self.kept.destroy(gpu);
         for image in [
             self.visible, self.depth, self.pyramid, self.color, self.normal, self.motion, self.glow, self.dark,
             self.light, self.air, a, b, self.topped, self.topped_depth, self.bloom, self.output,

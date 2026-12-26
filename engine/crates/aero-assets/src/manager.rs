@@ -521,6 +521,7 @@ fn guess_hint_kind(rel: &str) -> Option<AssetKind> {
         "glb" => Some(AssetKind::Glb),
         "gltf" => Some(AssetKind::Gltf),
         "obj" => Some(AssetKind::Obj),
+        "shape" => Some(AssetKind::Shape),
         "png" | "jpg" | "jpeg" | "hdr" | "tga" | "dds" | "ktx2" => Some(AssetKind::Png),
         "wav" | "ogg" => Some(AssetKind::Wav),
         "ttf" | "otf" => Some(AssetKind::Ttf),

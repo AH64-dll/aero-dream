@@ -18,12 +18,17 @@ layout(buffer_reference, scalar) buffer Later {
     uint count;
     Drawn at[];
 };
+// The parts of large things that are looked at cluster by cluster.
+layout(buffer_reference, scalar) buffer Large { uvec3 groups; uint count; uint at[]; };
 layout(push_constant, scalar) uniform Push {
     Frame frame;
     List list;
     Later later;
+    Large large;
     uint view;
-    uint pass;      // 0 looks at everything, 1 at what pass 0 left
+    // 0 looks at each thing: most have one cluster and are done with that, or can't be seen at all. 2 looks at the
+    // clusters of the others, and 1 at what these two found hidden behind the last frame.
+    uint pass;
 } push;
 
 // Whether the depth of an earlier picture covers a sphere completely.
@@ -70,8 +75,45 @@ void main() {
     Frame f = push.frame;
     uint instance_number, cluster_number;
     if (push.pass == 0) {
-        Chunk chunk = f.chunks.at[gl_WorkGroupID.x + gl_WorkGroupID.y * 32768u];
-        if (gl_WorkGroupID.x + gl_WorkGroupID.y * 32768u >= f.chunk_count || gl_LocalInvocationIndex >= chunk.count) return;
+        uint number = gl_GlobalInvocationID.x;
+        if (number >= f.chunk_count) return;
+        Chunk chunk = f.chunks.at[number];
+        if (chunk.count == 0u) return;
+        instance_number = chunk.instance;
+        cluster_number = chunk.first;
+        Instance one = f.instances.at[chunk.instance];
+        Mesh its = f.meshes.at[one.mesh];
+        View view = f.views.at[push.view];
+        if (its.whole.w > 0.0) {
+            vec3 center = place(one.rows, its.whole.xyz);
+            float radius = its.whole.w * one.size * (uint64_t(its.spheres) != 0 ? 1.3 : 1.0), far = view.is_flat != 0u ? 1.0 : max(distance(center, view.eye), f.near);
+            for (int i = 0; i < 5; i++) {
+                if (dot(view.planes[i].xyz, center) + view.planes[i].w < -radius) return;
+            }
+            // Far less than a pixel only flickers. What bends may reach a little further than its bones say.
+            if (radius * view.detail < 0.2 * far) return;
+        }
+        // Far things are their coarsest cluster, whatever the others are.
+        bool is_top = its.top != 0xffffffffu;
+        if (is_top && its.top > 0u) {
+            Cluster top = its.clusters.at[its.top];
+            is_top = is_fine(view, one, uint64_t(its.spheres) != 0 ? its.whole : top.own, top.own_error * one.size * its.unit);
+        }
+        if (is_top) {
+            if (chunk.first != 0u) return;
+            cluster_number = its.top;
+        } else if (chunk.count > 1u) {
+            uint i = atomicAdd(push.large.count, 1);
+            push.large.at[i] = number;
+            atomicMax(push.large.groups.x, min(i + 1u, 32768u));
+            atomicMax(push.large.groups.y, i / 32768u + 1u);
+            return;
+        }
+    } else if (push.pass == 2) {
+        uint i = gl_WorkGroupID.x + gl_WorkGroupID.y * 32768u;
+        if (i >= push.large.count) return;
+        Chunk chunk = f.chunks.at[push.large.at[i]];
+        if (gl_LocalInvocationIndex >= chunk.count) return;
         instance_number = chunk.instance;
         cluster_number = chunk.first + gl_LocalInvocationIndex;
     } else {
@@ -85,7 +127,8 @@ void main() {
     View view = f.views.at[push.view];
     Mesh mesh = f.meshes.at[instance.mesh];
     bool bends = uint64_t(mesh.spheres) != 0;
-    if (push.pass == 0) {
+    bool is_first = push.pass != 1;
+    if (is_first) {
         // Seams stay closed only if neighbours agree. What bends has no fixed places that they could agree on, so all
         // of it takes the same step at once.
         float unit = instance.size * mesh.unit;
@@ -101,7 +144,7 @@ void main() {
 
     // Shadows smaller than a texel only cost time.
     if (push.view != 0 && radius * view.detail < 0.5) return;
-    if (push.pass == 0) {
+    if (is_first) {
         for (int i = 0; i < 5; i++) {
             if (dot(view.planes[i].xyz, center) + view.planes[i].w < -radius) return;
         }
@@ -112,11 +155,11 @@ void main() {
         }
     }
     if (view.hides != 0) {
-        bool is_hidden = push.pass == 0
+        bool is_hidden = is_first
             ? (f.flags & FIRST_FRAME) == 0 && hidden(place(instance.before, cluster.sphere.xyz), radius, view.before)
             : hidden(center, radius, view.matrix);
         if (is_hidden) {
-            if (push.pass == 0) {
+            if (is_first) {
                 uint i = atomicAdd(push.later.count, 1);
                 if (i < f.most_clusters) {
                     push.later.at[i].instance = instance_number;

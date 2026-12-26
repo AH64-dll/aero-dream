@@ -43,7 +43,10 @@ impl ShapeError {
 
 impl fmt::Display for ShapeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{} (offset {}): {}", self.line, self.column, self.offset, self.message)
+        match self.line {
+            1 => write!(f, "at letter {}: {}", self.column, self.message),
+            line => write!(f, "line {line}, letter {}: {}", self.column, self.message),
+        }
     }
 }
 
@@ -85,7 +88,7 @@ pub fn mirror_mesh(mesh: &ShapeMesh, axis: char) -> ShapeMesh {
 
 /// Repeats `mesh` `count` times along step vector `step`.
 pub fn repeat_line(mesh: &ShapeMesh, count: usize, step: Vec3) -> ShapeMesh {
-    let n = count.clamp(1, 64);
+    let n = count.clamp(1, 4096);
     let mut out = ShapeMesh::new();
     for i in 0..n {
         let mut copy = mesh.clone();
@@ -97,7 +100,7 @@ pub fn repeat_line(mesh: &ShapeMesh, count: usize, step: Vec3) -> ShapeMesh {
 
 /// Repeats `mesh` `count` times evenly around a Y-axis ring of radius `radius`.
 pub fn repeat_ring(mesh: &ShapeMesh, count: usize, radius: f32, y_step: f32) -> ShapeMesh {
-    let n = count.clamp(1, 64);
+    let n = count.clamp(1, 4096);
     let mut out = ShapeMesh::new();
     for i in 0..n {
         let a = TAU * i as f32 / n as f32;
@@ -113,17 +116,17 @@ pub fn repeat_ring(mesh: &ShapeMesh, count: usize, radius: f32, y_step: f32) -> 
     out
 }
 
-/// Repeats `mesh` across a 3D grid `nx * ny * nz` (capped at 125 copies) with spacing `step`.
+/// Repeats `mesh` across a 3D grid `nx * ny * nz` (at most 4096 copies) with spacing `step`.
 pub fn repeat_grid(mesh: &ShapeMesh, counts: [usize; 3], step: Vec3) -> ShapeMesh {
-    let nx = counts[0].clamp(1, 16);
-    let ny = counts[1].clamp(1, 16);
-    let nz = counts[2].clamp(1, 16);
+    let nx = counts[0].clamp(1, 4096);
+    let ny = counts[1].clamp(1, 4096);
+    let nz = counts[2].clamp(1, 4096);
     let mut out = ShapeMesh::new();
     let mut total = 0usize;
     for iz in 0..nz {
         for iy in 0..ny {
             for ix in 0..nx {
-                if total >= 125 { return out; }
+                if total >= 4096 { return out; }
                 let mut copy = mesh.clone();
                 let off = Vec3::new(ix as f32 * step.x, iy as f32 * step.y, iz as f32 * step.z);
                 if off != Vec3::ZERO { copy.transform(&Affine::at(off)); }
@@ -149,6 +152,11 @@ pub(crate) fn tokenize(src: &str) -> Vec<Tok<'_>> {
     while i < bytes.len() {
         while i < bytes.len() && bytes[i].is_ascii_whitespace() { i += 1; }
         if i >= bytes.len() { break; }
+        // A line that starts with # is a remark, and so is all that comes after a # with a space.
+        if bytes[i] == b'#' && (bytes.get(i + 1).is_none_or(|b| b.is_ascii_whitespace()) || src[..i].trim_end_matches([' ', '\t']).ends_with('\n') || i == 0) {
+            while i < bytes.len() && bytes[i] != b'\n' { i += 1; }
+            continue;
+        }
         if bytes[i] == b'|' {
             out.push(Tok { text: "|", offset: i });
             i += 1;

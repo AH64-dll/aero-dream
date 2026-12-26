@@ -20,6 +20,9 @@ pub struct MeshData {
     /// How far the triangles for rays may be from the finest ones, in metres.
     pub ray_error: f32,
     pub unit: f32,
+    /// The one cluster that stands for all others when they are far, or `NONE_U32`.
+    pub top: u32,
+    pub pad: u32,
 }
 
 pub type Rows = [Vec4; 3];
@@ -33,7 +36,11 @@ pub struct Instance {
     pub material: u32,
     pub entity: u32,
     pub size: f32,
+    pub flags: u32,
 }
+
+/// Of an instance: it never moves by itself, so marks in the world are on it.
+pub const STILL: u32 = 1;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -50,7 +57,21 @@ pub struct MaterialData {
     pub images: [u32; 4],
     pub flags: u32,
     pub pad: u32,
+    pub coat: f32,
+    pub coat_rough: f32,
+    pub fuzz: f32,
+    pub waxy: f32,
 }
+
+impl MaterialData {
+    /// Whether the passes that light it must look at more than its colour, normal and roughness.
+    pub fn is_rich(&self) -> bool {
+        self.coat > 0.0 || self.fuzz > 0.0 || self.waxy > 0.0
+    }
+}
+
+/// How rough the clear layer of varnish is, unless a file says otherwise.
+pub const COAT_ROUGH: f32 = 0.07;
 
 /// A floor without a material of its own shows metres.
 pub const GRID: u32 = 1;
@@ -140,7 +161,7 @@ pub struct FrameData {
     /// Boxes of smoke, near ones first.
     pub airs: u64,
     pub air_count: u32,
-    pub pad: u32,
+    pub fog_thins: f32,
 }
 
 /// Images that rays filled, by their numbers.
@@ -194,6 +215,8 @@ pub struct LookData {
 }
 
 pub const FIRST_FRAME: u32 = 1;
+/// Some material has a coat, fuzz or wax.
+pub const RICH: u32 = 2;
 
 pub fn rows(m: &Mat4) -> Rows {
     let t = m.transpose();
@@ -207,6 +230,16 @@ pub(crate) struct FinishPush {
     pub meter: u64,
     pub to: u32,
     pub seconds: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct FogPush {
+    pub frame: u64,
+    pub to: u32,
+    pub from: u32,
+    pub size: [u32; 3],
+    pub has_before: u32,
 }
 
 #[repr(C)]

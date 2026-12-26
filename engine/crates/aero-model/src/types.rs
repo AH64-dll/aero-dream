@@ -131,6 +131,8 @@ pub struct Material {
     pub sheen_roughness: f32,
     pub volume_thickness: f32,
     pub volume_attenuation: Vec3,
+    /// How much light goes in and comes out elsewhere, 0 to 1.
+    pub waxy: f32,
 }
 
 impl Default for Material {
@@ -165,6 +167,7 @@ impl Default for Material {
             sheen_roughness: 0.0,
             volume_thickness: 0.0,
             volume_attenuation: Vec3::ONE,
+            waxy: 0.0,
         }
     }
 }

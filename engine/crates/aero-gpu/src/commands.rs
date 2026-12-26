@@ -125,6 +125,18 @@ impl<'a> Commands<'a> {
         (self.dt().cmd_copy_buffer)(self.list, from.buffer, to.handle, 1, &region);
     }
 
+    /// Several pieces at once: where each is in `from`, where it goes, and its size. They must not overlap.
+    pub fn copy_parts(&mut self, from: &Slice, to: &Buffer, parts: &[(u64, u64, u64)]) {
+        let region = |&(a, b, size): &(u64, u64, u64)| {
+            assert!(a + size <= from.size && b + size <= to.size, "a copy past the end of a GPU buffer");
+            vk::BufferCopy { src_offset: from.offset + a, dst_offset: b, size }
+        };
+        let regions: Vec<_> = parts.iter().filter(|p| p.2 > 0).map(region).collect();
+        if !regions.is_empty() {
+            (self.dt().cmd_copy_buffer)(self.list, from.buffer, to.handle, regions.len() as u32, regions.as_ptr());
+        }
+    }
+
     pub fn copy_buffer(&mut self, from: &Buffer, to: &Buffer, size: u64) {
         let size = size.min(from.size).min(to.size);
         let region = vk::BufferCopy { src_offset: 0, dst_offset: 0, size };
@@ -283,6 +295,8 @@ impl<'a> Commands<'a> {
 
     fn close(&mut self) {
         self.settle();
+        // What it wrote for the CPU has to get there.
+        self.barrier(Self::ALL, vk::PIPELINE_STAGE_2_HOST_BIT);
         self.sent = true;
         self.gpu.frames.slots[self.gpu.frames.current].queries.last(&self.gpu.dt, self.list);
     }

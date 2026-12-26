@@ -2,6 +2,7 @@ use crate::hands::Hands;
 use crate::ground::{Floor, Ground};
 use crate::physics::{Creatures, NavBridge, Physics, Physics2D};
 use crate::show::Show;
+use crate::view::Views;
 use crate::{Result, Setup};
 use aero_game::{guard, After, Folder, Game, Pace};
 use aero_jobs::Pool;
@@ -39,6 +40,7 @@ struct Running {
     /// Sounds stop when it goes.
     _speaker: Option<Speaker>,
     is_full: bool,
+    views: Views,
 }
 
 impl Running {
@@ -55,9 +57,10 @@ impl Running {
         let nav = NavBridge::default();
         game.add_system(Box::new(Ground::new(library.clone(), floor.clone())));
         game.add_system(Box::new(Physics::new(library.clone(), floor.clone(), nav.clone())));
+        game.add_system(Box::new(crate::marks::Marks { library: library.clone() }));
         game.add_system(Box::<Physics2D>::default());
         game.add_system(Box::new(Creatures::new(nav)));
-        game.add_system(Box::new(crate::animation::Playback { library: library.clone() }));
+        game.add_system(Box::new(crate::animation::Playback::new(library.clone())));
         let (sound, speaker) = crate::sound::open(setup)?;
         game.add_system(sound);
         game.start = setup.folder.join("start.aero");
@@ -82,11 +85,12 @@ impl Running {
         let server = Server::open(&folder.join("live").to_string_lossy())?;
         let show = Show::open(setup, library)?;
         game.is_watched = show.window.is_some();
-        Ok(Running { game, show, server, hands: Hands::default(), folder, _speaker: speaker, is_full: false })
+        Ok(Running { game, show, server, hands: Hands::default(), folder, _speaker: speaker, is_full: false, views: Views::default() })
     }
 
     fn go(mut self) -> Result<()> {
         let result = self.frames();
+        self.views.close(&mut self.show.gpu);
         self.show.close();
         result
     }
@@ -114,7 +118,7 @@ impl Running {
             let stepped = self.game.pace == Pace::Step && self.game.is_played();
             if stepped {
                 show.update(&self.game.world, dt);
-                self.game.seen = show.draw(&self.game.world, 1.0, seconds, true)?;
+                self.game.seen = show.draw(&self.game.world, 1.0, seconds, true, true)?;
                 self.game.pictures = show.costs();
             }
             let part = self.game.frame(seconds, &mut |world| {
@@ -122,16 +126,20 @@ impl Running {
                 ticks.push(world.tick);
             });
             show.update(&self.game.world, dt);
+            self.views.show(show, &mut self.game, if stepped { 1.0 } else { part }, seconds)?;
+            self.game.is_watched = self.show.window.is_some() || self.views.any();
             for (reply, text) in self.game.take_answers() {
                 self.server.desk.answer(reply, text);
             }
             self.shots();
             if let Some(line) = self.show.refresh() {
+                self.views.renew();
                 self.game.log.push(line);
             }
             // Without a window nobody looks, unless an agent plays.
             if !stepped && (self.show.window.is_some() || self.game.is_played()) {
-                self.game.seen = self.show.draw(&self.game.world, part, seconds, false)?;
+                // People see for themselves.
+                self.game.seen = self.show.draw(&self.game.world, part, seconds, self.game.is_played(), false)?;
                 self.game.pictures = self.show.costs();
             } else if self.game.pace == Pace::Step && ticks.is_empty() {
                 std::thread::sleep(Duration::from_millis(3));

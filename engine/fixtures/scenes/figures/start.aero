@@ -1,0 +1,11 @@
+# 2.5D: flat figures between solid things.
+add sun sky hour=16.5 clouds=0.1 look
+add floor place position=0,-0.5,0 scale=40,1,12 model shape=box material color=0.45,0.42,0.38 roughness=0.9 body kind=0
+add back place position=0,3,-6 scale=40,6,0.5 model shape=box material color=0.55,0.5,0.46 roughness=0.9 body kind=0
+add post place position=-2,1.5,1.5 scale=0.5,3,0.5 model shape=box material color=0.5,0.3,0.2 body kind=0
+add roof place position=6,3.2,-1 scale=6,0.3,8 model shape=box material color=0.4,0.25,0.2 body kind=0
+add hero place position=0,0.9,0 sprite size=1,1.8 tint=0.9,0.5,0.3,1 lit=1 facing=1
+add own place position=1.5,0.9,0 sprite size=1,1.8 tint=0.9,0.5,0.3,1 facing=1
+add shaded place position=6,0.9,-1 sprite size=1,1.8 tint=0.9,0.5,0.3,1 lit=1 facing=1
+add lamp place position=8,1.5,-1 scale=0.2,0.2,0.2 model shape=sphere glow=5 material color=0.4,0.7,1 light color=0.4,0.7,1 power=40 reach=8
+add eye place position=3,2.6,10 rotation=0,-6 camera angle=0.7 controls

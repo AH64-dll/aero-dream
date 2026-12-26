@@ -21,7 +21,7 @@ impl Picture {
         eye: &Eye,
         size: [u32; 2],
     ) -> Result<Picture> {
-        Self::named(gpu, renderer, scene, eye, size, None)
+        Self::named(gpu, renderer, scene, eye, eye, size, None)
     }
 
     /// The same, with words on the things in it. `name` gives none for those that need no words.
@@ -30,6 +30,8 @@ impl Picture {
         renderer: &mut Renderer,
         scene: &Scene,
         eye: &Eye,
+        // Where it was one tick ago: only the last picture is of now, so that what moves is smeared as in the game.
+        before: &Eye,
         size: [u32; 2],
         name: Option<&dyn Fn(&Sight) -> Option<String>>,
     ) -> Result<Picture> {
@@ -37,15 +39,19 @@ impl Picture {
         let picture = (|| {
             for i in 0..FRAMES {
                 let mut c = gpu.begin()?;
-                renderer.draw(&mut c, &mut targets, scene, eye, 1.0, 1.0)?;
+                let is_last = i == FRAMES - 1;
+                // Names belong where things are now.
+                let is_now = is_last || name.is_some();
+                let (from, part, seconds) = (if is_now { eye } else { before }, is_now as u32 as f32, if is_last { 1.0 / 60.0 } else { 1.0 });
+                renderer.draw(&mut c, &mut targets, scene, from, part, seconds)?;
                 let Some(name) = name.filter(|_| i == FRAMES - 2) else {
                     c.submit()?;
                     continue;
                 };
                 // What can be seen gets its name in the last frame.
                 let mut sights = Sights::new();
-                let asked = sights.ask(&mut c, renderer, &targets, scene, eye).and_then(|_| c.submit());
-                let seen = asked.and_then(|_| sights.latest(gpu));
+                let asked = sights.ask(&mut c, renderer, &targets, from).and_then(|_| c.submit());
+                let seen = asked.and_then(|_| sights.latest(gpu, scene));
                 sights.destroy(gpu);
                 let tag = |s: &Sight| Some(Tag { text: name(s)?, at: s.at });
                 renderer.tags = seen?.iter().filter_map(tag).collect();

@@ -196,10 +196,11 @@ impl TextureCook {
 fn read_model(path: &Path) -> Result<Model> {
     let (bytes, _) = read_stable(path)?;
     let folder = path.parent().unwrap_or_else(|| Path::new("."));
-    let model = if detect_kind(&bytes)? == AssetKind::Obj {
-        load_obj(&String::from_utf8_lossy(&bytes), &mut |uri| Ok(String::from_utf8_lossy(&read_safe_relative(folder, uri)?).into_owned()))
-    } else {
-        load_gltf(&bytes, &mut |uri| read_safe_relative(folder, uri))
+    let model = match detect_kind(&bytes)? {
+        AssetKind::Obj => load_obj(&String::from_utf8_lossy(&bytes), &mut |uri| Ok(String::from_utf8_lossy(&read_safe_relative(folder, uri)?).into_owned())),
+        // It has no pictures.
+        AssetKind::Shape => return Ok(Model::default()),
+        _ => load_gltf(&bytes, &mut |uri| read_safe_relative(folder, uri)),
     };
     model.map_err(|e| AssetError::new(e.message, "export the model again"))
 }

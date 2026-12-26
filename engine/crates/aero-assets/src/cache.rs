@@ -14,7 +14,7 @@ use std::sync::Arc;
 static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
 
 /// Bump whenever any importer, BC encoder, or cache record layout changes.
-pub const CONVERTER_VERSION: u32 = 3;
+pub const CONVERTER_VERSION: u32 = 5;
 const CACHE_MAGIC: &[u8; 4] = b"ACCH";
 const MAX_CACHE_READ: usize = 128 * 1024 * 1024;
 

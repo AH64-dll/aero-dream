@@ -9,3 +9,9 @@ You own: `aero-physics`, `aero-physics2d`, `aero-mech`, `aero-mech2d`, `aero-nav
 5. **Vehicles.** If time is left: wheels with rays, springs, tyre grip with slip, engine and steering, as a `vehicle` component (`aero-script/src/components/mech.rs`), on ground and rubble. Look first whether a part of it is there.
 
 Same results with 1, 2 and 6 threads, and after save and load in the middle, for everything.
+
+**Added on 2026-12-26 by the lead, belongs to point 1 (`aero-minds/src/nav_builder.rs`):**
+- Today the path mesh is built for the whole world, in the order of tile numbers, also when nobody wants to go anywhere (100 us in every tick of `fixtures/scenes/street`), and statics wider than 64 tiles are cut to 100 m around the origin without a word. Build it on demand instead: only tiles near a `goal` user or on the way to its target, nearest first, wider when no way is found. Without goals `minds` costs under 2 us. A creature starts to walk within 5 ticks after its `goal` appears, and it can walk 2 km on a flat floor or on the terrain. Tiles that nobody needed for a minute may go.
+- Keep statics in a grid by tile (large ones in a list of their own), so that a moved wall or new rubble only touches the tiles under it, and `segment_visible` doesn't go through all of them.
+- `dirty_tiles.contains` in a Vec is quadratic: use a set. The result must be the same for one and many threads, and after save and load.
+- Models with `model shape="box .. | minus .."` or `NAME.shape` and collider `mesh` must be walked around like glTF ones.

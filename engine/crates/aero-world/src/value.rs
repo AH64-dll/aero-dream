@@ -80,6 +80,20 @@ impl Value {
         })
     }
 
+    /// One number of a vector. `None` for rotations, whose numbers belong together, and for what has no parts.
+    pub fn part(&self, i: usize) -> Option<f32> {
+        let (all, count) = self.numbers();
+        let is_vector = matches!(self, Value::Vec2(_) | Value::Vec3(_) | Value::Vec4(_));
+        (is_vector && i < count).then(|| all[i])
+    }
+
+    pub fn with_part(&self, i: usize, to: f32) -> Option<Value> {
+        self.part(i)?;
+        let mut all = self.numbers().0;
+        all[i] = to;
+        Value::from_numbers(self.kind(), all)
+    }
+
     /// All its numbers times one. `None` for words, entities and rotations.
     pub fn scaled(&self, by: f32) -> Option<Value> {
         match *self {

@@ -2,10 +2,13 @@
 mod animation;
 mod ground;
 mod hands;
+mod marks;
+mod models;
 mod physics;
 mod run;
 mod setup;
 mod show;
+mod view;
 mod pixels;
 mod sound;
 

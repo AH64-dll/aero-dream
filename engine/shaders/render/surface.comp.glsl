@@ -102,6 +102,12 @@ void main() {
     vec4 now_clip = f.steady * vec4(position, 1), before_clip = f.steady_before * vec4(before, 1);
     vec2 motion = (now_clip.xy / now_clip.w - before_clip.xy / before_clip.w) * 0.5;
 
+    // Rays start where the round thing would be that these flat triangles stand for, or it would put shadows on itself.
+    // They also hit other triangles than the ones that are drawn, by as much as either is wrong.
+    float lift = 0.0;
+    for (int i = 0; i < 3; i++) lift += share[i] * max(dot(world[i] - position, normalize(turn(instance.rows, unfold(v[i].normal)))), 0.0);
+    lift += 0.002 + 0.0004 * (f.flat_height > 0.0 ? f.flat_height : length(to_eye)) + (cluster.own_error * mesh.unit + mesh.ray_error) * instance.size;
+
     // Rough enough that the change of the normal within a pixel doesn't sparkle.
     vec3 bend = share_x.x * unfold(v[0].normal) + share_x.y * unfold(v[1].normal) + share_x.z * unfold(v[2].normal);
     float rough = m.roughness, metal = m.metal, open = 1.0;
@@ -144,11 +150,13 @@ void main() {
         }
     }
     vec3 glow = m.glow * color.rgb + m.shine;
+    // What lets light through sends none of it back.
+    color.rgb *= 1.0 - m.clear * (1.0 - metal);
     if (m.shine_image != 0u) {
         glow = m.glow * color.rgb + m.shine * textureGrad(sampler2D(textures[nonuniformEXT(m.shine_image)], samplers[SMOOTH_REPEAT]), uv * m.repeat, uv_x * m.repeat, uv_y * m.repeat).rgb;
     }
     imageStore(images[push.color], pixel, vec4(sqrt(color.rgb), metal)); // roots: eight bits are few for dark colours
     imageStore(images[push.normal], pixel, vec4(normal, rough));
-    imageStore(images[push.motion], pixel, vec4(motion, 0, 0));
+    imageStore(images[push.motion], pixel, vec4(motion, lift, 0));
     imageStore(images[push.glow], pixel, vec4(glow, open));
 }

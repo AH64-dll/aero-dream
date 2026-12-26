@@ -1,7 +1,10 @@
 #version 460
 #include "render/flat.glsl"
+#include "render/bsdf.glsl"
+#include "render/fog.glsl"
 layout(location = 0) in vec2 uv;
 layout(location = 1) flat in uint number;
+layout(location = 2) in vec3 light;
 layout(location = 0) out vec4 result;
 
 // The light that `finish.comp` turns into this colour of the screen: its steps backwards.
@@ -57,7 +60,30 @@ void main() {
     if ((q.how & ON_SCREEN) == 0u) {
         // Colours above 1 shine.
         float most = max(max(c.r, c.g), max(c.b, 1.0));
-        c.rgb = shown_as(to_light(c.rgb / most)) * most * most / exposed(f.meter.light, f.exposure);
+        vec4 clip = f.inverse_matrix * vec4((gl_FragCoord.xy / f.output_size - f.jitter / f.size) * 2.0 - 1.0, gl_FragCoord.z, 1);
+        vec3 at = clip.xyz / clip.w;
+        if ((q.how & LIT) != 0u) {
+            vec3 lamps = vec3(0);
+            uvec2 near = lamps_near(f, at);
+            for (uint i = 0u; i < near.y; i++) {
+                vec3 l;
+                float far;
+                Light lamp = f.lights.at[f.cells.list.at[near.x + i]];
+                // A lamp often lies in the same plane as the picture that it shines on.
+                lamp.size = max(lamp.size, 0.4);
+                lamps += lamp_at(lamp, at, l, far) * (0.6 / PI);
+            }
+            c.rgb = to_light(c.rgb / most) * most * most * (light + lamps);
+        } else {
+            c.rgb = shown_as(to_light(c.rgb / most)) * most * most / exposed(f.meter.light, f.exposure);
+        }
+        // Pictures stand in the fog, but words are there to be read.
+        if (f.fog > 0.0 && f.flat_height <= 0.0 && (q.how & LETTER) == 0u) {
+            vec2 where = gl_FragCoord.xy / f.output_size;
+            vec3 to = at - f.eye;
+            float far = length(to);
+            c.rgb = fog_over(f, c.rgb, where, to / max(far, 1e-4), far, dither(uvec2(gl_FragCoord.xy), f.number));
+        }
     }
     result = vec4(c.rgb * c.a, c.a);
 }

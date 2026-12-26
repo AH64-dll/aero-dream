@@ -111,6 +111,9 @@ impl Stock {
         let at = |i: usize, first: u32, each: u64| if sizes[i] == 0 { 0 } else { buffer.address + starts[i] + first as u64 * each };
         let mut meshes = Vec::with_capacity(m.part_count());
         for (part, (first_ray, ray_count, ray_error)) in m.parts().iter().zip(made) {
+            let all = &m.vertices()[part.vertex_first as usize..(part.vertex_first + part.vertex_count) as usize];
+            let bounds = all.iter().fold(aero_math::Aabb::EMPTY, |b, v| aero_math::Aabb { min: b.min.min(v.position), max: b.max.max(v.position) });
+            let sphere = bounds.center().extend(bounds.half().length());
             let vertices = at(0, part.vertex_first, 24);
             let data = MeshData {
                 vertices,
@@ -121,20 +124,22 @@ impl Stock {
                 rays: at(4, first_ray as u32, 12),
                 colors: at(5, part.vertex_first, 4),
                 ray_error,
+                whole: sphere,
+                top: match clusters(m, part) {
+                    [.., last] if last.above_error == f32::MAX && clusters(m, part).iter().filter(|c| c.above_error == f32::MAX).count() == 1 => part.cluster_count - 1,
+                    _ => NONE_U32,
+                },
                 unit: 1.0,
                 ..Default::default()
             };
-            let all = &m.vertices()[part.vertex_first as usize..(part.vertex_first + part.vertex_count) as usize];
-            let bounds = all.iter().fold(aero_math::Aabb::EMPTY, |b, v| aero_math::Aabb { min: b.min.min(v.position), max: b.max.max(v.position) });
-            let sphere = bounds.center().extend(bounds.half().length());
             meshes.push(Mesh { data, part: *part, ray_count, structure: None, joints: at(6, part.vertex_first, 8), weights: at(7, part.vertex_first, 8), sphere });
         }
         if c.gpu.has_ray_query {
             let has_some = |mesh: &&mut Mesh| mesh.ray_count > 0;
-            let mut list: Vec<_> = meshes.iter_mut().filter(has_some).map(|mesh| (mesh.geometry(mesh.data.vertices), None)).collect();
-            c.build(&mut list, false)?;
-            for (mesh, (_, structure)) in meshes.iter_mut().filter(has_some).zip(list) {
-                mesh.structure = structure;
+            let list: Vec<_> = meshes.iter_mut().filter(has_some).map(|mesh| mesh.geometry(mesh.data.vertices)).collect();
+            let made = c.build_set(&list)?;
+            for (mesh, structure) in meshes.iter_mut().filter(has_some).zip(made) {
+                mesh.structure = Some(structure);
             }
         }
         let pictures = vec![None; m.material_count()];

@@ -1,0 +1,9 @@
+# A round tower with a door, windows and a roof.
+cylinder 1.2 3 segs 32 mat stone
+| minus cylinder 0.95 2.8 at 0 0.1 0
+| minus box 0.6 1.1 1 at 0 -0.95 1.1
+| minus box 0.25 0.5 3 at 0 0.6 0
+| join box 0.22 0.3 0.3 repeat ring 10 1.1 at 0 1.62 0 mat stone
+| join cone 1.35 1.3 segs 32 at 0 2.4 0 mat roof
+| join sphere 0.14 at 0 3.1 0 mat gold
+| join sphere 0.2 at 0 0.6 0 mat glass_warm

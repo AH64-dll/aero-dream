@@ -265,3 +265,31 @@ fn bench_one_million_triangles() {
     println!("1M tris ({} threads): {:.3} s, {} clusters, {} levels", pool.threads(), secs, cut.clusters.len(), cut.levels);
     assert!(secs < 1.5, "1M tris took {secs:.3}s > 1.5s budget");
 }
+
+/// Boxes with hard edges, three vertices for each triangle, that only touch or don't: like chairs, crates and fences.
+#[test]
+fn hard_edges_get_coarser_too() {
+    let (mut positions, mut normals, mut triangles) = (Vec::new(), Vec::new(), Vec::new());
+    for i in 0..60 {
+        let at = Vec3::new((i % 10) as f32, (i / 10) as f32, 0.0) * 0.5;
+        for side in 0..6 {
+            let (axis, sign) = (side / 2, if side % 2 == 0 { 1.0 } else { -1.0 });
+            let turned = |a: f32, b: f32, c: f32| match axis { 0 => Vec3::new(a, b, c), 1 => Vec3::new(c, a, b), _ => Vec3::new(b, c, a) };
+            let quad = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(b, c): (f32, f32)| at + turned(sign, b * sign, c) * 0.2);
+            for three in [[0, 1, 2], [0, 2, 3]] {
+                let first = positions.len() as u32;
+                positions.extend(three.map(|k: usize| quad[k]));
+                normals.extend([turned(sign, 0.0, 0.0); 3]);
+                triangles.push([first, first + 1, first + 2]);
+            }
+        }
+    }
+    let uvs = vec![Vec2::ZERO; positions.len()];
+    let cut = Shape::new(positions, normals, uvs, triangles).cut().unwrap();
+    let tops: Vec<&Cluster> = cut.clusters.iter().filter(|c| c.above_error == f32::MAX).collect();
+    assert_eq!(tops.len(), 1, "one cluster stands for all when it is far");
+    assert!(tops[0].triangles > 0);
+    for threshold in [0.0f32, 0.01, 0.1, 0.3, 1.0] {
+        assert!(cut.is_watertight_at(|_, error| error <= threshold), "a hole at {threshold}");
+    }
+}

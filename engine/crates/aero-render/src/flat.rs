@@ -11,6 +11,7 @@ use std::time::Duration;
 const ON_SCREEN: u32 = 1;
 const LETTER: u32 = 2;
 const SHARP: u32 = 4;
+const LIT: u32 = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -221,7 +222,7 @@ pub(crate) fn collect(
             across,
             down,
             image: image.texture,
-            how: how | if sharp { SHARP } else { 0 },
+            how: how | if sharp { SHARP } else { 0 } | if s.lit != 0 && how == 0 { LIT } else { 0 },
             soft: 0.0,
             uv: Vec4::new(column / columns, row / rows, (column + 1.0) / columns, (row + 1.0) / rows),
             color: s.tint,
@@ -232,7 +233,7 @@ pub(crate) fn collect(
             patches.push((one.entity, Patch { corner, across, down, how, ..Default::default() }));
         }
     };
-    let words = |w: &Words, out: &mut Vec<Flat>, patches: &mut Vec<(Entity, Patch)>| {
+    let mut words = |w: &Words, out: &mut Vec<Flat>, patches: &mut Vec<(Entity, Patch)>| {
         let Some(place) = scene.place(w.entity, part) else { return };
         let l = &w.label;
         let base = Flat { color: l.color, edge: outline(l.color), soft: 0.12, ..Default::default() };
