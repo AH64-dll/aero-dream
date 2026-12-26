@@ -66,6 +66,7 @@ pub fn compare(folder: &Path, kept: &Path, keep: bool) -> Result<String, String>
             std::fs::write(kept.join(format!("{}.png", of(name))), png).map_err(|e| e.to_string())?;
             count += 1;
         }
+        crate::costs::keep(folder, kept)?;
         return Ok(format!("{count} pictures kept in {}", kept.display()));
     }
     let (mut wrong, mut count) = (Vec::new(), 0);
@@ -83,5 +84,6 @@ pub fn compare(folder: &Path, kept: &Path, keep: bool) -> Result<String, String>
             wrong.push(format!("{name}: differs by {mean:.1} on the whole and {most:.0} at {x}% from the left, {y}% from the top"));
         }
     }
-    if wrong.is_empty() { Ok(format!("{count} pictures look as before")) } else { Err(wrong.join("\n")) }
+    let costs: String = crate::costs::compare(folder, kept).iter().map(|c| format!("\n{c}")).collect();
+    if wrong.is_empty() { Ok(format!("{count} pictures look as before{costs}")) } else { Err(wrong.join("\n") + &costs) }
 }

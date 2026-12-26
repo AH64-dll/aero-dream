@@ -40,4 +40,5 @@ shot 640" player "play wait 0.5s" builder "perf" >"$out/$name-$gpu" 2>&1; code=$
 done
 # Whether the pictures still look as they did. After a change that you looked at and want: `aero pictures FOLDER --keep`.
 part pictures target/release/aero pictures "$out"
+grep -hE "^(slower|faster):|differs|nothing is kept" "$out/pictures" | sed "s/^/        /"
 exit $bad

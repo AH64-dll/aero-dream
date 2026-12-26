@@ -2,6 +2,7 @@
 mod agent;
 mod code;
 mod mcp;
+mod costs;
 mod pictures;
 mod plan;
 mod rattle;
