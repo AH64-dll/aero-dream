@@ -470,6 +470,7 @@ pub fn engine_components() -> Vec<crate::parts::Needed> {
         Needed::of::<Mind>(),
         Needed::of::<SoundMeta>(),
         Needed::of::<Room>(),
+        Needed::of::<Loudness>(),
         Needed::of::<Group>(),
         Needed::of::<Filled>(),
         Needed::of::<Member>(),

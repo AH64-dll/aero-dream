@@ -724,10 +724,21 @@ impl System for UiSystem {
         out.extend_from_slice(name);
         let saved_scale = self.scale_override.unwrap_or(0.0);
         out.extend_from_slice(&saved_scale.to_le_bytes());
+        // Where `back` leads.
+        self.before.iter().for_each(|name| aero_world::bytes::put_text(&mut out, name));
         out
     }
 
+    fn did(&self) -> Vec<u8> {
+        crate::acts::write(&self.pending_events)
+    }
+
+    fn redo(&mut self, did: &[u8]) {
+        self.pending_events.extend(crate::acts::read(did));
+    }
+
     fn load(&mut self, _world: &World, bytes: &[u8]) -> Result<(), String> {
+        self.pending_events.clear();
         if bytes.is_empty() {
             self.scale_override = None;
             self.before.clear();
@@ -750,6 +761,13 @@ impl System for UiSystem {
         self.font_scale = self.scale_override.unwrap_or(self.font_scale);
         if !name.is_empty() {
             self.set_screen(&name);
+        }
+        let mut rest = aero_world::bytes::Reader::new(&bytes[8 + n..]);
+        self.before.clear();
+        while let Ok(name) = rest.text() {
+            if self.doc.screens.iter().any(|s| s.name == name) {
+                self.before.push(name.to_string());
+            }
         }
         Ok(())
     }

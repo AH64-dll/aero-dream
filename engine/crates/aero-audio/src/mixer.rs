@@ -46,6 +46,7 @@ pub struct Mixer {
     buses: Vec<BusState>,
     music: Option<(usize, Box<MusicDirector>)>,
     listener: Listener,
+    held: u32,
     stream_scratch: Vec<f32>,
     fx_dry_scratch: Vec<f32>,
     sc_scratch: Vec<f32>,
@@ -117,7 +118,7 @@ impl Mixer {
             sounds: vec![None; MAX_SOUNDS], voices,
             voice_cursors: Arc::clone(&voice_cursors), voice_gens: Arc::clone(&voice_gens),
             buses, music: None,
-            listener: Listener::default(), stream_scratch: vec![0.0; blk],
+            listener: Listener::default(), held: 0, stream_scratch: vec![0.0; blk],
             fx_dry_scratch: vec![0.0; blk * ch], sc_scratch: vec![0.0; blk * ch],
         };
         let handle = MixerHandle {
@@ -191,6 +192,7 @@ impl Mixer {
                 Command::SetBusMute { bus, muted } => {
                     if let Some(b) = self.buses.get_mut(bus) { b.muted = muted; }
                 }
+                Command::HoldBuses { held } => self.held = held,
                 Command::SetBusEffect { bus, slot, effect } => {
                     if let Some(s) = self.buses.get_mut(bus).and_then(|b| b.fx.get_mut(slot)) {
                         if let Some(old) = s.queue_replace(Some(effect)) {
@@ -319,12 +321,19 @@ impl Mixer {
                     (g, v.params.pitch, 20_000.0, 0.0, 0.0, 20_000.0, 20_000.0, 0.0, 0.0, false)
                 }
             };
+            let is_held = self.held >> self.voices[vi].params.bus.min(self.buses.len() - 1) & 1 != 0;
+            let target_gains = if is_held { [0.0; MAX_CHANNELS] } else { target_gains };
             let max_g = target_gains.iter().copied().fold(0.0f32, f32::max);
             let v = &mut self.voices[vi];
             let max_curr_g = v.curr_gains.iter().copied().fold(0.0f32, f32::max);
             v.target_gains = target_gains; v.itd_l = itd_l; v.itd_r = itd_r;
+            // One block fades out, and then time stands still for it.
+            if is_held && max_curr_g <= 1e-6 {
+                v.active &= !v.stopping;
+                continue;
+            }
             // Ramp down to silence before virtualizing so setting gain to 0 never clicks.
-            if max_g < self.virtual_threshold && max_curr_g < self.virtual_threshold && !v.stopping {
+            if max_g < self.virtual_threshold && max_curr_g < self.virtual_threshold && !v.stopping && !is_held {
                 v.virtualized = true;
                 if let Some(sid) = v.sound {
                     if let Some(Some(buf)) = self.sounds.get(sid.0 as usize) {
@@ -388,7 +397,8 @@ impl Mixer {
                         );
                     } else if buf.channels > 1 {
                         let mut ch_vals = [0.0f32; MAX_CHANNELS];
-                        let gain_s = v.params.gain;
+                        let gain_to = if is_held { 0.0 } else { v.params.gain };
+                        let (mut gain_s, step_g) = (v.curr_gains[0], (gain_to - v.curr_gains[0]) * inv_f);
                         let sc = buf.channels.clamp(1, MAX_CHANNELS);
                         for f in 0..frames {
                             if !v.params.looping && v.cursor >= buf.frames() as f64 {
@@ -401,6 +411,7 @@ impl Mixer {
                             if v.params.looping && le > ls && v.cursor >= le as f64 {
                                 v.cursor -= (le - ls) as f64;
                             }
+                            gain_s += step_g;
                             let fade = step_fade(v) * gain_s;
                             for c in 0..ch {
                                 let s = if c < sc { ch_vals[c] } else { ch_vals[c % sc] };
@@ -408,6 +419,7 @@ impl Mixer {
                             }
                             if v.stopping && v.fade_pos == 0 { v.active = false; break; }
                         }
+                        v.curr_gains = [gain_to; MAX_CHANNELS];
                     } else {
                         for f in 0..frames {
                             if !v.params.looping && v.cursor >= buf.frames() as f64 {
@@ -457,20 +469,22 @@ impl Mixer {
             }
             self.buses[bi].meter.update(&self.buses[bi].buf[..active_len]);
             if bi == 0 { continue; }
-            let gain = if self.buses[bi].muted { 0.0 } else { self.buses[bi].gain };
+            // Slowly enough that a slider makes no noise.
+            let (from, to) = (self.buses[bi].curr_gain, if self.buses[bi].muted { 0.0 } else { self.buses[bi].gain });
+            self.buses[bi].curr_gain = to;
+            let step = (to - from) * inv_f;
             let parent = self.buses[bi].parent;
             let (sends, send_count) = (self.buses[bi].sends, self.buses[bi].send_count);
             let src = std::mem::take(&mut self.buses[bi].buf);
-            if gain > 0.0 {
+            if from > 0.0 || to > 0.0 {
                 if parent < self.buses.len() {
                     let dst = &mut self.buses[parent].buf[..active_len];
-                    for i in 0..active_len { dst[i] += src[i] * gain; }
+                    for i in 0..active_len { dst[i] += src[i] * (from + step * (i / ch + 1) as f32); }
                 }
                 for &(target, amount) in &sends[..send_count] {
                     if target < self.buses.len() {
                         let dst = &mut self.buses[target].buf[..active_len];
-                        let s = gain * amount;
-                        for i in 0..active_len { dst[i] += src[i] * s; }
+                        for i in 0..active_len { dst[i] += src[i] * (from + step * (i / ch + 1) as f32) * amount; }
                     }
                 }
             }

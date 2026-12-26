@@ -223,6 +223,9 @@ fn step(words: &str) -> Result<Step> {
             words = rest.trim();
         }
     }
+    let words = words.trim_start();
+    // Often written again after each comma.
+    let words = words.strip_prefix("play ").unwrap_or(words);
     for part in words.split('+').map(str::trim) {
         let pieces: Vec<&str> = part.split_whitespace().collect();
         match pieces[..] {

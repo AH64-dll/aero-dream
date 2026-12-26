@@ -55,6 +55,14 @@ pub trait System {
     fn press(&mut self, _name: &str) -> Option<Result<()>> {
         None
     }
+    /// Called instead of `step` while another one pauses.
+    fn waits(&mut self, _world: &World) {}
+    /// What the player did in it since its last step, for recordings.
+    fn did(&self) -> Vec<u8> {
+        Vec::new()
+    }
+    /// Does that again, when the recording is played.
+    fn redo(&mut self, _did: &[u8]) {}
     /// What it writes on the player's screen.
     fn words(&self) -> String {
         String::new()
@@ -327,16 +335,10 @@ impl Game {
     pub fn tick(&mut self) {
         self.folder.checkpoint(&self.world, &self.systems);
         let controls = self.controls();
-        self.is_paused = self.systems.iter().any(|s| s.pauses());
-        if self.is_paused {
-            let around = Around::alone(&self.pool, self.clock.dt);
-            self.systems.iter_mut().filter(|s| s.pauses()).for_each(|s| s.step(&mut self.world, &around));
-        } else {
-            if let Some(recorder) = &mut self.recorder {
-                recorder.note(&controls);
-            }
-            self.play(controls);
+        if let Some(recorder) = &mut self.recorder {
+            recorder.note(&controls, &self.systems);
         }
+        self.pass(controls);
         self.quit |= self.systems.iter().any(|s| s.quits());
         self.after_play();
         self.work_slots();
@@ -350,7 +352,22 @@ impl Game {
         }
     }
 
-    /// One tick with these controls. A replay comes here too, so everything that decides the game is in here.
+    /// One tick, or less if a menu holds time. A replay comes here too, so everything that decides the game is in here.
+    pub(crate) fn pass(&mut self, controls: Controls) {
+        self.is_paused = self.systems.iter().any(|s| s.pauses());
+        if !self.is_paused {
+            return self.play(controls);
+        }
+        let around = Around::alone(&self.pool, self.clock.dt);
+        for system in &mut self.systems {
+            if system.pauses() {
+                system.step(&mut self.world, &around);
+            } else {
+                system.waits(&self.world);
+            }
+        }
+    }
+
     pub(crate) fn play(&mut self, controls: Controls) {
         self.give(controls);
         let Game { world, scripts, systems, clock, log, pool, costs, .. } = self;

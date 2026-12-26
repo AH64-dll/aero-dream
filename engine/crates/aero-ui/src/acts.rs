@@ -1,6 +1,7 @@
 //! What `does=` means: things that a menu does by itself, or else an event for the scripts.
 use crate::UiSystem;
 use aero_math::Vec3;
+use aero_world::bytes::{put_text, put_words, Reader};
 use aero_world::{Entity, Event, Value, World};
 
 /// What somebody did with a control.
@@ -9,6 +10,27 @@ pub enum Did {
     Pressed,
     /// A toggle, slider or list now stands so.
     Is(f32),
+}
+
+/// For recordings.
+pub(crate) fn write(acts: &[(String, Did)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (does, did) in acts {
+        put_text(&mut out, does);
+        let (kind, value) = if let Did::Is(value) = did { (1, *value) } else { (0, 0.0) };
+        put_words(&mut out, &[kind, value.to_bits()]);
+    }
+    out
+}
+
+pub(crate) fn read(bytes: &[u8]) -> Vec<(String, Did)> {
+    let mut r = Reader::new(bytes);
+    let mut one = || {
+        let does = r.text().ok()?.to_string();
+        let (kind, value) = (r.u32().ok()?, f32::from_bits(r.u32().ok()?));
+        Some((does, if kind == 1 && value.is_finite() { Did::Is(value) } else { Did::Pressed }))
+    };
+    std::iter::from_fn(&mut one).collect()
 }
 
 /// `door.lift.open`, but not `2.5` or a sentence.
@@ -20,6 +42,11 @@ pub(crate) fn is_path(words: &str) -> bool {
 /// Several things are separated by `;`: `go settings`, `back`, `quit`, `NAME.COMPONENT.FIELD=VALUE`, the same
 /// without a value (adds 1, or takes what the control shows), and anything else is an event with that name.
 pub(crate) fn act(ui: &mut UiSystem, world: &mut World, does: &str, did: Did) -> Result<(), String> {
+    if did == Did::Pressed {
+        // For the sound that buttons make.
+        let kind = world.texts.put("click");
+        world.events.send(Event { kind, source: Entity::NONE, target: Entity::NONE, value: 1.0, at: Vec3::ZERO });
+    }
     for one in does.split(';').map(str::trim).filter(|o| !o.is_empty()) {
         let (path, value) = one.split_once('=').map_or((one, None), |(p, v)| (p.trim(), Some(v.trim())));
         if one == "back" {

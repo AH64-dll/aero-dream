@@ -100,3 +100,53 @@ fn sound_meta_overrides_bus_and_hrtf() {
     fill(&mut buf);
     assert!(sys.bus_meter(BUS_UI).0 > 0.01);
 }
+
+#[test]
+fn menus_hold_the_world_and_settings_change_how_loud_it_is() {
+    let (mut sound, mut fill) = crate::create_audio_pair(48_000.0).unwrap();
+    let mut w = World::new();
+    for s in aero_script::engine_schemas() {
+        w.define(s).unwrap();
+    }
+    let e = w.spawn(Some("fan"));
+    w.add(e, w.table_number(Place::NAME).unwrap()).unwrap();
+    w.add(e, w.table_number(Sound::NAME).unwrap()).unwrap();
+    let name = w.texts.put("engine");
+    w.set(e, "sound", "source", &Value::Text(name)).unwrap();
+    w.set(e, "sound", "looping", &Value::U32(1)).unwrap();
+    w.set(e, "sound", "reach", &Value::F32(0.0)).unwrap();
+    let pool = Pool::new(1);
+    let around = Around::alone(&pool, 1.0 / 60.0);
+    let mut out = vec![0.0f32; 1600];
+    let mut loud = |fill: &mut Box<dyn FnMut(&mut [f32]) + Send>| {
+        let mut sum = 0.0;
+        for i in 0..20 {
+            fill(&mut out);
+            sum += if i > 3 { out.iter().map(|x| x * x).sum::<f32>() } else { 0.0 };
+        }
+        (sum / 16.0 / 1600.0).sqrt()
+    };
+    sound.step(&mut w, &around);
+    let usual = loud(&mut fill);
+    assert!(usual > 0.01, "{usual}");
+    sound.waits(&w);
+    assert!(loud(&mut fill) < 1e-4);
+    // A button is heard while time stands still, once.
+    let click = w.texts.put("click");
+    w.events.send(aero_world::Event { kind: click, source: Entity::NONE, target: Entity::NONE, value: 1.0, at: Vec3::ZERO });
+    sound.waits(&w);
+    let mut first = vec![0.0f32; 4096];
+    fill(&mut first);
+    assert!(first.iter().any(|x| x.abs() > 1e-3));
+    loud(&mut fill);
+    sound.waits(&w);
+    assert!(loud(&mut fill) < 1e-4);
+    sound.step(&mut w, &around);
+    assert!((loud(&mut fill) / usual - 1.0).abs() < 0.3);
+    let prefs = w.spawn(Some("prefs"));
+    w.add(prefs, w.table_number("loudness").unwrap()).unwrap();
+    w.set(prefs, "loudness", "effects", &Value::F32(0.5)).unwrap();
+    sound.step(&mut w, &around);
+    let less = loud(&mut fill) / usual;
+    assert!(less > 0.17 && less < 0.33, "{less}");
+}

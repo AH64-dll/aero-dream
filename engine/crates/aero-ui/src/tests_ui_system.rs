@@ -143,6 +143,15 @@ screen pause pause=1
     assert_eq!(ui.active_screen, "play");
     ui.key("escape");
     step(&mut ui, &mut world);
+    // A game that was saved in its menu can leave it, and what was pressed can be done again elsewhere.
+    let mut other = UiSystem::from_text(src);
+    other.load(&world, &ui.save()).unwrap();
+    assert!(other.pauses());
+    ui.key("escape");
+    other.redo(&ui.did());
+    step(&mut other, &mut world);
+    assert_eq!(other.active_screen, "play");
+    ui.pending_events.clear();
     assert!(ui.press("home"));
     step(&mut ui, &mut world);
     assert_eq!((ui.active_screen.as_str(), world.get(one, "box", "loud")), ("title", Ok(Value::F32(0.25))));

@@ -432,3 +432,48 @@ fn rms(buf: &[f32]) -> f32 {
     if buf.is_empty() { return 0.0; }
     (buf.iter().map(|s| s * s).sum::<f32>() / buf.len() as f32).sqrt()
 }
+
+#[test]
+fn held_buses_wait_and_go_on_where_they_were() {
+    let buses = ["master", "world", "music"].map(|name| BusDesc { name: name.into(), parent: if name == "master" { usize::MAX } else { 0 }, gain: 1.0, sends: vec![] });
+    let (mut m, mut h) = Mixer::new(48_000.0, ChannelLayout::Stereo, 8, 128, &buses).unwrap();
+    let steady = h.register_sound(SoundBuffer::mono(vec![0.5; 48_000], 48_000.0)).unwrap();
+    let wide = h.register_sound(SoundBuffer { channels: 2, ..SoundBuffer::mono(vec![0.25; 48_000], 48_000.0) }).unwrap();
+    let play = |h: &mut MixerHandle, id, bus| h.play(id, PlayParams { bus, ..PlayParams::default() }).unwrap();
+    let voices = [play(&mut h, steady, 1), play(&mut h, wide, 1), play(&mut h, steady, 2)];
+    let mut out = vec![0.0f32; 1024];
+    let mut last = 0.0f32;
+    let mut run = |m: &mut Mixer, times: usize| {
+        let mut jump = 0.0f32;
+        for _ in 0..times {
+            m.render(&mut out);
+            for x in out.iter().step_by(2) {
+                jump = jump.max((x - last).abs());
+                last = *x;
+            }
+        }
+        (last, jump)
+    };
+    let (all, jump) = run(&mut m, 4);
+    assert!(all > 0.9 && jump < 0.05, "{all} {jump}");
+    h.send(Command::HoldBuses { held: 1 << 1 }).ok().unwrap();
+    let (music, jump) = run(&mut m, 2);
+    assert!(music > 0.2 && music < 0.6 * all && jump < 0.05, "no click, and music goes on: {music} {jump}");
+    let at = voices.map(|v| h.voice_cursor(v).unwrap());
+    run(&mut m, 40);
+    let later = voices.map(|v| h.voice_cursor(v).unwrap());
+    assert!(at[0] == later[0] && at[1] == later[1] && later[2] > at[2] + 10_000, "{at:?} {later:?}");
+    h.send(Command::HoldBuses { held: 0 }).ok().unwrap();
+    let (again, jump) = run(&mut m, 4);
+    assert!((again - all).abs() < 1e-3 && jump < 0.05, "{again} {jump}");
+    // One that is stopped while it waits is gone.
+    h.send(Command::HoldBuses { held: 1 << 1 }).ok().unwrap();
+    run(&mut m, 2);
+    h.send(Command::Stop { id: voices[0] }).ok().unwrap();
+    run(&mut m, 2);
+    assert_eq!(h.voice_cursor(voices[0]), None);
+    // A slider that jumps makes no jump in the sound.
+    h.send(Command::SetBusGain { bus: 2, gain: 0.0 }).ok().unwrap();
+    let (quiet, jump) = run(&mut m, 2);
+    assert!(quiet.abs() < 1e-4 && jump < 0.05, "{quiet} {jump}");
+}

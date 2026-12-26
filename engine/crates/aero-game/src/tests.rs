@@ -100,6 +100,70 @@ fn recordings_replay_exactly() {
     assert!(g.log.last().unwrap().contains("ended after 5 ticks, because the world was edited"));
 }
 
+/// A menu that holds time, and whose buttons change the world.
+#[derive(Default)]
+struct Menu {
+    is_open: bool,
+    pressed: Vec<u8>,
+}
+
+impl System for Menu {
+    fn name(&self) -> &'static str {
+        "menu"
+    }
+    fn step(&mut self, world: &mut World, _: &Around) {
+        for key in std::mem::take(&mut self.pressed) {
+            match key {
+                b'm' => self.is_open = !self.is_open,
+                n => {
+                    let e = world.find("hero").unwrap();
+                    world.set(e, "hero", "stamina", &Value::F32(n as f32)).unwrap();
+                }
+            }
+        }
+    }
+    fn pauses(&self) -> bool {
+        self.is_open
+    }
+    fn press(&mut self, name: &str) -> Option<crate::Result<()>> {
+        self.pressed.push(name.as_bytes()[0]);
+        Some(Ok(()))
+    }
+    fn did(&self) -> Vec<u8> {
+        self.pressed.clone()
+    }
+    fn redo(&mut self, did: &[u8]) {
+        self.pressed.extend_from_slice(did);
+    }
+    fn save(&self) -> Vec<u8> {
+        vec![self.is_open as u8]
+    }
+    fn load(&mut self, _: &World, bytes: &[u8]) -> crate::Result<()> {
+        *self = Menu { is_open: bytes == [1], pressed: Vec::new() };
+        Ok(())
+    }
+}
+
+#[test]
+fn recordings_know_what_was_pressed_in_menus() {
+    let mut g = game("menus");
+    g.add_system(Box::<Menu>::default());
+    say(&mut g, "record run; play forward 1s; play press m; step 5t");
+    let held = g.world.tick;
+    // Time stands still, but the menu works.
+    assert!(say(&mut g, "step 20t").ends_with("paused by a menu"));
+    say(&mut g, "play press A; step 1t");
+    assert_eq!((g.world.tick, say(&mut g, "get hero.hero.stamina").as_str()), (held, "65"));
+    say(&mut g, "play press m; play forward 1s, jump; record stop");
+    let end = g.world.hash();
+    assert_eq!(say(&mut g, "get hero.hero.stamina"), "55");
+    assert!(g.world.tick > held);
+    say(&mut g, "play forward 1s");
+    let said = say(&mut g, "replay run");
+    assert!(said.ends_with("the same end"), "{said}");
+    assert_eq!(g.world.hash(), end);
+}
+
 #[test]
 fn saves_everything() {
     let mut g = game("save");

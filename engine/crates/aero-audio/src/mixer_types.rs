@@ -153,6 +153,8 @@ pub enum Command {
     SetHrtf { id: VoiceId, hrtf: bool },
     SetBusGain { bus: usize, gain: f32 },
     SetBusMute { bus: usize, muted: bool },
+    /// Voices on these buses, one bit each, become silent and stay where they are until they are let go.
+    HoldBuses { held: u32 },
     SetBusEffect { bus: usize, slot: usize, effect: Box<BusFxInstance> },
     ClearBusEffect { bus: usize, slot: usize },
     SetBusEffectBypass { bus: usize, slot: usize, bypassed: bool },

@@ -122,6 +122,14 @@ impl System for Interface {
         self.ui.borrow_mut().resume();
     }
 
+    fn did(&self) -> Vec<u8> {
+        self.ui.borrow().did()
+    }
+
+    fn redo(&mut self, did: &[u8]) {
+        self.ui.borrow_mut().redo(did);
+    }
+
     fn quits(&self) -> bool {
         self.ui.borrow().quits
     }

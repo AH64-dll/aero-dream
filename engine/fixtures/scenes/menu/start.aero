@@ -6,4 +6,4 @@ add eye place parent=player position=0,0.7,0 camera
 add crate place position=0,3,-3 model shape=box tint=0.8,0.3,0.1,1 body density=200
 add hud screen show=title
 add slot-1 save title="First room"
-add prefs light power=0.5 lasting
+add prefs loudness lasting

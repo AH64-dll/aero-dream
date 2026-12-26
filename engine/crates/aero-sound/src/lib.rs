@@ -2,6 +2,7 @@
 //! Never mutates `World`: headless mode is silent and leaves world bytes bit-identical.
 pub mod file_loader;
 pub mod heard;
+mod levels;
 mod ops;
 pub mod resolve;
 pub mod save;
@@ -54,6 +55,7 @@ pub struct SoundSystem {
     cam_rot: Quat,
     seed: u64,
     auto_sounds: bool,
+    levels: levels::Levels,
     pub log_lines: Vec<String>,
 }
 
@@ -65,7 +67,7 @@ impl SoundSystem {
             walk_dist: BTreeMap::new(), heard: Vec::new(), last_room: (1.0, 1.2, 0.0),
             last_event_tick: u64::MAX, music_intensity: 0.5, music_cue: None,
             music_cursor_sample: 0, music_clock_sample: 0, music_bpm: 120.0, stamp: 0,
-            cam_pos: Vec3::ZERO, listener: Entity::NONE, cam_rot: Quat::IDENTITY, seed: 1, auto_sounds: true,
+            cam_pos: Vec3::ZERO, listener: Entity::NONE, cam_rot: Quat::IDENTITY, seed: 1, auto_sounds: true, levels: Default::default(),
             log_lines: Vec::new(),
         }
     }
@@ -219,8 +221,13 @@ impl System for SoundSystem {
         out.extend(self.heard.iter().map(HeardSound::summary));
     }
 
+    fn waits(&mut self, world: &World) {
+        self.hold(world);
+    }
+
     fn step(&mut self, world: &mut World, around: &Around) {
         let dt = around.dt;
+        self.go_on(world);
         self.stamp = self.stamp.wrapping_add(1).max(1);
         self.drain_loader();
         if let Some(h) = &mut self.handle { h.collect_garbage(); }
@@ -330,7 +337,7 @@ impl System for SoundSystem {
                         self.loader.as_ref().and_then(|l| l.try_open_stream(&source_name))
                     } else { None };
                     let params = PlayParams {
-                        bus, gain: volume, pitch, pan: 0.0, priority,
+                        bus, gain: volume, pitch: pitch * self.levels.slow_of(bus), pan: 0.0, priority,
                         looping, start_frame, hrtf, spatial: spatial.clone(),
                     };
                     tv.voice_id = match stream {
@@ -350,7 +357,7 @@ impl System for SoundSystem {
                     }
                     if tv.active {
                         let _ = h.send(Command::SetGain { id: vid, gain: volume });
-                        let _ = h.send(Command::SetPitch { id: vid, pitch });
+                        let _ = h.send(Command::SetPitch { id: vid, pitch: pitch * self.levels.slow_of(bus) });
                         let _ = h.send(Command::SetHrtf { id: vid, hrtf });
                         if let Some(sp) = spatial {
                             let _ = h.send(Command::SetSpatial { id: vid, spatial: sp });

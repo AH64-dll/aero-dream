@@ -74,7 +74,7 @@ impl SoundSystem {
                 position: pos, curve: DistanceCurve::Linear { min_dist: 1.0, max_dist: reach.max(0.1) },
                 ..Voice3D::default()
             };
-            let p = PlayParams { bus: BUS_SFX, gain, spatial: Some(sp), ..PlayParams::default() };
+            let p = PlayParams { bus: BUS_SFX, gain, pitch: self.levels.slow_of(BUS_SFX), spatial: Some(sp), ..PlayParams::default() };
             let _ = h.play(sid, p);
         }
     }

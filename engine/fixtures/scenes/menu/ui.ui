@@ -20,5 +20,5 @@ screen pause pause=1
     button "Load" does=slot-1.save.read if=slot-1.save.is_there variant=secondary
     row gap=8
       text "Volume" size=15
-      slider bind=prefs.light.power min=0 max=1
+      slider bind=prefs.loudness.all min=0 max=1
     button "Quit" does=quit variant=danger

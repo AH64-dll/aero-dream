@@ -10,6 +10,18 @@ component! {
         priority: u32 = 128, 0.0..=255.0;
     }
 
+    /// How loud each kind of sound is, such as for a settings menu: `slider bind=prefs.loudness.music min=0 max=1`.
+    pub struct Loudness("loudness") {
+        all: f32 = 1.0, 0.0..=2.0;
+        music: f32 = 1.0, 0.0..=2.0;
+        effects: f32 = 1.0, 0.0..=2.0;
+        /// Wind, rain, birds, water and fire.
+        nature: f32 = 1.0, 0.0..=2.0;
+        voices: f32 = 1.0, 0.0..=2.0;
+        /// Buttons.
+        interface: f32 = 1.0, 0.0..=2.0;
+    }
+
     /// Acoustic room box driving blended FDN reverb on `BUS_SFX` as the listener enters/exits.
     pub struct Room("room") {
         half: Vec3 = Vec3::splat(5.0), 0.2..=500.0;
