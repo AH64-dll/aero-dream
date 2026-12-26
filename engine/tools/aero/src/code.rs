@@ -16,6 +16,7 @@ pub fn exists(game: &Path) -> bool {
 
 /// Gives the new file. The loader remembers paths, so each build has its own name.
 pub fn build(game: &Path) -> Result<PathBuf, String> {
+    let game = &std::fs::canonicalize(game).map_err(|e| format!("{}: {e}", game.display()))?;
     let source = game.join("code/lib.rs");
     if !source.is_file() {
         return Err(format!("no code yet: write {}", source.display()));
@@ -25,7 +26,9 @@ pub fn build(game: &Path) -> Result<PathBuf, String> {
     let (script, below) = library()?;
     let number = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
     let file = out.join(format!("game-{number}.so"));
+    // From the engine's folder, whose `rust-toolchain.toml` says which compiler made `aero_script`.
     let mut command = Command::new("rustc");
+    command.current_dir(engine());
     command.args(["--edition=2021", "--crate-type=cdylib", "--crate-name=game", "--error-format=json"]);
     command.args(["-Copt-level=2", "-Ctarget-cpu=x86-64-v3", "-Cpanic=abort", "-Ccodegen-units=16", "-Cdebuginfo=0", "-Cstrip=debuginfo"]);
     command.args(["--cfg", "feature=\"module\"", "--check-cfg", "cfg(feature, values(any()))"]);

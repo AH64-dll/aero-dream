@@ -5,7 +5,8 @@ use aero_world::{Entity, Schema, Value, World};
 use std::collections::BTreeMap;
 
 fn components(world: &World, e: Entity) -> Vec<&str> {
-    let has = world.tables().iter().filter(|t| t.row_of(e.index).is_some());
+    // What the engine keeps for itself is no news to anybody.
+    let has = world.tables().iter().filter(|t| t.row_of(e.index).is_some() && !t.schema().help.starts_with("Kept by the engine"));
     has.map(|t| t.schema().name.as_str()).collect()
 }
 

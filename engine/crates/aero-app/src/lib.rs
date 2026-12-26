@@ -7,6 +7,7 @@ mod interface;
 mod marks;
 mod trails;
 mod models;
+mod mover;
 mod physics;
 mod run;
 mod scenes;

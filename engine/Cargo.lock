@@ -28,6 +28,7 @@ dependencies = [
  "aero-codec",
  "aero-game",
  "aero-gpu",
+ "aero-groups",
  "aero-host",
  "aero-jobs",
  "aero-live",
@@ -133,6 +134,18 @@ name = "aero-gpu"
 version = "0.1.0"
 dependencies = [
  "aero-math",
+]
+
+[[package]]
+name = "aero-groups"
+version = "0.1.0"
+dependencies = [
+ "aero-game",
+ "aero-jobs",
+ "aero-live",
+ "aero-math",
+ "aero-script",
+ "aero-world",
 ]
 
 [[package]]

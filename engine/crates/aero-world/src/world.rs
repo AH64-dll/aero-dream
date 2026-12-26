@@ -107,7 +107,7 @@ impl World {
         let mut clean: String = name
             .to_lowercase()
             .chars()
-            .take(48)
+            .take(56)
             .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '-' })
             .collect();
         if !good_name(&clean) {

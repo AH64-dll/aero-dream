@@ -28,6 +28,16 @@ pub trait System {
     fn load(&mut self, _world: &World, _bytes: &[u8]) -> Result<()> {
         Ok(())
     }
+    /// Somebody changed the world from outside, or it is new. Time may stand still, so what should be seen has to be done here.
+    fn edited(&mut self, _world: &mut World) {}
+    /// Looks for files that changed, a few times each second and also while time stands still. True if the world changed.
+    fn refresh(&mut self, _world: &mut World) -> bool {
+        false
+    }
+    /// Finishes what is being made in the background, because a picture is about to be taken. Changes only what is seen.
+    fn catch_up(&mut self, _world: &mut World, _around: &Around) {}
+    /// See `aero_live::Engine::bring`. `is_first` while the first world is being built beside the running one.
+    fn bring(&mut self, _world: &mut World, _command: &str, _is_first: bool) {}
     fn ray(&self, _ask: &RayAsk) -> Option<RayHit> {
         None
     }
@@ -96,6 +106,35 @@ pub struct Shot {
     pub in_words: bool,
 }
 
+/// What a part of a tick costs, in microseconds.
+#[derive(Clone, Default)]
+pub(crate) struct Cost {
+    pub name: String,
+    /// It follows slowly.
+    pub mean: f32,
+    /// The worst of the ten seconds before, and since then: a mean hides what makes a game stumble.
+    worst: [f32; 2],
+    count: u32,
+}
+
+impl Cost {
+    fn add(&mut self, name: &str, time: f32) {
+        if self.name != name {
+            *self = Cost { name: name.into(), mean: time, ..Cost::default() };
+        }
+        if self.count == 600 {
+            (self.worst, self.count) = ([self.worst[1], 0.0], 0);
+        }
+        self.count += 1;
+        self.mean = self.mean * 0.95 + time * 0.05;
+        self.worst[1] = self.worst[1].max(time);
+    }
+
+    pub fn worst(&self) -> f32 {
+        self.worst[0].max(self.worst[1])
+    }
+}
+
 pub(crate) struct Playing {
     pub reply: u64,
     pub pilot: Pilot,
@@ -141,7 +180,9 @@ pub struct Game {
     pub(crate) recorder: Option<Recorder>,
     pub(crate) folder: Folder,
     pub(crate) paths: Vec<(String, String)>,
-    pub(crate) costs: Vec<(String, f32)>,
+    pub(crate) costs: Vec<Cost>,
+    /// The world that is being built isn't the one that the systems know.
+    pub(crate) is_first: bool,
     /// What the last pictures cost. The app sets it, and `perf` shows it.
     pub pictures: String,
     pub quit: bool,
@@ -182,6 +223,7 @@ impl Game {
             folder,
             paths: Vec::new(),
             costs: Vec::new(),
+            is_first: false,
             pictures: String::new(),
             quit: false,
             start: std::path::PathBuf::new(),
@@ -231,6 +273,27 @@ impl Game {
         self.debt / dt
     }
 
+    /// Lets the systems put in what belongs to a world that is new or was changed from outside.
+    pub fn settle(&mut self) {
+        let Self { systems, world, .. } = self;
+        systems.iter_mut().for_each(|s| s.edited(world));
+    }
+
+    /// For files that changed on the disk.
+    pub fn refresh(&mut self) {
+        let Self { systems, world, .. } = self;
+        if systems.iter_mut().fold(false, |any, s| s.refresh(world) || any) {
+            self.folder.invalidate();
+            self.stop_recording("a file of the world changed");
+        }
+    }
+
+    /// Before a picture that must not lack anything.
+    pub fn catch_up(&mut self) {
+        let around = Around::alone(&self.pool, self.clock.dt);
+        self.systems.iter_mut().for_each(|s| s.catch_up(&mut self.world, &around));
+    }
+
     pub fn tick(&mut self) {
         self.folder.checkpoint(&self.world, &self.systems);
         let controls = self.controls();
@@ -253,15 +316,17 @@ impl Game {
         self.give(controls);
         let Game { world, scripts, systems, clock, log, pool, costs, .. } = self;
         let ray = |ask: &RayAsk| nearest(systems, ask);
+        let began = Instant::now();
         scripts.run(world, *clock, &mut Side { ray: &ray, log });
-        costs.resize(systems.len(), (String::new(), 0.0));
-        for (number, cost) in costs.iter_mut().enumerate() {
+        costs.resize(systems.len() + 1, Cost::default());
+        costs[0].add("scripts", began.elapsed().as_secs_f32() * 1e6);
+        for (number, cost) in costs[1..].iter_mut().enumerate() {
             let started = Instant::now();
             let (earlier, rest) = systems.split_at_mut(number);
             let system = &mut rest[0];
             system.step(world, &Around { pool, dt: clock.dt, earlier });
             let time = started.elapsed().as_secs_f32() * 1e6;
-            *cost = (system.name().to_string(), if cost.1 == 0.0 { time } else { cost.1 * 0.95 + time * 0.05 });
+            cost.add(system.name(), time);
         }
         world.end_tick();
         if log.len() > MOST_LOG {
@@ -339,6 +404,10 @@ impl Game {
         playing.heard.extend(self.world.events.last().iter().filter(own).map(|e| self.world.texts.get(e.kind).to_string()));
         for system in &self.systems {
             system.heard(&self.world, &mut playing.heard);
+        }
+        // What was in view a moment ago and isn't there any more: a coin that was taken, a crate that broke.
+        for one in self.seen.iter().filter(|s| self.world.lookup(&s.name).is_none()) {
+            playing.heard.push(format!("{} gone", one.name));
         }
         // Only the last place of each sound, or a walk past a stream would fill the report.
         for what in &playing.heard {

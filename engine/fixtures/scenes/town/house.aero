@@ -1,0 +1,11 @@
+# One house of the town: walls, a roof, a door that opens, a lamp, and things to knock over
+add brick material look="brick"
+add left place position=-3,1.5,0 scale=0.2,3,6 model shape=box material=brick body kind=0
+add right place position=3,1.5,0 scale=0.2,3,6 model shape=box material=brick body kind=0
+add rear place position=0,1.5,3 scale=6.2,3,0.2 model shape=box material=brick body kind=0
+add front-a place position=-1.9,1.5,-3 scale=2.4,3,0.2 model shape=box material=brick body kind=0
+add front-b place position=1.9,1.5,-3 scale=2.4,3,0.2 model shape=box material=brick body kind=0
+add roof place position=0,3.1,0 scale=6.8,0.2,6.8 model shape=box body kind=0 material color=0.25,0.13,0.1
+add lamp place position=0,2.6,0 light power=60 reach=7 color=1,0.8,0.5
+add crate-a place position=1.5,0.4,1 scale=0.8,0.8,0.8 model shape=box body material look="oak planks=4"
+add crate-b place position=1.5,1.2,1 scale=0.7,0.7,0.7 model shape=box body material look="oak planks=4"

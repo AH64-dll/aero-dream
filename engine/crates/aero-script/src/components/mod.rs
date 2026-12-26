@@ -4,6 +4,7 @@ use aero_math::{Quat, Vec2, Vec3, Vec4};
 use aero_world::{Entity, Text};
 
 pub mod ground;
+pub mod groups;
 pub mod mech;
 pub mod flat;
 pub mod minds;
@@ -11,6 +12,7 @@ pub mod motion;
 pub mod rooms;
 
 pub use ground::*;
+pub use groups::*;
 pub use mech::*;
 pub use flat::*;
 pub use minds::*;
@@ -54,7 +56,7 @@ component! {
         image: Text = Text(0);
         /// Procedural `aero-paint` look name or recipe (e.g. `oak planks=4 wear=0.3`). Empty for none.
         look: Text = Text(0);
-        /// How often the image repeats per metre.
+        /// How often a look repeats per metre, and an image on each side of a box or plane.
         repeat: Vec2 = Vec2::ONE, 0.001..=1000.0;
         /// A clear smooth layer on top: varnish, car paint, wet things. It mirrors, whatever is below.
         coat: f32 = 0.0, 0.0..=1.0;
@@ -136,6 +138,25 @@ component! {
         flying: u32 = 0, 0.0..=1.0;
         /// The engine says 1 while it stands on something.
         grounded: u32 = 0, 0.0..=1.0;
+    }
+
+    /// Lets `controls` walk this `walker` without a script: a whole player is `place walker controls mover`, and a camera with `place parent=NAME position=0,0.7,0`.
+    pub struct Mover("mover") {
+        /// 0 through its eyes, 1 from behind, 2 from the side, 3 from above. For 0 and 1 a camera whose parent this is looks where it looks.
+        view: u32 = 0, 0.0..=3.0;
+        /// Metres per second.
+        speed: f32 = 4.0, 0.0..=200.0;
+        /// Times the speed while sprint is held.
+        sprint: f32 = 1.7, 0.0..=20.0;
+        /// The speed at which it leaves the ground. 0 never jumps.
+        jump: f32 = 5.0, 0.0..=100.0;
+        /// How far behind it the camera is, in metres. Walls bring it nearer.
+        back: f32 = 4.0, 0.3..=100.0;
+        /// Where it looks, in radians.
+        turn: f32 = 0.0;
+        tilt: f32 = 0.0, -1.5..=1.5;
+        /// Kept by the engine.
+        kept: Vec3 = Vec3::ZERO;
     }
 
     /// Plays animations of its model.
@@ -400,6 +421,7 @@ pub fn engine_components() -> Vec<crate::parts::Needed> {
         Needed::of::<Camera>(),
         Needed::of::<Body>(),
         Needed::of::<Walker>(),
+        Needed::of::<Mover>(),
         Needed::of::<Animator>(),
         Needed::of::<Locomotion>(),
         Needed::of::<SpringBone>(),
@@ -444,6 +466,9 @@ pub fn engine_components() -> Vec<crate::parts::Needed> {
         Needed::of::<Mind>(),
         Needed::of::<SoundMeta>(),
         Needed::of::<Room>(),
+        Needed::of::<Group>(),
+        Needed::of::<Filled>(),
+        Needed::of::<Member>(),
     ]
 }
 

@@ -177,6 +177,11 @@ impl System for Ground {
         self.sync_walkers_and_blasts(world, around.dt);
     }
 
+    fn catch_up(&mut self, world: &mut World, around: &Around) {
+        self.terrain.catch_up(world, around);
+        self.show(rows::<Terrain>(world).1.first().copied());
+    }
+
     fn save(&self) -> Vec<u8> { self.terrain.save() }
 
     fn load(&mut self, world: &World, bytes: &[u8]) -> Result<()> {

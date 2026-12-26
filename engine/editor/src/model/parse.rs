@@ -253,60 +253,45 @@ pub fn split_tokens(s: &str) -> Vec<String> {
     out
 }
 
+/// Reads `tick 42 us of 16666, worst part in 10 s 90: physics 2D 30, scripts 12 (worst 90)` and, if there are pictures,
+/// `gpu 1.23 ms at 640x360, 4 things, 12 clusters: cull 0.12, shade 0.80`. Lines that it doesn't know are left out.
 pub fn parse_perf(text: &str) -> Option<PerfSample> {
-    let mut lines = text.lines();
-    let tick_line = lines.next()?.trim();
-    if tick_line.starts_with("ERROR") { return None; }
-    // `tick 42 us of 16666: physics 30, anim 12`
-    let rest = tick_line.strip_prefix("tick ")?;
-    let (tick_us_s, rest) = rest.split_once(" us of ")?;
-    let tick_us = tick_us_s.trim().parse::<f32>().ok()?;
-    let (budget_s, sys_s) = rest.split_once(':').unwrap_or((rest, ""));
-    let budget_us = budget_s.trim().parse::<f32>().unwrap_or(16_666.0);
-    let mut systems = Vec::new();
-    for item in sys_s.split(',') {
-        let mut p = item.split_whitespace();
-        if let (Some(n), Some(v)) = (p.next(), p.next()) {
-            if let Ok(us) = v.parse::<f32>() {
-                systems.push((n.to_string(), us));
-            }
-        }
-    }
-    let mut gpu_ms = 0.0;
-    let mut resolution = (0, 0);
-    let mut things = 0;
-    let mut clusters = 0;
-    let mut gpu_zones = Vec::new();
-    if let Some(gline) = lines.next().map(str::trim) {
-        if let Some(grest) = gline.strip_prefix("gpu ") {
-            // `gpu 1.23 ms at 640x360, 4 things, 12 clusters: cull 0.12, shade 0.80`
-            if let Some((ms_s, tail)) = grest.split_once(" ms at ") {
-                gpu_ms = ms_s.trim().parse::<f32>().unwrap_or(0.0);
-                let (meta, zlist) = tail.split_once(':').unwrap_or((tail, ""));
-                let mut mparts = meta.split(',').map(str::trim);
-                if let Some(res) = mparts.next() {
-                    if let Some((w, h)) = res.split_once('x') {
-                        resolution = (w.parse().unwrap_or(0), h.parse().unwrap_or(0));
-                    }
-                }
-                if let Some(th) = mparts.next() {
-                    things = th.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
-                }
-                if let Some(cl) = mparts.next() {
-                    clusters = cl.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
-                }
-                for item in zlist.split(',') {
-                    let mut p = item.split_whitespace();
-                    if let (Some(n), Some(v)) = (p.next(), p.next()) {
-                        if let Ok(ms) = v.parse::<f32>() {
-                            gpu_zones.push((n.to_string(), ms));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    Some(PerfSample { tick_us, budget_us, systems, gpu_ms, resolution, things, clusters, gpu_zones })
+    let (head, parts) = halves(text.lines().next()?.trim().strip_prefix("tick ")?);
+    let (tick_us, budget) = head.split_once(" us of ")?;
+    let mut out = PerfSample {
+        tick_us: tick_us.trim().parse().ok()?,
+        budget_us: budget.split(',').next().and_then(|b| b.trim().parse().ok()).unwrap_or(16_666.0),
+        systems: named_costs(parts),
+        gpu_ms: 0.0,
+        resolution: (0, 0),
+        things: 0,
+        clusters: 0,
+        gpu_zones: Vec::new(),
+    };
+    let Some(gpu) = text.lines().find_map(|l| l.trim().strip_prefix("gpu ")) else { return Some(out) };
+    let (head, zones) = halves(gpu);
+    let (ms, about) = head.split_once(" ms at ")?;
+    let mut about = about.split(',').map(str::trim);
+    let size = about.next().and_then(|s| s.split_once('x')).unwrap_or_default();
+    let mut count = || about.next().and_then(|s| s.split(' ').next()?.parse().ok()).unwrap_or(0);
+    (out.things, out.clusters) = (count(), count());
+    out.gpu_ms = ms.trim().parse().unwrap_or(0.0);
+    out.resolution = (size.0.parse().unwrap_or(0), size.1.parse().unwrap_or(0));
+    out.gpu_zones = named_costs(zones);
+    Some(out)
+}
+
+fn halves(line: &str) -> (&str, &str) {
+    line.split_once(": ").unwrap_or((line.trim_end_matches(':'), ""))
+}
+
+/// `NAME NUMBER, NAME NUMBER (worst NUMBER)`, where a name can have spaces.
+fn named_costs(list: &str) -> Vec<(String, f32)> {
+    let one = |item: &str| {
+        let (name, cost) = item.split(" (").next()?.trim().rsplit_once(' ')?;
+        Some((name.to_string(), cost.parse().ok()?))
+    };
+    list.split(", ").filter_map(one).collect()
 }
 
 pub fn parse_log(text: &str) -> Vec<LogLine> {

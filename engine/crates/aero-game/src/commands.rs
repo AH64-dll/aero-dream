@@ -18,7 +18,7 @@ const COMMANDS: [(&str, bool, &str); 14] = [
     ("replay", false, "replay NAME - must end the same, or something isn't deterministic"),
     ("module", false, "module NAME FILE.so - tries new code on a copy, then swaps it"),
     ("log", false, "log [LINES] - what scripts wrote"),
-    ("perf", false, "perf - microseconds per tick"),
+    ("perf", false, "perf - microseconds per tick, and the worst tick of the last ten seconds"),
     ("quit", false, "quit"),
 ];
 
@@ -28,8 +28,18 @@ impl Engine for Game {
     }
 
     fn edited(&mut self) {
+        // The world that is being built is settled when it is done.
+        if self.is_first {
+            return;
+        }
+        self.settle();
         self.folder.invalidate();
         self.stop_recording("the world was edited");
+    }
+
+    fn bring(&mut self, command: &str) {
+        let Self { systems, world, is_first, .. } = self;
+        systems.iter_mut().for_each(|s| s.bring(world, command, *is_first));
     }
 
     fn simulate(&mut self, world: World, count: u32) -> Result<World> {
@@ -57,6 +67,7 @@ impl Engine for Game {
             crate::save::encode(&mut bytes, &world, &[]);
             self.stop_recording("the game was restarted");
             self.load(&bytes)?;
+            self.settle();
             return Ok(format!("tick 0, {} entities{left}", self.world.count()));
         }
         if edits.is_empty() {
@@ -116,6 +127,23 @@ impl Engine for Game {
 }
 
 impl Game {
+    /// Builds the first world from commands like those that agents use.
+    pub fn begin(&mut self, commands: &str) -> Result<()> {
+        self.is_first = true;
+        let done = aero_live::Desk::new().startup(self, commands);
+        self.is_first = false;
+        self.settle();
+        let troubles: Vec<String> = aero_live::Engine::troubles(self);
+        match done {
+            // What a file inside did wrong explains the mistake better.
+            Err(why) if !troubles.is_empty() => Err(format!("{why}\n{}", troubles.join("\n"))),
+            done => {
+                self.log.extend(troubles.into_iter().map(|t| format!("ERROR {t}")));
+                done
+            }
+        }
+    }
+
     /// Builds the world from its file while the running one waits. Edits that fail are given back with the reason.
     fn first_world(&mut self, edits: &[String]) -> Result<(World, Vec<String>)> {
         let text = match std::fs::read_to_string(&self.start) {
@@ -130,6 +158,7 @@ impl Game {
         let mine = std::mem::replace(&mut self.world, fresh);
         let (pace, recorder) = (self.pace, self.recorder.take());
         let mut desk = aero_live::Desk::new();
+        self.is_first = true;
         let done = desk.startup(self, &text);
         let mut mistakes = Vec::new();
         for edit in edits {
@@ -137,7 +166,7 @@ impl Game {
                 mistakes.push(why);
             }
         }
-        (self.pace, self.recorder) = (pace, recorder);
+        (self.pace, self.recorder, self.is_first) = (pace, recorder, false);
         let world = std::mem::replace(&mut self.world, mine);
         done.map(|_| (world, mistakes))
     }
@@ -289,11 +318,18 @@ impl Game {
     }
 
     fn costs(&self) -> String {
-        let mut all: Vec<(String, f32)> = self.scripts.costs().chain(self.costs.iter().cloned()).collect();
-        let sum: f32 = all.iter().map(|c| c.1).sum();
-        all.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let part = all.iter().take(15).map(|(name, cost)| format!("{name} {cost:.0}"));
-        let tick = format!("tick {sum:.0} us of {}: {}", 1_000_000 / TICKS_PER_SECOND, part.collect::<Vec<_>>().join(", "));
+        // Each script by itself, and what they cost together only as a worst case.
+        let scripts = self.scripts.costs().map(|(name, mean)| (name, mean, 0.0));
+        let mut all: Vec<(String, f32, f32)> = scripts.chain(self.costs.iter().map(|c| (c.name.clone(), c.mean, c.worst()))).collect();
+        let sum: f32 = self.costs.iter().map(|c| c.mean).sum();
+        let worst = self.costs.iter().map(|c| c.worst()).fold(0.0, f32::max);
+        // What stumbled is as interesting as what always costs.
+        all.sort_by(|a, b| (b.1 + b.2 * 0.05).total_cmp(&(a.1 + a.2 * 0.05)));
+        let part = all.iter().filter(|c| c.1 >= 0.5 || c.2 >= 50.0).take(15).map(|(name, mean, worst)| {
+            // Only where it is another story.
+            if *worst > mean * 4.0 + 50.0 { format!("{name} {mean:.0} (worst {worst:.0})") } else { format!("{name} {mean:.0}") }
+        });
+        let tick = format!("tick {:.0} us of {}, worst part in 10 s {worst:.0}: {}", sum.max(0.0), 1_000_000 / TICKS_PER_SECOND, part.collect::<Vec<_>>().join(", "));
         if self.pictures.is_empty() { tick } else { format!("{tick}\n{}", self.pictures) }
     }
 }

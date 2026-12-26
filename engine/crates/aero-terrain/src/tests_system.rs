@@ -247,6 +247,33 @@ fn a_walk_never_leaves_a_hole_and_keeps_no_heap() {
 }
 
 #[test]
+fn what_is_seen_has_no_holes_while_new_ground_is_made() {
+    let (mut w, mut system, pool) = (world(), TerrainSystem::new(), Pool::new(2));
+    let cam = w.find("cam").unwrap();
+    step(&mut system, &mut w, &pool);
+    system.finish_waiting();
+    let mut covered = std::collections::BTreeSet::new();
+    for i in 0..120 {
+        let at = Vec3::new(20.0 + i as f32 * 11.0, 20.0, 20.0 + i as f32 * 3.0);
+        w.set(cam, Place::NAME, "position", &Value::Vec3(at)).unwrap();
+        // The workers get different amounts of time, as in a real game.
+        std::thread::sleep(std::time::Duration::from_micros(i % 7 * 300));
+        step(&mut system, &mut w, &pool);
+        for place in (0..70).flat_map(|x| (-8..24).map(move |z| [x, z])) {
+            let (x, z) = (place[0] as f32 * 20.0 + 3.0, place[1] as f32 * 20.0 + 3.0);
+            let count = system.seen().filter(|(k, _)| {
+                let s = 28.0 * (1u32 << k.level) as f32;
+                (x / s).floor() as i32 == k.x && (z / s).floor() as i32 == k.z
+            }).count();
+            assert!(count < 2, "{count} squares at {x},{z} in step {i}");
+            let is_near = Vec2::new(x - at.x, z - at.z).length() < 150.0;
+            assert!(count == 1 || !is_near || !covered.contains(&place), "a hole at {x},{z} in step {i}");
+            if count == 1 { covered.insert(place); } else { covered.remove(&place); }
+        }
+    }
+}
+
+#[test]
 fn bad_commands_say_what_is_wrong() {
     let (mut w, mut system) = (World::new(), TerrainSystem::new());
     assert!(system.command(&w, "other", &[], &Pool::new(1)).is_none());

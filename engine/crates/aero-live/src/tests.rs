@@ -190,6 +190,7 @@ fn plays() {
     // A person can't turn round in one tick, so an agent can't either.
     assert_eq!(run("look right 180 1t", &[], &[], 0.0).0.len(), 30);
     assert_eq!(run("forward 9s, until see guard", &[guard.clone()], &[], 5.0).1.why, "see guard-2");
+    assert_eq!(run("until see door 2s", &[guard.clone()], &[], 5.0).0.len(), 120);
     assert_eq!(run("forward 9s, until near guard 5 or hurt", &[guard.clone()], &["hurt".into()], 5.0).1.why, "hurt");
     let stuck = run("forward 9s, until stuck", &[], &[], 0.0).1;
     assert_eq!((stuck.why.as_str(), stuck.ticks < 40), ("stuck", true));

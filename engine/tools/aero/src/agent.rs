@@ -77,10 +77,14 @@ impl Agent {
         let mut said: Vec<String> = Vec::new();
         let mut pictures = Vec::new();
         let mut left = commands.trim();
+        // The game can't know what is done around it.
+        let mut knows_all = role == "player";
         while !left.is_empty() {
             let end = left.find([';', '\n']).unwrap_or(left.len());
             let (first, rest) = (left[..end].trim(), left[end..].trim_start_matches([';', '\n']).trim_start());
             let words: Vec<&str> = first.split_whitespace().collect();
+            let hidden = |o: &&(&str, &str)| !knows_all && (words == ["help"] || words.first() == Some(&"find") && words[1..].iter().any(|w| o.0 == *w));
+            let more: Vec<String> = OWN.iter().filter(hidden).map(|o| o.1.to_string()).collect();
             let own = words.first().filter(|w| OWN.iter().any(|o| o.0 == **w));
             let asks = (words.first() == Some(&"help") && role != "player").then(|| words.get(1).and_then(|w| OWN.iter().find(|o| o.0 == *w))).flatten();
             let done = match own {
@@ -88,6 +92,9 @@ impl Agent {
                 _ if asks.is_some() => Ok((asks.map(|o| o.1.to_string()).unwrap_or_default(), rest)),
                 Some(_) if role == "player" => Err("a player only plays".to_string()),
                 Some(verb) => self.own(verb, &words[1..]).map(|text| (text, rest)),
+                None if words.first() == Some(&"find") && !more.is_empty() => {
+                    Ok((self.send(role, first).unwrap_or_default(), rest))
+                }
                 // The game reads everything up to the next of our own verbs.
                 None => {
                     let here = left;
@@ -98,6 +105,8 @@ impl Agent {
             match done {
                 Ok((text, rest)) => {
                     said.push(text);
+                    knows_all |= !more.is_empty();
+                    said.extend(more);
                     left = rest;
                 }
                 Err(why) => {
@@ -108,9 +117,6 @@ impl Agent {
                     return Err(said.join("\n"));
                 }
             }
-        }
-        if commands.trim() == "help" && role != "player" {
-            said.extend(OWN.iter().map(|o| o.1.to_string()));
         }
         let text = said.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
         for line in text.lines() {

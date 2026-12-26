@@ -83,9 +83,16 @@ impl Pilot {
         // `forward 3s until stuck` needs no comma.
         let words = words.replace(" until ", ", until ").replace(",,", ",");
         let parts = words.split(',').map(str::trim).filter(|p| !p.is_empty());
+        let mut longest = None;
         for part in parts {
             match part.strip_prefix("until ") {
                 Some(rest) => {
+                    // `until see door 5s` waits so long at most.
+                    let (rest, most) = match rest.rsplit_once(' ').and_then(|(r, last)| Some((r, last.strip_suffix('s')?.parse::<f32>().ok()?))) {
+                        Some((r, seconds)) if seconds > 0.0 => (r, Some((seconds * 60.0) as u32)),
+                        _ => (rest, None),
+                    };
+                    longest = most.or(longest);
                     for one in rest.split(" or ") {
                         pilot.until.push(until(one.trim())?);
                     }
@@ -97,7 +104,7 @@ impl Pilot {
             if pilot.until.is_empty() {
                 return Err("play what? For example: play forward+sprint 2s, look left 30, jump, until see door or hurt".into());
             }
-            pilot.steps.push(Step { acts: Vec::new(), ticks: 600 });
+            pilot.steps.push(Step { acts: Vec::new(), ticks: longest.unwrap_or(600).max(1) });
         }
         let total: u32 = pilot.steps.iter().map(|s| s.ticks).sum();
         if total > LONGEST {

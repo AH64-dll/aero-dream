@@ -51,7 +51,8 @@ ghost: empty";
     assert_eq!(body, "a: empty\nb: empty");
 
     let perf = parse_perf(
-        "tick 142 us of 16666: physics 95, anim 47\n\
+        "tick 142 us of 16666, worst part in 10 s 4996: physics 95 (worst 4996), physics 2D 47\n\
+         picture 120 us: from the world 40, for the gpu 80\n\
          gpu 1.85 ms at 640x360, 4 things, 18 clusters: cull 0.30, shade 1.20",
     )
     .unwrap();
@@ -60,7 +61,9 @@ ghost: empty";
     assert_eq!(perf.resolution, (640, 360));
     assert_eq!(perf.things, 4);
     assert_eq!(perf.clusters, 18);
-    assert_eq!(perf.systems[0], ("physics".into(), 95.0));
+    assert_eq!(perf.budget_us, 16666.0);
+    assert_eq!(perf.systems, [("physics".into(), 95.0), ("physics 2D".into(), 47.0)]);
+    assert_eq!(perf.gpu_zones, [("cull".into(), 0.3), ("shade".into(), 1.2)]);
 
     let logs = parse_log("started\nWARNING low fps\nERROR bad asset");
     assert_eq!(logs[0].level, LogLevel::Info);

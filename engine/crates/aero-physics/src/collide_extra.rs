@@ -37,11 +37,12 @@ pub(crate) fn clip_poly_buf(poly: &PolyBuf, n: Vec3, offset: f32, tag: u32) -> P
 
 /// Analytic capsule-vs-box manifold producing up to 2 stable points for flat resting limbs.
 /// Avoids EPA precision breakdown on extreme size ratios (e.g. ragdoll arm on an 80 m floor).
+/// The outer `None` means that the middle line is inside the box, which only the general way can solve.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn capsule_box(
     pc: Vec3, rc: Quat, hh: f32, r: f32,
     pb: Vec3, rb: Quat, half: Vec3, spec: f32,
-) -> Option<Manifold> {
+) -> Option<Option<Manifold>> {
     let inv_rb = rb.conjugate();
     let lc = inv_rb * (pc - pb);
     let lu = inv_rb * (rc * Vec3::Y);
@@ -133,7 +134,7 @@ pub(crate) fn capsule_box(
     if sep1 < best_sep { best_sep = sep1; best_out = out1; }
     if sepm < best_sep { best_sep = sepm; best_out = outm; }
     if best_sep > max_d - r {
-        return None;
+        return Some(None);
     }
     let ln = -best_out;
     let wn = rb * ln;
@@ -193,7 +194,7 @@ pub(crate) fn capsule_box(
             });
         }
     }
-    if m.count == 0 { None } else { Some(m) }
+    Some(if m.count == 0 { None } else { Some(m) })
 }
 
 /// Closest point on triangle `(a, b, c)` to query point `p`.

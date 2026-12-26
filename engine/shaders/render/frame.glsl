@@ -38,7 +38,7 @@ struct Mesh {
     float ray_error;    // metres between the triangles for rays and the finest ones, at scale 1
     float unit;         // metres for a unit of the clusters' errors, at scale 1
     uint top;           // the one cluster that stands for all others when they are far, or 0xffffffff
-    uint pad;
+    uint is_sided;      // 1: each side shows a picture once
 };
 
 struct Instance {
@@ -72,7 +72,7 @@ struct Material {
     float fuzz;         // soft fibres
     float waxy;         // light goes in and comes out elsewhere
 };
-const uint GRID = 1, HOLES = 2, THIN = 4, GROUND = 8;
+const uint GRID = 1, HOLES = 2, THIN = 4, GROUND = 8, METRIC = 16;
 
 struct Light {
     vec3 position;

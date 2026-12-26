@@ -136,8 +136,9 @@ impl TerrainSystem {
         out
     }
 
+    /// Waits until all ground in sight is there.
     pub fn finish_waiting(&mut self) {
-        while !self.waiting.is_empty() {
+        while self.wanted.iter().any(|k| !self.kept.contains_key(k)) {
             match self.answers.recv() {
                 Ok(done) => self.take(done),
                 Err(_) => return,
@@ -150,7 +151,7 @@ impl TerrainSystem {
         if self.wanted.is_empty() {
             return;
         }
-        let mut ready: Vec<GroundKey> = self.wanted.iter().copied().filter(|k| self.kept.contains_key(k)).collect();
+        let mut ready = in_sight(&self.seen, &self.wanted, |k| self.kept.contains_key(k));
         if ready.is_empty() {
             ready = self.solid.iter().copied().filter(|k| self.kept.contains_key(k)).collect();
         }
@@ -344,6 +345,52 @@ impl TerrainSystem {
         self.round += 1;
         self.version = self.version.wrapping_add(1);
     }
+
+    /// Chooses the ground in sight of the camera and orders what is missing, the closest first.
+    fn look_around(&mut self, world: &World, ground: &Terrain) {
+        let camera = rows::<Camera>(world).0.iter().filter_map(|i| {
+            Some((row_of::<Camera>(world, *i)?.rank, row_of::<Place>(world, *i)?.position))
+        });
+        let eye = camera.fold(None, |best: Option<(i32, Vec3)>, c| if best.is_some_and(|b| b.0 >= c.0) { best } else { Some(c) });
+        let eye = eye.map_or(Vec2::ZERO, |(_, p)| Vec2::new(p.x, p.z));
+        let quarter = side(ground) * 0.25;
+        let from = [(eye.x / quarter).floor() as i32, (eye.y / quarter).floor() as i32];
+        if self.seen_from != Some(from) || !self.is_whole {
+            let middle = Vec2::new((from[0] as f32 + 0.5) * quarter, (from[1] as f32 + 0.5) * quarter);
+            self.wanted = Self::choose_seen(ground, middle);
+            self.seen_from = Some(from);
+        }
+        self.is_whole = true;
+        for i in 0..self.wanted.len() {
+            self.is_whole &= self.kept.contains_key(&self.wanted[i]);
+            self.order(self.wanted[i], ground);
+        }
+    }
+
+    /// Lets a worker make a square, unless it is there or on its way.
+    fn order(&mut self, key: GroundKey, ground: &Terrain) {
+        if !self.kept.contains_key(&key) && self.waiting.insert(key) {
+            let _ = self.ask.send(Job { key, ground: *ground, simple: self.simple, edits: self.edits.clone(), round: self.round });
+        }
+    }
+}
+
+/// What to show while not all of `wanted` is there: an old square stays until everything in its place is ready,
+/// so that the ground never has holes and never lies there twice.
+fn in_sight(old: &[GroundKey], wanted: &[GroundKey], is_ready: impl Fn(&GroundKey) -> bool) -> Vec<GroundKey> {
+    let missing: Vec<&GroundKey> = wanted.iter().filter(|k| !is_ready(k)).collect();
+    let ready = wanted.iter().filter(|k| is_ready(k));
+    if missing.is_empty() {
+        return ready.copied().collect();
+    }
+    let stay: Vec<GroundKey> = old.iter().filter(|o| is_ready(o) && missing.iter().any(|m| overlaps(o, m))).copied().collect();
+    ready.filter(|w| !stay.iter().any(|o| overlaps(o, w))).copied().chain(stay.iter().copied()).collect()
+}
+
+fn overlaps(a: &GroundKey, b: &GroundKey) -> bool {
+    let (fine, wide) = if a.level <= b.level { (a, b) } else { (b, a) };
+    let by = wide.level - fine.level;
+    (fine.x >> by, fine.z >> by) == (wide.x, wide.z)
 }
 
 impl System for TerrainSystem {
@@ -373,43 +420,14 @@ impl System for TerrainSystem {
             self.version = self.version.wrapping_add(1);
         }
 
-        let camera = rows::<Camera>(world).0.iter().filter_map(|i| {
-            Some((row_of::<Camera>(world, *i)?.rank, row_of::<Place>(world, *i)?.position))
-        });
-        let eye = camera.fold(None, |best: Option<(i32, Vec3)>, c| if best.is_some_and(|b| b.0 >= c.0) { best } else { Some(c) });
-        let eye = eye.map_or(Vec2::ZERO, |(_, p)| Vec2::new(p.x, p.z));
-        let quarter = side(&ground) * 0.25;
-        let from = [(eye.x / quarter).floor() as i32, (eye.y / quarter).floor() as i32];
-        if self.seen_from != Some(from) || !self.is_whole {
-            let middle = Vec2::new((from[0] as f32 + 0.5) * quarter, (from[1] as f32 + 0.5) * quarter);
-            self.wanted = Self::choose_seen(&ground, middle);
-            self.seen_from = Some(from);
-            self.is_whole = false;
-        }
-        // Queue closest horizon tiles first onto the 3-worker background pool.
-        let mut all_ready = true;
-        for &key in &self.wanted {
-            if self.kept.contains_key(&key) { continue; }
-            all_ready = false;
-            if self.waiting.insert(key) {
-                let job = Job { key, ground, simple: self.simple, edits: self.edits.clone(), round: self.round };
-                let _ = self.ask.send(job);
-            }
-        }
+        self.look_around(world, &ground);
         // Prefetch the 1-square ring around active solid squares on workers.
-        for &key in &self.solid {
-            for dz in -1..=1 {
-                for dx in -1..=1 {
-                    if dx == 0 && dz == 0 { continue; }
-                    let nk = GroundKey { level: 0, x: key.x + dx, z: key.z + dz };
-                    if !self.kept.contains_key(&nk) && self.waiting.insert(nk) {
-                        let job = Job { key: nk, ground, simple: self.simple, edits: self.edits.clone(), round: self.round };
-                        let _ = self.ask.send(job);
-                    }
-                }
+        for i in 0..self.solid.len() {
+            let key = self.solid[i];
+            for (dx, dz) in (-1..=1).flat_map(|dz| (-1..=1).map(move |dx| (dx, dz))) {
+                self.order(GroundKey { level: 0, x: key.x + dx, z: key.z + dz }, &ground);
             }
         }
-        self.is_whole = all_ready;
         self.publish_ready_seen();
         if self.is_whole {
             let used: BTreeSet<GroundKey> = self.seen.iter().chain(&self.solid).copied().collect();
@@ -417,6 +435,13 @@ impl System for TerrainSystem {
                 self.kept.retain(|k, _| used.contains(k));
             }
         }
+    }
+
+    fn catch_up(&mut self, world: &mut World, around: &Around) {
+        let Some(ground) = self.read(world) else { return };
+        self.sync_edits(world, around.pool);
+        self.look_around(world, &ground);
+        self.finish_waiting();
     }
 
     fn save(&self) -> Vec<u8> { encode_empty_header() }
