@@ -18,3 +18,6 @@
 - The ground: `terrain` component, `ground at|raise|lower|flat|road|undo`, scene `fixtures/scenes/hills`. Crates `aero-terrain`, `aero-render/src/ground.rs`, `aero-app/src/ground.rs`, `shaders/render/ground.glsl`.
 - All pipelines compile on all cores (`book.rs`). A large function that a shader calls in several places is written out each time, and one of them took the driver 2 s: call it in one place.
 - `Around::ray` gives the closest hit over all systems, and a `System` can have commands of its own: `System::command`.
+- `scripts/check-all.sh` compares pictures with `fixtures/pictures` at its end (`aero pictures FOLDER`). If your work changes how a scene looks on purpose, name the scene in your report; the lead keeps the new picture.
+- Shaders: no `fract(sin(x) * 43758.5)` for chance and no remainder through a float division. Both differ from one graphics chip to another. Count in whole numbers (`stir`, `chance`, `%` of `uvec`).
+- Rattle panics when a number overflows, `rustc --release` doesn't: hashes and seeds need `wrapping_mul`.

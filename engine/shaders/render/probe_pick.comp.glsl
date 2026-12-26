@@ -29,7 +29,7 @@ void main() {
     ivec3 c = ivec3(i % 24u, (i / 24u) % 16u, i / 384u);
     // The cell with this remainder that is inside the grid now.
     ivec3 corner = probe_corner(f, grid);
-    ivec3 cell = corner + (c - corner) - PROBES * ivec3(floor(vec3(c - corner) / vec3(PROBES)));
+    ivec3 cell = corner + around_grid(c - corner);
     uint key = probe_key(cell);
     if (f.probes.at[number].key != key) {
         f.probes.at[number].key = key;

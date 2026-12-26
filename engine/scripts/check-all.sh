@@ -38,4 +38,6 @@ shot 640" player "play wait 0.5s" builder "perf" >"$out/$name-$gpu" 2>&1; code=$
         say "$name-$gpu  $(grep -oE '^(tick|gpu) [0-9.]+ (us|ms)' "$out/$name-$gpu" | tr '\n' ' ')" $code
     done
 done
+# Whether the pictures still look as they did. After a change that you looked at and want: `aero pictures FOLDER --keep`.
+part pictures target/release/aero pictures "$out"
 exit $bad

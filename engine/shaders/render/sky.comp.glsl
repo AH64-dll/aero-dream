@@ -32,11 +32,18 @@ vec3 to_sun(vec3 from, vec3 sun) {
     return lost(sum);
 }
 
+// Counted in whole numbers: a sine's last digits, and so the clouds, differ from one graphics chip to another.
+float lot(ivec2 at) {
+    uint h = uint(at.x) * 0x8da6b343u ^ uint(at.y) * 0xd8163841u;
+    h = (h ^ (h >> 15)) * 0x2c1b3c6du;
+    h = (h ^ (h >> 12)) * 0x297a2d39u;
+    return float((h ^ (h >> 15)) >> 8) / 16777216.0;
+}
 float noise2(vec2 p) {
     vec2 i = floor(p), t = fract(p);
     t = t * t * (3.0 - 2.0 * t);
-    vec4 n = fract(sin(vec4(dot(i, vec2(127.1, 311.7)), dot(i + vec2(1, 0), vec2(127.1, 311.7)),
-        dot(i + vec2(0, 1), vec2(127.1, 311.7)), dot(i + vec2(1), vec2(127.1, 311.7)))) * 43758.5453);
+    ivec2 c = ivec2(i);
+    vec4 n = vec4(lot(c), lot(c + ivec2(1, 0)), lot(c + ivec2(0, 1)), lot(c + 1));
     return mix(mix(n.x, n.y, t.x), mix(n.z, n.w, t.x), t.y);
 }
 float cloud(vec2 p) {

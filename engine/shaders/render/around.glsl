@@ -11,9 +11,12 @@ float probe_gap(uint grid) { return float(1u << grid); }
 // The first corner of each grid, in steps of its probes. It moves with the eye.
 ivec3 probe_corner(Frame f, uint grid) { return ivec3(round(f.eye / probe_gap(grid) - PROBE_SHIFT)) - PROBES / 2; }
 
+// The remainder, from 0, in whole numbers: dividing floats, some graphics chips get a little less than 1 from 24 / 24.
+ivec3 around_grid(ivec3 cell) { return ivec3(uvec3(cell + PROBES * 65536) % uvec3(PROBES)); }
+
 // Each place in the world keeps its number while the grid moves over it.
 uint probe_number(uint grid, ivec3 cell) {
-    ivec3 c = cell - PROBES * ivec3(floor(vec3(cell) / vec3(PROBES)));
+    ivec3 c = around_grid(cell);
     return grid * PROBE_COUNT + uint(c.x + (c.y + c.z * PROBES.y) * PROBES.x);
 }
 uint probe_key(ivec3 cell) {

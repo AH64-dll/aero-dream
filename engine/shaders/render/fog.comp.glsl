@@ -55,6 +55,8 @@ float openness(Frame f, vec3 at, float open, inout uint seed) {
         ivec3 cell = ivec3(floor(at / probe_gap(grid) - PROBE_SHIFT + any_corner)), corner = probe_corner(f, grid);
         if (any(lessThan(cell, corner)) || any(greaterThanEqual(cell, corner + PROBES))) continue;
         uint number = probe_number(grid, cell);
+        // Without asking, a room would look open wherever no surface is near. Coarser ones would see past its walls.
+        f.wanted.at[number] = f.number;
         Probe p = f.probes.at[number];
         uint times = p.place >> 24;
         if (p.key != probe_key(cell) || times == 0u || times == 255u || f.number - f.wanted.at[number] > 120u) continue;

@@ -2,6 +2,7 @@
 mod agent;
 mod code;
 mod mcp;
+mod pictures;
 mod plan;
 mod rattle;
 mod sdk;
@@ -20,6 +21,7 @@ aero rattle [CRATE..]       only the Rattle half of check
 aero build BIN [--release]  a native Rattle executable, in .aero/bin
 aero run BIN [--release] -- ARGS..
 aero module CRATE           a hot-swappable shared object, in .aero/bin
+aero pictures FOLDER [--keep]   compare its pictures with fixtures/pictures, or keep them there
 aero shaders [--validate]   compile all stages with aero-shader, optionally run spirv-val
 aero sdk                    copy the Rattle compiler and its library into .aero/sdk";
 
@@ -62,6 +64,11 @@ fn run(args: &[String], rest: &[String]) -> Result<(), String> {
                 return Err(answer);
             }
             println!("{answer}");
+            Ok(())
+        }
+        Some("pictures") => {
+            let kept = code::engine().join("fixtures/pictures");
+            println!("{}", pictures::compare(std::path::Path::new(one()?), &kept, args.iter().any(|a| a == "--keep"))?);
             Ok(())
         }
         Some("ship") => {

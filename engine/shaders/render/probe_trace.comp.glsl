@@ -22,7 +22,7 @@ void main() {
     uint grid = number / PROBE_COUNT, i = number % PROBE_COUNT;
     float gap = probe_gap(grid);
     ivec3 corner = probe_corner(f, grid), c = ivec3(i % 24u, (i / 24u) % 16u, i / 384u);
-    ivec3 cell = corner + (c - corner) - PROBES * ivec3(floor(vec3(c - corner) / vec3(PROBES)));
+    ivec3 cell = corner + around_grid(c - corner);
     Probe old = f.probes.at[number];
     vec3 from = probe_place(grid, cell, old.place);
     uint seed = stir(number * 64u + me) ^ stir(f.number * 9781u);
