@@ -6,6 +6,8 @@
 #include "render/around.glsl"
 #ifdef RAYS
 #include "render/trace.glsl"
+#include "render/water.glsl"
+#include "render/water_ray.glsl"
 #endif
 #include "render/fog.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
@@ -45,14 +47,22 @@ void main() {
         // Frosted glass spreads what comes through.
         vec3 a, b;
         sides(way, a, b);
-        float turn = dither(uvec2(pixel), f.number) * 2.0 * PI, r = normal_rough.w * normal_rough.w * sqrt(dither(uvec2(pixel.yx) + 37u, f.number));
+        // Each pixel goes evenly over all ways in time, and its neighbours start elsewhere.
+        vec2 even = fract(vec2(dither(uvec2(pixel), 0u), dither(uvec2(pixel.yx) + 37u, 0u)) + float(f.number & 4095u) * vec2(0.7548776662, 0.5698402910));
+        float turn = even.x * 2.0 * PI, r = normal_rough.w * normal_rough.w * sqrt(even.y);
         way = normalize(way + (a * cos(turn) + b * sin(turn)) * r);
     }
+    vec3 added = vec3(0);
     bool inside = true, is_met = false;
     Found p;
     for (int i = 0; i < 8; i++) {
         Hit hit;
         is_met = trace_to(f, from, way, 1000.0, true, hit);
+        if (f.water_count > 0u) {
+            Wet wet = waters_between(f, from, way, hit.far, seed);
+            added += take * wet.adds;
+            take *= wet.stays;
+        }
         if (!is_met) break;
         p = found(f, hit, from, way);
         Material other = f.materials.at[f.instances.at[hit.instance].material];
@@ -74,11 +84,12 @@ void main() {
             if (inside) first_way = old;
         }
     }
-    seen = take * (is_met ? lit(f, p, way, seed, chance(seed) < 0.1) : fog_between(f, sky_seen(f, way, 0.0), from, way, 1e5, true));
+    seen = added + take * (is_met ? lit(f, p, way, seed, chance(seed) < 0.1) : fog_between(f, sky_seen(f, way, 0.0), from, way, 1e5, true));
 #else
     seen = tint * tint * sky_look(f, way, 0.0).rgb * f.sky_light;
 #endif
+    // One path stands for many, so a spark on it isn't believed as a whole.
+    seen *= min(1.0, 12.0 / (eye_now(f) * luminance(seen) + 1e-6));
     if (f.flat_height <= 0.0) seen *= exp(-fog_sum(f, f.eye.y, at.y, far));
-    vec4 was = imageLoad(images[push.to], pixel);
-    imageStore(images[push.to], pixel, vec4(min(was.rgb + seen * (keeps * m.clear), vec3(6e4)), was.a));
+    imageStore(images[push.to], pixel, vec4(min(seen, vec3(6e4)), keeps * m.clear));
 }

@@ -174,6 +174,8 @@ pub struct FrameData {
     pub tex_table_len: u32,
     pub stream_pad: u32,
     pub sun_above: Vec3,
+    pub water_count: u32,
+    pub waters: u64,
 }
 
 /// Images that rays filled, by their numbers.

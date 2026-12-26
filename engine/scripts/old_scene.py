@@ -179,6 +179,10 @@ if "canal_bounds" in air:
     x0, z0, x1, z1, y = air["canal_bounds"]
     c = np.array(air["water_color"])
     lines.append(f"add water place position={say((x0 + x1) / 2, y - 1, (z0 + z1) / 2)} water half={say((x1 - x0) / 2, 1, (z1 - z0) / 2)} open=1 wave_amp=0.02 wave_freq=3 clear=6 color={say(*c)}")
+if "water_volume" in air:
+    a, b = np.array(air["water_volume"], float).reshape(2, 3)
+    a, b = np.minimum(a, b), np.maximum(a, b)
+    lines.append(f"add tank place position={say(*(a + b) / 2)} water half={say(*(b - a) / 2)} clear=12 color={say(*np.array(air['water_color']))}")
 things = {o["id"]: o for o in doc["objects"]}
 
 

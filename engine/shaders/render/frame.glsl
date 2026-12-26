@@ -206,6 +206,8 @@ layout(buffer_reference, scalar) readonly buffer Frame {
     uint tex_table_len;
     uint stream_pad;
     vec3 sun_above;         // the sun's light before air takes some of it
+    uint water_count;
+    uint64_t waters;        // see water.glsl
 };
 
 layout(buffer_reference, scalar) buffer StreamFeedback { uint at[]; };

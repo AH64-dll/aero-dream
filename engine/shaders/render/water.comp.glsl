@@ -53,6 +53,17 @@ vec3 side_normal(Water w, vec3 p) {
 // Intersects ray `(from, way)` with water `w` up to `max_t`. Returns hit distance `< 0` if missed.
 float intersect_water(Water w, vec3 from, vec3 way, float max_t, bool underwater, out bool is_side) {
     is_side = false;
+    if (!underwater) {
+        // It may come in through a side: of a tank behind no glass, or of a sea that ends.
+        float first, last;
+        if (!water_box_hit(w, w.low_y, w.surf_max + w.wave_amp, from, way, first, last) || first >= max_t) return -1.0;
+        vec3 p = from + way * first;
+        vec4 s = water_sample(w, p.xz);
+        if (first > 0.0 && s.y > WATER_FILM && p.y < s.x && p.y > s.x - s.y - 0.02) {
+            is_side = true;
+            return first;
+        }
+    }
     float pad = w.wave_amp + 0.06;
     float low_y = underwater ? (w.low_y - 0.1) : (w.surf_min - pad);
     float high_y = w.surf_max + pad;
@@ -66,11 +77,6 @@ float intersect_water(Water w, vec3 from, vec3 way, float max_t, bool underwater
     vec4 s = water_sample(w, p.xz);
     bool outside = (p.y > s.x) || (s.y <= WATER_FILM);
 
-    // Ray entered a vertical side of an uncontained water block below its surface.
-    if (!underwater && !outside) {
-        is_side = true;
-        return t_near;
-    }
 
     float prev_t = t;
     bool prev_out = outside;
@@ -298,8 +304,12 @@ void main() {
 
     // Screen-space refraction with foreground occlusion guard.
     float raw_path = is_sky ? (w.clear * 5.0) : max(reach - best_t, 0.0);
+    float leaves_near, leaves;
+    if (water_box_hit(w, w.low_y - 0.1, w.surf_max + w.wave_amp + 0.06, from, way, leaves_near, leaves)) raw_path = min(raw_path, max(leaves - best_t, 0.0));
+    float longest = raw_path;
     vec3 refr_dir = refract(way, n, 0.75);
-    float refr_dist = min(raw_path * 0.45, 1.8);
+    // Seen from the side, things stand at any depth, and all shift alike: otherwise some would be there twice.
+    float refr_dist = best_side ? min(max(leaves - best_t, 0.0) * 0.25, 0.8) : min(raw_path * 0.45, 1.8);
     vec4 refr_clip = f.matrix * vec4(at + refr_dir * refr_dist, 1.0);
     vec2 refr_uv = (refr_clip.xy / max(refr_clip.w, 1e-5)) * 0.5 + 0.5;
     // What lies outside the picture isn't known. It bends less and less towards the sides.
@@ -332,6 +342,7 @@ void main() {
         }
     }
 
+    water_path = min(water_path, longest * 1.3);
     vec3 under_col = look_level(push.behind, SMOOTH_CLAMP, use_uv, 0.0).rgb;
 
     // Animated underwater caustics on submerged geometry.
@@ -415,7 +426,7 @@ void main() {
         float reach_edge = mix(0.06, 0.2, motion_act);
         shore = (1.0 - smoothstep(0.0, reach_edge, near_edge)) * mix(0.18, 0.85, motion_act);
     }
-    float foam_raw = clamp(max(hs.z, shore), 0.0, 1.0);
+    float foam_raw = best_side ? 0.0 : clamp(max(hs.z, shore), 0.0, 1.0);
     if (foam_raw > 0.02) {
         float lacy = water_foam_pattern(at.xz, drift, w.time);
         float foam = smoothstep(0.18, 0.78, foam_raw * 0.85 + (lacy - 0.35) * 0.55) * smoothstep(0.02, 0.25, foam_raw);

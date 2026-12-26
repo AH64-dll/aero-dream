@@ -6,6 +6,8 @@
 #include "render/around.glsl"
 #include "render/trace.glsl"
 #include "render/fog.glsl"
+#include "render/water.glsl"
+#include "render/water_ray.glsl"
 #include "render/mirror.glsl"
 layout(local_size_x = 64) in;
 layout(push_constant, scalar) uniform Push { Frame frame; Picked picked; uint to; uint pass; } push;
@@ -59,6 +61,10 @@ void main() {
     } else {
         came = fog_between(f, sky_seen(f, way, rough * 4.0), from, way, 1e5, true);
         hit.far = 1000.0;
+    }
+    if (f.water_count > 0u) {
+        Wet wet = waters_between(f, from, way, hit.far, seed);
+        came = came * wet.stays + wet.adds;
     }
     imageStore(images[push.to], pixel, vec4(min(came, vec3(6e4)), hit.far));
 }

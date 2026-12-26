@@ -30,7 +30,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const COMPUTE: [&str; 51] = [
+const COMPUTE: [&str; 52] = [
     "render/drawn.comp",
     "render/moved.comp",
     "render/blur.comp",
@@ -60,6 +60,7 @@ const COMPUTE: [&str; 51] = [
     "render/fog.comp",
     "render/fog_sum.comp",
     "render/glass.comp",
+    "render/glass_calm.comp",
     "render/lamps.comp",
     "render/probe_pick.comp",
     "render/probe_trace.comp",
@@ -898,6 +899,8 @@ impl Renderer {
             tex_table_len,
             stream_pad: 0,
             sun_above,
+            water_count: water.count,
+            waters: water.list,
         };
         let frame = c.data(&[frame])?;
         self.frame = frame;
@@ -1056,8 +1059,14 @@ impl Renderer {
             c.barrier(from, to);
         }
         if has_glass {
-            let glass = get("render/glass.comp")?;
-            c.zone("glass", |c| c.dispatch(&glass, &To { frame, to: [lit_to, 0] }, small));
+            let (glass, calm) = (get("render/glass.comp")?, get("render/glass_calm.comp")?);
+            c.zone("glass", |c| {
+                // Nobody needs the lamps' raw light any more.
+                let raw = &targets.lamps[0];
+                c.dispatch(&glass, &To { frame, to: [raw.storage, 0] }, small);
+                c.barrier(from, to);
+                c.dispatch(&calm, &To { frame, to: [raw.texture, lit_to] }, small);
+            });
             c.barrier(from, to);
         }
         if water.count > 0 {
