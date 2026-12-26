@@ -43,7 +43,7 @@ pub fn ls(world: &World, args: &[String]) -> Result<String> {
     let mut lines = Vec::new();
     for word in args {
         // A component's name lists those that have it, unless an entity has that name too.
-        if world.find(word).is_err() && world.table(word).is_ok() {
+        if world.lookup(word).is_none() && world.table(word).is_ok() {
             for e in entities(world, "*", Some(word))? {
                 lines.push(format!("{}: {}", world.name(e), fields(world, e, world.table(word)?.schema())?));
             }

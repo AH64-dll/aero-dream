@@ -92,7 +92,7 @@ fn assign(world: &mut World, e: Entity, component: &str, words: &str, parts: &mu
         return change(world, e, component, field, &value, parts);
     }
     let kind = world.table(component)?.schema().field(field)?.kind;
-    let found = if kind == Kind::Entity { world.find(right).ok() } else { None };
+    let found = if kind == Kind::Entity { world.lookup(right) } else { None };
     let old = world.get(e, component, field)?;
     let read = |kind, words: &str, world: &mut World| {
         Value::parse(kind, words, &mut world.texts, &|_| found).map_err(|why| format!("{component}.{field}: {why}"))
@@ -171,7 +171,7 @@ fn add(world: &mut World, args: &[String], parts: &mut Vec<Back>) -> Result<Stri
     if name.contains(|c| c == '.' || c == '=' || c == '*') {
         return Err(format!("'{name}' isn't a name. Write: add NAME COMPONENT FIELD=VALUE COMPONENT .."));
     }
-    let found = if new.is_some() { None } else { world.find(name).ok() };
+    let found = if new.is_some() { None } else { world.lookup(name) };
     let e = match found {
         Some(e) => e,
         None => {

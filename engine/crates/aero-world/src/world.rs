@@ -142,12 +142,19 @@ impl World {
     }
 
     /// By name, or by index as `#12`.
-    pub fn find(&self, name: &str) -> Result<Entity> {
-        if let Some(index) = name.strip_prefix('#') {
-            let found = index.parse::<u32>().ok().and_then(|i| self.entity(i));
-            return found.ok_or_else(|| format!("no entity '{name}'"));
+    pub fn lookup(&self, name: &str) -> Option<Entity> {
+        match name.strip_prefix('#') {
+            Some(index) => index.parse().ok().and_then(|i| self.entity(i)),
+            None => self.names.get(name).copied(),
         }
-        self.names.get(name).copied().ok_or_else(|| unknown("entity", name, self.names.keys().map(|n| n.as_str())))
+    }
+
+    /// Like `lookup`. If there is none, it looks through all names for one that was meant, which takes long in a
+    /// large world. Only for answers that somebody reads.
+    pub fn find(&self, name: &str) -> Result<Entity> {
+        self.lookup(name).ok_or_else(|| {
+            if name.starts_with('#') { format!("no entity '{name}'") } else { unknown("entity", name, self.names.keys().map(|n| n.as_str())) }
+        })
     }
 
     /// Its name, or `#index`, or `none`.
