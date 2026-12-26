@@ -1,6 +1,6 @@
 # Physics, sixth round
 
-Read `briefs/COMMON5.md`, `notes/physics.md`. You own what you owned in round five; all of it is merged.
+Read `briefs/COMMON6.md`, `notes/physics.md`. You own what you owned in round five; all of it is merged.
 
 **Somebody before you began this round and was stopped.** Look first at what is there (`git log --oneline -15`, your notes, the files you own) before you believe that a point is open.
 

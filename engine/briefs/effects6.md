@@ -1,6 +1,6 @@
 # Effects, sixth round: one cloud, not many balls
 
-Read `briefs/COMMON5.md` and `notes/interface.md`. You own `aero-fx`, `aero-ui`, `aero-render/src/{effects,overlay}.rs`, `aero-app/src/interface.rs`. The interface is good now: leave it alone. The lead looked at your effects at full size:
+Read `briefs/COMMON6.md` and `notes/interface.md`. You own `aero-fx`, `aero-ui`, `aero-render/src/{effects,overlay}.rs`, `aero-app/src/interface.rs`. The interface is good now: leave it alone. The lead looked at your effects at full size:
 
 **Somebody before you began this round and was stopped.** Look first at what is there (`git log --oneline -15`, your notes, the files you own) before you believe that a point is open.
 

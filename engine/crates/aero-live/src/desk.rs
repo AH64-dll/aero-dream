@@ -173,6 +173,11 @@ impl Desk {
         if args.is_empty() {
             return Reply::Now(Ok(String::new()));
         }
+        // Whoever comes from another engine types its words first. That costs no round trip here.
+        if let Some(own) = other_word(&args[0]).filter(|_| !engine.commands().iter().any(|c| c.0 == args[0])) {
+            let rest = &command.trim_start()[args[0].len()..];
+            return self.run(engine, who, role, &format!("{own}{rest}"));
+        }
         let verb = args.remove(0);
         let verb = verb.as_str();
         if role == Role::Player && !matches!(verb, "help" | "more") {
@@ -241,6 +246,17 @@ impl Desk {
             },
         })
     }
+}
+
+fn other_word(verb: &str) -> Option<&'static str> {
+    Some(match verb {
+        "remove" | "delete" | "rm" | "destroy" | "despawn" => "del",
+        "spawn" | "create" | "new" => "add",
+        "list" => "ls",
+        "duplicate" | "clone" => "copy",
+        "screenshot" => "shot",
+        _ => return None,
+    })
 }
 
 fn is_edit(verb: &str) -> bool {

@@ -1,6 +1,6 @@
 # Land, second round: like a place, not like a toy
 
-Read `briefs/COMMON5.md` and `notes/land.md`. You own what you owned in round one; all of it is merged. The lead looked at your pictures at full size. Good: dunes, canyon, grass near the eye. Not good yet:
+Read `briefs/COMMON6.md` and `notes/land.md`. You own what you owned in round one; all of it is merged. The lead looked at your pictures at full size. Good: dunes, canyon, grass near the eye. Not good yet:
 
 **Somebody before you began this round and was stopped.** Look first at what is there (`git log --oneline -15`, your notes, the files you own) before you believe that a point is open.
 

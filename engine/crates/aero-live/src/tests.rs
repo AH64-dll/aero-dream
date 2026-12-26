@@ -89,6 +89,17 @@ fn undo_takes_back_everything() {
 }
 
 #[test]
+fn words_of_other_engines_work() {
+    let (mut d, mut e) = (Desk::new(), fake());
+    say(&mut d, &mut e, "spawn door place light");
+    assert_eq!(say(&mut d, &mut e, "list door"), "door: place | light");
+    say(&mut d, &mut e, "  remove door");
+    assert_eq!(e.world.count(), 0);
+    say(&mut d, &mut e, "undo");
+    assert_eq!(e.world.count(), 1);
+}
+
+#[test]
 fn mistakes_explain_themselves_and_change_nothing() {
     let (mut d, mut e) = (Desk::new(), fake());
     say(&mut d, &mut e, "add door place light");

@@ -1,6 +1,6 @@
 # People, sixth round: a body, not boxes
 
-Read `briefs/COMMON5.md` and `notes/animation.md`. You own `aero-anim`, `aero-app/src/{animation,anim_*,scenes*}.rs`, `aero-render/src/pose.rs`, and the new file(s) of this round in `aero-shape`. All of your last round is merged soon; it moves well. What is missing is somebody to move.
+Read `briefs/COMMON6.md` and `notes/animation.md`. You own `aero-anim`, `aero-app/src/{animation,anim_*,scenes*}.rs`, `aero-render/src/pose.rs`, and the new file(s) of this round in `aero-shape`. All of your last round is merged soon; it moves well. What is missing is somebody to move.
 
 **Somebody before you began this round and was stopped.** Look first at what is there (`git log --oneline -15`, your notes, the files you own) before you believe that a point is open.
 
