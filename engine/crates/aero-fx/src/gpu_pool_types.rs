@@ -248,7 +248,7 @@ pub(crate) fn push_explosion_jobs(
         (ROLE_FLASH, if spare { 2 } else { 3 }),
         (ROLE_FIREBALL, ((base_n as f32 * 0.56 * k) as u32).clamp(18, 92)),
         (ROLE_SHOCK_RING, ((base_n as f32 * 0.42 * k) as u32).clamp(16, 68)),
-        (ROLE_SPARKS, ((base_n as f32 * 0.28 * k) as u32).clamp(10, 48)),
+        (ROLE_SPARKS, ((base_n as f32 * 0.2 * k) as u32).clamp(10, 36)),
         (ROLE_DEBRIS, ((base_n as f32 * 0.11 * k) as u32).clamp(5, 18)),
         (ROLE_SMOKE_COL, ((base_n as f32 * 0.44 * k) as u32).clamp(16, 72)),
         (ROLE_EMBERS, ((base_n as f32 * 0.14 * k) as u32).clamp(6, 26)),

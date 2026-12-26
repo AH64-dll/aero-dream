@@ -291,7 +291,7 @@ void main() {{
         float len = (mode == 14u)
             ? max(sz * 1.45, vlen * 0.22 + sz * 0.8)
             : max(sz * (1.0 + vlen * stretch_k * 0.18), sz);
-        float min_w = (mode == 6u || mode == 8u) ? ((view_z > 24.0 ? 4.6 : 4.2) * max(view_z, 0.25) / (proj_scale * vp_sz.y)) : 0.0;
+        float min_w = (mode == 6u || mode == 8u) ? (3.9 * max(view_z, 0.25) / (proj_scale * vp_sz.y)) : 0.0;
         float w = (mode == 14u) ? max(sz * 0.62, 0.06) : max(sz * 0.60, min_w);
         wp = pos + side * (q.x * w) + dir * (q.y * len);
     }} else {{
@@ -521,7 +521,7 @@ void main() {{
         // Razor-tapered sparks with zero blunt rectangular quad ends!
         vec2 qc = v_uv * 2.0 - 1.0;
         float end_fade = (1.0 - smoothstep(0.42, 1.0, abs(qc.y))) * (1.0 - smoothstep(0.35, 1.0, abs(qc.x)));
-        float spark = exp(-(qc.x * qc.x * 6.5 + qc.y * qc.y * 3.4)) * end_fade;
+        float spark = exp(-(qc.x * qc.x * 3.6 + qc.y * qc.y * 3.4)) * end_fade;
         mask_a = spark;
         float hot = spark * 0.62 * (1.0 - v_misc.x) * (1.0 - v_misc.x);
         rgb = mix(v_col.rgb, vec3(1.0, 0.92, 0.72), hot) * (max(gain, 1.0) * mix(1.75, 0.7, sqrt(v_misc.x)));
