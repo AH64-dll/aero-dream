@@ -119,6 +119,7 @@ impl Show {
         renderer.library = library;
         let size = match window {
             Some(window) => window.pixels(),
+            None if setup.is_sized => setup.size,
             None => [HIDDEN_WIDTH, (HIDDEN_WIDTH * h / w).max(64)],
         };
         let targets = Targets::new(gpu, size, 1.0)?;
@@ -158,6 +159,8 @@ impl Show {
             let cost = self.gpu.timings().total;
             let scale = self.pixels.next(cost, self.scene.look.rate);
             self.targets.set_scale(scale);
+        } else {
+            self.targets.set_scale(self.pixels.scale);
         }
         let mut c = self.gpu.begin()?;
         let start = Instant::now();

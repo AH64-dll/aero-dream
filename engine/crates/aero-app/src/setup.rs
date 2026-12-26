@@ -14,6 +14,8 @@ pub struct Setup {
     pub shaders: PathBuf,
     pub title: String,
     pub size: [u32; 2],
+    /// Asked for in words, so that a hidden game draws that many pixels too, for measuring.
+    pub is_sized: bool,
     /// Without a window agents can still play it and look at it.
     pub hidden: bool,
     /// No sound from the speakers.
@@ -43,6 +45,7 @@ impl Setup {
             shaders: shaders(),
             title: String::new(),
             size: [1280, 720],
+            is_sized: false,
             hidden: false,
             mute: false,
             prefer: Prefer::Fast,
@@ -67,6 +70,7 @@ impl Setup {
                 "--shaders" => out.shaders = value()?.into(),
                 "--size" => {
                     let size = value()?;
+                    out.is_sized = true;
                     let read = size.split_once('x').and_then(|(w, h)| Some([w.parse().ok()?, h.parse().ok()?]));
                     out.size = read.filter(|s: &[u32; 2]| s.iter().all(|n| (64..=8192).contains(n)))
                         .ok_or_else(|| format!("'{size}' isn't a size like 1280x720"))?;
