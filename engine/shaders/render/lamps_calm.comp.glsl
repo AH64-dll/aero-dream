@@ -66,10 +66,18 @@ void main() {
     float radius = max(18.0 / (1.0 + count), 2.2) * clamp(f.size.y / 1080.0, 0.7, 2.0) + 0.8;
     float turned = dither(uvec2(pixel), f.number);
     float weights = 1.0;
+    if (spare_near(f, pixel) != pixel) {
+        // It has no rays in this frame. The next pixel's stand in where no others are found.
+        weights = 1e-3;
+        ivec2 next = min(spare_near(f, pixel), ivec2(f.size) - 1);
+        came.rgb = texelFetch(textures[push.came], next, 0).rgb * weights;
+        whole.rgb = texelFetch(textures[push.whole], next, 0).rgb * weights;
+        sun = texelFetch(textures[push.sun], next, 0).r * weights;
+    }
     // What has been seen often needs less help.
     uint looks = count > 8.0 ? 4u : 8u;
     for (uint i = 0u; i < looks; i++) {
-        ivec2 p = pixel + ivec2(round(disc(i, looks, turned) * radius));
+        ivec2 p = spare_near(f, pixel + ivec2(round(disc(i, looks, turned) * radius)));
         if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, ivec2(f.size)))) continue;
         vec4 c = texelFetch(textures[push.came], p, 0);
         float facing = dot(texelFetch(textures[f.normal], p, 0).xyz, n);
@@ -82,6 +90,8 @@ void main() {
         sun += texelFetch(textures[push.sun], p, 0).r * w;
         weights += w;
     }
+    // What is hardly known changes little.
+    float knows = min(weights, 1.0);
     came.rgb /= weights;
     whole.rgb /= weights;
     sun /= weights;
@@ -90,8 +100,8 @@ void main() {
     float change = max(abs(now_lit - was_lit), abs(sun - old_sun)) - 1.2 / sqrt(weights);
     if (change > 0.0) count *= 1.0 - clamp(change * 3.0, 0.0, 0.8);
     count = min(count, LONGEST - 1.0);
-    float part = 1.0 / (count + 1.0);
+    float part = count < 1.0 ? 1.0 / (count + 1.0) : knows / (count + 1.0);
     imageStore(images[push.to_sun], pixel, vec4(mix(old_sun, sun, part)));
     imageStore(images[push.to_came], pixel, vec4(mix(old_came, came.rgb, part), far));
-    imageStore(images[push.to_whole], pixel, vec4(mix(old_whole, whole.rgb, part), count + 1.0));
+    imageStore(images[push.to_whole], pixel, vec4(mix(old_whole, whole.rgb, part), count + knows));
 }

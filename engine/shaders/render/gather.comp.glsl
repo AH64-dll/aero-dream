@@ -10,7 +10,13 @@ layout(push_constant, scalar) uniform Push { Frame frame; uint came; uint lean; 
 
 void main() {
     Frame f = push.frame;
-    ivec2 small = ivec2(gl_GlobalInvocationID.xy), pixel = small * 2;
+    ivec2 small = spare_of(f, ivec2(gl_GlobalInvocationID.xy)), pixel = small * 2;
+    if ((f.flags & SPARE) != 0u) {
+        ivec2 other = ivec2(small.x ^ 1, small.y);
+        float there = other.x * 2 < int(f.size.x) && other.y * 2 < int(f.size.y) ? texelFetch(textures[f.depth], other * 2, 0).r : 0.0;
+        imageStore(images[push.came], other, vec4(0, 0, 0, there > 0.0 ? min(1.0 / there, 6e4) : 0.0));
+        imageStore(images[push.lean], other, vec4(0));
+    }
     if (any(greaterThanEqual(pixel, ivec2(f.size)))) return;
     float depth = texelFetch(textures[f.depth], pixel, 0).r;
     if (depth <= 0.0) {

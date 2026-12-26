@@ -150,10 +150,14 @@ fn size_of(m: &Mat4) -> f32 {
 pub(crate) fn ray_instance(structure: u64, rows: &Rows, number: u32, material: &MaterialData) -> RayInstance {
     let [a, b, c] = rows.map(|r| Vec3::new(r.x, r.y, r.z));
     let is_flat = a.dot(b.cross(c)).abs() < 1e-12;
-    let is_holed = material.flags & (HOLES | THIN) != 0 || material.clear > 0.5;
+    let is_glass = material.clear > 0.5;
+    // Without a picture, nothing can have holes.
+    let is_holed = material.flags & (HOLES | THIN) != 0 && (material.images[0] != 0 || material.color.w < 1.0) || is_glass;
+    // Rays that go through glass anyway never even meet it. Matches trace.glsl.
+    let mask = if is_glass { 2 } else { 1 };
     RayInstance {
         rows: rows.map(|r| r.to_array()),
-        number_mask: number & 0xff_ffff | 0xff00_0000,
+        number_mask: number & 0xff_ffff | mask << 24,
         flags: if is_holed { RayInstance::HOLED } else { RayInstance::FLAGS },
         structure: if is_flat { 0 } else { structure },
     }

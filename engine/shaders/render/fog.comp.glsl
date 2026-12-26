@@ -96,8 +96,9 @@ void main() {
             old = texelFetch(texture_volumes[push.before], nearest, 0).a < 1.0 ? vec4(0) : old;
         }
     }
-    // Those that are known well take turns.
-    if (old.a >= 6.0 && ((cell.x + cell.y + cell.z + f.number) & 1u) != 0u) {
+    // Those that are known well take turns, whole groups at once: a group is as slow as its slowest lane.
+    uvec3 group = gl_WorkGroupID;
+    if (old.a >= 6.0 && ((group.x + group.y * 3u + group.z * 5u + f.number) & ((f.flags & SPARE) != 0u ? 3u : 1u)) != 0u) {
         imageStore(image_volumes[push.to], ivec3(cell), old);
         return;
     }
@@ -130,7 +131,7 @@ void main() {
     if (weight > 0.0) {
         float reaches = 1.0;
 #ifdef RAYS
-        if (chosen_far > 0.0) reaches = gets_through(f, at, chosen, chosen_far);
+        if (chosen_far > 0.0) reaches = is_blocked(f, at, chosen, chosen_far) ? 0.0 : 1.0;
 #endif
         light += f.fog_color * power * (sum / weight * reaches);
     }

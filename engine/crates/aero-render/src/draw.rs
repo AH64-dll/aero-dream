@@ -102,6 +102,8 @@ pub struct Renderer {
     pub library: Library,
     /// Waits until everything is loaded, so that no picture has gaps. Games that people play go on meanwhile.
     pub waits: bool,
+    /// Only half of the rays that look for light.
+    pub spares: bool,
     maps: crate::assets::Maps,
     textures: Textures,
     /// What is wrong with files that are in use.
@@ -283,7 +285,7 @@ impl Renderer {
         let white = gpu.image(&ImageDesc { width: 1, height: 1, ..Default::default() })?;
         gpu.now(|c| c.write_image(&white, 0, 0, &[255; 4]))?;
         let (letters, effects) = (Letters::new(gpu)?, Effects::new(gpu)?);
-        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, effects, airs: Default::default(), waters: Default::default(), grounds: Default::default(), plants: Plants::default(), plant_atlases: None, impostor_atlas: None, foliage_pixels: None, has_effects: false, library: Default::default(), waits: true, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), poses: Default::default(), book, lists: None, skies, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
+        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, effects, airs: Default::default(), waters: Default::default(), grounds: Default::default(), plants: Plants::default(), plant_atlases: None, impostor_atlas: None, foliage_pixels: None, has_effects: false, library: Default::default(), waits: true, spares: false, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), poses: Default::default(), book, lists: None, skies, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
     }
 
     /// What is left of broken trees.
@@ -843,7 +845,7 @@ impl Renderer {
             number: targets.frames,
             light_count: lights.len() as u32,
             chunk_count: lists_at.chunk_count,
-            flags: if targets.frames == 0 { FIRST_FRAME } else { 0 } | if kept.has_rich { RICH } else { 0 },
+            flags: if targets.frames == 0 { FIRST_FRAME } else { 0 } | if kept.has_rich { RICH } else { 0 } | if kept.has_glass { GLASS } else { 0 } | if self.spares { SPARE } else { 0 },
             most_clusters: lists.room,
             cascades: squares.map(|s| Vec4::new(s.1, s.2, 0.0, 0.0)),
             meshes: lists_at.meshes,
@@ -910,6 +912,8 @@ impl Renderer {
         c.barrier(Commands::RASTER, Commands::COMPUTE);
         let (from, to) = COMPUTE_TO_COMPUTE;
         let (small, full) = (groups(targets.size), groups(targets.output_size));
+        // One lane for each pixel that has rays.
+        let raying = |[w, h]: [u32; 2]| groups([if self.spares { w.div_ceil(2) } else { w }, h]);
 
         let (surface, half) = (get("render/surface.comp")?, get("render/half.comp")?);
         c.zone("surface", |c| {
@@ -983,7 +987,7 @@ impl Renderer {
             let trace = get("render/lamps.comp")?;
             let calm = get("render/lamps_calm.comp")?;
             let raw = [targets.lamps[0], targets.lamps[1], targets.sun_seen[0]];
-            c.zone("direct", |c| c.dispatch(&trace, &To { frame, to: raw.map(|i| i.storage) }, small));
+            c.zone("direct", |c| c.dispatch(&trace, &To { frame, to: raw.map(|i| i.storage) }, raying(targets.size)));
             c.barrier(from, to);
             c.zone("direct calm", |c| {
                 let ([a, b], [old_a, old_b]) = (targets.lamps, targets.lamps_calm[last]);
@@ -996,8 +1000,9 @@ impl Renderer {
             let (pick, trace) = (get("render/probe_pick.comp")?, get("render/probe_trace.comp")?);
             let (gather, calm) = (get("render/gather.comp")?, get("render/gather_calm.comp")?);
             let ([a, b], [old_a, old_b], [to_a, to_b]) = (targets.gathered[0], targets.gathered[1 + last], targets.gathered[1 + this]);
-            let half = groups(targets.size.map(|n| n.div_ceil(2)));
-            c.zone("gather", |c| c.dispatch(&gather, &To { frame, to: [a.storage, b.storage] }, half));
+            let half = targets.size.map(|n| n.div_ceil(2));
+            c.zone("gather", |c| c.dispatch(&gather, &To { frame, to: [a.storage, b.storage] }, raying(half)));
+            let half = groups(half);
             c.barrier(from, to);
             c.zone("gather calm", |c| c.dispatch(&calm, &To { frame, to: [a.texture, b.texture, old_a.texture, old_b.texture, to_a.storage, to_b.storage] }, half));
             let smooth = get("render/gather_smooth.comp")?;
@@ -1025,7 +1030,7 @@ impl Renderer {
                 let [raw, old, new] = [targets.mirror[0].texture, targets.mirror[1 + last].texture, targets.mirror[1 + this].storage];
                 c.dispatch(&calm, &To { frame, to: [raw, old, targets.lamps_calm[last][0].texture, new] }, small);
             });
-            c.zone("probes", |c| targets.probes.refresh(c, &pick, &trace, frame));
+            c.zone("probes", |c| targets.probes.refresh(c, &pick, &trace, frame, self.spares));
         }
         c.barrier(from, to);
         if air.count > 0 {

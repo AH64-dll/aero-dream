@@ -84,7 +84,7 @@ impl Show {
             screen,
             gpu,
             window,
-            pixels: Pixels::new(setup.scale),
+            pixels: Pixels::new(setup.scale, setup.spare),
             size,
             shots: 0,
             reported: Vec::new(),
@@ -157,11 +157,10 @@ impl Show {
         let eye = self.scene.eye(None, part);
         if self.window.is_some() {
             let cost = self.gpu.timings().total;
-            let scale = self.pixels.next(cost, self.scene.look.rate);
-            self.targets.set_scale(scale);
-        } else {
-            self.targets.set_scale(self.pixels.scale);
+            self.pixels.next(cost, self.scene.look.rate);
         }
+        self.targets.set_scale(self.pixels.scale);
+        self.renderer.spares = self.pixels.spares;
         let mut c = self.gpu.begin()?;
         let start = Instant::now();
         let sights = if sync || !asks { Vec::new() } else { self.sights.hear(&self.scene) };
@@ -223,6 +222,7 @@ impl Show {
         let name = |s: &Sight| seen(&game.world, s, None).map(|s| s.name);
         let name: Option<&dyn Fn(&Sight) -> Option<String>> = if shot.names { Some(&name) } else { None };
         self.renderer.waits = true;
+        self.renderer.spares = self.pixels.always_spares;
         if shot.in_words {
             let own = self.player_in_view(&game.world, &eye).filter(|_| from.is_none());
             let all = std::cell::RefCell::new(Vec::new());

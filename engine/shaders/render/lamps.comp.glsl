@@ -5,19 +5,25 @@
 #include "render/bsdf.glsl"
 #include "render/around.glsl"
 #include "render/trace.glsl"
-// How much light from a direction comes out at a point on the far side of a waxy thing.
-float gets_out(Frame f, vec3 at, vec3 n, float off, vec3 way, float reach, uint own, float waxy) {
-    vec3 from = at - n * off;
-    Hit hit;
-    float thick = 0.0;
-    if (trace(f, from, way, reach, hit)) {
-        // Something else is right behind it.
-        if (hit.instance != own) return 0.0;
-        thick = hit.far;
+// How much light from a direction gets to a point, and on the far side of a waxy thing, how much of that comes out again.
+float gets_to(Frame f, vec3 at, vec3 n, float off, vec3 way, float reach, bool is_far_side, uint own, float waxy) {
+    vec3 from = at + n * off;
+    float part = 1.0;
+    if (is_far_side) {
+        from = at - n * off;
+        Hit hit;
+        float thick = 0.0;
+        if (trace(f, from, way, reach, hit)) {
+            // Something else is right behind it.
+            if (hit.instance != own) return 0.0;
+            thick = hit.far;
+        }
+        part = wanders(thick, waxy);
+        if (part < 0.01) return 0.0;
+        from += way * (thick + 2.0 * off);
+        reach = max(reach - thick - 2.0 * off, 0.0);
     }
-    float light = wanders(thick, waxy);
-    if (light < 0.01) return 0.0;
-    return light * gets_through(f, from + way * (thick + 2.0 * off), way, max(reach - thick - 2.0 * off, 0.0));
+    return part * gets_through(f, from, way, reach);
 }
 
 layout(local_size_x = 8, local_size_y = 8) in;
@@ -25,7 +31,13 @@ layout(push_constant, scalar) uniform Push { Frame frame; uint came; uint whole;
 
 void main() {
     Frame f = push.frame;
-    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 pixel = spare_of(f, ivec2(gl_GlobalInvocationID.xy));
+    if ((f.flags & SPARE) != 0u) {
+        ivec2 other = ivec2(pixel.x ^ 1, pixel.y);
+        float there = other.x < int(f.size.x) && other.y < int(f.size.y) ? texelFetch(textures[f.depth], other, 0).r : 0.0;
+        imageStore(images[push.came], other, vec4(0, 0, 0, there > 0.0 ? min(1.0 / there, 6e4) : 0.0));
+        imageStore(images[push.whole], other, vec4(0));
+    }
     if (any(greaterThanEqual(pixel, ivec2(f.size)))) return;
     float depth = texelFetch(textures[f.depth], pixel, 0).r;
     vec3 came = vec3(0), whole = vec3(0);
@@ -48,7 +60,7 @@ void main() {
             sides(f.sun, a, b);
             float turn = even.x * 2.0 * PI, r = sqrt(even.y) * f.sun_size;
             vec3 way = normalize(f.sun + (a * cos(turn) + b * sin(turn)) * r);
-            sun = dot(n, f.sun) > 0.0 ? gets_through(f, from, way, 1000.0) : gets_out(f, at, n, off, way, 1000.0, own, waxy);
+            sun = gets_to(f, at, n, off, way, 1000.0, dot(n, f.sun) <= 0.0, own, waxy);
         }
         uvec2 near = lamps_near(f, at);
         float sum = 0.0, weight = 0.0;
@@ -75,8 +87,9 @@ void main() {
             float far = length(to);
             // Things right at the lamp, like its own bulb, don't hide it.
             float reach = far - max(light.size * 1.5, 0.08);
-            if (dot(n, l) > 0.0 || waxy <= 0.0) came = reach <= 0.0 ? whole : whole * gets_through(f, from, to / far, reach);
-            else came = whole * gets_out(f, at, n, off, to / far, max(reach, 0.0), own, waxy);
+            bool is_far_side = dot(n, l) <= 0.0 && waxy > 0.0;
+            came = whole;
+            if (reach > 0.0 || is_far_side) came *= gets_to(f, at, n, off, to / far, max(reach, 0.0), is_far_side, own, waxy);
         }
     }
     // The distance goes along, to tell later whether a pixel shows the same thing.

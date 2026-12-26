@@ -50,9 +50,16 @@ void main() {
     float radius = max(34.0 / (1.0 + count * 0.35), 5.0) * clamp(f.size.y / 1080.0, 0.7, 2.0) + 1.0;
     float turned = dither(uvec2(small), f.number + 11u);
     float weights = 1.0;
+    if (spare_near(f, small) != small) {
+        // It has no ray in this frame. The next pixel's stands in where no others are found.
+        weights = 1e-3;
+        ivec2 next = min(spare_near(f, small), end - 1);
+        came = texelFetch(textures[push.came], next, 0) * weights;
+        lean = texelFetch(textures[push.lean], next, 0) * weights;
+    }
     vec4 sum_came = came, sum_lean = lean;
     for (uint i = 0u; i < 12u; i++) {
-        ivec2 p = small + ivec2(round(disc(i, 12u, turned) * radius));
+        ivec2 p = spare_near(f, small + ivec2(round(disc(i, 12u, turned) * radius)));
         if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, end))) continue;
         vec4 c = texelFetch(textures[push.came], p, 0);
         if (c.a <= 0.0) continue;
@@ -78,7 +85,7 @@ void main() {
     float change = abs(luminance(now) - luminance(old_came.rgb)) / max(max(luminance(now), luminance(old_came.rgb)), 1e-5);
     if (weights > 6.0 && change > 0.75) count *= 0.8;
     count = min(count, LONGEST - 1.0);
-    float part = 1.0 / (count + 1.0);
+    float knows = count < 1.0 ? 1.0 : min(weights, 1.0), part = knows / (count + 1.0);
     imageStore(images[push.to_came], small, vec4(mix(old_came.rgb, now, part), far));
-    imageStore(images[push.to_lean], small, vec4(mix(old_lean.xyz, now_lean, part), count + 1.0));
+    imageStore(images[push.to_lean], small, vec4(mix(old_lean.xyz, now_lean, part), count + knows));
 }

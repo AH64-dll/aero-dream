@@ -30,10 +30,12 @@ pub struct Setup {
     pub guard: bool,
     /// Parts of the output's width that are really drawn.
     pub scale: f32,
+    /// Half of the rays from the start, as when the GPU can't keep up.
+    pub spare: bool,
 }
 
 pub const USAGE: &str = "aero-run FOLDER [--hidden] [--size 1280x720] [--gpu fast|integrated|software] \
-[--module NAME=FILE.so] [--shaders FOLDER] [--scale 0.5] [--no-vsync] [--no-rays] [--mute] [--no-guard] [--validate] [--live]
+[--module NAME=FILE.so] [--shaders FOLDER] [--scale 0.5] [--spare] [--no-vsync] [--no-rays] [--mute] [--no-guard] [--validate] [--live]
 FOLDER/start.aero holds the commands that build the first world.";
 
 impl Setup {
@@ -55,6 +57,7 @@ impl Setup {
             modules: Vec::new(),
             guard: true,
             scale: 1.0,
+            spare: false,
         };
         let mut args = args.iter();
         while let Some(arg) = args.next() {
@@ -66,6 +69,7 @@ impl Setup {
                 "--validate" => out.validate = true,
                 "--no-rays" => out.no_rays = true,
                 "--no-vsync" => out.vsync = false,
+                "--spare" => out.spare = true,
                 "--no-guard" => out.guard = false,
                 "--shaders" => out.shaders = value()?.into(),
                 "--size" => {

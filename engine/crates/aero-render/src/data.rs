@@ -231,6 +231,10 @@ pub struct LookData {
 pub const FIRST_FRAME: u32 = 1;
 /// Some material has a coat, fuzz or wax.
 pub const RICH: u32 = 2;
+/// Something lets light through.
+pub const GLASS: u32 = 4;
+/// Only half of the rays.
+pub const SPARE: u32 = 8;
 
 pub fn rows(m: &Mat4) -> Rows {
     let t = m.transpose();

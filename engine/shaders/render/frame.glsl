@@ -264,7 +264,7 @@ void write_feedback(Frame f, ivec2 pixel, uint fb_entry) {
     }
 }
 
-const uint FIRST_FRAME = 1, RICH = 2;
+const uint FIRST_FRAME = 1, RICH = 2, GLASS = 4, SPARE = 8;
 // Smoother surfaces than the first mirror with rays of their own, rougher ones than the last guess from gathered light.
 const float MIRROR_START = 0.32, MIRROR_END = 0.42;
 
@@ -353,3 +353,8 @@ vec3 sky_direction(vec2 uv) {
     float r = sqrt(max(1.0 - up * up, 0.0));
     return vec3(sin(a) * r, up, -cos(a) * r);
 }
+
+// To spare work, every second pixel of a row has rays in one frame, and the others in the next. `lane` counts those with some.
+ivec2 spare_of(Frame f, ivec2 lane) { return (f.flags & SPARE) == 0u ? lane : ivec2(lane.x * 2 + int((uint(lane.y) + f.number) & 1u), lane.y); }
+// The nearest pixel that has rays now.
+ivec2 spare_near(Frame f, ivec2 p) { return (f.flags & SPARE) == 0u ? p : ivec2((p.x & ~1) + int((uint(p.y) + f.number) & 1u), p.y); }
