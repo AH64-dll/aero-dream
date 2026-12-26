@@ -78,17 +78,37 @@ impl Desk {
         self.calls.push(Call { id, who, role, left, out, waiting: None, has_edited: false });
     }
 
-    /// Startup has no event loop to finish asynchronous commands or fetch more pages.
-    /// Runs a whole file of commands at once, before the game begins.
+    /// Runs a whole file of commands at once, before the game begins, when nothing can finish later or be read page by page.
+    /// Things may be named before the line that adds them.
     pub fn startup(&mut self, engine: &mut dyn Engine, text: &str) -> Result<()> {
-        for command in commands(text) {
-            match self.run(engine, "start", Role::Builder, &command) {
-                Reply::Now(Ok(_)) => {}
-                Reply::Now(Err(why)) => return Err(format!("{command}: {why}")),
-                Reply::Later(_) | Reply::Edit(_) => return Err(format!("needs a running game: {command}")),
+        let mut left = commands(text);
+        loop {
+            let (count, mut early) = (left.len(), Vec::new());
+            let mut whys = Vec::new();
+            for command in left {
+                match self.run(engine, "start", Role::Builder, &command) {
+                    Reply::Now(Ok(_)) => {}
+                    Reply::Now(Err(why)) => {
+                        let missing = why.split("no entity '").nth(1).and_then(|w| w.split('\'').next()).map(String::from);
+                        let why = format!("{command}: {why}");
+                        let Some(missing) = missing else { return Err(why) };
+                        whys.push((missing, why));
+                        early.push(command);
+                    }
+                    Reply::Later(_) | Reply::Edit(_) => return Err(format!("needs a running game: {command}")),
+                }
             }
+            if early.is_empty() {
+                return Ok(());
+            }
+            if early.len() == count {
+                // The one to blame waits for a thing that no other line adds.
+                let is_added = |name: &str| early.iter().any(|c| c.split_whitespace().nth(1) == Some(name));
+                let at = whys.iter().position(|(missing, _)| !is_added(missing)).unwrap_or(0);
+                return Err(whys.swap_remove(at).1);
+            }
+            left = early;
         }
-        Ok(())
     }
 
     /// The reply that a `Reply::Later` promised.

@@ -173,6 +173,7 @@ pub struct FrameData {
     pub feedback_rows: u32,
     pub tex_table_len: u32,
     pub stream_pad: u32,
+    pub sun_above: Vec3,
 }
 
 /// Images that rays filled, by their numbers.
@@ -187,7 +188,7 @@ pub struct TracedImages {
     pub gathered: u32,
     pub gathered_lean: u32,
     pub sun_seen: u32,
-    pub pad: u32,
+    pub cloud_shade: u32,
 }
 
 /// Numbers of images in the shaders' tables.

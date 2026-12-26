@@ -23,7 +23,7 @@ float fog_phase(float g, float c) { return (1.0 - g * g) / (4.0 * PI * pow(max(1
 
 // Fog's own light under an open sky.
 vec3 fog_open(Frame f) {
-    vec3 up = textureLod(sampler2D(textures[f.sky], samplers[SMOOTH_REPEAT]), sky_uv(vec3(0, 1, 0)), 5.0).rgb;
+    vec3 up = sky_look(f, vec3(0, 1, 0), 5.0).rgb;
     return f.fog_color * (luminance(up) * 1.5 * f.sky_light);
 }
 // And what it sends on where the sun shines on it, most of it forwards. A little more than once scattered, since light

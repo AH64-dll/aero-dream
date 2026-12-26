@@ -193,7 +193,7 @@ layout(buffer_reference, scalar) readonly buffer Frame {
     uint gathered;      // light from everywhere at every second pixel, or 0
     uint gathered_lean;
     uint sun_seen;      // 0 if shadows come from the shadow image
-    uint pad;
+    uint cloud_shade;   // a map of the light that clouds let through, or 0
     vec2 size_before;   // of the last frame, which may have had more or fewer pixels
     uint64_t airs;      // boxes of smoke, see air.glsl
     uint air_count;
@@ -205,6 +205,7 @@ layout(buffer_reference, scalar) readonly buffer Frame {
     uint feedback_rows;
     uint tex_table_len;
     uint stream_pad;
+    vec3 sun_above;         // the sun's light before air takes some of it
 };
 
 layout(buffer_reference, scalar) buffer StreamFeedback { uint at[]; };
@@ -302,6 +303,11 @@ float exposed(float seen, float more) {
 
 float luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 
+// Light as the eye takes it now: mixing it in this shape keeps one spark from ruling its neighbours, by day and by night.
+float eye_now(Frame f) { return (f.flags & FIRST_FRAME) != 0u ? 1.0 : exposed(f.meter.light, f.exposure); }
+vec3 calm(vec3 c, float eye) { c *= eye; return c / (1.0 + luminance(c)); }
+vec3 excite(vec3 c, float eye) { return c / max(1.0 - luminance(c), 1e-3) / eye; }
+
 // Different in each pixel and frame, and spread evenly among neighbours.
 float dither(uvec2 pixel, uint frame) {
     vec2 p = vec2(pixel) + 5.588238 * float(frame % 64u);
@@ -319,6 +325,24 @@ vec2 disc(uint i, uint count, float turned) {
 vec2 sky_uv(vec3 d) {
     float up = clamp(d.y, -1.0, 1.0);
     return vec2(atan(d.x, -d.z) / (2.0 * PI) + 0.5, 0.5 - 0.5 * sign(up) * sqrt(abs(up)));
+}
+// What is seen of the sky in a direction, with clouds. In `a` how much of the sun gets through them.
+// Levels count from an image of 256 pixels all around; 0 is as sharp as it gets.
+vec4 sky_look(Frame f, vec3 way, float level) {
+    return textureLod(sampler2D(textures[f.sky], samplers[SMOOTH_REPEAT]), sky_uv(way), level < 1.0 ? level * 4.0 : level + 3.0);
+}
+// The sun itself, for eyes and mirrors.
+vec3 sun_look(Frame f, vec3 way, float open) {
+    float edge = cos(max(f.sun_size, 0.004));
+    return f.sun_color * 12.0 * smoothstep(edge - 0.000004, edge + 0.000008, dot(way, f.sun)) * smoothstep(-0.01, 0.02, f.sun.y) * open;
+}
+// How much sunlight clouds let through to a place. Matches skies.rs.
+const int SHADE_SIZE = 256;
+const float SHADE_CELL = 40.0, SHADE_HEIGHT = 1400.0;
+float cloud_shade(Frame f, vec3 at) {
+    if (f.cloud_shade == 0u) return 1.0;
+    vec2 p = at.xz + f.sun.xz * ((SHADE_HEIGHT - at.y) / max(f.sun.y, 0.12));
+    return textureLod(sampler2D(textures[f.cloud_shade], samplers[SMOOTH_REPEAT]), p / (float(SHADE_SIZE) * SHADE_CELL), 0.0).r;
 }
 vec3 sky_direction(vec2 uv) {
     float v = 1.0 - 2.0 * uv.y;

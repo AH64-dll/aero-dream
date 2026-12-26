@@ -4,8 +4,6 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(push_constant, scalar) uniform Push { Frame frame; uint to; uint also; uint depth; uint cover; uint cover_before; } push;
 
-vec3 calm(vec3 c) { return c / (1.0 + luminance(c)); }
-vec3 excite(vec3 c) { return c / max(1.0 - luminance(c), 1e-3); }
 vec3 to_y(vec3 c) { return vec3(dot(c, vec3(0.25, 0.5, 0.25)), dot(c, vec3(0.5, 0, -0.5)), dot(c, vec3(-0.25, 0.5, -0.25))); }
 vec3 from_y(vec3 c) { return vec3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
 
@@ -28,6 +26,7 @@ void main() {
     Frame f = push.frame;
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(pixel, ivec2(f.output_size)))) return;
+    float eye = eye_now(f);
     vec2 uv = (vec2(pixel) + 0.5) / f.output_size;
     // Where this output pixel is among the pixels that were drawn, whose centres were moved.
     vec2 at = uv * f.size - f.jitter;
@@ -40,7 +39,7 @@ void main() {
     for (int y = -1; y <= 1; y++) {
         for (int x = -1; x <= 1; x++) {
             ivec2 p = clamp(middle + ivec2(x, y), ivec2(0), end);
-            vec3 c = to_y(calm(texelFetch(textures[f.light], p, 0).rgb));
+            vec3 c = to_y(calm(texelFetch(textures[f.light], p, 0).rgb, eye));
             vec2 off = (vec2(middle + ivec2(x, y)) + 0.5 - at) * narrow;
             float w = exp(-2.29 * dot(off, off));
             sum += c * w;
@@ -64,7 +63,7 @@ void main() {
     // How much of this pixel is something solid, and not sky.
     cover = nearest <= 0.0 ? 0.0 : least > 0.0 ? 1.0 : cover / max(weights, 1e-5);
     if ((f.flags & FIRST_FRAME) == 0u && all(greaterThan(before, vec2(0))) && all(lessThan(before, vec2(1)))) {
-        vec3 history = to_y(calm(old(before, f.output_size)));
+        vec3 history = to_y(calm(old(before, f.output_size), eye));
         float moved = length(motion * f.output_size);
         // What isn't near today's colours is old news. A still picture may keep more.
         vec3 room = spread * mix(1.6, 1.0, clamp(moved * 0.5, 0.0, 1.0)) + 0.002;
@@ -77,7 +76,7 @@ void main() {
         result = mix(history, now, part);
         if (push.cover_before != 0u && nearest > 0.0 && least < 1.0) cover = mix(look_level(push.cover_before, SMOOTH_CLAMP, before, 0.0).r, cover, part);
     }
-    vec4 joined = vec4(excite(clamp(from_y(result), vec3(0), vec3(0.9999))), count);
+    vec4 joined = vec4(excite(clamp(from_y(result), vec3(0), vec3(0.9999)), eye), count);
     imageStore(images[push.to], pixel, joined);
     // Sprites and particles go on top of a copy, so that later frames don't remember them.
     if (push.also != 0u) {

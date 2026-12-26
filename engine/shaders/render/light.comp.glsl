@@ -23,7 +23,7 @@ float through_smoke(vec3 at, uvec2 pixel) {
 
 vec3 sky_from(vec3 way, float level) {
     Frame f = push.frame;
-    return textureLod(sampler2D(textures[f.sky], samplers[SMOOTH_REPEAT]), sky_uv(way), level).rgb;
+    return sky_look(f, way, level).rgb;
 }
 
 #ifndef RAYS
@@ -173,10 +173,8 @@ void main() {
     }
     vec3 result;
     if (depth <= 0.0) {
-        result = sky_from(-v, 0.0);
-        float toward = dot(-v, f.sun);
-        float edge = cos(max(f.sun_size, 0.004));
-        result += f.sun_color * 12.0 * smoothstep(edge - 0.000004, edge + 0.000008, toward) * smoothstep(-0.01, 0.02, f.sun.y) * (1.0 - f.clouds);
+        vec4 sky = sky_look(f, -v, 0.0);
+        result = sky.rgb * f.sky_light + sun_look(f, -v, sky.a);
     } else {
         vec4 color = texelFetch(textures[f.color], pixel, 0);
         color.rgb *= color.rgb;
@@ -196,7 +194,7 @@ void main() {
             float lit = dot(n, f.sun) > 0.0 ? sun_shadow(at, n, uvec2(pixel)) : sun_through(at, n, uvec2(pixel), rich.waxy);
 #endif
             if (f.air_count > 0u && lit > 0.0) lit *= through_smoke(at, uvec2(pixel));
-            result += lit * (is_rich ? surface_rich(n, v, f.sun, matt, shine, rough, rich) : surface(n, v, f.sun, matt, shine, rough)) * f.sun_color * smoothstep(-0.05, 0.02, f.sun.y);
+            result += lit * (is_rich ? surface_rich(n, v, f.sun, matt, shine, rough, rich) : surface(n, v, f.sun, matt, shine, rough)) * f.sun_color * (smoothstep(-0.05, 0.02, f.sun.y) * cloud_shade(f, at));
         }
         uvec2 near = lamps_near(f, at);
         vec3 lamps = vec3(0);

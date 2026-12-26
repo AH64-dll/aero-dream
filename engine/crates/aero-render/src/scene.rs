@@ -3,7 +3,7 @@ use crate::camera::Eye;
 use crate::data::LightData;
 use crate::marks::MarkSeen;
 use crate::things::{Changes, Things, Tracks};
-use aero_math::{cos, sin, Affine, Quat, Vec3};
+use aero_math::{cos, exp, sin, Affine, Quat, Vec3};
 use aero_script::{row_of, rows, Camera, Component, Effect, Label, Light, Look, Mark, Place, Sky, Smoke, Sprite, Water};
 use aero_world::{Entity, World};
 use std::collections::BTreeMap;
@@ -220,23 +220,24 @@ impl Scene {
         Affine { rotation: (place.rotation * turn).normalize(), ..place }
     }
 
-    /// The direction to the sun or moon, its colour, and how large it is.
-    pub fn sun(&self, part: f32) -> (Vec3, Vec3, f32) {
+    /// The sun, or the moon at night.
+    pub fn sun(&self, part: f32) -> Sun {
         if let Some((e, l)) = self.lights.iter().find(|l| l.1.kind == 2) {
             if let Some(place) = self.place(*e, part) {
-                let color = Vec3::new(light(l.color.x), light(l.color.y), light(l.color.z));
-                return (place.rotation * Vec3::Z, color * (l.power * 0.2), (l.size * 0.1).max(0.004));
+                // One that a game made by hand has the colour it shall have down here.
+                let color = Vec3::new(light(l.color.x), light(l.color.y), light(l.color.z)) * (l.power * 0.2);
+                return Sun { way: place.rotation * Vec3::Z, color, above: color, size: (l.size * 0.1).max(0.004) };
             }
         }
         let a = (self.sky.hour - 6.0) / 12.0 * std::f32::consts::PI;
-        let sun = Vec3::new(cos(a), sin(a) * 0.92, 0.38).normalize();
-        if sun.y > -0.06 {
-            (sun, Vec3::new(1.0, 0.96, 0.9) * 20.0, 0.012)
-        } else {
-            // The moon stands across from the sun.
-            let moon = Vec3::new(-sun.x, (-sun.y).max(0.25), 0.45).normalize();
-            (moon, Vec3::new(0.55, 0.7, 1.0) * 0.12, 0.012)
+        let way = Vec3::new(cos(a), sin(a) * 0.92, 0.38).normalize();
+        if way.y > -0.06 {
+            return Sun { way, color: ABOVE * air_leaves(way.y), above: ABOVE, size: 0.012 };
         }
+        // The moon stands across from the sun.
+        let way = Vec3::new(-way.x, (-way.y).max(0.25), 0.45).normalize();
+        let color = Vec3::new(0.55, 0.7, 1.0) * 0.12;
+        Sun { way, color, above: color, size: 0.012 }
     }
 
     pub fn lights(&self, part: f32) -> Vec<LightData> {
@@ -267,6 +268,42 @@ pub(crate) fn light(c: f32) -> f32 {
 }
 
 /// Fog's colour, the part that it takes in each metre, and how much thinner it gets with each metre of height.
+pub struct Sun {
+    /// Towards it.
+    pub way: Vec3,
+    /// Its light on the ground, and above the air, which takes some of it.
+    pub color: Vec3,
+    pub above: Vec3,
+    /// Half of its width, in radians.
+    pub size: f32,
+}
+
+/// Sunlight above the air, so that about (1, 0.96, 0.9) * 20 of it arrives when the sun is high.
+const ABOVE: Vec3 = Vec3::new(21.2, 22.2, 23.6);
+
+/// The part of sunlight that gets through the air to the ground: less, and redder, the lower the sun. Matches sky_air.glsl.
+fn air_leaves(up: f32) -> Vec3 {
+    const GROUND: f32 = 6_360_000.0;
+    let up = up.max(0.0);
+    let far = |height: f32| {
+        let b = GROUND * up;
+        (b * b + 2.0 * GROUND * height + height * height).sqrt() - b
+    };
+    let (mut rayleigh, mut mie, mut ozone, mut last) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    for i in 1..=16 {
+        // Lower air is thicker and needs finer steps.
+        let part = i as f32 / 16.0;
+        let next = 100_000.0 * part * part;
+        let (wide, height) = (far(next) - far(last), (last + next) * 0.5);
+        rayleigh += exp(-height / 8000.0) * wide;
+        mie += exp(-height / 1200.0) * wide;
+        ozone += (1.0 - (height - 25_000.0).abs() / 15_000.0).max(0.0) * wide;
+        last = next;
+    }
+    let left = |r: f32, o: f32| exp(-(r * rayleigh + 4.44e-6 * mie + o * ozone));
+    Vec3::new(left(5.802e-6, 0.65e-6), left(13.558e-6, 1.881e-6), left(33.1e-6, 0.085e-6))
+}
+
 pub fn fog(sky: &Sky) -> (Vec3, f32, f32) {
     let c = sky.fog_color;
     let lost = if sky.fog > 0.0 { std::f32::consts::LN_2 / sky.fog } else { 0.0 };
@@ -274,3 +311,17 @@ pub fn fog(sky: &Sky) -> (Vec3, f32, f32) {
     (Vec3::new(light(c.x), light(c.y), light(c.z)), lost, thins)
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn low_sunlight_is_red() {
+        let noon = ABOVE * air_leaves(0.9);
+        assert!((noon - Vec3::new(20.0, 19.2, 18.0)).length() < 1.0, "{noon:?}");
+        let (evening, last) = (air_leaves(0.1), air_leaves(0.0));
+        assert!(evening.x > evening.y * 1.3 && evening.y > evening.z * 1.5, "{evening:?}");
+        assert!(last.x < evening.x * 0.6 && last.z < 0.001, "{last:?}");
+    }
+}

@@ -39,13 +39,13 @@ void main() {
         if (sun > 0.0) {
             float through = lost(a, at, f.sun, 30.0, 14, chance(seed));
             // Light that was scattered on its way still arrives.
-            sun *= mix(exp(-through), exp(-through * 0.25), 0.3) * smoothstep(-0.05, 0.02, f.sun.y);
+            sun *= mix(exp(-through), exp(-through * 0.25), 0.3) * (smoothstep(-0.05, 0.02, f.sun.y) * cloud_shade(f, at));
         }
     }
     vec3 light = vec3(0);
     Around known = around(f, at, vec3(0, 1, 0), vec3(0, 1, 0), true, chance(seed));
     if (known.known > 0.0) light = vec3(known.r.x, known.g.x, known.b.x) * 0.282095;
-    else light = textureLod(sampler2D(textures[f.sky], samplers[SMOOTH_REPEAT]), sky_uv(vec3(0, 1, 0)), 5.0).rgb * f.sky_light * 0.6;
+    else light = sky_look(f, vec3(0, 1, 0), 5.0).rgb * f.sky_light * 0.6;
     // Less gets into the middle of a cloud.
     float up = lost(a, at, vec3(0, 1, 0), 3.0, 4, chance(seed));
     float z = chance(seed) * 1.2 - 0.6, turn = chance(seed) * 2.0 * PI, flat_part = sqrt(1.0 - z * z);

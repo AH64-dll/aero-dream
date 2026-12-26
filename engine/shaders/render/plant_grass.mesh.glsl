@@ -154,7 +154,7 @@ void main() {
         vec3 r = root + vec3(side.x, 0.0, side.y);
         vec3 n = normalize(vec3(-side.y * 0.30, 1.0, side.x * 0.30));
         float back = pow(max(dot(normalize(f.eye - tip_now), -f.sun), 0.0), 3.0) * max(f.sun.y, 0.0);
-        vec3 backlit = c_tip * f.sun_color * (0.48 * back);
+        vec3 backlit = c_tip * f.sun_color * (0.48 * back * cloud_shade(f, root));
         vec4 clip_tip = f.steady * vec4(tip_now, 1.0);
         vec4 clip_old = f.steady_before * vec4(tip_old, 1.0);
         vec2 mot_tip = (clip_tip.xy / max(clip_tip.w, 1e-4) - clip_old.xy / max(clip_old.w, 1e-4)) * 0.5;

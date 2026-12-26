@@ -132,7 +132,7 @@ vec3 lit(Frame f, Found p, vec3 way, inout uint seed, bool asks) {
     vec3 light = vec3(0);
     float toward = dot(p.normal, f.sun);
     if (toward > 0.0 && f.sun.y > -0.05) {
-        light += f.sun_color * (toward * smoothstep(-0.05, 0.02, f.sun.y) * gets_through(f, from, f.sun, 1000.0));
+        light += f.sun_color * (toward * smoothstep(-0.05, 0.02, f.sun.y) * gets_through(f, from, f.sun, 1000.0) * cloud_shade(f, p.at));
     }
     // One lamp, chosen by how much it matters.
     uvec2 near = lamps_near(f, p.at);
@@ -158,5 +158,5 @@ vec3 lit(Frame f, Found p, vec3 way, inout uint seed, bool asks) {
 }
 
 vec3 sky_seen(Frame f, vec3 way, float level) {
-    return textureLod(sampler2D(textures[f.sky], samplers[SMOOTH_REPEAT]), sky_uv(way), level).rgb * f.sky_light;
+    return sky_look(f, way, level).rgb * f.sky_light;
 }

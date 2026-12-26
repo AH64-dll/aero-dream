@@ -13,15 +13,12 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(push_constant, scalar) uniform Push { Frame frame; Waters waters; uint count; uint behind; uint to; uint motion; } push;
 
 vec3 sky_at(Frame f, vec3 way, float level) {
-    return textureLod(sampler2D(textures[f.sky], samplers[SMOOTH_REPEAT]), sky_uv(way), level).rgb * f.sky_light;
+    return sky_look(f, way, level).rgb * f.sky_light;
 }
 
 vec3 sky_with_sun(Frame f, vec3 way) {
-    vec3 s = textureLod(sampler2D(textures[f.sky], samplers[SMOOTH_REPEAT]), sky_uv(way), 0.0).rgb;
-    float toward = dot(way, f.sun);
-    float edge = cos(max(f.sun_size, 0.004));
-    s += f.sun_color * 12.0 * smoothstep(edge - 0.000004, edge + 0.000008, toward) * smoothstep(-0.01, 0.02, f.sun.y) * (1.0 - f.clouds);
-    return s;
+    vec4 s = sky_look(f, way, 0.0);
+    return s.rgb * f.sky_light + sun_look(f, way, s.a);
 }
 
 float smoke_shadow(Frame f, vec3 at, uvec2 pixel) {
@@ -245,7 +242,7 @@ void main() {
                 vec3 sub_n = texelFetch(textures[f.normal], pixel, 0).xyz;
                 float n_sun = max(dot(sub_n, f.sun), 0.0);
                 if (sub_d > 0.01 && n_sun > 0.0) {
-                    float sun_lit = smoothstep(-0.02, 0.12, f.sun.y) * (1.0 - f.clouds * 0.75);
+                    float sun_lit = smoothstep(-0.02, 0.12, f.sun.y) * cloud_shade(f, scene_at);
 #ifdef RAYS
                     if (f.sun_seen != 0u) sun_lit *= texelFetch(textures[f.sun_seen], pixel, 0).r;
 #endif
@@ -343,7 +340,7 @@ void main() {
         vec3 sub_n = texelFetch(textures[f.normal], sub_px, 0).xyz;
         float n_sun = max(dot(sub_n, f.sun), 0.0);
         if (sub_depth > 0.01 && n_sun > 0.0) {
-            float sun_lit = smoothstep(-0.02, 0.12, f.sun.y) * (1.0 - f.clouds * 0.75);
+            float sun_lit = smoothstep(-0.02, 0.12, f.sun.y) * cloud_shade(f, at);
 #ifdef RAYS
             if (f.sun_seen != 0u) sun_lit *= texelFetch(textures[f.sun_seen], sub_px, 0).r;
 #endif

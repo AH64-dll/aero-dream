@@ -167,7 +167,7 @@ import sys
 def tops(i):
     with Image.open(Path(sys.argv[1]) / f'shot-{i}.png') as image:
         rgb=image.convert('RGB')
-        return [next(y for y in range(360) if rgb.getpixel((x,y))[1] - rgb.getpixel((x,y))[0] > 95
+        return [next(y for y in range(360) if rgb.getpixel((x,y))[1] - rgb.getpixel((x,y))[0] > 78
                      and rgb.getpixel((x,y))[0] < 135) for x in [233,407]]
 a,b,c=map(tops,[5,6,7])
 print('Top pixels of each instance',a,b,c)

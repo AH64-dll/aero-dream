@@ -105,7 +105,7 @@ void main() {
     vec3 open = fog_open(f);
     vec3 light = open * openness(f, at, luminance(open) / max(luminance(f.fog_color), 1e-3), seed);
     vec3 sunny = fog_sunny(f, way);
-    if (f.sun.y > -0.05 && luminance(sunny) > 0.0) light += sunny * sun_reaches(f, at);
+    if (f.sun.y > -0.05 && luminance(sunny) > 0.0) light += sunny * (sun_reaches(f, at) * cloud_shade(f, at));
 
     uvec2 near = lamps_near(f, at);
     float sum = 0.0, weight = 0.0, chosen_far = 0.0;

@@ -149,7 +149,7 @@ impl Effects {
                 self.pool.remove_emitter(old.handle);
             }
         }
-        let (sun, sun_color, _) = scene.sun(part);
+        let crate::scene::Sun { way: sun, color: sun_color, .. } = scene.sun(part);
         let (right, up) = (eye.place.rotation * Vec3::X, eye.place.rotation * Vec3::Y);
         let view = FxView {
             view_proj: columns(&matrix),

@@ -75,7 +75,7 @@ component! {
         /// 0 shines all around, 1 is a spot along -Z, 2 is a sun along -Z.
         kind: u32 = 0, 0.0..=2.0;
         color: Vec3 = Vec3::ONE, 0.0..=1.0;
-        /// Candela, or lux for a sun.
+        /// Candela. For a sun 100 is daylight, and 1 a bright moon.
         power: f32 = 100.0, 0.0..=200000.0;
         /// Metres to where it ends.
         reach: f32 = 10.0, 0.01..=1000.0;
@@ -275,6 +275,8 @@ component! {
         hour: f32 = 15.0, 0.0..=24.0;
         /// 0 is clear, 1 is covered.
         clouds: f32 = 0.3, 0.0..=1.0;
+        /// How dark the shadows of clouds are that move over the land. 0 is none.
+        shade: f32 = 0.3, 0.0..=1.0;
         /// Metres until fog hides half of the light. 0 is none.
         fog: f32 = 0.0, 0.0..=100000.0;
         fog_color: Vec3 = Vec3::new(0.6, 0.7, 0.8), 0.0..=1.0;

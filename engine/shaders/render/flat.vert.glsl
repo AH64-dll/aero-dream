@@ -17,10 +17,11 @@ vec3 light_at(vec3 p) {
 #ifdef RAYS
     if (f.sun.y > -0.05 && f.rays != 0ul) light *= gets_through(f, p, f.sun, 1000.0);
 #endif
+    light *= cloud_shade(f, p);
     Around known = around(f, p, to_eye, to_eye, false, 0.5);
     if (known.known > 0.0) return light + arrives(known.r, known.g, known.b, to_eye);
-    vec3 up = textureLod(sampler2D(textures[f.sky], samplers[SMOOTH_REPEAT]), sky_uv(vec3(0, 1, 0)), 5.0).rgb;
-    vec3 side = textureLod(sampler2D(textures[f.sky], samplers[SMOOTH_REPEAT]), sky_uv(to_eye), 5.0).rgb;
+    vec3 up = sky_look(f, vec3(0, 1, 0), 5.0).rgb;
+    vec3 side = sky_look(f, to_eye, 5.0).rgb;
     return light + (up + side) * 0.5 * f.sky_light;
 }
 

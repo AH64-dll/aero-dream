@@ -235,3 +235,12 @@ fn understands_how_people_say_it() {
     assert_eq!(end("right 2s until heard coin").len(), 1);
     assert!(Pilot::read("right fly 1s").is_err());
 }
+
+#[test]
+fn a_file_may_name_things_before_it_adds_them() {
+    let mut e = fake();
+    Desk::new().startup(&mut e, "add hat place parent=man\nadd man place parent=ship\nadd ship place").unwrap();
+    assert_eq!(say(&mut Desk::new(), &mut e, "get hat.place.parent man.place.parent"), "hat.place.parent=man\nman.place.parent=ship");
+    let why = Desk::new().startup(&mut fake(), "add hat place parent=man\nadd man place parent=shop\nadd ship place").unwrap_err();
+    assert_eq!(why, "add man place parent=shop: place.parent: no entity 'shop'");
+}

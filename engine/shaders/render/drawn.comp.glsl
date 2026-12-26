@@ -23,7 +23,7 @@ void main() {
         // The light on it, apart from its own colour, against that on open ground. Exposure must not count: it follows
         // the picture, and the picture would follow it.
         float light = max(luminance(c - glow), 0.0) / max(luminance(color), 0.02) + 1e-7;
-        vec3 above = textureLod(sampler2D(textures[f.sky], samplers[SMOOTH_REPEAT]), sky_uv(vec3(0, 1, 0)), 5.0).rgb;
+        vec3 above = sky_look(f, vec3(0, 1, 0), 5.0).rgb;
         float open = luminance(f.sun_color) * smoothstep(-0.05, 0.02, f.sun.y) * max(f.sun.y, 0.1) / PI + luminance(above) * f.sky_light + 1e-6;
         // As the eye counts: each step is so many times as bright as the next.
         float each = 4.5 / push.bands, y = log2(light / open) / each + 0.5, low = floor(y);

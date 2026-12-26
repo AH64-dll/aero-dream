@@ -28,6 +28,7 @@ mod probes;
 mod rays;
 mod scene;
 mod shelf;
+mod skies;
 mod sights;
 mod targets;
 mod textures;

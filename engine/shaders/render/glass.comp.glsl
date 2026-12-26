@@ -76,7 +76,7 @@ void main() {
     }
     seen = take * (is_met ? lit(f, p, way, seed, chance(seed) < 0.1) : fog_between(f, sky_seen(f, way, 0.0), from, way, 1e5, true));
 #else
-    seen = tint * tint * textureLod(sampler2D(textures[f.sky], samplers[SMOOTH_REPEAT]), sky_uv(way), 0.0).rgb * f.sky_light;
+    seen = tint * tint * sky_look(f, way, 0.0).rgb * f.sky_light;
 #endif
     if (f.flat_height <= 0.0) seen *= exp(-fog_sum(f, f.eye.y, at.y, far));
     vec4 was = imageLoad(images[push.to], pixel);

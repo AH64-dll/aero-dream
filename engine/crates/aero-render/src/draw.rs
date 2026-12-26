@@ -17,6 +17,7 @@ use crate::library::Library;
 use crate::mesh::Stock;
 use crate::pose::{Playing, Pose};
 use crate::scene::{fog, light as light_of, Scene};
+use crate::skies::Skies;
 use crate::textures::Textures;
 use crate::trails::{Knot, TrailPush};
 use crate::{Result, Targets};
@@ -29,7 +30,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const COMPUTE: [&str; 47] = [
+const COMPUTE: [&str; 50] = [
     "render/drawn.comp",
     "render/moved.comp",
     "render/blur.comp",
@@ -66,6 +67,9 @@ const COMPUTE: [&str; 47] = [
     "render/surface.comp",
     "render/marks.comp",
     "render/sky.comp",
+    "render/clouds.comp",
+    "render/cloud_noise.comp",
+    "render/cloud_shade.comp",
     "render/half.comp",
     "render/dark.comp",
     "render/light.comp",
@@ -110,7 +114,7 @@ pub struct Renderer {
     rays: Rays,
     cells: Cells,
     marks: Marks,
-    sky: Image,
+    skies: Skies,
     shadows: Image,
     /// Clusters looked at in the last frame.
     pub clusters: u32,
@@ -179,8 +183,6 @@ struct Level {
 /// What glows in a file is as bright as sunlit white at a strength of 1.
 pub(crate) const SHINE: f32 = 5.0;
 
-const SKY: [u32; 2] = [256, 128];
-
 fn groups(size: [u32; 2]) -> [u32; 3] {
     [size[0].div_ceil(8), size[1].div_ceil(8), 1]
 }
@@ -247,7 +249,7 @@ impl Renderer {
         }
         gpu.destroy_image(&self.white);
         self.rays.destroy(gpu);
-        gpu.destroy_image(&self.sky);
+        self.skies.destroy(gpu);
         gpu.destroy_image(&self.shadows);
     }
 
@@ -264,14 +266,13 @@ impl Renderer {
             ("impostors", &["render/plant_impostor.mesh", "render/plant_impostor.frag"], &[Format::Rgba8, Format::Rgba16f, Format::Rgba16f, Format::Rgba16f]),
         ];
         let book = Book::open(gpu, shaders, &COMPUTE, &drawings)?;
-        let [width, height] = SKY;
-        let sky = gpu.image(&ImageDesc { width, height, mips: 7, format: Format::Rgba16f, ..Default::default() })?;
+        let skies = Skies::new(gpu)?;
         let shadows =
             gpu.image(&ImageDesc { width: 4096, height: 4096, format: Format::Depth, target: true, ..Default::default() })?;
         let white = gpu.image(&ImageDesc { width: 1, height: 1, ..Default::default() })?;
         gpu.now(|c| c.write_image(&white, 0, 0, &[255; 4]))?;
         let (letters, effects) = (Letters::new(gpu)?, Effects::new(gpu)?);
-        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, effects, airs: Default::default(), waters: Default::default(), grounds: Default::default(), plants: Plants::default(), plant_atlases: None, impostor_atlas: None, foliage_pixels: None, has_effects: false, library: Default::default(), waits: true, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), poses: Default::default(), book, lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
+        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, effects, airs: Default::default(), waters: Default::default(), grounds: Default::default(), plants: Plants::default(), plant_atlases: None, impostor_atlas: None, foliage_pixels: None, has_effects: false, library: Default::default(), waits: true, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), poses: Default::default(), book, lists: None, skies, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
     }
 
     /// What is left of broken trees.
@@ -767,7 +768,7 @@ impl Renderer {
         self.troubles.append(&mut self.textures.troubles);
         c.zone("bend", |c| self.bends.run(c, &self.book))?;
         let lists = self.lists.as_ref().ok_or("no lists")?;
-        let (sun, sun_color, sun_size) = scene.sun(part);
+        let crate::scene::Sun { way: sun, color: sun_color, above: sun_above, size: sun_size } = scene.sun(part);
         let squares = cascades(eye, sun);
         let hides = eye.camera.flat == 0.0;
         let mut views = vec![view(matrix, steady_before, eye.place.position, hides, eye.detail(size))];
@@ -850,7 +851,7 @@ impl Renderer {
                 motion: targets.motion.texture,
                 light: targets.light.texture,
                 history: history.texture,
-                sky: self.sky.texture,
+                sky: self.skies.seen(),
                 shadows: self.shadows.texture,
                 bloom: targets.bloom.texture,
                 dark: targets.dark.texture,
@@ -875,7 +876,7 @@ impl Renderer {
             spans: targets.probes.spans.address,
             wanted: targets.probes.wanted.address,
             size_before: Vec2::new(targets.size_before[0] as f32, targets.size_before[1] as f32),
-            traced: TracedImages { lamps: lamps[0], lamps_whole: lamps[1], fog: if has_fog { targets.fog[2].texture } else { 0 }, gathered: if rays != 0 { targets.gathered[4][0].texture } else { 0 }, mirror: if rays != 0 { targets.mirror[1 + this].texture } else { 0 }, gathered_lean: targets.gathered[4][1].texture, sun_seen: if rays != 0 { targets.sun_seen[1 + this].texture } else { 0 }, ..Default::default() },
+            traced: TracedImages { lamps: lamps[0], lamps_whole: lamps[1], fog: if has_fog { targets.fog[2].texture } else { 0 }, gathered: if rays != 0 { targets.gathered[4][0].texture } else { 0 }, mirror: if rays != 0 { targets.mirror[1 + this].texture } else { 0 }, gathered_lean: targets.gathered[4][1].texture, sun_seen: if rays != 0 { targets.sun_seen[1 + this].texture } else { 0 }, cloud_shade: self.skies.shade(&scene.sky) },
             airs: air.list,
             air_count: air.count,
             fog_thins,
@@ -886,6 +887,7 @@ impl Renderer {
             feedback_rows,
             tex_table_len,
             stream_pad: 0,
+            sun_above,
         };
         let frame = c.data(&[frame])?;
         self.frame = frame;
@@ -958,11 +960,7 @@ impl Renderer {
             });
             c.barrier(Commands::RASTER, Commands::COMPUTE);
         }
-        let sky = get("render/sky.comp")?;
-        c.zone("sky", |c| {
-            c.dispatch(&sky, &To { frame, to: [self.sky.storage, SKY[0], SKY[1], 0] }, groups(SKY));
-            smaller(c, &half, &self.sky, true, 3e4);
-        });
+        c.zone("sky", |c| self.skies.step(c, &self.book, frame, &scene.sky, (sun, sun_above), eye.place.position, now))?;
         c.barrier(from, to);
         if rays == 0 {
             let dark = get("render/dark.comp")?;
@@ -1155,7 +1153,7 @@ impl Renderer {
 
     /// Sprites, words and particles on top of the joined frames.
     fn draw_flat(&mut self, c: &mut Commands, targets: &Targets, scene: &Scene, eye: &Eye, part: f32, matrix: aero_math::Mat4, sun_seen: u32) -> Result<()> {
-        let sky = self.sky.texture;
+        let sky = self.skies.seen();
         let (mut effects, view) = c.zone("effects", |c| self.effects.step(c, targets, scene, eye, matrix, sky, sun_seen, part, &self.airs, &self.library))?;
         let mut knots: Vec<Knot> = Vec::new();
         let trails = self.library.trails(|t| t.collect(scene, eye, part, &mut knots));
@@ -1356,13 +1354,17 @@ impl Renderer {
 }
 
 /// Fills the smaller levels of an image from its first.
-fn smaller(c: &mut Commands, half: &Pipeline, image: &Image, wraps: bool, limit: f32) {
+pub(crate) fn smaller(c: &mut Commands, half: &Pipeline, image: &Image, wraps: bool, limit: f32) {
     for level in 1..image.desc.mips {
         c.barrier(Commands::COMPUTE, Commands::COMPUTE);
-        let size = level_size(image.size(), level);
-        let push = Level { from: image.texture, level: level - 1, to: image.storage + level, size, wraps: wraps as u32, limit };
-        c.dispatch(half, &push, groups(size));
+        smaller_one(c, half, image, level, wraps, limit);
     }
+}
+
+pub(crate) fn smaller_one(c: &mut Commands, half: &Pipeline, image: &Image, level: u32, wraps: bool, limit: f32) {
+    let size = level_size(image.size(), level);
+    let push = Level { from: image.texture, level: level - 1, to: image.storage + level, size, wraps: wraps as u32, limit };
+    c.dispatch(half, &push, groups(size));
 }
 
 fn depth_levels(c: &mut Commands, pyramid: &Pipeline, targets: &Targets) {
