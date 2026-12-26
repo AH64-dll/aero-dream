@@ -23,11 +23,11 @@ void main() {
     Frame f = push.frame;
     Air a = push.air;
     ivec3 c = ivec3(gl_GlobalInvocationID);
+    bool is_new = a.is_new != 0u;
+    // Each cell gets its turn after four frames, and there are only lanes for those.
+    if (!is_new) c.x = c.x * 4 + int((0u - uint(c.y * 2 + c.z * 3) - f.number) & 3u);
     if (any(greaterThanEqual(c, a.size))) return;
     vec4 old = imageLoad(image_volumes[a.to_lit], c);
-    bool is_new = a.is_new != 0u;
-    // Each cell gets its turn after four frames.
-    if (!is_new && ((uint(c.x + c.y * 2 + c.z * 3) + f.number) & 3u) != 0u) return;
     uint seed = stir(uint(c.x) + stir(uint(c.y) + stir(uint(c.z) + stir(f.number))));
     vec3 at = a.corner + (vec3(c) + vec3(chance(seed), chance(seed), chance(seed))) * a.cell;
     float sun = 0.0;

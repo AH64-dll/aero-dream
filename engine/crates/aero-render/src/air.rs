@@ -5,7 +5,7 @@ use crate::air_plan::{fireball, AirBox, AirPlan, Solid, MOST};
 use crate::library::Library;
 use crate::scene::Scene;
 use crate::Result;
-use aero_gpu::{Commands, Format, Gpu, Image, ImageDesc};
+use aero_gpu::{Buffer, Commands, Memory, Format, Gpu, Image, ImageDesc};
 use aero_math::{Aabb, Vec3, Vec4};
 
 #[repr(C)]
@@ -48,6 +48,11 @@ struct AirData {
     gravity: f32,
     press_too: [u32; 3],
     to_press_too: [u32; 3],
+    busy: u64,
+    busy_from: u32,
+    busy_to: u32,
+    busy_three: u32,
+    pad: u32,
 }
 
 // Places in `Live::images`: speed twice, pressure, turns, walls, smoke three times, light, and walls that stay.
@@ -68,6 +73,10 @@ struct Live {
     size: [u32; 3],
     /// In the order of `AirData::seen`, and then the still walls.
     images: Vec<Image>,
+    /// Which groups of the three smoke images hold any, and a list of those that a step visits.
+    busy: Buffer,
+    /// Nobody has seen it yet.
+    is_fresh: bool,
     /// Which of the two smoke images is newer.
     turn: usize,
     steps: u32,
@@ -85,12 +94,16 @@ pub(crate) struct Ready {
     pub places: [u64; MOST],
     pub count: u32,
     pub noise: u32,
+    /// Cells of each, and whether it is new.
+    sizes: [([u32; 3], bool); MOST],
 }
 
 #[derive(Default)]
 pub(crate) struct Airs {
     live: Vec<Live>,
     noise: Option<Image>,
+    /// Pictures so far.
+    number: usize,
 }
 
 const STEP: f64 = 1.0 / 60.0;
@@ -99,6 +112,8 @@ const HURRY: u32 = 4;
 const PATIENT: u32 = 150;
 /// So many ticks may be one step while people play.
 const LONG: u32 = 3;
+/// And when the GPU can't keep up. Then half of the boxes flow in each picture.
+const LONGER: u32 = 4;
 /// Rounds for the pressure of large cells, each with both halves of them.
 const ROUNDS: u32 = 8;
 
@@ -151,12 +166,21 @@ impl Live {
                 }
             }
         }
+        let busy = match c.gpu.buffer(size.iter().map(|n| (n / 4) as u64).product::<u64>() * 16 + 16, Memory::Gpu) {
+            Ok(busy) => busy,
+            Err(why) => {
+                images.iter().for_each(|i| c.gpu.destroy_image(i));
+                return Err(why);
+            }
+        };
         images.iter().for_each(|i| c.clear_image(i, [0.0; 4]));
-        Ok(Live { id: plan.id, corner: plan.corner, cell: plan.cell, size, images, turn: 0, steps: 0, time: plan.since, walls: 0 })
+        c.fill(&busy, 0);
+        Ok(Live { busy, is_fresh: true, id: plan.id, corner: plan.corner, cell: plan.cell, size, images, turn: 0, steps: 0, time: plan.since, walls: 0 })
     }
 
     fn destroy(self, gpu: &mut Gpu) {
         self.images.iter().for_each(|i| gpu.destroy_image(i));
+        gpu.destroy_buffer(&self.busy);
     }
 
     fn far(&self) -> Vec3 {
@@ -174,6 +198,7 @@ impl Live {
             order.swap(SMOKE, SMOKE + 1);
         }
         let more = [PRESS_TOO, PRESS_TOO + 1, PRESS_TOO + 2];
+        let groups: u32 = self.size.iter().map(|n| n / 4).product();
         // What is left of an explosion goes away for good before its box does.
         let left = (plan.until - self.time) as f32;
         AirData {
@@ -200,6 +225,11 @@ impl Live {
             gravity: scene.sky.gravity.abs(),
             press_too: more.map(|i| self.images[i].texture),
             to_press_too: more.map(|i| self.images[i].storage),
+            busy: self.busy.address,
+            busy_from: 4 + groups * (1 + self.turn as u32),
+            busy_to: 4 + groups * (2 - self.turn as u32),
+            busy_three: 4 + groups * 3,
+            pad: 0,
         }
     }
 }
@@ -250,7 +280,9 @@ impl Airs {
     }
 
     /// Makes room for smoke where there is some, and lets it flow up to the time of the picture.
-    pub fn step(&mut self, c: &mut Commands, book: &Book, library: &Library, scene: &Scene, part: f32, waits: bool) -> Result<Ready> {
+    pub fn step(&mut self, c: &mut Commands, book: &Book, library: &Library, scene: &Scene, part: f32, (waits, spares): (bool, bool)) -> Result<Ready> {
+        self.number += 1;
+        let number = self.number;
         let now = scene.seconds + (part as f64 - 1.0) * scene.dt as f64;
         let smokes: Vec<_> = scene.smokes.iter().filter_map(|(e, s)| Some((*e, *s, scene.place(*e, 1.0)?.position))).collect();
         library.air(|plan| {
@@ -280,20 +312,25 @@ impl Airs {
                     live.time += (steps - most) as f64 * STEP;
                     steps = most;
                 }
+                if spares && live.steps > 0 && steps < LONGER && (i + number) % 2 == 0 {
+                    steps = 0;
+                }
                 if live.steps == 0 && steps == 0 {
                     // It is filled even while time stands still.
                     live.time -= STEP;
                     steps = 1;
                 }
                 if steps > 0 {
-                    live.run(c, book, scene, plan, i, steps, waits)?;
+                    live.run(c, book, scene, plan, i, steps, if spares { LONGER } else if waits { 1 } else { LONG })?;
                 }
                 // The last one may be needed again.
                 let (time, moments) = (live.time, &mut plan.boxes[i].moments);
                 while moments.len() > 1 && moments[1].time <= time + 1e-4 {
                     moments.pop_front();
                 }
-                all.push(live.data(&plan.boxes[i], scene, STEP));
+                let mut data = live.data(&plan.boxes[i], scene, STEP);
+                data.is_new = std::mem::take(&mut live.is_fresh) as u32;
+                all.push(data);
             }
             if all.is_empty() {
                 return Ok(Ready::default());
@@ -311,11 +348,12 @@ impl Airs {
                 eye.distance(Aabb { min: a.corner, max: far }.closest(eye))
             };
             all.sort_by(|a, b| near(a).total_cmp(&near(b)));
-            let mut places = [0u64; MOST];
-            for (place, data) in places.iter_mut().zip(&all) {
-                *place = c.data(&[*data])?;
+            let (mut places, mut sizes) = ([0u64; MOST], [([0; 3], false); MOST]);
+            for (i, data) in all.iter().enumerate().take(MOST) {
+                places[i] = c.data(&[*data])?;
+                sizes[i] = (data.size.map(|n| n as u32), data.is_new != 0);
             }
-            Ok(Ready { list: c.data(&places)?, places, count: all.len() as u32, noise: self.noise.map_or(0, |i| i.texture) })
+            Ok(Ready { list: c.data(&places)?, places, count: all.len() as u32, noise: self.noise.map_or(0, |i| i.texture), sizes })
         })
     }
 }
@@ -393,10 +431,11 @@ impl Live {
         all
     }
 
-    fn run(&mut self, c: &mut Commands, book: &Book, scene: &Scene, plan: &AirPlan, which: usize, steps: u32, waits: bool) -> Result<()> {
+    fn run(&mut self, c: &mut Commands, book: &Book, scene: &Scene, plan: &AirPlan, which: usize, steps: u32, long: u32) -> Result<()> {
         let get = |name: &str| book.get(name);
         let (wall, turns, move_on) = (get("render/air_wall.comp")?, get("render/air_turns.comp")?, get("render/air_move.comp")?);
         let (press, wide, join, carry) = (get("render/air_press.comp")?, get("render/air_wide.comp")?, get("render/air_join.comp")?, get("render/air_carry.comp")?);
+        let busy = get("render/air_busy.comp")?;
         let solids = &plan.boxes[which];
         let groups = self.size.map(|n| n / 8);
         let fine = groups.map(|n| n * 2);
@@ -417,7 +456,6 @@ impl Live {
         }
         let (mut known, mut moving, mut is_moved) = (None, [0u64; 3], true);
         // Where pictures come slowly, short steps would make them slower still. Long ones are hardly seen to be coarser.
-        let long = if waits { 1 } else { LONG };
         let mut left = steps;
         while left > 0 {
             let ticks = left.div_ceil(left.div_ceil(long));
@@ -461,9 +499,13 @@ impl Live {
                 wait(c);
             });
             c.zone("air carries", |c| {
-                c.dispatch(&carry, &[data, 0], fine);
+                c.dispatch(&busy, &[data, 0], [1; 3]);
                 wait(c);
-                c.dispatch(&carry, &[data, 1], fine);
+                c.dispatch(&busy, &[data, 1], fine);
+                c.barrier(Commands::COMPUTE, Commands::COMPUTE | Commands::INDIRECT);
+                c.dispatch_indirect(&carry, &[data, 0], &self.busy, 0);
+                wait(c);
+                c.dispatch_indirect(&carry, &[data, 1], &self.busy, 0);
                 wait(c);
             });
             self.turn = 1 - self.turn;
@@ -478,10 +520,9 @@ impl Airs {
     pub fn light(&self, c: &mut Commands, book: &Book, frame: u64, ready: Ready) -> Result<()> {
         let lit = book.get("render/air_lit.comp")?;
         c.zone("air light", |c| {
-            for at in &ready.places[..ready.count as usize] {
-                // They come sorted, and the largest has the most groups. Others leave at once.
-                let most = self.live.iter().map(|l| l.size).fold([0; 3], |a, b| [a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2])]);
-                c.dispatch(&lit, &[frame, *at], most.map(|n| n / 8));
+            for (at, ([x, y, z], is_new)) in ready.places.iter().zip(ready.sizes).take(ready.count as usize) {
+                // A quarter of the cells gets its turn, and all of them the first time.
+                c.dispatch(&lit, &[frame, *at], [if is_new { x / 8 } else { x.div_ceil(32) }, y / 8, z / 8]);
             }
         });
         Ok(())

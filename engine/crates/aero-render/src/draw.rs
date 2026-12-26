@@ -30,7 +30,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const COMPUTE: [&str; 52] = [
+const COMPUTE: [&str; 53] = [
     "render/drawn.comp",
     "render/moved.comp",
     "render/blur.comp",
@@ -41,6 +41,7 @@ const COMPUTE: [&str; 52] = [
     "render/air_turns.comp",
     "render/air_move.comp",
     "render/air_press.comp",
+    "render/air_busy.comp",
     "render/air_wide.comp",
     "render/air_join.comp",
     "render/air_carry.comp",
@@ -807,7 +808,7 @@ impl Renderer {
         let (this, last) = (targets.frames as usize % 2, 1 - targets.frames as usize % 2);
         let lamps = if rays != 0 { targets.lamps_calm[targets.frames as usize % 2].map(|i| i.texture) } else { [0; 2] };
 
-        let air = self.airs.step(c, &self.book, &self.library, scene, part, self.waits)?;
+        let air = self.airs.step(c, &self.book, &self.library, scene, part, (self.waits, self.spares))?;
         let water = self.waters.step(c, &self.library, scene, part)?;
         let has_glass = kept.has_glass;
         let (fog_color, fog, fog_thins) = fog(&scene.sky);
@@ -817,7 +818,7 @@ impl Renderer {
         let now = scene.seconds + (part as f64 - 1.0) * scene.dt as f64;
         let has_splashes = self.effects.has_splashes(now, &self.library);
         let look = &scene.look;
-        let blurs = look.motion_blur > 0.0 && targets.frames > 0;
+        let blurs = !self.spares && look.motion_blur > 0.0 && targets.frames > 0;
         let is_focused = eye.camera.focus > 0.0 && eye.camera.soft > 0.0 && eye.camera.flat <= 0.0;
         let is_topped = blurs || is_focused || !(scene.sprites.is_empty() && scene.words.is_empty() && self.tags.is_empty() && scene.effects.is_empty() && !self.has_effects && !has_splashes && self.library.trails(|t| t.is_empty()));
         self.has_effects = !scene.effects.is_empty() || has_splashes;

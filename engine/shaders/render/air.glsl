@@ -20,6 +20,8 @@ struct Source {
 layout(buffer_reference, scalar) readonly buffer Solids { Solid at[]; };
 layout(buffer_reference, scalar) readonly buffer Sources { Source at[]; };
 
+layout(buffer_reference, scalar) buffer Counts { uint at[]; };
+
 layout(buffer_reference, scalar) readonly buffer Air {
     vec3 corner;
     float cell;         // metres. Smoke has cells of half that size
@@ -50,7 +52,15 @@ layout(buffer_reference, scalar) readonly buffer Air {
     float gravity;
     // Pressure of the first round, pressure of large cells, and how open they are towards each other
     uint press_too, wide, ways, to_press_too, to_wide, to_ways;
+    // Of the groups of 8 by 8 by 8 of the smoke's cells: three numbers for the indirect dispatch, from 4 on a list of those
+    // that this step visits, and then which hold any, for both images and the one between.
+    Counts busy;
+    uint busy_from, busy_to, busy_three, pad;
 };
+int air_group(Air a, ivec3 group) {
+    ivec3 n = a.size >> 2;
+    return group.x + n.x * (group.y + n.y * group.z);
+}
 layout(buffer_reference, scalar) readonly buffer Airs { Air at[]; };     // Addresses, since `Air` is one
 
 #define AIR_VOLUME(n) sampler3D(texture_volumes[n], samplers[SMOOTH_CLAMP])
