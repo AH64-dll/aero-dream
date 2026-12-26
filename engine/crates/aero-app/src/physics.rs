@@ -4,7 +4,7 @@ use aero_game::{Around, System};
 use aero_jobs::Pool;
 use aero_math::{sin_cos, Aabb, Quat, Vec2, Vec3, Vec4, PI, TAU};
 use aero_mech::{
-    GroundSquare, Mechanics, MeshData, MeshSource, Pattern, Ragdoll, SolidKind, SolidNear,
+    GroundSquare, Mechanics, MeshData, MeshSource, Pattern, Ragdoll, SolidKind, SolidNear, StillNow, StillSolids,
 };
 use aero_mech2d::{is_flat_world, Mechanics2D};
 use aero_minds::{Minds, NavGeometry};
@@ -13,33 +13,118 @@ use aero_script::abi::{RayAsk, RayHit};
 use aero_script::{row_of, rows, Body, Effect, Model, Place, Smoke, Terrain};
 use aero_terrain::{apply_edit_to_tile, SolidSquare, TerrainEdit, TerrainKind, TerrainTile};
 use aero_world::{Entity, Text, World};
-use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 type Result<T> = crate::Result<T>;
 
 const HUMANOID_SHAPE: &str = "humanoid";
 
-/// Shared navigation geometry snapshot handed from `Physics` to `Creatures` each tick.
-#[derive(Clone, Default)]
-pub(crate) struct NavBridge(Rc<RefCell<Option<Arc<NavSnapshot>>>>);
-
-struct NavSnapshot {
-    version: u64,
-    dirty: Vec<Aabb>,
-    replaces: bool,
-    obstacles: Vec<SolidNear>,
-    squares: Vec<SolidSquare>,
+/// What creatures walk on and around, as physics has it in this tick.
+struct WaysNow<'a> {
+    still: StillNow<'a>,
+    ways: &'a Ways,
+    squares: &'a [SolidSquare],
     terrain: Option<Terrain>,
-    edits: Arc<Vec<TerrainEdit>>,
-    far_tiles: Mutex<BTreeMap<(i32, i32), Arc<TerrainTile>>>,
+    edits: &'a [TerrainEdit],
 }
 
-impl NavSnapshot {
+/// What creatures were told last, to tell them only what changed. A loaded game goes on with the same.
+#[derive(Default)]
+struct Ways {
+    /// Somebody looks for ways at all.
+    is_on: bool,
+    is_new: bool,
+    still: StillSolids,
+    changed: Vec<Aabb>,
+    /// The form of the land and each edit of it as numbers, with the place that the edit changes.
+    land: u64,
+    edits: Vec<(u64, Aabb)>,
+    /// From what `edits` was made.
+    from: Arc<Vec<TerrainEdit>>,
+    /// Land that is out of reach of physics.
+    far: Mutex<BTreeMap<(i32, i32), Arc<TerrainTile>>>,
+}
+
+/// After what the mechanics saved.
+const WAYS_MARK: &[u8; 8] = b"WAYS0001";
+
+impl Ways {
+    fn look(&mut self, mechanics: &Mechanics, world: &World, floor: &crate::ground::Solid, mut changed: Vec<Aabb>) {
+        let is_on = ["goal", "mind", "eyes", "ears", "nav_door", "nav_jump"].iter().any(|n| world.table(n).is_ok_and(|t| !t.is_empty()));
+        self.is_new = is_on && !self.is_on;
+        self.is_on = is_on;
+        self.changed.clear();
+        if !is_on {
+            return;
+        }
+        changed.extend(self.still.look(mechanics, world));
+        let land = floor.terrain.map_or(0, |t| hash(&format!("{:?}", (t.kind, t.size, t.cell_size, t.height, t.seed))));
+        let is_other = land != self.land;
+        self.is_new |= is_other;
+        self.land = land;
+        if !Arc::ptr_eq(&floor.edits, &self.from) {
+            self.from = floor.edits.clone();
+            let edits: Vec<(u64, Aabb)> = floor.edits.iter().filter(|e| e.affects_heights()).map(|e| {
+                let (least, most) = aero_terrain::edits::bounds(e);
+                (hash(&format!("{e:?}")), Aabb { min: Vec3::new(least.x, -1e5, least.y), max: Vec3::new(most.x, 1e5, most.y) })
+            }).collect();
+            for i in 0..edits.len().max(self.edits.len()) {
+                let (old, new) = (self.edits.get(i), edits.get(i));
+                if old.map(|e| e.0) != new.map(|e| e.0) {
+                    changed.extend([old, new].into_iter().flatten().map(|e| e.1));
+                }
+            }
+            self.edits = edits;
+            self.far.get_mut().unwrap_or_else(|e| e.into_inner()).clear();
+        }
+        let far = self.far.get_mut().unwrap_or_else(|e| e.into_inner());
+        if is_other || far.len() > 64 {
+            far.clear();
+        }
+        self.changed = changed;
+    }
+
+    fn save(&self, to: &mut Vec<u8>) {
+        let from = to.len();
+        to.push(self.is_on as u8);
+        to.extend(self.land.to_le_bytes());
+        for (hash, bounds) in &self.edits {
+            to.extend(hash.to_le_bytes());
+            for v in [bounds.min.x, bounds.min.z, bounds.max.x, bounds.max.z] {
+                to.extend(v.to_le_bytes());
+            }
+        }
+        to.extend(((to.len() - from) as u32).to_le_bytes());
+        to.extend(WAYS_MARK);
+    }
+
+    /// Takes its part off the end. Games saved by older engines have none, and there everything is new.
+    fn load<'a>(&mut self, bytes: &'a [u8]) -> &'a [u8] {
+        *self = Ways::default();
+        let Some(rest) = bytes.strip_suffix(WAYS_MARK) else { return bytes };
+        let Some((rest, len)) = rest.split_last_chunk::<4>() else { return bytes };
+        let Some(at) = rest.len().checked_sub(u32::from_le_bytes(*len) as usize) else { return bytes };
+        let (rest, own) = rest.split_at(at);
+        let Some(([is_on, land @ ..], edits)) = own.split_first_chunk::<9>() else { return bytes };
+        self.is_on = *is_on != 0;
+        self.land = u64::from_le_bytes(*land);
+        self.edits = edits.chunks_exact(24).map(|c| {
+            let v = |i: usize| f32::from_le_bytes([c[i], c[i + 1], c[i + 2], c[i + 3]]);
+            let hash = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+            (hash, Aabb { min: Vec3::new(v(8), -1e5, v(12)), max: Vec3::new(v(16), 1e5, v(20)) })
+        }).collect();
+        rest
+    }
+}
+
+fn hash(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
+}
+
+impl WaysNow<'_> {
     fn sample_ground(&self, x: f32, z: f32) -> Option<f32> {
-        for sq in &self.squares {
+        for sq in self.squares {
             let o = sq.tile.world_origin();
             let sp = sq.tile.tile_span();
             if x >= o.x && x <= o.x + sp && z >= o.z && z <= o.z + sp {
@@ -54,7 +139,7 @@ impl NavSnapshot {
         }
         let (tx, tz) = ((x / side).floor() as i32, (z / side).floor() as i32);
         let tile = {
-            let mut cache = self.far_tiles.lock().unwrap_or_else(|e| e.into_inner());
+            let mut cache = self.ways.far.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(cached) = cache.get(&(tx, tz)) {
                 cached.clone()
             } else {
@@ -127,43 +212,23 @@ impl NavSnapshot {
     }
 }
 
-impl NavGeometry for NavSnapshot {
-    fn version(&self) -> u64 {
-        self.version
+impl NavGeometry for WaysNow<'_> {
+    fn dirty_bounds(&self) -> &[Aabb] {
+        &self.ways.changed
     }
 
-    fn dirty_bounds(&self) -> &[Aabb] {
-        &self.dirty
+    fn is_new(&self) -> bool {
+        self.ways.is_new
     }
 
     fn replaces_bodies(&self) -> bool {
-        self.replaces
+        true
     }
 
     fn write_triangles(&self, tb: Aabb, verts: &mut Vec<Vec3>, indices: &mut Vec<u32>, areas: &mut Vec<u8>) {
         self.write_ground(tb, verts, indices, areas);
-        for s in &self.obstacles {
-            let bb = solid_bounds(s);
-            if bb.max.x < tb.min.x || bb.min.x > tb.max.x || bb.max.z < tb.min.z || bb.min.z > tb.max.z {
-                continue;
-            }
+        for s in &self.still.within(&tb) {
             push_solid_tris(s, verts, indices, areas);
-        }
-    }
-}
-
-fn solid_bounds(s: &SolidNear) -> Aabb {
-    match s.kind {
-        SolidKind::Triangle => Aabb::of(&[s.at, s.half, s.velocity]),
-        SolidKind::Sphere => Aabb::around(s.at, Vec3::splat(s.half.x)),
-        _ => {
-            let m = aero_math::Mat3::from_quat(s.turn);
-            let h = Vec3::new(
-                m.x.x.abs() * s.half.x + m.y.x.abs() * s.half.y + m.z.x.abs() * s.half.z,
-                m.x.y.abs() * s.half.x + m.y.y.abs() * s.half.y + m.z.y.abs() * s.half.z,
-                m.x.z.abs() * s.half.x + m.y.z.abs() * s.half.y + m.z.z.abs() * s.half.z,
-            );
-            Aabb::around(s.at, h)
         }
     }
 }
@@ -289,13 +354,8 @@ pub(crate) struct Physics {
     is_on: bool,
     library: Library,
     floor: Floor,
-    nav: NavBridge,
+    ways: Ways,
     hits: aero_game::Hits,
-    last_nav_ver: u64,
-    last_floor_ver: u64,
-    nav_snap_ver: u64,
-    last_sleep_rubble: Vec<(u32, Aabb)>,
-    last_had_nav: bool,
     last_rubble_ver: u64,
     last_rubble_awake: bool,
     last_pattern_count: usize,
@@ -317,19 +377,14 @@ fn held(world: &World, library: &Library) -> Vec<(Entity, Vec3, Quat, Vec3)> {
 }
 
 impl Physics {
-    pub fn new(library: Library, floor: Floor, nav: NavBridge, hits: aero_game::Hits) -> Physics {
+    pub fn new(library: Library, floor: Floor, hits: aero_game::Hits) -> Physics {
         let mut out = Physics {
             mechanics: Mechanics::new(),
             is_on: false,
             library,
             floor,
-            nav,
+            ways: Ways::default(),
             hits,
-            last_nav_ver: u64::MAX,
-            last_floor_ver: u64::MAX,
-            nav_snap_ver: 0,
-            last_sleep_rubble: Vec::new(),
-            last_had_nav: false,
             last_rubble_ver: u64::MAX,
             last_rubble_awake: false,
             last_pattern_count: 0,
@@ -354,15 +409,11 @@ impl Physics {
         self.library.set_ragdolls(std::iter::empty(), false);
         self.library.air(|air| air.clear());
         self.library.water(|water| water.clear());
-        self.last_nav_ver = u64::MAX;
-        self.last_floor_ver = u64::MAX;
-        self.last_sleep_rubble.clear();
-        self.last_had_nav = false;
+        self.ways = Ways::default();
         self.last_rubble_ver = u64::MAX;
         self.last_rubble_awake = false;
         self.last_pattern_count = 0;
         self.last_had_ragdolls = false;
-        *self.nav.0.borrow_mut() = None;
     }
 
     /// Hands what is broken to the renderer (zero allocations when nothing changed or moved).
@@ -444,92 +495,13 @@ impl Physics {
         );
     }
 
-    fn update_nav_bridge(&mut self, world: &World) {
-        let has_nav = ["goal", "mind", "eyes", "ears", "nav_door", "nav_jump"]
-            .iter()
-            .any(|n| world.table(n).is_ok_and(|t| !t.is_empty()));
-        if !has_nav || !self.is_on {
-            if self.last_had_nav {
-                *self.nav.0.borrow_mut() = None;
-                self.last_had_nav = false;
-            }
-            return;
-        }
-        let nav_ver = self.mechanics.nav_version();
-        let mech_dirty = self.mechanics.take_nav_dirty();
-        let sleep_now = self.mechanics.sleeping_rubble_bounds();
-        let mut sleep_dirty = Vec::new();
-        if sleep_now != self.last_sleep_rubble {
-            let (mut i, mut j) = (0usize, 0usize);
-            while i < self.last_sleep_rubble.len() || j < sleep_now.len() {
-                match (self.last_sleep_rubble.get(i), sleep_now.get(j)) {
-                    (Some(a), Some(b)) if a.0 == b.0 => {
-                        if a.1 != b.1 {
-                            sleep_dirty.push(a.1);
-                            sleep_dirty.push(b.1);
-                        }
-                        i += 1;
-                        j += 1;
-                    }
-                    (Some(a), Some(b)) if a.0 < b.0 => {
-                        sleep_dirty.push(a.1);
-                        i += 1;
-                    }
-                    (Some(a), None) => {
-                        sleep_dirty.push(a.1);
-                        i += 1;
-                    }
-                    (_, Some(b)) => {
-                        sleep_dirty.push(b.1);
-                        j += 1;
-                    }
-                    _ => break,
-                }
-            }
-            self.last_sleep_rubble = sleep_now;
+    /// Calls `f` with what creatures walk on. Nothing in flat worlds.
+    fn with_ways(&self, f: impl FnOnce(Option<&dyn NavGeometry>)) {
+        if !self.is_on || !self.ways.is_on {
+            return f(None);
         }
         let floor = self.floor.borrow();
-        let floor_ver = floor.version;
-        let floor_changed = floor_ver != self.last_floor_ver;
-        if self.last_had_nav && nav_ver == self.last_nav_ver && !floor_changed && mech_dirty.is_empty() && sleep_dirty.is_empty() {
-            return;
-        }
-        let mut dirty = mech_dirty;
-        dirty.extend(sleep_dirty);
-        if floor_changed {
-            // Force active tiles to re-sample when terrain edits or solid squares changed.
-            dirty.clear();
-        }
-        let mut query = Aabb::EMPTY;
-        for &e in rows::<Body>(world).0.iter().chain(rows::<Place>(world).0) {
-            if let Some(p) = row_of::<Place>(world, e) {
-                if p.position.is_finite() {
-                    query = query.join(Aabb::around(p.position, Vec3::splat(16.0)));
-                }
-            }
-        }
-        let obstacles = if query.min.x <= query.max.x {
-            self.mechanics.nav_solids_near(&query, false)
-        } else {
-            Vec::new()
-        };
-        let terrain_cfg = floor.terrain.or_else(|| rows::<Terrain>(world).1.first().copied());
-        self.nav_snap_ver = self.nav_snap_ver.wrapping_add(1).max(1);
-        let snap = Arc::new(NavSnapshot {
-            version: self.nav_snap_ver,
-            dirty,
-            replaces: true,
-            obstacles,
-            squares: floor.squares.clone(),
-            terrain: terrain_cfg,
-            edits: floor.edits.clone(),
-            far_tiles: Mutex::new(BTreeMap::new()),
-        });
-        drop(floor);
-        *self.nav.0.borrow_mut() = Some(snap);
-        self.last_nav_ver = nav_ver;
-        self.last_floor_ver = floor_ver;
-        self.last_had_nav = true;
+        f(Some(&WaysNow { still: self.ways.still.now(&self.mechanics), ways: &self.ways, squares: &floor.squares, terrain: floor.terrain, edits: &floor.edits }));
     }
 
     /// Tells the smoke what happened in this tick. Without physics it flows too, but through everything.
@@ -685,13 +657,18 @@ impl System for Physics {
             self.show_broken(true);
             self.show_ragdolls(world, true);
         }
-        self.update_nav_bridge(world);
+        let changed = self.mechanics.take_nav_dirty();
+        if self.is_on {
+            self.ways.look(&self.mechanics, world, &self.floor.borrow(), changed);
+        }
         self.show_air(world, around.dt);
         self.show_water(world, around.dt, true);
     }
 
     fn save(&self) -> Vec<u8> {
-        self.mechanics.save()
+        let mut all = self.mechanics.save();
+        self.ways.save(&mut all);
+        all
     }
 
     fn load(&mut self, world: &World, bytes: &[u8]) -> Result<()> {
@@ -700,7 +677,11 @@ impl System for Physics {
             return Ok(());
         }
         self.is_on = !is_flat_world(world);
+        let bytes = self.ways.load(bytes);
         self.mechanics.load(world, bytes)?;
+        if self.ways.is_on {
+            self.ways.still.look(&self.mechanics, world);
+        }
         self.last_rubble_ver = u64::MAX;
         self.last_rubble_awake = false;
         self.last_pattern_count = 0;
@@ -708,13 +689,13 @@ impl System for Physics {
         self.show_felled(false);
         self.show_broken(false);
         self.show_ragdolls(world, false);
-        self.last_nav_ver = u64::MAX;
-        self.last_floor_ver = u64::MAX;
-        self.last_sleep_rubble.clear();
-        self.last_had_nav = false;
         self.library.air(|air| air.clear());
         self.show_water(world, 1.0 / 60.0, false);
         Ok(())
+    }
+
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
     }
 
     fn ray(&self, ask: &RayAsk) -> Option<RayHit> {
@@ -756,16 +737,8 @@ impl System for Physics2D {
     }
 }
 
-pub(crate) struct Creatures {
-    minds: Minds,
-    nav: NavBridge,
-}
-
-impl Creatures {
-    pub fn new(nav: NavBridge) -> Creatures {
-        Creatures { minds: Minds::new(), nav }
-    }
-}
+#[derive(Default)]
+pub(crate) struct Creatures(Minds);
 
 impl System for Creatures {
     fn name(&self) -> &'static str {
@@ -773,9 +746,7 @@ impl System for Creatures {
     }
 
     fn step(&mut self, world: &mut World, around: &Around) {
-        let snap = self.nav.0.borrow().clone();
-        let geo = snap.as_deref().map(|g| g as &dyn NavGeometry);
-        self.minds.step_with_geo(world, around.pool, around.dt, Some(&|who, whom, from, to| {
+        let sees = |who, whom, from: Vec3, to: Vec3| {
             let way = to - from;
             let reach = way.length();
             if reach < 1e-4 {
@@ -783,19 +754,24 @@ impl System for Creatures {
             }
             let ask = RayAsk { from, direction: way / reach, reach, ignore: who };
             around.ray(&ask).is_none_or(|hit| hit.entity == whom)
-        }), geo);
+        };
+        let mut step = |ways: Option<&dyn NavGeometry>| self.0.step_with_geo(world, around.pool, around.dt, Some(&sees), ways);
+        match around.find::<Physics>() {
+            Some(physics) => physics.with_ways(step),
+            None => step(None),
+        }
     }
 
     fn save(&self) -> Vec<u8> {
-        self.minds.save()
+        self.0.save()
     }
 
     fn load(&mut self, world: &World, bytes: &[u8]) -> Result<()> {
         if bytes.is_empty() {
-            self.minds = Minds::new();
+            self.0 = Minds::new();
             return Ok(());
         }
-        self.minds.load(world, bytes)
+        self.0.load(world, bytes)
     }
 }
 
@@ -826,15 +802,13 @@ mod tests {
         assert_eq!(model.cooked.nodes().len(), 12);
         assert_eq!(model.cooked.parts().len(), 11);
         assert!(model.cooked.parts().iter().enumerate().all(|(i, p)| p.node_index as usize == i + 1));
-        let snap = NavSnapshot {
-            version: 1,
-            dirty: Vec::new(),
-            replaces: true,
-            obstacles: Vec::new(),
-            squares: Vec::new(),
+        let (mechanics, ways) = (Mechanics::new(), Ways::default());
+        let snap = WaysNow {
+            still: ways.still.now(&mechanics),
+            ways: &ways,
+            squares: &[],
             terrain: Some(Terrain { kind: 1, height: 140.0, seed: 4, cell_size: 1.0, size: 33, ..Terrain::default() }),
-            edits: Arc::new(Vec::new()),
-            far_tiles: Mutex::new(BTreeMap::new()),
+            edits: &[],
         };
         let mut verts = Vec::new();
         let mut indices = Vec::new();

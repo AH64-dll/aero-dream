@@ -38,7 +38,7 @@ mod walker;
 mod water;
 mod writeback;
 
-pub use solids_near::{SolidKind, SolidNear};
+pub use solids_near::{SolidKind, SolidNear, StillNow, StillSolids};
 pub use aero_physics::{Cut, Pattern, PatternKind, Ragdoll, RagdollBone};
 pub use components::{
     mech_schemas, Blast, Breakable, Car, Cloth, Door, HitSweep, JointLink, Lift, RagdollRig, Rope, Water,

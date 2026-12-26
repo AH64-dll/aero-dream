@@ -28,31 +28,30 @@ impl World {
         copies
     }
 
-    /// Much cheaper than `hash`, and enough to notice that two computers don't play the same game any more.
-    pub fn check(&self) -> u32 {
-        let mut hash = self.tick ^ (self.texts.all().len() as u64) << 32;
-        let mut mix = |words: &[u32]| {
-            // Four at a time, side by side: one after another, each step waits for the one before.
-            let mut lanes = [hash, !hash, hash.rotate_left(17), words.len() as u64];
-            let mut parts = words.chunks_exact(8);
-            for part in &mut parts {
-                for (i, lane) in lanes.iter_mut().enumerate() {
-                    let word = part[i * 2] as u64 | (part[i * 2 + 1] as u64) << 32;
-                    *lane = (*lane ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29);
-                }
-            }
-            for (i, word) in parts.remainder().iter().enumerate() {
-                lanes[i & 3] = (lanes[i & 3] ^ *word as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29);
-            }
-            hash = lanes.iter().fold(0, |sum, l| (sum ^ l).wrapping_mul(0xff51_afd7_ed55_8ccd).rotate_left(31));
-        };
-        mix(&self.generations);
-        for table in &self.tables {
-            mix(table.entities());
-            mix(table.words());
-        }
-        (hash ^ hash >> 32) as u32
+    /// One number for the entities and then one for each table. Much cheaper than `hash`, and enough to notice where two
+    /// computers don't have the same game any more.
+    pub fn check(&self) -> Vec<u16> {
+        let first = [self.tick as u32, self.texts.all().len() as u32, mix(&self.generations)];
+        let tables = self.tables.iter().map(|t| mix(t.entities()) ^ mix(t.words()));
+        std::iter::once(mix(&first)).chain(tables).map(|n| (n ^ n >> 16) as u16).collect()
     }
+}
+
+fn mix(words: &[u32]) -> u32 {
+    // Four at a time, side by side: one after another, each step waits for the one before.
+    let mut lanes = [1, 2, 3, words.len() as u64];
+    let mut parts = words.chunks_exact(8);
+    for part in &mut parts {
+        for (i, lane) in lanes.iter_mut().enumerate() {
+            let word = part[i * 2] as u64 | (part[i * 2 + 1] as u64) << 32;
+            *lane = (*lane ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29);
+        }
+    }
+    for (i, word) in parts.remainder().iter().enumerate() {
+        lanes[i & 3] = (lanes[i & 3] ^ *word as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29);
+    }
+    let hash = lanes.iter().fold(0u64, |sum, l| (sum ^ l).wrapping_mul(0xff51_afd7_ed55_8ccd).rotate_left(31));
+    (hash ^ hash >> 32) as u32
 }
 
 #[cfg(test)]

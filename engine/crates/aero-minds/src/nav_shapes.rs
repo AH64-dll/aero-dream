@@ -7,10 +7,10 @@ use aero_script::Body;
 /// External geometry source supplying real collision shapes, broken walls, and changing terrain
 /// to `aero-minds` tile by tile without creating a crate cycle.
 pub trait NavGeometry: Sync {
-    /// Monotonic version bumped whenever static geometry, broken walls, or terrain changes.
-    fn version(&self) -> u64;
-    /// Optional dirty world boxes changed since the previous version. Empty means diff all tiles.
+    /// Where something changed since the last step.
     fn dirty_bounds(&self) -> &[Aabb] { &[] }
+    /// Nothing is known about what was there before, so everything has to be built again.
+    fn is_new(&self) -> bool { false }
     /// Appends triangles overlapping `bounds` into `verts`/`indices`/`areas` (area 0 = walkable).
     fn write_triangles(
         &self,

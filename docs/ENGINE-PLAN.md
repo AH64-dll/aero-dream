@@ -225,7 +225,7 @@ Shaders are written in GLSL, which AI models know well. Stage 1 uses `glslang` i
 | **Assets** | Drop a file in a folder and it is converted, cached and swapped live | glTF/GLB, PNG, JPEG, HDR, WAV, OGG, TTF/OTF; automatic detail levels, clusters, texture compression; clear errors |
 | **World building** | Prefabs, layers, procedural placement | terrain tools, scatter rules, level streaming |
 | **Saving** | From the schema | versions, upgrades, damage check, several slots |
-| **Networking** | Room reserved now, built late | same-input replay already supports rollback play |
+| **Networking** | Built. Only button presses are sent, and every computer works out the same game | whole state for who joins, for edits and after a mismatch; finds games in the same network; each player with own figure, camera, menus and settings. Missing: a guest sees its own steps one round trip late |
 | **Profiler** | Zones on CPU and GPU, always compiled into development builds | history, budgets, "what got slower since the last build" |
 
 Combat is split on purpose. The **engine** supplies hit shapes, sweeps, animation events, input buffering, hit pause and camera shake. The **rules** (damage, combos, weapons) belong in a kit, because every game wants different ones.

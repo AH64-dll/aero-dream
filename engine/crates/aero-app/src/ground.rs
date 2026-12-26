@@ -28,7 +28,6 @@ pub(crate) struct Solid {
     pub terrain: Option<Terrain>,
     pub edits: Arc<Vec<TerrainEdit>>,
     pub edit_stamp: u64,
-    pub version: u64,
 }
 
 pub(crate) type Floor = Rc<RefCell<Solid>>;
@@ -78,12 +77,8 @@ impl Ground {
             solid.edit_stamp = stamp;
         }
         let cfg = terrain_cfg.or(solid.terrain);
-        let cfg_changed = cfg != solid.terrain;
         let sq_changed = squares.len() != solid.squares.len()
             || squares.iter().zip(&solid.squares).any(|(a, b)| a.key != b.key || a.stamp != b.stamp);
-        if edits_changed || cfg_changed || sq_changed || solid.entity != self.terrain.entity {
-            solid.version = solid.version.wrapping_add(1);
-        }
         solid.entity = self.terrain.entity;
         if sq_changed || edits_changed {
             solid.plants = self.terrain.solid_plants().map(|(key, stamp, all)| {

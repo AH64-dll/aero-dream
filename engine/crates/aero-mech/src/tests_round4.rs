@@ -219,3 +219,55 @@ fn walker_ragdoll_keeps_velocity_and_stands_up_with_exact_save_load() {
     let py = match w.get(hero, "place", "position").unwrap() { Value::Vec3(v) => v.y, _ => -1.0 };
     assert!((py - 0.9).abs() < 0.15, "hero not grounded upright: y={py}");
 }
+
+#[test]
+fn what_stands_still_is_told_once_and_the_same_after_loading() {
+    let pool = Pool::new(2);
+    let mut w = new_world();
+    let mut m = Mechanics::new();
+    spawn_box(&mut w, Vec3::new(0.0, -0.5, 0.0), Vec3::new(20.0, 0.5, 20.0), 0, 1.0, None);
+    let wall = spawn_box(&mut w, Vec3::new(0.0, 1.0, 5.0), Vec3::new(2.0, 1.0, 0.2), 0, 1.0, None);
+    let door = spawn_box(&mut w, Vec3::new(5.0, 1.0, 5.0), Vec3::new(0.5, 1.0, 0.1), 1, 1.0, None);
+    let stone = spawn_box(&mut w, Vec3::new(-5.0, 0.6, 0.0), Vec3::splat(0.5), 2, 1.0, None);
+    let mut still = StillSolids::default();
+    let mut step = |w: &mut World, m: &mut Mechanics, still: &mut StillSolids| {
+        m.step(w, &pool, DT);
+        w.end_tick();
+        still.look(m, w)
+    };
+    let touches = |all: &[aero_math::Aabb], x: f32, z: f32| all.iter().any(|b| b.max.y > 0.1 && b.min.x <= x && b.max.x >= x && b.min.z <= z && b.max.z >= z);
+    let first = step(&mut w, &mut m, &mut still);
+    assert!(touches(&first, 0.0, 5.0) && touches(&first, 5.0, 5.0) && !touches(&first, -5.0, 0.0));
+    let later: Vec<_> = (0..200).flat_map(|_| step(&mut w, &mut m, &mut still)).collect();
+    assert_eq!(later.len(), 1, "only the stone that fell asleep: {later:?}");
+    assert!(touches(&later, -5.0, 0.0));
+    // The wall is put elsewhere: its old and its new place.
+    w.set(wall, "place", "position", &Value::Vec3(Vec3::new(10.0, 1.0, 5.0))).unwrap();
+    let moved = step(&mut w, &mut m, &mut still);
+    assert!(touches(&moved, 0.0, 5.0) && touches(&moved, 10.0, 5.0));
+    // A door in motion is no obstacle, and at rest it is one again.
+    for i in 1..=10 {
+        w.set(door, "place", "position", &Value::Vec3(Vec3::new(5.0, 1.0 + i as f32 * 0.2, 5.0))).unwrap();
+        let told = step(&mut w, &mut m, &mut still);
+        assert_eq!(told.len(), (i == 1) as usize, "{i}: {told:?}");
+    }
+    let near = aero_math::Aabb::around(Vec3::new(5.0, 3.0, 5.0), Vec3::splat(0.4));
+    assert!(still.now(&m).within(&near).is_empty());
+    let rests: Vec<_> = (0..5).flat_map(|_| step(&mut w, &mut m, &mut still)).collect();
+    assert_eq!(rests.len(), 1);
+    assert_eq!(still.now(&m).within(&near).len(), 1);
+    // Loaded, it knows what was told already.
+    let mut other = Mechanics::new();
+    other.load(&w, &m.save()).unwrap();
+    let mut known = StillSolids::default();
+    known.look(&other, &w);
+    let mut there = w.clone();
+    for i in 0..30 {
+        if i == 3 {
+            for w in [&mut w, &mut there] {
+                w.set(stone, "place", "position", &Value::Vec3(Vec3::new(-5.0, 4.0, 0.0))).unwrap();
+            }
+        }
+        assert_eq!(step(&mut w, &mut m, &mut still), step(&mut there, &mut other, &mut known));
+    }
+}

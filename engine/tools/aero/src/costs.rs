@@ -8,6 +8,7 @@ type Costs = BTreeMap<String, f32>;
 /// Less than this isn't worth a word, and neither is less than this part more.
 const LEAST: f32 = 250.0;
 const MORE: f32 = 1.35;
+const WAIT: &str = "picture: for the gpu";
 
 /// From the answer to `perf`: `tick 12 us ..: physics 5, ..`, `picture 9 us ..` and `gpu 1.6 ms ..: draw 0.1, ..`.
 fn read(log: &str) -> Costs {
@@ -61,12 +62,14 @@ pub fn compare(folder: &Path, kept: &Path) -> Vec<String> {
         let Some(old) = before.get(&scene) else { continue };
         for whole in ["tick", "picture", "gpu"] {
             let of = |costs: &Costs, what: &str| costs.get(what).copied().unwrap_or(0.0);
-            let (a, b) = (of(old, whole), of(&now, whole));
+            // To wait for the graphics chip is no work, and what the chip does counts by itself.
+            let work = |costs: &Costs| of(costs, whole) - if whole == "picture" { of(costs, WAIT) } else { 0.0 };
+            let (a, b) = (work(old), work(&now));
             if (a - b).abs() < LEAST || b < a * MORE && a < b * MORE {
                 continue;
             }
             let word = if b > a { "slower" } else { "faster" };
-            let parts = now.keys().chain(old.keys()).filter(|k| k.strip_prefix(whole).is_some_and(|r| r.starts_with(": ")));
+            let parts = now.keys().chain(old.keys()).filter(|k| k.strip_prefix(whole).is_some_and(|r| r.starts_with(": ")) && *k != WAIT);
             let by = |k: &str| (of(&now, k) - of(old, k)) * (b - a).signum();
             let most = parts.max_by(|x, y| by(x).total_cmp(&by(y))).map(|k| format!(", most of it {k}: {:.0} -> {:.0}", of(old, k), of(&now, k)));
             out.push(format!("{word}: {scene} {whole} {a:.0} -> {b:.0} us{}", most.unwrap_or_default()));

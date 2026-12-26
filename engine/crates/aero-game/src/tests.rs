@@ -416,7 +416,7 @@ fn two_play_together() {
     assert!(host.world.lookup("prefs-p1").is_none() && host.world.lookup("hero-p1").is_none() && host.world.lookup("eye-p1").is_none() && host.world.lookup("eye").is_some());
     assert_eq!(guest.world.me, 0);
     host.leave().unwrap();
-    assert!(!host.log.iter().any(|l| l.contains("differently")), "{:?}", host.log);
+    assert!(!host.log.iter().any(|l| l.contains("another game")), "{:?}", host.log);
 }
 
 /// Commands that need no ticks.

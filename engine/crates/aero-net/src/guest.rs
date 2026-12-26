@@ -44,7 +44,8 @@ pub struct Guest<W: Wire> {
     next: u32,
     inputs: VecDeque<Input>,
     first_input: u32,
-    check: (u32, u32),
+    /// Before which frame, one number for each part of the game, and in how many packets it was sent.
+    check: (u32, Vec<u16>, u32),
     began: f64,
     heard: f64,
     sent: f64,
@@ -59,7 +60,7 @@ impl<W: Wire> Guest<W> {
     pub fn new(wire: W, host: SocketAddr, game: u64) -> Guest<W> {
         Guest {
             wire, host, game, token: None, player: 0, has: 0, load: None, state: None, frames: VecDeque::new(), next: 0,
-            inputs: VecDeque::new(), first_input: 0, check: (0, 0), began: f64::MIN, heard: f64::MIN, sent: f64::MIN, now: 0.0,
+            inputs: VecDeque::new(), first_input: 0, check: (0, Vec::new(), 0), began: f64::MIN, heard: f64::MIN, sent: f64::MIN, now: 0.0,
             end: None, fewest: usize::MAX, extra: 0,
         }
     }
@@ -174,7 +175,7 @@ impl<W: Wire> Guest<W> {
             match aero_codec::lz_decompress(&load.bytes, MOST_STATE) {
                 Ok(bytes) => {
                     // What was played before doesn't count any more.
-                    (self.has, self.next, self.check) = (load.id, load.next, (0, 0));
+                    (self.has, self.next, self.check) = (load.id, load.next, (0, Vec::new(), 0));
                     self.frames.clear();
                     self.state = Some((bytes, load.next));
                 }
@@ -221,7 +222,12 @@ impl<W: Wire> Guest<W> {
         self.sent = self.now;
         let mut out = Vec::with_capacity(PACKET);
         put_words(&mut out, &[MAGIC, PLAY, token[0], token[1]]);
-        put_words(&mut out, &[self.has, self.next.wrapping_add(self.frames.len() as u32), self.check.0, self.check.1, self.first_input]);
+        put_words(&mut out, &[self.has, self.next.wrapping_add(self.frames.len() as u32), self.check.0, self.first_input]);
+        // Often enough that one of them arrives, and otherwise not at all.
+        let parts = if self.check.2 < 4 { &self.check.1[..] } else { &[] };
+        pack::put16(&mut out, parts.len() as u16);
+        parts.iter().for_each(|p| pack::put16(&mut out, *p));
+        self.check.2 += 1;
         let count_at = out.len();
         out.push(0);
         let nothing = Input::default();
@@ -294,8 +300,9 @@ impl<W: Wire> Guest<W> {
     }
 
     /// What the world looks like before this frame.
-    pub fn report(&mut self, frame: u32, check: u32) {
-        self.check = (frame, check);
+    pub fn report(&mut self, frame: u32, mut check: Vec<u16>) {
+        check.truncate(MOST_PARTS);
+        self.check = (frame, check, 0);
     }
 
     pub fn player(&self) -> u32 {

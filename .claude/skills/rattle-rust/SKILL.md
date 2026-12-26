@@ -48,6 +48,7 @@ Read the first error. Then try, in this order: give the type explicitly, replace
 | `env!("CARGO_MANIFEST_DIR")` | `option_env!`, or look upwards from `current_exe()` |
 | `Error::last_os_error()` | read C's `errno`, or say what was tried |
 | `.copied()` on an `Option` | `.map(\|x\| *x)` |
+| `T: 'static` where `Any` is used (`downcast_ref::<T>()`) | `T: std::any::Any` |
 | `pointer.write_volatile(x)` | `std::ptr::write_volatile(pointer, x)` |
 
 ## Data for shaders

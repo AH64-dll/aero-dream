@@ -151,6 +151,29 @@ impl Minds {
         self.goal_expand.retain(|k, _| live_goals.contains(k));
     }
 
+    /// Tiles that are built, or known to be empty, are looked at again. Others are built when somebody goes there.
+    fn changed_at(&mut self, places: &[Aabb]) {
+        if places.is_empty() || (self.nav.tiles.is_empty() && self.empty_tiles.is_empty()) {
+            return;
+        }
+        let tw = self.tile_world();
+        let pad = self.nav_cfg.agent_radius + self.nav_cfg.cell_size * 2.0;
+        let mut known: Vec<(i32, i32)> = self.nav.tiles.iter().map(|t| (t.tx, t.tz)).chain(self.empty_tiles.iter().copied()).collect();
+        known.sort_unstable();
+        for b in places {
+            if !b.min.is_finite() || !b.max.is_finite() { continue; }
+            let [x0, z0] = [b.min.x, b.min.z].map(|v| ((v - pad) / tw).floor() as i32);
+            let [x1, z1] = [b.max.x, b.max.z].map(|v| ((v + pad) / tw).floor() as i32);
+            for x in x0.max(known[0].0)..=x1.min(known[known.len() - 1].0) {
+                let from = known.partition_point(|c| *c < (x, z0));
+                for c in known[from..].iter().take_while(|c| **c <= (x, z1)) {
+                    self.empty_tiles.remove(c);
+                    self.dirty_tiles.insert(*c);
+                }
+            }
+        }
+    }
+
     pub(crate) fn enqueue_bounds(&mut self, bounds: Aabb) {
         if !bounds.min.is_finite() || !bounds.max.is_finite() { return; }
         let tw = self.tile_world();
@@ -258,28 +281,17 @@ impl Minds {
     ) {
         let place_ver = world.table(Place::NAME).map(|t| t.version).unwrap_or(0);
         let body_ver = world.table(Body::NAME).map(|t| t.version).unwrap_or(0);
-        let geo_ver = geo.map_or(0, |g| g.version());
         let replaces = geo.is_some_and(|g| g.replaces_bodies());
 
         if let Some(g) = geo {
-            if self.nav_initialized && geo_ver != self.last_geo_ver {
-                let dirt = g.dirty_bounds();
-                if !dirt.is_empty() {
-                    for &bb in dirt {
-                        self.enqueue_bounds(bb);
-                    }
-                } else if replaces {
-                    let coords: Vec<(i32, i32)> = self.nav.tiles.iter()
-                        .map(|t| (t.tx, t.tz)).collect();
-                    for c in coords { self.dirty_tiles.insert(c); }
-                }
-                self.last_geo_ver = geo_ver;
+            if g.is_new() {
+                self.empty_tiles.clear();
+                self.dirty_tiles.extend(self.nav.tiles.iter().map(|t| (t.tx, t.tz)));
             }
+            self.changed_at(g.dirty_bounds());
             if replaces {
                 self.enqueue_goal_corridors(world);
             }
-        } else {
-            self.last_geo_ver = 0;
         }
 
         let need_scan = !self.nav_initialized
@@ -291,7 +303,6 @@ impl Minds {
             }
             self.last_nav_place_ver = place_ver;
             self.last_nav_body_ver = body_ver;
-            self.last_geo_ver = geo_ver;
             self.nav_initialized = true;
         } else if place_ver != self.last_nav_place_ver {
             self.last_nav_place_ver = place_ver;

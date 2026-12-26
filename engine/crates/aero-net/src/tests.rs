@@ -58,6 +58,10 @@ struct Toy {
     acts: u32,
 }
 
+fn parts(toy: &Toy) -> Vec<u16> {
+    vec![toy.sum as u16, (toy.sum >> 16) as u16]
+}
+
 impl Toy {
     fn play(&mut self, frame: &Frame) {
         self.here = (self.here | frame.came) & !frame.went;
@@ -132,7 +136,7 @@ impl Party {
             if self.host.wants_state() {
                 self.host.give(&self.toy.save());
             }
-            let check = self.host.wants_check().then_some(self.toy.sum);
+            let check = self.host.wants_check().then(|| parts(&self.toy));
             let frame = self.host.next(Input { held: (now * 7.0) as u32, ..Input::default() }, check);
             assert_eq!(frame.number as usize, self.past.len());
             self.toy.play(&frame);
@@ -151,7 +155,7 @@ impl Party {
                 let mut most = 1 + f.net.is_late() as u32 + (f.net.waiting() > 20) as u32 * 20;
                 while let Some(number) = f.net.coming().filter(|_| most > 0) {
                     if number % CHECKS == 0 {
-                        f.net.report(number, f.toy.sum);
+                        f.net.report(number, parts(&f.toy));
                     }
                     let frame = f.net.next().unwrap();
                     f.toy.play(&frame);
@@ -208,7 +212,8 @@ fn a_changed_or_wrong_game_is_sent_again() {
     p.play(400, true);
     p.ages();
     assert_eq!((p.friends[0].states, p.friends[1].states), (2, 3));
-    assert!(p.host.take_log().iter().any(|l| l.starts_with("WARNING")));
+    let wrong = p.host.take_wrong();
+    assert_eq!((wrong.len(), wrong[0].player, wrong[0].parts.first()), (1, 2, Some(&0)));
 }
 
 #[test]

@@ -10,14 +10,12 @@ use aero_world::Value;
 use std::time::Instant;
 
 struct BreakableWallGeo {
-    ver: u64,
     wall_intact: bool,
     ground_y: f32,
     dirty: Vec<Aabb>,
 }
 
 impl NavGeometry for BreakableWallGeo {
-    fn version(&self) -> u64 { self.ver }
     fn dirty_bounds(&self) -> &[Aabb] { &self.dirty }
     fn replaces_bodies(&self) -> bool { true }
     fn write_triangles(
@@ -141,7 +139,7 @@ fn navmesh_follows_broken_wall_and_changing_ground_tile_by_tile() {
     let mut m = Minds::new();
     m.tiles_per_tick = 2;
     let pool = Pool::new(2);
-    let mut geo = BreakableWallGeo { ver: 1, wall_intact: true, ground_y: 0.0, dirty: Vec::new() };
+    let mut geo = BreakableWallGeo { wall_intact: true, ground_y: 0.0, dirty: Vec::new() };
     // Seed full world bounds and flush initially.
     m.mark_region_dirty(Aabb { min: Vec3::new(-12.0, -1.0, -12.0), max: Vec3::new(12.0, 4.0, 12.0) });
     m.flush_nav_with(&w, &pool, Some(&geo));
@@ -152,7 +150,6 @@ fn navmesh_follows_broken_wall_and_changing_ground_tile_by_tile() {
 
     // Break wall and raise ground slightly along the breach strip.
     let built_before = m.rebuilt_tiles_total;
-    geo.ver = 2;
     geo.wall_intact = false;
     geo.ground_y = 0.25;
     geo.dirty = vec![Aabb { min: Vec3::new(-1.5, -1.0, -11.0), max: Vec3::new(1.5, 4.0, 11.0) }];

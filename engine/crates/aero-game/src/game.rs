@@ -41,6 +41,10 @@ pub trait System {
     fn ray(&self, _ask: &RayAsk) -> Option<RayHit> {
         None
     }
+    /// For systems that others look for with `Around::find`.
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        None
+    }
     /// Time stands still for all others, such as while a menu is open. This one still gets its steps.
     fn pauses(&self) -> bool {
         false
@@ -113,6 +117,11 @@ impl<'a> Around<'a> {
 
     pub fn after(earlier: &'a [Box<dyn System>], pool: &'a Pool, dt: f32) -> Around<'a> {
         Around { pool, dt, is_shared: false, earlier }
+    }
+
+    /// A system that came before in this tick.
+    pub fn find<T: std::any::Any>(&self) -> Option<&'a T> {
+        self.earlier.iter().find_map(|s| s.as_any()?.downcast_ref())
     }
 
     /// Against the things as they are in this tick.

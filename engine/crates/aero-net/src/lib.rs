@@ -10,7 +10,7 @@ mod pack;
 mod tests;
 
 pub use guest::Guest;
-pub use host::Host;
+pub use host::{Host, Wrong};
 pub use pack::{Frame, Input, MOST_ACTS};
 
 use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
@@ -22,6 +22,8 @@ pub const PORT: u16 = 6464;
 pub const MOST_PLAYERS: usize = 16;
 /// Every so many ticks, guests say what their world looks like.
 pub const CHECKS: u32 = 64;
+/// Numbers in a check.
+pub(crate) const MOST_PARTS: usize = 200;
 /// Larger ones are cut to pieces on their way through the internet, and then get lost more often.
 pub(crate) const PACKET: usize = 1200;
 pub(crate) const MAGIC: u32 = u32::from_le_bytes(*b"ANT1");

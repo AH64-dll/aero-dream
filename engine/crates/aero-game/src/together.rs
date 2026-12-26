@@ -277,6 +277,11 @@ impl Game {
             Side::Host(host, _) => {
                 host.work(now);
                 self.log.extend(host.take_log());
+                for wrong in host.take_wrong() {
+                    let tables = self.world.tables();
+                    let parts: Vec<&str> = wrong.parts.iter().map(|i| i.checked_sub(1).and_then(|i| tables.get(i)).map_or("which entities there are", |t| &t.schema().name)).collect();
+                    self.log.push(format!("WARNING player {} had another game before tick {}, in: {}. They get it again from here", wrong.player, wrong.frame, parts.join(", ")));
+                }
                 return None;
             }
             Side::Guest(guest) => guest.work(now),

@@ -16,7 +16,7 @@ use aero_world::{Entity, World};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAGIC: &[u8; 8] = b"AEROMIND";
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ITEMS: usize = 4_000_000;
 
@@ -48,7 +48,7 @@ impl W {
     }
 }
 
-struct R<'a> { data: &'a [u8], pos: usize }
+struct R<'a> { data: &'a [u8], pos: usize, version: u32 }
 impl<'a> R<'a> {
     fn new(data: &'a [u8]) -> Result<Self, String> {
         if data.len() > MAX_BYTES { return Err("minds snapshot too large".into()); }
@@ -60,8 +60,9 @@ impl<'a> R<'a> {
         let mut h = 0xcbf2_9ce4_8422_2325u64;
         for &b in &data[..end] { h ^= b as u64; h = h.wrapping_mul(0x100_0000_01b3); }
         if h != u64::from_le_bytes(eb) { return Err("minds checksum mismatch".into()); }
-        let mut r = Self { data: &data[..end], pos: 8 };
-        if r.u32()? != VERSION { return Err("unsupported minds version".into()); }
+        let mut r = Self { data: &data[..end], pos: 8, version: 0 };
+        r.version = r.u32()?;
+        if !(3..=VERSION).contains(&r.version) { return Err("unsupported minds version".into()); }
         Ok(r)
     }
     fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
@@ -151,7 +152,7 @@ fn read_poly_ref(r: &mut R<'_>) -> Result<Option<PolyRef>, String> {
 pub(crate) fn save_minds(m: &Minds) -> Vec<u8> {
     let mut w = W::new();
     w.u32(m.scan_stamp); w.bool(m.nav_initialized);
-    w.u64(m.last_nav_place_ver); w.u64(m.last_nav_body_ver); w.u64(m.last_geo_ver);
+    w.u64(m.last_nav_place_ver); w.u64(m.last_nav_body_ver);
     w.u64(m.last_door_ver); w.u64(m.last_jump_ver); w.u64(m.last_link_place_ver);
     w.u64(m.nav_version); w.u64(m.obs_cache_version);
     w.u32(m.rebuilt_tiles_total as u32);
@@ -208,6 +209,8 @@ pub(crate) fn save_minds(m: &Minds) -> Vec<u8> {
     for (&(tx, tz), &sig) in &m.tile_sigs { w.i32(tx); w.i32(tz); w.u64(sig); }
     w.u32(m.dirty_tiles.len() as u32);
     for &(tx, tz) in &m.dirty_tiles { w.i32(tx); w.i32(tz); }
+    w.u32(m.empty_tiles.len() as u32);
+    for &(tx, tz) in &m.empty_tiles { w.i32(tx); w.i32(tz); }
     w.f64(m.sim_time); w.f64(m.last_evict_time);
     w.u32(m.tile_last_used.len() as u32);
     for (&(tx, tz), &t) in &m.tile_last_used { w.i32(tx); w.i32(tz); w.f64(t); }
@@ -276,7 +279,8 @@ pub(crate) fn save_minds(m: &Minds) -> Vec<u8> {
 pub(crate) fn load_minds(m: &mut Minds, world: &World, data: &[u8]) -> Result<(), String> {
     let mut r = R::new(data)?;
     let scan_stamp = r.u32()?; let nav_initialized = r.bool()?;
-    let last_nav_place_ver = r.u64()?; let last_nav_body_ver = r.u64()?; let last_geo_ver = r.u64()?;
+    let last_nav_place_ver = r.u64()?; let last_nav_body_ver = r.u64()?;
+    if r.version < 4 { r.u64()?; }
     let last_door_ver = r.u64()?; let last_jump_ver = r.u64()?; let last_link_place_ver = r.u64()?;
     let nav_version = r.u64()?; let obs_cache_version = r.u64()?;
     let rebuilt_tiles_total = r.u32()? as usize;
@@ -353,6 +357,10 @@ pub(crate) fn load_minds(m: &mut Minds, world: &World, data: &[u8]) -> Result<()
     let dtn = r.count()?;
     let mut dirty_tiles = BTreeSet::new();
     for _ in 0..dtn { dirty_tiles.insert((r.i32()?, r.i32()?)); }
+    let mut empty_tiles = BTreeSet::new();
+    if r.version >= 4 {
+        for _ in 0..r.count()? { empty_tiles.insert((r.i32()?, r.i32()?)); }
+    }
     let sim_time = r.f64()?; let last_evict_time = r.f64()?;
     let tlun = r.count()?;
     let mut tile_last_used = BTreeMap::new();
@@ -463,7 +471,7 @@ pub(crate) fn load_minds(m: &mut Minds, world: &World, data: &[u8]) -> Result<()
     }
     m.nav = nav; m.scan_stamp = scan_stamp; m.nav_initialized = nav_initialized;
     m.last_nav_place_ver = last_nav_place_ver; m.last_nav_body_ver = last_nav_body_ver;
-    m.last_geo_ver = last_geo_ver; m.last_door_ver = last_door_ver;
+    m.last_door_ver = last_door_ver;
     m.last_jump_ver = last_jump_ver; m.last_link_place_ver = last_link_place_ver;
     m.nav_version = nav_version; m.obs_cache_version = u64::MAX;
     let _ = obs_cache_version;
@@ -472,7 +480,7 @@ pub(crate) fn load_minds(m: &mut Minds, world: &World, data: &[u8]) -> Result<()
     m.ev_arrived = ev_arrived; m.ev_stuck = ev_stuck;
     m.static_boxes = static_boxes; m.static_keys = static_keys;
     m.tile_sigs = tile_sigs; m.dirty_tiles = dirty_tiles;
-    m.empty_tiles.clear();
+    m.empty_tiles = empty_tiles;
     m.sim_time = sim_time; m.last_evict_time = last_evict_time;
     m.tile_last_used = tile_last_used; m.goal_expand = goal_expand;
     m.rebuild_static_grid();

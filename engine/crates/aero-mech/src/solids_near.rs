@@ -1,7 +1,8 @@
 //! What is solid in a part of the world, for air and water that flow around it.
-use crate::Mechanics;
+use crate::{Mechanics, PhysWorld};
 use aero_math::{Aabb, Quat, Vec3};
 use aero_physics::{QueryFilter, Shape};
+use aero_world::World;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SolidKind {
@@ -53,50 +54,101 @@ impl Mechanics {
         }
         (still, moving)
     }
+}
 
-    /// Static bodies (with exact hull/mesh faces) and sleeping dynamic bodies (resting rubble)
-    /// overlapping `bounds`, for deterministic navmesh generation.
-    pub fn nav_solids_near(&self, bounds: &Aabb, include_heightfields: bool) -> Vec<SolidNear> {
+/// What stands still, so that creatures find their way around it: fixed bodies, those that something else moves while
+/// they rest, and free ones that sleep. It tells what came, went or moved since the last look.
+#[derive(Default)]
+pub struct StillSolids {
+    /// For each body: how it lies there. Kept apart from the bounds, because all are compared in every tick.
+    known: Vec<[u32; 9]>,
+    bounds: Vec<Aabb>,
+}
+
+/// No body has this place, because its numbers are not finite.
+const GONE: [u32; 9] = [u32::MAX; 9];
+
+impl StillSolids {
+    /// The places where something changed. Ground is left out, and so are the bodies of those that walk themselves.
+    pub fn look(&mut self, mechanics: &Mechanics, world: &World) -> Vec<Aabb> {
+        let bodies = &mechanics.phys.bodies;
+        let mut own: Vec<u32> = Vec::new();
+        for name in ["goal", "mind", "walker"] {
+            let Ok(table) = world.table(name) else { continue };
+            own.extend(table.entities().iter().filter_map(|e| {
+                mechanics.body_slots.get(*e as usize).filter(|s| s.active).map(|s| s.body_id.index)
+            }));
+        }
+        own.sort_unstable();
+        let mut changed = Vec::new();
+        let count = bodies.len().max(self.known.len());
+        self.known.resize(count, GONE);
+        self.bounds.resize(count, Aabb::EMPTY);
+        for i in 0..count {
+            let now = if i < bodies.len() && is_still(mechanics, i) && own.binary_search(&(i as u32)).is_err() {
+                let (at, turn, shape) = (bodies.pos(i), bodies.rot(i), bodies.shape[i]);
+                let [x, y, z] = [at.x, at.y, at.z].map(f32::to_bits);
+                let [a, b, c, d] = [turn.x, turn.y, turn.z, turn.w].map(f32::to_bits);
+                [x, y, z, a, b, c, d, shape.index, shape.gen]
+            } else {
+                GONE
+            };
+            if now == self.known[i] {
+                continue;
+            }
+            let shape = if now == GONE { None } else { mechanics.phys.shape(bodies.shape[i]) };
+            let bounds = match shape {
+                Some(Shape::HeightField(_)) | None => Aabb::EMPTY,
+                Some(shape) => shape.world_bounds(bodies.pos(i), bodies.rot(i)),
+            };
+            for old_or_new in [self.bounds[i], bounds] {
+                if old_or_new.min.x <= old_or_new.max.x {
+                    changed.push(old_or_new);
+                }
+            }
+            (self.known[i], self.bounds[i]) = (now, bounds);
+        }
+        changed
+    }
+
+    /// To ask from several threads.
+    pub fn now<'a>(&'a self, mechanics: &'a Mechanics) -> StillNow<'a> {
+        StillNow { still: self, phys: &mechanics.phys }
+    }
+}
+
+/// `StillSolids` with the bodies that they are.
+#[derive(Clone, Copy)]
+pub struct StillNow<'a> {
+    still: &'a StillSolids,
+    phys: &'a PhysWorld,
+}
+
+impl StillNow<'_> {
+    /// All of them within `bounds`, with their exact faces and always in the same order.
+    pub fn within(&self, bounds: &Aabb) -> Vec<SolidNear> {
         let (mut out, mut found) = (Vec::new(), Vec::new());
         self.phys.overlap_aabb(bounds, &QueryFilter::default(), &mut found);
-        found.sort_unstable_by_key(|b| b.index);
         for body in found {
             let i = body.index as usize;
-            let is_still = !self.phys.bodies.is_dynamic(i);
-            let is_resting_dyn = self.phys.bodies.is_dynamic(i) && self.phys.bodies.is_asleep(i);
-            if (!is_still && !is_resting_dyn) || self.phys.bodies.is_sensor(i) {
+            if self.still.known.get(i).is_none_or(|k| *k == GONE) {
                 continue;
             }
-            let Some(shape) = self.phys.bodies.shape.get(i).and_then(|s| self.phys.shape(*s)) else {
-                continue;
-            };
-            if !include_heightfields && matches!(shape, Shape::HeightField(_)) {
-                continue;
-            }
-            let (Some(at), Some(turn)) = (self.phys.position(body), self.phys.rotation(body)) else {
-                continue;
-            };
+            let Some(shape) = self.phys.shape(self.phys.bodies.shape[i]) else { continue };
+            let (at, turn) = (self.phys.bodies.pos(i), self.phys.bodies.rot(i));
             let base = SolidNear { kind: SolidKind::Box, at, turn, half: Vec3::ZERO, velocity: Vec3::ZERO, spin: Vec3::ZERO };
-            add_exact(shape, base, bounds, include_heightfields, &mut out);
+            add_exact(shape, base, bounds, false, &mut out);
         }
         out
     }
+}
 
-    /// World-space bounding boxes of currently sleeping dynamic rubble pieces (sorted by body id).
-    pub fn sleeping_rubble_bounds(&self) -> Vec<(u32, Aabb)> {
-        let mut out = Vec::new();
-        for r in self.rubble.values() {
-            for p in &r.pieces {
-                let i = p.body.index as usize;
-                if self.phys.is_valid(p.body) && self.phys.bodies.is_asleep(i) {
-                    if let Some(s) = self.phys.shape(self.phys.bodies.shape[i]) {
-                        out.push((p.body.index, s.world_bounds(self.phys.bodies.pos(i), self.phys.bodies.rot(i))));
-                    }
-                }
-            }
-        }
-        out.sort_unstable_by_key(|e| e.0);
-        out
+fn is_still(mechanics: &Mechanics, i: usize) -> bool {
+    let bodies = &mechanics.phys.bodies;
+    bodies.alive[i] && !bodies.is_sensor(i) && if bodies.is_dynamic(i) {
+        bodies.is_asleep(i)
+    } else {
+        bodies.vel(i) == Vec3::ZERO && bodies.ang_vel(i) == Vec3::ZERO
     }
 }
 

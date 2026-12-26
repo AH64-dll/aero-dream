@@ -51,7 +51,7 @@ say guest builder quit; say host builder quit
 wait
 cat "$out"/*/.aero/try.log
 code=0
-grep -q "differently" "$out/said" && { echo "FAILED: the games weren't the same"; code=1; }
+grep -q "had another game" "$out/said" && { echo "FAILED: the games weren't the same"; code=1; }
 grep -q "the same game at tick [1-9]" "$out/said" || { echo "FAILED: nothing was compared"; code=1; }
 grep -q "guest: ERROR nobody can" "$out/said" && { echo "FAILED: the guest got no figure"; code=1; }
 grep -qE "VUID|panicked" "$out"/*/.aero/try.log && code=1

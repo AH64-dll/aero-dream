@@ -44,6 +44,14 @@ struct State {
     bytes: Vec<u8>,
 }
 
+/// A guest's game that came out differently.
+pub struct Wrong {
+    pub player: u32,
+    pub frame: u32,
+    /// Which numbers of the check weren't the same.
+    pub parts: Vec<usize>,
+}
+
 pub struct Host<W: Wire> {
     pub wire: W,
     /// Those with another game can't play along.
@@ -56,7 +64,8 @@ pub struct Host<W: Wire> {
     is_wanted: bool,
     frames: VecDeque<Frame>,
     next: u32,
-    checks: VecDeque<(u32, u32)>,
+    checks: VecDeque<(u32, Vec<u16>)>,
+    wrong: Vec<Wrong>,
     came: u32,
     went: u32,
     seed: u64,
@@ -69,7 +78,7 @@ impl<W: Wire> Host<W> {
     pub fn new(wire: W, game: u64, seed: u64) -> Host<W> {
         Host {
             wire, game, seed, seats: Vec::new(), state: None, stated: f64::MIN, is_changed: false, is_wanted: false,
-            frames: VecDeque::new(), next: 1, checks: VecDeque::new(), came: 0, went: 0, now: 0.0, log: Vec::new(),
+            frames: VecDeque::new(), next: 1, checks: VecDeque::new(), wrong: Vec::new(), came: 0, went: 0, now: 0.0, log: Vec::new(),
         }
     }
 
@@ -160,7 +169,13 @@ impl<W: Wire> Host<W> {
 
     /// What a guest pressed, and how far it is.
     fn hear(&mut self, index: usize, r: &mut Reader) -> Result<()> {
-        let (has, next, check_at, check, first, count) = (r.u32()?, r.u32()?, r.u32()?, r.u32()?, r.u32()?, pack::u8_of(r)?);
+        let (has, next, check_at, first) = (r.u32()?, r.u32()?, r.u32()?, r.u32()?);
+        let parts = pack::u16_of(r)? as usize;
+        if parts > MOST_PARTS {
+            return Err("too many parts".into());
+        }
+        let check = (0..parts).map(|_| pack::u16_of(r)).collect::<Result<Vec<u16>>>()?;
+        let count = pack::u8_of(r)?;
         let seat = &mut self.seats[index];
         if has >= seat.must && seat.must != 0 {
             seat.has = has;
@@ -173,13 +188,14 @@ impl<W: Wire> Host<W> {
                 self.came |= 1 << seat.player;
                 self.log.push(format!("player {} plays along, from {}", seat.player, seat.address));
             }
-            let own = self.checks.iter().find(|c| c.0 == check_at).map(|c| c.1);
+            let own = self.checks.iter().find(|c| c.0 == check_at && !check.is_empty()).map(|c| &c.1);
             // Not while a change is on its way, and not about ticks from before the newest state.
             let is_fair = !self.is_changed && self.state.as_ref().is_some_and(|s| check_at >= s.next);
-            if check_at > seat.checked && own.is_some() && is_fair {
+            if let Some(own) = own.filter(|_| check_at > seat.checked && is_fair) {
                 seat.checked = check_at;
-                if own != Some(check) {
-                    self.log.push(format!("WARNING the game of player {} came out differently before tick {check_at}. It gets the state again", seat.player));
+                if *own != check {
+                    let parts = (0..own.len().max(check.len())).filter(|i| own.get(*i) != check.get(*i)).collect();
+                    self.wrong.push(Wrong { player: seat.player, frame: check_at, parts });
                     (seat.must, self.is_wanted) = (0, true);
                 }
             }
@@ -294,8 +310,9 @@ impl<W: Wire> Host<W> {
     }
 
     /// Everybody's inputs for the tick that comes now.
-    pub fn next(&mut self, own: Input, check: Option<u32>) -> Frame {
-        if let Some(check) = check {
+    pub fn next(&mut self, own: Input, check: Option<Vec<u16>>) -> Frame {
+        if let Some(mut check) = check {
+            check.truncate(MOST_PARTS);
             self.checks.push_back((self.next, check));
             if self.checks.len() > 128 {
                 self.checks.pop_front();
@@ -337,6 +354,11 @@ impl<W: Wire> Host<W> {
             let state = if s.is_in { format!("{} ticks behind, the same game at tick {}", self.next.saturating_sub(s.next), s.checked) } else { "joining".into() };
             format!("player {} {} {state}", s.player, s.address)
         }).collect()
+    }
+
+    /// Who had another game since the last call. They get the state again by themselves.
+    pub fn take_wrong(&mut self) -> Vec<Wrong> {
+        std::mem::take(&mut self.wrong)
     }
 
     /// What happened since the last call.
