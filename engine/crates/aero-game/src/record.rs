@@ -132,7 +132,7 @@ impl Game {
                     self.systems.iter_mut().filter(|s| s.name() == name).for_each(|s| s.redo(did));
                 }
                 tick += 1;
-                self.folder.checkpoint(&self.world, &self.systems);
+                self.checkpoint();
                 self.pass(&[(0, *controls)]);
             }
         }

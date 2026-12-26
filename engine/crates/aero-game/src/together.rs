@@ -362,7 +362,7 @@ impl Game {
             }
             let Some(frame) = self.guest().and_then(|g| g.next()) else { break };
             due = i32::max(due - 1, 0) + is_late as i32;
-            self.folder.checkpoint(&self.world, &self.systems);
+            self.checkpoint();
             self.live(frame);
             self.after_tick();
             self.look_ahead(is_pressed);

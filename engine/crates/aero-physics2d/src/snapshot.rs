@@ -26,8 +26,7 @@ impl W {
     fn f32(&mut self, x: f32) { self.0.extend_from_slice(&x.to_le_bytes()); }
     fn vec2(&mut self, v: Vec2) { self.f32(v.x); self.f32(v.y); }
     fn finish(mut self) -> Vec<u8> {
-        let mut sum = 0xcbf2_9ce4_8422_2325u64;
-        for &b in &self.0 { sum ^= b as u64; sum = sum.wrapping_mul(0x100_0000_01b3); }
+        let sum = aero_math::checksum(&self.0);
         self.0.extend_from_slice(&sum.to_le_bytes());
         self.0
     }
@@ -42,9 +41,7 @@ impl<'a> R<'a> {
         if &data[0..8] != MAGIC { return Err(PhysicsError2D::new("bad 2d snapshot magic")); }
         let end = data.len() - 8;
         let mut eb = [0u8; 8]; eb.copy_from_slice(&data[end..]);
-        let mut sum = 0xcbf2_9ce4_8422_2325u64;
-        for &b in &data[..end] { sum ^= b as u64; sum = sum.wrapping_mul(0x100_0000_01b3); }
-        if sum != u64::from_le_bytes(eb) { return Err(PhysicsError2D::new("2d snapshot checksum mismatch")); }
+        if !aero_math::is_sound(&data[..end], u64::from_le_bytes(eb)) { return Err(PhysicsError2D::new("2d snapshot checksum mismatch")); }
         let mut r = Self { d: &data[..end], pos: 8 };
         if r.u32()? != VERSION { return Err(PhysicsError2D::new("unsupported 2d snapshot version")); }
         Ok(r)

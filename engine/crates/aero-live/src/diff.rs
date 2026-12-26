@@ -6,49 +6,59 @@ use aero_world::World;
 
 /// One line for each entity that differs.
 pub fn diff(old: &World, new: &World) -> Vec<String> {
-    let mut out = Vec::new();
-    for e in old.entities().filter(|e| !new.is_alive(*e)) {
-        out.push(format!("-{}", old.name(e)));
-    }
-    for e in new.entities() {
-        if !old.is_alive(e) {
-            out.push(format!("+{}", entity(new, e).unwrap_or_default()));
+    let mut out: Vec<String> = old.entities().filter(|e| !new.is_alive(*e)).map(|e| format!("-{}", old.name(e))).collect();
+    // Table by table, since most tables are the same and are done with one look. Sorted by entity afterwards.
+    let mut parts: Vec<(u32, String)> = Vec::new();
+    let stayed = |index: u32| new.entity(index).filter(|e| old.is_alive(*e));
+    for table in new.tables() {
+        let schema = table.schema();
+        let before = old.table(&schema.name).ok();
+        if before.is_some_and(|b| b.version == table.version) {
             continue;
         }
-        let mut parts = Vec::new();
-        for table in new.tables() {
-            let schema = table.schema();
-            let row = table.row_of(e.index);
-            let before = old.table(&schema.name).ok();
-            let old_row = before.and_then(|t| t.row_of(e.index));
-            let (Some(row), Some(old_row), Some(before)) = (row, old_row, before) else {
-                match (row, old_row) {
-                    (Some(_), None) => parts.push(format!("+{}", schema.name)),
-                    (None, Some(_)) => parts.push(format!("-{}", schema.name)),
-                    _ => {}
-                }
+        for index in before.map_or(&[][..], |b| b.entities()) {
+            if table.row_of(*index).is_none() && stayed(*index).is_some() {
+                parts.push((*index, format!("-{}", schema.name)));
+            }
+        }
+        let same_layout = before.is_some_and(|b| b.schema().same_layout(schema));
+        let stride = table.stride();
+        for (row, index) in table.entities().iter().enumerate() {
+            let Some(e) = stayed(*index) else { continue };
+            let Some((before, old_row)) = before.and_then(|b| Some((b, b.row_of(*index)?))) else {
+                parts.push((*index, format!("+{}", schema.name)));
                 continue;
             };
-            let (stride, width) = (table.stride(), before.stride());
             // Most rows are the same, so whole rows are compared first.
-            if before.schema().same_layout(schema)
-                && table.words()[row * stride..(row + 1) * stride] == before.words()[old_row * width..(old_row + 1) * width]
-            {
+            let of = |row: usize| row * stride..(row + 1) * stride;
+            if same_layout && table.words()[of(row)] == before.words()[of(old_row)] {
                 continue;
             }
             for f in &schema.fields {
                 let value = |w: &World| show(w, e, &schema.name, &f.name).unwrap_or_else(|_| "nothing".into());
                 let (a, b) = (value(old), value(new));
                 if a != b {
-                    parts.push(format!("{}.{} {a} -> {b}", schema.name, f.name));
+                    parts.push((*index, format!("{}.{} {a} -> {b}", schema.name, f.name)));
                 }
             }
         }
-        if old.name(e) != new.name(e) {
-            parts.push(format!("was {}", old.name(e)));
+    }
+    parts.sort_by_key(|p| p.0);
+    let mut parts = parts.into_iter().peekable();
+    for e in new.entities() {
+        if !old.is_alive(e) {
+            out.push(format!("+{}", entity(new, e).unwrap_or_default()));
+            continue;
         }
-        if !parts.is_empty() {
-            out.push(format!("{}: {}", new.name(e), parts.join(", ")));
+        let mut own = Vec::new();
+        while let Some((_, part)) = parts.next_if(|p| p.0 == e.index) {
+            own.push(part);
+        }
+        if old.own_name(e) != new.own_name(e) {
+            own.push(format!("was {}", old.name(e)));
+        }
+        if !own.is_empty() {
+            out.push(format!("{}: {}", new.name(e), own.join(", ")));
         }
     }
     out

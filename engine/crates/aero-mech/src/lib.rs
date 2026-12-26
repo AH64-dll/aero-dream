@@ -638,7 +638,14 @@ impl Mechanics {
 
     /// Serializes the complete physics and world-sync state with a checksum.
     pub fn save(&self) -> Vec<u8> {
-        snapshot::save_mech(self)
+        let mut out = Vec::new();
+        self.save_to(&mut out);
+        out
+    }
+
+    /// Behind what is there already, so that a list can be used again and again.
+    pub fn save_to(&self, out: &mut Vec<u8>) {
+        snapshot::save_mech(self, out)
     }
 
     /// Restores saved state atomically; failed restores leave `self` untouched.

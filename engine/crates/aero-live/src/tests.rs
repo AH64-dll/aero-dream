@@ -257,3 +257,52 @@ fn a_file_may_name_things_before_it_adds_them() {
     let why = Desk::new().startup(&mut fake(), "add hat place parent=man\nadd man place parent=shop\nadd ship place").unwrap_err();
     assert_eq!(why, "add man place parent=shop: place.parent: no entity 'shop'");
 }
+
+#[test]
+fn differences_of_all_kinds() {
+    let mut w = fake().world;
+    let [place, model, body] = ["place", "model", "body"].map(|n| w.table_number(n).unwrap());
+    let all = ["a", "b", "c", "d"].map(|n| w.spawn(Some(n)));
+    all.iter().for_each(|e| w.add(*e, place).unwrap());
+    w.add(all[1], model).unwrap();
+    let old = w.clone();
+    assert!(crate::diff::diff(&old, &w).is_empty());
+    w.despawn(all[0]);
+    w.remove(all[1], model);
+    w.add(all[1], body).unwrap();
+    w.set(all[1], "place", "position", &aero_world::Value::Vec3(aero_math::Vec3::ONE)).unwrap();
+    w.rename(all[2], "sea");
+    let e = w.spawn(Some("a"));
+    w.add(e, body).unwrap();
+    let lines = crate::diff::diff(&old, &w);
+    assert_eq!(lines[..2], ["-a", "+a: body"], "{lines:?}");
+    assert_eq!(lines[2].split(", ").collect::<std::collections::BTreeSet<_>>().len(), 3, "{lines:?}");
+    assert!(lines[2].contains("place.position 0,0,0 -> 1,1,1") && lines[2].contains("-model") && lines[2].contains("+body"), "{lines:?}");
+    assert_eq!(lines[3..], ["sea: was c"]);
+}
+
+/// `cargo test --release -p aero-live cost_of -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn cost_of_looking_at_a_large_world() {
+    for count in [5_000, 50_000] {
+        let mut w = fake().world;
+        let tables = ["place", "model", "body"].map(|n| w.table_number(n).unwrap());
+        for _ in 0..count {
+            let e = w.spawn(Some("crate"));
+            tables.iter().for_each(|t| w.add(e, *t).unwrap());
+        }
+        let ms = |what: &str, f: &mut dyn FnMut()| {
+            f();
+            let start = std::time::Instant::now();
+            (0..20).for_each(|_| f());
+            println!("{count} {what}: {:.3} ms", start.elapsed().as_secs_f64() * 50.0);
+        };
+        let old = w.clone();
+        ms("copy", &mut || drop(std::hint::black_box(w.clone())));
+        ms("nothing changed", &mut || assert!(crate::diff::diff(&old, &w).is_empty()));
+        w.tables_mut()[tables[0]].words_mut()[0] = 1f32.to_bits();
+        ms("one moved", &mut || assert_eq!(crate::diff::diff(&old, &w).len(), 1));
+        ms("save", &mut || drop(std::hint::black_box(w.save())));
+    }
+}

@@ -12,8 +12,8 @@ pub(crate) const VERSION: u32 = 4;
 pub(crate) const MAX_ITEMS: u32 = 2_000_000;
 pub(crate) const MAX_SNAPSHOT_BYTES: usize = 256 * 1024 * 1024;
 
-pub fn save_world(world: &World) -> Vec<u8> {
-    let mut w = Writer::new();
+pub fn save_world(world: &World, out: &mut Vec<u8>) {
+    let mut w = Writer::new(out);
     let s = &world.settings;
     w.vec3(s.gravity);
     w.u32(s.sub_steps);
@@ -63,21 +63,13 @@ pub fn save_world(world: &World) -> Vec<u8> {
         w.vec3(Vec3::new(b.lcx[i], b.lcy[i], b.lcz[i]));
         w.f32(b.inv_mass[i]);
         w.vec3(Vec3::new(b.inv_ix[i], b.inv_iy[i], b.inv_iz[i]));
-        w.f32(b.linear_damping[i]);
-        w.f32(b.angular_damping[i]);
-        w.f32(b.gravity_scale[i]);
-        w.f32(b.friction[i]);
-        w.f32(b.restitution[i]);
-        w.f32(b.rolling_res[i]);
+        w.f32s([b.linear_damping[i], b.angular_damping[i], b.gravity_scale[i]]);
+        w.f32s([b.friction[i], b.restitution[i], b.rolling_res[i]]);
         w.u8(b.mat_kind[i]);
         w.vec3(Vec3::new(b.svx[i], b.svy[i], b.svz[i]));
-        w.u32(b.layer[i]);
-        w.u32(b.mask[i]);
-        w.u32(b.ignore_group[i]);
-        w.u32(b.shape[i].index);
-        w.u32(b.shape[i].gen);
+        w.u32s([b.layer[i], b.mask[i], b.ignore_group[i], b.shape[i].index, b.shape[i].gen]);
         w.f32(b.sleep_timer[i]);
-        for x in b.still[i] { w.f32(x); }
+        w.f32s(b.still[i]);
         w.u64(b.user_data[i]);
     }
 
@@ -90,10 +82,7 @@ pub fn save_world(world: &World) -> Vec<u8> {
         w.u8(p.color);
         for c in &p.points[..p.count as usize] {
             w.u32(c.id);
-            w.f32(c.normal_impulse);
-            w.f32(c.t1_impulse);
-            w.f32(c.t2_impulse);
-            w.f32(c.roll_impulse);
+            w.f32s([c.normal_impulse, c.t1_impulse, c.t2_impulse, c.roll_impulse]);
         }
         let pose = world.pair_poses.get(pi).copied().unwrap_or_default();
         w.vec3(pose.rel_p);
@@ -109,17 +98,8 @@ pub fn save_world(world: &World) -> Vec<u8> {
             w.f32(pose.sep[k]);
             if has_con {
                 let c = &world.narrow_cons[con_slot][k];
-                w.vec3(Vec3::new(c.t1x, c.t1y, c.t1z));
-                w.vec3(Vec3::new(c.t2x, c.t2y, c.t2z));
-                w.f32(c.normal_mass);
-                w.f32(c.t1_mass);
-                w.f32(c.t2_mass);
-                w.f32(c.friction);
-                w.f32(c.restitution);
-                w.f32(c.rolling_res);
-                w.f32(c.sv_t1);
-                w.f32(c.sv_t2);
-                w.f32(c.anchor_radius);
+                w.f32s([c.t1x, c.t1y, c.t1z, c.t2x, c.t2y, c.t2z, c.normal_mass, c.t1_mass, c.t2_mass]);
+                w.f32s([c.friction, c.restitution, c.rolling_res, c.sv_t1, c.sv_t2, c.anchor_radius]);
             }
         }
     }
@@ -143,7 +123,7 @@ pub fn save_world(world: &World) -> Vec<u8> {
             for &v in &jbs { w.bool(v); }
         }
     }
-    w.finish()
+    w.finish();
 }
 
 pub fn load_world(world: &mut World, data: &[u8]) -> Result<(), PhysicsError> {

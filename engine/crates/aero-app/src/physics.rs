@@ -666,9 +666,14 @@ impl System for Physics {
     }
 
     fn save(&self) -> Vec<u8> {
-        let mut all = self.mechanics.save();
-        self.ways.save(&mut all);
+        let mut all = Vec::new();
+        self.save_to(&mut all);
         all
+    }
+
+    fn save_to(&self, to: &mut Vec<u8>) {
+        self.mechanics.save_to(to);
+        self.ways.save(to);
     }
 
     fn load(&mut self, world: &World, bytes: &[u8]) -> Result<()> {

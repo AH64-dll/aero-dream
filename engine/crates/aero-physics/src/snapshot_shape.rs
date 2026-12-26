@@ -8,33 +8,33 @@ use crate::trimesh::TriMesh;
 use crate::types::PhysicsError;
 use aero_math::{Quat, Vec3};
 
-pub(crate) struct Writer {
-    buf: Vec<u8>,
+/// Writes behind what is in the list already.
+pub(crate) struct Writer<'a> {
+    buf: &'a mut Vec<u8>,
+    from: usize,
 }
 
-impl Writer {
-    pub fn new() -> Self {
-        let mut buf = Vec::with_capacity(1024);
+impl<'a> Writer<'a> {
+    pub fn new(buf: &'a mut Vec<u8>) -> Self {
+        let from = buf.len();
         buf.extend_from_slice(MAGIC);
         buf.extend_from_slice(&VERSION.to_le_bytes());
-        Self { buf }
+        Self { buf, from }
     }
     pub fn u8(&mut self, v: u8) { self.buf.push(v); }
     pub fn bool(&mut self, v: bool) { self.buf.push(if v { 1 } else { 0 }); }
     pub fn u32(&mut self, v: u32) { self.buf.extend_from_slice(&v.to_le_bytes()); }
     pub fn u64(&mut self, v: u64) { self.buf.extend_from_slice(&v.to_le_bytes()); }
     pub fn f32(&mut self, v: f32) { self.buf.extend_from_slice(&v.to_le_bytes()); }
-    pub fn vec3(&mut self, v: Vec3) { self.f32(v.x); self.f32(v.y); self.f32(v.z); }
-    pub fn quat(&mut self, q: Quat) { self.f32(q.x); self.f32(q.y); self.f32(q.z); self.f32(q.w); }
+    /// Many at once, since each call looks for room once.
+    pub fn f32s<const N: usize>(&mut self, all: [f32; N]) { self.buf.extend_from_slice(all.map(f32::to_le_bytes).as_flattened()); }
+    pub fn u32s<const N: usize>(&mut self, all: [u32; N]) { self.buf.extend_from_slice(all.map(u32::to_le_bytes).as_flattened()); }
+    pub fn vec3(&mut self, v: Vec3) { self.f32s([v.x, v.y, v.z]); }
+    pub fn quat(&mut self, q: Quat) { self.f32s([q.x, q.y, q.z, q.w]); }
 
-    pub fn finish(mut self) -> Vec<u8> {
-        let mut sum = 0xcbf2_9ce4_8422_2325u64;
-        for &b in &self.buf {
-            sum ^= b as u64;
-            sum = sum.wrapping_mul(0x100_0000_01b3);
-        }
+    pub fn finish(self) {
+        let sum = aero_math::checksum(&self.buf[self.from..]);
         self.buf.extend_from_slice(&sum.to_le_bytes());
-        self.buf
     }
 }
 
@@ -58,12 +58,7 @@ impl<'a> Reader<'a> {
         let mut expected_bytes = [0u8; 8];
         expected_bytes.copy_from_slice(&data[body_end..]);
         let expected = u64::from_le_bytes(expected_bytes);
-        let mut sum = 0xcbf2_9ce4_8422_2325u64;
-        for &b in &data[..body_end] {
-            sum ^= b as u64;
-            sum = sum.wrapping_mul(0x100_0000_01b3);
-        }
-        if sum != expected {
+        if !aero_math::is_sound(&data[..body_end], expected) {
             return Err(PhysicsError::new("snapshot checksum mismatch"));
         }
         let mut r = Self { data: &data[..body_end], pos: 8 };
@@ -131,7 +126,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-pub(crate) fn write_shape(w: &mut Writer, s: &Shape) {
+pub(crate) fn write_shape(w: &mut Writer<'_>, s: &Shape) {
     match *s {
         Shape::Sphere { radius } => { w.u8(1); w.f32(radius); }
         Shape::Capsule { half_height, radius } => { w.u8(2); w.f32(half_height); w.f32(radius); }
@@ -142,14 +137,14 @@ pub(crate) fn write_shape(w: &mut Writer, s: &Shape) {
             w.u32(h.vertices.len() as u32);
             for &v in &h.vertices { w.vec3(v); }
             w.u32(h.faces.len() as u32);
-            for f in &h.faces { w.u32(f[0]); w.u32(f[1]); w.u32(f[2]); }
+            for f in &h.faces { w.u32s(*f); }
         }
         Shape::TriMesh(ref m) => {
             w.u8(6);
             w.u32(m.vertices.len() as u32);
             for &v in &m.vertices { w.vec3(v); }
             w.u32(m.indices.len() as u32);
-            for &t in &m.indices { w.u32(t[0]); w.u32(t[1]); w.u32(t[2]); }
+            for &t in &m.indices { w.u32s(t); }
         }
         Shape::HeightField(ref hf) => {
             w.u8(7);

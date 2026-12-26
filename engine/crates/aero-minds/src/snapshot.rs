@@ -41,9 +41,8 @@ impl W {
     fn entity(&mut self, e: Entity) { self.u32(e.index); self.u32(e.generation); }
     fn str(&mut self, s: &str) { self.u32(s.len() as u32); self.buf.extend_from_slice(s.as_bytes()); }
     fn finish(mut self) -> Vec<u8> {
-        let mut h = 0xcbf2_9ce4_8422_2325u64;
-        for &b in &self.buf { h ^= b as u64; h = h.wrapping_mul(0x100_0000_01b3); }
-        self.buf.extend_from_slice(&h.to_le_bytes());
+        let sum = aero_math::checksum(&self.buf);
+        self.buf.extend_from_slice(&sum.to_le_bytes());
         self.buf
     }
 }
@@ -57,9 +56,7 @@ impl<'a> R<'a> {
         let end = data.len() - 8;
         let mut eb = [0u8; 8];
         eb.copy_from_slice(&data[end..]);
-        let mut h = 0xcbf2_9ce4_8422_2325u64;
-        for &b in &data[..end] { h ^= b as u64; h = h.wrapping_mul(0x100_0000_01b3); }
-        if h != u64::from_le_bytes(eb) { return Err("minds checksum mismatch".into()); }
+        if !aero_math::is_sound(&data[..end], u64::from_le_bytes(eb)) { return Err("minds checksum mismatch".into()); }
         let mut r = Self { data: &data[..end], pos: 8, version: 0 };
         r.version = r.u32()?;
         if !(3..=VERSION).contains(&r.version) { return Err("unsupported minds version".into()); }

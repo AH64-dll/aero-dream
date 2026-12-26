@@ -13,28 +13,32 @@ const VERSION: u32 = 9;
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ITEMS: usize = 4_000_000;
 
-pub(crate) struct W { pub buf: Vec<u8> }
+/// Writes behind what is in the list already.
+pub(crate) struct W { buf: Vec<u8>, from: usize }
 impl W {
-    pub(crate) fn new() -> Self {
-        let mut buf = Vec::with_capacity(1024);
+    pub(crate) fn new(mut buf: Vec<u8>) -> Self {
+        let from = buf.len();
         buf.extend_from_slice(MAGIC);
         buf.extend_from_slice(&VERSION.to_le_bytes());
-        Self { buf }
+        Self { buf, from }
     }
     pub(crate) fn bool(&mut self, v: bool) { self.buf.push(if v { 1 } else { 0 }); }
     pub(crate) fn i32(&mut self, v: i32) { self.buf.extend_from_slice(&v.to_le_bytes()); }
     pub(crate) fn u32(&mut self, v: u32) { self.buf.extend_from_slice(&v.to_le_bytes()); }
     pub(crate) fn u64(&mut self, v: u64) { self.buf.extend_from_slice(&v.to_le_bytes()); }
     pub(crate) fn f32(&mut self, v: f32) { self.buf.extend_from_slice(&v.to_le_bytes()); }
-    pub(crate) fn vec3(&mut self, v: Vec3) { self.f32(v.x); self.f32(v.y); self.f32(v.z); }
-    pub(crate) fn quat(&mut self, q: Quat) { self.f32(q.x); self.f32(q.y); self.f32(q.z); self.f32(q.w); }
-    pub(crate) fn bytes(&mut self, b: &[u8]) { self.u32(b.len() as u32); self.buf.extend_from_slice(b); }
+    pub(crate) fn vec3(&mut self, v: Vec3) { self.buf.extend_from_slice([v.x, v.y, v.z].map(f32::to_le_bytes).as_flattened()); }
+    pub(crate) fn quat(&mut self, q: Quat) { self.buf.extend_from_slice([q.x, q.y, q.z, q.w].map(f32::to_le_bytes).as_flattened()); }
+    /// What `write` adds, behind its length.
+    pub(crate) fn part(&mut self, write: impl FnOnce(&mut Vec<u8>)) {
+        let at = self.buf.len();
+        self.u32(0);
+        write(&mut self.buf);
+        let length = (self.buf.len() - at - 4) as u32;
+        self.buf[at..at + 4].copy_from_slice(&length.to_le_bytes());
+    }
     pub(crate) fn finish(mut self) -> Vec<u8> {
-        let mut sum = 0xcbf2_9ce4_8422_2325u64;
-        for &b in &self.buf {
-            sum ^= b as u64;
-            sum = sum.wrapping_mul(0x100_0000_01b3);
-        }
+        let sum = aero_math::checksum(&self.buf[self.from..]);
         self.buf.extend_from_slice(&sum.to_le_bytes());
         self.buf
     }
@@ -49,12 +53,7 @@ impl<'a> R<'a> {
         let end = data.len() - 8;
         let mut eb = [0u8; 8];
         eb.copy_from_slice(&data[end..]);
-        let mut sum = 0xcbf2_9ce4_8422_2325u64;
-        for &b in &data[..end] {
-            sum ^= b as u64;
-            sum = sum.wrapping_mul(0x100_0000_01b3);
-        }
-        if sum != u64::from_le_bytes(eb) { return Err("mech snapshot checksum mismatch".into()); }
+        if !aero_math::is_sound(&data[..end], u64::from_le_bytes(eb)) { return Err("mech snapshot checksum mismatch".into()); }
         let mut r = Self { data: &data[..end], pos: 8 };
         if r.u32()? != VERSION { return Err("unsupported mech snapshot version".into()); }
         Ok(r)
@@ -107,10 +106,9 @@ impl<'a> R<'a> {
     }
 }
 
-pub(crate) fn save_mech(m: &Mechanics) -> Vec<u8> {
-    let mut w = W::new();
-    let snap = m.phys.snapshot();
-    w.bytes(&snap);
+pub(crate) fn save_mech(m: &Mechanics, out: &mut Vec<u8>) {
+    let mut w = W::new(std::mem::take(out));
+    w.part(|out| m.phys.snapshot_to(out));
     w.u64(m.last_place_ver);
     w.u64(m.last_body_ver);
     w.u64(m.last_walker_ver);
@@ -209,7 +207,7 @@ pub(crate) fn save_mech(m: &Mechanics) -> Vec<u8> {
     m.save_ground(&mut w);
     m.save_ground_props(&mut w);
     crate::snapshot_extra::save_extras(m, &mut w);
-    w.finish()
+    *out = w.finish();
 }
 
 pub(crate) fn load_mech(m: &mut Mechanics, world: &World, data: &[u8]) -> Result<(), String> {

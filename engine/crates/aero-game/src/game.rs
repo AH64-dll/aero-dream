@@ -25,6 +25,10 @@ pub trait System {
     fn save(&self) -> Vec<u8> {
         Vec::new()
     }
+    /// The same, behind what is there already. Worth writing for large ones, since it happens several times a second.
+    fn save_to(&self, to: &mut Vec<u8>) {
+        to.extend_from_slice(&self.save());
+    }
     fn load(&mut self, _world: &World, _bytes: &[u8]) -> Result<()> {
         Ok(())
     }
@@ -235,6 +239,8 @@ pub struct Game {
     pub(crate) folder: Folder,
     pub(crate) paths: Vec<(String, String)>,
     pub(crate) costs: Vec<Cost>,
+    /// What it takes to be ready for a crash.
+    pub(crate) saves: Cost,
     pub(crate) slots: crate::slots::Slots,
     /// The world that is being built isn't the one that the systems know.
     pub(crate) is_first: bool,
@@ -286,6 +292,7 @@ impl Game {
             folder,
             paths: Vec::new(),
             costs: Vec::new(),
+            saves: Cost::default(),
             slots: Default::default(),
             is_first: false,
             is_paused: false,
@@ -312,7 +319,7 @@ impl Game {
     /// `after` sees the world after each tick, so that pictures can show movement between them.
     pub fn frame(&mut self, seconds: f32, after: &mut dyn FnMut(&World)) -> f32 {
         self.finish_swap();
-        self.folder.keep(&self.world, &self.systems, &self.paths);
+        self.folder.keep();
         if let Some(part) = self.meet(seconds, after) {
             return part;
         }
@@ -373,8 +380,15 @@ impl Game {
         self.systems.iter_mut().for_each(|s| s.catch_up(&mut self.world, &around));
     }
 
-    pub fn tick(&mut self) {
+    /// So that a crash costs less than half a second of the game.
+    pub(crate) fn checkpoint(&mut self) {
+        let began = Instant::now();
         self.folder.checkpoint(&self.world, &self.systems);
+        self.saves.add("saves", began.elapsed().as_secs_f32() * 1e6);
+    }
+
+    pub fn tick(&mut self) {
+        self.checkpoint();
         if !self.host_tick() {
             let controls = self.controls();
             if let Some(recorder) = &mut self.recorder {

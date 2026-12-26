@@ -51,7 +51,7 @@ impl Engine for Game {
     }
 
     fn simulate(&mut self, world: World, count: u32) -> Result<World> {
-        self.folder.checkpoint(&self.world, &self.systems);
+        self.checkpoint();
         let before = self.save();
         let recorder = self.recorder.take();
         let lines = self.log.len();
@@ -326,9 +326,9 @@ impl Game {
     fn costs(&self) -> String {
         // Each script by itself, and what they cost together only as a worst case.
         let scripts = self.scripts.costs().map(|(name, mean)| (name, mean, 0.0));
-        let mut all: Vec<(String, f32, f32)> = scripts.chain(self.costs.iter().map(|c| (c.name.clone(), c.mean, c.worst()))).collect();
-        let sum: f32 = self.costs.iter().map(|c| c.mean).sum();
-        let worst = self.costs.iter().map(|c| c.worst()).fold(0.0, f32::max);
+        let mut all: Vec<(String, f32, f32)> = scripts.chain(self.costs.iter().chain([&self.saves]).map(|c| (c.name.clone(), c.mean, c.worst()))).collect();
+        let sum: f32 = self.costs.iter().chain([&self.saves]).map(|c| c.mean).sum();
+        let worst = self.costs.iter().chain([&self.saves]).map(|c| c.worst()).fold(0.0, f32::max);
         // What stumbled is as interesting as what always costs.
         all.sort_by(|a, b| (b.1 + b.2 * 0.05).total_cmp(&(a.1 + a.2 * 0.05)));
         let part = all.iter().filter(|c| c.1 >= 0.5 || c.2 >= 50.0).take(15).map(|(name, mean, worst)| {

@@ -617,7 +617,14 @@ impl World {
     }
 
     pub fn snapshot(&self) -> Vec<u8> {
-        save_world(self)
+        let mut out = Vec::new();
+        self.snapshot_to(&mut out);
+        out
+    }
+
+    /// Behind what is there already, so that a list can be used again and again.
+    pub fn snapshot_to(&self, out: &mut Vec<u8>) {
+        save_world(self, out)
     }
 
     pub fn restore(&mut self, bytes: &[u8]) -> Result<(), PhysicsError> {

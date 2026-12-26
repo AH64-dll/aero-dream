@@ -4,19 +4,6 @@ use aero_world::bytes::{put, put_text, put_words, Reader};
 
 pub(crate) const MAGIC: u32 = u32::from_le_bytes(*b"AGAM");
 
-pub(crate) fn join(world: &[u8], systems: &[(String, Vec<u8>)]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(world.len() + 64);
-    put_words(&mut out, &[MAGIC, 1, world.len() as u32]);
-    out.extend_from_slice(world);
-    put(&mut out, systems.len() as u32);
-    for (name, bytes) in systems {
-        put_text(&mut out, name);
-        put(&mut out, bytes.len() as u32);
-        out.extend_from_slice(bytes);
-    }
-    out
-}
-
 pub(crate) fn encode(out: &mut Vec<u8>, world: &aero_world::World, systems: &[Box<dyn crate::System>]) {
     out.clear();
     put_words(out, &[MAGIC, 1, 0]);
@@ -29,10 +16,12 @@ pub(crate) fn encode(out: &mut Vec<u8>, world: &aero_world::World, systems: &[Bo
 pub(crate) fn append_systems(out: &mut Vec<u8>, systems: &[Box<dyn crate::System>]) {
     put(out, systems.len() as u32);
     for system in systems {
-        let bytes = system.save();
         put_text(out, system.name());
-        put(out, bytes.len() as u32);
-        out.extend_from_slice(&bytes);
+        let at = out.len();
+        put(out, 0);
+        system.save_to(out);
+        let length = (out.len() - at - 4) as u32;
+        out[at..at + 4].copy_from_slice(&length.to_le_bytes());
     }
 }
 

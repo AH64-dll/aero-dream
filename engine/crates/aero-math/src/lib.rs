@@ -1,6 +1,7 @@
 //! Maths for the whole engine. Both compilers give the same bits for the same inputs.
 //!
 //! Right-handed, Y is up, -Z is forward. Matrices are column-major. Angles are radians, lengths are metres.
+pub mod check;
 pub mod mat;
 pub mod noise;
 pub mod quat;
@@ -10,6 +11,7 @@ pub mod trig;
 pub mod vec;
 pub mod wide;
 
+pub use check::{checksum, is_sound};
 pub use mat::{Affine, Mat3, Mat4};
 pub use quat::Quat;
 pub use rng::Rng;

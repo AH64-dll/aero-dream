@@ -168,6 +168,11 @@ impl World {
         if name.is_empty() { format!("#{}", e.index) } else { name.clone() }
     }
 
+    /// The name it was given, or an empty text.
+    pub fn own_name(&self, e: Entity) -> &str {
+        if self.is_alive(e) { &self.name_of[e.index as usize] } else { "" }
+    }
+
     pub fn names(&self) -> &BTreeMap<String, Entity> {
         &self.names
     }

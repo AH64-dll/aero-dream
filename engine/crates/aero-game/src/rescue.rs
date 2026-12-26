@@ -4,7 +4,7 @@
 use crate::checkpoint::Checkpoint;
 use crate::game::System;
 use std::sync::{Arc, Mutex};
-use crate::{save, slots, Result};
+use crate::{slots, Result};
 use aero_host::{Child, Ended};
 use aero_world::World;
 use std::path::{Path, PathBuf};
@@ -95,20 +95,23 @@ impl Folder {
         self.saved = None;
     }
 
-    /// Now and then, from the main loop. Another thread writes the file.
-    pub(crate) fn keep(&mut self, world: &World, systems: &[Box<dyn System>], _paths: &[(String, String)]) {
-        if !self.is_on || self.kept.elapsed() < EVERY {
+    /// Now and then, from the main loop. Another thread takes the last checkpoint and writes the file.
+    pub(crate) fn keep(&mut self) {
+        if self.kept.elapsed() < EVERY {
             return;
         }
+        let Some(memory) = self.memory.clone() else { return };
         self.kept = Instant::now();
-        let bytes: Vec<(String, Vec<u8>)> = systems.iter().map(|s| (s.name().to_string(), s.save())).collect();
-        let world = world.clone();
+        // It isn't needed there, and it is large.
         let scratch = std::mem::take(&mut self.scratch);
         let folder = self.clone();
         self.scratch = scratch;
         std::thread::spawn(move || {
-            // If the disk is full, the game goes on without a new save.
-            let _ = folder.write(LAST, &slots::pack(&Default::default(), &save::join(&world.save(), &bytes)));
+            let last = memory.lock().unwrap().latest();
+            if let Ok(game) = last {
+                // If the disk is full, the game goes on without a new save.
+                let _ = folder.write(LAST, &slots::pack(&Default::default(), &game));
+            }
         });
     }
 
