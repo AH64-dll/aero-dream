@@ -147,6 +147,8 @@ pub struct TreeCollider {
     pub position: Vec3,
     pub radius: f32,
     pub height: f32,
+    /// A boulder otherwise.
+    pub is_tree: bool,
 }
 
 /// Tightly bounded patch of grass blades for GPU mesh-shader culling and rendering.

@@ -9,7 +9,7 @@ use crate::marks::{Marks, MarksPush};
 use crate::ground::{biome_tint, looks_for, whole_material_with_params, LAYERS};
 use crate::plant_atlas::{ensure_plant_atlases, FoliagePixels, PlantAtlasPaths};
 use crate::plant_impostor::{ensure_impostor_atlas, ImpostorAtlas, IMP_NAMES, IMP_SPECIES};
-use crate::plants::{wind_rows, Plants, GRASS_GROUPS_PER_PATCH};
+use crate::plants::{plant_parts, spot, wind_rows, Felled, PlantPart, Plants, GRASS_GROUPS_PER_PATCH};
 use crate::flat::{collect, Flat, Flats, Letters, Loaded, Patch, Run, Tag};
 use crate::bend::Bends;
 use crate::kept::{source_of, Kept};
@@ -22,7 +22,7 @@ use crate::trails::{Knot, TrailPush};
 use crate::{Result, Targets};
 use aero_gpu::{Buffer, Commands, Format, Gpu, Image, ImageDesc, Memory, Pass, Pipeline, Target};
 use aero_assets::{PictureFile, NONE_U32};
-use aero_math::{Mat4, Vec2, Vec3, Vec4};
+use aero_math::{Affine, Mat4, Quat, Vec2, Vec3, Vec4};
 use aero_world::Entity;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -129,8 +129,6 @@ pub struct Renderer {
     waters: crate::water::Waters,
     grounds: crate::ground::Grounds,
     plants: Plants,
-    plant_mats: BTreeMap<(String, u32), u32>,
-    plant_scene: u64,
     plant_atlases: Option<PlantAtlasPaths>,
     impostor_atlas: Option<ImpostorAtlas>,
     foliage_pixels: Option<FoliagePixels>,
@@ -178,7 +176,7 @@ struct Level {
 }
 
 /// What glows in a file is as bright as sunlit white at a strength of 1.
-const SHINE: f32 = 5.0;
+pub(crate) const SHINE: f32 = 5.0;
 
 const SKY: [u32; 2] = [256, 128];
 
@@ -272,7 +270,24 @@ impl Renderer {
         let white = gpu.image(&ImageDesc { width: 1, height: 1, ..Default::default() })?;
         gpu.now(|c| c.write_image(&white, 0, 0, &[255; 4]))?;
         let (letters, effects) = (Letters::new(gpu)?, Effects::new(gpu)?);
-        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, effects, airs: Default::default(), waters: Default::default(), grounds: Default::default(), plants: Plants::default(), plant_mats: BTreeMap::new(), plant_scene: 0, plant_atlases: None, impostor_atlas: None, foliage_pixels: None, has_effects: false, library: Default::default(), waits: true, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), poses: Default::default(), book, lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
+        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, effects, airs: Default::default(), waters: Default::default(), grounds: Default::default(), plants: Plants::default(), plant_atlases: None, impostor_atlas: None, foliage_pixels: None, has_effects: false, library: Default::default(), waits: true, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), poses: Default::default(), book, lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
+    }
+
+    /// What is left of broken trees.
+    fn show_logs(&mut self, kept: &mut Kept, felled: &[Felled], bark: [u32; 4], owner: Entity, part: f32) {
+        let mut logs = felled.iter().filter(|f| f.is_broken).flat_map(|f| &f.parts).peekable();
+        let Some(mesh) = self.stocks.get("cylinder").and_then(|s| s.meshes.first()).filter(|_| logs.peek().is_some() && bark[0] != 0) else { return };
+        let look = MaterialData { images: bark, color: Vec4::new(0.86, 0.78, 0.70, 1.0), roughness: 1.0, cutoff: 0.4, repeat: Vec2::new(1.0, 2.0), ..Default::default() };
+        let (material, number) = (kept.plant_material(("log", 0), || look), kept.push_mesh(mesh.data));
+        for log in logs {
+            let scale = Vec3::new(log.radius, log.half, log.radius) * 2.0;
+            let [now, before] = log.at(part).map(|(position, rotation)| rows(&Affine { position, rotation, scale }.matrix()));
+            let shown = Instance { rows: now, before, mesh: number, material, entity: owner.index, size: log.half * 2.0, ..Default::default() };
+            let index = kept.push(shown, owner, mesh.part.cluster_count);
+            if let Some(structure) = mesh.structure {
+                self.rays.add_still_mat(structure, now, index, &look);
+            }
+        }
     }
 
     /// Uploads what the scene shows and isn't there yet, or has changed.
@@ -286,6 +301,9 @@ impl Renderer {
                 if !plant_names.iter().any(|n| n == item.shape_name) {
                     plant_names.push(item.shape_name.to_string());
                 }
+            }
+            if plan.felled.iter().any(|f| f.is_broken) {
+                plant_names.push("cylinder".into());
             }
             if !plan.impostors.is_empty() && !plan.style_simple {
                 for sp in IMP_NAMES {
@@ -613,16 +631,13 @@ impl Renderer {
             }
         }
         // Push scattered trees, bushes, stones, and flowers with leaf atlases, wind sway, and still rays.
-        if self.plant_scene != scene.number || targets.frames == 0 {
-            self.plant_mats.clear();
-            self.plant_scene = scene.number;
-        }
         let now_s = (scene.seconds + (part as f64 - 1.0) * scene.dt as f64) as f32;
         let prev_s = (scene.seconds + (part as f64 - 2.0) * scene.dt as f64) as f32;
         let wind = scene.sky.wind;
         let eye_pos = eye.place.position;
-        let (plant_owner, plant_items, plant_simple, has_impostors) =
-            library.plants(|plan| (plan.entity, plan.items.clone(), plan.style_simple, !plan.impostors.is_empty()));
+        let (plant_owner, plant_items, plant_simple, has_impostors, felled) =
+            library.plants(|plan| (plan.entity, plan.items.clone(), plan.style_simple, !plan.impostors.is_empty(), plan.felled.clone()));
+        let fallen: BTreeMap<[i32; 2], &Felled> = felled.iter().map(|f| (spot(f.stood.x, f.stood.z), f)).collect();
         if (!plant_items.is_empty() || has_impostors) && self.plant_atlases.is_none() {
             if let Some(folder) = library.folder() {
                 let cache_dir = folder.join(".aero/cache");
@@ -661,7 +676,7 @@ impl Renderer {
             ),
             None => ([0; 4], [0; 4]),
         };
-        let bark_ids = if !plant_items.is_empty() {
+        let bark_ids = if !plant_items.is_empty() || !felled.is_empty() {
             let files = library.paint("bark scale=2 seed=19", aero_assets::paint_tex::DEFAULT_PAINT_SIZE);
             [
                 self.textures.number(&files[0]),
@@ -673,11 +688,8 @@ impl Renderer {
             [0; 4]
         };
         if !plant_items.is_empty() {
+            let mut forms: BTreeMap<&'static str, Vec<PlantPart>> = BTreeMap::new();
             for item in &plant_items {
-                let _is_tree = !item.shape_name.starts_with("plant_flower")
-                    && !item.shape_name.starts_with("plant_stone")
-                    && !item.shape_name.starts_with("plant_boulder")
-                    && !item.shape_name.starts_with("plant_bush");
                 let max_d = match item.shape_name {
                     "plant_flower_0" | "plant_flower_1" | "plant_flower_2" | "plant_stone" => 78.0,
                     s if s.starts_with("plant_bush") || s.starts_with("plant_simple_bush") => 140.0,
@@ -685,81 +697,49 @@ impl Renderer {
                     _ if plant_simple => 260.0,
                     _ => 116.0,
                 };
+                let lies = if fallen.is_empty() { None } else { fallen.get(&spot(item.position.x, item.position.z)) };
+                if lies.is_some_and(|f| f.is_broken) {
+                    continue;
+                }
                 let d2 = (item.position - eye_pos).length_squared();
                 if d2 > max_d * max_d {
                     continue;
                 }
-                let Some(stock) = self.stocks.get(item.shape_name) else { continue };
+                let parts = forms.entry(item.shape_name).or_insert_with(|| {
+                    self.stocks.get(item.shape_name).map_or_else(Vec::new, |stock| plant_parts(kept, item.shape_name, stock, plant_simple, [fol_ids, birch_ids, bark_ids]))
+                });
+                if parts.is_empty() {
+                    continue;
+                }
                 let (m_now, _) = wind_rows(item.position, item.yaw, item.scale, item.wind_sway, wind, now_s);
                 let (m_old, _) = wind_rows(item.position, item.yaw, item.scale, item.wind_sway, wind, prev_s);
                 let (m_still, _) = wind_rows(item.position, item.yaw, item.scale, 0.0, wind, now_s);
-                let (now_rows, old_rows, still_rows) = (rows(&m_now), rows(&m_old), rows(&m_still));
-                let meshes_info: Vec<_> = stock.meshes.iter().map(|m| {
-                    (m.data, m.part.cluster_count, m.part.material_index, m.structure)
-                }).collect();
-                let mats = stock.model.cooked.materials();
-                let is_birch = item.shape_name.contains("birch");
-                let is_flower = item.shape_name.starts_with("plant_flower");
-                let is_stone = item.shape_name.starts_with("plant_stone") || item.shape_name.starts_with("plant_boulder");
+                let (mut now_rows, mut old_rows, mut still_rows) = (rows(&m_now), rows(&m_old), rows(&m_still));
+                if let Some(log) = lies.and_then(|f| f.parts.first()) {
+                    // The whole tree goes with its trunk, whose place is its middle.
+                    let stand = Quat::from_axis_angle(Vec3::Y, item.yaw);
+                    let all = log.at(part).map(|(at, turn)| Affine {
+                        position: at - turn * Vec3::Y * log.half,
+                        rotation: turn * stand,
+                        scale: Vec3::splat(item.scale),
+                    });
+                    (now_rows, old_rows) = (rows(&all[0].matrix()), rows(&all[1].matrix()));
+                    still_rows = now_rows;
+                }
                 let add_ray = d2 <= 82.0 * 82.0;
-                for (m_data, clusters, own, structure) in meshes_info {
-                    if clusters == 0 { continue; }
-                    let cm = mats.get(own as usize).copied().unwrap_or_default();
-                    let is_leaf = !plant_simple && !is_flower && !is_stone && cm.waxy > 0.35;
-                    let is_bark = !is_leaf && !is_flower && !is_stone && cm.waxy <= 0.1;
-                    let tex_ready = if is_leaf { fol_ids[0] != 0 } else if is_bark && is_birch { birch_ids[0] != 0 } else if is_bark { bark_ids[0] != 0 } else { true };
-                    if !tex_ready {
-                        continue;
-                    }
-                    let key = (item.shape_name.to_string(), own);
-                    let mat_idx = match self.plant_mats.get(&key).copied() {
-                        Some(existing) if existing < kept.material_count() as u32 => existing,
-                        _ => {
-                            let mut md = MaterialData {
-                                color: Vec4::from_array(cm.base_color),
-                                shine: Vec3::from_array(cm.emissive) * (cm.emissive_strength * SHINE),
-                                roughness: cm.roughness,
-                                metal: 0.0,
-                                cutoff: 0.40,
-                                clear: cm.transmission,
-                                coat: cm.clearcoat,
-                                coat_rough: cm.clearcoat_roughness.clamp(0.045, 0.3),
-                                fuzz: cm.fuzz,
-                                waxy: cm.waxy,
-                                repeat: Vec2::ONE,
-                                ..Default::default()
-                            };
-                            if is_leaf && fol_ids[0] != 0 {
-                                md.images = fol_ids;
-                                md.flags |= HOLES;
-                                md.roughness = 0.92;
-                            } else if is_bark && is_birch && birch_ids[0] != 0 {
-                                md.images = birch_ids;
-                                md.color = Vec4::ONE;
-                                md.roughness = 1.0;
-                            } else if is_bark && bark_ids[0] != 0 {
-                                md.images = bark_ids;
-                                md.color = Vec4::new(0.86, 0.78, 0.70, 1.0);
-                                md.roughness = 1.0;
-                            }
-                            let idx = kept.push_material(md);
-                            self.plant_mats.insert(key, idx);
-                            idx
-                        }
-                    };
-                    let mesh_idx = kept.push_mesh(m_data);
+                for part in parts.iter() {
                     let inst = Instance {
                         rows: now_rows,
                         before: old_rows,
-                        mesh: mesh_idx,
-                        material: mat_idx,
+                        mesh: part.mesh,
+                        material: part.material,
                         entity: plant_owner.index,
                         size: item.scale,
                         flags: if item.is_still { STILL } else { 0 },
                     };
-                    let inst_idx = kept.push(inst, plant_owner, clusters);
+                    let inst_idx = kept.push(inst, plant_owner, part.clusters);
                     if add_ray {
-                        if let (Some(st), Some(md)) = (structure, kept.try_data_of(mat_idx)) {
+                        if let (Some(st), Some(md)) = (part.structure, kept.try_data_of(part.material)) {
                             let md = *md;
                             self.rays.add_still_mat(st, still_rows, inst_idx, &md);
                         }
@@ -767,6 +747,7 @@ impl Renderer {
                 }
             }
         }
+        self.show_logs(kept, &felled, bark_ids, plant_owner, part);
         self.clusters = kept.clusters;
         self.drawn.clone_from(&kept.owners);
         self.make_lists(c.gpu, kept.clusters)?;

@@ -82,6 +82,7 @@ impl Mechanics {
         self.new_body_queue.clear();
         self.kin_moving_indices.clear();
         self.has_any_parent = false;
+        let mut is_regrouped = false;
 
         // Read rows directly from `Table` word slices with zero `Value` boxing.
         {
@@ -180,7 +181,7 @@ impl Mechanics {
                     .filter(|s| s.active && s.entity_gen == entity.generation);
                 if existing.is_none() {
                     let (wp, wq, ws) = if !parent.is_none() {
-                        world_transform(place_t, &po, e_idx)
+                        self.held.get(&e_idx).copied().unwrap_or_else(|| world_transform(place_t, &po, e_idx))
                     } else {
                         (
                             clean_v(read_vec3_w(p_words, pb, po.position), Vec3::ZERO),
@@ -207,7 +208,7 @@ impl Mechanics {
                 slot.seen = stamp;
                 let bid = slot.body_id;
                 let (wp, wq, ws) = if !parent.is_none() {
-                    world_transform(place_t, &po, e_idx)
+                    self.held.get(&e_idx).copied().unwrap_or_else(|| world_transform(place_t, &po, e_idx))
                 } else {
                     (
                         clean_v(
@@ -261,6 +262,7 @@ impl Mechanics {
                     let local_changed = pos_bits != slot.last_pos_w
                         || rot_bits != slot.last_rot_w
                         || parent != slot.last_parent;
+                    is_regrouped |= parent != slot.last_parent;
                     let world_changed = !parent.is_none()
                         && (vec3_words(wp) != slot.last_world_pos_w
                             || quat_words(wq) != slot.last_world_rot_w);
@@ -363,6 +365,7 @@ impl Mechanics {
 
         // Spawn queued new/rebuilt physics bodies reusing queue capacity.
         let mut new_cmds = std::mem::take(&mut self.new_body_queue);
+        is_regrouped |= !new_cmds.is_empty() || !self.detach_queue.is_empty();
         for cmd in new_cmds.drain(..) {
             let ei = cmd.entity.index as usize;
             if ei >= self.body_slots.len() {
@@ -426,8 +429,64 @@ impl Mechanics {
             };
         }
         self.new_body_queue = new_cmds;
+        if is_regrouped && (self.has_any_parent || self.has_carried) {
+            self.group_carried(world, po);
+        }
+    }
+
+    /// Moves the bodies that hang on something, when it was this crate that moved what they hang on.
+    pub(crate) fn follow_carriers(&mut self, world: &World, po: PlaceOffsets, dt: f32) {
+        let place = &world.tables()[po.table];
+        for &index in &self.carried {
+            let Some(slot) = self.body_slots.get_mut(index as usize).filter(|s| s.active) else { continue };
+            let (at, turn, _) = self.held.get(&index).copied().unwrap_or_else(|| world_transform(place, &po, index));
+            let words = (vec3_words(at), quat_words(turn));
+            let is_moved = words != (slot.last_world_pos_w, slot.last_world_rot_w);
+            if !is_moved && !slot.kin_moved_by_place {
+                continue;
+            }
+            (slot.last_world_pos_w, slot.last_world_rot_w) = words;
+            let old = (self.phys.position(slot.body_id).unwrap_or(at), self.phys.rotation(slot.body_id).unwrap_or(turn));
+            let speed = (at - old.0) / dt.max(1e-6);
+            slot.kin_moved_by_place = is_moved && slot.last_kind == 1 && speed.length() <= MAX_KIN_SPEED;
+            if slot.kin_moved_by_place {
+                self.phys.set_velocity(slot.body_id, speed, quat_delta_ang_vel(old.1, turn, dt));
+            } else {
+                self.phys.set_velocity(slot.body_id, Vec3::ZERO, Vec3::ZERO);
+                self.phys.set_transform(slot.body_id, at, turn);
+            }
+        }
+    }
+
+    /// What somebody carries must not push them: everything under the same first parent is one group.
+    fn group_carried(&mut self, world: &World, po: PlaceOffsets) {
+        let place = &world.tables()[po.table];
+        let parent = |index: u32| {
+            let at = place.row_of(index)? * place.stride();
+            Some(read_entity_w(place.words(), at, po.parent)).filter(|p| !p.is_none() && place.row_of(p.index).is_some())
+        };
+        let mut groups = vec![0; self.body_slots.len()];
+        self.has_carried = false;
+        self.carried.clear();
+        for index in (0..self.body_slots.len()).filter(|i| self.body_slots[*i].active) {
+            let first = parent(index as u32).map(|p| (0..32).fold(p.index, |at, _| parent(at).map_or(at, |p| p.index)));
+            if let Some(first) = first {
+                groups[index] = CARRIED | first;
+                if let Some(group) = groups.get_mut(first as usize) {
+                    *group = CARRIED | first;
+                }
+                self.has_carried = true;
+                self.carried.push(index as u32);
+            }
+        }
+        for (slot, group) in self.body_slots.iter().zip(groups).filter(|s| s.0.active) {
+            self.phys.bodies_ignore_set(slot.body_id, group);
+        }
     }
 }
+
+/// Marks groups of what is carried. The other numbers belong to ragdolls.
+pub(crate) const CARRIED: u32 = 1 << 31;
 
 pub(crate) struct NewBodyCmd {
     pub entity: Entity,

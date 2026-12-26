@@ -38,6 +38,7 @@ fn is_default_filter(f: &QueryFilter) -> bool {
         && f.include_dynamic
         && !f.include_sensors
         && !f.ignore_body.is_valid()
+        && f.ignore_group == 0
 }
 
 impl World {
@@ -47,6 +48,7 @@ impl World {
         if filter.ignore_body.index == i as u32 && filter.ignore_body.gen == self.bodies.gen[i] {
             return false;
         }
+        if filter.ignore_group != 0 && filter.ignore_group == self.bodies.ignore_group[i] { return false; }
         if (self.bodies.layer[i] & filter.mask) == 0 { return false; }
         if self.bodies.is_sensor(i) && !filter.include_sensors { return false; }
         match BodyKind::from_u8(self.bodies.kind[i]) {

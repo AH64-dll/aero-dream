@@ -403,3 +403,50 @@ fn edges_that_meet_are_found_as_well_as_by_trying_all() {
     }
     assert!(by_edge > 100, "{by_edge}");
 }
+
+#[test]
+fn a_capsule_deep_in_a_box_goes_out_through_the_nearest_side() {
+    let limb = Shape::Capsule { half_height: 0.12, radius: 0.05 };
+    let flat = Quat::from_axis_angle(Vec3::Z, 1.5);
+    for half in [Vec3::new(1.0, 0.5, 1.0), Vec3::new(2000.0, 0.5, 2000.0)] {
+        let floor = Shape::cuboid(half).unwrap();
+        let mut all = Vec::new();
+        collide_shapes(&limb, Vec3::new(0.3, 0.47, 0.2), flat, &floor, Vec3::ZERO, Quat::IDENTITY, 0.02, &mut all);
+        let m = &all[0];
+        assert!(m.normal.dot(-Vec3::Y) > 0.999 && m.count == 2, "{:?} with {}", m.normal, m.count);
+        let deepest = m.points[..2].iter().map(|p| p.separation).fold(0.0, f32::min);
+        assert!((-0.1..-0.08).contains(&deepest), "{deepest}");
+    }
+}
+
+#[test]
+fn deep_overlaps_of_all_shapes_are_found_quickly() {
+    let shapes = [
+        Shape::Cylinder { half_height: 3.0, radius: 0.3 },
+        Shape::Cylinder { half_height: 0.05, radius: 2.0 },
+        Shape::Capsule { half_height: 1.0, radius: 0.3 },
+        Shape::cuboid(Vec3::new(1.0, 0.1, 3.0)).unwrap(),
+        Shape::Sphere { radius: 0.5 },
+        make_hull(),
+    ];
+    let mut seed = 7u32;
+    let mut some = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 8) as f32 / (1 << 24) as f32 * 2.0 - 1.0
+    };
+    let start = std::time::Instant::now();
+    let mut slowest = 0.0f64;
+    for i in 0..60_000 {
+        let (a, b) = (&shapes[i % 6], &shapes[i / 6 % 6]);
+        // Many lie exactly along each other, where rounding is at its worst.
+        let snap = |v: f32| if i % 3 == 0 { (v * 2.0).round() * 0.5 } else { v };
+        let at = Vec3::new(snap(some()), snap(some()), snap(some())) * 0.8;
+        let turn = Quat::from_euler(snap(some()) * 3.14159, snap(some()) * 3.14159, snap(some()) * 3.14159);
+        let one = std::time::Instant::now();
+        let hit = gjk_epa(a, at, turn, b, Vec3::ZERO, Quat::IDENTITY);
+        slowest = slowest.max(one.elapsed().as_secs_f64());
+        assert!(hit.distance.is_finite() && (hit.normal.length() - 1.0).abs() < 1e-3, "{hit:?}");
+    }
+    assert!(slowest < 0.02 && start.elapsed().as_secs_f64() < 20.0, "slowest {slowest} s");
+    eprintln!("mean {:.2} us, slowest {:.0} us", start.elapsed().as_secs_f64() / 0.06, slowest * 1e6);
+}

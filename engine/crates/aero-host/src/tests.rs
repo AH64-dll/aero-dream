@@ -9,13 +9,13 @@ mod first {
         pub struct Health("health") {
             now: f32 = 100.0, 0.0..=1000.0;
         }
-        pub struct Mover("mover") {
+        pub struct Drifter("drifter") {
             speed: Vec3 = Vec3::X;
             friend: Entity = Entity::NONE;
         }
     }
     fn go(g: &Game) {
-        for (_, mover, mut place) in g.each2::<Mover, Place>() {
+        for (_, mover, mut place) in g.each2::<Drifter, Place>() {
             place.position += mover.speed * g.dt();
         }
     }
@@ -32,15 +32,15 @@ mod first {
     fn dice(g: &Game) {
         for (e, mut place) in g.each::<Place>() {
             place.scale = Vec3::splat(g.random(0.5, 1.5));
-            if g.tick() == 2 && g.has::<Mover>(e) {
-                g.remove::<Mover>(e);
+            if g.tick() == 2 && g.has::<Drifter>(e) {
+                g.remove::<Drifter>(e);
             }
         }
         if g.tick() == 0 {
             g.log(&format!("{} places", g.count::<Place>()));
         }
     }
-    script! { components: [Health, Mover, Place], systems: [go, hurt, dice] }
+    script! { components: [Health, Drifter, Place], systems: [go, hurt, dice] }
 }
 
 /// The same game after somebody edited it: a new field, another kind for `now`, another speed.
@@ -51,17 +51,17 @@ mod second {
             armor: f32 = 5.0;
             now: i32 = 100;
         }
-        pub struct Mover("mover") {
+        pub struct Drifter("drifter") {
             speed: Vec3 = Vec3::X;
             friend: Entity = Entity::NONE;
         }
     }
     fn go(g: &Game) {
-        for (mover, mut place) in g.pairs::<Mover, Place>() {
+        for (mover, mut place) in g.pairs::<Drifter, Place>() {
             place.position += mover.speed * (2.0 * g.dt());
         }
     }
-    script! { components: [Health, Mover, Place], systems: [go] }
+    script! { components: [Health, Drifter, Place], systems: [go] }
 }
 
 mod wrong {
@@ -114,7 +114,7 @@ fn tick(scripts: &mut Scripts, w: &mut World) -> Vec<String> {
 fn plays_and_swaps() {
     let (mut w, mut s) = (world(), Scripts::new());
     assert_eq!(s.put(&mut w, one()), Ok(Swap { is_new: true, changed: vec![] }));
-    let e = give(&mut w, "runner", &["health", "mover", "place"]);
+    let e = give(&mut w, "runner", &["health", "drifter", "place"]);
     assert_eq!(tick(&mut s, &mut w), ["1 places"]);
     tick(&mut s, &mut w);
     assert_eq!(w.get(e, "place", "position"), Ok(Value::Vec3(Vec3::new(0.5, 0.0, 0.0))));
@@ -151,10 +151,10 @@ fn removing_and_replays() {
         let (mut w, mut s) = (world(), Scripts::new());
         s.put(&mut w, one()).unwrap();
         for i in 0..50 {
-            give(&mut w, "thing", if i % 3 == 0 { &["place", "mover"] } else { &["place"] });
+            give(&mut w, "thing", if i % 3 == 0 { &["place", "drifter"] } else { &["place"] });
         }
         (0..10).for_each(|_| drop(tick(&mut s, &mut w)));
-        assert_eq!(w.table("mover").unwrap().len(), 0);
+        assert_eq!(w.table("drifter").unwrap().len(), 0);
         w.hash()
     };
     assert_eq!(run(), run());
@@ -173,12 +173,12 @@ fn refuses_other_engine_fields() {
 fn handle_free_join_matches_sparse_entities_after_row_reordering() {
     let (mut w, mut s) = (world(), Scripts::new());
     s.put(&mut w, two()).unwrap();
-    let a = give(&mut w, "a", &["mover"]);
-    let b = give(&mut w, "b", &["place", "mover"]);
+    let a = give(&mut w, "a", &["drifter"]);
+    let b = give(&mut w, "b", &["place", "drifter"]);
     let c = give(&mut w, "c", &["place"]);
-    give(&mut w, "d", &["mover"]);
+    give(&mut w, "d", &["drifter"]);
     w.add(a, w.table_number("place").unwrap()).unwrap();
-    w.set(a, "mover", "speed", &Value::Vec3(Vec3::Z)).unwrap();
+    w.set(a, "drifter", "speed", &Value::Vec3(Vec3::Z)).unwrap();
     tick(&mut s, &mut w);
     assert_eq!(w.get(a, "place", "position"), Ok(Value::Vec3(Vec3::Z * 0.5)));
     assert_eq!(w.get(b, "place", "position"), Ok(Value::Vec3(Vec3::X * 0.5)));

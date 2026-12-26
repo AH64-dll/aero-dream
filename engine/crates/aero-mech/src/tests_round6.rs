@@ -15,7 +15,7 @@ fn make_world() -> World {
 }
 
 #[test]
-fn solid_trees_stamp_cached_near_active_only_and_fell_then_break() {
+fn solid_trees_stamp_cached_near_active_only_fall_whole_and_break() {
     let mut w = make_world();
     let pool = Pool::new(1);
     let mut mech = Mechanics::new();
@@ -83,13 +83,22 @@ fn solid_trees_stamp_cached_near_active_only_and_fell_then_break() {
     let mut loaded = Mechanics::new();
     loaded.load(&w, &saved).unwrap();
     assert_eq!(loaded.felled_tree_positions(), mech.felled_tree_positions());
-    for _ in 0..160 {
+    for _ in 0..240 {
         mech.step(&mut w, &pool, 1.0 / 60.0);
     }
     let views = mech.felled_tree_views();
-    assert_eq!(views.len(), 1);
-    assert!(views[0].broken, "falling trunk should snap into logs on hard ground hit");
-    assert_eq!(views[0].parts.len(), 3);
+    assert!(views.len() == 1 && !views[0].broken, "a tree falls down whole");
+    let up = views[0].parts[0].1 * Vec3::Y;
+    assert!(up.y.abs() < 0.3, "and lies: {up:?}");
+
+    // A strong blast beside one that lies breaks it.
+    w.set(boom, "place", "position", &Value::Vec3(views[0].parts[0].0 + Vec3::X * 0.5)).unwrap();
+    w.set(boom, "blast", "go", &Value::U32(2)).unwrap();
+    for _ in 0..10 {
+        mech.step(&mut w, &pool, 1.0 / 60.0);
+    }
+    let views = mech.felled_tree_views();
+    assert!(views[0].broken && views[0].parts.len() == 3);
     let _ = Entity::NONE;
 }
 
@@ -291,4 +300,34 @@ fn pile_of_planks_and_rope_sleep_within_2s() {
     let after_last = mech.rope_points(rope).unwrap();
     let max_move = before_last.iter().zip(after_last).map(|(a, b)| (*a - *b).length()).fold(0.0f32, f32::max);
     assert!(max_move < 0.005, "hanging rope must settle within 2s (max_move={max_move:.5})");
+}
+
+#[test]
+fn what_a_walker_carries_pushes_others_and_not_the_walker() {
+    let (mut w, pool, mut mech) = (make_world(), Pool::new(2), Mechanics::new());
+    let mut add = |name: &str, at: Vec3, parts: &[(&str, &str, Value)]| {
+        let e = w.spawn(Some(name));
+        w.add(e, w.table_number("place").unwrap()).unwrap();
+        w.set(e, "place", "position", &Value::Vec3(at)).unwrap();
+        for (component, field, value) in parts {
+            let _ = w.add(e, w.table_number(component).unwrap());
+            w.set(e, component, field, value).unwrap();
+        }
+        e
+    };
+    let half = |x: f32, y: f32, z: f32| ("body", "half", Value::Vec3(Vec3::new(x, y, z)));
+    let shape = ("body", "shape", Value::U32(1));
+    let kind = |k: u32| ("body", "kind", Value::U32(k));
+    add("floor", Vec3::new(0.0, -0.5, 0.0), &[kind(0), shape.clone(), half(30.0, 0.5, 30.0)]);
+    let man = add("man", Vec3::new(0.0, 0.95, 0.0), &[("walker", "wish", Value::Vec3(Vec3::new(0.0, 0.0, -2.0)))]);
+    let crate_ = add("crate", Vec3::new(1.0, 0.5, -3.0), &[kind(2), shape.clone(), half(0.4, 0.5, 0.4), ("body", "density", Value::F32(20.0))]);
+    // A bar straight through the walker, with an end beside him.
+    let bar = add("bar", Vec3::ZERO, &[("place", "parent", Value::Entity(man)), kind(1), shape, half(1.2, 0.1, 0.1)]);
+    for _ in 0..180 {
+        mech.step(&mut w, &pool, 1.0 / 60.0);
+    }
+    let at = |e: Entity| if let Value::Vec3(p) = w.get(e, "place", "position").unwrap() { p } else { Vec3::ZERO };
+    assert!(at(man).x.abs() < 0.3 && at(man).z < -4.5, "the walker went to {:?}", at(man));
+    assert!(at(bar) == Vec3::ZERO, "its place is still where it hangs");
+    assert!(at(crate_).z < -4.0, "the crate is at {:?}", at(crate_));
 }

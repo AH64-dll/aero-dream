@@ -448,7 +448,7 @@ fn epa(
         for f in &faces {
             if f.n.dot(s.p - verts[f.v[0]].p) > 0.0 {
                 for &(a, b) in &[(f.v[0], f.v[1]), (f.v[1], f.v[2]), (f.v[2], f.v[0])] {
-                    if let Some(pos) = edges.iter().position(|&(ea, eb)| ea == b && eb == a) {
+                    if let Some(pos) = edges.iter().position(|&e| e == (b, a) || e == (a, b)) {
                         edges.swap_remove(pos);
                     } else {
                         edges.push((a, b));
@@ -463,7 +463,8 @@ fn epa(
                 kept.push(f);
             }
         }
-        if kept.is_empty() {
+        // A closed hull of V points has 2V - 4 faces. With more, rounding has torn it, and they would only multiply.
+        if kept.is_empty() || kept.len() > verts.len() * 2 {
             break;
         }
         faces = kept;

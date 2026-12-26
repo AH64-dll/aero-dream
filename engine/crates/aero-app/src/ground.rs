@@ -4,6 +4,7 @@ use crate::Result;
 use aero_game::{Around, Said, System};
 use aero_jobs::Pool;
 use aero_math::{Vec3, Vec4};
+use aero_mech::SolidProp;
 use aero_render::{GrassPatchDraw, ImpostorTreeDraw, Library, PlantDraw};
 use aero_script::components::{Place, Walker};
 use aero_script::{row_of, rows, Terrain};
@@ -22,6 +23,8 @@ const MAX_ACTIVE_BLASTS: usize = 8;
 pub(crate) struct Solid {
     pub entity: Entity,
     pub squares: Vec<SolidSquare>,
+    /// Trees and boulders, for each square that is solid.
+    pub plants: Vec<([i32; 2], u64, Vec<SolidProp>)>,
     pub terrain: Option<Terrain>,
     pub edits: Arc<Vec<TerrainEdit>>,
     pub edit_stamp: u64,
@@ -82,6 +85,11 @@ impl Ground {
             solid.version = solid.version.wrapping_add(1);
         }
         solid.entity = self.terrain.entity;
+        if sq_changed || edits_changed {
+            solid.plants = self.terrain.solid_plants().map(|(key, stamp, all)| {
+                ([key.x, key.z], stamp, all.iter().map(|t| SolidProp::new(t.position, t.radius, t.height, t.is_tree)).collect())
+            }).collect();
+        }
         solid.squares = squares;
         solid.terrain = cfg;
         drop(solid);

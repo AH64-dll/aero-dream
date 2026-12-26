@@ -120,20 +120,16 @@ impl TerrainSystem {
         self.seen.iter().filter_map(|k| self.kept.get(k)).flat_map(|k| k.grass.iter())
     }
 
-    pub fn tree_colliders(&self, center: Vec3, radius: f32) -> Vec<TreeCollider> {
-        let r2 = radius.max(0.0) * radius.max(0.0);
-        let mut out = Vec::new();
-        for key in &self.solid {
-            let Some(kept) = self.kept.get(key) else { continue };
-            for p in &kept.plants {
-                let Some(tr) = p.solid_radius() else { continue };
-                let (dx, dz) = (p.position.x - center.x, p.position.z - center.z);
-                if dx * dx + dz * dz <= r2 + tr * tr + 4.0 {
-                    out.push(TreeCollider { position: p.position, radius: tr, height: p.solid_height() });
-                }
-            }
-        }
-        out
+    /// The trees and boulders on each solid square, with the stamp of the square.
+    pub fn solid_plants(&self) -> impl Iterator<Item = (GroundKey, u64, Vec<TreeCollider>)> + '_ {
+        self.solid.iter().filter_map(|key| {
+            let kept = self.kept.get(key)?;
+            let all = kept.plants.iter().filter_map(|p| {
+                let radius = p.solid_radius()?;
+                Some(TreeCollider { position: p.position, radius, height: p.solid_height(), is_tree: p.impostor_species().is_some() })
+            });
+            Some((*key, kept.stamp, all.collect()))
+        })
     }
 
     /// Waits until all ground in sight is there.

@@ -8,11 +8,11 @@ use aero_mech::{
 };
 use aero_mech2d::{is_flat_world, Mechanics2D};
 use aero_minds::{Minds, NavGeometry};
-use aero_render::{GroundMesh, Library, Shape, Solid, WaterGridRef};
+use aero_render::{Felled, GroundMesh, Library, Log, Shape, Solid, WaterGridRef};
 use aero_script::abi::{RayAsk, RayHit};
 use aero_script::{row_of, rows, Body, Model, Place, Smoke, Terrain};
 use aero_terrain::{apply_edit_to_tile, SolidSquare, TerrainEdit, TerrainKind, TerrainTile};
-use aero_world::World;
+use aero_world::{Entity, Text, World};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -298,6 +298,20 @@ pub(crate) struct Physics {
     last_rubble_awake: bool,
     last_pattern_count: usize,
     last_had_ragdolls: bool,
+    last_felled_ver: u64,
+    felled_quiet: u32,
+}
+
+/// Bodies that something else moves and that hang on a joint of a figure, such as a sword in a hand.
+fn held(world: &World, library: &Library) -> Vec<(Entity, Vec3, Quat, Vec3)> {
+    let (entities, bodies) = rows::<Body>(world);
+    let on_joint = |(index, body): (&u32, &Body)| {
+        let place = row_of::<Place>(world, *index).filter(|p| body.kind == 1 && p.joint != Text(0) && p.parent != Entity::NONE)?;
+        let entity = world.entity(*index)?;
+        let at = library.child_place(entity, 1.0)?;
+        Some((entity, at.position, at.rotation, place.scale))
+    };
+    entities.iter().zip(bodies).filter_map(on_joint).collect()
 }
 
 impl Physics {
@@ -317,6 +331,8 @@ impl Physics {
             last_rubble_awake: false,
             last_pattern_count: 0,
             last_had_ragdolls: false,
+            last_felled_ver: u64::MAX,
+            felled_quiet: 0,
         };
         out.clear();
         out
@@ -330,6 +346,7 @@ impl Physics {
                 eprintln!("{HUMANOID_SHAPE}: {why}");
             }
         }
+        self.show_felled(false);
         self.show_broken(false);
         self.library.set_ragdolls(std::iter::empty(), false);
         self.library.air(|air| air.clear());
@@ -367,6 +384,29 @@ impl Physics {
         self.library.set_broken(self.mechanics.rubble().into_iter().map(|r| (r.entity, broken_name(r.pattern), r.cells)), follows);
         self.last_rubble_ver = ver;
         self.last_rubble_awake = awake;
+    }
+
+    /// Hands trees that were felled to the renderer. While nothing moves for three ticks there is nothing to tell.
+    fn show_felled(&mut self, follows: bool) {
+        let version = self.mechanics.felled_trees_version();
+        self.felled_quiet = if follows && version == self.last_felled_ver { self.felled_quiet + 1 } else { 0 };
+        self.last_felled_ver = version;
+        if self.felled_quiet > 3 {
+            return;
+        }
+        let views = self.mechanics.felled_tree_views();
+        self.library.plants(|plan| {
+            let old: BTreeMap<[u32; 3], Felled> = std::mem::take(&mut plan.felled).into_iter().map(|f| (f.stood.to_array().map(f32::to_bits), f)).collect();
+            plan.felled = views.into_iter().map(|v| {
+                let known = old.get(&v.standing_pos.to_array().map(f32::to_bits)).filter(|o| follows && o.is_broken == v.broken);
+                let parts = v.parts.iter().enumerate().map(|(i, &(at, turn, radius, half))| {
+                    let now = (at, turn);
+                    let past = known.and_then(|k| k.parts.get(i)).map_or((now, now), |l| (l.now, l.before));
+                    Log { now, before: past.0, earlier: past.1, radius, half }
+                });
+                Felled { stood: v.standing_pos, is_broken: v.broken, parts: parts.collect() }
+            }).collect();
+        });
     }
 
     /// Hands active and standing-up ragdoll bone poses to the renderer.
@@ -629,8 +669,11 @@ impl System for Physics {
                 size: s.tile.size,
                 heights: &s.tile.heights,
             }));
+            self.mechanics.set_ground_props(floor.entity, floor.plants.iter().map(|(key, stamp, all)| (*key, *stamp, &all[..])));
             drop(floor);
+            self.mechanics.set_held(held(world, &self.library).into_iter());
             self.mechanics.step(world, around.pool, around.dt);
+            self.show_felled(true);
             self.show_broken(true);
             self.show_ragdolls(world, true);
         }
@@ -654,6 +697,7 @@ impl System for Physics {
         self.last_rubble_awake = false;
         self.last_pattern_count = 0;
         self.last_had_ragdolls = false;
+        self.show_felled(false);
         self.show_broken(false);
         self.show_ragdolls(world, false);
         self.last_nav_ver = u64::MAX;

@@ -389,6 +389,7 @@ pub(crate) fn load_mech(m: &mut Mechanics, world: &World, data: &[u8]) -> Result
     m.ev_hit = ev_hit;
     m.ev_enter = ev_enter;
     m.ev_leave = ev_leave;
+    m.has_carried = m.phys.bodies.ignore_group.iter().any(|g| g & crate::sync::CARRIED != 0);
     m.body_slots = body_slots;
     m.walker_slots = walker_slots;
     m.body_to_entity = body_to_entity;

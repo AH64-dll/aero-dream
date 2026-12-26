@@ -2,7 +2,7 @@
 //! which squares there are.
 use crate::snapshot::{R, W};
 use crate::Mechanics;
-use aero_math::Vec3;
+use aero_math::{Quat, Vec3};
 use aero_physics::{BodyDesc, BodyId, HeightField, Shape, ShapeId, World as PhysWorld};
 use aero_world::Entity;
 use std::collections::BTreeMap;
@@ -32,6 +32,7 @@ impl Mechanics {
         let mut old = std::mem::take(&mut self.ground);
         let mut fresh = Vec::new();
         for square in squares {
+            self.ground_side = square.size.saturating_sub(1) as f32 * square.cell;
             match old.remove(&square.key) {
                 Some(known) if known.stamp == square.stamp && self.phys.is_valid(known.body) => {
                     self.ground.insert(square.key, known);
@@ -65,6 +66,12 @@ impl Mechanics {
             self.body_to_entity[i] = entity;
             self.ground.insert(square.key, Known { stamp: square.stamp, body, shape });
         }
+    }
+
+    /// The bodies of things that hang on a joint of a moving figure, such as a sword in a hand, before each step.
+    pub fn set_held(&mut self, all: impl Iterator<Item = (Entity, Vec3, Quat, Vec3)>) {
+        self.held.clear();
+        self.held.extend(all.map(|(e, at, turn, scale)| (e.index, (at, turn, scale))));
     }
 
     pub(crate) fn save_ground(&self, w: &mut W) {

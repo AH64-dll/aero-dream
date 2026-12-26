@@ -190,6 +190,10 @@ pub struct Mechanics {
     pub(crate) last_sky_ver: u64,
     pub(crate) has_synced: bool,
     pub(crate) has_any_parent: bool,
+    /// Some body hangs on something. See `sync::CARRIED`.
+    pub(crate) has_carried: bool,
+    /// The entities of those bodies.
+    pub(crate) carried: Vec<u32>,
     pub(crate) scan_stamp: u32,
     pub(crate) last_gravity: f32,
     pub(crate) last_wind: Vec3,
@@ -202,6 +206,10 @@ pub struct Mechanics {
     pub(crate) body_to_entity: Vec<Entity>,
     pub(crate) shape_cache: BTreeMap<ShapeKey, ShapeId>,
     pub(crate) ground: BTreeMap<[i32; 2], ground::Known>,
+    /// Metres that a square of `ground` is long.
+    pub(crate) ground_side: f32,
+    /// Where things in hands and on other joints are in this tick, by the numbers of their entities.
+    pub(crate) held: BTreeMap<u32, (Vec3, Quat, Vec3)>,
     pub(crate) ground_props: BTreeMap<[i32; 2], ground_props::SquareProps>,
     pub(crate) felled_trees: BTreeMap<u64, ground_props::FelledTree>,
     pub(crate) felled_hidden: Vec<Vec3>,
@@ -280,6 +288,8 @@ impl Mechanics {
             last_sky_ver: u64::MAX,
             has_synced: false,
             has_any_parent: false,
+            has_carried: false,
+            carried: Vec::new(),
             scan_stamp: 0,
             last_gravity: 9.81,
             last_wind: Vec3::ZERO,
@@ -292,6 +302,8 @@ impl Mechanics {
             body_to_entity: Vec::new(),
             shape_cache: BTreeMap::new(),
             ground: BTreeMap::new(),
+            ground_side: 0.0,
+            held: BTreeMap::new(),
             ground_props: BTreeMap::new(),
             felled_trees: BTreeMap::new(),
             felled_hidden: Vec::new(),
@@ -456,6 +468,7 @@ impl Mechanics {
         }
 
         let mut place_cache_stale = body_or_model_dirty;
+        let mut is_synced = body_or_model_dirty;
         if let Some(bo) = self.offsets.body {
             if body_or_model_dirty {
                 self.sync_bodies_from_world(world, po, bo, self.offsets.model, dt);
@@ -463,7 +476,11 @@ impl Mechanics {
                 if !self.sync_places_only_fast(world, po, dt) {
                     self.sync_bodies_from_world(world, po, bo, self.offsets.model, dt);
                     place_cache_stale = true;
+                    is_synced = true;
                 }
+            }
+            if !is_synced && self.has_carried {
+                self.follow_carriers(world, po, dt);
             }
         }
 

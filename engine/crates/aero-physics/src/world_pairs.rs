@@ -346,9 +346,8 @@ impl World {
         if !bs.alive[a] || !bs.alive[b] { return false; }
         let (ka, kb) = (bs.kind[a], bs.kind[b]);
         if ka != BodyKind::Dynamic as u8 && kb != BodyKind::Dynamic as u8 { return false; }
-        if ka == BodyKind::Dynamic as u8 && bs.is_asleep(a)
-            && (kb != BodyKind::Dynamic as u8 || bs.is_asleep(b))
-        {
+        let rests = |kind: u8, i: usize| kind == BodyKind::Static as u8 || kind == BodyKind::Dynamic as u8 && bs.is_asleep(i);
+        if rests(ka, a) && rests(kb, b) {
             return false;
         }
         if (bs.layer[a] & bs.mask[b]) == 0 || (bs.layer[b] & bs.mask[a]) == 0 { return false; }

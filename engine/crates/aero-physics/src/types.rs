@@ -250,6 +250,8 @@ pub struct QueryFilter {
     pub include_dynamic: bool,
     pub include_sensors: bool,
     pub ignore_body: BodyId,
+    /// Leaves out the bodies of this group, if it isn't 0.
+    pub ignore_group: u32,
 }
 
 impl Default for QueryFilter {
@@ -261,6 +263,7 @@ impl Default for QueryFilter {
             include_dynamic: true,
             include_sensors: false,
             ignore_body: BodyId::INVALID,
+            ignore_group: 0,
         }
     }
 }

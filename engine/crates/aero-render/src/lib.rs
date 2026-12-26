@@ -49,7 +49,7 @@ pub use library::{Broken, Library, Loaded};
 pub use marks::MARKS;
 pub use overlay::UiOverlay;
 pub use picture::Picture;
-pub use plants::{GrassPatchDraw, ImpostorTreeDraw, PlantDraw, PlantPlan};
+pub use plants::{Felled, GrassPatchDraw, ImpostorTreeDraw, Log, PlantDraw, PlantPlan};
 pub use scene::Scene;
 pub use sights::{Sight, Sights};
 pub use targets::Targets;

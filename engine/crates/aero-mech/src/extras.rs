@@ -4,7 +4,7 @@ use crate::components::{Car, HitSweep};
 use crate::Mechanics;
 use aero_math::Vec3;
 use aero_physics::{
-    BodyId, Drivetrain, QueryFilter, Shape, Vehicle, VehicleInput, WheelDesc,
+    BodyId, Drivetrain, QueryFilter, Shape, Vehicle, VehicleInput, VehicleKind, WheelDesc,
 };
 use aero_script::{row_of, rows, Component, Place};
 use aero_world::{Entity, Event, Text, Value, World};
@@ -56,6 +56,14 @@ fn default_wheels(c: &Car) -> Vec<WheelDesc> {
         handbrake: !steered,
         axle_pair: Some(pair),
     };
+    match VehicleKind::from_u32(c.kind) {
+        VehicleKind::Boat | VehicleKind::Hovercraft => return Vec::new(),
+        VehicleKind::Bike => {
+            let one = |z: f32, steered: bool| WheelDesc { axle_pair: None, ..mk(0.0, z, steered, !steered, 0) };
+            return vec![one(-hb, true), one(hb, false)];
+        }
+        VehicleKind::Car | VehicleKind::Plane => {}
+    }
     vec![
         mk(-hw, -hb, true, true, 1),
         mk(hw, -hb, true, true, 0),
@@ -76,19 +84,24 @@ impl Mechanics {
             for (row, c) in list.iter().enumerate() {
                 let Some(ea) = world.entity(ents[row]) else { continue };
                 let Some(chassis) = self.body_of(ea) else { continue };
+                let kind = VehicleKind::from_u32(c.kind);
+                // Another kind stands on other wheels.
+                self.vehicle_slots.retain(|s| s.entity != ea || s.vehicle.kind == kind);
                 let idx = if let Some(pos) = self.vehicle_slots.iter().position(|s| s.entity == ea) {
                     self.vehicle_slots[pos].seen = stamp;
                     pos
                 } else {
                     let mut dt_cfg = Drivetrain::default();
                     dt_cfg.max_engine_torque = c.engine_torque.max(0.0);
-                    let veh = Vehicle::new(chassis, dt_cfg, default_wheels(c));
+                    let mut veh = Vehicle::new(chassis, dt_cfg, default_wheels(c));
+                    veh.kind = kind;
                     self.vehicle_slots.push(VehicleSlot { entity: ea, vehicle: veh, seen: stamp });
                     self.vehicle_slots.len() - 1
                 };
                 let slot = &mut self.vehicle_slots[idx];
                 slot.vehicle.chassis = chassis;
                 slot.vehicle.filter.ignore_body = chassis;
+                slot.vehicle.filter.ignore_group = if self.has_carried { crate::sync::CARRIED | ents[row] } else { 0 };
                 slot.vehicle.drivetrain.max_engine_torque = c.engine_torque.max(0.0);
                 // Sample live water surface height under the vehicle for boats and hovercraft.
                 let vpos = self.phys.position(chassis).unwrap_or(Vec3::ZERO);
@@ -115,7 +128,7 @@ impl Mechanics {
                     handbrake: c.handbrake != 0,
                     manual_gear: None,
                 };
-                slot.vehicle.step(&mut self.phys, input, dt);
+                slot.vehicle.step_with_pitch(&mut self.phys, input, c.pitch, dt);
                 let grounded = slot.vehicle.states.iter().filter(|s| s.grounded).count() as u32;
                 telemetry.push((ea, slot.vehicle.gear, slot.vehicle.rpm, grounded));
             }

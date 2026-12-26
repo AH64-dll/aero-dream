@@ -33,7 +33,9 @@ impl PairFilter<'_> {
         if ka != 2 && kb != 2 { return false; }
         let sa = (self.flags[ai] & crate::body::FLAG_ASLEEP) != 0;
         let sb = (self.flags[bi] & crate::body::FLAG_ASLEEP) != 0;
-        if ka == 2 && sa && (kb != 2 || sb) { return false; }
+        // What sleeps is woken only by what moves: that is 1, a kinematic body, or one that is awake.
+        let rests = |kind: u8, sleeps: bool| kind == 0 || kind == 2 && sleeps;
+        if rests(ka, sa) && rests(kb, sb) { return false; }
         if (self.layer[ai] & self.mask[bi]) == 0 || (self.layer[bi] & self.mask[ai]) == 0 {
             return false;
         }

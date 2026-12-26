@@ -84,11 +84,15 @@ component! {
         position: f32 = 0.0;
     }
 
-    /// Raycast four-wheel vehicle attached to an entity with a dynamic `Body`.
+    /// Something to drive, on an entity with a moving `Body` that looks along -Z.
     pub struct Car("car") {
+        /// 0 car, 1 motorbike, 2 boat, 3 hovercraft, 4 plane.
+        kind: u32 = 0, 0.0..=4.0;
         throttle: f32 = 0.0, 0.0..=1.0;
         brake: f32 = 0.0, 0.0..=1.0;
         steer: f32 = 0.0, -1.0..=1.0;
+        /// Of a plane: 1 raises its nose, -1 lowers it.
+        pitch: f32 = 0.0, -1.0..=1.0;
         handbrake: u32 = 0, 0.0..=1.0;
         wheel_radius: f32 = 0.4, 0.05..=5.0;
         wheel_base: f32 = 2.6, 0.2..=20.0;

@@ -11,7 +11,7 @@ const COMMANDS: [(&str, bool, &str); 14] = [
     ("look", true, "look [CAMERA] - what is in view, in words. Cheaper than a picture"),
     ("view", false, "view - moving pictures for a program, in a file. See aero_live::view::Viewer"),
     ("pace", false, "pace step|slow|real|0.5 - step: time waits for you. real: full speed"),
-    ("step", false, "step [2s|10t] - lets time go on, and at once if no window is open"),
+    ("step", false, "step [2s|10t] - lets time go on by that much. Without a window it then waits for you, until: pace real"),
     ("save", false, "save NAME"),
     ("load", false, "load NAME"),
     ("record", false, "record NAME, record stop - controls of every tick"),
@@ -238,6 +238,10 @@ impl Game {
         }
         let reply = self.promise();
         self.steps = Some((count, reply));
+        // Who steps wants to know the time. It must not run on while an agent thinks.
+        if !self.is_watched {
+            self.pace = Pace::Step;
+        }
         Ok(reply)
     }
 

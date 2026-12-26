@@ -118,6 +118,8 @@ pub(crate) struct Kept {
     materials: Shelf<MaterialData>,
     sources: Vec<Source>,
     known: BTreeMap<Source, u32>,
+    /// The materials of plants, by shape and part.
+    plants: BTreeMap<(&'static str, u32), u32>,
     /// Materials with images, which may still be loading.
     pictured: Vec<u32>,
     /// The first of the ground's materials.
@@ -297,7 +299,7 @@ impl Kept {
         (self.scene, self.stocks, self.is_stale, self.gone) = (scene.number, stocks, false, 0);
         (self.things.clear(), self.slots.clear(), self.free.clear(), self.forms.clear(), self.warm.clear(), self.lively.clear(), self.scattered.clear());
         (self.instances.clear(), self.chunks.clear(), self.meshes.clear(), self.materials.clear(), self.rays.clear());
-        (self.owners.clear(), self.structures.clear(), self.sources.clear(), self.known.clear(), self.pictured.clear(), self.others.clear());
+        (self.owners.clear(), self.structures.clear(), self.sources.clear(), self.known.clear(), self.plants.clear(), self.pictured.clear(), self.others.clear());
         (self.steady_clusters, self.clusters, self.first_look, self.ray_count) = (0, 0, None, usize::MAX);
         (self.has_glass, self.has_rich) = (false, false);
         for item in &scene.things.items {
@@ -618,8 +620,17 @@ impl Kept {
         self.next_past.put(entity, rows.iter().copied());
     }
 
-    /// Adds a persistent material (used by procedural plants) once and returns its index.
-    pub fn push_material(&mut self, new: MaterialData) -> u32 {
+    /// The number of a plant's material, which `make` gives when it is asked for the first time.
+    pub fn plant_material(&mut self, key: (&'static str, u32), make: impl FnOnce() -> MaterialData) -> u32 {
+        if let Some(known) = self.plants.get(&key) {
+            return *known;
+        }
+        let number = self.push_material(make());
+        self.plants.insert(key, number);
+        number
+    }
+
+    fn push_material(&mut self, new: MaterialData) -> u32 {
         let number = self.materials.all.len() as u32;
         self.has_glass |= new.clear > 0.0;
         self.has_rich |= new.is_rich();
@@ -654,9 +665,6 @@ impl Kept {
         self.materials.all.get(material as usize)
     }
 
-    pub fn material_count(&self) -> usize {
-        self.materials.all.len()
-    }
 
     /// Writes what is new to the GPU.
     pub fn upload(&mut self, c: &mut Commands) -> Result<Addresses> {

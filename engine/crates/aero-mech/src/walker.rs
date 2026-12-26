@@ -132,6 +132,7 @@ impl Mechanics {
                         slot.shove = Vec3::ZERO;
                     }
                 }
+                slot.ctrl.settings.filter.ignore_group = if self.has_carried { crate::sync::CARRIED | e_idx } else { 0 };
                 let res = slot.ctrl.move_character(&mut self.phys, desired, dt, swims.map(|s| s.1));
                 let feet = res.position - Vec3::Y * (slot.ctrl.settings.standing_half_height + slot.ctrl.settings.radius);
                 let ground_mat = if slot.ctrl.ground_body.is_valid() && self.phys.is_valid(slot.ctrl.ground_body) {

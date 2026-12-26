@@ -20,8 +20,10 @@ const PROP_UNLOAD_RADIUS: f32 = 34.0;
 pub(crate) const TREE_FELL_PUSH: f32 = 140.0;
 /// Minimum collision impulse (N*s) required for a car or heavy body to fell a standing tree.
 const TREE_FELL_IMPULSE: f32 = 1800.0;
-/// Minimum collision impulse (N*s) that snaps a falling unbroken tree trunk into logs.
-const TRUNK_BREAK_IMPULSE: f32 = 650.0;
+/// A blast this many times stronger than what fells a tree breaks one that lies.
+const TRUNK_BREAK_PUSH: f32 = 3.0;
+/// A hit that would change the speed of a whole trunk this much (m/s) breaks it. The ground that it falls on does not.
+const TRUNK_BREAK_SPEED: f32 = 14.0;
 /// Wood density in kg/m^3 for falling tree trunks and logs.
 const WOOD_DENSITY: f32 = 550.0;
 
@@ -334,6 +336,14 @@ impl Mechanics {
         for (id, vel, hit_at) in hits {
             self.fell_tree(id, vel, hit_at);
         }
+        let is_hit = |t: &FelledTree| {
+            let Some(at) = self.phys.position(t.parts.first()?.0).filter(|_| !t.broken && t.age > 0.5) else { return None };
+            self.waves.iter().any(|w| w.boom.push_at((at - w.boom.at).length()) >= TREE_FELL_PUSH * TRUNK_BREAK_PUSH).then_some(t.id)
+        };
+        let broken: Vec<u64> = self.felled_trees.values().filter_map(is_hit).collect();
+        for id in broken {
+            self.break_felled_tree(id);
+        }
     }
 
     /// Checks ranked collision impacts for tree-felling hits and falling-trunk snapping.
@@ -362,9 +372,10 @@ impl Mechanics {
                         let speed = (imp.impulse / 700.0).clamp(2.5, 9.0);
                         to_fell.push((id, flat * speed, imp.point));
                     }
-                } else if imp.impulse >= TRUNK_BREAK_IMPULSE {
-                    if let Some(ft) = self.felled_trees.get(&id) {
-                        if !ft.broken && ft.age > 0.15 {
+                } else if let Some(ft) = self.felled_trees.get(&id) {
+                    if !ft.broken && ft.age > 0.15 {
+                        let mass = self.phys.mass(me).unwrap_or(f32::MAX);
+                        if imp.impulse >= mass * TRUNK_BREAK_SPEED {
                             to_break.push(id);
                         }
                     }
@@ -381,6 +392,7 @@ impl Mechanics {
         for id in to_break {
             self.break_felled_tree(id);
         }
+        self.hold_felled_trees();
         let mut any_awake = false;
         for ft in self.felled_trees.values_mut() {
             ft.age += dt;
@@ -392,6 +404,22 @@ impl Mechanics {
         }
         if any_awake {
             self.felled_version = self.felled_version.wrapping_add(1);
+        }
+    }
+
+    /// Felled trees wait where they are while there is no ground below them, because nobody is near.
+    fn hold_felled_trees(&mut self) {
+        let side = self.ground_side;
+        if side <= 0.0 {
+            return;
+        }
+        for &(body, ..) in self.felled_trees.values().flat_map(|t| &t.parts) {
+            let Some(at) = self.phys.position(body) else { continue };
+            let key = [at.x, at.z].map(|v| (v / side).floor() as i32);
+            if !self.ground.contains_key(&key) && self.phys.is_asleep(body) == Some(false) {
+                self.phys.set_velocity(body, Vec3::ZERO, Vec3::ZERO);
+                self.phys.sleep_body(body);
+            }
         }
     }
 

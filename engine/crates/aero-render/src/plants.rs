@@ -1,10 +1,15 @@
 //! Plants on the GPU: scattered trees, bushes, stones, and flowers (clusters, rays, motion vectors),
 //! tightly bounded grass patches (procedural mesh shader), and up to 65k far 8-direction forest
 //! impostors culled in a compute pass and rendered straight into the G-buffer with dither fade.
+use crate::data::{MaterialData, HOLES};
+use crate::draw::SHINE;
+use crate::kept::Kept;
+use crate::mesh::Stock;
 use crate::plant_impostor::{ImpostorFrame, IMP_SPECIES};
-use aero_gpu::{Buffer, Commands, Gpu, Memory};
+use aero_gpu::{Buffer, Commands, Gpu, Memory, Structure};
 use aero_math::{Affine, Mat4, Quat, Vec2, Vec3, Vec4};
 use aero_world::Entity;
+use std::collections::BTreeSet;
 
 /// How many grass workgroups may run per 16 m patch at closest range.
 pub const GRASS_GROUPS_PER_PATCH: u32 = 16;
@@ -128,6 +133,37 @@ pub struct ImpostorDrawPush {
     pub far_end: f32,
 }
 
+/// A tree that no longer stands: where it stood, and its trunk, or the logs that are left of it.
+#[derive(Clone, Debug, Default)]
+pub struct Felled {
+    pub stood: Vec3,
+    pub is_broken: bool,
+    pub parts: Vec<Log>,
+}
+
+/// The middle of a piece of a trunk after this tick, and after the two before.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Log {
+    pub now: (Vec3, Quat),
+    pub before: (Vec3, Quat),
+    pub earlier: (Vec3, Quat),
+    pub radius: f32,
+    pub half: f32,
+}
+
+impl Log {
+    /// In the picture `part` of the way through a tick, and in the one a tick before that.
+    pub fn at(&self, part: f32) -> [(Vec3, Quat); 2] {
+        let mix = |a: (Vec3, Quat), b: (Vec3, Quat)| (a.0.lerp(b.0, part), a.1.nlerp(b.1, part));
+        [mix(self.before, self.now), mix(self.earlier, self.before)]
+    }
+}
+
+/// The same for a tree from every source, whatever rounding did to its place.
+pub(crate) fn spot(x: f32, z: f32) -> [i32; 2] {
+    [x, z].map(|v| (v * 16.0).round() as i32)
+}
+
 /// Plant, grass, and horizon forest impostor scene data supplied by the terrain system.
 #[derive(Default)]
 pub struct PlantPlan {
@@ -136,6 +172,7 @@ pub struct PlantPlan {
     pub items: Vec<PlantDraw>,
     pub impostors: Vec<ImpostorTreeDraw>,
     pub impostor_version: u64,
+    pub felled: Vec<Felled>,
     pub grass: Vec<GrassPatchDraw>,
     pub walkers: Vec<Vec4>,
     pub blasts: Vec<Vec4>,
@@ -154,7 +191,8 @@ pub(crate) struct Plants {
     tree_buf: Option<Buffer>,
     tree_cap: u64,
     tree_count: u32,
-    uploaded_imp_ver: u64,
+    /// The version of the far trees, and how many of them were felled.
+    uploaded_imp_ver: (u64, usize),
     vis_buf: Option<Buffer>,
     vis_cap: u64,
     pub args_buf: Option<Buffer>,
@@ -267,9 +305,18 @@ impl Plants {
         if plan.style_simple || plan.impostors.is_empty() || color_tex == 0 || normal_tex == 0 {
             return Ok(0);
         }
-        let count = plan.impostors.len().min(65_536);
-        let need_upload = self.uploaded_imp_ver != plan.impostor_version || self.tree_buf.is_none();
+        let version = (plan.impostor_version, plan.felled.len());
+        let need_upload = self.uploaded_imp_ver != version || self.tree_buf.is_none();
         if need_upload {
+            let gone: BTreeSet<[i32; 2]> = plan.felled.iter().map(|f| spot(f.stood.x, f.stood.z)).collect();
+            let standing: Vec<ImpostorTreeDraw> =
+                plan.impostors.iter().filter(|t| gone.is_empty() || !gone.contains(&spot(t.x, t.z))).copied().take(65_536).collect();
+            let count = standing.len();
+            if count == 0 {
+                self.tree_count = 0;
+                self.uploaded_imp_ver = version;
+                return Ok(0);
+            }
             let bytes = (count * std::mem::size_of::<ImpostorTreeDraw>()) as u64;
             if self.tree_buf.is_none() || self.tree_cap < bytes {
                 if let Some(old) = self.tree_buf.take() { c.gpu.destroy_buffer(&old); }
@@ -282,10 +329,10 @@ impl Plants {
                 self.vis_cap = vcap;
             }
             let room = c.room(bytes)?;
-            room.write(0, &plan.impostors[..count]);
+            room.write(0, &standing);
             c.copy(&room, self.tree_buf.as_ref().unwrap(), 0);
             self.tree_count = count as u32;
-            self.uploaded_imp_ver = plan.impostor_version;
+            self.uploaded_imp_ver = version;
         }
         if self.args_buf.is_none() {
             self.args_buf = Some(c.gpu.buffer(32, Memory::Gpu)?);
@@ -352,4 +399,59 @@ pub fn wind_rows(pos: Vec3, yaw: f32, scale: f32, sway: f32, wind: Vec3, time: f
     let axis = Vec3::new(dir_z, 0.0, -dir_x).normalize_or(Vec3::X);
     let rot = Quat::from_axis_angle(axis, lean) * rot_y;
     (Affine { position: pos, rotation: rot, scale: Vec3::splat(scale) }.matrix(), pos)
+}
+
+/// A part of a plant in this picture, for all plants of the same shape.
+pub(crate) struct PlantPart {
+    pub mesh: u32,
+    pub material: u32,
+    pub clusters: u32,
+    pub structure: Option<Structure>,
+}
+
+/// The parts of a shape whose images are there. `images` are those of leaves, of birch bark and of other bark.
+pub(crate) fn plant_parts(kept: &mut Kept, name: &'static str, stock: &Stock, is_simple: bool, images: [[u32; 4]; 3]) -> Vec<PlantPart> {
+    let [leaf, birch, bark] = images;
+    let looks = stock.model.cooked.materials();
+    let is_wooden = !["plant_flower", "plant_stone", "plant_boulder"].iter().any(|n| name.starts_with(n));
+    let mut out = Vec::new();
+    for mesh in stock.meshes.iter().filter(|m| m.part.cluster_count > 0) {
+        let own = mesh.part.material_index;
+        let look = looks.get(own as usize).copied().unwrap_or_default();
+        let paint = if is_wooden && !is_simple && look.waxy > 0.35 {
+            Some((leaf, true))
+        } else if is_wooden && look.waxy <= 0.1 {
+            Some((if name.contains("birch") { birch } else { bark }, false))
+        } else {
+            None
+        };
+        if paint.is_some_and(|(images, _)| images[0] == 0) {
+            continue;
+        }
+        let material = kept.plant_material((name, own), || {
+            let plain = MaterialData {
+                color: Vec4::from_array(look.base_color),
+                shine: Vec3::from_array(look.emissive) * (look.emissive_strength * SHINE),
+                roughness: look.roughness,
+                cutoff: 0.4,
+                clear: look.transmission,
+                coat: look.clearcoat,
+                coat_rough: look.clearcoat_roughness.clamp(0.045, 0.3),
+                fuzz: look.fuzz,
+                waxy: look.waxy,
+                repeat: Vec2::ONE,
+                ..Default::default()
+            };
+            match paint {
+                Some((images, true)) => MaterialData { images, flags: plain.flags | HOLES, roughness: 0.92, ..plain },
+                Some((images, false)) => {
+                    let color = if images == birch { Vec4::ONE } else { Vec4::new(0.86, 0.78, 0.70, 1.0) };
+                    MaterialData { images, color, roughness: 1.0, ..plain }
+                }
+                None => plain,
+            }
+        });
+        out.push(PlantPart { mesh: kept.push_mesh(mesh.data), material, clusters: mesh.part.cluster_count, structure: mesh.structure });
+    }
+    out
 }

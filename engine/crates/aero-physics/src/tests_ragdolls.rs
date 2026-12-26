@@ -45,8 +45,11 @@ fn ragdoll_2m_drop_sleeps_once_fallen() {
 fn a_heap_of_ragdolls_comes_to_rest_in_one_piece_each() {
     let (mut w, all) = heap(30);
     let pool = Pool::new(4);
-    for _ in 0..900 {
+    for t in 0..900 {
         w.step(&pool, DT);
+        // Limbs under others are not pressed into the floor.
+        let is_sunk = |b: &BodyId| w.position(*b).unwrap().y < 0.0;
+        assert!(t < 120 || !all.iter().flat_map(|r| &r.bodies).any(is_sunk), "a limb in the floor in tick {t}");
     }
     let bones = all.iter().flat_map(|r| &r.bodies);
     let awake = bones.clone().filter(|b| w.is_asleep(**b) == Some(false)).count();

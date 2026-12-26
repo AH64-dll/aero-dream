@@ -37,7 +37,7 @@ pub(crate) fn clip_poly_buf(poly: &PolyBuf, n: Vec3, offset: f32, tag: u32) -> P
 
 /// Analytic capsule-vs-box manifold producing up to 2 stable points for flat resting limbs.
 /// Avoids EPA precision breakdown on extreme size ratios (e.g. ragdoll arm on an 80 m floor).
-/// The outer `None` means that the middle line is inside the box, which only the general way can solve.
+/// The outer `None` means that the middle line cuts an edge of the box, which only the general way can solve.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn capsule_box(
     pc: Vec3, rc: Quat, hh: f32, r: f32,
@@ -65,7 +65,7 @@ pub(crate) fn capsule_box(
         }
     }
     if t_en <= t_ex {
-        return None;
+        return buried(p0, p1, r, half, spec).map(|m| Some(turned(m, pb, rb)));
     }
     let max_d = r + spec;
 
@@ -195,6 +195,60 @@ pub(crate) fn capsule_box(
         }
     }
     Some(if m.count == 0 { None } else { Some(m) })
+}
+
+/// A capsule from `p0` to `p1` whose middle line is inside a box: out through the nearest side, held at both ends.
+/// In the box's space. `None` if it lies across an edge, where the way out is none of the sides.
+fn buried(p0: Vec3, p1: Vec3, r: f32, half: Vec3, spec: f32) -> Option<Manifold> {
+    let (mut depth, mut side, mut sign) = (f32::MAX, 0, 1.0f32);
+    for ax in 0..3 {
+        for s in [1.0, -1.0] {
+            // The end that is deepest has the longest way.
+            let out = half[ax] - (s * p0[ax]).min(s * p1[ax]);
+            if out < depth {
+                (depth, side, sign) = (out, ax, s);
+            }
+        }
+    }
+    let way = p1 - p0;
+    for e in [Vec3::X, Vec3::Y, Vec3::Z] {
+        let n = way.cross(e).normalize_or(Vec3::ZERO);
+        if n == Vec3::ZERO {
+            continue;
+        }
+        let reach = n.x.abs() * half.x + n.y.abs() * half.y + n.z.abs() * half.z;
+        if reach - n.dot(p0).abs() < depth * 0.95 - 1e-4 {
+            return None;
+        }
+    }
+    // Only the part over the side can rest on it.
+    let (mut from, mut to) = (0.0f32, 1.0f32);
+    for ax in (0..3).filter(|ax| *ax != side && way[*ax].abs() > 1e-9) {
+        let ends = [(-half[ax] - p0[ax]) / way[ax], (half[ax] - p0[ax]) / way[ax]];
+        from = from.max(ends[0].min(ends[1]));
+        to = to.min(ends[0].max(ends[1]));
+    }
+    let out = [Vec3::X, Vec3::Y, Vec3::Z][side] * sign;
+    let mut m = Manifold::empty();
+    m.normal = -out;
+    for (t, id) in [(from, 300), (to.max(from), 301)] {
+        let at = p0 + way * t;
+        let over = at.dot(out) - half[side];
+        if over - r <= spec {
+            m.push(ContactPoint { point_a: at - out * r, point_b: at - out * over, separation: over - r, id });
+        }
+    }
+    Some(m)
+}
+
+/// From a box's space into the world's.
+fn turned(mut m: Manifold, at: Vec3, turn: Quat) -> Manifold {
+    m.normal = turn * m.normal;
+    for p in &mut m.points[..m.count] {
+        p.point_a = at + turn * p.point_a;
+        p.point_b = at + turn * p.point_b;
+    }
+    m
 }
 
 /// Closest point on triangle `(a, b, c)` to query point `p`.
