@@ -49,6 +49,62 @@ fn read_place_bits(world: &World, entity: u32) -> Option<([u32; 3], [u32; 4], [u
 }
 
 impl Minds {
+    pub(crate) fn enqueue_goal_corridors(&mut self, world: &World) {
+        let tile_world = (self.nav_cfg.tile_cells as f32 * self.nav_cfg.cell_size).max(0.1);
+        let add_tile = |tx: i32, tz: i32, dirty: &mut Vec<(i32, i32)>, added: &mut bool| {
+            let has = self.nav.tiles.iter().any(|t| t.tx == tx && t.tz == tz);
+            if !has && !dirty.contains(&(tx, tz)) {
+                dirty.push((tx, tz));
+                *added = true;
+            }
+        };
+        let mut added = false;
+        let to_tile = |v: f32| (v / tile_world).floor() as i32;
+        if world.table(crate::components::Goal::NAME).is_ok_and(|t| !t.is_empty()) {
+            let (ents, goals) = rows::<crate::components::Goal>(world);
+            for (r, g) in goals.iter().enumerate() {
+                if g.active == 0 { continue; }
+                let Some(start) = row_of::<Place>(world, ents[r]).map(|p| p.position) else { continue };
+                let dest = if !g.target.is_none() {
+                    row_of::<Place>(world, g.target.index).map(|p| p.position)
+                } else {
+                    Some(g.position)
+                };
+                let Some(dest) = dest else { continue };
+                if !start.is_finite() || !dest.is_finite() { continue; }
+                let d = dest - start;
+                let flat = (d.x * d.x + d.z * d.z).sqrt();
+                let steps = ((flat / (tile_world * 0.5)).ceil() as usize).clamp(1, 64);
+                for s in 0..=steps {
+                    let t = s as f32 / steps as f32;
+                    let p = start + d * t;
+                    let (cx, cz) = (to_tile(p.x), to_tile(p.z));
+                    let pad = if s == 0 || s == steps { 1 } else { 0 };
+                    for tz in cz - pad..=cz + pad {
+                        for tx in cx - pad..=cx + pad {
+                            add_tile(tx, tz, &mut self.dirty_tiles, &mut added);
+                        }
+                    }
+                }
+            }
+        }
+        if self.nav.tiles.is_empty() && !self.nav_initialized {
+            if world.table(Body::NAME).is_ok_and(|t| !t.is_empty()) {
+                let (ents, bodies) = rows::<Body>(world);
+                for (r, b) in bodies.iter().enumerate() {
+                    if b.kind != 0 || b.sensor != 0 { continue; }
+                    if let Some(p) = row_of::<Place>(world, ents[r]) {
+                        let (tx, tz) = (to_tile(p.position.x), to_tile(p.position.z));
+                        add_tile(tx, tz, &mut self.dirty_tiles, &mut added);
+                    }
+                }
+            }
+        }
+        if added {
+            self.dirty_tiles.sort_unstable();
+        }
+    }
+
     pub(crate) fn enqueue_bounds(&mut self, bounds: Aabb) {
         if !bounds.min.is_finite() || !bounds.max.is_finite() { return; }
         let tile_world = (self.nav_cfg.tile_cells as f32 * self.nav_cfg.cell_size).max(0.1);
@@ -123,9 +179,18 @@ impl Minds {
                             self.dirty_tiles.push(coord);
                         }
                     }
+                    for t in &self.nav.tiles {
+                        let coord = (t.tx, t.tz);
+                        if !self.dirty_tiles.contains(&coord) {
+                            self.dirty_tiles.push(coord);
+                        }
+                    }
                     self.dirty_tiles.sort_unstable();
                 }
                 self.last_geo_ver = geo_ver;
+            }
+            if replaces {
+                self.enqueue_goal_corridors(world);
             }
         } else {
             self.last_geo_ver = 0;

@@ -51,6 +51,7 @@ pub struct SapBroadphase {
     pair_scratch: Vec<(u32, u32)>,
     hist: Vec<[usize; RADIX_BITS]>,
     pair_hist_a: Vec<usize>,
+    pair_hists: Vec<Vec<usize>>,
     grid: crate::sap_grid::SpatialGridXZ,
 }
 
@@ -103,7 +104,7 @@ impl SapBroadphase {
             self.grid.query(pool, filter, out_pairs);
             if out_pairs.len() > 1 {
                 if out_pairs.len() >= 1024 && n <= 65536 {
-                    self.radix_sort_pairs(out_pairs);
+                    self.radix_sort_pairs(pool, out_pairs);
                 } else {
                     out_pairs.sort_unstable();
                 }
@@ -304,7 +305,7 @@ impl SapBroadphase {
         }
         if out_pairs.len() > 1 {
             if out_pairs.len() >= 1024 && n <= 65536 {
-                self.radix_sort_pairs(out_pairs);
+                self.radix_sort_pairs(pool, out_pairs);
             } else {
                 out_pairs.sort_unstable();
             }
@@ -405,7 +406,7 @@ impl SapBroadphase {
         self.static_valid = true;
     }
 
-    fn radix_sort_pairs(&mut self, pairs: &mut Vec<(u32, u32)>) {
+    fn radix_sort_pairs(&mut self, pool: &Pool, pairs: &mut Vec<(u32, u32)>) {
         let m = pairs.len();
         if self.pair_scratch.len() < m {
             self.pair_scratch.resize(m, (0, 0));
@@ -415,6 +416,84 @@ impl SapBroadphase {
             if a > max_a { max_a = a; }
         }
         let na = max_a as usize + 1;
+        let threads = pool.threads().clamp(1, 8);
+        if m >= 4096 && threads > 1 && na <= 65536 {
+            let chunk = (m + threads - 1) / threads;
+            let nchunks = (m + chunk - 1) / chunk;
+            if self.pair_hists.len() < nchunks {
+                self.pair_hists.resize_with(nchunks, Vec::new);
+            }
+            let src_ref = pairs.as_slice();
+            pool.slices(&mut self.pair_hists[..nchunks], 1, |sc, slice| {
+                for (k, h) in slice.iter_mut().enumerate() {
+                    let ci = sc + k;
+                    let lo = ci * chunk;
+                    let hi = (lo + chunk).min(m);
+                    h.clear();
+                    h.resize(na, 0);
+                    for &(a, _) in &src_ref[lo..hi] {
+                        h[a as usize] += 1;
+                    }
+                }
+            });
+            // Prefix-sum bucket offsets across chunks deterministically in chunk order.
+            self.pair_hist_a.clear();
+            self.pair_hist_a.resize(na, 0);
+            let mut sum = 0usize;
+            for b in 0..na {
+                self.pair_hist_a[b] = sum;
+                for ci in 0..nchunks {
+                    let c = self.pair_hists[ci][b];
+                    self.pair_hists[ci][b] = sum;
+                    sum += c;
+                }
+            }
+            let dst_ptr = crate::world_step::SyncMutPtr(self.pair_scratch.as_mut_ptr());
+            pool.slices(&mut self.pair_hists[..nchunks], 1, |sc, slice| {
+                for (k, offs) in slice.iter_mut().enumerate() {
+                    let ci = sc + k;
+                    let lo = ci * chunk;
+                    let hi = (lo + chunk).min(m);
+                    for &(a, b) in &src_ref[lo..hi] {
+                        let dst = offs[a as usize];
+                        unsafe { *dst_ptr.get().add(dst) = (a, b); }
+                        offs[a as usize] = dst + 1;
+                    }
+                }
+            });
+            // Sort each `a` run on `b` in parallel over disjoint bucket ranges.
+            let bchunk = (na + threads * 2 - 1) / (threads * 2);
+            let nb_jobs = (na + bchunk - 1) / bchunk;
+            let mut dummy = vec![0u8; nb_jobs];
+            let starts = &self.pair_hist_a;
+            let arr_ptr = crate::world_step::SyncMutPtr(self.pair_scratch.as_mut_ptr());
+            pool.slices(&mut dummy, 1, |sc, slice| {
+                for k in 0..slice.len() {
+                    let b0 = (sc + k) * bchunk;
+                    let b1 = (b0 + bchunk).min(na);
+                    for bi in b0..b1 {
+                        let s = starts[bi];
+                        let e = if bi + 1 < na { starts[bi + 1] } else { m };
+                        if e - s > 1 {
+                            unsafe {
+                                let run = std::slice::from_raw_parts_mut(arr_ptr.get().add(s), e - s);
+                                for i in 1..run.len() {
+                                    let key = run[i];
+                                    let mut j = i;
+                                    while j > 0 && run[j - 1].1 > key.1 {
+                                        run[j] = run[j - 1];
+                                        j -= 1;
+                                    }
+                                    run[j] = key;
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+            pairs[..m].copy_from_slice(&self.pair_scratch[..m]);
+            return;
+        }
         // Single-pass counting sort on `a`, followed by tiny in-place sort of each `a` run on `b`.
         self.pair_hist_a.clear();
         self.pair_hist_a.resize(na, 0);
@@ -433,7 +512,6 @@ impl SapBroadphase {
             let mut end = start + 1;
             while end < m && src[end].0 == a { end += 1; }
             if end - start > 1 {
-                // Insertion sort is optimal for typical 2..12 pairs per body.
                 for i in (start + 1)..end {
                     let key = src[i];
                     let mut j = i;

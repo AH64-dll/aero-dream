@@ -1,14 +1,17 @@
-//! SPIR-V IR optimizer: inlining, mem2reg, scalar/vector folding, dead branches, dom CSE, DCE.
+//! SPIR-V IR optimizer: inlining, SROA, mem2reg, unrolling, folding, hoisting, dom CSE, DCE.
 use crate::ir::{Func, Module};
 use crate::opt_fold::{fold_constants, remove_dead_branches};
+use crate::opt_hoist::hoist_branch_common;
 use crate::opt_inline::inline_functions;
 use crate::opt_mem2reg::{promote_mem2reg, Cfg};
+use crate::opt_sroa::scalarize_aggregates;
+use crate::opt_unroll::unroll_loops;
 use crate::spirv;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Run up to 5 fixpoint optimization rounds on a SPIR-V IR `Module`.
+/// Run up to 6 fixpoint optimization rounds on a SPIR-V IR `Module`.
 pub fn optimize(module: &mut Module) {
-    for _ in 0..5 {
+    for _ in 0..6 {
         let mut changed = false;
         if inline_functions(module) {
             changed = true;
@@ -16,13 +19,25 @@ pub fn optimize(module: &mut Module) {
         let funcs = std::mem::take(&mut module.functions);
         let mut out = Vec::with_capacity(funcs.len());
         for mut f in funcs {
+            for _ in 0..4 {
+                if !scalarize_aggregates(&mut f, module) {
+                    break;
+                }
+                changed = true;
+            }
             if promote_mem2reg(&mut f, module) {
                 changed = true;
             }
             if fold_constants(&mut f, module) {
                 changed = true;
             }
+            if unroll_loops(&mut f, module) {
+                changed = true;
+            }
             if remove_dead_branches(&mut f, module) {
+                changed = true;
+            }
+            if hoist_branch_common(&mut f, module) {
                 changed = true;
             }
             if eliminate_trivial_phis(&mut f) {
@@ -147,7 +162,7 @@ fn cse_walk(
     }
 }
 
-fn apply_value_remap(func: &mut Func, remap: &BTreeMap<u32, u32>) {
+pub(crate) fn apply_value_remap(func: &mut Func, remap: &BTreeMap<u32, u32>) {
     let resolve = |mut id: u32| -> u32 {
         for _ in 0..16 {
             match remap.get(&id) {

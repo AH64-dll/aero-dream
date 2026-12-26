@@ -2,11 +2,10 @@
 //! 2 GB-in-256 MB streamed-vs-all-loaded frames, and 10M-triangle CPU/GPU byte breakdowns.
 use crate::sdf_font::DynamicSdfFont;
 use aero_cluster::shapes;
-use aero_cluster::{CompactCut, Cut, Shape};
+use aero_cluster::{Cut, Shape};
 use aero_codec::{encode_png_rgba8, RgbaImage};
-use aero_font::Font;
 use aero_jobs::Pool;
-use aero_math::{Vec2, Vec3, Vec4};
+use aero_math::Vec3;
 use std::time::Duration;
 
 fn out_dir() -> std::path::PathBuf {
@@ -202,17 +201,10 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 #[test]
 #[ignore]
 fn generate_font_sdf_8_to_400_png() {
-    let mut sdf = DynamicSdfFont::with_builtin(512, 512, 48);
-    for p in [
-        "/usr/share/fonts/google-noto-vf/NotoNaskhArabic[wght].ttf",
-        "/usr/share/fonts/google-droid-sans-fonts/DroidKufi-Regular.ttf",
-    ] {
-        if let Ok(b) = std::fs::read(p) {
-            if let Ok(f) = Font::parse(b, 0) {
-                sdf.add_fallback(f);
-                break;
-            }
-        }
+    let (primary, fallbacks) = crate::font_lookup::load_font_chain(None);
+    let mut sdf = DynamicSdfFont::new(primary, 512, 512, 48);
+    for f in fallbacks {
+        sdf.add_fallback(f);
     }
     let sample = "AV To Café مرحبا";
     let _ = sdf.shape_text(sample, 48.0, None);
@@ -221,7 +213,7 @@ fn generate_font_sdf_8_to_400_png() {
     let (w, h) = (3200usize, 1000usize);
     let mut img = RgbaImage { width: w as u32, height: h as u32, pixels: vec![255; w * h * 4] };
     let mut cur_y = 16.0f32;
-    for &px in &[8.0f32, 16.0, 48.0, 128.0, 400.0] {
+    for &px in &[8.0f32, 12.0, 16.0, 48.0, 60.0, 128.0, 400.0] {
         let shaped = sdf.shape_text(sample, px, None);
         let pen_x0 = 24.0f32;
         let baseline = cur_y + px * 0.85;
@@ -230,7 +222,7 @@ fn generate_font_sdf_8_to_400_png() {
             if g.w <= 0.0 || g.h <= 0.0 { continue; }
             let Some((pw, ph, page)) = sdf.page_r8(pg.page as usize) else { continue };
             let x0 = pen_x0 + pg.x + g.offset_x;
-            let y0 = baseline + pg.y + g.offset_y;
+            let y0 = baseline - pg.y + g.offset_y;
             let minx = x0.floor().max(0.0) as usize;
             let maxx = (x0 + g.w).ceil().min((w - 1) as f32) as usize;
             let miny = y0.floor().max(0.0) as usize;
@@ -261,32 +253,4 @@ fn generate_font_sdf_8_to_400_png() {
     let path = out_dir().join("font_8_to_400.png");
     std::fs::write(&path, encode_png_rgba8(&img).unwrap()).unwrap();
     println!("wrote {} ({} pages)", path.display(), sdf.page_count());
-}
-
-#[test]
-#[ignore]
-fn print_10m_memory_breakdown() {
-    let pool = Pool::for_this_machine();
-    for (name, shape) in [
-        ("rock", shapes::noise_rock(48, 72)),
-        ("building", shapes::multipart_building()),
-        ("skinned_tube", shapes::skinned_tube(48, 48)),
-    ] {
-        let cut = shape.cut_parallel(&pool).unwrap();
-        let cc = CompactCut::from_cut(&cut);
-        let cb = cc.gpu_bytes();
-        let scale = 10_000_000.0 / cc.triangle_count.max(1) as f64;
-        let mb = |n: usize| n as f64 * scale / (1024.0 * 1024.0);
-        let u_v = cut.vertices.len() * 24;
-        let u_c = cut.clusters.len() * 88;
-        let u_cr = cut.corners.len() * 4;
-        let u_t = cut.triangles.len() * 4;
-        let u_tot = u_v + u_c + u_cr + u_t;
-        println!(
-            "{name:12} (10M tris): UNCOMP={:.1} MB (v={:.1}, cl={:.1}, cr={:.1}, t={:.1}) -> COMPACT={:.1} MB (v={:.1}, cl={:.1}, t={:.1}, skin={:.1})",
-            mb(u_tot), mb(u_v), mb(u_c), mb(u_cr), mb(u_t),
-            mb(cb.total), mb(cb.vertices), mb(cb.clusters), mb(cb.triangles), mb(cb.joints + cb.weights),
-        );
-    }
-    let _ = (Vec2::ZERO, Vec4::ZERO);
 }

@@ -17,6 +17,8 @@ pub enum Reply {
     Now(Result<String>),
     /// The engine will give the reply with this number to `Desk::answer`, some ticks later.
     Later(u64),
+    /// An ordinary edit that does the same. It runs in the name of this agent, so `undo`, `keep` and claims know it.
+    Edit(String),
 }
 
 /// What one agent sent, until all of it is done.
@@ -82,7 +84,7 @@ impl Desk {
             match self.run(engine, "start", Role::Builder, &command) {
                 Reply::Now(Ok(_)) => {}
                 Reply::Now(Err(why)) => return Err(format!("{command}: {why}")),
-                Reply::Later(_) => return Err(format!("needs a running game: {command}")),
+                Reply::Later(_) | Reply::Edit(_) => return Err(format!("needs a running game: {command}")),
             }
         }
         Ok(())
@@ -109,6 +111,7 @@ impl Desk {
                 match self.run(engine, &call.who, call.role, &command) {
                     Reply::Now(reply) => note(call, reply),
                     Reply::Later(number) => call.waiting = Some(number),
+                    Reply::Edit(_) => {}
                 }
             }
         }
@@ -148,6 +151,9 @@ impl Desk {
         let verb = args.remove(0);
         let verb = verb.as_str();
         if role == Role::Player && !matches!(verb, "help" | "more") {
+            if verb == "look" && !args.is_empty() {
+                return Reply::Now(Err("player view only: look".into()));
+            }
             if verb == "shot" && args.iter().any(|a| a != "names" && a.parse::<u32>().is_err()) {
                 return Reply::Now(Err("player view only: shot [WIDTH] [names]".into()));
             }
@@ -192,9 +198,15 @@ impl Desk {
                 done
             }
             _ => match engine.command(who, verb, &args) {
+                // Only edits, so that this can't go round in circles.
+                Some(Reply::Edit(same)) if same.starts_with("add ") || same.starts_with("set ") || same.starts_with("del ") => {
+                    return self.run(engine, who, role, &same);
+                }
+                Some(Reply::Edit(same)) => Err(format!("'{verb}' gave no edit: {same}")),
                 Some(reply) => return reply,
                 None => {
-                    let own = help::VERBS.iter().map(|v| v.0).chain(engine.commands().iter().map(|c| c.0));
+                    let others = engine.commands();
+                    let own = help::VERBS.iter().map(|v| v.0).chain(others.iter().map(|c| c.0));
                     Err(match aero_world::closest(verb, own) {
                         Some(near) => format!("no command '{verb}', did you mean '{near}'?"),
                         None => format!("no command '{verb}'. Try: help"),

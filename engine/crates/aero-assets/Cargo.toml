@@ -14,3 +14,4 @@ aero-model = { path = "../aero-model" }
 aero-font = { path = "../aero-font" }
 aero-draw = { path = "../aero-draw" }
 aero-cluster = { path = "../aero-cluster" }
+aero-paint = { path = "../aero-paint" }

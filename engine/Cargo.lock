@@ -53,6 +53,7 @@ dependencies = [
  "aero-jobs",
  "aero-math",
  "aero-model",
+ "aero-paint",
 ]
 
 [[package]]

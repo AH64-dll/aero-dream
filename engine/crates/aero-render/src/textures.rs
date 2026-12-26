@@ -1,29 +1,34 @@
 //! GPU-steered material texture streaming backed by `TextureStreamer`.
 //!
-//! Base mips (`<= 64x64`) load asynchronously first on a worker thread. Each frame, an optional
-//! triple-buffered feedback buffer records `(texture_id, wanted_mip)` for a rotating sample per
-//! 8x8 block; two frames later it is read back without waiting to drive `TextureStreamer::request`.
-//! Uploads are capped at 0.5 ms CPU/frame (when not waiting), and newly promoted mips fade in
-//! smoothly via a per-texture `min_lod` value clamped in the shader.
+//! Base mips (`<= 64x64`) load on a background thread; finer mips are read on a separate worker
+//! thread and applied within a 0.5 ms CPU budget per frame. When a texture changes resolution,
+//! all overlapping mip levels are copied directly on the GPU from the previous image so the render
+//! thread never reads lower levels from disk. Each frame clears and writes a triple-buffered 8x8
+//! feedback buffer encoding signed relative mip levels (`rel_lod + 16`), decoded two frames later
+//! using the exact `current_mip` snapshot from the recording frame.
 use crate::Result;
-use aero_assets::{AtexHeader, BcFormat, PictureFile, TextureHandle, TextureStreamer};
+use aero_assets::{AtexHeader, BcFormat, PictureFile, StreamStats, TextureHandle, TextureStreamer};
 use aero_gpu::{Buffer, Commands, Format, Gpu, Image, ImageDesc, Memory};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 /// Resident streaming budget across all material textures (256 MiB).
 const DEFAULT_BUDGET_BYTES: u64 = 256 << 20;
-/// Maximum GPU bytes uploaded per frame when not waiting.
-const MOST_NEW_BYTES: usize = 16 << 20;
+/// Maximum GPU bytes uploaded per frame when not waiting (fits comfortably in the 16 MiB arena).
+const MOST_NEW_BYTES: usize = 8 << 20;
 /// Maximum CPU time spent uploading mips per frame (0.5 ms).
 const CPU_UPLOAD_BUDGET_US: u64 = 500;
+/// Maximum concurrent background mip reads queued per frame.
+const MAX_QUEUED_MIPS: usize = 8;
 /// Frames per step when fading `min_lod` from `1.0` to `0.0` on a newly promoted mip.
 const FADE_STEP: f32 = 0.125;
-/// Maximum active texture descriptor entries tracked for `min_lod`.
-const MAX_MIN_LODS: usize = 4096;
-/// Frames before an unused texture is eligible for eviction.
+/// Bias added to signed relative mip levels in the feedback buffer (`0..=31` encodes `-16..=+15`).
+const REL_LOD_BIAS: i32 = 16;
+/// Upper bound on bindless texture descriptor table slots tracked for `min_lod` and `current_mip`.
+const MAX_TRACKED_TEX: usize = 32_768;
+/// Frames before an unused texture is eligible to be forgotten.
 const KEEPS: u32 = 1200;
 
 struct BaseReady {
@@ -33,6 +38,19 @@ struct BaseReady {
 }
 
 type BaseAnswer = std::result::Result<BaseReady, (PathBuf, String)>;
+
+struct MipReadReq {
+    handle: TextureHandle,
+    mip: u32,
+    path: PathBuf,
+    header: AtexHeader,
+}
+
+struct MipReadDone {
+    handle: TextureHandle,
+    mip: u32,
+    data: std::result::Result<Vec<u8>, String>,
+}
 
 struct Kept {
     handle: Option<TextureHandle>,
@@ -47,16 +65,22 @@ struct Kept {
     ready: bool,
 }
 
-/// Triple-buffered readback ring so GPU feedback is always read two frames late without waiting.
+/// Triple-buffered readback ring so GPU feedback is read back without waiting.
 struct FeedbackRing {
     buffers: [Option<Buffer>; 3],
+    snapshots: [BTreeMap<u32, (TextureHandle, u32)>; 3],
     tiles: u32,
     wrote_frame: [u64; 3],
 }
 
 impl Default for FeedbackRing {
     fn default() -> Self {
-        Self { buffers: [None, None, None], tiles: 0, wrote_frame: [u64::MAX; 3] }
+        Self {
+            buffers: [None, None, None],
+            snapshots: [BTreeMap::new(), BTreeMap::new(), BTreeMap::new()],
+            tiles: 0,
+            wrote_frame: [u64::MAX; 3],
+        }
     }
 }
 
@@ -64,10 +88,14 @@ pub(crate) struct Textures {
     streamer: TextureStreamer,
     known: BTreeMap<PathBuf, Kept>,
     by_handle: BTreeMap<u32, PathBuf>,
-    by_tex_id: BTreeMap<u32, TextureHandle>,
+    by_tex_id: BTreeMap<u32, (TextureHandle, u32)>,
     ask_base: Sender<PathBuf>,
     base_rx: Receiver<BaseAnswer>,
+    ask_mip: Sender<MipReadReq>,
+    mip_rx: Receiver<MipReadDone>,
+    in_flight_mips: BTreeSet<(TextureHandle, u32)>,
     min_lods: Vec<f32>,
+    current_mips: Vec<u32>,
     feedback: FeedbackRing,
     feedback_active: bool,
     bytes: u64,
@@ -88,11 +116,21 @@ fn read_bases(asked: Receiver<PathBuf>, answers: Sender<BaseAnswer>) {
     }
 }
 
+fn read_mips(asked: Receiver<MipReadReq>, answers: Sender<MipReadDone>) {
+    while let Ok(req) = asked.recv() {
+        let data = req.header.read_mip_from_file(&req.path, req.mip as usize).map_err(|e| e.to_string());
+        let _ = answers.send(MipReadDone { handle: req.handle, mip: req.mip, data });
+    }
+}
+
 impl Default for Textures {
     fn default() -> Self {
-        let (ask_base, asked) = channel();
-        let (tx, base_rx) = channel();
-        std::thread::spawn(move || read_bases(asked, tx));
+        let (ask_base, asked_base) = channel();
+        let (base_tx, base_rx) = channel();
+        std::thread::spawn(move || read_bases(asked_base, base_tx));
+        let (ask_mip, asked_mip) = channel();
+        let (mip_tx, mip_rx) = channel();
+        std::thread::spawn(move || read_mips(asked_mip, mip_tx));
         Self {
             streamer: TextureStreamer::new(DEFAULT_BUDGET_BYTES as usize),
             known: BTreeMap::new(),
@@ -100,7 +138,11 @@ impl Default for Textures {
             by_tex_id: BTreeMap::new(),
             ask_base,
             base_rx,
-            min_lods: vec![0.0; MAX_MIN_LODS],
+            ask_mip,
+            mip_rx,
+            in_flight_mips: BTreeSet::new(),
+            min_lods: vec![0.0; 16],
+            current_mips: vec![0u32; 16],
             feedback: FeedbackRing::default(),
             feedback_active: false,
             bytes: 0,
@@ -111,9 +153,23 @@ impl Default for Textures {
 }
 
 impl Textures {
-    #[allow(dead_code)]
     pub fn set_budget_bytes(&mut self, bytes: u64) {
         self.streamer.set_budget_bytes(bytes as usize);
+    }
+
+    pub fn resident_bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    #[allow(dead_code)]
+    pub fn streamer_stats(&self) -> StreamStats {
+        self.streamer.stats()
+    }
+
+    #[allow(dead_code)]
+    pub fn current_mip(&self, file: &PictureFile) -> Option<u32> {
+        let PictureFile::Ready(path) = file else { return None };
+        self.known.get(path).map(|k| k.current_mip)
     }
 
     /// Shader descriptor number for `file`, or `0` while its base tail (`<= 64x64`) is loading.
@@ -121,7 +177,7 @@ impl Textures {
         let PictureFile::Ready(path) = file else { return 0 };
         if let Some(kept) = self.known.get_mut(path) {
             kept.seen = self.frame as u32;
-            // Fallback demand when caller has not bound the GPU feedback buffer this frame.
+            // Fallback demand only when GPU feedback has not been bound yet.
             if !self.feedback_active {
                 if let Some(h) = kept.handle {
                     self.streamer.request(h, 0, 1.0);
@@ -153,21 +209,29 @@ impl Textures {
     }
 
     /// Per-texture `min_lod` clamp values for smooth mip fade-in (`0.0` once settled).
-    #[allow(dead_code)]
     pub fn min_lods(&self) -> &[f32] {
         &self.min_lods
     }
 
-    /// Ensures the triple-buffered 8x8-tile feedback buffer exists and returns this frame's GPU address.
-    #[allow(dead_code)]
-    pub fn prepare_feedback(&mut self, gpu: &mut Gpu, width: u32, height: u32) -> Result<(u64, u32, u32)> {
+    /// Per-texture currently loaded top mip index (relative to the full texture pyramid).
+    pub fn current_mips(&self) -> &[u32] {
+        &self.current_mips
+    }
+
+    /// Clears and prepares this frame's 8x8-tile feedback buffer and snapshots live mip levels.
+    pub fn prepare_feedback(
+        &mut self,
+        c: &mut Commands,
+        width: u32,
+        height: u32,
+    ) -> Result<(u64, u32, u32)> {
         let tw = width.div_ceil(8).max(1);
         let th = height.div_ceil(8).max(1);
         let tiles = tw * th;
         if self.feedback.tiles != tiles {
             for slot in &mut self.feedback.buffers {
                 if let Some(old) = slot.take() {
-                    gpu.destroy_buffer(&old);
+                    c.gpu.destroy_buffer(&old);
                 }
             }
             self.feedback.tiles = tiles;
@@ -176,16 +240,19 @@ impl Textures {
         let slot = (self.frame % 3) as usize;
         if self.feedback.buffers[slot].is_none() {
             let bytes = (tiles as u64 * 4).max(16);
-            self.feedback.buffers[slot] = Some(gpu.buffer(bytes, Memory::Readback)?);
+            self.feedback.buffers[slot] = Some(c.gpu.buffer(bytes, Memory::Readback)?);
         }
+        let buf = self.feedback.buffers[slot].as_ref().unwrap();
+        let addr = buf.address;
+        c.fill(buf, 0);
+        c.barrier(Commands::COPY, Commands::COMPUTE);
+        self.feedback.snapshots[slot] = self.by_tex_id.clone();
         self.feedback.wrote_frame[slot] = self.frame;
         self.feedback_active = true;
-        let addr = self.feedback.buffers[slot].as_ref().unwrap().address;
         Ok((addr, tw, th))
     }
 
-    /// Reads feedback recorded two frames earlier without waiting and steers `TextureStreamer`.
-    #[allow(dead_code)]
+    /// Decodes signed feedback recorded two frames earlier using that frame's exact `current_mip`.
     pub fn consume_feedback(&mut self) {
         if self.frame < 2 {
             return;
@@ -196,18 +263,20 @@ impl Textures {
         }
         let Some(buf) = &self.feedback.buffers[slot] else { return };
         let samples = buf.read::<u32>(0, self.feedback.tiles as usize);
+        let snap = &self.feedback.snapshots[slot];
         let mut wanted: BTreeMap<u32, u32> = BTreeMap::new();
         for &entry in &samples {
             if entry == 0 {
                 continue;
             }
             let tex_id = entry >> 8;
-            let mip = entry & 0xFF;
-            if let Some(&h) = self.by_tex_id.get(&tex_id) {
+            let rel_mip = (entry & 0xFF) as i32 - REL_LOD_BIAS;
+            if let Some(&(h, cur_mip)) = snap.get(&tex_id) {
+                let abs_mip = (cur_mip as i32 + rel_mip).clamp(0, 15) as u32;
                 wanted
                     .entry(h.0)
-                    .and_modify(|m| *m = (*m).min(mip))
-                    .or_insert(mip);
+                    .and_modify(|m| *m = (*m).min(abs_mip))
+                    .or_insert(abs_mip);
             }
         }
         if !wanted.is_empty() {
@@ -220,18 +289,27 @@ impl Textures {
         self.known.values().any(|k| !k.ready)
     }
 
-    /// Uploads base tails and streamed mips within the per-frame 0.5 ms CPU budget.
+    fn ensure_tex_slot(&mut self, tex_id: u32) {
+        let idx = (tex_id as usize).min(MAX_TRACKED_TEX - 1);
+        if idx >= self.min_lods.len() {
+            let new_len = (idx + 1).next_power_of_two().min(MAX_TRACKED_TEX);
+            self.min_lods.resize(new_len, 0.0);
+            self.current_mips.resize(new_len, 0);
+        }
+    }
+
+    /// Uploads base tails and streamed mips without disk reads on the render thread during play.
     pub fn load(&mut self, c: &mut Commands, waits: bool) -> Result<()> {
         let start = Instant::now();
         self.frame += 1;
 
-        // Smoothly decay min_lod clamps for all textures that recently promoted a mip.
         for k in self.known.values_mut() {
             if k.min_lod > 0.0 {
                 k.min_lod = (k.min_lod - FADE_STEP).max(0.0);
                 if let Some(img) = k.image {
-                    if (img.texture as usize) < self.min_lods.len() {
-                        self.min_lods[img.texture as usize] = k.min_lod;
+                    let idx = img.texture as usize;
+                    if idx < self.min_lods.len() {
+                        self.min_lods[idx] = k.min_lod;
                     }
                 }
             }
@@ -261,28 +339,71 @@ impl Textures {
             }
         }
 
-        // 2. Step `TextureStreamer` and apply uploads/evictions within byte and CPU budgets.
-        let max_bytes = if waits { usize::MAX } else { MOST_NEW_BYTES };
-        let max_loads = if waits { 64 } else { 8 };
-        let rounds = if waits { 12 } else { 1 };
-        for _ in 0..rounds {
-            let step = self.streamer.update(max_loads, max_bytes);
-            if step.uploads.is_empty() && step.evictions.is_empty() {
-                break;
-            }
-            for ev in step.evictions {
-                if let Some(path) = self.by_handle.get(&ev.handle.0).cloned() {
-                    self.rebuild_image(c, &path, ev.new_current_mip, None, false)?;
-                }
-            }
-            for up in step.uploads {
-                if let Some(path) = self.by_handle.get(&up.handle.0).cloned() {
-                    self.rebuild_image(c, &path, up.mip, Some(up.bytes), true)?;
-                }
-                if !waits && start.elapsed().as_micros() as u64 >= CPU_UPLOAD_BUDGET_US {
+        if waits {
+            // Offline/screenshot path: resolve requested mips synchronously in one call.
+            for _ in 0..12 {
+                let step = self.streamer.update(64, usize::MAX);
+                if step.uploads.is_empty() && step.evictions.is_empty() {
                     break;
                 }
+                for ev in step.evictions {
+                    if let Some(path) = self.by_handle.get(&ev.handle.0).cloned() {
+                        self.rebuild_image(c, &path, ev.new_current_mip, None, false)?;
+                    }
+                }
+                for up in step.uploads {
+                    if let Some(path) = self.by_handle.get(&up.handle.0).cloned() {
+                        self.rebuild_image(c, &path, up.mip, Some(up.bytes), false)?;
+                    }
+                }
             }
+        } else {
+            // Live gameplay path: zero disk reads on the render thread.
+            let mut uploaded_bytes = 0usize;
+            while uploaded_bytes < MOST_NEW_BYTES
+                && (start.elapsed().as_micros() as u64) < CPU_UPLOAD_BUDGET_US
+            {
+                let Ok(done) = self.mip_rx.try_recv() else { break };
+                self.in_flight_mips.remove(&(done.handle, done.mip));
+                let data = match done.data {
+                    Ok(bytes) => bytes,
+                    Err(why) => {
+                        if let Some(p) = self.by_handle.get(&done.handle.0) {
+                            self.troubles.push(format!("{}: {why}", p.display()));
+                        }
+                        continue;
+                    }
+                };
+                let dlen = data.len();
+                let Some(step) = self.streamer.apply_ready_mip(
+                    done.handle,
+                    done.mip,
+                    data,
+                    MOST_NEW_BYTES.saturating_sub(uploaded_bytes).max(dlen),
+                ) else {
+                    continue;
+                };
+                for ev in step.evictions {
+                    if let Some(path) = self.by_handle.get(&ev.handle.0).cloned() {
+                        self.rebuild_image(c, &path, ev.new_current_mip, None, false)?;
+                    }
+                }
+                for up in step.uploads {
+                    uploaded_bytes += up.bytes.len();
+                    if let Some(path) = self.by_handle.get(&up.handle.0).cloned() {
+                        self.rebuild_image(c, &path, up.mip, Some(up.bytes), true)?;
+                    }
+                }
+            }
+            let room = MAX_QUEUED_MIPS.saturating_sub(self.in_flight_mips.len());
+            if room > 0 {
+                for (handle, mip, path, header) in self.streamer.next_upgrades(room) {
+                    if self.in_flight_mips.insert((handle, mip)) {
+                        let _ = self.ask_mip.send(MipReadReq { handle, mip, path, header });
+                    }
+                }
+            }
+            self.streamer.advance_frame();
         }
 
         if self.frame % 64 == 0 {
@@ -316,11 +437,6 @@ impl Textures {
         kept.ready = true;
         self.by_handle.insert(handle.0, base.path.clone());
         self.rebuild_image(c, &base.path, base.header.base_mip, None, false)?;
-        if let Some(k) = self.known.get(&base.path) {
-            if let Some(img) = k.image {
-                self.by_tex_id.insert(img.texture, handle);
-            }
-        }
         Ok(())
     }
 
@@ -334,15 +450,8 @@ impl Textures {
     ) -> Result<()> {
         let Some(kept) = self.known.get_mut(path) else { return Ok(()) };
         let Some(hdr) = kept.header.as_ref() else { return Ok(()) };
-        if let Some(data) = new_bytes {
-            if (new_mip as usize) < kept.mips.len() {
-                kept.mips[new_mip as usize] = data;
-            }
-        }
-        // Release finer mips above `new_mip` on eviction to free CPU RAM as well as GPU VRAM.
-        for i in 0..(new_mip as usize).min(kept.mips.len()) {
-            kept.mips[i] = Vec::new();
-        }
+        let old_image = kept.image;
+        let old_mip = kept.current_mip;
         let format = gpu_format(hdr);
         let top = &hdr.mips[new_mip as usize];
         let mips_count = (hdr.mip_count() - new_mip as usize) as u32;
@@ -360,41 +469,60 @@ impl Textures {
                 return Ok(());
             }
         };
-        // Read any already-resident levels below `new_mip` directly from disk rather than
-        // retaining full mip pyramids on the CPU between promotions.
+
+        // Ensure prior copies to `old_image` in this same command list are visible before copying out.
+        if old_image.is_some() {
+            c.barrier(Commands::COPY, Commands::COPY);
+        }
+
+        let mut uploaded = false;
         for i in 0..mips_count {
-            let level_idx = new_mip as usize + i as usize;
-            let loaded_buf;
-            let level: &[u8] = if !kept.mips[level_idx].is_empty() {
-                &kept.mips[level_idx]
+            let abs_level = new_mip + i;
+            let result = if abs_level == new_mip && new_bytes.is_some() {
+                c.write_image(&image, i, 0, new_bytes.as_deref().unwrap())
+            } else if let Some(old) = old_image.filter(|_| abs_level >= old_mip) {
+                let src_mip = abs_level - old_mip;
+                c.copy_image(&old, src_mip, 0, &image, i, 0)
+            } else if !kept.mips[abs_level as usize].is_empty() {
+                c.write_image(&image, i, 0, &kept.mips[abs_level as usize])
             } else {
-                loaded_buf = hdr.read_mip_from_file(path, level_idx).map_err(|e| e.to_string())?;
-                &loaded_buf
+                // Only hit if jumping across multiple unloaded levels (never happens during 1-step streaming).
+                let buf = hdr.read_mip_from_file(path, abs_level as usize).map_err(|e| e.to_string())?;
+                c.write_image(&image, i, 0, &buf)
             };
-            if let Err(e) = c.write_image(&image, i, 0, level) {
+            if let Err(e) = result {
                 c.gpu.destroy_image(&image);
                 return Err(e);
             }
+            uploaded = true;
         }
-        // Release streamed mips above the tiny base tail (`<= 64x64`) after GPU upload.
-        for i in 0..(hdr.base_mip as usize).min(kept.mips.len()) {
-            kept.mips[i] = Vec::new();
+        // Release base-tail CPU copies once uploaded; future resizes copy directly on the GPU.
+        for buf in &mut kept.mips {
+            if !buf.is_empty() {
+                *buf = Vec::new();
+            }
         }
-        c.barrier(Commands::COPY, Commands::COMPUTE | Commands::RASTER);
+        if uploaded {
+            c.barrier(Commands::COPY, Commands::COMPUTE | Commands::RASTER);
+        }
         if let Some(old) = kept.image.replace(image) {
             self.by_tex_id.remove(&old.texture);
             c.gpu.destroy_image(&old);
         }
-        if let Some(h) = kept.handle {
-            self.by_tex_id.insert(image.texture, h);
-        }
+        let handle = kept.handle;
         let bytes: u64 = hdr.mips[new_mip as usize..].iter().map(|m| m.len).sum();
         self.bytes = self.bytes.saturating_sub(kept.bytes) + bytes;
         kept.bytes = bytes;
         kept.current_mip = new_mip;
         kept.min_lod = if fade_in { 1.0 } else { 0.0 };
+        let min_lod = kept.min_lod;
+        if let Some(h) = handle {
+            self.by_tex_id.insert(image.texture, (h, new_mip));
+        }
+        self.ensure_tex_slot(image.texture);
         if (image.texture as usize) < self.min_lods.len() {
-            self.min_lods[image.texture as usize] = kept.min_lod;
+            self.min_lods[image.texture as usize] = min_lod;
+            self.current_mips[image.texture as usize] = new_mip;
         }
         Ok(())
     }

@@ -300,29 +300,115 @@ impl TextureStreamer {
         step
     }
 
-    fn make_room(&mut self, need: usize, protect_idx: usize, now: u64, evictions: &mut Vec<MipEviction>) -> bool {
-        while self.resident_bytes + need > self.budget_bytes {
-            // Find the coldest texture with a non-base resident mip outside the cooldown window.
-            let mut best: Option<(u64, usize)> = None;
-            for (i, s) in self.slots.iter().enumerate() {
-                if i == protect_idx || s.current_mip >= s.header.base_mip {
+    /// Returns up to `max_loads` next mips to pre-read on a worker thread (highest priority first).
+    pub fn next_upgrades(&self, max_loads: usize) -> Vec<(TextureHandle, u32, PathBuf, AtexHeader)> {
+        let now = self.frame;
+        let high_water = (self.budget_bytes * 4) / 5;
+        let mut reqs: Vec<(f32, u32, usize)> = Vec::new();
+        for (i, slot) in self.slots.iter().enumerate() {
+            if slot.last_requested_frame == now && slot.wanted_mip < slot.current_mip {
+                if self.resident_bytes >= high_water && slot.streak_frames < self.promote_streak {
                     continue;
                 }
-                if now.saturating_sub(s.last_requested_frame) < self.min_resident_frames {
+                reqs.push((slot.priority, slot.current_mip - slot.wanted_mip, i));
+            }
+        }
+        reqs.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| a.2.cmp(&b.2)));
+        let mut out = Vec::new();
+        for (_, _, idx) in reqs.into_iter().take(max_loads) {
+            let slot = &self.slots[idx];
+            if let MipSource::File(path) = &slot.source {
+                let next_mip = slot.current_mip - 1;
+                out.push((TextureHandle(idx as u32), next_mip, path.clone(), slot.header.clone()));
+            }
+        }
+        out
+    }
+
+    /// Applies a pre-loaded mip without disk I/O, evicting cold or excess mips to stay in budget.
+    pub fn apply_ready_mip(
+        &mut self,
+        handle: TextureHandle,
+        mip: u32,
+        data: Vec<u8>,
+        max_bytes: usize,
+    ) -> Option<StreamStep> {
+        let idx = handle.0 as usize;
+        let now = self.frame;
+        let (current_mip, need, resident_slot) = {
+            let s = self.slots.get(idx)?;
+            (s.current_mip, data.len(), s.resident_bytes)
+        };
+        if current_mip == 0 || mip + 1 != current_mip {
+            return None;
+        }
+        if need > self.budget_bytes || resident_slot + need > self.budget_bytes || need > max_bytes {
+            return None;
+        }
+        let mut step = StreamStep::default();
+        if !self.make_room(need, idx, now, &mut step.evictions) {
+            return None;
+        }
+        let slot = &mut self.slots[idx];
+        slot.current_mip = mip;
+        slot.last_loaded_frame = now;
+        slot.resident_bytes += need;
+        self.resident_bytes += need;
+        self.peak_bytes = self.peak_bytes.max(self.resident_bytes);
+        self.total_uploads += 1;
+        step.uploads.push(MipUpload { handle, mip, bytes: data });
+        step.resident_bytes = self.resident_bytes;
+        Some(step)
+    }
+
+    /// Advances the streamer's frame counter when using async [`Self::next_upgrades`] / [`Self::apply_ready_mip`].
+    pub fn advance_frame(&mut self) {
+        let now = self.frame;
+        for slot in &mut self.slots {
+            if slot.last_requested_frame == now && slot.wanted_mip < slot.current_mip {
+                slot.too_coarse_frames += 1;
+            }
+        }
+        self.frame += 1;
+    }
+
+    fn make_room(&mut self, need: usize, protect_idx: usize, now: u64, evictions: &mut Vec<MipEviction>) -> bool {
+        while self.resident_bytes + need > self.budget_bytes {
+            // Tier 0: unseen textures past cooldown. Tier 1: visible textures holding excess finer mips.
+            let mut best: Option<(u8, u64, u32, usize)> = None;
+            for (i, s) in self.slots.iter().enumerate() {
+                if i == protect_idx || s.current_mip >= s.header.base_mip {
                     continue;
                 }
                 if now.saturating_sub(s.last_loaded_frame) < self.min_resident_frames {
                     continue;
                 }
-                let age = s.last_requested_frame;
-                match best {
-                    None => best = Some((age, i)),
-                    Some((b_age, bi)) if age < b_age || (age == b_age && i < bi) => best = Some((age, i)),
-                    _ => {}
+                let unseen = now.saturating_sub(s.last_requested_frame) >= self.min_resident_frames;
+                let excess = s.last_requested_frame == now
+                    && s.wanted_mip != u32::MAX
+                    && s.current_mip < s.wanted_mip;
+                let (tier, age, excess_levels) = if unseen {
+                    (0u8, s.last_requested_frame, s.header.base_mip - s.current_mip)
+                } else if excess {
+                    (1u8, s.last_requested_frame, s.wanted_mip - s.current_mip)
+                } else {
+                    continue;
+                };
+                let better = match best {
+                    None => true,
+                    Some((bt, ba, be, bi)) => {
+                        tier < bt
+                            || (tier == bt && age < ba)
+                            || (tier == bt && age == ba && excess_levels > be)
+                            || (tier == bt && age == ba && excess_levels == be && i < bi)
+                    }
+                };
+                if better {
+                    best = Some((tier, age, excess_levels, i));
                 }
             }
-            let Some((_, victim)) = best else {
-                // No cold texture can be evicted without thrashing -> defer promotion cleanly.
+            let Some((_, _, _, victim)) = best else {
+                // No cold or excess texture can be evicted without thrashing -> defer promotion cleanly.
                 return false;
             };
             let s = &mut self.slots[victim];

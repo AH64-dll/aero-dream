@@ -263,6 +263,22 @@ impl World {
         Ok(id)
     }
 
+    /// Adds many bodies at once, reserving buffers once for fast fracture bursts.
+    pub fn add_bodies(&mut self, descs: &[BodyDesc]) -> Result<Vec<BodyId>, PhysicsError> {
+        let mut out = Vec::with_capacity(descs.len());
+        if descs.is_empty() {
+            return Ok(out);
+        }
+        let extra = descs.len();
+        self.body_nonconvex.reserve(extra);
+        self.sap_known.reserve(extra);
+        self.sap_bounds.reserve(extra);
+        for desc in descs {
+            out.push(self.add_body(*desc)?);
+        }
+        Ok(out)
+    }
+
     /// Forgets a shape. No body may still use it.
     pub fn remove_shape(&mut self, id: ShapeId) {
         if let Some(slot) = self.shapes.get_mut(id.index as usize) {

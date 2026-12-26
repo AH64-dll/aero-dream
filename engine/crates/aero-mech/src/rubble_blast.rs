@@ -141,7 +141,7 @@ impl Mechanics {
         }
         self.come_off(world, &broke);
         if !self.waves.is_empty() {
-            self.blast_bodies(pool);
+            self.blast_bodies(world, pool);
             self.waves.iter_mut().for_each(|w| w.age += 1);
             self.waves.retain(|w| !w.left.is_empty());
         }
@@ -259,7 +259,7 @@ impl Mechanics {
         sum
     }
 
-    fn blast_bodies(&mut self, pool: &Pool) {
+    fn blast_bodies(&mut self, world: &mut World, pool: &Pool) {
         let waves: Vec<Wave> = self.waves.iter()
             .filter(|w| w.age == 0 || !w.hits.is_empty()).cloned().collect();
         if waves.is_empty() { return; }
@@ -338,16 +338,23 @@ impl Mechanics {
                 self.phys.apply_impulse_at(body, impulse, spot);
             }
         }
+        let mut woke_ragdoll = false;
         for w in waves.iter().filter(|w| w.age == 0) {
-            self.blast_walkers(&w.boom);
+            woke_ragdoll |= self.blast_walkers(world, &w.boom);
+        }
+        if woke_ragdoll {
+            self.spawn_new_ragdolls(world, self.scan_stamp);
         }
     }
 
-    fn blast_walkers(&mut self, blast: &Boom) {
+    fn blast_walkers(&mut self, world: &mut World, blast: &Boom) -> bool {
         let at = blast.at;
         let mut filter = QueryFilter::default();
         filter.include_dynamic = false;
-        for walker in self.walker_slots.iter_mut().filter(|w| w.active) {
+        let mut triggered: Vec<(Entity, Vec3)> = Vec::new();
+        let has_ragdolls = world.table(crate::components::RagdollRig::NAME)
+            .is_ok_and(|t| !t.is_empty());
+        for (ei, walker) in self.walker_slots.iter_mut().enumerate().filter(|(_, w)| w.active) {
             let way = walker.ctrl.position - at;
             let distance = way.length();
             let push = blast.push_at(distance);
@@ -359,6 +366,24 @@ impl Mechanics {
             let mass = walker.ctrl.settings.mass.max(10.0);
             let speed = (push * 0.7 * blast.throws * shade / mass).min(20.0);
             walker.shove += (dir + Vec3::Y * 0.4).normalize() * speed;
+            if has_ragdolls && speed >= 4.0 {
+                if let Some(ent) = world.entity(ei as u32) {
+                    if ent.generation == walker.entity_gen
+                        && !self.ragdoll_slots.iter().any(|r| r.entity == ent)
+                        && !self.standup_slots.iter().any(|s| s.entity == ent)
+                        && matches!(world.get(ent, crate::components::RagdollRig::NAME, "active"), Ok(Value::U32(0)))
+                    {
+                        triggered.push((ent, walker.ctrl.velocity + walker.shove));
+                    }
+                }
+            }
         }
+        let mut any = false;
+        for (ent, vel) in triggered {
+            let _ = world.set(ent, crate::components::RagdollRig::NAME, "active", &Value::U32(1));
+            let _ = world.set(ent, crate::components::RagdollRig::NAME, "velocity", &Value::Vec3(vel));
+            any = true;
+        }
+        any
     }
 }

@@ -338,6 +338,7 @@ pub fn engine_components() -> Vec<crate::parts::Needed> {
         Needed::of::<Lift>(),
         Needed::of::<Car>(),
         Needed::of::<Terrain>(),
+        Needed::of::<Earth>(),
         Needed::of::<Water>(),
         Needed::of::<RagdollRig>(),
         Needed::of::<Cloth>(),

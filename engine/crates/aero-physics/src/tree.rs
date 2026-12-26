@@ -79,7 +79,7 @@ impl TreeNode {
 pub(crate) struct NodeMeta {
     pub(crate) parent: u32,
     pub(crate) height: i32,
-    moved: bool,
+    pub(crate) moved: bool,
 }
 
 /// Computes a safe reciprocal avoiding `NaN` from `0.0 * inf` on axis-aligned rays.

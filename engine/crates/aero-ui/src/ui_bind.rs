@@ -190,9 +190,11 @@ fn add_doc_node(
         border_color: p.border.unwrap_or(Vec4::ZERO),
         border_width: if p.border.is_some() { p.border_w.max(1.5) } else { p.border_w },
         radii: [p.radius; 4],
+        backdrop_blur: p.blur,
         text_color: text_col,
         ..Style::default()
     };
+    let auto_rtl = p.rtl || crate::font_face::has_arabic(&p.label) || crate::font_face::has_arabic(&p.prefix);
     let mut layout = LayoutSpec {
         mode: match doc.kind {
             UiNodeKind::Row => LayoutMode::Row,
@@ -204,6 +206,7 @@ fn add_doc_node(
         padding: p.pad.unwrap_or_default(),
         gap: Vec2::new(p.gap, p.gap),
         anchor: p.anchor,
+        rtl: auto_rtl,
         ..LayoutSpec::default()
     };
     if matches!(doc.kind, UiNodeKind::Panel) {

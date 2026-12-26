@@ -133,6 +133,29 @@ impl Rig {
         self.finish(m, pose);
     }
 
+    /// Overrides skin joint world matrices from a physics ragdoll. Returns true if applied.
+    pub fn apply_world_joints(&self, m: &CookedModelData, pose: &mut Pose, joints: &[Mat4]) -> bool {
+        if joints.is_empty() {
+            return false;
+        }
+        let mut applied = false;
+        for skin in m.skins() {
+            let first = skin.joint_first as usize;
+            let count = (skin.joint_count as usize).min(joints.len());
+            for (k, node) in m.skin_joints()[first..first + count].iter().enumerate() {
+                if let Some(dst) = pose.world.get_mut(*node as usize) {
+                    *dst = joints[k];
+                    applied = true;
+                }
+            }
+        }
+        if !applied && pose.world.len() == joints.len() + 1 {
+            pose.world.iter_mut().skip(1).zip(joints).for_each(|(dst, src)| *dst = *src);
+            applied = true;
+        }
+        applied
+    }
+
     /// Fills the matrices that a part's vertices follow. False if it has no bones.
     pub fn palette(&self, m: &CookedModelData, part: &CookedPart, pose: &Pose, out: &mut Vec<Mat4>) -> bool {
         out.clear();

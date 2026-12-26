@@ -12,6 +12,8 @@ pub mod caves;
 pub mod edits;
 pub mod erosion;
 pub mod heightfield;
+pub mod landforms;
+pub mod macro_map;
 pub mod scatter;
 pub mod splat;
 pub mod spline_carve;
@@ -22,6 +24,7 @@ pub use caves::CaveVolume;
 pub use edits::{apply_edit_to_tile, decode_edits, encode_edits, parse_ground_command, GroundCmd, TerrainEdit};
 pub use erosion::{hydraulic_erosion, thermal_erosion};
 pub use heightfield::{preset_for_kind, NoiseLayer, Stamp, Terrace, TerrainKind, TerrainTile};
+pub use macro_map::{MacroMap, MacroSample};
 pub use scatter::{grass_thin_count, scatter_tile, scatter_tile_compact, PropInstance, ScatterInstance, ScatterRule};
 pub use splat::{
     compute_splat_weights, looks, default_material_rules, material_index, material_name, MaterialRule,

@@ -40,5 +40,5 @@ pub trait Engine {
     /// Commands that only the engine knows, such as `shot`, `step` and `import`. `None` if there is no such one.
     fn command(&mut self, who: &str, verb: &str, args: &[String]) -> Option<Reply>;
     /// Their names, whether a player may use them, and a line of help each.
-    fn commands(&self) -> &'static [(&'static str, bool, &'static str)];
+    fn commands(&self) -> Vec<(&'static str, bool, &'static str)>;
 }

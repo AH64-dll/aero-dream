@@ -1,7 +1,8 @@
 //! Triangle mesh, heightfield, and polygon-clipping helpers for narrowphase collision.
 
 use crate::collide::{ContactPoint, Manifold};
-use crate::collide_round::{round_triangle, Triangle};
+use crate::collide_extra::{clip_poly_buf, PolyBuf};
+use crate::collide_round::{cylinder_triangle, round_triangle, Triangle};
 use crate::gjk::gjk_epa;
 use crate::hull::ConvexHull;
 use crate::shape::Shape;
@@ -9,23 +10,65 @@ use crate::solids::{solid_solid, Solid};
 use crate::types::{fmax, fmin};
 use aero_math::{Aabb, Mat3, Quat, Vec3};
 
-pub(crate) fn clip_poly_plane(poly: &[(Vec3, u32)], n: Vec3, offset: f32, tag: u32) -> Vec<(Vec3, u32)> {
-    let mut out = Vec::with_capacity(poly.len() + 1);
-    let len = poly.len();
-    for i in 0..len {
-        let (a, ida) = poly[i];
-        let (b, idb) = poly[(i + 1) % len];
-        let da = n.dot(a) - offset;
-        let db = n.dot(b) - offset;
-        if da <= 0.0 {
-            out.push((a, ida));
-        }
-        if (da < 0.0 && db > 0.0) || (da > 0.0 && db < 0.0) {
-            let t = da / (da - db);
-            out.push((a + (b - a) * t, (tag << 4) ^ ida ^ (idb << 2)));
+const MAX_GROUP_CANDS: usize = 32;
+
+struct MergedGroup {
+    normal: Vec3,
+    weight: f32,
+    cands: [ContactPoint; MAX_GROUP_CANDS],
+    count: usize,
+}
+
+impl MergedGroup {
+    fn new(normal: Vec3) -> Self {
+        let blank = ContactPoint { point_a: Vec3::ZERO, point_b: Vec3::ZERO, separation: 0.0, id: 0 };
+        Self { normal, weight: 1.0, cands: [blank; MAX_GROUP_CANDS], count: 0 }
+    }
+
+    fn push_manifold(&mut self, m: &Manifold, w: f32) {
+        self.normal = (self.normal * self.weight + m.normal * w).normalize_or(self.normal);
+        self.weight += w;
+        for &cp in &m.points[..m.count] {
+            if self.count < MAX_GROUP_CANDS {
+                self.cands[self.count] = cp;
+                self.count += 1;
+            } else {
+                // Replace shallowest existing candidate if the new one is deeper.
+                let mut shallow = 0usize;
+                for i in 1..MAX_GROUP_CANDS {
+                    if self.cands[i].separation > self.cands[shallow].separation {
+                        shallow = i;
+                    }
+                }
+                if cp.separation < self.cands[shallow].separation {
+                    self.cands[shallow] = cp;
+                }
+            }
         }
     }
-    out
+
+    fn finish(mut self) -> Manifold {
+        let mut out = Manifold::empty();
+        out.normal = self.normal;
+        reduce_to_four(&mut self.cands[..self.count], out.normal, &mut out);
+        out
+    }
+}
+
+fn push_merged(groups: &mut Vec<MergedGroup>, m: Manifold) {
+    if m.count == 0 {
+        return;
+    }
+    let w = (1.0 + (-m.points[0].separation).max(0.0) * 10.0) * m.count as f32;
+    if let Some(g) = groups.iter_mut().find(|g| g.normal.dot(m.normal) > 0.7) {
+        g.push_manifold(&m, w);
+    } else if groups.len() < 4 {
+        let mut g = MergedGroup::new(m.normal);
+        g.push_manifold(&m, w);
+        groups.push(g);
+    } else if let Some(best) = groups.iter_mut().max_by(|a, b| a.normal.dot(m.normal).total_cmp(&b.normal.dot(m.normal))) {
+        best.push_manifold(&m, w);
+    }
 }
 
 /// Reduces >4 contacts to the 4 maximizing area (deepest + furthest spread).
@@ -78,6 +121,7 @@ pub(crate) fn collide_convex_mesh(
     let local_bb = transform_bounds(&world_a, pb, inv_rb);
     let local_pa = inv_rb * (pa - pb);
     let local_ra = (inv_rb * ra).normalize();
+    let mut groups: Vec<MergedGroup> = Vec::with_capacity(2);
     mesh.query_aabb(&local_bb, &mut |tri_idx| {
         let (v0, v1, v2) = mesh.triangle(tri_idx);
         let tri_n = mesh.meta[tri_idx as usize].normal;
@@ -88,9 +132,12 @@ pub(crate) fn collide_convex_mesh(
                 p.point_a = pb + rb * p.point_a;
                 p.point_b = pb + rb * p.point_b;
             }
-            out.push(m);
+            push_merged(&mut groups, m);
         }
     });
+    for g in groups {
+        out.push(g.finish());
+    }
 }
 
 pub(crate) fn collide_convex_hf(
@@ -117,10 +164,11 @@ pub(crate) fn collide_convex_hf(
         return;
     }
     let mut idx = 0u32;
+    let mut groups: Vec<MergedGroup> = Vec::with_capacity(2);
     hf.query_triangles(&local_bb, &mut |v0, v1, v2, tri_n| {
         idx += 1;
         if let Some(mut m) = convex_triangle(sa, local_pa, local_ra, v0, v1, v2, tri_n, spec, idx) {
-            if (-m.normal).dot(tri_n) > 0.7 {
+            if (-m.normal).dot(tri_n) > 0.65 {
                 m.normal = -tri_n;
             }
             m.normal = rb * m.normal;
@@ -128,9 +176,26 @@ pub(crate) fn collide_convex_hf(
                 p.point_a = pb + rb * p.point_a;
                 p.point_b = pb + rb * p.point_b;
             }
-            out.push(m);
+            push_merged(&mut groups, m);
         }
     });
+    // Emit one merged manifold per body + ground square for smooth terrain (no inner-edge bumps).
+    if groups.len() <= 1 {
+        for g in groups {
+            out.push(g.finish());
+        }
+    } else if groups.iter().all(|g| g.normal.dot(groups[0].normal) > 0.5) {
+        let mut all = MergedGroup::new(groups[0].normal);
+        for g in groups {
+            let m = g.finish();
+            all.push_manifold(&m, g.weight);
+        }
+        out.push(all.finish());
+    } else {
+        for g in groups {
+            out.push(g.finish());
+        }
+    }
 }
 
 /// The point of a shape that has to be above the ground, and how far the shape goes on below it.
@@ -174,6 +239,9 @@ fn convex_triangle(
         Shape::Capsule { half_height, radius } => {
             let up = ra * Vec3::Y * half_height;
             round_triangle(pa - up, pa + up, radius, &Triangle { corners: [v0, v1, v2], normal: tri_n }, spec, tri_id)
+        }
+        Shape::Cylinder { half_height, radius } => {
+            cylinder_triangle(pa, ra, half_height, radius, &Triangle { corners: [v0, v1, v2], normal: tri_n }, spec, tri_id)
         }
         Shape::Box { half } => box_triangle(pa, ra, half, v0, v1, v2, tri_n, spec, tri_id),
         Shape::ConvexHull(ref hull) => {
@@ -225,27 +293,33 @@ fn box_triangle(
     {
         return None;
     }
-    let mut poly = vec![(tv[0], 0u32), (tv[1], 1u32), (tv[2], 2u32)];
+    let mut poly = PolyBuf::new();
+    poly.push(tv[0], 0);
+    poly.push(tv[1], 1);
+    poly.push(tv[2], 2);
     let side_axes = [
         (Vec3::X, half.x, 1u32), (-Vec3::X, half.x, 2u32),
         (Vec3::Y, half.y, 3u32), (-Vec3::Y, half.y, 4u32),
         (Vec3::Z, half.z, 5u32), (-Vec3::Z, half.z, 6u32),
     ];
     for &(n, off, tag) in &side_axes {
-        poly = clip_poly_plane(&poly, n, off, tag);
-        if poly.is_empty() { break; }
+        poly = clip_poly_buf(&poly, n, off, tag);
+        if poly.len == 0 { break; }
     }
-    let mut cands = Vec::with_capacity(4);
+    let blank = ContactPoint { point_a: Vec3::ZERO, point_b: Vec3::ZERO, separation: 0.0, id: 0 };
+    let mut cands = [blank; PolyBuf::MOST + 8];
+    let mut cnt = 0usize;
     let ext_t = if tn.x > 0.0 { half.x * tn.x } else { -half.x * tn.x }
         + if tn.y > 0.0 { half.y * tn.y } else { -half.y * tn.y }
         + if tn.z > 0.0 { half.z * tn.z } else { -half.z * tn.z };
-    for (p, pid) in &poly {
-        let sep = -(tn.dot(*p) + ext_t);
-        if sep <= spec {
-            let wp = pa + ra * *p;
-            cands.push(ContactPoint {
-                point_a: wp - tri_n * sep, point_b: wp, separation: sep, id: 12000 + tri_id * 8 + pid,
-            });
+    for &(p, pid) in &poly.pts[..poly.len] {
+        let sep = -(tn.dot(p) + ext_t);
+        if sep <= spec && cnt < cands.len() {
+            let wp = pa + ra * p;
+            cands[cnt] = ContactPoint {
+                point_a: wp + tri_n * sep, point_b: wp, separation: sep, id: 12000 + tri_id * 8 + pid,
+            };
+            cnt += 1;
         }
     }
     let t_off = tri_n.dot(v0);
@@ -257,23 +331,24 @@ fn box_triangle(
                 let dist = tri_n.dot(wc) - t_off;
                 if dist <= spec && dist >= -0.5 {
                     let proj = wc - tri_n * dist;
-                    if point_in_triangle(proj, v0, v1, v2) {
-                        cands.push(ContactPoint {
+                    if point_in_triangle(proj, v0, v1, v2) && cnt < cands.len() {
+                        cands[cnt] = ContactPoint {
                             point_a: wc,
                             point_b: proj,
                             separation: dist,
                             id: 20000 + tri_id * 8 + corner_id,
-                        });
+                        };
+                        cnt += 1;
                     }
                 }
                 corner_id += 1;
             }
         }
     }
-    if cands.is_empty() { return None; }
+    if cnt == 0 { return None; }
     let mut m = Manifold::empty();
     m.normal = -tri_n;
-    reduce_to_four(&mut cands, m.normal, &mut m);
+    reduce_to_four(&mut cands[..cnt], m.normal, &mut m);
     if m.count == 0 { None } else { Some(m) }
 }
 

@@ -73,6 +73,8 @@ pub struct UiProps {
     pub min: f32,
     pub max_num: f32,
     pub row_h: f32,
+    pub blur: f32,
+    pub rtl: bool,
     pub checked: bool,
     pub slider_val: f32,
     pub image_id: u32,
@@ -341,6 +343,8 @@ fn parse_props(tokens: &[String], line: usize) -> Result<UiProps, UiParseError> 
             "bold" => p.bold = v == "true" || v == "1",
             "checked" | "on" => p.checked = v == "true" || v == "1",
             "row_h" => p.row_h = parse_f32(v, k, line)?.max(14.0),
+            "blur" => p.blur = parse_f32(v, k, line)?.clamp(0.0, 64.0),
+            "rtl" => p.rtl = v == "true" || v == "1",
             "image_id" => p.image_id = v.parse::<u32>().unwrap_or(0),
             "selected" => p.selected = v.parse::<usize>().ok(),
             "fade" | "slide" | "theme" => {}

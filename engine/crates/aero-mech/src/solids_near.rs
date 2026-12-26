@@ -53,6 +53,86 @@ impl Mechanics {
         }
         (still, moving)
     }
+
+    /// Static bodies (with exact hull/mesh faces) and sleeping dynamic bodies (resting rubble)
+    /// overlapping `bounds`, for deterministic navmesh generation.
+    pub fn nav_solids_near(&self, bounds: &Aabb, include_heightfields: bool) -> Vec<SolidNear> {
+        let (mut out, mut found) = (Vec::new(), Vec::new());
+        self.phys.overlap_aabb(bounds, &QueryFilter::default(), &mut found);
+        found.sort_unstable_by_key(|b| b.index);
+        for body in found {
+            let i = body.index as usize;
+            let is_still = !self.phys.bodies.is_dynamic(i);
+            let is_resting_dyn = self.phys.bodies.is_dynamic(i) && self.phys.bodies.is_asleep(i);
+            if (!is_still && !is_resting_dyn) || self.phys.bodies.is_sensor(i) {
+                continue;
+            }
+            let Some(shape) = self.phys.bodies.shape.get(i).and_then(|s| self.phys.shape(*s)) else {
+                continue;
+            };
+            if !include_heightfields && matches!(shape, Shape::HeightField(_)) {
+                continue;
+            }
+            let (Some(at), Some(turn)) = (self.phys.position(body), self.phys.rotation(body)) else {
+                continue;
+            };
+            let base = SolidNear { kind: SolidKind::Box, at, turn, half: Vec3::ZERO, velocity: Vec3::ZERO, spin: Vec3::ZERO };
+            add_exact(shape, base, bounds, include_heightfields, &mut out);
+        }
+        out
+    }
+
+    /// World-space bounding boxes of currently sleeping dynamic rubble pieces (sorted by body id).
+    pub fn sleeping_rubble_bounds(&self) -> Vec<(u32, Aabb)> {
+        let mut out = Vec::new();
+        for r in self.rubble.values() {
+            for p in &r.pieces {
+                let i = p.body.index as usize;
+                if self.phys.is_valid(p.body) && self.phys.bodies.is_asleep(i) {
+                    if let Some(s) = self.phys.shape(self.phys.bodies.shape[i]) {
+                        out.push((p.body.index, s.world_bounds(self.phys.bodies.pos(i), self.phys.bodies.rot(i))));
+                    }
+                }
+            }
+        }
+        out.sort_unstable_by_key(|e| e.0);
+        out
+    }
+}
+
+fn add_exact(shape: &Shape, base: SolidNear, bounds: &Aabb, include_hf: bool, to: &mut Vec<SolidNear>) {
+    if !include_hf && matches!(shape, Shape::HeightField(_)) {
+        return;
+    }
+    let triangle = |a: Vec3, b: Vec3, c: Vec3| {
+        let [a, b, c] = [a, b, c].map(|p| base.at + base.turn * p);
+        SolidNear { kind: SolidKind::Triangle, at: a, half: b, velocity: c, turn: Quat::IDENTITY, spin: Vec3::ZERO }
+    };
+    match shape {
+        Shape::ConvexHull(hull) => {
+            for poly in &hull.polygons {
+                if poly.verts.len() < 3 || to.len() >= TRIANGLES {
+                    continue;
+                }
+                let a = hull.vertices[poly.verts[0] as usize];
+                for k in 1..poly.verts.len() - 1 {
+                    if to.len() >= TRIANGLES {
+                        break;
+                    }
+                    let b = hull.vertices[poly.verts[k] as usize];
+                    let c = hull.vertices[poly.verts[k + 1] as usize];
+                    to.push(triangle(a, b, c));
+                }
+            }
+        }
+        Shape::Compound(all) => {
+            for child in all {
+                let inner = SolidNear { at: base.at + base.turn * child.offset, turn: base.turn * child.rotation, ..base };
+                add_exact(&child.shape, inner, bounds, include_hf, to);
+            }
+        }
+        _ => add(shape, base, bounds, to),
+    }
 }
 
 fn add(shape: &Shape, base: SolidNear, bounds: &Aabb, to: &mut Vec<SolidNear>) {

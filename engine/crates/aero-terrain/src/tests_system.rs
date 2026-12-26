@@ -1,11 +1,12 @@
-//! The ground in a world: solid near what stands on it, seen from afar, changed by commands.
+//! Ground system tests: solid squares, distant LODs, `earth` entity edits, undo, save/load, and speed.
 use crate::*;
-use aero_game::{Around, System};
+use aero_game::{Around, Said, System};
 use aero_jobs::Pool;
 use aero_math::{Vec2, Vec3};
-use aero_script::components::{engine_schemas, Camera, Place};
+use aero_script::components::{engine_schemas, Camera, Earth, Place};
 use aero_script::Component;
-use aero_world::{Value, World};
+use aero_world::{Text, Value, World};
+use std::time::Instant;
 
 fn world() -> World {
     let mut w = World::new();
@@ -25,9 +26,44 @@ fn step(system: &mut TerrainSystem, world: &mut World, pool: &Pool) {
     system.step(world, &Around::alone(pool, 1.0 / 60.0));
 }
 
-fn say(system: &mut TerrainSystem, world: &World, line: &str) -> Result<String, String> {
+fn say(system: &mut TerrainSystem, world: &mut World, line: &str) -> Result<Said, String> {
     let words: Vec<String> = line.split(' ').map(String::from).collect();
     system.command(world, &words[0], &words[1..], &Pool::new(2)).unwrap()
+}
+
+/// Applies the `add earth-1+ place ... earth ...` string produced by `Said::Edit` directly to `world`.
+fn apply_earth_cmd(world: &mut World, cmd: &str) -> aero_world::Entity {
+    let parts: Vec<&str> = cmd.split_whitespace().collect();
+    assert_eq!(parts[0], "add", "expected add command, got: {cmd}");
+    let name = parts[1].strip_suffix('+').unwrap_or(parts[1]);
+    let e = world.spawn(Some(name));
+    let mut comp = "";
+    for tok in &parts[2..] {
+        if let Some((k, v)) = tok.split_once('=') {
+            let val = if k == "position" {
+                let c: Vec<f32> = v.split(',').map(|s| s.parse().unwrap()).collect();
+                Value::Vec3(Vec3::new(c[0], c[1], c[2]))
+            } else if k == "order" {
+                Value::U32(v.parse().unwrap())
+            } else if matches!(k, "how" | "look" | "points") {
+                Value::Text(world.texts.intern(v))
+            } else {
+                Value::F32(v.parse().unwrap())
+            };
+            world.set(e, comp, k, &val).unwrap();
+        } else {
+            comp = tok;
+            world.add(e, world.table_number(comp).unwrap()).unwrap();
+        }
+    }
+    e
+}
+
+fn run_edit(system: &mut TerrainSystem, world: &mut World, line: &str) -> aero_world::Entity {
+    match say(system, world, line).unwrap() {
+        Said::Edit(cmd) => apply_earth_cmd(world, &cmd),
+        Said::Words(w) => panic!("expected Said::Edit for '{line}', got Words({w})"),
+    }
 }
 
 fn stamps(system: &TerrainSystem) -> Vec<(aero_render::GroundKey, u64)> {
@@ -54,10 +90,16 @@ fn everything_in_sight_is_covered_once() {
 fn neighbours_agree_at_their_border_after_any_change() {
     let (mut w, mut system, pool) = (world(), TerrainSystem::new(), Pool::new(2));
     step(&mut system, &mut w, &pool);
-    // All of them right on the border at x = 28.
-    for line in ["ground raise 28,10 9 6", "ground smooth 28,10 8", "ground flatten 30,20 6 3", "ground road 5,5 28,14 50,20 4", "ground river 28,0 28,28 4"] {
-        say(&mut system, &w, line).unwrap();
+    for line in [
+        "ground raise 28,10 9 6",
+        "ground smooth 28,10 8",
+        "ground flatten 30,20 6 3",
+        "ground road 5,5 28,14 50,20 4",
+        "ground river 28,0 28,28 4",
+    ] {
+        run_edit(&mut system, &mut w, line);
     }
+    step(&mut system, &mut w, &pool);
     let solid: Vec<_> = system.solid().collect();
     let find = |x| solid.iter().find(|s| s.key.x == x && s.key.z == 0).unwrap().tile.clone();
     let (left, right) = (find(0), find(1));
@@ -68,30 +110,120 @@ fn neighbours_agree_at_their_border_after_any_change() {
 }
 
 #[test]
-fn a_saved_ground_is_the_same_ground() {
+fn two_agents_edit_and_each_undoes_its_own() {
+    let (mut w, mut system, pool) = (world(), TerrainSystem::new(), Pool::new(2));
+    step(&mut system, &mut w, &pool);
+    let base = stamps(&system);
+    let h0_a = system.query_at(Vec2::new(10.0, 10.0), &pool).unwrap().0;
+    let h0_b = system.query_at(Vec2::new(40.0, 10.0), &pool).unwrap().0;
+    let e_a = run_edit(&mut system, &mut w, "ground raise 10,10 6 9");
+    let e_b = run_edit(&mut system, &mut w, "ground raise 40,10 6 7");
+    step(&mut system, &mut w, &pool);
+    let h1_a = system.query_at(Vec2::new(10.0, 10.0), &pool).unwrap().0;
+    let h1_b = system.query_at(Vec2::new(40.0, 10.0), &pool).unwrap().0;
+    assert!(h1_a > h0_a + 7.0 && h1_b > h0_b + 5.0);
+    // Agent A undoes only its own edit entity.
+    w.despawn(e_a);
+    step(&mut system, &mut w, &pool);
+    let h2_a = system.query_at(Vec2::new(10.0, 10.0), &pool).unwrap().0;
+    let h2_b = system.query_at(Vec2::new(40.0, 10.0), &pool).unwrap().0;
+    assert!((h2_a - h0_a).abs() < 1e-3);
+    assert!((h2_b - h1_b).abs() < 1e-3);
+    // Agent B undoes its own edit entity.
+    w.despawn(e_b);
+    step(&mut system, &mut w, &pool);
+    assert_eq!(base, stamps(&system));
+}
+
+#[test]
+fn keep_and_restart_and_save_load_preserve_ground_with_empty_system_save() {
     let (mut w, mut system, pool) = (world(), TerrainSystem::new(), Pool::new(3));
     step(&mut system, &mut w, &pool);
     let before = stamps(&system);
-    for line in ["ground raise 16,16 6 8", "ground road 4,4 24,20 4", "ground paint snow 16,16 5"] {
-        say(&mut system, &w, line).unwrap();
+    let mut kept_cmds = Vec::new();
+    for line in [
+        "ground raise 16,16 6 8",
+        "ground road 4,4 24,20 4",
+        "ground paint snow 16,16 5",
+    ] {
+        if let Said::Edit(cmd) = say(&mut system, &mut w, line).unwrap() {
+            apply_earth_cmd(&mut w, &cmd);
+            kept_cmds.push(cmd);
+        } else {
+            panic!("expected Said::Edit");
+        }
     }
+    step(&mut system, &mut w, &pool);
     let changed = stamps(&system);
     assert_ne!(before, changed);
-    assert!(say(&mut system, &w, "ground at 16,16").unwrap().contains("snow"));
+    assert!(matches!(say(&mut system, &mut w, "ground at 16,16").unwrap(), Said::Words(s) if s.contains("snow")));
+
+    // System save holds only the v3 empty header (no edits).
+    let sys_bytes = system.save();
+    assert_eq!(sys_bytes.len(), 12);
+    let world_bytes = w.save();
+
+    // Save + load roundtrip gives bit-identical ground.
+    let loaded_world = World::load(&world_bytes, &aero_script::components::engine_schemas()).unwrap();
     let mut other = TerrainSystem::new();
-    other.load(&w, &system.save()).unwrap();
-    step(&mut other, &mut w, &Pool::new(1));
+    other.load(&loaded_world, &sys_bytes).unwrap();
+    let mut lw = loaded_world;
+    step(&mut other, &mut lw, &Pool::new(1));
     assert_eq!(changed, stamps(&other));
-    for _ in 0..3 {
-        say(&mut system, &w, "ground undo").unwrap();
+
+    // Legacy v2 bytes are rejected by v3 loader.
+    let legacy = encode_edits(&[]);
+    assert!(other.load(&lw, &legacy).is_err());
+
+    // Keep + restart replays only the emitted `add earth-...` commands into a fresh world.
+    let mut fresh = world();
+    for cmd in &kept_cmds {
+        apply_earth_cmd(&mut fresh, cmd);
     }
-    assert!(say(&mut system, &w, "ground undo").is_err());
+    let mut restarted = TerrainSystem::new();
+    step(&mut restarted, &mut fresh, &Pool::new(2));
+    assert_eq!(changed, stamps(&restarted));
+    assert!(system.edit_count() == 3 && restarted.edit_count() == 3);
+}
+
+#[test]
+fn moving_an_edit_every_tick_stays_under_4ms() {
+    let (mut w, mut system, pool) = (world(), TerrainSystem::new(), Pool::new(4));
     step(&mut system, &mut w, &pool);
-    assert_eq!(before, stamps(&system));
-    // Nothing remembered is a fresh start.
-    other.load(&w, &[]).unwrap();
-    step(&mut other, &mut w, &pool);
-    assert_eq!(before, stamps(&other));
+    let e = w.spawn(Some("mover"));
+    for comp in [Place::NAME, Earth::NAME] {
+        w.add(e, w.table_number(comp).unwrap()).unwrap();
+    }
+    let how = w.texts.intern("raise");
+    w.set(e, Earth::NAME, "how", &Value::Text(how)).unwrap();
+    w.set(e, Earth::NAME, "radius", &Value::F32(10.0)).unwrap();
+    w.set(e, Earth::NAME, "amount", &Value::F32(5.0)).unwrap();
+    w.set(e, Earth::NAME, "look", &Value::Text(Text(0))).unwrap();
+    step(&mut system, &mut w, &pool);
+    let mut worst_ms = 0.0f64;
+    for i in 1..=30 {
+        let p = Vec3::new(14.0 + i as f32 * 0.4, 0.0, 14.0);
+        w.set(e, Place::NAME, "position", &Value::Vec3(p)).unwrap();
+        let t0 = Instant::now();
+        step(&mut system, &mut w, &pool);
+        worst_ms = worst_ms.max(t0.elapsed().as_secs_f64() * 1000.0);
+    }
+    assert!(worst_ms < 4.0, "moving earth edit took {worst_ms:.2} ms (limit 4 ms)");
+}
+
+#[test]
+fn a_change_reaches_squares_that_are_on_their_way() {
+    let (mut w, mut system, pool) = (world(), TerrainSystem::new(), Pool::new(2));
+    let cam = w.find("cam").unwrap();
+    step(&mut system, &mut w, &pool);
+    w.set(cam, Place::NAME, "position", &Value::Vec3(Vec3::new(420.0, 20.0, 20.0))).unwrap();
+    step(&mut system, &mut w, &pool);
+    run_edit(&mut system, &mut w, "ground raise 520,20 40 50");
+    step(&mut system, &mut w, &pool);
+    system.finish_waiting();
+    step(&mut system, &mut w, &pool);
+    let most = system.seen().map(|(_, m)| m.bounds.max.y).fold(0.0, f32::max);
+    assert!(most > 40.0, "the new hill is {most} high");
 }
 
 #[test]
@@ -112,24 +244,19 @@ fn a_walk_never_leaves_a_hole_and_keeps_no_heap() {
 }
 
 #[test]
-fn a_change_reaches_squares_that_are_on_their_way() {
-    let (mut w, mut system, pool) = (world(), TerrainSystem::new(), Pool::new(2));
-    let cam = w.find("cam").unwrap();
-    step(&mut system, &mut w, &pool);
-    w.set(cam, Place::NAME, "position", &Value::Vec3(Vec3::new(420.0, 20.0, 20.0))).unwrap();
-    step(&mut system, &mut w, &pool);
-    say(&mut system, &w, "ground raise 520,20 40 50").unwrap();
-    system.finish_waiting();
-    step(&mut system, &mut w, &pool);
-    let most = system.seen().map(|(_, m)| m.bounds.max.y).fold(0.0, f32::max);
-    assert!(most > 40.0, "the new hill is {most} high");
-}
-
-#[test]
 fn bad_commands_say_what_is_wrong() {
-    let (w, mut system) = (World::new(), TerrainSystem::new());
+    let (mut w, mut system) = (World::new(), TerrainSystem::new());
     assert!(system.command(&w, "other", &[], &Pool::new(1)).is_none());
-    for line in ["ground raise 1,2 3 4", "ground raise NaN,2 3 4", "ground paint lava 1,1 3", "ground road 1,1", "ground", "ground undo", "ground at 1,1"] {
-        assert!(!say(&mut system, &w, line).unwrap_err().is_empty(), "{line}");
+    for line in [
+        "ground raise 1,2 3 4",
+        "ground raise NaN,2 3 4",
+        "ground paint lava 1,1 3",
+        "ground plant cactus 1,1 3",
+        "ground road 1,1",
+        "ground",
+        "ground undo",
+        "ground at 1,1",
+    ] {
+        assert!(!say(&mut system, &mut w, line).unwrap_err().is_empty(), "{line}");
     }
 }

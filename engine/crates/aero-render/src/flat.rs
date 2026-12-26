@@ -1,10 +1,12 @@
 //! Pictures and words, in the world and on the screen. Matches `shaders/render/flat.glsl`.
 use crate::scene::{Scene, Words};
 use crate::{Eye, Result};
-use aero_draw::{SdfFont, TestSdfFont};
+use aero_assets::{load_font_chain, DynamicSdfFont};
 use aero_gpu::{Format, Gpu, Image, ImageDesc};
 use aero_math::{Vec2, Vec3, Vec4};
 use aero_world::Entity;
+use std::path::Path;
+use std::time::Duration;
 
 const ON_SCREEN: u32 = 1;
 const LETTER: u32 = 2;
@@ -44,8 +46,8 @@ pub struct Tag {
 }
 
 pub(crate) struct Letters {
-    font: TestSdfFont,
-    pub image: Image,
+    font: DynamicSdfFont,
+    pages: Vec<Image>,
 }
 
 /// A loaded picture: its number for shaders, and its size in pixels.
@@ -57,37 +59,84 @@ pub(crate) struct Loaded {
 
 impl Letters {
     pub fn new(gpu: &mut Gpu) -> Result<Letters> {
-        let font = TestSdfFont::new(48);
-        let (width, height, pixels) = font.atlas_r8();
+        Self::for_game(gpu, None)
+    }
+
+    /// Loads game fonts first, then built-in Aero Sans, then fontconfig system fallbacks.
+    pub fn for_game(gpu: &mut Gpu, game_dir: Option<&Path>) -> Result<Letters> {
+        let (primary, fallbacks) = load_font_chain(game_dir);
+        let mut font = DynamicSdfFont::new(primary, 512, 512, 48);
+        for fb in fallbacks {
+            font.add_fallback(fb);
+        }
+        let (width, height, pixels) = font.page_r8(0).ok_or("no font page 0")?;
         let image = gpu.image(&ImageDesc { width, height, format: Format::R8, ..Default::default() })?;
         gpu.now(|c| c.write_image(&image, 0, 0, pixels))?;
-        Ok(Letters { font, image })
+        Ok(Letters { font, pages: vec![image] })
     }
 
-    fn width(&self, line: &str) -> f32 {
-        line.chars().map(|c| self.font.glyph_sdf(c, 1.0).advance).sum()
+    /// Uploads finished SDF glyph pages. Returns `true` if any page changed.
+    pub fn sync(&mut self, c: &mut aero_gpu::Commands, waits: bool) -> Result<bool> {
+        self.font.begin_frame();
+        if waits && self.font.pending_count() > 0 {
+            self.font.flush_all(Duration::from_secs(5));
+        } else {
+            let _ = self.font.poll_uploads(400);
+        }
+        let dirty = self.font.take_dirty_pages();
+        if dirty.is_empty() {
+            return Ok(false);
+        }
+        for pi in dirty {
+            let Some((width, height, pixels)) = self.font.page_r8(pi) else { continue };
+            while self.pages.len() <= pi {
+                let desc = ImageDesc { width, height, format: Format::R8, ..Default::default() };
+                self.pages.push(c.gpu.image(&desc)?);
+            }
+            c.write_image(&self.pages[pi], 0, 0, pixels)?;
+        }
+        c.barrier(aero_gpu::Commands::COPY, aero_gpu::Commands::RASTER);
+        Ok(true)
     }
 
-    /// Lines of words. `start` is the top left, `right` and `down` are one letter's height long.
-    fn put(&self, out: &mut Vec<Flat>, text: &str, align: f32, start: Vec3, right: Vec3, down: Vec3, base: Flat) -> Patch {
-        let widest = text.lines().map(|l| self.width(l)).fold(0.0, f32::max);
+    pub fn has_pending(&self) -> bool {
+        self.font.pending_count() > 0
+    }
+
+    pub fn destroy(self, gpu: &mut Gpu) {
+        self.pages.iter().for_each(|img| gpu.destroy_image(img));
+    }
+
+    fn width(&mut self, line: &str) -> f32 {
+        self.font.shape_text(line, 1.0, None).iter().map(|pg| pg.glyph.advance).sum()
+    }
+
+    /// Lines of words with kerning, Arabic shaping, RTL visual ordering, and fallback pages.
+    fn put(&mut self, out: &mut Vec<Flat>, text: &str, align: f32, start: Vec3, right: Vec3, down: Vec3, base: Flat) -> Patch {
+        let mut widest = 0.0f32;
         let mut rows = 0;
         for line in text.lines() {
-            let mut x = -align * self.width(line);
-            for letter in line.chars() {
-                let g = self.font.glyph_sdf(letter, 1.0);
-                if g.w > 0.0 {
-                    out.push(Flat {
-                        corner: start + right * (x + g.offset_x) + down * (rows as f32 * 1.25 + g.offset_y),
-                        across: right * g.w,
-                        down: down * g.h,
-                        uv: Vec4::from_array(g.uv),
-                        image: self.image.texture,
-                        how: base.how | LETTER,
-                        ..base
-                    });
+            let shaped = self.font.shape_text(line, 1.0, None);
+            let w: f32 = shaped.iter().map(|pg| pg.glyph.advance).sum();
+            widest = widest.max(w);
+            let x0 = -align * w;
+            let row_y = rows as f32 * 1.25 + 0.85;
+            for pg in shaped {
+                let g = pg.glyph;
+                if g.w <= 0.0 {
+                    continue;
                 }
-                x += g.advance;
+                let tex = self.pages.get(pg.page as usize).map_or(self.pages[0].texture, |i| i.texture);
+                // `gpos` y_offset is Y-up while `down` points Y-down.
+                out.push(Flat {
+                    corner: start + right * (x0 + pg.x + g.offset_x) + down * (row_y - pg.y + g.offset_y),
+                    across: right * g.w,
+                    down: down * g.h,
+                    uv: Vec4::from_array(g.uv),
+                    image: tex,
+                    how: base.how | LETTER,
+                    ..base
+                });
             }
             rows += 1;
         }
@@ -125,7 +174,7 @@ pub(crate) struct Flats {
 /// `effects` are distances and entities of what else is drawn in the world. They are in layer 0.
 pub(crate) fn collect(
     scene: &Scene,
-    letters: &Letters,
+    letters: &mut Letters,
     images: &[Loaded],
     effects: &[(f32, u32)],
     eye: &Eye,
@@ -239,7 +288,7 @@ pub(crate) fn collect(
 }
 
 /// Names on top of everything. Those that would cover each other move down.
-pub(crate) fn tags(tags: &[Tag], letters: &Letters, out: &mut Vec<Flat>, size: Vec2) {
+pub(crate) fn tags(tags: &[Tag], letters: &mut Letters, out: &mut Vec<Flat>, size: Vec2) {
     let height = (16.0 / size.y).max(0.022);
     let right = Vec3::X * (height * size.y / size.x);
     let mut taken: Vec<[f32; 4]> = Vec::new();

@@ -62,12 +62,14 @@ mod amod_clip;
 pub mod atlas;
 pub mod cache;
 pub mod convert;
+pub mod font_lookup;
 pub mod index;
 pub mod manager;
 mod manager_worker;
 pub mod manifest;
 pub mod model_tex;
 pub mod pack;
+pub mod paint_tex;
 pub mod proc_tex;
 pub mod report;
 pub mod sdf_font;
@@ -103,11 +105,16 @@ pub use atlas::{bake_font_atlas, DynamicSdfFont, PositionedGlyph, SpriteAtlas};
 pub use cache::{DiskCache, CONVERTER_VERSION};
 pub use convert::cook_normal_and_orm;
 pub use index::{FolderIndex, IndexedFile};
+pub use font_lookup::{discover_fonts, fontconfig_dirs, load_font_chain, FoundFonts};
 pub use manager::{Assets, PictureFile};
 pub use aero_codec::BcFormat;
 pub use model_tex::{decode_picture, MaterialTextures, ModelTexture};
 pub use manifest::{DiskStamp, StatManifest};
 pub use pack::{build_pack, write_pack, Pack};
+pub use paint_tex::{
+    cook_painted_material, default_ground_recipe, paint_atex_names, paint_cache_key,
+    DEFAULT_GROUND_RECIPES, DEFAULT_PAINT_SIZE, PAINT_CACHE_VERSION,
+};
 pub use proc_tex::{generate_proc_maps, parse_proc_spec, ProcLayer, ProcMaps, ProcPattern, ProcSpec};
 pub use report::format_report;
 pub use sniff::{detect_kind, explain_error};

@@ -9,7 +9,7 @@ use crate::theme::Theme;
 use crate::ui_bind::{apply_screen_transition, build_screen_tree, ActionMap, BindingState};
 use crate::ui_doc::{parse_ui, UiDoc};
 use crate::widgets::WidgetKind;
-use aero_game::{Around, System};
+use aero_game::{Around, Said, System};
 use aero_math::Vec2;
 use aero_world::{Entity, Event, World};
 use std::path::PathBuf;
@@ -233,6 +233,30 @@ impl UiSystem {
         parts.join(", ")
     }
 
+    /// Short one-line list of pressable interface controls for `look`.
+    pub fn pressable_summary(&self) -> String {
+        let mut items = Vec::new();
+        for n in &self.tree.nodes {
+            if !n.visible || !n.enabled {
+                continue;
+            }
+            let foc = if self.tree.focused == Some(n.id) { "*" } else { "" };
+            match &n.widget {
+                WidgetKind::Button { label, .. } => items.push(format!("[{label}{foc}]")),
+                WidgetKind::Toggle { label, checked } => {
+                    items.push(format!("[{label}: {}{foc}]", if *checked { "on" } else { "off" }))
+                }
+                WidgetKind::Slider { value, min, max } => {
+                    let pct = ((*value - *min) / (*max - *min).max(1e-5) * 100.0).round();
+                    let name = if n.label.is_empty() { "slider" } else { n.label.as_str() };
+                    items.push(format!("[{name} {pct:.0}%{foc}]"))
+                }
+                _ => {}
+            }
+        }
+        if items.is_empty() { String::new() } else { format!("ui: {}", items.join(" ")) }
+    }
+
     fn rebuild_tree(&mut self) {
         let Some(sc) = self.doc.screens.iter().find(|s| s.name == self.active_screen) else {
             self.tree = UiTree::new();
@@ -315,6 +339,64 @@ impl System for UiSystem {
 
     fn step(&mut self, world: &mut World, around: &Around) {
         self.update(world, around.dt);
+    }
+
+    fn commands(&self) -> &'static [(&'static str, &'static str)] {
+        &[(
+            "ui",
+            "ui [look|press NAME|screen NAME|scale F|reload|screens] - inspect, press or reload the interface",
+        )]
+    }
+
+    fn command(&mut self, _world: &World, verb: &str, args: &[String], _pool: &aero_jobs::Pool) -> Option<Result<Said, String>> {
+        if verb != "ui" {
+            return None;
+        }
+        let sub = args.first().map(String::as_str).unwrap_or("look");
+        let rest = if args.len() > 1 { args[1..].join(" ") } else { String::new() };
+        Some(match sub {
+            "look" | "see" => {
+                let s = self.see();
+                Ok(Said::Words(if s.is_empty() { "ui empty".into() } else { s }))
+            }
+            "screens" => Ok(Said::Words(self.screens().join(" "))),
+            "press" => {
+                if rest.is_empty() {
+                    Err("write: ui press NAME".into())
+                } else if self.press(&rest) {
+                    Ok(Said::Words(format!("pressed {rest}")))
+                } else {
+                    Err(format!("no button called '{rest}'"))
+                }
+            }
+            "screen" | "show" => {
+                if self.set_screen(&rest) {
+                    Ok(Said::Words(format!("screen {rest}")))
+                } else {
+                    Err(format!("no screen called '{rest}' (have: {})", self.screens().join(" ")))
+                }
+            }
+            "scale" => match rest.parse::<f32>() {
+                Ok(s) if (0.5..=3.0).contains(&s) => {
+                    self.font_scale = s;
+                    self.dirty_tree = true;
+                    Ok(Said::Words(format!("ui scale {s}")))
+                }
+                _ => Err("write: ui scale 0.5 to 3.0".into()),
+            },
+            "reload" => {
+                self.last_mod = None;
+                let ok = self.reload();
+                if let Some(err) = &self.error {
+                    Err(err.clone())
+                } else if ok {
+                    Ok(Said::Words("ui reloaded".into()))
+                } else {
+                    Ok(Said::Words("ui unchanged".into()))
+                }
+            }
+            other => Err(format!("unknown ui command '{other}' (try: ui look|press|screen|scale|reload|screens)")),
+        })
     }
 
     fn save(&self) -> Vec<u8> {

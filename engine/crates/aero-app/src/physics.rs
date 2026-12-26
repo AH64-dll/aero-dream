@@ -1,17 +1,268 @@
 //! Bodies in 3D and 2D, and creatures that find their way and notice others.
 use crate::ground::Floor;
 use aero_game::{Around, System};
-use aero_math::{Aabb, Vec4};
-use aero_mech::{GroundSquare, SolidKind, SolidNear, Mechanics, MeshData, MeshSource, Pattern};
+use aero_jobs::Pool;
+use aero_math::{sin_cos, Aabb, Quat, Vec2, Vec3, Vec4, PI, TAU};
+use aero_mech::{
+    GroundSquare, Mechanics, MeshData, MeshSource, Pattern, Ragdoll, SolidKind, SolidNear,
+};
 use aero_mech2d::{is_flat_world, Mechanics2D};
-use aero_minds::Minds;
-use aero_render::{Library, Shape, Solid, WaterGridRef};
+use aero_minds::{Minds, NavGeometry};
+use aero_render::{GroundMesh, Library, Shape, Solid, WaterGridRef};
 use aero_script::abi::{RayAsk, RayHit};
-use aero_script::{row_of, rows, Place, Smoke};
+use aero_script::{row_of, rows, Body, Model, Place, Smoke, Terrain};
+use aero_terrain::{apply_edit_to_tile, SolidSquare, TerrainEdit, TerrainKind, TerrainTile};
 use aero_world::World;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 type Result<T> = crate::Result<T>;
+
+const HUMANOID_SHAPE: &str = "humanoid";
+
+/// Shared navigation geometry snapshot handed from `Physics` to `Creatures` each tick.
+#[derive(Clone, Default)]
+pub(crate) struct NavBridge(Rc<RefCell<Option<Arc<NavSnapshot>>>>);
+
+struct NavSnapshot {
+    version: u64,
+    dirty: Vec<Aabb>,
+    replaces: bool,
+    obstacles: Vec<SolidNear>,
+    squares: Vec<SolidSquare>,
+    terrain: Option<Terrain>,
+    edits: Arc<Vec<TerrainEdit>>,
+    far_tiles: Mutex<BTreeMap<(i32, i32), Arc<TerrainTile>>>,
+}
+
+impl NavSnapshot {
+    fn sample_ground(&self, x: f32, z: f32) -> Option<f32> {
+        for sq in &self.squares {
+            let o = sq.tile.world_origin();
+            let sp = sq.tile.tile_span();
+            if x >= o.x && x <= o.x + sp && z >= o.z && z <= o.z + sp {
+                return Some(sq.tile.height_at_world(x, z));
+            }
+        }
+        let t = self.terrain?;
+        let size = GroundMesh::fitting(t.size as usize);
+        let side = (size.saturating_sub(1)) as f32 * t.cell_size;
+        if side <= 0.0 || !side.is_finite() {
+            return None;
+        }
+        let (tx, tz) = ((x / side).floor() as i32, (z / side).floor() as i32);
+        let tile = {
+            let mut cache = self.far_tiles.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(cached) = cache.get(&(tx, tz)) {
+                cached.clone()
+            } else {
+                let mut wide = TerrainTile::generate_kind(
+                    tx, tz, size, t.cell_size, 4,
+                    TerrainKind::from_u32(t.kind), t.height, t.seed, &Pool::new(1),
+                );
+                for edit in self.edits.iter() {
+                    apply_edit_to_tile(&mut wide, edit);
+                }
+                let tile = Arc::new(wide.cropped());
+                cache.insert((tx, tz), tile.clone());
+                tile
+            }
+        };
+        Some(tile.height_at_world(x, z))
+    }
+
+    fn write_ground(&self, tb: Aabb, verts: &mut Vec<Vec3>, indices: &mut Vec<u32>, areas: &mut Vec<u8>) {
+        if self.squares.is_empty() && self.terrain.is_none() {
+            return;
+        }
+        let step = self.terrain.map_or(1.0, |t| t.cell_size.clamp(0.5, 2.0));
+        let x0 = (tb.min.x / step).floor() as i32;
+        let x1 = (tb.max.x / step).ceil() as i32;
+        let z0 = (tb.min.z / step).floor() as i32;
+        let z1 = (tb.max.z / step).ceil() as i32;
+        let cols = (x1 - x0 + 1).max(0) as usize;
+        let rows_n = (z1 - z0 + 1).max(0) as usize;
+        if cols < 2 || rows_n < 2 || cols * rows_n > 16_384 {
+            return;
+        }
+        let mut grid = Vec::with_capacity(cols * rows_n);
+        let mut any = false;
+        for iz in z0..=z1 {
+            let z = iz as f32 * step;
+            for ix in x0..=x1 {
+                let x = ix as f32 * step;
+                let y = self.sample_ground(x, z);
+                any |= y.is_some();
+                grid.push(y);
+            }
+        }
+        if !any {
+            return;
+        }
+        for iz in 0..rows_n - 1 {
+            let z = (z0 + iz as i32) as f32 * step;
+            for ix in 0..cols - 1 {
+                let x = (x0 + ix as i32) as f32 * step;
+                let (Some(y00), Some(y10), Some(y01), Some(y11)) = (
+                    grid[iz * cols + ix],
+                    grid[iz * cols + ix + 1],
+                    grid[(iz + 1) * cols + ix],
+                    grid[(iz + 1) * cols + ix + 1],
+                ) else {
+                    continue;
+                };
+                let p00 = Vec3::new(x, y00, z);
+                let p10 = Vec3::new(x + step, y10, z);
+                let p01 = Vec3::new(x, y01, z + step);
+                let p11 = Vec3::new(x + step, y11, z + step);
+                let base = verts.len() as u32;
+                verts.extend_from_slice(&[p00, p01, p10, p11]);
+                indices.extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 1, base + 3]);
+                areas.push(0);
+                areas.push(0);
+            }
+        }
+    }
+}
+
+impl NavGeometry for NavSnapshot {
+    fn version(&self) -> u64 {
+        self.version
+    }
+
+    fn dirty_bounds(&self) -> &[Aabb] {
+        &self.dirty
+    }
+
+    fn replaces_bodies(&self) -> bool {
+        self.replaces
+    }
+
+    fn write_triangles(&self, tb: Aabb, verts: &mut Vec<Vec3>, indices: &mut Vec<u32>, areas: &mut Vec<u8>) {
+        self.write_ground(tb, verts, indices, areas);
+        for s in &self.obstacles {
+            let bb = solid_bounds(s);
+            if bb.max.x < tb.min.x || bb.min.x > tb.max.x || bb.max.z < tb.min.z || bb.min.z > tb.max.z {
+                continue;
+            }
+            push_solid_tris(s, verts, indices, areas);
+        }
+    }
+}
+
+fn solid_bounds(s: &SolidNear) -> Aabb {
+    match s.kind {
+        SolidKind::Triangle => Aabb::of(&[s.at, s.half, s.velocity]),
+        SolidKind::Sphere => Aabb::around(s.at, Vec3::splat(s.half.x)),
+        _ => {
+            let m = aero_math::Mat3::from_quat(s.turn);
+            let h = Vec3::new(
+                m.x.x.abs() * s.half.x + m.y.x.abs() * s.half.y + m.z.x.abs() * s.half.z,
+                m.x.y.abs() * s.half.x + m.y.y.abs() * s.half.y + m.z.y.abs() * s.half.z,
+                m.x.z.abs() * s.half.x + m.y.z.abs() * s.half.y + m.z.z.abs() * s.half.z,
+            );
+            Aabb::around(s.at, h)
+        }
+    }
+}
+
+fn push_tri(a: Vec3, b: Vec3, c: Vec3, verts: &mut Vec<Vec3>, indices: &mut Vec<u32>, areas: &mut Vec<u8>) {
+    let base = verts.len() as u32;
+    verts.extend_from_slice(&[a, b, c]);
+    indices.extend_from_slice(&[base, base + 1, base + 2]);
+    areas.push(0);
+}
+
+fn push_quad(a: Vec3, b: Vec3, c: Vec3, d: Vec3, verts: &mut Vec<Vec3>, indices: &mut Vec<u32>, areas: &mut Vec<u8>) {
+    let base = verts.len() as u32;
+    verts.extend_from_slice(&[a, b, c, d]);
+    indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    areas.push(0);
+    areas.push(0);
+}
+
+fn push_solid_tris(s: &SolidNear, verts: &mut Vec<Vec3>, indices: &mut Vec<u32>, areas: &mut Vec<u8>) {
+    match s.kind {
+        SolidKind::Triangle => push_tri(s.at, s.half, s.velocity, verts, indices, areas),
+        SolidKind::Box => {
+            let h = s.half;
+            let pts = [
+                Vec3::new(-h.x, -h.y, -h.z), Vec3::new(h.x, -h.y, -h.z),
+                Vec3::new(h.x, -h.y, h.z), Vec3::new(-h.x, -h.y, h.z),
+                Vec3::new(-h.x, h.y, -h.z), Vec3::new(h.x, h.y, -h.z),
+                Vec3::new(h.x, h.y, h.z), Vec3::new(-h.x, h.y, h.z),
+            ];
+            let base = verts.len() as u32;
+            for p in pts {
+                verts.push(s.at + s.turn * p);
+            }
+            for t in [
+                [4, 7, 6], [4, 6, 5], [0, 1, 2], [0, 2, 3],
+                [0, 4, 5], [0, 5, 1], [2, 6, 7], [2, 7, 3],
+                [1, 5, 6], [1, 6, 2], [3, 7, 4], [3, 4, 0],
+            ] {
+                indices.extend_from_slice(&[base + t[0], base + t[1], base + t[2]]);
+                areas.push(0);
+            }
+            let mut y = -h.y + 0.5;
+            while y < h.y - 0.1 {
+                let a = s.at + s.turn * Vec3::new(-h.x, y, -h.z);
+                let b = s.at + s.turn * Vec3::new(-h.x, y, h.z);
+                let c = s.at + s.turn * Vec3::new(h.x, y, h.z);
+                let d = s.at + s.turn * Vec3::new(h.x, y, -h.z);
+                push_quad(a, b, c, d, verts, indices, areas);
+                y += 0.5;
+            }
+        }
+        SolidKind::Cylinder | SolidKind::Capsule => {
+            let (r, hh) = (s.half.x, if s.kind == SolidKind::Capsule { (s.half.y - s.half.x).max(0.0) } else { s.half.y });
+            const SEG: usize = 10;
+            let mut rb = [Vec3::ZERO; SEG];
+            let mut rt = [Vec3::ZERO; SEG];
+            for i in 0..SEG {
+                let (sn, cs) = sin_cos(i as f32 * (TAU / SEG as f32));
+                rb[i] = s.at + s.turn * Vec3::new(cs * r, -hh, sn * r);
+                rt[i] = s.at + s.turn * Vec3::new(cs * r, hh, sn * r);
+            }
+            let bc = s.at + s.turn * Vec3::new(0.0, -hh, 0.0);
+            let tc = s.at + s.turn * Vec3::new(0.0, hh, 0.0);
+            for i in 0..SEG {
+                let j = (i + 1) % SEG;
+                push_tri(tc, rt[j], rt[i], verts, indices, areas);
+                push_tri(bc, rb[i], rb[j], verts, indices, areas);
+                push_quad(rb[i], rt[i], rt[j], rb[j], verts, indices, areas);
+            }
+        }
+        SolidKind::Sphere => {
+            let r = s.half.x;
+            const SL: usize = 8;
+            const ST: usize = 4;
+            for st in 0..ST {
+                let p0 = -PI * 0.5 + st as f32 * (PI / ST as f32);
+                let p1 = -PI * 0.5 + (st + 1) as f32 * (PI / ST as f32);
+                let (y0, r0) = (sin_cos(p0).0 * r, sin_cos(p0).1 * r);
+                let (y1, r1) = (sin_cos(p1).0 * r, sin_cos(p1).1 * r);
+                for sl in 0..SL {
+                    let (s0, c0) = sin_cos(sl as f32 * (TAU / SL as f32));
+                    let (s1, c1) = sin_cos((sl + 1) as f32 * (TAU / SL as f32));
+                    let a = s.at + Vec3::new(c0 * r0, y0, s0 * r0);
+                    let b = s.at + Vec3::new(c1 * r0, y0, s1 * r0);
+                    let c = s.at + Vec3::new(c1 * r1, y1, s1 * r1);
+                    let d = s.at + Vec3::new(c0 * r1, y1, s0 * r1);
+                    if st == 0 {
+                        push_tri(a, c, d, verts, indices, areas);
+                    } else if st + 1 == ST {
+                        push_tri(a, b, d, verts, indices, areas);
+                    } else {
+                        push_quad(a, b, c, d, verts, indices, areas);
+                    }
+                }
+            }
+        }
+    }
+}
 
 /// The triangles that things look like, for bodies that take their shape from them.
 struct Shapes {
@@ -37,11 +288,28 @@ pub(crate) struct Physics {
     is_on: bool,
     library: Library,
     floor: Floor,
+    nav: NavBridge,
+    last_nav_ver: u64,
+    last_floor_ver: u64,
+    nav_snap_ver: u64,
+    last_sleep_rubble: Vec<(u32, Aabb)>,
+    last_had_nav: bool,
 }
 
 impl Physics {
-    pub fn new(library: Library, floor: Floor) -> Physics {
-        let mut out = Physics { mechanics: Mechanics::new(), is_on: false, library, floor };
+    pub fn new(library: Library, floor: Floor, nav: NavBridge) -> Physics {
+        let mut out = Physics {
+            mechanics: Mechanics::new(),
+            is_on: false,
+            library,
+            floor,
+            nav,
+            last_nav_ver: u64::MAX,
+            last_floor_ver: u64::MAX,
+            nav_snap_ver: 0,
+            last_sleep_rubble: Vec::new(),
+            last_had_nav: false,
+        };
         out.clear();
         out
     }
@@ -49,9 +317,20 @@ impl Physics {
     fn clear(&mut self) {
         let shapes = Shapes { library: self.library.clone(), known: BTreeMap::new() };
         self.mechanics = Mechanics::with_meshes(Box::new(shapes));
+        if !self.library.has(HUMANOID_SHAPE) {
+            if let Err(why) = self.library.put(HUMANOID_SHAPE, &humanoid_shape()) {
+                eprintln!("{HUMANOID_SHAPE}: {why}");
+            }
+        }
         self.show_broken(false);
+        self.library.set_ragdolls(std::iter::empty(), false);
         self.library.air(|air| air.clear());
         self.library.water(|water| water.clear());
+        self.last_nav_ver = u64::MAX;
+        self.last_floor_ver = u64::MAX;
+        self.last_sleep_rubble.clear();
+        self.last_had_nav = false;
+        *self.nav.0.borrow_mut() = None;
     }
 
     /// Hands what is broken to the renderer.
@@ -66,6 +345,116 @@ impl Physics {
             }
         }
         self.library.set_broken(self.mechanics.rubble().into_iter().map(|r| (r.entity, broken_name(r.pattern), r.cells)), follows);
+    }
+
+    /// Hands active and standing-up ragdoll bone poses to the renderer.
+    fn show_ragdolls(&self, world: &World, follows: bool) {
+        let tmpl = Ragdoll::humanoid_template(1.0);
+        self.library.set_ragdolls(
+            self.mechanics.ragdoll_views().map(|(entity, poses)| {
+                let is_proc = row_of::<Model>(world, entity.index)
+                    .and_then(|m| world.texts.get(m.shape))
+                    .is_some_and(|s| s == HUMANOID_SHAPE);
+                let bones: Vec<(Quat, Vec3)> = if is_proc && poses.len() == tmpl.len() {
+                    poses.iter().zip(&tmpl).map(|(&(p, q), b)| {
+                        let turn = q * b.rotation.conjugate();
+                        (turn, p - turn * b.position)
+                    }).collect()
+                } else {
+                    poses.iter().map(|&(p, q)| (q, p)).collect()
+                };
+                (entity, bones)
+            }),
+            follows,
+        );
+    }
+
+    fn update_nav_bridge(&mut self, world: &World) {
+        let has_nav = ["goal", "mind", "eyes", "ears", "nav_door", "nav_jump"]
+            .iter()
+            .any(|n| world.table(n).is_ok_and(|t| !t.is_empty()));
+        if !has_nav || !self.is_on {
+            if self.last_had_nav {
+                *self.nav.0.borrow_mut() = None;
+                self.last_had_nav = false;
+            }
+            return;
+        }
+        let nav_ver = self.mechanics.nav_version();
+        let mech_dirty = self.mechanics.take_nav_dirty();
+        let sleep_now = self.mechanics.sleeping_rubble_bounds();
+        let mut sleep_dirty = Vec::new();
+        if sleep_now != self.last_sleep_rubble {
+            let (mut i, mut j) = (0usize, 0usize);
+            while i < self.last_sleep_rubble.len() || j < sleep_now.len() {
+                match (self.last_sleep_rubble.get(i), sleep_now.get(j)) {
+                    (Some(a), Some(b)) if a.0 == b.0 => {
+                        if a.1 != b.1 {
+                            sleep_dirty.push(a.1);
+                            sleep_dirty.push(b.1);
+                        }
+                        i += 1;
+                        j += 1;
+                    }
+                    (Some(a), Some(b)) if a.0 < b.0 => {
+                        sleep_dirty.push(a.1);
+                        i += 1;
+                    }
+                    (Some(a), None) => {
+                        sleep_dirty.push(a.1);
+                        i += 1;
+                    }
+                    (_, Some(b)) => {
+                        sleep_dirty.push(b.1);
+                        j += 1;
+                    }
+                    _ => break,
+                }
+            }
+            self.last_sleep_rubble = sleep_now;
+        }
+        let floor = self.floor.borrow();
+        let floor_ver = floor.version;
+        let floor_changed = floor_ver != self.last_floor_ver;
+        if self.last_had_nav && nav_ver == self.last_nav_ver && !floor_changed && mech_dirty.is_empty() && sleep_dirty.is_empty() {
+            return;
+        }
+        let mut dirty = mech_dirty;
+        dirty.extend(sleep_dirty);
+        if floor_changed {
+            // Force active tiles to re-sample when terrain edits or solid squares changed.
+            dirty.clear();
+        }
+        let mut query = Aabb::EMPTY;
+        for &e in rows::<Body>(world).0.iter().chain(rows::<Place>(world).0) {
+            if let Some(p) = row_of::<Place>(world, e) {
+                if p.position.is_finite() {
+                    query = query.join(Aabb::around(p.position, Vec3::splat(16.0)));
+                }
+            }
+        }
+        let obstacles = if query.min.x <= query.max.x {
+            self.mechanics.nav_solids_near(&query, false)
+        } else {
+            Vec::new()
+        };
+        let terrain_cfg = floor.terrain.or_else(|| rows::<Terrain>(world).1.first().copied());
+        self.nav_snap_ver = self.nav_snap_ver.wrapping_add(1).max(1);
+        let snap = Arc::new(NavSnapshot {
+            version: self.nav_snap_ver,
+            dirty,
+            replaces: true,
+            obstacles,
+            squares: floor.squares.clone(),
+            terrain: terrain_cfg,
+            edits: floor.edits.clone(),
+            far_tiles: Mutex::new(BTreeMap::new()),
+        });
+        drop(floor);
+        *self.nav.0.borrow_mut() = Some(snap);
+        self.last_nav_ver = nav_ver;
+        self.last_floor_ver = floor_ver;
+        self.last_had_nav = true;
     }
 
     /// Tells the smoke what happened in this tick. Without physics it flows too, but through everything.
@@ -145,6 +534,52 @@ fn broken_shape(pattern: &Pattern) -> Shape {
     }
 }
 
+/// Builds an 11-bone articulated humanoid matching `Ragdoll::humanoid_template(1.0)` rest pose.
+fn humanoid_shape() -> Shape {
+    let mut out = Shape { has_morphs: true, ..Shape::default() };
+    let tmpl = Ragdoll::humanoid_template(1.0);
+    for (bone, spec) in tmpl.iter().enumerate() {
+        let base = out.positions.len() as u32;
+        let (xform_p, xform_q) = (spec.position, spec.rotation);
+        let add_box = |out: &mut Shape, h: Vec3| {
+            let faces = [
+                (Vec3::X, [Vec3::new(h.x, -h.y, -h.z), Vec3::new(h.x, -h.y, h.z), Vec3::new(h.x, h.y, h.z), Vec3::new(h.x, h.y, -h.z)]),
+                (-Vec3::X, [Vec3::new(-h.x, -h.y, h.z), Vec3::new(-h.x, -h.y, -h.z), Vec3::new(-h.x, h.y, -h.z), Vec3::new(-h.x, h.y, h.z)]),
+                (Vec3::Y, [Vec3::new(-h.x, h.y, h.z), Vec3::new(h.x, h.y, h.z), Vec3::new(h.x, h.y, -h.z), Vec3::new(-h.x, h.y, -h.z)]),
+                (-Vec3::Y, [Vec3::new(-h.x, -h.y, -h.z), Vec3::new(h.x, -h.y, -h.z), Vec3::new(h.x, -h.y, h.z), Vec3::new(-h.x, -h.y, h.z)]),
+                (Vec3::Z, [Vec3::new(-h.x, -h.y, h.z), Vec3::new(h.x, -h.y, h.z), Vec3::new(h.x, h.y, h.z), Vec3::new(-h.x, h.y, h.z)]),
+                (-Vec3::Z, [Vec3::new(h.x, -h.y, -h.z), Vec3::new(-h.x, -h.y, -h.z), Vec3::new(-h.x, h.y, -h.z), Vec3::new(h.x, h.y, -h.z)]),
+            ];
+            for (n, quad) in faces {
+                let first = out.positions.len() as u32;
+                let wn = (xform_q * n).normalize();
+                for p in quad {
+                    out.positions.push(xform_p + xform_q * p);
+                    out.normals.push(wn);
+                    out.uvs.push(Vec2::ZERO);
+                    out.colors.push(Vec4::ONE);
+                    out.joints.push([bone as u16, 0, 0, 0]);
+                    out.weights.push(Vec4::new(1.0, 0.0, 0.0, 0.0));
+                }
+                out.triangles.push([first, first + 1, first + 2]);
+                out.triangles.push([first, first + 2, first + 3]);
+            }
+        };
+        let half = spec.shape.local_bounds().half();
+        let tint = match bone {
+            0 => Vec4::new(0.25, 0.3, 0.45, 1.0),
+            1 => Vec4::new(0.75, 0.32, 0.18, 1.0),
+            2 => Vec4::new(0.92, 0.78, 0.65, 1.0),
+            _ => Vec4::new(0.35, 0.45, 0.62, 1.0),
+        };
+        add_box(&mut out, half);
+        for c in &mut out.colors[base as usize..] {
+            *c = tint;
+        }
+    }
+    out
+}
+
 impl System for Physics {
     fn name(&self) -> &'static str {
         "physics"
@@ -162,9 +597,12 @@ impl System for Physics {
                 size: s.tile.size,
                 heights: &s.tile.heights,
             }));
+            drop(floor);
             self.mechanics.step(world, around.pool, around.dt);
             self.show_broken(true);
+            self.show_ragdolls(world, true);
         }
+        self.update_nav_bridge(world);
         self.show_air(world, around.dt);
         self.show_water(world, around.dt, true);
     }
@@ -181,6 +619,11 @@ impl System for Physics {
         self.is_on = !is_flat_world(world);
         self.mechanics.load(world, bytes)?;
         self.show_broken(false);
+        self.show_ragdolls(world, false);
+        self.last_nav_ver = u64::MAX;
+        self.last_floor_ver = u64::MAX;
+        self.last_sleep_rubble.clear();
+        self.last_had_nav = false;
         self.library.air(|air| air.clear());
         self.show_water(world, 1.0 / 60.0, false);
         Ok(())
@@ -225,8 +668,16 @@ impl System for Physics2D {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct Creatures(Minds);
+pub(crate) struct Creatures {
+    minds: Minds,
+    nav: NavBridge,
+}
+
+impl Creatures {
+    pub fn new(nav: NavBridge) -> Creatures {
+        Creatures { minds: Minds::new(), nav }
+    }
+}
 
 impl System for Creatures {
     fn name(&self) -> &'static str {
@@ -234,7 +685,9 @@ impl System for Creatures {
     }
 
     fn step(&mut self, world: &mut World, around: &Around) {
-        self.0.step_with(world, around.pool, around.dt, Some(&|who, whom, from, to| {
+        let snap = self.nav.0.borrow().clone();
+        let geo = snap.as_deref().map(|g| g as &dyn NavGeometry);
+        self.minds.step_with_geo(world, around.pool, around.dt, Some(&|who, whom, from, to| {
             let way = to - from;
             let reach = way.length();
             if reach < 1e-4 {
@@ -242,19 +695,19 @@ impl System for Creatures {
             }
             let ask = RayAsk { from, direction: way / reach, reach, ignore: who };
             around.ray(&ask).is_none_or(|hit| hit.entity == whom)
-        }));
+        }), geo);
     }
 
     fn save(&self) -> Vec<u8> {
-        self.0.save()
+        self.minds.save()
     }
 
     fn load(&mut self, world: &World, bytes: &[u8]) -> Result<()> {
         if bytes.is_empty() {
-            self.0 = Minds::new();
+            self.minds = Minds::new();
             return Ok(());
         }
-        self.0.load(world, bytes)
+        self.minds.load(world, bytes)
     }
 }
 
@@ -276,5 +729,32 @@ mod tests {
             assert!(part.cluster_count > 0 && part.skin_index == 0);
             assert_eq!(model.cooked.joints().len(), part.vertex_count as usize);
         }
+    }
+
+    #[test]
+    fn humanoid_has_eleven_bones_and_nav_queries_far_terrain() {
+        let library = Library::default();
+        library.put(HUMANOID_SHAPE, &humanoid_shape()).unwrap();
+        let model = library.get(HUMANOID_SHAPE, true).unwrap().unwrap();
+        assert_eq!(model.cooked.skins()[0].joint_count, 11);
+        let snap = NavSnapshot {
+            version: 1,
+            dirty: Vec::new(),
+            replaces: true,
+            obstacles: Vec::new(),
+            squares: Vec::new(),
+            terrain: Some(Terrain { kind: 1, height: 140.0, seed: 4, cell_size: 1.0, size: 33, ..Terrain::default() }),
+            edits: Arc::new(Vec::new()),
+            far_tiles: Mutex::new(BTreeMap::new()),
+        };
+        let mut verts = Vec::new();
+        let mut indices = Vec::new();
+        let mut areas = Vec::new();
+        snap.write_triangles(
+            Aabb { min: Vec3::new(60.0, -1000.0, 60.0), max: Vec3::new(68.0, 1000.0, 68.0) },
+            &mut verts, &mut indices, &mut areas,
+        );
+        assert!(!indices.is_empty(), "far terrain > 24 m must emit nav triangles");
+        assert!(verts.iter().all(|v| v.y.is_finite()));
     }
 }

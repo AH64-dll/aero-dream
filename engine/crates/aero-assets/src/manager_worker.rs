@@ -27,6 +27,11 @@ pub(crate) enum WorkerEvent {
     Picture { name: String, made: std::result::Result<PathBuf, String> },
 }
 
+pub(crate) enum PictureTask {
+    Model(crate::model_tex::TextureJob),
+    Paint { recipe: String, size: u32, names: [String; 3] },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FileStamp {
     pub len: u64,

@@ -4,6 +4,7 @@ use crate::index::FolderIndex;
 use crate::manager_worker::{spawn_loader, spawn_watcher, stat_file, LoadReq, WatchedEntry, WorkerEvent};
 use crate::manifest::StatManifest;
 use crate::model_tex::{TextureCook, TextureJob};
+use crate::paint_tex::{cook_painted_material, paint_atex_names, paint_cache_key};
 use crate::types::*;
 use aero_jobs::Pool;
 use std::collections::BTreeMap;
@@ -49,7 +50,7 @@ pub struct Assets {
     by_query: BTreeMap<String, Handle>,
     req_tx: Sender<LoadReq>,
     pictures: BTreeMap<String, PictureFile>,
-    picture_tx: Sender<TextureJob>,
+    picture_tx: Sender<crate::manager_worker::PictureTask>,
     picture_thread: Option<JoinHandle<()>>,
     evt_rx: Receiver<WorkerEvent>,
     watched: Arc<Mutex<BTreeMap<String, WatchedEntry>>>,
@@ -90,16 +91,31 @@ impl Assets {
         );
 
         // Pictures take much longer than triangles, so they wait in a line of their own.
-        let (picture_tx, picture_rx) = mpsc::channel::<TextureJob>();
+        let (picture_tx, picture_rx) = mpsc::channel::<crate::manager_worker::PictureTask>();
         let (made_tx, picture_stop, picture_cache) = (evt_tx.clone(), stop.clone(), picture_cache);
         let picture_thread = std::thread::spawn(move || {
             let pool = Pool::for_this_machine();
             let mut cook = TextureCook::default();
             while !picture_stop.load(Ordering::Acquire) {
                 match picture_rx.recv_timeout(Duration::from_millis(100)) {
-                    Ok(job) => {
+                    Ok(crate::manager_worker::PictureTask::Model(job)) => {
                         for (name, made) in cook.run(&job, &picture_cache, &pool) {
                             let _ = made_tx.send(WorkerEvent::Picture { name, made });
+                        }
+                    }
+                    Ok(crate::manager_worker::PictureTask::Paint { recipe, size, names }) => {
+                        match cook_painted_material(&recipe, size, &picture_cache, &pool) {
+                            Ok(paths) => {
+                                for (name, path) in names.into_iter().zip(paths) {
+                                    let _ = made_tx.send(WorkerEvent::Picture { name, made: Ok(path) });
+                                }
+                            }
+                            Err(e) => {
+                                let msg = e.to_string();
+                                for name in names {
+                                    let _ = made_tx.send(WorkerEvent::Picture { name, made: Err(msg.clone()) });
+                                }
+                            }
                         }
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => cook.rest(),
@@ -362,9 +378,33 @@ impl Assets {
                 self.pictures.entry(name.clone()).or_insert(PictureFile::Waiting);
             }
             let path = self.folder.join(&slot.rel_path);
-            let _ = self.picture_tx.send(TextureJob { key: model.key.clone(), path, model: model.model.clone(), wanted });
+            let job = TextureJob { key: model.key.clone(), path, model: model.model.clone(), wanted };
+            let _ = self.picture_tx.send(crate::manager_worker::PictureTask::Model(job));
         }
         names.map(|n| n.map_or(PictureFile::None, |n| self.pictures[&n].clone()))
+    }
+
+    /// Generates and caches `[albedo, normal, surface, none]` BC7/BC5 `ATEX` maps for an `aero-paint` recipe.
+    /// Non-blocking: returns `Waiting` until the worker thread finishes, or `Broken` on bad syntax.
+    pub fn paint_pictures(&mut self, recipe: &str, size: u32) -> [PictureFile; 4] {
+        let key = paint_cache_key(recipe, size);
+        let names = paint_atex_names(&key);
+        if names.iter().any(|n| !self.pictures.contains_key(n)) {
+            for name in &names {
+                self.pictures.entry(name.clone()).or_insert(PictureFile::Waiting);
+            }
+            let _ = self.picture_tx.send(crate::manager_worker::PictureTask::Paint {
+                recipe: recipe.to_string(),
+                size,
+                names: names.clone(),
+            });
+        }
+        [
+            self.pictures[&names[0]].clone(),
+            self.pictures[&names[1]].clone(),
+            self.pictures[&names[2]].clone(),
+            PictureFile::None,
+        ]
     }
 
     pub fn model_cooked(&self, h: Handle) -> Option<&crate::amod::CookedModelData> {

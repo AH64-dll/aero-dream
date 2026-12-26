@@ -184,6 +184,16 @@ impl Show {
         let name = |s: &Sight| seen(&game.world, s, None).map(|s| s.name);
         let name: Option<&dyn Fn(&Sight) -> Option<String>> = if shot.names { Some(&name) } else { None };
         self.renderer.waits = true;
+        if shot.in_words {
+            let own = self.player_in_view(&game.world, &eye).filter(|_| from.is_none());
+            let all = std::cell::RefCell::new(Vec::new());
+            let note = |s: &Sight| {
+                all.borrow_mut().extend(seen(&game.world, s, own));
+                None
+            };
+            Picture::named(&mut self.gpu, &mut self.renderer, &self.scene, &eye, [shot.width, height], Some(&note))?;
+            return Ok(aero_game::sight(&all.borrow()));
+        }
         let picture = Picture::named(&mut self.gpu, &mut self.renderer, &self.scene, &eye, [shot.width, height], name)?;
         let png = encode_png(picture.width, picture.height, PngColor::Rgba, &picture.pixels).map_err(|e| e.to_string())?;
         // Old ones are written over, so that a long session doesn't fill the disk.

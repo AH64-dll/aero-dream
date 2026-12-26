@@ -1,6 +1,6 @@
 use crate::hands::Hands;
 use crate::ground::{Floor, Ground};
-use crate::physics::{Creatures, Physics, Physics2D};
+use crate::physics::{Creatures, NavBridge, Physics, Physics2D};
 use crate::show::Show;
 use crate::{Result, Setup};
 use aero_game::{guard, After, Folder, Game, Pace};
@@ -52,10 +52,11 @@ impl Running {
         let mut game = Game::new(kept, Pool::new((cores / 2).clamp(1, 8)))?;
         let library = aero_render::Library::open(&setup.folder);
         let floor = Floor::default();
+        let nav = NavBridge::default();
         game.add_system(Box::new(Ground::new(library.clone(), floor.clone())));
-        game.add_system(Box::new(Physics::new(library.clone(), floor)));
+        game.add_system(Box::new(Physics::new(library.clone(), floor.clone(), nav.clone())));
         game.add_system(Box::<Physics2D>::default());
-        game.add_system(Box::<Creatures>::default());
+        game.add_system(Box::new(Creatures::new(nav)));
         game.add_system(Box::new(crate::animation::Playback { library: library.clone() }));
         let (sound, speaker) = crate::sound::open(setup)?;
         game.add_system(sound);

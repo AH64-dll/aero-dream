@@ -42,6 +42,7 @@ struct Inner {
     pictures: BTreeMap<String, [Option<Handle>; 3]>,
     pool: Option<Pool>,
     broken: BTreeMap<u32, Broken>,
+    ragdolls: BTreeMap<u32, Broken>,
     air: AirPlan,
     water: WaterPlan,
     ground: GroundPlan,
@@ -154,6 +155,17 @@ impl Library {
         }).collect();
     }
 
+    /// World-space bone poses `(rot, pos)` for active or standing-up ragdolls.
+    /// `follows` interpolates smoothly from the previous tick's poses.
+    pub fn set_ragdolls(&self, list: impl Iterator<Item = (Entity, Vec<(Quat, Vec3)>)>, follows: bool) {
+        let mut inner = self.0.borrow_mut();
+        let mut old = std::mem::take(&mut inner.ragdolls);
+        inner.ragdolls = list.map(|(entity, now)| {
+            let last = old.remove(&entity.index).filter(|o| follows && o.entity == entity && o.now.len() == now.len());
+            (entity.index, Broken { entity, shape: String::new(), before: last.map_or_else(|| now.clone(), |o| o.now), now })
+        }).collect();
+    }
+
     /// Where smoke is, and what happened to it since the last picture. Whoever knows what is solid tells it in each tick.
     pub fn air<T>(&self, f: impl FnOnce(&mut AirPlan) -> T) -> T {
         f(&mut self.0.borrow_mut().air)
@@ -178,6 +190,10 @@ impl Library {
 
     pub(crate) fn with_broken<T>(&self, entity: Entity, f: impl FnOnce(&Broken) -> T) -> Option<T> {
         self.0.borrow().broken.get(&entity.index).filter(|b| b.entity == entity).map(f)
+    }
+
+    pub(crate) fn with_ragdoll<T>(&self, entity: Entity, f: impl FnOnce(&Broken) -> T) -> Option<T> {
+        self.0.borrow().ragdolls.get(&entity.index).filter(|r| r.entity == entity).map(f)
     }
 
     /// All its triangles in the rest pose, for physics. Waits until it is loaded.

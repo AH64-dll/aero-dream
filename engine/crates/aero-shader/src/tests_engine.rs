@@ -281,3 +281,89 @@ void main() {
         assert_eq!(env.read_u32s(0, 0), [5, 8, 2, 3, 1, 100 + 2 + 100, 1 + 10 + 10 + 2, 0], "optimize: {optimize}");
     }
 }
+
+#[test]
+fn inout_struct_member_and_array_element_valid_and_exact() {
+    let src = r#"#version 460
+layout(local_size_x = 1) in;
+layout(set=0,binding=0,std430) buffer O { uint res[4]; } o;
+struct Pair { uint a; uint b; };
+void bump(inout uint x, uint d) { x = x * 2u + d; }
+void swap_u(inout uint x, inout uint y) { uint t = x; x = y; y = t; }
+void main() {
+    Pair p = Pair(3u, 5u);
+    bump(p.a, 1u);
+    bump(p.b, 2u);
+    uint arr[2];
+    arr[0] = p.a;
+    arr[1] = p.b;
+    swap_u(arr[0], arr[1]);
+    o.res[0] = p.a;
+    o.res[1] = p.b;
+    o.res[2] = arr[0];
+    o.res[3] = arr[1];
+}
+"#;
+    for optimize in [false, true] {
+        let made = compile(src, "inout_mem.comp", Stage::Compute, &Options { optimize, ..Options::default() }, None)
+            .unwrap_or_else(|e| panic!("inout compile opt={optimize}: {e}"));
+        validate(&made.spirv).unwrap_or_else(|e| panic!("inout validate opt={optimize}: {e:?}"));
+        crate::tests::spirv_val_check(&made.spirv, &format!("inout_mem_{optimize}"));
+        let mut env = interp::DispatchEnv::new();
+        env.write_u32s(0, 0, &[0; 4]);
+        interp::run_compute(&made.spirv, [1, 1, 1], &mut env).expect("runs");
+        assert_eq!(env.read_u32s(0, 0), [7, 12, 12, 7], "optimize={optimize}");
+    }
+}
+
+#[test]
+fn sroa_unroll_and_branch_hoist_match_unopt() {
+    let src = r#"#version 460
+layout(local_size_x = 1) in;
+layout(set=0,binding=0,std430) buffer IO { uint a[4]; } io;
+struct Acc { uint x; uint y; };
+void main() {
+    Acc acc = Acc(io.a[0], io.a[1]);
+    for (uint i = 0u; i < 4u; i++) {
+        acc.x += i * 3u + 1u;
+        acc.y ^= acc.x + i;
+    }
+    uint s = io.a[2] + io.a[3];
+    uint outv;
+    if ((io.a[0] & 1u) != 0u) {
+        uint c = (s * 7u) ^ 0x55u;
+        outv = c + acc.x;
+    } else {
+        uint c = (0x55u ^ (s * 7u));
+        outv = c + acc.y;
+    }
+    io.a[0] = acc.x;
+    io.a[1] = acc.y;
+    io.a[2] = outv;
+}
+"#;
+    let unopt = compile(src, "opt3", Stage::Compute, &Options { optimize: false, debug_info: false, ..Options::default() }, None).expect("unopt");
+    let opt = compile(src, "opt3", Stage::Compute, &Options { optimize: true, debug_info: false, ..Options::default() }, None).expect("opt");
+    validate(&opt.spirv).expect("validate");
+    crate::tests::spirv_val_check(&opt.spirv, "opt3");
+    let vars_of = |w: &[u32]| {
+        let (mut i, mut n) = (5usize, 0usize);
+        while i < w.len() && (w[i] >> 16) > 0 { if (w[i] & 0xffff) == 59 { n += 1; } i += (w[i] >> 16) as usize; }
+        n
+    };
+    let loops_of = |w: &[u32]| {
+        let (mut i, mut n) = (5usize, 0usize);
+        while i < w.len() && (w[i] >> 16) > 0 { if (w[i] & 0xffff) == 246 { n += 1; } i += (w[i] >> 16) as usize; }
+        n
+    };
+    assert!(vars_of(&opt.spirv) < vars_of(&unopt.spirv), "expected SROA to drop OpVariables: {} -> {}", vars_of(&unopt.spirv), vars_of(&opt.spirv));
+    assert_eq!(loops_of(&opt.spirv), 0, "expected small loop to unroll");
+    for inp in [[3u32, 9, 5, 11], [4u32, 2, 7, 13]] {
+        let (mut e1, mut e2) = (interp::DispatchEnv::new(), interp::DispatchEnv::new());
+        e1.write_u32s(0, 0, &inp);
+        e2.write_u32s(0, 0, &inp);
+        interp::run_compute(&unopt.spirv, [1, 1, 1], &mut e1).expect("unopt");
+        interp::run_compute(&opt.spirv, [1, 1, 1], &mut e2).expect("opt");
+        assert_eq!(e1.read_u32s(0, 0), e2.read_u32s(0, 0), "input {inp:?}");
+    }
+}

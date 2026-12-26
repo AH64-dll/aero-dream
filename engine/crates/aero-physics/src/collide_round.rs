@@ -96,6 +96,176 @@ pub(crate) fn round_cast(p: Vec3, q: Vec3, radius: f32, way: Vec3, tri: &Triangl
     None
 }
 
+/// Analytical cylinder-vs-triangle contact without EPA: tests face normal, axis, edge crosses,
+/// and projects cap rim points or side line contacts onto the triangle plane.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn cylinder_triangle(
+    pa: Vec3, ra: Quat, half_height: f32, radius: f32,
+    tri: &Triangle, spec: f32, id: u32,
+) -> Option<Manifold> {
+    let [a, b, c] = tri.corners;
+    let tn = tri.normal;
+    let axis = ra * Vec3::Y;
+    let tri_center = (a + b + c) * (1.0 / 3.0);
+    // Support radius of cylinder along unit direction `dir`.
+    let cyl_reach = |dir: Vec3| -> f32 {
+        let da = axis.dot(dir).abs();
+        let perp = (1.0 - da * da).max(0.0).sqrt();
+        half_height * da + radius * perp
+    };
+    let d_tri = tn.dot(pa - a);
+    let r_tri = cyl_reach(tn);
+    if d_tri > r_tri + spec || d_tri < -r_tri - 0.5 {
+        return None;
+    }
+    let tri_proj = |dir: Vec3| -> (f32, f32) {
+        let d0 = dir.dot(a);
+        let d1 = dir.dot(b);
+        let d2 = dir.dot(c);
+        (d0.min(d1).min(d2), d0.max(d1).max(d2))
+    };
+    // Exact SAT against cylinder axis and edge-cross axes.
+    let mut best_sep = d_tri - r_tri;
+    let mut best_n = tn;
+    let test_axis = |cand: Vec3, best_sep: &mut f32, best_n: &mut Vec3| -> bool {
+        let len2 = cand.length_squared();
+        if len2 < 1e-8 {
+            return true;
+        }
+        let mut n = cand * (1.0 / len2.sqrt());
+        if n.dot(pa - tri_center) < 0.0 {
+            n = -n;
+        }
+        let (tmin, tmax) = tri_proj(n);
+        let pc = n.dot(pa);
+        let rc = cyl_reach(n);
+        let sep = (pc - rc - tmax).max(tmin - (pc + rc));
+        if sep > spec {
+            return false;
+        }
+        // Only override face normal when strictly more separating and upward-facing.
+        if sep > *best_sep + 0.002 && n.dot(tn) > 0.1 {
+            *best_sep = sep;
+            *best_n = n;
+        }
+        true
+    };
+    if !test_axis(axis, &mut best_sep, &mut best_n) {
+        return None;
+    }
+    for (p0, p1) in [(a, b), (b, c), (c, a)] {
+        let e = p1 - p0;
+        if !test_axis(axis.cross(e), &mut best_sep, &mut best_n) {
+            return None;
+        }
+        let edge_n = tn.cross(e);
+        if !test_axis(edge_n, &mut best_sep, &mut best_n) {
+            return None;
+        }
+    }
+    let abs_a = axis.dot(tn).abs();
+    let code = id.wrapping_mul(16) | 0x5000_0000;
+    let mut m = Manifold::empty();
+    m.normal = -best_n;
+    let push_if = |cands: &mut [ContactPoint; 12], cnt: &mut usize, wp: Vec3, cid: u32| {
+        let dist = tn.dot(wp - a);
+        if dist <= spec && dist >= -0.5 {
+            let on = wp - tn * dist;
+            if (closest_point_triangle(on, a, b, c) - on).length_squared() < 1e-4 && *cnt < 12 {
+                cands[*cnt] = ContactPoint { point_a: wp, point_b: on, separation: dist, id: code | cid };
+                *cnt += 1;
+            }
+        }
+    };
+    let blank = ContactPoint { point_a: Vec3::ZERO, point_b: Vec3::ZERO, separation: 0.0, id: 0 };
+    let mut cands = [blank; 12];
+    let mut cnt = 0usize;
+    let (u, v) = axis.basis();
+    let down_sign = if axis.dot(tn) >= 0.0 { -1.0 } else { 1.0 };
+    let cap_c = pa + axis * (half_height * down_sign);
+    if abs_a > 0.92 {
+        // Upright cap: sample 4 rim points around the base + triangle corners inside disk.
+        let mut ang_u = u;
+        let mut ang_v = v;
+        if ang_u.length_squared() < 1e-6 {
+            ang_u = Vec3::X;
+            ang_v = Vec3::Z;
+        }
+        for k in 0..4 {
+            let (s, cs) = match k { 0 => (0.0, 1.0), 1 => (1.0, 0.0), 2 => (0.0, -1.0), _ => (-1.0, 0.0) };
+            push_if(&mut cands, &mut cnt, cap_c + (ang_u * cs + ang_v * s) * radius, k);
+        }
+        for (k, corner) in [a, b, c].into_iter().enumerate() {
+            let rel = corner - cap_c;
+            let flat = rel - axis * rel.dot(axis);
+            if flat.length_squared() <= radius * radius + 1e-4 {
+                let d_plane = rel.dot(axis * down_sign);
+                if d_plane <= half_height * 2.0 + spec {
+                    let wp = corner - tn * tn.dot(corner - cap_c - axis * (half_height * -down_sign * 0.0));
+                    let on_cyl = cap_c + flat;
+                    let sep = tn.dot(on_cyl - corner);
+                    if sep <= spec && sep >= -0.5 && cnt < 12 {
+                        let _ = wp;
+                        cands[cnt] = ContactPoint { point_a: on_cyl, point_b: corner, separation: sep, id: code | (8 + k as u32) };
+                        cnt += 1;
+                    }
+                }
+            }
+        }
+    } else if abs_a < 0.25 {
+        // Lying on its side: contact along the lowest generator line from end to end.
+        let rad_dir = (axis.cross(tn).cross(axis)).normalize_or(-tn);
+        let rad_dir = if rad_dir.dot(tn) > 0.0 { -rad_dir } else { rad_dir };
+        let p0 = pa - axis * half_height + rad_dir * radius;
+        let p1 = pa + axis * half_height + rad_dir * radius;
+        push_if(&mut cands, &mut cnt, p0, 0);
+        push_if(&mut cands, &mut cnt, p1, 1);
+        if cnt < 2 {
+            let (on_l, on_t) = match near(pa - axis * half_height, pa + axis * half_height, tri) {
+                Near::Through(low, deep) => (low + tn * (-radius), low + tn * deep),
+                Near::Apart(ol, ot, _) => (ol + (ot - ol).normalize_or(-tn) * radius, ot),
+            };
+            let sep = (on_t - on_l).dot(-best_n);
+            if sep <= spec && sep >= -0.5 && cnt < 12 {
+                cands[cnt] = ContactPoint { point_a: on_l, point_b: on_t, separation: sep, id: code | 2 };
+                cnt += 1;
+            }
+        }
+    } else {
+        // Tilted: deepest point on lower cap rim toward triangle.
+        let perp = (axis.cross(tn).cross(axis)).normalize_or(u);
+        let rim = cap_c + if perp.dot(tn) > 0.0 { -perp * radius } else { perp * radius };
+        push_if(&mut cands, &mut cnt, rim, 0);
+    }
+    if cnt == 0 {
+        let p0 = pa - axis * half_height;
+        let p1 = pa + axis * half_height;
+        let (on_l, on_t, far) = match near(p0, p1, tri) {
+            Near::Through(low, deep) => (low, low + tn * deep, -deep),
+            Near::Apart(ol, ot, f) => (ol, ot, f),
+        };
+        let radial_axis = (on_t - on_l).normalize_or(-tn);
+        let support_r = {
+            let da = axis.dot(radial_axis).abs();
+            let perp = (1.0 - da * da).max(0.0).sqrt();
+            radius * perp
+        };
+        let sep = far - support_r;
+        if sep > spec {
+            return None;
+        }
+        let mut normal = if far > 1e-6 { (on_t - on_l) / far } else { -tn };
+        if (-normal).dot(tn) > 0.6 {
+            normal = -tn;
+        }
+        m.normal = normal;
+        m.push(ContactPoint { point_a: on_l + normal * support_r, point_b: on_t, separation: sep, id: code | 15 });
+        return Some(m);
+    }
+    crate::collide_mesh::reduce_to_four(&mut cands[..cnt], m.normal, &mut m);
+    if m.count == 0 { None } else { Some(m) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -344,6 +344,11 @@ impl Renderer {
         for item in &scene.items {
             let broken = self.library.with_broken(item.entity, |b| (b.shape.clone(), b.pieces(part).collect::<Vec<_>>()));
             let broken = broken.filter(|b| self.stocks.contains_key(&b.0));
+            let ragdoll = if broken.is_none() {
+                self.library.with_ragdoll(item.entity, |r| r.pieces(part).collect::<Vec<_>>())
+            } else {
+                None
+            };
             let name = broken.as_ref().map_or(&scene.shapes[item.shape as usize], |b| &b.0);
             let Some(place) = scene.place(item.entity, part) else { continue };
             let Some(stock) = self.stocks.get(name) else { continue };
@@ -378,6 +383,10 @@ impl Renderer {
                 // Each piece has its own place in the world.
                 entity = Mat4::IDENTITY;
                 self.poses[0].world.iter_mut().skip(1).zip(pieces).for_each(|(to, from)| *to = *from);
+            } else if let Some(bones) = &ragdoll {
+                if model.rig.apply_world_joints(&model.cooked, &mut self.poses[0], bones) {
+                    entity = Mat4::IDENTITY;
+                }
             }
             let index = item.entity.index as usize;
             if targets.moved.len() <= index {
@@ -385,7 +394,7 @@ impl Renderer {
             }
             let (generation, old_first, old_count) = targets.moved[index];
             let count = stock.meshes.len() as u32;
-            let was_there = generation == item.entity.generation && targets.frames > 0 && old_count == count && broken.is_none();
+            let was_there = generation == item.entity.generation && targets.frames > 0 && old_count == count && broken.is_none() && ragdoll.is_none();
             targets.moved[index] = (item.entity.generation, rows_now.len() as u32, count);
             for number in 0..count {
                 let stock = &self.stocks[name];

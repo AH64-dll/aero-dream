@@ -8,6 +8,7 @@
 //! ```
 pub mod a11y;
 pub mod draw;
+pub mod font_face;
 pub mod input;
 pub mod layout;
 pub mod motion;
@@ -23,6 +24,7 @@ pub mod world;
 
 pub use a11y::{A11yNode, A11yTree, Role};
 pub use draw::{BlurRequest, DrawGlyph, DrawList, DrawPath, DrawQuad, Path, PathCmd, Rect};
+pub use font_face::{has_arabic, AeroFont};
 pub use input::{hit_test, move_focus, FocusDir, InputEvent, InputState, Key, UiEvent};
 pub use layout::{Anchor, Edges, LayoutMode, LayoutSpec, NodeId, SizeVal, UiNode, UiTree};
 pub use motion::{AnimProp, Easing, MotionState, Spring, TextEffect, Transition, Tween};

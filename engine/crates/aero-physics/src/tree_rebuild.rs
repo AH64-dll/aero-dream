@@ -55,12 +55,50 @@ impl DynamicTree {
             self.topo_valid = false;
             changed.iter().for_each(|(proxy, fat)| self.put(*proxy, *fat));
         } else {
-            changed.iter().for_each(|(proxy, fat)| self.nodes[*proxy as usize].set_bounds(*fat));
             self.stale += 1;
             if self.stale > FITS {
+                changed.iter().for_each(|(proxy, fat)| self.nodes[*proxy as usize].set_bounds(*fat));
                 self.build_whole();
+            } else if !shrink {
+                // Grow only dirty ancestors until reaching one that already encloses `fat`.
+                for &(proxy, fat) in &changed {
+                    self.nodes[proxy as usize].set_bounds(fat);
+                    let mut p = self.meta[proxy as usize].parent;
+                    while p != NULL_NODE {
+                        let n = &mut self.nodes[p as usize];
+                        let old = n.bounds();
+                        let next = old.join(fat);
+                        if old.min == next.min && old.max == next.max {
+                            break;
+                        }
+                        n.set_bounds(next);
+                        p = self.meta[p as usize].parent;
+                    }
+                }
             } else {
-                self.fit_whole();
+                // Refit only ancestors of changed leaves, deepest-first by height.
+                self.rebuild_stack.clear();
+                for &(proxy, fat) in &changed {
+                    self.nodes[proxy as usize].set_bounds(fat);
+                    let mut p = self.meta[proxy as usize].parent;
+                    while p != NULL_NODE {
+                        if self.meta[p as usize].moved {
+                            break;
+                        }
+                        self.meta[p as usize].moved = true;
+                        self.rebuild_stack.push(p);
+                        p = self.meta[p as usize].parent;
+                    }
+                }
+                let meta = &self.meta;
+                self.rebuild_stack.sort_unstable_by_key(|&id| meta[id as usize].height);
+                for i in 0..self.rebuild_stack.len() {
+                    let id = self.rebuild_stack[i];
+                    self.meta[id as usize].moved = false;
+                    let n = self.nodes[id as usize];
+                    let both = self.nodes[n.c1 as usize].bounds().join(self.nodes[n.c2 as usize].bounds());
+                    self.nodes[id as usize].set_bounds(both);
+                }
             }
         }
         self.changed = changed;

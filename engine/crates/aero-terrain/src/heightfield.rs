@@ -1,9 +1,8 @@
-//! Tiled height fields generated from layered noise, stamps, and terraces, plus exact queries.
+//! Tiled height fields generated from multi-scale landforms, macro drainage, stamps, and terraces.
+use crate::landforms::{fine_detail, macro_base};
+use crate::macro_map::MacroMap;
 use aero_jobs::Pool;
 use aero_math::{Vec2, Vec3};
-
-/// Metres from the middle of the world within which islands rise.
-const ISLANDS: f32 = 600.0;
 
 /// One octave stack of procedural gradient noise contributing to terrain height.
 #[derive(Clone, Copy, Debug)]
@@ -117,6 +116,8 @@ pub struct TerrainTile {
     pub margin: usize,
     pub heights: Vec<f32>,
     pub wetness: Vec<f32>,
+    pub flow: Vec<f32>,
+    pub deposit: Vec<f32>,
     pub paint_layer: Vec<u8>,
     pub paint_amount: Vec<f32>,
 }
@@ -134,6 +135,8 @@ impl TerrainTile {
             margin: 0,
             heights: vec![base_height; n],
             wetness: vec![0.0; n],
+            flow: vec![0.0; n],
+            deposit: vec![0.0; n],
             paint_layer: vec![0; n],
             paint_amount: vec![0.0; n],
         }
@@ -269,6 +272,8 @@ impl TerrainTile {
             margin,
             heights,
             wetness: vec![0.0; n],
+            flow: vec![0.0; n],
+            deposit: vec![0.0; n],
             paint_layer: vec![0; n],
             paint_amount: vec![0.0; n],
         }
@@ -388,35 +393,81 @@ impl TerrainTile {
             margin: 0,
             heights: cut(&self.heights, self.size, m, size),
             wetness: cut(&self.wetness, self.size, m, size),
+            flow: cut(&self.flow, self.size, m, size),
+            deposit: cut(&self.deposit, self.size, m, size),
             paint_layer: cut(&self.paint_layer, self.size, m, size),
             paint_amount: cut(&self.paint_amount, self.size, m, size),
             ..*self
         }
     }
 
-    /// Generates a deterministic tile using a built-in [`TerrainKind`] preset.
+    /// Generates a deterministic tile using a built-in [`TerrainKind`] preset and cached macro drainage map.
     pub fn generate_kind(
         tx: i32, tz: i32, size: usize, cell_size: f32,
         margin: usize, kind: TerrainKind, max_height: f32, seed: u32, pool: &Pool,
     ) -> Self {
-        let (layers, terrace) = preset_for_kind(kind, max_height, seed);
-        let mut tile = Self::generate_wide(tx, tz, size, cell_size, margin, &layers, terrace, &[], pool);
-        if matches!(kind, TerrainKind::Islands) {
-            let o = tile.world_origin();
-            for iz in 0..tile.size {
-                let wz = o.z + iz as f32 * tile.cell_size;
-                for ix in 0..tile.size {
-                    let wx = o.x + ix as f32 * tile.cell_size;
-                    let r = ((wx * wx + wz * wz).sqrt() / ISLANDS).clamp(0.0, 1.5);
-                    let drop = (r - 0.55).max(0.0) * max_height * 0.9;
-                    let idx = iz * tile.size + ix;
-                    tile.heights[idx] = (tile.heights[idx] - drop).max(-max_height * 0.4);
-                    if tile.heights[idx] < 0.0 {
-                        tile.wetness[idx] = 1.0;
+        let s = size.clamp(5, 1025) + 2 * margin;
+        let cs = cell_size.max(0.05);
+        let spans = (s - 2 * margin - 1) as i64;
+        let base_wx = tx as i64 * spans - margin as i64;
+        let base_wz = tz as i64 * spans - margin as i64;
+        let total = s * s;
+        if matches!(kind, TerrainKind::Flat) {
+            return Self {
+                tx, tz, size: s, cell_size: cs, margin,
+                heights: vec![0.0; total], wetness: vec![0.0; total],
+                flow: vec![0.0; total], deposit: vec![0.0; total],
+                paint_layer: vec![0; total], paint_amount: vec![0.0; total],
+            };
+        }
+        let macro_map = MacroMap::get(kind, seed, max_height);
+        let mut heights = vec![0.0f32; total];
+        let mut wetness = vec![0.0f32; total];
+        let mut flow = vec![0.0f32; total];
+        let mut deposit = vec![0.0f32; total];
+        let threads = pool.threads().max(1);
+        let grain = (total / threads).max(s);
+        // Split output rows safely with matching index offsets for exact cross-thread determinism.
+        let mut rows: Vec<(usize, &mut [f32], &mut [f32], &mut [f32], &mut [f32])> = Vec::new();
+        let (mut hr, mut wr, mut fr, mut dr) = (&mut heights[..], &mut wetness[..], &mut flow[..], &mut deposit[..]);
+        let mut off = 0usize;
+        while !hr.is_empty() {
+            let take = grain.min(hr.len());
+            let (hc, hrest) = hr.split_at_mut(take);
+            let (wc, wrest) = wr.split_at_mut(take);
+            let (fc, frest) = fr.split_at_mut(take);
+            let (dc, drest) = dr.split_at_mut(take);
+            rows.push((off, hc, wc, fc, dc));
+            (hr, wr, fr, dr) = (hrest, wrest, frest, drest);
+            off += take;
+        }
+        pool.slices(&mut rows, 1, |_, chunks| {
+            for (start, hc, wc, fc, dc) in chunks.iter_mut() {
+                for k in 0..hc.len() {
+                    let idx = *start + k;
+                    let ix = idx % s;
+                    let iz = idx / s;
+                    let wx = (base_wx + ix as i64) as f32 * cs;
+                    let wz = (base_wz + iz as i64) as f32 * cs;
+                    let base = macro_base(kind, wx, wz, max_height, seed);
+                    let m = macro_map.sample(wx, wz);
+                    let detail = fine_detail(kind, wx, wz, max_height, seed, m.slope, m.flow, m.deposit);
+                    let h = base.height + m.delta_h + detail;
+                    hc[k] = if h.is_finite() { h } else { 0.0 };
+                    let mut w = base.wet_hint.max(m.wetness);
+                    if matches!(kind, TerrainKind::Islands) && hc[k] < 0.5 {
+                        w = w.max(((0.5 - hc[k]) / 2.0 + 0.5).clamp(0.0, 1.0));
                     }
+                    wc[k] = w.clamp(0.0, 1.0);
+                    fc[k] = m.flow;
+                    dc[k] = base.scree_hint.max(m.deposit).clamp(0.0, 1.0);
                 }
             }
+        });
+        Self {
+            tx, tz, size: s, cell_size: cs, margin,
+            heights, wetness, flow, deposit,
+            paint_layer: vec![0; total], paint_amount: vec![0.0; total],
         }
-        tile
     }
 }

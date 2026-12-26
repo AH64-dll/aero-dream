@@ -391,7 +391,7 @@ impl Mechanics {
         let grid = &mut slot.grid;
         let [x, z] = grid.corner;
         let far = [x + grid.size[0] as f32 * grid.cell, z + grid.size[1] as f32 * grid.cell];
-        let bounds = Aabb { min: Vec3::new(x, bottom - 0.5, z), max: Vec3::new(far[0], top, far[1]) };
+        let bounds = Aabb { min: Vec3::new(x, bottom - 20.0, z), max: Vec3::new(far[0], top, far[1]) };
         let mut found = Vec::new();
         self.phys.overlap_aabb(&bounds, &QueryFilter { include_dynamic: false, ..Default::default() }, &mut found);
         found.sort_unstable_by_key(|b| b.index);
@@ -400,7 +400,9 @@ impl Mechanics {
         for b in &found {
             mix(b.index);
             mix(b.gen);
-            mix(self.phys.bodies.shape[b.index as usize].index);
+            let sid = self.phys.bodies.shape[b.index as usize];
+            mix(sid.index);
+            mix(sid.gen);
             let (at, turn) = (self.phys.position(*b).unwrap_or(Vec3::ZERO), self.phys.rotation(*b).unwrap_or(Quat::IDENTITY));
             [at.x, at.y, at.z, turn.x, turn.y, turn.z, turn.w].iter().for_each(|v| mix(v.to_bits()));
         }
@@ -409,6 +411,8 @@ impl Mechanics {
             return;
         }
         slot.ground_key = key;
+        // Direct heightfield samples (handles valleys, slopes, and dug pits cleanly without triangle allocs).
+        let mut hf_floor: Vec<f32> = Vec::new();
         // For each cell, from where to where something is solid.
         let mut spans: Vec<(u32, f32, f32)> = Vec::new();
         for body in found {
@@ -455,13 +459,25 @@ impl Mechanics {
                         surfaces(&mut spans, &all);
                     }
                     Shape::HeightField(field) => {
-                        let mut all = Vec::new();
-                        field.query_triangles(&field.local_bounds, &mut |a, b, c, n| {
-                            let is_up = (b - a).cross(c - a).dot(n) > 0.0;
-                            let t = if is_up { [a, b, c] } else { [a, c, b] };
-                            all.push(t.map(|p| at + turn * p));
-                        });
-                        surfaces(&mut spans, &all);
+                        let b = part.world_bounds(at, turn);
+                        let Some((low, high)) = grid.cells_in([b.min.x, b.min.z], [b.max.x, b.max.z]) else { return };
+                        if hf_floor.is_empty() {
+                            hf_floor.resize(grid.ground.len(), f32::NAN);
+                        }
+                        let inv_turn = turn.conjugate();
+                        for z in low[1]..=high[1] {
+                            for x in low[0]..=high[0] {
+                                let [mx, mz] = grid.middle(x, z);
+                                let loc = inv_turn * (Vec3::new(mx, at.y, mz) - at);
+                                if let Some((hy, _)) = field.sample(loc.x, loc.z) {
+                                    let wy = (at + turn * Vec3::new(loc.x, hy, loc.z)).y;
+                                    let ci = grid.at(x, z);
+                                    if hf_floor[ci].is_nan() || wy > hf_floor[ci] {
+                                        hf_floor[ci] = wy;
+                                    }
+                                }
+                            }
+                        }
                     }
                     _ => {
                         let b = part.world_bounds(at, turn);
@@ -480,8 +496,9 @@ impl Mechanics {
         }
         spans.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
         let mut next = 0;
+        let min_pit = bottom - 20.0;
         for i in 0..grid.ground.len() {
-            let mut height = bottom;
+            let mut height = hf_floor.get(i).copied().filter(|h| !h.is_nan()).map_or(bottom, |h| h.max(min_pit));
             while next < spans.len() && spans[next].0 as usize == i {
                 let (_, low, high) = spans[next];
                 // What hangs above the ground lets water through.

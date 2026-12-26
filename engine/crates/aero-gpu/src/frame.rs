@@ -290,3 +290,84 @@ impl Gpu {
         &self.frames.timings
     }
 }
+
+impl<'a> Commands<'a> {
+    /// Copies one mip level of one layer from `src` to `dst` directly on the GPU.
+    pub fn copy_image(
+        &mut self,
+        src: &Image,
+        src_mip: u32,
+        src_layer: u32,
+        dst: &Image,
+        dst_mip: u32,
+        dst_layer: u32,
+    ) -> Result<()> {
+        let sd = &src.desc;
+        let dd = &dst.desc;
+        if sd.format != dd.format {
+            return Err("copy_image formats must match".into());
+        }
+        if src_mip >= sd.mips || src_layer >= sd.layers {
+            return Err(format!("copy_image src mip {src_mip} layer {src_layer} out of range"));
+        }
+        if dst_mip >= dd.mips || dst_layer >= dd.layers {
+            return Err(format!("copy_image dst mip {dst_mip} layer {dst_layer} out of range"));
+        }
+        let ext = |d: &crate::ImageDesc, mip: u32| vk::Extent3D {
+            width: (d.width >> mip).max(1),
+            height: (d.height >> mip).max(1),
+            depth: (d.depth >> mip).max(1),
+        };
+        let se = ext(sd, src_mip);
+        let de = ext(dd, dst_mip);
+        if se.width != de.width || se.height != de.height || se.depth != de.depth {
+            return Err(format!(
+                "copy_image mip sizes differ: {}x{}x{} vs {}x{}x{}",
+                se.width, se.height, se.depth, de.width, de.height, de.depth
+            ));
+        }
+        if !self.gpu.frames.fresh.is_empty() {
+            let fresh = std::mem::take(&mut self.gpu.frames.fresh);
+            let (all, both) = (
+                vk::PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                vk::ACCESS_2_MEMORY_READ_BIT | vk::ACCESS_2_MEMORY_WRITE_BIT,
+            );
+            let barriers: Vec<vk::ImageMemoryBarrier2> = fresh
+                .iter()
+                .map(|i| vk::ImageMemoryBarrier2 {
+                    src_stage_mask: all,
+                    src_access_mask: vk::ACCESS_2_MEMORY_WRITE_BIT,
+                    dst_stage_mask: all,
+                    dst_access_mask: both,
+                    old_layout: vk::IMAGE_LAYOUT_UNDEFINED,
+                    new_layout: vk::IMAGE_LAYOUT_GENERAL,
+                    src_queue_family_index: vk::QUEUE_FAMILY_IGNORED,
+                    dst_queue_family_index: vk::QUEUE_FAMILY_IGNORED,
+                    image: i.handle,
+                    subresource_range: i.range(),
+                    ..Default::default()
+                })
+                .collect();
+            self.image_barriers(&barriers);
+        }
+        let region = vk::ImageCopy {
+            src_subresource: vk::ImageSubresourceLayers {
+                aspect_mask: sd.format.aspect(),
+                mip_level: src_mip,
+                base_array_layer: src_layer,
+                layer_count: 1,
+            },
+            dst_subresource: vk::ImageSubresourceLayers {
+                aspect_mask: dd.format.aspect(),
+                mip_level: dst_mip,
+                base_array_layer: dst_layer,
+                layer_count: 1,
+            },
+            extent: se,
+            ..Default::default()
+        };
+        let general = vk::IMAGE_LAYOUT_GENERAL;
+        (self.gpu.dt.cmd_copy_image)(self.list, src.handle, general, dst.handle, general, 1, &region);
+        Ok(())
+    }
+}
