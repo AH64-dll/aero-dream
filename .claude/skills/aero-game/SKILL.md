@@ -21,6 +21,20 @@ Say it once: things that belong together go into a file such as `gate.aero`, wri
 
 What the engine does by itself, as components: `mover` lets a player walk, look and jump without a script (`add player place position=0,1,0 walker controls mover; add eye place parent=player position=0,0.7,0 camera`; `view=1` from behind, 2 side, 3 above), `model shape=humanoid locomotion walker` is a person who walks as `walker.wish` says (`add sword place parent=man joint=hand_r model shape=box body kind=1` is in the hand and hits things), `body walker joint_link rope door lift` move and collide, `car` drives (`kind=1` motorbike, 2 boat, 3 hovercraft, 4 plane; it needs a `body` and looks along -Z), `breakable blast` break walls and explode, `water smoke effect` flow, `terrain` with `ground raise|road|paint` makes endless land whose trees stop things and are felled by blasts and fast cars, `sound` plays, `sky light look` set the picture, `eyes ears goal mind` make creatures that notice, chase and find their way.
 
+Menus and on-screen numbers are a `game.ui` in the game's folder, read again when it is saved, and need no script:
+```
+screen title pause=1 bg=#0b1020
+  column anchor=center gap=12
+    text "The crate" size=48
+    button "New game" does="go play"
+    button "Go on" does=slot-1.save.read if=slot-1.save.is_there
+    slider bind=prefs.sound.gain min=0 max=1
+screen play
+  key escape does="go title"
+  text bind=player.health.now prefix="HP " anchor=top_left pad=16
+```
+`does` takes `go SCREEN`, `back`, `quit`, `NAME.COMPONENT.FIELD=VALUE` (without a value it adds 1), several with `;`, and anything else is an event for scripts. `pause=1` stops time while it is shown, `if=`/`if=!` shows something only when a value isn't/is 0, `as=time` writes seconds as 1:05. `add hud screen show=title` lets scripts switch screens. As a player: `play press New game`. Saved games are entities: `add slot-1 save title="Cave"`; what an entity with `lasting` holds (settings, best times) outlives restarts and loading. `tempo speed=0.2` is slow motion.
+
 Looks worth knowing: `mark kind=crack|splat|puddle|hole|scratch|dirt|soot size=2` or `mark image=arrow.png` lies on floors and walls by itself (put it on the surface, no turning needed; `parent=NAME` sticks it to one thing), `blast` leaves soot, `material clear=1` is glass (`roughness` frosts it, `color` tints it), `coat=1` is varnish, car paint or a wet layer, `fuzz=1` velvet and cloth, `waxy=0.5` lets light into leaves, skin, wax and marble so that thin parts glow against the sun (in shapes: `mat car_paint|velvet|leaf|skin|wax|marble|jade` or `mat #c33 coat 1`), `sky fog=150 fog_height=20` (metres to half sight, metres up) is fog that lies low and shows light rays, `camera focus=5` keeps only what is five metres away sharp (`soft=2` blurs the rest more), `look motion_blur=0.5` smears what is fast as film does, `look bands=3 line=2` is a cartoon with drawn lines, `look pixels=180` an old game with large pixels, `look shake=0.6` shakes the camera once, `trail` leaves a band behind what moves (`across=0,1.2,0` for a blade 1.2 m long), `sprite lit=1` lets lamps and the sun light a flat picture.
 
 Several agents at once: `claim NAME..` keeps others off, `undo` takes back only your own edits, `changes` says what is new.

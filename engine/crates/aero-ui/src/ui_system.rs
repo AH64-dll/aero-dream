@@ -1,4 +1,5 @@
 //! `UiSystem`: live-reloaded `aero_game::System` managing screens, world tags, damage numbers, and `press`.
+use crate::acts::Did;
 use crate::draw::{DrawGlyph, DrawList, DrawQuad, Rect};
 use crate::input::{InputEvent, InputState, UiEvent};
 use crate::layout::{Edges, NodeId, UiTree};
@@ -11,7 +12,7 @@ use crate::ui_doc::{parse_ui, UiDoc};
 use crate::widgets::WidgetKind;
 use aero_game::{Around, Said, System};
 use aero_math::{Mat4, Vec2, Vec3, Vec4};
-use aero_world::{Entity, Event, World};
+use aero_world::{Entity, World};
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -63,7 +64,11 @@ pub struct UiSystem {
     pub font_scale: f32,
     pub error: Option<String>,
     pub log: Vec<String>,
-    pub pending_events: Vec<(String, f32)>,
+    pub pending_events: Vec<(String, Did)>,
+    /// A button with does=quit was pressed.
+    pub quits: bool,
+    /// The screens before this one, for does=back.
+    before: Vec<String>,
     pub world_tags: Vec<WorldTag>,
     pub world_damage: Vec<WorldDamage>,
     pub world_screens: Vec<WorldScreen>,
@@ -92,6 +97,8 @@ impl UiSystem {
             error: None,
             log: Vec::new(),
             pending_events: Vec::new(),
+            quits: false,
+            before: Vec::new(),
             world_tags: Vec::new(),
             world_damage: Vec::new(),
             world_screens: Vec::new(),
@@ -170,6 +177,7 @@ impl UiSystem {
     pub fn set_screen(&mut self, name: &str) -> bool {
         if name.is_empty() || name.eq_ignore_ascii_case("none") || name.eq_ignore_ascii_case("off") {
             self.active_screen.clear();
+            self.before.clear();
             self.tree = UiTree::new();
             self.actions = ActionMap::default();
             self.dirty_tree = false;
@@ -179,10 +187,42 @@ impl UiSystem {
             return false;
         }
         if self.active_screen != name {
+            // Going to one that was there before is going back, so that menus don't pile up.
+            if let Some(at) = self.before.iter().position(|b| b == name) {
+                self.before.truncate(at);
+            } else if !self.active_screen.is_empty() {
+                self.before.push(std::mem::take(&mut self.active_screen));
+            }
             self.active_screen = name.to_string();
             self.dirty_tree = true;
             self.trigger_transition();
         }
+        true
+    }
+
+    pub fn go_back(&mut self) {
+        if let Some(name) = self.before.last().cloned() {
+            self.set_screen(&name);
+        }
+    }
+
+    /// While this screen is shown, time stands still.
+    pub fn pauses(&self) -> bool {
+        self.doc.screens.iter().any(|s| s.name == self.active_screen && s.pauses)
+    }
+
+    /// Leaves the screens that stop time, because another game was loaded.
+    pub fn resume(&mut self) {
+        while self.pauses() && !self.before.is_empty() {
+            self.go_back();
+        }
+    }
+
+    /// A key or a button of a pad, called escape, e, f5, start, south. True if the screen uses it.
+    pub fn key(&mut self, name: &str) -> bool {
+        let screen = self.doc.screens.iter().find(|s| s.name == self.active_screen);
+        let Some((_, does)) = screen.and_then(|s| s.keys.iter().find(|k| k.0 == name)) else { return false };
+        self.pending_events.push((does.clone(), Did::Pressed));
         true
     }
 
@@ -197,28 +237,15 @@ impl UiSystem {
     pub fn handle_input(&mut self, ev: InputEvent) -> Vec<UiEvent> {
         let out = self.input.handle(&mut self.tree, ev);
         for item in &out {
-            match *item {
-                UiEvent::Clicked(id) => {
-                    if let Some(name) = self.actions.events.get(&id) {
-                        self.pending_events.push((name.clone(), 1.0));
-                    }
-                }
-                UiEvent::Toggled(id, on) => {
-                    if let Some(name) = self.actions.events.get(&id) {
-                        self.pending_events.push((name.clone(), if on { 1.0 } else { 0.0 }));
-                    }
-                }
-                UiEvent::SliderChanged(id, val) => {
-                    if let Some(name) = self.actions.events.get(&id) {
-                        self.pending_events.push((name.clone(), val));
-                    }
-                }
-                UiEvent::ListSelected(id, row) => {
-                    if let Some(name) = self.actions.events.get(&id) {
-                        self.pending_events.push((name.clone(), row as f32));
-                    }
-                }
-                _ => {}
+            let (id, did) = match *item {
+                UiEvent::Clicked(id) => (id, Did::Pressed),
+                UiEvent::Toggled(id, on) => (id, Did::Is(if on { 1.0 } else { 0.0 })),
+                UiEvent::SliderChanged(id, value) => (id, Did::Is(value)),
+                UiEvent::ListSelected(id, row) => (id, Did::Is(row as f32)),
+                _ => continue,
+            };
+            if let Some(does) = self.actions.events.get(&id) {
+                self.pending_events.push((does.clone(), did));
             }
         }
         out
@@ -245,13 +272,18 @@ impl UiSystem {
                 }
             }
         }
-        let Some(id) = target else { return false };
+        // What a button is called can come from the world.
+        let named = |n: &&crate::layout::UiNode| matches!(&n.widget, WidgetKind::Button { label, .. } if label.to_lowercase() == needle);
+        let target = target.or_else(|| self.tree.nodes.iter().find(named).map(|n| n.id));
+        let Some(id) = target else { return self.key(&needle) };
         self.tree.focused = Some(id);
         self.tree.paint_dirty = true;
-        if let Some(ev_name) = self.actions.events.get(&id) {
-            self.pending_events.push((ev_name.clone(), 1.0));
-        } else if let Some(lbl) = self.actions.labels.get(&id) {
-            self.pending_events.push((lbl.clone(), 1.0));
+        let did = match self.tree.nodes.get(id.0 as usize).map(|n| &n.widget) {
+            Some(WidgetKind::Toggle { checked, .. }) => Did::Is(if *checked { 0.0 } else { 1.0 }),
+            _ => Did::Pressed,
+        };
+        if let Some(does) = self.actions.events.get(&id).or_else(|| self.actions.labels.get(&id)) {
+            self.pending_events.push((does.clone(), did));
         }
         true
     }
@@ -536,15 +568,15 @@ impl UiSystem {
         self.motion.step(dt);
         if !self.pending_events.is_empty() {
             let drained = std::mem::take(&mut self.pending_events);
-            for (name, value) in drained {
-                let kind = world.texts.put(&name);
-                world.events.send(Event {
-                    kind,
-                    source: Entity::NONE,
-                    target: Entity::NONE,
-                    value,
-                    at: Vec3::ZERO,
-                });
+            for (does, did) in drained {
+                if let Err(why) = crate::acts::act(self, world, &does, did) {
+                    self.log.push(why.clone());
+                    self.error = Some(why);
+                }
+            }
+            // What a button changed is seen at once, also while time stands still.
+            if let Some(sc) = self.doc.screens.iter().find(|s| s.name == self.active_screen) {
+                self.dirty_tree |= self.binds.sync(sc, world, 0.0);
             }
         }
     }
@@ -690,12 +722,20 @@ impl System for UiSystem {
         let name = self.active_screen.as_bytes();
         out.extend_from_slice(&(name.len() as u32).to_le_bytes());
         out.extend_from_slice(name);
-        let saved_scale = self.scale_override.unwrap_or(self.font_scale);
+        let saved_scale = self.scale_override.unwrap_or(0.0);
         out.extend_from_slice(&saved_scale.to_le_bytes());
         out
     }
 
     fn load(&mut self, _world: &World, bytes: &[u8]) -> Result<(), String> {
+        if bytes.is_empty() {
+            self.scale_override = None;
+            self.before.clear();
+            if let Some(first) = self.doc.screens.first().map(|s| s.name.clone()) {
+                self.set_screen(&first);
+            }
+            return Ok(());
+        }
         if bytes.len() < 8 {
             return Err("ui save data too short".into());
         }
@@ -705,9 +745,9 @@ impl System for UiSystem {
         }
         let name = std::str::from_utf8(&bytes[4..4 + n]).map_err(|e| e.to_string())?.to_string();
         let scale = f32::from_le_bytes([bytes[4 + n], bytes[5 + n], bytes[6 + n], bytes[7 + n]]);
-        let clamped = scale.clamp(0.5, 3.0);
-        self.scale_override = Some(clamped);
-        self.font_scale = clamped;
+        // 0 follows the window, which may be another one than when it was saved.
+        self.scale_override = (scale > 0.0).then(|| scale.clamp(0.5, 3.0));
+        self.font_scale = self.scale_override.unwrap_or(self.font_scale);
         if !name.is_empty() {
             self.set_screen(&name);
         }

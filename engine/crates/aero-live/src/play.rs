@@ -37,6 +37,8 @@ enum Act {
     Look(Vec2),
     /// Turns until it is in the middle, and keeps it there.
     Face(String),
+    /// A button of the interface, by what is written on it.
+    Press(String),
 }
 
 #[derive(Clone, Debug)]
@@ -65,6 +67,7 @@ pub struct Pilot {
     total: u32,
     /// Ticks for which it wanted to walk but didn't move.
     still: u32,
+    presses: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -79,7 +82,7 @@ const LONGEST: u32 = 60 * 120;
 
 impl Pilot {
     pub fn read(words: &str) -> Result<Pilot> {
-        let mut pilot = Pilot { steps: Vec::new(), until: Vec::new(), step: 0, inside: 0, total: 0, still: 0 };
+        let mut pilot = Pilot { steps: Vec::new(), until: Vec::new(), step: 0, inside: 0, total: 0, still: 0, presses: Vec::new() };
         // `forward 3s until stuck` needs no comma.
         let words = words.replace(" until ", ", until ").replace(",,", ",");
         let parts = words.split(',').map(str::trim).filter(|p| !p.is_empty());
@@ -136,6 +139,8 @@ impl Pilot {
             match act {
                 Act::Walk(way) => out.walk += *way,
                 Act::Hold(what) => out.held |= what,
+                Act::Press(name) if self.inside == 0 => self.presses.push(name.clone()),
+                Act::Press(_) => {}
                 Act::Look(all) => out.look += *all * (1.0 / step.ticks as f32),
                 Act::Face(name) => {
                     if let Some(s) = best(ears.seen, name).filter(|s| !s.is_flat) {
@@ -150,6 +155,15 @@ impl Pilot {
         self.inside += 1;
         self.total += 1;
         Ok(out)
+    }
+
+    /// Buttons to press in this tick.
+    pub fn presses(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.presses)
+    }
+
+    pub fn ends(&self, why: String) -> Ended {
+        Ended { why, ticks: self.total }
     }
 
     fn fulfilled(&self, until: &Until, ears: &Ears) -> Option<String> {
@@ -229,6 +243,11 @@ fn step(words: &str) -> Result<Step> {
                 length = length.max((angle / FASTEST).ceil() as u32);
                 acts.push(Act::Look(way * angle));
             }
+            ["press", _, ..] => {
+                // Long enough to see what it did.
+                length = length.max(2);
+                acts.push(Act::Press(part["press".len()..].trim().to_string()));
+            }
             ["wait"] => length = length.max(30),
             [word] => match direction(word) {
                 Some(way) => {
@@ -267,5 +286,5 @@ fn direction(word: &str) -> Option<Vec2> {
 
 fn unknown(word: &str) -> String {
     let actions: Vec<&str> = Controls::ACTIONS.iter().map(|a| a.0).collect();
-    format!("can't '{word}'. Use: forward back left right wait, look left 30, face NAME, {}", actions.join(" "))
+    format!("can't '{word}'. Use: forward back left right wait, look left 30, face NAME, press BUTTON, {}", actions.join(" "))
 }

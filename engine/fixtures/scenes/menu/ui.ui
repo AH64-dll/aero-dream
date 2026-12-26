@@ -1,0 +1,24 @@
+screen title pause=1 bg=#0b1020
+  column anchor=center gap=12
+    text "The crate" size=48 bold=1 align=center
+    button "New game" does="go play"
+    button "Go on" bind=slot-1.save.title prefix="Go on: " does=slot-1.save.read if=slot-1.save.is_there
+    text bind=slot-1.save.played as=time prefix="played " size=13 if=slot-1.save.is_there
+    button "Quit" does=quit variant=secondary
+
+screen play
+  key escape does="go pause"
+  key start does="go pause"
+  text bind=crate.place.position prefix="crate " anchor=top_left pad=16
+
+screen pause pause=1
+  key escape does=back
+  panel anchor=center gap=10
+    text "Paused" size=28 bold=1
+    button "Resume" does=back
+    button "Save" does="slot-1.save.write; back"
+    button "Load" does=slot-1.save.read if=slot-1.save.is_there variant=secondary
+    row gap=8
+      text "Volume" size=15
+      slider bind=prefs.light.power min=0 max=1
+    button "Quit" does=quit variant=danger

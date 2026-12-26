@@ -45,6 +45,13 @@ impl Game {
 
     /// If it fails, the game goes on as it was.
     pub fn load(&mut self, bytes: &[u8]) -> Result<()> {
+        self.restore(bytes)?;
+        self.forget_slots();
+        Ok(())
+    }
+
+    /// The same game as a moment ago, after something was tried.
+    pub(crate) fn restore(&mut self, bytes: &[u8]) -> Result<()> {
         let mut r = Reader::new(bytes);
         if r.u32()? != MAGIC || r.u32()? != 1 {
             return Err("this isn't a saved game".into());
@@ -62,13 +69,18 @@ impl Game {
         for i in 0..self.systems.len() {
             // A system that is new since the save starts with nothing.
             let bytes = parts.iter().find(|p| p.0 == self.systems[i].name()).map_or(&[][..], |p| p.1);
-            if let Err(why) = self.systems[i].load(&world, bytes) {
+            let Err(why) = self.systems[i].load(&world, bytes) else { continue };
+            // The game may be older than the system. The world matters more than what the system had in mind.
+            let name = self.systems[i].name();
+            let note = format!("WARNING {name} starts new in this game: {why}");
+            if let Err(why) = self.systems[i].load(&world, &[]) {
                 for (system, bytes) in self.systems.iter_mut().zip(&before) {
                     let _ = system.load(&self.world, bytes);
                 }
                 let _ = self.scripts.attach(&mut self.world);
-                return Err(why);
+                return Err(format!("{name}: {why}"));
             }
+            self.log.push(note);
         }
         self.world = world;
         self.folder.invalidate();

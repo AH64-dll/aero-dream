@@ -121,6 +121,7 @@ dependencies = [
 name = "aero-game"
 version = "0.1.0"
 dependencies = [
+ "aero-codec",
  "aero-host",
  "aero-jobs",
  "aero-live",

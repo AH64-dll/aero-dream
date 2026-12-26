@@ -66,6 +66,7 @@ screen hud fade=0.2 slide=16 bg=#0b1020
     assert!(ui.see().contains("button Play"));
 
     // Save / load round-trip.
+    ui.scale_override = Some(1.0);
     let saved = ui.save();
     let mut ui2 = UiSystem::from_text(src);
     ui2.font_scale = 2.0;
@@ -89,4 +90,63 @@ fn ui_doc_hot_reload_and_never_panics() {
         let _ = parse_ui(s);
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn menus_do_things_without_a_script() {
+    let src = r#"
+screen title pause=1
+  button "New" does="go play"
+  button "Go on" bind=one.box.name does=one.box.count if=one.box.count
+  slider bind=one.box.loud min=0 max=1
+screen play
+  key escape does="go pause"
+  button "Shoot" does=shoot key=e
+screen pause pause=1
+  key escape does=back
+  button "Home" does="one.box.loud=0.25; go title"
+  button "End" does=quit
+"#;
+    let mut world = World::new();
+    let fields = vec![Field::new("count", Kind::U32), Field::new("loud", Kind::F32).range(0.0, 1.0), Field::new("name", Kind::Text)];
+    let table = world.define(Schema::new("box", fields).unwrap()).unwrap();
+    let one = world.spawn(Some("one"));
+    world.add(one, table).unwrap();
+    let mut ui = UiSystem::from_text(src);
+    let pool = Pool::new(1);
+    let step = |ui: &mut UiSystem, world: &mut World| ui.step(world, &Around::alone(&pool, 1.0 / 60.0));
+    for _ in 0..40 {
+        step(&mut ui, &mut world);
+    }
+    let mut list = crate::DrawList::default();
+    ui.paint_to(aero_math::Vec2::new(640.0, 360.0), &crate::BitmapTestFont, &mut list);
+    assert!(list.quads.iter().any(|q| q.opacity > 0.99), "it has faded in");
+    // Nothing to go on with yet.
+    assert!(ui.pauses() && !ui.see().contains("Go on"));
+    let name = world.texts.put("Cave");
+    world.set(one, "box", "count", &Value::U32(3)).unwrap();
+    world.set(one, "box", "name", &Value::Text(name)).unwrap();
+    step(&mut ui, &mut world);
+    assert!(ui.see().contains("button Cave"), "{}", ui.see());
+    assert!(ui.press("cave"));
+    step(&mut ui, &mut world);
+    assert_eq!(world.get(one, "box", "count"), Ok(Value::U32(4)));
+    ui.press("new");
+    step(&mut ui, &mut world);
+    assert!(!ui.pauses() && ui.active_screen == "play");
+    assert!(ui.key("e") && ui.key("escape") && !ui.key("f"));
+    step(&mut ui, &mut world);
+    let sent = world.events.now().iter().filter(|e| world.texts.get(e.kind) == "shoot").count();
+    assert!(sent == 1 && ui.active_screen == "pause");
+    ui.key("escape");
+    step(&mut ui, &mut world);
+    assert_eq!(ui.active_screen, "play");
+    ui.key("escape");
+    step(&mut ui, &mut world);
+    assert!(ui.press("home"));
+    step(&mut ui, &mut world);
+    assert_eq!((ui.active_screen.as_str(), world.get(one, "box", "loud")), ("title", Ok(Value::F32(0.25))));
+    // Going back from here leads nowhere, and nothing breaks.
+    ui.go_back();
+    assert!(!ui.quits);
 }

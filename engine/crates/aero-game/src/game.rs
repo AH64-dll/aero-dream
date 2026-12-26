@@ -41,6 +41,24 @@ pub trait System {
     fn ray(&self, _ask: &RayAsk) -> Option<RayHit> {
         None
     }
+    /// Time stands still for all others, such as while a menu is open. This one still gets its steps.
+    fn pauses(&self) -> bool {
+        false
+    }
+    /// Another game was loaded: leave the menu that paused.
+    fn resume(&mut self) {}
+    /// The player chose to end the program.
+    fn quits(&self) -> bool {
+        false
+    }
+    /// The player presses a button of the interface. An error says which there are; `None` if this isn't an interface.
+    fn press(&mut self, _name: &str) -> Option<Result<()>> {
+        None
+    }
+    /// What it writes on the player's screen.
+    fn words(&self) -> String {
+        String::new()
+    }
     /// What the player heard in this tick, such as `footstep behind`.
     fn heard(&self, _world: &World, _out: &mut Vec<String>) {}
     /// The verbs that `command` understands, with a line of help each.
@@ -181,8 +199,11 @@ pub struct Game {
     pub(crate) folder: Folder,
     pub(crate) paths: Vec<(String, String)>,
     pub(crate) costs: Vec<Cost>,
+    pub(crate) slots: crate::slots::Slots,
     /// The world that is being built isn't the one that the systems know.
     pub(crate) is_first: bool,
+    /// A menu stopped time in the last tick.
+    is_paused: bool,
     /// What the last pictures cost. The app sets it, and `perf` shows it.
     pub pictures: String,
     pub quit: bool,
@@ -223,7 +244,9 @@ impl Game {
             folder,
             paths: Vec::new(),
             costs: Vec::new(),
+            slots: Default::default(),
             is_first: false,
+            is_paused: false,
             pictures: String::new(),
             quit: false,
             start: std::path::PathBuf::new(),
@@ -263,6 +286,7 @@ impl Game {
             return 1.0;
         }
         let Pace::Flow(speed) = self.pace else { return 1.0 };
+        let speed = speed * self.tempo();
         // After a long pause the game goes on from where it was, instead of racing to catch up.
         self.debt = (self.debt + seconds.max(0.0) * speed).min(dt * 4.0);
         while self.debt >= dt {
@@ -270,7 +294,13 @@ impl Game {
             self.tick();
             after(&self.world);
         }
-        self.debt / dt
+        // Between the last two ticks there is nothing to show while time stands still.
+        if self.is_paused { 1.0 } else { self.debt / dt }
+    }
+
+    /// How fast the game itself wants time to go.
+    fn tempo(&self) -> f32 {
+        aero_script::rows::<aero_script::Tempo>(&self.world).1.iter().map(|t| t.speed).reduce(f32::min).unwrap_or(1.0)
     }
 
     /// Lets the systems put in what belongs to a world that is new or was changed from outside.
@@ -297,15 +327,24 @@ impl Game {
     pub fn tick(&mut self) {
         self.folder.checkpoint(&self.world, &self.systems);
         let controls = self.controls();
-        if let Some(recorder) = &mut self.recorder {
-            recorder.note(&controls);
+        self.is_paused = self.systems.iter().any(|s| s.pauses());
+        if self.is_paused {
+            let around = Around::alone(&self.pool, self.clock.dt);
+            self.systems.iter_mut().filter(|s| s.pauses()).for_each(|s| s.step(&mut self.world, &around));
+        } else {
+            if let Some(recorder) = &mut self.recorder {
+                recorder.note(&controls);
+            }
+            self.play(controls);
         }
-        self.play(controls);
+        self.quit |= self.systems.iter().any(|s| s.quits());
         self.after_play();
+        self.work_slots();
         if let Some((left, reply)) = self.steps {
             self.steps = if left > 1 { Some((left - 1, reply)) } else { None };
             if left <= 1 {
-                let text = format!("tick {}", self.world.tick);
+                let paused = if self.is_paused { ", paused by a menu" } else { "" };
+                let text = format!("tick {}{paused}", self.world.tick);
                 self.answer(reply, Ok(text));
             }
         }
@@ -343,7 +382,14 @@ impl Game {
             let speed = self.player_speed();
             let playing = self.playing.as_mut().expect("just looked");
             let ears = Ears { seen: &self.seen, heard: &playing.heard, speed };
-            match playing.pilot.next(&ears) {
+            let next = playing.pilot.next(&ears).and_then(|controls| {
+                for name in playing.pilot.presses() {
+                    let done = self.systems.iter_mut().find_map(|s| s.press(&name)).unwrap_or(Err("there is no interface".into()));
+                    done.map_err(|why| playing.pilot.ends(why))?;
+                }
+                Ok(controls)
+            });
+            match next {
                 Ok(controls) => out = controls,
                 Err(end) => {
                     let text = self.report(&end);

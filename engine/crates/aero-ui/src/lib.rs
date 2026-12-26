@@ -7,6 +7,7 @@
 //! let root = tree.add_node(None, WidgetKind::Container, LayoutSpec::default(), Style::default().with_token("bg"));
 //! ```
 pub mod a11y;
+pub mod acts;
 pub mod draw;
 pub mod font_face;
 pub mod icons;
@@ -24,6 +25,7 @@ pub mod widgets;
 pub mod world;
 
 pub use a11y::{A11yNode, A11yTree, Role};
+pub use acts::Did;
 pub use draw::{BlurRequest, DrawGlyph, DrawList, DrawPath, DrawQuad, Path, PathCmd, Rect};
 pub use font_face::{has_arabic, AeroFont};
 pub use icons::{build_icon, ICON_NAMES};

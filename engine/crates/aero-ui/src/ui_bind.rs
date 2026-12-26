@@ -88,9 +88,10 @@ impl BindingState {
 
 fn collect_paths(nodes: &[UiNodeDoc], out: &mut Vec<String>) {
     for n in nodes {
-        for p in [&n.props.bind, &n.props.value, &n.props.max] {
-            if p.contains('.') && !out.contains(p) {
-                out.push(p.clone());
+        for p in [&n.props.bind, &n.props.value, &n.props.max, &n.props.only_if] {
+            let p = p.trim_start_matches('!');
+            if p.contains('.') && !out.iter().any(|o| o == p) {
+                out.push(p.to_string());
             }
         }
         collect_paths(&n.children, out);
@@ -131,6 +132,24 @@ impl ActionMap {
     }
 }
 
+fn is_there(doc: &UiNodeDoc, binds: &BindingState) -> bool {
+    let what = doc.props.only_if.as_str();
+    let (what, turned) = what.strip_prefix('!').map_or((what, false), |w| (w, true));
+    if what.is_empty() {
+        return true;
+    }
+    let text = || binds.raw_text.get(what).is_some_and(|t| !t.is_empty());
+    let yes = binds.raw_num.get(what).map(|n| *n != 0.0).or_else(|| binds.raw_bool.get(what).copied());
+    yes.unwrap_or_else(text) != turned
+}
+
+/// `1:05`, `2:00:09`.
+fn time(seconds: f32) -> String {
+    let all = seconds.max(0.0) as u32;
+    let (hours, minutes, seconds) = (all / 3600, all / 60 % 60, all % 60);
+    if hours > 0 { format!("{hours}:{minutes:02}:{seconds:02}") } else { format!("{minutes}:{seconds:02}") }
+}
+
 fn subtree_has_rtl(doc: &UiNodeDoc) -> bool {
     doc.props.rtl
         || crate::font_face::has_arabic(&doc.props.label)
@@ -165,7 +184,7 @@ pub fn build_screen_tree(
         ..LayoutSpec::default()
     };
     let root = tree.add_node(None, WidgetKind::Container, root_layout, root_style);
-    for child in &screen.children {
+    for child in screen.children.iter().filter(|c| is_there(c, binds)) {
         add_doc_node(&mut tree, &mut actions, root, child, binds, screen_rtl);
     }
     if let Some(err) = error_banner {
@@ -283,7 +302,8 @@ fn add_doc_node(
         UiNodeKind::Text => {
             let body = if !p.bind.is_empty() {
                 let bound = binds.read_text(&p.bind).unwrap_or("0");
-                format!("{}{}{}", p.prefix, bound, p.suffix)
+                let time = p.is_time.then(|| time(binds.raw_num.get(&p.bind).copied().unwrap_or(0.0)));
+                format!("{}{}{}", p.prefix, time.as_deref().unwrap_or(bound), p.suffix)
             } else {
                 p.label.clone()
             };
@@ -351,7 +371,10 @@ fn add_doc_node(
             if style.radii[0] == 0.0 {
                 style.radii = [p.radius.max(10.0); 4];
             }
-            WidgetKind::Button { label: p.label.clone(), font_size: p.size, pressed: false }
+            // What it is called may change while the game runs, such as a saved game.
+            let bound = binds.read_text(&p.bind).filter(|t| !t.is_empty());
+            let label = bound.map_or(p.label.clone(), |t| format!("{}{t}{}", p.prefix, p.suffix));
+            WidgetKind::Button { label, font_size: p.size, pressed: false }
         }
         UiNodeKind::Toggle => {
             let checked = if !p.bind.is_empty() { binds.read_bool(&p.bind, p.checked) } else { p.checked };
@@ -362,7 +385,8 @@ fn add_doc_node(
         }
         UiNodeKind::Slider => {
             let val = if !p.bind.is_empty() {
-                binds.read_num(&p.bind, p.slider_val)
+                // Not the smoothed one, or it would run after the hand that moves it.
+                binds.raw_num.get(&p.bind).copied().unwrap_or(p.slider_val)
             } else {
                 p.slider_val
             };
@@ -421,15 +445,19 @@ fn add_doc_node(
             n.icon = Some(p.icon.clone());
         }
     }
+    let is_moved = matches!(doc.kind, UiNodeKind::Toggle | UiNodeKind::Slider);
     if !p.does.is_empty() {
         actions.events.insert(id, p.does.clone());
+    } else if is_moved && crate::acts::is_path(&p.bind) {
+        // What shows a value also changes it.
+        actions.events.insert(id, p.bind.clone());
     }
     if !p.label.is_empty() {
         actions.labels.insert(id, p.label.clone());
     } else if !p.id.is_empty() {
         actions.labels.insert(id, p.id.clone());
     }
-    for ch in &doc.children {
+    for ch in doc.children.iter().filter(|c| is_there(c, binds)) {
         add_doc_node(tree, actions, id, ch, binds, node_rtl);
     }
     id

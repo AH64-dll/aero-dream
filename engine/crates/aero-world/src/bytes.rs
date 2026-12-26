@@ -41,6 +41,11 @@ impl<'a> Reader<'a> {
         let bytes = self.take(count.checked_mul(4).ok_or("too many words")?)?;
         Ok(bytes.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
     }
+    /// What wasn't read yet.
+    pub fn rest(&self) -> &'a [u8] {
+        self.bytes.get(self.at..).unwrap_or(&[])
+    }
+
     pub fn is_done(&self) -> bool {
         self.at == self.bytes.len()
     }

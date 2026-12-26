@@ -7,6 +7,7 @@ mod record;
 mod report;
 mod rescue;
 mod save;
+mod slots;
 #[cfg(test)]
 mod tests;
 

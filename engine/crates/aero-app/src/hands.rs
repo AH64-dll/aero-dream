@@ -14,6 +14,10 @@ pub struct Hands {
     moved: Vec2,
     /// The mouse belongs to the game after a click, until Escape.
     pub is_captured: bool,
+    /// A menu had the mouse in the last frame.
+    pub was_free: bool,
+    /// Another window has the keyboard.
+    pub is_away: bool,
 }
 
 /// Radians for one point of mouse movement, and for a second of a stick.
@@ -71,7 +75,9 @@ impl Hands {
             }
             Event::PadAxis { axis, value, .. } => self.sticks[*axis as usize] = *value,
             // Whatever was held when the window lost its keyboard would stay down for ever.
+            Event::Focus(true) => self.is_away = false,
             Event::Focus(false) => {
+                self.is_away = true;
                 self.keys.clear();
                 self.mouse = [false; 3];
             }

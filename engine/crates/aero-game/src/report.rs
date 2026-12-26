@@ -6,7 +6,8 @@ use aero_world::Value;
 impl Game {
     pub(crate) fn report(&self, end: &Ended) -> String {
         let mut parts = vec![format!("{:.1}s", end.ticks as f32 / 60.0)];
-        let words = self.words_on_screen();
+        let mut words = self.words_on_screen();
+        words.extend(self.systems.iter().map(|s| s.words()).filter(|w| !w.is_empty()));
         if !words.is_empty() {
             parts.push(format!("screen: {}", words.join(" / ")));
         }

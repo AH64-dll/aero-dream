@@ -174,3 +174,88 @@ fn edits_are_kept_and_the_first_world_comes_back() {
     assert!(ask(&mut g, "undo; restart").contains("2 entities"), "taking back the deletion takes it out of the first world, too");
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+/// A game with a file that scripts and menus can save to, in a folder that stays between games.
+fn with_slot(folder: &std::path::Path) -> Game {
+    let mut g = Game::new(Folder::new(folder, false).unwrap(), Pool::new(1)).unwrap();
+    g.pace = Pace::Step;
+    say(&mut g, "add box place; add one save title=start; add prefs place light power=1 lasting; step 1t");
+    g
+}
+
+/// Values of several fields, without their names.
+fn values(g: &mut Game, names: &str) -> String {
+    let said = say(g, &format!("get {names} box.place.position"));
+    let all: Vec<&str> = said.lines().filter_map(|l| l.split_once('=')).map(|l| l.1).collect();
+    all.join(" ")
+}
+
+#[test]
+fn scripts_save_and_load_and_settings_last() {
+    let path = std::env::temp_dir().join(format!("aero-slots-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    let mut g = with_slot(&path);
+    assert_eq!(say(&mut g, "get one.save.is_there"), "0");
+    say(&mut g, "set box.place.position=1,0,0 one.save.title=cave one.save.write=1; step 100t");
+    assert_eq!(values(&mut g, "one.save.is_there one.save.played"), "1 0.033 1,0,0");
+    say(&mut g, "set box.place.position=2,0,0 one.save.title=castle prefs.light.power=7; step 70t; set one.save.read=1; step 1t");
+    // The world is the saved one, and what lasts isn't.
+    assert_eq!(values(&mut g, "one.save.title prefs.light.power"), "cave 7 1,0,0");
+    assert_eq!(g.world.tick, 2);
+    // Loading doesn't load again and again.
+    say(&mut g, "set box.place.position=3,0,0; step 5t");
+    assert_eq!(say(&mut g, "get box.place.position"), "3,0,0");
+    say(&mut g, "set one.save.write=9 one.save.title=tower; step 1t");
+    g.keep_lasting(true);
+    drop(g);
+    // Another run of the program finds both.
+    let mut g = with_slot(&path);
+    assert_eq!(values(&mut g, "one.save.is_there one.save.title prefs.light.power"), "1 tower 7 0,0,0");
+    assert!(say(&mut g, "load").contains("one 20"), "{}", say(&mut g, "load"));
+    // A damaged file is noticed wherever it is damaged, and the one before it is there.
+    let file = path.join("one.save");
+    let good = std::fs::read(&file).unwrap();
+    for at in (0..good.len()).step_by(7) {
+        let mut bad = good.clone();
+        bad[at] ^= 0x10;
+        assert!(crate::slots::unpack(&bad).is_err(), "byte {at}");
+    }
+    std::fs::write(&file, &good[..good.len() - 5]).unwrap();
+    assert!(say(&mut g, "load one").contains("saved before it"));
+    assert_eq!(say(&mut g, "get box.place.position"), "1,0,0");
+    // It saves by itself.
+    say(&mut g, "set one.save.every=1; step 70t");
+    let when: f32 = say(&mut g, "get one.save.played").parse().unwrap();
+    assert!((0.9..1.2).contains(&when), "{when}");
+    drop(g);
+    std::fs::remove_dir_all(&path).unwrap();
+}
+
+/// Its saves have another form than those of last week.
+struct Changed(u32);
+
+impl System for Changed {
+    fn name(&self) -> &'static str {
+        "changed"
+    }
+    fn step(&mut self, _: &mut World, _: &Around) {}
+    fn save(&self) -> Vec<u8> {
+        vec![self.0 as u8; 4]
+    }
+    fn load(&mut self, _: &World, bytes: &[u8]) -> crate::Result<()> {
+        if bytes.iter().any(|b| *b != self.0 as u8) { Err("another form".into()) } else { Ok(()) }
+    }
+}
+
+#[test]
+fn a_changed_system_does_not_lose_the_world() {
+    let mut old = game("changed-old");
+    old.add_system(Box::new(Changed(1)));
+    say(&mut old, "set hero.hero.stamina=33; step 1t");
+    let bytes = old.save();
+    let mut new = game("changed-new");
+    new.add_system(Box::new(Changed(2)));
+    new.load(&bytes).unwrap();
+    assert_eq!(new.world.tick, old.world.tick);
+    assert!(new.log.iter().any(|l| l.contains("changed starts new")), "{:?}", new.log);
+}

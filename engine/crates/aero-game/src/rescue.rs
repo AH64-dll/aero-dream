@@ -4,7 +4,7 @@
 use crate::checkpoint::Checkpoint;
 use crate::game::System;
 use std::sync::{Arc, Mutex};
-use crate::{save, Result};
+use crate::{save, slots, Result};
 use aero_host::{Child, Ended};
 use aero_world::World;
 use std::path::{Path, PathBuf};
@@ -57,7 +57,13 @@ impl Folder {
     pub fn write(&self, name: &str, bytes: &[u8]) -> Result<()> {
         let to = self.file(name)?;
         let part = self.path.join(format!("{name}.part"));
-        let done = std::fs::write(&part, bytes).and_then(|_| std::fs::rename(&part, &to));
+        // Without the sync, a power cut can leave the new name with nothing behind it.
+        let whole = |to: &Path| {
+            let mut file = std::fs::File::create(to)?;
+            std::io::Write::write_all(&mut file, bytes)?;
+            file.sync_all()
+        };
+        let done = whole(&part).and_then(|_| std::fs::rename(&part, &to));
         done.map_err(|e| format!("{}: {e}", to.display()))
     }
 
@@ -102,7 +108,7 @@ impl Folder {
         self.scratch = scratch;
         std::thread::spawn(move || {
             // If the disk is full, the game goes on without a new save.
-            let _ = folder.write(LAST, &save::join(&world.save(), &bytes));
+            let _ = folder.write(LAST, &slots::pack(&Default::default(), &save::join(&world.save(), &bytes)));
         });
     }
 
@@ -173,7 +179,7 @@ pub fn guard(folder: &Folder, play: impl Fn(Option<After>) -> i32) -> i32 {
         }
         eprintln!("{why}");
         let modules = folder.modules(if blames_code { BEFORE } else { MODULES });
-        let save = folder.memory.as_ref().and_then(|m| m.lock().ok()?.latest().ok()).or_else(|| folder.read(LAST).ok());
+        let save = folder.memory.as_ref().and_then(|m| m.lock().ok()?.latest().ok()).or_else(|| slots::unpack(&folder.read(LAST).ok()?).ok().map(|g| g.1));
         after = Some(After { why, save, modules });
     }
 }

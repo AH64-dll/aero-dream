@@ -35,11 +35,47 @@ pub(crate) struct Interface {
     ui: SharedUi,
     impacts: SharedImpacts,
     last_err: Option<String>,
+    /// The text of the `screen` component when it was looked at last.
+    asked: Option<aero_world::Text>,
 }
 
 impl Interface {
     pub fn new(ui: SharedUi, impacts: SharedImpacts) -> Self {
-        Self { ui, impacts, last_err: None }
+        Self { ui, impacts, last_err: None, asked: Some(aero_world::Text(0)) }
+    }
+}
+
+/// The first `screen` component, and whose it is.
+fn screen(world: &World) -> Option<(aero_world::Entity, aero_script::Screen)> {
+    let (ids, all) = aero_script::rows::<aero_script::Screen>(world);
+    Some((world.entity(*ids.first()?)?, *all.first()?))
+}
+
+impl Interface {
+    /// Scripts say what is shown by changing the component.
+    fn show_asked(&mut self, world: &World) {
+        let Some((_, screen)) = screen(world) else { return };
+        // After loading, the interface knows better: it may have left a menu.
+        if self.asked.is_some_and(|a| a != screen.show) {
+            let name = world.texts.get(screen.show);
+            let mut ui = self.ui.borrow_mut();
+            if !ui.set_screen(name) {
+                ui.error = Some(format!("no screen called '{name}' (have: {})", ui.screens().join(" ")));
+            }
+        }
+        self.asked = Some(screen.show);
+    }
+
+    /// And they see where the player went.
+    fn tell_shown(&mut self, world: &mut World) {
+        let Some((entity, screen)) = screen(world) else { return };
+        let ui = self.ui.borrow();
+        let shown = if ui.active_screen.is_empty() { "none" } else { ui.active_screen.as_str() };
+        if world.texts.get(screen.show) != shown && !ui.screens().is_empty() {
+            let shown = world.texts.put(shown);
+            let _ = world.set(entity, "screen", "show", &Value::Text(shown));
+            self.asked = Some(shown);
+        }
     }
 }
 
@@ -73,7 +109,30 @@ impl System for Interface {
             }
         }
         drop(dust);
+        self.show_asked(world);
         self.ui.borrow_mut().step(world, around);
+        self.tell_shown(world);
+    }
+
+    fn pauses(&self) -> bool {
+        self.ui.borrow().pauses()
+    }
+
+    fn resume(&mut self) {
+        self.ui.borrow_mut().resume();
+    }
+
+    fn quits(&self) -> bool {
+        self.ui.borrow().quits
+    }
+
+    fn press(&mut self, name: &str) -> Option<Result<(), String>> {
+        let mut ui = self.ui.borrow_mut();
+        Some(if ui.press(name) { Ok(()) } else { Err(format!("no button '{name}'. {}", ui.pressable_summary())) })
+    }
+
+    fn words(&self) -> String {
+        self.ui.borrow().see()
     }
 
     fn commands(&self) -> &'static [(&'static str, &'static str)] {
@@ -101,6 +160,7 @@ impl System for Interface {
     }
 
     fn load(&mut self, world: &World, bytes: &[u8]) -> Result<(), String> {
+        self.asked = if bytes.is_empty() { Some(aero_world::Text(0)) } else { None };
         self.ui.borrow_mut().load(world, bytes)
     }
 }
@@ -156,13 +216,24 @@ pub(crate) fn filter_events(
     out.clear();
     let mut ui = shared.borrow_mut();
     let interactive = has_interactive(&ui);
-    if !interactive && ui.input.captured.is_none() {
-        out.extend(events.iter().cloned());
-        return;
-    }
     let sx = pixel_scale[0].max(0.1);
     let sy = pixel_scale[1].max(0.1);
+    let writes = ui.tree.focused.is_some_and(|id| {
+        matches!(ui.tree.nodes.get(id.0 as usize).map(|n| &n.widget), Some(WidgetKind::TextField(_)))
+    });
     for ev in events {
+        let key = match ev {
+            Event::Key { key, down: true, repeat: false } if !writes || *key == Key::Escape => format!("{key:?}"),
+            Event::PadButton { button, down: true, .. } => format!("{button:?}"),
+            _ => String::new(),
+        };
+        if !key.is_empty() && ui.key(&key.to_ascii_lowercase()) {
+            continue;
+        }
+        if !interactive && ui.input.captured.is_none() {
+            out.push(ev.clone());
+            continue;
+        }
         let mut used = false;
         match ev {
             Event::Mouse { x, y, .. } => {

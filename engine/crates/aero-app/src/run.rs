@@ -104,6 +104,7 @@ impl Running {
 
     fn go(mut self) -> Result<()> {
         let result = self.frames();
+        self.game.keep_lasting(true);
         self.views.close(&mut self.show.gpu);
         self.show.close();
         result
@@ -192,6 +193,12 @@ impl Running {
     fn window_keys(&mut self, events: &[Event]) {
         let free_mouse = interface::wants_free_mouse(&self.ui);
         let Some(window) = &mut self.show.window else { return };
+        // From a menu back into the game, without another click.
+        let goes_back = std::mem::replace(&mut self.hands.was_free, free_mouse) && !free_mouse;
+        if goes_back && !self.hands.is_away && !self.hands.is_captured {
+            self.hands.is_captured = true;
+            window.capture_mouse(true);
+        }
         for event in events {
             let capture = match event {
                 Event::MouseButton { down: true, .. } if !free_mouse => true,

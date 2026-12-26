@@ -9,7 +9,9 @@ pub mod mech;
 pub mod flat;
 pub mod minds;
 pub mod motion;
+pub mod play;
 pub mod rooms;
+pub mod slots;
 
 pub use ground::*;
 pub use groups::*;
@@ -17,7 +19,9 @@ pub use mech::*;
 pub use flat::*;
 pub use minds::*;
 pub use motion::*;
+pub use play::*;
 pub use rooms::*;
+pub use slots::*;
 
 component! {
     /// Where it is, in its parent's space if it has a parent.
@@ -469,6 +473,10 @@ pub fn engine_components() -> Vec<crate::parts::Needed> {
         Needed::of::<Group>(),
         Needed::of::<Filled>(),
         Needed::of::<Member>(),
+        Needed::of::<Screen>(),
+        Needed::of::<Tempo>(),
+        Needed::of::<Save>(),
+        Needed::of::<Lasting>(),
     ]
 }
 

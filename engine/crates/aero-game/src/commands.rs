@@ -54,7 +54,7 @@ impl Engine for Game {
         let after = std::mem::replace(&mut self.world, mine);
         self.log.truncate(lines);
         // The systems remember the copy now, so they get their own state back.
-        self.load(&before)?;
+        self.restore(&before)?;
         self.recorder = recorder;
         Ok(after)
     }
@@ -275,19 +275,6 @@ impl Game {
             Pace::Step => "pace step".into(),
             Pace::Flow(speed) => format!("pace {speed}"),
         })
-    }
-
-    fn save_as(&mut self, name: Option<&str>) -> Result<String> {
-        let bytes = self.save();
-        self.folder.write(&format!("{}.save", name.ok_or("write: save NAME")?), &bytes)?;
-        Ok(format!("{} KB", bytes.len().div_ceil(1024)))
-    }
-
-    fn load_from(&mut self, name: Option<&str>) -> Result<String> {
-        let bytes = self.folder.read(&format!("{}.save", name.ok_or("write: load NAME")?))?;
-        self.stop_recording("another game was loaded");
-        self.load(&bytes)?;
-        Ok(format!("tick {}", self.world.tick))
     }
 
     fn record(&mut self, name: Option<&str>) -> Result<String> {

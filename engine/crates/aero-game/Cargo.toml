@@ -9,6 +9,7 @@ module = []
 
 [dependencies]
 aero-math = { path = "../aero-math" }
+aero-codec = { path = "../aero-codec" }
 aero-jobs = { path = "../aero-jobs" }
 aero-world = { path = "../aero-world" }
 aero-script = { path = "../aero-script" }

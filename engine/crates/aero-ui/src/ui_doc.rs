@@ -16,6 +16,10 @@ pub struct UiScreenDoc {
     pub slide: f32,
     pub bg: Option<Color>,
     pub theme: String,
+    /// Time stands still while it is shown.
+    pub pauses: bool,
+    /// Keys and buttons of a pad, and what they do.
+    pub keys: Vec<(String, String)>,
     pub children: Vec<UiNodeDoc>,
 }
 
@@ -49,6 +53,12 @@ pub struct UiProps {
     pub label: String,
     pub id: String,
     pub does: String,
+    /// Presses it from the keyboard or pad.
+    pub key: String,
+    /// It is only there while this isn't 0.
+    pub only_if: String,
+    /// Shows seconds as minutes and hours.
+    pub is_time: bool,
     pub bind: String,
     pub value: String,
     pub max: String,
@@ -141,10 +151,12 @@ pub fn parse_ui(src: &str) -> Result<UiDoc, UiParseError> {
             let props = parse_props(&tokens[2..], line_no)?;
             screens.push(UiScreenDoc {
                 name,
-                fade: if props.size > 0.0 { props.size } else { 0.22 },
-                slide: props.row_h,
+                fade: 0.22,
+                slide: 0.0,
                 bg: props.bg,
                 theme: if props.id.is_empty() { "dark".into() } else { props.id },
+                pauses: false,
+                keys: Vec::new(),
                 children: Vec::new(),
             });
             // Override fade/slide/theme directly from kv pairs on screen line.
@@ -155,6 +167,7 @@ pub fn parse_ui(src: &str) -> Result<UiDoc, UiParseError> {
                             "fade" => sc.fade = v.parse::<f32>().unwrap_or(0.22).clamp(0.0, 2.0),
                             "slide" => sc.slide = v.parse::<f32>().unwrap_or(0.0).clamp(-400.0, 400.0),
                             "theme" => sc.theme = v.to_string(),
+                            "pause" => sc.pauses = v == "true" || v == "1",
                             "bg" => sc.bg = Some(parse_color(v, line_no)?),
                             _ => {}
                         }
@@ -177,10 +190,12 @@ pub fn parse_ui(src: &str) -> Result<UiDoc, UiParseError> {
             "slider" => UiNodeKind::Slider,
             "image" | "img" => UiNodeKind::Image,
             "list" => UiNodeKind::List,
+            // Below, when there is a screen for sure.
+            "key" => UiNodeKind::Text,
             other => {
                 return Err(UiParseError {
                     line: line_no,
-                    message: format!("unknown element '{other}' (expected screen, column, row, stack, panel, text, bar, button, toggle, slider, image, list)"),
+                    message: format!("unknown element '{other}' (expected screen, column, row, stack, panel, text, bar, button, toggle, slider, image, list, key)"),
                 });
             }
         };
@@ -193,10 +208,25 @@ pub fn parse_ui(src: &str) -> Result<UiDoc, UiParseError> {
                 slide: 0.0,
                 bg: None,
                 theme: "dark".into(),
+                pauses: false,
+                keys: Vec::new(),
                 children: Vec::new(),
             });
         }
         let props = parse_props(&tokens[1..], line_no)?;
+        if let Some(screen) = screens.last_mut() {
+            let does = if props.does.is_empty() { props.label.clone() } else { props.does.clone() };
+            if kw == "key" {
+                if props.label.is_empty() || props.does.is_empty() {
+                    return Err(UiParseError { line: line_no, message: "write: key escape does=\"go menu\"".into() });
+                }
+                screen.keys.push((props.label.to_ascii_lowercase(), does));
+                continue;
+            }
+            if !props.key.is_empty() {
+                screen.keys.push((props.key.to_ascii_lowercase(), does));
+            }
+        }
         let node = UiNodeDoc { kind: kind.clone(), line: line_no, props, children: Vec::new() };
 
         while let Some(&(top_indent, _)) = stack.last() {
@@ -314,6 +344,9 @@ fn parse_props(tokens: &[String], line: usize) -> Result<UiProps, UiParseError> 
             "id" => p.id = v.into(),
             "text" | "label" => p.label = v.into(),
             "does" | "event" => p.does = v.into(),
+            "key" => p.key = v.into(),
+            "if" => p.only_if = v.into(),
+            "as" => p.is_time = v == "time",
             "bind" => p.bind = v.into(),
             "value" | "val" => {
                 p.value = v.into();
@@ -362,7 +395,7 @@ fn parse_props(tokens: &[String], line: usize) -> Result<UiProps, UiParseError> 
             "rtl" => p.rtl = v == "true" || v == "1",
             "image_id" => p.image_id = v.parse::<u32>().unwrap_or(0),
             "selected" => p.selected = v.parse::<usize>().ok(),
-            "fade" | "slide" | "theme" => {}
+            "fade" | "slide" | "theme" | "pause" => {}
             other => {
                 return Err(UiParseError { line, message: format!("unknown property '{other}'") });
             }

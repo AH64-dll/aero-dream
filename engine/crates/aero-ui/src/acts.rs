@@ -1,0 +1,73 @@
+//! What `does=` means: things that a menu does by itself, or else an event for the scripts.
+use crate::UiSystem;
+use aero_math::Vec3;
+use aero_world::{Entity, Event, Value, World};
+
+/// What somebody did with a control.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Did {
+    Pressed,
+    /// A toggle, slider or list now stands so.
+    Is(f32),
+}
+
+/// `door.lift.open`, but not `2.5` or a sentence.
+pub(crate) fn is_path(words: &str) -> bool {
+    let good = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_');
+    words.split('.').count() == 3 && words.split('.').all(good) && !words.starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// Several things are separated by `;`: `go settings`, `back`, `quit`, `NAME.COMPONENT.FIELD=VALUE`, the same
+/// without a value (adds 1, or takes what the control shows), and anything else is an event with that name.
+pub(crate) fn act(ui: &mut UiSystem, world: &mut World, does: &str, did: Did) -> Result<(), String> {
+    for one in does.split(';').map(str::trim).filter(|o| !o.is_empty()) {
+        let (path, value) = one.split_once('=').map_or((one, None), |(p, v)| (p.trim(), Some(v.trim())));
+        if one == "back" {
+            ui.go_back();
+        } else if one == "quit" {
+            ui.quits = true;
+        } else if let Some(name) = one.strip_prefix("go ") {
+            if !ui.set_screen(name.trim()) {
+                return Err(format!("no screen called '{}' (have: {})", name.trim(), ui.screens().join(" ")));
+            }
+        } else if is_path(path) {
+            set(world, path, value, did).map_err(|why| format!("does={one}: {why}"))?;
+        } else {
+            let value = if let Did::Is(value) = did { value } else { 1.0 };
+            let kind = world.texts.put(one);
+            world.events.send(Event { kind, source: Entity::NONE, target: Entity::NONE, value, at: Vec3::ZERO });
+        }
+    }
+    Ok(())
+}
+
+fn set(world: &mut World, path: &str, value: Option<&str>, did: Did) -> Result<(), String> {
+    let mut parts = path.split('.');
+    let mut part = || parts.next().unwrap_or("");
+    let (name, component, field) = (part(), part(), part());
+    let entity = world.find(name)?;
+    let old = world.get(entity, component, field)?;
+    let value = match (value, did) {
+        (Some(words), _) => {
+            let mut texts = std::mem::take(&mut world.texts);
+            let read = Value::parse(old.kind(), words, &mut texts, &|n| world.lookup(n));
+            world.texts = texts;
+            read?
+        }
+        (None, Did::Pressed) => match old {
+            Value::Bool(v) => Value::Bool(!v),
+            Value::U32(v) => Value::U32(v.wrapping_add(1)),
+            Value::I32(v) => Value::I32(v.wrapping_add(1)),
+            Value::F32(v) => Value::F32(v + 1.0),
+            _ => return Err("write which value it gets, such as =1,0,0".into()),
+        },
+        (None, Did::Is(v)) => match old {
+            Value::Bool(_) => Value::Bool(v > 0.5),
+            Value::U32(_) => Value::U32(v.max(0.0).round() as u32),
+            Value::I32(_) => Value::I32(v.round() as i32),
+            Value::F32(_) => Value::F32(v),
+            _ => return Err("this kind of field can't follow a control".into()),
+        },
+    };
+    world.set(entity, component, field, &value)
+}
