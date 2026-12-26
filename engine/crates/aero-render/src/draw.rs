@@ -608,7 +608,7 @@ impl Renderer {
                 dark: targets.dark.texture,
                 glow: targets.glow.texture,
                 resolved: shown,
-                noise: 0,
+                cover: targets.covers[this].texture,
             },
             look: LookData {
                 bloom: look.bloom,
@@ -767,7 +767,9 @@ impl Renderer {
         }
         let join = get("render/steady.comp")?;
         let also = if is_topped { targets.topped.storage } else { 0 };
-        c.zone("steady", |c| c.dispatch(&join, &To { frame, to: [next.storage, also, targets.topped_depth.storage] }, full));
+        let cover_before = if targets.covers_known { targets.covers[1 - this].texture } else { 0 };
+        c.zone("steady", |c| c.dispatch(&join, &To { frame, to: [next.storage, also, targets.topped_depth.storage, targets.covers[this].storage, cover_before] }, full));
+        targets.covers_known = is_topped;
         c.barrier(from, to);
         if blurs {
             // Pictures may come faster or slower than 60 times a second, but the shutter stays open for the same time.

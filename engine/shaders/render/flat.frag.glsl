@@ -3,6 +3,10 @@
 #include "render/bsdf.glsl"
 #include "render/fog.glsl"
 #include "render/shown.glsl"
+#ifdef RAYS
+#include "render/around.glsl"
+#include "render/trace.glsl"
+#endif
 layout(location = 0) in vec2 uv;
 layout(location = 1) flat in uint number;
 layout(location = 2) in vec3 light;
@@ -34,7 +38,12 @@ void main() {
         // Hidden behind solid things. Those were drawn with fewer pixels, perhaps.
         float solid = texelFetch(textures[f.depth], ivec2(gl_FragCoord.xy / f.output_size * f.size), 0).r;
         float own = gl_FragCoord.z;
-        if (f.flat_height > 0.0 ? own < solid - 1e-5 : own < solid * 0.995) discard;
+        // At the border of a solid thing, the rest of the pixel shows what is behind it.
+        if (f.flat_height > 0.0 ? own < solid - 1e-5 : own < solid * 0.995) {
+            // Some sky is mixed in already. It has to go rather than the thin border's own colour stay.
+            float cover = texelFetch(textures[f.cover], ivec2(gl_FragCoord.xy), 0).r;
+            c.a *= 1.0 - cover * cover * cover;
+        }
     }
     if (c.a <= 0.002) discard;
     if ((q.how & ON_SCREEN) == 0u) {
@@ -51,7 +60,12 @@ void main() {
                 Light lamp = f.lights.at[f.cells.list.at[near.x + i]];
                 // A lamp often lies in the same plane as the picture that it shines on.
                 lamp.size = max(lamp.size, 0.4);
-                lamps += lamp_at(lamp, at, l, far) * (0.6 / PI);
+                vec3 more = lamp_at(lamp, at, l, far) * (0.6 / PI);
+#ifdef RAYS
+                // What a sprite stands in or on doesn't shade it.
+                if (f.rays != 0ul && luminance(more) > 1e-3) more *= gets_through(f, at + l * 0.05, l, max(far - 0.1, 0.0));
+#endif
+                lamps += more;
             }
             c.rgb = to_light(c.rgb / most) * most * most * (light + lamps);
         } else {

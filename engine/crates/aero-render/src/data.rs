@@ -198,7 +198,7 @@ pub struct Images {
     pub dark: u32,
     pub glow: u32,
     pub resolved: u32,
-    pub noise: u32,
+    pub cover: u32,
 }
 
 #[repr(C)]

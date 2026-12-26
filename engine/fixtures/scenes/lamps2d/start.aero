@@ -1,0 +1,10 @@
+# Flat pictures in the light of two lamps: walls and shelves throw shadows on them.
+add sun sky hour=22 clouds=0 light=0.2 flat_world
+add back place position=0,0,-1 sprite size=24,14 tint=0.6,0.6,0.7,1 lit=1 layer=-5
+add floor place position=0,-3,0 scale=24,1,1 model shape=box material color=0.3,0.3,0.35 body kind=0
+add pillar place position=-2,-1,0 scale=0.6,3,1 model shape=box material color=0.5,0.3,0.2 body kind=0
+add shelf place position=2.5,0.5,0 scale=2.5,0.3,1 model shape=box material color=0.5,0.3,0.2 body kind=0
+add man place position=0.4,-2,0 sprite size=0.6,1 tint=0.9,0.8,0.6,1 lit=1
+add lamp place position=0,1.6,0 light color=1,0.75,0.4 power=60 reach=14
+add blue place position=5,-1.5,0 light color=0.3,0.5,1 power=30 reach=10
+add player place position=0,0,10 camera flat=8 controls
