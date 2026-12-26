@@ -219,7 +219,9 @@ impl Renderer {
     /// Uploads what the scene shows and isn't there yet, or has changed.
     fn stock_up(&mut self, c: &mut Commands, scene: &Scene) -> Result<()> {
         self.library.poll();
-        for name in scene.things.shapes.iter().chain(&self.library.broken_shapes()) {
+        // One that may be needed soon goes to the GPU before something breaks.
+        let ahead = self.library.next_ahead();
+        for name in scene.things.shapes.iter().chain(&self.library.broken_shapes()).chain(&ahead) {
             let model = match self.library.get(name, self.waits) {
                 Ok(Some(model)) => model,
                 Ok(None) => continue,

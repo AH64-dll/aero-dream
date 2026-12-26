@@ -3,6 +3,7 @@ use crate::{Eye, Renderer, Result, Scene, Targets};
 use aero_gpu::{Buffer, Commands, Gpu, Memory, FRAMES};
 use aero_math::{Mat4, Vec2, Vec3};
 use aero_world::Entity;
+use std::collections::BTreeMap;
 
 /// One thing on the screen.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -98,15 +99,20 @@ impl Sights {
 
     fn read(asked: &Asked, scene: &Scene) -> Vec<Sight> {
         let count: Vec<u32> = asked.cpu.read(0, 1);
-        let mut counts: Vec<[u32; 4]> = asked.cpu.read(16, count[0].min(asked.room) as usize);
-        counts.sort_unstable_by_key(|c| c[3]);
+        let parts: Vec<[u32; 4]> = asked.cpu.read(16, count[0].min(asked.room) as usize);
+        // The parts of one thing count together.
+        let mut counts: BTreeMap<Entity, [f32; 3]> = BTreeMap::new();
+        for [pixels, x, y, number] in parts {
+            let Some(entity) = asked.who.get(number as usize) else { continue };
+            let sum = counts.entry(*entity).or_default();
+            sum.iter_mut().zip([pixels, x, y]).for_each(|(s, n)| *s += n as f32);
+        }
         let whole = asked.size.x * asked.size.y / 4.0;
         let mut out = Vec::new();
-        for [pixels, x, y, number] in counts {
-            let Some(entity) = asked.who.get(number as usize) else { continue };
+        for (entity, [pixels, x, y]) in counts {
             // Those that are gone by now aren't worth a word.
-            let Some(place) = scene.place(*entity, 1.0) else { continue };
-            let middle = Vec2::new(x as f32, y as f32) * 16.0 / pixels as f32;
+            let Some(place) = scene.place(entity, 1.0) else { continue };
+            let middle = Vec2::new(x, y) * 16.0 / pixels;
             let screen = Vec3::new(middle.x / asked.size.x * 2.0 - 1.0, middle.y / asked.size.y * 2.0 - 1.0, 0.5);
             let far = asked.back * screen.extend(1.0);
             let far = far.xyz() / far.w;
@@ -115,11 +121,11 @@ impl Sights {
             let is_flat = asked.from.camera.flat > 0.0;
             let along = (local.x * local.x + local.z * local.z).sqrt();
             out.push(Sight {
-                entity: *entity,
+                entity,
                 right: if is_flat { local.x } else { aero_math::atan2(local.x, -local.z).to_degrees() },
                 up: if is_flat { local.y } else { aero_math::atan2(local.y, along).to_degrees() },
                 metres: place.position.distance(eye.position),
-                part: pixels as f32 / whole,
+                part: pixels / whole,
                 at: Vec2::new(middle.x / asked.size.x, middle.y / asked.size.y),
             });
         }

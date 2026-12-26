@@ -37,7 +37,8 @@ pub struct Structure {
     /// What `accelerationStructureEXT` and `Instance` take.
     pub address: u64,
     handle: u64,
-    buffer: Buffer,
+    /// Those that were built together lie in the buffer of the first.
+    buffer: Option<Buffer>,
 }
 
 /// Enough for every known device.
@@ -77,24 +78,69 @@ impl Geometry {
 impl Gpu {
     pub fn destroy_structure(&mut self, old: Structure) {
         self.discard_structure(old.handle);
-        self.destroy_buffer(&old.buffer);
+        old.buffer.iter().for_each(|b| self.destroy_buffer(b));
     }
 
     fn structure(&mut self, kind: i32, size: u64) -> Result<Structure> {
         let buffer = self.buffer(size, Memory::Gpu)?;
-        let info = vk::AccelerationStructureCreateInfoKHR { buffer: buffer.handle, size, kind, ..Default::default() };
+        let out = self.structure_in(&buffer, 0, kind, size)?;
+        Ok(Structure { buffer: Some(buffer), ..out })
+    }
+
+    fn structure_in(&mut self, buffer: &Buffer, offset: u64, kind: i32, size: u64) -> Result<Structure> {
+        let info = vk::AccelerationStructureCreateInfoKHR { buffer: buffer.handle, offset, size, kind, ..Default::default() };
         let mut handle = 0;
         check((self.dt.create_acceleration_structure_khr)(self.device, &info, null(), &mut handle), "making a ray structure")?;
         self.owns(Trash::Structure(handle));
         let info = vk::AccelerationStructureDeviceAddressInfoKHR { acceleration_structure: handle, ..Default::default() };
         let address = (self.dt.get_acceleration_structure_device_address_khr)(self.device, &info);
-        Ok(Structure { address, handle, buffer })
+        Ok(Structure { address, handle, buffer: None })
     }
 }
 
 impl Commands<'_> {
     /// Building structures, as a stage for `barrier`.
     pub const RAYS: u64 = vk::PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+
+    /// Builds many that stay as they are, side by side. They have to be destroyed together.
+    pub fn build_set(&mut self, list: &[Geometry]) -> Result<Vec<Structure>> {
+        let flags = vk::BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+        let parts: Vec<_> = list.iter().map(|g| g.parts()).collect();
+        let mut infos = Vec::with_capacity(list.len());
+        let mut places = Vec::with_capacity(list.len());
+        let (mut room, mut scratch) = (0u64, 0u64);
+        for (geometry, kind, count) in &parts {
+            let mut info = vk::AccelerationStructureBuildGeometryInfoKHR {
+                kind: *kind,
+                flags,
+                mode: vk::BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
+                geometry_count: 1,
+                geometries: geometry,
+                ..Default::default()
+            };
+            let mut sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
+            let way = vk::ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR;
+            (self.gpu.dt.get_acceleration_structure_build_sizes_khr)(self.gpu.device, way, &info, count, &mut sizes);
+            places.push((room, sizes.acceleration_structure_size));
+            info.scratch_data = scratch;
+            room += sizes.acceleration_structure_size.next_multiple_of(ALIGN);
+            scratch += sizes.build_scratch_size.next_multiple_of(ALIGN);
+            infos.push(info);
+        }
+        if infos.is_empty() {
+            return Ok(Vec::new());
+        }
+        let buffer = self.gpu.buffer(room, Memory::Gpu)?;
+        let mut out = Vec::with_capacity(list.len());
+        for ((offset, size), info) in places.iter().zip(&mut infos) {
+            let new = self.gpu.structure_in(&buffer, *offset, info.kind, *size)?;
+            info.dst_acceleration_structure = new.handle;
+            out.push(new);
+        }
+        out[0].buffer = Some(buffer);
+        self.start_builds(&mut infos, &parts, scratch)?;
+        Ok(out)
+    }
 
     /// Builds each from its geometry. One that is there already is used again if it is large enough. `quick` is for
     /// those that change each frame. Put barriers around it: for what it reads, and for who uses it.
@@ -123,7 +169,7 @@ impl Commands<'_> {
             let way = vk::ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR;
             (self.gpu.dt.get_acceleration_structure_build_sizes_khr)(self.gpu.device, way, &info, count, &mut sizes);
             let needs = sizes.acceleration_structure_size;
-            if there.is_none_or(|s| s.buffer.size < needs) {
+            if there.is_none_or(|s| s.buffer.is_none_or(|b| b.size < needs)) {
                 if let Some(old) = there.take() {
                     self.gpu.destroy_structure(old);
                 }
@@ -135,6 +181,10 @@ impl Commands<'_> {
             scratch += sizes.build_scratch_size.next_multiple_of(ALIGN);
             infos.push(info);
         }
+        self.start_builds(&mut infos, &parts, scratch)
+    }
+
+    fn start_builds(&mut self, infos: &mut [vk::AccelerationStructureBuildGeometryInfoKHR], parts: &[(vk::AccelerationStructureGeometryKHR, i32, u32)], scratch: u64) -> Result<()> {
         let start = self.gpu.scratch(scratch + ALIGN)?.next_multiple_of(ALIGN);
         infos.iter_mut().for_each(|i| i.scratch_data += start);
         let ranges: Vec<_> = parts.iter().map(|p| vk::AccelerationStructureBuildRangeInfoKHR { primitive_count: p.2, ..Default::default() }).collect();

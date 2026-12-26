@@ -3,14 +3,18 @@
 //! behind them, new in each picture.
 use crate::data::{Chunk, Instance, MaterialData, MeshData, Rows, HOLES, STILL, THIN};
 use crate::draw::Renderer;
+use crate::library::Broken;
 use crate::pose::Pose;
 use crate::scene::Scene;
+use crate::shelf::Shelf;
+use crate::things::Item;
 use crate::Result;
 use aero_assets::NONE_U32;
-use aero_gpu::{Buffer, Commands, Geometry, Gpu, Instance as RayInstance, Memory, Structure};
+use aero_gpu::{Commands, Geometry, Gpu, Instance as RayInstance, Structure};
 use aero_math::{Mat4, Vec3};
 use aero_world::Entity;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 /// Whose material it is: the number in the scene, the shape or `NONE_U32`, and the number in the model or `NONE_U32`.
 type Source = (u32, u32, u32);
@@ -23,6 +27,8 @@ struct Thing {
     first: u32,
     first_chunk: u32,
     touched: u64,
+    /// For something in pieces: which state of it was drawn, or 0 if it still moved then.
+    stamp: u64,
 }
 
 /// A mesh of a shape.
@@ -32,6 +38,8 @@ struct Part {
     clusters: u32,
     /// Its material in the model's file.
     own: u32,
+    /// The part of the model that it moves with.
+    node: u32,
 }
 
 /// What all things with one shape have in common.
@@ -46,91 +54,6 @@ const EMPTY: u32 = 0;
 const LIVELY: u32 = 1;
 /// Marks numbers in `Kept::others`.
 const OTHER: u32 = 1 << 31;
-
-/// A list on the GPU, and which of its first entries are there already.
-struct Shelf<T> {
-    all: Vec<T>,
-    /// The first ones stay from picture to picture.
-    steady: usize,
-    known: usize,
-    dirty: Vec<u32>,
-    buffer: Option<Buffer>,
-}
-
-impl<T> Default for Shelf<T> {
-    fn default() -> Self {
-        Self { all: Vec::new(), steady: 0, known: 0, dirty: Vec::new(), buffer: None }
-    }
-}
-
-impl<T: Copy> Shelf<T> {
-    fn clear(&mut self) {
-        self.all.clear();
-        self.dirty.clear();
-        (self.steady, self.known) = (0, 0);
-    }
-
-    fn address(&self) -> u64 {
-        self.buffer.map_or(0, |b| b.address)
-    }
-
-    fn has_news(&self) -> bool {
-        !self.dirty.is_empty() || self.all.len() > self.known
-    }
-
-    /// Between two barriers: writes what is new to the GPU.
-    fn write(&mut self, c: &mut Commands) -> Result<()> {
-        let each = std::mem::size_of::<T>() as u64;
-        let bytes = self.all.len() as u64 * each;
-        if self.buffer.is_none_or(|b| b.size < bytes) {
-            if let Some(old) = self.buffer.take() {
-                c.gpu.destroy_buffer(&old);
-            }
-            self.buffer = Some(c.gpu.buffer((bytes + bytes / 4).max(4096), Memory::Gpu)?);
-            self.known = 0;
-        }
-        let Some(buffer) = self.buffer else { return Ok(()) };
-        // Many small pieces cost more than all of it.
-        if self.dirty.len() * 3 > self.known {
-            self.known = 0;
-        }
-        let known = self.known as u32;
-        self.dirty.retain(|i| *i < known);
-        let mut list = runs(&mut self.dirty);
-        if self.all.len() > self.known {
-            list.push((known, self.all.len() as u32 - known));
-        }
-        let room = c.room(list.iter().map(|r| r.1 as u64).sum::<u64>() * each)?;
-        let (mut parts, mut at) = (Vec::with_capacity(list.len()), 0);
-        for (from, count) in list {
-            room.write(at, &self.all[from as usize..(from + count) as usize]);
-            parts.push((at, from as u64 * each, count as u64 * each));
-            at += count as u64 * each;
-        }
-        c.copy_parts(&room, &buffer, &parts);
-        self.dirty.clear();
-        self.known = self.steady;
-        Ok(())
-    }
-
-    fn destroy(self, gpu: &mut Gpu) {
-        self.buffer.iter().for_each(|b| gpu.destroy_buffer(b));
-    }
-}
-
-/// Numbers as runs of neighbours: the first and how many. Small gaps are written along.
-fn runs(all: &mut Vec<u32>) -> Vec<(u32, u32)> {
-    all.sort_unstable();
-    all.dedup();
-    let mut out: Vec<(u32, u32)> = Vec::new();
-    for &i in all.iter() {
-        match out.last_mut() {
-            Some((first, count)) if i <= *first + *count + 3 => *count = i - *first + 1,
-            _ => out.push((i, 1)),
-        }
-    }
-    out
-}
 
 /// Where each part of some things was in the last picture, by the index of the entity.
 #[derive(Default)]
@@ -170,14 +93,16 @@ pub(crate) struct Kept {
     /// Free numbers in `things` by their shape.
     free: BTreeMap<u32, Vec<u32>>,
     gone: usize,
-    forms: Vec<Option<Form>>,
+    forms: BTreeMap<u32, Rc<Form>>,
     /// Shapes of what is broken.
     others: Vec<String>,
     /// Things that were written in the last picture. As far as the shaders know, they still move.
     warm: Vec<u32>,
     /// Those that need work in each picture.
     lively: Vec<u32>,
+    /// What lies in pieces, and which of those are drawn piece by piece.
     broken: Vec<u32>,
+    scattered: Vec<u32>,
     past: Past,
     next_past: Past,
     instances: Shelf<Instance>,
@@ -240,9 +165,6 @@ impl Kept {
         self.turn += 1;
         std::mem::swap(&mut self.past, &mut self.next_past);
         self.next_past.clear();
-        self.broken.clear();
-        r.library.each_broken(|b| if r.stocks.contains_key(&b.shape) { self.broken.push(b.entity.index) });
-
         let is_known = !starts && !self.is_stale && self.scene == scene.number && self.stocks == r.stock_changes;
         let has_room = self.gone * 4 <= self.things.len() + 1024;
         match scene.changes_since(self.version).filter(|_| is_known && has_room) {
@@ -265,28 +187,95 @@ impl Kept {
             None => self.start(scene, r.stock_changes, !starts),
         }
         self.version = scene.version;
-        for i in std::mem::take(&mut self.broken) {
-            if self.thing(i).is_some() {
+        let library = r.library.clone();
+        self.broken.clear();
+        library.each_broken(|b| if r.stocks.contains_key(&b.shape) {
+            self.broken.push(b.entity.index);
+            self.scatter(r, scene, b, part);
+        });
+        // Something may be whole again.
+        self.scattered.sort_unstable();
+        self.scattered.dedup();
+        for i in std::mem::take(&mut self.scattered) {
+            if self.broken.binary_search(&i).is_ok() {
+                self.scattered.push(i);
+            } else if self.is_scattered(i) {
                 self.remove(i);
                 self.enlist(i);
             }
-            self.broken.push(i);
         }
         self.settle(r, scene, part);
+    }
+
+    fn is_scattered(&self, index: u32) -> bool {
+        self.thing(index).is_some_and(|n| self.things[n as usize].shape & OTHER != 0)
+    }
+
+    /// Draws every piece of something broken where it is.
+    fn scatter(&mut self, r: &mut Renderer, scene: &Scene, b: &Broken, part: f32) {
+        let index = b.entity.index;
+        let Some(item) = scene.things.get(index).filter(|i| i.entity == b.entity) else { return };
+        let shape = self.other_shape(&b.shape);
+        let Some(form) = self.form(r, scene, shape) else { return };
+        if let Some(n) = self.thing(index) {
+            if self.things[n as usize].shape == shape {
+                self.shift_pieces(n, b, &form, part);
+                return;
+            }
+        }
+        self.remove(index);
+        if form.bends {
+            self.enlist(index);
+            return;
+        }
+        self.add(r, scene, item, shape, &form, &|node| b.piece((node as usize).wrapping_sub(1), part));
+        self.scattered.push(index);
+    }
+
+    fn shift_pieces(&mut self, number: u32, b: &Broken, form: &Form, part: f32) {
+        let thing = &mut self.things[number as usize];
+        if thing.stamp == b.stamp && !b.moves {
+            return;
+        }
+        let first = thing.first;
+        let mut has_moved = false;
+        for (k, part_of) in form.parts.iter().enumerate() {
+            let at = b.piece((part_of.node as usize).wrapping_sub(1), part);
+            has_moved |= self.put(first as usize + k, &at);
+        }
+        // One more look after the last movement.
+        self.things[number as usize].stamp = if has_moved || b.moves { 0 } else { b.stamp };
+    }
+
+    /// Moves one instance. True if it was somewhere else in the last picture.
+    fn put(&mut self, i: usize, at: &Mat4) -> bool {
+        let rows = crate::data::rows(at);
+        let old = &mut self.instances.all[i];
+        if old.before == old.rows && old.rows == rows {
+            return false;
+        }
+        let has_moved = old.rows != rows;
+        if has_moved {
+            self.rays.all[i] = ray_instance(self.structures[old.mesh as usize], &rows, i as u32, &self.materials.all[old.material as usize]);
+            self.rays.dirty.push(i as u32);
+        }
+        (old.before, old.rows, old.size) = (old.rows, rows, size_of(at));
+        self.instances.dirty.push(i as u32);
+        has_moved
     }
 
     /// Forgets everything but where things were.
     fn start(&mut self, scene: &Scene, stocks: u64, knows_before: bool) {
         if knows_before {
             for thing in self.things.iter().filter(|t| t.shape != NONE_U32) {
-                let count = self.forms[thing.shape as usize].as_ref().map_or(0, |f| f.parts.len());
+                let count = self.forms.get(&thing.shape).map_or(0, |f| f.parts.len());
                 self.past.put(thing.entity, self.instances.all[thing.first as usize..][..count].iter().map(|i| i.rows));
             }
         } else {
             self.past.clear();
         }
         (self.scene, self.stocks, self.is_stale, self.gone) = (scene.number, stocks, false, 0);
-        (self.things.clear(), self.slots.clear(), self.free.clear(), self.forms.clear(), self.warm.clear(), self.lively.clear());
+        (self.things.clear(), self.slots.clear(), self.free.clear(), self.forms.clear(), self.warm.clear(), self.lively.clear(), self.scattered.clear());
         (self.instances.clear(), self.chunks.clear(), self.meshes.clear(), self.materials.clear(), self.rays.clear());
         (self.owners.clear(), self.structures.clear(), self.sources.clear(), self.known.clear(), self.pictured.clear(), self.others.clear());
         (self.steady_clusters, self.clusters, self.first_look, self.has_glass, self.ray_count) = (0, 0, None, false, usize::MAX);
@@ -322,7 +311,7 @@ impl Kept {
                 let thing = &mut self.things[n as usize - 2];
                 let shape = std::mem::replace(&mut thing.shape, NONE_U32);
                 let (mut chunk, first, entity) = (thing.first_chunk, thing.first, thing.entity);
-                let Some(Some(form)) = self.forms.get(shape as usize) else { return };
+                let Some(form) = self.forms.get(&shape) else { return };
                 self.past.put(entity, self.instances.all[first as usize..][..form.parts.len()].iter().map(|i| i.rows));
                 for (k, part) in form.parts.iter().enumerate() {
                     for _ in 0..part.clusters.div_ceil(64) {
@@ -342,23 +331,20 @@ impl Kept {
         self.slots[index as usize] = EMPTY;
     }
 
-    fn form(&mut self, r: &Renderer, scene: &Scene, shape: u32) -> bool {
-        let n = shape as usize;
-        if self.forms.len() <= n {
-            self.forms.resize_with(n + 1, || None);
+    fn form(&mut self, r: &Renderer, scene: &Scene, shape: u32) -> Option<Rc<Form>> {
+        if let Some(known) = self.forms.get(&shape) {
+            return Some(known.clone());
         }
-        if self.forms[n].is_some() {
-            return true;
-        }
-        let Some(stock) = r.stocks.get(&scene.things.shapes[n]) else { return false };
+        let stock = r.stocks.get(self.name(scene, shape))?;
         let mut pose = Pose::default();
         stock.model.rig.rest(&stock.model.cooked, &mut pose);
-        let parts = stock.meshes.iter().map(|m| Part { at: pose.world[m.part.node_index as usize], clusters: m.part.cluster_count, own: m.part.material_index });
-        self.forms[n] = Some(Form { first_mesh: self.meshes.all.len() as u32, parts: parts.collect(), bends: stock.meshes.iter().any(|m| m.bends()) });
+        let parts = stock.meshes.iter().map(|m| Part { at: pose.world[m.part.node_index as usize], clusters: m.part.cluster_count, own: m.part.material_index, node: m.part.node_index });
+        let form = Rc::new(Form { first_mesh: self.meshes.all.len() as u32, parts: parts.collect(), bends: stock.meshes.iter().any(|m| m.bends()) });
         self.structures.extend(stock.meshes.iter().map(|m| m.structure.map_or(0, |s| s.address)));
         self.meshes.all.extend(stock.meshes.iter().map(|m| m.data));
         self.meshes.steady = self.meshes.all.len();
-        true
+        self.forms.insert(shape, form.clone());
+        Some(form)
     }
 
     /// Finds a place for everything new that stays as it is. The rest is lively.
@@ -369,34 +355,35 @@ impl Kept {
                 self.slots[*index as usize] = EMPTY;
                 return false;
             };
-            if !self.form(r, scene, item.shape) || item.animation.is_some() || self.broken.binary_search(index).is_ok() {
+            let Some(form) = self.form(r, scene, item.shape) else { return true };
+            if form.bends || item.animation.is_some() || self.broken.binary_search(index).is_ok() {
                 return true;
             }
-            let form = self.forms[item.shape as usize].take();
-            let Some(form) = form else { return true };
-            let place = scene.place(item.entity, part).filter(|_| !form.bends);
-            if let Some(place) = place {
-                self.add(r, scene, item.entity, item.shape, &form, place.matrix());
-            }
-            self.forms[item.shape as usize] = Some(form);
-            place.is_none()
+            let Some(place) = scene.place(item.entity, part) else { return true };
+            let matrix = place.matrix();
+            self.add(r, scene, item, item.shape, &form, &|_| matrix);
+            false
         });
         self.lively = list;
     }
 
-    fn add(&mut self, r: &mut Renderer, scene: &Scene, entity: Entity, shape: u32, form: &Form, matrix: Mat4) {
-        let Some(item) = scene.things.get(entity.index) else { return };
+    /// `place` says where the node with this number is taken to.
+    fn add(&mut self, r: &mut Renderer, scene: &Scene, item: &Item, shape: u32, form: &Form, place: &dyn Fn(u32) -> Mat4) {
+        let entity = item.entity;
+        if self.slots.len() <= entity.index as usize {
+            self.slots.resize(entity.index as usize + 1, EMPTY);
+        }
         let old = self.free.get_mut(&shape).and_then(|f| f.pop());
         let (number, first, mut chunk) = match old {
             Some(n) => {
                 self.gone -= 1;
                 let thing = &mut self.things[n as usize];
-                (thing.entity, thing.shape) = (entity, shape);
+                (thing.entity, thing.shape, thing.stamp) = (entity, shape, 0);
                 (n, thing.first, thing.first_chunk)
             }
             None => {
                 let (first, first_chunk) = (self.instances.all.len() as u32, self.chunks.all.len() as u32);
-                self.things.push(Thing { entity, shape, first, first_chunk, touched: 0 });
+                self.things.push(Thing { entity, shape, first, first_chunk, touched: 0, stamp: 0 });
                 (self.things.len() as u32 - 1, first, first_chunk)
             }
         };
@@ -404,7 +391,7 @@ impl Kept {
         let count = form.parts.len() as u32;
         let mut is_warm = false;
         for (k, part) in form.parts.iter().enumerate() {
-            let at = matrix * part.at;
+            let at = place(part.node) * part.at;
             let rows = crate::data::rows(&at);
             let before = self.past.get(entity, k as u32, count).unwrap_or(rows);
             is_warm |= before != rows;
@@ -447,25 +434,17 @@ impl Kept {
         if std::mem::replace(&mut thing.touched, self.turn) == self.turn || thing.shape == NONE_U32 {
             return;
         }
-        let Some(Some(form)) = self.forms.get(thing.shape as usize) else { return };
-        let Some(place) = scene.place(thing.entity, part) else { return };
+        // Pieces go their own ways.
+        if thing.shape & OTHER != 0 {
+            return;
+        }
+        let (first, entity) = (thing.first as usize, thing.entity);
+        let Some(form) = self.forms.get(&thing.shape).cloned() else { return };
+        let Some(place) = scene.place(entity, part) else { return };
         let matrix = place.matrix();
         let mut has_moved = false;
         for (k, part) in form.parts.iter().enumerate() {
-            let at = matrix * part.at;
-            let rows = crate::data::rows(&at);
-            let i = thing.first as usize + k;
-            let old = &mut self.instances.all[i];
-            if old.before == old.rows && old.rows == rows {
-                continue;
-            }
-            if old.rows != rows {
-                self.rays.all[i] = ray_instance(self.structures[old.mesh as usize], &rows, i as u32, &self.materials.all[old.material as usize]);
-                self.rays.dirty.push(i as u32);
-                has_moved = true;
-            }
-            (old.before, old.rows, old.size) = (old.rows, rows, size_of(&at));
-            self.instances.dirty.push(i as u32);
+            has_moved |= self.put(first + k, &(matrix * part.at));
         }
         if has_moved {
             self.warm.push(number);
@@ -475,7 +454,7 @@ impl Kept {
     fn restyle(&mut self, r: &mut Renderer, scene: &Scene, index: u32) {
         let (Some(number), Some(item)) = (self.thing(index), scene.things.get(index)) else { return };
         let (shape, first) = (self.things[number as usize].shape, self.things[number as usize].first as usize);
-        let Some(form) = self.forms[shape as usize].take() else { return };
+        let Some(form) = self.forms.get(&shape).cloned() else { return };
         for (k, part) in form.parts.iter().enumerate() {
             let material = self.material(r, scene, source_of(scene, item.material, shape, part.own));
             let i = first + k;
@@ -484,7 +463,6 @@ impl Kept {
             self.instances.dirty.push(i as u32);
             self.see_through(i);
         }
-        self.forms[shape as usize] = Some(form);
     }
 
     /// Tells the rays whether they have to look for holes in this instance.
@@ -535,7 +513,7 @@ impl Kept {
 
     /// The number of a mesh of this shape that doesn't bend.
     pub fn mesh(&self, shape: u32, number: u32) -> u32 {
-        self.forms.get(shape as usize).and_then(|f| f.as_ref()).map_or(0, |f| f.first_mesh + number)
+        self.forms.get(&shape).map_or(0, |f| f.first_mesh + number)
     }
 
     /// Makes one of the scene's materials again.
@@ -696,109 +674,5 @@ pub(crate) fn source_of(scene: &Scene, material: u32, shape: u32, own: u32) -> S
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::things::tests::{change, world, Dice};
-    use crate::{Eye, Targets};
-    use std::collections::BTreeMap;
-
-    /// Everything about one part that is drawn, without the numbers of places in lists.
-    type Seen = (Rows, f32, u32, MaterialData, u64, Vec<(u32, u32)>, Option<([[f32; 4]; 3], u32, u64)>);
-
-    fn seen(kept: &Kept) -> BTreeMap<(Entity, u32), Vec<Seen>> {
-        let mut chunks: BTreeMap<u32, Vec<(u32, u32)>> = BTreeMap::new();
-        for chunk in kept.chunks.all.iter().filter(|c| c.count > 0) {
-            chunks.entry(chunk.instance).or_default().push((chunk.first, chunk.count));
-        }
-        // A thing without a size isn't in the list if it bends.
-        let rays: BTreeMap<u32, _> = kept.rays.all.iter().filter(|r| r.structure != 0).map(|r| (r.number_mask & 0xff_ffff, (r.rows, r.flags, r.structure))).collect();
-        let mut out: BTreeMap<_, Vec<Seen>> = BTreeMap::new();
-        for (i, instance) in kept.instances.all.iter().enumerate() {
-            let Some(chunks) = chunks.remove(&(i as u32)) else {
-                assert!(!rays.contains_key(&(i as u32)), "rays hit what isn't drawn");
-                continue;
-            };
-            let mesh = &kept.meshes.all[instance.mesh as usize];
-            assert_eq!(kept.owners[i].index, instance.entity);
-            out.entry((kept.owners[i], 0)).or_default().push((instance.rows, instance.size, instance.flags, kept.materials.all[instance.material as usize], mesh.clusters, chunks, rays.get(&(i as u32)).copied()));
-        }
-        assert!(chunks.is_empty(), "clusters of nothing");
-        out
-    }
-
-    fn is_on_gpu<T: Copy>(gpu: &mut Gpu, shelf: &Shelf<T>, name: &str) {
-        let Some(from) = &shelf.buffer else { return };
-        let words = shelf.all.len() * std::mem::size_of::<T>() / 4;
-        let to = gpu.buffer((words as u64 * 4).max(16), Memory::Readback).unwrap();
-        gpu.now(|c| {
-            c.barrier(Commands::ALL, Commands::COPY);
-            c.copy_buffer(from, &to, words as u64 * 4);
-            Ok(())
-        }).unwrap();
-        let there: Vec<u32> = to.read(0, words);
-        let here = unsafe { std::slice::from_raw_parts(shelf.all.as_ptr() as *const u32, words) };
-        assert!(there == here, "the GPU has other {name}");
-        gpu.destroy_buffer(&to);
-    }
-
-    /// A view that follows draws the same as one that has just begun, and the GPU knows it.
-    #[test]
-    fn following_draws_the_same() {
-        let mut gpu = match Gpu::new(&aero_gpu::Options { validate: std::env::var("AERO_VALIDATE").is_ok(), ..Default::default() }) { Ok(gpu) => gpu, Err(why) => {
-            println!("no GPU to test with: {why}");
-            return;
-        }};
-        let shaders = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders");
-        let mut r = Renderer::new(&mut gpu, &shaders).unwrap();
-        let mut targets = Targets::new(&mut gpu, [32, 32], 1.0).unwrap();
-        let (mut world, mut dice, mut scene) = (world(), Dice(3), Scene::new());
-        // Unknown ones are never drawn.
-        let shapes = ["box", "plane", "nothing", "chair", "lamp"];
-        let mut turns = 0;
-        for round in 0..400 {
-            for _ in 0..dice.below(3) {
-                for _ in 0..dice.below(7) {
-                    change(&mut world, &mut dice, 60, &shapes);
-                }
-                world.tick += (dice.below(4) != 0) as u64;
-                scene.update(&world, 0.02);
-            }
-            if round % 100 == 99 {
-                r.stock_changes += 1;
-            }
-            let part = dice.below(3) as f32 * 0.5;
-            let mut draw = |gpu: &mut Gpu, targets: &mut Targets| {
-                let mut c = gpu.begin().unwrap();
-                r.draw(&mut c, targets, &scene, &Eye::default_view(), part, 0.02).unwrap();
-                c.submit().unwrap();
-            };
-            draw(&mut gpu, &mut targets);
-            let mut fresh = Targets::new(&mut gpu, [32, 32], 1.0).unwrap();
-            draw(&mut gpu, &mut fresh);
-            let kept = &targets.kept;
-            assert_eq!(seen(kept), seen(&fresh.kept), "round {round}");
-            assert_eq!(kept.clusters, fresh.kept.clusters);
-            assert_eq!(kept.chunks.all.iter().map(|c| c.count).sum::<u32>(), kept.clusters);
-            turns += (kept.gone > 0) as u32;
-            if round % 4 == 0 {
-                is_on_gpu(&mut gpu, &kept.instances, "instances");
-                is_on_gpu(&mut gpu, &kept.chunks, "chunks");
-                is_on_gpu(&mut gpu, &kept.meshes, "meshes");
-                is_on_gpu(&mut gpu, &kept.materials, "materials");
-                is_on_gpu(&mut gpu, &kept.rays, "rays");
-            }
-            fresh.destroy(&mut gpu);
-        }
-        assert!(turns > 100, "too little went away to say anything");
-        targets.destroy(&mut gpu);
-        r.destroy(&mut gpu);
-    }
-
-    #[test]
-    fn runs_hold_every_number_once() {
-        let mut all: Vec<u32> = (0..400).map(|i| i * i % 1009).collect();
-        let runs = runs(&mut all);
-        assert!(runs.windows(2).all(|w| w[0].0 + w[0].1 + 3 < w[1].0), "{runs:?}");
-        assert!(all.iter().all(|i| runs.iter().filter(|(f, n)| (*f..f + n).contains(i)).count() == 1));
-    }
-}
+#[path = "kept_tests.rs"]
+mod tests;

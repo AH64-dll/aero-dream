@@ -134,7 +134,7 @@ fn check(args: &[String]) -> Result<()> {
     }
     let time = started.elapsed().as_secs_f32() * 1000.0 / 60.0;
     let zones: Vec<String> = gpu.timings().zones.iter().map(|z| format!("{} {:.2}", z.0, z.1)).collect();
-    println!("{}: {} things, {} clusters at 1920x1080: GPU {:.2} ms, frame {time:.2} ms", gpu.name, scene.items.len(), renderer.clusters, gpu.timings().total);
+    println!("{}: {} things, {} clusters at 1920x1080: GPU {:.2} ms, frame {time:.2} ms", gpu.name, scene.count(), renderer.clusters, gpu.timings().total);
     println!("  {}", zones.join(", "));
     write(folder, "many", &Picture::copy(&mut gpu, &targets)?)?;
     targets.destroy(&mut gpu);

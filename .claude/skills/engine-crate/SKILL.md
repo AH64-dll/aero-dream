@@ -36,6 +36,9 @@ Metres, seconds, radians, kilograms. Y is up, -Z is forward, right-handed. Colou
 ## A system with its own commands
 A `System` (in `aero-game`) may give `commands()` (name, help: the first line is shown in the list, the rest by `help NAME`) and `command()`. It answers `Said::Words`, or `Said::Edit("add ..")` when it changes something, so that `undo`, `keep` and saves know it. `troubles()` tells agents, right behind their edit, what no field can know: a model that isn't there. Each once.
 
+## Work only for what changed
+A scene may hold 10,000 things of which three move. `Table::version` is another number whenever any row may be different, `Table::who` whenever other entities have it: compare them first. The renderer follows the notes in `things.rs` (moved, born, gone, restyled, retinted) and keeps its lists on the GPU (`kept.rs`, `shelf.rs`). Whoever adds something that is drawn there writes such notes too. Tests for this kind of code make thousands of random changes and compare with one that starts from nothing.
+
 ## Finished means
 1. `cargo aero check` passes, with tests of behaviour that could really break, including bad input.
 2. Every file is at most 500 lines, every line at most 110 characters, one job per file. `lib.rs` is a short map of the crate with one usage example.

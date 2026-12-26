@@ -263,18 +263,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn broken_things_have_a_bone_for_each_piece() {
+    fn broken_things_have_a_part_for_each_piece() {
         use aero_mech::{Cut, PatternKind};
         for kind in [PatternKind::Stone, PatternKind::Brick] {
             let pattern = Pattern::new(Cut { kind, half: aero_math::Vec3::new(2.0, 1.0, 0.15), size: 0.4, seed: 1 });
             let library = Library::default();
             library.put("wall", &broken_shape(&pattern)).unwrap();
             let model = library.get("wall", true).unwrap().unwrap();
-            let part = model.cooked.parts()[0];
             assert_eq!(model.cooked.nodes().len(), pattern.cells.len() + 1);
-            assert_eq!(model.cooked.skins()[0].joint_count as usize, pattern.cells.len());
-            assert!(part.cluster_count > 0 && part.skin_index == 0);
-            assert_eq!(model.cooked.joints().len(), part.vertex_count as usize);
+            assert_eq!(model.cooked.parts().len(), pattern.cells.len());
+            // Piece `i` moves with node `i + 1`.
+            assert!(model.cooked.parts().iter().enumerate().all(|(i, p)| p.cluster_count > 0 && p.node_index as usize == i + 1));
         }
     }
 }

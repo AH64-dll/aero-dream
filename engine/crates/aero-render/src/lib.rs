@@ -21,6 +21,7 @@ mod pose;
 mod probes;
 mod rays;
 mod scene;
+mod shelf;
 mod sights;
 mod targets;
 mod textures;

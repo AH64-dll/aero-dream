@@ -42,6 +42,10 @@ struct Inner {
     pictures: BTreeMap<String, [Option<Handle>; 3]>,
     pool: Option<Pool>,
     broken: BTreeMap<u32, Broken>,
+    /// Shapes made by code that may be needed soon.
+    ahead: Vec<String>,
+    /// The last one that something broken got.
+    stamp: u64,
     air: AirPlan,
     water: WaterPlan,
     ground: GroundPlan,
@@ -56,16 +60,23 @@ pub struct Broken {
     pub shape: String,
     before: Vec<(Quat, Vec3)>,
     now: Vec<(Quat, Vec3)>,
+    /// Another number whenever `now` is something else.
+    pub(crate) stamp: u64,
+    /// Some pieces are somewhere else than at the last tick.
+    pub(crate) moves: bool,
 }
 
 impl Broken {
     /// The matrices of all pieces somewhere between the two ticks.
     pub(crate) fn pieces(&self, part: f32) -> impl Iterator<Item = Mat4> + '_ {
-        self.before.iter().zip(&self.now).map(move |(a, b)| {
-            // What lies still has to stay the same to the last bit, or it would be sent to the GPU again.
-            let (turn, at) = if a == b || part >= 1.0 { *b } else { (a.0.nlerp(b.0, part), a.1.lerp(b.1, part)) };
-            Affine { position: at, rotation: turn, scale: Vec3::ONE }.matrix()
-        })
+        (0..self.now.len()).map(move |i| self.piece(i, part))
+    }
+
+    pub(crate) fn piece(&self, i: usize, part: f32) -> Mat4 {
+        let (Some(a), Some(b)) = (self.before.get(i), self.now.get(i)) else { return Mat4::IDENTITY };
+        // What lies still has to stay the same to the last bit, or it would be sent to the GPU again.
+        let (turn, at) = if a == b || part >= 1.0 { *b } else { (a.0.nlerp(b.0, part), a.1.lerp(b.1, part)) };
+        Affine { position: at, rotation: turn, scale: Vec3::ONE }.matrix()
     }
 }
 
@@ -153,6 +164,7 @@ impl Library {
         let pool = inner.pool.get_or_insert_with(|| Pool::new(1));
         let model = Some(Rc::new(loaded(shape, version, pool)?));
         inner.known.insert(name.into(), Known { file: None, model, trouble: None });
+        inner.ahead.push(name.into());
         inner.changes += 1;
         Ok(())
     }
@@ -165,10 +177,16 @@ impl Library {
     pub fn set_broken(&self, list: impl Iterator<Item = (Entity, String, Vec<(Quat, Vec3)>)>, follows: bool) {
         let mut inner = self.0.borrow_mut();
         let mut old = std::mem::take(&mut inner.broken);
+        let mut stamp = inner.stamp;
         inner.broken = list.map(|(entity, shape, now)| {
-            let last = old.remove(&entity.index).filter(|o| follows && o.entity == entity && o.now.len() == now.len());
-            (entity.index, Broken { entity, shape, before: last.map_or_else(|| now.clone(), |o| o.now), now })
+            let last = old.remove(&entity.index).filter(|o| o.entity == entity && o.now.len() == now.len());
+            let is_same = last.as_ref().is_some_and(|o| o.now == now);
+            stamp += !is_same as u64;
+            let own = last.as_ref().filter(|_| is_same).map_or(stamp, |o| o.stamp);
+            let before = last.filter(|_| follows).map_or_else(|| now.clone(), |o| o.now);
+            (entity.index, Broken { entity, shape, moves: before != now, before, now, stamp: own })
         }).collect();
+        inner.stamp = stamp;
     }
 
     /// Where smoke is, and what happened to it since the last picture. Whoever knows what is solid tells it in each tick.
@@ -184,6 +202,10 @@ impl Library {
     /// The squares of ground that there are.
     pub fn ground<T>(&self, f: impl FnOnce(&mut GroundPlan) -> T) -> T {
         f(&mut self.0.borrow_mut().ground)
+    }
+
+    pub(crate) fn next_ahead(&self) -> Option<String> {
+        self.0.borrow_mut().ahead.pop()
     }
 
     pub(crate) fn broken_shapes(&self) -> Vec<String> {

@@ -131,10 +131,10 @@ impl Stock {
         }
         if c.gpu.has_ray_query {
             let has_some = |mesh: &&mut Mesh| mesh.ray_count > 0;
-            let mut list: Vec<_> = meshes.iter_mut().filter(has_some).map(|mesh| (mesh.geometry(mesh.data.vertices), None)).collect();
-            c.build(&mut list, false)?;
-            for (mesh, (_, structure)) in meshes.iter_mut().filter(has_some).zip(list) {
-                mesh.structure = structure;
+            let list: Vec<_> = meshes.iter_mut().filter(has_some).map(|mesh| mesh.geometry(mesh.data.vertices)).collect();
+            let made = c.build_set(&list)?;
+            for (mesh, structure) in meshes.iter_mut().filter(has_some).zip(made) {
+                mesh.structure = Some(structure);
             }
         }
         let pictures = vec![None; m.material_count()];
