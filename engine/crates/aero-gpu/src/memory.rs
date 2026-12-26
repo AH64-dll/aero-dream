@@ -123,31 +123,58 @@ impl Allocator {
         image: bool,
     ) -> Result<Piece> {
         let kind = self.pick(needs.memory_type_bits, wishes).ok_or("this GPU has no fitting memory")?;
-        let list = kind * 2 + image as usize;
         let align = needs.alignment.max(256);
-        self.used += needs.size;
-        if needs.size <= BLOCK / 4 {
-            for (i, block) in self.blocks[list].iter_mut().enumerate() {
-                let Some(block) = block else { continue };
-                if let Some(offset) = block.space.take(needs.size, align) {
-                    let mapped = if block.mapped == 0 { 0 } else { block.mapped + offset as usize };
-                    return Ok(Piece { memory: block.memory, offset, size: needs.size, mapped, kind: list as u32, block: i as u32 });
+        // When the card is full, any memory has to do that shaders can reach, and that the CPU can write if it must.
+        let cpu = self.types[kind] & (vk::MEMORY_PROPERTY_HOST_VISIBLE_BIT | vk::MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        let others = (0..self.types.len()).filter(|i| *i != kind && needs.memory_type_bits >> i & 1 == 1 && self.types[*i] & cpu == cpu);
+        let mut full = None;
+        for kind in [kind].into_iter().chain(others.collect::<Vec<_>>()) {
+            let list = kind * 2 + image as usize;
+            if let Some(piece) = self.find(list, needs.size, align) {
+                return Ok(piece);
+            }
+            let size = if needs.size <= BLOCK / 4 { BLOCK } else { needs.size };
+            let block = match self.allocate(dt, device, kind, size) {
+                Err(why) if full.is_none() => {
+                    full = Some(why);
+                    self.trim(dt, device);
+                    self.allocate(dt, device, kind, size)
                 }
+                other => other,
+            };
+            let Ok(block) = block else { continue };
+            match self.blocks[list].iter().position(Option::is_none) {
+                Some(i) => self.blocks[list][i] = Some(block),
+                None => self.blocks[list].push(Some(block)),
+            }
+            return self.find(list, needs.size, align).ok_or("a new block is too small".into());
+        }
+        Err(full.unwrap_or("this GPU has no memory left".into()))
+    }
+
+    /// Room in a block that is there. Large pieces only go into blocks of their own.
+    fn find(&mut self, list: usize, size: u64, align: u64) -> Option<Piece> {
+        for (i, block) in self.blocks[list].iter_mut().enumerate() {
+            let Some(block) = block else { continue };
+            if size > BLOCK / 4 && !(block.size == size && block.space.is_whole(size)) {
+                continue;
+            }
+            if let Some(offset) = block.space.take(size, align) {
+                self.used += size;
+                let mapped = if block.mapped == 0 { 0 } else { block.mapped + offset as usize };
+                return Some(Piece { memory: block.memory, offset, size, mapped, kind: list as u32, block: i as u32 });
             }
         }
-        let size = if needs.size <= BLOCK / 4 { BLOCK } else { needs.size };
-        let mut block = self.allocate(dt, device, kind, size)?;
-        let offset = block.space.take(needs.size, align).ok_or("a new block is too small")?;
-        let (memory, mapped) = (block.memory, block.mapped);
-        let i = match self.blocks[list].iter().position(Option::is_none) {
-            Some(i) => i,
-            None => {
-                self.blocks[list].push(None);
-                self.blocks[list].len() - 1
+        None
+    }
+
+    /// Gives back the blocks that nobody uses.
+    fn trim(&mut self, dt: &DeviceTable, device: *mut c_void) {
+        for slot in self.blocks.iter_mut().flatten() {
+            if let Some(block) = slot.take_if(|b| b.space.is_whole(b.size)) {
+                (dt.free_memory)(device, block.memory, null());
             }
-        };
-        self.blocks[list][i] = Some(block);
-        Ok(Piece { memory, offset, size: needs.size, mapped, kind: list as u32, block: i as u32 })
+        }
     }
 
     fn allocate(&self, dt: &DeviceTable, device: *mut c_void, kind: usize, size: u64) -> Result<Block> {

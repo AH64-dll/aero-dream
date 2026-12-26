@@ -184,14 +184,32 @@ impl Commands<'_> {
         self.start_builds(&mut infos, &parts, scratch)
     }
 
+    /// Large lists go in groups that use the same room one after the other.
     fn start_builds(&mut self, infos: &mut [vk::AccelerationStructureBuildGeometryInfoKHR], parts: &[(vk::AccelerationStructureGeometryKHR, i32, u32)], scratch: u64) -> Result<()> {
-        let start = self.gpu.scratch(scratch + ALIGN)?.next_multiple_of(ALIGN);
-        infos.iter_mut().for_each(|i| i.scratch_data += start);
+        const MOST: u64 = 64 << 20;
+        let ends: Vec<u64> = infos.iter().skip(1).map(|i| i.scratch_data).chain([scratch]).collect();
+        // Where each group starts, and what the largest needs.
+        let (mut firsts, mut most) = (vec![0], 0);
+        let mut from = 0;
+        for (i, end) in ends.iter().enumerate() {
+            if end - from > MOST && i > firsts[firsts.len() - 1] {
+                from = infos[i].scratch_data;
+                firsts.push(i);
+            }
+            most = most.max(end - from);
+        }
+        let start = self.gpu.scratch(most + ALIGN)?.next_multiple_of(ALIGN);
         let ranges: Vec<_> = parts.iter().map(|p| vk::AccelerationStructureBuildRangeInfoKHR { primitive_count: p.2, ..Default::default() }).collect();
         let pointers: Vec<*const _> = ranges.iter().map(|r| r as *const _).collect();
-        // Two builds must not write the same room at once.
-        self.barrier(Self::RAYS, Self::RAYS);
-        (self.gpu.dt.cmd_build_acceleration_structures_khr)(self.list, infos.len() as u32, infos.as_ptr(), pointers.as_ptr());
+        for (n, first) in firsts.iter().enumerate() {
+            let group = *first..firsts.get(n + 1).copied().unwrap_or(infos.len());
+            let from = infos[*first].scratch_data;
+            infos[group.clone()].iter_mut().for_each(|i| i.scratch_data = i.scratch_data - from + start);
+            // Two builds must not write the same room at once.
+            self.barrier(Self::RAYS, Self::RAYS);
+            let (infos, pointers) = (&infos[group.clone()], &pointers[group]);
+            (self.gpu.dt.cmd_build_acceleration_structures_khr)(self.list, infos.len() as u32, infos.as_ptr(), pointers.as_ptr());
+        }
         Ok(())
     }
 }
