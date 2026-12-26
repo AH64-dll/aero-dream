@@ -12,6 +12,7 @@ mod draw;
 mod effects;
 mod flat;
 mod ground;
+mod kept;
 mod library;
 mod marks;
 mod mesh;
@@ -23,6 +24,7 @@ mod scene;
 mod sights;
 mod targets;
 mod textures;
+mod things;
 mod water;
 mod water_plan;
 

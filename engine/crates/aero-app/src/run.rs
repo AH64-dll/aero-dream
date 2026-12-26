@@ -117,7 +117,7 @@ impl Running {
             let stepped = self.game.pace == Pace::Step && self.game.is_played();
             if stepped {
                 show.update(&self.game.world, dt);
-                self.game.seen = show.draw(&self.game.world, 1.0, seconds, true)?;
+                self.game.seen = show.draw(&self.game.world, 1.0, seconds, true, true)?;
                 self.game.pictures = show.costs();
             }
             let part = self.game.frame(seconds, &mut |world| {
@@ -137,7 +137,8 @@ impl Running {
             }
             // Without a window nobody looks, unless an agent plays.
             if !stepped && (self.show.window.is_some() || self.game.is_played()) {
-                self.game.seen = self.show.draw(&self.game.world, part, seconds, false)?;
+                // People see for themselves.
+                self.game.seen = self.show.draw(&self.game.world, part, seconds, self.game.is_played(), false)?;
                 self.game.pictures = self.show.costs();
             } else if self.game.pace == Pace::Step && ticks.is_empty() {
                 std::thread::sleep(Duration::from_millis(3));

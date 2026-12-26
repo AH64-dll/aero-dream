@@ -3,7 +3,7 @@ use crate::component;
 
 component! {
     /// Ground without end: hills, mountains and so on. One in a world. `ground` commands change it, and an entity called
-    /// `ground grass`, or dirt, rock, sand, snow, mud, road or river, with a material gives that part another look.
+    /// `ground-grass`, or dirt, rock, sand, snow, mud, road or river, with a material gives that part another look.
     pub struct Terrain("terrain") {
         /// Heights along one side of a square: 15, 29, 57, 113, 225 or 449. Others are rounded up.
         size: u32 = 113, 15.0..=449.0;

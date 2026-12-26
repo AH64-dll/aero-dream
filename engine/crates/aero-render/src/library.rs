@@ -193,6 +193,11 @@ impl Library {
         all
     }
 
+    /// By the index of the entity.
+    pub(crate) fn each_broken(&self, f: impl FnMut(&Broken)) {
+        self.0.borrow().broken.values().for_each(f);
+    }
+
     pub(crate) fn with_broken<T>(&self, entity: Entity, f: impl FnOnce(&Broken) -> T) -> Option<T> {
         self.0.borrow().broken.get(&entity.index).filter(|b| b.entity == entity).map(f)
     }

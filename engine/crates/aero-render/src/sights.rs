@@ -22,7 +22,7 @@ struct Asked {
     gpu: Buffer,
     cpu: Buffer,
     room: u32,
-    who: Vec<(Entity, Vec3)>,
+    who: Vec<Entity>,
     back: Mat4,
     from: Eye,
     size: Vec2,
@@ -41,62 +41,71 @@ impl Sights {
     }
 
     /// After `Renderer::draw`, in the same frame.
-    pub fn ask(&mut self, c: &mut Commands, renderer: &Renderer, targets: &Targets, scene: &Scene, eye: &Eye) -> Result<()> {
+    pub fn ask(&mut self, c: &mut Commands, renderer: &Renderer, targets: &Targets, eye: &Eye) -> Result<()> {
         // The GPU may still write what the last frames asked for.
         self.asked.resize_with(FRAMES + 1, || None);
         self.turn = (self.turn + 1) % self.asked.len();
+        // No more than the GPU can count in one go.
         let count = (renderer.drawn.len() + renderer.flats.patches.len()) as u32;
+        let count = count.min(65535 * 64);
         let old = self.asked[self.turn].take();
-        let (gpu, cpu, room) = match old {
-            Some(old) if old.room >= count => (old.gpu, old.cpu, old.room),
+        let (gpu, cpu, room, mut who) = match old {
+            Some(old) if old.room >= count => (old.gpu, old.cpu, old.room, old.who),
             old => {
                 if let Some(old) = old {
                     c.gpu.destroy_buffer(&old.gpu);
                     c.gpu.destroy_buffer(&old.cpu);
                 }
                 let room = count.next_power_of_two().max(1024);
-                let bytes = room as u64 * 16;
-                (c.gpu.buffer(bytes, Memory::Gpu)?, c.gpu.buffer(bytes, Memory::Readback)?, room)
+                let bytes = 16 + room as u64 * 16;
+                (c.gpu.buffer(bytes, Memory::Gpu)?, c.gpu.buffer(bytes, Memory::Readback)?, room, Vec::new())
             }
         };
         c.fill(&gpu, 0);
         c.barrier(Commands::ALL, Commands::COMPUTE);
-        renderer.count_pixels(c, targets, &gpu)?;
+        renderer.count_pixels(c, targets, &gpu, &cpu, count)?;
         c.barrier(Commands::COMPUTE, Commands::COPY);
-        c.copy(&gpu.whole(), &cpu, 0);
+        // How many there are in the list.
+        c.copy_buffer(&gpu, &cpu, 16);
         let size = Vec2::new(targets.size[0] as f32, targets.size[1] as f32);
-        let place = |e: &Entity| (*e, scene.place(*e, 1.0).map_or(eye.place.position, |p| p.position));
-        let flat = renderer.flats.patches.iter().map(|p| &p.0);
-        let who = renderer.drawn.iter().chain(flat).map(place).collect();
+        who.clear();
+        who.extend_from_slice(&renderer.drawn);
+        who.extend(renderer.flats.patches.iter().map(|p| p.0));
         let back = eye.matrix(size, Vec2::ZERO).inverse();
         self.asked[self.turn] = Some(Asked { gpu, cpu, room, who, back, from: *eye, size });
         Ok(())
     }
 
+    /// Nobody asks for now. What was asked before says nothing any more.
+    pub fn forget(&mut self) {
+        self.asked.iter_mut().flatten().for_each(|a| a.who.clear());
+    }
+
     /// What the screen showed a few frames ago. Call it after `Gpu::begin` and before `ask`.
-    pub fn hear(&self) -> Vec<Sight> {
+    pub fn hear(&self, scene: &Scene) -> Vec<Sight> {
         if self.asked.is_empty() {
             return Vec::new();
         }
         let Some(asked) = &self.asked[(self.turn + 1) % self.asked.len()] else { return Vec::new() };
-        Self::read(asked)
+        Self::read(asked, scene)
     }
 
     /// Stepped play needs the current screen before it chooses the next input.
-    pub fn latest(&self, gpu: &Gpu) -> Result<Vec<Sight>> {
+    pub fn latest(&self, gpu: &Gpu, scene: &Scene) -> Result<Vec<Sight>> {
         gpu.wait()?;
-        Ok(self.asked.get(self.turn).and_then(Option::as_ref).map_or_else(Vec::new, Self::read))
+        Ok(self.asked.get(self.turn).and_then(Option::as_ref).map_or_else(Vec::new, |a| Self::read(a, scene)))
     }
 
-    fn read(asked: &Asked) -> Vec<Sight> {
-        let counts: Vec<[u32; 4]> = asked.cpu.read(0, asked.who.len());
+    fn read(asked: &Asked, scene: &Scene) -> Vec<Sight> {
+        let count: Vec<u32> = asked.cpu.read(0, 1);
+        let mut counts: Vec<[u32; 4]> = asked.cpu.read(16, count[0].min(asked.room) as usize);
+        counts.sort_unstable_by_key(|c| c[3]);
         let whole = asked.size.x * asked.size.y / 4.0;
         let mut out = Vec::new();
-        for ((entity, position), [pixels, x, y, _]) in asked.who.iter().zip(counts) {
-            // A pixel or two is nothing that a person would notice.
-            if pixels < 3 {
-                continue;
-            }
+        for [pixels, x, y, number] in counts {
+            let Some(entity) = asked.who.get(number as usize) else { continue };
+            // Those that are gone by now aren't worth a word.
+            let Some(place) = scene.place(*entity, 1.0) else { continue };
             let middle = Vec2::new(x as f32, y as f32) * 16.0 / pixels as f32;
             let screen = Vec3::new(middle.x / asked.size.x * 2.0 - 1.0, middle.y / asked.size.y * 2.0 - 1.0, 0.5);
             let far = asked.back * screen.extend(1.0);
@@ -109,7 +118,7 @@ impl Sights {
                 entity: *entity,
                 right: if is_flat { local.x } else { aero_math::atan2(local.x, -local.z).to_degrees() },
                 up: if is_flat { local.y } else { aero_math::atan2(local.y, along).to_degrees() },
-                metres: position.distance(eye.position),
+                metres: place.position.distance(eye.position),
                 part: pixels as f32 / whole,
                 at: Vec2::new(middle.x / asked.size.x, middle.y / asked.size.y),
             });

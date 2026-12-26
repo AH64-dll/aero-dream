@@ -416,7 +416,7 @@ impl Kept {
     }
 }
 
-/// The looks in the order that `GroundSquare::looks` has them. An entity called `ground NAME` with a material
+/// The looks in the order that `GroundSquare::looks` has them. An entity called `ground-NAME` with a material
 /// replaces one.
 pub const LOOKS: [(&str, Vec3, f32); LAYERS] = [
     ("grass", Vec3::new(0.075, 0.115, 0.030), 0.92),

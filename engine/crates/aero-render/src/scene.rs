@@ -1,34 +1,13 @@
 //! What the renderer takes from the world: where things are at the last two ticks, and what they look like.
 use crate::camera::Eye;
-use crate::data::{LightData, MaterialData, GRID, THIN};
+use crate::data::LightData;
 use crate::marks::MarkSeen;
-use crate::ground::{LAYERS, LOOKS};
+use crate::things::{Changes, Things, Tracks};
 use aero_math::{cos, sin, Affine, Vec3};
-use aero_script::{row_of, rows, Body, Camera, Component, Effect, Label, Light, Look, Mark, Material, Model, Place, Sky, Smoke, Sprite, Walker, Water};
+use aero_script::{row_of, rows, Camera, Component, Effect, Label, Light, Look, Mark, Place, Sky, Smoke, Sprite, Water};
 use aero_world::{Entity, World};
 use std::collections::BTreeMap;
-
-#[derive(Clone, Copy, Default)]
-struct Track {
-    generation: u32,
-    tick: u64,
-    before: Affine,
-    now: Affine,
-}
-
-/// One thing to draw.
-#[derive(Clone)]
-pub struct Item {
-    pub entity: Entity,
-    /// The number of its shape in `Scene::shapes`.
-    pub shape: u32,
-    pub material: u32,
-    pub animation: Option<(String, f32)>,
-    pub outgoing: Option<(String, f32, f32)>,
-    pub pending: Option<String>,
-    /// It never moves by itself.
-    pub is_still: bool,
-}
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone)]
 pub(crate) struct Words {
@@ -77,17 +56,13 @@ pub struct Scene {
     pub(crate) effects: Vec<EffectSeen>,
     /// Seconds in a tick.
     pub dt: f32,
-    tracks: Vec<Track>,
-    pub items: Vec<Item>,
-    pub materials: Vec<MaterialData>,
-    /// Names of the shapes that items use.
-    pub shapes: Vec<String>,
-    shape_numbers: BTreeMap<String, u32>,
-    pub(crate) images: Vec<String>,
-    /// For materials that nobody has chosen: how they colour those of the model's file.
-    pub(crate) tints: Vec<Option<aero_math::Vec4>>,
-    /// Materials of entities called `ground grass` and so on, for the ground.
-    pub(crate) looks_of_ground: [Option<u32>; LAYERS],
+    tracks: Tracks,
+    pub(crate) things: Things,
+    /// Which scene it is among all, and how often it was updated.
+    pub(crate) number: u64,
+    pub(crate) version: u64,
+    /// What the last updates found, by turns.
+    changes: [Changes; KEEPS],
     pub sky: Sky,
     pub look: Look,
     pub seconds: f64,
@@ -96,8 +71,8 @@ pub struct Scene {
     tick: Option<u64>,
 }
 
-/// Further than this in one tick is a jump to another place, not a movement.
-const JUMP: f32 = 4.0;
+/// Updates that views may miss without looking at everything again.
+const KEEPS: usize = 8;
 /// Candela and lux to the renderer's own unit.
 const LAMP: f32 = 0.05;
 
@@ -114,119 +89,35 @@ impl Scene {
         self.tick = Some(world.tick);
         self.seconds = world.tick as f64 * dt as f64;
         self.dt = dt;
-        let (entities, places) = rows::<Place>(world);
-        for (index, place) in entities.iter().zip(places) {
-            let i = *index as usize;
-            if self.tracks.len() <= i {
-                self.tracks.resize(i + 1, Track::default());
-            }
-            let generation = world.entity(*index).map_or(0, |e| e.generation);
-            let now = in_world(world, place);
-            let old = self.tracks[i];
-            let is_same = old.generation == generation && follows && old.tick + 2 > world.tick;
-            let before = if !is_same || now.position.distance(old.now.position) > JUMP {
-                now
-            } else if is_new_tick {
-                old.now
-            } else {
-                // Edited while time stood still: it is there at once.
-                if old.now == now { old.before } else { now }
-            };
-            self.tracks[i] = Track { generation, tick: world.tick, before, now };
+        if self.number == 0 {
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            self.number = NEXT.fetch_add(1, Ordering::Relaxed);
         }
+        self.version += 1;
+        let changes = &mut self.changes[self.version as usize % KEEPS];
+        changes.clear();
+        let others = self.tracks.update(world, is_new_tick, follows, &mut changes.moved);
+        self.things.update(world, &self.tracks, others, changes);
         self.collect(world);
     }
 
+    /// What became different after the update with this number, or `None` if that is forgotten.
+    pub(crate) fn changes_since(&self, version: u64) -> Option<impl Iterator<Item = &Changes>> {
+        let is_known = version <= self.version && self.version - version < KEEPS as u64;
+        is_known.then(|| (version + 1..=self.version).map(|v| &self.changes[v as usize % KEEPS]))
+    }
+
+    /// Those that move between the last two ticks.
+    pub(crate) fn moving(&self) -> &[u32] {
+        &self.changes[self.version as usize % KEEPS].moved
+    }
+
+    /// How many things there are to draw.
+    pub fn count(&self) -> usize {
+        self.things.items.len()
+    }
+
     fn collect(&mut self, world: &World) {
-        self.items.clear();
-        self.materials.clear();
-        self.images.clear();
-        self.tints.clear();
-        // The one that the model names, or else the entity's own.
-        let named = |text: aero_world::Text, own: u32| -> Option<&Material> {
-            if text.0 == 0 {
-                return row_of::<Material>(world, own);
-            }
-            let e = world.names().get(world.texts.get(text))?;
-            row_of::<Material>(world, e.index)
-        };
-        let mut known: BTreeMap<(u32, u32, [u32; 6]), u32> = BTreeMap::new();
-        let (entities, models) = rows::<Model>(world);
-        for (index, model) in entities.iter().zip(models) {
-            if model.visible == 0 || self.track(*index).is_none() {
-                continue;
-            }
-            let Some(entity) = world.entity(*index) else { continue };
-            let shapes = &mut self.shapes;
-            let name = world.texts.get(model.shape);
-            let shape = match self.shape_numbers.get(name) {
-                Some(&id) => id,
-                None => {
-                    let id = shapes.len() as u32;
-                    shapes.push(name.to_string());
-                    self.shape_numbers.insert(name.to_string(), id);
-                    id
-                }
-            };
-            let t = model.tint;
-            let is_floor = self.shapes[shape as usize] == "plane";
-            let has_own = model.material.0 == 0 && row_of::<Material>(world, *index).is_some();
-            let has_own = has_own || model.material.0 != 0;
-            let key = (model.material.0, if has_own && model.material.0 == 0 { *index } else { u32::MAX }, [t.x, t.y, t.z, t.w, model.glow, is_floor as u32 as f32].map(f32::to_bits));
-            let materials = &mut self.materials;
-            let material = *known.entry(key).or_insert_with(|| {
-                let own = named(model.material, *index);
-                let m = own.copied().unwrap_or_default();
-                // Colours are written as people see them, and light adds up in another scale.
-                let color = Vec3::new(light(m.color.x * t.x), light(m.color.y * t.y), light(m.color.z * t.z));
-                self.images.push(world.texts.get(m.image).to_string());
-                self.tints.push((own.is_none()).then(|| Vec3::new(light(t.x), light(t.y), light(t.z)).extend(t.w)));
-                materials.push(MaterialData {
-                    color: color.extend(t.w),
-                    glow: model.glow,
-                    roughness: m.roughness,
-                    metal: m.metal,
-                    clear: m.clear,
-                    repeat: m.repeat,
-                    cutoff: 0.5,
-                    flags: if is_floor && own.is_none() { GRID } else { 0 } | if t.w < 0.999 { THIN } else { 0 },
-                    ..Default::default()
-                });
-                materials.len() as u32 - 1
-            });
-            let player = row_of::<aero_script::Animator>(world, *index).filter(|a| a.clip.0 != 0);
-            // Between a live edit and its simulation tick, draw the last complete pair.
-            // A third clip can also wait here while the two active cursors finish blending.
-            let pending = player.filter(|a| {
-                a.active_shape == model.shape && a.active.0 != 0 && a.active != a.clip && a.blend > 0.0
-            }).map(|a| world.texts.get(a.clip).to_string());
-            let animation = player.map(|a| {
-                let id = if pending.is_some() { a.active } else { a.clip };
-                (world.texts.get(id).to_string(), a.time)
-            });
-            let outgoing = player.and_then(|a| {
-                if a.active_shape != model.shape || a.blend <= 0.0 || a.previous.0 == 0 {
-                    return None;
-                }
-                Some((
-                    world.texts.get(a.previous).to_string(),
-                    a.previous_time,
-                    a.blend_elapsed / a.blend,
-                ))
-            });
-            let obeys = row_of::<Body>(world, *index).is_some_and(|b| b.kind != 0) || row_of::<Walker>(world, *index).is_some();
-            let is_still = !obeys && animation.is_none();
-            self.items.push(Item { entity, shape, material, animation, outgoing, pending, is_still });
-        }
-        self.looks_of_ground = LOOKS.map(|(name, ..)| {
-            let e = world.names().get(&format!("ground {name}"))?;
-            let m = row_of::<Material>(world, e.index)?;
-            self.images.push(world.texts.get(m.image).to_string());
-            self.tints.push(None);
-            let color = Vec3::new(light(m.color.x), light(m.color.y), light(m.color.z)).extend(1.0);
-            self.materials.push(MaterialData { color, roughness: m.roughness, metal: m.metal, repeat: m.repeat, ..Default::default() });
-            Some(self.materials.len() as u32 - 1)
-        });
         self.collect_flat(world);
         self.collect_effects(world);
         self.marks = pairs::<Mark>(world).into_iter().filter_map(|(entity, mark)| {
@@ -272,14 +163,9 @@ impl Scene {
         }
     }
 
-    fn track(&self, index: u32) -> Option<&Track> {
-        self.tracks.get(index as usize).filter(|t| t.generation != 0 && Some(t.tick) == self.tick)
-    }
-
     /// Where it is on the picture between two ticks.
     pub fn place(&self, entity: Entity, part: f32) -> Option<Affine> {
-        let t = self.track(entity.index).filter(|t| t.generation == entity.generation)?;
-        Some(if part >= 1.0 { t.now } else { t.before.lerp(&t.now, part) })
+        self.tracks.place(entity, part)
     }
 
     /// The camera with the highest rank, or the one of this entity. Any entity with a place can be looked from.
@@ -333,22 +219,6 @@ impl Scene {
 fn pairs<T: Component>(world: &World) -> Vec<(Entity, T)> {
     let (entities, all) = rows::<T>(world);
     entities.iter().zip(all).filter_map(|(i, c)| Some((world.entity(*i)?, *c))).collect()
-}
-
-/// With all its parents.
-fn in_world(world: &World, place: &Place) -> Affine {
-    let mut at = place.affine();
-    let mut parent = place.parent;
-    // The limit is for parents that go in a circle.
-    for _ in 0..64 {
-        if parent.is_none() || !world.is_alive(parent) {
-            break;
-        }
-        let Some(above) = row_of::<Place>(world, parent.index) else { break };
-        at = above.affine().child(&at);
-        parent = above.parent;
-    }
-    at
 }
 
 /// From the numbers that people write for colours to amounts of light.

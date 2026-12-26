@@ -1,5 +1,6 @@
 use crate::schema::Schema;
 use crate::{Kind, Value};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(crate) const NOWHERE: u32 = u32::MAX;
 
@@ -13,8 +14,16 @@ pub struct Table {
     /// The row of each entity, by its index.
     rows: Vec<u32>,
     default_row: Vec<u32>,
-    /// Goes up whenever something here may have changed.
+    /// Another number whenever something here may have changed. No two tables with other rows have the same one, not
+    /// even in different worlds, so whoever has seen a number knows the rows.
     pub version: u64,
+    /// The same, for only which entities are in it.
+    pub who: u64,
+}
+
+fn stamp() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 fn to_words(bytes: &[u8]) -> Vec<u32> {
@@ -24,7 +33,7 @@ fn to_words(bytes: &[u8]) -> Vec<u32> {
 impl Table {
     pub fn new(schema: Schema) -> Self {
         let default_row = to_words(&schema.default_row());
-        Self { schema, words: Vec::new(), entities: Vec::new(), rows: Vec::new(), default_row, version: 0 }
+        Self { schema, words: Vec::new(), entities: Vec::new(), rows: Vec::new(), default_row, version: stamp(), who: stamp() }
     }
 
     pub fn schema(&self) -> &Schema {
@@ -48,7 +57,7 @@ impl Table {
         &self.words
     }
     pub fn words_mut(&mut self) -> &mut [u32] {
-        self.version += 1;
+        self.version = stamp();
         &mut self.words
     }
     /// The row of each entity index, or `u32::MAX`. It may be shorter than the highest index.
@@ -65,7 +74,7 @@ impl Table {
         if let Some(row) = self.row_of(entity) {
             return row;
         }
-        self.version += 1;
+        (self.version, self.who) = (stamp(), stamp());
         if self.rows.len() <= entity as usize {
             self.rows.resize(entity as usize + 1, NOWHERE);
         }
@@ -79,7 +88,7 @@ impl Table {
     /// The last row moves into the hole.
     pub(crate) fn remove(&mut self, entity: u32) -> bool {
         let Some(row) = self.row_of(entity) else { return false };
-        self.version += 1;
+        (self.version, self.who) = (stamp(), stamp());
         let (last, stride) = (self.entities.len() - 1, self.stride());
         if row != last {
             let moved = self.entities[last];
@@ -110,7 +119,7 @@ impl Table {
         for (dst, src) in self.words[at..at + count].iter_mut().zip(bytes.chunks_exact(4)) {
             *dst = u32::from_le_bytes([src[0], src[1], src[2], src[3]]);
         }
-        self.version += 1;
+        self.version = stamp();
     }
 
     /// Takes a new list of fields. A field keeps its values if its name stays and its kind is the same or a
@@ -152,7 +161,6 @@ impl Table {
         }
         next.entities = std::mem::take(&mut self.entities);
         next.rows = std::mem::take(&mut self.rows);
-        next.version = self.version + 1;
         *self = next;
     }
 
@@ -166,7 +174,7 @@ impl Table {
         }
         self.entities = entities;
         self.words = words;
-        self.version += 1;
+        (self.version, self.who) = (stamp(), stamp());
     }
 }
 

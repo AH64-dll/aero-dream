@@ -150,8 +150,8 @@ impl Show {
         Ok(())
     }
 
-    /// One picture on the screen. Gives what earlier ones showed.
-    pub fn draw(&mut self, world: &World, part: f32, seconds: f32, sync: bool) -> Result<Vec<Seen>> {
+    /// One picture on the screen. If somebody `asks`, it gives what earlier ones showed, or this one with `sync`.
+    pub fn draw(&mut self, world: &World, part: f32, seconds: f32, asks: bool, sync: bool) -> Result<Vec<Seen>> {
         let eye = self.scene.eye(None, part);
         if self.window.is_some() {
             let cost = self.gpu.timings().total;
@@ -160,17 +160,21 @@ impl Show {
         }
         let mut c = self.gpu.begin()?;
         let start = Instant::now();
-        let sights = if sync { Vec::new() } else { self.sights.hear() };
+        let sights = if sync || !asks { Vec::new() } else { self.sights.hear(&self.scene) };
         // The first picture is complete, and later ones don't wait for anything new.
         self.renderer.waits = self.window.is_none() || self.targets.frames == 0;
         self.renderer.draw(&mut c, &mut self.targets, &self.scene, &eye, part, seconds)?;
-        self.sights.ask(&mut c, &self.renderer, &self.targets, &self.scene, &eye)?;
+        if asks {
+            self.sights.ask(&mut c, &self.renderer, &self.targets, &eye)?;
+        } else {
+            self.sights.forget();
+        }
         follow(&mut self.draw_cost, start);
         match &mut self.screen {
             Some(screen) => c.present(&self.targets.output, screen)?,
             None => c.submit()?,
         }
-        let sights = if sync { self.sights.latest(&self.gpu)? } else { sights };
+        let sights = if sync { self.sights.latest(&self.gpu, &self.scene)? } else { sights };
         let own = self.player_in_view(world, &eye);
         Ok(sights.iter().filter_map(|s| seen(world, s, own)).collect())
     }
@@ -233,7 +237,7 @@ impl Show {
         let t = self.gpu.timings();
         let zones: Vec<String> = t.zones.iter().filter(|z| z.1 >= 0.05).map(|z| format!("{} {:.2}", z.0, z.1)).collect();
         let [w, h] = self.targets.size;
-        let things = self.scene.items.len();
+        let things = self.scene.count();
         let cpu = format!("picture {:.0} us: from the world {:.0}, for the gpu {:.0}", self.scene_cost + self.draw_cost, self.scene_cost, self.draw_cost);
         format!("{cpu}\ngpu {:.2} ms at {w}x{h}, {things} things, {} clusters: {}", t.total, self.renderer.clusters, zones.join(", "))
     }

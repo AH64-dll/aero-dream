@@ -9,6 +9,7 @@ use crate::marks::{Marks, MarksPush};
 use crate::ground::{whole_material, LAYERS, LOOKS};
 use crate::flat::{collect, Flat, Flats, Letters, Loaded, Patch, Run, Tag};
 use crate::bend::Bends;
+use crate::kept::{source_of, Kept};
 use crate::library::Library;
 use crate::mesh::Stock;
 use crate::pose::{Playing, Pose};
@@ -24,7 +25,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const COMPUTE: [&str; 38] = [
+const COMPUTE: [&str; 39] = [
     "render/air_wall.comp",
     "render/air_turns.comp",
     "render/air_move.comp",
@@ -63,6 +64,7 @@ const COMPUTE: [&str; 38] = [
     "render/meter.comp",
     "render/seen.comp",
     "render/seen_flat.comp",
+    "render/seen_list.comp",
 ];
 
 /// Clusters to draw: a header for the indirect command, then pairs of instance and cluster.
@@ -85,7 +87,9 @@ pub struct Renderer {
     /// What is wrong with files that are in use.
     pub troubles: Vec<String>,
     /// Uploaded models by their names.
-    stocks: BTreeMap<String, Stock>,
+    pub(crate) stocks: BTreeMap<String, Stock>,
+    /// Goes up when one of them is replaced.
+    pub(crate) stock_changes: u64,
     bends: Bends,
     poses: [Pose; 2],
     lists: Option<Lists>,
@@ -209,13 +213,13 @@ impl Renderer {
         let white = gpu.image(&ImageDesc { width: 1, height: 1, ..Default::default() })?;
         gpu.now(|c| c.write_image(&white, 0, 0, &[255; 4]))?;
         let (letters, effects) = (Letters::new(gpu)?, Effects::new(gpu)?);
-        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), letters, white, effects, airs: Default::default(), waters: Default::default(), grounds: Default::default(), has_effects: false, library: Default::default(), waits: true, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), bends: Default::default(), poses: Default::default(), book, lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
+        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), letters, white, effects, airs: Default::default(), waters: Default::default(), grounds: Default::default(), has_effects: false, library: Default::default(), waits: true, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), poses: Default::default(), book, lists: None, sky, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
     }
 
     /// Uploads what the scene shows and isn't there yet, or has changed.
     fn stock_up(&mut self, c: &mut Commands, scene: &Scene) -> Result<()> {
         self.library.poll();
-        for name in scene.shapes.iter().chain(&self.library.broken_shapes()) {
+        for name in scene.things.shapes.iter().chain(&self.library.broken_shapes()) {
             let model = match self.library.get(name, self.waits) {
                 Ok(Some(model)) => model,
                 Ok(None) => continue,
@@ -232,6 +236,7 @@ impl Renderer {
             let stock = Stock::upload(c, model)?;
             if let Some(old) = self.stocks.insert(name.clone(), stock) {
                 old.destroy(c.gpu);
+                self.stock_changes += 1;
             }
         }
         Ok(())
@@ -243,11 +248,12 @@ impl Renderer {
         Some((most - least) * 0.5)
     }
 
-    /// The scene's material with its images, or that of the model's file if nobody has chosen another.
-    fn material(&mut self, scene: &Scene, chosen: u32, name: &str, own: u32) -> MaterialData {
-        let mut out = scene.materials[chosen as usize];
+    /// The scene's material with its images, or that of the file of the model with this name if nobody has chosen
+    /// another. Also whether it has any images.
+    pub(crate) fn material(&mut self, scene: &Scene, (chosen, _, own): (u32, u32, u32), name: &str) -> (MaterialData, bool) {
+        let mut out = scene.things.materials[chosen as usize];
         let stock = self.stocks.get_mut(name);
-        let tint = scene.tints[chosen as usize];
+        let tint = scene.things.tints[chosen as usize];
         let (library, waits) = (&self.library, self.waits);
         // Pictures are made from the files the first time, which takes a while.
         let start = Instant::now();
@@ -260,7 +266,7 @@ impl Renderer {
             library.poll();
         };
         let files = match (tint, stock) {
-            (Some(tint), Some(stock)) if own != NONE_U32 => {
+            (Some(tint), Some(stock)) if (own as usize) < stock.pictures.len() => {
                 let m = stock.model.cooked.materials()[own as usize];
                 out.color = Vec4::from_array(m.base_color) * tint;
                 out.shine = Vec3::from_array(m.emissive) * (m.emissive_strength * SHINE);
@@ -278,9 +284,9 @@ impl Renderer {
                 known.clone().unwrap_or_default()
             }
             _ => {
-                let image = &scene.images[chosen as usize];
+                let image = &scene.things.images[chosen as usize];
                 if image.is_empty() {
-                    return out;
+                    return (out, false);
                 }
                 let files = when_done(Box::new(|| library.image(image)));
                 if files[2] != PictureFile::None {
@@ -300,13 +306,13 @@ impl Renderer {
         if self.textures.has_holes(&files[0]) {
             out.flags |= HOLES;
         }
-        out
+        (out, files.iter().any(|f| *f != PictureFile::None))
     }
 
-    /// All looks of ground: those of entities called `ground grass` and so on, or the built-in ones.
+    /// All looks of ground: those of entities called `ground-grass` and so on, or the built-in ones.
     fn looks(&mut self, scene: &Scene) -> [MaterialData; LAYERS] {
-        std::array::from_fn(|i| match scene.looks_of_ground[i] {
-            Some(chosen) => self.material(scene, chosen, "", NONE_U32),
+        std::array::from_fn(|i| match scene.things.looks_of_ground[i] {
+            Some(chosen) => self.material(scene, (chosen, NONE_U32, NONE_U32), "").0,
             None => MaterialData { color: LOOKS[i].1.extend(1.0), roughness: LOOKS[i].2, repeat: Vec2::ONE, ..Default::default() },
         })
     }
@@ -328,43 +334,31 @@ impl Renderer {
     /// Draws the scene into `targets.output`. `part` is how far it is between the last two ticks, `seconds` how
     /// long the last frame took.
     pub fn draw(&mut self, c: &mut Commands, targets: &mut Targets, scene: &Scene, eye: &Eye, part: f32, seconds: f32) -> Result<()> {
-        self.troubles = self.library.troubles();
-        self.flats = Flats::default();
-        self.maps.forget_changed(c);
-        self.stock_up(c, scene)?;
-        let size = Vec2::new(targets.size[0] as f32, targets.size[1] as f32);
-        let output = Vec2::new(targets.output_size[0] as f32, targets.output_size[1] as f32);
-        let shift = jitter(targets.frames);
-        let steady = eye.matrix(size, Vec2::ZERO);
-        let matrix = eye.matrix(size, shift);
-        let steady_before = if targets.frames == 0 { steady } else { targets.before };
+        let mut kept = std::mem::take(&mut targets.kept);
+        let done = self.draw_kept(c, targets, &mut kept, scene, eye, part, seconds);
+        if done.is_err() {
+            kept.spoil();
+        }
+        targets.kept = kept;
+        done
+    }
 
-        // What there is to draw.
-        let (mut instances, mut chunks, mut total) = (Vec::with_capacity(scene.items.len()), Vec::new(), 0u32);
-        let (mut meshes, mut materials): (Vec<MeshData>, Vec<MaterialData>) = (Vec::new(), Vec::new());
-        let mut scene_entities = Vec::with_capacity(scene.items.len());
-        let mut rows_now: Vec<Rows> = Vec::with_capacity(scene.items.len());
-        // Numbers in `meshes` and `materials` of what doesn't bend.
-        let mut first_mesh: BTreeMap<u32, u32> = BTreeMap::new();
-        let mut known: BTreeMap<(u32, u32, u32), u32> = BTreeMap::new();
-        for item in &scene.items {
+    /// Adds what needs work in each picture: things that bend, play a clip or lie in pieces, and the ground.
+    fn add_lively(&mut self, c: &mut Commands, kept: &mut Kept, scene: &Scene, part: f32) -> Result<()> {
+        for index in kept.lively() {
+            let Some(item) = scene.things.get(index) else { continue };
             let broken = self.library.with_broken(item.entity, |b| (b.shape.clone(), b.pieces(part).collect::<Vec<_>>()));
             let broken = broken.filter(|b| self.stocks.contains_key(&b.0));
-            let name = broken.as_ref().map_or(&scene.shapes[item.shape as usize], |b| &b.0);
+            let name = broken.as_ref().map_or(&scene.things.shapes[item.shape as usize], |b| &b.0);
             let Some(place) = scene.place(item.entity, part) else { continue };
             let Some(stock) = self.stocks.get(name) else { continue };
             let model = stock.model.clone();
-            // Broken things have only parts that bend, which don't use it.
-            let first = if broken.is_some() { 0 } else { *first_mesh.entry(item.shape).or_insert_with(|| {
-                meshes.extend(stock.meshes.iter().map(|m| m.data));
-                (meshes.len() - stock.meshes.len()) as u32
-            }) };
-            // Simple things don't need a pose.
+            let shape = if broken.is_some() { kept.other_shape(name) } else { item.shape };
             let playing = item.animation.as_ref().and_then(|(clip, time)| {
                 let mut clip_of = |name: &str| {
                     let clip = model.clip(name);
                     if clip.is_none() {
-                        self.troubles.push(model.no_clip(&scene.shapes[item.shape as usize], name));
+                        self.troubles.push(model.no_clip(&scene.things.shapes[item.shape as usize], name));
                     }
                     clip
                 };
@@ -385,86 +379,74 @@ impl Renderer {
                 entity = Mat4::IDENTITY;
                 self.poses[0].world.iter_mut().skip(1).zip(pieces).for_each(|(to, from)| *to = *from);
             }
-            let index = item.entity.index as usize;
-            if targets.moved.len() <= index {
-                targets.moved.resize(index + 1, (0, 0, 0));
-            }
-            let (generation, old_first, old_count) = targets.moved[index];
             let count = stock.meshes.len() as u32;
-            let was_there = generation == item.entity.generation && targets.frames > 0 && old_count == count && broken.is_none();
-            targets.moved[index] = (item.entity.generation, rows_now.len() as u32, count);
+            let mut rows_now: Vec<Rows> = Vec::with_capacity(count as usize);
             for number in 0..count {
-                let stock = &self.stocks[name];
-                let mesh = &stock.meshes[number as usize];
+                let mesh = &self.stocks[name].meshes[number as usize];
                 let has_bones = mesh.joints != 0 && mesh.part.skin_index != NONE_U32;
                 let matrix = if has_bones { entity } else { entity * self.poses[0].world[mesh.part.node_index as usize] };
                 let now = rows(&matrix);
-                let before = if was_there { targets.rows.get((old_first + number) as usize).copied().unwrap_or(now) } else { now };
+                let before = if broken.is_some() { None } else { kept.before(item.entity, number, count) };
                 rows_now.push(now);
                 let clusters = mesh.part.cluster_count;
                 if clusters == 0 {
                     continue;
                 }
+                let own = mesh.part.material_index;
                 let (mesh_number, bent) = if mesh.bends() {
-                    let (data, is_new) = self.bends.add(c, stock, number, item.entity, &self.poses[0])?;
-                    meshes.push(data);
-                    (meshes.len() as u32 - 1, Some((data.vertices, is_new)))
+                    let (data, is_new) = self.bends.add(c, &self.stocks[name], number, item.entity, &self.poses[0])?;
+                    (kept.push_mesh(data), Some((data.vertices, is_new)))
                 } else {
-                    (first + number, None)
+                    (kept.mesh(shape, number), None)
                 };
-                let own = if scene.tints[item.material as usize].is_some() { mesh.part.material_index } else { NONE_U32 };
-                let key = if own == NONE_U32 { (item.material, u32::MAX, own) } else { (item.material, item.shape, own) };
-                let material = match known.get(&key) {
-                    Some(number) => *number,
-                    None => {
-                        let made = self.material(scene, item.material, name, own);
-                        materials.push(made);
-                        known.insert(key, materials.len() as u32 - 1);
-                        materials.len() as u32 - 1
-                    }
-                };
-                for first in (0..clusters).step_by(64) {
-                    chunks.push(Chunk { instance: instances.len() as u32, first, count: (clusters - first).min(64) });
-                }
-                total += clusters;
-                scene_entities.push(item.entity);
+                let material = kept.material(self, scene, source_of(scene, item.material, shape, own));
                 let size = [matrix.x, matrix.y, matrix.z].iter().map(|a| a.xyz().length()).fold(0.0, f32::max);
-                let is_holed = materials[material as usize].flags & (HOLES | THIN) != 0 || materials[material as usize].clear > 0.5;
-                self.rays.add(&self.stocks[name].meshes[number as usize], bent, number, item.entity, now, instances.len() as u32, is_holed);
-                instances.push(Instance { rows: now, before, mesh: mesh_number, material, entity: item.entity.index, size, flags: if item.is_still { STILL } else { 0 } });
+                let new = Instance { rows: now, before: before.unwrap_or(now), mesh: mesh_number, material, entity: item.entity.index, size, flags: if item.is_still { STILL } else { 0 } };
+                let instance = kept.push(new, item.entity, clusters);
+                self.rays.add(&self.stocks[name].meshes[number as usize], bent, number, item.entity, now, instance, kept.data_of(material));
             }
+            kept.remember(item.entity, &rows_now);
         }
-        let mut first_look = None;
+        Ok(())
+    }
+
+    fn draw_kept(&mut self, c: &mut Commands, targets: &mut Targets, kept: &mut Kept, scene: &Scene, eye: &Eye, part: f32, seconds: f32) -> Result<()> {
+        self.troubles = self.library.troubles();
+        self.flats = Flats::default();
+        self.maps.forget_changed(c);
+        self.stock_up(c, scene)?;
+        let size = Vec2::new(targets.size[0] as f32, targets.size[1] as f32);
+        let output = Vec2::new(targets.output_size[0] as f32, targets.output_size[1] as f32);
+        let shift = jitter(targets.frames);
+        let steady = eye.matrix(size, Vec2::ZERO);
+        let matrix = eye.matrix(size, shift);
+        let steady_before = if targets.frames == 0 { steady } else { targets.before };
+
+        // What there is to draw.
+        kept.follow(self, scene, part, targets.frames == 0);
+        self.add_lively(c, kept, scene, part)?;
         let library = self.library.clone();
         let (squares, whose) = library.ground(|plan| Ok::<_, String>((self.grounds.step(c, plan)?, plan.entity)))?;
-        if !squares.is_empty() {
-            first_look = Some(materials.len());
-            materials.extend(self.looks(scene));
-            materials.push(whole_material(materials.len() as u32 - LAYERS as u32));
-            self.grounds.trace(&mut self.rays, instances.len() as u32, &squares);
+        let has_ground = !squares.is_empty();
+        if has_ground {
+            let mut looks = self.looks(scene).to_vec();
+            looks.push(whole_material(kept.first_look()));
+            let whole = kept.look(&looks) + LAYERS as u32;
+            let first = kept.instance_count();
+            self.grounds.trace(&mut self.rays, first, &squares);
+            for square in squares {
+                let mesh = kept.push_mesh(square.data);
+                kept.push(Instance { mesh, material: whole, ..square.instance }, whose, square.clusters);
+            }
         }
-        for square in squares {
-            let instance = instances.len() as u32;
-            chunks.extend((0..square.clusters).step_by(64).map(|first| Chunk { instance, first, count: (square.clusters - first).min(64) }));
-            total += square.clusters;
-            scene_entities.push(whose);
-            instances.push(Instance { mesh: meshes.len() as u32, material: materials.len() as u32 - 1, ..square.instance });
-            meshes.push(square.data);
-        }
-        targets.rows = rows_now;
-        self.clusters = total;
-        self.drawn = scene_entities;
-        self.make_lists(c.gpu, total)?;
+        self.clusters = kept.clusters;
+        self.drawn.clone_from(&kept.owners);
+        self.make_lists(c.gpu, kept.clusters)?;
         self.textures.load(c, self.waits)?;
-        if self.waits {
-            // Those that were asked for just now have their numbers now.
-            for ((chosen, shape, own), number) in &known {
-                let name = scene.shapes.get(*shape as usize).cloned().unwrap_or_default();
-                materials[*number as usize] = self.material(scene, *chosen, &name, *own);
-            }
-            if let Some(first) = first_look {
-                materials[first..first + LAYERS].copy_from_slice(&self.looks(scene));
-            }
+        // Those that were asked for just now may be there.
+        kept.refresh(self, scene);
+        if has_ground {
+            kept.look(&self.looks(scene));
         }
         self.troubles.append(&mut self.textures.troubles);
         c.zone("bend", |c| self.bends.run(c, &self.book))?;
@@ -476,7 +458,11 @@ impl Renderer {
         views.extend(squares.iter().map(|s| view(s.0, s.0, eye.place.position, false, 1.0 / s.2)));
         let mut lights = scene.lights(part);
         lights.extend(self.library.air(|air| air.flashes(scene.seconds + (part as f64 - 1.0) * scene.dt as f64)));
-        let rays = c.zone("ray structures", |c| self.rays.build(c))?;
+        let lists_at = kept.upload(c)?;
+        let rays = c.zone("ray structures", |c| {
+            let lively = self.rays.build(c)?;
+            kept.build_rays(c, &lively)
+        })?;
         targets.probes.prepare(c);
         let cells = self.cells.fill(&lights.iter().map(|l| (l.position, l.reach)).collect::<Vec<_>>(), eye.place.position);
         let (starts, list) = (c.data(&self.cells.starts)?, c.data(&self.cells.list)?);
@@ -493,7 +479,7 @@ impl Renderer {
 
         let air = self.airs.step(c, &self.book, &self.library, scene, part, self.waits)?;
         let water = self.waters.step(c, &self.library, scene, part)?;
-        let has_glass = materials.iter().any(|m| m.clear > 0.0);
+        let has_glass = kept.has_glass;
         let (fog_color, fog, fog_thins) = fog(&scene.sky);
         // Flat pictures look along their fog, not through it.
         let has_fog = fog > 0.0 && eye.camera.flat <= 0.0;
@@ -526,15 +512,15 @@ impl Renderer {
             clouds: scene.sky.clouds,
             number: targets.frames,
             light_count: lights.len() as u32,
-            chunk_count: chunks.len() as u32,
+            chunk_count: lists_at.chunk_count,
             flags: if targets.frames == 0 { FIRST_FRAME } else { 0 },
             most_clusters: lists.room,
             cascades: squares.map(|s| Vec4::new(s.1, s.2, 0.0, 0.0)),
-            meshes: c.data(&meshes)?,
-            instances: c.data(&instances)?,
-            materials: c.data(&materials)?,
+            meshes: lists_at.meshes,
+            instances: lists_at.instances,
+            materials: lists_at.materials,
             lights: c.data(&lights)?,
-            chunks: c.data(&chunks)?,
+            chunks: lists_at.chunks,
             views: c.data(&views)?,
             images: Images {
                 visible: targets.visible.texture,
@@ -579,7 +565,7 @@ impl Renderer {
         let frame = c.data(&[frame])?;
         self.frame = frame;
 
-        self.cull_and_draw(c, targets, frame, chunks.len() as u32, rays == 0)?;
+        self.cull_and_draw(c, targets, frame, lists_at.chunk_count, rays == 0)?;
         let get = |name: &str| self.book.get(name);
         c.barrier(Commands::RASTER, Commands::COMPUTE);
         let (from, to) = COMPUTE_TO_COMPUTE;
@@ -869,9 +855,10 @@ impl Renderer {
         Ok(())
     }
 
-    pub(crate) fn count_pixels(&self, c: &mut Commands, targets: &Targets, to: &Buffer) -> Result<()> {
+    pub(crate) fn count_pixels(&self, c: &mut Commands, targets: &Targets, from: &Buffer, list: &Buffer, count: u32) -> Result<()> {
+        let to = from.address + 16;
         let seen = self.book.get("render/seen.comp")?;
-        c.dispatch(&seen, &To { frame: self.frame, to: [to.address as u32, (to.address >> 32) as u32] }, groups(level_size(targets.size, 1)));
+        c.dispatch(&seen, &To { frame: self.frame, to: [to as u32, (to >> 32) as u32] }, groups(level_size(targets.size, 1)));
         if !self.flats.patches.is_empty() {
             let first = self.drawn.len() as u32;
             let numbered = |(i, p): (usize, &(Entity, Patch))| {
@@ -880,9 +867,11 @@ impl Renderer {
                 patch
             };
             let list: Vec<Patch> = self.flats.patches.iter().enumerate().map(numbered).collect();
-            let push = [self.frame, to.address, c.data(&list)?, list.len() as u64];
+            let push = [self.frame, to, c.data(&list)?, list.len() as u64];
             c.dispatch(&self.book.get("render/seen_flat.comp")?, &push, [(list.len() as u32).div_ceil(64), 1, 1]);
         }
+        c.barrier(Commands::COMPUTE, Commands::COMPUTE);
+        c.dispatch(&self.book.get("render/seen_list.comp")?, &[from.address, list.address, count as u64], [count.div_ceil(64), 1, 1]);
         Ok(())
     }
 }

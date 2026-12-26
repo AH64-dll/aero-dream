@@ -1,3 +1,4 @@
+use crate::kept::Kept;
 use crate::Result;
 use aero_gpu::{Buffer, Commands, Format, Gpu, Image, ImageDesc, Memory};
 use aero_math::Mat4;
@@ -49,9 +50,8 @@ pub struct Targets {
     /// Frames drawn so far.
     pub frames: u32,
     pub before: Mat4,
-    /// For each thing in this view's last frame, by its index: its generation, and which of `rows` were its own.
-    pub moved: Vec<(u32, u32, u32)>,
-    pub rows: Vec<crate::data::Rows>,
+    /// What this view draws.
+    pub(crate) kept: Kept,
 }
 
 const FOG_LAYERS: u32 = 64;
@@ -138,8 +138,7 @@ impl Targets {
             meter,
             frames: 0,
             before: Mat4::IDENTITY,
-            moved: Vec::new(),
-            rows: Vec::new(),
+            kept: Kept::default(),
         })
     }
 
@@ -162,6 +161,7 @@ impl Targets {
         let [a, b] = self.steady;
         self.lamps.iter().chain(self.lamps_calm.iter().flatten()).chain(&self.sun_seen).chain(&self.fog).chain(&self.mirror).chain(self.gathered.iter().flatten()).for_each(|i| gpu.destroy_image(i));
         self.probes.destroy(gpu);
+        self.kept.destroy(gpu);
         for image in [
             self.visible, self.depth, self.pyramid, self.color, self.normal, self.motion, self.glow, self.dark,
             self.light, self.air, a, b, self.topped, self.topped_depth, self.bloom, self.output,

@@ -44,8 +44,8 @@ impl Picture {
                 };
                 // What can be seen gets its name in the last frame.
                 let mut sights = Sights::new();
-                let asked = sights.ask(&mut c, renderer, &targets, scene, eye).and_then(|_| c.submit());
-                let seen = asked.and_then(|_| sights.latest(gpu));
+                let asked = sights.ask(&mut c, renderer, &targets, eye).and_then(|_| c.submit());
+                let seen = asked.and_then(|_| sights.latest(gpu, scene));
                 sights.destroy(gpu);
                 let tag = |s: &Sight| Some(Tag { text: name(s)?, at: s.at });
                 renderer.tags = seen?.iter().filter_map(tag).collect();
