@@ -1,6 +1,6 @@
 //! Internal `SoundSystem` helpers for async file drain, auto Foley, and room reverb blending.
 use aero_audio::{Command, DistanceCurve, EffectDesc, PlayParams, SoundId, Voice3D};
-use aero_math::Vec3;
+use aero_math::{powf, Vec3};
 use aero_script::components::Walker;
 use aero_script::Component;
 use aero_world::{Entity, Value, World};
@@ -47,7 +47,46 @@ impl SoundSystem {
     pub(crate) fn play_oneshot(
         &mut self, name: &str, pos: Vec3, gain: f32, heard_raw: &mut Vec<HeardSound>, ent: Entity,
     ) {
-        self.play_oneshot_reach(name, pos, gain, 25.0, heard_raw, ent);
+        self.play_oneshot_reach(name, pos, gain, 1.0, 25.0, heard_raw, ent);
+    }
+
+    /// The strongest hits of a tick, as loud as their energy and as deep as what fell is heavy. A collapse has thousands:
+    /// what is near a louder one that just sounded isn't heard.
+    fn play_hits(&mut self, all: &[aero_game::Hit], tick: u64, heard_raw: &mut Vec<HeardSound>) {
+        const SOON: u64 = 7;
+        self.recent.retain(|r| r.0 <= tick && tick - r.0 < SOON);
+        let mut left = 5usize.min(18usize.saturating_sub(self.recent.len()));
+        for h in all {
+            if left == 0 { break; }
+            if !h.at.is_finite() || !(h.impulse * h.speed).is_finite() { continue; }
+            let chance = (tick ^ (h.who.index as u64) << 20).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56;
+            let uneven = 0.94 + chance as f32 * (0.12 / 255.0);
+            if h.is_step {
+                let on = match h.on { "brick" | "glass" => "stone", "flesh" => "dirt", other => other };
+                self.play_oneshot_reach(&format!("step_{on}"), h.at, 0.45, uneven, 25.0, heard_raw, h.who);
+                continue;
+            }
+            let energy = h.impulse * h.speed;
+            if energy < 0.4 { continue; }
+            let is_soft = [h.of, h.on].iter().any(|s| matches!(*s, "dirt" | "flesh"));
+            let gain = (0.12 * powf(energy, 0.28) * if is_soft { 0.7 } else { 1.0 }).clamp(0.05, 1.0);
+            if self.recent.iter().any(|r| (r.1 - h.at).length_squared() < 2.0 && gain < r.2 * 1.3) { continue; }
+            let pitch = (powf(h.impulse / h.speed.max(0.1) / 8.0, -0.12)).clamp(0.55, 1.7) * uneven;
+            let reach = 15.0 + 45.0 * gain;
+            let rank = |s: &str| ["glass", "metal", "wood", "stone", "brick", "flesh", "dirt", "water"].iter().position(|x| *x == s).unwrap_or(3);
+            let (first, second) = if rank(h.of) <= rank(h.on) { (h.of, h.on) } else { (h.on, h.of) };
+            let name = |s: &str| match s {
+                "brick" => "impact_stone".to_string(),
+                "water" => "splash".to_string(),
+                other => format!("impact_{other}"),
+            };
+            self.play_oneshot_reach(&name(first), h.at, gain, pitch, reach, heard_raw, h.who);
+            if gain > 0.35 && name(first) != name(second) {
+                self.play_oneshot_reach(&name(second), h.at, gain * 0.5, pitch, reach, heard_raw, h.who);
+            }
+            self.recent.push((tick, h.at, gain));
+            left -= 1;
+        }
     }
 
     pub(crate) fn play_oneshot_reach(
@@ -55,6 +94,7 @@ impl SoundSystem {
         name: &str,
         pos: Vec3,
         gain: f32,
+        pitch: f32,
         reach: f32,
         heard_raw: &mut Vec<HeardSound>,
         ent: Entity,
@@ -74,21 +114,32 @@ impl SoundSystem {
                 position: pos, curve: DistanceCurve::Linear { min_dist: 1.0, max_dist: reach.max(0.1) },
                 ..Voice3D::default()
             };
-            let p = PlayParams { bus: BUS_SFX, gain, pitch: self.levels.slow_of(BUS_SFX), spatial: Some(sp), ..PlayParams::default() };
+            let p = PlayParams { bus: BUS_SFX, gain, pitch: pitch * self.levels.slow_of(BUS_SFX), spatial: Some(sp), ..PlayParams::default() };
             let _ = h.play(sid, p);
         }
     }
 
     pub(crate) fn step_auto_sounds(&mut self, world: &World, heard_raw: &mut Vec<HeardSound>) {
         if !self.auto_sounds { return; }
+        let mut has_hits = false;
         if world.tick != self.last_event_tick {
             self.last_event_tick = world.tick;
+            let known = self.hits.clone();
+            let known = known.as_ref().map(|h| h.borrow());
+            has_hits = match known.as_ref().and_then(|h| h.of(world.tick)) {
+                Some(all) => {
+                    self.play_hits(all, world.tick, heard_raw);
+                    true
+                }
+                None => false,
+            };
             for ev in world.events.last() {
                 let kind = world.texts.get(ev.kind);
                 let pos = if ev.at.length_squared() > 1e-6 {
                     ev.at
                 } else { read_place(world, ev.target).0 };
                 match kind {
+                    "hit" if has_hits => {}
                     "hit" | "impact" => {
                         let mat = self.surface_mat.as_ref().map_or("stone", |f| f(pos));
                         let gain = (0.35 + (ev.value.abs() * 0.1).min(0.65)).clamp(0.15, 1.0);
@@ -96,17 +147,18 @@ impl SoundSystem {
                     }
                     "splash" => {
                         let gain = (0.28 + (ev.value.abs() * 0.10).min(0.72)).clamp(0.15, 1.0);
-                        self.play_oneshot_reach("splash", pos, gain, 32.0, heard_raw, ev.target);
+                        self.play_oneshot_reach("splash", pos, gain, 1.0, 32.0, heard_raw, ev.target);
                     }
                     "blast" => {
                         let boost = aero_math::ln(ev.value.max(1.0)) * 0.12;
                         let gain = (0.45 + boost.min(0.55)).clamp(0.35, 1.0);
-                        self.play_oneshot_reach("blast", pos, gain, 85.0, heard_raw, ev.target);
+                        self.play_oneshot_reach("blast", pos, gain, 1.0, 85.0, heard_raw, ev.target);
                     }
                     _ => {}
                 }
             }
         }
+        if has_hits { return; }
         let Ok(wtbl) = world.table(Walker::NAME) else { return };
         let walkers: Vec<Entity> = wtbl.entities().iter().filter_map(|&id| world.entity(id)).collect();
         for e in walkers {

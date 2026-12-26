@@ -56,6 +56,10 @@ pub struct SoundSystem {
     seed: u64,
     auto_sounds: bool,
     levels: levels::Levels,
+    /// What physics says was hit, instead of its bare events.
+    hits: Option<aero_game::Hits>,
+    /// Hits that were just heard: when, where and how loud.
+    recent: Vec<(u64, Vec3, f32)>,
     pub log_lines: Vec<String>,
 }
 
@@ -67,7 +71,7 @@ impl SoundSystem {
             walk_dist: BTreeMap::new(), heard: Vec::new(), last_room: (1.0, 1.2, 0.0),
             last_event_tick: u64::MAX, music_intensity: 0.5, music_cue: None,
             music_cursor_sample: 0, music_clock_sample: 0, music_bpm: 120.0, stamp: 0,
-            cam_pos: Vec3::ZERO, listener: Entity::NONE, cam_rot: Quat::IDENTITY, seed: 1, auto_sounds: true, levels: Default::default(),
+            cam_pos: Vec3::ZERO, listener: Entity::NONE, cam_rot: Quat::IDENTITY, seed: 1, auto_sounds: true, levels: Default::default(), hits: None, recent: Vec::new(),
             log_lines: Vec::new(),
         }
     }
@@ -103,6 +107,7 @@ impl SoundSystem {
 
     pub fn set_source_loader(&mut self, loader: Box<dyn SoundSource>) { self.sources = Some(loader); }
     pub fn set_surface_material(&mut self, f: SurfaceMat) { self.surface_mat = Some(f); }
+    pub fn set_hits(&mut self, hits: aero_game::Hits) { self.hits = Some(hits); }
     pub fn set_auto_sounds(&mut self, enabled: bool) { self.auto_sounds = enabled; }
 
     pub fn install_speech_ducking(&mut self) -> Result<(), AudioError> {
@@ -202,6 +207,7 @@ impl SoundSystem {
         }
         self.voices.clear();
         self.walk_dist.clear();
+        self.recent.clear();
         self.heard.clear();
         self.log_lines.clear();
         self.last_room = (1.0, 1.2, 0.0);

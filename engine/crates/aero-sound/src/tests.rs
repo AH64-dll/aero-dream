@@ -500,3 +500,12 @@ fn auto_sounds_disabled_flag_suppresses_walker_steps() {
     sys.step(&mut w, &Around::alone(&pool, 1.0 / 60.0));
     assert!(sys.heard_events().is_empty());
 }
+
+#[test]
+fn ears_of_a_camera_that_hangs_on_somebody_are_where_they_are() {
+    let mut world = setup_world();
+    let me = spawn_sound(&mut world, "me", "", Vec3::new(100.0, 0.0, 0.0), 0, 1.0, 0);
+    let eye = spawn_camera(&mut world, Vec3::new(0.0, 0.7, 0.0), Quat::IDENTITY, 0);
+    world.set(eye, "place", "parent", &Value::Entity(me)).unwrap();
+    assert_eq!(crate::resolve::pick_camera(&world).0, Vec3::new(100.0, 0.7, 0.0));
+}

@@ -65,14 +65,15 @@ impl Running {
         game.add_system(Box::new(crate::scenes::Scenes::new(setup.folder.clone(), film_queue.clone())));
         game.add_system(Box::new(crate::mover::Steer));
         game.add_system(Box::new(Ground::new(library.clone(), floor.clone())));
-        game.add_system(Box::new(Physics::new(library.clone(), floor.clone(), nav.clone())));
+        let hits = aero_game::Hits::default();
+        game.add_system(Box::new(Physics::new(library.clone(), floor.clone(), nav.clone(), hits.clone())));
         game.add_system(Box::new(crate::marks::Marks { library: library.clone() }));
         game.add_system(Box::new(crate::trails::Trails { library: library.clone() }));
         game.add_system(Box::<Physics2D>::default());
         game.add_system(Box::new(crate::mover::Follow));
         game.add_system(Box::new(Creatures::new(nav)));
         game.add_system(Box::new(crate::animation::Playback::new(library.clone())));
-        let (sound, speaker) = crate::sound::open(setup)?;
+        let (sound, speaker) = crate::sound::open(setup, hits)?;
         game.add_system(sound);
         let ui_path = interface::find_ui_file(&setup.folder);
         let ui = std::rc::Rc::new(std::cell::RefCell::new(aero_ui::UiSystem::new(ui_path)));

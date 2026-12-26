@@ -3,6 +3,7 @@ mod anim_rig;
 mod animation;
 mod ground;
 mod hands;
+mod hits;
 mod interface;
 mod marks;
 mod trails;

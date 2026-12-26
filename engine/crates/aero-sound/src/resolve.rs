@@ -3,7 +3,7 @@ use aero_audio::synth_bank::render_effect_by_name;
 use aero_audio::SoundBuffer;
 use aero_math::{Quat, Vec3};
 use aero_script::components::{Body, Camera, Place, Walker};
-use aero_script::Component;
+use aero_script::{row_of, Component};
 use aero_world::{Entity, Value, World};
 use crate::{Room, SoundMeta, BUS_AMBIENCE, BUS_MUSIC, BUS_SFX, BUS_SPEECH, BUS_UI};
 
@@ -38,23 +38,29 @@ pub(crate) fn pick_camera(world: &World) -> (Vec3, Quat) {
     for &eid in cam_tbl.entities() {
         let Some(e) = world.entity(eid) else { continue };
         let rank = match world.get(e, Camera::NAME, "rank") { Ok(Value::I32(v)) => v, _ => 0 };
-        let pos = match world.get(e, Place::NAME, "position") {
-            Ok(Value::Vec3(v)) => v, _ => Vec3::ZERO,
-        };
-        let rot = match world.get(e, Place::NAME, "rotation") {
-            Ok(Value::Quat(q)) => q, _ => Quat::IDENTITY,
-        };
         if best.is_none_or(|b| rank > b.0) {
+            let (pos, rot) = read_place(world, e);
             best = Some((rank, pos, rot));
         }
     }
     best.map_or((Vec3::ZERO, Quat::IDENTITY), |b| (b.1, b.2))
 }
 
+/// Where it is in the world. What hangs on something else has its place in the space of that.
 pub(crate) fn read_place(world: &World, e: Entity) -> (Vec3, Quat) {
-    let pos = match world.get(e, Place::NAME, "position") { Ok(Value::Vec3(v)) => v, _ => Vec3::ZERO };
-    let rot = match world.get(e, Place::NAME, "rotation") { Ok(Value::Quat(q)) => q, _ => Quat::IDENTITY };
-    (pos, rot)
+    let part = |e: Entity| {
+        let p = row_of::<Place>(world, e.index).filter(|_| world.is_alive(e))?;
+        Some((p.position, p.rotation, p.scale, p.parent))
+    };
+    let Some((mut at, mut turn, _, mut parent)) = part(e) else { return (Vec3::ZERO, Quat::IDENTITY) };
+    // Nobody nests deeper, but somebody may make a ring.
+    for _ in 0..32 {
+        let Some(up) = part(parent) else { break };
+        at = up.0 + up.1 * (up.2 * at);
+        turn = up.1 * turn;
+        parent = up.3;
+    }
+    (at, turn)
 }
 
 /// Reads entity velocity from `Body`, then `Walker`, otherwise `None` (caller uses pos delta).

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Sends random and damaged commands to a hidden copy of a game, to see whether anything brings it down.
 
-fuzz_live.py GAME [fast|integrated|software] [SEED] [ROUNDS]     The last commands are in /tmp/aero-fuzz/GAME/sent.log
+fuzz_live.py GAME [fast|integrated|software] [SEED] [ROUNDS]     The last commands are in /tmp/aero-fuzz/GAME-SEED/sent.log
 """
 import os, random, re, shutil, socket, struct, subprocess, sys, time
 
@@ -9,7 +9,7 @@ game, gpu = sys.argv[1].rstrip("/"), (sys.argv[2:] + ["fast"])[0]
 seed, rounds = int((sys.argv[3:] + ["1"])[0]), int((sys.argv[4:] + ["2000"])[0])
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 run = os.environ.get("RUN") or os.path.join(os.environ.get("CARGO_TARGET_DIR", root + "/target"), "release/aero-run")
-place = "/tmp/aero-fuzz/" + os.path.basename(game)
+place = f"/tmp/aero-fuzz/{os.path.basename(game)}-{seed}"
 shutil.rmtree(place, ignore_errors=True)
 shutil.copytree(game, place, ignore=shutil.ignore_patterns(".aero"))
 os.makedirs(place + "/.aero")

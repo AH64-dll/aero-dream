@@ -42,8 +42,15 @@ fn short_label(name: &str) -> &str {
     let low = name.trim();
     if low.starts_with("step_") || low == "step" || low == "footstep" || low == "footsteps" {
         "steps"
-    } else if low.starts_with("impact_") {
-        "impact"
+    } else if let Some(stuff) = low.strip_prefix("impact_") {
+        match stuff {
+            "wood" => "wood hit",
+            "metal" => "metal hit",
+            "glass" => "glass hit",
+            "flesh" => "body hit",
+            "dirt" => "thud",
+            _ => "stone hit",
+        }
     } else if low.starts_with("ui_") {
         "ui"
     } else if let Some(rest) = low.strip_prefix("speech:") {

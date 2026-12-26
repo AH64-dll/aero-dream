@@ -123,6 +123,8 @@ component! {
         sensor: u32 = 0, 0.0..=1.0;
         /// 1 keeps it upright.
         upright: u32 = 0, 0.0..=1.0;
+        /// How it sounds and what flies off when it is hit: stone, wood, metal, glass, flesh, dirt, brick or water. Empty guesses it from `material` and `density`.
+        made: Text = Text(0);
     }
 
     /// Walks: slides along walls, climbs steps, stays on slopes, and sets off `sensor` bodies. Needs a place, and no body.

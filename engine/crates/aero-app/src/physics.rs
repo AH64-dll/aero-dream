@@ -290,6 +290,7 @@ pub(crate) struct Physics {
     library: Library,
     floor: Floor,
     nav: NavBridge,
+    hits: aero_game::Hits,
     last_nav_ver: u64,
     last_floor_ver: u64,
     nav_snap_ver: u64,
@@ -316,13 +317,14 @@ fn held(world: &World, library: &Library) -> Vec<(Entity, Vec3, Quat, Vec3)> {
 }
 
 impl Physics {
-    pub fn new(library: Library, floor: Floor, nav: NavBridge) -> Physics {
+    pub fn new(library: Library, floor: Floor, nav: NavBridge, hits: aero_game::Hits) -> Physics {
         let mut out = Physics {
             mechanics: Mechanics::new(),
             is_on: false,
             library,
             floor,
             nav,
+            hits,
             last_nav_ver: u64::MAX,
             last_floor_ver: u64::MAX,
             nav_snap_ver: 0,
@@ -674,6 +676,7 @@ impl System for Physics {
             drop(floor);
             self.mechanics.set_held(held(world, &self.library).into_iter());
             self.mechanics.step(world, around.pool, around.dt);
+            crate::hits::list(&mut self.hits.borrow_mut(), &self.mechanics, self.floor.borrow().entity, world);
             self.show_felled(true);
             self.show_broken(true);
             self.show_ragdolls(world, true);

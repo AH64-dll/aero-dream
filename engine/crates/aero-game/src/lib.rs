@@ -3,6 +3,7 @@
 mod checkpoint;
 mod commands;
 mod game;
+mod hits;
 mod record;
 mod report;
 mod rescue;
@@ -12,6 +13,7 @@ mod slots;
 mod tests;
 
 pub use game::{Around, Game, Pace, Said, Shot, System};
+pub use hits::{Hit, HitList, Hits, STUFF};
 pub use record::Recording;
 pub use report::sight;
 pub use rescue::{guard, After, Folder};
