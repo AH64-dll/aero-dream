@@ -1,4 +1,0 @@
-add floor place scale=60,1,60 model shape=plane
-add wall place position=0,1,-6 scale=8,2,0.4 model shape=box body kind=0
-add crate place position=2,3,-3 model shape=box body
-add player place position=0,1.7,4 camera controls visitor
