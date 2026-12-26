@@ -193,11 +193,22 @@ pub(crate) fn save_extras(m: &Mechanics, w: &mut W) {
 }
 
 fn write_rubble(m: &Mechanics, w: &mut W) {
-    let bits = |w: &mut W, all: &[bool]| all.iter().for_each(|b| w.bool(*b));
+    let bits = |w: &mut W, all: &[bool]| {
+        let mut packed = Vec::with_capacity((all.len() + 7) / 8);
+        for chunk in all.chunks(8) {
+            let mut b = 0u8;
+            for (k, &v) in chunk.iter().enumerate() {
+                if v { b |= 1u8 << k; }
+            }
+            packed.push(b);
+        }
+        w.bytes(&packed);
+    };
     let six = |w: &mut W, all: &[Six]| {
         w.u32(all.len() as u32);
         all.iter().for_each(|s| { w.vec3(s.0); w.vec3(s.1); });
     };
+    w.reserve(m.rubble.len() * 2048);
     w.u32(m.blast_slots.len() as u32);
     for s in &m.blast_slots { write_entity(w, s.entity); w.u32(s.fired); }
     w.u32(m.waves.len() as u32);
@@ -220,11 +231,16 @@ fn write_rubble(m: &Mechanics, w: &mut W) {
             None => w.bool(false),
         }
         w.u32(r.pattern.cells.len() as u32); w.u32(r.health.len() as u32);
-        r.health.iter().for_each(|h| w.f32(*h));
-        r.bend.iter().for_each(|b| w.f32(*b));
+        w.f32_slice(&r.health);
+        let has_bend = cut.kind == PatternKind::Metal && r.bend.iter().any(|&b| b != 0.0);
+        w.bool(has_bend);
+        if has_bend { w.f32_slice(&r.bend); }
         bits(w, &r.stands); bits(w, &r.grounded);
-        r.burden.iter().for_each(|b| w.f32(*b));
-        w.bool(r.tip_pivot.is_some()); w.vec3(r.tip_pivot.unwrap_or(Vec3::ZERO));
+        let has_burden = r.burden.iter().any(|&b| b != 0.0);
+        w.bool(has_burden);
+        if has_burden { w.f32_slice(&r.burden); }
+        w.bool(r.tip_pivot.is_some());
+        if let Some(tp) = r.tip_pivot { w.vec3(tp); }
         w.u32(r.posts.len() as u32);
         for (b, s) in &r.posts { w.u32(b.index); w.u32(b.gen); w.u32(s.index); w.u32(s.gen); }
         w.u32(r.links.len() as u32);
@@ -237,9 +253,13 @@ fn write_rubble(m: &Mechanics, w: &mut W) {
             p.cells.iter().for_each(|c| w.u32(*c));
         }
         w.bool(r.stress.is_calm);
-        six(w, &r.stress.moved); six(w, &r.stress.way); six(w, &r.stress.left);
+        if !r.stress.is_calm {
+            six(w, &r.stress.moved); six(w, &r.stress.way); six(w, &r.stress.left);
+        } else {
+            six(w, &r.stress.moved);
+        }
         w.u32(r.stress.bond_stress.len() as u32);
-        for &bs in &r.stress.bond_stress { w.f32(bs); }
+        w.f32_slice(&r.stress.bond_stress);
     }
     w.u32(m.pending_breaks.len() as u32);
     for &(idx, ent, at) in &m.pending_breaks {
@@ -427,14 +447,24 @@ fn read_rubble(r: &mut R<'_>) -> Result<(Vec<BlastSlot>, Vec<Wave>, bool, BTreeM
         if r.count()? != count || r.count()? != pattern.bonds.len() {
             return Err("rubble doesn't fit its pattern".into());
         }
+        let read_bits = |r: &mut R<'_>, n: usize| -> Result<Vec<bool>, String> {
+            let bytes = r.take((n + 7) / 8)?;
+            let mut out = Vec::with_capacity(n);
+            for i in 0..n {
+                out.push(((bytes[i >> 3] >> (i & 7)) & 1) != 0);
+            }
+            Ok(out)
+        };
         let inside = |c: u32| if (c as usize) < count { Ok(c) } else { Err(String::from("rubble cell out of range")) };
-        let health = (0..pattern.bonds.len()).map(|_| r.f32()).collect::<Result<Vec<_>, _>>()?;
-        let bend = (0..pattern.bonds.len()).map(|_| r.f32()).collect::<Result<Vec<_>, _>>()?;
-        let stands = (0..count).map(|_| r.bool()).collect::<Result<Vec<_>, _>>()?;
-        let grounded = (0..count).map(|_| r.bool()).collect::<Result<Vec<_>, _>>()?;
-        let burden = (0..count).map(|_| r.f32()).collect::<Result<Vec<_>, _>>()?;
+        let health = r.f32_vec(pattern.bonds.len())?;
+        let has_bend = r.bool()?;
+        let bend = if has_bend { r.f32_vec(pattern.bonds.len())? } else { vec![0.0; pattern.bonds.len()] };
+        let stands = read_bits(r, count)?;
+        let grounded = read_bits(r, count)?;
+        let has_burden = r.bool()?;
+        let burden = if has_burden { r.f32_vec(count)? } else { vec![0.0; count] };
         let has_pivot = r.bool()?;
-        let pivot = r.vec3()?;
+        let pivot = if has_pivot { r.vec3()? } else { Vec3::ZERO };
         let mut posts = Vec::new();
         for _ in 0..r.count()? {
             posts.push((BodyId { index: r.u32()?, gen: r.u32()? }, ShapeId { index: r.u32()?, gen: r.u32()? }));
@@ -460,11 +490,9 @@ fn read_rubble(r: &mut R<'_>) -> Result<(Vec<BlastSlot>, Vec<Wave>, bool, BTreeM
         }
         let is_calm = r.bool()?;
         let moved = six(r)?;
-        let way = six(r)?;
-        let left = six(r)?;
+        let (way, left) = if !is_calm { (six(r)?, six(r)?) } else { (Vec::new(), Vec::new()) };
         let bsn = r.count()?;
-        let mut bond_stress = Vec::with_capacity(bsn);
-        for _ in 0..bsn { bond_stress.push(r.f32()?); }
+        let bond_stress = r.f32_vec(bsn)?;
         let stress = Stress { is_calm, moved, way, left, bond_stress };
         all.insert(entity.index, Rubble {
             entity, stuff, pattern, strength, density, place, turn, world_bounds,

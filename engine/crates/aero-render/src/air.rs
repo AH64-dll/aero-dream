@@ -114,9 +114,10 @@ const PATIENT: u32 = 150;
 /// So many ticks may be one step while people play.
 const LONG: u32 = 3;
 /// And when the GPU can't keep up. Then half of the boxes flow in each picture.
-const LONGER: u32 = 4;
+const LONGER: u32 = 5;
 /// Rounds for the pressure of large cells, each with both halves of them.
 const ROUNDS: u32 = 8;
+const ROUNDS_SPARE: u32 = 4;
 
 /// For each block of cells the numbers of the boxes that touch it: where its list starts, and all lists.
 fn sort(corner: Vec3, block: f32, size: [u32; 3], room: f32, boxes: impl Iterator<Item = Aabb>) -> (Vec<u32>, Vec<u32>) {
@@ -324,7 +325,8 @@ impl Airs {
                     steps = 1;
                 }
                 if steps > 0 {
-                    live.run(c, book, scene, plan, i, steps, if spares { LONGER } else if waits { 1 } else { LONG })?;
+                    let rounds = if spares || !c.gpu.is_fast { ROUNDS_SPARE } else { ROUNDS };
+                    live.run(c, book, scene, plan, i, steps, if spares || !c.gpu.is_fast { LONGER } else if waits { 1 } else { LONG }, rounds)?;
                 }
                 // The last one may be needed again.
                 let (time, moments) = (live.time, &mut plan.boxes[i].moments);
@@ -435,7 +437,7 @@ impl Live {
         all
     }
 
-    fn run(&mut self, c: &mut Commands, book: &Book, scene: &Scene, plan: &AirPlan, which: usize, steps: u32, long: u32) -> Result<()> {
+    fn run(&mut self, c: &mut Commands, book: &Book, scene: &Scene, plan: &AirPlan, which: usize, steps: u32, long: u32, rounds: u32) -> Result<()> {
         let get = |name: &str| book.get(name);
         let (wall, turns, move_on) = (get("render/air_wall.comp")?, get("render/air_turns.comp")?, get("render/air_move.comp")?);
         let (press, wide, join, carry) = (get("render/air_press.comp")?, get("render/air_wide.comp")?, get("render/air_join.comp")?, get("render/air_carry.comp")?);
@@ -492,7 +494,7 @@ impl Live {
                 c.dispatch(&press, &[data, 0], groups);
                 wait(c);
                 c.dispatch(&press, &[data, 1], groups);
-                for round in 0..ROUNDS * 2 {
+                for round in 0..rounds * 2 {
                     wait(c);
                     c.dispatch(&wide, &[data, (round & 1) as u64], self.size.map(|n| (n / WIDE).div_ceil(4)));
                 }

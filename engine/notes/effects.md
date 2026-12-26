@@ -1,6 +1,58 @@
 # Effects area notes (`aero-fx`, `aero-render/src/effects.rs`)
 
 Machine: AMD Ryzen 5 8645HS w/ Radeon 760M Graphics (12 threads, 22 GiB RAM), NVIDIA GeForce RTX 4050 Laptop GPU, Linux.
+Updated: 2026-12-26 (Round 9 — ruins9).
+Base commit: `a864494` (branch `agents`, plus Round 9 edits listed below).
+
+## Round 9 (`ruins9`) — Status, Checks & Files
+
+Files changed:
+- `shaders/render/air_seen.comp.glsl`: fixed the residual `through <= 0.015` loop floor that leaked the bright sky/ground horizon line through thick smoke (now smoothly crushed via `smoothstep(0.012, 0.055, through)` + higher `1.42` extinction); switched to two-scale billowing cauliflower lobes (`1.0 - abs(2n - 1)`), sharper crevice & directional `sun_side` contrast, clear visual split between warm sandy brown-grey ground dust and oily charcoal-black fire soot (muted pale tint when `a.mist > 0.0`), silky torn sky edges, and reduced noise/directional taps (`steps <= 72`, single warp tap, gated `fine` and `below`/`sun_step` reads).
+- `shaders/render/air_over.comp.glsl`: replaced 5× `inverse_matrix` calls with clamped `f.near / max(depth, 1e-6)` (max `220 m`), softened bilateral weighting inside opaque smoke and distant horizon/sky transitions, and crushed `< 0.008..0.055` tail so horizon/wall edges cannot bleed through thick plumes.
+- `shaders/render/air_lit.comp.glsl`: stronger sunlit side vs cool slate-blue shadowed interior contrast (`trans = mix(exp(-0.72t), exp(-0.22t), 0.32)`, `open = exp(-0.46*min - 0.14*sum)`).
+- `shaders/render/air_move.comp.glsl`: extended twin counter-rotating wake vortex shedding to both mist and dense smoke (`a.mist > 0.0 || air_thick(s) > 0.015`), added wider 2-cell fallback ring for fast runners/cars, staggered von Kármán phase, and boosted mist vorticity confinement (`3.2`).
+- `shaders/render/air_carry.comp.glsl`: tightened wake shear stencil (`6.0 -> 3.5` cells) and clearing exponent (`3.8 -> 4.6`) for crisper parted corridors flanked by dense curling banks.
+- `shaders/render/marks.comp.glsl`: allowed `SOOT` to scorch resting broken walls (`is_resting`), added corner/edge wraparound and upward flame-lick stretching on vertical faces, and guarded `DIRT` ground dust (`smoothstep(0.25, 0.72, bent.y)`) so vertical brick walls keep dark blast soot instead of washing pale peach.
+- `crates/aero-render/src/air.rs`, `crates/aero-render/src/air_plan.rs`: `ROUNDS_SPARE = 4` (8 vs 16 `air_wide` dispatches), `LONGER = 5` on slow/integrated GPUs, and `detail: (1.0 + 3.0 * self.power) / (1 + others)` (keeps `fast` at `4.0`, cuts `integrated` from `1.6` to `1.0`).
+- `crates/aero-app/src/broken_looks.rs`: 16-shade kiln brick palette (terracotta, burnt sienna, clinker, smoky umber, ochre, sand), whole/chipped/half/quarter bricks with sandy broken faces, blast-height soot darkening, upward dust tint, ~78% per-brick vertex color (vs wall flat red overwrite), smoother per-corner tint (`0.94..1.05` eliminates diagonal creases), wider feathered crumb skirt (`34` bits/heap × `6` heaps, `1.48×` reach); on standing `Stone`/concrete walls: coherent cell-region spalled plaster patches exposing raw concrete and brick, plus longer/thicker bent rusty steel rebar (`0.26..0.54 m`, 56% of larger chunks).
+- `crates/aero-app/src/ruins.rs`: 3 spread rolling ground-dust puffs along collapsing wall feet, stronger hard-hit puffs (`speed > 3.6`), `MOST_FILMS = 64`, `MOST_DUST = 16`, `strength = 0.58`.
+
+| Check | Result |
+|---|---|
+| `cargo aero check aero-fx` | `rust 7 passed`, `rattle 6 passed, 0 failed (2.8 s)` |
+| `cargo aero check aero-app` | `rust 30 passed`, `rattle 30 passed, 0 failed (14.9 s)` |
+| `cargo aero check aero-render` | `rust 26/27 passed` (`plant_atlas::tests::leaves_cover_this_much` failed: `0.2559465`, unrelated concurrent `land` crate edit) |
+| `street` + `wake_runner` + `wake_car` (`--validate`) | `exit 0`, 0 validation errors |
+
+## Round 9 Measured GPU Numbers (`street` 24 blasts @ 1920×1080)
+
+| Pass / Total | Fast Baseline (1.5 s, 12,736 cl) | **Fast Final (1.5 s, 16,495 cl)** | Integrated 960×540 Base (1.5 s) | **Integrated 960×540 Final (1.5 s)** |
+|---|---:|---:|---:|---:|
+| `air flows` | 0.92 ms | **0.89 ms** | 3.07 + 3.13 = 6.20 ms | **1.21 ms** (-80.5%) |
+| `air carries` | 0.79 ms | **0.64 ms** | 2.89 + 2.85 = 5.74 ms | **0.85 ms** (-85.2%) |
+| `air light` | 0.34 ms | **0.25 ms** | 1.41 ms | **0.45 ms** (-68.1%) |
+| `air seen` | 1.96 ms | **1.26 ms** (-35.7%) | 2.59 ms | **0.91 ms** (-64.9%) |
+| `effects` + `effects half` | 1.28 ms | **1.32 ms** | 9.85 ms | **5.17 ms** |
+| `marks` | 0.75 ms | **0.80 ms** | 2.17 ms | **1.05 ms** |
+| **Owned total (incl. `marks`)** | **6.04 ms** | **5.16 ms** (< 6.0 ms) | **27.96 ms** | **9.64 ms** (-65.5%) |
+| **Air sim (`flows` + `carries`)** | 1.71 ms | **1.53 ms** | **11.94 ms** | **2.06 ms** (< 4.0 ms) |
+| **Total GPU frame** | 13.06 ms | **11.32 ms** | 50.46 ms | **21.49 ms** (-57.4%) |
+
+## Round 9 Proof Pictures (`.aero/ruins/shots/`, 1280×720)
+
+- Street 24 blasts (0.1, 0.6, 2.6, 12.6 s): `r7_street_01.png`, `r7_street_06.png`, `r7_street_26.png`, `r7_street_126.png`.
+- Close-ups: `r7_brick_close.png` (varied kiln bricks, soot, mortar crumbs, dust film), `r7_concrete_close.png` (spalled plaster exposing concrete/brick, bent rusty rebar, rubble).
+- Integrated GPU (half scale): `r8_street_int_06.png`, `r8_street_int_26.png`.
+- Smoke wakes (0.3, 1.0, 3.0 s): `r5_runner_03/10/30.png` (runner), `r6_car_03/10/30.png` (car), `r4_mist_03/10/30.png` (walker).
+
+## Round 9 Weak Spots
+
+- On `r7_concrete_close.png`, `low_soot > 0.20` leaves a horizontal grey transition band on the outer vertical strips of standing concrete walls (~1.5 m high); jittering `center.y` by a cell hash would feather it organically.
+- `r7_street_06.png` still shows slight GPU-timing variance across catch-up physics frames on `fast`; steady-state 1.5 s frame stayed at `5.16 ms` owned (`11.32 ms` total).
+- `aero-render::plant_atlas::tests::leaves_cover_this_much` failed (`0.2559465`) in the shared tree (unrelated to ruins/smoke).
+
+---
+
 Updated: 2026-12-26 (Round 8 — ruins8).
 Base commit: `277331f` (branch `agents`, plus Round 8 edits listed below).
 

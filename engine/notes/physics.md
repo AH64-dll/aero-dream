@@ -73,3 +73,51 @@ Note: `collapse 40 6` ran while the shared 6-core host had load average `10–15
 - `.aero/bin/aero-run` was not rebuilt (lead owns `.aero/bin`); Rattle fuzz ran against the existing binary while Rattle library tests ran against our edits via `cargo aero check`.
 - `collapse 40 6` `after 60..180` was only measured under heavy shared CPU load (`load 10–15`); re-run 5× alternating on a quiet host for a clean comparison.
 - `dense_pile(6t)` still spends `1.78 ms` in `cache` (cluster-pair dedup sorting) and `2.85 ms` in `solve`; widening `PARALLEL_COLORS` (24 -> 31 free bits) and reusing cached cluster constraints are the next levers.
+
+## Round 9 & 10 updates (2026-12-26)
+
+Merged Round 9 (`a864494`) plus Round 10 edits (uncommitted on `agents` branch):
+
+- **Cloth, ropes, soft bodies & materials (Round 9):**
+  - Rendered via `crates/aero-render/src/soft.rs`, wired via `crates/aero-app/src/soft.rs` (`flag`, `curtain`, `cape`, `sail`, `net`, `tablecloth`, `banner`, `bridge`, `lamp`, `crane`, `grapple`, `chain`, `tear`, `soft`).
+  - `Softs::refresh_materials` called after `kept.refresh` in `crates/aero-render/src/draw.rs` fixes descriptor reuse when `Textures::rebuild_image` upgrades textures mid-frame (live `burn_banner` charring and clean PBR textiles).
+  - `crates/aero-app/src/soft.rs` persists `pending_props` in a `PROP0001` trailer wired into `Physics::save_to`/`load` (`pending_props_roundtrip_and_compat` test added).
+- **Walls, concrete houses & progressive tower collapse (Round 10):**
+  - `crates/aero-mech/src/rubble_blast.rs`: Hopkinson-Cranz scaled blast decay (`s = (power/30)^(1/3)`, `push * 1.35 / (d * (0.75 + 0.25 * d/s))`), matching `reach()`, smooth velocity saturation (`soft_max * raw / (raw + 11)`), per-piece speed/direction spread, stair-stepped brick mortar clustering (`0.52` vs `1.08..1.80`, core `crush_r = 1.75 * s` -> `0.40`, corners `1.45×`), stone interior `conf_gain = 2.1`, mid-span roof cracks (`0.48`), thin-stone running cracks (`0.48`).
+  - `crates/aero-mech/src/rubble.rs`: loose brick cluster breakup on impact (`crack_k = 0.95`), slender unbraced chimney tipping in `release_unstable`, stronger rebar slab hang hints (`cells >= 4`, `1.6 m`, `2.2× / 1.4× wt`), `MAX_NEW_BODIES_PER_TICK = 180` + defer `next` in `come_off` so vertical collapse cascades one floor per tick.
+  - `crates/aero-mech/src/tests_round10.rs`: verifies brick clustering/speed spread, concrete roof/wall fracture, 10-floor side-tipping cascade (`dropped_slabs=10/10`, `mean_x=-1.32`, `first_drop=[0..9]`), and 12-house save/determinism.
+  - `crates/aero-mech/src/tests_game.rs`: updated `a_house_stands_until_a_blast_takes_its_walls` roof check from `distance((0,3.1,0)) < 3.5` (matched pieces resting on ground at `y=0.1`) to `y > 1.5` (verified `min=0.10 med=0.10 max=0.39 up>1.5=0`).
+- **Snapshot & solver speed:**
+  - `crates/aero-mech/src/snapshot.rs` (`VERSION = 11`) and `snapshot_extra.rs`: bit-packed `stands`/`grounded`, skipped zero `burden`/non-metal `bend`/calm `stress.way`/`left`, bulk LE `f32` slices, pre-reserved buffers; removed unsound raw cast of non-`repr(C)` `Six`.
+  - `crates/aero-physics/src/snapshot.rs`: pre-reserved `save_world` capacity.
+  - `crates/aero-physics/src/world_step.rs`: enabled `skip_quiet` during velocity/relax loops on `tight_balls`.
+
+### Round 9 & 10 measurements (note: shared host load 5.4–19.5 during runs)
+
+| Case | Before | After | Note |
+|---|---:|---:|---|
+| `60 flags (24x16) + 100 ropes` (6t) | — | **1.14 ms** (in-game `bench60`) | Rattle dev: `1.71 ms` best / `1.90 ms` mean |
+| `hundred_things (6t)` rustc `--release` | 3.14 ms | **3.09 ms** (worst 5.58) | `own 0.67 phys 2.42 (bp 0.19 ca 0.17 np 0.35 col 0.06 slv 1.45)` |
+| `hundred_things (6t)` Rattle `cargo aero check` (dev!) | 7.72 ms | **10.84 ms** (worse, load 5–13) | `own 2.03 phys 8.81 (bp 0.45 ca 0.84 np 0.97 col 0.26 slv 5.53)`; `aero check` compiles Rattle with `release: false` |
+| `12 houses save @t=20` | 5.60 ms | **4.00 ms** (`3.75 MB`) | Rattle dev: `5.39 ms` (`3.98 MB`); noisy host |
+| `collapse 12 6` blast 0..7 (load 10–15) | 13 ms (quiet) | 4.40–50.30 ms (noisy) | **Needs quiet re-measurement** (host contended by `land`/`people`/lead) |
+| `collapse 40 6` after 0 (load 10–15) | 16.73 ms | 53.49 ms (noisy) | **Needs quiet 5× alternating re-measurement** |
+| `street_base` steady tick (`fast` / `integrated`) | — | **3.11–6.40 ms** | `exit 0`, 0 VUIDs; worst spikes 124–307 ms under load 12–18 (`minds` also spiked 700×) |
+
+### Verification & pictures
+
+- `cargo aero check aero-physics aero-mech aero-physics2d aero-mech2d`:
+  - `rust`: **235 passed, 0 failed**
+  - `rattle`: `aero-physics` **96/96**, `aero-mech` **64/64**, `aero-physics2d` **41/41**, `aero-mech2d` **30/30**
+- `cargo test --release -p aero-app`: **30 passed, 0 failed** (incl. `whoever_fell_gets_up_by_itself`, `hands_lie_on_a_wall...`, `cloth_goes_on_the_same...`, `pending_props_roundtrip_and_compat`).
+- `scripts/try.sh` with `--validate`: `exit 0`, 0 Vulkan VUIDs on `showcase` (`fast` + `integrated`), `street_base` (`fast` + `integrated`), `bench60` (`fast`), `tower10` (`fast`).
+- Best pictures (`.aero/physics-shots/`):
+  - Cloth/rope/soft: `r9-showcase-final.png`, `r9-burn-final.png`, `r9-props-final.png`, `r9-bench60.png`.
+  - Ruins/collapse: `r10-v3-0.6s.png`, `r10-v3-12.6s.png`, `r10-v4-12.6s.png`, `r10-tower-1s.png`, `r10-tower-2.5s.png`, `r10-tower-4.5s.png`.
+
+### Weak spots & Rattle findings
+
+- Quiet-host (`load < 2`) measurements still needed for `collapse 12 6`, `collapse 40 6` (5× alternating), and `street` worst tick `< 8 ms` (shared host stayed at load 5–19).
+- `cargo aero check` runs Rattle in `release: false` (`-dev`, no `-O3`, no `--whole-program`), so comparing it to `rustc --release` inflates the apparent ratio (`3.5×` across all phases: `ca` 4.9×, `col` 4.3×, `slv` 3.8×, `own` 3.0×). Add a `--release` Rattle benchmark (`aero build --release`, `-O3 --whole-program`) to measure real Rattle speed.
+- GPU `soft` zone ms is not surfaced by `builder -- perf` when `--hidden` runs without the frame-cost string populated.
+- Mottled dark camo pattern on broken concrete faces originates from `broken_looks.rs` (owned by `ruins`).

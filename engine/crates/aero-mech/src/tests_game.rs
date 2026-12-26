@@ -384,7 +384,9 @@ fn a_house_stands_until_a_blast_takes_its_walls() {
     assert_eq!(w.hash(), w2.hash());
     let views = m.rubble();
     let roof = views.iter().find(|v| v.entity == parts[2]).unwrap();
-    let left = roof.cells.iter().zip(&roof.pattern.cells).filter(|((q, t), c)| (*q * c.at + *t).distance(Vec3::new(0.0, 3.1, 0.0)) < 3.5).count();
+    // Roof pieces that fall straight in onto the floor (y ≈ 0.1) are only 3.0 m below y=3.1,
+    // so check height directly rather than a 3.5 m sphere around the roof's old center.
+    let left = roof.cells.iter().zip(&roof.pattern.cells).filter(|((q, t), c)| (*q * c.at + *t).y > 1.5).count();
     assert!(left * 5 < roof.cells.len(), "{left} pieces of the roof are still up there");
 }
 

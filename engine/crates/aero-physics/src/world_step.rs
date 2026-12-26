@@ -628,26 +628,27 @@ impl World {
                 }
                 let rev = ((it + sub_idx) & 1) == 1;
                 let sp = (if rev { soft_rev } else { soft_fwd })
-                    .with_skip_quiet(!tight_balls && !has_others && it > 0);
+                    .with_skip_quiet(!has_others && it > 0);
                 self.solve_all_contacts(pool, sp, rev);
             }
             let rev = (sub_idx & 1) == 1;
             self.move_on(pool, h);
             let rp = (if rev { relax_fwd } else { relax_rev })
-                .with_skip_quiet(!tight_balls && !has_others && sub_idx != 0 && sub_idx != 2);
+                .with_skip_quiet(!has_others && sub_idx != 0 && sub_idx != 2);
             if has_others {
                 self.others.moved(pool, &self.joints, &mut self.bodies, true);
             }
             if tight_balls {
                 self.balls.moved(pool, &self.joints, &mut self.bodies, true);
                 // Chains need more turns than contacts until they agree with the floor.
+                let rp_fast = rp.with_skip_quiet(true);
                 self.balls.solve(pool, &mut self.bodies, 2);
                 self.solve_all_contacts(pool, rp, true);
                 self.balls.solve(pool, &mut self.bodies, 2);
-                self.solve_all_contacts(pool, rp, false);
+                self.solve_all_contacts(pool, rp_fast, false);
                 self.balls.damp(pool, &mut self.bodies, (18.0 * h).min(0.18));
                 self.balls.solve(pool, &mut self.bodies, 1);
-                self.solve_all_contacts(pool, rp, rev);
+                self.solve_all_contacts(pool, rp_fast, rev);
             } else if has_balls {
                 self.balls.moved(pool, &self.joints, &mut self.bodies, true);
                 self.balls.solve(pool, &mut self.bodies, 2);

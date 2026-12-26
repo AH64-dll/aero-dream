@@ -676,3 +676,204 @@ fn parse_color(s: &str) -> Vec3 {
         _ => Vec3::new(0.82, 0.14, 0.16),
     }
 }
+
+const PROP_MARK: &[u8; 8] = b"PROP0001";
+
+fn put_str(to: &mut Vec<u8>, s: &str) {
+    let b = s.as_bytes();
+    to.extend_from_slice(&(b.len() as u32).to_le_bytes());
+    to.extend_from_slice(b);
+}
+fn put_v3(to: &mut Vec<u8>, v: Vec3) {
+    for x in [v.x, v.y, v.z] { to.extend_from_slice(&x.to_le_bytes()); }
+}
+fn put_f(to: &mut Vec<u8>, x: f32) { to.extend_from_slice(&x.to_le_bytes()); }
+
+fn take_u32(data: &[u8], pos: &mut usize) -> Option<u32> {
+    let end = pos.checked_add(4)?;
+    let s = data.get(*pos..end)?;
+    *pos = end;
+    Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+fn take_f(data: &[u8], pos: &mut usize) -> Option<f32> {
+    let v = f32::from_bits(take_u32(data, pos)?);
+    v.is_finite().then_some(v)
+}
+fn take_v3(data: &[u8], pos: &mut usize) -> Option<Vec3> {
+    Some(Vec3::new(take_f(data, pos)?, take_f(data, pos)?, take_f(data, pos)?))
+}
+fn take_str(data: &[u8], pos: &mut usize) -> Option<String> {
+    let len = take_u32(data, pos)? as usize;
+    if len > 4096 { return None; }
+    let end = pos.checked_add(len)?;
+    let s = data.get(*pos..end)?;
+    *pos = end;
+    std::str::from_utf8(s).ok().map(|t| t.to_string())
+}
+
+/// Appends queued `pending_props` behind a length + `PROP0001` trailer (zero bytes if empty).
+pub(crate) fn save_pending(queue: &[PendingProp], to: &mut Vec<u8>) {
+    if queue.is_empty() { return; }
+    let from = to.len();
+    to.extend_from_slice(&(queue.len() as u32).to_le_bytes());
+    for p in queue {
+        match p {
+            PendingProp::Flag { name, at, w, h, color } => {
+                to.push(0); put_str(to, name); put_v3(to, *at); put_f(to, *w); put_f(to, *h); put_v3(to, *color);
+            }
+            PendingProp::Curtain { name, at, w, h, color } => {
+                to.push(1); put_str(to, name); put_v3(to, *at); put_f(to, *w); put_f(to, *h); put_v3(to, *color);
+            }
+            PendingProp::Cape { name, person, color } => {
+                to.push(2); put_str(to, name); put_str(to, person); put_v3(to, *color);
+            }
+            PendingProp::Sail { name, at, w, h } => {
+                to.push(3); put_str(to, name); put_v3(to, *at); put_f(to, *w); put_f(to, *h);
+            }
+            PendingProp::Net { name, at, w, d } => {
+                to.push(4); put_str(to, name); put_v3(to, *at); put_f(to, *w); put_f(to, *d);
+            }
+            PendingProp::Tablecloth { name, at, w, d } => {
+                to.push(5); put_str(to, name); put_v3(to, *at); put_f(to, *w); put_f(to, *d);
+            }
+            PendingProp::Banner { name, at, w, h, color } => {
+                to.push(6); put_str(to, name); put_v3(to, *at); put_f(to, *w); put_f(to, *h); put_v3(to, *color);
+            }
+            PendingProp::Bridge { name, a, b, w } => {
+                to.push(7); put_str(to, name); put_v3(to, *a); put_v3(to, *b); put_f(to, *w);
+            }
+            PendingProp::Lamp { name, at, len } => {
+                to.push(8); put_str(to, name); put_v3(to, *at); put_f(to, *len);
+            }
+            PendingProp::Crane { name, at, h, arm, load_kg } => {
+                to.push(9); put_str(to, name); put_v3(to, *at); put_f(to, *h); put_f(to, *arm); put_f(to, *load_kg);
+            }
+            PendingProp::Grapple { name, a, b } => {
+                to.push(10); put_str(to, name); put_v3(to, *a); put_v3(to, *b);
+            }
+            PendingProp::Chain { name, at, len, ball_kg } => {
+                to.push(11); put_str(to, name); put_v3(to, *at); put_f(to, *len); put_f(to, *ball_kg);
+            }
+            PendingProp::Soft { kind, name, at, size } => {
+                to.push(12); to.push(*kind as u8); put_str(to, name); put_v3(to, *at); put_f(to, *size);
+            }
+        }
+    }
+    let len = (to.len() - from) as u32;
+    to.extend_from_slice(&len.to_le_bytes());
+    to.extend_from_slice(PROP_MARK);
+}
+
+/// Strips and restores `pending_props` if a `PROP0001` trailer is present.
+pub(crate) fn load_pending<'a>(queue: &mut Vec<PendingProp>, bytes: &'a [u8]) -> &'a [u8] {
+    queue.clear();
+    let Some(rest) = bytes.strip_suffix(PROP_MARK) else { return bytes };
+    let Some((rest, len_b)) = rest.split_last_chunk::<4>() else { return bytes };
+    let Some(at) = rest.len().checked_sub(u32::from_le_bytes(*len_b) as usize) else { return bytes };
+    let (rest, own) = rest.split_at(at);
+    if let Some(parsed) = parse_pending(own) {
+        *queue = parsed;
+    }
+    rest
+}
+
+fn parse_pending(own: &[u8]) -> Option<Vec<PendingProp>> {
+    let mut pos = 0usize;
+    let count = take_u32(own, &mut pos)?;
+    if count > 4096 { return None; }
+    let mut parsed = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let &tag = own.get(pos)?;
+        pos += 1;
+        let item = match tag {
+            0 => PendingProp::Flag {
+                name: take_str(own, &mut pos)?, at: take_v3(own, &mut pos)?,
+                w: take_f(own, &mut pos)?, h: take_f(own, &mut pos)?, color: take_v3(own, &mut pos)?,
+            },
+            1 => PendingProp::Curtain {
+                name: take_str(own, &mut pos)?, at: take_v3(own, &mut pos)?,
+                w: take_f(own, &mut pos)?, h: take_f(own, &mut pos)?, color: take_v3(own, &mut pos)?,
+            },
+            2 => PendingProp::Cape {
+                name: take_str(own, &mut pos)?, person: take_str(own, &mut pos)?, color: take_v3(own, &mut pos)?,
+            },
+            3 => PendingProp::Sail {
+                name: take_str(own, &mut pos)?, at: take_v3(own, &mut pos)?,
+                w: take_f(own, &mut pos)?, h: take_f(own, &mut pos)?,
+            },
+            4 => PendingProp::Net {
+                name: take_str(own, &mut pos)?, at: take_v3(own, &mut pos)?,
+                w: take_f(own, &mut pos)?, d: take_f(own, &mut pos)?,
+            },
+            5 => PendingProp::Tablecloth {
+                name: take_str(own, &mut pos)?, at: take_v3(own, &mut pos)?,
+                w: take_f(own, &mut pos)?, d: take_f(own, &mut pos)?,
+            },
+            6 => PendingProp::Banner {
+                name: take_str(own, &mut pos)?, at: take_v3(own, &mut pos)?,
+                w: take_f(own, &mut pos)?, h: take_f(own, &mut pos)?, color: take_v3(own, &mut pos)?,
+            },
+            7 => PendingProp::Bridge {
+                name: take_str(own, &mut pos)?, a: take_v3(own, &mut pos)?,
+                b: take_v3(own, &mut pos)?, w: take_f(own, &mut pos)?,
+            },
+            8 => PendingProp::Lamp {
+                name: take_str(own, &mut pos)?, at: take_v3(own, &mut pos)?, len: take_f(own, &mut pos)?,
+            },
+            9 => PendingProp::Crane {
+                name: take_str(own, &mut pos)?, at: take_v3(own, &mut pos)?,
+                h: take_f(own, &mut pos)?, arm: take_f(own, &mut pos)?, load_kg: take_f(own, &mut pos)?,
+            },
+            10 => PendingProp::Grapple {
+                name: take_str(own, &mut pos)?, a: take_v3(own, &mut pos)?, b: take_v3(own, &mut pos)?,
+            },
+            11 => PendingProp::Chain {
+                name: take_str(own, &mut pos)?, at: take_v3(own, &mut pos)?,
+                len: take_f(own, &mut pos)?, ball_kg: take_f(own, &mut pos)?,
+            },
+            12 => {
+                let &kb = own.get(pos)?;
+                pos += 1;
+                PendingProp::Soft {
+                    kind: SoftKind::from_u8(kb), name: take_str(own, &mut pos)?,
+                    at: take_v3(own, &mut pos)?, size: take_f(own, &mut pos)?,
+                }
+            }
+            _ => return None,
+        };
+        parsed.push(item);
+    }
+    Some(parsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_props_roundtrip_and_compat() {
+        let mut q = vec![
+            PendingProp::Flag { name: "f".into(), at: Vec3::new(1.0, 2.0, 3.0), w: 2.0, h: 1.2, color: Vec3::X },
+            PendingProp::Cape { name: "c".into(), person: "hero".into(), color: Vec3::Y },
+            PendingProp::Bridge { name: "b".into(), a: Vec3::ZERO, b: Vec3::new(5.0, 0.0, 0.0), w: 1.6 },
+            PendingProp::Soft { kind: SoftKind::Tyre, name: "t".into(), at: Vec3::new(0.0, 1.0, 0.0), size: 0.7 },
+        ];
+        let mut buf = b"PAYLOAD".to_vec();
+        save_pending(&q, &mut buf);
+        q.clear();
+        let rest = load_pending(&mut q, &buf);
+        assert_eq!(rest, b"PAYLOAD");
+        assert_eq!(q.len(), 4);
+        assert!(matches!(&q[0], PendingProp::Flag { name, .. } if name == "f"));
+        assert!(matches!(&q[1], PendingProp::Cape { person, .. } if person == "hero"));
+        assert!(matches!(&q[3], PendingProp::Soft { kind: SoftKind::Tyre, name, .. } if name == "t"));
+
+        // Empty queue adds no trailer and clears old entries on load.
+        let mut empty = b"OLD".to_vec();
+        save_pending(&[], &mut empty);
+        assert_eq!(empty, b"OLD");
+        let rest2 = load_pending(&mut q, &empty);
+        assert_eq!(rest2, b"OLD");
+        assert!(q.is_empty());
+    }
+}

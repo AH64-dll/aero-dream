@@ -300,7 +300,9 @@ fn hundred_things_at_once_stays_within_frame_budget() {
     let mut m = Mechanics::new();
     for _ in 0..10 { m.step(&mut w, &pool, 1.0 / 60.0); w.end_tick(); }
     let mut total_ms = 0.0f64;
-    let mut worst_ms = 0.0f64;
+    let mut phys_ms = 0.0f64;
+    let mut bp = 0.0f64; let mut ca = 0.0f64; let mut np = 0.0f64;
+    let mut col = 0.0f64; let mut slv = 0.0f64; let mut worst_ms = 0.0f64;
     let mut worst_parts = aero_physics::StepTimings::default();
     for t in 0..60 {
         if t % 2 == 0 && t / 2 < bombs.len() {
@@ -311,17 +313,20 @@ fn hundred_things_at_once_stays_within_frame_budget() {
         w.end_tick();
         let ms = s.elapsed().as_secs_f64() * 1000.0;
         total_ms += ms;
+        phys_ms += m.timings.total_ms;
+        bp += m.timings.broadphase_ms; ca += m.timings.pair_cache_ms;
+        np += m.timings.narrowphase_ms; col += m.timings.coloring_ms;
+        slv += m.timings.solver_ms;
         if ms > worst_ms {
             worst_ms = ms;
             worst_parts = m.timings;
         }
     }
     let mean_ms = total_ms / 60.0;
+    let pm = phys_ms / 60.0;
     eprintln!(
-        "hundred_things (6t): mean={mean_ms:.2} ms worst={worst_ms:.2} ms (bp={:.2} ca={:.2} np={:.2} col={:.2} slv={:.2} tr={:.2} sl={:.2} p={})",
-        worst_parts.broadphase_ms, worst_parts.pair_cache_ms, worst_parts.narrowphase_ms,
-        worst_parts.coloring_ms, worst_parts.solver_ms, worst_parts.tree_update_ms,
-        worst_parts.sleeping_ms, worst_parts.pairs_tested,
+        "hundred_things (6t): mean={mean_ms:.2} ms (own={:.2} phys={pm:.2}: bp={:.2} ca={:.2} np={:.2} col={:.2} slv={:.2}) worst={worst_ms:.2} ms (p={})",
+        mean_ms - pm, bp/60.0, ca/60.0, np/60.0, col/60.0, slv/60.0, worst_parts.pairs_tested,
     );
     // All bodies must stay finite and bounded under 30 blasts.
     for i in 0..m.phys.bodies.len() {

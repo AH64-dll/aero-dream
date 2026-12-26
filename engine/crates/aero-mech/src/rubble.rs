@@ -630,7 +630,12 @@ impl Mechanics {
                 (r.to_local(k.at), standing)
             };
             let before = r.health.iter().filter(|h| **h > 0.0).count();
-            let left = r.crack(local, k.energy * 0.5, k.size + r.pattern.cut.size, &cells);
+            let crack_k = if r.stuff.kind == PatternKind::Brick && cells.len() < r.stands.len() {
+                0.95
+            } else {
+                0.5
+            };
+            let left = r.crack(local, k.energy * crack_k, k.size + r.pattern.cut.size, &cells);
             if r.health.iter().filter(|h| **h > 0.0).count() < before {
                 let other = self.body_to_entity.get(k.other.index as usize)
                     .copied().unwrap_or(Entity::NONE);
@@ -702,12 +707,87 @@ impl Mechanics {
         }
     }
 
-    /// Releases ungrounded resting slabs/walls whose loaded CoM falls outside their supports.
+    /// Releases ungrounded resting slabs/walls whose loaded CoM falls outside their supports,
+    /// AND tips isolated slender brick/stone chimneys left standing after a blast.
     fn release_unstable(&mut self, broke: &mut Vec<(Entity, Entity, Vec3)>) {
         let gravity = self.last_gravity.abs().max(0.1);
-        let mut tip_list: Vec<(u32, Entity, Vec3)> = Vec::new();
+        let mut tip_list: Vec<(u32, Entity, Vec3, Option<Vec<u32>>)> = Vec::new();
         for (&idx, r) in &self.rubble {
-            if !r.is_fixed || r.grounded.iter().any(|&g| g) || r.links.is_empty() {
+            if !r.is_fixed {
+                continue;
+            }
+            if r.grounded.iter().any(|&g| g) {
+                // Only inspect opened, unsettled walls for orphaned slender chimneys/overhanging stubs.
+                if !r.is_open || r.stress.is_calm { continue; }
+                let standing: Vec<u32> = (0..r.stands.len() as u32)
+                    .filter(|&c| r.stands[c as usize]).collect();
+                if standing.len() < 2 { continue; }
+                let min_wall_t = r.pattern.cut.half.x.min(r.pattern.cut.half.z) * 2.0;
+                for island in r.pattern.islands(&standing, &r.health) {
+                    if island.len() < 2 { continue; }
+                    let g_cells: Vec<u32> = island.iter().copied()
+                        .filter(|&c| r.grounded.get(c as usize).copied().unwrap_or(false)).collect();
+                    if g_cells.is_empty() { continue; }
+                    // Skip islands braced perpendicularly by another surviving wall corner.
+                    let mut is_min = Vec3::splat(f32::MAX);
+                    let mut is_max = Vec3::splat(-f32::MAX);
+                    let mut b_min = Vec3::splat(f32::MAX);
+                    let mut b_max = Vec3::splat(-f32::MAX);
+                    let mut com = Vec3::ZERO;
+                    let mut tw = 0.0f32;
+                    for &c in &island {
+                        let cell = &r.pattern.cells[c as usize];
+                        let bb = cell.shape.world_bounds(r.to_world(cell.at), r.turn);
+                        is_min = is_min.min(bb.min);
+                        is_max = is_max.max(bb.max);
+                        let w = r.weight(c as usize, gravity) + r.burden[c as usize];
+                        com += bb.center() * w;
+                        tw += w;
+                    }
+                    for &c in &g_cells {
+                        let cell = &r.pattern.cells[c as usize];
+                        let bb = cell.shape.world_bounds(r.to_world(cell.at), r.turn);
+                        b_min = b_min.min(bb.min);
+                        b_max = b_max.max(bb.max);
+                    }
+                    if tw <= 1e-4 { continue; }
+                    com /= tw;
+                    let height = is_max.y - is_min.y;
+                    let base_span = (b_max.x - b_min.x).max(b_max.z - b_min.z);
+                    let base_min = (b_max.x - b_min.x).min(b_max.z - b_min.z).max(min_wall_t);
+                    let is_chimney = (g_cells.len() <= 2 && height > 1.25)
+                        || (base_span < 0.95 && height > base_span.max(base_min) * 2.4 && height > 1.5);
+                    if !is_chimney { continue; }
+                    let mut sup_pts = vec![
+                        [b_min.x, b_min.z], [b_max.x, b_min.z],
+                        [b_min.x, b_max.z], [b_max.x, b_max.z],
+                    ];
+                    let (_out, near_xz) = outside_convex_hull_xz([com.x, com.z], &mut sup_pts);
+                    let ibb = Aabb { min: is_min, max: is_max }.grow(0.35);
+                    let braced = self.rubble.iter().any(|(&oid, o)| {
+                        oid != idx && o.is_fixed && o.world_bounds.overlaps(&ibb)
+                            && o.stands.iter().enumerate().any(|(oc, &st)| {
+                                st && {
+                                    let cell = &o.pattern.cells[oc];
+                                    let obb = cell.shape.world_bounds(o.to_world(cell.at), o.turn);
+                                    obb.overlaps(&ibb) && obb.max.y > is_min.y + height * 0.45
+                                }
+                            })
+                    });
+                    if !braced {
+                        // Tip sideways away from the wall center along the chimney's broad face.
+                        let away = (com - r.place).normalize_or(Vec3::X);
+                        let pivot = Vec3::new(
+                            if near_xz[0].is_finite() { near_xz[0] + away.x * 0.08 } else { com.x },
+                            b_min.y,
+                            if near_xz[1].is_finite() { near_xz[1] + away.z * 0.08 } else { com.z },
+                        );
+                        tip_list.push((idx, r.entity, pivot, Some(g_cells)));
+                    }
+                }
+                continue;
+            }
+            if r.links.is_empty() {
                 continue;
             }
             let mut total_w = 0.0f32;
@@ -763,12 +843,18 @@ impl Mechanics {
             sup_y /= (sup_pts.len() / 4) as f32;
             let (out_dist, near_xz) = outside_convex_hull_xz([com.x, com.z], &mut sup_pts);
             if out_dist > 0.08 {
-                tip_list.push((idx, r.entity, Vec3::new(near_xz[0], sup_y, near_xz[1])));
+                tip_list.push((idx, r.entity, Vec3::new(near_xz[0], sup_y, near_xz[1]), None));
             }
         }
-        for (idx, ent, pivot_w) in tip_list {
+        for (idx, ent, pivot_w, unground) in tip_list {
             if let Some(r) = self.rubble.get_mut(&idx) {
-                r.links.clear();
+                if let Some(gcells) = unground {
+                    for ci in gcells {
+                        if let Some(g) = r.grounded.get_mut(ci as usize) { *g = false; }
+                    }
+                } else {
+                    r.links.clear();
+                }
                 r.tip_pivot = Some(r.to_local(pivot_w));
                 r.stress.wake();
                 broke.push((ent, ent, pivot_w));
@@ -779,7 +865,7 @@ impl Mechanics {
     pub(crate) fn come_off(&mut self, world: &mut World, broke: &[(Entity, Entity, Vec3)]) {
         if broke.is_empty() && self.pending_breaks.is_empty() { return; }
         // Spread large multi-house detonations deterministically across ticks to stay under 8 ms.
-        const MAX_NEW_BODIES_PER_TICK: usize = 320;
+        const MAX_NEW_BODIES_PER_TICK: usize = 180;
         let mut done: Vec<Broke> = Vec::new();
         let mut open: Vec<(u32, Entity, Vec3)> = std::mem::take(&mut self.pending_breaks);
         open.extend(broke.iter().map(|b| (b.0.index, b.1, b.2)));
@@ -817,7 +903,7 @@ impl Mechanics {
                     }
                 }
             }
-            if !deferred.is_empty() {
+            if !deferred.is_empty() || !next.is_empty() {
                 deferred.extend(next);
                 deferred.sort_by_key(|o| o.0);
                 deferred.dedup_by_key(|o| o.0);
@@ -981,7 +1067,7 @@ impl Mechanics {
                     let gain = if saved_pivot.is_some() { 1.4 } else { 0.65 };
                     tip_w += (tip_axis / tip_len) * (gain / (cells.len() as f32).sqrt().max(1.0));
                 }
-                if saved_pivot.is_none() && r.stuff.kind == PatternKind::Stone && cells.len() >= 8 && p_w > 0.0 && arm_local.y > -0.15 {
+                if saved_pivot.is_none() && r.stuff.kind == PatternKind::Stone && cells.len() >= 4 && p_w > 0.0 && arm_local.y > -0.25 {
                     rebar_hints.push((piece_descs.len(), place + turn * (pivot - origin), volume * r.density));
                 }
             }
@@ -1044,7 +1130,7 @@ impl Mechanics {
                             .filter_map(|p| {
                                 let pp = self.phys.position(p.0)?;
                                 let d2 = (pp - anchor_w).length_squared();
-                                (d2 < 1.2 * 1.2).then_some((p.0, pp, d2))
+                                (d2 < 1.6 * 1.6).then_some((p.0, pp, d2))
                             })
                             .min_by(|a, b| a.2.total_cmp(&b.2)) else { continue };
                         let (Some(pa), Some(ra), Some(pb), Some(rb)) = (
@@ -1058,8 +1144,8 @@ impl Mechanics {
                             aero_physics::JointKind::Ball { cone_limit: 1.4, twist_limit: 0.8 },
                         );
                         let wt = (mass * self.last_gravity.abs()).max(50.0);
-                        jd.break_force = wt * 1.6;
-                        jd.break_torque = wt * 0.9;
+                        jd.break_force = wt * 2.2;
+                        jd.break_torque = wt * 1.4;
                         let _ = self.phys.add_joint(jd);
                     }
                     for ((shape, shared_shape, origin, cells), body) in piece_meta.into_iter().zip(ids) {

@@ -14,8 +14,8 @@ use std::collections::BTreeMap;
 /// Heaps of crumbs that belong to each broken thing, as joints behind those of its pieces.
 pub(crate) const HEAPS: usize = 6;
 /// So many films of dust stay. Then the oldest goes.
-const MOST_FILMS: usize = 48;
-const MOST_DUST: usize = 10;
+const MOST_FILMS: usize = 64;
+const MOST_DUST: usize = 16;
 /// Ticks until the crumbs have come up through the dust, and how deep they start.
 const RISE: u32 = 60;
 const DEEP: f32 = 0.16;
@@ -111,10 +111,19 @@ impl Ruins {
                         self.films.remove(0);
                     }
                     let wide = half.x.max(half.z);
-                    self.films.push(DustFilm { at: foot, up: normal, size: (wide * 3.8).clamp(1.0, 14.0), color, strength: 0.44, seed: index.wrapping_mul(0x9e37_79b9) ^ view.entity.generation });
+                    self.films.push(DustFilm { at: foot, up: normal, size: (wide * 4.2).clamp(1.2, 16.0), color, strength: 0.58, seed: index.wrapping_mul(0x9e37_79b9) ^ view.entity.generation });
                     is_new = true;
-                    if !is_old && dust.len() < MOST_DUST {
-                        dust.push(ImpactDust { at: foot + Vec3::Y * 0.25, speed: (5.0 + wide.clamp(0.5, 4.0) * 2.2).clamp(4.0, 14.0), color: rgb });
+                    // Push a rolling dust cloud out from three points along the foot of a collapsing wall.
+                    if !is_old {
+                        let along = if half.x >= half.z { Vec3::X * half.x } else { Vec3::Z * half.z };
+                        for k in [-0.72f32, 0.0, 0.72] {
+                            if dust.len() >= MOST_DUST {
+                                break;
+                            }
+                            let off = place.rotation * (along * k);
+                            let puff_at = foot + Vec3::new(off.x, 0.28, off.z);
+                            dust.push(ImpactDust { at: puff_at, speed: (6.0 + wide.clamp(0.5, 4.5) * 2.4).clamp(5.0, 15.0), color: rgb });
+                        }
                     }
                 }
                 continue;
@@ -129,9 +138,9 @@ impl Ruins {
                 let Some((turn, base)) = view.cells.get(i) else { continue };
                 let now = *base + *turn * view.pattern.cells[i].at;
                 let speed = (now - was).length() * 60.0;
-                if speed > 4.2 && speed < 80.0 && now.is_finite() {
-                    let is_low = site.heaps[0].is_some_and(|h| now.y < h.1.y + 1.6);
-                    let speed = if is_low { (speed * 0.52).clamp(3.0, 11.0) } else { (speed * 0.28).clamp(2.4, 6.0) };
+                if speed > 3.6 && speed < 80.0 && now.is_finite() {
+                    let is_low = site.heaps[0].is_some_and(|h| now.y < h.1.y + 1.8);
+                    let speed = if is_low { (speed * 0.65).clamp(3.6, 12.5) } else { (speed * 0.34).clamp(2.8, 7.0) };
                     dust.push(ImpactDust { at: now, speed, color: rgb });
                 }
             }

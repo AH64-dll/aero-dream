@@ -13,6 +13,8 @@ pub(crate) const MAX_ITEMS: u32 = 2_000_000;
 pub(crate) const MAX_SNAPSHOT_BYTES: usize = 256 * 1024 * 1024;
 
 pub fn save_world(world: &World, out: &mut Vec<u8>) {
+    let est = 256 + world.bodies.len() * 192 + world.pair_cache.len() * 256 + world.joints.len() * 128;
+    out.reserve(est.min(64 * 1024 * 1024));
     let mut w = Writer::new(out);
     let s = &world.settings;
     w.vec3(s.gravity);

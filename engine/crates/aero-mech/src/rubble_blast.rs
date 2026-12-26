@@ -17,6 +17,21 @@ const SHOCK: f32 = 340.0 / 60.0;
 const BREAKS: usize = 600;
 const TOGETHER: usize = 4;
 
+#[inline]
+fn hash_u32(mut x: u32) -> u32 {
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7feb_352d);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846c_a68b);
+    x ^= x >> 16;
+    x
+}
+
+#[inline]
+fn hash_01(x: u32) -> f32 {
+    (hash_u32(x) & 0x00ff_ffff) as f32 / 16_777_215.0
+}
+
 /// A single detonation.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Boom {
@@ -30,12 +45,19 @@ pub(crate) struct Boom {
 impl Boom {
     #[inline]
     pub(crate) fn push_at(&self, distance: f32) -> f32 {
-        self.push / distance.max(0.4)
+        // Hopkinson-Cranz scaled decay: close bricks crush and fly fast while distant ones slow
+        // down rapidly for normal charges, without starving very large shock waves at long range.
+        let s = aero_math::powf((self.power / 30.0).max(0.05), 0.3333);
+        let d = distance.max(0.45);
+        self.push * 1.35 / (d * (0.75 + 0.25 * (d / s)))
     }
 
     #[inline]
     pub(crate) fn reach(&self) -> f32 {
-        self.push / FAINT
+        let s = aero_math::powf((self.power / 30.0).max(0.05), 0.3333);
+        let ratio = (self.push * 1.35 / FAINT).max(1.0);
+        // Solve d * (0.75 + 0.25 * d / s) = ratio.
+        ((9.0 * s * s + 16.0 * s * ratio).sqrt() - 3.0 * s) * 0.5
     }
 }
 
@@ -224,7 +246,14 @@ impl Mechanics {
                     }
                 }
                 let mut most = 0.0;
-                for (health, b) in r.health.iter_mut().zip(&r.pattern.bonds) {
+                let is_brick = r.stuff.kind == aero_physics::PatternKind::Brick;
+                let is_stone = r.stuff.kind == aero_physics::PatternKind::Stone;
+                let wall_half = r.pattern.cut.half;
+                let min_half = wall_half.x.min(wall_half.y).min(wall_half.z);
+                let is_roof = is_stone && wall_half.y <= min_half * 1.1 && wall_half.x.max(wall_half.z) > 1.0;
+                let is_thin_stone = is_stone && min_half <= 0.35;
+                let ent_seed = r.entity.index.wrapping_mul(0x9e37_79b9);
+                for (bi, (health, b)) in r.health.iter_mut().zip(&r.pattern.bonds).enumerate() {
                     if *health <= 0.0 { continue; }
                     let (a, other) = (b.a as usize, b.b as usize);
                     let pushed = if r.pattern.cells[a].face >= r.pattern.cells[other].face {
@@ -233,15 +262,58 @@ impl Mechanics {
                         other
                     };
                     let weighs = (r.pattern.cells[pushed].volume * r.density).max(1e-3);
+                    // Spatial mortar/crack-line resistance: brick walls break along stair-stepped
+                    // mortar lines into 2-12 brick lumps, while corners stay stronger.
+                    let ix = (b.at.x * 1.05 + 64.0).floor() as i32;
+                    let iy = (b.at.y * 1.25 + 64.0).floor() as i32;
+                    let iz = (b.at.z * 1.05 + 64.0).floor() as i32;
+                    let line_h = hash_01(ent_seed ^ (bi as u32).wrapping_mul(0x2c1b_3c6d));
+                    let edge_x = wall_half.x - b.at.x.abs();
+                    let edge_z = wall_half.z - b.at.z.abs();
+                    let near_corner = wall_half.x > 0.6 && edge_x < 0.55
+                        || wall_half.z > 0.6 && edge_z < 0.55;
+                    let mortar_k = if is_brick {
+                        let on_stair = ((ix + iy).rem_euclid(3) == 0 && b.normal.y.abs() < 0.5)
+                            || ((iz + iy).rem_euclid(3) == 0 && b.normal.y.abs() < 0.5)
+                            || (iy.rem_euclid(2) == 0 && b.normal.y.abs() >= 0.5 && line_h < 0.52);
+                        let base = if on_stair { 0.52 } else { 1.08 + line_h * 0.72 };
+                        if near_corner { base * 1.45 } else { base }
+                    } else if is_roof {
+                        // Roof slabs crack straight through their unsupported mid-span first.
+                        let mid = if wall_half.x >= wall_half.z { b.at.x.abs() } else { b.at.z.abs() };
+                        let span = wall_half.x.max(wall_half.z).max(0.5);
+                        if mid < span * 0.35 || (ix + iz).rem_euclid(4) == 0 {
+                            0.48
+                        } else {
+                            1.15 + line_h * 0.8
+                        }
+                    } else if is_thin_stone {
+                        // Running cracks through thin concrete/stone walls under interior blasts.
+                        let on_crack = (ix + iy).rem_euclid(4) == 0
+                            || (iz - iy).rem_euclid(4) == 0
+                            || line_h < 0.22;
+                        if on_crack { 0.48 } else { 1.35 + line_h * 1.1 }
+                    } else {
+                        1.0
+                    };
                     for blast in &near {
                         let dist = middles[a].distance(blast.at).min(middles[other].distance(blast.at));
                         let push = blast.push_at(dist);
                         if push < FAINT { continue; }
+                        // Inside the crush core right beside the bomb, brick mortar always fails.
+                        let crush_r = 1.75 * aero_math::powf((blast.power / 30.0).max(0.05), 0.333);
+                        let local_k = if is_brick && dist < crush_r {
+                            0.40
+                        } else {
+                            mortar_k
+                        };
                         let given = push * r.pattern.cells[pushed].face;
-                        let torn = given / (holds * b.area * LASTS);
-                        let bent = given * given / (2.0 * weighs * costs * b.area * SHARES);
+                        let conf_gain = if is_stone && blast.power >= 12.0 { 2.1 } else { 1.0 };
+                        let torn = (given * conf_gain) / (holds * b.area * LASTS * local_k);
+                        let bent = (given * conf_gain) * (given * conf_gain)
+                            / (2.0 * weighs * costs * b.area * SHARES * local_k);
                         let damage = torn.max(bent);
-                        if damage > 0.1 {
+                        if damage > 0.14 {
                             *health = (*health - damage).max(0.0);
                             if damage > most {
                                 most = damage;
@@ -250,6 +322,9 @@ impl Mechanics {
                         }
                     }
                     *count += (*health <= 0.0) as usize;
+                }
+                if *count > 0 {
+                    r.stress.wake();
                 }
             }
         });
@@ -336,15 +411,27 @@ impl Mechanics {
                         };
                         speed += (way + Vec3::Y * 0.25).normalize() * (gets * shade);
                     }
-                    let most = speed.length();
-                    if most > 22.0 { speed = speed * (22.0 / most); }
-                    let cur_along = phys.bodies.vel(i).dot(speed.normalize_or(Vec3::Y));
-                    if cur_along >= most.min(22.0) { continue; }
-                    let scale = ((most.min(22.0) - cur_along.max(0.0)) / most.max(1e-6)).clamp(0.0, 1.0);
-                    *impulse = speed * (mass * scale);
+                    let raw = speed.length();
+                    if raw < 1e-4 { continue; }
+                    // Deterministic per-piece speed/direction spread so debris never forms a hollow shell.
+                    let h1 = hash_01(i.wrapping_mul(0x27d4_eb2d) as u32 ^ 0x517c_c1b7);
+                    let h2 = hash_01(i.wrapping_mul(0x1656_67b1) as u32 ^ 0x9e37_79b9);
+                    let h3 = hash_01(i.wrapping_mul(0x85eb_ca6b) as u32 ^ 0xc2b2_ae35);
+                    let spread_k = 0.65 + 0.65 * h1;
+                    // Smooth saturation (v * max / (v + k)) preserves distance/mass speed differences
+                    // instead of clamping every brick to an identical 22 m/s shell.
+                    let soft_max = 22.0f32;
+                    let target_spd = (soft_max * (raw * spread_k) / (raw * spread_k + 11.0)).min(soft_max);
+                    let dir_j = (speed / raw
+                        + Vec3::new((h2 - 0.5) * 0.34, (h3 - 0.35) * 0.22, (h1 - 0.5) * 0.34))
+                        .normalize_or(Vec3::Y);
+                    let cur_along = phys.bodies.vel(i).dot(dir_j);
+                    if cur_along >= target_spd { continue; }
+                    let add_spd = (target_spd - cur_along.max(0.0)).max(0.0);
+                    *impulse = dir_j * (mass * add_spd);
                     *spot = middle + Vec3::new(
-                        (i % 7) as f32 - 3.0, (i % 5) as f32 - 2.0, (i % 3) as f32 - 1.0,
-                    ) * (small * 0.08);
+                        h1 - 0.5, h2 - 0.5, h3 - 0.5,
+                    ) * (small * 0.45);
                 }
             });
             for (body, impulse, spot) in pushed {

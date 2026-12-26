@@ -202,28 +202,33 @@ fn add_box_oriented(
 }
 
 fn brick_palette(variant: u32) -> (Vec3, Vec3) {
-    // Rich, earthy fired-clay linear RGB (avoids pastel-pink drift in bright afternoon sun).
-    const EXTERIOR: [[f32; 3]; 12] = [
-        [0.24, 0.038, 0.018], // deep kiln terracotta
-        [0.30, 0.052, 0.024], // classic red brick
-        [0.16, 0.030, 0.016], // smoky umber brick
-        [0.33, 0.078, 0.032], // warm burnt sienna
-        [0.19, 0.044, 0.022], // dusty clay brown
-        [0.26, 0.058, 0.022], // muted rust brick
-        [0.12, 0.024, 0.014], // dark clinker brick
-        [0.31, 0.092, 0.038], // ochre-red fired brick
-        [0.22, 0.036, 0.020], // weathered dark rose clay
-        [0.18, 0.042, 0.020], // iron-flecked brick
-        [0.28, 0.064, 0.026], // bright terracotta
-        [0.15, 0.038, 0.022], // soot-dusted clinker
+    // Wide kiln-fired clay variety in linear RGB: dark clinker, smoky umber, deep terracotta,
+    // muted rust, warm ochre, pale dusty clay (never one uniform bright orange-red!).
+    const EXTERIOR: [[f32; 3]; 16] = [
+        [0.24, 0.036, 0.017], // deep kiln terracotta
+        [0.31, 0.056, 0.024], // classic red brick
+        [0.145, 0.036, 0.022], // smoky umber brick
+        [0.33, 0.086, 0.034], // warm burnt sienna
+        [0.19, 0.056, 0.028], // dusty clay brown
+        [0.26, 0.062, 0.024], // muted rust brick
+        [0.115, 0.034, 0.023], // dark over-fired clinker
+        [0.31, 0.115, 0.046], // ochre-red fired brick
+        [0.21, 0.044, 0.024], // weathered dark rose clay
+        [0.17, 0.050, 0.027], // iron-flecked brick
+        [0.28, 0.072, 0.028], // bright terracotta
+        [0.125, 0.040, 0.027], // soot-dusted clinker
+        [0.27, 0.135, 0.068], // pale sand-ochre brick
+        [0.17, 0.038, 0.024], // aged plum-brown brick
+        [0.23, 0.095, 0.048], // weathered buff-red
+        [0.105, 0.034, 0.024], // charred dark brick
     ];
-    let idx = (variant % 12) as usize;
+    let idx = (variant % 16) as usize;
     let ext = Vec3::from_array(EXTERIOR[idx]);
-    // Freshly snapped clay brick interior is warmer, sandier, and lighter than weathered face.
+    // Freshly snapped clay brick interior is warmer, sandier, and visibly lighter than weathered face.
     let inner = clamp3(
-        lerp3(ext * 1.48 + Vec3::new(0.05, 0.035, 0.02), Vec3::new(0.36, 0.16, 0.09), 0.45),
+        lerp3(ext * 1.65 + Vec3::new(0.08, 0.055, 0.035), Vec3::new(0.42, 0.22, 0.12), 0.52),
         0.0,
-        0.44,
+        0.52,
     );
     (ext, inner)
 }
@@ -242,21 +247,29 @@ fn append_brick_cell(
     let h = hash_u32(seed ^ cell.wrapping_mul(0x517c_c1b7));
     let variant = h % VARIANTS;
     let (ext_base, inner) = brick_palette(variant);
-    let shade = rand_range(h, 3, 0.84, 1.16);
-    let ext = clamp3(ext_base * shade, 0.05, 0.42);
-    let mortar = Vec3::new(0.20, 0.185, 0.16) * rand_range(h, 5, 0.85, 1.15);
+    let shade = rand_range(h, 3, 0.78, 1.18);
+    // Bricks lower in the wall sit closer to ground blasts and carry smoky soot darkening.
+    let low_soot = (1.0 - ((center.y + whole.y) / (2.0 * whole.y.max(0.5))).clamp(0.0, 1.0)) * rand_range(h, 4, 0.16, 0.42);
+    let ext = clamp3(lerp3(ext_base * shade, Vec3::new(0.055, 0.046, 0.040), low_soot), 0.05, 0.46);
+    let mortar = Vec3::new(0.24, 0.22, 0.185) * rand_range(h, 5, 0.80, 1.20);
+    let dust_film = Vec3::new(0.32, 0.27, 0.21) * rand_range(h, 6, 0.85, 1.15);
 
-    // Each brick fills its place, or a wall that still stands would have holes. One in four has lost a bit of an end.
+    // Rich broken-brick mix: whole bricks, chipped ends, snapped halves, and stub quarters.
     let long_x = half.x >= half.z;
     let (mut min_l, mut max_l) = if long_x { (-half.x, half.x) } else { (-half.z, half.z) };
-    let bit = (max_l - min_l) * rand_range(h, 17, 0.02, 0.07);
-    let fractured_pos = rand01(h, 11) > 0.87;
-    let fractured_neg = !fractured_pos && rand01(h, 11) < 0.13;
-    if fractured_pos {
-        max_l -= bit;
-    } else if fractured_neg {
-        min_l += bit;
-    }
+    let roll = rand01(h, 11);
+    let (fractured_pos, fractured_neg) = if roll < 0.14 {
+        min_l += (max_l - min_l) * rand_range(h, 17, 0.14, 0.34);
+        (false, true)
+    } else if roll > 0.86 {
+        max_l -= (max_l - min_l) * rand_range(h, 17, 0.14, 0.34);
+        (true, false)
+    } else if roll > 0.42 && roll < 0.56 {
+        max_l -= (max_l - min_l) * rand_range(h, 17, 0.03, 0.09);
+        (true, false)
+    } else {
+        (false, false)
+    };
 
     let (mut min_v, mut max_v) = (
         Vec3::new(if long_x { min_l } else { -half.x }, -half.y, if long_x { -half.z } else { min_l }),
@@ -317,16 +330,23 @@ fn append_brick_cell(
     for (idx, nrm) in faces {
         // How far this side of the brick is below the outside of the wall.
         let below = (nrm * whole).dot(nrm) - (center + (nrm * half).dot(nrm) * nrm).dot(nrm);
-        let fc = lerp3(ext, Vec3::new(0.24, 0.21, 0.17), if nrm.y > 0.55 { 0.16 } else { 0.0 });
+        // Dust settles heavily on upward faces; mortar clings lightly to bed joints.
+        let fc = if nrm.y > 0.55 {
+            lerp3(ext, dust_film, rand_range(h, 130, 0.28, 0.55))
+        } else if nrm.y < -0.55 {
+            lerp3(ext, mortar, rand_range(h, 131, 0.18, 0.42))
+        } else {
+            ext
+        };
         let quad = [corners[idx[0]], corners[idx[1]], corners[idx[2]], corners[idx[3]]];
         // Broken ends get a stepped/jagged mid-vertex so snaps look fractured rather than sawed.
         let is_break_end = (long_x && ((nrm.x > 0.9 && fractured_pos) || (nrm.x < -0.9 && fractured_neg)))
             || (!long_x && ((nrm.z > 0.9 && fractured_pos) || (nrm.z < -0.9 && fractured_neg)));
         if is_break_end {
             let mid = (quad[0] + quad[1] + quad[2] + quad[3]) * 0.25
-                + nrm * rand_range(h, 140 + idx[0] as u32, 0.012, 0.032) * half.min_element().max(0.08) * 3.0;
-            let c_hi = lerp3(inner, mortar, 0.08);
-            let c_lo = inner * 0.86;
+                + nrm * rand_range(h, 140 + idx[0] as u32, 0.015, 0.038) * half.min_element().max(0.08) * 3.0;
+            let c_hi = lerp3(inner, dust_film, 0.18);
+            let c_lo = inner * 0.84;
             for k in 0..4usize {
                 let a = quad[k];
                 let b = quad[(k + 1) % 4];
@@ -334,17 +354,20 @@ fn append_brick_cell(
                 add_tri(out, a, b, mid, Vec2::ZERO, Vec2::X, Vec2::splat(0.5), c, c * 0.95, c_hi, ci);
             }
         } else {
-            // Subtle per-face corner tint breaks flat-shaded plastic monotony.
-            let c0 = fc * rand_range(h, 160 + idx[0] as u32, 0.92, 1.06);
-            let c1 = fc * rand_range(h, 160 + idx[1] as u32, 0.92, 1.06);
-            let c2 = fc * rand_range(h, 160 + idx[2] as u32, 0.92, 1.06);
-            let c3 = fc * rand_range(h, 160 + idx[3] as u32, 0.92, 1.06);
+            // Subtle per-corner tint avoids flat plastic without creating diagonal quad creases.
+            let c0 = fc * rand_range(h, 160 + idx[0] as u32, 0.94, 1.05);
+            let c1 = fc * rand_range(h, 160 + idx[1] as u32, 0.94, 1.05);
+            let c2 = fc * rand_range(h, 160 + idx[2] as u32, 0.94, 1.05);
+            let c3 = fc * rand_range(h, 160 + idx[3] as u32, 0.94, 1.05);
             add_tri(out, quad[0], quad[1], quad[2], Vec2::ZERO, Vec2::X, Vec2::ONE, c0, c1, c2, ci);
             let count = out.positions.len();
             add_tri(out, quad[0], quad[2], quad[3], Vec2::ZERO, Vec2::ONE, Vec2::Y, c0, c2, c3, ci);
-            if below < 0.06 {
+            // Keep rich per-brick kiln colors on ~78% of outer faces; sample the wall's own color/texture on ~22%
+            // with strong tone variation so no brick wall collapses back into identical plastic red blocks.
+            if below < 0.06 && (cell == 0 || rand01(h, 171 + idx[0] as u32) < 0.22) {
                 let count = out.positions.len() - count + 3;
-                like_the_wall(out, count, nrm, whole, rand_range(h, 170, 0.84, 1.0));
+                let tone = rand_range(h, 170, 0.36, 1.04) * (1.0 - low_soot * 0.65);
+                like_the_wall(out, count, nrm, whole, tone.clamp(0.18, 1.04));
             }
         }
     }
@@ -423,16 +446,16 @@ fn append_concrete_details(
         }
     }
 
-    // Bent rusty steel rebar rods protruding from ~36% of larger concrete chunks.
-    if half.max_element() > 0.15 && rand01(h, 350) < 0.36 {
-        let rods = if rand01(h, 351) > 0.60 { 2 } else { 1 };
-        let rebar_col = Vec3::new(0.13, 0.058, 0.034);
+    // Bent rusty steel rebar rods protruding prominently from broken concrete chunks/walls.
+    if half.max_element() > 0.14 && rand01(h, 350) < 0.56 {
+        let rods = if rand01(h, 351) > 0.45 { 2 } else { 1 };
+        let rebar_col = Vec3::new(0.14, 0.056, 0.028);
         for k in 0..rods {
-            let off_u = rand_range(h, 360 + k as u32, -0.32, 0.32) * scale;
-            let off_v = rand_range(h, 370 + k as u32, -0.32, 0.32) * scale;
-            let len = rand_range(h, 380 + k as u32, 0.16, 0.34).min(half.max_element() * 1.25);
-            let bend = tan_u * rand_range(h, 390 + k as u32, -0.28, 0.28)
-                + tan_v * rand_range(h, 400 + k as u32, -0.28, 0.28);
+            let off_u = rand_range(h, 360 + k as u32, -0.34, 0.34) * scale;
+            let off_v = rand_range(h, 370 + k as u32, -0.34, 0.34) * scale;
+            let len = rand_range(h, 380 + k as u32, 0.26, 0.54).min(half.max_element() * 1.55);
+            let bend = tan_u * rand_range(h, 390 + k as u32, -0.32, 0.32)
+                + tan_v * rand_range(h, 400 + k as u32, -0.32, 0.32);
             let dir = (break_nrm + bend).normalize();
             let side1 = dir.cross(if dir.y.abs() < 0.8 { Vec3::Y } else { Vec3::X }).normalize();
             let side2 = dir.cross(side1).normalize();
@@ -440,12 +463,12 @@ fn append_concrete_details(
             add_box_oriented(
                 out,
                 base + dir * (len * 0.5),
-                Vec3::new(0.013, 0.013, len * 0.5),
+                Vec3::new(0.017, 0.017, len * 0.5),
                 side1,
                 side2,
                 dir,
-                rebar_col * 1.15,
-                rebar_col * 0.85,
+                rebar_col * 1.18,
+                rebar_col * 0.82,
                 ci,
             );
         }
@@ -592,9 +615,39 @@ pub(crate) fn build_broken_shape(pattern: &Pattern) -> Shape {
         let uv2 = m.uvs[i2 as usize];
         add_tri(&mut out, p0, p1, p2, uv0, uv1, uv2, base_col, base_col * 0.97, base_col * 1.03, cell as u16);
         if !is_break {
-            let tone = rand_range(h, 43, 0.86, 1.0);
-            for color in out.colors.iter_mut().rev().take(3) {
-                *color = Vec4::new(tone, tone, tone, 1.0);
+            // Coherent spalled plaster patches hashed from cell region (never random isolated triangles!).
+            let patch_key = hash_u32(
+                c.seed
+                    ^ ((center.x * 0.9 + 50.0).max(0.0) as u32).wrapping_mul(73_856_093)
+                    ^ ((center.y * 0.9 + 50.0).max(0.0) as u32).wrapping_mul(19_349_663)
+                    ^ ((center.z * 0.9 + 50.0).max(0.0) as u32).wrapping_mul(83_492_791),
+            );
+            let is_spalled_patch = c.kind == PatternKind::Stone && rand01(patch_key, 47) < 0.28;
+            let low_soot = if c.kind == PatternKind::Stone {
+                (1.0 - ((center.y + c.half.y) / (2.0 * c.half.y.max(0.5))).clamp(0.0, 1.0)) * 0.42
+            } else {
+                0.0
+            };
+            if is_spalled_patch {
+                let under = if rand01(patch_key, 49) < 0.34 {
+                    Vec3::new(0.24, 0.072, 0.038) * rand_range(h, 51, 0.80, 1.12) // exposed brick beneath plaster
+                } else {
+                    Vec3::new(0.20, 0.19, 0.175) * rand_range(h, 51, 0.82, 1.10) // raw rough concrete
+                };
+                let scorched = lerp3(under, Vec3::new(0.05, 0.045, 0.042), low_soot);
+                for color in out.colors.iter_mut().rev().take(3) {
+                    *color = Vec4::new(scorched.x, scorched.y, scorched.z, 0.0);
+                }
+            } else if c.kind == PatternKind::Stone && low_soot > 0.20 && rand01(patch_key, 53) < 0.50 {
+                let soot = lerp3(Vec3::new(0.32, 0.30, 0.27), Vec3::new(0.075, 0.068, 0.062), low_soot * 1.25);
+                for color in out.colors.iter_mut().rev().take(3) {
+                    *color = Vec4::new(soot.x, soot.y, soot.z, 0.0);
+                }
+            } else {
+                let tone = rand_range(h, 43, 0.80, 1.02) * (1.0 - low_soot * 0.30);
+                for color in out.colors.iter_mut().rev().take(3) {
+                    *color = Vec4::new(tone, tone, tone, 1.0);
+                }
             }
         }
     }
@@ -632,24 +685,42 @@ fn add_crumbs(out: &mut Shape, kind: PatternKind, half: Vec3, first: u16) {
     // As coarse as the wall was thick, and never more than what a wall of its size can lose.
     let grain = (half.min_element() * 0.42).clamp(0.006, 0.075);
     for heap in 0..crate::ruins::HEAPS as u32 {
-        for i in 0..18u32 {
+        // Dense skirt of unsimulated halves, quarters, mortar chunks, and dust-coated crumbs.
+        for i in 0..34u32 {
             let h = hash_u32(0x5112_1000 ^ (heap * 64 + i).wrapping_mul(0x517c_c1b7));
             let around = rand01(h, 1) * std::f32::consts::TAU;
-            // Dense in the middle, thin at the border.
-            let far = rand01(h, 2) * rand01(h, 8).sqrt() * reach;
-            let size = grain * (0.30 + 0.95 * rand01(h, 3) * rand01(h, 9));
+            // Dense in the middle, wide feathered skirt of halves and crumbs out past fallen bricks.
+            let far = rand01(h, 2) * rand01(h, 8).sqrt() * reach * 1.48;
+            let is_half = kind == PatternKind::Brick && i % 6 == 0;
+            let size = grain * if is_half {
+                rand_range(h, 12, 1.15, 1.65)
+            } else {
+                0.28 + 1.05 * rand01(h, 3) * rand01(h, 9)
+            };
             let half = match kind {
                 PatternKind::Wood => Vec3::new(size * 2.6, size * 0.28, size * 0.45),
                 PatternKind::Glass => Vec3::new(size * 1.3, size * 0.14, size),
-                _ => Vec3::new(size * rand_range(h, 4, 0.8, 1.5), size * rand_range(h, 5, 0.45, 0.9), size),
+                _ if is_half => Vec3::new(size * 1.4, size * 0.62, size * 0.92),
+                _ => Vec3::new(size * rand_range(h, 4, 0.75, 1.55), size * rand_range(h, 5, 0.42, 0.92), size),
             };
             let (sy, cy) = aero_math::sin_cos(rand01(h, 6) * std::f32::consts::TAU);
             let (sp, cp) = aero_math::sin_cos(rand_range(h, 7, -0.45, 0.45));
             let x = Vec3::new(cy * cp, sp, sy * cp);
             let z = Vec3::new(-sy, 0.0, cy);
-            let center = Vec3::new(aero_math::cos(around) * far, half.y * 0.7, aero_math::sin(around) * far);
-            let color = if kind == PatternKind::Brick && i % 4 == 0 { Vec3::new(0.24, 0.215, 0.18) } else { base } * rand_range(h, 11, 0.72, 1.28);
-            add_box_oriented(out, center, half, x, z.cross(x), z, color * 1.1, color, first + heap as u16);
+            let center = Vec3::new(aero_math::cos(around) * far, half.y * 0.68, aero_math::sin(around) * far);
+            let raw_col = if kind == PatternKind::Brick {
+                match i % 5 {
+                    0 => Vec3::new(0.26, 0.23, 0.19), // mortar chunk
+                    1 => Vec3::new(0.11, 0.028, 0.018), // dark clinker shard
+                    2 => Vec3::new(0.32, 0.12, 0.058), // sandy broken clay interior
+                    _ => base,
+                }
+            } else {
+                base
+            };
+            let color = raw_col * rand_range(h, 11, 0.68, 1.32);
+            let dusty_top = lerp3(color * 1.12, Vec3::new(0.30, 0.25, 0.20), 0.34);
+            add_box_oriented(out, center, half, x, z.cross(x), z, dusty_top, color, first + heap as u16);
         }
     }
 }

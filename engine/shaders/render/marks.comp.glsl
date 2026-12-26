@@ -12,7 +12,7 @@ struct Mark {
     uint image;
     uint entity;    // the only one that it is on, or 0xffffffff for all that never move
     uint seed;
-    float glow;
+    float glow;     // below 0: dust that fell
     float deep;     // how far it reaches into things, where its half size is 1
     float half_size;
     float image_size;
@@ -129,26 +129,32 @@ void main() {
     bool has_changed = false;
     for (uint i = 0u; i < near.y; i++) {
         Mark m = push.marks.at[push.cells.list.at[near.x + i]];
-        bool allows_rest_dust = (m.kind == DIRT && is_resting && bent.y > 0.35);
-        if (m.entity == 0xffffffffu ? (!is_still && !allows_rest_dust) : m.entity != instance.entity) continue;
+        bool allows_rest_dust = (m.glow < 0.0 && is_resting && bent.y > 0.28);
+        bool allows_rest_soot = (m.kind == SOOT && is_resting);
+        if (m.entity == 0xffffffffu ? (!is_still && !allows_rest_dust && !allows_rest_soot) : m.entity != instance.entity) continue;
         vec3 p = place(m.rows, at);
         if (any(greaterThan(abs(p), vec3(1)))) continue;
         vec3 n = turn(m.rows, bent.xyz) * m.half_size;
         float a = m.strength, height = 0.0;
         if (m.kind == SOOT) {
-            // It flies out from the middle to all sides, with dark radial blast streaks and tight embers.
-            float r = length(p);
-            float ang = atan(p.z, p.x);
-            float ray = lumps(vec3(cos(ang) * 4.0, sin(ang) * 4.0, r * 1.5), m.seed + 7u);
-            float torn = r + (lumps(p * 3.2, m.seed) - 0.5) * 0.52 + (lumps(p * 9.5, m.seed) - 0.5) * 0.22 - (ray - 0.5) * 0.28;
-            float faces = r < 0.02 ? 1.0 : dot(n, -p) / r;
-            a *= (1.0 - smoothstep(0.18, 0.96, torn)) * smoothstep(-0.15, 0.25, faces + max(0.2 - r, 0.0) * 2.0);
+            // Soot flies out radially, wraps around standing wall corners/edges, and licks upward on vertical faces.
+            vec3 ps = p;
+            if (abs(bent.y) < 0.5 && ps.y > -0.1) ps.y *= 0.68;
+            float r = length(ps);
+            float ang = atan(ps.z, ps.x);
+            float ray = lumps(vec3(cos(ang) * 4.5, sin(ang) * 4.5, r * 1.6), m.seed + 7u);
+            float torn = r + (lumps(ps * 3.4, m.seed) - 0.5) * 0.52 + (lumps(ps * 9.5, m.seed) - 0.5) * 0.24 - (ray - 0.5) * 0.30;
+            float faces = r < 0.02 ? 1.0 : dot(n, -ps) / r;
+            // Allow wraparound scorch on thin walls & standing masonry edges facing slightly away from the blast.
+            float side_wrap = (abs(bent.y) < 0.5) ? 0.52 : 0.20;
+            a *= (1.0 - smoothstep(0.20, 0.98, torn)) * smoothstep(-side_wrap, 0.25, faces + max(0.28 - r, 0.0) * 2.0);
             if (a <= 0.0) continue;
-            // Soot black crater core fading into brown-charcoal blast scorch.
-            vec3 soot_tint = mix(vec3(0.028, 0.024, 0.022), vec3(0.095, 0.072, 0.056), smoothstep(0.2, 0.85, torn));
-            color = mix(color, color * 0.16 * m.color + soot_tint, a * 0.88);
-            rough = mix(rough, 0.96, a);
-            metal *= 1.0 - 0.9 * a;
+            // Deep charcoal-black crater core fading into brown-grey scorch & blast grit on standing walls.
+            vec3 soot_tint = mix(vec3(0.022, 0.020, 0.019), vec3(0.11, 0.085, 0.068), smoothstep(0.22, 0.88, torn));
+            float stain = (abs(bent.y) < 0.5) ? 0.78 : 0.90;
+            color = mix(color, color * 0.14 * m.color + soot_tint, a * stain);
+            rough = mix(rough, 0.97, a);
+            metal *= 1.0 - 0.92 * a;
             if (m.glow > 0.0 && torn < 0.55) {
                 // Keep glowing embers tight to the blast crater so floors never look covered in lava.
                 vec3 q = vec3(p.x * 0.6 + p.y * 0.64 + p.z * 0.48, p.y * 0.6 - p.x * 0.8, p.z * 0.8 - p.x * 0.3 - p.y * 0.52);
@@ -215,11 +221,13 @@ void main() {
             rough = mix(rough, 0.05, a);
             normal = normalize(mix(normal, vec3(0, 1, 0), a));
         } else {
+            // Dust that fell lies on what is level, and doesn't wash walls pale. Other dirt stays wherever a game puts it.
+            if (m.glow < 0.0) a *= smoothstep(0.25, 0.72, bent.y);
             color = mix(color, paint, a);
             if (m.kind == SPLAT) { rough = mix(rough, 0.28, a); metal *= 1.0 - a; }
             if (m.kind == DIRT) { rough = mix(rough, 0.95, a); metal *= 1.0 - a; }
         }
-        shine.rgb += paint * (m.glow * a);
+        shine.rgb += paint * (max(m.glow, 0.0) * a);
     }
     if (!has_changed) return;
     imageStore(images[push.color], pixel, vec4(sqrt(color), metal));

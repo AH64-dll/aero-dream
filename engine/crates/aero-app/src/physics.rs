@@ -655,6 +655,7 @@ impl System for Physics {
     fn save_to(&self, to: &mut Vec<u8>) {
         self.mechanics.save_to(to);
         self.ways.save(to);
+        crate::soft::save_pending(&self.pending_props, to);
     }
 
     fn load(&mut self, world: &World, bytes: &[u8]) -> Result<()> {
@@ -663,6 +664,7 @@ impl System for Physics {
             return Ok(());
         }
         self.is_on = !is_flat_world(world);
+        let bytes = crate::soft::load_pending(&mut self.pending_props, bytes);
         let bytes = self.ways.load(bytes);
         self.mechanics.load(world, bytes)?;
         if self.ways.is_on {

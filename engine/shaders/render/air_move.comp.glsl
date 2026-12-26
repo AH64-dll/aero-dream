@@ -43,12 +43,13 @@ void main() {
         vec3 shakes = vec3(lumps(p, n * 3u), lumps(p + 17.0, n * 3u + 1u), lumps(p + 41.0, n * 3u + 2u)) - 0.5;
         v += shakes * (a.dt * 260.0 * a.cell * min(s.w, 1.0) * min(6.0, 0.15 / a.cell + 1.0));
     }
-    // Small swirls.
+    // Small swirls (stronger in mist wakes so twin counter-rotating curls stay sharp for 3+ seconds).
     const ivec2 e = ivec2(1, 0);
     vec3 grow = vec3(turned(a, c + e.xyy) - turned(a, c - e.xyy), turned(a, c + e.yxy) - turned(a, c - e.yxy), turned(a, c + e.yyx) - turned(a, c - e.yyx));
     vec3 turn = texelFetch(texture_volumes[a.turns], c, 0).xyz;
     float steep = length(grow);
-    if (steep > 1e-4) v += cross(grow / steep, turn) * (0.28 * a.cell * a.dt * min(1.0, 4.0 / max(length(turn) * a.cell, 1e-3)) * (air_thick(s) > 0.001 ? 1.0 : 0.0)) * 2.0;
+    float swirl_k = a.mist > 0.0 ? 3.2 : 2.1;
+    if (steep > 1e-4) v += cross(grow / steep, turn) * (0.28 * a.cell * a.dt * min(1.0, 4.0 / max(length(turn) * a.cell, 1e-3)) * (air_thick(s) > 0.001 ? 1.0 : 0.0)) * swirl_k;
     // Wind takes hold everywhere, sooner at the sides of the box. Without any the air comes to rest.
     vec3 inside = min(vec3(c), size - 1.0 - vec3(c));
     float side = 1.0 - smoothstep(0.0, 4.0, min(inside.x, inside.z));
@@ -62,41 +63,56 @@ void main() {
         v = mix(v, o.velocity, part * (1.0 - exp(-a.dt * o.push)));
         v += from / max(far, 0.1) * (o.blows * a.dt * part * smoothstep(0.0, 0.5, far / o.radius) * (0.2 + 1.6 * lumps(at / (o.radius * 0.45), 7u)));
     }
-    // Whoever moves leaves a parted wake and counter-rotating swirls at both sides.
+    // Whoever moves leaves a parted wake and counter-rotating swirls at both sides (works in mist and smoke!).
     float body_spd = length(wall.xyz);
     vec3 rel = wall.xyz - v;
-    float stirs = length(rel) * wall.a * (1.0 - wall.a) * 4.0;
+    float stirs = length(rel) * wall.a * (1.0 - wall.a) * 4.5;
     if (stirs > 0.05) {
-        vec3 p = at / (a.cell * 3.0);
+        vec3 p = at / (a.cell * 2.6);
         uint n = a.number / 10u;
-        v += (vec3(lumps(p, n * 3u + 5u), lumps(p + 17.0, n * 3u + 6u), lumps(p + 41.0, n * 3u + 7u)) - 0.5) * (min(stirs, 10.0) * a.dt * 60.0);
+        v += (vec3(lumps(p, n * 3u + 5u), lumps(p + 17.0, n * 3u + 6u), lumps(p + 41.0, n * 3u + 7u)) - 0.5) * (min(stirs, 10.0) * a.dt * 55.0);
     }
-    // Check nearby moving solid faces to shed side-by-side wake vortices (left/right curl) around walkers.
-    if (body_spd < 0.2 && a.mist > 0.0) {
-        vec3 dir = vec3(0);
-        vec3 grad = vec3(0);
+    // Check nearby moving solid faces (near + wider ring) to shed crisp twin counter-rotating wake vortices.
+    if (body_spd < 0.25 && (a.mist > 0.0 || air_thick(s) > 0.015)) {
         const ivec2 e2 = ivec2(1, 0);
         vec4 wl = texelFetch(texture_volumes[a.wall], clamp(c - e2.xyy, ivec3(0), a.size - 1), 0);
         vec4 wr = texelFetch(texture_volumes[a.wall], clamp(c + e2.xyy, ivec3(0), a.size - 1), 0);
         vec4 wb = texelFetch(texture_volumes[a.wall], clamp(c - e2.yyx, ivec3(0), a.size - 1), 0);
         vec4 wf = texelFetch(texture_volumes[a.wall], clamp(c + e2.yyx, ivec3(0), a.size - 1), 0);
         float max_a = max(max(wl.a, wr.a), max(wb.a, wf.a));
-        if (max_a > 0.08) {
-            dir = wl.xyz * wl.a + wr.xyz * wr.a + wb.xyz * wb.a + wf.xyz * wf.a;
-            float dlen = length(dir);
+        vec3 wsum = wl.xyz * wl.a + wr.xyz * wr.a + wb.xyz * wb.a + wf.xyz * wf.a;
+        vec3 gsum = vec3(wl.a - wr.a, 0.0, wb.a - wf.a);
+        float reach_k = 1.0;
+        if (max_a < 0.08) {
+            const ivec2 e4 = ivec2(2, 0);
+            wl = texelFetch(texture_volumes[a.wall], clamp(c - e4.xyy, ivec3(0), a.size - 1), 0);
+            wr = texelFetch(texture_volumes[a.wall], clamp(c + e4.xyy, ivec3(0), a.size - 1), 0);
+            wb = texelFetch(texture_volumes[a.wall], clamp(c - e4.yyx, ivec3(0), a.size - 1), 0);
+            wf = texelFetch(texture_volumes[a.wall], clamp(c + e4.yyx, ivec3(0), a.size - 1), 0);
+            max_a = max(max(wl.a, wr.a), max(wb.a, wf.a));
+            wsum = wl.xyz * wl.a + wr.xyz * wr.a + wb.xyz * wb.a + wf.xyz * wf.a;
+            gsum = vec3(wl.a - wr.a, 0.0, wb.a - wf.a);
+            reach_k = 0.62;
+        }
+        if (max_a > 0.06) {
+            float dlen = length(wsum);
             if (dlen > 0.15) {
-                dir /= dlen;
-                // Points away from the moving body into the surrounding air.
-                grad = vec3(wl.a - wr.a, 0.0, wb.a - wf.a);
-                float glen = length(grad);
+                vec3 dir = wsum / dlen;
+                float glen = length(gsum);
                 if (glen > 1e-3) {
-                    grad /= glen;
-                    float side = dot(grad, normalize(cross(vec3(0, 1, 0), dir) + vec3(1e-5, 0, 0)));
-                    // Push air outward laterally and curl back inward behind the shoulders (von Karman pair).
-                    float shed = 0.80 + 0.45 * sin(float(a.number) * 0.20 + side * 1.57);
-                    vec3 lat = normalize(cross(vec3(0, 1, 0), dir) + vec3(1e-5, 0, 0)) * sign(side);
-                    vec3 swirl = (grad * 0.72 + lat * 0.55 - dir * 0.65) * (abs(side) * shed + 0.35);
-                    v += swirl * (min(dlen, 5.0) * a.dt * 15.0 * max_a);
+                    vec3 grad = gsum / glen;
+                    vec3 lat_axis = normalize(cross(vec3(0, 1, 0), dir) + vec3(1e-5, 0, 0));
+                    float side_s = dot(grad, lat_axis);
+                    float along_s = dot(grad, dir);
+                    // Sideways parting + counter-rotating shoulder curl + staggered von Karman vortex street.
+                    float shed = 0.85 + 0.55 * sin(float(a.number) * 0.14 + side_s * 3.14159);
+                    vec3 lat = lat_axis * sign(side_s + 1e-4);
+                    // Behind the body (`along_s > 0`): curl inward and slightly up; beside shoulders: roll outward into spirals.
+                    vec3 swirl = grad * (0.95 + 0.40 * max(-along_s, 0.0))
+                        + lat * (0.82 * abs(side_s) * shed)
+                        + dir * (0.62 * max(along_s, 0.0) - 0.45 * abs(side_s))
+                        + vec3(0.0, 0.34 * abs(side_s) + 0.22 * max(along_s, 0.0), 0.0);
+                    v += swirl * (min(dlen, 10.0) * a.dt * 20.0 * max_a * reach_k);
                 }
             }
         }

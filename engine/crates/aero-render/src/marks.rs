@@ -117,6 +117,7 @@ impl Marks {
                 rows: axes.map(|a| a.extend(-a.dot(film.at))),
                 color: Vec3::new(r, g, b),
                 strength: film.strength,
+                glow: -1.0,
                 kind: DIRT,
                 entity: u32::MAX,
                 seed: film.seed,
