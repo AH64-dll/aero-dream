@@ -10,6 +10,7 @@ pub mod tree;
 #[cfg(test)]
 mod tests;
 
+use aero_live::view::Eyes;
 use assets::AssetEntry;
 use math::{CamView, Vec3};
 use parse::{ComponentSchema, DiffLine, EntityData, LogLine, PerfSample};
@@ -53,10 +54,19 @@ pub enum GizmoMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GizmoSpace {
+    World,
+    Local,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GizmoAxis {
     X,
     Y,
     Z,
+    XY,
+    YZ,
+    XZ,
 }
 
 #[derive(Clone, Debug)]
@@ -83,6 +93,7 @@ pub struct EditorModel {
     pub socket_path: String,
     pub conn: ConnState,
     pub last_error: String,
+    pub last_info: String,
     pub latency_ms: f32,
     pub tick: u64,
     pub pace_label: String,
@@ -97,7 +108,6 @@ pub struct EditorModel {
     pub selection: Vec<String>,
     pub select_anchor: Option<String>,
     pub collapsed: BTreeSet<String>,
-    pub show_editor_cam: bool,
     pub search_query: String,
     pub asset_filter: String,
     pub log_warn_only: bool,
@@ -106,17 +116,30 @@ pub struct EditorModel {
     pub right_tab: RightTab,
     pub bottom_tab: BottomTab,
     pub gizmo_mode: GizmoMode,
+    pub gizmo_space: GizmoSpace,
     pub active_axis: Option<GizmoAxis>,
+    pub hover_axis: Option<GizmoAxis>,
     pub snap_enabled: bool,
     pub snap_pos: f32,
     pub snap_rot: f32,
     pub snap_scale: f32,
     pub free_cam: bool,
-    pub sharp_shots: bool,
+    pub play_mode: bool,
     pub cam: CamView,
-    pub cam_dirty: bool,
-    pub shot_size: (u32, u32),
+    pub cam_vel: Vec3,
+    pub held_keys: BTreeSet<String>,
+    pub cam_looking: bool,
+
+    /// Exact camera and frame metadata of the picture currently shown in the viewport.
+    pub shown_eyes: Eyes,
+    pub shown_frame: u64,
+    pub shown_size: [u32; 2],
+    pub view_fps: f32,
+    pub view_latency_ms: f32,
+    pub ui_frame_ms: f32,
+    pub view_alive: bool,
     pub shot_ms: f32,
+    pub box_select: Option<([f32; 2], [f32; 2])>,
 
     pub logs: Vec<LogLine>,
     pub perf: Vec<PerfSample>,
@@ -124,11 +147,8 @@ pub struct EditorModel {
     pub cmd_history: Vec<String>,
     pub cmd_hist_idx: Option<usize>,
 
-    /// Commands issued by this editor that can be undone via `undo` on the `editor` client.
     pub undo_stack: Vec<String>,
-    /// Undone editor commands ready to replay via redo.
     pub redo_stack: Vec<String>,
-    /// Changes detected over the last minute (both editor edits and external agent/sim diffs).
     pub changes: Vec<ChangeRecord>,
     pub next_change_id: u64,
     pub now_secs: f64,
@@ -149,17 +169,20 @@ impl EditorModel {
         };
         let verbs = vec![
             "ls", "get", "find", "near", "changes", "set", "add", "del", "copy", "rename",
-            "undo", "try", "claim", "unclaim", "more", "help", "shot", "pace", "step",
-            "save", "load", "record", "replay", "log", "perf", "quit",
+            "undo", "try", "claim", "unclaim", "more", "help", "shot", "view", "pace", "step",
+            "save", "load", "record", "replay", "log", "perf", "play", "ui", "quit",
         ]
         .into_iter()
         .map(str::to_string)
         .collect();
+        let cam = CamView::default();
+        let shown_eyes = cam.to_eyes();
         Self {
             folder,
             socket_path,
             conn: ConnState::Offline,
             last_error: String::new(),
+            last_info: String::new(),
             latency_ms: 0.0,
             tick: 0,
             pace_label: "real".into(),
@@ -172,7 +195,6 @@ impl EditorModel {
             selection: Vec::new(),
             select_anchor: None,
             collapsed: BTreeSet::new(),
-            show_editor_cam: false,
             search_query: String::new(),
             asset_filter: String::new(),
             log_warn_only: false,
@@ -180,17 +202,28 @@ impl EditorModel {
             right_tab: RightTab::Details,
             bottom_tab: BottomTab::Console,
             gizmo_mode: GizmoMode::Move,
+            gizmo_space: GizmoSpace::World,
             active_axis: None,
+            hover_axis: None,
             snap_enabled: true,
             snap_pos: 0.25,
             snap_rot: 15.0,
             snap_scale: 0.1,
             free_cam: false,
-            sharp_shots: false,
-            cam: CamView::default(),
-            cam_dirty: false,
-            shot_size: (0, 0),
+            play_mode: false,
+            cam,
+            cam_vel: Vec3::ZERO,
+            held_keys: BTreeSet::new(),
+            cam_looking: false,
+            shown_eyes,
+            shown_frame: 0,
+            shown_size: [0, 0],
+            view_fps: 0.0,
+            view_latency_ms: 0.0,
+            ui_frame_ms: 0.0,
+            view_alive: false,
             shot_ms: 0.0,
+            box_select: None,
             logs: Vec::new(),
             perf: Vec::new(),
             console: Vec::new(),
@@ -221,6 +254,20 @@ impl EditorModel {
         self.entities.iter().find(|e| &e.name == first)
     }
 
+    pub fn apply_entity_patch(&mut self, upsert: Vec<EntityData>, removed: Vec<String>) {
+        if !removed.is_empty() {
+            self.entities.retain(|e| !removed.iter().any(|r| r == &e.name));
+        }
+        for ent in upsert {
+            if let Some(slot) = self.entities.iter_mut().find(|e| e.name == ent.name) {
+                *slot = ent;
+            } else {
+                self.entities.push(ent);
+            }
+        }
+        self.sync_selection();
+    }
+
     pub fn note_editor_edit(&mut self, cmd: &str) {
         let trimmed = cmd.trim();
         if trimmed.is_empty() { return; }
@@ -244,8 +291,6 @@ impl EditorModel {
 
     pub fn record_diffs(&mut self, diffs: Vec<DiffLine>) {
         for d in diffs {
-            // Skip duplicating our own free camera moves in the change feed.
-            if d.entity == "editor-cam" { continue; }
             self.push_change("agent/sim", &d.summary, &d.entity, d.revert_cmd, false);
         }
         self.prune_changes();
@@ -332,7 +377,7 @@ impl EditorModel {
     }
 
     pub fn tree_rows(&self) -> Vec<tree::TreeRow> {
-        tree::build_tree(&self.entities, &self.search_query, &self.collapsed, self.show_editor_cam)
+        tree::build_tree(&self.entities, &self.search_query, &self.collapsed, true)
     }
 
     pub fn sync_selection(&mut self) {
@@ -343,7 +388,42 @@ impl EditorModel {
         if self.snap_enabled { v.snapped(self.snap_pos) } else { v }
     }
 
-    pub fn desired_shot_width(&self) -> u32 {
-        if self.sharp_shots { 896 } else { 512 }
+    /// Integrates smooth, time-based camera flight from held WASD/QE/Shift keys.
+    /// Returns `true` if the camera moved this frame.
+    pub fn step_camera(&mut self, dt: f32) -> bool {
+        if self.play_mode || dt <= 0.0 {
+            return false;
+        }
+        let dt = dt.clamp(0.0, 0.05);
+        let mut dir = Vec3::ZERO;
+        let has = |k: &str| self.held_keys.contains(k);
+        if has("w") { dir = dir.add(self.cam.forward()); }
+        if has("s") { dir = dir.sub(self.cam.forward()); }
+        if has("d") { dir = dir.add(self.cam.right()); }
+        if has("a") { dir = dir.sub(self.cam.right()); }
+        if has("e") { dir = dir.add(Vec3::Y); }
+        if has("q") { dir = dir.sub(Vec3::Y); }
+
+        let speed_mul = if has("shift") { 3.0 } else { 1.0 };
+        let target_vel = if dir.len() > 1e-4 {
+            dir.normalize_or(Vec3::ZERO).mul(self.cam.fly_speed * speed_mul)
+        } else {
+            Vec3::ZERO
+        };
+
+        let blend = 1.0 - (-14.0 * dt).exp();
+        self.cam_vel = self.cam_vel.lerp(target_vel, blend);
+        if self.cam_vel.len() < 0.002 && target_vel == Vec3::ZERO {
+            self.cam_vel = Vec3::ZERO;
+            return false;
+        }
+        if !self.free_cam {
+            self.cam = CamView::from_eyes(self.shown_eyes);
+            self.free_cam = true;
+        }
+        let step = self.cam_vel.mul(dt);
+        self.cam.position = self.cam.position.add(step);
+        self.cam.orbit_pivot = self.cam.orbit_pivot.add(step);
+        true
     }
 }

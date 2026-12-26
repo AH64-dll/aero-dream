@@ -60,6 +60,7 @@ impl Running {
         game.add_system(Box::new(Ground::new(library.clone(), floor.clone())));
         game.add_system(Box::new(Physics::new(library.clone(), floor.clone(), nav.clone())));
         game.add_system(Box::new(crate::marks::Marks { library: library.clone() }));
+        game.add_system(Box::new(crate::trails::Trails { library: library.clone() }));
         game.add_system(Box::<Physics2D>::default());
         game.add_system(Box::new(Creatures::new(nav)));
         game.add_system(Box::new(crate::animation::Playback::new(library.clone())));

@@ -170,7 +170,7 @@ layout(buffer_reference, scalar) readonly buffer Frame {
     uint dark;          // how much of the sky each pixel sees
     uint glow;          // and how open it is
     uint resolved;
-    uint noise;
+    uint cover;         // how much of each pixel of the output is solid, and not sky
     // Look
     float bloom_part;
     float contrast;

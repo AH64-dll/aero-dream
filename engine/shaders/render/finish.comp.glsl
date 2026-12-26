@@ -2,7 +2,7 @@
 // From light to a picture for a screen: exposure, bloom, tones and colours.
 #include "render/frame.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
-layout(push_constant, scalar) uniform Push { Frame frame; Meter meter; uint to; float seconds; } push;
+layout(push_constant, scalar) uniform Push { Frame frame; Meter meter; uint to; float seconds; float rows; } push;
 
 // Keeps colours in very bright light, and bends into white as film does.
 vec3 tones(vec3 c) {
@@ -24,6 +24,12 @@ void main() {
     Frame f = push.frame;
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(pixel, ivec2(f.output_size)))) return;
+    ivec2 own = pixel;
+    if (push.rows > 0.0) {
+        // The middle of a large pixel stands for all of it.
+        float large = max(f.output_size.y / push.rows, 1.0);
+        pixel = min(ivec2((floor((vec2(pixel) + 0.5) / large) + 0.5) * large), ivec2(f.output_size) - 1);
+    }
     vec2 uv = (vec2(pixel) + 0.5) / f.output_size;
     vec3 c = texelFetch(textures[f.resolved], pixel, 0).rgb;
     // Gives back the detail that joining frames has softened.
@@ -48,5 +54,5 @@ void main() {
     c = mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
     float n = dither(uvec2(pixel), f.number) - 0.5;
     c += n * f.grain * 0.12 + n / 255.0;
-    imageStore(images[push.to], pixel, vec4(clamp(c, 0.0, 1.0) * f.fade, 1));
+    imageStore(images[push.to], own, vec4(clamp(c, 0.0, 1.0) * f.fade, 1));
 }

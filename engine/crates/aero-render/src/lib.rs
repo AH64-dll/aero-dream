@@ -28,6 +28,7 @@ mod sights;
 mod targets;
 mod textures;
 mod things;
+mod trails;
 mod water;
 mod water_plan;
 
@@ -47,5 +48,7 @@ pub use plants::{GrassPatchDraw, PlantDraw, PlantPlan};
 pub use scene::Scene;
 pub use sights::{Sight, Sights};
 pub use targets::Targets;
+pub use things::whereabouts;
+pub use trails::TrailPlan;
 
 pub type Result<T> = std::result::Result<T, String>;

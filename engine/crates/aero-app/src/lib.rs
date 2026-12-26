@@ -4,6 +4,7 @@ mod ground;
 mod hands;
 mod interface;
 mod marks;
+mod trails;
 mod models;
 mod physics;
 mod run;

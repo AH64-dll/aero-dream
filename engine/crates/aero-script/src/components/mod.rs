@@ -7,12 +7,14 @@ pub mod ground;
 pub mod mech;
 pub mod flat;
 pub mod minds;
+pub mod motion;
 pub mod rooms;
 
 pub use ground::*;
 pub use mech::*;
 pub use flat::*;
 pub use minds::*;
+pub use motion::*;
 pub use rooms::*;
 
 component! {
@@ -23,6 +25,8 @@ component! {
         rotation: Quat = Quat::IDENTITY;
         scale: Vec3 = Vec3::ONE, -10000.0..=10000.0;
         parent: Entity = Entity::NONE;
+        /// Optional joint or socket name on the parent (e.g. hand_r, hand_l, head). Empty uses the parent origin.
+        joint: Text = Text(0);
     }
 
     /// Something to see.
@@ -48,6 +52,8 @@ component! {
         clear: f32 = 0.0, 0.0..=1.0;
         /// An image asset. Empty for none.
         image: Text = Text(0);
+        /// Procedural `aero-paint` look name or recipe (e.g. `oak planks=4 wear=0.3`). Empty for none.
+        look: Text = Text(0);
         /// How often the image repeats per metre.
         repeat: Vec2 = Vec2::ONE, 0.001..=1000.0;
         /// A clear smooth layer on top: varnish, car paint, wet things. It mirrors, whatever is below.
@@ -151,6 +157,20 @@ component! {
         time: f32 = 0.0;
         /// The engine says 1 when a clip that doesn't loop has ended.
         ended: u32 = 0, 0.0..=1.0;
+        /// Optional second clip blended over `layer_mask` (e.g. wave or aim while legs walk).
+        layer_clip: Text = Text(0);
+        /// Joint name whose subtree receives `layer_clip`. Empty affects all joints.
+        layer_mask: Text = Text(0);
+        layer_weight: f32 = 1.0, 0.0..=1.0;
+        layer_time: f32 = 0.0;
+        layer_speed: f32 = 1.0, -10.0..=10.0;
+        layer_looping: u32 = 1, 0.0..=1.0;
+        /// Optional additive clip (e.g. hit reaction) applied on top of base and layer poses.
+        additive_clip: Text = Text(0);
+        additive_weight: f32 = 1.0, 0.0..=1.0;
+        additive_time: f32 = 0.0;
+        additive_speed: f32 = 1.0, -10.0..=10.0;
+        additive_looping: u32 = 0, 0.0..=1.0;
     }
 
     /// Makes a sound from its place.
@@ -263,6 +283,19 @@ component! {
         age: f32 = 0.0;
     }
 
+    /// A band that stays for a moment where this went: behind blades, shots, tyres and magic.
+    pub struct Trail("trail") {
+        /// Until its end is gone.
+        seconds: f32 = 0.4, 0.02..=60.0;
+        width: f32 = 0.15, 0.001..=100.0;
+        /// Of its end, as a part of its width.
+        tail: f32 = 0.0, 0.0..=1.0;
+        /// Colours above 1 shine.
+        color: Vec4 = Vec4::new(1.0, 1.0, 1.0, 0.8), 0.0..=100.0;
+        /// Its width as a way on the thing itself, such as 0,1.2,0 for a blade that is 1.2 m long. With 0,0,0 it faces the camera.
+        across: Vec3 = Vec3::ZERO;
+    }
+
     /// The last look of the picture.
     pub struct Look("look") {
         bloom: f32 = 0.15, 0.0..=2.0;
@@ -276,8 +309,15 @@ component! {
         motion_blur: f32 = 0.3, 0.0..=1.0;
         /// 0 is black, 1 is the whole picture.
         fade: f32 = 1.0, 0.0..=1.0;
-        /// Shakes the camera. It dies away by itself.
+        /// Shakes the camera: 0.3 is a step of a giant, 1 a bomb nearby. It dies away by itself.
         shake: f32 = 0.0, 0.0..=1.0;
+        /// Light in so many steps, as in drawings: 3 is a cartoon, 0 is real light.
+        bands: f32 = 0.0, 0.0..=16.0;
+        /// Width of lines around things and along their edges, for a picture 1000 lines high.
+        line: f32 = 0.0, 0.0..=10.0;
+        line_color: Vec3 = Vec3::ZERO, 0.0..=1.0;
+        /// Shows only so many rows of large pixels, as old games did. 0 shows all.
+        pixels: f32 = 0.0, 0.0..=4096.0;
         /// Pictures per second to aim for. Slow GPUs draw fewer pixels to reach it. 0 always draws all of them.
         rate: f32 = 60.0, 0.0..=1000.0;
         /// Game time against real time.
@@ -361,6 +401,9 @@ pub fn engine_components() -> Vec<crate::parts::Needed> {
         Needed::of::<Body>(),
         Needed::of::<Walker>(),
         Needed::of::<Animator>(),
+        Needed::of::<Locomotion>(),
+        Needed::of::<SpringBone>(),
+        Needed::of::<Timeline>(),
         Needed::of::<Sound>(),
         Needed::of::<Effect>(),
         Needed::of::<Mark>(),
@@ -369,6 +412,7 @@ pub fn engine_components() -> Vec<crate::parts::Needed> {
         Needed::of::<Controls>(),
         Needed::of::<Sky>(),
         Needed::of::<Look>(),
+        Needed::of::<Trail>(),
         Needed::of::<JointLink>(),
         Needed::of::<Door>(),
         Needed::of::<Lift>(),

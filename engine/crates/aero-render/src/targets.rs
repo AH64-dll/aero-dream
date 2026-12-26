@@ -27,6 +27,9 @@ pub struct Targets {
     pub topped: Image,
     /// How far everything is, for those on top.
     pub topped_depth: Image,
+    /// How much of each pixel is solid and not sky, in this picture and the one before.
+    pub covers: [Image; 2],
+    pub covers_known: bool,
     /// The fastest movement in each square of 32 pixels, and near it.
     pub moved: [Image; 2],
     /// What is out of focus, from when somebody asks.
@@ -100,6 +103,8 @@ impl Targets {
         ];
         let topped = gpu.image(&ImageDesc { format: Format::Rgba16f, target: true, ..full })?;
         let topped_depth = gpu.image(&ImageDesc { format: Format::R32f, ..full })?;
+        let cover = ImageDesc { format: Format::R8, ..full };
+        let covers = [gpu.image(&cover)?, gpu.image(&cover)?];
         let squares = ImageDesc { width: width.div_ceil(32), height: height.div_ceil(32), format: Format::Rg16f, ..Default::default() };
         let moved = [gpu.image(&squares)?, gpu.image(&squares)?];
         let small = output_size.map(|n| n.div_ceil(2));
@@ -139,6 +144,8 @@ impl Targets {
             steady,
             topped,
             topped_depth,
+            covers,
+            covers_known: false,
             moved,
             unsharp: None,
             bloom,
@@ -183,7 +190,7 @@ impl Targets {
         self.kept.destroy(gpu);
         for image in [
             self.visible, self.depth, self.pyramid, self.color, self.normal, self.motion, self.glow, self.dark,
-            self.light, self.air, a, b, self.topped, self.topped_depth, self.bloom, self.output,
+            self.light, self.air, a, b, self.topped, self.topped_depth, self.covers[0], self.covers[1], self.bloom, self.output,
         ] {
             gpu.destroy_image(&image);
         }

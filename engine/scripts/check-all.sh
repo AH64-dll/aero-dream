@@ -18,9 +18,10 @@ for gpu in fast integrated; do
     part animation-$gpu scripts/check-animation.sh $gpu
 done
 boom=$(for i in {0..11}; do echo "set b${i}_a.blast.go=1"; echo "set b${i}_b.blast.go=1"; done)
-for game in games/chase games/platformer fixtures/scenes/sea fixtures/scenes/mist fixtures/scenes/street fixtures/scenes/hills fixtures/scenes/fog fixtures/scenes/glass fixtures/scenes/figures fixtures/scenes/shapes fixtures/scenes/marks fixtures/scenes/materials fixtures/scenes/lens; do
+for game in games/chase games/platformer fixtures/scenes/sea fixtures/scenes/mist fixtures/scenes/street fixtures/scenes/hills fixtures/scenes/fog fixtures/scenes/glass fixtures/scenes/figures fixtures/scenes/shapes fixtures/scenes/marks fixtures/scenes/materials fixtures/scenes/lens fixtures/scenes/drawn fixtures/scenes/lamps2d; do
     name=$(basename $game); cp -r $game "$out/$name.game"; rm -rf "$out/$name.game/.aero"
     more=""; [ "$name" = street ] && more=$boom
+    [ "$name" = drawn ] && more="set sun.look.bands=3 sun.look.line=2 sun.look.pixels=200 sun.look.shake=0.5"
     for gpu in fast integrated rattle norays; do
         run=target/release/aero-run; to=$gpu; extra=""
         if [ $gpu = rattle ]; then run=.aero/bin/aero-run; to=integrated; fi

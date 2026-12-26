@@ -172,6 +172,11 @@ impl Tracks {
 }
 
 /// With all its parents.
+/// Where it is with all its parents.
+pub fn whereabouts(world: &World, entity: Entity) -> Option<Affine> {
+    Some(in_world(world, row_of::<Place>(world, entity.index)?))
+}
+
 fn in_world(world: &World, place: &Place) -> Affine {
     let mut at = place.affine();
     let mut parent = place.parent;
@@ -452,7 +457,12 @@ impl Things {
             self.looks_of_ground[i] = own.map(|m| {
                 let color = Vec3::new(light(m.color.x), light(m.color.y), light(m.color.z)).extend(1.0);
                 self.materials[i] = MaterialData { color, roughness: m.roughness, metal: m.metal, repeat: m.repeat, ..Default::default() };
-                let image = world.texts.get(m.image);
+                let look = world.texts.get(m.look);
+                let image = if !look.is_empty() {
+                    format!("paint:{look}")
+                } else {
+                    world.texts.get(m.image).to_string()
+                };
                 if self.images[i] != image {
                     self.images[i] = image.to_string();
                 }
@@ -493,7 +503,12 @@ impl Things {
                 ..Default::default()
             };
             let tint = own.is_none().then(|| Vec3::new(light(t[0]), light(t[1]), light(t[2])).extend(t[3]));
-            let image = world.texts.get(m.image);
+            let look = world.texts.get(m.look);
+            let image = if !look.is_empty() {
+                format!("paint:{look}")
+            } else {
+                world.texts.get(m.image).to_string()
+            };
             if self.materials[n] == new && self.tints[n] == tint && self.images[n] == image {
                 continue;
             }

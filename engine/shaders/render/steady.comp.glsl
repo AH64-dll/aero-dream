@@ -2,7 +2,7 @@
 // Joins this frame with those before it: smooth edges, less noise, and sharp pictures from fewer pixels.
 #include "render/frame.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
-layout(push_constant, scalar) uniform Push { Frame frame; uint to; uint also; uint depth; } push;
+layout(push_constant, scalar) uniform Push { Frame frame; uint to; uint also; uint depth; uint cover; uint cover_before; } push;
 
 vec3 calm(vec3 c) { return c / (1.0 + luminance(c)); }
 vec3 excite(vec3 c) { return c / max(1.0 - luminance(c), 1e-3); }
@@ -34,7 +34,7 @@ void main() {
     ivec2 middle = ivec2(floor(at));
     ivec2 end = ivec2(f.size) - 1;
     vec3 sum = vec3(0), mean = vec3(0), square = vec3(0);
-    float weights = 0.0, nearest = -1.0, closest = 0.0;
+    float weights = 0.0, nearest = -1.0, closest = 0.0, cover = 0.0, least = 1.0;
     ivec2 front = middle;
     float narrow = f.output_size.x / f.size.x;
     for (int y = -1; y <= 1; y++) {
@@ -50,6 +50,7 @@ void main() {
             square += c * c;
             float d = texelFetch(textures[f.depth], p, 0).r;
             if (d > nearest) { nearest = d; front = p; }
+            if (d > 0.0) cover += w; else least = 0.0;
         }
     }
     vec3 now = sum / max(weights, 1e-5);
@@ -60,6 +61,8 @@ void main() {
     vec2 before = uv - motion;
     vec3 result = now;
     float count = 1.0;
+    // How much of this pixel is something solid, and not sky.
+    cover = nearest <= 0.0 ? 0.0 : least > 0.0 ? 1.0 : cover / max(weights, 1e-5);
     if ((f.flags & FIRST_FRAME) == 0u && all(greaterThan(before, vec2(0))) && all(lessThan(before, vec2(1)))) {
         vec3 history = to_y(calm(old(before, f.output_size)));
         float moved = length(motion * f.output_size);
@@ -72,12 +75,14 @@ void main() {
         if (over > 1.0) count = min(count, 12.0);
         float part = clamp(closest / max(count, 1e-3), 0.03, 1.0);
         result = mix(history, now, part);
+        if (push.cover_before != 0u && nearest > 0.0 && least < 1.0) cover = mix(look_level(push.cover_before, SMOOTH_CLAMP, before, 0.0).r, cover, part);
     }
     vec4 joined = vec4(excite(clamp(from_y(result), vec3(0), vec3(0.9999))), count);
     imageStore(images[push.to], pixel, joined);
     // Sprites and particles go on top of a copy, so that later frames don't remember them.
     if (push.also != 0u) {
         imageStore(images[push.also], pixel, joined);
+        imageStore(images[push.cover], pixel, vec4(cover));
         imageStore(images[push.depth], pixel, vec4(texelFetch(textures[f.depth], clamp(middle, ivec2(0), end), 0).r));
     }
 }

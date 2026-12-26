@@ -206,7 +206,7 @@ pub struct Images {
     pub dark: u32,
     pub glow: u32,
     pub resolved: u32,
-    pub noise: u32,
+    pub cover: u32,
 }
 
 #[repr(C)]
@@ -238,6 +238,8 @@ pub(crate) struct FinishPush {
     pub meter: u64,
     pub to: u32,
     pub seconds: f32,
+    /// Of large pixels, or 0.
+    pub rows: f32,
 }
 
 #[repr(C)]

@@ -214,14 +214,8 @@ name = "aero-paint"
 version = "0.1.0"
 dependencies = [
  "aero-codec",
- "aero-gpu",
  "aero-jobs",
- "aero-live",
  "aero-math",
- "aero-render",
- "aero-script",
- "aero-shader",
- "aero-world",
 ]
 
 [[package]]

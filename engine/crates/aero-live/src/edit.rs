@@ -137,7 +137,12 @@ fn set(world: &mut World, args: &[String], parts: &mut Vec<Back>) -> Result<Stri
         said += 1;
         let first = word.split(['.', '=', '+', '-', '*']).next().unwrap_or("");
         let is_short = !which.is_empty() && world.table(which)?.schema().field(first).is_ok();
-        let word = &if is_short { format!("{whose}.{which}.{word}") } else { word.clone() };
+        // `set sun look.bands=3`: the entity came before.
+        let is_part = !whose.is_empty() && !is_short && world.lookup(first).is_none() && {
+            let field = word.split(['.', '=', '+', '-', '*']).nth(1).unwrap_or("");
+            world.table(first).is_ok_and(|t| t.schema().field(field).is_ok())
+        };
+        let word = &if is_short { format!("{whose}.{which}.{word}") } else if is_part { format!("{whose}.{word}") } else { word.clone() };
         // The value may hold dots, so the address ends at the first `=`. A space does as well.
         let (left, right) = match word.split_once('=') {
             Some(both) => both,

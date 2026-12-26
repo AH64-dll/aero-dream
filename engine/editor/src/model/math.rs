@@ -1,4 +1,6 @@
-//! Tiny 3D math matching `aero-math` conventions (right-handed, -Z forward, Y*X*Z Euler, reversed-Z).
+//! 3D math matching `aero-math` conventions (right-handed, -Z forward, Y*X*Z Euler, reversed-Z).
+
+use aero_live::view::Eyes;
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Vec3 {
@@ -16,6 +18,9 @@ impl Vec3 {
 
     pub const fn new(x: f32, y: f32, z: f32) -> Self {
         Self { x, y, z }
+    }
+    pub fn from_array(a: [f32; 3]) -> Self {
+        Self::new(a[0], a[1], a[2])
     }
     pub fn add(self, o: Self) -> Self {
         Self::new(self.x + o.x, self.y + o.y, self.z + o.z)
@@ -45,6 +50,9 @@ impl Vec3 {
     pub fn normalize_or(self, fallback: Self) -> Self {
         let l = self.len();
         if l > 1e-6 && l.is_finite() { self.mul(1.0 / l) } else { fallback }
+    }
+    pub fn lerp(self, o: Self, t: f32) -> Self {
+        self.add(o.sub(self).mul(t.clamp(0.0, 1.0)))
     }
     pub fn snapped(self, step: f32) -> Self {
         if step <= 0.0 { return self; }
@@ -76,6 +84,12 @@ impl Default for Quat {
 impl Quat {
     pub const IDENTITY: Self = Self { x: 0.0, y: 0.0, z: 0.0, w: 1.0 };
 
+    pub fn from_array(a: [f32; 4]) -> Self {
+        Self { x: a[0], y: a[1], z: a[2], w: a[3] }
+    }
+    pub fn to_array(self) -> [f32; 4] {
+        [self.x, self.y, self.z, self.w]
+    }
     pub fn from_axis_angle(axis: Vec3, angle: f32) -> Self {
         let (s, c) = (angle * 0.5).sin_cos();
         let a = axis.normalize_or(Vec3::Y);
@@ -86,6 +100,7 @@ impl Quat {
         Self::from_axis_angle(Vec3::Y, yaw)
             .mul(Self::from_axis_angle(Vec3::X, pitch))
             .mul(Self::from_axis_angle(Vec3::Z, roll))
+            .normalize()
     }
     pub fn from_euler_deg(deg: [f32; 3]) -> Self {
         Self::from_euler(deg[0].to_radians(), deg[1].to_radians(), deg[2].to_radians())
@@ -148,23 +163,39 @@ impl Affine {
     }
 }
 
-/// Camera view parameters used for screen projection, picking, and gizmo overlays.
+/// Interactive editor camera state, converted directly to `aero_live::view::Eyes`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CamView {
     pub position: Vec3,
     pub yaw_deg: f32,
     pub pitch_deg: f32,
     pub fov_rad: f32,
+    /// Height in metres of an orthographic view, or `0.0` for perspective.
+    pub flat: f32,
+    pub orbit_pivot: Vec3,
+    pub orbit_dist: f32,
+    pub fly_speed: f32,
 }
 
 impl Default for CamView {
     fn default() -> Self {
-        // Matches `Eye::default_view` in `aero-render`: looking at (0, 1, 0) from (6, 4.5, 9).
         let pos = Vec3::new(6.0, 4.5, 9.0);
-        let dir = Vec3::new(0.0, 1.0, 0.0).sub(pos).normalize_or(Vec3::new(0.0, 0.0, -1.0));
+        let target = Vec3::new(0.0, 1.0, 0.0);
+        let delta = target.sub(pos);
+        let dist = delta.len().max(1.5);
+        let dir = delta.mul(1.0 / dist);
         let yaw = (-dir.x).atan2(-dir.z).to_degrees();
         let pitch = dir.y.clamp(-1.0, 1.0).asin().to_degrees();
-        Self { position: pos, yaw_deg: yaw, pitch_deg: pitch, fov_rad: 1.05 }
+        Self {
+            position: pos,
+            yaw_deg: yaw,
+            pitch_deg: pitch,
+            fov_rad: 1.05,
+            flat: 0.0,
+            orbit_pivot: target,
+            orbit_dist: dist,
+            fly_speed: 6.0,
+        }
     }
 }
 
@@ -181,44 +212,166 @@ impl CamView {
     pub fn up(&self) -> Vec3 {
         self.rotation().rot(Vec3::Y)
     }
-    pub fn from_affine(aff: Affine, fov_rad: f32) -> Self {
-        let [yaw, pitch, _] = aff.rotation.to_euler_deg();
-        Self { position: aff.position, yaw_deg: yaw, pitch_deg: pitch.clamp(-88.0, 88.0), fov_rad }
+    pub fn to_eyes(&self) -> Eyes {
+        Eyes {
+            position: self.position.to_array(),
+            rotation: self.rotation().normalize().to_array(),
+            angle: self.fov_rad.clamp(0.05, 2.8),
+            flat: self.flat.max(0.0),
+        }
+    }
+    pub fn from_eyes(eyes: Eyes) -> Self {
+        let q = Quat::from_array(eyes.rotation).normalize();
+        let [yaw, pitch, _] = q.to_euler_deg();
+        let pos = Vec3::from_array(eyes.position);
+        let fwd = q.rot(Vec3::new(0.0, 0.0, -1.0));
+        let dist = 8.0;
+        Self {
+            position: pos,
+            yaw_deg: yaw,
+            pitch_deg: pitch.clamp(-89.0, 89.0),
+            fov_rad: if eyes.angle.is_finite() && eyes.angle >= 0.05 { eyes.angle } else { 1.05 },
+            flat: eyes.flat.max(0.0),
+            orbit_pivot: pos.add(fwd.mul(dist)),
+            orbit_dist: dist,
+            fly_speed: 6.0,
+        }
     }
     pub fn focus_on(&mut self, target: Vec3, distance: f32) {
-        let fwd = self.forward();
-        self.position = target.sub(fwd.mul(distance.max(1.5)));
+        let dist = distance.max(1.5);
+        self.orbit_pivot = target;
+        self.orbit_dist = dist;
+        if self.flat > 0.0 {
+            self.flat = (dist * 1.1).clamp(1.0, 500.0);
+        }
+        self.position = target.sub(self.forward().mul(dist));
     }
-    /// Projects a world point to viewport pixel coordinates `(x, y, depth)` inside `(w, h)`.
-    /// Returns `None` if behind the camera.
+    /// Sets view direction along a principal axis (`1` front, `3` right, `7` top).
+    pub fn align_axis(&mut self, yaw_deg: f32, pitch_deg: f32) {
+        let pivot = self.orbit_pivot;
+        let dist = self.orbit_dist.max(2.0);
+        self.yaw_deg = yaw_deg;
+        self.pitch_deg = pitch_deg.clamp(-89.0, 89.0);
+        self.position = pivot.sub(self.forward().mul(dist));
+    }
+    pub fn toggle_flat(&mut self) {
+        if self.flat > 0.0 {
+            self.flat = 0.0;
+        } else {
+            let h = 2.0 * self.orbit_dist.max(1.0) * (self.fov_rad * 0.5).tan();
+            self.flat = h.clamp(1.0, 500.0);
+        }
+    }
+    pub fn orbit_around(&mut self, yaw_deg: f32, pitch_deg: f32) {
+        self.yaw_deg = yaw_deg;
+        self.pitch_deg = pitch_deg.clamp(-89.0, 89.0);
+        self.position = self.orbit_pivot.sub(self.forward().mul(self.orbit_dist.max(0.5)));
+    }
+    pub fn dolly(&mut self, amount: f32) {
+        if self.flat > 0.0 {
+            let factor = (1.0 - amount * 0.08).clamp(0.5, 1.8);
+            self.flat = (self.flat * factor).clamp(0.4, 1000.0);
+            self.orbit_dist = (self.orbit_dist * factor).clamp(0.5, 500.0);
+            self.position = self.orbit_pivot.sub(self.forward().mul(self.orbit_dist));
+        } else {
+            let step = amount * (self.orbit_dist * 0.14).clamp(0.25, 6.0);
+            self.position = self.position.add(self.forward().mul(step));
+            self.orbit_dist = self.orbit_pivot.sub(self.position).len().max(0.5);
+        }
+    }
+    pub fn pan(&mut self, right_units: f32, up_units: f32) {
+        let delta = self.right().mul(right_units).add(self.up().mul(up_units));
+        self.position = self.position.add(delta);
+        self.orbit_pivot = self.orbit_pivot.add(delta);
+    }
+    /// Projects a world point using this camera (perspective or flat).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn project(&self, world: Vec3, w: f32, h: f32) -> Option<[f32; 3]> {
-        if w <= 1.0 || h <= 1.0 { return None; }
-        let local = self.rotation().conjugate().rot(world.sub(self.position));
-        let depth = -local.z;
-        if depth <= 0.05 { return None; }
-        let f = 1.0 / (self.fov_rad * 0.5).tan();
-        let aspect = w / h;
-        let ndc_x = (local.x * f / aspect) / depth;
-        let ndc_y = -(local.y * f) / depth;
-        Some([(ndc_x * 0.5 + 0.5) * w, (ndc_y * 0.5 + 0.5) * h, depth])
+        project_eyes(&self.to_eyes(), world, w, h)
     }
-    /// Casts a unit world-space ray from viewport pixel `(px, py)` inside `(w, h)`.
-    pub fn ray(&self, px: f32, py: f32, w: f32, h: f32) -> (Vec3, Vec3) {
-        let f = 1.0 / (self.fov_rad * 0.5).tan();
-        let aspect = if h > 0.0 { w / h } else { 1.0 };
-        let ndc_x = (px / w.max(1.0)) * 2.0 - 1.0;
-        let ndc_y = -((py / h.max(1.0)) * 2.0 - 1.0);
-        let cam_dir = Vec3::new(ndc_x * aspect / f, ndc_y / f, -1.0).normalize_or(Vec3::new(0.0, 0.0, -1.0));
-        (self.position, self.rotation().rot(cam_dir))
-    }
-    /// Intersects a viewport ray with the `y = height` horizontal plane, clamped to sane range.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn ray_to_plane(&self, px: f32, py: f32, w: f32, h: f32, height: f32) -> Option<Vec3> {
-        let (o, d) = self.ray(px, py, w, h);
-        if d.y.abs() < 1e-4 { return None; }
-        let t = (height - o.y) / d.y;
-        if !(0.05..=200.0).contains(&t) { return None; }
-        Some(o.add(d.mul(t)))
+        let (o, d) = ray_eyes(&self.to_eyes(), px, py, w, h);
+        ray_plane_hit(o, d, Vec3::new(0.0, height, 0.0), Vec3::Y)
     }
+}
+
+/// Projects a world point to viewport coordinates `(x, y, depth)` from the exact `Frame::eyes`.
+/// Supports both perspective (`flat == 0`) and orthographic (`flat > 0`).
+pub fn project_eyes(eyes: &Eyes, world: Vec3, w: f32, h: f32) -> Option<[f32; 3]> {
+    if w <= 1.0 || h <= 1.0 { return None; }
+    let pos = Vec3::from_array(eyes.position);
+    let rot = Quat::from_array(eyes.rotation).normalize();
+    let local = rot.conjugate().rot(world.sub(pos));
+    let depth = -local.z;
+    let aspect = w / h;
+    if eyes.flat > 0.0 {
+        if depth <= -500.0 { return None; }
+        let half_h = eyes.flat * 0.5;
+        let half_w = half_h * aspect;
+        let ndc_x = local.x / half_w.max(1e-4);
+        let ndc_y = -local.y / half_h.max(1e-4);
+        return Some([(ndc_x * 0.5 + 0.5) * w, (ndc_y * 0.5 + 0.5) * h, depth.max(0.1)]);
+    }
+    if depth <= 0.05 { return None; }
+    let f = 1.0 / (eyes.angle.clamp(0.05, 2.8) * 0.5).tan();
+    let ndc_x = (local.x * f / aspect) / depth;
+    let ndc_y = -(local.y * f) / depth;
+    Some([(ndc_x * 0.5 + 0.5) * w, (ndc_y * 0.5 + 0.5) * h, depth])
+}
+
+/// World-space ray `(origin, unit_dir)` from viewport pixel `(px, py)` inside `(w, h)`.
+pub fn ray_eyes(eyes: &Eyes, px: f32, py: f32, w: f32, h: f32) -> (Vec3, Vec3) {
+    let pos = Vec3::from_array(eyes.position);
+    let rot = Quat::from_array(eyes.rotation).normalize();
+    let aspect = if h > 0.0 { w / h } else { 1.0 };
+    let ndc_x = (px / w.max(1.0)) * 2.0 - 1.0;
+    let ndc_y = -((py / h.max(1.0)) * 2.0 - 1.0);
+    if eyes.flat > 0.0 {
+        let half_h = eyes.flat * 0.5;
+        let local_o = Vec3::new(ndc_x * half_h * aspect, ndc_y * half_h, 0.0);
+        let origin = pos.add(rot.rot(local_o));
+        let dir = rot.rot(Vec3::new(0.0, 0.0, -1.0));
+        return (origin, dir);
+    }
+    let f = 1.0 / (eyes.angle.clamp(0.05, 2.8) * 0.5).tan();
+    let cam_dir = Vec3::new(ndc_x * aspect / f, ndc_y / f, -1.0).normalize_or(Vec3::new(0.0, 0.0, -1.0));
+    (pos, rot.rot(cam_dir))
+}
+
+/// World-space metres per logical pixel at `depth` from camera.
+pub fn world_units_per_px(eyes: &Eyes, depth: f32, h: f32) -> f32 {
+    if eyes.flat > 0.0 {
+        eyes.flat / h.max(1.0)
+    } else {
+        2.0 * depth.max(0.1) * (eyes.angle.clamp(0.05, 2.8) * 0.5).tan() / h.max(1.0)
+    }
+}
+
+/// Closest parameter `t` along line `(axis_origin, axis_dir)` to ray `(ray_o, ray_d)`.
+pub fn closest_axis_param(ray_o: Vec3, ray_d: Vec3, axis_origin: Vec3, axis_dir: Vec3) -> Option<f32> {
+    let u = axis_dir.normalize_or(Vec3::X);
+    let v = ray_d.normalize_or(Vec3::new(0.0, 0.0, -1.0));
+    let w0 = axis_origin.sub(ray_o);
+    let b = u.dot(v);
+    let denom = 1.0 - b * b;
+    if denom.abs() < 1e-4 {
+        return None;
+    }
+    let d = u.dot(w0);
+    let e = v.dot(w0);
+    let t = (b * e - d) / denom;
+    t.is_finite().then_some(t)
+}
+
+/// Intersects a ray with an arbitrary plane `(plane_origin, plane_normal)`.
+pub fn ray_plane_hit(ray_o: Vec3, ray_d: Vec3, plane_origin: Vec3, plane_normal: Vec3) -> Option<Vec3> {
+    let n = plane_normal.normalize_or(Vec3::Y);
+    let denom = ray_d.dot(n);
+    if denom.abs() < 1e-4 { return None; }
+    let t = plane_origin.sub(ray_o).dot(n) / denom;
+    if !t.is_finite() || t < -200.0 || t > 500.0 { return None; }
+    Some(ray_o.add(ray_d.mul(t)))
 }
 
 /// Computes the exact letterboxed `[x, y, w, h]` rect of an image fitted inside a container.
@@ -242,4 +395,19 @@ pub fn dist_to_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
     let t = (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / len2).clamp(0.0, 1.0);
     let q = [a[0] + ab[0] * t, a[1] + ab[1] * t];
     ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt()
+}
+
+/// Returns whether point `p` lies inside the 2D convex quad `q` (using cross-product signs).
+pub fn point_in_quad(p: [f32; 2], q: [[f32; 2]; 4]) -> bool {
+    let mut pos = false;
+    let mut neg = false;
+    for i in 0..4 {
+        let a = q[i];
+        let b = q[(i + 1) % 4];
+        let cross = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+        if cross > 0.0 { pos = true; }
+        if cross < 0.0 { neg = true; }
+        if pos && neg { return false; }
+    }
+    true
 }

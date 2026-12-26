@@ -1,0 +1,75 @@
+//! Character motion, secondary springs, and told scene timelines.
+use crate::component;
+use aero_world::{Entity, Text};
+
+component! {
+    /// Drives a character's clips or procedural humanoid gait from its real speed, direction and ground.
+    /// Leave clip fields empty to match clips by name (idle, walk, run, strafe, turn, jump, fall, land, crouch).
+    pub struct Locomotion("locomotion") {
+        /// Optional override clip names. Empty auto-discovers from the model's clips.
+        idle: Text = Text(0);
+        walk: Text = Text(0);
+        run: Text = Text(0);
+        strafe_left: Text = Text(0);
+        strafe_right: Text = Text(0);
+        back: Text = Text(0);
+        turn_left: Text = Text(0);
+        turn_right: Text = Text(0);
+        jump: Text = Text(0);
+        fall: Text = Text(0);
+        land: Text = Text(0);
+        crouch: Text = Text(0);
+        /// Reference metres/second for the walk clip, so feet don't slide.
+        walk_speed: f32 = 1.6, 0.05..=20.0;
+        /// Reference metres/second for the run clip.
+        run_speed: f32 = 4.5, 0.1..=40.0;
+        /// Turning stiffness in radians/second-ish when aligning gait lean.
+        turn_rate: f32 = 10.0, 0.1..=40.0;
+        /// 1 plants feet on slopes and stairs using rays and lowers the hips to match.
+        foot_ik: u32 = 1, 0.0..=1.0;
+        /// Optional entity for the head (and torso) to track.
+        look_at: Entity = Entity::NONE;
+        /// 1 holds a crouching gait.
+        crouching: u32 = 0, 0.0..=1.0;
+        /// Simulation-owned normalized gait cycle (0..1), saved with the world.
+        phase: f32 = 0.0;
+        /// Simulation-owned seconds airborne and landing recovery timer.
+        air_time: f32 = 0.0;
+        land_time: f32 = 0.0;
+        /// Distance in metres past which poses update less often for speed.
+        lod_far: f32 = 35.0, 1.0..=500.0;
+    }
+
+    /// Cheap Verlet spring chain for hair, tails, cloaks and antennas, moved by sky wind and gravity.
+    pub struct SpringBone("spring_bone") {
+        /// Root joint name of the chain (follows its first child repeatedly up to `count` joints).
+        joint: Text = Text(0);
+        /// Joints in the chain, starting at `joint`.
+        count: u32 = 3, 1.0..=16.0;
+        stiffness: f32 = 18.0, 0.1..=200.0;
+        damping: f32 = 0.18, 0.0..=1.0;
+        gravity: f32 = 9.81, -50.0..=50.0;
+        /// Multiplier on `sky.wind`.
+        wind: f32 = 1.0, 0.0..=10.0;
+        /// Approximate body keep-out radius in metres (0 disables).
+        radius: f32 = 0.0, 0.0..=2.0;
+    }
+
+    /// Plays a `.scene` text file: keyframes with easing, camera cuts/rails, clips, sounds, captions, events and skip.
+    /// Live commands: `scene play|stop|at 3.5|skip NAME` and `scene film NAME FILE`.
+    pub struct Timeline("timeline") {
+        /// Scene name or path (e.g. `intro` reads `intro.scene`). Reloads automatically when saved.
+        file: Text = Text(0);
+        playing: u32 = 1, 0.0..=1.0;
+        /// Seconds into the scene.
+        time: f32 = 0.0;
+        speed: f32 = 1.0, -10.0..=10.0;
+        looping: u32 = 0, 0.0..=1.0;
+        /// 1 takes controls away while playing and restores them when finished or stopped.
+        lock_controls: u32 = 1, 0.0..=1.0;
+        /// Set to 1 to jump to the end, apply final states, and give controls back.
+        skip: u32 = 0, 0.0..=1.0;
+        /// The engine sets 1 when a non-looping scene finishes.
+        ended: u32 = 0, 0.0..=1.0;
+    }
+}

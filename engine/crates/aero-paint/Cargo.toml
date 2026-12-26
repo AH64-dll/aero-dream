@@ -11,10 +11,4 @@ aero-math = { path = "../aero-math" }
 aero-jobs = { path = "../aero-jobs" }
 aero-codec = { path = "../aero-codec" }
 
-[dev-dependencies]
-aero-gpu = { path = "../aero-gpu" }
-aero-shader = { path = "../aero-shader" }
-aero-render = { path = "../aero-render" }
-aero-world = { path = "../aero-world" }
-aero-script = { path = "../aero-script" }
-aero-live = { path = "../aero-live" }
+# Note: examples/paint_check.rs and vs_glslang.rs moved out or feature-gated to avoid Rattle dev-dep cycle with aero-render -> aero-assets -> aero-paint.

@@ -9,6 +9,7 @@ use aero_jobs::Pool;
 use crate::air_plan::AirPlan;
 use crate::ground::GroundPlan;
 use crate::plants::PlantPlan;
+use crate::trails::TrailPlan;
 use crate::water_plan::WaterPlan;
 use aero_math::{Affine, Mat4, Quat, Vec2, Vec3};
 use aero_world::Entity;
@@ -51,6 +52,7 @@ struct Inner {
     /// The last one that something broken got.
     stamp: u64,
     air: AirPlan,
+    trails: TrailPlan,
     water: WaterPlan,
     ground: GroundPlan,
     plants: PlantPlan,
@@ -208,6 +210,11 @@ impl Library {
     /// Where smoke is, and what happened to it since the last picture. Whoever knows what is solid tells it in each tick.
     pub fn air<T>(&self, f: impl FnOnce(&mut AirPlan) -> T) -> T {
         f(&mut self.0.borrow_mut().air)
+    }
+
+    /// Where things with a `trail` were. Whoever steps the world tells it in each tick.
+    pub fn trails<T>(&self, f: impl FnOnce(&mut TrailPlan) -> T) -> T {
+        f(&mut self.0.borrow_mut().trails)
     }
 
     /// Where water is, its surface heightfields and recent splashes.

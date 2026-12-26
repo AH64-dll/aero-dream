@@ -1,0 +1,11 @@
+# Trails behind a blade, a ball and a thrown lamp. `set sun.look.bands=3 sun.look.line=2` makes it a drawing.
+add sun sky hour=15 clouds=0.3 look motion_blur=0.2
+add floor place position=0,-0.5,0 scale=80,1,80 model shape=box material color=0.42,0.42,0.4 roughness=0.85 body kind=0
+add crate place position=-2.6,0.5,0 model shape="ready crate"
+add chair place position=2.6,0,-1 model shape="ready chair"
+add barrel place position=-1.2,0.5,-3 model shape="ready barrel"
+add red place position=0.2,0.5,-1.6 model shape=sphere material color=0.8,0.12,0.08 roughness=0.4
+add blade place position=1,1.5,0.6 scale=0.05,1.4,0.12 model shape=box material color=0.8,0.82,0.85 roughness=0.2 metal=1 body kind=1 spin=1.5,0,9 trail across=0,1,0 seconds=0.25 color=0.6,0.8,1.6,0.7
+add ball place position=-4,1.4,-1 scale=0.3,0.3,0.3 model shape=sphere material color=0.9,0.5,0.1 body kind=2 velocity=8,5,0 trail width=0.25 seconds=0.8 color=3,1.4,0.4,0.9
+add lamp place position=-3,3,-6 scale=0.15,0.15,0.15 model shape=sphere glow=30 body kind=2 velocity=6,4,1 trail width=0.03 seconds=3 color=1,1,1,0.6
+add player place position=0,1.7,5 rotation=0,-8 camera controls
