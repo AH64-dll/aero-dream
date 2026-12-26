@@ -135,6 +135,8 @@ fn try_and_changes() {
     assert_eq!(say(&mut d, &mut e, "changes"), "nothing in 0 ticks");
     say(&mut d, &mut e, "set b.place.scale=2,2,2; del a; add d light");
     assert_eq!(say(&mut d, &mut e, "changes"), "0 ticks:\n-a\n+d: light\nb: place.scale 1,1,1 -> 2,2,2");
+    assert_eq!(say(&mut d, &mut e, "try 3t add c light"), "+c: light");
+    assert_eq!(say(&mut d, &mut e, "copy b b9 place.position=1,2,3 place.scale=2,2,2; get b9.place.position; del b9"), "+b9\n1,2,3\n-1");
     assert_eq!(say(&mut d, &mut e, "try { load x }"), "ERROR only edits can be tried, not 'load'");
 }
 

@@ -199,7 +199,7 @@ impl Game {
             self.world.find(from)?;
         }
         let reply = self.promise();
-        self.shots.push(Shot { reply, from: from.into(), width: 256, names: false, in_words: true });
+        self.shots.push(Shot { reply, from: from.into(), width: 480, names: false, in_words: true });
         Ok(reply)
     }
 

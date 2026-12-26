@@ -74,6 +74,14 @@ pub fn changes(world: &World, known: &mut Option<World>, args: &[String]) -> Res
 /// `try 2s { set .. }`: on a copy. The game itself doesn't change.
 pub fn attempt(engine: &mut dyn Engine, args: &[String]) -> Result<String> {
     let usage = "write: try 2s { COMMANDS }";
+    // A single edit needs no braces.
+    let is_plain = |i: usize| args.get(i).is_some_and(|w| matches!(w.as_str(), "set" | "add" | "del" | "copy" | "rename"));
+    let joined = (0..2).find(|i| is_plain(*i)).map(|i| args[i..].join(" "));
+    let args = match &joined {
+        Some(edit) if is_plain(0) => &[edit.clone()][..],
+        Some(edit) => &[args[0].clone(), edit.clone()][..],
+        None => args,
+    };
     let (count, text) = match args {
         [time, text] => (ticks(time).ok_or(usage)?, text),
         [text] => (0, text),

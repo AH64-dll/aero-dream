@@ -242,15 +242,17 @@ fn del(world: &mut World, args: &[String], parts: &mut Vec<Back>) -> Result<Stri
 
 /// `copy crate 5 by 2,0,0`: five more, each two metres on.
 fn copy(world: &mut World, args: &[String], parts: &mut Vec<Back>) -> Result<String> {
-    let usage = "write: copy ENTITY COUNT by X,Y,Z";
+    let usage = "write: copy NAME COUNT by X,Y,Z, or: copy NAME NEW place.position=X,Y,Z";
     let from = world.find(args.first().ok_or(usage)?)?;
-    let count = args.get(1).map_or(Ok(1), |n| n.parse::<usize>().map_err(|_| usage))?;
+    // One with a name of its own, and with what is different about it.
+    let new = args.get(1).filter(|n| n.parse::<usize>().is_err() && *n != "by" && !n.contains('='));
+    let count = if new.is_some() { 1 } else { args.get(1).filter(|n| !n.contains('=')).map_or(Ok(1), |n| n.parse::<usize>().map_err(|_| usage))? };
     if count > MOST_COPIES {
         return Err(format!("at most {MOST_COPIES} copies"));
     }
     let step = args.iter().position(|a| a == "by").and_then(|i| args.get(i + 1)).map(String::as_str);
     let (name, components) = (world.name(from), keep(world, from)?);
-    let base = if name.starts_with('#') { "copy".to_string() } else { name };
+    let base = new.cloned().unwrap_or(if name.starts_with('#') { "copy".to_string() } else { name });
     let mut names = Vec::new();
     for i in 1..=count {
         let e = world.spawn(Some(&base));
@@ -258,6 +260,10 @@ fn copy(world: &mut World, args: &[String], parts: &mut Vec<Back>) -> Result<Str
         fill(world, e, &components)?;
         for _ in 0..if step.is_some() { i } else { 0 } {
             assign(world, e, "place", &format!("position+={}", step.unwrap_or("0,0,0")), &mut Vec::new())?;
+        }
+        for (to, value) in args[1..].iter().filter_map(|a| a.split_once('=')) {
+            let (component, field) = to.split_once('.').ok_or(usage)?;
+            assign(world, e, component, &format!("{field}={value}"), &mut Vec::new())?;
         }
         names.push(world.name(e));
     }

@@ -12,7 +12,7 @@ pub const VERBS: [(&str, &str, &str); 18] = [
     ("set", "set NAME.COMPONENT.FIELD=VALUE..", "or NAME.COMPONENT FIELD=VALUE FIELD=VALUE... Also += -= *=. Names may hold *"),
     ("add", "add NAME COMPONENT FIELD=VALUE.. COMPONENT..", "new entity, or more for an old one"),
     ("del", "del NAME|NAME.COMPONENT..", "remove"),
-    ("copy", "copy NAME COUNT by X,Y,Z", "more of the same, in a row"),
+    ("copy", "copy NAME COUNT by X,Y,Z", "more of the same, in a row. Or one: copy NAME NEW place.position=1,0,2"),
     ("rename", "rename OLD NEW", ""),
     ("undo", "undo", "your last edit"),
     ("keep", "keep", "writes everybody's edits into start.aero, so that they are there next time"),
