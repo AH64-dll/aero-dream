@@ -11,10 +11,14 @@ pub struct Look {
     pub glow: f32,
     /// How much light goes through, like glass.
     pub clear: f32,
+    /// A clear layer on top, soft fibres, and light that goes in and comes out elsewhere.
+    pub coat: f32,
+    pub fuzz: f32,
+    pub waxy: f32,
 }
 
 const fn matt(r: f32, g: f32, b: f32, rough: f32) -> Look {
-    Look { color: [r, g, b], rough, metal: 0.0, glow: 0.0, clear: 0.0 }
+    Look { color: [r, g, b], rough, metal: 0.0, glow: 0.0, clear: 0.0, coat: 0.0, fuzz: 0.0, waxy: 0.0 }
 }
 
 const fn metal(r: f32, g: f32, b: f32, rough: f32) -> Look {
@@ -25,18 +29,30 @@ const fn glass(r: f32, g: f32, b: f32) -> Look {
     Look { clear: 0.9, ..matt(r, g, b, 0.05) }
 }
 
+const fn waxy(waxy: f32, look: Look) -> Look {
+    Look { waxy, ..look }
+}
+
+const fn fuzzy(fuzz: f32, look: Look) -> Look {
+    Look { fuzz, ..look }
+}
+
+const fn coated(look: Look) -> Look {
+    Look { coat: 1.0, ..look }
+}
+
 /// Every word that `mat` knows.
-pub const LOOKS: [(&str, Look); 32] = [
+pub const LOOKS: [(&str, Look); 40] = [
     ("default", matt(0.8, 0.8, 0.8, 0.6)),
     ("wood", matt(0.36, 0.19, 0.08, 0.7)),
     ("wood_dark", matt(0.13, 0.06, 0.03, 0.6)),
     ("oak", matt(0.45, 0.27, 0.12, 0.65)),
     ("bark", matt(0.12, 0.08, 0.05, 0.95)),
-    ("leaf", matt(0.09, 0.24, 0.04, 0.75)),
-    ("grass", matt(0.12, 0.27, 0.05, 0.9)),
+    ("leaf", waxy(0.6, matt(0.09, 0.24, 0.04, 0.6))),
+    ("grass", waxy(0.4, matt(0.12, 0.27, 0.05, 0.9))),
     ("dirt", matt(0.17, 0.1, 0.05, 0.95)),
     ("sand", matt(0.6, 0.45, 0.26, 0.95)),
-    ("snow", matt(0.88, 0.91, 0.95, 0.8)),
+    ("snow", waxy(0.3, matt(0.88, 0.91, 0.95, 0.8))),
     ("stone", matt(0.32, 0.31, 0.29, 0.85)),
     ("concrete", matt(0.45, 0.44, 0.42, 0.9)),
     ("asphalt", matt(0.05, 0.05, 0.055, 0.9)),
@@ -44,11 +60,19 @@ pub const LOOKS: [(&str, Look); 32] = [
     ("plaster", matt(0.75, 0.7, 0.6, 0.9)),
     ("roof", matt(0.3, 0.08, 0.04, 0.75)),
     ("clay", matt(0.48, 0.18, 0.08, 0.8)),
-    ("cloth", matt(0.42, 0.05, 0.06, 0.95)),
+    ("cloth", fuzzy(0.35, matt(0.42, 0.05, 0.06, 0.95))),
     ("leather", matt(0.17, 0.07, 0.03, 0.55)),
     ("rubber", matt(0.02, 0.02, 0.02, 0.85)),
     ("plastic", matt(0.8, 0.8, 0.8, 0.35)),
     ("red_paint", matt(0.55, 0.03, 0.02, 0.35)),
+    ("car_paint", coated(Look { metal: 0.6, ..matt(0.5, 0.02, 0.02, 0.45) })),
+    ("varnish", coated(matt(0.3, 0.13, 0.05, 0.5))),
+    ("velvet", fuzzy(1.0, matt(0.2, 0.01, 0.04, 1.0))),
+    ("moss", fuzzy(0.6, matt(0.08, 0.14, 0.02, 1.0))),
+    ("skin", waxy(0.35, matt(0.62, 0.34, 0.24, 0.5))),
+    ("wax", waxy(1.0, matt(0.85, 0.75, 0.55, 0.45))),
+    ("marble", waxy(0.3, matt(0.82, 0.8, 0.77, 0.2))),
+    ("jade", waxy(0.7, matt(0.12, 0.42, 0.22, 0.25))),
     ("iron", metal(0.3, 0.29, 0.28, 0.5)),
     ("steel", metal(0.56, 0.57, 0.58, 0.28)),
     ("chrome", metal(0.7, 0.7, 0.7, 0.05)),
@@ -71,13 +95,14 @@ fn color(word: &str) -> Option<[f32; 3]> {
             _ => None,
         };
     }
-    let mut parts = word.split(',').map(|p| p.parse::<f32>().ok().filter(|v| (0.0..=1.0).contains(v)));
+    let mut parts = word.split(',').map(|p| p.parse::<f32>().ok().filter(|v| (0.0..=1.0).contains(v)).map(|v| aero_math::powf(v, 2.2)));
     let rgb = [parts.next()??, parts.next()??, parts.next()??];
     parts.next().is_none().then_some(rgb)
 }
 
 /// The words after `mat` that change a material, with the most that each can be.
-pub(crate) const CHANGES: [(&str, f32); 4] = [("rough", 1.0), ("metal", 1.0), ("glow", 1000.0), ("clear", 1.0)];
+pub(crate) const CHANGES: [(&str, f32); 7] =
+    [("rough", 1.0), ("metal", 1.0), ("glow", 1000.0), ("clear", 1.0), ("coat", 1.0), ("fuzz", 1.0), ("waxy", 1.0)];
 
 /// Reads a material as a [`crate::ShapePart`] has it.
 pub fn look(material: &str) -> Result<Look, String> {
@@ -95,7 +120,10 @@ pub fn look(material: &str) -> Result<Look, String> {
             "rough" => out.rough = value,
             "metal" => out.metal = value,
             "glow" => out.glow = value,
-            _ => out.clear = value,
+            "clear" => out.clear = value,
+            "coat" => out.coat = value,
+            "fuzz" => out.fuzz = value,
+            _ => out.waxy = value,
         }
     }
     Ok(out)

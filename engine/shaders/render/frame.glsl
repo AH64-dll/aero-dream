@@ -65,6 +65,10 @@ struct Material {
     uint shine_image;
     uint flags;
     uint first_look;    // of ground: the first of its eight materials
+    float coat;         // a clear layer on top
+    float coat_rough;
+    float fuzz;         // soft fibres
+    float waxy;         // light goes in and comes out elsewhere
 };
 const uint GRID = 1, HOLES = 2, THIN = 4, GROUND = 8;
 
@@ -155,7 +159,7 @@ layout(buffer_reference, scalar) readonly buffer Frame {
     uint pyramid_mips;
     uint color;         // rgb is the root of the surface, a is metal
     uint normal;        // xyz, and roughness
-    uint motion;
+    uint motion;        // xy, and in z how far rays start above the surface
     uint light;
     uint history;
     uint sky;
@@ -194,7 +198,7 @@ layout(buffer_reference, scalar) readonly buffer Frame {
     float fog_thins;    // how much thinner fog gets with each metre of height
 };
 
-const uint FIRST_FRAME = 1;
+const uint FIRST_FRAME = 1, RICH = 2;
 // Smoother surfaces than the first mirror with rays of their own, rougher ones than the last guess from gathered light.
 const float MIRROR_START = 0.32, MIRROR_END = 0.42;
 
@@ -205,6 +209,18 @@ vec3 place(vec4 rows[3], vec3 p) {
 vec3 turn(vec4 rows[3], vec3 d) {
     return vec3(dot(rows[0].xyz, d), dot(rows[1].xyz, d), dot(rows[2].xyz, d));
 }
+
+// What more than colour, normal and roughness a pixel's surface has. Only asked where some material has any of it.
+struct Rich { float coat; float coat_rough; float fuzz; float waxy; };
+Rich rich_at(Frame f, ivec2 pixel) {
+    if ((f.flags & RICH) == 0u) return Rich(0.0, 0.0, 0.0, 0.0);
+    uint owner = texelFetch(texture_ids[f.visible], pixel, 0).x;
+    if (owner == 0u) return Rich(0.0, 0.0, 0.0, 0.0);
+    Material m = f.materials.at[f.instances.at[owner - 1u].material];
+    return Rich(m.coat, m.coat_rough, m.fuzz, m.waxy);
+}
+// How rough the outermost layer is, which is the one that mirrors.
+float outer_rough(Rich rich, float rough) { return rich.coat > 0.0 ? rich.coat_rough : rough; }
 
 // Unit vectors as two 16-bit numbers on an unfolded octahedron.
 vec3 unfold(uint packed) {

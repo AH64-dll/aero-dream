@@ -121,6 +121,8 @@ pub(crate) struct Kept {
     /// The first of the ground's materials.
     first_look: Option<u32>,
     pub has_glass: bool,
+    /// Some material has a coat, fuzz or wax.
+    pub has_rich: bool,
     rays: Shelf<RayInstance>,
     ray_count: usize,
     ray_scene: Option<Structure>,
@@ -278,7 +280,8 @@ impl Kept {
         (self.things.clear(), self.slots.clear(), self.free.clear(), self.forms.clear(), self.warm.clear(), self.lively.clear(), self.scattered.clear());
         (self.instances.clear(), self.chunks.clear(), self.meshes.clear(), self.materials.clear(), self.rays.clear());
         (self.owners.clear(), self.structures.clear(), self.sources.clear(), self.known.clear(), self.pictured.clear(), self.others.clear());
-        (self.steady_clusters, self.clusters, self.first_look, self.has_glass, self.ray_count) = (0, 0, None, false, usize::MAX);
+        (self.steady_clusters, self.clusters, self.first_look, self.ray_count) = (0, 0, None, usize::MAX);
+        (self.has_glass, self.has_rich) = (false, false);
         for item in &scene.things.items {
             self.enlist(item.entity.index);
         }
@@ -501,6 +504,7 @@ impl Kept {
         let number = self.materials.all.len() as u32;
         let (data, has_images) = r.material(scene, source, self.name(scene, source.1));
         self.has_glass |= data.clear > 0.0;
+        self.has_rich |= data.is_rich();
         self.materials.all.push(data);
         self.materials.steady = self.materials.all.len();
         self.sources.push(source);
@@ -535,6 +539,7 @@ impl Kept {
         }
         self.materials.dirty.push(number);
         self.has_glass |= new.clear > 0.0;
+        self.has_rich |= new.is_rich();
         if old.flags != new.flags || old.clear != new.clear {
             for i in 0..self.instances.steady {
                 if self.instances.all[i].material == number {

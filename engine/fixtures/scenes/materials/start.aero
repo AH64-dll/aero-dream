@@ -1,0 +1,19 @@
+# Coats and fuzz: plain, varnished, car paint, matt, velvet. To the left, against the sun, waxy things: a leaf beside
+# a card, a candle, marble, an ear, jade. `shot against` sees those.
+add sun sky hour=17 clouds=0.1 look
+add floor place position=0,-0.5,0 scale=60,1,60 model shape=box material color=0.45,0.44,0.42 roughness=0.85 body kind=0
+add plain place position=-3,0.7,0 scale=1.4,1.4,1.4 model shape=sphere material color=0.6,0.1,0.08 roughness=0.6
+add varnish place position=-1.4,0.7,0 scale=1.4,1.4,1.4 model shape=sphere material color=0.6,0.1,0.08 roughness=0.6 coat=1
+add paint place position=0.2,0.7,0 scale=1.4,1.4,1.4 model shape=sphere material color=0.1,0.3,0.75 roughness=0.45 metal=0.7 coat=1
+add matt place position=1.8,0.7,0 scale=1.4,1.4,1.4 model shape=sphere material color=0.4,0.08,0.3 roughness=1
+add velvet place position=3.4,0.7,0 scale=1.4,1.4,1.4 model shape=sphere material color=0.4,0.08,0.3 roughness=1 fuzz=1
+add leaf place position=-9,1.4,2 rotation=70,10 scale=1,1.2,0.01 model shape=box material color=0.3,0.6,0.15 roughness=0.6 waxy=0.7
+add card place position=-9,1.4,0.9 rotation=70,10 scale=1,1.2,0.01 model shape=box material color=0.3,0.6,0.15 roughness=0.6
+add candle place position=-9,0.6,0 scale=0.2,1.2,0.2 model shape=cylinder material color=0.95,0.85,0.65 roughness=0.5 waxy=1
+add ring place position=-9,0.6,-0.8 rotation=90 model shape="torus 0.35 0.08 rot 90 0 0 mat marble"
+add ear place position=-9,0.6,-1.7 scale=0.1,1.1,0.8 model shape=sphere material color=0.8,0.6,0.5 roughness=0.5 waxy=0.4
+add jade place position=-9,0.4,-2.6 scale=0.8,0.8,0.8 model shape="sphere 0.5 mat jade"
+add lit place position=-8.6,0.5,-3.6 scale=0.3,1,0.3 model shape=cylinder material color=0.95,0.85,0.65 roughness=0.5 waxy=1
+add bulb place position=-9,0.8,-3.6 light power=60 reach=6
+add against place position=-5,1.2,-0.8 rotation=90,-8 camera rank=-1
+add player place position=0.2,1.7,6 rotation=0,-8 camera controls

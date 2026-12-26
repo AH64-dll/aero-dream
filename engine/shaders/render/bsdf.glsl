@@ -13,6 +13,43 @@ vec3 surface(vec3 n, vec3 v, vec3 l, vec3 matt, vec3 shine, float rough) {
     return (matt / PI * (1.0 - fresnel) + fresnel * d * g) * nl;
 }
 
+// How much of the light a matt surface takes from a direction: `nl` is the cosine, below 0 on the far side. In waxy ones
+// light wanders around, so that it also comes out where it doesn't arrive. How far it gets is not in here.
+float taken(float nl, float waxy) {
+    return max(nl, 0.0) * (1.0 - 0.5 * waxy) + 0.25 * waxy * (1.0 + max(-nl, 0.0));
+}
+// The part of light that gets through so many metres of it.
+float wanders(float thick, float waxy) { return exp(-thick / (0.1 * waxy + 1e-4)); }
+
+// The same as `surface`, with everything that materials can have on top.
+vec3 surface_rich(vec3 n, vec3 v, vec3 l, vec3 matt, vec3 shine, float rough, Rich rich) {
+    float at = dot(n, l), nl = clamp(at, 0.0, 1.0), nv = max(dot(n, v), 1e-3);
+    vec3 result = surface(n, v, l, matt, shine * (1.0 - 0.7 * rich.fuzz), rough);
+    if (rich.waxy > 0.0) {
+        // Light that went a long way inside has more of its colour.
+        float most = max(max(matt.r, matt.g), max(matt.b, 1e-4));
+        vec3 deep = mix(matt, matt * matt / most, clamp(0.5 - at, 0.0, 1.0));
+        result += (taken(at, rich.waxy) * deep - nl * matt) / PI * (1.0 - shine);
+    }
+    if (nl <= 0.0) return max(result, vec3(0));
+    vec3 h = normalize(v + l);
+    float nh = clamp(dot(n, h), 0.0, 1.0), lh = clamp(dot(l, h), 0.0, 1.0);
+    if (rich.fuzz > 0.0) {
+        // Fibres stand up, so they shine where the surface is seen from the side.
+        float side = sqrt(max(1.0 - nh * nh, 0.0));
+        result += sqrt(matt) * (rich.fuzz * 0.6 * (2.0 + 1.0 / 0.4) * pow(side, 1.0 / 0.4) / (2.0 * PI) / (4.0 * (nl + nv - nl * nv)) * nl);
+    }
+    if (rich.coat > 0.0) {
+        float a = rich.coat_rough * rich.coat_rough, a2 = a * a;
+        float d = a2 / (PI * pow((nh * a2 - nh) * nh + 1.0, 2.0));
+        float g = 0.5 / max(nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2), 1e-5);
+        float back = rich.coat * (0.04 + 0.96 * pow(1.0 - lh, 5.0));
+        // The layer below gets what the coat doesn't mirror.
+        result = result * (1.0 - back) + back * d * g * nl;
+    }
+    return max(result, vec3(0));
+}
+
 // How much a surface mirrors of light from everywhere.
 vec3 mirrored(vec3 shine, float rough, float nv) {
     vec4 e = rough * vec4(-1, -0.0275, -0.572, 0.022) + vec4(1, 0.0425, 1.04, -0.04);

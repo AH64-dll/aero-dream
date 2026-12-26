@@ -14,7 +14,7 @@ void main() {
     if (any(greaterThanEqual(pixel, ivec2(f.size)))) return;
     float depth = texelFetch(textures[f.depth], pixel, 0).r;
     vec4 normal_rough = texelFetch(textures[f.normal], pixel, 0);
-    float rough = normal_rough.w;
+    float rough = outer_rough(rich_at(f, pixel), normal_rough.w);
     if (depth <= 0.0 || rough > MIRROR_END) {
         imageStore(images[push.to], pixel, vec4(0));
         return;
@@ -40,9 +40,7 @@ void main() {
         way = reflect(-v, a * h.x + b * h.y + n * h.z);
     }
     if (dot(way, n) < 0.01) way = normalize(way + n * (0.02 - dot(way, n)));
-    uvec2 owner = texelFetch(texture_ids[f.visible], pixel, 0).xy;
-    Instance instance = f.instances.at[owner.x - 1u];
-    float off = 0.002 + 0.0007 * (f.flat_height > 0.0 ? f.flat_height : distance(at, f.eye)) + f.meshes.at[instance.mesh].ray_error * instance.size;
+    float off = texelFetch(textures[f.motion], pixel, 0).z;
     vec3 from = at + n * off, came;
     Hit hit;
     if (trace(f, from, way, 500.0, hit)) {

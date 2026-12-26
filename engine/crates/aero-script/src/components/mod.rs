@@ -50,6 +50,12 @@ component! {
         image: Text = Text(0);
         /// How often the image repeats per metre.
         repeat: Vec2 = Vec2::ONE, 0.001..=1000.0;
+        /// A clear smooth layer on top: varnish, car paint, wet things. It mirrors, whatever is below.
+        coat: f32 = 0.0, 0.0..=1.0;
+        /// Soft fibres that shine at the edges: velvet, cloth, moss.
+        fuzz: f32 = 0.0, 0.0..=1.0;
+        /// Light goes into it and comes out elsewhere: leaves, skin, wax, marble, snow. Thin parts glow against the light.
+        waxy: f32 = 0.0, 0.0..=1.0;
     }
 
     /// A lamp. The sun is the light of kind 2.

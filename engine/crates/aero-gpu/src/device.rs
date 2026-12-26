@@ -22,13 +22,15 @@ pub struct Options {
     pub prefer: Prefer,
     /// Report wrong use of Vulkan. Needs the Khronos validation layer. `messages` counts what it says.
     pub validate: bool,
+    /// As on a card that can't trace rays.
+    pub no_rays: bool,
     /// Extensions that the window needs, from `Window::extensions`.
     pub extensions: Vec<String>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { prefer: Prefer::Fast, validate: false, extensions: Vec::new() }
+        Self { prefer: Prefer::Fast, validate: false, no_rays: false, extensions: Vec::new() }
     }
 }
 
@@ -234,7 +236,8 @@ impl Gpu {
                 Err(why) => refused.push(why),
             }
         }
-        let best = best.ok_or_else(|| format!("no usable GPU: {}", refused.join("; ")))?;
+        let mut best = best.ok_or_else(|| format!("no usable GPU: {}", refused.join("; ")))?;
+        best.rays &= !options.no_rays;
         let device = create_device(&it, &best, !options.extensions.is_empty())?;
         let dt = DeviceTable::load(|name| match CString::new(name) {
             Ok(name) => (it.get_device_proc_addr)(device, name.as_c_str().as_ptr()),

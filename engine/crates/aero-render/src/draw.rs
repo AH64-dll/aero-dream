@@ -274,6 +274,7 @@ impl Renderer {
                 out.shine = Vec3::from_array(m.emissive) * (m.emissive_strength * SHINE);
                 (out.roughness, out.metal, out.cutoff) = (m.roughness, m.metallic, m.alpha_cutoff);
                 out.clear = m.transmission;
+                (out.coat, out.coat_rough, out.fuzz, out.waxy) = (m.clearcoat, m.clearcoat_roughness.clamp(0.045, 0.3), m.fuzz, m.waxy);
                 out.flags |= match m.alpha_mode {
                     1 => HOLES,
                     2 => THIN,
@@ -515,7 +516,7 @@ impl Renderer {
             number: targets.frames,
             light_count: lights.len() as u32,
             chunk_count: lists_at.chunk_count,
-            flags: if targets.frames == 0 { FIRST_FRAME } else { 0 },
+            flags: if targets.frames == 0 { FIRST_FRAME } else { 0 } | if kept.has_rich { RICH } else { 0 },
             most_clusters: lists.room,
             cascades: squares.map(|s| Vec4::new(s.1, s.2, 0.0, 0.0)),
             meshes: lists_at.meshes,

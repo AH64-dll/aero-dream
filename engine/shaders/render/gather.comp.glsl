@@ -29,9 +29,7 @@ void main() {
     float r = sqrt(high);
     sides(n, a, b);
     vec3 way = normalize(a * (cos(turn) * r) + b * (sin(turn) * r) + n * sqrt(max(1.0 - high, 1e-4)));
-    uvec2 owner = texelFetch(texture_ids[f.visible], pixel, 0).xy;
-    Instance instance = f.instances.at[owner.x - 1u];
-    float off = 0.002 + 0.0007 * (f.flat_height > 0.0 ? f.flat_height : distance(at, f.eye)) + f.meshes.at[instance.mesh].ray_error * instance.size;
+    float off = texelFetch(textures[f.motion], pixel, 0).z;
     vec3 from = at + n * off, came;
     Hit hit;
     if (trace(f, from, way, 300.0, hit)) {

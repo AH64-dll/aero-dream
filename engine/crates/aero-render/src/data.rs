@@ -54,7 +54,21 @@ pub struct MaterialData {
     pub images: [u32; 4],
     pub flags: u32,
     pub pad: u32,
+    pub coat: f32,
+    pub coat_rough: f32,
+    pub fuzz: f32,
+    pub waxy: f32,
 }
+
+impl MaterialData {
+    /// Whether the passes that light it must look at more than its colour, normal and roughness.
+    pub fn is_rich(&self) -> bool {
+        self.coat > 0.0 || self.fuzz > 0.0 || self.waxy > 0.0
+    }
+}
+
+/// How rough the clear layer of varnish is, unless a file says otherwise.
+pub const COAT_ROUGH: f32 = 0.07;
 
 /// A floor without a material of its own shows metres.
 pub const GRID: u32 = 1;
@@ -198,6 +212,8 @@ pub struct LookData {
 }
 
 pub const FIRST_FRAME: u32 = 1;
+/// Some material has a coat, fuzz or wax.
+pub const RICH: u32 = 2;
 
 pub fn rows(m: &Mat4) -> Rows {
     let t = m.transpose();

@@ -1,7 +1,7 @@
 //! Where things are and what they look like, kept from tick to tick. Each update looks at the world's rows and does
 //! work only for those that are different, and it writes down what those were. So a view can follow without looking
 //! at everything either.
-use crate::data::{MaterialData, GRID, THIN};
+use crate::data::{MaterialData, COAT_ROUGH, GRID, THIN};
 use crate::ground::{LAYERS, LOOKS};
 use crate::scene::light;
 use aero_math::{Affine, Vec3, Vec4};
@@ -458,6 +458,10 @@ impl Things {
                 roughness: m.roughness,
                 metal: m.metal,
                 clear: m.clear,
+                coat: m.coat,
+                coat_rough: COAT_ROUGH,
+                fuzz: m.fuzz,
+                waxy: m.waxy,
                 repeat: m.repeat,
                 cutoff: 0.5,
                 flags: if key.is_floor && own.is_none() { GRID } else { 0 } | if t[3] < 0.999 { THIN } else { 0 },

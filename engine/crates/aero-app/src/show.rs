@@ -59,7 +59,7 @@ impl Show {
         let [w, h] = setup.size;
         let window = if setup.hidden { None } else { Some(Window::open(&setup.title, w, h)?) };
         let extensions = window.as_ref().map_or(Ok(Vec::new()), |w| w.extensions())?;
-        let mut gpu = Gpu::new(&Options { prefer, validate: setup.validate, extensions })?;
+        let mut gpu = Gpu::new(&Options { prefer, validate: setup.validate, no_rays: setup.no_rays, extensions })?;
         let screen = match &window {
             Some(window) => {
                 let surface = window.surface(gpu.instance())?;

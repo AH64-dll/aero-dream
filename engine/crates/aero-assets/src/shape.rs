@@ -40,6 +40,10 @@ pub(crate) fn model(shape: &NamedShape) -> Result<Model, String> {
             emissive: if l.glow > 0.0 { color } else { Vec3::ZERO },
             emissive_strength: l.glow,
             transmission: l.clear,
+            clearcoat: l.coat,
+            clearcoat_roughness: 0.07,
+            sheen_color: Vec3::splat(l.fuzz),
+            waxy: l.waxy,
             ..Default::default()
         });
     }
