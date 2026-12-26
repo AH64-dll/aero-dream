@@ -30,3 +30,10 @@
 - `picked.glsl`: how to list pixels first and trace only for those. `air_busy.comp` does the same for blocks of smoke.
 - Scenes: `fixtures/scenes/tank` and `weather` are new. A shader file that is included twice counts once.
 - Unsure whether a change made something slower? `perf` after `play wait 2s` as player, twice, on a quiet machine. Others measure at the same time as you: repeat before you believe a number.
+
+## New since round six
+- Hits: `aero_game::Hits` lists what hit what in this tick with materials (`STUFF`, `body made=metal`). Sound and effects already use it.
+- `scripts/fuzz_live.py GAME fast SEED ROUNDS` throws random commands at a game. Folder of a run: `/tmp/aero-fuzz/GAME-SEED`. Use seeds above 1000, so that nobody overwrites the runs of others.
+- When the card is full, allocations fall back to slower memory. `build` of ray structures works in groups of 64 MB.
+- The shared tree must build all the time: if your change spans several crates, make it in one go. Others wait for you.
+- Pictures lie if they come from an old program. Before you take the last ones, say in the notes which commit and which files they show.
