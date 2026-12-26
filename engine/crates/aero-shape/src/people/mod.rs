@@ -6,6 +6,7 @@
 //! let body = build_body_from_words("humanoid height=1.8 female", 1).unwrap();
 //! assert!(body.mesh.tri_count() > 200);
 //! ```
+pub mod anatomy;
 pub mod clothes;
 pub mod hair_cards;
 pub mod head_mesh;
@@ -19,6 +20,7 @@ pub mod tex_common;
 pub mod tex_head;
 pub mod tex_parts;
 
+pub use anatomy::{anchors_for, measures_for, slice_bounds, BodyAnchors, BodyMeasures, ARM_REST_FROM_VERT, ELBOW_REST_BEND};
 pub use human::{build_humanoid_body, build_humanoid_core_mesh, eval_humanoid_sdf};
 pub use human_details::{
     HUMANOID_BONE_COUNT, B_EYE_L, B_EYE_R, B_EYELID_L, B_EYELID_R, B_FINGERS_L, B_FINGERS_R,
@@ -34,7 +36,7 @@ pub use spec::{
     HumanoidSpec, QuadKind, QuadrupedSpec,
 };
 pub use tex_common::PaintedTex;
-pub use tex_head::{head_uv, paint_head_texture};
+pub use tex_head::{head_uv, paint_head_texture, paint_head_with, HeadRow};
 pub use tex_parts::{
     paint_cloth_texture, paint_eye_texture, paint_hair_texture, paint_leather_texture,
     paint_metal_texture, paint_skin_texture,

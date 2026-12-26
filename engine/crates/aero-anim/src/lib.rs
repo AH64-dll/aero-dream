@@ -37,13 +37,14 @@ pub use blend::{
 };
 pub use blend_space::{BlendSpace1D, BlendSpace2D, SyncGroup};
 pub use character::{
-    apply_foot_ik_and_hip_drop, apply_look_at_chain, blink_amount, bone_deltas_from_pose,
-    evaluate_humanoid, find_joint_by_name, find_joint_chain, humanoid_skeleton, humanoid_stride,
-    match_locomotion_clips, measure_foot_slide_mm, AutoClips, HumanoidGait, HUMANOID_BONES,
-    H_EYE_L, H_EYE_R, H_EYELID_L, H_EYELID_R, H_FINGERS_L, H_FINGERS_R, H_FOOT_L, H_FOOT_R,
-    H_FOREARM_L, H_FOREARM_R, H_HAIR, H_HAND_L, H_HAND_R, H_HEAD, H_JAW, H_PELVIS, H_SHIN_L, H_SHIN_R,
-    H_SOLE_L, H_SOLE_R, H_THIGH_L, H_THIGH_R, H_THUMB_L, H_THUMB_R, H_TORSO, H_UPPER_ARM_L,
-    H_UPPER_ARM_R,
+    apply_foot_ik_and_hip_drop, apply_look_at_chain, arm_rot_apose, blink_amount,
+    bone_deltas_from_pose, elbow_rot_apose, evaluate_humanoid, find_joint_by_name,
+    find_joint_chain, humanoid_skeleton, humanoid_skeleton_from_anchors, humanoid_stride,
+    match_locomotion_clips, measure_foot_slide_mm, AutoClips, HumanoidGait, APOSE_ARM_FROM_VERT,
+    APOSE_ELBOW_BEND, HUMANOID_BONES, H_EYE_L, H_EYE_R, H_EYELID_L, H_EYELID_R, H_FINGERS_L,
+    H_FINGERS_R, H_FOOT_L, H_FOOT_R, H_FOREARM_L, H_FOREARM_R, H_HAIR, H_HAND_L, H_HAND_R,
+    H_HEAD, H_JAW, H_PELVIS, H_SHIN_L, H_SHIN_R, H_SOLE_L, H_SOLE_R, H_THIGH_L, H_THIGH_R,
+    H_THUMB_L, H_THUMB_R, H_TORSO, H_UPPER_ARM_L, H_UPPER_ARM_R,
 };
 pub use moves::{evaluate_move, move_info, MOVE_NAMES};
 pub use quadruped::{

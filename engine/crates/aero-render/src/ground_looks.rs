@@ -6,13 +6,13 @@ use aero_math::{Vec2, Vec3, Vec4};
 /// The looks in the order that `GroundSquare::looks` has them. An entity called `ground-NAME` with a material
 /// replaces one.
 pub const LOOKS: [(&str, Vec3, f32); LAYERS] = [
-    ("grass", Vec3::new(0.068, 0.118, 0.028), 0.92),
-    ("dirt", Vec3::new(0.165, 0.112, 0.068), 0.95),
-    ("rock", Vec3::new(0.195, 0.185, 0.172), 0.84),
+    ("grass", Vec3::new(0.056, 0.092, 0.021), 0.92),
+    ("dirt", Vec3::new(0.145, 0.102, 0.062), 0.95),
+    ("rock", Vec3::new(0.132, 0.135, 0.140), 0.84),
     ("sand", Vec3::new(0.460, 0.365, 0.225), 0.93),
     ("snow", Vec3::new(0.760, 0.825, 0.925), 0.56),
     ("mud", Vec3::new(0.080, 0.056, 0.036), 0.56),
-    ("road", Vec3::new(0.125, 0.115, 0.105), 0.85),
+    ("road", Vec3::new(0.118, 0.092, 0.062), 0.88),
     ("river", Vec3::new(0.105, 0.098, 0.085), 0.50),
 ];
 

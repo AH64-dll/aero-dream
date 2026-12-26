@@ -102,10 +102,14 @@ void main() {{
             col = vec4(ground_c, smoothstep(0.0, 0.06, t) * smoothstep(1.0, 0.34, t) * 0.5);
         }} else if (role == 3u) {{
             mode = 6u;
-            sz = gp.misc.x;
-            // Glowing steel cools from yellow to red, and flies too fast to be seen as a point.
-            col = vec4(1.0, mix(0.58, 0.10, sqrt(t)), mix(0.20, 0.01, sqrt(t)), (1.0 - t * t) * 0.95);
-            add_mix = 0.45; stretch_vel = true; stretch_k = 4.2;
+            // Integer hash avoids GPU-dependent fract(sin) while varying streak length and brightness.
+            uint sh = (slot * 747796405u) + 2891336453u;
+            sh = ((sh >> ((sh >> 28u) + 4u)) ^ sh) * 277803737u;
+            sh ^= sh >> 22u;
+            float sv = float(sh & 0xffffffu) * (1.0 / 16777216.0);
+            sz = gp.misc.x * (0.55 + 0.55 * sv);
+            col = vec4(1.0, mix(0.62, 0.12, sqrt(t)), mix(0.22, 0.02, sqrt(t)), (1.0 - t * t) * (0.48 + 0.34 * sv));
+            add_mix = 0.42; stretch_vel = true; stretch_k = 1.15 + 1.15 * sv;
         }} else if (role == 4u) {{
             mode = 12u;
             sz = gp.misc.x;
@@ -131,9 +135,11 @@ void main() {{
             stretch_vel = true; stretch_k = 3.2;
         }} else {{
             mode = 6u;
-            sz = gp.misc.x * (0.85 + 0.35 * sin(t * 18.0 + float(slot)));
-            col = vec4(1.0, mix(0.68, 0.20, t), 0.05, smoothstep(0.0, 0.06, t) * smoothstep(1.0, 0.32, t) * 0.90);
-            add_mix = 0.92; stretch_vel = false;
+            sz = gp.misc.x * (0.70 + 0.30 * sin(t * 16.0 + float(slot)));
+            // Taper embers softly past 0.7 s so smoke columns never fill with lingering yellow dots.
+            float ember_a = smoothstep(0.0, 0.05, t) * pow(smoothstep(1.0, 0.22, t), 1.45) * 0.72;
+            col = vec4(1.0, mix(0.62, 0.18, t), 0.04, ember_a);
+            add_mix = 0.88; stretch_vel = false;
         }}
     }} else if (base_mode == 1u) {{
         // Burning fire sub-roles.

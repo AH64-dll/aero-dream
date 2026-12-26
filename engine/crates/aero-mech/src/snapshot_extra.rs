@@ -29,6 +29,7 @@ fn write_pbd(w: &mut W, s: &PbdSlot) {
     w.f32(s.sys.particle_radius); w.f32(s.sys.damping);
     w.vec3(s.sys.gravity); w.vec3(s.sys.wind); w.f32(s.sys.wind_drag);
     w.u32(s.sys.iterations as u32);
+    w.u32(((s.sys.cols as u32) << 16) | (s.sys.rows as u32));
     w.u32(s.sys.positions.len() as u32);
     for i in 0..s.sys.positions.len() {
         w.vec3(s.sys.positions[i]);
@@ -58,6 +59,8 @@ fn read_pbd(r: &mut R<'_>) -> Result<PbdSlot, String> {
     let wind = r.vec3()?;
     let wind_drag = r.f32()?;
     let iterations = r.u32()? as usize;
+    let dims = r.u32()?;
+    let (cols, rows) = ((dims >> 16) as u16, (dims & 0xffff) as u16);
     let np = r.count()?;
     let mut positions = Vec::with_capacity(np);
     let mut prev_positions = Vec::with_capacity(np);
@@ -93,6 +96,7 @@ fn read_pbd(r: &mut R<'_>) -> Result<PbdSlot, String> {
         sys: PbdSystem {
             positions, prev_positions, velocities, inv_mass, links, pins,
             particle_radius, damping, gravity, wind, wind_drag, iterations,
+            cols, rows,
             filter: QueryFilter::default(),
         },
     })
@@ -243,6 +247,103 @@ fn write_rubble(m: &Mechanics, w: &mut W) {
         write_entity(w, ent);
         w.vec3(at);
     }
+    write_soft_extras(m, w);
+}
+
+fn write_soft_extras(m: &Mechanics, w: &mut W) {
+    w.u32(m.cloth_styles.len() as u32);
+    for (&k, st) in &m.cloth_styles {
+        w.u32(k); w.f32(st.hem); w.bool(st.burning); w.f32(st.burn_progress); w.u32(st.pin_mode as u32);
+    }
+    w.u32(m.rope_styles.len() as u32);
+    for (&k, st) in &m.rope_styles {
+        w.u32(k); w.u32(st.kind as u32); w.f32(st.radius); w.f32(st.twist);
+    }
+    w.u32(m.soft_slots.len() as u32);
+    for s in &m.soft_slots {
+        write_entity(w, s.entity); w.u32(s.seen);
+        w.vec3(s.half); w.f32(s.radius); w.f32(s.minor);
+        let sb = &s.sys;
+        w.u32(sb.kind as u32);
+        w.f32(sb.edge_compliance); w.f32(sb.volume_compliance); w.f32(sb.shape_stiffness);
+        w.vec3(sb.gravity); w.f32(sb.gravity_scale); w.vec3(sb.wind);
+        w.f32(sb.damping); w.u32(sb.iterations as u32); w.f32(sb.particle_radius);
+        w.u32(sb.positions.len() as u32);
+        for i in 0..sb.positions.len() {
+            w.vec3(sb.positions[i]); w.vec3(sb.prev_positions[i]);
+            w.vec3(sb.velocities[i]); w.f32(sb.inv_mass[i]); w.vec3(sb.rest_offsets[i]);
+        }
+        w.u32(sb.edges.len() as u32);
+        for &(a, b, rest) in &sb.edges { w.u32(a as u32); w.u32(b as u32); w.f32(rest); }
+        w.u32(sb.tets.len() as u32);
+        for t in &sb.tets {
+            for k in 0..4 { w.u32(t.v[k] as u32); }
+            w.f32(t.rest_volume);
+        }
+    }
+}
+
+fn read_soft_extras(m: &mut Mechanics, r: &mut R<'_>) -> Result<(), String> {
+    let mut cloth_styles = BTreeMap::new();
+    for _ in 0..r.count()? {
+        cloth_styles.insert(r.u32()?, crate::soft::ClothStyle {
+            hem: r.f32()?, burning: r.bool()?, burn_progress: r.f32()?, pin_mode: r.u32()? as u8,
+        });
+    }
+    let mut rope_styles = BTreeMap::new();
+    for _ in 0..r.count()? {
+        rope_styles.insert(r.u32()?, crate::soft::RopeStyle {
+            kind: r.u32()? as u8, radius: r.f32()?, twist: r.f32()?,
+        });
+    }
+    let mut soft_slots = Vec::new();
+    for _ in 0..r.count()? {
+        let entity = read_entity(r)?;
+        let seen = r.u32()?;
+        let half = r.vec3()?; let radius = r.f32()?; let minor = r.f32()?;
+        let kind = aero_physics::SoftKind::from_u8(r.u32()? as u8);
+        let edge_compliance = r.f32()?; let volume_compliance = r.f32()?;
+        let shape_stiffness = r.f32()?;
+        let gravity = r.vec3()?; let gravity_scale = r.f32()?; let wind = r.vec3()?;
+        let damping = r.f32()?; let iterations = r.u32()? as usize;
+        let particle_radius = r.f32()?;
+        let np = r.count()?;
+        let (mut positions, mut prev_positions, mut velocities, mut inv_mass, mut rest_offsets) = (
+            Vec::with_capacity(np), Vec::with_capacity(np), Vec::with_capacity(np),
+            Vec::with_capacity(np), Vec::with_capacity(np),
+        );
+        for _ in 0..np {
+            positions.push(r.vec3()?); prev_positions.push(r.vec3()?);
+            velocities.push(r.vec3()?); inv_mass.push(r.f32()?); rest_offsets.push(r.vec3()?);
+        }
+        let ne = r.count()?;
+        let mut edges = Vec::with_capacity(ne);
+        for _ in 0..ne {
+            let a = r.u32()? as usize; let b = r.u32()? as usize;
+            if a >= np || b >= np { return Err("soft edge out of range".into()); }
+            edges.push((a, b, r.f32()?));
+        }
+        let nt = r.count()?;
+        let mut tets = Vec::with_capacity(nt);
+        for _ in 0..nt {
+            let v = [r.u32()? as usize, r.u32()? as usize, r.u32()? as usize, r.u32()? as usize];
+            if v.iter().any(|&i| i >= np) { return Err("soft tet out of range".into()); }
+            tets.push(aero_physics::TetCell { v, rest_volume: r.f32()? });
+        }
+        soft_slots.push(crate::soft::SoftSlot {
+            entity, seen, half, radius, minor,
+            sys: aero_physics::SoftBody {
+                kind, positions, prev_positions, velocities, inv_mass, rest_offsets,
+                edges, tets, edge_compliance, volume_compliance, shape_stiffness,
+                gravity, gravity_scale, wind, damping, iterations, particle_radius,
+                filter: QueryFilter::default(),
+            },
+        });
+    }
+    m.cloth_styles = cloth_styles;
+    m.rope_styles = rope_styles;
+    m.soft_slots = soft_slots;
+    Ok(())
 }
 
 fn write_waters(w: &mut W, slots: &[WaterSlot]) {
@@ -544,6 +645,7 @@ pub(crate) fn load_extras(m: &mut Mechanics, r: &mut R<'_>) -> Result<(), String
     for _ in 0..pbn {
         pending_breaks.push((r.u32()?, read_entity(r)?, r.vec3()?));
     }
+    read_soft_extras(m, r)?;
 
     m.blast_slots = blast_slots;
     m.waves = waves;

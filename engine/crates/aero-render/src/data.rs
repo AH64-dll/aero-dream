@@ -78,6 +78,8 @@ pub const COAT_ROUGH: f32 = 0.07;
 pub const GRID: u32 = 1;
 /// Its images have a real size: a metre of them is a metre of the thing, however it is stretched.
 pub const METRIC: u32 = 16;
+/// Where the alpha of a corner's colour is 0, that colour is all there is: no material, no image.
+pub const RAW: u32 = 32;
 /// Parts of it are missing.
 pub const HOLES: u32 = 2;
 /// Some light goes through.

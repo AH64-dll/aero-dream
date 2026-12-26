@@ -142,11 +142,17 @@ impl RigData {
                 && (cooked.nodes().len() == HUMANOID_BONES + 1
                     || (cooked.skins().is_empty() && cooked.nodes().len() == 12)));
         if is_humanoid {
-            let height = match parsed {
-                Some(BodySpec::Human(h)) => h.height,
-                _ => 1.75,
+            let (skeleton, humanoid_anchors, height) = match parsed {
+                Some(BodySpec::Human(ref h)) => {
+                    let m = aero_shape::people::measures_for(h);
+                    let anc = aero_shape::people::anchors_for(&m).as_array();
+                    (aero_anim::humanoid_skeleton_from_anchors(anc), anc, h.height)
+                }
+                _ => {
+                    let (sk, anc) = humanoid_skeleton();
+                    (sk, anc, 1.75)
+                }
             };
-            let (skeleton, humanoid_anchors) = humanoid_skeleton();
             let mut bone_names = BTreeMap::new();
             for (i, n) in skeleton.names.iter().enumerate() {
                 bone_names.insert(norm(n), i);

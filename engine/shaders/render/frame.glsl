@@ -72,7 +72,7 @@ struct Material {
     float fuzz;         // soft fibres
     float waxy;         // light goes in and comes out elsewhere
 };
-const uint GRID = 1, HOLES = 2, THIN = 4, GROUND = 8, METRIC = 16;
+const uint GRID = 1, HOLES = 2, THIN = 4, GROUND = 8, METRIC = 16, RAW = 32;
 
 struct Light {
     vec3 position;

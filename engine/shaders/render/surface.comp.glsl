@@ -81,11 +81,16 @@ void main() {
         uv_x *= metres;
         uv_y *= metres;
     }
-    vec4 color = m.color;
+    vec4 color = m.color, raw = vec4(0);
     bool is_ground = (m.flags & GROUND) != 0u;
     if (uint64_t(mesh.colors) != 0 && !is_ground) {
         for (int i = 0; i < 3; i++) tone[i] = unpackUnorm4x8(mesh.colors.at[corner[i]]);
-        color *= share.x * tone[0] + share.y * tone[1] + share.z * tone[2];
+        vec4 mixed = share.x * tone[0] + share.y * tone[1] + share.z * tone[2];
+        if ((m.flags & RAW) != 0u) {
+            raw = vec4(mixed.rgb, 1.0 - mixed.a);
+            mixed.a = 1.0;
+        }
+        color *= mixed;
     }
     uint fb_cands[4];
     uint fb_count = 0u;
@@ -95,6 +100,7 @@ void main() {
         color *= sample_streamed(f, m.image, uv * m.repeat, uv_x * m.repeat, uv_y * m.repeat, rel);
         fb_cands[fb_count++] = (m.image << 8u) | rel;
     }
+    color.rgb = mix(color.rgb, raw.rgb, raw.a);
     if ((m.flags & GRID) != 0u) {
         // A quiet grid of metres, for floors that have no material yet. Lines get thinner with distance, not jagged.
         vec3 side = abs(normal);

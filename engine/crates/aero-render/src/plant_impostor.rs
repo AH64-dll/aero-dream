@@ -5,11 +5,11 @@ use crate::Result;
 use aero_assets::stream_tex::{encode_atex, AtexHeader, ATEX_FLAG_CUTOUT_ALPHA, ATEX_FLAG_SRGB};
 use aero_assets::{CookedModelData, DiskCache};
 use aero_codec::{generate_cutout_mip_chain, generate_mip_chain, MipKind, RgbaImage};
-use aero_gpu::{Commands, Format, Image, ImageDesc};
+use aero_gpu::{Commands, Image, ImageDesc};
 use aero_math::{cos, sin, Vec3, TAU};
 use std::path::{Path, PathBuf};
 
-pub const IMP_VER: u32 = 3;
+pub const IMP_VER: u32 = 7;
 pub const IMP_DIRS: usize = 8;
 pub const IMP_SPECIES: usize = 6;
 pub const IMP_CELL: usize = 128;
@@ -329,7 +329,8 @@ pub fn upload_impostor_atex(c: &mut Commands, path: &Path, srgb: bool) -> Result
     let (hdr, base_mips) = AtexHeader::read_base_from_file(path).map_err(|e| e.to_string())?;
     let mips = hdr.mip_count() as u32;
     let base_mip = hdr.base_mip;
-    let format = if srgb { Format::Rgba8Srgb } else { Format::Rgba8 };
+    let format = crate::textures::gpu_format(&hdr);
+    let _ = srgb;
     let img = c.gpu.image(&ImageDesc { width: hdr.width, height: hdr.height, mips, format, ..Default::default() })?;
     for level in 0..mips {
         let res = if level >= base_mip {

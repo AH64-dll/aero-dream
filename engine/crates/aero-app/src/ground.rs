@@ -118,7 +118,7 @@ impl Ground {
             seed: g.seed,
             pad: 0,
             heights: g.heights,
-            pad2: [0.0; 3],
+            path_mask: g.path_mask,
         }).collect();
         self.library.plants(|plan| {
             plan.entity = entity;

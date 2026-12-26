@@ -9,6 +9,7 @@ use aero_jobs::Pool;
 use crate::air_plan::AirPlan;
 use crate::ground::GroundPlan;
 use crate::plants::PlantPlan;
+use crate::soft::SoftPlan;
 use crate::trails::TrailPlan;
 use crate::water_plan::WaterPlan;
 use aero_math::{Affine, Mat4, Quat, Vec2, Vec3};
@@ -59,8 +60,23 @@ struct Inner {
     water: WaterPlan,
     ground: GroundPlan,
     plants: PlantPlan,
+    soft: SoftPlan,
+    dust: Vec<DustFilm>,
     /// Goes up when anything has changed.
     changes: u32,
+}
+
+/// A thin film of dust on whatever lies there. It isn't part of the world.
+#[derive(Clone, Copy, Debug)]
+pub struct DustFilm {
+    pub at: Vec3,
+    /// Away from the ground.
+    pub up: Vec3,
+    /// From side to side.
+    pub size: f32,
+    pub color: Vec3,
+    pub strength: f32,
+    pub seed: u32,
 }
 
 /// Something that broke: a shape whose joint `i` is its piece `i`, and what takes each from where it was in the whole
@@ -240,7 +256,7 @@ impl Library {
     }
 
     pub fn has(&self, name: &str) -> bool {
-        self.0.borrow().known.contains_key(name)
+        self.0.borrow().known.get(name).is_some_and(|k| k.model.is_some())
     }
 
     /// Everything that is broken now. `follows` says that a tick has passed since the last call.
@@ -257,6 +273,17 @@ impl Library {
             (entity.index, Broken { entity, shape, moves: before != now, before, now, stamp: own })
         }).collect();
         inner.stamp = stamp;
+    }
+
+    /// Dust that broken things left on the ground, all of it.
+    pub fn set_dust(&self, films: &[DustFilm]) {
+        let mut inner = self.0.borrow_mut();
+        inner.dust.clear();
+        inner.dust.extend_from_slice(films);
+    }
+
+    pub(crate) fn with_dust<T>(&self, f: impl FnOnce(&[DustFilm]) -> T) -> T {
+        f(&self.0.borrow().dust)
     }
 
     /// World-space bone poses `(rot, pos)` for active or standing-up ragdolls.
@@ -337,6 +364,11 @@ impl Library {
     /// The scattered plants, grass patches, walkers, and booms for foliage rendering.
     pub fn plants<T>(&self, f: impl FnOnce(&mut PlantPlan) -> T) -> T {
         f(&mut self.0.borrow_mut().plants)
+    }
+
+    /// Simulated cloth sheets, ropes, chains, cables, and deformable soft bodies.
+    pub fn soft<T>(&self, f: impl FnOnce(&mut SoftPlan) -> T) -> T {
+        f(&mut self.0.borrow_mut().soft)
     }
 
     pub(crate) fn next_ahead(&self) -> Option<String> {

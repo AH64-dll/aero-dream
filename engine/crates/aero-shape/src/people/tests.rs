@@ -122,3 +122,75 @@ fn quadruped_dog_and_horse_build_valid_watertight_bodies() {
     assert!(d_min_y.abs() < 0.04, "dog paws y={d_min_y}");
     assert!(h_min_y.abs() < 0.06, "horse hooves y={h_min_y}");
 }
+
+#[test]
+fn round8_measures_match_table_within_1cm() {
+    for words in ["humanoid male", "humanoid female", "humanoid female slim", "humanoid child"] {
+        let BodySpec::Human(spec) = parse_body_spec(words).unwrap() else { panic!() };
+        let (mesh, m, _) = human::build_humanoid_bare_mesh(&spec, 0);
+        let hx = m.hip_joint_x;
+        // A child's armpit is as high as its chest: measure just below, where only the chest is.
+        let low = if spec.is_child { 0.048 } else { 0.0 };
+        let checks = [
+            ("neck", anatomy::slice_bounds(&mesh.positions, anatomy::y_at(m.h_neck_base + m.neck_h * 0.65), 0.012, -0.15, 0.15), m.neck_w, m.neck_d),
+            ("chest", anatomy::slice_bounds(&mesh.positions, anatomy::y_at(m.h_chest - low), 0.018, -m.chest_w * 0.56, m.chest_w * 0.56), m.chest_w, m.chest_d + m.bust_proj),
+            ("waist", anatomy::slice_bounds(&mesh.positions, anatomy::y_at(m.h_waist), 0.018, -m.waist_w * 0.56, m.waist_w * 0.56), m.waist_w, m.waist_d),
+            ("hip", anatomy::slice_bounds(&mesh.positions, anatomy::y_at(m.h_hip), 0.018, -m.hip_w * 0.58, m.hip_w * 0.58), m.hip_w, m.hip_d),
+            ("thigh", anatomy::slice_bounds(&mesh.positions, anatomy::y_at(m.h_crotch - m.head_h * 0.30), 0.016, -hx - 0.12, -0.002), m.thigh_w, m.thigh_d),
+            ("knee", anatomy::slice_bounds(&mesh.positions, anatomy::y_at(m.h_knee), 0.016, -hx - 0.10, -0.002), m.knee_w, m.knee_d),
+            ("calf", anatomy::slice_bounds(&mesh.positions, anatomy::y_at(m.h_calf), 0.016, -hx - 0.10, -0.002), m.calf_w, m.calf_d),
+            ("ankle", anatomy::slice_bounds(&mesh.positions, anatomy::y_at(m.h_ankle + 0.018), 0.010, -hx - 0.08, -0.002), m.ankle_w, m.ankle_d),
+        ];
+        for (label, got, ww, wd) in checks {
+            let (mw, md) = got.expect(label);
+            assert!((mw - ww).abs() <= 0.016, "{words} {label} w={mw:.3} want={ww:.3}");
+            assert!((md - wd).abs() <= 0.012, "{words} {label} d={md:.3} want={wd:.3}");
+        }
+    }
+}
+
+#[test]
+fn round8_male_has_zero_bust_and_distinct_sex_child_specs() {
+    let BodySpec::Human(man) = parse_body_spec("humanoid male").unwrap() else { panic!() };
+    let BodySpec::Human(woman) = parse_body_spec("humanoid female").unwrap() else { panic!() };
+    let BodySpec::Human(child) = parse_body_spec("humanoid child").unwrap() else { panic!() };
+    let mm = measures_for(&man);
+    let mw = measures_for(&woman);
+    let mc = measures_for(&child);
+    assert_eq!(mm.bust_proj, 0.0);
+    assert!(mw.bust_proj > 0.02);
+    assert_eq!(mc.bust_proj, 0.0);
+    assert!(mm.bideltoid_w / mm.head_h > 1.95 && mm.bideltoid_w / mm.head_h < 2.05);
+    assert!(mw.bideltoid_w / mw.head_h > 1.65 && mw.bideltoid_w / mw.head_h < 1.75);
+    assert!((mc.heads_tall - 6.0).abs() < 0.1);
+}
+#[test]
+fn a_head_has_round_eyes_behind_open_lids() {
+    use crate::people::head_mesh::{eye_center, Sculpt, EYE_R};
+    use aero_math::Vec3;
+    for words in ["humanoid male", "humanoid female", "humanoid child", "humanoid male beard=full heavy", "humanoid female age=70"] {
+        let BodySpec::Human(spec) = parse_body_spec(words).unwrap() else { panic!() };
+        let body = human::build_humanoid_body(&spec, 0);
+        let m = measures_for(&spec);
+        // Nothing of the skin is in front of the pupils, and the ball doesn't come out of the face.
+        for side in [-1.0f32, 1.0] {
+            let eye = eye_center(side, &m);
+            let front = eye.z - EYE_R * m.head_h;
+            let ahead = body.mesh.indices.chunks(3).zip(&body.part_ids).filter(|(_, p)| **p == human_details::PMAT_HEAD as u32).any(|(t, _)| {
+                let p: Vec<Vec3> = t.iter().map(|i| body.mesh.positions[*i as usize]).collect();
+                let side_of = |a: Vec3, b: Vec3| (b.x - a.x) * (eye.y - a.y) - (b.y - a.y) * (eye.x - a.x);
+                let s = [side_of(p[0], p[1]), side_of(p[1], p[2]), side_of(p[2], p[0])];
+                (s.iter().all(|v| *v > 0.0) || s.iter().all(|v| *v < 0.0)) && p[0].z < eye.z
+            });
+            assert!(!ahead, "{words}: something covers an eye");
+            let nose = body.mesh.positions.iter().map(|p| p.z).fold(0.0, f32::min);
+            assert!(nose < front - 0.010, "{words}: the eyes come out as far as the nose");
+        }
+        // Paint and shape agree on where things are.
+        let sc = Sculpt::new(&spec, &m);
+        for (turn, v) in [(0.0f32, 0.3f32), (0.4, 0.6), (-0.9, 0.5), (1.4, 0.9), (0.3, 0.17)] {
+            let (a, b) = (sc.place(turn, v), sc.place_quick(&sc.column(turn), v));
+            assert!((a.0 - b.0).abs() < 0.004 && (a.1 - b.1).abs() < 1e-5, "{words}: {a:?} {b:?}");
+        }
+    }
+}

@@ -7,7 +7,7 @@ use aero_codec::{generate_cutout_mip_chain, generate_mip_chain, MipKind, RgbaIma
 use aero_math::{cos, sin, TAU};
 use std::path::{Path, PathBuf};
 
-const ATLAS_VER: u32 = 2;
+const ATLAS_VER: u32 = 7;
 
 /// Raw CPU copy of the foliage atlas retained briefly to bake 8-direction tree impostor atlases.
 pub struct FoliagePixels {
@@ -160,18 +160,19 @@ fn build_birch_bark() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         let v = y as f32 / sz as f32;
         for x in 0..sz {
             let u = x as f32 / sz as f32;
-            let wave = 0.04 * sin(v * TAU * 7.0 + cos(u * TAU * 2.0));
-            let stripe = sin((v + wave) * TAU * 18.0) * 0.5 + 0.5;
-            let fine = sin((v * 52.0 + u * 3.0) * TAU) * 0.5 + 0.5;
-            let n = hash((x / 16) as i32, (y / 3) as i32);
-            let n2 = hash((x / 6) as i32, (y / 2) as i32);
-            let lenticel = if n > 0.78 && stripe > 0.45 { ((n - 0.78) * 5.0).clamp(0.0, 1.0) } else { 0.0 };
-            let speck = if n2 > 0.90 { 0.45 } else { 0.0 };
-            let dark = lenticel.max(speck).clamp(0.0, 1.0);
-            let base = 0.74 + 0.14 * fine;
-            let r = (base * (1.0 - dark) + 0.08 * dark).clamp(0.0, 1.0);
-            let g = ((base * 0.97) * (1.0 - dark) + 0.07 * dark).clamp(0.0, 1.0);
-            let b = ((base * 0.91) * (1.0 - dark) + 0.06 * dark).clamp(0.0, 1.0);
+            let wave = 0.03 * sin(v * TAU * 6.0 + cos(u * TAU * 2.0));
+            let stripe = sin((v + wave) * TAU * 14.0) * 0.5 + 0.5;
+            let fine = sin((v * 44.0 + u * 2.0) * TAU) * 0.5 + 0.5;
+            let dash = hash((x / 22) as i32, (y / 4) as i32);
+            let knot = hash((x / 10) as i32, (y / 7) as i32);
+            let lenticel = if dash > 0.62 && stripe > 0.34 { ((dash - 0.62) * 3.8).clamp(0.0, 1.0) } else { 0.0 };
+            let diamond = if knot > 0.88 { ((knot - 0.88) * 9.0).clamp(0.0, 1.0) } else { 0.0 };
+            let dark = lenticel.max(diamond).clamp(0.0, 1.0);
+            // Real silver-birch linear reflectance (~0.36-0.48), never glowing white chalk.
+            let base = 0.36 + 0.11 * fine + 0.04 * (hash((x / 32) as i32, (y / 16) as i32) - 0.5);
+            let r = (base * (1.0 - dark) + 0.045 * dark).clamp(0.0, 1.0);
+            let g = ((base * 0.96) * (1.0 - dark) + 0.040 * dark).clamp(0.0, 1.0);
+            let b = ((base * 0.88) * (1.0 - dark) + 0.034 * dark).clamp(0.0, 1.0);
             let i = y * sz + x;
             let i4 = i * 4;
             col[i4] = lin_to_srgb_u8(r);

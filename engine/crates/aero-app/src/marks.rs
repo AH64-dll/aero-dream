@@ -9,8 +9,8 @@ use aero_world::{Entity, Value, World};
 const MOST: usize = 96;
 /// Their name begins with this.
 const NAME: &str = "soot";
-/// Embers cool in so many seconds.
-const COOLS: f32 = 9.0;
+/// Embers cool quickly so blast floors show dark soot instead of lingering lava carpets.
+const COOLS: f32 = 3.2;
 
 pub(crate) struct Marks {
     pub library: Library,
@@ -100,4 +100,4 @@ impl Marks {
 }
 
 /// How bright fresh embers are.
-const GLOW: f32 = 6.0;
+const GLOW: f32 = 2.6;

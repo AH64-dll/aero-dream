@@ -84,14 +84,21 @@ void main() {
     float pitch_k = clamp((to_eye.y / max(dist, 1.0) - 0.35) * 0.65, 0.0, 0.40);
     vec3 up_dir = normalize(mix(vec3(0.0, 1.0, 0.0), normalize(to_eye - right * dot(to_eye, right)), pitch_k));
 
-    // Wind sway driven by `sky.wind`, matching near 3D trees.
-    float spd = min(length(push.wind), 18.0);
+    // Traveling multi-scale wind gusts synced with near 3D trees and grass via `sky.wind`.
+    float spd = min(length(push.wind), 22.0);
     vec2 wdir = spd > 0.05 ? push.wind / spd : vec2(1.0, 0.0);
-    float phase = root.x * 0.13 + root.z * 0.17;
-    float sway = sin(push.time * (1.1 + spd * 0.11) + phase) * 0.032 * spd * scale;
-    float sway_old = sin(push.time_before * (1.1 + spd * 0.11) + phase) * 0.032 * spd * scale;
-    vec3 woff = vec3(wdir.x, 0.0, wdir.y) * sway;
-    vec3 woff_old = vec3(wdir.x, 0.0, wdir.y) * sway_old;
+    vec2 cross_dir = vec2(-wdir.y, wdir.x);
+    float down = dot(root.xz, wdir);
+    float across = dot(root.xz, cross_dir);
+    float wave_spd = 4.5 + spd * 1.15;
+    float g_now = 0.42 + 0.78 * (0.5 + 0.5 * sin((down - push.time * wave_spd) * 0.075 + across * 0.032))
+                + 0.26 * sin((down - push.time * wave_spd * 1.45) * 0.24 + across * 0.19)
+                + 0.22 * sin(push.time * (0.95 + spd * 0.09) + root.x * 0.17 + root.z * 0.21);
+    float g_old = 0.42 + 0.78 * (0.5 + 0.5 * sin((down - push.time_before * wave_spd) * 0.075 + across * 0.032))
+                + 0.26 * sin((down - push.time_before * wave_spd * 1.45) * 0.24 + across * 0.19)
+                + 0.22 * sin(push.time_before * (0.95 + spd * 0.09) + root.x * 0.17 + root.z * 0.21);
+    vec3 woff = vec3(wdir.x, 0.0, wdir.y) * (0.042 * spd * scale * g_now);
+    vec3 woff_old = vec3(wdir.x, 0.0, wdir.y) * (0.042 * spd * scale * g_old);
 
     vec3 mid = root + vec3(0.0, mid_y, 0.0);
     vec3 p0 = mid - right * hw - up_dir * hh;

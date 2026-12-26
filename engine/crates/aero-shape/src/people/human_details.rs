@@ -21,6 +21,7 @@ pub const REG_EYE_IRIS: u8 = 13;
 pub const REG_EYE_PUPIL: u8 = 14;
 pub const REG_EYELID: u8 = 15;
 pub const REG_SOLE: u8 = 16;
+pub const REG_BELT: u8 = 17;
 
 // Dedicated multi-material part IDs for textured PBR rendering (indices match `tex_set`).
 pub const PMAT_SKIN: u8 = 0;
@@ -87,16 +88,15 @@ pub fn region_color(spec: &HumanoidSpec, tag: u8) -> Vec3 {
     }
 }
 
-/// Appends textured glossy eyeballs seated snugly inside `head_mesh` orbital beds + upper eyelid rims.
-pub fn append_eyes_and_lids(body: &mut SkinnedBody, k: f32, spec: &HumanoidSpec, lod: u8) {
-    let fp = spec.face_params();
-    let segs = if lod == 0 { 16 } else { 10 };
-    let rings = if lod == 0 { 12 } else { 8 };
-    let r_eye = 0.0124 * k * fp.eye_size.clamp(0.88, 1.12);
+/// Appends textured glossy eyeballs seated snugly inside `head_mesh` orbital beds + upper eyelid rims
+/// covering the top fifth (20%) of the iris while the lower lid touches its bottom edge.
+pub fn append_eyes_and_lids(body: &mut SkinnedBody, spec: &HumanoidSpec, m: &crate::people::anatomy::BodyMeasures, lod: u8) {
+    let segs = if lod == 0 { 24 } else { 12 };
+    let rings = if lod == 0 { 16 } else { 8 };
+    let r_eye = m.head_h * crate::people::head_mesh::EYE_R;
 
     for &(sx, eye_bone, lid_bone) in &[(-1.0f32, B_EYE_L, B_EYELID_L), (1.0f32, B_EYE_R, B_EYELID_R)] {
-        let cl = crate::people::head_mesh::eye_center_local(sx, spec);
-        let center = Vec3::new(cl.x * k, -0.90 + (cl.y + 0.90) * k, cl.z * k);
+        let center = crate::people::head_mesh::eye_center(sx, m);
         let mut eye = ShapeMesh::new();
         for ri in 0..=rings {
             let phi = -PI * 0.5 + PI * (ri as f32 / rings as f32);
@@ -106,9 +106,9 @@ pub fn append_eyes_and_lids(body: &mut SkinnedBody, k: f32, spec: &HumanoidSpec,
                 let theta = TAU * (si as f32 / segs as f32);
                 let n = Vec3::new(sin(theta) * cp, sp, -cos(theta) * cp);
                 let p = center + n * r_eye;
-                // Planar front-facing UV so iris/pupil/glint map crisply onto `-Z` hemisphere!
-                let u = if n.z < 0.0 { 0.5 + n.x * 0.52 } else { 0.05 };
-                let v = if n.z < 0.0 { 0.5 - n.y * 0.52 } else { 0.05 };
+                // Slight natural outward convergence alignment so eyes stare straight dead-ahead!
+                let u = if n.z < 0.0 { 0.5 + n.x * 0.72 } else { 0.05 };
+                let v = if n.z < 0.0 { 0.5 - n.y * 0.72 } else { 0.05 };
                 eye.positions.push(p);
                 eye.normals.push(n);
                 eye.uvs.push(Vec2::new(u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)));
@@ -136,17 +136,17 @@ pub fn append_eyes_and_lids(body: &mut SkinnedBody, k: f32, spec: &HumanoidSpec,
         body.ao.resize(body.ao.len() + nv, 1.0);
         body.part_ids.resize(body.part_ids.len() + nt, PMAT_EYE as u32);
 
-        // Relaxed upper eyelid covering top ~28% of eyeball at rest (rotates smoothly down to blink).
+        // Blinking upper eyelid seated snugly over the eyeball (0.44 covers top ~1/5 of iris cleanly!).
         let mut lid = ShapeMesh::new();
-        let lr = r_eye * 1.14;
-        let l_segs = if lod == 0 { 12 } else { 8 };
-        let l_rings = 5usize;
+        let lr = r_eye * 1.05;
+        let l_segs = if lod == 0 { 16 } else { 10 };
+        let l_rings = 6usize;
         for ri in 0..=l_rings {
-            let phi = 0.08 + (PI * 0.5 - 0.08) * (ri as f32 / l_rings as f32);
+            let phi = 0.44 + (PI * 0.5 - 0.44) * (ri as f32 / l_rings as f32);
             let cp = cos(phi);
             let sp = sin(phi);
             for si in 0..=l_segs {
-                let theta = -PI * 0.46 + PI * 0.92 * (si as f32 / l_segs as f32);
+                let theta = -PI * 0.48 + PI * 0.96 * (si as f32 / l_segs as f32);
                 let n = Vec3::new(sin(theta) * cp, sp, -cos(theta) * cp);
                 lid.positions.push(center + n * lr);
                 lid.normals.push(n);
@@ -165,11 +165,66 @@ pub fn append_eyes_and_lids(body: &mut SkinnedBody, k: f32, spec: &HumanoidSpec,
             }
         }
         let l_nt = lid.indices.len() / 3;
-        append_rigid_part(body, lid, lid_bone, PMAT_SKIN, spec.skin_color, 0.94);
+        append_rigid_part(body, lid, lid_bone, PMAT_SKIN, spec.skin_color, 0.92);
         let cur_tris = body.mesh.indices.len() / 3;
         if body.part_ids.len() < cur_tris {
             body.part_ids.resize(cur_tris - l_nt, PMAT_SKIN as u32);
             body.part_ids.resize(cur_tris, PMAT_SKIN as u32);
+        }
+    }
+}
+
+/// Appends anatomical hands oriented along the 35-degree A-pose forearm axis.
+pub fn append_hands_apose(
+    body: &mut SkinnedBody,
+    spec: &HumanoidSpec,
+    m: &crate::people::anatomy::BodyMeasures,
+    a: &crate::people::anatomy::BodyAnchors,
+    lod: u8,
+) {
+    let k = m.height / 1.75;
+    let skin = spec.skin_color;
+    let sides = if lod == 0 { 8 } else { 6 };
+    let rings = if lod == 0 { 2 } else { 1 };
+    let nail_col = srgb_hex(0xdf, 0xc8, 0xbf);
+    for &(sx, hand_b, finger_b, thumb_b, wrist, tip) in &[
+        (-1.0f32, B_HAND_L, B_FINGERS_L, B_THUMB_L, a.wrist_l, a.hand_tip_l),
+        (1.0f32, B_HAND_R, B_FINGERS_R, B_THUMB_R, a.wrist_r, a.hand_tip_r),
+    ] {
+        let dir = (tip - wrist).normalize_or(-Vec3::Y);
+        // Thumb points forward (-Z) and palm faces inward toward torso (±X).
+        let fwd = Vec3::new(0.0, 0.0, -1.0);
+        let side_in = Vec3::new(-sx, 0.0, 0.0);
+        let palm_w = m.hand_len * 0.44;
+        let palm_end = wrist + dir * (m.hand_len * 0.48);
+        append_blended_capsule(body, wrist, palm_end, m.wrist_w * 0.42, palm_w * 0.40, sides, rings, hand_b, finger_b, PMAT_SKIN, skin, 0.98);
+        let pad_a = wrist + dir * (m.hand_len * 0.10) + fwd * (0.014 * k) + side_in * (0.008 * k);
+        let pad_b = wrist + dir * (m.hand_len * 0.28) + fwd * (0.022 * k) + side_in * (0.010 * k);
+        append_blended_capsule(body, pad_a, pad_b, 0.013 * k, 0.011 * k, sides, 1, hand_b, thumb_b, PMAT_SKIN, skin, 0.96);
+        let th0 = wrist + dir * (m.hand_len * 0.18) + fwd * (0.020 * k) + side_in * (0.006 * k);
+        let th1 = th0 + dir * (m.hand_len * 0.28) + fwd * (0.022 * k);
+        append_blended_capsule(body, th0, th1, 0.010 * k, 0.0075 * k, sides, rings, hand_b, thumb_b, PMAT_SKIN, skin, 0.96);
+        if lod == 0 {
+            let specs = [
+                (0.024f32, 0.44f32, 0.0088f32, 0.0064f32),
+                (0.007f32, 0.50f32, 0.0092f32, 0.0066f32),
+                (-0.010f32, 0.46f32, 0.0086f32, 0.0062f32),
+                (-0.025f32, 0.36f32, 0.0075f32, 0.0052f32),
+            ];
+            for (zf, lfrac, r0, r1) in specs {
+                let f0 = palm_end + fwd * (zf * k) - dir * (0.006 * k);
+                let f_mid = f0 + dir * (m.hand_len * lfrac * 0.52) + side_in * (0.003 * k);
+                let f1 = f0 + dir * (m.hand_len * lfrac) + side_in * (0.009 * k);
+                append_blended_capsule(body, f0, f_mid, r0 * k, (r0 * 0.88) * k, 7, 1, hand_b, finger_b, PMAT_SKIN, skin, 0.96);
+                append_blended_capsule(body, f_mid, f1, (r0 * 0.88) * k, r1 * k, 7, 1, hand_b, finger_b, PMAT_SKIN, skin, 0.96);
+                let n0 = f1 - dir * (0.010 * k) - side_in * (r1 * 0.65 * k);
+                let n1 = f1 - dir * (0.001 * k) - side_in * (r1 * 0.62 * k);
+                append_blended_capsule(body, n0, n1, r1 * 0.68 * k, r1 * 0.54 * k, 6, 1, finger_b, finger_b, PMAT_SKIN, nail_col, 1.0);
+            }
+        } else {
+            let m0 = palm_end - dir * (0.005 * k);
+            let m1 = m0 + dir * (m.hand_len * 0.44);
+            append_blended_capsule(body, m0, m1, 0.019 * k, 0.014 * k, 6, 1, hand_b, finger_b, PMAT_SKIN, skin, 0.95);
         }
     }
 }

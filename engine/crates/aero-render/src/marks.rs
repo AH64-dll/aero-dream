@@ -1,9 +1,9 @@
 //! Marks on surfaces for the GPU: what the `mark` components of the world look like in one picture.
 use crate::cells::{Cells, Table};
 use crate::scene::Scene;
-use crate::Result;
+use crate::{DustFilm, Result};
 use aero_gpu::Commands;
-use aero_math::{Vec3, Vec4};
+use aero_math::{Quat, Vec3, Vec4};
 use aero_script::Mark;
 use aero_world::Entity;
 
@@ -59,6 +59,7 @@ impl Marks {
         &mut self,
         c: &mut Commands,
         scene: &Scene,
+        films: &[DustFilm],
         eye: Vec3,
         part: f32,
         mut image: impl FnMut(&mut Commands, &str) -> Option<(u32, u32)>,
@@ -106,6 +107,24 @@ impl Marks {
             });
             // Soot is a ball, and the corners of the others' boxes are further away.
             reach.push((place.position, if kind == 0 { half } else { half * 1.7321 }));
+        }
+        for film in films {
+            let half = film.size * 0.5;
+            let turn = Quat::from_to(Vec3::Y, film.up);
+            let axes = [Vec3::X, Vec3::Y, Vec3::Z].map(|a| turn * a / half);
+            let [r, g, b] = [film.color.x, film.color.y, film.color.z].map(crate::scene::light);
+            all.push(MarkData {
+                rows: axes.map(|a| a.extend(-a.dot(film.at))),
+                color: Vec3::new(r, g, b),
+                strength: film.strength,
+                kind: DIRT,
+                entity: u32::MAX,
+                seed: film.seed,
+                deep: (1.4 / half).min(1.0),
+                half_size: half,
+                ..MarkData::default()
+            });
+            reach.push((film.at, half * 1.7321));
         }
         if all.is_empty() {
             return Ok(None);

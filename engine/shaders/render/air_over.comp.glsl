@@ -23,7 +23,10 @@ void main() {
         ivec2 e = ivec2(i & 1, i >> 1), p = clamp(base + e, ivec2(0), end);
         float other = away(f, texelFetch(textures[f.depth], min(p * 2 + shift, ivec2(f.size) - 1), 0).r);
         vec2 w2 = mix(1.0 - share, share, vec2(e));
-        float w = (w2.x * w2.y + 0.01) / (0.02 + abs(other - own) / min(other, own));
+        // Keep sharp foreground cutouts while softening distant horizon/sky steps inside thick smoke.
+        float far_bg = smoothstep(50.0, 110.0, min(other, own));
+        float rel_diff = abs(other - own) / max(min(other, own), 1.0);
+        float w = (w2.x * w2.y + 0.02) / (0.04 + rel_diff * mix(1.0, 0.12, far_bg));
         air += texelFetch(textures[push.seen], p, 0) * w;
         sum += w;
     }

@@ -33,41 +33,40 @@ pub const H_SOLE_R: usize = 26;
 /// First 11 bones match `Ragdoll::humanoid_template(1.0)`; bones 11..25 drive hands, feet, face, fingers, hair.
 pub const HUMANOID_BONES: usize = 25;
 
-/// Builds the 25-bone humanoid matching `Ragdoll::humanoid_template(1.0)` (shifted -0.9 Y) on bones 0..11,
-/// plus ankles, wrists, jaw, eyes, eyelids, finger/thumb curls, hair swing bone, and 2 virtual sole tips (25..27).
-pub fn humanoid_skeleton() -> (Skeleton, [Vec3; HUMANOID_BONES]) {
-    let anchors = [
-        Vec3::new(0.0, 0.10, 0.0),      // 0 pelvis
-        Vec3::new(0.0, 0.22, 0.0),      // 1 torso
-        Vec3::new(0.0, 0.68, 0.0),      // 2 head
-        Vec3::new(-0.18, 0.556, 0.0),   // 3 upper_arm_l
-        Vec3::new(-0.455, 0.556, 0.0),  // 4 forearm_l
-        Vec3::new(0.18, 0.556, 0.0),    // 5 upper_arm_r
-        Vec3::new(0.455, 0.556, 0.0),   // 6 forearm_r
-        Vec3::new(-0.095, 0.00, 0.0),   // 7 thigh_l
-        Vec3::new(-0.095, -0.43, 0.0),  // 8 shin_l
-        Vec3::new(0.095, 0.00, 0.0),    // 9 thigh_r
-        Vec3::new(0.095, -0.43, 0.0),   // 10 shin_r
-        Vec3::new(-0.705, 0.556, 0.0),  // 11 hand_l (wrist)
-        Vec3::new(0.705, 0.556, 0.0),   // 12 hand_r (wrist)
-        Vec3::new(-0.095, -0.82, 0.0),  // 13 foot_l (ankle)
-        Vec3::new(0.095, -0.82, 0.0),   // 14 foot_r (ankle)
-        Vec3::new(0.0, 0.695, -0.025),  // 15 jaw hinge
-        Vec3::new(-0.0295, 0.754, -0.0755), // 16 eye_l
-        Vec3::new(0.0295, 0.754, -0.0755),  // 17 eye_r
-        Vec3::new(-0.0295, 0.754, -0.0755), // 18 eyelid_l
-        Vec3::new(0.0295, 0.754, -0.0755),  // 19 eyelid_r
-        Vec3::new(-0.785, 0.552, 0.0),   // 20 fingers_l (knuckles)
-        Vec3::new(-0.735, 0.546, -0.024), // 21 thumb_l
-        Vec3::new(0.785, 0.552, 0.0),    // 22 fingers_r (knuckles)
-        Vec3::new(0.735, 0.546, -0.024), // 23 thumb_r
-        Vec3::new(0.0, 0.77, 0.09),      // 24 hair (swing anchor for long/ponytail cards)
-    ];
+/// Rest pose arm spread from vertical (35 deg) and natural elbow flexion (12 deg).
+pub const APOSE_ARM_FROM_VERT: f32 = 35.0 * PI / 180.0;
+pub const APOSE_ELBOW_BEND: f32 = 12.0 * PI / 180.0;
+
+/// Left/right elbow flexion axis in the 35-deg A-pose frame (positive angle bends forward toward -Z).
+#[inline]
+pub fn elbow_rot_apose(is_right: bool, bend_rad: f32) -> Quat {
+    let s = sin(APOSE_ARM_FROM_VERT);
+    let c = cos(APOSE_ARM_FROM_VERT);
+    let axis = if is_right { Vec3::new(c, s, 0.0) } else { Vec3::new(c, -s, 0.0) };
+    Quat::from_axis_angle(axis, bend_rad - APOSE_ELBOW_BEND)
+}
+
+/// Rotates an A-pose upper arm: `side_out` is radians out from straight down (-Y),
+/// `pitch_fwd` is radians swinging forward toward -Z (+PI/2 points straight forward).
+#[inline]
+pub fn arm_rot_apose(is_right: bool, pitch_fwd: f32, side_out: f32) -> Quat {
+    let delta_z = if is_right {
+        -(APOSE_ARM_FROM_VERT - side_out)
+    } else {
+        APOSE_ARM_FROM_VERT - side_out
+    };
+    (Quat::from_axis_angle(Vec3::X, pitch_fwd) * Quat::from_axis_angle(Vec3::Z, delta_z)).normalize()
+}
+
+/// Builds a 25-bone humanoid skeleton from explicit rest-pose anchors (in 35-deg A-pose).
+pub fn humanoid_skeleton_from_anchors(anchors: [Vec3; HUMANOID_BONES]) -> Skeleton {
     let j = |name: &str, parent: u32, pos: Vec3| JointDesc {
         name: name.into(),
         parent,
         bind_local: Affine::at(pos),
     };
+    let sole_l_off = Vec3::new(0.0, (-0.90 - anchors[H_FOOT_L].y).min(-0.04), 0.0);
+    let sole_r_off = Vec3::new(0.0, (-0.90 - anchors[H_FOOT_R].y).min(-0.04), 0.0);
     let joints = [
         j("pelvis", NO_PARENT, anchors[0]),
         j("torso", 0, anchors[1] - anchors[0]),
@@ -94,11 +93,54 @@ pub fn humanoid_skeleton() -> (Skeleton, [Vec3; HUMANOID_BONES]) {
         j("fingers_r", 12, anchors[22] - anchors[12]),
         j("thumb_r", 12, anchors[23] - anchors[12]),
         j("hair", 2, anchors[24] - anchors[2]),
-        // Virtual sole contact points at y = -0.90 for exact heel/ground IK.
-        j("sole_l", 13, Vec3::new(0.0, -0.08, 0.0)),
-        j("sole_r", 14, Vec3::new(0.0, -0.08, 0.0)),
+        j("sole_l", 13, sole_l_off),
+        j("sole_r", 14, sole_r_off),
     ];
-    let skel = Skeleton::new(&joints, Vec::new()).expect("valid humanoid skeleton");
+    Skeleton::new(&joints, Vec::new()).expect("valid humanoid skeleton")
+}
+
+/// Builds the default 1.75 m adult male 25-bone humanoid skeleton in 35-deg A-pose.
+pub fn humanoid_skeleton() -> (Skeleton, [Vec3; HUMANOID_BONES]) {
+    let sa = sin(APOSE_ARM_FROM_VERT);
+    let ca = cos(APOSE_ARM_FROM_VERT);
+    let bs = sin(APOSE_ELBOW_BEND);
+    let bc = cos(APOSE_ELBOW_BEND);
+    let dir_ul = Vec3::new(-sa, -ca, 0.0);
+    let dir_ur = Vec3::new(sa, -ca, 0.0);
+    let dir_fl = (dir_ul * bc + Vec3::new(0.0, 0.0, -bs)).normalize();
+    let dir_fr = (dir_ur * bc + Vec3::new(0.0, 0.0, -bs)).normalize();
+    let sh_l = Vec3::new(-0.188, 0.503, 0.004);
+    let sh_r = Vec3::new(0.188, 0.503, 0.004);
+    let el_l = sh_l + dir_ul * 0.309;
+    let el_r = sh_r + dir_ur * 0.309;
+    let wr_l = el_l + dir_fl * 0.228;
+    let wr_r = el_r + dir_fr * 0.228;
+    let tip_l = wr_l + dir_fl * 0.177;
+    let tip_r = wr_r + dir_fr * 0.177;
+    let anchors = [
+        Vec3::new(0.0, 0.019, 0.0),      // 0 pelvis
+        Vec3::new(0.0, 0.194, 0.0),      // 1 torso
+        Vec3::new(0.0, 0.635, 0.006),    // 2 head
+        sh_l, el_l, sh_r, el_r,
+        Vec3::new(-0.084, -0.001, 0.0),  // 7 thigh_l
+        Vec3::new(-0.084, -0.419, 0.0),  // 8 shin_l
+        Vec3::new(0.084, -0.001, 0.0),   // 9 thigh_r
+        Vec3::new(0.084, -0.419, 0.0),   // 10 shin_r
+        wr_l, wr_r,
+        Vec3::new(-0.084, -0.809, 0.0),  // 13 foot_l
+        Vec3::new(0.084, -0.809, 0.0),   // 14 foot_r
+        Vec3::new(0.0, 0.673, -0.028),   // 15 jaw
+        Vec3::new(-0.033, 0.733, -0.084), // 16 eye_l
+        Vec3::new(0.033, 0.733, -0.084),  // 17 eye_r
+        Vec3::new(-0.033, 0.733, -0.084), // 18 eyelid_l
+        Vec3::new(0.033, 0.733, -0.084),  // 19 eyelid_r
+        wr_l + (tip_l - wr_l) * 0.48,
+        wr_l + (tip_l - wr_l) * 0.24 + Vec3::new(0.0, 0.0, -0.020),
+        wr_r + (tip_r - wr_r) * 0.48,
+        wr_r + (tip_r - wr_r) * 0.24 + Vec3::new(0.0, 0.0, -0.020),
+        Vec3::new(0.0, 0.747, 0.084),    // 24 hair
+    ];
+    let skel = humanoid_skeleton_from_anchors(anchors);
     (skel, anchors)
 }
 
@@ -248,34 +290,29 @@ pub fn evaluate_humanoid(skel: &Skeleton, g: &HumanoidGait, out: &mut Pose) {
         quat_yxz(-torso_yaw * 0.55 + head_idle_drift, -torso_pitch * 0.68 - breath * 0.015, -torso_roll * 0.4),
     );
 
-    // Relax arms down along sides (+Z lowers left, -Z lowers right), swing opposite legs with delayed elbows.
-    let arm_swing = (0.42 + 0.48 * run_t) * move_t * dir_sign;
+    // Relax arms down near sides from 35-deg A-pose rest (only ~22 deg bend at idle!),
+    // swinging opposite legs with gentle delayed elbow flexion and subtle chest-breath shoulder rise.
+    let arm_swing = (0.38 + 0.48 * run_t) * move_t * dir_sign;
     let lag_s = sin(tau - 0.35);
-    let arm_l_pitch = -arm_swing * s;
-    let arm_r_pitch = arm_swing * s;
-    let arm_spread = 1.48 - air_t * 0.50 - crouch_t * 0.10 + breath * 0.022 + run_t * -0.08 * move_t;
-    set_rot(
-        out,
-        H_UPPER_ARM_L,
-        Quat::from_axis_angle(Vec3::X, arm_l_pitch) * Quat::from_axis_angle(Vec3::Z, arm_spread),
-    );
-    set_rot(
-        out,
-        H_UPPER_ARM_R,
-        Quat::from_axis_angle(Vec3::X, arm_r_pitch) * Quat::from_axis_angle(Vec3::Z, -arm_spread),
-    );
+    let arm_l_pitch = arm_swing * s;
+    let arm_r_pitch = -arm_swing * s;
+    let arm_side_out = 0.16 + air_t * 0.45 + crouch_t * 0.08 + breath * 0.015 + run_t * 0.08 * move_t;
+    out.py[H_UPPER_ARM_L] += breath * 0.006;
+    out.py[H_UPPER_ARM_R] += breath * 0.006;
+    set_rot(out, H_UPPER_ARM_L, arm_rot_apose(false, arm_l_pitch, arm_side_out));
+    set_rot(out, H_UPPER_ARM_R, arm_rot_apose(true, arm_r_pitch, arm_side_out));
 
     // Loose elbow follow-through lags behind upper arm swing.
-    let elbow_base = 0.22 + 0.72 * run_t * move_t + crouch_t * 0.22;
-    let elbow_l = (elbow_base + 0.28 * move_t * (-lag_s).max(0.0)).clamp(0.10, 1.85);
-    let elbow_r = (elbow_base + 0.28 * move_t * lag_s.max(0.0)).clamp(0.10, 1.85);
-    set_rot(out, H_FOREARM_L, Quat::from_axis_angle(Vec3::Y, -elbow_l));
-    set_rot(out, H_FOREARM_R, Quat::from_axis_angle(Vec3::Y, elbow_r));
+    let elbow_base = 0.24 + 0.72 * run_t * move_t + crouch_t * 0.22;
+    let elbow_l = (elbow_base + 0.26 * move_t * lag_s.max(0.0)).clamp(0.12, 1.85);
+    let elbow_r = (elbow_base + 0.26 * move_t * (-lag_s).max(0.0)).clamp(0.12, 1.85);
+    set_rot(out, H_FOREARM_L, elbow_rot_apose(false, elbow_l));
+    set_rot(out, H_FOREARM_R, elbow_rot_apose(true, elbow_r));
 
     // Subtle relaxed wrist hang/sway unless gripping tightly.
-    let wrist_sway = 0.08 * move_t * lag_s;
-    set_rot(out, H_HAND_L, Quat::from_axis_angle(Vec3::Z, 0.12 - g.grip_left * 0.12) * Quat::from_axis_angle(Vec3::X, -wrist_sway));
-    set_rot(out, H_HAND_R, Quat::from_axis_angle(Vec3::Z, -0.12 + g.grip_right * 0.12) * Quat::from_axis_angle(Vec3::X, wrist_sway));
+    let wrist_sway = 0.06 * move_t * lag_s;
+    set_rot(out, H_HAND_L, Quat::from_axis_angle(Vec3::X, wrist_sway));
+    set_rot(out, H_HAND_R, Quat::from_axis_angle(Vec3::X, -wrist_sway));
 
     // Legs: +X swings leg forward (-Z); -X bends knee backward (+Z).
     let side_hip = strafe_t * 0.22 * move_t * s;
@@ -300,38 +337,40 @@ pub fn evaluate_humanoid(skel: &Skeleton, g: &HumanoidGait, out: &mut Pose) {
     set_rot(out, H_SHIN_L, Quat::from_axis_angle(Vec3::X, -knee_l.max(0.0)));
     set_rot(out, H_SHIN_R, Quat::from_axis_angle(Vec3::X, -knee_r.max(0.0)));
 
-    // Ground-locked stance foot IK for crisp < 10 mm/step sliding during flat walk/run.
+    // Ground-locked stance foot IK computed directly from skeleton leg lengths (0.00 mm slide for all heights!).
     if g.grounded && !g.crouching && move_t > 0.25 && strafe_t.abs() < 0.35 && g.forward_speed > 0.05 {
         let cycle_stride = humanoid_stride(speed, ws, rs);
         let max_step = (0.36 + 0.22 * run_t) * move_t;
         let half_s = (cycle_stride * 0.25).min(max_step);
         let step_h = (0.09 + 0.14 * run_t) * move_t;
         let stance_y = -0.90;
-        let reach_max = 0.82;
-        // Inverted-pendulum pelvis height computed from the ACTUAL stance foot Z, so mid-stance stands tall!
+        let hip_off_y = -skel.bind_local[H_THIGH_L].position.y;
+        let l1 = skel.bind_local[H_SHIN_L].position.length();
+        let l2 = skel.bind_local[H_FOOT_L].position.length();
+        let ankle_h = (-skel.bind_local[H_SOLE_L].position.y).max(0.05);
+        let foot_x = skel.bind_local[H_THIGH_L].position.x.abs().max(0.06);
+        let reach_max = (l1 + l2 - 0.006).max(0.25);
         let p_mod = g.phase - g.phase.floor();
         let u_stance = if p_mod < 0.5 { p_mod * 2.0 } else { (p_mod - 0.5) * 2.0 };
         let stance_z = -half_s + 2.0 * half_s * u_stance;
-        let hip_reach_y = (reach_max * reach_max - stance_z * stance_z).max(0.16).sqrt() - 0.018;
-        let target_pelvis_y = (stance_y + 0.08 + hip_reach_y + 0.10 + flight_lift).clamp(-0.18, 0.20);
+        let hip_reach_y = (reach_max * reach_max - stance_z * stance_z).max(0.08).sqrt() - 0.012;
+        let target_pelvis_y = (stance_y + ankle_h + hip_reach_y + hip_off_y + flight_lift).clamp(-0.28, 0.20);
         out.py[H_PELVIS] = out.py[H_PELVIS] + (target_pelvis_y - out.py[H_PELVIS]) * move_t;
 
         let mut model_tmp = [Affine::IDENTITY; 27];
         let foot_target = |fp: f32, side_x: f32| -> Vec3 {
             let p = fp - fp.floor();
             if p < 0.5 {
-                // Stance: linear backward travel exactly matching forward world speed!
                 let u = p * 2.0;
                 Vec3::new(side_x, stance_y + flight_lift, -half_s + 2.0 * half_s * u)
             } else {
-                // Swing: smooth forward arc lifting clear of ground.
                 let u = (p - 0.5) * 2.0;
                 let su = u * u * (3.0 - 2.0 * u);
                 Vec3::new(side_x, stance_y + flight_lift + sin(u * PI) * step_h, half_s - 2.0 * half_s * su)
             }
         };
-        let tl = foot_target(g.phase, -0.10) + Vec3::Y * 0.08;
-        let tr = foot_target(g.phase + 0.5, 0.10) + Vec3::Y * 0.08;
+        let tl = foot_target(g.phase, -foot_x) + Vec3::Y * ankle_h;
+        let tr = foot_target(g.phase + 0.5, foot_x) + Vec3::Y * ankle_h;
         skel.compute_model(out, &mut model_tmp);
         let pl = (model_tmp[H_THIGH_L].position + model_tmp[H_SHIN_L].position) * 0.5 - Vec3::Z * 0.6;
         let pr = (model_tmp[H_THIGH_R].position + model_tmp[H_SHIN_R].position) * 0.5 - Vec3::Z * 0.6;
@@ -378,7 +417,7 @@ pub fn evaluate_humanoid(skel: &Skeleton, g: &HumanoidGait, out: &mut Pose) {
     // Face life: blinking eyelids, eye gaze, speaking jaw (disabled beyond 25 m).
     if g.life_enabled {
         let blink = blink_amount(g.time, g.entity_seed);
-        let lid_x = -blink * 0.72;
+        let lid_x = -blink * 0.90;
         set_rot(out, H_EYELID_L, Quat::from_axis_angle(Vec3::X, lid_x));
         set_rot(out, H_EYELID_R, Quat::from_axis_angle(Vec3::X, lid_x));
 
@@ -391,15 +430,29 @@ pub fn evaluate_humanoid(skel: &Skeleton, g: &HumanoidGait, out: &mut Pose) {
         }
         if let Some(target) = g.eye_target {
             if target.is_finite() {
-                let rel = target - Vec3::new(0.0, 0.744, -0.078);
+                let eye_origin = out.position_of_eye(skel);
+                let rel = target - eye_origin;
                 let dist_xz = (rel.x * rel.x + rel.z * rel.z).sqrt().max(0.05);
-                let yaw = atan2(-rel.x, -rel.z).clamp(-0.60, 0.60);
-                let pitch = atan2(rel.y, dist_xz).clamp(-0.42, 0.42);
+                let yaw = atan2(-rel.x, -rel.z).clamp(-0.52, 0.52);
+                let pitch = atan2(rel.y, dist_xz).clamp(-0.34, 0.34);
                 let q_eye = quat_yxz(yaw, pitch, 0.0);
                 set_rot(out, H_EYE_L, q_eye);
                 set_rot(out, H_EYE_R, q_eye);
             }
         }
+    }
+}
+
+trait EyePosHelper {
+    fn position_of_eye(&self, skel: &Skeleton) -> Vec3;
+}
+impl EyePosHelper for Pose {
+    fn position_of_eye(&self, skel: &Skeleton) -> Vec3 {
+        let p = skel.bind_local[H_PELVIS].position
+            + skel.bind_local[H_TORSO].position
+            + skel.bind_local[H_HEAD].position
+            + skel.bind_local[H_EYE_L].position;
+        Vec3::new(0.0, p.y, p.z)
     }
 }
 

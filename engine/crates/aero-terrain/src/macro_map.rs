@@ -166,9 +166,16 @@ impl MacroMap {
     /// Returns the shared cached map for `(kind, seed, max_height)`, building and caching if needed.
     pub fn get(kind: TerrainKind, seed: u32, max_height: f32) -> Arc<MacroMap> {
         static CACHE: OnceLock<Mutex<BTreeMap<(u32, u32, u32), Arc<MacroMap>>>> = OnceLock::new();
+        static BUILD: OnceLock<Mutex<()>> = OnceLock::new();
         let h_bits = max_height.clamp(1.0, 2000.0).to_bits();
         let key = (kind as u32, seed, h_bits);
         let cache = CACHE.get_or_init(Default::default);
+        if let Ok(guard) = cache.lock() {
+            if let Some(found) = guard.get(&key) {
+                return found.clone();
+            }
+        }
+        let _single = BUILD.get_or_init(Default::default).lock();
         if let Ok(guard) = cache.lock() {
             if let Some(found) = guard.get(&key) {
                 return found.clone();

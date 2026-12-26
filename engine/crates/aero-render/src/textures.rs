@@ -585,7 +585,7 @@ impl Textures {
     }
 }
 
-fn gpu_format(hdr: &AtexHeader) -> Format {
+pub(crate) fn gpu_format(hdr: &AtexHeader) -> Format {
     match (hdr.format, hdr.srgb()) {
         (Some(BcFormat::Bc7), true) => Format::Bc7Srgb,
         (Some(BcFormat::Bc7), false) => Format::Bc7,
@@ -595,5 +595,73 @@ fn gpu_format(hdr: &AtexHeader) -> Format {
         (Some(BcFormat::Bc1), _) => Format::Bc1Srgb,
         (None, true) => Format::Rgba8Srgb,
         (None, false) => Format::Rgba8,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn mean_rgb_of_mip(hdr: &AtexHeader, path: &Path, mip: usize) -> [f32; 3] {
+        let m = &hdr.mips[mip];
+        let bytes = hdr.read_mip_from_file(path, mip).expect("read mip");
+        let rgba = match hdr.format {
+            Some(BcFormat::Bc7) => aero_codec::decode_bc7(m.width, m.height, &bytes, 64 << 20).expect("bc7"),
+            None => aero_codec::RgbaImage { width: m.width, height: m.height, pixels: bytes },
+            other => panic!("unexpected color format {other:?} in {}", path.display()),
+        };
+        let mut sum = [0.0f64; 3];
+        let mut wsum = 0.0f64;
+        for px in rgba.pixels.chunks_exact(4) {
+            let w = if hdr.cutout_alpha() { px[3] as f64 / 255.0 } else { 1.0 };
+            if w > 0.0 {
+                sum[0] += px[0] as f64 * w;
+                sum[1] += px[1] as f64 * w;
+                sum[2] += px[2] as f64 * w;
+                wsum += w;
+            }
+        }
+        let inv = if wsum > 0.0 { 1.0 / wsum } else { 0.0 };
+        [(sum[0] * inv) as f32, (sum[1] * inv) as f32, (sum[2] * inv) as f32]
+    }
+
+    #[test]
+    fn engine_color_pictures_keep_consistent_mean_across_mips() {
+        let roots = [
+            PathBuf::from("../../fixtures/scenes/hills/.aero/cache/pa"),
+            PathBuf::from("../../fixtures/scenes/hills/.aero/cache/la"),
+        ];
+        let mut checked = 0usize;
+        for root in roots {
+            let Ok(entries) = std::fs::read_dir(&root) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if !name.ends_with("-c.atex") {
+                    continue;
+                }
+                let (hdr, _) = AtexHeader::read_base_from_file(&path).expect("atex header");
+                assert!(hdr.srgb(), "{name} color texture must be marked sRGB");
+                assert!(!hdr.is_normal() && !hdr.is_orm(), "{name} color texture has wrong flags");
+                let top = mean_rgb_of_mip(&hdr, &path, 0);
+                // Compare every level down to 4x4 against mip 0.
+                let tol = if hdr.cutout_alpha() { 42.0 } else { 12.0 };
+                for mip in 1..hdr.mip_count() {
+                    if hdr.mips[mip].width < 4 || hdr.mips[mip].height < 4 {
+                        break;
+                    }
+                    let cur = mean_rgb_of_mip(&hdr, &path, mip);
+                    for c in 0..3 {
+                        assert!(
+                            (cur[c] - top[c]).abs() <= tol,
+                            "{name} mip {mip} ch {c}: mean={cur:?} vs mip0={top:?} (tol {tol})"
+                        );
+                    }
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked >= 9, "expected cached engine pictures to check, found {checked}");
     }
 }

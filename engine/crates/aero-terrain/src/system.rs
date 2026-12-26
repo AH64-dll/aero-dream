@@ -37,8 +37,8 @@ const MAX_SEEN_SQUARES: usize = 128;
 const MAX_IN_FLIGHT: usize = 12;
 /// Beyond this world coordinate magnitude (metres), terrain generates no squares.
 const MAX_TERRAIN_DIST: f32 = 500_000.0;
-/// Maximum time `catch_up` / `finish_waiting` blocks before answering with whatever is ready.
-const MAX_WAIT_MS: u64 = 600;
+/// Maximum time `catch_up` blocks waiting for workers before answering with whatever is ready.
+const MAX_WAIT_MS: u64 = 1500;
 /// How often cells may double.
 const MOST_LEVELS: u32 = 7;
 
@@ -150,8 +150,11 @@ impl TerrainSystem {
 
     fn finish_waiting_for(&mut self, budget: std::time::Duration) {
         let deadline = std::time::Instant::now() + budget;
-        while self.wanted.iter().any(|k| !self.kept.contains_key(k)) {
+        while self.solid.iter().chain(&self.wanted).any(|k| !self.kept.contains_key(k)) {
             if let Some(ground) = self.ground {
+                for i in 0..self.solid.len() {
+                    self.order(self.solid[i], &ground);
+                }
                 for i in 0..self.wanted.len() {
                     self.order(self.wanted[i], &ground);
                 }
@@ -476,16 +479,10 @@ impl System for TerrainSystem {
             self.solid = new_solid;
             self.version = self.version.wrapping_add(1);
         }
-        // Only build tiles directly under bodies/walkers/cameras synchronously so tick 1 stays < 10 ms.
-        let missing: Vec<GroundKey> = self.solid.iter().filter(|k| !self.kept.contains_key(k)).copied().collect();
-        if !missing.is_empty() {
-            let mut made: Vec<(GroundKey, Option<Kept>)> = missing.into_iter().map(|k| (k, None)).collect();
-            let (edits, simple) = (&self.edits, self.simple);
-            around.pool.slices(&mut made, 1, |_, all| {
-                all.iter_mut().for_each(|(key, to)| *to = Some(make(&ground, *key, edits, simple, &Pool::new(1))))
-            });
-            self.kept.extend(made.into_iter().filter_map(|(k, m)| Some((k, m?))));
-            self.version = self.version.wrapping_add(1);
+        // Build missing solid squares on background workers so adding a land never stalls a live tick.
+        // Hidden runs (`catch_up`) wait for workers to finish before taking pictures or querying physics.
+        for i in 0..self.solid.len() {
+            self.order(self.solid[i], &ground);
         }
 
         self.look_around(world, &ground);
@@ -508,6 +505,14 @@ impl System for TerrainSystem {
     fn catch_up(&mut self, world: &mut World, around: &Around) {
         let Some(ground) = self.read(world) else { return };
         self.sync_edits(world, around.pool);
+        let new_solid = self.choose_solid(world, &ground);
+        if new_solid != self.solid {
+            self.solid = new_solid;
+            self.version = self.version.wrapping_add(1);
+        }
+        for i in 0..self.solid.len() {
+            self.order(self.solid[i], &ground);
+        }
         self.look_around(world, &ground);
         self.finish_waiting_for(std::time::Duration::from_millis(MAX_WAIT_MS));
     }

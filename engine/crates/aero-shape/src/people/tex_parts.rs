@@ -1,8 +1,8 @@
 //! Paints eye (iris/pupil/sclera/glint), hair-strand cutout, body skin/nails, cloth, leather, and steel textures.
 use crate::people::spec::{srgb_hex, HumanoidSpec};
 use crate::people::tex_common::{
-    fbm, height_to_normal, lin_to_srgb_u8, mix3, pfbm, smoothstep, sstep_inv, unorm_u8, vnoise,
-    PaintedTex,
+    fbm, height_to_normal, lin_to_srgb_u8, mix3, pfbm, pnoise, smoothstep, sstep_inv, unorm_u8,
+    vnoise, PaintedTex,
 };
 use aero_math::{atan2, cos, sin, Vec3, PI, TAU};
 
@@ -13,7 +13,7 @@ pub fn paint_eye_texture(spec: &HumanoidSpec, size: u32) -> PaintedTex {
     let iris_col = spec.eye_color;
     let iris_inner = mix3(iris_col, srgb_hex(0xb8, 0x86, 0x3c), 0.34);
     let iris_dark = iris_col * 0.34;
-    let sclera = srgb_hex(0xec, 0xe8, 0xe0);
+    let sclera = srgb_hex(0xdc, 0xd6, 0xce);
     let sclera_edge = srgb_hex(0xc8, 0x98, 0x90);
     let seed = spec.seed.wrapping_add(1337);
 
@@ -26,13 +26,14 @@ pub fn paint_eye_texture(spec: &HumanoidSpec, size: u32) -> PaintedTex {
             let r = (dx * dx + dy * dy).sqrt();
             let ang = atan2(dy, dx);
 
-            let iris_r = 0.54;
-            let pupil_r = 0.22;
+            // Natural realistic iris ratio (~0.56 of sphere radius so eyes look vivid & calm!)
+            let iris_r = 0.69;
+            let pupil_r = 0.27;
 
             // Sclera with delicate radial veins near edges.
             let vein_n = fbm(cos(ang) * 4.0 + dx * 2.0, sin(ang) * 4.0 + dy * 2.0, 3, seed);
-            let vein = smoothstep(0.66, 0.78, vein_n) * smoothstep(0.45, 0.90, r) * 0.25;
-            let mut col = mix3(sclera, sclera_edge, smoothstep(0.55, 1.0, r) * 0.55 + vein);
+            let vein = smoothstep(0.66, 0.78, vein_n) * smoothstep(0.72, 1.0, r) * 0.25;
+            let mut col = mix3(sclera, sclera_edge, smoothstep(0.75, 1.1, r) * 0.55 + vein);
             let mut rough = 0.08f32;
 
             // Dark limbal ring framing the colored iris.
@@ -58,9 +59,11 @@ pub fn paint_eye_texture(spec: &HumanoidSpec, size: u32) -> PaintedTex {
 
             // Crisp corneal specular catchlights (keeps eyes vividly alive even under soft sky light).
             let g1 = ((dx + 0.14) * (dx + 0.14) + (dy + 0.16) * (dy + 0.16)).sqrt();
-            let g2 = ((dx - 0.16) * (dx - 0.16) + (dy - 0.14) * (dy - 0.14)).sqrt();
-            let glint = sstep_inv(0.035, 0.065, g1) * 0.85 + sstep_inv(0.020, 0.040, g2) * 0.35;
+            let glint = sstep_inv(0.035, 0.065, g1) * 0.85;
             col = mix3(col, Vec3::ONE, glint.clamp(0.0, 0.92));
+
+            // The upper lid and its lashes throw a shadow on the ball.
+            col = col * (1.0 - 0.50 * smoothstep(0.12, 0.62, -dy) - 0.16 * smoothstep(0.35, 0.75, dy));
 
             let o = ((py * size + px) * 4) as usize;
             tex.albedo[o] = lin_to_srgb_u8(col.x);
@@ -106,12 +109,16 @@ pub fn paint_hair_texture(spec: &HumanoidSpec, size: u32) -> PaintedTex {
             let fine = vnoise(uw * 210.0, v * 12.0, seed.wrapping_add(47));
             let fibers = lock * 0.30 + strand * 0.42 + fine * 0.28;
 
-            // Serrated tapered alpha cutout towards the tips and slightly at card edges.
-            let edge_fade = smoothstep(0.02, 0.12, u) * sstep_inv(0.88, 0.98, u);
-            let tip_reach = 0.58 + 0.38 * lock + 0.16 * (strand - 0.5);
-            let tip_cut = sstep_inv(tip_reach - 0.08, tip_reach + 0.05, v);
-            let gap = smoothstep(0.18, 0.45, fibers + (1.0 - v) * 0.38);
-            let alpha = (edge_fade * tip_cut * gap).clamp(0.0, 1.0);
+            // Solid opaque upper half (v < 0.55) for closed hair volumes; delicate serrated edge tips below!
+            let tip_reach = 0.66 + 0.30 * lock + 0.14 * (strand - 0.5);
+            let alpha = if v < 0.52 {
+                1.0
+            } else {
+                let edge_fade = smoothstep(0.02, 0.12, u) * sstep_inv(0.88, 0.98, u);
+                let tip_cut = sstep_inv(tip_reach - 0.08, tip_reach + 0.05, v);
+                let gap = smoothstep(0.18, 0.45, fibers + (1.0 - v) * 0.38);
+                (edge_fade * tip_cut * gap).clamp(0.0, 1.0)
+            };
 
             // Root darkening, anisotropic highlight band around v = 0.38, fine strand hue variation.
             let mut col = mix3(root, base, smoothstep(0.0, 0.28, v));
@@ -121,7 +128,7 @@ pub fn paint_hair_texture(spec: &HumanoidSpec, size: u32) -> PaintedTex {
             col = col * (0.68 + 0.62 * fibers);
 
             let ao = (0.45 + 0.55 * v).clamp(0.4, 1.0) * (0.72 + 0.28 * fibers);
-            let rough = 0.52 + (1.0 - fibers) * 0.24;
+            let rough = 0.64 + (1.0 - fibers) * 0.22;
 
             let idx = (py * w + px) as usize;
             height[idx] = fibers;
@@ -136,7 +143,8 @@ pub fn paint_hair_texture(spec: &HumanoidSpec, size: u32) -> PaintedTex {
             tex.orm[o + 3] = 255;
         }
     }
-    height_to_normal(&height, w, h, 3.8, false, &mut tex.normal);
+    // Tight subtle height strength so strands read silky instead of deep corrugated plastic pipes!
+    height_to_normal(&height, w, h, 1.15, false, &mut tex.normal);
     tex
 }
 
@@ -244,23 +252,21 @@ pub fn paint_metal_texture(base: Vec3, seed: u32, size: u32) -> PaintedTex {
         let v = py as f32 / size as f32;
         for px in 0..size {
             let u = px as f32 / size as f32;
-            let brush = pfbm(u * 4.0, v * 36.0, 36, 2, seed);
+            // Truly seamless periodic brush grain in both U (4) and V (36) — eliminates vertical seams!
+            let brush = pnoise(u * 4.0, v * 36.0, 4, 36, seed) * 0.65
+                + pnoise(u * 8.0, v * 72.0, 8, 72, seed.wrapping_add(13)) * 0.35;
             let patina = pfbm(u * 6.0, v * 6.0, 6, 3, seed.wrapping_add(17));
             let scratch = smoothstep(0.79, 0.85, pfbm(u * 20.0 + v * 6.0, v * 20.0, 20, 2, seed.wrapping_add(91)));
             // Clean hammered trim border & small embossed rivets along bottom/top edges of plate UVs.
-            let border = sstep_inv(0.035, 0.055, v).max(smoothstep(0.945, 0.965, v));
-            let r_u = ((u * 8.0).fract() - 0.5).abs();
-            let r_v = ((v - 0.08).abs()).min((v - 0.92).abs());
-            let rivet = sstep_inv(0.015, 0.028, (r_u * 0.125 * r_u * 0.125 + r_v * r_v).sqrt());
-
-            let mut col = mix3(base * 0.84, bright, patina * 0.35 + brush * 0.25 + scratch * 0.45);
-            col = mix3(col, trim, (border * 0.72 + rivet * 0.85).clamp(0.0, 1.0));
+            let border = sstep_inv(0.032, 0.048, v).max(smoothstep(0.952, 0.968, v));
+            let mut col = mix3(base * 0.86, bright, patina * 0.35 + brush * 0.25 + scratch * 0.40);
+            col = mix3(col, trim, (border * 0.58).clamp(0.0, 1.0));
             let rough = (0.18 + (1.0 - brush) * 0.12 + patina * 0.10 - scratch * 0.10 - border * 0.06).clamp(0.12, 0.48);
             let metal = 0.94 - patina * 0.06;
             let ao = 0.85 + 0.15 * brush;
 
             let idx = (py * size + px) as usize;
-            height[idx] = 0.5 + brush * 0.06 - scratch * 0.12 + border * 0.18 + rivet * 0.28;
+            height[idx] = 0.5 + brush * 0.06 - scratch * 0.10 + border * 0.14;
             let o = idx * 4;
             tex.albedo[o] = lin_to_srgb_u8(col.x);
             tex.albedo[o + 1] = lin_to_srgb_u8(col.y);

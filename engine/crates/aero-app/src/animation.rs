@@ -375,6 +375,22 @@ impl Playback {
             eyes.push(Vec3::ZERO);
         }
 
+        // Pre-collect nearby entities once only when at least one person enables `look_near`.
+        let any_look_near = rows::<Locomotion>(world).1.iter().any(|l| l.look_near != 0);
+        let mut near_targets: Vec<(u32, Vec3, bool)> = Vec::new();
+        if any_look_near {
+            for (&pi, p) in rows::<Place>(world).0.iter().zip(rows::<Place>(world).1) {
+                let is_person = row_of::<Locomotion>(world, pi).is_some();
+                let spd = row_of::<Walker>(world, pi).map_or(0.0, |w| w.velocity.length())
+                    .max(row_of::<Body>(world, pi).map_or(0.0, |b| b.velocity.length()));
+                let moving = spd > 0.15;
+                if is_person || moving {
+                    let head_y = if is_person { 0.65 } else { 0.20 };
+                    near_targets.push((pi, p.position + Vec3::Y * head_y, moving));
+                }
+            }
+        }
+
         let mut jobs = Vec::with_capacity(wanted.len());
         let mut phase_updates = Vec::new();
         for index in wanted {
@@ -454,6 +470,34 @@ impl Playback {
                     }
                 }
             }
+            let mut look_is_near = false;
+            if look_world.is_none() && life_enabled && !near_targets.is_empty() {
+                if let Some(l) = row_of::<Locomotion>(world, index) {
+                    if l.look_near != 0 {
+                        let my_eye = place.position + Vec3::Y * 0.65;
+                        let mut best_score = f32::MAX;
+                        let mut best_pos = None;
+                        for &(ti, tp, moving) in &near_targets {
+                            if ti == index { continue; }
+                            let to = tp - my_eye;
+                            let d = to.length();
+                            if d < 0.35 || d > 6.5 { continue; }
+                            if (to / d).dot(forward_w) < 0.15 { continue; }
+                            // Prefer moving things over stationary neighbors.
+                            let score = if moving { d * 0.55 } else { d };
+                            if score < best_score {
+                                best_score = score;
+                                best_pos = Some(tp);
+                            }
+                        }
+                        if let Some(bp) = best_pos {
+                            look_world = Some(bp);
+                            look_is_near = true;
+                        }
+                    }
+                }
+            }
+            let _ = look_is_near;
             let look_target = look_world.map(|tp| place.rotation.conjugate() * (tp - place.position));
             let (grip_left, grip_right) = grip_map.get(&index).map(|x| *x).unwrap_or((0.0, 0.0));
 
@@ -626,7 +670,7 @@ impl Playback {
                     apply_foot_ik_and_hip_drop(skel, &mut ws.out, rig.root_bone, tl, sl, fl, tr, sr, fr, dl, dr, -Vec3::Z * 0.5, &mut ws.model);
                 }
                 if let (Some(target), Some(head)) = (job.look_target, rig.head_bone) {
-                    apply_look_at_chain(skel, &mut ws.out, head, rig.torso_bone, target, 1.1, 0.7, &mut ws.model);
+                    apply_look_at_chain(skel, &mut ws.out, head, rig.torso_bone, target, 0.72, 0.42, &mut ws.model);
                 }
                 if let Some(sp) = &job.spring {
                     let chain = find_joint_chain(skel, &sp.joint_name, sp.count);

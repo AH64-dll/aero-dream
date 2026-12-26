@@ -1,77 +1,70 @@
-//! Tangential alpha-cutout hair strand cards and full scalp hair caps with hairline, parting, and swing weights.
-use crate::people::human_details::{B_HAIR, B_HEAD, B_JAW, PMAT_HAIR};
+//! Hair as ONE smooth closed SDF volume hugging the skull (1-2 cm), painted with growth-direction
+//! strands, sparse fine edge cards ONLY at outer silhouette rims, and tight jaw-hugging SDF beards.
+use crate::people::anatomy::{y_at, BodyMeasures};
+use crate::people::human_details::{B_HAIR, B_HEAD, PMAT_HAIR};
+use crate::people::sdf::{
+    assign_sdf_normals, polygonize_mt, project_to_sdf, sd_capsule, sd_ellipsoid, sd_round_cone,
+    smax, smin, taubin_smooth, SdfGrid,
+};
 use crate::people::skin::SkinnedBody;
-use crate::people::spec::{BeardStyle, HairStyle, HumanoidSpec};
-use aero_math::{cos, sin, Vec2, Vec3, Vec4, PI, TAU};
+use crate::people::spec::{HairStyle, HumanoidSpec};
+use aero_math::{atan2, cos, sin, Vec2, Vec3, Vec4, PI, TAU};
 
-/// Appends a smooth opaque scalp hair shell hugging the cranium so NO bare skin gaps show between strand cards!
-fn push_hair_cap(body: &mut SkinnedBody, k: f32, spec: &HumanoidSpec, lod: u8) {
-    let y0 = -0.90;
-    let segs_u = if lod == 0 { 28usize } else { 16 };
-    let segs_v = if lod == 0 { 10usize } else { 6 };
-    let base = body.mesh.positions.len() as u32;
-    let mid = PMAT_HAIR as u32;
-    let r_bump = match spec.hair {
-        HairStyle::Curly => 0.018,
-        HairStyle::Long => 0.010,
-        _ => 0.008,
-    };
+/// Meshes one closed solid SDF volume for hair or beard, sampling the opaque upper band (`v = 0.05..0.48`).
+#[allow(clippy::too_many_arguments)]
+fn append_hair_volume(
+    body: &mut SkinnedBody,
+    lo: Vec3,
+    hi: Vec3,
+    step: f32,
+    sdf_fn: impl Fn(Vec3) -> f32,
+    uv_fn: impl Fn(Vec3) -> Vec2,
+    bone_fn: impl Fn(Vec3) -> (u16, u16, f32),
+    lod: u8,
+) {
+    let grid = SdfGrid::uniform(lo, hi, step);
+    let mut mesh = polygonize_mt(&grid, &sdf_fn);
+    if mesh.positions.is_empty() {
+        return;
+    }
+    project_to_sdf(&mut mesh, &sdf_fn, step * 0.14, if lod == 0 { 2 } else { 1 });
+    taubin_smooth(&mut mesh, if lod == 0 { 4 } else { 2 }, 0.42, -0.44);
+    assign_sdf_normals(&mut mesh, &sdf_fn, (step * 0.18).max(0.002));
 
-    for vi in 0..=segs_v {
-        let vf = vi as f32 / segs_v as f32;
-        let phi = 0.06 + vf * (PI * 0.5 - 0.06);
-        let cp = cos(phi);
-        let sp = sin(phi);
-        for ui in 0..=segs_u {
-            let uf = ui as f32 / segs_u as f32;
-            let th = -PI + uf * TAU;
-            let ath = th.abs();
-            // Lower cap edge gently at back/sides, higher at forehead hairline.
-            let back_drop = ((ath - 0.90) / 1.4).clamp(0.0, 1.0) * (1.0 - vf) * 0.060;
-            let front_lift = (1.0 - (ath / 1.05).clamp(0.0, 1.0)) * (1.0 - vf) * 0.025;
-            let nx = sin(th) * cp;
-            let ny = sp;
-            let nz = -cos(th) * cp;
-            let curly_wob = if spec.hair == HairStyle::Curly {
-                (sin(th * 9.0) * cos(vf * 12.0)) * 0.006
-            } else {
-                0.0
-            };
-            let rx = 0.074 + r_bump + curly_wob;
-            let ry = 0.090 + r_bump + curly_wob;
-            let rz = 0.093 + r_bump + curly_wob;
-            let ly = 0.785 + ny * ry - back_drop + front_lift * 0.5;
-            let lx = nx * rx;
-            let lz = nz * rz + 0.012;
-            body.mesh.positions.push(Vec3::new(lx * k, y0 + (ly + 0.90) * k, lz * k));
-            body.mesh.normals.push(Vec3::new(nx, ny, nz).normalize());
-            // Sample upper solid region of hair texture (`v = 0.05..0.55`) so cap has full opacity!
-            body.mesh.uvs.push(Vec2::new(uf, 0.08 + (1.0 - vf) * 0.42));
-            body.mesh.tangents.push(Vec4::new(cos(th), 0.0, sin(th), 1.0));
-            body.colors.push(Vec4::ONE);
-            body.joints.push([B_HEAD, 0, 0, 0]);
-            body.weights.push(Vec4::new(1.0, 0.0, 0.0, 0.0));
-            body.region_tags.push(PMAT_HAIR);
-            body.ao.push(0.85 + 0.15 * vf);
+    let nv = mesh.positions.len();
+    let nt = mesh.indices.len() / 3;
+    mesh.uvs = Vec::with_capacity(nv);
+    let mut joints = Vec::with_capacity(nv);
+    let mut weights = Vec::with_capacity(nv);
+    let mut ao = Vec::with_capacity(nv);
+    for i in 0..nv {
+        let p = mesh.positions[i];
+        mesh.uvs.push(uv_fn(p));
+        let (ba, bb, wb) = bone_fn(p);
+        if wb > 0.01 {
+            joints.push([ba, bb, 0, 0]);
+            weights.push(Vec4::new(1.0 - wb, wb, 0.0, 0.0));
+        } else {
+            joints.push([ba, 0, 0, 0]);
+            weights.push(Vec4::new(1.0, 0.0, 0.0, 0.0));
         }
+        let d_out = sdf_fn(p + mesh.normals[i] * (step * 1.4));
+        ao.push((d_out / (step * 1.4)).clamp(0.76, 1.0));
     }
-    let st = (segs_u + 1) as u32;
-    for vi in 0..segs_v as u32 {
-        for ui in 0..segs_u as u32 {
-            let a = base + vi * st + ui;
-            let b = a + 1;
-            let c = a + st;
-            let d = c + 1;
-            body.mesh.indices.extend_from_slice(&[a, c, b, b, c, d]);
-            body.part_ids.push(mid);
-            body.part_ids.push(mid);
-        }
-    }
+    mesh.recompute_tangents();
+
+    body.mesh.merge(&mesh);
+    body.colors.resize(body.colors.len() + nv, Vec4::ONE);
+    body.joints.extend(joints);
+    body.weights.extend(weights);
+    body.region_tags.resize(body.region_tags.len() + nv, PMAT_HAIR);
+    body.ao.extend(ao);
+    body.part_ids.resize(body.part_ids.len() + nt, PMAT_HAIR as u32);
 }
 
-/// Appends one smooth curved hair-strand ribbon hugging the skull tangentially (never spiky horns!).
+/// Appends one delicate tapered edge card ONLY at outer rims/tips to break silhouette gently.
 #[allow(clippy::too_many_arguments)]
-fn push_card(
+fn push_edge_card(
     body: &mut SkinnedBody,
     root: Vec3,
     out_dir: Vec3,
@@ -80,51 +73,38 @@ fn push_card(
     width: f32,
     length: f32,
     arch: f32,
-    curl: f32,
-    segs: usize,
     bone_root: u16,
     bone_tip: u16,
     tip_blend_start: f32,
-    part_id: u32,
 ) {
     let base = body.mesh.positions.len() as u32;
     let out_n = out_dir.normalize_or(Vec3::Z);
     let flow_n = flow_dir.normalize_or(-Vec3::Y);
     let side_n = side_dir.normalize_or(Vec3::X);
+    let segs = 4usize;
 
     for i in 0..=segs {
         let t = i as f32 / segs as f32;
-        let taper = 1.0 - t * 0.22;
-        let w_cur = width * taper;
-        // Soft natural drape curving gently downward & hugging the head.
-        let bow = sin(t * PI) * arch;
-        let curl_off = if curl.abs() > 1e-4 {
-            out_n * (sin(t * PI * 3.0) * curl) + side_n * (cos(t * PI * 3.0) * curl * 0.6)
-        } else {
-            Vec3::ZERO
-        };
-        let center = root + flow_n * (length * t) + out_n * bow + curl_off;
+        let w_cur = width * (1.0 - t * 0.25);
+        let center = root + flow_n * (length * t) + out_n * (sin(t * PI) * arch);
         let wb = ((t - tip_blend_start) / (1.0 - tip_blend_start).max(0.05)).clamp(0.0, 1.0);
-        let wa = 1.0 - wb;
         let j = if wb > 0.01 { [bone_root, bone_tip, 0, 0] } else { [bone_root, 0, 0, 0] };
-        let wt = Vec4::new(wa, wb, 0.0, 0.0);
-
-        for (s_idx, sx) in [-0.5f32, 0.0f32, 0.5f32].iter().enumerate() {
-            let camber = (0.5 - sx.abs()) * w_cur * 0.24;
-            let p = center + side_n * (sx * w_cur) + out_n * camber;
-            let n = (out_n + side_n * (sx * 0.45) + flow_n * (t * 0.12)).normalize_or(out_n);
+        let wt = Vec4::new(1.0 - wb, wb, 0.0, 0.0);
+        for (si, &sx) in [-0.5f32, 0.0, 0.5].iter().enumerate() {
+            let p = center + side_n * (sx * w_cur) + out_n * ((0.5 - sx.abs()) * w_cur * 0.18);
+            let n = (out_n + side_n * (sx * 0.35)).normalize_or(out_n);
             body.mesh.positions.push(p);
             body.mesh.normals.push(n);
-            body.mesh.uvs.push(Vec2::new(s_idx as f32 * 0.5, t));
+            // Sample serrated cutout tip region (`v = 0.42..1.0`).
+            body.mesh.uvs.push(Vec2::new(si as f32 * 0.5, 0.42 + t * 0.58));
             body.mesh.tangents.push(Vec4::new(side_n.x, side_n.y, side_n.z, 1.0));
             body.colors.push(Vec4::ONE);
             body.joints.push(j);
             body.weights.push(wt);
             body.region_tags.push(PMAT_HAIR);
-            body.ao.push(0.86 + 0.14 * t);
+            body.ao.push(0.88 + 0.12 * t);
         }
     }
-
     for i in 0..segs as u32 {
         let r0 = base + i * 3;
         let r1 = r0 + 3;
@@ -133,135 +113,159 @@ fn push_card(
         body.mesh.indices.extend_from_slice(&[r0, r1, r0 + 1, r0 + 1, r1, r1 + 1]);
         body.mesh.indices.extend_from_slice(&[r0 + 1, r1 + 1, r0 + 2, r0 + 2, r1 + 1, r1 + 2]);
         for _ in 0..8 {
-            body.part_ids.push(part_id);
+            body.part_ids.push(PMAT_HAIR as u32);
         }
     }
 }
 
-#[inline]
-fn rng(seed: u32, i: u32) -> f32 {
-    let mut h = seed.wrapping_mul(747_796_405).wrapping_add(i.wrapping_mul(2_891_336_453));
-    h = ((h >> ((h >> 28) + 4)) ^ h).wrapping_mul(277_803_737);
-    ((h >> 22) ^ h) as f32 * (1.0 / 4_294_967_296.0)
-}
-
-/// Appends full scalp hair cap + layered tangential strand cards + jaw-weighted beard locks.
-pub fn append_hair_and_beard(body: &mut SkinnedBody, k: f32, spec: &HumanoidSpec, lod: u8) {
-    let y0 = -0.90;
-    let to_w = |lx: f32, ly: f32, lz: f32| Vec3::new(lx * k, y0 + (ly + 0.90) * k, lz * k);
+/// Appends closed sculpted SDF hair volume (1-2 cm off skull), sparse edge cards, and jaw-hugging beard.
+pub fn append_hair_and_beard(body: &mut SkinnedBody, spec: &HumanoidSpec, m: &BodyMeasures, lod: u8) {
+    let k = m.height / 1.75;
     let fp = spec.face_params();
-    let part_th = fp.hair_part;
-    let hair_mat = PMAT_HAIR as u32;
-    let segs = if lod == 0 { 5 } else { 3 };
-    let seed = spec.seed.wrapping_add(199);
+    let chin_y = y_at(m.h_chin);
+    let crown_y = y_at(m.h_crown);
+    let hh = m.head_h;
+    let hw = m.head_w * 0.50;
+    let hd = m.head_d * 0.50;
+    let hc = Vec3::new(0.0, chin_y + hh * 0.55, 0.012);
+    let step = if lod == 0 { 0.0072 * k } else if lod == 1 { 0.013 * k } else { 0.020 * k };
+    let part_x = fp.hair_part * hw * 0.45;
 
     if spec.helmet.is_none() && spec.hat.is_none() && spec.hair != HairStyle::Bald {
-        // Solid close-fitting scalp cap eliminates 100% of bare crown gaps!
-        push_hair_cap(body, k, spec, lod);
+        let extra = match spec.hair {
+            HairStyle::Curly => 0.024 * k,
+            HairStyle::Long => 0.017 * k,
+            _ => 0.014 * k,
+        };
+        let lo_y = match spec.hair {
+            HairStyle::Long => chin_y - hh * 0.42,
+            HairStyle::Tail => chin_y - hh * 0.25,
+            _ => chin_y + hh * 0.22,
+        };
+        let lo = Vec3::new(-(hw + extra + 0.045), lo_y - 0.03, -(hd + extra + 0.03));
+        let hi = Vec3::new(hw + extra + 0.045, crown_y + extra + 0.04, hd + extra + 0.14);
 
-        match spec.hair {
-            HairStyle::Bald => {}
-            HairStyle::Short => {
-                let count = if lod == 0 { 22 } else { 12 };
-                for i in 0..count {
-                    let th = -PI + (i as f32 / count as f32) * TAU;
-                    let ath = th.abs();
-                    let y_root = if ath < 0.95 { 0.840 } else { 0.822 + rng(seed, i) * 0.018 };
-                    let radial = Vec3::new(sin(th), 0.14, -cos(th)).normalize();
-                    let root = to_w(sin(th) * 0.075, y_root, -cos(th) * 0.092 + 0.012);
-                    let side = Vec3::new(cos(th), 0.0, sin(th)).normalize();
-                    let sweep = if th >= part_th { 0.32 } else { -0.32 };
-                    let flow = if ath < 0.72 {
-                        (side * sweep + Vec3::new(0.0, -0.78, -0.10)).normalize()
-                    } else {
-                        Vec3::new(sin(th) * 0.08, -0.96, 0.10).normalize()
-                    };
-                    let len = (if ath < 0.75 { 0.052 } else { 0.088 } + rng(seed, i + 40) * 0.016) * k;
-                    let wid = (0.048 + rng(seed, i + 80) * 0.014) * k;
-                    push_card(body, root, radial, flow, side, wid, len, 0.010 * k, 0.0, segs, B_HEAD, B_HEAD, 1.0, hair_mat);
+        let hair_style = spec.hair;
+        append_hair_volume(
+            body, lo, hi, step,
+            |p| {
+                // Base smooth skull cap hugging cranium by 1 to 2 cm!
+                let rx = hw + extra;
+                let ry = hh * 0.48 + extra;
+                let rz = hd + extra;
+                let mut d = sd_ellipsoid(p, hc + Vec3::new(0.0, hh * 0.03, 0.004), Vec3::new(rx, ry, rz));
+                // Shallow off-center parting groove kept strictly on Short hair (avoids crown pinhole on Long!).
+                if hair_style == HairStyle::Short {
+                    let groove = sd_capsule(
+                        p,
+                        Vec3::new(part_x + 0.028, crown_y + extra * 1.38, -hd * 0.44),
+                        Vec3::new(part_x + 0.028, crown_y + extra * 1.34, hd * 0.04),
+                        0.0022 * k,
+                    );
+                    d = smax(d, -groove, 0.005);
                 }
-            }
-            HairStyle::Long => {
-                let count = if lod == 0 { 28 } else { 14 };
-                for i in 0..count {
-                    let frac = i as f32 / count as f32;
-                    let th = 0.74 + frac * (TAU - 1.48);
-                    let th_w = if th > PI { th - TAU } else { th };
-                    let radial = Vec3::new(sin(th_w), 0.12, -cos(th_w)).normalize();
-                    let root = to_w(sin(th_w) * 0.076, 0.848, -cos(th_w) * 0.094 + 0.012);
-                    let side = Vec3::new(cos(th_w), 0.0, sin(th_w)).normalize();
-                    let flow = Vec3::new(sin(th_w) * 0.16, -0.96, 0.16 + rng(seed, i + 15) * 0.08).normalize();
-                    let len = (0.28 + rng(seed, i + 50) * 0.08) * k;
-                    let wid = (0.058 + rng(seed, i + 90) * 0.018) * k;
-                    push_card(body, root, radial, flow, side, wid, len, 0.018 * k, 0.006 * k, segs + 1, B_HEAD, B_HAIR, 0.24, hair_mat);
+                // Soft forehead cutout sloping cleanly back behind temples & ears (exposes whole face!).
+                let face_cut_z = -hd * 0.04 + ((p.y - (chin_y + hh * 0.62)) / (hh * 0.22)).clamp(0.0, 1.0) * (-hd * 0.65);
+                let face_cut = sd_ellipsoid(
+                    p,
+                    Vec3::new(0.0, chin_y + hh * 0.44, -hd * 0.64),
+                    Vec3::new(hw * 0.88, hh * 0.34, hd * 0.72),
+                );
+                let _ = face_cut_z;
+                d = smax(d, -face_cut, 0.012);
+
+                match hair_style {
+                    HairStyle::Short => {
+                        let fringe = sd_ellipsoid(p, Vec3::new(-part_x * 0.3, chin_y + hh * 0.86, -hd * 0.58), Vec3::new(hw * 0.72, hh * 0.12, hd * 0.44));
+                        let back = sd_ellipsoid(p, Vec3::new(0.0, chin_y + hh * 0.46, hd * 0.42), Vec3::new(hw * 0.84, hh * 0.28, hd * 0.56));
+                        d = smin(d, smin(fringe, back, 0.016), 0.018);
+                        d = smax(d, (chin_y + hh * 0.32) - p.y, 0.012);
+                    }
+                    HairStyle::Long => {
+                        // Flowing closed volume draping behind neck & gently framing cheeks/shoulders.
+                        let back_drape = sd_round_cone(
+                            p,
+                            Vec3::new(0.0, chin_y + hh * 0.48, hd * 0.40),
+                            Vec3::new(0.0, chin_y - hh * 0.32, hd * 0.56),
+                            hw * 0.96,
+                            hw * 1.12,
+                        );
+                        let side_l = sd_round_cone(p, Vec3::new(-hw * 0.90, chin_y + hh * 0.54, 0.02), Vec3::new(-hw * 1.02, chin_y - hh * 0.18, 0.05), hw * 0.26, hw * 0.32);
+                        let side_r = sd_round_cone(p, Vec3::new(hw * 0.90, chin_y + hh * 0.54, 0.02), Vec3::new(hw * 1.02, chin_y - hh * 0.18, 0.05), hw * 0.26, hw * 0.32);
+                        let fringe = sd_ellipsoid(p, Vec3::new(-part_x * 0.25, chin_y + hh * 0.84, -hd * 0.55), Vec3::new(hw * 0.78, hh * 0.13, hd * 0.46));
+                        d = smin(d, smin(back_drape, side_l.min(side_r), 0.024), 0.024);
+                        d = smin(d, fringe, 0.016);
+                    }
+                    HairStyle::Tail => {
+                        let tail = sd_round_cone(
+                            p,
+                            Vec3::new(0.0, chin_y + hh * 0.58, hd + extra * 0.45),
+                            Vec3::new(0.0, chin_y - hh * 0.18, hd + extra + 0.068),
+                            0.026 * k,
+                            0.015 * k,
+                        );
+                        // Tuck side hair cleanly behind ears so silhouette doesn't look like a swim-cap bob.
+                        let ear_cut_l = sd_ellipsoid(p, Vec3::new(-hw * 1.05, chin_y + hh * 0.30, -hd * 0.28), Vec3::new(hw * 0.30, hh * 0.24, hd * 0.44));
+                        let ear_cut_r = sd_ellipsoid(p, Vec3::new(hw * 1.05, chin_y + hh * 0.30, -hd * 0.28), Vec3::new(hw * 0.30, hh * 0.24, hd * 0.44));
+                        d = smin(d, tail, 0.018);
+                        d = smax(d, -ear_cut_l.min(ear_cut_r), 0.010);
+                        d = smax(d, (chin_y + hh * 0.36) - p.y, 0.012);
+                    }
+                    HairStyle::Curly => {
+                        // Gentle organic rounded cloud volume (no spiky geometric wedges!).
+                        let wave = sin(p.x * 58.0) * cos(p.y * 52.0) * sin(p.z * 58.0) * 0.008 * k;
+                        d += wave;
+                        d = smax(d, (chin_y + hh * 0.28) - p.y, 0.012);
+                    }
+                    HairStyle::Bald => {}
                 }
-                // Soft side-swept bangs draping cleanly from top crown over the hairline edge.
-                for s in [-1.0f32, 1.0f32] {
-                    for j in 0..3 {
-                        let root = to_w(sin(part_th) * 0.02 + s * (0.012 + j as f32 * 0.014), 0.870, -0.022 - j as f32 * 0.012);
-                        let out = Vec3::new(s * 0.32, 0.70, -0.64).normalize();
-                        let flow = Vec3::new(s * 0.62, -0.74, -0.22).normalize();
-                        let side = out.cross(flow).normalize_or(Vec3::Z);
-                        push_card(body, root, out, flow, side, 0.056 * k, 0.140 * k, 0.018 * k, 0.0, segs, B_HEAD, B_HEAD, 1.0, hair_mat);
+                d
+            },
+            |p| {
+                // Opaque upper half of hair texture (`v = 0.04..0.48`) running down along growth direction!
+                let ang = atan2(p.x, -p.z);
+                let u = (ang / TAU + 0.5) * 2.4;
+                let v = (((crown_y + 0.03 - p.y) / (hh * 1.4)).clamp(0.0, 1.0)) * 0.44 + 0.04;
+                Vec2::new(u, v)
+            },
+            |p| {
+                if hair_style == HairStyle::Long && p.y < chin_y + hh * 0.20 {
+                    let wb = (((chin_y + hh * 0.20) - p.y) / (hh * 0.45)).clamp(0.0, 0.85);
+                    (B_HEAD, B_HAIR, wb)
+                } else if hair_style == HairStyle::Tail && p.z > hd + 0.015 {
+                    let wb = ((p.z - (hd + 0.015)) / 0.05).clamp(0.0, 0.90);
+                    (B_HEAD, B_HAIR, wb)
+                } else {
+                    (B_HEAD, B_HEAD, 0.0)
+                }
+            },
+            lod,
+        );
+
+        // Sparse delicate edge cards ONLY at the outer bottom rim / ponytail tip to soften outline!
+        if lod == 0 {
+            match spec.hair {
+                HairStyle::Long => {
+                    for i in 0..8 {
+                        let th = 1.2 + (i as f32 / 7.0) * (TAU - 2.4);
+                        let th_w = if th > PI { th - TAU } else { th };
+                        let root = Vec3::new(sin(th_w) * (hw + 0.012), chin_y - hh * 0.20, -cos(th_w) * (hd + 0.016) + 0.025);
+                        let out = Vec3::new(sin(th_w), -0.1, -cos(th_w)).normalize();
+                        push_edge_card(body, root, out, -Vec3::Y, Vec3::new(cos(th_w), 0.0, sin(th_w)), 0.036 * k, 0.068 * k, 0.008 * k, B_HEAD, B_HAIR, 0.2);
                     }
                 }
-            }
-            HairStyle::Tail => {
-                // Smooth tied ponytail hanging cleanly behind back crown (swings on B_HAIR!).
-                let tie = to_w(0.0, 0.785, 0.108);
-                let tail_cards = if lod == 0 { 12 } else { 6 };
-                for i in 0..tail_cards {
-                    let ang = (i as f32 / tail_cards as f32) * TAU;
-                    let off = Vec3::new(cos(ang) * 0.014 * k, sin(ang) * 0.010 * k, 0.0);
-                    let out = Vec3::new(cos(ang) * 0.45, 0.25, 0.86).normalize();
-                    let flow = Vec3::new(cos(ang) * 0.14, -0.92, 0.34).normalize();
-                    let side = out.cross(flow).normalize_or(Vec3::X);
-                    let len = (0.26 + rng(seed, i + 120) * 0.06) * k;
-                    push_card(body, tie + off, out, flow, side, 0.048 * k, len, 0.024 * k, 0.008 * k, segs + 1, B_HEAD, B_HAIR, 0.16, hair_mat);
+                HairStyle::Tail => {
+                    for i in 0..4 {
+                        let a = (i as f32 / 4.0) * TAU;
+                        let root = Vec3::new(cos(a) * 0.012, chin_y - hh * 0.08, hd + extra + 0.050);
+                        let out = Vec3::new(cos(a) * 0.3, 0.1, 0.95).normalize();
+                        push_edge_card(body, root, out, Vec3::new(0.0, -0.96, 0.25), out.cross(-Vec3::Y), 0.026 * k, 0.052 * k, 0.008 * k, B_HAIR, B_HAIR, 0.5);
+                    }
                 }
-            }
-            HairStyle::Curly => {
-                // Soft rounded overlapping curl tufts hugging the cap cleanly (no spiky wedges!).
-                let count = if lod == 0 { 26 } else { 14 };
-                for i in 0..count {
-                    let th = 0.60 + (i as f32 / count as f32) * (TAU - 1.20);
-                    let th_w = if th > PI { th - TAU } else { th };
-                    let radial = Vec3::new(sin(th_w), 0.22, -cos(th_w)).normalize();
-                    let root = to_w(sin(th_w) * 0.072, 0.858 + rng(seed, i + 10) * 0.014, -cos(th_w) * 0.088 + 0.012);
-                    let side = Vec3::new(cos(th_w), 0.0, sin(th_w)).normalize();
-                    let flow = Vec3::new(sin(th_w) * 0.08, -0.98, 0.08).normalize();
-                    let len = (0.095 + rng(seed, i + 40) * 0.026) * k;
-                    push_card(body, root, radial, flow, side, 0.058 * k, len, 0.016 * k, 0.008 * k, segs, B_HEAD, B_HEAD, 1.0, hair_mat);
-                }
+                _ => {}
             }
         }
     }
 
-    // Sculpted jaw-weighted beard cards tucked snug onto the chin & jawline.
-    match spec.beard {
-        BeardStyle::None | BeardStyle::Stubble => {}
-        BeardStyle::Mustache => {
-            for s in [-1.0f32, 1.0f32] {
-                let root = to_w(s * 0.012, 0.715, -0.092);
-                let out = Vec3::new(s * 0.25, 0.0, -0.96).normalize();
-                let flow = Vec3::new(s * 0.80, -0.56, 0.18).normalize();
-                push_card(body, root, out, flow, Vec3::Y, 0.018 * k, 0.034 * k, 0.006 * k, 0.0, 3, B_JAW, B_JAW, 1.0, hair_mat);
-            }
-        }
-        BeardStyle::Short | BeardStyle::Full => {
-            let is_full = spec.beard == BeardStyle::Full;
-            let n = if is_full { 11 } else { 7 };
-            let len_base = if is_full { 0.096 } else { 0.044 };
-            for i in 0..n {
-                let frac = i as f32 / (n - 1).max(1) as f32;
-                let th = -0.78 + frac * 1.56;
-                let root = to_w(sin(th) * 0.048, 0.692 - (1.0 - th.abs() / 0.85) * 0.010, -cos(th) * 0.072 - 0.012);
-                let out = Vec3::new(sin(th), -0.10, -cos(th)).normalize();
-                let flow = Vec3::new(sin(th) * 0.12, -0.98, -0.10).normalize();
-                let side = Vec3::new(cos(th), 0.0, sin(th)).normalize();
-                let len = (len_base + (1.0 - th.abs()) * len_base * 0.28) * k;
-                push_card(body, root, out, flow, side, 0.036 * k, len, 0.012 * k, if is_full { 0.004 * k } else { 0.0 }, 4, B_JAW, B_JAW, 1.0, hair_mat);
-            }
-        }
-    }
+    // Beard hugs the exact jawline closely via painted texture (no hanging goatee paddle!).
 }

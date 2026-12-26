@@ -13,16 +13,16 @@ use aero_math::{Affine, Mat4, Quat, Vec2, Vec3, Vec4};
 use aero_world::Entity;
 use std::collections::BTreeSet;
 
-/// How many grass workgroups may run per 16 m patch at closest range.
-pub const GRASS_GROUPS_PER_PATCH: u32 = 24;
+/// How many grass workgroups may run per 10 m patch at closest range.
+pub const GRASS_GROUPS_PER_PATCH: u32 = 32;
 /// Far cutoff in metres beyond which grass blades have thinned smoothly to zero.
-pub const GRASS_MAX_DIST: f32 = 96.0;
-/// Near impostor crossfade band matching the 3D tree cutoff (~112 m).
-pub const IMP_NEAR_START: f32 = 104.0;
-pub const IMP_NEAR_END: f32 = 124.0;
-/// Far horizon impostor fade blending seamlessly into darkened forest-floor ground.
-pub const IMP_FAR_START: f32 = 1050.0;
-pub const IMP_FAR_END: f32 = 1480.0;
+pub const GRASS_MAX_DIST: f32 = 86.0;
+/// Near impostor crossfade band matching the 3D tree cutoff (~92 m).
+pub const IMP_NEAR_START: f32 = 72.0;
+pub const IMP_NEAR_END: f32 = 94.0;
+/// Far canopy crossfade band matching the rough RGBA8 canopy domes beyond ~380 m.
+pub const IMP_FAR_START: f32 = 380.0;
+pub const IMP_FAR_END: f32 = 560.0;
 const MAX_PATCHES: usize = 192;
 const MAX_WALKERS: usize = 16;
 const MAX_BLASTS: usize = 8;
@@ -60,7 +60,7 @@ pub struct GrassPatchDraw {
     pub seed: u32,
     pub pad: u32,
     pub heights: [f32; 25],
-    pub pad2: [f32; 3],
+    pub path_mask: [u32; 7],
 }
 
 impl Default for GrassPatchDraw {
@@ -74,7 +74,7 @@ impl Default for GrassPatchDraw {
             seed: 0,
             pad: 0,
             heights: [0.0; 25],
-            pad2: [0.0; 3],
+            path_mask: [0; 7],
         }
     }
 }
@@ -204,6 +204,8 @@ pub(crate) struct Plants {
     imp_normal_img: Option<Image>,
     foliage_imgs: [Option<Image>; 3],
     birch_imgs: [Option<Image>; 3],
+    bark_imgs: [Option<Image>; 3],
+    rock_imgs: [Option<Image>; 3],
     canopy: CanopyMap,
     pub imp_cull_push: ImpostorCullPush,
     pub imp_draw_push: ImpostorDrawPush,
@@ -315,6 +317,42 @@ impl Plants {
         Ok((ids(&self.foliage_imgs), ids(&self.birch_imgs)))
     }
 
+    /// Uploads resident full-resolution bark PBR maps once so descriptor slots never churn mid-frame.
+    pub fn ensure_bark_images(&mut self, c: &mut Commands, files: &[aero_assets::PictureFile; 4]) -> crate::Result<[u32; 4]> {
+        let srgb = [true, false, false];
+        for i in 0..3 {
+            if self.bark_imgs[i].is_none() {
+                if let aero_assets::PictureFile::Ready(path) = &files[i] {
+                    self.bark_imgs[i] = Some(upload_impostor_atex(c, path, srgb[i])?);
+                }
+            }
+        }
+        Ok([
+            self.bark_imgs[0].as_ref().map_or(0, |img| img.texture),
+            self.bark_imgs[1].as_ref().map_or(0, |img| img.texture),
+            self.bark_imgs[2].as_ref().map_or(0, |img| img.texture),
+            0,
+        ])
+    }
+
+    /// Uploads resident full-resolution rock PBR maps once so boulders never look like smooth grey clay.
+    pub fn ensure_rock_images(&mut self, c: &mut Commands, files: &[aero_assets::PictureFile; 4]) -> crate::Result<[u32; 4]> {
+        let srgb = [true, false, false];
+        for i in 0..3 {
+            if self.rock_imgs[i].is_none() {
+                if let aero_assets::PictureFile::Ready(path) = &files[i] {
+                    self.rock_imgs[i] = Some(upload_impostor_atex(c, path, srgb[i])?);
+                }
+            }
+        }
+        Ok([
+            self.rock_imgs[0].as_ref().map_or(0, |img| img.texture),
+            self.rock_imgs[1].as_ref().map_or(0, |img| img.texture),
+            self.rock_imgs[2].as_ref().map_or(0, |img| img.texture),
+            0,
+        ])
+    }
+
     /// Uploads resident full-resolution impostor albedo/normal atlases once so distant trees never start blurry.
     pub fn ensure_impostor_images(&mut self, c: &mut Commands, imp: &ImpostorAtlas) -> crate::Result<(u32, u32)> {
         if self.imp_color_img.is_none() {
@@ -418,7 +456,7 @@ impl Plants {
             if let Some(buf) = b { gpu.destroy_buffer(&buf); }
         }
         for i in [self.imp_color_img, self.imp_normal_img] { if let Some(img) = i { gpu.destroy_image(&img); } }
-        for i in self.foliage_imgs.into_iter().chain(self.birch_imgs) { if let Some(img) = i { gpu.destroy_image(&img); } }
+        for i in self.foliage_imgs.into_iter().chain(self.birch_imgs).chain(self.bark_imgs).chain(self.rock_imgs) { if let Some(img) = i { gpu.destroy_image(&img); } }
     }
 }
 
@@ -429,21 +467,27 @@ fn frustum_planes(m: &Mat4) -> [Vec4; 5] {
     [norm(rw + rx), norm(rw - rx), norm(rw + ry), norm(rw - ry), norm(rz)]
 }
 
-/// Computes deterministic wind-sway tilt rows for a tree/bush at `time`.
+/// Computes multi-scale traveling wind gusts and torsional branch wobble tied to `sky.wind`.
 pub fn wind_rows(pos: Vec3, yaw: f32, scale: f32, sway: f32, wind: Vec3, time: f32) -> (Mat4, Vec3) {
     let _ = Vec2::ZERO;
     let rot_y = Quat::from_axis_angle(Vec3::Y, yaw);
     let base = Affine { position: pos, rotation: rot_y, scale: Vec3::splat(scale) }.matrix();
     if sway <= 0.0 { return (base, pos); }
-    let speed = (wind.x * wind.x + wind.z * wind.z).sqrt().min(20.0);
+    let speed = (wind.x * wind.x + wind.z * wind.z).sqrt().min(22.0);
     if speed < 0.05 { return (base, pos); }
     let (dir_x, dir_z) = (wind.x / speed, wind.z / speed);
-    let phase = pos.x * 0.13 + pos.z * 0.17;
-    let gust = 0.55 + 0.45 * aero_math::sin(time * (1.1 + speed * 0.11) + phase)
-        + 0.20 * aero_math::sin(time * 2.7 + phase * 1.9);
-    let lean = (speed * 0.012 * sway * gust).clamp(-0.14, 0.14);
+    let downwind = pos.x * dir_x + pos.z * dir_z;
+    let crosswind = pos.x * (-dir_z) + pos.z * dir_x;
+    let wave_spd = 4.5 + speed * 1.15;
+    let squall = 0.50 + 0.50 * aero_math::sin((downwind - time * wave_spd) * 0.075 + crosswind * 0.032);
+    let eddy = aero_math::sin((downwind - time * wave_spd * 1.45) * 0.24 + crosswind * 0.19);
+    let crown = aero_math::sin(time * (0.95 + speed * 0.09) + pos.x * 0.17 + pos.z * 0.21);
+    let flutter = aero_math::sin(time * 3.1 + pos.x * 0.83 - pos.z * 0.71) * 0.16;
+    let lean = (speed * 0.011 * sway * (0.42 + squall * 0.78 + eddy * 0.26 + crown * 0.22 + flutter)).clamp(-0.16, 0.16);
+    let side_lean = (speed * 0.0042 * sway * (eddy * 0.65 + crown * 0.45)).clamp(-0.06, 0.06);
     let axis = Vec3::new(dir_z, 0.0, -dir_x).normalize_or(Vec3::X);
-    let rot = Quat::from_axis_angle(axis, lean) * rot_y;
+    let cross_axis = Vec3::new(dir_x, 0.0, dir_z).normalize_or(Vec3::Z);
+    let rot = Quat::from_axis_angle(axis, lean) * Quat::from_axis_angle(cross_axis, side_lean) * rot_y;
     (Affine { position: pos, rotation: rot, scale: Vec3::splat(scale) }.matrix(), pos)
 }
 
@@ -457,8 +501,8 @@ pub(crate) struct PlantPart {
 }
 
 /// The parts of a shape whose images are there. `images` are those of leaves, of birch bark and of other bark.
-pub(crate) fn plant_parts(kept: &mut Kept, name: &'static str, stock: &Stock, is_simple: bool, images: [[u32; 4]; 3], kind: u32) -> Vec<PlantPart> {
-    let [leaf, birch, bark] = images;
+pub(crate) fn plant_parts(kept: &mut Kept, name: &'static str, stock: &Stock, is_simple: bool, images: [[u32; 4]; 4], kind: u32) -> Vec<PlantPart> {
+    let [leaf, birch, bark, rock] = images;
     let looks = stock.model.cooked.materials();
     let is_stone = name == "plant_stone" || name == "plant_boulder";
     let is_wooden = !is_stone && !name.starts_with("plant_flower");
@@ -466,8 +510,9 @@ pub(crate) fn plant_parts(kept: &mut Kept, name: &'static str, stock: &Stock, is
     for mesh in stock.meshes.iter().filter(|m| m.part.cluster_count > 0) {
         let own = mesh.part.material_index;
         let look = looks.get(own as usize).copied().unwrap_or_default();
-        let paint = if is_wooden && !is_simple && look.waxy > 0.35 { Some((leaf, true)) }
-            else if is_wooden && look.waxy <= 0.1 { Some((if name.contains("birch") { birch } else { bark }, false)) }
+        let paint = if is_wooden && !is_simple && look.waxy > 0.35 { Some((leaf, 1u8)) }
+            else if is_wooden && look.waxy <= 0.1 { Some((if name.contains("birch") { birch } else { bark }, 2u8)) }
+            else if is_stone && rock[0] != 0 { Some((rock, 3u8)) }
             else { None };
         if paint.is_some_and(|(imgs, _)| imgs[0] == 0) { continue; }
         let material = kept.plant_material((name, own), || {
@@ -479,13 +524,21 @@ pub(crate) fn plant_parts(kept: &mut Kept, name: &'static str, stock: &Stock, is
                 repeat: Vec2::ONE, ..Default::default()
             };
             match paint {
-                Some((imgs, true)) => MaterialData { images: imgs, flags: plain.flags | HOLES, roughness: 0.92, ..plain },
-                Some((imgs, false)) => MaterialData { images: imgs, roughness: 1.0,
-                    color: if imgs == birch { Vec4::ONE } else { Vec4::new(0.86, 0.78, 0.70, 1.0) }, ..plain },
-                None => plain,
+                Some((imgs, 1)) => MaterialData { images: imgs, flags: plain.flags | HOLES, roughness: 0.92, ..plain },
+                Some((imgs, 2)) => MaterialData {
+                    images: imgs, roughness: 1.0,
+                    repeat: if imgs == birch { Vec2::new(1.0, 1.4) } else { Vec2::new(1.6, 2.2) },
+                    color: if imgs == birch { Vec4::new(0.84, 0.81, 0.76, 1.0) } else { Vec4::new(0.48, 0.36, 0.27, 1.0) },
+                    ..plain
+                },
+                Some((imgs, 3)) => MaterialData {
+                    images: imgs, roughness: 0.94, repeat: Vec2::splat(1.8),
+                    color: stone_biome_tint(kind) * 2.2, ..plain
+                },
+                _ => plain,
             }
         });
-        out.push(PlantPart { mesh: kept.push_mesh(mesh.data), material, clusters: mesh.part.cluster_count, structure: mesh.structure, leaves: mesh.leaves.filter(|_| paint.is_some_and(|p| p.1)) });
+        out.push(PlantPart { mesh: kept.push_mesh(mesh.data), material, clusters: mesh.part.cluster_count, structure: mesh.structure, leaves: mesh.leaves.filter(|_| paint.is_some_and(|p| p.1 == 1)) });
     }
     out
 }

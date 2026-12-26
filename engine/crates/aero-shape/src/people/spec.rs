@@ -54,7 +54,9 @@ pub struct FaceParams {
 pub struct HumanoidSpec {
     pub height: f32,
     pub build: f32,
+    pub muscle: f32,
     pub female: bool,
+    pub is_child: bool,
     pub age: f32,
     pub skin_tone: f32,
     pub skin_color: Vec3,
@@ -82,7 +84,9 @@ impl Default for HumanoidSpec {
         Self {
             height: 1.75,
             build: 0.45,
+            muscle: 0.0,
             female: false,
+            is_child: false,
             age: 0.18,
             skin_tone,
             skin_color: skin_from_tone(skin_tone),
@@ -109,9 +113,11 @@ impl Default for HumanoidSpec {
 impl HumanoidSpec {
     /// Geometry-sharing key: two humans with the same key share SDF mesh, normals, UVs, and skin weights.
     pub fn geom_key(&self, lod: u8) -> (u8, u8, u8, u8, u8, HairStyle, BeardStyle, u8, u8) {
-        let h_q = ((self.height - 1.2) / 0.10).round().clamp(0.0, 12.0) as u8;
+        let h_q = ((self.height - 0.90) / 0.08).round().clamp(0.0, 18.0) as u8;
         let b_q = (self.build * 4.0).round().clamp(0.0, 4.0) as u8;
+        let m_q = (self.muscle * 2.0).round().clamp(0.0, 2.0) as u8;
         let a_q = (self.age * 3.0).round().clamp(0.0, 3.0) as u8;
+        let body_bits = (self.female as u8) | ((self.is_child as u8) << 1) | (m_q << 2) | (a_q << 4);
         let mut flags = 0u8;
         if self.shirt.is_some() { flags |= 1; }
         if self.trousers.is_some() { flags |= 2; }
@@ -121,7 +127,7 @@ impl HumanoidSpec {
         if self.helmet.is_some() { flags |= 32; }
         if self.armour.is_some() { flags |= 64; }
         if self.belt.is_some() { flags |= 128; }
-        (h_q, b_q, self.female as u8, a_q, self.face % 8, self.hair, self.beard, flags, lod)
+        (h_q, b_q, body_bits, self.face % 8, lod, self.hair, self.beard, flags, 0)
     }
 
     /// Deterministic hash identifying this person's painted textures.
@@ -136,8 +142,10 @@ impl HumanoidSpec {
             mix(h, (c.y.clamp(0.0, 2.0) * 255.0).round() as u64);
             mix(h, (c.z.clamp(0.0, 2.0) * 255.0).round() as u64);
         }
-        mix(&mut h, 9); // bump paint cache version for bolder brows & larger irises!
+        mix(&mut h, 23); // raise when anything is painted differently
         mix(&mut h, self.female as u64);
+        mix(&mut h, self.is_child as u64);
+        mix(&mut h, (self.muscle * 100.0).round() as u64);
         mix(&mut h, (self.age * 100.0).round() as u64);
         mix(&mut h, self.face as u64);
         mix(&mut h, self.hair as u64);
@@ -367,6 +375,7 @@ pub fn parse_body_spec(text: &str) -> Result<BodySpec, String> {
 
 fn parse_humanoid(toks: &[&str]) -> Result<HumanoidSpec, String> {
     let mut s = HumanoidSpec::default();
+    let mut height_explicit = false;
     let mut i = 0usize;
     let take_val = |inline: Option<&str>, toks: &[&str], idx: &mut usize, name: &str| -> Result<String, String> {
         if let Some(v) = inline {
@@ -376,6 +385,7 @@ fn parse_humanoid(toks: &[&str]) -> Result<HumanoidSpec, String> {
         *idx += 1;
         Ok((*v).to_string())
     };
+    let mut has_eyes = false;
     while i < toks.len() {
         let (raw_key, inline) = split_kv(toks[i]);
         let key = raw_key.to_ascii_lowercase();
@@ -383,17 +393,52 @@ fn parse_humanoid(toks: &[&str]) -> Result<HumanoidSpec, String> {
         match key.as_str() {
             "height" | "h" => {
                 let v = take_val(inline, toks, &mut i, "height")?;
-                s.height = parse_f32(Some(&v), "height")?.clamp(1.2, 2.25);
+                s.height = parse_f32(Some(&v), "height")?.clamp(0.95, 2.25);
+                height_explicit = true;
             }
             "build" | "b" => {
                 let v = take_val(inline, toks, &mut i, "build")?;
-                s.build = parse_f32(Some(&v), "build")?.clamp(0.0, 1.0);
+                match v.to_ascii_lowercase().as_str() {
+                    "slim" | "thin" | "lean" => { s.build = 0.12; s.muscle = 0.0; }
+                    "average" | "avg" | "normal" => { s.build = 0.45; s.muscle = 0.0; }
+                    "strong" | "athletic" | "muscular" => { s.build = 0.62; s.muscle = 1.0; }
+                    "heavy" | "fat" | "large" | "stocky" => { s.build = 0.90; s.muscle = 0.0; }
+                    _ => { s.build = parse_f32(Some(&v), "build")?.clamp(0.0, 1.0); }
+                }
+            }
+            "slim" | "thin" | "lean" => { s.build = 0.12; s.muscle = 0.0; }
+            "strong" | "athletic" | "muscular" => { s.build = 0.62; s.muscle = 1.0; }
+            "heavy" | "fat" | "large" | "stocky" => { s.build = 0.90; s.muscle = 0.0; }
+            "child" | "kid" => {
+                s.is_child = true;
+                s.age = 0.0;
+                s.beard = BeardStyle::None;
+                if !height_explicit { s.height = 1.28; }
+            }
+            "boy" => {
+                s.is_child = true;
+                s.female = false;
+                s.age = 0.0;
+                s.beard = BeardStyle::None;
+                if !height_explicit { s.height = 1.28; }
+            }
+            "girl" => {
+                s.is_child = true;
+                s.female = true;
+                s.age = 0.0;
+                s.beard = BeardStyle::None;
+                if !height_explicit { s.height = 1.26; }
+                if s.hair == HairStyle::Short { s.hair = HairStyle::Long; }
             }
             "female" | "woman" => {
                 s.female = true;
+                if !height_explicit && !s.is_child { s.height = 1.64; }
                 if s.hair == HairStyle::Short { s.hair = HairStyle::Long; }
             }
-            "male" | "man" => s.female = false,
+            "male" | "man" => {
+                s.female = false;
+                if !height_explicit && !s.is_child { s.height = 1.75; }
+            }
             "sex" => {
                 let v = take_val(inline, toks, &mut i, "sex")?.to_ascii_lowercase();
                 s.female = matches!(v.as_str(), "female" | "f" | "woman");
@@ -499,6 +544,7 @@ fn parse_humanoid(toks: &[&str]) -> Result<HumanoidSpec, String> {
             "eyes" => {
                 let tok = take_val(inline, toks, &mut i, "eyes")?;
                 s.eye_color = parse_color_word(&tok)?;
+                has_eyes = true;
             }
             "seed" => {
                 let v = take_val(inline, toks, &mut i, "seed")?;
@@ -506,6 +552,18 @@ fn parse_humanoid(toks: &[&str]) -> Result<HumanoidSpec, String> {
             }
             other => return Err(format!("unknown humanoid option '{other}'")),
         }
+    }
+    if !has_eyes {
+        // Most people have brown eyes; light ones come with light skin.
+        let dice = (s.seed.wrapping_mul(31) ^ s.face as u32 ^ ((s.height * 100.0) as u32).wrapping_mul(7) ^ ((s.age * 100.0) as u32).wrapping_mul(13)).wrapping_mul(0x9e37_79b9) >> 16;
+        s.eye_color = match dice % 8 {
+            0 | 1 if s.skin_tone < 0.45 => srgb_hex(0x42, 0x62, 0x7a),
+            2 if s.skin_tone < 0.45 => srgb_hex(0x5a, 0x6a, 0x4c),
+            3 if s.skin_tone < 0.45 => srgb_hex(0x68, 0x72, 0x76),
+            4 if s.skin_tone < 0.65 => srgb_hex(0x72, 0x54, 0x2c),
+            5 => srgb_hex(0x3a, 0x22, 0x12),
+            _ => srgb_hex(0x54, 0x34, 0x1c),
+        };
     }
     if !s.hair_color_explicit && s.age > 0.50 {
         let grey = ((s.age - 0.50) / 0.50).clamp(0.0, 0.88);

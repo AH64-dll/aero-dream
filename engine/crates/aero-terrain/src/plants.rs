@@ -161,6 +161,8 @@ pub struct GrassPatch {
     pub density: f32,
     pub seed: u32,
     pub heights: [f32; 25],
+    /// Packed 5x5 road/path weights (`0..=255`) so grass shortens and clears smoothly along paths.
+    pub path_mask: [u32; 7],
 }
 
 #[inline(always)]
@@ -203,28 +205,50 @@ fn sample_look(looks: &[[u8; MAX_MATERIALS]], tile: &TerrainTile, lx: f32, lz: f
 }
 
 fn tree_specs(kind: TerrainKind) -> &'static [(u8, f32, f32, u32)] {
-    // (plant_kind, cell_metres, base_probability, salt)
+    // (plant_kind, cell_metres, base_probability, salt) — closed woods hit 350-700 trees/ha.
     match kind {
         TerrainKind::Hills => &[
-            (1, 11.5, 0.44, 11), // oak
-            (2, 13.0, 0.34, 17), // birch
-            (0, 16.0, 0.16, 19), // pine accent
+            (1, 5.8, 0.72, 11), // oak canopy (~215/ha)
+            (2, 6.8, 0.68, 17), // birch mix (~145/ha)
+            (0, 10.5, 0.52, 19), // pine accent (~47/ha)
             (9, 44.0, 0.10, 21), // rare snag
         ],
         TerrainKind::Mountains => &[
-            (7, 8.8, 0.54, 41),  // alpine spruce
-            (0, 10.2, 0.46, 45), // mountain pine
-            (2, 19.0, 0.14, 49), // valley birch
+            (7, 5.0, 0.80, 41),  // dense alpine spruce (~320/ha)
+            (0, 6.0, 0.72, 45),  // mountain pine (~200/ha)
+            (2, 13.0, 0.42, 49), // valley birch (~25/ha)
             (9, 28.0, 0.18, 51), // timberline snag
         ],
         TerrainKind::Islands => &[
-            (8, 12.0, 0.42, 57), // coastal palm
-            (1, 13.0, 0.32, 59), // oak
-            (7, 15.0, 0.24, 61), // spruce
+            (8, 7.6, 0.68, 57), // coastal palm groves
+            (1, 6.8, 0.66, 59), // oak
+            (7, 9.0, 0.52, 61), // spruce
             (9, 36.0, 0.10, 63), // snag
         ],
         _ => &[],
     }
+}
+
+/// Large-scale forest density in `[0, 1]`: lush closed woods (~55-70% cover) with open clearings.
+/// Driven by multi-scale noise, moisture, slope, and elevation so edges read organically.
+fn forest_density(wx: f32, wz: f32, wet: f32, slope: f32, y: f32, max_h: f32, kind: TerrainKind, seed: u32) -> f32 {
+    let (warp_x, _, _) = noise_d(wx * 0.008 + 11.1, wz * 0.008 - 7.3, seed ^ 2111);
+    let (warp_z, _, _) = noise_d(wx * 0.008 - 5.4, wz * 0.008 + 13.8, seed ^ 3571);
+    let px = wx + warp_x * 42.0;
+    let pz = wz + warp_z * 42.0;
+    let (macro_n, _, _) = noise_d(px * 0.0038 + 3.7, pz * 0.0038 - 1.9, seed ^ 1337);
+    let (edge_n, _, _) = noise_d(px * 0.015 - 4.3, pz * 0.015 + 8.2, seed ^ 4999);
+    // Shift so closed woods dominate (~60%) while preserving distinct open sunlit meadow clearings.
+    let wet_bias = if matches!(kind, TerrainKind::Mountains) { (wet - 0.14) * 0.30 } else { (wet - 0.22) * 0.32 };
+    let raw = macro_n * 0.74 + edge_n * 0.26 + wet_bias;
+    let t = ((raw + 0.30) / 0.44).clamp(0.0, 1.0);
+    let mut d = t * t * (3.0 - 2.0 * t);
+    d *= ((0.26 - slope) / 0.09).clamp(0.0, 1.0);
+    if matches!(kind, TerrainKind::Mountains) {
+        let rel = y / max_h.max(10.0);
+        d *= ((0.54 - rel) / 0.14).clamp(0.0, 1.0);
+    }
+    d
 }
 
 fn is_tree_valid(kind: TerrainKind, pk: u8, h: f32, slope: f32, look: [u8; MAX_MATERIALS], max_height: f32) -> bool {
@@ -280,10 +304,10 @@ pub fn scatter_plants_styled(
     let span = tile.tile_span();
     let mut out = Vec::new();
     let extras: &[(u8, f32, f32, u32)] = match kind {
-        TerrainKind::Hills => &[(3, 7.5, 0.30, 23), (4, 8.0, 0.22, 29), (5, 20.0, 0.16, 31), (6, 6.2, 0.24, 37)],
-        TerrainKind::Mountains => &[(3, 8.5, 0.28, 43), (4, 6.5, 0.40, 47), (5, 13.5, 0.34, 53)],
-        TerrainKind::Islands => &[(3, 8.5, 0.30, 67), (4, 9.0, 0.26, 71), (5, 17.0, 0.24, 73), (6, 7.5, 0.18, 79)],
-        TerrainKind::Canyon => &[(3, 12.0, 0.24, 83), (4, 5.2, 0.52, 89), (5, 11.5, 0.46, 97)],
+        TerrainKind::Hills => &[(3, 5.2, 0.42, 23), (4, 5.0, 0.38, 29), (5, 16.0, 0.22, 31), (6, 4.8, 0.34, 37)],
+        TerrainKind::Mountains => &[(3, 5.4, 0.44, 43), (4, 4.5, 0.54, 47), (5, 12.0, 0.38, 53)],
+        TerrainKind::Islands => &[(3, 6.4, 0.38, 67), (4, 7.2, 0.34, 71), (5, 16.0, 0.24, 73), (6, 6.0, 0.24, 79)],
+        TerrainKind::Canyon => &[(3, 12.0, 0.24, 83), (4, 4.8, 0.58, 89), (5, 11.0, 0.48, 97)],
         TerrainKind::Dunes => &[(4, 24.0, 0.08, 101)],
         TerrainKind::Flat => &[],
     };
@@ -295,24 +319,33 @@ pub fn scatter_plants_styled(
         for cz in cz0..=cz1 {
             for cx in cx0..=cx1 {
                 let roll = u01(hash3(seed, salt ^ 99, cx, cz));
-                if roll > (prob * 1.45).min(0.95) { continue; }
+                if roll > (prob * 1.18).min(0.95) { continue; }
                 let h0 = hash3(seed, salt, cx, cz);
-                let wx = (cx as f32 + 0.15 + u01(h0) * 0.70) * step;
-                let wz = (cz as f32 + 0.15 + u01(h0 >> 8) * 0.70) * step;
+                let wx = (cx as f32 + 0.12 + u01(h0) * 0.76) * step;
+                let wz = (cz as f32 + 0.12 + u01(h0 >> 8) * 0.76) * step;
                 if wx < origin.x || wx >= origin.x + span || wz < origin.z || wz >= origin.z + span { continue; }
-                let clump = if matches!(pk, 0 | 1 | 2 | 7 | 8 | 9) {
-                    let (grove, _, _) = noise_d(wx * 0.014 + 3.7, wz * 0.014 - 1.9, seed ^ 1337);
-                    (grove * 1.25 + 0.62).clamp(0.18, 1.45)
-                } else { 1.0 };
-                if roll > (prob * clump).clamp(0.0, 0.95) { continue; }
                 if cleared_at(wx, wz, edits) { continue; }
                 let (lx, lz) = (wx - origin.x, wz - origin.z);
                 let y = tile.height_at_local(lx, lz);
                 let slope = (1.0 - tile.normal_at_local(lx, lz).y).clamp(0.0, 1.0);
                 let ix = ((lx / tile.cell_size).round() as usize).min(tile.size - 1);
                 let iz = ((lz / tile.cell_size).round() as usize).min(tile.size - 1);
-                let dep = tile.deposit[iz * tile.size + ix];
+                let idx = iz * tile.size + ix;
+                let dep = tile.deposit[idx];
+                let wet = tile.wetness[idx];
                 let look = sample_look(looks, tile, lx, lz);
+                let is_tree = matches!(pk, 0 | 1 | 2 | 7 | 8 | 9);
+                let fd = if is_tree || pk == 3 {
+                    forest_density(wx, wz, wet, slope, y, max_height, kind, seed)
+                } else { 1.0 };
+                let clump = if is_tree {
+                    if fd < 0.12 { 0.0 } else { fd * 1.15 }
+                } else if pk == 3 {
+                    // Dense shrubs hug forest edges (fd 0.18..0.58) and woodland understory.
+                    let edge_boost = 1.0 - ((fd - 0.36).abs() * 2.2).clamp(0.0, 0.55);
+                    if matches!(kind, TerrainKind::Canyon) { 1.0 } else { 0.35 + edge_boost * 1.05 }
+                } else { 1.0 };
+                if roll > (prob * clump).clamp(0.0, 0.96) { continue; }
                 let ok = match pk {
                     0 | 1 | 2 | 7 | 8 | 9 => is_tree_valid(kind, pk, y, slope, look, max_height),
                     3 => {
@@ -327,33 +360,33 @@ pub fn scatter_plants_styled(
                         if look[MAT_SNOW as usize] >= 24 || matches!(kind, TerrainKind::Dunes) {
                             false
                         } else if matches!(kind, TerrainKind::Canyon | TerrainKind::Mountains) {
-                            // Cluster rock debris in talus/scree fans below cliffs (never uniform grid scatter).
                             let (grp, _, _) = noise_d(wx * 0.036 - 4.1, wz * 0.036 + 7.2, seed ^ 421);
-                            let near_cliff = slope > 0.085 || dep > 0.20;
-                            let max_s = if pk == 4 { 0.56 } else { 0.44 };
-                            near_cliff && slope < max_s && grp > -0.18
-                                && (look[MAT_ROCK as usize] > 35 || look[MAT_DIRT as usize] > 55 || dep > 0.22)
+                            let near_cliff = slope > 0.075 || dep > 0.16 || look[MAT_ROCK as usize] > 28;
+                            let max_s = if pk == 4 { 0.58 } else { 0.46 };
+                            near_cliff && slope < max_s && grp > -0.24
+                                && (look[MAT_ROCK as usize] > 24 || look[MAT_DIRT as usize] > 48 || dep > 0.18)
                         } else {
-                            let max_s = if pk == 4 { 0.55 } else { 0.42 };
-                            slope < max_s && (look[MAT_ROCK as usize] > 50 || look[MAT_DIRT as usize] > 70 || look[MAT_SAND as usize] > 80)
+                            let max_s = if pk == 4 { 0.56 } else { 0.44 };
+                            let near_edge = look[MAT_ROAD as usize] > 35 || look[MAT_ROCK as usize] > 28;
+                            slope < max_s && (near_edge || look[MAT_DIRT as usize] > 65 || look[MAT_SAND as usize] > 80)
                         }
                     }
-                    6 => matches!(kind, TerrainKind::Hills | TerrainKind::Islands | TerrainKind::Flat) && slope < 0.16 && look[MAT_GRASS as usize] > 175,
+                    6 => matches!(kind, TerrainKind::Hills | TerrainKind::Islands | TerrainKind::Flat) && slope < 0.16 && look[MAT_GRASS as usize] > 165 && look[MAT_ROAD as usize] < 40,
                     _ => false,
                 };
                 if !ok { continue; }
                 let h1 = hash3(seed, salt ^ 0x5555, cx, cz);
                 let yaw = u01(h1) * TAU;
                 let s_raw = u01(h1 >> 8);
+                // Forest edges hold younger, lower trees; interior grows tall 15-30 m old-growth canopy.
+                let edge_k = if is_tree { (0.68 + fd * 0.50).clamp(0.68, 1.18) } else { 1.0 };
                 let scale = match pk {
-                    0 | 1 | 2 | 7 | 8 | 9 => 0.78 + s_raw * 0.52,
-                    3 => 0.75 + s_raw * 0.65,
-                    // Power-law variety: lots of cobbles/small rocks, occasional large fallen slabs.
-                    4 => 0.36 + s_raw * s_raw * 1.45,
+                    0 | 1 | 2 | 7 | 8 | 9 => (0.76 + s_raw * 0.48) * edge_k,
+                    3 => 0.72 + s_raw * 0.72,
+                    4 => 0.34 + s_raw * s_raw * 1.48,
                     5 => 0.42 + s_raw * s_raw * 1.85,
-                    _ => 0.80 + s_raw * 0.50,
+                    _ => 0.75 + s_raw * 0.52,
                 };
-                // Bury stones and boulders partially into ground/scree so none look dropped on top.
                 let sink = match pk {
                     4 => 0.14 * scale + slope * 0.16 * scale,
                     5 => 0.46 * scale + slope * 0.38 * scale,
@@ -361,6 +394,10 @@ pub fn scatter_plants_styled(
                 };
                 let age = if pk == 3 {
                     if matches!(kind, TerrainKind::Canyon) { 3 } else { ((h1 >> 16) % 3) as u8 }
+                } else if is_tree && fd < 0.40 {
+                    0
+                } else if is_tree && fd > 0.76 && ((h1 >> 16) % 3) != 0 {
+                    2
                 } else {
                     ((h1 >> 16) % 3) as u8
                 };
@@ -433,7 +470,7 @@ pub fn scatter_impostors(
     let span = tile.tile_span();
     let mut out = Vec::new();
     // Scale cell stride slightly on far coarse tiles to stay fast and keep total horizon count ~45k trees.
-    let stride_mul = if tile.cell_size <= 2.5 { 1.0 } else if tile.cell_size <= 5.0 { 1.30 } else if tile.cell_size <= 9.0 { 1.75 } else { 2.35 };
+    let stride_mul = if tile.cell_size <= 2.5 { 1.0 } else if tile.cell_size <= 5.0 { 1.45 } else if tile.cell_size <= 9.0 { 2.0 } else { 2.8 };
     for &(pk, base_step, prob, salt) in specs {
         let species = match pk { 0 => 0, 1 => 1, 2 => 2, 7 => 3, 8 => 4, 9 => 5, _ => continue };
         let step = base_step * stride_mul;
@@ -444,23 +481,26 @@ pub fn scatter_impostors(
         for cz in cz0..=cz1 {
             for cx in cx0..=cx1 {
                 let roll = u01(hash3(seed, salt ^ 99, cx, cz));
-                if roll > (prob * 1.45).min(0.95) { continue; }
+                if roll > (prob * 1.18).min(0.95) { continue; }
                 let h0 = hash3(seed, salt, cx, cz);
-                let wx = (cx as f32 + 0.15 + u01(h0) * 0.70) * step;
-                let wz = (cz as f32 + 0.15 + u01(h0 >> 8) * 0.70) * step;
+                let wx = (cx as f32 + 0.12 + u01(h0) * 0.76) * step;
+                let wz = (cz as f32 + 0.12 + u01(h0 >> 8) * 0.76) * step;
                 if wx < origin.x || wx >= origin.x + span || wz < origin.z || wz >= origin.z + span { continue; }
-                let (grove, _, _) = noise_d(wx * 0.014 + 3.7, wz * 0.014 - 1.9, seed ^ 1337);
-                let clump = (grove * 1.25 + 0.62).clamp(0.18, 1.45);
-                if roll > (prob * clump).clamp(0.0, 0.95) { continue; }
                 if !edits.is_empty() && cleared_at(wx, wz, edits) { continue; }
                 let (lx, lz) = (wx - origin.x, wz - origin.z);
                 let y = tile.height_at_local(lx, lz);
                 let slope = (1.0 - tile.normal_at_local(lx, lz).y).clamp(0.0, 1.0);
+                let ix = ((lx / tile.cell_size).round() as usize).min(tile.size - 1);
+                let iz = ((lz / tile.cell_size).round() as usize).min(tile.size - 1);
+                let wet = tile.wetness[iz * tile.size + ix];
+                let fd = forest_density(wx, wz, wet, slope, y, max_height, kind, seed);
+                if fd < 0.12 || roll > (prob * fd * 1.15).clamp(0.0, 0.96) { continue; }
                 let look = sample_look(looks, tile, lx, lz);
                 if !is_tree_valid(kind, pk, y, slope, look, max_height) { continue; }
                 let h1 = hash3(seed, salt ^ 0x5555, cx, cz);
                 let yaw = u01(h1) * TAU;
-                let scale = 0.78 + u01(h1 >> 8) * 0.52;
+                let edge_k = (0.68 + fd * 0.50).clamp(0.68, 1.18);
+                let scale = (0.76 + u01(h1 >> 8) * 0.48) * edge_k;
                 let tint = u01(h1 >> 16);
                 out.push(ImpostorTree::pack(Vec3::new(wx, y, wz), species, scale, yaw, tint));
             }
@@ -482,7 +522,7 @@ pub fn build_grass_patches(
     }
     let origin = tile.world_origin();
     let span = tile.tile_span();
-    let patch_span = 16.0f32;
+    let patch_span = 10.0f32;
     let nx = (span / patch_span).ceil() as usize;
     let mut out = Vec::with_capacity(nx * nx);
     for pz in 0..nx {
@@ -494,14 +534,19 @@ pub fn build_grass_patches(
             if cleared_at(cx, cz, edits) { continue; }
             let (mut sum_g, mut samples, mut min_y, mut max_y) = (0.0f32, 0.0f32, f32::MAX, f32::MIN);
             let mut heights = [0.0f32; 25];
+            let mut path_mask = [0u32; 7];
             for j in 0..=4 {
                 for i in 0..=4 {
                     let (sx, sz) = (lx0 + w * (i as f32 * 0.25), lz0 + h * (j as f32 * 0.25));
                     let y = tile.height_at_local(sx, sz);
-                    heights[j * 5 + i] = y;
+                    let k = j * 5 + i;
+                    heights[k] = y;
                     min_y = min_y.min(y);
                     max_y = max_y.max(y);
-                    sum_g += sample_look(looks, tile, sx, sz)[MAT_GRASS as usize] as f32 / 255.0;
+                    let lk = sample_look(looks, tile, sx, sz);
+                    sum_g += lk[MAT_GRASS as usize] as f32 / 255.0;
+                    let pw = (lk[MAT_ROAD as usize] as u32).max(lk[MAT_ROCK as usize] as u32 * 3 / 4).min(255);
+                    path_mask[k >> 2] |= pw << ((k & 3) * 8);
                     samples += 1.0;
                 }
             }
@@ -514,7 +559,7 @@ pub fn build_grass_patches(
             }
             if density < 0.08 { continue; }
             let pseed = hash3(seed, 777, (cx / patch_span).floor() as i32, (cz / patch_span).floor() as i32);
-            out.push(GrassPatch { corner: Vec2::new(origin.x + lx0, origin.z + lz0), span: w.max(h), min_y, max_y: max_y + 0.75, density: density.clamp(0.0, 1.0), seed: pseed, heights });
+            out.push(GrassPatch { corner: Vec2::new(origin.x + lx0, origin.z + lz0), span: w.max(h), min_y, max_y: max_y + 0.75, density: density.clamp(0.0, 1.0), seed: pseed, heights, path_mask });
         }
     }
     out

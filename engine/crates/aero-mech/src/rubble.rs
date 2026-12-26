@@ -778,7 +778,8 @@ impl Mechanics {
 
     pub(crate) fn come_off(&mut self, world: &mut World, broke: &[(Entity, Entity, Vec3)]) {
         if broke.is_empty() && self.pending_breaks.is_empty() { return; }
-        const MAX_NEW_BODIES_PER_TICK: usize = 700;
+        // Spread large multi-house detonations deterministically across ticks to stay under 8 ms.
+        const MAX_NEW_BODIES_PER_TICK: usize = 320;
         let mut done: Vec<Broke> = Vec::new();
         let mut open: Vec<(u32, Entity, Vec3)> = std::mem::take(&mut self.pending_breaks);
         open.extend(broke.iter().map(|b| (b.0.index, b.1, b.2)));

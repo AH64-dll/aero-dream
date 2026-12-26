@@ -10,67 +10,79 @@ use crate::plants::{
 use crate::primitives::icosphere;
 use aero_math::{cos, sin, Vec2, Vec3, TAU};
 
-/// Feathery conical alpine spruce with drooping layered needle sprays.
+/// Tall conical alpine spruce (15-30 m) with densely overlapping drooping needle curtains.
 pub fn build_spruce(age: u8, seed: u32) -> NamedShape {
     let mut rng = Rng(seed ^ 0x594C_2244);
-    let age_k = match age { 0 => 0.62, 1 => 1.0, _ => 1.32 };
-    let height = rng.range(10.5, 14.0) * age_k;
-    let base_r = 0.25 * age_k;
+    let age_k = match age { 0 => 0.64, 1 => 1.0, _ => 1.32 };
+    let height = rng.range(18.0, 22.5) * age_k;
+    let base_r = 0.36 * age_k;
     let mut wood = ShapeMesh::new();
     let mut outer = ShapeMesh::new();
     let mut inner = ShapeMesh::new();
-    let trunk_segs = 7usize;
-    let mut p = Vec3::new(0.0, -0.35, 0.0);
+    let trunk_segs = 8usize;
+    let mut p = Vec3::new(0.0, -0.45, 0.0);
     let mut pts = Vec::with_capacity(trunk_segs + 1);
     pts.push(Vec3::ZERO);
     for i in 1..=trunk_segs {
         let t = i as f32 / trunk_segs as f32;
         let next = Vec3::new(rng.range(-0.10, 0.10) * t * age_k, t * height, rng.range(-0.10, 0.10) * t * age_k);
-        let r0 = base_r * (1.0 - (i - 1) as f32 / trunk_segs as f32 * 0.86);
-        let r1 = base_r * (1.0 - t * 0.90).max(0.03);
+        let r0 = base_r * (1.0 - (i - 1) as f32 / trunk_segs as f32 * 0.88);
+        let r1 = base_r * (1.0 - t * 0.92).max(0.04);
         add_branch_seg(&mut wood, p, next, r0, r1, if i <= 2 { 7 } else { 5 });
         p = next;
         pts.push(p);
     }
-    let tiers = match age { 0 => 9, 1 => 13, _ => 16 };
+    let tiers = match age { 0 => 13, 1 => 18, _ => 22 };
     for ti in 0..tiers {
         let u = ti as f32 / (tiers - 1).max(1) as f32;
-        let hf = 0.08 + u * 0.86;
+        let hf = 0.12 + u * 0.84;
         let idx = (hf * trunk_segs as f32).floor() as usize;
         let st = hf * trunk_segs as f32 - idx as f32;
         let origin = pts[idx.min(trunk_segs)].lerp(pts[(idx + 1).min(trunk_segs)], st);
-        let reach = (1.0 - u * 0.82) * 3.15 * age_k * rng.range(0.88, 1.15);
-        let limbs = if u < 0.6 { 6 } else if u < 0.85 { 5 } else { 4 };
+        let reach = (1.0 - u * 0.80) * 4.1 * age_k * rng.range(0.88, 1.14);
+        let limbs = if u < 0.58 { 6 } else if u < 0.85 { 5 } else { 4 };
         let base_yaw = ti as f32 * 1.18 + rng.range(0.0, 0.4);
         for k in 0..limbs {
             let yaw = base_yaw + k as f32 / limbs as f32 * TAU + rng.range(-0.22, 0.22);
             let out = Vec3::new(cos(yaw), 0.0, sin(yaw));
-            let droop = -0.44 + u * 0.48 + rng.range(-0.08, 0.08);
-            let tip = origin + out * reach + Vec3::Y * (droop * reach * 0.58);
-            add_branch_seg(&mut wood, origin, tip, 0.06 * (1.0 - u * 0.6) * age_k, 0.016, 4);
+            let droop = -0.52 + u * 0.48 + rng.range(-0.08, 0.08);
+            let tip = origin + out * reach + Vec3::Y * (droop * reach * 0.48);
+            // Keep wood branch inside foliage envelope so naked poles never poke past needle sprays.
+            let wood_tip = origin.lerp(tip, 0.68);
+            add_branch_seg(&mut wood, origin, wood_tip, 0.075 * (1.0 - u * 0.6) * age_k, 0.018, 4);
             let fwd = (tip - origin).normalize_or(out);
-            let inner_p = origin.lerp(tip, 0.30);
-            let outer_p = origin.lerp(tip, 0.64);
-            add_leaf_card_uv(&mut inner, inner_p, fwd, Vec3::Y, reach * 1.24, reach * 1.38, SLOT_SPRUCE, 0.30);
-            add_leaf_card_uv(&mut outer, outer_p, fwd, Vec3::Y, reach * 1.28, reach * 1.44, SLOT_SPRUCE, 0.28);
             let side = out.cross(Vec3::Y).normalize_or(Vec3::X);
-            add_leaf_card_uv(&mut outer, outer_p, (fwd + side * 0.42 - Vec3::Y * 0.22).normalize(), Vec3::Y, reach * 0.98, reach * 1.16, SLOT_SPRUCE, 0.26);
-            add_leaf_card_uv(&mut outer, outer_p, (fwd - side * 0.42 - Vec3::Y * 0.22).normalize(), Vec3::Y, reach * 0.98, reach * 1.16, SLOT_SPRUCE, 0.26);
+            let cw = (reach * 0.68).clamp(0.95, 2.25);
+            let cl = (reach * 0.72).clamp(1.05, 2.40);
+            for (use_inner, t_pos, sway, lift) in [
+                (true, 0.08f32, 0.0f32, 0.12f32),
+                (true, 0.34f32, -0.28f32, 0.06f32),
+                (false, 0.36f32, 0.28f32, 0.06f32),
+                (false, 0.60f32, 0.0f32, -0.02f32),
+            ] {
+                let at = origin.lerp(tip, t_pos) + Vec3::Y * (cl * lift);
+                let dir = (fwd + side * sway - Vec3::Y * 0.24).normalize();
+                let mesh_dst = if use_inner { &mut inner } else { &mut outer };
+                add_leaf_card_uv(mesh_dst, at, dir, Vec3::Y, cw, cl, SLOT_SPRUCE, 0.30);
+            }
+            let hang = (fwd - Vec3::Y * 0.54).normalize();
+            add_leaf_card_uv(&mut outer, origin.lerp(tip, 0.44) + side * (cw * 0.24), hang, side, cw * 0.85, cl * 0.92, SLOT_SPRUCE, 0.24);
+            add_leaf_card_uv(&mut outer, origin.lerp(tip, 0.44) - side * (cw * 0.24), hang, side, cw * 0.85, cl * 0.92, SLOT_SPRUCE, 0.24);
         }
     }
     let top = *pts.last().unwrap_or(&Vec3::new(0.0, height, 0.0));
     for i in 0..4 {
         let yaw = i as f32 / 4.0 * TAU;
         let fwd = Vec3::new(cos(yaw) * 0.35, 0.94, sin(yaw) * 0.35).normalize();
-        add_leaf_card_uv(&mut outer, top - Vec3::Y * 0.7, fwd, Vec3::new(-sin(yaw), 0.0, cos(yaw)), 0.95 * age_k, 1.8 * age_k, SLOT_SPRUCE, 0.08);
+        add_leaf_card_uv(&mut outer, top - Vec3::Y * 0.9, fwd, Vec3::new(-sin(yaw), 0.0, cos(yaw)), 0.95 * age_k, 1.9 * age_k, SLOT_SPRUCE, 0.08);
     }
     let center = Vec3::new(0.0, height * 0.46, 0.0);
     apply_crown_normals(&mut inner, center, 0.40);
     apply_crown_normals(&mut outer, center, 0.46);
     let mut out = NamedShape::default();
     push_part(&mut out, &wood, "trunk", "bark");
-    push_part(&mut out, &inner, "needle_spruce_inner", "#6e8476 rough 0.86 waxy 0.56");
-    push_part(&mut out, &outer, "needle_spruce_outer", "#e6f5ed rough 0.78 waxy 0.66");
+    push_part(&mut out, &inner, "needle_spruce_inner", "#2f4a2e rough 0.92 waxy 0.42");
+    push_part(&mut out, &outer, "needle_spruce_outer", "#84a478 rough 0.88 waxy 0.50");
     out
 }
 
@@ -286,19 +298,31 @@ pub fn build_stone(large: bool, seed: u32) -> NamedShape {
     let sz = rng.range(0.84, 1.32) * if large { 1.98 } else { 0.52 };
     let (p1, p2, p3) = (rng.range(0.0, TAU), rng.range(0.0, TAU), rng.range(0.0, TAU));
     let mut m = icosphere(1.0, 2);
+    // Cleave rock against random fracture half-spaces so broken stones show sharp flat planar faces.
+    let mut planes = [(Vec3::Y, 0.85f32); 7];
+    for pl in &mut planes {
+        let yaw = rng.range(0.0, TAU);
+        let pitch = rng.range(-0.65, 1.15);
+        let cp = aero_math::cos(pitch);
+        pl.0 = Vec3::new(aero_math::cos(yaw) * cp, aero_math::sin(pitch), aero_math::sin(yaw) * cp).normalize();
+        pl.1 = rng.range(0.62, 0.94);
+    }
     for p in &mut m.positions {
-        let d = p.normalize_or(Vec3::Y);
-        // Faceted angular bedding planes + cleaved fracture faces (no smooth potato blobs).
-        let n1 = sin(d.x * 2.9 + p1) * aero_math::cos(d.z * 2.6 + p2);
-        let n2 = sin(d.y * 4.8 + d.x * 3.4 + p3) * 0.45;
-        let bed = sin(d.y * 3.2 + n1 * 0.55) * 0.08;
-        let k = (1.0 + 0.24 * n1 + 0.14 * n2 + bed).clamp(0.62, 1.32);
-        // Taper root slightly wider downward so rocks sit naturally half-buried in talus/soil.
-        let base_w = if d.y < 0.0 { 1.0 + (-d.y) * 0.22 } else { 1.0 - d.y * 0.16 };
+        let mut d = p.normalize_or(Vec3::Y);
+        for &(pn, pd) in &planes {
+            let dot = d.dot(pn);
+            if dot > pd {
+                d -= pn * (dot - pd) * 0.92;
+            }
+        }
+        let n1 = sin(d.x * 3.1 + p1) * aero_math::cos(d.z * 2.8 + p2) * 0.08;
+        let bed = sin(d.y * 4.4 + p3) * 0.05;
+        let k = (1.0 + n1 + bed).clamp(0.65, 1.25);
+        let base_w = if d.y < 0.0 { 1.0 + (-d.y) * 0.22 } else { 1.0 - d.y * 0.14 };
         let y_flat = if d.y < -0.35 { d.y * 0.72 - 0.10 } else { d.y };
         *p = Vec3::new(d.x * k * sx * base_w, y_flat * k * sy, d.z * k * sz * base_w);
     }
-    m.recompute_normals_crease(0.55);
+    m.recompute_normals_crease(0.42);
     m.apply_box_uvs(1.0);
     m.recompute_tangents();
     let mut out = NamedShape::default();

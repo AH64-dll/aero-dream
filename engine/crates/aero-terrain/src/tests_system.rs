@@ -93,6 +93,7 @@ fn everything_in_sight_is_covered_once() {
 fn neighbours_agree_at_their_border_after_any_change() {
     let (mut w, mut system, pool) = (world(), TerrainSystem::new(), Pool::new(2));
     step(&mut system, &mut w, &pool);
+    system.finish_waiting();
     for line in [
         "ground raise 28,10 9 6",
         "ground smooth 28,10 8",
@@ -116,6 +117,7 @@ fn neighbours_agree_at_their_border_after_any_change() {
 fn two_agents_edit_and_each_undoes_its_own() {
     let (mut w, mut system, pool) = (world(), TerrainSystem::new(), Pool::new(2));
     step(&mut system, &mut w, &pool);
+    system.finish_waiting();
     let base = stamps(&system);
     let h0_a = system.query_at(Vec2::new(10.0, 10.0), &pool).unwrap().0;
     let h0_b = system.query_at(Vec2::new(40.0, 10.0), &pool).unwrap().0;
@@ -142,6 +144,7 @@ fn two_agents_edit_and_each_undoes_its_own() {
 fn keep_and_restart_and_save_load_preserve_ground_with_empty_system_save() {
     let (mut w, mut system, pool) = (world(), TerrainSystem::new(), Pool::new(3));
     step(&mut system, &mut w, &pool);
+    system.finish_waiting();
     let before = stamps(&system);
     let mut kept_cmds = Vec::new();
     for line in [
@@ -172,6 +175,7 @@ fn keep_and_restart_and_save_load_preserve_ground_with_empty_system_save() {
     other.load(&loaded_world, &sys_bytes).unwrap();
     let mut lw = loaded_world;
     step(&mut other, &mut lw, &Pool::new(1));
+    other.finish_waiting();
     assert_eq!(changed, stamps(&other));
 
     // Legacy v2 bytes are rejected by v3 loader.
@@ -185,6 +189,7 @@ fn keep_and_restart_and_save_load_preserve_ground_with_empty_system_save() {
     }
     let mut restarted = TerrainSystem::new();
     step(&mut restarted, &mut fresh, &Pool::new(2));
+    restarted.finish_waiting();
     assert_eq!(changed, stamps(&restarted));
     assert!(system.edit_count() == 3 && restarted.edit_count() == 3);
 }
@@ -239,6 +244,7 @@ fn a_walk_never_leaves_a_hole_and_keeps_no_heap() {
         let at = Vec3::new(20.0 + i as f32 * 9.0, 20.0, 20.0);
         w.set(cam, Place::NAME, "position", &Value::Vec3(at)).unwrap();
         step(&mut system, &mut w, &pool);
+        system.finish_waiting();
         let under = system.solid().find(|s| s.key.x == (at.x / 28.0).floor() as i32 && s.key.z == 0);
         assert!(under.is_some(), "nothing to stand on at {at:?}");
     }
@@ -317,4 +323,17 @@ fn extreme_distance_and_huge_view_dist_stay_bounded() {
     system.finish_waiting();
     assert!(system.seen().count() <= 96, "seen={}", system.seen().count());
     assert!(system.solid().count() <= 64, "solid={}", system.solid().count());
+}
+
+#[test]
+fn adding_terrain_while_running_stays_under_8ms() {
+    let (mut w, mut system, pool) = (world(), TerrainSystem::new(), Pool::new(4));
+    let ground = w.find("ground").unwrap();
+    w.set(ground, Terrain::NAME, "seed", &Value::U32(99_123)).unwrap();
+    let t0 = Instant::now();
+    step(&mut system, &mut w, &pool);
+    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    assert!(ms < 8.0, "adding terrain stalled tick 1 for {ms:.2} ms (limit 8 ms)");
+    system.catch_up(&mut w, &Around::alone(&pool, 1.0 / 60.0));
+    assert!(!system.solid().count().eq(&0), "hidden catch_up must populate solid squares");
 }

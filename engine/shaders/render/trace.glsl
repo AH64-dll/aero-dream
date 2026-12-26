@@ -125,29 +125,36 @@ Found found(Frame f, Hit hit, vec3 from, vec3 way) {
         o.rough = g.rough;
         o.metal = 0.0;
         o.glow = vec3(0);
-        snowed(f, o);
-        return o;
-    }
-    vec4 color = m.color * (share.x * tone[0] + share.y * tone[1] + share.z * tone[2]);
-    vec2 uv = (share.x * v[0].uv + share.y * v[1].uv + share.z * v[2].uv) * m.repeat;
-    float level = clamp(2.0 + log2(1.0 + hit.far), 0.0, 6.0);
-    if (m.image != 0u) {
-        float cur = tex_current_mip(f, m.image);
-        color *= textureLod(sampler2D(textures[nonuniformEXT(m.image)], samplers[SMOOTH_REPEAT]), uv, max(level - cur, 0.0));
-    }
-    o.color = color.rgb;
-    o.rough = m.roughness;
-    o.metal = m.metal;
-    if (m.surface != 0u) {
-        float cur = tex_current_mip(f, m.surface);
-        vec3 s = textureLod(sampler2D(textures[nonuniformEXT(m.surface)], samplers[SMOOTH_REPEAT]), uv, max(level - cur, 0.0)).rgb;
-        o.rough *= s.g;
-        o.metal *= s.b;
-    }
-    o.glow = m.glow * color.rgb + m.shine;
-    if (m.shine_image != 0u) {
-        float cur = tex_current_mip(f, m.shine_image);
-        o.glow = m.glow * color.rgb + m.shine * textureLod(sampler2D(textures[nonuniformEXT(m.shine_image)], samplers[SMOOTH_REPEAT]), uv, max(level - cur, 0.0)).rgb;
+    } else {
+        vec4 mixed = share.x * tone[0] + share.y * tone[1] + share.z * tone[2];
+        // Where the corners' colour is the whole colour (see RAW), the material and its picture count for nothing. Whole
+        // triangles at a time and by the colour's last part alone: asking for the flag too, or keeping a second colour for
+        // later, doubled the time of every ray (0.15 -> 0.32 ms in the fog scene).
+        if (mixed.a < 0.004) {
+            m.color = vec4(1);
+            m.image = 0u;
+        }
+        vec3 color = m.color.rgb * mixed.rgb;
+        vec2 uv = (share.x * v[0].uv + share.y * v[1].uv + share.z * v[2].uv) * m.repeat;
+        float level = clamp(2.0 + log2(1.0 + hit.far), 0.0, 6.0);
+        if (m.image != 0u) {
+            float cur = tex_current_mip(f, m.image);
+            color *= textureLod(sampler2D(textures[nonuniformEXT(m.image)], samplers[SMOOTH_REPEAT]), uv, max(level - cur, 0.0)).rgb;
+        }
+        o.color = color;
+        o.rough = m.roughness;
+        o.metal = m.metal;
+        if (m.surface != 0u) {
+            float cur = tex_current_mip(f, m.surface);
+            vec3 s = textureLod(sampler2D(textures[nonuniformEXT(m.surface)], samplers[SMOOTH_REPEAT]), uv, max(level - cur, 0.0)).rgb;
+            o.rough *= s.g;
+            o.metal *= s.b;
+        }
+        o.glow = m.glow * color + m.shine;
+        if (m.shine_image != 0u) {
+            float cur = tex_current_mip(f, m.shine_image);
+            o.glow = m.glow * color + m.shine * textureLod(sampler2D(textures[nonuniformEXT(m.shine_image)], samplers[SMOOTH_REPEAT]), uv, max(level - cur, 0.0)).rgb;
+        }
     }
     snowed(f, o);
     return o;

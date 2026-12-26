@@ -145,6 +145,7 @@ pub struct Renderer {
     waters: crate::water::Waters,
     grounds: crate::ground::Grounds,
     plants: Plants,
+    soft: crate::soft::Softs,
     plant_atlases: Option<PlantAtlasPaths>,
     impostor_atlas: Option<ImpostorAtlas>,
     foliage_pixels: Option<FoliagePixels>,
@@ -272,6 +273,7 @@ impl Renderer {
         self.weather.destroy(gpu);
         self.grounds.destroy(gpu);
         self.plants.destroy(gpu);
+        self.soft.destroy(gpu);
         self.letters.destroy(gpu);
         if let Some(overlay) = self.overlay {
             overlay.destroy(gpu);
@@ -301,7 +303,7 @@ impl Renderer {
         let white = gpu.image(&ImageDesc { width: 1, height: 1, ..Default::default() })?;
         gpu.now(|c| c.write_image(&white, 0, 0, &[255; 4]))?;
         let (letters, effects) = (Letters::new(gpu)?, Effects::new(gpu)?);
-        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, effects, airs: Default::default(), waters: Default::default(), weather: Default::default(), grounds: Default::default(), plants: Plants::default(), plant_atlases: None, impostor_atlas: None, foliage_pixels: None, painting: Default::default(), baking: Default::default(), has_effects: false, library: Default::default(), waits: true, spares: false, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), poses: Default::default(), book, lists: None, skies, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
+        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, effects, airs: Default::default(), waters: Default::default(), weather: Default::default(), grounds: Default::default(), plants: Plants::default(), soft: Default::default(), plant_atlases: None, impostor_atlas: None, foliage_pixels: None, painting: Default::default(), baking: Default::default(), has_effects: false, library: Default::default(), waits: true, spares: false, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), poses: Default::default(), book, lists: None, skies, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
     }
 
     /// What is left of broken trees.
@@ -414,6 +416,10 @@ impl Renderer {
     /// another. Also whether it has any images.
     pub(crate) fn material(&mut self, scene: &Scene, (chosen, _, own): (u32, u32, u32), name: &str) -> (MaterialData, bool) {
         let mut out = scene.things.materials[chosen as usize];
+        // Pieces look like the whole outside, and like their stuff where they broke.
+        if name.starts_with("broken ") {
+            out.flags |= RAW;
+        }
         let stock = self.stocks.get_mut(name);
         let tint = scene.things.tints[chosen as usize];
         let (library, waits) = (&self.library, self.waits);
@@ -711,12 +717,13 @@ impl Renderer {
         };
         let bark_ids = if !plant_items.is_empty() || !felled.is_empty() {
             let files = library.paint("bark scale=2 seed=19", aero_assets::paint_tex::DEFAULT_PAINT_SIZE);
-            [
-                self.textures.number(&files[0]),
-                self.textures.number(&files[1]),
-                self.textures.number(&files[2]),
-                0,
-            ]
+            self.plants.ensure_bark_images(c, &files)?
+        } else {
+            [0; 4]
+        };
+        let rock_ids = if !plant_items.is_empty() {
+            let files = library.paint("granite scale=2 seed=37 | dirt 0.18", aero_assets::paint_tex::DEFAULT_PAINT_SIZE);
+            self.plants.ensure_rock_images(c, &files)?
         } else {
             [0; 4]
         };
@@ -725,11 +732,11 @@ impl Renderer {
             let mut forms: BTreeMap<&'static str, Vec<PlantPart>> = BTreeMap::new();
             for item in &plant_items {
                 let max_d = match item.shape_name {
-                    "plant_flower_0" | "plant_flower_1" | "plant_flower_2" | "plant_stone" => 78.0,
-                    s if s.starts_with("plant_bush") || s.starts_with("plant_simple_bush") => 140.0,
-                    "plant_boulder" => 260.0,
-                    _ if plant_simple => 260.0,
-                    _ => 112.0,
+                    "plant_flower_0" | "plant_flower_1" | "plant_flower_2" | "plant_stone" => 58.0,
+                    s if s.starts_with("plant_bush") || s.starts_with("plant_simple_bush") => 96.0,
+                    "plant_boulder" => 220.0,
+                    _ if plant_simple => 240.0,
+                    _ => 94.0,
                 };
                 let lies = if fallen.is_empty() { None } else { fallen.get(&spot(item.position.x, item.position.z)) };
                 if lies.is_some_and(|f| f.is_broken) {
@@ -740,7 +747,7 @@ impl Renderer {
                     continue;
                 }
                 let parts = forms.entry(item.shape_name).or_insert_with(|| {
-                    self.stocks.get(item.shape_name).map_or_else(Vec::new, |stock| plant_parts(kept, item.shape_name, stock, plant_simple, [fol_ids, birch_ids, bark_ids], ground_kind))
+                    self.stocks.get(item.shape_name).map_or_else(Vec::new, |stock| plant_parts(kept, item.shape_name, stock, plant_simple, [fol_ids, birch_ids, bark_ids, rock_ids], ground_kind))
                 });
                 if parts.is_empty() {
                     continue;
@@ -760,7 +767,7 @@ impl Renderer {
                     (now_rows, old_rows) = (rows(&all[0].matrix()), rows(&all[1].matrix()));
                     still_rows = now_rows;
                 }
-                let add_ray = d2 <= 82.0 * 82.0;
+                let add_ray = d2 <= 64.0 * 64.0;
                 for part in parts.iter() {
                     let inst = Instance {
                         rows: now_rows,
@@ -785,6 +792,9 @@ impl Renderer {
             }
         }
         self.show_logs(kept, &felled, bark_ids, plant_owner, part);
+        c.zone("soft", |c| {
+            self.soft.step(c, kept, &mut self.rays, &self.library, &mut self.textures, part, self.waits)
+        })?;
         self.clusters = kept.clusters;
         self.drawn.clone_from(&kept.owners);
         self.make_lists(c.gpu, kept.clusters)?;
@@ -792,6 +802,7 @@ impl Renderer {
         self.textures.load(c, self.waits)?;
         // Those that were asked for just now may be there.
         kept.refresh(self, scene);
+        self.soft.refresh_materials(kept, &self.library, &mut self.textures, self.waits);
         if has_ground {
             kept.look(&self.looks(scene, ground_kind));
         }
@@ -824,7 +835,8 @@ impl Renderer {
         let mut image = |c: &mut Commands, name: &str| {
             maps.image(c, library, name).map(|i| (i.texture, i.size[0].max(i.size[1]))).map_err(|why| wrong.push(why)).ok()
         };
-        let marks = self.marks.fill(c, scene, eye.place.position, part, &mut image, &mut self.troubles)?;
+        let films = self.library.with_dust(<[_]>::to_vec);
+        let marks = self.marks.fill(c, scene, &films, eye.place.position, part, &mut image, &mut self.troubles)?;
         self.troubles.append(&mut wrong);
         let (this, last) = (targets.frames as usize % 2, 1 - targets.frames as usize % 2);
         let lamps = if rays != 0 { targets.lamps_calm[targets.frames as usize % 2].map(|i| i.texture) } else { [0; 2] };

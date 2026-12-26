@@ -14,8 +14,8 @@ const SHARES: f32 = 1.5;
 const PUSHES: f32 = 300.0;
 const FAINT: f32 = 8.0;
 const SHOCK: f32 = 340.0 / 60.0;
-const BREAKS: usize = 1000;
-const TOGETHER: usize = 8;
+const BREAKS: usize = 600;
+const TOGETHER: usize = 4;
 
 /// A single detonation.
 #[derive(Clone, Copy, Debug)]
@@ -272,7 +272,16 @@ impl Mechanics {
             all = all.join(w.reach_box);
         }
         let mut near = Vec::new();
-        self.phys.overlap_aabb(&all, &filter, &mut near);
+        // Query each wave's box separately when waves are sparse, avoiding huge dead gaps.
+        if waves.len() <= 4 {
+            for w in &waves {
+                self.phys.overlap_aabb(&w.reach_box, &filter, &mut near);
+            }
+            near.sort_unstable();
+            near.dedup();
+        } else {
+            self.phys.overlap_aabb(&all, &filter, &mut near);
+        }
         if !near.is_empty() {
             (filter.include_static, filter.include_dynamic) = (true, false);
             let own: Vec<Option<BodyId>> = waves.iter().map(|w| self.body_of(w.boom.entity)).collect();

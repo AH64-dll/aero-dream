@@ -1,242 +1,325 @@
-//! Paints a dedicated 512x512 head & face PBR texture (albedo sRGB, normal, ORM) per person.
-//! Exact 1-to-1 UV match with `head_mesh.rs`: `u = 0.5` is front (`-Z`), `v = 0` neck, `v = 1` crown.
-use crate::people::head_mesh::{head_theta_from_u, EYE_THETA_BASE};
+//! Paints the head: skin with red and yellow zones, pores, lips, brows, lashes, wrinkles, freckles, beard, hair roots.
+//!
+//! Every feature lies where `head_mesh::Sculpt` says it is, and hollows of the sculpt get darker and warmer.
+use crate::people::anatomy::measures_for;
+use crate::people::head_mesh::{bell, turn_from_u, Column, Sculpt, EYE_X, LID_X, T_EYE, V_NECK};
 use crate::people::spec::{srgb_hex, BeardStyle, HairStyle, HumanoidSpec};
-use crate::people::tex_common::{
-    ell_dist, fbm, height_to_normal, lin_to_srgb_u8, mix3, sd_seg2, smoothstep, sstep_inv,
-    unorm_u8, vnoise, PaintedTex,
-};
-use aero_math::{cos, sin, Vec3, PI};
+use crate::people::tex_common::{fbm, hash2, height_to_normal, lin_to_srgb_u8, mix3, sd_seg2, smoothstep, sstep_inv, unorm_u8, vnoise, PaintedTex};
+use aero_math::{exp, powf, sin, Vec3, PI, TAU};
 
-/// Warped cylindrical helper retained for compatibility.
+/// Where a place of the body's own neck lies on a skin picture.
 #[inline]
 pub fn head_uv(lx: f32, ly: f32, lz: f32) -> (f32, f32) {
     let theta = aero_math::atan2(lx, -lz);
     let sign = if theta < 0.0 { -1.0 } else { 1.0 };
     let t = (theta.abs() / PI).clamp(0.0, 1.0);
-    let warped = t + 0.34 * t * (1.0 - t);
-    let u = (0.5 + sign * 0.5 * warped).clamp(0.0, 1.0);
-    let v = ((ly - 0.605) / 0.273).clamp(0.0, 1.0);
-    (u, v)
+    let warped = t + 0.36 * t * (1.0 - t);
+    ((0.5 + sign * 0.5 * warped).clamp(0.0, 1.0), ((ly - 0.605) / 0.273).clamp(0.0, 1.0))
 }
 
-/// Paints the full head texture set at `size x size` aligned pixel-for-pixel with `head_mesh.rs`.
-pub fn paint_head_texture(spec: &HumanoidSpec, size: u32) -> PaintedTex {
-    let w = size;
-    let h = size;
-    let mut tex = PaintedTex::blank(w, h, false);
-    let mut height = vec![0.5f32; (w * h) as usize];
+fn tint(c: Vec3, r: f32, g: f32, b: f32) -> Vec3 {
+    Vec3::new(c.x * r, c.y * g, c.z * b)
+}
 
-    let fp = spec.face_params();
-    let skin = spec.skin_color;
-    let hair = spec.hair_color;
-    let seed = spec.seed.wrapping_add(fp.id as u32 * 997);
+const NET: usize = 112;
 
-    // Landmarks in EXACT parametric `(theta, v)` coordinates of `head_mesh.rs`!
-    let eye_th = EYE_THETA_BASE * fp.eye_space;
-    let eye_v = 0.552;
-    let eye_rw = 0.145 * fp.eye_size;
-    let eye_rh = 0.036 * fp.eye_size;
-    let brow_v = 0.618 + fp.brow_arch * 0.010;
-    let nose_top_v = 0.585;
-    let nose_tip_v = 0.448 - (fp.nose_len - 1.0) * 0.012;
-    let nose_w = 0.145 * fp.nose_width;
-    let mouth_v = 0.352;
-    let mouth_w = 0.240 * fp.lip_width;
-    let lip_h = 0.025 * fp.lip_full;
-
-    // Portrait color zones: warm forehead, rosy cheeks/nose/ears, slightly cooler jaw.
-    let skin_blush = mix3(skin, srgb_hex(0xc8, 0x52, 0x4c), 0.24 * fp.blush);
-    let skin_forehead = mix3(skin, srgb_hex(0xd8, 0xb8, 0x8e), 0.07);
-    let skin_cool_jaw = mix3(skin, srgb_hex(0x6e, 0x76, 0x82), 0.07 + if spec.female { 0.0 } else { 0.05 });
-    let skin_shadow = skin * 0.58;
-    let skin_hi = mix3(skin, Vec3::ONE, 0.18);
-    let lip_col = mix3(fp.lip_tint, skin, if spec.female { 0.16 } else { 0.32 });
-    let lip_upper = lip_col * 0.78;
-    let lip_lower = mix3(lip_col, srgb_hex(0xe4, 0x8c, 0x86), 0.22);
-    // Keep eyebrows clearly legible even on blonde/silver/grey hair.
-    let brow_col = mix3(hair, srgb_hex(0x1e, 0x15, 0x0f), 0.48);
-    let lash_col = mix3(hair, srgb_hex(0x0c, 0x08, 0x08), 0.78);
-
-    for py in 0..h {
-        let v = 1.0 - (py as f32 + 0.5) / h as f32;
-        for px in 0..w {
-            let u = (px as f32 + 0.5) / w as f32;
-            let th = head_theta_from_u(u);
-            let ath = th.abs();
-            let front_mask = sstep_inv(1.30, 1.85, ath);
-
-            let mut col = skin;
-            col = mix3(col, skin_forehead, smoothstep(brow_v + 0.02, brow_v + 0.14, v) * front_mask * 0.6);
-            col = mix3(col, skin_cool_jaw, sstep_inv(mouth_v - 0.10, mouth_v + 0.02, v) * front_mask * 0.45);
-            // Rosy cheeks, nose tip, and ears.
-            col = mix3(col, skin_blush, sstep_inv(0.25, 1.05, ell_dist(ath, v, 0.58, 0.465, 0.28, 0.075)) * 0.55);
-            col = mix3(col, skin_blush, sstep_inv(0.2, 1.0, ell_dist(ath, v, 0.0, nose_tip_v, nose_w * 0.90, 0.036)) * 0.38);
-            col = mix3(col, skin_blush, sstep_inv(0.4, 1.1, ell_dist(ath, v, 1.56, 0.525, 0.18, 0.085)) * 0.42);
-
-            // Macro variation + fine pores.
-            let macro_n = fbm(th * 6.0, v * 12.0, 3, seed);
-            col = col * (0.95 + macro_n * 0.10);
-            let pore = vnoise(th * 120.0, v * 210.0, seed.wrapping_add(17));
-            let pore2 = vnoise(th * 240.0, v * 420.0, seed.wrapping_add(43));
-            let pore_pit = smoothstep(0.68, 0.92, pore) * 0.45 + smoothstep(0.72, 0.96, pore2) * 0.30;
-            let mut hval = 0.50 - pore_pit * 0.09 + (macro_n - 0.5) * 0.04;
-            let mut rough = 0.54 + (macro_n - 0.5) * 0.08 + pore_pit * 0.08;
-            let mut ao = 1.0f32;
-
-            // Freckles across nose bridge & cheeks.
-            if fp.freckles > 0.02 && front_mask > 0.1 {
-                let fr_zone = (sstep_inv(0.2, 1.0, ell_dist(ath, v, 0.44, eye_v - 0.085, 0.30, 0.055))
-                    + sstep_inv(0.2, 1.0, ell_dist(ath, v, 0.0, nose_tip_v + 0.025, 0.18, 0.038)))
-                    .clamp(0.0, 1.0);
-                let fn_cell = vnoise(th * 72.0, v * 145.0, seed.wrapping_add(101));
-                col = mix3(col, srgb_hex(0x6e, 0x3b, 0x22), smoothstep(0.83 - fp.freckles * 0.10, 0.93, fn_cell) * fr_zone * 0.50);
+/// How hollow the sculpt is on a coarse net over the picture: above 0 in creases, below 0 on ridges.
+fn hollows(sc: &Sculpt) -> Vec<f32> {
+    let mut out = vec![0.0; (NET + 1) * (NET + 1)];
+    for y in 0..=NET {
+        for x in 0..=NET {
+            let turn = turn_from_u(x as f32 / NET as f32);
+            if turn.abs() > 1.35 {
+                continue;
             }
-
-            // Age wrinkles: forehead creases, crow's feet, nasolabial folds.
-            if fp.wrinkle > 0.05 && front_mask > 0.05 {
-                let wk = fp.wrinkle;
-                let fh_mask = sstep_inv(0.0, 0.62, ath) * smoothstep(brow_v + 0.04, brow_v + 0.07, v)
-                    * sstep_inv(brow_v + 0.12, brow_v + 0.16, v);
-                let fh_line = sstep_inv(0.0, 0.24, sin((v - brow_v) * 95.0 + sin(th * 3.0) * 1.1).abs()) * fh_mask * wk * 0.32;
-                let nl_d = sd_seg2(ath, v, nose_w * 0.96, nose_tip_v + 0.01, mouth_w * 1.25, mouth_v - 0.02);
-                let nl_line = sstep_inv(0.006, 0.022, nl_d) * wk * 0.34;
-                let cf_d = sd_seg2(ath, v, eye_th + eye_rw * 1.05, eye_v, eye_th + eye_rw * 1.55, eye_v + 0.015)
-                    .min(sd_seg2(ath, v, eye_th + eye_rw * 1.05, eye_v - 0.01, eye_th + eye_rw * 1.48, eye_v - 0.028));
-                let cf_line = sstep_inv(0.003, 0.012, cf_d) * wk * 0.28;
-                let w_amt = (fh_line + nl_line + cf_line).clamp(0.0, 0.55);
-                col = mix3(col, skin_shadow, w_amt);
-                hval -= w_amt * 0.14;
-                ao *= 1.0 - w_amt * 0.20;
+            let (px, t, _) = sc.place(turn, V_NECK + (1.0 - V_NECK) * y as f32 / NET as f32);
+            if t < 0.02 {
+                continue;
             }
-
-            // Nose bridge highlight, wing crease shadows, nostrils, philtrum.
-            let bridge_m = sstep_inv(0.01, 0.06, ath) * smoothstep(nose_tip_v, nose_tip_v + 0.025, v) * sstep_inv(nose_top_v, nose_top_v + 0.025, v);
-            col = mix3(col, skin_hi, bridge_m * 0.22);
-            rough -= bridge_m * 0.08;
-            let wing_m = sstep_inv(0.008, 0.032, sd_seg2(ath, v, nose_w * 0.85, nose_tip_v + 0.02, nose_w * 1.12, nose_tip_v - 0.018));
-            col = mix3(col, skin_shadow, wing_m * 0.34);
-            ao *= 1.0 - wing_m * 0.18;
-            // Softer subtle nostrils (avoids harsh vertical dark dots).
-            let nost_m = sstep_inv(0.35, 1.15, ell_dist(ath, v, nose_w * 0.52, nose_tip_v - 0.018, 0.052 * fp.nose_width, 0.010));
-            col = mix3(col, skin_shadow * 0.45, nost_m * 0.65);
-            ao *= 1.0 - nost_m * 0.42;
-            hval -= nost_m * 0.20;
-            let phil_m = sstep_inv(0.008, 0.036, sd_seg2(ath, v, 0.0, nose_tip_v - 0.030, 0.0, mouth_v + lip_h * 0.90)) * 0.18;
-            col = mix3(col, skin_shadow, phil_m);
-
-            // Delicate eye sockets, upper lid crease, crisp lashes hugging the sculpted almond eyeball!
-            let dx_e = ath - eye_th;
-            let tilt_v = (dx_e / eye_rw.max(1e-4)) * fp.eye_tilt * 0.018;
-            let el_v = v - (eye_v + tilt_v);
-            let orb_m = sstep_inv(0.55, 1.25, ell_dist(dx_e, el_v, 0.0, 0.0, eye_rw * 1.38, eye_rh * 1.95));
-            col = mix3(col, mix3(skin_shadow, srgb_hex(0x7c, 0x52, 0x4c), 0.28), orb_m * 0.22);
-            ao *= 1.0 - orb_m * 0.10;
-            let elx_c = (dx_e / eye_rw).clamp(-1.0, 1.0);
-            let arch = (1.0 - elx_c * elx_c).max(0.0).sqrt();
-            let in_eye_x = sstep_inv(0.88, 1.15, (dx_e / eye_rw).abs());
-            let crease_m = sstep_inv(0.003, 0.010, (el_v - eye_rh * 1.38 * arch).abs()) * in_eye_x;
-            col = mix3(col, skin_shadow, crease_m * 0.42);
-            let up_lash = sstep_inv(0.004, 0.012, (el_v - eye_rh * 0.72 * arch).abs()) * in_eye_x;
-            let lo_lash = sstep_inv(0.003, 0.009, (el_v + eye_rh * 0.58 * arch).abs()) * in_eye_x * 0.55;
-            col = mix3(col, lash_col, (up_lash + lo_lash).clamp(0.0, 0.90));
-            // Inner tear duct.
-            let td_m = sstep_inv(0.2, 1.0, ell_dist(dx_e, el_v, -eye_rw * 0.92, 0.0, 0.022, 0.009));
-            col = mix3(col, srgb_hex(0xc8, 0x62, 0x5c), td_m * 0.58);
-
-            // Bolder curved eyebrows with crisp directional strokes framing every face clearly.
-            let bx = (ath - (eye_th - eye_rw * 0.96)) / (eye_rw * 2.25);
-            if bx > -0.10 && bx < 1.12 {
-                let arch_off = sin(bx.clamp(0.0, 1.0) * PI * 0.92) * (0.016 + fp.brow_arch * 0.018) - bx.max(0.0) * 0.012;
-                let bw = (0.020 + 0.011 * (1.0 - (bx - 0.34).abs()).clamp(0.0, 1.0)) * fp.brow_thick;
-                let dy_b = v - (brow_v + arch_off);
-                let env = sstep_inv(bw * 0.42, bw * 1.12, dy_b.abs()) * smoothstep(-0.06, 0.14, bx) * sstep_inv(0.76, 1.10, bx);
-                let stroke = vnoise((ath * 8.0 + dy_b * 10.0) * 28.0, v * 52.0, seed.wrapping_add(313));
-                let hair_m = env * (0.62 + 0.38 * smoothstep(0.24, 0.72, stroke));
-                col = mix3(col, brow_col, hair_m * 0.96);
-                hval += hair_m * 0.10;
-                rough = rough * (1.0 - hair_m * 0.5) + 0.72 * (hair_m * 0.5);
+            let h = sc.face(px, t);
+            let mut lap = 0.0;
+            for d in [0.012f32, 0.026] {
+                lap += (sc.face(px + d, t) + sc.face(px - d, t) + sc.face(px, t + d) + sc.face(px, t - d)) * 0.25 - h;
             }
-
-            // Crisp Cupid's bow lips aligned directly over sculpted lip pillows!
-            if ath < mouth_w * 1.25 {
-                let mx = (ath / mouth_w).clamp(0.0, 1.3);
-                let taper = (1.0 - (mx * mx).min(1.0)).sqrt();
-                let cupids = (1.0 - smoothstep(0.0, 0.38, mx)) * cos(mx * PI * 2.8) * lip_h * 0.22;
-                let top_v = mouth_v + lip_h * 0.92 * taper + cupids;
-                let bot_v = mouth_v - lip_h * 1.12 * taper;
-                let in_x = sstep_inv(0.90, 1.06, mx);
-                let up_m = smoothstep(mouth_v - 0.003, mouth_v + 0.004, v) * sstep_inv(top_v - 0.005, top_v + 0.005, v) * in_x;
-                let lo_m = smoothstep(bot_v - 0.005, bot_v + 0.005, v) * sstep_inv(mouth_v - 0.004, mouth_v + 0.003, v) * in_x;
-                let lip_m = (up_m + lo_m).clamp(0.0, 1.0);
-                let lc = mix3(lip_lower, lip_upper, smoothstep(mouth_v - 0.003, mouth_v + 0.005, v));
-                let l_hi = sstep_inv(0.0, 1.0, ell_dist(ath, v, 0.0, mouth_v - lip_h * 0.45, mouth_w * 0.52, lip_h * 0.38));
-                col = mix3(col, mix3(lc, mix3(lc, Vec3::ONE, 0.26), l_hi * 0.26), lip_m);
-                rough = rough * (1.0 - lip_m) + 0.30 * lip_m;
-                let crease = sstep_inv(0.002, 0.007, (v - mouth_v).abs()) * in_x;
-                col = mix3(col, srgb_hex(0x3a, 0x16, 0x16), crease * 0.72);
-                ao *= 1.0 - crease * 0.38;
-            }
-
-            // Ears shading.
-            if ath > 1.32 && ath < 1.80 {
-                let cm = sstep_inv(0.35, 1.05, ell_dist(ath, v, 1.54, 0.520, 0.11, 0.048));
-                col = mix3(col, skin_shadow * 0.85, cm * 0.55);
-                ao *= 1.0 - cm * 0.30;
-            }
-
-            // Beard / stubble / mustache painted tightly along jaw & upper lip!
-            if spec.beard != BeardStyle::None && front_mask > 0.05 {
-                let jaw_zone = smoothstep(0.16, 0.23, v) * sstep_inv(mouth_v - 0.02, mouth_v + 0.04, v) * sstep_inv(0.75, 1.08, ath);
-                let stach_zone = smoothstep(mouth_v + lip_h * 0.65, mouth_v + lip_h * 1.15, v)
-                    * sstep_inv(nose_tip_v - 0.025, nose_tip_v - 0.005, v)
-                    * sstep_inv(mouth_w * 0.90, mouth_w * 1.30, ath);
-                let fol = vnoise(th * 95.0, v * 165.0, seed.wrapping_add(709));
-                let bm = match spec.beard {
-                    BeardStyle::Stubble => jaw_zone.max(stach_zone) * 0.36 * (0.4 + 0.6 * smoothstep(0.3, 0.8, fol)),
-                    BeardStyle::Mustache => stach_zone * 0.92 * (0.55 + 0.45 * fol),
-                    BeardStyle::Short => jaw_zone.max(stach_zone) * 0.80 * (0.5 + 0.5 * fol),
-                    BeardStyle::Full => jaw_zone.max(stach_zone) * 0.94 * (0.6 + 0.4 * fol),
-                    BeardStyle::None => 0.0,
-                };
-                let mouth_cut = sstep_inv(0.85, 1.10, ell_dist(ath, v, 0.0, mouth_v, mouth_w * 0.95, lip_h * 1.25));
-                let bfinal = (bm * (1.0 - mouth_cut * 0.92)).clamp(0.0, 0.96);
-                col = mix3(col, hair, bfinal);
-                rough = rough * (1.0 - bfinal * 0.7) + 0.78 * (bfinal * 0.7);
-            }
-
-            // Crisp natural hairline + full scalp hair root coverage (no bare skin peeking through cards!).
-            if spec.helmet.is_none() && spec.hair != HairStyle::Bald {
-                let hairline_v = 0.755
-                    - smoothstep(0.85, 1.48, ath) * 0.24
-                    - smoothstep(1.55, 2.15, ath) * 0.22;
-                let strand = vnoise(th * 88.0, v * 48.0, seed.wrapping_add(503));
-                let hmask = smoothstep(hairline_v - 0.025, hairline_v + 0.032, v) * (0.78 + 0.22 * strand);
-                let back_fill = smoothstep(1.70, 2.15, ath) * smoothstep(0.24, 0.36, v);
-                let hm = hmask.max(back_fill).clamp(0.0, 1.0);
-                let root_col = mix3(hair * 0.72, hair * 1.16, strand);
-                col = mix3(col, root_col, hm);
-                rough = rough * (1.0 - hm) + 0.62 * hm;
-                hval += hm * 0.07 * strand;
-            }
-
-            // Soft chin-to-neck underside AO.
-            ao *= 0.78 + 0.22 * smoothstep(0.04, 0.22, v);
-
-            let idx = (py * w + px) as usize;
-            height[idx] = hval;
-            let o = idx * 4;
-            tex.albedo[o] = lin_to_srgb_u8(col.x);
-            tex.albedo[o + 1] = lin_to_srgb_u8(col.y);
-            tex.albedo[o + 2] = lin_to_srgb_u8(col.z);
-            tex.albedo[o + 3] = 255;
-            tex.orm[o] = unorm_u8(ao);
-            tex.orm[o + 1] = unorm_u8(rough);
-            tex.orm[o + 2] = 0;
-            tex.orm[o + 3] = 255;
+            out[y * (NET + 1) + x] = lap;
         }
     }
+    out
+}
 
-    height_to_normal(&height, w, h, 3.0, false, &mut tex.normal);
+/// One row of the picture: colour, surface and height of each pixel.
+#[derive(Clone, Default)]
+pub struct HeadRow {
+    pub albedo: Vec<u8>,
+    pub orm: Vec<u8>,
+    pub height: Vec<f32>,
+}
+
+pub fn paint_head_texture(spec: &HumanoidSpec, size: u32) -> PaintedTex {
+    paint_head_with(spec, size, |rows, paint| rows.iter_mut().enumerate().for_each(|(i, row)| paint(i, row)))
+}
+
+/// Paints the head. `run` has to call what it gets once for each row, on as many threads as it likes.
+pub fn paint_head_with(spec: &HumanoidSpec, size: u32, run: impl FnOnce(&mut [HeadRow], &(dyn Fn(usize, &mut HeadRow) + Sync))) -> PaintedTex {
+    let (w, h) = (size, size);
+    let fp = spec.face_params();
+    let sc = Sculpt::new(spec, &measures_for(spec));
+    let net = hollows(&sc);
+    let seed = spec.seed.wrapping_add(fp.id as u32 * 997);
+    let man = !spec.female && !spec.is_child;
+    let skin = spec.skin_color;
+    let light = skin.x.clamp(0.0, 1.0);
+    let hair = spec.hair_color;
+    // Blood shows more through light skin.
+    let red = tint(skin, 1.10, 0.74 + 0.10 * (1.0 - light), 0.70);
+    let pale = tint(skin, 1.06, 1.05, 0.98);
+    let cool = tint(skin, 0.82, 0.86, 0.92);
+    let shade = tint(skin, 0.52, 0.40, 0.36);
+    let lip = mix3(fp.lip_tint, red, if spec.female { 0.30 } else { 0.58 });
+    let lip = mix3(lip, skin, (0.9 - light).max(0.0) * 0.35);
+    let brow_col = mix3(hair, srgb_hex(0x1a, 0x13, 0x0e), 0.40);
+    let lash = mix3(hair, srgb_hex(0x0a, 0x08, 0x08), 0.85);
+    let wet = mix3(tint(skin, 0.92, 0.72, 0.68), srgb_hex(0xb8, 0x78, 0x70), 0.35);
+    let gray_beard = hair;
+
+    let turns: Vec<f32> = (0..w).map(|px| turn_from_u((px as f32 + 0.5) / w as f32)).collect();
+    let columns: Vec<Column> = turns.iter().map(|t| sc.column(*t)).collect();
+    let paint = |py: usize, tex: &mut HeadRow| {
+        let v = 1.0 - (py as f32 + 0.5) / h as f32;
+        tex.albedo.resize(w as usize * 4, 0);
+        tex.orm.resize(w as usize * 4, 0);
+        tex.height.resize(w as usize, 0.5);
+        for px in 0..w {
+            let u = (px as f32 + 0.5) / w as f32;
+            let o = px as usize * 4;
+            let mut put = |col: Vec3, rough: f32, ao: f32| {
+                tex.albedo[o] = lin_to_srgb_u8(col.x);
+                tex.albedo[o + 1] = lin_to_srgb_u8(col.y);
+                tex.albedo[o + 2] = lin_to_srgb_u8(col.z);
+                tex.albedo[o + 3] = 255;
+                tex.orm[o] = unorm_u8(ao);
+                tex.orm[o + 1] = unorm_u8(rough);
+                tex.orm[o + 2] = 0;
+                tex.orm[o + 3] = 255;
+            };
+            if v < V_NECK - 0.004 {
+                // The ears' strip: around the ear by `u`, from its hollow over the rim to its back by `v`.
+                let s = v / 0.056;
+                let inside = sstep_inv(0.10, 0.24, s);
+                let groove = bell(s - 0.49, 0.045) * smoothstep(0.02, 0.16, u) * sstep_inv(0.55, 0.70, u);
+                let behind = smoothstep(0.74, 0.86, s);
+                let n = fbm(sin(u * TAU) * 3.0, s * 5.0, 2, seed);
+                let col = mix3(mix3(skin, red, 0.42), shade, inside * 0.55 + groove * 0.45 + behind * 0.40) * (0.95 + 0.1 * n);
+                put(col, 0.50, 1.0 - inside * 0.55 - groove * 0.35 - behind * 0.35);
+                continue;
+            }
+            let turn = turns[px as usize];
+            let (x, t, jaw) = sc.place_quick(&columns[px as usize], v);
+            // Along the skin, so that nothing gets stretched at the sides.
+            let s = turn * 0.345;
+            let ax = x.abs();
+            let turned = turn.abs();
+            let front = sstep_inv(1.15, 1.50, turned) * jaw;
+            let blotch = fbm(s * 14.0 + 3.0, t * 14.0, 3, seed);
+            let mut col = skin * (0.94 + blotch * 0.12);
+            let mut rough = 0.50 + (blotch - 0.5) * 0.10;
+            let mut ao = 1.0f32;
+            // Pores and the fine leather of skin.
+            let pore = vnoise(s * 420.0, t * 380.0, seed.wrapping_add(17));
+            let leather = vnoise(s * 190.0, t * 230.0, seed.wrapping_add(29));
+            let mut bump = 0.5 - smoothstep(0.62, 0.95, pore) * 0.040 + (leather - 0.5) * 0.030;
+
+            if front > 0.0 {
+                let near_nose = bell(ax, 0.062 * fp.nose_width) * bell(t - 0.325, 0.034);
+                let cheeks = bell(ax - 0.190, 0.062) * bell(t - 0.355, 0.055);
+                col = mix3(col, pale, bell(t - 0.72, 0.10) * front * 0.55);
+                col = mix3(col, red, (cheeks * (0.22 + 0.30 * fp.blush) + near_nose * 0.38 + bell(ax, 0.06) * bell(t - 0.06, 0.04) * 0.22) * front);
+                // Lids are thin, the skin below the eyes thinner.
+                let (dx, dt) = (ax - EYE_X, t - T_EYE);
+                let (ex, et) = ((dx / 0.092).abs(), (dt / 0.055).abs());
+                let around = if ex < 2.0 && et < 2.0 { exp(-ex * ex * ex - et * et * et) } else { 0.0 };
+                col = mix3(col, tint(skin, 0.80, 0.66, 0.64), around * (0.30 + if spec.female { 0.12 } else { 0.0 }));
+                let bags = bell(dx + 0.012, 0.045) * bell(dt + 0.046, 0.013);
+                col = mix3(col, cool, bags * (0.30 + 0.25 * fp.wrinkle));
+                rough += near_nose * -0.07 - bell(ax, 0.10) * bell(t - 0.72, 0.09) * 0.05 + around * 0.03;
+                if man && t < 0.46 {
+                    let g = sc.beard_ground(x, t);
+                    col = mix3(col, cool, g * front * if spec.beard == BeardStyle::None { 0.26 } else { 0.10 });
+                }
+
+                // Hollows of the shape.
+                let (gx, gy) = (u * NET as f32, (v - V_NECK) / (1.0 - V_NECK) * NET as f32);
+                let (ix, iy) = ((gx as usize).min(NET - 1), (gy.max(0.0) as usize).min(NET - 1));
+                let (fx, fy) = (gx - ix as f32, gy - iy as f32);
+                let at = |a: usize, b: usize| net[b * (NET + 1) + a];
+                let hollow = (at(ix, iy) * (1.0 - fx) + at(ix + 1, iy) * fx) * (1.0 - fy) + (at(ix, iy + 1) * (1.0 - fx) + at(ix + 1, iy + 1) * fx) * fy;
+                let deep = (hollow * 34.0).clamp(0.0, 0.62) * front;
+                col = mix3(col, shade, deep * 0.55);
+                ao *= 1.0 - deep * 0.70;
+                col = mix3(col, pale, (-hollow * 16.0).clamp(0.0, 0.35) * front * 0.5);
+
+                if fp.freckles > 0.02 {
+                    let zone = (bell(ax - 0.13, 0.085) * bell(t - 0.39, 0.055)).max(bell(ax, 0.05) * bell(t - 0.40, 0.06) * 0.8);
+                    let mut dots = 0.0f32;
+                    for grid in [62.0f32, 105.0] {
+                        let (cx, cy) = ((s * grid).floor(), (t * grid).floor());
+                        let r = |k: u32| hash2(cx as i32, cy as i32, seed.wrapping_add(k + grid as u32));
+                        if r(1) < zone * (0.30 + 0.9 * fp.freckles) {
+                            let (dx, dy) = (s * grid - cx - 0.3 - 0.4 * r(2), t * grid - cy - 0.3 - 0.4 * r(3));
+                            dots = dots.max(sstep_inv(0.10, 0.30, (dx * dx + dy * dy).sqrt()) * (0.35 + 0.65 * r(4)));
+                        }
+                    }
+                    col = mix3(col, tint(skin, 0.66, 0.46, 0.34), dots * 0.60 * front);
+                }
+
+                // Lines that come with the years.
+                let old = fp.wrinkle;
+                if old > 0.05 {
+                    let brow = smoothstep(0.62, 0.66, t) * sstep_inv(0.74, 0.79, t) * sstep_inv(0.12, 0.25, ax);
+                    let wave = t * 210.0 + sin(x * 16.0 + seed as f32) * 0.8;
+                    let forehead = powf((sin(wave) * 0.5 + 0.5).max(0.0), 14.0) * brow * smoothstep(0.3, 0.6, vnoise(x * 9.0, t * 60.0, seed.wrapping_add(5)));
+                    let frown = bell(ax - 0.022, 0.0035) * smoothstep(0.545, 0.56, t) * sstep_inv(0.585, 0.61, t);
+                    let out = EYE_X + LID_X * 1.08;
+                    let mut feet = 0.0f32;
+                    for (k, (a, b, long)) in [(0.016f32, 0.022f32, 0.030f32), (0.004, 0.001, 0.038), (-0.010, -0.022, 0.034), (-0.018, -0.040, 0.026)].into_iter().enumerate() {
+                        let bow = 0.004 * sin((ax - out) * 70.0 + k as f32);
+                        let line = sstep_inv(0.0004, 0.0052, sd_seg2(ax, t + bow, out + 0.006, T_EYE + a, out + long, T_EYE + b));
+                        feet = feet.max(line * sstep_inv(long * 0.35, long * 1.05, ax - out) * (0.55 + 0.45 * vnoise(t * 90.0, ax * 30.0, seed)));
+                    }
+                    let lines = ((forehead * 0.75 + frown * 0.7 + feet * 0.55) * old).clamp(0.0, 1.0) * front;
+                    col = mix3(col, shade, lines * 0.26);
+                    bump -= lines * 0.16;
+                    ao *= 1.0 - lines * 0.20;
+                }
+
+                // Nostrils.
+                let nx = (ax - 0.0275 * fp.nose_width) / 0.0130;
+                let ny = (t - 0.3035 - (ax - 0.0275) * 0.10) / 0.0062;
+                let nostril = sstep_inv(0.45, 1.25, (nx * nx + ny * ny).sqrt());
+                col = mix3(col, tint(skin, 0.10, 0.045, 0.035), nostril * 0.92);
+                ao *= 1.0 - nostril * 0.75;
+                rough = rough + (0.75 - rough) * nostril;
+
+                // Lips.
+                let line = sc.mouth_line(x);
+                let (up, down) = sc.lip_edges(x);
+                let q = ax / sc.mouth_x;
+                if q < 1.12 && t < up + 0.02 && t > down - 0.02 {
+                    let soft = if spec.female { 0.0030 } else { 0.0045 };
+                    let on = smoothstep(down - soft, down + soft, t) * sstep_inv(up - soft, up + soft, t) * sstep_inv(0.90, 1.03, q);
+                    let folds = vnoise(x * 330.0, t * 22.0, seed.wrapping_add(61));
+                    let base = if t > line { lip * 0.80 } else { mix3(lip, Vec3::new(0.80, 0.42, 0.38), 0.12 * light) };
+                    col = mix3(col, base * (0.90 + 0.18 * folds), on * 0.90);
+                    rough += (0.34 + 0.12 * folds - rough) * on;
+                    bump += (folds - 0.5) * 0.06 * on;
+                    let shut = bell(t - line, 0.0021 + 0.0008 * sstep_inv(0.0, 0.8, q)) * sstep_inv(0.96, 1.10, q);
+                    col = mix3(col, tint(lip, 0.16, 0.07, 0.07), shut * 0.90);
+                    ao *= 1.0 - shut * 0.55;
+                    bump -= shut * 0.10;
+                }
+
+                // The eye's opening: lashes above, a fainter row below, wet pink inside.
+                let e = dx / (LID_X * sc.eye);
+                if e.abs() < 1.35 && dt.abs() < 0.075 {
+                    let (up, down) = sc.lids(e.clamp(-1.0, 1.0));
+                    let within = e.abs() < 1.0 && dt < up && dt > down;
+                    let past = ((e.abs() - 1.0).max(0.0) * LID_X * sc.eye) / 0.004;
+                    let far = if past > 0.0 { sstep_inv(0.0, 1.0, past) } else { 1.0 };
+                    let thick = 0.0026 + 0.0022 * smoothstep(-0.6, 0.9, e) + if spec.female { 0.0014 } else { 0.0 };
+                    let above = sstep_inv(thick * 0.55, thick * 1.5, dt - up) * smoothstep(-0.004, 0.0, dt - up) * far;
+                    let comb = 0.70 + 0.30 * vnoise(ax * 520.0, dt * 60.0, seed.wrapping_add(71));
+                    let below = sstep_inv(0.0008, 0.0042, down - dt) * smoothstep(-0.002, 0.0, down - dt) * far * smoothstep(-0.7, 0.4, e);
+                    if within {
+                        // Pink only in the corner at the nose; elsewhere what is seen past the ball is white.
+                        let near_up = sstep_inv(0.001, 0.005, up - dt);
+                        let edge = sstep_inv(0.0005, 0.0030, (up - dt).min(dt - down));
+                        let white = Vec3::new(0.52, 0.47, 0.44);
+                        col = mix3(mix3(white, wet, (edge + sstep_inv(-0.86, -0.72, e)).min(1.0)), lash, near_up * 0.85);
+                        rough = 0.22;
+                        ao = 0.80;
+                    } else {
+                        col = mix3(col, lash, (above * comb * 0.95).clamp(0.0, 0.95));
+                        col = mix3(col, mix3(lash, shade, 0.45), below * comb * 0.42);
+                        // The fold of the upper lid.
+                        let crease = bell(dt - up * 1.0 - 0.0165 - 0.003 * (1.0 - e * e), 0.0022) * sstep_inv(0.85, 1.20, e.abs());
+                        col = mix3(col, shade, crease * 0.42);
+                        bump -= crease * 0.10;
+                    }
+                }
+
+                // Brows: short hairs that rise near the nose and lie down towards the temple.
+                let q = (ax - 0.058) / 0.168;
+                if q > -0.08 && q < 1.08 {
+                    let c = q.clamp(0.0, 1.0);
+                    let arch = 0.008 + 0.013 * fp.brow_arch;
+                    let middle = 0.5685 + arch * powf(sin(powf(c, 1.25) * PI * 0.86).max(0.0), 1.0) + 0.004 * c;
+                    let half = (0.0125 * sstep_inv(0.35, 1.05, c) + 0.0022) * fp.brow_thick * if spec.female { 0.82 } else { 1.0 };
+                    let d = t - middle;
+                    let along = ax * (0.35 + 0.65 * c) + d * 0.5;
+                    let across = d - ax * (1.0 - c) * 0.9;
+                    let hairs = vnoise(ax * 330.0 - d * (330.0 * (1.0 - 0.8 * c)), across * 40.0 + along * 30.0, seed.wrapping_add(313));
+                    let hairs2 = vnoise(ax * 170.0 - d * 200.0, d * 260.0 + ax * 60.0, seed.wrapping_add(317));
+                    let edge = (d.abs() / half) + (hairs - 0.5) * 0.9;
+                    let body = sstep_inv(0.55, 1.25, edge) * smoothstep(-0.08, 0.10, q) * sstep_inv(0.90, 1.08, q);
+                    let ink = body * (0.48 + 0.52 * smoothstep(0.25, 0.70, hairs * 0.6 + hairs2 * 0.4));
+                    col = mix3(col, brow_col, ink * 0.92 * if spec.is_child { 0.75 } else { 1.0 });
+                    bump += ink * 0.05;
+                    rough += (0.62 - rough) * ink;
+                }
+            }
+
+            // Beard.
+            if spec.beard != BeardStyle::None && turned < 1.65 && t > -0.12 {
+                let mut ground = sc.beard_ground(x, t.max(0.0)) * sstep_inv(1.40, 1.62, turned) * smoothstep(-0.10, -0.02, t - 0.12 * smoothstep(0.7, 1.4, turned));
+                if spec.beard == BeardStyle::Mustache {
+                    ground *= smoothstep(sc.mouth_line(x) - 0.004, sc.mouth_line(x) + 0.006, t) * sstep_inv(1.18, 1.34, ax / sc.mouth_x);
+                }
+                let strand = vnoise(s * 330.0 + sin(t * 40.0) * 1.2, t * 52.0, seed.wrapping_add(709));
+                let clump = vnoise(x * 60.0, t * 22.0, seed.wrapping_add(711));
+                let dots = vnoise(s * 460.0, t * 430.0, seed.wrapping_add(713));
+                let (cover, from) = match spec.beard {
+                    BeardStyle::Stubble => (0.62 * smoothstep(0.42, 0.80, dots), 0.0),
+                    BeardStyle::Short => (0.90, 0.30),
+                    BeardStyle::Full => (0.98, 0.10),
+                    _ => (0.94, 0.25),
+                };
+                let on = (ground * cover * smoothstep(from, from + 0.35, ground * (0.55 + 0.75 * strand)).max(if spec.beard == BeardStyle::Stubble { 1.0 } else { 0.0 })).clamp(0.0, 1.0);
+                col = mix3(col, gray_beard * (0.55 + 0.75 * strand) * (0.85 + 0.3 * clump), on);
+                rough += (0.66 - rough) * on;
+                bump += (strand - 0.4) * 0.16 * on;
+                ao *= 1.0 - on * 0.25 * (1.0 - strand);
+            }
+
+            // Roots of the hair below its volume.
+            if spec.helmet.is_none() && spec.hair != HairStyle::Bald {
+                let edge = 0.80 - 0.07 * smoothstep(0.10, 0.24, ax) - smoothstep(0.95, 1.45, turned) * 0.24 - smoothstep(1.55, 2.20, turned) * 0.42;
+                let strand = vnoise(s * 240.0, t * 40.0, seed.wrapping_add(503));
+                let on = smoothstep(edge - 0.020, edge + 0.022, t + (strand - 0.5) * 0.030) * smoothstep(-0.02, 0.08, t);
+                col = mix3(col, hair * (0.62 + 0.5 * strand), on);
+                rough += (0.62 - rough) * on;
+                bump += (strand - 0.5) * 0.10 * on;
+            } else if spec.hair == HairStyle::Bald && man {
+                // A shaved crown shows where hair would grow.
+                let edge = 0.74 - smoothstep(0.9, 1.5, turned) * 0.20;
+                col = mix3(col, cool, smoothstep(edge, edge + 0.08, t) * 0.10);
+            }
+
+            // Under the chin and jaw.
+            let under = (1.0 - jaw) * smoothstep(0.12, 0.17, v) * sstep_inv(1.0, 1.9, turned);
+            ao *= 1.0 - under * 0.28;
+            tex.height[px as usize] = bump;
+            put(col, rough.clamp(0.15, 0.95), ao);
+        }
+    };
+    let mut rows = vec![HeadRow::default(); h as usize];
+    run(&mut rows, &paint);
+    let mut tex = PaintedTex::blank(w, h, false);
+    let mut height = Vec::with_capacity((w * h) as usize);
+    for (row, i) in rows.iter().zip((0..).step_by(w as usize * 4)) {
+        tex.albedo[i..i + row.albedo.len()].copy_from_slice(&row.albedo);
+        tex.orm[i..i + row.orm.len()].copy_from_slice(&row.orm);
+        height.extend_from_slice(&row.height);
+    }
+    height_to_normal(&height, w, h, 5.0, false, &mut tex.normal);
     tex
 }

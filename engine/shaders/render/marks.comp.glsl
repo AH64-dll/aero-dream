@@ -114,7 +114,9 @@ void main() {
     // What moves past isn't marked, and neither are pieces that fly away.
     vec4 now_at = f.steady * vec4(at, 1), before_at = f.steady_before * vec4(at, 1);
     vec2 moved = texelFetch(textures[f.motion], pixel, 0).xy - (now_at.xy / now_at.w - before_at.xy / before_at.w) * 0.5;
-    bool is_still = (instance.flags & STILL) != 0u && dot(abs(moved), f.size) < 0.25;
+    float move_px = dot(abs(moved), f.size);
+    bool is_still = (instance.flags & STILL) != 0u && move_px < 0.25;
+    bool is_resting = move_px < 0.15;
 
     vec4 kept = texelFetch(textures[f.color], pixel, 0);
     vec3 color = kept.rgb * kept.rgb;
@@ -127,27 +129,33 @@ void main() {
     bool has_changed = false;
     for (uint i = 0u; i < near.y; i++) {
         Mark m = push.marks.at[push.cells.list.at[near.x + i]];
-        if (m.entity == 0xffffffffu ? !is_still : m.entity != instance.entity) continue;
+        bool allows_rest_dust = (m.kind == DIRT && is_resting && bent.y > 0.35);
+        if (m.entity == 0xffffffffu ? (!is_still && !allows_rest_dust) : m.entity != instance.entity) continue;
         vec3 p = place(m.rows, at);
         if (any(greaterThan(abs(p), vec3(1)))) continue;
         vec3 n = turn(m.rows, bent.xyz) * m.half_size;
         float a = m.strength, height = 0.0;
         if (m.kind == SOOT) {
-            // It flies out from the middle to all sides, so it is only on what faces the middle.
+            // It flies out from the middle to all sides, with dark radial blast streaks and tight embers.
             float r = length(p);
-            float torn = r + (lumps(p * 3.0, m.seed) - 0.5) * 0.55 + (lumps(p * 9.0, m.seed) - 0.5) * 0.2;
+            float ang = atan(p.z, p.x);
+            float ray = lumps(vec3(cos(ang) * 4.0, sin(ang) * 4.0, r * 1.5), m.seed + 7u);
+            float torn = r + (lumps(p * 3.2, m.seed) - 0.5) * 0.52 + (lumps(p * 9.5, m.seed) - 0.5) * 0.22 - (ray - 0.5) * 0.28;
             float faces = r < 0.02 ? 1.0 : dot(n, -p) / r;
-            a *= (1.0 - smoothstep(0.15, 0.95, torn)) * smoothstep(-0.15, 0.25, faces + max(0.2 - r, 0.0) * 2.0);
+            a *= (1.0 - smoothstep(0.18, 0.96, torn)) * smoothstep(-0.15, 0.25, faces + max(0.2 - r, 0.0) * 2.0);
             if (a <= 0.0) continue;
-            color = mix(color, color * 0.06 * m.color + 0.004, a);
-            rough = mix(rough, 0.95, a);
+            // Soot black crater core fading into brown-charcoal blast scorch.
+            vec3 soot_tint = mix(vec3(0.028, 0.024, 0.022), vec3(0.095, 0.072, 0.056), smoothstep(0.2, 0.85, torn));
+            color = mix(color, color * 0.16 * m.color + soot_tint, a * 0.88);
+            rough = mix(rough, 0.96, a);
             metal *= 1.0 - 0.9 * a;
-            if (m.glow > 0.0) {
-                // Turned, so that the noise doesn't show its grid on level floors.
+            if (m.glow > 0.0 && torn < 0.55) {
+                // Keep glowing embers tight to the blast crater so floors never look covered in lava.
                 vec3 q = vec3(p.x * 0.6 + p.y * 0.64 + p.z * 0.48, p.y * 0.6 - p.x * 0.8, p.z * 0.8 - p.x * 0.3 - p.y * 0.52);
-                float grain = lumps(q * 15.0, m.seed + 3u) * 0.45 + lumps(q.yzx * 37.0, m.seed) * 0.33 + lumps(q.zxy * 83.0, m.seed + 1u) * 0.22;
-                float ember = smoothstep(0.54, 0.74, grain + (0.35 - torn) * 0.4);
-                shine.rgb += vec3(1.0, 0.19, 0.02) * (m.glow * ember * a);
+                float grain = lumps(q * 18.0, m.seed + 3u) * 0.48 + lumps(q.yzx * 41.0, m.seed) * 0.32 + lumps(q.zxy * 89.0, m.seed + 1u) * 0.20;
+                float core = 1.0 - smoothstep(0.12, 0.55, torn);
+                float ember = smoothstep(0.68, 0.84, grain + core * 0.22) * core;
+                shine.rgb += vec3(1.0, 0.24, 0.03) * (m.glow * 0.55 * ember * a);
             }
             has_changed = true;
             continue;

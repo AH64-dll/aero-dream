@@ -1,6 +1,68 @@
 # Effects area notes (`aero-fx`, `aero-render/src/effects.rs`)
 
 Machine: AMD Ryzen 5 8645HS w/ Radeon 760M Graphics (12 threads, 22 GiB RAM), NVIDIA GeForce RTX 4050 Laptop GPU, Linux.
+Updated: 2026-12-26 (Round 8 — ruins8).
+Base commit: `277331f` (branch `agents`, plus Round 8 edits listed below).
+
+## Round 8 (`ruins8`) — Status, Checks & Files
+
+Files changed/added:
+- `crates/aero-app/src/broken_looks.rs` (new): 32 deterministic variants per `PatternKind` (`Brick`, `Stone`, `Wood`, `Glass`, `Metal`), outward signed-volume test, watertight position-only vertex warping.
+- `crates/aero-app/src/ruins.rs` (new): lasting material-tinted dust film (`ruindst`, budget 48, `seconds=0`), grounded (`y=0`) static rubble skirts (`ruinskirt`, budget 32, 96 tilted crumbs/chips), kinetic-energy rolling break dust and sparse flying-brick dust trails (capped 10/tick).
+- `crates/aero-app/src/physics.rs`, `crates/aero-app/src/run.rs`, `crates/aero-app/src/interface.rs`, `crates/aero-app/src/lib.rs`, `crates/aero-app/src/marks.rs` (`COOLS = 3.2 s`, `GLOW = 2.6`).
+- `crates/aero-render/src/draw.rs` (`material()`: neutral base albedo + PBR roughness/metal/clear for `broken *` and `ruin_skirt_*` so vertex colors carry true brick, mortar, plaster, aggregate, rebar, wood, glass, and metal tones).
+- `crates/aero-fx/src/gpu_pool_render_sh.rs` (integer-hashed spark streak variation, earlier ember taper past 0.7 s).
+- `shaders/render/air_lit.comp.glsl`, `air_seen.comp.glsl`, `air_over.comp.glsl`, `air_move.comp.glsl`, `air_carry.comp.glsl`, `marks.comp.glsl`.
+
+| Check | Result |
+|---|---|
+| `cargo aero check aero-fx` | `rust 7 passed`, `rattle 6 passed, 0 failed (0.6 s)` |
+| `cargo aero check aero-render` | `rust 25 passed`, `rattle 25 passed, 0 failed (9.9 s)` |
+| `cargo aero check aero-app` | `rust 19 passed`, `rattle 19 passed, 0 failed (17.0 s)` |
+| `street` + `house` on `fast` (`--validate`) | `exit 0`, 0 validation errors |
+| `street` + `house` on `integrated` (`--validate`) | `exit 0`, 0 validation errors |
+
+## Round 8 Measured GPU Numbers (`street` 24 blasts @ 1920×1080, RTX 4050 `fast`)
+
+| Pass / Total | Idle (nothing burns) | Old (`target/release`, 5995 cl) | New R10 (`target/ruins`, 8891 cl) | Delta |
+|---|---:|---:|---:|---:|
+| `air flows` | 0.00 ms | 0.79–0.89 ms | 0.84–0.87 ms | ~same |
+| `air carries` | 0.00 ms | 0.42–0.55 ms | 0.51–0.52 ms | ~same |
+| `air light` | 0.00 ms | 0.51–0.61 ms | 0.56–0.57 ms | ~same |
+| `air seen` | 0.00 ms | 2.50–3.04 ms | **1.16–1.17 ms** | **-1.34 to -1.87 ms** |
+| `effects` + `effects half` | 0.00 ms | 0.39–0.47 ms | 0.64–0.67 ms | +0.20 to +0.25 ms |
+| `marks` | 0.00 ms | 0.38–0.47 ms | 0.68–0.69 ms | +0.22 to +0.30 ms |
+| `draw` + `surface` | 0.53 ms | 0.51–0.63 ms | 0.62–0.63 ms | ~same (+0.01 ms draw) |
+| **Total owned (no marks)** | **0.00 ms** | **4.61–5.56 ms** | **3.71–3.80 ms** | **well under 6.0 ms** |
+| **Total owned (with marks)** | **0.00 ms** | **4.99–6.03 ms** | **4.39–4.49 ms** | **well under 6.0 ms** |
+
+Note: `old` ran from the `target/release` binary built at 18:19 (with updated disk shaders). `gather` read `0.13 ms` on `old` vs `1.19 ms` on `new` due to concurrent tree changes and extra BVH instances/glass transmission flags from `ruin_skirt_*` / `broken Glass`.
+
+## Round 8 Key Changes (10 Visual Rounds)
+
+1. **Broken pieces (`broken_looks.rs`, `draw.rs`)**: Whole/half/quarter/crumb bricks with chipped corners, 12 earthy kiln shades, lighter sandy fractured clay interiors, tapered irregular mortar crusts, one-sided chipped plaster coating. Watertight position-only warping for `Stone` (aggregate pebbles + bent rusty rebar), `Wood` (splintered plank ends + longitudinal grain), `Glass` (sharp cyan-tinted shards), and `Metal` (bent/torn sheets with scorched seams). Caught and fixed bowtie winding order (R5->R6) and hairline seams (R6->R7) with a positive signed-volume unit test.
+2. **What stays (`marks.rs`, `marks.comp.glsl`, `ruins.rs`)**: Embers cool in `3.2 s` (`GLOW=2.6`) leaving dark radial scorch craters instead of glowing lava carpets. Material-tinted lasting dust films settle onto ground, slab, and upward-facing resting rubble. Grounded (`y=0`) static rubble skirts (96 tilted crumbs) spawn around settled wall footprints (fixed R8 floating elevated skirts).
+3. **Break dust & debris trails (`ruins.rs`, `interface.rs`, `gpu_pool_render_sh.rs`)**: Rolling ground dust clouds at collapsing walls, energy-scaled hard-hit material dust puffs, and sparse flying-brick dust trails. Replaced uniform explosion spark needles with integer-hashed varied lengths and earlier ember fade.
+4. **Smoke streaks, dot grid & wake (`air_*.glsl`)**: Diagnosed horizontal shadow shelves and 4-voxel stipple directly to `air_lit.comp.glsl` jitter + harsh transmittance. Centered `air_lit` cell samples with multi-scatter powder curve, added 3D domain warp and distance-faded fine noise in `air_seen`, softened `air_over` bilateral cutoff at far sky/horizon edges, added warm bounce glow above fire, and added counter-rotating vortex shedding in `air_move` + crisper wake clearing in `air_carry`. Optimized `air_seen` (`rough_s` skip, 0.75-cell jittered step, gated directional taps) from `3.14 ms` down to `1.16 ms`.
+
+## Best Round 8 Proof Pictures (`.aero/ruins/`)
+
+- Brick house demolition (15 m): `r9_house_before.png`, `r9_house_01.png`, `r9_house_05.png`, `r9_house_15.png`, `r9_house_40.png`, `r9_house_150.png`.
+- Brick house pile close-up (2 m): `r9_house_pile2m.png`.
+- Street 24 blasts: `r10_street_03.png`, `r10_street_13.png`, `r10_street_43.png`, `r10_street_int_13.png` (Radeon 760M).
+- House on Radeon 760M: `r10_house_int_05.png`.
+- All 5 broken materials close-up: `r7_mats_all.png`, `r7_mats_brick.png`, `r7_mats_stone.png`, `r7_mats_wood.png`, `r7_mats_metal.png`.
+- Walker wake in mist: `r8_mist_43.png` (plus `r3_mist_18.png`, `r3_mist_23.png`).
+
+## Round 8 Weak Spots
+
+- **20,000 pieces draw time** was not measured directly in a standalone 20k-piece scene (`street` reached `8,891 clusters` at `0.14 ms` draw + `0.49 ms` surface, linearly projecting well under `2 ms`, but not directly verified at 20k).
+- **`ruins.rs` skirt height** currently assumes flat ground at `y = 0.0` (rather than raycasting terrain heightfield on hilly maps).
+- **`street` far floor edge** (`z = -100`) still faintly shows through thin smoke (`through ~ 0.1–0.2`) across `y = 226`; terrain/distant horizon geometry removes this.
+- **`old` baseline shaders** were not stashed separately when timing `old` vs `new` at 1920×1080 (per branch rules, never stash/reset), so `old` measured the Round 8 disk shaders paired with the `18:19` `target/release` binary.
+
+---
+
 Updated: 2026-12-26 (Round 7).
 
 ## Status (Rust + Rattle + Vulkan validation + real game)

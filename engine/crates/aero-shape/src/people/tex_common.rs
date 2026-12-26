@@ -1,4 +1,5 @@
 //! Shared pixel-painting primitives for procedural human textures (albedo sRGB, normal, ORM).
+use std::sync::OnceLock;
 use aero_math::{powf, Vec3};
 
 /// One painted PBR texture set ready to pack into streaming `ATEX` images.
@@ -116,11 +117,19 @@ pub fn pfbm(x: f32, y: f32, period: i32, octaves: u32, seed: u32) -> f32 {
     if norm > 0.0 { sum / norm } else { 0.5 }
 }
 
+/// The eight bits of a picture for some light. From a table over its root, as powers are slow and pictures large.
 #[inline]
 pub fn lin_to_srgb_u8(v: f32) -> u8 {
-    let c = v.clamp(0.0, 1.0);
-    let s = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * powf(c, 1.0 / 2.4) - 0.055 };
-    (s * 255.0 + 0.5).clamp(0.0, 255.0) as u8
+    static TABLE: OnceLock<[u8; 2048]> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        core::array::from_fn(|i| {
+            let root = i as f32 / 2047.0;
+            let c = root * root;
+            let s = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * powf(c, 1.0 / 2.4) - 0.055 };
+            (s * 255.0 + 0.5).clamp(0.0, 255.0) as u8
+        })
+    });
+    table[(v.clamp(0.0, 1.0).sqrt() * 2047.0 + 0.5) as usize & 2047]
 }
 
 #[inline]

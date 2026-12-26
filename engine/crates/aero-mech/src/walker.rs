@@ -8,6 +8,7 @@ use crate::sync::clean_f;
 use crate::{Mechanics, WalkerSlot};
 use aero_math::{Quat, Vec3};
 use aero_physics::{BodyId, CharacterController, CharacterSettings, QueryFilter, SwimState};
+use aero_script::Component;
 use aero_world::{Entity, Event, Text, World};
 
 pub(crate) struct WalkerWriteCmd {
@@ -49,6 +50,7 @@ impl Mechanics {
         let stamp = self.scan_stamp;
         let len = world.tables()[wo.table].len();
         self.walker_step_queue.clear();
+        let mut pending_ragdolls: Vec<(Entity, Vec3, Vec3)> = Vec::new();
         {
             let tables = world.tables();
             let pt = &tables[po.table];
@@ -132,6 +134,36 @@ impl Mechanics {
                 let desired = wanted + shoved(&mut slot.shove, slot.ctrl.grounded, dt);
                 slot.ctrl.settings.filter.ignore_group = if self.has_carried { crate::sync::CARRIED | e_idx } else { 0 };
                 let res = slot.ctrl.move_character(&mut self.phys, desired, dt, swims.map(|s| s.1));
+                let hit_knock = check_body_impact(&self.phys, &slot.ctrl, entity);
+                if let Some((knock_vel, hit_body, hit_speed, hit_mass, hit_pt, hit_nrm)) = hit_knock {
+                    slot.shove += knock_vel;
+                    let impact_imp = (hit_mass * hit_speed).min(5000.0);
+                    let mat_b = if self.phys.is_valid(hit_body) {
+                        self.phys.bodies.mat_kind[hit_body.index as usize]
+                    } else {
+                        aero_physics::MAT_STONE
+                    };
+                    self.footsteps.push(aero_physics::Impact {
+                        point: hit_pt,
+                        normal: hit_nrm,
+                        impulse: impact_imp,
+                        speed: hit_speed,
+                        mat_a: aero_physics::MAT_FLESH,
+                        mat_b,
+                        body_a: BodyId { index: e_idx, gen: entity.generation },
+                        body_b: hit_body,
+                        is_footstep: false,
+                    });
+                    // Heavy hits (falling wall, car, fast log) trigger ragdoll automatically if rigged.
+                    if impact_imp >= 140.0
+                        && world.table(crate::components::RagdollRig::NAME).is_ok()
+                        && matches!(world.get(entity, crate::components::RagdollRig::NAME, "active"), Ok(aero_world::Value::U32(0)))
+                    {
+                        let tumble_axis = Vec3::Y.cross(knock_vel.normalize_or(Vec3::Z)).normalize_or(Vec3::X);
+                        let spin = tumble_axis * (hit_speed * 0.65).clamp(1.5, 9.0);
+                        pending_ragdolls.push((entity, knock_vel + res.velocity * 0.4, spin));
+                    }
+                }
                 let feet = res.position - Vec3::Y * (slot.ctrl.settings.standing_half_height + slot.ctrl.settings.radius);
                 let ground_mat = if slot.ctrl.ground_body.is_valid() && self.phys.is_valid(slot.ctrl.ground_body) {
                     self.phys.bodies.mat_kind[slot.ctrl.ground_body.index as usize]
@@ -284,6 +316,14 @@ impl Mechanics {
                 world.events.send(Event { kind, source: sens_e, target: walker_e, value: speed, at });
             }
         }
+        if !pending_ragdolls.is_empty() {
+            for (ent, vel, spin) in pending_ragdolls {
+                let _ = world.set(ent, crate::components::RagdollRig::NAME, "active", &aero_world::Value::U32(1));
+                let _ = world.set(ent, crate::components::RagdollRig::NAME, "velocity", &aero_world::Value::Vec3(vel));
+                let _ = world.set(ent, crate::components::RagdollRig::NAME, "spin", &aero_world::Value::Vec3(spin));
+            }
+            self.spawn_new_ragdolls(world, stamp);
+        }
         if self.walker_step_queue.is_empty() {
             return;
         }
@@ -337,6 +377,70 @@ fn desired(one: &CharacterController, wish: Vec3, jump: f32, flies: bool, swims:
         out.y = jump;
     }
     (out, jumps)
+}
+
+/// Detects fast/heavy dynamic bodies (cars, falling walls, rolling logs) striking a walker.
+fn check_body_impact(
+    phys: &aero_physics::World,
+    ctrl: &CharacterController,
+    _walker_ent: Entity,
+) -> Option<(Vec3, BodyId, f32, f32, Vec3, Vec3)> {
+    let shape = aero_physics::Shape::Capsule {
+        half_height: ctrl.settings.standing_half_height + 0.06,
+        radius: ctrl.settings.radius + 0.10,
+    };
+    let mut filter = QueryFilter::default();
+    filter.include_static = false;
+    filter.include_kinematic = false;
+    let mut hits = Vec::new();
+    phys.overlap_shape(&shape, ctrl.position, Quat::IDENTITY, &filter, &mut hits);
+    if hits.is_empty() {
+        return None;
+    }
+    let mut best: Option<(f32, Vec3, BodyId, f32, f32, Vec3, Vec3)> = None;
+    for bid in hits {
+        let bi = bid.index as usize;
+        if !phys.is_valid(bid) || phys.bodies.is_asleep(bi) || phys.bodies.is_sensor(bi) {
+            continue;
+        }
+        let bvel = phys.bodies.vel(bi);
+        let bspd2 = bvel.length_squared();
+        if bspd2 < 2.25 {
+            continue;
+        }
+        let mass = phys.mass(bid).unwrap_or(0.0);
+        if mass < 12.0 {
+            continue;
+        }
+        let rel_v = bvel - ctrl.velocity;
+        let rel_spd = rel_v.length();
+        let bpos = phys.bodies.pos(bi);
+        let to_w = ctrl.position - bpos;
+        let approaching = to_w.dot(rel_v) > 0.0 || (bpos.y > ctrl.position.y - 0.15 && bvel.y < -1.8);
+        if !approaching {
+            continue;
+        }
+        let mom = mass * rel_spd;
+        if mom < 55.0 {
+            continue;
+        }
+        let w_mass = ctrl.settings.mass.max(10.0);
+        let dir = rel_v.normalize_or(to_w.normalize_or(Vec3::Z));
+        let scale = (mass / (mass + w_mass)).clamp(0.25, 1.0);
+        let launch_spd = (rel_spd * scale * 1.15).min(18.0);
+        let horiz = Vec3::new(dir.x, 0.0, dir.z);
+        let push_dir = if horiz.length_squared() > 0.04 {
+            (horiz.normalize() + Vec3::Y * if bvel.y < -1.5 { 0.05 } else { 0.35 }).normalize()
+        } else {
+            (to_w.normalize_or(Vec3::X) + Vec3::Y * 0.1).normalize()
+        };
+        let nrm = to_w.normalize_or(Vec3::Y);
+        let pt = (ctrl.position + bpos) * 0.5;
+        if best.as_ref().is_none_or(|b| mom > b.0) {
+            best = Some((mom, push_dir * launch_spd, bid, rel_spd, mass, pt, nrm));
+        }
+    }
+    best.map(|(_, kv, bid, spd, mass, pt, nrm)| (kv, bid, spd, mass, pt, nrm))
 }
 
 /// What a blast still does to a walker in this tick.

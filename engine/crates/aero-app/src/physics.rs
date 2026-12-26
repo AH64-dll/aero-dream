@@ -1,10 +1,11 @@
 //! Bodies in 3D and 2D, and creatures that find their way and notice others.
+use crate::broken_looks::{broken_name, Ahead};
 use crate::ground::Floor;
 use aero_game::{Around, System};
 use aero_jobs::Pool;
 use aero_math::{sin_cos, Aabb, Quat, Vec2, Vec3, Vec4, PI, TAU};
 use aero_mech::{
-    GroundSquare, Mechanics, MeshData, MeshSource, Pattern, Ragdoll, SolidKind, SolidNear, StillNow, StillSolids,
+    GroundSquare, Mechanics, MeshData, MeshSource, Ragdoll, SolidKind, SolidNear, StillNow, StillSolids,
 };
 use aero_mech2d::{is_flat_world, Mechanics2D};
 use aero_minds::{Minds, NavGeometry};
@@ -356,12 +357,16 @@ pub(crate) struct Physics {
     floor: Floor,
     ways: Ways,
     hits: aero_game::Hits,
+    impacts: crate::interface::SharedImpacts,
+    ruins: crate::ruins::Ruins,
+    ahead: Ahead,
     last_rubble_ver: u64,
     last_rubble_awake: bool,
     last_pattern_count: usize,
     last_had_ragdolls: bool,
     last_felled_ver: u64,
     felled_quiet: u32,
+    pending_props: Vec<crate::soft::PendingProp>,
 }
 
 /// Bodies that something else moves and that hang on a joint of a figure, such as a sword in a hand.
@@ -377,7 +382,7 @@ fn held(world: &World, library: &Library) -> Vec<(Entity, Vec3, Quat, Vec3)> {
 }
 
 impl Physics {
-    pub fn new(library: Library, floor: Floor, hits: aero_game::Hits) -> Physics {
+    pub fn new(library: Library, floor: Floor, hits: aero_game::Hits, impacts: crate::interface::SharedImpacts) -> Physics {
         let mut out = Physics {
             mechanics: Mechanics::new(),
             is_on: false,
@@ -385,12 +390,16 @@ impl Physics {
             floor,
             ways: Ways::default(),
             hits,
+            impacts,
+            ruins: crate::ruins::Ruins::default(),
+            ahead: Ahead::default(),
             last_rubble_ver: u64::MAX,
             last_rubble_awake: false,
             last_pattern_count: 0,
             last_had_ragdolls: false,
             last_felled_ver: u64::MAX,
             felled_quiet: 0,
+            pending_props: Vec::new(),
         };
         out.clear();
         out
@@ -405,10 +414,13 @@ impl Physics {
             }
         }
         self.show_felled(false);
-        self.show_broken(false);
+        self.library.set_broken(std::iter::empty(), false);
         self.library.set_ragdolls(std::iter::empty(), false);
         self.library.air(|air| air.clear());
         self.library.water(|water| water.clear());
+        self.library.soft(|soft| soft.clear());
+        self.pending_props.clear();
+        self.ruins.clear(&self.library);
         self.ways = Ways::default();
         self.last_rubble_ver = u64::MAX;
         self.last_rubble_awake = false;
@@ -417,25 +429,31 @@ impl Physics {
     }
 
     /// Hands what is broken to the renderer (zero allocations when nothing changed or moved).
-    fn show_broken(&mut self, follows: bool) {
+    fn show_broken(&mut self, world: &World, follows: bool) {
         let patterns = self.mechanics.patterns();
         if patterns.len() != self.last_pattern_count {
-            for pattern in patterns {
-                let name = broken_name(pattern);
-                if !self.library.has(&name) {
-                    if let Err(why) = self.library.put(&name, &broken_shape(pattern)) {
-                        eprintln!("pieces of {name}: {why}");
-                    }
-                }
-            }
+            self.ahead.ask(patterns, &self.library);
             self.last_pattern_count = patterns.len();
         }
+        self.ahead.take(&self.library);
         let ver = self.mechanics.rubble_version();
         let awake = self.mechanics.has_awake_rubble();
-        if ver == self.last_rubble_ver && !self.last_rubble_awake && !awake {
+        if ver == self.last_rubble_ver && !self.last_rubble_awake && !awake && !self.ruins.is_busy() {
             return;
         }
-        self.library.set_broken(self.mechanics.rubble().into_iter().map(|r| (r.entity, broken_name(r.pattern), r.cells)), follows);
+        let rubble = self.mechanics.rubble();
+        let dust = self.ruins.look(world, &self.mechanics, &self.library, &rubble, !follows);
+        let mut blows = self.impacts.borrow_mut();
+        let room = 18usize.saturating_sub(blows.dust.len());
+        blows.dust.extend(dust.into_iter().take(room));
+        for r in &rubble {
+            self.ahead.need(r.pattern, &broken_name(r.pattern), &self.library);
+        }
+        let ruins = &self.ruins;
+        self.library.set_broken(rubble.into_iter().map(|mut r| {
+            r.cells.extend(ruins.heaps(r.entity));
+            (r.entity, broken_name(r.pattern), r.cells)
+        }), follows);
         self.last_rubble_ver = ver;
         self.last_rubble_awake = awake;
     }
@@ -564,27 +582,6 @@ fn solid(s: &SolidNear) -> Solid {
     Solid { turn: s.turn, at: s.at, kind, half: s.half, pad: 0.0, velocity: s.velocity, pad2: 0.0, spin: s.spin, pad3: 0.0 }
 }
 
-fn broken_name(pattern: &Pattern) -> String {
-    let c = &pattern.cut;
-    format!("broken {:?} {} {} {} {} {}", c.kind, c.half.x, c.half.y, c.half.z, c.size, c.seed)
-}
-
-fn broken_shape(pattern: &Pattern) -> Shape {
-    let m = &pattern.mesh;
-    Shape {
-        positions: m.positions.clone(),
-        normals: m.normals.clone(),
-        uvs: m.uvs.clone(),
-        triangles: m.triangles.clone(),
-        // Fresh breaks are a little darker than what the weather has bleached.
-        colors: m.cells.iter().map(|(_, is_break)| if *is_break { Vec4::new(0.72, 0.7, 0.68, 1.0) } else { Vec4::ONE }).collect(),
-        joints: m.cells.iter().map(|(cell, _)| [*cell as u16, 0, 0, 0]).collect(),
-        weights: vec![Vec4::new(1.0, 0.0, 0.0, 0.0); m.positions.len()],
-        has_morphs: true,
-        ..Shape::default()
-    }
-}
-
 /// Builds an 11-bone articulated humanoid matching `Ragdoll::humanoid_template(1.0)` rest pose.
 fn humanoid_shape() -> Shape {
     let mut out = Shape { has_morphs: true, ..Shape::default() };
@@ -651,11 +648,15 @@ impl System for Physics {
             self.mechanics.set_ground_props(floor.entity, floor.plants.iter().map(|(key, stamp, all)| (*key, *stamp, &all[..])));
             drop(floor);
             self.mechanics.set_held(held(world, &self.library).into_iter());
+            if !self.pending_props.is_empty() {
+                crate::soft::flush_spawns(&mut self.pending_props, world, &mut self.mechanics);
+            }
             self.mechanics.step(world, around.pool, around.dt);
             crate::hits::list(&mut self.hits.borrow_mut(), &self.mechanics, self.floor.borrow().entity, world);
             self.show_felled(true);
-            self.show_broken(true);
+            self.show_broken(world, true);
             self.show_ragdolls(world, true);
+            crate::soft::push(&self.mechanics, world, &self.library, true);
         }
         let changed = self.mechanics.take_nav_dirty();
         if self.is_on {
@@ -692,11 +693,20 @@ impl System for Physics {
         self.last_pattern_count = 0;
         self.last_had_ragdolls = false;
         self.show_felled(false);
-        self.show_broken(false);
+        self.show_broken(world, false);
         self.show_ragdolls(world, false);
         self.library.air(|air| air.clear());
         self.show_water(world, 1.0 / 60.0, false);
+        crate::soft::push(&self.mechanics, world, &self.library, false);
         Ok(())
+    }
+
+    fn commands(&self) -> &'static [(&'static str, &'static str)] {
+        crate::soft::COMMANDS
+    }
+
+    fn command(&mut self, world: &World, verb: &str, args: &[String], _pool: &Pool) -> Option<Result<aero_game::Said>> {
+        crate::soft::command(&mut self.mechanics, &mut self.pending_props, world, verb, args)
     }
 
     fn as_any(&self) -> Option<&dyn std::any::Any> {
@@ -804,14 +814,14 @@ mod tests {
 
     #[test]
     fn broken_things_have_a_part_for_each_piece() {
-        use aero_mech::{Cut, PatternKind};
+        use aero_mech::{Cut, Pattern, PatternKind};
         for kind in [PatternKind::Stone, PatternKind::Brick] {
             let pattern = Pattern::new(Cut { kind, half: aero_math::Vec3::new(2.0, 1.0, 0.15), size: 0.4, seed: 1 });
             let library = Library::default();
-            library.put("wall", &broken_shape(&pattern)).unwrap();
+            library.put("wall", &crate::broken_looks::build_broken_shape(&pattern)).unwrap();
             let model = library.get("wall", true).unwrap().unwrap();
-            assert_eq!(model.cooked.nodes().len(), pattern.cells.len() + 1);
-            assert_eq!(model.cooked.parts().len(), pattern.cells.len());
+            assert_eq!(model.cooked.nodes().len(), pattern.cells.len() + crate::ruins::HEAPS + 1);
+            assert_eq!(model.cooked.parts().len(), pattern.cells.len() + crate::ruins::HEAPS);
             // Piece `i` moves with node `i + 1`.
             assert!(model.cooked.parts().iter().enumerate().all(|(i, p)| p.cluster_count > 0 && p.node_index as usize == i + 1));
         }
@@ -867,7 +877,7 @@ mod tests {
             world.set(e, "body", "kind", &Value::U32(0)).unwrap();
         }
         let (pool, dt) = (Pool::new(1), 1.0 / 60.0);
-        let mut physics = Physics::new(Library::default(), Floor::default(), aero_game::Hits::default());
+        let mut physics = Physics::new(Library::default(), Floor::default(), aero_game::Hits::default(), crate::interface::SharedImpacts::default());
         // Ahead and turning, with two jumps, one of them on the way over the step.
         let inputs: Vec<Controls> = (0..150).map(|i| {
             let held = |i: i32| if (30..34).contains(&i) || (90..95).contains(&i) { Controls::JUMP } else { 0 };

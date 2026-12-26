@@ -78,7 +78,7 @@ pub use pbd::{DistanceLink, ParticlePin, PbdSystem};
 pub use queries::{CastHit, ClosestPointHit};
 pub use ragdoll::{Ragdoll, RagdollBone};
 pub use shape::{CompoundChild, Shape};
-pub use softbody::{SoftBody, TetCell};
+pub use softbody::{SoftBody, SoftKind, TetCell};
 pub use types::{
     material_kind_from_name, material_name, BodyId, BodyKind, ContactEvent, ContactEventKind,
     Impact, JointId, Material, PhysicsError, QueryFilter, ShapeId, StepTimings, WorldSettings,

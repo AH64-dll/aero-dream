@@ -30,6 +30,7 @@ mod rubble_blast;
 mod rubble_mesh;
 mod schema_map;
 mod shape_build;
+mod soft;
 mod solids_near;
 mod snapshot;
 mod snapshot_extra;
@@ -47,9 +48,10 @@ pub use extras::SweepReport;
 pub use ground::GroundSquare;
 pub use ground_props::{prop_id, FelledTreeView, SolidProp};
 pub use aero_physics::{
-    material_kind_from_name, material_name, Impact, MAT_BRICK, MAT_DIRT, MAT_FLESH, MAT_GLASS,
-    MAT_METAL, MAT_STONE, MAT_WATER, MAT_WOOD, MAX_IMPACTS,
+    material_kind_from_name, material_name, Impact, SoftKind, MAT_BRICK, MAT_DIRT, MAT_FLESH,
+    MAT_GLASS, MAT_METAL, MAT_STONE, MAT_WATER, MAT_WOOD, MAX_IMPACTS,
 };
+pub use soft::{ClothView, RopeView, SoftView};
 pub use rubble::RubbleView;
 pub use water::{Splash, WaterView};
 pub use mesh::{MeshData, MeshSource, NoMeshes};
@@ -233,6 +235,9 @@ pub struct Mechanics {
     pub(crate) pending_ragdoll_poses: Vec<(Entity, Vec<(Vec3, Quat)>, Option<Vec<(Vec3, Vec3)>>)>,
     pub(crate) cloth_slots: Vec<deform::PbdSlot>,
     pub(crate) rope_slots: Vec<deform::PbdSlot>,
+    pub(crate) cloth_styles: BTreeMap<u32, soft::ClothStyle>,
+    pub(crate) rope_styles: BTreeMap<u32, soft::RopeStyle>,
+    pub(crate) soft_slots: Vec<soft::SoftSlot>,
     /// By the index of their entity.
     pub(crate) rubble: BTreeMap<u32, rubble::Rubble>,
     pub(crate) blast_slots: Vec<rubble::BlastSlot>,
@@ -330,6 +335,9 @@ impl Mechanics {
             pending_ragdoll_poses: Vec::new(),
             cloth_slots: Vec::new(),
             rope_slots: Vec::new(),
+            cloth_styles: BTreeMap::new(),
+            rope_styles: BTreeMap::new(),
+            soft_slots: Vec::new(),
             rubble: BTreeMap::new(),
             blast_slots: Vec::new(),
             waves: Vec::new(),
@@ -459,6 +467,7 @@ impl Mechanics {
             || !self.standup_slots.is_empty()
             || !self.cloth_slots.is_empty()
             || !self.rope_slots.is_empty()
+            || !self.soft_slots.is_empty()
             || !self.sweep_slots.is_empty()
             || !self.rubble.is_empty()
             || !self.water_slots.is_empty();
@@ -508,7 +517,7 @@ impl Mechanics {
             let st = self.scan_stamp;
             self.step_rubble(world, pool);
             self.update_ragdolls(world, st, dt);
-            self.step_cloth_and_ropes(world, dt, gravity, wind, st);
+            self.step_cloth_and_ropes(world, pool, dt, gravity, wind, st);
             self.step_sweeps(world, st);
         }
 
@@ -670,3 +679,5 @@ mod tests_round6;
 mod tests_round7;
 #[cfg(test)]
 mod tests_round8;
+#[cfg(test)]
+mod tests_round9;

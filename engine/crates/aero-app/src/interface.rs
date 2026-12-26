@@ -70,6 +70,21 @@ impl Interface {
             let shows = |h: &&Hit| if h.is_step { h.on == "dirt" } else { h.impulse * h.speed > 2.0 };
             let room = 64usize.saturating_sub(blows.hits.len());
             blows.hits.extend(all.iter().filter(shows).take(room));
+            // Hard rubble/wall hits emit material-tinted dust clouds scaled by kinetic energy lost.
+            for h in all.iter().filter(|h| !h.is_step && h.impulse * h.speed > 35.0 && h.at.is_finite()) {
+                if blows.dust.len() >= 18 {
+                    break;
+                }
+                let color = match h.of {
+                    "brick" => [0.62, 0.36, 0.26],
+                    "wood" => [0.58, 0.44, 0.28],
+                    "glass" => [0.76, 0.80, 0.82],
+                    "metal" => [0.34, 0.32, 0.30],
+                    _ => [0.64, 0.62, 0.56],
+                };
+                let strength = (h.impulse * h.speed * 0.04).sqrt().clamp(2.4, 12.0);
+                blows.dust.push(ImpactDust { at: h.at, speed: strength, color });
+            }
         }).is_some();
         drop(known);
         let dust = &mut blows.dust;

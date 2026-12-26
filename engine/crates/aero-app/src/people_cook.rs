@@ -8,7 +8,7 @@ use aero_jobs::Pool;
 use aero_math::{Affine, Vec3, Vec4};
 use aero_model::{AlphaMode, Material, Mesh, MeshData, Model, Node, Primitive, PrimitiveMode, SceneDef, Skin};
 use aero_shape::people::{
-    build_humanoid_cached, paint_cloth_texture, paint_eye_texture, paint_head_texture,
+    build_humanoid_cached, paint_cloth_texture, paint_eye_texture, paint_head_with,
     paint_hair_texture, paint_leather_texture, paint_metal_texture, paint_skin_texture,
     HumanoidSpec, PaintedTex, SkinnedBody, HUMANOID_BONE_COUNT, PMAT_COAT, PMAT_COUNT, PMAT_EYE,
     PMAT_HAIR, PMAT_HEAD, PMAT_LEATHER, PMAT_METAL, PMAT_SHIRT, PMAT_SKIN, PMAT_SKIRT,
@@ -70,11 +70,11 @@ fn pbr_material(pmat: u8) -> Material {
     match pmat {
         PMAT_SKIN => {
             m.name = "skin".into();
-            m.waxy = 0.28;
+            m.waxy = 0.11;
         }
         PMAT_HEAD => {
             m.name = "head".into();
-            m.waxy = 0.36;
+            m.waxy = 0.14;
         }
         PMAT_EYE => {
             m.name = "eye".into();
@@ -86,7 +86,7 @@ fn pbr_material(pmat: u8) -> Material {
             m.alpha_mode = AlphaMode::Mask;
             m.alpha_cutoff = 0.34;
             m.double_sided = true;
-            m.sheen_color = Vec3::splat(0.32);
+            m.sheen_color = Vec3::splat(0.20);
         }
         PMAT_SHIRT => {
             m.name = "shirt".into();
@@ -124,6 +124,7 @@ fn bake_used_textures(
     spec: &HumanoidSpec,
     used_pmats: &[u8],
     cache_dir: &Path,
+    pool: &Pool,
 ) -> Result<Vec<[PictureFile; 4]>, String> {
     let tk = spec.texture_key();
     let mut out = Vec::with_capacity(used_pmats.len());
@@ -143,7 +144,7 @@ fn bake_used_textures(
             continue;
         }
         let tex = match pmat {
-            PMAT_HEAD => paint_head_texture(spec, 512),
+            PMAT_HEAD => paint_head_with(spec, 1024, |rows, paint| pool.slices(rows, 16, |first, some| some.iter_mut().enumerate().for_each(|(i, row)| paint(first + i, row)))),
             PMAT_EYE => paint_eye_texture(spec, 256),
             PMAT_HAIR => paint_hair_texture(spec, 256),
             PMAT_SKIN => paint_skin_texture(spec.skin_color, spec.seed.wrapping_add(11), 256),
@@ -278,7 +279,7 @@ pub(crate) fn cook_humanoid_with_textures(
 
     let parts = model.extract_parts().map_err(|e| e.message)?;
     let cooked = cook_full_model(&model, &parts, &[], pool).map_err(|e| e.to_string())?;
-    let textures = bake_used_textures(spec, &used_pmats, cache_dir)?;
+    let textures = bake_used_textures(spec, &used_pmats, cache_dir, pool)?;
     Ok((cooked, textures))
 }
 

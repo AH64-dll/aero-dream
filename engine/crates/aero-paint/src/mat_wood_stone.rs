@@ -83,11 +83,11 @@ pub fn eval(kind: MatKind, u: f32, v: f32, p: &MaterialParams) -> Sample {
             Sample { albedo, height: lerp(h * 0.75 + 0.22, 0.28, seam), rough, metal: 0.0, emit: 0.0 }
         }
         MatKind::Bark => {
-            let (wu, wv) = p_warp(u, v, 4, 0.042, s);
-            let ridge_a = p_ridged(wu, wv, 8, 2, 4, s.wrapping_add(31));
-            let ridge_b = p_ridged(wu, wv, 16, 4, 3, s.wrapping_add(83));
-            let flake = p_worley(wu, wv, 6, 3, 0.9, s.wrapping_add(151));
-            let plates = smoothstep(0.03, 0.24, flake.edge);
+            let (wu, wv) = p_warp(u, v, 4, 0.028, s);
+            let ridge_a = p_ridged(wu, wv, 14, 2, 4, s.wrapping_add(31));
+            let ridge_b = p_ridged(wu, wv, 28, 4, 3, s.wrapping_add(83));
+            let flake = p_worley(wu, wv, 10, 2, 0.85, s.wrapping_add(151));
+            let plates = smoothstep(0.04, 0.22, flake.edge);
             let grit = p_fbm(u, v, 24, 12, 2, s.wrapping_add(211));
             let raw_h = ridge_a * 0.46 + ridge_b * 0.24 + plates * 0.22 + grit * 0.14;
             let h = smoothstep(0.14, 0.90, raw_h);

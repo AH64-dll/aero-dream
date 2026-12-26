@@ -1,11 +1,13 @@
 //! A whole game program: window, pictures, a person's hands, the live link, and a new start after a crash.
 mod anim_rig;
 mod animation;
+mod broken_looks;
 mod ground;
 mod hands;
 mod hits;
 mod interface;
 mod marks;
+mod ruins;
 mod trails;
 mod models;
 mod mover;
@@ -14,6 +16,7 @@ mod run;
 mod scenes;
 mod setup;
 mod show;
+mod soft;
 mod turns;
 mod view;
 mod pixels;

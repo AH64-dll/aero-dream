@@ -562,7 +562,7 @@ impl Kept {
         }
     }
 
-    fn put_material(&mut self, number: u32, new: MaterialData) {
+    pub(crate) fn put_material(&mut self, number: u32, new: MaterialData) {
         let old = std::mem::replace(&mut self.materials.all[number as usize], new);
         if old == new {
             return;

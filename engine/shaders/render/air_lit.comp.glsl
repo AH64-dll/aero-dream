@@ -29,8 +29,9 @@ void main() {
     if (!is_new) c.x = c.x * 4 + int((0u - uint(c.y * 2 + c.z * 3) - f.number) & 3u);
     if (any(greaterThanEqual(c, a.size))) return;
     vec4 old = imageLoad(image_volumes[a.to_lit], c);
-    uint seed = stir(uint(c.x) + stir(uint(c.y) + stir(uint(c.z) + stir(f.number))));
-    vec3 at = a.corner + (vec3(c) + vec3(chance(seed), chance(seed), chance(seed))) * a.cell;
+    uint seed = stir(uint(c.x) * 747796405u + stir(uint(c.y) * 2891336453u + stir(uint(c.z) * 1181783497u + stir(f.number))));
+    // Keep sample centered inside its cell so trilinear interpolation never introduces a 4-voxel dot grid.
+    vec3 at = a.corner + (vec3(c) + vec3(0.5)) * a.cell;
     float sun = 0.0;
     if (f.sun.y > -0.05) {
         sun = 1.0;
@@ -38,20 +39,30 @@ void main() {
         sun *= gets_through(f, at, f.sun, 500.0);
 #endif
         if (sun > 0.0) {
-            float through = lost(a, at, f.sun, 30.0, 14, chance(seed));
-            // Light that was scattered on its way still arrives.
-            sun *= mix(exp(-through), exp(-through * 0.25), 0.3) * (smoothstep(-0.05, 0.02, f.sun.y) * cloud_shade(f, at));
+            // Smooth multi-octave transmittance (no harsh horizontal shadow shelves across thick smoke).
+            float through = lost(a, at, f.sun, 32.0, 16, chance(seed));
+            float powder = 1.0 - exp(-through * 1.4);
+            float trans = mix(exp(-through * 0.55), exp(-through * 0.16), 0.45);
+            sun *= trans * mix(1.0, 0.55 + 0.65 * powder, 0.35) * (smoothstep(-0.05, 0.02, f.sun.y) * cloud_shade(f, at));
         }
     }
     vec3 light = vec3(0);
     Around known = around(f, at, vec3(0, 1, 0), vec3(0, 1, 0), true, chance(seed));
     if (known.known > 0.0) light = vec3(known.r.x, known.g.x, known.b.x) * 0.282095;
     else light = sky_look(f, vec3(0, 1, 0), 5.0).rgb * f.sky_light * 0.6;
-    // Less gets into the middle of a cloud.
-    float up = lost(a, at, vec3(0, 1, 0), 3.0, 4, chance(seed));
+    // Cool sky-tinted shadow inside thick plumes contrasting with sunlit tops.
+    float up = lost(a, at, vec3(0, 1, 0), 6.0, 6, chance(seed));
     float z = chance(seed) * 1.2 - 0.6, turn = chance(seed) * 2.0 * PI, flat_part = sqrt(1.0 - z * z);
-    float aside = lost(a, at, vec3(cos(turn) * flat_part, z, sin(turn) * flat_part), 2.0, 4, chance(seed));
-    light *= mix(0.12, 1.0, exp(-0.5 * min(up, aside) - 0.12 * (up + aside)));
+    float aside = lost(a, at, vec3(cos(turn) * flat_part, z, sin(turn) * flat_part), 4.0, 5, chance(seed));
+    float open = exp(-0.34 * min(up, aside) - 0.10 * (up + aside));
+    light *= mix(vec3(0.14, 0.17, 0.23), vec3(1.05, 1.02, 0.98), open);
+    // Warm orange bounce light only directly above active fire/heat.
+    float h1 = air_at(a, at - vec3(0, a.cell * 2.0, 0)).w;
+    float h2 = air_at(a, at - vec3(0, a.cell * 4.5, 0)).w;
+    float below_heat = smoothstep(0.18, 1.1, max(h1, h2 * 0.5));
+    if (below_heat > 0.001) {
+        light += vec3(1.0, 0.40, 0.09) * (below_heat * 9.0 * mix(0.3, 1.0, open));
+    }
     uvec2 near = lamps_near(f, at);
     // Two of the lamps, each chosen as often as it is bright here. Many explosions at once would cost too much otherwise.
     vec3 chosen[2], ways[2];
@@ -77,5 +88,5 @@ void main() {
     }
     vec4 now = vec4(light, sun);
     if (any(isnan(now)) || any(isinf(now))) now = vec4(0);
-    imageStore(image_volumes[a.to_lit], c, is_new ? now : mix(old, now, 0.3));
+    imageStore(image_volumes[a.to_lit], c, is_new ? now : mix(old, now, 0.6));
 }

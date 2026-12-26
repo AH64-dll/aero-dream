@@ -29,6 +29,8 @@ component! {
         foot_ik: u32 = 1, 0.0..=1.0;
         /// Optional entity for the head (and torso) to track.
         look_at: Entity = Entity::NONE;
+        /// 1 gently turns head and eyes toward nearby moving things or people (off by default).
+        look_near: u32 = 0, 0.0..=1.0;
         /// 1 holds a crouching gait.
         crouching: u32 = 0, 0.0..=1.0;
         /// Simulation-owned normalized gait cycle (0..1), saved with the world.

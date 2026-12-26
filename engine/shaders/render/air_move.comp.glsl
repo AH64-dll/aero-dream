@@ -62,12 +62,44 @@ void main() {
         v = mix(v, o.velocity, part * (1.0 - exp(-a.dt * o.push)));
         v += from / max(far, 0.1) * (o.blows * a.dt * part * smoothstep(0.0, 0.5, far / o.radius) * (0.2 + 1.6 * lumps(at / (o.radius * 0.45), 7u)));
     }
-    // Whoever moves leaves churned air behind.
-    float stirs = length(wall.xyz - v) * wall.a * (1.0 - wall.a) * 4.0;
+    // Whoever moves leaves a parted wake and counter-rotating swirls at both sides.
+    float body_spd = length(wall.xyz);
+    vec3 rel = wall.xyz - v;
+    float stirs = length(rel) * wall.a * (1.0 - wall.a) * 4.0;
     if (stirs > 0.05) {
         vec3 p = at / (a.cell * 3.0);
         uint n = a.number / 10u;
         v += (vec3(lumps(p, n * 3u + 5u), lumps(p + 17.0, n * 3u + 6u), lumps(p + 41.0, n * 3u + 7u)) - 0.5) * (min(stirs, 10.0) * a.dt * 60.0);
+    }
+    // Check nearby moving solid faces to shed side-by-side wake vortices (left/right curl) around walkers.
+    if (body_spd < 0.2 && a.mist > 0.0) {
+        vec3 dir = vec3(0);
+        vec3 grad = vec3(0);
+        const ivec2 e2 = ivec2(1, 0);
+        vec4 wl = texelFetch(texture_volumes[a.wall], clamp(c - e2.xyy, ivec3(0), a.size - 1), 0);
+        vec4 wr = texelFetch(texture_volumes[a.wall], clamp(c + e2.xyy, ivec3(0), a.size - 1), 0);
+        vec4 wb = texelFetch(texture_volumes[a.wall], clamp(c - e2.yyx, ivec3(0), a.size - 1), 0);
+        vec4 wf = texelFetch(texture_volumes[a.wall], clamp(c + e2.yyx, ivec3(0), a.size - 1), 0);
+        float max_a = max(max(wl.a, wr.a), max(wb.a, wf.a));
+        if (max_a > 0.08) {
+            dir = wl.xyz * wl.a + wr.xyz * wr.a + wb.xyz * wb.a + wf.xyz * wf.a;
+            float dlen = length(dir);
+            if (dlen > 0.15) {
+                dir /= dlen;
+                // Points away from the moving body into the surrounding air.
+                grad = vec3(wl.a - wr.a, 0.0, wb.a - wf.a);
+                float glen = length(grad);
+                if (glen > 1e-3) {
+                    grad /= glen;
+                    float side = dot(grad, normalize(cross(vec3(0, 1, 0), dir) + vec3(1e-5, 0, 0)));
+                    // Push air outward laterally and curl back inward behind the shoulders (von Karman pair).
+                    float shed = 0.80 + 0.45 * sin(float(a.number) * 0.20 + side * 1.57);
+                    vec3 lat = normalize(cross(vec3(0, 1, 0), dir) + vec3(1e-5, 0, 0)) * sign(side);
+                    vec3 swirl = (grad * 0.72 + lat * 0.55 - dir * 0.65) * (abs(side) * shed + 0.35);
+                    v += swirl * (min(dlen, 5.0) * a.dt * 15.0 * max_a);
+                }
+            }
+        }
     }
     v = mix(v, wall.xyz, wall.a);
     float most = 6.0 * a.cell / a.dt, speed = length(v);
