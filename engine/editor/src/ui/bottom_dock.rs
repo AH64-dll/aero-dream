@@ -81,7 +81,9 @@ pub fn view(s: &AppState) -> El {
                     .px(5.0)
                     .radius(3.0)
                     .fill(theme::SURFACE)
+                    .hover_fill(theme::HOVER)
                     .border_sides([1.0; 4], theme::BORDER)
+                    .hover_border(theme::ACCENT)
                     .center()
                     .cursor(Cursor::Pointer)
                     .on_press(move |s: &mut AppState| {
@@ -158,8 +160,10 @@ pub fn view(s: &AppState) -> El {
     };
     let toast = if !s.model.last_error.is_empty() {
         text(&s.model.last_error).font(theme::mono(10.0, 500.0)).color(theme::ERR).truncate()
+    } else if !s.model.last_info.is_empty() {
+        text(&s.model.last_info).font(theme::mono(10.0, 500.0)).color(theme::OK).truncate()
     } else {
-        text("Space Pause · . Step · Q/W/E/R Gizmo · G Snap · F Frame · Ctrl+Z Undo · / Search · : Cmd")
+        text("Space Pause · . Step · Q/W/E/R Gizmo · X World/Local · G Snap · F Frame · 0 Game Cam · Ctrl+Z Undo")
             .font(theme::mono(10.0, 400.0))
             .color(theme::TEXT_MUTE)
             .truncate()
@@ -182,7 +186,7 @@ pub fn view(s: &AppState) -> El {
         .w_full()
         .fill(theme::PANEL)
         .child(tabs)
-        .child(el().w_full().h(120.0).min_h(0.0).fill(theme::PANEL).child(panel))
+        .child(el().w_full().h(112.0).min_h(0.0).fill(theme::PANEL).child(panel))
         .child(comp_strip)
         .child(cmd_bar)
         .child(status)

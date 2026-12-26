@@ -25,6 +25,7 @@ pub const WELL: Color = hex(0x0B0D11);
 pub const PANEL: Color = hex(0x12151B);
 pub const SURFACE: Color = hex(0x181C24);
 pub const SURFACE_ALT: Color = hex(0x141820);
+pub const HOVER: Color = hex(0x222836);
 pub const PRESSED: Color = hex(0x28303E);
 pub const BORDER: Color = hex(0x232936);
 pub const BORDER_STRONG: Color = hex(0x364054);
@@ -35,17 +36,20 @@ pub const TEXT_MUTE: Color = hex(0x647084);
 
 pub const ACCENT: Color = hex(0x5E9BFF);
 pub const ACCENT_SOFT: Color = hex(0x182840);
+pub const ACCENT_LINE: Color = hexa(0x5E9BFF, 0.55);
+pub const FOCUS_RING: Color = hexa(0x5E9BFF, 0.70);
 pub const AXIS_X: Color = hex(0xE05D66);
 pub const AXIS_Y: Color = hex(0x5BC27E);
 pub const AXIS_Z: Color = hex(0x5A9AF5);
 
 pub const OK: Color = hex(0x52B788);
+pub const OK_SOFT: Color = hexa(0x52B788, 0.16);
 pub const WARN: Color = hex(0xE0A44A);
 pub const WARN_SOFT: Color = hexa(0xE0A44A, 0.16);
 pub const ERR: Color = hex(0xE06262);
 pub const ERR_SOFT: Color = hexa(0xE06262, 0.18);
 
-pub const PILL_BG: Color = hexa(0x0E1117, 0.88);
+pub const PILL_BG: Color = hexa(0x0E1117, 0.90);
 
 pub fn ui(size: f32, weight: f32) -> TextStyle {
     TextStyle { size, weight, family: Family::Sans, ..TextStyle::new(size, weight) }

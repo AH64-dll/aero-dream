@@ -279,6 +279,7 @@ impl CamView {
             self.orbit_dist = self.orbit_pivot.sub(self.position).len().max(0.5);
         }
     }
+    #[allow(dead_code)]
     pub fn pan(&mut self, right_units: f32, up_units: f32) {
         let delta = self.right().mul(right_units).add(self.up().mul(up_units));
         self.position = self.position.add(delta);

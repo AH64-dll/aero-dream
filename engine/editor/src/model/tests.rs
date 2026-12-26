@@ -363,3 +363,161 @@ fn live_integration_ten_edits_against_aero_run() {
     let _ = ask("quit");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn eyes_projection_flat_and_gizmo_axis_math() {
+    use crate::model::math::{closest_axis_param, point_in_quad, project_eyes, ray_eyes, ray_plane_hit};
+
+    let mut cam = CamView::default();
+    let target = Vec3::new(0.5, 1.0, -1.0);
+    // Perspective roundtrip via Eyes.
+    let eyes_p = cam.to_eyes();
+    let p = project_eyes(&eyes_p, target, 960.0, 540.0).unwrap();
+    let (ro, rd) = ray_eyes(&eyes_p, p[0], p[1], 960.0, 540.0);
+    let hit = ray_plane_hit(ro, rd, target, Vec3::Y).unwrap();
+    assert!((hit.x - target.x).abs() < 0.02);
+    assert!((hit.z - target.z).abs() < 0.02);
+
+    // Orthographic (`flat > 0`) roundtrip via Eyes.
+    cam.toggle_flat();
+    assert!(cam.flat > 0.0);
+    let eyes_f = cam.to_eyes();
+    let pf = project_eyes(&eyes_f, target, 960.0, 540.0).unwrap();
+    let (fro, frd) = ray_eyes(&eyes_f, pf[0], pf[1], 960.0, 540.0);
+    let fhit = ray_plane_hit(fro, frd, target, Vec3::Y).unwrap();
+    assert!((fhit.x - target.x).abs() < 0.02);
+    assert!((fhit.z - target.z).abs() < 0.02);
+
+    // Exact 3D axis parameter matches world offset along X axis.
+    let pt_x = target.add(Vec3::X.mul(2.5));
+    let px = project_eyes(&eyes_p, pt_x, 960.0, 540.0).unwrap();
+    let (aro, ard) = ray_eyes(&eyes_p, px[0], px[1], 960.0, 540.0);
+    let t = closest_axis_param(aro, ard, target, Vec3::X).unwrap();
+    assert!((t - 2.5).abs() < 0.05, "expected ~2.5 got {t}");
+
+    // Quad hit test for plane handles.
+    let q = [[10.0, 10.0], [30.0, 10.0], [30.0, 30.0], [10.0, 30.0]];
+    assert!(point_in_quad([20.0, 20.0], q));
+    assert!(!point_in_quad([5.0, 20.0], q));
+}
+
+#[test]
+fn incremental_patch_and_smooth_camera() {
+    let mut m = EditorModel::new(String::new());
+    m.entities = parse_ls_entities("a: place position=0,0,0\nb: place position=1,0,0");
+    m.selection = vec!["a".into(), "b".into()];
+    m.apply_entity_patch(
+        parse_ls_entities("a: place position=2,0,0\nc: place position=3,0,0"),
+        vec!["b".into()],
+    );
+    assert_eq!(m.entities.len(), 2);
+    assert_eq!(m.entities[0].components["place"]["position"], "2,0,0");
+    assert!(m.entities.iter().any(|e| e.name == "c"));
+    assert_eq!(m.selection, vec!["a".to_string()]);
+
+    let start_pos = m.cam.position;
+    m.held_keys.insert("w".into());
+    assert!(m.step_camera(0.016));
+    assert!(m.free_cam);
+    assert!((m.cam.position.sub(start_pos)).len() > 0.0);
+}
+
+#[test]
+fn live_viewer_stream_pick_and_single_step_drag_undo() {
+    use aero_live::view::{Eyes, Frame, Viewer, Wish};
+
+    let Some(bin) = find_aero_run() else {
+        eprintln!("skipping live viewer test: aero-run binary not found");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("aero-ed-view-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("start.aero"),
+        "add sun sky hour=15 look\n\
+         add cam place position=0,1.2,5 camera\n\
+         add floor place position=0,-0.5,0 scale=20,1,20 model shape=box\n\
+         add hero place position=0,0.8,0 scale=1.5,1.5,1.5 model shape=sphere\n",
+    )
+    .unwrap();
+
+    let shaders = Path::new("../shaders");
+    let child = Command::new(&bin)
+        .arg(&dir)
+        .arg("--hidden")
+        .arg("--no-guard")
+        .arg("--shaders")
+        .arg(shaders)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn aero-run");
+    let _guard = KillOnDrop(child);
+
+    let sock = dir.join(".aero/live");
+    assert!(wait_for_socket(&sock, Duration::from_secs(12)), "live socket timeout");
+    let sock_s = sock.to_string_lossy().to_string();
+    let ask = |cmd: &str| aero_live::ask(&sock_s, "editor", "builder", cmd).unwrap();
+
+    // Verify `undo; set ...` collapses an entire drag into ONE undo step.
+    assert_eq!(ask("get hero.place.position").trim(), "0,0.8,0");
+    let _ = ask("set hero.place.position=1,0.8,0");
+    let _ = ask("undo; set hero.place.position=2,0.8,0");
+    let _ = ask("undo; set hero.place.position=3,0.8,0");
+    assert_eq!(ask("get hero.place.position").trim(), "3,0.8,0");
+    let _ = ask("undo");
+    assert_eq!(ask("get hero.place.position").trim(), "0,0.8,0");
+
+    // Verify `Viewer` live frames, latency, FPS, and pixel-accurate `pick`.
+    let view_path = ask("view");
+    let mut viewer = Viewer::open(Path::new(view_path.trim())).expect("open viewer");
+    let wish = Wish { size: [640, 360], eyes: None };
+    let mut frame = Frame { number: 0, tick: 0, size: [0; 2], eyes: Eyes::default(), pixels: Vec::new() };
+    viewer.wish(&wish).unwrap();
+    let start = Instant::now();
+    let mut got = 0u32;
+    let mut swap_total = Duration::ZERO;
+    let px = rune::Pixels::new();
+    while start.elapsed() < Duration::from_secs(2) {
+        if viewer.latest(&mut frame) {
+            let t0 = Instant::now();
+            let owned = std::mem::take(&mut frame.pixels);
+            frame.pixels = px.replace(frame.size[0], frame.size[1], owned);
+            swap_total += t0.elapsed();
+            got += 1;
+            viewer.wish(&wish).unwrap();
+        } else {
+            std::thread::sleep(Duration::from_micros(300));
+        }
+    }
+    assert!(got >= 20, "expected >=20 frames in 2s, got {got}");
+    assert!(viewer.is_alive(), "viewer should report alive");
+    let fps = got as f32 / start.elapsed().as_secs_f32();
+    let swap_us = swap_total.as_secs_f32() * 1e6 / got as f32;
+    eprintln!("LIVE VIEWER: {got} frames ({fps:.1} fps), Pixels::replace mean {swap_us:.1} us");
+
+    // Exact pixel pick in the middle should hit `hero`.
+    viewer.pick(0.5, 0.5).unwrap();
+    let p0 = Instant::now();
+    let mut picked = None;
+    while p0.elapsed() < Duration::from_secs(2) {
+        viewer.wish(&wish).unwrap();
+        if let Some(name) = viewer.picked() {
+            picked = Some(name);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    eprintln!("LIVE PICK: {:?} in {:.1} ms", picked, p0.elapsed().as_secs_f32() * 1000.0);
+    assert_eq!(picked.as_deref(), Some("hero"));
+
+    // Verify `set NAME component.field=VALUE` works and `changes` sees it.
+    let _ = ask("changes");
+    let _ = ask("set hero place.scale=2,2,2");
+    let ch = ask("changes");
+    assert!(ch.contains("hero"), "expected hero in changes: {ch}");
+
+    let _ = ask("quit");
+    let _ = std::fs::remove_dir_all(&dir);
+}

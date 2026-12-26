@@ -1,7 +1,7 @@
 //! Turns editor actions into `aero-live` command strings.
 
 use crate::model::math::Vec3;
-use crate::model::parse::{ComponentSchema, EntityData, fmt_num, fmt_vec};
+use crate::model::parse::{ComponentSchema, EntityData, fmt_vec};
 use std::collections::BTreeMap;
 
 pub fn quote_if_needed(value: &str) -> String {
@@ -127,16 +127,6 @@ pub fn cmd_place_asset(rel_path: &str, kind: AssetKind, pos: Vec3, selected: Opt
         }
         AssetKind::Audio => format!("add {name}+ place position={p} sound source={path_q}"),
         AssetKind::Font | AssetKind::Other => format!("add {name}+ place position={p}"),
-    }
-}
-
-pub fn cmd_camera_place(name: &str, pos: Vec3, yaw_deg: f32, pitch_deg: f32, exists: bool) -> String {
-    let p = fmt_vec(&pos.to_array());
-    let r = format!("{},{},0", fmt_num(yaw_deg), fmt_num(pitch_deg));
-    if exists {
-        format!("set {name}.place.position={p} {name}.place.rotation={r}")
-    } else {
-        format!("add {name} place position={p} rotation={r}")
     }
 }
 

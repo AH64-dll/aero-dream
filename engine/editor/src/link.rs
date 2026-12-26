@@ -1,31 +1,37 @@
-//! Background thread managing `aero-run`, the live-link Unix socket, polling, and image decoding.
+//! Background thread managing `aero-run`, live-link commands, incremental `changes` sync, and thumbnails.
 
+use crate::link_io::{ask_paged, ask_timeout, decode_thumb, locate_aero_run, locate_shaders};
 use crate::model::assets::AssetEntry;
 use crate::model::commands::AssetKind;
 use crate::model::parse::{
-    ComponentSchema, DiffLine, EntityData, LogLine, PerfSample, parse_changes, parse_help_index,
-    parse_log, parse_ls_entities, parse_perf, parse_schema, parse_shot, split_more,
+    ComponentSchema, DiffKind, DiffLine, EntityData, LogLine, PerfSample, parse_changes,
+    parse_help_index, parse_log, parse_ls_entities, parse_perf, parse_schema, parse_shot,
 };
 use std::collections::BTreeSet;
-use std::io::{ErrorKind, Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-const MOST_BYTES: usize = 1 << 20;
 const MAX_IMG_BYTES: usize = 64 * 1024 * 1024;
 const THUMB_SIZE: u32 = 56;
+/// Idle cadence for `changes` polling (calm enough that 5,000 entities average <0.1 ms/frame).
+const CHANGES_POLL_MS: u64 = 1800;
+const SLOW_POLL_MS: u64 = 1200;
 
 #[derive(Clone)]
 pub enum LinkReq {
     Connect { folder: String, start_game: bool },
     RestartGame { folder: String },
     Disconnect,
+    RequestView,
+    RefreshAll,
     Command { text: String, from_console: bool },
-    Shot { from: Option<String>, width: u32 },
+    /// Coalesced drag preview edit; `undo_prev` wraps it as `undo; <cmd>` for single-step undo.
+    DragSet { undo_prev: bool, cmd: String },
+    Shot { width: u32 },
+    PlayStep(String),
     LoadThumbs { assets: Vec<AssetEntry> },
     Shutdown,
 }
@@ -35,15 +41,18 @@ pub enum LinkEvent {
     Starting,
     Connected { latency_ms: f32 },
     Disconnected { why: String },
+    ViewPath(PathBuf),
     HelpIndex { verbs: Vec<String> },
     Schema(ComponentSchema),
     Entities { entities: Vec<EntityData>, tick: u64 },
+    EntityPatch { upsert: Vec<EntityData>, removed: Vec<String>, tick: u64 },
     Perf(PerfSample),
     Log(Vec<LogLine>),
     Changes(Vec<DiffLine>),
     Console { sent: String, reply: String },
+    Info(String),
     Error(String),
-    ShotImage { width: u32, height: u32, rgba: Vec<u8>, ms: f32 },
+    ShotSaved { ms: f32 },
     Thumb { rel_path: String, width: u32, height: u32, rgba: Vec<u8> },
 }
 
@@ -88,13 +97,15 @@ struct Worker {
     connected: bool,
     known_schemas: BTreeSet<String>,
     thumb_done: BTreeSet<String>,
-    next_poll: Instant,
-    next_slow_poll: Instant,
+    next_changes: Instant,
+    next_slow: Instant,
     next_reconnect: Instant,
     backoff_ms: u64,
-    shot_want: Option<(Option<String>, u32)>,
-    last_shot_at: Instant,
+    shot_want: Option<u32>,
+    pending_drag: Option<(bool, String)>,
+    pending_play: Option<String>,
     active: bool,
+    last_tick: u64,
 }
 
 impl Worker {
@@ -107,13 +118,15 @@ impl Worker {
             connected: false,
             known_schemas: BTreeSet::new(),
             thumb_done: BTreeSet::new(),
-            next_poll: now,
-            next_slow_poll: now,
+            next_changes: now,
+            next_slow: now,
             next_reconnect: now,
             backoff_ms: 150,
             shot_want: None,
-            last_shot_at: now - Duration::from_secs(10),
+            pending_drag: None,
+            pending_play: None,
             active: false,
+            last_tick: 0,
         }
     }
 
@@ -127,14 +140,13 @@ impl Worker {
     fn start_game(&mut self, folder: &str, tx: &Sender<LinkEvent>) {
         self.kill_child();
         let Some(bin) = locate_aero_run() else {
-            let _ = tx.send(LinkEvent::Error("aero-run binary not found next to editor or in target/".into()));
+            let _ = tx.send(LinkEvent::Error("aero-run binary not found in target/".into()));
             return;
         };
         let _ = tx.send(LinkEvent::Starting);
         let mut cmd = Command::new(&bin);
         cmd.arg(folder).stdout(Stdio::null()).stderr(Stdio::null());
-        let shaders = locate_shaders(Path::new(folder));
-        if let Some(sh) = shaders {
+        if let Some(sh) = locate_shaders(Path::new(folder)) {
             cmd.arg("--shaders").arg(sh);
         }
         match cmd.spawn() {
@@ -179,19 +191,36 @@ impl Worker {
                 for c in comps {
                     self.fetch_schema(&c, tx);
                 }
-                // Prime `changes` baseline so subsequent polls only emit new deltas.
+                self.full_sync(tx);
+                // Prime `changes` baseline once right after initial sync.
                 let _ = ask_timeout(&self.sock, "editor", "builder", "changes", 1500);
-                self.poll_fast(tx);
+                self.request_view(tx);
                 self.poll_slow(tx);
-                self.shot_want = Some((None, 512));
-                self.next_poll = Instant::now() + Duration::from_millis(250);
-                self.next_slow_poll = Instant::now() + Duration::from_millis(600);
+                let now = Instant::now();
+                self.next_changes = now + Duration::from_millis(CHANGES_POLL_MS);
+                self.next_slow = now + Duration::from_millis(SLOW_POLL_MS);
                 wake();
             }
             Err(_) => {
                 let _ = tx.send(LinkEvent::Connecting { reconnecting: self.backoff_ms > 150 });
                 self.backoff_ms = (self.backoff_ms * 2).min(1200);
                 self.next_reconnect = Instant::now() + Duration::from_millis(self.backoff_ms);
+            }
+        }
+    }
+
+    fn request_view(&mut self, tx: &Sender<LinkEvent>) {
+        match ask_timeout(&self.sock, "editor", "builder", "view", 1500) {
+            Ok(reply) => {
+                let path = reply.trim();
+                if !path.is_empty() && !path.starts_with("ERROR") {
+                    let _ = tx.send(LinkEvent::ViewPath(PathBuf::from(path)));
+                } else if !path.is_empty() {
+                    let _ = tx.send(LinkEvent::Error(path.to_string()));
+                }
+            }
+            Err(e) => {
+                let _ = tx.send(LinkEvent::Error(format!("view failed: {e}")));
             }
         }
     }
@@ -215,24 +244,22 @@ impl Worker {
         }
     }
 
-    fn poll_fast(&mut self, tx: &Sender<LinkEvent>) -> bool {
-        let Ok(raw_ov) = ask_timeout(&self.sock, "editor", "builder", "ls", 1500) else {
-            return false;
-        };
+    fn fetch_overview_tick(&mut self) -> Option<u64> {
+        let raw_ov = ask_timeout(&self.sock, "editor", "builder", "ls", 1500).ok()?;
         let tick = raw_ov
             .lines()
             .next()
             .and_then(|l| l.strip_prefix("tick "))
             .and_then(|r| r.split(',').next())
             .and_then(|n| n.trim().parse::<u64>().ok())
-            .unwrap_or(0);
-        let Ok(all_text) = ask_paged(&self.sock, "ls *", 2000) else {
-            return false;
-        };
-        let entities = parse_ls_entities(&all_text);
-        // Discover schemas for components that a script invented while running.
+            .unwrap_or(self.last_tick);
+        self.last_tick = tick;
+        Some(tick)
+    }
+
+    fn discover_new_schemas(&mut self, entities: &[EntityData], tx: &Sender<LinkEvent>) {
         let mut new_comps = Vec::new();
-        for e in &entities {
+        for e in entities {
             for c in e.components.keys() {
                 if !self.known_schemas.contains(c) && !new_comps.contains(c) {
                     new_comps.push(c.clone());
@@ -242,13 +269,57 @@ impl Worker {
         for c in new_comps {
             self.fetch_schema(&c, tx);
         }
+    }
+
+    /// Full `ls *` fetch — ONLY called on connect or explicit user Refresh, never in a poll loop.
+    fn full_sync(&mut self, tx: &Sender<LinkEvent>) -> bool {
+        let Some(tick) = self.fetch_overview_tick() else {
+            return false;
+        };
+        let Ok(all_text) = ask_paged(&self.sock, "ls *", 2000, 128) else {
+            return false;
+        };
+        let entities = parse_ls_entities(&all_text);
+        self.discover_new_schemas(&entities, tx);
         let _ = tx.send(LinkEvent::Entities { entities, tick });
-        if let Ok(ch) = ask_timeout(&self.sock, "editor", "builder", "changes", 1500) {
-            let diffs = parse_changes(&ch);
-            if !diffs.is_empty() {
-                let _ = tx.send(LinkEvent::Changes(diffs));
+        true
+    }
+
+    /// Incremental poll: calls `changes` only, then `ls` ONLY for the entities that changed.
+    fn poll_changes(&mut self, tx: &Sender<LinkEvent>) -> bool {
+        let Ok(ch) = ask_timeout(&self.sock, "editor", "builder", "changes", 1500) else {
+            return false;
+        };
+        let diffs = parse_changes(&ch);
+        if diffs.is_empty() {
+            return true;
+        }
+        let mut removed = Vec::new();
+        let mut dirty = Vec::new();
+        for d in &diffs {
+            if d.entity.is_empty() { continue; }
+            match d.kind {
+                DiffKind::Removed => {
+                    if !removed.contains(&d.entity) { removed.push(d.entity.clone()); }
+                    dirty.retain(|n| n != &d.entity);
+                }
+                DiffKind::Added | DiffKind::Changed => {
+                    removed.retain(|n| n != &d.entity);
+                    if !dirty.contains(&d.entity) { dirty.push(d.entity.clone()); }
+                }
             }
         }
+        let mut upsert = Vec::new();
+        for chunk in dirty.chunks(20) {
+            let cmd = format!("ls {}", chunk.join(" "));
+            if let Ok(raw) = ask_paged(&self.sock, &cmd, 1500, 8) {
+                upsert.extend(parse_ls_entities(&raw));
+            }
+        }
+        self.discover_new_schemas(&upsert, tx);
+        let tick = self.fetch_overview_tick().unwrap_or(self.last_tick);
+        let _ = tx.send(LinkEvent::EntityPatch { upsert, removed, tick });
+        let _ = tx.send(LinkEvent::Changes(diffs));
         true
     }
 
@@ -262,24 +333,12 @@ impl Worker {
         if let Ok(log_raw) = ask_timeout(&self.sock, "editor", "builder", "log 80", 1500) {
             let _ = tx.send(LinkEvent::Log(parse_log(&log_raw)));
         }
-        if let Ok(help_raw) = ask_timeout(&self.sock, "editor", "builder", "help", 1500) {
-            let (_, comps) = parse_help_index(&help_raw);
-            for c in comps {
-                if !self.known_schemas.contains(&c) {
-                    self.fetch_schema(&c, tx);
-                }
-            }
-        }
         true
     }
 
-    fn run_shot(&mut self, from: Option<String>, width: u32, tx: &Sender<LinkEvent>) {
+    fn run_shot(&mut self, width: u32, tx: &Sender<LinkEvent>) {
         let start = Instant::now();
-        let cmd = match from.as_deref().filter(|s| !s.is_empty()) {
-            Some(cam) => format!("shot {cam} {width}"),
-            None => format!("shot {width}"),
-        };
-        let Ok(reply) = ask_timeout(&self.sock, "editor", "builder", &cmd, 6000) else {
+        let Ok(reply) = ask_timeout(&self.sock, "editor", "builder", &format!("shot {width}"), 6000) else {
             return;
         };
         let Some(info) = parse_shot(&reply) else {
@@ -288,17 +347,12 @@ impl Worker {
             }
             return;
         };
+        let ms = start.elapsed().as_secs_f32() * 1000.0;
+        let _ = tx.send(LinkEvent::ShotSaved { ms });
+        let _ = tx.send(LinkEvent::Info(format!("saved shot {} ({}x{}, {:.0} ms)", info.path, info.width, info.height, ms)));
+        // Sanity-check PNG readability without keeping a viewport copy.
         if let Ok(bytes) = std::fs::read(&info.path) {
-            if let Ok(img) = aero_codec::decode_png(&bytes, MAX_IMG_BYTES) {
-                let ms = start.elapsed().as_secs_f32() * 1000.0;
-                let _ = tx.send(LinkEvent::ShotImage {
-                    width: img.width,
-                    height: img.height,
-                    rgba: img.pixels,
-                    ms,
-                });
-                self.last_shot_at = Instant::now();
-            }
+            let _ = aero_codec::decode_png(&bytes, MAX_IMG_BYTES);
         }
     }
 
@@ -319,7 +373,7 @@ impl Worker {
 fn worker(rx: Receiver<LinkReq>, tx: Sender<LinkEvent>, wake: impl Fn() + Send + 'static) {
     let mut w = Worker::new();
     loop {
-        let wait = if w.connected { Duration::from_millis(25) } else { Duration::from_millis(80) };
+        let wait = if w.connected { Duration::from_millis(16) } else { Duration::from_millis(80) };
         match rx.recv_timeout(wait) {
             Ok(req) => {
                 if !handle_req(&mut w, req, &tx, &wake) {
@@ -339,7 +393,6 @@ fn worker(rx: Receiver<LinkReq>, tx: Sender<LinkEvent>, wake: impl Fn() + Send +
                 return;
             }
         }
-        // Drain any remaining try_recv check when idle.
         match rx.try_recv() {
             Ok(req) => {
                 if !handle_req(&mut w, req, &tx, &wake) {
@@ -358,29 +411,47 @@ fn worker(rx: Receiver<LinkReq>, tx: Sender<LinkEvent>, wake: impl Fn() + Send +
             w.try_handshake(&tx, &wake);
             continue;
         }
-        if let Some((from, width)) = w.shot_want.take() {
-            w.run_shot(from, width, &tx);
+        if let Some((undo_prev, cmd)) = w.pending_drag.take() {
+            let wire = if undo_prev { format!("undo; {cmd}") } else { cmd };
+            match ask_timeout(&w.sock, "editor", "builder", &wire, 2000) {
+                Ok(reply) if reply.contains("ERROR") => {
+                    let _ = tx.send(LinkEvent::Error(reply));
+                    wake();
+                }
+                Err(why) => {
+                    w.mark_disconnected(why, &tx, &wake);
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        if let Some(play_cmd) = w.pending_play.take() {
+            if let Ok(reply) = ask_timeout(&w.sock, "editor", "builder", &play_cmd, 3000) {
+                if reply.contains("ERROR") {
+                    let _ = tx.send(LinkEvent::Info(reply));
+                    wake();
+                }
+            }
+        }
+        if let Some(width) = w.shot_want.take() {
+            w.run_shot(width, &tx);
             wake();
         }
         let now = Instant::now();
-        if now >= w.next_poll {
-            if !w.poll_fast(&tx) {
+        if now >= w.next_changes {
+            if !w.poll_changes(&tx) {
                 w.mark_disconnected("live link stopped answering".into(), &tx, &wake);
                 continue;
             }
-            w.next_poll = now + Duration::from_millis(260);
+            w.next_changes = now + Duration::from_millis(CHANGES_POLL_MS);
             wake();
         }
-        if now >= w.next_slow_poll {
+        if now >= w.next_slow {
             if !w.poll_slow(&tx) {
                 w.mark_disconnected("live link stopped answering".into(), &tx, &wake);
                 continue;
             }
-            w.next_slow_poll = now + Duration::from_millis(700);
-            wake();
-        }
-        if w.last_shot_at.elapsed() >= Duration::from_millis(900) {
-            w.run_shot(None, 512, &tx);
+            w.next_slow = now + Duration::from_millis(SLOW_POLL_MS);
             wake();
         }
     }
@@ -405,8 +476,38 @@ fn handle_req(w: &mut Worker, req: LinkReq, tx: &Sender<LinkEvent>, wake: &dyn F
             w.connect_folder(f, true, tx);
             wake();
         }
-        LinkReq::Shot { from, width } => {
-            w.shot_want = Some((from, width));
+        LinkReq::RequestView => {
+            if w.connected {
+                w.request_view(tx);
+                wake();
+            }
+        }
+        LinkReq::RefreshAll => {
+            if w.connected {
+                if w.full_sync(tx) {
+                    if let Ok(help_raw) = ask_timeout(&w.sock, "editor", "builder", "help", 1500) {
+                        let (verbs, comps) = parse_help_index(&help_raw);
+                        let _ = tx.send(LinkEvent::HelpIndex { verbs });
+                        for c in comps {
+                            if !w.known_schemas.contains(&c) {
+                                w.fetch_schema(&c, tx);
+                            }
+                        }
+                    }
+                    wake();
+                }
+            }
+        }
+        LinkReq::DragSet { undo_prev, cmd } => {
+            // Preserve `undo_prev` if an earlier queued preview already wanted to undo.
+            let keep_undo = w.pending_drag.as_ref().is_some_and(|p| p.0) || undo_prev;
+            w.pending_drag = Some((keep_undo, cmd));
+        }
+        LinkReq::Shot { width } => {
+            w.shot_want = Some(width);
+        }
+        LinkReq::PlayStep(cmd) => {
+            w.pending_play = Some(cmd);
         }
         LinkReq::LoadThumbs { assets } => {
             w.load_thumbs(assets, tx, wake);
@@ -424,11 +525,8 @@ fn handle_req(w: &mut Worker, req: LinkReq, tx: &Sender<LinkEvent>, wake: &dyn F
                     } else if reply.contains("ERROR") {
                         let _ = tx.send(LinkEvent::Error(reply));
                     }
-                    // Refresh entity state promptly after any edit command.
-                    w.next_poll = Instant::now();
-                    if w.shot_want.is_none() {
-                        w.last_shot_at = Instant::now() - Duration::from_secs(2);
-                    }
+                    // Check `changes` promptly after any edit command.
+                    w.next_changes = Instant::now() + Duration::from_millis(50);
                     wake();
                 }
                 Err(why) => {
@@ -438,139 +536,4 @@ fn handle_req(w: &mut Worker, req: LinkReq, tx: &Sender<LinkEvent>, wake: &dyn F
         }
     }
     true
-}
-
-/// Framed request matching `aero_live::ask` with socket timeouts so a hung game can't freeze us.
-pub fn ask_timeout(path: &str, who: &str, role: &str, commands: &str, timeout_ms: u64) -> Result<String, String> {
-    let mut stream = UnixStream::connect(path).map_err(|_| format!("no game at {path}"))?;
-    let dur = Some(Duration::from_millis(timeout_ms));
-    let _ = stream.set_read_timeout(dur);
-    let _ = stream.set_write_timeout(dur);
-    let msg = format!("{who} {role}\n{commands}");
-    if msg.len() > MOST_BYTES {
-        return Err("command exceeds 1 MiB".into());
-    }
-    stream.write_all(&(msg.len() as u32).to_le_bytes()).map_err(|e| e.to_string())?;
-    stream.write_all(msg.as_bytes()).map_err(|e| e.to_string())?;
-    let mut head = [0u8; 4];
-    read_exact_retry(&mut stream, &mut head).map_err(|e| e.to_string())?;
-    let size = u32::from_le_bytes(head) as usize;
-    if size > MOST_BYTES {
-        return Err("oversized live reply".into());
-    }
-    let mut buf = vec![0u8; size];
-    read_exact_retry(&mut stream, &mut buf).map_err(|e| e.to_string())?;
-    Ok(String::from_utf8_lossy(&buf).to_string())
-}
-
-fn read_exact_retry(stream: &mut UnixStream, mut out: &mut [u8]) -> std::io::Result<()> {
-    while !out.is_empty() {
-        match stream.read(out) {
-            Ok(0) => return Err(std::io::Error::new(ErrorKind::UnexpectedEof, "game closed link")),
-            Ok(n) => out = &mut out[n..],
-            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(())
-}
-
-fn ask_paged(path: &str, cmd: &str, timeout_ms: u64) -> Result<String, String> {
-    let mut raw = ask_timeout(path, "editor", "builder", cmd, timeout_ms)?;
-    let mut out = String::new();
-    for _ in 0..32 {
-        let (chunk, more) = split_more(&raw);
-        out.push_str(chunk);
-        out.push('\n');
-        if !more { break; }
-        raw = ask_timeout(path, "editor", "builder", "more", timeout_ms)?;
-    }
-    Ok(out)
-}
-
-fn decode_thumb(path: &str, max_dim: u32) -> Option<(u32, u32, Vec<u8>)> {
-    let bytes = std::fs::read(path).ok()?;
-    let ext = path.rsplit('.').next()?.to_ascii_lowercase();
-    let (w, h, rgba) = match ext.as_str() {
-        "png" => {
-            let img = aero_codec::decode_png(&bytes, MAX_IMG_BYTES).ok()?;
-            (img.width, img.height, img.pixels)
-        }
-        "jpg" | "jpeg" => {
-            let img = aero_codec::decode_jpeg(&bytes, MAX_IMG_BYTES).ok()?;
-            (img.width, img.height, img.pixels)
-        }
-        "tga" => {
-            let img = aero_codec::decode_tga(&bytes, MAX_IMG_BYTES).ok()?;
-            (img.width, img.height, img.pixels)
-        }
-        "hdr" => {
-            let img = aero_codec::decode_hdr(&bytes, MAX_IMG_BYTES).ok()?;
-            let mut px = Vec::with_capacity((img.width * img.height * 4) as usize);
-            for rgb in img.pixels.chunks_exact(3) {
-                for c in rgb {
-                    let tm = (c / (1.0 + c)).clamp(0.0, 1.0).powf(1.0 / 2.2);
-                    px.push((tm * 255.0) as u8);
-                }
-                px.push(255);
-            }
-            (img.width, img.height, px)
-        }
-        _ => return None,
-    };
-    Some(downsample(w, h, &rgba, max_dim))
-}
-
-fn downsample(w: u32, h: u32, src: &[u8], max_dim: u32) -> (u32, u32, Vec<u8>) {
-    if w <= max_dim && h <= max_dim {
-        return (w, h, src.to_vec());
-    }
-    let scale = (max_dim as f32 / w.max(h) as f32).min(1.0);
-    let nw = ((w as f32 * scale).round() as u32).max(1);
-    let nh = ((h as f32 * scale).round() as u32).max(1);
-    let mut dst = vec![0u8; (nw * nh * 4) as usize];
-    for y in 0..nh {
-        let sy = (y * h / nh).min(h - 1);
-        for x in 0..nw {
-            let sx = (x * w / nw).min(w - 1);
-            let si = ((sy * w + sx) * 4) as usize;
-            let di = ((y * nw + x) * 4) as usize;
-            dst[di..di + 4].copy_from_slice(&src[si..si + 4]);
-        }
-    }
-    (nw, nh, dst)
-}
-
-fn locate_aero_run() -> Option<PathBuf> {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let near = dir.join("aero-run");
-            if near.is_file() { return Some(near); }
-        }
-    }
-    for rel in [
-        "target/core/release/aero-run",
-        "target/core/debug/aero-run",
-        "../target/core/release/aero-run",
-        "../target/core/debug/aero-run",
-        "target/release/aero-run",
-        "target/debug/aero-run",
-    ] {
-        let p = PathBuf::from(rel);
-        if p.is_file() { return Some(p); }
-    }
-    None
-}
-
-fn locate_shaders(folder: &Path) -> Option<PathBuf> {
-    for p in [
-        folder.join("shaders"),
-        folder.join("../shaders"),
-        folder.join("../../shaders"),
-        PathBuf::from("shaders"),
-        PathBuf::from("../shaders"),
-    ] {
-        if p.is_dir() { return Some(p); }
-    }
-    None
 }

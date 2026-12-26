@@ -1,14 +1,37 @@
-//! Center viewport: live `shot` image, vector gizmos, picking, camera flight, and asset drops.
+//! Center viewport driven by `aero_live::view::Viewer`, exact `Frame::eyes` gizmos, and input.
 
 use crate::model::commands::classify_asset;
-use crate::model::math::{Vec3, dist_to_segment, fit_rect};
+use crate::model::math::{Quat, Vec3, fit_rect, project_eyes, ray_eyes, ray_plane_hit};
 use crate::model::parse::{entity_affine, fmt_vec, parse_vec3};
-use crate::model::{GizmoAxis, GizmoMode};
+use crate::model::{EditorModel, GizmoAxis, GizmoMode, GizmoSpace};
 use crate::theme;
 use crate::ui::AppState;
 use crate::ui::left_dock::AssetDrag;
-use crate::ui::widgets::{badge, icon_btn};
-use rune::{Color, Cursor, Drag, El, LineCap, Path, Phase, Shape, SurfaceFit, WheelEvent, canvas, el, row, text};
+use crate::ui::viewport_gizmo::{axis_dir, build_overlay, hit_gizmo, sample_axis_t, sample_plane_pt};
+use crate::ui::widgets::{badge, icon_btn, pill_btn};
+use rune::{
+    Color, Cursor, Drag, El, Phase, PointerButton, SurfaceFit, WheelEvent, canvas, col, el, row,
+    text,
+};
+
+#[derive(Clone, Copy, Debug)]
+pub enum DragMode {
+    None,
+    Gizmo {
+        axis: GizmoAxis,
+        origin: Vec3,
+        rot: Quat,
+        base_pos: Vec3,
+        base_rot: [f32; 3],
+        base_scale: Vec3,
+        start_t: f32,
+        start_plane: Vec3,
+    },
+    Look { yaw0: f32, pitch0: f32 },
+    Orbit { yaw0: f32, pitch0: f32 },
+    Pan { start_pos: Vec3, start_pivot: Vec3 },
+    BoxSelect { start: [f32; 2], additive: bool },
+}
 
 pub fn view(s: &AppState) -> El {
     let m = &s.model;
@@ -20,6 +43,7 @@ pub fn view(s: &AppState) -> El {
         .fill(theme::PILL_BG)
         .border_sides([1.0; 4], theme::BORDER_STRONG)
         .items_center()
+        .wheel_passes_below()
         .absolute(10.0, 10.0)
         .child(icon_btn("gm-sel", theme::icon_select(mode_c(m.gizmo_mode == GizmoMode::Select)), "Select (Q)", m.gizmo_mode == GizmoMode::Select, |s: &mut AppState| {
             s.model.gizmo_mode = GizmoMode::Select;
@@ -33,51 +57,81 @@ pub fn view(s: &AppState) -> El {
         .child(icon_btn("gm-scl", theme::icon_scale(mode_c(m.gizmo_mode == GizmoMode::Scale)), "Scale (R)", m.gizmo_mode == GizmoMode::Scale, |s: &mut AppState| {
             s.model.gizmo_mode = GizmoMode::Scale;
         }))
-        .child(el().w(1.0).h(16.0).fill(theme::BORDER))
-        .child(icon_btn("gm-ref", theme::icon_refresh(theme::TEXT_DIM), "Refresh shot", false, |s: &mut AppState| {
-            s.request_shot();
+        .child(el().w(1.0).h(14.0).fill(theme::BORDER))
+        .child(pill_btn(
+            "gm-space",
+            if m.gizmo_space == GizmoSpace::World { "World" } else { "Local" },
+            m.gizmo_space == GizmoSpace::Local,
+            |s: &mut AppState| {
+                s.model.gizmo_space = match s.model.gizmo_space {
+                    GizmoSpace::World => GizmoSpace::Local,
+                    GizmoSpace::Local => GizmoSpace::World,
+                };
+            },
+        ))
+        .child(pill_btn("gm-proj", if m.cam.flat > 0.0 { "Flat" } else { "Persp" }, m.cam.flat > 0.0, |s: &mut AppState| {
+            s.ensure_free_cam();
+            s.model.cam.toggle_flat();
+            s.push_cam_wish();
         }))
-        .child(
-            el().px(6.0)
-                .h(22.0)
-                .radius(4.0)
-                .center()
-                .cursor(Cursor::Pointer)
-                .on_press(|s: &mut AppState| s.frame_selected())
-                .child(text("Frame").font(theme::ui(11.0, 500.0)).color(theme::TEXT_DIM)),
-        );
+        .child(pill_btn("gm-frame", "Frame", false, |s: &mut AppState| s.frame_selected()))
+        .child(el().w(1.0).h(14.0).fill(theme::BORDER))
+        .child(pill_btn("gm-play", if m.play_mode { "Stop Play" } else { "Play" }, m.play_mode, |s: &mut AppState| {
+            s.toggle_play_mode();
+        }))
+        .child(pill_btn("gm-shot", "Shot", false, |s: &mut AppState| s.request_png_shot()));
 
-    let res_label = if m.shot_size.0 > 0 {
-        format!("{}x{}  {:.0}ms", m.shot_size.0, m.shot_size.1, m.shot_ms)
+    let res_label = if m.shown_size[0] > 0 {
+        if m.view_fps >= 0.5 {
+            format!("{}×{} · {:.0} fps · {:.2} ms", m.shown_size[0], m.shown_size[1], m.view_fps, m.ui_frame_ms)
+        } else {
+            format!("{}×{} · {:.2} ms", m.shown_size[0], m.shown_size[1], m.ui_frame_ms)
+        }
     } else {
-        "no shot yet".into()
+        "waiting...".into()
+    };
+    let cam_badge = if m.play_mode {
+        badge("PLAYING", theme::OK, theme::OK_SOFT)
+    } else if m.free_cam {
+        pill_btn("vp-cam-mode", "FREE · 0 Game", true, |s: &mut AppState| s.return_game_cam())
+    } else {
+        badge("GAME CAM", theme::TEXT_DIM, theme::SURFACE)
     };
     let info = row()
         .key("vp-info")
-        .padding(4.0)
+        .padding(3.0)
+        .px(5.0)
         .gap(6.0)
         .radius(6.0)
         .fill(theme::PILL_BG)
         .border_sides([1.0; 4], theme::BORDER_STRONG)
         .items_center()
+        .wheel_passes_below()
         .pin(None, Some(10.0), Some(10.0), None)
-        .child(badge(if m.free_cam { "FREE CAM" } else { "GAME CAM" }, theme::ACCENT, theme::ACCENT_SOFT))
-        .child(text(res_label).font(theme::mono(10.5, 500.0)).color(theme::TEXT_DIM));
+        .child(cam_badge)
+        .child(text(res_label).font(theme::mono(10.0, 500.0)).color(theme::TEXT_DIM));
 
     let img_size = s.viewport_pixels.size();
-    let img_el = if img_size.0 > 0 && img_size.1 > 0 {
+    let has_frame = img_size.0 > 0 && img_size.1 > 0;
+    let img_el = if has_frame {
         el().w_full().h_full().pixels_fit(&s.viewport_pixels, SurfaceFit::Fit)
     } else {
         el().w_full().h_full().center().child(
-            rune::col()
+            col()
                 .center()
                 .gap(6.0)
                 .child(canvas(theme::icon_cube(theme::BORDER_STRONG)).size(36.0, 36.0))
-                .child(text("Waiting for game picture...").font(theme::ui(12.0, 500.0)).color(theme::TEXT_MUTE)),
+                .child(text("Connecting to live game stream...").font(theme::ui(12.0, 500.0)).color(theme::TEXT_MUTE)),
         )
     };
 
-    let overlay_shape = build_overlay(s);
+    let (vw, vh) = s.vp_last_size;
+    let rect = if has_frame {
+        fit_rect(vw.max(1.0), vh.max(1.0), img_size.0 as f32, img_size.1 as f32)
+    } else {
+        [0.0, 0.0, vw.max(1.0), vh.max(1.0)]
+    };
+    let overlay_shape = build_overlay(m, vw.max(1.0), vh.max(1.0), rect[0], rect[1], rect[2], rect[3], has_frame);
     let overlay_el = canvas(overlay_shape).w_full().h_full();
 
     let drop_hint = if s.vp_drop_hover {
@@ -87,30 +141,74 @@ pub fn view(s: &AppState) -> El {
             .fill(theme::hexa(0x5E9BFF, 0.08))
             .center()
             .child(badge("Release to place asset in world", theme::TEXT, theme::ACCENT_SOFT))
+    } else if m.play_mode {
+        el().w_full().h_full().border_sides([2.0; 4], theme::OK)
     } else {
         el()
     };
 
+    let hint_txt = if m.play_mode {
+        "WASD move · Shift sprint · Space jump · Drag look · Esc exit play"
+    } else {
+        "RMB+WASD fly · MMB pan · Alt+LMB orbit · LMB pick/box · 1/3/7 axis · 5 flat · 0 game"
+    };
     let hint_bar = row()
         .pin(None, None, Some(10.0), Some(10.0))
-        .padding(4.0)
+        .max_w(520.0)
+        .padding(3.0)
         .px(7.0)
         .radius(5.0)
         .fill(theme::PILL_BG)
         .border_sides([1.0; 4], theme::BORDER)
-        .gap(8.0)
-        .child(text("Click pick · Drag axis · Right/Alt-drag orbit · Wheel dolly · Drop asset").font(theme::mono(10.0, 400.0)).color(theme::TEXT_MUTE));
+        .wheel_passes_below()
+        .child(text(hint_txt).font(theme::mono(9.5, 400.0)).color(theme::TEXT_MUTE).truncate());
 
     let interactive = el()
         .key("vp-surface")
         .w_full()
         .h_full()
-        .cursor(if m.active_axis.is_some() { Cursor::Crosshair } else { Cursor::Default })
-        .on_drag(|s: &mut AppState, d: &mut Drag, _tx| handle_drag(s, d))
+        .cursor(if m.active_axis.is_some() {
+            Cursor::Crosshair
+        } else if m.cam_looking {
+            Cursor::Grabbing
+        } else if m.hover_axis.is_some() {
+            Cursor::Pointer
+        } else {
+            Cursor::Default
+        })
+        .pointer_buttons([PointerButton::Secondary, PointerButton::Middle])
+        .on_layout_tx(|s: &mut AppState, rect, tx| {
+            let scale = tx.scale().max(1.0);
+            s.update_vp_metrics(rect[2], rect[3], scale);
+        })
+        .on_pointer_move_local(|s: &mut AppState, ev, _tx| {
+            if s.model.active_axis.is_some() || s.model.play_mode {
+                return;
+            }
+            let (iw, ih) = s.viewport_pixels.size();
+            let rect = if iw > 0 && ih > 0 {
+                fit_rect(s.vp_last_size.0, s.vp_last_size.1, iw as f32, ih as f32)
+            } else {
+                [0.0, 0.0, s.vp_last_size.0, s.vp_last_size.1]
+            };
+            s.model.hover_axis = hit_gizmo(&s.model, ev.x - rect[0], ev.y - rect[1], rect[2], rect[3]);
+        })
+        .on_drag(|s: &mut AppState, d: &mut Drag, tx| handle_drag(s, d, tx.button()))
         .on_wheel(|s: &mut AppState, ev: WheelEvent, _tx| {
-            let step = (-ev.dy * 0.03).clamp(-3.0, 3.0);
-            if step.abs() > 1e-4 {
-                s.dolly_cam(step);
+            let dy = (-ev.dy * 0.025).clamp(-4.0, 4.0);
+            if dy.abs() < 1e-4 {
+                return false;
+            }
+            if s.model.cam_looking {
+                let factor = (1.0 + dy * 0.15).clamp(0.5, 2.0);
+                s.model.cam.fly_speed = (s.model.cam.fly_speed * factor).clamp(0.5, 80.0);
+                s.model.last_info = format!("fly speed {:.1} m/s", s.model.cam.fly_speed);
+                return true;
+            }
+            if !s.model.play_mode {
+                s.ensure_free_cam();
+                s.model.cam.dolly(dy);
+                s.push_cam_wish();
                 return true;
             }
             false
@@ -156,7 +254,7 @@ fn mode_c(active: bool) -> Color {
     if active { theme::ACCENT } else { theme::TEXT }
 }
 
-fn handle_drag(s: &mut AppState, d: &mut Drag) {
+fn handle_drag(s: &mut AppState, d: &mut Drag, button: PointerButton) {
     let vp_w = d.w.max(1.0);
     let vp_h = d.h.max(1.0);
     let (iw, ih) = s.viewport_pixels.size();
@@ -167,110 +265,284 @@ fn handle_drag(s: &mut AppState, d: &mut Drag) {
     };
     let lx = d.x - rect[0];
     let ly = d.y - rect[1];
-    let alt_orbit = d.press_mods.alt || d.press_mods.shift;
+    let additive = d.press_mods.ctrl || d.press_mods.cmd;
+
+    if s.model.play_mode {
+        if d.phase == Phase::Up && d.dx.abs() > 8.0 {
+            let dir = if d.dx > 0.0 { "right" } else { "left" };
+            let deg = (d.dx.abs() * 0.25).clamp(2.0, 120.0);
+            s.send_play_cmd(&format!("play look {dir} {deg:.0}"));
+        }
+        return;
+    }
 
     match d.phase {
         Phase::Down => {
             s.vp_last_size = (vp_w, vp_h);
-            s.drag_start_val = None;
+            s.drag_mode = DragMode::None;
             s.model.active_axis = None;
-            if !alt_orbit && s.model.gizmo_mode != GizmoMode::Select {
-                if let Some(axis) = hit_gizmo_axis(s, lx, ly, rect[2], rect[3]) {
+            s.model.box_select = None;
+
+            if button == PointerButton::Secondary {
+                s.ensure_free_cam();
+                s.model.cam_looking = true;
+                s.drag_mode = DragMode::Look { yaw0: s.model.cam.yaw_deg, pitch0: s.model.cam.pitch_deg };
+                return;
+            }
+            if button == PointerButton::Middle {
+                s.ensure_free_cam();
+                s.drag_mode = DragMode::Pan {
+                    start_pos: s.model.cam.position,
+                    start_pivot: s.model.cam.orbit_pivot,
+                };
+                return;
+            }
+            if d.press_mods.alt {
+                s.ensure_free_cam();
+                if let Some(ent) = s.model.primary_entity() {
+                    if let Some(aff) = entity_affine(ent, &s.model.entities) {
+                        s.model.cam.orbit_pivot = aff.position;
+                        s.model.cam.orbit_dist = s.model.cam.position.sub(aff.position).len().max(1.0);
+                    }
+                }
+                s.drag_mode = DragMode::Orbit { yaw0: s.model.cam.yaw_deg, pitch0: s.model.cam.pitch_deg };
+                return;
+            }
+            if let Some(axis) = hit_gizmo(&s.model, lx, ly, rect[2], rect[3]) {
+                if let Some((ent_name, base_pos, base_rot, base_scale)) = capture_selected_transform(s) {
+                    let rot = match s.model.gizmo_space {
+                        GizmoSpace::World => Quat::IDENTITY,
+                        GizmoSpace::Local => s
+                            .model
+                            .primary_entity()
+                            .and_then(|e| entity_affine(e, &s.model.entities))
+                            .map(|a| a.rotation.normalize())
+                            .unwrap_or(Quat::IDENTITY),
+                    };
+                    let start_t = sample_axis_t(&s.model, base_pos, rot, axis, lx, ly, rect[2], rect[3]).unwrap_or(0.0);
+                    let start_plane = sample_plane_pt(&s.model, base_pos, rot, axis, lx, ly, rect[2], rect[3]).unwrap_or(base_pos);
                     s.model.active_axis = Some(axis);
-                    s.drag_start_val = capture_selected_transform(s);
+                    s.drag_ent = Some(ent_name);
+                    s.drag_sent_preview = false;
+                    s.drag_last_frame = u64::MAX;
+                    s.drag_last_val.clear();
+                    s.drag_mode = DragMode::Gizmo { axis, origin: base_pos, rot, base_pos, base_rot, base_scale, start_t, start_plane };
                     return;
                 }
             }
-            // Start potential camera orbit if dragged past threshold.
-            s.drag_cam_start = Some((s.model.cam.yaw_deg, s.model.cam.pitch_deg));
+            s.drag_mode = DragMode::BoxSelect { start: [d.x, d.y], additive };
         }
-        Phase::Move => {
-            if let (Some(axis), Some((ent_name, base_pos, base_rot, base_scale))) =
-                (s.model.active_axis, s.drag_start_val.clone())
-            {
-                let delta_px = d.dx - d.dy;
-                let snap = s.model.snap_enabled;
-                match s.model.gizmo_mode {
-                    GizmoMode::Move => {
-                        let scale = 0.015;
-                        let mut p = base_pos;
-                        let amt = delta_px * scale;
-                        match axis {
-                            GizmoAxis::X => p.x += amt,
-                            GizmoAxis::Y => p.y -= d.dy * scale,
-                            GizmoAxis::Z => p.z += amt,
-                        }
-                        if snap { p = p.snapped(s.model.snap_pos); }
-                        s.model.active_axis = Some(axis);
-                        s.preview_field(&ent_name, "place", "position", &fmt_vec(&p.to_array()));
-                    }
-                    GizmoMode::Rotate => {
-                        let mut r = base_rot;
-                        let deg = d.dx * 0.6;
-                        match axis {
-                            GizmoAxis::Y => r[0] += deg,
-                            GizmoAxis::X => r[1] += deg,
-                            GizmoAxis::Z => r[2] += deg,
-                        }
-                        if snap {
-                            for v in &mut r {
-                                *v = (*v / s.model.snap_rot).round() * s.model.snap_rot;
-                            }
-                        }
-                        s.preview_field(&ent_name, "place", "rotation", &fmt_vec(&r));
-                    }
-                    GizmoMode::Scale => {
-                        let mut sc = base_scale;
-                        let amt = (d.dx - d.dy) * 0.01;
-                        match axis {
-                            GizmoAxis::X => sc.x = (sc.x + amt).max(0.05),
-                            GizmoAxis::Y => sc.y = (sc.y + amt).max(0.05),
-                            GizmoAxis::Z => sc.z = (sc.z + amt).max(0.05),
-                        }
-                        if snap { sc = sc.snapped(s.model.snap_scale); }
-                        s.preview_field(&ent_name, "place", "scale", &fmt_vec(&sc.to_array()));
-                    }
-                    GizmoMode::Select => {}
-                }
-            } else if let Some((yaw0, pitch0)) = s.drag_cam_start {
-                if d.dx.abs() + d.dy.abs() > 4.0 {
-                    s.model.free_cam = true;
-                    s.model.cam.yaw_deg = yaw0 - d.dx * 0.28;
-                    s.model.cam.pitch_deg = (pitch0 - d.dy * 0.22).clamp(-85.0, 85.0);
-                    s.model.cam_dirty = true;
+        Phase::Move => match s.drag_mode {
+            DragMode::Look { yaw0, pitch0 } => {
+                s.model.cam.yaw_deg = yaw0 - d.dx * 0.22;
+                s.model.cam.pitch_deg = (pitch0 - d.dy * 0.20).clamp(-89.0, 89.0);
+                s.push_cam_wish();
+            }
+            DragMode::Orbit { yaw0, pitch0 } => {
+                s.model.cam.orbit_around(yaw0 - d.dx * 0.28, pitch0 - d.dy * 0.22);
+                s.push_cam_wish();
+            }
+            DragMode::Pan { start_pos, start_pivot } => {
+                let scale = if s.model.cam.flat > 0.0 {
+                    s.model.cam.flat / vp_h.max(1.0)
+                } else {
+                    (s.model.cam.orbit_dist * 0.0018).clamp(0.004, 0.25)
+                };
+                let delta = s.model.cam.right().mul(-d.dx * scale).add(s.model.cam.up().mul(d.dy * scale));
+                s.model.cam.position = start_pos.add(delta);
+                s.model.cam.orbit_pivot = start_pivot.add(delta);
+                s.push_cam_wish();
+            }
+            DragMode::BoxSelect { start, .. } => {
+                if d.dx.abs() + d.dy.abs() > 5.0 {
+                    s.model.box_select = Some((start, [d.x, d.y]));
                 }
             }
-        }
+            DragMode::Gizmo { axis, origin, rot, base_pos, base_rot, base_scale, start_t, start_plane } => {
+                let Some(ent_name) = s.drag_ent.clone() else { return };
+                let snap = s.model.snap_enabled ^ (d.press_mods.ctrl || d.press_mods.cmd);
+                let (field, val) = compute_gizmo_value(
+                    &s.model,
+                    s.model.gizmo_mode,
+                    axis,
+                    origin,
+                    rot,
+                    base_pos,
+                    base_rot,
+                    base_scale,
+                    start_t,
+                    start_plane,
+                    lx,
+                    ly,
+                    rect[2],
+                    rect[3],
+                    d.dx,
+                    snap,
+                );
+                s.preview_drag_field(&ent_name, "place", field, &val);
+            }
+            DragMode::None => {}
+        },
         Phase::Up => {
-            if let Some(axis) = s.model.active_axis.take() {
-                if !d.cancelled() {
-                    if let Some((ent_name, _, _, _)) = s.drag_start_val.take() {
-                        s.commit_gizmo_drag(&ent_name, axis);
-                    }
-                } else {
-                    s.drag_start_val = None;
-                }
-            } else if d.dx.abs() + d.dy.abs() <= 4.0 && !d.cancelled() {
-                // Click in viewport -> pick nearest projected entity.
-                if let Some(name) = pick_entity(s, lx, ly, rect[2], rect[3]) {
-                    let toggle = d.press_mods.cmd || d.press_mods.ctrl;
-                    if toggle {
-                        if let Some(pos) = s.model.selection.iter().position(|x| x == &name) {
-                            s.model.selection.remove(pos);
+            s.model.cam_looking = false;
+            match s.drag_mode {
+                DragMode::Gizmo { axis, origin, rot, base_pos, base_rot, base_scale, start_t, start_plane } => {
+                    s.model.active_axis = None;
+                    if let Some(ent_name) = s.drag_ent.take() {
+                        if d.cancelled() {
+                            s.cancel_drag_preview();
                         } else {
-                            s.model.selection.push(name);
+                            let snap = s.model.snap_enabled ^ (d.press_mods.ctrl || d.press_mods.cmd);
+                            let (field, val) = compute_gizmo_value(
+                                &s.model,
+                                s.model.gizmo_mode,
+                                axis,
+                                origin,
+                                rot,
+                                base_pos,
+                                base_rot,
+                                base_scale,
+                                start_t,
+                                start_plane,
+                                lx,
+                                ly,
+                                rect[2],
+                                rect[3],
+                                d.dx,
+                                snap,
+                            );
+                            s.commit_drag_field(&ent_name, "place", field, &val);
                         }
-                    } else {
-                        s.model.selection = vec![name];
                     }
-                } else {
-                    s.model.selection.clear();
                 }
-            } else if s.model.cam_dirty {
-                s.sync_cam_and_shoot();
+                DragMode::BoxSelect { start, additive } => {
+                    s.model.box_select = None;
+                    if !d.cancelled() {
+                        if d.dx.abs() + d.dy.abs() <= 4.0 {
+                            // Exact pixel pick via `Viewer::pick`.
+                            if rect[2] > 1.0 && rect[3] > 1.0 {
+                                let u = (lx / rect[2]).clamp(0.0, 0.9999);
+                                let v = (ly / rect[3]).clamp(0.0, 0.9999);
+                                s.request_pick(u, v, additive);
+                            }
+                        } else {
+                            box_select_entities(s, start, [d.x, d.y], rect, additive);
+                        }
+                    }
+                }
+                _ => {}
             }
-            s.drag_cam_start = None;
+            s.drag_mode = DragMode::None;
         }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_gizmo_value(
+    m: &EditorModel,
+    mode: GizmoMode,
+    axis: GizmoAxis,
+    origin: Vec3,
+    rot: Quat,
+    base_pos: Vec3,
+    base_rot: [f32; 3],
+    base_scale: Vec3,
+    start_t: f32,
+    start_plane: Vec3,
+    lx: f32,
+    ly: f32,
+    w: f32,
+    h: f32,
+    dx_px: f32,
+    snap: bool,
+) -> (&'static str, String) {
+    match mode {
+        GizmoMode::Move => {
+            let mut p = match axis {
+                GizmoAxis::X | GizmoAxis::Y | GizmoAxis::Z => {
+                    if let Some(cur_t) = sample_axis_t(m, origin, rot, axis, lx, ly, w, h) {
+                        base_pos.add(axis_dir(rot, axis).mul(cur_t - start_t))
+                    } else {
+                        base_pos
+                    }
+                }
+                GizmoAxis::XY | GizmoAxis::YZ | GizmoAxis::XZ => {
+                    if let Some(cur_p) = sample_plane_pt(m, origin, rot, axis, lx, ly, w, h) {
+                        base_pos.add(cur_p.sub(start_plane))
+                    } else {
+                        base_pos
+                    }
+                }
+            };
+            if snap { p = p.snapped(m.snap_pos); }
+            ("position", fmt_vec(&p.to_array()))
+        }
+        GizmoMode::Rotate => {
+            let mut r = base_rot;
+            let deg = dx_px * 0.5;
+            match axis {
+                GizmoAxis::Y | GizmoAxis::XZ => r[0] += deg,
+                GizmoAxis::X | GizmoAxis::YZ => r[1] += deg,
+                GizmoAxis::Z | GizmoAxis::XY => r[2] += deg,
+            }
+            if snap {
+                for v in &mut r {
+                    *v = (*v / m.snap_rot).round() * m.snap_rot;
+                }
+            }
+            ("rotation", fmt_vec(&r))
+        }
+        GizmoMode::Scale => {
+            let mut sc = base_scale;
+            let delta = match axis {
+                GizmoAxis::X | GizmoAxis::Y | GizmoAxis::Z => {
+                    sample_axis_t(m, origin, rot, axis, lx, ly, w, h).map(|t| t - start_t).unwrap_or(0.0)
+                }
+                GizmoAxis::XY | GizmoAxis::YZ | GizmoAxis::XZ => dx_px * 0.015,
+            };
+            match axis {
+                GizmoAxis::X => sc.x = (sc.x + delta).max(0.05),
+                GizmoAxis::Y => sc.y = (sc.y + delta).max(0.05),
+                GizmoAxis::Z => sc.z = (sc.z + delta).max(0.05),
+                GizmoAxis::XY => {
+                    sc.x = (sc.x + delta).max(0.05);
+                    sc.y = (sc.y + delta).max(0.05);
+                }
+                GizmoAxis::YZ => {
+                    sc.y = (sc.y + delta).max(0.05);
+                    sc.z = (sc.z + delta).max(0.05);
+                }
+                GizmoAxis::XZ => {
+                    sc.x = (sc.x + delta).max(0.05);
+                    sc.z = (sc.z + delta).max(0.05);
+                }
+            }
+            if snap { sc = sc.snapped(m.snap_scale); }
+            ("scale", fmt_vec(&sc.to_array()))
+        }
+        GizmoMode::Select => ("position", fmt_vec(&base_pos.to_array())),
+    }
+}
+
+fn box_select_entities(s: &mut AppState, a: [f32; 2], b: [f32; 2], rect: [f32; 4], additive: bool) {
+    let (x0, x1) = (a[0].min(b[0]) - rect[0], a[0].max(b[0]) - rect[0]);
+    let (y0, y1) = (a[1].min(b[1]) - rect[1], a[1].max(b[1]) - rect[1]);
+    let mut hits = Vec::new();
+    for e in &s.model.entities {
+        let Some(aff) = entity_affine(e, &s.model.entities) else { continue };
+        let Some(p) = project_eyes(&s.model.shown_eyes, aff.position, rect[2], rect[3]) else { continue };
+        if p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1 {
+            hits.push(e.name.clone());
+        }
+    }
+    if additive {
+        for h in hits {
+            if !s.model.selection.contains(&h) {
+                s.model.selection.push(h);
+            }
+        }
+    } else {
+        s.model.selection = hits;
     }
 }
 
@@ -280,159 +552,13 @@ fn capture_selected_transform(s: &AppState) -> Option<(String, Vec3, [f32; 3], V
     let p = fs.get("position").map(|v| parse_vec3(v, [0.0; 3])).unwrap_or([0.0; 3]);
     let r = fs.get("rotation").map(|v| parse_vec3(v, [0.0; 3])).unwrap_or([0.0; 3]);
     let sc = fs.get("scale").map(|v| parse_vec3(v, [1.0; 3])).unwrap_or([1.0; 3]);
-    Some((ent.name.clone(), Vec3::new(p[0], p[1], p[2]), r, Vec3::new(sc[0], sc[1], sc[2])))
-}
-
-fn gizmo_axes(s: &AppState, w: f32, h: f32) -> Option<([f32; 2], [(GizmoAxis, [f32; 2], Color); 3])> {
-    let ent = s.model.primary_entity()?;
-    let aff = entity_affine(ent, &s.model.entities)?;
-    let origin = s.model.cam.project(aff.position, w, h)?;
-    let len = (origin[2] * 0.16).clamp(0.4, 3.0);
-    let px = s.model.cam.project(aff.position.add(Vec3::X.mul(len)), w, h)?;
-    let py = s.model.cam.project(aff.position.add(Vec3::Y.mul(len)), w, h)?;
-    let pz = s.model.cam.project(aff.position.add(Vec3::Z.mul(len)), w, h)?;
-    Some((
-        [origin[0], origin[1]],
-        [
-            (GizmoAxis::X, [px[0], px[1]], theme::AXIS_X),
-            (GizmoAxis::Y, [py[0], py[1]], theme::AXIS_Y),
-            (GizmoAxis::Z, [pz[0], pz[1]], theme::AXIS_Z),
-        ],
-    ))
-}
-
-fn hit_gizmo_axis(s: &AppState, lx: f32, ly: f32, w: f32, h: f32) -> Option<GizmoAxis> {
-    let (o, axes) = gizmo_axes(s, w, h)?;
-    let mut best = None;
-    let mut best_d = 14.0;
-    for (axis, tip, _) in axes {
-        let d = dist_to_segment([lx, ly], o, tip);
-        if d < best_d {
-            best_d = d;
-            best = Some(axis);
-        }
-    }
-    best
-}
-
-fn pick_entity(s: &AppState, lx: f32, ly: f32, w: f32, h: f32) -> Option<String> {
-    let mut best: Option<(f32, String)> = None;
-    for e in &s.model.entities {
-        if e.name == "editor-cam" { continue; }
-        let Some(aff) = entity_affine(e, &s.model.entities) else { continue };
-        let Some(p) = s.model.cam.project(aff.position, w, h) else { continue };
-        let dist = ((p[0] - lx).powi(2) + (p[1] - ly).powi(2)).sqrt();
-        if dist < 26.0 && best.as_ref().is_none_or(|b| dist < b.0) {
-            best = Some((dist, e.name.clone()));
-        }
-    }
-    best.map(|b| b.1)
+    Some((ent.name.clone(), Vec3::from_array(p), r, Vec3::from_array(sc)))
 }
 
 fn screen_to_ground(s: &AppState, lx: f32, ly: f32, vw: f32, vh: f32) -> Vec3 {
     let (iw, ih) = s.viewport_pixels.size();
     let rect = if iw > 0 && ih > 0 { fit_rect(vw, vh, iw as f32, ih as f32) } else { [0.0, 0.0, vw, vh] };
-    let hit = s
-        .model
-        .cam
-        .ray_to_plane(lx - rect[0], ly - rect[1], rect[2], rect[3], 0.0)
-        .unwrap_or(Vec3::new(0.0, 0.5, 0.0));
+    let (ro, rd) = ray_eyes(&s.model.shown_eyes, lx - rect[0], ly - rect[1], rect[2], rect[3]);
+    let hit = ray_plane_hit(ro, rd, Vec3::ZERO, Vec3::Y).unwrap_or(Vec3::new(0.0, 0.5, 0.0));
     s.model.snap_vec(Vec3::new(hit.x, hit.y.max(0.0), hit.z))
-}
-
-fn build_overlay(s: &AppState) -> Shape {
-    let (vw, vh) = s.vp_last_size;
-    let vw = vw.max(640.0);
-    let vh = vh.max(360.0);
-    let (iw, ih) = s.viewport_pixels.size();
-    let rect = if iw > 0 && ih > 0 { fit_rect(vw, vh, iw as f32, ih as f32) } else { [0.0, 0.0, vw, vh] };
-    let (ox, oy, rw, rh) = (rect[0], rect[1], rect[2], rect[3]);
-    let mut sh = Shape::new();
-
-    // Subtle ground reference grid in free-camera mode or when no image has arrived yet.
-    if s.model.free_cam || iw == 0 {
-        let grid_c = theme::hexa(0x5E9BFF, if iw == 0 { 0.14 } else { 0.10 });
-        for i in -4..=4 {
-            let v = i as f32 * 2.0;
-            if let (Some(a), Some(b)) = (
-                s.model.cam.project(Vec3::new(v, 0.0, -8.0), rw, rh),
-                s.model.cam.project(Vec3::new(v, 0.0, 8.0), rw, rh),
-            ) {
-                sh = sh.line([ox + a[0], oy + a[1]], [ox + b[0], oy + b[1]], 1.0, LineCap::Butt, grid_c);
-            }
-            if let (Some(a), Some(b)) = (
-                s.model.cam.project(Vec3::new(-8.0, 0.0, v), rw, rh),
-                s.model.cam.project(Vec3::new(8.0, 0.0, v), rw, rh),
-            ) {
-                sh = sh.line([ox + a[0], oy + a[1]], [ox + b[0], oy + b[1]], 1.0, LineCap::Butt, grid_c);
-            }
-        }
-    }
-
-    // Small selection reticle dots on entities so picking targets are legible.
-    for e in &s.model.entities {
-        if e.name == "editor-cam" { continue; }
-        let Some(aff) = entity_affine(e, &s.model.entities) else { continue };
-        let Some(p) = s.model.cam.project(aff.position, rw, rh) else { continue };
-        let sel = s.model.selection.contains(&e.name);
-        let c = if sel { theme::ACCENT } else { theme::hexa(0xE4E8F0, 0.45) };
-        let r = if sel { 4.5 } else { 2.5 };
-        let mut pts = Vec::with_capacity(12);
-        for i in 0..12 {
-            let a = i as f32 * std::f32::consts::TAU / 12.0;
-            pts.push([ox + p[0] + a.cos() * r, oy + p[1] + a.sin() * r]);
-        }
-        sh = sh.fill(pts, c);
-    }
-
-    // Active transform gizmo on primary selection with subtle axis endpoint rings.
-    if s.model.gizmo_mode != GizmoMode::Select {
-        if let Some((o, axes)) = gizmo_axes(s, rw, rh) {
-            let o = [ox + o[0], oy + o[1]];
-            // Scale/rotate/move axis handles with crisp arrowheads for Move mode.
-            for (axis, tip, base_c) in axes {
-                let tip = [ox + tip[0], oy + tip[1]];
-                let hot = s.model.active_axis == Some(axis);
-                let c = if hot { theme::TEXT } else { base_c };
-                // Thin dark backing stroke keeps gizmo crisp over bright light blooms.
-                sh = sh.line(o, tip, if hot { 5.0 } else { 4.0 }, LineCap::Round, theme::hexa(0x0B0D11, 0.55));
-                sh = sh.line(o, tip, if hot { 3.0 } else { 2.2 }, LineCap::Round, c);
-                if s.model.gizmo_mode == GizmoMode::Scale {
-                    let tip_box = Path::new()
-                        .move_to([tip[0] - 4.0, tip[1] - 4.0])
-                        .line_to([tip[0] + 4.0, tip[1] - 4.0])
-                        .line_to([tip[0] + 4.0, tip[1] + 4.0])
-                        .line_to([tip[0] - 4.0, tip[1] + 4.0])
-                        .close();
-                    sh = sh.fill_path(&tip_box, c);
-                } else if s.model.gizmo_mode == GizmoMode::Move {
-                    let dx = tip[0] - o[0];
-                    let dy = tip[1] - o[1];
-                    let len = (dx * dx + dy * dy).sqrt().max(1.0);
-                    let (ux, uy) = (dx / len, dy / len);
-                    let (nx, ny) = (-uy, ux);
-                    let head = Path::new()
-                        .move_to([tip[0] + ux * 5.0, tip[1] + uy * 5.0])
-                        .line_to([tip[0] - ux * 5.5 + nx * 4.5, tip[1] - uy * 5.5 + ny * 4.5])
-                        .line_to([tip[0] - ux * 5.5 - nx * 4.5, tip[1] - uy * 5.5 - ny * 4.5])
-                        .close();
-                    sh = sh.fill_path(&head, c);
-                } else {
-                    let mut dot = Vec::with_capacity(12);
-                    for i in 0..12 {
-                        let a = i as f32 * std::f32::consts::TAU / 12.0;
-                        dot.push([tip[0] + a.cos() * 6.0, tip[1] + a.sin() * 6.0]);
-                    }
-                    sh = sh.fill(dot, c);
-                }
-            }
-            let mut center = Vec::with_capacity(12);
-            for i in 0..12 {
-                let a = i as f32 * std::f32::consts::TAU / 12.0;
-                center.push([o[0] + a.cos() * 4.5, o[1] + a.sin() * 4.5]);
-            }
-            sh = sh.fill(center, theme::TEXT);
-        }
-    }
-    sh.view_box(vw, vh)
 }

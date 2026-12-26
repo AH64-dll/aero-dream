@@ -191,7 +191,16 @@ fn worker(
             while frame_times.front().is_some_and(|t| now.duration_since(*t) > Duration::from_secs(1)) {
                 frame_times.pop_front();
             }
-            let fps = frame_times.len() as f32;
+            let fps = if let (Some(first), Some(last)) = (frame_times.front(), frame_times.back()) {
+                let span = last.duration_since(*first).as_secs_f32();
+                if frame_times.len() >= 2 && span > 0.005 {
+                    ((frame_times.len() - 1) as f32 / span).clamp(0.0, 240.0)
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
             if let Some((asked_eyes, t0)) = last_eyes_sent_at {
                 if asked_eyes == frame.eyes {
                     last_latency_ms = t0.elapsed().as_secs_f32() * 1000.0;

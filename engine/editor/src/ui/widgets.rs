@@ -10,14 +10,19 @@ pub fn btn<S: 'static>(
     on_press: impl Fn(&mut S) + 'static,
 ) -> El {
     let fill = if active { theme::ACCENT_SOFT } else { theme::SURFACE };
-    let border = if active { theme::ACCENT } else { theme::BORDER };
+    let hover_bg = if active { theme::hexa(0x213656, 1.0) } else { theme::HOVER };
+    let border = if active { theme::ACCENT_LINE } else { theme::BORDER };
+    let hover_bd = if active { theme::ACCENT } else { theme::BORDER_STRONG };
     let fg = if active { theme::ACCENT } else { theme::TEXT };
     el().key(key)
         .h(24.0)
         .px(7.0)
         .radius(4.0)
         .fill(fill)
+        .hover_fill(hover_bg)
         .border_sides([1.0; 4], border)
+        .hover_border(hover_bd)
+        .focus_ring(1.5, 1.0, theme::FOCUS_RING)
         .center()
         .cursor(Cursor::Pointer)
         .focusable(true)
@@ -33,12 +38,16 @@ pub fn icon_btn<S: 'static>(
     on_press: impl Fn(&mut S) + 'static,
 ) -> El {
     let fill = if active { theme::ACCENT_SOFT } else { Color::TRANSPARENT };
-    let border = if active { theme::ACCENT } else { Color::TRANSPARENT };
+    let hover_bg = if active { theme::hexa(0x213656, 1.0) } else { theme::HOVER };
+    let border = if active { theme::ACCENT_LINE } else { Color::TRANSPARENT };
     el().key(key)
         .size(24.0, 24.0)
         .radius(4.0)
         .fill(fill)
+        .hover_fill(hover_bg)
         .border_sides([1.0; 4], border)
+        .hover_border(if active { theme::ACCENT } else { theme::BORDER })
+        .focus_ring(1.5, 1.0, theme::FOCUS_RING)
         .center()
         .cursor(Cursor::Pointer)
         .focusable(true)
@@ -58,12 +67,37 @@ pub fn tab_btn<S: 'static>(
     el().key(key)
         .h(28.0)
         .px(10.0)
+        .hover_fill(theme::hexa(0x222836, 0.65))
+        .focus_ring(1.5, -1.5, theme::FOCUS_RING)
         .center()
         .cursor(Cursor::Pointer)
         .focusable(true)
         .border_sides([0.0, 0.0, 2.0, 0.0], bar)
         .on_press(on_press)
         .child(text(label).font(theme::ui(11.5, if active { 600.0 } else { 500.0 })).color(fg))
+}
+
+pub fn pill_btn<S: 'static>(
+    key: impl IntoMemoKey,
+    label: impl IntoTextStr,
+    active: bool,
+    on_press: impl Fn(&mut S) + 'static,
+) -> El {
+    let fill = if active { theme::ACCENT_SOFT } else { Color::TRANSPARENT };
+    let fg = if active { theme::ACCENT } else { theme::TEXT_DIM };
+    el().key(key)
+        .h(22.0)
+        .px(6.0)
+        .radius(4.0)
+        .fill(fill)
+        .hover_fill(if active { theme::hexa(0x213656, 1.0) } else { theme::HOVER })
+        .border_sides([1.0; 4], if active { theme::ACCENT_LINE } else { Color::TRANSPARENT })
+        .focus_ring(1.5, 1.0, theme::FOCUS_RING)
+        .center()
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .on_press(on_press)
+        .child(text(label).font(theme::mono(10.5, if active { 600.0 } else { 500.0 })).color(fg))
 }
 
 pub fn badge(label: impl IntoTextStr, fg: Color, bg: Color) -> El {
@@ -90,6 +124,8 @@ pub fn switch_el<S: 'static>(
         .size(30.0, 16.0)
         .radius(8.0)
         .fill(bg)
+        .hover_border(theme::BORDER_STRONG)
+        .focus_ring(1.5, 1.0, theme::FOCUS_RING)
         .cursor(Cursor::Pointer)
         .focusable(true)
         .role("switch")

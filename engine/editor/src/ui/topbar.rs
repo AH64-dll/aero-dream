@@ -1,4 +1,4 @@
-//! Top bar: game connection, time & transport, undo/redo, snap, quality, and camera toggles.
+//! Top bar: game connection, time & transport, undo/redo, snap, and camera toggle.
 
 use crate::model::ConnState;
 use crate::theme;
@@ -23,7 +23,14 @@ pub fn view(s: &AppState) -> El {
     let logo = rune::canvas(
         rune::Shape::new()
             .fill_path(
-                &rune::Path::new().move_to([1.5, 13.0]).line_to([8.0, 2.0]).line_to([14.5, 13.0]).line_to([10.5, 13.0]).line_to([8.0, 8.2]).line_to([5.5, 13.0]).close(),
+                &rune::Path::new()
+                    .move_to([1.5, 13.0])
+                    .line_to([8.0, 2.0])
+                    .line_to([14.5, 13.0])
+                    .line_to([10.5, 13.0])
+                    .line_to([8.0, 8.2])
+                    .line_to([5.5, 13.0])
+                    .close(),
                 theme::ACCENT,
             )
             .view_box(16.0, 16.0),
@@ -47,7 +54,7 @@ pub fn view(s: &AppState) -> El {
                 .fill(theme::WELL)
                 .border_sides([1.0; 4], theme::BORDER)
                 .center()
-                .child(text(folder_name).font(theme::mono(11.0, 500.0)).color(theme::TEXT_DIM)),
+                .child(text(folder_name).font(theme::mono(10.5, 500.0)).color(theme::TEXT_DIM)),
         )
         .child(
             row()
@@ -58,16 +65,23 @@ pub fn view(s: &AppState) -> El {
                 .h(22.0)
                 .radius(4.0)
                 .fill(theme::SURFACE_ALT)
+                .hover_fill(theme::HOVER)
                 .border_sides([1.0; 4], theme::BORDER)
+                .hover_border(theme::BORDER_STRONG)
+                .focus_ring(1.5, 1.0, theme::FOCUS_RING)
                 .cursor(rune::Cursor::Pointer)
+                .focusable(true)
                 .label("Toggle live link connection")
                 .on_press(|s: &mut AppState| s.toggle_connect())
                 .child(el().size(6.0, 6.0).radius(3.0).fill(dot_col))
-                .child(text(status_txt).font(theme::mono(10.5, 500.0)).color(dot_col)),
+                .child(text(status_txt).font(theme::mono(10.0, 500.0)).color(dot_col)),
         )
-        .child(btn("tb-start", if m.conn == ConnState::Connected { "Restart" } else { "Start" }, false, |s: &mut AppState| {
-            s.restart_game();
-        }));
+        .child(btn(
+            "tb-start",
+            if m.conn == ConnState::Connected { "Restart" } else { "Start" },
+            false,
+            |s: &mut AppState| s.restart_game(),
+        ));
 
     let is_paused = m.pace_label == "step";
     let is_slow = m.pace_label == "slow" || m.pace_label == "0.25";
@@ -92,19 +106,17 @@ pub fn view(s: &AppState) -> El {
         .child(btn("tb-slow", "0.25x", is_slow, |s: &mut AppState| s.set_pace("slow")))
         .child(btn("tb-real", "1x", is_real, |s: &mut AppState| s.set_pace("real")))
         .child(v_divider())
-        .child(btn("tb-save", "Save", false, |s: &mut AppState| {
-            s.send_raw("save quick", true);
-        }))
-        .child(btn("tb-load", "Load", false, |s: &mut AppState| {
-            s.send_raw("load quick", true);
-        }))
+        .child(btn("tb-save", "Save", false, |s: &mut AppState| s.send_raw("save quick", true)))
+        .child(btn("tb-load", "Load", false, |s: &mut AppState| s.send_raw("load quick", true)))
         .child(
             el().key("tb-rec")
                 .h(24.0)
                 .px(7.0)
                 .radius(4.0)
                 .fill(if m.recording { theme::ERR_SOFT } else { theme::SURFACE })
+                .hover_fill(if m.recording { theme::ERR_SOFT } else { theme::HOVER })
                 .border_sides([1.0; 4], if m.recording { theme::ERR } else { theme::BORDER })
+                .focus_ring(1.5, 1.0, theme::FOCUS_RING)
                 .center()
                 .cursor(rune::Cursor::Pointer)
                 .focusable(true)
@@ -113,7 +125,14 @@ pub fn view(s: &AppState) -> El {
                     row()
                         .items_center()
                         .gap(4.0)
-                        .child(rune::canvas(theme::icon_record(if m.recording { theme::ERR } else { theme::TEXT_DIM })).size(10.0, 10.0))
+                        .child(
+                            rune::canvas(theme::icon_record(if m.recording {
+                                theme::ERR
+                            } else {
+                                theme::TEXT_DIM
+                            }))
+                            .size(10.0, 10.0),
+                        )
                         .child(
                             text(if m.recording { "Stop" } else { "Rec" })
                                 .font(theme::ui(11.0, 500.0))
@@ -144,16 +163,25 @@ pub fn view(s: &AppState) -> El {
             |s: &mut AppState| s.do_redo(),
         ))
         .child(v_divider())
-        .child(btn("tb-snap", if m.snap_enabled { "Snap" } else { "Free" }, m.snap_enabled, |s: &mut AppState| {
-            s.model.snap_enabled = !s.model.snap_enabled;
-        }))
-        .child(btn("tb-qual", if m.sharp_shots { "Sharp" } else { "Fast" }, m.sharp_shots, |s: &mut AppState| {
-            s.model.sharp_shots = !s.model.sharp_shots;
-            s.request_shot();
-        }))
-        .child(btn("tb-cam", if m.free_cam { "Fly Cam" } else { "Game Cam" }, m.free_cam, |s: &mut AppState| {
-            s.toggle_free_cam();
-        }))
+        .child(btn(
+            "tb-snap",
+            if m.snap_enabled { "Snap" } else { "Free" },
+            m.snap_enabled,
+            |s: &mut AppState| s.model.snap_enabled = !s.model.snap_enabled,
+        ))
+        .child(btn(
+            "tb-cam",
+            if m.free_cam { "Game Cam" } else { "Free Cam" },
+            m.free_cam,
+            |s: &mut AppState| {
+                if s.model.free_cam {
+                    s.return_game_cam();
+                } else {
+                    s.ensure_free_cam();
+                    s.push_cam_wish();
+                }
+            },
+        ))
         .child(badge(format!("t{}", m.tick), theme::TEXT_DIM, theme::SURFACE_ALT));
 
     row()
@@ -161,6 +189,7 @@ pub fn view(s: &AppState) -> El {
         .w_full()
         .h(36.0)
         .px(8.0)
+        .gap(8.0)
         .items_center()
         .justify_between()
         .fill(theme::PANEL)

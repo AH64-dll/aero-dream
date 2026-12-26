@@ -51,7 +51,7 @@ pub fn view(s: &AppState) -> El {
 
     col()
         .key("left-dock")
-        .w(244.0)
+        .w(232.0)
         .h_full()
         .min_h(0.0)
         .fill(theme::PANEL)
@@ -110,6 +110,9 @@ fn things_view(s: &AppState) -> El {
                 s.send_edit(&cmd);
                 s.model.selection.clear();
             }
+        }))
+        .child(icon_btn("act-refresh", theme::icon_refresh(theme::TEXT_DIM), "Refresh entities", false, |s: &mut AppState| {
+            s.refresh_all();
         }))
         .child(el().grow(1.0))
         .child(btn("act-ren", "Rename", s.renaming.is_some(), |s: &mut AppState| {
@@ -217,6 +220,7 @@ fn things_view(s: &AppState) -> El {
             .gap(4.0)
             .items_center()
             .fill(bg)
+            .hover_fill(if selected { theme::ACCENT_SOFT } else { theme::HOVER })
             .border_sides([0.0, 0.0, 0.0, if selected { 2.0 } else { 0.0 }], theme::ACCENT)
             .cursor(Cursor::Pointer)
             .on_press(move |s: &mut AppState| {
@@ -326,7 +330,9 @@ fn files_view(s: &AppState) -> El {
             .items_center()
             .radius(5.0)
             .fill(theme::SURFACE)
+            .hover_fill(theme::HOVER)
             .border_sides([1.0; 4], theme::BORDER)
+            .hover_border(theme::BORDER_STRONG)
             .cursor(Cursor::Pointer)
             .drag_payload(drag_item)
             .drag_preview_label(a.name.clone())
@@ -426,7 +432,7 @@ fn changes_view(s: &AppState) -> El {
                 .justify_between()
                 .border_sides([0.0, 0.0, 1.0, 0.0], theme::BORDER)
                 .child(text("Last 60s").font(theme::ui(10.5, 600.0)).color(theme::TEXT_DIM))
-                .child(text("link history pending").font(theme::mono(9.5, 400.0)).color(theme::TEXT_MUTE)),
+                .child(text("via changes").font(theme::mono(9.5, 400.0)).color(theme::TEXT_MUTE)),
         )
         .child(el().key("changes-scroll").w_full().grow(1.0).min_h(0.0).scroll(rune::ScrollSpec::default()).child(list))
 }

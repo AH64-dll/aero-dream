@@ -1,28 +1,36 @@
-//! Root Rune UI state, event polling, global shortcuts, and headless preview scenes.
+//! Root Rune UI state, `Viewer` + live-link polling, smooth camera controls, and keyboard bindings.
 
 pub mod bottom_dock;
+pub mod controls;
+pub mod demo;
 pub mod left_dock;
 pub mod right_dock;
 pub mod topbar;
 pub mod viewport;
+pub mod viewport_gizmo;
 pub mod widgets;
 
 use crate::link::{LinkEvent, LinkHandle, LinkReq};
-use crate::model::assets::{AssetEntry, scan_assets};
+use crate::model::assets::scan_assets;
 use crate::model::commands::{
-    AssetKind, cmd_camera_place, cmd_del_entities, cmd_place_asset, cmd_set_field, cmd_set_multi,
+    AssetKind, cmd_copy_entity, cmd_del_entities, cmd_place_asset, cmd_set_field, cmd_set_multi,
     cmd_tuning_set,
 };
-use crate::model::math::Vec3;
-use crate::model::parse::{LogLevel, LogLine, PerfSample, parse_ls_entities, parse_schema};
-use crate::model::{BottomTab, ConnState, EditorModel, GizmoAxis, GizmoMode, LeftTab, RightTab};
+use crate::model::math::{CamView, Vec3};
+use crate::model::{BottomTab, ConnState, EditorModel, GizmoMode, GizmoSpace, LeftTab};
 use crate::theme;
+use crate::viewer::{ViewerCmd, ViewerEvent, ViewerHandle};
+use aero_live::view::{MOST, Wish};
 use rune::{Cx, El, Key, KeyEvent, Pixels, TextEdit, Tx, Waker, col, row};
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
+
+pub use demo::scenes;
 
 pub struct AppState {
     pub model: EditorModel,
     pub link: Option<LinkHandle>,
+    pub viewer: Option<ViewerHandle>,
     pub viewport_pixels: Pixels,
     pub thumbs: BTreeMap<String, Pixels>,
 
@@ -39,11 +47,21 @@ pub struct AppState {
     pub show_add_comp: bool,
     pub vp_drop_hover: bool,
     pub vp_last_size: (f32, f32),
-    pub drag_start_val: Option<(String, Vec3, [f32; 3], Vec3)>,
-    pub drag_cam_start: Option<(f32, f32)>,
+    pub vp_scale: f32,
+    pub last_wish: Option<Wish>,
+
+    pub drag_mode: viewport::DragMode,
+    pub drag_ent: Option<String>,
+    pub drag_sent_preview: bool,
+    pub drag_last_frame: u64,
+    pub drag_last_val: String,
+
     pub auto_start: bool,
     pub demo_mode: bool,
-    last_preview_at: f64,
+    pub initial_select: Option<String>,
+    last_poll_secs: f64,
+    last_play_sent_secs: f64,
+    ui_time_ema: f32,
 }
 
 impl AppState {
@@ -55,6 +73,7 @@ impl AppState {
         Self {
             model,
             link: None,
+            viewer: None,
             viewport_pixels: Pixels::new(),
             thumbs: BTreeMap::new(),
             search_edit: TextEdit::default(),
@@ -68,12 +87,20 @@ impl AppState {
             collapsed_comps: BTreeSet::new(),
             show_add_comp: false,
             vp_drop_hover: false,
-            vp_last_size: (890.0, 650.0),
-            drag_start_val: None,
-            drag_cam_start: None,
+            vp_last_size: (744.0, 620.0),
+            vp_scale: 1.0,
+            last_wish: None,
+            drag_mode: viewport::DragMode::None,
+            drag_ent: None,
+            drag_sent_preview: false,
+            drag_last_frame: u64::MAX,
+            drag_last_val: String::new(),
             auto_start,
             demo_mode: false,
-            last_preview_at: 0.0,
+            initial_select: None,
+            last_poll_secs: 0.0,
+            last_play_sent_secs: 0.0,
+            ui_time_ema: 0.0,
         }
     }
 
@@ -81,16 +108,89 @@ impl AppState {
         if self.demo_mode || self.link.is_some() || self.model.folder.is_empty() {
             return;
         }
-        let link = LinkHandle::spawn(move || waker());
+        let w1 = waker.clone();
+        let w2 = waker;
+        let viewer = ViewerHandle::spawn(self.viewport_pixels.clone(), move || w1());
+        self.viewer = Some(viewer);
+        let link = LinkHandle::spawn(move || w2());
         link.send(LinkReq::LoadThumbs { assets: self.model.assets.clone() });
         link.send(LinkReq::Connect { folder: self.model.folder.clone(), start_game: self.auto_start });
         self.link = Some(link);
+    }
+
+    pub fn desired_view_size(&self) -> [u32; 2] {
+        let w = ((self.vp_last_size.0 * self.vp_scale).round() as u32).clamp(64, MOST[0]);
+        let h = ((self.vp_last_size.1 * self.vp_scale).round() as u32).clamp(64, MOST[1]);
+        [(w & !1).max(64), (h & !1).max(64)]
+    }
+
+    pub fn update_vp_metrics(&mut self, w: f32, h: f32, scale: f32) {
+        if w < 16.0 || h < 16.0 {
+            return;
+        }
+        let changed = (self.vp_last_size.0 - w).abs() > 1.0
+            || (self.vp_last_size.1 - h).abs() > 1.0
+            || (self.vp_scale - scale).abs() > 0.01;
+        self.vp_last_size = (w, h);
+        self.vp_scale = scale.max(1.0);
+        if changed {
+            self.push_cam_wish();
+        }
+    }
+
+    pub fn push_cam_wish(&mut self) {
+        let wish = Wish {
+            size: self.desired_view_size(),
+            eyes: self.model.free_cam.then(|| self.model.cam.to_eyes()),
+        };
+        if self.last_wish == Some(wish) {
+            return;
+        }
+        self.last_wish = Some(wish);
+        if let Some(v) = &self.viewer {
+            v.send(ViewerCmd::Wish(wish));
+        }
+    }
+
+    pub fn ensure_free_cam(&mut self) {
+        if !self.model.free_cam {
+            self.model.cam = CamView::from_eyes(self.model.shown_eyes);
+            self.model.free_cam = true;
+        }
+    }
+
+    pub fn return_game_cam(&mut self) {
+        self.model.free_cam = false;
+        self.model.cam.flat = 0.0;
+        self.model.cam_vel = Vec3::ZERO;
+        self.model.last_info = "game camera".into();
+        self.push_cam_wish();
+    }
+
+    pub fn toggle_play_mode(&mut self) {
+        self.model.play_mode = !self.model.play_mode;
+        self.model.held_keys.clear();
+        self.model.cam_vel = Vec3::ZERO;
+        if self.model.play_mode {
+            self.model.free_cam = false;
+            self.push_cam_wish();
+            self.model.last_info = "play mode active (Esc to exit)".into();
+        } else {
+            self.model.last_info = "edit mode".into();
+        }
+    }
+
+    pub fn send_play_cmd(&mut self, cmd: &str) {
+        if let Some(link) = &self.link {
+            link.send(LinkReq::PlayStep(cmd.to_string()));
+        }
     }
 
     pub fn toggle_connect(&mut self) {
         if let Some(link) = &self.link {
             if self.model.conn == ConnState::Connected {
                 link.send(LinkReq::Disconnect);
+                if let Some(v) = &self.viewer { v.send(ViewerCmd::Close); }
             } else {
                 link.send(LinkReq::Connect { folder: self.model.folder.clone(), start_game: false });
             }
@@ -98,8 +198,15 @@ impl AppState {
     }
 
     pub fn restart_game(&mut self) {
+        if let Some(v) = &self.viewer { v.send(ViewerCmd::Close); }
         if let Some(link) = &self.link {
             link.send(LinkReq::RestartGame { folder: self.model.folder.clone() });
+        }
+    }
+
+    pub fn refresh_all(&mut self) {
+        if let Some(link) = &self.link {
+            link.send(LinkReq::RefreshAll);
         }
     }
 
@@ -109,6 +216,19 @@ impl AppState {
             if let Some(link) = &self.link {
                 link.send(LinkReq::LoadThumbs { assets: self.model.assets.clone() });
             }
+        }
+    }
+
+    pub fn request_pick(&self, u: f32, v: f32, additive: bool) {
+        if let Some(viewer) = &self.viewer {
+            viewer.send(ViewerCmd::Pick { x: u, y: v, additive });
+        }
+    }
+
+    pub fn request_png_shot(&mut self) {
+        if let Some(link) = &self.link {
+            let [w, _] = self.desired_view_size();
+            link.send(LinkReq::Shot { width: w.clamp(256, 1920) });
         }
     }
 
@@ -149,10 +269,11 @@ impl AppState {
             cmd_set_field(ent, comp, field, value)
         };
         self.send_edit(&cmd);
-        self.request_shot();
     }
 
-    pub fn preview_field(&mut self, ent: &str, comp: &str, field: &str, value: &str) {
+    /// Coalesces drag updates to at most ONE `set` per shown picture, atomically replacing the
+    /// prior preview via `undo; set ...` so the entire drag is ONE single undo step.
+    pub fn preview_drag_field(&mut self, ent: &str, comp: &str, field: &str, value: &str) {
         self.preview_field_tuning(ent, comp, field, value, false);
     }
 
@@ -160,42 +281,53 @@ impl AppState {
         if let Some(e) = self.model.entities.iter_mut().find(|e| e.name == ent) {
             e.components.entry(comp.to_string()).or_default().insert(field.to_string(), value.to_string());
         }
-        if self.model.now_secs - self.last_preview_at >= 0.06 {
-            self.last_preview_at = self.model.now_secs;
-            let cmd = if tuning {
-                cmd_tuning_set(&self.model.entities, comp, field, value)
-            } else {
-                cmd_set_field(ent, comp, field, value)
-            };
-            self.send_raw(&cmd, false);
-            self.request_shot();
+        if value == self.drag_last_val {
+            return;
+        }
+        if self.model.shown_frame == self.drag_last_frame && self.drag_sent_preview {
+            return;
+        }
+        let cmd = if tuning {
+            cmd_tuning_set(&self.model.entities, comp, field, value)
+        } else {
+            cmd_set_field(ent, comp, field, value)
+        };
+        self.drag_last_frame = self.model.shown_frame;
+        self.drag_last_val = value.to_string();
+        let undo_prev = self.drag_sent_preview;
+        self.drag_sent_preview = true;
+        if let Some(link) = &self.link {
+            link.send(LinkReq::DragSet { undo_prev, cmd });
         }
     }
 
-    pub fn commit_gizmo_drag(&mut self, ent: &str, _axis: GizmoAxis) {
-        let (field, fallback) = match self.model.gizmo_mode {
-            GizmoMode::Move => ("position", "0,0,0"),
-            GizmoMode::Rotate => ("rotation", "0,0,0"),
-            GizmoMode::Scale => ("scale", "1,1,1"),
-            GizmoMode::Select => return,
-        };
-        let val = self
-            .model
-            .entities
-            .iter()
-            .find(|e| e.name == ent)
-            .and_then(|e| e.components.get("place"))
-            .and_then(|m| m.get(field))
-            .cloned()
-            .unwrap_or_else(|| fallback.into());
-        self.send_edit(&cmd_set_field(ent, "place", field, &val));
-        self.request_shot();
+    pub fn commit_drag_field(&mut self, ent: &str, comp: &str, field: &str, value: &str) {
+        self.commit_field_tuning(ent, comp, field, value, false);
     }
 
-    pub fn request_shot(&self) {
+    pub fn commit_field_tuning(&mut self, ent: &str, comp: &str, field: &str, value: &str, tuning: bool) {
+        let cmd = if tuning {
+            cmd_tuning_set(&self.model.entities, comp, field, value)
+        } else {
+            cmd_set_field(ent, comp, field, value)
+        };
+        if let Some(e) = self.model.entities.iter_mut().find(|e| e.name == ent) {
+            e.components.entry(comp.to_string()).or_default().insert(field.to_string(), value.to_string());
+        }
+        let undo_prev = self.drag_sent_preview;
+        self.drag_sent_preview = false;
+        self.drag_last_val.clear();
+        self.model.note_editor_edit(&cmd);
         if let Some(link) = &self.link {
-            let from = if self.model.free_cam { Some("editor-cam".into()) } else { None };
-            link.send(LinkReq::Shot { from, width: self.model.desired_shot_width() });
+            link.send(LinkReq::DragSet { undo_prev, cmd });
+        }
+    }
+
+    pub fn cancel_drag_preview(&mut self) {
+        if self.drag_sent_preview {
+            self.drag_sent_preview = false;
+            self.drag_last_val.clear();
+            self.send_raw("undo", false);
         }
     }
 
@@ -242,70 +374,26 @@ impl AppState {
         }
     }
 
-    pub fn toggle_free_cam(&mut self) {
-        self.model.free_cam = !self.model.free_cam;
-        if self.model.free_cam {
-            // Start free camera from the game's highest-ranked camera entity if present.
-            if let Some(cam_ent) = self.model.entities.iter().find(|e| e.components.contains_key("camera")) {
-                if let Some(aff) = crate::model::parse::entity_affine(cam_ent, &self.model.entities) {
-                    self.model.cam = crate::model::math::CamView::from_affine(aff, 1.05);
-                }
-            }
-            self.sync_cam_and_shoot();
-        } else {
-            self.request_shot();
-        }
-    }
-
-    pub fn dolly_cam(&mut self, amount: f32) {
-        self.model.free_cam = true;
-        let fwd = self.model.cam.forward();
-        self.model.cam.position = self.model.cam.position.add(fwd.mul(amount));
-        self.sync_cam_and_shoot();
-    }
-
     pub fn frame_selected(&mut self) {
-        if let Some(ent) = self.model.primary_entity() {
-            if let Some(aff) = crate::model::parse::entity_affine(ent, &self.model.entities) {
-                self.model.free_cam = true;
-                self.model.cam.focus_on(aff.position, 4.5);
-                self.sync_cam_and_shoot();
-            }
-        }
+        let Some(ent) = self.model.primary_entity() else { return };
+        let Some(aff) = crate::model::parse::entity_affine(ent, &self.model.entities) else { return };
+        let size = aff.scale.x.abs().max(aff.scale.y.abs()).max(aff.scale.z.abs()).max(1.0);
+        self.ensure_free_cam();
+        self.model.cam.focus_on(aff.position, (size * 3.5).clamp(2.5, 40.0));
+        self.push_cam_wish();
     }
 
-    pub fn sync_cam_and_shoot(&mut self) {
-        let exists = self.model.entities.iter().any(|e| e.name == "editor-cam");
-        let cmd = cmd_camera_place(
-            "editor-cam",
-            self.model.cam.position,
-            self.model.cam.yaw_deg,
-            self.model.cam.pitch_deg,
-            exists,
-        );
-        self.model.cam_dirty = false;
-        self.send_raw(&cmd, false);
-        self.request_shot();
-    }
-
-    pub fn fly_cam(&mut self, fwd_amt: f32, right_amt: f32, up_amt: f32) {
-        self.model.free_cam = true;
-        let delta = self
-            .model
-            .cam
-            .forward()
-            .mul(fwd_amt)
-            .add(self.model.cam.right().mul(right_amt))
-            .add(self.model.cam.up().mul(up_amt));
-        self.model.cam.position = self.model.cam.position.add(delta);
-        self.sync_cam_and_shoot();
+    pub fn align_cam_axis(&mut self, yaw_deg: f32, pitch_deg: f32, label: &str) {
+        self.ensure_free_cam();
+        self.model.cam.align_axis(yaw_deg, pitch_deg);
+        self.model.last_info = format!("view: {label}");
+        self.push_cam_wish();
     }
 
     pub fn place_asset_at(&mut self, rel_path: &str, kind: AssetKind, pos: Vec3) {
         let sel = self.model.selection.first().map(String::as_str);
         let cmd = cmd_place_asset(rel_path, kind, pos, sel);
         self.send_edit(&cmd);
-        self.request_shot();
     }
 
     pub fn submit_console(&mut self) {
@@ -324,7 +412,11 @@ pub fn setup(s: &mut AppState, waker: Waker) {
 }
 
 pub fn poll(s: &mut AppState, now: f64, _tx: &mut Tx) -> bool {
+    let t0 = Instant::now();
     let mut dirty = false;
+    let dt = if s.last_poll_secs > 0.0 { (now - s.last_poll_secs).clamp(0.0, 0.05) as f32 } else { 0.0 };
+    s.last_poll_secs = now;
+
     if !s.demo_mode {
         s.model.now_secs = now;
     }
@@ -336,9 +428,54 @@ pub fn poll(s: &mut AppState, now: f64, _tx: &mut Tx) -> bool {
         s.model.asset_filter = s.asset_edit.text.clone();
         dirty = true;
     }
-    let Some(link) = &s.link else { return dirty };
-    let events = link.drain();
-    for ev in events {
+
+    // Drain Viewer events (frame metadata, pick replies, lost stream).
+    let viewer_events = s.viewer.as_ref().map(ViewerHandle::drain).unwrap_or_default();
+    for ev in viewer_events {
+        dirty = true;
+        match ev {
+            ViewerEvent::Opened => {
+                s.model.view_alive = true;
+                s.last_wish = None;
+                s.push_cam_wish();
+            }
+            ViewerEvent::FrameInfo { number, tick, size, eyes, fps, latency_ms } => {
+                s.model.shown_frame = number;
+                s.model.tick = tick.max(s.model.tick);
+                s.model.shown_size = size;
+                s.model.shown_eyes = eyes;
+                s.model.view_fps = fps;
+                if latency_ms > 0.0 { s.model.view_latency_ms = latency_ms; }
+                s.model.view_alive = true;
+            }
+            ViewerEvent::Picked { name, additive } => {
+                if name.is_empty() {
+                    if !additive { s.model.selection.clear(); }
+                } else if additive {
+                    if let Some(pos) = s.model.selection.iter().position(|x| x == &name) {
+                        s.model.selection.remove(pos);
+                    } else {
+                        s.model.selection.push(name);
+                    }
+                } else {
+                    s.model.selection = vec![name];
+                }
+            }
+            ViewerEvent::Lost => {
+                s.model.view_alive = false;
+                if let Some(link) = &s.link {
+                    link.send(LinkReq::RequestView);
+                }
+            }
+            ViewerEvent::Error(e) => {
+                s.model.last_error = e;
+            }
+        }
+    }
+
+    // Drain live-link events.
+    let link_events = s.link.as_ref().map(LinkHandle::drain).unwrap_or_default();
+    for ev in link_events {
         dirty = true;
         match ev {
             LinkEvent::Starting => s.model.conn = ConnState::Starting,
@@ -352,7 +489,14 @@ pub fn poll(s: &mut AppState, now: f64, _tx: &mut Tx) -> bool {
             }
             LinkEvent::Disconnected { why } => {
                 s.model.conn = ConnState::Reconnecting;
+                s.model.view_alive = false;
                 s.model.last_error = why;
+                if let Some(v) = &s.viewer { v.send(ViewerCmd::Close); }
+            }
+            LinkEvent::ViewPath(path) => {
+                if let Some(v) = &s.viewer {
+                    v.send(ViewerCmd::Open(path));
+                }
             }
             LinkEvent::HelpIndex { verbs } => {
                 if !verbs.is_empty() { s.model.verbs = verbs; }
@@ -363,26 +507,86 @@ pub fn poll(s: &mut AppState, now: f64, _tx: &mut Tx) -> bool {
             LinkEvent::Entities { entities, tick } => {
                 s.model.entities = entities;
                 s.model.tick = tick;
+                if let Some(want) = s.initial_select.take() {
+                    if s.model.entities.iter().any(|e| e.name == want) {
+                        s.model.selection = vec![want];
+                    }
+                }
                 s.model.sync_selection();
+            }
+            LinkEvent::EntityPatch { upsert, removed, tick } => {
+                s.model.apply_entity_patch(upsert, removed);
+                s.model.tick = tick;
             }
             LinkEvent::Perf(p) => s.model.push_perf(p),
             LinkEvent::Log(lines) => s.model.logs = lines,
             LinkEvent::Changes(diffs) => s.model.record_diffs(diffs),
             LinkEvent::Console { sent, reply } => s.model.push_console(&sent, &reply),
-            LinkEvent::Error(e) => s.model.last_error = e,
-            LinkEvent::ShotImage { width, height, rgba, ms } => {
-                s.viewport_pixels.set(width, height, rgba);
-                s.model.shot_size = (width, height);
-                s.model.shot_ms = ms;
+            LinkEvent::Info(msg) => {
+                s.model.last_info = msg;
+                s.model.last_error.clear();
             }
+            LinkEvent::Error(e) => s.model.last_error = e,
+            LinkEvent::ShotSaved { ms, .. } => s.model.shot_ms = ms,
             LinkEvent::Thumb { rel_path, width, height, rgba } => {
-                let px = Pixels::from_rgba(width, height, rgba);
-                s.thumbs.insert(rel_path, px);
+                s.thumbs.insert(rel_path, Pixels::from_rgba(width, height, rgba));
             }
         }
     }
+
+    // Smooth, time-based camera flight when keys are held.
+    if s.model.step_camera(dt) {
+        s.push_cam_wish();
+        dirty = true;
+    }
+
+    // Play-mode key forwarding via `play` commands.
+    if s.model.play_mode && now - s.last_play_sent_secs >= 0.22 {
+        let mut moves = Vec::new();
+        let has = |k: &str| s.model.held_keys.contains(k);
+        if has("w") { moves.push("forward"); }
+        if has("s") { moves.push("back"); }
+        if has("a") { moves.push("left"); }
+        if has("d") { moves.push("right"); }
+        if has("shift") && !moves.is_empty() { moves.push("sprint"); }
+        let mut parts = Vec::new();
+        if !moves.is_empty() {
+            parts.push(format!("{} 0.2s", moves.join("+")));
+        }
+        if has(" ") {
+            parts.push("jump".into());
+        }
+        if !parts.is_empty() {
+            s.last_play_sent_secs = now;
+            s.send_play_cmd(&format!("play {}", parts.join(", ")));
+        }
+    }
+
     s.model.prune_changes();
+    let elapsed_ms = t0.elapsed().as_secs_f32() * 1000.0;
+    s.ui_time_ema = if s.ui_time_ema <= 0.0001 {
+        elapsed_ms
+    } else {
+        s.ui_time_ema * 0.85 + elapsed_ms * 0.15
+    };
+    s.model.ui_frame_ms = s.ui_time_ema;
     dirty
+}
+
+fn held_key_name(key: &Key) -> Option<&'static str> {
+    match key {
+        Key::Text(t) => match t.to_ascii_lowercase().as_str() {
+            "w" => Some("w"),
+            "a" => Some("a"),
+            "s" => Some("s"),
+            "d" => Some("d"),
+            "q" => Some("q"),
+            "e" => Some("e"),
+            " " => Some(" "),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -391,6 +595,11 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.key == Key::Escape {
+        s.model.held_keys.clear();
+        if s.model.play_mode {
+            s.toggle_play_mode();
+            return true;
+        }
         if s.renaming.is_some() || s.editing_field.is_some() || s.open_entity_picker.is_some() || s.show_add_comp {
             s.renaming = None;
             s.editing_field = None;
@@ -402,37 +611,73 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             tx.blur();
             return true;
         }
+        s.model.selection.clear();
+        return true;
     }
     if tx.text_focused() {
         return false;
     }
     if ev.is_command('d') {
         if let Some(name) = s.model.selection.first().cloned() {
-            let cmd = crate::model::commands::cmd_copy_entity(&name, Vec3::new(1.5, 0.0, 0.0));
+            let cmd = cmd_copy_entity(&name, Vec3::new(1.5, 0.0, 0.0));
             s.send_edit(&cmd);
             return true;
         }
     }
+    if ev.mods.shift {
+        s.model.held_keys.insert("shift".into());
+    } else {
+        s.model.held_keys.remove("shift");
+    }
+    if s.model.play_mode {
+        if let Some(k) = held_key_name(&ev.key) {
+            s.model.held_keys.insert(k.into());
+            return true;
+        }
+        return false;
+    }
+    // Fly movement while holding keys (WASD/QE always fly smoothly when right-mouse held,
+    // or in free-cam mode when not pressing single-letter gizmo shortcuts).
+    if s.model.cam_looking {
+        if let Some(k) = held_key_name(&ev.key) {
+            if k != " " {
+                s.model.held_keys.insert(k.into());
+                return true;
+            }
+        }
+    }
     match &ev.key {
-        Key::Up => {
-            if ev.mods.shift { s.fly_cam(0.0, 0.0, 0.6); } else { s.fly_cam(0.8, 0.0, 0.0); }
-            true
-        }
-        Key::Down => {
-            if ev.mods.shift { s.fly_cam(0.0, 0.0, -0.6); } else { s.fly_cam(-0.8, 0.0, 0.0); }
-            true
-        }
-        Key::Left => { s.fly_cam(0.0, -0.8, 0.0); true }
-        Key::Right => { s.fly_cam(0.0, 0.8, 0.0); true }
         Key::Text(t) => match t.as_str() {
+            "a" | "A" | "s" | "S" | "d" | "D" if s.model.free_cam => {
+                s.model.held_keys.insert(t.to_ascii_lowercase());
+                true
+            }
             " " => { s.toggle_pause(); true }
             "." => { s.send_raw("step 1t", false); true }
             "q" | "Q" => { s.model.gizmo_mode = GizmoMode::Select; true }
             "w" | "W" => { s.model.gizmo_mode = GizmoMode::Move; true }
             "e" | "E" => { s.model.gizmo_mode = GizmoMode::Rotate; true }
             "r" | "R" => { s.model.gizmo_mode = GizmoMode::Scale; true }
+            "x" | "X" => {
+                s.model.gizmo_space = match s.model.gizmo_space {
+                    GizmoSpace::World => GizmoSpace::Local,
+                    GizmoSpace::Local => GizmoSpace::World,
+                };
+                true
+            }
             "g" | "G" => { s.model.snap_enabled = !s.model.snap_enabled; true }
             "f" | "F" => { s.frame_selected(); true }
+            "0" => { s.return_game_cam(); true }
+            "1" => { s.align_cam_axis(if ev.mods.shift { 180.0 } else { 0.0 }, 0.0, if ev.mods.shift { "Back" } else { "Front" }); true }
+            "3" => { s.align_cam_axis(if ev.mods.shift { -90.0 } else { 90.0 }, 0.0, if ev.mods.shift { "Left" } else { "Right" }); true }
+            "7" => { s.align_cam_axis(0.0, if ev.mods.shift { 89.0 } else { -89.0 }, if ev.mods.shift { "Bottom" } else { "Top" }); true }
+            "5" => {
+                s.ensure_free_cam();
+                s.model.cam.toggle_flat();
+                s.model.last_info = if s.model.cam.flat > 0.0 { "projection: flat".into() } else { "projection: perspective".into() };
+                s.push_cam_wish();
+                true
+            }
             "/" => { s.model.left_tab = LeftTab::Things; tx.focus("things-search", true); true }
             ":" => { tx.focus("cmd-input", true); true }
             _ => false,
@@ -450,6 +695,16 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
+pub fn on_key_up(s: &mut AppState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+    if !ev.mods.shift {
+        s.model.held_keys.remove("shift");
+    }
+    if let Some(k) = held_key_name(&ev.key) {
+        return s.model.held_keys.remove(k);
+    }
+    false
+}
+
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
     let mid = row()
         .w_full()
@@ -465,133 +720,8 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
         .h_full()
         .min_h(0.0)
         .fill(theme::WELL)
+        .on_key_up(on_key_up)
         .child(topbar::view(s))
         .child(mid)
         .child(bottom_dock::view(s))
-}
-
-/// Seeds realistic scene data for headless screenshot inspection (`--scene overview|files|tuning|changes|perf`).
-pub fn seed_demo_state(s: &mut AppState) {
-    s.demo_mode = true;
-    s.model.folder = "fixtures/lamp".into();
-    s.model.conn = ConnState::Connected;
-    s.model.latency_ms = 2.0;
-    s.model.tick = 1482;
-    s.model.pace_label = "step".into();
-    s.model.now_secs = 42.0;
-
-    for raw in [
-        "place x5: Where it is, in its parent's space if it has a parent.\n  position: vec3 = 0,0,0 Metres.\n  rotation: quat = 0,0,0\n  scale: vec3 = 1,1,1 (-10000 to 10000)\n  parent: entity = none",
-        "model x3: Something to see.\n  shape: text = \"\" An asset or built-in shape.\n  material: text = \"\"\n  tint: vec4 = 1,1,1,1 (0 to 1)\n  glow: f32 = 0 (0 to 1000)\n  visible: u32 = 1 (0 to 1)",
-        "light x1: A lamp.\n  kind: u32 = 0 (0 to 2)\n  color: vec3 = 1,1,1 (0 to 1)\n  power: f32 = 100 (0 to 200000) Candela or lux.\n  reach: f32 = 10 (0.01 to 1000)\n  angle: f32 = 0.6 (0.01 to 1.55)",
-        "camera x1: An eye.\n  angle: f32 = 1.05 (0.05 to 3)\n  near: f32 = 0.05 (0.001 to 10)\n  rank: i32 = 0",
-        "sky x1: Air, light from the sky, and gravity.\n  hour: f32 = 15 (0 to 24)\n  clouds: f32 = 0.3 (0 to 1)\n  fog: f32 = 0 (0 to 100000)\n  fog_color: vec3 = 0.6,0.7,0.8 (0 to 1)\n  light: f32 = 1 (0 to 10)\n  wind: vec3 = 2,0,0.5 (-100 to 100)\n  gravity: f32 = 9.81 (-100 to 100)",
-        "look x1: The last look of the picture.\n  bloom: f32 = 0.15 (0 to 2)\n  contrast: f32 = 1 (0 to 3)\n  saturation: f32 = 1 (0 to 3)\n  warmth: f32 = 0 (-1 to 1)\n  vignette: f32 = 0.15 (0 to 1)\n  grain: f32 = 0 (0 to 1)",
-        "guard_ai x1: Script-invented patrol behavior.\n  alert: bool = false\n  patrol_speed: f32 = 2.4 (0 to 12)\n  target: entity = none",
-    ] {
-        if let Some(sc) = parse_schema(raw) {
-            s.model.schemas.insert(sc.name.clone(), sc);
-        }
-    }
-
-    s.model.entities = parse_ls_entities(
-        "\
-player: place position=0,1.5,5.5 | camera angle=1.05
-signal-lamp: place position=0,0.4,0 rotation=18,0,0 | model shape=signal-lamp.glb tint=0.25,0.82,0.68,1 glow=1.4 | light color=0.2,0.9,0.72 power=420 reach=12
-beacon-cap: place parent=signal-lamp position=0,1.15,0 scale=0.45,0.2,0.45 | model shape=cylinder
-courtyard: place position=0,-0.5,0 scale=14,1,14 | model shape=box tint=0.24,0.28,0.34,1
-wall-north: place position=0,1.2,-4 scale=10,3.4,0.25 | model shape=box material=tiles
-sentinel: place position=2.6,0,-1.4 | model shape=capsule | guard_ai alert=true patrol_speed=3.1 target=player
-env-sky: sky hour=17.4 clouds=0.42 fog=65 fog_color=0.48,0.56,0.72
-env-look: look bloom=0.28 contrast=1.08 saturation=1.12 warmth=0.14 vignette=0.22",
-    );
-    s.model.selection = vec!["signal-lamp".into()];
-    s.model.select_anchor = Some("signal-lamp".into());
-
-    s.model.assets = vec![
-        AssetEntry { rel_path: "signal-lamp.glb".into(), abs_path: String::new(), name: "signal-lamp.glb".into(), kind: AssetKind::Model, bytes: 182_400 },
-        AssetEntry { rel_path: "garden-stack.png".into(), abs_path: String::new(), name: "garden-stack.png".into(), kind: AssetKind::Image, bytes: 64_120 },
-        AssetEntry { rel_path: "wind-loop.ogg".into(), abs_path: String::new(), name: "wind-loop.ogg".into(), kind: AssetKind::Audio, bytes: 412_900 },
-        AssetEntry { rel_path: "crate.glb".into(), abs_path: String::new(), name: "crate.glb".into(), kind: AssetKind::Model, bytes: 48_300 },
-    ];
-    // Synthetic preview viewport & thumbnail so headless captures show realistic framing.
-    let (w, h) = (640u32, 360u32);
-    let mut px = Vec::with_capacity((w * h * 4) as usize);
-    for y in 0..h {
-        let ny = y as f32 / h as f32;
-        for x in 0..w {
-            let nx = x as f32 / w as f32;
-            let glow = ((nx - 0.48).powi(2) * 5.0 + (ny - 0.46).powi(2) * 4.0).mul_add(-3.2, 0.0).exp();
-            let floor = if ny > 0.56 { 1.0 } else { 0.0 };
-            let r = (18.0 + 38.0 * (1.0 - ny) + glow * 45.0 + floor * 12.0).clamp(0.0, 255.0) as u8;
-            let g = (24.0 + 48.0 * (1.0 - ny) + glow * 135.0 + floor * 14.0).clamp(0.0, 255.0) as u8;
-            let b = (36.0 + 72.0 * (1.0 - ny) + glow * 120.0 + floor * 20.0).clamp(0.0, 255.0) as u8;
-            px.extend_from_slice(&[r, g, b, 255]);
-        }
-    }
-    s.viewport_pixels.set(w, h, px);
-    s.model.shot_size = (w, h);
-    s.model.shot_ms = 24.0;
-
-    // Synthetic tile thumbnail for garden-stack.png.
-    let mut th = Vec::with_capacity(48 * 48 * 4);
-    for y in 0..48u32 {
-        for x in 0..48u32 {
-            let c = ((x / 8) + (y / 8)) % 2 == 0;
-            if c { th.extend_from_slice(&[46, 134, 110, 255]); } else { th.extend_from_slice(&[28, 74, 68, 255]); }
-        }
-    }
-    s.thumbs.insert("garden-stack.png".into(), Pixels::from_rgba(48, 48, th));
-
-    s.model.push_change("builder-ai", "sentinel: guard_ai.patrol_speed 2.4 -> 3.1", "sentinel", Some("set sentinel.guard_ai.patrol_speed=2.4".into()), false);
-    s.model.now_secs = 51.0;
-    s.model.push_change("editor", "set signal-lamp.light.power=420", "signal-lamp", None, true);
-    s.model.now_secs = 55.0;
-    s.model.undo_stack.push("set signal-lamp.light.power=420".into());
-
-    s.model.logs = vec![
-        LogLine { level: LogLevel::Info, text: "loaded signal-lamp.glb (2480 tris, 1 clip: pulse)".into() },
-        LogLine { level: LogLevel::Warn, text: "WARNING sentinel missing collider; falling back to bounds".into() },
-        LogLine { level: LogLevel::Info, text: "shader sky.wgsl reloaded in 18 ms".into() },
-        LogLine { level: LogLevel::Error, text: "ERROR missing audio source 'door-creak.ogg'".into() },
-    ];
-    s.model.push_console("set signal-lamp.light.power=420", "ok");
-    s.model.push_console("ls signal-lamp", "signal-lamp: place rotation=18,0,0 | model shape=signal-lamp.glb | light power=420");
-    s.cmd_edit.text = "set signal-lamp.".into();
-
-    for i in 0..48 {
-        let wave = (i as f32 * 0.27).sin();
-        s.model.push_perf(PerfSample {
-            tick_us: 2400.0 + wave * 900.0 + (i % 7) as f32 * 180.0,
-            budget_us: 16_666.0,
-            systems: vec![
-                ("physics".into(), 1120.0 + wave * 180.0),
-                ("anim".into(), 540.0),
-                ("scripts".into(), 430.0),
-                ("cull".into(), 260.0),
-            ],
-            gpu_ms: 4.8 + (i as f32 * 0.19).cos() * 1.4,
-            resolution: (640, 360),
-            things: 7,
-            clusters: 26,
-            gpu_zones: vec![],
-        });
-    }
-}
-
-pub fn scenes() -> &'static [(&'static str, fn(&mut AppState))] {
-    &[
-        ("overview", seed_demo_state),
-        ("files", |s| {
-            seed_demo_state(s);
-            s.model.left_tab = LeftTab::Files;
-            s.model.bottom_tab = BottomTab::Log;
-        }),
-        ("tuning", |s| {
-            seed_demo_state(s);
-            s.model.right_tab = RightTab::Tuning;
-            s.model.left_tab = LeftTab::Changes;
-            s.model.bottom_tab = BottomTab::Perf;
-        }),
-    ]
 }
