@@ -55,7 +55,8 @@ layout(buffer_reference, scalar) readonly buffer Air {
     // Of the groups of 8 by 8 by 8 of the smoke's cells: three numbers for the indirect dispatch, from 4 on a list of those
     // that this step visits, and then which hold any, for both images and the one between.
     Counts busy;
-    uint busy_from, busy_to, busy_three, pad;
+    uint busy_from, busy_to, busy_three;
+    uint looks;         // how often a ray looks at most
 };
 int air_group(Air a, ivec3 group) {
     ivec3 n = a.size >> 2;

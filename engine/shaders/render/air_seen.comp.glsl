@@ -57,7 +57,7 @@ void main() {
         far = min(far, reach);
         if (far <= near) continue;
         // About one look for each of the smoke's cells, but fewer when there are many.
-        int steps = int(clamp((far - near) / (a.cell * 0.6), 4.0, 72.0));
+        int steps = int(clamp((far - near) / (a.cell * 0.6), 4.0, float(a.looks)));
         float gap = (far - near) / float(steps);
         for (int i = 0; i < steps && through > 0.01; i++) {
             vec3 at = from + way * (near + gap * (float(i) + jitter));

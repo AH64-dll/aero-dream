@@ -116,6 +116,8 @@ impl Show {
             let _ = path.parent().map(std::fs::create_dir_all);
             let _ = std::fs::write(&part, &new).and_then(|_| std::fs::rename(&part, &path));
         }
+        // The first explosion may come before the first picture.
+        library.air(|air| air.power = if gpu.is_fast && !setup.spare { 1.0 } else { 0.0 });
         renderer.library = library;
         let size = match window {
             Some(window) => window.pixels(),

@@ -52,7 +52,8 @@ struct AirData {
     busy_from: u32,
     busy_to: u32,
     busy_three: u32,
-    pad: u32,
+    /// How often a ray looks at most.
+    looks: u32,
 }
 
 // Places in `Live::images`: speed twice, pressure, turns, walls, smoke three times, light, and walls that stay.
@@ -229,7 +230,7 @@ impl Live {
             busy_from: 4 + groups * (1 + self.turn as u32),
             busy_to: 4 + groups * (2 - self.turn as u32),
             busy_three: 4 + groups * 3,
-            pad: 0,
+            looks: 72,
         }
     }
 }
@@ -287,6 +288,7 @@ impl Airs {
         let smokes: Vec<_> = scene.smokes.iter().filter_map(|(e, s)| Some((*e, *s, scene.place(*e, 1.0)?.position))).collect();
         library.air(|plan| {
             plan.sync(&smokes, scene.seconds);
+            plan.power = if c.gpu.is_fast && !spares { 1.0 } else { 0.0 };
             plan.eye = scene.eye(None, part).place.position;
             let old = std::mem::take(&mut self.live);
             for live in old {
@@ -330,6 +332,7 @@ impl Airs {
                     moments.pop_front();
                 }
                 let mut data = live.data(&plan.boxes[i], scene, STEP);
+                data.looks = if plan.power > 0.0 { 140 } else { 72 };
                 data.is_new = std::mem::take(&mut live.is_fresh) as u32;
                 all.push(data);
             }

@@ -56,11 +56,17 @@ pub fn compare(folder: &Path, kept: &Path, keep: bool) -> Result<String, String>
         let name = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
         pictures.insert(name, small(&path)?);
     }
-    let of = |name: &str| if name.ends_with("-norays") { name.to_string() } else { name.split('-').next().unwrap_or(name).to_string() };
+    let of = |name: &str| match name.split_once('-') {
+        Some((_, "norays")) => name.to_string(),
+        // Explosions have finer smoke on fast cards.
+        Some(("street", "integrated" | "rattle")) => "street-small".to_string(),
+        Some((scene, _)) => scene.to_string(),
+        None => name.to_string(),
+    };
     if keep {
         std::fs::create_dir_all(kept).map_err(|e| e.to_string())?;
         let mut count = 0;
-        for (name, colors) in pictures.iter().filter(|p| p.0.ends_with("-fast") || p.0.ends_with("-norays")) {
+        for (name, colors) in pictures.iter().filter(|p| p.0.ends_with("-fast") || p.0.ends_with("-norays") || *p.0 == "street-integrated") {
             let bytes: Vec<u8> = colors.iter().flat_map(|c| [c[0], c[1], c[2], 255.0].map(|v| v.round() as u8)).collect();
             let png = encode_png_rgba8(&RgbaImage { width: SIZE[0] as u32, height: SIZE[1] as u32, pixels: bytes }).map_err(|e| e.to_string())?;
             std::fs::write(kept.join(format!("{}.png", of(name))), png).map_err(|e| e.to_string())?;

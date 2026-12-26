@@ -49,6 +49,8 @@ pub struct Gpu {
     messenger: u64,
     pub name: String,
     pub has_ray_query: bool,
+    /// A graphics card of its own, not a small chip beside the processor.
+    pub is_fast: bool,
     /// Nanoseconds for one step of a GPU timestamp.
     pub(crate) tick: f32,
 }
@@ -139,6 +141,7 @@ struct Candidate {
     name: String,
     family: u32,
     rays: bool,
+    is_fast: bool,
     tick: f32,
     score: i32,
 }
@@ -174,7 +177,7 @@ fn consider(it: &InstanceTable, physical: *mut c_void, prefer: Prefer) -> std::r
             Prefer::Software => 1,
         };
     let rays = RAYS.iter().all(|r| has.iter().any(|h| h == r));
-    Ok(Candidate { physical, name, family, rays, tick: p.limits.timestamp_period, score })
+    Ok(Candidate { physical, name, family, rays, is_fast: kind == Prefer::Fast, tick: p.limits.timestamp_period, score })
 }
 
 impl Gpu {
@@ -266,6 +269,7 @@ impl Gpu {
             messenger,
             name: best.name,
             has_ray_query: best.rays,
+            is_fast: best.is_fast,
             tick: best.tick,
         };
         gpu.start_frames()?;
