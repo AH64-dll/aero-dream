@@ -98,13 +98,13 @@ impl Scene {
         if is_littered {
             self.things.forget(changes);
         }
-        if self.number == 0 || is_littered {
-            // Whoever follows starts again.
+        let others = self.tracks.update(world, is_new_tick, follows, &mut changes.moved);
+        let is_strange = self.things.update(world, &self.tracks, others, changes);
+        if self.number == 0 || is_littered || is_strange {
+            // The shapes have other numbers now: whoever follows starts again.
             static NEXT: AtomicU64 = AtomicU64::new(1);
             self.number = NEXT.fetch_add(1, Ordering::Relaxed);
         }
-        let others = self.tracks.update(world, is_new_tick, follows, &mut changes.moved);
-        self.things.update(world, &self.tracks, others, changes);
         self.collect(world);
         if is_new_tick {
             self.find_cuts();

@@ -65,6 +65,12 @@ impl HeightField {
 
     /// Calls `visit(a, b, c, normal)` for every upward-facing triangle overlapping `query`.
     pub fn query_triangles(&self, query: &Aabb, visit: &mut dyn FnMut(Vec3, Vec3, Vec3, Vec3)) {
+        self.query_coarse(query, usize::MAX, visit);
+    }
+
+    /// The same with larger triangles where more than `most` squares lie side by side: a hall that stands on a
+    /// mountain does not feel each stone, and would take a second to go through them.
+    pub fn query_coarse(&self, query: &Aabb, most: usize, visit: &mut dyn FnMut(Vec3, Vec3, Vec3, Vec3)) {
         if !self.local_bounds.overlaps(query) {
             return;
         }
@@ -76,12 +82,15 @@ impl HeightField {
         let c1 = (((query.max.x + half_x) / self.cell_x).floor() as i32).clamp(0, max_c) as usize;
         let r0 = (((query.min.z + half_z) / self.cell_z).floor() as i32).clamp(0, max_r) as usize;
         let r1 = (((query.max.z + half_z) / self.cell_z).floor() as i32).clamp(0, max_r) as usize;
-        for r in r0..=r1 {
-            for c in c0..=c1 {
+        let step = ((c1 - c0).max(r1 - r0) / most + 1).max(1);
+        // On a grid of its own, so that it stays the same while the body moves.
+        for r in (r0 / step * step..=r1).step_by(step) {
+            for c in (c0 / step * step..=c1).step_by(step) {
+                let (next_c, next_r) = ((c + step).min(self.cols - 1), (r + step).min(self.rows - 1));
                 let p00 = self.vertex(c, r);
-                let p10 = self.vertex(c + 1, r);
-                let p01 = self.vertex(c, r + 1);
-                let p11 = self.vertex(c + 1, r + 1);
+                let p10 = self.vertex(next_c, r);
+                let p01 = self.vertex(c, next_r);
+                let p11 = self.vertex(next_c, next_r);
                 if fmin(fmin(p00.y, p10.y), fmin(p01.y, p11.y)) > query.max.y || fmax(fmax(p00.y, p10.y), fmax(p01.y, p11.y)) < query.min.y {
                     continue;
                 }

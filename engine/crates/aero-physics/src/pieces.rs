@@ -371,7 +371,7 @@ impl Pattern {
         let volume = half.x * half.y * half.z * 8.0;
         let longest = half.x.max(half.y).max(half.z);
         // Larger pieces rather than too many of them. A thin thing has only one layer.
-        let mut size = if cut.size.is_finite() { cut.size.clamp(0.02, longest) } else { longest * 0.25 };
+        let mut size = if cut.size.is_finite() { cut.size.clamp(0.02, longest.max(0.02)) } else { longest * 0.25 };
         let many = |size: f32| [half.x, half.y, half.z].iter().map(|h| (h * 2.0 / size).round().max(1.0)).product::<f32>();
         let mut guard = 0u32;
         while size < longest && guard < 256

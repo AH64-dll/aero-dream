@@ -291,7 +291,8 @@ impl Things {
         self.seen = [0; 5];
     }
 
-    pub fn update(&mut self, world: &World, tracks: &Tracks, others: bool, out: &mut Changes) {
+    /// Whether it had to forget everything, because it is another world.
+    pub fn update(&mut self, world: &World, tracks: &Tracks, others: bool, out: &mut Changes) -> bool {
         self.turn += 1;
         if self.materials.is_empty() {
             self.materials.resize(LAYERS, MaterialData::default());
@@ -325,6 +326,7 @@ impl Things {
         if looks || is_new[3] || is_new[4] || !out.born.is_empty() {
             self.settle(world, out);
         }
+        is_strange
     }
 
     /// Goes through all models.

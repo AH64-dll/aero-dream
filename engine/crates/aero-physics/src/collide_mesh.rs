@@ -165,7 +165,7 @@ pub(crate) fn collide_convex_hf(
     }
     let mut idx = 0u32;
     let mut groups: Vec<MergedGroup> = Vec::with_capacity(2);
-    hf.query_triangles(&local_bb, &mut |v0, v1, v2, tri_n| {
+    hf.query_coarse(&local_bb, 24, &mut |v0, v1, v2, tri_n| {
         idx += 1;
         if let Some(mut m) = convex_triangle(sa, local_pa, local_ra, v0, v1, v2, tri_n, spec, idx) {
             if (-m.normal).dot(tri_n) > 0.65 {
