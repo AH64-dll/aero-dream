@@ -1,24 +1,23 @@
 #version 460
 // What smooth surfaces mirror: one ray for each of their pixels, spread as much as they are rough.
+// mirror_pick.comp says which.
 #include "render/frame.glsl"
 #include "render/bsdf.glsl"
 #include "render/around.glsl"
 #include "render/trace.glsl"
 #include "render/fog.glsl"
-layout(local_size_x = 8, local_size_y = 8) in;
-layout(push_constant, scalar) uniform Push { Frame frame; uint to; } push;
+#include "render/mirror.glsl"
+layout(local_size_x = 64) in;
+layout(push_constant, scalar) uniform Push { Frame frame; Picked picked; uint to; uint pass; } push;
 
 void main() {
     Frame f = push.frame;
-    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-    if (any(greaterThanEqual(pixel, ivec2(f.size)))) return;
+    uint number = gl_GlobalInvocationID.x;
+    if (number >= push.picked.count) return;
+    ivec2 pixel = ivec2(push.picked.at[number] & 0xffffu, push.picked.at[number] >> 16);
     float depth = texelFetch(textures[f.depth], pixel, 0).r;
     vec4 normal_rough = texelFetch(textures[f.normal], pixel, 0);
     float rough = outer_rough(rich_at(f, pixel), normal_rough.w);
-    if (depth <= 0.0 || rough > MIRROR_END) {
-        imageStore(images[push.to], pixel, vec4(0));
-        return;
-    }
     vec2 ndc = (vec2(pixel) + 0.5) / f.size * 2.0 - 1.0;
     vec4 clip = f.inverse_matrix * vec4(ndc, depth, 1);
     vec3 at = clip.xyz / clip.w, v = normalize(f.eye - at), n = normal_rough.xyz, a, b;

@@ -1,6 +1,7 @@
 #version 460
 // Takes the noise out of mirrored light. What a mirror shows moves like a thing behind it, not like its surface.
 #include "render/frame.glsl"
+#include "render/mirror.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(push_constant, scalar) uniform Push { Frame frame; uint came, old, old_far, to; } push;
 
@@ -11,20 +12,26 @@ void main() {
     if (any(greaterThanEqual(pixel, ivec2(f.size)))) return;
     vec4 came = texelFetch(textures[push.came], pixel, 0), normal_rough = texelFetch(textures[f.normal], pixel, 0);
     float rough = outer_rough(rich_at(f, pixel), normal_rough.w);
+    if (came.a < 0.0) came = texelFetch(textures[push.came], picked_of(f, pixel), 0);
     if (came.a <= 0.0) {
         imageStore(images[push.to], pixel, vec4(0));
         return;
     }
     vec3 n = normal_rough.xyz;
+    vec4 clip = f.inverse_matrix * vec4((vec2(pixel) + 0.5) / f.size * 2.0 - 1.0, texelFetch(textures[f.depth], pixel, 0).r, 1);
+    vec3 at = clip.xyz / clip.w;
+    bool is_shared = mirror_shared(f, pixel, rough, dot(normalize(f.eye - at), n));
     float eye = eye_now(f);
     // Rougher surfaces show wider parts of what is far, so their neighbours know the same.
     float radius = rough < 0.08 ? 0.0 : clamp(rough * rough * 220.0 * came.a / (came.a + 2.0), 1.0, 26.0) * clamp(f.size.y / 1080.0, 0.7, 2.0);
+    if (rough > MIRROR_SHARED) radius = max(radius, 3.0);
     float turned = dither(uvec2(pixel), f.number + 5u), weights = 1.0, nearest = came.a;
     vec3 sum = calm(came.rgb, eye), mean = sum, square = sum * sum;
     for (uint i = 0u; i < 10u; i++) {
         // Even a perfect mirror looks around, to know which colours are possible here.
-        vec2 off = disc(i, 10u, turned) * max(radius, 1.5);
+        vec2 off = disc(i, 10u, turned) * max(radius, is_shared ? 3.0 : 1.5);
         ivec2 p = clamp(pixel + ivec2(round(off)), ivec2(0), ivec2(f.size) - 1);
+        if (is_shared) p = picked_of(f, p);
         vec4 c = texelFetch(textures[push.came], p, 0), other = texelFetch(textures[f.normal], p, 0);
         if (c.a <= 0.0) continue;
         float w = pow(max(dot(other.xyz, n), 0.0), 8.0 / max(rough * rough, 0.004)) * exp(-abs(other.w - normal_rough.w) * 20.0);
@@ -39,8 +46,6 @@ void main() {
     mean /= 11.0;
     vec3 spread = sqrt(max(square / 11.0 - mean * mean, vec3(0)));
 
-    vec4 clip = f.inverse_matrix * vec4((vec2(pixel) + 0.5) / f.size * 2.0 - 1.0, texelFetch(textures[f.depth], pixel, 0).r, 1);
-    vec3 at = clip.xyz / clip.w;
     vec2 uv = (vec2(pixel) + 0.5) / f.size;
     vec2 before = uv - texelFetch(textures[f.motion], pixel, 0).xy;
     if (rough < 0.25 && f.flat_height == 0.0) {

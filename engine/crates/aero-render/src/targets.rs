@@ -38,6 +38,8 @@ pub struct Targets {
     /// The picture, ready to be shown.
     pub output: Image,
     pub meter: Buffer,
+    /// Pixels that follow a ray, for one pass after the other.
+    pub picked: Buffer,
     /// Lamps' light that arrives, and all of it.
     pub lamps: [Image; 2],
     /// The same without noise, of this frame and the last one, by turns.
@@ -117,6 +119,7 @@ impl Targets {
         })?;
         let output = gpu.image(&ImageDesc { target: true, ..full })?;
         let meter = gpu.buffer(16, Memory::Gpu)?;
+        let picked = gpu.buffer(16 + 4 * size[0] as u64 * size[1] as u64, Memory::Gpu)?;
         let probes = crate::probes::Probes::new(gpu)?;
         Ok(Targets {
             lamps,
@@ -151,6 +154,7 @@ impl Targets {
             bloom,
             output,
             meter,
+            picked,
             frames: 0,
             before: Mat4::IDENTITY,
             kept: Kept::default(),
@@ -195,5 +199,6 @@ impl Targets {
             gpu.destroy_image(&image);
         }
         gpu.destroy_buffer(&self.meter);
+        gpu.destroy_buffer(&self.picked);
     }
 }

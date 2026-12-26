@@ -48,7 +48,9 @@ float sun_reaches(Frame f, vec3 at) {
 }
 
 // How much of the open sky's light gets to a point in the air, from one probe near it.
-float openness(Frame f, vec3 at, float open, inout uint seed) {
+// `is_guess` if that one wasn't refreshed yet.
+float openness(Frame f, vec3 at, float open, inout uint seed, out bool is_guess) {
+    is_guess = false;
 #ifdef RAYS
     vec3 any_corner = vec3(chance(seed), chance(seed), chance(seed));
     for (uint grid = 0u; grid < 4u; grid++) {
@@ -59,9 +61,11 @@ float openness(Frame f, vec3 at, float open, inout uint seed) {
         f.wanted.at[number] = f.number;
         Probe p = f.probes.at[number];
         uint times = p.place >> 24;
-        if (p.key != probe_key(cell) || times == 0u || times == 255u || f.number - f.wanted.at[number] > 120u) continue;
+        if (p.key != probe_key(cell) || times == 0u) { is_guess = true; continue; }
+        if (times == 255u) continue;
         vec4 r, g, b;
         probe_light(p, r, g, b);
+        is_guess = is_guess || times < 2u;
         return clamp(luminance(vec3(r.x, g.x, b.x)) * 0.282095 / max(open, 1e-6), 0.0, 1.0);
     }
 #endif
@@ -103,7 +107,8 @@ void main() {
     vec3 way = normalize(at - f.eye);
 
     vec3 open = fog_open(f);
-    vec3 light = open * openness(f, at, luminance(open) / max(luminance(f.fog_color), 1e-3), seed);
+    bool is_guess;
+    vec3 light = open * openness(f, at, luminance(open) / max(luminance(f.fog_color), 1e-3), seed, is_guess);
     vec3 sunny = fog_sunny(f, way);
     if (f.sun.y > -0.05 && luminance(sunny) > 0.0) light += sunny * (sun_reaches(f, at) * cloud_shade(f, at));
 
@@ -129,6 +134,8 @@ void main() {
 #endif
         light += f.fog_color * power * (sum / weight * reaches);
     }
-    float count = min(old.a + 1.0, MOST);
-    imageStore(image_volumes[push.to], ivec3(cell), vec4(min(mix(old.rgb, light, 1.0 / count), vec3(3e4)), count));
+    // A guess fills in where nothing is known, and is forgotten in the next frame.
+    if (is_guess && old.a >= 1.0) light = old.rgb;
+    float count = is_guess ? max(old.a, 0.5) : min(old.a + 1.0, MOST);
+    imageStore(image_volumes[push.to], ivec3(cell), vec4(min(mix(old.rgb, light, min(1.0 / count, 1.0)), vec3(3e4)), count));
 }

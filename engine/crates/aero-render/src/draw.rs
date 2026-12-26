@@ -30,7 +30,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const COMPUTE: [&str; 50] = [
+const COMPUTE: [&str; 51] = [
     "render/drawn.comp",
     "render/moved.comp",
     "render/blur.comp",
@@ -51,6 +51,7 @@ const COMPUTE: [&str; 50] = [
     "render/bend.comp",
     "render/spheres.comp",
     "render/mirror.comp",
+    "render/mirror_pick.comp",
     "render/mirror_calm.comp",
     "render/gather_smooth.comp",
     "render/gather.comp",
@@ -167,6 +168,15 @@ struct DrawPush {
 struct To<const N: usize> {
     frame: u64,
     to: [u32; N],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct MirrorPush {
+    frame: u64,
+    picked: u64,
+    to: u32,
+    pass: u32,
 }
 
 #[repr(C)]
@@ -998,8 +1008,15 @@ impl Renderer {
                     from_pair = to_pair;
                 }
             });
-            let (mirror, calm) = (get("render/mirror.comp")?, get("render/mirror_calm.comp")?);
-            c.zone("mirror", |c| c.dispatch(&mirror, &To { frame, to: [targets.mirror[0].storage, 0] }, small));
+            let (mirror_pick, mirror, calm) = (get("render/mirror_pick.comp")?, get("render/mirror.comp")?, get("render/mirror_calm.comp")?);
+            c.zone("mirror", |c| {
+                let push = |pass| MirrorPush { frame, picked: targets.picked.address, to: targets.mirror[0].storage, pass };
+                c.dispatch(&mirror_pick, &push(0), [1, 1, 1]);
+                c.barrier(from, to);
+                c.dispatch(&mirror_pick, &push(1), small);
+                c.barrier(Commands::COMPUTE, Commands::COMPUTE | Commands::INDIRECT);
+                c.dispatch_indirect(&mirror, &push(2), &targets.picked, 0);
+            });
             c.barrier(from, to);
             c.zone("mirror calm", |c| {
                 let [raw, old, new] = [targets.mirror[0].texture, targets.mirror[1 + last].texture, targets.mirror[1 + this].storage];
