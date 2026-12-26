@@ -251,21 +251,27 @@ fn copy(world: &mut World, args: &[String], parts: &mut Vec<Back>) -> Result<Str
         return Err(format!("at most {MOST_COPIES} copies"));
     }
     let step = args.iter().position(|a| a == "by").and_then(|i| args.get(i + 1)).map(String::as_str);
-    let (name, components) = (world.name(from), keep(world, from)?);
-    let base = new.cloned().unwrap_or(if name.starts_with('#') { "copy".to_string() } else { name });
+    let name = world.name(from);
+    let mut at = step.map(|_| world.get(from, "place", "position")).transpose()?;
+    let mut base = new.cloned().unwrap_or(if name.starts_with('#') { "copy".to_string() } else { name });
     let mut names = Vec::new();
-    for i in 1..=count {
+    for _ in 0..count {
         let e = world.spawn(Some(&base));
         parts.push(Back::Despawn(e));
-        fill(world, e, &components)?;
-        for _ in 0..if step.is_some() { i } else { 0 } {
-            assign(world, e, "place", &format!("position+={}", step.unwrap_or("0,0,0")), &mut Vec::new())?;
+        world.copy_onto(from, e);
+        if let (Some(step), Some(at)) = (step, &mut at) {
+            // On from the last one.
+            world.set(e, "place", "position", at)?;
+            assign(world, e, "place", &format!("position+={step}"), &mut Vec::new())?;
+            *at = world.get(e, "place", "position")?;
         }
         for (to, value) in args[1..].iter().filter_map(|a| a.split_once('=')) {
             let (component, field) = to.split_once('.').ok_or(usage)?;
             assign(world, e, component, &format!("{field}={value}"), &mut Vec::new())?;
         }
-        names.push(world.name(e));
+        // The next number is most likely free, so nobody has to look for one.
+        base = world.name(e);
+        names.push(base.clone());
     }
     Ok(match names.len() {
         0 => String::new(),

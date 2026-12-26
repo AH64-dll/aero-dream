@@ -28,6 +28,19 @@ impl World {
         copies
     }
 
+    /// `to` gets everything that `from` has, with the same values.
+    pub fn copy_onto(&mut self, from: Entity, to: Entity) {
+        if !self.is_alive(from) || !self.is_alive(to) || from == to {
+            return;
+        }
+        for table in &mut self.tables {
+            let Some(old) = table.row_of(from.index) else { continue };
+            let new = table.add(to.index);
+            let stride = table.stride();
+            table.words_mut().copy_within(old * stride..(old + 1) * stride, new * stride);
+        }
+    }
+
     /// One number for the entities and then one for each table. Much cheaper than `hash`, and enough to notice where two
     /// computers don't have the same game any more.
     pub fn check(&self) -> Vec<u16> {
