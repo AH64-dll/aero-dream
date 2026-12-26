@@ -40,6 +40,9 @@ pub trait System {
     }
     /// Finishes what is being made in the background, because a picture is about to be taken. Changes only what is seen.
     fn catch_up(&mut self, _world: &mut World, _around: &Around) {}
+    /// Somebody changed the world and no tick follows: show how it looks now, such as the poses of its figures. Changes only
+    /// what is seen, neither the world nor what this system remembers.
+    fn look(&mut self, _world: &World, _around: &Around) {}
     /// See `aero_live::Engine::bring`. `is_first` while the first world is being built beside the running one.
     fn bring(&mut self, _world: &mut World, _command: &str, _is_first: bool) {}
     fn ray(&self, _ask: &RayAsk) -> Option<RayHit> {
@@ -248,6 +251,8 @@ pub struct Game {
     pub(crate) is_first: bool,
     /// A menu stopped time in the last tick.
     is_paused: bool,
+    /// Something was changed since the last tick, see `look`.
+    is_unseen: bool,
     /// What the last pictures cost. The app sets it, and `perf` shows it.
     pub pictures: String,
     pub quit: bool,
@@ -299,6 +304,7 @@ impl Game {
             slots: Default::default(),
             is_first: false,
             is_paused: false,
+            is_unseen: false,
             pictures: String::new(),
             quit: false,
             ahead: [Vec2::ZERO; 2],
@@ -342,6 +348,9 @@ impl Game {
                     break;
                 }
             }
+            if self.is_watched {
+                self.look();
+            }
             return 1.0;
         }
         let Pace::Flow(speed) = self.pace else { return 1.0 };
@@ -352,6 +361,9 @@ impl Game {
             self.debt -= dt;
             self.tick();
             after(&self.world);
+        }
+        if self.is_paused || speed == 0.0 {
+            self.look();
         }
         // Between the last two ticks there is nothing to show while time stands still.
         if self.is_paused { 1.0 } else { self.debt / dt }
@@ -366,6 +378,18 @@ impl Game {
     pub fn settle(&mut self) {
         let Self { systems, world, .. } = self;
         systems.iter_mut().for_each(|s| s.edited(world));
+        self.is_unseen = true;
+    }
+
+    /// Shows what was changed since the last tick, once.
+    pub(crate) fn look(&mut self) {
+        if !std::mem::replace(&mut self.is_unseen, false) {
+            return;
+        }
+        for i in 0..self.systems.len() {
+            let (earlier, rest) = self.systems.split_at_mut(i);
+            rest[0].look(&self.world, &Around::after(earlier, &self.pool, self.clock.dt));
+        }
     }
 
     /// For files that changed on the disk.
@@ -381,6 +405,7 @@ impl Game {
     pub fn catch_up(&mut self) {
         let around = Around::alone(&self.pool, self.clock.dt);
         self.systems.iter_mut().for_each(|s| s.catch_up(&mut self.world, &around));
+        self.look();
     }
 
     /// So that a crash costs less than half a second of the game.
@@ -391,6 +416,7 @@ impl Game {
     }
 
     pub fn tick(&mut self) {
+        self.is_unseen = false;
         self.checkpoint();
         if !self.host_tick() {
             let controls = self.controls();

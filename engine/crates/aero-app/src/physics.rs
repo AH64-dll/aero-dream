@@ -3,7 +3,7 @@ use crate::broken_looks::{broken_name, Ahead};
 use crate::ground::Floor;
 use aero_game::{Around, System};
 use aero_jobs::Pool;
-use aero_math::{sin_cos, Aabb, Quat, Vec2, Vec3, Vec4, PI, TAU};
+use aero_math::{sin_cos, Aabb, Quat, Vec3, PI, TAU};
 use aero_mech::{
     GroundSquare, Mechanics, MeshData, MeshSource, Ragdoll, SolidKind, SolidNear, StillNow, StillSolids,
 };
@@ -408,11 +408,6 @@ impl Physics {
     fn clear(&mut self) {
         let shapes = Shapes { library: self.library.clone(), known: BTreeMap::new() };
         self.mechanics = Mechanics::with_meshes(Box::new(shapes));
-        if !self.library.has(HUMANOID_SHAPE) {
-            if let Err(why) = self.library.put(HUMANOID_SHAPE, &humanoid_shape()) {
-                eprintln!("{HUMANOID_SHAPE}: {why}");
-            }
-        }
         self.show_felled(false);
         self.library.set_broken(std::iter::empty(), false);
         self.library.set_ragdolls(std::iter::empty(), false);
@@ -580,52 +575,6 @@ fn solid(s: &SolidNear) -> Solid {
         SolidKind::Triangle => 4,
     };
     Solid { turn: s.turn, at: s.at, kind, half: s.half, pad: 0.0, velocity: s.velocity, pad2: 0.0, spin: s.spin, pad3: 0.0 }
-}
-
-/// Builds an 11-bone articulated humanoid matching `Ragdoll::humanoid_template(1.0)` rest pose.
-fn humanoid_shape() -> Shape {
-    let mut out = Shape { has_morphs: true, ..Shape::default() };
-    let tmpl = Ragdoll::humanoid_template(1.0);
-    for (bone, spec) in tmpl.iter().enumerate() {
-        let base = out.positions.len() as u32;
-        let (xform_p, xform_q) = (spec.position - Vec3::Y * 0.9, spec.rotation);
-        let add_box = |out: &mut Shape, h: Vec3| {
-            let faces = [
-                (Vec3::X, [Vec3::new(h.x, -h.y, -h.z), Vec3::new(h.x, -h.y, h.z), Vec3::new(h.x, h.y, h.z), Vec3::new(h.x, h.y, -h.z)]),
-                (-Vec3::X, [Vec3::new(-h.x, -h.y, h.z), Vec3::new(-h.x, -h.y, -h.z), Vec3::new(-h.x, h.y, -h.z), Vec3::new(-h.x, h.y, h.z)]),
-                (Vec3::Y, [Vec3::new(-h.x, h.y, h.z), Vec3::new(h.x, h.y, h.z), Vec3::new(h.x, h.y, -h.z), Vec3::new(-h.x, h.y, -h.z)]),
-                (-Vec3::Y, [Vec3::new(-h.x, -h.y, -h.z), Vec3::new(h.x, -h.y, -h.z), Vec3::new(h.x, -h.y, h.z), Vec3::new(-h.x, -h.y, h.z)]),
-                (Vec3::Z, [Vec3::new(-h.x, -h.y, h.z), Vec3::new(h.x, -h.y, h.z), Vec3::new(h.x, h.y, h.z), Vec3::new(-h.x, h.y, h.z)]),
-                (-Vec3::Z, [Vec3::new(h.x, -h.y, -h.z), Vec3::new(-h.x, -h.y, -h.z), Vec3::new(-h.x, h.y, -h.z), Vec3::new(h.x, h.y, -h.z)]),
-            ];
-            for (n, quad) in faces {
-                let first = out.positions.len() as u32;
-                let wn = (xform_q * n).normalize();
-                for p in quad {
-                    out.positions.push(xform_p + xform_q * p);
-                    out.normals.push(wn);
-                    out.uvs.push(Vec2::ZERO);
-                    out.colors.push(Vec4::ONE);
-                    out.joints.push([bone as u16, 0, 0, 0]);
-                    out.weights.push(Vec4::new(1.0, 0.0, 0.0, 0.0));
-                }
-                out.triangles.push([first, first + 1, first + 2]);
-                out.triangles.push([first, first + 2, first + 3]);
-            }
-        };
-        let half = spec.shape.local_bounds().half();
-        let tint = match bone {
-            0 => Vec4::new(0.25, 0.3, 0.45, 1.0),
-            1 => Vec4::new(0.75, 0.32, 0.18, 1.0),
-            2 => Vec4::new(0.92, 0.78, 0.65, 1.0),
-            _ => Vec4::new(0.35, 0.45, 0.62, 1.0),
-        };
-        add_box(&mut out, half);
-        for c in &mut out.colors[base as usize..] {
-            *c = tint;
-        }
-    }
-    out
 }
 
 impl System for Physics {
@@ -828,13 +777,7 @@ mod tests {
     }
 
     #[test]
-    fn humanoid_has_eleven_bones_and_nav_queries_far_terrain() {
-        let library = Library::default();
-        library.put(HUMANOID_SHAPE, &humanoid_shape()).unwrap();
-        let model = library.get(HUMANOID_SHAPE, true).unwrap().unwrap();
-        assert_eq!(model.cooked.nodes().len(), 12);
-        assert_eq!(model.cooked.parts().len(), 11);
-        assert!(model.cooked.parts().iter().enumerate().all(|(i, p)| p.node_index as usize == i + 1));
+    fn ways_reach_far_land() {
         let (mechanics, ways) = (Mechanics::new(), Ways::default());
         let snap = WaysNow {
             still: ways.still.now(&mechanics),
@@ -856,6 +799,7 @@ mod tests {
 
     #[test]
     fn steps_are_foreseen_as_they_come() {
+        use aero_math::Vec2;
         use aero_world::Value;
         let mut world = World::new();
         aero_script::engine_schemas().into_iter().chain(aero_mech::mech_schemas()).for_each(|s| drop(world.define(s)));

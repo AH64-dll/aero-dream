@@ -226,7 +226,6 @@ fn custom_humanoid_and_quadruped_register_and_tick() {
     }
     let lib = Library::default();
     let mut pb = Playback::new(lib.clone());
-    assert!(lib.has("humanoid"), "Playback::new must register smooth SDF humanoid");
 
     let t_place = world.table_number("place").unwrap();
     let t_model = world.table_number("model").unwrap();

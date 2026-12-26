@@ -18,7 +18,7 @@ pub struct Answer {
 
 /// Verbs that need no running game, with their help.
 const OWN: [(&str, &str); 6] = [
-    ("open", "open [FOLDER] [window] - starts the game, builds its code first. Without window nobody sees it but you"),
+    ("open", "open [FOLDER] [window] [gpu=fast|integrated] - starts the game, builds its code first. Without window nobody sees it but you"),
     ("new", "new FOLDER - a small game to begin with"),
     ("code", "code - builds FOLDER/code/lib.rs and swaps it into the running game. help code: how to write it"),
     ("import", "import FILE [NAME] - copies a file into the game's folder. Files that change there are loaded again"),
@@ -164,11 +164,12 @@ impl Agent {
         match verb {
             "open" => {
                 let window = words.contains(&"window");
-                let folder = words.iter().filter(|w| **w != "window").copied().collect::<Vec<_>>().join(" ");
+                let gpu = words.iter().find_map(|w| w.strip_prefix("gpu="));
+                let folder = words.iter().filter(|w| **w != "window" && !w.starts_with("gpu=")).copied().collect::<Vec<_>>().join(" ");
                 if !folder.is_empty() {
                     self.game = Some(std::fs::canonicalize(&folder).map_err(|e| format!("{folder}: {e}"))?);
                 }
-                self.open(window)
+                self.open(window, gpu)
             }
             "new" => {
                 let folder = words.join(" ");
@@ -219,7 +220,7 @@ impl Agent {
         }
     }
 
-    fn open(&self, window: bool) -> Result<String, String> {
+    fn open(&self, window: bool, gpu: Option<&str>) -> Result<String, String> {
         let game = self.folder()?;
         if self.is_running() {
             return Ok("it runs already".into());
@@ -236,7 +237,7 @@ impl Agent {
         if !window {
             command.arg("--hidden");
         }
-        if let Ok(gpu) = std::env::var("AERO_GPU") {
+        if let Some(gpu) = gpu.map(str::to_string).or_else(|| std::env::var("AERO_GPU").ok()) {
             command.args(["--gpu", &gpu]);
         }
         if code::exists(game) {

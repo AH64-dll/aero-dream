@@ -96,6 +96,8 @@ impl<'a> Commands<'a> {
     /// Work in `to` waits for earlier work in `from` and sees what it wrote.
     pub fn barrier(&mut self, from: u64, to: u64) {
         let (read, write) = (vk::ACCESS_2_MEMORY_READ_BIT, vk::ACCESS_2_MEMORY_WRITE_BIT);
+        // Without rays nothing is built for them, and their stage may not even be named.
+        let to = if self.gpu.has_ray_query { to } else { to & !Self::RAYS };
         let one = vk::MemoryBarrier2 {
             src_stage_mask: from,
             src_access_mask: write,

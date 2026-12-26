@@ -193,11 +193,8 @@ impl Rig {
         if is_world {
             self.start(m, pose);
             self.finish(m, pose);
-            if pose.world.len() == transforms.len() + 1 {
-                pose.world.iter_mut().skip(1).zip(transforms).for_each(|(dst, src)| *dst = src.matrix());
-            } else {
-                pose.world.iter_mut().zip(transforms).for_each(|(dst, src)| *dst = src.matrix());
-            }
+            // Joint `i` is node `i + 1`. A body may lack the last ones, such as the hair of a bald one.
+            pose.world.iter_mut().skip(1).zip(transforms).for_each(|(dst, src)| *dst = src.matrix());
         } else {
             self.start(m, pose);
             let n = pose.local.len().min(transforms.len());
@@ -229,5 +226,36 @@ impl Rig {
     pub fn weights<'a>(&self, part: &CookedPart, pose: &'a Pose) -> &'a [f32] {
         let first = self.weights[part.node_index as usize].1 as usize;
         &pose.weights[first..first + part.morph_count as usize]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A body with fewer joints than the pose has, such as a bald one, whose last joint moves hair.
+    #[test]
+    fn a_joint_moves_its_own_node() {
+        let mut shape = crate::Shape::default();
+        for j in 0..3u16 {
+            for corner in [Vec3::ZERO, Vec3::X, Vec3::Y] {
+                shape.positions.push(corner + Vec3::Z * j as f32);
+                shape.normals.push(Vec3::Z);
+                shape.uvs.push(aero_math::Vec2::ZERO);
+                shape.joints.push([j, 0, 0, 0]);
+                shape.weights.push(aero_math::Vec4::new(1.0, 0.0, 0.0, 0.0));
+            }
+            shape.triangles.push([j as u32 * 3, j as u32 * 3 + 1, j as u32 * 3 + 2]);
+        }
+        let cooked = aero_assets::cook_shape(&shape, &aero_jobs::Pool::new(1)).unwrap();
+        let (rig, mut pose) = (Rig::new(&cooked).unwrap(), Pose::default());
+        for count in [3, 4] {
+            let moved: Vec<Affine> = (0..count).map(|i| Affine { position: Vec3::splat(i as f32 + 1.0), ..Affine::IDENTITY }).collect();
+            rig.apply_posed(&cooked, &mut pose, &moved, &[], true);
+            assert_eq!(pose.world.len(), 4);
+            for (i, node) in pose.world.iter().skip(1).enumerate() {
+                assert_eq!(node.point(Vec3::ZERO), moved[i].position.extend(1.0));
+            }
+        }
     }
 }

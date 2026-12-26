@@ -9,14 +9,22 @@ use aero_assets::{CookedModelData, NONE_U32};
 use aero_jobs::Pool;
 use aero_math::{Affine, Quat, Vec3};
 use aero_render::{Library, Loaded, Shape};
-use aero_shape::people::{build_body_from_words, is_body_shape, parse_body_spec, BodySpec, QuadKind};
+use aero_shape::people::{build_body_from_words, is_body_shape, parse_body_spec, BodySpec, QuadKind, PMAT_HAIR, PMAT_HEAD};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
 /// Converts a procedural `SkinnedBody` into an `aero_render::Shape` (with continuous cluster LODs).
 pub(crate) fn body_to_shape(words: &str, lod: u8) -> Result<Shape, String> {
-    let body = build_body_from_words(words, lod)?;
+    let mut body = build_body_from_words(words, lod)?;
+    // Heads and hair get their colour from painted pictures, which this shape goes without.
+    if let Ok(BodySpec::Human(spec)) = parse_body_spec(words) {
+        for (part, color) in [(PMAT_HEAD, spec.skin_color), (PMAT_HAIR, spec.hair_color)] {
+            for (t, _) in body.mesh.indices.chunks_exact(3).zip(&body.part_ids).filter(|(_, p)| **p == part as u32) {
+                t.iter().for_each(|v| body.colors[*v as usize] = color.extend(1.0));
+            }
+        }
+    }
     let triangles: Vec<[u32; 3]> = body
         .mesh
         .indices

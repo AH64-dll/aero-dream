@@ -40,7 +40,7 @@ pub(crate) struct Playback {
     pub library: Library,
     waits: bool,
     cache_dir: PathBuf,
-    standin_cooked: Option<Arc<CookedModelData>>,
+    standin_cooked: Option<CookedModelData>,
     pending_cook: BTreeSet<String>,
     cook_tx: Sender<(String, PathBuf)>,
     cook_rx: Receiver<CookDone>,
@@ -87,12 +87,9 @@ impl Playback {
     pub fn with_waits(library: Library, waits: bool) -> Playback {
         let cache_dir = people_cook::people_cache_dir(library.folder());
         let (cook_tx, cook_rx) = spawn_cook_worker();
-        // Pre-register base humanoid stand-in (LOD 2 fast build) so interactive frames never hitch on first spawn.
-        let mut standin_cooked = None;
-        if let Ok(shape) = crate::anim_rig::body_to_shape("humanoid", if waits { 0 } else { 2 }) {
-            let _ = library.put("humanoid", &shape);
-            standin_cooked = library.get("humanoid", true).ok().flatten().map(|l| l.cooked.clone());
-        }
+        // Who is still being made is somebody plain for a moment, so that nothing waits.
+        let standin = || aero_assets::cook_shape(&crate::anim_rig::body_to_shape("humanoid", 2).ok()?, &Pool::new(1)).ok();
+        let standin_cooked = if waits { None } else { standin() };
         Playback {
             library,
             waits,
@@ -142,7 +139,7 @@ impl Playback {
             if !self.library.has(shape) {
                 if let Some(standin) = self.standin_cooked.as_ref() {
                     if matches!(parse_body_spec(shape), Ok(BodySpec::Human(_))) {
-                        let _ = self.library.put_cooked(shape, (**standin).clone(), Vec::new());
+                        let _ = self.library.put_cooked(shape, standin.clone(), Vec::new());
                     }
                 } else if let Ok(fast) = crate::anim_rig::body_to_shape(shape, 2) {
                     let _ = self.library.put(shape, &fast);
@@ -261,10 +258,28 @@ impl System for Playback {
         let follows = self.last_tick.is_some_and(|t| world.tick == t + 1);
         self.last_tick = Some(world.tick);
         self.step_animators(world, dt);
-        let jobs = self.build_jobs(world, around, dt);
+        let (jobs, phases) = self.build_jobs(world, around, dt);
+        for (e, phase, air_time, land_time) in phases {
+            for (field, value) in [("phase", phase), ("air_time", air_time), ("land_time", land_time)] {
+                let _ = world.set(e, "locomotion", field, &Value::F32(value));
+            }
+        }
         self.eval_and_commit(world, around, dt, follows, jobs);
     }
+
+    fn look(&mut self, world: &World, around: &Around) {
+        // As the next tick would see it, and then as if nobody had looked. Whoever was put somewhere else didn't run there.
+        let (pos, yaw) = (std::mem::take(&mut self.last_pos), std::mem::take(&mut self.last_yaw));
+        let (sounds, springs, saved) = (self.sound_state.clone(), self.springs.clone(), self.saved_springs.clone());
+        let (mut jobs, _) = self.build_jobs(world, around, around.dt);
+        jobs.iter_mut().for_each(|j| j.0.lod_skip = false);
+        self.eval_and_commit(world, around, around.dt, false, jobs);
+        (self.last_pos, self.last_yaw, self.sound_state, self.springs, self.saved_springs) = (pos, yaw, sounds, springs, saved);
+    }
 }
+
+/// How far a walk is, seconds in the air and since landing, of one figure after this tick.
+type Phase = (Entity, f32, f32, f32);
 
 impl Playback {
     fn step_animators(&mut self, world: &mut World, dt: f32) {
@@ -334,7 +349,7 @@ impl Playback {
         }
     }
 
-    fn build_jobs(&mut self, world: &mut World, around: &Around, dt: f32) -> Vec<(Job, Option<String>)> {
+    fn build_jobs(&mut self, world: &World, around: &Around, dt: f32) -> (Vec<(Job, Option<String>)>, Vec<Phase>) {
         // Scan attachments once: record which parents need sockets and which hands grip a held prop.
         let mut grip_map: BTreeMap<u32, (f32, f32)> = BTreeMap::new();
         let mut socket_parents: BTreeSet<u32> = BTreeSet::new();
@@ -607,12 +622,7 @@ impl Playback {
             }, mask_name));
         }
 
-        for (e, phase, air_time, land_time) in phase_updates {
-            let _ = world.set(e, "locomotion", "phase", &Value::F32(phase));
-            let _ = world.set(e, "locomotion", "air_time", &Value::F32(air_time));
-            let _ = world.set(e, "locomotion", "land_time", &Value::F32(land_time));
-        }
-        jobs
+        (jobs, phase_updates)
     }
 
     fn eval_and_commit(&mut self, world: &World, around: &Around, dt: f32, follows: bool, jobs: Vec<(Job, Option<String>)>) {

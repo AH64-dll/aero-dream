@@ -17,6 +17,7 @@ pub struct PlaneCollider {
     pub point: Vec3,
     pub normal: Vec3,
 }
+#[derive(Clone)]
 pub struct SpringBoneChain {
     joints: Vec<usize>,
     pub positions: Vec<Vec3>,

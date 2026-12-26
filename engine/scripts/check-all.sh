@@ -26,7 +26,7 @@ part window-rattle env RUN=.aero/bin/aero-run scripts/check-window.sh fast
 # Two programs play one game: the host made by rustc, the guest by Rattle.
 part together env RUN=target/release/aero-run RUN2=.aero/bin/aero-run scripts/check-together.sh fast
 boom=$(for i in {0..11}; do echo "set b${i}_a.blast.go=1"; echo "set b${i}_b.blast.go=1"; done)
-for game in games/chase games/platformer fixtures/scenes/sea fixtures/scenes/mist fixtures/scenes/street fixtures/scenes/hills fixtures/scenes/fog fixtures/scenes/glass fixtures/scenes/tank fixtures/scenes/figures fixtures/scenes/shapes fixtures/scenes/marks fixtures/scenes/materials fixtures/scenes/lens fixtures/scenes/drawn fixtures/scenes/lamps2d fixtures/scenes/town fixtures/scenes/weather fixtures/scenes/menu; do
+for game in games/chase games/platformer fixtures/scenes/sea fixtures/scenes/mist fixtures/scenes/street fixtures/scenes/hills fixtures/scenes/fog fixtures/scenes/glass fixtures/scenes/tank fixtures/scenes/figures fixtures/scenes/people fixtures/scenes/shapes fixtures/scenes/marks fixtures/scenes/materials fixtures/scenes/lens fixtures/scenes/drawn fixtures/scenes/lamps2d fixtures/scenes/town fixtures/scenes/weather fixtures/scenes/menu; do
     name=$(basename $game); cp -r $game "$out/$name.game"; rm -rf "$out/$name.game/.aero"
     more=""; [ "$name" = street ] && more=$boom
     [ "$name" = drawn ] && more="set sun.look.bands=3 sun.look.line=2 sun.look.pixels=200 sun.look.shake=0.5"
