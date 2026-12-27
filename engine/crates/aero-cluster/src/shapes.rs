@@ -5,10 +5,11 @@ use std::f32::consts::{PI, TAU};
 
 pub const BUILT_IN: [&str; 7] = ["box", "sphere", "capsule", "cylinder", "cone", "plane", "wedge"];
 
+/// Such a shape, also under the names that others have for it.
 pub fn make(name: &str) -> Option<Shape> {
     Some(match name {
-        "box" => cube(),
-        "sphere" => turned(&arc(0.0, 0.5, 24, 0.0, PI), 48),
+        "box" | "cube" => cube(),
+        "sphere" | "ball" => turned(&arc(0.0, 0.5, 24, 0.0, PI), 48),
         "capsule" => {
             let mut line = arc(0.25, 0.25, 12, 0.0, PI * 0.5);
             line.extend(arc(-0.25, 0.25, 12, PI * 0.5, PI));
@@ -31,12 +32,12 @@ pub fn make(name: &str) -> Option<Shape> {
             line(&mut s, &[(Vec2::new(0.5, -0.5), down), (Vec2::new(0.0, -0.5), down)], 48);
             s
         }
-        "plane" => {
+        "plane" | "quad" => {
             let mut s = Shape::default();
             face(&mut s, Vec3::ZERO, Vec3::X * 0.5, Vec3::Z * -0.5);
             s
         }
-        "wedge" => wedge(),
+        "wedge" | "ramp" => wedge(),
         _ => return None,
     })
 }

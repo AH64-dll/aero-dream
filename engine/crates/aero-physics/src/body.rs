@@ -135,8 +135,9 @@ pub struct BodyStore {
     /// Awake dynamic and kinematic body indices maintained in O(1) (rebuilt on load).
     pub(crate) awake_list: Vec<u32>,
     pub(crate) awake_pos: Vec<u32>,
-    /// Set whenever a static/sleeping proxy changes, forcing SAP static cache rebuild.
-    pub(crate) static_dirty: bool,
+    /// What came, went, fell asleep, woke up or was put elsewhere since the last search for pairs.
+    pub(crate) changed: Vec<u32>,
+    pub(crate) is_all_changed: bool,
 }
 
 impl BodyStore {
@@ -301,7 +302,7 @@ impl BodyStore {
         if self.is_dynamic(i) || self.kind[i] == BodyKind::Kinematic as u8 {
             self.add_awake(i);
         } else {
-            self.static_dirty = true;
+            self.note(i);
         }
         BodyId { index: idx, gen: self.gen[i] }
     }
@@ -328,6 +329,15 @@ impl BodyStore {
         )
     }
 
+    /// Tells the search for pairs that this body isn't where or how it was.
+    pub(crate) fn note(&mut self, i: usize) {
+        if self.changed.len() > self.alive.len() + 1024 {
+            self.is_all_changed = true;
+            self.changed.clear();
+        }
+        self.changed.push(i as u32);
+    }
+
     #[inline]
     pub(crate) fn add_awake(&mut self, i: usize) {
         if i >= self.awake_pos.len() {
@@ -336,7 +346,7 @@ impl BodyStore {
         if self.awake_pos[i] == u32::MAX {
             self.awake_pos[i] = self.awake_list.len() as u32;
             self.awake_list.push(i as u32);
-            self.static_dirty = true;
+            self.note(i);
         }
     }
 
@@ -354,7 +364,7 @@ impl BodyStore {
                 self.awake_pos[last as usize] = pos;
             }
             self.awake_pos[i] = u32::MAX;
-            self.static_dirty = true;
+            self.note(i);
         }
     }
 
@@ -371,7 +381,7 @@ impl BodyStore {
                 self.awake_list.push(i as u32);
             }
         }
-        self.static_dirty = true;
+        self.is_all_changed = true;
     }
 
     pub fn wake(&mut self, i: usize) {

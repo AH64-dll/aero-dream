@@ -38,8 +38,7 @@ impl World {
         self.active_bodies.extend_from_slice(&self.bodies.awake_list);
         self.active_bodies.sort_unstable();
         self.active_flags.resize(n, false);
-        self.sap_bounds.resize(n, Aabb::EMPTY);
-        self.sap_known.resize(n, u32::MAX);
+        self.bounds.resize(n, Aabb::EMPTY);
         self.body_nonconvex.resize(n, 0);
         let spec = self.settings.speculative_distance;
 
@@ -63,15 +62,11 @@ impl World {
             return tim;
         }
 
-        // 1. Broadphase: update bounds ONLY for active bodies (+ dirty statics), then SAP.
+        // 1. Broadphase: update bounds ONLY for active bodies and find what overlaps.
         let t_bp = Instant::now();
-        if self.bodies.static_dirty {
-            self.sap.mark_static_dirty();
-            self.bodies.static_dirty = false;
-        }
         let act_slice = &self.active_bodies;
         let (bodies, shapes) = (&self.bodies, &self.shapes);
-        let bounds_ptr = SyncMutPtr(self.sap_bounds.as_mut_ptr());
+        let bounds_ptr = SyncMutPtr(self.bounds.as_mut_ptr());
         let grain_b = if act_slice.len() >= 512 { 256 } else { 512 };
         pool.run(act_slice.len(), grain_b, &|range| {
             for k in range {
@@ -85,7 +80,9 @@ impl World {
                 unsafe { *bounds_ptr.get().add(i) = bb; }
             }
         });
-        let pf = crate::sap_grid::PairFilter {
+        let mut changed = std::mem::take(&mut self.bodies.changed);
+        let which = (!std::mem::take(&mut self.bodies.is_all_changed)).then_some(&mut changed);
+        let pf = crate::broad::PairFilter {
             alive: &self.bodies.alive,
             kind: &self.bodies.kind,
             flags: &self.bodies.flags,
@@ -94,26 +91,9 @@ impl World {
             ignore_group: &self.bodies.ignore_group,
             weld_root: &self.weld_root,
         };
-        let used_grid = self.active_bodies.len() >= 1024;
-        self.sap.collect_pairs_filtered(
-            pool,
-            pf,
-            &self.active_flags,
-            &self.active_bodies,
-            &self.sap_bounds,
-            &mut self.candidate_pairs,
-        );
-        if !used_grid {
-            let mut keep_p = 0usize;
-            for idx in 0..self.candidate_pairs.len() {
-                let (a, b) = self.candidate_pairs[idx];
-                if self.pair_allowed(a as usize, b as usize) {
-                    self.candidate_pairs[keep_p] = (a, b);
-                    keep_p += 1;
-                }
-            }
-            self.candidate_pairs.truncate(keep_p);
-        }
+        self.broad.pairs(pool, pf, &self.active_flags, &self.active_bodies, &self.bounds, which, &mut self.candidate_pairs);
+        changed.clear();
+        self.bodies.changed = changed;
         tim.broadphase_ms = t_bp.elapsed().as_secs_f64() * 1000.0;
 
         // 2. Match candidate pairs against previous cache (O(N+M) sorted scan); pose checks
@@ -705,11 +685,11 @@ impl World {
             }));
             self.tree.rebuild_incremental(16);
         } else {
-            // Reuse `sap_bounds` (already computed in broadphase) and widen lookahead to avoid churn.
-            let sap_b = &self.sap_bounds;
-            let moved = self.active_bodies.iter().filter(|i| sap_b[**i as usize].min.x <= sap_b[**i as usize].max.x);
+            // The bounds of the search for pairs do as well. Looking further ahead avoids changes.
+            let bounds = &self.bounds;
+            let moved = self.active_bodies.iter().filter(|i| bounds[**i as usize].min.x <= bounds[**i as usize].max.x);
             self.tree.update_many_no_shrink(moved.map(|i| {
-                (bodies.proxy[*i as usize], sap_b[*i as usize], bodies.vel(*i as usize) * (dt * 16.0))
+                (bodies.proxy[*i as usize], bounds[*i as usize], bodies.vel(*i as usize) * (dt * 16.0))
             }));
         }
         tim.tree_update_ms = t_tree.elapsed().as_secs_f64() * 1000.0;
@@ -717,7 +697,7 @@ impl World {
         // 9. Partial island sleeping update (strictly over active bodies).
         let t_sl = Instant::now();
         if self.settings.enable_sleeping {
-            if self.islands.update_sleeping(
+            self.islands.update_sleeping(
                 &mut self.bodies,
                 &self.active_bodies,
                 &self.sleep_edges,
@@ -726,9 +706,7 @@ impl World {
                 self.settings.sleep_linear_speed,
                 self.settings.sleep_angular_speed,
                 self.settings.sleep_time,
-            ) {
-                self.sap.mark_static_dirty();
-            }
+            );
             if has_welds {
                 self.sync_weld_sleep();
             }

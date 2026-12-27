@@ -636,24 +636,21 @@ impl World {
         let n = self.bodies.len();
         self.body_nonconvex.clear();
         self.body_nonconvex.resize(n, 0);
-        self.sap_bounds.clear();
-        self.sap_bounds.resize(n, Aabb::EMPTY);
-        self.sap_known.clear();
-        self.sap_known.resize(n, u32::MAX);
+        self.bounds.clear();
+        self.bounds.resize(n, Aabb::EMPTY);
         for i in 0..n {
             if !self.bodies.alive[i] { continue; }
             if let Some(shape) = self.shape(self.bodies.shape[i]) {
                 let nc = u8::from(!shape.is_convex());
                 let bb = shape.world_bounds(self.bodies.pos(i), self.bodies.rot(i));
                 self.body_nonconvex[i] = nc;
-                self.sap_bounds[i] = bb.grow(self.settings.speculative_distance);
+                self.bounds[i] = bb.grow(self.settings.speculative_distance);
                 let proxy = self.tree.insert(bb, i as u32);
                 self.bodies.proxy[i] = proxy;
             }
             self.bodies.update_world_inertia(i);
         }
         self.bodies.rebuild_awake();
-        self.sap.mark_static_dirty();
     }
 
     /// Exact deterministic 64-bit hash covering all simulation state for replay checks.

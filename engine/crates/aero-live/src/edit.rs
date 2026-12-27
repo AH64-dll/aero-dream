@@ -214,6 +214,14 @@ fn add(world: &mut World, args: &[String], parts: &mut Vec<Back>) -> Result<Stri
     let Some((name, rest)) = args.split_first() else {
         return Err("add what? For example: add box-1 place position=0,2,0 model shape=box body".into());
     };
+    // `add place position=0,1,0 model shape=box`: somebody forgot the name, or doesn't care. It is a new thing each time.
+    let is_field = |word: &String| word.split_once('=').is_some_and(|(f, _)| world.table(name).is_ok_and(|t| t.schema().field(our_name(world, name, f)).is_ok()));
+    if world.lookup(name).is_none() && rest.first().is_some_and(is_field) {
+        let shape = args.iter().find_map(|w| w.strip_prefix("shape=")).map(|s| s.trim_matches(['"', '\'']));
+        let word: String = shape.unwrap_or(name).chars().take_while(|c| c.is_alphanumeric()).collect();
+        let named: Vec<String> = std::iter::once(format!("{}+", if word.is_empty() { name } else { &word })).chain(args.iter().cloned()).collect();
+        return add(world, &named, parts);
+    }
     let new = name.strip_suffix('+');
     let name = new.unwrap_or(name);
     if name.contains(|c| c == '.' || c == '=' || c == '*') {

@@ -5,7 +5,7 @@ use crate::collide::Manifold;
 use crate::color::{GraphColorer, PARALLEL_COLORS};
 use crate::island::IslandSolver;
 use crate::joint::{JointDesc, JointKind, JointSlot};
-use crate::sap::SapBroadphase;
+use crate::broad::Broad;
 use crate::shape::Shape;
 use crate::solver_wide::{ContactConstraint, ManifoldGroup, WideManifold8};
 use crate::tree::{DynamicTree, NULL_NODE};
@@ -99,13 +99,11 @@ pub struct World {
     // Reusable per-step scratch buffers so settled steps perform zero heap allocations.
     pub(crate) active_bodies: Vec<u32>,
     pub(crate) active_flags: Vec<bool>,
-    pub(crate) sap_bounds: Vec<Aabb>,
-    /// The generation of the body that a bound was made for, while that body lies still.
-    pub(crate) sap_known: Vec<u32>,
+    pub(crate) bounds: Vec<Aabb>,
     /// Pairs with contacts in many places, and those contacts.
     pub(crate) wide_pairs: Vec<u32>,
     pub(crate) wide_results: Vec<Vec<crate::collide::Manifold>>,
-    pub(crate) sap: SapBroadphase,
+    pub(crate) broad: Broad,
     pub(crate) candidate_pairs: Vec<(u32, u32)>,
     pub(crate) cand_reuse: Vec<i32>,
     pub(crate) cand_prev: Vec<i32>,
@@ -170,11 +168,10 @@ impl World {
             impacts: Vec::new(),
             active_bodies: Vec::new(),
             active_flags: Vec::new(),
-            sap_bounds: Vec::new(),
-            sap_known: Vec::new(),
+            bounds: Vec::new(),
             wide_pairs: Vec::new(),
             wide_results: Vec::new(),
-            sap: SapBroadphase::new(),
+            broad: Broad::default(),
             candidate_pairs: Vec::new(),
             cand_reuse: Vec::new(),
             cand_prev: Vec::new(),
@@ -281,17 +278,13 @@ impl World {
             self.body_nonconvex.resize(i + 1, 0);
         }
         self.body_nonconvex[i] = nonconvex;
-        if i >= self.sap_known.len() {
-            self.sap_known.resize(i + 1, u32::MAX);
-        }
-        self.sap_known[i] = u32::MAX;
-        if i >= self.sap_bounds.len() {
-            self.sap_bounds.resize(i + 1, Aabb::EMPTY);
+        if i >= self.bounds.len() {
+            self.bounds.resize(i + 1, Aabb::EMPTY);
         }
         self.weld_ensure_len(i + 1);
         self.weld_root[i] = 0;
         self.still_ticks[i] = 0;
-        self.sap_bounds[i] = bounds.grow(self.settings.speculative_distance);
+        self.bounds[i] = bounds.grow(self.settings.speculative_distance);
         let proxy = self.tree.insert(bounds, id.index);
         self.bodies.proxy[i] = proxy;
         self.bodies.update_world_inertia(i);
@@ -306,8 +299,7 @@ impl World {
         }
         let extra = descs.len();
         self.body_nonconvex.reserve(extra);
-        self.sap_known.reserve(extra);
-        self.sap_bounds.reserve(extra);
+        self.bounds.reserve(extra);
         for desc in descs {
             out.push(self.add_body(*desc)?);
         }
@@ -339,7 +331,7 @@ impl World {
             }
             self.bodies.alive[i] = false;
             self.bodies.remove_awake(i);
-            self.bodies.static_dirty = true;
+            self.bodies.note(i);
             self.bodies.free_list.push(id.index);
             (gone[i], any) = (true, true);
         }
@@ -416,10 +408,7 @@ impl World {
         }
         let i = id.index as usize;
         self.break_weld_of(i);
-        if let Some(known) = self.sap_known.get_mut(i) {
-            *known = u32::MAX;
-        }
-        self.bodies.static_dirty = true;
+        self.bodies.note(i);
         let q = rot.normalize();
         let disp = pos - self.bodies.pos(i);
         self.bodies.px[i] = pos.x; self.bodies.py[i] = pos.y; self.bodies.pz[i] = pos.z;
@@ -428,8 +417,8 @@ impl World {
         self.bodies.update_world_inertia(i);
         if let Some(shape) = self.shape(self.bodies.shape[i]) {
             let bb = shape.world_bounds(pos, q);
-            if i < self.sap_bounds.len() {
-                self.sap_bounds[i] = bb.grow(self.settings.speculative_distance);
+            if i < self.bounds.len() {
+                self.bounds[i] = bb.grow(self.settings.speculative_distance);
             }
             self.tree.update(self.bodies.proxy[i], bb, disp);
         }

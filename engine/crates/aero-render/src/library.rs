@@ -192,7 +192,8 @@ impl Library {
             let somebody = maker.filter(|_| file.is_none()).and_then(|make| make(name));
             rough.extend(somebody.is_some().then(|| name.to_string()));
             // What a file is called comes before the ready-made things, so that a game can have its own chair.
-            let new = match (aero_cluster::shapes::make(name).or(somebody), file) {
+            let built_in = aero_cluster::shapes::make(name).filter(|_| file.is_none() || crate::BUILT_IN.contains(&name));
+            let new = match (built_in.or(somebody), file) {
                 (Some(shape), _) => ready(loaded(&shape, 1, pool))?,
                 (None, Some(file)) => Known { is_words: false, file: Some(file), model: None, textures: Vec::new(), trouble: None },
                 (None, None) => match (aero_assets::cook_words(name, pool), &mut *assets) {
