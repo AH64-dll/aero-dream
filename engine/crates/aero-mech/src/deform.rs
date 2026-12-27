@@ -3,7 +3,7 @@
 use crate::components::{Cloth, RagdollRig, Rope};
 use crate::Mechanics;
 use aero_math::{Quat, Ray, Vec3};
-use aero_physics::{PbdSystem, QueryFilter, Ragdoll};
+use aero_physics::{Build, PbdSystem, QueryFilter, Ragdoll, RagdollBone};
 use aero_script::{row_of, rows, Component, Place};
 use aero_world::{Entity, Value, World};
 
@@ -52,6 +52,15 @@ pub struct Fallen {
     /// The middle of its walker is so high above its feet.
     pub half: f32,
     pub poses: Vec<(Vec3, Quat)>,
+}
+
+/// How somebody of these words is built.
+pub type BuildOf = Option<fn(&str) -> Option<Build>>;
+
+/// The bodies that somebody falls with.
+pub(crate) fn limbs_of(build_of: BuildOf, world: &World, index: u32, scale: f32) -> Vec<RagdollBone> {
+    let words = row_of::<aero_script::Model>(world, index).map_or("", |m| world.texts.get(m.shape));
+    Ragdoll::humanoid(&build_of.and_then(|of| of(words)).unwrap_or_default(), scale)
 }
 
 impl Mechanics {
@@ -169,7 +178,7 @@ impl Mechanics {
                 continue;
             }
             let scale = if rg.scale.is_finite() { rg.scale.clamp(0.1, 20.0) } else { 1.0 };
-            let tmpl = Ragdoll::humanoid_template(scale);
+            let tmpl = limbs_of(self.build_of, world, ea.index, scale);
             let ig = (ea.index + 1) | 0x4000_0000;
             let walker_info = self.walker_slots.get(ea.index as usize)
                 .filter(|w| w.active && w.entity_gen == ea.generation);

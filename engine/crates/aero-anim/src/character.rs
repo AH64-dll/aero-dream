@@ -59,9 +59,8 @@ pub fn body_from_ragdoll(large: &[(Quat, Vec3)], anchors: &[Vec3; HUMANOID_BONES
     if large.len() != RAGDOLL_BONES.len() {
         return large.to_vec();
     }
-    let hips = large[0].0 * Vec3::new(0.0, 0.019, 0.0) + large[0].1;
     let mut held = [(Quat::IDENTITY, Vec3::ZERO); 11];
-    held[0] = (large[0].0, hips - large[0].0 * anchors[H_PELVIS]);
+    held[0] = large[0];
     for (i, (above, joint)) in JOINTS.into_iter().enumerate().skip(1) {
         let at = held[above].0 * anchors[joint] + held[above].1;
         held[i] = (large[i].0, at - large[i].0 * anchors[joint]);

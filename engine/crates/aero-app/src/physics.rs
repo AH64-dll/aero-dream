@@ -5,7 +5,7 @@ use aero_game::{Around, System};
 use aero_jobs::Pool;
 use aero_math::{sin_cos, Aabb, Quat, Vec3, PI, TAU};
 use aero_mech::{
-    GroundSquare, Mechanics, MeshData, MeshSource, Ragdoll, SolidKind, SolidNear, StillNow, StillSolids,
+    GroundSquare, Mechanics, MeshData, MeshSource, SolidKind, SolidNear, StillNow, StillSolids,
 };
 use aero_mech2d::{is_flat_world, Mechanics2D};
 use aero_minds::{Minds, NavGeometry};
@@ -365,7 +365,7 @@ pub(crate) struct Physics {
     last_pattern_count: usize,
     last_had_ragdolls: bool,
     /// Where the bones are of each kind of person that fell.
-    builds: BTreeMap<String, [Vec3; aero_anim::HUMANOID_BONES]>,
+    builds: crate::anim_rig::AllLimbs,
     last_felled_ver: u64,
     felled_quiet: u32,
     pending_props: Vec<crate::soft::PendingProp>,
@@ -375,20 +375,6 @@ pub(crate) struct Physics {
 
 /// How the figures of animation are right now, for physics, in case they fall.
 pub(crate) type Figures = std::rc::Rc<std::cell::RefCell<BTreeMap<u32, aero_mech::FigureNow>>>;
-
-/// The large bones of a figure as bodies of physics, and back.
-pub(crate) fn bodies_of(large: &[(Quat, Vec3)]) -> Vec<(Vec3, Quat)> {
-    let tmpl = Ragdoll::humanoid_template(1.0);
-    large.iter().zip(&tmpl).map(|(&(turn, at), b)| (turn * (b.position - Vec3::Y * 0.9) + at, (turn * b.rotation).normalize())).collect()
-}
-
-pub(crate) fn large_of(bodies: &[(Vec3, Quat)]) -> Vec<(Quat, Vec3)> {
-    let tmpl = Ragdoll::humanoid_template(1.0);
-    bodies.iter().zip(&tmpl).map(|(&(p, q), b)| {
-        let turn = q * b.rotation.conjugate();
-        (turn, p - turn * (b.position - Vec3::Y * 0.9))
-    }).collect()
-}
 
 /// Bodies that something else moves and that hang on a joint of a figure, such as a sword in a hand.
 fn held(world: &World, library: &Library) -> Vec<(Entity, Vec3, Quat, Vec3)> {
@@ -418,7 +404,7 @@ impl Physics {
             last_rubble_awake: false,
             last_pattern_count: 0,
             last_had_ragdolls: false,
-            builds: BTreeMap::new(),
+            builds: Default::default(),
             last_felled_ver: u64::MAX,
             felled_quiet: 0,
             pending_props: Vec::new(),
@@ -522,17 +508,13 @@ impl Physics {
             return;
         }
         self.last_had_ragdolls = true;
-        let tmpl = Ragdoll::humanoid_template(1.0);
         let builds = &mut self.builds;
         self.library.set_ragdolls(
             views.map(|(entity, poses)| {
                 let shape = row_of::<Model>(world, entity.index).map_or("", |m| world.texts.get(m.shape));
                 let is_proc = shape == HUMANOID_SHAPE || shape.starts_with("humanoid ");
-                let bones: Vec<(Quat, Vec3)> = if is_proc && poses.len() == tmpl.len() {
-                    if !builds.contains_key(shape) {
-                        builds.insert(shape.to_string(), crate::anim_rig::anchors_of(shape));
-                    }
-                    aero_anim::body_from_ragdoll(&large_of(poses), &builds[shape])
+                let bones: Vec<(Quat, Vec3)> = if is_proc && poses.len() == aero_anim::RAGDOLL_BONES.len() {
+                    builds.get(shape).bones_of(poses)
                 } else {
                     poses.iter().map(|&(p, q)| (q, p)).collect()
                 };
@@ -637,6 +619,7 @@ impl System for Physics {
             }
             std::mem::swap(&mut self.mechanics.figures_now, &mut self.figures.borrow_mut());
             self.mechanics.hands_over = self.hands_over;
+            self.mechanics.build_of = Some(crate::anim_rig::build_of);
             self.mechanics.step(world, around.pool, around.dt);
             crate::hits::list(&mut self.hits.borrow_mut(), &self.mechanics, self.floor.borrow().entity, world);
             self.show_felled(true);

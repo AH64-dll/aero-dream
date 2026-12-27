@@ -22,7 +22,7 @@ pub mod tex_parts;
 pub mod variety;
 pub mod worn;
 
-pub use anatomy::{anchors_for, measures_for, slice_bounds, BodyAnchors, BodyMeasures, ARM_REST_FROM_VERT, ELBOW_REST_BEND};
+pub use anatomy::{anchors_for, measures_for, slice_bounds, BodyAnchors, BodyMeasures, ARM_REST_FROM_VERT, ELBOW_REST_BEND, SOLE_Y};
 pub use human::{build_humanoid_body, build_humanoid_core_mesh, eval_humanoid_sdf};
 pub use human_details::{
     HUMANOID_BONE_COUNT, B_CHEST, B_COLLAR_L, B_COLLAR_R, B_EYE_L, B_EYE_R, B_EYELID_L, B_EYELID_R, B_FINGERS_L, B_FINGERS_R,

@@ -486,7 +486,7 @@ impl Mechanics {
                             .map_or(aero_math::Quat::IDENTITY, |p| p.rotation);
                         let foot_off = walker.ctrl.settings.standing_half_height + walker.ctrl.settings.radius;
                         let feet = walker.ctrl.position - Vec3::Y * foot_off;
-                        let tmpl = aero_physics::Ragdoll::humanoid_template(scale);
+                        let tmpl = crate::deform::limbs_of(self.build_of, world, ent.index, scale);
                         let tumble_axis = Vec3::Y.cross(dir).normalize_or(Vec3::X);
                         let base_tumble = tumble_axis * (speed * 0.45).min(7.0);
                         let mut bone_vels = Vec::with_capacity(tmpl.len());

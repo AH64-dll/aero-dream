@@ -1,4 +1,4 @@
-//! How well a file of movements covers what a game asks of a figure: `follow_motions FILE.amov STYLE`
+//! How well a file of movements covers what a game asks of a figure: `follow_motions FILE.amov STYLE [NAME]`
 use aero_anim::*;
 use aero_math::{Affine, Quat, Vec3};
 use std::time::Instant;
@@ -15,14 +15,16 @@ fn main() {
         ("run", 4.5, 0.0, 0.0), ("sprint", 6.5, 0.0, 0.0), ("walk a curve", 1.4, 0.0, 1.0), ("run a curve", 3.5, 0.0, 1.5), ("back", -1.2, 0.0, 0.0),
         ("run back", -2.5, 0.0, 0.0), ("left", 0.0, -1.2, 0.0), ("right", 0.0, 1.2, 0.0), ("slanted", 1.0, 1.0, 0.0), ("turn", 0.0, 0.0, 2.0),
     ];
-    println!("{:14}{:>8}{:>8}{:>8}{:>8}{:>9}{:>9}  shows", "", "speed", "rate", "jumps/s", "slide", "jerk", "us");
-    for (name, forward, right, turning) in tries {
+    println!("{:14}{:>8}{:>8}{:>8}{:>8}{:>6}{:>9}{:>9}  shows", "", "speed", "rate", "jumps/s", "slide", "own", "jerk", "us");
+    let only = args.get(2);
+    for (name, forward, right, turning) in tries.into_iter().filter(|t| only.is_none_or(|o| t.0 == o)) {
         let (mut figure, mut pose) = (Figure::default(), skeleton.rest_soa.clone());
         let mut want = Want { dt: 1.0 / 60.0, turning, ..Want::default() };
         let (mut jumps, mut slide, mut standing, mut jerk, mut rates) = (0, 0.0, 0, 0.0f32, 0.0);
         let mut old: Vec<Vec<Vec3>> = Vec::new();
         let mut seen = std::collections::BTreeMap::new();
         let mut before = None;
+        let (mut was, mut lifts) = ([false; 2], 0);
         let start = Instant::now();
         let mut spent = 0.0;
         let ticks = 60 * 12;
@@ -48,7 +50,10 @@ fn main() {
                 rates += figure.rate();
                 *seen.entry(finder.motions.take_of(moment).map_or("", |t| &t.name)).or_insert(0) += 1;
                 for (side, ball) in [H_TOE_L, H_TOE_R].into_iter().enumerate() {
-                    if finder.motions.stands_at(moment) & (1 << side) != 0 {
+                    let stands = finder.motions.stands_at(moment) & (1 << side) != 0;
+                    lifts += (stands && was[side] && !figure.planted()[side]) as u32;
+                    was[side] = figure.planted()[side];
+                    if was[side] {
                         slide += Vec3::new(now[ball].x - old[1][ball].x, 0.0, now[ball].z - old[1][ball].z).length();
                         standing += 1;
                     }
@@ -68,7 +73,7 @@ fn main() {
         let mut shows: Vec<_> = seen.into_iter().collect();
         shows.sort_by_key(|s| -s.1);
         let shows: Vec<String> = shows.iter().take(3).map(|(n, c)| format!("{n} {:.0}%", *c as f32 * 100.0 / all)).collect();
-        println!("{name:14}{:8.2}{:8.2}{:8.2}{:8.3}{jerk:9.2}{:9.2}  {}", want.velocity.length(), rates / all, jumps as f32 * 60.0 / all,
-            slide * 60.0 / standing.max(1) as f32, spent * 1e6 / ticks as f64, shows.join(", "));
+        println!("{name:14}{:8.2}{:8.2}{:8.2}{:8.3}{:6.2}{jerk:9.2}{:9.2}  {}", want.velocity.length(), rates / all, jumps as f32 * 60.0 / all,
+            slide * 60.0 / standing.max(1) as f32, lifts as f32 * 60.0 / all, spent * 1e6 / ticks as f64, shows.join(", "));
     }
 }

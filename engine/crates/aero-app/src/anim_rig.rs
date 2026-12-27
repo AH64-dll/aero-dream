@@ -95,6 +95,68 @@ pub(crate) fn anchors_of(words: &str) -> [Vec3; HUMANOID_BONES] {
     }
 }
 
+/// How a person of these words is built, for whoever falls.
+pub(crate) fn build_of(words: &str) -> Option<aero_mech::Build> {
+    let Ok(BodySpec::Human(h)) = parse_body_spec(words) else { return None };
+    let m = aero_shape::people::measures_for(&h);
+    let a = aero_shape::people::anchors_for(&m);
+    let up = |v: Vec3| v - Vec3::Y * aero_shape::people::SOLE_Y;
+    let both = |l: Vec3, r: Vec3| [up(l), up(r)];
+    Some(aero_mech::Build {
+        height: m.height,
+        pelvis: up(a.pelvis),
+        torso: up(a.torso),
+        neck: up(a.neck),
+        head: up(a.head),
+        shoulders: both(a.shoulder_l, a.shoulder_r),
+        elbows: both(a.elbow_l, a.elbow_r),
+        wrists: both(a.wrist_l, a.wrist_r),
+        hips: both(a.hip_l, a.hip_r),
+        knees: both(a.knee_l, a.knee_r),
+    })
+}
+
+/// What it takes to go from the bones of a person to the 11 bodies that fall, and back.
+pub(crate) struct Limbs {
+    pub anchors: [Vec3; HUMANOID_BONES],
+    pub skeleton: Skeleton,
+    pub bodies: Vec<aero_mech::RagdollBone>,
+}
+
+impl Limbs {
+    pub fn of(words: &str) -> Limbs {
+        let anchors = anchors_of(words);
+        Limbs { anchors, skeleton: aero_anim::humanoid_skeleton_from_anchors(anchors), bodies: aero_mech::Ragdoll::humanoid(&build_of(words).unwrap_or_default(), 1.0) }
+    }
+
+    /// The large bones as bodies of physics.
+    pub fn bodies_of(&self, large: &[(Quat, Vec3)]) -> Vec<(Vec3, Quat)> {
+        large.iter().zip(&self.bodies).map(|(&(turn, at), b)| (turn * (b.position - Vec3::Y * 0.9) + at, (turn * b.rotation).normalize())).collect()
+    }
+
+    /// All bones as the bodies of physics have them.
+    pub fn bones_of(&self, bodies: &[(Vec3, Quat)]) -> Vec<(Quat, Vec3)> {
+        let large: Vec<_> = bodies.iter().zip(&self.bodies).map(|(&(p, q), b)| {
+            let turn = q * b.rotation.conjugate();
+            (turn, p - turn * (b.position - Vec3::Y * 0.9))
+        }).collect();
+        aero_anim::body_from_ragdoll(&large, &self.anchors)
+    }
+}
+
+/// Those that were asked for, by their words.
+#[derive(Default)]
+pub(crate) struct AllLimbs(std::collections::BTreeMap<String, Limbs>);
+
+impl AllLimbs {
+    pub fn get(&mut self, words: &str) -> &Limbs {
+        if !self.0.contains_key(words) {
+            self.0.insert(words.to_string(), Limbs::of(words));
+        }
+        &self.0[words]
+    }
+}
+
 /// Cached animation metadata and SoA clips for one version of a model shape.
 pub(crate) struct RigData {
     pub version: u32,

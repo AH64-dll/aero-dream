@@ -270,7 +270,16 @@ struct Foot {
     off: Vec3,
     lift: f32,
     slope: Vec3,
+    /// Which way it points in the world while it stands.
+    way: f32,
+    /// How far it is turned from where the recording would have it.
+    turned: f32,
+    /// How much of a step is done that no recording has. 0 while there is none.
+    step: f32,
 }
+
+/// Seconds of a step that no recording has.
+const STEP: f32 = 0.26;
 
 /// A moving figure: what of the recordings it does, and the rest of the last jump between two of them.
 #[derive(Clone, Debug, PartialEq)]
@@ -298,6 +307,8 @@ pub struct Figure {
     feet: [Foot; 2],
     /// What its hands are on.
     pub hands: [Hand; 2],
+    /// By how much its steps are longer than recorded.
+    stretch: f32,
     /// How far up it swims, in radians.
     pub climb: f32,
     /// How it gives way to blows. `stand` lowers the body by its `sink`.
@@ -309,7 +320,7 @@ impl Default for Figure {
         Figure {
             source: 0, moment: 0, part: 0.0, wait: 0.0, rate: 1.0, was: [([[0; 3]; MOVED], Vec3::ZERO); 2], known: 0,
             off: [(Vec3::ZERO, Vec3::ZERO); MOVED], off_pelvis: (Vec3::ZERO, Vec3::ZERO), is_settled: true, half: HALF_LIFE, slant: 0.0, high: f32::NAN,
-            feet: [Foot::default(); 2], hands: [Hand::default(); 2], climb: 0.0, sway: Sway::default(),
+            feet: [Foot::default(); 2], hands: [Hand::default(); 2], stretch: 0.0, climb: 0.0, sway: Sway::default(),
         }
     }
 }
@@ -352,6 +363,11 @@ const SLOW: f32 = 0.2;
 
 
 impl Figure {
+    /// Which feet stand still on the ground.
+    pub fn planted(&self) -> [bool; 2] {
+        [self.feet[0].held.is_some(), self.feet[1].held.is_some()]
+    }
+
     /// Where on the ground its feet are, for whoever looks how high it is there.
     pub fn balls(&self) -> Option<[Vec3; 2]> {
         (self.known > 0).then(|| [self.feet[0].ball, self.feet[1].ball])
@@ -449,11 +465,13 @@ impl Figure {
                 asked[i] = (v - finder.middle[i]) * finder.scale[i];
             }
         }
+        // Nobody was recorded who turns on the spot: `stand` makes the steps for it.
+        let spot = (now.length().max(wish.length()) * 2.0).min(1.0);
         for (k, later) in LATER.iter().enumerate() {
             let t = *later as f32 / RATE;
             let (left, turned) = (1.0 - exp(-6.0 * t), (1.0 - exp(-5.0 * t)) / 5.0);
             let to = wish * t + (now - wish) * (left / 6.0);
-            let view = ahead(want.turning * turned);
+            let view = ahead(want.turning * turned * spot);
             (asked[AHEAD + k * 2], asked[AHEAD + k * 2 + 1]) = (to.x, to.z);
             (asked[VIEW + k * 2], asked[VIEW + k * 2 + 1]) = (view.x, view.z);
         }
@@ -599,39 +617,72 @@ impl Figure {
             }
             stands = finder.motions.stands_at(self.moment as usize);
         }
-        let way = velocity.normalize_or(Vec3::ZERO);
+        // A foot in the air must not jump with it from one recording to another.
+        self.stretch += (stretch - self.stretch) * (dt * 10.0).min(1.0);
+        let stretch = self.stretch;
+        let (way, speed) = (velocity.normalize_or(Vec3::ZERO), velocity.length());
         let hips = (model[H_THIGH_L].position + model[H_THIGH_R].position) * 0.5;
         // Further than so from the hips a foot doesn't stay behind.
         let reach = (hips.y - model[H_FOOT_L].position.y.min(model[H_FOOT_R].position.y)).max(0.1) * 0.62;
         let mut to = [Vec3::ZERO; 2];
         let mut is_same = true;
+        // Whoever turns on the spot sets a foot down where it will be right in a moment.
+        let lead = (want.turning * 0.25).clamp(-0.45, 0.45) * (1.0 - speed * 2.0).max(0.0);
         for (side, bones) in LEGS.iter().enumerate() {
+            let is_other_up = self.feet[1 - side].step > 0.0;
             let foot = &mut self.feet[side];
             let (ankle, ball) = (model[bones[2]].position, model[bones[3]].position);
             let shift = way * ((ankle - hips).dot(way) * stretch);
             let free = want.at + facing * (ball + shift);
             let (left, soon) = (exp(-9.0 * dt), 1.0 - exp(-16.0 * dt));
             foot.off = foot.off * left;
-            if stands & (1 << side) != 0 {
+            foot.turned *= left;
+            let point = Vec3::new(ball.x - ankle.x, 0.0, ball.z - ankle.z);
+            let own = want.heading + atan2(-point.x, -point.z);
+            let middle = want.at + facing * Vec3::new(hips.x, 0.0, hips.z);
+            if foot.step > 0.0 {
+                foot.held = None;
+                let smooth = |t: f32| t * t * (3.0 - 2.0 * t);
+                let done = smooth(foot.step);
+                foot.step = (foot.step + dt / STEP).min(1.0);
+                let part = ((smooth(foot.step) - done) / (1.0 - done).max(1e-4)).min(1.0);
+                // `left` was taken off already.
+                let (goal, was) = (middle + heading_turn(lead) * (free - middle) - free, foot.off * (1.0 / left));
+                foot.off = was + (Vec3::new(goal.x, 0.0, goal.z) - was) * part;
+                let was = foot.turned / left;
+                foot.turned = was + (lead - was) * part;
+                if foot.step >= 1.0 {
+                    foot.step = 0.0;
+                }
+            }
+            if stands & (1 << side) != 0 && foot.step == 0.0 {
+                if foot.held.is_none() {
+                    foot.way = own + foot.turned;
+                }
                 let at = foot.held.unwrap_or(free + foot.off);
                 let off = Vec3::new(at.x - free.x, 0.0, at.z - free.z);
-                // Whoever is pushed or turns on the spot has to lift the foot at some point.
-                let far = Vec3::new(at.x - want.at.x, 0.0, at.z - want.at.z) - facing * Vec3::new(hips.x, 0.0, hips.z);
-                if off.length() < 0.22 && far.length() < reach {
-                    (foot.held, foot.off) = (Some(at), off);
-                } else {
-                    foot.held = None;
+                let turned = if point.length() > 0.05 { angle_to(own, foot.way) } else { foot.turned };
+                // Whoever is pushed or turns on the spot has to lift the foot at some point. Who walks does so anyway.
+                let from = |p: Vec3| Vec3::new(p.x - middle.x, 0.0, p.z - middle.z).length();
+                let most = if is_other_up { 2.0 } else { 1.0 };
+                let is_near = off.length() < (0.2 + speed * 0.02) * most && from(at) < reach.max(from(free) + 0.08) * most;
+                (foot.held, foot.off, foot.turned) = (Some(at), off, turned.clamp(-1.2, 1.2));
+                if !is_near || turned.abs() > (0.55 + speed * 0.5) * most {
+                    (foot.held, foot.step) = (None, 1e-3);
                 }
             } else {
                 foot.held = None;
             }
+            let hop = if foot.step > 0.0 { sin(foot.step * std::f32::consts::PI) * 0.055 } else { 0.0 };
             let (lift, slope) = want.ground.map_or((0.0, Vec3::Y), |g| g[side]);
             foot.lift += (lift.clamp(-0.4, 0.4) - foot.lift) * soon;
             let slope = facing.conjugate() * slope;
             foot.slope = (foot.slope + (slope - foot.slope) * soon).normalize_or(Vec3::Y);
             foot.ball = free + foot.off;
-            to[side] = ankle + shift + facing.conjugate() * foot.off + Vec3::Y * foot.lift;
-            is_same &= (to[side] - ankle).length_squared() < 1e-6 && foot.slope.y > 0.9999;
+            // It turns around its ball.
+            let arm = ankle - ball;
+            to[side] = ball + heading_turn(foot.turned) * arm + shift + facing.conjugate() * foot.off + Vec3::Y * (foot.lift + hop);
+            is_same &= (to[side] - ankle).length_squared() < 1e-6 && foot.slope.y > 0.9999 && foot.turned.abs() < 1e-3;
         }
         // A step lifts the body at once. What is seen of it rises like a person does.
         let gap = self.high - want.at.y;
@@ -657,8 +708,8 @@ impl Figure {
         }
         pose.py[H_PELVIS] += down.y;
         for (side, bones) in LEGS.iter().enumerate() {
-            let tilt = Quat::from_to(Vec3::Y, self.feet[side].slope);
-            bend(skeleton, pose, model, *bones, down, to[side], tilt, Vec3::ZERO);
+            let tilt = Quat::from_to(Vec3::Y, self.feet[side].slope) * heading_turn(self.feet[side].turned);
+            bend(skeleton, pose, model, *bones, down, to[side], tilt, self.feet[side].turned, Vec3::ZERO);
         }
     }
 
@@ -672,7 +723,7 @@ impl Figure {
             for v in [foot.ball, foot.held.unwrap_or(Vec3::ZERO), foot.off, foot.slope] {
                 v.to_array().iter().for_each(|v| word(v.to_bits()));
             }
-            word(foot.lift.to_bits());
+            [foot.lift, foot.way, foot.turned, foot.step].iter().for_each(|v| word(v.to_bits()));
         }
         for (turns, pelvis) in &self.was {
             pelvis.to_array().iter().for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
@@ -686,7 +737,7 @@ impl Figure {
             }
         }
         out.extend_from_slice(&self.half.to_le_bytes());
-        self.hands.iter().flat_map(|h| h.words()).chain([self.climb]).for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
+        self.hands.iter().flat_map(|h| h.words()).chain([self.climb, self.stretch]).for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
     }
 
     /// What `save` wrote.
@@ -702,18 +753,18 @@ impl Figure {
             known: word(20).min(2), high: f32::from_bits(word(24)), slant: float(28)?, ..Figure::default()
         };
         for side in 0..2 {
-            let i = 32 + side * 56;
+            let i = 32 + side * 68;
             let held = if word(i) == 1 { Some(vector(i + 16)?) } else { None };
-            out.feet[side] = Foot { ball: vector(i + 4)?, held, off: vector(i + 28)?, slope: vector(i + 40)?, lift: float(i + 52)? };
+            out.feet[side] = Foot { ball: vector(i + 4)?, held, off: vector(i + 28)?, slope: vector(i + 40)?, lift: float(i + 52)?, way: float(i + 56)?, turned: float(i + 60)?, step: float(i + 64)?.clamp(0.0, 1.0) };
         }
         for pose in 0..2 {
-            let i = 144 + pose * (12 + MOVED * 6);
+            let i = 168 + pose * (12 + MOVED * 6);
             out.was[pose].1 = vector(i)?;
             for (k, v) in out.was[pose].0.iter_mut().flatten().enumerate() {
                 *v = u16::from_le_bytes([bytes[i + 12 + k * 2], bytes[i + 13 + k * 2]]);
             }
         }
-        let i = 144 + 2 * (12 + MOVED * 6);
+        let i = 168 + 2 * (12 + MOVED * 6);
         let mut words = [0; crate::sway::WORDS];
         words.iter_mut().enumerate().for_each(|(k, w)| *w = word(i + k * 4));
         out.sway = Sway::from_words(words)?;
@@ -732,22 +783,22 @@ impl Figure {
             out.hands[side] = Hand::from_words(words)?;
         }
         out.climb = float(i + 4 + 2 * HAND_WORDS * 4)?;
+        out.stretch = float(i + 8 + 2 * HAND_WORDS * 4)?;
         out.is_settled = offs.iter().all(|v| *v == Vec3::ZERO);
         Some(out)
     }
 }
 
 /// How many bytes `Figure::save` writes.
-pub const SAVED: usize = 144 + 2 * (12 + MOVED * 6) + crate::sway::WORDS * 4 + (MOVED * 2 + 2) * 12 + 8 + 2 * HAND_WORDS * 4;
+pub const SAVED: usize = 168 + 2 * (12 + MOVED * 6) + crate::sway::WORDS * 4 + (MOVED * 2 + 2) * 12 + 12 + 2 * HAND_WORDS * 4;
 
-/// Puts an ankle somewhere. The knee stays on its side, and the foot keeps its turn, but for the slope of the ground.
 /// Brings the hands to places of the model, by how much of the way each is to go. `model` is the pose's, and is again afterwards.
 pub fn reach_out(skeleton: &Skeleton, pose: &mut Pose, model: &mut [Affine], to: [(Vec3, f32); 2]) {
     let arms = [[H_UPPER_ARM_L, H_FOREARM_L, H_HAND_L, H_FINGERS_L], [H_UPPER_ARM_R, H_FOREARM_R, H_HAND_R, H_FINGERS_R]];
     for (arm, (to, weight)) in arms.into_iter().zip(to) {
         if weight > 1e-3 {
             let to = model[arm[2]].position.lerp(to, weight);
-            bend(skeleton, pose, model, arm, Vec3::ZERO, to, Quat::IDENTITY, Vec3::ZERO);
+            bend(skeleton, pose, model, arm, Vec3::ZERO, to, Quat::IDENTITY, 0.0, Vec3::ZERO);
         }
     }
     skeleton.compute_model(pose, model);
@@ -765,18 +816,19 @@ pub fn hold_on(skeleton: &Skeleton, pose: &mut Pose, model: &mut [Affine], hands
         let along = skeleton.bind_model[arm[2]].rotation.conjugate() * (bind(arm[3]) - bind(arm[2])).normalize_or(-Vec3::Y);
         let over = Quat::from_to(own * along, Vec3::new(0.0, 0.55, -0.83));
         let wrist = model[arm[2]].position.lerp(hands[side], part);
-        bend(skeleton, pose, model, arm, Vec3::ZERO, wrist, Quat::IDENTITY.slerp(over, part), Vec3::new(out * 0.05, -0.12, 0.03) * part);
+        bend(skeleton, pose, model, arm, Vec3::ZERO, wrist, Quat::IDENTITY.slerp(over, part), 0.0, Vec3::new(out * 0.05, -0.12, 0.03) * part);
         let level = skeleton.bind_model[leg[2]].rotation * model[leg[2]].rotation.conjugate();
         let ankle = model[leg[2]].position.lerp(feet[side], part);
-        bend(skeleton, pose, model, leg, Vec3::ZERO, ankle, Quat::IDENTITY.slerp(level, part), Vec3::new(out * 0.12, 0.0, -0.1) * part);
+        bend(skeleton, pose, model, leg, Vec3::ZERO, ankle, Quat::IDENTITY.slerp(level, part), 0.0, Vec3::new(out * 0.12, 0.0, -0.1) * part);
     }
     close_hands(pose, part, part);
     skeleton.compute_model(pose, model);
 }
 
-/// `pole` pulls the knee to its side.
+/// Puts an ankle somewhere. The knee stays on its side, and the foot keeps its turn, but for `tilt`. The leg
+/// goes along with a part of what that turns it `aside`. `pole` pulls the knee to its side.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn bend(skeleton: &Skeleton, pose: &mut Pose, model: &[Affine], [thigh, shin, foot, _]: [usize; 4], down: Vec3, to: Vec3, tilt: Quat, pole: Vec3) {
+pub(crate) fn bend(skeleton: &Skeleton, pose: &mut Pose, model: &[Affine], [thigh, shin, foot, _]: [usize; 4], down: Vec3, to: Vec3, tilt: Quat, aside: f32, pole: Vec3) {
     let (hip, knee, ankle) = (model[thigh].position + down, model[shin].position + down, model[foot].position + down);
     let (upper, lower) = ((knee - hip).length(), (ankle - knee).length());
     if upper < 1e-4 || lower < 1e-4 {
@@ -788,13 +840,17 @@ pub(crate) fn bend(skeleton: &Skeleton, pose: &mut Pose, model: &[Affine], [thig
     let before = (ankle - hip).normalize_or(-Vec3::Y);
     let front = model[shin].rotation * -Vec3::Z;
     let side = (knee - hip) - before * (knee - hip).dot(before) + front * 0.02;
-    let side = (Quat::from_to(before, way) * side + pole).normalize_or(-Vec3::Z);
+    let side = (heading_turn(aside * 0.5) * (Quat::from_to(before, way) * side) + pole).normalize_or(-Vec3::Z);
     let side = (side - way * side.dot(way)).normalize_or(-Vec3::Z);
     let along = (upper * upper - lower * lower + far * far) / (2.0 * far);
     let knee_to = hip + way * along + side * (upper * upper - along * along).max(0.0).sqrt();
     let ankle_to = hip + way * far;
     let thigh_turn = Quat::from_to((knee - hip) * (1.0 / upper), (knee_to - hip) * (1.0 / upper)) * model[thigh].rotation;
     let shin_turn = Quat::from_to((ankle - knee) * (1.0 / lower), (ankle_to - knee_to).normalize_or(-Vec3::Y)) * model[shin].rotation;
+    // Skin and trousers are twisted a bit everywhere instead of all in the ankle.
+    let twist = |turn: Quat, axis: Vec3, part: f32| if aside.abs() < 1e-3 { turn } else { Quat::from_axis_angle(axis, aside * part) * turn };
+    let thigh_turn = twist(thigh_turn, (hip - knee_to).normalize_or(Vec3::Y), 0.3);
+    let shin_turn = twist(shin_turn, (knee_to - ankle_to).normalize_or(Vec3::Y), 0.65);
     let foot_turn = tilt * model[foot].rotation;
     let above = model[skeleton.parents[thigh] as usize].rotation;
     set_turn(pose, thigh, (above.conjugate() * thigh_turn).normalize());

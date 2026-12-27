@@ -145,7 +145,7 @@ pub fn lay_hand(skeleton: &Skeleton, pose: &mut Pose, model: &mut [Affine], plac
     let wrist_to = model[wrist].position.lerp(wrist_to, part);
     // Elbows hang down and a bit outwards.
     let elbow = Vec3::new(if side == 0 { -0.35 } else { 0.35 }, -1.0, 0.25) * (0.12 * part);
-    bend(skeleton, pose, model, arm, Vec3::ZERO, wrist_to, (turn * own.conjugate()).normalize(), elbow);
+    bend(skeleton, pose, model, arm, Vec3::ZERO, wrist_to, (turn * own.conjugate()).normalize(), 0.0, elbow);
     let curl = |pose: &Pose, bone: usize| Quat::new(pose.rx[bone], pose.ry[bone], pose.rz[bone], pose.rw[bone]);
     let (before, thumb) = (curl(pose, fingers), curl(pose, fingers + 1));
     close_hand(pose, side, hand.closed);

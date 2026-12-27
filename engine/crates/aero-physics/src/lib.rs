@@ -76,7 +76,7 @@ pub use pieces_mesh::fracture_closed_mesh;
 pub use stress::Stress;
 pub use pbd::{DistanceLink, ParticlePin, PbdSystem};
 pub use queries::{CastHit, ClosestPointHit};
-pub use ragdoll::{Ragdoll, RagdollBone};
+pub use ragdoll::{Build, Ragdoll, RagdollBone};
 pub use shape::{CompoundChild, Shape};
 pub use softbody::{SoftBody, SoftKind, TetCell};
 pub use types::{

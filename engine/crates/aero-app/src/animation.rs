@@ -74,6 +74,7 @@ pub(crate) struct Playback {
     hangs: BTreeMap<u32, (u32, Hang)>,
     /// What physics is told of those who may fall.
     limbs: Figures,
+    builds: crate::anim_rig::AllLimbs,
     last_tick: Option<u64>,
     results: Vec<JobOut>,
 }
@@ -136,6 +137,7 @@ impl Playback {
             figures: BTreeMap::new(),
             hangs: BTreeMap::new(),
             limbs: Figures::default(),
+            builds: Default::default(),
             library,
             waits,
             cache_dir,
@@ -470,14 +472,15 @@ impl Playback {
         if fallen.is_empty() {
             return;
         }
-        let (skeleton, anchors) = aero_anim::humanoid_skeleton();
         for one in fallen {
             let Some(place) = row_of::<Place>(world, one.entity.index) else { continue };
-            let bones = aero_anim::body_from_ragdoll(&crate::physics::large_of(&one.poses), &anchors);
+            let words = row_of::<Model>(world, one.entity.index).map_or("", |m| world.texts.get(m.shape));
+            let limbs = self.builds.get(words);
+            let bones = limbs.bones_of(&one.poses);
             let style = row_of::<Locomotion>(world, one.entity.index).map_or(Text(0), |l| l.style);
             let entry = self.figures.entry(one.entity.index).or_insert_with(|| (one.entity.generation, style, Figure::default()));
             (entry.0, entry.1) = (one.entity.generation, style);
-            entry.2.take_over(&bones, &place.affine(), &skeleton);
+            entry.2.take_over(&bones, &place.affine(), &limbs.skeleton);
         }
     }
 
@@ -489,15 +492,15 @@ impl Playback {
         if ids.is_empty() {
             return;
         }
-        let (skeleton, _) = aero_anim::humanoid_skeleton();
         for index in ids.iter().zip(rigs).filter(|r| r.1.active == 0).map(|r| *r.0) {
             let (Some(entity), Some((generation, _, figure)), Some(place)) = (world.entity(index), self.figures.get(&index), row_of::<Place>(world, index)) else { continue };
             let body = place.affine();
-            let Some(now) = figure.large_bones(false, &body, &skeleton).filter(|_| *generation == entity.generation) else { continue };
-            let poses = crate::physics::bodies_of(&now);
-            let speeds = figure.large_bones(true, &body, &skeleton).map(|before| {
+            let of = self.builds.get(row_of::<Model>(world, index).map_or("", |m| world.texts.get(m.shape)));
+            let Some(now) = figure.large_bones(false, &body, &of.skeleton).filter(|_| *generation == entity.generation) else { continue };
+            let poses = of.bodies_of(&now);
+            let speeds = figure.large_bones(true, &body, &of.skeleton).map(|before| {
                 let per = 1.0 / dt.max(1e-3);
-                crate::physics::bodies_of(&before).iter().zip(&poses).map(|(a, b)| {
+                of.bodies_of(&before).iter().zip(&poses).map(|(a, b)| {
                     let turn = b.1 * a.1.conjugate();
                     let spin = turn.vector() * (2.0 * per * if turn.w < 0.0 { -1.0 } else { 1.0 });
                     let limit = |v: Vec3, most: f32| v * (most / v.length().max(most));

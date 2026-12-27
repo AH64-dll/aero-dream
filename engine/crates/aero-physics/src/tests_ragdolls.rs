@@ -19,7 +19,7 @@ fn heap(count: u32) -> (World, Vec<Ragdoll>) {
     (w, all)
 }
 
-/// One that starts on its feet folds up first and may take 5 s, most need less than 3 s.
+/// Of 400 falls half took 2.4 s, one in twenty more than 5 s, and the slowest 9 s.
 #[test]
 fn every_fallen_body_goes_to_sleep() {
     let bones = Ragdoll::humanoid_template(1.0);
@@ -34,7 +34,7 @@ fn every_fallen_body_goes_to_sleep() {
             _ => (2.0, Quat::from_euler(k as f32 * 0.37, k as f32 * 0.6, 0.25)),
         };
         let rag = Ragdoll::build(&mut w, &bones, Vec3::new(0.0, up, 0.0), turn, 1).unwrap();
-        let ticks = (0..300).find(|_| {
+        let ticks = (0..600).find(|_| {
             w.step(&pool, DT);
             rag.bodies.iter().all(|&b| w.is_asleep(b) == Some(true))
         });

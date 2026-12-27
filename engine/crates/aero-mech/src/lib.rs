@@ -41,7 +41,7 @@ mod water;
 mod writeback;
 
 pub use solids_near::{SolidKind, SolidNear, StillNow, StillSolids};
-pub use aero_physics::{Cut, Pattern, PatternKind, Ragdoll, RagdollBone};
+pub use aero_physics::{Build, Cut, Pattern, PatternKind, Ragdoll, RagdollBone};
 pub use components::{
     mech_schemas, Blast, Breakable, Car, Cloth, Door, HitSweep, JointLink, Lift, RagdollRig, Rope, Water, Wheel,
 };
@@ -237,6 +237,8 @@ pub struct Mechanics {
     pub figures_now: std::collections::BTreeMap<u32, FigureNow>,
     /// Whoever gets up is handed over: see `fallen`.
     pub hands_over: bool,
+    /// How somebody of these words is built. Without it everybody falls like a man of 1.75 m.
+    pub build_of: deform::BuildOf,
     pub(crate) fallen: Vec<Fallen>,
     pub(crate) pending_ragdoll_poses: Vec<(Entity, Vec<(Vec3, Quat)>, Option<Vec<(Vec3, Vec3)>>)>,
     pub(crate) cloth_slots: Vec<deform::PbdSlot>,
@@ -340,6 +342,7 @@ impl Mechanics {
             standup_slots: Vec::new(),
             figures_now: Default::default(),
             hands_over: false,
+            build_of: None,
             fallen: Vec::new(),
             pending_ragdoll_poses: Vec::new(),
             cloth_slots: Vec::new(),

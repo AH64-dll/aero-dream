@@ -29,6 +29,41 @@ pub struct RagdollBone {
     pub hinge: Option<Vec3>,
 }
 
+/// Where the joints of somebody are who stands on y = 0 and looks along -Z, with arms 35 degrees out. Pairs are left, right.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Build {
+    pub height: f32,
+    pub pelvis: Vec3,
+    pub torso: Vec3,
+    pub neck: Vec3,
+    /// Where the head sits on the neck.
+    pub head: Vec3,
+    pub shoulders: [Vec3; 2],
+    pub elbows: [Vec3; 2],
+    pub wrists: [Vec3; 2],
+    pub hips: [Vec3; 2],
+    pub knees: [Vec3; 2],
+}
+
+impl Default for Build {
+    /// A man of 1.75 m, as `aero_anim::humanoid_skeleton` has him.
+    fn default() -> Build {
+        let both = |x: f32, y: f32, z: f32| [Vec3::new(-x, y, z), Vec3::new(x, y, z)];
+        Build {
+            height: 1.75,
+            pelvis: Vec3::new(0.0, 0.919, 0.0),
+            torso: Vec3::new(0.0, 1.094, 0.0),
+            neck: Vec3::new(0.0, 1.465, 0.006),
+            head: Vec3::new(0.0, 1.535, 0.006),
+            shoulders: both(0.188, 1.403, 0.004),
+            elbows: both(0.365_235, 1.149_882, 0.004),
+            wrists: both(0.493_152, 0.967_194, -0.043_404),
+            hips: both(0.084, 0.899, 0.0),
+            knees: both(0.084, 0.481, 0.0),
+        }
+    }
+}
+
 /// Spawned ragdoll handles for cleanup, pose sync, and wake/sleep control.
 #[derive(Clone, Debug)]
 pub struct Ragdoll {
@@ -116,12 +151,18 @@ impl Ragdoll {
         Ok(Self { bodies, joints, ignore_group })
     }
 
-    /// The 11 large bones of a person of 1.75 m, times `scale`: standing on y = 0, arms 35 degrees out and elbows a
-    /// little bent, joints where `aero_anim::humanoid_skeleton` has them. What is seen goes along with these bodies, so
-    /// they have to lie inside it.
+    /// The 11 large bones of a man of 1.75 m, times `scale`.
     pub fn humanoid_template(scale: f32) -> Vec<RagdollBone> {
+        Self::humanoid(&Build::default(), scale)
+    }
+
+    /// The 11 large bones of somebody, times `scale`: standing on y = 0, arms 35 degrees out and elbows a little bent.
+    /// What is seen goes along with these bodies, so they have to lie inside it.
+    pub fn humanoid(build: &Build, scale: f32) -> Vec<RagdollBone> {
         let s = scale.max(0.1);
         let v = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
+        // How thick everything is, against a man of 1.75 m.
+        let k = (build.height / 1.75).max(0.1);
         let bx = |x: f32, y: f32, z: f32| Shape::Box { half: v(x, y, z) * s };
         let bone = |name, parent, shape, joint: Vec3, at: Vec3, middle: Vec3, limits: [f32; 2], hinge: Option<Vec3>, density| RagdollBone {
             name,
@@ -145,33 +186,40 @@ impl Ragdoll {
             b.rotation = Quat::from_to(Vec3::Y, -along.normalize_or(-Vec3::Y));
             b
         };
+        let (hips, trunk) = (build.pelvis + v(0.0, 0.021, 0.0) * k, build.neck - build.torso);
+        let chest = v(build.torso.x, build.torso.y + trunk.y * 0.474_4, build.torso.z - 0.012 * k);
+        // Children have large heads for their size.
+        let above = (build.height - build.head.y).max(0.05);
+        let skull = v(build.head.x, build.head.y + above * 0.465, build.head.z - above * 0.167);
         let mut all = vec![
-            bone("pelvis", None, bx(0.14, 0.09, 0.09), v(0.0, 0.94, 0.0), v(0.0, 0.94, 0.0), Vec3::Y, [0.0; 2], None, 950.0),
-            bone("torso", Some(0), bx(0.15, 0.20, 0.095), v(0.0, 1.094, 0.0), v(0.0, 1.27, -0.012), v(0.0, 1.0, -0.3), [0.6, 0.5], None, 950.0),
-            bone("head", Some(1), Shape::Sphere { radius: 0.105 * s }, v(0.0, 1.465, 0.006), v(0.0, 1.635, -0.03), v(0.0, 1.0, -0.15), [0.65, 0.8], None, 900.0),
+            bone("pelvis", None, bx(0.14 * k, 0.09 * k, 0.09 * k), hips, hips, Vec3::Y, [0.0; 2], None, 950.0),
+            bone("torso", Some(0), bx(0.15 * k, trunk.y.abs() * 0.539, 0.095 * k), build.torso, chest, v(0.0, 1.0, -0.3), [0.6, 0.5], None, 950.0),
+            bone("head", Some(1), Shape::Sphere { radius: above * 0.488 * s }, build.neck, skull, v(0.0, 1.0, -0.15), [0.65, 0.8], None, 900.0),
         ];
         for (side, arm) in [(-1.0, 3), (1.0, 5)] {
-            // 35 degrees out, and 12 degrees more bent forward at the elbow.
-            let down = v(side * 0.573_576, -0.819_152, 0.0);
-            let fore = (down * 0.978_148 + v(0.0, 0.0, -0.207_912)).normalize_or(down);
-            let shoulder = v(side * 0.188, 1.403, 0.004);
-            let elbow = shoulder + down * 0.309;
+            let i = (arm > 3) as usize;
+            let (shoulder, elbow) = (build.shoulders[i], build.elbows[i]);
+            let down = (elbow - shoulder).normalize_or(v(side * 0.573_576, -0.819_152, 0.0));
+            // Up to where the fingers begin to bend.
+            let end = elbow + (build.wrists[i] - elbow) * 1.667;
             // Forward, out and down. Neither straight up nor far behind the back.
             let middle = v(side * 0.6, -0.6, -0.5);
-            all.push(limb(["upper_arm_l", "upper_arm_r"][(arm > 3) as usize], 1, [shoulder, elbow], 0.045, middle, [1.25, 0.8], None, 900.0));
+            all.push(limb(["upper_arm_l", "upper_arm_r"][i], 1, [shoulder, elbow], 0.045 * k, middle, [1.25, 0.8], None, 900.0));
             // An elbow goes from straight to 145 degrees forward: the middle is halfway.
             let axis = v(0.819_152, side * 0.573_576, 0.0);
             let middle = Quat::from_axis_angle(axis, 1.27) * down;
-            all.push(limb(["forearm_l", "forearm_r"][(arm > 3) as usize], arm, [elbow, elbow + fore * 0.38], 0.04, middle, [1.22, 0.6], Some(axis), 900.0));
+            all.push(limb(["forearm_l", "forearm_r"][i], arm, [elbow, end], 0.04 * k, middle, [1.22, 0.6], Some(axis), 900.0));
         }
         for (side, leg) in [(-1.0, 7), (1.0, 9)] {
             // The knee is a little in front of the line that weight goes along, so that legs give way forward.
-            let (hip, knee, sole) = (v(side * 0.084, 0.899, 0.0), v(side * 0.084, 0.481, -0.02), v(side * 0.084, 0.0, 0.01));
+            let i = (leg > 7) as usize;
+            let (hip, knee) = (build.hips[i], build.knees[i] - v(0.0, 0.0, 0.02) * k);
+            let sole = v(knee.x, 0.0, 0.01 * k);
             let middle = v(side * 0.12, -0.80, -0.55);
-            all.push(limb(["thigh_l", "thigh_r"][(leg > 7) as usize], 0, [hip, knee], 0.07, middle, [0.95, 0.4], None, 950.0));
+            all.push(limb(["thigh_l", "thigh_r"][i], 0, [hip, knee], 0.07 * k, middle, [0.95, 0.4], None, 950.0));
             // And a knee from straight to 140 degrees back.
             let middle = Quat::from_axis_angle(-Vec3::X, 1.22) * -Vec3::Y;
-            all.push(limb(["shin_l", "shin_r"][(leg > 7) as usize], leg, [knee, sole], 0.055, middle, [1.20, 0.2], Some(Vec3::X), 900.0));
+            all.push(limb(["shin_l", "shin_r"][i], leg, [knee, sole], 0.055 * k, middle, [1.20, 0.2], Some(Vec3::X), 900.0));
         }
         all
     }
