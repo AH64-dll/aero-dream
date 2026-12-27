@@ -445,7 +445,7 @@ impl Physics {
     }
 
     /// Hands what is broken to the renderer (zero allocations when nothing changed or moved).
-    fn show_broken(&mut self, world: &World, follows: bool) {
+    fn show_broken(&mut self, world: &World, pool: Option<&Pool>, follows: bool) {
         let patterns = self.mechanics.patterns();
         if patterns.len() != self.last_pattern_count {
             self.ahead.ask(patterns, &self.library);
@@ -462,9 +462,7 @@ impl Physics {
         let mut blows = self.impacts.borrow_mut();
         let room = 18usize.saturating_sub(blows.dust.len());
         blows.dust.extend(dust.into_iter().take(room));
-        for r in &rubble {
-            self.ahead.need(r.pattern, &broken_name(r.pattern), &self.library);
-        }
+        self.ahead.need(rubble.iter().map(|r| r.pattern), &self.library, pool);
         let ruins = &self.ruins;
         self.library.set_broken(rubble.into_iter().map(|mut r| {
             r.cells.extend(ruins.heaps(r.entity));
@@ -623,7 +621,7 @@ impl System for Physics {
             self.mechanics.step(world, around.pool, around.dt);
             crate::hits::list(&mut self.hits.borrow_mut(), &self.mechanics, self.floor.borrow().entity, world);
             self.show_felled(true);
-            self.show_broken(world, true);
+            self.show_broken(world, Some(around.pool), true);
             self.show_ragdolls(world, true);
             crate::soft::push(&self.mechanics, world, &self.library, true);
         }
@@ -664,7 +662,7 @@ impl System for Physics {
         self.last_pattern_count = 0;
         self.last_had_ragdolls = false;
         self.show_felled(false);
-        self.show_broken(world, false);
+        self.show_broken(world, None, false);
         self.show_ragdolls(world, false);
         self.library.air(|air| air.clear());
         self.show_water(world, 1.0 / 60.0, false);

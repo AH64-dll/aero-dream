@@ -116,6 +116,11 @@ impl Pilot {
         Ok(pilot)
     }
 
+    /// Whether it does anything that somebody with `controls` must be there for.
+    pub fn needs_a_figure(&self) -> bool {
+        self.steps.iter().flat_map(|s| &s.acts).any(|a| !matches!(a, Act::Press(_)))
+    }
+
     /// The controls for the next tick, or why it is over. Only `walk`, `look` and `held` are set.
     pub fn next(&mut self, ears: &Ears) -> std::result::Result<Controls, Ended> {
         let wants_to_walk = |s: &Step| s.acts.iter().any(|a| matches!(a, Act::Walk(_)));
@@ -216,12 +221,11 @@ fn step(words: &str) -> Result<Step> {
     let mut length = 1;
     let mut asked = None;
     let mut words = words;
-    if let Some((rest, last)) = words.rsplit_once(' ') {
-        let is_time = last.ends_with(|c| c == 's' || c == 't') && last.starts_with(|c: char| c.is_ascii_digit() || c == '.');
-        if is_time {
-            asked = Some(ticks(last).filter(|t| *t > 0).ok_or_else(|| format!("'{last}' isn't a time such as 2s"))?);
-            words = rest.trim();
-        }
+    // `play 2s` lets time pass.
+    let (rest, last) = words.trim().rsplit_once(' ').unwrap_or(("wait", words.trim()));
+    if last.ends_with(|c| c == 's' || c == 't') && last.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
+        asked = Some(ticks(last).filter(|t| *t > 0).ok_or_else(|| format!("'{last}' isn't a time such as 2s"))?);
+        words = rest.trim();
     }
     let words = words.trim_start();
     // Often written again after each comma.

@@ -12,7 +12,8 @@ use std::sync::Arc;
 /// Makes the shapes of what can break before it does, away from the game's thread.
 #[derive(Default)]
 pub(crate) struct Ahead {
-    worker: Option<(Sender<(String, Arc<Pattern>)>, Receiver<Done>)>,
+    workers: Vec<(Sender<(String, Arc<Pattern>)>, Receiver<Done>)>,
+    turn: usize,
     asked: BTreeSet<String>,
 }
 
@@ -41,28 +42,18 @@ impl Ahead {
             if library.has(&name) || !self.asked.insert(name.clone()) {
                 continue;
             }
-            let (to, _) = self.worker.get_or_insert_with(|| {
-                let (to, asks) = channel::<(String, Arc<Pattern>)>();
-                let (done, from) = channel();
-                std::thread::spawn(move || {
-                    let pool = Pool::new(1);
-                    while let Ok((name, pattern)) = asks.recv() {
-                        let shape = cooked(&pattern, &pool);
-                        if done.send((name, shape)).is_err() {
-                            break;
-                        }
-                    }
-                });
-                (to, from)
-            });
+            if self.workers.is_empty() {
+                self.workers = (0..WORKERS).map(|_| worker()).collect();
+            }
+            self.turn += 1;
+            let to = &self.workers[self.turn % WORKERS].0;
             let _ = to.send((name, pattern.clone()));
         }
     }
 
     /// Takes what is done.
     pub fn take(&mut self, library: &Library) {
-        let Some((_, from)) = &self.worker else { return };
-        while let Ok((name, shape)) = from.try_recv() {
+        for (name, shape) in self.workers.iter().flat_map(|(_, from)| from.try_iter()) {
             self.asked.remove(&name);
             if !library.has(&name) {
                 put(library, &name, shape);
@@ -70,12 +61,48 @@ impl Ahead {
         }
     }
 
-    /// This one is needed now.
-    pub fn need(&mut self, pattern: &Pattern, name: &str, library: &Library) {
-        if !library.has(name) {
-            put(library, name, cooked(pattern, &Pool::new(1)));
+    /// These are needed now: whatever is still missing is made at once, by all threads together.
+    pub fn need<'a>(&self, patterns: impl Iterator<Item = &'a Arc<Pattern>>, library: &Library, pool: Option<&Pool>) {
+        let mut missing: Vec<(String, &Pattern, Option<Result<CookedModelData, String>>)> = Vec::new();
+        for pattern in patterns {
+            let name = broken_name(pattern);
+            if !library.has(&name) && missing.iter().all(|m| m.0 != name) {
+                missing.push((name, pattern, None));
+            }
+        }
+        if missing.is_empty() {
+            return;
+        }
+        let cook = |_, some: &mut [(String, &Pattern, Option<Result<CookedModelData, String>>)]| {
+            for (_, pattern, shape) in some {
+                *shape = Some(cooked(pattern, &Pool::new(1)));
+            }
+        };
+        match pool {
+            Some(pool) => pool.slices(&mut missing, 1, cook),
+            None => Pool::for_this_machine().slices(&mut missing, 1, cook),
+        }
+        for (name, _, shape) in missing {
+            put(library, &name, shape.unwrap_or_else(|| Err("not made".into())));
         }
     }
+}
+
+const WORKERS: usize = 3;
+
+fn worker() -> (Sender<(String, Arc<Pattern>)>, Receiver<Done>) {
+    let (to, asks) = channel::<(String, Arc<Pattern>)>();
+    let (done, from) = channel();
+    std::thread::spawn(move || {
+        let pool = Pool::new(1);
+        while let Ok((name, pattern)) = asks.recv() {
+            let shape = cooked(&pattern, &pool);
+            if done.send((name, shape)).is_err() {
+                break;
+            }
+        }
+    });
+    (to, from)
 }
 
 /// Cheap deterministic hash matching Rattle's strict wrapping arithmetic.

@@ -201,7 +201,7 @@ fn later(number: Result<u64>) -> Reply {
 impl Game {
     fn start_play(&mut self, words: &str) -> Result<u64> {
         let pilot = Pilot::read(words)?;
-        if self.player().is_none() {
+        if pilot.needs_a_figure() && self.player().is_none() {
             return Err("nobody can be played: no entity has 'controls'".into());
         }
         if self.playing.is_some() {

@@ -159,10 +159,18 @@ impl Agent {
             Err(_) => {
                 let started = Instant::now();
                 let ask = || aero_live::ask(&live.to_string_lossy(), &self.who, "builder", "pace");
-                while ask().is_err() && started.elapsed() < Duration::from_secs(5) {
+                let words = || last_words(output().get(before..).unwrap_or(""));
+                // One that says nothing was more likely closed than broken.
+                let patience = || Duration::from_millis(if words().is_empty() { 1500 } else { 5000 });
+                while ask().is_err() && started.elapsed() < patience() {
                     std::thread::sleep(Duration::from_millis(20));
                 }
-                return Err(format!("the game crashed:\n{}", last_words(output().get(before..).unwrap_or(""))));
+                let words = words();
+                // Asked while it was closing.
+                if words.is_empty() && ask().is_err() {
+                    return Err("the game isn't running. Use: open".into());
+                }
+                return Err(format!("the game crashed:\n{words}"));
             }
         };
         const ELSEWHERE: &str = " The message is in the program's output.";
