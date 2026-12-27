@@ -26,7 +26,7 @@ What was planned and is **not** there:
 - Proofs with Rattle. Nothing is proved.
 - 90 files are longer than 500 lines.
 - Linux only.
-- Other things that are known to be weak: a forest on the small Radeon, walking backwards, twelve houses that explode at once (25 ms for the worst tick), and a script-steered figure in network play answers a round trip later.
+- Other things that are known to be weak: a forest on the small Radeon, and a script-steered figure in network play answers a round trip later.
 
 ## 1. The goal
 
