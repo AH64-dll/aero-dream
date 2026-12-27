@@ -4,7 +4,7 @@ description: Prove with Rattle that a small, risky engine function is correct (f
 ---
 # Proofs with Rattle
 
-A test tries some inputs. A proof covers all of them. **No engine code is proved yet**, only a copy of the save reader's heart as an example.
+A test tries some inputs. A proof covers all of them. **Twelve crates are proved memory safe as they are**, and `RESULTS.md` says where the others are refused. That code gives right answers isn't proved anywhere.
 
 ## First: is it worth it?
 Usually not. Feeding damaged input to a reader finds most mistakes for far fewer tokens, so do that first. Prove something only if all of these hold:
@@ -44,9 +44,16 @@ pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
    | `ensures { Q }` | `Q` holds afterwards; `result` is the return value |
 3. **Run it.** An open goal comes with numbers that break it, if there are any: then fix the code or the promise. Otherwise the message shows the lines to put into `proofs/Lib.antt`. Loops need an invariant, and a measure if they must end. Words of your own for contracts go in `specs/Lib.antt`.
 4. **Plant mistakes** and see each one refused: a wrong comparison, a missing check, a promise that is a little too strong. If one passes, the promise is too weak.
-5. Write the cost and what you learned here, and correct "Nothing is proved" in `docs/ENGINE-PLAN.md` once engine code itself is proved.
+5. Write the cost and what you learned here, and in `RESULTS.md`.
 
 `#[total]` alone says that a function never crashes. It says nothing about the right answer: that needs `ensures`.
+
+## The whole engine
+`python3 .claude/skills/rattle-proofs/audit.py aero-math` proves a crate memory safe without any contract, straight from its `.rs` files. It needs the contracts of the crates below, so write those first with a `+`: `KEEP=1 .. audit.py +aero-math +aero-jobs aero-shape`. All 35 take about 25 minutes, one at a time. Run it for a crate after adding `unsafe` to it.
+
+- Safe Rust passes by itself. Every new `unsafe` block costs a crate its proof, so look for a safe way first, or a helper that has the `unsafe` already.
+- Contracts take 80 MB of disk each, and 500 MB before they are compressed. It stops when 900 MB are left. Delete `~/engine-work/proof-out` afterwards.
+- A refusal is not a bug. Read the place, and say which it is.
 
 ## Contracts aren't Rust
 | Refused | Write |

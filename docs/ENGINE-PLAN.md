@@ -35,7 +35,7 @@ Read it with care: one laptop, three simple scenes, and Godot's physics number i
 What was planned and is **not** there:
 
 - The comparison with Unreal. Until somebody measures it, nobody should say that this engine is faster than Unreal.
-- Proofs with Rattle. Nothing is proved.
+- Proofs with Rattle that code gives the right answers. That it is memory safe is proved for 12 of 35 crates, and for most of the others except at named places (`.claude/skills/rattle-proofs/RESULTS.md`).
 - 90 files are longer than 500 lines.
 - Linux only.
 - Other things that are known to be weak: a forest on the small Radeon, and a script-steered figure in network play answers a round trip later.
@@ -289,7 +289,7 @@ games/    one folder per game: scripts/ levels/ values/ assets/ game.toml
 - **Fast:** benchmark scenes on both GPUs. A change that is over 3% slower needs a reason.
 - **Agent-friendly:** the 20-task token test
 - **Both compilers:** every change builds with Rattle and with Rust
-- **Proofs:** Rattle can prove code correct. That is expensive, so we use it only where a mistake is worst and the code is small: memory pools, the job queue, table migration and file parsers. Nothing is proved today.
+- **Proofs:** Rattle can prove code correct. That is expensive, so we use it only where a mistake is worst and the code is small: memory pools, the job queue, table migration and file parsers. What is proved today is in section 0.
 
 ## 11. Build order
 
