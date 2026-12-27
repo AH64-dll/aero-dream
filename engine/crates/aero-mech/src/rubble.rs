@@ -30,7 +30,7 @@ pub(crate) fn mat_kind_of(kind: PatternKind) -> u8 {
         PatternKind::Wood => aero_physics::MAT_WOOD,
         PatternKind::Glass => aero_physics::MAT_GLASS,
         PatternKind::Metal => aero_physics::MAT_METAL,
-        PatternKind::Stone => aero_physics::MAT_STONE,
+        PatternKind::Stone | PatternKind::Concrete => aero_physics::MAT_STONE,
     }
 }
 
@@ -40,8 +40,16 @@ pub(crate) fn stuff(name: &str) -> Stuff {
         "wood" => Stuff { kind: PatternKind::Wood, holds: 6.0e6, costs: 5000.0, friction: 0.5 },
         "glass" => Stuff { kind: PatternKind::Glass, holds: 3.0e6, costs: 40.0, friction: 0.35 },
         "metal" => Stuff { kind: PatternKind::Metal, holds: 18.0e6, costs: 24_000.0, friction: 0.45 },
+        "concrete" => Stuff { kind: PatternKind::Concrete, holds: 0.8e6, costs: 2000.0, friction: 0.75 },
         _ => Stuff { kind: PatternKind::Stone, holds: 0.8e6, costs: 2000.0, friction: 0.75 },
     }
+}
+
+/// What something breakable is. Stone that looks like concrete is concrete.
+fn made_of(world: &World, entity: Entity, b: &Breakable) -> Stuff {
+    let kind = world.texts.get(b.kind);
+    let looks_so = || matches!(world.get(entity, "material", "look"), Ok(Value::Text(t)) if world.texts.get(t).starts_with("concrete"));
+    stuff(if kind == "stone" && looks_so() { "concrete" } else { kind })
 }
 
 /// Loose body formed from one or more connected cells that broke off.
@@ -339,7 +347,7 @@ impl Mechanics {
         let mut missing_cuts: Vec<Cut> = Vec::new();
         for (row, b) in list.iter().enumerate() {
             let Some(entity) = world.entity(entities[row]) else { continue };
-            let made_of = stuff(world.texts.get(b.kind));
+            let made_of = made_of(world, entity, b);
             if let Some(old) = self.rubble.get(&entity.index) {
                 if old.is_open || (old.stuff == made_of && old.strength == b.strength
                     && old.pattern.cut.size == b.piece && old.pattern.cut.seed == b.seed)
@@ -369,7 +377,7 @@ impl Mechanics {
         let mut fresh = Vec::new();
         for (row, b) in list.iter().enumerate() {
             let Some(entity) = world.entity(entities[row]) else { continue };
-            let made_of = stuff(world.texts.get(b.kind));
+            let made_of = made_of(world, entity, b);
             let old = self.rubble.get(&entity.index);
             if let Some(old) = old {
                 if old.is_open || (old.stuff == made_of && old.strength == b.strength
@@ -1092,7 +1100,7 @@ impl Mechanics {
                     let gain = if saved_pivot.is_some() { 1.4 } else { 0.65 };
                     tip_w += (tip_axis / tip_len) * (gain / (cells.len() as f32).sqrt().max(1.0));
                 }
-                if saved_pivot.is_none() && r.stuff.kind == PatternKind::Stone && cells.len() >= 4 && p_w > 0.0 && arm_local.y > -0.25 {
+                if saved_pivot.is_none() && r.stuff.kind == PatternKind::Concrete && cells.len() >= 4 && p_w > 0.0 && arm_local.y > -0.25 {
                     rebar_hints.push((piece_descs.len(), place + turn * (pivot - origin), volume * r.density));
                 }
             }
@@ -1130,7 +1138,7 @@ impl Mechanics {
             desc.mass_override = (volume * r.density).max(1.0);
             desc.density = r.density;
             desc.material.friction = match r.stuff.kind {
-                PatternKind::Stone => 0.90,
+                PatternKind::Stone | PatternKind::Concrete => 0.90,
                 PatternKind::Brick => 0.86,
                 PatternKind::Wood => 0.65,
                 _ => r.stuff.friction,

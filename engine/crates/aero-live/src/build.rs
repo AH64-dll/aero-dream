@@ -124,7 +124,8 @@ impl<'a> Words<'a> {
         self.set.iter().position(|s| keys.contains(&s.0)).map(|i| self.set.remove(i).1)
     }
     fn number(&mut self, key: &str, usual: f32, least: f32, most: f32) -> Result<f32> {
-        let Some(word) = self.take(&[key]) else { return Ok(usual) };
+        let also = match key { "high" => "height", "long" => "length", "thick" => "thickness", _ => key };
+        let Some(word) = self.take(&[key, also]) else { return Ok(usual) };
         let n: f32 = word.parse().map_err(|_| format!("{key}={word} isn't a number"))?;
         if (least..=most).contains(&n) { Ok(n) } else { Err(format!("{key} is from {least} to {most}")) }
     }

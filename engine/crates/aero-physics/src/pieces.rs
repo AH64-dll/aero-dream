@@ -17,6 +17,8 @@ pub enum PatternKind {
     Glass,
     /// Ductile sheets and beams that yield before tearing.
     Metal,
+    /// Lumps like stone, with steel bars in them.
+    Concrete,
 }
 
 /// What a pattern follows from. The same one always gives the same pieces.
@@ -383,7 +385,7 @@ impl Pattern {
         let thinnest = half.x.min(half.y).min(half.z);
         let lumps = match cut.kind {
             PatternKind::Brick => bricks(half, size),
-            PatternKind::Stone => lumps(half, Vec3::splat(size), 0.46, true, cut.seed),
+            PatternKind::Stone | PatternKind::Concrete => lumps(half, Vec3::splat(size), 0.46, true, cut.seed),
             PatternKind::Glass => {
                 let sizes = [half.x, half.y, half.z].map(|h| if h == thinnest { h * 4.0 } else { size });
                 lumps(half, Vec3::from_array(sizes), 0.48, false, cut.seed)

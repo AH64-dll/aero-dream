@@ -423,7 +423,7 @@ fn read_rubble(r: &mut R<'_>) -> Result<(Vec<BlastSlot>, Vec<Wave>, bool, BTreeM
     let mut all = BTreeMap::new();
     for _ in 0..r.count()? {
         let entity = read_entity(r)?;
-        let name = ["stone", "brick", "wood", "glass", "metal"]
+        let name = ["stone", "brick", "wood", "glass", "metal", "concrete"]
             .get(r.u32()? as usize).ok_or("unknown kind of rubble")?;
         let stuff = stuff(name);
         let cut = Cut { kind: stuff.kind, half: r.vec3()?, size: r.f32()?, seed: r.u32()? };

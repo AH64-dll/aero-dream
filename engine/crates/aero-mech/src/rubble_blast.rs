@@ -49,7 +49,9 @@ impl Boom {
         // down rapidly for normal charges, without starving very large shock waves at long range.
         let s = aero_math::powf((self.power / 30.0).max(0.05), 0.3333);
         let d = distance.max(0.45);
-        self.push * 1.35 / (d * (0.75 + 0.25 * (d / s)))
+        // Right beside the charge its own hot gas hits as well.
+        let close = 0.8 * s / d;
+        self.push * 1.35 * (1.0 + close * close) / (d * (0.75 + 0.25 * (d / s)))
     }
 
     #[inline]
@@ -247,7 +249,7 @@ impl Mechanics {
                 }
                 let mut most = 0.0;
                 let is_brick = r.stuff.kind == aero_physics::PatternKind::Brick;
-                let is_stone = r.stuff.kind == aero_physics::PatternKind::Stone;
+                let is_stone = matches!(r.stuff.kind, aero_physics::PatternKind::Stone | aero_physics::PatternKind::Concrete);
                 let wall_half = r.pattern.cut.half;
                 let min_half = wall_half.x.min(wall_half.y).min(wall_half.z);
                 let is_roof = is_stone && wall_half.y <= min_half * 1.1 && wall_half.x.max(wall_half.z) > 1.0;
@@ -308,7 +310,7 @@ impl Mechanics {
                             mortar_k
                         };
                         let given = push * r.pattern.cells[pushed].face;
-                        let conf_gain = if is_stone && blast.power >= 12.0 { 2.1 } else { 1.0 };
+                        let conf_gain = if is_stone { 1.0 + 1.1 * ((blast.power - 2.0) / 10.0).clamp(0.0, 1.0) } else { 1.0 };
                         let torn = (given * conf_gain) / (holds * b.area * LASTS * local_k);
                         let bent = (given * conf_gain) * (given * conf_gain)
                             / (2.0 * weighs * costs * b.area * SHARES * local_k);

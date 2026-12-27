@@ -2,7 +2,7 @@
 //! text BT parser, hot-swap BT live, built-in actions, malformed inputs, snapshot, 500-tick hash,
 //! and multi-thread bit-identity.
 
-use crate::tests::{new_world, spawn_agent, spawn_static_box};
+use crate::tests::{new_world, pos_of, spawn_agent, spawn_static_box};
 use crate::*;
 use aero_jobs::Pool;
 use aero_math::Vec3;
@@ -256,4 +256,30 @@ fn goal_removal_cleans_up_slot_map_safely() {
     m.step(&mut w, &Pool::new(1), 1.0 / 60.0);
     assert_eq!(m.goal_slots.len(), 1);
     assert_eq!(m.goal_slots[0].entity, b);
+}
+
+/// Nothing is built yet where the way leads: only the straight line is looked at first.
+#[test]
+fn finds_the_long_way_around_and_gives_up_where_there_is_none() {
+    let mut w = new_world();
+    spawn_static_box(&mut w, Vec3::new(0.0, -0.5, 0.0), Vec3::new(60.0, 0.5, 60.0));
+    spawn_static_box(&mut w, Vec3::new(0.0, 1.5, 4.0), Vec3::new(0.5, 1.5, 20.0));
+    // A yard without a gate.
+    for (at, half) in [((40.0, -6.0), (6.5, 0.5)), ((40.0, 6.0), (6.5, 0.5)), ((34.0, 0.0), (0.5, 6.5)), ((46.0, 0.0), (0.5, 6.5))] {
+        spawn_static_box(&mut w, Vec3::new(at.0, 1.5, at.1), Vec3::new(half.0, 1.5, half.1));
+    }
+    let mut goes = |from: Vec3, to: Vec3| {
+        let who = spawn_agent(&mut w, from, false);
+        w.add(who, w.table_number(Goal::NAME).unwrap()).unwrap();
+        w.set(who, Goal::NAME, "position", &Value::Vec3(to)).unwrap();
+        w.set(who, Goal::NAME, "speed", &Value::F32(8.0)).unwrap();
+        who
+    };
+    let around = goes(Vec3::new(-6.0, 0.0, 4.0), Vec3::new(6.0, 0.0, 4.0));
+    let never = goes(Vec3::new(20.0, 0.0, 0.0), Vec3::new(40.0, 0.0, 0.0));
+    let (mut m, pool) = (Minds::new(), Pool::new(1));
+    for _ in 0..900 { m.step(&mut w, &pool, 1.0 / 60.0); }
+    let state = |who| match w.get(who, Goal::NAME, "state").unwrap() { Value::U32(s) => s, _ => 99 };
+    assert_eq!((state(around), state(never)), (STATE_ARRIVED, STATE_STUCK), "{:?} {:?}", pos_of(&w, around), pos_of(&w, never));
+    assert!(pos_of(&w, around).x > 4.0);
 }

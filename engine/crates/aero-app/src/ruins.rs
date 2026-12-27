@@ -42,7 +42,7 @@ pub(crate) struct Ruins {
 fn dust_color(kind: PatternKind) -> Vec3 {
     match kind {
         PatternKind::Brick => Vec3::new(0.52, 0.42, 0.35),
-        PatternKind::Stone => Vec3::new(0.54, 0.52, 0.48),
+        PatternKind::Stone | PatternKind::Concrete => Vec3::new(0.54, 0.52, 0.48),
         PatternKind::Wood => Vec3::new(0.50, 0.40, 0.29),
         PatternKind::Glass => Vec3::new(0.70, 0.74, 0.76),
         PatternKind::Metal => Vec3::new(0.40, 0.37, 0.34),

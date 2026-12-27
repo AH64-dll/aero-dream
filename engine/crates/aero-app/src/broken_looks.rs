@@ -449,6 +449,7 @@ fn append_concrete_details(
     seed: u32,
     bp: Vec3,
     break_nrm: Vec3,
+    has_bars: bool,
 ) {
     // Nothing may look out of a wall that still stands.
     let thin = if whole.x <= whole.y && whole.x <= whole.z { Vec3::X } else if whole.y <= whole.z { Vec3::Y } else { Vec3::Z };
@@ -491,7 +492,7 @@ fn append_concrete_details(
     }
 
     // Bent rusty steel rebar rods protruding prominently from broken concrete chunks/walls.
-    if half.max_element() > 0.14 && rand01(h, 350) < 0.56 {
+    if has_bars && half.max_element() > 0.14 && rand01(h, 350) < 0.56 {
         let rods = if rand01(h, 351) > 0.45 { 2 } else { 1 };
         let rebar_col = Vec3::new(0.14, 0.056, 0.028);
         for k in 0..rods {
@@ -628,7 +629,7 @@ pub(crate) fn build_broken_shape(pattern: &Pattern) -> Shape {
             }
         };
         ring.clear();
-        if c.kind == PatternKind::Stone {
+        if matches!(c.kind, PatternKind::Stone | PatternKind::Concrete) {
             for (a, b) in [(p0, p1), (p1, p2), (p2, p0)] {
                 let parts = ((b - a).length() / step).ceil().clamp(1.0, 64.0);
                 ring.extend((0..parts as u32).map(|i| roughened(lerp3(a, b, i as f32 / parts), c.half, most)));
@@ -642,7 +643,7 @@ pub(crate) fn build_broken_shape(pattern: &Pattern) -> Shape {
         // Inside it is what it is made of. Outside it stays the wall, only that pieces don't all lie in the same light.
         let (stuff, color) = match c.kind {
             _ if !is_break => (if c.kind == PatternKind::Wood { Stuff::Wood } else { Stuff::Plain }, Vec3::splat(rand_range(h, 43, 0.9, 1.0))),
-            PatternKind::Stone => (Stuff::Concrete, Vec3::new(0.36, 0.34, 0.30) * rand_range(h, 23, 0.88, 1.10)),
+            PatternKind::Stone | PatternKind::Concrete => (Stuff::Concrete, Vec3::new(0.36, 0.34, 0.30) * rand_range(h, 23, 0.88, 1.10)),
             PatternKind::Wood => (Stuff::Wood, Vec3::new(0.40, 0.255, 0.135) * rand_range(h, 31, 0.90, 1.10)),
             PatternKind::Metal => (Stuff::Steel, Vec3::new(0.16, 0.11, 0.08)),
             PatternKind::Glass => (Stuff::Plain, Vec3::new(0.84, 0.95, 1.0)),
@@ -659,10 +660,10 @@ pub(crate) fn build_broken_shape(pattern: &Pattern) -> Shape {
         }
     }
 
-    if c.kind == PatternKind::Stone {
+    if matches!(c.kind, PatternKind::Stone | PatternKind::Concrete) {
         for (cell_idx, info) in cell_break.iter().enumerate() {
             if let Some((bp, bn)) = *info {
-                append_concrete_details(&mut out, cell_idx as u32, pattern.cells[cell_idx].half, c.half, c.seed, bp, bn);
+                append_concrete_details(&mut out, cell_idx as u32, pattern.cells[cell_idx].half, c.half, c.seed, bp, bn, c.kind == PatternKind::Concrete);
             }
         }
     }
@@ -674,7 +675,7 @@ pub(crate) fn build_broken_shape(pattern: &Pattern) -> Shape {
 fn add_crumbs(out: &mut Shape, kind: PatternKind, half: Vec3, first: u16) {
     let base = match kind {
         PatternKind::Brick => Vec3::new(0.25, 0.095, 0.058),
-        PatternKind::Stone => Vec3::new(0.27, 0.255, 0.225),
+        PatternKind::Stone | PatternKind::Concrete => Vec3::new(0.27, 0.255, 0.225),
         PatternKind::Wood => Vec3::new(0.25, 0.155, 0.080),
         PatternKind::Glass => Vec3::new(0.56, 0.74, 0.82),
         PatternKind::Metal => Vec3::new(0.20, 0.19, 0.18),
@@ -722,7 +723,7 @@ fn add_crumbs(out: &mut Shape, kind: PatternKind, half: Vec3, first: u16) {
             let stuff = match kind {
                 PatternKind::Brick if i % 5 == 0 => Stuff::Mortar,
                 PatternKind::Brick => Stuff::Clay,
-                PatternKind::Stone => Stuff::Concrete,
+                PatternKind::Stone | PatternKind::Concrete => Stuff::Concrete,
                 PatternKind::Wood => Stuff::Wood,
                 PatternKind::Metal => Stuff::Steel,
                 PatternKind::Glass => Stuff::Plain,

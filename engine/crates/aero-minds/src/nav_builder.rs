@@ -104,6 +104,7 @@ impl Minds {
         for t in &self.nav.tiles {
             built.insert((t.tx, t.tz));
         }
+        let is_settled = self.dirty_tiles.is_empty();
         let mut live_goals = BTreeSet::new();
         let (ents, goals) = rows::<Goal>(world);
         for (r, g) in goals.iter().enumerate() {
@@ -119,11 +120,16 @@ impl Minds {
             let Some(dest) = dest else { continue };
             if !start.is_finite() || !dest.is_finite() { continue; }
             // Expand radius around blocked goals so detours around walls/buildings are discovered.
-            let no_path = self.goal_slot_map.get(e_idx as usize)
-                .and_then(|&si| self.goal_slots.get(si as usize))
-                .is_some_and(|s| s.waypoints.is_empty() && s.state == crate::STATE_STUCK);
+            let slot = self.goal_slot_map.get(e_idx as usize).and_then(|&si| self.goal_slots.get(si as usize));
+            // Who already knows the way asks only now and then.
+            let is_new = slot.is_none_or(|s| (s.target_pos - dest).length_squared() > 1.0);
+            if is_new { self.goal_expand.remove(&e_idx); }
+            let knows = !is_new && slot.is_some_and(|s| !s.partial && !s.waypoints.is_empty());
+            if knows && self.scan_stamp.wrapping_add(e_idx) % 16 != 0 { continue; }
+            // Once all that was asked for is built and has been tried.
+            let no_path = is_settled && slot.is_some_and(|s| s.nav_version == self.nav_version && (s.partial || s.waypoints.is_empty() && s.state == crate::STATE_STUCK));
             let extra = if no_path {
-                let v = self.goal_expand.entry(e_idx).or_insert(1);
+                let v = self.goal_expand.entry(e_idx).or_insert(0);
                 if *v < 6 { *v += 1; }
                 *v
             } else {
@@ -136,8 +142,8 @@ impl Minds {
                 let t = s as f32 / steps as f32;
                 let p = start + d * t;
                 let (cx, cz) = (to_t(p.x), to_t(p.z));
-                let pad = if s == 0 || s == steps { 1 + extra.min(4) } else { 0 };
-                    for tz in cz - pad..=cz + pad {
+                let pad = extra + i32::from(s == 0 || s == steps);
+                for tz in cz - pad..=cz + pad {
                     for tx in cx - pad..=cx + pad {
                         let c = (tx, tz);
                         self.tile_last_used.insert(c, now);
