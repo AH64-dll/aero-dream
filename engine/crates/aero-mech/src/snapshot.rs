@@ -28,12 +28,7 @@ impl W {
     pub(crate) fn u64(&mut self, v: u64) { self.buf.extend_from_slice(&v.to_le_bytes()); }
     pub(crate) fn f32(&mut self, v: f32) { self.buf.extend_from_slice(&v.to_le_bytes()); }
     pub(crate) fn f32_slice(&mut self, s: &[f32]) {
-        if cfg!(target_endian = "little") && !s.is_empty() {
-            let bytes = unsafe { std::slice::from_raw_parts(s.as_ptr().cast::<u8>(), s.len() * 4) };
-            self.buf.extend_from_slice(bytes);
-        } else {
-            for &v in s { self.f32(v); }
-        }
+        aero_math::put_all(&mut self.buf, s, f32::to_le_bytes);
     }
     pub(crate) fn bytes(&mut self, s: &[u8]) { self.buf.extend_from_slice(s); }
     pub(crate) fn reserve(&mut self, extra: usize) { self.buf.reserve(extra); }
@@ -98,18 +93,10 @@ impl<'a> R<'a> {
         Ok(v)
     }
     pub(crate) fn f32_vec(&mut self, count: usize) -> Result<Vec<f32>, String> {
-        let mut out: Vec<f32> = Vec::with_capacity(count);
-        if cfg!(target_endian = "little") && count > 0 {
-            let raw = self.take(count.checked_mul(4).ok_or("mech snapshot overflow")?)?;
-            out.resize(count, 0.0f32);
-            unsafe {
-                std::ptr::copy_nonoverlapping(raw.as_ptr(), out.as_mut_ptr().cast::<u8>(), raw.len());
-            }
-            if !out.iter().all(|v| v.is_finite()) {
-                return Err("non-finite float in mech snapshot".into());
-            }
-        } else {
-            for _ in 0..count { out.push(self.f32()?); }
+        let raw = self.take(count.checked_mul(4).ok_or("mech snapshot overflow")?)?;
+        let out = aero_math::take_all(raw, f32::from_le_bytes);
+        if !out.iter().all(|v| v.is_finite()) {
+            return Err("non-finite float in mech snapshot".into());
         }
         Ok(out)
     }

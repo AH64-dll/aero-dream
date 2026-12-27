@@ -5,7 +5,6 @@ use crate::solver_wide::{ContactConstraint, ManifoldGroup};
 use crate::types::{BodyId, BodyKind, ContactEvent, ContactEventKind};
 use crate::world::{CachedContact, CachedPair, CachedPairPose, World};
 use crate::collide::Manifold;
-use crate::world_step::SyncMutPtr;
 use aero_jobs::Pool;
 use aero_math::Vec3;
 
@@ -51,28 +50,20 @@ const RUN: usize = 1024;
 
 /// Copies the parts of many lists behind each other into one, on all threads.
 fn join<T: Copy + Send + Sync>(pool: &Pool, outs: &[PairOut], to: &mut Vec<T>, part: impl Fn(&PairOut) -> &Vec<T> + Sync, fix: impl Fn(&mut T, usize) + Sync) {
-    let mut starts = Vec::with_capacity(outs.len());
+    let mut starts = Vec::with_capacity(outs.len() + 1);
     let mut sum = 0;
     for o in outs {
         starts.push(sum);
         sum += part(o).len();
     }
-    to.clear();
-    to.reserve(sum);
-    let all = SyncMutPtr(to.as_mut_ptr());
-    pool.run(outs.len(), 4, &|range| {
-        for i in range {
-            let from = part(&outs[i]);
-            // Sound: there is room for all of them, and no two parts share a place.
-            unsafe {
-                let to = all.get().add(starts[i]);
-                std::ptr::copy_nonoverlapping(from.as_ptr(), to, from.len());
-                (0..from.len()).for_each(|k| fix(&mut *to.add(k), i));
-            }
-        }
+    starts.push(sum);
+    // Not cleared before, so that only what is longer than last time gets written twice.
+    let Some(any) = outs.iter().find_map(|o| part(o).first()) else { return to.clear() };
+    to.resize(sum, *any);
+    pool.spans(outs.len(), 4, to, |i| starts[i], |i, one| {
+        one.copy_from_slice(part(&outs[i]));
+        one.iter_mut().for_each(|x| fix(x, i));
     });
-    // All of them were written above.
-    unsafe { to.set_len(sum) };
 }
 
 pub(crate) fn can_reuse_pose_raw(

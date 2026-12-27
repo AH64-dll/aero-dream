@@ -1,7 +1,7 @@
 //! Pose blending in 8-joint SoA batches: crossfade, masked, three-way, additive, and batch jobs.
 use crate::compress::CompressedClip;
 use crate::skeleton::{pad8, AnimError, Pose, Skeleton, NO_PARENT};
-use aero_jobs::Pool;
+use aero_jobs::{Pool, Times};
 use aero_math::F32x8;
 
 /// Per-joint blend weight mask padded to multiples of eight for SIMD blending.
@@ -277,32 +277,14 @@ pub fn evaluate_blended_batch(
         return Ok(());
     }
     let grain = (n / (pool.threads() * 4).max(1)).clamp(8, 64);
-    let out_ptr = Ptr(out_poses.as_mut_ptr());
-    let scr_ptr = Ptr(scratch.as_mut_ptr());
-    pool.run(n, grain, &|range| {
-        for i in range {
-            let job = jobs[i];
-            // Sound because each index `i` writes exclusively to its own pose and scratch triple.
-            unsafe {
-                let pa = &mut *scr_ptr.get().add(i * 3);
-                let pb = &mut *scr_ptr.get().add(i * 3 + 1);
-                let pc = &mut *scr_ptr.get().add(i * 3 + 2);
-                let dst = &mut *out_ptr.get().add(i);
-                clips[job.clip_a].sample_into(job.time_a, true, pa);
-                clips[job.clip_b].sample_into(job.time_b, true, pb);
-                clips[job.clip_c].sample_into(job.time_c, true, pc);
-                blend_three(pa, pb, pc, job.weight_a, job.weight_b, job.weight_c, dst);
-            }
+    pool.parts(n, grain, (&mut out_poses[..], Times(3, scratch)), |start, (out, Times(_, scratch))| {
+        for ((job, dst), three) in jobs[start..].iter().zip(out).zip(scratch.chunks_exact_mut(3)) {
+            let [pa, pb, pc] = three else { continue };
+            clips[job.clip_a].sample_into(job.time_a, true, pa);
+            clips[job.clip_b].sample_into(job.time_b, true, pb);
+            clips[job.clip_c].sample_into(job.time_c, true, pc);
+            blend_three(pa, pb, pc, job.weight_a, job.weight_b, job.weight_c, dst);
         }
     });
     Ok(())
-}
-
-struct Ptr<T>(*mut T);
-unsafe impl<T: Send> Sync for Ptr<T> {}
-unsafe impl<T: Send> Send for Ptr<T> {}
-impl<T> Ptr<T> {
-    fn get(&self) -> *mut T {
-        self.0
-    }
 }

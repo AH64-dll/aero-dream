@@ -41,6 +41,11 @@ pub mod parts {
     pub use aero_world::World;
     pub use std::sync::atomic::{AtomicU32, Ordering};
 
+    /// Two parts of a script may hold the same component for writing. The compiler takes for granted that two `&mut`
+    /// are different things, and keeps numbers in registers that the other one has changed. Only for types that are
+    /// not `Unpin` it doesn't, and a type that is `Unpin` only if this is, isn't.
+    pub struct Shared<'a>(std::marker::PhantomData<&'a ()>, std::marker::PhantomPinned);
+
     /// A component that a module uses.
     pub struct Needed {
         pub name: &'static str,
@@ -63,5 +68,34 @@ pub mod parts {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::*;
+
+    component! {
+        pub struct Count("count") {
+            now: f32 = 0.0;
+        }
+    }
+
+    #[inline(never)]
+    fn both(a: &mut Count, b: &mut Count) -> f32 {
+        a.now = 1.0;
+        b.now = 2.0;
+        a.now
+    }
+
+    /// Somebody who holds one component twice reads what was written last.
+    #[test]
+    fn held_twice() {
+        let mut one = Count::default();
+        let at: *mut Count = &mut one;
+        // As `Mut` does it.
+        let both: fn(&mut Count, &mut Count) -> f32 = std::hint::black_box(both);
+        assert_eq!(both(unsafe { &mut *at }, unsafe { &mut *at }), 2.0);
+        assert_eq!(both(&mut Count::default(), &mut one), 1.0);
     }
 }

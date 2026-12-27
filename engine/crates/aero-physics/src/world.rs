@@ -100,6 +100,8 @@ pub struct World {
     pub(crate) active_bodies: Vec<u32>,
     pub(crate) active_flags: Vec<bool>,
     pub(crate) bounds: Vec<Aabb>,
+    /// Those of the active bodies, in their order.
+    pub(crate) fresh_bounds: Vec<Aabb>,
     /// Pairs with contacts in many places, and those contacts.
     pub(crate) wide_pairs: Vec<u32>,
     pub(crate) wide_results: Vec<Vec<crate::collide::Manifold>>,
@@ -169,6 +171,7 @@ impl World {
             active_bodies: Vec::new(),
             active_flags: Vec::new(),
             bounds: Vec::new(),
+            fresh_bounds: Vec::new(),
             wide_pairs: Vec::new(),
             wide_results: Vec::new(),
             broad: Broad::default(),

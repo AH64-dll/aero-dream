@@ -5,6 +5,9 @@ use crate::voxel::{Heightfield, NavConfig};
 use aero_jobs::Pool;
 use aero_math::{Aabb, Vec3};
 
+/// Tiles have numbers from minus this to this, so that counting their cells stays inside an `i32`.
+pub const FARTHEST_TILE: f32 = 8e6;
+
 /// Triangle soup input for navigation mesh generation.
 #[derive(Clone, Debug)]
 pub struct NavBuildInput<'a> {
@@ -33,26 +36,26 @@ pub fn build_navmesh(
     }
     let bounds = Aabb::of(input.vertices);
     let tile_world = cfg.tile_cells as f32 * cfg.cell_size;
-    let tx0 = (bounds.min.x / tile_world).floor() as i32;
-    let tx1 = (bounds.max.x / tile_world).floor() as i32;
-    let tz0 = (bounds.min.z / tile_world).floor() as i32;
-    let tz1 = (bounds.max.z / tile_world).floor() as i32;
-    let mut coords = Vec::new();
-    for tz in tz0..=tz1 {
-        for tx in tx0..=tx1 { coords.push((tx, tz)); }
+    let number = |v: f32| (v / tile_world).floor();
+    let [tx0, tx1, tz0, tz1] = [bounds.min.x, bounds.max.x, bounds.min.z, bounds.max.z].map(number);
+    // Counted before they are listed: one stray vertex far away asks for billions.
+    let count = (tx1 - tx0 + 1.0) * (tz1 - tz0 + 1.0);
+    if !(count <= 4096.0) {
+        return Err(NavError::new(format!("too many tiles: {count}")));
     }
-    if coords.len() > 4096 {
-        return Err(NavError::new(format!("too many tiles: {}", coords.len())));
+    if [tx0, tx1, tz0, tz1].iter().any(|n| n.abs() > FARTHEST_TILE) {
+        return Err(NavError::new("the ground is too far from the middle of the world"));
+    }
+    let mut coords = Vec::new();
+    for tz in tz0 as i32..=tz1 as i32 {
+        for tx in tx0 as i32..=tx1 as i32 { coords.push((tx, tz)); }
     }
     let mut built: Vec<Option<NavTile>> = vec![None; coords.len()];
-    let out_ptr = TilePtr(built.as_mut_ptr());
     let grain = (coords.len() / pool.threads().max(1)).max(1);
-    pool.run(coords.len(), grain, &|range| {
-        for i in range {
-            let (tx, tz) = coords[i];
+    pool.slices(&mut built, grain, |start, some| {
+        for (out, &(tx, tz)) in some.iter_mut().zip(&coords[start..]) {
             let tile = build_single_tile(tx, tz, input, cfg);
-            // Sound because each index `i` writes only its own slot.
-            unsafe { *out_ptr.get().add(i) = if tile.polys.is_empty() { None } else { Some(tile) }; }
+            *out = (!tile.polys.is_empty()).then_some(tile);
         }
     });
     let mut mesh = NavMesh::new(tile_world, cfg.max_climb);
@@ -85,11 +88,4 @@ pub fn build_single_tile(tx: i32, tz: i32, input: &NavBuildInput<'_>, cfg: &NavC
         bounds.max.y = ymax + cfg.cell_height;
     }
     NavTile { tx, tz, bounds, polys }
-}
-
-struct TilePtr(*mut Option<NavTile>);
-unsafe impl Sync for TilePtr {}
-unsafe impl Send for TilePtr {}
-impl TilePtr {
-    fn get(&self) -> *mut Option<NavTile> { self.0 }
 }

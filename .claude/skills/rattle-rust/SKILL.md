@@ -29,6 +29,8 @@ Engine code is ordinary `.rs`. Rattle compiles it too, in its Rust dialect. You 
 - Slice once before a loop (`let a = &a[..n];`) so that bounds checks disappear.
 - No allocation per frame or tick: keep `Vec`s and `clear()` them.
 - Loop over cores with `aero_jobs::Pool`. One piece should take 20 microseconds or more.
+- To fill lists on all cores: `slices` for one list, `parts` for several at once (`Times(4, &mut bytes)` for four elements per step), `spans` for parts of uneven length. No raw pointers: safe code built on these is proved memory safe by itself (`rattle-proofs`). Put `#[inline]` on small functions called in the loop, and measure.
+- Lists of numbers as bytes and back: `aero_math::put_all` and `take_all`.
 
 ## Robust
 - Files, network and script data are hostile: check every length and offset, use `get`, `checked_add` and size limits, and return an error that says what was wrong and where. No input may panic, hang or allocate without a limit.

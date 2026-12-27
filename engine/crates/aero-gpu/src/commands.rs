@@ -171,15 +171,21 @@ impl<'a> Commands<'a> {
 
     /// Fills one mip of one layer with tightly packed rows.
     pub fn write_image(&mut self, image: &Image, mip: u32, layer: u32, bytes: &[u8]) -> Result<()> {
+        self.write_image_of(image, mip, layer, bytes)
+    }
+
+    /// The same from numbers that are more than a byte each.
+    pub fn write_image_of<T: Copy>(&mut self, image: &Image, mip: u32, layer: u32, all: &[T]) -> Result<()> {
         let region = Self::region(image, 0, mip, layer);
         let e = region.image_extent;
         let needs = image.desc.format.level_bytes(e.width, e.height) * e.depth as u64;
-        if bytes.len() as u64 != needs || mip >= image.desc.mips || layer >= image.desc.layers {
-            return Err(format!("mip {mip} of layer {layer} needs {needs} bytes, not {}", bytes.len()));
+        let bytes = (all.len() * std::mem::size_of::<T>()) as u64;
+        if bytes != needs || mip >= image.desc.mips || layer >= image.desc.layers {
+            return Err(format!("mip {mip} of layer {layer} needs {needs} bytes, not {bytes}"));
         }
         self.settle();
         let slice = self.room(needs)?;
-        slice.write(0, bytes);
+        slice.write(0, all);
         let region = vk::BufferImageCopy { buffer_offset: slice.offset, ..region };
         (self.dt().cmd_copy_buffer_to_image)(self.list, slice.buffer, image.handle, vk::IMAGE_LAYOUT_GENERAL, 1, &region);
         Ok(())

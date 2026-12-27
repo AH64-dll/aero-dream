@@ -66,20 +66,26 @@ impl World {
         let t_bp = Instant::now();
         let act_slice = &self.active_bodies;
         let (bodies, shapes) = (&self.bodies, &self.shapes);
-        let bounds_ptr = SyncMutPtr(self.bounds.as_mut_ptr());
+        let old_bounds = &self.bounds;
         let grain_b = if act_slice.len() >= 512 { 256 } else { 512 };
-        pool.run(act_slice.len(), grain_b, &|range| {
-            for k in range {
-                let i = act_slice[k] as usize;
-                let Some(shape) = shapes.get(bodies.shape[i].index as usize)
-                    .and_then(|s| s.shape.as_ref()) else { continue };
+        self.fresh_bounds.resize(act_slice.len(), Aabb::EMPTY);
+        pool.slices(&mut self.fresh_bounds, grain_b, |start, some| {
+            for (out, &i) in some.iter_mut().zip(&act_slice[start..]) {
+                let i = i as usize;
+                let Some(shape) = shapes.get(bodies.shape[i].index as usize).and_then(|s| s.shape.as_ref()) else {
+                    *out = old_bounds[i];
+                    continue;
+                };
                 let mut bb = shape.world_bounds(bodies.pos(i), bodies.rot(i)).grow(spec);
                 let way = bodies.vel(i) * dt;
                 bb.min += way.min(Vec3::ZERO);
                 bb.max += way.max(Vec3::ZERO);
-                unsafe { *bounds_ptr.get().add(i) = bb; }
+                *out = bb;
             }
         });
+        for (&i, bb) in self.active_bodies.iter().zip(&self.fresh_bounds) {
+            self.bounds[i as usize] = *bb;
+        }
         let mut changed = std::mem::take(&mut self.bodies.changed);
         let which = (!std::mem::take(&mut self.bodies.is_all_changed)).then_some(&mut changed);
         let pf = crate::broad::PairFilter {
@@ -102,12 +108,8 @@ impl World {
         std::mem::swap(&mut self.prev_cache, &mut self.pair_cache);
         std::mem::swap(&mut self.prev_poses, &mut self.pair_poses);
         std::mem::swap(&mut self.prev_cons, &mut self.narrow_cons);
-        self.pair_cache.clear();
-        self.pair_poses.clear();
-        self.constraints.clear();
-        self.fast_groups.clear();
+        // `merge_pairs` writes over the other lists.
         self.wake_list.clear();
-        self.sleep_edges.clear();
         self.joint_edges.clear();
 
         let pair_len = self.candidate_pairs.len();
@@ -174,13 +176,11 @@ impl World {
         let shapes_ref = &self.shapes;
         let bodies_np = &self.bodies;
         let nonconvex_ref = &self.body_nonconvex;
-        let cons_ptr = SyncMutPtr(self.narrow_cons.as_mut_ptr());
-        let cnt_ptr = SyncMutPtr(self.narrow_con_counts.as_mut_ptr());
-        let reuse_ptr = SyncMutPtr(self.cand_reuse.as_mut_ptr());
         let grain_np = if pair_len >= 2048 { 256 } else if pair_len >= 512 { 64 } else { 1024 };
-        pool.slices(&mut self.narrow_results[..pair_len], grain_np, |start, chunk| {
+        let lists = (&mut self.narrow_results[..], &mut self.narrow_cons[..], &mut self.narrow_con_counts[..], &mut self.cand_reuse[..]);
+        pool.parts(pair_len, grain_np, lists, |start, (results, cons, counts, reuse)| {
             let mut local_ms = Vec::with_capacity(2);
-            for (k, slot) in chunk.iter_mut().enumerate() {
+            for (k, slot) in results.iter_mut().enumerate() {
                 let idx = start + k;
                 let (a, b) = pairs_ref[idx];
                 let (ai, bi) = (a as usize, b as usize);
@@ -196,7 +196,7 @@ impl World {
                     && prev_c_ref[pidx as usize].count > 0
                     && crate::world_pairs::can_reuse_pose_raw(bodies_np, ai, bi, &prev_p_ref[pidx as usize], min_half);
                 let m_opt = if can_reuse {
-                    unsafe { *reuse_ptr.get().add(idx) = pidx; }
+                    reuse[k] = pidx;
                     let old_c = prev_c_ref[pidx as usize];
                     let old_p = prev_p_ref[pidx as usize];
                     let (pa, ra) = (bodies_np.pos(ai), bodies_np.rot(ai));
@@ -260,7 +260,7 @@ impl World {
                         } else {
                             None
                         };
-                        let out_c = unsafe { &mut *cons_ptr.get().add(idx) };
+                        let out_c = &mut cons[k];
                         for ps in 0..m.count.min(4) {
                             let cp = &m.points[ps];
                             let warm = cached.and_then(|old| {
@@ -290,7 +290,7 @@ impl World {
                                 );
                             }
                         }
-                        unsafe { *cnt_ptr.get().add(idx) = m.count.min(4) as u8; }
+                        counts[k] = m.count.min(4) as u8;
                     }
                 }
             }
@@ -323,9 +323,6 @@ impl World {
 
         // 4. Two-pointer merge building `pair_cache` and `pair_poses` in sorted order (no re-sort!).
         let t_pc2 = Instant::now();
-        self.manifold_groups.clear();
-        self.group_color_hints.clear();
-        self.group_pair_idx.clear();
         self.merge_pairs(pool);
         for &w in &self.wake_list {
             if self.bodies.is_asleep(w as usize) {

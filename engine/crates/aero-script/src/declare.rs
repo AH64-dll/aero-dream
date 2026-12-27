@@ -99,6 +99,9 @@ macro_rules! component {
                 $($(#[doc = $field_help])* pub $field: $kind,)*
             }
 
+            // Never true. See `parts::Shared`.
+            impl<'never> Unpin for $type where $crate::parts::Shared<'never>: Unpin {}
+
             impl Default for $type {
                 fn default() -> Self {
                     Self { $($field: $default,)* }

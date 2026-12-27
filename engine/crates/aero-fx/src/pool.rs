@@ -1,6 +1,6 @@
 //! SoA particle simulator with AVX2 8-wide SIMD update across `aero_jobs::Pool`.
 use crate::desc::{EmitShape, EmitterDesc, HitInfo, ParticleLight, SubTrigger};
-use aero_jobs::Pool;
+use aero_jobs::{Pool, Times};
 use aero_math::{cos, noise, sin, F32x8, Rng, Vec3};
 
 /// Collision query callback returning an impact point and surface normal if a particle hit.
@@ -51,16 +51,6 @@ pub struct ParticlePool {
     pub sub_events: Vec<PendingSubEmit>,
     pub sort_order: Vec<usize>,
     pub ribbon: Vec<RibbonPoint>,
-}
-
-struct SendPtr(*mut f32);
-unsafe impl Send for SendPtr {}
-unsafe impl Sync for SendPtr {}
-impl SendPtr {
-    #[inline(always)]
-    fn ptr(&self) -> *mut f32 {
-        self.0
-    }
 }
 
 impl ParticlePool {
@@ -143,7 +133,7 @@ impl ParticlePool {
         self.emit_burst(cap, None);
     }
 
-    /// Fast parallel 8-wide SIMD integration matching `gpu::PARTICLE_UPDATE_GLSL` (zero allocs).
+    /// Fast parallel 8-wide SIMD integration matching `gpu::PARTICLE_UPDATE_GLSL`.
     pub fn step_parallel(&mut self, dt: f32, pool: &Pool) {
         let dt = if dt.is_finite() { dt.clamp(0.0, 0.25) } else { 0.0 };
         let n = self.count;
@@ -160,16 +150,6 @@ impl ParticlePool {
             Some(a) => (true, a.pos.x, a.pos.y, a.pos.z, a.strength),
             None => (false, 0.0, 0.0, 0.0, 0.0),
         };
-        let px_p = SendPtr(self.px.as_mut_ptr());
-        let py_p = SendPtr(self.py.as_mut_ptr());
-        let pz_p = SendPtr(self.pz.as_mut_ptr());
-        let vx_p = SendPtr(self.vx.as_mut_ptr());
-        let vy_p = SendPtr(self.vy.as_mut_ptr());
-        let vz_p = SendPtr(self.vz.as_mut_ptr());
-        let age_p = SendPtr(self.age.as_mut_ptr());
-        let life_p = SendPtr(self.life.as_mut_ptr());
-        let rot_p = SendPtr(self.rot.as_mut_ptr());
-        let spin_p = SendPtr(self.spin.as_mut_ptr());
         let vdt = F32x8::splat(dt);
         let vdamp = F32x8::splat(damp);
         let vax = F32x8::splat(ax_base);
@@ -182,23 +162,14 @@ impl ParticlePool {
         let veps = F32x8::splat(0.01);
         let vone = F32x8::splat(1.0);
         // Each chunk processes 8 particles; grain of 512 chunks = 4096 particles (~20+ us).
-        pool.run(chunks, 512, &|range| {
-            for c in range {
-                let off = c * 8;
-                let (xs, ys, zs, vxs, vys, vzs, ages, lifes, rots, spins) = unsafe {
-                    (
-                        std::slice::from_raw_parts_mut(px_p.ptr().add(off), 8),
-                        std::slice::from_raw_parts_mut(py_p.ptr().add(off), 8),
-                        std::slice::from_raw_parts_mut(pz_p.ptr().add(off), 8),
-                        std::slice::from_raw_parts_mut(vx_p.ptr().add(off), 8),
-                        std::slice::from_raw_parts_mut(vy_p.ptr().add(off), 8),
-                        std::slice::from_raw_parts_mut(vz_p.ptr().add(off), 8),
-                        std::slice::from_raw_parts_mut(age_p.ptr().add(off), 8),
-                        std::slice::from_raw_parts(life_p.ptr().add(off), 8),
-                        std::slice::from_raw_parts_mut(rot_p.ptr().add(off), 8),
-                        std::slice::from_raw_parts(spin_p.ptr().add(off), 8),
-                    )
-                };
+        let lists = [&mut self.px, &mut self.py, &mut self.pz, &mut self.vx, &mut self.vy, &mut self.vz, &mut self.age, &mut self.rot];
+        let (lives, spins) = (&self.life[..chunks * 8], &self.spin[..chunks * 8]);
+        pool.parts(chunks, 512, lists.map(|list| Times(8, list)), |start, all| {
+            let [xs, ys, zs, vxs, vys, vzs, ages, rots] = all.map(|list| list.1.as_chunks_mut::<8>().0);
+            let steady = lives[start * 8..].as_chunks::<8>().0.iter().zip(spins[start * 8..].as_chunks::<8>().0);
+            let places = xs.iter_mut().zip(ys).zip(zs);
+            let speeds = vxs.iter_mut().zip(vys).zip(vzs);
+            for (((((xs, ys), zs), ((vxs, vys), vzs)), (ages, rots)), (lifes, spins)) in places.zip(speeds).zip(ages.iter_mut().zip(rots)).zip(steady) {
                 let mut x = F32x8::load(xs);
                 let mut y = F32x8::load(ys);
                 let mut z = F32x8::load(zs);

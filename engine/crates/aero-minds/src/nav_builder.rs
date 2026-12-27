@@ -37,6 +37,11 @@ fn mix_f32(h: &mut u64, v: f32) {
     mix_u64(h, (if v == 0.0 { 0 } else { v.to_bits() }) as u64);
 }
 
+/// The tile that a coordinate is in. What is absurdly far away counts as in the last tile.
+fn tile_number(v: f32, tile_world: f32) -> i32 {
+    (v / tile_world).floor().clamp(-aero_nav::FARTHEST_TILE, aero_nav::FARTHEST_TILE) as i32
+}
+
 impl Minds {
     #[inline]
     fn tile_world(&self) -> f32 {
@@ -49,10 +54,8 @@ impl Minds {
         let tw = self.tile_world();
         let pad = self.nav_cfg.agent_radius + self.nav_cfg.cell_size * 2.0;
         for (si, sb) in self.static_boxes.iter().enumerate() {
-            let tx0 = ((sb.min.x - pad) / tw).floor() as i32;
-            let tx1 = ((sb.max.x + pad) / tw).floor() as i32;
-            let tz0 = ((sb.min.z - pad) / tw).floor() as i32;
-            let tz1 = ((sb.max.z + pad) / tw).floor() as i32;
+            let [tx0, tz0] = [sb.min.x, sb.min.z].map(|v| tile_number(v - pad, tw));
+            let [tx1, tz1] = [sb.max.x, sb.max.z].map(|v| tile_number(v + pad, tw));
             if tx1.saturating_sub(tx0) > LARGE_TILE_SPAN
                 || tz1.saturating_sub(tz0) > LARGE_TILE_SPAN
             {
@@ -77,7 +80,7 @@ impl Minds {
             return out;
         }
         let tw = self.tile_world();
-        let to_t = |v: f32| (v / tw).floor() as i32;
+        let to_t = |v: f32| tile_number(v, tw);
         let (ents, goals) = rows::<Goal>(world);
         for (r, g) in goals.iter().enumerate() {
             if g.active == 0 { continue; }
@@ -98,7 +101,7 @@ impl Minds {
             return;
         }
         let tw = self.tile_world();
-        let to_t = |v: f32| (v / tw).floor() as i32;
+        let to_t = |v: f32| tile_number(v, tw);
         let now = self.sim_time;
         let mut built: BTreeSet<(i32, i32)> = BTreeSet::new();
         for t in &self.nav.tiles {
@@ -168,13 +171,19 @@ impl Minds {
         known.sort_unstable();
         for b in places {
             if !b.min.is_finite() || !b.max.is_finite() { continue; }
-            let [x0, z0] = [b.min.x, b.min.z].map(|v| ((v - pad) / tw).floor() as i32);
-            let [x1, z1] = [b.max.x, b.max.z].map(|v| ((v + pad) / tw).floor() as i32);
-            for x in x0.max(known[0].0)..=x1.min(known[known.len() - 1].0) {
-                let from = known.partition_point(|c| *c < (x, z0));
-                for c in known[from..].iter().take_while(|c| **c <= (x, z1)) {
-                    self.empty_tiles.remove(c);
-                    self.dirty_tiles.insert(*c);
+            let [x0, z0] = [b.min.x, b.min.z].map(|v| tile_number(v - pad, tw));
+            let [x1, z1] = [b.max.x, b.max.z].map(|v| tile_number(v + pad, tw));
+            // From one row that is known to the next, because two known ones may be very far from each other.
+            let mut at = known.partition_point(|c| *c < (x0, z0));
+            while let Some(&(x, z)) = known.get(at).filter(|c| c.0 <= x1) {
+                if z < z0 {
+                    at += known[at..].partition_point(|c| *c < (x, z0));
+                } else if z > z1 {
+                    at += known[at..].partition_point(|c| c.0 == x);
+                } else {
+                    self.empty_tiles.remove(&(x, z));
+                    self.dirty_tiles.insert((x, z));
+                    at += 1;
                 }
             }
         }
@@ -184,10 +193,8 @@ impl Minds {
         if !bounds.min.is_finite() || !bounds.max.is_finite() { return; }
         let tw = self.tile_world();
         let pad = self.nav_cfg.agent_radius + self.nav_cfg.cell_size * 2.0;
-        let tx0 = ((bounds.min.x - pad) / tw).floor() as i32;
-        let tx1 = ((bounds.max.x + pad) / tw).floor() as i32;
-        let tz0 = ((bounds.min.z - pad) / tw).floor() as i32;
-        let tz1 = ((bounds.max.z + pad) / tw).floor() as i32;
+        let [tx0, tz0] = [bounds.min.x, bounds.min.z].map(|v| tile_number(v - pad, tw));
+        let [tx1, tz1] = [bounds.max.x, bounds.max.z].map(|v| tile_number(v + pad, tw));
         // Huge bounds (like a 2 km floor) only dirty already-built tiles, never spamming millions.
         if tx1.saturating_sub(tx0) > LARGE_TILE_SPAN
             || tz1.saturating_sub(tz0) > LARGE_TILE_SPAN
@@ -262,8 +269,8 @@ impl Minds {
         let mut scored: Vec<(i64, (i32, i32))> = self.dirty_tiles.iter().map(|&c| {
             let mut best = i64::MAX;
             for &(ax, az) in &anchors {
-                let dx = (c.0 - ax) as i64;
-                let dz = (c.1 - az) as i64;
+                let dx = i64::from(c.0 - ax);
+                let dz = i64::from(c.1 - az);
                 best = best.min(dx * dx + dz * dz);
             }
             (best, c)
@@ -331,14 +338,12 @@ impl Minds {
         let cfg = &self.nav_cfg;
 
         let mut results: Vec<Option<NavTile>> = vec![None; batch.len()];
-        let out_ptr = TileOutPtr(results.as_mut_ptr());
         let grain = (batch.len() / pool.threads().max(1)).max(1);
-        pool.run(batch.len(), grain, &|range| {
+        pool.slices(&mut results, grain, |start, some| {
             let mut verts = Vec::new();
             let mut indices = Vec::new();
             let mut areas = Vec::new();
-            for i in range {
-                let (tx, tz) = batch[i];
+            for (out, &(tx, tz)) in some.iter_mut().zip(&batch[start..]) {
                 let min_x = tx as f32 * tw - pad;
                 let max_x = (tx + 1) as f32 * tw + pad;
                 let min_z = tz as f32 * tw - pad;
@@ -375,9 +380,7 @@ impl Minds {
                     vertices: &verts, indices: &indices, areas: &areas,
                 };
                 let tile = build_single_tile(tx, tz, &input, cfg);
-                unsafe {
-                    *out_ptr.get().add(i) = if tile.polys.is_empty() { None } else { Some(tile) };
-                }
+                *out = (!tile.polys.is_empty()).then_some(tile);
             }
         });
         let now = self.sim_time;
@@ -464,10 +467,8 @@ impl Minds {
             let tw = self.tile_world();
             let pad = self.nav_cfg.agent_radius + self.nav_cfg.cell_size * 2.0;
             for sb in &self.static_boxes {
-                let tx0 = ((sb.min.x - pad) / tw).floor() as i32;
-                let tx1 = ((sb.max.x + pad) / tw).floor() as i32;
-                let tz0 = ((sb.min.z - pad) / tw).floor() as i32;
-                let tz1 = ((sb.max.z + pad) / tw).floor() as i32;
+                let [tx0, tz0] = [sb.min.x, sb.min.z].map(|v| tile_number(v - pad, tw));
+                let [tx1, tz1] = [sb.max.x, sb.max.z].map(|v| tile_number(v + pad, tw));
                 let (cx0, cx1) = if tx1 - tx0 > 64 { (tx0.max(-16), tx1.min(16)) } else { (tx0, tx1) };
                 let (cz0, cz1) = if tz1 - tz0 > 64 { (tz0.max(-16), tz1.min(16)) } else { (tz0, tz1) };
                 for tz in cz0..=cz1 {
@@ -492,10 +493,8 @@ impl Minds {
     fn mark_existing_dirty(&mut self, bb: Aabb) {
         let tw = self.tile_world();
         let pad = self.nav_cfg.agent_radius + self.nav_cfg.cell_size * 2.0;
-        let tx0 = ((bb.min.x - pad) / tw).floor() as i32;
-        let tx1 = ((bb.max.x + pad) / tw).floor() as i32;
-        let tz0 = ((bb.min.z - pad) / tw).floor() as i32;
-        let tz1 = ((bb.max.z + pad) / tw).floor() as i32;
+        let [tx0, tz0] = [bb.min.x, bb.min.z].map(|v| tile_number(v - pad, tw));
+        let [tx1, tz1] = [bb.max.x, bb.max.z].map(|v| tile_number(v + pad, tw));
         for t in &self.nav.tiles {
             if t.tx >= tx0 && t.tx <= tx1 && t.tz >= tz0 && t.tz <= tz1 {
                 self.empty_tiles.remove(&(t.tx, t.tz));
@@ -622,8 +621,8 @@ impl Minds {
             }
         }
         let tw = self.tile_world();
-        let (mut tx, mut tz) = ((a.x / tw).floor() as i32, (a.z / tw).floor() as i32);
-        let (ex, ez) = ((b.x / tw).floor() as i32, (b.z / tw).floor() as i32);
+        let (mut tx, mut tz) = (tile_number(a.x, tw), tile_number(a.z, tw));
+        let (ex, ez) = (tile_number(b.x, tw), tile_number(b.z, tw));
         let dx = b.x - a.x;
         let dz = b.z - a.z;
         let step_x = if dx > 0.0 { 1 } else if dx < 0.0 { -1 } else { 0 };
@@ -659,13 +658,6 @@ impl Minds {
         }
         true
     }
-}
-
-struct TileOutPtr(*mut Option<NavTile>);
-unsafe impl Sync for TileOutPtr {}
-unsafe impl Send for TileOutPtr {}
-impl TileOutPtr {
-    #[inline] fn get(&self) -> *mut Option<NavTile> { self.0 }
 }
 
 pub(crate) fn default_nav_config() -> NavConfig {

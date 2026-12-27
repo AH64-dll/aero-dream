@@ -9,13 +9,6 @@ use crate::world_solve::prep_constraint_raw;
 use aero_jobs::Pool;
 use aero_math::{sin_cos, Vec2};
 
-struct SyncMutPtr<T>(*mut T);
-unsafe impl<T> Sync for SyncMutPtr<T> {}
-unsafe impl<T> Send for SyncMutPtr<T> {}
-impl<T> SyncMutPtr<T> {
-    #[inline] fn get(&self) -> *mut T { self.0 }
-}
-
 impl World2D {
     pub fn step(&mut self, pool: &Pool, dt: f32) {
         let dt = clean_f32(dt, 0.0).clamp(0.0, 0.25);
@@ -129,12 +122,11 @@ impl World2D {
         let prev_c_ref = &self.prev_cache;
         let shapes_ref = &self.shapes;
         let bodies_np = &self.bodies;
-        let cons_ptr = SyncMutPtr(self.narrow_cons.as_mut_ptr());
-        let cnt_ptr = SyncMutPtr(self.narrow_counts.as_mut_ptr());
         let np_grain = if pair_len >= 256 { 64 } else { 512 };
-        pool.slices(&mut self.narrow_ms[..pair_len], np_grain, |start, chunk| {
+        let lists = (&mut self.narrow_ms[..], &mut self.narrow_cons[..], &mut self.narrow_counts[..]);
+        pool.parts(pair_len, np_grain, lists, |start, (results, cons, counts)| {
             let mut local_ms = Vec::with_capacity(2);
-            for (k, slot) in chunk.iter_mut().enumerate() {
+            for (k, slot) in results.iter_mut().enumerate() {
                 let idx = start + k;
                 let (a, b) = pairs_ref[idx];
                 let (ai, bi) = (a as usize, b as usize);
@@ -155,7 +147,7 @@ impl World2D {
                     if !bodies_np.is_sensor(ai) && !bodies_np.is_sensor(bi) && m.count > 0 {
                         let pidx = prev_idx_ref[idx];
                         let cached = if pidx >= 0 { Some(&prev_c_ref[pidx as usize]) } else { None };
-                        let out_c = unsafe { &mut *cons_ptr.get().add(idx) };
+                        let out_c = &mut cons[k];
                         let cnt = m.count.min(2);
                         for ps in 0..cnt {
                             let cp = &m.points[ps];
@@ -166,7 +158,7 @@ impl World2D {
                                 bodies_np, a, b, 0, ps as u8, m.normal, cp, warm,
                             );
                         }
-                        unsafe { *cnt_ptr.get().add(idx) = cnt as u8; }
+                        counts[k] = cnt as u8;
                     }
                 }
             }

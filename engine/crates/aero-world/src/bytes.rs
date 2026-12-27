@@ -61,14 +61,5 @@ pub fn put(out: &mut Vec<u8>, word: u32) {
 }
 
 pub fn put_words(out: &mut Vec<u8>, words: &[u32]) {
-    #[cfg(target_endian = "little")]
-    {
-        // Each u32 has four initialized bytes without padding, already in the wire order.
-        let bytes = unsafe { std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), words.len() * 4) };
-        out.extend_from_slice(bytes);
-    }
-    #[cfg(target_endian = "big")]
-    for word in words {
-        put(out, *word);
-    }
+    aero_math::put_all(out, words, u32::to_le_bytes);
 }

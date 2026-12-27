@@ -7,7 +7,7 @@ use aero_codec::{
     encode_bc5, encode_bc7, generate_mip_chain, generate_normal_and_orm_mips, pack_orm, MipKind,
     RgbaImage,
 };
-use aero_jobs::Pool;
+use aero_jobs::{Pool, Times};
 
 /// Seamless PBR maps for one material at resolution `size x size`.
 #[derive(Clone, Debug)]
@@ -115,32 +115,23 @@ fn eval_recipe(recipe: &Recipe, size: u32, normal_scale: f32, pool: &Pool) -> Re
     let mut height_u8 = vec![0u8; total];
     let mut emit_u8 = vec![0u8; total];
 
-    let h_ptr = SendPtr(heights.as_mut_ptr());
-    let b_ptr = SendPtrU8(base_px.as_mut_ptr());
-    let r_ptr = SendPtrU8(rough.as_mut_ptr());
-    let m_ptr = SendPtrU8(metal.as_mut_ptr());
-    let e_ptr = SendPtrU8(emit_u8.as_mut_ptr());
     let grain = (n / 16).max(4);
-    pool.run(n, grain, &|rows| {
-        for y in rows {
-            let v = (y as f32 + 0.5) * inv_n;
-            let row_off = y * n;
-            for x in 0..n {
-                let u = (x as f32 + 0.5) * inv_n;
-                let s = recipe.eval(u, v);
-                let i = row_off + x;
-                unsafe {
-                    *h_ptr.ptr().add(i) = s.height;
-                    let bp = b_ptr.ptr().add(i * 4);
-                    *bp = lut.encode(s.albedo[0]);
-                    *bp.add(1) = lut.encode(s.albedo[1]);
-                    *bp.add(2) = lut.encode(s.albedo[2]);
-                    *bp.add(3) = if has_holes { (clamp01(s.height * 1.6) * 255.0) as u8 } else { 255 };
-                    *r_ptr.ptr().add(i) = (clamp01(s.rough) * 255.0 + 0.5) as u8;
-                    *m_ptr.ptr().add(i) = (clamp01(s.metal) * 255.0 + 0.5) as u8;
-                    *e_ptr.ptr().add(i) = (clamp01(s.emit) * 255.0 + 0.5) as u8;
-                }
-            }
+    let rows = (
+        Times(n, &mut heights),
+        Times(n * 4, &mut base_px),
+        [Times(n, &mut rough), Times(n, &mut metal), Times(n, &mut emit_u8)],
+    );
+    pool.parts(n, grain, rows, |start, (Times(_, heights), Times(_, base), [Times(_, rough), Times(_, metal), Times(_, emit)])| {
+        for (i, (height, base)) in heights.iter_mut().zip(base.chunks_exact_mut(4)).enumerate() {
+            let u = ((i % n) as f32 + 0.5) * inv_n;
+            let v = ((start + i / n) as f32 + 0.5) * inv_n;
+            let s = recipe.eval(u, v);
+            *height = s.height;
+            let alpha = if has_holes { (clamp01(s.height * 1.6) * 255.0) as u8 } else { 255 };
+            base.copy_from_slice(&[lut.encode(s.albedo[0]), lut.encode(s.albedo[1]), lut.encode(s.albedo[2]), alpha]);
+            rough[i] = (clamp01(s.rough) * 255.0 + 0.5) as u8;
+            metal[i] = (clamp01(s.metal) * 255.0 + 0.5) as u8;
+            emit[i] = (clamp01(s.emit) * 255.0 + 0.5) as u8;
         }
     });
     for (dst, &hv) in height_u8.iter_mut().zip(&heights) {
@@ -150,19 +141,18 @@ fn eval_recipe(recipe: &Recipe, size: u32, normal_scale: f32, pool: &Pool) -> Re
     // Pass 2: toroidal Scharr normals + 2-radius 8-tap crevice ambient occlusion.
     let mut norm_px = vec![0u8; total * 4];
     let mut ao = vec![0u8; total];
-    let n_ptr = SendPtrU8(norm_px.as_mut_ptr());
-    let ao_ptr = SendPtrU8(ao.as_mut_ptr());
     let h_ref = &heights;
     let slope_k = normal_scale * (n as f32 / 512.0).max(0.25) * 0.5;
     let r1 = (n / 128).max(1) as isize;
     let r2 = (n / 32).max(2) as isize;
-    pool.run(n, grain, &|rows| {
+    pool.parts(n, grain, (Times(n * 4, &mut norm_px), Times(n, &mut ao)), |start, (Times(_, normals), Times(_, ao))| {
         let sample_h = |ix: isize, iy: isize| -> f32 {
             let wx = ix.rem_euclid(n as isize) as usize;
             let wy = iy.rem_euclid(n as isize) as usize;
             h_ref[wy * n + wx]
         };
-        for y in rows {
+        for (row, (normals, ao)) in normals.chunks_exact_mut(n * 4).zip(ao.chunks_exact_mut(n)).enumerate() {
+            let y = start + row;
             let iy = y as isize;
             let row_off = y * n;
             for x in 0..n {
@@ -192,15 +182,9 @@ fn eval_recipe(recipe: &Recipe, size: u32, normal_scale: f32, pool: &Pool) -> Re
                     occ += d1 * 0.6 + d2 * 0.4;
                 }
                 let ao_f = (1.0 - occ * 0.48).clamp(0.18, 1.0);
-                let i = row_off + x;
-                unsafe {
-                    let np = n_ptr.ptr().add(i * 4);
-                    *np = ((nx * inv_l * 0.5 + 0.5) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
-                    *np.add(1) = ((ny * inv_l * 0.5 + 0.5) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
-                    *np.add(2) = ((nz * inv_l * 0.5 + 0.5) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
-                    *np.add(3) = 255;
-                    *ao_ptr.ptr().add(i) = (ao_f * 255.0 + 0.5) as u8;
-                }
+                let byte = |v: f32| ((v * inv_l * 0.5 + 0.5) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+                normals[x * 4..x * 4 + 4].copy_from_slice(&[byte(nx), byte(ny), byte(nz), 255]);
+                ao[x] = (ao_f * 255.0 + 0.5) as u8;
             }
         }
     });
@@ -217,22 +201,4 @@ fn eval_recipe(recipe: &Recipe, size: u32, normal_scale: f32, pool: &Pool) -> Re
         emissive: emit_u8,
         orm,
     })
-}
-
-#[derive(Clone, Copy)]
-struct SendPtr(*mut f32);
-unsafe impl Send for SendPtr {}
-unsafe impl Sync for SendPtr {}
-impl SendPtr {
-    #[inline(always)]
-    fn ptr(self) -> *mut f32 { self.0 }
-}
-
-#[derive(Clone, Copy)]
-struct SendPtrU8(*mut u8);
-unsafe impl Send for SendPtrU8 {}
-unsafe impl Sync for SendPtrU8 {}
-impl SendPtrU8 {
-    #[inline(always)]
-    fn ptr(self) -> *mut u8 { self.0 }
 }

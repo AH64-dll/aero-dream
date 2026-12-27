@@ -2,6 +2,9 @@
 //!
 //! The order in which pieces run changes from run to run, so a piece must write only its own part of the output.
 //! Then the result is the same with any number of threads.
+mod cut;
+pub use cut::{Cut, Times};
+
 use std::cell::UnsafeCell;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -29,6 +32,8 @@ struct Shared {
     /// How many workers haven't finished this turn.
     busy: AtomicUsize,
     stop: AtomicBool,
+    /// A worker's piece panicked, so that worker is gone.
+    failed: AtomicBool,
 }
 
 // Sound because `current` is written only while `busy` is 0, and published by `started`.
@@ -55,6 +60,7 @@ impl Pool {
             next: AtomicUsize::new(0),
             busy: AtomicUsize::new(0),
             stop: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
         });
         let mut workers = Vec::new();
         for _ in 1..threads {
@@ -77,12 +83,13 @@ impl Pool {
     /// Choose a grain that takes about 20 microseconds or more.
     ///
     /// A loop inside another loop, or on a second thread while one runs, is done in place.
+    /// If a piece panics, so does this, but only after all others have finished with `work`.
     pub fn run(&self, count: usize, grain: usize, work: &(dyn Fn(Range<usize>) + Sync)) {
         let grain = grain.max(1);
         if count == 0 {
             return;
         }
-        if count <= grain || self.workers.is_empty() || self.running.swap(true, Ordering::AcqRel) {
+        if count <= grain || self.workers.is_empty() || self.shared.failed.load(Ordering::Acquire) || self.running.swap(true, Ordering::AcqRel) {
             let mut start = 0;
             while start < count {
                 let end = count.min(start + grain);
@@ -92,25 +99,23 @@ impl Pool {
             return;
         }
         let shared = &*self.shared;
-        // Sound because this function doesn't return before every worker has finished with it.
+        // Sound because this function doesn't end before every worker has finished with it, by a panic neither: that is
+        // what `Turn` is for. Nothing between here and there can panic.
         let work: Work<'static> = unsafe { std::mem::transmute(work) };
         let all = Loop { work, count, grain };
         unsafe { *shared.current.get() = Some(all) };
         shared.next.store(0, Ordering::Relaxed);
         shared.busy.store(self.workers.len(), Ordering::Release);
         {
-            let mut turn = shared.turn.lock().unwrap();
+            let mut turn = locked(&shared.turn);
             *turn = turn.wrapping_add(1);
             shared.started.store(*turn, Ordering::Release);
         }
         shared.wake.notify_all();
+        let turn = Turn(self);
         pieces(shared, all);
-        let mut spins = 0;
-        while shared.busy.load(Ordering::Acquire) != 0 {
-            spins += 1;
-            if spins < SPINS { std::hint::spin_loop() } else { std::thread::yield_now() }
-        }
-        self.running.store(false, Ordering::Release);
+        drop(turn);
+        assert!(!shared.failed.load(Ordering::Acquire), "a piece of this loop panicked on another thread");
     }
 
     /// Splits a slice into pieces of `grain` elements and works on them at the same time.
@@ -129,7 +134,7 @@ impl Drop for Pool {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Release);
         {
-            let mut turn = self.shared.turn.lock().unwrap();
+            let mut turn = locked(&self.shared.turn);
             *turn = turn.wrapping_add(1);
             self.shared.started.store(*turn, Ordering::Release);
         }
@@ -138,6 +143,37 @@ impl Drop for Pool {
             let _ = worker.join();
         }
     }
+}
+
+/// A loop that is running. It ends when every worker is done with it.
+struct Turn<'a>(&'a Pool);
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let mut spins = 0;
+        while self.0.shared.busy.load(Ordering::Acquire) != 0 {
+            spins += 1;
+            if spins < SPINS { std::hint::spin_loop() } else { std::thread::yield_now() }
+        }
+        self.0.running.store(false, Ordering::Release);
+    }
+}
+
+/// A worker's part in a loop. It ends even if the work panics, or the loop would wait forever.
+struct Part<'a>(&'a Shared);
+
+impl Drop for Part<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.failed.store(true, Ordering::Release);
+        }
+        self.0.busy.fetch_sub(1, Ordering::Release);
+    }
+}
+
+/// The number is right even if somebody panicked while holding it.
+fn locked(turn: &Mutex<usize>) -> std::sync::MutexGuard<'_, usize> {
+    turn.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 struct Pointer<T>(*mut T);
@@ -169,7 +205,7 @@ fn worker(shared: &Shared) {
             std::hint::spin_loop();
         }
         if shared.started.load(Ordering::Acquire) == seen {
-            let mut turn = shared.turn.lock().unwrap();
+            let mut turn = locked(&shared.turn);
             while *turn == seen {
                 turn = shared.wake.wait(turn).unwrap();
             }
@@ -178,11 +214,12 @@ fn worker(shared: &Shared) {
         if shared.stop.load(Ordering::Acquire) {
             return;
         }
+        let part = Part(shared);
         // Sound because the caller wrote this before `started`, and waits for `busy` before it writes again.
         if let Some(all) = unsafe { *shared.current.get() } {
             pieces(shared, all);
         }
-        shared.busy.fetch_sub(1, Ordering::Release);
+        drop(part);
     }
 }
 
@@ -235,5 +272,31 @@ mod tests {
         });
         assert_eq!(total.load(Ordering::Relaxed), 50_000);
         Pool::new(1).run(3, 2, &|r| assert!(r.len() <= 2));
+    }
+
+    /// Only where a panic can be caught.
+    #[cfg(all(not(feature = "rattle"), panic = "unwind"))]
+    #[test]
+    fn a_panic_waits_for_the_others() {
+        for bad in [0, 7, 63] {
+            let pool = Pool::new(4);
+            let done = AtomicUsize::new(0);
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let own = vec![1usize; 64];
+                pool.slices(&mut vec![0u8; 64], 1, |i, _| {
+                    assert!(i != bad, "on purpose");
+                    std::thread::sleep(std::time::Duration::from_micros(200));
+                    done.fetch_add(own[i], Ordering::Relaxed);
+                });
+            }));
+            assert!(caught.is_err());
+            // Nobody is still at it, and the pool still works.
+            let before = done.load(Ordering::Relaxed);
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            assert_eq!(done.load(Ordering::Relaxed), before);
+            let mut hits = vec![0u8; 100];
+            pool.slices(&mut hits, 3, |_, some| some.iter_mut().for_each(|h| *h += 1));
+            assert!(hits.iter().all(|h| *h == 1));
+        }
     }
 }

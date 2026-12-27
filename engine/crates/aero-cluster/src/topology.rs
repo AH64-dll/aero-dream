@@ -2,19 +2,9 @@
 use crate::types::{hash_pos_key, pos_bits};
 use aero_jobs::Pool;
 use aero_math::Vec3;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 const BUCKETS: usize = 256;
-
-#[derive(Clone, Copy)]
-pub(crate) struct SyncPtr<T>(pub *mut T);
-unsafe impl<T: Send> Sync for SyncPtr<T> {}
-unsafe impl<T: Send> Send for SyncPtr<T> {}
-impl<T> SyncPtr<T> {
-    #[inline]
-    pub fn get(&self) -> *mut T {
-        self.0
-    }
-}
 
 /// Maps each vertex index to the lowest vertex index sharing its exact position (`-0.0 == +0.0`).
 pub fn compute_places(positions: &[Vec3], pool: &Pool) -> Vec<u32> {
@@ -64,29 +54,21 @@ pub fn compute_places(positions: &[Vec3], pool: &Pool) -> Vec<u32> {
         entries[dst] = (pos_bits(positions[i]), i as u32);
     }
 
-    let entries_ptr = SyncPtr(entries.as_mut_ptr());
-    let mut places = vec![0u32; n];
-    let places_ptr = SyncPtr(places.as_mut_ptr());
-    pool.run(BUCKETS, 2, &|range| {
-        for b in range {
-            let (s, e) = (offsets[b], offsets[b + 1]);
-            if s == e {
-                continue;
-            }
-            let slice = unsafe { std::slice::from_raw_parts_mut(entries_ptr.get().add(s), e - s) };
-            slice.sort_unstable();
-            let (mut cur_key, mut cur_first) = slice[0];
-            unsafe { *places_ptr.get().add(cur_first as usize) = cur_first };
-            for &(k, idx) in &slice[1..] {
-                if k != cur_key {
-                    cur_key = k;
-                    cur_first = idx;
-                }
-                unsafe { *places_ptr.get().add(idx as usize) = cur_first };
-            }
+    // The places lie anywhere in the list, so the threads share it. Each is written once.
+    let places: Vec<AtomicU32> = std::iter::repeat_with(AtomicU32::default).take(n).collect();
+    pool.spans(BUCKETS, 2, &mut entries, |b| offsets[b], |_, some| {
+        some.sort_unstable();
+        let mut current = None;
+        for &(key, index) in some.iter() {
+            let first = match current {
+                Some((k, first)) if k == key => first,
+                _ => index,
+            };
+            current = Some((key, first));
+            places[index as usize].store(first, Ordering::Relaxed);
         }
     });
-    places
+    places.into_iter().map(AtomicU32::into_inner).collect()
 }
 
 /// Checks whether every non-degenerate edge has balanced opposing half-edges.
@@ -124,37 +106,17 @@ pub fn is_closed_mesh(triangles: &[[u32; 3]], places: &[u32], pool: &Pool) -> bo
             }
         }
     }
-    let mut bucket_ok = vec![1u8; BUCKETS];
-    let eptr = SyncPtr(edges.as_mut_ptr());
-    pool.slices(&mut bucket_ok, 2, |start, out| {
-        for (i, flag) in out.iter_mut().enumerate() {
-            let b = start + i;
-            let (s, e) = (offsets[b], offsets[b + 1]);
-            if s == e {
-                continue;
-            }
-            let slice = unsafe { std::slice::from_raw_parts_mut(eptr.get().add(s), e - s) };
-            slice.sort_unstable_by_key(|&(lo, hi, _)| (lo, hi));
-            let mut cur = (slice[0].0, slice[0].1);
-            let mut sum = slice[0].2 as i32;
-            for &(lo, hi, sgn) in &slice[1..] {
-                if (lo, hi) != cur {
-                    if sum != 0 {
-                        *flag = 0;
-                        return;
-                    }
-                    cur = (lo, hi);
-                    sum = sgn as i32;
-                } else {
-                    sum += sgn as i32;
-                }
-            }
-            if sum != 0 {
-                *flag = 0;
-            }
+    let is_open = AtomicBool::new(false);
+    pool.spans(BUCKETS, 2, &mut edges, |b| offsets[b], |_, some| {
+        if is_open.load(Ordering::Relaxed) {
+            return;
+        }
+        some.sort_unstable_by_key(|&(lo, hi, _)| (lo, hi));
+        if some.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)).any(|same| same.iter().map(|e| i32::from(e.2)).sum::<i32>() != 0) {
+            is_open.store(true, Ordering::Relaxed);
         }
     });
-    bucket_ok.iter().all(|&f| f != 0)
+    !is_open.into_inner()
 }
 
 #[inline]

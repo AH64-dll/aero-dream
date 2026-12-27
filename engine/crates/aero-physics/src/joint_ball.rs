@@ -190,14 +190,9 @@ impl BallJoints {
     }
 
     fn each(&mut self, pool: &Pool, work: impl Fn(&mut [Lane]) + Sync) {
-        let (lanes, ends) = (SyncMutPtr(self.lanes.as_mut_ptr()), &self.ends);
-        pool.run(ends.len(), 1, &|range| {
-            for i in range {
-                let (from, to) = (if i == 0 { 0 } else { ends[i - 1] as usize }, ends[i] as usize);
-                // SAFETY: the pieces don't overlap, and each is given to one thread.
-                work(unsafe { std::slice::from_raw_parts_mut(lanes.get().add(from), to - from) });
-            }
-        });
+        let ends = &self.ends;
+        let begin = |i: usize| if i == 0 { 0 } else { ends[i - 1] as usize };
+        pool.spans(ends.len(), 1, &mut self.lanes, begin, |_, some| work(some));
     }
 
     /// After something moved: optionally brings together what drifted apart, then works out what the solving needs.

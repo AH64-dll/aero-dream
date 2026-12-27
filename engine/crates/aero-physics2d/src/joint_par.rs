@@ -184,15 +184,9 @@ impl Joints2D {
     }
 
     fn each(&mut self, pool: &Pool, work: impl Fn(&mut [Lane2D]) + Sync) {
-        if self.ends.is_empty() { return; }
-        let (lanes, ends) = (SyncPtr(self.lanes.as_mut_ptr()), &self.ends);
-        pool.run(ends.len(), 1, &|range| {
-            for i in range {
-                let lo = if i == 0 { 0 } else { ends[i - 1] as usize };
-                let hi = ends[i] as usize;
-                work(unsafe { std::slice::from_raw_parts_mut(lanes.get().add(lo), hi - lo) });
-            }
-        });
+        let ends = &self.ends;
+        let begin = |i: usize| if i == 0 { 0 } else { ends[i - 1] as usize };
+        pool.spans(ends.len(), 1, &mut self.lanes, begin, |_, some| work(some));
     }
 
     pub fn moved(&mut self, pool: &Pool, joints: &[JointSlot2D], bodies: &mut BodyStore2D, repair: bool) {

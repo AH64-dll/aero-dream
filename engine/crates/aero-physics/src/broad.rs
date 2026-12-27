@@ -143,15 +143,10 @@ impl Table {
         }
         self.starts.rotate_right(1);
         self.starts[0] = 0;
-        let (starts, items) = (&self.starts, SyncMutPtr(self.items.as_mut_ptr()));
-        pool.run(buckets, 1024, &|some| {
-            for b in some {
-                let (a, b) = (starts[b] as usize, starts[b + 1] as usize);
-                if b - a > 1 {
-                    // Sound because buckets don't share bodies.
-                    let own = unsafe { std::slice::from_raw_parts_mut(items.get().add(a), b - a) };
-                    own.sort_unstable_by(|a, b| a.min[1].total_cmp(&b.min[1]).then(a.body.cmp(&b.body)));
-                }
+        let starts = &self.starts;
+        pool.spans(buckets, 1024, &mut self.items, |b| starts[b] as usize, |_, own| {
+            if own.len() > 1 {
+                own.sort_unstable_by(|a, b| a.min[1].total_cmp(&b.min[1]).then(a.body.cmp(&b.body)));
             }
         });
     }
@@ -394,13 +389,9 @@ impl Sorter {
             }
         });
         let starts = &self.starts;
-        pool.run(most, most.div_ceil(threads * 2).max(64), &|some| {
-            for a in some {
-                let (first, end) = (starts[a] as usize, starts[a + 1] as usize);
-                if end - first > 1 {
-                    // Sound because no two bodies share pairs here.
-                    unsafe { std::slice::from_raw_parts_mut(to.get().add(first), end - first) }.sort_unstable();
-                }
+        pool.spans(most, most.div_ceil(threads * 2).max(64), &mut self.to, |a| starts[a] as usize, |_, own| {
+            if own.len() > 1 {
+                own.sort_unstable();
             }
         });
         std::mem::swap(pairs, &mut self.to);

@@ -31,7 +31,7 @@ pub mod utility;
 pub mod voxel;
 
 pub use bt::{Blackboard, BtInstance, BtNode, BtOp, BtStatus, BtTree, BtValue};
-pub use build::{build_navmesh, build_single_tile, NavBuildInput};
+pub use build::{build_navmesh, build_single_tile, NavBuildInput, FARTHEST_TILE};
 pub use crowd::{AgentState, Crowd, CrowdAgent};
 pub use flow::FlowField;
 pub use grid::{Grid2D, HexGrid};

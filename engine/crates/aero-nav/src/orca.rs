@@ -77,14 +77,13 @@ impl OrcaSim {
         let (gw, gh, origin, cs) = (self.grid_w, self.grid_h, self.grid_origin, self.cell_size);
         let (nd, mn) = (self.neighbor_dist, self.max_neighbors);
         let (th, oh) = (self.time_horizon, self.obstacle_horizon);
-        let out_ptr = VelPtr(self.out_vels.as_mut_ptr());
         let grain = (n / (pool.threads() * 4).max(1)).clamp(8, 64);
 
-        pool.run(n, grain, &|range| {
+        pool.slices(&mut self.out_vels, grain, |start, some| {
             let mut lines = Vec::with_capacity(mn + obstacles.len().min(8));
             let mut neighbors: Vec<(f32, u32, usize)> = Vec::with_capacity(mn + 4);
-            for i in range {
-                let a = agents_ro[i];
+            for (k, (out, &a)) in some.iter_mut().zip(&agents_ro[start..]).enumerate() {
+                let i = start + k;
                 lines.clear();
                 neighbors.clear();
                 // Gather neighbor agents from overlapping grid cells.
@@ -125,9 +124,7 @@ impl OrcaSim {
                 for &(_, _, ju) in &neighbors {
                     lines.push(agent_line(a, agents_ro[ju], inv_th, dt));
                 }
-                let new_v = solve_lp(&lines, obst_count, a.max_speed, a.pref_vel);
-                // Sound because each index `i` writes only its own velocity slot.
-                unsafe { *out_ptr.get().add(i) = new_v; }
+                *out = solve_lp(&lines, obst_count, a.max_speed, a.pref_vel);
             }
         });
 
@@ -167,6 +164,7 @@ impl OrcaSim {
     }
 }
 
+#[inline(always)]
 fn agent_line(a: OrcaAgent, b: OrcaAgent, inv_tau: f32, dt: f32) -> OrcaLine {
     let rel_pos = b.pos - a.pos;
     let rel_vel = a.vel - b.vel;
@@ -226,6 +224,7 @@ fn obstacle_line(a: OrcaAgent, obs: OrcaObstacle, inv_tau: f32, dt: f32) -> Opti
     Some(OrcaLine { point: n * push, dir: Vec2::new(n.y, -n.x) })
 }
 
+#[inline(always)]
 fn solve_lp(lines: &[OrcaLine], obst_count: usize, max_speed: f32, pref: Vec2) -> Vec2 {
     let mut res = pref.clamp_length(max_speed);
     for (i, line) in lines.iter().enumerate() {
@@ -292,11 +291,4 @@ fn linear_program_3(lines: &[OrcaLine], obst_count: usize, begin: usize, radius:
         }
     }
     res
-}
-
-struct VelPtr(*mut Vec2);
-unsafe impl Sync for VelPtr {}
-unsafe impl Send for VelPtr {}
-impl VelPtr {
-    fn get(&self) -> *mut Vec2 { self.0 }
 }

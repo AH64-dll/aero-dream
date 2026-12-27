@@ -23,6 +23,9 @@ pub struct Game<'a> {
 }
 
 /// One component of one entity. Reads and writes go straight to the world.
+///
+/// The same one may be held several times, and each reads what another wrote last. One thing to avoid: giving one
+/// function both a `&` and a `&mut` to the same component, because it may then read the number from before the write.
 pub struct Mut<'a, T> {
     at: *mut T,
     _world: PhantomData<&'a T>,

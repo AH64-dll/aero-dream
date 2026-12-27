@@ -266,6 +266,19 @@ fn utility_compensation_min_and_hysteresis() {
     assert_eq!(choose_utility_action(&[act_mult.clone(), UtilityAction { id: 2, ..act_mult }], &[0.5, 0.5], Some(2), 0.1).unwrap().0, 2);
 }
 
+/// One stray vertex used to ask for billions of tiles.
+#[test]
+fn far_vertices_are_refused_at_once() {
+    let pool = Pool::new(1);
+    for far in [1e6, 1e12, f32::INFINITY] {
+        for shift in [0.0, far] {
+            let vertices = [Vec3::new(shift, 0.0, 0.0), Vec3::new(far, 0.0, 0.0), Vec3::new(far, 0.0, far)];
+            let input = NavBuildInput { vertices: &vertices, indices: &[0, 1, 2], areas: &[0] };
+            assert!(build_navmesh(&pool, &input, &NavConfig::default()).is_err(), "{far} {shift}");
+        }
+    }
+}
+
 #[test]
 fn planner_picks_cheaper_multi_step_and_senses_falloff() {
     let acts = vec![

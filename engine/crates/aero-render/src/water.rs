@@ -95,12 +95,8 @@ impl LiveWater {
             return Ok(false);
         }
         self.version = state.version;
-        let bytes = |slice: &[u16]| -> &[u8] {
-            // Safe: `u16` has no padding and is aligned to 2 bytes, always valid as bytes.
-            unsafe { std::slice::from_raw_parts(slice.as_ptr().cast::<u8>(), slice.len() * 2) }
-        };
-        c.write_image(&self.height_foam, 0, 0, bytes(&state.height_foam))?;
-        c.write_image(&self.flow, 0, 0, bytes(&state.flow))?;
+        c.write_image_of(&self.height_foam, 0, 0, &state.height_foam)?;
+        c.write_image_of(&self.flow, 0, 0, &state.flow)?;
         Ok(true)
     }
 }

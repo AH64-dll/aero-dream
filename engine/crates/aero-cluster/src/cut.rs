@@ -1,6 +1,5 @@
 //! Fast deterministic parallel Morton sorting and cluster cutting.
 use crate::grow::grow;
-use crate::topology::SyncPtr;
 pub use crate::topology::{compute_places, is_closed_mesh};
 use crate::types::{Cluster, Cut, MOST_VERTICES};
 use aero_jobs::Pool;
@@ -231,16 +230,7 @@ fn parallel_sort_keys(keys: &mut [(u32, u32, u32)], pool: &Pool) {
                     wp[mi] += 1;
                 }
             }
-            let bptr = SyncPtr(buf.as_mut_ptr());
-            pool.run(mats.len(), 1, &|range| {
-                for m in range {
-                    let (s, e) = (offsets[m], offsets[m + 1]);
-                    if e - s > 1 {
-                        let slice = unsafe { std::slice::from_raw_parts_mut(bptr.get().add(s), e - s) };
-                        slice.sort_unstable();
-                    }
-                }
-            });
+            pool.spans(mats.len(), 1, &mut buf, |m| offsets[m], |_, some| some.sort_unstable());
             keys.copy_from_slice(&buf);
             return;
         }
@@ -263,16 +253,7 @@ fn parallel_sort_keys(keys: &mut [(u32, u32, u32)], pool: &Pool) {
         buf[write_pos[bi]] = k;
         write_pos[bi] += 1;
     }
-    let bptr = SyncPtr(buf.as_mut_ptr());
-    pool.run(BUCKETS, 1, &|range| {
-        for b in range {
-            let (s, e) = (offsets[b], offsets[b + 1]);
-            if e - s > 1 {
-                let slice = unsafe { std::slice::from_raw_parts_mut(bptr.get().add(s), e - s) };
-                slice.sort_unstable();
-            }
-        }
-    });
+    pool.spans(BUCKETS, 1, &mut buf, |b| offsets[b], |_, some| some.sort_unstable());
     keys.copy_from_slice(&buf);
 }
 

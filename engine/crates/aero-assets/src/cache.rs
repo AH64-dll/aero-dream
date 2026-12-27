@@ -291,17 +291,7 @@ pub(crate) fn hydrate_cached(entry: CachedEntry) -> Option<(LoadedAsset, String)
             if raw.len() % 4 != 0 {
                 return None;
             }
-            let n = raw.len() / 4;
-            let mut samples = vec![0.0f32; n];
-            // Bulk little-endian copy avoids per-sample iterator overhead on large PCM assets.
-            #[cfg(target_endian = "little")]
-            unsafe {
-                std::ptr::copy_nonoverlapping(raw.as_ptr(), samples.as_mut_ptr() as *mut u8, raw.len());
-            }
-            #[cfg(not(target_endian = "little"))]
-            for (dst, c) in samples.iter_mut().zip(raw.chunks_exact(4)) {
-                *dst = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
-            }
+            let samples = aero_math::take_all(&raw, f32::from_le_bytes);
             let buf = AudioBuffer { sample_rate, channels, samples };
             let compressed_len = pcm_lz.len();
             Some((LoadedAsset::Audio(AudioAsset { buffer: Arc::new(buf), compressed_len }), report))
