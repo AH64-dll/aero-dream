@@ -62,6 +62,7 @@ impl Running {
         game.add_system(Box::new(aero_groups::Groups::new(&setup.folder)));
         let film_queue: crate::scenes::FilmQueue = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         game.add_system(Box::new(crate::scenes::Scenes::new(setup.folder.clone(), film_queue.clone())));
+        game.add_system(Box::new(crate::seats::Board));
         game.add_system(Box::new(crate::mover::Steer));
         game.add_system(Box::<crate::moving::Ways>::default());
         game.add_system(Box::new(Ground::new(library.clone(), floor.clone())));
@@ -73,6 +74,7 @@ impl Running {
         game.add_system(Box::new(crate::trails::Trails { library: library.clone() }));
         game.add_system(Box::<Physics2D>::default());
         game.add_system(Box::new(crate::agile::Agility::new(library.folder(), setup.shaders.with_file_name("motions"))));
+        game.add_system(Box::<crate::seats::Carry>::default());
         game.add_system(Box::new(crate::mover::Follow));
         game.add_system(Box::<Creatures>::default());
         game.add_system(Box::new(crate::animation::Playback::with_waits(library.clone(), setup.hidden, setup.shaders.with_file_name("motions")).with_figures(figures)));

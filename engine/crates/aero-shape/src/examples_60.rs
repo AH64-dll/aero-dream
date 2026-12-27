@@ -72,9 +72,9 @@ fn chair() -> NamedShape {
         add_part(&mut s, &leg, "leg", "wood", Vec3::new(x, -0.22, z));
     }
     let post = cylinder(0.022, 0.46, 10);
-    add_part(&mut s, &post, "post_l", "wood", Vec3::new(-0.18, 0.26, -0.19));
-    add_part(&mut s, &post, "post_r", "wood", Vec3::new(0.18, 0.26, -0.19));
-    add_part(&mut s, &beveled_box(Vec3::new(0.22, 0.11, 0.022), 0.01, 2), "back", "wood", Vec3::new(0.0, 0.37, -0.19));
+    add_part(&mut s, &post, "post_l", "wood", Vec3::new(-0.18, 0.26, 0.19));
+    add_part(&mut s, &post, "post_r", "wood", Vec3::new(0.18, 0.26, 0.19));
+    add_part(&mut s, &beveled_box(Vec3::new(0.22, 0.11, 0.022), 0.01, 2), "back", "wood", Vec3::new(0.0, 0.37, 0.19));
     s
 }
 

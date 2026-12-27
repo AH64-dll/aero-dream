@@ -53,7 +53,7 @@ fn plant_legs_bent(p: &mut Pose, bend: f32, stance_yaw: f32) {
 
 /// All canonical humanoid move names supported by `animator clip=NAME`.
 pub const MOVE_NAMES: &[&str] = &[
-    "idle", "idle1", "idle2", "idle3", "talk", "wave", "point", "sit", "crouch",
+    "idle", "idle1", "idle2", "idle3", "talk", "wave", "point", "sit", "ride", "crouch",
     "climb", "pickup", "push", "swim", "tread", "slash1", "slash2", "block", "shoot",
     "hit_front", "hit_back", "hit_left", "hit_right", "die1", "die2", "dance", "cheer",
 ];
@@ -78,6 +78,7 @@ pub fn move_info(name: &str) -> Option<(f32, bool)> {
         "wave" => Some((1.6, true)),
         "point" => Some((1.8, true)),
         "sit" | "seated" => Some((3.0, true)),
+        "ride" => Some((3.0, true)),
         "crouch" => Some((2.0, true)),
         "climb" | "ladder" => Some((1.4, true)),
         "pickup" | "pick" | "grab" => Some((1.3, false)),
@@ -232,6 +233,25 @@ fn write_move(name: &str, time: f32, pose: &mut Pose) -> bool {
             sr(pose, H_UPPER_ARM_R, arm_rot_apose(true, 0.52, 0.22));
             sr(pose, H_FOREARM_L, elbow_rot_apose(false, 0.85));
             sr(pose, H_FOREARM_R, elbow_rot_apose(true, 0.85));
+            true
+        }
+        // Legs on both sides, hands at the reins.
+        "ride" => {
+            let b = sin(t * TAU / 3.0);
+            sr(pose, H_TORSO, yxz(0.0, -0.05 + b * 0.015, 0.0));
+            sr(pose, H_HEAD, yxz(0.03 * b, 0.05, 0.0));
+            for (side, thigh, shin) in [(-1.0, H_THIGH_L, H_SHIN_L), (1.0, H_THIGH_R, H_SHIN_R)] {
+                // The knees are out and in front, and the lower legs hang down.
+                let out = Quat::from_axis_angle(Vec3::X, 0.85) * Quat::from_axis_angle(Vec3::Z, side * 0.75);
+                sr(pose, thigh, out);
+                sr(pose, shin, out.conjugate() * Quat::from_axis_angle(Vec3::X, -0.2) * Quat::from_axis_angle(Vec3::Z, side * 0.06));
+            }
+            sr(pose, H_UPPER_ARM_L, arm_rot_apose(false, 0.38, 0.12));
+            sr(pose, H_UPPER_ARM_R, arm_rot_apose(true, 0.38, 0.12));
+            sr(pose, H_FOREARM_L, elbow_rot_apose(false, 1.15));
+            sr(pose, H_FOREARM_R, elbow_rot_apose(true, 1.15));
+            sr(pose, H_FINGERS_L, Quat::from_axis_angle(Vec3::Z, 1.1));
+            sr(pose, H_FINGERS_R, Quat::from_axis_angle(Vec3::Z, -1.1));
             true
         }
         "crouch" => {

@@ -27,7 +27,7 @@ use aero_math::{atan2, Affine, Quat, Vec3};
 use aero_render::Library;
 use aero_script::abi::RayAsk;
 use aero_script::{
-    row_of, rows, Agile, Animator, Body, Eyes, Goal, Locomotion, Model, Place, RagdollRig, Reach, Sky, Sound,
+    row_of, rows, Agile, Animator, Body, Eyes, Goal, Locomotion, Model, Place, RagdollRig, Reach, Sits, Sky, Sound,
     SpringBone, Walker,
 };
 use aero_shape::people::{is_body_shape, parse_body_spec, BodySpec};
@@ -906,7 +906,7 @@ impl Playback {
                     if rig.is_humanoid && !lod_skip {
                         let mut want = Want {
                             at: place.position, velocity: vel, wish: walker.map_or(vel, |w| w.wish), heading: yaw, turning: turn_rate,
-                            ground: None, grounded, dip: if l.crouching != 0 { 0.17 } else { 0.0 }, dt: dt * ticks,
+                            ground: None, grounded: grounded && row_of::<Sits>(world, index).is_none(), dip: if l.crouching != 0 { 0.17 } else { 0.0 }, dt: dt * ticks,
                         };
                         let style = match world.texts.get(l.style) {
                             "" => USUAL,
@@ -1087,6 +1087,31 @@ impl Playback {
         })
     }
 
+    /// Riders go up and down with the back that they sit on.
+    fn seat_riders(&mut self, world: &World, jobs: &[(Job, Option<String>)]) {
+        for (index, sits) in rows::<Sits>(world).0.iter().zip(rows::<Sits>(world).1).filter(|s| s.1.state != 0) {
+            let find = |e: u32| jobs.iter().position(|j| j.0.entity.index == e);
+            let Some((rider, ride)) = world.entity(*index).and_then(|e| Some((e, crate::seats::ride(world, e)?))) else { continue };
+            let Some((me, beast)) = find(*index).zip(find(ride.thing.index)) else { continue };
+            let Some(gait) = jobs[beast].0.quad_gait.as_ref().filter(|_| self.results[me].has_pose && self.results[beast].has_pose) else { continue };
+            let Some(back) = self.results[beast].transforms.get(aero_anim::quadruped::Q_SPINE).copied() else { continue };
+            let (Some(its), Some(own)) = (row_of::<Place>(world, ride.thing.index), row_of::<Place>(world, rider.index)) else { continue };
+            let (its, own) = (its.affine(), own.affine());
+            // The place of the seat, seen from the animal, and where that part of its back is now.
+            let at = its.rotation.conjugate() * (ride.point - its.position);
+            let now = back.point(at + Vec3::Y * gait.below);
+            // Who rides stays more upright than the back.
+            let part = if sits.state == 1 { (sits.time / sits.long.max(0.01)).min(1.0) } else { 1.0 };
+            let tilt = its.rotation * Quat::IDENTITY.slerp(back.rotation, 0.65 * part) * its.rotation.conjugate();
+            let to = ride.point + its.rotation * ((now - at) * part);
+            let turn = own.rotation.conjugate() * tilt * own.rotation;
+            let shift = own.rotation.conjugate() * (to + tilt * (own.position - ride.point) - own.position);
+            let moved = Affine { position: shift, rotation: turn.normalize(), scale: Vec3::ONE };
+            self.results[me].transforms.iter_mut().for_each(|t| *t = moved.child(t));
+            self.results[me].socket_joints.iter_mut().for_each(|j| j.1 = moved.child(&j.1));
+        }
+    }
+
     fn eval_and_commit(&mut self, world: &World, around: &Around, dt: f32, follows: bool, jobs: Vec<(Job, Option<String>)>) {
         self.results.resize_with(jobs.len(), JobOut::default);
         let grain = (jobs.len() / around.pool.threads().max(1)).max(4);
@@ -1189,6 +1214,7 @@ impl Playback {
             }
         });
 
+        self.seat_riders(world, &jobs);
         let mut poses_out = Vec::with_capacity(jobs.len());
         let mut sockets: BTreeMap<u32, (Entity, usize)> = BTreeMap::new();
         for (idx, out) in self.results[..jobs.len()].iter_mut().enumerate() {

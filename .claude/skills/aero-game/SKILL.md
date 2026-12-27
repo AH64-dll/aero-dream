@@ -30,6 +30,8 @@ A person who wants to see and touch the game with the mouse opens it with `aero 
 What moves is judged with `strip 2s` (nine small pictures in one) and a finished shot with `film 5s` (30 pictures for each second, drawn as fast as the game runs); `shot 480x480` has any shape.
 Animals are ready: `add me horse place=0,1,2 controls mover` is one to play with; also dog wolf cat deer cow pony puppy kitten. They walk, trot, gallop and jump by themselves with their `walker`, and like `man` and `woman` they fall when a blast or a car hits them (`set NAME.ragdoll.active=1` lets them fall, `rises=0` keeps them down). A still one: `model shape=dog`.
 
+Sitting, riding and driving need one word, `seat`: `add h horse place=0,0.8,0 seat`, `add c place model shape=car body car seat`, `add ch place model shape=chair body kind=still seat`. The player gets on with `use` within 2 m, steers it, and gets off with `use`; anybody else with `add anna sits on=c`, and `set anna.sits.on=none` lets her get up. More places in one car: `add c-2 place parent=c position=0.4,0,0.3 seat drives=0`. `seat wheel=X,Y,Z` puts both hands on a steering wheel there.
+
 Models that words can't do (other animals, old radios): with a Meshy account, `text-to-3d` with `ai_model: latest` and a triangle budget (24000 for an animal, 8000 for a prop), then `import` as above. Four-legged ones can be rigged there and take `dog`, `rabbit`, `horse`.. moves.
 
 Menus and on-screen numbers are a `game.ui` in the game's folder, read again when it is saved, and need no script:

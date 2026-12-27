@@ -38,21 +38,15 @@ void main() {
         world[i] = in_wind(f, instance, place(instance.rows, v[i].position), v[i].uv, f.leaf_time);
         clip[i] = f.matrix * vec4(world[i], 1);
     }
-    // How much each corner counts here, with perspective, and how that changes to the next pixel.
-    vec3 w = 1.0 / vec3(clip[0].w, clip[1].w, clip[2].w);
-    vec2 a = clip[0].xy * w.x, b = clip[1].xy * w.y, c = clip[2].xy * w.z;
-    float area = 1.0 / determinant(mat2(c - b, a - b));
-    vec3 dx = vec3(b.y - c.y, c.y - a.y, a.y - b.y) * area * w;
-    vec3 dy = vec3(c.x - b.x, a.x - c.x, b.x - a.x) * area * w;
-    float sum_x = dx.x + dx.y + dx.z, sum_y = dy.x + dy.y + dy.z;
-    vec2 from = ndc - a;
-    float over = w.x + from.x * sum_x + from.y * sum_y;
-    vec3 part = vec3(w.x, 0, 0) + from.x * dx + from.y * dy;
+    // How much each corner counts here, with perspective, and how that changes to the next pixel. Seen from this pixel, and
+    // without dividing by how far a corner is: one may be right beside the eye.
+    vec3 w = vec3(clip[0].w, clip[1].w, clip[2].w);
+    vec2 a = clip[0].xy - ndc * w.x, b = clip[1].xy - ndc * w.y, c = clip[2].xy - ndc * w.z;
+    vec3 part = vec3(b.x * c.y - b.y * c.x, c.x * a.y - c.y * a.x, a.x * b.y - a.y * b.x);
+    vec3 dx = vec3(b.y * w.z - c.y * w.y, c.y * w.x - a.y * w.z, a.y * w.y - b.y * w.x) * (2.0 / f.size.x);
+    vec3 dy = vec3(c.x * w.y - b.x * w.z, a.x * w.z - c.x * w.x, b.x * w.x - a.x * w.y) * (2.0 / f.size.y);
+    float over = part.x + part.y + part.z, sum_x = dx.x + dx.y + dx.z, sum_y = dy.x + dy.y + dy.z;
     vec3 share = part / over;
-    dx *= 2.0 / f.size.x;
-    dy *= 2.0 / f.size.y;
-    sum_x *= 2.0 / f.size.x;
-    sum_y *= 2.0 / f.size.y;
     vec3 share_x = (part + dx) / (over + sum_x) - share, share_y = (part + dy) / (over + sum_y) - share;
 
     vec2 uv = share.x * v[0].uv + share.y * v[1].uv + share.z * v[2].uv;

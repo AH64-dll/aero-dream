@@ -199,7 +199,8 @@ pub struct FrameData {
     pub feedback_cols: u32,
     pub feedback_rows: u32,
     pub tex_table_len: u32,
-    pub stream_pad: u32,
+    /// The entity whose eyes these are, plus one: its head isn't drawn.
+    pub own: u32,
     pub sun_above: Vec3,
     pub water_count: u32,
     pub waters: u64,

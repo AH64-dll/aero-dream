@@ -371,6 +371,11 @@ impl Library {
         self.0.borrow().posed.get(&entity.index).filter(|p| p.entity == entity).map(|p| p.now.clone())
     }
 
+    /// How one bone of a person was and is moved from where it is at rest, seen from the body.
+    pub fn moved_bone(&self, entity: Entity, bone: usize) -> Option<[Affine; 2]> {
+        self.with_pose(entity, |p| Some([*p.before.get(bone)?, *p.now.get(bone)?]).filter(|_| p.is_world))?
+    }
+
     /// World-space transforms for entities attached to a parent's named joint (`place parent=... joint=...`).
     pub fn set_attached(&self, list: impl Iterator<Item = (Entity, Affine)>, follows: bool) {
         let mut inner = self.0.borrow_mut();

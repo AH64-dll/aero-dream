@@ -3,6 +3,8 @@
 layout(local_size_x = 64) in;
 layout(triangles, max_vertices = 64, max_primitives = 124) out;
 
+const float OWN_HEAD = 0.34;
+
 struct Drawn { uint instance; uint cluster; };
 layout(buffer_reference, scalar) readonly buffer List { uvec3 groups; uint count; uvec3 holed_groups; uint holed; Drawn at[]; };
 layout(push_constant, scalar) uniform Push { Frame frame; List list; uint view; } push;
@@ -43,9 +45,18 @@ void main() {
         uv_alpha[i] = vec3(one.uv, alpha);
 #endif
     }
+    // Nobody sees the own head, only its shadow and its mirror image.
+    bool is_own = push.view == 0u && instance.entity + 1u == push.frame.own;
     for (uint t = i; t < cluster.triangles; t += 64) {
         uint three = mesh.triangles.at[cluster.first_triangle + t];
-        gl_PrimitiveTriangleIndicesEXT[t] = uvec3(three & 255u, (three >> 8) & 255u, (three >> 16) & 255u);
+        uvec3 corners = uvec3(three & 255u, (three >> 8) & 255u, (three >> 16) & 255u);
+        if (is_own) {
+            vec3 at = place(instance.rows, mesh.vertices.at[mesh.corners.at[cluster.first_vertex + corners.x]].position);
+            if (distance(at, push.frame.eye) < OWN_HEAD) {
+                corners = uvec3(0u);
+            }
+        }
+        gl_PrimitiveTriangleIndicesEXT[t] = corners;
 #ifndef ONLY_DEPTH
         owner[t] = uvec2(drawn.instance + 1u, drawn.cluster << 7 | t);
 #endif

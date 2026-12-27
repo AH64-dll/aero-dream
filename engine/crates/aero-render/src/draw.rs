@@ -996,7 +996,7 @@ impl Renderer {
             feedback_cols,
             feedback_rows,
             tex_table_len,
-            stream_pad: 0,
+            own: scene.own.map_or(0, |e| e.index + 1),
             sun_above,
             water_count: water.count,
             waters: water.list,

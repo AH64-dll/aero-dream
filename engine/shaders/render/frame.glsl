@@ -229,7 +229,7 @@ layout(buffer_reference, scalar) readonly buffer Frame {
     uint feedback_cols;
     uint feedback_rows;
     uint tex_table_len;
-    uint stream_pad;
+    uint own;               // the entity whose eyes these are, plus one: its head isn't drawn
     vec3 sun_above;         // the sun's light before air takes some of it
     uint water_count;
     uint64_t waters;        // see water.glsl

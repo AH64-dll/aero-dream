@@ -11,6 +11,7 @@ pub mod minds;
 pub mod motion;
 pub mod play;
 pub mod rooms;
+pub mod seats;
 pub mod slots;
 
 pub use ground::*;
@@ -21,6 +22,7 @@ pub use minds::*;
 pub use motion::*;
 pub use play::*;
 pub use rooms::*;
+pub use seats::*;
 pub use slots::*;
 
 component! {
@@ -572,6 +574,8 @@ pub fn engine_components() -> Vec<crate::parts::Needed> {
         Needed::of::<Camera>(),
         Needed::of::<Body>(),
         Needed::of::<Walker>(),
+        Needed::of::<Seat>(),
+        Needed::of::<Sits>(),
         Needed::of::<Mover>(),
         Needed::of::<Moving>(),
         Needed::of::<Animator>(),

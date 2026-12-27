@@ -18,6 +18,7 @@ mod physics;
 mod recordings;
 mod run;
 mod scenes;
+mod seats;
 mod setup;
 mod show;
 mod soft;

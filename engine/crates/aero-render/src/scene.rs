@@ -4,7 +4,7 @@ use crate::data::LightData;
 use crate::marks::MarkSeen;
 use crate::things::{Changes, Things, Tracks};
 use aero_math::{cos, exp, sin, Affine, Quat, Vec2, Vec3};
-use aero_script::{row_of, rows, Camera, Component, Effect, Label, Light, Look, Mark, Mover, Place, Sky, Smoke, Sprite, Walker, Water};
+use aero_script::{row_of, rows, Camera, Component, Effect, Label, Light, Locomotion, Look, Mark, Mover, Place, Sky, Smoke, Sprite, Walker, Water};
 use aero_world::{Entity, World};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -72,6 +72,10 @@ pub struct Scene {
     view: Option<Entity>,
     /// Whom it follows, if the engine moves it: that one, its `Mover`, and how high above its place the eye turns.
     leader: Option<(Entity, Mover, f32)>,
+    /// Who the camera hangs on, if that is a person or an animal.
+    pub own: Option<Entity>,
+    /// How the head of who sits there was and is moved, and how much of that the camera follows.
+    pub head: Option<([Affine; 2], f32)>,
     /// How far that player has turned since, at the last tick and now. See `aero_game::Game::ahead`.
     pub ahead: [Vec2; 2],
     /// How far each camera went in the last tick, or `None` if it jumped: that is a cut, and not a fast flight.
@@ -166,6 +170,7 @@ impl Scene {
         self.cameras = pairs(world);
         self.view = aero_script::view_of(world, world.me);
         let parent = self.view.and_then(|v| row_of::<Place>(world, v.index)).map(|p| p.parent).filter(|p| world.is_alive(*p));
+        self.own = parent.filter(|p| row_of::<Locomotion>(world, p.index).is_some());
         self.leader = parent.and_then(|p| Some((p, *row_of::<Mover>(world, p.index)?, row_of::<Walker>(world, p.index).map_or(0.6, |w| w.height * 0.35))));
     }
 
@@ -206,10 +211,21 @@ impl Scene {
             None => self.cameras.iter().find(|c| Some(c.0) == self.view).copied(),
         };
         let jumps = |e: Entity| self.paces.iter().any(|p| p.0 == e && p.1.is_none());
-        match found.and_then(|(e, camera)| Some((self.place(e, if jumps(e) { 1.0 } else { part })?, camera))) {
+        let seen = found.and_then(|(e, camera)| {
+            let place = self.place(e, if jumps(e) { 1.0 } else { part })?;
+            Some((if Some(e) == self.view { self.at_head(place, part) } else { place }, camera))
+        });
+        match seen {
             Some((place, camera)) => Eye { place: if from.is_none() { self.shaken(self.turned(place, part), &camera, part) } else { place }, camera },
             None => Eye::default_view(),
         }
+    }
+
+    /// The eyes of who sits are where the head is, whatever it does.
+    fn at_head(&self, place: Affine, part: f32) -> Affine {
+        let Some(((head, much), own)) = self.head.zip(self.own.and_then(|o| self.place(o, part))) else { return place };
+        let to = own.point(head[0].lerp(&head[1], part).point(own.inverse_point(place.position)));
+        Affine { position: place.position.lerp(to, much), ..place }
     }
 
     /// Where the eye is once the world knows how far its player has turned.

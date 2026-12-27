@@ -140,6 +140,13 @@ impl Show {
             self.known = now;
             let start = Instant::now();
             self.scene.update(world, dt);
+            self.scene.head = self.scene.own.and_then(|own| {
+                let sits = aero_script::row_of::<aero_script::Sits>(world, own.index)?;
+                let part = (sits.time / sits.long.max(0.01)).clamp(0.0, 1.0);
+                let much = [0.0, part, 1.0, 1.0 - part][sits.state.min(3) as usize];
+                let through_eyes = aero_script::row_of::<aero_script::Mover>(world, own.index).is_none_or(|m| m.view == 0);
+                Some((self.renderer.library.moved_bone(own, aero_anim::H_HEAD)?, much)).filter(|_| through_eyes)
+            });
             follow(&mut self.scene_cost, start);
         }
     }
