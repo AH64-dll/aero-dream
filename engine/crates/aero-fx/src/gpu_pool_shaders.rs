@@ -82,7 +82,19 @@ struct PoolCam {
     vec4 cloud_origin;      // [min_x, min_y, min_z, cell_m]
     vec4 near_cfg;          // [near_plane, bitcast(body_count), lod_mode, bitcast(noise_3d_tex)]
     uvec4 aux_cfg;          // [smoke_tex, scene_color_tex, spare_flag, hit_slot]
+    uvec4 airs;             // [address of PAirs in two halves, count, 0]
 };
+
+// The beginning of `Air` in render/air.glsl.
+layout(buffer_reference, scalar) readonly buffer PAir {
+    vec3 corner;
+    float cell;
+    ivec3 size;
+    uint skipped[34];
+    uint before[2];
+    uint smoke;
+};
+layout(buffer_reference, scalar) readonly buffer PAirs { PAir at[]; };
 
 layout(buffer_reference, scalar) buffer PPartBuf { PoolParticle v[]; };
 layout(buffer_reference, scalar) readonly buffer PRowBuf { PoolRow v[]; };

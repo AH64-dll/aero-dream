@@ -149,16 +149,22 @@ void main() {
             // Allow wraparound scorch on thin walls & standing masonry edges facing slightly away from the blast.
             float side_wrap = (abs(bent.y) < 0.5) ? 0.52 : 0.20;
             float faces = (r < 0.02 ? 1.0 : dot(n, -ps) / r) + max(0.28 - r, 0.0) * 2.0;
-            if (faces <= -side_wrap || r > 1.51) continue;
-            float ang = atan(ps.z, ps.x);
-            float ray = lumps(vec3(cos(ang) * 4.5, sin(ang) * 4.5, r * 1.6), m.seed + 7u);
-            float torn = r + (lumps(ps * 3.4, m.seed) - 0.5) * 0.52 + (lumps(ps * 9.5, m.seed) - 0.5) * 0.24 - (ray - 0.5) * 0.30;
-            a *= (1.0 - smoothstep(0.20, 0.98, torn)) * smoothstep(-side_wrap, 0.25, faces);
+            if (faces <= -side_wrap || r > 1.4) continue;
+            // Streaks that all come from the middle, on whatever they lie. Finer grain is put on where it can be seen.
+            vec3 from_there = ps / max(r, 0.02);
+            float ray = lumps(vec3(from_there * 3.4 + r * 0.7), m.seed + 7u), thin = lumps(vec3(from_there * 15.0 + r * 1.3), m.seed + 5u);
+            float grime = lumps(ps * 13.0, m.seed);
+            float torn = r + (lumps(ps * 3.4, m.seed) - 0.5) * 0.30 + (grime - 0.5) * 0.12 - (ray - 0.5) * 0.30
+                - (thin - 0.5) * 0.24 * smoothstep(0.1, 0.4, r);
+            // What faces the blast gets most of it.
+            torn -= 0.24 * clamp(faces, 0.0, 1.0) * smoothstep(0.1, 0.3, r);
+            if (wide < 0.03 * m.half_size) torn += (lumps(ps * 43.0, m.seed + 9u) - 0.5) * 0.12;
+            a *= pow(1.0 - smoothstep(0.14, 0.92, torn), 1.3) * smoothstep(-side_wrap, 0.25, faces);
             if (a <= 0.0) continue;
             // Deep charcoal-black crater core fading into brown-grey scorch & blast grit on standing walls.
-            vec3 soot_tint = mix(vec3(0.022, 0.020, 0.019), vec3(0.11, 0.085, 0.068), smoothstep(0.22, 0.88, torn));
-            float stain = (abs(bent.y) < 0.5) ? 0.78 : 0.90;
-            color = mix(color, color * 0.14 * m.color + soot_tint, a * stain);
+            vec3 soot_tint = mix(vec3(0.010, 0.009, 0.0085), vec3(0.055, 0.041, 0.032), smoothstep(0.22, 0.88, torn));
+            float stain = 0.96;
+            color = mix(color, (color * 0.07 * m.color + soot_tint) * (0.45 + 0.7 * grime + 0.4 * thin), a * stain);
             bare *= 1.0 - a * stain;
             rough = mix(rough, 0.97, a);
             metal *= 1.0 - 0.92 * a;

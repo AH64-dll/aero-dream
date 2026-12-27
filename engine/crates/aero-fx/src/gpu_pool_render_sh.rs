@@ -30,6 +30,31 @@ layout(location = 4) out vec3 v_world;
 layout(location = 5) flat out uvec2 v_vol;  // rlub_tex, bf_mv_tex
 layout(location = 6) flat out vec4 v_extra; // rad_px, real_age_s, role_or_kind, origin_sc
 
+// How much is seen of what is at a place, through the smoke before it.
+float p_seen_through_air(vec3 from, vec3 to) {{
+    float lost = 0.0;
+    PAirs airs = PAirs(pc.cam.v.airs.xy);
+    vec3 way = to - from;
+    way = mix(way, vec3(1e-5), lessThan(abs(way), vec3(1e-5)));
+    float reach = length(way);
+    for (uint n = 0u; n < pc.cam.v.airs.z && lost < 5.0; n++) {{
+        PAir a = airs.at[n];
+        vec3 whole = vec3(a.size) * a.cell;
+        vec3 t0 = (a.corner - from) / way, t1 = (a.corner + whole - from) / way;
+        vec3 low = min(t0, t1), high = max(t0, t1);
+        float near = max(max(low.x, low.y), max(low.z, 0.0)), far = min(min(high.x, high.y), min(high.z, 1.0));
+        if (far <= near) continue;
+        float gap = (far - near) / 10.0, sum = 0.0;
+        for (int i = 0; i < 10; i++) {{
+            vec3 uvw = (from + way * (near + gap * (float(i) + 0.5)) - a.corner) / whole;
+            vec4 s = textureLod(sampler3D(texture_volumes[nonuniformEXT(a.smoke)], samplers[SMOOTH_CLAMP]), uvw, 0.0);
+            sum += max(s.x, 0.0) + max(s.y, 0.0) + max(s.z, 0.0);
+        }}
+        lost += sum * gap * reach;
+    }}
+    return exp(-lost * 1.2);
+}}
+
 void main() {{
     uint slot = pc.sorted.v[gl_InstanceIndex];
     PoolParticle gp = pc.parts.v[slot];
@@ -245,6 +270,7 @@ void main() {{
 
     float near_fade = is_cloud ? smoothstep(0.18, 1.05, max(view_z, 0.0)) : 1.0;
     col.a *= near_fade;
+    if (pc.cam.v.airs.z > 0u) col.a *= pow(p_seen_through_air(cam_pos, pos), mode == 6u ? 0.5 : 1.0); // what glows shines through
     if (col.a < 0.008) {{ gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }}
 
     vec2 vp_sz = max(vec2(pc.cam.v.light_dir_w.w, pc.cam.v.light_col_h.w), vec2(1.0));

@@ -107,6 +107,8 @@ pub(crate) struct PoolCamGpu {
     /// `x`: bitcast(smoke_tex), `y`: bitcast(scene_color_tex), `z`: bitcast(spare_flag),
     /// `w`: bitcast(hit_slot).
     pub aux_cfg: [u32; 4],
+    /// The address of the list of smoke boxes in two halves, and how many there are.
+    pub airs: [u32; 4],
 }
 
 impl PoolCamGpu {
@@ -136,6 +138,7 @@ impl PoolCamGpu {
             cloud_origin,
             near_cfg: [near_plane, f32::from_bits(body_count), lod_mode, f32::from_bits(noise_3d_tex)],
             aux_cfg: [smoke_tex, scene_color_tex, spare as u32, hit_slot],
+            airs: [v.airs as u32, (v.airs >> 32) as u32, v.air_count, 0],
         }
     }
 }

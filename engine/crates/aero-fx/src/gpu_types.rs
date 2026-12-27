@@ -124,6 +124,9 @@ pub struct FxView {
     pub sky_light: f32,
     /// Optional screen-space sun visibility texture (`0` = fully sunlit).
     pub sun_seen_tex: u32,
+    /// Boxes of smoke that flows (`aero-render`'s list of their addresses), and how many. What is behind it is covered.
+    pub airs: u64,
+    pub air_count: u32,
 }
 
 impl Default for FxView {
@@ -151,6 +154,8 @@ impl Default for FxView {
             sky_tex: 0,
             sky_light: 1.0,
             sun_seen_tex: 0,
+            airs: 0,
+            air_count: 0,
         }
     }
 }

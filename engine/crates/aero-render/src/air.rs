@@ -56,6 +56,9 @@ struct AirData {
     looks: u32,
 }
 
+// The particles of aero-fx read `size` and `seen[SMOKE]` too: `PAir` in gpu_pool_shaders.rs.
+const _: () = assert!(std::mem::offset_of!(AirData, seen) + SMOKE * 4 == 172);
+
 // Places in `Live::images`: speed twice, pressure, turns, walls, smoke three times, light, and walls that stay.
 const PRESS: usize = 2;
 const SMOKE: usize = 5;
@@ -105,6 +108,8 @@ pub(crate) struct Airs {
     noise: Option<Image>,
     /// Pictures so far.
     number: usize,
+    /// The list of this picture and how many are in it.
+    pub now: (u64, u32),
 }
 
 const STEP: f64 = 1.0 / 60.0;
@@ -284,6 +289,7 @@ impl Airs {
     /// Makes room for smoke where there is some, and lets it flow up to the time of the picture.
     pub fn step(&mut self, c: &mut Commands, book: &Book, library: &Library, scene: &Scene, part: f32, (waits, spares): (bool, bool)) -> Result<Ready> {
         self.number += 1;
+        self.now = (0, 0);
         let number = self.number;
         let now = scene.seconds + (part as f64 - 1.0) * scene.dt as f64;
         let smokes: Vec<_> = scene.smokes.iter().filter_map(|(e, s)| Some((*e, *s, scene.place(*e, 1.0)?.position))).collect();
@@ -363,7 +369,8 @@ impl Airs {
             let count = all.len().min(MOST);
             let mut list = [places[0]; MOST + 1];
             list[..count].copy_from_slice(&places[..count]);
-            Ok(Ready { list: c.data(&list)?, places, count: count as u32, noise: self.noise.map_or(0, |i| i.texture), sizes })
+            self.now = (c.data(&list)?, count as u32);
+            Ok(Ready { list: self.now.0, places, count: count as u32, noise: self.noise.map_or(0, |i| i.texture), sizes })
         })
     }
 }

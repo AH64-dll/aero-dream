@@ -199,6 +199,8 @@ impl Effects {
             sky_tex: sky,
             sky_light: scene.sky.light,
             sun_seen_tex: sun_seen,
+            airs: airs.now.0,
+            air_count: airs.now.1,
             ..FxView::default()
         };
         self.pool.set_near_plane(eye.camera.near);
