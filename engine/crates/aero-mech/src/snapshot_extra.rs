@@ -497,6 +497,7 @@ fn read_rubble(r: &mut R<'_>) -> Result<(Vec<BlastSlot>, Vec<Wave>, bool, BTreeM
         all.insert(entity.index, Rubble {
             entity, stuff, pattern, strength, density, place, turn, world_bounds,
             is_fixed, is_open, impact, health, bend, stands, posts, grounded, links, burden, pieces, stress,
+            is_weighed: false,
             tip_pivot: has_pivot.then_some(pivot),
         });
     }

@@ -111,6 +111,7 @@ impl Mechanics {
                 r.health.iter_mut().for_each(|h| *h = 0.0);
                 r.grounded.iter_mut().for_each(|g| *g = false);
                 r.links.clear();
+                r.is_weighed = false;
             }
             broke.push((entity, entity, at));
             let _ = world.set(entity, Breakable::NAME, "shatter", &Value::U32(0));
@@ -326,7 +327,7 @@ impl Mechanics {
                     *count += (*health <= 0.0) as usize;
                 }
                 if *count > 0 {
-                    r.stress.wake();
+                    r.stir();
                 }
             }
         });

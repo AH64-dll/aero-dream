@@ -142,7 +142,7 @@ fn diag_tower_collapse() {
     // Also simulate clearing links to f0_l to see if stress breaks f0_s!
     if let Some(r) = m.rubble.get_mut(&f0_s.index) {
         r.links.retain(|l| l.below != f0_l);
-        r.stress.wake();
+        r.stir();
     }
     for t in 0..120 {
         m.step(&mut w, &pool, 1.0 / 60.0);

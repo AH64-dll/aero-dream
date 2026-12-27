@@ -195,7 +195,7 @@ pub(crate) fn plan(args: &[String]) -> Result<Vec<Vec<String>>> {
             w.done("from .. to .., or at .. long turn, and of high thick doors windows")?;
             site.at.y = w.from.map_or(site.at.y, |p| p.y);
             if doors + windows > 0 && high < HEAD + 0.3 { return Err("a wall with doors or windows is at least 2.4 high".into()) }
-            site.wall("", Vec3::ZERO, long, high, thick, &spread(long, doors, windows), true, &of);
+            site.wall("part", Vec3::ZERO, long, high, thick, &spread(long, doors, windows), true, &of);
         }
         "fence" => {
             let of = Stuff { piece: 0.6, ..stuff("wood")? };

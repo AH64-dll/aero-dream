@@ -29,6 +29,7 @@ mod place_cache;
 mod rubble;
 mod rubble_blast;
 mod rubble_mesh;
+mod rubble_tip;
 mod schema_map;
 mod shape_build;
 mod soft;
