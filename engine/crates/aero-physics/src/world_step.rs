@@ -253,7 +253,9 @@ impl World {
                             let s = prev_p_ref[pidx as usize].con_slot as usize;
                             (s < prev_cons_ref.len()
                                 && prev_cons_ref[s][0].a == a
-                                && prev_cons_ref[s][0].b == b)
+                                && prev_cons_ref[s][0].b == b
+                                // Who slept then couldn't be moved, and now it may.
+                                && prev_cons_ref[s][0].inv_masses == bodies_np.inv_mass[ai] + bodies_np.inv_mass[bi])
                                 .then_some(s)
                         } else {
                             None

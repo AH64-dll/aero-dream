@@ -8,7 +8,7 @@ use crate::world::{CachedContact, CachedPair, CachedPairPose, ShapeSlot, World};
 use aero_math::{Quat, Vec3};
 
 pub(crate) const MAGIC: &[u8; 8] = b"AEROPH3D";
-pub(crate) const VERSION: u32 = 6;
+pub(crate) const VERSION: u32 = 7;
 pub(crate) const MAX_ITEMS: u32 = 2_000_000;
 pub(crate) const MAX_SNAPSHOT_BYTES: usize = 256 * 1024 * 1024;
 
@@ -101,7 +101,7 @@ pub fn save_world(world: &World, out: &mut Vec<u8>) {
             if has_con {
                 let c = &world.narrow_cons[con_slot][k];
                 w.f32s([c.t1x, c.t1y, c.t1z, c.t2x, c.t2y, c.t2z, c.normal_mass, c.t1_mass, c.t2_mass]);
-                w.f32s([c.friction, c.restitution, c.rolling_res, c.sv_t1, c.sv_t2, c.anchor_radius]);
+                w.f32s([c.friction, c.restitution, c.rolling_res, c.sv_t1, c.sv_t2, c.anchor_radius, c.inv_masses]);
             }
         }
     }
@@ -327,6 +327,7 @@ pub fn load_world(world: &mut World, data: &[u8]) -> Result<(), PhysicsError> {
                 c.sv_t1 = r.f32()?;
                 c.sv_t2 = r.f32()?;
                 c.anchor_radius = r.f32()?;
+                c.inv_masses = r.f32()?;
                 con_arr[k] = c;
             }
         }

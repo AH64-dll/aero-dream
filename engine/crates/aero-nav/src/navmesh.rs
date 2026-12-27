@@ -1,7 +1,5 @@
-//! Navigation mesh tiles, local portal relinking, dynamic obstacles, raycast, and sampling.
-use crate::obstacles::{DynamicObstacle, ObstacleId, ObstacleShape};
-use crate::orca::OrcaObstacle;
-pub use crate::poly::{NavPoly, PolyNeighbor, PolyRef, MAX_VERTS_PER_POLY};
+//! Navigation mesh tiles, local portal relinking, raycast, and sampling.
+pub use crate::poly::{NavPoly, PolyRef, Portal};
 use aero_math::{Aabb, Rng, Vec2, Vec3};
 
 pub const MAX_AREAS: usize = 32;
@@ -50,7 +48,7 @@ pub struct NavLink {
     pub end_poly: Option<PolyRef>,
 }
 
-/// One spatial tile of convex polygons sorted by grid coordinates `(tx, tz)`.
+/// One spatial tile of walkable rectangles sorted by grid coordinates `(tx, tz)`.
 #[derive(Clone, Debug)]
 pub struct NavTile {
     pub tx: i32,
@@ -68,7 +66,7 @@ pub struct RaycastHit {
     pub hit_poly: PolyRef,
 }
 
-/// Tiled navigation mesh with area costs, off-mesh links, local relinking, and dynamic obstacles.
+/// Tiled navigation mesh with area costs, off-mesh links, and local relinking.
 #[derive(Clone, Debug)]
 pub struct NavMesh {
     pub tiles: Vec<NavTile>,
@@ -78,9 +76,6 @@ pub struct NavMesh {
     pub max_link_gap: f32,
     /// Number of tile-pair checks performed on the most recent relink (verifies local relinking).
     pub last_relink_pairs: usize,
-    obstacles: Vec<DynamicObstacle>,
-    blocked_polys: Vec<Vec<u16>>,
-    next_obstacle_id: u32,
 }
 
 impl NavMesh {
@@ -88,7 +83,7 @@ impl NavMesh {
         Self {
             tiles: Vec::new(), links: Vec::new(), area_costs: [1.0; MAX_AREAS],
             tile_world_size: tile_world_size.max(0.1), max_link_gap: max_climb.max(0.25),
-            last_relink_pairs: 0, obstacles: Vec::new(), blocked_polys: Vec::new(), next_obstacle_id: 1,
+            last_relink_pairs: 0,
         }
     }
 
@@ -104,13 +99,6 @@ impl NavMesh {
         self.tiles.get(r.tile as usize)?.polys.get(r.poly as usize)
     }
 
-    pub fn is_poly_blocked(&self, r: PolyRef) -> bool {
-        self.blocked_polys
-            .get(r.tile as usize)
-            .and_then(|v| v.get(r.poly as usize))
-            .map_or(false, |&c| c > 0)
-    }
-
     /// Replaces or inserts a tile and relinks **only** that tile and its immediate 8 neighbors.
     pub fn set_tile(&mut self, tile: NavTile) {
         let key = (tile.tx, tile.tz);
@@ -122,22 +110,15 @@ impl NavMesh {
             let insert_at = self.tiles.partition_point(|t| (t.tx, t.tz) < key);
             self.tiles.insert(insert_at, tile);
             for t in &mut self.tiles {
-                for p in &mut t.polys {
-                    for slot in &mut p.neighbors {
-                        if let Some(nb) = slot.as_mut() {
-                            if nb.target.tile as usize >= insert_at {
-                                nb.target.tile += 1;
-                            }
-                        }
+                for portal in t.polys.iter_mut().flat_map(|p| &mut p.portals) {
+                    if portal.target.tile as usize >= insert_at {
+                        portal.target.tile += 1;
                     }
                 }
             }
         }
-        // Also when nothing knew yet what is blocked, as after a loaded state.
-        self.sync_blocked_layout();
         self.relink_local(key.0, key.1);
         self.rebind_links_in(bounds);
-        self.recarve_all_obstacles();
     }
 
     /// Removes tile `(tx, tz)` and relinks its adjacent neighbors.
@@ -147,49 +128,26 @@ impl NavMesh {
             self.tiles.remove(pos);
             for t in &mut self.tiles {
                 for p in &mut t.polys {
-                    for slot in &mut p.neighbors {
-                        if let Some(nb) = slot.as_mut() {
-                            if nb.target.tile as usize == pos {
-                                *slot = None;
-                            } else if nb.target.tile as usize > pos {
-                                nb.target.tile -= 1;
-                            }
+                    p.portals.retain(|portal| portal.target.tile as usize != pos);
+                    for portal in &mut p.portals {
+                        if portal.target.tile as usize > pos {
+                            portal.target.tile -= 1;
                         }
                     }
                 }
             }
-            self.sync_blocked_layout();
             self.relink_local(tx, tz);
             self.rebind_links_in(bounds);
-            self.recarve_all_obstacles();
-        }
-    }
-
-    fn sync_blocked_layout(&mut self) {
-        self.blocked_polys = self.tiles.iter().map(|t| vec![0u16; t.polys.len()]).collect();
+            }
     }
 
     /// Relinks portals across all loaded tiles (used after initial full build).
     pub fn relink_portals(&mut self) {
-        self.sync_blocked_layout();
-        for t in &mut self.tiles {
-            for p in &mut t.polys {
-                for slot in &mut p.neighbors { *slot = None; }
-            }
+        for p in self.tiles.iter_mut().flat_map(|t| &mut t.polys) {
+            p.portals.clear();
         }
-        let mut pairs = 0usize;
-        let eps = 0.12f32;
-        let climb = self.max_link_gap;
-        for t0 in 0..self.tiles.len() {
-            let (tx0, tz0) = (self.tiles[t0].tx, self.tiles[t0].tz);
-            for t1 in t0..self.tiles.len() {
-                let (tx1, tz1) = (self.tiles[t1].tx, self.tiles[t1].tz);
-                if (tx0 - tx1).abs() > 1 || (tz0 - tz1).abs() > 1 { continue; }
-                pairs += 1;
-                link_tiles(&mut self.tiles, t0, t1, eps, climb);
-            }
-        }
-        self.last_relink_pairs = pairs;
+        let all: Vec<usize> = (0..self.tiles.len()).collect();
+        self.link(&all);
     }
 
     /// Relinks only tiles within Chebyshev distance 1 of `(cx, cz)`.
@@ -203,101 +161,25 @@ impl NavMesh {
             .collect();
         for &ti in &local {
             for p in &mut self.tiles[ti].polys {
-                for slot in &mut p.neighbors {
-                    // Only clear portals whose target lies inside `local`; keep outer portals intact.
-                    if let Some(nb) = slot {
-                        if local.contains(&(nb.target.tile as usize)) {
-                            *slot = None;
-                        }
-                    }
-                }
+                // Portals to tiles further away stay as they are.
+                p.portals.retain(|portal| !local.contains(&(portal.target.tile as usize)));
             }
         }
+        self.link(&local);
+    }
+
+    fn link(&mut self, among: &[usize]) {
         let mut pairs = 0usize;
-        let eps = 0.12f32;
-        let climb = self.max_link_gap;
-        for (idx, &t0) in local.iter().enumerate() {
-            let (tx0, tz0) = (self.tiles[t0].tx, self.tiles[t0].tz);
-            for &t1 in &local[idx..] {
-                let (tx1, tz1) = (self.tiles[t1].tx, self.tiles[t1].tz);
-                if (tx0 - tx1).abs() > 1 || (tz0 - tz1).abs() > 1 { continue; }
+        for (idx, &t0) in among.iter().enumerate() {
+            for &t1 in &among[idx..] {
+                let (one, other) = (&self.tiles[t0], &self.tiles[t1]);
+                // Corners don't touch along a side.
+                if (one.tx - other.tx).abs() + (one.tz - other.tz).abs() > 1 { continue; }
                 pairs += 1;
-                link_tiles(&mut self.tiles, t0, t1, eps, climb);
+                link_tiles(&mut self.tiles, t0, t1, self.max_link_gap);
             }
         }
         self.last_relink_pairs = pairs;
-    }
-
-    /// Adds a dynamic box or cylinder obstacle, carving overlapping polygons cleanly.
-    pub fn add_obstacle(&mut self, shape: ObstacleShape) -> ObstacleId {
-        let id = ObstacleId(self.next_obstacle_id);
-        self.next_obstacle_id += 1;
-        let carved = self.carve_shape(shape, 1);
-        self.obstacles.push(DynamicObstacle { id, shape, carved });
-        id
-    }
-
-    /// Removes a dynamic obstacle and restores all polygons it carved.
-    pub fn remove_obstacle(&mut self, id: ObstacleId) -> bool {
-        if let Some(pos) = self.obstacles.iter().position(|o| o.id == id) {
-            let ob = self.obstacles.remove(pos);
-            for pr in ob.carved {
-                if let Some(cnt) = self.blocked_polys.get_mut(pr.tile as usize).and_then(|v| v.get_mut(pr.poly as usize)) {
-                    *cnt = cnt.saturating_sub(1);
-                }
-            }
-            true
-        } else {
-            false
-        }
-    }
-
-    pub fn update_obstacle(&mut self, id: ObstacleId, shape: ObstacleShape) -> bool {
-        if !self.obstacles.iter().any(|o| o.id == id) { return false; }
-        let pos = self.obstacles.iter().position(|o| o.id == id).unwrap();
-        let old = self.obstacles[pos].carved.clone();
-        for pr in old {
-            if let Some(cnt) = self.blocked_polys.get_mut(pr.tile as usize).and_then(|v| v.get_mut(pr.poly as usize)) {
-                *cnt = cnt.saturating_sub(1);
-            }
-        }
-        let carved = self.carve_shape(shape, 1);
-        self.obstacles[pos].shape = shape;
-        self.obstacles[pos].carved = carved;
-        true
-    }
-
-    pub fn export_obstacle_segments(&self, out: &mut Vec<OrcaObstacle>) {
-        out.clear();
-        for ob in &self.obstacles { ob.shape.push_orca_segments(out); }
-    }
-
-    fn carve_shape(&mut self, shape: ObstacleShape, delta: u16) -> Vec<PolyRef> {
-        let aabb = shape.aabb();
-        let mut carved = Vec::new();
-        if self.blocked_polys.len() != self.tiles.len() { self.sync_blocked_layout(); }
-        for (ti, tile) in self.tiles.iter().enumerate() {
-            if !tile.bounds.overlaps(&aabb) { continue; }
-            for (pi, poly) in tile.polys.iter().enumerate() {
-                if shape.contains_xz_height(poly.center)
-                    || poly.verts.iter().any(|&v| shape.contains_xz_height(v))
-                {
-                    self.blocked_polys[ti][pi] = self.blocked_polys[ti][pi].saturating_add(delta);
-                    carved.push(PolyRef { tile: ti as u32, poly: pi as u32 });
-                }
-            }
-        }
-        carved
-    }
-
-    fn recarve_all_obstacles(&mut self) {
-        self.sync_blocked_layout();
-        let shapes: Vec<(usize, ObstacleShape)> =
-            self.obstacles.iter().enumerate().map(|(i, o)| (i, o.shape)).collect();
-        for (idx, shape) in shapes {
-            let carved = self.carve_shape(shape, 1);
-            self.obstacles[idx].carved = carved;
-        }
     }
 
     /// Adds an off-mesh link (jump, ladder, or door) and snaps endpoints to nearest polygons.
@@ -338,11 +220,16 @@ impl NavMesh {
         let r = search_radius.max(0.0);
         let mut best: Option<(PolyRef, Vec3)> = None;
         let mut best_d2 = r * r + 1e-4;
-        for (ti, tile) in self.tiles.iter().enumerate() {
-            let clamped = pos.max(tile.bounds.min).min(tile.bounds.max);
-            if (clamped - pos).length_squared() > best_d2 { continue; }
+        // Tiles lie in order, so only those around are looked at.
+        let number = |v: f32| (v / self.tile_world_size).floor() as i32;
+        let (last_x, first_z, last_z) = (number(pos.x + r), number(pos.z - r), number(pos.z + r));
+        let away = |bounds: &Aabb| (pos.max(bounds.min).min(bounds.max) - pos).length_squared();
+        let first = self.tiles.partition_point(|t| t.tx < number(pos.x - r));
+        for (ti, tile) in self.tiles.iter().enumerate().skip(first) {
+            if tile.tx > last_x { break; }
+            if tile.tz < first_z || tile.tz > last_z || away(&tile.bounds) > best_d2 { continue; }
             for (pi, poly) in tile.polys.iter().enumerate() {
-                if self.is_poly_blocked(PolyRef { tile: ti as u32, poly: pi as u32 }) { continue; }
+                if away(&poly.bounds) > best_d2 { continue; }
                 let pt = poly.closest_point(pos);
                 let d2 = (pt - pos).length_squared();
                 if d2 < best_d2 {
@@ -354,135 +241,104 @@ impl NavMesh {
         best
     }
 
-    /// Marches a segment from `start` to `end` across connected polygons until a wall or `end`.
+    /// Marches a segment from `start` to `end` across connected rectangles until a wall or `end`.
     pub fn raycast(&self, start: Vec3, end: Vec3) -> Option<RaycastHit> {
         let (mut curr, s_pt) = self.nearest_point(start, 2.0)?;
-        let (a, b) = (s_pt.xz(), end.xz());
-        let dir = b - a;
-        if dir.length_squared() < 1e-10 {
-            return Some(RaycastHit { t: 1.0, position: s_pt, normal: Vec3::Y, hit_poly: curr });
-        }
-        let mut prev: Option<PolyRef> = None;
-        for _ in 0..256 {
+        let a = s_pt.xz();
+        let dir = end.xz() - a;
+        let mut t = 0.0f32;
+        for _ in 0..1024 {
             let poly = self.get_poly(curr)?;
-            let n = poly.verts.len();
-            let mut exit: Option<(f32, usize, Vec3)> = None;
-            for i in 0..n {
-                let (v0, v1) = (poly.verts[i].xz(), poly.verts[(i + 1) % n].xz());
-                if let Some((t, _)) = ray_seg_exit(a, dir, v0, v1) {
-                    if exit.map_or(true, |(bt, _, _)| t < bt) {
-                        let e = v1 - v0;
-                        exit = Some((t, i, Vec3::new(-e.y, 0.0, e.x).normalize_or(Vec3::Y)));
-                    }
+            // The first side ahead is where one leaves the rectangle.
+            let (mut out, mut normal) = (1.0f32, Vec3::Y);
+            for (from, way, min, max, axis) in [
+                (a.x, dir.x, poly.bounds.min.x, poly.bounds.max.x, Vec3::X),
+                (a.y, dir.y, poly.bounds.min.z, poly.bounds.max.z, Vec3::Z),
+            ] {
+                if way.abs() < 1e-9 { continue; }
+                let side = ((if way > 0.0 { max } else { min }) - from) / way;
+                if side < out {
+                    out = side;
+                    normal = axis * -way.signum();
                 }
             }
-            match exit {
-                None => return Some(RaycastHit {
-                    t: 1.0, position: Vec3::new(end.x, poly.sample_height(end.xz()), end.z),
-                    normal: Vec3::Y, hit_poly: curr,
-                }),
-                Some((t, ei, normal)) if t < 1.0 => {
-                    if let Some(nb) = poly.neighbors[ei] {
-                        if Some(nb.target) != prev && !self.is_poly_blocked(nb.target) {
-                            prev = Some(curr);
-                            curr = nb.target;
-                            continue;
-                        }
-                    }
-                    let hz = a + dir * t;
-                    return Some(RaycastHit {
-                        t: t.clamp(0.0, 1.0),
-                        position: Vec3::new(hz.x, poly.sample_height(hz), hz.y),
-                        normal, hit_poly: curr,
-                    });
+            t = t.max(out);
+            let at = a + dir * t;
+            if t < 1.0 {
+                let slack = poly.cell * 0.01;
+                let next = poly.portals.iter().find(|p| {
+                    at.x >= p.a.x.min(p.b.x) - slack && at.x <= p.a.x.max(p.b.x) + slack
+                        && at.y >= p.a.z.min(p.b.z) - slack && at.y <= p.a.z.max(p.b.z) + slack
+                        && is_ahead(self.get_poly(p.target), poly, normal)
+                });
+                if let Some(next) = next {
+                    curr = next.target;
+                    continue;
                 }
-                Some(_) => return Some(RaycastHit {
-                    t: 1.0, position: Vec3::new(end.x, poly.sample_height(end.xz()), end.z),
-                    normal: Vec3::Y, hit_poly: curr,
-                }),
             }
+            return Some(RaycastHit { t, position: Vec3::new(at.x, poly.sample_height(at), at.y), normal, hit_poly: curr });
         }
         None
+    }
+
+    /// Turns `vel` so that who stands at `pos` stays where one can walk for the next `ahead` seconds: along walls
+    /// instead of into them, and back when pushed off.
+    pub fn stay_on(&self, pos: Vec3, mut vel: Vec2, ahead: f32) -> Vec2 {
+        const SLACK: f32 = 0.1;
+        let Some((_, at)) = self.nearest_point(pos, 2.0) else { return vel };
+        let off = at.xz() - pos.xz();
+        let far = off.length();
+        if far > SLACK {
+            let back = off / far;
+            let missing = ((far - SLACK) / ahead).min(1.0) - vel.dot(back);
+            return if missing > 0.0 { vel + back * missing } else { vel };
+        }
+        // The second time for corners.
+        for _ in 0..2 {
+            let Some(hit) = self.raycast(at, at + Vec3::new(vel.x, 0.0, vel.y) * ahead) else { break };
+            let into = vel.dot(hit.normal.xz());
+            if hit.t >= 1.0 || into >= 0.0 { break; }
+            vel -= hit.normal.xz() * (into * (1.0 - hit.t));
+        }
+        vel
     }
 
     pub fn random_point(&self, rng: &mut Rng) -> Option<(PolyRef, Vec3)> {
-        let mut total = 0.0f32;
-        for (ti, t) in self.tiles.iter().enumerate() {
-            for (pi, p) in t.polys.iter().enumerate() {
-                if !self.is_poly_blocked(PolyRef { tile: ti as u32, poly: pi as u32 }) { total += p.area_xz(); }
-            }
-        }
-        if total <= 1e-6 { return None; }
+        let total: f32 = self.tiles.iter().flat_map(|t| &t.polys).map(NavPoly::area_xz).sum();
         let mut pick = rng.f32() * total;
+        let mut last = None;
         for (ti, tile) in self.tiles.iter().enumerate() {
             for (pi, poly) in tile.polys.iter().enumerate() {
-                let pr = PolyRef { tile: ti as u32, poly: pi as u32 };
-                if self.is_poly_blocked(pr) { continue; }
-                let a = poly.area_xz();
-                if pick <= a && poly.verts.len() >= 3 {
-                    let (mut u, mut v) = (rng.f32(), rng.f32());
-                    if u + v > 1.0 { u = 1.0 - u; v = 1.0 - v; }
-                    let tri = (rng.below((poly.verts.len() - 2) as u32) + 1) as usize;
-                    let pt = poly.verts[0] * (1.0 - u - v) + poly.verts[tri] * u + poly.verts[tri + 1] * v;
-                    return Some((pr, pt));
-                }
-                pick -= a;
+                last = Some((PolyRef { tile: ti as u32, poly: pi as u32 }, poly));
+                pick -= poly.area_xz();
+                if pick <= 0.0 { break; }
             }
+            if pick <= 0.0 { break; }
         }
-        None
+        let (at, poly) = last?;
+        let (min, max) = (poly.bounds.min, poly.bounds.max);
+        Some((at, poly.closest_point(Vec3::new(rng.range(min.x, max.x), 0.0, rng.range(min.z, max.z)))))
     }
 }
 
-fn link_tiles(tiles: &mut [NavTile], t0: usize, t1: usize, eps: f32, climb: f32) {
-    let (p0_len, p1_len) = (tiles[t0].polys.len(), tiles[t1].polys.len());
-    for a in 0..p0_len {
+/// Whether `next` lies on the side of `here` where one goes out.
+fn is_ahead(next: Option<&NavPoly>, here: &NavPoly, normal: Vec3) -> bool {
+    next.is_some_and(|next| {
+        let (axis, back) = if normal.x != 0.0 { (0, normal.x) } else { (1, normal.z) };
+        if back < 0.0 { next.from[axis] > here.from[axis] } else { next.from[axis] < here.from[axis] }
+    })
+}
+
+fn link_tiles(tiles: &mut [NavTile], t0: usize, t1: usize, climb: f32) {
+    let mut found: Vec<(usize, usize, Vec3, Vec3)> = Vec::new();
+    for (a, pa) in tiles[t0].polys.iter().enumerate() {
         let start_b = if t0 == t1 { a + 1 } else { 0 };
-        for b in start_b..p1_len {
-            let (na, nb) = (tiles[t0].polys[a].verts.len(), tiles[t1].polys[b].verts.len());
-            for ea in 0..na {
-                if tiles[t0].polys[a].neighbors[ea].is_some() { continue; }
-                let (a0, a1) = (tiles[t0].polys[a].verts[ea], tiles[t0].polys[a].verts[(ea + 1) % na]);
-                for eb in 0..nb {
-                    if tiles[t1].polys[b].neighbors[eb].is_some() { continue; }
-                    let (b0, b1) = (tiles[t1].polys[b].verts[eb], tiles[t1].polys[b].verts[(eb + 1) % nb]);
-                    if edges_match(a0, a1, b0, b1, eps, climb) {
-                        tiles[t0].polys[a].neighbors[ea] = Some(PolyNeighbor {
-                            target: PolyRef { tile: t1 as u32, poly: b as u32 }, target_edge: eb as u8,
-                        });
-                        tiles[t1].polys[b].neighbors[eb] = Some(PolyNeighbor {
-                            target: PolyRef { tile: t0 as u32, poly: a as u32 }, target_edge: ea as u8,
-                        });
-                        break;
-                    }
-                }
-            }
+        for (b, pb) in tiles[t1].polys.iter().enumerate().skip(start_b) {
+            pa.passages(pb, climb, |from, to| found.push((a, b, from, to)));
         }
     }
-}
-
-fn edges_match(a0: Vec3, a1: Vec3, b0: Vec3, b1: Vec3, eps: f32, climb: f32) -> bool {
-    let close = |p: Vec3, q: Vec3| (p.xz() - q.xz()).length() <= eps && (p.y - q.y).abs() <= climb;
-    if (close(a0, b1) && close(a1, b0)) || (close(a0, b0) && close(a1, b1)) { return true; }
-    // Also detect overlapping collinear portal segments across tile seams (simplified contours).
-    let (da, db) = (a1.xz() - a0.xz(), b1.xz() - b0.xz());
-    let la2 = da.length_squared();
-    if la2 < 1e-6 || db.length_squared() < 1e-6 { return false; }
-    if (a0.y - b0.y).abs() > climb && (a1.y - b1.y).abs() > climb { return false; }
-    let d1 = da.cross(b0.xz() - a0.xz()).abs() / la2.sqrt();
-    let d2 = da.cross(b1.xz() - a0.xz()).abs() / la2.sqrt();
-    if d1 > eps || d2 > eps { return false; }
-    let t0 = (b0.xz() - a0.xz()).dot(da) / la2;
-    let t1 = (b1.xz() - a0.xz()).dot(da) / la2;
-    let overlap = t0.max(t1).min(1.0) - t0.min(t1).max(0.0);
-    overlap * la2.sqrt() > 0.15
-}
-
-fn ray_seg_exit(p: Vec2, d: Vec2, v0: Vec2, v1: Vec2) -> Option<(f32, f32)> {
-    let e = v1 - v0;
-    let denom = d.cross(e);
-    if denom.abs() < 1e-8 { return None; }
-    let w = v0 - p;
-    let t = w.cross(e) / denom;
-    let u = w.cross(d) / denom;
-    if (1e-5..=1.0).contains(&t) && (-1e-4..=1.0001).contains(&u) { Some((t, u)) } else { None }
+    for (a, b, from, to) in found {
+        tiles[t0].polys[a].portals.push(Portal { target: PolyRef { tile: t1 as u32, poly: b as u32 }, a: from, b: to });
+        tiles[t1].polys[b].portals.push(Portal { target: PolyRef { tile: t0 as u32, poly: a as u32 }, a: from, b: to });
+    }
 }

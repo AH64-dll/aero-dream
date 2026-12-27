@@ -1,5 +1,5 @@
-//! A* polygon pathfinding, funnel string pulling, partial paths, and time-sliced queries.
-use crate::navmesh::{NavMesh, PolyRef, MAX_AREAS};
+//! A* pathfinding over rectangles, funnel string pulling, partial paths, and time-sliced queries.
+use crate::navmesh::{NavMesh, PolyRef, Portal, MAX_AREAS};
 use aero_math::{Vec2, Vec3};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -71,6 +71,8 @@ pub struct SlicedQuery {
     tile_offsets: Vec<usize>,
     refs: Vec<PolyRef>,
     g: Vec<f32>,
+    /// Where the way so far comes into each rectangle.
+    entry: Vec<Vec3>,
     parent: Vec<u32>,
     parent_link: Vec<u32>,
     closed: Vec<bool>,
@@ -88,7 +90,7 @@ pub struct SlicedQuery {
 impl SlicedQuery {
     pub fn new() -> Self {
         Self {
-            tile_offsets: Vec::new(), refs: Vec::new(), g: Vec::new(),
+            tile_offsets: Vec::new(), refs: Vec::new(), g: Vec::new(), entry: Vec::new(),
             parent: Vec::new(), parent_link: Vec::new(), closed: Vec::new(),
             open: BinaryHeap::new(), start_node: 0, goal_node: 0, best_node: 0,
             best_h: f32::MAX, start_pos: Vec3::ZERO, goal_pos: Vec3::ZERO,
@@ -121,6 +123,8 @@ impl SlicedQuery {
         self.goal_pos = g_pt;
         self.g.clear();
         self.g.resize(total, f32::MAX);
+        self.entry.clear();
+        self.entry.resize(total, s_pt);
         self.parent.clear();
         self.parent.resize(total, u32::MAX);
         self.parent_link.clear();
@@ -131,8 +135,9 @@ impl SlicedQuery {
 
         self.g[self.start_node] = 0.0;
         let h0 = (s_pt - g_pt).length();
+        let near = mesh.get_poly(sp).map_or(h0, |p| (p.closest_point(g_pt) - g_pt).length());
         self.best_node = self.start_node;
-        self.best_h = h0;
+        self.best_h = near;
         self.open.push(HeapItem { f: h0, node: self.start_node });
         self.status = QueryStatus::InProgress;
         self.status
@@ -160,26 +165,25 @@ impl SlicedQuery {
             }
             let u_ref = self.refs[u];
             let Some(u_poly) = mesh.get_poly(u_ref) else { continue };
-            let h = (u_poly.center - self.goal_pos).length();
+            let h = (u_poly.closest_point(self.goal_pos) - self.goal_pos).length();
             if h < self.best_h {
                 self.best_h = h;
                 self.best_node = u;
             }
-            // Polygon portal neighbors.
-            for nb in u_poly.neighbors.iter().flatten() {
-                if mesh.is_poly_blocked(nb.target) { continue; }
-                let v = self.node_of(nb.target);
+            let here = self.entry[u];
+            for portal in &u_poly.portals {
+                let v = self.node_of(portal.target);
                 if self.closed[v] { continue; }
-                let Some(v_poly) = mesh.get_poly(nb.target) else { continue };
+                let Some(v_poly) = mesh.get_poly(portal.target) else { continue };
                 if !self.filter.allows(v_poly.area) { continue; }
-                let step_cost =
-                    (v_poly.center - u_poly.center).length() * self.filter.cost(mesh, v_poly.area);
-                let ng = self.g[u] + step_cost;
+                let at = through(portal, here, self.goal_pos);
+                let ng = self.g[u] + (at - here).length() * self.filter.cost(mesh, u_poly.area);
                 if ng < self.g[v] {
                     self.g[v] = ng;
+                    self.entry[v] = at;
                     self.parent[v] = u as u32;
                     self.parent_link[v] = u32::MAX;
-                    self.open.push(HeapItem { f: ng + (v_poly.center - self.goal_pos).length(), node: v });
+                    self.open.push(HeapItem { f: ng + (at - self.goal_pos).length(), node: v });
                 }
             }
             // Off-mesh links (jumps, ladders, doors).
@@ -196,14 +200,15 @@ impl SlicedQuery {
                     let Some(tr) = target else { continue };
                     let v = self.node_of(tr);
                     if self.closed[v] { continue; }
-                    let Some(v_poly) = mesh.get_poly(tr) else { continue };
-                    let ng = self.g[u] + link.cost.max(0.01) * self.filter.cost(mesh, link.area);
+                    let (into, out) = if link.start_poly == Some(u_ref) { (link.start, link.end) } else { (link.end, link.start) };
+                    let ng = self.g[u] + (into - here).length() * self.filter.cost(mesh, u_poly.area) + link.cost.max(0.01) * self.filter.cost(mesh, link.area);
                     if ng < self.g[v] {
                         self.g[v] = ng;
                         self.parent[v] = u as u32;
+                        self.entry[v] = out;
                         self.parent_link[v] = link.id;
                         self.open.push(HeapItem {
-                            f: ng + (v_poly.center - self.goal_pos).length(),
+                            f: ng + (out - self.goal_pos).length(),
                             node: v,
                         });
                     }
@@ -218,14 +223,14 @@ impl SlicedQuery {
         if self.status != QueryStatus::Complete && self.status != QueryStatus::Partial {
             return None;
         }
-        let mut chain = Vec::new();
-        let mut links = Vec::new();
+        let mut chain = vec![self.refs[self.best_node]];
+        // The links on the way, and how many rectangles come after each of them.
+        let mut links: Vec<(u32, usize)> = Vec::new();
         let mut cur = self.best_node;
-        chain.push(self.refs[cur]);
         while cur != self.start_node {
             let p = self.parent[cur];
             if p == u32::MAX { break; }
-            if self.parent_link[cur] != u32::MAX { links.push(self.parent_link[cur]); }
+            if self.parent_link[cur] != u32::MAX { links.push((self.parent_link[cur], chain.len())); }
             cur = p as usize;
             chain.push(self.refs[cur]);
         }
@@ -237,11 +242,18 @@ impl SlicedQuery {
             mesh.get_poly(self.refs[self.best_node])
                 .map_or(self.start_pos, |p| p.closest_point(self.goal_pos))
         };
-        let waypoints = string_pull(mesh, &chain, self.start_pos, end_pt);
+        let (mut from, mut at, mut waypoints) = (0, self.start_pos, Vec::new());
+        for &(id, after) in &links {
+            let (Some(link), next) = (mesh.links.iter().find(|l| l.id == id), chain.len() - after) else { continue };
+            let (into, out) = if link.end_poly == Some(chain[next]) { (link.start, link.end) } else { (link.end, link.start) };
+            waypoints.extend(string_pull(mesh, &chain[from..next], at, into));
+            (from, at) = (next, out);
+        }
+        waypoints.extend(string_pull(mesh, &chain[from..], at, end_pt));
         Some(PathResult {
             polys: chain,
             waypoints,
-            used_links: links,
+            used_links: links.iter().map(|l| l.0).collect(),
             partial: self.status == QueryStatus::Partial,
         })
     }
@@ -275,35 +287,14 @@ pub fn string_pull(mesh: &NavMesh, corridor: &[PolyRef], start: Vec3, goal: Vec3
     portals.push((start, start));
     for w in corridor.windows(2) {
         let (Some(pa), Some(pb)) = (mesh.get_poly(w[0]), mesh.get_poly(w[1])) else { continue };
-        let mut found = None;
-        for (ei, nb) in pa.neighbors.iter().enumerate() {
-            if let Some(ninfo) = nb {
-                if ninfo.target == w[1] {
-                    let (a0, a1) = (pa.verts[ei], pa.verts[(ei + 1) % pa.verts.len()]);
-                    let be = ninfo.target_edge as usize;
-                    let (b0, b1) = (pb.verts[be], pb.verts[(be + 1) % pb.verts.len()]);
-                    // Clip portal to shared overlapping interval so agents do not detour to seam corners.
-                    let (da, la2) = (a1.xz() - a0.xz(), (a1.xz() - a0.xz()).length_squared());
-                    if la2 > 1e-6 {
-                        let t0 = ((b0.xz() - a0.xz()).dot(da) / la2).clamp(0.0, 1.0);
-                        let t1 = ((b1.xz() - a0.xz()).dot(da) / la2).clamp(0.0, 1.0);
-                        let (lo, hi) = if t0 < t1 { (t0, t1) } else { (t1, t0) };
-                        found = Some((a0.lerp(a1, lo), a0.lerp(a1, hi)));
-                    } else {
-                        found = Some((a0, a1));
-                    }
-                    break;
-                }
-            }
-        }
-        if let Some((a, b)) = found {
-            // Orient portal consistently relative to travel direction.
-            let dir = pb.center.xz() - pa.center.xz();
-            if dir.cross(a.xz() - pa.center.xz()) >= 0.0 {
-                portals.push((a, b));
-            } else {
-                portals.push((b, a));
-            }
+        let last = portals[portals.len() - 1];
+        let from = (last.0 + last.1) * 0.5;
+        let near = |p: &&Portal| ((p.a + p.b) * 0.5 - from).length() + ((p.a + p.b) * 0.5 - goal).length();
+        let found = pa.portals.iter().filter(|p| p.target == w[1]).min_by(|p, q| near(p).total_cmp(&near(q)));
+        if let Some(&Portal { a, b, .. }) = found {
+            // Left and right as seen from the inside of the rectangle that one leaves.
+            let c = pa.center.xz();
+            portals.push(if (b.xz() - c).cross(a.xz() - c) >= 0.0 { (a, b) } else { (b, a) });
         } else {
             portals.push((pa.center, pa.center));
             portals.push((pb.center, pb.center));
@@ -355,6 +346,15 @@ pub fn string_pull(mesh: &NavMesh, corridor: &[PolyRef], start: Vec3, goal: Vec3
         out.push(goal);
     }
     out
+}
+
+/// Where to go through a portal on the way from `here` to `goal`: straight ahead, or as near to that as it allows.
+fn through(portal: &Portal, here: Vec3, goal: Vec3) -> Vec3 {
+    let along = portal.b - portal.a;
+    let way = (goal - here).xz();
+    let across = along.xz().cross(way);
+    let t = if across.abs() > 1e-6 { (here.xz() - portal.a.xz()).cross(way) / across } else { 0.5 };
+    portal.a + along * t.clamp(0.0, 1.0)
 }
 
 #[inline]

@@ -28,7 +28,7 @@ pub use nav_shapes::NavGeometry;
 
 use aero_jobs::Pool;
 use aero_math::{Aabb, Vec3};
-use aero_nav::{NavConfig, NavMesh, OrcaAgent, OrcaObstacle, OrcaSim};
+use aero_nav::{NavConfig, NavMesh, OrcaAgent, OrcaSim};
 use aero_script::Component;
 use aero_world::{Entity, World};
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,8 +48,6 @@ pub struct Minds {
 
     pub(crate) orca: OrcaSim,
     pub(crate) orca_buf: Vec<OrcaAgent>,
-    pub(crate) obs_buf: Vec<OrcaObstacle>,
-    pub(crate) obs_cache_version: u64,
     pub(crate) nav_initialized: bool,
     pub(crate) last_nav_place_ver: u64,
     pub(crate) last_nav_body_ver: u64,
@@ -100,8 +98,6 @@ impl Minds {
             rebuilt_tiles_total: 0,
             orca: OrcaSim::new(3.0, 1.5),
             orca_buf: Vec::new(),
-            obs_buf: Vec::new(),
-            obs_cache_version: u64::MAX,
             nav_initialized: false,
             last_nav_place_ver: u64::MAX,
             last_nav_body_ver: u64::MAX,

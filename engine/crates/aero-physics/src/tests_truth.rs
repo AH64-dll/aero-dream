@@ -266,7 +266,7 @@ fn determinism_1000_steps_threads_and_fixed_hash() {
     let h6 = run(6);
     assert_eq!(h1, h2);
     assert_eq!(h1, h6);
-    assert_eq!(h1, 0x5301_e61f_b97b_8456, "FIXED_HASH_3D={h1:#x}");
+    assert_eq!(h1, 0xb23c_31d8_76f2_21b6, "FIXED_HASH_3D={h1:#x}");
 }
 
 /// Whoever joins a game gets its state as bytes, and must go on exactly as everybody else.

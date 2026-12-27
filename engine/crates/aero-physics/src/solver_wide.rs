@@ -29,6 +29,8 @@ pub struct ContactConstraint {
     pub normal_impulse: f32, pub t1_impulse: f32, pub t2_impulse: f32, pub roll_impulse: f32,
     pub sv_t1: f32, pub sv_t2: f32,
     pub anchor_radius: f32,
+    /// What both could be moved together when the masses here were found: `inv_mass` of A and B. With others it is no use.
+    pub inv_masses: f32,
 }
 
 /// Group of 1..=4 constraints sharing `(a, b)` and normal so they solve in one colour lane.

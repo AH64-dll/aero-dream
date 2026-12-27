@@ -92,7 +92,7 @@ fn slope_clearance_and_ledge_filtering() {
 }
 
 #[test]
-fn contour_height_detail_and_convex_limits() {
+fn heights_follow_a_ramp() {
     let (mut v, mut i, mut a) = (Vec::new(), Vec::new(), Vec::new());
     // Gently sloped ramp rising from y=0 at x=0 to y=2 at x=8.
     push_quad(&mut v, &mut i, &mut a, [
@@ -102,11 +102,6 @@ fn contour_height_detail_and_convex_limits() {
     let cfg = NavConfig { cell_size: 0.5, agent_radius: 0.0, ..NavConfig::default() };
     let mesh = build_navmesh(&Pool::new(1), &NavBuildInput { vertices: &v, indices: &i, areas: &a }, &cfg).unwrap();
     assert!(mesh.poly_count() > 0);
-    for t in &mesh.tiles {
-        for p in &t.polys {
-            assert!(p.verts.len() <= MAX_VERTS_PER_POLY && p.verts.len() >= 3);
-        }
-    }
     let (_, mid) = mesh.nearest_point(Vec3::new(4.0, 1.0, 3.0), 1.5).unwrap();
     assert!((mid.y - 1.0).abs() < 0.35, "mid.y={}", mid.y);
 }
@@ -125,31 +120,6 @@ fn local_tile_relink_checks_only_neighbors() {
     let rebuilt = build_single_tile(2, 2, &input, &cfg);
     mesh.set_tile(rebuilt);
     assert!(mesh.last_relink_pairs < full_pairs, "local={} full={full_pairs}", mesh.last_relink_pairs);
-}
-
-#[test]
-fn moving_obstacles_carve_update_and_restore() {
-    let (mut v, mut i, mut a) = (Vec::new(), Vec::new(), Vec::new());
-    push_quad(&mut v, &mut i, &mut a, [
-        Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 8.0),
-        Vec3::new(8.0, 0.0, 8.0), Vec3::new(8.0, 0.0, 0.0),
-    ], 0);
-    let cfg = NavConfig { cell_size: 0.5, tile_cells: 8, agent_radius: 0.0, ..NavConfig::default() };
-    let mut mesh = build_navmesh(&Pool::new(1), &NavBuildInput { vertices: &v, indices: &i, areas: &a }, &cfg).unwrap();
-    let box_id = mesh.add_obstacle(ObstacleShape::Box {
-        center: Vec3::new(4.0, 0.0, 4.0), half: Vec3::new(2.2, 2.0, 2.2), yaw: 0.2,
-    });
-    assert!(mesh.nearest_point(Vec3::new(4.0, 0.0, 4.0), 0.1).is_none());
-    let mut segs = Vec::new();
-    mesh.export_obstacle_segments(&mut segs);
-    assert_eq!(segs.len(), 4);
-    assert!(mesh.update_obstacle(box_id, ObstacleShape::Cylinder {
-        center: Vec3::new(6.0, 0.0, 6.0), radius: 1.5, height: 2.0,
-    }));
-    mesh.export_obstacle_segments(&mut segs);
-    assert_eq!(segs.len(), 8);
-    assert!(mesh.remove_obstacle(box_id));
-    assert!(mesh.nearest_point(Vec3::new(4.0, 0.0, 4.0), 0.5).is_some());
 }
 
 #[test]
@@ -227,8 +197,8 @@ fn thread_determinism_1_2_6_threads_full_build() {
     }
     for (ta, tb) in m1.tiles.iter().zip(m6.tiles.iter()) {
         for (pa, pb) in ta.polys.iter().zip(tb.polys.iter()) {
-            assert_eq!(pa.verts, pb.verts);
-            assert_eq!(pa.neighbors, pb.neighbors);
+            assert_eq!((pa.from, pa.size, &pa.heights), (pb.from, pb.size, &pb.heights));
+            assert_eq!(pa.portals, pb.portals);
         }
     }
 }

@@ -45,8 +45,8 @@ fn navmesh_edge_cases_and_exact_thread_determinism() {
     for (ta, tb) in m1.tiles.iter().zip(m6.tiles.iter()) {
         assert_eq!((ta.tx, ta.tz, ta.polys.len()), (tb.tx, tb.tz, tb.polys.len()));
         for (pa, pb) in ta.polys.iter().zip(tb.polys.iter()) {
-            assert_eq!(pa.verts, pb.verts);
-            assert_eq!(pa.neighbors, pb.neighbors);
+            assert_eq!((pa.from, pa.size, &pa.heights), (pb.from, pb.size, &pb.heights));
+            assert_eq!(pa.portals, pb.portals);
         }
     }
 }
@@ -74,4 +74,47 @@ fn orca_handles_empty_overlap_and_nan_and_1000_steps() {
     assert!(agents[0].pos.distance(agents[1].pos) > 0.7);
     assert!(BtTree::new(0, vec![BtNode::Inverter(0)]).is_err());
     assert!(BtTree::new(0, vec![BtNode::Cooldown { child: 0, duration: -1.0 }]).is_err());
+}
+
+/// A room with a post in the middle, and stairs of fourteen steps along its wall to a floor above.
+#[test]
+fn ways_lead_around_posts_and_up_the_stairs() {
+    let (mut v, mut i) = (Vec::new(), Vec::new());
+    let mut block = |min: Vec3, max: Vec3| {
+        let base = v.len() as u32;
+        for k in 0..8 {
+            v.push(Vec3::new(if k & 1 == 0 { min.x } else { max.x }, if k & 2 == 0 { min.y } else { max.y }, if k & 4 == 0 { min.z } else { max.z }));
+        }
+        for [a, b, c, d] in [[2u32, 6, 7, 3], [0, 1, 5, 4], [0, 4, 6, 2], [1, 3, 7, 5], [0, 2, 3, 1], [4, 5, 7, 6]] {
+            i.extend([a, b, c, a, c, d].map(|k| base + k));
+        }
+    };
+    let at = |x: f32, y: f32, z: f32| Vec3::new(x + 0.13, y, z + 0.07);
+    block(at(-1.0, -0.2, -1.0), at(9.0, 0.0, 7.0));
+    block(at(3.4, 0.0, 2.6), at(4.6, 2.7, 3.8));
+    // The right wall, the stairs beside it, and the floor above with a hole over them.
+    block(at(8.0, 0.0, 0.0), at(8.25, 5.8, 6.5));
+    for k in 0..14 {
+        let (from, high) = (5.6 - k as f32 * 0.23, (k + 1) as f32 * 0.207);
+        block(at(7.0, 0.0, from - 0.23), at(8.0, high, from));
+    }
+    block(at(0.0, 2.7, 0.0), at(6.95, 2.9, 6.5));
+    block(at(6.95, 2.7, 0.0), at(8.0, 2.9, 2.38));
+    let areas = vec![0u8; i.len() / 3];
+    let cfg = NavConfig { cell_size: 0.2, cell_height: 0.2, max_climb: 0.5, min_region_area: 6, ..NavConfig::default() };
+    let mesh = build_navmesh(&Pool::new(1), &NavBuildInput { vertices: &v, indices: &i, areas: &areas }, &cfg).unwrap();
+
+    let around = find_path(&mesh, at(4.0, 0.0, 1.0), at(4.0, 0.0, 5.5), &QueryFilter::default()).unwrap();
+    assert!(!around.partial);
+    for w in around.waypoints.windows(2) {
+        for k in 0..=20 {
+            let p = w[0].lerp(w[1], k as f32 / 20.0) - at(4.0, 0.0, 3.2);
+            assert!(p.x.abs() > 0.6 || p.z.abs() > 0.6, "through the post: {:?}", around.waypoints);
+        }
+    }
+    let up = find_path(&mesh, at(1.0, 0.0, 1.0), at(1.0, 2.9, 5.0), &QueryFilter::default()).unwrap();
+    assert!(!up.partial, "{:?}", up.waypoints);
+    assert!(up.waypoints.iter().any(|p| p.x > 7.0), "{:?}", up.waypoints);
+    // The top of a wall is no place to walk.
+    assert!(mesh.nearest_point(at(8.12, 5.8, 3.0), 1.0).is_none());
 }

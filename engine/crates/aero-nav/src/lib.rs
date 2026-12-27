@@ -17,31 +17,28 @@
 //! ```
 pub mod bt;
 pub mod build;
-pub mod contour;
 pub mod crowd;
 pub mod flow;
 pub mod grid;
 pub mod navmesh;
-pub mod obstacles;
 pub mod orca;
 pub mod planner;
 pub mod poly;
 pub mod query;
+pub mod rects;
 pub mod senses;
 pub mod utility;
 pub mod voxel;
 
 pub use bt::{Blackboard, BtInstance, BtNode, BtOp, BtStatus, BtTree, BtValue};
 pub use build::{build_navmesh, build_single_tile, NavBuildInput};
-pub use contour::extract_region_polys;
 pub use crowd::{AgentState, Crowd, CrowdAgent};
 pub use flow::FlowField;
 pub use grid::{Grid2D, HexGrid};
 pub use navmesh::{
-    LinkKind, NavError, NavLink, NavMesh, NavPoly, NavTile, PolyNeighbor, PolyRef, RaycastHit,
-    MAX_AREAS, MAX_VERTS_PER_POLY,
+    LinkKind, NavError, NavLink, NavMesh, NavPoly, NavTile, PolyRef, Portal, RaycastHit,
+    MAX_AREAS,
 };
-pub use obstacles::{ObstacleId, ObstacleShape};
 pub use orca::{OrcaAgent, OrcaObstacle, OrcaSim};
 pub use planner::{plan_goal, PlanAction, WorldState};
 pub use query::{find_path, string_pull, PathResult, QueryFilter, QueryStatus, SlicedQuery};

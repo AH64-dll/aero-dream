@@ -470,3 +470,37 @@ fn partial_island_sleep_allows_quiet_bodies_3d() {
     let asleep = quiet.iter().filter(|&&b| w.is_asleep(b) == Some(true)).count();
     assert!(asleep >= 6, "quiet bodies failed to sleep alongside moving body: {asleep}/12");
 }
+
+/// Whoever sleeps can't be moved by its contacts. When it wakes, the contacts have to know.
+#[test]
+fn contacts_know_who_woke_up() {
+    let pool = Pool::new(1);
+    let mut w = World::new(WorldSettings::default());
+    let floor = w.add_shape(Shape::cuboid(Vec3::new(10.0, 0.5, 10.0)).unwrap());
+    w.add_body(BodyDesc::static_body(floor, Vec3::new(0.0, -0.5, 0.0))).unwrap();
+    let mut add = |half: Vec3, y: f32, mass: f32| {
+        let s = w.add_shape(Shape::cuboid(half).unwrap());
+        w.add_body(BodyDesc { mass_override: mass, ..BodyDesc::dynamic(s, Vec3::new(0.0, y, 0.0)) }).unwrap()
+    };
+    let heavy = add(Vec3::new(1.0, 0.5, 2.0), 0.5, 1300.0);
+    let plank = add(Vec3::new(0.9, 0.08, 0.12), 1.08, 30.0);
+    for _ in 0..240 { w.step(&pool, 1.0 / 60.0); }
+    assert_eq!((w.is_asleep(plank), w.is_asleep(heavy)), (Some(true), Some(true)));
+    // What rests becomes one piece, and that isn't meant here.
+    w.break_weld_of(heavy.index as usize);
+    for _ in 0..2 {
+        w.bodies.wake(heavy.index as usize);
+        w.bodies.sleep(plank.index as usize);
+        w.step(&pool, 1.0 / 60.0);
+        assert_eq!(w.is_asleep(plank), Some(true));
+    }
+    w.bodies.wake(plank.index as usize);
+    w.step(&pool, 1.0 / 60.0);
+    let mut seen = 0;
+    for g in w.manifold_groups.iter().filter(|g| g.cand != u32::MAX) {
+        let touching = w.bodies.inv_mass[g.a as usize] + w.bodies.inv_mass[g.b as usize];
+        assert_eq!(w.narrow_cons[g.cand as usize][0].inv_masses, touching);
+        seen += 1;
+    }
+    assert!(seen > 0);
+}

@@ -1,125 +1,115 @@
-//! Navigation polygon geometry, point projection, and interior height detail sampling.
+//! One walkable rectangle of cells, the heights in it, and its passages to others.
 use aero_math::{Aabb, Vec2, Vec3};
 
-pub const MAX_VERTS_PER_POLY: usize = 6;
-
-/// Global identifier for one polygon inside a `NavMesh`.
+/// Global identifier for one rectangle inside a `NavMesh`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PolyRef {
     pub tile: u32,
     pub poly: u32,
 }
 
-/// Adjacency edge leaving one vertex edge of a convex polygon.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PolyNeighbor {
+/// A stretch of the border from `a` to `b` where one gets over to `target`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Portal {
     pub target: PolyRef,
-    pub target_edge: u8,
+    pub a: Vec3,
+    pub b: Vec3,
 }
 
-/// Convex walkable polygon belonging to a `NavTile`, with sampled interior height detail.
+/// Cells in one piece that can all be walked, with nothing between them. Cells count from the world's middle, so
+/// that neighbours agree exactly on where they touch.
 #[derive(Clone, Debug)]
 pub struct NavPoly {
-    pub verts: Vec<Vec3>,
-    pub neighbors: Vec<Option<PolyNeighbor>>,
+    pub from: [i32; 2],
+    pub size: [u32; 2],
+    pub cell: f32,
+    /// The height of the middle of each cell, along x first.
+    pub heights: Vec<f32>,
     pub area: u8,
     pub center: Vec3,
     pub bounds: Aabb,
-    pub detail_points: Vec<Vec3>,
+    pub portals: Vec<Portal>,
 }
 
 impl NavPoly {
-    pub fn new(verts: Vec<Vec3>, area: u8) -> Self {
-        let len = verts.len();
-        let mut sum = Vec3::ZERO;
-        let mut bounds = Aabb::EMPTY;
-        for &v in &verts {
-            sum += v;
-            bounds.min = bounds.min.min(v);
-            bounds.max = bounds.max.max(v);
-        }
-        let center = if len > 0 { sum / (len as f32) } else { Vec3::ZERO };
-        Self { verts, neighbors: vec![None; len], area, center, bounds, detail_points: Vec::new() }
+    pub fn new(from: [i32; 2], size: [u32; 2], cell: f32, heights: Vec<f32>, area: u8) -> NavPoly {
+        let (low, high) = heights.iter().fold((f32::MAX, f32::MIN), |(low, high), &y| (low.min(y), high.max(y)));
+        let min = Vec3::new(from[0] as f32 * cell, low, from[1] as f32 * cell);
+        let max = Vec3::new((from[0] + size[0] as i32) as f32 * cell, high, (from[1] + size[1] as i32) as f32 * cell);
+        let mut poly = NavPoly { from, size, cell, heights, area, center: (min + max) * 0.5, bounds: Aabb { min, max }, portals: Vec::new() };
+        poly.center.y = poly.sample_height(poly.center.xz());
+        poly
     }
 
     pub fn area_xz(&self) -> f32 {
-        let n = self.verts.len();
-        if n < 3 { return 0.0; }
-        let mut sum = 0.0f32;
-        let p0 = self.verts[0].xz();
-        for i in 1..(n - 1) {
-            sum += (self.verts[i].xz() - p0).cross(self.verts[i + 1].xz()).abs() * 0.5;
-        }
-        sum
+        (self.size[0] * self.size[1]) as f32 * self.cell * self.cell
     }
 
     pub fn contains_xz(&self, p: Vec2) -> bool {
-        let n = self.verts.len();
-        if n < 3 { return false; }
-        let (mut pos, mut neg) = (false, false);
-        for i in 0..n {
-            let a = self.verts[i].xz();
-            let b = self.verts[(i + 1) % n].xz();
-            let c = (b - a).cross(p - a);
-            if c > 1e-5 { pos = true; } else if c < -1e-5 { neg = true; }
-            if pos && neg { return false; }
-        }
-        true
+        let (min, max) = (self.bounds.min, self.bounds.max);
+        p.x >= min.x && p.x <= max.x && p.y >= min.z && p.y <= max.z
     }
 
-    /// Projects `p` onto the polygon in XZ and returns the closest point using height detail.
+    /// The point of the rectangle that is nearest to `p` seen from above, at the height it has there.
     pub fn closest_point(&self, p: Vec3) -> Vec3 {
-        let n = self.verts.len();
-        if n == 0 { return p; }
-        if n == 1 { return self.verts[0]; }
-        if self.contains_xz(p.xz()) {
-            return Vec3::new(p.x, self.sample_height(p.xz()), p.z);
-        }
-        let mut best = self.verts[0];
-        let mut best_d2 = f32::MAX;
-        for i in 0..n {
-            let a = self.verts[i];
-            let b = self.verts[(i + 1) % n];
-            let ab = b.xz() - a.xz();
-            let len2 = ab.length_squared();
-            let t = if len2 > 1e-10 { ((p.xz() - a.xz()).dot(ab) / len2).clamp(0.0, 1.0) } else { 0.0 };
-            let cand = a.lerp(b, t);
-            let d2 = (cand.xz() - p.xz()).length_squared();
-            if d2 < best_d2 { best_d2 = d2; best = cand; }
-        }
-        best
+        let (min, max) = (self.bounds.min, self.bounds.max);
+        let at = Vec2::new(p.x.clamp(min.x, max.x), p.z.clamp(min.z, max.z));
+        Vec3::new(at.x, self.sample_height(at), at.y)
     }
 
-    /// Samples exact height using inverse-distance^4 over interior detail points, else plane.
-    pub fn sample_height(&self, xz: Vec2) -> f32 {
-        if !self.detail_points.is_empty() {
-            let (mut wsum, mut ysum) = (0.0f32, 0.0f32);
-            for &dp in &self.detail_points {
-                let d2 = (dp.xz() - xz).length_squared();
-                if d2 < 1e-6 { return dp.y; }
-                let w = 1.0 / (d2 * d2);
-                ysum += dp.y * w;
-                wsum += w;
+    fn height(&self, x: i32, z: i32) -> f32 {
+        let x = x.clamp(0, self.size[0] as i32 - 1) as usize;
+        let z = z.clamp(0, self.size[1] as i32 - 1) as usize;
+        self.heights[z * self.size[0] as usize + x]
+    }
+
+    /// The height at a place, straight from one cell's middle to the next.
+    pub fn sample_height(&self, at: Vec2) -> f32 {
+        let x = at.x / self.cell - self.from[0] as f32 - 0.5;
+        let z = at.y / self.cell - self.from[1] as f32 - 0.5;
+        let (fx, fz) = (x.floor(), z.floor());
+        let (ix, iz) = (fx as i32, fz as i32);
+        let row = |iz: i32| self.height(ix, iz) + (self.height(ix + 1, iz) - self.height(ix, iz)) * (x - fx);
+        row(iz) + (row(iz + 1) - row(iz)) * (z - fz)
+    }
+
+    /// Where one gets from here to `other`, if they lie side by side: along every stretch where the step between
+    /// them is at most `climb`.
+    pub(crate) fn passages(&self, other: &NavPoly, climb: f32, mut found: impl FnMut(Vec3, Vec3)) {
+        let end = |p: &NavPoly, axis: usize| p.from[axis] + p.size[axis] as i32;
+        for axis in 0..2 {
+            let along = 1 - axis;
+            // The last cells of the one touch the first cells of the other, or the other way round.
+            let (mine, theirs, border) = if end(self, axis) == other.from[axis] {
+                (self.size[axis] as i32 - 1, 0, other.from[axis])
+            } else if end(other, axis) == self.from[axis] {
+                (0, other.size[axis] as i32 - 1, self.from[axis])
+            } else {
+                continue;
+            };
+            let first = self.from[along].max(other.from[along]);
+            let last = end(self, along).min(end(other, along));
+            let height = |p: &NavPoly, across: i32, i: i32| {
+                let i = i - p.from[along];
+                if axis == 0 { p.height(across, i) } else { p.height(i, across) }
+            };
+            let mut open: Option<i32> = None;
+            for i in first..=last {
+                let is_open = i < last && (height(self, mine, i) - height(other, theirs, i)).abs() <= climb;
+                match (open, is_open) {
+                    (None, true) => open = Some(i),
+                    (Some(start), false) => {
+                        let point = |i: i32, cell: i32| {
+                            let y = (height(self, mine, cell) + height(other, theirs, cell)) * 0.5;
+                            let (across, i) = (border as f32 * self.cell, i as f32 * self.cell);
+                            if axis == 0 { Vec3::new(across, y, i) } else { Vec3::new(i, y, across) }
+                        };
+                        found(point(start, start), point(i, i - 1));
+                        open = None;
+                    }
+                    _ => {}
+                }
             }
-            if wsum > 1e-8 { return ysum / wsum; }
         }
-        let n = self.verts.len();
-        if n == 0 { return 0.0; }
-        if n < 3 { return self.center.y; }
-        let a = self.verts[0];
-        for i in 1..(n - 1) {
-            let (b, c) = (self.verts[i], self.verts[i + 1]);
-            let (v0x, v0z) = (b.x - a.x, b.z - a.z);
-            let (v1x, v1z) = (c.x - a.x, c.z - a.z);
-            let (v2x, v2z) = (xz.x - a.x, xz.y - a.z);
-            let det = v0x * v1z - v1x * v0z;
-            if det.abs() < 1e-8 { continue; }
-            let u = (v2x * v1z - v1x * v2z) / det;
-            let v = (v0x * v2z - v2x * v0z) / det;
-            if u >= -1e-3 && v >= -1e-3 && u + v <= 1.001 {
-                return a.y + (b.y - a.y) * u + (c.y - a.y) * v;
-            }
-        }
-        self.center.y
     }
 }

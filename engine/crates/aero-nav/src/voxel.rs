@@ -17,7 +17,6 @@ pub struct NavConfig {
     pub agent_radius: f32,
     pub max_climb: f32,
     pub max_slope_rad: f32,
-    pub max_contour_error: f32,
     pub min_region_area: usize,
 }
 
@@ -31,7 +30,6 @@ impl Default for NavConfig {
             agent_radius: 0.35,
             max_climb: 0.45,
             max_slope_rad: 0.785,
-            max_contour_error: 0.2,
             min_region_area: 2,
         }
     }

@@ -1,6 +1,6 @@
 //! Crowd simulation joining path queries, corridor following, links, obstacles, and ORCA.
 use crate::navmesh::NavMesh;
-use crate::orca::{OrcaAgent, OrcaObstacle, OrcaSim};
+use crate::orca::{OrcaAgent, OrcaSim};
 use crate::query::{find_path, QueryFilter};
 use aero_jobs::Pool;
 use aero_math::{Vec2, Vec3};
@@ -41,7 +41,6 @@ pub struct Crowd {
     pub orca: OrcaSim,
     pub filter: QueryFilter,
     orca_buf: Vec<OrcaAgent>,
-    obs_buf: Vec<OrcaObstacle>,
 }
 
 impl Crowd {
@@ -51,7 +50,6 @@ impl Crowd {
             orca: OrcaSim::new(neighbor_dist, time_horizon),
             filter: QueryFilter::default(),
             orca_buf: Vec::new(),
-            obs_buf: Vec::new(),
         }
     }
 
@@ -86,10 +84,9 @@ impl Crowd {
         }
     }
 
-    /// Steps all agents over `dt`: path/corridor advance, links, dynamic obstacles, parallel ORCA.
+    /// Steps all agents over `dt`: path/corridor advance, links, parallel ORCA.
     pub fn step(&mut self, pool: &Pool, mesh: &NavMesh, dt: f32) {
         if !dt.is_finite() || dt <= 0.0 { return; }
-        mesh.export_obstacle_segments(&mut self.obs_buf);
         self.orca_buf.clear();
 
         // Advance active link traversals and compute preferred velocities toward corridor corners.
@@ -205,7 +202,7 @@ impl Crowd {
             });
         }
 
-        self.orca.step(pool, &mut self.orca_buf, &self.obs_buf, dt);
+        self.orca.step(pool, &mut self.orca_buf, &[], dt);
 
         for i in 0..self.agents.len() {
             let a = &mut self.agents[i];

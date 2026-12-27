@@ -1,6 +1,6 @@
 //! Tiled navigation mesh construction with deterministic parallel rebuilds via `aero_jobs::Pool`.
-use crate::contour::extract_region_polys;
 use crate::navmesh::{NavError, NavMesh, NavTile};
+use crate::rects::walkable_rects;
 use crate::voxel::{Heightfield, NavConfig};
 use aero_jobs::Pool;
 use aero_math::{Aabb, Vec3};
@@ -72,8 +72,8 @@ pub fn build_single_tile(tx: i32, tz: i32, input: &NavBuildInput<'_>, cfg: &NavC
     let origin_z = tz as f32 * tile_world - pad as f32 * cfg.cell_size;
     let mut hf = Heightfield::new(size, size, origin_x, origin_z, cfg);
     hf.rasterize_triangles(input.vertices, input.indices, input.areas, cfg);
-    let mut chf = hf.build_compact(cfg);
-    let polys = extract_region_polys(&mut chf, pad, inner, cfg);
+    let chf = hf.build_compact(cfg);
+    let polys = walkable_rects(&chf, pad, inner, [tx * inner as i32, tz * inner as i32], cfg);
     let mut bounds = hf.tile_bounds(pad);
     if !polys.is_empty() {
         let (mut ymin, mut ymax) = (f32::MAX, f32::MIN);

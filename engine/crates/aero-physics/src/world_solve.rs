@@ -73,6 +73,7 @@ pub(crate) fn prepare_constraint_raw(
         normal_impulse: ni, t1_impulse: t1i, t2_impulse: t2i, roll_impulse: ri,
         sv_t1: sv_diff.dot(t1), sv_t2: sv_diff.dot(t2),
         anchor_radius: fmax(fmin(ra.length(), rb.length()), 0.05),
+        inv_masses: bodies.inv_mass[ai] + bodies.inv_mass[bi],
     }
 }
 
@@ -133,6 +134,7 @@ impl World {
             if !self.bodies.is_asleep(ai) && !self.bodies.is_asleep(bi) {
                 continue;
             }
+            let inv_masses = self.bodies.inv_mass[ai] + self.bodies.inv_mass[bi];
             for ps in 0..g.count as usize {
                 let c = if g.cand != u32::MAX {
                     self.narrow_cons[g.cand as usize][ps]
@@ -155,6 +157,7 @@ impl World {
                 dst.normal_mass = nm;
                 dst.t1_mass = t1m;
                 dst.t2_mass = t2m;
+                dst.inv_masses = inv_masses;
             }
         }
     }

@@ -33,6 +33,8 @@ pub(crate) struct GoalSlot {
     pub vel: Vec2,
     pub seen: u32,
     pub reported_state: u32,
+    /// The way ends before the goal.
+    pub partial: bool,
 }
 
 impl Minds {
@@ -43,14 +45,10 @@ impl Minds {
         }
         let has_walkers = world.table(Walker::NAME).is_ok();
         let mut repath_budget = self.max_repaths_per_tick;
-        if self.obs_cache_version != self.nav_version {
-            self.nav.export_obstacle_segments(&mut self.obs_buf);
-            self.obs_cache_version = self.nav_version;
-        }
         let filter = QueryFilter::default();
         let mut ev_arrived: Vec<(Entity, Entity, f32, Vec3)> = Vec::new();
         let mut ev_stuck: Vec<(Entity, Entity, f32, Vec3)> = Vec::new();
-        let mut goal_meta: Vec<(u32, usize, bool, f32, f32)> = Vec::new();
+        let mut goal_meta: Vec<(u32, usize, bool, f32, f32, f32)> = Vec::new();
         self.orca_buf.clear();
 
         // Read Goal rows, update paths/links, and populate parallel ORCA input buffer.
@@ -61,6 +59,9 @@ impl Minds {
                 let Some(ea) = world.entity(e_idx) else { continue };
                 let Some(place) = row_of::<Place>(world, e_idx) else { continue };
                 let pos = if place.position.is_finite() { place.position } else { Vec3::ZERO };
+                // The place of who walks is their middle, and the floor above may be nearer to that.
+                let tall = row_of::<Walker>(world, e_idx).map_or(0.0, |w| w.height.clamp(0.0, 10.0));
+                let feet = pos - Vec3::Y * (tall * 0.5);
                 let speed = if g.speed.is_finite() { g.speed.clamp(0.0, 50.0) } else { 0.0 };
                 let radius = if g.radius.is_finite() { g.radius.clamp(0.1, 5.0) } else { 0.4 };
                 let stop_d = if g.stop_dist.is_finite() {
@@ -94,7 +95,7 @@ impl Minds {
                         waypoints: Vec::new(), wp_index: 0, used_links: Vec::new(),
                         link_start: pos, link_end: pos, link_progress: 0.0, link_is_jump: false,
                         nav_version: u64::MAX, stuck_timer: 0.0, last_pos: pos,
-                        vel: Vec2::ZERO, seen: stamp, reported_state: u32::MAX,
+                        vel: Vec2::ZERO, seen: stamp, reported_state: u32::MAX, partial: false,
                     });
                     ni
                 };
@@ -141,9 +142,11 @@ impl Minds {
                             slot.target_pos = dest;
                             slot.target_entity = g.target;
                             slot.nav_version = self.nav_version;
-                            if let Some(res) = find_path(&self.nav, pos, dest, &filter) {
+                            if let Some(res) = find_path(&self.nav, feet, dest - Vec3::Y * (tall * 0.25), &filter) {
                                 slot.waypoints = res.waypoints;
                                 slot.used_links = res.used_links;
+                                // Below or above the goal is not there either.
+                                slot.partial = res.partial || slot.waypoints.last().is_some_and(|p| (p.y - dest.y).abs() > 2.0);
                                 slot.wp_index = if slot.waypoints.len() > 1 { 1 } else { 0 };
                                 if res.partial && slot.waypoints.len() <= 1 && !self.dirty_tiles.is_empty() {
                                     // Corridor ahead is still building: advance toward the frontier.
@@ -175,6 +178,7 @@ impl Minds {
                         } else if self.nav.tiles.is_empty() && need_path {
                             // No navmesh yet: steer straight toward destination.
                             slot.target_pos = dest;
+                            slot.partial = false;
                             slot.waypoints = vec![pos, dest];
                             slot.wp_index = 1;
                             slot.state = STATE_MOVING;
@@ -191,9 +195,15 @@ impl Minds {
                                 }
                             }
                             if slot.wp_index >= slot.waypoints.len() {
-                                slot.state = STATE_ARRIVED;
                                 let tgt = if g.target.is_none() { ea } else { g.target };
-                                ev_arrived.push((ea, tgt, dist_to_dest, pos));
+                                if slot.partial {
+                                    // As near as one gets, which is not there.
+                                    slot.state = STATE_STUCK;
+                                    ev_stuck.push((ea, tgt, 0.0, pos));
+                                } else {
+                                    slot.state = STATE_ARRIVED;
+                                    ev_arrived.push((ea, tgt, dist_to_dest, pos));
+                                }
                             } else {
                                 let mut entered = None;
                                 for &lid in &slot.used_links {
@@ -263,7 +273,7 @@ impl Minds {
                     radius,
                     max_speed: if g.active == 0 { 0.0 } else { speed },
                 });
-                goal_meta.push((e_idx, idx, g.repath != 0, jump_trigger, pos.y));
+                goal_meta.push((e_idx, idx, g.repath != 0, jump_trigger, pos.y, tall * 0.5));
             }
         }
         // Only sweep/swap_remove dead goal slots when at least one slot went unseen (O(1) steady state).
@@ -296,7 +306,7 @@ impl Minds {
         }
 
         // Single parallel deterministic ORCA pass over all active walkers.
-        self.orca.step(pool, &mut self.orca_buf, &self.obs_buf, dt);
+        self.orca.step(pool, &mut self.orca_buf, &[], dt);
 
         // Write `Walker.wish` (and `jump`), or advance `Place.position` directly if no `Walker`.
         let p_tbl = world.table_number(Place::NAME).ok();
@@ -318,9 +328,15 @@ impl Minds {
         let repath_off = world.tables()[gt_idx].schema().fields.iter()
             .find(|f| f.name == "repath").map(|f| f.offset as usize / 4);
 
-        for (i, &(e_idx, slot_idx, clear_repath, jump_spd, cur_y)) in goal_meta.iter().enumerate() {
-            let oa = self.orca_buf[i];
+        for (i, &(e_idx, slot_idx, clear_repath, jump_spd, cur_y, half)) in goal_meta.iter().enumerate() {
+            let mut oa = self.orca_buf[i];
             let slot = &mut self.goal_slots[slot_idx];
+            // Others may push one aside, but not off the stairs. Where nothing is built yet there is no edge.
+            if slot.state == STATE_MOVING && !(slot.partial && !self.dirty_tiles.is_empty()) {
+                let before = oa.pos - oa.vel * dt;
+                oa.vel = self.nav.stay_on(Vec3::new(before.x, cur_y - half, before.y), oa.vel, 0.25);
+                oa.pos = before + oa.vel * dt;
+            }
             slot.vel = oa.vel;
             let state = slot.state;
             let state_changed = slot.reported_state != state;

@@ -10,13 +10,13 @@ use crate::Minds;
 use aero_math::{Aabb, Quat, Vec2, Vec3};
 use aero_nav::{
     Blackboard, BtInstance, BtValue, LinkKind, MemoryEntry, NavLink, NavMesh, NavPoly, NavTile,
-    PolyNeighbor, PolyRef, SenseKind, SenseMemory, MAX_AREAS,
+    PolyRef, Portal, SenseKind, SenseMemory, MAX_AREAS,
 };
 use aero_world::{Entity, World};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAGIC: &[u8; 8] = b"AEROMIND";
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ITEMS: usize = 4_000_000;
 
@@ -59,7 +59,7 @@ impl<'a> R<'a> {
         if !aero_math::is_sound(&data[..end], u64::from_le_bytes(eb)) { return Err("minds checksum mismatch".into()); }
         let mut r = Self { data: &data[..end], pos: 8, version: 0 };
         r.version = r.u32()?;
-        if !(3..=VERSION).contains(&r.version) { return Err("unsupported minds version".into()); }
+        if r.version != VERSION { return Err("unsupported minds version".into()); }
         Ok(r)
     }
     fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
@@ -151,7 +151,7 @@ pub(crate) fn save_minds(m: &Minds) -> Vec<u8> {
     w.u32(m.scan_stamp); w.bool(m.nav_initialized);
     w.u64(m.last_nav_place_ver); w.u64(m.last_nav_body_ver);
     w.u64(m.last_door_ver); w.u64(m.last_jump_ver); w.u64(m.last_link_place_ver);
-    w.u64(m.nav_version); w.u64(m.obs_cache_version);
+    w.u64(m.nav_version);
     w.u32(m.rebuilt_tiles_total as u32);
     w.u32(m.ev_sees); w.u32(m.ev_loses); w.u32(m.ev_hears);
     w.u32(m.ev_arrived); w.u32(m.ev_stuck);
@@ -163,23 +163,13 @@ pub(crate) fn save_minds(m: &Minds) -> Vec<u8> {
         w.i32(t.tx); w.i32(t.tz); w.vec3(t.bounds.min); w.vec3(t.bounds.max);
         w.u32(t.polys.len() as u32);
         for p in &t.polys {
-            w.u32(p.verts.len() as u32);
-            for &v in &p.verts { w.vec3(v); }
-            w.u32(p.neighbors.len() as u32);
-            for n in &p.neighbors {
-                match n {
-                    Some(nb) => {
-                        w.bool(true);
-                        w.u32(nb.target.tile);
-                        w.u32(nb.target.poly);
-                        w.u8(nb.target_edge);
-                    }
-                    None => { w.bool(false); }
-                }
+            w.i32(p.from[0]); w.i32(p.from[1]); w.u32(p.size[0]); w.u32(p.size[1]); w.f32(p.cell);
+            for &y in &p.heights { w.f32(y); }
+            w.u8(p.area);
+            w.u32(p.portals.len() as u32);
+            for portal in &p.portals {
+                w.u32(portal.target.tile); w.u32(portal.target.poly); w.vec3(portal.a); w.vec3(portal.b);
             }
-            w.u8(p.area); w.vec3(p.center); w.vec3(p.bounds.min); w.vec3(p.bounds.max);
-            w.u32(p.detail_points.len() as u32);
-            for &dp in &p.detail_points { w.vec3(dp); }
         }
     }
     w.u32(m.nav.links.len() as u32);
@@ -229,7 +219,7 @@ pub(crate) fn save_minds(m: &Minds) -> Vec<u8> {
         for &lid in &s.used_links { w.u32(lid); }
         w.vec3(s.link_start); w.vec3(s.link_end); w.f32(s.link_progress); w.bool(s.link_is_jump);
         w.u64(s.nav_version); w.f32(s.stuck_timer); w.vec3(s.last_pos); w.vec2(s.vel);
-        w.u32(s.seen); w.u32(s.reported_state);
+        w.u32(s.seen); w.u32(s.reported_state); w.bool(s.partial);
     }
     w.u32(m.eye_slots.len() as u32);
     for s in &m.eye_slots {
@@ -277,9 +267,8 @@ pub(crate) fn load_minds(m: &mut Minds, world: &World, data: &[u8]) -> Result<()
     let mut r = R::new(data)?;
     let scan_stamp = r.u32()?; let nav_initialized = r.bool()?;
     let last_nav_place_ver = r.u64()?; let last_nav_body_ver = r.u64()?;
-    if r.version < 4 { r.u64()?; }
     let last_door_ver = r.u64()?; let last_jump_ver = r.u64()?; let last_link_place_ver = r.u64()?;
-    let nav_version = r.u64()?; let obs_cache_version = r.u64()?;
+    let nav_version = r.u64()?;
     let rebuilt_tiles_total = r.u32()? as usize;
     let ev_sees = r.u32()?; let ev_loses = r.u32()?; let ev_hears = r.u32()?;
     let ev_arrived = r.u32()?; let ev_stuck = r.u32()?;
@@ -294,26 +283,18 @@ pub(crate) fn load_minds(m: &mut Minds, world: &World, data: &[u8]) -> Result<()
         let pn = r.count()?;
         let mut polys = Vec::with_capacity(pn);
         for _ in 0..pn {
-            let vn = r.count()?;
-            let mut verts = Vec::with_capacity(vn);
-            for _ in 0..vn { verts.push(r.vec3()?); }
-            let nn = r.count()?;
-            let mut neighbors = Vec::with_capacity(nn);
-            for _ in 0..nn {
-                if r.bool()? {
-                    neighbors.push(Some(PolyNeighbor {
-                        target: PolyRef { tile: r.u32()?, poly: r.u32()? },
-                        target_edge: r.u8()?,
-                    }));
-                } else { neighbors.push(None); }
-            }
+            let from = [r.i32()?, r.i32()?];
+            let size = [r.u32()?, r.u32()?];
+            let cell = r.f32()?;
+            if size.iter().any(|&n| n == 0 || n > 1024) { return Err("a walkable rectangle has no such size".into()); }
+            let mut heights = Vec::new();
+            for _ in 0..size[0] * size[1] { heights.push(r.f32()?); }
             let area = r.u8()?;
-            let center = r.vec3()?;
-            let pb = Aabb { min: r.vec3()?, max: r.vec3()? };
-            let dn = r.count()?;
-            let mut detail_points = Vec::with_capacity(dn);
-            for _ in 0..dn { detail_points.push(r.vec3()?); }
-            polys.push(NavPoly { verts, neighbors, area, center, bounds: pb, detail_points });
+            let mut poly = NavPoly::new(from, size, cell, heights, area);
+            for _ in 0..r.count()? {
+                poly.portals.push(Portal { target: PolyRef { tile: r.u32()?, poly: r.u32()? }, a: r.vec3()?, b: r.vec3()? });
+            }
+            polys.push(poly);
         }
         nav.tiles.push(NavTile { tx, tz, bounds, polys });
     }
@@ -390,11 +371,11 @@ pub(crate) fn load_minds(m: &mut Minds, world: &World, data: &[u8]) -> Result<()
         let link_progress = r.f32()?; let link_is_jump = r.bool()?;
         let nav_ver = r.u64()?; let stuck_timer = r.f32()?;
         let last_pos = r.vec3()?; let vel = r.vec2()?;
-        let seen = r.u32()?; let reported_state = r.u32()?;
+        let seen = r.u32()?; let reported_state = r.u32()?; let partial = r.bool()?;
         goal_slots.push(GoalSlot {
             entity, state, target_pos, target_entity, waypoints, wp_index, used_links,
             link_start, link_end, link_progress, link_is_jump, nav_version: nav_ver,
-            stuck_timer, last_pos, vel, seen, reported_state,
+            stuck_timer, last_pos, vel, seen, reported_state, partial,
         });
     }
     let en = r.count()?;
@@ -470,8 +451,7 @@ pub(crate) fn load_minds(m: &mut Minds, world: &World, data: &[u8]) -> Result<()
     m.last_nav_place_ver = last_nav_place_ver; m.last_nav_body_ver = last_nav_body_ver;
     m.last_door_ver = last_door_ver;
     m.last_jump_ver = last_jump_ver; m.last_link_place_ver = last_link_place_ver;
-    m.nav_version = nav_version; m.obs_cache_version = u64::MAX;
-    let _ = obs_cache_version;
+    m.nav_version = nav_version;
     m.rebuilt_tiles_total = rebuilt_tiles_total;
     m.ev_sees = ev_sees; m.ev_loses = ev_loses; m.ev_hears = ev_hears;
     m.ev_arrived = ev_arrived; m.ev_stuck = ev_stuck;
