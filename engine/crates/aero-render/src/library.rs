@@ -100,6 +100,10 @@ impl Broken {
 
     pub(crate) fn piece(&self, i: usize, part: f32) -> Mat4 {
         let (Some(a), Some(b)) = (self.before.get(i), self.now.get(i)) else { return Mat4::IDENTITY };
+        if b.1.y <= -1e6 {
+            // Gone. A speck far below is never seen, and rays need nothing special for it.
+            return Affine { position: Vec3::new(0.0, -100.0, 0.0), rotation: Quat::IDENTITY, scale: Vec3::splat(1e-4) }.matrix();
+        }
         // What lies still has to stay the same to the last bit, or it would be sent to the GPU again.
         let (turn, at) = if a == b || part >= 1.0 { *b } else { (a.0.nlerp(b.0, part), a.1.lerp(b.1, part)) };
         Affine { position: at, rotation: turn, scale: Vec3::ONE }.matrix()

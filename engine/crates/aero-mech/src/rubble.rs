@@ -95,11 +95,14 @@ pub(crate) struct Rubble {
     pub tip_pivot: Option<Vec3>,
 }
 
+/// The shift of what is no more.
+pub const GONE: Vec3 = Vec3::new(0.0, -1e6, 0.0);
+
 /// How a broken thing is drawn now.
 pub struct RubbleView<'a> {
     pub entity: Entity,
     pub pattern: &'a Arc<Pattern>,
-    /// For each cell, turn and shift taking it from the whole thing to the world.
+    /// For each cell, turn and shift taking it from the whole thing to the world. `GONE` for those that are no more.
     pub cells: Vec<(Quat, Vec3)>,
 }
 
@@ -222,7 +225,8 @@ impl Mechanics {
     /// Everything that has lost a piece.
     pub fn rubble(&self) -> Vec<RubbleView<'_>> {
         self.rubble.values().filter(|r| r.is_open).map(|r| {
-            let mut cells = vec![(r.turn, r.place); r.pattern.cells.len()];
+            // What fell out of the world or crumbled is neither in the wall nor a piece.
+            let mut cells: Vec<_> = r.stands.iter().map(|s| (r.turn, if *s { r.place } else { GONE })).collect();
             for piece in &r.pieces {
                 if let (Some(at), Some(turn)) =
                     (self.phys.position(piece.body), self.phys.rotation(piece.body))

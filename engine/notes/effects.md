@@ -1,5 +1,13 @@
 # Effects area notes (`aero-fx`, `aero-render/src/effects.rs`)
 
+## Broken things, as they are now (round ten; older notes below differ)
+- A corner's last colour part says what its face is: `Stuff` in `broken_looks.rs` / 255 where it broke (the corner has the whole colour, uvs are metres), 1 minus that on the old outside (the wall's own colour and picture times a tone, uvs as on the box). `surface.comp.glsl` gives broken faces `grain.glsl`: 2D noise with slopes, no pictures, each layer left out once finer than a pixel. 0.1 to 0.3 ms.
+- `kept.rs source_of`: all broken things with one material share `BROKEN`, or `RAW` gets lost and insides are multiplied by the wall's picture. That was so for every wall with a material of its own.
+- Looks keep their metres on pieces: the size of the box is found from corners in the thing's own space, seen straight along the side.
+- Concrete cracks along one smooth field of noise (`roughened`), so both sides of a crack fit. A 6 m wall: 12,000 triangles, 90 ms on a side thread.
+- Pieces that fell out of the world are `aero_mech::GONE`. They used to go back to where they were in the wall and hang there.
+- Dust films are soft discs that are summed; drifts and grains come once per pixel, at the end of `marks.comp.glsl`.
+
 Machine: AMD Ryzen 5 8645HS w/ Radeon 760M Graphics (12 threads, 22 GiB RAM), NVIDIA GeForce RTX 4050 Laptop GPU, Linux.
 Updated: 2026-12-26 (Round 9 — ruins9).
 Base commit: `a864494` (branch `agents`, plus Round 9 edits listed below).

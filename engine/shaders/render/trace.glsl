@@ -162,7 +162,7 @@ Found found(Frame f, Hit hit, vec3 from, vec3 way) {
         // Where the corners' colour is the whole colour (see RAW), the material and its picture count for nothing. Whole
         // triangles at a time and by the colour's last part alone: asking for the flag too, or keeping a second colour for
         // later, doubled the time of every ray (0.15 -> 0.32 ms in the fog scene).
-        if (mixed.a < 0.004) {
+        if (mixed.a < 0.05) {
             m.color = vec4(1);
             m.image = 0u;
         }

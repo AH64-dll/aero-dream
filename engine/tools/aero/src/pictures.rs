@@ -6,7 +6,7 @@ use std::path::Path;
 
 const SIZE: [usize; 2] = [96, 54];
 /// In steps of 255. What differs more in one place, or on the whole, is another picture.
-const MOST: f32 = 26.0;
+const MOST: f32 = 37.0; // two chips draw wisps of clouds that far apart
 const MEAN: f32 = 3.0;
 
 /// The colours of the picture's fields, 0 to 255.
@@ -85,7 +85,7 @@ pub fn compare(folder: &Path, kept: &Path, keep: bool) -> Result<String, String>
         count += 1;
         let (mean, most, at) = apart(colors, &small(&before)?);
         // A few of a thousand flying sparks are elsewhere on another GPU.
-        let most_there = if name.starts_with("street") { MOST * 1.6 } else { MOST };
+        let most_there = if name.starts_with("street") { MOST * 1.15 } else { MOST };
         if mean > MEAN || most > most_there {
             let part = |v: usize, of: usize| v * 100 / of;
             let (x, y) = (part(at % SIZE[0], SIZE[0]), part(at / SIZE[0], SIZE[1]));

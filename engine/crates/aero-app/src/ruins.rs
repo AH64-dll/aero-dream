@@ -41,8 +41,8 @@ pub(crate) struct Ruins {
 /// The dust that a stuff breaks into.
 fn dust_color(kind: PatternKind) -> Vec3 {
     match kind {
-        PatternKind::Brick => Vec3::new(0.62, 0.45, 0.36),
-        PatternKind::Stone => Vec3::new(0.60, 0.57, 0.52),
+        PatternKind::Brick => Vec3::new(0.52, 0.42, 0.35),
+        PatternKind::Stone => Vec3::new(0.54, 0.52, 0.48),
         PatternKind::Wood => Vec3::new(0.50, 0.40, 0.29),
         PatternKind::Glass => Vec3::new(0.70, 0.74, 0.76),
         PatternKind::Metal => Vec3::new(0.40, 0.37, 0.34),
@@ -111,7 +111,7 @@ impl Ruins {
                         self.films.remove(0);
                     }
                     let wide = half.x.max(half.z);
-                    self.films.push(DustFilm { at: foot, up: normal, size: (wide * 4.2).clamp(1.2, 16.0), color, strength: 0.58, seed: index.wrapping_mul(0x9e37_79b9) ^ view.entity.generation });
+                    self.films.push(DustFilm { at: foot, up: normal, size: (wide * 3.4).clamp(1.2, 14.0), color, strength: 0.58, seed: index.wrapping_mul(0x9e37_79b9) ^ view.entity.generation });
                     is_new = true;
                     // Push a rolling dust cloud out from three points along the foot of a collapsing wall.
                     if !is_old {

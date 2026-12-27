@@ -54,6 +54,8 @@ const EMPTY: u32 = 0;
 const LIVELY: u32 = 1;
 /// Marks numbers in `Kept::others`.
 const OTHER: u32 = 1 << 31;
+/// Stands for the shapes of all broken things, whose materials say so (see RAW).
+const BROKEN: u32 = NONE_U32 - 1;
 
 /// Where each part of some things was in the last picture, by the index of the entity.
 #[derive(Default)]
@@ -535,6 +537,7 @@ impl Kept {
     fn name<'a>(&'a self, scene: &'a Scene, shape: u32) -> &'a str {
         match shape {
             NONE_U32 => "",
+            BROKEN => "broken ",
             n if n & OTHER != 0 => &self.others[(n & !OTHER) as usize],
             n => &scene.things.shapes[n as usize],
         }
@@ -799,6 +802,10 @@ impl Kept {
 
 /// The part's own material counts only if nobody has chosen another for the whole thing.
 pub(crate) fn source_of(scene: &Scene, material: u32, shape: u32, own: u32) -> Source {
+    // Only broken things have shapes that aren't in the scene.
+    if shape != NONE_U32 && shape & OTHER != 0 {
+        return (material, BROKEN, NONE_U32);
+    }
     if own == NONE_U32 || scene.things.tints[material as usize].is_none() { (material, NONE_U32, NONE_U32) } else { (material, shape, own) }
 }
 

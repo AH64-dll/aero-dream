@@ -2,6 +2,7 @@
 // Works out the surface of each pixel from the triangle that owns it: colour, normal, roughness and movement.
 #include "render/frame.glsl"
 #include "render/ground.glsl"
+#include "render/grain.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(push_constant, scalar) uniform Push { Frame frame; uint color; uint normal; uint motion; uint glow; } push;
 
@@ -72,25 +73,44 @@ void main() {
     if (dot(face, to_eye) < 0.0 && dot(normal, to_eye) < 0.0) normal = -normal;
 
     Material m = f.materials.at[instance.material];
-    if ((m.flags & METRIC) != 0u && mesh.is_sided == 1u) {
+    vec4 color = m.color, raw = vec4(0);
+    uint stuff = 0u;
+    bool is_ground = (m.flags & GROUND) != 0u, is_box = mesh.is_sided == 1u, is_broken = (m.flags & RAW) != 0u, is_metric = (m.flags & METRIC) != 0u;
+    if (uint64_t(mesh.colors) != 0 && !is_ground) {
+        for (int i = 0; i < 3; i++) tone[i] = unpackUnorm4x8(mesh.colors.at[corner[i]]);
+        vec4 mixed = share.x * tone[0] + share.y * tone[1] + share.z * tone[2];
+        if (is_broken) {
+            // The last part is 1 where the wall's own look goes on. Near 0 it says what a face is made of, and the rest is its
+            // whole colour. A bit below 1 it says what a wall without a picture is made of.
+            is_box = mixed.a > 0.05;
+            if (!is_box) {
+                stuff = uint(mixed.a * 255.0 + 0.5);
+                raw = vec4(mixed.rgb, 1.0);
+            } else if (m.image == 0u) {
+                stuff = uint((1.0 - mixed.a) * 255.0 + 0.5);
+                is_metric = is_metric || stuff != 0u;
+            }
+            mixed.a = 1.0;
+        }
+        color *= mixed;
+    }
+    if (is_metric && is_box) {
         // Bricks stay as large as bricks on a wall of any size.
         vec2 u1 = v[1].uv - v[0].uv, u2 = v[2].uv - v[0].uv;
         vec3 e1 = world[1] - world[0], e2 = world[2] - world[0];
+        if (is_broken) {
+            // Pieces aren't flat, but their picture is: seen straight from the side of the wall that it was on.
+            e1 = v[1].position - v[0].position;
+            e2 = v[2].position - v[0].position;
+            vec3 way = abs(cross(e1, e2));
+            vec3 flat_way = way.x > max(way.y, way.z) ? vec3(0, 1, 1) : way.y > way.z ? vec3(1, 0, 1) : vec3(1, 1, 0);
+            e1 *= flat_way;
+            e2 *= flat_way;
+        }
         vec2 metres = vec2(length(e1 * u2.y - e2 * u1.y), length(e2 * u1.x - e1 * u2.x)) / max(abs(u1.x * u2.y - u2.x * u1.y), 1e-6);
         uv *= metres;
         uv_x *= metres;
         uv_y *= metres;
-    }
-    vec4 color = m.color, raw = vec4(0);
-    bool is_ground = (m.flags & GROUND) != 0u;
-    if (uint64_t(mesh.colors) != 0 && !is_ground) {
-        for (int i = 0; i < 3; i++) tone[i] = unpackUnorm4x8(mesh.colors.at[corner[i]]);
-        vec4 mixed = share.x * tone[0] + share.y * tone[1] + share.z * tone[2];
-        if ((m.flags & RAW) != 0u) {
-            raw = vec4(mixed.rgb, 1.0 - mixed.a);
-            mixed.a = 1.0;
-        }
-        color *= mixed;
     }
     uint fb_cands[4];
     uint fb_count = 0u;
@@ -131,7 +151,7 @@ void main() {
     // Rough enough that the change of the normal within a pixel doesn't sparkle.
     vec3 bend = share_x.x * unfold(v[0].normal) + share_x.y * unfold(v[1].normal) + share_x.z * unfold(v[2].normal);
     float rough = m.roughness, metal = m.metal, open = 1.0;
-    if (m.surface != 0u) {
+    if (m.surface != 0u && stuff == 0u) {
         uint rel;
         vec3 s = sample_streamed(f, m.surface, uv * m.repeat, uv_x * m.repeat, uv_y * m.repeat, rel).rgb;
         open = s.r;
@@ -153,8 +173,23 @@ void main() {
         open = g.open;
         normal = g.normal;
     }
+    if (stuff != 0u) {
+        Grain g = grain_of(stuff, color.rgb, rough, metal, uv, max(length(uv_x), length(uv_y)));
+        color.rgb = g.color;
+        rough = g.rough;
+        metal = g.metal;
+        open = g.open;
+        // Worn outside, and fresh where it broke.
+        g.slope *= is_box ? 0.4 : 1.0;
+        // The way up the bumps, from how they rise from one pixel to the next.
+        vec3 e1 = share_x.x * world[0] + share_x.y * world[1] + share_x.z * world[2];
+        vec3 e2 = share_y.x * world[0] + share_y.y * world[1] + share_y.z * world[2], up = cross(e1, e2);
+        vec3 bumped = normal - (cross(e2, up) * dot(uv_x, g.slope) + cross(up, e1) * dot(uv_y, g.slope)) / max(dot(up, up), 1e-20);
+        float away = min(dot(bumped, normalize(to_eye)), 0.0);
+        normal = normalize(bumped - normalize(to_eye) * away * 1.01);
+    }
     rough = clamp(sqrt(rough * rough + min(2.0 * dot(bend, bend), 0.18)), 0.045, 1.0);
-    if (m.bumps != 0u) {
+    if (m.bumps != 0u && stuff == 0u) {
         // The directions on the surface in which the image goes right and up.
         vec3 e1 = world[1] - world[0], e2 = world[2] - world[0];
         vec2 u1 = v[1].uv - v[0].uv, u2 = v[2].uv - v[0].uv;

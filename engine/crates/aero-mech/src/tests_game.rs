@@ -309,6 +309,25 @@ fn a_dropped_vase_breaks_into_pieces() {
     }
 }
 
+/// Its pieces must not go back to where they were in the whole thing.
+#[test]
+fn what_falls_out_of_the_world_is_gone() {
+    let mut w = new_world();
+    let pool = Pool::new(1);
+    spawn_body(&mut w, 0, 1, Vec3::new(0.0, -0.5, 0.0), Vec3::new(20.0, 0.5, 20.0));
+    let vase = spawn_body(&mut w, 2, 1, Vec3::new(0.0, 5.0, 0.0), Vec3::splat(0.5));
+    w.add(vase, w.table_number(Breakable::NAME).unwrap()).unwrap();
+    let mut m = Mechanics::new();
+    while m.rubble().is_empty() && w.tick < 200 {
+        m.step(&mut w, &pool, 1.0 / 60.0);
+        w.end_tick();
+    }
+    m.fall_limit_y = 100.0;
+    m.step(&mut w, &pool, 1.0 / 60.0);
+    let views = m.rubble();
+    assert!(!views.is_empty() && views[0].cells.iter().all(|c| c.1 == crate::GONE));
+}
+
 /// Two walls with a roof on them, and one more wall further away.
 fn house() -> (World, [Entity; 4]) {
     let mut w = new_world();

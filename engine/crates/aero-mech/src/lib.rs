@@ -53,7 +53,7 @@ pub use aero_physics::{
     MAT_GLASS, MAT_METAL, MAT_STONE, MAT_WATER, MAT_WOOD, MAX_IMPACTS,
 };
 pub use soft::{ClothView, RopeView, SoftView};
-pub use rubble::RubbleView;
+pub use rubble::{RubbleView, GONE};
 pub use water::{Splash, WaterView};
 pub use mesh::{MeshData, MeshSource, NoMeshes};
 

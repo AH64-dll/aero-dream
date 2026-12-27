@@ -2,6 +2,7 @@
 // Puts soot, cracks, paint, puddles and pictures on the surfaces that were just worked out. Matches marks.rs.
 #include "render/frame.glsl"
 #include "render/air_noise.glsl"
+#include "render/grain.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
 
 struct Mark {
@@ -127,10 +128,14 @@ void main() {
     vec4 shine = texelFetch(textures[f.glow], pixel, 0);
     float wide = f.flat_height > 0.0 ? f.flat_height / f.size.y : 2.0 * distance(at, f.eye) * abs(f.inverse_matrix[1][1]) / f.size.y;
     bool has_changed = false;
+    // Dust is put on at the end, and soot on soot changes nothing.
+    vec4 dust = vec4(0);
+    float bare = 1.0;
     for (uint i = 0u; i < near.y; i++) {
         Mark m = push.marks.at[push.cells.list.at[near.x + i]];
         bool allows_rest_dust = (m.glow < 0.0 && is_resting && bent.y > 0.28);
         bool allows_rest_soot = (m.kind == SOOT && is_resting);
+        if (m.kind == SOOT ? bare < 0.04 && m.glow <= 0.0 : m.glow < 0.0 && dust.a > 0.7) continue;
         if (m.entity == 0xffffffffu ? (!is_still && !allows_rest_dust && !allows_rest_soot) : m.entity != instance.entity) continue;
         vec3 p = place(m.rows, at);
         if (any(greaterThan(abs(p), vec3(1)))) continue;
@@ -141,18 +146,20 @@ void main() {
             vec3 ps = p;
             if (abs(bent.y) < 0.5 && ps.y > -0.1) ps.y *= 0.68;
             float r = length(ps);
+            // Allow wraparound scorch on thin walls & standing masonry edges facing slightly away from the blast.
+            float side_wrap = (abs(bent.y) < 0.5) ? 0.52 : 0.20;
+            float faces = (r < 0.02 ? 1.0 : dot(n, -ps) / r) + max(0.28 - r, 0.0) * 2.0;
+            if (faces <= -side_wrap || r > 1.51) continue;
             float ang = atan(ps.z, ps.x);
             float ray = lumps(vec3(cos(ang) * 4.5, sin(ang) * 4.5, r * 1.6), m.seed + 7u);
             float torn = r + (lumps(ps * 3.4, m.seed) - 0.5) * 0.52 + (lumps(ps * 9.5, m.seed) - 0.5) * 0.24 - (ray - 0.5) * 0.30;
-            float faces = r < 0.02 ? 1.0 : dot(n, -ps) / r;
-            // Allow wraparound scorch on thin walls & standing masonry edges facing slightly away from the blast.
-            float side_wrap = (abs(bent.y) < 0.5) ? 0.52 : 0.20;
-            a *= (1.0 - smoothstep(0.20, 0.98, torn)) * smoothstep(-side_wrap, 0.25, faces + max(0.28 - r, 0.0) * 2.0);
+            a *= (1.0 - smoothstep(0.20, 0.98, torn)) * smoothstep(-side_wrap, 0.25, faces);
             if (a <= 0.0) continue;
             // Deep charcoal-black crater core fading into brown-grey scorch & blast grit on standing walls.
             vec3 soot_tint = mix(vec3(0.022, 0.020, 0.019), vec3(0.11, 0.085, 0.068), smoothstep(0.22, 0.88, torn));
             float stain = (abs(bent.y) < 0.5) ? 0.78 : 0.90;
             color = mix(color, color * 0.14 * m.color + soot_tint, a * stain);
+            bare *= 1.0 - a * stain;
             rough = mix(rough, 0.97, a);
             metal *= 1.0 - 0.92 * a;
             if (m.glow > 0.0 && torn < 0.55) {
@@ -183,6 +190,11 @@ void main() {
         float round_off = 1.0 - smoothstep(0.85, 1.0, length(uv));
         if (a <= 0.0 || (m.kind != IMAGE && round_off <= 0.0)) continue;
         vec3 paint = m.color;
+        if (m.glow < 0.0) {
+            has_changed = true;
+            dust += vec4(paint, 1) * (a * (1.0 - smoothstep(0.25, 0.95, length(uv))));
+            continue;
+        }
         if (m.kind == IMAGE) {
             float level = log2(max(wide * m.image_size / (2.0 * m.half_size), 1.0));
             vec4 image = look_level(m.image, SMOOTH_CLAMP, uv * 0.5 + 0.5, level);
@@ -221,13 +233,22 @@ void main() {
             rough = mix(rough, 0.05, a);
             normal = normalize(mix(normal, vec3(0, 1, 0), a));
         } else {
-            // Dust that fell lies on what is level, and doesn't wash walls pale. Other dirt stays wherever a game puts it.
-            if (m.glow < 0.0) a *= smoothstep(0.25, 0.72, bent.y);
             color = mix(color, paint, a);
             if (m.kind == SPLAT) { rough = mix(rough, 0.28, a); metal *= 1.0 - a; }
             if (m.kind == DIRT) { rough = mix(rough, 0.95, a); metal *= 1.0 - a; }
         }
         shine.rgb += paint * (max(m.glow, 0.0) * a);
+    }
+    // Dust that fell lies on what is level, and doesn't wash walls pale: drifts and thin places, grains at the edges, and never so
+    // much that the floor is gone. Other dirt stays wherever a game puts it.
+    float level = smoothstep(0.25, 0.72, bent.y);
+    if (dust.a > 0.0 && level > 0.0) {
+        float drift = grain_noise(at.xz * 1.7 + 3.3).x + 0.5 * grain_noise(at.xz * 6.0).x, grains = grain_seen(60.0, wide);
+        if (grains > 0.0) grains *= 0.6 * grain_noise(at.xz * 60.0).x + 0.8 * grain_noise(at.xz * 170.0).x * grain_seen(170.0, wide);
+        float a = smoothstep(0.1, 0.8, min(dust.a, 0.7) * 1.35 + (0.4 * drift + 0.3 * grains) * smoothstep(0.0, 0.2, dust.a)) * 0.78 * level;
+        color = mix(color, dust.rgb / dust.a * (0.85 + 0.5 * grains + 0.25 * drift), a);
+        rough = mix(rough, 0.95, a);
+        metal *= 1.0 - a;
     }
     if (!has_changed) return;
     imageStore(images[push.color], pixel, vec4(sqrt(color), metal));
