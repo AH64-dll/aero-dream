@@ -77,7 +77,7 @@ impl Scenes {
 
     fn apply_at(&mut self, world: &mut World, scene: &ParsedScene, t: f32, prev_t: f32, fire_oneshots: bool) {
         for ((ent_n, comp, field), keys) in &scene.tracks {
-            let Ok(entity) = world.find(ent_n) else { continue };
+            let Some(entity) = world.lookup(ent_n) else { continue };
             let val = eval_track(keys, t);
             set_scene_value(world, entity, comp, field, &val);
         }
@@ -98,7 +98,7 @@ impl Scenes {
                     apply_cam_pose(world, *pos, look.as_deref());
                 }
                 SceneBeat::CamCut { target } if bt <= t && (!fire_oneshots || bt > prev_t) => {
-                    if let Ok(cam) = world.find(target) {
+                    if let Some(cam) = world.lookup(target) {
                         self.saved_cam_rank.entry(cam.index).or_insert_with(|| {
                             world
                                 .get(cam, "camera", "rank")
@@ -110,14 +110,14 @@ impl Scenes {
                     }
                 }
                 SceneBeat::Play { entity, clip } if bt <= t && (!fire_oneshots || bt > prev_t) => {
-                    if let Ok(e) = world.find(entity) {
+                    if let Some(e) = world.lookup(entity) {
                         let tid = world.texts.put(clip);
                         let _ = world.set(e, "animator", "clip", &Value::Text(tid));
                     }
                 }
                 SceneBeat::Say { text } if bt <= t => set_caption(world, text),
                 SceneBeat::Call { event, entity } if fire_oneshots && bt <= t && bt > prev_t => {
-                    let src = entity.as_deref().and_then(|n| world.find(n).ok()).unwrap_or(Entity::NONE);
+                    let src = entity.as_deref().and_then(|n| world.lookup(n)).unwrap_or(Entity::NONE);
                     let kind = world.texts.put(event);
                     world.events.send(Event { kind, source: src, target: Entity::NONE, value: t, at: Vec3::ZERO });
                 }
@@ -323,7 +323,7 @@ fn set_scene_value(world: &mut World, entity: Entity, comp: &str, field: &str, v
 }
 
 fn ensure_entity(world: &mut World, name: &str, tables: &[&str]) -> Entity {
-    if let Ok(e) = world.find(name) {
+    if let Some(e) = world.lookup(name) {
         return e;
     }
     let e = world.spawn(Some(name));
@@ -346,7 +346,7 @@ fn play_sound(world: &mut World, name: &str, volume: f32) {
 }
 
 fn apply_cam_pose(world: &mut World, pos: Vec3, look: Option<&str>) {
-    let is_new = world.find("scene_cam").is_err();
+    let is_new = world.lookup("scene_cam").is_none();
     let cam = ensure_entity(world, "scene_cam", &["place", "camera"]);
     if is_new {
         let _ = world.set(cam, "camera", "rank", &Value::I32(100));
@@ -354,7 +354,7 @@ fn apply_cam_pose(world: &mut World, pos: Vec3, look: Option<&str>) {
     let _ = world.set(cam, "place", "position", &Value::Vec3(pos));
     if let Some(target_s) = look {
         let target_pos = parse_vec3(target_s).or_else(|| {
-            world.find(target_s).ok().and_then(|e| match world.get(e, "place", "position") {
+            world.lookup(target_s).and_then(|e| match world.get(e, "place", "position") {
                 Ok(Value::Vec3(p)) => Some(p),
                 _ => None,
             })
@@ -370,7 +370,7 @@ fn apply_cam_pose(world: &mut World, pos: Vec3, look: Option<&str>) {
 }
 
 fn set_caption(world: &mut World, text: &str) {
-    let is_new = world.find("scene_caption").is_err();
+    let is_new = world.lookup("scene_caption").is_none();
     let e = ensure_entity(world, "scene_caption", &["place", "label"]);
     if is_new {
         let _ = world.set(e, "place", "position", &Value::Vec3(Vec3::new(0.5, 0.88, 0.0)));

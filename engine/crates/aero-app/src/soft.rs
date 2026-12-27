@@ -291,7 +291,7 @@ pub(crate) fn command(
             let Some(name) = args.first() else {
                 return Some(Err("usage: tear NAME [X,Y,Z|burn] [RADIUS]".into()));
             };
-            let Ok(entity) = world.find(name) else {
+            let Some(entity) = world.lookup(name) else {
                 return Some(Err(format!("no entity named '{name}'")));
             };
             if args.get(1).is_some_and(|s| s.eq_ignore_ascii_case("burn")) {
@@ -323,7 +323,7 @@ pub(crate) fn command(
             Some(Ok(Said::Words(format!("soft {kind_str} '{name}' queued at {at:?}"))))
         }
         "wheels" => {
-            let Some(car) = args.first().and_then(|n| world.find(n).ok()).filter(|e| row_of::<aero_script::Car>(world, e.index).is_some()) else {
+            let Some(car) = args.first().and_then(|n| world.lookup(n)).filter(|e| row_of::<aero_script::Car>(world, e.index).is_some()) else {
                 return Some(Err("usage: wheels CAR [SHAPE]. CAR is something with `car`, SHAPE has its axis along X and a radius of 0.4".into()));
             };
             let shape = if args.len() > 1 { args[1..].join(" ") } else { "ready car_wheel".into() };
@@ -386,7 +386,7 @@ pub(crate) fn flush_spawns(queue: &mut Vec<PendingProp>, world: &mut World, mech
                 mech.set_cloth_style(e, 0.016);
             }
             PendingProp::Cape { name, person, color } => {
-                let target = world.find(&person).unwrap_or(Entity::NONE);
+                let target = world.lookup(&person).unwrap_or(Entity::NONE);
                 let at = if !target.is_none() {
                     row_of::<aero_script::Place>(world, target.index)
                         .map_or(Vec3::new(0.0, 1.4, 0.26), |p| p.position + Vec3::new(0.0, 0.54, 0.26))

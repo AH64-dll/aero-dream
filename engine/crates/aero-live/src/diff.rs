@@ -85,7 +85,7 @@ pub fn changes(world: &World, known: &mut Option<World>, args: &[String]) -> Res
 pub fn attempt(engine: &mut dyn Engine, args: &[String]) -> Result<String> {
     let usage = "write: try 2s { COMMANDS }";
     // A single edit needs no braces.
-    let is_plain = |i: usize| args.get(i).is_some_and(|w| matches!(w.as_str(), "set" | "add" | "del" | "copy" | "rename"));
+    let is_plain = |i: usize| args.get(i).is_some_and(|w| matches!(w.as_str(), "set" | "add" | "del" | "copy" | "build" | "rename"));
     let joined = (0..2).find(|i| is_plain(*i)).map(|i| args[i..].join(" "));
     let args = match &joined {
         Some(edit) if is_plain(0) => &[edit.clone()][..],
@@ -102,7 +102,7 @@ pub fn attempt(engine: &mut dyn Engine, args: &[String]) -> Result<String> {
     for command in commands(text) {
         let mut args = words(&command);
         let verb = if args.is_empty() { String::new() } else { args.remove(0) };
-        if !matches!(verb.as_str(), "set" | "add" | "del" | "copy" | "rename") {
+        if !matches!(verb.as_str(), "set" | "add" | "del" | "copy" | "build" | "rename") {
             return Err(format!("only edits can be tried, not '{verb}'"));
         }
         edit::apply(&mut copy, &verb, &args)?;

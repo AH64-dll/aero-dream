@@ -3,6 +3,7 @@
 //! Every value has one address, `ENTITY.COMPONENT.FIELD`, and an entity name may hold `*`. New parts of the
 //! engine add components, not commands, so an agent pays for them only when it asks. Replies are short lines: they
 //! leave out what has its default value, and a long one goes on with `more`.
+mod build;
 mod desk;
 mod diff;
 mod edit;

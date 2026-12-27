@@ -84,7 +84,7 @@ fn places(world: &World, words: &str) -> Vec<Vec3> {
             })
             .collect();
     }
-    let at = |name: &str| Some(aero_script::placed(world, world.find(name).ok()?.index)?.position);
+    let at = |name: &str| Some(aero_script::placed(world, world.lookup(name)?.index)?.position);
     at(words).into_iter().chain((1..).map_while(|i| at(&format!("{words}-{i}")))).collect()
 }
 

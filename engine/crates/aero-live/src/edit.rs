@@ -56,6 +56,7 @@ pub fn apply(world: &mut World, verb: &str, args: &[String]) -> Result<(Vec<Back
         "add" => add(world, args, &mut parts),
         "del" => del(world, args, &mut parts),
         "copy" => copy(world, args, &mut parts),
+        "build" => build(world, args, &mut parts),
         _ => rename(world, args, &mut parts),
     };
     match done {
@@ -309,6 +310,22 @@ fn del(world: &mut World, args: &[String], parts: &mut Vec<Back>) -> Result<Stri
         }
     }
     Ok(format!("-{count}"))
+}
+
+/// `build house barn at 5,-10 floors=2`. Whatever had that name before goes away, so building again changes it.
+fn build(world: &mut World, args: &[String], parts: &mut Vec<Back>) -> Result<String> {
+    let plan = crate::build::plan(args)?;
+    let name = plan.first().and_then(|line| line[0].rsplit_once('-')).map_or("", |n| n.0);
+    // The name may hold a `-` as well, and so may the parts.
+    let name = args.iter().skip(1).find(|w| !w.contains('=') && name.starts_with(w.as_str())).map_or(args[0].as_str(), String::as_str);
+    let old = format!("{name}-*");
+    if entities(world, &old, None).is_ok_and(|all| !all.is_empty()) {
+        del(world, &[old.clone()], parts)?;
+    }
+    for line in &plan {
+        add(world, line, parts)?;
+    }
+    Ok(format!("+{} {old}", plan.len()))
 }
 
 /// `copy crate 5 by 2,0,0`: five more, each two metres on.

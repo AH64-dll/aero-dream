@@ -108,7 +108,7 @@ component! {
     pub struct Body("body") {
         /// 0 never moves, 1 is moved by scripts and pushes others, 2 obeys physics.
         kind: u32 = 2, 0.0..=2.0;
-        /// 0 takes the model's bounds, 1 box, 2 sphere, 3 capsule, 4 cylinder, 5 the hull, 6 every triangle.
+        /// 0 fits the model (its true faces where it stands still, else a box, ball, cylinder or hull), 1 box, 2 sphere, 3 capsule, 4 cylinder, 5 the hull, 6 every triangle.
         shape: u32 = 0, 0.0..=6.0;
         /// Half sizes in metres. For round shapes X is the radius and Y half the height. 0 takes the model's.
         half: Vec3 = Vec3::ZERO, 0.0..=1000.0;

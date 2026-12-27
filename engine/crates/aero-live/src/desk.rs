@@ -301,7 +301,7 @@ fn other_word(verb: &str) -> Option<&'static str> {
 }
 
 fn is_edit(verb: &str) -> bool {
-    matches!(verb, "set" | "add" | "del" | "copy" | "rename" | "undo")
+    matches!(verb, "set" | "add" | "del" | "copy" | "build" | "rename" | "undo")
 }
 
 /// Tuning sets the same number many times. Only the last one counts.

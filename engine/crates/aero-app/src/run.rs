@@ -336,7 +336,7 @@ impl Running {
         let jobs: Vec<crate::scenes::FilmJob> = std::mem::take(&mut *self.film_queue.borrow_mut());
         for job in jobs {
             let before_world = self.game.save();
-            let tl_ent = self.game.world.find("film_timeline").ok().unwrap_or_else(|| {
+            let tl_ent = self.game.world.lookup("film_timeline").unwrap_or_else(|| {
                 let e = self.game.world.spawn(Some("film_timeline"));
                 if let Ok(num) = self.game.world.table_number("timeline") {
                     let _ = self.game.world.add(e, num);
