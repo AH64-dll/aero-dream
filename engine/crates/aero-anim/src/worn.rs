@@ -5,6 +5,8 @@ use aero_math::{Affine, Mat3, Quat, Vec3};
 
 /// Small steps are what makes cloth calm: each does everything once. So many of them for one that is seen well.
 pub const STEPS: usize = 5;
+/// How many ticks new clothes hang before anybody sees them.
+const SETTLES: usize = 50;
 /// Knots stay so far off the skin, for the folds between them.
 const MARGIN: f32 = 0.024;
 const GRAVITY: f32 = 9.81;
@@ -89,6 +91,8 @@ pub struct Worn {
     /// How near each knot of a row may come to each limb, and the middle between it and its neighbour, and that of the
     /// field below. By row, then by limb.
     gaps: Vec<[Lane; 3]>,
+    /// Of what hangs around the legs, from its top down: how high each row is, and half as wide and deep as it is.
+    bells: Vec<Vec<[f32; 3]>>,
 }
 
 /// How it hangs just now, in the world.
@@ -253,7 +257,7 @@ fn thread(a: &Row, b: &Row, long: &Lane, size: f32, pulled: f32, pushed: f32) ->
 
 impl Worn {
     pub fn new(sheets: Vec<Sheet>, rest: Vec<Vec3>, holds: Vec<[(u16, f32); 2]>, limbs: Vec<Limb>) -> Worn {
-        let mut worn = Worn { turns: vec![Quat::IDENTITY; rest.len()], gaps: Vec::new(), outward: Vec::new(), legs: Vec::new(), drop: Vec::new(), sheets, rest, holds, limbs, weaves: Vec::new() };
+        let mut worn = Worn { turns: vec![Quat::IDENTITY; rest.len()], gaps: Vec::new(), outward: Vec::new(), legs: Vec::new(), drop: Vec::new(), sheets, rest, holds, limbs, weaves: Vec::new(), bells: Vec::new() };
         for s in &worn.sheets {
             assert!(s.across <= LANES, "a sheet has at most {LANES} columns");
             s.turns(&worn.rest, |k, turn| worn.turns[k] = turn);
@@ -290,7 +294,73 @@ impl Worn {
                 }
             }
         }
+        let around_legs = |s: &&Sheet| s.faces == Vec3::ZERO && worn.limbs.iter().enumerate().any(|(i, l)| s.touches >> i & 1 != 0 && l.bone == crate::H_THIGH_L);
+        worn.bells = worn.sheets.iter().filter(around_legs).map(|s| {
+            (0..s.down).map(|row| {
+                let all = &worn.rest[s.first + row * s.across..s.first + (row + 1) * s.across];
+                let half = |f: fn(&Vec3) -> f32| all.iter().map(|p| f(p).abs()).fold(0.0, f32::max);
+                [all[0].y, half(|p| p.x), half(|p| p.z)]
+            }).collect()
+        }).collect();
         worn
+    }
+
+    /// Where this point of an arm has to be so that it isn't inside of a coat or a skirt. All seen from the body at rest.
+    fn outside(&self, p: Vec3, thick: f32) -> Vec3 {
+        let (mut wide, mut deep) = (0.0f32, 0.0f32);
+        for bell in &self.bells {
+            let row = bell.partition_point(|b| b[0] > p.y);
+            let Some(low) = bell.get(row).or(bell.last()) else { continue };
+            // Below the hem it ends within a hand's breadth, and it starts at the waist.
+            let fades = if row == 0 { 0.0 } else { 1.0 - ((low[0] - p.y) / 0.08).clamp(0.0, 1.0) };
+            let high = bell[row.saturating_sub(1)];
+            let t = ((high[0] - p.y) / (high[0] - low[0]).max(1e-4)).clamp(0.0, 1.0);
+            let begins = ((bell[0][0] - p.y) / 0.08).clamp(0.0, 1.0) * fades;
+            wide = wide.max((high[1] + (low[1] - high[1]) * t + thick) * begins);
+            deep = deep.max((high[2] + (low[2] - high[2]) * t + thick) * begins);
+        }
+        if wide <= 1e-3 || deep <= 1e-3 {
+            return p;
+        }
+        let share = ((p.x / wide) * (p.x / wide) + (p.z / deep) * (p.z / deep)).sqrt();
+        // What is far inside is in front of the belly, and has no way that is nearer than the others.
+        let part = aero_math::smoothstep(0.25, 0.55, share);
+        if share >= 1.0 || part <= 0.0 {
+            return p;
+        }
+        let out = 1.0 + (1.0 / share - 1.0) * part;
+        Vec3::new(p.x * out, p.y, p.z * out)
+    }
+
+    /// Spreads the arms so that hands hang beside a wide coat, not in it. `is_free` says which arm has nothing else to do.
+    /// `model` has to be that of the pose, and is again afterwards.
+    pub fn spread_arms(&self, skeleton: &crate::Skeleton, pose: &mut crate::Pose, model: &mut [Affine], is_free: [bool; 2]) {
+        use crate::character::*;
+        if self.bells.is_empty() || is_free == [false; 2] {
+            return;
+        }
+        let bind = &skeleton.bind_model;
+        for (side, [upper, lower, hand, fingers]) in [[H_UPPER_ARM_L, H_FOREARM_L, H_HAND_L, H_FINGERS_L], [H_UPPER_ARM_R, H_FOREARM_R, H_HAND_R, H_FINGERS_R]].into_iter().enumerate() {
+            if !is_free[side] {
+                continue;
+            }
+            for (from, to, t, thick) in [(lower, hand, 0.6, 0.045), (hand, fingers, 0.0, 0.04), (hand, fingers, 1.0, 0.035)] {
+                let hips = &model[H_PELVIS];
+                let turn = bind[H_PELVIS].rotation * hips.rotation.conjugate();
+                let p = model[from].position.lerp(model[to].position, t);
+                let at_rest = turn * (p - hips.position) + bind[H_PELVIS].position;
+                let clear = self.outside(at_rest, thick);
+                if clear == at_rest {
+                    continue;
+                }
+                let shoulder = model[upper].position;
+                let to = p + turn.conjugate() * (clear - at_rest);
+                let by = aero_math::Quat::from_to((p - shoulder).normalize_or(-Vec3::Y), (to - shoulder).normalize_or(-Vec3::Y));
+                let above = model[skeleton.parents[upper] as usize].rotation;
+                crate::sway::turned(pose, upper, above, by);
+                skeleton.compute_model(pose, model);
+            }
+        }
     }
 
     /// The limbs around which a knot hangs, and how much it goes along with each.
@@ -367,7 +437,15 @@ impl Worn {
         let way = middle - hang.middle;
         // Whoever was put somewhere else didn't run there.
         if !fits || !(way.length_squared() < 1.5 * 1.5) || weather.dt <= 0.0 {
-            return self.put_on(bones, hang);
+            self.put_on(bones, hang);
+            // It was sewn wide. Nobody should see it fall.
+            let calm = Weather { wind: Vec3::ZERO, jolt: Vec3::ZERO, dt: 1.0 / 60.0, steps: 2, ..*weather };
+            let limbs = hang.limbs.clone();
+            let size = bones.first().map_or(1.0, |b| b.scale.x.abs()).max(1e-3);
+            for _ in 0..if weather.dt > 0.0 { SETTLES } else { 0 } {
+                self.sheets.iter().for_each(|s| self.weave(s, bones, &calm, hang, room, &limbs, (size, Vec3::ZERO)));
+            }
+            return hang.speed.fill(Vec3::ZERO);
         }
         hang.middle = middle;
         let limbs = self.limbs_now(bones);

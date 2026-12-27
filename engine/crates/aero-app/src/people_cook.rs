@@ -183,7 +183,7 @@ pub(crate) fn cook_humanoid_with_textures(
         let mut tangents = Vec::new();
         let mut joints = Vec::new();
         let mut weights = Vec::new();
-        let use_vcol = matches!(pid as u8, PMAT_HAIR | PMAT_SHIRT | PMAT_TROUSERS | PMAT_SKIRT | PMAT_COAT | PMAT_CAPE);
+        let use_vcol = matches!(pid as u8, PMAT_SKIN | PMAT_HAIR | PMAT_SHIRT | PMAT_TROUSERS | PMAT_SKIRT | PMAT_COAT | PMAT_CAPE);
         let mut colors = Vec::new();
         let mut indices = Vec::with_capacity(buckets[pid].len());
         for &old_v in &buckets[pid] {
@@ -199,6 +199,10 @@ pub(crate) fn cook_humanoid_with_textures(
                     if use_vcol {
                         if pid as u8 == PMAT_HAIR {
                             colors.push(body.colors[oi]);
+                        } else if pid as u8 == PMAT_SKIN {
+                            // The picture already has the colour of the skin: here is only what differs from it.
+                            let (c, skin) = (body.colors[oi], spec.skin_color.max(Vec3::splat(0.01)));
+                            colors.push(Vec4::new((c.x / skin.x).min(1.0), (c.y / skin.y).min(1.0), (c.z / skin.z).min(1.0), 1.0));
                         } else {
                             let occ = body.ao[oi].clamp(0.76, 1.0);
                             colors.push(Vec4::new(occ, occ, occ, 1.0));

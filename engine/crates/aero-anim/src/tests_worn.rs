@@ -98,13 +98,16 @@ fn whoever_is_put_elsewhere_wears_it_there() {
     worn.step(&bones(Vec3::Y, 0.0), &weather(), &mut hang, &mut room);
     worn.step(&bones(Vec3::new(50.0, 1.0, 0.0), 0.0), &weather(), &mut hang, &mut room);
     assert!(hang.at.iter().all(|p| (p.x - 50.0).abs() < 0.4));
-    let (mut moves, mut far) = (Vec::new(), Vec::new());
+    // It hangs there as on somebody who was always there, and near to how it was cut.
     let now = bones(Vec3::new(50.0, 1.0, 0.0), 0.0);
+    let mut fresh = Hang::default();
+    worn.step(&now, &weather(), &mut fresh, &mut room);
+    assert_eq!(hang, fresh);
+    let (mut moves, mut cut) = (Vec::new(), Vec::new());
     worn.moves(&now, Some(&hang), &mut moves);
-    worn.moves(&now, None, &mut far);
-    for ((a, b), p) in moves.iter().zip(&far).zip(&worn.rest) {
-        assert!(a.point(*p).distance(b.point(*p)) < 0.02);
-        assert!(a.point(*p + Vec3::X * 0.1).distance(b.point(*p + Vec3::X * 0.1)) < 0.02);
+    worn.moves(&now, None, &mut cut);
+    for ((a, b), p) in moves.iter().zip(&cut).zip(&worn.rest) {
+        assert!(a.point(*p).distance(b.point(*p)) < 0.15);
     }
 }
 

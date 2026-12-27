@@ -6,7 +6,7 @@ use crate::people::hair_cards::append_hair_and_beard;
 use crate::people::head_mesh::append_parametric_head;
 use crate::people::human_details::*;
 use crate::people::sdf::{
-    assign_sdf_normals, polygonize_mt, project_to_sdf, sd_capsule, sd_ellipsoid, sd_round_cone,
+    assign_sdf_normals, surface_nets, project_to_sdf, sd_capsule, sd_ellipsoid, sd_round_cone,
     sd_vertical_loft, smin, taubin_smooth, SdfGrid,
 };
 use crate::people::skin::{compute_bone_weights, smooth_weights_surface, BoneSeg, SkinnedBody};
@@ -283,7 +283,7 @@ pub fn build_humanoid_bare_mesh(spec: &HumanoidSpec, lod: u8) -> (ShapeMesh, Bod
     let hi = Vec3::new(reach_x, SOLE_Y + m.height + 0.05, 0.26 * k);
     let grid = SdfGrid::uniform(lo, hi, step);
     let sdf_fn = |p: Vec3| eval_humanoid_sdf_with_head(p, spec, true).0;
-    let mut mesh = polygonize_mt(&grid, sdf_fn);
+    let mut mesh = surface_nets(&grid, sdf_fn);
     project_to_sdf(&mut mesh, sdf_fn, 0.0018 * k, 2);
     taubin_smooth(&mut mesh, 1, 0.40, -0.42);
     assign_sdf_normals(&mut mesh, sdf_fn, 0.003 * k);
@@ -314,7 +314,7 @@ pub fn build_humanoid_body(spec: &HumanoidSpec, lod: u8) -> SkinnedBody {
     };
     let sdf_fn = |p: Vec3| eval_humanoid_sdf(p, spec).0;
 
-    let mut mesh = polygonize_mt(&grid, sdf_fn);
+    let mut mesh = surface_nets(&grid, sdf_fn);
     project_to_sdf(&mut mesh, sdf_fn, 0.0018 * k, if lod == 0 { 2 } else { 1 });
     taubin_smooth(&mut mesh, if lod == 0 { 2 } else { 1 }, 0.42, -0.44);
     assign_sdf_normals(&mut mesh, sdf_fn, 0.003 * k);
@@ -359,16 +359,19 @@ pub fn build_humanoid_body(spec: &HumanoidSpec, lod: u8) -> SkinnedBody {
     let has_tr = spec.trousers.is_some();
     let cull_top_lo = y_at(m.h_waist - 0.06);
     let cull_top_hi = y_at(m.h_neck_base - 0.01);
-    let wrist_dist_cull = (m.upper_arm_len + m.forearm_len * 0.80).max(0.2);
+    let sleeve = if spec.coat.is_some() { crate::people::clothes::COAT_SLEEVE } else { crate::people::clothes::SHIRT_SLEEVE };
 
     for t in 0..core_nt {
         let [ia, ib, ic] = [mesh.indices[t * 3], mesh.indices[t * 3 + 1], mesh.indices[t * 3 + 2]];
         let c = (mesh.positions[ia as usize] + mesh.positions[ib as usize] + mesh.positions[ic as usize]) * (1.0 / 3.0);
-        let under_top = if has_top && c.y > cull_top_lo && c.y < cull_top_hi {
-            let near_torso = c.x.abs() < m.chest_w * 0.56;
-            let dl = (c - a.shoulder_l).length();
-            let dr = (c - a.shoulder_r).length();
-            near_torso || dl < wrist_dist_cull || dr < wrist_dist_cull
+        let under_top = if has_top && c.y < cull_top_hi {
+            let near_torso = c.x.abs() < m.chest_w * 0.56 && c.y > cull_top_lo;
+            // All of it has to be in the sleeve.
+            let (elbow, wrist) = if c.x < 0.0 { (a.elbow_l, a.wrist_l) } else { (a.elbow_r, a.wrist_r) };
+            let along = (wrist - elbow).normalize_or(-Vec3::Y);
+            let end = elbow + (wrist - elbow) * sleeve - along * (0.02 * k);
+            let is_arm = c.x.abs() > m.chest_w * 0.5 && c.y > wrist.y - 0.05 * k;
+            near_torso || is_arm && [ia, ib, ic].iter().all(|v| (mesh.positions[*v as usize] - end).dot(along) < 0.0)
         } else {
             false
         };
@@ -489,33 +492,13 @@ pub fn build_humanoid_body(spec: &HumanoidSpec, lod: u8) -> SkinnedBody {
     }
     smooth_weights_surface(&body.mesh.indices, &mut body.joints[..clothes_end], &mut body.weights[..clothes_end], &locked, HUMANOID_BONE_COUNT as usize, 5, 0.52);
 
-    // Parametric face, smooth rounded 3D ears, exact-proportion eyes/eyelids, oriented A-pose hands, and closed hair volume.
+    // Parametric face, smooth rounded 3D ears, exact-proportion eyes/eyelids, hands, and closed hair volume.
     append_parametric_head(&mut body, spec, &m, lod);
     crate::people::head_mesh::append_ears(&mut body, spec, &m, lod);
     append_eyes_and_lids(&mut body, spec, &m, lod);
-    append_hands_apose(&mut body, spec, &m, &a, lod);
+    crate::people::hands::append_hands(&mut body, spec, &m, &a, lod);
     let hanging = append_hanging(&mut body, spec, &m, &a, lod);
     append_hair_and_beard(&mut body, spec, &m, &hanging, lod);
     body.bone_count = HUMANOID_BONE_COUNT + hanging.rest.len() as u16;
     body
-}
-
-/// Evaluates just the watertight core SDF mesh (for topology checks like `is_closed_manifold()`).
-pub fn build_humanoid_core_mesh(spec: &HumanoidSpec, lod: u8) -> ShapeMesh {
-    let m = measures_for(spec);
-    let a = anchors_for(&m);
-    let k = m.height / 1.75;
-    let step = match lod {
-        0 => 0.025 * k,
-        1 => 0.030 * k,
-        _ => 0.034 * k,
-    };
-    let reach_x = (a.wrist_r.x + 0.12 * k).max(0.45);
-    let grid = SdfGrid::uniform(
-        Vec3::new(-reach_x, SOLE_Y - 0.04, -0.24 * k),
-        Vec3::new(reach_x, y_at(m.h_chin + m.head_h * 0.30), 0.24 * k),
-        step,
-    );
-    let sdf_fn = |p: Vec3| eval_humanoid_sdf(p, spec).0;
-    polygonize_mt(&grid, sdf_fn)
 }

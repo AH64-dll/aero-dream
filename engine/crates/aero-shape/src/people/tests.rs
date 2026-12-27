@@ -2,13 +2,20 @@
 use super::*;
 
 #[test]
-fn humanoid_core_sdf_is_watertight_closed_manifold() {
-    let spec = HumanoidSpec::default();
-    let core = build_humanoid_core_mesh(&spec, 2);
-    assert!(core.tri_count() > 200, "too few tris: {}", core.tri_count());
-    assert!(core.is_closed_manifold(), "core not manifold: {}", core.manifold_report());
-    assert_eq!(core.euler_characteristic(), 2, "euler should be 2 for sphere-like body");
-    assert!(core.signed_volume() > 0.03, "unexpected volume: {}", core.signed_volume());
+fn a_body_is_closed() {
+    for words in ["humanoid", "humanoid female", "humanoid child"] {
+        let Ok(BodySpec::Human(spec)) = parse_body_spec(words) else { panic!("{words}") };
+        let (mesh, ..) = human::build_humanoid_bare_mesh(&spec, 0);
+        // Whatever goes along an edge one way goes back along it.
+        let mut edges = std::collections::BTreeMap::new();
+        for t in mesh.indices.chunks_exact(3) {
+            for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                *edges.entry((a.min(b), a.max(b))).or_insert(0) += if a < b { 1 } else { -1 };
+            }
+        }
+        assert!(edges.values().all(|n| *n == 0), "{words}");
+        assert!(mesh.signed_volume() > 0.015, "{words}: {}", mesh.signed_volume());
+    }
 }
 
 #[test]

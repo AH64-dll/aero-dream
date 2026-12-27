@@ -1131,6 +1131,10 @@ impl Playback {
                 if let Some(m) = &job.base_move {
                     m.hold(skel, &mut ws.out, &mut ws.model);
                 }
+                if let (Some(worn), Some(_)) = (&rig.worn, &job.person) {
+                    skel.compute_model(&ws.out, &mut ws.model);
+                    worn.spread_arms(skel, &mut ws.out, &mut ws.model, job.touches.map(|t| t.is_none()));
+                }
                 if let (Some(p), Some(f)) = (&job.person, out.figure.as_mut()) {
                     lay_hands(job, p, &mut f.hands, &mut ws);
                 }

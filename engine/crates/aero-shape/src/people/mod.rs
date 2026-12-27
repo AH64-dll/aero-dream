@@ -10,6 +10,7 @@ pub mod anatomy;
 pub mod beasts;
 pub mod clothes;
 pub mod hair_cards;
+pub mod hands;
 pub mod head_mesh;
 pub mod human;
 pub mod human_details;
@@ -24,7 +25,7 @@ pub mod variety;
 pub mod worn;
 
 pub use anatomy::{anchors_for, measures_for, slice_bounds, BodyAnchors, BodyMeasures, ARM_REST_FROM_VERT, ELBOW_REST_BEND, SOLE_Y};
-pub use human::{build_humanoid_body, build_humanoid_core_mesh, eval_humanoid_sdf};
+pub use human::{build_humanoid_body, eval_humanoid_sdf};
 pub use human_details::{
     HUMANOID_BONE_COUNT, B_CHEST, B_COLLAR_L, B_COLLAR_R, B_EYE_L, B_EYE_R, B_EYELID_L, B_EYELID_R, B_FINGERS_L, B_FINGERS_R,
     B_FOOT_L, B_FOOT_R, B_FOREARM_L, B_FOREARM_R, B_NECK, B_TOE_L, B_TOE_R, B_HAIR, B_HAND_L, B_HAND_R, B_HEAD, B_JAW,

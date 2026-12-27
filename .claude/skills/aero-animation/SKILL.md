@@ -74,6 +74,8 @@ A person with `locomotion` moves by motion matching. The way of a pose, each tic
   three together. The first 21 are what recordings move. Poses by code write one trunk and one head; `share_spine` spreads that.
 - Recordings of a suit rest in a T with straight bones, ours in an A with bent ones. `LIMBS` says which bones are turned to fit.
   Heads of actors look at the floor: `--look-up`.
+- New or teleported cloth hangs `SETTLES` calm ticks before anybody sees it. Arms that touch nothing are spread beside wide
+  coats and skirts (`Worn::spread_arms`, from the widths in `bells`).
 - Loose cloth (`worn.rs` in aero-anim simulates, `worn.rs` in aero-shape sews): new garment = a `Cut` (surface over `u`, `t`), a net
   size, which limbs it `touches`, `stiff`/`air`/`along`, and a surface in `append_hanging`. Judge it running (`wish 3.5,0,0`, side
   view, 12 ticks apart), standing in wind, and as a ragdoll. A limb shows through: more `MARGIN` or thicker `limbs_of`, not more steps.
@@ -87,7 +89,10 @@ A person with `locomotion` moves by motion matching. The way of a pose, each tic
 - Steps: `aero-anim/src/quadruped.rs`. Walk, trot and gallop follow from speed and leg length, each foot is held on the ground
   below it (`below` comes from rays in `animation.rs`). Look at it as a strip from the side at 1, 4 and 11 m/s, and one jump
   (`set me.walker.jump=4.5`, a speed).
-- `cargo run --release -p aero-shape --example beast_time horse cat` prints how long a body takes (a quarter second) and its triangles
+- People: `human.rs` body, `clothes.rs` garments, `hands.rs` one hand made once and mirrored. A garment's box of cells must hold
+  all of it: what sticks out is cut off open. Skin under cloth is left out only where all corners of a triangle are covered
+  (`SHIRT_SLEEVE`, `COAT_SLEEVE`). The colours of skin vertices are a tint on its picture (nails, knuckles, folds).
+- `cargo run --release -p aero-shape --example body_time horse cat` prints how long a body takes (a quarter second) and its triangles
   (under 40,000).
 
 ## Crowds

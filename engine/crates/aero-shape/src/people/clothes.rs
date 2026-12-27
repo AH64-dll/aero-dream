@@ -5,7 +5,7 @@ use crate::people::anatomy::{y_at, BodyAnchors, BodyMeasures};
 use crate::people::human::{eval_arm_sdf, eval_leg_sdf, eval_torso_sdf};
 use crate::people::human_details::*;
 use crate::people::sdf::{
-    assign_sdf_normals, polygonize_mt, project_to_sdf, sd_capsule, sd_ellipse_cylinder,
+    assign_sdf_normals, surface_nets, project_to_sdf, sd_capsule, sd_ellipse_cylinder,
     sd_ellipsoid, sd_round_box, sd_round_cone, smax, smin, taubin_smooth, SdfGrid,
 };
 use crate::people::skin::SkinnedBody;
@@ -34,7 +34,7 @@ fn append_sdf_garment(
     lod: u8,
 ) -> usize {
     let grid = SdfGrid::uniform(lo, hi, step);
-    let mut mesh = polygonize_mt(&grid, &sdf_fn);
+    let mut mesh = surface_nets(&grid, &sdf_fn);
     if mesh.positions.is_empty() {
         return body.mesh.positions.len();
     }
@@ -101,6 +101,10 @@ fn cloth_fold_top(p: Vec3, m: &BodyMeasures, a: &BodyAnchors, amp: f32) -> f32 {
     let pit_f = sin((p.x.abs() * 0.7 + p.y) * 115.0) * pit_m * amp * 0.65;
     waist_f + el_f + pit_f
 }
+
+/// How far down the lower arm sleeves go.
+pub(crate) const SHIRT_SLEEVE: f32 = 0.90;
+pub(crate) const COAT_SLEEVE: f32 = 0.94;
 
 /// Evaluates the closed single-surface shirt/coat top SDF: torso + sleeves + collar joined smoothly.
 #[allow(clippy::too_many_arguments)]
@@ -386,11 +390,11 @@ pub fn append_clothes_and_armour(
             // Tuck shirt cleanly inside skirt waistband when wearing a skirt so hems never z-fight!
             let hem_y = if spec.skirt.is_some() { waist_y - 0.022 * k } else { hip_y - 0.015 * k };
             let s_flare = if spec.skirt.is_some() { 0.0 } else { 0.010 * k };
-            let lo = Vec3::new(-reach_x, hem_y - 0.04, -m.chest_d * 0.90);
+            let lo = Vec3::new(-reach_x, hem_y.min(a.wrist_l.y) - 0.04, -m.chest_d * 0.90);
             let hi = Vec3::new(reach_x, nb_y + 0.06 * k, m.chest_d * 0.90);
             append_sdf_garment(
                 body, lo, hi, step,
-                |p| eval_top_garment_sdf(p, m, a, s_ease, 0.010 * k, s_flare, hem_y, 0.90, 0.022 * k, 0.011 * k, 0.0018 * k, spec.skirt.is_some()),
+                |p| eval_top_garment_sdf(p, m, a, s_ease, 0.010 * k, s_flare, hem_y, SHIRT_SLEEVE, 0.022 * k, 0.011 * k, 0.0018 * k, spec.skirt.is_some()),
                 |p| garment_uv(p, m, a),
                 PMAT_SHIRT as u32, REG_SHIRT, shirt_col, lod,
             );
@@ -401,7 +405,7 @@ pub fn append_clothes_and_armour(
                     if py > y_at(m.h_chest) { break; }
                     let mut bp = Vec3::new(0.0, py, -0.02);
                     for _ in 0..24 {
-                        if eval_top_garment_sdf(bp, m, a, s_ease, 0.010 * k, s_flare, hem_y, 0.90, 0.022 * k, 0.011 * k, 0.0, spec.skirt.is_some()) > 0.003 { break; }
+                        if eval_top_garment_sdf(bp, m, a, s_ease, 0.010 * k, s_flare, hem_y, SHIRT_SLEEVE, 0.022 * k, 0.011 * k, 0.0, spec.skirt.is_some()) > 0.003 { break; }
                         bp.z -= 0.008;
                     }
                     append_round_button(body, bp + Vec3::Z * (0.003 * k), 0.0052 * k, 0.0022 * k, PMAT_METAL as u32, REG_ARMOUR);
@@ -428,12 +432,12 @@ pub fn append_clothes_and_armour(
     if let Some(coat_col) = spec.coat {
         // Its lower part hangs loosely: see `worn.rs`.
         let hem_y = coat_seam(m) - 0.022 * k;
-        let lo = Vec3::new(-reach_x, hem_y - 0.04, -m.chest_d * 1.05);
+        let lo = Vec3::new(-reach_x, hem_y.min(a.wrist_l.y) - 0.04, -m.chest_d * 1.05);
         let hi = Vec3::new(reach_x, nb_y + 0.07 * k, m.chest_d * 1.05);
         let coat_step = if lod == 0 { 0.025 * k } else { step };
         append_sdf_garment(
             body, lo, hi, coat_step,
-            |p| eval_top_garment_sdf(p, m, a, 0.018 * k, 0.017 * k, 0.022 * k, hem_y, 0.94, 0.034 * k, 0.015 * k, 0.0022 * k, spec.skirt.is_some()),
+            |p| eval_top_garment_sdf(p, m, a, 0.018 * k, 0.017 * k, 0.022 * k, hem_y, COAT_SLEEVE, 0.034 * k, 0.015 * k, 0.0022 * k, spec.skirt.is_some()),
             |p| garment_uv(p, m, a),
             PMAT_COAT as u32, REG_COAT, coat_col, lod,
         );
@@ -442,7 +446,7 @@ pub fn append_clothes_and_armour(
                 let py = waist_y + 0.035 * k + bi as f32 * (0.095 * k);
                 let mut bp = Vec3::new(sx * 0.032 * k, py, -0.02);
                 for _ in 0..26 {
-                    if eval_top_garment_sdf(bp, m, a, 0.018 * k, 0.017 * k, 0.022 * k, hem_y, 0.94, 0.034 * k, 0.015 * k, 0.0, spec.skirt.is_some()) > 0.002 { break; }
+                    if eval_top_garment_sdf(bp, m, a, 0.018 * k, 0.017 * k, 0.022 * k, hem_y, COAT_SLEEVE, 0.034 * k, 0.015 * k, 0.0, spec.skirt.is_some()) > 0.002 { break; }
                     bp.z -= 0.008;
                 }
                 append_round_button(body, bp + Vec3::Z * (0.003 * k), 0.0068 * k, 0.0026 * k, PMAT_METAL as u32, REG_ARMOUR);
