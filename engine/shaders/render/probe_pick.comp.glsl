@@ -11,7 +11,8 @@ layout(buffer_reference, scalar) buffer Picked {
     uint pad[3];
     uint at[];
 };
-layout(push_constant, scalar) uniform Push { Frame frame; Picked picked; uint most; uint pass; uint steady; } push;
+layout(buffer_reference, scalar) buffer Asks { uvec3 groups; uint count; };
+layout(push_constant, scalar) uniform Push { Frame frame; Picked picked; uint64_t came; uint most; uint pass; uint steady; } push;
 
 void main() {
     Frame f = push.frame;
@@ -21,6 +22,8 @@ void main() {
         push.picked.every = clamp((push.picked.asked + push.steady) / max(push.steady, 1u), 1u, 64u);
         push.picked.asked = 0u;
         push.picked.groups = uvec3(0, 1, 1);
+        Asks(f.asks).groups = uvec3(0, 1, 1);
+        Asks(f.asks).count = 0u;
         return;
     }
     uint number = gl_GlobalInvocationID.x;

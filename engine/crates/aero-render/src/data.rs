@@ -180,6 +180,12 @@ pub struct FrameData {
     pub probes: u64,
     pub spans: u64,
     pub wanted: u64,
+    pub known: u64,
+    /// What gathering rays want to know, see known.glsl.
+    pub asks: u64,
+    pub most_asks: u32,
+    /// Random numbers for land.
+    pub dice: u32,
     pub traced: TracedImages,
     pub size_before: Vec2,
     /// Boxes of smoke, near ones first.

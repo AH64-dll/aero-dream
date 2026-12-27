@@ -5,27 +5,42 @@
 #include "render/bsdf.glsl"
 #include "render/around.glsl"
 #include "render/trace.glsl"
-// How much light from a direction gets to a point, and on the far side of a waxy thing, how much of that comes out again.
-float gets_to(Frame f, vec3 at, vec3 n, float off, vec3 way, float reach, bool is_far_side, uint own, float waxy) {
-    vec3 from = at + n * off;
-    float part = 1.0;
-    if (is_far_side) {
-        from = at - n * off;
-        Hit hit;
-        float thick = 0.0;
-        // A leaf is as thin as paper. For anything else a ray looks how thick it is.
-        if ((f.materials.at[f.instances.at[own].material].flags & HOLES) != 0u) return 0.8 * gets_through(f, from, way, reach);
-        if (trace(f, from, way, reach, hit)) {
-            // Something else is right behind it.
-            if (hit.instance != own) return 0.0;
-            thick = hit.far;
+
+// Light that wants to come from a direction. On the far side of a waxy thing it has to go through that first.
+struct Coming { vec3 from; vec3 way; float reach; float part; bool looks; };
+
+Coming coming(Frame f, vec3 at, vec3 n, float off, vec3 way, float reach, bool is_far_side, uint own) {
+    // A leaf is as thin as paper. For anything else a ray looks how thick it is.
+    bool is_leaf = is_far_side && (f.materials.at[f.instances.at[own].material].flags & HOLES) != 0u;
+    return Coming(is_far_side ? at - n * off : at + n * off, way, reach, is_leaf ? 0.8 : 1.0, is_far_side && !is_leaf);
+}
+
+// How much of each gets there. There is one place in this program where a ray is followed, for all of its reasons: how thick
+// something is, whether something is in the way, and whether glass is. With a place for each, all of them took twice as long.
+const uint LOOKS = 0u, SOLIDS = 1u, PANES = 2u;
+void follow(Frame f, inout Coming all[2], float off, uint own, float waxy) {
+    for (uint step = 0u; step < 6u; step++) {
+        uint i = step / 3u, why = step % 3u;
+        if (all[i].part <= 0.0 || (why == LOOKS && !all[i].looks) || (why == PANES && (f.flags & GLASS) == 0u)) continue;
+        rayQueryEXT ray;
+        uint flags = why == LOOKS ? gl_RayFlagsNoneEXT : why == SOLIDS ? gl_RayFlagsTerminateOnFirstHitEXT : gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT;
+        rayQueryInitializeEXT(ray, accelerationStructureEXT(f.rays), flags, why == PANES ? 2u : SOLID, all[i].from, 0.0, all[i].way, all[i].reach);
+        while (rayQueryProceedEXT(ray)) {
+            uint number = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(ray, false)), triangle = uint(rayQueryGetIntersectionPrimitiveIndexEXT(ray, false));
+            if ((why == LOOKS || !lets_light_by(f, number, triangle)) && is_solid(f, number, triangle, rayQueryGetIntersectionBarycentricsEXT(ray, false), false)) rayQueryConfirmIntersectionEXT(ray);
         }
-        part = wanders(thick, waxy);
-        if (part < 0.01) return 0.0;
-        from += way * (thick + 2.0 * off);
-        reach = max(reach - thick - 2.0 * off, 0.0);
+        bool is_met = rayQueryGetIntersectionTypeEXT(ray, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+        if (why == LOOKS) {
+            float thick = is_met ? rayQueryGetIntersectionTEXT(ray, true) : 0.0;
+            all[i].part = wanders(thick, waxy);
+            // Something else may be right behind it.
+            if (all[i].part < 0.01 || (is_met && (uint(rayQueryGetIntersectionInstanceCustomIndexEXT(ray, true)) & 0x7fffffu) != own)) all[i].part = 0.0;
+            all[i].from += all[i].way * (thick + 2.0 * off);
+            all[i].reach = max(all[i].reach - thick - 2.0 * off, 0.0);
+        } else if (is_met) {
+            all[i].part *= why == SOLIDS ? 0.0 : 0.72;
+        }
     }
-    return part * gets_through(f, from, way, reach);
 }
 
 layout(local_size_x = 8, local_size_y = 8) in;
@@ -53,6 +68,7 @@ void main() {
         float off = texelFetch(textures[f.motion], pixel, 0).z;
         uint own = texelFetch(texture_ids[f.visible], pixel, 0).x - 1u;
         vec3 from = at + n * off;
+        Coming none = Coming(at, n, 0.0, 0.0, false), all[2] = Coming[2](none, none);
         // Each pixel goes evenly over the face of a lamp or the sun, and its neighbours start elsewhere.
         vec2 even = fract(vec2(dither(uvec2(pixel), 0u), dither(uvec2(pixel.yx) + 71u, 0u)) + float(f.number & 4095u) * vec2(0.7548776662, 0.5698402910));
         float waxy = rich_at(f, pixel).waxy;
@@ -62,7 +78,7 @@ void main() {
             sides(f.sun, a, b);
             float turn = even.x * 2.0 * PI, r = sqrt(even.y) * f.sun_size;
             vec3 way = normalize(f.sun + (a * cos(turn) + b * sin(turn)) * r);
-            sun = gets_to(f, at, n, off, way, 1000.0, dot(n, f.sun) <= 0.0, own, waxy);
+            all[0] = coming(f, at, n, off, way, 1000.0, dot(n, f.sun) <= 0.0, own);
         }
         uvec2 near = lamps_near(f, at);
         float sum = 0.0, weight = 0.0;
@@ -90,9 +106,12 @@ void main() {
             // Things right at the lamp, like its own bulb, don't hide it.
             float reach = far - max(light.size * 1.5, 0.08);
             bool is_far_side = dot(n, l) <= 0.0 && waxy > 0.0;
-            came = whole;
-            if (reach > 0.0 || is_far_side) came *= gets_to(f, at, n, off, to / far, max(reach, 0.0), is_far_side, own, waxy);
+            if (reach > 0.0 || is_far_side) all[1] = coming(f, at, n, off, to / far, max(reach, 0.0), is_far_side, own);
+            else came = whole;
         }
+        follow(f, all, off, own, waxy);
+        sun = all[0].part;
+        came += whole * all[1].part;
     }
     // The distance goes along, to tell later whether a pixel shows the same thing.
     float far = depth > 0.0 ? 1.0 / depth : 0.0;

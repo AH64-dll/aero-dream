@@ -11,21 +11,21 @@ uint ground_hash_u(ivec2 p) {
     return h ^ (h >> 16);
 }
 
-float ground_hash(vec2 p) {
-    return float(ground_hash_u(ivec2(floor(p))) & 0xffffu) / 65535.0;
-}
+// The picture with random numbers. Whoever asks for ground sets it.
+uint ground_dice = 0u;
 
 vec2 ground_hash2(ivec2 p) {
     uint h = ground_hash_u(p);
     return vec2(float(h & 0xffffu), float((h >> 16) & 0xffffu)) / 65535.0;
 }
 
-// Smooth quintic value noise from 0 to 1, and its XZ gradient.
+// Smooth quintic value noise from 0 to 1, and its XZ gradient. Its random numbers are in a picture of 512 by 512, four of them
+// in one look: working them out took most of the time of land. Matches draw.rs.
 vec3 ground_noise(vec2 p) {
     vec2 i = floor(p), f = p - i;
     vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0), du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
-    float a = ground_hash(i), b = ground_hash(i + vec2(1, 0));
-    float c = ground_hash(i + vec2(0, 1)), d = ground_hash(i + vec2(1, 1));
+    vec4 four = textureGather(sampler2D(textures[ground_dice], samplers[SMOOTH_REPEAT]), (i + 1.0) / 512.0, 0);
+    float a = four.w, b = four.z, c = four.x, d = four.y;
     float k = a - b - c + d;
     return vec3(a + (b - a) * u.x + (c - a) * u.y + k * u.x * u.y, du * (vec2(b - a, c - a) + k * u.yx));
 }
@@ -344,6 +344,7 @@ vec3 canopy_far_quick(vec4 canopy) {
 }
 
 Ground ground_far(Frame f, uint first, vec4 a, vec4 b, vec3 p, vec3 normal) {
+    ground_dice = f.dice;
     float fbm = ground_fbm(p.xz);
     float w[8];
     int kind;
@@ -430,6 +431,7 @@ float ground_micro_h(vec2 xz) {
 }
 
 Ground ground_near(Frame f, uint first, vec4 a, vec4 b, vec3 p, vec3 normal, vec3 px, vec3 py, out uint fb_pick) {
+    ground_dice = f.dice;
     float dist = distance(p, f.eye);
     float wide = max(length(px), length(py));
     float fine = clamp(1.0 - wide * 3.2, 0.0, 1.0), middle = clamp(1.0 - wide * 0.65, 0.0, 1.0);
@@ -449,9 +451,9 @@ Ground ground_near(Frame f, uint first, vec4 a, vec4 b, vec3 p, vec3 normal, vec
         sp.xz = cur;
     }
 
-    vec3 small = ground_noise(sp.xz * 5.6) * fine;
-    vec3 large = ground_noise(sp.xz * 1.2 + 31.0) * middle;
-    vec3 micro_peb = ground_noise(sp.xz * 14.5 - vec2(7.1, 3.4)) * p_fade;
+    vec3 small = fine > 0.0 ? ground_noise(sp.xz * 5.6) * fine : vec3(0);
+    vec3 large = middle > 0.0 ? ground_noise(sp.xz * 1.2 + 31.0) * middle : vec3(0);
+    vec3 micro_peb = p_fade > 0.0 ? ground_noise(sp.xz * 14.5 - vec2(7.1, 3.4)) * p_fade : vec3(0);
     float fbm = ground_fbm(sp.xz);
     float w[8];
     int kind;
@@ -494,14 +496,16 @@ Ground ground_near(Frame f, uint first, vec4 a, vec4 b, vec3 p, vec3 normal, vec
     // Angular planar rock with cracks, layers, and north/hollow moss (0-45 m; sleek granite afar).
     vec3 rock_bump = vec3(0.0);
     float s_crack = 0.0, moss_k = 0.0;
-    if (w[2] > 0.0) g.color = mix(g.color, ground_rock_detail(sp, normal, kind, fbm, dist, rock_bump, s_crack, moss_k), w[2] * 0.90);
-    bump = mix(bump, rock_bump + bump * 0.25, w[2] * 0.85);
-    vec3 macro_rk = ground_noise(sp.xz * 0.055 + vec2(11.3, -4.7));
-    vec3 crag_rk = ground_noise(mat2(0.8, 0.6, -0.6, 0.8) * (sp.xz * 0.16) + vec2(-6.4, 9.2));
-    bump -= vec3(macro_rk.y * 0.58 + crag_rk.y * 0.34, 0.0, macro_rk.z * 0.58 + crag_rk.z * 0.34) * w[2];
-    g.color *= mix(1.0, 0.82 + 0.36 * crag_rk.x, w[2] * 0.65);
-    orm.r = mix(orm.r, (0.94 - s_crack * 0.48), w[2]);
-    orm.g = mix(orm.g, mix(0.76, 0.94, moss_k), w[2] * 0.80);
+    if (w[2] > 0.0) {
+        g.color = mix(g.color, ground_rock_detail(sp, normal, kind, fbm, dist, rock_bump, s_crack, moss_k), w[2] * 0.90);
+        bump = mix(bump, rock_bump + bump * 0.25, w[2] * 0.85);
+        vec3 macro_rk = ground_noise(sp.xz * 0.055 + vec2(11.3, -4.7));
+        vec3 crag_rk = ground_noise(mat2(0.8, 0.6, -0.6, 0.8) * (sp.xz * 0.16) + vec2(-6.4, 9.2));
+        bump -= vec3(macro_rk.y * 0.58 + crag_rk.y * 0.34, 0.0, macro_rk.z * 0.58 + crag_rk.z * 0.34) * w[2];
+        g.color *= mix(1.0, 0.82 + 0.36 * crag_rk.x, w[2] * 0.65);
+        orm.r = mix(orm.r, (0.94 - s_crack * 0.48), w[2]);
+        orm.g = mix(orm.g, mix(0.76, 0.94, moss_k), w[2] * 0.80);
+    }
 
     float afar = smoothstep(18.0, 60.0, dist) * w[2];
     if (afar > 0.01) {
@@ -556,31 +560,34 @@ Ground ground_near(Frame f, uint first, vec4 a, vec4 b, vec3 p, vec3 normal, vec
 
     // Match grass ground albedo directly to mean blade color + fine micro-turf breakup.
     float grass_k = w[0] * (1.0 - w[6] * 0.85);
-    float meadow_n = ground_noise(sp.xz * 0.26 + vec2(-8.2, 4.9)).x;
-    float turf_n = ground_noise(sp.xz * 7.8 + vec2(3.3, -5.7)).x * 0.6 + ground_noise(sp.xz * 19.0).x * 0.4;
-    float dry_fleck = smoothstep(0.58, 0.82, ground_noise(sp.xz * 1.7 + vec2(-12.3, 4.5)).x);
-    vec3 blade_mean = mix(vec3(0.044, 0.078, 0.017), vec3(0.072, 0.108, 0.024), meadow_n);
-    blade_mean = mix(blade_mean, vec3(0.118, 0.096, 0.034), dry_fleck * 0.34);
-    blade_mean *= 0.84 + 0.30 * turf_n;
-    if (kind == 0 || kind == 1 || kind == 2) {
-        g.color = mix(g.color, blade_mean, grass_k * 0.78);
+    if (kind <= 2 && grass_k > 0.0) {
+        float meadow_n = ground_noise(sp.xz * 0.26 + vec2(-8.2, 4.9)).x;
+        // Seen from further away than its grain, turf is as bright as its mean.
+        float turf_n = fine > 0.0 ? mix(0.5, ground_noise(sp.xz * 7.8 + vec2(3.3, -5.7)).x * 0.6 + ground_noise(sp.xz * 19.0).x * 0.4, min(fine * 2.0, 1.0)) : 0.5;
+        float dry_fleck = smoothstep(0.58, 0.82, ground_noise(sp.xz * 1.7 + vec2(-12.3, 4.5)).x);
+        vec3 blade_mean = mix(vec3(0.044, 0.078, 0.017), vec3(0.072, 0.108, 0.024), meadow_n);
+        blade_mean = mix(blade_mean, vec3(0.118, 0.096, 0.034), dry_fleck * 0.34);
+        g.color = mix(g.color, blade_mean * (0.84 + 0.30 * turf_n), grass_k * 0.78);
     }
 
     // Silky wind-swept alpine snow.
-    vec2 sw = sp.xz + vec2(ground_noise(sp.xz * 0.017).x, ground_noise(sp.xz * 0.017 + 19.3).x) * 14.0;
-    vec3 d1 = ground_noise(sw * 0.032 + vec2(4.1, -7.3));
-    vec3 d2 = ground_noise(mat2(0.8, 0.6, -0.6, 0.8) * (sw * 0.13) + vec2(-3.2, 11.7));
-    vec3 d3 = ground_noise(sp.xz * 2.1 + vec2(7.7, -2.1)) * fine;
-    float drift = 0.94 + 0.08 * d1.x + 0.035 * (d2.x - 0.5) + 0.02 * (d3.x - 0.5);
-    vec3 snow_col = vec3(0.69, 0.78, 0.92) * drift;
-    g.color = mix(g.color, snow_col, part[0] * float(which[0] == 4u) * 0.92 + w[4] * 0.40);
-    orm.g = mix(orm.g, 0.48, w[4] * 0.85);
-    bump = mix(bump, vec3(-d1.y * 0.07 - d2.y * 0.035 - d3.y * 0.025, 0.0, -d1.z * 0.07 - d2.z * 0.035 - d3.z * 0.025), w[4] * 0.90);
+    float snows = part[0] * float(which[0] == 4u) * 0.92 + w[4] * 0.40;
+    if (snows > 0.0) {
+        vec2 sw = sp.xz + vec2(ground_noise(sp.xz * 0.017).x, ground_noise(sp.xz * 0.017 + 19.3).x) * 14.0;
+        vec3 d1 = ground_noise(sw * 0.032 + vec2(4.1, -7.3));
+        vec3 d2 = ground_noise(mat2(0.8, 0.6, -0.6, 0.8) * (sw * 0.13) + vec2(-3.2, 11.7));
+        vec3 d3 = ground_noise(sp.xz * 2.1 + vec2(7.7, -2.1)) * fine;
+        float drift = 0.94 + 0.08 * d1.x + 0.035 * (d2.x - 0.5) + 0.02 * (d3.x - 0.5);
+        vec3 snow_col = vec3(0.69, 0.78, 0.92) * drift;
+        g.color = mix(g.color, snow_col, snows);
+        orm.g = mix(orm.g, 0.48, w[4] * 0.85);
+        bump = mix(bump, vec3(-d1.y * 0.07 - d2.y * 0.035 - d3.y * 0.025, 0.0, -d1.z * 0.07 - d2.z * 0.035 - d3.z * 0.025), w[4] * 0.90);
+    }
 
     // Warm forest floor leaf litter & twigs so dappled sunbeams glow warmly inside closed woods.
     vec4 canopy = sample_canopy(f, first, p);
     float soil_mask = smoothstep(0.56, 0.78, large.x * 0.62 + small.x * 0.38);
-    float twig_n = smoothstep(0.84, 0.93, ground_noise(sp.xz * 10.5 + vec2(4.4, -8.1)).x) * p_fade;
+    float twig_n = p_fade > 0.0 ? smoothstep(0.84, 0.93, ground_noise(sp.xz * 10.5 + vec2(4.4, -8.1)).x) * p_fade : 0.0;
     float litter_k = clamp(canopy.r * 0.78 + soil_mask * 0.38 * p_fade, 0.0, 1.0) * grass_k;
     vec3 leaf_litter = mix(vec3(0.082, 0.052, 0.025), vec3(0.155, 0.098, 0.046), small.x);
     leaf_litter = mix(leaf_litter, vec3(0.225, 0.172, 0.105), twig_n * 0.72);
@@ -591,10 +598,11 @@ Ground ground_near(Frame f, uint first, vec4 a, vec4 b, vec3 p, vec3 normal, vec
     bump -= vec3(micro_peb.y, 0.0, micro_peb.z) * (0.28 * p_fade * (1.0 - w[4]));
 
     // Canyon desert wash grit & caprock sandstone mottling.
-    float wash = ground_noise(sp.xz * 0.045 + vec2(2.3, -6.1)).x * float(kind == 3);
-    float grit = ground_noise(sp.xz * 0.38 - vec2(4.7, 9.2)).x * float(kind == 3);
-    g.color = mix(g.color, g.color * vec3(0.84, 0.69, 0.58), smoothstep(0.42, 0.80, wash) * (w[3] + w[1] * 0.65) * 0.60);
-    g.color = mix(g.color, g.color * vec3(1.12, 1.04, 0.92), smoothstep(0.60, 0.88, grit) * (w[1] + w[3]) * 0.45);
+    if (kind == 3) {
+        float wash = ground_noise(sp.xz * 0.045 + vec2(2.3, -6.1)).x, grit = ground_noise(sp.xz * 0.38 - vec2(4.7, 9.2)).x;
+        g.color = mix(g.color, g.color * vec3(0.84, 0.69, 0.58), smoothstep(0.42, 0.80, wash) * (w[3] + w[1] * 0.65) * 0.60);
+        g.color = mix(g.color, g.color * vec3(1.12, 1.04, 0.92), smoothstep(0.60, 0.88, grit) * (w[1] + w[3]) * 0.45);
+    }
 
     // Smooth canopy transition beyond ~340 m (matches impostor far fade 380..560 m).
     float canopy_blend = smoothstep(340.0, 520.0, dist) * smoothstep(0.10, 0.48, canopy.r) * (1.0 - w[4]);

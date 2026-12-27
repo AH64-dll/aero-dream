@@ -6,6 +6,7 @@
 #include "render/around.glsl"
 #define SOLID 4u
 #include "render/trace.glsl"
+#include "render/known.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(push_constant, scalar) uniform Push { Frame frame; uint came; uint lean; } push;
 
@@ -41,7 +42,8 @@ void main() {
     Hit hit;
     if (trace(f, from, way, 300.0, hit)) {
         Found p = found(f, hit, from, way);
-        came = p.is_back ? vec3(0) : lit(f, p, way, seed, chance(seed) < 0.1);
+        came = vec3(0);
+        if (!p.is_back) known_light(f, p, way, uint(small.x) | uint(small.y) << 16, seed, came);
     } else {
         came = sky_seen(f, way, 3.0);
     }

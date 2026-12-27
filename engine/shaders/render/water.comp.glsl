@@ -117,10 +117,45 @@ float intersect_water(Water w, vec3 from, vec3 way, float max_t, bool underwater
     return -1.0;
 }
 
-vec3 ambient_light(Frame f, vec3 at, vec3 n, uint seed) {
-    Around known = around(f, at, n, n, false, chance(seed));
-    if (known.known > 0.0) return arrives(known.r, known.g, known.b, n);
-    return (sky_at(f, n, 5.0) * 0.6 + sky_at(f, normalize(n + vec3(0, 0.6, 0)), 5.0) * 0.4);
+// Light from everywhere hardly changes over 8x8 pixels, so they share it, and all help to find out: each asks one probe.
+shared uint tile_first;
+shared vec3 tile_at, tile_light;
+shared vec4 tile_probes[32][3];
+shared float tile_known[32];
+
+// Every worker comes here, those without water with `wants` false. `at` is where it wants to know the light from above.
+void share_light(Frame f, bool wants, vec3 at) {
+    const vec3 up = vec3(0, 1, 0);
+    uint me = gl_LocalInvocationIndex;
+    if (me == 0u) tile_first = 64u;
+    barrier();
+    if (wants) atomicMin(tile_first, me);
+    barrier();
+    if (tile_first == me) tile_at = at;
+    barrier();
+    if (me < 32u) {
+        Around one = Around(vec4(0), vec4(0), vec4(0), 0.0);
+        uint grid = me / 8u;
+        vec3 lifted;
+        if (tile_first < 64u && f.rays != 0ul && around_inside(f, grid, tile_at, up, up, lifted) > 0.5) one = around_one(f, grid, me % 8u, tile_at, up, lifted, false);
+        tile_probes[me][0] = one.r; tile_probes[me][1] = one.g; tile_probes[me][2] = one.b;
+        tile_known[me] = one.known;
+    }
+    barrier();
+    if (me == 0u && tile_first < 64u) {
+        Around all = Around(vec4(0), vec4(0), vec4(0), 0.0);
+        for (uint grid = 0u; grid < 4u; grid++) {
+            Around sum = Around(vec4(0), vec4(0), vec4(0), 0.0);
+            for (uint i = grid * 8u; i < grid * 8u + 8u; i++) sum = around_sum(sum, Around(tile_probes[i][0], tile_probes[i][1], tile_probes[i][2], tile_known[i]));
+            sum = around_mean(sum);
+            vec3 lifted;
+            // The last steps of a grid mix with the next.
+            float part = sum.known * (1.0 - all.known) * clamp((around_inside(f, grid, tile_at, up, up, lifted) - 0.5) * 0.5, 0.001, 1.0);
+            all = around_sum(all, Around(sum.r * part, sum.g * part, sum.b * part, part));
+        }
+        tile_light = all.known > 0.0 ? arrives(all.r / all.known, all.g / all.known, all.b / all.known, up) : sky_at(f, up, 5.0);
+    }
+    barrier();
 }
 
 // What a path through water still needs: light from one ray. All paths share a single place that follows it, because
@@ -169,40 +204,39 @@ float sun_visibility(Frame f, vec3 at, uvec2 pixel) {
 // How many steps the bent way under water is followed.
 const int BENT_STEPS = 8;
 
-// Where the point after `t` metres of the bent way is in the picture.
-vec2 bent_uv(Frame f, vec3 at, vec3 way, vec3 bends, float t) {
-    vec4 clip = f.matrix * vec4(at + way * t + bends * min(t * 0.45, 1.8), 1.0);
-    return clip.xy / max(clip.w, 1e-5) * 0.5 + 0.5;
-}
+// The bent way in the picture, which is a sum there too. `depths` says how far away a depth is.
+struct Bent { vec4 start, along, bends; vec2 depths; float surface_t; };
 
-// How far that point is behind what the picture shows there. What stands before the water doesn't count.
-float bent_gap(Frame f, vec3 at, vec3 way, vec3 bends, float t, vec3 from, float surface_t) {
-    vec2 to = bent_uv(f, at, way, bends, t);
-    ivec2 px = clamp(ivec2(to * f.size), ivec2(0), ivec2(f.size) - 1);
-    float d = texelFetch(textures[f.depth], px, 0).r;
+vec4 bent_clip(Bent b, float t) { return b.start + b.along * t + b.bends * min(t * 0.45, 1.8); }
+vec2 bent_uv(vec4 clip) { return clip.xy / max(clip.w, 1e-5) * 0.5 + 0.5; }
+
+// How far the point after `t` metres is behind what the picture shows there. What stands before the water doesn't count.
+float bent_gap(Frame f, Bent b, float t) {
+    vec4 clip = bent_clip(b, t);
+    float d = texelFetch(textures[f.depth], clamp(ivec2(bent_uv(clip) * f.size), ivec2(0), ivec2(f.size) - 1), 0).r;
     if (d <= 0.0) return -1.0;
-    float seen = distance(world_at(f, (vec2(px) + 0.5) / f.size, d), from);
-    if (seen < surface_t + 0.01) return 1e6;
-    return distance(at + way * t + bends * min(t * 0.45, 1.8), from) - seen;
+    bool is_flat = f.flat_height > 0.0;
+    float seen = is_flat ? (1.0 - d) * b.depths.x : b.depths.x / d, own = is_flat ? (1.0 - clip.z) * b.depths.x : clip.w * b.depths.y;
+    return seen < b.surface_t + 0.01 ? 1e6 : own - seen;
 }
 
 // Follows the bent way until something is in front of it. `clear_to` is how far it was in sight.
-bool bent_hit(Frame f, vec3 at, vec3 way, vec3 bends, float longest, vec3 from, float surface_t, out float clear_to, out bool is_lost) {
+bool bent_hit(Frame f, Bent b, float longest, out float clear_to, out bool is_lost) {
     float before = 0.0, now = 0.0;
     clear_to = 0.0;
     is_lost = false;
     for (int i = 1; i <= BENT_STEPS; i++) {
         float part = float(i) / float(BENT_STEPS);
         now = longest * part * part;
-        float gap = bent_gap(f, at, way, bends, now, from, surface_t);
+        float gap = bent_gap(f, b, now);
         if (gap > 0.0 && gap < 0.35 + (now - before)) {
             float lo = before, hi = now;
             for (int k = 0; k < 5; k++) {
                 float mid = (lo + hi) * 0.5;
-                if (bent_gap(f, at, way, bends, mid, from, surface_t) > 0.0) hi = mid; else lo = mid;
+                if (bent_gap(f, b, mid) > 0.0) hi = mid; else lo = mid;
             }
             // Where the picture jumps from one thing to another, the way went by behind the nearer one.
-            float over = bent_gap(f, at, way, bends, hi, from, surface_t);
+            float over = bent_gap(f, b, hi);
             if (over < 0.02 + (hi - lo) * 1.5) {
                 clear_to = hi;
                 is_lost = false;
@@ -245,7 +279,7 @@ void put(Frame f, ivec2 pixel, vec3 seen, vec3 from, vec3 way, float surface_t, 
             leans *= sign(dot(f.matrix * vec4(up, 0), vec4(0, 1, 0, 0))) * vec2(0, 1) + vec2(1, 0);
             vec3 n = normalize(right * leans.x + up * leans.y - way * max(wide, 1e-4) * 0.6);
             float sun = sun_visibility(f, at, uvec2(pixel)) * cloud_shade(f, at);
-            vec3 amb = ambient_light(f, at, vec3(0, 1, 0), seed);
+            vec3 amb = tile_light;
             // Thick clear water only bends and mirrors what is there. Drops throw light on, most of all forwards.
             float clear = 1.0 - exp(-all.x * (1.0 - white) * 60.0), cover = 1.0 - exp(-all.x * white * 14.0);
             float mirrors = 0.04 + 0.96 * pow(1.0 - max(dot(n, -way), 0.0), 4.0);
@@ -267,12 +301,11 @@ void put(Frame f, ivec2 pixel, vec3 seen, vec3 from, vec3 way, float surface_t, 
     imageStore(images[push.to], pixel, vec4(min(seen, vec3(6e4)), 1.0));
 }
 
-void main() {
-    Frame f = push.frame;
-    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-    if (any(greaterThanEqual(pixel, ivec2(f.size)))) return;
+// What a pixel looks at: something solid `reach` metres away at `scene_at`, or water `best_t` metres away.
+struct View { vec2 uv; bool is_sky; vec3 scene_at; vec3 from; vec3 way; float reach; int under_idx; int best_idx; float best_t; bool best_side; };
+
+View view_at(Frame f, ivec2 pixel) {
     vec2 uv = (vec2(pixel) + 0.5) / f.size;
-    vec3 behind = texelFetch(textures[push.behind], pixel, 0).rgb;
     float depth = texelFetch(textures[f.depth], pixel, 0).r;
     bool is_sky = depth <= 0.0;
 
@@ -289,7 +322,7 @@ void main() {
         way = normalize(far_pt - from);
     }
 
-    // Check if the camera is submerged inside any water volume.
+    // Whether the eye is under water.
     int under_idx = -1;
     for (uint i = 0u; i < push.count; i++) {
         Water w = push.waters.at[i];
@@ -302,6 +335,30 @@ void main() {
         }
     }
 
+    // Otherwise the closest water before anything solid.
+    int best_idx = -1;
+    float best_t = reach;
+    bool best_side = false;
+    if (under_idx < 0) {
+        for (uint i = 0u; i < push.count; i++) {
+            bool side = false;
+            float t = intersect_water(push.waters.at[i], from, way, best_t, false, side);
+            if (t > 0.0 && t < best_t) {
+                best_t = t;
+                best_idx = int(i);
+                best_side = side;
+            }
+        }
+    }
+    return View(uv, is_sky, scene_at, from, way, reach, under_idx, best_idx, best_t, best_side);
+}
+
+void shade(Frame f, ivec2 pixel, View view) {
+    vec2 uv = view.uv;
+    vec3 scene_at = view.scene_at, from = view.from, way = view.way, behind = texelFetch(textures[push.behind], pixel, 0).rgb;
+    float reach = view.reach, best_t = view.best_t;
+    bool is_sky = view.is_sky, best_side = view.best_side;
+    int under_idx = view.under_idx, best_idx = view.best_idx;
     uint seed = stir(uint(pixel.x) + uint(pixel.y) * 8192u) ^ stir(f.number * 9781u + 13u);
 
     Rest rest = Rest(vec3(0), vec3(0), from, way, 0.0);
@@ -314,7 +371,7 @@ void main() {
         bool is_side = false;
         float hit_t = intersect_water(w, from, way, reach, true, is_side);
         vec3 absorb = water_absorb(w);
-        vec3 amb = ambient_light(f, from, vec3(0, 1, 0), seed);
+        vec3 amb = tile_light;
         vec3 scatter = w.color * (amb * 0.9 + f.sun_color * smoothstep(-0.05, 0.1, f.sun.y) * 0.12);
         if (hit_t > 0.0 && hit_t < reach) {
             // Looking up at the underside of the water surface.
@@ -376,20 +433,6 @@ void main() {
             rest.base = col * tr + scatter * (1.0 - tr);
         }
     } else {
-
-    // Above water: find the closest water surface intersection in front of opaque geometry.
-    int best_idx = -1;
-    float best_t = reach;
-    bool best_side = false;
-    for (uint i = 0u; i < push.count; i++) {
-        bool side = false;
-        float t = intersect_water(push.waters.at[i], from, way, best_t, false, side);
-        if (t > 0.0 && t < best_t) {
-            best_t = t;
-            best_idx = int(i);
-            best_side = side;
-        }
-    }
 
     if (best_idx < 0) {
         // Sand that a wave has just left is dark.
@@ -480,21 +523,30 @@ void main() {
         vec2 inside = min(uv, 1.0 - uv);
         vec3 bends = (refr_dir - way) * smoothstep(0.0, 0.18, min(inside.x, inside.y));
         float clear_to = 0.0;
-        bool is_lost, is_hit = bent_hit(f, at, way, bends, longest, from, best_t, clear_to, is_lost);
-        if (is_lost || bent_gap(f, at, way, bends * 2.0, clear_to, from, best_t) > 1e5) {
+        Bent b = Bent(f.matrix * vec4(at, 1), f.matrix * vec4(way, 0), f.matrix * vec4(bends, 0), vec2(0), best_t);
+        // Along this way, metres from the eye are always as many times those straight ahead.
+        float slant = best_t / max(b.start.w, 1e-5);
+        b.depths = f.flat_height > 0.0 ? vec2(1.0 / length(vec3(f.matrix[0].z, f.matrix[1].z, f.matrix[2].z))) : vec2(f.near * slant, slant);
+        vec4 whole = b.bends;
+        bool is_lost, is_hit = bent_hit(f, b, longest, clear_to, is_lost);
+        b.bends = whole * 2.0;
+        bool is_near = is_lost || bent_gap(f, b, clear_to) > 1e5;
+        b.bends = whole;
+        if (is_near) {
             // Behind what stands before the water, such as the near edge of a pool, the picture knows nothing. Towards it
             // everything bends less and less: half as much as would just stay in sight.
             float lo = 0.0, hi = 2.0;
             for (int k = 0; k < 6; k++) {
                 float mid = (lo + hi) * 0.5;
-                bent_hit(f, at, way, bends * mid, longest, from, best_t, clear_to, is_lost);
+                b.bends = whole * mid;
+                bent_hit(f, b, longest, clear_to, is_lost);
                 if (is_lost) hi = mid; else lo = mid;
             }
-            bends *= min(hi * 0.5, 1.0);
-            is_hit = bent_hit(f, at, way, bends, longest, from, best_t, clear_to, is_lost);
+            b.bends = whole * min(hi * 0.5, 1.0);
+            is_hit = bent_hit(f, b, longest, clear_to, is_lost);
         }
         if (is_hit || clear_to > 0.0) {
-            vec2 to = bent_uv(f, at, way, bends, clear_to);
+            vec2 to = bent_uv(bent_clip(b, clear_to));
             ivec2 rpx = clamp(ivec2(to * f.size), ivec2(0), ivec2(f.size) - 1);
             float rd = texelFetch(textures[f.depth], rpx, 0).r;
             vec3 rat = rd > 0.0 ? world_at(f, (vec2(rpx) + 0.5) / f.size, rd) : vec3(0);
@@ -535,7 +587,7 @@ void main() {
 
     // Beer-Lambert depth absorption and underwater volume scattering.
     float sun_vis = sun_visibility(f, at + vec3(0, 0.025, 0), uvec2(pixel));
-    vec3 amb = ambient_light(f, at + vec3(0, 0.05, 0), vec3(0, 1, 0), seed);
+    vec3 amb = tile_light;
     vec3 absorb = water_absorb(w);
     vec3 tr = exp(-absorb * water_path);
     vec3 scatter = w.color * (amb * 0.85 + f.sun_color * sun_vis * 0.22);
@@ -634,4 +686,24 @@ void main() {
         seen += rest.take * trace_reflection(f, rest.from, rest.way, reaches, rest.rough, inside_absorb, inside_murk, seed);
     }
     put(f, pixel, seen, from, way, surface_t, seed);
+}
+
+void main() {
+    Frame f = push.frame;
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    bool is_shown = all(lessThan(pixel, ivec2(f.size))), wants = false;
+    View view;
+    vec3 at = f.eye;
+    if (is_shown) {
+        view = view_at(f, pixel);
+        wants = view.under_idx >= 0 || view.best_idx >= 0;
+        if (view.best_idx >= 0) at = view.from + view.way * view.best_t + vec3(0, 0.05, 0);
+        if (push.spray != 0u && !wants) {
+            vec4 drops = flying(pixel);
+            wants = drops.x > 1e-5;
+            if (wants) at = world_at(f, view.uv, drops.z / drops.x);
+        }
+    }
+    share_light(f, wants, at);
+    if (is_shown) shade(f, pixel, view);
 }

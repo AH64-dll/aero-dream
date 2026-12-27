@@ -18,7 +18,7 @@ Steps 0 to 8 are built and run, in about 205,000 lines of our own in 35 crates. 
 | 7 | 2D, 2.5D, navigation, streaming | Three tiny games | scenes of each kind run as tests. They are scenes, not games |
 | 8 | Replace borrowed parts | Same results | met: shader compiler, windows on Wayland, sound output, codecs, fonts, hashes. X11 still goes through SDL |
 
-Milliseconds of the GPU in the test scenes while somebody plays them, every one with ray-traced light: RTX 4050 at 1920x1080 4 to 13, Radeon 760M at 960x540 5.4 to 12, and 24 in `hills` (a forest with a meadow). `look rate=60` draws fewer pixels where that isn't enough, and then half of the rays.
+Milliseconds of the GPU in the test scenes while somebody plays them, every one with ray-traced light: RTX 4050 at 1920x1080 4 to 10, Radeon 760M at 960x540 5 to 10, and 17 in `hills` (a forest with a meadow). `look rate=60` draws fewer pixels where that isn't enough, and then half of the rays.
 
 ### Measured against Godot 4.8
 

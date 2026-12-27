@@ -33,7 +33,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const COMPUTE: [&str; 56] = [
+const COMPUTE: [&str; 58] = [
     "render/weather.comp",
     "render/fall.comp",
     "render/above.comp",
@@ -71,6 +71,8 @@ const COMPUTE: [&str; 56] = [
     "render/lamps.comp",
     "render/probe_pick.comp",
     "render/probe_trace.comp",
+    "render/probe_join.comp",
+    "render/asked.comp",
     "render/cull.comp",
     "render/pyramid.comp",
     "render/surface.comp",
@@ -141,6 +143,8 @@ pub struct Renderer {
     pub overlay: Option<crate::overlay::UiOverlay>,
     letters: Letters,
     white: Image,
+    /// 512 by 512 random numbers, see ground.glsl.
+    dice: Image,
     effects: Effects,
     airs: crate::air::Airs,
     waters: crate::water::Waters,
@@ -182,6 +186,22 @@ struct DrawPush {
 struct To<const N: usize> {
     frame: u64,
     to: [u32; N],
+}
+
+/// A number that looks like chance.
+fn stirred(i: u32) -> u32 {
+    let mut h = i.wrapping_add(1).wrapping_mul(0x9e37_79b1);
+    h = (h ^ (h >> 15)).wrapping_mul(0x85eb_ca6b);
+    h = (h ^ (h >> 13)).wrapping_mul(0xc2b2_ae35);
+    h ^ (h >> 16)
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct AskedPush {
+    frame: u64,
+    probes: u64,
+    to: [u32; 2],
 }
 
 #[repr(C)]
@@ -283,6 +303,7 @@ impl Renderer {
             overlay.destroy(gpu);
         }
         gpu.destroy_image(&self.white);
+        gpu.destroy_image(&self.dice);
         self.rays.destroy(gpu);
         self.skies.destroy(gpu);
         gpu.destroy_image(&self.shadows);
@@ -307,9 +328,14 @@ impl Renderer {
         let shadows =
             gpu.image(&ImageDesc { width: 4096, height: 4096, format: Format::Depth, target: true, ..Default::default() })?;
         let white = gpu.image(&ImageDesc { width: 1, height: 1, ..Default::default() })?;
-        gpu.now(|c| c.write_image(&white, 0, 0, &[255; 4]))?;
+        let dice = gpu.image(&ImageDesc { width: 512, height: 512, format: Format::R8, ..Default::default() })?;
+        let thrown: Vec<u8> = (0..512 * 512).map(|i: u32| (stirred(i) >> 24) as u8).collect();
+        gpu.now(|c| {
+            c.write_image(&white, 0, 0, &[255; 4])?;
+            c.write_image(&dice, 0, 0, &thrown)
+        })?;
         let (letters, effects) = (Letters::new(gpu)?, Effects::new(gpu)?);
-        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, effects, airs: Default::default(), waters: Default::default(), weather: Default::default(), grounds: Default::default(), plants: Plants::default(), soft: Default::default(), plant_atlases: None, impostor_atlas: None, foliage_pixels: None, painting: Default::default(), baking: Default::default(), has_effects: false, library: Default::default(), waits: true, spares: false, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), poses: Default::default(), book, lists: None, skies, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
+        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, dice, effects, airs: Default::default(), waters: Default::default(), weather: Default::default(), grounds: Default::default(), plants: Plants::default(), soft: Default::default(), plant_atlases: None, impostor_atlas: None, foliage_pixels: None, painting: Default::default(), baking: Default::default(), has_effects: false, library: Default::default(), waits: true, spares: false, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), poses: Default::default(), book, lists: None, skies, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
     }
 
     /// What is left of broken trees.
@@ -954,6 +980,10 @@ impl Renderer {
             probes: targets.probes.lights.address,
             spans: targets.probes.spans.address,
             wanted: targets.probes.wanted.address,
+            known: targets.probes.known.address,
+            asks: targets.probes.asks.address,
+            most_asks: targets.probes.most_asks,
+            dice: self.dice.texture,
             size_before: Vec2::new(targets.size_before[0] as f32, targets.size_before[1] as f32),
             traced: TracedImages { lamps: lamps[0], lamps_whole: lamps[1], fog: if has_fog { targets.fog[2].texture } else { 0 }, gathered: if rays != 0 { targets.gathered[4][0].texture } else { 0 }, mirror: if rays != 0 { targets.mirror[1 + this].texture } else { 0 }, gathered_lean: targets.gathered[4][1].texture, sun_seen: if rays != 0 { targets.sun_seen[1 + this].texture } else { 0 }, cloud_shade: self.skies.shade(&sky) },
             airs: air.list,
@@ -1082,7 +1112,18 @@ impl Renderer {
             let (gather, calm) = (get("render/gather.comp")?, get("render/gather_calm.comp")?);
             let ([a, b], [old_a, old_b], [to_a, to_b]) = (targets.gathered[0], targets.gathered[1 + last], targets.gathered[1 + this]);
             let half = targets.size.map(|n| n.div_ceil(2));
+            let (asked, join) = (get("render/asked.comp")?, get("render/probe_join.comp")?);
+            let is_slow = !c.gpu.is_fast && !self.waits;
+            let probes = &targets.probes;
+            c.zone("probes", |c| {
+                probes.choose(c, &pick, frame, self.spares, is_slow);
+                c.dispatch_indirect(&trace, &probes.push(frame), &probes.picked, 0);
+            });
             c.zone("gather", |c| c.dispatch(&gather, &To { frame, to: [a.storage, b.storage] }, raying(half)));
+            c.barrier(from, to | Commands::INDIRECT);
+            c.zone("asked", |c| c.dispatch_indirect(&asked, &AskedPush { frame, probes: probes.came.address, to: [a.storage, b.storage] }, &probes.asks, 0));
+            c.barrier(from, to);
+            c.zone("probes join", |c| c.dispatch_indirect(&join, &probes.push(frame), &probes.picked, 0));
             let half = groups(half);
             c.barrier(from, to);
             c.zone("gather calm", |c| c.dispatch(&calm, &To { frame, to: [a.texture, b.texture, old_a.texture, old_b.texture, to_a.storage, to_b.storage] }, half));
@@ -1111,8 +1152,6 @@ impl Renderer {
                 let [raw, old, new] = [targets.mirror[0].texture, targets.mirror[1 + last].texture, targets.mirror[1 + this].storage];
                 c.dispatch(&calm, &To { frame, to: [raw, old, targets.lamps_calm[last][0].texture, new] }, small);
             });
-            let is_slow = !c.gpu.is_fast && !self.waits;
-            c.zone("probes", |c| targets.probes.refresh(c, &pick, &trace, frame, self.spares, is_slow));
         }
         c.barrier(from, to);
         if air.count > 0 {

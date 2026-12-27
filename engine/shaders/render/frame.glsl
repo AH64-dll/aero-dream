@@ -132,6 +132,14 @@ struct Probe {
 };
 layout(buffer_reference, scalar) buffer Probes { Probe at[]; };
 
+// What light arrives at a surface that rays meet, see known.glsl.
+struct Known {
+    uint key;           // of its place in the world, or 0
+    uint light[2];      // four 16-bit numbers: a colour, and how much of the sun gets here
+    uint when;          // the last frame in which it was asked for anew, and in the low 8 bits how often
+};
+layout(buffer_reference, scalar) buffer Knowns { Known at[]; };
+
 // How bright the picture is, for exposure.
 layout(buffer_reference, scalar) buffer Meter { float light; float pad[3]; };
 
@@ -199,6 +207,10 @@ layout(buffer_reference, scalar) readonly buffer Frame {
     Probes probes;
     Counters spans;     // 64 for each probe: how far things are around it, and the square of that
     Counters wanted;    // for each probe the last frame in which somebody asked for it
+    Knowns known;
+    uint64_t asks;      // see known.glsl
+    uint most_asks;
+    uint dice;          // random numbers for land, see ground.glsl
     uint lamps;
     uint lamps_whole;
     uint mirror;

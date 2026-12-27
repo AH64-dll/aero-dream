@@ -84,49 +84,59 @@ vec2 probe_span(Frame f, uint number, vec3 way) {
 // The mean and lean of each colour, and how much is known, from 0.
 struct Around { vec4 r, g, b; float known; };
 
-// Light around a point from one grid.
-Around around_in(Frame f, uint grid, vec3 at, vec3 n, vec3 lifted, bool asks) {
+// What one of the eight probes around a point says, times how much it counts, which is `known`.
+Around around_one(Frame f, uint grid, uint i, vec3 at, vec3 n, vec3 lifted, bool asks) {
     float gap = probe_gap(grid);
     vec3 where = lifted / gap - PROBE_SHIFT;
-    ivec3 base = ivec3(floor(where));
+    ivec3 base = ivec3(floor(where)), step = ivec3(i & 1u, (i >> 1) & 1u, (i >> 2) & 1u), cell = base + step;
     vec3 share = where - vec3(base);
-    vec4 r = vec4(0), g = vec4(0), b = vec4(0);
-    float sum = 0.0;
-    for (int i = 0; i < 8; i++) {
-        ivec3 step = ivec3(i & 1, (i >> 1) & 1, (i >> 2) & 1), cell = base + step;
-        uint number = probe_number(grid, cell);
-        if (asks) f.wanted.at[number] = f.number;
-        Probe p = f.probes.at[number];
-        if (p.key != probe_key(cell) || (p.place >> 24) == 0u || (p.place >> 24) == 255u) continue;
-        vec3 from = probe_place(grid, cell, p.place);
-        vec3 three = mix(1.0 - share, share, vec3(step));
-        float w = 1.0;
-        // Those behind the surface count little.
-        vec3 to = from - at;
-        float facing = dot(normalize(to), n) * 0.5 + 0.5;
-        w = facing * facing + 0.1;
-        // Those that can't see this point, as far as they know, count nothing.
-        vec3 off = lifted - from;
-        float far = length(off);
-        vec2 known = probe_span(f, number, off / max(far, 1e-4));
-        // In corners, what is near the direction is nearer than the corner itself.
-        float over = far * 0.88 - known.x - 0.05 * gap;
-        if (over > 0.0) {
-            float vary = abs(known.y - known.x * known.x) + 0.0004 * gap * gap;
-            float seen = vary / (vary + over * over);
-            w *= max(seen * seen * seen, 0.0);
-        }
-        w = max(w, 1e-6);
-        // Nearly nothing becomes nothing, but smoothly.
-        if (w < 0.2) w *= w * w * 25.0;
-        w *= max(three.x * three.y * three.z, 0.001);
-        vec4 one_r, one_g, one_b;
-        probe_light(p, one_r, one_g, one_b);
-        r += one_r * w; g += one_g * w; b += one_b * w;
-        sum += w;
+    uint number = probe_number(grid, cell);
+    if (asks) f.wanted.at[number] = f.number;
+    Probe p = f.probes.at[number];
+    if (p.key != probe_key(cell) || (p.place >> 24) == 0u || (p.place >> 24) == 255u) return Around(vec4(0), vec4(0), vec4(0), 0.0);
+    vec3 from = probe_place(grid, cell, p.place), three = mix(1.0 - share, share, vec3(step));
+    // Those behind the surface count little.
+    float facing = dot(normalize(from - at), n) * 0.5 + 0.5, w = facing * facing + 0.1;
+    // Those that can't see this point, as far as they know, count nothing.
+    vec3 off = lifted - from;
+    float far = length(off);
+    vec2 known = probe_span(f, number, off / max(far, 1e-4));
+    // In corners, what is near the direction is nearer than the corner itself.
+    float over = far * 0.88 - known.x - 0.05 * gap;
+    if (over > 0.0) {
+        float vary = abs(known.y - known.x * known.x) + 0.0004 * gap * gap;
+        float seen = vary / (vary + over * over);
+        w *= max(seen * seen * seen, 0.0);
     }
-    if (sum <= 1e-20) return Around(vec4(0), vec4(0), vec4(0), 0.0);
-    return Around(r / sum, g / sum, b / sum, clamp(sum * 100.0, 1e-4, 1.0));
+    w = max(w, 1e-6);
+    // Nearly nothing becomes nothing, but smoothly.
+    if (w < 0.2) w *= w * w * 25.0;
+    w *= max(three.x * three.y * three.z, 0.001);
+    vec4 r, g, b;
+    probe_light(p, r, g, b);
+    return Around(r * w, g * w, b * w, w);
+}
+
+Around around_sum(Around all, Around one) { return Around(all.r + one.r, all.g + one.g, all.b + one.b, all.known + one.known); }
+Around around_mean(Around sum) {
+    if (sum.known <= 1e-20) return Around(vec4(0), vec4(0), vec4(0), 0.0);
+    return Around(sum.r / sum.known, sum.g / sum.known, sum.b / sum.known, clamp(sum.known * 100.0, 1e-4, 1.0));
+}
+
+// Light around a point from one grid.
+Around around_in(Frame f, uint grid, vec3 at, vec3 n, vec3 lifted, bool asks) {
+    Around sum = Around(vec4(0), vec4(0), vec4(0), 0.0);
+    for (uint i = 0u; i < 8u; i++) sum = around_sum(sum, around_one(f, grid, i, at, n, lifted, asks));
+    return around_mean(sum);
+}
+
+// How many of its probes' steps a point is inside of a grid, and where around it light is looked for.
+float around_inside(Frame f, uint grid, vec3 at, vec3 n, vec3 v, out vec3 lifted) {
+    float gap = probe_gap(grid);
+    lifted = at + (n * 0.25 + v * 0.1) * gap * (grid == 0u ? 1.0 : 0.7);
+    vec3 where = lifted / gap - PROBE_SHIFT, corner = vec3(probe_corner(f, grid));
+    vec3 inside = min(where - corner, corner + vec3(PROBES - 1) - where);
+    return min(inside.x, min(inside.y, inside.z));
 }
 
 // Light around a point of a surface from everywhere but lamps and the sun. Ask `arrives` how much comes from where.
@@ -134,11 +144,8 @@ Around around(Frame f, vec3 at, vec3 n, vec3 v, bool asks, float turned) {
     Around all = Around(vec4(0), vec4(0), vec4(0), 0.0);
     if (f.rays == 0ul) return all;
     for (uint grid = 0u; grid < 4u; grid++) {
-        float gap = probe_gap(grid);
-        vec3 lifted = at + (n * 0.25 + v * 0.1) * gap * (grid == 0u ? 1.0 : 0.7);
-        vec3 where = lifted / gap - PROBE_SHIFT;
-        vec3 inside = min(where - vec3(probe_corner(f, grid)), vec3(probe_corner(f, grid) + PROBES - 1) - where);
-        float edge = min(inside.x, min(inside.y, inside.z));
+        vec3 lifted;
+        float edge = around_inside(f, grid, at, n, v, lifted);
         // The last steps of a grid mix with the next.
         if (edge < 0.5 + 2.0 * turned) continue;
         Around one = around_in(f, grid, at, n, lifted, asks);

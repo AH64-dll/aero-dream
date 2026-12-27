@@ -120,7 +120,7 @@ impl Targets {
         let output = gpu.image(&ImageDesc { target: true, ..full })?;
         let meter = gpu.buffer(16, Memory::Gpu)?;
         let picked = gpu.buffer(16 + 4 * size[0] as u64 * size[1] as u64, Memory::Gpu)?;
-        let probes = crate::probes::Probes::new(gpu)?;
+        let probes = crate::probes::Probes::new(gpu, size[0].div_ceil(2) * size[1].div_ceil(2))?;
         Ok(Targets {
             lamps,
             lamps_calm,

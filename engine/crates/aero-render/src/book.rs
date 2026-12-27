@@ -37,7 +37,7 @@ pub struct Book {
 }
 
 /// Left out on GPUs that can't trace rays.
-pub const NEEDS_RAYS: [&str; 5] = ["render/above.comp", "render/mirror.comp", "render/gather.comp", "render/lamps.comp", "render/probe_trace.comp"];
+pub const NEEDS_RAYS: [&str; 6] = ["render/asked.comp", "render/above.comp", "render/mirror.comp", "render/gather.comp", "render/lamps.comp", "render/probe_trace.comp"];
 
 fn stage(name: &str) -> Result<(aero_shader::Stage, Stage)> {
     Ok(match name.rsplit('.').next() {

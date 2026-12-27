@@ -1,6 +1,6 @@
 ---
 name: vulkan-assets
-description: Trace GLB and PNG data from a live Aero world to a validated Vulkan capture.
+description: Trace GLB and PNG data from a live Aero world to a validated Vulkan capture, and make a render pass faster by measuring it while the game runs.
 ---
 # Verify a live asset change
 
@@ -59,3 +59,23 @@ scripts/check-animation.sh integrated
 - Compare captured PNGs within one device after load and replay. An exact world match can still
   hide rendering races. Exposure gets its own dispatch and a compute barrier before tone mapping.
   Cross-device rounding differences are expected.
+
+## Make a pass faster
+
+Shaders reload while a game runs, so measure by cutting things out, not by guessing. Start `aero-run GAME --hidden --no-guard
+--gpu integrated --size 960x540`, then `aero live GAME try player -- "play wait 2s"` and `aero live GAME try builder -- perf`.
+Change one line of a shader (`if (false)` around a part), measure, put it back, and do the next. Both GPUs, always: what helps
+one can hurt the other. A struct in frame.glsl or a push constant belongs to Rust too: rebuild before you start a game again,
+or an old program reads new shaders and hangs the GPU.
+
+What this showed, on an RTX 4050 and a Radeon 760M:
+
+- **One kind of ray in a program.** Gathering light took 2.8 ms with a second ray to the sun in it and 0.6 without. What needs
+  another ray goes on a list (`known.glsl`), and a second program works the list off (`asked.comp.glsl`): 0.2 ms.
+- **One place that follows rays.** Five inlined loops in `lamps.comp` became one loop with a reason for each turn: 3.3 to 2.0 ms on
+  the Radeon. Code that nobody runs costs as well, since it takes registers.
+- **Remember what the last frames found.** Four of five gathering rays only look up what light arrives where they landed.
+- **Share what hardly changes.** Water asks for the light from all sides once for 8x8 pixels, with a probe for each worker.
+- **Random numbers from a picture.** One `textureGather` gives all four corners of a noise: land went from 3.5 to 2.1 ms.
+- **Skip by weight.** Snow, paths and rock are only worked out where their weight is above 0.
+- **Sum along a line in clip space** instead of multiplying each step with a matrix.
