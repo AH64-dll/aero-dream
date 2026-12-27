@@ -12,7 +12,7 @@ use aero_world::{Entity, Text, Value, World};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-const STATE_MAGIC: &[u8; 4] = b"AAN7";
+const STATE_MAGIC: &[u8; 4] = b"AAN8";
 
 pub(crate) struct Job {
     pub entity: Entity,
@@ -469,6 +469,10 @@ pub(crate) fn commit_animator(world: &mut World, entity: Entity, a: &Animator, n
     }
 }
 
+/// How the large bones of an animal that may fall are turned and shifted from their rest, seen from its place: in the last
+/// tick, and in the one before if that is known.
+pub(crate) type Large = [Vec<(Quat, Vec3)>; 2];
+
 /// Where somebody looked in the last tick.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Heading {
@@ -484,6 +488,7 @@ pub(crate) fn encode_state(
     springs: &BTreeMap<u32, (u32, String, SpringBoneChain)>,
     figures: &BTreeMap<u32, (u32, Text, Figure)>,
     hangs: &BTreeMap<u32, (u32, Hang)>,
+    beasts: &BTreeMap<u32, (u32, Large)>,
 ) -> Vec<u8> {
     let mut b = Vec::from(*STATE_MAGIC);
     b.extend_from_slice(&(last_pos.len() as u32).to_le_bytes());
@@ -523,6 +528,16 @@ pub(crate) fn encode_state(
         for v in [idx, *gen] { b.extend_from_slice(&v.to_le_bytes()); }
         hang.save(&mut b);
     }
+    b.extend_from_slice(&(beasts.len() as u32).to_le_bytes());
+    for (&idx, (gen, large)) in beasts {
+        for v in [idx, *gen] { b.extend_from_slice(&v.to_le_bytes()); }
+        for bones in large {
+            b.extend_from_slice(&(bones.len() as u32).to_le_bytes());
+            for (q, p) in bones {
+                for v in [q.x, q.y, q.z, q.w, p.x, p.y, p.z] { b.extend_from_slice(&v.to_le_bytes()); }
+            }
+        }
+    }
     b
 }
 
@@ -533,6 +548,7 @@ pub(crate) fn decode_state(
     saved_springs: &mut BTreeMap<u32, (u32, Vec<Vec3>, Vec<Vec3>)>,
     figures: &mut BTreeMap<u32, (u32, Text, Figure)>,
     hangs: &mut BTreeMap<u32, (u32, Hang)>,
+    beasts: &mut BTreeMap<u32, (u32, Large)>,
 ) -> Result<(), String> {
     if bytes.is_empty() { return Ok(()); }
     if bytes.len() < 4 || &bytes[..4] != STATE_MAGIC {
@@ -591,6 +607,21 @@ pub(crate) fn decode_state(
         let (hang, long) = bytes.get(at..).and_then(Hang::load).ok_or("bad saved cloth")?;
         at += long;
         hangs.insert(idx, (gen, hang));
+    }
+    let nb = r_u32(&mut at)?;
+    if nb > 100_000 { return Err("too many saved animals".into()); }
+    for _ in 0..nb {
+        let (idx, gen) = (r_u32(&mut at)?, r_u32(&mut at)?);
+        let mut large = Large::default();
+        for bones in &mut large {
+            let count = r_u32(&mut at)?;
+            if count > 64 { return Err("too many saved bones".into()); }
+            for _ in 0..count {
+                let turn = Quat::new(r_f32(&mut at)?, r_f32(&mut at)?, r_f32(&mut at)?, r_f32(&mut at)?);
+                bones.push((turn, Vec3::new(r_f32(&mut at)?, r_f32(&mut at)?, r_f32(&mut at)?)));
+            }
+        }
+        beasts.insert(idx, (gen, large));
     }
     Ok(())
 }

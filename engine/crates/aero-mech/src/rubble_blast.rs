@@ -468,7 +468,9 @@ impl Mechanics {
             let shade = if self.phys.raycast(&Ray { origin: at, direction: dir }, distance, &filter)
                 .is_some()
             { 0.15 } else { 1.0 };
-            let mass = walker.ctrl.settings.mass.max(10.0);
+            // Whoever is small is light, but also catches less of the blast.
+            let size = &walker.ctrl.settings;
+            let mass = size.mass * 0.35 * 0.9 / (size.radius * (size.standing_half_height + size.radius)).max(1e-3);
             let speed = (push * 0.7 * blast.throws * shade / mass).min(20.0);
             walker.shove += (dir + Vec3::Y * 0.4).normalize() * speed;
             if has_ragdolls && speed >= 4.0 {
@@ -496,8 +498,14 @@ impl Mechanics {
                             let bdist = bway.length();
                             let bdir = bway / bdist.max(1e-3);
                             let bpush = blast.push_at(bdist);
-                            let gain = BONE_GAIN.get(bi).copied().unwrap_or(0.6);
-                            let whip = BONE_WHIP.get(bi).copied().unwrap_or(0.0);
+                            let (gain, whip) = if tmpl.len() == BONE_GAIN.len() {
+                                (BONE_GAIN[bi], BONE_WHIP[bi])
+                            } else if bi < 4 {
+                                (1.1 - bi as f32 * 0.08, 0.3)
+                            } else {
+                                // Legs trail behind the trunk.
+                                ([0.8, 0.55, 0.4][(bi - 4) % 3], [0.9, -1.4, 1.8, -1.1][bi % 4])
+                            };
                             let bspd = (bpush * 0.7 * blast.throws * shade * gain / mass).min(22.0);
                             let bv = walker.ctrl.velocity + (bdir + Vec3::Y * 0.42).normalize() * bspd;
                             let bw = base_tumble + Vec3::Y * (whip * 0.45) + bdir.cross(Vec3::Y) * whip * 0.5;

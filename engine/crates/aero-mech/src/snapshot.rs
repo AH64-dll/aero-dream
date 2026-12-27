@@ -339,9 +339,7 @@ pub(crate) fn load_mech(m: &mut Mechanics, world: &World, data: &[u8]) -> Result
         }
         sensors.sort_unstable_by_key(|e| (e.index, e.generation));
         sensors.dedup();
-        let mut settings = CharacterSettings::default();
-        settings.radius = radius.max(0.05);
-        settings.standing_half_height = half_h.max(0.05);
+        let mut settings = CharacterSettings::sized(radius.max(0.05), half_h.max(0.05));
         settings.max_step_height = step.max(0.0);
         settings.max_slope_angle = slope.clamp(0.0, 1.5);
         let mut ctrl = CharacterController::new(settings, pos);

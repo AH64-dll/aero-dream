@@ -3,7 +3,7 @@
 use crate::components::{Cloth, RagdollRig, Rope};
 use crate::Mechanics;
 use aero_math::{Quat, Ray, Vec3};
-use aero_physics::{Build, PbdSystem, QueryFilter, Ragdoll, RagdollBone};
+use aero_physics::{Frame, PbdSystem, QueryFilter, Ragdoll, RagdollBone};
 use aero_script::{row_of, rows, Component, Place};
 use aero_world::{Entity, Value, World};
 
@@ -55,12 +55,12 @@ pub struct Fallen {
 }
 
 /// How somebody of these words is built.
-pub type BuildOf = Option<fn(&str) -> Option<Build>>;
+pub type BuildOf = Option<fn(&str) -> Option<Frame>>;
 
 /// The bodies that somebody falls with.
 pub(crate) fn limbs_of(build_of: BuildOf, world: &World, index: u32, scale: f32) -> Vec<RagdollBone> {
     let words = row_of::<aero_script::Model>(world, index).map_or("", |m| world.texts.get(m.shape));
-    Ragdoll::humanoid(&build_of.and_then(|of| of(words)).unwrap_or_default(), scale)
+    build_of.and_then(|of| of(words)).unwrap_or_default().bodies(scale)
 }
 
 impl Mechanics {
@@ -94,26 +94,17 @@ impl Mechanics {
         self.standup_slots.iter().any(|s| s.entity == entity)
     }
 
-    /// Transitions an active ragdoll back to standing upright over `blend_secs`.
-    pub fn stand_up_ragdoll(&mut self, entity: Entity, blend_secs: f32) -> bool {
-        let Some(idx) = self.ragdoll_slots.iter().position(|s| s.entity == entity) else {
-            return false;
-        };
-        let slot = self.ragdoll_slots.swap_remove(idx);
-        let dur = if blend_secs.is_finite() { blend_secs.clamp(0.05, 5.0) } else { 0.35 };
-        self.begin_stand_up(slot, dur);
-        true
-    }
-
-    fn begin_stand_up(&mut self, slot: RagdollSlot, duration: f32) {
+    fn begin_stand_up(&mut self, world: &World, slot: RagdollSlot, duration: f32) {
+        let tmpl = limbs_of(self.build_of, world, slot.entity.index, slot.scale);
         let pelvis = slot.poses.first().copied().unwrap_or((Vec3::ZERO, Quat::IDENTITY));
         let torso = slot.poses.get(1).copied().unwrap_or(pelvis);
-        let fwd_raw = torso.1 * -Vec3::Z;
+        let turned = |i: usize, now: Quat| now * tmpl.get(i).map_or(Quat::IDENTITY, |b| b.rotation.conjugate());
+        let fwd_raw = turned(1, torso.1) * -Vec3::Z;
         let flat = Vec3::new(fwd_raw.x, 0.0, fwd_raw.z);
         let yaw = if flat.length_squared() > 1e-4 {
             aero_math::atan2(-flat.x, -flat.z)
         } else {
-            let pf = pelvis.1 * -Vec3::Z;
+            let pf = turned(0, pelvis.1) * -Vec3::Z;
             aero_math::atan2(-pf.x, -pf.z)
         };
         let root_rot = Quat::from_axis_angle(Vec3::Y, yaw);
@@ -129,7 +120,6 @@ impl Mechanics {
         ).map_or((pelvis.0.y - 0.1 * slot.scale).max(0.0), |h| h.point.y);
         let _ = ignore_group;
         let root_pos = Vec3::new(pelvis.0.x, ground_y, pelvis.0.z);
-        let tmpl = Ragdoll::humanoid_template(slot.scale);
         let to: Vec<(Vec3, Quat)> = tmpl.iter()
             .map(|b| (root_pos + root_rot * b.position, (root_rot * b.rotation).normalize()))
             .collect();
@@ -198,7 +188,11 @@ impl Mechanics {
                 if rg.velocity != Vec3::ZERO { rg.velocity } else { walker_vel },
                 500.0,
             );
-            let base_spin = crate::sync::clamp_vec(rg.spin, 100.0);
+            let mut base_spin = crate::sync::clamp_vec(rg.spin, 100.0);
+            if tmpl.len() == aero_physics::BEAST_BODIES && base_spin == Vec3::ZERO {
+                // Nobody falls straight down on four legs, but to one side.
+                base_spin = place.rotation * Vec3::Z * if (ea.index ^ stamp) & 1 == 0 { 3.2 } else { -3.2 };
+            }
             let now = self.figures_now.get(&ea.index).filter(|n| n.entity == ea && scale == 1.0 && n.poses.len() == rag.bodies.len());
             for (bi, &bid) in rag.bodies.iter().enumerate() {
                 if let Some(&(at, turn)) = now.map(|n| &n.poses[bi]) {
@@ -299,7 +293,9 @@ impl Mechanics {
                 && row_of::<aero_script::Model>(world, e.index).is_some_and(|m| is_person(world.texts.get(m.shape)));
             let half = row_of::<aero_script::Walker>(world, e.index).map(|w| w.height.max(w.radius * 2.0 + 0.1) * 0.5);
             let Some(half) = half.filter(|_| self.hands_over && is_person && s.scale == 1.0) else {
-                self.begin_stand_up(s, 0.35);
+                // An animal takes its time.
+                let seconds = if s.poses.len() == aero_physics::BEAST_BODIES { 0.9 } else { 0.35 };
+                self.begin_stand_up(world, s, seconds);
                 continue;
             };
             if let Some(w) = self.walker_slots.get_mut(e.index as usize) {

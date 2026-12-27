@@ -514,11 +514,10 @@ impl Physics {
         self.library.set_ragdolls(
             views.map(|(entity, poses)| {
                 let shape = row_of::<Model>(world, entity.index).map_or("", |m| world.texts.get(m.shape));
-                let is_proc = aero_shape::people::is_person_shape(shape);
-                let bones: Vec<(Quat, Vec3)> = if is_proc && poses.len() == aero_anim::RAGDOLL_BONES.len() {
-                    builds.get(shape).bones_of(poses)
-                } else {
-                    poses.iter().map(|&(p, q)| (q, p)).collect()
+                let limbs = aero_shape::people::is_body_shape(shape).then(|| builds.get(shape)).filter(|l| l.bodies.len() == poses.len());
+                let bones: Vec<(Quat, Vec3)> = match limbs {
+                    Some(limbs) => limbs.bones_of(poses),
+                    None => poses.iter().map(|&(p, q)| (q, p)).collect(),
                 };
                 (entity, bones)
             }),

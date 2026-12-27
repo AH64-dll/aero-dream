@@ -547,3 +547,30 @@ fn swimmers_lie_in_the_water_and_turn_without_a_jump() {
         }
     }
 }
+
+/// Animals hold together when they fall, lie still in the end, and are seen where physics has them.
+#[test]
+fn animals_fall_in_one_piece() {
+    use aero_physics::{BodyDesc, Ragdoll, Shape, World, WorldSettings};
+    let pool = Pool::new(1);
+    for (k, words) in ["horse", "dog", "wolf", "cat", "deer", "cow", "puppy"].into_iter().enumerate() {
+        let limbs = crate::anim_rig::Limbs::of(words);
+        let mut w = World::new(WorldSettings::default());
+        let floor = w.add_shape(Shape::cuboid(Vec3::new(30.0, 0.5, 30.0)).unwrap());
+        w.add_body(BodyDesc::static_body(floor, Vec3::new(0.0, -0.5, 0.0))).unwrap();
+        let turn = Quat::from_euler(k as f32, 0.0, 0.06 * (k % 3) as f32);
+        let one = Ragdoll::build(&mut w, &limbs.bodies, Vec3::Y * 0.05, turn, 1).unwrap();
+        let tall = limbs.bodies[0].position.y;
+        let mut most: f32 = 0.0;
+        let rests = (0..900).find(|_| {
+            w.step(&pool, 1.0 / 60.0);
+            let now: Vec<_> = one.bodies.iter().map(|b| (w.position(*b).unwrap(), w.rotation(*b).unwrap())).collect();
+            let large = limbs.bones_of(&now);
+            let shown = limbs.bodies_of(&aero_anim::Quadruped::LARGE.map(|b| large[b]));
+            most = shown.iter().zip(&now).map(|(a, b)| a.0.distance(b.0) / tall).fold(most, f32::max);
+            one.bodies.iter().all(|b| w.is_asleep(*b) == Some(true))
+        });
+        let lies = w.position(one.bodies[1]).unwrap().y / tall;
+        assert!(rests.is_some() && most < 0.12 && lies < 0.5, "{words}: {rests:?}, {most} apart, {lies} high");
+    }
+}

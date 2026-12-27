@@ -100,9 +100,7 @@ impl Mechanics {
                 let slot = &mut self.walker_slots[ei];
                 let half_h = (height * 0.5 - radius).max(0.05);
                 if !slot.active || slot.entity_gen != entity.generation {
-                    let mut cfg = CharacterSettings::default();
-                    cfg.radius = radius;
-                    cfg.standing_half_height = half_h;
+                    let mut cfg = CharacterSettings::sized(radius, half_h);
                     cfg.max_step_height = step_h;
                     cfg.max_slope_angle = slope;
                     let mut ctrl = CharacterController::new(cfg, pos);
@@ -127,8 +125,9 @@ impl Mechanics {
                     };
                 } else {
                     slot.seen = stamp;
-                    slot.ctrl.settings.radius = radius;
-                    slot.ctrl.settings.standing_half_height = half_h;
+                    let now = CharacterSettings::sized(radius, half_h);
+                    let have = &mut slot.ctrl.settings;
+                    (have.radius, have.standing_half_height, have.mass, have.push_strength) = (radius, half_h, now.mass, now.push_strength);
                     slot.ctrl.settings.max_step_height = step_h;
                     slot.ctrl.settings.max_slope_angle = slope;
                     if pos_bits != slot.last_pos_w && pos_raw.is_finite() {
@@ -212,7 +211,7 @@ impl Mechanics {
                 slot.was_grounded = res.grounded;
                 slot.prev_vy = res.velocity.y;
                 if emit_step {
-                    let mass = slot.ctrl.settings.mass.max(10.0);
+                    let mass = slot.ctrl.settings.mass;
                     let imp = (mass * (if landed { step_spd * 0.4 } else { (step_spd * 0.14).clamp(0.18, 0.85) })).max(1.0);
                     self.footsteps.push(aero_physics::Impact {
                         point: feet,
@@ -459,7 +458,7 @@ fn check_body_impact(
         if mom < 55.0 {
             continue;
         }
-        let w_mass = ctrl.settings.mass.max(10.0);
+        let w_mass = ctrl.settings.mass;
         let dir = rel_v.normalize_or(to_w.normalize_or(Vec3::Z));
         let scale = (mass / (mass + w_mass)).clamp(0.25, 1.0);
         let launch_spd = (rel_spd * scale * 1.15).min(18.0);

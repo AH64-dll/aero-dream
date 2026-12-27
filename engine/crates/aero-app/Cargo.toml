@@ -31,3 +31,6 @@ aero-terrain = { path = "../aero-terrain" }
 aero-shape = { path = "../aero-shape" }
 aero-paint = { path = "../aero-paint" }
 aero-ui = { path = "../aero-ui" }
+
+[dev-dependencies]
+aero-physics = { path = "../aero-physics" }

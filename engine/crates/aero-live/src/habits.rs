@@ -60,13 +60,13 @@ pub(crate) fn in_our_words(world: &World, word: &str) -> Vec<String> {
     }
     let ours = match word {
         "trigger" | "zone" | "area" | "sensor" => "body sensor=1 kind=still",
-        "person" | "human" | "man" | "woman" | "child" | "boy" | "girl" => &format!("model shape={word} walker locomotion"),
+        "person" | "human" | "man" | "woman" | "child" | "boy" | "girl" => &format!("model shape={word} walker locomotion ragdoll rises=2"),
         "dog" | "wolf" | "cat" | "horse" | "pony" | "deer" | "cow" | "puppy" | "kitten" => {
             let (height, radius) = match word {
                 "dog" => (0.6, 0.2), "wolf" => (0.8, 0.25), "cat" => (0.26, 0.09), "deer" => (1.1, 0.3), "cow" => (1.4, 0.45),
                 "pony" => (1.15, 0.33), "puppy" => (0.28, 0.1), "kitten" => (0.14, 0.05), _ => (1.6, 0.4),
             };
-            &format!("model shape={word} walker height={height} radius={radius} locomotion")
+            &format!("model shape={word} walker height={height} radius={radius} locomotion ragdoll rises=2")
         }
         "music" => "sound reach=0 looping=1",
         "pool" | "lake" | "pond" => "water",

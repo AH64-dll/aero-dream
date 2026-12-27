@@ -8,7 +8,7 @@ pub(crate) mod people_cook;
 use aero_anim::hands::Touch;
 use aero_anim::worn::{Hang, Weather, STEPS};
 use eval::{
-    Afloat, advance, advance_time, commit_animator, lay_hands, Grip, decode_state, encode_state, eval_base_pose, Heading,
+    Afloat, advance, advance_time, commit_animator, lay_hands, Grip, decode_state, encode_state, eval_base_pose, Heading, Large,
     select_clip, Job, JobOut, Grasp, LocoInput, Move, Person, SpringInput, Wears, WorkerScratch,
 };
 
@@ -21,7 +21,7 @@ use aero_anim::{
 use aero_assets::{CookedModelData, PictureFile};
 use aero_game::{Around, Said, System};
 use aero_jobs::Pool;
-use aero_math::{atan2, Affine, Vec3};
+use aero_math::{atan2, Affine, Quat, Vec3};
 use aero_render::Library;
 use aero_script::abi::RayAsk;
 use aero_script::{
@@ -75,6 +75,8 @@ pub(crate) struct Playback {
     figures: BTreeMap<u32, (u32, Text, Figure)>,
     /// How coats, skirts and hair hang on those who are near.
     hangs: BTreeMap<u32, (u32, Hang)>,
+    /// Animals that may fall.
+    beasts: BTreeMap<u32, (u32, Large)>,
     /// What physics is told of those who may fall.
     limbs: Figures,
     builds: crate::anim_rig::AllLimbs,
@@ -141,6 +143,7 @@ impl Playback {
             told: BTreeSet::new(),
             figures: BTreeMap::new(),
             hangs: BTreeMap::new(),
+            beasts: BTreeMap::new(),
             limbs: Figures::default(),
             builds: Default::default(),
             library,
@@ -397,7 +400,7 @@ impl System for Playback {
     }
 
     fn save(&self) -> Vec<u8> {
-        encode_state(&self.last_pos, &self.last_yaw, &self.springs, &self.figures, &self.hangs)
+        encode_state(&self.last_pos, &self.last_yaw, &self.springs, &self.figures, &self.hangs, &self.beasts)
     }
 
     fn load(&mut self, world: &World, bytes: &[u8]) -> Result<(), String> {
@@ -409,9 +412,10 @@ impl System for Playback {
         self.saved_springs.clear();
         self.figures.clear();
         self.hangs.clear();
+        self.beasts.clear();
         self.lod_cache.clear();
         self.last_tick = None;
-        decode_state(bytes, &mut self.last_pos, &mut self.last_yaw, &mut self.saved_springs, &mut self.figures, &mut self.hangs)?;
+        decode_state(bytes, &mut self.last_pos, &mut self.last_yaw, &mut self.saved_springs, &mut self.figures, &mut self.hangs, &mut self.beasts)?;
         self.tell_limbs(world, 1.0 / 60.0);
         Ok(())
     }
@@ -432,6 +436,7 @@ impl System for Playback {
         }
         if world.tick % 128 == 0 {
             self.hangs.retain(|index, h| world.entity(*index).is_some_and(|e| e.generation == h.0));
+            self.beasts.retain(|index, b| world.entity(*index).is_some_and(|e| e.generation == b.0));
         }
         let (jobs, phases) = self.build_jobs(world, around, dt);
         for (e, phase, air_time, land_time) in phases {
@@ -451,12 +456,12 @@ impl System for Playback {
         // As the next tick would see it, and then as if nobody had looked. Whoever was put somewhere else didn't run there.
         let (pos, yaw) = (std::mem::take(&mut self.last_pos), std::mem::take(&mut self.last_yaw));
         let (sounds, springs, saved) = (self.sound_state.clone(), self.springs.clone(), self.saved_springs.clone());
-        let (figures, hangs) = (self.figures.clone(), self.hangs.clone());
+        let (figures, hangs, beasts) = (self.figures.clone(), self.hangs.clone(), self.beasts.clone());
         let (mut jobs, _) = self.build_jobs(world, around, around.dt);
         jobs.iter_mut().for_each(|j| j.0.lod_skip = false);
         self.eval_and_commit(world, around, around.dt, false, jobs);
         (self.last_pos, self.last_yaw, self.sound_state, self.springs, self.saved_springs) = (pos, yaw, sounds, springs, saved);
-        (self.figures, self.hangs) = (figures, hangs);
+        (self.figures, self.hangs, self.beasts) = (figures, hangs, beasts);
     }
 }
 
@@ -505,12 +510,21 @@ impl Playback {
             return;
         }
         for index in ids.iter().zip(rigs).filter(|r| r.1.active == 0).map(|r| *r.0) {
-            let (Some(entity), Some((generation, _, figure)), Some(place)) = (world.entity(index), self.figures.get(&index), row_of::<Place>(world, index)) else { continue };
+            let (Some(entity), Some(place)) = (world.entity(index), row_of::<Place>(world, index)) else { continue };
             let body = place.affine();
             let of = self.builds.get(row_of::<Model>(world, index).map_or("", |m| world.texts.get(m.shape)));
-            let Some(now) = figure.large_bones(false, &body, &of.skeleton).filter(|_| *generation == entity.generation) else { continue };
+            let large = |before: bool| -> Option<Vec<(Quat, Vec3)>> {
+                if of.quad.is_some() {
+                    let (_, large) = self.beasts.get(&index).filter(|b| b.0 == entity.generation)?;
+                    let bones = &large[before as usize];
+                    return (!bones.is_empty()).then(|| bones.iter().map(|(q, p)| ((body.rotation * *q).normalize(), body.position + body.rotation * *p)).collect());
+                }
+                let (_, _, figure) = self.figures.get(&index).filter(|f| f.0 == entity.generation)?;
+                figure.large_bones(before, &body, &of.skeleton).map(|all| all.to_vec())
+            };
+            let Some(now) = large(false) else { continue };
             let poses = of.bodies_of(&now);
-            let speeds = figure.large_bones(true, &body, &of.skeleton).map(|before| {
+            let speeds = large(true).map(|before| {
                 let per = 1.0 / dt.max(1e-3);
                 of.bodies_of(&before).iter().zip(&poses).map(|(a, b)| {
                     let turn = b.1 * a.1.conjugate();
@@ -1182,6 +1196,13 @@ impl Playback {
             }
             if !out.limp_knots.is_empty() {
                 self.library.hang_on_ragdoll(e, out.limp_knots.drain(..));
+            }
+            if out.has_pose && jobs[idx].0.rig.quad.is_some() && row_of::<RagdollRig>(world, e.index).is_some() {
+                let now = aero_anim::Quadruped::LARGE.iter().filter_map(|b| out.transforms.get(*b)).map(|t| (t.rotation, t.position)).collect();
+                let (generation, large) = self.beasts.entry(e.index).or_default();
+                let before = std::mem::replace(&mut large[0], now);
+                large[1] = if *generation == e.generation { before } else { Vec::new() };
+                *generation = e.generation;
             }
             if out.has_pose {
                 if jobs[idx].0.needs_sockets {

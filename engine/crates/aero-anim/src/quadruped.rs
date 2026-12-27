@@ -272,6 +272,42 @@ impl Quadruped {
         out.pz[first] += glide.z;
     }
 
+    /// The bones that the 17 bodies of a fallen animal move: rump, ribs, neck, head, three of each leg, tail.
+    pub const LARGE: [usize; 17] = [
+        Q_PELVIS, Q_CHEST, Q_NECK, Q_HEAD, Q_LEGS, Q_LEGS + 1, Q_LEGS + 2, Q_LEGS + 4, Q_LEGS + 5, Q_LEGS + 6, Q_LEGS + 8, Q_LEGS + 9,
+        Q_LEGS + 10, Q_LEGS + 12, Q_LEGS + 13, Q_LEGS + 14, Q_TAIL,
+    ];
+
+    /// All bones, from how physics has the large ones: how each is turned and shifted from its rest. Only the first says
+    /// where it is. From there on every joint stays together.
+    pub fn fallen(&self, large: &[(Quat, Vec3)]) -> Vec<(Quat, Vec3)> {
+        if large.len() != Self::LARGE.len() {
+            return large.to_vec();
+        }
+        let mut out: Vec<(Quat, Vec3)> = Vec::with_capacity(QUADRUPED_BONES);
+        for bone in 0..QUADRUPED_BONES {
+            let (body, above) = match bone {
+                Q_PELVIS => {
+                    out.push(large[0]);
+                    continue;
+                }
+                Q_SPINE | Q_CHEST => (1, bone - 1),
+                Q_NECK | Q_NECK_2 => (2, bone - 1),
+                Q_HEAD => (3, Q_NECK_2),
+                Q_TAIL => (16, Q_PELVIS),
+                _ if bone < Q_LEGS => (16, bone - 1),
+                _ => {
+                    let (leg, k) = ((bone - Q_LEGS) / 4, (bone - Q_LEGS) % 4);
+                    (4 + leg * 3 + k.min(2), if k > 0 { bone - 1 } else if leg < 2 { Q_CHEST } else { Q_PELVIS })
+                }
+            };
+            let turn = large[body].0;
+            let joint = out[above].0 * self.rest[bone] + out[above].1;
+            out.push((turn, joint - turn * self.rest[bone]));
+        }
+        out
+    }
+
     /// How far every bone has moved from its rest.
     pub fn moved(&self, skel: &Skeleton, pose: &Pose, model: &mut [Affine], out: &mut Vec<Affine>) {
         skel.compute_model(pose, model);

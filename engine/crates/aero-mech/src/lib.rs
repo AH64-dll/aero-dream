@@ -41,7 +41,7 @@ mod water;
 mod writeback;
 
 pub use solids_near::{SolidKind, SolidNear, StillNow, StillSolids};
-pub use aero_physics::{Build, Cut, Pattern, PatternKind, Ragdoll, RagdollBone};
+pub use aero_physics::{BeastBuild, Build, Frame, BEAST_BODIES, Cut, Pattern, PatternKind, Ragdoll, RagdollBone};
 pub use components::{
     mech_schemas, Blast, Breakable, Car, Cloth, Door, HitSweep, JointLink, Lift, RagdollRig, Rope, Water, Wheel,
 };

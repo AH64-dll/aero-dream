@@ -63,7 +63,43 @@ pub fn beast(kind: QuadKind) -> &'static Beast {
     }
 }
 
+/// One body for physics: what it hangs on, from where to where it goes, and how thick it is.
+pub type Trunk = (Vec3, [Vec3; 2], f32);
+
 impl Beast {
+    /// The bodies that this animal falls with: rump, ribs, neck, head, three of each leg, and the tail.
+    pub fn trunks(&self, height: f32) -> Vec<Trunk> {
+        let (rest, toes) = self.bones(height);
+        let near = |rings: &[Ring], p: Vec3| {
+            let far = |r: &Ring| (r[1] * height - p.y).abs() + (r[2] * height - p.z).abs();
+            rings.iter().min_by(|a, b| far(a).total_cmp(&far(b))).map_or(0.0, |r| (r[3] + r[4]) * 0.5 * height)
+        };
+        // The trunk lies along the middle of its rings, in two halves that go into each other.
+        let half = |from: f32, to: f32| {
+            let within: Vec<_> = self.torso.iter().filter(|r| r[0] >= from.min(to) - 1e-4 && r[0] <= from.max(to) + 1e-4).collect();
+            let of = |f: fn(&[f32; 4]) -> f32| within.iter().map(|r| f(r)).sum::<f32>() / within.len().max(1) as f32 * height;
+            ([from, to].map(|z| Vec3::new(0.0, of(|r| (r[1] + r[2]) * 0.5), z * height)), of(|r| (r[1] - r[2]) * 0.38 + r[3] * 0.24))
+        };
+        let (front, back) = (self.torso[0][0], self.torso[self.torso.len() - 1][0]);
+        let middle = self.back[SPINE][1];
+        let (rump, ribs) = (half(back, middle - 0.06), half(middle + 0.06, front));
+        let mut out = vec![(rest[PELVIS], rump.0, rump.1), (rest[SPINE], ribs.0, ribs.1)];
+        let snout = self.head[self.head.len() - 1];
+        for (i, end, rings) in [(NECK, rest[HEAD], self.neck), (HEAD, Vec3::new(0.0, snout[1], snout[2]) * height, self.head)] {
+            out.push((rest[i], [rest[i], end], near(rings, (rest[i] + end) * 0.5)));
+        }
+        for leg in 0..4 {
+            let first = LEGS + leg * 4;
+            let rings = if leg < 2 { self.front } else { self.hind };
+            for (from, to) in [(rest[first], rest[first + 1]), (rest[first + 1], rest[first + 2]), (rest[first + 2], toes[leg])] {
+                out.push((from, [from, to], near(rings, (from + to) * 0.5)));
+            }
+        }
+        let end = Vec3::new(0.0, self.back[9][0], self.back[9][1]) * height;
+        out.push((rest[TAIL], [rest[TAIL], end], near(self.tail, (rest[TAIL] + end) * 0.5)));
+        out
+    }
+
     /// Where every bone starts, and where the paws end, for an animal of this height.
     pub fn bones(&self, height: f32) -> ([Vec3; BONES], [Vec3; 4]) {
         let mut out = [Vec3::ZERO; BONES];

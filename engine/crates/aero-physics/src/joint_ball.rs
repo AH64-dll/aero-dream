@@ -217,8 +217,13 @@ impl BallJoints {
         let view = View::new(bodies);
         let view = &view;
         self.each(pool, |lanes| {
-            for _ in 0..times {
-                lanes.iter_mut().for_each(|l| l.solve(view));
+            // There and back, so that what happens at one end of a chain gets to the other in one go.
+            for i in 0..times {
+                if i % 2 == 0 {
+                    lanes.iter_mut().rev().for_each(|l| l.solve(view));
+                } else {
+                    lanes.iter_mut().for_each(|l| l.solve(view));
+                }
             }
         });
     }
@@ -338,27 +343,33 @@ impl Lane {
         let apart = (view.pos(self.b) + rot_b * j.anchor_b) - (view.pos(self.a) + rot_a * j.anchor_a);
         let far = apart.length();
         if far > SLACK {
-            // Softly, or it fights with the ground that they rest on.
-            let by = apart * ((far - SLACK) * 0.2 / (far * (self.ma + self.mb)));
-            for (i, by, m) in [(self.a, by, self.ma), (self.b, -by, self.mb)] {
+            // Both also turn, as from a push where they hang together: moved only, a chain would begin to spin on its own.
+            let way = apart / far;
+            let (la, lb) = ((rot_a * j.anchor_a).cross(way), (rot_b * j.anchor_b).cross(way));
+            let (ta, tb) = (view.give(self.a, self.ma, la), view.give(self.b, self.mb, lb));
+            let k = self.ma + self.mb + ta.dot(la) + tb.dot(lb);
+            // Softly, or it fights with the ground that they rest on. A wide gap is seen, and closes at once.
+            let push = (far - SLACK) * (0.35 + (far * 30.0).min(0.5)) / k;
+            for (i, push, m, turn) in [(self.a, push, self.ma, ta), (self.b, -push, self.mb, tb)] {
                 if m > 0.0 {
-                    view.add(&view.p, 0, i, by * m);
-                    view.add(&view.p, 3, i, by * m);
+                    view.add(&view.p, 0, i, way * (push * m));
+                    view.add(&view.p, 3, i, way * (push * m));
+                    view.turn(i, turn * push);
                 }
             }
         }
         let qa = (rot_a * j.frame_a).normalize();
         let qb = (rot_b * j.frame_b).normalize();
         for (axis, by) in over_limits(qa, qb, cone_limit, twist_limit, side_limit).into_iter().flatten() {
-            let ka = view.give(self.a, self.ma, axis).dot(axis);
-            let kb = view.give(self.b, self.mb, axis).dot(axis);
+            let (ta, tb) = (view.give(self.a, self.ma, axis), view.give(self.b, self.mb, axis));
+            let (ka, kb) = (ta.dot(axis), tb.dot(axis));
             if ka + kb < 1e-10 {
                 continue;
             }
             let by = (by * 0.08).clamp(-0.04, 0.04) / (ka + kb);
-            for (i, by, k) in [(self.a, by, ka), (self.b, -by, kb)] {
+            for (i, by, k, turn) in [(self.a, by, ka, ta), (self.b, -by, kb, tb)] {
                 if k > 0.0 {
-                    view.turn(i, axis * (by * k));
+                    view.turn(i, turn * by);
                 }
             }
         }

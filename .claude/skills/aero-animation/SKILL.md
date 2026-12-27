@@ -92,6 +92,10 @@ A person with `locomotion` moves by motion matching. The way of a pose, each tic
 - People: `human.rs` body, `clothes.rs` garments, `hands.rs` one hand made once and mirrored. A garment's box of cells must hold
   all of it: what sticks out is cut off open. Skin under cloth is left out only where all corners of a triangle are covered
   (`SHIRT_SLEEVE`, `COAT_SLEEVE`). The colours of skin vertices are a tint on its picture (nails, knuckles, folds).
+- Falling: people have 11 bodies (`aero_physics::Ragdoll::humanoid`), animals 17 (`BeastBuild`, sizes from `Beast::trunks`). `Limbs` in
+  `anim_rig.rs` goes from bones to bodies and back; only the first body says where, then every joint is put together again. Legs get
+  at least 0.3 of the weight of what they hang on, or their joints stretch. A repair of places must turn bodies too: moved only, a
+  heap begins to spin by itself and never sleeps.
 - `cargo run --release -p aero-shape --example body_time horse cat` prints how long a body takes (a quarter second) and its triangles
   (under 40,000).
 

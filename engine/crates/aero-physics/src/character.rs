@@ -43,6 +43,17 @@ impl Default for CharacterSettings {
     }
 }
 
+impl CharacterSettings {
+    /// Somebody of this size: as heavy and strong as a person would be who had it.
+    pub fn sized(radius: f32, half_height: f32) -> Self {
+        let person = Self::default();
+        let tall = |half: f32, radius: f32| half + radius;
+        let times = (radius / person.radius) * (radius / person.radius) * tall(half_height, radius) / tall(person.standing_half_height, person.radius);
+        let times = times.clamp(0.005, 1000.0);
+        Self { radius, standing_half_height: half_height, mass: person.mass * times, push_strength: person.push_strength * times, ..person }
+    }
+}
+
 /// Optional water volume hook enabling buoyancy and swimming drag inside `CharacterController`.
 #[derive(Clone, Copy, Debug)]
 pub struct SwimState {

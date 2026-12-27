@@ -39,6 +39,7 @@ dependencies = [
  "aero-minds",
  "aero-model",
  "aero-paint",
+ "aero-physics",
  "aero-render",
  "aero-script",
  "aero-shape",

@@ -91,13 +91,25 @@ pub(crate) fn anchors_of(words: &str) -> [Vec3; HUMANOID_BONES] {
 }
 
 /// How a person of these words is built, for whoever falls.
-pub(crate) fn build_of(words: &str) -> Option<aero_mech::Build> {
-    let Ok(BodySpec::Human(h)) = parse_body_spec(words) else { return None };
+pub(crate) fn build_of(words: &str) -> Option<aero_mech::Frame> {
+    let h = match parse_body_spec(words) {
+        Ok(BodySpec::Human(h)) => h,
+        Ok(BodySpec::Quad(q)) => {
+            let all = aero_shape::people::beast(q.kind).trunks(q.height);
+            return Some(aero_mech::Frame::Beast(aero_mech::BeastBuild {
+                joints: std::array::from_fn(|i| all[i].0),
+                ends: std::array::from_fn(|i| all[i].1),
+                radii: std::array::from_fn(|i| all[i].2),
+                limber: limber(q.kind),
+            }));
+        }
+        _ => return None,
+    };
     let m = aero_shape::people::measures_for(&h);
     let a = aero_shape::people::anchors_for(&m);
     let up = |v: Vec3| v - Vec3::Y * aero_shape::people::SOLE_Y;
     let both = |l: Vec3, r: Vec3| [up(l), up(r)];
-    Some(aero_mech::Build {
+    Some(aero_mech::Frame::Person(aero_mech::Build {
         height: m.height,
         pelvis: up(a.pelvis),
         torso: up(a.torso),
@@ -108,34 +120,63 @@ pub(crate) fn build_of(words: &str) -> Option<aero_mech::Build> {
         wrists: both(a.wrist_l, a.wrist_r),
         hips: both(a.hip_l, a.hip_r),
         knees: both(a.knee_l, a.knee_r),
-    })
+    }))
 }
 
-/// What it takes to go from the bones of a person to the 11 bodies that fall, and back.
+/// How well an animal bends its back.
+fn limber(kind: QuadKind) -> f32 {
+    match kind {
+        QuadKind::Horse | QuadKind::Cow => 0.1,
+        QuadKind::Deer => 0.4,
+        QuadKind::Dog | QuadKind::Wolf => 0.8,
+        QuadKind::Cat => 1.0,
+    }
+}
+
+/// An animal with the bones that it has at this size.
+fn quadruped(kind: QuadKind, height: f32) -> Quadruped {
+    let (rest, toes) = aero_shape::people::beast(kind).bones(height);
+    Quadruped { rest, toes, limber: limber(kind) }
+}
+
+/// What it takes to go from the bones of a person or an animal to the bodies that fall, and back.
 pub(crate) struct Limbs {
     pub anchors: [Vec3; HUMANOID_BONES],
     pub skeleton: Skeleton,
+    pub quad: Option<Quadruped>,
     pub bodies: Vec<aero_mech::RagdollBone>,
+    /// The bones of a person are measured from its middle, 0.9 m up. Animals stand on 0.
+    up: f32,
 }
 
 impl Limbs {
     pub fn of(words: &str) -> Limbs {
         let anchors = anchors_of(words);
-        Limbs { anchors, skeleton: aero_anim::humanoid_skeleton_from_anchors(anchors), bodies: aero_mech::Ragdoll::humanoid(&build_of(words).unwrap_or_default(), 1.0) }
+        let bodies = build_of(words).unwrap_or_default().bodies(1.0);
+        match parse_body_spec(words) {
+            Ok(BodySpec::Quad(q)) => {
+                let quad = quadruped(q.kind, q.height);
+                Limbs { anchors, skeleton: quad.skeleton(), quad: Some(quad), bodies, up: 0.0 }
+            }
+            _ => Limbs { anchors, skeleton: aero_anim::humanoid_skeleton_from_anchors(anchors), quad: None, bodies, up: 0.9 },
+        }
     }
 
     /// The large bones as bodies of physics.
     pub fn bodies_of(&self, large: &[(Quat, Vec3)]) -> Vec<(Vec3, Quat)> {
-        large.iter().zip(&self.bodies).map(|(&(turn, at), b)| (turn * (b.position - Vec3::Y * 0.9) + at, (turn * b.rotation).normalize())).collect()
+        large.iter().zip(&self.bodies).map(|(&(turn, at), b)| (turn * (b.position - Vec3::Y * self.up) + at, (turn * b.rotation).normalize())).collect()
     }
 
     /// All bones as the bodies of physics have them.
     pub fn bones_of(&self, bodies: &[(Vec3, Quat)]) -> Vec<(Quat, Vec3)> {
         let large: Vec<_> = bodies.iter().zip(&self.bodies).map(|(&(p, q), b)| {
             let turn = q * b.rotation.conjugate();
-            (turn, p - turn * (b.position - Vec3::Y * 0.9))
+            (turn, p - turn * (b.position - Vec3::Y * self.up))
         }).collect();
-        aero_anim::body_from_ragdoll(&large, &self.anchors)
+        match &self.quad {
+            Some(quad) => quad.fallen(&large),
+            None => aero_anim::body_from_ragdoll(&large, &self.anchors),
+        }
     }
 }
 
@@ -184,8 +225,7 @@ impl RigData {
             None
         };
         if let Some(BodySpec::Quad(qspec)) = parsed {
-            let (rest, toes) = aero_shape::people::beast(qspec.kind).bones(qspec.height);
-            let quad = Quadruped { rest, toes, limber: match qspec.kind { QuadKind::Horse | QuadKind::Cow => 0.1, QuadKind::Deer => 0.4, QuadKind::Dog | QuadKind::Wolf => 0.8, QuadKind::Cat => 1.0 } };
+            let quad = quadruped(qspec.kind, qspec.height);
             let skeleton = quad.skeleton();
             let mut bone_names = BTreeMap::new();
             for (i, n) in skeleton.names.iter().enumerate() {

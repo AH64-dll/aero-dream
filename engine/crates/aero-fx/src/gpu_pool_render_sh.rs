@@ -628,7 +628,11 @@ void main() {{
         float edge_lo = (mode == 7u) ? 0.04 : 0.08;
         float edge_hi = (mode == 7u) ? 0.34 : 0.62;
         mask_a = smoothstep(edge_lo, edge_hi, eroded);
-        if (mask_a * v_col.a < 0.008) discard;
+        // A small puff of dust is thin: one sees through its rim, and nowhere where it ends.
+        float small = mode == 7u ? 0.0 : 1.0 - smoothstep(0.35, 1.3, v_misc.z);
+        float haze = max(1.0 - r2d * r2d, 0.0);
+        mask_a = mix(mask_a, haze * haze * (0.30 + 0.85 * wn) * smp.a, small);
+        if (mask_a * v_col.a < 0.004) discard;
 
         // 2. Self-shadowing: 1-tap on spare/iGPU, 3-tap raymarch on fast, plus analytical column shadow!
         vec4 co = pc.cam.v.cloud_origin;
