@@ -4,7 +4,7 @@ use crate::components::{Door, JointLink, Lift};
 use crate::Mechanics;
 use aero_math::{Mat3, Quat, Vec3};
 use aero_physics::{BodyId, JointDesc, JointId, JointKind};
-use aero_script::{rows, Component};
+use aero_script::{rows, Component, Walker};
 use aero_world::{Entity, Event, Text, Value, World};
 
 #[derive(Clone, Copy, Debug)]
@@ -24,6 +24,8 @@ pub(crate) struct DoorSlot {
     pub joint_id: JointId,
     pub base_rot: Quat,
     pub seen: u32,
+    /// How far it swings for who walks through.
+    pub lets: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -219,17 +221,25 @@ impl Mechanics {
         let mut angle_out: Vec<(Entity, f32)> = Vec::new();
         {
             let (ents, list) = rows::<Door>(world);
+            let mut walkers: Vec<(Vec3, Vec3)> = Vec::new();
+            if list.iter().any(|d| d.near > 0.0) && world.table(Walker::NAME).is_ok() {
+                let (who, all) = rows::<Walker>(world);
+                walkers.extend(who.iter().zip(all).filter_map(|(e, w)| Some((aero_script::placed(world, *e)?.position, w.wish))));
+            }
             for (row, d) in list.iter().enumerate() {
                 let Some(ea) = world.entity(ents[row]) else { continue };
-                let (Some(b_door), Some(b_frame)) = (self.body_of(ea), self.body_of(d.frame)) else {
+                let Some(b_door) = self.body_of(ea) else { continue };
+                let hangs = self.door_slots.iter().any(|s| s.entity == ea);
+                let Some(b_frame) = (if !d.frame.is_none() { self.body_of(d.frame) } else if hangs { Some(b_door) } else { self.stands_at(b_door, d.hinge_offset) }) else {
                     continue;
                 };
-                let (min_a, max_a) = if d.open_angle >= 0.0 {
+                let (min_a, max_a) = if d.near > 0.0 {
+                    (-d.open_angle.abs(), d.open_angle.abs())
+                } else if d.open_angle >= 0.0 {
                     (0.0, d.open_angle)
                 } else {
                     (d.open_angle, 0.0)
                 };
-                let target_ang = if d.open != 0 { d.open_angle } else { 0.0 };
                 let slot_idx = if let Some(idx) = self.door_slots.iter().position(|s| s.entity == ea) {
                     self.door_slots[idx].seen = stamp;
                     idx
@@ -258,21 +268,43 @@ impl Mechanics {
                     };
                     let Ok(jid) = self.phys.add_joint(jd) else { continue };
                     self.door_slots.push(DoorSlot {
-                        entity: ea, frame: d.frame, joint_id: jid, base_rot: rd, seen: stamp,
+                        entity: ea, frame: d.frame, joint_id: jid, base_rot: rd, seen: stamp, lets: 0.0,
                     });
                     self.door_slots.len() - 1
                 };
                 let slot = self.door_slots[slot_idx];
+                if self.phys.is_joint_broken(slot.joint_id) != Some(false) {
+                    // What it hung from is gone.
+                    continue;
+                }
                 let rd = self.phys.rotation(b_door).unwrap_or(slot.base_rot);
                 let ax_w = (slot.base_rot * d.axis.normalize_or(Vec3::Y)).normalize_or(Vec3::Y);
                 let mut dq = rd * slot.base_rot.conjugate();
                 if dq.w < 0.0 { dq = Quat::new(-dq.x, -dq.y, -dq.z, -dq.w); }
                 let cur_ang = 2.0 * aero_math::atan2(dq.vector().dot(ax_w), dq.w);
+                if d.near > 0.0 {
+                    let leaf = slot.base_rot * -d.hinge_offset;
+                    let hinge = self.phys.position(b_door).unwrap_or(Vec3::ZERO) + rd * d.hinge_offset;
+                    let middle = hinge + leaf;
+                    // The nearest who comes. Once it is open it waits for everybody around.
+                    let comes = walkers.iter().filter_map(|(at, wish)| {
+                        let way = middle - *at;
+                        let far = way.xz().length();
+                        let is_meant = slot.lets != 0.0 || wish.xz().dot(way.xz()) > 0.5 * far * wish.xz().length() && wish.xz().length() > 0.1;
+                        (far < d.near && way.y.abs() < 1.8 && is_meant).then_some((far, way))
+                    }).min_by(|a, b| a.0.total_cmp(&b.0));
+                    self.door_slots[slot_idx].lets = match comes {
+                        None => 0.0,
+                        Some(_) if slot.lets != 0.0 => slot.lets,
+                        Some((_, way)) => if ax_w.cross(leaf).dot(way) > 0.0 { d.open_angle.abs() } else { -d.open_angle.abs() },
+                    };
+                }
+                let target_ang = if d.open != 0 { d.open_angle } else { self.door_slots[slot_idx].lets };
                 let err = target_ang - cur_ang;
                 let mspd = (err * 6.0).clamp(-d.speed.abs(), d.speed.abs());
                 self.phys.update_hinge_motor(slot.joint_id, mspd, d.torque.max(0.0), min_a, max_a);
                 if err.abs() > 0.02 { self.phys.wake_body(b_door); }
-                angle_out.push((ea, cur_ang));
+                if (d.angle - cur_ang).abs() > 1e-4 { angle_out.push((ea, cur_ang)); }
             }
         }
         let mut i = 0;
@@ -285,6 +317,14 @@ impl Mechanics {
         for (e, a) in angle_out {
             let _ = world.set(e, Door::NAME, "angle", &Value::F32(a));
         }
+    }
+
+    /// What stands still where a door has its hinge.
+    fn stands_at(&self, door: BodyId, hinge: Vec3) -> Option<BodyId> {
+        let at = self.phys.position(door)? + self.phys.rotation(door)? * hinge;
+        let mut around = Vec::new();
+        self.phys.overlap_aabb(&aero_math::Aabb::around(at, Vec3::splat(0.12)), &aero_physics::QueryFilter::default(), &mut around);
+        around.into_iter().filter(|b| *b != door && !self.phys.bodies.is_dynamic(b.index as usize)).min_by_key(|b| b.index)
     }
 
     pub(crate) fn sync_lifts(&mut self, world: &mut World, stamp: u32) {

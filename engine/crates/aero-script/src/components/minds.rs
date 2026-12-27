@@ -14,6 +14,8 @@ component! {
         position: Vec3 = Vec3::ZERO;
         /// Desired walk speed (m/s).
         speed: f32 = 3.5, 0.0..=50.0;
+        /// Radians per second at which it turns to where it goes. 0 leaves how it stands to others.
+        turns: f32 = 9.0, 0.0..=100.0;
         /// Avoidance radius (m).
         radius: f32 = 0.4, 0.1..=5.0;
         /// Distance considered arrived (m).

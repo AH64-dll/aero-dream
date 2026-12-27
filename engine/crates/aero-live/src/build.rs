@@ -6,6 +6,8 @@ const USAGE: &str = "write: build house NAME at X,Z size=8,6 floors=2 of=brick r
 /// Of one wall, from the floor to the next. All doors and windows end at the same height, so that one course lies on all of them.
 const HEAD: f32 = 2.1;
 const SILL: f32 = 0.9;
+/// The floor that lies on the ground.
+const BOARDS: f32 = 0.03;
 const STOREY: f32 = 2.7;
 const SLAB: f32 = 0.2;
 
@@ -24,7 +26,7 @@ fn stuff(name: &str) -> Result<Stuff> {
 }
 
 /// Where a thing is built: everything else is measured from there.
-struct Site<'a> { name: &'a str, at: Vec3, turn: f32, out: Vec<Vec<String>> }
+struct Site<'a> { name: &'a str, at: Vec3, turn: f32, has_leaves: bool, out: Vec<Vec<String>> }
 
 impl Site<'_> {
     fn put(&mut self, part: &str, at: Vec3, words: &[String]) {
@@ -47,9 +49,11 @@ impl Site<'_> {
 
     /// A wall along x with `holes`: middle, width, and the height at which each begins. Whatever lies on something lies on
     /// a whole course, so nothing hangs in the air.
-    fn wall(&mut self, part: &str, middle: Vec3, long: f32, high: f32, thick: f32, holes: &[(f32, f32, f32)], glass: bool, of: &Stuff) {
+    fn wall(&mut self, part: &str, middle: Vec3, long: f32, high: f32, thick: f32, holes: &[(f32, f32, f32)], filled: bool, of: &Stuff) {
         let head = if holes.is_empty() { 0.0 } else { HEAD.min(high - 0.3) };
         let mut number = 0;
+        // The part of the wall that ends where a hole begins: there the door hangs.
+        let mut posts: Vec<String> = Vec::new();
         let mut course = |site: &mut Self, from: f32, to: f32, open: &[(f32, f32, f32)]| {
             let mut left = -long * 0.5;
             let ends = open.iter().map(|h| (h.0 - h.1 * 0.5, h.0 + h.1 * 0.5)).chain([(long * 0.5, 0.0)]);
@@ -57,6 +61,7 @@ impl Site<'_> {
                 if end - left > 0.02 && to - from > 0.02 {
                     number += 1;
                     site.block(&format!("{part}{number}"), middle + Vec3::new((left + end) * 0.5, (from + to) * 0.5, 0.0), Vec3::new(end - left, to - from, thick), 0.0, of);
+                    if from <= 0.0 { posts.push(format!("{}-{part}{number}", site.name)); }
                 }
                 left = next;
             }
@@ -67,8 +72,30 @@ impl Site<'_> {
             course(self, SILL, head, holes);
         }
         course(self, head, high, &[]);
+        let doors = holes.iter().filter(|h| h.2 <= 0.0);
+        for (i, (h, post)) in doors.zip(posts).enumerate().take(if filled && self.has_leaves { holes.len() } else { 0 }) {
+            let (wide, tall) = (h.1 - 0.04, head - BOARDS - 0.03);
+            let leaf = format!("{part}leaf{}", i + 1);
+            let mut panels = format!("box {wide:.2} {tall:.2} 0.05");
+            for (y, high) in [(-0.27, 0.34), (0.2, 0.46)] {
+                for x in [-0.22, 0.22] {
+                    panels += &format!(" | box {:.2} {:.2} 0.07 at {:.3} {:.3} 0", wide * 0.32, tall * high, wide * x, tall * y);
+                }
+            }
+            self.put(&leaf, middle + Vec3::new(h.0, tall * 0.5 + BOARDS + 0.01, 0.0), &[
+                format!("rotation={:.2}", self.turn), "model".into(), "shape=".to_string() + &panels, "body".into(), "shape=1".into(), format!("half={:.3},{:.3},0.025", wide * 0.5, tall * 0.5), "density=350".into(),
+                "door".into(), format!("frame={post}"), format!("hinge_offset={:.3},0,0", wide * -0.5), "near=1.7".into(),
+                "breakable".into(), "kind=wood".into(), "piece=0.4".into(), "strength=2".into(), "material".into(), "look=wood panel".into(),
+            ]);
+            for (side, z) in [("in", 0.055), ("out", -0.055)] {
+                self.out.push(vec![
+                    format!("{}-{leaf}-{side}", self.name), "place".into(), format!("position={:.3},-0.02,{z}", wide * 0.5 - 0.07), "scale=0.03,0.03,0.03".into(), format!("parent={}-{leaf}", self.name),
+                    "model".into(), "shape=ball".into(), "material".into(), "look=brass".into(),
+                ]);
+            }
+        }
         let pane = Stuff { look: "glass", kind: "glass", thick: 0.0, density: 2500, piece: 0.25 };
-        for (i, h) in holes.iter().filter(|h| glass && h.2 > 0.0).enumerate() {
+        for (i, h) in holes.iter().filter(|h| filled && h.2 > 0.0).enumerate() {
             self.block(&format!("{part}pane{}", i + 1), middle + Vec3::new(h.0, (h.2 + head) * 0.5, 0.0), Vec3::new(h.1, head - h.2, 0.03), 0.0, &pane);
         }
     }
@@ -156,7 +183,7 @@ impl<'a> Words<'a> {
 /// What to `add`, in the order of standing on each other. Each line without the verb, its name first.
 pub(crate) fn plan(args: &[String]) -> Result<Vec<Vec<String>>> {
     let mut w = read(args)?;
-    let mut site = Site { name: w.name, at: Vec3::ZERO, turn: 0.0, out: Vec::new() };
+    let mut site = Site { name: w.name, at: Vec3::ZERO, turn: 0.0, has_leaves: true, out: Vec::new() };
     match w.what {
         "house" | "tower" => house(&mut w, &mut site)?,
         "wall" => {
@@ -243,7 +270,8 @@ fn house(w: &mut Words, site: &mut Site) -> Result<()> {
     let roof = w.take(&["roof"]).unwrap_or(if is_tower || floors > 3 { "flat" } else { "gable" });
     let has_windows = w.number("windows", 1.0, 0.0, 1.0)? > 0.0;
     site.turn = w.number("turn", 0.0, -360.0, 360.0)?;
-    w.done("size floors of roof windows turn")?;
+    site.has_leaves = w.number("doors", 1.0, 0.0, 1.0)? > 0.0;
+    w.done("size floors of roof windows doors turn")?;
     site.at = w.at.ok_or("where? Write: at X,Z, or X,Y,Z where the ground isn't flat")?;
     let boards = Stuff { look: "planks", kind: "wood", thick: 0.0, density: 600, piece: 0.6 };
     let (t, inner) = (of.thick, deep - of.thick * 2.0);
@@ -253,6 +281,7 @@ fn house(w: &mut Words, site: &mut Site) -> Result<()> {
     let (run, steps_wide) = ((inner - 1.7).min(3.2), 1.0f32);
     let foot = inner * 0.5 - 0.9;
     let (hole_from, hole_to) = (foot - run, foot);
+    site.block("ground-floor", Vec3::new(0.0, BOARDS * 0.5, 0.0), Vec3::new(wide - t * 2.0, BOARDS, inner), 0.0, &boards);
     for floor in 0..floors {
         let y = floor as f32 * (STOREY + SLAB);
         let one = |part: &str| if floors > 1 { format!("{part}{}", floor + 1) } else { part.to_string() };

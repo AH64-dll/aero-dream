@@ -79,6 +79,13 @@ impl StillSolids {
                 mechanics.body_slots.get(*e as usize).filter(|s| s.active).map(|s| s.body_id.index)
             }));
         }
+        // A door that opens for whoever comes is in nobody's way.
+        if world.table("door").is_ok() {
+            let (doors, list) = aero_script::rows::<crate::components::Door>(world);
+            own.extend(doors.iter().zip(list).filter(|d| d.1.near > 0.0).filter_map(|(e, _)| {
+                mechanics.body_slots.get(*e as usize).filter(|s| s.active).map(|s| s.body_id.index)
+            }));
+        }
         own.sort_unstable();
         let mut changed = Vec::new();
         let count = bodies.len().max(self.known.len());

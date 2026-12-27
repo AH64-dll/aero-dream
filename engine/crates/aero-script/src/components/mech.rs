@@ -46,7 +46,7 @@ component! {
 
     /// Hinged door driven toward closed (0) or `open_angle` (open = 1).
     pub struct Door("door") {
-        /// Frame entity the door hangs from (must have a `Body`).
+        /// Frame entity the door hangs from (must have a `Body`). Empty takes what stands still at the hinge.
         frame: Entity = Entity::NONE;
         /// Hinge anchor offset in this door's local space.
         hinge_offset: Vec3 = Vec3::ZERO;
@@ -60,6 +60,8 @@ component! {
         torque: f32 = 120.0, 0.0..=100000.0;
         /// Set to 1 to open, 0 to close.
         open: u32 = 0, 0.0..=1.0;
+        /// Metres from which it opens for whoever walks up to it, away from them, and it closes behind them. 0 for not by itself.
+        near: f32 = 0.0, 0.0..=50.0;
         /// Current angle relative to closed, written by engine.
         angle: f32 = 0.0;
     }

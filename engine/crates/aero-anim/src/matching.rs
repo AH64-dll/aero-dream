@@ -465,6 +465,16 @@ impl Figure {
                 asked[i] = (v - finder.middle[i]) * finder.scale[i];
             }
         }
+        if now.length().max(wish.length()) < 0.05 {
+            // Recordings also stop in the middle of a stride. Whoever stays there stands at ease.
+            for (side, bone) in [H_FOOT_L, H_FOOT_R].into_iter().enumerate() {
+                let mut ease = [0.0; WIDTH];
+                put(&mut ease, FEET + side * 3, skeleton.bind_model[bone].position);
+                for i in FEET + side * 3..FEET + side * 3 + 3 {
+                    asked[i] = (ease[i] - finder.middle[i]) * finder.scale[i];
+                }
+            }
+        }
         // Nobody was recorded who turns on the spot: `stand` makes the steps for it.
         let spot = (now.length().max(wish.length()) * 2.0).min(1.0);
         for (k, later) in LATER.iter().enumerate() {
@@ -665,7 +675,9 @@ impl Figure {
                 // Whoever is pushed or turns on the spot has to lift the foot at some point. Who walks does so anyway.
                 let from = |p: Vec3| Vec3::new(p.x - middle.x, 0.0, p.z - middle.z).length();
                 let most = if is_other_up { 2.0 } else { 1.0 };
-                let is_near = off.length() < (0.2 + speed * 0.02) * most && from(at) < reach.max(from(free) + 0.08) * most;
+                // Whoever came to rest closes the last stride.
+                let loose = if speed < 0.05 && !is_other_up { 0.09 } else { 0.2 + speed * 0.02 };
+                let is_near = off.length() < loose * most && from(at) < reach.max(from(free) + 0.08) * most;
                 (foot.held, foot.off, foot.turned) = (Some(at), off, turned.clamp(-1.2, 1.2));
                 if !is_near || turned.abs() > (0.55 + speed * 0.5) * most {
                     (foot.held, foot.step) = (None, 1e-3);

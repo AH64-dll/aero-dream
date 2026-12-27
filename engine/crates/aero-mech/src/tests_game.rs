@@ -142,6 +142,36 @@ fn door_opens_and_closes() {
 }
 
 #[test]
+fn door_opens_away_from_who_comes_and_closes_behind() {
+    let pool = Pool::new(1);
+    for from in [1.5, -1.5] {
+        let mut w = new_world();
+        spawn_body(&mut w, 0, 1, Vec3::new(-0.6, 1.0, 0.0), Vec3::new(0.1, 1.0, 0.1));
+        let door = spawn_body(&mut w, 2, 1, Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.5, 1.0, 0.04));
+        w.add(door, w.table_number(Door::NAME).unwrap()).unwrap();
+        w.set(door, Door::NAME, "hinge_offset", &Value::Vec3(Vec3::new(-0.5, 0.0, 0.0))).unwrap();
+        w.set(door, Door::NAME, "near", &Value::F32(1.7)).unwrap();
+        let who = w.spawn(None);
+        for name in ["place", "walker"] {
+            w.add(who, w.table_number(name).unwrap()).unwrap();
+        }
+        w.set(who, "place", "position", &Value::Vec3(Vec3::new(0.0, 0.9, from))).unwrap();
+        let mut m = Mechanics::new();
+        let mut leaf = |w: &mut World, wish: f32| {
+            w.set(who, "walker", "wish", &Value::Vec3(Vec3::new(0.0, 0.0, wish))).unwrap();
+            // It only comes here, so that nothing pushes the door open.
+            w.set(who, "place", "position", &Value::Vec3(Vec3::new(0.0, 0.9, if wish == 0.0 { from * 4.0 } else { from }))).unwrap();
+            m.step(w, &pool, 1.0 / 60.0);
+            pos_of(w, door).z
+        };
+        let open = (0..60).fold(0.0, |_, _| leaf(&mut w, -from));
+        assert!(open * from < -0.4, "from {from}: {open}");
+        let closed = (0..180).fold(0.0, |_, _| leaf(&mut w, 0.0));
+        assert!(closed.abs() < 0.05, "from {from}: {closed}");
+    }
+}
+
+#[test]
 fn lift_travels_to_target_height() {
     let pool = Pool::new(1);
     let mut w = new_world();

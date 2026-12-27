@@ -3,7 +3,7 @@
 use crate::components::Goal;
 use crate::Minds;
 use aero_jobs::Pool;
-use aero_math::{Vec2, Vec3};
+use aero_math::{Quat, Vec2, Vec3};
 use aero_nav::{find_path, LinkKind, OrcaAgent, QueryFilter};
 use aero_script::{row_of, rows, Component, Place, Walker};
 use aero_world::{Entity, Event, Text, World};
@@ -48,7 +48,7 @@ impl Minds {
         let filter = QueryFilter::default();
         let mut ev_arrived: Vec<(Entity, Entity, f32, Vec3)> = Vec::new();
         let mut ev_stuck: Vec<(Entity, Entity, f32, Vec3)> = Vec::new();
-        let mut goal_meta: Vec<(u32, usize, bool, f32, f32, f32)> = Vec::new();
+        let mut goal_meta: Vec<(u32, usize, bool, f32, f32, f32, f32)> = Vec::new();
         self.orca_buf.clear();
 
         // Read Goal rows, update paths/links, and populate parallel ORCA input buffer.
@@ -273,7 +273,7 @@ impl Minds {
                     radius,
                     max_speed: if g.active == 0 { 0.0 } else { speed },
                 });
-                goal_meta.push((e_idx, idx, g.repath != 0, jump_trigger, pos.y, tall * 0.5));
+                goal_meta.push((e_idx, idx, g.repath != 0, jump_trigger, pos.y, tall * 0.5, if g.turns.is_finite() { g.turns * dt } else { 0.0 }));
             }
         }
         // Only sweep/swap_remove dead goal slots when at least one slot went unseen (O(1) steady state).
@@ -323,12 +323,14 @@ impl Minds {
         });
         let pos_off = world.tables()[pt_idx].schema().fields.iter()
             .find(|f| f.name == "position").map(|f| f.offset as usize / 4);
+        let rot_off = world.tables()[pt_idx].schema().fields.iter()
+            .find(|f| f.name == "rotation").map(|f| f.offset as usize / 4);
         let state_off = world.tables()[gt_idx].schema().fields.iter()
             .find(|f| f.name == "state").map(|f| f.offset as usize / 4);
         let repath_off = world.tables()[gt_idx].schema().fields.iter()
             .find(|f| f.name == "repath").map(|f| f.offset as usize / 4);
 
-        for (i, &(e_idx, slot_idx, clear_repath, jump_spd, cur_y, half)) in goal_meta.iter().enumerate() {
+        for (i, &(e_idx, slot_idx, clear_repath, jump_spd, cur_y, half, turns)) in goal_meta.iter().enumerate() {
             let mut oa = self.orca_buf[i];
             let slot = &mut self.goal_slots[slot_idx];
             // Others may push one aside, but not off the stairs. Where nothing is built yet there is no edge.
@@ -373,6 +375,23 @@ impl Minds {
                         words[pb + po] = next.x.to_bits();
                         words[pb + po + 1] = next.y.to_bits();
                         words[pb + po + 2] = next.z.to_bits();
+                    }
+                }
+            }
+            if let (Some(ro), true) = (rot_off, turns > 0.0 && oa.vel.length_squared() > 0.04 && (state == STATE_MOVING || is_link)) {
+                let pt = &mut world.tables_mut()[pt_idx];
+                if let Some(pr) = pt.row_of(e_idx) {
+                    let at = pr * pt.stride() + ro;
+                    let words = &pt.words()[at..at + 4];
+                    let [x, y, z, w] = [words[0], words[1], words[2], words[3]].map(f32::from_bits);
+                    let ahead = Quat::new(x, y, z, w) * -Vec3::Z;
+                    let (now, to) = (aero_math::atan2(-ahead.x, -ahead.z), aero_math::atan2(-oa.vel.x, -oa.vel.y));
+                    let left = to - now - aero_math::TAU * ((to - now) / aero_math::TAU).round();
+                    if left.abs() > 0.01 {
+                        let turned = Quat::from_axis_angle(Vec3::Y, now + left.clamp(-turns, turns));
+                        for (word, v) in pt.words_mut()[at..at + 4].iter_mut().zip([turned.x, turned.y, turned.z, turned.w]) {
+                            *word = v.to_bits();
+                        }
                     }
                 }
             }

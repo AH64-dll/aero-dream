@@ -325,8 +325,9 @@ impl Renderer {
         ];
         let book = Book::open(gpu, shaders, &COMPUTE, &drawings)?;
         let skies = Skies::new(gpu)?;
-        let shadows =
-            gpu.image(&ImageDesc { width: 4096, height: 4096, format: Format::Depth, target: true, ..Default::default() })?;
+        // Rays need none, except that a world with nothing in it has no rays.
+        let wide = if gpu.has_ray_query { 1 } else { 4096 };
+        let shadows = gpu.image(&ImageDesc { width: wide, height: wide, format: Format::Depth, target: true, ..Default::default() })?;
         let white = gpu.image(&ImageDesc { width: 1, height: 1, ..Default::default() })?;
         let dice = gpu.image(&ImageDesc { width: 512, height: 512, format: Format::R8, ..Default::default() })?;
         let thrown: Vec<u8> = (0..512 * 512).map(|i: u32| (stirred(i) >> 24) as u8).collect();
@@ -1505,6 +1506,11 @@ impl Renderer {
             return Ok(());
         }
         c.zone("shadows", |c| {
+            if self.shadows.desc.width == 1 {
+                c.begin(&Pass { depth: Some(Target::clear(&self.shadows, [0.0; 4])), ..Default::default() });
+                c.end();
+                return;
+            }
             for i in 0..CASCADES {
                 let area = Some([(i as u32 & 1) * 2048, (i as u32 >> 1) * 2048, 2048, 2048]);
                 let depth = Some(Target::clear(&self.shadows, [0.0; 4]));

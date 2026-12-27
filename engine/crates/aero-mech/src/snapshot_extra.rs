@@ -116,7 +116,7 @@ pub(crate) fn save_extras(m: &Mechanics, w: &mut W) {
     for s in &m.door_slots {
         write_entity(w, s.entity); write_entity(w, s.frame);
         w.u32(s.joint_id.index); w.u32(s.joint_id.gen);
-        w.quat(s.base_rot); w.u32(s.seen);
+        w.quat(s.base_rot); w.u32(s.seen); w.f32(s.lets);
     }
     w.u32(m.lift_slots.len() as u32);
     for s in &m.lift_slots {
@@ -523,7 +523,7 @@ pub(crate) fn load_extras(m: &mut Mechanics, r: &mut R<'_>) -> Result<(), String
         door_slots.push(DoorSlot {
             entity: read_entity(r)?, frame: read_entity(r)?,
             joint_id: JointId { index: r.u32()?, gen: r.u32()? },
-            base_rot: r.quat()?, seen: r.u32()?,
+            base_rot: r.quat()?, seen: r.u32()?, lets: r.f32()?,
         });
     }
     let ln = r.count()?;
