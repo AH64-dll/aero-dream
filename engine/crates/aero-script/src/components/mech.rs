@@ -132,9 +132,20 @@ component! {
         wave_amp: f32 = 0.0, 0.0..=10.0;
         /// Radians per second of the longest of them. Slower ones are longer.
         wave_freq: f32 = 1.0, 0.05..=10.0;
+        /// Waves that roll that way one after the other, get steep, break and run up a beach. Its length is their height,
+        /// about 0.3. They come in over the sides, so it needs `open=1`, a slope on the far side and 10 s to get there.
+        surf: Vec3 = Vec3::ZERO;
+        /// Seconds from one of these to the next.
+        surf_gap: f32 = 5.0, 0.5..=60.0;
         color: Vec3 = Vec3::new(0.02, 0.1, 0.12), 0.0..=1.0;
         /// Metres that one can see through it.
         clear: f32 = 4.0, 0.01..=1000.0;
+        /// How bright the net of sunlight is on the ground below.
+        net: f32 = 1.0, 0.0..=10.0;
+        /// Glints of the sun that flash up all over it, more towards the sun. 1 is a sea at noon.
+        glints: f32 = 0.0, 0.0..=10.0;
+        /// How much it mirrors. Below 1 one sees more of the ground than in nature, as on postcards.
+        mirror: f32 = 1.0, 0.0..=1.0;
         /// 0.1 to 8 times as many cells as usual, for finer waves.
         detail: f32 = 1.0, 0.1..=8.0;
     }

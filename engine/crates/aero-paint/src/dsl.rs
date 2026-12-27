@@ -44,6 +44,11 @@ impl Recipe {
         }
     }
 
+    /// Whether one can see through it, as through a net.
+    pub fn has_holes(&self) -> bool {
+        self.primary_kind().has_holes()
+    }
+
     pub fn eval(&self, u: f32, v: f32) -> Sample {
         match self {
             Self::Base { kind, params } => {
@@ -109,6 +114,8 @@ pub fn parse_recipe(input: &str) -> Result<Recipe> {
     if input.len() > 4096 {
         return Err(PaintError::new("recipe is longer than 4096 bytes", "keep material recipes concise"));
     }
+    // In shapes a recipe is one word, as in `stripes/tint=#c33`. That is right here, too.
+    let input = input.replace('/', " ");
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Err(PaintError::new("recipe is empty", "try e.g. 'oak planks=6 wear=0.3 | wet 0.25'"));
@@ -324,10 +331,11 @@ fn apply_param(p: &mut MaterialParams, k: &str, v: &str) -> Result<()> {
         "metal" | "metalness" => p.metal_override = Some(clamp01(parse_f()?)),
         "strength" | "normal" => p.normal_strength = parse_f()?.clamp(0.0, 8.0),
         "tint" | "color" => p.tint = Some(parse_color(v)?),
+        "tint2" | "color2" => p.tint2 = Some(parse_color(v)?),
         other => {
             return Err(PaintError::new(
                 format!("unknown parameter '{other}'"),
-                "valid: seed, scale, planks, rows, cols, wear, chips, rust, rivets, age, rough, metal, strength, tint",
+                "valid: seed, scale, planks, rows, cols, wear, chips, rust, rivets, age, rough, metal, strength, tint, tint2",
             ));
         }
     }
@@ -374,7 +382,9 @@ fn parse_modifier(seg: &str) -> Result<Modifier> {
 
 fn parse_color(v: &str) -> Result<[f32; 3]> {
     if let Some(hex) = v.strip_prefix('#') {
-        if hex.len() == 6 {
+        let long: String = if hex.len() == 3 { hex.chars().flat_map(|c| [c, c]).collect() } else { hex.into() };
+        let hex = long.as_str();
+        if hex.len() == 6 && hex.is_ascii() {
             let r = u8::from_str_radix(&hex[0..2], 16).map_err(|_| PaintError::new("bad hex color", "use #rrggbb"))?;
             let g = u8::from_str_radix(&hex[2..4], 16).map_err(|_| PaintError::new("bad hex color", "use #rrggbb"))?;
             let b = u8::from_str_radix(&hex[4..6], 16).map_err(|_| PaintError::new("bad hex color", "use #rrggbb"))?;

@@ -487,6 +487,12 @@ impl Library {
             if let Some(pic) = k.textures.get(material as usize) {
                 return pic.clone();
             }
+            // Shapes from words say what is painted on them.
+            let words = k.model.as_ref().and_then(|m| m.cooked.materials().get(material as usize).map(|own| m.cooked.string(own.name)));
+            if let (Some(assets), Some(picture)) = (&mut *assets, words.and_then(aero_shape::picture)) {
+                let recipe = if picture.is_leaves { format!("{}{}", aero_assets::paint_tex::LEAVES_RECIPE, picture.recipe) } else { picture.recipe };
+                return assets.paint_pictures(&recipe, aero_assets::paint_tex::DEFAULT_PAINT_SIZE);
+            }
             if let (Some(assets), Some(file)) = (assets, k.file) {
                 return assets.material_pictures(file, material);
             }

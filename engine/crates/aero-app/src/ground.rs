@@ -196,7 +196,7 @@ impl System for Ground {
     }
 
     fn commands(&self) -> &'static [(&'static str, &'static str)] {
-        &[("ground", "ground raise X,Z RADIUS METRES, flatten X,Z RADIUS HEIGHT, smooth X,Z RADIUS, paint LOOK X,Z RADIUS, road|river X,Z X,Z.. [WIDTH], clear X,Z RADIUS, plant KIND X,Z RADIUS, at X,Z")]
+        &[("ground", "ground raise X,Z RADIUS METRES, flatten X,Z RADIUS HEIGHT, slope X,Y,Z X,Y,Z RADIUS (from one height to another, level before and after: beaches, ramps), smooth X,Z RADIUS, paint LOOK X,Z RADIUS, road|river X,Z X,Z.. [WIDTH], clear X,Z RADIUS, plant KIND X,Z RADIUS, at X,Z")]
     }
 
     fn command(&mut self, world: &World, verb: &str, args: &[String], pool: &Pool) -> Option<Result<Said>> {

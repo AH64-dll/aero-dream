@@ -43,7 +43,7 @@ impl FlipbookKind {
             "sparks" | "blood_free_hit" => Self::Spark,
             "explosion" => Self::Explosion,
             "magic" | "portal" => Self::MagicSwirl,
-            "water_splash" | "rain" => Self::Splash,
+            "water_splash" | "spray" | "rain" => Self::Splash,
             "leaves" => Self::Leaf,
             _ => Self::SoftGlow,
         }

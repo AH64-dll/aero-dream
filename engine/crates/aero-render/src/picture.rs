@@ -63,6 +63,19 @@ impl Picture {
         picture
     }
 
+    /// One more picture of a film: drawn once, on top of what `targets` remember, as in a game. The first one settles.
+    pub fn next(gpu: &mut Gpu, renderer: &mut Renderer, scene: &Scene, targets: &mut Targets, eye: &Eye, before: &Eye) -> Result<()> {
+        for _ in 0..if targets.frames == 0 { FRAMES } else { 0 } {
+            let mut c = gpu.begin()?;
+            renderer.draw(&mut c, targets, scene, before, 0.0, 1.0)?;
+            c.submit()?;
+        }
+        let mut c = gpu.begin()?;
+        renderer.draw(&mut c, targets, scene, eye, 1.0, scene.dt.max(1e-3))?;
+        c.submit()?;
+        Ok(())
+    }
+
     pub fn copy(gpu: &mut Gpu, targets: &Targets) -> Result<Picture> {
         let [width, height] = targets.output.size();
         let count = (width * height * 4) as usize;

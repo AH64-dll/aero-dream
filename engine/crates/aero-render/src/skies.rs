@@ -6,6 +6,8 @@ use aero_math::{Vec2, Vec3};
 use aero_script::components::Sky;
 
 
+/// From this level on the sky is only light, not something to see.
+const LIGHT_LEVEL: u32 = 5;
 const CLEAR: [u32; 2] = [256, 128];
 const WHOLE: [u32; 2] = [2048, 1024];
 const NOISE: u32 = 64;
@@ -20,6 +22,17 @@ struct Clouds {
     drift: Vec2,
     cover: f32,
     noise: u32,
+    towers: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct AirPush {
+    frame: u64,
+    to: u32,
+    size: [u32; 2],
+    none: u32,
+    tint: [f32; 4],
 }
 
 #[repr(C)]
@@ -53,6 +66,9 @@ struct Made {
     color: Vec3,
     clouds: f32,
     shade: f32,
+    towers: f32,
+    seed: u32,
+    tint: Vec3,
     eye: Vec3,
 }
 
@@ -62,6 +78,7 @@ impl Made {
         let lights = (self.color - other.color).length() > 0.05 * self.color.length().max(other.color.length());
         let moves = (self.eye - other.eye).length() > 300.0;
         self.sun.dot(other.sun) < 0.9998 || lights || moves || (self.clouds - other.clouds).abs() > 0.03 || (self.shade - other.shade).abs() > 0.1
+            || self.towers != other.towers || self.seed != other.seed || self.tint != other.tint
     }
 }
 
@@ -84,7 +101,7 @@ impl Skies {
         Ok(Skies {
             clear: image(CLEAR[0], CLEAR[1], 1, 1, Format::Rgba16f)?,
             seen: image(WHOLE[0], WHOLE[1], 1, 10, Format::Rgba16f)?,
-            noise: image(NOISE, NOISE, NOISE, 1, Format::Rgba8)?,
+            noise: image(NOISE, NOISE, NOISE, 1, Format::Rgba16f)?,
             shade: image(SHADE, SHADE, 1, 1, Format::R16f)?,
             drift: Vec2::ZERO,
             seconds: None,
@@ -117,7 +134,7 @@ impl Skies {
             self.drift += Vec2::new(sky.wind.x, sky.wind.z) * (passed as f32 * HIGH_WIND);
         }
         self.seconds = Some(seconds);
-        let made = Made { sun: sun.0, color: sun.1, clouds: sky.clouds, shade: sky.shade, eye };
+        let made = Made { sun: sun.0, color: sun.1, clouds: sky.clouds, shade: sky.shade, towers: sky.towers, seed: sky.seed, tint: sky.tint, eye };
         // Another sky is drawn at once, but not in every frame if it goes on changing.
         let is_new = self.made.is_none_or(|m| made.is_far_from(&m));
         let whole = if is_new && (self.made.is_none() || self.turn >= 16) { 2 } else { 0 };
@@ -137,10 +154,11 @@ impl Skies {
             c.dispatch(&book.get("render/cloud_noise.comp")?, &[self.noise.storage, NOISE], [NOISE / 4; 3]);
         }
         let clear = book.get("render/sky.comp")?;
-        c.dispatch(&clear, &(frame, [self.clear.storage, CLEAR[0], CLEAR[1], 0]), [CLEAR[0] / 8, CLEAR[1] / 8, 1]);
+        c.dispatch(&clear, &AirPush { frame, to: self.clear.storage, size: CLEAR, none: 0, tint: [sky.tint.x, sky.tint.y, sky.tint.z, 0.0] }, [CLEAR[0] / 8, CLEAR[1] / 8, 1]);
         c.barrier(from, to);
         // The noise repeats after 41, 6.1 and 0.87 km; this is a whole number of the first two, nearly.
-        let clouds = Clouds { drift: self.drift, cover: sky.clouds, noise: self.noise.texture };
+        let elsewhere = Vec2::new(7310.0, -4470.0) * (sky.seed % 1000) as f32;
+        let clouds = Clouds { drift: self.drift + elsewhere, cover: sky.clouds, noise: self.noise.texture, towers: sky.towers };
         let push = SeenPush { frame, clouds, clear: self.clear.texture, to: self.seen.storage, size: WHOLE, turn, whole };
         c.dispatch(&book.get("render/clouds.comp")?, &push, groups(WHOLE));
         if self.shade(sky) != 0 {
@@ -149,12 +167,15 @@ impl Skies {
         }
         // Smaller levels only give soft light, so one in each frame is enough.
         let half = book.get("render/half.comp")?;
+        // A sky that is painted bluer than real ones would make every shade blue, and leaves in it black.
+        let (least, most) = (sky.tint.x.min(sky.tint.y).min(sky.tint.z), sky.tint.x.max(sky.tint.y).max(sky.tint.z));
+        let grey = (LIGHT_LEVEL, 1.0 - (least / most.max(1e-3)).max(0.0).sqrt().max(0.3));
         if whole > 0 {
-            crate::draw::smaller(c, &half, &self.seen, true, 3e4);
+            crate::draw::smaller(c, &half, &self.seen, true, 3e4, grey);
         } else {
             let level = 1 + turn % (self.seen.desc.mips - 1);
             c.barrier(from, to);
-            crate::draw::smaller_one(c, &half, &self.seen, level, true, 3e4);
+            crate::draw::smaller_one(c, &half, &self.seen, level, true, 3e4, grey);
         }
         Ok(())
     }

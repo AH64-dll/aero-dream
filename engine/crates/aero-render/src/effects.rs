@@ -477,7 +477,7 @@ impl Effects {
             let Some(base) = presets::by_name(&seen.kind) else { return Ok(false) };
             let bounces = matches!(
                 seen.kind.as_str(),
-                "sparks" | "rain" | "splash" | "water_splash" | "leaves" | "snow"
+                "sparks" | "rain" | "splash" | "water_splash" | "spray" | "leaves" | "snow"
             );
             let handle = self.pool.add_emitter(base.clone(), index as u64 + 1, bounces)?;
             self.any_new = true;

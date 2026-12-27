@@ -36,10 +36,11 @@ void main() {
     uint i = gl_LocalInvocationIndex;
     if (i < cluster.vertices) {
         uint corner = mesh.corners.at[cluster.first_vertex + i];
-        gl_MeshVerticesEXT[i].gl_Position = matrix * vec4(place(instance.rows, mesh.vertices.at[corner].position), 1);
+        Vertex one = mesh.vertices.at[corner];
+        gl_MeshVerticesEXT[i].gl_Position = matrix * vec4(in_wind(push.frame, instance, place(instance.rows, one.position), one.uv, push.frame.leaf_time), 1);
 #ifdef HOLED
         float alpha = uint64_t(mesh.colors) == 0 ? 1.0 : unpackUnorm4x8(mesh.colors.at[corner]).a;
-        uv_alpha[i] = vec3(mesh.vertices.at[corner].uv, alpha);
+        uv_alpha[i] = vec3(one.uv, alpha);
 #endif
     }
     for (uint t = i; t < cluster.triangles; t += 64) {

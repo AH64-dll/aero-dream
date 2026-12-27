@@ -8,6 +8,7 @@ version = "0.1.0"
 dependencies = [
  "aero-codec",
  "aero-live",
+ "aero-model",
  "aero-shader",
 ]
 
@@ -274,6 +275,7 @@ dependencies = [
  "aero-jobs",
  "aero-live",
  "aero-math",
+ "aero-paint",
  "aero-script",
  "aero-shader",
  "aero-shape",

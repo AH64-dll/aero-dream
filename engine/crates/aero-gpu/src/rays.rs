@@ -14,7 +14,7 @@ pub enum Geometry {
 
 /// One thing in the structure that covers the scene.
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Instance {
     /// The first three rows of its matrix.
     pub rows: [[f32; 4]; 3],

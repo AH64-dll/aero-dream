@@ -219,7 +219,7 @@ pub(crate) fn kind_mode_and_mix(desc: &EmitterDesc) -> (u32, f32, f32, u32) {
         "fire" => (1, 0.72, 0.0, 0),
         "smoke" => (2, 0.0, 0.0, 0),
         "dust" => (3, 0.05, 0.0, 0),
-        "water_splash" | "splash" => (4, 0.14, 0.55, 4),
+        "water_splash" | "splash" | "spray" => (4, 0.14, 0.55, 4),
         "magic" | "portal" => (5, 0.88, 0.0, 0),
         "sparks" | "blood_free_hit" => (6, 0.94, 1.55, 4),
         "explosion" | "blast_bits" => (7, 0.0, 0.0, 0),

@@ -184,6 +184,9 @@ void main() {
         float rough = normal_rough.w, metal = color.a;
         vec3 matt = color.rgb * (1.0 - metal), shine = mix(vec3(0.04), color.rgb, metal);
         result = glow.rgb;
+        // The normals of leaves follow the crown, so some are seen from behind. Those mirror nothing.
+        float faces = smoothstep(-0.25, 0.1, dot(n, v));
+        shine *= faces;
         Rich rich = rich_at(f, pixel);
         bool is_rich = rich.coat + rich.fuzz + rich.waxy > 0.0;
 
@@ -255,7 +258,7 @@ void main() {
             shine *= 1.0 - 0.7 * rich.fuzz;
         }
         shine_open *= clamp(pow(nv + glow.a, exp2(-16.0 * rough - 1.0)) - 1.0 + glow.a, 0.0, 1.0);
-        all += mirrored(shine, rough, nv) * mirror * shine_open;
+        all += mirrored(shine, rough, nv) * mirror * (shine_open * faces);
         result += all * (1.0 - kept) + on_coat * kept;
     }
     if (f.fog > 0.0) {

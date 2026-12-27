@@ -254,6 +254,8 @@ fn a_file_may_name_things_before_it_adds_them() {
     let mut e = fake();
     Desk::new().startup(&mut e, "add hat place parent=man\nadd man place parent=ship\nadd ship place").unwrap();
     assert_eq!(say(&mut Desk::new(), &mut e, "get hat.place.parent man.place.parent"), "hat.place.parent=man\nman.place.parent=ship");
+    Desk::new().startup(&mut e, "add mast place model scale=2,2,2").unwrap();
+    assert_eq!(say(&mut Desk::new(), &mut e, "get mast.place.scale"), "2,2,2");
     let why = Desk::new().startup(&mut fake(), "add hat place parent=man\nadd man place parent=shop\nadd ship place").unwrap_err();
     assert_eq!(why, "add man place parent=shop: place.parent: no entity 'shop'");
 }

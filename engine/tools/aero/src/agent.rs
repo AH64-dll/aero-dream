@@ -21,10 +21,26 @@ const OWN: [(&str, &str); 6] = [
     ("open", "open [FOLDER] [window] [gpu=fast|integrated] - starts the game, builds its code first. Without window nobody sees it but you"),
     ("new", "new FOLDER - a small game to begin with"),
     ("code", "code - builds FOLDER/code/lib.rs and swaps it into the running game. help code: how to write it"),
-    ("import", "import FILE [NAME] - copies a file into the game's folder. Files that change there are loaded again"),
+    ("import", "import FILE [NAME] [high=1.2 | long=4.8] [turn=180] [bones=bird|fish|sitter] - copies a file into the game's folder. high, long: a .glb gets that size in metres and stands on its place. turn: degrees, so that it looks along -z. bones: gives an animal without any a skeleton and animations; it has to look along -z (bird: flap, glide; fish: swim, dart; sitter: idle, look, eat). Tells its size and animations. Files that change there are loaded again"),
     ("ship", "ship [FOLDER] - makes the finished game: a program with everything it needs. Tries it, too"),
     ("close", "close - ends the game"),
 ];
+
+/// What somebody has to know of a model they brought.
+fn about(what: &aero_model::Inside, has_size: bool) -> String {
+    let s = what.size;
+    let mut said = format!(", {:.2} x {:.2} x {:.2} m, {} triangles", s.x, s.y, s.z, what.triangles);
+    if what.joints > 0 {
+        said += &format!(", {} bones", what.joints);
+    }
+    if !what.clips.is_empty() {
+        said += &format!(", animator clip={}", what.clips.join("|"));
+    }
+    if !has_size && what.under.abs() > 0.05 * s.y {
+        said += &format!(". Its lowest point is {:.2} m under its place: import it with high= or long= to give it a real size and put it on its feet", what.under);
+    }
+    said
+}
 
 /// How to write a script. Asked for with `help code`.
 const CODE: &str = include_str!("../../../crates/aero-script/CODE.md");
@@ -197,8 +213,32 @@ impl Agent {
             }
             "import" => {
                 let game = self.folder()?;
-                let from = Path::new(words.first().ok_or("write: import FILE [NAME]")?);
-                let name = match words.get(1) {
+                let mut fit = aero_model::Fit::default();
+                let mut wants = false;
+                let mut plain = Vec::new();
+                let mut bones = None;
+                for word in words.iter() {
+                    if let Some(kind) = word.strip_prefix("bones=") {
+                        bones = Some(kind);
+                        continue;
+                    }
+                    let Some((key, value)) = word.split_once('=').filter(|w| ["high", "long", "turn"].contains(&w.0)) else {
+                        plain.push(*word);
+                        continue;
+                    };
+                    let value: f32 = value.parse().ok().filter(|v: &f32| v.is_finite()).ok_or(format!("'{word}': write a number"))?;
+                    if key != "turn" && value <= 0.0 {
+                        return Err(format!("'{word}': write metres above 0"));
+                    }
+                    wants = true;
+                    match key {
+                        "high" => fit.high = Some(value),
+                        "long" => fit.long = Some(value),
+                        _ => fit.turn = value,
+                    }
+                }
+                let from = Path::new(plain.first().ok_or("write: import FILE [NAME] [high=1.2 | long=4.8] [turn=180]")?);
+                let name = match plain.get(1) {
                     Some(name) => name.to_string(),
                     None => from.file_name().ok_or("that isn't a file")?.to_string_lossy().to_string(),
                 };
@@ -211,9 +251,27 @@ impl Agent {
                 }
                 // Written beside it first, so that the game never reads half a file.
                 let part = to.with_extension("part");
-                let bytes = std::fs::copy(from, &part).map_err(|e| format!("{}: {e}", from.display()))?;
+                let failed = |e: std::io::Error| format!("{}: {e}", from.display());
+                let mut bytes = std::fs::read(from).map_err(failed)?;
+                let is_glb = name.to_ascii_lowercase().ends_with(".glb");
+                let mut said = String::new();
+                if (wants || bones.is_some()) && !is_glb {
+                    return Err("only a .glb can get a size or bones. For others: place scale=".into());
+                }
+                if is_glb {
+                    let failed = |e| format!("{}: {e}", from.display());
+                    let (fitted, mut what) = aero_model::fit_glb(&bytes, fit).map_err(failed)?;
+                    if wants {
+                        bytes = fitted;
+                    }
+                    if let Some(kind) = bones {
+                        (bytes, what) = aero_model::give_bones(&bytes, kind).map_err(failed)?;
+                    }
+                    said = about(&what, wants);
+                }
+                std::fs::write(&part, &bytes).map_err(|e| e.to_string())?;
                 std::fs::rename(&part, &to).map_err(|e| e.to_string())?;
-                Ok(format!("{name}, {} KB", bytes.div_ceil(1024)))
+                Ok(format!("{name}, {} KB{said}", bytes.len().div_ceil(1024)))
             }
             "ship" => crate::ship::ship(self.folder()?, words.first().copied()),
             _ => self.send("builder", "quit"),

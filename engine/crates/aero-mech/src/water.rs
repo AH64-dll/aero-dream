@@ -200,6 +200,7 @@ impl Mechanics {
                 slot = WaterSlot { made_for, ground_key: 0, wet: Vec::new(), grid: WaterGrid::new([place.x - half.x, place.z - half.z], [half.x * 2.0, half.z * 2.0], (CELLS * water.detail.clamp(0.1, 8.0)).min(130_000.0), place.y - half.y), entity: *entity };
             }
             slot.grid.is_open = water.open != 0;
+            (slot.grid.surf.way, slot.grid.surf.gap) = ([water.surf.x, water.surf.z], water.surf_gap);
             self.step_water(&mut slot, water, *place, dt, gravity.abs());
             self.water_slots.push(slot);
         }
@@ -542,7 +543,10 @@ impl Mechanics {
         let mut next = 0;
         let min_pit = bottom - 20.0;
         for i in 0..grid.ground.len() {
-            let mut height = hf_floor.get(i).copied().filter(|h| !h.is_nan()).map_or(bottom, |h| h.max(min_pit));
+            let land = hf_floor.get(i).copied().filter(|h| !h.is_nan());
+            // Nothing was under it until now.
+            let is_found = land.is_some() && grid.ground[i] == bottom;
+            let mut height = land.map_or(bottom, |h| h.max(min_pit));
             while next < spans.len() && spans[next].0 as usize == i {
                 let (_, low, high) = spans[next];
                 // What hangs above the ground lets water through.
@@ -551,7 +555,7 @@ impl Mechanics {
                 }
                 next += 1;
             }
-            grid.set_ground(i, height);
+            if is_found { grid.found_ground(i, height) } else { grid.set_ground(i, height) }
         }
     }
 }

@@ -258,7 +258,7 @@ impl FxStyle {
                 (0.92, 0.0)
             }
             "smoke" | "dust" | "leaves" => (0.0, 0.0),
-            "water_splash" => {
+            "water_splash" | "spray" => {
                 flags |= FX_FLAG_STRETCHED;
                 (0.15, 0.5)
             }

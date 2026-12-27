@@ -192,3 +192,7 @@ pool.hit(at, normal, impulse, mat_a, mat_b); // MAT_STONE=0..MAT_WATER=7, <=64 h
 - **Standalone `effect kind=explosion` wall lighting**: `GpuPoolFx`'s dynamic point light only lights particles; world walls receive explosion light via `AirPlan::flashes` when triggered by a physics `blast`.
 - **`spare=true` merge overhead on 760M**: quarter-res `draw+merge` (`3.277 ms`) is similar to `spare=false` (`3.065 ms`) because the fullscreen 4-tap bilateral merge dominates on 760M, though `spare=true` halves `step` (`0.052 ms`) and cuts max spike (`6.700 -> 4.960 ms`). Both stay well under the `4 ms` budget.
 - **Distant thin sparks at 82 m**: `min_w` raised to `3.5 px` after `r7_s30_t025.png` capture; verified unbroken in `r7_street_integrated.png`.
+
+## Clouds
+Their skin is torn with the noise that gives them their body, so it costs no sample of its own. Thick ones let a little sun through whichever way one looks (`0.18 / (1 + 0.11 deep)`), or those before the sun would be grey. Where `clouds` is near 1 nothing tears them, or rain would fall from a sky with holes. 4 steps towards the sun are enough. Foam is lit from all sides, since light goes from bubble to bubble.
+`film` draws once for each tick, on top of what the last pictures remember, just as a game does: 75 pictures take 5 s.

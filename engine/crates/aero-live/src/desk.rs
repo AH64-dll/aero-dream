@@ -184,7 +184,7 @@ impl Desk {
             if verb == "look" && !args.is_empty() {
                 return Reply::Now(Err("player view only: look".into()));
             }
-            if verb == "shot" && args.iter().any(|a| a != "names" && a.parse::<u32>().is_err()) {
+            if verb == "shot" && args.iter().any(|a| a != "names" && !a.split('x').all(|n| n.parse::<u32>().is_ok())) {
                 return Reply::Now(Err("player view only: shot [WIDTH] [names]".into()));
             }
             let allowed = engine.commands().iter().any(|c| c.0 == verb && c.1);

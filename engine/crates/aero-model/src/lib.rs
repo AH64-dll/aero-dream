@@ -6,8 +6,10 @@
 //! let model = aero_model::load_obj(obj, &mut |_| Err(aero_model::ModelError::new("none"))).unwrap();
 //! assert_eq!(model.meshes[0].primitives[0].mesh.indices.len(), 3);
 //! ```
+pub mod bones;
 pub mod cluster;
 pub mod cook;
+pub mod fit;
 pub mod gltf;
 mod gltf_accessor;
 mod gltf_meta;
@@ -27,10 +29,12 @@ mod tests_fuzz;
 #[cfg(test)]
 mod tests_import;
 
+pub use bones::{give_bones, KINDS as BONE_KINDS};
 pub use cluster::{
     build_cluster_hierarchy, build_clusters, Cluster, ClusterHierarchy, MAX_CLUSTER_TRIS, MAX_CLUSTER_VERTS,
 };
 pub use cook::{cook_model, cook_texture, CookedModel, CookedTexture};
+pub use fit::{bounds, fit_glb, inside, Fit, Inside};
 pub use gltf::load_gltf;
 pub use import::{
     fs_asset_loader, load_gltf_path, load_image_bytes, load_obj_path, read_safe_relative, DrawPart,

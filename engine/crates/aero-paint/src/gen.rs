@@ -13,7 +13,7 @@ use aero_jobs::Pool;
 #[derive(Clone, Debug)]
 pub struct MaterialMaps {
     pub size: u32,
-    pub base_color: RgbaImage, // sRGB RGBA8 (alpha = 255)
+    pub base_color: RgbaImage, // sRGB RGBA8 (alpha = 255, or less where a net has its holes)
     pub normal: RgbaImage,     // Linear tangent-space XYZ RGBA8
     pub roughness: Vec<u8>,    // Linear R8
     pub metalness: Vec<u8>,    // Linear R8
@@ -106,6 +106,7 @@ fn eval_recipe(recipe: &Recipe, size: u32, normal_scale: f32, pool: &Pool) -> Re
     let total = n * n;
     let inv_n = 1.0 / n as f32;
     let lut = SrgbLut::build();
+    let has_holes = recipe.primary_kind().has_holes();
 
     let mut base_px = vec![0u8; total * 4];
     let mut heights = vec![0.0f32; total];
@@ -134,7 +135,7 @@ fn eval_recipe(recipe: &Recipe, size: u32, normal_scale: f32, pool: &Pool) -> Re
                     *bp = lut.encode(s.albedo[0]);
                     *bp.add(1) = lut.encode(s.albedo[1]);
                     *bp.add(2) = lut.encode(s.albedo[2]);
-                    *bp.add(3) = 255;
+                    *bp.add(3) = if has_holes { (clamp01(s.height * 1.6) * 255.0) as u8 } else { 255 };
                     *r_ptr.ptr().add(i) = (clamp01(s.rough) * 255.0 + 0.5) as u8;
                     *m_ptr.ptr().add(i) = (clamp01(s.metal) * 255.0 + 0.5) as u8;
                     *e_ptr.ptr().add(i) = (clamp01(s.emit) * 255.0 + 0.5) as u8;

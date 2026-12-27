@@ -55,6 +55,7 @@ fn dsl_errors_report_line_column_and_never_panic() {
         "box 1 1 1 repeat grid 1000 1000 1000 1 1 1",
         "pipe 0.2 0 0 0",
         "lathe 0.5",
+        "plate 0.1 0 0 1 1",
         "sweep 0.2 0.2 0 0 0",
         "box 1e30 1e30 1e30",
         "box inf 1 1",
@@ -101,12 +102,21 @@ fn dsl_pipe_lathe_sweep_prism_and_subdiv() {
         "lathe 0.2 -0.5 0.4 0.0 0.2 0.5 segs 16",
         "sweep 0.2 0.3 0 0 0 0 0 -2 1 0 -3",
         "prism 0.5 1.2 6",
+        "plate 0.2 0 0 4 0 4 3 2 1 0 3",
+        "plate 0.1 0 0 4 0 4 3 0 3 round ring 0.4",
         "box 1 1 1 subdiv 1",
     ] {
         let ns = shape(expr).unwrap();
         assert!(ns.mesh.is_closed_manifold(), "{expr}: {}", ns.mesh.manifold_report());
         assert!(ns.mesh.signed_volume() > 0.01, "{expr} non-positive volume");
     }
+}
+
+#[test]
+fn a_round_hole_in_a_wide_floor_is_as_big_as_what_was_cut() {
+    let hole = "plate 1 -5 -7 -6 -13 -3 -19 5 -20 8 -12 2 -5 round";
+    let [cut, floor, whole] = [format!("box 90 0.2 90 at 0 0 -20 | minus {hole}"), "box 90 0.2 90".into(), hole.into()].map(|w: String| shape(&w).unwrap().mesh.signed_volume());
+    assert!((floor - cut - whole * 0.2).abs() < 0.01, "{cut} {floor} {whole}");
 }
 
 #[test]

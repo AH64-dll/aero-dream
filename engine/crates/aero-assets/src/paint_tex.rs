@@ -1,14 +1,14 @@
 //! Caches `aero-paint` seamless procedural PBR recipes as streaming BC7/BC5 `ATEX` files.
 use crate::cache::DiskCache;
-use crate::stream_tex::{encode_atex, ATEX_FLAG_NORMAL, ATEX_FLAG_ORM, ATEX_FLAG_SRGB};
+use crate::stream_tex::{encode_atex, ATEX_FLAG_CUTOUT_ALPHA, ATEX_FLAG_NORMAL, ATEX_FLAG_ORM, ATEX_FLAG_SRGB};
 use crate::types::{AssetError, Result};
-use aero_codec::{hash64, sha256, BcFormat};
+use aero_codec::{generate_cutout_mip_chain, generate_mip_chain, hash64, sha256, BcFormat, MipKind, RgbaImage};
 use aero_jobs::Pool;
 use aero_paint::{pack_bc, paint_with_mips};
 use std::path::PathBuf;
 
 /// Bump when `aero-paint` recipes or packing change so disk caches regenerate.
-pub const PAINT_CACHE_VERSION: u32 = 1;
+pub const PAINT_CACHE_VERSION: u32 = 7;
 /// Default resolution for procedural world/ground material tiles.
 pub const DEFAULT_PAINT_SIZE: u32 = 512;
 
@@ -44,6 +44,27 @@ pub fn paint_atex_names(key: &str) -> [String; 3] {
     [format!("{key}-c"), format!("{key}-n"), format!("{key}-s")]
 }
 
+/// The recipe for one of `aero_paint::LEAVES` starts with this.
+pub const LEAVES_RECIPE: &str = "leaves ";
+
+/// Leaves keep their holes and letters their edges, so nothing may be lost in blocks of four by four.
+fn cook_whole(pictures: &[RgbaImage; 3], has_holes: bool, names: &[String; 3], cache: &DiskCache) -> Result<()> {
+    let kinds = [if has_holes { ATEX_FLAG_SRGB | ATEX_FLAG_CUTOUT_ALPHA } else { ATEX_FLAG_SRGB }, ATEX_FLAG_NORMAL, ATEX_FLAG_ORM];
+    for (i, (picture, flags)) in pictures.iter().zip(kinds).enumerate() {
+        let chain = match i {
+            0 if has_holes => generate_cutout_mip_chain(picture, 0.42),
+            0 => generate_mip_chain(picture, MipKind::ColorSrgb),
+            1 => generate_mip_chain(picture, MipKind::NormalMap),
+            _ => generate_mip_chain(picture, MipKind::Linear),
+        };
+        let levels: Vec<Vec<u8>> = chain.into_iter().map(|m: RgbaImage| m.pixels).collect();
+        if !cache.store_atex(&names[i], &encode_atex(picture.width, picture.height, None, flags, &levels)) {
+            return Err(AssetError::new("failed writing a picture", "check disk space and cache folder permissions"));
+        }
+    }
+    Ok(())
+}
+
 /// Ensures `[albedo, normal, surface]` `ATEX` files exist in `cache`, baking them on demand.
 pub fn cook_painted_material(
     recipe: &str,
@@ -60,6 +81,20 @@ pub fn cook_painted_material(
     ];
     if paths.iter().all(|p| p.is_file()) {
         return Ok(paths);
+    }
+    if let Some(name) = recipe.strip_prefix(LEAVES_RECIPE) {
+        let name = name.trim();
+        let pictures = aero_paint::leaf_pictures(name).ok_or_else(|| AssetError::new(format!("no leaves '{name}'"), aero_paint::LEAVES.join(" ")))?;
+        return cook_whole(&pictures, true, &names, cache).map(|()| paths);
+    }
+    if recipe.starts_with(crate::signs::WORDS) {
+        let pictures = crate::signs::paint(recipe).map_err(|e| AssetError::new(e, "look=words:OPEN/ink=#fff/paper=#b33"))?;
+        return cook_whole(&pictures, false, &names, cache).map(|()| paths);
+    }
+    if aero_paint::parse_recipe(recipe).is_ok_and(|r| r.has_holes()) {
+        let maps = aero_paint::paint(recipe, size, pool).map_err(|e| AssetError::new(e.to_string(), "check material look name or recipe"))?;
+        // From afar its threads become a veil.
+        return cook_whole(&[maps.base_color, maps.normal, maps.orm], false, &names, cache).map(|()| paths);
     }
     let (_, mips) = paint_with_mips(recipe, size, pool)
         .map_err(|e| AssetError::new(e.to_string(), "check material look name or recipe"))?;

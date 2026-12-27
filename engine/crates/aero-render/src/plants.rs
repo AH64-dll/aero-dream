@@ -335,6 +335,15 @@ impl Plants {
         ])
     }
 
+    /// The numbers of what `plant_look` paints with. 0 is not there yet.
+    pub fn images(&self) -> [[u32; 4]; 4] {
+        let ids = |all: &[Option<Image>; 3]| {
+            let id = |i: usize| all[i].as_ref().map_or(0, |image| image.texture);
+            [id(0), id(1), id(2), 0]
+        };
+        [&self.foliage_imgs, &self.birch_imgs, &self.bark_imgs, &self.rock_imgs].map(ids)
+    }
+
     /// Uploads resident full-resolution rock PBR maps once so boulders never look like smooth grey clay.
     pub fn ensure_rock_images(&mut self, c: &mut Commands, files: &[aero_assets::PictureFile; 4]) -> crate::Result<[u32; 4]> {
         let srgb = [true, false, false];
@@ -500,45 +509,58 @@ pub(crate) struct PlantPart {
     pub leaves: Option<Structure>,
 }
 
-/// The parts of a shape whose images are there. `images` are those of leaves, of birch bark and of other bark.
-pub(crate) fn plant_parts(kept: &mut Kept, name: &'static str, stock: &Stock, is_simple: bool, images: [[u32; 4]; 4], kind: u32) -> Vec<PlantPart> {
+/// Whether its leaves and bark are on the pictures that forests share.
+pub(crate) fn is_forest_plant(name: &str) -> bool {
+    name.starts_with("plant_") && !name.starts_with("plant_simple")
+}
+
+/// How a part of a plant looks, or `None` while its pictures aren't there. `images` are those of leaves, of birch bark,
+/// of other bark and of rock.
+pub(crate) fn plant_look(name: &str, look: &aero_assets::CookedMaterial, is_simple: bool, images: [[u32; 4]; 4], kind: u32) -> Option<MaterialData> {
     let [leaf, birch, bark, rock] = images;
-    let looks = stock.model.cooked.materials();
     let is_stone = name == "plant_stone" || name == "plant_boulder";
     let is_wooden = !is_stone && !name.starts_with("plant_flower");
+    let paint = if is_wooden && !is_simple && look.waxy > 0.35 { Some((leaf, 1u8)) }
+        else if is_wooden && look.waxy <= 0.1 { Some((if name.contains("birch") { birch } else { bark }, 2u8)) }
+        else if is_stone && rock[0] != 0 { Some((rock, 3u8)) }
+        else { None };
+    if paint.is_some_and(|(imgs, _)| imgs[0] == 0) {
+        return None;
+    }
+    let color = if is_stone { stone_biome_tint(kind) } else { Vec4::from_array(look.base_color) };
+    let plain = MaterialData {
+        color, shine: Vec3::from_array(look.emissive) * (look.emissive_strength * SHINE),
+        roughness: look.roughness, cutoff: 0.4, clear: look.transmission, coat: look.clearcoat,
+        coat_rough: look.clearcoat_roughness.clamp(0.045, 0.3), fuzz: look.fuzz, waxy: look.waxy,
+        repeat: Vec2::ONE, ..Default::default()
+    };
+    Some(match paint {
+        Some((imgs, 1)) => MaterialData { images: imgs, flags: plain.flags | HOLES, roughness: 0.92, ..plain },
+        Some((imgs, 2)) => MaterialData {
+            images: imgs, roughness: 1.0,
+            repeat: if imgs == birch { Vec2::new(1.0, 1.4) } else { Vec2::new(1.6, 2.2) },
+            color: if imgs == birch { Vec4::new(0.84, 0.81, 0.76, 1.0) } else { Vec4::new(0.48, 0.36, 0.27, 1.0) },
+            ..plain
+        },
+        Some((imgs, 3)) => MaterialData {
+            images: imgs, roughness: 0.94, repeat: Vec2::splat(1.8),
+            color: stone_biome_tint(kind) * 2.2, ..plain
+        },
+        _ => plain,
+    })
+}
+
+/// The parts of a shape whose images are there.
+pub(crate) fn plant_parts(kept: &mut Kept, name: &'static str, stock: &Stock, is_simple: bool, images: [[u32; 4]; 4], kind: u32) -> Vec<PlantPart> {
+    let looks = stock.model.cooked.materials();
     let mut out = Vec::new();
     for mesh in stock.meshes.iter().filter(|m| m.part.cluster_count > 0) {
         let own = mesh.part.material_index;
         let look = looks.get(own as usize).copied().unwrap_or_default();
-        let paint = if is_wooden && !is_simple && look.waxy > 0.35 { Some((leaf, 1u8)) }
-            else if is_wooden && look.waxy <= 0.1 { Some((if name.contains("birch") { birch } else { bark }, 2u8)) }
-            else if is_stone && rock[0] != 0 { Some((rock, 3u8)) }
-            else { None };
-        if paint.is_some_and(|(imgs, _)| imgs[0] == 0) { continue; }
-        let material = kept.plant_material((name, own), || {
-            let color = if is_stone { stone_biome_tint(kind) } else { Vec4::from_array(look.base_color) };
-            let plain = MaterialData {
-                color, shine: Vec3::from_array(look.emissive) * (look.emissive_strength * SHINE),
-                roughness: look.roughness, cutoff: 0.4, clear: look.transmission, coat: look.clearcoat,
-                coat_rough: look.clearcoat_roughness.clamp(0.045, 0.3), fuzz: look.fuzz, waxy: look.waxy,
-                repeat: Vec2::ONE, ..Default::default()
-            };
-            match paint {
-                Some((imgs, 1)) => MaterialData { images: imgs, flags: plain.flags | HOLES, roughness: 0.92, ..plain },
-                Some((imgs, 2)) => MaterialData {
-                    images: imgs, roughness: 1.0,
-                    repeat: if imgs == birch { Vec2::new(1.0, 1.4) } else { Vec2::new(1.6, 2.2) },
-                    color: if imgs == birch { Vec4::new(0.84, 0.81, 0.76, 1.0) } else { Vec4::new(0.48, 0.36, 0.27, 1.0) },
-                    ..plain
-                },
-                Some((imgs, 3)) => MaterialData {
-                    images: imgs, roughness: 0.94, repeat: Vec2::splat(1.8),
-                    color: stone_biome_tint(kind) * 2.2, ..plain
-                },
-                _ => plain,
-            }
-        });
-        out.push(PlantPart { mesh: kept.push_mesh(mesh.data), material, clusters: mesh.part.cluster_count, structure: mesh.structure, leaves: mesh.leaves.filter(|_| paint.is_some_and(|p| p.1 == 1)) });
+        let Some(data) = plant_look(name, &look, is_simple, images, kind) else { continue };
+        let has_leaves = data.flags & HOLES != 0;
+        let material = kept.plant_material((name, own), || data);
+        out.push(PlantPart { mesh: kept.push_mesh(mesh.data), material, clusters: mesh.part.cluster_count, structure: mesh.structure, leaves: mesh.leaves.filter(|_| has_leaves) });
     }
     out
 }

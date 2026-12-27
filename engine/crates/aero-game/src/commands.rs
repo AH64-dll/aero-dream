@@ -1,13 +1,15 @@
 //! The live link's commands that need the running game.
-use crate::game::{Pace, Playing, Shot, Swapping, TICKS_PER_SECOND};
+use crate::game::{Pace, Playing, Shot, Strip, Swapping, TICKS_PER_SECOND};
 use crate::{Game, Recording, Result, Said};
 use aero_host::Trial;
 use aero_live::{ticks, view::Feed, Engine, Expectation, Pilot, Reply};
 use aero_world::World;
 
-const COMMANDS: [(&str, bool, &str); 18] = [
+const COMMANDS: [(&str, bool, &str); 20] = [
     ("play", true, "play forward+sprint 2s, look left 30, face door 1s, jump, until see guard or hurt - acts as the player, then tells what is seen and heard"),
-    ("shot", true, "shot [CAMERA] [WIDTH] [names] - a picture, 512 wide. names: writes on things what they are called"),
+    ("shot", true, "shot [CAMERA] [WIDTH|WIDTHxHEIGHT] [names] - a picture, 512 wide. names: writes on things what they are called"),
+    ("strip", false, "strip 3s [COUNT] [CAMERA] [WIDTH|WIDTHxHEIGHT] - lets time go on and puts 8 pictures of it into one: shows how things move"),
+    ("film", false, "film 5s [CAMERA] [WIDTH|WIDTHxHEIGHT] - the same, but 30 pictures for each second, in a folder"),
     ("look", true, "look [CAMERA] - what is in view, in words. Cheaper than a picture"),
     ("view", false, "view - moving pictures for a program, in a file. See aero_live::view::Viewer"),
     ("pace", false, "pace step|slow|real|0.5 - step: time waits for you. real: full speed"),
@@ -106,7 +108,9 @@ impl Engine for Game {
         let first = args.first().map(String::as_str);
         Some(match verb {
             "play" => later(self.start_play(&args.join(" "))),
-            "shot" => later(self.start_shot(args)),
+            "shot" => later(self.start_shot(args, None)),
+            "strip" => later(self.start_strip(args, false)),
+            "film" => later(self.start_strip(args, true)),
             "view" => Reply::Now(self.start_view()),
             "look" => later(self.start_look(first)),
             "step" => later(self.start_steps(args)),
@@ -214,7 +218,7 @@ impl Game {
             self.world.find(from)?;
         }
         let reply = self.promise();
-        self.shots.push(Shot { reply, from: from.into(), width: 480, names: false, in_words: true });
+        self.shots.push(Shot { reply, from: from.into(), width: 480, height: None, strip: None, names: false, in_words: true });
         Ok(reply)
     }
 
@@ -228,9 +232,37 @@ impl Game {
         Ok(path)
     }
 
-    fn start_shot(&mut self, args: &[String]) -> Result<u64> {
-        let mut shot = Shot { reply: 0, from: String::new(), width: 512, names: false, in_words: false };
+    fn start_strip(&mut self, args: &[String], is_film: bool) -> Result<u64> {
+        let verb = if is_film { "film" } else { "strip" };
+        let ticks = args.first().and_then(|a| ticks(a)).filter(|t| (1..=60 * TICKS_PER_SECOND).contains(t));
+        let ticks = ticks.ok_or_else(|| format!("write how long, up to a minute: {verb} 3s"))?;
+        let mut rest = &args[1..];
+        let mut count = if is_film { ticks.div_ceil(TICKS_PER_SECOND / 30) } else { 8 };
+        // The first small number is how many. Pictures are wider than that.
+        if let Some(n) = rest.first().and_then(|a| a.parse::<u32>().ok()).filter(|n| !is_film && *n < 64) {
+            count = n;
+            rest = &rest[1..];
+        }
+        if count == 0 {
+            return Err("a strip has 1 to 63 pictures".into());
+        }
+        if !self.is_watched {
+            self.pace = Pace::Step;
+        }
+        self.start_shot(rest, Some(Strip { ticks, count: count.min(ticks), is_film }))
+    }
+
+    fn start_shot(&mut self, args: &[String], strip: Option<Strip>) -> Result<u64> {
+        let width = if strip.is_some_and(|s| !s.is_film) { 320 } else { 512 };
+        let mut shot = Shot { reply: 0, from: String::new(), width, height: None, strip, names: false, in_words: false };
         for word in args {
+            if let Some((w, h)) = word.split_once('x').and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))) {
+                if !(64..=3840).contains(&w) || !(64..=3840).contains(&h) {
+                    return Err(format!("a picture is 64 to 3840 wide and high, not {word}"));
+                }
+                (shot.width, shot.height) = (w, Some(h));
+                continue;
+            }
             match word.parse::<u32>() {
                 Ok(width) if (64..=3840).contains(&width) => shot.width = width,
                 Ok(width) => return Err(format!("a picture is 64 to 3840 wide, not {width}")),

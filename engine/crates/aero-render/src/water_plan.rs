@@ -20,6 +20,8 @@ pub struct WaterGridRef<'a> {
     pub along_z: &'a [f32],
     pub rise: &'a [f32],
     pub foam: &'a [f32],
+    /// Of land that was under water: 1 is just now.
+    pub wet: &'a [f32],
     pub is_still: bool,
     pub sim_time: f32,
 }
@@ -349,7 +351,8 @@ fn pack_grid(state: &mut WaterState, grid: &WaterGridRef<'_>) {
                 let (vx, vz) = if count > 0.0 { (vx_sum / count, vz_sum / count) } else { (0.0, 0.0) };
                 state.height_foam[p] = f32_to_f16(s - base_y);
                 state.height_foam[p + 1] = 0;
-                state.height_foam[p + 2] = 0;
+                // Below 0 it is wet land and no foam.
+                state.height_foam[p + 2] = f32_to_f16(-grid.wet[i]);
                 state.height_foam[p + 3] = 0;
                 state.flow[f] = f32_to_f16(vx);
                 state.flow[f + 1] = f32_to_f16(vz);
@@ -427,6 +430,7 @@ mod tests {
             along_z: &zeros,
             rise: &zeros,
             foam: &zeros,
+            wet: &zeros,
             is_still: true,
             sim_time: 0.0,
         };

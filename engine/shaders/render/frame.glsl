@@ -49,6 +49,7 @@ struct Instance {
     uint entity;
     float size;         // the largest scale
     uint flags;         // 1: it never moves by itself
+    float sway;         // how far wind moves its leaves. Below 0 for those with the picture of eight kinds
 };
 
 struct Material {
@@ -71,6 +72,7 @@ struct Material {
     float coat_rough;
     float fuzz;         // soft fibres
     float waxy;         // light goes in and comes out elsewhere
+    float sway;         // see Instance
 };
 const uint GRID = 1, HOLES = 2, THIN = 4, GROUND = 8, METRIC = 16, RAW = 32;
 
@@ -209,6 +211,9 @@ layout(buffer_reference, scalar) readonly buffer Frame {
     uint water_count;
     uint64_t waters;        // see water.glsl
     uint64_t weather;       // see weather.glsl, or 0 when it is dry
+    vec3 wind;
+    float leaf_time;        // of this picture, and of the last one
+    float leaf_time_before;
 };
 
 layout(buffer_reference, scalar) buffer StreamFeedback { uint at[]; };
@@ -272,6 +277,30 @@ const float MIRROR_START = 0.32, MIRROR_END = 0.42;
 vec3 place(vec4 rows[3], vec3 p) {
     vec4 v = vec4(p, 1);
     return vec3(dot(rows[0], v), dot(rows[1], v), dot(rows[2], v));
+}
+
+// Leaves never go further than this many metres in the wind.
+float sway_reach(Frame f, Instance instance) {
+    float speed = min(length(f.wind.xz), 20.0);
+    return abs(instance.sway) * (0.03 + 0.028 * speed);
+}
+// Where wind has moved a corner of a picture of leaves. Those are tied to their twig at the lower edge.
+vec3 in_wind(Frame f, Instance instance, vec3 at, vec2 uv, float time) {
+    if (instance.sway == 0.0) return at;
+    float speed = min(length(f.wind.xz), 20.0);
+    if (speed < 0.05) return at;
+    vec2 way = f.wind.xz / speed;
+    float free = 1.0 - (instance.sway < 0.0 ? fract(uv.y * 2.0) : clamp(uv.y, 0.0, 1.0));
+    float down = dot(at.xz, way), over = dot(at.xz, vec2(-way.y, way.x));
+    // Gusts run over the crown, boughs swing in their own time, and leaves tremble.
+    float gust = 0.55 + 0.45 * sin((down - time * (3.0 + speed)) * 0.21 + over * 0.13 + at.y * 0.10);
+    float swing = sin(time * (0.9 + 0.05 * speed) + at.x * 0.61 + at.z * 0.47 + at.y * 0.33);
+    float cross_swing = sin(time * (1.2 + 0.05 * speed) + at.x * 0.39 - at.z * 0.72 + at.y * 0.51 + 1.7);
+    vec3 shake = sin(time * vec3(6.1, 7.3, 5.2) + at.yzx * 5.3 + at.zxy * 3.1);
+    vec3 move = vec3(way.x, -0.25, way.y) * (gust * (0.45 + 0.55 * swing)) + vec3(-way.y, 0.15, way.x) * (0.45 * cross_swing);
+    move += shake * 0.10 * gust;
+    float reach = abs(instance.sway) * (0.02 + 0.020 * speed);
+    return at + move * (reach * (0.12 + 0.88 * free));
 }
 vec3 turn(vec4 rows[3], vec3 d) {
     return vec3(dot(rows[0].xyz, d), dot(rows[1].xyz, d), dot(rows[2].xyz, d));

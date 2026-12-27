@@ -72,3 +72,6 @@ Branch: `agents`. Base commit checked: `277331f`.
 - **Fixed `hills` camera** (`fixtures/scenes/hills/start.aero`) was left untouched; with dense woods now filling the valley, its default position `(30, 30.8, -172)` sits right behind a spruce bough.
 - **Line counts slightly over 500**: `textures.rs` (667), `aero-terrain/src/plants.rs` (566), `system.rs` (547), `macro_map.rs` (544), `ground.glsl` (549), `aero-render/src/plants.rs` (553).
 - **Patches for unowned files**: `notes/patch-land.diff` (optional vertical-fiber `bark` improvement + `kept.rs` note).
+
+## Placed trees and rays
+Plants that somebody places (`model shape="plant live_oak"`) get what forests have: exact leaves for eyes and the sun within 30 m, and small solid triangles for all light from everywhere (`Kept::sort_leaves`). A place under big oaks went from 19.7 to 10.5 ms, its bounced light from 8.4 to 2.0. Water still looks for exact leaves in what it mirrors.

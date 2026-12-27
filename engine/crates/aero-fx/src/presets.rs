@@ -16,6 +16,7 @@ pub fn by_name(name: &str) -> Option<EmitterDesc> {
         "magic" => Some(magic()),
         "hit" | "blood_free_hit" => Some(blood_free_hit()),
         "water_splash" | "splash" => Some(water_splash()),
+        "spray" => Some(spray()),
         "portal" => Some(portal()),
         "leaves" => Some(leaves()),
         _ => None,
@@ -34,6 +35,7 @@ pub fn all_preset_names() -> &'static [&'static str] {
         "magic",
         "blood_free_hit",
         "water_splash",
+        "spray",
         "portal",
         "leaves",
     ]
@@ -289,6 +291,26 @@ pub fn water_splash() -> EmitterDesc {
             Vec4::new(0.76, 0.92, 1.0, 0.92),
             Vec4::new(0.9, 0.96, 1.0, 0.0),
         ),
+        sort_by_depth: true,
+        ..EmitterDesc::default()
+    }
+}
+
+/// A jet of water that goes on: a sprinkler, a burst pipe, a fountain. It goes along the upright axis of its entity.
+pub fn spray() -> EmitterDesc {
+    EmitterDesc {
+        name: "spray".into(),
+        max_particles: 2048,
+        rate: 1100.0,
+        shape: EmitShape::Cone { angle_rad: 0.07, radius: 0.012 },
+        life: RangeF32::new(0.9, 1.7),
+        speed: RangeF32::new(6.2, 7.6),
+        size: RangeF32::new(0.018, 0.055),
+        gravity: Vec3::new(0.0, -9.81, 0.0),
+        drag: 0.16,
+        bounce: 0.12,
+        size_over_life: CurveF32 { keys: vec![(0.0, 0.7), (0.4, 1.0), (1.0, 1.5)] },
+        color_over_life: CurveColor::linear(Vec4::new(0.9, 0.97, 1.0, 0.85), Vec4::new(0.9, 0.96, 1.0, 0.0)),
         sort_by_depth: true,
         ..EmitterDesc::default()
     }

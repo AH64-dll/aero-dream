@@ -34,7 +34,7 @@ void main() {
     for (int i = 0; i < 3; i++) {
         corner[i] = mesh.corners.at[cluster.first_vertex + ((three >> (8 * i)) & 255u)];
         v[i] = mesh.vertices.at[corner[i]];
-        world[i] = place(instance.rows, v[i].position);
+        world[i] = in_wind(f, instance, place(instance.rows, v[i].position), v[i].uv, f.leaf_time);
         clip[i] = f.matrix * vec4(world[i], 1);
     }
     // How much each corner counts here, with perspective, and how that changes to the next pixel.
@@ -117,8 +117,8 @@ void main() {
             color.rgb *= 1.0 - 0.28 * line * seen;
         }
     }
-    vec3 before = share.x * place(instance.before, mesh.before.at[corner[0]].position) + share.y * place(instance.before, mesh.before.at[corner[1]].position)
-        + share.z * place(instance.before, mesh.before.at[corner[2]].position);
+    vec3 before = vec3(0);
+    for (int i = 0; i < 3; i++) before += share[i] * in_wind(f, instance, place(instance.before, mesh.before.at[corner[i]].position), v[i].uv, f.leaf_time_before);
     vec4 now_clip = f.steady * vec4(position, 1), before_clip = f.steady_before * vec4(before, 1);
     vec2 motion = (now_clip.xy / now_clip.w - before_clip.xy / before_clip.w) * 0.5;
 

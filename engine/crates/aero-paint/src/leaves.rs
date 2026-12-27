@@ -1,4 +1,6 @@
-//! Procedural 2D drawing primitives for natural-scale leaf, needle, frond, and twig sprites.
+//! Pictures of leaves with holes around them: eight kinds in one picture for forests, and one picture for each kind
+//! that shapes ask for with `leaves=palm`. Every one grows from the lower edge upwards.
+use aero_codec::RgbaImage;
 use aero_math::{cos, sin, TAU};
 
 pub const SLOT_W: usize = 512;
@@ -28,7 +30,7 @@ impl SlotCanvas {
     }
 
     #[inline(always)]
-    fn put(&mut self, x: usize, y: usize, col: [f32; 3], a: f32, h: f32, ao: f32, rough: f32) {
+    pub(crate) fn put(&mut self, x: usize, y: usize, col: [f32; 3], a: f32, h: f32, ao: f32, rough: f32) {
         if x < 6 || x >= SLOT_W - 6 || y < 6 || y >= SLOT_H - 6 {
             return;
         }
@@ -141,7 +143,7 @@ impl SlotCanvas {
 }
 
 #[derive(Clone, Copy)]
-struct Rng(u32);
+pub(crate) struct Rng(pub u32);
 impl Rng {
     fn next(&mut self) -> u32 {
         let mut x = self.0.wrapping_add(0x9E37_79B9);
@@ -150,8 +152,76 @@ impl Rng {
         x = (x ^ (x >> 13)).wrapping_mul(0xC2B2_AE35);
         x ^ (x >> 16)
     }
-    fn f(&mut self) -> f32 { (self.next() & 0xFFFF) as f32 / 65536.0 }
-    fn r(&mut self, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * self.f() }
+    pub fn f(&mut self) -> f32 { (self.next() & 0xFFFF) as f32 / 65536.0 }
+    pub fn r(&mut self, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * self.f() }
+}
+
+/// The names of the pictures. The first eight are those of the forests' picture, in its order.
+pub const LEAVES: [&str; 18] = [
+    "oak", "birch", "pine", "spruce", "palm", "hazel", "fern", "juniper",
+    "live_oak", "moss", "cypress", "coconut", "fan", "reed", "broad", "flowers", "grass", "ivy",
+];
+
+fn light_to_byte(v: f32) -> u8 {
+    let x = v.clamp(0.0, 1.0);
+    let s = if x <= 0.003_130_8 { x * 12.92 } else { 1.055 * aero_math::powf(x, 1.0 / 2.4) - 0.055 };
+    (s * 255.0 + 0.5).clamp(0.0, 255.0) as u8
+}
+
+/// Takes the colour of leaves into the holes next to them, so that no edge gets a dark line.
+fn spread(rgba: &mut [u8], w: usize, h: usize, passes: usize) {
+    let mut old = rgba.to_vec();
+    for _ in 0..passes {
+        old.copy_from_slice(rgba);
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                if old[i + 3] > 24 {
+                    continue;
+                }
+                let (mut sum, mut count) = ([0u32; 3], 0u32);
+                for ny in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+                    for nx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                        let n = (ny * w + nx) * 4;
+                        if old[n + 3] > 24 {
+                            (0..3).for_each(|k| sum[k] += old[n + k] as u32);
+                            count += 1;
+                        }
+                    }
+                }
+                if count > 0 {
+                    (0..3).for_each(|k| rgba[i + k] = (sum[k] / count) as u8);
+                }
+            }
+        }
+    }
+}
+
+/// Colour with holes, normals and surface of one of [`LEAVES`].
+pub fn leaf_pictures(name: &str) -> Option<[RgbaImage; 3]> {
+    let canvas = paint_slot(LEAVES.iter().position(|n| *n == name)?);
+    let size = SLOT_W * SLOT_H * 4;
+    let (mut color, mut normal, mut surface) = (vec![0u8; size], vec![255u8; size], vec![255u8; size]);
+    for y in 0..SLOT_H {
+        for x in 0..SLOT_W {
+            let (i, h) = (y * SLOT_W + x, &canvas.height);
+            let p = canvas.rgba[i];
+            let at = i * 4;
+            (0..3).for_each(|k| color[at + k] = light_to_byte(p[k]));
+            color[at + 3] = (p[3].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            let gx = (h[y * SLOT_W + (x + 1).min(SLOT_W - 1)] - h[y * SLOT_W + x.saturating_sub(1)]) * 2.4;
+            let gy = (h[(y + 1).min(SLOT_H - 1) * SLOT_W + x] - h[y.saturating_sub(1) * SLOT_W + x]) * 2.4;
+            let len = (gx * gx + gy * gy + 1.0).sqrt();
+            for (k, v) in [-gx / len, gy / len, 1.0 / len].into_iter().enumerate() {
+                normal[at + k] = (v * 127.5 + 127.5).clamp(0.0, 255.0) as u8;
+            }
+            surface[at] = (canvas.ao[i].clamp(0.0, 1.0) * 255.0) as u8;
+            surface[at + 1] = (canvas.rough[i].clamp(0.72, 1.0) * 255.0) as u8;
+            surface[at + 2] = 0;
+        }
+    }
+    spread(&mut color, SLOT_W, SLOT_H, 10);
+    Some([color, normal, surface].map(|pixels| RgbaImage { width: SLOT_W as u32, height: SLOT_H as u32, pixels }))
 }
 
 /// Paints dense natural-scale twigs with realistic leaf/needle sizes (`0` oak, `1` birch, `2` pine,
@@ -168,7 +238,8 @@ pub fn paint_slot(slot: usize) -> SlotCanvas {
         4 => paint_palm(&mut c, &mut rng, pi2),
         5 => paint_hazel(&mut c, &mut rng),
         6 => paint_fern(&mut c, &mut rng, pi2),
-        _ => paint_juniper(&mut c, &mut rng, pi2),
+        7 => paint_juniper(&mut c, &mut rng, pi2),
+        _ => crate::leaves_more::paint(slot, &mut c, &mut rng),
     }
     c
 }

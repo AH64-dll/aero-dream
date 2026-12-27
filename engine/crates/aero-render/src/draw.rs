@@ -11,7 +11,7 @@ use crate::ground::{biome_tint, looks_for, whole_material_with_params, LAYERS};
 use crate::beside::Beside;
 use crate::plant_atlas::{ensure_plant_atlases, FoliagePixels, PlantAtlasPaths};
 use crate::plant_impostor::{ensure_impostor_atlas, ImpostorAtlas, IMP_NAMES, IMP_SPECIES};
-use crate::plants::{plant_parts, spot, wind_rows, Felled, PlantPart, Plants, GRASS_GROUPS_PER_PATCH};
+use crate::plants::{is_forest_plant, plant_look, plant_parts, spot, wind_rows, Felled, PlantPart, Plants, GRASS_GROUPS_PER_PATCH};
 use crate::flat::{collect, Flat, Flats, Letters, Loaded, Patch, Run, Tag};
 use crate::bend::Bends;
 use crate::kept::{source_of, Kept};
@@ -201,6 +201,8 @@ struct Level {
     size: [u32; 2],
     wraps: u32,
     limit: f32,
+    /// Takes away so much of the colours.
+    grey: f32,
 }
 
 /// What glows in a file is as bright as sunlit white at a strength of 1.
@@ -363,7 +365,7 @@ impl Renderer {
                 continue;
             }
             let is_tree = name.starts_with("plant_") && !name.starts_with("plant_simple") && !name.starts_with("plant_flower");
-            let stock = Stock::upload(c, model, |look| is_tree && look.waxy > 0.35)?;
+            let stock = Stock::upload(c, model, |look| is_tree && look.waxy > 0.35 || look.alpha_mode == 1 && look.sway > 0.0)?;
             if let Some(old) = self.stocks.insert(name.clone(), stock) {
                 old.destroy(c.gpu);
                 self.stock_changes += 1;
@@ -416,6 +418,17 @@ impl Renderer {
     /// another. Also whether it has any images.
     pub(crate) fn material(&mut self, scene: &Scene, (chosen, _, own): (u32, u32, u32), name: &str) -> (MaterialData, bool) {
         let mut out = scene.things.materials[chosen as usize];
+        if let (Some(tint), Some(stock)) = (scene.things.tints[chosen as usize], self.stocks.get(name).filter(|_| is_forest_plant(name))) {
+            let look = stock.model.cooked.materials().get(own as usize).copied().unwrap_or_default();
+            // Their pictures belong to the forest, and come at once.
+            let plain = MaterialData { color: Vec4::ONE, roughness: 0.9, repeat: Vec2::ONE, ..Default::default() };
+            let mut own = plant_look(name, &look, false, self.plants.images(), 0).unwrap_or(plain);
+            own.color = own.color * tint;
+            if own.flags & HOLES != 0 {
+                own.sway = -0.6;
+            }
+            return (own, true);
+        }
         // Pieces look like the whole outside, and like their stuff where they broke.
         if name.starts_with("broken ") {
             out.flags |= RAW;
@@ -441,6 +454,7 @@ impl Renderer {
                 (out.roughness, out.metal, out.cutoff) = (m.roughness, m.metallic, m.alpha_cutoff);
                 out.clear = m.transmission;
                 (out.coat, out.coat_rough, out.fuzz, out.waxy) = (m.clearcoat, m.clearcoat_roughness.clamp(0.045, 0.3), m.fuzz, m.waxy);
+                out.sway = m.sway;
                 out.flags |= match m.alpha_mode {
                     1 => HOLES,
                     2 => THIN,
@@ -632,7 +646,7 @@ impl Renderer {
                 };
                 let material = kept.material(self, scene, source_of(scene, item.material, shape, own));
                 let size = [matrix.x, matrix.y, matrix.z].iter().map(|a| a.xyz().length()).fold(0.0, f32::max);
-                let new = Instance { rows: now, before: before.unwrap_or(now), mesh: mesh_number, material, entity: item.entity.index, size, flags: if item.is_still { STILL } else { 0 } };
+                let new = Instance { rows: now, before: before.unwrap_or(now), mesh: mesh_number, material, entity: item.entity.index, size, flags: if item.is_still { STILL } else { 0 }, sway: kept.data_of(material).sway };
                 let instance = kept.push(new, item.entity, clusters);
                 self.rays.add(&self.stocks[name].meshes[number as usize], bent, number, item.entity, now, instance, kept.data_of(material));
             }
@@ -683,7 +697,8 @@ impl Renderer {
         let (plant_owner, plant_items, plant_simple, has_impostors, felled) =
             library.plants(|plan| (plan.entity, plan.items.clone(), plan.style_simple, !plan.impostors.is_empty(), plan.felled.clone()));
         let fallen: BTreeMap<[i32; 2], &Felled> = felled.iter().map(|f| (spot(f.stood.x, f.stood.z), f)).collect();
-        if (!plant_items.is_empty() || has_impostors) && self.plant_atlases.is_none() {
+        let has_plant = !plant_items.is_empty() || scene.things.shapes.iter().any(|n| is_forest_plant(n));
+        if (has_plant || has_impostors) && self.plant_atlases.is_none() {
             if let Some(folder) = library.folder() {
                 let painted = self.painting.get(self.waits, || move || ensure_plant_atlases(&folder.join(".aero/cache")));
                 match painted {
@@ -715,13 +730,13 @@ impl Renderer {
             Some(pa) => self.plants.ensure_plant_images(c, pa)?,
             None => ([0; 4], [0; 4]),
         };
-        let bark_ids = if !plant_items.is_empty() || !felled.is_empty() {
+        let bark_ids = if has_plant || !felled.is_empty() {
             let files = library.paint("bark scale=2 seed=19", aero_assets::paint_tex::DEFAULT_PAINT_SIZE);
             self.plants.ensure_bark_images(c, &files)?
         } else {
             [0; 4]
         };
-        let rock_ids = if !plant_items.is_empty() {
+        let rock_ids = if has_plant {
             let files = library.paint("granite scale=2 seed=37 | dirt 0.18", aero_assets::paint_tex::DEFAULT_PAINT_SIZE);
             self.plants.ensure_rock_images(c, &files)?
         } else {
@@ -777,6 +792,7 @@ impl Renderer {
                         entity: plant_owner.index,
                         size: item.scale,
                         flags: if item.is_still { STILL } else { 0 },
+                        sway: 0.0,
                     };
                     let inst_idx = kept.push(inst, plant_owner, part.clusters);
                     if add_ray {
@@ -824,7 +840,7 @@ impl Renderer {
         let lists_at = kept.upload(c)?;
         let rays = c.zone("ray structures", |c| {
             let lively = self.rays.build(c)?;
-            kept.build_rays(c, &lively)
+            kept.build_rays(c, &lively, eye.place.position)
         })?;
         targets.probes.prepare(c);
         let cells = self.cells.fill(&lights.iter().map(|l| (l.position, l.reach)).collect::<Vec<_>>(), eye.place.position);
@@ -941,6 +957,9 @@ impl Renderer {
             water_count: water.count,
             waters: water.list,
             weather,
+            wind: scene.sky.wind,
+            leaf_time: now as f32,
+            leaf_time_before: kept.leaf_time.replace(now as f32).unwrap_or(now as f32),
         };
         let frame = c.data(&[frame])?;
         self.frame = frame;
@@ -1197,9 +1216,9 @@ impl Renderer {
         let get = |name: &str| self.book.get(name);
         let (bloom, bloom_size) = (get("render/bloom.comp")?, targets.bloom.size());
         c.zone("bloom", |c| {
-            let push = Level { from: shown, level: 0, to: targets.bloom.storage, size: bloom_size, wraps: 0, limit: 6e4 };
+            let push = Level { from: shown, level: 0, to: targets.bloom.storage, size: bloom_size, wraps: 0, limit: 6e4, grey: 0.0 };
             c.dispatch(&half, &push, groups(bloom_size));
-            smaller(c, &half, &targets.bloom, false, 6e4);
+            smaller(c, &half, &targets.bloom, false, 6e4, (0, 0.0));
             for level in (0..targets.bloom.desc.mips - 1).rev() {
                 c.barrier(from, to);
                 let size = level_size(bloom_size, level);
@@ -1213,7 +1232,7 @@ impl Renderer {
         let meter = get("render/meter.comp")?;
         let finish = get("render/finish.comp")?;
         c.zone("finish", |c| {
-            let push = FinishPush { frame, meter: targets.meter.address, to: targets.output.storage, seconds, rows: look.pixels };
+            let push = FinishPush { frame, meter: targets.meter.address, to: targets.output.storage, seconds, rows: look.pixels, colors: look.colors, sparkle: look.sparkle, flare: look.flare, even: look.even };
             c.dispatch(&meter, &push, [1, 1, 1]);
             c.barrier(Commands::COMPUTE, Commands::COMPUTE);
             c.dispatch(&finish, &push, full);
@@ -1443,16 +1462,16 @@ impl Renderer {
 }
 
 /// Fills the smaller levels of an image from its first.
-pub(crate) fn smaller(c: &mut Commands, half: &Pipeline, image: &Image, wraps: bool, limit: f32) {
+pub(crate) fn smaller(c: &mut Commands, half: &Pipeline, image: &Image, wraps: bool, limit: f32, grey: (u32, f32)) {
     for level in 1..image.desc.mips {
         c.barrier(Commands::COMPUTE, Commands::COMPUTE);
-        smaller_one(c, half, image, level, wraps, limit);
+        smaller_one(c, half, image, level, wraps, limit, grey);
     }
 }
 
-pub(crate) fn smaller_one(c: &mut Commands, half: &Pipeline, image: &Image, level: u32, wraps: bool, limit: f32) {
+pub(crate) fn smaller_one(c: &mut Commands, half: &Pipeline, image: &Image, level: u32, wraps: bool, limit: f32, grey: (u32, f32)) {
     let size = level_size(image.size(), level);
-    let push = Level { from: image.texture, level: level - 1, to: image.storage + level, size, wraps: wraps as u32, limit };
+    let push = Level { from: image.texture, level: level - 1, to: image.storage + level, size, wraps: wraps as u32, limit, grey: if level == grey.0 { grey.1 } else { 0.0 } };
     c.dispatch(half, &push, groups(size));
 }
 

@@ -20,6 +20,7 @@ pub mod mesh;
 pub mod people;
 pub mod plants;
 mod plants_extra;
+mod plants_words;
 pub mod primitives;
 pub mod primitives_ext;
 pub mod spline;
@@ -29,7 +30,8 @@ pub mod triangulate;
 pub use boolean::{boolean_op, BoolOp};
 pub use dsl::{clear_shape_cache, eval_dsl, eval_named, is_shape, shape};
 pub use dsl_ext::{mirror_mesh, prism, repeat_grid, repeat_line, repeat_ring, wedge, NamedShape, ShapeError, ShapePart};
-pub use look::{look, Look, LOOKS};
+pub use look::{look, picture, Look, Picture, LOOKS};
+pub use plants_words::PLANTS;
 pub use mesh::ShapeMesh;
 pub use plants::{plant_by_name, plant_shape};
 pub use primitives::{

@@ -1,7 +1,7 @@
-//! Material catalog (42 named materials), parameter structs, and PBR modifier operators.
+//! Material catalog (56 named materials), parameter structs, and PBR modifier operators.
 use crate::noise::{clamp01, lerp, mix3, p_fbm, p_ridged, scale3, smoothstep};
 
-/// All 42 built-in procedural PBR materials.
+/// All built-in procedural PBR materials.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MatKind {
     Oak, Pine, Planks, Parquet, Bark,
@@ -10,9 +10,10 @@ pub enum MatKind {
     ClayBrick, OldBrick, Concrete, Plaster, PaintedWall, RoofTiles, FloorTiles, HexagonTiles,
     BrushedSteel, RustyIron, Copper, Gold, PaintedMetal, SheetMetal,
     Plastic, Rubber, Leather, Linen, Wool, Carpet, Cardboard, Asphalt,
+    Siding, PaintedPlanks, OldPlanks, Corrugated, WoodPanel, Stripes, Checks, Fur, Feathers, PalmBark, OakBark, Net, ChainLink, Screen,
 }
 
-/// Canonical display names (42 unique materials matching the brief verbatim).
+/// Canonical display names.
 pub const MAT_NAMES: &[&str] = &[
     "oak", "pine", "planks", "parquet", "bark",
     "granite", "marble", "sandstone", "slate", "cobbles", "pebbles", "gravel", "sand",
@@ -21,10 +22,19 @@ pub const MAT_NAMES: &[&str] = &[
     "roof tiles", "floor tiles", "hexagon tiles",
     "brushed steel", "rusty iron", "copper", "gold", "painted metal", "sheet metal",
     "plastic", "rubber", "leather", "linen", "wool", "carpet", "cardboard", "asphalt",
+    "siding", "painted planks", "old planks", "corrugated", "wood panel", "stripes", "checks", "fur", "feathers", "palm bark", "oak bark", "net", "chain link", "screen",
 ];
 
+/// Which way a picture goes on things: with `u` along the longest side, across it, or level on every wall.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lies {
+    Along,
+    Across,
+    Level,
+}
+
 impl MatKind {
-    pub const ALL: [MatKind; 42] = [
+    pub const ALL: [MatKind; 56] = [
         Self::Oak, Self::Pine, Self::Planks, Self::Parquet, Self::Bark,
         Self::Granite, Self::Marble, Self::Sandstone, Self::Slate, Self::Cobbles,
         Self::Pebbles, Self::Gravel, Self::Sand, Self::Mud, Self::Dirt, Self::Grass,
@@ -33,7 +43,9 @@ impl MatKind {
         Self::FloorTiles, Self::HexagonTiles, Self::BrushedSteel, Self::RustyIron,
         Self::Copper, Self::Gold, Self::PaintedMetal, Self::SheetMetal, Self::Plastic,
         Self::Rubber, Self::Leather, Self::Linen, Self::Wool, Self::Carpet,
-        Self::Cardboard, Self::Asphalt,
+        Self::Cardboard, Self::Asphalt, Self::Siding, Self::PaintedPlanks, Self::OldPlanks,
+        Self::Corrugated, Self::WoodPanel, Self::Stripes, Self::Checks, Self::Fur,
+        Self::Feathers, Self::PalmBark, Self::OakBark, Self::Net, Self::ChainLink, Self::Screen,
     ];
 
     pub fn canonical_name(self) -> &'static str {
@@ -86,7 +98,54 @@ impl MatKind {
             "carpet" => Some(Self::Carpet),
             "cardboard" => Some(Self::Cardboard),
             "asphalt" | "road" => Some(Self::Asphalt),
+            "siding" | "clapboard" => Some(Self::Siding),
+            "painted planks" | "painted boards" => Some(Self::PaintedPlanks),
+            "old planks" | "weathered planks" | "driftwood" => Some(Self::OldPlanks),
+            "corrugated" | "tin roof" | "tin" => Some(Self::Corrugated),
+            "wood panel" | "wood veneer" => Some(Self::WoodPanel),
+            "stripes" | "striped cloth" => Some(Self::Stripes),
+            "checks" | "gingham" | "checked cloth" => Some(Self::Checks),
+            "fur" => Some(Self::Fur),
+            "feathers" => Some(Self::Feathers),
+            "palm bark" => Some(Self::PalmBark),
+            "oak bark" => Some(Self::OakBark),
+            "net" | "netting" | "fishing net" | "mesh" => Some(Self::Net),
+            "chain link" | "wire fence" | "wire" => Some(Self::ChainLink),
+            "screen" | "fly screen" | "grille" => Some(Self::Screen),
             _ => None,
+        }
+    }
+
+    /// How many metres one picture of it covers, along `u` and `v`.
+    pub fn metres(self) -> [f32; 2] {
+        match self {
+            Self::Planks | Self::OldPlanks | Self::PaintedPlanks => [2.4, 0.9],
+            Self::Siding => [2.4, 1.2],
+            Self::Corrugated => [2.4, 0.9],
+            Self::WoodPanel | Self::Parquet => [1.6, 0.8],
+            Self::ClayBrick | Self::OldBrick => [1.0, 1.0],
+            Self::FloorTiles | Self::HexagonTiles | Self::RoofTiles | Self::Pebbles | Self::Cobbles => [1.2, 1.2],
+            Self::Bark | Self::OakBark | Self::PalmBark => [1.2, 1.2],
+            Self::Stripes | Self::Checks => [0.6, 0.6],
+            Self::Fur | Self::Feathers | Self::Net => [0.4, 0.4],
+            Self::ChainLink => [0.6, 0.6],
+            Self::Screen => [0.12, 0.12],
+            Self::Linen | Self::Wool | Self::Carpet | Self::Leather | Self::Rubber | Self::Plastic | Self::Cardboard => [0.5, 0.5],
+            _ => [1.5, 1.5],
+        }
+    }
+
+    /// Whether one can see through between its threads. What has no height is a hole then.
+    pub fn has_holes(self) -> bool {
+        matches!(self, Self::Net | Self::ChainLink | Self::Screen)
+    }
+
+    /// How its pictures lie on a surface.
+    pub fn lies(self) -> Lies {
+        match self {
+            Self::Siding | Self::ClayBrick | Self::OldBrick | Self::RoofTiles | Self::FloorTiles | Self::HexagonTiles => Lies::Level,
+            Self::Oak | Self::Pine | Self::Bark | Self::PalmBark | Self::OakBark => Lies::Across,
+            _ => Lies::Along,
         }
     }
 
@@ -103,12 +162,16 @@ impl MatKind {
             | Self::RoofTiles | Self::FloorTiles | Self::HexagonTiles | Self::Asphalt => {
                 crate::mat_ground_arch::eval(self, u, v, p)
             }
+            Self::Siding | Self::PaintedPlanks | Self::OldPlanks | Self::Corrugated | Self::WoodPanel | Self::Stripes
+            | Self::Checks | Self::Fur | Self::Feathers | Self::PalmBark | Self::OakBark
+            | Self::Net | Self::ChainLink | Self::Screen => crate::mat_cloth::eval(self, u, v, p),
             _ => crate::mat_metal_soft::eval(self, u, v, p),
         };
-        if p.wear > 0.0 {
+        if p.wear > 0.0 && !self.has_holes() {
             apply_wear(&mut s, u, v, p.wear, p.seed);
         }
-        if let Some(tint) = p.tint {
+        // Those of cloth and boards know what of them has the colour.
+        if let Some(tint) = p.tint.filter(|_| (self as usize) < Self::Siding as usize) {
             s.albedo = [s.albedo[0] * tint[0], s.albedo[1] * tint[1], s.albedo[2] * tint[2]];
         }
         if let Some(r) = p.rough_override {
@@ -161,6 +224,8 @@ pub struct MaterialParams {
     pub rivets: f32,
     pub age: f32,
     pub tint: Option<[f32; 3]>,
+    /// The other colour of a pattern.
+    pub tint2: Option<[f32; 3]>,
     pub rough_override: Option<f32>,
     pub metal_override: Option<f32>,
     pub normal_strength: f32,
@@ -180,6 +245,7 @@ impl Default for MaterialParams {
             rivets: 1.0,
             age: 0.0,
             tint: None,
+            tint2: None,
             rough_override: None,
             metal_override: None,
             normal_strength: 1.0,
@@ -201,6 +267,11 @@ pub fn default_normal_scale(kind: MatKind) -> f32 {
         MatKind::Sand | MatKind::Ice | MatKind::Granite | MatKind::Rubber => 1.5,
         MatKind::BrushedSteel | MatKind::Copper | MatKind::Gold | MatKind::PaintedWall => 0.7,
         MatKind::Marble | MatKind::Plastic => 0.4,
+        MatKind::OakBark => 4.2,
+        MatKind::Siding | MatKind::Corrugated => 3.4,
+        MatKind::PaintedPlanks | MatKind::OldPlanks | MatKind::PalmBark | MatKind::Feathers => 2.4,
+        MatKind::Fur | MatKind::Net | MatKind::ChainLink | MatKind::Screen => 1.8,
+        MatKind::Stripes | MatKind::Checks | MatKind::WoodPanel => 0.8,
     }
 }
 

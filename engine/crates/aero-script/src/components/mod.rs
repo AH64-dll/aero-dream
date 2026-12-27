@@ -42,7 +42,7 @@ component! {
         /// The name of an entity with a material. Empty uses this entity's own, or else the model's.
         material: Text = Text(0);
         /// Multiplies the material's colour. The last number is opacity.
-        tint: Vec4 = Vec4::ONE, 0.0..=1.0;
+        tint: Vec4 = Vec4::ONE, 0.0..=4.0;
         /// Light that it gives off, times its colour.
         glow: f32 = 0.0, 0.0..=1000.0;
         visible: u32 = 1, 0.0..=1.0;
@@ -151,6 +151,39 @@ component! {
         depth: f32 = 0.0;
     }
 
+    /// Moves by itself, without a script: it turns, swings, bobs, and goes along a path. A fan is `moving spin=0,200,0`, a swing at its
+    /// branch `moving rock=0,0,9 every=2.6`, a float `moving rock=3,0,4 bob=0.1,0.03,0`, a bird `moving path=way speed=6 bank=1`.
+    /// With `body kind=1` it pushes and carries others.
+    pub struct Moving("moving") {
+        /// Degrees a second about its own X, Y and Z.
+        spin: Vec3 = Vec3::ZERO;
+        /// Degrees to each side about its own X, Y and Z, softly there and back.
+        rock: Vec3 = Vec3::ZERO, -180.0..=180.0;
+        /// Metres to each side along X, Y and Z.
+        bob: Vec3 = Vec3::ZERO;
+        /// Seconds for once there and back.
+        every: f32 = 3.0, 0.02..=10000.0;
+        /// Where it goes, in a smooth curve: `way` for the places of way-1, way-2 and so on, or the places themselves: "0,1,0 4,2,0 8,1,-3".
+        path: Text = Text(0);
+        /// Metres a second along the path.
+        speed: f32 = 1.0, 0.0..=1000.0;
+        /// 0 ends where the path does, 1 goes around, 2 there and back.
+        rounds: u32 = 1, 0.0..=2.0;
+        /// 1 looks (-Z) where it goes.
+        face: u32 = 1, 0.0..=1.0;
+        /// How much it leans into curves, as birds and planes do.
+        bank: f32 = 0.0, 0.0..=5.0;
+        /// Seconds before it sets off along the path.
+        wait: f32 = 0.0, 0.0..=10000.0;
+        /// Seconds until it has its speed, and before the end of a path in which it loses it.
+        soft: f32 = 0.0, 0.0..=100.0;
+        on: u32 = 1, 0.0..=1.0;
+        /// Seconds since it began. Another number at the start puts it out of step with its neighbours.
+        time: f32 = 0.0;
+        /// Metres it has gone along the path.
+        gone: f32 = 0.0;
+    }
+
     /// Lets `controls` walk this `walker` without a script: a whole player is `place walker controls mover`, and a camera with `place parent=NAME position=0,0.7,0`.
     pub struct Mover("mover") {
         /// 0 through its eyes, 1 from behind, 2 from the side, 3 from above. For 0 and 1 a camera whose parent this is looks where it looks.
@@ -247,7 +280,7 @@ component! {
 
     /// Sends out particles.
     pub struct Effect("effect") {
-        /// fire, smoke, sparks, explosion, dust, rain, snow, magic, splash, portal or leaves.
+        /// fire, smoke, sparks, explosion, dust, rain, snow, magic, splash, spray (a jet of water along its Y), portal or leaves.
         kind: Text = Text(0);
         amount: f32 = 1.0, 0.0..=10.0;
         size: f32 = 1.0, 0.01..=100.0;
@@ -329,6 +362,12 @@ component! {
         clouds: f32 = 0.3, 0.0..=1.0;
         /// How dark the shadows of clouds are that move over the land. 0 is none.
         shade: f32 = 0.3, 0.0..=1.0;
+        /// 0 is a layer of flat ones, 1 is single ones that grow to towers with much blue between them.
+        towers: f32 = 0.0, 0.0..=1.0;
+        /// Every number puts the clouds elsewhere.
+        seed: u32 = 0;
+        /// Colours the air, not the clouds and hardly the light in the shade: 0.3,0.6,1.5 is the deep blue of postcards.
+        tint: Vec3 = Vec3::ONE, 0.0..=4.0;
         /// Metres until fog hides half of the light. 0 is none.
         fog: f32 = 0.0, 0.0..=100000.0;
         fog_color: Vec3 = Vec3::new(0.6, 0.7, 0.8), 0.0..=1.0;
@@ -404,6 +443,14 @@ component! {
         line_color: Vec3 = Vec3::ZERO, 0.0..=1.0;
         /// Shows only so many rows of large pixels, as old games did. 0 shows all.
         pixels: f32 = 0.0, 0.0..=4096.0;
+        /// Steps of each colour, with a fine pattern between them, as old screens had: 32 is a game of 1998. 0 is all.
+        colors: f32 = 0.0, 0.0..=256.0;
+        /// Stars on everything that glints.
+        sparkle: f32 = 0.0, 0.0..=4.0;
+        /// Glow and coloured spots in the lens when the sun is in the picture.
+        flare: f32 = 0.0, 0.0..=4.0;
+        /// Shows a dark room and the bright garden through its door at once, as eyes do: 0 is a plain camera, 0.6 much of it.
+        even: f32 = 0.0, 0.0..=1.0;
         /// Pictures per second to aim for. Slow GPUs draw fewer pixels to reach it. 0 always draws all of them.
         rate: f32 = 60.0, 0.0..=1000.0;
         /// Game time against real time.
@@ -526,6 +573,7 @@ pub fn engine_components() -> Vec<crate::parts::Needed> {
         Needed::of::<Body>(),
         Needed::of::<Walker>(),
         Needed::of::<Mover>(),
+        Needed::of::<Moving>(),
         Needed::of::<Animator>(),
         Needed::of::<Locomotion>(),
         Needed::of::<Agile>(),

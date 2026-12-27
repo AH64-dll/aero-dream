@@ -350,7 +350,7 @@ fn cook(model: &Model, parts: &[DrawPart], missing_textures: &[String], is_exact
             name: strings.add(&m.name),
             fuzz: m.sheen_color.max_element().clamp(0.0, 1.0),
             waxy: m.waxy,
-            pad: 0,
+            sway: m.sway,
         });
     }
 

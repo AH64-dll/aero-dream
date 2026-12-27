@@ -24,7 +24,7 @@ component! {
     /// One change to the ground or its plants. Its middle is the entity's `place`, so it moves, copies, animates and
     /// undoes like anything else. Changes apply sorted by `order`, then by entity.
     pub struct Earth("earth") {
-        /// raise, flatten, smooth, paint, road, river, clear or plant.
+        /// raise, flatten, slope, smooth, paint, road, river, clear or plant.
         how: Text = Text(0);
         /// Metres from the middle, for round changes.
         radius: f32 = 10.0, 0.1..=500.0;

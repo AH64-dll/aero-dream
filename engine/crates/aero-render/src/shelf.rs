@@ -30,8 +30,9 @@ impl<T: Copy> Shelf<T> {
         self.buffer.map_or(0, |b| b.address)
     }
 
+    /// Whether any of those that stay is new. The others behind them may be, too.
     pub fn has_news(&self) -> bool {
-        !self.dirty.is_empty() || self.all.len() > self.known
+        !self.dirty.is_empty() || self.steady > self.known
     }
 
     /// Between two barriers: writes what is new to the GPU.

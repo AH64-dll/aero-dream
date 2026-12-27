@@ -115,6 +115,13 @@ pub(crate) struct Kept {
     meshes: Shelf<MeshData>,
     /// What rays hit of each of the steady meshes, or 0.
     structures: Vec<u64>,
+    /// The same for rays that needn't be exact, if it has leaves, or 0.
+    rough: Vec<u64>,
+    /// Instances with leaves. `is_replanted` asks for a new list.
+    leafy: Vec<u32>,
+    is_replanted: bool,
+    /// What rays hit of leaves instead of the exact ones, as in the last picture.
+    leaves: Vec<RayInstance>,
     materials: Shelf<MaterialData>,
     sources: Vec<Source>,
     known: BTreeMap<Source, u32>,
@@ -124,6 +131,8 @@ pub(crate) struct Kept {
     pictured: Vec<u32>,
     /// The first of the ground's materials.
     first_look: Option<u32>,
+    /// When its last picture was, for leaves in the wind.
+    pub leaf_time: Option<f32>,
     pub has_glass: bool,
     /// Some material has a coat, fuzz or wax.
     pub has_rich: bool,
@@ -152,13 +161,18 @@ fn size_of(m: &Mat4) -> f32 {
 pub(crate) const EXACT_RAYS: u32 = 1;
 pub(crate) const GLASS_RAYS: u32 = 2;
 pub(crate) const ROUGH_RAYS: u32 = 4;
+/// Metres in which the shadows of trees that stand by themselves show every leaf.
+const EXACT_LEAVES: f32 = 30.0;
+
+/// Whether rays have to look for holes in it. Without a picture, nothing can have any.
+fn lets_rays_in(material: &MaterialData) -> bool {
+    material.flags & (HOLES | THIN) != 0 && (material.images[0] != 0 || material.color.w < 1.0) || material.clear > 0.5
+}
 
 pub(crate) fn ray_instance(structure: u64, rows: &Rows, number: u32, material: &MaterialData) -> RayInstance {
     let [a, b, c] = rows.map(|r| Vec3::new(r.x, r.y, r.z));
     let is_flat = a.dot(b.cross(c)).abs() < 1e-12;
-    let is_glass = material.clear > 0.5;
-    // Without a picture, nothing can have holes.
-    let is_holed = material.flags & (HOLES | THIN) != 0 && (material.images[0] != 0 || material.color.w < 1.0) || is_glass;
+    let (is_glass, is_holed) = (material.clear > 0.5, lets_rays_in(material));
     // Rays that go through glass anyway never even meet it. Matches trace.glsl.
     let mask = if is_glass { GLASS_RAYS } else { EXACT_RAYS | ROUGH_RAYS };
     RayInstance {
@@ -309,9 +323,9 @@ impl Kept {
         (self.scene, self.stocks, self.is_stale, self.gone) = (scene.number, stocks, false, 0);
         (self.things.clear(), self.slots.clear(), self.free.clear(), self.forms.clear(), self.warm.clear(), self.lively.clear(), self.scattered.clear());
         (self.instances.clear(), self.chunks.clear(), self.meshes.clear(), self.materials.clear(), self.rays.clear());
-        (self.owners.clear(), self.structures.clear(), self.sources.clear(), self.known.clear(), self.plants.clear(), self.pictured.clear(), self.others.clear());
+        (self.owners.clear(), self.structures.clear(), self.rough.clear(), self.leaves.clear(), self.sources.clear(), self.known.clear(), self.plants.clear(), self.pictured.clear(), self.others.clear());
         (self.steady_clusters, self.clusters, self.first_look, self.ray_count) = (0, 0, None, usize::MAX);
-        (self.has_glass, self.has_rich) = (false, false);
+        (self.has_glass, self.has_rich, self.is_replanted) = (false, false, true);
         for item in &scene.things.items {
             self.enlist(item.entity.index);
         }
@@ -357,6 +371,7 @@ impl Kept {
                     self.rays.all[first as usize + k].structure = 0;
                     self.rays.dirty.push(first + k as u32);
                 }
+                self.is_replanted |= self.rough[form.first_mesh as usize..][..form.parts.len()].iter().any(|r| *r != 0);
                 self.gone += 1;
                 self.free.entry(shape).or_default().push(n - 2);
             }
@@ -374,6 +389,7 @@ impl Kept {
         let parts = stock.meshes.iter().map(|m| Part { at: pose.world[m.part.node_index as usize], clusters: m.part.cluster_count, own: m.part.material_index, node: m.part.node_index });
         let form = Rc::new(Form { first_mesh: self.meshes.all.len() as u32, parts: parts.collect(), bends: stock.meshes.iter().any(|m| m.bends()) });
         self.structures.extend(stock.meshes.iter().map(|m| m.structure.map_or(0, |s| s.address)));
+        self.rough.extend(stock.meshes.iter().map(|m| m.leaves.map_or(0, |s| s.address)));
         self.meshes.all.extend(stock.meshes.iter().map(|m| m.data));
         self.meshes.steady = self.meshes.all.len();
         self.forms.insert(shape, form.clone());
@@ -422,6 +438,7 @@ impl Kept {
         };
         self.slots[entity.index as usize] = number + 2;
         let count = form.parts.len() as u32;
+        self.is_replanted |= self.rough[form.first_mesh as usize..][..form.parts.len()].iter().any(|r| *r != 0);
         let mut is_warm = false;
         for (k, part) in form.parts.iter().enumerate() {
             let at = place(part.node) * part.at;
@@ -431,7 +448,7 @@ impl Kept {
             let source = source_of(scene, item.material, shape, part.own);
             let material = self.material(r, scene, source);
             let (i, mesh) = (first + k as u32, form.first_mesh + k as u32);
-            let new = Instance { rows, before, mesh, material, entity: entity.index, size: size_of(&at), flags: if item.is_still { STILL } else { 0 } };
+            let new = Instance { rows, before, mesh, material, entity: entity.index, size: size_of(&at), flags: if item.is_still { STILL } else { 0 }, sway: self.materials.all[material as usize].sway };
             let ray = ray_instance(self.structures[mesh as usize], &rows, i, &self.materials.all[material as usize]);
             if old.is_some() {
                 (self.instances.all[i as usize], self.owners[i as usize], self.rays.all[i as usize]) = (new, entity, ray);
@@ -493,6 +510,7 @@ impl Kept {
             let i = first + k;
             let instance = &mut self.instances.all[i];
             (instance.material, instance.flags) = (material, if item.is_still { STILL } else { 0 });
+            instance.sway = self.materials.all[material as usize].sway;
             self.instances.dirty.push(i as u32);
             self.see_through(i);
         }
@@ -570,7 +588,8 @@ impl Kept {
         self.materials.dirty.push(number);
         self.has_glass |= new.clear > 0.0;
         self.has_rich |= new.is_rich();
-        if old.flags != new.flags || old.clear != new.clear {
+        // The flags may be there before the picture with the holes is.
+        if lets_rays_in(&old) != lets_rays_in(&new) || old.clear != new.clear {
             for i in 0..self.instances.steady {
                 if self.instances.all[i].material == number {
                     self.see_through(i);
@@ -693,15 +712,56 @@ impl Kept {
         })
     }
 
+    /// Leaves: exact ones for eyes and the sun if they are near, and for all else some without holes. A whole crown of
+    /// pictures with holes takes rays ten times as long. True if any are different now.
+    fn sort_leaves(&mut self, eye: Vec3) -> bool {
+        if std::mem::take(&mut self.is_replanted) {
+            self.leafy.clear();
+            for thing in self.things.iter().filter(|t| t.shape != NONE_U32) {
+                let Some(form) = self.forms.get(&thing.shape) else { continue };
+                let is_leafy = |k: &u32| self.rough[(form.first_mesh + k) as usize] != 0;
+                self.leafy.extend((0..form.parts.len() as u32).filter(is_leafy).map(|k| thing.first + k));
+            }
+        }
+        let mut leaves = Vec::with_capacity(self.leafy.len());
+        for &i in &self.leafy {
+            let instance = &self.instances.all[i as usize];
+            let (mesh, material) = (instance.mesh as usize, &self.materials.all[instance.material as usize]);
+            let mut exact = ray_instance(self.structures[mesh], &instance.rows, i, material);
+            // Not before its picture is there.
+            if exact.structure != 0 && exact.flags == RayInstance::HOLED && material.clear <= 0.5 {
+                let at = Vec3::new(instance.rows[0].w, instance.rows[1].w, instance.rows[2].w);
+                let is_near = (at - eye).length() < EXACT_LEAVES;
+                let mut rough = ray_instance(self.rough[mesh], &instance.rows, i, &MaterialData::default());
+                if is_near {
+                    exact.number_mask = i & 0xff_ffff | EXACT_RAYS << 24;
+                    rough.number_mask = i & 0xff_ffff | ROUGH_RAYS << 24;
+                } else {
+                    exact.structure = 0;
+                }
+                leaves.push(rough);
+            }
+            if self.rays.all[i as usize] != exact {
+                self.rays.all[i as usize] = exact;
+                self.rays.dirty.push(i);
+            }
+        }
+        let is_new = leaves != self.leaves;
+        self.leaves = leaves;
+        is_new
+    }
+
     /// The structure that rays run through, with those of `lively` behind the ones that stay.
-    pub fn build_rays(&mut self, c: &mut Commands, lively: &[RayInstance]) -> Result<u64> {
+    pub fn build_rays(&mut self, c: &mut Commands, lively: &[RayInstance], eye: Vec3) -> Result<u64> {
         if !c.gpu.has_ray_query {
             self.rays.dirty.clear();
             return Ok(0);
         }
+        let has_new_leaves = self.sort_leaves(eye);
         self.rays.all.extend_from_slice(lively);
+        self.rays.all.extend_from_slice(&self.leaves);
         let count = self.rays.all.len();
-        if self.rays.has_news() || self.ray_count != count || self.ray_scene.is_none() {
+        if self.rays.has_news() || has_new_leaves || !lively.is_empty() || self.ray_count != count || self.ray_scene.is_none() {
             c.barrier(Commands::ALL, Commands::COPY);
             self.rays.write(c)?;
             c.barrier(Commands::COPY, Commands::RAYS);

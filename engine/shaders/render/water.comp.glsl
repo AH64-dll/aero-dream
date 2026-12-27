@@ -181,6 +181,39 @@ float bent_gap(Frame f, vec3 at, vec3 way, vec3 bends, float t, vec3 from, float
     return distance(at + way * t + bends * min(t * 0.45, 1.8), from) - seen;
 }
 
+// Follows the bent way until something is in front of it. `clear_to` is how far it was in sight.
+bool bent_hit(Frame f, vec3 at, vec3 way, vec3 bends, float longest, vec3 from, float surface_t, out float clear_to, out bool is_lost) {
+    float before = 0.0, now = 0.0;
+    clear_to = 0.0;
+    is_lost = false;
+    for (int i = 1; i <= BENT_STEPS; i++) {
+        float part = float(i) / float(BENT_STEPS);
+        now = longest * part * part;
+        float gap = bent_gap(f, at, way, bends, now, from, surface_t);
+        if (gap > 0.0 && gap < 0.35 + (now - before)) {
+            float lo = before, hi = now;
+            for (int k = 0; k < 5; k++) {
+                float mid = (lo + hi) * 0.5;
+                if (bent_gap(f, at, way, bends, mid, from, surface_t) > 0.0) hi = mid; else lo = mid;
+            }
+            // Where the picture jumps from one thing to another, the way went by behind the nearer one.
+            float over = bent_gap(f, at, way, bends, hi, from, surface_t);
+            if (over < 0.02 + (hi - lo) * 1.5) {
+                clear_to = hi;
+                is_lost = false;
+                return true;
+            }
+            is_lost = is_lost || over > 1e5;
+        } else if (gap <= 0.0) {
+            clear_to = now;
+        } else if (gap > 1e5) {
+            is_lost = true;
+        }
+        before = now;
+    }
+    return false;
+}
+
 void main() {
     Frame f = push.frame;
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
@@ -281,7 +314,7 @@ void main() {
                         vec3 alb = texelFetch(textures[f.color], pixel, 0).rgb;
                         alb *= alb;
                         float depth_fade = smoothstep(0.02, 0.25, sub_d) * exp(-sub_d * 0.5 / max(w.clear, 0.2));
-                        col += alb * f.sun_color * (caust * n_sun * sun_lit * depth_fade * 0.42);
+                        col = max(col + alb * f.sun_color * (caust * n_sun * sun_lit * depth_fade / PI), col * 0.3);
                     }
                 }
             }
@@ -306,6 +339,15 @@ void main() {
     }
 
     if (best_idx < 0) {
+        // Sand that a wave has just left is dark.
+        if (!is_sky) {
+            for (uint i = 0u; i < push.count; i++) {
+                Water w = push.waters.at[i];
+                if (!water_inside_xz(w, scene_at.xz)) continue;
+                vec4 s = look_level(w.height_tex, SMOOTH_CLAMP, water_uv(w, scene_at.xz), 0.0);
+                if (s.z < 0.0 && abs(scene_at.y - w.base_y - s.x) < 0.5) behind *= 1.0 + 0.5 * max(s.z, -1.0);
+            }
+        }
         imageStore(images[push.to], pixel, vec4(behind, 1.0));
         return;
     }
@@ -383,25 +425,19 @@ void main() {
         longest = min(longest, w.clear * 5.0);
         vec2 inside = min(uv, 1.0 - uv);
         vec3 bends = (refr_dir - way) * smoothstep(0.0, 0.18, min(inside.x, inside.y));
-        float before = 0.0, now = 0.0, clear_to = 0.0;
-        bool is_hit = false;
-        for (int i = 1; i <= BENT_STEPS && !is_hit; i++) {
-            float part = float(i) / float(BENT_STEPS);
-            now = longest * part * part;
-            float gap = bent_gap(f, at, way, bends, now, from, best_t);
-            if (gap > 0.0 && gap < 0.35 + (now - before)) {
-                float lo = before, hi = now;
-                for (int k = 0; k < 5; k++) {
-                    float mid = (lo + hi) * 0.5;
-                    if (bent_gap(f, at, way, bends, mid, from, best_t) > 0.0) hi = mid; else lo = mid;
-                }
-                // Where the picture jumps from one thing to another, the way went by behind the nearer one.
-                is_hit = bent_gap(f, at, way, bends, hi, from, best_t) < 0.02 + (hi - lo) * 1.5;
-                if (is_hit) clear_to = hi;
-            } else if (gap <= 0.0) {
-                clear_to = now;
+        float clear_to = 0.0;
+        bool is_lost, is_hit = bent_hit(f, at, way, bends, longest, from, best_t, clear_to, is_lost);
+        if (is_lost || bent_gap(f, at, way, bends * 2.0, clear_to, from, best_t) > 1e5) {
+            // Behind what stands before the water, such as the near edge of a pool, the picture knows nothing. Towards it
+            // everything bends less and less: half as much as would just stay in sight.
+            float lo = 0.0, hi = 2.0;
+            for (int k = 0; k < 6; k++) {
+                float mid = (lo + hi) * 0.5;
+                bent_hit(f, at, way, bends * mid, longest, from, best_t, clear_to, is_lost);
+                if (is_lost) hi = mid; else lo = mid;
             }
-            before = now;
+            bends *= min(hi * 0.5, 1.0);
+            is_hit = bent_hit(f, at, way, bends, longest, from, best_t, clear_to, is_lost);
         }
         if (is_hit || clear_to > 0.0) {
             vec2 to = bent_uv(f, at, way, bends, clear_to);
@@ -438,7 +474,7 @@ void main() {
                 vec3 alb = texelFetch(textures[f.color], sub_px, 0).rgb;
                 alb *= alb;
                 float depth_fade = smoothstep(0.02, 0.22, sub_depth) * exp(-water_path * 0.5 / max(w.clear, 0.2));
-                under_col += alb * f.sun_color * (caust * n_sun * sun_lit * depth_fade * 0.48);
+                under_col = max(under_col + alb * f.sun_color * (caust * n_sun * sun_lit * depth_fade / PI), under_col * 0.3);
             }
         }
     }
@@ -474,6 +510,7 @@ void main() {
     if (sun_vis > 0.0 && dot(n, f.sun) > 0.0) {
         spec += surface(n, v, f.sun, vec3(0.0), vec3(0.02), water_rough) * f.sun_color * sun_vis;
     }
+    if (sun_vis > 0.0 && w.glints > 0.0 && !best_side) spec += f.sun_color * (sun_vis * w.glints * 6.0 * water_glints(w, at.xz, n, v, f.sun, px_size));
     vec3 lamp_diffuse = vec3(0.0);
     uvec2 near_lamps = lamps_near(f, at);
     for (uint i = 0u; i < near_lamps.y; i++) {
@@ -490,6 +527,7 @@ void main() {
     float nv = max(dot(n, v), 0.0);
     float leans = sqrt(lost);
     float fresnel = 0.02 + 0.98 * pow(1.0 - nv, 5.0 * exp(-2.69 * leans)) / (1.0 + 22.7 * leans * sqrt(leans));
+    fresnel *= w.mirror;
     vec3 water_col = refracted * (1.0 - fresnel) + spec;
     float take = fresnel;
 
@@ -499,14 +537,20 @@ void main() {
         float sub_depth = max(hs.x - sub_at.y, 0.0);
         float near_edge = min(water_path, sub_depth * 1.4 + 0.02);
         float motion_act = clamp(0.55 * length(drift) + 0.9 * abs(hs.w) + 1.4 * w.wave_amp, 0.0, 1.0);
-        float reach_edge = mix(0.06, 0.2, motion_act);
-        shore = (1.0 - smoothstep(0.0, reach_edge, near_edge)) * mix(0.18, 0.85, motion_act);
+        // Waves break into foam where they slap against posts and walls, higher with each wave.
+        float wall = (1.0 - abs(texelFetch(textures[f.normal], sub_px, 0).y)) * smoothstep(0.01, 0.06, w.wave_amp);
+        float beat = 0.7 + 0.5 * water_noise(at.xz * 1.7 + w.time * 0.8);
+        float reach_edge = mix(0.06, 0.2, motion_act) + 0.38 * wall * beat;
+        shore = (1.0 - smoothstep(0.0, reach_edge, near_edge)) * max(mix(0.18, 0.85, motion_act), wall * 0.95);
     }
     float foam_raw = best_side ? 0.0 : clamp(max(hs.z, shore), 0.0, 1.0);
     if (foam_raw > 0.02) {
         float lacy = water_foam_pattern(at.xz, drift, w.time);
-        float foam = smoothstep(0.18, 0.78, foam_raw * 0.85 + (lacy - 0.35) * 0.55) * smoothstep(0.02, 0.25, foam_raw);
-        vec3 foam_lit = vec3(0.92, 0.95, 0.98) * (amb + f.sun_color * sun_vis * max(dot(n, f.sun), 0.0) / PI + lamp_diffuse);
+        // Fresh foam covers all of it. When it gets less, holes open until only threads are left.
+        float open = 1.0 - clamp(foam_raw * 1.15, 0.0, 1.0);
+        float foam = smoothstep(open - 0.02, open + 0.3, lacy) * smoothstep(0.02, 0.2, foam_raw);
+        // Light goes from bubble to bubble, so it hardly matters where the sun is.
+        vec3 foam_lit = vec3(0.92, 0.95, 0.98) * (amb + f.sun_color * (sun_vis * mix(max(dot(n, f.sun), 0.0), smoothstep(-0.05, 0.3, f.sun.y), 0.6) / PI) + lamp_diffuse);
         float white = clamp(foam * 0.92, 0.0, 0.92);
         water_col = mix(water_col, foam_lit, white);
         take *= 1.0 - white;

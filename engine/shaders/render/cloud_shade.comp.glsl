@@ -15,7 +15,7 @@ void main() {
     float wide = float(SHADE_SIZE) * SHADE_CELL;
     at += round((push.middle - at) / wide) * wide;
     vec3 way = normalize(vec3(f.sun.x, max(f.sun.y, 0.12), f.sun.z));
-    float far = (CLOUDS_HIGH - CLOUDS_LOW) / way.y, gap = far / 12.0, sum = 0.0;
+    float far = (cloud_top(push.clouds) - CLOUDS_LOW) / way.y, gap = far / 12.0, sum = 0.0;
     for (int i = 0; i < 12; i++) sum += cloud_at(push.clouds, vec3(at.x, CLOUDS_LOW, at.y) + way * (gap * (float(i) + 0.5)), false) * gap;
     imageStore(images[push.to], pixel, vec4(1.0 - mix(push.dark, max(push.dark, 0.93), smoothstep(0.7, 1.0, push.clouds.cover)) * (1.0 - exp(-sum * 0.35))));
 }

@@ -8,6 +8,8 @@ rattle = []
 module = []
 
 [dependencies]
+aero-paint = { path = "../aero-paint" }
+aero-shape = { path = "../aero-shape" }
 aero-math = { path = "../aero-math" }
 aero-gpu = { path = "../aero-gpu" }
 aero-shader = { path = "../aero-shader" }
@@ -23,4 +25,3 @@ aero-ui = { path = "../aero-ui" }
 aero-fx = { path = "../aero-fx" }
 
 [dev-dependencies]
-aero-shape = { path = "../aero-shape" }

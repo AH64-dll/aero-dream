@@ -133,6 +133,8 @@ pub struct Material {
     pub volume_attenuation: Vec3,
     /// How much light goes in and comes out elsewhere, 0 to 1.
     pub waxy: f32,
+    /// How far the wind moves it, if it is leaves. 1 is as usual.
+    pub sway: f32,
 }
 
 impl Default for Material {
@@ -168,6 +170,7 @@ impl Default for Material {
             volume_thickness: 0.0,
             volume_attenuation: Vec3::ONE,
             waxy: 0.0,
+            sway: 0.0,
         }
     }
 }

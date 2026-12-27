@@ -38,6 +38,8 @@ pub struct Instance {
     pub entity: u32,
     pub size: f32,
     pub flags: u32,
+    /// How far the wind moves its leaves. Below 0 for those with the picture of eight kinds.
+    pub sway: f32,
 }
 
 /// Of an instance: it never moves by itself, so marks in the world are on it.
@@ -62,6 +64,8 @@ pub struct MaterialData {
     pub coat_rough: f32,
     pub fuzz: f32,
     pub waxy: f32,
+    /// See `Instance::sway`.
+    pub sway: f32,
 }
 
 impl MaterialData {
@@ -180,6 +184,10 @@ pub struct FrameData {
     pub waters: u64,
     /// See weather.rs. 0 when it is dry.
     pub weather: u64,
+    pub wind: Vec3,
+    /// When this picture is, and when the last one was, for leaves in the wind.
+    pub leaf_time: f32,
+    pub leaf_time_before: f32,
 }
 
 /// Images that rays filled, by their numbers.
@@ -254,6 +262,10 @@ pub(crate) struct FinishPush {
     pub seconds: f32,
     /// Of large pixels, or 0.
     pub rows: f32,
+    pub colors: f32,
+    pub sparkle: f32,
+    pub flare: f32,
+    pub even: f32,
 }
 
 #[repr(C)]

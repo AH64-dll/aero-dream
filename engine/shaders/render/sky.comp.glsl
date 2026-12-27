@@ -3,7 +3,7 @@
 #include "render/frame.glsl"
 #include "render/sky_air.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
-layout(push_constant, scalar) uniform Push { Frame frame; uint to; uvec2 size; } push;
+layout(push_constant, scalar) uniform Push { Frame frame; uint to; uvec2 size; uint none; vec3 tint; } push;
 
 void main() {
     Frame f = push.frame;
@@ -37,7 +37,8 @@ void main() {
         vec3 again = pow(through, vec3(0.35)) * mix(vec3(1), pow(sun, vec3(0.3)), 0.6) * (RAYLEIGH * dense.x + MIE * dense.y) * 0.033 * smoothstep(-0.15, 0.25, f.sun.y);
         sky += wide * (through * sun * (RAYLEIGH * dense.x * rayleigh + MIE * dense.y * mie) + again);
     }
-    vec3 color = sky * f.sun_above;
+    // The tint goes where the air is dark and blue: the horizon keeps some of its white.
+    vec3 color = sky * f.sun_above * push.tint;
     // Night isn't black.
     color += vec3(0.0006, 0.0009, 0.0018) * 40.0;
     if (below) {

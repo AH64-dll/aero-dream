@@ -186,8 +186,10 @@ fn add(world: &mut World, args: &[String], parts: &mut Vec<Back>) -> Result<Stri
         }
     };
     let mut component = "";
+    let mut before: Vec<&str> = Vec::new();
     for word in rest {
         if !word.contains('=') {
+            before.push(word);
             component = word;
             let table = world.table_number(word)?;
             if world.tables()[table].row_of(e.index).is_none() {
@@ -197,7 +199,11 @@ fn add(world: &mut World, args: &[String], parts: &mut Vec<Back>) -> Result<Stri
         } else if component.is_empty() {
             return Err(format!("'{word}' comes before any component"));
         } else {
-            assign(world, e, component, word, parts)?;
+            // `place moving spin=0,90,0 scale=2,2,2` can only mean the place's.
+            let field = word.split(['.', '=', '+', '-', '*']).next().unwrap_or("");
+            let has = |c: &str| world.table(c).is_ok_and(|t| t.schema().field(field).is_ok());
+            let of = if has(component) { component } else { before.iter().rev().copied().find(|c| has(c)).unwrap_or(component) };
+            assign(world, e, of, word, parts)?;
         }
     }
     Ok(if found.is_some() { String::new() } else { format!("+{}", world.name(e)) })

@@ -18,6 +18,9 @@ struct Water {
     uint flow_tex;
     uint open;
     vec2 wind;
+    float net;
+    float glints;
+    float mirror;
 };
 layout(buffer_reference, scalar) readonly buffer Waters { Water at[]; };
 
@@ -128,23 +131,50 @@ float water_noise(vec2 p) {
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
-float water_foam_pattern(vec2 xz, vec2 drift, float t) {
-    float period = 3.5;
-    float p0 = fract(t / period), p1 = fract(p0 + 0.5);
-    float blend = abs(2.0 * p0 - 1.0);
-    vec2 q0 = xz - drift * (p0 * period);
-    vec2 q1 = xz - drift * (p1 * period);
-    float n0 = water_noise(q0 * 3.8 + vec2(t * 0.12, -t * 0.09)) * 0.6 + water_noise(q0 * 11.5 - vec2(t * 0.21, t * 0.17)) * 0.4;
-    float n1 = water_noise(q1 * 3.8 + vec2(t * 0.12, -t * 0.09)) * 0.6 + water_noise(q1 * 11.5 - vec2(t * 0.21, t * 0.17)) * 0.4;
-    return mix(n0, n1, blend);
+vec2 water_hash2(vec2 p) {
+    vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.xx + q.yz) * q.zy);
 }
 
-// Animated caustic web on submerged surfaces.
-float water_caustic_net(vec2 p, float t) {
-    float a = sin(p.x * 2.1 + p.y * 0.9 + t * 1.45) + sin(p.x * 0.75 - p.y * 2.35 - t * 1.15);
-    float b = sin(p.x * 1.65 - p.y * 1.75 + t * 1.75 + 0.55 * a) + sin(-p.x * 2.4 - p.y * 0.65 + t * 1.3);
-    float ridge = 1.0 - clamp(abs(a + b) * 0.26, 0.0, 1.0);
-    return pow(ridge, 5.0);
+// How far it is to the nearest three of many points that drift around in their cells.
+vec3 water_nearest(vec2 p, float t) {
+    vec2 cell = floor(p), f = p - cell;
+    vec3 best = vec3(9.0);
+    for (int i = 0; i < 9; i++) {
+        vec2 o = vec2(i % 3, i / 3) - 1.0, h = water_hash2(cell + o);
+        vec2 d = o + 0.5 + 0.4 * sin(t * (0.6 + 0.5 * h.yx) + 6.2831853 * h) - f;
+        float far = dot(d, d);
+        if (far < best.x) best = vec3(far, best.xy); else if (far < best.y) best.yz = vec2(far, best.y); else best.z = min(best.z, far);
+    }
+    return sqrt(best);
+}
+
+// White water as a lace of bubbles: near 1 on its threads, and 0 in the holes, which are of many sizes.
+float water_lace(vec2 p, float t) {
+    p += 0.35 * vec2(water_noise(p * 1.3 + 7.0), water_noise(p * 1.3 + 23.0));
+    vec3 wide = water_nearest(p * 2.9, t * 0.7), fine = water_nearest(p * 7.9 + 11.0, t);
+    float thread = max(1.0 - (wide.y - wide.x) * 2.6, 0.75 * (1.0 - (fine.y - fine.x) * 2.2));
+    return clamp(thread, 0.0, 1.0) * 0.66 + water_noise(p * 3.1) * 0.2 + water_noise(p * 13.0) * 0.14;
+}
+
+float water_foam_pattern(vec2 xz, vec2 drift, float t) {
+    float period = 3.5, p0 = fract(t / period), p1 = fract(p0 + 0.5);
+    float n = water_lace(xz - drift * (p0 * period), t);
+    if (dot(drift, drift) < 1e-4) return n;
+    return mix(n, water_lace(xz - drift * (p1 * period), t), abs(2.0 * p0 - 1.0));
+}
+
+// Sunlight that waves gather on the ground: a net of thin curved lines, bright knots where they meet, and dark meshes.
+// 1 is as bright as without water, on average.
+float water_caustic_net(vec2 p, float t, float soft) {
+    p += 0.22 * vec2(sin(p.y * 1.9 + t * 0.7) + sin(p.y * 4.3 - t * 0.9) * 0.35, sin(p.x * 2.1 - t * 0.6) + sin(p.x * 3.9 + t * 0.8) * 0.35);
+    vec3 d = water_nearest(p, t);
+    // No line is as bright all along: the waves that make it are gone a moment later.
+    float some = 0.5 + 0.5 * sin(p.x * 1.7 + t * 0.55 + 1.6 * sin(p.y * 1.3 - t * 0.4)) * sin(p.y * 1.9 - t * 0.7 + 1.4 * sin(p.x * 1.1 + t * 0.3));
+    some *= some * (3.0 - 2.0 * some);
+    float line = d.y - d.x, knot = d.z - d.x, wide = 0.035 + 0.05 * some + 0.12 * soft;
+    return 0.68 + (0.17 / (line / wide + 0.22) + 0.10 / (knot / wide + 0.3)) * mix(0.18 + 1.35 * some, 0.55, soft);
 }
 
 float water_caustics(Water w, vec2 c_xz, vec2 drift, float sub_depth, float t) {
@@ -161,12 +191,26 @@ float water_caustics(Water w, vec2 c_xz, vec2 drift, float sub_depth, float t) {
     float period = 4.0;
     float p0 = fract(t / period), p1 = fract(p0 + 0.5);
     float blend = abs(2.0 * p0 - 1.0);
-    vec2 q0 = c_xz - drift * (p0 * period);
-    vec2 q1 = c_xz - drift * (p1 * period);
-    float c0 = water_caustic_net(q0 * 1.55, t) * 0.65 + water_caustic_net(q0 * 2.85 + vec2(1.7, -2.3), t * 1.25) * 0.45;
-    float c1 = water_caustic_net(q1 * 1.55, t) * 0.65 + water_caustic_net(q1 * 2.85 + vec2(1.7, -2.3), t * 1.25) * 0.45;
-    float net = mix(c0, c1, blend);
-    return max(net * (1.1 + max(wave_lens, 0.0)) + max(wave_lens, 0.0) * 0.55, 0.0);
+    // Deeper down the meshes are wider and softer.
+    float soft = clamp(sub_depth / 5.0, 0.0, 1.0), size = mix(2.5, 1.1, soft);
+    float net = water_caustic_net((c_xz - drift * (p0 * period)) * size, t, soft);
+    if (dot(drift, drift) > 1e-4) net = mix(net, water_caustic_net((c_xz - drift * (p1 * period)) * size, t, soft), blend);
+    return max((net - 1.0) * (1.0 + max(wave_lens, 0.0)) + wave_lens * 0.55, -0.75) * w.net;
+}
+
+// Small mirrors on the waves that face the sun for a moment. As large in the picture near by as far away.
+float water_glints(Water w, vec2 xz, vec3 n, vec3 v, vec3 sun, float px_size) {
+    float toward = max(dot(reflect(-v, n), sun), 0.0), near = max(dot(reflect(-v, vec3(0, 1, 0)), sun), 0.0);
+    float many = 0.015 + 0.5 * pow(near, 6.0) + 0.6 * pow(toward, 24.0);
+    float size = exp2(ceil(log2(max(px_size * 9.0, 0.03)))), sum = 0.0;
+    for (int i = 0; i < 2; i++) {
+        vec2 p = xz / (size * (i == 0 ? 1.0 : 1.9)) + float(i) * 7.7, cell = floor(p), h = water_hash2(cell);
+        vec2 off = p - cell - (0.3 + 0.4 * h);
+        float flash = pow(max(sin(w.time * (2.0 + 4.0 * h.x) + 40.0 * h.y), 0.0), 6.0);
+        float lives = step(water_hash(cell + 3.1), many);
+        sum += lives * flash * smoothstep(0.16, 0.04, length(off));
+    }
+    return sum;
 }
 
 // Normal of the water surface at world `xz`, combining grid waves, swell and fine ripples.

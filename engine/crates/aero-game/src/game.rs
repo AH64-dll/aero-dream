@@ -162,10 +162,23 @@ pub struct Shot {
     /// An entity to look from, or empty for the player's view.
     pub from: String,
     pub width: u32,
+    /// Or as high as the window's shape says.
+    pub height: Option<u32>,
+    /// Lets time go on, and takes pictures on the way.
+    pub strip: Option<Strip>,
     /// Writes the names of things into the picture.
     pub names: bool,
     /// Says what is in view instead of writing a file.
     pub in_words: bool,
+}
+
+/// Pictures of what moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Strip {
+    pub ticks: u32,
+    pub count: u32,
+    /// Each in its own file, instead of all next to each other in one picture.
+    pub is_film: bool,
 }
 
 /// What a part of a tick costs, in microseconds.

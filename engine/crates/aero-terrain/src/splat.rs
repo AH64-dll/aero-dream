@@ -256,6 +256,9 @@ pub fn looks(wide: &TerrainTile, max_height: f32) -> Vec<[u8; MAX_MATERIALS]> {
     looks_for_kind(wide, max_height, TerrainKind::Hills)
 }
 
+/// See `ground_weights` in `ground.glsl`.
+const PAINTED: f32 = 0.25;
+
 /// Biome-aware normalized 255-sum splat looks for every interior vertex of `wide`.
 pub fn looks_for_kind(wide: &TerrainTile, max_height: f32, kind: TerrainKind) -> Vec<[u8; MAX_MATERIALS]> {
     let (m, size, from) = (wide.margin, wide.size - 2 * wide.margin, wide.world_origin());
@@ -276,6 +279,9 @@ pub fn looks_for_kind(wide: &TerrainTile, max_height: f32, kind: TerrainKind) ->
             let rest = 255 - row.iter().map(|v| *v as u32).sum::<u32>().min(255);
             let most = (0..row.len()).max_by_key(|i| row[*i]).unwrap_or(0);
             row[most] += rest as u8;
+            // What was painted by hand takes up to a quarter off all of them. The shader knows it by that, and does as told.
+            let kept = 1.0 - PAINTED * wide.paint_amount[z * wide.size + x].clamp(0.0, 1.0);
+            row.iter_mut().for_each(|v| *v = (*v as f32 * kept + 0.5) as u8);
             out.push(row);
         }
     }

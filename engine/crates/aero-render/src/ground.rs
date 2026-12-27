@@ -186,6 +186,8 @@ impl GroundMesh {
                 vertices.push(Vertex { position, normal: fold(normal), uv: Vec2::ZERO });
             }
         }
+        let look = |x: usize, z: usize| &square.looks[z * size + x];
+        let is_painted = square.looks.iter().any(|l| l.iter().map(|v| *v as u32).sum::<u32>() < 250);
         let mut looks = square.looks.to_vec();
         looks.extend(grid.low.iter().map(|(i, _)| square.looks[*i as usize]));
 
@@ -237,6 +239,12 @@ impl GroundMesh {
                                         d + (c - d) * (1.0 - p) + (b - d) * (1.0 - q)
                                     };
                                     error = error.max((flat - height(x + u, z + v)).abs());
+                                    if is_painted {
+                                        // The edge of a painted place would jump from one corner to the next.
+                                        let (own, near) = (look(x + u, z + v), look(x, z));
+                                        let other = own.iter().zip(near).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+                                        error = error.max(other as f32 / 255.0 * 0.25 * size);
+                                    }
                                 }
                             }
                         }

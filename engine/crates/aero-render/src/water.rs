@@ -29,6 +29,9 @@ struct WaterGpu {
     flow_tex: u32,
     open: u32,
     wind: [f32; 2],
+    net: f32,
+    glints: f32,
+    mirror: f32,
 }
 
 /// Push constants for `render/water.comp`.
@@ -160,6 +163,9 @@ impl Waters {
                     flow_tex: live.flow.texture,
                     open: water.open,
                     wind: [scene.sky.wind.x, scene.sky.wind.z],
+                    net: water.net,
+                    glints: water.glints,
+                    mirror: water.mirror,
                 });
             }
             if uploaded {

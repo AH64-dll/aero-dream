@@ -13,6 +13,7 @@ mod ruins;
 mod trails;
 mod models;
 mod mover;
+mod moving;
 mod physics;
 mod recordings;
 mod run;

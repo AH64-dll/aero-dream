@@ -216,10 +216,40 @@ impl Show {
         }
     }
 
+    fn height(&self, shot: &Shot) -> u32 {
+        shot.height.unwrap_or_else(|| (shot.width * self.size[1] / self.size[0]).clamp(64, 4096))
+    }
+
+    /// Where a film is drawn to.
+    pub fn film(&mut self, shot: &Shot) -> Result<Targets> {
+        let size = [shot.width, self.height(shot)];
+        Ok(Targets::new(&mut self.gpu, size, 1.0)?)
+    }
+
+    pub fn end_film(&mut self, targets: Targets) {
+        targets.destroy(&mut self.gpu);
+    }
+
+    /// Draws one tick of a strip or a film, and gives the picture if it `is_taken`.
+    pub fn frame(&mut self, game: &Game, shot: &Shot, targets: &mut Targets, is_taken: bool) -> Result<Option<Picture>> {
+        let from = if shot.from.is_empty() { None } else { Some(game.world.find(&shot.from)?) };
+        let (eye, before) = (self.scene.eye(from, 1.0), self.scene.eye(from, 0.0));
+        self.renderer.waits = true;
+        self.renderer.spares = self.pixels.always_spares;
+        Picture::next(&mut self.gpu, &mut self.renderer, &self.scene, targets, &eye, &before)?;
+        if is_taken { Picture::copy(&mut self.gpu, targets).map(Some) } else { Ok(None) }
+    }
+
+    /// The path for the next picture. Old ones are written over, so that a long session doesn't fill the disk.
+    pub fn next_path(&mut self, folder: &std::path::Path) -> std::path::PathBuf {
+        self.shots = self.shots % 64 + 1;
+        folder.join(format!("shot-{}.png", self.shots))
+    }
+
     /// Writes a picture to a file and says where it is.
     pub fn shoot(&mut self, game: &Game, shot: &Shot, folder: &std::path::Path, ui: &crate::interface::SharedUi) -> Result<String> {
         let from = if shot.from.is_empty() { None } else { Some(game.world.find(&shot.from)?) };
-        let height = (shot.width * self.size[1] / self.size[0]).clamp(64, 4096);
+        let height = self.height(shot);
         let (eye, before) = (self.scene.eye(from, 1.0), self.scene.eye(from, 0.0));
         if let Some(overlay) = &mut self.renderer.overlay {
             let vp = eye.matrix(aero_math::Vec2::new(shot.width.max(1) as f32, height.max(1) as f32), aero_math::Vec2::ZERO);
@@ -245,9 +275,7 @@ impl Show {
         }
         let picture = Picture::named(&mut self.gpu, &mut self.renderer, &self.scene, &eye, &before, [shot.width, height], name)?;
         let png = encode_png(picture.width, picture.height, PngColor::Rgba, &picture.pixels).map_err(|e| e.to_string())?;
-        // Old ones are written over, so that a long session doesn't fill the disk.
-        self.shots = self.shots % 64 + 1;
-        let path = folder.join(format!("shot-{}.png", self.shots));
+        let path = self.next_path(folder);
         std::fs::write(&path, png).map_err(|e| format!("{}: {e}", path.display()))?;
         // Whoever looks at the picture should know what is missing in it.
         let mut said = format!("{} {}x{height}", path.display(), shot.width);

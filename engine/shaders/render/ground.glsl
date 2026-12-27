@@ -211,13 +211,18 @@ void ground_weights(Frame f, uint first, vec4 a, vec4 b, vec3 p, vec3 normal, fl
     }
 
     float cpu_w[8] = float[8](a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w);
-    float mix_cpu = (kind == 1 || kind == 3) ? 0.38 : 0.25;
+    // Together they are less than 1 where somebody has painted: there the pixels have nothing to add.
+    float whole = 0.0;
+    for (int i = 0; i < 8; i++) whole += cpu_w[i];
+    float painted = clamp((1.0 - whole) * 4.0, 0.0, 1.0);
+    for (int i = 0; i < 8; i++) cpu_w[i] /= max(whole, 1e-3);
+    float mix_cpu = max((kind == 1 || kind == 3) ? 0.38 : 0.25, painted);
     for (int i = 0; i < 5; i++) w[i] = mix(px_w[i], cpu_w[i], mix_cpu);
 
     float snow_guard = 1.0 - smoothstep(0.18, 0.52, w[4]);
-    float mud_w = b.y * snow_guard * 0.90;
-    float road_w = b.z;
-    float river_w = b.w * snow_guard;
+    float mud_w = cpu_w[5] * snow_guard * 0.90;
+    float road_w = cpu_w[6];
+    float river_w = cpu_w[7] * snow_guard;
     float edit_sum = clamp(mud_w + road_w + river_w, 0.0, 1.0);
     for (int i = 0; i < 5; i++) w[i] *= (1.0 - edit_sum);
     w[5] = mud_w;

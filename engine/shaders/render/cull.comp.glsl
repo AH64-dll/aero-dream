@@ -86,7 +86,7 @@ void main() {
         View view = f.views.at[push.view];
         if (its.whole.w > 0.0) {
             vec3 center = place(one.rows, its.whole.xyz);
-            float radius = its.whole.w * one.size * (uint64_t(its.spheres) != 0 ? 1.3 : 1.0), far = view.is_flat != 0u ? 1.0 : max(distance(center, view.eye), f.near);
+            float radius = its.whole.w * one.size * (uint64_t(its.spheres) != 0 ? 1.3 : 1.0) + sway_reach(f, one), far = view.is_flat != 0u ? 1.0 : max(distance(center, view.eye), f.near);
             for (int i = 0; i < 5; i++) {
                 if (dot(view.planes[i].xyz, center) + view.planes[i].w < -radius) return;
             }
@@ -140,7 +140,7 @@ void main() {
         cluster.cone.w = 1.0;
     }
     vec3 center = place(instance.rows, cluster.sphere.xyz);
-    float radius = cluster.sphere.w * instance.size;
+    float radius = cluster.sphere.w * instance.size + sway_reach(f, instance);
 
     // Shadows smaller than a texel only cost time.
     if (push.view != 0 && radius * view.detail < 0.5) return;

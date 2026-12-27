@@ -7,7 +7,10 @@
 //! ```
 pub mod dsl;
 pub mod gen;
+pub mod leaves;
+mod leaves_more;
 pub mod mat;
+mod mat_cloth;
 mod mat_ground_arch;
 mod mat_metal_soft;
 mod mat_wood_stone;
@@ -15,7 +18,8 @@ pub mod noise;
 
 pub use dsl::{parse_recipe, Modifier, Recipe};
 pub use gen::{pack_bc, paint, paint_named, paint_with_mips, MipMaps, PackedMaps, MaterialMaps};
-pub use mat::{MatKind, MaterialParams, Sample, MAT_NAMES};
+pub use leaves::{leaf_pictures, LEAVES};
+pub use mat::{Lies, MatKind, MaterialParams, Sample, MAT_NAMES};
 
 /// Clear human/agent-readable recipe parse or generation error.
 #[derive(Clone, Debug, PartialEq, Eq)]

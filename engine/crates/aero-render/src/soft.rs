@@ -379,12 +379,12 @@ impl Softs {
             if cols < 2 || rows_c < 2 || now.len() != cols as usize * rows_c as usize { continue; }
             interp_pts(&mut self.scratch_pts, &before, &now, part);
             let topo_key = (0xC107_0000_0000_0000u64) ^ torn_hash
-                ^ ((cols as u64) << 16) ^ (rows_c as u64) ^ ((hem.to_bits() as u64) << 32);
+                ^ ((cols as u64) << 16) ^ (rows_c as u64) ^ ((hem.to_bits() as u64) << 32) ^ ((!mat.look.is_empty() as u64) << 15);
             let key = entity.index;
             let needs_topo = self.meshes.get(&key)
                 .is_none_or(|m| m.entity != entity || m.topo_key != topo_key);
             if needs_topo {
-                self.build_cloth_mesh(cols as usize, rows_c as usize, hem, &torn_quads, true);
+                self.build_cloth_mesh(cols as usize, rows_c as usize, hem, &torn_quads, !mat.look.is_empty());
                 let mesh = upload_topo(
                     c, entity, topo_key, &self.scratch_verts, &self.scratch_tris, stamp,
                 )?;
@@ -576,7 +576,7 @@ impl Softs {
             let mesh_id = kept.push_mesh(mesh_data);
             let inst = Instance {
                 rows: identity, before: identity, mesh: mesh_id, material: mat_id,
-                entity: entity.index, size: 1.0, flags: 0,
+                entity: entity.index, size: 1.0, flags: 0, sway: 0.0,
             };
             let inst_id = kept.push(inst, entity, clusters);
             if let (Some(st), Some(md)) = (gm.structure, kept.try_data_of(mat_id)) {
@@ -593,7 +593,7 @@ impl Softs {
                 for (entity, now_r, prev_r, mat_id, size) in chain_draws {
                     let inst = Instance {
                         rows: now_r, before: prev_r, mesh: mesh_id, material: mat_id,
-                        entity: entity.index, size, flags: 0,
+                        entity: entity.index, size, flags: 0, sway: 0.0,
                     };
                     let inst_id = kept.push(inst, entity, ch.cluster_count);
                     if let (Some(st), Some(md)) = (ch.structure, kept.try_data_of(mat_id)) {
@@ -606,22 +606,25 @@ impl Softs {
         Ok(())
     }
 
-    fn build_cloth_mesh(&mut self, cols: usize, rows_c: usize, hem: f32, torn: &[u8], make_tris: bool) {
+    fn build_cloth_mesh(&mut self, cols: usize, rows_c: usize, hem: f32, torn: &[u8], in_metres: bool) {
         self.scratch_verts.clear();
         self.scratch_norms.clear();
         self.scratch_uvs.clear();
         let n = cols * rows_c;
         self.scratch_norms.resize(n, Vec3::ZERO);
         let pts = &self.scratch_pts[..n];
+        // An image is on it once. A look has its own size, whatever that of the cloth.
+        let long = |from: usize, step: usize, count: usize| (1..count).map(|i| (pts[from + i * step] - pts[from + (i - 1) * step]).length()).sum::<f32>();
+        let size = if in_metres { Vec2::new(long(0, 1, cols), long(0, cols, rows_c)) } else { Vec2::ONE };
         for r in 0..rows_c {
-            let v = r as f32 / (rows_c - 1).max(1) as f32;
+            let v = r as f32 / (rows_c - 1).max(1) as f32 * size.y;
             for c in 0..cols {
-                let u = c as f32 / (cols - 1).max(1) as f32;
+                let u = c as f32 / (cols - 1).max(1) as f32 * size.x;
                 self.scratch_uvs.push(Vec2::new(u, v));
             }
         }
         compute_grid_normals(&mut self.scratch_norms, pts, cols, rows_c);
-        if make_tris {
+        {
             self.scratch_tris.clear();
             for r in 0..rows_c - 1 {
                 for c in 0..cols - 1 {

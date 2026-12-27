@@ -164,6 +164,14 @@ pub(crate) fn tokenize(src: &str) -> Vec<Tok<'_>> {
         }
         let start = i;
         while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'|' { i += 1; }
+        // `mat=oak` for `mat oak`.
+        let start = match src[start..i].strip_prefix("mat=") {
+            Some(name) if !name.is_empty() => {
+                out.push(Tok { text: "mat", offset: start });
+                start + 4
+            }
+            _ => start,
+        };
         out.push(Tok { text: &src[start..i], offset: start });
     }
     out

@@ -1,5 +1,5 @@
 //! Bakes and caches the procedural foliage cutout atlas and birch bark PBR textures as streaming `ATEX` files.
-use crate::plant_atlas_draw::{paint_slot, ATLAS_COLS, ATLAS_H, ATLAS_ROWS, ATLAS_W, SLOT_H, SLOT_W};
+use aero_paint::leaves::{paint_slot, ATLAS_COLS, ATLAS_H, ATLAS_ROWS, ATLAS_W, SLOT_H, SLOT_W};
 use crate::Result;
 use aero_assets::stream_tex::{encode_atex, ATEX_FLAG_CUTOUT_ALPHA, ATEX_FLAG_NORMAL, ATEX_FLAG_ORM, ATEX_FLAG_SRGB};
 use aero_assets::DiskCache;

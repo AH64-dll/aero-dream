@@ -36,6 +36,8 @@ pub enum TerrainEdit {
     Flatten { center: Vec2, radius: f32, height: f32 },
     Smooth { center: Vec2, radius: f32 },
     Paint { center: Vec2, radius: f32, layer: u8 },
+    /// Even between two places in a circle around their middle, and level before and after them: beaches and ramps.
+    Slope { from: Vec3, to: Vec3, radius: f32 },
     /// Y is the height of the road there.
     Road { points: Vec<Vec3>, width: f32 },
     River { points: Vec<Vec2>, width: f32, depth: f32 },
@@ -73,6 +75,13 @@ pub fn apply_edit_to_tile(tile: &mut TerrainTile, edit: &TerrainEdit) -> bool {
         TerrainEdit::Paint { center, radius, layer } => {
             if !circle_hits_tile(*center, *radius, o, span) { return false; }
             apply_brush(tile, *center, *radius, 1.0, BrushKind::Paint(*layer));
+            true
+        }
+        TerrainEdit::Slope { from, to, radius } => {
+            let middle = (*from + *to) * 0.5;
+            let center = Vec2::new(middle.x, middle.z);
+            if !circle_hits_tile(center, *radius, o, span) { return false; }
+            apply_brush(tile, center, *radius, 1.0, BrushKind::Slope(*from, *to));
             true
         }
         TerrainEdit::Road { points, width } => {
@@ -117,6 +126,10 @@ pub fn bounds(edit: &TerrainEdit) -> (Vec2, Vec2) {
         | TerrainEdit::PlantArea { center, radius, .. } => {
             (*center - Vec2::splat(*radius), *center + Vec2::splat(*radius))
         }
+        TerrainEdit::Slope { from, to, radius } => {
+            let middle = Vec2::new(from.x + to.x, from.z + to.z) * 0.5;
+            (middle - Vec2::splat(*radius), middle + Vec2::splat(*radius))
+        }
         TerrainEdit::Road { points, width } => {
             along(&mut points.iter().map(|p| Vec2::new(p.x, p.z)), *width)
         }
@@ -158,9 +171,17 @@ fn parse_f32(s: &str, label: &str) -> Result<f32, String> {
     Ok(v)
 }
 
+fn parse_point(s: &str) -> Option<Vec3> {
+    let all: Vec<f32> = s.split(',').map(|n| n.parse().ok().filter(|v: &f32| v.is_finite())).collect::<Option<_>>()?;
+    match all[..] {
+        [x, y, z] => Some(Vec3::new(x, y, z)),
+        _ => None,
+    }
+}
+
 /// Parses arguments to the `ground` live-link verb.
 pub fn parse_ground_command(args: &[String]) -> Result<GroundCmd, String> {
-    let usage = "usage: ground raise|flatten|smooth|paint|road|river|clear|plant|at ...";
+    let usage = "usage: ground raise|flatten|slope|smooth|paint|road|river|clear|plant|at ...";
     let sub = args.first().map(String::as_str).ok_or(usage)?;
     match sub {
         "raise" => {
@@ -178,6 +199,15 @@ pub fn parse_ground_command(args: &[String]) -> Result<GroundCmd, String> {
                 radius: parse_f32(&args[2], "radius")?.clamp(0.1, 500.0),
                 height: parse_f32(&args[3], "height")?.clamp(-1000.0, 2000.0),
             }))
+        }
+        "slope" => {
+            let (Some(from), Some(to), 4) = (args.get(1).and_then(|w| parse_point(w)), args.get(2).and_then(|w| parse_point(w)), args.len()) else {
+                return Err("usage: ground slope X,Y,Z X,Y,Z RADIUS: from one height to another, and level before and after".into());
+            };
+            if Vec2::new(from.x - to.x, from.z - to.z).length() < 0.1 {
+                return Err("ground slope needs two places apart from each other".into());
+            }
+            Ok(GroundCmd::Edit(TerrainEdit::Slope { from, to, radius: parse_f32(&args[3], "radius")?.clamp(0.1, 500.0) }))
         }
         "smooth" => {
             if args.len() < 3 { return Err("usage: ground smooth X,Z RADIUS".into()); }
@@ -254,6 +284,13 @@ pub fn edit_to_command(edit: &TerrainEdit, order: u32, mut ground_y: impl FnMut(
             "add earth-1+ place position={} earth how=flatten radius={radius:.2} amount={height:.2} order={order}",
             pos(Vec3::new(center.x, *height, center.y))
         ),
+        TerrainEdit::Slope { from, to, radius } => {
+            let mid = (*from + *to) * 0.5;
+            format!(
+                "add earth-1+ place position={} earth how=slope radius={radius:.2} points={}|{} order={order}",
+                pos(mid), pos(*from - mid), pos(*to - mid)
+            )
+        }
         TerrainEdit::Smooth { center, radius } => {
             let y = ground_y(*center);
             format!(
@@ -323,6 +360,10 @@ pub fn edit_from_earth(
     match how.trim().to_ascii_lowercase().as_str() {
         "raise" => Some(TerrainEdit::Raise { center, radius: r, amount: amt }),
         "flatten" => Some(TerrainEdit::Flatten { center, radius: r, height: amt }),
+        "slope" => {
+            let pts = parse_points(points, origin);
+            (pts.len() == 2).then(|| TerrainEdit::Slope { from: pts[0], to: pts[1], radius: r })
+        }
         "smooth" => Some(TerrainEdit::Smooth { center, radius: r }),
         "paint" => Some(TerrainEdit::Paint { center, radius: r, layer: material_index(look)? }),
         "road" => {
@@ -409,6 +450,10 @@ pub fn encode_edits(edits: &[TerrainEdit]) -> Vec<u8> {
                 put(&mut out, 2); put_f32(&mut out, center.x); put_f32(&mut out, center.y);
                 put_f32(&mut out, *radius); put_f32(&mut out, *height);
             }
+            TerrainEdit::Slope { from, to, radius } => {
+                put(&mut out, 9); put_f32(&mut out, *radius);
+                for p in [from, to] { [p.x, p.y, p.z].into_iter().for_each(|v| put_f32(&mut out, v)); }
+            }
             TerrainEdit::Smooth { center, radius } => {
                 put(&mut out, 3); put_f32(&mut out, center.x); put_f32(&mut out, center.y);
                 put_f32(&mut out, *radius);
@@ -453,6 +498,11 @@ pub fn decode_edits(bytes: &[u8]) -> Result<Vec<TerrainEdit>, String> {
                 center: Vec2::new(read_f32(&mut r)?, read_f32(&mut r)?),
                 radius: read_f32(&mut r)?.clamp(0.1, 500.0),
                 amount: read_f32(&mut r)?.clamp(-500.0, 500.0),
+            }),
+            9 => out.push(TerrainEdit::Slope {
+                radius: read_f32(&mut r)?.clamp(0.1, 500.0),
+                from: Vec3::new(read_f32(&mut r)?, read_f32(&mut r)?, read_f32(&mut r)?),
+                to: Vec3::new(read_f32(&mut r)?, read_f32(&mut r)?, read_f32(&mut r)?),
             }),
             2 => out.push(TerrainEdit::Flatten {
                 center: Vec2::new(read_f32(&mut r)?, read_f32(&mut r)?),

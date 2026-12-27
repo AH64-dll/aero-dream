@@ -73,6 +73,8 @@ pub mod paint_tex;
 pub mod proc_tex;
 pub mod report;
 mod shape;
+mod shape_uv;
+mod signs;
 pub mod sdf_font;
 mod sdf_page;
 pub mod sniff;

@@ -576,6 +576,14 @@ impl Playback {
             } else if is_body_shape(&shape_name) && !self.told.contains(&a.clip) && self.recordings.get(MOVES).is_some() {
                 self.told.insert(a.clip);
                 self.recordings.wrong.push(format!("people have no move \"{}\": see `help animator`", world.texts.get(a.clip)));
+            } else if !is_body_shape(&shape_name) && shape_name != "humanoid" && !self.told.contains(&a.clip) {
+                // One that is still loading has none yet, and says nothing about them.
+                if let Err(why) = self.library.duration(&shape_name, world.texts.get(a.clip)) {
+                    if why.contains("has no clip") {
+                        self.told.insert(a.clip);
+                        self.recordings.wrong.push(why);
+                    }
+                }
             }
             if a.layer_clip.0 != 0 {
                 let dur = self.clip_duration(&shape_name, world.texts.get(a.layer_clip)).unwrap_or(0.0);

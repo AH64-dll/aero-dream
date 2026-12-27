@@ -63,6 +63,7 @@ impl Running {
         let film_queue: crate::scenes::FilmQueue = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         game.add_system(Box::new(crate::scenes::Scenes::new(setup.folder.clone(), film_queue.clone())));
         game.add_system(Box::new(crate::mover::Steer));
+        game.add_system(Box::<crate::moving::Ways>::default());
         game.add_system(Box::new(Ground::new(library.clone(), floor.clone())));
         let hits = aero_game::Hits::default();
         let impacts = interface::SharedImpacts::default();
@@ -259,6 +260,11 @@ impl Running {
 
     fn shots(&mut self) {
         for shot in std::mem::take(&mut self.game.shots) {
+            if let Some(strip) = shot.strip {
+                let done = self.strip(&shot, strip);
+                self.answer(shot.reply, done);
+                continue;
+            }
             let mut done = self.show.shoot(&self.game, &shot, &self.folder, &self.ui);
             if shot.in_words {
                 let ui_words = interface::pressable_summary(&self.ui);
@@ -268,6 +274,54 @@ impl Running {
             }
             self.answer(shot.reply, done);
         }
+    }
+
+    /// Lets time go on and takes pictures at equal distances, the last one at the end.
+    fn strip(&mut self, shot: &aero_game::Shot, strip: aero_game::Strip) -> Result<String> {
+        let mut targets = self.show.film(shot)?;
+        let done = self.strip_to(shot, strip, &mut targets);
+        self.show.end_film(targets);
+        done
+    }
+
+    fn strip_to(&mut self, shot: &aero_game::Shot, strip: aero_game::Strip, targets: &mut aero_render::Targets) -> Result<String> {
+        let dt = self.game.clock.dt;
+        let columns = (strip.count as f32).sqrt().ceil() as u32;
+        let folder = self.show.next_path(&self.folder);
+        let mut sheet: Vec<u8> = Vec::new();
+        let (mut size, mut taken) = ([0, 0], 0);
+        if strip.is_film {
+            let _ = std::fs::remove_dir_all(folder.with_extension("film"));
+            std::fs::create_dir_all(folder.with_extension("film")).map_err(|e| e.to_string())?;
+        }
+        for tick in 1..=strip.ticks {
+            self.game.tick();
+            self.show.update(&self.game.world, dt);
+            let is_taken = tick * strip.count / strip.ticks > taken;
+            let Some(one) = self.show.frame(&self.game, shot, targets, is_taken)? else { continue };
+            size = [one.width, one.height];
+            if strip.is_film {
+                let png = aero_codec::encode_png(one.width, one.height, aero_codec::PngColor::Rgba, &one.pixels).map_err(|e| e.to_string())?;
+                let path = folder.with_extension("film").join(format!("{:05}.png", taken + 1));
+                std::fs::write(&path, png).map_err(|e| format!("{}: {e}", path.display()))?;
+            } else {
+                let (wide, row) = ((one.width * columns * 4) as usize, (one.width * 4) as usize);
+                sheet.resize(wide * (one.height * strip.count.div_ceil(columns)) as usize, 255);
+                let first = (taken / columns * one.height) as usize * wide + (taken % columns) as usize * row;
+                for (y, line) in one.pixels.chunks_exact(row).enumerate() {
+                    sheet[first + y * wide..][..row].copy_from_slice(line);
+                }
+            }
+            taken += 1;
+        }
+        let seconds = strip.ticks as f32 * dt;
+        if strip.is_film {
+            return Ok(format!("{}/00001.png to {taken:05}.png, {}x{}, {:.1} each second", folder.with_extension("film").display(), size[0], size[1], taken as f32 / seconds));
+        }
+        let (w, h) = (size[0] * columns, size[1] * strip.count.div_ceil(columns));
+        let png = aero_codec::encode_png(w, h, aero_codec::PngColor::Rgba, &sheet).map_err(|e| e.to_string())?;
+        std::fs::write(&folder, png).map_err(|e| format!("{}: {e}", folder.display()))?;
+        Ok(format!("{} {w}x{h}, {taken} pictures {:.2} s apart, row by row", folder.display(), seconds / taken as f32))
     }
 
     fn films(&mut self) -> Result<()> {

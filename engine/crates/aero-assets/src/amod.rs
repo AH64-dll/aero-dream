@@ -120,7 +120,8 @@ pub struct CookedMaterial {
     pub fuzz: f32,
     /// How much light goes in and comes out elsewhere, 0 to 1.
     pub waxy: f32,
-    pub pad: u32,
+    /// How far the wind moves it, if it is leaves.
+    pub sway: f32,
 }
 
 #[repr(C)]

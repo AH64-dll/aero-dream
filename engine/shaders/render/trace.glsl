@@ -29,13 +29,21 @@ bool is_solid(Frame f, uint number, uint triangle, vec2 where, bool sees_glass) 
     return alpha > ((m.flags & THIN) != 0u ? 0.5 : m.cutoff);
 }
 
+// Leaves let a third of the light through. That a third of them throws no shadow at all looks the same under a tree, costs
+// nothing, and doesn't flicker.
+bool lets_light_by(Frame f, uint number, uint triangle) {
+    Material m = f.materials.at[f.instances.at[number].material];
+    uint seed = (triangle >> 1) * 2654435761u + number * 97u;
+    return m.waxy >= 0.5 && (m.flags & HOLES) != 0u && (seed ^ seed >> 15) % 100u < 36u;
+}
+
 // Whether something solid is on the way. Glass doesn't count.
 bool is_blocked(Frame f, vec3 from, vec3 way, float reach) {
     rayQueryEXT ray;
     rayQueryInitializeEXT(ray, accelerationStructureEXT(f.rays), gl_RayFlagsTerminateOnFirstHitEXT, SOLID, from, 0.0, way, reach);
     while (rayQueryProceedEXT(ray)) {
-        uint number = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(ray, false));
-        if (is_solid(f, number, uint(rayQueryGetIntersectionPrimitiveIndexEXT(ray, false)), rayQueryGetIntersectionBarycentricsEXT(ray, false), false)) rayQueryConfirmIntersectionEXT(ray);
+        uint number = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(ray, false)), triangle = uint(rayQueryGetIntersectionPrimitiveIndexEXT(ray, false));
+        if (!lets_light_by(f, number, triangle) && is_solid(f, number, triangle, rayQueryGetIntersectionBarycentricsEXT(ray, false), false)) rayQueryConfirmIntersectionEXT(ray);
     }
     return rayQueryGetIntersectionTypeEXT(ray, true) != gl_RayQueryCommittedIntersectionNoneEXT;
 }
@@ -75,7 +83,7 @@ bool trace_to(Frame f, vec3 from, vec3 way, float reach, bool sees_glass, out Hi
 
 bool trace(Frame f, vec3 from, vec3 way, float reach, out Hit hit) { return trace_to(f, from, way, reach, false, hit); }
 
-struct Found { vec3 at; vec3 normal; vec3 face; vec3 color; float rough; float metal; vec3 glow; bool is_back; };
+struct Found { vec3 at; vec3 normal; vec3 face; vec3 color; float rough; float metal; vec3 glow; bool is_back; float waxy; };
 
 // Snow on what a ray met.
 void snowed(Frame f, inout Found o) {
@@ -115,7 +123,9 @@ Found found(Frame f, Hit hit, vec3 from, vec3 way) {
     Found o;
     o.at = from + way * hit.far;
     o.face = normalize(cross(world[1] - world[0], world[2] - world[0]));
-    o.is_back = dot(o.face, normal) * dot(o.face, way) > 0.0;
+    // Leaves have no inside: they are lit through from both sides.
+    o.waxy = m.waxy;
+    o.is_back = dot(o.face, normal) * dot(o.face, way) > 0.0 && m.waxy < 0.5;
     if (dot(o.face, way) > 0.0) o.face = -o.face;
     if (dot(o.face, normal) < 0.0) normal = -normal;
     o.normal = normal;
@@ -169,6 +179,10 @@ vec3 lit(Frame f, Found p, vec3 way, inout uint seed, bool asks) {
     vec3 light = vec3(0);
     float toward = dot(p.normal, f.sun);
     vec3 sun = vec3(0);
+    if (toward < 0.0 && p.waxy >= 0.5) {
+        toward *= -0.7 * p.waxy;
+        from -= p.face * (0.004 + 0.001 * distance(p.at, f.eye));
+    }
     if (toward > 0.0 && f.sun.y > -0.05) sun = f.sun_color * (toward * smoothstep(-0.05, 0.02, f.sun.y) * cloud_shade(f, p.at));
     // One lamp, chosen by how much it matters.
     uvec2 near = lamps_near(f, p.at);
@@ -194,6 +208,7 @@ vec3 lit(Frame f, Found p, vec3 way, inout uint seed, bool asks) {
     vec3 result = p.glow + matt * light / PI;
     Around known = around(f, p.at, p.normal, -way, asks, chance(seed));
     result += matt * arrives(known.r, known.g, known.b, p.normal);
+    if (p.waxy >= 0.5) result += matt * (0.7 * p.waxy) * arrives(known.r, known.g, known.b, -p.normal);
     vec3 shine = p.color * p.metal * 0.5;
     if (p.metal > 0.0) result += shine * arrives(known.r, known.g, known.b, reflect(way, p.normal));
     return result;

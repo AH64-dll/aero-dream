@@ -13,6 +13,8 @@ float gets_to(Frame f, vec3 at, vec3 n, float off, vec3 way, float reach, bool i
         from = at - n * off;
         Hit hit;
         float thick = 0.0;
+        // A leaf is as thin as paper. For anything else a ray looks how thick it is.
+        if ((f.materials.at[f.instances.at[own].material].flags & HOLES) != 0u) return 0.8 * gets_through(f, from, way, reach);
         if (trace(f, from, way, reach, hit)) {
             // Something else is right behind it.
             if (hit.instance != own) return 0.0;

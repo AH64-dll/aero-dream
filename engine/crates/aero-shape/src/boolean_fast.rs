@@ -68,6 +68,52 @@ fn poly_centroid(p: &Poly) -> DVec3 {
     s.mul(1.0 / p.verts.len() as f64)
 }
 
+/// Of one triangle. Each cut only goes through the pieces that it really meets, so there are hardly more than cuts.
+const MOST_PIECES: usize = 20_000;
+
+/// The line along which a triangle goes through the plane of a piece.
+fn where_it_crosses(tri: &Poly, src: &Poly) -> Option<(DVec3, DVec3)> {
+    let far: Vec<f64> = tri.verts.iter().map(|v| src.plane.dist(*v)).collect();
+    if far.iter().all(|d| *d > 1e-6) || far.iter().all(|d| *d < -1e-6) {
+        return None;
+    }
+    let mut ends: Vec<DVec3> = Vec::with_capacity(4);
+    for i in 0..tri.verts.len() {
+        let j = (i + 1) % tri.verts.len();
+        if far[i].abs() <= 1e-6 {
+            ends.push(tri.verts[i]);
+        }
+        if far[i].min(far[j]) < -1e-6 && far[i].max(far[j]) > 1e-6 {
+            ends.push(tri.verts[i].add(tri.verts[j].sub(tri.verts[i]).mul(far[i] / (far[i] - far[j]))));
+        }
+    }
+    let first = *ends.first()?;
+    let last = ends.iter().copied().max_by(|a, b| a.sub(first).len_sq().total_cmp(&b.sub(first).len_sq()))?;
+    Some((first, last))
+}
+
+/// Whether a part of the line is inside of the piece, and not only at its edge.
+fn runs_through(from: DVec3, to: DVec3, piece: &Poly) -> bool {
+    let (mut start, mut end) = (0.0f64, 1.0f64);
+    for (i, v) in piece.verts.iter().enumerate() {
+        let edge = piece.verts[(i + 1) % piece.verts.len()].sub(*v);
+        if edge.len_sq() < 1e-20 {
+            continue;
+        }
+        let inward = piece.plane.n.cross(edge).norm();
+        let (a, b) = (inward.dot(from.sub(*v)) - 1e-6, inward.dot(to.sub(*v)) - 1e-6);
+        if a < 0.0 && b < 0.0 {
+            return false;
+        }
+        if a < 0.0 {
+            start = start.max(a / (a - b));
+        } else if b < 0.0 {
+            end = end.min(a / (a - b));
+        }
+    }
+    (end - start) * to.sub(from).len() > 1e-6
+}
+
 /// Clips one touching triangle against only its BVH-overlapping opposing triangle planes.
 fn clip_touching_poly(
     src: &Poly,
@@ -85,11 +131,12 @@ fn clip_touching_poly(
         let opoly = &other_polys[oi as usize];
         // Skip coplanar splitter planes — they don't cut `src`.
         if src.plane.n.dot(opoly.plane.n).abs() > COPLANAR_DOT { continue; }
+        let Some((from, to)) = where_it_crosses(opoly, src) else { continue };
         let (omin, omax) = other_bvh.tri_bounds[oi as usize];
         next.clear();
         for piece in pieces.drain(..) {
             let (pmin, pmax) = poly_bounds(&piece);
-            if !aabb_overlap(pmin, pmax, omin, omax, 1e-5) {
+            if !aabb_overlap(pmin, pmax, omin, omax, 1e-5) || !runs_through(from, to, &piece) {
                 next.push(piece);
                 continue;
             }
@@ -98,7 +145,7 @@ fn clip_touching_poly(
             if let Some(bp) = b { next.push(bp); }
         }
         std::mem::swap(&mut pieces, &mut next);
-        if pieces.len() > 96 { break; }
+        if pieces.len() > MOST_PIECES { break; }
     }
     for mut p in pieces {
         let c = poly_centroid(&p);

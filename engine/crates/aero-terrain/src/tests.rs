@@ -84,6 +84,9 @@ fn brushes_raise_flatten_smooth_and_paint() {
     assert!((tile.height_at_local(16.0, 16.0) - 1.0).abs() < 0.05);
     apply_brush(&mut tile, Vec2::new(16.0, 16.0), 4.0, 1.0, BrushKind::Paint(5));
     assert_eq!(tile.paint_layer[16 * 33 + 16], 5);
+    apply_brush(&mut tile, Vec2::new(16.0, 16.0), 100.0, 1.0, BrushKind::Slope(Vec3::new(10.0, 3.0, 16.0), Vec3::new(20.0, -2.0, 16.0)));
+    let heights = [2.0, 10.0, 15.0, 20.0, 30.0].map(|x| tile.height_at_local(x, 5.0));
+    assert!(heights.iter().zip([3.0, 3.0, 0.5, -2.0, -2.0]).all(|(a, b)| (a - b).abs() < 0.02), "{heights:?}");
 }
 
 #[test]

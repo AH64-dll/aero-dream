@@ -590,6 +590,7 @@ impl Physics {
                     along_z: &v.grid.along_z,
                     rise: &v.grid.rise,
                     foam: &v.grid.foam,
+                    wet: &v.grid.wet,
                     is_still: v.grid.is_still,
                     sim_time: v.time,
                 }),

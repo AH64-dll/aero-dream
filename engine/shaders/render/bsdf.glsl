@@ -10,6 +10,8 @@ vec3 surface(vec3 n, vec3 v, vec3 l, vec3 matt, vec3 shine, float rough) {
     float d = a2 / (PI * pow((nh * a2 - nh) * nh + 1.0, 2.0));
     float g = 0.5 / max(nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2), 1e-5);
     vec3 fresnel = shine + (1.0 - shine) * pow(1.0 - lh, 5.0);
+    // What is seen from behind, as leaves are whose normals follow the crown, mirrors nothing.
+    fresnel *= smoothstep(-0.25, 0.1, dot(n, v));
     return (matt / PI * (1.0 - fresnel) + fresnel * d * g) * nl;
 }
 

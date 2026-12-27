@@ -5,14 +5,16 @@ use crate::dsl_ext::{
     mirror_mesh, prism, repeat_grid, repeat_line, repeat_ring, tokenize, wedge, NamedShape,
     ShapeError, ShapePart, Tok,
 };
-use crate::look::{look, CHANGES};
+use crate::look::{is_picture, look, CHANGES};
 use crate::mesh::ShapeMesh;
+use crate::plants_words::{plant, Wish, PLANTS};
 use crate::primitives::{
-    beveled_box, capsule, cone, cylinder, icosphere, sweep_profile, torus, tube_along_spline,
+    beveled_box, capsule, cone, cylinder, extrude_polygon, icosphere, sweep_profile, torus, tube_along_spline,
 };
 use crate::primitives_ext::{arch, ladder, lathe, rounded_panel, stairs};
 use crate::spline::{Spline, SplineKind};
 use crate::subdiv::loop_subdivide;
+use crate::triangulate::polygon_area2d;
 use aero_math::{Affine, Quat, Vec2, Vec3, PI};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -76,6 +78,11 @@ pub fn eval_named(src: &str) -> Result<NamedShape, ShapeError> {
     let mut parts = parse_stage(src, stages[0])?;
     for stage in &stages[1..] {
         let op_tok = stage[0];
+        // `| box ..` without a word for how simply stands there, too.
+        if STARTS.contains(&op_tok.text.to_ascii_lowercase().as_str()) {
+            parts.extend(parse_stage(src, stage)?);
+            continue;
+        }
         if stage.len() < 2 {
             return Err(ShapeError::at(src, op_tok.offset, "missing shape after operator"));
         }
@@ -136,9 +143,9 @@ pub fn is_shape(text: &str) -> bool {
     toks.len() > 1 && STARTS.contains(&toks[0].text.to_ascii_lowercase().as_str())
 }
 
-const STARTS: [&str; 18] = [
+const STARTS: [&str; 20] = [
     "box", "sphere", "cylinder", "cyl", "cone", "capsule", "torus", "stairs", "arch", "panel", "wedge", "prism",
-    "pipe", "tube", "lathe", "sweep", "ladder", "ready",
+    "pipe", "tube", "lathe", "sweep", "ladder", "ready", "plant", "plate",
 ];
 
 /// No repeat makes more copies than this.
@@ -284,6 +291,36 @@ fn parse_stage(src: &str, toks: &[Tok<'_>]) -> Result<Vec<Part>, ShapeError> {
         "pipe" | "tube" => parse_pipe(src, toks, &mut i)?,
         "lathe" => parse_lathe(src, toks, &mut i)?,
         "sweep" => parse_sweep(src, toks, &mut i)?,
+        "plate" => parse_plate(src, toks, &mut i)?,
+        "plant" => {
+            let name = toks.get(i).ok_or_else(|| ShapeError::at(src, kind_tok.offset, "missing the kind of plant"))?;
+            i += 1;
+            let all = || PLANTS.iter().map(|p| p.0).collect::<Vec<_>>().join(" ");
+            let known = PLANTS.iter().find(|p| p.0 == name.text);
+            let (_, height, _) = known.ok_or_else(|| ShapeError::at(src, name.offset, format!("no plant '{}', only: {}", name.text, all())))?;
+            let mut wish = Wish { height: *height, spread: 1.0, lean: 0.0, moss: None, seed: 1 };
+            while let Some(word) = toks.get(i) {
+                i += 1;
+                match word.text {
+                    "height" => wish.height = pos_num(src, toks, &mut i, "height")?.clamp(0.05, 80.0),
+                    "spread" => wish.spread = pos_num(src, toks, &mut i, "spread")?.clamp(0.1, 5.0),
+                    "lean" => wish.lean = num(src, toks, &mut i, "lean")?.clamp(-1.0, 1.0),
+                    "moss" => wish.moss = Some(num(src, toks, &mut i, "moss")?.clamp(0.0, 3.0)),
+                    "seed" => wish.seed = num(src, toks, &mut i, "seed")?.max(0.0) as u32,
+                    _ => {
+                        i -= 1;
+                        break;
+                    }
+                }
+            }
+            let made = plant(name.text, &wish).unwrap_or_default();
+            for part in &made.parts {
+                let mut mesh = ShapeMesh::new();
+                mesh.add_triangles(&made.mesh, part.tri_start..part.tri_start + part.tri_count);
+                parts.push((mesh, part.name.clone(), part.material.clone()));
+            }
+            ShapeMesh::new()
+        }
         "ready" => {
             let name = toks.get(i).ok_or_else(|| ShapeError::at(src, kind_tok.offset, "missing the name of a ready-made thing"))?;
             i += 1;
@@ -401,7 +438,12 @@ fn parse_stage(src: &str, toks: &[Tok<'_>]) -> Result<Vec<Part>, ShapeError> {
                 })?;
                 i += 1;
                 let mut mat_name = nt.text.to_string();
-                while let Some(change) = toks.get(i).filter(|t| CHANGES.iter().any(|(c, _)| *c == t.text)) {
+                while let Some(change) = toks.get(i).filter(|t| is_picture(t.text) || CHANGES.iter().any(|(c, _)| *c == t.text)) {
+                    if is_picture(change.text) {
+                        mat_name.push_str(&format!(" {}", change.text));
+                        i += 1;
+                        continue;
+                    }
                     let value = toks.get(i + 1).map_or("", |t| t.text);
                     mat_name.push_str(&format!(" {} {value}", change.text));
                     i += 2;
@@ -479,6 +521,55 @@ fn parse_lathe(src: &str, toks: &[Tok<'_>], i: &mut usize) -> Result<ShapeMesh, 
         }
     }
     Ok(lathe(&prof, segs, cap))
+}
+
+/// `plate 0.1 0 0 4 0 4 3 0 3 round ring 0.4`: an outline seen from above, as thick as the first number.
+fn parse_plate(src: &str, toks: &[Tok<'_>], i: &mut usize) -> Result<ShapeMesh, ShapeError> {
+    let high = pos_num(src, toks, i, "plate height")?;
+    let start = toks.get(*i).map_or(src.len(), |t| t.offset);
+    let mut flat = Vec::new();
+    while toks.get(*i).is_some_and(|t| t.text.parse::<f32>().is_ok()) {
+        flat.push(num(src, toks, i, "a corner")?);
+    }
+    if flat.len() < 6 || flat.len() % 2 != 0 {
+        return Err(ShapeError::at(src, start, "a plate needs X Z of 3 corners or more, going around it"));
+    }
+    let mut outline: Vec<Vec2> = flat.chunks_exact(2).map(|p| Vec2::new(p[0], -p[1])).collect();
+    if toks.get(*i).is_some_and(|t| t.text.eq_ignore_ascii_case("round")) {
+        *i += 1;
+        let around = Spline::new(SplineKind::CatmullRom, outline.iter().map(|p| p.extend(0.0)).collect(), true, 12);
+        let count = (outline.len() * 8).clamp(24, 256);
+        outline = (0..count).map(|k| around.sample_at_distance(around.total_length * k as f32 / count as f32)).map(|p| Vec2::new(p.x, p.y)).collect();
+    }
+    let mut hole = Vec::new();
+    if toks.get(*i).is_some_and(|t| t.text.eq_ignore_ascii_case("ring")) {
+        *i += 1;
+        let wide = pos_num(src, toks, i, "ring width")?;
+        hole = outline.clone();
+        outline = grown(&hole, wide);
+    }
+    let holes: Vec<&[Vec2]> = if hole.is_empty() { Vec::new() } else { vec![&hole] };
+    let mut mesh = extrude_polygon(&outline, &holes, high);
+    let lain = |v: Vec3| Vec3::new(v.x, v.z, -v.y);
+    mesh.positions.iter_mut().chain(&mut mesh.normals).for_each(|v| *v = lain(*v));
+    mesh.apply_box_uvs(1.0);
+    mesh.recompute_tangents();
+    Ok(mesh)
+}
+
+/// The same outline, so many metres further out.
+fn grown(outline: &[Vec2], wide: f32) -> Vec<Vec2> {
+    let n = outline.len();
+    let out = if polygon_area2d(outline) >= 0.0 { wide } else { -wide };
+    let side = |a: Vec2, b: Vec2| Vec2::new(b.y - a.y, a.x - b.x).normalize_or(Vec2::ZERO);
+    (0..n)
+        .map(|k| {
+            let (before, at, after) = (outline[(k + n - 1) % n], outline[k], outline[(k + 1) % n]);
+            let (a, b) = (side(before, at), side(at, after));
+            // Sharp corners go further out than their sides, but not to the moon.
+            at + (a + b) * (out / (1.0 + a.dot(b)).max(0.35))
+        })
+        .collect()
 }
 
 fn parse_sweep(src: &str, toks: &[Tok<'_>], i: &mut usize) -> Result<ShapeMesh, ShapeError> {

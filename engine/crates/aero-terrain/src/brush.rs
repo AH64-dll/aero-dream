@@ -1,12 +1,13 @@
 //! Interactive editing brushes (`Raise`, `Flatten`, `Smooth`, `Paint`) over a `TerrainTile`.
 use crate::heightfield::TerrainTile;
-use aero_math::Vec2;
+use aero_math::{Vec2, Vec3};
 
 /// Editing operation applied smoothly within a circular brush footprint.
 #[derive(Clone, Copy, Debug)]
 pub enum BrushKind {
     Raise(f32),
     Flatten(f32),
+    Slope(Vec3, Vec3),
     Smooth,
     Paint(u8),
 }
@@ -48,11 +49,19 @@ pub fn apply_brush(
                 continue;
             }
             let u = 1.0 - d / r;
+            // Paint and flat places are whole in most of the circle, and hills are round.
+            let u = if matches!(kind, BrushKind::Paint(_) | BrushKind::Flatten(_) | BrushKind::Slope(..)) { (u / 0.4).min(1.0) } else { u };
             let fall = u * u * (3.0 - 2.0 * u) * st;
             let idx = iz * s + ix;
             match kind {
                 BrushKind::Raise(amount) => tile.heights[idx] += amount * fall,
                 BrushKind::Flatten(target) => {
+                    tile.heights[idx] += (target - tile.heights[idx]) * fall;
+                }
+                BrushKind::Slope(from, to) => {
+                    let (along, here) = (Vec2::new(to.x - from.x, to.z - from.z), Vec2::new(px + o.x - from.x, pz + o.z - from.z));
+                    let part = (here.dot(along) / along.dot(along).max(1e-6)).clamp(0.0, 1.0);
+                    let target = from.y + (to.y - from.y) * part;
                     tile.heights[idx] += (target - tile.heights[idx]) * fall;
                 }
                 BrushKind::Smooth => {

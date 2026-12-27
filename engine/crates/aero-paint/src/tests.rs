@@ -3,8 +3,8 @@ use aero_jobs::Pool;
 
 #[test]
 fn all_42_materials_valid_pbr_and_seamless() {
-    assert_eq!(MAT_NAMES.len(), 42);
-    assert_eq!(MatKind::ALL.len(), 42);
+    assert_eq!(MAT_NAMES.len(), 56);
+    assert_eq!(MatKind::ALL.len(), 56);
     let pool = Pool::new(4);
     for &kind in &MatKind::ALL {
         let name = kind.canonical_name();
