@@ -52,6 +52,91 @@ fn our_component<'a>(world: &World, word: &'a str) -> (&'a str, Option<String>) 
     (OTHERS.iter().find(|o| o.0 == word && world.table(o.1).is_ok()).map_or(word, |o| o.1), None)
 }
 
+/// Words of `add` that stand for several: a `trigger` is a body that only feels.
+pub(crate) fn in_our_words(world: &World, word: &str) -> Vec<String> {
+    let known = world.table(word).is_ok();
+    if let Some(source) = word.strip_prefix("music=") {
+        return ["sound", "reach=0", "looping=1", &format!("source={source}")].map(str::to_string).to_vec();
+    }
+    let ours = match word {
+        "trigger" | "zone" | "area" | "sensor" => "body sensor=1 kind=still",
+        "person" | "human" | "man" | "woman" | "child" | "boy" | "girl" => &format!("model shape={word} walker locomotion"),
+        "music" => "sound reach=0 looping=1",
+        "pool" | "lake" | "pond" => "water",
+        "sea" | "ocean" => "water open=1",
+        "rain" | "snowfall" => &format!("sky {}=0.7", &word[..4]),
+        _ => word,
+    };
+    if known || ours == word { vec![word.to_string()] } else { ours.split(' ').map(str::to_string).collect() }
+}
+
+/// Turns something toward a point or an entity: `add lamp light=spot position=0,4,0 aim=door`.
+pub(crate) const AIMS: [&str; 5] = ["aim", "look_at", "lookat", "looks_at", "facing"];
+
+/// Whether a word of `add` is that, and not a field of a component that `all` of its words name.
+pub(crate) fn is_aim(world: &World, all: &[String], word: &str) -> bool {
+    let head = word.split('=').next().unwrap_or("");
+    let is_field = |w: &String| world.table(w.split('=').next().unwrap_or("")).is_ok_and(|t| t.schema().field(head).is_ok());
+    word.contains('=') && AIMS.contains(&head.strip_prefix("place.").unwrap_or(head)) && !all.iter().any(is_field)
+}
+
+/// `place 0 4 0`, `label "hello world"` and `model oak` mean the main field of the component before them.
+pub(crate) fn with_loose(world: &World, words: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut main: Option<(String, Kind)> = None;
+    let mut numbers = 0;
+    for word in words {
+        let whole = our_component(world, word.split('=').next().unwrap_or("")).0;
+        if word.contains('=') || world.table(whole).is_ok() {
+            let is_name = !word.contains('=');
+            main = main_field(world, whole).filter(|_| is_name).and_then(|f| Some((f.to_string(), world.table(whole).ok()?.schema().field(f).ok()?.kind)));
+            numbers = 0;
+            out.push(word);
+            continue;
+        }
+        let is_number = word.parse::<f32>().is_ok();
+        let is_text = word.contains(' ') || aero_world::closest(&word, world.tables().iter().map(|t| t.schema().name.as_str())).is_none();
+        match &main {
+            Some(_) if is_number && numbers > 0 => {
+                let last = out.last_mut().expect("the number before");
+                *last += ",";
+                *last += &word;
+                numbers += 1;
+            }
+            Some((field, kind)) if numbers == 0 && if is_number { *kind != Kind::Text } else { *kind == Kind::Text && is_text && with_hint(String::new(), &word).is_empty() } => {
+                out.push(format!("{field}={word}"));
+                numbers = is_number as u32;
+                if !is_number {
+                    main = None;
+                }
+            }
+            _ => out.push(word),
+        }
+    }
+    out
+}
+
+/// What to write for words that no single component is.
+const HINTS: [(&str, &str); 10] = [
+    ("boat ship motorbike plane hovercraft", "a vehicle is: model=.. body car kind=boat controls. `help car`"),
+    ("weather storm", "that is in the sky: add sky sky rain=0.7 wind=8,0,0. `help sky`"),
+    ("ui hud menu button panel image", "write a file game.ui in the game's folder (`help ui`), or for a line of text: label text=.. screen=1"),
+    ("enemy npc ai", "somebody who acts by itself is: model=man walker locomotion mind. `help mind`"),
+    ("house building room wall floor", "that is a model that stands: model=.. body kind=still, `shape` lists ready ones"),
+    ("script behaviour behavior component", "a new component comes from code/lib.rs, then `code`. `help code`"),
+    ("gravity", "that is in the sky: add sky sky gravity=2"),
+    ("slowmo time timescale", "how fast time goes: add time tempo=0.3"),
+    ("rotate turn", "write: set NAME.place.rotation=45,0,0 (degrees to the left, up, over), or set NAME.aim=0,1,0"),
+    ("player character", "write: model=man walker locomotion controls mover"),
+];
+
+pub(crate) fn with_hint(why: String, word: &str) -> String {
+    match HINTS.iter().find(|h| h.0.split(' ').any(|w| w == word)) {
+        Some(hint) => format!("no '{word}'; {}", hint.1),
+        None => why,
+    }
+}
+
 /// What `light=sun` or `place=0,1,0` sets. Of other components it is the first field.
 fn main_field<'a>(world: &'a World, component: &str) -> Option<&'a str> {
     const MAIN: [(&str, &str); 8] = [
@@ -94,6 +179,12 @@ pub(crate) fn our_command(verb: &str, args: &[String]) -> Option<String> {
         ("exit", []) => "quit".into(),
         ("errors" | "logs" | "console", _) => format!("log {}", args.join(" ")),
         ("fps" | "stats" | "profile", _) => "perf".into(),
+        ("info" | "inspect" | "describe", _) => format!("ls {}", args.join(" ")),
+        ("tree" | "hierarchy" | "scene", []) => "ls".into(),
+        ("hide", [who]) => format!("set {who}.model.visible=0"),
+        ("show", [who]) => format!("set {who}.model.visible=1"),
+        ("click", [what]) => format!("ui press {what}"),
+        ("jump" | "attack" | "press" | "walk" | "run" | "forward" | "face", _) => format!("play {verb} {}", args.join(" ")),
         ("move" | "teleport", [who, at]) if at.contains(',') => format!("set {who}.place.position={at}"),
         ("move" | "teleport", [who, x, y, z]) => format!("set {who}.place.position={x},{y},{z}"),
         _ => return None,
@@ -125,25 +216,9 @@ fn number_for<'a>(component: &str, field: &str, word: &'a str) -> Result<Cow<'a,
     })
 }
 
-const COLOURS: [(&str, u32); 22] = [
-    ("white", 0xffffff), ("black", 0x101010), ("grey", 0x808080), ("gray", 0x808080), ("silver", 0xc0c0c0), ("red", 0xd42020),
-    ("green", 0x2a9a35), ("blue", 0x2050d8), ("yellow", 0xf5d020), ("orange", 0xf58518), ("purple", 0x8030b8), ("violet", 0x8a50e0),
-    ("pink", 0xf088b0), ("magenta", 0xe020c0), ("cyan", 0x20d0e0), ("turquoise", 0x30c8b8), ("brown", 0x7a4a28), ("beige", 0xe0d0b0),
-    ("gold", 0xe8b030), ("navy", 0x182860), ("olive", 0x707828), ("lime", 0x90e030),
-];
-
-/// Pictures and people give colours as screens show them, lamps add them up: that is what our numbers do.
+/// Our numbers are what screens show, too, from 0 to 1.
 fn colour(word: &str) -> Result<Cow<'_, str>> {
-    let hex = match word.strip_prefix('#') {
-        Some(hex) if hex.len() == 6 => u32::from_str_radix(hex, 16).ok(),
-        Some(_) => None,
-        None => COLOURS.iter().find(|c| c.0 == word).map(|c| c.1),
-    };
-    let hex = hex.ok_or_else(|| format!("'{word}' is no colour. Write red, #ff8800, or three numbers from 0 to 1"))?;
-    let part = |shift: u32| {
-        let shown = (hex >> shift & 255) as f32 / 255.0;
-        let light = if shown <= 0.04045 { shown / 12.92 } else { ((shown + 0.055) / 1.055).powf(2.4) };
-        (light * 1000.0).round() / 1000.0
-    };
-    Ok(format!("{},{},{}", part(16), part(8), part(0)).into())
+    let parts = aero_math::colour(word).ok_or_else(|| format!("'{word}' is no colour. Write red, #ff8800, or three numbers from 0 to 1"))?;
+    let [r, g, b] = parts.map(|part| (part * 1000.0).round() / 1000.0);
+    Ok(format!("{r},{g},{b}").into())
 }

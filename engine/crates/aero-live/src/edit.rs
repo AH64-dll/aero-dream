@@ -1,9 +1,11 @@
 //! `set`, `add`, `del`, `copy`, `rename`, `undo` and claims.
 use crate::desk::Desk;
 use crate::find::{address, entities, split_part, with_component};
-use crate::habits::{meant_by, our_name, parts_of};
+use crate::habits::{in_our_words, is_aim, with_loose, AIMS, meant_by, our_name, parts_of, with_hint};
 use crate::words::matches;
 use crate::Result;
+use aero_math::{Quat, Vec3};
+use aero_script::{placed, row_of, Place};
 use aero_world::{Entity, Kind, Value, World};
 
 /// How to take back a part of an edit.
@@ -77,6 +79,28 @@ fn change(world: &mut World, e: Entity, component: &str, field: &str, value: &Va
     Ok(())
 }
 
+/// The rotation with which -Z of an entity goes to a point or to another entity.
+fn aimed(world: &World, e: Entity, at: &str) -> Result<Value> {
+    let point = match world.lookup(at) {
+        Some(other) => placed(world, other.index).map(|p| p.position),
+        None => {
+            let parts: Vec<f32> = at.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+            <[f32; 3]>::try_from(parts).ok().map(Vec3::from_array)
+        }
+    };
+    let point = point.ok_or_else(|| format!("aim goes to a point such as 0,1,0 or to an entity with a place, not '{at}'"))?;
+    let own = placed(world, e.index).ok_or("only something with a place can aim")?;
+    let away = point - own.position;
+    if away.length() < 1e-4 {
+        return Err("it stands on the point that it should aim at".into());
+    }
+    let up = if away.x.abs() + away.z.abs() < 1e-3 * away.y.abs() { Vec3::Z } else { Vec3::Y };
+    let local = row_of::<Place>(world, e.index).map_or(Quat::IDENTITY, |p| p.rotation);
+    // What its parents turn it by is already there.
+    let parents = own.rotation * local.conjugate();
+    Ok(Value::Quat(parents.conjugate() * Quat::look(away, up)))
+}
+
 /// `now=5`, `now+=5`, `now-=5` or `now*=2` for one entity.
 fn assign(world: &mut World, e: Entity, component: &str, words: &str, parts: &mut Vec<Back>) -> Result<()> {
     let (left, right) = words.split_once('=').ok_or_else(|| format!("'{words}' needs a value: FIELD=VALUE"))?;
@@ -84,6 +108,10 @@ fn assign(world: &mut World, e: Entity, component: &str, words: &str, parts: &mu
     let field = left.trim_end_matches(|c| "+-*".contains(c));
     let (field, part) = split_part(field);
     let field = our_name(world, component, field);
+    if component == "place" && AIMS.contains(&field) {
+        let toward = aimed(world, e, right)?;
+        return change(world, e, component, "rotation", &toward, parts);
+    }
     if let Some(i) = part {
         let old = world.get(e, component, field)?;
         let (Some(now), Ok(by)) = (old.part(i), right.parse::<f32>()) else {
@@ -93,7 +121,10 @@ fn assign(world: &mut World, e: Entity, component: &str, words: &str, parts: &mu
         let value = old.with_part(i, new).unwrap_or(old);
         return change(world, e, component, field, &value, parts);
     }
-    let kind = world.table(component)?.schema().field(field)?.kind;
+    let kind = match world.table(component)?.schema().field(field) {
+        Ok(found) => found.kind,
+        Err(why) => return Err(in_another(world, e, component, field, why.to_string())),
+    };
     let found = if kind == Kind::Entity { world.lookup(right) } else { None };
     let old = world.get(e, component, field)?;
     let right = &*meant_by(component, field, kind, right)?;
@@ -115,6 +146,15 @@ fn assign(world: &mut World, e: Entity, component: &str, words: &str, parts: &mu
         }
     };
     change(world, e, component, field, &value, parts)
+}
+
+/// Adds to an error which other component of the entity has such a field.
+fn in_another(world: &World, e: Entity, component: &str, field: &str, why: String) -> String {
+    let has = |t: &&aero_world::Table| t.schema().name != component && t.row_of(e.index).is_some() && t.schema().field(field).is_ok();
+    match world.tables().iter().find(has) {
+        Some(other) => format!("{why}. But {}.{}.{field} is there", world.name(e), other.schema().name),
+        None => why,
+    }
 }
 
 fn set(world: &mut World, args: &[String], parts: &mut Vec<Back>) -> Result<String> {
@@ -190,12 +230,19 @@ fn add(world: &mut World, args: &[String], parts: &mut Vec<Back>) -> Result<Stri
     };
     let mut component = "";
     let mut before: Vec<&str> = Vec::new();
-    for word in rest {
+    let rest: Vec<String> = rest.iter().flat_map(|word| in_our_words(world, word)).collect();
+    let (aims, rest): (Vec<String>, Vec<String>) = {
+        let all = with_loose(world, rest);
+        let marks: Vec<bool> = all.iter().map(|word| is_aim(world, &all, word)).collect();
+        let mut marks = marks.into_iter();
+        all.into_iter().partition(|_| marks.next().unwrap_or(false))
+    };
+    for word in &rest {
         let (named, sets) = parts_of(world, &before, word);
         if let Some(c) = named {
             before.push(c);
             component = c;
-            let table = world.table_number(c)?;
+            let table = world.table_number(c).map_err(|why| with_hint(why.to_string(), c))?;
             if world.tables()[table].row_of(e.index).is_none() {
                 world.add(e, table)?;
                 parts.push(Back::Remove { entity: e, component: c.to_string() });
@@ -211,6 +258,10 @@ fn add(world: &mut World, args: &[String], parts: &mut Vec<Back>) -> Result<Stri
             let of = if has(component) { component } else { before.iter().rev().copied().find(|c| has(c)).unwrap_or(component) };
             assign(world, e, of, word, parts)?;
         }
+    }
+    // Wherever it stands in the line, it is seen from the place that all the others gave.
+    for word in &aims {
+        assign(world, e, "place", word, parts)?;
     }
     Ok(if found.is_some() { String::new() } else { format!("+{}", world.name(e)) })
 }

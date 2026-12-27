@@ -46,41 +46,54 @@ fn about(what: &aero_model::Inside, has_size: bool) -> String {
 const CODE: &str = include_str!("../../../crates/aero-script/CODE.md");
 
 const FIRST_WORLD: &str = "\
-add floor place scale=60,1,60 model shape=plane
-add wall place position=0,1,-6 scale=8,2,0.4 model shape=box body kind=0
-add crate place position=2,3,-3 model shape=box body
-add player place position=0,1.7,4 camera controls
+add floor place position=0,-0.5,0 scale=60,1,60 model shape=box material=concrete body kind=still
+add wall place position=0,1,-6 scale=8,2,0.4 model shape=box material=brick body kind=still
+add crate place position=2,3,-3 model shape=box material=wood body
+add coin place position=-2,1,-3 scale=0.4 model shape=sphere tint=gold coin
+add score place position=0.07,0.04,0 label text=\"0 coins\" screen=1
+add player place position=0,1,4 walker controls mover purse
+add eye place parent=player position=0,0.7,0 camera
 ";
 
 const FIRST_CODE: &str = "\
 use aero_script::*;
 
 component! {
-    /// Walks and looks around with the player's controls.
-    pub struct Visitor(\"visitor\") {
-        /// Metres per second.
-        speed: f32 = 4.0, 0.0..=50.0;
-        turned: Vec2 = Vec2::ZERO;
+    /// Whoever plays takes it by going there.
+    pub struct Coin(\"coin\") {
+        worth: u32 = 1, 0.0..=1000.0;
+        /// Metres.
+        reach: f32 = 1.2, 0.1..=10.0;
+    }
+    /// How many coins somebody has.
+    pub struct Purse(\"purse\") {
+        coins: u32 = 0;
     }
 }
 
-fn visit(g: &Game) {
-    for (_, mut visitor, controls, mut place) in g.each3::<Visitor, Controls, Place>() {
-        visitor.turned += controls.look;
-        place.rotation = Quat::from_axis_angle(Vec3::Y, -visitor.turned.x) * Quat::from_axis_angle(Vec3::X, visitor.turned.y);
-        let way = Quat::from_axis_angle(Vec3::Y, -visitor.turned.x) * Vec3::new(controls.walk.x, 0.0, -controls.walk.y);
-        place.position += way * visitor.speed * g.dt();
+fn take_coins(g: &Game) {
+    let Some(player) = g.find(\"player\") else { return };
+    let (Some(at), Some(mut purse)) = (g.get::<Place>(player), g.get::<Purse>(player)) else { return };
+    for (e, coin, place) in g.each2::<Coin, Place>() {
+        if (place.position - at.position).length() < coin.reach {
+            purse.coins += coin.worth;
+            g.send(\"coin\", e, player, coin.worth as f32, place.position);
+            g.despawn(e);
+        }
+    }
+    if let Some(mut label) = g.find(\"score\").and_then(|e| g.get::<Label>(e)) {
+        label.text = g.text(&format!(\"{} coins\", purse.coins));
     }
 }
 
-script! { components: [Visitor], systems: [visit] }
+script! { components: [Coin, Purse], systems: [take_coins] }
 ";
 
 impl Agent {
     /// Runs commands, and counts what they cost if the game's folder has a file `.aero/tally`.
     pub fn run(&mut self, role: &str, commands: &str) -> Result<Answer, String> {
         let started = Instant::now();
-        let done = self.run_all(role, commands);
+        let done = self.run_all(role, &aero_live::quotes(commands));
         let file = self.game.as_ref().map(|g| g.join(".aero/tally")).filter(|f| f.is_file());
         if let Some(mut file) = file.and_then(|f| std::fs::OpenOptions::new().append(true).open(f).ok()) {
             let got = done.as_ref().map_or_else(|why| why.len(), |a| a.text.len());
@@ -144,7 +157,11 @@ impl Agent {
     }
 
     fn folder(&self) -> Result<&Path, String> {
-        self.game.as_deref().ok_or("which game? open FOLDER".into())
+        let game = self.game.as_deref().ok_or("which game? open FOLDER")?;
+        match game.is_dir() {
+            true => Ok(game),
+            false => Err(format!("no game in {}. `new` makes one there", game.display())),
+        }
     }
 
     fn send(&self, role: &str, commands: &str) -> Result<String, String> {
@@ -198,14 +215,18 @@ impl Agent {
             // `new lamp light power=5` means a thing in the game, not a game.
             "new" if words.iter().any(|w| w.contains('=')) => self.send("builder", &format!("add {}", words.join(" "))),
             "new" => {
-                let folder = words.join(" ");
+                // Without a name it is the one that `aero do` was told.
+                let folder = match (words, &self.game) {
+                    ([], Some(game)) => game.display().to_string(),
+                    _ => words.join(" "),
+                };
                 let path = Path::new(&folder);
                 if folder.is_empty() || path.join("start.aero").exists() || path.join("code").exists() {
                     return Err("write: new FOLDER, where no game is yet".into());
                 }
                 let failed = |e: std::io::Error| format!("{folder}: {e}");
                 std::fs::create_dir_all(path.join("code")).map_err(failed)?;
-                std::fs::write(path.join("start.aero"), FIRST_WORLD.replace("camera controls", "camera controls visitor")).map_err(failed)?;
+                std::fs::write(path.join("start.aero"), FIRST_WORLD).map_err(failed)?;
                 std::fs::write(path.join("code/lib.rs"), FIRST_CODE).map_err(failed)?;
                 self.game = Some(std::fs::canonicalize(path).map_err(failed)?);
                 Ok(format!("{folder}: start.aero builds the first world, code/lib.rs is the game's Rust. Now: open"))

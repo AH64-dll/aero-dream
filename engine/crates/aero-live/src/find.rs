@@ -33,10 +33,24 @@ pub fn with_component(world: &World, words: &str) -> Result<String> {
     let has = world.tables().iter().filter(|t| t.row_of(e.index).is_some());
     let found: Vec<&str> = has.filter(|t| t.schema().fields.iter().any(|f| f.name == field)).map(|t| t.schema().name.as_str()).collect();
     match found[..] {
+        [] if crate::habits::AIMS.contains(&field) => Ok(format!("{name}.place.{rest}")),
+        // A single word after the name may be meant as a component. With a dot more it says so itself.
+        [] if !rest.contains('.') => Err(nowhere(world, e, name, field)),
         [] => Ok(words.into()),
         [one] => Ok(format!("{name}.{one}.{rest}")),
         _ => Err(format!("{name} has more than one '{field}': {}. Write {name}.{}.{rest}", found.join(", "), found[0])),
     }
+}
+
+/// Says that no component of an entity has a field, and which other component would.
+fn nowhere(world: &World, e: Entity, name: &str, field: &str) -> String {
+    let own: Vec<&str> = world.tables().iter().filter(|t| t.row_of(e.index).is_some()).map(|t| t.schema().name.as_str()).collect();
+    let other = world.tables().iter().find(|t| t.schema().field(field).is_ok()).map(|t| format!("; {} would have it", t.schema().name));
+    let near = match field {
+        "mass" | "weight" => Some("; body.density makes it heavy".to_string()),
+        _ => aero_world::closest(field, world.tables().iter().map(|t| t.schema().name.as_str())).map(|n| format!(", did you mean '{n}'?")).or(other),
+    };
+    format!("nothing of {name} has '{field}'{} (it has: {})", near.unwrap_or_default(), own.join(" "))
 }
 
 /// `position.x` is one number of a field: gives the field and which number. Colours may say r, g, b and a.

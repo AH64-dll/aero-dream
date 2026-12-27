@@ -1,6 +1,6 @@
 //! Takes calls, runs their commands one after another, and keeps what each agent did.
 use crate::edit::Undo;
-use crate::habits::our_command;
+use crate::habits::{our_command, with_hint};
 use crate::words::{commands, words};
 use crate::{diff, edit, help, read, Engine, Expectation, Result};
 use aero_world::World;
@@ -130,7 +130,7 @@ impl Desk {
         for call in &mut calls {
             while call.waiting.is_none() {
                 let Some(command) = call.left.pop() else { break };
-                call.has_edited |= is_edit(command.split_whitespace().next().unwrap_or(""));
+                call.has_edited |= matches!(command.as_str(), "errors" | "log") || is_edit(command.split_whitespace().next().unwrap_or(""));
                 match self.run(engine, &call.who, call.role, &command) {
                     Reply::Now(reply) => note(call, reply),
                     Reply::Later(number) => call.waiting = Some(number),
@@ -181,6 +181,9 @@ impl Desk {
         }
         let verb = args.remove(0);
         let verb = verb.as_str();
+        if verb == "look" && args.len() > 1 && args[0] == "at" {
+            args.remove(0);
+        }
         if role == Role::Player && !matches!(verb, "help" | "more") {
             if verb == "look" && !args.is_empty() {
                 return Reply::Now(Err("player view only: look".into()));
@@ -264,10 +267,11 @@ impl Desk {
                 None => {
                     let others = engine.commands();
                     let own = help::VERBS.iter().map(|v| v.0).chain(others.iter().map(|c| c.0));
-                    Err(match aero_world::closest(verb, own) {
+                    let why = match aero_world::closest(verb, own) {
                         Some(near) => format!("no command '{verb}', did you mean '{near}'?"),
                         None => format!("no command '{verb}'. Try: help"),
-                    })
+                    };
+                    Err(with_hint(why, verb))
                 }
             },
         })

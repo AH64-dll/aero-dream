@@ -296,7 +296,7 @@ impl Mechanics {
         for s in stand_ups {
             let e = s.entity;
             let is_person = row_of::<aero_script::Locomotion>(world, e.index).is_some()
-                && row_of::<aero_script::Model>(world, e.index).is_some_and(|m| world.texts.get(m.shape).split(' ').next() == Some("humanoid"));
+                && row_of::<aero_script::Model>(world, e.index).is_some_and(|m| is_person(world.texts.get(m.shape)));
             let half = row_of::<aero_script::Walker>(world, e.index).map(|w| w.height.max(w.radius * 2.0 + 0.1) * 0.5);
             let Some(half) = half.filter(|_| self.hands_over && is_person && s.scale == 1.0) else {
                 self.begin_stand_up(s, 0.35);
@@ -639,4 +639,10 @@ impl Mechanics {
         }
         self.step_soft_bodies(world, dt, gravity, wind, &walker_caps);
     }
+}
+
+/// As `aero_shape::people::is_person_shape`.
+fn is_person(shape: &str) -> bool {
+    let first = shape.split(' ').next().unwrap_or("");
+    matches!(first, "humanoid" | "person" | "human" | "man" | "woman" | "child" | "boy" | "girl")
 }

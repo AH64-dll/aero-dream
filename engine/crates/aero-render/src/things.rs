@@ -485,14 +485,27 @@ impl Things {
             }
             // The one that the model names, or else the entity's own.
             let whose = if key.named == 0 { Some(key.own).filter(|o| *o != NOBODY) } else { self.names.get(&key.named).and_then(|n| n.1).map(|e| e.index) };
-            let own = whose.and_then(|i| row_of::<Material>(world, i));
-            let m = own.copied().unwrap_or_default();
+            // A name that nobody has can be a look, as in `material=brick`.
+            let is_look = whose.is_none() && self.names.get(&key.named).is_some_and(|n| is_look(&n.0));
+            let look = is_look.then(|| Material { look: Text(key.named), color: Vec3::ONE, ..Default::default() });
+            let own = whose.and_then(|i| row_of::<Material>(world, i)).or(look.as_ref());
+            let mut m = own.copied().unwrap_or_default();
+            let look = world.texts.get(m.look);
+            // Looks without a picture are numbers.
+            let plain = if look.is_empty() || aero_paint::parse_recipe(look).is_ok() { None } else { aero_shape::look(look).ok() };
+            if let Some(p) = &plain {
+                (m.roughness, m.metal, m.clear, m.coat, m.fuzz, m.waxy) = (p.rough, p.metal, p.clear, p.coat, p.fuzz, p.waxy);
+                if m.color == Material::default().color {
+                    m.color = Vec3::ONE;
+                }
+            }
             let t = key.tint.map(f32::from_bits);
             // Colours are written as people see them, and light adds up in another scale.
             let color = Vec3::new(light(m.color.x * t[0]), light(m.color.y * t[1]), light(m.color.z * t[2]));
+            let color = plain.as_ref().map_or(color, |p| color * Vec3::from_array(p.color));
             let new = MaterialData {
                 color: color.extend(t[3]),
-                glow: f32::from_bits(key.glow),
+                glow: f32::from_bits(key.glow) + plain.as_ref().map_or(0.0, |p| p.glow),
                 roughness: m.roughness,
                 metal: m.metal,
                 clear: m.clear,
@@ -502,12 +515,13 @@ impl Things {
                 waxy: m.waxy,
                 repeat: m.repeat,
                 cutoff: 0.5,
-                flags: if key.is_floor && own.is_none() { GRID } else { 0 } | if t[3] < 0.999 { THIN } else { 0 } | if m.look.0 != 0 { METRIC } else { 0 },
+                flags: if key.is_floor && own.is_none() { GRID } else { 0 } | if t[3] < 0.999 { THIN } else { 0 } | if m.look.0 != 0 && plain.is_none() { METRIC } else { 0 },
                 ..Default::default()
             };
             let tint = own.is_none().then(|| Vec3::new(light(t[0]), light(t[1]), light(t[2])).extend(t[3]));
-            let look = world.texts.get(m.look);
-            let image = if !look.is_empty() {
+            let image = if plain.is_some() {
+                String::new()
+            } else if !look.is_empty() {
                 format!("paint:{look}")
             } else {
                 world.texts.get(m.image).to_string()
@@ -599,6 +613,10 @@ impl Things {
     }
 }
 
+/// Whether a name is a look, with a picture such as `brick` or without such as `glass`.
+pub fn is_look(name: &str) -> bool {
+    !name.is_empty() && (aero_paint::parse_recipe(name).is_ok() || aero_shape::look(name).is_ok())
+}
 
 #[cfg(test)]
 #[path = "things_tests.rs"]

@@ -38,6 +38,7 @@ dependencies = [
  "aero-mech2d",
  "aero-minds",
  "aero-model",
+ "aero-paint",
  "aero-render",
  "aero-script",
  "aero-shape",

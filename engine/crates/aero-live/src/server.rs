@@ -4,7 +4,7 @@
 use crate::desk::{Desk, Role};
 use crate::{Engine, Result};
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::os::unix::net::{UnixListener, UnixStream};
 
@@ -18,6 +18,8 @@ struct Client {
 
 pub struct Server {
     path: String,
+    /// Which file it is, since another game may put its own there.
+    file: Option<(u64, u64)>,
     listener: UnixListener,
     clients: Vec<Client>,
     next: u64,
@@ -29,6 +31,10 @@ const MOST_CLIENTS: usize = 32;
 
 fn text(e: std::io::Error) -> String {
     e.to_string()
+}
+
+fn file_at(path: &str) -> Option<(u64, u64)> {
+    std::fs::symlink_metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }
 
 impl Server {
@@ -47,7 +53,7 @@ impl Server {
         let listener = short(path, |p| UnixListener::bind(p)).map_err(|e| format!("{path}: {e}"))?;
         listener.set_nonblocking(true).map_err(text)?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(text)?;
-        Ok(Server { path: path.into(), listener, clients: Vec::new(), next: 1, desk: Desk::new() })
+        Ok(Server { path: path.into(), file: file_at(path), listener, clients: Vec::new(), next: 1, desk: Desk::new() })
     }
 
     /// Once per frame. It never waits.
@@ -86,7 +92,10 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        // A game that was opened here while this one closed keeps its own.
+        if self.file.is_some() && file_at(&self.path) == self.file {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 

@@ -21,7 +21,7 @@ mod words;
 pub use desk::{Call, Desk, Reply, Role};
 pub use expect::Expectation;
 pub use find::{entities, where_is};
-pub use words::ticks;
+pub use words::{quotes, ticks};
 pub use play::{Ears, Ended, Pilot, Seen};
 pub use server::{ask, ask_within, Server};
 

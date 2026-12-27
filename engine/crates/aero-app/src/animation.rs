@@ -57,6 +57,7 @@ pub(crate) struct Playback {
     cook_tx: Sender<(String, PathBuf)>,
     cook_rx: Receiver<CookDone>,
     checked: BTreeSet<Text>,
+    checked_looks: BTreeSet<Text>,
     rigs: BTreeMap<String, Arc<RigData>>,
     rig_by_text: BTreeMap<Text, (u32, Arc<RigData>, Arc<aero_assets::CookedModelData>)>,
     last_pos: BTreeMap<u32, (u32, Vec3)>,
@@ -146,6 +147,7 @@ impl Playback {
             cook_tx,
             cook_rx,
             checked: BTreeSet::new(),
+            checked_looks: BTreeSet::new(),
             rigs: BTreeMap::new(),
             rig_by_text: BTreeMap::new(),
             last_pos: BTreeMap::new(),
@@ -343,7 +345,7 @@ impl System for Playback {
     fn name(&self) -> &'static str { "animation" }
 
     fn commands(&self) -> &'static [(&'static str, &'static str)] {
-        &[("shape", crate::models::SHAPE_HELP)]
+        &[("shape", crate::models::SHAPE_HELP), ("looks", crate::models::LOOKS_HELP)]
     }
 
     fn troubles(&mut self, world: &World) -> Vec<String> {
@@ -367,11 +369,15 @@ impl System for Playback {
             }
         }
         self.checked = all;
+        wrong.extend(crate::models::unknown_looks(world, &mut self.checked_looks));
         wrong
     }
 
     fn command(&mut self, _: &World, verb: &str, args: &[String], pool: &Pool) -> Option<Result<Said, String>> {
         self.library.poll();
+        if verb == "looks" {
+            return Some(Ok(Said::Words(crate::models::looks())));
+        }
         if verb != "shape" {
             return None;
         }

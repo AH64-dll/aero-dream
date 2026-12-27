@@ -35,7 +35,8 @@ pub type Result<T> = std::result::Result<T, String>;
 /// The closest of some names, for "did you mean".
 pub fn closest<'a>(word: &str, names: impl Iterator<Item = &'a str>) -> Option<&'a str> {
     let mut best: Option<(usize, &str)> = None;
-    let most = 1 + word.len() / 3;
+    // Of a short word two other letters make another word.
+    let most = if word.len() < 5 { 1 } else { 1 + word.len() / 3 };
     // One bit for each letter in it. Letters that only one of both has must all change.
     let letters = |s: &str| s.bytes().fold(0u32, |all, b| all | 1 << (b & 31));
     let own = letters(word);

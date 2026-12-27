@@ -88,14 +88,8 @@ pub const LOOKS: [(&str, Look); 40] = [
 ];
 
 fn color(word: &str) -> Option<[f32; 3]> {
-    if let Some(hex) = word.strip_prefix('#') {
-        let digits: Vec<u32> = hex.chars().map(|c| c.to_digit(16)).collect::<Option<_>>()?;
-        let light = |v: u32| aero_math::powf(v as f32 / 255.0, 2.2);
-        return match digits[..] {
-            [r, g, b] => Some([light(r * 17), light(g * 17), light(b * 17)]),
-            [a, b, c, d, e, f] => Some([light(a * 16 + b), light(c * 16 + d), light(e * 16 + f)]),
-            _ => None,
-        };
+    if let Some(shown) = aero_math::colour(word) {
+        return Some(shown.map(|v| aero_math::powf(v, 2.2)));
     }
     let mut parts = word.split(',').map(|p| p.parse::<f32>().ok().filter(|v| (0.0..=1.0).contains(v)).map(|v| aero_math::powf(v, 2.2)));
     let rgb = [parts.next()??, parts.next()??, parts.next()??];
@@ -205,5 +199,5 @@ pub fn look(material: &str) -> Result<Look, String> {
 
 fn unknown(word: &str) -> String {
     let names: Vec<&str> = LOOKS.iter().map(|(name, _)| *name).collect();
-    format!("no material '{word}'. It is a colour (#c33 or 0.8,0.2,0.1), a picture (look=old_planks/wear=0.3) or one of: {}", names.join(" "))
+    format!("no material '{word}'. It is a colour (red, #c33 or 0.8,0.2,0.1), a picture (look=old_planks/wear=0.3) or one of: {}", names.join(" "))
 }

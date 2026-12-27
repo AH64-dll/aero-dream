@@ -62,7 +62,7 @@ pub use scene::Scene;
 pub use sights::{Sight, Sights};
 pub use soft::{SoftBodyIn, SoftClothIn, SoftMat, SoftPlan, SoftRopeIn};
 pub use targets::Targets;
-pub use things::whereabouts;
+pub use things::{is_look, whereabouts};
 pub use trails::TrailPlan;
 
 pub type Result<T> = std::result::Result<T, String>;

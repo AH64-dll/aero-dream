@@ -61,6 +61,8 @@ pub struct SoundSystem {
     /// Hits that were just heard: when, where and how loud.
     recent: Vec<(u64, Vec3, f32)>,
     pub log_lines: Vec<String>,
+    /// Names that are neither files nor built in. Each is told once.
+    unknown: std::collections::BTreeSet<String>,
 }
 
 impl SoundSystem {
@@ -73,6 +75,7 @@ impl SoundSystem {
             music_cursor_sample: 0, music_clock_sample: 0, music_bpm: 120.0, stamp: 0,
             cam_pos: Vec3::ZERO, listener: Entity::NONE, cam_rot: Quat::IDENTITY, seed: 1, auto_sounds: true, levels: Default::default(), hits: None, recent: Vec::new(),
             log_lines: Vec::new(),
+            unknown: Default::default(),
         }
     }
 
@@ -181,6 +184,9 @@ impl SoundSystem {
             if let Some(loader) = self.loader.as_mut() {
                 loader.request(name);
             }
+        } else if self.unknown.insert(name.to_string()) {
+            let near = aero_world::closest(name, EFFECT_NAMES.iter().copied()).map(|n| format!(", did you mean '{n}'")).unwrap_or_default();
+            self.log_lines.push(format!("no sound '{name}'{near}. It is a .wav or .ogg in the game's folder, or one of: {}", EFFECT_NAMES.join(" ")));
         }
         None
     }
@@ -225,6 +231,18 @@ impl System for SoundSystem {
 
     fn heard(&self, _: &World, out: &mut Vec<String>) {
         out.extend(self.heard.iter().map(HeardSound::summary));
+    }
+
+    fn troubles(&mut self, world: &World) -> Vec<String> {
+        // Asks for new ones now, not when they are first heard.
+        let mut names: Vec<&str> = aero_script::rows::<Sound>(world).1.iter().map(|s| world.texts.get(s.source)).collect();
+        names.sort_unstable();
+        names.dedup();
+        for name in names.into_iter().filter(|n| !n.is_empty()) {
+            self.resolve_sound(name);
+        }
+        self.drain_loader();
+        std::mem::take(&mut self.log_lines)
     }
 
     fn waits(&mut self, world: &World) {

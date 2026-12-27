@@ -161,7 +161,7 @@ impl AsyncAudioLoader {
             });
         } else {
             self.missing_once.insert(name.to_string());
-            self.log_lines.push(format!("missing audio file: {name}"));
+            self.log_lines.push(format!("no sound '{name}' in the game's folder, and none is built in"));
         }
     }
 
@@ -178,6 +178,12 @@ impl AsyncAudioLoader {
                     }
                 }
             }
+            // What was missing may be there by now.
+            let come: Vec<String> = self.missing_once.iter().filter(|n| !self.watched.contains_key(*n) && read_stamp(&self.resolve_path(n)).is_some()).cloned().collect();
+            for name in come {
+                self.missing_once.remove(&name);
+                self.request(&name);
+            }
             for (name, path) in changed {
                 self.pending.insert(name.clone());
                 let _ = self.req_tx.send(WorkerCmd::Load { name, path, is_reload: true });
@@ -186,17 +192,17 @@ impl AsyncAudioLoader {
         let mut out = Vec::new();
         while let Ok(evt) = self.evt_rx.try_recv() {
             match &evt {
-                LoadEvent::Ready { name, .. } => { self.pending.remove(name); }
+                LoadEvent::Ready { name, .. } => { self.pending.remove(name); self.missing_once.remove(name); }
                 LoadEvent::Missing { name } => {
                     self.pending.remove(name);
                     if self.missing_once.insert(name.clone()) {
-                        self.log_lines.push(format!("missing audio file: {name}"));
+                        self.log_lines.push(format!("no sound '{name}' in the game's folder, and none is built in"));
                     }
                 }
                 LoadEvent::Error { name, reason } => {
                     self.pending.remove(name);
                     if self.missing_once.insert(name.clone()) {
-                        self.log_lines.push(format!("audio decode error {name}: {reason}"));
+                        self.log_lines.push(format!("sound {name}: {reason}"));
                     }
                 }
             }

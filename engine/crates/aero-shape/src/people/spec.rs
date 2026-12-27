@@ -298,7 +298,26 @@ pub enum BodySpec {
 
 pub fn is_body_shape(name: &str) -> bool {
     let first = name.split_whitespace().next().unwrap_or("");
-    matches!(first, "humanoid" | "quadruped" | "dog" | "horse")
+    matches!(first, "humanoid" | "quadruped" | "dog" | "horse") || person(first).is_some()
+}
+
+/// Whether it is a humanoid, however it is called.
+pub fn is_person_shape(name: &str) -> bool {
+    let first = name.split_whitespace().next().unwrap_or("");
+    first == "humanoid" || person(first).is_some()
+}
+
+/// What a humanoid is by its first word.
+fn person(first: &str) -> Option<&'static [&'static str]> {
+    Some(match first {
+        "person" | "human" => &[],
+        "man" => &["male"],
+        "woman" => &["female"],
+        "child" => &["child"],
+        "boy" => &["boy"],
+        "girl" => &["girl"],
+        _ => return None,
+    })
 }
 
 /// Converts 0..=255 sRGB bytes to linear RGB.
@@ -417,7 +436,10 @@ pub fn parse_body_spec(text: &str) -> Result<BodySpec, String> {
         "quadruped" => parse_quadruped(&toks[1..]).map(BodySpec::Quad),
         "dog" => parse_quadruped_with(QuadrupedSpec::dog(), &toks[1..]).map(BodySpec::Quad),
         "horse" => parse_quadruped_with(QuadrupedSpec::horse(), &toks[1..]).map(BodySpec::Quad),
-        other => Err(format!("unknown body kind '{other}'")),
+        other => match person(other) {
+            Some(who) => parse_humanoid(&[who, &toks[1..]].concat()).map(BodySpec::Human),
+            None => Err(format!("unknown body kind '{other}'")),
+        },
     }
 }
 

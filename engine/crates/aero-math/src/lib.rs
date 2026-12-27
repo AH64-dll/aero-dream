@@ -2,6 +2,7 @@
 //!
 //! Right-handed, Y is up, -Z is forward. Matrices are column-major. Angles are radians, lengths are metres.
 pub mod check;
+pub mod colour;
 pub mod mat;
 pub mod noise;
 pub mod quat;
@@ -12,6 +13,7 @@ pub mod vec;
 pub mod wide;
 
 pub use check::{checksum, is_sound};
+pub use colour::colour;
 pub use mat::{Affine, Mat3, Mat4};
 pub use quat::Quat;
 pub use rng::Rng;

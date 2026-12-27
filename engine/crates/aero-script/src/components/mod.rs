@@ -39,7 +39,7 @@ component! {
     pub struct Model("model") {
         /// An asset such as robot.glb, a built-in shape (box, sphere, capsule, cylinder, cone, plane, wedge), something ready-made such as chair, or words: "box 1 2 1 mat oak | minus sphere 0.6". `help shape`.
         shape: Text = Text(0);
-        /// The name of an entity with a material. Empty uses this entity's own, or else the model's.
+        /// A look such as brick, concrete or "oak planks=4" (`looks` lists them), or the name of an entity with a material. Empty uses this entity's own, or else the model's.
         material: Text = Text(0);
         /// Multiplies the material's colour. The last number is opacity.
         tint: Vec4 = Vec4::ONE, 0.0..=4.0;

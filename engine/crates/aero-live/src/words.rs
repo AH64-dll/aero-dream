@@ -1,10 +1,34 @@
 //! Splits what an agent wrote into commands and words.
 
+/// Shells like `shape='box 1 2 1'` better. Here it becomes `shape="box 1 2 1"`, and an apostrophe stays one.
+pub fn quotes(text: &str) -> String {
+    let (mut out, mut quoted, mut before) = (String::with_capacity(text.len()), false, ' ');
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        rest = &rest[c.len_utf8()..];
+        if c == '\'' && !quoted && (before.is_whitespace() || "={;".contains(before)) {
+            let line = rest.split('\n').next().unwrap_or("");
+            let is_end = |at: &usize| line[at + 1..].chars().next().is_none_or(|c| c.is_whitespace() || ";}".contains(c));
+            if let Some(end) = line.match_indices('\'').map(|(at, _)| at).find(is_end) {
+                out += &format!("\"{}\"", line[..end].replace('\\', "\\\\").replace('"', "\\\""));
+                (rest, before) = (&rest[end + 1..], '"');
+                continue;
+            }
+        }
+        if c == '"' && before != '\\' {
+            quoted = !quoted;
+        }
+        out.push(c);
+        before = c;
+    }
+    out
+}
+
 /// Commands end with a line or with `;`, but not inside quotes or braces.
 pub fn commands(text: &str) -> Vec<String> {
     let (mut out, mut now) = (Vec::new(), String::new());
     let (mut quoted, mut depth) = (false, 0u32);
-    for c in text.chars() {
+    for c in quotes(text).chars() {
         // A note goes on to the end of its line, whatever it says.
         if c != '\n' && depth == 0 && !quoted && (c == '#' && now.trim().is_empty() || now.starts_with('#')) {
             now.clear();
@@ -108,6 +132,12 @@ pub fn ticks(word: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_quotes_hold_words_together() {
+        assert_eq!(quotes("add a model='box 1; 2' b.c='x' text=\"it's 'so'\" don't"), "add a model=\"box 1; 2\" b.c=\"x\" text=\"it's 'so'\" don't");
+        assert_eq!(words(&commands("say 'a \"b\" c'; ls")[0]), ["say", "a \"b\" c"]);
+    }
 
     #[test]
     fn notes_may_say_anything() {

@@ -19,7 +19,6 @@ use std::sync::{Arc, Mutex};
 
 type Result<T> = crate::Result<T>;
 
-const HUMANOID_SHAPE: &str = "humanoid";
 
 /// What creatures walk on and around, as physics has it in this tick.
 struct WaysNow<'a> {
@@ -510,7 +509,7 @@ impl Physics {
         self.library.set_ragdolls(
             views.map(|(entity, poses)| {
                 let shape = row_of::<Model>(world, entity.index).map_or("", |m| world.texts.get(m.shape));
-                let is_proc = shape == HUMANOID_SHAPE || shape.starts_with("humanoid ");
+                let is_proc = aero_shape::people::is_person_shape(shape);
                 let bones: Vec<(Quat, Vec3)> = if is_proc && poses.len() == aero_anim::RAGDOLL_BONES.len() {
                     builds.get(shape).bones_of(poses)
                 } else {

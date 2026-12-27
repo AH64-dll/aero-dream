@@ -34,7 +34,7 @@ pub use human_details::{
 pub use quadruped::{build_quadruped_body, eval_quadruped_sdf, QuadDims, QUADRUPED_BONE_COUNT};
 pub use skin::SkinnedBody;
 pub use spec::{
-    face_preset, is_body_shape, parse_body_spec, BeardStyle, BodySpec, FaceParams, HairStyle,
+    face_preset, is_body_shape, is_person_shape, parse_body_spec, BeardStyle, BodySpec, FaceParams, HairStyle,
     HumanoidSpec, QuadKind, QuadrupedSpec,
 };
 pub use variety::Fabric;

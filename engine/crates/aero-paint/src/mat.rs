@@ -56,7 +56,7 @@ impl MatKind {
         let key = raw.trim().to_ascii_lowercase().replace(['-', '_'], " ");
         let key = key.split_whitespace().collect::<Vec<_>>().join(" ");
         match key.as_str() {
-            "oak" => Some(Self::Oak),
+            "oak" | "wood" => Some(Self::Oak),
             "pine" => Some(Self::Pine),
             "planks" | "wood planks" => Some(Self::Planks),
             "parquet" => Some(Self::Parquet),

@@ -58,7 +58,9 @@ fn run(args: &[String], rest: &[String]) -> Result<(), String> {
                 return Err(format!("do has no {odd}. The graphics chip: open gpu=fast"));
             }
             let role = if names.get(1) == Some(&"player") { "player" } else { "builder" };
-            let mut agent = agent::Agent { game: std::fs::canonicalize(one()?).ok(), who: "shell".into() };
+            let folder = one()?;
+            let game = std::fs::canonicalize(folder).or_else(|_| std::path::absolute(folder)).ok();
+            let mut agent = agent::Agent { game, who: "shell".into() };
             println!("{}", agent.run(role, &rest.join(" "))?.text);
             Ok(())
         }

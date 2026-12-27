@@ -29,4 +29,5 @@ aero-sound = { path = "../aero-sound" }
 aero-speaker = { path = "../aero-speaker" }
 aero-terrain = { path = "../aero-terrain" }
 aero-shape = { path = "../aero-shape" }
+aero-paint = { path = "../aero-paint" }
 aero-ui = { path = "../aero-ui" }
