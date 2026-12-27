@@ -1,0 +1,26 @@
+//! The heart of `aero_world::bytes::Reader`, written so that Rattle can prove it: no data, however damaged, makes
+//! these panic, read outside of it, or run forever. That is what `#[total]` promises, for every input.
+
+/// Four bytes from `at` on, or nothing if the data ends before.
+#[total]
+pub fn word_at(bytes: &[u8], at: usize) -> Option<u32> {
+    let len = bytes.len();
+    if at >= len || len - at < 4 {
+        return None;
+    }
+    Some(u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]))
+}
+
+/// Where `count` things of `each` bytes end, or nothing if they don't fit in the data.
+#[total]
+pub fn end_of(len: usize, at: usize, count: usize, each: usize) -> Option<usize>
+    ensures { (e : ℕ) → result ≡ Some e → e ≤ len }
+{
+    match count.checked_mul(each) {
+        Some(bytes) => match at.checked_add(bytes) {
+            Some(end) => if end <= len { Some(end) } else { None },
+            None => None,
+        },
+        None => None,
+    }
+}

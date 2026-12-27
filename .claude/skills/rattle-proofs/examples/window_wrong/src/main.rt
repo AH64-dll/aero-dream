@@ -1,0 +1,16 @@
+#![targets("x86_64-linux")]
+
+#[total]
+pub fn in_window(age: u32, close: u32) -> bool
+    ensures exact { result ≡ specs.before age close }
+{
+    age <= close
+}
+
+fn main() -> u8 {
+    if in_window(7, 8) && !in_window(8, 8) {
+        0
+    } else {
+        1
+    }
+}

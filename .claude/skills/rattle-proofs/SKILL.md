@@ -4,7 +4,7 @@ description: Prove with Rattle that a small, risky engine function is correct (f
 ---
 # Proofs with Rattle
 
-A test tries some inputs. A proof covers all of them. **Nothing in the engine is proved yet.** What is below comes from Rattle's guide and `rattle --help`, except where it says "tried". Correct it when you learn better.
+A test tries some inputs. A proof covers all of them. **No engine code is proved yet**, only a copy of the save reader's heart as an example.
 
 ## First: is it worth it?
 Usually not. Feeding damaged input to a reader finds most mistakes for far fewer tokens, so do that first. Prove something only if all of these hold:
@@ -26,29 +26,43 @@ Never for looks, feel, speed, or anything that talks to Vulkan, Wayland or sound
 - The guide calls Rattle a research preview, not maintained, with known holes. Say "proved with Rattle", never "cannot fail". Memory or stack running out is not covered.
 
 ## How
-1. **Choose one function** and write its promise in plain words. Let the user confirm it if it isn't obvious: a proof of the wrong promise is worthless.
-2. **Write the contract** on the signature. `requires` is what the caller must prove, `ensures` what holds afterwards, `result` is the return value. `#[total]` promises that it ends, `#[never_panics]` that it doesn't panic. From Rattle's README:
-   ```
-   #[total]
-   pub fn at(&self, index: usize) -> &T
-       requires { index < length self.now }
-       ensures { specs.IsAt self.now index result.now }
-   ```
-3. **Write the proof** in the crate's `proofs/` folder, and words used by contracts in `specs/`. Both are in AnTT, Rattle's proof language. Rattle generates a record with one field per goal, and the proof fills it. `?` marks an unfinished part, `prove!` a step in between, and the guide closes simple goals with `grind_qf`. Loops need an invariant, and a measure if they must end.
-4. **Check** until no `?` and no error is left. `--unproved` skips every proof, so a build with it shows nothing.
-5. **Try to break it:** put a mistake into the function. If the check still passes, the promise is too weak.
-6. Write the cost and what you learned here and in `engine/notes/`, and correct "Nothing is proved" in `docs/ENGINE-PLAN.md`.
+```
+bash .claude/skills/rattle-proofs/prove.sh FOLDER            # 1 to 2 seconds
+bash .claude/skills/rattle-proofs/prove.sh FOLDER --trial    # only says what is still open
+```
+FOLDER holds `src/lib.rt`, and `proofs/Lib.antt` with this one line, which solves simple goals by itself:
+```
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+```
+1. **Start from `examples/reader`**: the heart of our save reader, proved without a handwritten proof. `examples/window_wrong` has a mistake on purpose and must fail.
+2. **Write the promise** in plain words first, and let the user confirm it if it isn't obvious. A proof of the wrong promise is worthless. Then as a contract:
+   | Write | It promises |
+   |---|---|
+   | `#[total]` | no panic, and it ends |
+   | `#[never_panics]` | no panic |
+   | `requires { P }` | nothing: every proved caller must show `P` |
+   | `ensures { Q }` | `Q` holds afterwards; `result` is the return value |
+3. **Run it.** An open goal comes with numbers that break it, if there are any: then fix the code or the promise. Otherwise the message shows the lines to put into `proofs/Lib.antt`. Loops need an invariant, and a measure if they must end. Words of your own for contracts go in `specs/Lib.antt`.
+4. **Plant mistakes** and see each one refused: a wrong comparison, a missing check, a promise that is a little too strong. If one passes, the promise is too weak.
+5. Write the cost and what you learned here, and correct "Nothing is proved" in `docs/ENGINE-PLAN.md` once engine code itself is proved.
+
+`#[total]` alone says that a function never crashes. It says nothing about the right answer: that needs `ensures`.
+
+## Contracts aren't Rust
+| Refused | Write |
+|---|---|
+| `∀ e → ..` | `(e : ℕ) → ..` |
+| `some e`, `none` | `Some e`, `None` |
+| `==`, `&&`, `\|\|`, `<=` | `≡`, `×`, `⊎`, `≤` |
+| `f(x, y)` | `f x y` |
+
+Numbers in a contract are mathematical and never overflow. Slices and `Vec`s are lists.
 
 ## Tools
-The proof steps of `~/engine-work/sdk/rattle` are `logic`, `contracts`, `theorem`, `typing` and `verdict`; `--help` says what each needs. The whole toolchain runs them through Bazel: `bazel run //PACKAGE:NAME.dev` checks again what changed.
-
-**Our sdk copy can't check proofs yet.** Tried on 27 December 2026: `interface` accepts a function with a contract, while `logic` and `contracts` stop with ``this step needs `--logic-hashes` ``. The copy holds no logic library. Look for it in the complete toolchain on the DATA drive (`runs/3237c149…`) or take it from the public repository, at **our** version. Copy, never edit the toolchain, and look at the free space on the home disk first.
-
-`target/release/aero check CRATE` builds and runs tests with Rattle. It proves nothing.
+- The kit is `~/engine-work/proof-kit` (1.2 GB, not in git): the logic, already checked, and the contracts of the standard library, from the complete toolchain on the DATA drive. `make-kit.sh` makes it again. Never edit it: its checked files would no longer fit.
+- `prove.sh` does the steps `theorem` and `typing`. It doesn't make a proved **program**: that needs the step `verdict` and 2 GB more of the library's proofs, and isn't possible for programs that call C, like ours.
+- With `--trial`, `--only` or `--unproved-module` the script says "NOT a full proof". Believe it.
+- `target/release/aero check CRATE` builds and runs tests with Rattle. It proves nothing.
 
 ## Read
-Under `https://raw.githubusercontent.com/anthropics/rattle/main/`:
-- `rattle/docs/GUIDE.md`: start here
-- `rattle/docs/REFERENCE.md`, and `rattle/docs/BY_HAND.md` for raw pointers
-- `rattle/docs/THREAT_MODEL.md`: what a proof doesn't cover
-- `antt/docs/primer.md`: the proof language. Long, so read only the part you need
+In `~/engine-work/proof-kit/docs/`: `docs/GUIDE.md` (start here), `docs/REFERENCE.md`, `docs/BY_HAND.md` (raw pointers), `docs/THREAT_MODEL.md` (what a proof doesn't cover), `antt-primer.md` (the proof language; long, so search it).

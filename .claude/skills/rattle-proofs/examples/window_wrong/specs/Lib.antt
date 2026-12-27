@@ -1,0 +1,6 @@
+from Prim.Native.Nat use ℕ
+from native.Bool use ltb
+from std.Bool use Bool
+
+abbrev pub before : ℕ → ℕ → Bool
+before age close = ltb age close
