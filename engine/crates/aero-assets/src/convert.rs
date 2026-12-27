@@ -468,6 +468,28 @@ pub fn cook_normal_and_orm(
     ))
 }
 
+/// The `ATEX` files of a colour, a normal and a surface picture of one size, in blocks that the GPU reads. Where alpha
+/// has to stay above `cutoff`, holes stay as large as they are when the picture gets smaller.
+pub fn cook_picture_set(w: u32, h: u32, [color, normal, surface]: [Vec<u8>; 3], cutoff: Option<f32>, pool: &Pool) -> Result<[Vec<u8>; 3]> {
+    let picture = |pixels| RgbaImage { width: w, height: h, pixels };
+    let trouble = |e: aero_codec::CodecError| AssetError::new(e.message, "this is a bug");
+    let bc7 = |chain: &[RgbaImage]| chain.iter().map(|m| encode_bc7(m, pool)).collect::<std::result::Result<Vec<_>, _>>().map_err(trouble);
+    let color = picture(color);
+    let (chain, flags) = match cutoff {
+        Some(cutoff) => (generate_cutout_mip_chain(&color, cutoff), ATEX_FLAG_SRGB | ATEX_FLAG_CUTOUT_ALPHA),
+        None => (generate_mip_chain(&color, MipKind::ColorSrgb), ATEX_FLAG_SRGB),
+    };
+    let color = encode_atex(w, h, Some(BcFormat::Bc7), flags, &bc7(&chain)?);
+    let (normals, surfaces) = generate_normal_and_orm_mips(&picture(normal), &picture(surface));
+    let two = |m: &RgbaImage| {
+        let list: Vec<u8> = m.pixels.chunks_exact(4).flat_map(|p| [p[0], p[1]]).collect();
+        encode_bc5(m.width, m.height, &list, pool)
+    };
+    let normals = normals.iter().map(two).collect::<std::result::Result<Vec<_>, _>>().map_err(trouble)?;
+    let normal = encode_atex(w, h, Some(BcFormat::Bc5), ATEX_FLAG_NORMAL, &normals);
+    Ok([color, normal, encode_atex(w, h, Some(BcFormat::Bc7), ATEX_FLAG_ORM, &bc7(&surfaces)?)])
+}
+
 fn cook_bc7_from_chain(
     w: u32, h: u32, chain: &[RgbaImage], srgb: bool, cutout: bool, flags: u32, pool: &Pool,
 ) -> Result<TextureAsset> {

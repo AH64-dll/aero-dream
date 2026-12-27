@@ -25,6 +25,15 @@ layout(buffer_reference, scalar) buffer Counters { uint at[]; };
 
 layout(buffer_reference, scalar) buffer Spheres { vec4 at[]; };
 
+// What 64 clusters in a row have in common, so that most of them need no look.
+struct Block {
+    vec4 sphere;        // around all that they draw
+    vec4 wide;          // around all of their `own` and `above`
+    float least_own;
+    float most_above;
+};
+layout(buffer_reference, scalar) readonly buffer Blocks { Block at[]; };
+
 struct Mesh {
     Vertices vertices;
     Clusters clusters;
@@ -40,6 +49,7 @@ struct Mesh {
     uint top;           // the one cluster that stands for all others when they are far, or 0xffffffff
     uint is_sided;      // 1: each side shows a picture once
     Words cut;          // for pieces of leaves: the number of the triangle, and where in it they are
+    Blocks blocks;      // one for every 64 clusters, or 0
 };
 
 struct Instance {

@@ -261,7 +261,7 @@ fn custom_humanoid_and_quadruped_register_and_tick() {
 #[test]
 fn round7_async_worker_build_moves_and_help_words() {
     let help = crate::models::SHAPE_HELP;
-    for word in ["female", "age", "face", "hair", "beard", "belt", "armour", "quadruped", "key=value"] {
+    for word in ["female", "age", "face", "hair", "beard", "belt", "armour", "horse", "deer", "key=value"] {
         assert!(help.contains(word), "help shape missing '{word}'");
     }
 

@@ -1,4 +1,4 @@
-//! Model importers (glTF 2.0, GLB, OBJ/MTL), mesh processing, simplify, clusters, and `ACOK` cooking.
+//! Model importers (glTF 2.0, GLB, OBJ/MTL), normals and tangents, and cooked pictures.
 //!
 //! Example:
 //! ```
@@ -7,7 +7,6 @@
 //! assert_eq!(model.meshes[0].primitives[0].mesh.indices.len(), 3);
 //! ```
 pub mod bones;
-pub mod cluster;
 pub mod cook;
 pub mod fit;
 pub mod gltf;
@@ -18,9 +17,7 @@ mod meshopt;
 pub mod obj;
 pub mod path;
 pub mod process;
-mod quantize;
 mod sample;
-pub mod simplify;
 pub mod types;
 #[cfg(test)]
 mod tests;
@@ -30,10 +27,7 @@ mod tests_fuzz;
 mod tests_import;
 
 pub use bones::{give_bones, KINDS as BONE_KINDS};
-pub use cluster::{
-    build_cluster_hierarchy, build_clusters, Cluster, ClusterHierarchy, MAX_CLUSTER_TRIS, MAX_CLUSTER_VERTS,
-};
-pub use cook::{cook_model, cook_texture, CookedModel, CookedTexture};
+pub use cook::{cook_texture, CookedTexture};
 pub use fit::{bounds, fit_glb, inside, Fit, Inside};
 pub use gltf::load_gltf;
 pub use import::{
@@ -42,9 +36,5 @@ pub use import::{
 };
 pub use obj::load_obj;
 pub use path::safe_asset_path;
-pub use process::{
-    compute_acmr, compute_normals, compute_tangents, optimize_vertex_cache, optimize_vertex_fetch,
-    quantize_mesh, weld_vertices, QuantizedMesh,
-};
-pub use simplify::{simplify_mesh, SimplifyResult};
+pub use process::{compute_normals, compute_tangents};
 pub use types::*;

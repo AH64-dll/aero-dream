@@ -82,6 +82,31 @@ fn join_alike(m: &mut aero_model::MeshData) {
     m.indices.iter_mut().for_each(|i| *i = first.get(*i as usize).map_or(u32::MAX, |f| to[*f as usize]));
 }
 
+/// Sorts the vertices so that those of the coarsest version come first: of what bones move, only as many are bent as
+/// its distance needs.
+fn coarse_first(cut: &mut aero_cluster::Cut) {
+    let mut most = vec![0.0f32; cut.vertices.len()];
+    for c in &cut.clusters {
+        for v in &cut.corners[c.first_vertex as usize..(c.first_vertex + c.vertices) as usize] {
+            most[*v as usize] = most[*v as usize].max(c.above_error);
+        }
+    }
+    let mut order: Vec<u32> = (0..most.len() as u32).collect();
+    order.sort_by(|a, b| most[*b as usize].total_cmp(&most[*a as usize]));
+    let mut to = vec![0u32; order.len()];
+    order.iter().enumerate().for_each(|(new, old)| to[*old as usize] = new as u32);
+    cut.corners.iter_mut().for_each(|v| *v = to[*v as usize]);
+    fn sorted<T: Copy>(list: &mut Vec<T>, order: &[u32]) {
+        if list.len() == order.len() {
+            *list = order.iter().map(|old| list[*old as usize]).collect();
+        }
+    }
+    sorted(&mut cut.vertices, &order);
+    sorted(&mut cut.colors, &order);
+    sorted(&mut cut.joints, &order);
+    sorted(&mut cut.weights, &order);
+}
+
 /// `is_exact` leaves out the coarser versions.
 fn cook(model: &Model, parts: &[DrawPart], missing_textures: &[String], is_exact: bool, pool: &Pool) -> Result<CookedModelData> {
     let mut strings = StrIntern::new();
@@ -150,7 +175,10 @@ fn cook(model: &Model, parts: &[DrawPart], missing_textures: &[String], is_exact
                 shape.weights = m.weights;
             }
             shape.has_morphs = keeps_numbers;
-            if let Ok(cut) = shape.cut_parallel(pool) {
+            if let Ok(mut cut) = shape.cut_parallel(pool) {
+                if part.skin_index.is_some() && !keeps_numbers {
+                    coarse_first(&mut cut);
+                }
                 bounds.min = bounds.min.min(cut.bounds.min);
                 bounds.max = bounds.max.max(cut.bounds.max);
                 max_levels = max_levels.max(cut.levels);

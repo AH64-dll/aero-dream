@@ -7,6 +7,7 @@
 //! assert!(body.mesh.tri_count() > 200);
 //! ```
 pub mod anatomy;
+pub mod beasts;
 pub mod clothes;
 pub mod hair_cards;
 pub mod head_mesh;
@@ -31,7 +32,8 @@ pub use human_details::{
     B_UPPER_ARM_L, B_UPPER_ARM_R, PMAT_CAPE, PMAT_COAT, PMAT_COUNT, PMAT_EYE, PMAT_HAIR, PMAT_HEAD,
     PMAT_LEATHER, PMAT_METAL, PMAT_SHIRT, PMAT_SKIN, PMAT_SKIRT, PMAT_TROUSERS,
 };
-pub use quadruped::{build_quadruped_body, eval_quadruped_sdf, QuadDims, QUADRUPED_BONE_COUNT};
+pub use beasts::beast;
+pub use quadruped::{build_quadruped_body, COAT, EYE, HAIR, HORN, NOSE, QUAD_PARTS};
 pub use skin::SkinnedBody;
 pub use spec::{
     face_preset, is_body_shape, is_person_shape, parse_body_spec, BeardStyle, BodySpec, FaceParams, HairStyle,
@@ -52,10 +54,8 @@ use std::sync::{Arc, Mutex};
 
 const MAX_GEOM_CACHE: usize = 64;
 type HumanKey = (u8, u8, u8, u8, u8, HairStyle, BeardStyle, u8, u8);
-type QuadKey = (QuadKind, u8, u8, u8);
 
 static HUMAN_CACHE: Mutex<Option<BTreeMap<HumanKey, Arc<SkinnedBody>>>> = Mutex::new(None);
-static QUAD_CACHE: Mutex<Option<BTreeMap<QuadKey, Arc<SkinnedBody>>>> = Mutex::new(None);
 
 /// Builds (or clones cached geometry and cheaply re-tints) a humanoid from `spec`.
 /// Returns `(body, cache_hit)`.
@@ -79,28 +79,6 @@ pub fn build_humanoid_cached(spec: &HumanoidSpec, lod: u8) -> (SkinnedBody, bool
     ((*built).clone(), false)
 }
 
-/// Builds (or clones cached geometry and cheaply re-tints) a quadruped from `spec`.
-/// Returns `(body, cache_hit)`.
-pub fn build_quadruped_cached(spec: &QuadrupedSpec, lod: u8) -> (SkinnedBody, bool) {
-    let key = spec.geom_key(lod);
-    if let Ok(guard) = QUAD_CACHE.lock() {
-        if let Some(base) = guard.as_ref().and_then(|m| m.get(&key)) {
-            let mut out = (**base).clone();
-            recolor_quadruped(&mut out, spec);
-            return (out, true);
-        }
-    }
-    let built = Arc::new(build_quadruped_body(spec, lod));
-    if let Ok(mut guard) = QUAD_CACHE.lock() {
-        let map = guard.get_or_insert_with(BTreeMap::new);
-        if map.len() >= MAX_GEOM_CACHE {
-            map.clear();
-        }
-        map.insert(key, Arc::clone(&built));
-    }
-    ((*built).clone(), false)
-}
-
 /// Re-tints cached humanoid vertex colors in O(V) without re-evaluating SDF or skin weights.
 pub fn recolor_humanoid(body: &mut SkinnedBody, spec: &HumanoidSpec) {
     for i in 0..body.colors.len() {
@@ -111,37 +89,17 @@ pub fn recolor_humanoid(body: &mut SkinnedBody, spec: &HumanoidSpec) {
     }
 }
 
-/// Re-tints cached quadruped vertex colors in O(V) without re-evaluating SDF or skin weights.
-pub fn recolor_quadruped(body: &mut SkinnedBody, spec: &QuadrupedSpec) {
-    let hoof = spec::srgb_hex(0x18, 0x16, 0x14);
-    let nose = spec::srgb_hex(0x1a, 0x14, 0x14);
-    for i in 0..body.colors.len() {
-        let col = match body.region_tags[i] {
-            quadruped::QREG_MANE => spec.mane,
-            quadruped::QREG_HOOF => hoof,
-            quadruped::QREG_NOSE => nose,
-            quadruped::QREG_EYE => spec.eye_color,
-            _ => spec.coat,
-        };
-        let occ = body.ao[i];
-        body.colors[i] = Vec4::new(col.x * occ, col.y * occ, col.z * occ, 1.0);
-    }
-}
-
 /// Parses `words` and builds the corresponding cached skinned body.
 pub fn build_body_from_words(words: &str, lod: u8) -> Result<SkinnedBody, String> {
     match parse_body_spec(words)? {
         BodySpec::Human(spec) => Ok(build_humanoid_cached(&spec, lod).0),
-        BodySpec::Quad(spec) => Ok(build_quadruped_cached(&spec, lod).0),
+        BodySpec::Quad(spec) => Ok(build_quadruped_body(&spec, lod)),
     }
 }
 
 /// Clears cached base SDF geometry templates (useful for benchmarks).
 pub fn clear_body_cache() {
     if let Ok(mut g) = HUMAN_CACHE.lock() {
-        if let Some(m) = g.as_mut() { m.clear(); }
-    }
-    if let Ok(mut g) = QUAD_CACHE.lock() {
         if let Some(m) = g.as_mut() { m.clear(); }
     }
 }

@@ -12,6 +12,38 @@ pub(crate) struct GroupAttrs<'a> {
     pub weights: &'a [Vec4],
     pub is_seam: &'a [bool],
     pub places: &'a [u32],
+    pub pasts: &'a Pasts,
+}
+
+/// The past of each place that stands for more than itself.
+#[derive(Default)]
+pub(crate) struct Pasts {
+    /// For each place one more than its number in `all`, or 0.
+    pub number: Vec<u32>,
+    pub all: Vec<Past>,
+}
+
+impl Pasts {
+    pub fn of(&self, place: u32, at: Vec3) -> Past {
+        match self.number.get(place as usize) {
+            Some(n) if *n > 0 => self.all[*n as usize - 1],
+            _ => Past::new(at),
+        }
+    }
+
+    /// Two groups may both have something for a place on their border.
+    pub fn add(&mut self, place: u32, at: Vec3, past: &Past) {
+        if self.number.len() <= place as usize {
+            self.number.resize(place as usize + 1, 0);
+        }
+        match self.number[place as usize] {
+            0 => {
+                self.all.push(*past);
+                self.number[place as usize] = self.all.len() as u32;
+            }
+            n => self.all[n as usize - 1] = self.all[n as usize - 1].with(past, &[], at),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -31,6 +63,8 @@ pub(crate) struct SimplifyOut {
     pub triangles: Vec<[u32; 3]>,
     pub new_verts: GroupNewVerts,
     pub error: f32,
+    /// What places stand for now.
+    pub pasts: Vec<(u32, Past)>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -126,6 +160,8 @@ pub(crate) struct HeapItem {
     pub to: u32,
     pub v_from: u32,
     pub v_to: u32,
+    /// Whether the cost knows how far the surface goes from where it was.
+    pub is_measured: bool,
 }
 
 impl PartialEq for HeapItem {
@@ -151,7 +187,66 @@ impl Ord for HeapItem {
     }
 }
 
+const MOST_PAST: usize = 4;
+
+/// Where the surface was that a place stands for now: the points that are farthest from it. The sums of planes are
+/// means, and don't see that the end of a thin leg is gone.
+#[derive(Clone, Copy)]
+pub(crate) struct Past {
+    pub points: [Vec3; MOST_PAST],
+    pub count: usize,
+}
+
+impl Past {
+    pub fn new(p: Vec3) -> Past {
+        Past { points: [p; MOST_PAST], count: 1 }
+    }
+
+    /// The square of the greatest distance to some triangles around `at`.
+    pub fn away2(&self, ring: &[[Vec3; 3]], at: Vec3) -> f32 {
+        self.points[..self.count].iter().map(|p| near2(*p, ring, at)).fold(0.0, f32::max)
+    }
+
+    /// Of both, those that matter most.
+    pub fn with(&self, other: &Past, ring: &[[Vec3; 3]], at: Vec3) -> Past {
+        let mut out = *self;
+        if self.count + other.count <= MOST_PAST {
+            out.points[self.count..self.count + other.count].copy_from_slice(&other.points[..other.count]);
+            out.count += other.count;
+            return out;
+        }
+        let mut all = [(0.0, Vec3::ZERO); MOST_PAST * 2];
+        let points = self.points[..self.count].iter().chain(&other.points[..other.count]);
+        all.iter_mut().zip(points).for_each(|(to, p)| *to = (near2(*p, ring, at), *p));
+        let all = &mut all[..self.count + other.count];
+        all.sort_by(|a, b| b.0.total_cmp(&a.0));
+        out.count = MOST_PAST;
+        out.points.iter_mut().zip(all).for_each(|(to, p)| *to = p.1);
+        out
+    }
+}
+
+fn near2(p: Vec3, ring: &[[Vec3; 3]], at: Vec3) -> f32 {
+    ring.iter().map(|t| away2(p, t)).fold(if ring.is_empty() { (p - at).length_squared() } else { f32::MAX }, f32::min)
+}
+
+/// The square of the distance between a point and a triangle.
+pub(crate) fn away2(p: Vec3, [a, b, c]: &[Vec3; 3]) -> f32 {
+    let line = |u: Vec3, v: Vec3| {
+        let t = ((p - u).dot(v - u) / (v - u).length_squared().max(1e-20)).clamp(0.0, 1.0);
+        (u + (v - u) * t - p).length_squared()
+    };
+    let n = (*b - *a).cross(*c - *a);
+    let is_over = |u: &Vec3, v: &Vec3| (*v - *u).cross(p - *u).dot(n) >= 0.0;
+    if is_over(a, b) && is_over(b, c) && is_over(c, a) {
+        let d = (p - *a).dot(n);
+        return d * d / n.length_squared().max(1e-30);
+    }
+    line(*a, *b).min(line(*b, *c)).min(line(*c, *a))
+}
+
 pub(crate) struct PlaceData {
+    pub past: Past,
     pub pos: Vec3,
     pub planes: Planes,
     pub vol_grad: Vec3,
@@ -215,52 +310,67 @@ pub(crate) fn eval_edge_cost(
     if pf.locked {
         return None;
     }
-    let mut vf = u32::MAX;
-    let mut vt = u32::MAX;
-    for &ti in &adj[from as usize] {
-        if !alive[ti as usize] {
+    // Each vertex at `from` becomes one at `to`: the one along the edge, or else, where an edge is hard or a picture
+    // has its border, the one that looks most like it.
+    let elen = pf.pos.distance(pt.pos).max(1e-6) as f64;
+    let mut worst: Option<f64> = None;
+    let mut seen = [u32::MAX; 8];
+    let mut count = 0;
+    for &ti in adj[from as usize].iter().filter(|t| alive[**t as usize]) {
+        let Some(vf) = tris[ti as usize].iter().find(|c| c.1 == from).map(|c| c.0) else { continue };
+        if seen[..count].contains(&vf) || count == seen.len() {
             continue;
         }
-        let t = tris[ti as usize];
-        if let (Some(cf), Some(ct)) = (t.iter().find(|c| c.1 == from), t.iter().find(|c| c.1 == to)) {
-            vf = cf.0;
-            vt = ct.0;
-            break;
-        }
-    }
-    if vf == u32::MAX {
-        return None;
+        seen[count] = vf;
+        count += 1;
+        let Some((vt, is_along)) = partner(vf, from, to, base, attrs, nv, tris, alive, adj) else { return None };
+        let ndiff = (1.0 - attr_norm(vf, base, attrs, nv).dot(attr_norm(vt, base, attrs, nv))).max(0.0) as f64;
+        // The wrong part of a picture on a few triangles is as bad as something of half their size.
+        let has_uv = attr_uv(vf, base, attrs, nv) != attr_uv(vt, base, attrs, nv);
+        let uv = if is_along || !has_uv { 0.0 } else { 0.25 };
+        let color = if attrs.colors.is_empty() { 0.0 } else { (attr_col(vf, base, attrs, nv) - attr_col(vt, base, attrs, nv)).length_squared() as f64 };
+        let skin = if attrs.joints.is_empty() {
+            0.0
+        } else {
+            let ((ja, wa), (jb, wb)) = (attr_skin(vf, base, attrs, nv), attr_skin(vt, base, attrs, nv));
+            skin_diff(ja, wa, jb, wb) as f64 * 0.25
+        };
+        let looks = (ndiff * NORMALS).powi(2) + uv + color + skin;
+        worst = Some(worst.map_or(looks, |w: f64| w.max(looks)));
     }
     let target_pos = pt.pos;
     let geo = pf.planes.with(pt.planes).dist2(target_pos);
-    let elen = pf.pos.distance(pt.pos).max(1e-6) as f64;
-    let na = attr_norm(vf, base, attrs, nv);
-    let nb = attr_norm(vt, base, attrs, nv);
-    let ndiff = (1.0 - na.dot(nb)).max(0.0) as f64;
-    // Penalize sharp creases/silhouette breaks more strongly than gentle shading bends.
-    let norm_weight = if ndiff > 0.25 { 0.85 } else { 0.4 };
-    let norm_err = (elen * ndiff * norm_weight).powi(2);
-    let uv_err = (attr_uv(vf, base, attrs, nv).distance(attr_uv(vt, base, attrs, nv)) as f64 * elen * 0.15)
-        .powi(2);
-    let col_err = if !attrs.colors.is_empty() {
-        let cd = (attr_col(vf, base, attrs, nv) - attr_col(vt, base, attrs, nv)).length_squared() as f64;
-        // Strongly protect sharp vertex-color borders so stripes/paint edges stay crisp across LODs.
-        let border_mult = if cd > 0.04 { 16.0 } else { 0.35 };
-        cd * elen * elen * border_mult
-    } else {
-        0.0
-    };
-    let skin_err = if !attrs.joints.is_empty() {
-        let (ja, wa) = attr_skin(vf, base, attrs, nv);
-        let (jb, wb) = attr_skin(vt, base, attrs, nv);
-        skin_diff(ja, wa, jb, wb) as f64 * elen * elen * 0.25
-    } else {
-        0.0
-    };
     let dv = (target_pos - pf.pos).dot(pf.vol_grad).abs();
     let vol_err = ((dv / pf.area.max(area_scale * 0.01)) as f64 * 1.2).powi(2);
-    let cost = geo + norm_err + uv_err + col_err + skin_err + vol_err;
+    let cost = geo + worst? * elen * elen + vol_err;
     cost.is_finite().then_some(cost)
+}
+
+/// What a normal that turns by 90 degrees along an edge is as bad as, in lengths of the edge.
+const NORMALS: f64 = 0.6;
+
+/// What the vertex `vf` at `from` becomes at `to`, and whether an edge joins the two.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn partner(
+    vf: u32, from: u32, to: u32, base: u32, attrs: &GroupAttrs<'_>, nv: &GroupNewVerts, tris: &[[(u32, u32); 3]], alive: &[bool], adj: &[Vec<u32>],
+) -> Option<(u32, bool)> {
+    for &ti in adj[from as usize].iter().filter(|t| alive[**t as usize]) {
+        let t = &tris[ti as usize];
+        if let (true, Some(ct)) = (t.iter().any(|c| c.0 == vf && c.1 == from), t.iter().find(|c| c.1 == to)) {
+            return Some((ct.0, true));
+        }
+    }
+    let (normal, uv) = (attr_norm(vf, base, attrs, nv), attr_uv(vf, base, attrs, nv));
+    let like = |v: u32| attr_norm(v, base, attrs, nv).dot(normal) - (attr_uv(v, base, attrs, nv) - uv).length().min(1.0);
+    let mut best: Option<(f32, u32)> = None;
+    for &ti in adj[to as usize].iter().filter(|t| alive[**t as usize]) {
+        let Some(ct) = tris[ti as usize].iter().find(|c| c.1 == to) else { continue };
+        let own = like(ct.0);
+        if best.is_none_or(|b| own > b.0 || (own == b.0 && ct.0 < b.1)) {
+            best = Some((own, ct.0));
+        }
+    }
+    best.map(|b| (b.1, false))
 }
 
 pub(crate) fn skin_diff(ja: [u16; 4], wa: Vec4, jb: [u16; 4], wb: Vec4) -> f32 {

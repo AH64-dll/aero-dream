@@ -543,7 +543,7 @@ impl Softs {
             c.barrier(Commands::COPY, Commands::RAYS);
             let mut jobs: Vec<(Geometry, Option<Structure>)> = blas_jobs.iter()
                 .map(|(_, g, s)| (*g, *s)).collect();
-            c.build(&mut jobs, true)?;
+            c.build(&mut jobs, aero_gpu::Build::Quick)?;
             c.barrier(Commands::RAYS, Commands::COMPUTE | Commands::RASTER);
             for ((key, _, _), (_, st)) in blas_jobs.into_iter().zip(jobs) {
                 if let Some(gm) = self.meshes.get_mut(&key) {
@@ -573,6 +573,7 @@ impl Softs {
                 top: NONE_U32,
                 is_sided: 0,
                 cut: 0,
+                blocks: 0,
             };
             let mesh_id = kept.push_mesh(mesh_data);
             let inst = Instance {
@@ -1235,6 +1236,7 @@ fn build_chain_link_gpu(c: &mut Commands) -> Result<ChainLinkGpu> {
         top: NONE_U32,
         is_sided: 0,
         cut: 0,
+        blocks: 0,
     };
     Ok(ChainLinkGpu { topo_buf, data, cluster_count: clusters.len() as u32, structure, past: BTreeMap::new() })
 }

@@ -1,9 +1,8 @@
 //! Builds and caches `aero-anim` skeletons, compressed clips, masks, and procedural bodies per model.
 use aero_anim::{
-    humanoid_skeleton, match_locomotion_clips, quadruped_bone_deltas,
-    quadruped_skeleton, AutoClips, BoneMask, Clip, CompressedClip, JointDesc, JointTrack, Pose,
+    humanoid_skeleton, match_locomotion_clips, AutoClips, BoneMask, Clip, CompressedClip, JointDesc, JointTrack, Pose,
     QuatTrack, ScalarTrack, Skeleton, Vec3Track, HUMANOID_BONES, H_HEAD, H_TORSO, NO_PARENT,
-    QUADRUPED_BONES,
+    Quadruped, QUADRUPED_BONES,
 };
 use aero_anim::worn::{Feel, Limb, Sheet, Worn};
 use aero_assets::{CookedModelData, NONE_U32};
@@ -57,12 +56,8 @@ pub(crate) fn ensure_body_registered(
     if !is_body_shape(name) || library.has(name) {
         return Ok(());
     }
-    if let Ok(BodySpec::Human(spec)) = parse_body_spec(name) {
-        let (cooked, textures) = crate::animation::people_cook::cook_humanoid_with_textures(&spec, lod, cache_dir, pool)?;
-        return library.put_cooked(name, cooked, textures);
-    }
-    let shape = body_to_shape(name, lod)?;
-    library.put(name, &shape)
+    let (cooked, textures) = crate::animation::cook_body(name, lod, cache_dir, pool)?;
+    library.put_cooked(name, cooked, textures)
 }
 
 /// Either an SoA-cached compressed clip or a raw clip fallback when compression rejects an edge case.
@@ -161,11 +156,10 @@ impl AllLimbs {
 pub(crate) struct RigData {
     pub version: u32,
     pub is_humanoid: bool,
-    pub is_quadruped: bool,
     pub height: f32,
-    pub quad_is_horse: bool,
     pub humanoid_anchors: [Vec3; HUMANOID_BONES],
-    pub quad_anchors: [Vec3; QUADRUPED_BONES],
+    /// The bones of an animal on four legs, if it is one.
+    pub quad: Option<Quadruped>,
     pub skeleton: Skeleton,
     /// Skirts, coats and hair that hang on it.
     pub worn: Option<Worn>,
@@ -190,8 +184,9 @@ impl RigData {
             None
         };
         if let Some(BodySpec::Quad(qspec)) = parsed {
-            let is_horse = qspec.kind == QuadKind::Horse;
-            let (skeleton, quad_anchors) = quadruped_skeleton(qspec.height, is_horse);
+            let (rest, toes) = aero_shape::people::beast(qspec.kind).bones(qspec.height);
+            let quad = Quadruped { rest, toes, limber: match qspec.kind { QuadKind::Horse | QuadKind::Cow => 0.1, QuadKind::Deer => 0.4, QuadKind::Dog | QuadKind::Wolf => 0.8, QuadKind::Cat => 1.0 } };
+            let skeleton = quad.skeleton();
             let mut bone_names = BTreeMap::new();
             for (i, n) in skeleton.names.iter().enumerate() {
                 bone_names.insert(norm(n), i);
@@ -199,11 +194,9 @@ impl RigData {
             return Some(Arc::new(RigData {
                 version: loaded.version,
                 is_humanoid: false,
-                is_quadruped: true,
                 height: qspec.height,
-                quad_is_horse: is_horse,
                 humanoid_anchors: [Vec3::ZERO; HUMANOID_BONES],
-                quad_anchors,
+                quad: Some(quad),
                 joint_to_node: (1..=QUADRUPED_BONES).collect(),
                 clip_names: Vec::new(),
                 clips: Vec::new(),
@@ -251,11 +244,9 @@ impl RigData {
             return Some(Arc::new(RigData {
                 version: loaded.version,
                 is_humanoid: true,
-                is_quadruped: false,
                 height,
-                quad_is_horse: false,
                 humanoid_anchors,
-                quad_anchors: [Vec3::ZERO; QUADRUPED_BONES],
+                quad: None,
                 joint_to_node: (1..=HUMANOID_BONES).collect(),
                 clip_names: Vec::new(),
                 clips: Vec::new(),
@@ -322,14 +313,8 @@ impl RigData {
             out_weights.clear();
             return;
         }
-        if self.is_quadruped {
-            quadruped_bone_deltas(
-                &self.skeleton,
-                pose,
-                &self.quad_anchors,
-                model_scratch,
-                out_trs,
-            );
+        if let Some(quad) = &self.quad {
+            quad.moved(&self.skeleton, pose, model_scratch, out_trs);
             out_weights.clear();
             return;
         }
@@ -562,11 +547,9 @@ fn build_cooked(loaded: &Loaded) -> Option<Arc<RigData>> {
     Some(Arc::new(RigData {
         version: loaded.version,
         is_humanoid: false,
-        is_quadruped: false,
         height: 1.75,
-        quad_is_horse: false,
         humanoid_anchors: [Vec3::ZERO; HUMANOID_BONES],
-        quad_anchors: [Vec3::ZERO; QUADRUPED_BONES],
+        quad: None,
         skeleton,
         joint_to_node: order,
         clip_names,

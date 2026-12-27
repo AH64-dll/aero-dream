@@ -31,6 +31,10 @@ pub enum BeardStyle {
 pub enum QuadKind {
     Dog,
     Horse,
+    Wolf,
+    Cat,
+    Deer,
+    Cow,
 }
 
 /// Sculpted and painted facial proportions for one of 8 distinct face archetypes.
@@ -166,7 +170,7 @@ impl HumanoidSpec {
             mix(h, (c.y.clamp(0.0, 2.0) * 255.0).round() as u64);
             mix(h, (c.z.clamp(0.0, 2.0) * 255.0).round() as u64);
         }
-        mix(&mut h, 27); // raise when anything is painted differently
+        mix(&mut h, 28); // raise when anything is painted differently
         mix(&mut h, self.shirt_fab as u64);
         mix(&mut h, self.trousers_fab as u64);
         mix(&mut h, self.skirt_fab as u64);
@@ -259,35 +263,32 @@ pub struct QuadrupedSpec {
 }
 
 impl QuadrupedSpec {
-    pub fn dog() -> Self {
-        Self {
-            kind: QuadKind::Dog,
-            height: 0.60,
-            build: 0.50,
-            coat: srgb_hex(0x8a, 0x5c, 0x35),
-            mane: srgb_hex(0x52, 0x34, 0x1e),
-            eye_color: srgb_hex(0x28, 0x1a, 0x10),
-            seed: 1,
-        }
+    /// The usual one of its kind, as high at the withers as those are.
+    pub fn of(kind: QuadKind) -> Self {
+        let (height, coat, mane, eyes) = match kind {
+            QuadKind::Dog => (0.60, [0x8a, 0x5c, 0x35], [0x52, 0x34, 0x1e], [0x28, 0x1a, 0x10]),
+            QuadKind::Horse => (1.60, [0x5a, 0x37, 0x22], [0x1a, 0x12, 0x0e], [0x1a, 0x12, 0x0c]),
+            QuadKind::Wolf => (0.80, [0x7d, 0x75, 0x69], [0x35, 0x31, 0x2e], [0x8a, 0x5e, 0x18]),
+            QuadKind::Cat => (0.26, [0x86, 0x6c, 0x4e], [0x35, 0x28, 0x1e], [0x7a, 0x8a, 0x20]),
+            QuadKind::Deer => (1.10, [0x7c, 0x52, 0x30], [0x4a, 0x30, 0x1e], [0x1a, 0x10, 0x0a]),
+            QuadKind::Cow => (1.40, [0xc8, 0xc0, 0xb4], [0x20, 0x1a, 0x17], [0x16, 0x10, 0x0c]),
+        };
+        let color = |c: [u8; 3]| srgb_hex(c[0], c[1], c[2]);
+        Self { kind, height, build: 0.5, coat: color(coat), mane: color(mane), eye_color: color(eyes), seed: 1 }
     }
+}
 
-    pub fn horse() -> Self {
-        Self {
-            kind: QuadKind::Horse,
-            height: 1.62,
-            build: 0.55,
-            coat: srgb_hex(0x5a, 0x37, 0x22),
-            mane: srgb_hex(0x1a, 0x12, 0x0e),
-            eye_color: srgb_hex(0x1a, 0x12, 0x0c),
-            seed: 1,
-        }
-    }
-
-    pub fn geom_key(&self, lod: u8) -> (QuadKind, u8, u8, u8) {
-        let h_q = (self.height * 10.0).round().clamp(3.0, 25.0) as u8;
-        let b_q = (self.build * 4.0).round().clamp(0.0, 4.0) as u8;
-        (self.kind, h_q, b_q, lod)
-    }
+/// The animals by their words.
+pub fn animal(word: &str) -> Option<QuadKind> {
+    Some(match word {
+        "dog" | "puppy" => QuadKind::Dog,
+        "horse" | "pony" => QuadKind::Horse,
+        "wolf" => QuadKind::Wolf,
+        "cat" | "kitten" => QuadKind::Cat,
+        "deer" | "stag" => QuadKind::Deer,
+        "cow" | "bull" => QuadKind::Cow,
+        _ => return None,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -298,7 +299,7 @@ pub enum BodySpec {
 
 pub fn is_body_shape(name: &str) -> bool {
     let first = name.split_whitespace().next().unwrap_or("");
-    matches!(first, "humanoid" | "quadruped" | "dog" | "horse") || person(first).is_some()
+    matches!(first, "humanoid" | "quadruped") || animal(first).is_some() || person(first).is_some()
 }
 
 /// Whether it is a humanoid, however it is called.
@@ -434,8 +435,7 @@ pub fn parse_body_spec(text: &str) -> Result<BodySpec, String> {
     match toks[0] {
         "humanoid" => parse_humanoid(&toks[1..]).map(BodySpec::Human),
         "quadruped" => parse_quadruped(&toks[1..]).map(BodySpec::Quad),
-        "dog" => parse_quadruped_with(QuadrupedSpec::dog(), &toks[1..]).map(BodySpec::Quad),
-        "horse" => parse_quadruped_with(QuadrupedSpec::horse(), &toks[1..]).map(BodySpec::Quad),
+        other if animal(other).is_some() => parse_quadruped(&toks).map(BodySpec::Quad),
         other => match person(other) {
             Some(who) => parse_humanoid(&[who, &toks[1..]].concat()).map(BodySpec::Human),
             None => Err(format!("unknown body kind '{other}'")),
@@ -700,12 +700,15 @@ fn parse_humanoid(toks: &[&str]) -> Result<HumanoidSpec, String> {
 }
 
 fn parse_quadruped(toks: &[&str]) -> Result<QuadrupedSpec, String> {
-    let (base, rest) = match toks.first().map(|s| s.to_ascii_lowercase()).as_deref() {
-        Some("horse") => (QuadrupedSpec::horse(), &toks[1..]),
-        Some("dog") => (QuadrupedSpec::dog(), &toks[1..]),
-        _ => (QuadrupedSpec::dog(), toks),
-    };
-    parse_quadruped_with(base, rest)
+    let first = toks.first().map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+    let mut s = QuadrupedSpec::of(animal(&first).unwrap_or(QuadKind::Dog));
+    match first.as_str() {
+        "puppy" => (s.height, s.build) = (0.28, 0.8),
+        "kitten" => (s.height, s.build) = (0.14, 0.8),
+        "pony" => (s.height, s.build) = (1.15, 0.9),
+        _ => {}
+    }
+    parse_quadruped_with(s, &toks[animal(&first).is_some() as usize..])
 }
 
 fn parse_quadruped_with(mut s: QuadrupedSpec, toks: &[&str]) -> Result<QuadrupedSpec, String> {
@@ -721,11 +724,9 @@ fn parse_quadruped_with(mut s: QuadrupedSpec, toks: &[&str]) -> Result<Quadruped
         let key = raw_key.to_ascii_lowercase();
         i += 1;
         match key.as_str() {
-            "dog" => s = QuadrupedSpec::dog(),
-            "horse" => s = QuadrupedSpec::horse(),
             "height" | "h" => {
                 let v = take_val(inline, toks, &mut i, "height")?;
-                s.height = parse_f32(Some(&v), "height")?.clamp(0.3, 2.4);
+                s.height = parse_f32(Some(&v), "height")?.clamp(0.1, 2.6);
             }
             "build" | "b" => {
                 let v = take_val(inline, toks, &mut i, "build")?;

@@ -41,6 +41,18 @@ pub struct Structure {
     buffer: Option<Buffer>,
 }
 
+/// What structures are for.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Build<'a> {
+    /// They stay as they are.
+    Still,
+    /// Made anew for each picture.
+    Quick,
+    /// Their triangles stay the same ones and only move. Where it says true, the structure that is there follows them,
+    /// which is many times cheaper than a new one. It gets slower to use the farther they go.
+    Moving(&'a [bool]),
+}
+
 /// Enough for every known device.
 const ALIGN: u64 = 256;
 
@@ -142,21 +154,20 @@ impl Commands<'_> {
         Ok(out)
     }
 
-    /// Builds each from its geometry. One that is there already is used again if it is large enough. `quick` is for
-    /// those that change each frame. Put barriers around it: for what it reads, and for who uses it.
-    pub fn build(&mut self, list: &mut [(Geometry, Option<Structure>)], quick: bool) -> Result<()> {
+    /// Builds each from its geometry. One that is there already is used again if it is large enough. Put barriers around it: for what it reads, and for who uses it.
+    pub fn build(&mut self, list: &mut [(Geometry, Option<Structure>)], how: Build) -> Result<()> {
         if list.is_empty() {
             return Ok(());
         }
-        let flags = if quick {
-            vk::BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR
-        } else {
-            vk::BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR
+        let (flags, follow): (_, &[bool]) = match how {
+            Build::Still => (vk::BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR, &[]),
+            Build::Quick => (vk::BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR, &[]),
+            Build::Moving(follow) => (vk::BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR | vk::BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR, follow),
         };
         let parts: Vec<_> = list.iter().map(|l| l.0.parts()).collect();
         let mut infos = Vec::with_capacity(list.len());
         let mut scratch = 0u64;
-        for ((_, there), (geometry, kind, count)) in list.iter_mut().zip(&parts) {
+        for (i, ((_, there), (geometry, kind, count))) in list.iter_mut().zip(&parts).enumerate() {
             let mut info = vk::AccelerationStructureBuildGeometryInfoKHR {
                 kind: *kind,
                 flags,
@@ -169,16 +180,21 @@ impl Commands<'_> {
             let way = vk::ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR;
             (self.gpu.dt.get_acceleration_structure_build_sizes_khr)(self.gpu.device, way, &info, count, &mut sizes);
             let needs = sizes.acceleration_structure_size;
+            let mut room = sizes.build_scratch_size;
             if there.is_none_or(|s| s.buffer.is_none_or(|b| b.size < needs)) {
                 if let Some(old) = there.take() {
                     self.gpu.destroy_structure(old);
                 }
                 // A little more for scenes, which grow.
-                *there = Some(self.gpu.structure(*kind, if quick { needs + needs / 2 } else { needs })?);
+                *there = Some(self.gpu.structure(*kind, if how == Build::Quick { needs + needs / 2 } else { needs })?);
+            } else if let (Some(old), Some(true)) = (&there, follow.get(i)) {
+                info.mode = vk::BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR;
+                info.src_acceleration_structure = old.handle;
+                room = sizes.update_scratch_size;
             }
             info.dst_acceleration_structure = there.map_or(0, |s| s.handle);
             info.scratch_data = scratch;
-            scratch += sizes.build_scratch_size.next_multiple_of(ALIGN);
+            scratch += room.next_multiple_of(ALIGN);
             infos.push(info);
         }
         self.start_builds(&mut infos, &parts, scratch)

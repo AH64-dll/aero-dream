@@ -1,25 +1,29 @@
 //! Fast flat-array QEM edge-collapse loop with seam locking, volume preservation, and optimal placement.
 use crate::simplify_math::{
-    attr_col, attr_norm, attr_pos, attr_skin, attr_uv, blend_skin, eval_edge_cost, pop_new_vert,
+    attr_col, attr_norm, attr_pos, attr_skin, attr_uv, blend_skin, partner, eval_edge_cost, pop_new_vert,
     GroupAttrs, GroupNewVerts, HeapItem, PlaceData, Planes, SimplifyOut,
 };
 use crate::types::{fold, Vertex};
 use aero_math::Vec3;
 use std::collections::BinaryHeap;
 
-/// Simplifies one group's triangles down toward `target`, locking `stays_places`. `is_loose` lets hard edges and open
-/// borders move too: a corner without a partner takes the one that looks most like it.
+/// How much of the greatest distance counts, beside the mean of all.
+const FARTHEST: f64 = 0.6;
+
+/// Simplifies one group's triangles down toward `target`, locking `stays_places`. It stops where it would be
+/// more than `limit` metres wrong. Hard edges, borders of
+/// pictures and open borders move too, at a price.
 pub(crate) fn simplify_group(
     triangles: &[[u32; 3]],
     target: usize,
     attrs: &GroupAttrs<'_>,
     stays_places: &[bool],
     new_vert_base: u32,
-    is_loose: bool,
+    limit: f32,
 ) -> SimplifyOut {
     let mut new_verts = GroupNewVerts::default();
     if triangles.is_empty() || target >= triangles.len() {
-        return SimplifyOut { triangles: triangles.to_vec(), new_verts, error: 0.0 };
+        return SimplifyOut { triangles: triangles.to_vec(), new_verts, error: 0.0, pasts: Vec::new() };
     }
 
     let mut used: Vec<u32> = Vec::with_capacity(triangles.len() * 3);
@@ -38,6 +42,7 @@ pub(crate) fn simplify_group(
     let mut places: Vec<PlaceData> = used
         .iter()
         .map(|&orig_p| PlaceData {
+            past: attrs.pasts.of(orig_p, attrs.positions[orig_p as usize]),
             pos: attrs.positions[orig_p as usize],
             planes: Planes::default(),
             vol_grad: Vec3::ZERO,
@@ -91,7 +96,7 @@ pub(crate) fn simplify_group(
         }
     }
 
-    lock_edges(&mut edge_cnt, &mut places, &tris, &adj, is_loose);
+    guard_borders(&mut edge_cnt, &mut places, &tris, &adj);
     for (pi, list) in adj.iter().enumerate() {
         if list.len() > 256 {
             places[pi].locked = true;
@@ -121,6 +126,7 @@ pub(crate) fn simplify_group(
                     to: q,
                     v_from: places[p as usize].version,
                     v_to: places[q as usize].version,
+                    is_measured: false,
                 });
             }
         }
@@ -128,11 +134,16 @@ pub(crate) fn simplify_group(
 
     let mut live_tris = tris.len();
     let mut worst_err2 = 0.0f64;
+    let mut ring: Vec<[Vec3; 3]> = Vec::with_capacity(32);
     let mut pairs: Vec<(u32, u32)> = Vec::with_capacity(4);
     let mut moved_nbrs: Vec<u32> = Vec::with_capacity(16);
 
     while live_tris > target {
         let Some(item) = heap.pop() else { break };
+        // All others are worse.
+        if item.cost > f64::from(limit) * f64::from(limit) {
+            break;
+        }
         let (from, to) = (item.from, item.to);
         if from == to
             || places[from as usize].version != item.v_from
@@ -184,10 +195,7 @@ pub(crate) fn simplify_group(
             let t = tris[ti as usize];
             let Some(cf) = t.iter().find(|c| c.1 == from) else { continue };
             if !pairs.iter().any(|p| p.0 == cf.0) {
-                let normal = attr_norm(cf.0, new_vert_base, attrs, &new_verts);
-                let all = adj[to as usize].iter().filter(|t| alive[**t as usize]).flat_map(|t| tris[*t as usize]).filter(|c| c.1 == to);
-                let like = |c: &(u32, u32)| attr_norm(c.0, new_vert_base, attrs, &new_verts).dot(normal);
-                let Some(best) = all.max_by(|a, b| like(a).total_cmp(&like(b))).filter(|_| is_loose) else {
+                let Some(best) = partner(cf.0, from, to, new_vert_base, attrs, &new_verts, &tris, &alive, &adj) else {
                     valid = false;
                     break;
                 };
@@ -216,6 +224,27 @@ pub(crate) fn simplify_group(
             }
             continue;
         }
+
+        ring.clear();
+        for &ti in adj[from as usize].iter().chain(&adj[to as usize]).filter(|t| alive[**t as usize]) {
+            let t = tris[ti as usize];
+            if !(t.iter().any(|c| c.1 == from) && t.iter().any(|c| c.1 == to)) {
+                ring.push(t.map(|c| if c.1 == from || c.1 == to { opt_pos } else { places[c.1 as usize].pos }));
+            }
+        }
+        if !item.is_measured {
+            // The mean is known. What went farthest may cost more, and then others come first.
+            let far = places[from as usize].past.away2(&ring, opt_pos).max(places[to as usize].past.away2(&ring, opt_pos));
+            let cost = f64::from(far) * FARTHEST * FARTHEST;
+            if cost > item.cost {
+                if used_new_vert.is_some() {
+                    pop_new_vert(&mut new_verts, has_colors, has_skin);
+                }
+                heap.push(HeapItem { cost, is_measured: true, ..item });
+                continue;
+            }
+        }
+        places[to as usize].past = places[to as usize].past.with(&places[from as usize].past, &ring, opt_pos);
 
         let mut to_adj = std::mem::take(&mut adj[to as usize]);
         let from_adj = std::mem::take(&mut adj[from as usize]);
@@ -288,6 +317,7 @@ pub(crate) fn simplify_group(
                         to: nb,
                         v_from: places[to as usize].version,
                         v_to: places[nb as usize].version,
+                        is_measured: false,
                     });
                 }
             }
@@ -299,6 +329,7 @@ pub(crate) fn simplify_group(
                         to,
                         v_from: places[nb as usize].version,
                         v_to: places[to as usize].version,
+                        is_measured: false,
                     });
                 }
             }
@@ -312,15 +343,20 @@ pub(crate) fn simplify_group(
             out_tris.push([t[0].0, t[1].0, t[2].0]);
         }
     }
-    SimplifyOut { triangles: out_tris, new_verts, error: worst_err2.sqrt() as f32 }
+    let mut ends: Vec<(u32, u32)> = alive.iter().zip(&tris).filter(|(a, _)| **a).flat_map(|(_, t)| *t).filter(|c| places[c.1 as usize].past.count > 1).collect();
+    ends.sort_unstable_by_key(|c| c.1);
+    ends.dedup_by_key(|c| c.1);
+    let global = |v: u32| if v >= new_vert_base { v } else { attrs.places[v as usize] };
+    let pasts = ends.iter().map(|(v, p)| (global(*v), places[*p as usize].past)).collect();
+    SimplifyOut { triangles: out_tris, new_verts, error: worst_err2.sqrt() as f32, pasts }
 }
 
-fn lock_edges(
+/// Borders of a surface may only move along themselves.
+fn guard_borders(
     edge_cnt: &mut [(u32, u32)],
     places: &mut [PlaceData],
     tris: &[[(u32, u32); 3]],
     adj: &[Vec<u32>],
-    is_loose: bool,
 ) {
     edge_cnt.sort_unstable();
     let mut i = 0usize;
@@ -349,11 +385,6 @@ fn lock_edges(
             let w = edge.length_squared() * 64.0;
             places[u as usize].planes.add(side, pa, w);
             places[v as usize].planes.add(side, pa, w);
-            places[u as usize].locked |= !is_loose;
-            places[v as usize].locked |= !is_loose;
-        } else if mult > 2 && !is_loose {
-            places[u as usize].locked = true;
-            places[v as usize].locked = true;
         }
         i = j;
     }

@@ -1,6 +1,6 @@
 //! Tests for per-primitive parts, external glTF files, skins, morphs, negative scales, and process.rs.
 use crate::*;
-use aero_math::{Vec2, Vec3, Vec4};
+use aero_math::{Vec2, Vec3};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -250,16 +250,7 @@ fn skins_morphs_sparse_negative_scales_and_many_prims() {
 }
 
 #[test]
-fn process_weld_tangents_forsyth_and_quantize() {
-    // -0.0 and +0.0 weld together.
-    let z = MeshData {
-        positions: vec![Vec3::new(-0.0, 0.0, -0.0), Vec3::new(0.0, 0.0, 0.0), Vec3::X, Vec3::Y],
-        indices: vec![0, 2, 3, 1, 2, 3],
-        ..MeshData::default()
-    };
-    let welded = weld_vertices(&z);
-    assert_eq!(welded.positions.len(), 3);
-
+fn a_mirrored_seam_splits_its_corners() {
     // Mirrored UV seam across shared edge vertices 1 and 2 must split vertices with +-1 handedness.
     let mut seam = MeshData {
         positions: vec![
@@ -280,55 +271,6 @@ fn process_weld_tangents_forsyth_and_quantize() {
     let has_pos = seam.tangents.iter().any(|t| t.w == 1.0);
     let has_neg = seam.tangents.iter().any(|t| t.w == -1.0);
     assert!(has_pos && has_neg);
-
-    // Forsyth cache optimizer cuts ACMR on a scrambled grid.
-    let side = 32usize;
-    let mut positions = Vec::new();
-    let mut normals = Vec::new();
-    let mut uv0 = Vec::new();
-    let mut indices = Vec::new();
-    for y in 0..=side {
-        for x in 0..=side {
-            positions.push(Vec3::new(x as f32, 0.0, y as f32));
-            normals.push(Vec3::Y);
-            uv0.push(Vec2::new(x as f32 / side as f32, y as f32 / side as f32));
-        }
-    }
-    let row = side + 1;
-    let mut tris = Vec::new();
-    for y in 0..side {
-        for x in 0..side {
-            let a = (y * row + x) as u32;
-            tris.push([a, a + 1, a + row as u32]);
-            tris.push([a + 1, a + row as u32 + 1, a + row as u32]);
-        }
-    }
-    // Deterministic Fisher-Yates scramble with LCG.
-    let mut rng = 0x1234_5678u32;
-    for i in (1..tris.len()).rev() {
-        rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        let j = (rng as usize) % (i + 1);
-        tris.swap(i, j);
-    }
-    for t in tris { indices.extend_from_slice(&t); }
-    let mut grid = MeshData { positions, normals, uv0, indices, ..MeshData::default() };
-    compute_tangents(&mut grid);
-    grid.colors = vec![Vec4::new(0.2, 0.5, 0.8, 1.0); grid.positions.len()];
-    let before = compute_acmr(&grid.indices, 32);
-    optimize_vertex_cache(&mut grid);
-    let after = compute_acmr(&grid.indices, 32);
-    assert!(after < before * 0.6, "expected strong Forsyth win: {before} -> {after}");
-
-    let q = quantize_mesh(&grid);
-    let raw_vert_bytes = grid.positions.len() * (12 + 12 + 16 + 8 + 16);
-    let q_vert_bytes = q.byte_size() - q.indices.len() * 4;
-    assert!(q_vert_bytes < raw_vert_bytes / 2, "quantized verts {q_vert_bytes} vs raw {raw_vert_bytes}");
-    let dq = q.dequantize();
-    let max_n_err = grid.normals.iter().zip(&dq.normals)
-        .map(|(a, b)| a.distance(*b)).fold(0.0f32, f32::max);
-    let max_uv_err = grid.uv0.iter().zip(&dq.uv0)
-        .map(|(a, b)| a.distance(*b)).fold(0.0f32, f32::max);
-    assert!(max_n_err < 1e-3 && max_uv_err < 1e-4);
 }
 
 #[test]

@@ -104,6 +104,8 @@ pub(crate) struct Textures {
     feedback_active: bool,
     bytes: u64,
     frame: u64,
+    /// Another number whenever `number` or `has_holes` may give another answer.
+    pub changes: u64,
     pub troubles: Vec<String>,
 }
 
@@ -151,6 +153,7 @@ impl Default for Textures {
             feedback_active: false,
             bytes: 0,
             frame: 0,
+            changes: 1,
             troubles: Vec::new(),
         }
     }
@@ -460,6 +463,7 @@ impl Textures {
         kept.header = Some(base.header.clone());
         kept.mips = mips;
         kept.has_holes = base.header.cutout_alpha();
+        self.changes += 1;
         kept.ready = true;
         self.by_handle.insert(handle.0, base.path.clone());
         self.rebuild_image(c, &base.path, base.header.base_mip, None, false)?;
@@ -476,6 +480,7 @@ impl Textures {
     ) -> Result<()> {
         let Some(kept) = self.known.get_mut(path) else { return Ok(()) };
         let Some(hdr) = kept.header.as_ref() else { return Ok(()) };
+        self.changes += 1;
         let old_image = kept.image;
         let old_mip = kept.current_mip;
         let format = gpu_format(hdr);
@@ -558,10 +563,12 @@ impl Textures {
         let bytes = &mut self.bytes;
         let by_tex = &mut self.by_tex_id;
         let by_handle = &mut self.by_handle;
+        let changes = &mut self.changes;
         self.known.retain(|_, k| {
             let at_base = k.header.as_ref().is_none_or(|h| k.current_mip >= h.base_mip);
             let stays = !k.ready || !at_base || now.wrapping_sub(k.seen) < KEEPS;
             if !stays {
+                *changes += 1;
                 if let Some(img) = k.image.take() {
                     by_tex.remove(&img.texture);
                     gpu.destroy_image(&img);

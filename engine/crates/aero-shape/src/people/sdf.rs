@@ -1,5 +1,6 @@
 //! Signed distance primitives, smooth booleans, and watertight non-uniform Marching Tetrahedra.
 use crate::mesh::ShapeMesh;
+use std::collections::BTreeMap;
 use aero_math::{Vec2, Vec3, Vec4};
 
 #[inline]
@@ -465,4 +466,97 @@ pub fn assign_sdf_normals(mesh: &mut ShapeMesh, sdf: impl Fn(Vec3) -> f32, eps: 
         );
         *n = g.normalize_or(Vec3::Y);
     }
+}
+
+/// A closed mesh with one corner in each cell that the surface goes through: a third of the triangles of
+/// `polygonize_mt`, and all of about the same size. `sdf` has to be above 0 on the border of the grid.
+pub fn surface_nets(grid: &SdfGrid, sdf: impl Fn(Vec3) -> f32) -> ShapeMesh {
+    let n = [grid.xs.len(), grid.ys.len(), grid.zs.len()];
+    let at = |c: [usize; 3]| Vec3::new(grid.xs[c[0]], grid.ys[c[1]], grid.zs[c[2]]);
+    let number = |c: [usize; 3]| (c[2] * n[1] + c[1]) * n[0] + c[0];
+    let mut values = vec![f32::NAN; n[0] * n[1] * n[2]];
+    // Blocks of cells that are surely far from the surface aren't looked at.
+    const BLOCK: usize = 4;
+    let mut near = Vec::new();
+    for z in (0..n[2] - 1).step_by(BLOCK) {
+        for y in (0..n[1] - 1).step_by(BLOCK) {
+            for x in (0..n[0] - 1).step_by(BLOCK) {
+                let end = [(x + BLOCK).min(n[0] - 1), (y + BLOCK).min(n[1] - 1), (z + BLOCK).min(n[2] - 1)];
+                let (a, b) = (at([x, y, z]), at(end));
+                if sdf((a + b) * 0.5).abs() <= (b - a).length() * 0.62 {
+                    near.push(([x, y, z], end));
+                }
+            }
+        }
+    }
+    let mut value = |c: [usize; 3]| {
+        let v = &mut values[number(c)];
+        if v.is_nan() {
+            *v = sdf(at(c));
+        }
+        *v
+    };
+    let mut corners: BTreeMap<usize, u32> = BTreeMap::new();
+    let mut mesh = ShapeMesh::new();
+    let mut corner = |c: [usize; 3], positions: &mut Vec<Vec3>, value: &mut dyn FnMut([usize; 3]) -> f32| {
+        *corners.entry(number(c)).or_insert_with(|| {
+            let of = |i: usize| [c[0] + (i & 1), c[1] + (i >> 1 & 1), c[2] + (i >> 2)];
+            let all: [f32; 8] = std::array::from_fn(|i| value(of(i)));
+            let (mut sum, mut count) = (Vec3::ZERO, 0.0);
+            for i in 0..8 {
+                for bit in [1, 2, 4] {
+                    let j = i | bit;
+                    if j != i && (all[i] < 0.0) != (all[j] < 0.0) {
+                        sum += at(of(i)).lerp(at(of(j)), all[i] / (all[i] - all[j]));
+                        count += 1.0;
+                    }
+                }
+            }
+            positions.push(sum / f32::max(count, 1.0));
+            positions.len() as u32 - 1
+        })
+    };
+    for (from, end) in near {
+        for z in from[2]..end[2] {
+            for y in from[1]..end[1] {
+                for x in from[0]..end[0] {
+                    let here = [x, y, z];
+                    let v = value(here);
+                    for axis in 0..3 {
+                        let (u, w) = ((axis + 1) % 3, (axis + 2) % 3);
+                        let mut next = here;
+                        next[axis] += 1;
+                        let is_in = v < 0.0;
+                        if here[u] == 0 || here[w] == 0 || is_in == (value(next) < 0.0) {
+                            continue;
+                        }
+                        let quad = [(1, 1), (0, 1), (0, 0), (1, 0)].map(|(a, b)| {
+                            let mut cell = here;
+                            cell[u] -= a;
+                            cell[w] -= b;
+                            corner(cell, &mut mesh.positions, &mut value)
+                        });
+                        let [a, b, c, d] = if is_in { quad } else { [quad[3], quad[2], quad[1], quad[0]] };
+                        let p = |i: u32| mesh.positions[i as usize];
+                        if (p(a) - p(c)).length_squared() <= (p(b) - p(d)).length_squared() {
+                            mesh.indices.extend([a, b, c, a, c, d]);
+                        } else {
+                            mesh.indices.extend([a, b, d, b, c, d]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    mesh
+}
+
+/// The way out of a surface and how far it is, from four looks around `p`.
+pub fn slope(sdf: &impl Fn(Vec3) -> f32, p: Vec3, far: f32) -> (Vec3, f32) {
+    let mut out = (Vec3::ZERO, 0.0);
+    for way in [Vec3::new(1.0, -1.0, -1.0), Vec3::new(-1.0, -1.0, 1.0), Vec3::new(-1.0, 1.0, -1.0), Vec3::ONE] {
+        let d = sdf(p + way * far);
+        out = (out.0 + way * d, out.1 + d * 0.25);
+    }
+    (out.0 / (4.0 * far), out.1)
 }

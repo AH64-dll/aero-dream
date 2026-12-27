@@ -61,6 +61,13 @@ pub(crate) fn in_our_words(world: &World, word: &str) -> Vec<String> {
     let ours = match word {
         "trigger" | "zone" | "area" | "sensor" => "body sensor=1 kind=still",
         "person" | "human" | "man" | "woman" | "child" | "boy" | "girl" => &format!("model shape={word} walker locomotion"),
+        "dog" | "wolf" | "cat" | "horse" | "pony" | "deer" | "cow" | "puppy" | "kitten" => {
+            let (height, radius) = match word {
+                "dog" => (0.6, 0.2), "wolf" => (0.8, 0.25), "cat" => (0.26, 0.09), "deer" => (1.1, 0.3), "cow" => (1.4, 0.45),
+                "pony" => (1.15, 0.33), "puppy" => (0.28, 0.1), "kitten" => (0.14, 0.05), _ => (1.6, 0.4),
+            };
+            &format!("model shape={word} walker height={height} radius={radius} locomotion")
+        }
         "music" => "sound reach=0 looping=1",
         "pool" | "lake" | "pond" => "water",
         "sea" | "ocean" => "water open=1",
@@ -197,6 +204,11 @@ pub(crate) fn meant_by<'a>(component: &str, field: &str, kind: Kind, word: &'a s
     match kind {
         Kind::U32 if is_word => number_for(component, field, word),
         Kind::Vec3 | Kind::Vec4 if is_word && ["color", "colour", "tint", "glow"].iter().any(|c| field.contains(c)) => colour(word),
+        // No view is wider than 3 radians, so 60 can only be degrees.
+        Kind::F32 if field == "angle" => match word.trim_end_matches("deg").parse::<f32>() {
+            Ok(degrees) if degrees > 3.2 || word.ends_with("deg") => Ok(degrees.to_radians().to_string().into()),
+            _ => Ok(word.into()),
+        },
         _ => Ok(word.into()),
     }
 }

@@ -63,9 +63,12 @@ bool hidden(vec3 center, float radius, mat4 matrix) {
     return nearest < farthest;
 }
 
+// How many mistakes that are just too small to be seen go into one pixel.
+const float FINE = 3.0;
+
 // Whether a mistake of this many metres, somewhere in the sphere, is too small to be seen.
 bool is_fine(View view, Instance instance, vec4 sphere, float error) {
-    float pixels = error * view.detail * 1.5;
+    float pixels = error * view.detail * FINE;
     if (view.is_flat != 0) return pixels <= 1.0;
     float near = length(place(instance.rows, sphere.xyz) - view.eye) - sphere.w * instance.size;
     return pixels <= max(near, push.frame.near);
@@ -103,6 +106,23 @@ void main() {
             if (chunk.first != 0u) return;
             cluster_number = its.top;
         } else if (chunk.count > 1u) {
+            if (uint64_t(its.blocks) != 0) {
+                // Of most, all are finer or coarser than this distance needs.
+                Block block = its.blocks.at[chunk.first / 64u];
+                bool bends = uint64_t(its.spheres) != 0;
+                vec4 wide = bends ? its.whole : block.wide;
+                float unit = one.size * its.unit;
+                if (is_fine(view, one, wide, block.most_above * unit)) return;
+                float away = distance(place(one.rows, wide.xyz), view.eye) + wide.w * one.size;
+                if (block.least_own * unit * view.detail * FINE > (view.is_flat != 0u ? 1.0 : max(away, f.near))) return;
+                if (!bends) {
+                    vec3 center = place(one.rows, block.sphere.xyz);
+                    float radius = block.sphere.w * one.size + sway_reach(f, one);
+                    for (int i = 0; i < 5; i++) {
+                        if (dot(view.planes[i].xyz, center) + view.planes[i].w < -radius) return;
+                    }
+                }
+            }
             uint i = atomicAdd(push.large.count, 1);
             push.large.at[i] = number;
             atomicMax(push.large.groups.x, min(i + 1u, 32768u));

@@ -1,19 +1,21 @@
 //! Fixed-tick character animation: clips, procedural bodies, life (<25m), quadrupeds, grip, IK, sockets.
 #[path = "anim_eval.rs"]
 mod eval;
+#[path = "beast_cook.rs"]
+mod beast_cook;
 #[path = "people_cook.rs"]
 pub(crate) mod people_cook;
 use aero_anim::hands::Touch;
 use aero_anim::worn::{Hang, Weather, STEPS};
 use eval::{
-    Afloat, advance, advance_time, commit_animator, lay_hands, Grip, decode_state, encode_state, eval_base_pose,
+    Afloat, advance, advance_time, commit_animator, lay_hands, Grip, decode_state, encode_state, eval_base_pose, Heading,
     select_clip, Job, JobOut, Grasp, LocoInput, Move, Person, SpringInput, Wears, WorkerScratch,
 };
 
 use crate::anim_rig::{ensure_body_registered, norm, RigData};
 use aero_anim::{
     apply_foot_ik_and_hip_drop, apply_look_at_chain, blend_additive, blend_masked,
-    find_joint_chain, humanoid_stride, move_info, quadruped_stride, Figure, HumanoidGait, Pose,
+    find_joint_chain, humanoid_stride, move_info, Figure, HumanoidGait, Pose,
     QuadrupedGait, SpringBoneChain, Want, HUMANOID_BONES,
 };
 use aero_assets::{CookedModelData, PictureFile};
@@ -61,7 +63,7 @@ pub(crate) struct Playback {
     rigs: BTreeMap<String, Arc<RigData>>,
     rig_by_text: BTreeMap<Text, (u32, Arc<RigData>, Arc<aero_assets::CookedModelData>)>,
     last_pos: BTreeMap<u32, (u32, Vec3)>,
-    last_yaw: BTreeMap<u32, (u32, f32)>,
+    last_yaw: BTreeMap<u32, Heading>,
     sound_state: BTreeMap<u32, (u32, u32, f32)>,
     springs: BTreeMap<u32, (u32, String, SpringBoneChain)>,
     saved_springs: BTreeMap<u32, (u32, Vec<Vec3>, Vec<Vec3>)>,
@@ -84,10 +86,11 @@ fn cores() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get())
 }
 
-fn cook_person(words: &str, cache_dir: &std::path::Path, pool: &Pool) -> Result<(CookedModelData, Vec<[PictureFile; 4]>), String> {
+/// A person or an animal of these words.
+pub(crate) fn cook_body(words: &str, lod: u8, cache_dir: &std::path::Path, pool: &Pool) -> Result<(CookedModelData, Vec<[PictureFile; 4]>), String> {
     match parse_body_spec(words)? {
-        BodySpec::Human(spec) => people_cook::cook_humanoid_with_textures(&spec, 0, cache_dir, pool),
-        BodySpec::Quad(_) => Err("quadruped uses direct shape".into()),
+        BodySpec::Human(spec) => people_cook::cook_humanoid_with_textures(&spec, lod, cache_dir, pool),
+        BodySpec::Quad(spec) => beast_cook::cook(&spec, lod, cache_dir, pool),
     }
 }
 
@@ -106,7 +109,7 @@ fn spawn_cook_worker() -> (Sender<(String, PathBuf)>, Receiver<CookDone>) {
                     Err(_) => return,
                 };
                 let Ok((words, cache_dir)) = next else { return };
-                let res = cook_person(&words, &cache_dir, &pool);
+                let res = cook_body(&words, 0, &cache_dir, &pool);
                 if res_tx.send((words, res)).is_err() {
                     return;
                 }
@@ -128,6 +131,7 @@ impl Playback {
     pub fn with_waits(library: Library, waits: bool, motions: PathBuf) -> Playback {
         let cache_dir = people_cook::people_cache_dir(library.folder());
         let (cook_tx, cook_rx) = spawn_cook_worker();
+        library.make_with(|name| is_body_shape(name).then(|| crate::anim_rig::body_to_shape(name, 1).ok()).flatten());
         // Who is still being made is somebody plain for a moment, so that nothing waits.
         let standin = || aero_assets::cook_shape(&crate::anim_rig::body_to_shape("humanoid", 2).ok()?, &Pool::new(1)).ok();
         let standin_cooked = if waits { None } else { standin() };
@@ -162,6 +166,10 @@ impl Playback {
     }
 
     fn poll_cooked_people(&mut self) {
+        for name in self.library.rough().iter().filter(|n| !self.pending_cook.contains(*n)).cloned().collect::<Vec<_>>() {
+            // What is wrong with their words is told by `troubles`.
+            let _ = self.ensure_registered(&name);
+        }
         while let Ok((name, res)) = self.cook_rx.try_recv() {
             self.pending_cook.remove(&name);
             if let Ok((cooked, textures)) = res {
@@ -175,7 +183,7 @@ impl Playback {
     /// Makes many people at the same time, for those who wait for them.
     fn make_all(&self, names: &[String]) {
         let new: Vec<&String> =
-            names.iter().filter(|n| !self.library.has(n) && matches!(parse_body_spec(n), Ok(BodySpec::Human(_)))).collect();
+            names.iter().filter(|n| !self.library.has(n) && parse_body_spec(n).is_ok()).collect();
         if !self.waits || new.len() < 2 {
             return;
         }
@@ -184,7 +192,7 @@ impl Playback {
         Pool::new(cores().min(new.len())).slices(&mut made, 1, |first, some| {
             let pool = Pool::new(1);
             for (i, to) in some.iter_mut().enumerate() {
-                *to = cook_person(new[first + i], folder, &pool).ok();
+                *to = cook_body(new[first + i], 0, folder, &pool).ok();
             }
         });
         // Who is missing now is tried once more by `ensure_registered`, which says what is wrong.
@@ -209,15 +217,13 @@ impl Playback {
         if !self.pending_cook.contains(shape) {
             // Immediately reuse pre-built stand-in (~0.02 ms, ZERO hitch!) and build full textured person on worker.
             if !self.library.has(shape) {
-                if let Some(standin) = self.standin_cooked.as_ref() {
-                    if matches!(parse_body_spec(shape), Ok(BodySpec::Human(_))) {
-                        let _ = self.library.put_cooked(shape, standin.clone(), Vec::new());
-                    }
+                if let Some(standin) = self.standin_cooked.as_ref().filter(|_| matches!(parse_body_spec(shape), Ok(BodySpec::Human(_)))) {
+                    let _ = self.library.put_cooked(shape, standin.clone(), Vec::new());
                 } else if let Ok(fast) = crate::anim_rig::body_to_shape(shape, 2) {
                     let _ = self.library.put(shape, &fast);
                 }
             }
-            if matches!(parse_body_spec(shape), Ok(BodySpec::Human(_))) {
+            if parse_body_spec(shape).is_ok() {
                 self.pending_cook.insert(shape.to_string());
                 let _ = self.cook_tx.send((shape.to_string(), self.cache_dir.clone()));
             }
@@ -698,12 +704,14 @@ impl Playback {
             let forward_w = place.rotation * -Vec3::Z;
             let right_w = place.rotation * Vec3::X;
             let yaw = aero_math::atan2(-forward_w.x, -forward_w.z);
-            let prev_yaw = self.last_yaw.get(&index).filter(|y| y.0 == entity.generation).map_or(yaw, |y| y.1);
+            let before = self.last_yaw.get(&index).filter(|h| h.generation == entity.generation).copied();
+            let prev_yaw = before.map_or(yaw, |h| h.yaw);
             let mut dyaw = yaw - prev_yaw;
             while dyaw > aero_math::PI { dyaw -= aero_math::TAU; }
             while dyaw < -aero_math::PI { dyaw += aero_math::TAU; }
             let turn_rate = if dt > 1e-6 { dyaw / dt } else { 0.0 };
-            self.last_yaw.insert(index, (entity.generation, yaw));
+            let mut heading = Heading { generation: entity.generation, yaw, pace: before.map_or([0.0; 4], |h| h.pace) };
+            self.last_yaw.insert(index, heading);
 
             let walker = row_of::<Walker>(world, index);
             let body = row_of::<Body>(world, index);
@@ -797,13 +805,36 @@ impl Playback {
                 let spd = (fwd * fwd + side * side).sqrt();
                 let air_time = if grounded { 0.0 } else { l.air_time + dt };
                 let land_time = if grounded && l.air_time > 0.15 { 0.25 } else { (l.land_time - dt).max(0.0) };
-                let stride = if rig.is_quadruped {
-                    quadruped_stride(spd, rig.height, rig.quad_is_horse)
-                } else {
-                    humanoid_stride(spd, l.walk_speed, l.run_speed)
-                };
+                let stride = humanoid_stride(spd, l.walk_speed, l.run_speed);
                 let next_p = l.phase + if spd > 0.08 && grounded { dt * spd / stride } else { 0.0 };
                 let mut phase = if spd > 0.08 { next_p - next_p.floor() } else { l.phase };
+                if let Some(quad) = &rig.quad {
+                    let gait = &mut heading.pace;
+                    let soft = |have: &mut f32, want: f32, seconds: f32| *have += (want - *have) * (dt * ticks / seconds).min(1.0);
+                    soft(&mut gait[0], fwd, 0.12);
+                    soft(&mut gait[1], side, 0.12);
+                    soft(&mut gait[2], turn_rate, 0.15);
+                    soft(&mut gait[3], if air_time > 0.06 { 1.0 } else { 0.0 }, 0.08);
+                    self.last_yaw.insert(index, heading);
+                    let [forward, side, turning, air] = heading.pace;
+                    phase = l.phase + quad.strides(forward, side, turning) * dt * (1.0 - air);
+                    phase -= phase.floor();
+                    // A figure of physics is held by its middle, others by the ground they stand on.
+                    let below = walker.map_or(0.0, |w| w.height * 0.5);
+                    let mut ground = [0.0; 4];
+                    if !lod_skip && dist <= 25.0 && l.foot_ik != 0 && grounded && !swims {
+                        let high = 0.6 * rig.height;
+                        ground = quad.toes.map(|toe| {
+                            let at = place.position + place.rotation * toe - Vec3::Y * below;
+                            let ask = RayAsk { from: at + Vec3::Y * high, direction: -Vec3::Y, reach: high * 2.0, ignore: entity };
+                            around.ray(&ask).filter(|hit| hit.distance > 0.0).map_or(0.0, |hit| hit.point.y - at.y)
+                        });
+                    }
+                    quad_gait = Some(QuadrupedGait {
+                        forward_speed: forward, side_speed: side, turn_rate: turning, phase,
+                        time: world.tick as f32 * dt, seed: index, below, ground, air, climb: vel.y,
+                    });
+                }
                 if let Some(w) = walker.filter(|_| swims && rig.is_humanoid) {
                     let (stroke, rate) = stroke(vel, fwd, w.depth > w.height * 1.05);
                     let seconds = self.recorded_seconds(stroke).or_else(|| move_info(stroke).map(|m| m.0)).unwrap_or(2.0);
@@ -823,12 +854,7 @@ impl Playback {
                 if (phase - l.phase).abs() > 1e-6 || (air_time - l.air_time).abs() > 1e-6 || (land_time - l.land_time).abs() > 1e-6 {
                     phase_updates.push((entity, phase, air_time, land_time));
                 }
-                if rig.is_quadruped {
-                    quad_gait = Some(QuadrupedGait {
-                        forward_speed: fwd, turn_rate, phase, height: rig.height,
-                        is_horse: rig.quad_is_horse, time: world.tick as f32 * dt,
-                    });
-                } else {
+                if rig.quad.is_none() {
                     let pick = |t: Text, fb: Option<usize>| if t.0 != 0 { rig.clip_index(world.texts.get(t)) } else { fb };
                     loco_in = Some(LocoInput {
                         gait: HumanoidGait {
@@ -1132,7 +1158,7 @@ impl Playback {
                 if let (Some(w), Some(worn)) = (&job.wears, &rig.worn) {
                     w.hang_on(worn, &mut ws, out);
                 }
-                out.is_world = rig.is_humanoid || rig.is_quadruped;
+                out.is_world = rig.is_humanoid || rig.quad.is_some();
                 out.has_pose = true;
             }
         });

@@ -18,6 +18,7 @@
 //! ```
 pub mod cut;
 pub mod foliage;
+mod grow;
 pub mod levels;
 mod loose;
 pub mod simplify;

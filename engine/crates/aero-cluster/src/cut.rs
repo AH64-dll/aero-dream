@@ -1,7 +1,8 @@
 //! Fast deterministic parallel Morton sorting and cluster cutting.
+use crate::grow::grow;
 use crate::topology::SyncPtr;
 pub use crate::topology::{compute_places, is_closed_mesh};
-use crate::types::{Cluster, Cut, MOST_TRIANGLES, MOST_VERTICES};
+use crate::types::{Cluster, Cut, MOST_VERTICES};
 use aero_jobs::Pool;
 use aero_math::{Aabb, Vec3, Vec4};
 
@@ -72,24 +73,12 @@ pub(crate) fn cut_initial(
         })
         .collect();
 
-    let nv = positions.len();
     let keys_ref = &keys;
     pool.slices(&mut chunk_outs, 1, |start, out_slice| {
         let (mat, s, e) = ranges[start];
         let co = &mut out_slice[0];
-        let mut local = vec![0u32; nv];
-        let mut stamp = vec![0u32; nv];
-        let mut gen = 1u32;
-        let mut corners: Vec<u32> = Vec::with_capacity(MOST_VERTICES);
-        let mut tris: Vec<[u32; 3]> = Vec::with_capacity(MOST_TRIANGLES);
-        let mut pts: Vec<Vec3> = Vec::with_capacity(MOST_VERTICES);
-        for &(_, _, ti) in &keys_ref[s..e] {
-            push_tri(
-                positions, triangles[ti as usize], mat, cone_works,
-                &mut local, &mut stamp, &mut gen, &mut corners, &mut tris, &mut pts, co,
-            );
-        }
-        flush_cluster(positions, mat, cone_works, &mut corners, &mut tris, &mut pts, co);
+        let near: Vec<[u32; 3]> = keys_ref[s..e].iter().map(|k| triangles[k.2 as usize]).collect();
+        grow(|v| positions[v as usize], &near, |own| add_cluster(positions, &near, own, mat, cone_works, co));
     });
 
     let mut cluster_mats = Vec::new();
@@ -117,9 +106,6 @@ pub(crate) fn cut_group_triangles(
     cone_works: bool,
     own: Vec4,
     own_error: f32,
-    local_remap: &mut Vec<u32>,
-    stamp: &mut Vec<u32>,
-    stamp_gen: &mut u32,
     co: &mut ChunkOut,
 ) {
     if triangles.is_empty() {
@@ -142,89 +128,25 @@ pub(crate) fn cut_group_triangles(
     }
     order.sort_unstable();
 
-    let mut corners: Vec<u32> = Vec::with_capacity(MOST_VERTICES);
-    let mut tris: Vec<[u32; 3]> = Vec::with_capacity(MOST_TRIANGLES);
-    let mut pts: Vec<Vec3> = Vec::with_capacity(MOST_VERTICES);
     let start_cl = co.clusters.len();
-    *stamp_gen = stamp_gen.wrapping_add(1);
-    if *stamp_gen == 0 {
-        stamp.fill(0);
-        *stamp_gen = 1;
-    }
-    for (_, ti) in order {
-        let three = triangles[ti as usize];
-        let max_v = three[0].max(three[1]).max(three[2]) as usize;
-        if max_v >= stamp.len() {
-            stamp.resize(max_v + 1, 0);
-            local_remap.resize(max_v + 1, 0);
-        }
-        push_tri(
-            positions, three, material, cone_works,
-            local_remap, stamp, stamp_gen, &mut corners, &mut tris, &mut pts, co,
-        );
-    }
-    flush_cluster(positions, material, cone_works, &mut corners, &mut tris, &mut pts, co);
+    let near: Vec<[u32; 3]> = order.iter().map(|o| triangles[o.1 as usize]).collect();
+    grow(|v| positions[v as usize], &near, |own| add_cluster(positions, &near, own, material, cone_works, co));
     for c in &mut co.clusters[start_cl..] {
         c.own = own;
         c.own_error = own_error;
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn push_tri(
-    positions: &[Vec3],
-    three: [u32; 3],
-    mat: u32,
-    cone_works: bool,
-    local: &mut [u32],
-    stamp: &mut [u32],
-    gen: &mut u32,
-    corners: &mut Vec<u32>,
-    tris: &mut Vec<[u32; 3]>,
-    pts: &mut Vec<Vec3>,
-    co: &mut ChunkOut,
-) {
-    let mut new_cnt = 0usize;
-    for k in 0..3 {
-        let v = three[k];
-        if !(0..k).any(|j| three[j] == v) && stamp[v as usize] != *gen {
-            new_cnt += 1;
-        }
-    }
-    if corners.len() + new_cnt > MOST_VERTICES || tris.len() == MOST_TRIANGLES {
-        flush_cluster(positions, mat, cone_works, corners, tris, pts, co);
-        *gen = gen.wrapping_add(1);
-        if *gen == 0 {
-            stamp.fill(0);
-            *gen = 1;
-        }
-    }
-    let mut loc = [0u32; 3];
-    for k in 0..3 {
-        let v = three[k] as usize;
-        if stamp[v] != *gen {
-            stamp[v] = *gen;
-            local[v] = corners.len() as u32;
-            corners.push(three[k]);
-        }
-        loc[k] = local[v];
-    }
-    tris.push(loc);
-}
-
-fn flush_cluster(
-    positions: &[Vec3],
-    material: u32,
-    cone_works: bool,
-    corners: &mut Vec<u32>,
-    tris: &mut Vec<[u32; 3]>,
-    pts: &mut Vec<Vec3>,
-    co: &mut ChunkOut,
-) {
-    if tris.is_empty() {
-        return;
-    }
-    pts.clear();
+/// Adds one cluster of the triangles that `own` counts.
+fn add_cluster(positions: &[Vec3], triangles: &[[u32; 3]], own: &[u32], material: u32, cone_works: bool, co: &mut ChunkOut) {
+    let mut corners: Vec<u32> = Vec::with_capacity(MOST_VERTICES);
+    let tris: Vec<[u32; 3]> = own.iter().map(|t| triangles[*t as usize].map(|v| {
+        corners.iter().position(|c| *c == v).unwrap_or_else(|| {
+            corners.push(v);
+            corners.len() - 1
+        }) as u32
+    })).collect();
+    let mut pts: Vec<Vec3> = Vec::with_capacity(corners.len());
     let mut bb = Aabb::EMPTY;
     for &v in corners.iter() {
         let p = positions[v as usize];
@@ -271,8 +193,8 @@ fn flush_cluster(
         above_error: f32::MAX,
     });
     co.materials.push(material);
-    co.corners.append(corners);
-    for [a, b, c] in tris.drain(..) {
+    co.corners.append(&mut corners);
+    for [a, b, c] in tris {
         co.triangles.push(a | (b << 8) | (c << 16));
     }
 }

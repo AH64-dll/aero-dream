@@ -26,6 +26,19 @@ pub struct MeshData {
     pub is_sided: u32,
     /// For leaves that were cut out: which triangle each piece is of, and where. Otherwise 0.
     pub cut: u64,
+    /// One `Block` for every 64 clusters, or 0.
+    pub blocks: u64,
+}
+
+/// What 64 clusters in a row have in common, so that most of them need no look.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Block {
+    pub sphere: Vec4,
+    /// Around all spheres that decide how fine the clusters are.
+    pub wide: Vec4,
+    pub least_own: f32,
+    pub most_above: f32,
 }
 
 pub type Rows = [Vec4; 3];

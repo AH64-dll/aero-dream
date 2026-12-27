@@ -127,27 +127,58 @@ fn humanoid_life_blink_jaw_eyes_and_grip() {
     assert!(p.joint(H_THUMB_R).rotation.y.abs() > 0.2, "right thumb did not grip");
 }
 
-#[test]
-fn quadruped_gaits_switch_with_speed_and_rest_identity() {
-    for &(height, is_horse) in &[(0.6, false), (1.6, true)] {
-        let (skel, anchors) = quadruped_skeleton(height, is_horse);
-        let mut pose = Pose::new(skel.joint_count(), 0);
-        let mut model = vec![Affine::IDENTITY; skel.joint_count()];
-        let mut deltas = Vec::new();
-        quadruped_bone_deltas(&skel, &skel.rest_soa, &anchors, &mut model, &mut deltas);
-        for d in &deltas {
-            assert!(d.position.length() < 1e-4);
+/// Bones like those of a dog.
+fn dog() -> Quadruped {
+    let mut rest = [Vec3::ZERO; QUADRUPED_BONES];
+    let back = [[0.80, 0.30], [0.78, 0.06], [0.76, -0.20], [0.86, -0.42], [1.00, -0.54], [1.15, -0.65], [0.885, 0.48], [0.88, 0.60], [0.93, 0.73]];
+    for (to, b) in rest.iter_mut().zip(back) {
+        *to = Vec3::new(0.0, b[0], b[1]);
+    }
+    let mut toes = [Vec3::ZERO; 4];
+    for leg in 0..4 {
+        let x = if leg % 2 == 0 { -0.13 } else { 0.13 };
+        let line = if leg < 2 { [[0.68, -0.42], [0.50, -0.315], [0.20, -0.340], [0.065, -0.360]] } else { [[0.76, 0.32], [0.52, 0.235], [0.275, 0.420], [0.062, 0.385]] };
+        for (k, b) in line.into_iter().enumerate() {
+            rest[Q_LEGS + leg * 4 + k] = Vec3::new(x, b[0], b[1]);
         }
-        assert_eq!(quadruped_gait_kind(0.8, is_horse), QuadGaitKind::Walk);
-        assert_eq!(quadruped_gait_kind(if is_horse { 3.5 } else { 2.5 }, is_horse), QuadGaitKind::Trot);
-        assert_eq!(quadruped_gait_kind(if is_horse { 7.0 } else { 5.0 }, is_horse), QuadGaitKind::Gallop);
+        toes[leg] = Vec3::new(x, 0.0, if leg < 2 { -0.45 } else { 0.29 });
+    }
+    Quadruped { rest, toes, limber: 0.9 }
+}
 
-        evaluate_quadruped(
-            &skel,
-            &QuadrupedGait { forward_speed: 7.0, phase: 0.25, height, is_horse, time: 0.3, turn_rate: 0.5 },
-            &mut pose,
-        );
-        assert!(pose.py[Q_PELVIS] > anchors[Q_PELVIS].y + height * 0.03, "expected gallop suspension");
+#[test]
+fn feet_of_animals_stay_where_they_stand() {
+    let quad = dog();
+    let skel = quad.skeleton();
+    let (mut pose, mut model, mut moved) = (Pose::new(skel.joint_count(), 0), Vec::new(), Vec::new());
+    for speed in [0.0, 0.8, 2.6, 7.0] {
+        let strides = quad.strides(speed, 0.0, 0.0);
+        let dt = 1.0 / 60.0;
+        let (mut gait, mut before) = (QuadrupedGait { forward_speed: speed, side_speed: 0.0, turn_rate: 0.0, phase: 0.0, time: 0.0, seed: 3, below: 0.0, ground: [0.0; 4], air: 0.0, climb: 0.0 }, [None; 4]);
+        let (mut slid, mut stood) = (0.0f32, 0);
+        for tick in 0..240 {
+            (gait.phase, gait.time) = ((tick as f32 * dt * strides).fract(), tick as f32 * dt);
+            quad.evaluate(&skel, &gait, &mut model, &mut pose);
+            quad.moved(&skel, &pose, &mut model, &mut moved);
+            for leg in 0..4 {
+                let m = &moved[Q_LEGS + leg * 4 + 3];
+                let toe = m.rotation * quad.toes[leg] + m.position;
+                assert!(toe.is_finite() && toe.y > -0.02, "{speed} m/s: leg {leg} is in the ground: {toe:?}");
+                let on = Vec3::new(toe.x, 0.0, toe.z - speed * tick as f32 * dt);
+                if speed == 0.0 {
+                    assert!((toe - quad.toes[leg]).length() < 0.004, "leg {leg} stands at {toe:?}");
+                } else if toe.y < 0.004 {
+                    if let Some(old) = before[leg] {
+                        slid += (on - old as Vec3).length();
+                        stood += 1;
+                    }
+                    before[leg] = Some(on);
+                } else {
+                    before[leg] = None;
+                }
+            }
+        }
+        assert!(speed == 0.0 || (stood > 60 && slid / stood as f32 / dt < speed * 0.12), "{speed} m/s: feet slide {} m/s in {stood} ticks", slid / stood as f32 / dt);
     }
 }
 

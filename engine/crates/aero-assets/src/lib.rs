@@ -106,7 +106,7 @@ pub use amod::{
 pub use amod_build::{cook_full_model, cook_shape};
 pub use atlas::{bake_font_atlas, DynamicSdfFont, PositionedGlyph, SpriteAtlas};
 pub use cache::{DiskCache, CONVERTER_VERSION};
-pub use convert::cook_normal_and_orm;
+pub use convert::{cook_normal_and_orm, cook_picture_set};
 pub use index::{FolderIndex, IndexedFile};
 pub use font_lookup::{discover_fonts, fontconfig_dirs, load_font_chain, FoundFonts};
 pub use manager::{Assets, PictureFile};

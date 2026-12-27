@@ -14,9 +14,9 @@ use std::sync::Arc;
 static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
 
 /// Bump whenever any importer, BC encoder, or cache record layout changes.
-pub const CONVERTER_VERSION: u32 = 5;
+pub const CONVERTER_VERSION: u32 = 7;
 /// Bump when words make other models than before. What was imported stays as it is.
-const SHAPE_VERSION: u32 = 3;
+const SHAPE_VERSION: u32 = 4;
 /// What is known by its date only is looked at again after either.
 pub(crate) const MANIFEST_VERSION: u32 = CONVERTER_VERSION * 1000 + SHAPE_VERSION;
 const CACHE_MAGIC: &[u8; 4] = b"ACCH";

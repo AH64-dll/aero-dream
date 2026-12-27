@@ -43,6 +43,31 @@ impl Eye {
 }
 
 /// `detail` is pixels for one metre, in a flat view, or at a distance of one metre.
+/// How finely things have to be made to be drawn from one place. `cull.comp` decides the same.
+pub struct Sight {
+    pub eye: Vec3,
+    pub detail: f32,
+    pub is_flat: bool,
+    pub near: f32,
+    pub planes: [Vec4; 5],
+    /// Shadows are drawn too, with texels of this many metres.
+    pub texel: Option<f32>,
+}
+
+/// `FINE` in `cull.comp`, and a little more.
+const FINE: f32 = 3.3;
+
+impl Sight {
+    /// The largest mistake, in metres, that nobody sees in this sphere. Endless if nobody looks there.
+    pub fn finest(&self, middle: Vec3, radius: f32) -> f32 {
+        // What moves fast is a bit beside where it seems to be.
+        let is_seen = self.planes.iter().all(|p| p.xyz().dot(middle) + p.w >= -1.5 * radius);
+        let near = if self.is_flat { 1.0 } else { ((middle - self.eye).length() - radius).max(self.near) };
+        let seen = if is_seen { near / (self.detail * FINE) } else { f32::MAX };
+        self.texel.map_or(seen, |t| seen.min(t / FINE))
+    }
+}
+
 pub fn view(matrix: Mat4, before: Mat4, eye: Vec3, hides: bool, detail: f32) -> ViewData {
     let planes = Frustum::new(&matrix).planes.map(|p| p.normal.extend(-p.offset));
     ViewData { matrix, before, planes, eye, hides: hides as u32, detail, is_flat: !hides as u32 }

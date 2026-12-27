@@ -53,12 +53,7 @@ pub use character::{
     H_THUMB_L, H_THUMB_R, H_TORSO, H_UPPER_ARM_L, H_UPPER_ARM_R,
 };
 pub use moves::{evaluate_move, move_info, MOVE_NAMES};
-pub use quadruped::{
-    evaluate_quadruped, quadruped_bone_deltas, quadruped_gait_kind, quadruped_skeleton,
-    quadruped_stride, QuadGaitKind, QuadrupedGait, QUADRUPED_BONES, Q_BL_LOWER, Q_BL_UPPER,
-    Q_BR_LOWER, Q_BR_UPPER, Q_CHEST, Q_FL_LOWER, Q_FL_UPPER, Q_FR_LOWER, Q_FR_UPPER, Q_HEAD,
-    Q_NECK, Q_PAW_BL, Q_PAW_BR, Q_PAW_FL, Q_PAW_FR, Q_PELVIS, Q_SPINE, Q_TAIL_0, Q_TAIL_1,
-};
+pub use quadruped::{Quadruped, QuadrupedGait, QUADRUPED_BONES, Q_CHEST, Q_HEAD, Q_LEGS, Q_NECK, Q_PELVIS, Q_TAIL};
 pub use skin::{make_joint_tube, mesh_signed_volume, skin_positions_dqs, skin_positions_lbs, DualQuat};
 pub use clip::{
     Clip, ClipEvent, JointTrack, QuatTrack, RootMotion, ScalarTrack, Vec3Track, wrap_time,

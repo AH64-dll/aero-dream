@@ -1,5 +1,6 @@
 //! Copies of meshes that bones and weights have bent, one for each thing that is seen. The GPU makes them.
 use crate::book::Book;
+use crate::camera::Sight;
 use crate::data::MeshData;
 use crate::mesh::{Mesh, Stock};
 use crate::pose::Pose;
@@ -17,9 +18,20 @@ struct Bent {
     vertices: u64,
     /// Which half has the newest vertices.
     half: u64,
-    /// What they follow from.
-    pose: Vec<Mat4>,
+    /// How many of the vertices each half has.
+    bent: [u32; 2],
+    /// Which palette they follow from.
+    pose: u64,
     weights: Vec<f32>,
+    is_seen: bool,
+}
+
+/// The bones of one thing, which all of its parts share.
+struct Palette {
+    bones: Vec<Mat4>,
+    /// Another one for each change.
+    number: u64,
+    address: u64,
     is_seen: bool,
 }
 
@@ -44,25 +56,48 @@ struct SpherePush {
     vertices: u64,
     to: u64,
     count: u32,
-    pad: u32,
+    finest: f32,
 }
 
 #[derive(Default)]
 pub(crate) struct Bends {
     list: BTreeMap<(u32, u32), Bent>,
     jobs: Vec<(BendPush, SpherePush)>,
+    /// By the index of the entity and the number of the skin.
+    palettes: BTreeMap<(u32, u32), Palette>,
     palette: Vec<Mat4>,
+    changes: u64,
     offsets: Vec<[Vec3; 2]>,
 }
 
 impl Bends {
-    /// The mesh as this thing has it now, and whether that is new.
-    pub fn add(&mut self, c: &mut Commands, stock: &Stock, number: u32, entity: Entity, pose: &Pose) -> Result<(MeshData, bool)> {
+    /// The bones of this skin as they are now: their number and address, and how many there are.
+    fn palette(&mut self, c: &mut Commands, stock: &Stock, mesh: &Mesh, entity: Entity, pose: &Pose) -> Result<(u64, u64, u32)> {
+        let key = (entity.index, mesh.part.skin_index);
+        if let Some(p) = self.palettes.get(&key).filter(|p| p.is_seen) {
+            return Ok((p.number, p.address, p.bones.len() as u32));
+        }
+        if !stock.model.rig.palette(&stock.model.cooked, &mesh.part, pose, &mut self.palette) {
+            self.palette.clear();
+        }
+        let address = if self.palette.is_empty() { 0 } else { c.data(&self.palette)? };
+        let old = self.palettes.entry(key).or_insert_with(|| Palette { bones: Vec::new(), number: 0, address, is_seen: true });
+        if old.number == 0 || old.bones != self.palette {
+            self.changes += 1;
+            old.number = self.changes;
+            old.bones.clone_from(&self.palette);
+        }
+        (old.address, old.is_seen) = (address, true);
+        Ok((old.number, address, old.bones.len() as u32))
+    }
+
+    /// The mesh as this thing has it now, and whether that is new. `matrix` puts it into the world.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add(&mut self, c: &mut Commands, stock: &Stock, number: u32, entity: Entity, pose: &Pose, matrix: &Mat4, sight: &Sight) -> Result<(MeshData, bool)> {
         let (mesh, model) = (&stock.meshes[number as usize], &stock.model);
-        let has_bones = model.rig.palette(&model.cooked, &mesh.part, pose, &mut self.palette);
+        let (palette, bones, bone_count) = self.palette(c, stock, mesh, entity, pose)?;
         let weights = model.rig.weights(&mesh.part, pose);
-        let count = mesh.part.vertex_count;
-        let half_size = (count as u64 * 24).next_multiple_of(16);
+        let half_size = (mesh.part.vertex_count as u64 * 24).next_multiple_of(16);
         let key = (entity.index, number);
         let fits = |b: &Bent| b.generation == entity.generation && b.version == model.version && b.vertices == mesh.data.vertices;
         if self.list.get(&key).is_none_or(|b| !fits(b)) {
@@ -70,36 +105,42 @@ impl Bends {
                 c.gpu.destroy_buffer(&old.buffer);
             }
             let buffer = c.gpu.buffer(half_size * 2 + mesh.part.cluster_count as u64 * 16, Memory::Gpu)?;
-            let new = Bent { generation: entity.generation, version: model.version, buffer, vertices: mesh.data.vertices, half: 2, pose: Vec::new(), weights: Vec::new(), is_seen: true };
+            let new = Bent { generation: entity.generation, version: model.version, buffer, vertices: mesh.data.vertices, half: 0, bent: [0; 2], pose: 0, weights: Vec::new(), is_seen: true };
             self.list.insert(key, new);
         }
+        let (whole, unit) = around(mesh.sphere, self.palettes.get(&(entity.index, mesh.part.skin_index)).map_or(&[], |p| &p.bones));
+        let size = [matrix.x, matrix.y, matrix.z].iter().map(|a| a.xyz().length()).fold(0.0, f32::max);
+        // Rays always need theirs.
+        let finest = sight.finest(matrix.point(whole.xyz()).xyz(), whole.w * size) / (size * unit).max(1e-6);
+        let finest = finest.min(mesh.data.ray_error);
+        let needed = mesh.needed(finest);
+
         let Some(bent) = self.list.get_mut(&key) else { return Err("no room for a bent mesh".into()) };
         bent.is_seen = true;
         let spheres = bent.buffer.address + half_size * 2;
-        let (is_first, is_new) = (bent.half == 2, bent.half == 2 || bent.pose != self.palette || bent.weights != weights);
-        let old = if is_first { 0 } else { bent.half };
+        let is_new = bent.bent[bent.half as usize] < needed || bent.pose != palette || bent.weights != weights;
         if is_new {
-            bent.half = if is_first { 0 } else { 1 - bent.half };
-            bent.pose.clone_from(&self.palette);
+            bent.half = 1 - bent.half;
+            bent.bent[bent.half as usize] = needed;
+            bent.pose = palette;
             bent.weights.clear();
             bent.weights.extend_from_slice(weights);
-        }
-        let vertices = bent.buffer.address + bent.half * half_size;
-        if is_new {
             let offsets = if weights.iter().any(|w| *w != 0.0) {
                 mix(&mut self.offsets, stock, mesh, weights);
                 c.data(&self.offsets)?
             } else {
                 0
             };
-            let bones = if has_bones { c.data(&self.palette)? } else { 0 };
+            let to = bent.buffer.address + bent.half * half_size;
             self.jobs.push((
-                BendPush { from: mesh.data.vertices, joints: mesh.joints, weights: mesh.weights, bones, offsets, to: vertices, count, bone_count: if has_bones { self.palette.len() as u32 } else { 0 } },
-                SpherePush { clusters: mesh.data.clusters, corners: mesh.data.corners, vertices, to: spheres, count: mesh.part.cluster_count, pad: 0 },
+                BendPush { from: mesh.data.vertices, joints: mesh.joints, weights: mesh.weights, bones, offsets, to, count: needed, bone_count },
+                SpherePush { clusters: mesh.data.clusters, corners: mesh.data.corners, vertices: to, to: spheres, count: mesh.part.cluster_count, finest },
             ));
         }
-        let (whole, unit) = around(mesh.sphere, if has_bones { &self.palette } else { &[] });
-        let before = bent.buffer.address + old * half_size;
+        // Where it was in the last picture, unless that had too few of the vertices.
+        let has_before = is_new && bent.bent[1 - bent.half as usize] >= needed;
+        let before = if has_before { 1 - bent.half } else { bent.half };
+        let [vertices, before] = [bent.half, before].map(|half| bent.buffer.address + half * half_size);
         Ok((MeshData { vertices, before, spheres, whole, unit, ray_error: mesh.data.ray_error * unit, ..mesh.data }, is_new))
     }
 
@@ -114,6 +155,7 @@ impl Bends {
             stays
         });
         gone.iter().for_each(|b| c.gpu.destroy_buffer(b));
+        self.palettes.retain(|_, p| std::mem::take(&mut p.is_seen));
         if self.jobs.is_empty() {
             return Ok(());
         }

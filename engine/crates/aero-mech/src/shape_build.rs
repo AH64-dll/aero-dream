@@ -2,8 +2,8 @@
 
 use crate::schema_map::norm_vec3_words;
 use crate::{Mechanics, ShapeKey};
-use aero_math::Vec3;
-use aero_physics::{trimesh::TriMesh, ConvexHull, Shape, ShapeId};
+use aero_math::{Quat, Vec3};
+use aero_physics::{trimesh::TriMesh, CompoundChild, ConvexHull, PhysicsError, Shape, ShapeId};
 use aero_world::{Text, World};
 
 impl Mechanics {
@@ -56,8 +56,11 @@ impl Mechanics {
                         && b.max.y >= b.min.y
                         && b.max.z >= b.min.z;
                     if valid {
-                        let h = (b.half() * sc).max(Vec3::splat(0.01));
-                        Shape::cuboid(h).unwrap_or(Shape::Box { half: unit_half })
+                        let own = b.half() * sc;
+                        let h = own.max(Vec3::splat(0.01));
+                        // What is as thin as paper has its thickness below, so that nothing hovers over it.
+                        let middle = b.center() * sc - Vec3::Y * if own.y < 0.01 { h.y - own.y } else { 0.0 };
+                        box_at(h, middle, is_dynamic).unwrap_or(Shape::Box { half: unit_half })
                     } else {
                         Shape::Box { half: unit_half }
                     }
@@ -134,4 +137,19 @@ impl Mechanics {
         self.shape_cache.insert(key, sid);
         sid
     }
+}
+
+/// A box around `middle`. Many models stand on their origin instead of having it inside.
+fn box_at(half: Vec3, middle: Vec3, is_dynamic: bool) -> Result<Shape, PhysicsError> {
+    if middle.abs().max_element() < 0.002 {
+        return Shape::cuboid(half);
+    }
+    if is_dynamic {
+        let corners = std::array::from_fn::<Vec3, 8, _>(|i| {
+            let way = |bit: usize| if i & bit != 0 { 1.0 } else { -1.0 };
+            middle + Vec3::new(half.x * way(1), half.y * way(2), half.z * way(4))
+        });
+        return ConvexHull::from_points(&corners).map(|h| Shape::ConvexHull(h.into()));
+    }
+    Shape::compound(vec![CompoundChild { shape: Shape::cuboid(half)?, offset: middle, rotation: Quat::IDENTITY }])
 }

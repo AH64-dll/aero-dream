@@ -339,8 +339,13 @@ struct Shapes {
 impl MeshSource for Shapes {
     fn mesh(&mut self, name: &str) -> Option<MeshData<'_>> {
         let kept = self.known.entry(name.into()).or_insert_with(|| {
-            // The renderer tells about files that don't work.
-            let shape = self.library.shape(name).ok()?;
+            // People and animals are made by who moves them, later in the tick.
+            let shape = if aero_shape::people::is_body_shape(name) {
+                crate::anim_rig::body_to_shape(name, 2).ok()?
+            } else {
+                // The renderer tells about files that don't work.
+                self.library.shape(name).ok()?
+            };
             Some((Aabb::of(&shape.positions), shape))
         });
         let (bounds, shape) = kept.as_ref()?;

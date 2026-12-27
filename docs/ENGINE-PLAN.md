@@ -20,9 +20,21 @@ Steps 0 to 8 are built and run, in about 205,000 lines of our own in 35 crates. 
 
 Milliseconds of the GPU in the test scenes while somebody plays them, every one with ray-traced light: RTX 4050 at 1920x1080 4 to 13, Radeon 760M at 960x540 5.4 to 12, and 24 in `hills` (a forest with a meadow). `look rate=60` draws fewer pixels where that isn't enough, and then half of the rays.
 
+### Measured against Godot 4.8
+
+The same three scenes in both, on the RTX 4050 laptop at 1920x1080. Milliseconds of a frame, smaller is better. Ours always draws with ray-traced light. "Full" is Godot with SDFGI, SSAO, SSR and TAA.
+
+| Scene | Godot plain | Godot full | Aero |
+|---|---|---|---|
+| 40,000 separate blocks | graphics 3.8, processor 10.8 | graphics 5.8, processor 11.9 | graphics 4.9, processor 0.5 |
+| 1,024 statues of 504,000 triangles each | graphics 18.7 | graphics 21.6 | graphics 8.0, processor 0.8 |
+| 4,000 boxes falling on a heap (Godot with Jolt) | physics 8.4 to 15.8, worst 19.8 | | physics 2.6, worst 5.8 |
+
+Read it with care: one laptop, three simple scenes, and Godot's physics number includes copying the places to its nodes. In a scene with few things, plain Godot needs less of the graphics chip than we do.
+
 What was planned and is **not** there:
 
-- The comparison with Godot and Unreal. Until somebody measures it, nobody should say that this engine is faster than another.
+- The comparison with Unreal. Until somebody measures it, nobody should say that this engine is faster than Unreal.
 - Proofs with Rattle. Nothing is proved.
 - 90 files are longer than 500 lines.
 - Linux only.
@@ -40,7 +52,7 @@ A small, very fast engine for 3D, 2.5D and 2D games that AI agents can build wit
 | Frame time, 1080p output, integrated Radeon 760M | 16.6 ms or less, at a lower internal resolution | 5 to 12 ms at 960x540, a forest 24 ms (42.2 ms in the old atrium) |
 | Agent edit to visible result | data 10 ms, script 0.5 s, shader 0.1 s, asset 1 s | data 7 ms, script 0.4 s, shader 0.2 s, new model 1.2 s (0.2 s if seen before), all without a restart |
 
-Later, we build the same test scenes in Godot and Unreal and publish both results. Until then we don't claim to beat anyone.
+The first comparison with Godot is in section 0. We don't claim to beat Unreal before the same scenes were measured there.
 
 ## 2. What we checked first
 

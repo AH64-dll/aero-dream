@@ -405,7 +405,7 @@ impl Grounds {
                 let count = self.shared[&kept.mesh.size].ray_count;
                 (Geometry::Triangles { vertices: kept.data.vertices, stride, vertex_count: kept.mesh.vertices.len() as u32, corners: kept.data.rays, count }, None)
             }).collect();
-            c.build(&mut jobs, false)?;
+            c.build(&mut jobs, aero_gpu::Build::Still)?;
             for (key, (_, structure)) in fresh.iter().zip(jobs) {
                 if let Some(kept) = self.kept.get_mut(key) {
                     kept.structure = structure;

@@ -1,6 +1,6 @@
 //! Coarser versions of what the careful way leaves alone: crates, chairs and other things with hard edges or with
 //! parts that only touch. All corners in one cell of a grid become one of them.
-use crate::simplify_math::{GroupAttrs, GroupNewVerts, SimplifyOut};
+use crate::simplify_math::{away2, GroupAttrs, GroupNewVerts, SimplifyOut};
 use aero_math::{Aabb, Vec3};
 
 /// The finest grid that leaves at most `target` triangles. Places that `stays` names don't move, so that neighbours
@@ -15,7 +15,7 @@ pub(crate) fn snap_group(triangles: &[[u32; 3]], target: usize, attrs: &GroupAtt
     let at = |p: u32| attrs.positions[p as usize];
     let bounds = used.iter().fold(Aabb::EMPTY, |b, p| Aabb { min: b.min.min(at(*p)), max: b.max.max(at(*p)) });
     let longest = (bounds.max - bounds.min).max_element();
-    let mut best = SimplifyOut { triangles: triangles.to_vec(), new_verts: GroupNewVerts::default(), error: 0.0 };
+    let mut best = SimplifyOut { triangles: triangles.to_vec(), new_verts: GroupNewVerts::default(), error: 0.0, pasts: Vec::new() };
     if longest.is_nan() || longest <= 0.0 {
         return best;
     }
@@ -32,6 +32,10 @@ pub(crate) fn snap_group(triangles: &[[u32; 3]], target: usize, attrs: &GroupAtt
             (best.triangles, best.error) = (out, error);
         }
     }
+    // A leg that became a line is gone, and then its corners are far from all that is left.
+    let new: Vec<[Vec3; 3]> = best.triangles.iter().map(|t| t.map(|v| attrs.positions[v as usize])).collect();
+    let far = used.iter().map(|p| new.iter().map(|t| away2(at(*p), t)).fold(f32::MAX, f32::min)).fold(0.0, f32::max);
+    best.error = best.error.max(far.sqrt());
     best
 }
 

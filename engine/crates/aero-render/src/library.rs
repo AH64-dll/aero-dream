@@ -15,7 +15,7 @@ use crate::water_plan::WaterPlan;
 use aero_math::{Affine, Mat4, Quat, Vec2, Vec3};
 use aero_world::Entity;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -51,6 +51,9 @@ struct Inner {
     ragdolls: BTreeMap<u32, Broken>,
     posed: BTreeMap<u32, Posed>,
     attached: BTreeMap<u32, Attached>,
+    /// Makes people and animals of their words, and who was made that way: whoever paints them makes them better.
+    maker: Option<fn(&str) -> Option<Shape>>,
+    rough: BTreeSet<String>,
     /// Shapes made by code that may be needed soon.
     ahead: Vec<String>,
     /// The last one that something broken got.
@@ -181,13 +184,15 @@ impl Library {
     /// A model under any name that finds it. `None` while it is still being loaded, which `waits` rules out.
     pub fn get(&self, name: &str, waits: bool) -> Result<Option<Rc<Loaded>>> {
         let mut inner = self.0.borrow_mut();
-        let Inner { assets, known, pool, changes, .. } = &mut *inner;
+        let Inner { assets, known, pool, changes, maker, rough, .. } = &mut *inner;
         if !known.contains_key(name) {
             let pool = pool.get_or_insert_with(|| Pool::new(1));
             let ready = |model: Result<Loaded>| model.map(|m| Known { is_words: true, file: None, model: Some(Rc::new(m)), textures: Vec::new(), trouble: None });
             let file = assets.as_mut().filter(|a| a.has(name)).map(|a| a.get(name));
+            let somebody = maker.filter(|_| file.is_none()).and_then(|make| make(name));
+            rough.extend(somebody.is_some().then(|| name.to_string()));
             // What a file is called comes before the ready-made things, so that a game can have its own chair.
-            let new = match (aero_cluster::shapes::make(name), file) {
+            let new = match (aero_cluster::shapes::make(name).or(somebody), file) {
                 (Some(shape), _) => ready(loaded(&shape, 1, pool))?,
                 (None, Some(file)) => Known { is_words: false, file: Some(file), model: None, textures: Vec::new(), trouble: None },
                 (None, None) => match (aero_assets::cook_words(name, pool), &mut *assets) {
@@ -219,6 +224,16 @@ impl Library {
         }
     }
 
+    /// Whoever makes people and animals says how. They are there at once, wherever they are first asked for.
+    pub fn make_with(&self, maker: fn(&str) -> Option<Shape>) {
+        self.0.borrow_mut().maker = Some(maker);
+    }
+
+    /// Those that were made in a hurry, and that `put_cooked` has not replaced.
+    pub fn rough(&self) -> Vec<String> {
+        self.0.borrow().rough.iter().cloned().collect()
+    }
+
     /// What is wrong with files that are in use, also if an older version of them still works.
     pub fn troubles(&self) -> Vec<String> {
         let inner = self.0.borrow();
@@ -236,6 +251,7 @@ impl Library {
         let version = inner.known.get(name).and_then(|k| k.model.as_ref()).map_or(1, |m| m.version + 1);
         let pool = inner.pool.get_or_insert_with(|| Pool::new(1));
         let model = Some(Rc::new(loaded(shape, version, pool)?));
+        inner.rough.remove(name);
         inner.known.insert(name.into(), Known { is_words: false, file: None, model, textures: Vec::new(), trouble: None });
         inner.ahead.push(name.into());
         inner.changes += 1;
@@ -253,6 +269,7 @@ impl Library {
         let version = inner.known.get(name).and_then(|k| k.model.as_ref()).map_or(1, |m| m.version + 1);
         let rig = Rig::new(&cooked)?;
         let model = Some(Rc::new(Loaded { cooked: Arc::new(cooked), rig, version }));
+        inner.rough.remove(name);
         inner.known.insert(name.into(), Known { is_words: false, file: None, model, textures, trouble: None });
         inner.ahead.push(name.into());
         inner.changes += 1;
@@ -260,7 +277,8 @@ impl Library {
     }
 
     pub fn has(&self, name: &str) -> bool {
-        self.0.borrow().known.get(name).is_some_and(|k| k.model.is_some())
+        let inner = self.0.borrow();
+        !inner.rough.contains(name) && inner.known.get(name).is_some_and(|k| k.model.is_some())
     }
 
     /// Everything that is broken now. `follows` says that a tick has passed since the last call.

@@ -1,6 +1,6 @@
 //! Models on the GPU: triangles in clusters that are culled one by one, and what rays hit.
 use crate::cutout::{cut, LeafKind};
-use crate::data::MeshData;
+use crate::data::{Block, MeshData};
 use crate::library::Loaded;
 use crate::Result;
 use aero_assets::{CookedMaterial, CookedModelData, CookedPart, PictureFile, NONE_U32};
@@ -11,6 +11,8 @@ use std::rc::Rc;
 
 /// Rays need fewer triangles than eyes.
 const MOST_RAY_TRIANGLES: usize = 20_000;
+/// The same for what bends, whose structures change in each picture.
+const MOST_BENT_RAY_TRIANGLES: usize = 6_000;
 
 /// The triangles of the finest version that has no more than `most`, or of the coarsest there is, and its error.
 fn for_rays(m: &CookedModelData, part: &CookedPart, most: usize) -> (Vec<[u32; 3]>, f32) {
@@ -67,6 +69,39 @@ pub(crate) struct Mesh {
     pub joints: u64,
     pub weights: u64,
     pub sphere: Vec4,
+    /// Mistakes from large to small, and how many of the vertices are needed if none may be larger.
+    needs: Vec<(f32, u32)>,
+}
+
+/// How many of the first vertices the clusters use that stand for larger and larger mistakes.
+fn needs(m: &CookedModelData, part: &CookedPart) -> Vec<(f32, u32)> {
+    let most = |c: &Cluster| m.corners()[c.first_vertex as usize..(c.first_vertex + c.vertices) as usize].iter().max().map_or(0, |v| v + 1 - part.vertex_first);
+    let mut all: Vec<(f32, u32)> = clusters(m, part).iter().map(|c| (c.above_error, most(c))).collect();
+    all.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
+    let mut count = 0;
+    all.retain(|n| {
+        let is_more = n.1 > count;
+        count = count.max(n.1);
+        is_more
+    });
+    all
+}
+
+fn block_of(all: &[Cluster]) -> Block {
+    // Around some spheres: from the middle of the box around them.
+    let around = |spheres: &mut dyn Iterator<Item = Vec4>| {
+        let spheres: Vec<Vec4> = spheres.collect();
+        let bounds = spheres.iter().fold(aero_math::Aabb::EMPTY, |b, s| aero_math::Aabb { min: b.min.min(s.xyz() - Vec3::splat(s.w)), max: b.max.max(s.xyz() + Vec3::splat(s.w)) });
+        let middle = bounds.center();
+        // A little more, since numbers are rounded.
+        middle.extend(spheres.iter().map(|s| (s.xyz() - middle).length() + s.w).fold(0.0, f32::max) * 1.0001)
+    };
+    Block {
+        sphere: around(&mut all.iter().map(|c| c.sphere)),
+        wide: around(&mut all.iter().flat_map(|c| [Some(c.own), Some(c.above).filter(|_| c.above_error < f32::MAX)]).flatten()),
+        least_own: all.iter().map(|c| c.own_error).fold(f32::MAX, f32::min),
+        most_above: all.iter().map(|c| c.above_error).fold(0.0, f32::max),
+    }
 }
 
 impl Mesh {
@@ -74,6 +109,14 @@ impl Mesh {
     pub fn geometry(&self, vertices: u64) -> Geometry {
         let stride = std::mem::size_of::<Vertex>() as u32;
         Geometry::Triangles { vertices, stride, vertex_count: self.part.vertex_count, corners: self.data.rays, count: self.ray_count }
+    }
+
+    /// How many of its first vertices are used by what is as fine as `error` or coarser.
+    pub fn needed(&self, error: f32) -> u32 {
+        match self.needs.partition_point(|n| n.0 > error) {
+            0 => self.part.vertex_count,
+            n => self.needs[n - 1].1,
+        }
     }
 
     pub fn bends(&self) -> bool {
@@ -105,7 +148,8 @@ impl Stock {
         let mut leafy = Vec::new();
         let (mut pieces, mut codes, mut cuts): (Vec<Vec3>, Vec<u32>, Vec<(usize, u32, u32)>) = Default::default();
         for part in m.parts() {
-            let (mut list, error) = for_rays(m, part, MOST_RAY_TRIANGLES);
+            let is_bent = part.skin_index != NONE_U32 || part.morph_count != 0;
+            let (mut list, error) = for_rays(m, part, if is_bent { MOST_BENT_RAY_TRIANGLES } else { MOST_RAY_TRIANGLES });
             let leaf = m.materials().get(part.material_index as usize).filter(|look| c.gpu.has_ray_query && !list.is_empty() && has_leaves(look));
             if leaf.is_some_and(|look| look.waxy >= 0.5) {
                 // Rays see leaves from both sides anyway.
@@ -138,12 +182,14 @@ impl Stock {
         }
         let most = leafy.iter().map(|l| l.2).chain(cuts.iter().map(|l| l.2)).map(|n| n * 3).max().unwrap_or(0);
         let counted: Vec<u32> = (0..most).collect();
+        let blocks: Vec<Block> = m.parts().iter().flat_map(|part| clusters(m, part).chunks(64).map(block_of)).collect();
         let sizes = [
             bytes(m.vertices()), bytes(m.clusters()), bytes(&corners), bytes(m.triangles()),
             bytes(&rays), bytes(m.colors()), bytes(m.joints()), bytes(m.weights()), bytes(&small), bytes(&counted),
-            bytes(&pieces), bytes(&codes),
+            bytes(&pieces), bytes(&codes), bytes(&blocks),
         ];
-        let mut starts = [0u64; 12];
+        let mut first_block = 0;
+        let mut starts = [0u64; 13];
         let mut size = 0u64;
         for (start, bytes) in starts.iter_mut().zip(sizes) {
             *start = size.next_multiple_of(16);
@@ -163,6 +209,7 @@ impl Stock {
         room.write(starts[9], &counted);
         room.write(starts[10], &pieces);
         room.write(starts[11], &codes);
+        room.write(starts[12], &blocks);
         c.copy(&room, &buffer, 0);
         c.barrier(Commands::COPY, Commands::ALL);
         let at = |i: usize, first: u32, each: u64| if sizes[i] == 0 { 0 } else { buffer.address + starts[i] + first as u64 * each };
@@ -187,12 +234,14 @@ impl Stock {
                     _ => NONE_U32,
                 },
                 unit: 1.0,
+                blocks: at(12, first_block, 40),
                 is_sided: all.iter().all(|v| [v.uv.x, v.uv.y].iter().all(|u| *u == 0.0 || *u == 1.0)) as u32,
                 ..Default::default()
             };
+            first_block += part.cluster_count.div_ceil(64);
             let number = meshes.len();
             let data = MeshData { cut: cuts.iter().find(|l| l.0 == number).map_or(0, |l| at(11, l.1, 4)), ..data };
-            meshes.push(Mesh { data, part: *part, ray_count, structure: None, leaves: None, cut: None, joints: at(6, part.vertex_first, 8), weights: at(7, part.vertex_first, 8), sphere });
+            meshes.push(Mesh { data, part: *part, ray_count, structure: None, leaves: None, cut: None, joints: at(6, part.vertex_first, 8), weights: at(7, part.vertex_first, 8), sphere, needs: needs(m, part) });
         }
         if c.gpu.has_ray_query {
             let has_some = |mesh: &&mut Mesh| mesh.ray_count > 0;

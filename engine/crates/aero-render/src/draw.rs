@@ -1,8 +1,8 @@
 //! One frame, pass by pass.
 use crate::book::Book;
 use crate::cells::Cells;
-use crate::rays::Rays;
-use crate::camera::{cascades, jitter, view, Eye, CASCADES};
+use crate::rays::{BentPart, Rays};
+use crate::camera::{cascades, jitter, view, Eye, Sight, CASCADES};
 use crate::data::*;
 use crate::weather::Weather;
 use crate::effects::Effects;
@@ -407,6 +407,11 @@ impl Renderer {
         Some((most - least) * 0.5)
     }
 
+    /// Another number whenever images of materials arrived, changed or went.
+    pub(crate) fn image_changes(&self) -> u64 {
+        self.textures.changes
+    }
+
     /// Sets the GPU memory budget for streamed material textures in bytes.
     pub fn set_texture_budget(&mut self, bytes: u64) {
         self.textures.set_budget_bytes(bytes);
@@ -560,7 +565,7 @@ impl Renderer {
     }
 
     /// Adds what needs work in each picture: things that bend, play a clip or lie in pieces, and the ground.
-    fn add_lively(&mut self, c: &mut Commands, kept: &mut Kept, scene: &Scene, part: f32) -> Result<()> {
+    fn add_lively(&mut self, c: &mut Commands, kept: &mut Kept, scene: &Scene, part: f32, sight: &Sight) -> Result<()> {
         for index in kept.lively() {
             let Some(item) = scene.things.get(index) else { continue };
             let broken = self.library.with_broken(item.entity, |b| (b.shape.clone(), b.pieces(part).collect::<Vec<_>>()));
@@ -642,8 +647,8 @@ impl Renderer {
                 }
                 let own = mesh.part.material_index;
                 let (mesh_number, bent) = if mesh.bends() {
-                    let (data, is_new) = self.bends.add(c, &self.stocks[name], number, item.entity, &self.poses[0])?;
-                    (kept.push_mesh(data), Some((data.vertices, is_new)))
+                    let (data, is_new) = self.bends.add(c, &self.stocks[name], number, item.entity, &self.poses[0], &matrix, sight)?;
+                    (kept.push_mesh(data), Some(BentPart { vertices: data.vertices, is_new, is_loose: broken.is_some() }))
                 } else {
                     (kept.mesh(shape, number), None)
                 };
@@ -672,7 +677,11 @@ impl Renderer {
 
         // What there is to draw.
         kept.follow(self, scene, part, targets.frames == 0);
-        self.add_lively(c, kept, scene, part)?;
+        let seen = view(matrix, matrix, eye.place.position, eye.camera.flat == 0.0, eye.detail(size));
+        // With rays, no shadows are drawn.
+        let texel = (!c.gpu.has_ray_query).then(|| cascades(eye, Vec3::Y)[0].2);
+        let sight = Sight { eye: seen.eye, detail: seen.detail, is_flat: seen.is_flat != 0, near: eye.camera.near, planes: std::array::from_fn(|i| seen.planes[i]), texel };
+        self.add_lively(c, kept, scene, part, &sight)?;
         let library = self.library.clone();
         self.letters.use_game_dir(c, library.folder().as_deref())?;
         let (squares, whose, ground_kind, ground_height) = library.ground(|plan| {

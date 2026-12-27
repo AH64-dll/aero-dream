@@ -133,6 +133,8 @@ pub(crate) struct Kept {
     plants: BTreeMap<(&'static str, u32), u32>,
     /// Materials with images, which may still be loading.
     pictured: Vec<u32>,
+    /// `changes` of the images when all of those were asked for, and who is next to ask anyway.
+    asked: (u64, usize),
     /// The first of the ground's materials.
     first_look: Option<u32>,
     /// When its last picture was, for leaves in the wind.
@@ -607,9 +609,18 @@ impl Kept {
     }
 
     /// Asks again for materials with images. They change when an image has arrived, and asking keeps the image.
+    /// If no image did, a few of them ask in turn: their files may be there now.
     pub fn refresh(&mut self, r: &mut Renderer, scene: &Scene) {
         let list = std::mem::take(&mut self.pictured);
-        for number in &list {
+        let changes = r.image_changes();
+        let some = if r.waits || self.asked.0 != changes {
+            0..list.len()
+        } else {
+            let first = if self.asked.1 < list.len() { self.asked.1 } else { 0 };
+            first..(first + list.len().div_ceil(16)).min(list.len())
+        };
+        self.asked = (changes, some.end);
+        for number in &list[some] {
             let source = self.sources[*number as usize];
             // Another one of the scene's materials may have the number of an old one.
             if (source.0 as usize) < scene.things.materials.len() {
@@ -778,7 +789,7 @@ impl Kept {
             c.barrier(Commands::COPY, Commands::RAYS);
             c.barrier(Commands::RAYS | Commands::COMPUTE | Commands::RASTER, Commands::RAYS);
             let mut scene = [(Geometry::Instances { data: self.rays.address(), count: count as u32 }, self.ray_scene.take())];
-            c.build(&mut scene, true)?;
+            c.build(&mut scene, aero_gpu::Build::Quick)?;
             (self.ray_scene, self.ray_count) = (scene[0].1, count);
             c.barrier(Commands::RAYS, Commands::COMPUTE | Commands::RASTER);
         }

@@ -1,9 +1,7 @@
 //! Cooks multi-material 25-bone procedural people with painted PBR streaming `ATEX` texture sets.
 use aero_assets::{
-    cook_full_model, encode_atex, CookedModelData, PictureFile, ATEX_FLAG_CUTOUT_ALPHA,
-    ATEX_FLAG_NORMAL, ATEX_FLAG_ORM, ATEX_FLAG_SRGB,
+    cook_full_model, cook_picture_set, CookedModelData, PictureFile,
 };
-use aero_codec::{generate_cutout_mip_chain, generate_mip_chain, MipKind, RgbaImage};
 use aero_jobs::Pool;
 use aero_math::{Affine, Vec3, Vec4};
 use aero_model::{AlphaMode, Material, Mesh, MeshData, Model, Node, Primitive, PrimitiveMode, SceneDef, Skin};
@@ -26,46 +24,19 @@ fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&part, path)
 }
 
-/// Writes one `PaintedTex` set `[albedo, normal, orm]` to `dir/<stem>-*.atex` (skips if already cached).
-fn store_tex(dir: &Path, stem: &str, tex: &PaintedTex) -> Result<[PictureFile; 4], String> {
-    let _ = std::fs::create_dir_all(dir);
-    let p_a = dir.join(format!("{stem}-c.atex"));
-    let p_n = dir.join(format!("{stem}-n.atex"));
-    let p_o = dir.join(format!("{stem}-s.atex"));
-    if !p_a.is_file() || !p_n.is_file() || !p_o.is_file() {
-        let img_a = RgbaImage { width: tex.width, height: tex.height, pixels: tex.albedo.clone() };
-        let mips_a = if tex.cutout {
-            generate_cutout_mip_chain(&img_a, 0.34)
-        } else {
-            generate_mip_chain(&img_a, MipKind::ColorSrgb)
-        };
-        let bytes_a: Vec<Vec<u8>> = mips_a.into_iter().map(|m| m.pixels).collect();
-        let flags_a = ATEX_FLAG_SRGB | if tex.cutout { ATEX_FLAG_CUTOUT_ALPHA } else { 0 };
-        let atex_a = encode_atex(tex.width, tex.height, None, flags_a, &bytes_a);
-        write_whole(&p_a, &atex_a).map_err(|e| format!("write {}: {e}", p_a.display()))?;
-
-        let img_n = RgbaImage { width: tex.width, height: tex.height, pixels: tex.normal.clone() };
-        let bytes_n: Vec<Vec<u8>> = generate_mip_chain(&img_n, MipKind::NormalMap)
-            .into_iter()
-            .map(|m| m.pixels)
-            .collect();
-        let atex_n = encode_atex(tex.width, tex.height, None, ATEX_FLAG_NORMAL, &bytes_n);
-        write_whole(&p_n, &atex_n).map_err(|e| format!("write {}: {e}", p_n.display()))?;
-
-        let img_o = RgbaImage { width: tex.width, height: tex.height, pixels: tex.orm.clone() };
-        let bytes_o: Vec<Vec<u8>> = generate_mip_chain(&img_o, MipKind::Linear)
-            .into_iter()
-            .map(|m| m.pixels)
-            .collect();
-        let atex_o = encode_atex(tex.width, tex.height, None, ATEX_FLAG_ORM, &bytes_o);
-        write_whole(&p_o, &atex_o).map_err(|e| format!("write {}: {e}", p_o.display()))?;
+/// The files of a material's pictures. They are painted if they aren't there yet.
+pub(super) fn kept_pictures(dir: &Path, stem: &str, pool: &Pool, paint: impl FnOnce() -> PaintedTex) -> Result<[PictureFile; 4], String> {
+    let files = ["c", "n", "s"].map(|kind| dir.join(format!("{stem}-{kind}.atex")));
+    if !files.iter().all(|f| f.is_file()) {
+        let _ = std::fs::create_dir_all(dir);
+        let tex = paint();
+        let made = cook_picture_set(tex.width, tex.height, [tex.albedo, tex.normal, tex.orm], tex.cutout.then_some(0.34), pool).map_err(|e| e.to_string())?;
+        for (file, bytes) in files.iter().zip(&made) {
+            write_whole(file, bytes).map_err(|e| format!("write {}: {e}", file.display()))?;
+        }
     }
-    Ok([
-        PictureFile::Ready(p_a),
-        PictureFile::Ready(p_n),
-        PictureFile::Ready(p_o),
-        PictureFile::None,
-    ])
+    let [color, normal, surface] = files.map(PictureFile::Ready);
+    Ok([color, normal, surface, PictureFile::None])
 }
 
 /// Builds the PBR material descriptor matching one `PMAT_*` slot (textures drive exact color/rough/metal).
@@ -132,50 +103,50 @@ fn pbr_material(pmat: u8) -> Material {
     m
 }
 
-/// Paints only the texture sets actually used by `used_pmats` and caches them in `cache_dir`.
-fn bake_used_textures(
-    spec: &HumanoidSpec,
-    used_pmats: &[u8],
-    cache_dir: &Path,
-    pool: &Pool,
-) -> Result<Vec<[PictureFile; 4]>, String> {
-    let tk = spec.texture_key();
-    let mut out = Vec::with_capacity(used_pmats.len());
-    for &pmat in used_pmats {
-        let stem = format!("p_{tk:016x}_m{pmat}");
-        // Avoid re-painting if all three `.atex` files already exist on disk.
-        let p_a = cache_dir.join(format!("{stem}-c.atex"));
-        let p_n = cache_dir.join(format!("{stem}-n.atex"));
-        let p_o = cache_dir.join(format!("{stem}-s.atex"));
-        if p_a.is_file() && p_n.is_file() && p_o.is_file() {
-            out.push([
-                PictureFile::Ready(p_a),
-                PictureFile::Ready(p_n),
-                PictureFile::Ready(p_o),
-                PictureFile::None,
-            ]);
-            continue;
-        }
-        let tex = match pmat {
-            PMAT_HEAD => paint_head_with(spec, 1024, |rows, paint| pool.slices(rows, 16, |first, some| some.iter_mut().enumerate().for_each(|(i, row)| paint(first + i, row)))),
-            PMAT_EYE => paint_eye_texture(spec, 256),
-            PMAT_HAIR => paint_hair_texture(spec, 512),
-            PMAT_SKIN => paint_skin_texture(spec.skin_color, spec.seed.wrapping_add(11), 256),
-            PMAT_SHIRT => paint_fabric_texture(spec.shirt.unwrap_or(spec.skin_color), spec.shirt_fab, spec.seed.wrapping_add(23), 256),
-            PMAT_TROUSERS => paint_fabric_texture(spec.trousers.unwrap_or(spec.skin_color), spec.trousers_fab, spec.seed.wrapping_add(37), 256),
-            PMAT_SKIRT => paint_fabric_texture(spec.skirt.unwrap_or(spec.skin_color), spec.skirt_fab, spec.seed.wrapping_add(41), 256),
-            PMAT_COAT => paint_fabric_texture(spec.coat.unwrap_or(spec.skin_color), spec.coat_fab, spec.seed.wrapping_add(53), 256),
-            PMAT_CAPE => paint_fabric_texture(spec.cape.unwrap_or(spec.skin_color), aero_shape::people::Fabric::Wool, spec.seed.wrapping_add(59), 256),
-            PMAT_LEATHER => paint_leather_texture(spec.belt.unwrap_or(spec.shoes), spec.seed.wrapping_add(67), 256),
-            PMAT_METAL => {
-                let col = spec.armour.or(spec.helmet).unwrap_or_else(|| aero_shape::people::spec::srgb_hex(0x9a, 0x9e, 0xa8));
-                paint_metal_texture(col, spec.seed.wrapping_add(89), 256)
+/// How many ways there are to weave one cloth or grow one head of hair. More would only fill the disk.
+const WAYS: u32 = 4;
+
+/// The pictures of all materials that this person uses. Only the face is their own: people share whatever is of the
+/// same stuff and colour.
+fn bake_used_textures(spec: &HumanoidSpec, used_pmats: &[u8], cache_dir: &Path, pool: &Pool) -> Result<Vec<[PictureFile; 4]>, String> {
+    let grey = || aero_shape::people::spec::srgb_hex(0x9a, 0x9e, 0xa8);
+    let own = HumanoidSpec { seed: spec.seed % WAYS, ..spec.clone() };
+    let skin = spec.skin_color;
+    used_pmats
+        .iter()
+        .map(|&pmat| {
+            if pmat == PMAT_HEAD {
+                let stem = format!("p_{:016x}_m{pmat}", spec.texture_key());
+                return kept_pictures(cache_dir, &stem, pool, || {
+                    paint_head_with(spec, 1024, |rows, paint| pool.slices(rows, 16, |first, some| some.iter_mut().enumerate().for_each(|(i, row)| paint(first + i, row))))
+                });
             }
-            _ => paint_skin_texture(spec.skin_color, spec.seed, 128),
-        };
-        out.push(store_tex(cache_dir, &stem, &tex)?);
-    }
-    Ok(out)
+            let (color, fabric) = match pmat {
+                PMAT_EYE => (spec.eye_color, None),
+                PMAT_HAIR => (spec.hair_color, None),
+                PMAT_SHIRT => (spec.shirt.unwrap_or(skin), Some(spec.shirt_fab)),
+                PMAT_TROUSERS => (spec.trousers.unwrap_or(skin), Some(spec.trousers_fab)),
+                PMAT_SKIRT => (spec.skirt.unwrap_or(skin), Some(spec.skirt_fab)),
+                PMAT_COAT => (spec.coat.unwrap_or(skin), Some(spec.coat_fab)),
+                PMAT_CAPE => (spec.cape.unwrap_or(skin), Some(aero_shape::people::Fabric::Wool)),
+                PMAT_LEATHER => (spec.belt.unwrap_or(spec.shoes), None),
+                PMAT_METAL => (spec.armour.or(spec.helmet).unwrap_or_else(grey), None),
+                _ => (skin, None),
+            };
+            let kind = if fabric.is_some() { PMAT_SHIRT } else { pmat };
+            let [r, g, b] = color.to_array().map(|c| (c.clamp(0.0, 1.0) * 1023.0).round() as u32);
+            // Raise the first number when anything is painted differently.
+            let stem = format!("p1_{kind}_{}_{r:x}_{g:x}_{b:x}_{}", fabric.map_or(9, |f| f as u32), own.seed);
+            kept_pictures(cache_dir, &stem, pool, || match (pmat, fabric) {
+                (_, Some(fabric)) => paint_fabric_texture(color, fabric, own.seed + 23, 256),
+                (PMAT_EYE, _) => paint_eye_texture(&own, 256),
+                (PMAT_HAIR, _) => paint_hair_texture(&own, 512),
+                (PMAT_LEATHER, _) => paint_leather_texture(color, own.seed + 67, 256),
+                (PMAT_METAL, _) => paint_metal_texture(color, own.seed + 89, 256),
+                _ => paint_skin_texture(color, own.seed + 11, 256),
+            })
+        })
+        .collect()
 }
 
 /// Splits a multi-material `SkinnedBody` into per-`PMAT_*` `aero_model::Model` primitives and cooks it.
@@ -262,11 +233,19 @@ pub(crate) fn cook_humanoid_with_textures(
         });
     }
 
-    // A root, then the bones of `aero_anim::humanoid_skeleton()`, then the knots of loose cloth.
-    let bone_count = body.bone_count as usize;
+    skinned(&mut model, "humanoid", primitives, body.bone_count as usize);
+    let parts = model.extract_parts().map_err(|e| e.message)?;
+    let cooked = cook_full_model(&model, &parts, &[], pool).map_err(|e| e.to_string())?;
+    let textures = bake_used_textures(spec, &used_pmats, cache_dir, pool)?;
+    Ok((cooked, textures))
+}
+
+/// Puts parts that hang on `bone_count` bones into a model.
+pub(super) fn skinned(model: &mut Model, name: &str, primitives: Vec<Primitive>, bone_count: usize) {
+    // A root, then the bones of its skeleton, then the knots of loose cloth.
     let mut nodes = Vec::with_capacity(bone_count + 1);
     nodes.push(Node {
-        name: "humanoid".into(),
+        name: name.into(),
         transform: Affine::IDENTITY,
         raw_matrix: None,
         children: (1..=bone_count).collect(),
@@ -291,20 +270,15 @@ pub(crate) fn cook_humanoid_with_textures(
         });
         skin_joints.push(b + 1);
     }
-    model.meshes.push(Mesh { name: "person".into(), primitives, morph_weights: Vec::new() });
+    model.meshes.push(Mesh { name: name.into(), primitives, morph_weights: Vec::new() });
     model.nodes = nodes;
     model.skins.push(Skin {
-        name: "humanoid_skin".into(),
+        name: name.into(),
         skeleton: Some(0),
         joints: skin_joints,
         inverse_bind_matrices: Vec::new(),
     });
     model.scenes.push(SceneDef { name: String::new(), roots: vec![0] });
-
-    let parts = model.extract_parts().map_err(|e| e.message)?;
-    let cooked = cook_full_model(&model, &parts, &[], pool).map_err(|e| e.to_string())?;
-    let textures = bake_used_textures(spec, &used_pmats, cache_dir, pool)?;
-    Ok((cooked, textures))
 }
 
 /// Resolves a writable cache directory for baked people `.atex` textures.

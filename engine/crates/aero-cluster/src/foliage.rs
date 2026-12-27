@@ -11,13 +11,13 @@ pub(crate) fn simplify_foliage_group(
 ) -> SimplifyOut {
     let mut new_verts = GroupNewVerts::default();
     if triangles.len() <= 2 {
-        return SimplifyOut { triangles: triangles.to_vec(), new_verts, error: 0.0 };
+        return SimplifyOut { triangles: triangles.to_vec(), new_verts, error: 0.0, pasts: Vec::new() };
     }
 
     // Group triangles into connected card components (by shared exact position place).
     let mut comps = find_card_components(triangles, attrs.places);
     if comps.len() <= 1 {
-        return SimplifyOut { triangles: triangles.to_vec(), new_verts, error: 0.0 };
+        return SimplifyOut { triangles: triangles.to_vec(), new_verts, error: 0.0, pasts: Vec::new() };
     }
 
     let mut total_area = 0.0f32;
@@ -59,7 +59,7 @@ pub(crate) fn simplify_foliage_group(
         }
     }
     if kept_comps.len() >= comps.len() {
-        return SimplifyOut { triangles: triangles.to_vec(), new_verts, error: 0.0 };
+        return SimplifyOut { triangles: triangles.to_vec(), new_verts, error: 0.0, pasts: Vec::new() };
     }
 
     // Widen surviving cards around their centroid to preserve total covered area.
@@ -121,7 +121,7 @@ pub(crate) fn simplify_foliage_group(
         }
     }
     let err = max_move.max(all_bb.half().length() * 0.05);
-    SimplifyOut { triangles: out_tris, new_verts, error: err }
+    SimplifyOut { triangles: out_tris, new_verts, error: err, pasts: Vec::new() }
 }
 
 fn find_card_components(triangles: &[[u32; 3]], places: &[u32]) -> Vec<Vec<usize>> {

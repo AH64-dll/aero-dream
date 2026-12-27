@@ -104,23 +104,24 @@ fn round7_kv_parsing_faces_hair_and_painted_textures() {
 }
 
 #[test]
-fn quadruped_dog_and_horse_build_valid_watertight_bodies() {
-    let dog_spec = match parse_body_spec("quadruped dog height 0.6 coat #853").unwrap() {
-        BodySpec::Quad(q) => q,
-        _ => panic!("expected quad"),
-    };
-    let horse_spec = match parse_body_spec("quadruped horse height 1.6 coat #532").unwrap() {
-        BodySpec::Quad(q) => q,
-        _ => panic!("expected quad"),
-    };
-    let dog = build_quadruped_body(&dog_spec, 1);
-    let horse = build_quadruped_body(&horse_spec, 1);
-    assert!(dog.mesh.tri_count() > 300);
-    assert!(horse.mesh.tri_count() > 300);
-    let d_min_y = dog.mesh.positions.iter().map(|p| p.y).fold(f32::MAX, f32::min);
-    let h_min_y = horse.mesh.positions.iter().map(|p| p.y).fold(f32::MAX, f32::min);
-    assert!(d_min_y.abs() < 0.04, "dog paws y={d_min_y}");
-    assert!(h_min_y.abs() < 0.06, "horse hooves y={h_min_y}");
+fn animals_are_closed_and_stand_on_their_feet() {
+    for words in ["quadruped dog height 0.6 coat #853", "horse height 1.6", "wolf", "kitten", "deer", "cow seed 3"] {
+        let BodySpec::Quad(spec) = parse_body_spec(words).unwrap() else { panic!("{words} is no animal") };
+        let body = build_quadruped_body(&spec, 1);
+        let (mesh, h) = (&body.mesh, spec.height);
+        let lowest = mesh.positions.iter().map(|p| p.y).fold(f32::MAX, f32::min);
+        assert!(lowest.abs() < 0.012 * h, "{words} stands at {lowest}");
+        let mut edges = BTreeMap::new();
+        // The backs of eyes are left out.
+        for (t, _) in mesh.indices.chunks_exact(3).zip(&body.part_ids).filter(|t| *t.1 != quadruped::EYE as u32) {
+            for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                *edges.entry((a.min(b), a.max(b))).or_insert(0) += if a < b { 1 } else { -1 };
+            }
+        }
+        assert!(edges.values().all(|n| *n == 0), "{words} has holes");
+        assert!(body.weights.iter().all(|w| (w.x + w.y + w.z + w.w - 1.0).abs() < 1e-3));
+        assert_eq!(body.part_ids.len() * 3, mesh.indices.len());
+    }
 }
 
 #[test]

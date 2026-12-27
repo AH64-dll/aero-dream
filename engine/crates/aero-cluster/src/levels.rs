@@ -3,7 +3,7 @@ use crate::cut::{cut_group_triangles, ChunkOut};
 use crate::foliage::simplify_foliage_group;
 use crate::simplify::simplify_group;
 use crate::loose::snap_group;
-use crate::simplify_math::{GroupAttrs, GroupNewVerts, SimplifyOut};
+use crate::simplify_math::{GroupAttrs, GroupNewVerts, Past, Pasts, SimplifyOut};
 use crate::types::Cut;
 use aero_jobs::Pool;
 use aero_math::{Aabb, Vec2, Vec3, Vec4};
@@ -45,6 +45,7 @@ struct GroupResult {
     new_verts: GroupNewVerts,
     chunk: ChunkOut,
     own_tris: Vec<Vec<[u32; 3]>>,
+    pasts: Vec<(u32, Past)>,
 }
 
 /// Builds coarser cluster levels until groups stop shrinking; returns total level count.
@@ -60,8 +61,13 @@ pub(crate) fn add_levels(work: &mut WorkMesh, cut: &mut Cut, pool: &Pool) -> u32
 
     let mut active: Vec<usize> = (0..own.len()).collect();
     let mut levels = 1u32;
+    let mut pasts = Pasts::default();
     let mut user: Vec<u32> = Vec::new();
     let mut stays: Vec<bool> = Vec::new();
+
+    // How wrong a group may get, in lengths of its new edges. Where nearly everything is a border, a few corners would
+    // have to go far, and all that is coarser would inherit that. Such groups wait for other neighbours instead.
+    let mut patience = 0.5f32;
 
     while active.len() > 1 {
         let groups = build_groups(&active, &own, &work.places, &cut.cluster_materials);
@@ -99,6 +105,7 @@ pub(crate) fn add_levels(work: &mut WorkMesh, cut: &mut Cut, pool: &Pool) -> u32
         let mats_ref = &cut.cluster_materials;
         let stays_ref = &stays;
         let work_ref = &*work;
+        let pasts_ref = &pasts;
 
         // Reserve deterministic placeholder base offsets inside each group using a high bit marker.
         const NEW_BASE: u32 = 0x8000_0000;
@@ -117,6 +124,7 @@ pub(crate) fn add_levels(work: &mut WorkMesh, cut: &mut Cut, pool: &Pool) -> u32
                     materials: Vec::new(),
                 },
                 own_tris: Vec::new(),
+                pasts: Vec::new(),
             })
             .collect();
 
@@ -143,21 +151,22 @@ pub(crate) fn add_levels(work: &mut WorkMesh, cut: &mut Cut, pool: &Pool) -> u32
                 weights: &work_ref.weights,
                 is_seam: &work_ref.is_seam,
                 places: &work_ref.places,
+                pasts: pasts_ref,
             };
             let is_enough = |s: &SimplifyOut| s.triangles.len() * 10 <= tris.len() * 9;
             let half = tris.len() / 2;
+            let at = |v: u32| work_ref.positions[v as usize];
+            let area: f32 = tris.iter().map(|t| (at(t[1]) - at(t[0])).cross(at(t[2]) - at(t[0])).length() * 0.5).sum();
+            let limit = patience * (area / half.max(1) as f32).sqrt();
             let mut simp = if work_ref.is_foliage {
                 simplify_foliage_group(&tris, &attrs, NEW_BASE)
             } else {
-                simplify_group(&tris, half, &attrs, stays_ref, NEW_BASE, false)
+                simplify_group(&tris, half, &attrs, stays_ref, NEW_BASE, limit)
             };
             if !work_ref.is_foliage && !is_enough(&simp) {
-                simp = simplify_group(&tris, half, &attrs, stays_ref, NEW_BASE, true);
-                if !is_enough(&simp) {
-                    simp = snap_group(&tris, half, &attrs, stays_ref);
-                }
+                simp = snap_group(&tris, half, &attrs, stays_ref);
             }
-            if !is_enough(&simp) {
+            if !is_enough(&simp) || (!work_ref.is_foliage && simp.error > limit) {
                 res.kept = true;
                 return;
             }
@@ -171,9 +180,6 @@ pub(crate) fn add_levels(work: &mut WorkMesh, cut: &mut Cut, pool: &Pool) -> u32
             let around = join_spheres(&spheres);
             let pos_slice: &[Vec3] = &simp.new_verts.positions;
             let mut local_tris = simp.triangles;
-            let mut local_remap = Vec::new();
-            let mut stamp = Vec::new();
-            let mut stamp_gen = 1u32;
             if simp.new_verts.positions.is_empty() {
                 cut_group_triangles(
                     &work_ref.positions,
@@ -182,9 +188,6 @@ pub(crate) fn add_levels(work: &mut WorkMesh, cut: &mut Cut, pool: &Pool) -> u32
                     work_ref.cone_works,
                     around,
                     err,
-                    &mut local_remap,
-                    &mut stamp,
-                    &mut stamp_gen,
                     &mut res.chunk,
                 );
             } else {
@@ -216,9 +219,6 @@ pub(crate) fn add_levels(work: &mut WorkMesh, cut: &mut Cut, pool: &Pool) -> u32
                     work_ref.cone_works,
                     around,
                     err,
-                    &mut local_remap,
-                    &mut stamp,
-                    &mut stamp_gen,
                     &mut res.chunk,
                 );
                 // Restore original/NEW_BASE ids into `chunk.corners`.
@@ -242,6 +242,7 @@ pub(crate) fn add_levels(work: &mut WorkMesh, cut: &mut Cut, pool: &Pool) -> u32
             res.around = around;
             res.error = err;
             res.new_verts = simp.new_verts;
+            res.pasts = simp.pasts;
         });
 
         // Merge group results deterministically in index order.
@@ -279,6 +280,10 @@ pub(crate) fn add_levels(work: &mut WorkMesh, cut: &mut Cut, pool: &Pool) -> u32
                     work.weights.extend_from_slice(&res.new_verts.weights);
                 }
             }
+            for (place, past) in &res.pasts {
+                let place = if *place >= NEW_BASE { v_base + (*place - NEW_BASE) } else { *place };
+                pasts.add(place, work.positions[place as usize], past);
+            }
             let c_base = cut.corners.len() as u32;
             let t_base = cut.triangles.len() as u32;
             let cl_base = cut.clusters.len();
@@ -313,7 +318,10 @@ pub(crate) fn add_levels(work: &mut WorkMesh, cut: &mut Cut, pool: &Pool) -> u32
         }
         // Whatever merged has a tenth fewer triangles, so this ends even if the number of clusters stays for a while.
         if !any_merged {
-            break;
+            if patience > 1e6 {
+                break;
+            }
+            patience *= 4.0;
         }
     }
     levels

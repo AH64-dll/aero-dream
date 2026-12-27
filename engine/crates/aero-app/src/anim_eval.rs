@@ -3,7 +3,7 @@ use crate::anim_rig::RigData;
 use aero_anim::hands::{lay_hand, lean_over, Hand, Touch};
 use aero_anim::worn::{Hang, Weather, Worn};
 use aero_anim::{
-    blend_three, crossfade, evaluate_humanoid, evaluate_quadruped, Figure, Finder, HumanoidGait, Pose,
+    blend_three, crossfade, evaluate_humanoid, Figure, Finder, HumanoidGait, Pose,
     QuadrupedGait, SpringBoneChain, Want,
 };
 use aero_math::{Affine, Quat, Vec3};
@@ -12,7 +12,7 @@ use aero_world::{Entity, Text, Value, World};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-const STATE_MAGIC: &[u8; 4] = b"AAN6";
+const STATE_MAGIC: &[u8; 4] = b"AAN7";
 
 pub(crate) struct Job {
     pub entity: Entity,
@@ -340,8 +340,8 @@ pub(crate) fn eval_base_pose(job: &Job, figure: &mut Option<Figure>, ws: &mut Wo
     let skel = &rig.skeleton;
     ws.fit(skel.joint_count(), skel.morph_count());
     ws.out.reset_from(&skel.rest_soa);
-    if let Some(qg) = &job.quad_gait {
-        evaluate_quadruped(skel, qg, &mut ws.out);
+    if let (Some(gait), Some(quad)) = (&job.quad_gait, &rig.quad) {
+        quad.evaluate(skel, gait, &mut ws.model, &mut ws.out);
     } else if let Some(loco) = &job.loco {
         if rig.is_humanoid {
             evaluate_humanoid(skel, &loco.gait, &mut ws.out);
@@ -469,9 +469,18 @@ pub(crate) fn commit_animator(world: &mut World, entity: Entity, a: &Animator, n
     }
 }
 
+/// Where somebody looked in the last tick.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Heading {
+    pub generation: u32,
+    pub yaw: f32,
+    /// How an animal goes, without jerks: forward, to the side, turning, and how much it is in the air.
+    pub pace: [f32; 4],
+}
+
 pub(crate) fn encode_state(
     last_pos: &BTreeMap<u32, (u32, Vec3)>,
-    last_yaw: &BTreeMap<u32, (u32, f32)>,
+    last_yaw: &BTreeMap<u32, Heading>,
     springs: &BTreeMap<u32, (u32, String, SpringBoneChain)>,
     figures: &BTreeMap<u32, (u32, Text, Figure)>,
     hangs: &BTreeMap<u32, (u32, Hang)>,
@@ -484,10 +493,10 @@ pub(crate) fn encode_state(
         for v in [p.x, p.y, p.z] { b.extend_from_slice(&v.to_le_bytes()); }
     }
     b.extend_from_slice(&(last_yaw.len() as u32).to_le_bytes());
-    for (&idx, &(gen, y)) in last_yaw {
+    for (&idx, h) in last_yaw {
         b.extend_from_slice(&idx.to_le_bytes());
-        b.extend_from_slice(&gen.to_le_bytes());
-        b.extend_from_slice(&y.to_le_bytes());
+        b.extend_from_slice(&h.generation.to_le_bytes());
+        for v in [h.yaw, h.pace[0], h.pace[1], h.pace[2], h.pace[3]] { b.extend_from_slice(&v.to_le_bytes()); }
     }
     b.extend_from_slice(&(springs.len() as u32).to_le_bytes());
     for (&idx, (gen, key, chain)) in springs {
@@ -520,7 +529,7 @@ pub(crate) fn encode_state(
 pub(crate) fn decode_state(
     bytes: &[u8],
     last_pos: &mut BTreeMap<u32, (u32, Vec3)>,
-    last_yaw: &mut BTreeMap<u32, (u32, f32)>,
+    last_yaw: &mut BTreeMap<u32, Heading>,
     saved_springs: &mut BTreeMap<u32, (u32, Vec<Vec3>, Vec<Vec3>)>,
     figures: &mut BTreeMap<u32, (u32, Text, Figure)>,
     hangs: &mut BTreeMap<u32, (u32, Hang)>,
@@ -546,8 +555,9 @@ pub(crate) fn decode_state(
     let ny = r_u32(&mut at)?;
     if ny > 100_000 { return Err("too many saved animation yaws".into()); }
     for _ in 0..ny {
-        let (idx, gen, y) = (r_u32(&mut at)?, r_u32(&mut at)?, r_f32(&mut at)?);
-        last_yaw.insert(idx, (gen, y));
+        let (idx, generation, yaw) = (r_u32(&mut at)?, r_u32(&mut at)?, r_f32(&mut at)?);
+        let pace = [r_f32(&mut at)?, r_f32(&mut at)?, r_f32(&mut at)?, r_f32(&mut at)?];
+        last_yaw.insert(idx, Heading { generation, yaw, pace });
     }
     let ns = r_u32(&mut at)?;
     if ns > 100_000 { return Err("too many saved spring states".into()); }

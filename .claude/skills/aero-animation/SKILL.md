@@ -77,3 +77,22 @@ A person with `locomotion` moves by motion matching. The way of a pose, each tic
 - Loose cloth (`worn.rs` in aero-anim simulates, `worn.rs` in aero-shape sews): new garment = a `Cut` (surface over `u`, `t`), a net
   size, which limbs it `touches`, `stiff`/`air`/`along`, and a surface in `append_hanging`. Judge it running (`wish 3.5,0,0`, side
   view, 12 ticks apart), standing in wind, and as a ragdoll. A limb shows through: more `MARGIN` or thicker `limbs_of`, not more steps.
+
+## Animals
+
+- Bodies: `aero-shape/src/people/beasts.rs` has one table for each kind (rings along torso, neck, head, legs, in shares of the
+  height at the withers); `quadruped.rs` turns them into one surface (`surface_nets`), then paints it. Small things (ears,
+  eyelids, a cat's lips) are own fine patches that melt into the coarse skin: never make the whole grid finer for them.
+- New kind: a table, a `QuadKind` with colours in `spec.rs`, a `paint` arm, its size in `habits.rs` of aero-live.
+- Steps: `aero-anim/src/quadruped.rs`. Walk, trot and gallop follow from speed and leg length, each foot is held on the ground
+  below it (`below` comes from rays in `animation.rs`). Look at it as a strip from the side at 1, 4 and 11 m/s, and one jump
+  (`set me.walker.jump=4.5`, a speed).
+- `cargo run --release -p aero-shape --example beast_time horse cat` prints how long a body takes (a quarter second) and its triangles
+  (under 40,000).
+
+## Crowds
+
+- What bends costs: vertices (only those that its distance needs, `Sight::finest` in `camera.rs`, sorted by `coarse_first` when
+  cooked), and structures for rays (they follow their triangles 48 times before they are made anew, `rays.rs`).
+- A hundred different people: 5.5 ms on the RTX 4050 at 640x360 and 3.5 ms on the processor for a picture. More than that is a fault.
+- Cloth, skin, hair and eyes of the same colour share their pictures. Only a face is its own (4 MB on disk).
