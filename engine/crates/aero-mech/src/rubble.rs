@@ -511,6 +511,23 @@ impl Mechanics {
         }
     }
 
+    /// Something has other cells than before: it finds out anew what it stands on, and what stands on it holds on to
+    /// the closest of the new ones.
+    fn stand_again(&mut self, index: u32) {
+        self.find_ground(index);
+        let Some(below) = self.rubble.get(&index) else { return };
+        let (entity, cells): (Entity, Vec<Vec3>) = (below.entity, below.pattern.cells.iter().map(|c| below.to_world(c.at)).collect());
+        for above in self.rubble.values_mut() {
+            for i in 0..above.links.len() {
+                if above.links[i].below != entity { continue; }
+                let at = above.to_world(above.pattern.cells[above.links[i].cell as usize].at);
+                let far = |c: &usize| (cells[*c] - at).length_squared();
+                let closest = (0..cells.len()).min_by(|a, b| far(a).total_cmp(&far(b)));
+                above.links[i].below_cell = closest.unwrap_or(0) as u32;
+            }
+        }
+    }
+
     fn share_burdens(&mut self) {
         let gravity = self.last_gravity.abs();
         let mut order: Vec<(f32, u32)> = self.rubble.values()
@@ -619,9 +636,12 @@ impl Mechanics {
                         r.grounded = vec![false; cn];
                         r.burden = vec![0.0; cn];
                         r.impact = Some(loc);
+                        r.links.clear();
                         self.patterns.push(rad);
+                        self.stand_again(k.index);
                     }
                 }
+                let Some(r) = self.rubble.get(&k.index) else { continue };
                 (loc, (0..r.stands.len() as u32).collect::<Vec<_>>())
             } else if let Some(piece) = r.pieces.iter().find(|p| p.body == k.body) {
                 if piece.cells.len() < 2 { continue; }
@@ -633,6 +653,7 @@ impl Mechanics {
                     .filter(|c| r.stands[*c as usize]).collect();
                 (r.to_local(k.at), standing)
             };
+            let Some(r) = self.rubble.get_mut(&k.index) else { continue };
             let before = r.health.iter().filter(|h| **h > 0.0).count();
             let crack_k = if r.stuff.kind == PatternKind::Brick && cells.len() < r.stands.len() {
                 0.95

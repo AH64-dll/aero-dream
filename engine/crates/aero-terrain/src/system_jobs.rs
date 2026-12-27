@@ -6,6 +6,7 @@ use crate::plants::{
     PlantInstance,
 };
 use crate::splat::{looks_for_kind, MAX_MATERIALS};
+use crate::system::SolidSquare;
 use aero_jobs::Pool;
 use aero_math::Vec2;
 use aero_render::{GroundKey, GroundMesh, GroundSquare};
@@ -96,6 +97,27 @@ pub(crate) fn apply_from_base(
     finish(ground, base_wide, wide, edits, simple)
 }
 
+/// The heights that a square is going to have, without anything else: what stands there can't wait for a worker.
+pub(crate) fn heights_of(ground: &Terrain, key: GroundKey, edits: &[TerrainEdit]) -> SolidSquare {
+    let mut wide = based(ground, key, &Pool::new(1));
+    for e in edits.iter().filter(|e| e.affects_heights()) {
+        apply_edit_to_tile(&mut wide, e);
+    }
+    let tile = wide.cropped();
+    SolidSquare { key, stamp: stamp_of(&tile), tile: Arc::new(tile) }
+}
+
+fn based(ground: &Terrain, key: GroundKey, pool: &Pool) -> TerrainTile {
+    TerrainTile::generate_kind(
+        key.x, key.z, ground.size as usize, cell(ground, key.level),
+        MARGIN, TerrainKind::from_u32(ground.kind), ground.height, ground.seed, pool,
+    )
+}
+
+fn stamp_of(tile: &TerrainTile) -> u64 {
+    tile.heights.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, v| (h ^ v.to_bits() as u64).wrapping_mul(0x100_0000_01b3))
+}
+
 pub(crate) fn make(
     ground: &Terrain,
     key: GroundKey,
@@ -103,11 +125,7 @@ pub(crate) fn make(
     simple: bool,
     pool: &Pool,
 ) -> Kept {
-    let kind = TerrainKind::from_u32(ground.kind);
-    let base_wide = Arc::new(TerrainTile::generate_kind(
-        key.x, key.z, ground.size as usize, cell(ground, key.level),
-        MARGIN, kind, ground.height, ground.seed, pool,
-    ));
+    let base_wide = Arc::new(based(ground, key, pool));
     apply_from_base(ground, base_wide, edits, simple)
 }
 
@@ -152,9 +170,7 @@ fn finish(
         corner: tile.world_origin(), cell: tile.cell_size, size, heights: &heights, looks: &looks,
     };
     let mesh = Arc::new(GroundMesh::make(&square).unwrap_or_else(|why| unreachable!("{why}")));
-    let stamp = tile.heights.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
-        (h ^ v.to_bits() as u64).wrapping_mul(0x100_0000_01b3)
-    });
+    let stamp = stamp_of(&tile);
     Kept { base_wide, wide, tile, looks, plants, impostors, grass, stamp, mesh }
 }
 

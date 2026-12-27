@@ -15,10 +15,24 @@ fn srgb_to_linear(u: u8) -> f32 {
     if s <= 0.04045 { s / 12.92 } else { powf((s + 0.055) / 1.055, 2.4) }
 }
 
+/// The byte for some light. Pictures are large and powers slow, so it looks up from which light on each byte is the closest.
 fn linear_to_srgb(x: f32) -> u8 {
+    const STEPS: usize = 1024;
+    static TABLE: std::sync::OnceLock<([f32; 257], [u8; STEPS + 1])> = std::sync::OnceLock::new();
+    let (from, first) = TABLE.get_or_init(|| {
+        let from: [f32; 257] = std::array::from_fn(|k| {
+            let s = (k as f32 - 0.5) / 255.0;
+            if k == 256 { f32::MAX } else if s <= 0.04045 { s / 12.92 } else { powf((s + 0.055) / 1.055, 2.4) }
+        });
+        let below = |light: f32| from.iter().rposition(|f| *f <= light).unwrap_or(0) as u8;
+        (from, std::array::from_fn(|i| below((i as f32 / STEPS as f32) * (i as f32 / STEPS as f32) * 0.999_999)))
+    });
     let c = x.clamp(0.0, 1.0);
-    let s = if c <= 0.0031308 { c * 12.92 } else { 1.055 * powf(c, 1.0 / 2.4) - 0.055 };
-    (s * 255.0 + 0.5).floor().clamp(0.0, 255.0) as u8
+    let mut byte = first[(c.sqrt() * STEPS as f32) as usize];
+    while c >= from[byte as usize + 1] {
+        byte += 1;
+    }
+    byte
 }
 
 /// Generates a full mip chain down to `1x1` starting with a clone of `base`.
@@ -226,7 +240,7 @@ pub fn generate_normal_and_orm_mips(
                 let toksvig_var = ((1.0 - cl) / cl).min(1.0);
                 let base_a2 = a2_s / cnt;
                 let out_a2 = (base_a2 + toksvig_var).clamp(0.0, 1.0);
-                let out_r = powf(out_a2, 0.25);
+                let out_r = out_a2.sqrt().sqrt();
 
                 let oi = (y * nw + x) * 4;
                 n_px[oi] = ((nx * 0.5 + 0.5) * 255.0 + 0.5).floor().clamp(0.0, 255.0) as u8;
@@ -431,6 +445,19 @@ mod tests {
         for (lvl, m) in chain.iter().enumerate().take(chain.len().saturating_sub(2)) {
             let c = alpha_coverage(m, 0.5);
             assert!((c - c0).abs() <= 0.06, "mip {lvl} coverage drifted: {c} vs {c0}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod light_tests {
+    #[test]
+    fn looked_up_bytes_are_the_calculated_ones() {
+        for i in 0..=100_000 {
+            let c = i as f32 / 100_000.0;
+            let s = if c <= 0.0031308 { c * 12.92 } else { 1.055 * aero_math::powf(c, 1.0 / 2.4) - 0.055 };
+            let exact = s * 255.0;
+            assert!((super::linear_to_srgb(c) as f32 - exact).abs() <= 0.501, "{c}");
         }
     }
 }

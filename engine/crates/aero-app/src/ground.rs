@@ -80,7 +80,7 @@ impl Ground {
         let sq_changed = squares.len() != solid.squares.len()
             || squares.iter().zip(&solid.squares).any(|(a, b)| a.key != b.key || a.stamp != b.stamp);
         solid.entity = self.terrain.entity;
-        if sq_changed || edits_changed {
+        if sq_changed || edits_changed || solid.plants.len() != self.terrain.whole_squares() {
             solid.plants = self.terrain.solid_plants().map(|(key, stamp, all)| {
                 ([key.x, key.z], stamp, all.iter().map(|t| SolidProp::new(t.position, t.radius, t.height, t.is_tree)).collect())
             }).collect();

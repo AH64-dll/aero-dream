@@ -12,7 +12,7 @@ use crate::plants::{
 };
 use crate::splat::{looks_for_kind, material_name};
 use crate::system_jobs::{
-    apply_from_base, cell, collect_earth_rows, dirty_boxes, hits_box, make, next_order, side,
+    apply_from_base, cell, collect_earth_rows, dirty_boxes, heights_of, hits_box, make, next_order, side,
     spawn_workers, table_versions, Done, EarthRow, Job, Kept,
 };
 use aero_game::{Around, Said, System};
@@ -56,11 +56,13 @@ pub struct TerrainSystem {
     pub entity: Entity,
     kept: BTreeMap<GroundKey, Kept>,
     waiting: BTreeSet<GroundKey>,
+    /// The heights of solid squares that a worker still has to finish.
+    early: BTreeMap<GroundKey, SolidSquare>,
     applied_rows: Vec<EarthRow>,
     edits: Arc<Vec<TerrainEdit>>,
     edit_stamp: u64,
     last_versions: Option<(u64, u64)>,
-    solid: Vec<GroundKey>,
+    pub(crate) solid: Vec<GroundKey>,
     seen: Vec<GroundKey>,
     wanted: Vec<GroundKey>,
     seen_from: Option<[i32; 2]>,
@@ -80,6 +82,7 @@ impl Default for TerrainSystem {
             entity: Entity::NONE,
             kept: BTreeMap::new(),
             waiting: BTreeSet::new(),
+            early: BTreeMap::new(),
             applied_rows: Vec::new(),
             edits: Default::default(),
             edit_stamp: 0,
@@ -102,7 +105,8 @@ impl TerrainSystem {
 
     pub fn solid(&self) -> impl Iterator<Item = SolidSquare> + '_ {
         self.solid.iter().filter_map(|key| {
-            self.kept.get(key).map(|k| SolidSquare { key: *key, stamp: k.stamp, tile: k.tile.clone() })
+            let kept = self.kept.get(key).map(|k| SolidSquare { key: *key, stamp: k.stamp, tile: k.tile.clone() });
+            kept.or_else(|| self.early.get(key).cloned())
         })
     }
 
@@ -129,6 +133,11 @@ impl TerrainSystem {
 
     pub fn grass_patches(&self) -> impl Iterator<Item = &GrassPatch> + '_ {
         self.seen.iter().filter_map(|k| self.kept.get(k)).flat_map(|k| k.grass.iter())
+    }
+
+    /// How many solid squares a worker has finished, so that `solid_plants` knows them.
+    pub fn whole_squares(&self) -> usize {
+        self.solid.iter().filter(|k| self.kept.contains_key(k)).count()
     }
 
     /// The trees and boulders on each solid square, with the stamp of the square.
@@ -215,6 +224,7 @@ impl TerrainSystem {
             }
             return;
         }
+        self.early.clear();
         let mut stale_waiting = false;
         for key in &self.waiting {
             let sq = cell(&ground, key.level) * (ground.size - 1) as f32;
@@ -407,6 +417,7 @@ impl TerrainSystem {
 
     fn clear(&mut self) {
         self.kept.clear();
+        self.early.clear();
         self.waiting.clear();
         self.solid.clear();
         self.seen.clear();
@@ -433,6 +444,26 @@ impl TerrainSystem {
             self.is_whole &= self.kept.contains_key(&self.wanted[i]);
             self.order(self.wanted[i], ground);
         }
+    }
+
+    /// There is ground in the same tick wherever something stands, however long the workers take: nothing falls through,
+    /// and each run goes the same way.
+    fn hold(&mut self, ground: &Terrain, pool: &Pool) {
+        let (kept, solid) = (&self.kept, &self.solid);
+        self.early.retain(|key, _| !kept.contains_key(key) && solid.contains(key));
+        let missing: Vec<GroundKey> = solid.iter().filter(|k| !kept.contains_key(k) && !self.early.contains_key(k)).copied().collect();
+        if missing.is_empty() {
+            return;
+        }
+        let mut made: Vec<Option<SolidSquare>> = vec![None; missing.len()];
+        let edits = &self.edits;
+        pool.slices(&mut made, 1, |start, all| {
+            for (i, to) in all.iter_mut().enumerate() {
+                *to = Some(heights_of(ground, missing[start + i], edits));
+            }
+        });
+        self.early.extend(made.into_iter().flatten().map(|s| (s.key, s)));
+        self.version = self.version.wrapping_add(1);
     }
 
     /// Lets a worker make a square, unless it is there, on its way, or the in-flight queue is full.
@@ -479,8 +510,8 @@ impl System for TerrainSystem {
             self.solid = new_solid;
             self.version = self.version.wrapping_add(1);
         }
-        // Build missing solid squares on background workers so adding a land never stalls a live tick.
-        // Hidden runs (`catch_up`) wait for workers to finish before taking pictures or querying physics.
+        self.hold(&ground, around.pool);
+        // Workers make the rest of them, how they look and what grows there, so adding a land never stalls a live tick.
         for i in 0..self.solid.len() {
             self.order(self.solid[i], &ground);
         }

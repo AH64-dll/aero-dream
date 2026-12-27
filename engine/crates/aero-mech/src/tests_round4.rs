@@ -171,6 +171,7 @@ fn metal_bends_before_tearing_and_glass_cracks_from_impact() {
     for _ in 0..20 { m.step(&mut w, &pool, DT); w.end_tick(); }
     let glass_r = m.rubble.get(&pane.index).expect("glass rubble exists");
     assert!(glass_r.impact.is_some(), "glass should record radial impact point");
+    assert!(glass_r.links.iter().all(|l| (l.cell as usize) < glass_r.stands.len()) && (glass_r.is_open || !glass_r.links.is_empty() || glass_r.grounded.contains(&true)));
     assert!(loose_of(&w, pane) > 0, "glass should shatter from impact");
 }
 

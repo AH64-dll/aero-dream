@@ -114,6 +114,7 @@ impl Heightfield {
         let tri_count = indices.len() / 3;
         let inv_cs = 1.0 / self.cell_size;
         let inv_ch = 1.0 / self.cell_height;
+        let climb = (cfg.max_climb * inv_ch).floor().max(0.0) as i32;
         let max_x = self.origin_x + self.width as f32 * self.cell_size;
         let max_z = self.origin_z + self.depth as f32 * self.cell_size;
 
@@ -130,6 +131,11 @@ impl Heightfield {
             let normal = (b - a).cross(c - a).normalize();
             let walkable = normal.y.abs() >= walkable_ny && normal.y != 0.0;
             let area = areas.get(ti).copied().unwrap_or(0);
+            if !walkable {
+                // A hand's breadth of its own body, so that a wall along a line of cells counts for one side only.
+                self.wall([a, b, c].map(|p| p - normal * 0.01), area, climb);
+                continue;
+            }
             bmin.x = bmin.x.max(self.origin_x);
             bmax.x = bmax.x.min(max_x);
             bmin.z = bmin.z.max(self.origin_z);
@@ -145,14 +151,39 @@ impl Heightfield {
                     let cx = self.origin_x + (x as f32 + 0.5) * self.cell_size;
                     if let Some(y) = sample_tri_y(a, b, c, cx, cz) {
                         let iy = (y * inv_ch).round().clamp(-1e9, 1e9) as i32;
-                        self.add_span(x, z, Span { min_y: iy - 1, max_y: iy, area, walkable });
+                        self.add_span(x, z, Span { min_y: iy - 1, max_y: iy, area, walkable }, climb);
                     }
                 }
             }
         }
     }
 
-    fn add_span(&mut self, x: usize, z: usize, mut s: Span) {
+    /// What is steep is in every cell that it touches, however thin it is: nobody walks through a fence.
+    fn wall(&mut self, corners: [Vec3; 3], area: u8, climb: i32) {
+        let cs = self.cell_size;
+        let cell = |v: f32, origin: f32, most: usize| (((v - origin) / cs).floor().max(0.0) as usize).min(most - 1);
+        let whole = Cut::of(&corners);
+        let (least, most) = whole.bounds(2);
+        for z in cell(least, self.origin_z, self.depth)..=cell(most, self.origin_z, self.depth) {
+            let from = self.origin_z + z as f32 * cs;
+            let row = whole.between(2, from, from + cs);
+            if row.count == 0 { continue; }
+            let (least, most) = row.bounds(0);
+            for x in cell(least, self.origin_x, self.width)..=cell(most, self.origin_x, self.width) {
+                let from = self.origin_x + x as f32 * cs;
+                let part = row.between(0, from, from + cs);
+                if part.count == 0 { continue; }
+                let (low, high) = part.bounds(1);
+                let up = |v: f32| (v / self.cell_height).clamp(-1e9, 1e9);
+                let max_y = up(high).round() as i32;
+                let min_y = (up(low).round() as i32).min(max_y - 1);
+                self.add_span(x, z, Span { min_y, max_y, area, walkable: false }, climb);
+            }
+        }
+    }
+
+    /// `climb` is how much higher the side of something may be than where one walks: a step, and no wall.
+    fn add_span(&mut self, x: usize, z: usize, mut s: Span, climb: i32) {
         let col = &mut self.columns[z * self.width + x];
         let mut i = 0;
         while i < col.len() {
@@ -164,14 +195,16 @@ impl Heightfield {
                 return;
             } else {
                 s.min_y = s.min_y.min(cur.min_y);
-                if cur.max_y > s.max_y {
-                    s.max_y = cur.max_y;
-                    s.walkable = cur.walkable;
-                    s.area = cur.area;
-                } else if cur.max_y == s.max_y && cur.walkable {
-                    s.walkable = true;
+                let is_near = (cur.max_y - s.max_y).abs() <= climb;
+                if cur.walkable && (is_near || cur.max_y > s.max_y) && (!s.walkable || cur.max_y >= s.max_y) {
                     s.area = cur.area;
                 }
+                s.walkable = match cur.max_y.cmp(&s.max_y) {
+                    std::cmp::Ordering::Greater => cur.walkable || (s.walkable && is_near),
+                    std::cmp::Ordering::Less => s.walkable || (cur.walkable && is_near),
+                    std::cmp::Ordering::Equal => s.walkable || cur.walkable,
+                };
+                s.max_y = s.max_y.max(cur.max_y);
                 col.remove(i);
             }
         }
@@ -267,11 +300,13 @@ impl Heightfield {
         }
 
         // Erode spans closer than `agent_radius` to any ledge/wall (multi-floor aware).
-        let erode_cells = (cfg.agent_radius / cfg.cell_size).floor() as u16;
+        // The middle of a doorway or narrow stairs stays: who walks there touches a wall, and gets through.
+        let erode_cells = (cfg.agent_radius / cfg.cell_size).round() as u16;
         if erode_cells > 0 {
-            for s in &mut spans {
-                if s.dist < erode_cells {
-                    s.flags |= SPAN_ERODED;
+            for si in 0..spans.len() {
+                let near = spans[si].dist;
+                if near < erode_cells && (near == 0 || !is_narrow(&spans, si, erode_cells)) {
+                    spans[si].flags |= SPAN_ERODED;
                 }
             }
             for si in 0..spans.len() {
@@ -298,6 +333,59 @@ impl Heightfield {
         let max_x = self.origin_x + (self.width - pad) as f32 * self.cell_size;
         let max_z = self.origin_z + (self.depth - pad) as f32 * self.cell_size;
         Aabb { min: Vec3::new(min_x, -1000.0, min_z), max: Vec3::new(max_x, 1000.0, max_z) }
+    }
+}
+
+/// Whether there is an edge within `reach` cells on both sides, along x or along z.
+fn is_narrow(spans: &[CompactSpan], si: usize, reach: u16) -> bool {
+    let has_edge = |way: usize| {
+        let mut at = si;
+        (0..reach).any(|_| match spans[at].neighbors[way] {
+            NO_SPAN => true,
+            next => {
+                at = next as usize;
+                spans[at].dist == 0
+            }
+        })
+    };
+    (has_edge(0) && has_edge(2)) || (has_edge(1) && has_edge(3))
+}
+
+/// A triangle, or what is left of it between two lines.
+#[derive(Clone, Copy)]
+struct Cut {
+    points: [Vec3; 8],
+    count: usize,
+}
+
+impl Cut {
+    fn of(corners: &[Vec3; 3]) -> Cut {
+        let mut cut = Cut { points: [Vec3::ZERO; 8], count: 3 };
+        cut.points[..3].copy_from_slice(corners);
+        cut
+    }
+
+    fn bounds(&self, axis: usize) -> (f32, f32) {
+        self.points[..self.count].iter().fold((f32::MAX, f32::MIN), |(least, most), p| (least.min(p[axis]), most.max(p[axis])))
+    }
+
+    fn between(&self, axis: usize, from: f32, to: f32) -> Cut {
+        self.beyond(axis, from, 1.0).beyond(axis, -to, -1.0)
+    }
+
+    fn beyond(&self, axis: usize, line: f32, sign: f32) -> Cut {
+        let mut out = Cut { points: [Vec3::ZERO; 8], count: 0 };
+        for i in 0..self.count {
+            let (a, b) = (self.points[i], self.points[(i + 1) % self.count]);
+            let (da, db) = (a[axis] * sign - line, b[axis] * sign - line);
+            for p in [(da >= 0.0).then_some(a), ((da >= 0.0) != (db >= 0.0)).then(|| a + (b - a) * (da / (da - db)))].into_iter().flatten() {
+                if out.count < 8 {
+                    out.points[out.count] = p;
+                    out.count += 1;
+                }
+            }
+        }
+        out
     }
 }
 

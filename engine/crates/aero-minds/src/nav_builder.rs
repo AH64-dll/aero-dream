@@ -664,12 +664,14 @@ impl TileOutPtr {
 
 pub(crate) fn default_nav_config() -> NavConfig {
     NavConfig {
-        cell_size: 0.4,
+        // Fine enough for doors.
+        cell_size: 0.2,
         cell_height: 0.2,
         agent_height: 1.8,
-        agent_radius: 0.4,
+        agent_radius: 0.35,
         max_climb: 0.5,
-        tile_cells: 16,
+        tile_cells: 32,
+        min_region_area: 6,
         ..NavConfig::default()
     }
 }

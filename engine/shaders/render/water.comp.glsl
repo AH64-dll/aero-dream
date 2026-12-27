@@ -66,7 +66,9 @@ float intersect_water(Water w, vec3 from, vec3 way, float max_t, bool underwater
         if (!water_box_hit(w, w.low_y, w.surf_max + w.wave_amp, from, way, first, last) || first >= max_t) return -1.0;
         vec3 p = from + way * first;
         vec4 s = water_sample(w, p.xz);
-        if (first > 0.0 && s.y > WATER_FILM && p.y < s.x && p.y > s.x - s.y - 0.02) {
+        // Calm water is as high as its box: who comes in through the top doesn't come from the side.
+        bool from_above = p.y > w.surf_max + w.wave_amp - 0.002;
+        if (first > 0.0 && !from_above && s.y > WATER_FILM && p.y < s.x && p.y > s.x - s.y - 0.02) {
             is_side = true;
             return first;
         }

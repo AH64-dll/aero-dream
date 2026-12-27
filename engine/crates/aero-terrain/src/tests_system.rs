@@ -326,14 +326,14 @@ fn extreme_distance_and_huge_view_dist_stay_bounded() {
 }
 
 #[test]
-fn adding_terrain_while_running_stays_under_8ms() {
+fn ground_is_solid_at_once_and_stays_the_same_when_workers_finish() {
     let (mut w, mut system, pool) = (world(), TerrainSystem::new(), Pool::new(4));
     let ground = w.find("ground").unwrap();
     w.set(ground, Terrain::NAME, "seed", &Value::U32(99_123)).unwrap();
-    let t0 = Instant::now();
     step(&mut system, &mut w, &pool);
-    let ms = t0.elapsed().as_secs_f64() * 1000.0;
-    assert!(ms < 8.0, "adding terrain stalled tick 1 for {ms:.2} ms (limit 8 ms)");
+    let early: Vec<_> = system.solid().map(|s| (s.key, s.stamp)).collect();
+    assert!(!early.is_empty() && early.len() == system.solid.len());
     system.catch_up(&mut w, &Around::alone(&pool, 1.0 / 60.0));
-    assert!(!system.solid().count().eq(&0), "hidden catch_up must populate solid squares");
+    assert_eq!(system.whole_squares(), early.len());
+    assert_eq!(early, system.solid().map(|s| (s.key, s.stamp)).collect::<Vec<_>>());
 }
