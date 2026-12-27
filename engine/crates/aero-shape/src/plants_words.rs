@@ -6,7 +6,10 @@ use crate::primitives::icosphere;
 use aero_math::{cos, sin, Affine, Quat, Vec2, Vec3, Vec4, PI, TAU};
 
 /// Every kind of plant, how high it is if nobody says, and what it is.
-pub const PLANTS: [(&str, f32, &str); 14] = [
+pub const PLANTS: [(&str, f32, &str); 17] = [
+    ("spruce", 18.0, "dark and pointed, its branches hang"),
+    ("pine", 17.0, "bare trunk below, tufts of long needles on top"),
+    ("birch", 14.0, "white and slender, its twigs hang"),
     ("live_oak", 11.0, "wide old oak with long bent limbs, moss 0.7 hangs from it"),
     ("oak", 11.0, "upright oak"),
     ("cypress", 17.0, "swamp cypress with a wide foot, knees and moss"),
@@ -34,19 +37,19 @@ pub(crate) struct Wish {
 }
 
 /// Wood and the pictures of leaves of one plant.
-struct Growing {
-    wood: ShapeMesh,
-    leaves: ShapeMesh,
-    under: ShapeMesh,
-    moss: ShapeMesh,
-    rng: Rng,
+pub(crate) struct Growing {
+    pub wood: ShapeMesh,
+    pub leaves: ShapeMesh,
+    pub under: ShapeMesh,
+    pub moss: ShapeMesh,
+    pub rng: Rng,
 }
 
 /// Metres that a picture of bark covers.
-const BARK: f32 = 0.85;
+pub(crate) const BARK: f32 = 0.85;
 
 /// A round limb through these points, each with its thickness, closed at the end. `waves` bulges it out like roots do.
-fn limb(mesh: &mut ShapeMesh, points: &[(Vec3, f32)], sides: usize, waves: &dyn Fn(usize, f32) -> f32) {
+pub(crate) fn limb(mesh: &mut ShapeMesh, points: &[(Vec3, f32)], sides: usize, waves: &dyn Fn(usize, f32) -> f32) {
     let first = mesh.positions.len() as u32;
     let (mut u, mut v) = perp_basis((points[1].0 - points[0].0).normalize_or(Vec3::Y));
     // Whole pictures around it, about one for each metre.
@@ -88,13 +91,13 @@ fn limb(mesh: &mut ShapeMesh, points: &[(Vec3, f32)], sides: usize, waves: &dyn 
     }
 }
 
-fn round(_: usize, _: f32) -> f32 {
+pub(crate) fn round(_: usize, _: f32) -> f32 {
     1.0
 }
 
 /// A strip with a picture on it that follows `line`, seen from both sides. `across` says how wide it is and where to at each
 /// point, `u` which part of the picture it shows, from its lower edge to its upper one.
-fn strip(mesh: &mut ShapeMesh, line: &[Vec3], across: &dyn Fn(usize) -> Vec3, u: [f32; 2]) {
+pub(crate) fn strip(mesh: &mut ShapeMesh, line: &[Vec3], across: &dyn Fn(usize) -> Vec3, u: [f32; 2]) {
     let first = mesh.positions.len() as u32;
     let count = line.len();
     for (k, at) in line.iter().enumerate() {
@@ -118,7 +121,7 @@ fn strip(mesh: &mut ShapeMesh, line: &[Vec3], across: &dyn Fn(usize) -> Vec3, u:
 }
 
 /// A sheet of leaves that bends down a little towards its tip.
-fn spray(mesh: &mut ShapeMesh, from: Vec3, way: Vec3, wide: f32, long: f32, droop: f32, rng: &mut Rng) {
+pub(crate) fn spray(mesh: &mut ShapeMesh, from: Vec3, way: Vec3, wide: f32, long: f32, droop: f32, rng: &mut Rng) {
     let way = way.normalize_or(Vec3::Y);
     let roll = Vec3::new(rng.range(-0.5, 0.5), 1.0, rng.range(-0.5, 0.5));
     let side = way.cross(roll).normalize_or(Vec3::X) * wide;
@@ -127,13 +130,13 @@ fn spray(mesh: &mut ShapeMesh, from: Vec3, way: Vec3, wide: f32, long: f32, droo
 }
 
 impl Growing {
-    fn new(seed: u32, salt: u32) -> Growing {
+    pub fn new(seed: u32, salt: u32) -> Growing {
         let empty = ShapeMesh::new;
         Growing { wood: empty(), leaves: empty(), under: empty(), moss: empty(), rng: Rng(seed.wrapping_mul(0x9E37_79B9) ^ salt) }
     }
 
     /// A bunch of leaves around the end of a twig.
-    fn bunch(&mut self, at: Vec3, way: Vec3, size: f32, count: usize) {
+    pub fn bunch(&mut self, at: Vec3, way: Vec3, size: f32, count: usize) {
         let start = self.rng.range(0.0, TAU);
         for i in 0..count {
             let yaw = start + i as f32 / count as f32 * TAU + self.rng.range(-0.3, 0.3);
@@ -175,7 +178,7 @@ impl Growing {
     }
 
     /// A limb that goes `way`, wanders, and is drawn to `aim` (upwards or not) on its way.
-    fn wander(&mut self, from: Vec3, way: Vec3, long: f32, thick: f32, steps: usize, wild: f32, aim: Vec3) -> Vec<(Vec3, f32)> {
+    pub fn wander(&mut self, from: Vec3, way: Vec3, long: f32, thick: f32, steps: usize, wild: f32, aim: Vec3) -> Vec<(Vec3, f32)> {
         let mut out = vec![(from, thick)];
         let (mut at, mut way) = (from, way.normalize_or(Vec3::Y));
         for k in 1..=steps {
@@ -188,7 +191,7 @@ impl Growing {
         out
     }
 
-    fn done(mut self, center: Vec3, bark: &str, leaves: &str, tints: [&str; 2]) -> NamedShape {
+    pub fn done(mut self, center: Vec3, bark: &str, leaves: &str, tints: [&str; 2]) -> NamedShape {
         apply_crown_normals(&mut self.leaves, center, 0.35);
         apply_crown_normals(&mut self.under, center, 0.20);
         apply_crown_normals(&mut self.moss, center, 0.10);
@@ -197,6 +200,7 @@ impl Growing {
         push_part(&mut out, &self.under, "leaves_under", &format!("{} leaves={leaves}", tints[0]));
         push_part(&mut out, &self.leaves, "leaves", &format!("{} leaves={leaves}", tints[1]));
         push_part(&mut out, &self.moss, "moss", "leaves=moss sway 1.6 waxy 0.75");
+        crate::plants_shade::shade(&mut out, 0.5);
         out
     }
 }
@@ -529,6 +533,7 @@ fn log(w: &Wish) -> NamedShape {
 
 pub(crate) fn plant(kind: &str, w: &Wish) -> Option<NamedShape> {
     Some(match kind {
+        "spruce" | "pine" | "birch" => crate::plants_north::tree(kind, w)?.in_words(),
         "live_oak" => live_oak(w),
         "oak" => oak(w),
         "cypress" => cypress(w),

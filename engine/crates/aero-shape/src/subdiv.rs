@@ -95,6 +95,6 @@ fn subdiv_once(mesh: &ShapeMesh) -> ShapeMesh {
         new_idx.extend_from_slice(&[a, ab, ca, b, bc, ab, c, ca, bc, ab, bc, ca]);
     }
     ShapeMesh {
-        positions: new_pos, normals: Vec::new(), tangents: Vec::new(), uvs: Vec::new(), indices: new_idx,
+        positions: new_pos, normals: Vec::new(), tangents: Vec::new(), uvs: Vec::new(), indices: new_idx, shades: Vec::new(),
     }
 }

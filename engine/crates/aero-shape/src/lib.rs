@@ -20,6 +20,8 @@ pub mod mesh;
 pub mod people;
 pub mod plants;
 mod plants_extra;
+mod plants_north;
+mod plants_shade;
 mod plants_words;
 pub mod primitives;
 pub mod primitives_ext;

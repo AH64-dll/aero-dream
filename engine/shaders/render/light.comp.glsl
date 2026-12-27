@@ -188,6 +188,8 @@ void main() {
         float faces = smoothstep(-0.25, 0.1, dot(n, v));
         shine *= faces;
         Rich rich = rich_at(f, pixel);
+        // Other leaves are in the way of most of what a leaf would mirror.
+        if (rich.is_leaf) shine *= 0.3;
         bool is_rich = rich.coat + rich.fuzz + rich.waxy > 0.0;
 
         if ((dot(n, f.sun) > 0.0 || rich.waxy > 0.0) && f.sun.y > -0.05) {

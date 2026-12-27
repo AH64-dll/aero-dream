@@ -308,13 +308,13 @@ vec3 turn(vec4 rows[3], vec3 d) {
 }
 
 // What more than colour, normal and roughness a pixel's surface has. Only asked where some material has any of it.
-struct Rich { float coat; float coat_rough; float fuzz; float waxy; };
+struct Rich { float coat; float coat_rough; float fuzz; float waxy; bool is_leaf; };
 Rich rich_at(Frame f, ivec2 pixel) {
-    if ((f.flags & RICH) == 0u) return Rich(0.0, 0.0, 0.0, 0.0);
+    if ((f.flags & RICH) == 0u) return Rich(0.0, 0.0, 0.0, 0.0, false);
     uint owner = texelFetch(texture_ids[f.visible], pixel, 0).x;
-    if (owner == 0u) return Rich(0.0, 0.0, 0.0, 0.0);
+    if (owner == 0u) return Rich(0.0, 0.0, 0.0, 0.0, false);
     Material m = f.materials.at[f.instances.at[owner - 1u].material];
-    return Rich(m.coat, m.coat_rough, m.fuzz, m.waxy);
+    return Rich(m.coat, m.coat_rough, m.fuzz, m.waxy, m.waxy >= 0.5 && (m.flags & HOLES) != 0u);
 }
 // How rough the outermost layer is, which is the one that mirrors.
 float outer_rough(Rich rich, float rough) { return rich.coat > 0.0 ? rich.coat_rough : rough; }

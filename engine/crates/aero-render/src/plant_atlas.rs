@@ -7,7 +7,7 @@ use aero_codec::{generate_cutout_mip_chain, generate_mip_chain, MipKind, RgbaIma
 use aero_math::{cos, sin, TAU};
 use std::path::{Path, PathBuf};
 
-const ATLAS_VER: u32 = 7;
+const ATLAS_VER: u32 = 10;
 
 /// Raw CPU copy of the foliage atlas retained briefly to bake 8-direction tree impostor atlases.
 pub struct FoliagePixels {
@@ -122,8 +122,8 @@ pub fn build_foliage_pixels() -> (FoliagePixels, Vec<u8>, Vec<u8>) {
                 let xr = (x + 1).min(SLOT_W - 1);
                 let yu = y.saturating_sub(1);
                 let yd = (y + 1).min(SLOT_H - 1);
-                let gx = (canvas.height[y * SLOT_W + xr] - canvas.height[y * SLOT_W + xl]) * 2.4;
-                let gy = (canvas.height[yd * SLOT_W + x] - canvas.height[yu * SLOT_W + x]) * 2.4;
+                let gx = (canvas.height[y * SLOT_W + xr] - canvas.height[y * SLOT_W + xl]) * 4.5;
+                let gy = (canvas.height[yd * SLOT_W + x] - canvas.height[yu * SLOT_W + x]) * 4.5;
                 let len = (gx * gx + gy * gy + 1.0).sqrt();
                 let nx = (-gx / len * 127.5 + 127.5).clamp(0.0, 255.0) as u8;
                 let ny = (gy / len * 127.5 + 127.5).clamp(0.0, 255.0) as u8;

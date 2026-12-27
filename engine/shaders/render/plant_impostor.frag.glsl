@@ -48,7 +48,7 @@ void main() {
     float sun_back = pow(max(dot(n_world, -push.frame.sun), 0.0), 2.5) * max(push.frame.sun.y, 0.0);
     vec3 backlit = col * push.frame.sun_color * (0.34 * sun_back);
     out_color = vec4(sqrt(col), 0.0);
-    out_normal = vec4(n_world, 0.80);
+    out_normal = vec4(n_world, 0.97);
     out_motion = vec4(in_motion, 0.04, 0.0);
     out_glow = vec4(backlit, 0.80);
 }

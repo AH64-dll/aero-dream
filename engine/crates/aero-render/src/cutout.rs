@@ -94,7 +94,7 @@ fn join(solid: &[bool], times: u32, path: u32, depth: u32, out: &mut Vec<u32>) {
 /// A third of the light goes through leaves. That a third of them isn't there looks the same under a tree. Matches
 /// `lets_light_by` in trace.glsl.
 fn is_left_out(triangle: usize) -> bool {
-    let seed = (triangle as u32 >> 1).wrapping_mul(2654435761);
+    let seed = (triangle as u32).wrapping_mul(2654435761);
     (seed ^ seed >> 15) % 100 < 36
 }
 

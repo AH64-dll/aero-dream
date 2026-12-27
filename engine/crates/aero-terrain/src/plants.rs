@@ -160,9 +160,9 @@ pub struct GrassPatch {
     pub max_y: f32,
     pub density: f32,
     pub seed: u32,
-    pub heights: [f32; 25],
+    pub heights: [f32; 81],
     /// Packed 5x5 road/path weights (`0..=255`) so grass shortens and clears smoothly along paths.
-    pub path_mask: [u32; 7],
+    pub path_mask: [u32; 21],
 }
 
 #[inline(always)]
@@ -522,44 +522,46 @@ pub fn build_grass_patches(
     }
     let origin = tile.world_origin();
     let span = tile.tile_span();
-    let patch_span = 10.0f32;
+    // Eight squares along each side, whose corners are corners of the ground, so that blades stand right on it.
+    let patch_span = 8.0 * tile.cell_size * (1.0 / tile.cell_size).round().max(1.0);
     let nx = (span / patch_span).ceil() as usize;
     let mut out = Vec::with_capacity(nx * nx);
     for pz in 0..nx {
         for px in 0..nx {
-            let (lx0, lz0) = (px as f32 * patch_span, pz as f32 * patch_span);
-            let (w, h) = ((span - lx0).min(patch_span), (span - lz0).min(patch_span));
-            if w < 1.0 || h < 1.0 { continue; }
+            let (lx0, lz0) = ((px as f32 * patch_span).min(span - patch_span).max(0.0), (pz as f32 * patch_span).min(span - patch_span).max(0.0));
+            let (w, h) = (patch_span, patch_span);
             let (cx, cz) = (origin.x + lx0 + w * 0.5, origin.z + lz0 + h * 0.5);
             if cleared_at(cx, cz, edits) { continue; }
             let (mut sum_g, mut samples, mut min_y, mut max_y) = (0.0f32, 0.0f32, f32::MAX, f32::MIN);
-            let mut heights = [0.0f32; 25];
-            let mut path_mask = [0u32; 7];
-            for j in 0..=4 {
-                for i in 0..=4 {
-                    let (sx, sz) = (lx0 + w * (i as f32 * 0.25), lz0 + h * (j as f32 * 0.25));
+            let mut heights = [0.0f32; 81];
+            let mut path_mask = [0u32; 21];
+            for j in 0..=8 {
+                for i in 0..=8 {
+                    let (sx, sz) = (lx0 + w * (i as f32 * 0.125), lz0 + h * (j as f32 * 0.125));
                     let y = tile.height_at_local(sx, sz);
-                    let k = j * 5 + i;
+                    let k = j * 9 + i;
                     heights[k] = y;
                     min_y = min_y.min(y);
                     max_y = max_y.max(y);
                     let lk = sample_look(looks, tile, sx, sz);
                     sum_g += lk[MAT_GRASS as usize] as f32 / 255.0;
-                    let pw = (lk[MAT_ROAD as usize] as u32).max(lk[MAT_ROCK as usize] as u32 * 3 / 4).min(255);
+                    // Whatever is no meadow.
+                    let pw = 255 - lk[MAT_GRASS as usize] as u32;
                     path_mask[k >> 2] |= pw << ((k & 3) * 8);
                     samples += 1.0;
                 }
             }
-            let mut density = sum_g / samples.max(1.0);
+            // Where half of it is grass, blades already stand close.
+            let mut density = (sum_g / samples.max(1.0) * 1.6).min(1.0);
             for e in edits {
                 if let TerrainEdit::PlantArea { center, radius, kind: 7 } = *e {
                     let (dx, dz) = (cx - center.x, cz - center.y);
-                    if dx * dx + dz * dz <= (radius + patch_span * 0.5).powi(2) { density = density.max(0.95); }
+                    if dx * dx + dz * dz <= (radius + patch_span * 0.5).powi(2) { density = density.max(0.95); path_mask = [0; 21]; }
                 }
             }
             if density < 0.08 { continue; }
             let pseed = hash3(seed, 777, (cx / patch_span).floor() as i32, (cz / patch_span).floor() as i32);
-            out.push(GrassPatch { corner: Vec2::new(origin.x + lx0, origin.z + lz0), span: w.max(h), min_y, max_y: max_y + 0.75, density: density.clamp(0.0, 1.0), seed: pseed, heights, path_mask });
+            out.push(GrassPatch { corner: Vec2::new(origin.x + lx0, origin.z + lz0), span: patch_span, min_y, max_y: max_y + 0.75, density: density.clamp(0.0, 1.0), seed: pseed, heights, path_mask });
         }
     }
     out

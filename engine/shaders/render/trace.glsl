@@ -33,7 +33,7 @@ bool is_solid(Frame f, uint number, uint triangle, vec2 where, bool sees_glass) 
 // nothing, and doesn't flicker.
 bool lets_light_by(Frame f, uint number, uint triangle) {
     Material m = f.materials.at[f.instances.at[number].material];
-    uint seed = (triangle >> 1) * 2654435761u + number * 97u;
+    uint seed = triangle * 2654435761u + number * 97u;
     return m.waxy >= 0.5 && (m.flags & HOLES) != 0u && (seed ^ seed >> 15) % 100u < 36u;
 }
 

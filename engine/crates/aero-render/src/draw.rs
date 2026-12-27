@@ -11,7 +11,7 @@ use crate::ground::{biome_tint, looks_for, whole_material_with_params, LAYERS};
 use crate::beside::Beside;
 use crate::plant_atlas::{ensure_plant_atlases, FoliagePixels, PlantAtlasPaths};
 use crate::plant_impostor::{ensure_impostor_atlas, ImpostorAtlas, IMP_NAMES, IMP_SPECIES};
-use crate::plants::{is_forest_plant, plant_look, plant_parts, spot, wind_rows, Felled, PlantPart, Plants, GRASS_GROUPS_PER_PATCH};
+use crate::plants::{is_forest_plant, plant_look, plant_parts, spot, wind_rows, Felled, PlantPart, Plants};
 use crate::flat::{collect, Flat, Flats, Letters, Loaded, Patch, Run, Tag};
 use crate::bend::Bends;
 use crate::kept::{source_of, Kept};
@@ -986,8 +986,10 @@ impl Renderer {
             let push = MarksPush { frame, cells, marks, to: [targets.color.storage, targets.normal.storage, targets.glow.storage] };
             c.zone("marks", |c| c.dispatch(&put, &push, small));
         }
+        self.plants.start(now as f32);
+        let times = self.plants.times();
         let has_grass = library.plants(|plan| {
-            self.plants.prepare(c, frame, plan, eye.place.position, matrix, scene.sky.wind, now as f32)
+            self.plants.grass.prepare(c, frame, plan, eye.place.position, matrix, scene.sky.wind, times, targets.size[1])
         })?;
         if has_grass {
             let grass = get("grass")?;
@@ -1001,7 +1003,7 @@ impl Renderer {
             let area = Some([0, 0, targets.size[0], targets.size[1]]);
             c.zone("grass", |c| {
                 c.begin(&Pass { colors: &colors, depth: Some(Target::keep(&targets.depth)), area, ..Default::default() });
-                c.draw_mesh(&grass, &self.plants.push, [self.plants.patch_count, GRASS_GROUPS_PER_PATCH, 1]);
+                c.draw_mesh(&grass, &self.plants.grass.push, [self.plants.grass.groups, 1, 1]);
                 c.end();
             });
             c.barrier(Commands::RASTER, Commands::COMPUTE);
@@ -1009,7 +1011,7 @@ impl Renderer {
         let imp_count = if let Some(imp) = &self.impostor_atlas {
             let (ic, in_) = self.plants.ensure_impostor_images(c, imp)?;
             library.plants(|plan| {
-                self.plants.prepare_impostors(c, frame, plan, &imp.frames, ic, in_, scene.sky.wind, now as f32)
+                self.plants.prepare_impostors(c, frame, plan, &imp.frames, ic, in_, scene.sky.wind)
             })?
         } else { 0 };
         if imp_count > 0 {
@@ -1096,7 +1098,8 @@ impl Renderer {
                 let [raw, old, new] = [targets.mirror[0].texture, targets.mirror[1 + last].texture, targets.mirror[1 + this].storage];
                 c.dispatch(&calm, &To { frame, to: [raw, old, targets.lamps_calm[last][0].texture, new] }, small);
             });
-            c.zone("probes", |c| targets.probes.refresh(c, &pick, &trace, frame, self.spares));
+            let is_slow = !c.gpu.is_fast && !self.waits;
+            c.zone("probes", |c| targets.probes.refresh(c, &pick, &trace, frame, self.spares, is_slow));
         }
         c.barrier(from, to);
         if air.count > 0 {

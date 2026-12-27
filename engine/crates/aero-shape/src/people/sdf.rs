@@ -393,6 +393,7 @@ pub fn polygonize_mt(grid: &SdfGrid, sdf: impl Fn(Vec3) -> f32) -> ShapeMesh {
         tangents: vec![Vec4::new(1.0, 0.0, 0.0, 1.0); n],
         uvs: vec![Vec2::ZERO; n],
         indices,
+        shades: Vec::new(),
     }
 }
 

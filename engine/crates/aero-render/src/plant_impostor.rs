@@ -9,10 +9,12 @@ use aero_gpu::{Commands, Image, ImageDesc};
 use aero_math::{cos, sin, Vec3, TAU};
 use std::path::{Path, PathBuf};
 
-pub const IMP_VER: u32 = 7;
+pub const IMP_VER: u32 = 12;
 pub const IMP_DIRS: usize = 8;
 pub const IMP_SPECIES: usize = 6;
 pub const IMP_CELL: usize = 128;
+/// Trees are drawn at twice that size first.
+const FINE: usize = IMP_CELL * 2;
 pub const IMP_ATLAS_W: usize = IMP_DIRS * IMP_CELL; // 1024
 pub const IMP_ATLAS_H: usize = 8 * IMP_CELL;        // 1024 (power-of-two; rows 0..6 used)
 
@@ -111,9 +113,9 @@ fn raster_species(
     let corners = cooked.corners();
     let tris = cooked.triangles();
 
-    let mut depth = vec![f32::MAX; IMP_CELL * IMP_CELL];
-    let mut cell_c = vec![[0u8; 4]; IMP_CELL * IMP_CELL];
-    let mut cell_n = vec![[128u8, 128, 255, 0]; IMP_CELL * IMP_CELL];
+    let mut depth = vec![f32::MAX; FINE * FINE];
+    let mut cell_c = vec![[0u8; 4]; FINE * FINE];
+    let mut cell_n = vec![[128u8, 128, 255, 0]; FINE * FINE];
 
     for dir_i in 0..IMP_DIRS {
         depth.fill(f32::MAX);
@@ -130,7 +132,9 @@ fn raster_species(
             let mat_name = cooked.string(mat.name);
             let is_leaf = mat.waxy > 0.35 || mat_name.contains("leaf") || mat_name.contains("needle") || mat_name.contains("frond")
                 || mat_name.contains("canopy") || mat_name.contains("foliage") || mat.alpha_mode == 1;
-            let bark_col = if is_birch && !is_leaf { [0.76, 0.72, 0.66] } else { [mat.base_color[0], mat.base_color[1], mat.base_color[2]] };
+            // Pictures of bark are a third as bright as white, that of birches almost white.
+            let bright = if is_birch { 0.85 } else { 0.30 };
+            let bark_col = [mat.base_color[0] * bright, mat.base_color[1] * bright, mat.base_color[2] * bright];
             let leaf_tint = [mat.base_color[0].sqrt(), mat.base_color[1].sqrt(), mat.base_color[2].sqrt()];
             let p_clusters = &clusters[part.cluster_first as usize..(part.cluster_first + part.cluster_count) as usize];
             for cl in p_clusters.iter().filter(|c| c.own_error == 0.0) {
@@ -149,8 +153,8 @@ fn raster_species(
                     let n1 = aero_cluster::unfold(v1.normal);
                     let n2 = aero_cluster::unfold(v2.normal);
                     let proj = |p: Vec3| -> (f32, f32, f32) {
-                        let px = (p.dot(right) / half_w * 0.5 + 0.5) * IMP_CELL as f32;
-                        let py = (0.5 - (p.y - mid_y) / (half_h * 2.0)) * IMP_CELL as f32;
+                        let px = (p.dot(right) / half_w * 0.5 + 0.5) * FINE as f32;
+                        let py = (0.5 - (p.y - mid_y) / (half_h * 2.0)) * FINE as f32;
                         let pz = p.dot(fwd);
                         (px, py, pz)
                     };
@@ -163,9 +167,9 @@ fn raster_species(
                     }
                     let inv_a = 1.0 / area;
                     let min_x = (ax.min(bx).min(cx).floor() as isize).max(0) as usize;
-                    let max_x = (ax.max(bx).max(cx).ceil() as isize).min(IMP_CELL as isize - 1) as usize;
+                    let max_x = (ax.max(bx).max(cx).ceil() as isize).min(FINE as isize - 1) as usize;
                     let min_y_p = (ay.min(by).min(cy).floor() as isize).max(0) as usize;
-                    let max_y_p = (ay.max(by).max(cy).ceil() as isize).min(IMP_CELL as isize - 1) as usize;
+                    let max_y_p = (ay.max(by).max(cy).ceil() as isize).min(FINE as isize - 1) as usize;
                     for py in min_y_p..=max_y_p {
                         let sy = py as f32 + 0.5;
                         for px in min_x..=max_x {
@@ -177,7 +181,7 @@ fn raster_species(
                                 continue;
                             }
                             let z = w0 * az + w1 * bz + w2 * cz;
-                            let di = py * IMP_CELL + px;
+                            let di = py * FINE + px;
                             if z >= depth[di] {
                                 continue;
                             }
@@ -192,9 +196,9 @@ fn raster_species(
                                     continue;
                                 }
                                 ([
-                                    tex_c[0] * leaf_tint[0] * ao_r,
-                                    tex_c[1] * leaf_tint[1] * ao_g,
-                                    tex_c[2] * leaf_tint[2] * ao_b,
+                                    tex_c[0] * leaf_tint[0] * ao_r.sqrt(),
+                                    tex_c[1] * leaf_tint[1] * ao_g.sqrt(),
+                                    tex_c[2] * leaf_tint[2] * ao_b.sqrt(),
                                 ], tex_c[3])
                             } else {
                                 ([bark_col[0] * ao_r, bark_col[1] * ao_g, bark_col[2] * ao_b], 1.0)
@@ -224,18 +228,48 @@ fn raster_species(
                 }
             }
         }
-        let ox = dir_i * IMP_CELL;
-        let oy = row * IMP_CELL;
+        let open = how_open(&depth, half_w);
         for py in 0..IMP_CELL {
             for px in 0..IMP_CELL {
-                let si = py * IMP_CELL + px;
-                let di = ((oy + py) * IMP_ATLAS_W + (ox + px)) * 4;
-                col_out[di..di + 4].copy_from_slice(&cell_c[si]);
-                norm_out[di..di + 4].copy_from_slice(&cell_n[si]);
+                let di = ((row * IMP_CELL + py) * IMP_ATLAS_W + dir_i * IMP_CELL + px) * 4;
+                let four = [0, 1, FINE, FINE + 1].map(|k| py * 2 * FINE + px * 2 + k);
+                let seen = four.iter().filter(|&&i| cell_c[i][3] > 0).count();
+                if seen == 0 {
+                    norm_out[di..di + 4].copy_from_slice(&[128, 128, 255, 0]);
+                    continue;
+                }
+                for k in 0..4 {
+                    let mean = |of: &dyn Fn(usize) -> f32| four.iter().filter(|&&i| cell_c[i][3] > 0).map(|&i| of(i)).sum::<f32>() / seen as f32;
+                    // The pictures are in sRGB, where the root of light is about right.
+                    col_out[di + k] = if k == 3 { (seen * 255 / 4) as u8 } else { mean(&|i| cell_c[i][k] as f32 * open[i].sqrt()) as u8 };
+                    norm_out[di + k] = mean(&|i| cell_n[i][k] as f32) as u8;
+                }
             }
         }
     }
     ImpostorFrame { half_w, min_y, max_y, row: row as f32 }
+}
+
+/// How much light gets to each dot of a baked tree: less the deeper it lies behind what is around it.
+fn how_open(depth: &[f32], half_w: f32) -> Vec<f32> {
+    const FAR: isize = 14;
+    (0..FINE * FINE)
+        .map(|i| {
+            if depth[i] == f32::MAX { return 1.0; }
+            let (x, y) = ((i % FINE) as isize, (i / FINE) as isize);
+            let (mut sum, mut count) = (0.0, 0.0);
+            for dy in (-FAR..=FAR).step_by(3) {
+                for dx in (-FAR..=FAR).step_by(3) {
+                    let (nx, ny) = (x + dx, y + dy);
+                    if nx < 0 || ny < 0 || nx >= FINE as isize || ny >= FINE as isize { continue; }
+                    count += 1.0;
+                    let other = depth[ny as usize * FINE + nx as usize];
+                    if other != f32::MAX { sum += ((depth[i] - other) / half_w * 2.2).clamp(-0.15, 1.0); }
+                }
+            }
+            (1.0 - 0.60 * (sum / count + 0.10)).clamp(0.30, 1.0)
+        })
+        .collect()
 }
 
 fn mip_bytes(chain: &[RgbaImage]) -> Vec<Vec<u8>> {

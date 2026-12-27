@@ -1,90 +1,14 @@
-//! Secondary procedural botanical geometry: spruce, palm, dead tree, four distinct bushes,
+//! Secondary procedural botanical geometry: palm, dead tree, four distinct bushes,
 //! wildflowers, stones/boulders, and the classic `terrain style=simple` foliage look.
 use crate::dsl_ext::NamedShape;
 use crate::mesh::ShapeMesh;
 use crate::plants::{
-    add_branch_seg, add_card_cluster, add_leaf_card_uv, add_simple_puff, apply_crown_normals,
-    mesh_tangent, perp_basis, push_part, slot_uv, Rng, SLOT_FERN, SLOT_HAZEL, SLOT_JUNIPER,
-    SLOT_PALM, SLOT_SPRUCE,
+    add_branch_seg, add_card_cluster, add_simple_puff, apply_crown_normals,
+    mesh_tangent, perp_basis, push_part, slot_uv, Rng, SLOT_FERN, SLOT_JUNIPER,
+    SLOT_PALM,
 };
 use crate::primitives::icosphere;
 use aero_math::{cos, sin, Vec2, Vec3, TAU};
-
-/// Tall conical alpine spruce (15-30 m) with densely overlapping drooping needle curtains.
-pub fn build_spruce(age: u8, seed: u32) -> NamedShape {
-    let mut rng = Rng(seed ^ 0x594C_2244);
-    let age_k = match age { 0 => 0.64, 1 => 1.0, _ => 1.32 };
-    let height = rng.range(18.0, 22.5) * age_k;
-    let base_r = 0.36 * age_k;
-    let mut wood = ShapeMesh::new();
-    let mut outer = ShapeMesh::new();
-    let mut inner = ShapeMesh::new();
-    let trunk_segs = 8usize;
-    let mut p = Vec3::new(0.0, -0.45, 0.0);
-    let mut pts = Vec::with_capacity(trunk_segs + 1);
-    pts.push(Vec3::ZERO);
-    for i in 1..=trunk_segs {
-        let t = i as f32 / trunk_segs as f32;
-        let next = Vec3::new(rng.range(-0.10, 0.10) * t * age_k, t * height, rng.range(-0.10, 0.10) * t * age_k);
-        let r0 = base_r * (1.0 - (i - 1) as f32 / trunk_segs as f32 * 0.88);
-        let r1 = base_r * (1.0 - t * 0.92).max(0.04);
-        add_branch_seg(&mut wood, p, next, r0, r1, if i <= 2 { 7 } else { 5 });
-        p = next;
-        pts.push(p);
-    }
-    let tiers = match age { 0 => 13, 1 => 18, _ => 22 };
-    for ti in 0..tiers {
-        let u = ti as f32 / (tiers - 1).max(1) as f32;
-        let hf = 0.12 + u * 0.84;
-        let idx = (hf * trunk_segs as f32).floor() as usize;
-        let st = hf * trunk_segs as f32 - idx as f32;
-        let origin = pts[idx.min(trunk_segs)].lerp(pts[(idx + 1).min(trunk_segs)], st);
-        let reach = (1.0 - u * 0.80) * 4.1 * age_k * rng.range(0.88, 1.14);
-        let limbs = if u < 0.58 { 6 } else if u < 0.85 { 5 } else { 4 };
-        let base_yaw = ti as f32 * 1.18 + rng.range(0.0, 0.4);
-        for k in 0..limbs {
-            let yaw = base_yaw + k as f32 / limbs as f32 * TAU + rng.range(-0.22, 0.22);
-            let out = Vec3::new(cos(yaw), 0.0, sin(yaw));
-            let droop = -0.52 + u * 0.48 + rng.range(-0.08, 0.08);
-            let tip = origin + out * reach + Vec3::Y * (droop * reach * 0.48);
-            // Keep wood branch inside foliage envelope so naked poles never poke past needle sprays.
-            let wood_tip = origin.lerp(tip, 0.68);
-            add_branch_seg(&mut wood, origin, wood_tip, 0.075 * (1.0 - u * 0.6) * age_k, 0.018, 4);
-            let fwd = (tip - origin).normalize_or(out);
-            let side = out.cross(Vec3::Y).normalize_or(Vec3::X);
-            let cw = (reach * 0.68).clamp(0.95, 2.25);
-            let cl = (reach * 0.72).clamp(1.05, 2.40);
-            for (use_inner, t_pos, sway, lift) in [
-                (true, 0.08f32, 0.0f32, 0.12f32),
-                (true, 0.34f32, -0.28f32, 0.06f32),
-                (false, 0.36f32, 0.28f32, 0.06f32),
-                (false, 0.60f32, 0.0f32, -0.02f32),
-            ] {
-                let at = origin.lerp(tip, t_pos) + Vec3::Y * (cl * lift);
-                let dir = (fwd + side * sway - Vec3::Y * 0.24).normalize();
-                let mesh_dst = if use_inner { &mut inner } else { &mut outer };
-                add_leaf_card_uv(mesh_dst, at, dir, Vec3::Y, cw, cl, SLOT_SPRUCE, 0.30);
-            }
-            let hang = (fwd - Vec3::Y * 0.54).normalize();
-            add_leaf_card_uv(&mut outer, origin.lerp(tip, 0.44) + side * (cw * 0.24), hang, side, cw * 0.85, cl * 0.92, SLOT_SPRUCE, 0.24);
-            add_leaf_card_uv(&mut outer, origin.lerp(tip, 0.44) - side * (cw * 0.24), hang, side, cw * 0.85, cl * 0.92, SLOT_SPRUCE, 0.24);
-        }
-    }
-    let top = *pts.last().unwrap_or(&Vec3::new(0.0, height, 0.0));
-    for i in 0..4 {
-        let yaw = i as f32 / 4.0 * TAU;
-        let fwd = Vec3::new(cos(yaw) * 0.35, 0.94, sin(yaw) * 0.35).normalize();
-        add_leaf_card_uv(&mut outer, top - Vec3::Y * 0.9, fwd, Vec3::new(-sin(yaw), 0.0, cos(yaw)), 0.95 * age_k, 1.9 * age_k, SLOT_SPRUCE, 0.08);
-    }
-    let center = Vec3::new(0.0, height * 0.46, 0.0);
-    apply_crown_normals(&mut inner, center, 0.40);
-    apply_crown_normals(&mut outer, center, 0.46);
-    let mut out = NamedShape::default();
-    push_part(&mut out, &wood, "trunk", "bark");
-    push_part(&mut out, &inner, "needle_spruce_inner", "#2f4a2e rough 0.92 waxy 0.42");
-    push_part(&mut out, &outer, "needle_spruce_outer", "#84a478 rough 0.88 waxy 0.50");
-    out
-}
 
 /// Coastal/tropical palm with ringed curving trunk and radiating arched pinnate fronds.
 pub fn build_palm(age: u8, seed: u32) -> NamedShape {
@@ -119,7 +43,7 @@ pub fn build_palm(age: u8, seed: u32) -> NamedShape {
     }
     apply_crown_normals(&mut fronds, p - Vec3::Y * 0.6, 0.42);
     let mut out = NamedShape::default();
-    push_part(&mut out, &wood, "trunk", "bark");
+    push_part(&mut out, &wood, "trunk", "#b8a28e rough 0.95");
     push_part(&mut out, &fronds, "frond_palm", "#d8e5c0 rough 0.56 waxy 0.62");
     out
 }
@@ -195,27 +119,27 @@ pub fn build_bush_variant(variant: &str, seed: u32) -> NamedShape {
     let mut out = NamedShape::default();
     match variant {
         "fern" => {
-            let count = 9;
+            let count = 14;
             for i in 0..count {
-                let yaw = i as f32 / count as f32 * TAU + rng.range(-0.22, 0.22);
-                let pitch = rng.range(0.28, 0.85);
+                let yaw = i as f32 * 2.4 + rng.range(-0.22, 0.22);
+                let pitch = 0.35 + 0.75 * (1.0 - i as f32 / count as f32) + rng.range(-0.1, 0.1);
                 let fwd = Vec3::new(cos(yaw) * cos(pitch), sin(pitch), sin(yaw) * cos(pitch));
                 let side = Vec3::new(-sin(yaw), 0.0, cos(yaw));
-                add_arched_frond(&mut leaves, Vec3::new(0.0, 0.02, 0.0), fwd, side, rng.range(0.55, 0.82), rng.range(0.95, 1.45), 0.45, SLOT_FERN);
+                add_arched_frond(&mut leaves, Vec3::new(0.0, 0.02, 0.0), fwd, side, rng.range(0.34, 0.46), rng.range(0.85, 1.25), 0.55, SLOT_FERN);
             }
             apply_crown_normals(&mut leaves, Vec3::new(0.0, 0.25, 0.0), 0.55);
-            push_part(&mut out, &leaves, "bush_fern", "#e4f2d6 rough 0.78 waxy 0.64");
+            push_part(&mut out, &leaves, "leaf_fern", "#e4f2d6 rough 0.78 waxy 0.64");
         }
         "juniper" => {
-            for i in 0..5 {
-                let yaw = i as f32 / 5.0 * TAU + rng.range(-0.3, 0.3);
-                let tip = Vec3::new(cos(yaw) * rng.range(0.55, 0.88), rng.range(0.32, 0.62), sin(yaw) * rng.range(0.55, 0.88));
+            for i in 0..11 {
+                let yaw = i as f32 * 2.4 + rng.range(-0.3, 0.3);
+                let tip = Vec3::new(cos(yaw) * rng.range(0.25, 0.88), rng.range(0.32, 0.62), sin(yaw) * rng.range(0.25, 0.88));
                 add_branch_seg(&mut wood, Vec3::new(0.0, -0.08, 0.0), tip, 0.045, 0.015, 4);
-                add_card_cluster(&mut leaves, tip, 0.68, 4, SLOT_JUNIPER, &mut rng);
+                add_card_cluster(&mut leaves, tip, 0.44, 5, SLOT_JUNIPER, &mut rng);
             }
             apply_crown_normals(&mut leaves, Vec3::new(0.0, 0.25, 0.0), 0.45);
-            push_part(&mut out, &wood, "stems", "bark");
-            push_part(&mut out, &leaves, "bush_juniper", "#9eb89c rough 0.78 waxy 0.45");
+            push_part(&mut out, &wood, "stems", "#b8a28e rough 0.95");
+            push_part(&mut out, &leaves, "leaf_juniper", "#9eb89c rough 0.78 waxy 0.55");
         }
         "dry" => {
             for i in 0..6 {
@@ -226,22 +150,11 @@ pub fn build_bush_variant(variant: &str, seed: u32) -> NamedShape {
             }
             apply_crown_normals(&mut leaves, Vec3::new(0.0, 0.32, 0.0), 0.40);
             push_part(&mut out, &wood, "stems", "#7a6856 rough 0.90");
-            push_part(&mut out, &leaves, "bush_dry", "#cbb88d rough 0.84 waxy 0.38");
+            push_part(&mut out, &leaves, "leaf_dry", "#cbb88d rough 0.84 waxy 0.52");
         }
-        _ => {
-            // Hazel broadleaf shrub with woody stems and dense leafy card sprays.
-            for i in 0..5 {
-                let yaw = i as f32 / 5.0 * TAU + rng.range(-0.3, 0.3);
-                let tip = Vec3::new(cos(yaw) * rng.range(0.48, 0.76), rng.range(0.55, 0.92), sin(yaw) * rng.range(0.48, 0.76));
-                add_branch_seg(&mut wood, Vec3::new(0.0, -0.08, 0.0), tip, 0.042, 0.014, 4);
-                add_card_cluster(&mut leaves, tip, 0.86, 5, SLOT_HAZEL, &mut rng);
-            }
-            add_card_cluster(&mut leaves, Vec3::new(0.0, 0.65, 0.0), 0.82, 4, SLOT_HAZEL, &mut rng);
-            apply_crown_normals(&mut leaves, Vec3::new(0.0, 0.40, 0.0), 0.42);
-            push_part(&mut out, &wood, "stems", "bark");
-            push_part(&mut out, &leaves, "bush_hazel", "#e2f0ce rough 0.82 waxy 0.58");
-        }
+        _ => return crate::plants_north::hazel(seed).in_forest(),
     }
+    crate::plants_shade::shade(&mut out, 1.0);
     out
 }
 
@@ -250,9 +163,9 @@ pub fn build_flower(variant: u8, seed: u32) -> NamedShape {
     let mut stems = ShapeMesh::new();
     let mut petals = ShapeMesh::new();
     let palette = [
-        "#e8d04a rough 0.6 waxy 0.45",
-        "#ebe7df rough 0.55 waxy 0.45",
-        "#9d72c9 rough 0.6 waxy 0.45",
+        "#e8d04a rough 0.6 waxy 0.55",
+        "#ebe7df rough 0.55 waxy 0.55",
+        "#9d72c9 rough 0.6 waxy 0.55",
     ];
     let mat = palette[(variant as usize) % palette.len()];
     for i in 0..3 {
@@ -296,33 +209,27 @@ pub fn build_stone(large: bool, seed: u32) -> NamedShape {
     let sx = rng.range(0.88, 1.38) * if large { 2.20 } else { 0.56 };
     let sy = rng.range(0.58, 0.92) * if large { 1.48 } else { 0.42 };
     let sz = rng.range(0.84, 1.32) * if large { 1.98 } else { 0.52 };
-    let (p1, p2, p3) = (rng.range(0.0, TAU), rng.range(0.0, TAU), rng.range(0.0, TAU));
-    let mut m = icosphere(1.0, 2);
-    // Cleave rock against random fracture half-spaces so broken stones show sharp flat planar faces.
-    let mut planes = [(Vec3::Y, 0.85f32); 7];
-    for pl in &mut planes {
-        let yaw = rng.range(0.0, TAU);
-        let pitch = rng.range(-0.65, 1.15);
-        let cp = aero_math::cos(pitch);
-        pl.0 = Vec3::new(aero_math::cos(yaw) * cp, aero_math::sin(pitch), aero_math::sin(yaw) * cp).normalize();
-        pl.1 = rng.range(0.62, 0.94);
-    }
+    let waves: [(Vec3, f32); 5] = std::array::from_fn(|i| {
+        let often = 2.6 * 1.7f32.powi(i as i32);
+        (Vec3::new(rng.range(-1.0, 1.0), rng.range(-1.0, 1.0), rng.range(-1.0, 1.0)).normalize_or(Vec3::X) * often, rng.range(0.0, TAU))
+    });
+    // Large faces first, then small ones that take off the edges between them.
+    let planes: [(Vec3, f32); 26] = std::array::from_fn(|i| {
+        let (yaw, up) = (i as f32 * 2.4 + rng.range(-0.5, 0.5), rng.range(-0.75, 1.0));
+        let wide = (1.0 - up * up).max(0.0).sqrt();
+        (Vec3::new(cos(yaw) * wide, up, sin(yaw) * wide), if i < 11 { rng.range(0.56, 0.80) } else { rng.range(0.76, 0.90) })
+    });
+    let mut m = icosphere(1.0, if large { 3 } else { 2 });
     for p in &mut m.positions {
-        let mut d = p.normalize_or(Vec3::Y);
-        for &(pn, pd) in &planes {
-            let dot = d.dot(pn);
-            if dot > pd {
-                d -= pn * (dot - pd) * 0.92;
-            }
-        }
-        let n1 = sin(d.x * 3.1 + p1) * aero_math::cos(d.z * 2.8 + p2) * 0.08;
-        let bed = sin(d.y * 4.4 + p3) * 0.05;
-        let k = (1.0 + n1 + bed).clamp(0.65, 1.25);
-        let base_w = if d.y < 0.0 { 1.0 + (-d.y) * 0.22 } else { 1.0 - d.y * 0.14 };
-        let y_flat = if d.y < -0.35 { d.y * 0.72 - 0.10 } else { d.y };
-        *p = Vec3::new(d.x * k * sx * base_w, y_flat * k * sy, d.z * k * sz * base_w);
+        let d = p.normalize_or(Vec3::Y);
+        let far = planes.iter().filter(|(n, _)| d.dot(*n) > 0.05).fold(1.0f32, |far, (n, h)| far.min(h / d.dot(*n)));
+        let rough: f32 = waves.iter().enumerate().map(|(i, (w, t))| sin(d.dot(*w) + t) * 0.034 / (1.0 + i as f32 * 0.7)).sum();
+        // Harder layers stand out a little.
+        let layer = sin((d.y * 0.94 + d.x * 0.34) * far * 13.0 + waves[0].1);
+        let at = d * (far * (1.0 + rough) * (1.0 + 0.016 * layer.clamp(-0.6, 0.6)) * 1.24);
+        *p = Vec3::new(at.x * sx, if at.y < -0.35 { at.y * 0.5 - 0.175 } else { at.y } * sy, at.z * sz);
     }
-    m.recompute_normals_crease(0.42);
+    m.recompute_normals_crease(0.80);
     m.apply_box_uvs(1.0);
     m.recompute_tangents();
     let mut out = NamedShape::default();
@@ -352,11 +259,11 @@ pub fn build_simple_plant(kind: &str, age: u8, seed: u32) -> NamedShape {
                 let r = (2.1 - i as f32 * 0.42) * age_k;
                 add_simple_puff(&mut crown, Vec3::new(0.0, y, 0.0), r, 0.62, &mut rng);
             }
-            push_part(&mut out, &wood, "trunk", "bark");
-            push_part(&mut out, &crown, "canopy", "#1d421a rough 0.78 waxy 0.45");
+            push_part(&mut out, &wood, "trunk", "#b8a28e rough 0.95");
+            push_part(&mut out, &crown, "canopy", "#1d421a rough 0.78 waxy 0.55");
         }
         "dead" => return build_dead(age, seed),
-        "bush" | "bush_hazel" | "bush_fern" | "bush_juniper" | "bush_dry" => {
+        "bush" | "bush_hazel" | "leaf_fern" | "leaf_juniper" | "leaf_dry" => {
             add_simple_puff(&mut crown, Vec3::new(0.0, 0.45, 0.0), 0.68, 0.75, &mut rng);
             push_part(&mut out, &crown, "foliage", "#2e591c rough 0.72 waxy 0.50");
         }

@@ -11,14 +11,14 @@ layout(buffer_reference, scalar) buffer Picked {
     uint pad[3];
     uint at[];
 };
-layout(push_constant, scalar) uniform Push { Frame frame; Picked picked; uint most; uint pass; } push;
+layout(push_constant, scalar) uniform Push { Frame frame; Picked picked; uint most; uint pass; uint steady; } push;
 
 void main() {
     Frame f = push.frame;
     if (push.pass == 0u) {
         // Before all others: how long a turn takes.
         if (gl_LocalInvocationIndex != 0u) return;
-        push.picked.every = clamp((push.picked.asked + push.most * 3u / 4u) / max(push.most * 3u / 4u, 1u), 1u, 64u);
+        push.picked.every = clamp((push.picked.asked + push.steady) / max(push.steady, 1u), 1u, 64u);
         push.picked.asked = 0u;
         push.picked.groups = uvec3(0, 1, 1);
         return;

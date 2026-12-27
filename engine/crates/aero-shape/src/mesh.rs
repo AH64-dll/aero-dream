@@ -10,6 +10,8 @@ pub struct ShapeMesh {
     pub tangents: Vec<Vec4>,
     pub uvs: Vec<Vec2>,
     pub indices: Vec<u32>,
+    /// How bright each corner is, or nothing where all are 1.
+    pub shades: Vec<f32>,
 }
 
 /// To which flat side each triangle belongs, and how large that is.
@@ -61,6 +63,11 @@ impl ShapeMesh {
         self.normals.extend_from_slice(&other.normals);
         self.tangents.extend_from_slice(&other.tangents);
         self.uvs.extend_from_slice(&other.uvs);
+        if !self.shades.is_empty() || !other.shades.is_empty() {
+            self.shades.resize(base as usize, 1.0);
+            self.shades.extend_from_slice(&other.shades);
+            self.shades.resize(self.positions.len(), 1.0);
+        }
         for &i in &other.indices {
             self.indices.push(base + i);
         }
@@ -77,6 +84,10 @@ impl ShapeMesh {
                 self.normals.push(other.normals[at]);
                 self.tangents.push(other.tangents[at]);
                 self.uvs.push(other.uvs[at]);
+                if let Some(shade) = other.shades.get(at) {
+                    self.shades.resize(self.positions.len() - 1, 1.0);
+                    self.shades.push(*shade);
+                }
             }
             self.indices.push(new[at]);
         }
@@ -381,7 +392,7 @@ impl ShapeMesh {
             }
         }
         let mut m = ShapeMesh {
-            positions: pos, normals: Vec::new(), tangents: Vec::new(), uvs: Vec::new(), indices,
+            positions: pos, normals: Vec::new(), tangents: Vec::new(), uvs: Vec::new(), indices, shades: Vec::new(),
         };
         m.recompute_normals();
         m.apply_box_uvs(1.0);

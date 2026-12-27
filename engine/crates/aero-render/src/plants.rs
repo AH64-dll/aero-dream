@@ -6,6 +6,7 @@ use crate::draw::SHINE;
 use crate::kept::Kept;
 use crate::mesh::Stock;
 use crate::plant_atlas::PlantAtlasPaths;
+use crate::plant_grass::{Grass, GrassPatchDraw};
 use crate::plant_canopy::{stone_biome_tint, CanopyInfo, CanopyMap};
 use crate::plant_impostor::{upload_impostor_atex, ImpostorAtlas, ImpostorFrame, IMP_SPECIES};
 use aero_gpu::{Buffer, Commands, Gpu, Image, Memory, Structure};
@@ -13,19 +14,12 @@ use aero_math::{Affine, Mat4, Quat, Vec2, Vec3, Vec4};
 use aero_world::Entity;
 use std::collections::BTreeSet;
 
-/// How many grass workgroups may run per 10 m patch at closest range.
-pub const GRASS_GROUPS_PER_PATCH: u32 = 32;
-/// Far cutoff in metres beyond which grass blades have thinned smoothly to zero.
-pub const GRASS_MAX_DIST: f32 = 86.0;
 /// Near impostor crossfade band matching the 3D tree cutoff (~92 m).
 pub const IMP_NEAR_START: f32 = 72.0;
 pub const IMP_NEAR_END: f32 = 94.0;
 /// Far canopy crossfade band matching the rough RGBA8 canopy domes beyond ~380 m.
 pub const IMP_FAR_START: f32 = 380.0;
 pub const IMP_FAR_END: f32 = 560.0;
-const MAX_PATCHES: usize = 192;
-const MAX_WALKERS: usize = 16;
-const MAX_BLASTS: usize = 8;
 
 /// One tree, bush, stone, boulder, or flower instance for near 3D rendering.
 #[derive(Clone, Debug)]
@@ -46,60 +40,6 @@ pub struct ImpostorTreeDraw {
     pub y: f32,
     pub z: f32,
     pub packed: u32,
-}
-
-/// GPU-ready 16 m grass patch carrying a 5x5 bilinear height grid so blades hug terrain slopes.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct GrassPatchDraw {
-    pub corner: [f32; 2],
-    pub span: f32,
-    pub min_y: f32,
-    pub max_y: f32,
-    pub density: f32,
-    pub seed: u32,
-    pub pad: u32,
-    pub heights: [f32; 25],
-    pub path_mask: [u32; 7],
-}
-
-impl Default for GrassPatchDraw {
-    fn default() -> Self {
-        Self {
-            corner: [0.0; 2],
-            span: 16.0,
-            min_y: 0.0,
-            max_y: 1.0,
-            density: 1.0,
-            seed: 0,
-            pad: 0,
-            heights: [0.0; 25],
-            path_mask: [0; 7],
-        }
-    }
-}
-
-/// Shared wind/walker/blast state read by `shaders/render/plant_grass.mesh.glsl`.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct GrassEnv {
-    pub wind: [f32; 4],
-    pub walkers: [[f32; 4]; MAX_WALKERS],
-    pub blasts: [[f32; 4]; MAX_BLASTS],
-    pub counts: [u32; 4],
-}
-
-/// Push constants for `plant_grass.mesh` and `plant_grass.frag` (48 bytes).
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct GrassPush {
-    pub frame: u64,
-    pub patches: u64,
-    pub env: u64,
-    pub time: f32,
-    pub time_before: f32,
-    pub patch_count: u32,
-    pub pad: u32,
 }
 
 /// Push constants for `plant_impostor_cull.comp.glsl`.
@@ -185,12 +125,9 @@ pub struct PlantPlan {
 
 #[derive(Default)]
 pub(crate) struct Plants {
-    patch_buf: Option<Buffer>,
-    patch_cap: u64,
-    env_buf: Option<Buffer>,
-    pub patch_count: u32,
-    pub push: GrassPush,
-    last_time: Option<f32>,
+    pub grass: Grass,
+    /// When this frame is, and when the one before was.
+    times: [f32; 2],
     tree_buf: Option<Buffer>,
     tree_cap: u64,
     tree_count: u32,
@@ -212,92 +149,12 @@ pub(crate) struct Plants {
 }
 
 impl Plants {
-    fn patch_visible(p: &GrassPatchDraw, eye: Vec3, planes: &[Vec4; 5]) -> Option<f32> {
-        let half = p.span * 0.5;
-        let center = Vec3::new(p.corner[0] + half, (p.min_y + p.max_y) * 0.5, p.corner[1] + half);
-        let ry = ((p.max_y - p.min_y) * 0.5).max(0.5);
-        let radius = (half * half * 2.0 + ry * ry).sqrt();
-        let dist = (center - eye).length();
-        if dist - radius > GRASS_MAX_DIST { return None; }
-        for pl in planes {
-            if pl.xyz().dot(center) + pl.w < -radius { return None; }
-        }
-        Some(dist)
+    pub fn times(&self) -> [f32; 2] {
+        self.times
     }
 
-    /// Uploads nearby frustum-visible grass patches and wind/walker/blast state for the mesh shader pass.
-    pub fn prepare(
-        &mut self,
-        c: &mut Commands,
-        frame_addr: u64,
-        plan: &PlantPlan,
-        eye: Vec3,
-        matrix: Mat4,
-        wind: Vec3,
-        time: f32,
-    ) -> crate::Result<bool> {
-        let time_before = self.last_time.unwrap_or(time);
-        self.last_time = Some(time);
-        if plan.grass.is_empty() {
-            self.patch_count = 0;
-            return Ok(false);
-        }
-        let planes = frustum_planes(&matrix);
-        let mut visible: Vec<(f32, usize)> = Vec::new();
-        for (i, p) in plan.grass.iter().enumerate() {
-            if p.density > 0.05 {
-                if let Some(d) = Self::patch_visible(p, eye, &planes) {
-                    visible.push((d, i));
-                }
-            }
-        }
-        if visible.is_empty() {
-            self.patch_count = 0;
-            return Ok(false);
-        }
-        visible.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-        visible.truncate(MAX_PATCHES);
-        let chosen: Vec<GrassPatchDraw> = visible.iter().map(|&(_, i)| plan.grass[i]).collect();
-
-        let patch_bytes = (chosen.len() * std::mem::size_of::<GrassPatchDraw>()) as u64;
-        if self.patch_buf.is_none() || self.patch_cap < patch_bytes {
-            if let Some(old) = self.patch_buf.take() { c.gpu.destroy_buffer(&old); }
-            let cap = patch_bytes.next_power_of_two().max(4096);
-            self.patch_buf = Some(c.gpu.buffer(cap, Memory::Gpu)?);
-            self.patch_cap = cap;
-        }
-        let mut env = GrassEnv {
-            wind: [wind.x, wind.y, wind.z, plan.kind as f32],
-            walkers: [[0.0; 4]; MAX_WALKERS],
-            blasts: [[0.0; 4]; MAX_BLASTS],
-            counts: [0; 4],
-        };
-        let nw = plan.walkers.len().min(MAX_WALKERS);
-        for (i, w) in plan.walkers.iter().take(nw).enumerate() { env.walkers[i] = w.to_array(); }
-        let nb = plan.blasts.len().min(MAX_BLASTS);
-        for (i, b) in plan.blasts.iter().take(nb).enumerate() { env.blasts[i] = b.to_array(); }
-        env.counts = [nw as u32, nb as u32, 0, 0];
-
-        let env_bytes = std::mem::size_of::<GrassEnv>() as u64;
-        if self.env_buf.is_none() {
-            self.env_buf = Some(c.gpu.buffer(env_bytes.max(256), Memory::Gpu)?);
-        }
-        let pbuf = self.patch_buf.as_ref().unwrap();
-        let ebuf = self.env_buf.as_ref().unwrap();
-        let room_p = c.room(patch_bytes)?;
-        room_p.write(0, &chosen);
-        c.copy(&room_p, pbuf, 0);
-        let room_e = c.room(env_bytes)?;
-        room_e.write(0, &[env]);
-        c.copy(&room_e, ebuf, 0);
-        c.barrier(Commands::COPY, Commands::RASTER);
-
-        self.patch_count = chosen.len() as u32;
-        self.push = GrassPush {
-            frame: frame_addr, patches: pbuf.address, env: ebuf.address,
-            time, time_before, patch_count: self.patch_count, pad: 0,
-        };
-        Ok(true)
+    pub fn start(&mut self, time: f32) {
+        self.times = [time, if self.times[0] == 0.0 { time } else { self.times[0] }];
     }
 
     /// Uploads resident full-resolution foliage cutout and birch bark atlases once so near trees start sharp.
@@ -384,7 +241,6 @@ impl Plants {
         color_tex: u32,
         normal_tex: u32,
         wind: Vec3,
-        time: f32,
     ) -> crate::Result<u32> {
         if plan.style_simple || plan.impostors.is_empty() || color_tex == 0 || normal_tex == 0 {
             return Ok(0);
@@ -435,7 +291,7 @@ impl Plants {
         c.copy(&zero, self.args_buf.as_ref().unwrap(), 0);
         c.barrier(Commands::COPY, Commands::COMPUTE | Commands::INDIRECT);
 
-        let time_before = self.last_time.unwrap_or(time);
+        let [time, time_before] = self.times;
         let t_addr = self.tree_buf.as_ref().unwrap().address;
         let v_addr = self.vis_buf.as_ref().unwrap().address;
         let a_addr = self.args_buf.as_ref().unwrap().address;
@@ -461,19 +317,13 @@ impl Plants {
 
     pub fn destroy(self, gpu: &mut Gpu) {
         self.canopy.destroy(gpu);
-        for b in [self.patch_buf, self.env_buf, self.tree_buf, self.vis_buf, self.args_buf, self.frame_buf] {
+        self.grass.destroy(gpu);
+        for b in [self.tree_buf, self.vis_buf, self.args_buf, self.frame_buf] {
             if let Some(buf) = b { gpu.destroy_buffer(&buf); }
         }
         for i in [self.imp_color_img, self.imp_normal_img] { if let Some(img) = i { gpu.destroy_image(&img); } }
         for i in self.foliage_imgs.into_iter().chain(self.birch_imgs).chain(self.bark_imgs).chain(self.rock_imgs) { if let Some(img) = i { gpu.destroy_image(&img); } }
     }
-}
-
-fn frustum_planes(m: &Mat4) -> [Vec4; 5] {
-    let row = |k: usize| Vec4::new(m.x[k], m.y[k], m.z[k], m.w[k]);
-    let (rx, ry, rz, rw) = (row(0), row(1), row(2), row(3));
-    let norm = |p: Vec4| p * (1.0 / Vec3::new(p.x, p.y, p.z).length().max(1e-6));
-    [norm(rw + rx), norm(rw - rx), norm(rw + ry), norm(rw - ry), norm(rz)]
 }
 
 /// Computes multi-scale traveling wind gusts and torsional branch wobble tied to `sky.wind`.
@@ -536,15 +386,14 @@ pub(crate) fn plant_look(name: &str, look: &aero_assets::CookedMaterial, is_simp
         repeat: Vec2::ONE, ..Default::default()
     };
     Some(match paint {
-        Some((imgs, 1)) => MaterialData { images: imgs, flags: plain.flags | HOLES, roughness: 0.92, ..plain },
+        Some((imgs, 1)) => MaterialData { images: imgs, flags: plain.flags | HOLES, roughness: 1.0, ..plain },
         Some((imgs, 2)) => MaterialData {
             images: imgs, roughness: 1.0,
-            repeat: if imgs == birch { Vec2::new(1.0, 1.4) } else { Vec2::new(1.6, 2.2) },
-            color: if imgs == birch { Vec4::new(0.84, 0.81, 0.76, 1.0) } else { Vec4::new(0.48, 0.36, 0.27, 1.0) },
+            repeat: Vec2::ONE,
             ..plain
         },
         Some((imgs, 3)) => MaterialData {
-            images: imgs, roughness: 0.94, repeat: Vec2::splat(1.8),
+            images: imgs, roughness: 0.94, repeat: Vec2::splat(0.6),
             color: stone_biome_tint(kind) * 2.2, ..plain
         },
         _ => plain,

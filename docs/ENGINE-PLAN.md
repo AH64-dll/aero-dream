@@ -18,7 +18,7 @@ Steps 0 to 8 are built and run, in about 205,000 lines of our own in 35 crates. 
 | 7 | 2D, 2.5D, navigation, streaming | Three tiny games | scenes of each kind run as tests. They are scenes, not games |
 | 8 | Replace borrowed parts | Same results | met: shader compiler, windows on Wayland, sound output, codecs, fonts, hashes. X11 still goes through SDL |
 
-Milliseconds of the GPU in the test scenes at 640x360, every one with ray-traced light: RTX 4050 0.6 to 6.4, Radeon 760M 3.5 to 22. The heaviest are `street` (a ruined street with dust) and `hills` (a forest). `look rate=60` draws fewer pixels where that isn't enough, and then half of the rays.
+Milliseconds of the GPU in the test scenes while somebody plays them, every one with ray-traced light: RTX 4050 at 1920x1080 4 to 13, Radeon 760M at 960x540 5.4 to 12, and 24 in `hills` (a forest with a meadow). `look rate=60` draws fewer pixels where that isn't enough, and then half of the rays.
 
 What was planned and is **not** there:
 
@@ -26,7 +26,7 @@ What was planned and is **not** there:
 - Proofs with Rattle. Nothing is proved.
 - 90 files are longer than 500 lines.
 - Linux only.
-- Other things that are known to be weak: needles of spruces and sparse grass, sliding feet when somebody walks at a slant or turns, about 45 ms for the first tick with people, and a script-steered figure in network play answers a round trip later.
+- Other things that are known to be weak: a forest on the small Radeon, walking backwards, twelve houses that explode at once (25 ms for the worst tick), and a script-steered figure in network play answers a round trip later.
 
 ## 1. The goal
 
@@ -36,8 +36,8 @@ A small, very fast engine for 3D, 2.5D and 2D games that AI agents can build wit
 
 | Measure | Target | Today |
 |---|---|---|
-| Frame time, 1080p, full quality, RTX 4050 laptop | 16.6 ms or less, 1% worst frames under 20 ms | 18.1 ms in the atrium scene |
-| Frame time, 1080p output, integrated Radeon 760M | 16.6 ms or less, at a lower internal resolution | 42.2 ms in the atrium scene |
+| Frame time, 1080p, full quality, RTX 4050 laptop | 16.6 ms or less, 1% worst frames under 20 ms | 4 to 13 ms in the test scenes (18.1 ms in the old atrium) |
+| Frame time, 1080p output, integrated Radeon 760M | 16.6 ms or less, at a lower internal resolution | 5 to 12 ms at 960x540, a forest 24 ms (42.2 ms in the old atrium) |
 | Agent edit to visible result | data 10 ms, script 0.5 s, shader 0.1 s, asset 1 s | data 7 ms, script 0.4 s, the rest need a restart |
 
 Later, we build the same test scenes in Godot and Unreal and publish both results. Until then we don't claim to beat anyone.

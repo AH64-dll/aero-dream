@@ -71,6 +71,7 @@ pub(crate) fn model(shape: &NamedShape) -> Result<Model, String> {
                 normals: mesh.normals,
                 tangents: mesh.tangents,
                 uv0: mesh.uvs,
+                colors: mesh.shades.iter().map(|s| Vec4::new(*s, *s, *s, 1.0)).collect(),
                 indices: mesh.indices,
                 ..Default::default()
             },

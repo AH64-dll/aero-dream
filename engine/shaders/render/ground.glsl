@@ -91,15 +91,20 @@ vec3 ground_rock_detail(vec3 p, vec3 normal, int kind, float fbm, float dist, ou
     // Near-eye only (< 45 m): angular cleaved rock planes & fracture crevices (never tile mountains!).
     float near_k = smoothstep(52.0, 14.0, dist);
     vec2 proj = abs(normal.y) > 0.68 ? p.xz : abs(normal.x) > abs(normal.z) ? p.zy : p.xy;
-    vec2 warp = vec2(ground_noise(proj * 0.19 + 3.1).x, ground_noise(proj * 0.19 - 7.4).x) * 0.58;
-    // Anisotropic stretch avoids polygonal cobblestone/bathroom-tile look.
-    vec2 aniso = mat2(0.86, -0.50, 0.28, 0.96) * (proj * vec2(0.28, 0.58) + warp);
-    vec4 v_big = ground_voronoi(aniso);
-    vec4 v_mid = ground_voronoi(mat2(0.75, 0.66, -0.38, 0.92) * (aniso * 2.1 + vec2(4.3, -2.9)));
-    // Break crack continuity with noise so only sharp weathered fissures show, never closed rings.
-    float brk = smoothstep(0.32, 0.72, ground_noise(proj * 0.72 + vec2(-6.1, 8.3)).x);
-    float c_big = smoothstep(0.058, 0.008, v_big.y) * brk * near_k;
-    float c_mid = smoothstep(0.045, 0.006, v_mid.y) * (0.4 + 0.6 * brk) * near_k * 0.55;
+    vec2 aniso = vec2(0);
+    vec4 v_big = vec4(0.5, 1, 0, 0), v_mid = v_big;
+    float c_big = 0.0, c_mid = 0.0;
+    if (near_k > 0.0) {
+        vec2 warp = vec2(ground_noise(proj * 0.19 + 3.1).x, ground_noise(proj * 0.19 - 7.4).x) * 0.58;
+        // Anisotropic stretch avoids polygonal cobblestone/bathroom-tile look.
+        aniso = mat2(0.86, -0.50, 0.28, 0.96) * (proj * vec2(0.28, 0.58) + warp);
+        v_big = ground_voronoi(aniso);
+        v_mid = ground_voronoi(mat2(0.75, 0.66, -0.38, 0.92) * (aniso * 2.1 + vec2(4.3, -2.9)));
+        // Break crack continuity with noise so only sharp weathered fissures show, never closed rings.
+        float brk = smoothstep(0.32, 0.72, ground_noise(proj * 0.72 + vec2(-6.1, 8.3)).x);
+        c_big = smoothstep(0.058, 0.008, v_big.y) * brk * near_k;
+        c_mid = smoothstep(0.045, 0.006, v_mid.y) * (0.4 + 0.6 * brk) * near_k * 0.55;
+    }
     float ledge_c = seam * (0.35 + 0.65 * near_k) * float(kind == 3 ? 1.0 : 0.45);
     crack_m = clamp(c_big + c_mid + ledge_c, 0.0, 1.0);
 
@@ -150,6 +155,38 @@ vec3 ground_rock_detail(vec3 p, vec3 normal, int kind, float fbm, float dist, ou
         c = mix(c, moss_col, moss_k);
     }
     return c * (1.0 - crack_m * 0.50 * (1.0 - moss_k * 0.52));
+}
+
+// Ridges and clefts in rock along two directions of its face, three sizes of them with these shares: how that changes along
+// both, and how high it is.
+vec3 crag(vec2 q, float level, vec3 shares) {
+    vec3 sum = vec3(0);
+    for (int i = 0; i < 3; i++) {
+        // Each size is turned its own way, and always the same, whatever size comes first.
+        float size = level + float(i), c = cos(size * 0.7), s = sin(size * 0.7);
+        mat2 turned = mat2(c, s, -s, c);
+        vec3 n = ground_noise(turned * q * exp2(size) + size * 17.3);
+        // The fold of a noise makes sharp edges.
+        sum += vec3(n.yz * turned * (n.x < 0.5 ? 2.0 : -2.0), 1.0 - abs(n.x * 2.0 - 1.0)) * shares[i];
+    }
+    return sum;
+}
+
+// Rock of any size: at every distance it has as many edges as pixels can show. `wide` is a pixel in metres. Gives which way
+// the surface leans, and how high it is between clefts and ridges.
+vec4 crags(vec3 p, vec3 normal, float wide) {
+    vec3 side = pow(abs(normal), vec3(4));
+    side = max(side / (side.x + side.y + side.z) - 0.20, 0.0);
+    side /= side.x + side.y + side.z;
+    float level = clamp(log2(1.0 / (wide * 10.0)), -7.0, 1.0), whole = floor(level), part = level - whole;
+    // The middle one of three is always there, the others come and go.
+    vec3 shares = vec3(0.60 * (1.0 - part), 0.40 + 0.20 * part, 0.40 * part);
+    vec4 sum = vec4(0);
+    // Clefts run down the face, so everything is higher than wide.
+    if (side.x > 0.0) { vec3 c = crag(p.zy * vec2(1.0, 0.55), whole, shares); sum += vec4(0, c.y * 0.55, c.x, c.z) * side.x; }
+    if (side.z > 0.0) { vec3 c = crag(p.xy * vec2(1.0, 0.55), whole, shares); sum += vec4(c.x, c.y * 0.55, 0, c.z) * side.z; }
+    if (side.y > 0.0) { vec3 c = crag(p.xz, whole, shares); sum += vec4(c.x, 0, c.y, c.z) * side.y; }
+    return sum;
 }
 
 // Samples compact canopy RGBA8 map: R = cover/litter, G = shadow, B = crown dome, A = species hue.
@@ -457,8 +494,7 @@ Ground ground_near(Frame f, uint first, vec4 a, vec4 b, vec3 p, vec3 normal, vec
     // Angular planar rock with cracks, layers, and north/hollow moss (0-45 m; sleek granite afar).
     vec3 rock_bump = vec3(0.0);
     float s_crack = 0.0, moss_k = 0.0;
-    vec3 rock_col = ground_rock_detail(sp, normal, kind, fbm, dist, rock_bump, s_crack, moss_k);
-    g.color = mix(g.color, rock_col, w[2] * 0.90);
+    if (w[2] > 0.0) g.color = mix(g.color, ground_rock_detail(sp, normal, kind, fbm, dist, rock_bump, s_crack, moss_k), w[2] * 0.90);
     bump = mix(bump, rock_bump + bump * 0.25, w[2] * 0.85);
     vec3 macro_rk = ground_noise(sp.xz * 0.055 + vec2(11.3, -4.7));
     vec3 crag_rk = ground_noise(mat2(0.8, 0.6, -0.6, 0.8) * (sp.xz * 0.16) + vec2(-6.4, 9.2));
@@ -466,6 +502,24 @@ Ground ground_near(Frame f, uint first, vec4 a, vec4 b, vec3 p, vec3 normal, vec
     g.color *= mix(1.0, 0.82 + 0.36 * crag_rk.x, w[2] * 0.65);
     orm.r = mix(orm.r, (0.94 - s_crack * 0.48), w[2]);
     orm.g = mix(orm.g, mix(0.76, 0.94, moss_k), w[2] * 0.80);
+
+    float afar = smoothstep(18.0, 60.0, dist) * w[2];
+    if (afar > 0.01) {
+        vec4 c = crags(p, normal, sqrt(length(px) * length(py)) + 1e-4);
+        bump = mix(bump, -c.xyz * 0.62, afar * 0.85);
+        // Layers that lie a bit askew, weathered in bands.
+        float layer = ground_noise(vec2((p.y + fbm * 22.0 + p.x * 0.06) * 0.16, 2.7)).x * 0.6 + ground_noise(vec2((p.y + fbm * 22.0) * 0.52, 8.1)).x * 0.4;
+        float cleft = smoothstep(0.62, 0.30, c.w);
+        g.color *= mix(1.0, (0.40 + 0.56 * layer) * mix(1.10, 0.36, cleft), afar);
+        orm.r = mix(orm.r, mix(1.0, 0.45, cleft), afar);
+        // High up snow stays in clefts and on ledges.
+        if (kind == 1) {
+            float high = smoothstep(0.50, 0.78, p.y / max(f.materials.at[first + 8u].color.x, 10.0) + (fbm - 0.5) * 0.12);
+            float lies = smoothstep(0.50, 0.68, normal.y - c.y * 0.34 + cleft * 0.10) * high * afar;
+            g.color = mix(g.color, vec3(0.62, 0.70, 0.82), lies);
+            bump *= 1.0 - 0.6 * lies;
+        }
+    }
 
     // Trodden forest/mountain dirt path: compacted bare earth center, subtle grit & warm embedded stones.
     if (w[6] > 0.02) {

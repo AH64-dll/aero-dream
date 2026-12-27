@@ -34,7 +34,7 @@ fn for_rays(m: &CookedModelData, part: &CookedPart, most: usize) -> (Vec<[u32; 3
 
 /// How much of a triangle with leaves on it is leaf for a ray, which sees thin needles less than eyes do: with this,
 /// forests are as bright as with exact leaves. See `leaves_cover_this_much`.
-pub(crate) const LEAF_COVER: f32 = 0.15;
+pub(crate) const LEAF_COVER: f32 = 0.28;
 
 /// Corners of triangles without holes that hide as much as those with leaves on them, one for each of `rays`: rays that
 /// ask for light from everywhere needn't look at a picture for each leaf.
@@ -105,12 +105,22 @@ impl Stock {
         let mut leafy = Vec::new();
         let (mut pieces, mut codes, mut cuts): (Vec<Vec3>, Vec<u32>, Vec<(usize, u32, u32)>) = Default::default();
         for part in m.parts() {
-            let (list, error) = for_rays(m, part, MOST_RAY_TRIANGLES);
-            if c.gpu.has_ray_query && !list.is_empty() && m.materials().get(part.material_index as usize).is_some_and(&has_leaves) {
+            let (mut list, error) = for_rays(m, part, MOST_RAY_TRIANGLES);
+            let leaf = m.materials().get(part.material_index as usize).filter(|look| c.gpu.has_ray_query && !list.is_empty() && has_leaves(look));
+            if leaf.is_some_and(|look| look.waxy >= 0.5) {
+                // Rays see leaves from both sides anyway.
+                let mut known = std::collections::BTreeSet::new();
+                let own = &m.vertices()[part.vertex_first as usize..];
+                list.retain(|t| {
+                    let mut key = t.map(|i| own[i as usize].position.to_array().map(f32::to_bits));
+                    key.sort_unstable();
+                    known.insert(key)
+                });
+            }
+            if let Some(look) = leaf {
                 let own = &m.vertices()[part.vertex_first as usize..(part.vertex_first + part.vertex_count) as usize];
                 leafy.push((made.len(), small.len() as u64, list.len() as u32));
                 small.extend(leaves(own, &list));
-                let look = m.materials()[part.material_index as usize];
                 if let Some(kind) = LeafKind::of(m.string(look.name)).or(is_shared.then_some(LeafKind::Shared)) {
                     let (corners, own_codes) = cut(own, &list, kind, look.waxy >= 0.5);
                     if !own_codes.is_empty() {

@@ -25,6 +25,8 @@ struct Push {
     picked: u64,
     most: u32,
     pass: u32,
+    /// Of those that already know their light. New ones may take all.
+    steady: u32,
 }
 
 impl Probes {
@@ -62,8 +64,11 @@ impl Probes {
         c.barrier(Commands::COPY, Commands::COMPUTE);
     }
 
-    pub fn refresh(&self, c: &mut Commands, pick: &Pipeline, trace: &Pipeline, frame: u64, spares: bool) {
-        let push = |pass| Push { frame, picked: self.picked.address, most: if spares { MOST / 2 } else { MOST }, pass };
+    pub fn refresh(&self, c: &mut Commands, pick: &Pipeline, trace: &Pipeline, frame: u64, spares: bool, is_slow: bool) {
+        let most = if spares { MOST / 2 } else { MOST };
+        // On a small chip a turn may take longer.
+        let steady = if is_slow { most * 3 / 8 } else { most * 3 / 4 };
+        let push = |pass| Push { frame, picked: self.picked.address, most, pass, steady };
         c.dispatch(pick, &push(0), [1, 1, 1]);
         c.barrier(Commands::COMPUTE, Commands::COMPUTE);
         c.dispatch(pick, &push(1), [(PROBES as u32).div_ceil(64), 1, 1]);

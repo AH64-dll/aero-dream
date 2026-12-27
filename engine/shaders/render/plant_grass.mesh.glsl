@@ -2,11 +2,10 @@
 #extension GL_EXT_mesh_shader : require
 #include "render/frame.glsl"
 
-// Lush layered grass: 0-25 m varied-length blades + dry straw + clover/wildflower spots;
-// 25-80 m short fur fading smoothly into the matched ground albedo; shortens & clears along paths;
-// traveling multi-scale wind gusts synced to `sky.wind`.
+// Grass, blade by blade. `plants.rs` lists the squares of ground that are in view and how many groups of blades each needs.
+// Near blades are bent and have a middle, far ones are single triangles, fewer and wider, so that the ground stays covered.
 layout(local_size_x = 32) in;
-layout(triangles, max_vertices = 192, max_primitives = 64) out;
+layout(triangles, max_vertices = 192, max_primitives = 96) out;
 
 struct GrassPatch {
     vec2 corner;
@@ -16,8 +15,8 @@ struct GrassPatch {
     float density;
     uint seed;
     uint pad;
-    float heights[25];
-    uint path_mask[7];
+    float heights[81];
+    uint path_mask[21];
 };
 
 struct GrassEnv {
@@ -29,14 +28,19 @@ struct GrassEnv {
 
 layout(buffer_reference, scalar) readonly buffer PatchList { GrassPatch at[]; };
 layout(buffer_reference, scalar) readonly buffer EnvBuf { GrassEnv d; };
+// Which patch (8 bits), which of its 8 by 8 squares (3 and 3), whether it stands for four of them (1), which group.
+layout(buffer_reference, scalar) readonly buffer Squares { uint at[]; };
 layout(push_constant, scalar) uniform Push {
     Frame frame;
     PatchList patches;
     EnvBuf env;
+    Squares squares;
     float time;
     float time_before;
-    uint patch_count;
-    uint pad;
+    // How many blades stand on a square metre at the eye.
+    float most;
+    // Metres count as so many more on small screens.
+    float farther;
 } push;
 
 layout(location = 0) out vec3 out_color[];
@@ -50,32 +54,32 @@ float ghash(uint x) {
     return float((x ^ (x >> 16)) & 0xffffu) / 65535.0;
 }
 
-float sample_patch_h(GrassPatch p, vec2 uv) {
-    vec2 g = clamp(uv, 0.0, 1.0) * 4.0;
-    ivec2 i0 = min(ivec2(floor(g)), ivec2(3));
-    vec2 f = g - vec2(i0);
-    int r0 = i0.y * 5 + i0.x;
-    int r1 = r0 + 5;
-    float a = mix(p.heights[r0], p.heights[r0 + 1], f.x);
-    float b = mix(p.heights[r1], p.heights[r1 + 1], f.x);
-    return mix(a, b, f.y);
+float soft_noise(vec2 p) {
+    vec2 i = floor(p), f = p - i;
+    f = f * f * (3.0 - 2.0 * f);
+    uvec2 u = uvec2(ivec2(i) + 32768);
+    vec4 h = vec4(ghash(u.x * 7919u ^ u.y * 104729u), ghash((u.x + 1u) * 7919u ^ u.y * 104729u),
+                  ghash(u.x * 7919u ^ (u.y + 1u) * 104729u), ghash((u.x + 1u) * 7919u ^ (u.y + 1u) * 104729u));
+    return mix(mix(h.x, h.y, f.x), mix(h.z, h.w, f.x), f.y);
 }
 
-float unpack_pm(GrassPatch p, int idx) {
-    uint word = p.path_mask[idx >> 2];
-    return float((word >> ((idx & 3) * 8)) & 255u) / 255.0;
+float path_at(GrassPatch p, int k) { return float((p.path_mask[k >> 2] >> ((k & 3) * 8)) & 255u) / 255.0; }
+
+// Height of the ground, the least that it may be, and how much of it is no meadow.
+vec3 ground_at(GrassPatch p, vec2 uv) {
+    vec2 g = clamp(uv, 0.0, 1.0) * 8.0;
+    ivec2 i = min(ivec2(g), ivec2(7));
+    vec2 f = g - vec2(i);
+    int k = i.y * 9 + i.x;
+    float a = p.heights[k], b = p.heights[k + 1], c = p.heights[k + 9], d = p.heights[k + 10];
+    // Two triangles, cut one way or the other: only the renderer knows. The higher one counts, and roots reach the lower one.
+    float one = f.x + f.y < 1.0 ? a + f.x * (b - a) + f.y * (c - a) : d + (1.0 - f.x) * (c - d) + (1.0 - f.y) * (b - d);
+    float other = f.x > f.y ? a + f.x * (b - a) + f.y * (d - b) : a + f.y * (c - a) + f.x * (d - c);
+    return vec3(max(one, other), min(one, other), mix(mix(path_at(p, k), path_at(p, k + 1), f.x), mix(path_at(p, k + 9), path_at(p, k + 10), f.x), f.y));
 }
 
-float sample_patch_path(GrassPatch p, vec2 uv) {
-    vec2 g = clamp(uv, 0.0, 1.0) * 4.0;
-    ivec2 i0 = min(ivec2(floor(g)), ivec2(3));
-    vec2 f = g - vec2(i0);
-    int r0 = i0.y * 5 + i0.x;
-    int r1 = r0 + 5;
-    float a = mix(unpack_pm(p, r0), unpack_pm(p, r0 + 1), f.x);
-    float b = mix(unpack_pm(p, r1), unpack_pm(p, r1 + 1), f.x);
-    return mix(a, b, f.y);
-}
+// The same as `grass_share` in plants.rs: how much of the most blades stands there.
+float share_at(float far) { return 1.0 / (1.0 + pow(far / 7.0, 1.7)); }
 
 // Traveling multi-scale wind gusts synced with trees and impostors via `sky.wind`.
 vec3 sway_offset(vec2 world_xz, float h, float t, vec3 wind, GrassEnv env, float phase) {
@@ -119,137 +123,155 @@ vec3 sway_offset(vec2 world_xz, float h, float t, vec3 wind, GrassEnv env, float
     return vec3(bend.x, drop, bend.y);
 }
 
+const float END = 84.0;
+
 void main() {
-    uint pi = gl_WorkGroupID.x;
-    uint gi = gl_WorkGroupID.y;
-    if (pi >= push.patch_count) {
-        SetMeshOutputsEXT(0, 0);
-        return;
-    }
     Frame f = push.frame;
-    GrassPatch p = push.patches.at[pi];
-    vec3 center = vec3(p.corner.x + p.span * 0.5, (p.min_y + p.max_y) * 0.5, p.corner.y + p.span * 0.5);
-    float dist = length(center - f.eye);
-    // Dense sod 0-26 m (32 groups per 10 m patch = ~10.2 tufts/m²), mid 26-48 m (14), fur 48-84 m (5).
-    float max_groups = dist < 26.0 ? 32.0 : dist < 48.0 ? 14.0 : dist < 84.0 ? 5.0 : 0.0;
-    if (float(gi) >= max_groups) {
-        SetMeshOutputsEXT(0, 0);
-        return;
-    }
-    float fur_t = smoothstep(22.0, 38.0, dist);
-    float end_fade = smoothstep(84.0, 56.0, dist);
-    uint keep_tufts = uint(clamp(round(32.0 * p.density * smoothstep(86.0, 44.0, dist)), 0.0, 32.0));
-    SetMeshOutputsEXT(keep_tufts * 6u, keep_tufts * 2u);
-    uint i = gl_LocalInvocationIndex;
-    if (i >= keep_tufts) return;
-
+    uint square = push.squares.at[gl_WorkGroupID.x];
+    GrassPatch p = push.patches.at[square & 255u];
+    uvec2 cell = uvec2(square >> 8, square >> 11) & 7u;
+    bool is_far = (square >> 14 & 1u) != 0u;
+    uint group = square >> 15;
+    uint each = is_far ? 2u : 1u;
+    SetMeshOutputsEXT(is_far ? 192u : 160u, is_far ? 64u : 96u);
+    float side = p.span / 8.0;
     GrassEnv env = push.env.d;
-    uint s = p.seed ^ (gi * 0x27d4eb2du) ^ (i * 0x165667b1u);
-    vec2 raw_uv = vec2(ghash(s), ghash(s ^ 0x9e3779b9u));
-    vec2 cl_uv = vec2(ghash(p.seed ^ ((gi & 7u) * 919u) ^ ((i & 3u) * 353u)),
-                      ghash(p.seed ^ ((gi & 7u) * 1721u) ^ ((i & 3u) * 733u)));
-    vec2 uv = clamp(mix(raw_uv, cl_uv + (raw_uv - 0.5) * 0.28, 0.38), 0.0, 1.0);
-    vec2 wxz = p.corner + uv * p.span;
-    float base_y = sample_patch_h(p, uv);
-    float path_w = sample_patch_path(p, uv);
 
-    // Grass gets shorter and sparser cleanly toward trodden paths and bare rock.
-    float path_keep = 1.0 - smoothstep(0.18, 0.56, path_w);
-    if (path_keep < 0.06 || ghash(s ^ 0x2468u) > path_keep) {
-        // Collapse cleanly beneath ground without diverging workgroup outputs.
-        for (uint b = 0u; b < 2u; b++) {
-            uint v = (i * 2u + b) * 3u;
-            uint t_idx = i * 2u + b;
-            vec4 clip_z = vec4(2.0, 2.0, 2.0, 1.0);
-            gl_MeshVerticesEXT[v].gl_Position = clip_z;
-            gl_MeshVerticesEXT[v + 1u].gl_Position = clip_z;
-            gl_MeshVerticesEXT[v + 2u].gl_Position = clip_z;
-            out_color[v] = vec3(0.0); out_color[v + 1u] = vec3(0.0); out_color[v + 2u] = vec3(0.0);
-            out_normal[v] = vec3(0.0, 1.0, 0.0); out_normal[v + 1u] = vec3(0.0, 1.0, 0.0); out_normal[v + 2u] = vec3(0.0, 1.0, 0.0);
-            out_motion[v] = vec2(0.0); out_motion[v + 1u] = vec2(0.0); out_motion[v + 2u] = vec2(0.0);
-            out_backlit[v] = vec3(0.0); out_backlit[v + 1u] = vec3(0.0); out_backlit[v + 2u] = vec3(0.0);
-            gl_PrimitiveTriangleIndicesEXT[t_idx] = uvec3(v, v + 1u, v + 2u);
+    for (uint e = 0u; e < each; e++) {
+        uint lane = gl_LocalInvocationIndex * each + e;
+        uint number = group * (32u * each) + lane;
+        // Four squares in one share the numbers, so that a blade stays where it is when they part.
+        uvec2 at_cell = cell;
+        if (is_far) {
+            at_cell += uvec2(number & 1u, number >> 1 & 1u);
+            number >>= 2;
         }
-        return;
-    }
+        uint own = p.seed ^ (at_cell.y * 8u + at_cell.x) * 0x9e3779b9u;
+        uint s = own ^ number * 0x165667b1u;
+        // Numbers in a row spread evenly over the square.
+        vec2 in_cell = fract(vec2(ghash(own ^ 0x31u), ghash(own ^ 0x77u)) + float(number) * vec2(0.7548777, 0.5698403));
+        vec2 uv = (vec2(at_cell) + in_cell) / 8.0;
+        vec2 wxz = p.corner + uv * p.span;
+        // Blades stand in tufts that lean the same way.
+        vec2 tuft_cell = floor(wxz / 0.42);
+        uvec2 tc = uvec2(ivec2(tuft_cell) + 65536);
+        uint ts = tc.x * 73856093u ^ tc.y * 19349663u;
+        vec2 tuft = (tuft_cell + 0.2 + 0.6 * vec2(ghash(ts), ghash(ts ^ 0x55u))) * 0.42;
+        wxz = mix(wxz, tuft, 0.42 * ghash(ts ^ 0x99u));
+        uv = (wxz - p.corner) / p.span;
+        vec3 ground = ground_at(p, uv);
+        vec3 root = vec3(wxz.x, ground.x - 0.02, wxz.y);
+        float far = length(root - f.eye) * push.farther;
+        float share = share_at(far);
+        float wanted = push.most * p.density * side * side * share;
+        // The last of them grow and shrink while the eye moves.
+        float grown = clamp((wanted - float(number)) / (0.2 * wanted + 1.0), 0.0, 1.0) * smoothstep(END, END - 22.0, far);
+        grown *= 1.0 - smoothstep(0.66, 1.02, ground.z + 0.35 * (ghash(s ^ 0x2468u) - 0.5));
 
-    float local_dist = length(vec3(wxz.x, base_y, wxz.y) - f.eye);
-    float widen = 1.0 + 2.8 * smoothstep(14.0, 76.0, local_dist);
-    float h_seed = ghash(s ^ 0x51a7u);
-    // Varied meadow heights: short turf, mid grass, tall seed stalks; short fur beyond 25 m.
-    float h_near = 0.14 + 0.34 * h_seed * h_seed + 0.16 * h_seed;
-    float h_fur = 0.075 + 0.055 * h_seed;
-    float h = mix(h_near, h_fur, fur_t) * end_fade * mix(0.28, 1.0, path_keep);
-    float w = (0.14 + 0.08 * ghash(s ^ 0x1234u)) * widen;
-    float yaw = ghash(s ^ 0xabcdefu) * 6.283185;
-    float phase = ghash(s ^ 0x3333u);
-
-    vec3 root = vec3(wxz.x, base_y - 0.025, wxz.y);
-    vec3 wind_now = sway_offset(wxz, h, push.time, env.wind.xyz, env, phase);
-    vec3 wind_old = sway_offset(wxz, h, push.time_before, env.wind.xyz, env, phase);
-
-    // Mean color matches `ground.glsl` blade_mean (0.046..0.072, 0.082..0.108, 0.018..0.024).
-    float tint_var = 0.78 + 0.44 * ghash(s ^ 0x7777u);
-    float dry = smoothstep(0.72, 0.96, ghash(s ^ 0x4411u));
-    float spot_n = 0.5 + 0.5 * sin(wxz.x * 0.27 + sin(wxz.y * 0.21) * 1.4);
-    bool is_clover_spot = spot_n > 0.78 && path_w < 0.08 && fur_t < 0.5;
-    float fl_roll = ghash(s ^ 0xf10eu);
-    vec3 c_base = mix(vec3(0.028, 0.056, 0.012), vec3(0.058, 0.048, 0.018), dry * 0.65) * tint_var;
-    vec3 c_tip = mix(vec3(0.068, 0.118, 0.022), vec3(0.145, 0.118, 0.036), dry) * tint_var;
-    if (is_clover_spot) {
-        c_base = vec3(0.024, 0.056, 0.012);
-        if (fl_roll > 0.91) {
-            c_tip = vec3(0.28, 0.27, 0.22); // subtle soft cream clover blossom
-            h *= 0.56;
-        } else if (fl_roll > 0.84) {
-            c_tip = vec3(0.32, 0.24, 0.045); // warm buttercup fleck
-            h *= 0.62;
-        } else if (fl_roll > 0.80) {
-            c_tip = vec3(0.18, 0.13, 0.24); // muted meadow violet
-            h *= 0.58;
-        } else {
-            c_tip = vec3(0.054, 0.112, 0.020);
+        uint v = lane * (is_far ? 3u : 5u), t = lane * (is_far ? 1u : 3u);
+        if (grown < 0.05) {
+            uint corners = is_far ? 3u : 5u;
+            for (uint k = 0u; k < corners; k++) {
+                gl_MeshVerticesEXT[v + k].gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+                out_color[v + k] = vec3(0.0); out_normal[v + k] = vec3(0.0, 1.0, 0.0); out_motion[v + k] = vec2(0.0); out_backlit[v + k] = vec3(0.0);
+            }
+            gl_PrimitiveTriangleIndicesEXT[t] = uvec3(v, v + 1u, v + 2u);
+            if (!is_far) {
+                gl_PrimitiveTriangleIndicesEXT[t + 1u] = uvec3(v, v + 1u, v + 2u);
+                gl_PrimitiveTriangleIndicesEXT[t + 2u] = uvec3(v, v + 1u, v + 2u);
+            }
+            continue;
         }
-        w *= 1.15;
-    }
 
-    vec4 clip_root = f.steady * vec4(root, 1.0);
-    vec4 clip_root_old = f.steady_before * vec4(root, 1.0);
-    vec2 mot_root = (clip_root.xy / max(clip_root.w, 1e-4) - clip_root_old.xy / max(clip_root_old.w, 1e-4)) * 0.5;
+        float r0 = ghash(s ^ 0x51a7u), r1 = ghash(s ^ 0x1234u), r2 = ghash(s ^ 0xabcdefu), r3 = ghash(s ^ 0x7777u);
+        // Tall grass here, short grass there.
+        float lush = soft_noise(wxz * 0.11) * 0.65 + soft_noise(wxz * 0.43 + 7.0) * 0.35;
+        float h = mix(0.13, 0.62, smoothstep(0.15, 0.85, lush)) * mix(0.72, 1.25, ghash(ts ^ 0x13u)) * mix(0.60, 1.18, r0) * (0.4 + 0.6 * grown);
+        // Fewer blades are wider ones.
+        float w = 0.0092 * mix(0.75, 1.3, r1) * pow(share, -0.72) * (0.4 + 0.6 * grown);
+        h = mix(h, h * 0.75, smoothstep(20.0, 60.0, far));
 
-    float lean_k = 0.30 + 0.32 * ghash(s ^ 0x8899u);
-    for (uint b = 0u; b < 2u; b++) {
-        float byaw = yaw + float(b) * 1.62 + 0.25;
-        vec2 side = vec2(cos(byaw), sin(byaw)) * (w * 0.5);
-        float bh = h * (b == 0u ? 1.0 : 0.74);
-        vec3 tip_lean = vec3(sin(byaw) * bh * lean_k, bh, cos(byaw) * bh * lean_k);
-        vec3 tip_now = root + tip_lean + wind_now * (b == 0u ? 1.0 : 0.78);
-        vec3 tip_old = root + tip_lean + wind_old * (b == 0u ? 1.0 : 0.78);
-        vec3 l = root - vec3(side.x, 0.0, side.y);
-        vec3 r = root + vec3(side.x, 0.0, side.y);
-        vec3 n = normalize(vec3(-side.y * 0.38, 1.0, side.x * 0.38));
-        float back = pow(max(dot(normalize(f.eye - tip_now), -f.sun), 0.0), 3.0) * max(f.sun.y, 0.0);
+        float yaw = (ghash(ts ^ 0x21u) + (r2 - 0.5) * 0.85) * 6.2831853;
+        vec2 to = vec2(cos(yaw), sin(yaw));
+        float lean = mix(0.15, 0.72, r3 * 0.6 + 0.4 * ghash(ts ^ 0x42u));
+        // It shows its flat side to the eye rather than its edge, or it would be thinner than a pixel.
+        vec2 view = normalize(f.eye.xz - wxz + 1e-4);
+        vec2 across = vec2(-to.y, to.x);
+        across = normalize(mix(across, vec2(-view.y, view.x) * (dot(across, vec2(-view.y, view.x)) < 0.0 ? -1.0 : 1.0), 0.45));
+
+        vec3 wind_now = sway_offset(wxz, h, push.time, env.wind.xyz, env, r1);
+        vec3 wind_old = sway_offset(wxz, h, push.time_before, env.wind.xyz, env, r1);
+        vec3 bow = vec3(to.x * lean, 1.0 - 0.38 * lean * lean, to.y * lean) * h;
+        vec3 tip = root + bow + wind_now, tip_old = root + bow + wind_old;
+
+        // Dry blades stand between the green ones, more of them where it is short.
+        float dry = smoothstep(0.80 + 0.12 * lush, 1.0, ghash(s ^ 0x4411u));
+        vec3 c_tip = mix(vec3(0.074, 0.124, 0.022), vec3(0.100, 0.140, 0.030), soft_noise(wxz * 0.21 + 31.0));
+        c_tip = mix(c_tip, vec3(0.185, 0.150, 0.062), dry) * mix(0.62, 1.30, ghash(s ^ 0x888u)) * mix(0.80, 1.15, ghash(ts ^ 0x71u));
+        vec3 c_root = c_tip * mix(vec3(0.48, 0.46, 0.45), vec3(0.20, 0.23, 0.18), grown * smoothstep(40.0, 6.0, far));
+
+        // Round a blade light goes from one side to the other; from afar only the meadow counts.
+        vec3 face = normalize(cross(vec3(across.x, 0.0, across.y), bow));
+        if (dot(face, f.eye - root) < 0.0) face = -face;
+        float level = mix(0.55, 0.88, smoothstep(4.0, 40.0, far));
+        vec3 n = normalize(mix(face, vec3(0.0, 1.0, 0.0), level));
+        vec3 bend = vec3(across.x, 0.0, across.y) * (0.45 * (1.0 - level));
+
+        float back = pow(max(dot(normalize(f.eye - tip), -f.sun), 0.0), 3.0) * max(f.sun.y, 0.0);
         vec3 backlit = c_tip * f.sun_color * (0.58 * back * cloud_shade(f, root));
-        vec4 clip_tip = f.steady * vec4(tip_now, 1.0);
-        vec4 clip_old = f.steady_before * vec4(tip_old, 1.0);
-        vec2 mot_tip = (clip_tip.xy / max(clip_tip.w, 1e-4) - clip_old.xy / max(clip_old.w, 1e-4)) * 0.5;
-        uint v = (i * 2u + b) * 3u;
-        uint t_idx = i * 2u + b;
-        gl_MeshVerticesEXT[v].gl_Position = f.matrix * vec4(l, 1.0);
-        gl_MeshVerticesEXT[v + 1u].gl_Position = f.matrix * vec4(r, 1.0);
-        gl_MeshVerticesEXT[v + 2u].gl_Position = f.matrix * vec4(tip_now, 1.0);
-        out_color[v] = c_base;
-        out_color[v + 1u] = c_base;
-        out_color[v + 2u] = c_tip;
-        out_normal[v] = n;
-        out_normal[v + 1u] = n;
-        out_normal[v + 2u] = normalize(n + vec3(0.0, 0.42, 0.0));
-        out_motion[v] = mot_root;
-        out_motion[v + 1u] = mot_root;
-        out_motion[v + 2u] = mot_tip;
-        out_backlit[v] = vec3(0.0);
-        out_backlit[v + 1u] = vec3(0.0);
-        out_backlit[v + 2u] = backlit;
-        gl_PrimitiveTriangleIndicesEXT[t_idx] = uvec3(v, v + 1u, v + 2u);
+
+        vec4 clip_root = f.steady * vec4(root, 1.0), old_root = f.steady_before * vec4(root, 1.0);
+        vec4 clip_tip = f.steady * vec4(tip, 1.0), old_tip = f.steady_before * vec4(tip_old, 1.0);
+        vec2 move_root = (clip_root.xy / max(clip_root.w, 1e-4) - old_root.xy / max(old_root.w, 1e-4)) * 0.5;
+        vec2 move_tip = (clip_tip.xy / max(clip_tip.w, 1e-4) - old_tip.xy / max(old_tip.w, 1e-4)) * 0.5;
+
+        vec3 foot = vec3(root.x, ground.y - 0.02, root.z);
+        vec3 half_side = vec3(across.x, 0.0, across.y) * (w * 0.5);
+        gl_MeshVerticesEXT[v].gl_Position = f.matrix * vec4(foot - half_side, 1.0);
+        gl_MeshVerticesEXT[v + 1u].gl_Position = f.matrix * vec4(foot + half_side, 1.0);
+        gl_MeshVerticesEXT[v + 2u].gl_Position = f.matrix * vec4(tip, 1.0);
+        out_color[v] = c_root; out_color[v + 1u] = c_root; out_color[v + 2u] = c_tip;
+        out_normal[v] = normalize(n - bend); out_normal[v + 1u] = normalize(n + bend); out_normal[v + 2u] = n;
+        out_motion[v] = move_root; out_motion[v + 1u] = move_root; out_motion[v + 2u] = move_tip;
+        out_backlit[v] = vec3(0.0); out_backlit[v + 1u] = vec3(0.0); out_backlit[v + 2u] = backlit;
+        if (is_far) {
+            gl_PrimitiveTriangleIndicesEXT[t] = uvec3(v, v + 1u, v + 2u);
+            continue;
+        }
+
+        // A few carry a flower: a stalk and a small head that looks at the eye.
+        float meadow = soft_noise(wxz * 0.16 + 90.0);
+        float roll = ghash(s ^ 0xf10eu);
+        if (roll > mix(1.0, 0.965, smoothstep(0.55, 0.85, meadow)) && far < 26.0) {
+            float kind = ghash(ts ^ 0x5eu);
+            vec3 petal = kind < 0.4 ? vec3(0.62, 0.60, 0.52) : kind < 0.75 ? vec3(0.66, 0.44, 0.045) : vec3(0.26, 0.16, 0.46);
+            float size = 0.013 * (1.0 + far * 0.10);
+            vec3 right = vec3(-view.y, 0.0, view.x) * size;
+            vec3 head = tip + vec3(0.0, size * 0.4, 0.0);
+            gl_MeshVerticesEXT[v + 3u].gl_Position = f.matrix * vec4(head - right + vec3(0.0, size, 0.0), 1.0);
+            gl_MeshVerticesEXT[v + 4u].gl_Position = f.matrix * vec4(head + right + vec3(0.0, size, 0.0), 1.0);
+            out_color[v + 2u] = petal * 0.7;
+            for (uint k = 3u; k < 5u; k++) {
+                out_color[v + k] = petal; out_normal[v + k] = normalize(vec3(view.x, 1.6, view.y)); out_motion[v + k] = move_tip; out_backlit[v + k] = vec3(0.0);
+            }
+            gl_PrimitiveTriangleIndicesEXT[t] = uvec3(v, v + 1u, v + 2u);
+            gl_PrimitiveTriangleIndicesEXT[t + 1u] = uvec3(v + 2u, v + 4u, v + 3u);
+            gl_PrimitiveTriangleIndicesEXT[t + 2u] = uvec3(v, v, v);
+            continue;
+        }
+
+        // Its middle: a bent blade rises first and bows after that.
+        vec3 middle = root + vec3(bow.x * 0.38, bow.y * 0.66, bow.z * 0.38) + wind_now * 0.40;
+        gl_MeshVerticesEXT[v + 3u].gl_Position = f.matrix * vec4(middle - half_side * 0.82, 1.0);
+        gl_MeshVerticesEXT[v + 4u].gl_Position = f.matrix * vec4(middle + half_side * 0.82, 1.0);
+        vec3 c_middle = mix(c_root, c_tip, 0.62);
+        out_color[v + 3u] = c_middle; out_color[v + 4u] = c_middle;
+        out_normal[v + 3u] = normalize(n - bend); out_normal[v + 4u] = normalize(n + bend);
+        vec2 move_middle = mix(move_root, move_tip, 0.4);
+        out_motion[v + 3u] = move_middle; out_motion[v + 4u] = move_middle;
+        out_backlit[v + 3u] = backlit * 0.5; out_backlit[v + 4u] = backlit * 0.5;
+        gl_PrimitiveTriangleIndicesEXT[t] = uvec3(v, v + 1u, v + 3u);
+        gl_PrimitiveTriangleIndicesEXT[t + 1u] = uvec3(v + 1u, v + 4u, v + 3u);
+        gl_PrimitiveTriangleIndicesEXT[t + 2u] = uvec3(v + 3u, v + 4u, v + 2u);
     }
 }

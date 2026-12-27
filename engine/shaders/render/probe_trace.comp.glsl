@@ -109,6 +109,8 @@ void main() {
     new.light[4] = packHalf2x16(b.xy); new.light[5] = packHalf2x16(b.zw);
     // Those that stay inside of something say nothing.
     if (is_inside && !moves) new.place = place | DEAD << 24;
-    else new.place = place | (moves ? 1u : min(count + 1u, 254u)) << 24;
+    // One that came out of something starts anew. A small step away from a leaf changes little, and among leaves there is
+    // always another one to step away from.
+    else new.place = place | (moves && is_inside ? 1u : min(count + 1u, 254u)) << 24;
     f.probes.at[number] = new;
 }
