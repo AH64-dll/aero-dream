@@ -127,6 +127,9 @@ pub struct FxView {
     /// Boxes of smoke that flows (`aero-render`'s list of their addresses), and how many. What is behind it is covered.
     pub airs: u64,
     pub air_count: u32,
+    /// The address of the number that tells how bright the picture is, or 0, and stops of exposure on top of it.
+    pub meter: u64,
+    pub exposure: f32,
 }
 
 impl Default for FxView {
@@ -156,6 +159,8 @@ impl Default for FxView {
             sun_seen_tex: 0,
             airs: 0,
             air_count: 0,
+            meter: 0,
+            exposure: 0.0,
         }
     }
 }

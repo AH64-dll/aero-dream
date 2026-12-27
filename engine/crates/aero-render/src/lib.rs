@@ -12,6 +12,7 @@ mod cutout;
 mod data;
 mod draw;
 mod effects;
+mod flames;
 mod flat;
 mod ground;
 mod ground_looks;

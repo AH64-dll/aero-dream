@@ -156,7 +156,7 @@ impl<'a> Emitter<'a> {
                 self.loops.pop();
 
                 self.switch_block(cont_bb);
-                if let Some(st) = step {
+                for st in step {
                     let _ = self.emit_expr(st);
                 }
                 if self.has_open_block() {

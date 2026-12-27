@@ -280,7 +280,7 @@ component! {
 
     /// Sends out particles.
     pub struct Effect("effect") {
-        /// fire, smoke, sparks, explosion, dust, rain, snow, magic, splash, spray (a jet of water along its Y), portal or leaves.
+        /// fire (gives light by itself; size 0.25 is a torch, 1 a campfire, 5 a burning shed), smoke, sparks, explosion, dust, rain, snow, magic, splash, spray (a jet of water along its Y), portal or leaves.
         kind: Text = Text(0);
         amount: f32 = 1.0, 0.0..=10.0;
         size: f32 = 1.0, 0.01..=100.0;

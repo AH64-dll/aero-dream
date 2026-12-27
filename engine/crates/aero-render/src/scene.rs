@@ -280,7 +280,14 @@ impl Scene {
                 cone: if l.kind == 1 { cos(l.angle) } else { -1.0 },
             })
         };
-        lamps.filter_map(one).collect()
+        let now = self.seconds + (part as f64 - 1.0) * self.dt as f64;
+        let fires = self.effects.iter().filter(|e| e.kind == "fire" && e.effect.on != 0 && self.lights.iter().all(|l| l.0 != e.entity));
+        let fires = fires.filter_map(|e| {
+            let (lamp, above) = crate::flames::lamp(e.entity, e.effect.size, e.effect.amount, e.effect.color, now);
+            let lit = one(&(e.entity, lamp))?;
+            Some(LightData { position: lit.position + above, ..lit })
+        });
+        lamps.filter_map(one).chain(fires).collect()
     }
 }
 

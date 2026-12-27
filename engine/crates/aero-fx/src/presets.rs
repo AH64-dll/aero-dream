@@ -163,11 +163,11 @@ pub fn dust() -> EmitterDesc {
     EmitterDesc {
         name: "dust".into(),
         max_particles: 512,
-        rate: 28.0,
+        rate: 70.0,
         shape: EmitShape::Box(Vec3::new(3.8, 1.4, 3.6)),
         life: RangeF32::new(2.4, 4.8),
         speed: RangeF32::new(0.22, 0.65),
-        size: RangeF32::new(0.65, 1.25),
+        size: RangeF32::new(1.5, 2.8),
         rotation: RangeF32::new(-3.14, 3.14),
         spin: RangeF32::new(-0.18, 0.18),
         gravity: Vec3::new(0.0, -0.06, 0.0),
@@ -178,7 +178,7 @@ pub fn dust() -> EmitterDesc {
         color_over_life: CurveColor {
             keys: vec![
                 (0.0, Vec4::new(0.46, 0.40, 0.33, 0.0)),
-                (0.20, Vec4::new(0.46, 0.40, 0.33, 0.52)),
+                (0.20, Vec4::new(0.46, 0.40, 0.33, 0.085)),
                 (1.0, Vec4::new(0.46, 0.40, 0.33, 0.0)),
             ],
         },
@@ -342,11 +342,11 @@ pub fn leaves() -> EmitterDesc {
     EmitterDesc {
         name: "leaves".into(),
         max_particles: 512,
-        rate: 32.0,
+        rate: 60.0,
         shape: EmitShape::Box(Vec3::new(7.0, 2.6, 5.0)),
         life: RangeF32::new(3.5, 6.5),
         speed: RangeF32::new(0.25, 0.75),
-        size: RangeF32::new(0.22, 0.38),
+        size: RangeF32::new(0.09, 0.16),
         spin: RangeF32::new(-3.2, 3.2),
         direction: Vec3::new(0.0, -1.0, 0.0),
         gravity: Vec3::new(0.0, -0.7, 0.0),
@@ -357,7 +357,7 @@ pub fn leaves() -> EmitterDesc {
         friction: 0.65,
         color_over_life: CurveColor::linear(
             Vec4::new(0.94, 0.48, 0.10, 1.0),
-            Vec4::new(0.68, 0.24, 0.04, 0.0),
+            Vec4::new(0.80, 0.36, 0.07, 1.0),
         ),
         ..EmitterDesc::default()
     }

@@ -201,6 +201,8 @@ impl Effects {
             sun_seen_tex: sun_seen,
             airs: airs.now.0,
             air_count: airs.now.1,
+            meter: targets.meter.address,
+            exposure: eye.camera.exposure,
             ..FxView::default()
         };
         self.pool.set_near_plane(eye.camera.near);

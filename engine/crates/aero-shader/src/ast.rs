@@ -169,7 +169,8 @@ pub enum Stmt {
     For {
         init: Option<Box<Stmt>>,
         cond: Option<Expr>,
-        step: Option<Expr>,
+        /// `i++, x += 2.0` has two.
+        step: Vec<Expr>,
         body: Box<Stmt>,
         span: Span,
     },

@@ -83,7 +83,10 @@ struct PoolCam {
     vec4 near_cfg;          // [near_plane, bitcast(body_count), lod_mode, bitcast(noise_3d_tex)]
     uvec4 aux_cfg;          // [smoke_tex, scene_color_tex, spare_flag, hit_slot]
     uvec4 airs;             // [address of PAirs in two halves, count, 0]
+    uvec4 meter;            // [address of PMeter in two halves or 0, stops of exposure, 0]
 };
+layout(buffer_reference, scalar) readonly buffer PMeter { float light; };
+
 
 // The beginning of `Air` in render/air.glsl.
 layout(buffer_reference, scalar) readonly buffer PAir {
@@ -441,14 +444,14 @@ void main() {{
                 // Smoke starts ABOVE the flame tongues.
                 pos.y += (1.15 + p_rand(rng) * 0.45) * fsc;
                 vel = vec3((p_rand(rng) - 0.5) * 0.65, 1.3 + p_rand(rng) * 1.1, (p_rand(rng) - 0.5) * 0.65) * sqrt(fsc);
-                sz = (0.65 + p_rand(rng) * 0.55) * fsc;
+                sz = (0.85 + p_rand(rng) * 0.65) * fsc;
                 lf = 2.1 + p_rand(rng) * 1.6;
                 spin = (p_rand(rng) - 0.5) * 0.35;
             }} else if (role == 3u) {{
                 // Dancing sparks/embers spiraling above the fire.
                 pos.y += 0.25 * fsc;
                 vel = vec3((p_rand(rng) - 0.5) * 1.6, 2.4 + p_rand(rng) * 2.8, (p_rand(rng) - 0.5) * 1.6) * sqrt(fsc);
-                sz = (0.04 + p_rand(rng) * 0.035) * max(sqrt(fsc), 0.65);
+                sz = (0.013 + p_rand(rng) * 0.013) * clamp(sqrt(fsc), 0.6, 2.0);
                 lf = 0.85 + p_rand(rng) * 0.95;
             }} else {{
                 // Thin licking flames.

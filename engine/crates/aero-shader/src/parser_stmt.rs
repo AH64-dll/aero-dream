@@ -130,7 +130,13 @@ impl<'a> Parser<'a> {
         };
         let cond = if self.at(&TokKind::Semi) { None } else { Some(self.parse_expr()) };
         self.expect(&TokKind::Semi, "';' in for");
-        let step = if self.at(&TokKind::RParen) { None } else { Some(self.parse_expr()) };
+        let mut step = Vec::new();
+        while !self.at(&TokKind::RParen) {
+            step.push(self.parse_expr());
+            if !self.eat(&TokKind::Comma) {
+                break;
+            }
+        }
         self.expect(&TokKind::RParen, "')'");
         let body = Box::new(self.parse_stmt());
         Stmt::For { init, cond, step, body, span: sp }

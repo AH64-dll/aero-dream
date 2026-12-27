@@ -21,6 +21,7 @@ use crate::pose::{Playing, Pose};
 use crate::scene::{fog, light as light_of, Scene};
 use crate::skies::Skies;
 use crate::textures::Textures;
+use crate::flames::FlamePush;
 use crate::trails::{Knot, TrailPush};
 use crate::{Result, Targets};
 use aero_gpu::{Buffer, Commands, Format, Gpu, Image, ImageDesc, Memory, Pass, Pipeline, Target};
@@ -236,6 +237,7 @@ struct DrawnPush {
 
 /// Numbers of what is mixed into the runs of flat things: bands come after the slices of particles.
 const TRAILS: u32 = 1 << 16;
+const FLAMES: u32 = 1 << 20;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -287,13 +289,14 @@ impl Renderer {
     }
 
     pub fn new(gpu: &mut Gpu, shaders: &Path) -> Result<Renderer> {
-        let drawings: [(&'static str, &[&'static str], &[Format]); 9] = [
+        let drawings: [(&'static str, &[&'static str], &[Format]); 10] = [
             ("clusters", &["render/cluster.mesh", "render/cluster.frag"], &[Format::Rg32u]),
             ("clusters with holes", &["render/cluster_holed.mesh", "render/cluster_holed.frag"], &[Format::Rg32u]),
             ("shadows", &["render/shadow.mesh"], &[]),
             ("shadows with holes", &["render/shadow_holed.mesh", "render/shadow_holed.frag"], &[]),
             ("flat in the world", &["render/flat.vert", "render/flat.frag"], &[Format::Rgba16f]),
             ("trails", &["render/trail.vert", "render/trail.frag"], &[Format::Rgba16f]),
+            ("flames", &["render/flame.vert", "render/flame.frag"], &[Format::Rgba16f]),
             ("flat on the screen", &["render/flat.vert", "render/flat.frag"], &[Format::Rgba8]),
             ("grass", &["render/plant_grass.mesh", "render/plant_grass.frag"], &[Format::Rgba8, Format::Rgba16f, Format::Rgba16f, Format::Rgba16f]),
             ("impostors", &["render/plant_impostor.mesh", "render/plant_impostor.frag"], &[Format::Rgba8, Format::Rgba16f, Format::Rgba16f, Format::Rgba16f]),
@@ -1270,6 +1273,9 @@ impl Renderer {
         let trails = self.library.trails(|t| t.collect(scene, eye, part, &mut knots));
         let knots = c.data(&knots)?;
         effects.extend(trails.iter().zip(TRAILS..).map(|(t, n)| (t.far, n)));
+        let flames = crate::flames::collect(scene, eye, part);
+        effects.extend(flames.iter().zip(FLAMES..).map(|(t, n)| (t.far, n)));
+        let noise = if flames.is_empty() { 0 } else { self.skies.noise(c, &self.book)? };
         let mut images = Vec::with_capacity(scene.pictures.len());
         for name in &scene.pictures {
             let nothing = Loaded { texture: self.white.texture, size: [1, 1] };
@@ -1304,13 +1310,14 @@ impl Renderer {
         }
         let has_world_flats = self.flats.runs.iter().any(|r| matches!(r, Run::Flats(..)));
         let has_effects = !effects.is_empty();
-        if has_effects && !has_world_flats && trails.is_empty() {
+        if has_effects && !has_world_flats && trails.is_empty() && flames.is_empty() {
             c.barrier(Commands::COMPUTE, Commands::RASTER);
             c.zone("effects half", |c| self.effects.draw_half(c, targets, &view))?;
             c.barrier(Commands::RASTER, Commands::COMPUTE);
             return Ok(());
         }
         let (pipeline, bands) = (self.book.get("flat in the world")?, self.book.get("trails")?);
+        let fires = self.book.get("flames")?;
         let mut slice_batch: Vec<u32> = Vec::with_capacity(32);
         c.zone("flat", |c| {
             c.barrier(Commands::COMPUTE, Commands::RASTER);
@@ -1328,6 +1335,10 @@ impl Renderer {
                             Run::Flats(first, count) => {
                                 let list = self.flat_list + first as u64 * std::mem::size_of::<Flat>() as u64;
                                 c.draw(&pipeline, &[self.frame, list], 6, count);
+                            }
+                            Run::Effect(index) if index >= FLAMES => {
+                                let push = FlamePush { frame: self.frame, noise, ..flames[(index - FLAMES) as usize].push };
+                                c.draw(&fires, &push, 6, 1);
                             }
                             Run::Effect(index) => {
                                 let t = &trails[(index - TRAILS) as usize];

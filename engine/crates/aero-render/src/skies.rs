@@ -126,6 +126,16 @@ impl Skies {
         if sky.clouds > 0.0 && sky.shade > 0.0 { self.shade.texture } else { 0 }
     }
 
+    /// The volume of noise that clouds and flames are made from.
+    pub fn noise(&mut self, c: &mut Commands, book: &Book) -> Result<u32> {
+        if !self.has_noise {
+            self.has_noise = true;
+            c.dispatch(&book.get("render/cloud_noise.comp")?, &[self.noise.storage, NOISE], [NOISE / 4; 3]);
+            c.barrier(Commands::COMPUTE, Commands::COMPUTE | Commands::RASTER);
+        }
+        Ok(self.noise.texture)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn step(&mut self, c: &mut Commands, book: &Book, frame: u64, sky: &Sky, sun: (Vec3, Vec3), eye: Vec3, seconds: f64) -> Result<()> {
         let passed = self.seconds.map_or(seconds, |s| seconds - s);
@@ -149,10 +159,7 @@ impl Skies {
 
         let (from, to) = (Commands::COMPUTE, Commands::COMPUTE);
         let groups = |size: [u32; 2]| if whole > 0 { [size[0].div_ceil(8), size[1].div_ceil(8), 1] } else { [size[0].div_ceil(32), size[1].div_ceil(32), 1] };
-        if !self.has_noise {
-            self.has_noise = true;
-            c.dispatch(&book.get("render/cloud_noise.comp")?, &[self.noise.storage, NOISE], [NOISE / 4; 3]);
-        }
+        self.noise(c, book)?;
         let clear = book.get("render/sky.comp")?;
         c.dispatch(&clear, &AirPush { frame, to: self.clear.storage, size: CLEAR, none: 0, tint: [sky.tint.x, sky.tint.y, sky.tint.z, 0.0] }, [CLEAR[0] / 8, CLEAR[1] / 8, 1]);
         c.barrier(from, to);

@@ -179,14 +179,14 @@ void main() {{
             // Dark wispy smoke rising ABOVE flames (never glowing white!).
             mode = 2u;
             if (smoke_tex != 0u) tex_use = smoke_tex;
-            sz = gp.misc.x * (0.78 + pow(t, 0.65) * 1.9);
-            col = vec4(0.18, 0.17, 0.17, smoothstep(0.0, 0.22, t) * smoothstep(1.0, 0.38, t) * 0.58);
+            sz = gp.misc.x * (0.9 + pow(t, 0.65) * 2.4);
+            col = vec4(0.18, 0.17, 0.17, smoothstep(0.0, 0.30, t) * smoothstep(1.0, 0.30, t) * 0.24);
             add_mix = 0.0;
         }} else if (role == 3u) {{
             // Dancing bright sparks.
             mode = 6u;
             sz = gp.misc.x;
-            col = vec4(1.0, mix(0.85, 0.32, t), 0.08, smoothstep(0.0, 0.08, t) * (1.0 - t) * 0.95);
+            col = vec4(1.0, mix(0.55, 0.16, t), 0.05, smoothstep(0.0, 0.08, t) * (1.0 - t) * 0.95);
             add_mix = 0.94; stretch_vel = true; stretch_k = 1.2;
         }} else {{
             // Thin tall licking flame tongues that pinch & detach (zero add_mix avoids night whiteout!).
@@ -247,6 +247,13 @@ void main() {{
         col = vec4(0.68, 0.76, 0.84, (1.0 - t) * 0.26);
         squash_x = 1.6; squash_y = 0.42;
         stretch_vel = false;
+    }} else if (base_mode == 10u) {{
+        // Leaves tumble, and no two have the same colour.
+        float own = fract(float(slot) * 0.618034);
+        float turn = sin(age_s * (3.0 + own * 4.0) + own * 40.0);
+        squash_x = max(abs(turn), 0.12);
+        col.rgb = mix(col.rgb * vec3(0.85, 0.55, 0.5), col.rgb * vec3(0.95, 1.35, 1.2), own) * (turn > 0.0 ? 1.0 : 0.75);
+        col.a = smoothstep(0.0, 0.05, t) * smoothstep(1.0, 0.92, t);
     }} else {{
         float birth = smoothstep(0.0, 0.08, t);
         float death = smoothstep(1.0, 0.68, t);
@@ -324,7 +331,7 @@ void main() {{
             ? max(sz * 1.45, vlen * 0.22 + sz * 0.8)
             : max(sz * (1.0 + vlen * stretch_k * 0.18), sz);
         float min_w = (mode == 6u || mode == 8u) ? (3.9 * max(view_z, 0.25) / (proj_scale * vp_sz.y)) : 0.0;
-        float w = (mode == 14u) ? max(sz * 0.62, 0.06) : max(sz * 0.60, min_w);
+        float w = (mode == 14u) ? max(sz * 0.62, 0.06) : max(sz * (mode == 6u ? 0.20 : 0.60), min_w);
         wp = pos + side * (q.x * w) + dir * (q.y * len);
     }} else {{
         vec2 rq = vec2(q.x * c - q.y * sn, q.x * sn + q.y * c);
@@ -514,6 +521,13 @@ void main() {{
     vec3 ldir_local = vec3(dot(ldir, right), dot(ldir, up), dot(ldir, fwd));
     vec3 rgb = v_col.rgb;
     float gain = pc.cam.v.extra.x;
+    // What shines by itself is as bright as the rest of the picture allows: by day it isn't lost, and at night it isn't white.
+    float shine = gain;
+    if ((mode == 5u || mode == 6u) && pc.cam.v.meter.xy != uvec2(0u)) {{
+        float seen = PMeter(pc.cam.v.meter.xy).light;
+        float eye = exp2(clamp(-1.35 + clamp(seen - 3.0, -8.0, 4.0) * 0.14 - seen, -14.0, 8.0) + uintBitsToFloat(pc.cam.v.meter.z));
+        shine = clamp(gain, 0.9 / eye, 2.6 / eye);
+    }}
     float mask_a = smp.a;
 
     if (mode == 11u) {{
@@ -548,15 +562,15 @@ void main() {{
         float glow = exp(-r2 * 3.8);
         float core = exp(-r2 * 14.0);
         mask_a = clamp(glow * 0.92, 0.0, 1.0);
-        rgb = mix(v_col.rgb * 0.9, vec3(0.88, 0.96, 1.0), core) * (gain * (0.85 + core * 1.2));
+        rgb = mix(v_col.rgb * 0.9, vec3(0.88, 0.96, 1.0), core * 0.7) * (shine * (0.85 + core * 1.2));
     }} else if (mode == 6u) {{
         // Razor-tapered sparks with zero blunt rectangular quad ends!
         vec2 qc = v_uv * 2.0 - 1.0;
         float end_fade = (1.0 - smoothstep(0.42, 1.0, abs(qc.y))) * (1.0 - smoothstep(0.35, 1.0, abs(qc.x)));
-        float spark = exp(-(qc.x * qc.x * 3.6 + qc.y * qc.y * 3.4)) * end_fade;
+        float spark = exp(-(qc.x * qc.x * 3.6 + qc.y * qc.y * 2.2)) * end_fade;
         mask_a = spark;
         float hot = spark * 0.62 * (1.0 - v_misc.x) * (1.0 - v_misc.x);
-        rgb = mix(v_col.rgb, vec3(1.0, 0.92, 0.72), hot) * (max(gain, 1.0) * mix(1.75, 0.7, sqrt(v_misc.x)));
+        rgb = mix(v_col.rgb, vec3(1.0, 0.86, 0.55), hot) * (shine * mix(1.75, 0.7, sqrt(v_misc.x)));
     }} else if (mode == 16u) {{
         // Glass glitter: crisp sharp specular glint that twinkles strongly.
         vec2 qc = v_uv * 2.0 - 1.0;
@@ -597,10 +611,12 @@ void main() {{
         rgb = v_col.rgb * (amb * 0.85 + lcol * (0.75 + 0.35 * mask_a));
     }} else if (mode == 10u) {{
         vec2 qc = v_uv * 2.0 - 1.0;
-        float pinch = mix(0.22, 0.92, 1.0 - qc.y * qc.y);
-        float edge = length(vec2(qc.x / max(pinch, 0.15), qc.y * 1.05));
-        mask_a = smoothstep(0.92, 0.72, edge);
-        float vein = 1.0 - 0.25 * smoothstep(0.08, 0.0, abs(qc.x));
+        // A stalk below, widest under the middle, and a tip.
+        float y = qc.y * 0.5 + 0.5;
+        float wide = y < 0.14 ? 0.05 : 1.15 * pow((y - 0.14) / 0.86, 0.6) * (1.0 - (y - 0.14) / 0.86) + 0.02;
+        wide *= 1.0 + 0.10 * sin(y * 46.0);
+        mask_a = smoothstep(0.10, -0.04, abs(qc.x) - wide) * step(y, 0.98);
+        float vein = 1.0 - 0.35 * smoothstep(0.07, 0.0, abs(qc.x)) - 0.15 * smoothstep(0.35, 0.0, abs(fract(y * 6.0 - abs(qc.x) * 2.0) - 0.5));
         rgb = v_col.rgb * vein * (amb * 0.65 + lcol * 0.75);
     }} else if (is_cloud) {{
         // 1. Scale-relative continuous 3D erosion + radial soft rim: wispy cauliflower, opaque core!

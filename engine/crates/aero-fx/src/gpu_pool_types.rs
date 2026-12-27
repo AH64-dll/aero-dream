@@ -109,6 +109,8 @@ pub(crate) struct PoolCamGpu {
     pub aux_cfg: [u32; 4],
     /// The address of the list of smoke boxes in two halves, and how many there are.
     pub airs: [u32; 4],
+    /// The address of the number that tells how bright the picture is in two halves, or 0, and stops of exposure as bits.
+    pub meter: [u32; 4],
 }
 
 impl PoolCamGpu {
@@ -139,6 +141,7 @@ impl PoolCamGpu {
             near_cfg: [near_plane, f32::from_bits(body_count), lod_mode, f32::from_bits(noise_3d_tex)],
             aux_cfg: [smoke_tex, scene_color_tex, spare as u32, hit_slot],
             airs: [v.airs as u32, (v.airs >> 32) as u32, v.air_count, 0],
+            meter: [v.meter as u32, (v.meter >> 32) as u32, v.exposure.to_bits(), 0],
         }
     }
 }
@@ -274,20 +277,16 @@ pub(crate) fn push_explosion_jobs(
 /// Splits continuous fire spawning into flames, blue-hot core foot, above-flame smoke, and sparks.
 pub(crate) fn push_fire_jobs(
     slot: u32,
-    base_n: u32,
     seed: u32,
     cap: u32,
     spare: bool,
     jobs: &mut Vec<SpawnJob>,
     total: &mut u32,
 ) {
-    let n_flame = ((base_n as f32 * 0.64).ceil() as u32).max(1);
-    let n_core = if (seed & 3) == 0 { 1 } else { 0 };
-    let n_smoke = if !spare && (seed & 3) == 1 { 1 } else if spare && (seed & 7) == 1 { 1 } else { 0 };
+    // The flames themselves are drawn as one body, see `flames.rs` of aero-render.
+    let n_smoke = if (seed & if spare { 7 } else { 1 }) == 1 { 1 } else { 0 };
     let n_spark = if !spare && (seed & 7) == 2 { 1 } else { 0 };
     let layers = [
-        (FIRE_FLAME, n_flame),
-        (FIRE_CORE, n_core),
         (FIRE_SMOKE, n_smoke),
         (FIRE_SPARK, n_spark),
     ];
