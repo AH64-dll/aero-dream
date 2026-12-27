@@ -4,7 +4,7 @@ use aero_game::{Around, System};
 use aero_math::{sin, smoothstep, Quat, Vec3, PI};
 use aero_render::whereabouts;
 use aero_script::abi::RayAsk;
-use aero_script::{row_of, rows, Animator, Body, Car, Component, Controls, Mover, Place, RagdollRig, Reach, Seat, Sits, Walker};
+use aero_script::{row_of, rows, Animator, Body, Car, Component, Controls, Model, Mover, Place, RagdollRig, Reach, Seat, Sits, Walker};
 use aero_world::{Entity, Text, Value, World};
 
 const COMES: u32 = 0;
@@ -15,8 +15,13 @@ const GETS_OFF: u32 = 3;
 const SITTING: Vec3 = Vec3::new(0.0, 0.45, -0.4);
 /// The same for legs on both sides of something.
 const RIDING: Vec3 = Vec3::new(0.0, 0.08, 0.0);
+/// The seat of the driver in the ready-made `car`, and its steering wheel.
+const IN_CAR: Vec3 = Vec3::new(-0.38, -0.12, 0.2);
+const CAR_WHEEL: Vec3 = Vec3::new(-0.38, 0.27, -0.27);
 /// How far each hand is from the middle of a steering wheel.
 const GRIP: f32 = 0.17;
+/// How far a steering wheel leans, from lying flat.
+const LEANS: f32 = 1.2;
 const FULL_LOCK: f32 = 1.7;
 
 /// A seat as it is now.
@@ -99,7 +104,7 @@ pub(crate) fn ride(world: &World, e: Entity) -> Option<Ride> {
 /// Where one sits on something that doesn't say it.
 fn find_place(world: &World, around: &Around, on: Entity) -> Vec3 {
     if row_of::<Car>(world, on.index).is_some_and(|c| c.kind == 0) {
-        return Vec3::new(-0.38, -0.12, 0.2);
+        return IN_CAR;
     }
     if let Some(w) = row_of::<Walker>(world, on.index) {
         return Vec3::new(0.0, w.height * 0.38, w.height * 0.06);
@@ -202,6 +207,10 @@ impl Carry {
                 if ride.seat.at == Vec3::ZERO {
                     let at = find_place(world, around, sits.on);
                     set(world, sits.on, Seat::NAME, "at", Value::Vec3(at));
+                    let looks = row_of::<Model>(world, sits.on.index).map_or("", |m| world.texts.get(m.shape));
+                    if at == IN_CAR && ride.seat.wheel == Vec3::ZERO && matches!(looks, "car" | "ready car") {
+                        set(world, sits.on, Seat::NAME, "wheel", Value::Vec3(CAR_WHEEL));
+                    }
                     ride = Ride::of(world, sits.on)?;
                 }
                 let far = (ride.place() - place.position).length();
@@ -306,13 +315,17 @@ impl Carry {
             return;
         }
         let turned = row_of::<Car>(world, ride.thing.index).map_or(0.0, |c| c.steer * FULL_LOCK);
+        // The wheel leans to who holds it: the palms lie on it from behind, and it turns in its own plane.
+        let lean = Quat::from_axis_angle(Vec3::X, LEANS);
         let own = |side: f32| {
-            let v = ride.seat.wheel + Quat::from_axis_angle(Vec3::Z, -turned) * (Vec3::X * (side * GRIP));
+            let v = ride.seat.wheel + lean * (Quat::from_axis_angle(Vec3::Y, -turned) * (Vec3::X * (side * GRIP)) + Vec3::Y * 0.012);
             Vec3::new(v.x / at.scale.x, v.y / at.scale.y, v.z / at.scale.z)
         };
+        let palm = lean * -Vec3::Y;
         for (field, value, is_new) in [
             ("left", Value::Entity(on), old.left != on), ("right", Value::Entity(on), old.right != on),
             ("left_at", Value::Vec3(own(-1.0)), old.left_at != own(-1.0)), ("right_at", Value::Vec3(own(1.0)), old.right_at != own(1.0)),
+            ("palm", Value::Vec3(palm), old.palm != palm), ("closed", Value::F32(0.8), old.closed != 0.8),
         ] {
             if is_new {
                 set(world, e, Reach::NAME, field, value);

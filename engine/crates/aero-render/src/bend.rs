@@ -141,7 +141,7 @@ impl Bends {
         let has_before = is_new && bent.bent[1 - bent.half as usize] >= needed;
         let before = if has_before { 1 - bent.half } else { bent.half };
         let [vertices, before] = [bent.half, before].map(|half| bent.buffer.address + half * half_size);
-        Ok((MeshData { vertices, before, spheres, whole, unit, ray_error: mesh.data.ray_error * unit, ..mesh.data }, is_new))
+        Ok((MeshData { vertices, before, spheres, whole, unit, ray_error: mesh.data.ray_error * unit, rest: mesh.data.vertices, ..mesh.data }, is_new))
     }
 
     /// Before anything reads the vertices.

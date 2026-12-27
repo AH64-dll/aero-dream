@@ -20,6 +20,16 @@ pub struct NamedShape {
     pub parts: Vec<ShapePart>,
 }
 
+impl NamedShape {
+    /// Both in one.
+    pub(crate) fn with(mut self, other: NamedShape) -> NamedShape {
+        let first = self.mesh.tri_count();
+        self.mesh.merge(&other.mesh);
+        self.parts.extend(other.parts.into_iter().map(|p| ShapePart { tri_start: p.tri_start + first, ..p }));
+        self
+    }
+}
+
 /// Structured DSL parse/evaluation error pinpointing byte offset, line, and column.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShapeError {

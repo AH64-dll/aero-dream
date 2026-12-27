@@ -50,6 +50,7 @@ struct Mesh {
     uint is_sided;      // 1: each side shows a picture once
     Words cut;          // for pieces of leaves: the number of the triangle, and where in it they are
     Blocks blocks;      // one for every 64 clusters, or 0
+    Vertices rest;      // the vertices of a mesh that bends as they are at rest, or 0
 };
 
 struct Instance {
@@ -237,6 +238,7 @@ layout(buffer_reference, scalar) readonly buffer Frame {
     vec3 wind;
     float leaf_time;        // of this picture, and of the last one
     float leaf_time_before;
+    vec4 neck;              // where the neck of `own` is drawn, and how high it is at rest
 };
 
 layout(buffer_reference, scalar) buffer StreamFeedback { uint at[]; };
@@ -308,6 +310,12 @@ float sway_reach(Frame f, Instance instance) {
     return abs(instance.sway) * (0.03 + 0.028 * speed);
 }
 // Where wind has moved a corner of a picture of leaves. Those are tied to their twig at the lower edge.
+// Nobody sees the own head, only its shadow and its mirror image: for the own eyes it is drawn into the neck.
+vec3 without_head(Frame f, Instance instance, Mesh mesh, uint corner, vec3 at) {
+    if (instance.entity + 1u != f.own || uint64_t(mesh.rest) == 0ul) return at;
+    return mix(at, f.neck.xyz, smoothstep(0.0, 0.04, mesh.rest.at[corner].position.y - f.neck.w));
+}
+
 vec3 in_wind(Frame f, Instance instance, vec3 at, vec2 uv, float time) {
     if (instance.sway == 0.0) return at;
     float speed = min(length(f.wind.xz), 20.0);

@@ -3,7 +3,7 @@ use crate::camera::Eye;
 use crate::data::LightData;
 use crate::marks::MarkSeen;
 use crate::things::{Changes, Things, Tracks};
-use aero_math::{cos, exp, sin, Affine, Quat, Vec2, Vec3};
+use aero_math::{cos, exp, sin, Affine, Quat, Vec2, Vec3, Vec4};
 use aero_script::{row_of, rows, Camera, Component, Effect, Label, Light, Locomotion, Look, Mark, Mover, Place, Sky, Smoke, Sprite, Walker, Water};
 use aero_world::{Entity, World};
 use std::collections::BTreeMap;
@@ -74,8 +74,12 @@ pub struct Scene {
     leader: Option<(Entity, Mover, f32)>,
     /// Who the camera hangs on, if that is a person or an animal.
     pub own: Option<Entity>,
+    /// What hangs at the bones of that body.
+    pub held: Vec<Entity>,
     /// How the head of who sits there was and is moved, and how much of that the camera follows.
     pub head: Option<([Affine; 2], f32)>,
+    /// Where the neck of who sits there is at rest, and how it was and is moved.
+    pub neck: Option<(Vec3, [Affine; 2])>,
     /// How far that player has turned since, at the last tick and now. See `aero_game::Game::ahead`.
     pub ahead: [Vec2; 2],
     /// How far each camera went in the last tick, or `None` if it jumped: that is a cut, and not a fast flight.
@@ -85,6 +89,12 @@ pub struct Scene {
 
 /// Updates that views may miss without looking at everything again.
 const KEEPS: usize = 8;
+/// How far eyes are from where they would be on top of the neck, when they look like this.
+fn nod(rotation: Quat) -> Vec3 {
+    const EYES: Vec3 = Vec3::new(0.0, 0.08, -0.1);
+    rotation * EYES - Vec3::Y * EYES.y
+}
+
 /// Candela and lux to the renderer's own unit.
 const LAMP: f32 = 0.05;
 
@@ -171,6 +181,11 @@ impl Scene {
         self.view = aero_script::view_of(world, world.me);
         let parent = self.view.and_then(|v| row_of::<Place>(world, v.index)).map(|p| p.parent).filter(|p| world.is_alive(*p));
         self.own = parent.filter(|p| row_of::<Locomotion>(world, p.index).is_some());
+        self.held.clear();
+        if let Some(own) = self.own {
+            let hangs = pairs::<Place>(world).into_iter().filter(|(_, p)| p.parent == own && p.joint.0 != 0);
+            self.held.extend(hangs.map(|(e, _)| e));
+        }
         self.leader = parent.and_then(|p| Some((p, *row_of::<Mover>(world, p.index)?, row_of::<Walker>(world, p.index).map_or(0.6, |w| w.height * 0.35))));
     }
 
@@ -213,7 +228,7 @@ impl Scene {
         let jumps = |e: Entity| self.paces.iter().any(|p| p.0 == e && p.1.is_none());
         let seen = found.and_then(|(e, camera)| {
             let place = self.place(e, if jumps(e) { 1.0 } else { part })?;
-            Some((if Some(e) == self.view { self.at_head(place, part) } else { place }, camera))
+            Some((if Some(e) == self.view { self.nodding(self.at_head(place, part)) } else { place }, camera))
         });
         match seen {
             Some((place, camera)) => Eye { place: if from.is_none() { self.shaken(self.turned(place, part), &camera, part) } else { place }, camera },
@@ -226,6 +241,24 @@ impl Scene {
         let Some(((head, much), own)) = self.head.zip(self.own.and_then(|o| self.place(o, part))) else { return place };
         let to = own.point(head[0].lerp(&head[1], part).point(own.inverse_point(place.position)));
         Affine { position: place.position.lerp(to, much), ..place }
+    }
+
+    /// Where the neck of who sees this is drawn if this is the eye, and how high it is at rest. And how far the body is
+    /// moved for that: movements lean and hurry ahead, and nobody's chest gets before the own eyes.
+    pub(crate) fn own_neck(&self, eye: &Eye, part: f32) -> Option<(Vec4, Vec3)> {
+        let (rest, moved) = self.neck.filter(|_| self.leader.is_some_and(|l| l.1.view == 0))?;
+        if (self.eye(self.view, part).place.position - eye.place.position).length() > 0.3 {
+            return None;
+        }
+        // Where the collar ends.
+        let rest = rest + Vec3::Y * 0.05;
+        let now = self.place(self.own?, part)?.child(&moved[0].lerp(&moved[1], part));
+        let (at, leans) = (now.point(rest), now.rotation * Vec3::Y);
+        let below = eye.place.position - nod(eye.place.rotation) - Vec3::Y * 0.1 - at;
+        // The chest is before the neck of who leans ahead.
+        let much = (1.0 - leans.y * leans.y).max(0.0).sqrt();
+        let shift = Vec3::new(below.x - leans.x * 0.3, below.y.min(0.0) - much * 0.15, below.z - leans.z * 0.3) * (1.0 - self.head.map_or(0.0, |h| h.1));
+        Some(((at + shift).extend(rest.y), shift))
     }
 
     /// Where the eye is once the world knows how far its player has turned.
@@ -244,6 +277,14 @@ impl Scene {
             at.position + pivot + rotation * (place.rotation.conjugate() * (way - pivot))
         };
         Affine { position, rotation, ..place }
+    }
+
+    /// Eyes are in front of the neck, and go around it when somebody looks down at the own feet.
+    fn nodding(&self, place: Affine) -> Affine {
+        if self.neck.is_none() || self.leader.is_none_or(|l| l.1.view != 0) {
+            return place;
+        }
+        Affine { position: place.position + nod(place.rotation), ..place }
     }
 
     /// A picture trembles, but nobody's aim does: only the eye moves.

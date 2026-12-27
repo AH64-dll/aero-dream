@@ -50,6 +50,7 @@ struct Inner {
     broken: BTreeMap<u32, Broken>,
     ragdolls: BTreeMap<u32, Broken>,
     posed: BTreeMap<u32, Posed>,
+    necks: BTreeMap<u32, (Entity, Vec3)>,
     attached: BTreeMap<u32, Attached>,
     /// Makes people and animals of their words, and who was made that way: whoever paints them makes them better.
     maker: Option<fn(&str) -> Option<Shape>>,
@@ -374,6 +375,15 @@ impl Library {
     /// How one bone of a person was and is moved from where it is at rest, seen from the body.
     pub fn moved_bone(&self, entity: Entity, bone: usize) -> Option<[Affine; 2]> {
         self.with_pose(entity, |p| Some([*p.before.get(bone)?, *p.now.get(bone)?]).filter(|_| p.is_world))?
+    }
+
+    /// Where the neck of a player is at rest, seen from the body.
+    pub fn set_neck(&self, entity: Entity, at: Vec3) {
+        self.0.borrow_mut().necks.insert(entity.index, (entity, at));
+    }
+
+    pub fn neck(&self, entity: Entity) -> Option<Vec3> {
+        self.0.borrow().necks.get(&entity.index).filter(|n| n.0 == entity).map(|n| n.1)
     }
 
     /// World-space transforms for entities attached to a parent's named joint (`place parent=... joint=...`).

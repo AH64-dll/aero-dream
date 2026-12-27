@@ -27,7 +27,7 @@ use aero_math::{atan2, Affine, Quat, Vec3};
 use aero_render::Library;
 use aero_script::abi::RayAsk;
 use aero_script::{
-    row_of, rows, Agile, Animator, Body, Eyes, Goal, Locomotion, Model, Place, RagdollRig, Reach, Sits, Sky, Sound,
+    row_of, rows, Agile, Animator, Body, Eyes, Goal, Locomotion, Model, Mover, Place, RagdollRig, Reach, Sits, Sky, Sound,
     SpringBone, Walker,
 };
 use aero_shape::people::{is_body_shape, parse_body_spec, BodySpec};
@@ -1239,6 +1239,9 @@ impl Playback {
                 *generation = e.generation;
             }
             if out.has_pose {
+                if jobs[idx].0.rig.is_humanoid && row_of::<Mover>(world, e.index).is_some() {
+                    self.library.set_neck(e, jobs[idx].0.rig.skeleton.bind_model[aero_anim::H_NECK].position);
+                }
                 if jobs[idx].0.needs_sockets {
                     sockets.insert(e.index, (e, idx));
                 }

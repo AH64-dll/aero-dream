@@ -485,7 +485,14 @@ impl Renderer {
         let files = match (tint, stock) {
             (Some(tint), Some(stock)) if (own as usize) < stock.pictures.len() => {
                 let m = stock.model.cooked.materials()[own as usize];
-                out.color = Vec4::from_array(m.base_color) * tint;
+                // What is painted takes the colour itself, and all that isn't painted on such a thing keeps its own.
+                let is_paint = |name: &str| name.starts_with("car_paint") || name == "paint";
+                let has_paint = tint != Vec4::ONE && stock.model.cooked.materials().iter().any(|m| is_paint(stock.model.cooked.string(m.name)));
+                out.color = match has_paint {
+                    true if is_paint(stock.model.cooked.string(m.name)) => tint,
+                    true => Vec4::from_array(m.base_color),
+                    false => Vec4::from_array(m.base_color) * tint,
+                };
                 out.shine = Vec3::from_array(m.emissive) * (m.emissive_strength * SHINE);
                 (out.roughness, out.metal, out.cutoff) = (m.roughness, m.metallic, m.alpha_cutoff);
                 out.clear = m.transmission;
@@ -593,7 +600,7 @@ impl Renderer {
     }
 
     /// Adds what needs work in each picture: things that bend, play a clip or lie in pieces, and the ground.
-    fn add_lively(&mut self, c: &mut Commands, kept: &mut Kept, scene: &Scene, part: f32, sight: &Sight) -> Result<()> {
+    fn add_lively(&mut self, c: &mut Commands, kept: &mut Kept, scene: &Scene, part: f32, sight: &Sight, own_shift: Vec3) -> Result<()> {
         for index in kept.lively() {
             let Some(item) = scene.things.get(index) else { continue };
             let broken = self.library.with_broken(item.entity, |b| (b.shape.clone(), b.pieces(part).collect::<Vec<_>>()));
@@ -604,7 +611,10 @@ impl Renderer {
                 None => self.library.with_ragdoll(item.entity, |r| r.pieces(part).collect::<Vec<_>>()),
             };
             let name = broken.as_ref().map_or(&scene.things.shapes[item.shape as usize], |b| &b.0);
-            let Some(place) = self.library.child_place(item.entity, part).or_else(|| scene.place(item.entity, part)) else { continue };
+            let Some(mut place) = self.library.child_place(item.entity, part).or_else(|| scene.place(item.entity, part)) else { continue };
+            if own_shift != Vec3::ZERO && (Some(item.entity) == scene.own || scene.held.contains(&item.entity)) {
+                place.position += own_shift;
+            }
             let Some(stock) = self.stocks.get(name) else { continue };
             let model = stock.model.clone();
             let shape = if broken.is_some() { kept.other_shape(name) } else { item.shape };
@@ -709,7 +719,8 @@ impl Renderer {
         // With rays, no shadows are drawn.
         let texel = (!c.gpu.has_ray_query).then(|| cascades(eye, Vec3::Y)[0].2);
         let sight = Sight { eye: seen.eye, detail: seen.detail, is_flat: seen.is_flat != 0, near: eye.camera.near, planes: std::array::from_fn(|i| seen.planes[i]), texel };
-        self.add_lively(c, kept, scene, part, &sight)?;
+        let neck = scene.own_neck(eye, part);
+        self.add_lively(c, kept, scene, part, &sight, neck.map_or(Vec3::ZERO, |n| n.1))?;
         let library = self.library.clone();
         self.letters.use_game_dir(c, library.folder().as_deref())?;
         let (squares, whose, ground_kind, ground_height) = library.ground(|plan| {
@@ -996,7 +1007,7 @@ impl Renderer {
             feedback_cols,
             feedback_rows,
             tex_table_len,
-            own: scene.own.map_or(0, |e| e.index + 1),
+            own: scene.own.filter(|_| neck.is_some()).map_or(0, |e| e.index + 1),
             sun_above,
             water_count: water.count,
             waters: water.list,
@@ -1004,6 +1015,7 @@ impl Renderer {
             wind: scene.sky.wind,
             leaf_time: now as f32,
             leaf_time_before: kept.leaf_time.replace(now as f32).unwrap_or(now as f32),
+            neck: neck.map_or(Vec4::ZERO, |n| n.0),
         };
         let frame = c.data(&[frame])?;
         self.frame = frame;

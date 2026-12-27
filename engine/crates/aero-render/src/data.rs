@@ -28,6 +28,8 @@ pub struct MeshData {
     pub cut: u64,
     /// One `Block` for every 64 clusters, or 0.
     pub blocks: u64,
+    /// The vertices of a mesh that bends as they are at rest, or 0.
+    pub rest: u64,
 }
 
 /// What 64 clusters in a row have in common, so that most of them need no look.
@@ -210,6 +212,8 @@ pub struct FrameData {
     /// When this picture is, and when the last one was, for leaves in the wind.
     pub leaf_time: f32,
     pub leaf_time_before: f32,
+    /// Where the neck of `own` is drawn, and how high it is at rest.
+    pub neck: Vec4,
 }
 
 /// Images that rays filled, by their numbers.

@@ -140,6 +140,8 @@ impl Show {
             self.known = now;
             let start = Instant::now();
             self.scene.update(world, dt);
+            let library = &self.renderer.library;
+            self.scene.neck = self.scene.own.and_then(|own| Some((library.neck(own)?, library.moved_bone(own, aero_anim::H_NECK)?)));
             self.scene.head = self.scene.own.and_then(|own| {
                 let sits = aero_script::row_of::<aero_script::Sits>(world, own.index)?;
                 let part = (sits.time / sits.long.max(0.01)).clamp(0.0, 1.0);
