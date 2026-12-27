@@ -223,7 +223,12 @@ fn step(words: &str) -> Result<Step> {
     let mut words = words;
     // `play 2s` lets time pass.
     let (rest, last) = words.trim().rsplit_once(' ').unwrap_or(("wait", words.trim()));
-    if last.ends_with(|c| c == 's' || c == 't') && last.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
+    let is_look = ["look", "press"].iter().any(|w| rest.trim_start().starts_with(w));
+    if !is_look && last.parse::<f32>().is_ok_and(|s| s > 0.0) {
+        // `forward 2` without a unit means seconds.
+        asked = ticks(&format!("{last}s"));
+        words = rest.trim();
+    } else if last.ends_with(|c| c == 's' || c == 't') && last.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
         asked = Some(ticks(last).filter(|t| *t > 0).ok_or_else(|| format!("'{last}' isn't a time such as 2s"))?);
         words = rest.trim();
     }
@@ -231,6 +236,15 @@ fn step(words: &str) -> Result<Step> {
     // Often written again after each comma.
     let words = words.strip_prefix("play ").unwrap_or(words);
     for part in words.split('+').map(str::trim) {
+        // `walk back` and `run left` are how one says it.
+        let part = part.strip_prefix("walk ").or_else(|| part.strip_prefix("go ")).unwrap_or(part);
+        let part = match part.strip_prefix("run ") {
+            Some(rest) => {
+                acts.push(Act::Hold(Controls::SPRINT));
+                rest
+            }
+            None => part,
+        };
         let pieces: Vec<&str> = part.split_whitespace().collect();
         match pieces[..] {
             ["face", name] | ["look", "at", name] => {
@@ -256,6 +270,11 @@ fn step(words: &str) -> Result<Step> {
                 acts.push(Act::Press(part["press".len()..].trim().to_string()));
             }
             ["wait"] => length = length.max(30),
+            ["run" | "walk"] => {
+                length = length.max(30);
+                acts.push(Act::Walk(Vec2::new(0.0, 1.0)));
+                acts.extend((pieces[0] == "run").then_some(Act::Hold(Controls::SPRINT)));
+            }
             [word] => match direction(word) {
                 Some(way) => {
                     length = length.max(30);

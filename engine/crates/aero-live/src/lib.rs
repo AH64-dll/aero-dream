@@ -8,6 +8,7 @@ mod diff;
 mod edit;
 mod expect;
 mod find;
+mod habits;
 mod help;
 mod play;
 mod read;

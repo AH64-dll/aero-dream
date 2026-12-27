@@ -59,6 +59,12 @@ pub fn names() -> impl Iterator<Item = &'static str> {
 pub fn ready_made(name: &str) -> Option<NamedShape> {
     plants::plant_by_name(name)
         .or_else(|| ready().find(|(n, _)| *n == name).map(|(_, make)| make()))
+        .or_else(|| {
+            // `oak` and `oak height 9` need no `plant` before them.
+            let first = name.split(' ').next()?;
+            let is_plant = plants_words::PLANTS.iter().any(|p| p.0 == first);
+            if is_plant { eval_named(&format!("plant {name}")).ok() } else { None }
+        })
 }
 
 /// All of them, with named parts and materials.

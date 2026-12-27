@@ -155,7 +155,16 @@ impl World {
     /// large world. Only for answers that somebody reads.
     pub fn find(&self, name: &str) -> Result<Entity> {
         self.lookup(name).ok_or_else(|| {
-            if name.starts_with('#') { format!("no entity '{name}'") } else { unknown("entity", name, self.names.keys().map(|n| n.as_str())) }
+            if name.starts_with('#') {
+                format!("no entity '{name}'")
+            } else if let Ok(table) = self.table(name) {
+                // `set sky.hour=20`: they mean whoever has such a component.
+                let who: Vec<String> = table.entities().iter().take(4).filter_map(|&i| Some(self.name(self.entity(i)?))).collect();
+                match who.is_empty() {
+                    true => format!("no entity '{name}', and none has a {name}. Write: add NAME {name}"),
+                    false => format!("no entity '{name}'. A {name} is part of {}", who.join(", ")),
+                }
+            } else { unknown("entity", name, self.names.keys().map(|n| n.as_str())) }
         })
     }
 

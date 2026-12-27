@@ -1,5 +1,6 @@
 //! Takes calls, runs their commands one after another, and keeps what each agent did.
 use crate::edit::Undo;
+use crate::habits::our_command;
 use crate::words::{commands, words};
 use crate::{diff, edit, help, read, Engine, Expectation, Result};
 use aero_world::World;
@@ -233,6 +234,9 @@ impl Desk {
                     .map(|(name, a)| format!("{name}: {}", a.claims.join(" ")))
                     .collect();
                 Ok(if lines.is_empty() { "no claims".into() } else { lines.join("\n") })
+            }
+            _ if our_command(verb, &args).is_some() && !engine.commands().iter().any(|c| c.0 == verb) => {
+                return self.run(engine, who, role, &our_command(verb, &args).unwrap_or_default());
             }
             _ if is_edit(verb) => {
                 engine.bring(command);

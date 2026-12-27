@@ -70,6 +70,12 @@ fn builds_and_looks() {
     assert_eq!(say("add crate light power=5; set crate-2.place.parent=crate; ls light"), "crate: light power=5");
     assert_eq!(say("get crate-2.place.parent"), "crate");
     assert_eq!(say("add bench place.position=1,2,3 model.path=box body; ls bench"), "+bench\nbench: place position=1,2,3 | model shape=box | body");
+    assert_eq!(say("add bench body.kind=static light.kind=sun shadows=off; ls bench.body; get bench.light.kind bench.light.shadows"),
+        "bench: body kind=0\nbench.light.kind=2\nbench.light.shadows=0");
+    assert_eq!(say("add nail place=1,2,3 light=spot color=#ff0000; ls nail"), "+nail\nnail: place position=1,2,3 | light kind=1 color=1,0,0");
+    assert_eq!(say("add cube mesh=box position=0,1,0 light; ls cube; del cube"), "+cube\ncube: place position=0,1,0 | model shape=box | light\n-1");
+    assert_eq!(say("move nail 4 5 6; get nail.place.position; del nail"), "4,5,6\n-1");
+    assert_eq!(say("set bench.light.kind=moon"), "ERROR light.kind: 'moon' isn't one of lamp spot sun");
     say("del bench");
     assert_eq!(say("del crate.light crate-2; ls light"), "-2\nERROR nothing is called '*' with light");
 }
@@ -199,6 +205,9 @@ fn plays() {
     assert_eq!((end.why.as_str(), all.len()), ("done", 60 + 1 + 15));
     assert!(all[..60].iter().all(|c| c.walk.y == 1.0 && c.held == Controls::SPRINT));
     assert_eq!(all[60].held, Controls::JUMP);
+    for (theirs, ours) in [("run left 2", "left+sprint 2s"), ("walk back 1s", "back 1s"), ("run 1s", "forward+sprint 1s"), ("3s", "wait 3s")] {
+        assert_eq!(run(theirs, &[], &[], 5.0), run(ours, &[], &[], 5.0), "{theirs}");
+    }
     let turned: f32 = all.iter().map(|c| c.look.x).sum();
     assert!((turned.to_degrees() + 90.0).abs() < 0.01);
 
