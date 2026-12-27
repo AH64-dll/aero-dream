@@ -35,6 +35,8 @@ for game in games/chase games/platformer fixtures/scenes/sea fixtures/scenes/mis
     for gpu in fast integrated rattle norays; do
         run=target/release/aero-run; to=$gpu; extra=""
         if [ $gpu = rattle ]; then run=.aero/bin/aero-run; to=integrated; fi
+        # An old program that reads new shaders hangs the graphics card.
+        if [ $gpu = rattle ] && [ -n "$(find crates shaders -newer .aero/bin/aero-run -type f -print -quit)" ]; then echo "skipped $name-rattle: build it first with cargo aero build aero-run --release"; continue; fi
         # As on a card that can't trace rays.
         if [ $gpu = norays ]; then to=fast; extra=--no-rays; fi
         EXTRA=$extra RUN=$PWD/$run scripts/try.sh "$out/$name.game" $to builder "step 2t

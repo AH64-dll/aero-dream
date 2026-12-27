@@ -365,7 +365,7 @@ impl Renderer {
                 continue;
             }
             let is_tree = name.starts_with("plant_") && !name.starts_with("plant_simple") && !name.starts_with("plant_flower");
-            let stock = Stock::upload(c, model, |look| is_tree && look.waxy > 0.35 || look.alpha_mode == 1 && look.sway > 0.0)?;
+            let stock = Stock::upload(c, model, is_tree, |look| is_tree && look.waxy > 0.35 || look.alpha_mode == 1 && look.sway > 0.0)?;
             if let Some(old) = self.stocks.insert(name.clone(), stock) {
                 old.destroy(c.gpu);
                 self.stock_changes += 1;
@@ -799,7 +799,7 @@ impl Renderer {
                         if let (Some(st), Some(md)) = (part.structure, kept.try_data_of(part.material)) {
                             let md = *md;
                             match part.leaves {
-                                Some(rough) => self.rays.add_leaves(st, rough, still_rows, inst_idx, &md, d2 < EXACT_LEAVES * EXACT_LEAVES),
+                                Some(rough) => self.rays.add_leaves(st, part.cut, rough, still_rows, inst_idx, &md, d2 < EXACT_LEAVES * EXACT_LEAVES),
                                 None => self.rays.add_still_mat(st, still_rows, inst_idx, &md),
                             }
                         }

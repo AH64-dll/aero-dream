@@ -39,6 +39,7 @@ struct Mesh {
     float unit;         // metres for a unit of the clusters' errors, at scale 1
     uint top;           // the one cluster that stands for all others when they are far, or 0xffffffff
     uint is_sided;      // 1: each side shows a picture once
+    Words cut;          // for pieces of leaves: the number of the triangle, and where in it they are
 };
 
 struct Instance {

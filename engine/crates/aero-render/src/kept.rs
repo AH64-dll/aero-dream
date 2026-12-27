@@ -117,6 +117,8 @@ pub(crate) struct Kept {
     structures: Vec<u64>,
     /// The same for rays that needn't be exact, if it has leaves, or 0.
     rough: Vec<u64>,
+    /// And for exact ones, if its leaves could be cut out.
+    cuts: Vec<u64>,
     /// Instances with leaves. `is_replanted` asks for a new list.
     leafy: Vec<u32>,
     is_replanted: bool,
@@ -161,6 +163,8 @@ fn size_of(m: &Mat4) -> f32 {
 pub(crate) const EXACT_RAYS: u32 = 1;
 pub(crate) const GLASS_RAYS: u32 = 2;
 pub(crate) const ROUGH_RAYS: u32 = 4;
+/// Marks numbers of instances whose leaves were cut out. Matches trace.glsl.
+pub(crate) const CUT: u32 = 1 << 23;
 /// Metres in which the shadows of trees that stand by themselves show every leaf.
 const EXACT_LEAVES: f32 = 30.0;
 
@@ -323,7 +327,7 @@ impl Kept {
         (self.scene, self.stocks, self.is_stale, self.gone) = (scene.number, stocks, false, 0);
         (self.things.clear(), self.slots.clear(), self.free.clear(), self.forms.clear(), self.warm.clear(), self.lively.clear(), self.scattered.clear());
         (self.instances.clear(), self.chunks.clear(), self.meshes.clear(), self.materials.clear(), self.rays.clear());
-        (self.owners.clear(), self.structures.clear(), self.rough.clear(), self.leaves.clear(), self.sources.clear(), self.known.clear(), self.plants.clear(), self.pictured.clear(), self.others.clear());
+        (self.owners.clear(), self.structures.clear(), self.rough.clear(), self.cuts.clear(), self.leaves.clear(), self.sources.clear(), self.known.clear(), self.plants.clear(), self.pictured.clear(), self.others.clear());
         (self.steady_clusters, self.clusters, self.first_look, self.ray_count) = (0, 0, None, usize::MAX);
         (self.has_glass, self.has_rich, self.is_replanted) = (false, false, true);
         for item in &scene.things.items {
@@ -390,6 +394,7 @@ impl Kept {
         let form = Rc::new(Form { first_mesh: self.meshes.all.len() as u32, parts: parts.collect(), bends: stock.meshes.iter().any(|m| m.bends()) });
         self.structures.extend(stock.meshes.iter().map(|m| m.structure.map_or(0, |s| s.address)));
         self.rough.extend(stock.meshes.iter().map(|m| m.leaves.map_or(0, |s| s.address)));
+        self.cuts.extend(stock.meshes.iter().map(|m| m.cut.map_or(0, |s| s.address)));
         self.meshes.all.extend(stock.meshes.iter().map(|m| m.data));
         self.meshes.steady = self.meshes.all.len();
         self.forms.insert(shape, form.clone());
@@ -735,6 +740,9 @@ impl Kept {
                 let mut rough = ray_instance(self.rough[mesh], &instance.rows, i, &MaterialData::default());
                 if is_near {
                     exact.number_mask = i & 0xff_ffff | EXACT_RAYS << 24;
+                    if self.cuts[mesh] != 0 {
+                        exact = RayInstance { structure: self.cuts[mesh], flags: RayInstance::FLAGS, number_mask: exact.number_mask | CUT, ..exact };
+                    }
                     rough.number_mask = i & 0xff_ffff | ROUGH_RAYS << 24;
                 } else {
                     exact.structure = 0;

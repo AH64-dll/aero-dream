@@ -1,4 +1,5 @@
 //! Models on the GPU: triangles in clusters that are culled one by one, and what rays hit.
+use crate::cutout::{cut, LeafKind};
 use crate::data::MeshData;
 use crate::library::Loaded;
 use crate::Result;
@@ -60,6 +61,8 @@ pub(crate) struct Mesh {
     pub structure: Option<Structure>,
     /// For rays that needn't be exact, if it has leaves.
     pub leaves: Option<Structure>,
+    /// For rays that are, if it has leaves that could be cut out of their pictures.
+    pub cut: Option<Structure>,
     /// Where its joints and weights are, or 0.
     pub joints: u64,
     pub weights: u64,
@@ -88,8 +91,8 @@ pub(crate) struct Stock {
 }
 
 impl Stock {
-    /// `has_leaves` says which materials are pictures of leaves.
-    pub fn upload(c: &mut Commands, model: Rc<Loaded>, has_leaves: impl Fn(&CookedMaterial) -> bool) -> Result<Stock> {
+    /// `has_leaves` says which materials are pictures of leaves, and `is_shared` that they are on the one of forests.
+    pub fn upload(c: &mut Commands, model: Rc<Loaded>, is_shared: bool, has_leaves: impl Fn(&CookedMaterial) -> bool) -> Result<Stock> {
         fn bytes<T>(all: &[T]) -> u64 {
             (all.len() * std::mem::size_of::<T>()) as u64
         }
@@ -100,12 +103,22 @@ impl Stock {
         let mut made = Vec::with_capacity(m.part_count());
         let mut small: Vec<Vec3> = Vec::new();
         let mut leafy = Vec::new();
+        let (mut pieces, mut codes, mut cuts): (Vec<Vec3>, Vec<u32>, Vec<(usize, u32, u32)>) = Default::default();
         for part in m.parts() {
             let (list, error) = for_rays(m, part, MOST_RAY_TRIANGLES);
             if c.gpu.has_ray_query && !list.is_empty() && m.materials().get(part.material_index as usize).is_some_and(&has_leaves) {
                 let own = &m.vertices()[part.vertex_first as usize..(part.vertex_first + part.vertex_count) as usize];
                 leafy.push((made.len(), small.len() as u64, list.len() as u32));
                 small.extend(leaves(own, &list));
+                let look = m.materials()[part.material_index as usize];
+                if let Some(kind) = LeafKind::of(m.string(look.name)).or(is_shared.then_some(LeafKind::Shared)) {
+                    let (corners, own_codes) = cut(own, &list, kind, look.waxy >= 0.5);
+                    if !own_codes.is_empty() {
+                        cuts.push((made.len(), codes.len() as u32, own_codes.len() as u32));
+                        pieces.extend(corners);
+                        codes.extend(own_codes);
+                    }
+                }
             }
             made.push((rays.len() as u64, list.len() as u32, error));
             rays.extend(list);
@@ -113,13 +126,14 @@ impl Stock {
                 corners[c.first_vertex as usize..(c.first_vertex + c.vertices) as usize].iter_mut().for_each(|v| *v -= part.vertex_first);
             }
         }
-        let most = leafy.iter().map(|l| l.2 * 3).max().unwrap_or(0);
+        let most = leafy.iter().map(|l| l.2).chain(cuts.iter().map(|l| l.2)).map(|n| n * 3).max().unwrap_or(0);
         let counted: Vec<u32> = (0..most).collect();
         let sizes = [
             bytes(m.vertices()), bytes(m.clusters()), bytes(&corners), bytes(m.triangles()),
             bytes(&rays), bytes(m.colors()), bytes(m.joints()), bytes(m.weights()), bytes(&small), bytes(&counted),
+            bytes(&pieces), bytes(&codes),
         ];
-        let mut starts = [0u64; 10];
+        let mut starts = [0u64; 12];
         let mut size = 0u64;
         for (start, bytes) in starts.iter_mut().zip(sizes) {
             *start = size.next_multiple_of(16);
@@ -137,6 +151,8 @@ impl Stock {
         room.write(starts[7], m.weights());
         room.write(starts[8], &small);
         room.write(starts[9], &counted);
+        room.write(starts[10], &pieces);
+        room.write(starts[11], &codes);
         c.copy(&room, &buffer, 0);
         c.barrier(Commands::COPY, Commands::ALL);
         let at = |i: usize, first: u32, each: u64| if sizes[i] == 0 { 0 } else { buffer.address + starts[i] + first as u64 * each };
@@ -164,7 +180,9 @@ impl Stock {
                 is_sided: all.iter().all(|v| [v.uv.x, v.uv.y].iter().all(|u| *u == 0.0 || *u == 1.0)) as u32,
                 ..Default::default()
             };
-            meshes.push(Mesh { data, part: *part, ray_count, structure: None, leaves: None, joints: at(6, part.vertex_first, 8), weights: at(7, part.vertex_first, 8), sphere });
+            let number = meshes.len();
+            let data = MeshData { cut: cuts.iter().find(|l| l.0 == number).map_or(0, |l| at(11, l.1, 4)), ..data };
+            meshes.push(Mesh { data, part: *part, ray_count, structure: None, leaves: None, cut: None, joints: at(6, part.vertex_first, 8), weights: at(7, part.vertex_first, 8), sphere });
         }
         if c.gpu.has_ray_query {
             let has_some = |mesh: &&mut Mesh| mesh.ray_count > 0;
@@ -177,13 +195,17 @@ impl Stock {
             for (&(part, ..), structure) in leafy.iter().zip(c.build_set(&list)?) {
                 meshes[part].leaves = Some(structure);
             }
+            let list: Vec<_> = cuts.iter().map(|&(_, first, count)| Geometry::Triangles { vertices: at(10, first * 3, 12), stride: 12, vertex_count: count * 3, corners: at(9, 0, 4), count }).collect();
+            for (&(part, ..), structure) in cuts.iter().zip(c.build_set(&list)?) {
+                meshes[part].cut = Some(structure);
+            }
         }
         let pictures = vec![None; m.material_count()];
         Ok(Stock { meshes, pictures, buffer, model })
     }
 
     pub fn destroy(self, gpu: &mut aero_gpu::Gpu) {
-        for structure in self.meshes.iter().flat_map(|m| [m.structure, m.leaves]).flatten() {
+        for structure in self.meshes.iter().flat_map(|m| [m.structure, m.leaves, m.cut]).flatten() {
             gpu.destroy_structure(structure);
         }
         gpu.destroy_buffer(&self.buffer);

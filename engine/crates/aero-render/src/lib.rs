@@ -8,6 +8,7 @@ mod beside;
 mod book;
 mod camera;
 mod cells;
+mod cutout;
 mod data;
 mod draw;
 mod effects;

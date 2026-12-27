@@ -507,6 +507,7 @@ pub(crate) struct PlantPart {
     pub clusters: u32,
     pub structure: Option<Structure>,
     pub leaves: Option<Structure>,
+    pub cut: Option<Structure>,
 }
 
 /// Whether its leaves and bark are on the pictures that forests share.
@@ -560,7 +561,7 @@ pub(crate) fn plant_parts(kept: &mut Kept, name: &'static str, stock: &Stock, is
         let Some(data) = plant_look(name, &look, is_simple, images, kind) else { continue };
         let has_leaves = data.flags & HOLES != 0;
         let material = kept.plant_material((name, own), || data);
-        out.push(PlantPart { mesh: kept.push_mesh(mesh.data), material, clusters: mesh.part.cluster_count, structure: mesh.structure, leaves: mesh.leaves.filter(|_| has_leaves) });
+        out.push(PlantPart { mesh: kept.push_mesh(mesh.data), material, clusters: mesh.part.cluster_count, structure: mesh.structure, leaves: mesh.leaves.filter(|_| has_leaves), cut: mesh.cut.filter(|_| has_leaves) });
     }
     out
 }

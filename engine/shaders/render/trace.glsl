@@ -62,6 +62,23 @@ float gets_through(Frame f, vec3 from, vec3 way, float reach, bool minds) {
 
 float gets_through(Frame f, vec3 from, vec3 way, float reach) { return gets_through(f, from, way, reach, true); }
 
+// From a piece of a leaf to the triangle that it was cut out of. Matches cutout.rs.
+void whole_leaf(Frame f, inout Hit hit) {
+    uint word = f.meshes.at[f.instances.at[hit.instance].mesh].cut.at[hit.triangle], code = word >> 20;
+    vec3 a = vec3(1, 0, 0), b = vec3(0, 1, 0), c = vec3(0, 0, 1);
+    for (uint i = 0u; i < code >> 6; i++) {
+        uint k = code >> (2u * i) & 3u;
+        vec3 ab = (a + b) * 0.5, bc = (b + c) * 0.5, ca = (c + a) * 0.5;
+        if (k == 0u) { b = ab; c = ca; }
+        else if (k == 1u) { a = ab; c = bc; }
+        else if (k == 2u) { a = ca; b = bc; }
+        else { a = bc; b = ca; c = ab; }
+    }
+    vec3 at = a * (1.0 - hit.share.x - hit.share.y) + b * hit.share.x + c * hit.share.y;
+    hit.triangle = word & 0xfffffu;
+    hit.share = at.yz;
+}
+
 bool trace_to(Frame f, vec3 from, vec3 way, float reach, bool sees_glass, out Hit hit) {
     rayQueryEXT ray;
     rayQueryInitializeEXT(ray, accelerationStructureEXT(f.rays), gl_RayFlagsNoneEXT, sees_glass ? SOLID | 2u : SOLID, from, 0.0, way, reach);
@@ -78,6 +95,11 @@ bool trace_to(Frame f, vec3 from, vec3 way, float reach, bool sees_glass, out Hi
     hit.instance = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(ray, true));
     hit.triangle = uint(rayQueryGetIntersectionPrimitiveIndexEXT(ray, true));
     hit.share = rayQueryGetIntersectionBarycentricsEXT(ray, true);
+    // Matches CUT in kept.rs.
+    if (SOLID == 1u && hit.instance >> 23 != 0u) {
+        hit.instance &= 0x7fffffu;
+        whole_leaf(f, hit);
+    }
     return true;
 }
 

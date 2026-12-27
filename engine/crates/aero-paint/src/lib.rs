@@ -8,6 +8,8 @@
 pub mod dsl;
 pub mod gen;
 pub mod leaves;
+mod leaf_masks;
+mod masks;
 mod leaves_more;
 pub mod mat;
 mod mat_cloth;
@@ -19,6 +21,7 @@ pub mod noise;
 pub use dsl::{parse_recipe, Modifier, Recipe};
 pub use gen::{pack_bc, paint, paint_named, paint_with_mips, MipMaps, PackedMaps, MaterialMaps};
 pub use leaves::{leaf_pictures, LEAVES};
+pub use masks::is_leaf;
 pub use mat::{Lies, MatKind, MaterialParams, Sample, MAT_NAMES};
 
 /// Clear human/agent-readable recipe parse or generation error.

@@ -24,6 +24,8 @@ pub struct MeshData {
     pub top: u32,
     /// 1 if each side shows a picture exactly once, as on a box: then a scale stretches it, unless the material has a real size.
     pub is_sided: u32,
+    /// For leaves that were cut out: which triangle each piece is of, and where. Otherwise 0.
+    pub cut: u64,
 }
 
 pub type Rows = [Vec4; 3];
