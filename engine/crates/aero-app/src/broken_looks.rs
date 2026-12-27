@@ -35,8 +35,10 @@ fn put(library: &Library, name: &str, shape: Result<CookedModelData, String>) {
 }
 
 impl Ahead {
-    /// Asks for whatever is missing.
+    /// Asks for whatever is missing, and forgets what belongs to none of these.
     pub fn ask(&mut self, patterns: &[Arc<Pattern>], library: &Library) {
+        let all: BTreeSet<String> = patterns.iter().map(|p| broken_name(p)).collect();
+        library.forget_pieces(|name| all.contains(name));
         for pattern in patterns {
             let name = broken_name(pattern);
             if library.has(&name) || !self.asked.insert(name.clone()) {

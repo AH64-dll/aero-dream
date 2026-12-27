@@ -44,6 +44,7 @@ impl Minds {
     pub(crate) fn step_goals(&mut self, world: &mut World, pool: &Pool, dt: f32, stamp: u32) {
         if world.table(Goal::NAME).map(|t| t.is_empty()).unwrap_or(true) {
             self.goal_slots.clear();
+            self.goal_slot_map.clear();
             return;
         }
         let has_walkers = world.table(Walker::NAME).is_ok();
@@ -91,7 +92,7 @@ impl Minds {
                     self.goal_slot_map.resize(ei + 1, u32::MAX);
                 }
                 let mapped = self.goal_slot_map[ei];
-                let idx = if mapped != u32::MAX && self.goal_slots[mapped as usize].entity == ea {
+                let idx = if self.goal_slots.get(mapped as usize).is_some_and(|s| s.entity == ea) {
                     self.goal_slots[mapped as usize].seen = stamp;
                     mapped as usize
                 } else {
@@ -154,7 +155,6 @@ impl Minds {
                                 if car.is_some() {
                                     let nav = &self.nav;
                                     widen(&mut slot.waypoints, 2.6, |a, b| nav.raycast(a, b).is_none_or(|r| r.t >= 1.0));
-                                    eprintln!("DBG   -> {:?}", slot.waypoints.iter().map(|w| ((w.x*10.0).round()/10.0, (w.z*10.0).round()/10.0)).collect::<Vec<_>>());
                                 }
                                 slot.used_links = res.used_links;
                                 // Below or above the goal is not there either.

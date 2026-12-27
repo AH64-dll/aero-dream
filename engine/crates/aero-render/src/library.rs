@@ -272,7 +272,9 @@ impl Library {
         let rig = Rig::new(&cooked)?;
         let model = Some(Rc::new(Loaded { cooked: Arc::new(cooked), rig, version }));
         inner.rough.remove(name);
-        inner.known.insert(name.into(), Known { is_words: false, file: None, model, textures, trouble: None });
+        // People are made again from their words. Pieces of walls go with `forget_pieces`.
+        let is_words = !name.starts_with("broken ");
+        inner.known.insert(name.into(), Known { is_words, file: None, model, textures, trouble: None });
         inner.ahead.push(name.into());
         inner.changes += 1;
         Ok(())
@@ -448,6 +450,16 @@ impl Library {
                 inner.known.remove(name);
             }
         }
+    }
+
+    /// Forgets the pieces of what isn't there any more. `keeps` says whose are still needed.
+    pub fn forget_pieces(&self, keeps: impl Fn(&str) -> bool) {
+        let inner = &mut *self.0.borrow_mut();
+        let broken = &inner.broken;
+        inner.known.retain(|name, k| {
+            let is_held = || k.model.as_ref().is_some_and(|m| Rc::strong_count(m) > 1) || broken.values().any(|b| b.shape == *name);
+            !name.starts_with("broken ") || keeps(name) || is_held()
+        });
     }
 
     pub(crate) fn broken_shapes(&self) -> Vec<String> {

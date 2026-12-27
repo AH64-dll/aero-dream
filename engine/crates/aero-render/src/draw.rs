@@ -381,6 +381,7 @@ impl Renderer {
                 }
             }
         });
+        let mut has_new = false;
         for name in scene.things.shapes.iter().chain(&self.library.broken_shapes()).chain(&ahead).chain(&plant_names) {
             let model = match self.library.get(name, self.waits) {
                 Ok(Some(model)) => model,
@@ -397,6 +398,7 @@ impl Renderer {
             }
             let is_tree = name.starts_with("plant_") && !name.starts_with("plant_simple") && !name.starts_with("plant_flower");
             let stock = Stock::upload(c, model, is_tree, |look| is_tree && look.waxy > 0.35 || look.alpha_mode == 1 && look.sway > 0.0)?;
+            has_new = true;
             if let Some(old) = self.stocks.insert(name.clone(), stock) {
                 old.destroy(c.gpu);
                 self.stock_changes += 1;
@@ -406,22 +408,23 @@ impl Renderer {
                 break;
             }
         }
-        self.clear_out(c.gpu, scene);
+        if has_new {
+            self.clear_out(c.gpu, scene);
+        }
         Ok(())
     }
 
     /// Forgets shapes that nobody has shown for a while: whoever tries a hundred of them for a chair leaves many behind.
     fn clear_out(&mut self, gpu: &mut Gpu, scene: &Scene) {
         const MOST: usize = 64;
-        if self.stocks.len() <= scene.things.shapes.len() + MOST {
-            return;
-        }
+        const MOST_BYTES: usize = 128 << 20;
         let broken = self.library.broken_shapes();
         let is_used = |name: &String| {
             scene.things.shapes.contains(name) || broken.contains(name) || name.starts_with("plant_")
         };
         let old: Vec<String> = self.stocks.keys().filter(|n| !is_used(n)).cloned().collect();
-        if old.len() <= MOST {
+        let bytes: usize = old.iter().map(|n| self.stocks[n].model.cooked.size()).sum();
+        if old.len() <= MOST && bytes <= MOST_BYTES {
             return;
         }
         old.iter().filter_map(|n| self.stocks.remove(n)).for_each(|s| s.destroy(gpu));

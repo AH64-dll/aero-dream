@@ -64,8 +64,20 @@ pub fn split_part(field: &str) -> (&str, Option<usize>) {
     }
 }
 
-/// By name, `#index`, or a pattern with `*`. In a pattern, `with` leaves only those that have that component.
+/// The name of what `build` made stands for all of its parts, `hut` for `hut-floor1` and `hut-left1`. But `crate` isn't
+/// `crate-1` and `crate-2`, which were never one thing.
+pub fn is_building(world: &World, name: &str) -> bool {
+    if name.is_empty() || name.contains(['*', '#']) || world.lookup(name).is_some() {
+        return false;
+    }
+    let part = |n: &str| n.strip_prefix(name).and_then(|n| n.strip_prefix('-')).is_some_and(|n| !n.starts_with(|c: char| c.is_ascii_digit()));
+    world.names().keys().any(|n| part(n.as_str()))
+}
+
+/// By name, `#index`, the name of a building, or a pattern with `*`. In a pattern, `with` leaves only those that have that component.
 pub fn entities(world: &World, name: &str, with: Option<&str>) -> Result<Vec<Entity>> {
+    let parts = is_building(world, name).then(|| format!("{name}-*"));
+    let name = parts.as_deref().unwrap_or(name);
     if !name.contains('*') {
         return world.find(name).map(|e| vec![e]);
     }

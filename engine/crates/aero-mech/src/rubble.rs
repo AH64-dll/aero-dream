@@ -283,12 +283,26 @@ impl Mechanics {
         self.nav_dirty_boxes.push(bb);
     }
 
+    /// Drops what no wall is made of any more. Other threads may hold a pattern for a moment, which must not change
+    /// what the physics does, so its shapes go by the walls alone.
+    fn forget_patterns(&mut self) {
+        let mut used: Vec<*const Pattern> = self.rubble.values().map(|r| Arc::as_ptr(&r.pattern)).collect();
+        used.sort_unstable();
+        let phys = &mut self.phys;
+        self.pattern_shapes.retain(|(p, shapes)| {
+            let is_used = used.binary_search(&Arc::as_ptr(p)).is_ok();
+            if !is_used {
+                shapes.iter().for_each(|s| phys.remove_shape(*s));
+            }
+            is_used
+        });
+        self.patterns.retain(|p| Arc::strong_count(p) > 1);
+    }
+
     fn pattern(&mut self, cut: Cut) -> Arc<Pattern> {
         if let Some(old) = self.patterns.iter().find(|p| p.cut == cut) {
             return old.clone();
         }
-        self.patterns.retain(|p| Arc::strong_count(p) > 1);
-        self.pattern_shapes.retain(|(p, _)| Arc::strong_count(p) > 1);
         let new = Arc::new(Pattern::new(cut));
         self.patterns.push(new.clone());
         new
@@ -343,6 +357,7 @@ impl Mechanics {
                 }
             }
         }
+        self.forget_patterns();
         // Prebuild all unique missing box fracture patterns in parallel to cut first-tick spikes.
         let mut missing_cuts: Vec<Cut> = Vec::new();
         for (row, b) in list.iter().enumerate() {
@@ -399,8 +414,6 @@ impl Mechanics {
             let cut = Cut { kind: made_of.kind, half, size: b.piece, seed: b.seed };
             let mesh_pat = crate::rubble_mesh::pattern_from_shape(shape, cut.kind, cut.half, cut.size, cut.seed, None);
             let pattern = if let Some(p) = mesh_pat {
-                self.patterns.retain(|old| Arc::strong_count(old) > 1);
-                self.pattern_shapes.retain(|(old, _)| Arc::strong_count(old) > 1);
                 self.patterns.push(p.clone());
                 p
             } else {

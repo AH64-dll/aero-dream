@@ -385,6 +385,12 @@ impl System for Playback {
                 wrong.push(why);
             }
         }
+        // Rigs of who isn't there any more hold whole bodies.
+        if self.rig_by_text.len() > all.len() + 16 {
+            self.rig_by_text.retain(|t, _| all.contains(t));
+            let names: BTreeSet<&str> = all.iter().map(|t| world.texts.get(*t)).collect();
+            self.rigs.retain(|name, _| names.contains(name.as_str()));
+        }
         self.checked = all;
         wrong.extend(crate::models::unknown_looks(world, &mut self.checked_looks));
         wrong

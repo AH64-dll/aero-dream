@@ -1,5 +1,5 @@
 //! `ls`, `get`, `find` and `near`.
-use crate::find::{address, entities, split_part, stem, where_is, with_component};
+use crate::find::{address, entities, is_building, split_part, stem, where_is, with_component};
 use crate::Result;
 use aero_world::{Entity, Schema, Value, World};
 use std::collections::BTreeMap;
@@ -51,7 +51,7 @@ pub fn ls(world: &World, args: &[String]) -> Result<String> {
             continue;
         }
         let a = address(word)?;
-        if a.component.is_none() && !word.contains(['*', '#']) && world.lookup(word).is_none() {
+        if a.component.is_none() && !word.contains(['*', '#']) && world.lookup(word).is_none() && !is_building(world, word) {
             let tables = world.tables().iter().map(|t| t.schema().name.as_ref());
             let near = tables.chain(world.names().keys().map(|n| n.as_str())).collect::<Vec<_>>();
             let near = aero_world::closest(word, near.into_iter()).map(|n| format!(", did you mean '{n}'?"));

@@ -77,6 +77,9 @@ fn builds_and_looks() {
     assert_eq!(say("move nail 4 5 6; get nail.place.position; del nail"), "4,5,6\n-1");
     assert_eq!(say("set bench.light.kind=moon"), "ERROR light.kind: 'moon' isn't one of lamp spot sun");
     say("del bench");
+    assert_eq!(say("add hut-floor place; add hut-left place; add hut-roof place; del hut; undo; del hut").lines().last(), Some("-3"));
+    assert!(say("add egg-1 place; add egg-2 place; add egg-3 place; del egg").contains("ERROR no entity 'egg'"));
+    say("del egg-*");
     assert_eq!(say("del crate.light crate-2; ls light"), "-2\nERROR nothing is called '*' with light");
 }
 

@@ -256,6 +256,12 @@ fn goal_removal_cleans_up_slot_map_safely() {
     m.step(&mut w, &Pool::new(1), 1.0 / 60.0);
     assert_eq!(m.goal_slots.len(), 1);
     assert_eq!(m.goal_slots[0].entity, b);
+    // The last goal goes away, and later the same entity gets a new one.
+    w.remove(b, gt);
+    m.step(&mut w, &Pool::new(1), 1.0 / 60.0);
+    w.add(b, gt).unwrap();
+    m.step(&mut w, &Pool::new(1), 1.0 / 60.0);
+    assert_eq!(m.goal_slots.len(), 1);
 }
 
 /// Nothing is built yet where the way leads: only the straight line is looked at first.

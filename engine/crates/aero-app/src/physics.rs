@@ -366,7 +366,8 @@ pub(crate) struct Physics {
     ahead: Ahead,
     last_rubble_ver: u64,
     last_rubble_awake: bool,
-    last_pattern_count: usize,
+    /// How many patterns there were, and which was the last one.
+    last_patterns: (usize, usize),
     last_had_ragdolls: bool,
     /// Where the bones are of each kind of person that fell.
     builds: crate::anim_rig::AllLimbs,
@@ -406,7 +407,7 @@ impl Physics {
             ahead: Ahead::default(),
             last_rubble_ver: u64::MAX,
             last_rubble_awake: false,
-            last_pattern_count: 0,
+            last_patterns: (0, 0),
             last_had_ragdolls: false,
             builds: Default::default(),
             last_felled_ver: u64::MAX,
@@ -444,16 +445,17 @@ impl Physics {
         self.ways = Ways::default();
         self.last_rubble_ver = u64::MAX;
         self.last_rubble_awake = false;
-        self.last_pattern_count = 0;
+        self.last_patterns = (0, 0);
         self.last_had_ragdolls = false;
     }
 
     /// Hands what is broken to the renderer (zero allocations when nothing changed or moved).
     fn show_broken(&mut self, world: &World, pool: Option<&Pool>, follows: bool) {
         let patterns = self.mechanics.patterns();
-        if patterns.len() != self.last_pattern_count {
+        let last = (patterns.len(), patterns.last().map_or(0, |p| std::sync::Arc::as_ptr(p) as usize));
+        if last != self.last_patterns {
             self.ahead.ask(patterns, &self.library);
-            self.last_pattern_count = patterns.len();
+            self.last_patterns = last;
         }
         self.ahead.take(&self.library);
         let ver = self.mechanics.rubble_version();
@@ -664,7 +666,7 @@ impl System for Physics {
         }
         self.last_rubble_ver = u64::MAX;
         self.last_rubble_awake = false;
-        self.last_pattern_count = 0;
+        self.last_patterns = (0, 0);
         self.last_had_ragdolls = false;
         self.show_felled(false);
         self.show_broken(world, None, false);

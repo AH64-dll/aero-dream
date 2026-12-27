@@ -323,6 +323,9 @@ impl CookedModelData {
     pub fn clip_vals(&self) -> &[u8] { self.sec_slice(sec::CLIP_VALS) }
     pub fn missing_texture_refs(&self) -> &[StrRef] { self.sec_slice(sec::MISSING_TEX) }
 
+    /// How many bytes all of it is.
+    pub fn size(&self) -> usize { self.len }
+
     pub fn string(&self, r: StrRef) -> &str {
         let (off, _) = self.sections[sec::STRINGS];
         let s = off + r.offset as usize;
