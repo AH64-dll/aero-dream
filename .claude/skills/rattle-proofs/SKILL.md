@@ -4,7 +4,7 @@ description: Prove with Rattle that a small, risky engine function is correct (f
 ---
 # Proofs with Rattle
 
-A test tries some inputs. A proof covers all of them. **Twelve crates are proved memory safe as they are**, and `RESULTS.md` says where the others are refused. That code gives right answers isn't proved anywhere.
+A test tries some inputs. A proof covers all of them. **21 of 35 crates are proved memory safe as they are**, and `RESULTS.md` says where the others are refused. That code gives right answers isn't proved anywhere.
 
 ## First: is it worth it?
 Usually not. Feeding damaged input to a reader finds most mistakes for far fewer tokens, so do that first. Prove something only if all of these hold:

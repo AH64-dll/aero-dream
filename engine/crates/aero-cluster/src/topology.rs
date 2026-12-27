@@ -68,7 +68,7 @@ pub fn compute_places(positions: &[Vec3], pool: &Pool) -> Vec<u32> {
             places[index as usize].store(first, Ordering::Relaxed);
         }
     });
-    places.into_iter().map(AtomicU32::into_inner).collect()
+    places.into_iter().map(|place| place.into_inner()).collect()
 }
 
 /// Checks whether every non-degenerate edge has balanced opposing half-edges.
