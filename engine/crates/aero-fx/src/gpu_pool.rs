@@ -22,7 +22,7 @@ use aero_gpu::{
     Buffer, Commands, ComputeDesc, Format, Gpu, Image, ImageDesc, Memory, Pipeline, RasterDesc,
     Result, Shader, Stage,
 };
-use aero_shader::{compile, Options as ShOpts, Stage as ShStage, AERO_GLSL};
+use aero_shader::{compile_kept, Options as ShOpts, Stage as ShStage, AERO_GLSL};
 
 struct SlotState {
     gen: u32,
@@ -43,10 +43,7 @@ fn compile_sh(src: &str, name: &str, stage: ShStage) -> Result<Vec<u32>> {
     let inc = |path: &str, _: &str, _: bool| -> std::result::Result<String, String> {
         if path == "aero.glsl" { Ok(AERO_GLSL.into()) } else { Err(format!("missing {path}")) }
     };
-    let res = compile(src, name, stage, &ShOpts::default(), Some(&inc))
-        .map_err(|e| format!("{name}:\n{e}"))?;
-    aero_shader::validate(&res.spirv).map_err(|e| format!("{name} val:\n{}", e.join("\n")))?;
-    Ok(res.spirv)
+    compile_kept(src, name, stage, &ShOpts::default(), &inc).map_err(|e| format!("{name}:\n{e}"))
 }
 
 /// One shared GPU particle pool serving up to `MAX_POOL_EMITTERS` emitters simultaneously.

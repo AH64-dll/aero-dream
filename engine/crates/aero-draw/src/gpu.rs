@@ -2,7 +2,7 @@
 use crate::shaders::{DRAW_FRAG_GLSL, DRAW_VERT_GLSL};
 use crate::{Batch, DrawItem};
 use aero_gpu::{Buffer, Commands, Format, Gpu, Image, ImageDesc, Memory, Pass, Pipeline, RasterDesc, Result, Shader, Stage, Target};
-use aero_shader::{compile, Options as ShOpts, Stage as ShStage};
+use aero_shader::{compile_kept, Options as ShOpts, Stage as ShStage};
 
 use aero_shader::AERO_GLSL;
 
@@ -31,13 +31,11 @@ impl Draw2d {
             if path == "aero.glsl" { Ok(AERO_GLSL.into()) } else { Err(format!("missing include {path}")) }
         };
         let opts = ShOpts::default();
-        let vs = compile(DRAW_VERT_GLSL, "draw2d.vert", ShStage::Vertex, &opts, Some(&inc))
+        let vs = compile_kept(DRAW_VERT_GLSL, "draw2d.vert", ShStage::Vertex, &opts, &inc)
             .map_err(|e| format!("draw2d.vert:\n{e}"))?;
-        let fs = compile(DRAW_FRAG_GLSL, "draw2d.frag", ShStage::Fragment, &opts, Some(&inc))
+        let fs = compile_kept(DRAW_FRAG_GLSL, "draw2d.frag", ShStage::Fragment, &opts, &inc)
             .map_err(|e| format!("draw2d.frag:\n{e}"))?;
-        aero_shader::validate(&vs.spirv).map_err(|e| e.join("\n"))?;
-        aero_shader::validate(&fs.spirv).map_err(|e| e.join("\n"))?;
-        let shaders = [Shader { stage: Stage::Vertex, code: &vs.spirv }, Shader { stage: Stage::Fragment, code: &fs.spirv }];
+        let shaders = [Shader { stage: Stage::Vertex, code: &vs }, Shader { stage: Stage::Fragment, code: &fs }];
         let pipeline = gpu.raster(&RasterDesc {
             shaders: &shaders,
             colors: &[target_format],

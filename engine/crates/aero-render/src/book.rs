@@ -102,8 +102,7 @@ impl Book {
         };
         let defines: &[(&str, &str)] = if rays { &[("RAYS", "1")] } else { &[] };
         let options = aero_shader::Options { defines, ..Default::default() };
-        let made = aero_shader::compile(&source, name, stage(name)?.0, &options, Some(&include));
-        made.map(|out| out.spirv).map_err(|e| e.to_string())
+        aero_shader::compile_kept(&source, name, stage(name)?.0, &options, &include)
     }
 
     /// On all cores, as a driver may need a second for a single large shader. `None` for what is the same as before.

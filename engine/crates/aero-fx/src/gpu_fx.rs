@@ -18,7 +18,7 @@ use aero_gpu::{
     Result, Shader, Stage,
 };
 use aero_math::{Rng, Vec3, Vec4};
-use aero_shader::{compile, Options as ShOpts, Stage as ShStage};
+use aero_shader::{compile_kept, Options as ShOpts, Stage as ShStage};
 
 use aero_shader::AERO_GLSL;
 
@@ -30,10 +30,7 @@ fn compile_fx(src: &str, name: &str, stage: ShStage) -> Result<Vec<u32>> {
             Err(format!("missing include {path}"))
         }
     };
-    let res = compile(src, name, stage, &ShOpts::default(), Some(&inc))
-        .map_err(|e| format!("{name}:\n{e}"))?;
-    aero_shader::validate(&res.spirv).map_err(|e| format!("{name} validate:\n{}", e.join("\n")))?;
-    Ok(res.spirv)
+    compile_kept(src, name, stage, &ShOpts::default(), &inc).map_err(|e| format!("{name}:\n{e}"))
 }
 
 /// Shared GPU pipelines and procedural flipbook atlases owned by `aero-fx`.

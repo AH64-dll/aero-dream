@@ -46,6 +46,7 @@ fn make_view(pos: Vec3, target: Vec3, w: u32, h: u32, light_dir: Vec3, light_col
         sky_tex: 0,
         sky_light: 1.0,
         sun_seen_tex: 0,
+        ..FxView::default()
     }
 }
 

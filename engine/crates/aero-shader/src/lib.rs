@@ -22,6 +22,7 @@ mod encode;
 pub mod interp;
 mod interp_math;
 pub mod ir;
+mod kept;
 pub mod lexer;
 pub mod opt;
 mod opt_cse;
@@ -48,6 +49,7 @@ pub mod validate;
 pub const AERO_GLSL: &str = include_str!("aero.glsl");
 
 pub use diag::{Diagnostic, Diagnostics, Severity, SourceTable, Span};
+pub use kept::compile_kept;
 pub use reflect::{
     Binding, BindingKind, BufferRefLayout, FieldLayout, FieldType, ImageDim, ImageInfo, MemLayout,
     MeshOutput, MeshTopology, PushConstant, Reflection, ScalarKind, SpecConstant, StageVar,

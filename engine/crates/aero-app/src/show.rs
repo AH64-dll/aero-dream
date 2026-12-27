@@ -106,7 +106,9 @@ impl Show {
         let [w, h] = setup.size;
         // What the driver compiled in earlier runs, for all games on this machine.
         let cache = cache_file(&gpu.name);
-        let old = cache.as_ref().and_then(|path| std::fs::read(path).ok()).unwrap_or_default();
+        // Drivers never forget what no shader uses any more, and reading all that takes longer than compiling.
+        const MOST: usize = 24 << 20;
+        let old = cache.as_ref().and_then(|path| std::fs::read(path).ok()).filter(|old| old.len() < MOST).unwrap_or_default();
         if !old.is_empty() {
             gpu.load_cache(&old)?;
         }

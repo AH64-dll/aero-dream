@@ -115,6 +115,16 @@ impl Seg {
             }
         }
     }
+    /// A circle that it lies in.
+    fn circle(&self) -> (Vec2, f32) {
+        let points = match *self {
+            Self::Line(a, b) => [a, b, a, b],
+            Self::Quad(a, b, c) => [a, b, c, c],
+            Self::Cubic(a, b, c, d) => [a, b, c, d],
+        };
+        let middle = (points[0] + points[1] + points[2] + points[3]) * 0.25;
+        (middle, points.iter().map(|p| p.distance(middle)).fold(0.0, f32::max))
+    }
     /// Computes `(signed_dist, pseudo_dist, ortho)` from `p` to this segment.
     fn distance(&self, p: Vec2) -> (f32, f32, f32) {
         match *self {
@@ -214,6 +224,7 @@ pub fn generate_msdf(
         color_contour(c);
     }
     let edges: Vec<Edge> = contours.iter().flat_map(|c| c.iter().copied()).collect();
+    let circles: Vec<(Vec2, f32)> = edges.iter().map(|e| e.seg.circle()).collect();
     let inv_range = 1.0 / px_range.max(1e-4);
 
     // Pre-flatten segments for fast exact winding sign check at each texel.
@@ -229,11 +240,14 @@ pub fn generate_msdf(
                 continue;
             }
             let mut best = [(f32::MAX, f32::MAX, -1.0f32); 3]; // (|dist|, signed_pseudo, ortho)
-            let mut min_true = f32::MAX;
-            for e in &edges {
+            for (e, (middle, radius)) in edges.iter().zip(&circles) {
+                // Most are farther away than what was found already.
+                let farthest = (0..3).filter(|ch| e.color & (1 << ch) != 0).map(|ch| best[ch].0).fold(0.0, f32::max);
+                if p.distance(*middle) - radius > farthest + 0.01 {
+                    continue;
+                }
                 let (sd, pd, ortho) = e.seg.distance(p);
                 let ad = sd.abs();
-                min_true = min_true.min(ad);
                 for ch in 0..3 {
                     if (e.color & (1 << ch)) == 0 {
                         continue;
