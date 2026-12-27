@@ -1,11 +1,12 @@
 //! Goal steering with pathfinding, door/jump links, parallel ORCA avoidance, and Walker output.
 
 use crate::components::Goal;
+use crate::drive::{drive, fast_enough, widen};
 use crate::Minds;
 use aero_jobs::Pool;
 use aero_math::{Quat, Vec2, Vec3};
 use aero_nav::{find_path, LinkKind, OrcaAgent, QueryFilter};
-use aero_script::{row_of, rows, Component, Place, Walker};
+use aero_script::{row_of, rows, Car, Component, Place, Walker};
 use aero_world::{Entity, Event, Text, World};
 
 pub const STATE_IDLE: u32 = 0;
@@ -35,6 +36,8 @@ pub(crate) struct GoalSlot {
     pub reported_state: u32,
     /// The way ends before the goal.
     pub partial: bool,
+    /// Seconds that a car still goes backwards.
+    pub back: f32,
 }
 
 impl Minds {
@@ -46,6 +49,7 @@ impl Minds {
         let has_walkers = world.table(Walker::NAME).is_ok();
         let mut repath_budget = self.max_repaths_per_tick;
         let filter = QueryFilter::default();
+        let for_cars = QueryFilter { allow_links: false, wide: 1.8, ..QueryFilter::default() };
         let mut ev_arrived: Vec<(Entity, Entity, f32, Vec3)> = Vec::new();
         let mut ev_stuck: Vec<(Entity, Entity, f32, Vec3)> = Vec::new();
         let mut goal_meta: Vec<(u32, usize, bool, f32, f32, f32, f32)> = Vec::new();
@@ -64,9 +68,12 @@ impl Minds {
                 let feet = pos - Vec3::Y * (tall * 0.5);
                 let speed = if g.speed.is_finite() { g.speed.clamp(0.0, 50.0) } else { 0.0 };
                 let radius = if g.radius.is_finite() { g.radius.clamp(0.1, 5.0) } else { 0.4 };
+                let car = row_of::<Car>(world, e_idx);
+                let radius = car.map_or(radius, |c| radius.max(c.track_width));
                 let stop_d = if g.stop_dist.is_finite() {
                     g.stop_dist.clamp(0.05, 20.0)
                 } else { 0.6 };
+                let stop_d = if car.is_some() { stop_d.max(1.5) } else { stop_d };
                 let jump_spd = if g.jump_speed.is_finite() {
                     g.jump_speed.clamp(0.0, 50.0)
                 } else { 5.0 };
@@ -95,7 +102,7 @@ impl Minds {
                         waypoints: Vec::new(), wp_index: 0, used_links: Vec::new(),
                         link_start: pos, link_end: pos, link_progress: 0.0, link_is_jump: false,
                         nav_version: u64::MAX, stuck_timer: 0.0, last_pos: pos,
-                        vel: Vec2::ZERO, seen: stamp, reported_state: u32::MAX, partial: false,
+                        vel: Vec2::ZERO, seen: stamp, reported_state: u32::MAX, partial: false, back: 0.0,
                     });
                     ni
                 };
@@ -142,8 +149,13 @@ impl Minds {
                             slot.target_pos = dest;
                             slot.target_entity = g.target;
                             slot.nav_version = self.nav_version;
-                            if let Some(res) = find_path(&self.nav, feet, dest - Vec3::Y * (tall * 0.25), &filter) {
+                            if let Some(res) = find_path(&self.nav, feet, dest - Vec3::Y * (tall * 0.25), car.map_or(&filter, |_| &for_cars)) {
                                 slot.waypoints = res.waypoints;
+                                if car.is_some() {
+                                    let nav = &self.nav;
+                                    widen(&mut slot.waypoints, 2.6, |a, b| nav.raycast(a, b).is_none_or(|r| r.t >= 1.0));
+                                    eprintln!("DBG   -> {:?}", slot.waypoints.iter().map(|w| ((w.x*10.0).round()/10.0, (w.z*10.0).round()/10.0)).collect::<Vec<_>>());
+                                }
                                 slot.used_links = res.used_links;
                                 // Below or above the goal is not there either.
                                 slot.partial = res.partial || slot.waypoints.last().is_some_and(|p| (p.y - dest.y).abs() > 2.0);
@@ -187,7 +199,7 @@ impl Minds {
                         if slot.state == STATE_MOVING {
                             while slot.wp_index < slot.waypoints.len() {
                                 let wp = slot.waypoints[slot.wp_index];
-                                let reach = (radius * 1.1).max(0.35);
+                                let reach = if car.is_some() { 2.8 } else { (radius * 1.1).max(0.35) };
                                 if (wp.xz() - pos.xz()).length() <= reach {
                                     slot.wp_index += 1;
                                 } else {
@@ -238,7 +250,10 @@ impl Minds {
                                     let d = wp.xz() - pos.xz();
                                     let dist = d.length();
                                     if dist > 1e-4 {
-                                        let spd = speed.min(dist / dt.max(0.01));
+                                        let spd = match car {
+                                            Some(_) => fast_enough(pos, &slot.waypoints[slot.wp_index..], speed),
+                                            None => speed.min(dist / dt.max(0.01)),
+                                        };
                                         pref = (d / dist) * spd;
                                     }
                                 }
@@ -333,8 +348,9 @@ impl Minds {
         for (i, &(e_idx, slot_idx, clear_repath, jump_spd, cur_y, half, turns)) in goal_meta.iter().enumerate() {
             let mut oa = self.orca_buf[i];
             let slot = &mut self.goal_slots[slot_idx];
+            let is_car = row_of::<Car>(world, e_idx).is_some();
             // Others may push one aside, but not off the stairs. Where nothing is built yet there is no edge.
-            if slot.state == STATE_MOVING && !(slot.partial && !self.dirty_tiles.is_empty()) {
+            if slot.state == STATE_MOVING && !is_car && !(slot.partial && !self.dirty_tiles.is_empty()) {
                 let before = oa.pos - oa.vel * dt;
                 oa.vel = self.nav.stay_on(Vec3::new(before.x, cur_y - half, before.y), oa.vel, 0.25);
                 oa.pos = before + oa.vel * dt;
@@ -345,7 +361,11 @@ impl Minds {
             slot.reported_state = state;
             let is_link = slot.state == STATE_LINK;
             let link_p = slot.link_start.lerp(slot.link_end, slot.link_progress.clamp(0.0, 1.0));
-            let wrote_walker = if let (Some(wi), Some(wo), Some(jo)) = (w_tbl, wish_off, jump_off) {
+            if let Some(e) = world.entity(e_idx).filter(|_| is_car) {
+                let goes = state == STATE_MOVING || is_link;
+                drive(world, e, goes.then_some(oa.vel), &mut slot.back, dt);
+            }
+            let wrote_walker = is_car || if let (Some(wi), Some(wo), Some(jo)) = (w_tbl, wish_off, jump_off) {
                 let wt = &mut world.tables_mut()[wi];
                 if let Some(wr) = wt.row_of(e_idx) {
                     let ws = wt.stride();
@@ -378,7 +398,7 @@ impl Minds {
                     }
                 }
             }
-            if let (Some(ro), true) = (rot_off, turns > 0.0 && oa.vel.length_squared() > 0.04 && (state == STATE_MOVING || is_link)) {
+            if let (Some(ro), true) = (rot_off, turns > 0.0 && !is_car && oa.vel.length_squared() > 0.04 && (state == STATE_MOVING || is_link)) {
                 let pt = &mut world.tables_mut()[pt_idx];
                 if let Some(pr) = pt.row_of(e_idx) {
                     let at = pr * pt.stride() + ro;

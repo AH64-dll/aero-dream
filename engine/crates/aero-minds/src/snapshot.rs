@@ -16,7 +16,7 @@ use aero_world::{Entity, World};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAGIC: &[u8; 8] = b"AEROMIND";
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ITEMS: usize = 4_000_000;
 
@@ -219,7 +219,7 @@ pub(crate) fn save_minds(m: &Minds) -> Vec<u8> {
         for &lid in &s.used_links { w.u32(lid); }
         w.vec3(s.link_start); w.vec3(s.link_end); w.f32(s.link_progress); w.bool(s.link_is_jump);
         w.u64(s.nav_version); w.f32(s.stuck_timer); w.vec3(s.last_pos); w.vec2(s.vel);
-        w.u32(s.seen); w.u32(s.reported_state); w.bool(s.partial);
+        w.u32(s.seen); w.u32(s.reported_state); w.bool(s.partial); w.f32(s.back);
     }
     w.u32(m.eye_slots.len() as u32);
     for s in &m.eye_slots {
@@ -371,11 +371,11 @@ pub(crate) fn load_minds(m: &mut Minds, world: &World, data: &[u8]) -> Result<()
         let link_progress = r.f32()?; let link_is_jump = r.bool()?;
         let nav_ver = r.u64()?; let stuck_timer = r.f32()?;
         let last_pos = r.vec3()?; let vel = r.vec2()?;
-        let seen = r.u32()?; let reported_state = r.u32()?; let partial = r.bool()?;
+        let seen = r.u32()?; let reported_state = r.u32()?; let partial = r.bool()?; let back = r.f32()?;
         goal_slots.push(GoalSlot {
             entity, state, target_pos, target_entity, waypoints, wp_index, used_links,
             link_start, link_end, link_progress, link_is_jump, nav_version: nav_ver,
-            stuck_timer, last_pos, vel, seen, reported_state, partial,
+            stuck_timer, last_pos, vel, seen, reported_state, partial, back,
         });
     }
     let en = r.count()?;

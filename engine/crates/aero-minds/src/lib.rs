@@ -15,6 +15,7 @@
 mod bt_text;
 mod components;
 mod crowd;
+mod drive;
 mod mind;
 mod nav_builder;
 mod nav_shapes;

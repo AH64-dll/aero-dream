@@ -10,11 +10,13 @@ pub struct QueryFilter {
     pub area_mask: u32,
     pub cost_scale: [f32; MAX_AREAS],
     pub allow_links: bool,
+    /// What is narrower than this is no way, in metres. The mesh leaves room for a person already.
+    pub wide: f32,
 }
 
 impl Default for QueryFilter {
     fn default() -> Self {
-        Self { area_mask: u32::MAX, cost_scale: [1.0; MAX_AREAS], allow_links: true }
+        Self { area_mask: u32::MAX, cost_scale: [1.0; MAX_AREAS], allow_links: true, wide: 0.0 }
     }
 }
 
@@ -175,6 +177,7 @@ impl SlicedQuery {
                 let v = self.node_of(portal.target);
                 if self.closed[v] { continue; }
                 let Some(v_poly) = mesh.get_poly(portal.target) else { continue };
+                if (portal.b - portal.a).length() < self.filter.wide { continue; }
                 if !self.filter.allows(v_poly.area) { continue; }
                 let at = through(portal, here, self.goal_pos);
                 let ng = self.g[u] + (at - here).length() * self.filter.cost(mesh, u_poly.area);
