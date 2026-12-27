@@ -113,7 +113,8 @@ impl Field {
                 return Err(format!("{} must be finite", self.name));
             }
             if let Some((least, most)) = self.range.filter(|r| !(r.0..=r.1).contains(v)) {
-                return Err(format!("{} goes from {least} to {most}, not {v}", self.name));
+                let hint = if self.name.contains("angle") { " (radians: 30 degrees are 0.524)" } else { "" };
+                return Err(format!("{} goes from {least} to {most}, not {v}{hint}", self.name));
             }
         }
         Ok(())

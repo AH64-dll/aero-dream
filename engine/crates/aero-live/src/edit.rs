@@ -77,11 +77,28 @@ fn change(world: &mut World, e: Entity, component: &str, field: &str, value: &Va
 }
 
 /// `now=5`, `now+=5`, `now-=5` or `now*=2` for one entity.
+/// Other engines' names for our fields, which people and agents write by habit.
+const HABITS: [(&str, &str); 14] = [
+    ("fov", "angle"), ("path", "shape"), ("mesh", "shape"), ("file", "shape"), ("color", "tint"), ("colour", "tint"),
+    ("color", "colour"), ("pos", "position"), ("rot", "rotation"), ("size", "scale"), ("intensity", "power"),
+    ("brightness", "power"), ("velocity", "speed"), ("emissive", "glow"),
+];
+
+fn our_name<'a>(world: &World, component: &str, field: &'a str) -> &'a str {
+    let Ok(table) = world.table(component) else { return field };
+    let has = |f: &str| table.schema().field(f).is_ok();
+    if has(field) {
+        return field;
+    }
+    HABITS.iter().find(|(theirs, ours)| *theirs == field && has(ours)).map_or(field, |h| h.1)
+}
+
 fn assign(world: &mut World, e: Entity, component: &str, words: &str, parts: &mut Vec<Back>) -> Result<()> {
     let (left, right) = words.split_once('=').ok_or_else(|| format!("'{words}' needs a value: FIELD=VALUE"))?;
     let how = left.chars().last().filter(|c| "+-*".contains(*c));
     let field = left.trim_end_matches(|c| "+-*".contains(c));
     let (field, part) = split_part(field);
+    let field = our_name(world, component, field);
     if let Some(i) = part {
         let old = world.get(e, component, field)?;
         let (Some(now), Ok(by)) = (old.part(i), right.parse::<f32>()) else {
@@ -188,20 +205,30 @@ fn add(world: &mut World, args: &[String], parts: &mut Vec<Back>) -> Result<Stri
     let mut component = "";
     let mut before: Vec<&str> = Vec::new();
     for word in rest {
-        if !word.contains('=') {
-            before.push(word);
-            component = word;
-            let table = world.table_number(word)?;
+        // `place.position=0,1,0` as `set` has it: the component may stand before its field.
+        let (head, value) = word.split_once('=').map_or((word.as_str(), false), |(head, _)| (head, true));
+        let has_field = |c: &str, f: &str| world.table(c).is_ok_and(|t| t.schema().field(f).is_ok());
+        let dotted = head.split_once('.').filter(|(c, _)| value && world.table(c).is_ok() && !has_field(component, c));
+        let named = if value { dotted.map(|(c, _)| c) } else { Some(head) };
+        if let Some(c) = named {
+            before.push(c);
+            component = c;
+            let table = world.table_number(c)?;
             if world.tables()[table].row_of(e.index).is_none() {
                 world.add(e, table)?;
-                parts.push(Back::Remove { entity: e, component: word.clone() });
+                parts.push(Back::Remove { entity: e, component: c.to_string() });
             }
-        } else if component.is_empty() {
+        }
+        if !value {
+            continue;
+        }
+        let word = if dotted.is_some() { &word[component.len() + 1..] } else { word.as_str() };
+        if component.is_empty() {
             return Err(format!("'{word}' comes before any component"));
         } else {
             // `place moving spin=0,90,0 scale=2,2,2` can only mean the place's.
             let field = word.split(['.', '=', '+', '-', '*']).next().unwrap_or("");
-            let has = |c: &str| world.table(c).is_ok_and(|t| t.schema().field(field).is_ok());
+            let has = |c: &str| world.table(c).is_ok_and(|t| t.schema().field(our_name(world, c, field)).is_ok());
             let of = if has(component) { component } else { before.iter().rev().copied().find(|c| has(c)).unwrap_or(component) };
             assign(world, e, of, word, parts)?;
         }

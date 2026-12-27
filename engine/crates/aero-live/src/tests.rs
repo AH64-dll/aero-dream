@@ -69,6 +69,8 @@ fn builds_and_looks() {
     assert_eq!(say("ls"), "tick 0, 4 entities\ncrate* x4: place model body");
     assert_eq!(say("add crate light power=5; set crate-2.place.parent=crate; ls light"), "crate: light power=5");
     assert_eq!(say("get crate-2.place.parent"), "crate");
+    assert_eq!(say("add bench place.position=1,2,3 model.path=box body; ls bench"), "+bench\nbench: place position=1,2,3 | model shape=box | body");
+    say("del bench");
     assert_eq!(say("del crate.light crate-2; ls light"), "-2\nERROR nothing is called '*' with light");
 }
 

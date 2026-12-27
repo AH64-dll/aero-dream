@@ -38,7 +38,7 @@ A small, very fast engine for 3D, 2.5D and 2D games that AI agents can build wit
 |---|---|---|
 | Frame time, 1080p, full quality, RTX 4050 laptop | 16.6 ms or less, 1% worst frames under 20 ms | 4 to 13 ms in the test scenes (18.1 ms in the old atrium) |
 | Frame time, 1080p output, integrated Radeon 760M | 16.6 ms or less, at a lower internal resolution | 5 to 12 ms at 960x540, a forest 24 ms (42.2 ms in the old atrium) |
-| Agent edit to visible result | data 10 ms, script 0.5 s, shader 0.1 s, asset 1 s | data 7 ms, script 0.4 s, the rest need a restart |
+| Agent edit to visible result | data 10 ms, script 0.5 s, shader 0.1 s, asset 1 s | data 7 ms, script 0.4 s, shader 0.2 s, new model 1.2 s (0.2 s if seen before), all without a restart |
 
 Later, we build the same test scenes in Godot and Unreal and publish both results. Until then we don't claim to beat anyone.
 

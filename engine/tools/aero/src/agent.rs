@@ -187,6 +187,8 @@ impl Agent {
                 }
                 self.open(window, gpu)
             }
+            // `new lamp light power=5` means a thing in the game, not a game.
+            "new" if words.iter().any(|w| w.contains('=')) => self.send("builder", &format!("add {}", words.join(" "))),
             "new" => {
                 let folder = words.join(" ");
                 let path = Path::new(&folder);
