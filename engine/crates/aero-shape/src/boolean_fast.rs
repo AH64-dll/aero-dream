@@ -97,7 +97,8 @@ fn runs_through(from: DVec3, to: DVec3, piece: &Poly) -> bool {
     let (mut start, mut end) = (0.0f64, 1.0f64);
     for (i, v) in piece.verts.iter().enumerate() {
         let edge = piece.verts[(i + 1) % piece.verts.len()].sub(*v);
-        if edge.len_sq() < 1e-20 {
+        // One this short points anywhere. Without it there is a cut too many at worst.
+        if edge.len_sq() < 1e-10 {
             continue;
         }
         let inward = piece.plane.n.cross(edge).norm();

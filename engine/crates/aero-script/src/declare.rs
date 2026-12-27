@@ -32,6 +32,20 @@ pub fn row_of<T: Component>(world: &aero_world::World, index: u32) -> Option<&T>
     rows::<T>(world).1.get(row)
 }
 
+/// Where something is in the world, with all its parents. A `Place` by itself is in the space of its parent.
+pub fn placed(world: &aero_world::World, index: u32) -> Option<crate::Place> {
+    let mut at = *row_of::<crate::Place>(world, index)?;
+    // Nobody nests deeper, but somebody may make a ring.
+    for _ in 0..32 {
+        let Some(up) = Some(at.parent).filter(|p| world.is_alive(*p)).and_then(|p| row_of::<crate::Place>(world, p.index)) else { break };
+        at.position = up.position + up.rotation * (up.scale * at.position);
+        at.rotation = up.rotation * at.rotation;
+        at.scale = up.scale * at.scale;
+        at.parent = up.parent;
+    }
+    Some(at)
+}
+
 /// Types that a component's field can have.
 pub trait IsField: Copy {
     const KIND: Kind;
@@ -187,4 +201,35 @@ macro_rules! script {
             }
         }
     };
+}
+
+#[cfg(test)]
+mod placed_tests {
+    use super::placed;
+    use aero_math::{Quat, Vec3, PI};
+    use aero_world::{Value, World};
+
+    #[test]
+    fn all_parents_count_and_a_ring_ends() {
+        let mut world = World::new();
+        crate::engine_schemas().into_iter().for_each(|s| assert!(world.define(s).is_ok()));
+        let table = world.table_number("place").unwrap();
+        let mut add = |at: Vec3, turn: Quat, size: f32| {
+            let e = world.spawn(None);
+            world.add(e, table).unwrap();
+            for (field, value) in [("position", Value::Vec3(at)), ("rotation", Value::Quat(turn)), ("scale", Value::Vec3(Vec3::splat(size)))] {
+                world.set(e, "place", field, &value).unwrap();
+            }
+            e
+        };
+        let ship = add(Vec3::new(100.0, 0.0, 0.0), Quat::from_axis_angle(Vec3::Y, PI * 0.5), 2.0);
+        let mast = add(Vec3::new(0.0, 0.0, -3.0), Quat::IDENTITY, 1.0);
+        let flag = add(Vec3::Y, Quat::IDENTITY, 1.0);
+        world.set(mast, "place", "parent", &Value::Entity(ship)).unwrap();
+        world.set(flag, "place", "parent", &Value::Entity(mast)).unwrap();
+        let at = placed(&world, flag.index).unwrap();
+        assert!((at.position - Vec3::new(94.0, 2.0, 0.0)).length() < 1e-4 && (at.scale.x - 2.0).abs() < 1e-6, "{at:?}");
+        world.set(ship, "place", "parent", &Value::Entity(flag)).unwrap();
+        assert!(placed(&world, flag.index).is_some());
+    }
 }

@@ -1,6 +1,32 @@
 # Engine plan
 
-Status: proposal, 25 December 2026. Nothing here is built unless it is marked **have**.
+Written as a proposal on 25 December 2026. What has become of it is in the next section; the rest is the plan as it was, so where a table below says "today" it means that day.
+
+## 0. Where it stands, 27 December 2026
+
+Steps 0 to 8 are built and run, in about 205,000 lines of our own in 35 crates. Step 9, kits and games, waits for a decision.
+
+| # | Step | Gate | |
+|---|---|---|---|
+| 0 | Proof of concept | A cluster-drawn mesh on both GPUs, on Wayland | met |
+| 1 | Base and world | 100,000 moving entities under 1 ms a tick; new fields without a restart; a crash loses under a second | met: 0.9 ms, checkpoints in shared memory |
+| 2 | Live link | An agent finishes the existing campaign through sight only | the link, the player role, replays and the token test are there. The old campaign was never moved over, so this gate was not tried |
+| 3 | Renderer core | The old scenes look as good and run faster on both GPUs | met |
+| 4 | Physics and animation | 5,000 falling boxes stay stable; a character runs, jumps, climbs stairs, becomes a ragdoll | met: 2.6 ms while they fall |
+| 5 | Audio, UI, motion graphics, particles | A menu, HUD and short cinematic made through the link | met: six shots after a film, 15 s |
+| 6 | Beauty | Full quality inside the frame budget | met on the RTX 4050. On the small Radeon only by drawing fewer pixels |
+| 7 | 2D, 2.5D, navigation, streaming | Three tiny games | scenes of each kind run as tests. They are scenes, not games |
+| 8 | Replace borrowed parts | Same results | met: shader compiler, windows on Wayland, sound output, codecs, fonts, hashes. X11 still goes through SDL |
+
+Milliseconds of the GPU in the test scenes at 640x360, every one with ray-traced light: RTX 4050 0.6 to 6.4, Radeon 760M 3.5 to 22. The heaviest are `street` (a ruined street with dust) and `hills` (a forest). `look rate=60` draws fewer pixels where that isn't enough, and then half of the rays.
+
+What was planned and is **not** there:
+
+- The comparison with Godot and Unreal. Until somebody measures it, nobody should say that this engine is faster than another.
+- Proofs with Rattle. Nothing is proved.
+- 90 files are longer than 500 lines.
+- Linux only.
+- Other things that are known to be weak: needles of spruces and sparse grass, sliding feet when somebody walks at a slant or turns, about 45 ms for the first tick with people, and a script-steered figure in network play answers a round trip later.
 
 ## 1. The goal
 

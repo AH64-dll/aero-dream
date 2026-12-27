@@ -4,7 +4,7 @@ use crate::Mechanics;
 use aero_math::{exp, Aabb, Quat, Vec3};
 use aero_physics::water::{Swell, WaterGrid};
 use aero_physics::{BodyId, QueryFilter, Shape, SwimState};
-use aero_script::{row_of, rows, Component, Place};
+use aero_script::{rows, Component};
 use aero_world::{Entity, Event, World};
 
 pub(crate) struct WaterSlot {
@@ -182,7 +182,7 @@ impl Mechanics {
             return;
         }
         let (entities, all) = rows::<Water>(world);
-        let waters: Vec<(Entity, Water, Vec3)> = entities.iter().zip(all).filter_map(|(i, w)| Some((world.entity(*i)?, *w, row_of::<Place>(world, *i)?.position))).collect();
+        let waters: Vec<(Entity, Water, Vec3)> = entities.iter().zip(all).filter_map(|(i, w)| Some((world.entity(*i)?, *w, aero_script::placed(world, *i)?.position))).collect();
         self.water_slots.retain(|s| waters.iter().any(|w| w.0 == s.entity));
         for (entity, water, place) in &waters {
             let half = water.half.max(Vec3::splat(0.01));

@@ -184,7 +184,7 @@ component! {
         gone: f32 = 0.0;
     }
 
-    /// Lets `controls` walk this `walker` without a script: a whole player is `place walker controls mover`, and a camera with `place parent=NAME position=0,0.7,0`.
+    /// Lets `controls` drive this `car`, or walk this `walker`, without a script: a whole player is `place walker controls mover`, and a camera with `place parent=NAME position=0,0.7,0`.
     pub struct Mover("mover") {
         /// 0 through its eyes, 1 from behind, 2 from the side, 3 from above. For 0 and 1 a camera whose parent this is looks where it looks.
         view: u32 = 0, 0.0..=3.0;
@@ -194,7 +194,7 @@ component! {
         sprint: f32 = 1.7, 0.0..=20.0;
         /// The speed at which it leaves the ground. 0 never jumps.
         jump: f32 = 5.0, 0.0..=100.0;
-        /// How far behind it the camera is, in metres. Walls bring it nearer.
+        /// How far behind it the camera is, in metres. Walls bring it nearer. Behind a car it starts at the rear wheels.
         back: f32 = 4.0, 0.3..=100.0;
         /// Where it looks, in radians.
         turn: f32 = 0.0;
@@ -594,6 +594,7 @@ pub fn engine_components() -> Vec<crate::parts::Needed> {
         Needed::of::<Door>(),
         Needed::of::<Lift>(),
         Needed::of::<Car>(),
+        Needed::of::<Wheel>(),
         Needed::of::<Terrain>(),
         Needed::of::<Earth>(),
         Needed::of::<Water>(),

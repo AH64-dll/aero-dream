@@ -175,6 +175,28 @@ fn car_accelerates_forward_on_flat_ground() {
     let grounded = match w.get(car, Car::NAME, "grounded_wheels").unwrap() { Value::U32(n) => n, _ => 0 };
     assert!(grounded >= 2, "car not grounded: {grounded}");
     assert!(p.z < -2.0, "car failed to drive along -Z: pos={p:?}");
+    // Backwards it brakes first. The wheel that one sees turns with it, and steers to the right.
+    let wheel = w.spawn(None);
+    for t in ["place", "wheel"] {
+        let t = w.table_number(t).unwrap();
+        w.add(wheel, t).unwrap();
+    }
+    w.set(wheel, "place", "parent", &Value::Entity(car)).unwrap();
+    w.set(car, Car::NAME, "throttle", &Value::F32(-1.0)).unwrap();
+    w.set(car, Car::NAME, "steer", &Value::F32(1.0)).unwrap();
+    let mut turns = Vec::new();
+    for _ in 0..360 {
+        m.step(&mut w, &pool, 1.0 / 60.0);
+        let Value::Quat(q) = w.get(wheel, "place", "rotation").unwrap() else { unreachable!() };
+        turns.push(q);
+    }
+    let speed = |w: &World| match w.get(car, "body", "velocity").unwrap() { Value::Vec3(v) => v, _ => unreachable!() };
+    let Value::Quat(heading) = w.get(car, "place", "rotation").unwrap() else { unreachable!() };
+    assert!(speed(&w).dot(heading * -Vec3::Z) < -2.0, "{:?}", speed(&w));
+    assert!((turns[358] * Vec3::X).z > 0.1, "steers to the right: {:?}", turns[358] * Vec3::X);
+    assert!(turns[357].dot(turns[358]).abs() < 0.9999, "it stands still");
+    let at = pos_of(&w, wheel);
+    assert!((at.x + 0.8).abs() < 1e-3 && (-0.36..0.0).contains(&at.y) && (at.z + 1.3).abs() < 1e-3, "{at:?}");
 }
 
 #[test]

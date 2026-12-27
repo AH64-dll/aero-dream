@@ -1,12 +1,12 @@
-//! Round 4 tests for `aero-shape`: all 60 examples, full DSL, caching, errors, and BVH speed.
+//! Round 4 tests for `aero-shape`: all examples, full DSL, caching, errors, and BVH speed.
 use crate::*;
 use aero_math::{Affine, Vec3};
 use std::sync::Arc;
 
 #[test]
-fn all_60_examples_are_closed_positive_volume_with_unit_normals() {
+fn all_examples_are_closed_positive_volume_with_unit_normals() {
     let list = example_shapes();
-    assert_eq!(list.len(), 60, "expected exactly 60 example shapes");
+    assert!(list.len() > 60);
     for (name, ns) in &list {
         let m = &ns.mesh;
         assert!(!m.is_empty(), "{name} is empty");

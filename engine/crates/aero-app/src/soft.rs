@@ -6,7 +6,7 @@ use aero_game::Said;
 use aero_math::{Quat, Vec2, Vec3, PI};
 use aero_mech::{Mechanics, SoftKind};
 use aero_render::{Library, SoftBodyIn, SoftClothIn, SoftMat, SoftRopeIn};
-use aero_script::row_of;
+use aero_script::{row_of, rows};
 use aero_world::{Entity, Value, World};
 
 /// One-line help entries registered by `Physics::commands()`.
@@ -43,6 +43,7 @@ pub(crate) enum PendingProp {
     Grapple { name: String, a: Vec3, b: Vec3 },
     Chain { name: String, at: Vec3, len: f32, ball_kg: f32 },
     Soft { kind: SoftKind, name: String, at: Vec3, size: f32 },
+    Wheels { car: Entity, shape: String },
 }
 
 /// Pushes current cloth, rope/chain/cable, and soft body simulation states to the renderer.
@@ -321,6 +322,14 @@ pub(crate) fn command(
             queue.push(PendingProp::Soft { kind, name: name.clone(), at, size });
             Some(Ok(Said::Words(format!("soft {kind_str} '{name}' queued at {at:?}"))))
         }
+        "wheels" => {
+            let Some(car) = args.first().and_then(|n| world.find(n).ok()).filter(|e| row_of::<aero_script::Car>(world, e.index).is_some()) else {
+                return Some(Err("usage: wheels CAR [SHAPE]. CAR is something with `car`, SHAPE has its axis along X and a radius of 0.4".into()));
+            };
+            let shape = if args.len() > 1 { args[1..].join(" ") } else { "ready car_wheel".into() };
+            queue.push(PendingProp::Wheels { car, shape });
+            Some(Ok(Said::Words(format!("{0}-wheel0.. are on '{0}'", args[0]))))
+        }
         _ => None,
     }
 }
@@ -341,6 +350,26 @@ pub(crate) fn flush_spawns(queue: &mut Vec<PendingProp>, world: &mut World, mech
                     Quat::IDENTITY, cols, rows, sp, 0.09, 0.0, 2, Entity::NONE, 3.4);
                 set_mat(world, e, color, 0.88, 0.0, 0.42, 0.55, 0.0, 0.0, "linen scale=2 seed=7");
                 mech.set_cloth_style(e, 0.012);
+            }
+            PendingProp::Wheels { car, shape } => {
+                let Some(of) = row_of::<aero_script::Car>(world, car.index).copied().filter(|_| world.is_alive(car)) else { continue };
+                let name = world.name(car);
+                let is_its = |e: &Entity| row_of::<aero_script::Place>(world, e.index).is_some_and(|p| p.parent == car);
+                let old: Vec<Entity> = rows::<aero_script::Wheel>(world).0.iter().filter_map(|i| world.entity(*i)).filter(is_its).collect();
+                for e in old {
+                    let _ = world.despawn(e);
+                }
+                let shape = world.texts.put(&shape);
+                for number in 0..match of.kind { 0 | 4 => 4, 1 => 2, _ => 0 } {
+                    let e = world.spawn(Some(&format!("{name}-wheel{number}")));
+                    for t in ["place", "model", "wheel"] {
+                        if let Ok(t) = world.table_number(t) { let _ = world.add(e, t); }
+                    }
+                    let _ = world.set(e, "place", "parent", &Value::Entity(car));
+                    let _ = world.set(e, "place", "scale", &Value::Vec3(Vec3::splat(of.wheel_radius / 0.4)));
+                    let _ = world.set(e, "model", "shape", &Value::Text(shape));
+                    let _ = world.set(e, "wheel", "number", &Value::U32(number));
+                }
             }
             PendingProp::Curtain { name, at, w, h, color } => {
                 spawn_box_or_cyl(world, &format!("{name}_rod"), "cylinder", at + Vec3::Y * (h + 0.08),
@@ -754,6 +783,9 @@ pub(crate) fn save_pending(queue: &[PendingProp], to: &mut Vec<u8>) {
             PendingProp::Chain { name, at, len, ball_kg } => {
                 to.push(11); put_str(to, name); put_v3(to, *at); put_f(to, *len); put_f(to, *ball_kg);
             }
+            PendingProp::Wheels { car, shape } => {
+                to.push(13); to.extend_from_slice(&car.index.to_le_bytes()); to.extend_from_slice(&car.generation.to_le_bytes()); put_str(to, shape);
+            }
             PendingProp::Soft { kind, name, at, size } => {
                 to.push(12); to.push(*kind as u8); put_str(to, name); put_v3(to, *at); put_f(to, *size);
             }
@@ -839,6 +871,9 @@ fn parse_pending(own: &[u8]) -> Option<Vec<PendingProp>> {
                     at: take_v3(own, &mut pos)?, size: take_f(own, &mut pos)?,
                 }
             }
+            13 => PendingProp::Wheels {
+                car: Entity { index: take_u32(own, &mut pos)?, generation: take_u32(own, &mut pos)? }, shape: take_str(own, &mut pos)?,
+            },
             _ => return None,
         };
         parsed.push(item);

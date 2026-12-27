@@ -43,7 +43,7 @@ mod writeback;
 pub use solids_near::{SolidKind, SolidNear, StillNow, StillSolids};
 pub use aero_physics::{Cut, Pattern, PatternKind, Ragdoll, RagdollBone};
 pub use components::{
-    mech_schemas, Blast, Breakable, Car, Cloth, Door, HitSweep, JointLink, Lift, RagdollRig, Rope, Water,
+    mech_schemas, Blast, Breakable, Car, Cloth, Door, HitSweep, JointLink, Lift, RagdollRig, Rope, Water, Wheel,
 };
 pub use extras::SweepReport;
 pub use ground::GroundSquare;

@@ -57,7 +57,7 @@ fn is_hot(world: &World, index: u32, mark: &Mark) -> bool {
 impl Marks {
     fn leave_soot(&self, world: &mut World, at: Vec3, power: f32) {
         let (ids, blasts) = rows::<Blast>(world);
-        let from = ids.iter().zip(blasts).find(|(i, b)| b.power == power && row_of::<Place>(world, **i).is_some_and(|p| p.position == at));
+        let from = ids.iter().zip(blasts).find(|(i, b)| b.power == power && aero_script::placed(world, **i).is_some_and(|p| p.position == at));
         let strength = from.map_or(1.0, |f| f.1.soot);
         if strength <= 0.0 {
             return;

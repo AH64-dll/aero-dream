@@ -645,7 +645,7 @@ impl Playback {
 
         let sky_wind = rows::<Sky>(world).1.first().map_or(Vec3::ZERO, |s| s.wind);
         // Of everybody who plays: what is left out for one is left out on all computers.
-        let mut eyes: Vec<Vec3> = aero_script::views(world).iter().filter_map(|e| row_of::<Place>(world, e.index).map(|p| p.position)).collect();
+        let mut eyes: Vec<Vec3> = aero_script::views(world).iter().filter_map(|e| aero_script::placed(world, e.index).map(|p| p.position)).collect();
         if eyes.is_empty() {
             eyes.push(Vec3::ZERO);
         }
@@ -720,14 +720,14 @@ impl Playback {
             let mut look_world: Option<Vec3> = None;
             if let Some(l) = row_of::<Locomotion>(world, index) {
                 if !l.look_at.is_none() && world.is_alive(l.look_at) {
-                    look_world = row_of::<Place>(world, l.look_at.index).map(|p| p.position);
+                    look_world = aero_script::placed(world, l.look_at.index).map(|p| p.position);
                 }
             }
             if look_world.is_none() && life_enabled {
                 if let Some(eyes) = row_of::<Eyes>(world, index) {
                     if eyes.seeing != 0 {
                         if !eyes.best_target.is_none() && world.is_alive(eyes.best_target) {
-                            look_world = row_of::<Place>(world, eyes.best_target.index).map(|p| p.position);
+                            look_world = aero_script::placed(world, eyes.best_target.index).map(|p| p.position);
                         } else if eyes.best_pos.is_finite() {
                             look_world = Some(eyes.best_pos);
                         }
@@ -738,7 +738,7 @@ impl Playback {
                 if let Some(goal) = row_of::<Goal>(world, index) {
                     if goal.active != 0 && goal.state == 1 {
                         if !goal.target.is_none() && world.is_alive(goal.target) {
-                            look_world = row_of::<Place>(world, goal.target.index).map(|p| p.position);
+                            look_world = aero_script::placed(world, goal.target.index).map(|p| p.position);
                         } else if goal.position.is_finite() {
                             look_world = Some(goal.position);
                         }

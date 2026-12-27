@@ -381,7 +381,7 @@ impl Mechanics {
             let (ents, list) = rows::<Cloth>(world);
             for (row, cl) in list.iter().enumerate() {
                 let Some(ea) = world.entity(ents[row]) else { continue };
-                let Some(place) = row_of::<Place>(world, ents[row]) else { continue };
+                let Some(place) = aero_script::placed(world, ents[row]) else { continue };
                 let idx = if let Some(p) = self.cloth_slots.iter().position(|s| s.entity == ea) {
                     self.cloth_slots[p].seen = stamp;
                     p
@@ -452,15 +452,19 @@ impl Mechanics {
                             slot.sys.pin_world_at(c, anchor + right * (c as f32 * sp - half_w));
                         }
                     }
-                } else if cl.pin_top == 1 && cl.pin_body.is_none() && !place.parent.is_none() {
-                    if let Some(pp) = row_of::<Place>(world, place.parent.index) {
-                        let cols = slot.sys.cols as usize;
-                        let sp = if cl.spacing.is_finite() { cl.spacing.clamp(0.02, 10.0) } else { 0.25 };
-                        let world_p = pp.position + pp.rotation * place.position;
-                        let world_r = pp.rotation * place.rotation;
-                        let right = world_r * Vec3::X;
+                } else if cl.pin_top != 0 && cl.pin_body.is_none() {
+                    // It hangs where its place is now, also on something that moves.
+                    let (cols, rows_c) = (slot.sys.cols as usize, slot.sys.rows as usize);
+                    let sp = if cl.spacing.is_finite() { cl.spacing.clamp(0.02, 10.0) } else { 0.25 };
+                    let (right, down) = (place.rotation * Vec3::X, place.rotation * -Vec3::Y);
+                    slot.sys.carry_to(0, place.position);
+                    if cl.pin_top == 2 {
+                        for r_i in 0..rows_c {
+                            slot.sys.pin_world_at(r_i * cols, place.position + down * (r_i as f32 * sp));
+                        }
+                    } else {
                         for c in 0..cols {
-                            slot.sys.pin_world_at(c, world_p + right * (c as f32 * sp));
+                            slot.sys.pin_world_at(c, place.position + right * (c as f32 * sp));
                         }
                     }
                 }
@@ -507,7 +511,7 @@ impl Mechanics {
             let mut active_rp: Vec<(usize, Rope)> = Vec::with_capacity(list.len());
             for (row, rp) in list.iter().enumerate() {
                 let Some(ea) = world.entity(ents[row]) else { continue };
-                let Some(place) = row_of::<Place>(world, ents[row]) else { continue };
+                let Some(place) = aero_script::placed(world, ents[row]) else { continue };
                 let idx = if let Some(p) = self.rope_slots.iter().position(|s| s.entity == ea) {
                     self.rope_slots[p].seen = stamp;
                     p
@@ -540,6 +544,14 @@ impl Mechanics {
                     self.rope_slots.push(PbdSlot { entity: ea, sys, seen: stamp });
                     self.rope_slots.len() - 1
                 };
+                let sys = &mut self.rope_slots[idx].sys;
+                if rp.pin_start != 0 && rp.start_body.is_none() {
+                    sys.carry_to(0, place.position);
+                    sys.pin_world_at(0, place.position);
+                }
+                if rp.pin_end != 0 && rp.end_body.is_none() {
+                    sys.pin_world_at(sys.positions.len() - 1, place.position + place.rotation * crate::sync::clamp_vec(rp.end_offset, 200.0));
+                }
                 self.rope_slots[idx].sys.gravity = Vec3::new(0.0, -gravity, 0.0);
                 self.rope_slots[idx].sys.wind = wind;
                 active_rp.push((idx, *rp));

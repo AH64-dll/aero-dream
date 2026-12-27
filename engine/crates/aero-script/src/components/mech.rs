@@ -84,12 +84,15 @@ component! {
         position: f32 = 0.0;
     }
 
-    /// Something to drive, on an entity with a moving `Body` that looks along -Z.
+    /// Something to drive, on an entity with a moving `Body` that looks along -Z. With `controls mover=` on it whoever plays
+    /// drives it. The command `wheels NAME` gives it wheels that one sees.
     pub struct Car("car") {
         /// 0 car, 1 motorbike, 2 boat, 3 hovercraft, 4 plane.
         kind: u32 = 0, 0.0..=4.0;
-        throttle: f32 = 0.0, 0.0..=1.0;
+        /// Below 0 it goes backwards, or brakes while it still rolls forwards.
+        throttle: f32 = 0.0, -1.0..=1.0;
         brake: f32 = 0.0, 0.0..=1.0;
+        /// 1 to the right.
         steer: f32 = 0.0, -1.0..=1.0;
         /// Of a plane: 1 raises its nose, -1 lowers it.
         pitch: f32 = 0.0, -1.0..=1.0;
@@ -107,6 +110,12 @@ component! {
         rpm: f32 = 900.0;
         /// Count of wheels touching ground, written by engine.
         grounded_wheels: u32 = 0, 0.0..=4.0;
+    }
+
+    /// One wheel of the `car` that is its parent: it turns, steers and springs as that does. Its model has its axis along X.
+    pub struct Wheel("wheel") {
+        /// 0 front left, 1 front right, 2 rear left, 3 rear right. Of a motorbike 0 is the front one and 1 the rear one.
+        number: u32 = 0, 0.0..=3.0;
     }
 
     /// Water in a box: it has a surface with waves, flows over what stands in it and through holes, and carries what is

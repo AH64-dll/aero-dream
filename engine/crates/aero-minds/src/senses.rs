@@ -4,7 +4,7 @@ use crate::components::{Ears, Eyes, Noise, SenseTag};
 use crate::Minds;
 use aero_math::Vec3;
 use aero_nav::{can_see, hear_intensity, SenseKind, SenseMemory, SightConfig, SoundStimulus};
-use aero_script::{row_of, rows, Component, Place, Walker};
+use aero_script::{rows, Component, Walker};
 use aero_world::{Entity, Event, Text, Value, World};
 
 #[derive(Clone, Debug)]
@@ -58,7 +58,7 @@ impl Minds {
             if has_tags {
                 let (t_ents, tags) = rows::<SenseTag>(world);
                 for (r, tg) in tags.iter().enumerate() {
-                    if let (Some(e), Some(p)) = (world.entity(t_ents[r]), row_of::<Place>(world, t_ents[r])) {
+                    if let (Some(e), Some(p)) = (world.entity(t_ents[r]), aero_script::placed(world, t_ents[r])) {
                         if p.position.is_finite() {
                             candidates.push((e, p.position, tg.bits));
                         }
@@ -68,7 +68,7 @@ impl Minds {
                 // Nobody wants to be told that a guard sees the floor.
                 let (w_ents, _) = rows::<Walker>(world);
                 for id in w_ents {
-                    if let (Some(e), Some(p)) = (world.entity(*id), row_of::<Place>(world, *id)) {
+                    if let (Some(e), Some(p)) = (world.entity(*id), aero_script::placed(world, *id)) {
                         if p.position.is_finite() {
                             candidates.push((e, p.position, u32::MAX));
                         }
@@ -82,7 +82,7 @@ impl Minds {
                 let (e_ents, eyes_list) = rows::<Eyes>(world);
                 for (r, ey) in eyes_list.iter().enumerate() {
                     let Some(ea) = world.entity(e_ents[r]) else { continue };
-                    let Some(place) = row_of::<Place>(world, e_ents[r]) else { continue };
+                    let Some(place) = aero_script::placed(world, e_ents[r]) else { continue };
                     let decay = if ey.memory_time > 0.05 { 2.3 / ey.memory_time } else { 100.0 };
                     let idx = if let Some(p) = self.eye_slots.iter().position(|s| s.entity == ea) {
                         self.eye_slots[p].seen = stamp;
@@ -165,7 +165,7 @@ impl Minds {
                 let (n_ents, noises) = rows::<Noise>(world);
                 for (r, nz) in noises.iter().enumerate() {
                     let Some(en) = world.entity(n_ents[r]) else { continue };
-                    let Some(p) = row_of::<Place>(world, n_ents[r]) else { continue };
+                    let Some(p) = aero_script::placed(world, n_ents[r]) else { continue };
                     let prev = self.noise_triggers.get(&en).copied();
                     self.noise_triggers.insert(en, nz.trigger);
                     let fired = match prev {
@@ -185,7 +185,7 @@ impl Minds {
                 let (er_ents, ears_list) = rows::<Ears>(world);
                 for (r, ea_cfg) in ears_list.iter().enumerate() {
                     let Some(ea) = world.entity(er_ents[r]) else { continue };
-                    let Some(place) = row_of::<Place>(world, er_ents[r]) else { continue };
+                    let Some(place) = aero_script::placed(world, er_ents[r]) else { continue };
                     let decay = if ea_cfg.memory_time > 0.05 { 2.3 / ea_cfg.memory_time } else { 100.0 };
                     let idx = if let Some(p) = self.ear_slots.iter().position(|s| s.entity == ea) {
                         self.ear_slots[p].seen = stamp;

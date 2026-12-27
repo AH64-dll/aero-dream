@@ -207,13 +207,13 @@ pub(crate) fn step_plane(
     let cl = (0.38 + aoa * 4.5).clamp(-0.6, 1.55);
     let lift_mag = (0.5 * 1.225 * v_fwd * v_fwd * 14.0 * cl).clamp(-mass * 18.0, mass * 24.0);
     let drag_mag = 0.5 * 1.225 * v_fwd * v_fwd * 0.65;
-    let thrust = (throttle * max_thrust * 1.8) - brake * mass * v_fwd.min(8.0) * 0.6;
+    let thrust = (throttle.max(0.0) * max_thrust * 1.8) - brake * mass * v_fwd.min(8.0) * 0.6;
     let side_force = -v_lat * mass * 0.9;
     let total_f = fwd * (thrust - drag_mag) + up * lift_mag + right * side_force;
     world.apply_impulse_at(chassis, total_f * dt, pos);
     // Control authority grows with airspeed so planes rotate smoothly at takeoff speed.
     let auth = (v_fwd / 12.0).clamp(0.15, 1.6);
-    let roll_t = -steer * auth * mass * 3.0;
+    let roll_t = steer * auth * mass * 3.0;
     let pitch_t = pitch_in * auth * mass * 5.0;
     let yaw_t = -steer * auth * mass * 1.0;
     let ctrl = fwd * roll_t + right * pitch_t + up * yaw_t;

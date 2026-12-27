@@ -8,7 +8,7 @@ use crate::Minds;
 use aero_jobs::Pool;
 use aero_math::{Aabb, Quat, Vec3};
 use aero_nav::{build_single_tile, LinkKind, NavConfig, NavLink, NavTile};
-use aero_script::{row_of, rows, Body, Component, Place};
+use aero_script::{rows, Body, Component, Place};
 use aero_world::{Entity, World};
 use std::collections::BTreeSet;
 
@@ -81,7 +81,7 @@ impl Minds {
         let (ents, goals) = rows::<Goal>(world);
         for (r, g) in goals.iter().enumerate() {
             if g.active == 0 { continue; }
-            if let Some(p) = row_of::<Place>(world, ents[r]) {
+            if let Some(p) = aero_script::placed(world, ents[r]) {
                 if p.position.is_finite() {
                     out.push((to_t(p.position.x), to_t(p.position.z)));
                 }
@@ -110,9 +110,9 @@ impl Minds {
             if g.active == 0 { continue; }
             let e_idx = ents[r];
             live_goals.insert(e_idx);
-            let Some(start) = row_of::<Place>(world, e_idx).map(|p| p.position) else { continue };
+            let Some(start) = aero_script::placed(world, e_idx).map(|p| p.position) else { continue };
             let dest = if !g.target.is_none() {
-                row_of::<Place>(world, g.target.index).map(|p| p.position)
+                aero_script::placed(world, g.target.index).map(|p| p.position)
             } else {
                 Some(g.position)
             };
@@ -397,7 +397,7 @@ impl Minds {
             let (ents, bodies) = rows::<Body>(world);
             for (r, b) in bodies.iter().enumerate() {
                 if b.kind != 0 || b.sensor != 0 { continue; }
-                let Some(p) = row_of::<Place>(world, ents[r]) else { continue };
+                let Some(p) = aero_script::placed(world, ents[r]) else { continue };
                 if !p.position.is_finite() || !p.scale.is_finite() { continue; }
                 let q = if p.rotation.dot(p.rotation) > 1e-8 && p.rotation.x.is_finite() {
                     p.rotation.normalize()
@@ -518,7 +518,7 @@ impl Minds {
             let (ents, list) = rows::<NavDoor>(world);
             for (r, d) in list.iter().enumerate() {
                 let Some(ea) = world.entity(ents[r]) else { continue };
-                let Some(place) = row_of::<Place>(world, ents[r]) else { continue };
+                let Some(place) = aero_script::placed(world, ents[r]) else { continue };
                 let start = place.position;
                 let end = place.position + place.rotation * d.end_offset;
                 let enabled = d.open != 0;
@@ -558,7 +558,7 @@ impl Minds {
             let (ents, list) = rows::<NavJump>(world);
             for (r, j) in list.iter().enumerate() {
                 let Some(ea) = world.entity(ents[r]) else { continue };
-                let Some(place) = row_of::<Place>(world, ents[r]) else { continue };
+                let Some(place) = aero_script::placed(world, ents[r]) else { continue };
                 let start = place.position;
                 let end = place.position + place.rotation * j.end_offset;
                 let enabled = j.enabled != 0;

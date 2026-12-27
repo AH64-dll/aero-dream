@@ -15,6 +15,10 @@ static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
 
 /// Bump whenever any importer, BC encoder, or cache record layout changes.
 pub const CONVERTER_VERSION: u32 = 5;
+/// Bump when words make other models than before. What was imported stays as it is.
+const SHAPE_VERSION: u32 = 1;
+/// What is known by its date only is looked at again after either.
+pub(crate) const MANIFEST_VERSION: u32 = CONVERTER_VERSION * 1000 + SHAPE_VERSION;
 const CACHE_MAGIC: &[u8; 4] = b"ACCH";
 const MAX_CACHE_READ: usize = 128 * 1024 * 1024;
 
@@ -36,6 +40,9 @@ impl DiskCache {
         buf.extend_from_slice(&CONVERTER_VERSION.to_le_bytes());
         buf.extend_from_slice(&(rel_path.len() as u32).to_le_bytes());
         buf.extend_from_slice(rel_path.as_bytes());
+        if rel_path.ends_with(".shape") {
+            buf.extend_from_slice(&SHAPE_VERSION.to_le_bytes());
+        }
         buf.extend_from_slice(deps_hash);
         buf.extend_from_slice(content);
         let h64 = hash64(&buf);

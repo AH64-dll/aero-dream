@@ -1,8 +1,8 @@
-//! `mover`: a player that walks, jumps and looks around without a line of script.
+//! `mover`: a player that walks, jumps, drives and looks around without a line of script.
 use aero_game::{Around, System};
 use aero_math::{Quat, Vec3};
 use aero_script::abi::RayAsk;
-use aero_script::{row_of, rows, Camera, Component, Controls, Mover, Place, Walker};
+use aero_script::{row_of, rows, Body, Camera, Car, Component, Controls, Mover, Place, Walker};
 use aero_world::{Entity, Value, World};
 
 /// How soon it has the speed that is asked for, on the ground and in the air.
@@ -122,6 +122,72 @@ pub(crate) fn steer(m: &mut Mover, controls: &Controls, walker: &Walker, rotatio
     Steps { wish: now, jump: jumps.then_some(m.jump), facing }
 }
 
+const PLANE: u32 = 4;
+/// How a camera behind a car looks down on it.
+const DOWN: f32 = -0.2;
+
+/// What the controls do to a car. Its camera turns with it by itself, but for a second after somebody has looked around.
+fn drive(m: &mut Mover, controls: &Controls, car: &mut Car, rotation: Quat, speed: f32, dt: f32) {
+    let heading = yaw(rotation);
+    let rest = if m.view == BEHIND { DOWN } else { 0.0 };
+    if m.kept.x == 0.0 {
+        (m.kept, m.turn, m.tilt) = (Vec3::new(1.0, heading, 1.0), m.turn + heading, if m.tilt == 0.0 { rest } else { m.tilt });
+    }
+    if m.view == EYES {
+        // The head is in the car.
+        m.turn = towards(m.turn, m.turn + towards(0.0, heading - m.kept.y, 1.0), 1.0);
+    }
+    m.kept.y = heading;
+    let looks = controls.look.x != 0.0 || controls.look.y != 0.0;
+    m.kept.z = if looks { 0.0 } else { (m.kept.z + dt).min(1.0) };
+    m.turn -= controls.look.x;
+    m.tilt = (m.tilt + controls.look.y).clamp(-1.3, 1.0);
+    if m.kept.z >= 1.0 && speed.abs() > 1.0 {
+        let part = 1.0 - aero_math::exp(-3.5 * dt);
+        m.turn = towards(m.turn, heading, part);
+        m.tilt += (rest - m.tilt) * part;
+    }
+    m.turn = (m.turn + aero_math::PI).rem_euclid(aero_math::TAU) - aero_math::PI;
+    // A key is all or nothing, a wheel in somebody's hands isn't.
+    let quick = if controls.walk.x == 0.0 { 6.0 } else { 3.5 } * dt;
+    car.steer += (controls.walk.x - car.steer).clamp(-quick, quick);
+    if car.kind == PLANE {
+        let more = controls.holds(Controls::SPRINT) as i32 - controls.holds(Controls::CROUCH) as i32;
+        car.throttle = (car.throttle + more as f32 * 0.5 * dt).clamp(0.0, 1.0);
+        car.pitch = -controls.walk.y;
+    } else {
+        car.throttle = controls.walk.y;
+    }
+    car.handbrake = controls.holds(Controls::JUMP) as u32;
+}
+
+fn step_car(world: &mut World, e: Entity, m: &mut Mover, dt: f32) -> Option<()> {
+    let (controls, mut car) = (*row_of::<Controls>(world, e.index)?, *row_of::<Car>(world, e.index)?);
+    let (rotation, was) = (row_of::<Place>(world, e.index)?.rotation, car);
+    let speed = row_of::<Body>(world, e.index).map_or(0.0, |b| b.velocity.dot(rotation * -Vec3::Z));
+    drive(m, &controls, &mut car, rotation, speed, dt);
+    for (field, value, old) in [("throttle", car.throttle, was.throttle), ("steer", car.steer, was.steer), ("pitch", car.pitch, was.pitch)] {
+        if value != old {
+            set(world, e, Car::NAME, field, Value::F32(value));
+        }
+    }
+    if car.handbrake != was.handbrake {
+        set(world, e, Car::NAME, "handbrake", Value::U32(car.handbrake));
+    }
+    Some(())
+}
+
+/// Writes down what `mover` keeps, if that changed.
+fn keep(world: &mut World, e: Entity, m: &Mover) {
+    let Some(old) = row_of::<Mover>(world, e.index).filter(|o| *o != m).copied() else { return };
+    for (field, value, was) in [("turn", m.turn, old.turn), ("tilt", m.tilt, old.tilt)] {
+        if value != was {
+            set(world, e, Mover::NAME, field, Value::F32(value));
+        }
+    }
+    set(world, e, Mover::NAME, "kept", Value::Vec3(m.kept));
+}
+
 impl System for Steer {
     fn name(&self) -> &'static str {
         "mover"
@@ -134,6 +200,10 @@ impl System for Steer {
         }
         let is_flat = aero_mech2d::is_flat_world(world);
         for (e, mut m) in all {
+            if step_car(world, e, &mut m, around.dt).is_some() {
+                keep(world, e, &m);
+                continue;
+            }
             let (Some(controls), Some(walker), Some(place)) =
                 (row_of::<Controls>(world, e.index).copied(), row_of::<Walker>(world, e.index).copied(), row_of::<Place>(world, e.index).copied())
             else {
@@ -147,14 +217,7 @@ impl System for Steer {
             if let Some(facing) = facing.filter(|f| *f != place.rotation) {
                 set(world, e, Place::NAME, "rotation", Value::Quat(facing));
             }
-            if let Some(old) = row_of::<Mover>(world, e.index).filter(|o| **o != m).copied() {
-                for (field, value, was) in [("turn", m.turn, old.turn), ("tilt", m.tilt, old.tilt)] {
-                    if value != was {
-                        set(world, e, Mover::NAME, field, Value::F32(value));
-                    }
-                }
-                set(world, e, Mover::NAME, "kept", Value::Vec3(m.kept));
-            }
+            keep(world, e, &m);
         }
     }
 }
@@ -171,8 +234,16 @@ impl System for Follow {
             let (Some((camera, mut at)), Some(place)) = (own, row_of::<Place>(world, e.index).copied()) else { continue };
             let before = at;
             let walker = row_of::<Walker>(world, e.index).copied();
-            let (seen, dip, dipping) = give_way(&m, &walker.unwrap_or_else(Walker::start), place.position, around.dt);
-            if m.view == EYES {
+            let car = row_of::<Car>(world, e.index).copied();
+            let (mut seen, dip, dipping) = give_way(&m, &walker.unwrap_or_else(Walker::start), place.position, around.dt);
+            if car.is_some() {
+                // A fast one would leave it behind. Only bumps are softened.
+                (seen.x, seen.z) = (place.position.x, place.position.z);
+            }
+            let m = Mover { back: m.back + car.map_or(0.0, |c| c.wheel_base * 0.5), ..m };
+            if car.is_some() && m.view == EYES {
+                at.rotation = Quat::from_axis_angle(Vec3::Y, towards(0.0, m.turn - yaw(place.rotation), 1.0)) * Quat::from_axis_angle(Vec3::X, m.tilt);
+            } else if m.view == EYES {
                 at.rotation = Quat::from_axis_angle(Vec3::Z, dip.z) * Quat::from_axis_angle(Vec3::X, m.tilt);
                 // Its place is that of the game, plus what was added in the last tick.
                 let added = |m: &Mover, seen: Vec3, dip: Vec3| if m.kept.x == 0.0 || seen == Vec3::ZERO { 0.0 } else { dip.x + dip.y };
@@ -180,7 +251,7 @@ impl System for Follow {
             } else {
                 // Over the shoulder of who stands there, never behind a wall.
                 let turn = Quat::from_axis_angle(Vec3::Y, m.turn) * Quat::from_axis_angle(Vec3::X, m.tilt);
-                let height = walker.map_or(0.6, |w| w.height * 0.35);
+                let height = walker.map_or(if car.is_some() { 0.9 } else { 0.6 }, |w| w.height * 0.35);
                 let (own, back) = (place.position + Vec3::Y * height, turn * Vec3::Z);
                 let late = seen - place.position + Vec3::Y * dip.y;
                 let blocked = around.ray(&RayAsk { from: own, direction: late.normalize_or(Vec3::Y), reach: late.length() + 0.2, ignore: e });

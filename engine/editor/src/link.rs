@@ -96,6 +96,10 @@ impl Drop for LinkHandle {
     }
 }
 
+fn output_file(folder: &str) -> String {
+    format!("{folder}/.aero/output")
+}
+
 struct Worker {
     folder: String,
     sock: String,
@@ -140,20 +144,31 @@ impl Worker {
 
     fn kill_child(&mut self) {
         if let Some(mut c) = self.child.take() {
+            // It writes down what lasts before it goes.
+            let _ = ask_timeout(&self.sock, "editor", "builder", "quit", 600);
+            for _ in 0..40 {
+                if matches!(c.try_wait(), Ok(Some(_))) { return; }
+                std::thread::sleep(Duration::from_millis(25));
+            }
             let _ = c.kill();
             let _ = c.wait();
         }
     }
 
+    /// Hidden, since the editor shows what it sees. Its last words are in the file `output`, as when an agent starts it.
     fn start_game(&mut self, folder: &str, tx: &Sender<LinkEvent>) {
         self.kill_child();
         let Some(bin) = locate_aero_run() else {
-            let _ = tx.send(LinkEvent::Error("aero-run binary not found in target/".into()));
+            let _ = tx.send(LinkEvent::Error("no aero-run near the editor. Build it: cargo build --release -p aero-run".into()));
             return;
         };
         let _ = tx.send(LinkEvent::Starting);
         let mut cmd = Command::new(&bin);
-        cmd.arg(folder).stdout(Stdio::null()).stderr(Stdio::null());
+        cmd.arg(folder).arg("--hidden").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let _ = std::fs::create_dir_all(format!("{folder}/.aero"));
+        if let Ok((out, err)) = std::fs::File::create(output_file(folder)).and_then(|f| Ok((f.try_clone()?, f))) {
+            cmd.stdout(out).stderr(err);
+        }
         if let Some(sh) = locate_shaders(Path::new(folder)) {
             cmd.arg("--shaders").arg(sh);
         }
@@ -163,6 +178,17 @@ impl Worker {
                 let _ = tx.send(LinkEvent::Error(format!("failed to start aero-run: {e}")));
             }
         }
+    }
+
+    /// Says why the game that was started here is gone, once.
+    fn watch_child(&mut self, tx: &Sender<LinkEvent>, wake: &dyn Fn()) {
+        let Some(Ok(Some(_))) = self.child.as_mut().map(|c| c.try_wait()) else { return };
+        self.child = None;
+        let said = std::fs::read_to_string(output_file(&self.folder)).unwrap_or_default();
+        let last: Vec<&str> = said.lines().filter(|l| !l.trim().is_empty()).collect();
+        let last = last[last.len().saturating_sub(4)..].join("\n");
+        let _ = tx.send(LinkEvent::Error(format!("the game ended. {last}")));
+        wake();
     }
 
     fn connect_folder(&mut self, folder: String, start: bool, tx: &Sender<LinkEvent>) {
@@ -417,6 +443,7 @@ fn worker(rx: Receiver<LinkReq>, tx: Sender<LinkEvent>, wake: impl Fn() + Send +
         }
 
         if !w.connected {
+            w.watch_child(&tx, &wake);
             w.try_handshake(&tx, &wake);
             continue;
         }

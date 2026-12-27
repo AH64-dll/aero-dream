@@ -23,6 +23,7 @@ mod plants_extra;
 mod plants_words;
 pub mod primitives;
 pub mod primitives_ext;
+mod ready_words;
 pub mod spline;
 pub mod subdiv;
 pub mod triangulate;
@@ -44,7 +45,7 @@ pub use subdiv::loop_subdivide;
 pub use triangulate::{polygon_area2d, triangulate_with_holes};
 
 fn ready() -> impl Iterator<Item = &'static (&'static str, fn() -> NamedShape)> {
-    examples_60::FIRST.iter().chain(&examples_60_more::SECOND)
+    examples_60::FIRST.iter().chain(&examples_60_more::SECOND).chain(&ready_words::THIRD)
 }
 
 /// The names of things that are ready to use, such as `chair`, `tree` and `lantern`.

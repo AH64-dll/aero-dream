@@ -64,3 +64,11 @@ Machine: Linux x86-64, NVIDIA GeForce RTX 4050 Laptop GPU (`ray_query=true`), Vu
 - `aero shaders --validate` fails on `render/glass.comp.glsl [("RAYS", "1")]` with an `OpPhi` predecessor count mismatch inside `aero-shader` (not triggered by our GLSL: all 7 edited shaders pass `glslangValidator` + `spirv-val --target-env vulkan1.3 --scalar-block-layout`).
 - In mixed RTL+LTR lines (e.g. `"مرحبا بالعالم — نص عربي 60px"`), Arabic+Latin run seam spacing is slightly tight between `"مرحبا"` and `"60px"`.
 - `EXT_meshopt_compression` `TRIANGLES` (`0xE1`) and KTX2 supercompression limits remain as recorded in Round 5.
+
+## Cutting shapes (27 December 2026)
+
+There is one way to cut now (`boolean_fast.rs`): only triangles that touch are cut, each by those that it meets. The older one with a tree of planes, which small shapes used, left shards where sides lay on each other, and is gone. What helps it: coordinates that are a round number but for the last digit become that number if three corners share it (a wall), and corners on either side of a rounding are still one. Where three sides meet at angles of a few degrees, slits of 0.1 mm can remain; draw it differently rather than fight that.
+
+Normals after a cut (`recompute_normals_crease`): a flat side counts once and with its whole area, into however many triangles it was cut. So doors stay flat and only narrow faces beside them bend the light. This holds for any number of triangles; above 1,500 all edges used to be smoothed away.
+
+`SHAPE_VERSION` in `aero-assets/src/cache.rs`: raise it when words make other models than before, or games keep showing the ones they have made earlier.

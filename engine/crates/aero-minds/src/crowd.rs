@@ -70,7 +70,7 @@ impl Minds {
                     g.jump_speed.clamp(0.0, 50.0)
                 } else { 5.0 };
                 let dest = if !g.target.is_none() {
-                    row_of::<Place>(world, g.target.index)
+                    aero_script::placed(world, g.target.index)
                         .map(|tp| tp.position)
                         .unwrap_or(g.position)
                 } else {

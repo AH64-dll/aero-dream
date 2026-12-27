@@ -603,3 +603,38 @@ fn live_viewer_stream_pick_and_single_step_drag_undo() {
     let _ = ask("quit");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Every item is put into a running game, which must not complain about any. `KEEP=FOLDER` keeps that game, to look at.
+#[test]
+fn everything_in_the_palette_is_understood() {
+    use crate::model::palette::palette_items;
+    let Some(bin) = find_aero_run() else { return };
+    let kept = std::env::var_os("KEEP").map(PathBuf::from);
+    let dir = kept.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("aero-ed-palette-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("start.aero"),
+        "pace step\nadd sun sky hour=10\nadd cam place position=33,30,62 rotation=0,-36 camera rank=9\nadd floor place position=30,-0.5,20 scale=120,1,120 model shape=box body kind=0\n",
+    )
+    .unwrap();
+    let gpu = if kept.is_some() { "fast" } else { "software" };
+    let mut child = Command::new(&bin);
+    child.arg(&dir).args(["--hidden", "--no-guard", "--gpu", gpu, "--shaders", "../shaders"]);
+    let _guard = KillOnDrop(child.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+    let sock = dir.join(".aero/live");
+    assert!(wait_for_socket(&sock, Duration::from_secs(12)));
+    let ask = |cmd: &str| aero_live::ask(&sock.to_string_lossy(), "editor", "builder", cmd).unwrap();
+    let mut wrong = Vec::new();
+    for (i, item) in palette_items().iter().enumerate() {
+        let at = Vec3::new((i % 12) as f32 * 6.0, 0.0, (i / 12) as f32 * 6.0);
+        let reply = ask(&item.spawn_command(at, ""));
+        wrong.extend(reply.lines().filter(|l| l.contains("ERROR")).map(|l| format!("{}: {l}", item.id)));
+    }
+    ask("keep; step 1s");
+    wrong.extend(ask("shot 960").lines().filter(|l| l.contains("not shown") || l.contains("ERROR")).map(str::to_string));
+    if kept.is_none() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

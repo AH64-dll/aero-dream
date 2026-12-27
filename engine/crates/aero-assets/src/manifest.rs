@@ -1,5 +1,5 @@
 //! Warm-start stat manifest: checks source & dependency metadata without reading or parsing sources.
-use crate::cache::CONVERTER_VERSION;
+use crate::cache::MANIFEST_VERSION;
 use aero_codec::hash64;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -163,7 +163,7 @@ fn encode_manifest(m: &StatManifest) -> Vec<u8> {
     let h = hash64(&body);
     let mut out = Vec::with_capacity(16 + body.len());
     out.extend_from_slice(MANIFEST_MAGIC);
-    out.extend_from_slice(&CONVERTER_VERSION.to_le_bytes());
+    out.extend_from_slice(&MANIFEST_VERSION.to_le_bytes());
     out.extend_from_slice(&h.to_le_bytes());
     out.extend_from_slice(&body);
     out
@@ -174,7 +174,7 @@ fn decode_manifest(bytes: &[u8]) -> Option<StatManifest> {
         return None;
     }
     let mut pos = 4usize;
-    if take_u32(bytes, &mut pos)? != CONVERTER_VERSION {
+    if take_u32(bytes, &mut pos)? != MANIFEST_VERSION {
         return None;
     }
     let want = take_u64(bytes, &mut pos)?;

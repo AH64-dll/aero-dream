@@ -1,7 +1,6 @@
 //! Fast O(N) open-addressed vertex welding, local spatial-grid T-junction healing, and cleanup.
 use crate::boolean::{DVec3, Poly};
 use crate::mesh::ShapeMesh;
-use aero_math::Vec3;
 use std::cmp::Ordering;
 
 const QUANT: f64 = 1e4;
@@ -79,6 +78,22 @@ pub(crate) fn qkey(p: DVec3) -> (i64, i64, i64) {
     ((p.x * QUANT).round() as i64, (p.y * QUANT).round() as i64, (p.z * QUANT).round() as i64)
 }
 
+/// The corner that is already here. Two that are the same but for the last digit may be on either side of a rounding.
+fn corner_at(map: &Int3Map, p: DVec3) -> Option<u32> {
+    const EDGE: f64 = 0.02;
+    let ways = |v: f64| {
+        let at = v * QUANT;
+        let near = at.round();
+        let off = at - near;
+        (near as i64, if off > 0.5 - EDGE { 1 } else if off < EDGE - 0.5 { -1 } else { 0 })
+    };
+    let (x, y, z) = (ways(p.x), ways(p.y), ways(p.z));
+    (0..8u8).filter(|n| (n & 1 == 0 || x.1 != 0) && (n & 2 == 0 || y.1 != 0) && (n & 4 == 0 || z.1 != 0)).find_map(|n| {
+        let on = |bit: u8, w: (i64, i64)| w.0 + if n & bit != 0 { w.1 } else { 0 };
+        map.get((on(1, x), on(2, y), on(4, z)))
+    })
+}
+
 /// Fast spatial hash storing candidate touching vertices inside uniform cells for T-junction lookup.
 struct VertGrid {
     inv_cell: f64,
@@ -148,7 +163,7 @@ pub(crate) fn build_healed_mesh_fast(polys: &[Poly], touch_flags: &[bool]) -> Sh
         let mut ring = Vec::with_capacity(p.verts.len());
         for &v in &p.verts {
             let k = qkey(v);
-            let id = match map.get(k) {
+            let id = match corner_at(&map, v) {
                 Some(existing) => existing,
                 None => {
                     let nid = pos.len() as u32;
@@ -293,14 +308,9 @@ pub(crate) fn build_healed_mesh_fast(polys: &[Poly], touch_flags: &[bool]) -> Sh
     for [ra, rb, rc] in cancel_opposing_tris(remapped) {
         m.indices.extend_from_slice(&[ra, rb, rc]);
     }
-    if m.tri_count() <= 1500 {
-        m.recompute_normals_crease(0.7);
-    } else {
-        m.recompute_normals();
-    }
+    m.recompute_normals_crease(0.7);
     m.apply_box_uvs(1.0);
     m.recompute_tangents();
-    let _ = Vec3::ZERO;
     m
 }
 

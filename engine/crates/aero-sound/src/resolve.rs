@@ -2,8 +2,8 @@
 use aero_audio::synth_bank::render_effect_by_name;
 use aero_audio::SoundBuffer;
 use aero_math::{Quat, Vec3};
-use aero_script::components::{Body, Place, Walker};
-use aero_script::{row_of, Component};
+use aero_script::components::{Body, Walker};
+use aero_script::Component;
 use aero_world::{Entity, Value, World};
 use crate::{Room, SoundMeta, BUS_AMBIENCE, BUS_MUSIC, BUS_SFX, BUS_SPEECH, BUS_UI};
 
@@ -38,19 +38,7 @@ pub(crate) fn pick_camera(world: &World) -> (Vec3, Quat) {
 
 /// Where it is in the world. What hangs on something else has its place in the space of that.
 pub(crate) fn read_place(world: &World, e: Entity) -> (Vec3, Quat) {
-    let part = |e: Entity| {
-        let p = row_of::<Place>(world, e.index).filter(|_| world.is_alive(e))?;
-        Some((p.position, p.rotation, p.scale, p.parent))
-    };
-    let Some((mut at, mut turn, _, mut parent)) = part(e) else { return (Vec3::ZERO, Quat::IDENTITY) };
-    // Nobody nests deeper, but somebody may make a ring.
-    for _ in 0..32 {
-        let Some(up) = part(parent) else { break };
-        at = up.0 + up.1 * (up.2 * at);
-        turn = up.1 * turn;
-        parent = up.3;
-    }
-    (at, turn)
+    aero_script::placed(world, e.index).filter(|_| world.is_alive(e)).map_or((Vec3::ZERO, Quat::IDENTITY), |p| (p.position, p.rotation))
 }
 
 /// Reads entity velocity from `Body`, then `Walker`, otherwise `None` (caller uses pos delta).

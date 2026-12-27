@@ -359,7 +359,11 @@ impl Airs {
                 places[i] = c.data(&[*data])?;
                 sizes[i] = (data.size.map(|n| n as u32), data.is_new != 0);
             }
-            Ok(Ready { list: c.data(&places)?, places, count: all.len() as u32, noise: self.noise.map_or(0, |i| i.texture), sizes })
+            // Some look one further than they need before they stop, so there is an air to look at all the way.
+            let count = all.len().min(MOST);
+            let mut list = [places[0]; MOST + 1];
+            list[..count].copy_from_slice(&places[..count]);
+            Ok(Ready { list: c.data(&list)?, places, count: count as u32, noise: self.noise.map_or(0, |i| i.texture), sizes })
         })
     }
 }

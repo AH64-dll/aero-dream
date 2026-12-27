@@ -128,7 +128,15 @@ impl Running {
         let mut last = Instant::now();
         let mut ticks = Vec::new();
         let mut turns = crate::turns::Turns::new();
+        let mut looked = Instant::now();
         while !self.game.quit {
+            // Nobody can reach a hidden game any more whose folder is gone.
+            if self.show.window.is_none() && looked.elapsed().as_secs() >= 5 {
+                looked = Instant::now();
+                if !std::path::Path::new(&self.folder).exists() {
+                    break;
+                }
+            }
             let seconds = last.elapsed().as_secs_f32();
             last = Instant::now();
             if let Some(window) = &mut self.show.window {

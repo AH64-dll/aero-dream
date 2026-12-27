@@ -12,6 +12,35 @@ pub struct ShapeMesh {
     pub indices: Vec<u32>,
 }
 
+/// To which flat side each triangle belongs, and how large that is.
+fn flat_faces(corners: &[u32], normals: &[Vec3]) -> (Vec<usize>, Vec<f32>) {
+    let mut whole: Vec<usize> = (0..normals.len()).collect();
+    fn first(whole: &mut [usize], mut t: usize) -> usize {
+        while whole[t] != t {
+            whole[t] = whole[whole[t]];
+            t = whole[t];
+        }
+        t
+    }
+    let mut edges: BTreeMap<(u32, u32), usize> = BTreeMap::new();
+    for t in 0..normals.len() {
+        for k in 0..3 {
+            let (a, b) = (corners[t * 3 + k], corners[t * 3 + (k + 1) % 3]);
+            let Some(other) = edges.insert((a.min(b), a.max(b)), t) else { continue };
+            if normals[t].normalize_or(Vec3::Y).dot(normals[other].normalize_or(Vec3::Y)) > 0.99999 {
+                let (x, y) = (first(&mut whole, t), first(&mut whole, other));
+                whole[x.max(y)] = x.min(y);
+            }
+        }
+    }
+    let mut area = vec![0.0; normals.len()];
+    for t in 0..normals.len() {
+        whole[t] = first(&mut whole, t);
+        area[whole[t]] += normals[t].length();
+    }
+    (whole, area)
+}
+
 impl ShapeMesh {
     pub fn new() -> Self {
         Self::default()
@@ -207,6 +236,7 @@ impl ShapeMesh {
         }
         // Build position-welded incident face lists so UV seams don't introduce unwanted hard edges.
         let (v_count, w_idx) = self.welded_indices(1e-4);
+        let (whole, area) = flat_faces(&w_idx, &face_n);
         let mut incident: Vec<Vec<usize>> = vec![Vec::new(); v_count];
         for t in 0..tris {
             for k in 0..3 {
@@ -224,10 +254,15 @@ impl ShapeMesh {
                 let vi = self.indices[t * 3 + k] as usize;
                 let wi = w_idx[t * 3 + k] as usize;
                 let mut acc = Vec3::ZERO;
-                for &ot in &incident[wi] {
+                for (nth, &ot) in incident[wi].iter().enumerate() {
+                    // A flat side counts once and with all of it, into however many triangles it was cut: so it stays flat
+                    // and only the narrow faces beside it bend the light.
+                    if incident[wi][..nth].iter().any(|o| whole[*o] == whole[ot]) {
+                        continue;
+                    }
                     let on_u = face_n[ot].normalize_or(Vec3::Y);
                     if fn_u.dot(on_u) >= cos_thresh - 1e-5 {
-                        acc += face_n[ot];
+                        acc += on_u * area[whole[ot]];
                     }
                 }
                 let id = out_pos.len() as u32;

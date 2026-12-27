@@ -4,17 +4,20 @@ Desktop editor for Aero built in plain Rust with Rune (`fe9b5cfd5409a32d66958d3e
 
 ## How to run
 
+`target/release/aero edit GAME` builds it if needed and opens the game. It is a client like any agent: whoever works on the same game at the same time sees each edit at once.
+
+For work on the editor itself, in `engine/editor`:
+
 ```sh
-source /home/amrhares/engine-work/bin/env.sh
-cd /home/amrhares/engine-work/now-agents/engine/editor
-CARGO_TARGET_DIR=$PWD/../target/editor CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_DEBUG=0 cargo build --release
-../target/editor/release/aero-editor ../fixtures/scenes/materials
-# Connect to an already running aero-run --hidden and capture a headless snapshot:
-../target/editor/release/aero-editor FOLDER --connect --select paint --size 1920x1080 --scale 1 --settle --snap out.png
-# Optional snapshot flags: --land, --play, --tab create|files|agents, --right tuning, --bottom perf|log
-# Tests (11 tests incl. live aero-run --hidden Viewer stream, pick, edits, undo, terrain/palette/material/drop):
-CARGO_TARGET_DIR=$PWD/../target/editor CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_DEBUG=0 cargo test --release -- --nocapture
+export CARGO_TARGET_DIR=$PWD/../target/editor CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_DEBUG=0
+cargo build --release
+# A picture of it without a window, over a game that already runs with `aero-run GAME --hidden`:
+../target/editor/release/aero-editor GAME --connect --select paint --size 1920x1080 --scale 1 --settle --snap out.png
+# also --land, --play, --tab create|files|agents, --right tuning, --bottom perf|log
+cargo test --release        # 12, against a real hidden aero-run. KEEP=FOLDER keeps the game with one of everything in the palette
 ```
+
+A new thing in the palette is one line in `spawn_command` and one in `palette_items` (`src/model/palette.rs`): the commands that an agent would use. The test `everything_in_the_palette_is_understood` puts all of them into a game.
 
 ## Round 3 results (commit `219fccd` + `editor/` changes; live `aero-run --hidden --gpu fast`)
 
@@ -25,7 +28,7 @@ CARGO_TARGET_DIR=$PWD/../target/editor CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE
 4. **`editor/src/link_io.rs`**: `locate_aero_run` also checks `exe.parent()/../../release/aero-run`.
 
 ### Features added
-- **Play in the editor (`F5`)**: saves `_editor_play_snap` before playing, runs `pace real`, hides edit chrome (`vp-tools`, `terrain_bar`), captures mouse via Rune's `El::pointer_lock`, `Escape` frees the mouse (click resumes; second `Escape` or `F5` stops and restores `_editor_play_snap`). Spawns `aero-run` unmuted so sound plays. Exact per-frame input patch for `aero-live`/`aero-app` is in `notes/patch-editor.diff`.
+- **Play in the editor (`F5`)**: saves `_editor_play_snap` before playing, runs `pace real`, hides edit chrome (`vp-tools`, `terrain_bar`), captures mouse via Rune's `El::pointer_lock`, `Escape` frees the mouse (click resumes; second `Escape` or `F5` stops and restores `_editor_play_snap`). Spawns `aero-run` unmuted so sound plays.
 - **Land brushes (`T`, `src/model/terrain.rs`, `src/ui/terrain_bar.rs`)**: `Raise`, `Lower`, `Flat`, `Smooth`, `Paint` (8 engine materials), `Road`, `River` (multi-point spline preview + Apply/Pop/Clear), `Plant` (8 kinds), `Clear`; `Size` (`[`/`]`), `Power`/`Width`, brush ring projected onto live `ground at X,Z` height, single-step batch undo (`UndoEntry::Batch`) for an entire stroke.
 - **Create palette & file drops (`src/model/palette.rs`, `src/ui/palette_view.rs`)**: 80+ ready-made items (shapes, people with custom speech words, props/furniture, world props, lights, water, smoke, fire, explosion, marks, sounds, AI/creatures) draggable onto the viewport; external OS file drops copy into `<game_folder>/assets/`, rescan, and place in the world.
 - **Material & light (`src/model/mat_preview.rs`, `src/ui/material_panel.rs`, `src/ui/atmosphere.rs`)**: cached live software PBR preview sphere (`96×96` Cook-Torrance GGX + coat/fuzz/waxy/clear/glow) inside `material` cards, 24 clickable PBR look swatches (`oak` through `neon`), and slim top Atmosphere bar (`Hour` with day/night gradient + needle pill, `Cloud`, `Rain`, `Snow`, plus `Dawn/Noon/Dusk/Night/Storm/Snow` presets).

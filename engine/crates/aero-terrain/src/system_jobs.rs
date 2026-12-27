@@ -10,7 +10,7 @@ use aero_jobs::Pool;
 use aero_math::Vec2;
 use aero_render::{GroundKey, GroundMesh, GroundSquare};
 use aero_script::components::{Earth, Place, Terrain};
-use aero_script::{row_of, rows, Component};
+use aero_script::{rows, Component};
 use aero_world::World;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -173,7 +173,7 @@ pub(crate) fn collect_earth_rows(world: &World) -> Vec<EarthRow> {
     let mut out = Vec::with_capacity(entities.len());
     for (index, earth) in entities.iter().zip(earths) {
         let Some(entity) = world.entity(*index) else { continue };
-        let Some(place) = row_of::<Place>(world, *index) else { continue };
+        let Some(place) = aero_script::placed(world, *index) else { continue };
         let how = world.texts.get(earth.how);
         let look = world.texts.get(earth.look);
         let points = world.texts.get(earth.points);

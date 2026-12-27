@@ -121,3 +121,14 @@ Merged Round 9 (`a864494`) plus Round 10 edits (uncommitted on `agents` branch):
 - `cargo aero check` runs Rattle in `release: false` (`-dev`, no `-O3`, no `--whole-program`), so comparing it to `rustc --release` inflates the apparent ratio (`3.5×` across all phases: `ca` 4.9×, `col` 4.3×, `slv` 3.8×, `own` 3.0×). Add a `--release` Rattle benchmark (`aero build --release`, `-O3 --whole-program`) to measure real Rattle speed.
 - GPU `soft` zone ms is not surfaced by `builder -- perf` when `--hidden` runs without the frame-cost string populated.
 - Mottled dark camo pattern on broken concrete faces originates from `broken_looks.rs` (owned by `ruins`).
+
+## Cars, as they are now (27 December 2026)
+
+- `car.throttle` goes from -1 to 1. Against the way it rolls it is the brake, and once the car stands the gear changes. `steer=1` is to the right for every kind (a plane used to yaw one way and roll the other).
+- Tyres push at 0.6 of the way from the ground up to the middle (`LOW` in `vehicle.rs`). A body of one density has its weight too high, and with a grip of 2.2 it rolled over in every fast bend.
+- `wheel number=0..3` on a child of the car is put where the wheel that carries it is, each tick, by `Mechanics::place_wheels`: spring, steering, rolling. The command `wheels CAR [SHAPE]` makes all of them, scaled to `wheel_radius`; a wheel's shape has a radius of 0.4 around X.
+- `mover` on something with `car` drives it: `drive` in `aero-app/src/mover.rs`. The camera turns with the car unless somebody looked around in the last second. A plane: sprint and crouch are the throttle, forwards and back the nose.
+
+## Places
+
+`Place` is in the space of its parent. Whoever asks where something is in the world calls `aero_script::placed(world, index)`. `row_of::<Place>` alone was wrong for a flag on a pole, eyes on a head, and the terrain around a camera that sits on a player.

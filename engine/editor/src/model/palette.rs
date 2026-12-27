@@ -81,11 +81,11 @@ impl PaletteItem {
             "person" => {
                 let words = if speech.trim().is_empty() { "Hello!" } else { speech.trim() };
                 let q = quote_if_needed(words);
-                format!("add {base}+ place position={p} model shape=humanoid walker; add {base}-words+ place parent={base} position=0,2.1,0 label text={q} size=0.18")
+                format!("add {base}+ place position={p} model shape=humanoid locomotion walker; add {base}-words+ place parent={base} position=0,2.1,0 label text={q} size=0.18")
             }
-            "person-plain" => format!("add {base}+ place position={p} model shape=humanoid walker"),
+            "person-plain" => format!("add {base}+ place position={p} model shape=humanoid locomotion walker"),
             "player-hero" => format!(
-                "add {base}+ place position={p} model shape=humanoid walker controls mover view=1; add {base}-cam+ place parent={base} position=0,1.5,0 camera rank=5"
+                "add {base}+ place position={p} model shape=humanoid locomotion walker controls mover view=1; add {base}-cam+ place parent={base} position=0,1.5,0 camera rank=5"
             ),
             "speech-sign" => {
                 let words = if speech.trim().is_empty() { "Watch out!" } else { speech.trim() };
@@ -129,11 +129,33 @@ impl PaletteItem {
             "snd-impact" => format!("add {base}+ place position={p} sound source=impact looping=0 volume=1.0 reach=30"),
 
             // Creatures / AI
-            "ai-chaser" => format!("add {base}+ place position={p} model shape=humanoid walker goal speed=3.5 eyes ears"),
-            "ai-guard" => format!("add {base}+ place position={p} model shape=humanoid walker eyes range=18 ears goal speed=2.8 mind"),
+            "ai-chaser" => format!("add {base}+ place position={p} model shape=humanoid locomotion walker goal speed=3.5 eyes ears"),
+            "ai-guard" => format!("add {base}+ place position={p} model shape=humanoid locomotion walker eyes range=18 ears goal speed=2.8 mind"),
             "ai-bot" => format!("add {base}+ place position={p} model shape=capsule walker goal speed=4.0 eyes ears"),
             "nav-door" => format!("add {base}+ place position={p} nav_door open=1"),
             "nav-jump" => format!("add {base}+ place position={p} nav_jump enabled=1"),
+
+            // Things that break into what they are made of
+            "wall-brick" => format!("add {base}+ place position={p} scale=4,2.6,0.25 model shape=box material look=brick body kind=0 breakable kind=brick strength=3"),
+            "wall-concrete" => format!("add {base}+ place position={p} scale=4,2.6,0.25 model shape=box material look=concrete body kind=0 breakable kind=stone strength=3"),
+            "wall-planks" => format!("add {base}+ place position={p} scale=4,2.6,0.12 model shape=box material look=planks body kind=0 breakable kind=wood strength=2"),
+            "wall-glass" => format!("add {base}+ place position={p} scale=2.4,2.2,0.03 model shape=box material color=0.9,0.97,1 roughness=0.03 clear=1 body kind=0 breakable kind=glass"),
+
+            // Things that move
+            "car" => format!("add {base}+ place position={p} model shape=\"ready car\" body density=200 shape=5 car controls mover view=1; add {base}-eye+ place parent={base} position=0,1,6 camera; wheels {base}"),
+            "flag" => format!("add {base}-pole+ place position={p} model shape=\"cylinder 0.04 4 mat steel at 0 2 0\" body kind=0; add {base}+ place parent={base}-pole position=0,3.9,0 cloth cols=16 rows=10 spacing=0.12 pin_top=2 material look=\"stripes tint=#c33\""),
+            "curtain" => format!("add {base}+ place position={p} cloth cols=14 rows=16 spacing=0.12 material color=0.6,0.12,0.16 fuzz=0.6"),
+            "hanging-rope" => format!("add {base}+ place position={p} rope end_offset=0,-2.6,0 segments=16"),
+            "fan" => format!("add {base}+ place position={p} model shape=\"cylinder 0.12 0.12 mat steel | box 2.4 0.03 0.2 mat oak | box 0.2 0.03 2.4 mat oak\" moving spin=0,200,0"),
+            "acrobat" => format!("add {base}+ place position={p} model shape=\"humanoid seed=7\" locomotion agile walker"),
+            "stranger" => format!("add {base}+ place position={p} model shape=\"humanoid seed={}\" locomotion walker", 1 + (ground_pos.x * 7.3 + ground_pos.z * 3.1).abs() as u32 % 97),
+
+            // Whole trees from words
+            "live-oak" => format!("add {base}+ place position={p} model shape=\"plant live_oak height 9 moss 0.6 seed 3\""),
+            "oak" => format!("add {base}+ place position={p} model shape=\"plant oak height 8\""),
+            "cypress" => format!("add {base}+ place position={p} model shape=\"plant cypress height 9\""),
+            "coconut" => format!("add {base}+ place position={p} model shape=\"plant coconut height 7\""),
+            "bush" | "flowers" | "fern" | "reeds" | "log" => format!("add {base}+ place position={p} model shape=\"plant {}\"", self.id),
 
             // Ready-made `aero-shape` furniture & world props
             shape => format!("add {base}+ place position={p} model shape={shape} body kind=0"),
@@ -174,6 +196,9 @@ pub fn palette_items() -> &'static [PaletteItem] {
         PaletteItem { id: "player-hero", name: "Playable Hero", category: P, hint: "Walker + controls + cam", bottom_y: 0.0, icon: "person" },
         PaletteItem { id: "speech-sign", name: "Floating Words", category: P, hint: "Billboard text label", bottom_y: 1.6, icon: "words" },
 
+        PaletteItem { id: "stranger", name: "Stranger", category: P, hint: "Another one at each place", bottom_y: 0.0, icon: "person" },
+        PaletteItem { id: "acrobat", name: "Acrobat", category: P, hint: "Vaults, climbs and rolls", bottom_y: 0.0, icon: "person" },
+
         // Furniture
         PaletteItem { id: "chair", name: "Chair", category: F, hint: "Wooden chair", bottom_y: 0.0, icon: "cube" },
         PaletteItem { id: "table", name: "Table", category: F, hint: "Dining table", bottom_y: 0.0, icon: "cube" },
@@ -208,14 +233,29 @@ pub fn palette_items() -> &'static [PaletteItem] {
         PaletteItem { id: "signpost", name: "Signpost", category: W, hint: "Road sign", bottom_y: 0.0, icon: "world" },
         PaletteItem { id: "ladder", name: "Ladder", category: W, hint: "Wood ladder", bottom_y: 0.0, icon: "world" },
         PaletteItem { id: "tree", name: "Tree", category: W, hint: "Simple tree", bottom_y: 0.0, icon: "world" },
-        PaletteItem { id: "pine", name: "Pine", category: W, hint: "Tall pine tree", bottom_y: 0.0, icon: "world" },
         PaletteItem { id: "oak", name: "Oak", category: W, hint: "Broad oak tree", bottom_y: 0.0, icon: "world" },
-        PaletteItem { id: "birch", name: "Birch", category: W, hint: "White birch", bottom_y: 0.0, icon: "world" },
+        PaletteItem { id: "cypress", name: "Cypress", category: W, hint: "Slim and tall", bottom_y: 0.0, icon: "world" },
+        PaletteItem { id: "coconut", name: "Coconut Palm", category: W, hint: "7 m palm", bottom_y: 0.0, icon: "world" },
         PaletteItem { id: "bush", name: "Bush", category: W, hint: "Green shrub", bottom_y: 0.0, icon: "world" },
+        PaletteItem { id: "flowers", name: "Flowers", category: W, hint: "Bush in bloom", bottom_y: 0.0, icon: "world" },
+        PaletteItem { id: "fern", name: "Fern", category: W, hint: "For shady places", bottom_y: 0.0, icon: "world" },
+        PaletteItem { id: "reeds", name: "Reeds", category: W, hint: "Beside water", bottom_y: 0.0, icon: "world" },
+        PaletteItem { id: "log", name: "Fallen Log", category: W, hint: "With bark", bottom_y: 0.0, icon: "world" },
         PaletteItem { id: "rock", name: "Rock", category: W, hint: "Field boulder", bottom_y: 0.0, icon: "ball" },
         PaletteItem { id: "anvil", name: "Anvil", category: W, hint: "Smith anvil", bottom_y: 0.0, icon: "cube" },
         PaletteItem { id: "sword", name: "Sword", category: W, hint: "Steel blade", bottom_y: 0.0, icon: "cube" },
         PaletteItem { id: "shield", name: "Shield", category: W, hint: "Round shield", bottom_y: 0.5, icon: "ball" },
+
+        PaletteItem { id: "live-oak", name: "Live Oak", category: W, hint: "Wide old oak with moss", bottom_y: 0.0, icon: "world" },
+        PaletteItem { id: "wall-brick", name: "Brick Wall", category: W, hint: "Breaks into bricks", bottom_y: 1.3, icon: "cube" },
+        PaletteItem { id: "wall-concrete", name: "Concrete Wall", category: W, hint: "Breaks, with steel inside", bottom_y: 1.3, icon: "cube" },
+        PaletteItem { id: "wall-planks", name: "Plank Wall", category: W, hint: "Splinters", bottom_y: 1.3, icon: "cube" },
+        PaletteItem { id: "wall-glass", name: "Glass Pane", category: W, hint: "Shatters", bottom_y: 1.1, icon: "cube" },
+        PaletteItem { id: "car", name: "Car", category: W, hint: "Drive it with F5", bottom_y: 0.65, icon: "world" },
+        PaletteItem { id: "flag", name: "Flag", category: W, hint: "Cloth in the wind", bottom_y: 0.0, icon: "world" },
+        PaletteItem { id: "curtain", name: "Curtain", category: W, hint: "Hanging cloth", bottom_y: 2.2, icon: "world" },
+        PaletteItem { id: "hanging-rope", name: "Rope", category: W, hint: "Hangs from its top", bottom_y: 3.0, icon: "world" },
+        PaletteItem { id: "fan", name: "Ceiling Fan", category: W, hint: "Turns by itself", bottom_y: 2.8, icon: "world" },
 
         // Lights
         PaletteItem { id: "point-light", name: "Point Lamp", category: L, hint: "All-round warm light", bottom_y: 2.0, icon: "light" },

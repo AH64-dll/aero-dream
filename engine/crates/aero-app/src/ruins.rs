@@ -5,7 +5,7 @@
 use aero_math::{sin_cos, Quat, Vec3};
 use aero_mech::{Mechanics, PatternKind, RubbleView};
 use aero_render::{DustFilm, ImpactDust, Library};
-use aero_script::components::{Body, Breakable, Place};
+use aero_script::components::{Body, Breakable};
 use aero_script::abi::RayAsk;
 use aero_script::row_of;
 use aero_world::{Entity, World};
@@ -88,7 +88,7 @@ impl Ruins {
             let color = dust_color(view.pattern.cut.kind);
             let rgb = [color.x, color.y, color.z];
             if self.sites.get(&index).is_none_or(|s| s.entity != view.entity) {
-                let Some(place) = row_of::<Place>(world, index) else { continue };
+                let Some(place) = aero_script::placed(world, index) else { continue };
                 let half = view.pattern.cut.half;
                 let ground = ground_below(mechanics, world, place.position);
                 let mut heaps = [None; HEAPS];

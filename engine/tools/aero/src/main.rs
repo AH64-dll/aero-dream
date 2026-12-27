@@ -3,6 +3,7 @@ mod agent;
 mod code;
 mod mcp;
 mod costs;
+mod edit;
 mod pictures;
 mod plan;
 mod rattle;
@@ -15,6 +16,7 @@ use std::process::{Command, ExitCode};
 const HELP: &str = "\
 aero mcp [GAME]             the tool for agents, on stdin and stdout
 aero do GAME [player] -- COMMANDS   the same from a shell: open, code, shot, play forward 2s ..
+aero edit GAME              the editor: see, build and play it with the mouse, while agents work on the same game
 aero ship GAME [FOLDER]     a finished game that players can start, without the tools
 aero live FOLDER NAME builder|player -- COMMANDS
 aero check [CRATE..]        cargo tests, then the same tests compiled by Rattle (default: all)
@@ -75,6 +77,7 @@ fn run(args: &[String], rest: &[String]) -> Result<(), String> {
             println!("{}", pictures::compare(std::path::Path::new(one()?), &kept, args.iter().any(|a| a == "--keep"))?);
             Ok(())
         }
+        Some("edit") => edit::open(std::path::Path::new(one()?), rest),
         Some("ship") => {
             println!("{}", ship::ship(std::path::Path::new(one()?), names.get(1).copied())?);
             Ok(())

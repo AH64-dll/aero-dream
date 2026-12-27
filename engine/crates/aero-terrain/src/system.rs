@@ -318,14 +318,14 @@ impl TerrainSystem {
         };
         'actors: for entities in [rows::<Camera>(world).0, rows::<Walker>(world).0, rows::<Body>(world).0] {
             for index in entities {
-                if let Some(place) = row_of::<Place>(world, *index) {
+                if let Some(place) = aero_script::placed(world, *index) {
                     if add(place.position, SOLID) { break 'actors; }
                 }
             }
         }
         let (entities, waters) = rows::<Water>(world);
         for (index, water) in entities.iter().zip(waters) {
-            if let Some(place) = row_of::<Place>(world, *index) {
+            if let Some(place) = aero_script::placed(world, *index) {
                 if add(place.position, water.half.x.max(water.half.z)) { break; }
             }
         }
@@ -419,7 +419,7 @@ impl TerrainSystem {
 
     /// Chooses the ground in sight of the camera and orders what is missing, the closest first.
     fn look_around(&mut self, world: &World, ground: &Terrain) {
-        let eye = aero_script::view_of(world, world.me).and_then(|e| row_of::<Place>(world, e.index));
+        let eye = aero_script::view_of(world, world.me).and_then(|e| aero_script::placed(world, e.index));
         let eye = eye.map_or(Vec2::ZERO, |p| Vec2::new(p.position.x, p.position.z));
         let quarter = side(ground) * 0.25;
         let from = [(eye.x / quarter).floor() as i32, (eye.y / quarter).floor() as i32];

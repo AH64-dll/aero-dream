@@ -554,11 +554,11 @@ impl Physics {
     /// Tells the smoke what happened in this tick. Without physics it flows too, but through everything.
     fn show_air(&self, world: &World, dt: f32) {
         let (entities, all) = rows::<Smoke>(world);
-        let smokes: Vec<_> = entities.iter().zip(all).filter_map(|(i, s)| Some((world.entity(*i)?, *s, row_of::<Place>(world, *i)?.position))).collect();
+        let smokes: Vec<_> = entities.iter().zip(all).filter_map(|(i, s)| Some((world.entity(*i)?, *s, aero_script::placed(world, *i)?.position))).collect();
         let booms: &[_] = if self.is_on { &self.mechanics.booms } else { &[] };
         let (entities, all) = rows::<Effect>(world);
         let shows: Vec<_> = entities.iter().zip(all).filter(|(_, e)| e.on != 0 && world.texts.get(e.kind) == "explosion").filter_map(|(i, e)| {
-            Some(ShowBoom { entity: world.entity(*i)?, burst: e.burst, at: row_of::<Place>(world, *i)?.position, size: e.size })
+            Some(ShowBoom { entity: world.entity(*i)?, burst: e.burst, at: aero_script::placed(world, *i)?.position, size: e.size })
         }).collect();
         self.library.air(|air| air.tick(&smokes, &shows, world.tick as f64 * dt as f64, booms.iter().copied(), |bounds| {
             if !self.is_on {

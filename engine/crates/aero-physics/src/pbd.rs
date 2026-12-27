@@ -167,6 +167,14 @@ impl PbdSystem {
         }
     }
 
+    /// Takes everything along if particle `idx` is put somewhere else at once, instead of dragging it through the world.
+    pub fn carry_to(&mut self, idx: usize, pos: Vec3) {
+        let Some(way) = self.positions.get(idx).map(|p| pos - *p).filter(|w| w.is_finite() && w.length_squared() > 1.0) else { return };
+        for p in self.positions.iter_mut().chain(&mut self.prev_positions) {
+            *p += way;
+        }
+    }
+
     /// Moves a pinned particle to `pos` (used for capes following animated shoulders).
     pub fn pin_world_at(&mut self, idx: usize, pos: Vec3) {
         if idx < self.positions.len() {

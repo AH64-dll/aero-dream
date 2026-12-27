@@ -118,7 +118,7 @@ impl Mechanics {
             let (entities, list) = rows::<Blast>(world);
             for (index, blast) in entities.iter().zip(list) {
                 let (Some(entity), Some(place)) =
-                    (world.entity(*index), row_of::<Place>(world, *index)) else { continue };
+                    (world.entity(*index), aero_script::placed(world, *index)) else { continue };
                 let slot = match self.blast_slots.iter_mut().find(|s| s.entity == entity) {
                     Some(slot) => slot,
                     None => {

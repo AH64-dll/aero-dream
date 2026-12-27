@@ -1,8 +1,8 @@
 //! Vehicles and swept fight hitboxes.
 
-use crate::components::{Car, HitSweep};
+use crate::components::{Car, HitSweep, Wheel};
 use crate::Mechanics;
-use aero_math::Vec3;
+use aero_math::{Quat, Vec3};
 use aero_physics::{
     BodyId, Drivetrain, QueryFilter, Shape, Vehicle, VehicleInput, VehicleKind, WheelDesc,
 };
@@ -125,7 +125,7 @@ impl Mechanics {
                 }
                 slot.vehicle.water_level = wl;
                 let input = VehicleInput {
-                    throttle: c.throttle.clamp(0.0, 1.0),
+                    throttle: c.throttle.clamp(-1.0, 1.0),
                     brake: c.brake.clamp(0.0, 1.0),
                     steer: c.steer.clamp(-1.0, 1.0),
                     handbrake: c.handbrake != 0,
@@ -142,6 +142,26 @@ impl Mechanics {
             let _ = world.set(e, Car::NAME, "rpm", &Value::F32(rpm));
             let _ = world.set(e, Car::NAME, "grounded_wheels", &Value::U32(grounded));
         }
+        self.place_wheels(world);
+    }
+
+    /// Puts the wheels that one sees where those are that carry the car.
+    fn place_wheels(&self, world: &mut World) {
+        let (ids, wheels) = rows::<Wheel>(world);
+        let placed: Vec<(Entity, Vec3, Quat)> = ids.iter().zip(wheels).filter_map(|(index, wheel)| {
+            let was = row_of::<Place>(world, *index)?;
+            let slot = self.vehicle_slots.iter().find(|s| s.entity == was.parent)?;
+            let (part, state) = (slot.vehicle.wheels.get(wheel.number as usize)?, slot.vehicle.states.get(wheel.number as usize)?);
+            let size = row_of::<Place>(world, was.parent.index)?.scale;
+            let at = part.anchor_local + part.suspension_dir_local * (part.rest_length - state.compression);
+            let at = Vec3::new(at.x / size.x.max(1e-3), at.y / size.y.max(1e-3), at.z / size.z.max(1e-3));
+            let turn = Quat::from_axis_angle(Vec3::Y, state.steer_angle) * Quat::from_axis_angle(Vec3::X, -state.spin_angle);
+            ((at - was.position).length_squared() > 1e-10 || turn.dot(was.rotation).abs() < 0.999_999).then_some((world.entity(*index)?, at, turn))
+        }).collect();
+        for (e, at, turn) in placed {
+            let _ = world.set(e, Place::NAME, "position", &Value::Vec3(at));
+            let _ = world.set(e, Place::NAME, "rotation", &Value::Quat(turn));
+        }
     }
 
     pub(crate) fn step_sweeps(&mut self, world: &mut World, stamp: u32) {
@@ -156,7 +176,7 @@ impl Mechanics {
             let (ents, list) = rows::<HitSweep>(world);
             for (row, sw) in list.iter().enumerate() {
                 let Some(ea) = world.entity(ents[row]) else { continue };
-                let Some(place) = row_of::<Place>(world, ents[row]) else { continue };
+                let Some(place) = aero_script::placed(world, ents[row]) else { continue };
                 let idx = if let Some(p) = self.sweep_slots.iter().position(|s| s.entity == ea) {
                     self.sweep_slots[p].seen = stamp;
                     p

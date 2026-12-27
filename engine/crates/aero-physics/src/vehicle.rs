@@ -94,11 +94,16 @@ impl Drivetrain {
     }
 }
 
+/// How far up to the middle of a car its tyres push.
+const LOW: f32 = 0.6;
+
 /// Driver control inputs for one tick.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct VehicleInput {
+    /// Below 0 it goes backwards.
     pub throttle: f32,
     pub brake: f32,
+    /// 1 to the right.
     pub steer: f32,
     pub handbrake: bool,
     /// Optional manual gear override (`-1` reverse, `0` neutral, `1..=6` forward).
@@ -159,9 +164,23 @@ impl Vehicle {
         let rot = world.rotation(self.chassis).unwrap_or(Quat::IDENTITY);
         let chassis_vel = world.linear_velocity(self.chassis).unwrap_or(Vec3::ZERO);
         let chassis_w = world.angular_velocity(self.chassis).unwrap_or(Vec3::ZERO);
-        let throttle = input.throttle.clamp(0.0, 1.0);
-        let brake = input.brake.clamp(0.0, 1.0);
-        let steer_in = input.steer.clamp(-1.0, 1.0);
+        let mut throttle = input.throttle.clamp(-1.0, 1.0);
+        let mut brake = input.brake.clamp(0.0, 1.0);
+        let mut steer_in = input.steer.clamp(-1.0, 1.0);
+        if matches!(self.kind, VehicleKind::Car | VehicleKind::Bike) {
+            // Against the way it rolls the pedal is the brake. Once it stands, the gear changes.
+            let rolls = chassis_vel.dot(rot * -Vec3::Z);
+            if throttle * rolls < 0.0 && rolls.abs() > 0.6 {
+                (brake, throttle) = (brake.max(throttle.abs()), 0.0);
+            } else if throttle < 0.0 {
+                self.gear = -1;
+            } else if throttle > 0.0 && self.gear == -1 {
+                self.gear = 1;
+            }
+            throttle = throttle.abs();
+            // Angles grow to the left.
+            steer_in = -steer_in;
+        }
         let max_thrust = (self.drivetrain.max_engine_torque * self.drivetrain.final_drive * 3.2).max(1500.0);
 
         // Allow parked sleeping vehicles to stay asleep until driven, bumped, or unsupported.
@@ -241,8 +260,6 @@ impl Vehicle {
                 } else if self.rpm < self.drivetrain.shift_down_rpm && self.gear > 1 {
                     self.gear -= 1;
                 }
-            } else if self.gear == -1 && forward_speed > 1.0 && throttle > 0.1 {
-                self.gear = 1;
             }
         }
         let engine_torque = self.drivetrain.max_engine_torque
@@ -328,7 +345,7 @@ impl Vehicle {
             let f_susp = susp_forces[i];
             st.suspension_force = f_susp;
             if !st.grounded {
-                st.spin_angle += st.spin_speed * dt;
+                st.spin_angle = (st.spin_angle + st.spin_speed * dt).rem_euclid(aero_math::TAU);
                 continue;
             }
             let dir_w = (rot * w.suspension_dir_local).normalize_or(-Vec3::Y);
@@ -396,7 +413,10 @@ impl Vehicle {
                 let lat_off = w_fwd * (st.contact_point - pos).dot(w_fwd);
                 pos + lat_off
             } else {
-                st.contact_point
+                // Cars have their weight low down, and a body of the same stuff all through hasn't: it would roll over in
+                // every bend.
+                let up = rot * Vec3::Y;
+                st.contact_point + up * ((pos - st.contact_point).dot(up) * LOW)
             };
             if resting {
                 if tire_imp.length_squared() > 1e-8 {
@@ -406,7 +426,7 @@ impl Vehicle {
                 world.apply_impulse_at(self.chassis, tire_imp, tire_pt);
             }
             st.spin_speed = v_long / w.radius.max(0.05);
-            st.spin_angle += st.spin_speed * dt;
+            st.spin_angle = (st.spin_angle + st.spin_speed * dt).rem_euclid(aero_math::TAU);
         }
     }
 
