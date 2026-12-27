@@ -37,7 +37,7 @@ pub fn hash2(x: i32, y: i32, seed: u32) -> f32 {
         .wrapping_add((y as u32).wrapping_mul(668_265_263))
         .wrapping_add(seed.wrapping_mul(2_246_822_519));
     h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
-    ((h ^ (h >> 16)) & 0x00ff_ffff) as f32 * (1.0 / 16_777_216.0)
+    ((h ^ (h >> 16)) & 0x00ff_ffff) as i32 as f32 * (1.0 / 16_777_216.0)
 }
 
 #[inline]
@@ -56,11 +56,12 @@ pub fn sstep_inv(e0: f32, e1: f32, x: f32) -> f32 {
     1.0 - smoothstep(e0, e1, x)
 }
 
+#[inline]
 pub fn vnoise(x: f32, y: f32, seed: u32) -> f32 {
-    let xi = x.floor() as i32;
-    let yi = y.floor() as i32;
-    let fx = smooth(x - xi as f32);
-    let fy = smooth(y - yi as f32);
+    let (x0, y0) = (x.floor(), y.floor());
+    let (xi, yi) = (x0 as i32, y0 as i32);
+    let fx = smooth(x - x0);
+    let fy = smooth(y - y0);
     let a = hash2(xi, yi, seed);
     let b = hash2(xi + 1, yi, seed);
     let c = hash2(xi, yi + 1, seed);
@@ -68,6 +69,14 @@ pub fn vnoise(x: f32, y: f32, seed: u32) -> f32 {
     let top = a + (b - a) * fx;
     let bot = c + (d - c) * fx;
     top + (bot - top) * fy
+}
+
+/// Adds `amount` times the noise at `xs * fx + ox`, `ys * fy` to `out`. A whole row at once is several times as fast
+/// as one by one.
+pub fn vnoise_row(out: &mut [f32], xs: &[f32], ys: &[f32], (fx, ox, fy): (f32, f32, f32), seed: u32, amount: f32) {
+    for ((to, x), y) in out.iter_mut().zip(xs).zip(ys) {
+        *to += vnoise(*x * fx + ox, *y * fy, seed) * amount;
+    }
 }
 
 /// Tileable periodic value noise for fabric, leather, steel, and pores.
@@ -151,20 +160,25 @@ pub fn height_to_normal(height: &[f32], w: u32, h: u32, strength: f32, wrap: boo
         let sy = if wrap { ((y % hi) + hi) % hi } else { y.clamp(0, hi - 1) };
         height[(sy * wi + sx) as usize]
     };
+    let mut put = |x: i32, y: i32, hl: f32, hr: f32, hu: f32, hd: f32| {
+        let (dx, dy) = ((hl - hr) * strength, (hu - hd) * strength);
+        let one = 1.0 / (dx * dx + dy * dy + 1.0).sqrt();
+        let i = ((y * wi + x) * 4) as usize;
+        out[i..i + 4].copy_from_slice(&[unorm_u8(dx * one * 0.5 + 0.5), unorm_u8(dy * one * 0.5 + 0.5), unorm_u8(one * 0.5 + 0.5), 255]);
+    };
     for y in 0..hi {
+        let is_inside = y > 0 && y + 1 < hi && wi > 2;
         for x in 0..wi {
-            let hl = sample(x - 1, y);
-            let hr = sample(x + 1, y);
-            let hu = sample(x, y - 1);
-            let hd = sample(x, y + 1);
-            let dx = (hl - hr) * strength;
-            let dy = (hu - hd) * strength;
-            let n = Vec3::new(dx, dy, 1.0).normalize_or(Vec3::Z);
-            let i = ((y * wi + x) * 4) as usize;
-            out[i] = unorm_u8(n.x * 0.5 + 0.5);
-            out[i + 1] = unorm_u8(n.y * 0.5 + 0.5);
-            out[i + 2] = unorm_u8(n.z * 0.5 + 0.5);
-            out[i + 3] = 255;
+            if is_inside && x == 1 {
+                let row = |y: i32| &height[(y * wi) as usize..][..wi as usize];
+                let (above, own, below) = (row(y - 1), row(y), row(y + 1));
+                for (x, ((three, u), d)) in (1..).zip(own.windows(3).zip(&above[1..]).zip(&below[1..])) {
+                    put(x, y, three[0], three[2], *u, *d);
+                }
+            }
+            if !is_inside || x == 0 || x == wi - 1 {
+                put(x, y, sample(x - 1, y), sample(x + 1, y), sample(x, y - 1), sample(x, y + 1));
+            }
         }
     }
 }

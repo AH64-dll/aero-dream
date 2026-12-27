@@ -19,6 +19,8 @@ pub const QUAD_PARTS: usize = 5;
 /// A smooth tube through rings that stand across its way in the plane from nose to tail.
 struct Tube {
     rings: Vec<Ring>,
+    /// The middle of each piece between two rings, half its length, its least and its greatest radius.
+    balls: Vec<(Vec3, f32, f32, f32)>,
     lo: Vec3,
     hi: Vec3,
 }
@@ -59,7 +61,12 @@ impl Tube {
             lo = lo.min(c - Vec3::splat(most));
             hi = hi.max(c + Vec3::splat(most));
         }
-        Tube { rings: fine, lo, hi }
+        let balls = fine.windows(2).map(|w| {
+            let (a, b) = (Vec3::new(w[0][0], w[0][1], w[0][2]), Vec3::new(w[1][0], w[1][1], w[1][2]));
+            let radii = [w[0][3], w[0][4], w[1][3], w[1][4]];
+            ((a + b) * 0.5, a.distance(b) * 0.5, radii.into_iter().fold(1e6, f32::min), radii.into_iter().fold(0.0, f32::max))
+        }).collect();
+        Tube { rings: fine, balls, lo, hi }
     }
 
     /// At least this far away.
@@ -70,8 +77,17 @@ impl Tube {
     fn beside(&self, p: Vec3) -> Beside {
         let mut best = Beside { distance: 1e6, along: 0.0, up: 0.0, deep: 1.0 };
         let last = (self.rings.len() - 1) as f32;
-        for (i, w) in self.rings.windows(2).enumerate() {
-            let (a, b) = (&w[0], &w[1]);
+        // The nearest piece first: most others can't be nearer than that, and aren't asked.
+        let away = |i: usize| (self.balls[i].0 - p).length_squared();
+        let first = (0..self.balls.len()).fold((f32::MAX, 0), |best, i| { let d = away(i); if d < best.0 { (d, i) } else { best } }).1;
+        for i in std::iter::once(first).chain((0..self.balls.len()).filter(|i| *i != first)) {
+            let (_, half, least, most) = self.balls[i];
+            // `k0` below is at least what this says, and the distance at least `k0 - 1` of the radius that makes it less.
+            let reach = half + most * (1.0 + best.distance / if best.distance > 0.0 { least } else { most }).max(0.0);
+            if away(i) > reach * reach {
+                continue;
+            }
+            let (a, b) = (&self.rings[i], &self.rings[i + 1]);
             let (dy, dz) = (b[1] - a[1], b[2] - a[2]);
             let long = (dy * dy + dz * dz).sqrt().max(1e-5);
             let (uy, uz) = (dy / long, dz / long);

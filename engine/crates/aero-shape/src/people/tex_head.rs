@@ -2,9 +2,9 @@
 //!
 //! Every feature lies where `head_mesh::Sculpt` says it is, and hollows of the sculpt get darker and warmer.
 use crate::people::anatomy::measures_for;
-use crate::people::head_mesh::{bell, turn_from_u, Column, Sculpt, EYE_X, LID_X, T_EYE, V_NECK};
+use crate::people::head_mesh::{bell, turn_from_u, Column, Sculpt, EYE_X, LID_X, T_EYE, T_MOUTH, V_NECK};
 use crate::people::spec::{srgb_hex, BeardStyle, HairStyle, HumanoidSpec};
-use crate::people::tex_common::{fbm, hash2, height_to_normal, lin_to_srgb_u8, mix3, sd_seg2, smoothstep, sstep_inv, unorm_u8, vnoise, PaintedTex};
+use crate::people::tex_common::{fbm, hash2, height_to_normal, lin_to_srgb_u8, mix3, sd_seg2, smoothstep, sstep_inv, unorm_u8, vnoise, vnoise_row, PaintedTex};
 use aero_math::{exp, powf, sin, Vec3, PI, TAU};
 
 /// Where a place of the body's own neck lies on a skin picture.
@@ -83,12 +83,26 @@ pub fn paint_head_with(spec: &HumanoidSpec, size: u32, run: impl FnOnce(&mut [He
     let gray_beard = hair;
 
     let turns: Vec<f32> = (0..w).map(|px| turn_from_u((px as f32 + 0.5) / w as f32)).collect();
+    // Along the skin, so that nothing gets stretched at the sides.
+    let along: Vec<f32> = turns.iter().map(|t| t * 0.345).collect();
     let columns: Vec<Column> = turns.iter().map(|t| sc.column(*t)).collect();
     let paint = |py: usize, tex: &mut HeadRow| {
         let v = 1.0 - (py as f32 + 0.5) / h as f32;
         tex.albedo.resize(w as usize * 4, 0);
         tex.orm.resize(w as usize * 4, 0);
         tex.height.resize(w as usize, 0.5);
+        // Where each pixel lies, and the noise of its skin.
+        let is_ear = v < V_NECK - 0.004;
+        let places: Vec<(f32, f32, f32)> = if is_ear { Vec::new() } else { columns.iter().map(|c| sc.place_quick(c, v)).collect() };
+        let ts: Vec<f32> = places.iter().map(|p| p.1).collect();
+        let noise = |layers: &[(f32, f32, f32, u32, f32)]| {
+            let mut out = vec![0.0; ts.len()];
+            layers.iter().for_each(|l| vnoise_row(&mut out, &along, &ts, (l.0, l.1, l.2), seed.wrapping_add(l.3), l.4));
+            out
+        };
+        let blotches = noise(&[(14.0, 3.0, 14.0, 0, 0.5 / 0.875), (28.28, 6.06, 28.28, 31, 0.25 / 0.875), (57.1256, 12.2412, 57.1256, 62, 0.125 / 0.875)]);
+        let pores = noise(&[(420.0, 0.0, 380.0, 17, 1.0)]);
+        let leathers = noise(&[(190.0, 0.0, 230.0, 29, 1.0)]);
         for px in 0..w {
             let u = (px as f32 + 0.5) / w as f32;
             let o = px as usize * 4;
@@ -102,7 +116,7 @@ pub fn paint_head_with(spec: &HumanoidSpec, size: u32, run: impl FnOnce(&mut [He
                 tex.orm[o + 2] = 0;
                 tex.orm[o + 3] = 255;
             };
-            if v < V_NECK - 0.004 {
+            if is_ear {
                 // The ears' strip: around the ear by `u`, from its hollow over the rim to its back by `v`.
                 let s = v / 0.056;
                 let inside = sstep_inv(0.10, 0.24, s);
@@ -114,19 +128,17 @@ pub fn paint_head_with(spec: &HumanoidSpec, size: u32, run: impl FnOnce(&mut [He
                 continue;
             }
             let turn = turns[px as usize];
-            let (x, t, jaw) = sc.place_quick(&columns[px as usize], v);
-            // Along the skin, so that nothing gets stretched at the sides.
-            let s = turn * 0.345;
+            let (x, t, jaw) = places[px as usize];
+            let s = along[px as usize];
             let ax = x.abs();
             let turned = turn.abs();
             let front = sstep_inv(1.15, 1.50, turned) * jaw;
-            let blotch = fbm(s * 14.0 + 3.0, t * 14.0, 3, seed);
+            let blotch = blotches[px as usize];
             let mut col = skin * (0.94 + blotch * 0.12);
             let mut rough = 0.50 + (blotch - 0.5) * 0.10;
             let mut ao = 1.0f32;
             // Pores and the fine leather of skin.
-            let pore = vnoise(s * 420.0, t * 380.0, seed.wrapping_add(17));
-            let leather = vnoise(s * 190.0, t * 230.0, seed.wrapping_add(29));
+            let (pore, leather) = (pores[px as usize], leathers[px as usize]);
             let mut bump = 0.5 - smoothstep(0.62, 0.95, pore) * 0.040 + (leather - 0.5) * 0.030;
 
             if front > 0.0 {
@@ -176,12 +188,17 @@ pub fn paint_head_with(spec: &HumanoidSpec, size: u32, run: impl FnOnce(&mut [He
                 let old = fp.wrinkle;
                 if old > 0.05 {
                     let brow = smoothstep(0.62, 0.66, t) * sstep_inv(0.74, 0.79, t) * sstep_inv(0.12, 0.25, ax);
-                    let wave = t * 210.0 + sin(x * 16.0 + seed as f32) * 0.8;
-                    let forehead = powf((sin(wave) * 0.5 + 0.5).max(0.0), 14.0) * brow * smoothstep(0.3, 0.6, vnoise(x * 9.0, t * 60.0, seed.wrapping_add(5)));
+                    let forehead = if brow > 0.0 {
+                        let wave = t * 210.0 + sin(x * 16.0 + seed as f32) * 0.8;
+                        powf((sin(wave) * 0.5 + 0.5).max(0.0), 14.0) * brow * smoothstep(0.3, 0.6, vnoise(x * 9.0, t * 60.0, seed.wrapping_add(5)))
+                    } else {
+                        0.0
+                    };
                     let frown = bell(ax - 0.022, 0.0035) * smoothstep(0.545, 0.56, t) * sstep_inv(0.585, 0.61, t);
                     let out = EYE_X + LID_X * 1.08;
                     let mut feet = 0.0f32;
-                    for (k, (a, b, long)) in [(0.016f32, 0.022f32, 0.030f32), (0.004, 0.001, 0.038), (-0.010, -0.022, 0.034), (-0.018, -0.040, 0.026)].into_iter().enumerate() {
+                    let is_beside = ax > out - 0.002 && ax < out + 0.045 && dt.abs() < 0.055;
+                    for (k, (a, b, long)) in [(0.016f32, 0.022f32, 0.030f32), (0.004, 0.001, 0.038), (-0.010, -0.022, 0.034), (-0.018, -0.040, 0.026)].into_iter().enumerate().filter(|_| is_beside) {
                         let bow = 0.004 * sin((ax - out) * 70.0 + k as f32);
                         let line = sstep_inv(0.0004, 0.0052, sd_seg2(ax, t + bow, out + 0.006, T_EYE + a, out + long, T_EYE + b));
                         feet = feet.max(line * sstep_inv(long * 0.35, long * 1.05, ax - out) * (0.55 + 0.45 * vnoise(t * 90.0, ax * 30.0, seed)));
@@ -201,10 +218,11 @@ pub fn paint_head_with(spec: &HumanoidSpec, size: u32, run: impl FnOnce(&mut [He
                 rough = rough + (0.75 - rough) * nostril;
 
                 // Lips.
-                let line = sc.mouth_line(x);
-                let (up, down) = sc.lip_edges(x);
                 let q = ax / sc.mouth_x;
-                if q < 1.12 && t < up + 0.02 && t > down - 0.02 {
+                let near_lips = q < 1.12 && (t - T_MOUTH).abs() < 0.09;
+                let (up, down) = if near_lips { sc.lip_edges(x) } else { (0.0, 0.0) };
+                if near_lips && t < up + 0.02 && t > down - 0.02 {
+                    let line = sc.mouth_line(x);
                     let soft = if spec.female { 0.0030 } else { 0.0045 };
                     let on = smoothstep(down - soft, down + soft, t) * sstep_inv(up - soft, up + soft, t) * sstep_inv(0.90, 1.03, q);
                     let folds = vnoise(x * 330.0, t * 22.0, seed.wrapping_add(61));
@@ -249,10 +267,10 @@ pub fn paint_head_with(spec: &HumanoidSpec, size: u32, run: impl FnOnce(&mut [He
 
                 // Brows: short hairs that rise near the nose and lie down towards the temple.
                 let q = (ax - 0.058) / 0.168;
-                if q > -0.08 && q < 1.08 {
+                if q > -0.08 && q < 1.08 && (t - 0.58).abs() < 0.08 {
                     let c = q.clamp(0.0, 1.0);
                     let arch = 0.008 + 0.013 * fp.brow_arch;
-                    let middle = 0.5685 + arch * powf(sin(powf(c, 1.25) * PI * 0.86).max(0.0), 1.0) + 0.004 * c;
+                    let middle = 0.5685 + arch * sin(powf(c, 1.25) * PI * 0.86).max(0.0) + 0.004 * c;
                     let half = (0.0125 * sstep_inv(0.35, 1.05, c) + 0.0022) * fp.brow_thick * if spec.female { 0.82 } else { 1.0 };
                     let d = t - middle;
                     let along = ax * (0.35 + 0.65 * c) + d * 0.5;
@@ -293,11 +311,13 @@ pub fn paint_head_with(spec: &HumanoidSpec, size: u32, run: impl FnOnce(&mut [He
             // Roots of the hair below its volume.
             if spec.helmet.is_none() && spec.hair != HairStyle::Bald {
                 let edge = 0.80 - 0.07 * smoothstep(0.10, 0.24, ax) - smoothstep(0.95, 1.45, turned) * 0.24 - smoothstep(1.55, 2.20, turned) * 0.42;
-                let strand = vnoise(s * 240.0, t * 40.0, seed.wrapping_add(503));
-                let on = smoothstep(edge - 0.020, edge + 0.022, t + (strand - 0.5) * 0.030) * smoothstep(-0.02, 0.08, t);
-                col = mix3(col, hair * (0.62 + 0.5 * strand), on);
-                rough += (0.62 - rough) * on;
-                bump += (strand - 0.5) * 0.10 * on;
+                if t > (edge - 0.036).max(-0.02) {
+                    let strand = vnoise(s * 240.0, t * 40.0, seed.wrapping_add(503));
+                    let on = smoothstep(edge - 0.020, edge + 0.022, t + (strand - 0.5) * 0.030) * smoothstep(-0.02, 0.08, t);
+                    col = mix3(col, hair * (0.62 + 0.5 * strand), on);
+                    rough += (0.62 - rough) * on;
+                    bump += (strand - 0.5) * 0.10 * on;
+                }
             } else if spec.hair == HairStyle::Bald && man {
                 // A shaved crown shows where hair would grow.
                 let edge = 0.74 - smoothstep(0.9, 1.5, turned) * 0.20;

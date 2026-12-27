@@ -46,7 +46,7 @@ impl Pasts {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct GroupNewVerts {
     pub vertices: Vec<Vertex>,
     pub positions: Vec<Vec3>,
@@ -59,10 +59,13 @@ pub(crate) struct GroupNewVerts {
     pub is_seam: Vec<bool>,
 }
 
+#[derive(Clone)]
 pub(crate) struct SimplifyOut {
     pub triangles: Vec<[u32; 3]>,
     pub new_verts: GroupNewVerts,
     pub error: f32,
+    /// Whether nothing was left to try, so that a greater limit gives the same again.
+    pub is_stuck: bool,
     /// What places stand for now.
     pub pasts: Vec<(u32, Past)>,
 }
@@ -313,17 +316,7 @@ pub(crate) fn eval_edge_cost(
     // Each vertex at `from` becomes one at `to`: the one along the edge, or else, where an edge is hard or a picture
     // has its border, the one that looks most like it.
     let elen = pf.pos.distance(pt.pos).max(1e-6) as f64;
-    let mut worst: Option<f64> = None;
-    let mut seen = [u32::MAX; 8];
-    let mut count = 0;
-    for &ti in adj[from as usize].iter().filter(|t| alive[**t as usize]) {
-        let Some(vf) = tris[ti as usize].iter().find(|c| c.1 == from).map(|c| c.0) else { continue };
-        if seen[..count].contains(&vf) || count == seen.len() {
-            continue;
-        }
-        seen[count] = vf;
-        count += 1;
-        let Some((vt, is_along)) = partner(vf, from, to, base, attrs, nv, tris, alive, adj) else { return None };
+    let looks = |vf: u32, vt: u32, is_along: bool| {
         let ndiff = (1.0 - attr_norm(vf, base, attrs, nv).dot(attr_norm(vt, base, attrs, nv))).max(0.0) as f64;
         // The wrong part of a picture on a few triangles is as bad as something of half their size.
         let has_uv = attr_uv(vf, base, attrs, nv) != attr_uv(vt, base, attrs, nv);
@@ -335,8 +328,32 @@ pub(crate) fn eval_edge_cost(
             let ((ja, wa), (jb, wb)) = (attr_skin(vf, base, attrs, nv), attr_skin(vt, base, attrs, nv));
             skin_diff(ja, wa, jb, wb) as f64 * 0.25
         };
-        let looks = (ndiff * NORMALS).powi(2) + uv + color + skin;
-        worst = Some(worst.map_or(looks, |w: f64| w.max(looks)));
+        (ndiff * NORMALS).powi(2) + uv + color + skin
+    };
+    let mut worst: Option<f64> = None;
+    if pf.seam {
+        let mut seen = [u32::MAX; 8];
+        let mut count = 0;
+        for &ti in adj[from as usize].iter().filter(|t| alive[**t as usize]) {
+            let Some(vf) = tris[ti as usize].iter().find(|c| c.1 == from).map(|c| c.0) else { continue };
+            if seen[..count].contains(&vf) || count == seen.len() {
+                continue;
+            }
+            seen[count] = vf;
+            count += 1;
+            let (vt, is_along) = partner(vf, from, to, base, attrs, nv, tris, alive, adj)?;
+            let looks = looks(vf, vt, is_along);
+            worst = Some(worst.map_or(looks, |w: f64| w.max(looks)));
+        }
+    } else {
+        // Only one vertex, and an edge joins it to `to`.
+        for &ti in adj[from as usize].iter().filter(|t| alive[**t as usize]) {
+            let t = &tris[ti as usize];
+            if let (Some(vf), Some(vt)) = (t.iter().find(|c| c.1 == from), t.iter().find(|c| c.1 == to)) {
+                worst = Some(looks(vf.0, vt.0, true));
+                break;
+            }
+        }
     }
     let target_pos = pt.pos;
     let geo = pf.planes.with(pt.planes).dist2(target_pos);

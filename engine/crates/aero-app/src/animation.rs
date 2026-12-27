@@ -1,6 +1,8 @@
 //! Fixed-tick character animation: clips, procedural bodies, life (<25m), quadrupeds, grip, IK, sockets.
 #[path = "anim_eval.rs"]
 mod eval;
+#[path = "body_cache.rs"]
+mod body_cache;
 #[path = "beast_cook.rs"]
 mod beast_cook;
 #[path = "people_cook.rs"]
@@ -90,10 +92,16 @@ fn cores() -> usize {
 
 /// A person or an animal of these words.
 pub(crate) fn cook_body(words: &str, lod: u8, cache_dir: &std::path::Path, pool: &Pool) -> Result<(CookedModelData, Vec<[PictureFile; 4]>), String> {
-    match parse_body_spec(words)? {
+    let spec = parse_body_spec(words)?;
+    if let Some(body) = body_cache::kept(cache_dir, words, lod) {
+        return Ok(body);
+    }
+    let body = match spec {
         BodySpec::Human(spec) => people_cook::cook_humanoid_with_textures(&spec, lod, cache_dir, pool),
         BodySpec::Quad(spec) => beast_cook::cook(&spec, lod, cache_dir, pool),
-    }
+    }?;
+    body_cache::keep(cache_dir, words, lod, &body);
+    Ok(body)
 }
 
 fn spawn_cook_worker() -> (Sender<(String, PathBuf)>, Receiver<CookDone>) {

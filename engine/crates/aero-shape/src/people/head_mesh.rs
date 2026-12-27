@@ -298,12 +298,15 @@ impl Sculpt {
         // Cheeks: from the corner of the mouth up to the ear.
         let edge = curve(&[(0.0, 0.158), (0.07, 0.160), (0.12, 0.200), (0.18, 0.232), (0.25, 0.300), (0.31, 0.44)], ax);
         let cheeks = step(edge + 0.018, edge - 0.018, t);
-        let lip_top = self.lip_edges(x).0;
+        if ax > (self.mouth_x * 1.16 + 0.057).max(self.mouth_x * 1.31) {
+            return cheeks;
+        }
+        let (lip_top, lip_low) = self.lip_edges(x);
         let fall = (ax / self.mouth_x).min(1.4);
         let moustache = step(lip_top - 0.004 - 0.012 * fall * fall, lip_top + 0.006 - 0.012 * fall * fall, t) * step(0.290, 0.268, t + 0.036 * powf(fall, 1.6)) * step(1.30, 0.98, fall);
         let beside = bell(ax - self.mouth_x * 1.16, 0.014) * step(0.236, 0.196, t);
         let soul = step(0.020, 0.010, ax) * step(0.164, 0.158, t);
-        let mouth = step(1.0, 0.86, ax / (self.mouth_x * 1.05)) * step(self.lip_edges(x).1 - 0.012, self.lip_edges(x).1 - 0.002, t) * step(lip_top + 0.004, lip_top - 0.002, t);
+        let mouth = step(1.0, 0.86, ax / (self.mouth_x * 1.05)) * step(lip_low - 0.012, lip_low - 0.002, t) * step(lip_top + 0.004, lip_top - 0.002, t);
         cheeks.max(moustache).max(beside).max(soul) * (1.0 - mouth)
     }
 

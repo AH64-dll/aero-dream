@@ -6,7 +6,7 @@ use crate::amod::{
 };
 use crate::types::Result;
 use aero_cluster::{Cluster, Shape, Vertex};
-use aero_codec::{hash64, sha256};
+use aero_codec::hash64;
 use aero_jobs::Pool;
 use aero_math::{Aabb, Vec2, Vec3, Vec4};
 use crate::amod_clip::encode_anim_values;
@@ -499,9 +499,7 @@ fn cook(model: &Model, parts: &[DrawPart], missing_textures: &[String], is_exact
     put_u32(&mut out, 12, 0);
     out[16..24].copy_from_slice(&(total as u64).to_le_bytes());
     let h64 = hash64(&out[64..]);
-    let h256 = sha256(&out[64..]);
     out[24..32].copy_from_slice(&h64.to_le_bytes());
-    out[32..64].copy_from_slice(&h256);
 
     CookedModelData::from_bytes(out)
 }

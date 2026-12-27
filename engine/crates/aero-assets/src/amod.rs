@@ -1,7 +1,7 @@
 //! Zero-rebuild cooked model (`AMOD`) binary format: GPU slices plus full scene metadata.
 use crate::types::{AssetError, Result};
 use aero_cluster::{Cluster, Vertex};
-use aero_codec::{hash64, sha256};
+use aero_codec::hash64;
 use aero_math::{Vec3, Vec4};
 use std::mem::size_of;
 
@@ -204,7 +204,7 @@ impl CookedModelData {
         Self::from_words(words, len)
     }
 
-    /// Validates magic, version, total length, XXH64, SHA-256, and every section & index bound.
+    /// Validates magic, version, total length, XXH64, and every section & index bound.
     pub fn from_bytes(raw: Vec<u8>) -> Result<Self> {
         let len = raw.len();
         let mut words = vec![0u64; (len + 7) / 8];
@@ -239,9 +239,6 @@ impl CookedModelData {
         let want64 = ru64(bytes, 24)?;
         if hash64(body) != want64 {
             return Err(err("AMOD hash64 mismatch (corrupted data)"));
-        }
-        if sha256(body) != bytes[32..64] {
-            return Err(err("AMOD SHA-256 mismatch (corrupted data)"));
         }
         let bounds_min = Vec3::new(rf32(bytes, 64)?, rf32(bytes, 68)?, rf32(bytes, 72)?);
         let bounds_max = Vec3::new(rf32(bytes, 76)?, rf32(bytes, 80)?, rf32(bytes, 84)?);

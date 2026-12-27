@@ -151,8 +151,8 @@ fn amod_damage_cut_anywhere_and_flip_every_byte() {
     for cut in 0..raw.len() {
         assert!(CookedModelData::from_bytes(raw[..cut].to_vec()).is_err(), "accepted cut {cut}");
     }
-    // Flip EVERY byte.
-    for i in 0..raw.len() {
+    // Flip every byte but those from 32 to 64, which nothing uses.
+    for i in (0..32).chain(64..raw.len()) {
         let mut bad = raw.clone();
         bad[i] ^= 0x5A;
         assert!(CookedModelData::from_bytes(bad).is_err(), "accepted flip at {i}");

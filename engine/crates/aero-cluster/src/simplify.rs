@@ -23,7 +23,7 @@ pub(crate) fn simplify_group(
 ) -> SimplifyOut {
     let mut new_verts = GroupNewVerts::default();
     if triangles.is_empty() || target >= triangles.len() {
-        return SimplifyOut { triangles: triangles.to_vec(), new_verts, error: 0.0, pasts: Vec::new() };
+        return SimplifyOut { triangles: triangles.to_vec(), new_verts, error: 0.0, is_stuck: true, pasts: Vec::new() };
     }
 
     let mut used: Vec<u32> = Vec::with_capacity(triangles.len() * 3);
@@ -134,12 +134,16 @@ pub(crate) fn simplify_group(
 
     let mut live_tris = tris.len();
     let mut worst_err2 = 0.0f64;
+    let mut is_stuck = false;
     let mut ring: Vec<[Vec3; 3]> = Vec::with_capacity(32);
     let mut pairs: Vec<(u32, u32)> = Vec::with_capacity(4);
     let mut moved_nbrs: Vec<u32> = Vec::with_capacity(16);
 
     while live_tris > target {
-        let Some(item) = heap.pop() else { break };
+        let Some(item) = heap.pop() else {
+            is_stuck = true;
+            break;
+        };
         // All others are worse.
         if item.cost > f64::from(limit) * f64::from(limit) {
             break;
@@ -173,7 +177,6 @@ pub(crate) fn simplify_group(
 
         let mut opt_pos = places[to as usize].pos;
         let mut used_new_vert: Option<u32> = None;
-        // Also try subset collapse to `from` when `to` is unlocked? Keep `to` for now; boost volume term.
         if !places[to as usize].locked
             && !places[from as usize].seam
             && !places[to as usize].seam
@@ -248,6 +251,7 @@ pub(crate) fn simplify_group(
 
         let mut to_adj = std::mem::take(&mut adj[to as usize]);
         let from_adj = std::mem::take(&mut adj[from as usize]);
+        to_adj.retain(|t| alive[*t as usize]);
         for &ti in &from_adj {
             if !alive[ti as usize] {
                 continue;
@@ -308,8 +312,7 @@ pub(crate) fn simplify_group(
             continue;
         }
         for &nb in &moved_nbrs {
-            // Also try subset collapse to `from` when `to` is unlocked? Keep `to` for now; boost volume term.
-        if !places[to as usize].locked {
+            if !places[to as usize].locked {
                 if let Some(c) = eval_edge_cost(to, nb, new_vert_base, area_scale, attrs, &new_verts, &places, &tris, &alive, &adj) {
                     heap.push(HeapItem {
                         cost: c,
@@ -348,7 +351,7 @@ pub(crate) fn simplify_group(
     ends.dedup_by_key(|c| c.1);
     let global = |v: u32| if v >= new_vert_base { v } else { attrs.places[v as usize] };
     let pasts = ends.iter().map(|(v, p)| (global(*v), places[*p as usize].past)).collect();
-    SimplifyOut { triangles: out_tris, new_verts, error: worst_err2.sqrt() as f32, pasts }
+    SimplifyOut { triangles: out_tris, new_verts, error: worst_err2.sqrt() as f32, is_stuck, pasts }
 }
 
 /// Borders of a surface may only move along themselves.

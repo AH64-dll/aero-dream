@@ -574,3 +574,21 @@ fn animals_fall_in_one_piece() {
         assert!(rests.is_some() && most < 0.12 && lies < 0.5, "{words}: {rests:?}, {most} apart, {lies} high");
     }
 }
+
+/// How long the parts of making a person take. `cargo test --release -p aero-app person_speed -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn person_speed() {
+    let pool = Pool::new(1);
+    let dir = std::env::temp_dir().join("aero-person-speed");
+    let _ = std::fs::remove_dir_all(&dir);
+    for words in ["humanoid seed=5", "humanoid female seed=6", "humanoid female seed=6", "horse", "horse"] {
+        let start = std::time::Instant::now();
+        let _ = aero_shape::people::build_body_from_words(words, 0).unwrap();
+        let body = start.elapsed();
+        let start = std::time::Instant::now();
+        let (cooked, _) = cook_body(words, 0, &dir, &pool).unwrap();
+        println!("{words}: body {body:.0?}, all of it {:.0?}, {} bytes", start.elapsed(), cooked.raw_bytes().len());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -46,6 +46,15 @@ struct GroupResult {
     chunk: ChunkOut,
     own_tris: Vec<Vec<[u32; 3]>>,
     pasts: Vec<(u32, Past)>,
+    later: Option<Later>,
+}
+
+/// What is known of a group that waits, for when it may get more wrong.
+struct Later {
+    snapped: SimplifyOut,
+    /// Whether the careful way has nothing more to offer.
+    is_stuck: bool,
+    is_enough: bool,
 }
 
 /// Builds coarser cluster levels until groups stop shrinking; returns total level count.
@@ -69,8 +78,13 @@ pub(crate) fn add_levels(work: &mut WorkMesh, cut: &mut Cut, pool: &Pool) -> u32
     // have to go far, and all that is coarser would inherit that. Such groups wait for other neighbours instead.
     let mut patience = 0.5f32;
 
+    let mut groups = Vec::new();
+    // Of each group, where nothing merged and the groups are the same again.
+    let mut known: Vec<Option<Later>> = Vec::new();
     while active.len() > 1 {
-        let groups = build_groups(&active, &own, &work.places, &cut.cluster_materials);
+        if known.is_empty() {
+            groups = build_groups(&active, &own, &work.places, &cut.cluster_materials);
+        }
         let n_places = work.positions.len();
         user.clear();
         user.resize(n_places, u32::MAX);
@@ -106,6 +120,7 @@ pub(crate) fn add_levels(work: &mut WorkMesh, cut: &mut Cut, pool: &Pool) -> u32
         let stays_ref = &stays;
         let work_ref = &*work;
         let pasts_ref = &pasts;
+        let known_ref = &known;
 
         // Reserve deterministic placeholder base offsets inside each group using a high bit marker.
         const NEW_BASE: u32 = 0x8000_0000;
@@ -125,6 +140,7 @@ pub(crate) fn add_levels(work: &mut WorkMesh, cut: &mut Cut, pool: &Pool) -> u32
                 },
                 own_tris: Vec::new(),
                 pasts: Vec::new(),
+                later: None,
             })
             .collect();
 
@@ -158,16 +174,22 @@ pub(crate) fn add_levels(work: &mut WorkMesh, cut: &mut Cut, pool: &Pool) -> u32
             let at = |v: u32| work_ref.positions[v as usize];
             let area: f32 = tris.iter().map(|t| (at(t[1]) - at(t[0])).cross(at(t[2]) - at(t[0])).length() * 0.5).sum();
             let limit = patience * (area / half.max(1) as f32).sqrt();
-            let mut simp = if work_ref.is_foliage {
-                simplify_foliage_group(&tris, &attrs, NEW_BASE)
-            } else {
-                simplify_group(&tris, half, &attrs, stays_ref, NEW_BASE, limit)
+            let old = known_ref.get(gi).and_then(|k| k.as_ref());
+            let mut is_stuck = old.is_some_and(|k| k.is_stuck);
+            let mut simp = match old {
+                Some(k) if k.is_stuck => k.snapped.clone(),
+                _ if work_ref.is_foliage => simplify_foliage_group(&tris, &attrs, NEW_BASE),
+                _ => simplify_group(&tris, half, &attrs, stays_ref, NEW_BASE, limit),
             };
-            if !work_ref.is_foliage && !is_enough(&simp) {
-                simp = snap_group(&tris, half, &attrs, stays_ref);
+            if !is_stuck && !is_enough(&simp) {
+                is_stuck = simp.is_stuck;
+                if !work_ref.is_foliage {
+                    simp = old.map_or_else(|| snap_group(&tris, half, &attrs, stays_ref), |k| k.snapped.clone());
+                }
             }
             if !is_enough(&simp) || (!work_ref.is_foliage && simp.error > limit) {
                 res.kept = true;
+                res.later = Some(Later { is_enough: is_enough(&simp), snapped: simp, is_stuck });
                 return;
             }
             let mut spheres: Vec<Vec4> = Vec::with_capacity(grp.len());
@@ -246,14 +268,17 @@ pub(crate) fn add_levels(work: &mut WorkMesh, cut: &mut Cut, pool: &Pool) -> u32
         });
 
         // Merge group results deterministically in index order.
+        known.clear();
         active.clear();
-        let mut any_merged = false;
+        let any_merged = results.iter().any(|r| !r.kept);
         for res in results {
             if res.kept {
+                if !any_merged {
+                    known.push(res.later);
+                }
                 active.extend_from_slice(&res.group_clusters);
                 continue;
             }
-            any_merged = true;
             for &ci in &res.group_clusters {
                 cut.clusters[ci].above = res.around;
                 cut.clusters[ci].above_error = res.error;
@@ -318,7 +343,7 @@ pub(crate) fn add_levels(work: &mut WorkMesh, cut: &mut Cut, pool: &Pool) -> u32
         }
         // Whatever merged has a tenth fewer triangles, so this ends even if the number of clusters stays for a while.
         if !any_merged {
-            if patience > 1e6 {
+            if patience > 1e6 || known.iter().flatten().all(|k| k.is_stuck && !k.is_enough) {
                 break;
             }
             patience *= 4.0;

@@ -202,3 +202,17 @@ fn a_head_has_round_eyes_behind_open_lids() {
         }
     }
 }
+
+/// How long a face takes to paint, and a number that stays the same as long as the picture does.
+#[test]
+#[ignore = "measures"]
+fn face_speed() {
+    for words in ["humanoid seed=5", "humanoid female seed=6", "humanoid male seed=9 beard=full", "humanoid child seed=3"] {
+        let BodySpec::Human(spec) = parse_body_spec(words).unwrap() else { panic!("{words}") };
+        let start = std::time::Instant::now();
+        let head = paint_head_texture(&spec, 1024);
+        let time = start.elapsed();
+        let sum = |all: &[u8]| all.iter().fold(7u64, |s, b| (s ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
+        println!("{words}: {time:.0?} {:x} {:x} {:x}", sum(&head.albedo), sum(&head.orm), sum(&head.normal));
+    }
+}
