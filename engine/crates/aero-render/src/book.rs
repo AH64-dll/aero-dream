@@ -13,6 +13,8 @@ struct Drawing {
     colors: Vec<Format>,
     /// Mixed with what is there, and without depth.
     blend: bool,
+    /// Added up instead.
+    add: bool,
 }
 
 /// A stage and its SPIR-V.
@@ -78,7 +80,7 @@ impl Book {
             trouble: String::new(),
         };
         for (name, shaders, colors) in drawings {
-            book.drawings.insert(name, Drawing { shaders: shaders.to_vec(), colors: colors.to_vec(), blend: shaders[0].ends_with(".vert") });
+            book.drawings.insert(name, Drawing { shaders: shaders.to_vec(), colors: colors.to_vec(), blend: shaders[0].ends_with(".vert"), add: shaders[0] == "render/spray.vert" });
         }
         let names: Vec<&'static str> = compute.iter().copied().chain(drawings.iter().map(|d| d.0)).collect();
         let names: Vec<_> = names.into_iter().filter(|n| gpu.has_ray_query || !NEEDS_RAYS.contains(n)).collect();
@@ -140,7 +142,7 @@ impl Book {
         let shaders: Vec<Shader> = code.iter().map(|(stage, code)| Shader { stage: *stage, code }).collect();
         let pipeline = match drawing {
             None => compiler.compute(&ComputeDesc { shader: Shader { stage: Stage::Compute, code: &code[0].1 }, constants: &[] })?,
-            Some(d) => compiler.raster(&RasterDesc { shaders: &shaders, colors: &d.colors, depth: !d.blend, blend: d.blend, cull: Cull::None, ..Default::default() })?,
+            Some(d) => compiler.raster(&RasterDesc { shaders: &shaders, colors: &d.colors, depth: !d.blend, blend: d.blend, add: d.add, cull: Cull::None, ..Default::default() })?,
         };
         Ok(Some(Made { pipeline, code }))
     }

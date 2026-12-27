@@ -3,12 +3,12 @@ use crate::dsp::{amp_to_db, FftPlan};
 use crate::synth::{Adsr, NoiseGen, NoiseKind, Oscillator, Svf, SvfMode, Waveform};
 use aero_math::{cos, exp, ln, powf, sin, Rng, TAU};
 
-/// All 36 built-in synthesized effect names supported by `render_effect_by_name`.
-pub const EFFECT_NAMES: [&str; 36] = [
+/// All 37 built-in synthesized effect names supported by `render_effect_by_name`.
+pub const EFFECT_NAMES: [&str; 37] = [
     "step_grass", "step_stone", "step_wood", "step_dirt", "step_metal", "step_water",
     "impact_wood", "impact_stone", "impact_metal", "impact_glass", "impact_flesh", "impact_dirt",
     "door_open", "door_close", "coin", "jump", "land", "shot", "explosion", "blast", "laser",
-    "engine", "water", "splash", "wind", "rain", "fire", "birds", "whoosh", "magic_cast",
+    "engine", "water", "splash", "rush", "wind", "rain", "fire", "birds", "whoosh", "magic_cast",
     "magic_shimmer", "ui_click", "ui_hover", "ui_confirm", "ui_error", "ui_open",
 ];
 
@@ -69,6 +69,7 @@ pub fn render_effect_by_name(name: &str, sample_rate: f32, seed: u64) -> Option<
         "engine" => engine_loop(sr, 1.0, seed),
         "water" => water_amb(sr, 1.5, seed),
         "splash" => splash_sound(sr, 0.55, seed),
+        "rush" => rush_sound(sr, 1.0, seed),
         "wind" => wind_amb(sr, 1.5, seed),
         "rain" => noise_burst(sr, 1.5, NoiseKind::White, SvfMode::BandPass, 3400.0, 3900.0, 0.8, 0.08, 1.3, seed),
         "fire" => fire_amb(sr, 1.5, seed),
@@ -314,6 +315,31 @@ fn birds(sr: f32, dur: f32, seed: u64) -> Vec<f32> {
             let f = f_base + sin(TAU * 2.0 * t) * 700.0 + t * 500.0;
             let env = sin(std::f32::consts::PI * t);
             out[idx] += osc.next(Waveform::Sine, f, sr) * env * 0.65;
+        }
+    }
+    out
+}
+
+/// A second of falling water that grows and fades, so that several in a row are one steady roar.
+fn rush_sound(sr: f32, dur: f32, seed: u64) -> Vec<f32> {
+    let n = (dur * sr) as usize;
+    let (mut ns, mut low, mut high) = (NoiseGen::new(seed), Svf::default(), Svf::default());
+    let mut rng = Rng::new(seed ^ 0x8A11);
+    let mut out: Vec<f32> = (0..n).map(|i| {
+        let t = i as f32 / n.max(1) as f32;
+        let noise = ns.next(NoiseKind::White);
+        let body = low.process(noise, SvfMode::LowPass, 520.0, 0.7, sr);
+        let hiss = high.process(noise, SvfMode::BandPass, 2600.0, 0.6, sr);
+        let env = 0.5 - 0.5 * aero_math::cos(TAU * t);
+        (body * 1.1 + hiss * 0.42) * env
+    }).collect();
+    // Drops that hit by themselves.
+    for _ in 0..26 {
+        let (start, len) = ((rng.range(0.1, 0.85) * n as f32) as usize, (0.012 * sr) as usize);
+        let (f, loud) = (rng.range(500.0, 1900.0), rng.range(0.05, 0.16));
+        for k in 0..len.min(n - start) {
+            let t = k as f32 / len as f32;
+            out[start + k] += sin(TAU * f * (1.0 + 0.5 * t) * k as f32 / sr) * (1.0 - t) * (1.0 - t) * loud;
         }
     }
     out

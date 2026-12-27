@@ -8,7 +8,7 @@ use aero_world::Entity;
 const FILM: f32 = 0.004;
 
 /// Borrowed view of one simulated water grid, keeping `aero-render` free of a physics crate dependency.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct WaterGridRef<'a> {
     pub entity: Entity,
     pub corner: [f32; 2],
@@ -22,6 +22,10 @@ pub struct WaterGridRef<'a> {
     pub foam: &'a [f32],
     /// Of land that was under water: 1 is just now.
     pub wet: &'a [f32],
+    /// Water in the air: place, speed, cubic metres and seconds of each drop.
+    pub flying: Vec<[f32; 8]>,
+    /// Where the ground of a cell is higher than the surface next to it by more than this, water falls.
+    pub edge: f32,
     pub is_still: bool,
     pub sim_time: f32,
 }
@@ -66,30 +70,20 @@ pub(crate) struct WaterState {
     pub height_foam: Vec<u16>,
     /// `Rg16f` texels: `(vx, vz)`.
     pub flow: Vec<u16>,
+    pub flying: Vec<[f32; 8]>,
+    /// See `WaterGridRef`. 0 while no water falls.
+    pub edge: f32,
 }
 
-/// Converts a finite `f32` to IEEE-754 binary16, clamping large values instead of emitting NaN or Inf.
+/// A number with 16 bits. What isn't one becomes 0, and so does what is too small to matter. Without branches, so that
+/// many can be done at once.
+#[inline(always)]
 pub(crate) fn f32_to_f16(v: f32) -> u16 {
-    if !v.is_finite() {
-        return 0;
-    }
-    let v = v.clamp(-65504.0, 65504.0);
-    let bits = v.to_bits();
-    let sign = ((bits >> 16) & 0x8000) as u16;
-    let exp = ((bits >> 23) & 0xff) as i32 - 127 + 15;
-    let mant = bits & 0x007f_ffff;
-    if exp <= 0 {
-        if exp < -10 {
-            return sign;
-        }
-        let m = (mant | 0x0080_0000) >> (1 - exp);
-        return sign | ((m + 0x1000) >> 13) as u16;
-    }
-    let mut h = ((exp as u32) << 10) + ((mant + 0x1000) >> 13);
-    if h >= 0x7bff {
-        h = 0x7bff;
-    }
-    sign | h as u16
+    let size = v.abs().min(65504.0);
+    let size = if (size >= 6.2e-5) & (v.abs() < f32::INFINITY) { size } else { 0.0 };
+    // Moves the exponent from where 32 bits have it to where 16 have it.
+    let bits = (size * f32::from_bits(0x0780_0000)).to_bits();
+    (((bits + 0x1000) >> 13).min(0x7bff) | ((v.to_bits() >> 16) & 0x8000)) as u16
 }
 
 #[derive(Default)]
@@ -128,7 +122,7 @@ impl WaterPlan {
             self.splashes.drain(..drop);
         }
         let mut seen = Vec::new();
-        for grid in waters {
+        for mut grid in waters {
             if seen.len() >= MOST_WATERS {
                 break;
             }
@@ -143,6 +137,7 @@ impl WaterPlan {
                     continue;
                 }
                 state.from_physics = true;
+                state.flying = std::mem::take(&mut grid.flying);
                 pack_grid(state, &grid);
                 state.still_synced = grid.is_still;
             } else {
@@ -163,7 +158,10 @@ impl WaterPlan {
                     calm_key: (Vec3::ZERO, Vec3::ZERO, 0.0),
                     height_foam: Vec::new(),
                     flow: Vec::new(),
+                    flying: Vec::new(),
+                    edge: 0.0,
                 };
+                state.flying = std::mem::take(&mut grid.flying);
                 pack_grid(&mut state, &grid);
                 state.still_synced = grid.is_still;
                 self.states.push(state);
@@ -216,6 +214,8 @@ impl WaterPlan {
                     calm_key: (Vec3::ZERO, Vec3::ZERO, -1.0),
                     height_foam: Vec::new(),
                     flow: Vec::new(),
+                    flying: Vec::new(),
+                    edge: 0.0,
                 };
                 fill_calm(&mut state, *place, half, water.full);
                 self.states.push(state);
@@ -265,23 +265,32 @@ fn pack_grid(state: &mut WaterState, grid: &WaterGridRef<'_>) {
     state.corner = grid.corner;
     state.cell = grid.cell;
     state.size = [w as u32, h as u32];
-    let mut wet_count = 0usize;
-    let mut sum_surf = 0.0f64;
-    let mut surf_min = f32::MAX;
-    let mut surf_max = f32::MIN;
-    let mut low_y = f32::MAX;
-    for i in 0..n {
-        let g = grid.ground[i];
-        let d = grid.depth[i];
-        low_y = low_y.min(g);
-        if d > FILM {
-            let s = g + d;
-            wet_count += 1;
-            sum_surf += s as f64;
-            surf_min = surf_min.min(s);
-            surf_max = surf_max.max(s);
+    let mut has_edge = false;
+    let (mut wet_count, mut sum_surf) = (0usize, 0.0f64);
+    let (mut surf_min, mut surf_max, mut low_y) = (f32::MAX, f32::MIN, f32::MAX);
+    for z in 0..h {
+        let row = z * w..(z + 1) * w;
+        let (mut wet, mut sum, mut least, mut most, mut low) = (0u32, 0.0f32, f32::MAX, f32::MIN, f32::MAX);
+        for (g, d) in grid.ground[row.clone()].iter().zip(&grid.depth[row.clone()]) {
+            let (is_wet, s) = (*d > FILM, g + d);
+            low = low.min(*g);
+            wet += is_wet as u32;
+            sum += if is_wet { s } else { 0.0 };
+            least = least.min(if is_wet { s } else { f32::MAX });
+            most = most.max(if is_wet { s } else { f32::MIN });
         }
+        (wet_count, sum_surf) = (wet_count + wet as usize, sum_surf + sum as f64);
+        (surf_min, surf_max, low_y) = (surf_min.min(least), surf_max.max(most), low_y.min(low));
+        // Whether water falls between neighbours.
+        let falls = |a: std::ops::Range<usize>, b: std::ops::Range<usize>| {
+            let lands = grid.ground[a.clone()].iter().zip(&grid.ground[b.clone()]);
+            lands.zip(grid.depth[a].iter().zip(&grid.depth[b])).fold(false, |has, ((la, lb), (da, db))| {
+                has | ((*da > FILM) & (*db > FILM) & ((la - lb - db > grid.edge) | (lb - la - da > grid.edge)))
+            })
+        };
+        has_edge = has_edge || falls(row.start..row.end - 1, row.start + 1..row.end) || (z > 0 && falls(row.start - w..row.start, row.clone()));
     }
+    state.edge = if has_edge { grid.edge } else { 0.0 };
     if wet_count == 0 {
         state.has_water = false;
         state.base_y = if low_y.is_finite() { low_y } else { 0.0 };
@@ -310,22 +319,45 @@ fn pack_grid(state: &mut WaterState, grid: &WaterGridRef<'_>) {
         (vx, vz)
     };
 
+    let nothing = vec![0.0f32; w];
+    let mut is_wet_before = false;
     for z in 0..h {
         let row = z * w;
+        let m = w - 1;
+        let (deep, land, foam, rise) = (&grid.depth[row..][..w], &grid.ground[row..][..w], &grid.foam[row..][..w], &grid.rise[row..][..w]);
+        for (x, to) in state.height_foam[row * 4..][..w * 4].chunks_exact_mut(4).enumerate() {
+            to[0] = f32_to_f16(land[x] + deep[x] - base_y);
+            to[1] = f32_to_f16(deep[x]);
+            to[2] = f32_to_f16(foam[x]);
+            to[3] = f32_to_f16(rise[x]);
+        }
+        let (xa, xb, za) = (&grid.along_x[row..][..m], &grid.along_x[row + 1..][..m], &grid.along_z[row..][..m]);
+        // Beyond the last row nothing flows.
+        let zb = if z + 1 < h { &grid.along_z[row + w..][..m] } else { &nothing[..m] };
+        for (x, to) in state.flow[row * 2..][..m * 2].chunks_exact_mut(2).enumerate() {
+            to[0] = f32_to_f16(0.5 * (xa[x] + xb[x]));
+            to[1] = f32_to_f16(0.5 * (za[x] + zb[x]));
+        }
+        let (vx, vz) = cell_vel(m, z, row + m);
+        (state.flow[(row + m) * 2], state.flow[(row + m) * 2 + 1]) = (f32_to_f16(vx), f32_to_f16(vz));
+        // Then what is dry.
+        let count = |z: usize| grid.depth[z * w..(z + 1) * w].iter().fold(0u32, |n, d| n + (*d > FILM) as u32);
+        let wet = count(z);
+        let is_wet_near = wet > 0 || is_wet_before || (z + 1 < h && count(z + 1) > 0);
+        is_wet_before = wet > 0;
+        if wet as usize == w {
+            continue;
+        }
         for x in 0..w {
             let i = row + x;
-            let d = grid.depth[i];
             let p = i * 4;
             let f = i * 2;
-            if d > FILM {
-                let s = grid.ground[i] + d;
-                let (vx, vz) = cell_vel(x, z, i);
-                state.height_foam[p] = f32_to_f16(s - base_y);
-                state.height_foam[p + 1] = f32_to_f16(d);
-                state.height_foam[p + 2] = f32_to_f16(grid.foam[i]);
-                state.height_foam[p + 3] = f32_to_f16(grid.rise[i]);
-                state.flow[f] = f32_to_f16(vx);
-                state.flow[f + 1] = f32_to_f16(vz);
+            if grid.depth[i] > FILM {
+                continue;
+            }
+            if !is_wet_near {
+                state.height_foam[p..p + 4].copy_from_slice(&[f32_to_f16(grid.ground[i] - base_y), 0, f32_to_f16(-grid.wet[i]), 0]);
+                state.flow[f..f + 2].fill(0);
             } else {
                 // Extrapolate surface height from wet neighbours so water stays flat against walls and shorelines.
                 let (mut s_sum, mut vx_sum, mut vz_sum, mut count) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
@@ -431,6 +463,8 @@ mod tests {
             rise: &zeros,
             foam: &zeros,
             wet: &zeros,
+            flying: Vec::new(),
+            edge: 0.25,
             is_still: true,
             sim_time: 0.0,
         };

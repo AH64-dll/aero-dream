@@ -32,6 +32,7 @@ struct WaterGpu {
     net: f32,
     glints: f32,
     mirror: f32,
+    edge: f32,
 }
 
 /// Push constants for `render/water.comp`.
@@ -44,7 +45,24 @@ pub(crate) struct WaterPush {
     pub behind: u32,
     pub to: u32,
     pub motion: u32,
+    /// How much water flies in front of each pixel, or 0.
+    pub spray: u32,
+    pub seconds: f32,
 }
+
+/// Push constants for `render/spray.vert`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct SprayPush {
+    pub frame: u64,
+    pub drops: u64,
+    /// Seconds from the tick that they come from to the picture. Not above 0.
+    pub late: f32,
+}
+/// Matches `PARTS` in `spray.glsl`.
+pub(crate) const PARTS: u32 = 6;
+/// Matches `COARSE` there.
+pub(crate) const COARSE: u32 = 2;
 
 struct LiveWater {
     entity: Entity,
@@ -92,6 +110,8 @@ impl LiveWater {
 pub(crate) struct ReadyWater {
     pub list: u64,
     pub count: u32,
+    pub drops: u64,
+    pub drop_count: u32,
 }
 
 #[derive(Default)]
@@ -166,6 +186,7 @@ impl Waters {
                     net: water.net,
                     glints: water.glints,
                     mirror: water.mirror,
+                    edge: state.edge,
                 });
             }
             if uploaded {
@@ -174,7 +195,9 @@ impl Waters {
             if gpu_list.is_empty() {
                 return Ok(ReadyWater::default());
             }
-            Ok(ReadyWater { list: c.data(&gpu_list)?, count: gpu_list.len() as u32 })
+            let drops: Vec<[f32; 8]> = plan.states.iter().flat_map(|s| s.flying.iter().copied()).collect();
+            let list = if drops.is_empty() { 0 } else { c.data(&drops)? };
+            Ok(ReadyWater { list: c.data(&gpu_list)?, count: gpu_list.len() as u32, drops: list, drop_count: drops.len() as u32 })
         })
     }
 }

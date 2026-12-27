@@ -583,10 +583,11 @@ impl Game {
 
     /// Notes which events of this tick the player can notice.
     fn after_play(&mut self) {
-        let Some(player) = self.player() else { return };
+        // Without a player there are still the ears of the camera.
+        let player = self.player();
         let Some(playing) = &mut self.playing else { return };
         playing.heard.clear();
-        let own = |e: &&aero_world::Event| e.source == player || e.target == player;
+        let own = |e: &&aero_world::Event| player.is_some_and(|p| e.source == p || e.target == p);
         playing.heard.extend(self.world.events.last().iter().filter(own).map(|e| self.world.texts.get(e.kind).to_string()));
         for system in &self.systems {
             system.heard(&self.world, &mut playing.heard);

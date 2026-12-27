@@ -202,6 +202,10 @@ impl Mechanics {
             slot.grid.is_open = water.open != 0;
             (slot.grid.surf.way, slot.grid.surf.gap) = ([water.surf.x, water.surf.z], water.surf_gap);
             self.step_water(&mut slot, water, *place, dt, gravity.abs());
+            if let Some((at, power)) = slot.grid.rush() {
+                let kind = world.texts.put("rush");
+                world.events.send(Event { kind, source: Entity::NONE, target: Entity::NONE, value: power, at });
+            }
             self.water_slots.push(slot);
         }
         // In the same order as before, whatever was added.
@@ -234,6 +238,7 @@ impl Mechanics {
             if let Some((surface, sx, sz)) = grid.nearest_wet(at.x, at.z, reach).filter(|s| (at.y - s.0).abs() < 2.5 * size) {
                 let near = 1.0 - (at.y - surface).abs() / (2.5 * size);
                 grid.push_away(at.x, at.z, 9.0 * size * near, reach);
+                grid.throw_up(sx, sz, 0.4 * reach, 1.2 * size * size * size * near, 6.0 + 7.0 * size.sqrt() * near, 0.82);
                 self.splashes.push(Splash { at: Vec3::new(sx, surface, sz), size: size * size * size * near, speed: 12.0 * near });
             }
         }
@@ -367,6 +372,9 @@ impl Mechanics {
                 self.splashes.push(Splash { at: Vec3::new(at.x, surface_at.y, at.z), size: volume, speed });
                 let r = aero_math::powf(volume, 1.0 / 3.0).clamp(0.25, 3.0);
                 slot.grid.add_foam(at.x, at.z, r * 1.4, ((speed - 1.2) * 0.2).clamp(0.15, 0.9));
+                // A crown of about a quarter of what it pushes away.
+                let fast = (-v.y).max(0.0) * 0.85 + speed * 0.15;
+                slot.grid.throw_up(at.x, at.z, r * 0.5, 0.25 * volume, fast.min(14.0), 0.55);
             }
             // What floats at rest may sleep.
             if is_asleep && was_wet && stirs < 0.04 {
@@ -449,7 +457,8 @@ impl Mechanics {
             mix(sid.index);
             mix(sid.gen);
             let (at, turn) = (self.phys.position(*b).unwrap_or(Vec3::ZERO), self.phys.rotation(*b).unwrap_or(Quat::IDENTITY));
-            [at.x, at.y, at.z, turn.x, turn.y, turn.z, turn.w].iter().for_each(|v| mix(v.to_bits()));
+            // What rolls by less than a centimetre changes nothing.
+            [at.x, at.y, at.z, turn.x, turn.y, turn.z, turn.w].iter().for_each(|v| mix((v * 100.0).round() as i32 as u32));
         }
         let key = key | 1;
         if key == slot.ground_key {

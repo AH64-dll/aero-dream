@@ -574,6 +574,8 @@ impl Physics {
                     rise: &v.grid.rise,
                     foam: &v.grid.foam,
                     wet: &v.grid.wet,
+                    flying: v.grid.flying.iter().map(|d| [d.at.x, d.at.y, d.at.z, d.speed.x, d.speed.y, d.speed.z, d.volume, d.age]).collect(),
+                    edge: v.grid.edge(),
                     is_still: v.grid.is_still,
                     sim_time: v.time,
                 }),

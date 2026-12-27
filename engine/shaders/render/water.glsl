@@ -21,6 +21,7 @@ struct Water {
     float net;
     float glints;
     float mirror;
+    float edge;     // where the ground is higher than the surface next to it by more, water falls and nothing is between them. 0: nowhere
 };
 layout(buffer_reference, scalar) readonly buffer Waters { Water at[]; };
 
@@ -62,6 +63,13 @@ float water_swell(Water w, vec2 xz, out vec2 grad) {
 // Sampled (surface_height, depth, foam, rise) at a world XZ point.
 vec4 water_sample(Water w, vec2 xz) {
     vec2 uv = water_uv(w, xz);
+    if (w.edge > 0.0) {
+        vec4 up = textureGather(sampler2D(textures[w.height_tex], samplers[SMOOTH_CLAMP]), uv, 0), deep = textureGather(sampler2D(textures[w.height_tex], samplers[SMOOTH_CLAMP]), uv, 1);
+        // Dry cells say nothing.
+        bvec4 dry = lessThanEqual(deep, vec4(WATER_FILM));
+        vec4 high = mix(up - deep, vec4(-1e6), dry), low = mix(up, vec4(1e6), dry);
+        if (max(max(high.x, high.y), max(high.z, high.w)) - min(min(low.x, low.y), min(low.z, low.w)) > w.edge) uv = (floor(uv * vec2(w.size)) + 0.5) / vec2(w.size);
+    }
     vec4 s = look_level(w.height_tex, SMOOTH_CLAMP, uv, 0.0);
     vec2 g;
     float swell = water_swell(w, xz, g) * smoothstep(0.0, 0.18, s.y);

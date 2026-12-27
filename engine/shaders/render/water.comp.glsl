@@ -12,7 +12,7 @@
 #include "render/trace.glsl"
 #endif
 layout(local_size_x = 8, local_size_y = 8) in;
-layout(push_constant, scalar) uniform Push { Frame frame; Waters waters; uint count; uint behind; uint to; uint motion; } push;
+layout(push_constant, scalar) uniform Push { Frame frame; Waters waters; uint count; uint behind; uint to; uint motion; uint spray; float seconds; } push;
 
 vec3 sky_at(Frame f, vec3 way, float level) {
     return sky_look(f, way, level).rgb * f.sky_light;
@@ -52,6 +52,11 @@ vec3 side_normal(Water w, vec3 p) {
     return dz0 < dz1 ? vec3(0, 0, -1) : vec3(0, 0, 1);
 }
 
+// Whether a point is above the water, or below what stands on a cliff over it.
+bool is_out(Water w, vec3 p, vec4 s) {
+    return p.y > s.x || s.y <= WATER_FILM || (w.edge > 0.0 && p.y < s.x - s.y - 0.08);
+}
+
 // Intersects ray `(from, way)` with water `w` up to `max_t`. Returns hit distance `< 0` if missed.
 float intersect_water(Water w, vec3 from, vec3 way, float max_t, bool underwater, out bool is_side) {
     is_side = false;
@@ -77,7 +82,7 @@ float intersect_water(Water w, vec3 from, vec3 way, float max_t, bool underwater
     float t = t_near;
     vec3 p = from + way * t;
     vec4 s = water_sample(w, p.xz);
-    bool outside = (p.y > s.x) || (s.y <= WATER_FILM);
+    bool outside = is_out(w, p, s);
 
 
     float prev_t = t;
@@ -94,7 +99,7 @@ float intersect_water(Water w, vec3 from, vec3 way, float max_t, bool underwater
         t = min(t + step_t, t_end);
         p = from + way * t;
         s = water_sample(w, p.xz);
-        outside = (p.y > s.x) || (s.y <= WATER_FILM);
+        outside = is_out(w, p, s);
 
         bool crossed = underwater ? (!prev_out && outside) : (prev_out && !outside);
         if (crossed) {
@@ -103,7 +108,7 @@ float intersect_water(Water w, vec3 from, vec3 way, float max_t, bool underwater
                 float mid = 0.5 * (lo + hi);
                 vec3 mp = from + way * mid;
                 vec4 ms = water_sample(w, mp.xz);
-                bool m_out = (mp.y > ms.x) || (ms.y <= WATER_FILM);
+                bool m_out = is_out(w, mp, ms);
                 if (m_out == prev_out) lo = mid; else hi = mid;
             }
             return underwater ? lo : hi;
@@ -214,6 +219,54 @@ bool bent_hit(Frame f, vec3 at, vec3 way, vec3 bends, float longest, vec3 from, 
     return false;
 }
 
+// Flying water is drawn with half the pixels along each side. See spray.glsl.
+const float COARSE = 2.0;
+
+// Metres of flying water in front of a pixel, and what they are like. See spray.frag.
+vec4 flying(ivec2 pixel) {
+    pixel = clamp(pixel, ivec2(0), ivec2(push.frame.size) - 1);
+    vec2 at = min((vec2(pixel) + 0.5) / COARSE, push.frame.size / COARSE - 0.5);
+    return look_level(push.spray, SMOOTH_CLAMP, at / push.frame.size, 0.0);
+}
+
+// Puts the finished colour into the picture, with the water in the air in front of it.
+void put(Frame f, ivec2 pixel, vec3 seen, vec3 from, vec3 way, float surface_t, uint seed) {
+    vec4 all = push.spray == 0u ? vec4(0) : flying(pixel);
+    if (all.x > 1e-5) {
+        float white = clamp(all.y / all.x, 0.0, 1.0);
+        vec2 uv = (vec2(pixel) + 0.5) / f.size;
+        vec3 at = world_at(f, uv, all.z / all.x);
+        float far = dot(at - from, way);
+        if (far < surface_t + 0.4) {
+            // Where it is thicker it bulges towards the eye.
+            vec2 leans = vec2(flying(pixel - ivec2(2, 0)).x - flying(pixel + ivec2(2, 0)).x, flying(pixel - ivec2(0, 2)).x - flying(pixel + ivec2(0, 2)).x);
+            vec3 right = normalize(cross(way, vec3(0, 1, 1e-4))), up = cross(right, way);
+            float wide = far * 2.0 / f.size.y * 4.0;
+            leans *= sign(dot(f.matrix * vec4(up, 0), vec4(0, 1, 0, 0))) * vec2(0, 1) + vec2(1, 0);
+            vec3 n = normalize(right * leans.x + up * leans.y - way * max(wide, 1e-4) * 0.6);
+            float sun = sun_visibility(f, at, uvec2(pixel)) * cloud_shade(f, at);
+            vec3 amb = ambient_light(f, at, vec3(0, 1, 0), seed);
+            // Thick clear water only bends and mirrors what is there. Drops throw light on, most of all forwards.
+            float clear = 1.0 - exp(-all.x * (1.0 - white) * 60.0), cover = 1.0 - exp(-all.x * white * 14.0);
+            float mirrors = 0.04 + 0.96 * pow(1.0 - max(dot(n, -way), 0.0), 4.0);
+            vec3 back = reflect(way, n), half_way = normalize(f.sun - way);
+            vec3 glass = seen * mix(vec3(1), vec3(0.72, 0.86, 0.9), clear) * (1.0 - mirrors) + sky_at(f, vec3(back.x, abs(back.y), back.z), 2.0) * mirrors + f.sun_color * (sun * 0.6 * pow(max(dot(n, half_way), 0.0), 60.0));
+            n = normalize(n - way * 2.5);
+            float ahead = pow(max(dot(way, f.sun), 0.0), 6.0), faces = 0.35 + 0.65 * max(dot(n, f.sun), 0.0);
+            vec3 lit = vec3(0.9, 0.94, 0.97) * (amb * (0.75 + 0.25 * n.y) + f.sun_color * (sun * (faces + 1.6 * ahead) / PI));
+            vec3 now = mix(mix(seen, glass, clear), lit, cover);
+            float shown = 1.0 - (1.0 - clear) * (1.0 - cover);
+            if (f.fog > 0.0) now = mix(seen, fog_over(f, now, uv + f.jitter / f.size, way, far, dither(uvec2(pixel), f.number)), shown);
+            seen = now;
+            if (shown > 0.3 && f.flat_height <= 0.0) {
+                vec4 now_clip = f.steady * vec4(at, 1.0), before_clip = f.steady_before * vec4(at - vec3(0, all.w / all.x * push.seconds, 0), 1.0);
+                imageStore(images[push.motion], pixel, vec4((now_clip.xy / now_clip.w - before_clip.xy / before_clip.w) * 0.5, 0.0, 0.0));
+            }
+        }
+    }
+    imageStore(images[push.to], pixel, vec4(min(seen, vec3(6e4)), 1.0));
+}
+
 void main() {
     Frame f = push.frame;
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
@@ -252,7 +305,7 @@ void main() {
     uint seed = stir(uint(pixel.x) + uint(pixel.y) * 8192u) ^ stir(f.number * 9781u + 13u);
 
     Rest rest = Rest(vec3(0), vec3(0), from, way, 0.0);
-    float reaches = 400.0;
+    float reaches = 400.0, surface_t = reach;
     vec3 inside_absorb = vec3(0), inside_murk = vec3(0);
 
     // Underwater view: absorption, caustics on submerged surfaces, and Snell's window looking up.
@@ -348,11 +401,12 @@ void main() {
                 if (s.z < 0.0 && abs(scene_at.y - w.base_y - s.x) < 0.5) behind *= 1.0 + 0.5 * max(s.z, -1.0);
             }
         }
-        imageStore(images[push.to], pixel, vec4(behind, 1.0));
+        put(f, pixel, behind, from, way, reach, seed);
         return;
     }
 
     Water w = push.waters.at[uint(best_idx)];
+    surface_t = best_t;
     vec3 at = from + way * best_t;
     vec2 w_uv = water_uv(w, at.xz);
     vec4 hs = water_sample(w, at.xz);
@@ -547,10 +601,10 @@ void main() {
     if (foam_raw > 0.02) {
         float lacy = water_foam_pattern(at.xz, drift, w.time);
         // Fresh foam covers all of it. When it gets less, holes open until only threads are left.
-        float open = 1.0 - clamp(foam_raw * 1.15, 0.0, 1.0);
+        float open = 1.0 - clamp(foam_raw * 1.02, 0.0, 1.0);
         float foam = smoothstep(open - 0.02, open + 0.3, lacy) * smoothstep(0.02, 0.2, foam_raw);
         // Light goes from bubble to bubble, so it hardly matters where the sun is.
-        vec3 foam_lit = vec3(0.92, 0.95, 0.98) * (amb + f.sun_color * (sun_vis * mix(max(dot(n, f.sun), 0.0), smoothstep(-0.05, 0.3, f.sun.y), 0.6) / PI) + lamp_diffuse);
+        vec3 foam_lit = vec3(0.86, 0.9, 0.94) * (amb * (0.7 + 0.3 * lacy) + f.sun_color * (sun_vis * mix(max(dot(n, f.sun), 0.0), smoothstep(-0.05, 0.3, f.sun.y), 0.35) / PI) + lamp_diffuse);
         float white = clamp(foam * 0.92, 0.0, 0.92);
         water_col = mix(water_col, foam_lit, white);
         take *= 1.0 - white;
@@ -579,5 +633,5 @@ void main() {
     if (rest.take.x + rest.take.y + rest.take.z > 0.0) {
         seen += rest.take * trace_reflection(f, rest.from, rest.way, reaches, rest.rough, inside_absorb, inside_murk, seed);
     }
-    imageStore(images[push.to], pixel, vec4(min(seen, vec3(6e4)), 1.0));
+    put(f, pixel, seen, from, way, surface_t, seed);
 }

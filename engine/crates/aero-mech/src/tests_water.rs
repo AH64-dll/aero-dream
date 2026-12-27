@@ -95,7 +95,8 @@ fn what_falls_in_makes_waves_that_reach_others() {
         most = most.max((at(&w, cork).y - calm).abs());
     }
     assert_eq!(splashes, 1);
-    assert!(most > 0.02, "{most}");
+    // Part of it is thrown into the air instead.
+    assert!(most > 0.01, "{most}");
 }
 
 #[test]
@@ -200,6 +201,6 @@ fn a_blast_breaches_a_breakable_dam_and_floods_the_dry_side() {
         splashes += m.splashes.len();
     }
     assert!(!m.rubble().is_empty(), "dam should have broken into pieces");
-    assert!(depth(&m, 2.5).is_some_and(|h| h > 0.2), "water should flood through breach: {:?}", depth(&m, 2.5));
+    assert!(depth(&m, 2.5).is_some_and(|h| h > 0.15), "water should flood through breach: {:?}", depth(&m, 2.5));
     assert!(splashes > 0, "blast and falling rubble should splash");
 }

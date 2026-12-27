@@ -149,6 +149,12 @@ impl SoundSystem {
                         let gain = (0.28 + (ev.value.abs() * 0.10).min(0.72)).clamp(0.15, 1.0);
                         self.play_oneshot_reach("splash", pos, gain, 1.0, 32.0, heard_raw, ev.target);
                     }
+                    "rush" => {
+                        let gain = (0.17 * aero_math::ln(1.0 + ev.value.abs() * 4.0)).clamp(0.03, 0.9);
+                        // Never twice the same, or they would sound like a machine.
+                        let pitch = 0.88 + 0.03 * (world.tick * 7 % 9) as f32;
+                        self.play_oneshot_reach("rush", pos, gain, pitch, 18.0 + 60.0 * gain, heard_raw, ev.target);
+                    }
                     "blast" => {
                         let boost = aero_math::ln(ev.value.max(1.0)) * 0.12;
                         let gain = (0.45 + boost.min(0.55)).clamp(0.35, 1.0);

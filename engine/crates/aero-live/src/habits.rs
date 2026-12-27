@@ -53,7 +53,7 @@ fn our_component<'a>(world: &World, word: &'a str) -> (&'a str, Option<String>) 
 }
 
 /// Words of `add` that stand for several: a `trigger` is a body that only feels.
-pub(crate) fn in_our_words(world: &World, word: &str) -> Vec<String> {
+fn in_our_words(world: &World, word: &str) -> Vec<String> {
     let known = world.table(word).is_ok();
     if let Some(source) = word.strip_prefix("music=") {
         return ["sound", "reach=0", "looping=1", &format!("source={source}")].map(str::to_string).to_vec();
@@ -77,14 +77,34 @@ pub(crate) fn in_our_words(world: &World, word: &str) -> Vec<String> {
     if known || ours == word { vec![word.to_string()] } else { ours.split(' ').map(str::to_string).collect() }
 }
 
+/// The words of `add` in our own words. `box` alone is a model of that shape, but `model box` and `label box` are not two.
+pub(crate) fn all_in_our_words(world: &World, words: &[String]) -> Vec<String> {
+    const SHAPES: [&str; 11] = ["box", "cube", "sphere", "ball", "cylinder", "capsule", "cone", "wedge", "plane", "quad", "ramp"];
+    let takes_text = |word: &String| {
+        let field = main_field(world, word).and_then(|f| world.table(word).ok()?.schema().field(f).ok());
+        field.is_some_and(|f| f.kind == Kind::Text)
+    };
+    let mut out = Vec::new();
+    for (i, word) in words.iter().enumerate() {
+        if SHAPES.contains(&word.as_str()) && !(i > 0 && takes_text(&words[i - 1])) {
+            out.extend(["model".to_string(), format!("shape={word}")]);
+        } else {
+            out.extend(in_our_words(world, word));
+        }
+    }
+    out
+}
+
 /// Turns something toward a point or an entity: `add lamp light=spot position=0,4,0 aim=door`.
-pub(crate) const AIMS: [&str; 5] = ["aim", "look_at", "lookat", "looks_at", "facing"];
+pub(crate) const AIMS: [&str; 6] = ["aim", "look", "look_at", "lookat", "looks_at", "facing"];
 
 /// Whether a word of `add` is that, and not a field of a component that `all` of its words name.
 pub(crate) fn is_aim(world: &World, all: &[String], word: &str) -> bool {
     let head = word.split('=').next().unwrap_or("");
     let is_field = |w: &String| world.table(w.split('=').next().unwrap_or("")).is_ok_and(|t| t.schema().field(head).is_ok());
-    word.contains('=') && AIMS.contains(&head.strip_prefix("place.").unwrap_or(head)) && !all.iter().any(is_field)
+    // `look=wood` is about a material, `look=0,1,0` is not.
+    let is_look = head == "look" && !word.contains(',');
+    word.contains('=') && !is_look && AIMS.contains(&head.strip_prefix("place.").unwrap_or(head)) && !all.iter().any(is_field)
 }
 
 /// `place 0 4 0`, `label "hello world"` and `model oak` mean the main field of the component before them.
@@ -165,6 +185,12 @@ pub(crate) fn parts_of<'a>(world: &World, before: &[&str], word: &'a str) -> (Op
     let field = head.split(['.', '+', '-', '*']).next().unwrap_or("");
     if before.iter().any(|c| has_field(c, field)) {
         return (None, Some(word.into()));
+    }
+    // `shape=box` and `look=wood` before their component say which one it is. `look` is also a component of numbers.
+    let is_wood = head == "look" && value.starts_with(|c: char| c.is_ascii_alphabetic());
+    let owner = if is_wood { "material" } else if matches!(field, "shape" | "mesh") { "model" } else { "" };
+    if has_field(owner, field) {
+        return (Some(if is_wood { "material" } else { "model" }), Some(word.into()));
     }
     if let Some(main) = main_field(world, whole) {
         return (Some(whole), Some(format!("{main}={value}").into()));

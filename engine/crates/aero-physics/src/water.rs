@@ -17,8 +17,12 @@ pub struct WaterGrid {
     pub along_x: Vec<f32>,
     pub along_z: Vec<f32>,
     /// How much bodies lifted the water in each cell.
-    lifted: Vec<f32>,
-    lifts: Vec<f32>,
+    pub(crate) lifted: Vec<f32>,
+    /// In this tick, before it is spread. All 0 without `has_lifts`.
+    pub(crate) lifts: Vec<f32>,
+    pub(crate) has_lifts: bool,
+    /// Room to work in. Holds nothing between ticks.
+    pub(crate) spare: [Vec<f32>; 4],
     /// How fast the surface rises.
     pub rise: Vec<f32>,
     /// White water, from 0 to 1.
@@ -30,6 +34,14 @@ pub struct WaterGrid {
     pub is_open: bool,
     /// Waves that come in over the open sides.
     pub surf: Surf,
+    /// Small steps in the last tick.
+    pub(crate) steps: u32,
+    pub(crate) step_now: u32,
+    /// Water in the air.
+    pub flying: Vec<crate::flying::Drop>,
+    pub(crate) seed: u32,
+    /// What has landed since `rush` told of it: how hard, that times its place, and for how many seconds.
+    pub(crate) lands: [f32; 5],
     /// Nothing moves, so nothing has to be done.
     pub is_still: bool,
 }
@@ -46,12 +58,12 @@ pub struct Surf {
 }
 
 impl Surf {
-    fn high(&self) -> f32 {
+    pub(crate) fn high(&self) -> f32 {
         (self.way[0] * self.way[0] + self.way[1] * self.way[1]).sqrt()
     }
 
     /// How high the water stands at a side, `far` metres along their way, where they are `fast`.
-    fn at(&self, far: f32, across: f32, fast: f32) -> f32 {
+    pub(crate) fn at(&self, far: f32, across: f32, fast: f32) -> f32 {
         let gap = self.gap.max(0.5);
         // They aren't quite straight, and come in groups.
         let turn = (self.time - far / fast) / gap + 0.06 * sin(across * 0.21) + 0.04 * sin(across * 0.077 + 1.3);
@@ -65,9 +77,9 @@ impl Surf {
 
 /// Part of what a body pushes away that makes waves. With all of it, waves get more force than bodies lose, and those
 /// that float never come to rest.
-const GIVES: f32 = 0.5;
+pub(crate) const GIVES: f32 = 0.5;
 /// How much of its speed water loses in a second under a hull.
-const SQUEEZE: f32 = 30.0;
+pub(crate) const SQUEEZE: f32 = 30.0;
 /// Less water than this counts as none.
 pub const FILM: f32 = 0.004;
 
@@ -82,8 +94,8 @@ impl WaterGrid {
         let zeros = || vec![0.0f32; n];
         WaterGrid {
             corner, cell, size, ground: vec![bottom; n], depth: zeros(), along_x: zeros(), along_z: zeros(), lifted: zeros(),
-            lifts: zeros(), rise: zeros(), foam: zeros(), wet: zeros(), rest: zeros(), is_open: false,
-            surf: Surf::default(), is_still: false,
+            lifts: zeros(), has_lifts: false, spare: Default::default(), rise: zeros(), foam: zeros(), wet: zeros(), rest: zeros(), is_open: false,
+            surf: Surf::default(), steps: 1, step_now: 0, flying: Vec::new(), seed: 0, lands: [0.0; 5], is_still: false,
         }
     }
 
@@ -150,235 +162,13 @@ impl WaterGrid {
     /// How much of a cell a body takes up now, in metres of its depth.
     pub fn lift(&mut self, i: usize, metres: f32) {
         self.lifts[i] += metres * GIVES;
+        self.has_lifts = true;
     }
 
-    /// Cubic metres of water, without what bodies lifted.
+    /// Cubic metres of water with what flies, without what bodies lifted.
     pub fn volume(&self) -> f32 {
         let sum: f64 = self.depth.iter().zip(&self.lifted).map(|(d, l)| (*d - *l) as f64).sum();
-        sum as f32 * self.cell * self.cell
-    }
-
-    pub fn step(&mut self, dt: f32, gravity: f32) {
-        let [w, h] = self.size;
-        let k = dt / self.cell;
-        // What bodies push away is on top of the water around them, and flows off from there. It comes a little later
-        // and wider than the body, or what floats would bounce on a hump of its own.
-        for z in 0..h {
-            let row = z * w;
-            let mut before = self.lifts[row];
-            for i in row..row + w - 1 {
-                let own = self.lifts[i];
-                self.lifts[i] = (before + 2.0 * own + self.lifts[i + 1]) * 0.25;
-                before = own;
-            }
-        }
-        for x in 0..w {
-            let mut before = self.lifts[x];
-            for z in 0..h - 1 {
-                let i = x + z * w;
-                let own = self.lifts[i];
-                self.lifts[i] = (before + 2.0 * own + self.lifts[i + w]) * 0.25;
-                before = own;
-            }
-        }
-        let has_surf = self.is_open && self.surf.high() > 0.0;
-        self.is_still &= !has_surf;
-        let is_same = self.lifts.iter().zip(&self.lifted).all(|(a, b)| (a - b).abs() < 2e-4);
-        if self.is_still && is_same {
-            self.lifts.iter_mut().for_each(|l| *l = 0.0);
-            return;
-        }
-        let soon = 1.0 - exp(-dt * 20.0);
-        for i in 0..w * h {
-            let off = self.lifts[i] - self.lifted[i];
-            let change = (if off.abs() < 1e-5 { off } else { off * soon }).clamp(-0.5 * self.depth[i], self.cell);
-            if self.depth[i] > FILM {
-                self.depth[i] += change;
-                self.lifted[i] += change;
-            } else {
-                self.lifted[i] = 0.0;
-            }
-        }
-        // Deep water has waves that are too fast for the cells. They are slowed down.
-        let most_deep = (0.5 / k) * (0.5 / k) / gravity.max(0.1);
-        let (most, keeps) = (0.45 / k, exp(-0.06 * dt));
-        let flow = |speed: &mut f32, a: (f32, f32), b: (f32, f32)| {
-            // Water and ground of the cell before, and of this one.
-            let (up_a, up_b) = (a.0 + a.1, b.0 + b.1);
-            let is_shut = (a.0 <= FILM && up_b <= a.1) || (b.0 <= FILM && up_a <= b.1) || (a.0 <= FILM && b.0 <= FILM);
-            if is_shut {
-                *speed = 0.0;
-                return;
-            }
-            // Thin water is held by the ground.
-            let thin = a.0.max(b.0);
-            let holds = if thin < 0.25 { 1.0 / (1.0 + dt * 0.35 / (thin + 0.02)) } else { 1.0 };
-            *speed = ((*speed - gravity * k * (up_b - up_a)) * keeps * holds).clamp(-most, most);
-        };
-        for z in 0..h {
-            for x in 0..w {
-                let i = x + z * w;
-                let here = (self.depth[i], self.ground[i]);
-                if x > 0 {
-                    flow(&mut self.along_x[i], (self.depth[i - 1], self.ground[i - 1]), here);
-                }
-                if z > 0 {
-                    flow(&mut self.along_z[i], (self.depth[i - w], self.ground[i - w]), here);
-                }
-            }
-        }
-        // Under a hull water has less room, and gets slower.
-        for z in 0..h {
-            for x in 0..w {
-                let i = x + z * w;
-                if self.lifted[i] > 1e-3 {
-                    let k = 1.0 / (1.0 + dt * SQUEEZE * (self.lifted[i] / (GIVES * self.cell)).min(1.0));
-                    self.along_x[i] *= k;
-                    self.along_z[i] *= k;
-                }
-            }
-        }
-        // What goes through each side, from the depth that it comes from. `rise` holds it for a moment.
-        let part = |speed: f32, a: f32, b: f32| speed * (if speed > 0.0 { a } else { b }).min(most_deep);
-        // No cell gives more than it has: first how much would leave, then how much may.
-        let mut may = std::mem::take(&mut self.rise);
-        for z in 0..h {
-            for x in 0..w {
-                let i = x + z * w;
-                let d = self.depth[i];
-                let mut leaves = 0.0;
-                if x > 0 { leaves += (-part(self.along_x[i], self.depth[i - 1], d)).max(0.0); }
-                if z > 0 { leaves += (-part(self.along_z[i], self.depth[i - w], d)).max(0.0); }
-                if x + 1 < w { leaves += part(self.along_x[i + 1], d, self.depth[i + 1]).max(0.0); }
-                if z + 1 < h { leaves += part(self.along_z[i + w], d, self.depth[i + w]).max(0.0); }
-                may[i] = if leaves * k > d { d / (leaves * k) } else { 1.0 };
-            }
-        }
-        let mut change = std::mem::take(&mut self.lifts);
-        change.iter_mut().for_each(|c| *c = 0.0);
-        for z in 0..h {
-            for x in 0..w {
-                let i = x + z * w;
-                if x > 0 {
-                    let through = part(self.along_x[i], self.depth[i - 1], self.depth[i]);
-                    let through = through * if through > 0.0 { may[i - 1] } else { may[i] } * k;
-                    change[i] += through;
-                    change[i - 1] -= through;
-                }
-                if z > 0 {
-                    let through = part(self.along_z[i], self.depth[i - w], self.depth[i]);
-                    let through = through * if through > 0.0 { may[i - w] } else { may[i] } * k;
-                    change[i] += through;
-                    change[i - w] -= through;
-                }
-            }
-        }
-        self.rise = may;
-        let (back, dries) = (1.0 - exp(-dt * 6.0), exp(-dt / 14.0));
-        for z in 0..h {
-            for x in 0..w {
-                let i = x + z * w;
-                let was_dry = self.depth[i] <= FILM;
-                self.depth[i] = (self.depth[i] + change[i]).max(0.0);
-                if self.is_open && (x == 0 || z == 0 || x + 1 == w || z + 1 == h) {
-                    let wave = if has_surf { self.surf_at(x, z, gravity) } else { 0.0 };
-                    let goal = if self.rest[i] > FILM { (self.rest[i] + wave).max(0.0) } else { 0.0 };
-                    self.depth[i] += (goal - self.depth[i]) * if wave != 0.0 { 0.5 } else { back };
-                }
-                self.rise[i] = change[i] / dt;
-                let speed = self.along_x[i].abs() + self.along_z[i].abs();
-                let wild = ((self.rise[i].abs() - 0.7) * 1.6).max(0.0) + ((speed - 1.6) * 0.8).max(0.0);
-                if self.depth[i] <= FILM {
-                    self.foam[i] = 0.0;
-                    self.wet[i] *= dries;
-                    continue;
-                }
-                self.wet[i] = 1.0;
-                if has_surf && self.rise[i] > 0.12 && self.depth[i] < 1.6 {
-                    // The front of a wave that is steep enough breaks, and what runs up the sand is white in front.
-                    let up = |j: usize| if self.depth[j] > FILM { self.ground[j] + self.depth[j] } else { self.ground[i] + self.depth[i] };
-                    let (l, r) = (if x > 0 { i - 1 } else { i }, if x + 1 < w { i + 1 } else { i });
-                    let (n, s) = (if z > 0 { i - w } else { i }, if z + 1 < h { i + w } else { i });
-                    let (sx, sz) = (up(r) - up(l), up(s) - up(n));
-                    let steep = (sx * sx + sz * sz).sqrt() / (2.0 * self.cell);
-                    let breaks = ((steep - 0.12) * 8.0).clamp(0.0, 1.0);
-                    self.foam[i] += (breaks - self.foam[i]).max(0.0) * (12.0 * dt).min(1.0);
-                    if was_dry { self.foam[i] = self.foam[i].max((speed * 0.9).min(0.9)); }
-                }
-                let foam = self.foam[i] + (wild.min(3.0) * 1.5 - self.foam[i] * 0.45) * dt;
-                self.foam[i] = foam.clamp(0.0, 1.0);
-            }
-        }
-        change.iter_mut().for_each(|c| *c = 0.0);
-        self.lifts = change;
-        self.carry_foam(dt);
-        self.surf.time += dt;
-        self.smooth();
-        let moves = |v: &[f32]| v.iter().any(|v| v.abs() > 5e-4);
-        self.is_still = is_same && !(moves(&self.along_x) || moves(&self.along_z) || self.foam.iter().any(|f| *f > 0.01));
-        if self.is_still {
-            [&mut self.along_x, &mut self.along_z, &mut self.rise, &mut self.foam].into_iter().flatten().for_each(|v| *v = 0.0);
-        }
-    }
-
-    /// The height of incoming waves at a cell of the side. Nothing where they go out.
-    fn surf_at(&self, x: usize, z: usize, gravity: f32) -> f32 {
-        let high = self.surf.high();
-        let [wx, wz] = self.surf.way.map(|v| v / high.max(1e-6));
-        let [w, h] = self.size;
-        let comes_in = (x == 0 && wx > 0.2) || (x + 1 == w && wx < -0.2) || (z == 0 && wz > 0.2) || (z + 1 == h && wz < -0.2);
-        if !comes_in {
-            return 0.0;
-        }
-        let fast = (gravity.max(0.1) * self.rest[self.at(x, z)].max(0.3)).sqrt();
-        let (px, pz) = (x as f32 * self.cell, z as f32 * self.cell);
-        high * self.surf.at(px * wx + pz * wz, px * -wz + pz * wx, fast)
-    }
-
-    /// White water goes with the water.
-    fn carry_foam(&mut self, dt: f32) {
-        let [w, h] = self.size;
-        if !self.foam.iter().any(|f| *f > 0.02) {
-            return;
-        }
-        let k = dt / self.cell;
-        let mut new = std::mem::take(&mut self.lifts);
-        new.copy_from_slice(&self.foam);
-        for z in 1..h - 1 {
-            for x in 1..w - 1 {
-                let i = x + z * w;
-                if self.depth[i] <= FILM {
-                    continue;
-                }
-                let (u, v) = (0.5 * (self.along_x[i] + self.along_x[i + 1]) * k, 0.5 * (self.along_z[i] + self.along_z[i + w]) * k);
-                if u.abs() + v.abs() < 1e-3 {
-                    continue;
-                }
-                // From where it comes. The smaller step of the two cells keeps it from going through land.
-                let (a, b) = (if u > 0.0 { i - 1 } else { i + 1 }, if v > 0.0 { i - w } else { i + w });
-                let (u, v) = (u.abs().min(0.5), v.abs().min(0.5));
-                new[i] = self.foam[i] * (1.0 - u - v) + self.foam[a] * u + self.foam[b] * v;
-            }
-        }
-        self.lifts = std::mem::replace(&mut self.foam, new);
-        self.lifts.iter_mut().for_each(|l| *l = 0.0);
-    }
-
-    /// Takes the smallest waves away, which are only mistakes of the grid.
-    fn smooth(&mut self) {
-        let [w, h] = self.size;
-        for z in 1..h - 1 {
-            for x in 1..w {
-                let i = x + z * w;
-                self.along_x[i] += (self.along_x[i - w] + self.along_x[i + w] - 2.0 * self.along_x[i]) * 0.012;
-            }
-        }
-        for z in 1..h {
-            for x in 1..w - 1 {
-                let i = x + z * w;
-                self.along_z[i] += (self.along_z[i - 1] + self.along_z[i + 1] - 2.0 * self.along_z[i]) * 0.012;
-            }
-        }
+        sum as f32 * self.cell * self.cell + self.flying.iter().map(|d| d.volume).sum::<f32>()
     }
 
     /// The four cells around a point and their shares.
@@ -415,7 +205,7 @@ impl WaterGrid {
     /// How fast long waves are at a point: slower than they should be where it is too deep for the cells.
     pub fn wave_speed(&self, x: f32, z: f32, dt: f32, gravity: f32) -> f32 {
         let deep: f32 = self.around(x, z).into_iter().flatten().map(|(i, part)| self.depth[i] * part).sum();
-        (deep * gravity).sqrt().clamp(0.2, 0.5 * self.cell / dt)
+        (deep * gravity).sqrt().clamp(0.2, 0.5 * self.cell * self.steps as f32 / dt)
     }
 
     /// Pours cubic metres into the cell at a point.
@@ -449,7 +239,7 @@ impl WaterGrid {
                 }
                 if self.depth[i] > FILM {
                     let far = ((mx - x) * (mx - x) + (mz - z) * (mz - z)).sqrt();
-                    self.foam[i] = self.foam[i].max((1.2 - far / reach * 1.4).clamp(0.0, 1.0));
+                    self.foam[i] = self.foam[i].max((0.95 - far / reach * 1.2).clamp(0.0, 1.0));
                 }
             }
         }
@@ -504,7 +294,10 @@ impl WaterGrid {
 
     /// Everything that a save needs. The rest comes from the world again.
     pub fn state(&self) -> impl Iterator<Item = f32> + '_ {
-        [&self.ground, &self.depth, &self.along_x, &self.along_z, &self.lifted, &self.rise, &self.foam, &self.wet, &self.rest].into_iter().flat_map(|v| v.iter().copied()).chain([self.surf.time])
+        [&self.ground, &self.depth, &self.along_x, &self.along_z, &self.lifted, &self.rise, &self.foam, &self.wet, &self.rest].into_iter().flat_map(|v| v.iter().copied())
+            .chain(self.lands)
+            .chain([self.steps as f32, self.surf.time, self.seed as f32, self.flying.len() as f32])
+            .chain(self.flying.iter().flat_map(|d| [d.at.x, d.at.y, d.at.z, d.speed.x, d.speed.y, d.speed.z, d.volume, d.age]))
     }
 
     /// The other way round. `false` if there isn't enough.
@@ -515,7 +308,22 @@ impl WaterGrid {
                 *to = f;
             }
         }
-        self.surf.time = from.next().unwrap_or(0.0);
+        let mut next = || from.next();
+        for v in &mut self.lands {
+            let Some(f) = next() else { return false };
+            *v = f;
+        }
+        let (Some(steps), Some(time), Some(seed), Some(count)) = (next(), next(), next(), next()) else { return false };
+        (self.steps, self.surf.time, self.seed) = (steps as u32, time, seed as u32);
+        self.flying.clear();
+        for _ in 0..count as usize {
+            let mut d = [0.0; 8];
+            for v in &mut d {
+                let Some(f) = next() else { return false };
+                *v = f;
+            }
+            self.flying.push(crate::flying::Drop { at: Vec3::new(d[0], d[1], d[2]), speed: Vec3::new(d[3], d[4], d[5]), volume: d[6], age: d[7] });
+        }
         true
     }
 }

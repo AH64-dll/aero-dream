@@ -289,7 +289,7 @@ impl Renderer {
     }
 
     pub fn new(gpu: &mut Gpu, shaders: &Path) -> Result<Renderer> {
-        let drawings: [(&'static str, &[&'static str], &[Format]); 10] = [
+        let drawings: [(&'static str, &[&'static str], &[Format]); 11] = [
             ("clusters", &["render/cluster.mesh", "render/cluster.frag"], &[Format::Rg32u]),
             ("clusters with holes", &["render/cluster_holed.mesh", "render/cluster_holed.frag"], &[Format::Rg32u]),
             ("shadows", &["render/shadow.mesh"], &[]),
@@ -297,6 +297,7 @@ impl Renderer {
             ("flat in the world", &["render/flat.vert", "render/flat.frag"], &[Format::Rgba16f]),
             ("trails", &["render/trail.vert", "render/trail.frag"], &[Format::Rgba16f]),
             ("flames", &["render/flame.vert", "render/flame.frag"], &[Format::Rgba16f]),
+            ("flying water", &["render/spray.vert", "render/spray.frag"], &[Format::Rgba16f]),
             ("flat on the screen", &["render/flat.vert", "render/flat.frag"], &[Format::Rgba8]),
             ("grass", &["render/plant_grass.mesh", "render/plant_grass.frag"], &[Format::Rgba8, Format::Rgba16f, Format::Rgba16f, Format::Rgba16f]),
             ("impostors", &["render/plant_impostor.mesh", "render/plant_impostor.frag"], &[Format::Rgba8, Format::Rgba16f, Format::Rgba16f, Format::Rgba16f]),
@@ -1156,6 +1157,19 @@ impl Renderer {
             c.barrier(from, to);
         }
         if water.count > 0 {
+            // Nobody needs what things shine any more.
+            let spray = if water.drop_count > 0 { targets.glow.texture } else { 0 };
+            if spray != 0 {
+                let draws = get("flying water")?;
+                c.barrier(Commands::COMPUTE, Commands::RASTER);
+                c.zone("flying water", |c| {
+                    c.begin(&Pass { colors: &[Target::clear(&targets.glow, [0.0; 4])], area: Some([0, 0, targets.size[0].div_ceil(crate::water::COARSE), targets.size[1].div_ceil(crate::water::COARSE)]), ..Default::default() });
+                    let push = crate::water::SprayPush { frame, drops: water.drops, late: (part - 1.0) * scene.dt };
+                    c.draw(&draws, &push, 6, water.drop_count * crate::water::PARTS);
+                    c.end();
+                });
+                c.barrier(Commands::RASTER, Commands::COMPUTE);
+            }
             let shade = get("render/water.comp")?;
             let push = crate::water::WaterPush {
                 frame,
@@ -1164,6 +1178,8 @@ impl Renderer {
                 behind: targets.mirror[0].texture,
                 to: targets.light.storage,
                 motion: targets.motion.storage,
+                spray,
+                seconds,
             };
             c.zone("water", |c| c.dispatch(&shade, &push, small));
             c.barrier(from, to);

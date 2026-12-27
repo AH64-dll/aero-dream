@@ -1,7 +1,7 @@
 //! `set`, `add`, `del`, `copy`, `rename`, `undo` and claims.
 use crate::desk::Desk;
 use crate::find::{address, entities, split_part, with_component};
-use crate::habits::{in_our_words, is_aim, with_loose, AIMS, meant_by, our_name, parts_of, with_hint};
+use crate::habits::{all_in_our_words, is_aim, with_loose, AIMS, meant_by, our_name, parts_of, with_hint};
 use crate::words::matches;
 use crate::Result;
 use aero_math::{Quat, Vec3};
@@ -238,7 +238,7 @@ fn add(world: &mut World, args: &[String], parts: &mut Vec<Back>) -> Result<Stri
     };
     let mut component = "";
     let mut before: Vec<&str> = Vec::new();
-    let rest: Vec<String> = rest.iter().flat_map(|word| in_our_words(world, word)).collect();
+    let rest: Vec<String> = all_in_our_words(world, rest);
     let (aims, rest): (Vec<String>, Vec<String>) = {
         let all = with_loose(world, rest);
         let marks: Vec<bool> = all.iter().map(|word| is_aim(world, &all, word)).collect();
