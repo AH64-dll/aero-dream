@@ -136,13 +136,22 @@ def main():
     asks.add_argument("--out", type=Path, default=ENGINE / "target/package")
     asked = asks.parse_args()
     release, editor = ENGINE / "target/release", ENGINE / "target/editor/release"
-    programs = ["aero", "aero-run"] + (["aero-setup"] if WINDOWS else [])
+    programs = ["aero", "aero-run"]
     # Without the notes for debuggers they are a tenth as large.
     small = {**os.environ, "CARGO_PROFILE_RELEASE_STRIP": "symbols", "CARGO_PROFILE_RELEASE_DEBUG": "0"}
     if not asked.no_build:
         run(["cargo", "build", "--offline", "--release"] + [w for p in programs for w in ("-p", p)], env=small)
         if not asked.no_editor:
             run(["cargo", "build", "--release"], ENGINE / "editor", env={**small, "CARGO_TARGET_DIR": str(ENGINE / "target/editor")})
+
+    if WINDOWS:
+        # The installer is alone when it starts, so it carries every library that Windows doesn't have.
+        run(["cargo", "rustc", "--offline", "--release", "-p", "aero-setup", "--target-dir", asked.out / "alone", "--",
+             "-C", "target-feature=+crt-static"], env=small)
+        setup_program = asked.out / "alone/release/aero-setup.exe"
+        missing = [n for n in libraries(setup_program) if not SYSTEM.match(n)]
+        if missing:
+            sys.exit(f"the installer would not start without {', '.join(missing)}")
 
     root = asked.out / NAME
     if root.exists():
@@ -198,7 +207,7 @@ def main():
                     out.write(file, file.relative_to(top).as_posix())
         setup = asked.out / f"AeroEngine-{VERSION}-setup.exe"
         packed = inner.read_bytes()
-        setup.write_bytes((release / "aero-setup.exe").read_bytes() + packed + struct.pack("<Q", len(packed)) + b"AEROZIP1")
+        setup.write_bytes(setup_program.read_bytes() + packed + struct.pack("<Q", len(packed)) + b"AEROZIP1")
         inner.unlink()
         results = [made, setup]
     else:
