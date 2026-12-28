@@ -61,6 +61,9 @@ pub fn ship(game: &Path, out: Option<&str>) -> Result<String, String> {
         if cfg!(windows) {
             hide_console(&exe)?;
             put(&window_library(&own)?, &new.join(WINDOWS_LIBRARY))?;
+            if let Some(file) = panic_library(&own) {
+                put(&file, &new.join(PANIC_LIBRARY))?;
+            }
         }
         // The second time as on an older graphics card, which needs other shaders.
         prove(&new, &name, &exe, &models, &[])?;
@@ -85,6 +88,15 @@ fn window_library(own: &Path) -> Result<PathBuf, String> {
     let near = own.ancestors().skip(1).map(|folder| folder.join(WINDOWS_LIBRARY));
     let found = near.chain([code::engine().join(WINDOWS_LIBRARY)]).find(|file| file.is_file());
     found.ok_or_else(|| format!("no {WINDOWS_LIBRARY} beside this program or in the engine's folder"))
+}
+
+/// What programs of the free compiler need for panics. Those of Visual Studio's don't, and then there is none.
+const PANIC_LIBRARY: &str = "libunwind.dll";
+
+fn panic_library(own: &Path) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let near = own.parent().map(Path::to_path_buf).into_iter().chain(std::env::split_paths(&path));
+    near.map(|folder| folder.join(PANIC_LIBRARY)).find(|file| file.is_file())
 }
 
 /// Windows opens a black window of text beside every program that doesn't say it needs none.
