@@ -1,5 +1,6 @@
 //! Asking the game, pagination, image thumbnail decoding, and binary discovery helpers.
 
+use std::env::consts::EXE_SUFFIX;
 use crate::model::parse::split_more;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -80,8 +81,8 @@ fn downsample(w: u32, h: u32, src: &[u8], max_dim: u32) -> (u32, u32, Vec<u8>) {
 pub fn locate_aero_run() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            for rel in ["aero-run", "../../release/aero-run", "../release/aero-run"] {
-                let near = dir.join(rel);
+            for rel in ["", "../../release/", "../release/"] {
+                let near = dir.join(format!("{rel}aero-run{EXE_SUFFIX}"));
                 if near.is_file() { return Some(near); }
             }
         }
@@ -94,7 +95,7 @@ pub fn locate_aero_run() -> Option<PathBuf> {
         "target/release/aero-run",
         "target/debug/aero-run",
     ] {
-        let p = PathBuf::from(rel);
+        let p = PathBuf::from(format!("{rel}{EXE_SUFFIX}"));
         if p.is_file() { return Some(p); }
     }
     None

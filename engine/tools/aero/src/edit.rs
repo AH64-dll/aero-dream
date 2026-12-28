@@ -1,20 +1,21 @@
 //! Opens a game in the editor. The editor has a workspace of its own, since nothing else needs a GUI toolkit.
 use crate::code;
+use std::env::consts::EXE_SUFFIX;
 use std::path::Path;
 use std::process::Command;
 
 pub fn open(game: &Path, more: &[String]) -> Result<(), String> {
-    let game = std::fs::canonicalize(game).map_err(|e| format!("{}: {e}", game.display()))?;
+    let game = code::whole(game).map_err(|e| format!("{}: {e}", game.display()))?;
     if !game.join("start.aero").is_file() {
         return Err(format!("{} has no start.aero", game.display()));
     }
-    let engine = std::fs::canonicalize(code::engine()).map_err(|e| e.to_string())?;
+    let engine = code::whole(code::engine()).map_err(|e| e.to_string())?;
     let own = std::env::current_exe().map_err(|e| e.to_string())?;
-    if !own.with_file_name("aero-run").is_file() {
+    if !own.with_file_name(format!("aero-run{EXE_SUFFIX}")).is_file() {
         return Err("no aero-run beside this. Build it: cargo build --release -p aero-run".into());
     }
     let target = engine.join("target/editor");
-    let editor = target.join("release/aero-editor");
+    let editor = target.join(format!("release/aero-editor{EXE_SUFFIX}"));
     if !editor.is_file() {
         eprintln!("building the editor, once. That takes a few minutes and 1 GB");
     }

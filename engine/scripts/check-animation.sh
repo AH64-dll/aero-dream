@@ -34,7 +34,6 @@ trap cleanup EXIT
 answers "$dir" "$pid"
 live() { timeout 20 "$bin/aero" live "$dir" test builder -- "$1"; }
 shot() { timeout 20 "$bin/aero" live "$dir" viewer player -- 'shot 640'; }
-same() { python3 scripts/same-picture.py "$1" "$2"; }
 expect() {
     local got
     got=$(live "$1")

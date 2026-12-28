@@ -1,4 +1,6 @@
 //! Aero Engine desktop editor built with Rune.
+// Windows would open a black window of text beside it.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod link;
 mod link_io;
@@ -30,7 +32,8 @@ fn parse_cli(args: &[String]) -> (String, bool, Option<String>, Vec<String>) {
             flags.push(format!("{a}={}", args[i + 1]));
             i += 1;
         } else if !a.starts_with('-') && folder.is_empty() {
-            folder = a.clone();
+            // With slashes on every system, as the rest of the editor cuts it.
+            folder = if cfg!(windows) { a.replace('\\', "/") } else { a.clone() };
         }
         i += 1;
     }

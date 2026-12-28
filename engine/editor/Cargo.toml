@@ -31,8 +31,10 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958
     "uber-shaders",
     "virtual-list",
     "wgsl-compiler",
-    "x11",
 ] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["x11"] }
 
 [profile.dev]
 opt-level = 1

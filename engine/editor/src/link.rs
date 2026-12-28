@@ -172,6 +172,9 @@ impl Worker {
         if let Some(sh) = locate_shaders(Path::new(folder)) {
             cmd.arg("--shaders").arg(sh);
         }
+        // The game would open a console, since the editor has none.
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
         match cmd.spawn() {
             Ok(child) => self.child = Some(child),
             Err(e) => {

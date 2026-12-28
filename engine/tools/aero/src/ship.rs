@@ -1,6 +1,7 @@
 //! Makes a finished game out of a game's folder: a program to start, the shaders, and the files that the game
 //! needs, already converted. Then it runs it once from there to see that nothing is missing.
 use crate::code;
+use std::env::consts::{DLL_EXTENSION, EXE_SUFFIX};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -11,7 +12,7 @@ const MARK: &str = "data/.aero/shipped";
 const MODELS: [&str; 5] = ["glb", "gltf", "obj", "stl", "ply"];
 
 pub fn ship(game: &Path, out: Option<&str>) -> Result<String, String> {
-    let game = std::fs::canonicalize(game).map_err(|e| format!("{}: {e}", game.display()))?;
+    let game = code::whole(game).map_err(|e| format!("{}: {e}", game.display()))?;
     let name = game.file_name().ok_or("the game needs a folder with a name")?.to_string_lossy().to_string();
     if !game.join("start.aero").is_file() {
         return Err(format!("{} has no start.aero", game.display()));
@@ -21,7 +22,7 @@ pub fn ship(game: &Path, out: Option<&str>) -> Result<String, String> {
         return Err(format!("{} exists and isn't a finished game. Choose another folder", out.display()));
     }
     let own = std::env::current_exe().map_err(|e| e.to_string())?;
-    let program = own.with_file_name("aero-run");
+    let program = own.with_file_name(format!("aero-run{EXE_SUFFIX}"));
     if !program.is_file() {
         return Err(format!("no {}. Build it: cargo build --release -p aero-run", program.display()));
     }
@@ -49,15 +50,19 @@ pub fn ship(game: &Path, out: Option<&str>) -> Result<String, String> {
         }
         write(&data.join(".aero/shipped"), b"")?;
         if let Some(module) = &module {
-            put(module, &data.join(".aero/code/game.so"))?;
+            put(module, &data.join(".aero/code/game").with_extension(DLL_EXTENSION))?;
         }
         copy(&code::engine().join("shaders"), &new.join("shaders"), &mut |path, _| !path.contains("check_"))?;
         copy(&code::engine().join("motions"), &new.join("motions"), &mut |_, _| true)?;
-        let exe = new.join(&name);
+        let exe = new.join(format!("{name}{EXE_SUFFIX}"));
         put(&program, &exe)?;
         // Smaller, if the tool is there.
         let _ = Command::new("strip").arg(&exe).stdout(Stdio::null()).stderr(Stdio::null()).status();
-        prove(&new, &exe, &models)
+        if cfg!(windows) {
+            hide_console(&exe)?;
+            put(&window_library(&own)?, &new.join(WINDOWS_LIBRARY))?;
+        }
+        prove(&new, &name, &exe, &models)
     })();
     let said = match made {
         Ok(said) => said,
@@ -67,23 +72,48 @@ pub fn ship(game: &Path, out: Option<&str>) -> Result<String, String> {
         std::fs::remove_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     }
     std::fs::rename(&new, &out).map_err(|e| format!("{}: {e}", out.display()))?;
-    Ok(format!("{} is the game, {:.1} MB with everything. {said}", out.join(&name).display(), size(&out) as f64 / 1e6))
+    Ok(format!("{} is the game, {:.1} MB with everything. {said}", out.join(format!("{name}{EXE_SUFFIX}")).display(), size(&out) as f64 / 1e6))
+}
+
+/// What Windows games open their window with.
+const WINDOWS_LIBRARY: &str = "SDL2.dll";
+
+fn window_library(own: &Path) -> Result<PathBuf, String> {
+    let near = own.ancestors().skip(1).map(|folder| folder.join(WINDOWS_LIBRARY));
+    let found = near.chain([code::engine().join(WINDOWS_LIBRARY)]).find(|file| file.is_file());
+    found.ok_or_else(|| format!("no {WINDOWS_LIBRARY} beside this program or in the engine's folder"))
+}
+
+/// Windows opens a black window of text beside every program that doesn't say it needs none.
+fn hide_console(exe: &Path) -> Result<(), String> {
+    const TEXT: u16 = 3;
+    const PICTURES: u16 = 2;
+    let mut bytes = std::fs::read(exe).map_err(|e| format!("{}: {e}", exe.display()))?;
+    let word = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    // The first header says where the second is, and that has this number behind its first 24 + 68 bytes.
+    let at = word(0x3c).filter(|at| word(*at) == Some(0x4550)).map(|at| at + 92);
+    let place = at.and_then(|at| bytes.get_mut(at..at + 2)).filter(|b| [TEXT, PICTURES].contains(&u16::from_le_bytes([b[0], b[1]])));
+    let place = place.ok_or_else(|| format!("{} isn't a Windows program", exe.display()))?;
+    place.copy_from_slice(&PICTURES.to_le_bytes());
+    std::fs::write(exe, bytes).map_err(|e| format!("{}: {e}", exe.display()))
 }
 
 /// Starts it as on a computer where it never ran, loads every model, takes a picture and reads what went wrong.
-fn prove(new: &Path, exe: &Path, models: &[String]) -> Result<String, String> {
+fn prove(new: &Path, name: &str, exe: &Path, models: &[String]) -> Result<String, String> {
     let state = std::env::temp_dir().join(format!("aero-ship-{}", std::process::id()));
     std::fs::create_dir_all(&state).map_err(|e| e.to_string())?;
     let log = state.join("output");
     let output = std::fs::File::create(&log).map_err(|e| e.to_string())?;
     let errors = output.try_clone().map_err(|e| e.to_string())?;
     let mut command = Command::new(exe);
-    command.args(["--hidden", "--mute", "--live"]).env("XDG_DATA_HOME", &state).current_dir("/");
+    command.args(["--hidden", "--mute", "--live"]).current_dir("/");
+    // Where the system keeps what belongs to a player.
+    command.env(if cfg!(windows) { "LOCALAPPDATA" } else { "XDG_DATA_HOME" }, &state);
     if let Ok(gpu) = std::env::var("AERO_GPU") {
         command.args(["--gpu", &gpu]);
     }
     let mut child = command.stdin(Stdio::null()).stdout(output).stderr(errors).spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
-    let live = state.join(exe.file_name().unwrap_or_default()).join("live").to_string_lossy().to_string();
+    let live = state.join(name).join("live").to_string_lossy().to_string();
     let words = || std::fs::read_to_string(&log).unwrap_or_default();
     let started = Instant::now();
     let done = (|| {

@@ -82,8 +82,13 @@ fn run(args: &[String], rest: &[String]) -> Result<(), String> {
             println!("{}", ship::ship(std::path::Path::new(one()?), names.get(1).copied())?);
             Ok(())
         }
+        Some("rattle" | "build" | "module" | "run" | "sdk") if cfg!(windows) => {
+            Err("Rattle, the second compiler, works on Linux only. Here cargo builds everything".into())
+        }
         Some("sdk") => sdk::copy(),
         Some("shaders") => shaders::build(args.iter().any(|a| a == "--validate")),
+        // Rattle makes programs for Linux only.
+        Some("check") if cfg!(windows) => tidy(|| cargo_tests(&names)),
         Some("check") => tidy(|| {
             cargo_tests(&names)?;
             rattle::test(&plan::Plan::read()?, &names)
@@ -105,7 +110,9 @@ fn tidy(work: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     let folder = std::env::temp_dir().join(format!("aero-tests-{}", std::process::id()));
     std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     // Nothing else runs in this program yet.
-    unsafe { std::env::set_var("TMPDIR", &folder) };
+    for name in ["TMPDIR", "TEMP", "TMP"] {
+        unsafe { std::env::set_var(name, &folder) };
+    }
     let done = work();
     let _ = std::fs::remove_dir_all(&folder);
     done

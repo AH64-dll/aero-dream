@@ -13,6 +13,7 @@ type Copy = unsafe extern "C" fn(u32, *mut u8, usize);
 pub struct Module {
     pub name: String,
     /// Where it was loaded from. Linked code has none.
+    #[cfg_attr(unix, allow(dead_code))] // Windows gives it to the program that tries new code.
     pub(crate) path: Option<String>,
     pub(crate) schemas: Vec<Schema>,
     pub(crate) systems: Vec<String>,

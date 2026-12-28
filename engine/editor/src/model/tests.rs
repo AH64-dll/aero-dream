@@ -329,7 +329,7 @@ fn find_aero_run() -> Option<PathBuf> {
         "../target/release/aero-run",
         "../target/debug/aero-run",
     ];
-    candidates.iter().map(PathBuf::from).find(|p| p.is_file())
+    candidates.iter().map(|p| PathBuf::from(format!("{p}{}", std::env::consts::EXE_SUFFIX))).find(|p| p.is_file())
 }
 
 struct KillOnDrop(Child);

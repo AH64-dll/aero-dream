@@ -3,23 +3,30 @@
 
 fuzz_live.py GAME [fast|integrated|software] [SEED] [ROUNDS]     The last commands are in /tmp/aero-fuzz/GAME-SEED/sent.log
 """
-import os, random, re, shutil, socket, struct, subprocess, sys, time
+import os, random, re, shutil, socket, struct, subprocess, sys, tempfile, time
 
 game, gpu = sys.argv[1].rstrip("/"), (sys.argv[2:] + ["fast"])[0]
 seed, rounds = int((sys.argv[3:] + ["1"])[0]), int((sys.argv[4:] + ["2000"])[0])
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-run = os.environ.get("RUN") or os.path.join(os.environ.get("CARGO_TARGET_DIR", root + "/target"), "release/aero-run")
-place = f"/tmp/aero-fuzz/{os.path.basename(game)}-{seed}"
+run = os.environ.get("RUN") or os.path.join(os.environ.get("CARGO_TARGET_DIR", root + "/target"), "release/aero-run" + (".exe" if os.name == "nt" else ""))
+place = f"{tempfile.gettempdir()}/aero-fuzz/{os.path.basename(game)}-{seed}"
 shutil.rmtree(place, ignore_errors=True)
 shutil.copytree(game, place, ignore=shutil.ignore_patterns(".aero"))
 os.makedirs(place + "/.aero")
 log = open(place + "/run.log", "w")
-child = subprocess.Popen([run, place, "--hidden", "--no-guard", "--validate", "--gpu", gpu, "--size", "320x180"], stdout=log, stderr=log)
+child = subprocess.Popen([run, place, "--hidden", "--no-guard", *os.environ.get("AERO_VALIDATE", "" if os.name == "nt" else "--validate").split(), "--gpu", gpu, "--size", "320x180"], stdout=log, stderr=log)
 path = place + "/.aero/live"
 while not os.path.exists(path):
     if child.poll() is not None: sys.exit(open(place + "/run.log").read())
     time.sleep(0.05)
-line = socket.socket(socket.AF_UNIX); line.connect(path); line.settimeout(float(os.environ.get("WAIT", "30")))
+if os.name == "nt":
+    # Windows has a port of this computer there, and a secret that comes first.
+    address, secret = open(path).read().split()
+    line = socket.create_connection((address.split(":")[0], int(address.split(":")[1])))
+    line.sendall(secret.encode())
+else:
+    line = socket.socket(socket.AF_UNIX); line.connect(path)
+line.settimeout(float(os.environ.get("WAIT", "30")))
 
 def ask(commands, role="builder"):
     body = f"fuzz {role}\n{commands}".encode("utf-8", "surrogateescape")
