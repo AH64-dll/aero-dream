@@ -62,7 +62,10 @@ pub fn ship(game: &Path, out: Option<&str>) -> Result<String, String> {
             hide_console(&exe)?;
             put(&window_library(&own)?, &new.join(WINDOWS_LIBRARY))?;
         }
-        prove(&new, &name, &exe, &models)
+        // The second time as on an older graphics card, which needs other shaders.
+        prove(&new, &name, &exe, &models, &[])?;
+        prove(&new, &name, &exe, &[], &["--no-mesh", "--no-rays"])?;
+        prove(&new, &name, &exe, &[], &[])
     })();
     let said = match made {
         Ok(said) => said,
@@ -99,16 +102,19 @@ fn hide_console(exe: &Path) -> Result<(), String> {
 }
 
 /// Starts it as on a computer where it never ran, loads every model, takes a picture and reads what went wrong.
-fn prove(new: &Path, name: &str, exe: &Path, models: &[String]) -> Result<String, String> {
+/// What it compiled on the way stays with it.
+fn prove(new: &Path, name: &str, exe: &Path, models: &[String], how: &[&str]) -> Result<String, String> {
     let state = std::env::temp_dir().join(format!("aero-ship-{}", std::process::id()));
     std::fs::create_dir_all(&state).map_err(|e| e.to_string())?;
     let log = state.join("output");
     let output = std::fs::File::create(&log).map_err(|e| e.to_string())?;
     let errors = output.try_clone().map_err(|e| e.to_string())?;
     let mut command = Command::new(exe);
-    command.args(["--hidden", "--mute", "--live"]).current_dir("/");
+    command.args(["--hidden", "--mute", "--live"]).args(how).current_dir("/");
     // Where the system keeps what belongs to a player.
-    command.env(if cfg!(windows) { "LOCALAPPDATA" } else { "XDG_DATA_HOME" }, &state);
+    for place in if cfg!(windows) { &["LOCALAPPDATA"][..] } else { &["XDG_DATA_HOME", "XDG_CACHE_HOME"] } {
+        command.env(place, &state);
+    }
     if let Ok(gpu) = std::env::var("AERO_GPU") {
         command.args(["--gpu", &gpu]);
     }
@@ -142,10 +148,21 @@ fn prove(new: &Path, name: &str, exe: &Path, models: &[String]) -> Result<String
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+    let ready = new.join("shaders").join(aero_shader::READY);
+    let made = state.join("aero");
+    let kept = if made.is_dir() { keep_ready(&made, &ready) } else { Ok(()) };
     let _ = std::fs::remove_dir_all(&state);
+    kept?;
     // A player's folder may be read-only, so whatever belongs to a run has to be elsewhere.
     let live = new.join("data/.aero/live");
     if live.exists() { Err("the finished game writes into its own folder".into()) } else { done }
+}
+
+/// Compiled shaders and made pictures. Not what belongs to this graphics card or to one land.
+fn keep_ready(made: &Path, ready: &Path) -> Result<(), String> {
+    copy(made, ready, &mut |path, file| file.is_some_and(|_| path.starts_with("fx_vol_")))?;
+    let shaders = made.join("shaders");
+    if !shaders.is_dir() { Ok(()) } else { copy(&shaders, ready, &mut |path, _| path.ends_with(".spirv")) }
 }
 
 /// `wants` gets each path from the folder on, and the file's name if it isn't a folder.

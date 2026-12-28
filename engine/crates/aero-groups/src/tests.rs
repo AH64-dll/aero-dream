@@ -171,7 +171,7 @@ fn groups_in_groups() {
     assert_eq!(s.say("add x group file=loop.aero"), "+x\nBUT x-again: loop.aero brings in itself");
     s.file("bad.aero", "add a place\nadd b plaice");
     assert!(s.say("add y group file=bad.aero").contains("BUT y: bad.aero: add b plaice: no component 'plaice'"));
-    assert!(s.say("add z group file=none.aero").contains("BUT z: none.aero: No such file"));
+    assert!(s.say("add z group file=none.aero").contains("BUT z: none.aero: there is no such file"));
     assert!(s.say("add w group file=../a.aero").contains("in the game's folder"));
     assert_eq!(s.say("add v place"), "+v");
 }

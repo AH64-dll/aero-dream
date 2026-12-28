@@ -474,9 +474,11 @@ fn build_d8_receivers(filled: &[f32], down: &mut [u32], dist_to: &mut [f32]) {
 }
 
 fn cache_path(kind: TerrainKind, seed: u32, max_height: f32) -> Option<PathBuf> {
-    let root = std::env::var("XDG_CACHE_HOME")
-        .or_else(|_| std::env::var("HOME").map(|h| format!("{h}/.cache")))
-        .ok()?;
+    let root = if cfg!(windows) {
+        std::env::var("LOCALAPPDATA").ok()?
+    } else {
+        std::env::var("XDG_CACHE_HOME").or_else(|_| std::env::var("HOME").map(|h| format!("{h}/.cache"))).ok()?
+    };
     let h_bits = max_height.clamp(1.0, 2000.0).to_bits();
     Some(Path::new(&root).join("aero").join("terrain").join(format!(
         "macro-v{CACHE_VER}-{}-{seed}-{h_bits:08x}.bin",

@@ -49,7 +49,7 @@ pub mod validate;
 pub const AERO_GLSL: &str = include_str!("aero.glsl");
 
 pub use diag::{Diagnostic, Diagnostics, Severity, SourceTable, Span};
-pub use kept::compile_kept;
+pub use kept::{brought, compile_kept, READY};
 pub use reflect::{
     Binding, BindingKind, BufferRefLayout, FieldLayout, FieldType, ImageDim, ImageInfo, MemLayout,
     MeshOutput, MeshTopology, PushConstant, Reflection, ScalarKind, SpecConstant, StageVar,

@@ -180,6 +180,14 @@ def main():
     else:
         print("WARNING there is no LICENSE yet, so nobody else may use what this makes")
 
+    # A finished game made by the finished engine: that shows that nothing is missing, and leaves compiled shaders.
+    tried = asked.out / "tried"
+    shutil.copytree(root / "games/showcase", tried, dirs_exist_ok=True)
+    run([bin / f"aero{EXE}", "ship", tried, asked.out / "tried-finished"], asked.out)
+    shutil.copytree(asked.out / "tried-finished/shaders/ready", root / "shaders/ready")
+    for folder in (tried, asked.out / "tried-finished"):
+        shutil.rmtree(folder)
+
     files = sorted(p for p in root.rglob("*") if p.is_file())
     if WINDOWS:
         made = asked.out / f"{NAME}.zip"

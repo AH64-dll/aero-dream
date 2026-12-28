@@ -75,7 +75,7 @@ pub struct VolumetricFlipbook {
     pub light_bf_mv: Vec<u8>,
 }
 
-const CACHE_MAGIC: &[u8; 8] = b"AEROFLV7";
+const CACHE_MAGIC: &[u8; 8] = b"AEROFLV8";
 
 fn clamp01(x: f32) -> f32 {
     x.clamp(0.0, 1.0)
@@ -253,6 +253,10 @@ fn motion_vec_at(kind: FlipbookKind, dx: f32, dy: f32, t: f32) -> (f32, f32) {
     (vx.clamp(-1.0, 1.0), vy.clamp(-1.0, 1.0))
 }
 
+fn file_name(kind: FlipbookKind, cell: u32) -> String {
+    format!("fx_vol_{}_{}.bin", kind.index(), cell)
+}
+
 fn cache_path(kind: FlipbookKind, cell: u32) -> Option<PathBuf> {
     let set = |name: &str| std::env::var_os(name).map(PathBuf::from);
     let base = if cfg!(windows) {
@@ -260,15 +264,19 @@ fn cache_path(kind: FlipbookKind, cell: u32) -> Option<PathBuf> {
     } else {
         set("XDG_CACHE_HOME").or_else(|| set("HOME").map(|h| h.join(".cache")))?
     };
-    Some(base.join("aero").join(format!("fx_vol_{}_{}.bin", kind.index(), cell)))
+    Some(base.join("aero").join(file_name(kind, cell)))
 }
 
 fn load_cached(kind: FlipbookKind, cell: u32) -> Option<VolumetricFlipbook> {
-    let path = cache_path(kind, cell)?;
-    let bytes = std::fs::read(path).ok()?;
+    let brought = aero_shader::brought().map(|f| f.join(file_name(kind, cell)));
+    cache_path(kind, cell).into_iter().chain(brought).find_map(|path| read_kept(&std::fs::read(path).ok()?, cell))
+}
+
+fn read_kept(bytes: &[u8], cell: u32) -> Option<VolumetricFlipbook> {
     let side = cell * 4;
     let plane = (side * side * 4) as usize;
-    if bytes.len() != 8 + plane * 3 || &bytes[0..8] != CACHE_MAGIC {
+    let bytes = aero_codec::lz_decompress(bytes.strip_prefix(CACHE_MAGIC)?, plane * 3).ok()?;
+    if bytes.len() != plane * 3 {
         return None;
     }
     Some(VolumetricFlipbook {
@@ -276,9 +284,9 @@ fn load_cached(kind: FlipbookKind, cell: u32) -> Option<VolumetricFlipbook> {
         height: side,
         cols: 4,
         rows: 4,
-        albedo: bytes[8..8 + plane].to_vec(),
-        light_rlub: bytes[8 + plane..8 + plane * 2].to_vec(),
-        light_bf_mv: bytes[8 + plane * 2..8 + plane * 3].to_vec(),
+        albedo: bytes[..plane].to_vec(),
+        light_rlub: bytes[plane..plane * 2].to_vec(),
+        light_bf_mv: bytes[plane * 2..].to_vec(),
     })
 }
 
@@ -287,11 +295,8 @@ fn save_cached(kind: FlipbookKind, cell: u32, vb: &VolumetricFlipbook) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let mut out = Vec::with_capacity(8 + vb.albedo.len() * 3);
-    out.extend_from_slice(CACHE_MAGIC);
-    out.extend_from_slice(&vb.albedo);
-    out.extend_from_slice(&vb.light_rlub);
-    out.extend_from_slice(&vb.light_bf_mv);
+    let whole = [&vb.albedo[..], &vb.light_rlub, &vb.light_bf_mv].concat();
+    let out = [&CACHE_MAGIC[..], &aero_codec::lz_compress(&whole)].concat();
     let _ = std::fs::write(path, out);
 }
 

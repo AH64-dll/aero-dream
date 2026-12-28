@@ -313,7 +313,10 @@ impl Files {
         if self.busy.iter().any(|b| b == file) {
             return Err("it brings in itself".into());
         }
-        let text = std::fs::read_to_string(self.path(file)?).map_err(|e| e.to_string())?;
+        let text = std::fs::read_to_string(self.path(file)?).map_err(|e| {
+            // The system's own words are different on each one, and in the language of the computer.
+            if e.kind() == std::io::ErrorKind::NotFound { "there is no such file".into() } else { e.to_string() }
+        })?;
         let mut own = World::new();
         for table in world.tables() {
             own.define(table.schema().clone())?;
