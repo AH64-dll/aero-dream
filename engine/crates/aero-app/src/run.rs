@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 /// Runs until the window closes or somebody says `quit`. Gives the program's exit code.
 /// `prepare` adds what a certain game needs: systems, linked scripts, shapes.
 pub fn run(setup: &Setup, prepare: &dyn Fn(&mut Game) -> Result<()>) -> i32 {
+    aero_host::begin();
     let folder = match Folder::new(&setup.state, setup.guard) {
         Ok(folder) => folder,
         Err(why) => {
@@ -62,6 +63,8 @@ impl Running {
         game.add_system(Box::new(aero_groups::Groups::new(&setup.folder)));
         let film_queue: crate::scenes::FilmQueue = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         game.add_system(Box::new(crate::scenes::Scenes::new(setup.folder.clone(), film_queue.clone())));
+        game.add_system(Box::<crate::tween::Tweens>::default());
+        game.add_system(Box::<crate::music::Songs>::default());
         game.add_system(Box::new(crate::seats::Board));
         game.add_system(Box::new(crate::mover::Steer));
         game.add_system(Box::<crate::moving::Ways>::default());
@@ -86,12 +89,14 @@ impl Running {
         game.start = setup.folder.join("start.aero");
         prepare(&mut game)?;
         let modules = after.as_ref().map_or(&setup.modules, |a| &a.modules);
-        for (name, path) in modules {
-            let said = game.open_module(name, path)?;
+        for said in game.begin_modules(modules)? {
             game.log.push(said);
         }
         match after {
-            Some(After { why, save, .. }) => {
+            Some(After { why, save, stands_still, .. }) => {
+                if stands_still {
+                    game.pace = Pace::Step;
+                }
                 game.log.push(format!("WARNING {why}"));
                 if let Some(save) = save {
                     game.load(&save)?;

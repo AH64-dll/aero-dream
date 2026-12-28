@@ -491,10 +491,12 @@ impl Game {
     pub(crate) fn play(&mut self, controls: &[(u32, Controls)]) {
         self.give(controls);
         let is_shared = self.is_shared();
-        let Game { world, scripts, systems, clock, log, pool, costs, .. } = self;
+        let Game { world, scripts, systems, clock, log, pool, costs, folder, .. } = self;
         let ray = |ask: &RayAsk| nearest(systems, ask);
         let began = Instant::now();
+        folder.scripts_run(true);
         scripts.run(world, *clock, &mut Side { ray: &ray, log });
+        folder.scripts_run(false);
         costs.resize(systems.len() + 1, Cost::default());
         costs[0].add("scripts", began.elapsed().as_secs_f32() * 1e6);
         for (number, cost) in costs[1..].iter_mut().enumerate() {
@@ -516,6 +518,7 @@ impl Game {
         let mut out = self.person;
         // Mouse movement counts once, not again in every tick of a slow frame.
         self.person.look = Vec2::ZERO;
+        out.held |= std::mem::take(&mut self.person.pressed);
         if self.playing.is_some() {
             let speed = self.player_speed();
             let playing = self.playing.as_mut().expect("just looked");
@@ -641,12 +644,24 @@ impl Game {
         self.answer(reply, done);
     }
 
+    /// The modules that a game begins with, also after a crash. Gives a line for each.
+    pub fn begin_modules(&mut self, modules: &[(String, String)]) -> Result<Vec<String>> {
+        let said = modules.iter().map(|(name, path)| self.put_module(name, path)).collect::<Result<_>>()?;
+        self.folder.began(&self.paths);
+        Ok(said)
+    }
+
     /// Loads a shared object without a trial.
     pub fn open_module(&mut self, name: &str, path: &str) -> Result<String> {
+        let said = self.put_module(name, path)?;
+        self.folder.swapped(&self.paths);
+        Ok(said)
+    }
+
+    fn put_module(&mut self, name: &str, path: &str) -> Result<String> {
         let swap = self.scripts.put(&mut self.world, Module::open(name, path)?)?;
         self.paths.retain(|p| p.0 != name);
         self.paths.push((name.into(), path.into()));
-        self.folder.swapped(&self.paths);
         self.folder.invalidate();
         self.stop_recording("the code changed");
         let mut text = format!("{name} {}", if swap.is_new { "runs" } else { "swapped" });

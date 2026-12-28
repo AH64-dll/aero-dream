@@ -2,12 +2,12 @@
 # check-window.sh fast|integrated: a game in a window of a desktop that nobody sees, played with keyboard and mouse. The
 # window must show the game, W must walk, F11 fill the screen, and the button in its corner end the program.
 set -uo pipefail
-root=$(cd "$(dirname "$0")/.." && pwd); cd "$root"
+root=$(cd "$(dirname "$0")/.." && pwd); cd "$root"; . scripts/system.sh
 if [ "${AERO_HIDDEN:-}" != 1 ]; then
     command -v kwin_wayland >/dev/null || { echo "skipped: no kwin_wayland to make a hidden desktop with"; exit 0; }
     exec scripts/hidden-desktop.sh "$0" "$@"
 fi
-bin=${CARGO_TARGET_DIR:-target}/release; out=$(mktemp -d "${TMPDIR:-/tmp}/aero-window.XXXX"); bad=0
+bin=${CARGO_TARGET_DIR:-target}/release; out=$(temp window); bad=0
 fail() { echo "FAILED: $1"; bad=1; }
 cat >"$out/start.aero" <<'S'
 add sun sky hour=11
@@ -16,8 +16,8 @@ add hero place position=0,1,0 walker controls mover
 add eye place parent=hero position=0,0.7,0 camera
 add mark place position=0,2,-14 scale=6,4,1 model shape=box material color=0.9,0.05,0.05
 S
-timeout 60 "${RUN:-$bin/aero-run}" "$out" --shaders shaders --validate --gpu "${1:-fast}" >"$out/log" 2>&1 & run=$!
-for _ in {1..150}; do [ -S "$out/.aero/live" ] && break; sleep .1; done
+timeout 60 "${RUN:-$bin/aero-run}" "$out" --shaders shaders $validate --gpu "${1:-fast}" >"$out/log" 2>&1 & run=$!
+answers "$out" $run
 # Whether a pixel of a picture is like that.
 lit() { python3 -c "import sys; from PIL import Image; r, g, b = Image.open(sys.argv[1]).getpixel(($2, $3)); sys.exit(not ($4))" "$1"; }
 say() { timeout 10 "$bin/aero" live "$out" test builder -- "$1"; }

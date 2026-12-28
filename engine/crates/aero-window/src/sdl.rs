@@ -1,4 +1,4 @@
-//! Desktops without Wayland, through SDL2 if it is installed. Nothing else needs it.
+//! Desktops without Wayland, and Windows, through SDL2. On Linux it is only used if it is installed.
 use crate::system::{c_text, functions, text, Library};
 use crate::{Event, Key};
 use std::ffi::{c_char, c_void};
@@ -10,6 +10,8 @@ const WINDOW_RESIZABLE: u32 = 0x20;
 const WINDOW_VULKAN: u32 = 0x1000_0000;
 const WINDOW_HIGH_DPI: u32 = 0x2000;
 const FULLSCREEN_DESKTOP: u32 = 0x1001;
+/// The kind of events about the window itself.
+const WINDOW: u32 = 0x200;
 
 /// `SDL_Event`, a union of 56 bytes, as words.
 #[repr(C)]
@@ -37,15 +39,27 @@ functions! { Sdl {
     SDL_StopTextInput();
 } }
 
+/// Its name on this system, and what it should do there.
+#[cfg(unix)]
+pub(crate) const LIBRARY: &str = "libSDL2-2.0.so.0";
+#[cfg(unix)]
+const HINTS: [(&str, &str); 2] = [("SDL_VIDEODRIVER", "x11,wayland"), ("SDL_VIDEO_HIGHDPI_DISABLED", "0")];
+#[cfg(windows)]
+pub(crate) const LIBRARY: &str = "SDL2.dll";
+/// With scaling, a window's size is in points on every display, as it is on Linux.
+#[cfg(windows)]
+const HINTS: [(&str, &str); 2] = [("SDL_WINDOWS_DPI_AWARENESS", "permonitorv2"), ("SDL_WINDOWS_DPI_SCALING", "1")];
+
 pub struct Other {
     sdl: Sdl,
     handle: *mut c_void,
+    is_seen: bool,
 }
 
 impl Other {
     pub fn open(title: &str, size: [u32; 2]) -> Result<Other, String> {
-        let sdl = Sdl::load(&Library::open("libSDL2-2.0.so.0")?)?;
-        for (name, value) in [("SDL_VIDEODRIVER", "x11,wayland"), ("SDL_VIDEO_HIGHDPI_DISABLED", "0")] {
+        let sdl = Sdl::load(&Library::open(LIBRARY)?)?;
+        for (name, value) in HINTS {
             let (name, value) = (c_text(name)?, c_text(value)?);
             (sdl.SDL_SetHint)(name.as_ptr(), value.as_ptr());
         }
@@ -61,7 +75,7 @@ impl Other {
             (sdl.SDL_QuitSubSystem)(INIT_VIDEO);
             return Err(why);
         }
-        Ok(Other { sdl, handle })
+        Ok(Other { sdl, handle, is_seen: true })
     }
 
     pub fn extensions(&self) -> Result<Vec<String>, String> {
@@ -84,8 +98,20 @@ impl Other {
     pub fn poll(&mut self, events: &mut Vec<Event>) {
         let mut raw = RawEvent { words: [0; 8] };
         while (self.sdl.SDL_PollEvent)(&mut raw) != 0 {
+            if raw.kind() == WINDOW {
+                match raw.u8(12) {
+                    // Hidden and minimized, or shown and back again.
+                    2 | 7 => self.is_seen = false,
+                    1 | 3 | 8 | 9 => self.is_seen = true,
+                    _ => {}
+                }
+            }
             events.extend(raw.decode());
         }
+    }
+
+    pub fn is_seen(&self) -> bool {
+        self.is_seen
     }
 
     fn size(&self, ask: extern "C" fn(*mut c_void, *mut i32, *mut i32)) -> [u32; 2] {
@@ -154,7 +180,7 @@ impl RawEvent {
     fn decode(&self) -> Option<Event> {
         Some(match self.kind() {
             0x100 => Event::Close,
-            0x200 => match self.u8(12) {
+            WINDOW => match self.u8(12) {
                 5 | 6 => Event::Resized,
                 12 => Event::Focus(true),
                 13 => Event::Focus(false),

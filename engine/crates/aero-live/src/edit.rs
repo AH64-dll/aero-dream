@@ -48,6 +48,29 @@ pub fn edit(desk: &mut Desk, world: &mut World, who: &str, verb: &str, args: &[S
     Ok(said)
 }
 
+/// Runs a whole file of edits, all of it or nothing. Gives the entities that it made.
+pub fn build_all(world: &mut World, text: &str) -> Result<Vec<Entity>> {
+    let mut parts = Vec::new();
+    for command in crate::words::commands(text) {
+        let all = crate::words::words(&command);
+        let Some((verb, args)) = all.split_first() else { continue };
+        let done = if matches!(verb.as_str(), "set" | "add" | "del" | "copy" | "rename") {
+            apply(world, verb, args)
+        } else {
+            Err("only set, add, del, copy and rename can be in here".into())
+        };
+        match done {
+            Ok((more, _)) => parts.extend(more),
+            Err(why) => {
+                take_back(world, parts);
+                return Err(format!("{command}: {why}"));
+            }
+        }
+    }
+    let made = |part: &Back| if let Back::Despawn(e) = part { Some(*e) } else { None };
+    Ok(parts.iter().filter_map(made).filter(|e| world.is_alive(*e)).collect())
+}
+
 /// Does all of it or nothing.
 pub fn apply(world: &mut World, verb: &str, args: &[String]) -> Result<(Vec<Back>, String)> {
     let mut parts = Vec::new();

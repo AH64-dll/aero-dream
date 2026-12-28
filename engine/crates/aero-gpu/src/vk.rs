@@ -2702,6 +2702,7 @@ impl Default for LayerProperties {
     }
 }
 
+#[cfg(not(windows))]
 #[cfg_attr(not(feature = "rattle"), link(name = "vulkan"))]
 unsafe extern "C" {
     pub fn vkCreateInstance(create_info: *const InstanceCreateInfo, allocator: *const AllocationCallbacks, instance: *mut *mut c_void) -> i32;
@@ -2709,6 +2710,63 @@ unsafe extern "C" {
     pub fn vkEnumerateInstanceLayerProperties(property_count: *mut u32, properties: *mut LayerProperties) -> i32;
     pub fn vkEnumerateInstanceExtensionProperties(layer_name: *const c_char, property_count: *mut u32, properties: *mut ExtensionProperties) -> i32;
 }
+
+#[cfg(windows)]
+mod win_vk {
+    use super::*;
+    use std::sync::OnceLock;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LoadLibraryA(name: *const c_char) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *const c_void;
+    }
+
+    struct Loader {
+        create_instance: unsafe extern "C" fn(*const InstanceCreateInfo, *const AllocationCallbacks, *mut *mut c_void) -> i32,
+        get_instance_proc_addr: unsafe extern "C" fn(*mut c_void, *const c_char) -> *const c_void,
+        enumerate_layer_properties: unsafe extern "C" fn(*mut u32, *mut LayerProperties) -> i32,
+        enumerate_extension_properties: unsafe extern "C" fn(*const c_char, *mut u32, *mut ExtensionProperties) -> i32,
+    }
+
+    fn loader() -> &'static Loader {
+        static LOADER: OnceLock<Loader> = OnceLock::new();
+        LOADER.get_or_init(|| unsafe {
+            let lib = LoadLibraryA(c"vulkan-1.dll".as_ptr());
+            assert!(!lib.is_null(), "vulkan-1.dll not found — install a Vulkan-capable GPU driver");
+            let sym = |name: &std::ffi::CStr| {
+                let p = GetProcAddress(lib, name.as_ptr());
+                assert!(!p.is_null(), "vulkan-1.dll missing symbol {:?}", name);
+                p
+            };
+            Loader {
+                create_instance: std::mem::transmute(sym(c"vkCreateInstance")),
+                get_instance_proc_addr: std::mem::transmute(sym(c"vkGetInstanceProcAddr")),
+                enumerate_layer_properties: std::mem::transmute(sym(c"vkEnumerateInstanceLayerProperties")),
+                enumerate_extension_properties: std::mem::transmute(sym(c"vkEnumerateInstanceExtensionProperties")),
+            }
+        })
+    }
+
+    pub unsafe fn vkCreateInstance(create_info: *const InstanceCreateInfo, allocator: *const AllocationCallbacks, instance: *mut *mut c_void) -> i32 {
+        unsafe { (loader().create_instance)(create_info, allocator, instance) }
+    }
+    pub unsafe fn vkGetInstanceProcAddr(instance: *mut c_void, name: *const c_char) -> *const c_void {
+        unsafe { (loader().get_instance_proc_addr)(instance, name) }
+    }
+    pub unsafe fn vkEnumerateInstanceLayerProperties(property_count: *mut u32, properties: *mut LayerProperties) -> i32 {
+        unsafe { (loader().enumerate_layer_properties)(property_count, properties) }
+    }
+    pub unsafe fn vkEnumerateInstanceExtensionProperties(layer_name: *const c_char, property_count: *mut u32, properties: *mut ExtensionProperties) -> i32 {
+        unsafe { (loader().enumerate_extension_properties)(layer_name, property_count, properties) }
+    }
+}
+
+#[cfg(windows)]
+pub use win_vk::{
+    vkCreateInstance, vkEnumerateInstanceExtensionProperties, vkEnumerateInstanceLayerProperties,
+    vkGetInstanceProcAddr,
+};
 
 /// Commands of an instance.
 #[derive(Clone, Copy)]

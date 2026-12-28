@@ -1,4 +1,4 @@
-//! Background thread managing `aero-run`, live-link commands, incremental `changes` sync, and thumbnails.
+//! Background thread managing `aero-run`, the live link, polling, and image decoding.
 
 use crate::link_io::{ask_paged, ask_timeout, decode_thumb, locate_aero_run, locate_shaders};
 use crate::model::assets::AssetEntry;

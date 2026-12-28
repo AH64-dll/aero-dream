@@ -4,9 +4,10 @@ use crate::data::LightData;
 use crate::marks::MarkSeen;
 use crate::things::{Changes, Things, Tracks};
 use aero_math::{cos, exp, sin, Affine, Quat, Vec2, Vec3, Vec4};
-use aero_script::{row_of, rows, Camera, Component, Effect, Label, Light, Locomotion, Look, Mark, Mover, Place, Sky, Smoke, Sprite, Walker, Water};
+use aero_script::{row_of, rows, Camera, Component, Effect, Label, Light, Locomotion, Look, Mark, Mover, Place, Sky, Smoke, Sprite, TileMap2D, Tiles, Walker, Water};
 use aero_world::{Entity, World};
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone)]
@@ -22,6 +23,8 @@ pub(crate) struct Picture2d {
     pub sprite: Sprite,
     /// Its number in `Scene::pictures`.
     pub image: u32,
+    /// 1 and its number in `Scene::maps`, if it is a whole level of tiles.
+    pub map: u32,
 }
 
 pub(crate) struct EffectSeen {
@@ -51,6 +54,8 @@ pub struct Scene {
     pub(crate) marks: Vec<MarkSeen>,
     pub(crate) words: Vec<Words>,
     pub(crate) sprites: Vec<Picture2d>,
+    /// Levels of tiles, and the numbers of the texts that each was read from.
+    pub(crate) maps: Vec<([u32; 2], Rc<Tiles>)>,
     /// Names of the images that sprites use. The first is none.
     pub(crate) pictures: Vec<String>,
     pub(crate) effects: Vec<EffectSeen>,
@@ -194,12 +199,26 @@ impl Scene {
         self.pictures.clear();
         self.pictures.push(String::new());
         let mut known = BTreeMap::from([(0, 0)]);
+        let pictures = &mut self.pictures;
+        let mut number = |image: aero_world::Text| {
+            *known.entry(image.0).or_insert_with(|| {
+                pictures.push(world.texts.get(image).to_string());
+                pictures.len() as u32 - 1
+            })
+        };
         for (entity, sprite) in pairs::<Sprite>(world) {
-            let image = *known.entry(sprite.image.0).or_insert_with(|| {
-                self.pictures.push(world.texts.get(sprite.image).to_string());
-                self.pictures.len() as u32 - 1
-            });
-            self.sprites.push(Picture2d { entity, sprite, image });
+            self.sprites.push(Picture2d { entity, sprite, image: number(sprite.image), map: 0 });
+        }
+        let before = std::mem::take(&mut self.maps);
+        for (entity, map) in pairs::<TileMap2D>(world) {
+            let texts = [map.rows.0, map.letters.0];
+            // A level is large and seldom changes, so it is read once.
+            let old = before.iter().find(|m| m.0 == texts).map(|m| m.1.clone());
+            let read = || Rc::new(Tiles::read(world.texts.get(map.rows), world.texts.get(map.letters), ""));
+            self.maps.push((texts, old.unwrap_or_else(read)));
+            let size = Vec2::splat(map.tile_size);
+            let sprite = Sprite { size, tint: map.tint, sheet: map.sheet, layer: map.layer, ..Sprite::start() };
+            self.sprites.push(Picture2d { entity, sprite, image: number(map.image), map: self.maps.len() as u32 });
         }
         let words = pairs::<Label>(world).into_iter();
         self.words = words.map(|(entity, label)| Words { entity, label, text: world.texts.get(label.text).to_string() }).collect();

@@ -2,9 +2,9 @@
 # check-together.sh fast|integrated|software: two programs play one game. Houses blow up while both players walk, and
 # both must have the same game all the time. RUN= and RUN2= take other programs for the host and the guest.
 set -uo pipefail
-root=$(cd "$(dirname "$0")/.." && pwd); cd "$root"
+root=$(cd "$(dirname "$0")/.." && pwd); cd "$root"; . scripts/system.sh
 bin=${CARGO_TARGET_DIR:-$root/target}/release gpu=$1
-out=$(mktemp -d "${TMPDIR:-/tmp}/aero-together.XXXX"); port=$((20000 + RANDOM % 20000))
+out=$(temp together); port=$((20000 + RANDOM % 20000))
 cp -r fixtures/scenes/street "$out/host"; rm -rf "$out/host/.aero"
 cat >>"$out/host/start.aero" <<'S'
 add hero place position=0,1,6 walker controls mover guests model shape=box material color=0.9,0.4,0.1
@@ -14,8 +14,8 @@ S
 cp -r "$out/host" "$out/guest"
 start() { # FOLDER PROGRAM ARGUMENTS..
     local game=$1 run=$2; shift 2; mkdir -p "$game/.aero"
-    timeout 120 "$run" "$game" --hidden --no-guard --validate --size 640x360 --gpu $gpu "$@" >"$game/.aero/try.log" 2>&1 &
-    for _ in {1..150}; do [ -S "$game/.aero/live" ] && return; sleep .1; done
+    timeout 120 "$run" "$game" --hidden --no-guard $validate --size 640x360 --gpu $gpu "$@" >"$game/.aero/try.log" 2>&1 &
+    answers "$game" $! && return
     echo "FAILED: $game didn't start"
 }
 say() { local game=$1; shift; "$bin/aero" live "$out/$game" try "$1" -- "$2" 2>&1 | sed "s/^/$game: /"; }

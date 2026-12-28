@@ -5,9 +5,12 @@
 //! The game writes frames to three places by turns. Whoever reads one checks its number before and after.
 use crate::Result;
 use std::fs::{File, OpenOptions};
-use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+#[cfg_attr(unix, path = "view_file_unix.rs")]
+#[cfg_attr(windows, path = "view_file_windows.rs")]
+mod place;
 
 /// Where something is seen from. `angle` is the whole vertical one in radians. `flat` is the height in metres of a view
 /// without perspective, or 0.
@@ -118,14 +121,14 @@ pub struct Feed {
 impl Feed {
     /// In memory if this system has a folder for that, and otherwise in `folder`.
     pub fn new(folder: &Path) -> Result<Feed> {
-        let memory = Path::new("/dev/shm");
-        forget_dead(memory);
+        let memory = &*place::memory();
+        place::forget_dead(memory);
         let me = std::process::id();
         let mut why = String::new();
-        for place in [memory, folder] {
+        for near in [memory, folder] {
             for number in 0..64 {
-                let path = place.join(format!("aero-view-{me}-{number}"));
-                match OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&path) {
+                let path = near.join(format!("aero-view-{me}-{number}"));
+                match place::create(&path) {
                     Ok(file) => return Self::start(file, path),
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
                     Err(e) => {
@@ -150,13 +153,13 @@ impl Feed {
     }
 
     fn write(&self, bytes: &[u8], at: u64) -> Result<()> {
-        self.file.write_all_at(bytes, at).map_err(|e| format!("{}: {e}", self.path.display()))
+        place::write(&self.file, bytes, at).map_err(|e| format!("{}: {e}", self.path.display()))
     }
 
     /// What the viewer wants now, or `None` once it is gone.
     pub fn wish(&mut self) -> Option<Wish> {
         let mut bytes = [0u8; WISH_BYTES];
-        self.file.read_exact_at(&mut bytes, WISH).ok()?;
+        place::read(&self.file, &mut bytes, WISH).ok()?;
         if word(&bytes, 0) != self.beat {
             self.beat = word(&bytes, 0);
             self.heard = Instant::now();
@@ -199,7 +202,7 @@ impl Feed {
     /// A point of the picture, from 0 to 1, that the viewer has just asked about.
     pub fn question(&mut self) -> Option<[f32; 2]> {
         let mut bytes = [0u8; 12];
-        self.file.read_exact_at(&mut bytes, PICK).ok()?;
+        place::read(&self.file, &mut bytes, PICK).ok()?;
         let at = [f32::from_bits(word(&bytes, 1)), f32::from_bits(word(&bytes, 2))];
         if word(&bytes, 0) == self.picked {
             return None;
@@ -212,7 +215,7 @@ impl Feed {
     /// Returns `(input, look_delta)` so mouse deltas are never dropped or double-counted.
     pub fn take_input(&mut self) -> Option<(LiveInput, [f32; 2])> {
         let mut bytes = [0u8; INPUT_BYTES];
-        self.file.read_exact_at(&mut bytes, INPUT).ok()?;
+        place::read(&self.file, &mut bytes, INPUT).ok()?;
         let seq = word(&bytes, 0);
         if seq == 0 || seq == self.input_seq {
             return None;
@@ -250,17 +253,6 @@ impl Drop for Feed {
     }
 }
 
-/// Games that crashed couldn't clean up.
-fn forget_dead(folder: &Path) {
-    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        let owner = name.strip_prefix("aero-view-").and_then(|r| r.split('-').next()?.parse::<u32>().ok());
-        if owner.is_some_and(|id| !Path::new(&format!("/proc/{id}")).exists()) {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
-}
-
 /// The other end: what `view` answered is the path. Call `wish` for each picture that you show, or at least each second.
 pub struct Viewer {
     file: File,
@@ -276,7 +268,7 @@ impl Viewer {
     pub fn open(path: &Path) -> Result<Viewer> {
         let file = OpenOptions::new().read(true).write(true).open(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut head = [0u8; 8];
-        file.read_exact_at(&mut head, 0).map_err(|e| e.to_string())?;
+        place::read(&file, &mut head, 0).map_err(|e| e.to_string())?;
         if word(&head, 0) != MAGIC || word(&head, 1) != PLACES as u32 {
             return Err(format!("{} isn't a view of this version", path.display()));
         }
@@ -288,7 +280,7 @@ impl Viewer {
         let mut bytes = Vec::with_capacity(WISH_BYTES);
         put(&mut bytes, &[self.beat, wish.size[0], wish.size[1], wish.eyes.is_some() as u32]);
         wish.eyes.unwrap_or_default().put(&mut bytes);
-        self.file.write_all_at(&bytes, WISH).map_err(|e| e.to_string())
+        place::write(&self.file, &bytes, WISH).map_err(|e| e.to_string())
     }
 
     /// Sends real-time play input (walk, cumulative look delta in radians, held button bits).
@@ -303,20 +295,20 @@ impl Viewer {
             self.input_look[0].to_bits(), self.input_look[1].to_bits(),
             held,
         ]);
-        self.file.write_all_at(&bytes, INPUT).map_err(|e| e.to_string())
+        place::write(&self.file, &bytes, INPUT).map_err(|e| e.to_string())
     }
 
     /// The newest frame, if there is one that this viewer hasn't had. `into` keeps its memory.
     pub fn latest(&mut self, into: &mut Frame) -> bool {
         for _ in 0..4 {
             let mut newest = [0u8; 8];
-            if self.file.read_exact_at(&mut newest, NEWEST).is_err() || long(&newest, 0) <= self.shown {
+            if place::read(&self.file, &mut newest, NEWEST).is_err() || long(&newest, 0) <= self.shown {
                 return false;
             }
             let number = long(&newest, 0);
             let at = FIRST + ROOM * (number % PLACES);
             let mut head = [0u8; HEAD];
-            if self.file.read_exact_at(&mut head, at).is_err() || long(&head, 0) != number {
+            if place::read(&self.file, &mut head, at).is_err() || long(&head, 0) != number {
                 continue;
             }
             let size = [word(&head, 4), word(&head, 5)];
@@ -324,10 +316,10 @@ impl Viewer {
                 return false;
             }
             into.pixels.resize(size[0] as usize * size[1] as usize * 4, 0);
-            let read = self.file.read_exact_at(&mut into.pixels, at + HEAD as u64).is_ok();
+            let read = place::read(&self.file, &mut into.pixels, at + HEAD as u64).is_ok();
             // Written over meanwhile?
             let mut again = [0u8; 8];
-            if !read || self.file.read_exact_at(&mut again, at).is_err() || long(&again, 0) != number {
+            if !read || place::read(&self.file, &mut again, at).is_err() || long(&again, 0) != number {
                 continue;
             }
             (into.number, into.tick, into.size) = (number, long(&head, 2), size);
@@ -343,14 +335,14 @@ impl Viewer {
         self.asked = self.asked.wrapping_add(1).max(1);
         let mut bytes = Vec::new();
         put(&mut bytes, &[x.to_bits(), y.to_bits()]);
-        self.file.write_all_at(&bytes, PICK + 4).map_err(|e| e.to_string())?;
-        self.file.write_all_at(&self.asked.to_le_bytes(), PICK).map_err(|e| e.to_string())
+        place::write(&self.file, &bytes, PICK + 4).map_err(|e| e.to_string())?;
+        place::write(&self.file, &self.asked.to_le_bytes(), PICK).map_err(|e| e.to_string())
     }
 
     /// `None` while there is no answer to the last question. An empty name is the sky.
     pub fn picked(&self) -> Option<String> {
         let mut bytes = [0u8; 208];
-        self.file.read_exact_at(&mut bytes, PICKED).ok()?;
+        place::read(&self.file, &mut bytes, PICKED).ok()?;
         if self.asked == 0 || word(&bytes, 0) != self.asked {
             return None;
         }
@@ -362,7 +354,7 @@ impl Viewer {
     /// sent only now and then.
     pub fn is_alive(&mut self) -> bool {
         let mut bytes = [0u8; 8];
-        let now = if self.file.read_exact_at(&mut bytes, GAME_BEAT).is_ok() { long(&bytes, 0) } else { self.game.0 };
+        let now = if place::read(&self.file, &mut bytes, GAME_BEAT).is_ok() { long(&bytes, 0) } else { self.game.0 };
         if now != self.game.0 {
             self.game = (now, Instant::now());
         }

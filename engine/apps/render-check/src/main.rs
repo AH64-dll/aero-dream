@@ -87,6 +87,7 @@ fn write(folder: &str, name: &str, picture: &Picture) -> Result<()> {
 
 fn check(args: &[String]) -> Result<()> {
     let folder = args.first().ok_or("write: render-check FOLDER")?;
+    std::fs::create_dir_all(folder).map_err(|e| format!("{folder}: {e}"))?;
     let prefer = match args.get(1).map(String::as_str) {
         Some("integrated") => Prefer::Integrated,
         Some("software") => Prefer::Software,

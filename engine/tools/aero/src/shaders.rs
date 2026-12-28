@@ -16,13 +16,10 @@ fn discover(root: &Path, folder: &Path, files: &mut BTreeMap<String, String>) ->
             discover(root, &path, files)?;
         }
         if path.is_file() && path.extension().is_some_and(|ext| ext == "glsl") {
-            let name = path
-                .strip_prefix(root)
-                .map_err(|e| e.to_string())?
-                .to_str()
-                .ok_or("invalid shader path")?;
+            // Includes and stamps name shaders with slashes on every system.
+            let name = crate::code::slashes(path.strip_prefix(root).map_err(|e| e.to_string())?);
             let source = fs::read_to_string(&path).map_err(|e| format!("{name}: {e}"))?;
-            files.insert(name.into(), source);
+            files.insert(name, source);
         }
     }
     Ok(())

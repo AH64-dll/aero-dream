@@ -1,5 +1,6 @@
 //! The desktop: a window and what a person does with keyboard, mouse and pads. Everything is asked of the system
-//! directly; no library has to be there when the program is built.
+//! directly; no library has to be there when the program is built. Windows goes through `SDL2.dll`, which lies
+//! beside the program.
 //!
 //! ```no_run
 //! let mut window = aero_window::Window::open("Game", 1280, 720).unwrap();
@@ -10,11 +11,15 @@
 //! ```
 mod events;
 mod keys;
+#[cfg_attr(windows, path = "pads_windows.rs")]
 mod pads;
+#[cfg(unix)]
 mod protocols;
 mod sdl;
 mod system;
+#[cfg(unix)]
 mod typing;
+#[cfg(unix)]
 mod wayland;
 mod window;
 

@@ -51,6 +51,14 @@ fn players(bits: u32) -> impl Iterator<Item = u32> {
 }
 
 /// A number that nobody can guess, or at least not easily.
+#[cfg(windows)]
+fn dice() -> u64 {
+    // Each has a key of its own, which begins with random numbers of the system.
+    std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), std::process::id())
+}
+
+/// A number that nobody can guess, or at least not easily.
+#[cfg(unix)]
 fn dice() -> u64 {
     let mut bytes = [0u8; 8];
     let read = std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut bytes));

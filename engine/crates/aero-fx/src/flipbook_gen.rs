@@ -254,9 +254,12 @@ fn motion_vec_at(kind: FlipbookKind, dx: f32, dy: f32, t: f32) -> (f32, f32) {
 }
 
 fn cache_path(kind: FlipbookKind, cell: u32) -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
+    let set = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let base = if cfg!(windows) {
+        set("LOCALAPPDATA")?
+    } else {
+        set("XDG_CACHE_HOME").or_else(|| set("HOME").map(|h| h.join(".cache")))?
+    };
     Some(base.join("aero").join(format!("fx_vol_{}_{}.bin", kind.index(), cell)))
 }
 

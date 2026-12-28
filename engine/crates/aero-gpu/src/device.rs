@@ -51,6 +51,7 @@ pub struct Gpu {
     pub has_ray_query: bool,
     /// A graphics card of its own, not a small chip beside the processor.
     pub is_fast: bool,
+    pub has_mesh_shader: bool,
     /// Nanoseconds for one step of a GPU timestamp.
     pub(crate) tick: f32,
 }
@@ -58,7 +59,7 @@ pub struct Gpu {
 // Every use goes through `&mut self` or only reads, and Vulkan allows that from any thread.
 unsafe impl Send for Gpu {}
 
-const REQUIRED: [&str; 1] = ["VK_EXT_mesh_shader"];
+const MESH_SHADER: &str = "VK_EXT_mesh_shader";
 const RAYS: [&str; 3] = ["VK_KHR_acceleration_structure", "VK_KHR_ray_query", "VK_KHR_deferred_host_operations"];
 const VALIDATION: &str = "VK_LAYER_KHRONOS_validation";
 
@@ -142,6 +143,7 @@ struct Candidate {
     family: u32,
     rays: bool,
     is_fast: bool,
+    mesh_shader: bool,
     tick: f32,
     score: i32,
 }
@@ -155,9 +157,7 @@ fn consider(it: &InstanceTable, physical: *mut c_void, prefer: Prefer) -> std::r
         return Err(format!("{name} has no Vulkan 1.3"));
     }
     let has = extensions(it, physical);
-    if let Some(missing) = REQUIRED.iter().find(|r| !has.iter().any(|h| h == *r)) {
-        return Err(format!("{name} lacks {missing}"));
-    }
+    let mesh_shader = has.iter().any(|h| h == MESH_SHADER);
     let mut count = 0u32;
     (it.get_physical_device_queue_family_properties)(physical, &mut count, null_mut());
     let mut families = vec![vk::QueueFamilyProperties::default(); count as usize];
@@ -177,7 +177,8 @@ fn consider(it: &InstanceTable, physical: *mut c_void, prefer: Prefer) -> std::r
             Prefer::Software => 1,
         };
     let rays = RAYS.iter().all(|r| has.iter().any(|h| h == r));
-    Ok(Candidate { physical, name, family, rays, is_fast: kind == Prefer::Fast, tick: p.limits.timestamp_period, score })
+    let is_fast = kind == Prefer::Fast;
+    Ok(Candidate { physical, name, family, rays, is_fast, mesh_shader, tick: p.limits.timestamp_period, score })
 }
 
 impl Gpu {
@@ -270,6 +271,7 @@ impl Gpu {
             name: best.name,
             has_ray_query: best.rays,
             is_fast: best.is_fast,
+            has_mesh_shader: best.mesh_shader,
             tick: best.tick,
         };
         gpu.start_frames()?;
@@ -288,8 +290,11 @@ impl Gpu {
 }
 
 fn create_device(it: &InstanceTable, best: &Candidate, window: bool) -> Result<*mut c_void> {
-    let mut names: Vec<String> = REQUIRED.iter().map(|s| s.to_string()).collect();
+    let mut names: Vec<String> = Vec::new();
     let has = extensions(it, best.physical);
+    if best.mesh_shader {
+        names.push(MESH_SHADER.into());
+    }
     if window {
         names.push("VK_KHR_swapchain".into());
     }
@@ -300,6 +305,21 @@ fn create_device(it: &InstanceTable, best: &Candidate, window: bool) -> Result<*
         names.extend(RAYS.iter().map(|s| s.to_string()));
     }
     let names = Names::new(&names)?;
+    let mut avail13 = vk::PhysicalDeviceVulkan13Features::default();
+    let mut avail12 = vk::PhysicalDeviceVulkan12Features {
+        next: &mut avail13 as *mut _ as *mut c_void,
+        ..Default::default()
+    };
+    let mut avail11 = vk::PhysicalDeviceVulkan11Features {
+        next: &mut avail12 as *mut _ as *mut c_void,
+        ..Default::default()
+    };
+    let mut avail = vk::PhysicalDeviceFeatures2 {
+        next: &mut avail11 as *mut _ as *mut c_void,
+        ..Default::default()
+    };
+    (it.get_physical_device_features2)(best.physical, &mut avail);
+
     let mut rays = vk::PhysicalDeviceRayQueryFeaturesKHR { ray_query: 1, ..Default::default() };
     let mut structures = vk::PhysicalDeviceAccelerationStructureFeaturesKHR {
         next: &mut rays as *mut _ as *mut c_void,
@@ -309,22 +329,23 @@ fn create_device(it: &InstanceTable, best: &Candidate, window: bool) -> Result<*
     };
     let after = if best.rays { &mut structures as *mut _ as *mut c_void } else { null_mut() };
     let mut mesh = vk::PhysicalDeviceMeshShaderFeaturesEXT { next: after, task_shader: 1, mesh_shader: 1, ..Default::default() };
+    let v13_next = if best.mesh_shader { &mut mesh as *mut _ as *mut c_void } else { after };
     let mut v13 = vk::PhysicalDeviceVulkan13Features {
-        next: &mut mesh as *mut _ as *mut c_void,
+        next: v13_next,
         synchronization2: 1,
         dynamic_rendering: 1,
-        maintenance4: 1,
-        subgroup_size_control: 1,
-        compute_full_subgroups: 1,
-        shader_demote_to_helper_invocation: 1,
+        maintenance4: avail13.maintenance4,
+        subgroup_size_control: avail13.subgroup_size_control,
+        compute_full_subgroups: avail13.compute_full_subgroups,
+        shader_demote_to_helper_invocation: avail13.shader_demote_to_helper_invocation,
         ..Default::default()
     };
     let mut v12 = vk::PhysicalDeviceVulkan12Features {
         next: &mut v13 as *mut _ as *mut c_void,
-        draw_indirect_count: 1,
-        storage_buffer8_bit_access: 1,
-        shader_int8: 1,
-        shader_float16: 1,
+        draw_indirect_count: avail12.draw_indirect_count,
+        storage_buffer8_bit_access: avail12.storage_buffer8_bit_access,
+        shader_int8: avail12.shader_int8,
+        shader_float16: avail12.shader_float16,
         descriptor_indexing: 1,
         shader_sampled_image_array_non_uniform_indexing: 1,
         shader_uniform_buffer_array_non_uniform_indexing: 1,
@@ -335,19 +356,19 @@ fn create_device(it: &InstanceTable, best: &Candidate, window: bool) -> Result<*
         descriptor_binding_update_unused_while_pending: 1,
         descriptor_binding_partially_bound: 1,
         runtime_descriptor_array: 1,
-        sampler_filter_minmax: 1,
+        sampler_filter_minmax: avail12.sampler_filter_minmax,
         scalar_block_layout: 1,
         host_query_reset: 1,
         timeline_semaphore: 1,
         buffer_device_address: 1,
-        vulkan_memory_model: 1,
-        vulkan_memory_model_device_scope: 1,
+        vulkan_memory_model: avail12.vulkan_memory_model,
+        vulkan_memory_model_device_scope: avail12.vulkan_memory_model_device_scope,
         ..Default::default()
     };
     let mut v11 = vk::PhysicalDeviceVulkan11Features {
         next: &mut v12 as *mut _ as *mut c_void,
-        storage_buffer16_bit_access: 1,
-        shader_draw_parameters: 1,
+        storage_buffer16_bit_access: avail11.storage_buffer16_bit_access,
+        shader_draw_parameters: avail11.shader_draw_parameters,
         ..Default::default()
     };
     let features = vk::PhysicalDeviceFeatures2 {

@@ -41,7 +41,7 @@ pub struct Setup {
 }
 
 pub const USAGE: &str = "aero-run FOLDER [--hidden] [--size 1280x720] [--gpu fast|integrated|software] \
-[--module NAME=FILE.so] [--shaders FOLDER] [--scale 0.5] [--spare] [--no-vsync] [--no-rays] [--mute] [--no-guard] [--validate] [--live] \
+[--module NAME=FILE] [--shaders FOLDER] [--scale 0.5] [--spare] [--no-vsync] [--no-rays] [--mute] [--no-guard] [--validate] [--live] \
 [--host PORT] [--join ADDRESS|any] [--lag MILLISECONDS]
 FOLDER/start.aero holds the commands that build the first world.";
 
@@ -112,7 +112,7 @@ impl Setup {
                 }
                 "--module" => {
                     let module = value()?;
-                    let (name, path) = module.split_once('=').ok_or("write: --module NAME=FILE.so")?;
+                    let (name, path) = module.split_once('=').ok_or("write: --module NAME=FILE")?;
                     out.modules.push((name.into(), path.into()));
                 }
                 other if other.starts_with('-') || !out.folder.as_os_str().is_empty() => {
@@ -157,12 +157,17 @@ impl Setup {
 fn finished() -> Option<(PathBuf, String)> {
     let exe = std::env::current_exe().ok()?;
     let folder = exe.parent()?.join("data");
-    folder.join("start.aero").is_file().then(|| (folder, exe.file_name().map_or("game".into(), |n| n.to_string_lossy().to_string())))
+    let name = exe.file_name().map_or("game".into(), |n| n.to_string_lossy().to_string());
+    let name = name.strip_suffix(std::env::consts::EXE_SUFFIX).unwrap_or(&name).to_string();
+    folder.join("start.aero").is_file().then_some((folder, name))
 }
 
 /// Where a finished game keeps what belongs to its player.
 fn own_place(name: &str) -> Result<PathBuf> {
     let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if cfg!(windows) {
+        return Ok(set("LOCALAPPDATA").ok_or("LOCALAPPDATA doesn't say where to keep saved games")?.join(name));
+    }
     let shared = set("XDG_DATA_HOME").or_else(|| Some(set("HOME")?.join(".local/share")));
     Ok(shared.ok_or("neither HOME nor XDG_DATA_HOME says where to keep saved games")?.join(name))
 }
@@ -170,7 +175,7 @@ fn own_place(name: &str) -> Result<PathBuf> {
 /// What `aero` built last. The names hold the time.
 fn newest_code(folder: &Path) -> Option<String> {
     let files = std::fs::read_dir(folder.join(".aero/code")).ok()?.flatten().map(|e| e.path());
-    let newest = files.filter(|p| p.extension().is_some_and(|e| e == "so")).max()?;
+    let newest = files.filter(|p| p.extension().is_some_and(|e| e == std::env::consts::DLL_EXTENSION)).max()?;
     Some(std::fs::canonicalize(newest).ok()?.to_string_lossy().to_string())
 }
 
@@ -188,6 +193,7 @@ fn above_program(what: &str) -> Option<PathBuf> {
     None
 }
 
+#[cfg(unix)]
 unsafe extern "C" {
     /// Rattle's library has no `set_var`.
     fn setenv(name: *const u8, value: *const u8, replace: i32) -> i32;
@@ -197,8 +203,12 @@ unsafe extern "C" {
 fn find_validation() {
     if std::env::var_os("VK_ADD_LAYER_PATH").is_none() && std::env::var_os("VK_LAYER_PATH").is_none() {
         if let Some(path) = above_program(".aero/borrowed/usr/share/vulkan/explicit_layer.d") {
+            #[cfg(windows)]
+            std::env::set_var("VK_ADD_LAYER_PATH", path);
+            #[cfg(unix)]
             let path = format!("{}\0", path.display());
             // SAFETY: both end in a zero and are copied. No other thread runs yet.
+            #[cfg(unix)]
             unsafe { setenv(c"VK_ADD_LAYER_PATH".as_ptr().cast(), path.as_ptr().cast(), 1) };
         }
     }

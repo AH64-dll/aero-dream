@@ -12,6 +12,8 @@ type Copy = unsafe extern "C" fn(u32, *mut u8, usize);
 #[derive(Clone)]
 pub struct Module {
     pub name: String,
+    /// Where it was loaded from. Linked code has none.
+    pub(crate) path: Option<String>,
     pub(crate) schemas: Vec<Schema>,
     pub(crate) systems: Vec<String>,
     pub(crate) run: Run,
@@ -25,7 +27,7 @@ impl Module {
     pub fn linked(name: &str, description: &[u8], systems: &str, run: Run) -> Result<Self> {
         let schemas = World::load_schemas(description)?;
         let systems = systems.split_whitespace().map(str::to_string).collect();
-        Ok(Self { name: name.into(), schemas, systems, run })
+        Ok(Self { name: name.into(), path: None, schemas, systems, run })
     }
 
     /// A shared object, made with the crate's feature `module`. Each build must have a new path.
@@ -49,7 +51,7 @@ impl Module {
             Ok(bytes)
         };
         let systems = String::from_utf8(part(2)?).map_err(|_| format!("{name} has broken system names"))?;
-        Self::linked(name, &part(1)?, &systems, run)
+        Ok(Self { path: Some(path.into()), ..Self::linked(name, &part(1)?, &systems, run)? })
     }
 
     pub fn systems(&self) -> &[String] {

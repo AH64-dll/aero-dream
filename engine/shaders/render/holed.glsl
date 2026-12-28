@@ -2,10 +2,18 @@
 #include "render/frame.glsl"
 layout(push_constant, scalar) uniform Push { Frame frame; uint64_t list; uint view; } push;
 #ifndef ONLY_DEPTH
+#ifdef MESH_SHADER
 layout(location = 0) perprimitiveEXT flat in uvec2 owner;
+#else
+layout(location = 0) flat in uvec2 owner;
+#endif
 layout(location = 0) out uvec2 result;
 #endif
+#ifdef MESH_SHADER
 layout(location = 1) perprimitiveEXT flat in uint material;
+#else
+layout(location = 1) flat in uint material;
+#endif
 layout(location = 2) in vec3 uv_alpha;
 
 void main() {

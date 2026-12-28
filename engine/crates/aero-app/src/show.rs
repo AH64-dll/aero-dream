@@ -289,7 +289,10 @@ impl Show {
         let path = self.next_path(folder);
         std::fs::write(&path, png).map_err(|e| format!("{}: {e}", path.display()))?;
         // Whoever looks at the picture should know what is missing in it.
-        let mut said = format!("{} {}x{height}", path.display(), shot.width);
+        // With slashes on every system, so that agents and shells take it as it is.
+        let path = path.display().to_string();
+        let path = if cfg!(windows) { path.replace('\\', "/") } else { path };
+        let mut said = format!("{path} {}x{height}", shot.width);
         for trouble in self.renderer.troubles.iter().take(4) {
             said += &format!("\nnot shown as asked: {trouble}");
         }
@@ -330,7 +333,11 @@ fn follow(mean: &mut f32, start: Instant) {
 }
 
 fn cache_file(gpu: &str) -> Option<std::path::PathBuf> {
-    let own = std::env::var("XDG_CACHE_HOME").or_else(|_| std::env::var("HOME").map(|h| format!("{h}/.cache"))).ok()?;
+    let own = if cfg!(windows) {
+        std::env::var("LOCALAPPDATA").ok()?
+    } else {
+        std::env::var("XDG_CACHE_HOME").or_else(|_| std::env::var("HOME").map(|h| format!("{h}/.cache"))).ok()?
+    };
     let name: String = gpu.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     Some(std::path::Path::new(&own).join("aero").join(format!("{name}.pipelines")))
 }

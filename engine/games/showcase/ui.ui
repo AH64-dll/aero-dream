@@ -1,0 +1,8 @@
+screen title
+  column anchor=center gap=12
+    text "Aero Dream مرحبا بالعالم" size=48 bold=1 align=center
+    button "Play" does="go play"
+    button "Leave" does=quit variant=secondary
+
+screen play
+  key escape does="go title"

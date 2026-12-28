@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Run from engine/ with the release client and app built.
+# Run from engine/ with the release client and app built. On Windows, in Git Bash.
 set -euo pipefail
+. scripts/system.sh
 bin=${CARGO_TARGET_DIR:-target}/release
-dir=$(mktemp -d)
+dir=$(temp animation)
 echo "Animation captures and validation log in $dir"
 cp fixtures/lamp/* "$dir/"
 # Give the temporary model a second named clip sharing the same keys.
@@ -23,20 +24,17 @@ chunk += b' ' * (-len(chunk) % 4)
 body = struct.pack('<I', len(chunk)) + b'JSON' + chunk + data[end:]
 path.write_bytes(data[:8] + struct.pack('<I', len(body) + 12) + body)
 GLB
-"$bin/aero-run" "$dir" --hidden --no-guard --validate --gpu "${1:-fast}" >"$dir/log" 2>&1 &
+"$bin/aero-run" "$dir" --hidden --no-guard $validate --gpu "${1:-fast}" >"$dir/log" 2>&1 &
 pid=$!
 cleanup() {
     if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; fi
     cat "$dir/log"
 }
 trap cleanup EXIT
-for i in {1..200}; do
-    test -S "$dir/.aero/live" && break
-    kill -0 "$pid"
-    sleep .05
-done
+answers "$dir" "$pid"
 live() { timeout 20 "$bin/aero" live "$dir" test builder -- "$1"; }
 shot() { timeout 20 "$bin/aero" live "$dir" viewer player -- 'shot 640'; }
+same() { python3 scripts/same-picture.py "$1" "$2"; }
 expect() {
     local got
     got=$(live "$1")

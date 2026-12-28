@@ -128,15 +128,28 @@ impl Folder {
     }
 }
 
+#[cfg(unix)]
 unsafe extern "C" {
     fn localtime_r(seconds: *const i64, out: *mut [i64; 8]) -> *mut [i64; 8];
+}
+#[cfg(windows)]
+unsafe extern "C" {
+    fn _localtime64_s(out: *mut [i64; 8], seconds: *const i64) -> i32;
+}
+
+/// Fills `out` with a `struct tm`, which begins with the same six numbers of 32 bits everywhere.
+fn local(seconds: i64, out: &mut [i64; 8]) -> bool {
+    // SAFETY: `struct tm` has 56 bytes on 64-bit Linux and 36 on Windows, and both pointers are good for the whole call.
+    #[cfg(unix)]
+    return !unsafe { localtime_r(&seconds, out) }.is_null();
+    #[cfg(windows)]
+    return unsafe { _localtime64_s(out, &seconds) } == 0;
 }
 
 /// Such as 2026-12-26 04:20, where the computer stands.
 fn day(seconds: u64) -> String {
     let mut out = [0i64; 8];
-    // SAFETY: `struct tm` has 56 bytes on 64-bit Linux, and both pointers are good for the whole call.
-    if seconds == 0 || unsafe { localtime_r(&(seconds as i64), &mut out) }.is_null() {
+    if seconds == 0 || !local(seconds as i64, &mut out) {
         return String::new();
     }
     let part = |i: usize| (out[i / 2] >> (32 * (i % 2))) as i32;

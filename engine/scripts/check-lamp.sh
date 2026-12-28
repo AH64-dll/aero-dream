@@ -1,22 +1,19 @@
 #!/usr/bin/env bash
-# From engine/, after building aero and aero-run in release mode.
+# From engine/, after building aero and aero-run in release mode. On Windows, in Git Bash.
 set -euo pipefail
+. scripts/system.sh
 bin=${CARGO_TARGET_DIR:-target}/release
-dir=$(mktemp -d)
+dir=$(temp lamp)
 echo "Scratch captures and validation log in $dir"
 cp fixtures/lamp/* "$dir/"
-"$bin/aero-run" "$dir" --hidden --no-guard --validate --gpu "${1:-fast}" >"$dir/log" 2>&1 &
+"$bin/aero-run" "$dir" --hidden --no-guard $validate --gpu "${1:-fast}" >"$dir/log" 2>&1 &
 pid=$!
 cleanup() {
     if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; fi
     cat "$dir/log"
 }
 trap cleanup EXIT
-for i in {1..200}; do
-    test -S "$dir/.aero/live" && break
-    kill -0 "$pid"
-    sleep .05
-done
+answers "$dir" "$pid"
 live() { timeout 20 "$bin/aero" live "$dir" test "$1" -- "$2"; }
 live player 'play jump' | grep 'lamp ahead'
 live player 'shot 640'
@@ -36,6 +33,7 @@ live builder 'set tiles.material.image=signal-lamp.glb'
 live player 'shot 640' | grep 'signal-lamp.glb'
 live builder 'set tiles.material.image=garden-stack.png'
 live player 'shot 640'
+if cmp -s "$dir/.aero/shot-4.png" "$dir/.aero/shot-5.png"; then exit 1; fi
 live builder 'quit'
 wait "$pid"
 pid=

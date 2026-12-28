@@ -13,6 +13,7 @@ pub mod play;
 pub mod rooms;
 pub mod seats;
 pub mod slots;
+pub mod stage;
 
 pub use ground::*;
 pub use groups::*;
@@ -24,6 +25,7 @@ pub use play::*;
 pub use rooms::*;
 pub use seats::*;
 pub use slots::*;
+pub use stage::*;
 
 component! {
     /// Where it is, in its parent's space if it has a parent.
@@ -58,7 +60,8 @@ component! {
         metal: f32 = 0.0, 0.0..=1.0;
         /// How much light it lets through, as glass does. Its colour tints what is seen through it, and roughness frosts it.
         clear: f32 = 0.0, 0.0..=1.0;
-        /// An image asset. Empty for none.
+        /// An image asset, or a recipe for one: `oak planks=6 wear=0.3`, `old brick | moss 0.4`,
+        /// `mix granite moss by height | wet 0.3`. It comes with bumps and roughness. Empty for none.
         image: Text = Text(0);
         /// Procedural `aero-paint` look name or recipe (e.g. `oak planks=4 wear=0.3`). Empty for none.
         look: Text = Text(0);
@@ -99,6 +102,8 @@ component! {
         exposure: f32 = 0.0, -10.0..=10.0;
         /// Metres to what is sharp. 0 keeps everything sharp.
         focus: f32 = 0.0, 0.0..=10000.0;
+        /// How wide the lens is open, in metres: how much things blur before and behind the focus. An eye has 0.004.
+        lens: f32 = 0.03, 0.0..=1.0;
         rank: i32 = 0;
         /// How soft things get that are out of focus. 1 is a usual portrait lens.
         soft: f32 = 1.0, 0.0..=10.0;
@@ -302,6 +307,9 @@ component! {
         screen: u32 = 0, 0.0..=1.0;
         /// 0 starts at the place, 0.5 is centred on it, 1 ends there.
         align: f32 = 0.5, 0.0..=1.0;
+        /// A .ttf or .otf file of the game. Empty is the engine's own. Letters that it lacks, such as Arabic ones, come
+        /// from the game's other fonts, or else from the computer's.
+        font: Text = Text(0);
     }
 
     /// A flat picture, for 2D games and signs.
@@ -455,8 +463,9 @@ component! {
         even: f32 = 0.0, 0.0..=1.0;
         /// Pictures per second to aim for. Slow GPUs draw fewer pixels to reach it. 0 always draws all of them.
         rate: f32 = 60.0, 0.0..=1000.0;
-        /// Game time against real time.
-        pace: f32 = 1.0, 0.0..=4.0;
+        /// Game time against real time, for slow motion and hits that stop. Scripts slow down with it, so they
+        /// couldn't end a pace of 0: a menu that pauses the game stops its things instead.
+        pace: f32 = 1.0, 0.02..=4.0;
     }
 }
 
@@ -635,6 +644,8 @@ pub fn engine_components() -> Vec<crate::parts::Needed> {
         Needed::of::<Tempo>(),
         Needed::of::<Save>(),
         Needed::of::<Lasting>(),
+        Needed::of::<Tween>(),
+        Needed::of::<Music>(),
     ]
 }
 

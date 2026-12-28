@@ -20,11 +20,12 @@ mod tests;
 mod words;
 
 pub use desk::{Call, Desk, Reply, Role};
+pub use edit::build_all;
 pub use expect::Expectation;
 pub use find::{entities, where_is};
-pub use words::{quotes, ticks};
+pub use words::{commands, quotes, ticks, words};
 pub use play::{Ears, Ended, Pilot, Seen};
-pub use server::{ask, ask_within, Server};
+pub use server::{ask, ask_within, connect, Server, Stream};
 
 use aero_world::World;
 

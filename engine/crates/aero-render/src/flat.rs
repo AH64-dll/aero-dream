@@ -242,23 +242,43 @@ pub(crate) fn collect(
             (place.rotation * Vec3::X, place.rotation * Vec3::Y, 0)
         };
         let (across, down) = (right * x, up * -y);
-        let corner = place.position - across * 0.5 - down * 0.5;
         let (columns, rows) = (s.sheet.x.max(1.0).floor(), s.sheet.y.max(1.0).floor());
-        let frame = s.frame % (columns * rows) as u32;
-        let (column, row) = ((frame % columns as u32) as f32, (frame / columns as u32) as f32);
         // Small pictures are pixel art: their pixels stay sharp.
         let sharp = image.size[0] as f32 / columns <= 128.0 && image.size[1] as f32 / rows <= 128.0;
-        out.push(Flat {
-            corner,
-            across,
-            down,
-            image: image.texture,
-            how: how | if sharp { SHARP } else { 0 } | if s.lit != 0 && how == 0 { LIT } else { 0 },
-            soft: 0.0,
-            uv: Vec4::new(column / columns, row / rows, (column + 1.0) / columns, (row + 1.0) / rows),
-            color: s.tint,
-            edge: Vec4::ZERO,
-        });
+        let one_flat = |corner: Vec3, frame: u32| {
+            let frame = frame % (columns * rows) as u32;
+            let (column, row) = ((frame % columns as u32) as f32, (frame / columns as u32) as f32);
+            Flat {
+                corner,
+                across,
+                down,
+                image: image.texture,
+                how: how | if sharp { SHARP } else { 0 } | if s.lit != 0 && how == 0 { LIT } else { 0 },
+                soft: 0.0,
+                uv: Vec4::new(column / columns, row / rows, (column + 1.0) / columns, (row + 1.0) / rows),
+                color: s.tint,
+                edge: Vec4::ZERO,
+            }
+        };
+        if let Some((_, tiles)) = (one.map as usize).checked_sub(1).and_then(|i| scene.maps.get(i)) {
+            // The place is the lower left corner. Tiles that a flat camera can't see are left out.
+            let reach = (eye.camera.flat > 0.0).then(|| eye.camera.flat * (1.0 + wide) + (across.length() + down.length()));
+            for (i, cell) in tiles.cells.iter().enumerate().filter(|c| *c.1 > 0) {
+                let (column, row) = ((i % tiles.width) as f32, (i / tiles.width) as f32);
+                let corner = place.position + across * column - down * (row + 1.0);
+                let away = corner - from;
+                if reach.is_some_and(|r| (away - forward * away.dot(forward)).length_squared() > r * r) {
+                    continue;
+                }
+                out.push(one_flat(corner, *cell as u32 - 1));
+            }
+            let (w, h) = (tiles.width as f32, tiles.height as f32);
+            let corner = place.position - down * h;
+            patches.push((one.entity, Patch { corner, across: across * w, down: down * h, how, ..Default::default() }));
+            return;
+        }
+        let corner = place.position - across * 0.5 - down * 0.5;
+        out.push(one_flat(corner, s.frame));
         // What is on the screen is told as words, not as things.
         if how == 0 {
             patches.push((one.entity, Patch { corner, across, down, how, ..Default::default() }));

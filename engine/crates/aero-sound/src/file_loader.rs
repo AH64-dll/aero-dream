@@ -141,8 +141,14 @@ impl AsyncAudioLoader {
     }
 
     fn resolve_path(&self, name: &str) -> PathBuf {
-        let p = Path::new(name);
-        if p.is_absolute() { p.to_path_buf() } else { self.root.join(p) }
+        // Only from the game's folder, or a level from somebody else could read any file.
+        let is_inside = Path::new(name).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+        if !is_inside {
+            return PathBuf::new();
+        }
+        let ends = ["", ".ogg", ".wav"];
+        let all = ends.iter().flat_map(|end| ["", "sounds/", "music/"].map(|f| self.root.join(format!("{f}{name}{end}"))));
+        all.into_iter().find(|p| p.is_file()).unwrap_or_else(|| self.root.join(name))
     }
 
     /// Requests an asynchronous load if not already pending or known missing.

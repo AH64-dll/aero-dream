@@ -30,6 +30,19 @@ movement with both modules, then removed the field and checked the original rows
 Panic, timeout, non-finite output, invalid memory access and a non-module were refused
 without changing the live world hash.
 
+## Crash loops and endless loops
+
+The game marks in the shared memory when its scripts begin and end a tick. If one tick's scripts take more than
+10 s, the supervisor ends the game and recovers it like after a crash. Loading and drawing aren't measured.
+Use `--no-guard` with a debugger.
+
+A world that crashes the only code there is would crash again after each recovery. After three crashes in 30 s
+the game comes back with `pace step`: time stands still, commands work, and the log says how to go on. It closes
+after ten. The code that a game begins or recovers with doesn't count as a swap. Before, a second crash brought
+the broken code back, and two modules could come back as one.
+
+`python scripts/check-game.py` plays all of it in games/chase: 19 s.
+
 ## Recovery scope
 
 The guard owns a Linux memfd inherited across fork. The game publishes a snapshot

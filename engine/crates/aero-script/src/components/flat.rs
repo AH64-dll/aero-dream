@@ -1,7 +1,7 @@
 //! Flat worlds.
 use crate::component;
 use aero_math::*;
-use aero_world::Entity;
+use aero_world::{Entity, Text};
 
 component! {
     /// Marks a world as flat (2D XY). Put on entity `"sky"` (or any entity) to activate `aero-mech2d`.
@@ -18,13 +18,26 @@ component! {
         half_width: f32 = 2.0, 0.05..=1000.0;
     }
 
-    /// Tile grid collider built as smooth ghost-vertex `Shape2D::chain` contours.
-    /// Supply solid bits via `Mechanics2D::set_tile_map`.
+    /// A level made of squares. The place is its lower left corner. Solid tiles hold bodies and walkers of a flat world,
+    /// without edges between them that something could trip over.
     pub struct TileMap2D("tile_map2d") {
-        width: u32 = 16, 1.0..=256.0;
-        height: u32 = 16, 1.0..=256.0;
+        /// The rows from the top to the bottom, with | between them: "......|..==..|######". A dot is empty.
+        /// At most 256 rows of 256.
+        rows: Text = Text(0);
+        /// Which letter is which picture of the sheet: with "#=", # is the first and = the second.
+        letters: Text = Text(0);
+        /// Letters that are only seen, such as grass and clouds. All others are solid.
+        open: Text = Text(0);
+        /// An image asset with all tiles. Empty draws plain squares.
+        image: Text = Text(0);
+        /// Columns and rows of the image.
+        sheet: Vec2 = Vec2::ONE, 1.0..=256.0;
+        tint: Vec4 = Vec4::ONE, 0.0..=10.0;
+        /// Higher is in front, as with sprites.
+        layer: i32 = 0;
+        /// Metres on each side of a tile.
         tile_size: f32 = 1.0, 0.05..=100.0;
-        /// Bump after editing tile data externally (or call `set_tile_map`).
+        /// Another number builds the tiles again. Only for engine code that calls `set_tile_map` instead of giving rows.
         version: u32 = 0;
     }
 

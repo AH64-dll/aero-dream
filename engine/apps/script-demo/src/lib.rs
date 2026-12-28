@@ -38,6 +38,9 @@ fn trouble(g: &Game) {
     if cfg!(feature = "late") && g.tick() == 137 {
         panic!("delayed test failure after the 60-tick trial");
     }
+    while cfg!(feature = "stuck") && g.tick() == 137 {
+        std::hint::spin_loop();
+    }
     if g.tick() % 8 != 5 {
         return;
     }

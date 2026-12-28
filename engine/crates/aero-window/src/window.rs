@@ -1,10 +1,12 @@
 use crate::pads::Pads;
 use crate::sdl::Other;
+#[cfg(unix)]
 use crate::wayland::Desktop;
 use crate::Event;
 use std::ffi::c_void;
 
 enum On {
+    #[cfg(unix)]
     Wayland(Desktop),
     Other(Other),
 }
@@ -19,6 +21,7 @@ pub struct Window {
 macro_rules! either {
     ($window:expr, $it:ident => $does:expr) => {
         match $window {
+            #[cfg(unix)]
             On::Wayland($it) => $does,
             On::Other($it) => $does,
         }
@@ -31,21 +34,30 @@ impl Window {
         if !(1..=16384).contains(&width) || !(1..=16384).contains(&height) {
             return Err(format!("a window can't be {width}x{height}"));
         }
-        let size = [width, height];
-        let on = match Desktop::open(title, size, false) {
+        Ok(Self { on: Self::connect(title, [width, height])?, is_closed: false, pads: Pads::default() })
+    }
+
+    #[cfg(windows)]
+    fn connect(title: &str, size: [u32; 2]) -> Result<On, String> {
+        Other::open(title, size).map(On::Other)
+    }
+
+    #[cfg(unix)]
+    fn connect(title: &str, size: [u32; 2]) -> Result<On, String> {
+        Ok(match Desktop::open(title, size, false) {
             Ok(desktop) => On::Wayland(desktop),
             // A window without a frame is still better than none.
             Err(why) => match Other::open(title, size) {
                 Ok(other) => On::Other(other),
                 Err(other) => On::Wayland(Desktop::open(title, size, true).map_err(|_| format!("no window: {why}, and {other}"))?),
             },
-        };
-        Ok(Self { on, is_closed: false, pads: Pads::default() })
+        })
     }
 
     /// Vulkan extensions that `surface` needs.
     pub fn extensions(&self) -> Result<Vec<String>, String> {
         match &self.on {
+            #[cfg(unix)]
             On::Wayland(_) => Ok(vec!["VK_KHR_surface".into(), "VK_KHR_wayland_surface".into()]),
             On::Other(it) => it.extensions(),
         }
@@ -75,10 +87,7 @@ impl Window {
 
     /// Whether anybody can see it. Drawing for a window that nobody sees waits for ever on some desktops.
     pub fn is_seen(&self) -> bool {
-        match &self.on {
-            On::Wayland(it) => it.is_seen(),
-            On::Other(_) => true,
-        }
+        either!(&self.on, it => it.is_seen())
     }
 
     pub fn pixels(&self) -> [u32; 2] {
