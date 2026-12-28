@@ -24,13 +24,15 @@ pub struct Options {
     pub validate: bool,
     /// As on a card that can't trace rays.
     pub no_rays: bool,
+    /// As on an older card, which has no mesh shaders.
+    pub no_mesh: bool,
     /// Extensions that the window needs, from `Window::extensions`.
     pub extensions: Vec<String>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { prefer: Prefer::Fast, validate: false, no_rays: false, extensions: Vec::new() }
+        Self { prefer: Prefer::Fast, validate: false, no_rays: false, no_mesh: false, extensions: Vec::new() }
     }
 }
 
@@ -148,13 +150,51 @@ struct Candidate {
     score: i32,
 }
 
+/// What the engine can't do without and this card doesn't have.
+fn lacks(it: &InstanceTable, physical: *mut c_void) -> Vec<&'static str> {
+    let mut v13 = vk::PhysicalDeviceVulkan13Features::default();
+    let mut v12 = vk::PhysicalDeviceVulkan12Features { next: &mut v13 as *mut _ as *mut c_void, ..Default::default() };
+    let mut all = vk::PhysicalDeviceFeatures2 { next: &mut v12 as *mut _ as *mut c_void, ..Default::default() };
+    (it.get_physical_device_features2)(physical, &mut all);
+    let f = &all.features;
+    let needs = [
+        (f.image_cube_array, "image_cube_array"),
+        (f.independent_blend, "independent_blend"),
+        (f.depth_clamp, "depth_clamp"),
+        (f.depth_bias_clamp, "depth_bias_clamp"),
+        (f.sampler_anisotropy, "sampler_anisotropy"),
+        (f.texture_compression_bc, "BC textures"),
+        (f.fragment_stores_and_atomics, "fragment_stores_and_atomics"),
+        (f.shader_image_gather_extended, "shader_image_gather_extended"),
+        (f.shader_storage_image_read_without_format, "reading images without a format"),
+        (f.shader_storage_image_write_without_format, "writing images without a format"),
+        (f.shader_int64, "64-bit integers in shaders"),
+        (v12.descriptor_indexing, "descriptor_indexing"),
+        (v12.shader_sampled_image_array_non_uniform_indexing, "non-uniform indexing of images"),
+        (v12.descriptor_binding_partially_bound, "partly bound descriptors"),
+        (v12.descriptor_binding_update_unused_while_pending, "descriptor updates while drawing"),
+        (v12.runtime_descriptor_array, "runtime_descriptor_array"),
+        (v12.scalar_block_layout, "scalar_block_layout"),
+        (v12.host_query_reset, "host_query_reset"),
+        (v12.timeline_semaphore, "timeline_semaphore"),
+        (v12.buffer_device_address, "buffer_device_address"),
+        (v13.synchronization2, "synchronization2"),
+        (v13.dynamic_rendering, "dynamic_rendering"),
+    ];
+    needs.iter().filter(|n| n.0 == 0).map(|n| n.1).collect()
+}
+
 fn consider(it: &InstanceTable, physical: *mut c_void, prefer: Prefer) -> std::result::Result<Candidate, String> {
     let mut properties = vk::PhysicalDeviceProperties2::default();
     (it.get_physical_device_properties2)(physical, &mut properties);
     let p = &properties.properties;
     let name = fixed(&p.device_name);
     if p.api_version < (1 << 22 | 3 << 12) {
-        return Err(format!("{name} has no Vulkan 1.3"));
+        return Err(format!("{name} has no Vulkan 1.3 (a newer driver may bring it)"));
+    }
+    let lacks = lacks(it, physical);
+    if !lacks.is_empty() {
+        return Err(format!("{name} lacks {}", lacks.join(", ")));
     }
     let has = extensions(it, physical);
     let mesh_shader = has.iter().any(|h| h == MESH_SHADER);
@@ -240,8 +280,13 @@ impl Gpu {
                 Err(why) => refused.push(why),
             }
         }
-        let mut best = best.ok_or_else(|| format!("no usable GPU: {}", refused.join("; ")))?;
+        let mut best = best.ok_or_else(|| if refused.is_empty() {
+            "no graphics card with Vulkan: its driver may be missing".to_string()
+        } else {
+            format!("no usable graphics card: {}", refused.join("; "))
+        })?;
         best.rays &= !options.no_rays;
+        best.mesh_shader &= !options.no_mesh;
         let device = create_device(&it, &best, !options.extensions.is_empty())?;
         let dt = DeviceTable::load(|name| match CString::new(name) {
             Ok(name) => (it.get_device_proc_addr)(device, name.as_c_str().as_ptr()),
@@ -376,10 +421,10 @@ fn create_device(it: &InstanceTable, best: &Candidate, window: bool) -> Result<*
         features: vk::PhysicalDeviceFeatures {
             image_cube_array: 1,
             independent_blend: 1,
-            multi_draw_indirect: 1,
+            multi_draw_indirect: avail.features.multi_draw_indirect,
             depth_clamp: 1,
             depth_bias_clamp: 1,
-            fill_mode_non_solid: 1,
+            fill_mode_non_solid: avail.features.fill_mode_non_solid,
             sampler_anisotropy: 1,
             texture_compression_bc: 1,
             fragment_stores_and_atomics: 1,
@@ -387,7 +432,7 @@ fn create_device(it: &InstanceTable, best: &Candidate, window: bool) -> Result<*
             shader_storage_image_read_without_format: 1,
             shader_storage_image_write_without_format: 1,
             shader_int64: 1,
-            shader_int16: 1,
+            shader_int16: avail.features.shader_int16,
             ..Default::default()
         },
         ..Default::default()

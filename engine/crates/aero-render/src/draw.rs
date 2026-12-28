@@ -106,6 +106,8 @@ struct Lists {
 }
 
 pub struct Renderer {
+    /// Older cards draw clusters and plants corner by corner instead.
+    has_mesh_shader: bool,
     pub book: Book,
     /// Where shapes and pictures come from.
     pub library: Library,
@@ -310,20 +312,36 @@ impl Renderer {
     }
 
     pub fn new(gpu: &mut Gpu, shaders: &Path) -> Result<Renderer> {
-        let drawings: [(&'static str, &[&'static str], &[Format]); 11] = [
-            ("clusters", &["render/cluster.mesh", "render/cluster.frag"], &[Format::Rg32u]),
-            ("clusters with holes", &["render/cluster_holed.mesh", "render/cluster_holed.frag"], &[Format::Rg32u]),
-            ("shadows", &["render/shadow.mesh"], &[]),
-            ("shadows with holes", &["render/shadow_holed.mesh", "render/shadow_holed.frag"], &[]),
+        const CLUSTERS: &[Format] = &[Format::Rg32u];
+        const PLANTS: &[Format] = &[Format::Rgba8, Format::Rgba16f, Format::Rgba16f, Format::Rgba16f];
+        let has_mesh_shader = gpu.has_mesh_shader;
+        let solid: [(&'static str, &[&'static str], &[Format]); 6] = if has_mesh_shader {
+            [
+                ("clusters", &["render/cluster.mesh", "render/cluster.frag"], CLUSTERS),
+                ("clusters with holes", &["render/cluster_holed.mesh", "render/cluster_holed.frag"], CLUSTERS),
+                ("shadows", &["render/shadow.mesh"], &[]),
+                ("shadows with holes", &["render/shadow_holed.mesh", "render/shadow_holed.frag"], &[]),
+                ("grass", &["render/plant_grass.mesh", "render/plant_grass.frag"], PLANTS),
+                ("impostors", &["render/plant_impostor.mesh", "render/plant_impostor.frag"], PLANTS),
+            ]
+        } else {
+            [
+                ("clusters", &["render/cluster.vert", "render/cluster_vs.frag"], CLUSTERS),
+                ("clusters with holes", &["render/cluster_holed.vert", "render/cluster_holed_vs.frag"], CLUSTERS),
+                ("shadows", &["render/shadow.vert"], &[]),
+                ("shadows with holes", &["render/shadow_holed.vert", "render/shadow_holed_vs.frag"], &[]),
+                ("grass", &["render/plant_grass.vert", "render/plant_grass.frag"], PLANTS),
+                ("impostors", &["render/plant_impostor.vert", "render/plant_impostor.frag"], PLANTS),
+            ]
+        };
+        let mixed: [(&'static str, &[&'static str], &[Format]); 5] = [
             ("flat in the world", &["render/flat.vert", "render/flat.frag"], &[Format::Rgba16f]),
             ("trails", &["render/trail.vert", "render/trail.frag"], &[Format::Rgba16f]),
             ("flames", &["render/flame.vert", "render/flame.frag"], &[Format::Rgba16f]),
             ("flying water", &["render/spray.vert", "render/spray.frag"], &[Format::Rgba16f]),
             ("flat on the screen", &["render/flat.vert", "render/flat.frag"], &[Format::Rgba8]),
-            ("grass", &["render/plant_grass.mesh", "render/plant_grass.frag"], &[Format::Rgba8, Format::Rgba16f, Format::Rgba16f, Format::Rgba16f]),
-            ("impostors", &["render/plant_impostor.mesh", "render/plant_impostor.frag"], &[Format::Rgba8, Format::Rgba16f, Format::Rgba16f, Format::Rgba16f]),
         ];
-        let book = Book::open(gpu, shaders, &COMPUTE, &drawings)?;
+        let book = Book::open(gpu, shaders, &COMPUTE, &solid, &mixed)?;
         let skies = Skies::new(gpu)?;
         // Rays need none, except that a world with nothing in it has no rays.
         let wide = if gpu.has_ray_query { 1 } else { 4096 };
@@ -336,7 +354,7 @@ impl Renderer {
             c.write_image(&dice, 0, 0, &thrown)
         })?;
         let (letters, effects) = (Letters::new(gpu)?, Effects::new(gpu)?);
-        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, dice, effects, airs: Default::default(), waters: Default::default(), weather: Default::default(), grounds: Default::default(), plants: Plants::default(), soft: Default::default(), plant_atlases: None, impostor_atlas: None, foliage_pixels: None, painting: Default::default(), baking: Default::default(), has_effects: false, library: Default::default(), waits: true, spares: false, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), poses: Default::default(), book, lists: None, skies, shadows, clusters: 0, drawn: Vec::new(), frame: 0 })
+        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, dice, effects, airs: Default::default(), waters: Default::default(), weather: Default::default(), grounds: Default::default(), plants: Plants::default(), soft: Default::default(), plant_atlases: None, impostor_atlas: None, foliage_pixels: None, painting: Default::default(), baking: Default::default(), has_effects: false, library: Default::default(), waits: true, spares: false, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), poses: Default::default(), book, lists: None, skies, shadows, clusters: 0, drawn: Vec::new(), frame: 0, has_mesh_shader })
     }
 
     /// What is left of broken trees.
@@ -582,7 +600,7 @@ impl Renderer {
             old.drawn.iter().chain(&old.large).chain([&old.later]).for_each(|b| gpu.destroy_buffer(b));
         }
         let room = count.next_power_of_two().max(4096);
-        let mut list = || gpu.buffer(32 + room as u64 * 8, Memory::Gpu);
+        let mut list = || gpu.buffer(64 + room as u64 * 8, Memory::Gpu);
         let drawn = (0..2 + CASCADES).map(|_| list()).collect::<Result<Vec<_>>>()?;
         let later = list()?;
         let large = (0..1 + CASCADES).map(|_| gpu.buffer(16 + room as u64 * 4, Memory::Gpu)).collect::<Result<Vec<_>>>()?;
@@ -1062,7 +1080,12 @@ impl Renderer {
             let area = Some([0, 0, targets.size[0], targets.size[1]]);
             c.zone("grass", |c| {
                 c.begin(&Pass { colors: &colors, depth: Some(Target::keep(&targets.depth)), area, ..Default::default() });
-                c.draw_mesh(&grass, &self.plants.grass.push, [self.plants.grass.groups, 1, 1]);
+                let plan = &self.plants.grass;
+                if self.has_mesh_shader {
+                    c.draw_mesh(&grass, &plan.push, [plan.groups, 1, 1]);
+                } else {
+                    c.draw(&grass, &plan.push, 288, plan.groups);
+                }
                 c.end();
             });
             c.barrier(Commands::RASTER, Commands::COMPUTE);
@@ -1088,7 +1111,11 @@ impl Renderer {
                 let area = Some([0, 0, targets.size[0], targets.size[1]]);
                 c.begin(&Pass { colors: &colors, depth: Some(Target::keep(&targets.depth)), area, ..Default::default() });
                 if let Some(args) = &self.plants.args_buf {
-                    c.draw_mesh_indirect(&imp_draw, &self.plants.imp_draw_push, args, 0);
+                    if self.has_mesh_shader {
+                        c.draw_mesh_indirect(&imp_draw, &self.plants.imp_draw_push, args, 0);
+                    } else {
+                        c.draw_indirect(&imp_draw, &self.plants.imp_draw_push, args, 16, 1);
+                    }
                 }
                 c.end();
             });
@@ -1454,6 +1481,17 @@ impl Renderer {
         Ok(())
     }
 
+    /// Whole clusters and those with holes, as `cull.comp` has listed them.
+    fn draw_list(&self, c: &mut Commands, [whole, holed]: [&Pipeline; 2], push: &DrawPush, list: &Buffer) {
+        if self.has_mesh_shader {
+            c.draw_mesh_indirect(whole, push, list, 0);
+            c.draw_mesh_indirect(holed, push, list, 16);
+        } else {
+            c.draw_indirect(whole, push, list, 32, 1);
+            c.draw_indirect(holed, push, list, 48, 1);
+        }
+    }
+
     fn cull_and_draw(&self, c: &mut Commands, targets: &Targets, frame: u64, chunks: u32, shadows_from_image: bool) -> Result<()> {
         let lists = self.lists.as_ref().ok_or("no lists")?;
         let cull = self.book.get("render/cull.comp")?;
@@ -1461,8 +1499,9 @@ impl Renderer {
         let (holed_clusters, holed_shadows) = (self.book.get("clusters with holes")?, self.book.get("shadows with holes")?);
         let pyramid = self.book.get("render/pyramid.comp")?;
         // Rows of 256 groups for drawing, and one row for the second look.
-        let empty = c.room(32)?;
-        empty.write(0, &[256u32, 0, 1, 0, 256, 0, 1, 0]);
+        // The same for cards without mesh shaders: instances of 124 triangles.
+        let empty = c.room(64)?;
+        empty.write(0, &[256u32, 0, 1, 0, 256, 0, 1, 0, 372, 0, 0, 0, 372, 0, 0, 0]);
         for list in &lists.drawn {
             c.copy(&empty, list, 0);
         }
@@ -1503,8 +1542,7 @@ impl Renderer {
             let area = Some([0, 0, targets.size[0], targets.size[1]]);
             c.begin(&Pass { colors: &[visible], depth: Some(depth), area, ..Default::default() });
             let push = DrawPush { frame, list: lists.drawn[list].address, view: 0, pad: 0 };
-            c.draw_mesh_indirect(&clusters, &push, &lists.drawn[list], 0);
-            c.draw_mesh_indirect(&holed_clusters, &push, &lists.drawn[list], 16);
+            self.draw_list(c, [&clusters, &holed_clusters], &push, &lists.drawn[list]);
             c.end();
         };
         c.zone("draw", |c| draw(c, 0, true));
@@ -1531,8 +1569,7 @@ impl Renderer {
                 let depth = Some(Target::clear(&self.shadows, [0.0; 4]));
                 c.begin(&Pass { depth, area, bias: [-1.0, -1.5], ..Default::default() });
                 let push = DrawPush { frame, list: lists.drawn[2 + i].address, view: 1 + i as u32, pad: 0 };
-                c.draw_mesh_indirect(&shadows, &push, &lists.drawn[2 + i], 0);
-                c.draw_mesh_indirect(&holed_shadows, &push, &lists.drawn[2 + i], 16);
+                self.draw_list(c, [&shadows, &holed_shadows], &push, &lists.drawn[2 + i]);
                 c.end();
             }
         });

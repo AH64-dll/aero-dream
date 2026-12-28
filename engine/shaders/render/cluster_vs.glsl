@@ -1,4 +1,4 @@
-// Draws one visible cluster via standard vertex shader (fallback when VK_EXT_mesh_shader is unavailable).
+// What `cluster.glsl` does, for cards without mesh shaders: an instance is a cluster, and has room for 124 triangles.
 #include "render/frame.glsl"
 
 struct Drawn { uint instance; uint cluster; };
@@ -26,7 +26,7 @@ void main() {
     uint count = push.list.count, at = number;
 #endif
     if (number >= min(count, push.frame.most_clusters)) {
-        gl_Position = vec4(0.0, 0.0, 0.0, 0.0);
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         return;
     }
     Drawn drawn = push.list.at[at];
@@ -35,22 +35,23 @@ void main() {
     Cluster cluster = mesh.clusters.at[drawn.cluster];
     uint t = uint(gl_VertexIndex) / 3u;
     if (t >= cluster.triangles) {
-        gl_Position = vec4(0.0, 0.0, 0.0, 0.0);
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         return;
     }
     uint three = mesh.triangles.at[cluster.first_triangle + t];
     uint v_in_tri = uint(gl_VertexIndex) % 3u;
     uint local_v = (three >> (v_in_tri * 8u)) & 255u;
     uint corner = mesh.corners.at[cluster.first_vertex + local_v];
-    mat4 matrix = push.frame.views.at[push.view].matrix;
-    gl_Position = matrix * vec4(place(instance.rows, mesh.vertices.at[corner].position), 1.0);
+    Vertex one = mesh.vertices.at[corner];
+    vec3 stands = in_wind(push.frame, instance, place(instance.rows, one.position), one.uv, push.frame.leaf_time);
+    if (push.view == 0u) stands = without_head(push.frame, instance, mesh, corner, stands);
+    gl_Position = push.frame.views.at[push.view].matrix * vec4(stands, 1.0);
 #ifndef ONLY_DEPTH
     owner = uvec2(drawn.instance + 1u, (drawn.cluster << 7) | t);
 #endif
 #ifdef HOLED
     material = instance.material;
     float alpha = uint64_t(mesh.colors) == 0 ? 1.0 : unpackUnorm4x8(mesh.colors.at[corner]).a;
-    Vertex v = mesh.vertices.at[corner];
-    uv_alpha = vec3(laid(push.frame.materials.at[instance.material].flags, instance.rows, v), alpha);
+    uv_alpha = vec3(one.uv, alpha);
 #endif
 }

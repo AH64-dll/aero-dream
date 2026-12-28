@@ -22,6 +22,8 @@ pub struct Setup {
     pub mute: bool,
     pub prefer: Prefer,
     pub no_rays: bool,
+    /// As on older graphics cards.
+    pub no_mesh: bool,
     pub validate: bool,
     pub vsync: bool,
     /// Compiled scripts, with their names.
@@ -41,7 +43,7 @@ pub struct Setup {
 }
 
 pub const USAGE: &str = "aero-run FOLDER [--hidden] [--size 1280x720] [--gpu fast|integrated|software] \
-[--module NAME=FILE] [--shaders FOLDER] [--scale 0.5] [--spare] [--no-vsync] [--no-rays] [--mute] [--no-guard] [--validate] [--live] \
+[--module NAME=FILE] [--shaders FOLDER] [--scale 0.5] [--spare] [--no-vsync] [--no-rays] [--no-mesh] [--mute] [--no-guard] [--validate] [--live] \
 [--host PORT] [--join ADDRESS|any] [--lag MILLISECONDS]
 FOLDER/start.aero holds the commands that build the first world.";
 
@@ -59,6 +61,7 @@ impl Setup {
             mute: false,
             prefer: Prefer::Fast,
             no_rays: false,
+            no_mesh: false,
             validate: false,
             vsync: true,
             modules: Vec::new(),
@@ -77,6 +80,7 @@ impl Setup {
                 "--mute" => out.mute = true,
                 "--validate" => out.validate = true,
                 "--no-rays" => out.no_rays = true,
+                "--no-mesh" => out.no_mesh = true,
                 "--no-vsync" => out.vsync = false,
                 "--spare" => out.spare = true,
                 "--host" => {

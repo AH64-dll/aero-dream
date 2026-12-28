@@ -17,6 +17,9 @@ struct Drawing {
     add: bool,
 }
 
+/// A drawing's name, its shaders, and the formats that it draws into.
+pub type Named<'a> = (&'static str, &'a [&'static str], &'a [Format]);
+
 /// A stage and its SPIR-V.
 type Code = (Stage, Vec<u32>);
 
@@ -68,8 +71,9 @@ impl Book {
         }
     }
 
-    /// Compute shaders by their names, and drawings with a shader each for meshes and pixels.
-    pub fn open(gpu: &Gpu, folder: &Path, compute: &[&'static str], drawings: &[(&'static str, &[&'static str], &[Format])]) -> Result<Book> {
+    /// Compute shaders by their names, and drawings with a shader each for corners and pixels. `mixed` ones blend with
+    /// what is there.
+    pub fn open(gpu: &Gpu, folder: &Path, compute: &[&'static str], solid: &[Named], mixed: &[Named]) -> Result<Book> {
         let mut book = Book {
             folder: folder.into(),
             pipelines: BTreeMap::new(),
@@ -79,10 +83,12 @@ impl Book {
             newest: newest(folder),
             trouble: String::new(),
         };
-        for (name, shaders, colors) in drawings {
-            book.drawings.insert(name, Drawing { shaders: shaders.to_vec(), colors: colors.to_vec(), blend: shaders[0].ends_with(".vert"), add: shaders[0] == "render/spray.vert" });
+        let drawings = solid.iter().map(|d| (d, false)).chain(mixed.iter().map(|d| (d, true)));
+        for ((name, shaders, colors), blend) in drawings {
+            let add = shaders[0] == "render/spray.vert";
+            book.drawings.insert(name, Drawing { shaders: shaders.to_vec(), colors: colors.to_vec(), blend, add });
         }
-        let names: Vec<&'static str> = compute.iter().copied().chain(drawings.iter().map(|d| d.0)).collect();
+        let names: Vec<&'static str> = compute.iter().copied().chain(solid.iter().chain(mixed).map(|d| d.0)).collect();
         let names: Vec<_> = names.into_iter().filter(|n| gpu.has_ray_query || !NEEDS_RAYS.contains(n)).collect();
         for (name, made) in names.iter().zip(book.make(gpu, &names)) {
             if let Some(made) = made? {

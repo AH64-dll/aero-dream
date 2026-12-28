@@ -4,7 +4,7 @@
 layout(local_size_x = 64) in;
 
 struct ImpostorTree { vec3 pos; uint packed; };
-struct Indirect { uint x; uint y; uint z; uint count; };
+struct Indirect { uint x; uint y; uint z; uint count; uvec4 draw; };
 
 layout(buffer_reference, scalar) readonly buffer TreeList { ImpostorTree at[]; };
 layout(buffer_reference, scalar) buffer VisList { uint at[]; };
@@ -38,4 +38,6 @@ void main() {
     // 32 trees per mesh workgroup.
     uint groups = (slot + 32u) >> 5u;
     atomicMax(push.args.d.x, groups);
+    // Cards without mesh shaders draw an instance a tree.
+    atomicMax(push.args.d.draw.y, slot + 1u);
 }

@@ -285,9 +285,9 @@ impl Plants {
             c.copy(&room, &fb, 0);
             self.frame_buf = Some(fb);
         }
-        // Reset indirect draw args `(groupCountX=0, y=1, z=1, count=0)`.
-        let zero = c.room(16)?;
-        zero.write(0, &[0u32, 1, 1, 0]);
+        // No groups and no trees yet, and for cards without mesh shaders no instances of six corners.
+        let zero = c.room(32)?;
+        zero.write(0, &[0u32, 1, 1, 0, 6, 0, 0, 0]);
         c.copy(&zero, self.args_buf.as_ref().unwrap(), 0);
         c.barrier(Commands::COPY, Commands::COMPUTE | Commands::INDIRECT);
 

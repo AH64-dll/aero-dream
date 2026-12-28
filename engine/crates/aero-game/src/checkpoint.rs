@@ -4,6 +4,7 @@
 use std::io::{Error, Result};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 #[cfg_attr(unix, path = "memory_unix.rs")]
 #[cfg_attr(windows, path = "memory_windows.rs")]
@@ -22,6 +23,42 @@ pub(crate) struct Checkpoint {
 // Ownership can move between threads. Writes require exclusive access, with the
 // Folder mutex guarding clones in the same process. No references escape a call.
 unsafe impl Send for Checkpoint {}
+
+/// Counts how often scripts began and ended: odd while they run. It needs no lock, or a game would wait for whoever
+/// copies a checkpoint.
+#[derive(Clone)]
+pub(crate) struct Turns {
+    at: NonNull<AtomicUsize>,
+    /// Keeps the memory there.
+    _memory: Arc<Mutex<Checkpoint>>,
+}
+
+// Only atomic accesses go through the address, and the memory lives as long as this.
+unsafe impl Send for Turns {}
+unsafe impl Sync for Turns {}
+
+impl Turns {
+    pub fn of(memory: &Arc<Mutex<Checkpoint>>) -> Self {
+        // Lies behind the first word of the page that begins the memory, which never moves.
+        let first = memory.lock().unwrap_or_else(|e| e.into_inner()).memory.at().cast::<AtomicUsize>();
+        Self { at: unsafe { first.add(1) }, _memory: memory.clone() }
+    }
+
+    fn count(&self) -> &AtomicUsize {
+        unsafe { self.at.as_ref() }
+    }
+
+    /// The game says that its scripts begin or end.
+    pub fn scripts_run(&self, run: bool) {
+        let old = self.count().load(Ordering::Relaxed);
+        self.count().store((old | 1) + !run as usize, Ordering::Release);
+    }
+
+    /// For the supervisor: the same number twice means that the same scripts still run.
+    pub fn running_scripts(&self) -> Option<usize> {
+        Some(self.count().load(Ordering::Acquire)).filter(|n| n % 2 == 1)
+    }
+}
 
 /// The slot that is being filled. It becomes real memory only as far as it is used.
 struct Slot<'a> {
@@ -71,22 +108,6 @@ impl Checkpoint {
     fn tag(&self) -> &AtomicUsize {
         // The address starts a page. Only atomic accesses touch the first word.
         unsafe { &*self.memory.at().as_ptr().cast::<AtomicUsize>() }
-    }
-
-    /// Counts how often scripts began and ended: odd while they run. Lies behind the first word.
-    fn turns(&self) -> &AtomicUsize {
-        unsafe { &*self.memory.at().as_ptr().cast::<AtomicUsize>().add(1) }
-    }
-
-    /// The game says that its scripts begin or end.
-    pub fn scripts_run(&self, run: bool) {
-        let old = self.turns().load(Ordering::Relaxed);
-        self.turns().store((old | 1) + !run as usize, Ordering::Release);
-    }
-
-    /// For the supervisor: the same number twice means that the same scripts still run.
-    pub fn running_scripts(&self) -> Option<usize> {
-        Some(self.turns().load(Ordering::Acquire)).filter(|n| n % 2 == 1)
     }
 
     fn slot(&self, index: usize) -> NonNull<u8> {
@@ -232,7 +253,7 @@ fn streamed_game_matches_normal_save_across_slot_reuse() {
 
 #[test]
 fn each_run_of_scripts_has_its_own_number() {
-    let data = Checkpoint::new().unwrap();
+    let data = Turns::of(&Arc::new(Mutex::new(Checkpoint::new().unwrap())));
     assert_eq!(data.running_scripts(), None);
     data.scripts_run(true);
     let first = data.running_scripts();

@@ -1,8 +1,9 @@
 //! The child publishes recovery snapshots in shared memory and keeps a slower disk fallback.
 //! If it crashes, the parent starts another one from the last save, with the scripts that ran before the last swap
 //! if that was recent. If it goes on crashing, time stands still in the next one, so that somebody can repair it.
-use crate::checkpoint::Checkpoint;
+use crate::checkpoint::{Checkpoint, Turns};
 use crate::game::System;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use crate::{slots, Result};
 use aero_host::{Child, Ended};
@@ -16,6 +17,9 @@ pub struct Folder {
     path: PathBuf,
     kept: Instant,
     memory: Option<Arc<Mutex<Checkpoint>>>,
+    turns: Option<Turns>,
+    /// A thread is writing the last checkpoint to the disk.
+    writes: Arc<AtomicBool>,
     saved: Option<(u64, Instant)>,
     scratch: Vec<u8>,
     /// Tests and shipped games keep nothing.
@@ -45,7 +49,8 @@ impl Folder {
         } else {
             None
         };
-        Ok(Folder { path: path.into(), kept: Instant::now(), is_on, memory, scratch: Vec::new(), saved: None })
+        let turns = memory.as_ref().map(Turns::of);
+        Ok(Folder { path: path.into(), kept: Instant::now(), is_on, memory, turns, writes: Default::default(), scratch: Vec::new(), saved: None })
     }
 
     pub fn path(&self) -> &Path {
@@ -93,15 +98,17 @@ impl Folder {
                 return;
             }
         }
+        // While `keep` copies the last one, the game goes on, and the next tick tries again.
+        let Ok(mut memory) = memory.try_lock() else { return };
         self.saved = Some((world.tick, Instant::now()));
-        if let Err(e) = memory.lock().unwrap().publish(world, systems, &mut self.scratch) {
+        if let Err(e) = memory.publish(world, systems, &mut self.scratch) {
             eprintln!("cannot publish rescue checkpoint: {e}");
         }
     }
 
     pub(crate) fn scripts_run(&self, run: bool) {
-        if let Some(memory) = &self.memory {
-            memory.lock().unwrap().scripts_run(run);
+        if let Some(turns) = &self.turns {
+            turns.scripts_run(run);
         }
     }
 
@@ -116,16 +123,21 @@ impl Folder {
         }
         let Some(memory) = self.memory.clone() else { return };
         self.kept = Instant::now();
+        // A slow disk may still be busy with the one before.
+        if self.writes.swap(true, Ordering::Acquire) {
+            return;
+        }
         // It isn't needed there, and it is large.
         let scratch = std::mem::take(&mut self.scratch);
         let folder = self.clone();
         self.scratch = scratch;
         std::thread::spawn(move || {
-            let last = memory.lock().unwrap().latest();
+            let last = memory.lock().map_err(|e| e.to_string()).and_then(|m| m.latest().map_err(|e| e.to_string()));
             if let Ok(game) = last {
                 // If the disk is full, the game goes on without a new save.
                 let _ = folder.write(LAST, &slots::pack(&Default::default(), &game));
             }
+            folder.writes.store(false, Ordering::Release);
         });
     }
 
@@ -247,7 +259,7 @@ fn watch(child: &mut Child, folder: &Folder) -> Ended {
         // The whole computer may have slept, and that isn't the game's fault.
         let passed = last.elapsed().min(NAP * 10);
         last = Instant::now();
-        let now = folder.memory.as_ref().and_then(|m| m.lock().ok()?.running_scripts());
+        let now = folder.turns.as_ref().and_then(|t| t.running_scripts());
         stuck = if now.is_some() && now == same { stuck + passed } else { Duration::ZERO };
         same = now;
         if stuck > HANGS {
