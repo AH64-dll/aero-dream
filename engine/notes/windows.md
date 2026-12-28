@@ -35,7 +35,16 @@ A checkout without symbolic links needs `core.symlinks=false`.
 Each takes `integrated` for the other GPU, and `check-play.py` takes `AERO_GPU=integrated`. The two last ones use Vulkan's
 validation layer. It isn't installed here, so they ran with `AERO_VALIDATE=` and **validation is still open on Windows**.
 
+## Since 28 December 2026
+
+- Pads: `pads_windows.rs` reads them through SDL, with shaking.
+- The editor builds with Rust 1.99.1 and starts with `aero edit GAME`.
+- `aero ship` makes Windows games: the program shows no console, and `SDL2.dll` lies beside it.
+- `python scripts/package.py` makes a zip archive and an installer (`tools/aero-setup`), which asks for no administrator.
+- A finished game that ends with an error says so in a window, and `crash.txt` beside its saves tells more.
+- `scripts/system.sh` holds what differs for the other scripts.
+
 ## Open
 
-- The Rune editor (`editor/`) uses `aero_live::connect` now, but nobody has built it on Windows. It asks Rune for `x11`.
 - `aero rattle` and `aero sdk` need Linux.
+- Vulkan's validation layer isn't installed here.

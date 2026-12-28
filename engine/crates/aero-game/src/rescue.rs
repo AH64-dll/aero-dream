@@ -247,6 +247,17 @@ fn start(folder: &Folder, crash: Option<Crash>, _: &impl Fn(Option<After>) -> i3
     })
 }
 
+/// What a crash looked like from outside.
+fn told_by(signal: i32) -> String {
+    match signal {
+        HUNG => format!("the game's code took more than {} s for one tick", HANGS.as_secs()),
+        4 => "the game crashed: the processor doesn't know an instruction. The engine needs AVX2".into(),
+        6 => "the game crashed: something that must never happen did".into(),
+        7 | 11 => "the game crashed: it used memory that isn't its own, or ran out of stack".into(),
+        n => format!("the game crashed (signal {n})"),
+    }
+}
+
 /// Waits for the game's end, and ends it if its scripts don't come back.
 fn watch(child: &mut Child, folder: &Folder) -> Ended {
     const NAP: Duration = Duration::from_millis(10);
@@ -297,6 +308,7 @@ pub fn guard(folder: &Folder, play: impl Fn(Option<After>) -> i32) -> i32 {
             Ended::Signal(n) => n,
             Ended::Not => continue,
         };
+        crate::crash::report(folder, &told_by(signal));
         crashes.retain(|c| c.elapsed() < LATELY);
         crashes.push(Instant::now());
         if crashes.len() >= CLOSES {

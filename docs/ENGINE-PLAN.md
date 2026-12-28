@@ -2,7 +2,12 @@
 
 Written as a proposal on 25 December 2026. What has become of it is in the next section; the rest is the plan as it was, so where a table below says "today" it means that day.
 
-## 0. Where it stands, 27 December 2026
+## 0. Where it stands, 28 December 2026
+
+The Windows and the Linux version, which had gone separate ways on 25 December, are one again. New since the table below:
+the whole engine, its editor and finished games on Windows; a way to draw without mesh shaders; blended clips, states, bent
+sprites, screens in the world, a ray question and songs on the beat for games; reports of crashes; an installer, archives,
+and documents for people (`README.md`, `engine/guide`).
 
 Steps 0 to 8 are built and run, in about 205,000 lines of our own in 35 crates. Step 9, kits and games, waits for a decision.
 
@@ -37,8 +42,9 @@ What was planned and is **not** there:
 - The comparison with Unreal. Until somebody measures it, nobody should say that this engine is faster than Unreal.
 - Proofs with Rattle that code gives the right answers. That it is memory safe is proved for 21 of 35 crates, and for most of the others except at named places (`.claude/skills/rattle-proofs/RESULTS.md`).
 - 90 files are longer than 500 lines.
-- Linux only.
-- Other things that are known to be weak: a forest on the small Radeon, and a script-steered figure in network play answers a round trip later.
+- Mac, phones and consoles.
+- A try on a real graphics card without mesh shaders.
+- Other things that are known to be weak: a forest on the small Radeon, and in network play figures in flat worlds answer a round trip later.
 
 ## 1. The goal
 

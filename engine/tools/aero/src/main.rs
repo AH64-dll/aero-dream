@@ -2,6 +2,7 @@
 mod agent;
 mod code;
 mod mcp;
+mod pages;
 mod costs;
 mod edit;
 mod pictures;
@@ -14,6 +15,8 @@ mod ship;
 use std::process::{Command, ExitCode};
 
 const HELP: &str = "\
+aero new GAME               a small game in a new folder
+aero play GAME              builds its code and plays it in a window
 aero mcp [GAME]             the tool for agents, on stdin and stdout
 aero do GAME [player] -- COMMANDS   the same from a shell: open, code, shot, play forward 2s ..
 aero edit GAME              the editor: see, build and play it with the mouse, while agents work on the same game
@@ -24,6 +27,7 @@ aero rattle [CRATE..]       only the Rattle half of check
 aero build BIN [--release]  a native Rattle executable, in .aero/bin
 aero run BIN [--release] -- ARGS..
 aero module CRATE           a hot-swappable shared object, in .aero/bin
+aero pages FOLDER           writes COMMANDS.md and COMPONENTS.md from the engine's own help
 aero pictures FOLDER [--keep]   compare its pictures with fixtures/pictures, or keep them there
 aero shaders [--validate]   compile all stages with aero-shader, optionally run spirv-val
 aero sdk                    copy the Rattle compiler and its library into .aero/sdk";
@@ -62,6 +66,19 @@ fn run(args: &[String], rest: &[String]) -> Result<(), String> {
             println!("{}", agent.run(role, &rest.join(" "))?.text);
             Ok(())
         }
+        Some("new") => {
+            let mut agent = agent::Agent { game: None, who: "shell".into() };
+            agent.run("builder", &format!("new {}", one()?))?;
+            println!("{0} is a game now. Play it: aero play {0}\nstart.aero is its world, code/lib.rs its rules", one()?);
+            Ok(())
+        }
+        Some("play") => {
+            let game = code::whole(one()?).map_err(|e| format!("{}: {e}", names[0]))?;
+            let mut agent = agent::Agent { game: Some(game), who: "shell".into() };
+            println!("{}", agent.run("builder", "open window")?.text);
+            Ok(())
+        }
+        Some("pages") => pages::write(std::path::Path::new(one()?)),
         Some("live") => {
             let [folder, who, role] = names.as_slice() else { return Err(HELP.into()) };
             let path = std::path::Path::new(folder).join(".aero/live");

@@ -5,10 +5,24 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// The engine's folder, as it was when this tool was built.
+/// The engine's folder: the one that this program lies in, else where it was built.
 pub fn engine() -> PathBuf {
-    let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    std::env::var_os("AERO_ENGINE").map(PathBuf::from).unwrap_or(own)
+    if let Some(set) = std::env::var_os("AERO_ENGINE") {
+        return set.into();
+    }
+    let is_engine = |folder: &&Path| folder.join("shaders").is_dir() && folder.join("crates/aero-script").is_dir();
+    let own = std::env::current_exe().unwrap_or_default();
+    let above = own.ancestors().find(is_engine).map(Path::to_path_buf);
+    above.unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+}
+
+/// Without a compiler nothing of a game's code works, and most people don't know yet that they need one.
+fn no_compiler(name: &str, why: std::io::Error) -> String {
+    if why.kind() != std::io::ErrorKind::NotFound {
+        return format!("{name}: {why}");
+    }
+    let which = if cfg!(windows) { " On Windows choose the host x86_64-pc-windows-gnu there: it needs nothing else" } else { "" };
+    format!("no {name}. A game's code is Rust, so get its free compiler from https://rustup.rs and open a new terminal.{which}")
 }
 
 /// The whole path. Windows gives it a prefix that rustc and people can't handle well.
@@ -54,7 +68,7 @@ pub fn build(game: &Path) -> Result<PathBuf, String> {
     command.arg(format!("-Cincremental={}", out.join("kept").display()));
     command.arg("--extern").arg(format!("aero_script={}", script.display()));
     command.arg(format!("-Ldependency={}", below.display())).arg("-o").arg(&file).arg(&source);
-    let done = command.output().map_err(|e| format!("rustc: {e}"))?;
+    let done = command.output().map_err(|e| no_compiler("rustc", e))?;
     let said = String::from_utf8_lossy(&done.stderr);
     if !done.status.success() {
         return Err(mistakes(&said, game));
@@ -73,7 +87,7 @@ pub fn build(game: &Path) -> Result<PathBuf, String> {
 fn library() -> Result<(PathBuf, PathBuf), String> {
     let mut command = Command::new("cargo");
     command.current_dir(engine()).args(["build", "--offline", "--release", "-p", "aero-script", "--message-format=json"]);
-    let done = command.output().map_err(|e| format!("cargo: {e}"))?;
+    let done = command.output().map_err(|e| no_compiler("cargo", e))?;
     if !done.status.success() {
         return Err(format!("the engine's own script crate fails:\n{}", String::from_utf8_lossy(&done.stderr)));
     }

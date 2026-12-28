@@ -302,6 +302,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "aero-setup"
+version = "0.1.0"
+dependencies = [
+ "aero-codec",
+]
+
+[[package]]
 name = "aero-shader"
 version = "0.1.0"
 

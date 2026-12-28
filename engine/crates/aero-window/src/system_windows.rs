@@ -10,6 +10,21 @@ unsafe extern "system" {
     fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
 }
 
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn MessageBoxW(owner: *mut c_void, text: *const u16, title: *const u16, kind: u32) -> i32;
+}
+
+/// Asks nothing of SDL, which may be what is missing.
+pub fn say(title: &str, text: &str) {
+    const WITH_A_SIGN: u32 = 0x30;
+    const IN_FRONT: u32 = 0x1_0000;
+    let wide = |text: &str| text.replace('\0', " ").encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (text, title) = (wide(text), wide(title));
+    // Both end with a zero and live until the message is closed.
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), WITH_A_SIGN | IN_FRONT) };
+}
+
 /// Never unloaded: a driver may use the same one.
 #[derive(Clone, Copy)]
 pub struct Library(*mut c_void);

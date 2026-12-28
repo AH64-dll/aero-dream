@@ -14,6 +14,11 @@ pub fn open(game: &Path, more: &[String]) -> Result<(), String> {
     if !own.with_file_name(format!("aero-run{EXE_SUFFIX}")).is_file() {
         return Err("no aero-run beside this. Build it: cargo build --release -p aero-run".into());
     }
+    // An installed engine has it ready.
+    let near = own.with_file_name(format!("aero-editor{EXE_SUFFIX}"));
+    if near.is_file() {
+        return run(&near, &game, more, &engine);
+    }
     let target = engine.join("target/editor");
     let editor = target.join(format!("release/aero-editor{EXE_SUFFIX}"));
     if !editor.is_file() {
@@ -32,6 +37,10 @@ pub fn open(game: &Path, more: &[String]) -> Result<(), String> {
         }
         eprintln!("the editor couldn't be built, so this is the one from before");
     }
-    let done = Command::new(&editor).arg(&game).args(more).current_dir(&engine).status().map_err(|e| format!("{}: {e}", editor.display()))?;
+    run(&editor, &game, more, &engine)
+}
+
+fn run(editor: &Path, game: &Path, more: &[String], engine: &Path) -> Result<(), String> {
+    let done = Command::new(editor).arg(game).args(more).current_dir(engine).status().map_err(|e| format!("{}: {e}", editor.display()))?;
     if done.success() { Ok(()) } else { Err(format!("the editor ended with {done}")) }
 }

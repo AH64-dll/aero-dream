@@ -1,0 +1,7 @@
+[package]
+name = "aero-setup"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+aero-codec = { path = "../../crates/aero-codec" }

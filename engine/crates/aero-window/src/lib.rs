@@ -26,3 +26,8 @@ mod window;
 pub use events::{Axis, Button, Event};
 pub use keys::Key;
 pub use window::Window;
+
+/// Shows a message and waits until it is read. Linux has no such thing that is always there, so it prints it.
+pub fn say(title: &str, text: &str) {
+    system::say(title, text);
+}

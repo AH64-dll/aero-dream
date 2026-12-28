@@ -6,7 +6,7 @@ use std::ffi::{c_char, CStr, CString};
 mod own;
 #[cfg(unix)]
 pub use own::{close, is_ready, take_shared};
-pub use own::Library;
+pub use own::{say, Library};
 
 pub fn c_text(text: &str) -> Result<CString, String> {
     CString::new(text).map_err(|_| "a text for the desktop has a zero byte".to_string())

@@ -152,6 +152,12 @@ impl System for Interface {
             let (first, others) = aero_assets::load_font_chain(Some(&self.folder));
             self.ui.borrow_mut().font = Some(aero_ui::AeroFont::from_chain(first, others));
         }
+        // Looking for a new file asks the disk, so not in each tick.
+        if world.tick % 30 == 0 && !self.ui.borrow().has_file() {
+            if let Some(file) = find_ui_file(&self.folder) {
+                self.ui.borrow_mut().read_from(file);
+            }
+        }
         self.ui.borrow_mut().step(world, around);
         // Everybody may look at another screen.
         if !around.is_shared {

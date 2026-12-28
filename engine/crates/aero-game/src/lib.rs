@@ -2,6 +2,7 @@
 //! commands of the live link that need them. The app adds pictures, sound and input.
 mod checkpoint;
 mod commands;
+pub mod crash;
 mod game;
 mod hits;
 mod record;

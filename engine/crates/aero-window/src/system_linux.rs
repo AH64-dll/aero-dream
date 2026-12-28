@@ -43,6 +43,11 @@ pub fn take_shared(file: c_int, size: usize) -> Option<Vec<u8>> {
     }
 }
 
+/// Whoever starts it from a menu finds the same words in the report.
+pub fn say(title: &str, text: &str) {
+    eprintln!("{title}: {text}");
+}
+
 /// Never unloaded: a driver may use the same one.
 #[derive(Clone, Copy)]
 pub struct Library(*mut c_void);

@@ -139,6 +139,17 @@ impl UiSystem {
             || !self.world_damage.is_empty()
     }
 
+    /// Whether there is a file that its screens come from.
+    pub fn has_file(&self) -> bool {
+        self.path.is_some()
+    }
+
+    /// For a file that is written while the game runs.
+    pub fn read_from(&mut self, path: PathBuf) {
+        self.path = Some(path);
+        self.reload();
+    }
+
     /// Re-read and parse the live `ui` file from disk, keeping the last valid screen on error.
     pub fn reload(&mut self) -> bool {
         let Some(path) = self.path.clone() else { return false };

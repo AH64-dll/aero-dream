@@ -5,7 +5,7 @@ use crate::physics::{Creatures, Physics, Physics2D};
 use crate::show::Show;
 use crate::view::Views;
 use crate::{Result, Setup};
-use aero_game::{guard, After, Folder, Game, Pace};
+use aero_game::{crash, guard, After, Folder, Game, Pace};
 use aero_jobs::Pool;
 use aero_live::Server;
 use aero_speaker::Speaker;
@@ -20,17 +20,42 @@ pub fn run(setup: &Setup, prepare: &dyn Fn(&mut Game) -> Result<()>) -> i32 {
         Ok(folder) => folder,
         Err(why) => {
             eprintln!("{why}");
+            say(setup, &why);
             return 1;
         }
     };
-    let play = |after: Option<After>| match Running::start(setup, folder.clone(), prepare, after).and_then(Running::go) {
-        Ok(()) => 0,
-        Err(why) => {
-            eprintln!("{why}");
-            1
+    let play = |after: Option<After>| {
+        let system = (std::env::consts::OS, std::env::consts::ARCH);
+        crash::begin(&folder, &format!("{} with Aero {} on {} {}", setup.title, env!("CARGO_PKG_VERSION"), system.0, system.1));
+        match Running::start(setup, folder.clone(), prepare, after).and_then(Running::go) {
+            Ok(()) => 0,
+            Err(why) => {
+                eprintln!("{why}");
+                crash::failed(&folder, &why);
+                say(setup, &why);
+                1
+            }
         }
     };
-    if setup.guard { guard(&folder, play) } else { play(None) }
+    if !setup.guard {
+        return play(None);
+    }
+    let code = guard(&folder, play);
+    // Not when somebody ended it.
+    if code > 128 && ![1, 2, 9, 15].contains(&(code - 128)) {
+        say(setup, "The game crashed again and again, so it stays closed.");
+    }
+    code
+}
+
+/// Tells the player of a finished game why it ends. Nobody sees what it prints.
+fn say(setup: &Setup, why: &str) {
+    if setup.live || setup.hidden {
+        return;
+    }
+    let report = setup.state.join(crash::REPORT);
+    let more = if report.is_file() { format!("\n\nMore is in {}", report.display()) } else { String::new() };
+    aero_window::say(&setup.title, &format!("{why}{more}"));
 }
 
 struct Running {
@@ -57,6 +82,7 @@ impl Running {
         after: Option<After>,
     ) -> Result<Running> {
         let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let crashes = kept.clone();
         let mut game = Game::new(kept, Pool::new((cores / 2).clamp(1, 8)))?;
         let library = aero_render::Library::open(&setup.folder);
         let floor = Floor::default();
@@ -118,6 +144,7 @@ impl Running {
         let folder = setup.state.clone();
         let server = setup.live.then(|| Server::open(&folder.join("live").to_string_lossy())).transpose()?;
         let show = Show::open(setup, library)?;
+        crash::add(&crashes, &format!("graphics: {}, {}x{}", show.gpu.name, setup.size[0], setup.size[1]));
         game.is_watched = show.window.is_some();
         Ok(Running { game, show, server, hands: Hands::default(), folder, _speaker: speaker, is_full: false, views: Views::default(), ui, impacts, film_queue })
     }
