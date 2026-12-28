@@ -13,6 +13,8 @@ place = f"{tempfile.gettempdir()}/aero-fuzz/{os.path.basename(game)}-{seed}"
 shutil.rmtree(place, ignore_errors=True)
 shutil.copytree(game, place, ignore=shutil.ignore_patterns(".aero"))
 os.makedirs(place + "/.aero")
+if os.path.isdir(place + "/code"):
+    subprocess.run([os.path.join(os.path.dirname(run), "aero" + (".exe" if os.name == "nt" else "")), "do", place, "--", "code"], check=True)
 log = open(place + "/run.log", "w")
 child = subprocess.Popen([run, place, "--hidden", "--no-guard", *os.environ.get("AERO_VALIDATE", "" if os.name == "nt" else "--validate").split(), "--gpu", gpu, "--size", "320x180"], stdout=log, stderr=log)
 path = place + "/.aero/live"
