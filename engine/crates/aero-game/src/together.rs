@@ -548,7 +548,7 @@ impl Game {
 
     /// Commands that would make this computer's game another one than the host's.
     pub(crate) fn guest_may(&self, verb: &str) -> Result<()> {
-        let is_other = matches!(verb, "set" | "add" | "del" | "copy" | "build" | "rename" | "undo" | "keep" | "restart" | "step" | "pace" | "load" | "replay" | "record" | "module" | "host" | "join");
+        let is_other = matches!(verb, "set" | "add" | "del" | "copy" | "build" | "wheels" | "rename" | "undo" | "keep" | "restart" | "step" | "pace" | "load" | "replay" | "record" | "module" | "host" | "join");
         if is_other && self.is_guest() { Err(format!("you are a guest here, so '{verb}' belongs to the host's computer")) } else { Ok(()) }
     }
 }

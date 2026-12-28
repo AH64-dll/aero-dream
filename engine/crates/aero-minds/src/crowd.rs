@@ -40,6 +40,9 @@ pub(crate) struct GoalSlot {
     pub back: f32,
 }
 
+/// How much of the speed that it wants somebody on foot gains in a second: who strolls sets off gently, who runs doesn't.
+const GAINS: f32 = 1.4;
+
 impl Minds {
     pub(crate) fn step_goals(&mut self, world: &mut World, pool: &Pool, dt: f32, stamp: u32) {
         if world.table(Goal::NAME).map(|t| t.is_empty()).unwrap_or(true) {
@@ -371,7 +374,11 @@ impl Minds {
                     let ws = wt.stride();
                     let wb = wr * ws;
                     let words = wt.words_mut();
-                    let wish = Vec3::new(oa.vel.x, 0.0, oa.vel.y);
+                    // Nobody is at full speed with the first step. Slowing down and turns are as they were asked for.
+                    let before = f32::from_bits(words[wb + wo]).hypot(f32::from_bits(words[wb + wo + 2]));
+                    let most = if before.is_finite() { before + oa.vel.length() * GAINS * dt } else { f32::MAX };
+                    let part = (most / oa.vel.length().max(1e-6)).min(1.0);
+                    let wish = Vec3::new(oa.vel.x, 0.0, oa.vel.y) * part;
                     words[wb + wo] = wish.x.to_bits();
                     words[wb + wo + 1] = 0.0f32.to_bits();
                     words[wb + wo + 2] = wish.z.to_bits();

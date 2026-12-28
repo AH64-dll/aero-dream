@@ -1,0 +1,65 @@
+# Everything in one game: a village in a forest valley. Find the five lanterns, on foot, on the horse or by car. Two can play.
+add sky sky hour=17 clouds=0.35 wind=3,0,1
+add mood look bloom=0.15 motion_blur=0.3
+add land place terrain size=113 height=14 seed=7
+add yard place position=0,0,0 earth how=flatten radius=58 amount=0
+add glade place position=0,0,0 earth how=clear radius=52
+add street place position=0,0,0 earth how=road width=6 points="-48,0,0|-15,0,2|15,0,-2|48,0,0" order=2
+add pond place position=0,0,34 earth how=raise radius=13 amount=-2.5 order=3
+add lake place position=0,-1.4,34 water half=13,1.4,13 full=2.4 wave_amp=0.04 color=0.02,0.1,0.12
+add wood material color=0.42,0.27,0.15 roughness=0.8
+add raft place position=3,0.2,32 scale=2.5,0.4,2.5 model shape=box material=wood body density=300
+add fire place position=0,0,12 effect kind=fire size=1 light color=1,0.55,0.2 power=120 reach=14 sound source=fire looping=1 reach=20
+add log place position=-1.8,0.25,12 rotation=0,90 scale=0.5,1.8,0.5 model shape=cylinder material=wood
+add flag place position=-3.2,4,4.5 cloth cols=10 rows=7 spacing=0.18 pin_top=2 material color=0.9,0.15,0.1
+add pole place position=-3.3,2,4.5 scale=0.1,4.2,0.1 model shape=cylinder material=steel body kind=0
+add car place position=8,1,3.5 rotation=90 model shape=car body density=250 half=0.95,0.6,2.2 shape=1 car seat
+wheels car
+add horse place position=-8,0,6 rotation=30 model shape=horse walker radius=0.45 height=1.5 locomotion seat
+add dog place position=-5,0,8 rotation=80 model shape=dog walker radius=0.2 height=0.6 locomotion goal active=0 speed=2.5 wanders home=-5,0,8
+add guard place position=20,1,6 model shape="person armour=steel helmet=steel" walker locomotion animator goal active=0 speed=3 eyes range=14 guard
+add hero place position=0,1,18 model shape="person seed=3" walker locomotion animator agile controls mover view=1 guests finder
+add eye place parent=hero camera angle=0.95
+add keg place position=28.6,0.5,-9.5 scale=0.7,1,0.7 model shape=cylinder material color=0.5,0.1,0.06 blast power=6 keg
+add band music song=valley.wav bpm=96 volume=0.35
+add slot-1 save title=Valley
+add menu screen show=title
+add villager-1 place position=11.0,1,0.0 model shape="person seed=1" walker locomotion goal active=0 speed=1.2 wanders home=11.0,0,0.0 rest=0.5
+add villager-2 place position=15.2,1,4.9 model shape="person seed=2 female" walker locomotion goal active=0 speed=1.3 wanders home=15.2,0,4.9 rest=0.8
+add villager-3 place position=17.0,1,12.3 model shape="person seed=3 female hair=tail" walker locomotion goal active=0 speed=1.4 wanders home=17.0,0,12.3 rest=1.1
+add villager-4 place position=6.5,1,8.9 model shape="person seed=4 beard=full" walker locomotion goal active=0 speed=1.5 wanders home=6.5,0,8.9 rest=1.4
+add villager-5 place position=4.9,1,15.2 model shape="person seed=5 female gown=navy" walker locomotion goal active=0 speed=1.6 wanders home=4.9,0,15.2 rest=1.7
+add villager-6 place position=5,1,19 model shape="person seed=6 hair=bald" walker locomotion goal active=0 speed=1.2 wanders home=5,0,19 rest=2.0
+add villager-7 place position=-3.4,1,10.5 model shape="person seed=7 age=70" walker locomotion goal active=0 speed=1.3 wanders home=-3.4,0,10.5 rest=2.3
+add villager-8 place position=-9.4,1,12.9 model shape="person seed=8 cape=red" walker locomotion goal active=0 speed=1.4 wanders home=-9.4,0,12.9 rest=0.5
+add villager-9 place position=-17.0,1,12.3 model shape="person seed=9" walker locomotion goal active=0 speed=1.5 wanders home=-17.0,0,12.3 rest=0.8
+add villager-10 place position=-10.5,1,3.4 model shape="person seed=10 female" walker locomotion goal active=0 speed=1.6 wanders home=-10.5,0,3.4 rest=1.1
+add villager-11 place position=-16.0,1,0.0 model shape="person seed=11 female hair=tail" walker locomotion goal active=0 speed=1.2 wanders home=-16.0,0,0.0 rest=1.4
+add villager-12 place position=-20.0,1,-6.5 model shape="person seed=12 beard=full" walker locomotion goal active=0 speed=1.3 wanders home=-20.0,0,-6.5 rest=1.7
+add villager-13 place position=-8.9,1,-6.5 model shape="person seed=13 female gown=navy" walker locomotion goal active=0 speed=1.4 wanders home=-8.9,0,-6.5 rest=2.0
+add villager-14 place position=-9.4,1,-12.9 model shape="person seed=14 hair=bald" walker locomotion goal active=0 speed=1.5 wanders home=-9.4,0,-12.9 rest=2.3
+add villager-15 place position=-6.5,1,-20.0 model shape="person seed=15 age=70" walker locomotion goal active=0 speed=1.6 wanders home=-6.5,0,-20.0 rest=0.5
+add villager-16 place position=-0.0,1,-11.0 model shape="person seed=16 cape=red" walker locomotion goal active=0 speed=1.2 wanders home=-0.0,0,-11.0 rest=0.8
+add villager-17 place position=4.9,1,-15.2 model shape="person seed=17" walker locomotion goal active=0 speed=1.3 wanders home=4.9,0,-15.2 rest=1.1
+add villager-18 place position=12.3,1,-17.0 model shape="person seed=18 female" walker locomotion goal active=0 speed=1.4 wanders home=12.3,0,-17.0 rest=1.4
+add villager-19 place position=8.9,1,-6.5 model shape="person seed=19 female hair=tail" walker locomotion goal active=0 speed=1.5 wanders home=8.9,0,-6.5 rest=1.7
+add villager-20 place position=15.2,1,-4.9 model shape="person seed=20 beard=full" walker locomotion goal active=0 speed=1.6 wanders home=15.2,0,-4.9 rest=2.0
+add lantern-1 place position=0,1.6,-6 scale=0.35 model shape=sphere glow=0.1 material color=1,0.7,0.3 light color=1,0.7,0.35 power=0 reach=12 lantern
+add stand-1 place position=0,0.7,-6 scale=0.12,1.4,0.12 model shape=cylinder material=wood body kind=0
+add lantern-2 place position=26,1.6,-4 scale=0.35 model shape=sphere glow=0.1 material color=1,0.7,0.3 light color=1,0.7,0.35 power=0 reach=12 lantern
+add stand-2 place position=26,0.7,-4 scale=0.12,1.4,0.12 model shape=cylinder material=wood body kind=0
+add lantern-3 place position=-28,1.6,5 scale=0.35 model shape=sphere glow=0.1 material color=1,0.7,0.3 light color=1,0.7,0.35 power=0 reach=12 lantern
+add stand-3 place position=-28,0.7,5 scale=0.12,1.4,0.12 model shape=cylinder material=wood body kind=0
+add lantern-4 place position=-14,1.6,20 scale=0.35 model shape=sphere glow=0.1 material color=1,0.7,0.3 light color=1,0.7,0.35 power=0 reach=12 lantern
+add stand-4 place position=-14,0.7,20 scale=0.12,1.4,0.12 model shape=cylinder material=wood body kind=0
+add lantern-5 place position=16,1.6,20 scale=0.35 model shape=sphere glow=0.1 material color=1,0.7,0.3 light color=1,0.7,0.35 power=0 reach=12 lantern
+add stand-5 place position=16,0.7,20 scale=0.12,1.4,0.12 model shape=cylinder material=wood body kind=0
+build house inn at -16,-9 size=8,6 floors=2 of=brick
+build house barn at -28,-10 size=9,7 floors=1 of=wood
+build house shop at -4,-13 size=7,6 floors=2 of=plaster
+build house hall at 10,-12 size=9,7 floors=2 of=stone
+build house mill at 24,-13 size=7,7 floors=2 of=brick
+build house home at 36,-9 size=7,6 floors=1 of=plaster turn=0
+build house farm at -26,14 size=8,6 floors=1 of=wood turn=180
+build house forge at 28,14 size=8,6 floors=1 of=stone turn=180
+build tower watch at 42,10

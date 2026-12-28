@@ -5,41 +5,37 @@ use aero_math::Vec3;
 use aero_physics::{fracture_closed_mesh, Cut, Pattern, PatternKind, Shape};
 use std::sync::Arc;
 
-/// Generates a `Pattern` directly from any closed `TriMesh` or `ConvexHull` physics shape.
-/// Returns `None` for primitives handled by the analytic `Pattern::new(Cut)` cutter.
-pub(crate) fn pattern_from_shape(
-    shape: &Shape,
-    kind: PatternKind,
-    half: Vec3,
-    piece_size: f32,
-    seed: u32,
-    impact: Option<Vec3>,
-) -> Option<Arc<Pattern>> {
-    let target = ((half.x * half.y * half.z * 8.0)
-        / piece_size.max(0.05).powi(3))
-        .round()
-        .clamp(4.0, 48.0) as usize;
-    match shape {
-        Shape::TriMesh(tm) if tm.indices.len() >= 4 => {
-            fracture_closed_mesh(&tm.vertices, &tm.indices, kind, target, seed, impact)
-                .ok()
-                .map(Arc::new)
-        }
-        Shape::ConvexHull(h) if h.polygons.len() >= 4 => {
-            let mut tris = Vec::with_capacity(h.polygons.len() * 2);
-            for poly in &h.polygons {
-                if poly.verts.len() < 3 { continue; }
-                let v0 = poly.verts[0];
-                for k in 1..poly.verts.len() - 1 {
-                    tris.push([v0, poly.verts[k], poly.verts[k + 1]]);
+/// The outside of something breakable that isn't a box. A saved game keeps it, because its pattern comes from it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Solid {
+    pub vertices: Vec<Vec3>,
+    pub triangles: Vec<[u32; 3]>,
+}
+
+impl Solid {
+    /// None for a box and all else that `Pattern::new` cuts.
+    pub fn of(shape: &Shape) -> Option<Solid> {
+        match shape {
+            Shape::TriMesh(m) if m.indices.len() >= 4 => Some(Solid { vertices: m.vertices.clone(), triangles: m.indices.clone() }),
+            Shape::ConvexHull(h) if h.polygons.len() >= 4 => {
+                let mut triangles = Vec::with_capacity(h.polygons.len() * 2);
+                for poly in h.polygons.iter().filter(|p| p.verts.len() >= 3) {
+                    triangles.extend((1..poly.verts.len() - 1).map(|k| [poly.verts[0], poly.verts[k], poly.verts[k + 1]]));
                 }
+                (triangles.len() >= 4).then(|| Solid { vertices: h.vertices.clone(), triangles })
             }
-            if tris.len() < 4 { return None; }
-            fracture_closed_mesh(&h.vertices, &tris, kind, target, seed, impact)
-                .ok()
-                .map(Arc::new)
+            _ => None,
         }
-        _ => None,
+    }
+
+    /// The same for the same `cut`, always. None if it isn't closed.
+    pub fn pattern(&self, cut: Cut) -> Option<Arc<Pattern>> {
+        let h = cut.half;
+        let pieces = (h.x * h.y * h.z * 8.0 / cut.size.max(0.05).powi(3)).round().clamp(4.0, 48.0) as usize;
+        let mut pattern = fracture_closed_mesh(&self.vertices, &self.triangles, cut.kind, pieces, cut.seed, None).ok()?;
+        // What was asked for, so that one can see later whether anything else is asked for.
+        pattern.cut = cut;
+        Some(Arc::new(pattern))
     }
 }
 

@@ -112,7 +112,10 @@ fn goal_steers_walker_and_emits_arrived() {
     let mut m = Minds::new();
     let pool = Pool::new(1);
     m.flush_nav(&w, &pool);
-    m.step(&mut w, &pool, 1.0 / 60.0);
+    // It sets off gently: a third of a second later it is on its way.
+    for _ in 0..20 {
+        m.step(&mut w, &pool, 1.0 / 60.0);
+    }
     assert!(wish_of(&w, a).x > 1.0, "expected +X wish, got {:?}", wish_of(&w, a));
     // Place agent at goal and confirm `arrived` event fires.
     w.set(a, "place", "position", &Value::Vec3(Vec3::new(3.8, 0.0, 0.0))).unwrap();

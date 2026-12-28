@@ -1,0 +1,19 @@
+screen title pause=1
+  column anchor=center gap=12
+    text "The valley الوادي" size=48 bold=1 align=center
+    button "Play" does="go play"
+    button "Go on" does="slot-1.save.read; go play" if=slot-1.save.is_there variant=secondary
+    button "Leave" does=quit variant=secondary
+
+screen play
+  key escape does="go pause"
+  column anchor=top_left gap=6 pad=16
+    text prefix="Lanterns " suffix=" of 5" bind=hero.finder.lit size=26
+
+screen pause pause=1
+  key escape does="go play"
+  column anchor=center gap=12
+    text "Pause" size=40 bold=1 align=center
+    button "Go on" does="go play"
+    button "Save" does="slot-1.save.write"
+    button "Leave" does=quit variant=secondary

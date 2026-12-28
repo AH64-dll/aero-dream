@@ -6,7 +6,7 @@ use aero_game::Said;
 use aero_math::{Quat, Vec2, Vec3, PI};
 use aero_mech::{Mechanics, SoftKind};
 use aero_render::{Library, SoftBodyIn, SoftClothIn, SoftMat, SoftRopeIn};
-use aero_script::{row_of, rows};
+use aero_script::row_of;
 use aero_world::{Entity, Value, World};
 
 /// One-line help entries registered by `Physics::commands()`.
@@ -43,7 +43,6 @@ pub(crate) enum PendingProp {
     Grapple { name: String, a: Vec3, b: Vec3 },
     Chain { name: String, at: Vec3, len: f32, ball_kg: f32 },
     Soft { kind: SoftKind, name: String, at: Vec3, size: f32 },
-    Wheels { car: Entity, shape: String },
 }
 
 /// Pushes current cloth, rope/chain/cable, and soft body simulation states to the renderer.
@@ -197,7 +196,7 @@ pub(crate) fn command(
             let h = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1.4f32).clamp(0.3, 6.0);
             let color = args.get(4).map(|s| parse_color(s)).unwrap_or(Vec3::new(0.82, 0.12, 0.14));
             queue.push(PendingProp::Flag { name: name.clone(), at, w, h, color });
-            Some(Ok(Said::Words(format!("flag '{name}' queued at {at:?}"))))
+            Some(Ok(Said::Words(format!("flag '{name}' queued at {at:?}. `keep` leaves it out, `pack FILE.aero NAME` writes it down"))))
         }
         "curtain" => {
             let name = args.first().cloned().unwrap_or_else(|| "curtain".into());
@@ -206,14 +205,14 @@ pub(crate) fn command(
             let h = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(2.6f32).clamp(0.8, 6.0);
             let color = args.get(4).map(|s| parse_color(s)).unwrap_or(Vec3::new(0.58, 0.11, 0.16));
             queue.push(PendingProp::Curtain { name: name.clone(), at, w, h, color });
-            Some(Ok(Said::Words(format!("curtain '{name}' queued at {at:?}"))))
+            Some(Ok(Said::Words(format!("curtain '{name}' queued at {at:?}. `keep` leaves it out, `pack FILE.aero NAME` writes it down"))))
         }
         "cape" => {
             let name = args.first().cloned().unwrap_or_else(|| "cape".into());
             let person = args.get(1).cloned().unwrap_or_else(|| "player".into());
             let color = args.get(2).map(|s| parse_color(s)).unwrap_or(Vec3::new(0.65, 0.08, 0.10));
             queue.push(PendingProp::Cape { name: name.clone(), person: person.clone(), color });
-            Some(Ok(Said::Words(format!("cape '{name}' queued for '{person}'"))))
+            Some(Ok(Said::Words(format!("cape '{name}' queued for '{person}'. `keep` leaves it out, `pack FILE.aero NAME` writes it down"))))
         }
         "sail" => {
             let name = args.first().cloned().unwrap_or_else(|| "sail".into());
@@ -221,7 +220,7 @@ pub(crate) fn command(
             let w = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(3.2f32).clamp(1.0, 10.0);
             let h = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(4.2f32).clamp(1.5, 12.0);
             queue.push(PendingProp::Sail { name: name.clone(), at, w, h });
-            Some(Ok(Said::Words(format!("sail '{name}' queued at {at:?}"))))
+            Some(Ok(Said::Words(format!("sail '{name}' queued at {at:?}. `keep` leaves it out, `pack FILE.aero NAME` writes it down"))))
         }
         "net" => {
             let name = args.first().cloned().unwrap_or_else(|| "net".into());
@@ -229,7 +228,7 @@ pub(crate) fn command(
             let w = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(3.6f32).clamp(1.0, 10.0);
             let d = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(3.6f32).clamp(1.0, 10.0);
             queue.push(PendingProp::Net { name: name.clone(), at, w, d });
-            Some(Ok(Said::Words(format!("net '{name}' queued at {at:?}"))))
+            Some(Ok(Said::Words(format!("net '{name}' queued at {at:?}. `keep` leaves it out, `pack FILE.aero NAME` writes it down"))))
         }
         "tablecloth" => {
             let name = args.first().cloned().unwrap_or_else(|| "table".into());
@@ -237,7 +236,7 @@ pub(crate) fn command(
             let w = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1.8f32).clamp(0.8, 5.0);
             let d = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1.2f32).clamp(0.6, 4.0);
             queue.push(PendingProp::Tablecloth { name: name.clone(), at, w, d });
-            Some(Ok(Said::Words(format!("tablecloth '{name}' queued at {at:?}"))))
+            Some(Ok(Said::Words(format!("tablecloth '{name}' queued at {at:?}. `keep` leaves it out, `pack FILE.aero NAME` writes it down"))))
         }
         "banner" => {
             let name = args.first().cloned().unwrap_or_else(|| "banner".into());
@@ -246,7 +245,7 @@ pub(crate) fn command(
             let h = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(3.2f32).clamp(1.0, 8.0);
             let color = args.get(4).map(|s| parse_color(s)).unwrap_or(Vec3::new(0.16, 0.28, 0.62));
             queue.push(PendingProp::Banner { name: name.clone(), at, w, h, color });
-            Some(Ok(Said::Words(format!("banner '{name}' queued at {at:?}"))))
+            Some(Ok(Said::Words(format!("banner '{name}' queued at {at:?}. `keep` leaves it out, `pack FILE.aero NAME` writes it down"))))
         }
         "bridge" => {
             let name = args.first().cloned().unwrap_or_else(|| "bridge".into());
@@ -254,14 +253,14 @@ pub(crate) fn command(
             let b = args.get(2).and_then(|s| parse_vec3(s)).unwrap_or(Vec3::new(4.0, 2.0, 0.0));
             let w = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1.6f32).clamp(0.8, 4.0);
             queue.push(PendingProp::Bridge { name: name.clone(), a, b, w });
-            Some(Ok(Said::Words(format!("bridge '{name}' queued"))))
+            Some(Ok(Said::Words(format!("bridge '{name}' queued. `keep` leaves it out, `pack FILE.aero NAME` writes it down"))))
         }
         "lamp" => {
             let name = args.first().cloned().unwrap_or_else(|| "lamp".into());
             let at = args.get(1).and_then(|s| parse_vec3(s)).unwrap_or(Vec3::new(0.0, 5.0, 0.0));
             let len = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(2.2f32).clamp(0.4, 10.0);
             queue.push(PendingProp::Lamp { name: name.clone(), at, len });
-            Some(Ok(Said::Words(format!("lamp '{name}' queued at {at:?}"))))
+            Some(Ok(Said::Words(format!("lamp '{name}' queued at {at:?}. `keep` leaves it out, `pack FILE.aero NAME` writes it down"))))
         }
         "crane" => {
             let name = args.first().cloned().unwrap_or_else(|| "crane".into());
@@ -270,14 +269,14 @@ pub(crate) fn command(
             let arm = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(6.0f32).clamp(2.0, 20.0);
             let load_kg = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(400.0f32).clamp(10.0, 20000.0);
             queue.push(PendingProp::Crane { name: name.clone(), at, h, arm, load_kg });
-            Some(Ok(Said::Words(format!("crane '{name}' queued at {at:?}"))))
+            Some(Ok(Said::Words(format!("crane '{name}' queued at {at:?}. `keep` leaves it out, `pack FILE.aero NAME` writes it down"))))
         }
         "grapple" => {
             let name = args.first().cloned().unwrap_or_else(|| "grapple".into());
             let a = args.get(1).and_then(|s| parse_vec3(s)).unwrap_or(Vec3::new(0.0, 1.4, 0.0));
             let b = args.get(2).and_then(|s| parse_vec3(s)).unwrap_or(Vec3::new(0.0, 6.0, -5.0));
             queue.push(PendingProp::Grapple { name: name.clone(), a, b });
-            Some(Ok(Said::Words(format!("grapple '{name}' queued"))))
+            Some(Ok(Said::Words(format!("grapple '{name}' queued. `keep` leaves it out, `pack FILE.aero NAME` writes it down"))))
         }
         "chain" => {
             let name = args.first().cloned().unwrap_or_else(|| "chain".into());
@@ -285,7 +284,7 @@ pub(crate) fn command(
             let len = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(4.5f32).clamp(0.8, 16.0);
             let ball_kg = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(800.0f32).clamp(20.0, 20000.0);
             queue.push(PendingProp::Chain { name: name.clone(), at, len, ball_kg });
-            Some(Ok(Said::Words(format!("chain '{name}' queued at {at:?}"))))
+            Some(Ok(Said::Words(format!("chain '{name}' queued at {at:?}. `keep` leaves it out, `pack FILE.aero NAME` writes it down"))))
         }
         "tear" => {
             let Some(name) = args.first() else {
@@ -320,15 +319,7 @@ pub(crate) fn command(
             let at = args.get(2).and_then(|s| parse_vec3(s)).unwrap_or(Vec3::new(0.0, 2.5, 0.0));
             let size = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(0.55f32).clamp(0.15, 3.0);
             queue.push(PendingProp::Soft { kind, name: name.clone(), at, size });
-            Some(Ok(Said::Words(format!("soft {kind_str} '{name}' queued at {at:?}"))))
-        }
-        "wheels" => {
-            let Some(car) = args.first().and_then(|n| world.lookup(n)).filter(|e| row_of::<aero_script::Car>(world, e.index).is_some()) else {
-                return Some(Err("usage: wheels CAR [SHAPE]. CAR is something with `car`, SHAPE has its axis along X and a radius of 0.4".into()));
-            };
-            let shape = if args.len() > 1 { args[1..].join(" ") } else { "ready car_wheel".into() };
-            queue.push(PendingProp::Wheels { car, shape });
-            Some(Ok(Said::Words(format!("{0}-wheel0.. are on '{0}'", args[0]))))
+            Some(Ok(Said::Words(format!("soft {kind_str} '{name}' queued at {at:?}. `keep` leaves it out, `pack FILE.aero NAME` writes it down"))))
         }
         _ => None,
     }
@@ -350,26 +341,6 @@ pub(crate) fn flush_spawns(queue: &mut Vec<PendingProp>, world: &mut World, mech
                     Quat::IDENTITY, cols, rows, sp, 0.09, 0.0, 2, Entity::NONE, 3.4);
                 set_mat(world, e, color, 0.88, 0.0, 0.42, 0.55, 0.0, 0.0, "linen scale=2 seed=7");
                 mech.set_cloth_style(e, 0.012);
-            }
-            PendingProp::Wheels { car, shape } => {
-                let Some(of) = row_of::<aero_script::Car>(world, car.index).copied().filter(|_| world.is_alive(car)) else { continue };
-                let name = world.name(car);
-                let is_its = |e: &Entity| row_of::<aero_script::Place>(world, e.index).is_some_and(|p| p.parent == car);
-                let old: Vec<Entity> = rows::<aero_script::Wheel>(world).0.iter().filter_map(|i| world.entity(*i)).filter(is_its).collect();
-                for e in old {
-                    let _ = world.despawn(e);
-                }
-                let shape = world.texts.put(&shape);
-                for number in 0..match of.kind { 0 | 4 => 4, 1 => 2, _ => 0 } {
-                    let e = world.spawn(Some(&format!("{name}-wheel{number}")));
-                    for t in ["place", "model", "wheel"] {
-                        if let Ok(t) = world.table_number(t) { let _ = world.add(e, t); }
-                    }
-                    let _ = world.set(e, "place", "parent", &Value::Entity(car));
-                    let _ = world.set(e, "place", "scale", &Value::Vec3(Vec3::splat(of.wheel_radius / 0.4)));
-                    let _ = world.set(e, "model", "shape", &Value::Text(shape));
-                    let _ = world.set(e, "wheel", "number", &Value::U32(number));
-                }
             }
             PendingProp::Curtain { name, at, w, h, color } => {
                 spawn_box_or_cyl(world, &format!("{name}_rod"), "cylinder", at + Vec3::Y * (h + 0.08),
@@ -783,9 +754,6 @@ pub(crate) fn save_pending(queue: &[PendingProp], to: &mut Vec<u8>) {
             PendingProp::Chain { name, at, len, ball_kg } => {
                 to.push(11); put_str(to, name); put_v3(to, *at); put_f(to, *len); put_f(to, *ball_kg);
             }
-            PendingProp::Wheels { car, shape } => {
-                to.push(13); to.extend_from_slice(&car.index.to_le_bytes()); to.extend_from_slice(&car.generation.to_le_bytes()); put_str(to, shape);
-            }
             PendingProp::Soft { kind, name, at, size } => {
                 to.push(12); to.push(*kind as u8); put_str(to, name); put_v3(to, *at); put_f(to, *size);
             }
@@ -871,9 +839,6 @@ fn parse_pending(own: &[u8]) -> Option<Vec<PendingProp>> {
                     at: take_v3(own, &mut pos)?, size: take_f(own, &mut pos)?,
                 }
             }
-            13 => PendingProp::Wheels {
-                car: Entity { index: take_u32(own, &mut pos)?, generation: take_u32(own, &mut pos)? }, shape: take_str(own, &mut pos)?,
-            },
             _ => return None,
         };
         parsed.push(item);

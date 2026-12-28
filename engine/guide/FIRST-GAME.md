@@ -108,8 +108,8 @@ it goes on from a moment before, and `crash.txt` in that folder says what happen
 
 ## What next
 
-- Play the small games in `games/`: `aero play games/platformer`, `embers`, `chase`, `tiles` and `showcase`. Copy them first if
-  you want to change them.
+- Play the small games in `games/`: `aero play games/platformer`, `embers`, `chase`, `tiles`, `showcase` and `valley`, a village
+  with nearly everything at once. Copy them first if you want to change them.
 - [FOR-AGENTS.md](FOR-AGENTS.md) is a dense page about everything the engine can do, written for AI agents. It's worth reading
   for people, too. An agent that speaks MCP gets the whole engine with the command `aero mcp`.
 

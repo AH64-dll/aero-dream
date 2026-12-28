@@ -474,7 +474,9 @@ impl Game {
 
     /// One tick, or less if a menu holds time. A replay comes here too, so everything that decides the game is in here.
     pub(crate) fn pass(&mut self, controls: &[(u32, Controls)]) {
-        self.is_paused = !self.is_shared() && self.systems.iter().any(|s| s.pauses());
+        // A game may begin with its menu. What is behind that has to get to its place first: land, figures, the camera.
+        const FIRST: u64 = 30;
+        self.is_paused = self.world.tick >= FIRST && !self.is_shared() && self.systems.iter().any(|s| s.pauses());
         if !self.is_paused {
             return self.play(controls);
         }

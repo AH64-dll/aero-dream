@@ -80,6 +80,7 @@ pub fn apply(world: &mut World, verb: &str, args: &[String]) -> Result<(Vec<Back
         "del" => del(world, args, &mut parts),
         "copy" => copy(world, args, &mut parts),
         "build" => build(world, args, &mut parts),
+        "wheels" => wheels(world, args, &mut parts),
         _ => rename(world, args, &mut parts),
     };
     match done {
@@ -349,6 +350,24 @@ fn build(world: &mut World, args: &[String], parts: &mut Vec<Back>) -> Result<St
         add(world, line, parts)?;
     }
     Ok(format!("+{} {old}", plan.len()))
+}
+
+/// `wheels taxi [SHAPE]`: what one sees of the wheels that carry a car. New ones replace old ones.
+fn wheels(world: &mut World, args: &[String], parts: &mut Vec<Back>) -> Result<String> {
+    let usage = "write: wheels CAR [SHAPE]. CAR is something with `car`, SHAPE has its axis along X and a radius of 0.4";
+    let car = world.find(args.first().ok_or(usage)?)?;
+    let of = *aero_script::row_of::<aero_script::Car>(world, car.index).ok_or(usage)?;
+    let (name, shape) = (&args[0], if args.len() > 1 { args[1..].join(" ") } else { "ready car_wheel".into() });
+    if entities(world, &format!("{name}-wheel*"), None).is_ok_and(|all| !all.is_empty()) {
+        del(world, &[format!("{name}-wheel*")], parts)?;
+    }
+    let count = match of.kind { 0 | 4 => 4, 1 => 2, _ => 0 };
+    let size = of.wheel_radius / 0.4;
+    for number in 0..count {
+        let line = [format!("{name}-wheel{number}"), "place".into(), format!("parent={name}"), format!("scale={size}"), "model".into(), format!("shape={shape}"), "wheel".into(), format!("number={number}")];
+        add(world, &line, parts)?;
+    }
+    Ok(format!("+{count} {name}-wheel*"))
 }
 
 /// `copy crate 5 by 2,0,0`: five more, each two metres on.

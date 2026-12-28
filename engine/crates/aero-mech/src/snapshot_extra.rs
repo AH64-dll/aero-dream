@@ -5,6 +5,7 @@ use crate::extras::{SweepSlot, VehicleSlot};
 use crate::joints::{DoorSlot, JointSlot, LiftSlot};
 use crate::rubble::{stuff, BlastSlot, Link, Piece, Rubble};
 use crate::rubble_blast::{Boom, Wave};
+use crate::rubble_mesh::Solid;
 use crate::snapshot::{R, W};
 use crate::water::WaterSlot;
 use crate::Mechanics;
@@ -232,6 +233,11 @@ fn write_rubble(m: &Mechanics, w: &mut W) {
             Some(p) => { w.bool(true); w.vec3(p); }
             None => w.bool(false),
         }
+        w.bool(r.solid.is_some());
+        if let Some(solid) = &r.solid {
+            w.u32(solid.vertices.len() as u32); solid.vertices.iter().for_each(|v| w.vec3(*v));
+            w.u32(solid.triangles.len() as u32); solid.triangles.iter().flatten().for_each(|i| w.u32(*i));
+        }
         w.u32(r.pattern.cells.len() as u32); w.u32(r.health.len() as u32);
         w.f32_slice(&r.health);
         let has_bend = cut.kind == PatternKind::Metal && r.bend.iter().any(|&b| b != 0.0);
@@ -408,7 +414,7 @@ fn read_waters(r: &mut R<'_>) -> Result<Vec<WaterSlot>, String> {
     Ok(all)
 }
 
-fn read_rubble(r: &mut R<'_>) -> Result<(Vec<BlastSlot>, Vec<Wave>, bool, BTreeMap<u32, Rubble>, Vec<Arc<Pattern>>), String> {
+fn read_rubble(r: &mut R<'_>, before: &BTreeMap<u32, Rubble>) -> Result<(Vec<BlastSlot>, Vec<Wave>, bool, BTreeMap<u32, Rubble>, Vec<Arc<Pattern>>), String> {
     fn six(r: &mut R<'_>) -> Result<Vec<Six>, String> {
         (0..r.count()?).map(|_| Ok(Six(r.vec3()?, r.vec3()?))).collect()
     }
@@ -422,29 +428,41 @@ fn read_rubble(r: &mut R<'_>) -> Result<(Vec<BlastSlot>, Vec<Wave>, bool, BTreeM
     }
     let waits = r.bool()?;
     let mut patterns: Vec<Arc<Pattern>> = Vec::new();
-    let mut all = BTreeMap::new();
+    let mut all: BTreeMap<u32, Rubble> = BTreeMap::new();
     for _ in 0..r.count()? {
         let entity = read_entity(r)?;
         let name = ["stone", "brick", "wood", "glass", "metal", "concrete"]
             .get(r.u32()? as usize).ok_or("unknown kind of rubble")?;
         let stuff = stuff(name);
         let cut = Cut { kind: stuff.kind, half: r.vec3()?, size: r.f32()?, seed: r.u32()? };
-        let pattern = match patterns.iter().find(|p| p.cut == cut) {
-            Some(old) => old.clone(),
-            None => {
-                patterns.push(Arc::new(Pattern::new(cut)));
-                patterns[patterns.len() - 1].clone()
-            }
-        };
         let (strength, density, place, turn) = (r.f32()?, r.f32()?, r.vec3()?, r.quat()?);
         let world_bounds = aero_physics::Shape::Box { half: cut.half }.world_bounds(place, turn);
         let (is_fixed, is_open) = (r.bool()?, r.bool()?);
         let impact = if r.bool()? { Some(r.vec3()?) } else { None };
-        let pattern = if let (PatternKind::Glass, Some(hit)) = (stuff.kind, impact) {
-            crate::rubble_mesh::glass_box_impact_pattern(cut, hit).unwrap_or(pattern)
+        let solid = if r.bool()? {
+            let vertices = (0..r.count()?).map(|_| r.vec3()).collect::<Result<Vec<_>, _>>()?;
+            let triangles = (0..r.count()?).map(|_| Ok([r.u32()?, r.u32()?, r.u32()?])).collect::<Result<Vec<_>, String>>()?;
+            Some(Arc::new(Solid { vertices, triangles }))
         } else {
-            pattern
+            None
         };
+        // Cutting takes time, and most of it is what this game has already.
+        let same = |r: &&Rubble| r.pattern.cut == cut && r.solid == solid && r.impact == impact;
+        let known = if solid.is_none() && impact.is_none() {
+            patterns.iter().find(|p| p.is_plain && p.cut == cut).cloned()
+        } else {
+            all.values().find(same).map(|r| r.pattern.clone())
+        };
+        let known = known.or_else(|| before.get(&entity.index).filter(same).map(|r| r.pattern.clone()));
+        let pattern = match (known, &solid, impact) {
+            (Some(known), ..) => known,
+            (None, Some(solid), _) => solid.pattern(cut).ok_or("rubble of a solid that isn't closed")?,
+            (None, None, Some(hit)) => crate::rubble_mesh::glass_box_impact_pattern(cut, hit).ok_or("glass that can't be hit there")?,
+            (None, None, None) => Arc::new(Pattern::new(cut)),
+        };
+        if !patterns.iter().any(|p| Arc::ptr_eq(p, &pattern)) {
+            patterns.push(pattern.clone());
+        }
         let count = pattern.cells.len();
         if r.count()? != count || r.count()? != pattern.bonds.len() {
             return Err("rubble doesn't fit its pattern".into());
@@ -497,7 +515,7 @@ fn read_rubble(r: &mut R<'_>) -> Result<(Vec<BlastSlot>, Vec<Wave>, bool, BTreeM
         let bond_stress = r.f32_vec(bsn)?;
         let stress = Stress { is_calm, moved, way, left, bond_stress };
         all.insert(entity.index, Rubble {
-            entity, stuff, pattern, strength, density, place, turn, world_bounds,
+            entity, stuff, pattern, solid, strength, density, place, turn, world_bounds,
             is_fixed, is_open, impact, health, bend, stands, posts, grounded, links, burden, pieces, stress,
             is_weighed: false,
             tip_pivot: has_pivot.then_some(pivot),
@@ -672,7 +690,7 @@ pub(crate) fn load_extras(m: &mut Mechanics, r: &mut R<'_>) -> Result<(), String
     let mut rope_slots = Vec::with_capacity(rpn);
     for _ in 0..rpn { rope_slots.push(read_pbd(r)?); }
 
-    let (blast_slots, waves, rubble_waits, rubble, patterns) = read_rubble(r)?;
+    let (blast_slots, waves, rubble_waits, rubble, patterns) = read_rubble(r, &m.rubble)?;
     let pbn = r.count()?;
     let mut pending_breaks = Vec::with_capacity(pbn);
     for _ in 0..pbn {

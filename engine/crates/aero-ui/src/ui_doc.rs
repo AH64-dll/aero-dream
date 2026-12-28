@@ -443,7 +443,7 @@ fn parse_edges(v: &str, line: usize) -> Result<Edges, UiParseError> {
 }
 
 fn parse_anchor(v: &str, line: usize) -> Result<Anchor, UiParseError> {
-    Ok(match v.to_ascii_lowercase().as_str() {
+    Ok(match v.to_ascii_lowercase().replace('-', "_").as_str() {
         "top_left" | "tl" => Anchor::TopLeft,
         "top_center" | "top" | "tc" => Anchor::TopCenter,
         "top_right" | "tr" => Anchor::TopRight,
@@ -454,7 +454,7 @@ fn parse_anchor(v: &str, line: usize) -> Result<Anchor, UiParseError> {
         "bottom_center" | "bottom" | "bc" => Anchor::BottomCenter,
         "bottom_right" | "br" => Anchor::BottomRight,
         "stretch" | "fill" => Anchor::Stretch,
-        _ => return Err(UiParseError { line, message: format!("unknown anchor '{v}'") }),
+        _ => return Err(UiParseError { line, message: format!("unknown anchor '{v}': top_left top top_right left center right bottom_left bottom bottom_right stretch") }),
     })
 }
 

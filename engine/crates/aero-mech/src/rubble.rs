@@ -1,6 +1,7 @@
 //! Things that break: `breakable` bodies losing pieces where hit, falling when unsupported,
 //! culling below the world, and crumbling oldest/least-visible loose pieces to dust at budget.
 use crate::components::Breakable;
+use crate::rubble_mesh::Solid;
 use crate::Mechanics;
 use aero_jobs::Pool;
 use aero_math::{Aabb, Quat, Vec3};
@@ -78,6 +79,8 @@ pub(crate) struct Rubble {
     pub entity: Entity,
     pub stuff: Stuff,
     pub pattern: Arc<Pattern>,
+    /// What `pattern` was cut from, if that isn't a box.
+    pub solid: Option<Arc<Solid>>,
     pub strength: f32,
     pub density: f32,
     /// Where it stood when whole.
@@ -308,7 +311,7 @@ impl Mechanics {
     }
 
     fn pattern(&mut self, cut: Cut) -> Arc<Pattern> {
-        if let Some(old) = self.patterns.iter().find(|p| p.cut == cut) {
+        if let Some(old) = self.patterns.iter().find(|p| p.is_plain && p.cut == cut) {
             return old.clone();
         }
         let new = Arc::new(Pattern::new(cut));
@@ -382,7 +385,7 @@ impl Mechanics {
             let Some(shape) = self.phys.shape(self.phys.bodies.shape[body.index as usize]) else { continue };
             if !matches!(shape, Shape::Box { .. }) { continue; }
             let cut = Cut { kind: made_of.kind, half: shape.local_bounds().half(), size: b.piece, seed: b.seed };
-            if !self.patterns.iter().any(|p| p.cut == cut) && !missing_cuts.contains(&cut) {
+            if !self.patterns.iter().any(|p| p.is_plain && p.cut == cut) && !missing_cuts.contains(&cut) {
                 missing_cuts.push(cut);
             }
         }
@@ -420,12 +423,17 @@ impl Mechanics {
             let turn = self.phys.bodies.rot(i);
             let world_bounds = Shape::Box { half }.world_bounds(place, turn);
             let cut = Cut { kind: made_of.kind, half, size: b.piece, seed: b.seed };
-            let mesh_pat = crate::rubble_mesh::pattern_from_shape(shape, cut.kind, cut.half, cut.size, cut.seed, None);
-            let pattern = if let Some(p) = mesh_pat {
-                self.patterns.push(p.clone());
-                p
-            } else {
-                self.pattern(cut)
+            let solid = Solid::of(shape).map(Arc::new);
+            let made = solid.as_ref().and_then(|s| self.rubble.values().find(|r| r.pattern.cut == cut && r.solid.as_ref() == Some(s)));
+            let made = made.map(|r| r.pattern.clone());
+            let (pattern, solid) = match made.or_else(|| solid.as_ref()?.pattern(cut)) {
+                Some(p) => {
+                    if !self.patterns.iter().any(|old| Arc::ptr_eq(old, &p)) {
+                        self.patterns.push(p.clone());
+                    }
+                    (p, solid)
+                }
+                None => (self.pattern(cut), None),
             };
             let count = pattern.cells.len();
             let bn = pattern.bonds.len();
@@ -451,6 +459,7 @@ impl Mechanics {
                 is_weighed: false,
                 tip_pivot: None,
                 pattern,
+                solid,
             });
             fresh.push(entity.index);
         }
@@ -577,7 +586,7 @@ impl Mechanics {
                 let (Some(place), Some(turn)) =
                     (self.phys.position(k.body), self.phys.rotation(k.body)) else { continue };
                 let loc = turn.conjugate() * (k.at - place);
-                if r.stuff.kind == PatternKind::Glass && r.impact.is_none() && r.health.iter().all(|&h| h >= 1.0) {
+                if r.stuff.kind == PatternKind::Glass && r.solid.is_none() && r.impact.is_none() && r.health.iter().all(|&h| h >= 1.0) {
                     if let Some(rad) = crate::rubble_mesh::glass_box_impact_pattern(r.pattern.cut, loc) {
                         let bn = rad.bonds.len();
                         let cn = rad.cells.len();

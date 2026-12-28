@@ -74,6 +74,8 @@ pub struct Pattern {
     pub starts: Vec<u32>,
     pub links: Vec<u32>,
     pub mesh: PatternMesh,
+    /// `cut` alone makes the same one again: it is a box, and nothing hit it before it was cut.
+    pub is_plain: bool,
 }
 
 /// Joints of a skinned mesh have 16 bits, and more pieces than this from one thing look no better.
@@ -463,7 +465,7 @@ impl Pattern {
                 next[cell as usize] += 1;
             }
         }
-        Pattern { cut, cells, bonds, starts, links, mesh }
+        Pattern { cut, cells, bonds, starts, links, mesh, is_plain: true }
     }
 
     /// The numbers of the bonds that a cell has.

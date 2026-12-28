@@ -120,7 +120,8 @@ impl Interface {
         if self.asked.is_some_and(|a| a != screen.show) {
             let name = world.texts.get(screen.show);
             let mut ui = self.ui.borrow_mut();
-            if !ui.set_screen(name) {
+            // What is wrong with the file comes first: it may be why there is no such screen.
+            if !ui.set_screen(name) && ui.error.is_none() {
                 ui.error = Some(format!("no screen called '{name}' (have: {})", ui.screens().join(" ")));
             }
         }

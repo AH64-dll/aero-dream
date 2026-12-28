@@ -373,7 +373,7 @@ fn assemble_pattern(
     let est_size = (half.x * half.y * half.z * 8.0 / cells.len().max(1) as f32).cbrt();
     Pattern {
         cut: Cut { kind, half, size: est_size.max(0.02), seed },
-        cells, bonds, starts, links, mesh,
+        cells, bonds, starts, links, mesh, is_plain: false,
     }
 }
 

@@ -15,6 +15,7 @@ plays it.
 - `del NAME|NAME.COMPONENT..`: remove
 - `copy NAME COUNT by X,Y,Z`: more of the same, in a row. Or one: copy NAME NEW place.position=1,0,2
 - `build house NAME at X,Z`: a house of pieces that break and fall: size=8,6 floors=2 of=brick|stone|concrete|plaster|wood roof=gable|flat|none windows=0 turn=90. Its door looks along -z. Also: build tower NAME at X,Z, build wall NAME from X,Z to X,Z high=3 doors=1 windows=2, build fence|bridge NAME from .. to ... X,Y,Z where the ground isn't flat. The parts are NAME-*, `del NAME` takes all of them away, and building NAME again replaces it
+- `wheels CAR [SHAPE]`: gives something with `car` the wheels that one sees
 - `rename OLD NEW`
 - `undo`: your last edit
 - `keep`: writes everybody's edits into start.aero, so that they are there next time
