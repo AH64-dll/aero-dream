@@ -6,7 +6,7 @@ use aero_jobs::Pool;
 use aero_math::{Aabb, Quat, Vec3};
 use aero_physics::{
     BodyDesc, BodyId, BodyKind, CompoundChild, ContactEventKind, Cut, Pattern, PatternKind,
-    QueryFilter, Shape, ShapeId, Stress,
+    Shape, ShapeId, Stress,
 };
 use aero_script::{row_of, rows, Body, Component};
 use aero_world::{Entity, Event, Text, Value, World};
@@ -454,9 +454,7 @@ impl Mechanics {
             });
             fresh.push(entity.index);
         }
-        for index in &fresh {
-            self.find_ground(*index);
-        }
+        self.find_grounds(&fresh, pool);
         if !fresh.is_empty() || unlinked {
             self.share_burdens();
         }
@@ -478,83 +476,6 @@ impl Mechanics {
         for b in bodies {
             if let Some(e) = self.body_to_entity.get_mut(b.index as usize) {
                 *e = Entity::NONE;
-            }
-        }
-    }
-
-    fn find_ground(&mut self, index: u32) {
-        let Some(r) = self.rubble.get(&index).filter(|r| r.is_fixed) else { return };
-        let own = self.body_of(r.entity);
-        let mut filter = QueryFilter::default();
-        filter.include_dynamic = false;
-        let bounds = r.world_bounds.grow(0.03);
-        let mut touching = Vec::new();
-        self.phys.overlap_aabb(&bounds, &filter, &mut touching);
-        let (mut grounded, mut links) = (vec![false; r.stands.len()], Vec::new());
-        for body in touching {
-            if Some(body) == own || self.phys.bodies.is_sensor(body.index as usize) { continue; }
-            let i = body.index as usize;
-            let (place, turn) = (self.phys.bodies.pos(i), self.phys.bodies.rot(i));
-            let Some(shape) = self.phys.shape(self.phys.bodies.shape[i]) else { continue };
-            let other_bounds = shape.world_bounds(place, turn);
-            let other = self.body_to_entity.get(i).and_then(|e| self.rubble.get(&e.index));
-            for (c, cell) in r.pattern.cells.iter().enumerate() {
-                let at = r.to_world(cell.at);
-                let around = cell.shape.world_bounds(at, r.turn)
-                    .grow(0.03 + cell.half.min_element() * 0.05);
-                if !around.overlaps(&other_bounds) { continue; }
-                match other {
-                    Some(other) => {
-                        let pad = 0.04 + cell.half.min_element() * 0.06;
-                        let near = other.pattern.cells.iter().enumerate()
-                            .filter(|(oi, oc)| {
-                                if !other.stands[*oi] { return false; }
-                                let o_at = other.to_world(oc.at);
-                                if o_at.y >= at.y - 0.01 { return false; }
-                                let o_bb = oc.shape.world_bounds(o_at, other.turn).grow(pad);
-                                around.overlaps(&o_bb)
-                            })
-                            .map(|(oi, oc)| ((other.to_world(oc.at) - at).length_squared(), oi))
-                            .min_by(|a, b| a.0.total_cmp(&b.0));
-                        if let Some((_, k)) = near {
-                            links.push(Link { cell: c as u32, below: other.entity, below_cell: k as u32 });
-                        }
-                    }
-                    None => grounded[c] |= touches(&cell.shape, at, r.turn, shape, place, turn),
-                }
-            }
-        }
-        if links.is_empty() && !grounded.contains(&true) {
-            let lowest_w = r.pattern.cells.iter()
-                .map(|c| r.to_world(c.at).y - c.half.y).fold(f32::MAX, f32::min);
-            // Only auto-ground objects actually resting near the floor so missing-support
-            // lintels/roofs never glue themselves to mid-air.
-            if lowest_w < 0.25 {
-                let lowest = r.pattern.cells.iter()
-                    .map(|c| (r.turn * c.at).y).fold(f32::MAX, f32::min);
-                grounded = r.pattern.cells.iter()
-                    .map(|c| (r.turn * c.at).y < lowest + r.pattern.cut.size * 0.5).collect();
-            }
-        }
-        if let Some(r) = self.rubble.get_mut(&index) {
-            (r.grounded, r.links, r.is_weighed) = (grounded, links, false);
-        }
-    }
-
-    /// Something has other cells than before: it finds out anew what it stands on, and what stands on it holds on to
-    /// the closest of the new ones.
-    fn stand_again(&mut self, index: u32) {
-        self.find_ground(index);
-        let Some(below) = self.rubble.get(&index) else { return };
-        let (entity, cells): (Entity, Vec<Vec3>) = (below.entity, below.pattern.cells.iter().map(|c| below.to_world(c.at)).collect());
-        for above in self.rubble.values_mut() {
-            for i in 0..above.links.len() {
-                if above.links[i].below != entity { continue; }
-                let at = above.to_world(above.pattern.cells[above.links[i].cell as usize].at);
-                let far = |c: &usize| (cells[*c] - at).length_squared();
-                let closest = (0..cells.len()).min_by(|a, b| far(a).total_cmp(&far(b)));
-                above.links[i].below_cell = closest.unwrap_or(0) as u32;
-                above.is_weighed = false;
             }
         }
     }
@@ -1180,10 +1101,4 @@ impl Mechanics {
         }
         self.body_to_entity[i] = entity;
     }
-}
-
-fn touches(a: &Shape, place_a: Vec3, turn_a: Quat, b: &Shape, place_b: Vec3, turn_b: Quat) -> bool {
-    let mut out = Vec::new();
-    aero_physics::collide::collide_shapes(a, place_a, turn_a, b, place_b, turn_b, 0.05, &mut out);
-    out.iter().any(|m| m.count > 0)
 }
