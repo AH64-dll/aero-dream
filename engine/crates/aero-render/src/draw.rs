@@ -2,7 +2,7 @@
 use crate::book::Book;
 use crate::cells::Cells;
 use crate::rays::{BentPart, Rays};
-use crate::camera::{cascades, jitter, view, Eye, Sight, CASCADES};
+use crate::camera::{cascades, jitter, shadow_side, view, Eye, Sight, CASCADES, SHADOW_SIZE};
 use crate::data::*;
 use crate::weather::Weather;
 use crate::effects::Effects;
@@ -132,6 +132,7 @@ pub struct Renderer {
     marks: Marks,
     skies: Skies,
     shadows: Image,
+    sun_squares: crate::camera::SunSquares,
     /// Clusters looked at in the last frame.
     pub clusters: u32,
     /// Whose each instance of the last frame was.
@@ -344,7 +345,7 @@ impl Renderer {
         let book = Book::open(gpu, shaders, &COMPUTE, &solid, &mixed)?;
         let skies = Skies::new(gpu)?;
         // Rays need none, except that a world with nothing in it has no rays.
-        let wide = if gpu.has_ray_query { 1 } else { 4096 };
+        let wide = if gpu.has_ray_query { 1 } else { SHADOW_SIZE * 2 };
         let shadows = gpu.image(&ImageDesc { width: wide, height: wide, format: Format::Depth, target: true, ..Default::default() })?;
         let white = gpu.image(&ImageDesc { width: 1, height: 1, ..Default::default() })?;
         let dice = gpu.image(&ImageDesc { width: 512, height: 512, format: Format::R8, ..Default::default() })?;
@@ -354,7 +355,7 @@ impl Renderer {
             c.write_image(&dice, 0, 0, &thrown)
         })?;
         let (letters, effects) = (Letters::new(gpu)?, Effects::new(gpu)?);
-        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, dice, effects, airs: Default::default(), waters: Default::default(), weather: Default::default(), grounds: Default::default(), plants: Plants::default(), soft: Default::default(), plant_atlases: None, impostor_atlas: None, foliage_pixels: None, painting: Default::default(), baking: Default::default(), has_effects: false, library: Default::default(), waits: true, spares: false, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), poses: Default::default(), book, lists: None, skies, shadows, clusters: 0, drawn: Vec::new(), frame: 0, has_mesh_shader })
+        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, dice, effects, airs: Default::default(), waters: Default::default(), weather: Default::default(), grounds: Default::default(), plants: Plants::default(), soft: Default::default(), plant_atlases: None, impostor_atlas: None, foliage_pixels: None, painting: Default::default(), baking: Default::default(), has_effects: false, library: Default::default(), waits: true, spares: false, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), poses: Default::default(), book, lists: None, skies, shadows, sun_squares: Default::default(), clusters: 0, drawn: Vec::new(), frame: 0, has_mesh_shader })
     }
 
     /// What is left of broken trees.
@@ -738,7 +739,7 @@ impl Renderer {
         kept.follow(self, scene, part, targets.frames == 0);
         let seen = view(matrix, matrix, eye.place.position, eye.camera.flat == 0.0, eye.detail(size));
         // With rays, no shadows are drawn.
-        let texel = (!c.gpu.has_ray_query).then(|| cascades(eye, Vec3::Y)[0].2);
+        let texel = (!c.gpu.has_ray_query).then(|| cascades(eye, Vec3::Y, shadow_side(targets.size[1]))[0].2);
         let sight = Sight { eye: seen.eye, detail: seen.detail, is_flat: seen.is_flat != 0, near: eye.camera.near, planes: std::array::from_fn(|i| seen.planes[i]), texel };
         let neck = scene.own_neck(eye, part);
         self.add_lively(c, kept, scene, part, &sight, neck.map_or(Vec3::ZERO, |n| n.1))?;
@@ -903,7 +904,10 @@ impl Renderer {
         c.zone("bend", |c| self.bends.run(c, &self.book))?;
         let lists = self.lists.as_ref().ok_or("no lists")?;
         let crate::scene::Sun { way: sun, color: sun_color, above: sun_above, size: sun_size } = scene.sun(part);
-        let squares = cascades(eye, sun);
+        let (squares, is_due) = {
+            let turn = (targets.frames > 0).then_some(targets.frames);
+            self.sun_squares.next(eye, sun, scene.seconds, shadow_side(targets.size[1]), turn)
+        };
         let hides = eye.camera.flat == 0.0;
         let mut views = vec![view(matrix, steady_before, eye.place.position, hides, eye.detail(size))];
         views.extend(squares.iter().map(|s| view(s.0, s.0, eye.place.position, false, 1.0 / s.2)));
@@ -972,7 +976,7 @@ impl Renderer {
             chunk_count: lists_at.chunk_count,
             flags: if targets.frames == 0 { FIRST_FRAME } else { 0 } | if kept.has_rich { RICH } else { 0 } | if kept.has_glass { GLASS } else { 0 } | if self.spares { SPARE } else { 0 },
             most_clusters: lists.room,
-            cascades: squares.map(|s| Vec4::new(s.1, s.2, 0.0, 0.0)),
+            cascades: squares.map(|s| Vec4::new(s.1, s.2, s.1 / s.2 / SHADOW_SIZE as f32, 0.0)),
             meshes: lists_at.meshes,
             instances: lists_at.instances,
             materials: lists_at.materials,
@@ -1041,7 +1045,7 @@ impl Renderer {
         let frame = c.data(&[frame])?;
         self.frame = frame;
 
-        self.cull_and_draw(c, targets, frame, lists_at.chunk_count, rays == 0)?;
+        self.cull_and_draw(c, targets, frame, lists_at.chunk_count, (rays == 0).then_some(is_due))?;
         let get = |name: &str| self.book.get(name);
         c.barrier(Commands::RASTER, Commands::COMPUTE);
         let (from, to) = COMPUTE_TO_COMPUTE;
@@ -1498,9 +1502,10 @@ impl Renderer {
         }
     }
 
-    fn cull_and_draw(&self, c: &mut Commands, targets: &Targets, frame: u64, chunks: u32, shadows_from_image: bool) -> Result<()> {
+    fn cull_and_draw(&self, c: &mut Commands, targets: &Targets, frame: u64, chunks: u32, shadows: Option<[bool; CASCADES]>) -> Result<()> {
         let lists = self.lists.as_ref().ok_or("no lists")?;
         let cull = self.book.get("render/cull.comp")?;
+        let is_due = shadows;
         let (clusters, shadows) = (self.book.get("clusters")?, self.book.get("shadows")?);
         let (holed_clusters, holed_shadows) = (self.book.get("clusters with holes")?, self.book.get("shadows with holes")?);
         let pyramid = self.book.get("render/pyramid.comp")?;
@@ -1528,13 +1533,13 @@ impl Renderer {
         };
         let ready = Commands::INDIRECT | Commands::RASTER | Commands::COMPUTE;
         c.zone("cull", |c| {
-            let views = if shadows_from_image { 1 + CASCADES } else { 1 };
+            let is_wanted = |view: usize| view == 0 || is_due.is_some_and(|due| due[view - 1]);
             let all = [(0, 0), (2, 1), (3, 2), (4, 3), (5, 4)];
-            for (list, view) in all.into_iter().take(views) {
+            for (list, view) in all.into_iter().filter(|a| is_wanted(a.1)) {
                 c.dispatch(&cull, &push(list, view, 0), [chunks.div_ceil(64).max(1), 1, 1]);
             }
             c.barrier(Commands::COMPUTE, Commands::COMPUTE | Commands::INDIRECT);
-            for (list, view) in all.into_iter().take(views) {
+            for (list, view) in all.into_iter().filter(|a| is_wanted(a.1)) {
                 c.dispatch_indirect(&cull, &push(list, view, 2), &lists.large[view], 0);
             }
         });
@@ -1561,17 +1566,16 @@ impl Renderer {
         // The next frame hides things behind all of this one's depth.
         c.barrier(Commands::RASTER, Commands::COMPUTE);
         c.zone("pyramid", |c| depth_levels(c, &pyramid, targets));
-        if !shadows_from_image {
-            return Ok(());
-        }
+        let Some(is_due) = is_due else { return Ok(()) };
         c.zone("shadows", |c| {
             if self.shadows.desc.width == 1 {
                 c.begin(&Pass { depth: Some(Target::clear(&self.shadows, [0.0; 4])), ..Default::default() });
                 c.end();
                 return;
             }
-            for i in 0..CASCADES {
-                let area = Some([(i as u32 & 1) * 2048, (i as u32 >> 1) * 2048, 2048, 2048]);
+            let side = shadow_side(targets.size[1]);
+            for i in (0..CASCADES).filter(|i| is_due[*i]) {
+                let area = Some([(i as u32 & 1) * SHADOW_SIZE, (i as u32 >> 1) * SHADOW_SIZE, side, side]);
                 let depth = Some(Target::clear(&self.shadows, [0.0; 4]));
                 c.begin(&Pass { depth, area, bias: [-1.0, -1.5], ..Default::default() });
                 let push = DrawPush { frame, list: lists.drawn[2 + i].address, view: 1 + i as u32, pad: 0 };

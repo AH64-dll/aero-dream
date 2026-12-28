@@ -169,7 +169,7 @@ layout(buffer_reference, scalar) readonly buffer Frame {
     uint chunk_count;
     uint flags;
     uint most_clusters;
-    vec4 cascades[4];   // for each: metres it covers, texel size, and where it is in the shadow image
+    vec4 cascades[4];   // for each: metres it covers, texel size, and how much of its quarter of the shadow image it uses
     Meshes meshes;
     Instances instances;
     Materials materials;

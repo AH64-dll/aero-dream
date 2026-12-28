@@ -25,6 +25,8 @@ layout(set = 0, binding = 2) uniform samplerShadow samplers_shadow[];
 #define SHARP_REPEAT 3
 #define FARTHEST 4
 #define SHADOW 5
+// Without extra looks along slanted surfaces.
+#define PLAIN_REPEAT 6
 
 const float PI = 3.14159265358979;
 

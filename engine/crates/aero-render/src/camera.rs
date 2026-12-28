@@ -88,11 +88,18 @@ pub fn jitter(frame: u32) -> Vec2 {
 }
 
 pub const CASCADES: usize = 4;
-pub const SHADOW_SIZE: f32 = 2048.0;
+/// The most texels along one square, a quarter of the shadow image.
+pub const SHADOW_SIZE: u32 = 2048;
+
+/// Texels along one square for a picture of this height. A small picture can't show finer shadows than these, and leaves
+/// lie so thick upon each other that every texel costs.
+pub fn shadow_side(height: u32) -> u32 {
+    (height * 2).next_multiple_of(256).clamp(768, SHADOW_SIZE)
+}
 
 /// Squares that the sun looks down on, each larger than the one before. They move in whole texels, so that
 /// shadows of still things don't crawl. Gives the matrix, metres covered, and metres for one texel.
-pub fn cascades(eye: &Eye, sun: Vec3) -> [(Mat4, f32, f32); CASCADES] {
+pub fn cascades(eye: &Eye, sun: Vec3, side: u32) -> [(Mat4, f32, f32); CASCADES] {
     let up = if sun.y.abs() > 0.99 { Vec3::X } else { Vec3::Y };
     let rotation = aero_math::Quat::look(-sun, up);
     let forward = eye.place.rotation * -Vec3::Z;
@@ -100,7 +107,7 @@ pub fn cascades(eye: &Eye, sun: Vec3) -> [(Mat4, f32, f32); CASCADES] {
     let mut out = [(Mat4::IDENTITY, 0.0, 0.0); CASCADES];
     let mut half = start;
     for one in &mut out {
-        let texel = half * 2.0 / SHADOW_SIZE;
+        let texel = half * 2.0 / side as f32;
         // Most of what a camera sees is in front of it.
         let ahead = if eye.camera.flat > 0.0 { 0.0 } else { half * 0.8 };
         let middle = eye.place.position + forward * ahead;
@@ -114,4 +121,46 @@ pub fn cascades(eye: &Eye, sun: Vec3) -> [(Mat4, f32, f32); CASCADES] {
         half *= 3.2;
     }
     out
+}
+
+/// The squares as they are in the shadow image. The two largest cost most in a forest and change least, so they are drawn
+/// in turns, unless what they show is not where it is needed any more.
+#[derive(Default)]
+pub struct SunSquares([Option<SunSquare>; CASCADES]);
+
+#[derive(Clone, Copy)]
+struct SunSquare {
+    square: (Mat4, f32, f32),
+    eye: Vec3,
+    forward: Vec3,
+    sun: Vec3,
+    /// Of the game.
+    seconds: f64,
+}
+
+impl SunSquares {
+    /// Which squares the picture uses, and which of them have to be drawn for it. `turn` counts pictures; one that
+    /// stands alone has none and draws all.
+    pub fn next(&mut self, eye: &Eye, sun: Vec3, seconds: f64, side: u32, turn: Option<u32>) -> ([(Mat4, f32, f32); CASCADES], [bool; CASCADES]) {
+        // After how many pictures it is a square's turn, and which of these it is. They never come together.
+        const TURNS: [(u32, u32); CASCADES] = [(1, 0), (1, 0), (2, 0), (4, 1)];
+        // More time than this can only pass between pictures that somebody asked for one by one.
+        const LONG: f64 = 0.15;
+        let (place, forward) = (eye.place.position, eye.place.rotation * -Vec3::Z);
+        let new = cascades(eye, sun, side);
+        let mut is_due = [true; CASCADES];
+        for (i, kept) in self.0.iter_mut().enumerate() {
+            let (every, which) = TURNS[i];
+            let still_fits = kept.is_some_and(|k| {
+                let half = k.square.1 * 0.5;
+                let moved = (k.eye - place).length() + (k.forward - forward).length() * half;
+                (k.square.1, k.square.2) == (new[i].1, new[i].2) && moved < half * 0.15 && (k.sun - sun).length() < 0.002 && (seconds - k.seconds).abs() < LONG
+            });
+            is_due[i] = !still_fits || turn.is_none_or(|t| t % every == which);
+            if is_due[i] {
+                *kept = Some(SunSquare { square: new[i], eye: place, forward, sun, seconds });
+            }
+        }
+        (std::array::from_fn(|i| self.0[i].map_or(new[i], |k| k.square)), is_due)
+    }
 }

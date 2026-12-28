@@ -16,10 +16,17 @@ layout(location = 1) flat in uint material;
 #endif
 layout(location = 2) in vec3 uv_alpha;
 
+// Shadows of leaves lie many upon each other, and are never looked at closely.
+#ifdef ONLY_DEPTH
+#define HOW PLAIN_REPEAT
+#else
+#define HOW SMOOTH_REPEAT
+#endif
+
 void main() {
     Material m = push.frame.materials.at[material];
     float alpha = m.color.a * uv_alpha.z;
-    if (m.image != 0u) alpha *= texture(sampler2D(textures[nonuniformEXT(m.image)], samplers[SMOOTH_REPEAT]), uv_alpha.xy * m.repeat).a;
+    if (m.image != 0u) alpha *= texture(sampler2D(textures[nonuniformEXT(m.image)], samplers[HOW]), uv_alpha.xy * m.repeat).a;
     float least = (m.flags & THIN) != 0u ? dither(uvec2(gl_FragCoord.xy), push.frame.number) : m.cutoff;
     if (alpha <= least) discard;
 #ifndef ONLY_DEPTH

@@ -42,7 +42,7 @@ float sun_reaches(Frame f, vec3 at) {
         vec4 clip = f.views.at[i + 1u].matrix * vec4(at, 1);
         vec3 p = vec3(clip.xy * 0.5 + 0.5, clip.z);
         if (any(lessThan(p, vec3(0.01, 0.01, 0))) || any(greaterThan(p, vec3(0.99, 0.99, 1)))) continue;
-        return look_level(f.shadows, SHARP_CLAMP, (p.xy + vec2(i & 1u, i >> 1)) * 0.5, 0.0).r <= p.z ? 1.0 : 0.0;
+        return look_level(f.shadows, SHARP_CLAMP, (p.xy * f.cascades[i].z + vec2(i & 1u, i >> 1)) * 0.5, 0.0).r <= p.z ? 1.0 : 0.0;
     }
     return 1.0;
 #endif

@@ -69,9 +69,12 @@ bool hidden(vec3 center, float radius, mat4 matrix) {
 // How many mistakes that are just too small to be seen go into one pixel.
 const float FINE = 3.0;
 
+// In shadows a mistake may be as large as a texel, since their borders are soft.
+float fine() { return push.view == 0u ? FINE : 1.0; }
+
 // Whether a mistake of this many metres, somewhere in the sphere, is too small to be seen.
 bool is_fine(View view, Instance instance, vec4 sphere, float error) {
-    float pixels = error * view.detail * FINE;
+    float pixels = error * view.detail * fine();
     if (view.is_flat != 0) return pixels <= 1.0;
     float near = length(place(instance.rows, sphere.xyz) - view.eye) - sphere.w * instance.size;
     return pixels <= max(near, push.frame.near);
@@ -117,7 +120,7 @@ void main() {
                 float unit = one.size * its.unit;
                 if (is_fine(view, one, wide, block.most_above * unit)) return;
                 float away = distance(place(one.rows, wide.xyz), view.eye) + wide.w * one.size;
-                if (block.least_own * unit * view.detail * FINE > (view.is_flat != 0u ? 1.0 : max(away, f.near))) return;
+                if (block.least_own * unit * view.detail * fine() > (view.is_flat != 0u ? 1.0 : max(away, f.near))) return;
                 if (!bends) {
                     vec3 center = place(one.rows, block.sphere.xyz);
                     float radius = block.sphere.w * one.size + sway_reach(f, one);

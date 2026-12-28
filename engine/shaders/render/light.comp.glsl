@@ -27,9 +27,9 @@ vec3 sky_from(vec3 way, float level) {
 }
 
 #ifndef RAYS
-// Each cascade has a quarter of the shadow image.
+// Each cascade has a quarter of the shadow image, and uses more of it the larger the picture is.
 vec2 quarter(vec2 uv, uint i) {
-    return (clamp(uv, vec2(0.0005), vec2(0.9995)) + vec2(i & 1u, i >> 1)) * 0.5;
+    return (clamp(uv, vec2(0.001), vec2(0.999)) * push.frame.cascades[i].z + vec2(i & 1u, i >> 1)) * 0.5;
 }
 
 float sun_shadow(vec3 at, vec3 normal, uvec2 pixel) {
@@ -43,7 +43,7 @@ float sun_shadow(vec3 at, vec3 normal, uvec2 pixel) {
         vec3 p = vec3(clip.xy * 0.5 + 0.5, clip.z);
         float border = 0.01 + 0.03 * turned;
         if (any(lessThan(p, vec3(border, border, 0))) || any(greaterThan(p, vec3(1.0 - border, 1.0 - border, 1)))) continue;
-        float texel = 1.0 / 2048.0;
+        float texel = cascade.y / cascade.x;
         // Finds how far away the things are that cast the shadow. Far ones make it softer.
         float sum = 0.0, count = 0.0;
         // Metres per unit of depth: the matrix covers 2 * reach.
@@ -80,7 +80,7 @@ float sun_through(vec3 at, vec3 normal, uvec2 pixel, float waxy) {
         float deep = 1.0 / length(vec3(f.views.at[i + 1u].matrix[0].z, f.views.at[i + 1u].matrix[1].z, f.views.at[i + 1u].matrix[2].z));
         float sum = 0.0;
         for (uint j = 0u; j < 8u; j++) {
-            float d = look_level(f.shadows, SHARP_CLAMP, quarter(p.xy + disc(j, 8u, turned) * 1.5 / 2048.0, i), 0.0).r;
+            float d = look_level(f.shadows, SHARP_CLAMP, quarter(p.xy + disc(j, 8u, turned) * 1.5 * cascade.y / cascade.x, i), 0.0).r;
             sum += wanders(max((d - p.z) * deep - cascade.y * 2.0, 0.0), waxy);
         }
         return sum / 8.0;
