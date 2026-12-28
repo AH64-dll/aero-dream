@@ -67,7 +67,7 @@ pub fn build(game: &Path) -> Result<PathBuf, String> {
     command.args(["--cfg", "feature=\"module\"", "--check-cfg", "cfg(feature, values(any()))"]);
     command.arg(format!("-Cincremental={}", out.join("kept").display()));
     command.arg("--extern").arg(format!("aero_script={}", script.display()));
-    command.arg(format!("-Ldependency={}", below.display())).arg("-o").arg(&file).arg(&source);
+    command.args(below.iter().map(|b| format!("-Ldependency={}", b.display()))).arg("-o").arg(&file).arg(&source);
     let done = command.output().map_err(|e| no_compiler("rustc", e))?;
     let said = String::from_utf8_lossy(&done.stderr);
     if !done.status.success() {
@@ -83,25 +83,33 @@ pub fn build(game: &Path) -> Result<PathBuf, String> {
     whole(&file).map_err(|e| e.to_string())
 }
 
-/// `aero_script` as a library for rustc. Cargo finds out within a moment that it is up to date.
-fn library() -> Result<(PathBuf, PathBuf), String> {
+/// `aero_script` as a library for rustc, and the folders of what it needs itself. Cargo finds out within a moment that it is
+/// up to date. Where it puts things changes with its version, so only what it says itself counts.
+fn library() -> Result<(PathBuf, Vec<PathBuf>), String> {
     let mut command = Command::new("cargo");
     command.current_dir(engine()).args(["build", "--offline", "--release", "-p", "aero-script", "--message-format=json"]);
     let done = command.output().map_err(|e| no_compiler("cargo", e))?;
     if !done.status.success() {
         return Err(format!("the engine's own script crate fails:\n{}", String::from_utf8_lossy(&done.stderr)));
     }
-    for line in String::from_utf8_lossy(&done.stdout).lines().rev() {
-        // Only one line names this file, and quotes can't occur in it. Backslashes are written twice.
-        if let Some(at) = line.find("libaero_script").filter(|_| line.contains(".rlib")) {
-            let start = line[..at].rfind('"').map_or(0, |i| i + 1);
-            let end = at + line[at..].find('"').ok_or("cargo's answer is cut off")?;
-            let path = PathBuf::from(line[start..end].replace("\\\\", "\\"));
-            let below = path.parent().ok_or("no folder")?.join("deps");
-            return Ok((path, below));
+    let (mut script, mut below) = (None, Vec::new());
+    for line in String::from_utf8_lossy(&done.stdout).lines() {
+        let Ok(said) = parse_json(line, 64) else { continue };
+        for file in said.get("filenames").and_then(JsonValue::as_array).unwrap_or(&[]).iter().filter_map(JsonValue::as_str) {
+            let file = PathBuf::from(file);
+            let name = file.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+            let Some(folder) = file.parent().filter(|_| name.ends_with(".rlib")) else { continue };
+            for folder in [folder.to_path_buf(), folder.join("deps")] {
+                if folder.is_dir() && !below.contains(&folder) {
+                    below.push(folder);
+                }
+            }
+            if name.starts_with("libaero_script") {
+                script = Some(file);
+            }
         }
     }
-    Err("cargo built no aero-script".into())
+    Ok((script.ok_or("cargo built no aero-script")?, below))
 }
 
 /// `code/lib.rs:12:9 expected f32, found i32 (mismatched types)`: all that is needed to mend it.
