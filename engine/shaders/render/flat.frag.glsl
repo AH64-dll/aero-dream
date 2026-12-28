@@ -24,6 +24,17 @@ void main() {
         float around = q.soft > 0.0 ? smoothstep(0.5 - q.soft - blur, 0.5 - q.soft + blur, d) * q.edge.a : 0.0;
         float a = max(inside, around);
         c = vec4(mix(q.edge.rgb, q.color.rgb, inside / max(a, 1e-4)), a * q.color.a);
+    } else if ((q.how & PAINTED) != 0u) {
+        // Panels have no smaller copies of themselves, so from afar several pixels are looked at for one.
+        vec2 step = max(abs(dFdx(uv)), abs(dFdy(uv)));
+        vec2 size = vec2(textureSize(textures[nonuniformEXT(q.image)], 0));
+        int most = int(clamp(ceil(max(step.x * size.x, step.y * size.y) * 0.7), 1.0, 4.0));
+        c = vec4(0);
+        for (int y = 0; y < most; y++) for (int x = 0; x < most; x++) {
+            vec2 off = (vec2(x, y) + 0.5) / float(most) - 0.5;
+            c += look_level(q.image, SMOOTH_CLAMP, uv + off * step, 0.0);
+        }
+        c = vec4(c.rgb / max(c.a, 1e-4), c.a / float(most * most)) * q.color;
     } else {
         vec2 size = vec2(textureSize(textures[nonuniformEXT(q.image)], 0)), at = uv;
         if ((q.how & SHARP) != 0u) {

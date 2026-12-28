@@ -84,3 +84,10 @@ New crate exporting `aero_render::Shape` meshes and physics `HeightFieldExport` 
   independently from the initial snapshot (parallel determinism) rather than serial erosion coupling;
   `scatter_tile` checks only within tile bounds (no cross-tile clearance check at exact seam);
   `build_lod_shape` only snaps boundaries cleanly for coarser neighbor edges, not arbitrary jumps.
+
+## 2026-12-28: blends, states and guessed steps
+
+- `blend` (`aero-app/src/anim_blend.rs`) uses `BlendSpace1D` and `BlendSpace2D`. All it remembers is in the component, so it is saved.
+- `states` (`aero-app/src/states.rs`) only writes `animator`. A state without `clip=` leaves the body to `blend` or `locomotion`.
+- A guest's figure that a script steers is shown ahead, too: `aero-app/src/habits.rs` learns how the script turns the stick into
+  `walker.wish`, whether that turns with the look, and which key jumps. Figures in flat worlds aren't shown ahead.

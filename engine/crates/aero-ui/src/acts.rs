@@ -40,16 +40,21 @@ pub(crate) fn is_path(words: &str) -> bool {
     words.split('.').count() == 3 && words.split('.').all(good) && !words.starts_with(|c: char| c.is_ascii_digit())
 }
 
-/// The copy of a thing that belongs to who sits here: `hero.health.left` is that of `hero-p1` for player 1.
-pub(crate) fn mine(world: &World, one: &str) -> String {
+/// The copy of a thing that belongs to this player: `hero.health.left` is that of `hero-p1` for player 1.
+pub(crate) fn mine(world: &World, one: &str, who: u32) -> String {
     let (path, rest) = one.split_at(one.find('=').unwrap_or(one.len()));
     let path = path.trim();
-    if world.me == 0 || !is_path(path) {
+    if who == 0 || !is_path(path) {
         return one.into();
     }
     let (name, field) = path.split_once('.').unwrap_or((path, ""));
-    let own = format!("{name}-p{}", world.me);
+    let own = format!("{name}-p{who}");
     if world.names().contains_key(&own) { format!("{own}.{field}{rest}") } else { one.into() }
+}
+
+/// Whether `own` would do it.
+pub(crate) fn is_own(one: &str) -> bool {
+    matches!(one, "back" | "quit") || ["go ", "listen ", "together "].iter().any(|v| one.starts_with(v))
 }
 
 /// What only concerns this screen: `go settings`, `back`, `quit`, `listen prefs.keys.jump`, `together host`. `None` if it is about the world.

@@ -12,6 +12,10 @@ const ON_SCREEN: u32 = 1;
 const LETTER: u32 = 2;
 const SHARP: u32 = 4;
 const LIT: u32 = 8;
+/// The lower right corner is moved by `edge`.
+const BENT: u32 = 16;
+/// Its colours are those of the screen already, and multiplied by how solid they are.
+const PAINTED: u32 = 32;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -232,6 +236,10 @@ pub(crate) fn collect(
         let one = &scene.sprites[o.3];
         let (s, place) = (&one.sprite, &o.4);
         let image = images[one.image as usize];
+        if image.size[0] == 0 {
+            // A panel that nobody has painted yet.
+            return;
+        }
         let (x, y) = (s.size.x * place.scale.x, s.size.y * place.scale.y);
         let (right, up, how) = if s.screen != 0 {
             let v = place.rotation * Vec3::X;
@@ -244,7 +252,7 @@ pub(crate) fn collect(
         let (across, down) = (right * x, up * -y);
         let (columns, rows) = (s.sheet.x.max(1.0).floor(), s.sheet.y.max(1.0).floor());
         // Small pictures are pixel art: their pixels stay sharp.
-        let sharp = image.size[0] as f32 / columns <= 128.0 && image.size[1] as f32 / rows <= 128.0;
+        let sharp = !one.is_panel && image.size[0] as f32 / columns <= 128.0 && image.size[1] as f32 / rows <= 128.0;
         let one_flat = |corner: Vec3, frame: u32| {
             let frame = frame % (columns * rows) as u32;
             let (column, row) = ((frame % columns as u32) as f32, (frame / columns as u32) as f32);
@@ -253,7 +261,7 @@ pub(crate) fn collect(
                 across,
                 down,
                 image: image.texture,
-                how: how | if sharp { SHARP } else { 0 } | if s.lit != 0 && how == 0 { LIT } else { 0 },
+                how: how | if sharp { SHARP } else { 0 } | if one.is_panel { PAINTED } else { 0 } | if s.lit != 0 && how == 0 { LIT } else { 0 },
                 soft: 0.0,
                 uv: Vec4::new(column / columns, row / rows, (column + 1.0) / columns, (row + 1.0) / rows),
                 color: s.tint,
@@ -278,7 +286,29 @@ pub(crate) fn collect(
             return;
         }
         let corner = place.position - across * 0.5 - down * 0.5;
-        out.push(one_flat(corner, s.frame));
+        let whole = one_flat(corner, s.frame);
+        match (one.bend as usize).checked_sub(1).and_then(|i| scene.bends.get(i)) {
+            Some(bend) => {
+                // From the space of the picture to where it is seen.
+                let (x, y) = (right * place.scale.x, up * place.scale.y);
+                let at: Vec<Vec3> = bend.corners(place, |e| scene.place(e, part)).iter().map(|c| place.position + x * c.x + y * c.y).collect();
+                let [columns, rows] = bend.grid.cells;
+                for i in 0..columns * rows {
+                    let (column, row) = (i % columns, i / columns);
+                    let first = row * (columns + 1) + column;
+                    let [a, b, c, d] = [at[first], at[first + 1], at[first + columns + 1], at[first + columns + 2]];
+                    let uv = |x: usize, y: usize| {
+                        let (u, v) = (x as f32 / columns as f32, y as f32 / rows as f32);
+                        (whole.uv.x + (whole.uv.z - whole.uv.x) * u, whole.uv.y + (whole.uv.w - whole.uv.y) * v)
+                    };
+                    let ((u, v), (u2, v2)) = (uv(column, row), uv(column + 1, row + 1));
+                    let (across, down) = (b - a, c - a);
+                    let edge = (d - a - across - down).extend(0.0);
+                    out.push(Flat { corner: a, across, down, edge, uv: Vec4::new(u, v, u2, v2), how: whole.how | BENT, ..whole });
+                }
+            }
+            None => out.push(whole),
+        }
         // What is on the screen is told as words, not as things.
         if how == 0 {
             patches.push((one.entity, Patch { corner, across, down, how, ..Default::default() }));

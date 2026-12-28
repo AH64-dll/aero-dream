@@ -1383,11 +1383,17 @@ impl Renderer {
         let flames = crate::flames::collect(scene, eye, part);
         effects.extend(flames.iter().zip(FLAMES..).map(|(t, n)| (t.far, n)));
         let noise = if flames.is_empty() { 0 } else { self.skies.noise(c, &self.book)? };
+        if let Some(overlay) = &mut self.overlay {
+            overlay.draw_panels(c)?;
+        }
         let mut images = Vec::with_capacity(scene.pictures.len());
         for name in &scene.pictures {
             let nothing = Loaded { texture: self.white.texture, size: [1, 1] };
             images.push(if name.is_empty() {
                 nothing
+            } else if let Some(entity) = name.strip_prefix(crate::scene::PANEL) {
+                let unpainted = Loaded { size: [0, 0], ..nothing };
+                self.overlay.as_ref().zip(entity.parse().ok()).and_then(|(o, e)| o.panel(e)).unwrap_or(unpainted)
             } else {
                 self.maps.image(c, &self.library, name).unwrap_or_else(|e| {
                     self.troubles.push(e);

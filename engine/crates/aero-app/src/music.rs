@@ -2,7 +2,8 @@
 use aero_game::{Around, System};
 use aero_script::{row_of, rows, rows_mut, Component, Music, Sound, SoundMeta};
 use aero_world::bytes::{put, put_words, Reader};
-use aero_world::{Entity, Text, World};
+use aero_world::{Entity, Event, Text, Value, World};
+use aero_math::Vec3;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -18,6 +19,10 @@ struct Voice {
     is_layer: bool,
     /// From 0 to 1.
     loud: f32,
+    /// Ticks since it began, which is how the beat is known.
+    since: u32,
+    /// Another song took its place, and it only fades out.
+    leaves: bool,
 }
 
 #[derive(Default)]
@@ -36,7 +41,13 @@ fn sing(world: &mut World, owner: Entity, song: Text, is_layer: bool, loud: f32)
     let row = world.table(SoundMeta::NAME).ok()?.row_of(entity.index)?;
     // More important than any other sound, or a loud fight would silence it.
     *rows_mut::<SoundMeta>(world).get_mut(row)? = SoundMeta { bus: BUS, priority: 255, ..SoundMeta::default() };
-    Some(Voice { owner, entity, song, is_layer, loud })
+    Some(Voice { owner, entity, song, is_layer, loud, since: 0, leaves: false })
+}
+
+/// The number of the beat after so many ticks, from 0 on.
+fn beat_at(ticks: u32, bpm: f32, dt: f32) -> u32 {
+    // A bit later than it is, so that a beat that falls on a tick isn't missed by a rounding.
+    (ticks as f32 * dt * bpm / 60.0 + 1e-3) as u32
 }
 
 impl System for Songs {
@@ -45,6 +56,7 @@ impl System for Songs {
     }
 
     fn step(&mut self, world: &mut World, around: &Around) {
+        self.voices.iter_mut().for_each(|v| v.since = v.since.saturating_add(1));
         let (entities, list) = rows::<Music>(world);
         if list.is_empty() && self.voices.is_empty() {
             return;
@@ -53,12 +65,18 @@ impl System for Songs {
         for (owner, music) in &all {
             let is_first = !self.voices.iter().any(|v| v.owner == *owner);
             let plays = |song: Text, is_layer| {
-                let is_it = |v: &&Voice| v.owner == *owner && v.song == song && v.is_layer == is_layer;
-                song.0 == 0 || self.voices.iter().any(|v| is_it(&v))
+                let mut now = self.voices.iter().filter(|v| v.owner == *owner && v.is_layer == is_layer && !v.leaves);
+                if song.0 == 0 { now.next().is_none() } else { now.any(|v| v.song == song) }
             };
             // Both begin in the same tick, or they wouldn't be in time with each other.
             if plays(music.song, false) && plays(music.layer, true) {
                 continue;
+            }
+            if let Some(now) = self.voices.iter().find(|v| v.owner == *owner && !v.leaves).filter(|_| music.bpm > 0.0) {
+                let bar = |ticks| beat_at(ticks, music.bpm, around.dt) / music.beats.max(1);
+                if bar(now.since) == bar(now.since - 1) {
+                    continue;
+                }
             }
             let is_same_song = self.voices.iter().any(|v| v.owner == *owner && !v.is_layer && v.song == music.song);
             if is_same_song && music.layer.0 != 0 {
@@ -66,6 +84,10 @@ impl System for Songs {
                 for voice in self.voices.iter_mut().filter(|v| v.owner == *owner) {
                     voice.song = Text(u32::MAX);
                 }
+            }
+            // One that comes back while it still fades goes on where it is.
+            for voice in self.voices.iter_mut().filter(|v| v.owner == *owner) {
+                voice.leaves = voice.song != if voice.is_layer { music.layer } else { music.song };
             }
             let loud = if is_first { 1.0 } else { 0.0 };
             for (song, is_layer) in [(music.song, false), (music.layer, true)] {
@@ -79,9 +101,7 @@ impl System for Songs {
         for voice in &mut self.voices {
             let music = all.iter().find(|m| m.0 == voice.owner).map(|m| m.1);
             let goal = match music {
-                Some(m) if !voice.is_layer && m.song == voice.song => 1.0,
-                // Without the song there is nothing for the layer to run along with.
-                Some(m) if voice.is_layer && m.layer == voice.song => m.tension,
+                Some(m) if !voice.leaves => if voice.is_layer { m.tension } else { 1.0 },
                 _ => 0.0,
             };
             let music = music.unwrap_or_default();
@@ -94,7 +114,7 @@ impl System for Songs {
                 rows_mut::<Sound>(world)[row].volume = volume;
             }
         }
-        let wanted = |v: &Voice| all.iter().any(|(e, m)| *e == v.owner && v.song == if v.is_layer { m.layer } else { m.song });
+        let wanted = |v: &Voice| !v.leaves && all.iter().any(|(e, _)| *e == v.owner);
         self.voices.retain(|v| {
             let stays = (v.loud > 0.0 || wanted(v)) && world.is_alive(v.entity);
             if !stays {
@@ -102,6 +122,16 @@ impl System for Songs {
             }
             stays
         });
+        for (owner, music) in all {
+            let now = self.voices.iter().filter(|v| v.owner == owner && !v.leaves).map(|v| v.since).next();
+            let beat = now.filter(|_| music.bpm > 0.0).map_or(0, |ticks| beat_at(ticks, music.bpm, around.dt) + 1);
+            if beat == music.beat || world.set(owner, Music::NAME, "beat", &Value::U32(beat)).is_err() || beat == 0 {
+                continue;
+            }
+            let kind = world.texts.put("beat");
+            let in_bar = (beat - 1) % music.beats.max(1) + 1;
+            world.events.send(Event { kind, source: owner, target: Entity::NONE, value: in_bar as f32, at: Vec3::ZERO });
+        }
     }
 
     fn save(&self) -> Vec<u8> {
@@ -109,8 +139,8 @@ impl System for Songs {
         put(&mut out, self.voices.len() as u32);
         for v in &self.voices {
             let (o, e) = (v.owner, v.entity);
-            let is_layer = v.is_layer as u32;
-            put_words(&mut out, &[o.index, o.generation, e.index, e.generation, v.song.0, is_layer, v.loud.to_bits()]);
+            let how = v.is_layer as u32 | (v.leaves as u32) << 1;
+            put_words(&mut out, &[o.index, o.generation, e.index, e.generation, v.song.0, how, v.loud.to_bits(), v.since]);
         }
         out
     }
@@ -119,8 +149,8 @@ impl System for Songs {
         let mut voices = Vec::new();
         if !bytes.is_empty() {
             let mut r = Reader::new(bytes);
-            for _ in 0..r.count(28)? {
-                let w = r.words(7)?;
+            for _ in 0..r.count(32)? {
+                let w = r.words(8)?;
                 let loud = f32::from_bits(w[6]);
                 if !loud.is_finite() {
                     return Err("the music holds broken numbers".into());
@@ -129,8 +159,10 @@ impl System for Songs {
                     owner: Entity { index: w[0], generation: w[1] },
                     entity: Entity { index: w[2], generation: w[3] },
                     song: Text(w[4]),
-                    is_layer: w[5] != 0,
+                    is_layer: w[5] & 1 != 0,
                     loud,
+                    since: w[7],
+                    leaves: w[5] & 2 != 0,
                 });
             }
         }

@@ -4,11 +4,14 @@ use crate::data::LightData;
 use crate::marks::MarkSeen;
 use crate::things::{Changes, Things, Tracks};
 use aero_math::{cos, exp, sin, Affine, Quat, Vec2, Vec3, Vec4};
-use aero_script::{row_of, rows, Camera, Component, Effect, Label, Light, Locomotion, Look, Mark, Mover, Place, Sky, Smoke, Sprite, TileMap2D, Tiles, Walker, Water};
+use aero_script::{row_of, rows, Bones2D, Camera, Component, Effect, Label, Light, Locomotion, Look, Mark, Mover, Panel, Place, Sky, Smoke, Sprite, TileMap2D, Tiles, Walker, Water};
 use aero_world::{Entity, World};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Before the number of an entity: its panel. No file is called like that.
+pub(crate) const PANEL: &str = "panel:";
 
 #[derive(Clone)]
 pub(crate) struct Words {
@@ -25,6 +28,10 @@ pub(crate) struct Picture2d {
     pub image: u32,
     /// 1 and its number in `Scene::maps`, if it is a whole level of tiles.
     pub map: u32,
+    /// The same in `Scene::bends`, if it has bones.
+    pub bend: u32,
+    /// Its picture is a screen of the interface.
+    pub is_panel: bool,
 }
 
 pub(crate) struct EffectSeen {
@@ -56,7 +63,9 @@ pub struct Scene {
     pub(crate) sprites: Vec<Picture2d>,
     /// Levels of tiles, and the numbers of the texts that each was read from.
     pub(crate) maps: Vec<([u32; 2], Rc<Tiles>)>,
-    /// Names of the images that sprites use. The first is none.
+    /// Sprites with bones.
+    pub(crate) bends: Vec<crate::bends::Bend>,
+    /// Names of the images that sprites use. The first is none. Those of panels begin with `PANEL`.
     pub(crate) pictures: Vec<String>,
     pub(crate) effects: Vec<EffectSeen>,
     /// Seconds in a tick.
@@ -206,8 +215,14 @@ impl Scene {
                 pictures.len() as u32 - 1
             })
         };
+        let old_bends = std::mem::take(&mut self.bends);
         for (entity, sprite) in pairs::<Sprite>(world) {
-            self.sprites.push(Picture2d { entity, sprite, image: number(sprite.image), map: 0 });
+            let bones = row_of::<Bones2D>(world, entity.index);
+            if let Some(bones) = bones {
+                self.bends.push(crate::bends::Bend::new(world, entity, bones, &sprite, &old_bends));
+            }
+            let bend = bones.map_or(0, |_| self.bends.len() as u32);
+            self.sprites.push(Picture2d { entity, sprite, image: number(sprite.image), map: 0, bend, is_panel: false });
         }
         let before = std::mem::take(&mut self.maps);
         for (entity, map) in pairs::<TileMap2D>(world) {
@@ -218,7 +233,12 @@ impl Scene {
             self.maps.push((texts, old.unwrap_or_else(read)));
             let size = Vec2::splat(map.tile_size);
             let sprite = Sprite { size, tint: map.tint, sheet: map.sheet, layer: map.layer, ..Sprite::start() };
-            self.sprites.push(Picture2d { entity, sprite, image: number(map.image), map: self.maps.len() as u32 });
+            self.sprites.push(Picture2d { entity, sprite, image: number(map.image), map: self.maps.len() as u32, bend: 0, is_panel: false });
+        }
+        for (entity, panel) in pairs::<Panel>(world) {
+            self.pictures.push(format!("{PANEL}{}", entity.index));
+            let sprite = Sprite { size: panel.size, layer: panel.layer, lit: panel.lit, ..Sprite::start() };
+            self.sprites.push(Picture2d { entity, sprite, image: self.pictures.len() as u32 - 1, map: 0, bend: 0, is_panel: true });
         }
         let words = pairs::<Label>(world).into_iter();
         self.words = words.map(|(entity, label)| Words { entity, label, text: world.texts.get(label.text).to_string() }).collect();

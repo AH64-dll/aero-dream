@@ -224,6 +224,7 @@ impl Show {
             if !imgs.is_empty() {
                 overlay.sync_images(&mut self.gpu, &self.renderer.library, &imgs);
             }
+            crate::interface::paint_panels(ui, overlay, &mut self.gpu, &self.renderer.library);
         }
     }
 
@@ -269,6 +270,7 @@ impl Show {
             if !imgs.is_empty() {
                 overlay.sync_images(&mut self.gpu, &self.renderer.library, &imgs);
             }
+            crate::interface::paint_panels(ui, overlay, &mut self.gpu, &self.renderer.library);
         }
         let name = |s: &Sight| seen(&game.world, s, None).map(|s| s.name);
         let name: Option<&dyn Fn(&Sight) -> Option<String>> = if shot.names { Some(&name) } else { None };

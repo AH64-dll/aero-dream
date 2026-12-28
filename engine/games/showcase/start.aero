@@ -13,3 +13,7 @@ add menu screen show=title
 add extra place position=4,0,1 group file=extra.aero near=20
 add flag place position=-3.5,3.6,0 cloth cols=10 rows=7 spacing=0.2 material color=0.9,0.15,0.1
 add line place position=3.5,3.5,0 rope end_offset=1.5,0,0 pin_end=1 segments=16 material color=0.8,0.6,0.2
+# Somebody who waves every three seconds, without a script.
+add guide place position=-4.6,1,0.5 rotation=60 model shape=person walker locomotion animator states rules="stand; wave clip=wave once; stand>wave after=3; wave>stand done fade=0.3"
+# A screen on a leaning board. Look at a button and press use, or say: ui press Stop
+add board place position=3.4,1.5,-2.6 rotation=-25,-10 panel screen=board size=1.4,0.9 pixels=420,270 reach=12

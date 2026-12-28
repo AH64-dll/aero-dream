@@ -59,5 +59,5 @@ Updated: 2026-12-26 (Round 5).
 
 - **Cross-area patches in `notes/patch-interface.diff`**: (1) `play press NAME` in `aero-live/src/play.rs` / `aero-game` (player-role UI pressing); (2) `Arc<Font>` sharing in `aero-assets`/`aero-font` so TTF bytes are parsed once across `Letters` and `UiOverlay` (discovery is already shared).
 - **Half-res draw cost**: `2.216 ms` on 200k heavily overlapping volumetric particles (vs `1.180 ms` in Round 4) due to 6-way + motion-vector sampling; step+sort improved to `0.589 ms`.
-- **World panels**: `ui panel` currently projects in screen space after post-processing (always sharp/readable); true perspective-tilted 3D quad rendering is not yet wired into `flat.rs`.
+- **World panels**: since 2026-12-28 `panel` is a component. Each is painted into a picture of its own when it looks different, and drawn as a flat thing that leans, hides behind walls and stands in the fog (`aero-ui/src/panels.rs`, `aero-render/src/panels.rs`). `ui panel ENT SCREEN` adds one.
 - **Impact dust scene check**: physics `"hit"` wiring compiled and validated cleanly, though in `fx_demo` the crate dropped behind explosion smoke; a dedicated clean drop shot was skipped to save disk/time.

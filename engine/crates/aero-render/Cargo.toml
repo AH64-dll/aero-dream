@@ -23,5 +23,6 @@ aero-codec = { path = "../aero-codec" }
 aero-draw = { path = "../aero-draw" }
 aero-ui = { path = "../aero-ui" }
 aero-fx = { path = "../aero-fx" }
+aero-anim = { path = "../aero-anim" }
 
 [dev-dependencies]

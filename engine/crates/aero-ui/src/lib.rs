@@ -15,6 +15,7 @@ pub mod input;
 pub mod layout;
 pub mod motion;
 pub mod paint;
+pub mod panels;
 pub mod raster;
 pub mod text;
 pub mod theme;

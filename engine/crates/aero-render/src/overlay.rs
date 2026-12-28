@@ -31,7 +31,7 @@ struct PackedGlyph {
     uv: [f32; 4],
 }
 
-struct GlyphAtlas {
+pub(crate) struct GlyphAtlas {
     image: Image,
     pixels: Vec<u8>,
     cursor_x: u32,
@@ -109,8 +109,10 @@ impl GlyphAtlas {
         (Some(uv), cleared)
     }
 
-    fn sync(&mut self, c: &mut Commands) -> Result<()> {
+    pub(crate) fn sync(&mut self, c: &mut Commands) -> Result<()> {
         if self.dirty {
+            // A panel may have read it in this frame.
+            c.barrier(Commands::RASTER, Commands::COPY);
             c.write_image(&self.image, 0, 0, &self.pixels)?;
             self.dirty = false;
             c.barrier(Commands::COPY, Commands::RASTER);
@@ -123,14 +125,51 @@ impl GlyphAtlas {
     }
 }
 
+/// By their numbers in a screen, from 1 on, with their names.
+pub(crate) type UiImages = BTreeMap<u32, (Image, String)>;
+
+/// Loads any `image=` / `src=` files declared by `.ui` screens into GPU textures keyed by 1-based ID.
+pub(crate) fn load_images(ui_images: &mut UiImages, gpu: &mut Gpu, library: &Library, names: &[String]) {
+    for (idx, name) in names.iter().enumerate() {
+        let id = idx as u32 + 1;
+        if ui_images.get(&id).is_some_and(|(_, old)| old == name) {
+            continue;
+        }
+        let Some(path) = library.find(name) else { continue };
+        let Ok(bytes) = std::fs::read(&path) else { continue };
+        let decoded = match path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+            "png" => aero_codec::decode_png(&bytes, MAX_UI_IMAGE_BYTES).ok(),
+            "jpg" | "jpeg" => aero_codec::decode_jpeg(&bytes, MAX_UI_IMAGE_BYTES).ok(),
+            "tga" => aero_codec::decode_tga(&bytes, MAX_UI_IMAGE_BYTES).ok(),
+            _ => None,
+        };
+        let Some(img_data) = decoded else { continue };
+        let desc = ImageDesc {
+            width: img_data.width,
+            height: img_data.height,
+            format: Format::Rgba8,
+            ..Default::default()
+        };
+        let Ok(img) = gpu.image(&desc) else { continue };
+        if gpu.now(|c| c.write_image(&img, 0, 0, &img_data.pixels)).is_err() {
+            gpu.destroy_image(&img);
+            continue;
+        }
+        if let Some((old, _)) = ui_images.insert(id, (img, name.clone())) {
+            gpu.destroy_image(&old);
+        }
+    }
+}
+
 /// Manages `Draw2d`, dynamic Latin+Arabic glyph atlas, UI textures, and quarter-res backdrop blur.
 pub struct UiOverlay {
-    draw2d: Draw2d,
-    font: AeroFont,
-    atlas: GlyphAtlas,
-    batch: Batch,
+    pub(crate) draw2d: Draw2d,
+    pub(crate) font: AeroFont,
+    pub(crate) atlas: GlyphAtlas,
+    pub(crate) batch: Batch,
     blur: Option<([Image; 2], [u32; 2])>,
-    ui_images: BTreeMap<u32, (Image, String)>,
+    ui_images: UiImages,
+    pub(crate) panels: Vec<crate::panels::PanelPicture>,
     pub list: DrawList,
     pub last_viewport: [u32; 2],
 }
@@ -150,6 +189,7 @@ impl UiOverlay {
             batch,
             blur: None,
             ui_images: BTreeMap::new(),
+            panels: Vec::new(),
             list: DrawList::default(),
             last_viewport: [0, 0],
         })
@@ -161,37 +201,9 @@ impl UiOverlay {
         self.atlas.clear();
     }
 
-    /// Loads any `image=` / `src=` files declared by `.ui` screens into GPU textures keyed by 1-based ID.
+    /// The images of the screen that is shown.
     pub fn sync_images(&mut self, gpu: &mut Gpu, library: &Library, names: &[String]) {
-        for (idx, name) in names.iter().enumerate() {
-            let id = idx as u32 + 1;
-            if self.ui_images.get(&id).is_some_and(|(_, old)| old == name) {
-                continue;
-            }
-            let Some(path) = library.find(name) else { continue };
-            let Ok(bytes) = std::fs::read(&path) else { continue };
-            let decoded = match path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
-                "png" => aero_codec::decode_png(&bytes, MAX_UI_IMAGE_BYTES).ok(),
-                "jpg" | "jpeg" => aero_codec::decode_jpeg(&bytes, MAX_UI_IMAGE_BYTES).ok(),
-                "tga" => aero_codec::decode_tga(&bytes, MAX_UI_IMAGE_BYTES).ok(),
-                _ => None,
-            };
-            let Some(img_data) = decoded else { continue };
-            let desc = ImageDesc {
-                width: img_data.width,
-                height: img_data.height,
-                format: Format::Rgba8,
-                ..Default::default()
-            };
-            let Ok(img) = gpu.image(&desc) else { continue };
-            if gpu.now(|c| c.write_image(&img, 0, 0, &img_data.pixels)).is_err() {
-                gpu.destroy_image(&img);
-                continue;
-            }
-            if let Some((old, _)) = self.ui_images.insert(id, (img, name.clone())) {
-                gpu.destroy_image(&old);
-            }
-        }
+        load_images(&mut self.ui_images, gpu, library, names);
     }
 
     /// Registers an RGBA8 image under `id` directly (for procedural UI textures or tests).
@@ -216,6 +228,7 @@ impl UiOverlay {
         for (_, (img, _)) in self.ui_images {
             gpu.destroy_image(&img);
         }
+        self.panels.into_iter().for_each(|p| p.destroy(gpu));
         self.atlas.destroy(gpu);
         self.draw2d.destroy(gpu);
     }
@@ -266,13 +279,32 @@ impl UiOverlay {
             None
         };
 
+        let (list, images) = (std::mem::take(&mut self.list), std::mem::take(&mut self.ui_images));
+        self.fill([vw, vh], &list, &images, blur_tex);
+        (self.list, self.ui_images) = (list, images);
+        if self.batch.items.is_empty() {
+            return Ok(());
+        }
+        self.atlas.sync(c)?;
+        let addr = self.draw2d.upload_items(c.gpu, &self.batch.items)?;
+        let count = self.batch.items.len() as u32;
+        c.zone("ui", |c| {
+            c.barrier(Commands::COMPUTE | Commands::COPY, Commands::RASTER);
+            self.draw2d.record(c, &targets.output, None, None, addr, count);
+            c.barrier(Commands::RASTER, Commands::ALL);
+            Ok(())
+        })
+    }
+
+    /// Everything of a list as `self.batch`.
+    pub(crate) fn fill(&mut self, [vw, vh]: [f32; 2], list: &DrawList, images: &UiImages, blur_tex: Option<u32>) {
         self.batch.clear(vw, vh);
         let white_tex = self.draw2d.white.texture;
         let atlas_tex = self.atlas.image.texture;
 
         if let Some(btex) = blur_tex {
             let (inv_w, inv_h) = (1.0 / vw, 1.0 / vh);
-            for b in &self.list.blurs {
+            for b in &list.blurs {
                 self.batch.items.push(DrawItem {
                     rect: [b.rect.x, b.rect.y, b.rect.w, b.rect.h],
                     clip: [b.clip.x, b.clip.y, b.clip.w, b.clip.h],
@@ -286,7 +318,7 @@ impl UiOverlay {
             }
         }
 
-        for q in &self.list.quads {
+        for q in &list.quads {
             let clip = [q.clip.x, q.clip.y, q.clip.w, q.clip.h];
             let mut flags = blend_flag(q.blend);
             let mut rect = [q.rect.x, q.rect.y, q.rect.w, q.rect.h];
@@ -308,7 +340,7 @@ impl UiOverlay {
             if q.is_shadow {
                 flags |= kind::SHADOW;
             } else if let Some(ns) = q.nine_slice {
-                if let Some((img, _)) = self.ui_images.get(&ns.image_id) {
+                if let Some((img, _)) = images.get(&ns.image_id) {
                     item.meta[1] = img.texture;
                     item.color = if q.color.w > 0.001 { lin_to_srgb(q.color.to_array()) } else { [1.0; 4] };
                     item.radii = [ns.left, ns.right, ns.top, ns.bottom];
@@ -318,7 +350,7 @@ impl UiOverlay {
                     flags |= kind::QUAD;
                 }
             } else if let Some((img_id, uv)) = q.image {
-                if let Some((img, _)) = self.ui_images.get(&img_id) {
+                if let Some((img, _)) = images.get(&img_id) {
                     item.meta[1] = img.texture;
                     item.uv = uv.to_array();
                     item.color = if q.color.w > 0.001 { lin_to_srgb(q.color.to_array()) } else { [1.0; 4] };
@@ -350,7 +382,7 @@ impl UiOverlay {
             self.batch.items.push(item);
         }
 
-        for p in &self.list.paths {
+        for p in &list.paths {
             let polys = p.path.flatten(8);
             let prev_clip = self.batch.default_clip;
             self.batch.default_clip = [p.clip.x, p.clip.y, p.clip.w, p.clip.h];
@@ -379,7 +411,7 @@ impl UiOverlay {
         for attempt in 0..2 {
             self.batch.items.truncate(glyph_base);
             let mut restarted = false;
-            for g in &self.list.glyphs {
+            for g in &list.glyphs {
                 // `AeroFont` stores quantized font pixel size in `uv_min.x`.
                 let px_size = g.uv_min.x.max(8.0);
                 let (uv_opt, cleared) = self.atlas.get_or_raster(&self.font, g.glyph_id, px_size);
@@ -415,19 +447,6 @@ impl UiOverlay {
                 break;
             }
         }
-
-        if self.batch.items.is_empty() {
-            return Ok(());
-        }
-        self.atlas.sync(c)?;
-        let addr = self.draw2d.upload_items(c.gpu, &self.batch.items)?;
-        let count = self.batch.items.len() as u32;
-        c.zone("ui", |c| {
-            c.barrier(Commands::COMPUTE | Commands::COPY, Commands::RASTER);
-            self.draw2d.record(c, &targets.output, None, None, addr, count);
-            c.barrier(Commands::RASTER, Commands::ALL);
-            Ok(())
-        })
     }
 }
 

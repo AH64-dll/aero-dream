@@ -6,3 +6,11 @@ screen title
 
 screen play
   key escape does="go title"
+
+screen board bg=#0b2030
+  column anchor=center gap=10
+    text "Lift" size=34 bold=1 align=center
+    text prefix="second " bind=lift.tween.time size=20 align=center
+    row gap=10
+      button "Go" does="lift.tween.speed=1"
+      button "Stop" does="lift.tween.speed=0" variant=secondary

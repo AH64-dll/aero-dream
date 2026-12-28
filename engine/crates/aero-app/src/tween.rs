@@ -183,7 +183,7 @@ fn mixed(a: Value, b: Value, t: f32) -> Option<Value> {
     })
 }
 
-fn value(world: &mut World, component: &str, field: &str, words: &str) -> Result<Value> {
+pub(crate) fn value(world: &mut World, component: &str, field: &str, words: &str) -> Result<Value> {
     let kind = world.table(component)?.schema().field(field)?.kind;
     let found = world.find(words).ok();
     Value::parse(kind, words, &mut world.texts, &|_| found).map_err(|why| format!("{component}.{field}: {why}"))

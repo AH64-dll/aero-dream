@@ -1,6 +1,7 @@
 //! Center viewport driven by `aero_live::view::Viewer`, exact `Frame::eyes` gizmos,
 //! real Play-in-Editor pointer lock, terrain sculpting ring, palette drops, and OS file import.
 
+use crate::link::{Dropped, LinkReq};
 use crate::model::commands::{classify_asset, import_dropped_file};
 use crate::model::math::{Quat, Vec3, fit_rect, project_eyes, ray_eyes, ray_plane_hit};
 use crate::model::parse::{entity_affine, fmt_vec, parse_vec3};
@@ -294,13 +295,14 @@ pub fn view(s: &AppState) -> El {
         .on_payload_drop_as(|s: &mut AppState, asset: &AssetDrag, pt, _tx| {
             s.vp_drop_hover = false;
             let world_pt = screen_to_surface(s, pt.x, pt.y, pt.w, pt.h);
-            s.place_asset_at(&asset.rel_path, asset.kind, world_pt);
+            let what = Dropped::Asset(asset.rel_path.clone(), asset.kind);
+            drop_on_surface(s, pt.x, pt.y, pt.w, pt.h, world_pt, what);
         })
         .on_payload_drop_as(|s: &mut AppState, pal: &PaletteDrag, pt, _tx| {
             s.vp_drop_hover = false;
             let world_pt = screen_to_surface(s, pt.x, pt.y, pt.w, pt.h);
             s.model.palette_speech = pal.speech.clone();
-            s.spawn_palette_item(pal.item_id, world_pt);
+            drop_on_surface(s, pt.x, pt.y, pt.w, pt.h, world_pt, Dropped::Palette(pal.item_id));
         })
         .on_drop_files(|s: &mut AppState, paths, _tx| {
             let mut imported = 0usize;
@@ -685,10 +687,22 @@ fn capture_selected_transform(s: &AppState) -> Option<(String, Vec3, [f32; 3], V
     Some((ent.name.clone(), Vec3::from_array(p), r, Vec3::from_array(sc)))
 }
 
-fn screen_to_surface(s: &AppState, lx: f32, ly: f32, vw: f32, vh: f32) -> Vec3 {
+/// Asks the game what is under the mouse. `fallback` is where it goes if there is nothing, such as in the sky.
+fn drop_on_surface(s: &mut AppState, lx: f32, ly: f32, vw: f32, vh: f32, fallback: Vec3, what: Dropped) {
+    let (ro, rd) = view_ray(s, lx, ly, vw, vh);
+    if let Some(link) = &s.link {
+        link.send(LinkReq::SurfaceAt { from: ro.to_array(), along: rd.to_array(), fallback: fallback.to_array(), what });
+    }
+}
+
+fn view_ray(s: &AppState, lx: f32, ly: f32, vw: f32, vh: f32) -> (Vec3, Vec3) {
     let (iw, ih) = s.viewport_pixels.size();
     let rect = if iw > 0 && ih > 0 { fit_rect(vw, vh, iw as f32, ih as f32) } else { [0.0, 0.0, vw, vh] };
-    let (ro, rd) = ray_eyes(&s.model.shown_eyes, lx - rect[0], ly - rect[1], rect[2], rect[3]);
+    ray_eyes(&s.model.shown_eyes, lx - rect[0], ly - rect[1], rect[2], rect[3])
+}
+
+fn screen_to_surface(s: &AppState, lx: f32, ly: f32, vw: f32, vh: f32) -> Vec3 {
+    let (ro, rd) = view_ray(s, lx, ly, vw, vh);
     let plane_y = if s.model.has_terrain() {
         s.model.terrain.hover_hit.map(|h| h.y).unwrap_or(s.model.shown_eyes.position[1] - 4.0)
     } else {

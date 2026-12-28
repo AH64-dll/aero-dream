@@ -12,6 +12,8 @@ use aero_world::{Entity, Text, Value, World};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// Tells `Figure::follow` that a pose comes from `blend`.
+const MIXED: u32 = 1 << 30;
 const STATE_MAGIC: &[u8; 4] = b"AAN8";
 
 pub(crate) struct Job {
@@ -30,6 +32,8 @@ pub(crate) struct Job {
     pub layer: Option<(Option<usize>, Option<Move>, f32, f32, bool)>,
     /// The move comes with how it begins.
     pub additive: Option<(Option<usize>, Option<(Move, Move)>, f32, f32, bool)>,
+    /// Over what `animator` plays, or in its place.
+    pub mix: Option<crate::anim_blend::Mix>,
     pub loco: Option<LocoInput>,
     pub quad_gait: Option<QuadrupedGait>,
     pub foot_deltas: Option<(f32, f32)>,
@@ -252,6 +256,7 @@ pub(crate) struct WorkerScratch {
     pub other: Pose,
     pub third: Pose,
     pub out: Pose,
+    pub mixed: Pose,
     pub model: Vec<Affine>,
     pub knots: Vec<Vec3>,
     pub bones: Vec<Affine>,
@@ -267,6 +272,7 @@ impl WorkerScratch {
             self.other = Pose::new(j, m);
             self.third = Pose::new(j, m);
             self.out = Pose::new(j, m);
+            self.mixed = Pose::new(j, m);
             self.model = vec![Affine::IDENTITY; j];
         } else if self.model.len() < joints {
             self.model.resize(joints, Affine::IDENTITY);
@@ -434,6 +440,9 @@ pub(crate) fn eval_base_pose(job: &Job, figure: &mut Option<Figure>, ws: &mut Wo
                 ws.out.reset_from(&ws.pose);
             }
         }
+    }
+    if job.mix.as_ref().is_some_and(|m| m.lay_over(job, ws)) {
+        source = Some(MIXED);
     }
     if let (Some(p), Some(f)) = (&job.person, figure.as_mut()) {
         f.follow(source, p.want.dt, &mut ws.out);

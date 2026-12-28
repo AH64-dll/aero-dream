@@ -376,6 +376,7 @@ pub(crate) struct Physics {
     pending_props: Vec<crate::soft::PendingProp>,
     figures: Figures,
     hands_over: bool,
+    habits: crate::habits::Habits,
 }
 
 /// How the figures of animation are right now, for physics, in case they fall.
@@ -415,6 +416,7 @@ impl Physics {
             pending_props: Vec::new(),
             figures: Figures::default(),
             hands_over: false,
+            habits: Default::default(),
         };
         out.clear();
         out
@@ -607,6 +609,7 @@ impl System for Physics {
     fn step(&mut self, world: &mut World, around: &Around) {
         self.is_on = !is_flat_world(world);
         if self.is_on {
+            self.habits.watch(world);
             let floor = self.floor.borrow();
             self.mechanics.set_ground(floor.entity, floor.squares.iter().map(|s| GroundSquare {
                 key: [s.key.x, s.key.z],
@@ -689,14 +692,20 @@ impl System for Physics {
         Some(self)
     }
 
-    /// For those that `mover` steers. What a script does with its player nobody can know before.
+    /// For those that `mover` steers. What a script does with its player is guessed from what it did before.
     fn foresee(&self, world: &World, figure: Entity, inputs: &[Controls], dt: f32) -> Option<Vec<Vec3>> {
         if !self.is_on {
             return None;
         }
-        let (mut mover, mut walker) = (*row_of::<Mover>(world, figure.index)?, *row_of::<Walker>(world, figure.index)?);
-        let mut turn = row_of::<Place>(world, figure.index)?.rotation;
+        let mut walker = *row_of::<Walker>(world, figure.index)?;
         let mut coming = inputs.iter();
+        let Some(mut mover) = row_of::<Mover>(world, figure.index).copied() else {
+            let mut habit = self.habits.of(figure)?;
+            return self.mechanics.foresee(world, figure, inputs.len(), dt, |stands| {
+                coming.next().map_or((walker.wish, 0.0), |controls| habit.guess(controls, &walker, stands))
+            });
+        };
+        let mut turn = row_of::<Place>(world, figure.index)?.rotation;
         self.mechanics.foresee(world, figure, inputs.len(), dt, |stands| {
             let Some(controls) = coming.next() else { return (walker.wish, 0.0) };
             walker.grounded = stands as u32;

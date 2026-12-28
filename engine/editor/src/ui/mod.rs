@@ -15,7 +15,7 @@ pub mod viewport;
 pub mod viewport_gizmo;
 pub mod widgets;
 
-use crate::link::{LinkEvent, LinkHandle, LinkReq};
+use crate::link::{Dropped, LinkEvent, LinkHandle, LinkReq};
 use crate::model::assets::scan_assets;
 use crate::model::commands::{
     AssetKind, cmd_del_entities, cmd_pack_group, cmd_paste_entities, cmd_place_asset,
@@ -827,6 +827,13 @@ pub fn poll(s: &mut AppState, now: f64, _tx: &mut Tx) -> bool {
             LinkEvent::GroundAt { x, z, height, slope, look } => {
                 s.model.terrain.hover_hit = Some(Vec3::new(x, height, z));
                 s.model.terrain.hover_info = format!("slope {slope:.2} {look}");
+            }
+            LinkEvent::Surface { point, what } => {
+                let pos = Vec3::from_array(point);
+                match what {
+                    Dropped::Palette(id) => s.spawn_palette_item(id, pos),
+                    Dropped::Asset(path, kind) => s.place_asset_at(&path, kind, pos),
+                }
             }
             LinkEvent::ClaimConflict { who, pattern } => {
                 s.model.note_claim(&who, &pattern);

@@ -5,3 +5,7 @@ add box place position=-4.5,3,0 scale=1,1,1 sprite size=0.8,0.8 tint=0.9,0.5,0.2
 add ball place position=4,3,0 sprite size=0.6,0.6 tint=0.2,0.5,1,1 body half=0.3,0.3,0.3
 add score place position=0.03,0.08,0 label text="3 coins" size=0.08 screen=1 align=0
 add eye place position=0,0,20 camera flat=11
+# A reed that bends: one flat picture with two bones, of which a tween turns the upper one.
+add reed place position=-6.4,-2,0 sprite size=0.35,2 tint=0.35,0.8,0.3,1 bones_2d bones="stem=0,-1,0,0 tip=0,0,0,1" cells=1,12
+add stem place parent=reed position=0,-1,0
+add tip place parent=stem position=0,1,0 tween keys="0 place.rotation=0,0,-24; 1.6 place.rotation=0,0,24" repeat=2

@@ -64,6 +64,7 @@ impl Running {
         let film_queue: crate::scenes::FilmQueue = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         game.add_system(Box::new(crate::scenes::Scenes::new(setup.folder.clone(), film_queue.clone())));
         game.add_system(Box::<crate::tween::Tweens>::default());
+        game.add_system(Box::<crate::states::Machines>::default());
         game.add_system(Box::<crate::music::Songs>::default());
         game.add_system(Box::new(crate::seats::Board));
         game.add_system(Box::new(crate::mover::Steer));
@@ -85,7 +86,7 @@ impl Running {
         game.add_system(sound);
         let ui_path = interface::find_ui_file(&setup.folder);
         let ui = std::rc::Rc::new(std::cell::RefCell::new(aero_ui::UiSystem::new(ui_path)));
-        game.add_system(Box::new(Interface::new(ui.clone(), impacts.clone(), hits)));
+        game.add_system(Box::new(Interface::new(ui.clone(), impacts.clone(), hits, setup.folder.clone())));
         game.start = setup.folder.join("start.aero");
         prepare(&mut game)?;
         let modules = after.as_ref().map_or(&setup.modules, |a| &a.modules);

@@ -9,8 +9,8 @@ struct Flat {
     float soft;         // width of a letter's outline, as a part of its distance field
     vec4 uv;            // of the top left and the bottom right
     vec4 color;
-    vec4 edge;          // a letter's outline
+    vec4 edge;          // a letter's outline, or how far the lower right corner of a bent picture is moved
 };
-const uint ON_SCREEN = 1, LETTER = 2, SHARP = 4, LIT = 8;
+const uint ON_SCREEN = 1, LETTER = 2, SHARP = 4, LIT = 8, BENT = 16, PAINTED = 32;
 layout(buffer_reference, scalar) readonly buffer Flats { Flat at[]; };
 layout(push_constant, scalar) uniform Push { Frame frame; Flats flats; } push;

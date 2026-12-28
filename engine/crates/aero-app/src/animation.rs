@@ -1,6 +1,6 @@
 //! Fixed-tick character animation: clips, procedural bodies, life (<25m), quadrupeds, grip, IK, sockets.
 #[path = "anim_eval.rs"]
-mod eval;
+pub(crate) mod eval;
 #[path = "body_cache.rs"]
 mod body_cache;
 #[path = "beast_cook.rs"]
@@ -27,7 +27,7 @@ use aero_math::{atan2, Affine, Quat, Vec3};
 use aero_render::Library;
 use aero_script::abi::RayAsk;
 use aero_script::{
-    row_of, rows, Agile, Animator, Body, Eyes, Goal, Locomotion, Model, Mover, Place, RagdollRig, Reach, Sits, Sky, Sound,
+    row_of, rows, Agile, Animator, Blending, Body, Eyes, Goal, Locomotion, Model, Mover, Place, RagdollRig, Reach, Sits, Sky, Sound,
     SpringBone, Walker,
 };
 use aero_shape::people::{is_body_shape, parse_body_spec, BodySpec};
@@ -73,6 +73,9 @@ pub(crate) struct Playback {
     recordings: Recordings,
     /// Clips that nobody has, and that were already complained about.
     told: BTreeSet<Text>,
+    pub(crate) blends: crate::anim_blend::Plans,
+    /// What was said about them.
+    said: BTreeSet<String>,
     /// The style is that of its `locomotion`.
     figures: BTreeMap<u32, (u32, Text, Figure)>,
     /// How coats, skirts and hair hang on those who are near.
@@ -149,6 +152,8 @@ impl Playback {
         Playback {
             recordings,
             told: BTreeSet::new(),
+            blends: Default::default(),
+            said: BTreeSet::new(),
             figures: BTreeMap::new(),
             hangs: BTreeMap::new(),
             beasts: BTreeMap::new(),
@@ -242,14 +247,21 @@ impl Playback {
         Ok(())
     }
 
+    /// Something that is wrong, once.
+    pub(crate) fn tell(&mut self, why: String) {
+        if self.said.len() < 1000 && self.said.insert(why.clone()) {
+            self.recordings.wrong.push(why);
+        }
+    }
+
     /// How long a recorded move is.
-    fn recorded_seconds(&mut self, name: &str) -> Option<f32> {
+    pub(crate) fn recorded_seconds(&mut self, name: &str) -> Option<f32> {
         let finder = self.recordings.get(MOVES)?;
         finder.motions.find(name).map(|t| (t.count - 1) as f32 / aero_anim::RATE)
     }
 
     /// Recorded moves go before those that code makes.
-    fn move_at(&mut self, name: &str, seconds: f32) -> Option<Move> {
+    pub(crate) fn move_at(&mut self, name: &str, seconds: f32) -> Option<Move> {
         let recorded = self.recordings.get(MOVES).and_then(|f| Move::recorded(&f, name, seconds));
         recorded.or_else(|| move_info(name).map(|_| Move::Code(name.to_string(), seconds)))
     }
@@ -303,7 +315,7 @@ impl Playback {
         }
     }
 
-    fn clip_duration(&mut self, shape_name: &str, clip_name: &str) -> Result<f32, String> {
+    pub(crate) fn clip_duration(&mut self, shape_name: &str, clip_name: &str) -> Result<f32, String> {
         if is_body_shape(shape_name) || shape_name == "humanoid" {
             if let Some(seconds) = self.recorded_seconds(clip_name) {
                 return Ok(seconds);
@@ -443,6 +455,7 @@ impl System for Playback {
         self.library.poll();
         let follows = self.last_tick.is_some_and(|t| world.tick == t + 1);
         self.last_tick = Some(world.tick);
+        self.step_blends(world, dt);
         self.step_animators(world, dt);
         if !self.waits && world.tick % 128 == 0 {
             self.recordings.look_again();
@@ -569,7 +582,9 @@ impl Playback {
                 [IN, OUT].iter().any(|end| active.strip_suffix(end).is_some_and(|of| self.way(of, end).is_some()))
             };
             if a.clip.0 == 0 && !is_on_way {
-                if a.active.0 != 0 {
+                // The last clip stays until `blend` has taken over.
+                let fades = row_of::<Blending>(world, index).is_some_and(|b| b.share < 1.0 && b.clips.0 != 0);
+                if a.active.0 != 0 && !fades {
                     for f in ["active", "previous", "active_shape"] {
                         let _ = world.set(entity, "animator", f, &Value::Text(Text(0)));
                     }
@@ -671,6 +686,7 @@ impl Playback {
         let mut wanted = BTreeSet::new();
         for &i in rows::<Locomotion>(world).0 { wanted.insert(i); }
         for &i in rows::<SpringBone>(world).0 { wanted.insert(i); }
+        for &i in rows::<Blending>(world).0 { wanted.insert(i); }
         for (&i, a) in rows::<Animator>(world).0.iter().zip(rows::<Animator>(world).1) {
             // The clips of a file are played by the renderer from the time in `animator`: only our own moves need joints.
             let mut moves = |clip: Text| clip.0 != 0 && (move_info(world.texts.get(clip)).is_some() || self.recorded_seconds(world.texts.get(clip)).is_some());
@@ -1026,6 +1042,10 @@ impl Playback {
                 }
             }
 
+            // Whoever swims, climbs or gets over a wall has no feet on the ground.
+            let acts = afloat.is_some() || rungs.is_some() || row_of::<Agile>(world, index).is_some_and(|a| a.doing.0 != 0);
+            let mix = if acts || lod_skip { None } else { self.mix_of(world, entity, &rig) };
+
             let spring = row_of::<SpringBone>(world, index).and_then(|s| {
                 let jname = world.texts.get(s.joint);
                 if jname.is_empty() { return None; }
@@ -1053,7 +1073,7 @@ impl Playback {
             let touches = if person.is_some() && !lod_skip { self.touches(world, around, entity, &rig, base_move.is_some()) } else { [None; 2] };
             jobs.push((Job {
                 entity, rig, cooked, lod_skip, needs_sockets, base_clip, prev_clip, base_move, afloat, rungs, prev_move,
-                layer, additive, loco: loco_in, quad_gait, foot_deltas, look_target, spring, spring_prev, person, wears, touches,
+                layer, additive, mix, loco: loco_in, quad_gait, foot_deltas, look_target, spring, spring_prev, person, wears, touches,
             }, mask_name));
         }
 
@@ -1124,7 +1144,7 @@ impl Playback {
         around.pool.slices(&mut self.results[..jobs.len()], grain, |start, chunk| {
             let mut ws = WorkerScratch {
                 pose: Pose::new(HUMANOID_BONES + 4, 0), other: Pose::new(HUMANOID_BONES + 4, 0),
-                third: Pose::new(HUMANOID_BONES + 4, 0), out: Pose::new(HUMANOID_BONES + 4, 0),
+                third: Pose::new(HUMANOID_BONES + 4, 0), out: Pose::new(HUMANOID_BONES + 4, 0), mixed: Pose::new(HUMANOID_BONES + 4, 0),
                 model: vec![Affine::IDENTITY; HUMANOID_BONES + 4], knots: Vec::new(), bones: Vec::new(), moves: Vec::new(),
             };
             for (k, out) in chunk.iter_mut().enumerate() {

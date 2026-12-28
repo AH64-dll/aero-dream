@@ -18,6 +18,18 @@ component! {
         half_width: f32 = 2.0, 0.05..=1000.0;
     }
 
+    /// Bends the `sprite` of the same entity like a body. Each bone is something with a `place` that hangs at the picture or at another
+    /// bone: `add hero sprite image=hero.png size=1,2 bones_2d bones="chest=0,0.2,0,0.7 arm=0.2,0.6,0.45,0.1"`, then
+    /// `add chest place parent=hero position=0,0.2,0` and `add arm place parent=chest position=0.2,0.4,0`. Turning arm.place.rotation, by a
+    /// tween, a script or a scene, swings that part of the picture.
+    pub struct Bones2D("bones_2d") {
+        /// NAME=X,Y,X2,Y2 for each: where it begins and ends on the picture while it is at rest, in metres from the middle. At rest a
+        /// bone lies at its beginning and isn't turned. NAME=X,Y is a round one, such as a head.
+        bones: Text = Text(0);
+        /// Columns and rows of the grid that bends. More are smoother.
+        cells: Vec2 = Vec2::new(8.0, 8.0), 1.0..=32.0;
+    }
+
     /// A level made of squares. The place is its lower left corner. Solid tiles hold bodies and walkers of a flat world,
     /// without edges between them that something could trip over.
     pub struct TileMap2D("tile_map2d") {

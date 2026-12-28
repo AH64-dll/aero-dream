@@ -2,7 +2,7 @@
 use aero_game::{Around, Hit, Hits, Said, System};
 use aero_jobs::Pool;
 use aero_math::{Mat4, Vec2};
-use aero_render::{ImpactDust, UiOverlay};
+use aero_render::{ImpactDust, PanelWish, UiOverlay};
 use aero_ui::{hit_test, FocusDir, InputEvent, Key as UiKey, UiSystem, WidgetKind};
 use aero_window::{Axis, Button, Event, Key};
 use aero_world::{Value, World};
@@ -45,11 +45,13 @@ pub(crate) struct Interface {
     last_err: Option<String>,
     /// The text of the `screen` component when it was looked at last.
     asked: Option<aero_world::Text>,
+    /// Of the game, for its letters.
+    folder: PathBuf,
 }
 
 impl Interface {
-    pub fn new(ui: SharedUi, impacts: SharedImpacts, hits: Hits) -> Self {
-        Self { ui, impacts, hits, last_err: None, asked: Some(aero_world::Text(0)) }
+    pub fn new(ui: SharedUi, impacts: SharedImpacts, hits: Hits, folder: PathBuf) -> Self {
+        Self { ui, impacts, hits, last_err: None, asked: Some(aero_world::Text(0)), folder }
     }
 }
 
@@ -146,6 +148,10 @@ impl System for Interface {
     fn step(&mut self, world: &mut World, around: &Around) {
         self.collect(world);
         self.show_asked(world);
+        if self.ui.borrow().font.is_none() && !aero_script::rows::<aero_script::Panel>(world).0.is_empty() {
+            let (first, others) = aero_assets::load_font_chain(Some(&self.folder));
+            self.ui.borrow_mut().font = Some(aero_ui::AeroFont::from_chain(first, others));
+        }
         self.ui.borrow_mut().step(world, around);
         // Everybody may look at another screen.
         if !around.is_shared {
@@ -421,6 +427,17 @@ pub(crate) fn paint_overlay(
     let mut list = std::mem::take(&mut overlay.list);
     ui.paint_to_with_view(viewport, overlay.font(), view_proj, &mut list);
     overlay.list = list;
+}
+
+/// Paints those panels in the world that look different from before.
+pub(crate) fn paint_panels(shared: &SharedUi, overlay: &mut UiOverlay, gpu: &mut aero_gpu::Gpu, library: &aero_render::Library) {
+    let ui = shared.borrow();
+    let wishes: Vec<PanelWish> = ui.panels.iter().map(|p| PanelWish { entity: p.entity.index, version: p.version, size: p.pixels }).collect();
+    let done = overlay.sync_panels(gpu, library, &wishes, |which, font, list| ui.paint_panel(which, font, list));
+    drop(ui);
+    if let Err(why) = done {
+        shared.borrow_mut().error = Some(format!("panels: {why}"));
+    }
 }
 
 /// Short pressable control summary appended to `look`.

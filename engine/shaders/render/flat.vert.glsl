@@ -30,6 +30,7 @@ void main() {
     uint i = uint(gl_VertexIndex);
     vec2 at = vec2(i == 1u || i == 2u || i == 4u ? 1.0 : 0.0, i == 2u || i == 4u || i == 5u ? 1.0 : 0.0);
     vec3 p = q.corner + q.across * at.x + q.down * at.y;
+    if ((q.how & BENT) != 0u) p += q.edge.xyz * (at.x * at.y);
     out_uv = mix(q.uv.xy, q.uv.zw, at);
     out_number = uint(gl_InstanceIndex);
     // Corners often lie in the ground or in a wall.

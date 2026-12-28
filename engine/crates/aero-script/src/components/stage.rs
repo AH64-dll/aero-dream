@@ -19,7 +19,8 @@ component! {
         repeat: u32 = 0, 0.0..=2.0;
     }
 
-    /// The music of the game. Another song fades in while the last one fades out.
+    /// The music of the game. Another song fades in while the last one fades out. With `bpm` it waits for the next bar, so
+    /// that a fight never begins off the beat, and each beat sends the event `beat` from this entity.
     pub struct Music("music") {
         /// A sound asset, such as calm.ogg. Empty is silence.
         song: Text = Text(0);
@@ -30,5 +31,11 @@ component! {
         volume: f32 = 0.6, 0.0..=4.0;
         /// Seconds from one song to the next.
         fade: f32 = 2.0, 0.0..=60.0;
+        /// Beats in a minute. 0 changes songs at once.
+        bpm: f32 = 0.0, 0.0..=400.0;
+        /// Beats in a bar.
+        beats: u32 = 4, 1.0..=32.0;
+        /// The engine says which beat of the song it is, from 1 on, and 0 in silence.
+        beat: u32 = 0;
     }
 }

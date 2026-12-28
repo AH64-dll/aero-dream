@@ -6,7 +6,7 @@ use crate::model::commands::AssetKind;
 use crate::model::parse::{
     ComponentSchema, DiffKind, DiffLine, EntityData, LogLine, PerfSample, parse_changes,
     parse_claim_conflict, parse_help_index, parse_log, parse_ls_entities, parse_perf, parse_schema,
-    parse_shot,
+    parse_shot, parse_vec3, fmt_vec,
 };
 use crate::model::terrain::{cmd_ground_at, parse_ground_at};
 use std::collections::BTreeSet;
@@ -22,6 +22,13 @@ const THUMB_SIZE: u32 = 56;
 const CHANGES_POLL_MS: u64 = 1800;
 const SLOW_POLL_MS: u64 = 650;
 
+/// What is put where the mouse let go of it.
+#[derive(Clone)]
+pub enum Dropped {
+    Palette(&'static str),
+    Asset(String, AssetKind),
+}
+
 #[derive(Clone)]
 pub enum LinkReq {
     Connect { folder: String, start_game: bool },
@@ -33,6 +40,8 @@ pub enum LinkReq {
     /// Coalesced drag preview edit; `undo_prev` wraps it as `undo; <cmd>` for single-step undo.
     DragSet { undo_prev: bool, cmd: String },
     QueryGroundAt { x: f32, z: f32 },
+    /// Finds what is under the mouse, so that things stand on tables and not on the ground below.
+    SurfaceAt { from: [f32; 3], along: [f32; 3], fallback: [f32; 3], what: Dropped },
     Shot { width: u32 },
     PlayStep(String),
     LoadThumbs { assets: Vec<AssetEntry> },
@@ -51,6 +60,7 @@ pub enum LinkEvent {
     Entities { entities: Vec<EntityData>, tick: u64 },
     EntityPatch { upsert: Vec<EntityData>, removed: Vec<String>, tick: u64 },
     GroundAt { x: f32, z: f32, height: f32, slope: f32, look: String },
+    Surface { point: [f32; 3], what: Dropped },
     ClaimConflict { who: String, pattern: String },
     Perf(PerfSample),
     Log(Vec<LogLine>),
@@ -555,6 +565,14 @@ fn handle_req(w: &mut Worker, req: LinkReq, tx: &Sender<LinkEvent>, wake: &dyn F
         }
         LinkReq::QueryGroundAt { x, z } => {
             w.pending_ground = Some((x, z));
+        }
+        LinkReq::SurfaceAt { from, along, fallback, what } => {
+            let ask = format!("ray {} along {}", fmt_vec(&from), fmt_vec(&along));
+            let reply = if w.connected { ask_timeout(&w.sock, "editor", "builder", &ask, 1500).ok() } else { None };
+            let hit = reply.as_deref().and_then(|r| r.split_whitespace().find_map(|p| p.strip_prefix("at=")));
+            let point = hit.map_or(fallback, |at| parse_vec3(at, fallback));
+            let _ = tx.send(LinkEvent::Surface { point, what });
+            wake();
         }
         LinkReq::Shot { width } => {
             w.shot_want = Some(width);

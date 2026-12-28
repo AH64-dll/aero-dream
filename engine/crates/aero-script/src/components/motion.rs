@@ -1,6 +1,6 @@
 //! Character motion, secondary springs, and told scene timelines.
 use crate::component;
-use aero_math::Vec3;
+use aero_math::{Vec2, Vec3};
 use aero_world::{Entity, Text};
 
 component! {
@@ -47,6 +47,42 @@ component! {
         land_time: f32 = 0.0;
         /// Distance in metres past which poses update less often for speed.
         lod_far: f32 = 35.0, 1.0..=500.0;
+    }
+
+    /// Several clips at once, more of one or the other by how fast it goes. It is seen while `animator.clip` is empty, and in
+    /// place of `locomotion`. `clips="idle=0 walk=1.6 run=4.5"` says at which speed each clip is right, and
+    /// `clips="idle=0,0 walk=0,1.6 back=0,-1.2 left=-1.4,0 right=1.4,0"` how fast to the right and ahead. The clips are those of the
+    /// model, or the moves that `animator` knows. All are at the same part of their cycle, so the feet of a walk and a run agree.
+    pub struct Blending("blend") {
+        clips: Text = Text(0);
+        /// Where it should be between the clips, if `follows` is 0: X alone, or X and Y.
+        at: Vec2 = Vec2::ZERO;
+        /// 1 goes by the speed of its `walker` or `body`. 0 leaves `at` to scripts and tweens, such as for aiming up and down.
+        follows: u32 = 1, 0.0..=1.0;
+        /// Seconds until it is about where it should be.
+        smooth: f32 = 0.12, 0.0..=10.0;
+        speed: f32 = 1.0, -10.0..=10.0;
+        /// Seconds to a clip of `animator` and back.
+        fade: f32 = 0.2, 0.0..=5.0;
+        /// The engine says where it is, how far in the cycle (0 to 1), and how much of it is seen.
+        now: Vec2 = Vec2::ZERO;
+        phase: f32 = 0.0;
+        share: f32 = 1.0, 0.0..=1.0;
+    }
+
+    /// Which clip somebody plays and what leads to another one, without a script. `rules` has one line for each state and each way
+    /// between them, or `;` in between:
+    /// "idle; run clip=run speed=1.2; jump clip=jump once; idle>run walker.velocity>1 fade=0.3; run>idle walker.velocity<1;
+    /// *>jump walker.grounded=0; jump>idle done walker.grounded=1; *>hurt !hit; hurt clip=hit_front once; hurt>idle done".
+    /// A state has `clip=` for `animator` (none leaves the body to `blend` or `locomotion`), `once`, `speed=`, `COMPONENT.FIELD=VALUE` to set and
+    /// `!EVENT` to send when it begins. The first one is the beginning. A way is taken when all behind it is true: COMPONENT.FIELD with
+    /// > < >= <= = or != (of a vector its length, or .x .y .z), `done` when the clip has ended, `after=SECONDS`, or an `!EVENT` to it or from it.
+    /// `*` is any other state, and `fade=` the seconds from clip to clip. Ways that come first go first.
+    pub struct States("states") {
+        rules: Text = Text(0);
+        /// The engine says which one it is in, and since when. Scripts may write another one.
+        state: Text = Text(0);
+        time: f32 = 0.0;
     }
 
     /// Lets a `walker` get over things by itself, without marks in the level: it vaults low walls that it runs against,

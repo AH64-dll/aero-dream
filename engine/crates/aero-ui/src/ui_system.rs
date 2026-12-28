@@ -36,22 +36,12 @@ pub struct WorldDamage {
     pub max_life: f32,
 }
 
-/// A declarative UI screen attached to a 3D world entity quad.
-#[derive(Clone, Debug)]
-pub struct WorldScreen {
-    pub entity_name: String,
-    pub pos: Vec3,
-    pub screen: String,
-    pub size_m: Vec2,
-    pub res: Vec2,
-}
-
 /// Retained game UI runtime driven by a compact `ui` text file with live hot reload.
 pub struct UiSystem {
     path: Option<PathBuf>,
     last_mod: Option<SystemTime>,
     poll_accum: f32,
-    doc: UiDoc,
+    pub(crate) doc: UiDoc,
     pub active_screen: String,
     pub tree: UiTree,
     pub motion: MotionState,
@@ -66,7 +56,7 @@ pub struct UiSystem {
     pub log: Vec<String>,
     pub pending_events: Vec<(String, Did)>,
     /// What players did in their menus, the same on all computers, with their numbers.
-    agreed: Vec<(String, Did, u32)>,
+    pub(crate) agreed: Vec<(String, Did, u32)>,
     /// Which `NAME.COMPONENT.FIELD` gets the name of the next key that is pressed.
     pub listens: Option<String>,
     /// `together host` and such, for the game.
@@ -77,7 +67,14 @@ pub struct UiSystem {
     before: Vec<String>,
     pub world_tags: Vec<WorldTag>,
     pub world_damage: Vec<WorldDamage>,
-    pub world_screens: Vec<WorldScreen>,
+    /// Screens on things in the world. See `panel`.
+    pub panels: Vec<crate::panels::PanelSeen>,
+    /// The letters that decide where the buttons of panels are. The same as on the picture.
+    pub font: Option<crate::AeroFont>,
+    /// Another number whenever the file was read.
+    pub(crate) file: u32,
+    /// How often a panel looked different.
+    pub(crate) looks: u32,
     fade_alpha: f32,
     slide_y: f32,
     dirty_tree: bool,
@@ -110,7 +107,10 @@ impl UiSystem {
             before: Vec::new(),
             world_tags: Vec::new(),
             world_damage: Vec::new(),
-            world_screens: Vec::new(),
+            panels: Vec::new(),
+            font: None,
+            file: 1,
+            looks: 0,
             fade_alpha: 1.0,
             slide_y: 0.0,
             dirty_tree: true,
@@ -137,7 +137,6 @@ impl UiSystem {
             || self.error.is_some()
             || !self.world_tags.is_empty()
             || !self.world_damage.is_empty()
-            || !self.world_screens.is_empty()
     }
 
     /// Re-read and parse the live `ui` file from disk, keeping the last valid screen on error.
@@ -161,6 +160,7 @@ impl UiSystem {
                     self.active_screen = doc.screens.first().map(|sc| sc.name.clone()).unwrap_or_default();
                 }
                 self.doc = doc;
+                self.file = self.file.wrapping_add(1);
                 self.error = None;
                 self.log.push("ui loaded".into());
                 self.dirty_tree = true;
@@ -305,7 +305,7 @@ impl UiSystem {
         // What a button is called can come from the world.
         let named = |n: &&crate::layout::UiNode| matches!(&n.widget, WidgetKind::Button { label, .. } if label.to_lowercase() == needle);
         let target = target.or_else(|| self.tree.nodes.iter().find(named).map(|n| n.id));
-        let Some(id) = target else { return self.key(&needle) };
+        let Some(id) = target else { return self.press_on_panels(&needle) || self.key(&needle) };
         self.tree.focused = Some(id);
         self.tree.paint_dirty = true;
         let did = match self.tree.nodes.get(id.0 as usize).map(|n| &n.widget) {
@@ -359,6 +359,7 @@ impl UiSystem {
         for tag in &self.world_tags {
             parts.push(format!("tag {} \"{}\"", tag.entity_name, tag.text));
         }
+        parts.extend(self.panel_words());
         parts.join(", ")
     }
 
@@ -383,6 +384,7 @@ impl UiSystem {
                 _ => {}
             }
         }
+        items.extend(self.panel_words());
         if items.is_empty() { String::new() } else { format!("ui: {}", items.join(" ")) }
     }
 
@@ -438,7 +440,7 @@ impl UiSystem {
         let scale = self.effective_scale(viewport);
         self.tree.layout(viewport, Edges::all(0.0), scale, font);
         let has_world = view_proj.is_some()
-            && (!self.world_tags.is_empty() || !self.world_damage.is_empty() || !self.world_screens.is_empty());
+            && (!self.world_tags.is_empty() || !self.world_damage.is_empty());
         if has_world {
             self.tree.paint_dirty = true;
         }
@@ -512,40 +514,6 @@ impl UiSystem {
                 });
             }
         };
-        for ws in &self.world_screens {
-            let Some(sc) = self.doc.screens.iter().find(|s| s.name == ws.screen) else { continue };
-            let Some(center) = project(ws.pos) else { continue };
-            let (mut wtree, _) = build_screen_tree(sc, &self.binds, None, 1.0, 0.0, 1.0);
-            let wsize = ws.res * (0.45 * scale);
-            wtree.layout(wsize, Edges::all(0.0), 0.45 * scale, font);
-            let mut sub = DrawList::default();
-            paint(&mut wtree, &self.theme, font, None, &mut sub);
-            let off = Vec2::new(center.x - wsize.x * 0.5, center.y - wsize.y * 0.5);
-            for mut q in sub.quads {
-                q.rect.x += off.x;
-                q.rect.y += off.y;
-                q.clip = clip;
-                out.quads.push(q);
-            }
-            for mut g in sub.glyphs {
-                g.rect.x += off.x;
-                g.rect.y += off.y;
-                g.clip = clip;
-                out.glyphs.push(g);
-            }
-            for mut p in sub.paths {
-                for cmd in &mut p.path.cmds {
-                    match cmd {
-                        crate::draw::PathCmd::MoveTo(v) | crate::draw::PathCmd::LineTo(v) => *v += off,
-                        crate::draw::PathCmd::QuadTo(a, b) => { *a += off; *b += off; }
-                        crate::draw::PathCmd::CubicTo(a, b, c) => { *a += off; *b += off; *c += off; }
-                        crate::draw::PathCmd::Close => {}
-                    }
-                }
-                p.clip = clip;
-                out.paths.push(p);
-            }
-        }
         for tag in &self.world_tags {
             if let Some(p) = project(tag.pos) {
                 push_label(p, &tag.text, 14.0, tag.color, Some(srgb(15, 23, 42, 200)), out);
@@ -594,13 +562,6 @@ impl UiSystem {
                 }
             }
         }
-        for ws in &mut self.world_screens {
-            if let Some(e) = world.names().get(&ws.entity_name).copied() {
-                if let Ok(aero_world::Value::Vec3(pos)) = world.get(e, "place", "position") {
-                    ws.pos = pos;
-                }
-            }
-        }
         for dmg in &mut self.world_damage {
             dmg.life -= dt.max(0.0);
         }
@@ -637,6 +598,7 @@ impl System for UiSystem {
     }
 
     fn step(&mut self, world: &mut World, around: &Around) {
+        self.step_panels(world, around);
         self.update(world, around.dt);
     }
 
@@ -737,19 +699,10 @@ impl System for UiSystem {
                 if ent.is_empty() || scr.is_empty() {
                     return Some(Err("write: ui panel ENTITY SCREEN".into()));
                 }
-                let pos = world.names().get(ent)
-                    .and_then(|&e| world.get(e, "place", "position").ok())
-                    .and_then(|v| if let aero_world::Value::Vec3(p) = v { Some(p) } else { None })
-                    .unwrap_or(Vec3::new(0.0, 1.6, 0.0));
-                self.world_screens.retain(|w| w.entity_name != ent);
-                self.world_screens.push(WorldScreen {
-                    entity_name: ent.to_string(),
-                    pos,
-                    screen: scr.to_string(),
-                    size_m: Vec2::new(2.0, 1.2),
-                    res: Vec2::new(360.0, 260.0),
-                });
-                Ok(Said::Words(format!("panel {scr} on {ent}")))
+                if !self.doc.screens.iter().any(|s| s.name == scr) {
+                    return Some(Err(format!("no screen called '{scr}' (have: {})", self.screens().join(" "))));
+                }
+                Ok(Said::Edit(format!("add {ent} panel screen={scr}")))
             }
             "reload" => {
                 self.last_mod = None;
@@ -798,7 +751,7 @@ impl System for UiSystem {
             for one in does.split(';').map(str::trim).filter(|o| !o.is_empty()) {
                 match crate::acts::own(self, one) {
                     Some(done) => self.note(done),
-                    None => left.push(crate::acts::mine(world, one)),
+                    None => left.push(crate::acts::mine(world, one, world.me)),
                 }
             }
             if !left.is_empty() {

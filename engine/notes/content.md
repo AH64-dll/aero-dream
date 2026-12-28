@@ -14,6 +14,12 @@ All of it is reached through components, so `help NAME` in the live link shows a
 | `button sends=start` | menus with keys, pad and mouse. The player's body stands still meanwhile | `aero-app/src/menu.rs` |
 | `part file=cave.aero near=60` | a part of a level, there while somebody is near | `aero-app/src/parts.rs` |
 | `music song=calm.ogg layer=drums.ogg tension=0.5` | songs that fade into each other | `aero-app/src/music.rs` |
+| `music bpm=110 beats=4` | the next song waits for the bar, and each beat sends the event `beat` | `aero-app/src/music.rs` |
+| `blend clips="idle=0 walk=1.6 run=4.5"` | several clips at once, by speed or by what a script says, with the feet in step | `aero-app/src/anim_blend.rs` |
+| `states rules="idle; jump clip=jump once; idle>jump walker.grounded=0; jump>idle done"` | which clip follows on which, without a script | `aero-app/src/states.rs` |
+| `bones_2d bones="arm=0.2,0.6,0.4,0.1"` | a sprite that bends like a body: its bones are things that hang at it | `aero-render/src/bends.rs` |
+| `panel screen=lift` | a screen of the .ui file on something in the world. Who looks at a button and presses use presses it | `aero-ui/src/panels.rs`, `aero-render/src/panels.rs` |
+| `ray FROM TO`, `ray FROM along X,Y,Z` | a command: what is hit first, where, and how it faces. The editor puts things there | `aero-game/src/commands.rs` |
 | `cloth`, `rope`, `ragdoll` | they are drawn now, and a ragdoll moves the bones of its model | `aero-app/src/soft.rs`, `limp.rs` |
 | `look motion_blur=` `shake=` `pace=`, `camera focus=` `lens=` | they do what they say | `shaders/render/lens.comp.glsl` |
 
@@ -29,6 +35,5 @@ All of it is reached through components, so `help NAME` in the live link shows a
 ## Open
 
 - Land is one piece of at most 256 by 256 squares, without levels of detail beyond those of `aero-cluster`.
-- Songs change at once, not on the beat, though `aero-sound` could wait for it.
 - What changed in a `part` is forgotten when it goes away.
 - Creatures plan ways only within 100 metres of 0,0,0 on floors that are wider than 64 of their tiles (410 m).

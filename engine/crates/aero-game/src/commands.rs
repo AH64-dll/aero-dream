@@ -2,15 +2,18 @@
 use crate::game::{Pace, Playing, Shot, Strip, Swapping, TICKS_PER_SECOND};
 use crate::{Game, Recording, Result, Said};
 use aero_host::Trial;
+use aero_math::Vec3;
+use aero_script::abi::RayAsk;
 use aero_live::{ticks, view::Feed, Engine, Expectation, Pilot, Reply};
-use aero_world::World;
+use aero_world::{Entity, Kind, Texts, Value, World};
 
-const COMMANDS: [(&str, bool, &str); 20] = [
+const COMMANDS: [(&str, bool, &str); 21] = [
     ("play", true, "play forward+sprint 2s, look left 30, face door 1s, jump, until see guard or hurt - acts as the player, then tells what is seen and heard"),
     ("shot", true, "shot [CAMERA] [WIDTH|WIDTHxHEIGHT] [names] - a picture, 512 wide. names: writes on things what they are called"),
     ("strip", false, "strip 3s [COUNT] [CAMERA] [WIDTH|WIDTHxHEIGHT] - lets time go on and puts 8 pictures of it into one: shows how things move"),
     ("film", false, "film 5s [CAMERA] [WIDTH|WIDTHxHEIGHT] - the same, but 30 pictures for each second, in a folder"),
     ("look", true, "look [CAMERA] - what is in view, in words. Cheaper than a picture"),
+    ("ray", false, "ray FROM TO|along X,Y,Z [REACH] - what is hit first on the way, where, and how it faces. FROM and TO: X,Y,Z or a name"),
     ("view", false, "view - moving pictures for a program, in a file. See aero_live::view::Viewer"),
     ("pace", false, "pace step|slow|real|0.5 - step: time waits for you. real: full speed"),
     ("step", false, "step [2s|10t] - lets time go on by that much. Without a window it then waits for you, until: pace real"),
@@ -113,6 +116,7 @@ impl Engine for Game {
             "film" => later(self.start_strip(args, true)),
             "view" => Reply::Now(self.start_view()),
             "look" => later(self.start_look(first)),
+            "ray" => Reply::Now(self.cast(args)),
             "step" => later(self.start_steps(args)),
             "module" => later(self.start_swap(args)),
             "pace" => Reply::Now(self.set_pace(first)),
@@ -220,6 +224,39 @@ impl Game {
         let reply = self.promise();
         self.shots.push(Shot { reply, from: from.into(), width: 480, height: None, strip: None, names: false, in_words: true });
         Ok(reply)
+    }
+
+    /// A point, or where something is and who that is.
+    fn spot(&self, words: &str) -> Result<(Vec3, Entity)> {
+        if words.contains(',') {
+            let Value::Vec3(at) = Value::parse(Kind::Vec3, words, &mut Texts::default(), &|_| None)? else { return Err(format!("'{words}' is no place")) };
+            return Ok((at, Entity::NONE));
+        }
+        let entity = self.world.find(words)?;
+        let place = aero_script::placed(&self.world, entity.index).ok_or_else(|| format!("{words} has no place"))?;
+        Ok((place.position, entity))
+    }
+
+    /// Where a line first meets something. Editors put things there, agents ask what stands in between.
+    fn cast(&self, args: &[String]) -> Result<String> {
+        const HOW: &str = "write: ray FROM TO, or: ray FROM along X,Y,Z [REACH]";
+        let from = self.spot(args.first().ok_or(HOW)?)?;
+        let is_direction = args.get(1).is_some_and(|a| a == "along");
+        let mut rest = args[1..].iter().skip(is_direction as usize);
+        let to = self.spot(rest.next().ok_or(HOW)?)?;
+        let reach = rest.next().map(|r| r.parse::<f32>().ok().filter(|r| *r > 0.0 && r.is_finite()).ok_or(HOW)).transpose()?;
+        let way = if is_direction { to.0 } else { to.0 - from.0 };
+        let long = way.length();
+        if !(long > 1e-6 && long.is_finite()) {
+            return Err("the ray has no direction".into());
+        }
+        // To a thing it goes a bit further, so that it meets its skin and not nothing.
+        let reach = reach.unwrap_or(if is_direction { 1000.0 } else if to.1.is_none() { long } else { long + 0.05 });
+        let ask = RayAsk { from: from.0, direction: way * (1.0 / long), reach, ignore: from.1 };
+        let Some(hit) = crate::game::nearest(&self.systems, &ask) else { return Ok("nothing".into()) };
+        let show = |v: Value| v.show(&self.world.texts, &|e| self.world.name(e));
+        let (point, normal, far) = (show(Value::Vec3(hit.point)), show(Value::Vec3(hit.normal)), show(Value::F32(hit.distance)));
+        Ok(format!("{} at={point} normal={normal} distance={far}", self.world.name(hit.entity)))
     }
 
     fn start_view(&mut self) -> Result<String> {
