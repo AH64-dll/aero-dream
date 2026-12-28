@@ -305,8 +305,8 @@ fn round7_async_worker_build_moves_and_help_words() {
     }
     assert!(upgraded, "worker should upgrade stand-in to textured multi-material model");
 
-    // One-shot move `slash1` (0.72 s) completes and sets `ended = 1`.
-    for _ in 0..60 {
+    // One-shot move `slash1` (1.3 s as it was recorded) completes and sets `ended = 1`.
+    for _ in 0..90 {
         pb.step(&mut world, &Around::alone(&pool, 1.0 / 60.0));
         world.end_tick();
     }

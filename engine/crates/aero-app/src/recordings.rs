@@ -129,7 +129,8 @@ impl Recordings {
         Style { finder: None, coming: Some(coming), stamp }
     }
 
-    /// `None` if there is no such style, or as long as it is read.
+    /// `None` if there is no such style. The first time it is waited for: when a move begins and ends decides what happens
+    /// in a game, which may not depend on how fast a disk is, or two who play together would soon have two games.
     pub fn get(&mut self, style: &str) -> Option<Arc<Finder>> {
         if style == CODE {
             return None;
@@ -138,8 +139,8 @@ impl Recordings {
             let new = self.start(style);
             self.styles.insert(style.to_string(), new);
         }
-        let waits = self.waits;
         let s = self.styles.get_mut(style)?;
+        let waits = self.waits || s.finder.is_none();
         if let Some(coming) = &s.coming {
             let read = if waits { coming.recv().ok() } else { coming.try_recv().ok() };
             if let Some(read) = read {

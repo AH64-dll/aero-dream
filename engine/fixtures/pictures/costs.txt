@@ -1119,17 +1119,16 @@ shapes-integrated 370 gpu: surface
 shapes-integrated 684 picture
 shapes-integrated 679 picture: for the gpu
 shapes-integrated 229 tick
-shapes-norays 1300 gpu
+shapes-norays 1200 gpu
 shapes-norays 90 gpu: dark
-shapes-norays 110 gpu: effects
-shapes-norays 90 gpu: effects half
-shapes-norays 70 gpu: light
-shapes-norays 100 gpu: shadows
-shapes-norays 450 gpu: sky
-shapes-norays 80 gpu: surface
-shapes-norays 678 picture
-shapes-norays 675 picture: for the gpu
-shapes-norays 234 tick
+shapes-norays 100 gpu: effects
+shapes-norays 80 gpu: effects half
+shapes-norays 60 gpu: light
+shapes-norays 470 gpu: sky
+shapes-norays 70 gpu: surface
+shapes-norays 319 picture
+shapes-norays 315 picture: for the gpu
+shapes-norays 303 tick
 shapes-rattle 7830 gpu
 shapes-rattle 250 gpu: asked
 shapes-rattle 110 gpu: bloom
@@ -1371,15 +1370,15 @@ tank-integrated 170 gpu: water
 tank-integrated 557 picture
 tank-integrated 554 picture: for the gpu
 tank-integrated 73 tick
-tank-norays 1300 gpu
+tank-norays 1280 gpu
 tank-norays 100 gpu: dark
-tank-norays 70 gpu: light
-tank-norays 90 gpu: shadows
-tank-norays 630 gpu: sky
-tank-norays 70 gpu: surface
-tank-norays 521 picture
-tank-norays 520 picture: for the gpu
-tank-norays 79 tick
+tank-norays 60 gpu: light
+tank-norays 620 gpu: sky
+tank-norays 80 gpu: surface
+tank-norays 80 gpu: water
+tank-norays 247 picture
+tank-norays 244 picture: for the gpu
+tank-norays 137 tick
 tank-rattle 9200 gpu
 tank-rattle 250 gpu: asked
 tank-rattle 90 gpu: bloom
@@ -1509,6 +1508,78 @@ town-rattle 470 gpu: surface
 town-rattle 897 picture
 town-rattle 885 picture: for the gpu
 town-rattle 103 tick
+valley-fast 4100 gpu
+valley-fast 160 gpu: asked
+valley-fast 530 gpu: bend
+valley-fast 60 gpu: cull
+valley-fast 290 gpu: direct
+valley-fast 70 gpu: direct calm
+valley-fast 130 gpu: draw
+valley-fast 130 gpu: effects
+valley-fast 140 gpu: flat
+valley-fast 70 gpu: gather
+valley-fast 60 gpu: glass
+valley-fast 100 gpu: light
+valley-fast 80 gpu: mirror
+valley-fast 220 gpu: probes
+valley-fast 100 gpu: probes join
+valley-fast 580 gpu: ray structures
+valley-fast 520 gpu: sky
+valley-fast 50 gpu: steady
+valley-fast 210 gpu: surface
+valley-fast 15284 picture
+valley-fast 15221 picture: for the gpu
+valley-fast 63 picture: from the world
+valley-fast 6967 tick
+valley-integrated 50160 gpu
+valley-integrated 2180 gpu: asked
+valley-integrated 5270 gpu: bend
+valley-integrated 110 gpu: bloom
+valley-integrated 210 gpu: cull
+valley-integrated 6970 gpu: direct
+valley-integrated 560 gpu: direct calm
+valley-integrated 1070 gpu: draw
+valley-integrated 1470 gpu: effects
+valley-integrated 110 gpu: finish
+valley-integrated 420 gpu: flat
+valley-integrated 2360 gpu: gather
+valley-integrated 290 gpu: gather calm
+valley-integrated 290 gpu: gather smooth
+valley-integrated 740 gpu: glass
+valley-integrated 200 gpu: impostors
+valley-integrated 580 gpu: light
+valley-integrated 770 gpu: mirror
+valley-integrated 210 gpu: mirror calm
+valley-integrated 160 gpu: motion blur
+valley-integrated 5690 gpu: probes
+valley-integrated 290 gpu: probes join
+valley-integrated 190 gpu: pyramid
+valley-integrated 11970 gpu: ray structures
+valley-integrated 3640 gpu: sky
+valley-integrated 130 gpu: soft
+valley-integrated 370 gpu: steady
+valley-integrated 2140 gpu: surface
+valley-integrated 250 gpu: water
+valley-integrated 15016 picture
+valley-integrated 14952 picture: for the gpu
+valley-integrated 64 picture: from the world
+valley-integrated 6692 tick
+valley-norays 3760 gpu
+valley-norays 550 gpu: bend
+valley-norays 100 gpu: cull
+valley-norays 80 gpu: dark
+valley-norays 110 gpu: draw
+valley-norays 120 gpu: effects
+valley-norays 140 gpu: flat
+valley-norays 70 gpu: light
+valley-norays 1530 gpu: shadows
+valley-norays 490 gpu: sky
+valley-norays 60 gpu: steady
+valley-norays 200 gpu: surface
+valley-norays 13963 picture
+valley-norays 13873 picture: for the gpu
+valley-norays 91 picture: from the world
+valley-norays 8105 tick
 weather-fast 1600 gpu
 weather-fast 70 gpu: asked
 weather-fast 60 gpu: direct
