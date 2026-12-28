@@ -182,6 +182,8 @@ pub(crate) fn save_extras(m: &Mechanics, w: &mut W) {
         for &(p, q) in &s.from { w.vec3(p); w.quat(q); }
         w.u32(s.to.len() as u32);
         for &(p, q) in &s.to { w.vec3(p); w.quat(q); }
+        w.u32(s.limbs.len() as u32);
+        for l in &s.limbs { w.vec3(l.joint); w.f32(l.half); w.f32(l.radius); }
         w.u32(s.poses.len() as u32);
         for &(p, q) in &s.poses { w.vec3(p); w.quat(q); }
     }
@@ -656,10 +658,12 @@ pub(crate) fn load_extras(m: &mut Mechanics, r: &mut R<'_>) -> Result<(), String
         let tn = r.count()?;
         let mut to = Vec::with_capacity(tn);
         for _ in 0..tn { to.push((r.vec3()?, r.quat()?)); }
+        let limbs = r.count()?;
+        let limbs = (0..limbs).map(|_| Ok::<_, String>(crate::rising::Limb { joint: r.vec3()?, half: r.f32()?, radius: r.f32()? })).collect::<Result<_, _>>()?;
         let pn = r.count()?;
         let mut poses = Vec::with_capacity(pn);
         for _ in 0..pn { poses.push((r.vec3()?, r.quat()?)); }
-        standup_slots.push(StandUpSlot { entity, from, to, poses, root_pos, root_rot, elapsed, duration });
+        standup_slots.push(StandUpSlot { entity, from, to, limbs, poses, root_pos, root_rot, elapsed, duration });
     }
     let cln = r.count()?;
     let mut cloth_slots = Vec::with_capacity(cln);

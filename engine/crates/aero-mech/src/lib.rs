@@ -26,6 +26,7 @@ mod ground_props;
 mod joints;
 mod mesh;
 mod place_cache;
+mod rising;
 mod rubble;
 mod rubble_blast;
 mod rubble_ground;

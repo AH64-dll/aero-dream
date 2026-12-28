@@ -1,6 +1,7 @@
 //! Ragdolls from animated poses/velocities, plus XPBD cloth and ropes with readable points.
 
 use crate::components::{Cloth, RagdollRig, Rope};
+use crate::rising::{Limb, Rise, RISING};
 use crate::Mechanics;
 use aero_math::{Quat, Ray, Vec3};
 use aero_physics::{Frame, PbdSystem, QueryFilter, Ragdoll, RagdollBone};
@@ -21,6 +22,8 @@ pub(crate) struct StandUpSlot {
     pub entity: Entity,
     pub from: Vec<(Vec3, Quat)>,
     pub to: Vec<(Vec3, Quat)>,
+    /// Only animals have some.
+    pub limbs: Vec<Limb>,
     pub poses: Vec<(Vec3, Quat)>,
     pub root_pos: Vec3,
     pub root_rot: Quat,
@@ -123,10 +126,12 @@ impl Mechanics {
         let to: Vec<(Vec3, Quat)> = tmpl.iter()
             .map(|b| (root_pos + root_rot * b.position, (root_rot * b.rotation).normalize()))
             .collect();
+        let is_beast = tmpl.len() == aero_physics::BEAST_BODIES;
+        let limbs = if is_beast { tmpl.iter().map(Limb::of).collect() } else { Vec::new() };
         let poses = slot.poses.clone();
         self.standup_slots.retain(|s| s.entity != slot.entity);
         self.standup_slots.push(StandUpSlot {
-            entity: slot.entity, from: slot.poses, to, poses, root_pos, root_rot,
+            entity: slot.entity, from: slot.poses, to, limbs, poses, root_pos, root_rot,
             elapsed: 0.0, duration,
         });
     }
@@ -294,7 +299,7 @@ impl Mechanics {
             let half = row_of::<aero_script::Walker>(world, e.index).map(|w| w.height.max(w.radius * 2.0 + 0.1) * 0.5);
             let Some(half) = half.filter(|_| self.hands_over && is_person && s.scale == 1.0) else {
                 // An animal takes its time.
-                let seconds = if s.poses.len() == aero_physics::BEAST_BODIES { 0.9 } else { 0.35 };
+                let seconds = if s.poses.len() == aero_physics::BEAST_BODIES { RISING } else { 0.35 };
                 self.begin_stand_up(world, s, seconds);
                 continue;
             };
@@ -330,7 +335,12 @@ impl Mechanics {
                 st.elapsed = (st.elapsed + dt).min(st.duration);
                 let t = (st.elapsed / st.duration).clamp(0.0, 1.0);
                 let k = t * t * (3.0 - 2.0 * t);
-                let n = st.from.len().min(st.to.len());
+                let rise = Rise { from: &st.from, to: &st.to, limbs: &st.limbs, ground: st.root_pos, turn: st.root_rot };
+                let is_beast = rise.fits();
+                if is_beast {
+                    rise.at(t, &mut st.poses);
+                }
+                let n = if is_beast { 0 } else { st.from.len().min(st.to.len()).min(st.poses.len()) };
                 for bi in 0..n {
                     let (fp, fq) = st.from[bi];
                     let (tp, tq) = st.to[bi];
