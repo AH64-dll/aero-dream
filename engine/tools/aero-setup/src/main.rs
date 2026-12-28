@@ -3,6 +3,7 @@
 //!
 //! `aero-setup [--quiet] [--folder FOLDER] [--no-path]`, and `uninstall.exe [--quiet]` in the installed folder.
 #![windows_subsystem = "windows"]
+#[cfg(any(windows, test))]
 mod archive;
 #[cfg(windows)]
 mod system;
@@ -16,7 +17,6 @@ fn main() {
 
 #[cfg(not(windows))]
 fn main() {
-    let _ = archive::Archive::read;
     eprintln!("This installs the engine on Windows. On Linux unpack the archive and put its folder bin into PATH.");
     std::process::exit(2);
 }
