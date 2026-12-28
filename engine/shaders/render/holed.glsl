@@ -26,8 +26,15 @@ layout(location = 2) in vec3 uv_alpha;
 void main() {
     Material m = push.frame.materials.at[material];
     float alpha = m.color.a * uv_alpha.z;
+    bool is_glass = is_sieve(push.frame, m);
+    // What is rough shows less of what is behind it. The light that it keeps back makes a faint shadow.
+#ifdef ONLY_DEPTH
+    if (is_glass) alpha *= 0.2;
+#else
+    if (is_glass) alpha *= mix(0.3, 0.75, clamp(m.roughness * 1.5, 0.0, 1.0));
+#endif
     if (m.image != 0u) alpha *= texture(sampler2D(textures[nonuniformEXT(m.image)], samplers[HOW]), uv_alpha.xy * m.repeat).a;
-    float least = (m.flags & THIN) != 0u ? dither(uvec2(gl_FragCoord.xy), push.frame.number) : m.cutoff;
+    float least = (m.flags & THIN) != 0u || is_glass ? dither(uvec2(gl_FragCoord.xy), push.frame.number) : m.cutoff;
     if (alpha <= least) discard;
 #ifndef ONLY_DEPTH
     result = owner;

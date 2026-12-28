@@ -1,0 +1,68 @@
+# Commands
+
+Everything that can be said to a running game: in the editor's command line, with `aero do GAME -- "COMMANDS"` from a
+shell, or by an agent. Several are separated by `;`. The first ones are for whoever builds the game, `aero do GAME player -- ..`
+plays it.
+
+- `ls [NAME|COMPONENT|NAME.COMPONENT]..`: what there is, without default values
+- `get NAME.COMPONENT.FIELD..`: exact values
+- `find WORDS`: search names, components, fields and texts
+- `near NAME METRES [COMPONENT]`: what is around it: how far, and x,y,z from it
+- `expect CONDITION [and ..] [within 3s]`: an error unless it is true: expect player.position.y > 2, expect no crate-1 within 5s, expect count crate* >= 4. within lets time go on until then
+- `changes [NAME]..`: what differs since you last asked
+- `set NAME.COMPONENT.FIELD=VALUE..`: or NAME.COMPONENT FIELD=VALUE FIELD=VALUE... Also += -= *=. Names may hold *
+- `add NAME COMPONENT FIELD=VALUE.. COMPONENT..`: new entity, or more for an old one
+- `del NAME|NAME.COMPONENT..`: remove
+- `copy NAME COUNT by X,Y,Z`: more of the same, in a row. Or one: copy NAME NEW place.position=1,0,2
+- `build house NAME at X,Z`: a house of pieces that break and fall: size=8,6 floors=2 of=brick|stone|concrete|plaster|wood roof=gable|flat|none windows=0 turn=90. Its door looks along -z. Also: build tower NAME at X,Z, build wall NAME from X,Z to X,Z high=3 doors=1 windows=2, build fence|bridge NAME from .. to ... X,Y,Z where the ground isn't flat. The parts are NAME-*, `del NAME` takes all of them away, and building NAME again replaces it
+- `rename OLD NEW`
+- `undo`: your last edit
+- `keep`: writes everybody's edits into start.aero, so that they are there next time
+- `restart`: the first world again, with the edits so far
+- `try 2s { EDITS }`: on a copy: shows only what they would change
+- `claim NAME..`: others can't edit these. unclaim gives them back
+- `unclaim [NAME]..`
+- `claims`: who has claimed what
+- `more`: the rest of a long reply
+- `help [COMMAND|COMPONENT]`
+- `play forward+sprint 2s, look left 30, face door 1s, jump, until see guard or hurt`: acts as the player, then tells what is seen and heard
+- `shot [CAMERA] [WIDTH|WIDTHxHEIGHT] [names]`: a picture, 512 wide. names: writes on things what they are called
+- `strip 3s [COUNT] [CAMERA] [WIDTH|WIDTHxHEIGHT]`: lets time go on and puts 8 pictures of it into one: shows how things move
+- `film 5s [CAMERA] [WIDTH|WIDTHxHEIGHT]`: the same, but 30 pictures for each second, in a folder
+- `look [CAMERA]`: what is in view, in words. Cheaper than a picture
+- `ray FROM TO|along X,Y,Z [REACH]`: what is hit first on the way, where, and how it faces. FROM and TO: X,Y,Z or a name
+- `view`: moving pictures for a program, in a file. See aero_live::view::Viewer
+- `pace step|slow|real|0.5`: step: time waits for you. real: full speed
+- `step [2s|10t]`: lets time go on by that much. Without a window it then waits for you, until: pace real
+- `save NAME`
+- `load NAME`
+- `record NAME, record stop`: controls of every tick
+- `replay NAME`: must end the same, or something isn't deterministic
+- `module NAME FILE.so`: tries new code on a copy, then swaps it
+- `log [LINES]`: what scripts wrote
+- `perf`: microseconds per tick, and the worst tick of the last ten seconds
+- `host [PORT]`: others can join this game from their computers. The entity with 'guests' is copied for each
+- `join [ADDRESS[:PORT]]`: plays in somebody's game. Without an address it looks in this network
+- `players`: who plays together, and how far they are behind
+- `leave`: ends playing together
+- `quit`
+- `pack FILE.aero NAME..`: writes things into a file that `group` brings in again anywhere. The first one's place is its middle
+- `scene play [NAME]         `: play NAME.scene (reloads automatically when saved)
+- `ground raise X,Z RADIUS METRES, flatten X,Z RADIUS HEIGHT, slope X,Y,Z X,Y,Z RADIUS (from one height to another, level before and after: beaches, ramps), smooth X,Z RADIUS, paint LOOK X,Z RADIUS, road|river X,Z X,Z.. [WIDTH], clear X,Z RADIUS, plant KIND X,Z RADIUS, at X,Z`
+- `flag [NAME] [X,Y,Z] [W] [H] [COLOR] — pole and waving flag (uses sky.wind)`
+- `curtain [NAME] [X,Y,Z] [W] [H] [COLOR] — hanging curtain pushed aside by walkers`
+- `cape [NAME] PERSON [COLOR] — cape pinned to a person's shoulders`
+- `sail [NAME] [X,Y,Z] [W] [H] — mast and billowed linen sail catching wind`
+- `net [NAME] [X,Y,Z] [W] [D] — 4-post corner-pinned net that catches falling balls`
+- `tablecloth [NAME] [X,Y,Z] [W] [D] — table with draped linen cloth`
+- `banner [NAME] [X,Y,Z] [W] [H] [COLOR] — tearable hanging banner (tear/burn)`
+- `bridge [NAME] [X1,Y1,Z1] [X2,Y2,Z2] [W] — walkable rope bridge with planks`
+- `lamp [NAME] [X,Y,Z] [LEN] — ceiling anchor with swinging lit lantern`
+- `crane [NAME] [X,Y,Z] [H] [ARM] [LOAD_KG] — tower crane with swinging cable load`
+- `grapple [NAME] FROM TO — taut grappling rope and hook between two points`
+- `chain [NAME] [X,Y,Z] [LEN] [BALL_KG] — swinging iron chain with wrecking ball`
+- `tear NAME [X,Y,Z|burn] [RADIUS] — cuts a cloth/rope or burns a banner`
+- `soft cushion|jelly|tyre|balloon [NAME] [X,Y,Z] [SIZE] — deformable soft body`
+- `shape NAME|WORDS`: size, triangles and materials of a model. 'help shape' tells how to make models from words
+- `looks`: every name for model.material, material.look and `mat` in shapes. Pictures take more words: model.material="oak planks=4 wear=0.3 | wet 0.25"
+- `ui [look|press NAME|screen NAME|scale F|auto|reload|screens|name ENT TXT|damage ENT NUM|panel ENT SCREEN]`: inspect, press or decorate UI

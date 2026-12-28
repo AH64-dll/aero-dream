@@ -371,6 +371,9 @@ float eye_now(Frame f) { return (f.flags & FIRST_FRAME) != 0u ? 1.0 : exposed(f.
 vec3 calm(vec3 c, float eye) { c *= eye; return c / (1.0 + luminance(c)); }
 vec3 excite(vec3 c, float eye) { return c / max(1.0 - luminance(c), 1e-3) / eye; }
 
+// Glass that no rays go through: every picture leaves out other pixels of it, so that what is behind it shows.
+bool is_sieve(Frame f, Material m) { return m.clear > 0.5 && f.rays == 0ul; }
+
 // Different in each pixel and frame, and spread evenly among neighbours.
 float dither(uvec2 pixel, uint frame) {
     vec2 p = vec2(pixel) + 5.588238 * float(frame % 64u);

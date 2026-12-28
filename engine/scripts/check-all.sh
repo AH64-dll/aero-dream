@@ -6,9 +6,9 @@ cd "$(dirname "$0")/.."; . scripts/system.sh
 unset CARGO_TARGET_DIR
 # Logs of earlier runs go after a day. The smaller checks put theirs next to these.
 find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'aero-check.*' -user "$USER" -mtime +0 -exec rm -rf {} + 2>/dev/null || true
-bad=0; out=$(temp check); echo "logs in $out"; export TMPDIR=$out
+bad=0; out=$(temp check); mkdir "$out/old"; echo "logs in $out"; export TMPDIR=$out
 say() { if [ "$2" = 0 ]; then echo "ok      $1"; else echo "FAILED  $1"; bad=1; fi; }
-part() { local name=$1; shift; [ -n "${ONLY:-}" ] && [ $name != pictures ] && return; "$@" >"$out/$name" 2>&1; say "$name" $?; }
+part() { local name=$1; shift; [ -n "${ONLY:-}" ] && [[ $name != *pictures ]] && return; "$@" >"$out/$name" 2>&1; say "$name" $?; }
 part build cargo build --offline --release --workspace
 part rustc python3 scripts/test.py
 # Rattle, the second compiler, works on Linux only.
@@ -36,7 +36,7 @@ for game in games/chase games/platformer fixtures/scenes/sea fixtures/scenes/mis
     cp -r $game "$out/$name.game"; rm -rf "$out/$name.game/.aero"
     more=""; [ "$name" = street ] && more=$boom
     [ "$name" = drawn ] && more="set sun.look.bands=3 sun.look.line=2 sun.look.pixels=200 sun.look.shake=0.5"
-    for gpu in fast integrated rattle norays; do
+    for gpu in fast integrated rattle norays old; do
         [ $gpu = rattle ] && [ -n "$is_windows" ] && continue
         run=target/release/aero-run; to=$gpu; extra=""
         if [ $gpu = rattle ]; then run=.aero/bin/aero-run; to=integrated; fi
@@ -44,16 +44,21 @@ for game in games/chase games/platformer fixtures/scenes/sea fixtures/scenes/mis
         if [ $gpu = rattle ] && [ -n "$(find crates shaders -newer .aero/bin/aero-run -type f -print -quit)" ]; then echo "skipped $name-rattle: build it first with cargo aero build aero-run --release"; continue; fi
         # As on a card that can't trace rays.
         if [ $gpu = norays ]; then to=fast; extra=--no-rays; fi
+        # As on one that has no mesh shaders either.
+        if [ $gpu = old ]; then to=fast; extra="--no-mesh --no-rays"; fi
         EXTRA=$extra RUN=$PWD/$run scripts/try.sh "$out/$name.game" $to builder "step 2t
 $more
 step 30t
 shot 640" player "play wait 0.5s" builder "perf" >"$out/$name-$gpu" 2>&1; code=$?
         grep -qE "ERROR|VUID|panicked" "$out/$name-$gpu" && code=1
-        cp "$out/$name.game/.aero/shot-1.png" "$out/$name-$gpu.png" 2>/dev/null || code=1
+        # What an old card draws must look like what a newer one draws without rays.
+        shot=$out/$name-$gpu.png; [ $gpu = old ] && shot=$out/old/$name-norays.png
+        cp "$out/$name.game/.aero/shot-1.png" "$shot" 2>/dev/null || code=1
         say "$name-$gpu  $(grep -oE '^(tick|gpu) [0-9.]+ (us|ms)' "$out/$name-$gpu" | tr '\n' ' ')" $code
     done
 done
 # Whether the pictures still look as they did. After a change that you looked at and want: `aero pictures FOLDER --keep`.
 part pictures target/release/aero pictures "$out"
-grep -hE "^(slower|faster):|differs|nothing is kept" "$out/pictures" | sed "s/^/        /"
+[ -n "$(ls "$out/old")" ] && part old-pictures target/release/aero pictures "$out/old"
+grep -hE "^(slower|faster):|differs|nothing is kept" "$out/pictures" "$out/old-pictures" | sed "s/^/        /"
 exit $bad

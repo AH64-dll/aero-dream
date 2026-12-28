@@ -177,13 +177,24 @@ impl AeroFont {
         let q_px = (size.clamp(4.0, 256.0) * 2.0).round() * 0.5;
         for run in runs {
             let dir_level = Some(run.level & 1);
-            let mut sub_start = run.start;
-            while sub_start < run.end {
-                let slot = self.choose_slot(chars[sub_start]);
-                let mut sub_end = sub_start + 1;
-                while sub_end < run.end && self.choose_slot(chars[sub_end]) == slot {
-                    sub_end += 1;
+            // Pieces of one font each. A space goes with what is before it, or it would cut every phrase in two.
+            let mut pieces: Vec<(usize, usize, u32)> = Vec::new();
+            for at in run.start..run.end {
+                match pieces.last_mut() {
+                    Some(last) if chars[at] == ' ' && self.font_for_slot(last.2).glyph_id(' ') != 0 => last.1 = at + 1,
+                    last => {
+                        let slot = self.choose_slot(chars[at]);
+                        match last.filter(|l| l.2 == slot) {
+                            Some(last) => last.1 = at + 1,
+                            None => pieces.push((at, at + 1, slot)),
+                        }
+                    }
                 }
+            }
+            if run.level & 1 == 1 {
+                pieces.reverse();
+            }
+            for (sub_start, sub_end, slot) in pieces {
                 let sub: String = chars[sub_start..sub_end].iter().collect();
                 let font = self.font_for_slot(slot);
                 let upm = font.units_per_em.max(1) as f32;
@@ -216,7 +227,6 @@ impl AeroFont {
                     }
                     pen_x += adv;
                 }
-                sub_start = sub_end;
             }
         }
         (out, pen_x, baseline)

@@ -196,7 +196,8 @@ void main() {
             return;
         }
     }
-    if ((f.materials.at[instance.material].flags & (HOLES | THIN)) != 0) {
+    Material material = f.materials.at[instance.material];
+    if ((material.flags & (HOLES | THIN)) != 0 || is_sieve(f, material)) {
         uint i = atomicAdd(push.list.holed, 1);
         if (i < f.most_clusters) {
             push.list.at[f.most_clusters - 1 - i].instance = instance_number;
