@@ -88,12 +88,34 @@ bool water_box_hit(Water w, float low_y, float high_y, vec3 from, vec3 way, out 
     return far > near;
 }
 
+// Smooth 2D value noise for lacy foam breakup.
+// In whole numbers: rounding may differ between the two sides of a square, and then a seam runs over the water.
+float water_hash(ivec2 p) {
+    uvec2 q = uvec2(p);
+    uint h = q.x * 0x27d4eb2du ^ q.y * 0x165667b1u;
+    h = (h ^ (h >> 15)) * 0x85ebca6bu;
+    h = (h ^ (h >> 13)) * 0xc2b2ae35u;
+    return float((h ^ (h >> 16)) & 0xffffu) / 65535.0;
+}
+
+float water_noise(vec2 p) {
+    vec2 low = floor(p), f = p - low;
+    ivec2 i = ivec2(low);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = water_hash(i), b = water_hash(i + ivec2(1, 0));
+    float c = water_hash(i + ivec2(0, 1)), d = water_hash(i + ivec2(1, 1));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
 // Small waves that the grid is too coarse for. Each one drags the next along, which keeps them from looking regular.
 // Those smaller than a pixel aren't drawn: `lost` is the square of the slopes that they would have had.
 vec2 water_ripples_once(Water w, vec2 p, float px_size, out float lost) {
     vec2 wind = length(w.wind) > 0.1 ? normalize(w.wind) : vec2(0.8, 0.6), slope = vec2(0);
     float k = 1.7, angle = 0.4, high = 0.075;
     lost = 0.0;
+    // No crest is straight for long.
+    vec2 q = p * 0.19 - wind * (w.time * 0.10);
+    p += (vec2(water_noise(q), water_noise(q + 31.7)) - 0.5) * 2.2;
     for (int i = 0; i < 12; i++) {
         vec2 own = vec2(cos(angle), sin(angle));
         // Most go with the wind, and few against it.
@@ -102,7 +124,9 @@ vec2 water_ripples_once(Water w, vec2 p, float px_size, out float lost) {
         lost += steep * steep * 0.3 * (1.0 - seen * seen);
         if (seen > 0.0) {
             float x = dot(own, p) * k - w.time * sqrt(9.81 * k) + float(i) * 1.9;
-            float d = exp(sin(x) - 1.0) * cos(x) * steep;
+            // Waves run in groups, half as fast as each of them. The small ones ride on these anyway.
+            float group = i < 6 ? smoothstep(0.15, 0.85, water_noise(p * (k * 0.16) - own * (w.time * 0.08 * sqrt(9.81 * k)) + float(i) * 13.7)) * 1.5 + 0.2 : 1.0;
+            float d = exp(sin(x) - 1.0) * cos(x) * steep * group;
             slope += own * (d * seen);
             p -= own * (d * 4.0 / k);
         }
@@ -122,21 +146,6 @@ vec2 water_ripples(Water w, vec2 xz, vec2 local, float px_size, out float lost) 
     vec2 a = water_ripples_once(w, p - local * (p0 * period), px_size, lost);
     if (dot(local, local) < 1e-5) return a;
     return mix(a, water_ripples_once(w, p - local * (p1 * period), px_size, lost), abs(2.0 * p0 - 1.0));
-}
-
-// Smooth 2D value noise for lacy foam breakup.
-float water_hash(vec2 p) {
-    p = fract(p * vec2(123.34, 456.21));
-    p += dot(p, p + 45.32);
-    return fract(p.x * p.y);
-}
-
-float water_noise(vec2 p) {
-    vec2 i = floor(p), f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    float a = water_hash(i), b = water_hash(i + vec2(1, 0));
-    float c = water_hash(i + vec2(0, 1)), d = water_hash(i + vec2(1, 1));
-    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
 vec2 water_hash2(vec2 p) {
@@ -215,7 +224,7 @@ float water_glints(Water w, vec2 xz, vec3 n, vec3 v, vec3 sun, float px_size) {
         vec2 p = xz / (size * (i == 0 ? 1.0 : 1.9)) + float(i) * 7.7, cell = floor(p), h = water_hash2(cell);
         vec2 off = p - cell - (0.3 + 0.4 * h);
         float flash = pow(max(sin(w.time * (2.0 + 4.0 * h.x) + 40.0 * h.y), 0.0), 6.0);
-        float lives = step(water_hash(cell + 3.1), many);
+        float lives = step(water_hash(ivec2(cell) + 3), many);
         sum += lives * flash * smoothstep(0.16, 0.04, length(off));
     }
     return sum;
@@ -236,6 +245,8 @@ vec3 water_normal(Water w, vec2 xz, vec2 local, float rise, float px_size, out f
     swell_grad *= smoothstep(0.0, 0.18, depth);
     float wind_speed = length(w.wind);
     float strength = clamp(0.3 + 0.3 * length(local + w.flow.xz) + 0.12 * wind_speed + 0.6 * w.wave_amp + 0.4 * abs(rise), 0.3, 1.8);
+    // Wind doesn't touch it everywhere at once: gusts leave dark, rough patches and calm ones between them.
+    strength *= mix(0.55, 1.2, smoothstep(0.25, 0.75, water_noise(xz * 0.045 - w.wind.xy * (w.time * 0.03))));
     // Shallow water has only small ones.
     strength *= smoothstep(0.0, 0.25, depth) * 0.8 + 0.2;
     vec2 rip_grad = water_ripples(w, xz, local, px_size, lost) * strength;
