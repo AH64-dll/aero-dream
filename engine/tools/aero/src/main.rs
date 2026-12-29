@@ -24,7 +24,7 @@ aero new GAME               a small game in a new folder
 aero play GAME              builds its code and plays it in a window
 aero preview GAME [TICK] [WIDTHxHEIGHT]   render one PNG with the same shaders as the finished game
 aero storage GAME [--quarantine]    inspect disk use and unused versioned meshes
-aero compare REFERENCE RENDER NEW_FOLDER [--cuts=4.5,9] [--lagoon]   video and frame comparisons
+aero compare REFERENCE RENDER NEW_FOLDER [--cuts=4.5,9]   video and frame comparisons
 aero environment GAME [--init] [--apply] [--live-checks]    plan or publish procedural architecture, props and planting
 aero preflight GAME -- COMMANDS    validate edits and capture options in an isolated session
 aero benchmark GAME [--seconds=60] [--size=840x840] [--fallback]   measure offscreen real-time frame costs

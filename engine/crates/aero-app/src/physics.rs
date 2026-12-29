@@ -685,6 +685,13 @@ impl System for Physics {
     }
 
     fn command(&mut self, world: &World, verb: &str, args: &[String], _pool: &Pool) -> Option<Result<aero_game::Said>> {
+        if verb == "places" {
+            let floor = self.floor.borrow();
+            // Of its own, since the other one only knows about edits while somebody looks for ways.
+            let ways = Ways::default();
+            let now = WaysNow { still: self.ways.still.now(&self.mechanics), ways: &ways, squares: &floor.squares, terrain: floor.terrain, edits: &floor.edits };
+            return Some(crate::places::places(world, &self.library, &|x, z| now.sample_ground(x, z), args).map(aero_game::Said::Words));
+        }
         crate::soft::command(&mut self.mechanics, &mut self.pending_props, world, verb, args)
     }
 

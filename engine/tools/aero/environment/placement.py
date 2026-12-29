@@ -27,6 +27,30 @@ def top_at(mesh, x, z):
     return best
 
 
+class Surface:
+    """A mesh to stand on, with its triangles in squares, since many things are put on one."""
+    def __init__(self, vertices, indices):
+        self.mesh = vertices, indices
+        xs, zs = [p[0] for p in vertices], [p[2] for p in vertices]
+        self.corner = min(xs), min(zs)
+        wide = max(max(xs)-self.corner[0], max(zs)-self.corner[1], 1e-6)
+        self.cell = wide / max(1, min(64, int((len(indices)/3)**.5)))
+        self.cells = {}
+        for i in range(0, len(indices), 3):
+            corner = [vertices[k] for k in indices[i:i+3]]
+            low = self.key(min(p[0] for p in corner)-1e-6, min(p[2] for p in corner)-1e-6)
+            high = self.key(max(p[0] for p in corner)+1e-6, max(p[2] for p in corner)+1e-6)
+            for x in range(low[0], high[0]+1):
+                for z in range(low[1], high[1]+1):
+                    self.cells.setdefault((x, z), []).extend(indices[i:i+3])
+
+    def key(self, x, z):
+        return int((x-self.corner[0])//self.cell), int((z-self.corner[1])//self.cell)
+
+    def at(self, x, z):
+        return top_at((self.mesh[0], self.cells.get(self.key(x, z), [])), x, z)
+
+
 def separation(a, b):
     # Signed distance between axis-aligned boxes. Inside, choose the shortest
     # translation that separates the two, including containment.
@@ -76,6 +100,9 @@ def validate(checks, rows, meshes, transform, query=None):
         gap = number(rule.get("clearance_m", 0), 0, 100000, path+".clearance_m")
         tol = number(rule.get("tolerance_m", .001), 0, 100000, path+".tolerance_m")
         a = table[name]
+        for who in (name, target if isinstance(target, str) else name):
+            if table[who]["min_m"] is None:
+                raise ValueError(f"{path}: the size of {who} is only known in the game. Look at it there with `places {who}`")
         base = dict(check=i, kind=kind, id=name, target=target, clearance_m=gap, tolerance_m=tol)
         if kind == "clearance":
             d = separation(a, table[target])
@@ -96,7 +123,7 @@ def validate(checks, rows, meshes, transform, query=None):
             if live:
                 groups.setdefault(rays, []).append(info)
             else:
-                hit = (target, [0, 1, 0]) if plane else top_at(meshes[target], x, z)
+                hit = (target, [0, 1, 0]) if plane else meshes[target].at(x, z)
                 evaluate(info, hit, pos[1])
     for rays, batch in groups.items():
         for start in range(0, len(batch), 128):

@@ -366,6 +366,8 @@ FIELDS = {
     "stairs": "radius pitch steps turn width trim",
     "scatter": "area heights count height flowers",
     "wall": "path width block rise courses variation colors mortar cap",
+    "slab": "outline height bevel side",
+    "building": "outline height thickness openings floor roof roof_color pitch eaves trim inside glass",
 }
 
 
@@ -389,6 +391,9 @@ def build(o, seed):
         m.stairs(o, col)
     elif kind == "facade":
         m.facade(o, col, rng)
+    elif kind in ("slab", "building"):
+        import plans
+        getattr(plans, kind)(m, o, col)
     else:
         m.scatter(o, col, rng)
     return m

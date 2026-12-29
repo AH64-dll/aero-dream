@@ -33,6 +33,7 @@ mod turns;
 mod tween;
 mod view;
 mod pixels;
+mod places;
 mod sound;
 
 pub use run::run;

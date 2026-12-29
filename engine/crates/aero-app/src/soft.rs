@@ -11,6 +11,7 @@ use aero_world::{Entity, Value, World};
 
 /// One-line help entries registered by `Physics::commands()`.
 pub(crate) const COMMANDS: &[(&str, &str)] = &[
+    ("places", "places [NAME|START* ...] [all] [near=0.02] - JSON of what stands wrong: things that float, hang over, have sunk in or are inside of others, with the edit that puts them on what is below. Looks at what is seen, so no body is needed. all: tells of those that are fine too"),
     ("flag", "flag [NAME] [X,Y,Z] [W] [H] [COLOR] — pole and waving flag (uses sky.wind)"),
     ("curtain", "curtain [NAME] [X,Y,Z] [W] [H] [COLOR] — hanging curtain pushed aside by walkers"),
     ("cape", "cape [NAME] PERSON [COLOR] — cape pinned to a person's shoulders"),

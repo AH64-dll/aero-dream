@@ -40,7 +40,7 @@ def square(frame):
     return canvas
 
 
-def analyze(path, ts, samples, cuts, tracks):
+def analyze(path, ts, samples, cuts):
     cap = cv.VideoCapture(str(path))
     indices = {nearest(ts, t) for t in samples}
     delta = []
@@ -71,6 +71,22 @@ def analyze(path, ts, samples, cuts, tracks):
     return summary, frames
 
 
+def zones(a, b):
+    """How the two differ in each ninth of the picture: brightness, colour and fine detail."""
+    out = []
+    a, b = (cv.cvtColor(im.astype(np.float32)/255, cv.COLOR_BGR2LAB) for im in (a, b))
+    fine = [np.abs(cv.Laplacian(im[:, :, 0], cv.CV_32F)) for im in (a, b)]
+    for row in range(3):
+        for col in range(3):
+            part = slice(row*180, row*180+180), slice(col*180, col*180+180)
+            u, v = a[part].mean((0, 1)), b[part].mean((0, 1))
+            detail = [float(f[part].mean()) for f in fine]
+            out.append(dict(zone=["top", "middle", "bottom"][row]+" "+["left", "middle", "right"][col],
+                            brighter=round(float(v[0]-u[0]), 2), redder=round(float(v[1]-u[1]), 2), yellower=round(float(v[2]-u[2]), 2),
+                            detail=round(detail[1]/max(detail[0], .01), 2)))
+    return out
+
+
 def frame_pair(a, b, cols, height=310):
     def resize(im):
         return cv.resize(im,(height,height),interpolation=cv.INTER_AREA)
@@ -82,7 +98,7 @@ def frame_pair(a, b, cols, height=310):
     return out
 
 
-def compare(a,b,dest,cuts,tracks=False,video=True):
+def compare(a,b,dest,cuts,video=True):
     ta,tb=times(a),times(b)
     end=min(ta[-1],tb[-1])
     if any(t<=0 or t>end for t in cuts) or sorted(set(cuts))!=cuts:
@@ -90,16 +106,15 @@ def compare(a,b,dest,cuts,tracks=False,video=True):
     samples=np.arange(0,end+.00001,.5).tolist()
     if len(samples)>180:
         raise ValueError("compare a shorter clip (up to 90 seconds)")
-    ra,frames_a=analyze(a,ta,samples,cuts,tracks)
-    rb,frames_b=analyze(b,tb,samples,cuts,tracks)
+    ra,frames_a=analyze(a,ta,samples,cuts)
+    rb,frames_b=analyze(b,tb,samples,cuts)
     dest.mkdir(parents=True,exist_ok=False)
     (dest/"pairs").mkdir()
     sections=[0,*cuts,float(end)]
     hero={min(samples,key=lambda s:abs(s-.5*(start+stop))) for start,stop in zip(sections,sections[1:])}
     sheet=[]
     measures=[]
-    if tracks:
-        import lagoon_tracks
+    ninths=[]
     for t in samples:
         i,j=nearest(ta,t),nearest(tb,t)
         u,v=frames_a[i],frames_b[j]
@@ -112,30 +127,19 @@ def compare(a,b,dest,cuts,tracks=False,video=True):
         row=dict(time_s=t,source_frame=i,render_frame=j,source_s=float(ta[i]),render_s=float(tb[j]),pair=name,
                  source_luma=round(float(cv.cvtColor(u,cv.COLOR_BGR2GRAY).mean()),2),
                  render_luma=round(float(cv.cvtColor(v,cv.COLOR_BGR2GRAY).mean()),2))
-        if tracks and (t<4.5 or 9<=t<13.5):
-            row["landmark"]="ball" if t<4.5 else "duck"
-            detect=getattr(lagoon_tracks,row["landmark"])
-            try:
-                ca,cb=np.asarray(detect(u)),np.asarray(detect(v))
-                row.update(reference=ca.tolist(),render=cb.tolist(),error_px=float(np.linalg.norm(ca[:2]-cb[:2])))
-            except (ValueError,IndexError,cv.error):
-                row["missing"]=True
+        parts=zones(u,v)
+        worst=max(parts,key=lambda z:abs(z["brighter"])+abs(z["redder"])+abs(z["yellower"]))
+        row.update(worst_zone=worst["zone"],worst_brighter=worst["brighter"],detail=round(float(np.median([z["detail"] for z in parts])),2))
+        ninths.append(dict(time_s=t,zones=parts))
         measures.append(row)
-    stats={}
-    for key in ["ball","duck"]:
-        group=[m for m in measures if m.get("landmark")==key]
-        dist=[m["error_px"] for m in group if "error_px" in m]
-        if group:
-            stats[key]=dict(measured=len(dist),missing=len(group)-len(dist),mean_px=float(np.mean(dist)) if dist else None,
-                            max_px=max(dist,default=None))
     if not cv.imwrite(str(dest/"contact.jpg"),np.vstack(sheet),[cv.IMWRITE_JPEG_QUALITY,95]):
         raise ValueError("could not write the contact sheet")
-    with (dest/"tracks.csv").open("w",newline="",encoding="utf-8") as f:
+    with (dest/"pairs.csv").open("w",newline="",encoding="utf-8") as f:
         writer=csv.DictWriter(f,fieldnames=list(dict.fromkeys(k for m in measures for k in m)))
         writer.writeheader()
         writer.writerows(measures)
     ok=all(c["offset_frames"]==0 for r in [ra,rb] for c in r["cuts"])
-    report=dict(source=ra,render=rb,cuts_on_time=ok,tracking_grid="540x540",landmarks=stats,pairs=measures)
+    report=dict(source=ra,render=rb,cuts_on_time=ok,grid="540x540",pairs=measures,zones=ninths)
     (dest/"report.json").write_text(json.dumps(report,indent=2,allow_nan=False),encoding="utf-8")
     if video:
         subprocess.run(["ffmpeg","-v","error","-n","-i",str(a),"-i",str(b),"-filter_complex",
@@ -144,7 +148,7 @@ def compare(a,b,dest,cuts,tracks=False,video=True):
             "[left][right]hstack=inputs=2:shortest=1,drawbox=x=599:y=0:w=2:h=600:t=fill:color=0x101922",
             "-an","-c:v","libx264","-preset","veryfast","-crf","16","-pix_fmt","yuv420p","-movflags","+faststart",
             str(dest/"comparison.mp4")],check=True)
-    return dict(report=str(dest/"report.json"),cuts_on_time=ok,landmarks=stats)
+    return dict(report=str(dest/"report.json"),cuts_on_time=ok)
 
 
 if __name__=="__main__":
@@ -153,13 +157,10 @@ if __name__=="__main__":
     parser.add_argument("render",type=Path)
     parser.add_argument("output",type=Path,help="new output folder")
     parser.add_argument("--cuts",type=lambda x:[float(s) for s in x.split(",")],default=[])
-    parser.add_argument("--lagoon",action="store_true",help="track the ball and duck in the Lagoon framing")
     parser.add_argument("--no-video",action="store_true")
     args=parser.parse_args()
-    if args.lagoon and not args.cuts:
-        args.cuts=[4.5,9,13.5]
     try:
-        result=compare(args.reference.resolve(),args.render.resolve(),args.output.resolve(),args.cuts,args.lagoon,not args.no_video)
+        result=compare(args.reference.resolve(),args.render.resolve(),args.output.resolve(),args.cuts,not args.no_video)
         print(json.dumps(result))
         sys.exit(0 if result["cuts_on_time"] else 2)
     except (OSError,ValueError,subprocess.CalledProcessError) as exc:

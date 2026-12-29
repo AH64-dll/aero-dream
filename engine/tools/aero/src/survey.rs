@@ -5,9 +5,14 @@ use std::path::Path;
 
 struct Query {
     tick: Option<usize>,
-    cmd: String,
-    count: usize,
+    /// Each asks for up to `AT_ONCE` places.
+    asks: Vec<(String, usize)>,
 }
+
+/// As many as the game answers in one go.
+const AT_ONCE: usize = 128;
+/// Places in a file, one `X,Z` on each line.
+const MOST: usize = 50_000;
 
 fn pair(s: &str) -> Result<(f32, f32), String> {
     let (a, b) = s.split_once(',').ok_or("expected X,Z")?;
@@ -24,6 +29,7 @@ impl Query {
     fn read(words: &[&str]) -> Result<Self, String> {
         let (mut tick, mut rays) = (None, None);
         let mut points = Vec::new();
+        let mut limit = AT_ONCE;
         for word in words {
             if let Some(s) = word.strip_prefix("--tick=") {
                 if tick.is_some() {
@@ -41,30 +47,48 @@ impl Query {
                     return Err("provide one --rays=TOP,BOTTOM with TOP above BOTTOM".into());
                 }
                 rays = Some(format!("support {top},{bottom}"));
+            } else if let Some(file) = word.strip_prefix("--points=") {
+                limit = MOST;
+                let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+                for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                    let (x, z) = pair(line.trim())?;
+                    points.push(format!("{x},{z}"));
+                }
             } else {
                 let (x, z) = pair(word)?;
                 points.push(format!("{x},{z}"));
             }
         }
-        if !(1..=128).contains(&points.len()) {
-            return Err("expected 1 to 128 X,Z points".into());
+        if !(1..=limit).contains(&points.len()) {
+            return Err(format!("expected 1 to {limit} X,Z points. --points=FILE takes up to {MOST}, one on each line"));
         }
         let prefix = rays.unwrap_or_else(|| "ground sample".into());
         Ok(Self {
             tick,
-            cmd: format!("{prefix} {}", points.join(" ")),
-            count: points.len(),
+            asks: points.chunks(AT_ONCE).map(|some| (format!("{prefix} {}", some.join(" ")), some.len())).collect(),
         })
     }
 
     fn ask(&self, session: &Session) -> Result<J, String> {
-        let answer = session.ask(&self.cmd)?;
-        let result = parse_json(answer.trim(), 12)
-            .map_err(|e| format!("invalid survey reply: {e}, {answer}"))?;
-        if result.get("samples").and_then(J::as_array).map(|a| a.len()) != Some(self.count) {
-            return Err("survey reply missing samples".into());
+        let mut whole: Option<J> = None;
+        for (cmd, count) in &self.asks {
+            let answer = session.ask(cmd)?;
+            let result = parse_json(answer.trim(), 12).map_err(|e| format!("invalid survey reply: {e}, {answer}"))?;
+            if result.get("samples").and_then(J::as_array).map(|a| a.len()) != Some(*count) {
+                return Err("survey reply missing samples".into());
+            }
+            match (&mut whole, result) {
+                (None, first) => whole = Some(first),
+                (Some(J::Object(fields)), J::Object(more)) => {
+                    let more = more.into_iter().find(|f| f.0 == "samples").map(|f| f.1);
+                    if let (Some((_, J::Array(all))), Some(J::Array(more))) = (fields.iter_mut().find(|f| f.0 == "samples"), more) {
+                        all.extend(more);
+                    }
+                }
+                _ => return Err("survey reply isn't an object".into()),
+            }
         }
-        Ok(result)
+        whole.ok_or_else(|| "nothing was asked".into())
     }
 }
 
@@ -109,7 +133,7 @@ mod tests {
         }
         assert!(Query::read(&["1,2"; 129]).is_err());
         assert_eq!(
-            Query::read(&["--rays=10,-1", "-1,3", "4,5"]).unwrap().cmd,
+            Query::read(&["--rays=10,-1", "-1,3", "4,5"]).unwrap().asks[0].0,
             "support 10,-1 -1,3 4,5"
         );
     }

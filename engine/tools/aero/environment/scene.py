@@ -13,7 +13,8 @@ import tempfile
 # An isolated interpreter loads only the engine's library, never the game directory.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from geometry import build, vec, number, count, add
-from placement import validate
+from placement import Surface, validate
+from spread import copies, spread
 from texturing import inputs, read_map
 
 SURFACES = {"standard":0, "meadow":2, "stone":3, "timber":4, "ceramic":5}
@@ -93,14 +94,71 @@ def survey(root, rays, points):
     cmd = [cli, "survey", str(root)]
     if rays:
         cmd.append(f"--rays={rays[0]},{rays[1]}")
-    cmd.extend(f"{x},{z}" for x, z in points)
-    result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace")
+    # In a file, since a command line has no room for thousands.
+    with tempfile.TemporaryDirectory() as folder:
+        file = Path(folder) / "points.txt"
+        file.write_text("".join(f"{x},{z}\n" for x, z in points))
+        result = subprocess.run(cmd + [f"--points={file}"], capture_output=True, encoding="utf-8", errors="replace")
     if result.returncode:
         raise ValueError("survey failed: " + result.stderr.strip())
     row = json.loads(result.stdout)
     if row["tick"] != 1 or len(row["samples"]) != len(points):
         raise ValueError("survey returned an unexpected tick or count")
     return row["samples"]
+
+
+class Ground:
+    """What objects can be put on: a height, an object that comes earlier, or the land of the running game."""
+    def __init__(self, root, meshes, is_live):
+        self.root, self.meshes, self.is_live = root, meshes, is_live
+
+    def under(self, on, points):
+        """The height and the normal below each [x, z], or None where there is nothing."""
+        if type(on) in (int, float):
+            return [(number(on, -100000, 100000, "on"), (0, 1, 0))] * len(points)
+        if on == "land":
+            if not self.is_live:
+                raise ValueError("on land needs --live-checks, since only the running game knows its land")
+            return [(s["height_m"], s["normal"]) if s["hit"] else None for s in survey(self.root, None, points)] if points else []
+        if not isinstance(on, str) or on not in self.meshes:
+            raise ValueError("on takes a height in metres, \"land\" or the id of a generated object that comes earlier")
+        return [self.meshes[on].at(x, z) for x, z in points]
+
+
+def words(text, what):
+    if not isinstance(text, str) or not text.strip() or len(text) > 2000 or any(c in text for c in "\"\\\r\n"):
+        raise ValueError(f"{what} needs one line of text without double quotes")
+    return text
+
+
+def game_model(root, name):
+    """A model of the game or a shape in words. Files have to be there, and words are checked by the game."""
+    words(name, "model")
+    if re.fullmatch(r"\S+\.(glb|gltf|obj|vrm)", name, re.I):
+        path = (root / name).resolve()
+        if not path.is_relative_to(root.resolve()) or not path.is_file():
+            raise ValueError(f"there is no model {name!r} in the game")
+    return name
+
+
+def sizes(n):
+    n = [n]*3 if type(n) in (int, float) else n
+    return tuple(number(x, .0001, 10000, "scale") for x in vec(n))
+
+
+def place(name, pos, yaw, shape, size=(1, 1, 1), more=""):
+    """One line of the world."""
+    def text(v):
+        return ",".join(format(n, ".8g") for n in v)
+    grown = "" if size == (1, 1, 1) else f" scale={text(size)}"
+    return f'add {name} place position={text(pos)} rotation={yaw:.8g}{grown} model shape="{shape}"{more}'
+
+
+def flag(o, key):
+    value = o.get(key, False)
+    if type(value) is not bool:
+        raise ValueError(f"{key} must be true or false")
+    return value
 
 
 def generate(root, apply=False, before_commit=None, live_checks=False):
@@ -118,7 +176,9 @@ def generate(root, apply=False, before_commit=None, live_checks=False):
         raise ValueError("checks must be an array")
     targets = {c["target"] for c in checks if isinstance(c, dict) and
                c.get("kind") == "support" and isinstance(c.get("target"), str)}
-    meshes = {}
+    targets |= {o["on"] for o in doc["objects"] if isinstance(o, dict) and isinstance(o.get("on"), str)}
+    meshes, table = {}, {}
+    ground = Ground(root, meshes, live_checks)
     textures = {}
     presets = doc.get("materials", {})
     if not isinstance(presets, dict):
@@ -151,6 +211,50 @@ def generate(root, apply=False, before_commit=None, live_checks=False):
         if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", name) or name in names:
             raise ValueError(f"object {index+1} needs a unique lowercase id, got {name!r}")
         names.add(name)
+
+        def finish(row, new):
+            """Names each of its places and tells what changed. All need names that nobody else has."""
+            called = [name] + [f"{name}-{k}" for k in range(2, len(new)+1)]
+            for other in called[1:]:
+                if other in names:
+                    raise ValueError(f"{name}: its copy {other} has the name of something else")
+                names.add(other)
+            made = [make(n) for n, make in zip(called, new)]
+            lines.extend(made)
+            old_ones = [old_lines.get(n) for n in called]
+            row["status"] = ("new" if old_ones[0] is None else "unchanged" if made == old_ones and not row.pop("is_new", False)
+                             and f"{name}-{len(new)+1}" not in old_lines else "changed")
+            row.pop("is_new", None)
+            row["copies"] = len(new)
+            rows.append(row)
+            return called
+
+        if o.get("kind") in ("model", "spread"):
+            try:
+                solid = " body kind=0" if flag(o, "solid") else ""
+                look = f' material="{words(o["look"], "look")}"' if "look" in o else ""
+                if o["kind"] == "spread":
+                    for model in o.get("models", []):
+                        game_model(root, model)
+                    local = count(o.get("seed", seed), 0, 2**32 - 1, "seed")
+                    found = spread(o, int(sha(f"{local}:{name}".encode())[:16], 16), table, lambda points: ground.under(o.get("on", 0), points))
+                    if not found:
+                        raise ValueError("no place fits. Check area, max_slope_deg, height_range and keep_off")
+                    spots = [(p["position"], p["yaw"], p["model"], (p["scale"],)*3) for p in found]
+                    row = dict(id=name, wanted=o["count"])
+                else:
+                    extra = set(o) - {"id", "kind", "model", "position", "yaw", "scale", "look", "on", "repeat", "solid"}
+                    if extra:
+                        raise ValueError("unknown parameter(s) " + ", ".join(sorted(extra)))
+                    model, size = game_model(root, o["model"]), sizes(o.get("scale", 1))
+                    spots = [(p, turn, model, size) for p, turn in spots_of(o, ground)]
+                    row = dict(id=name, model=model)
+                row.update(position_m=list(spots[0][0]), yaw_deg=spots[0][1], min_m=None, max_m=None)
+                called = finish(row, [lambda n, s=s: place(n, s[0], s[1], s[2], s[3], look + solid) for s in spots])
+                table.update((n, dict(row, id=n)) for n in called)
+            except (ValueError, KeyError, TypeError, IndexError) as e:
+                raise ValueError(f"{name}: {'it needs ' if isinstance(e, KeyError) else ''}{e}") from e
+            continue
         material = o.get("material")
         if "material" in o:
             if not isinstance(material, str) or material not in presets:
@@ -159,14 +263,15 @@ def generate(root, apply=False, before_commit=None, live_checks=False):
             del o["material"]
         maps, map_info, tile = inputs(root, o, textures, name)
         metallic = o.get("metallic", 1 if "orm" in maps else 0)
-        o = {k: v for k, v in o.items() if k not in ("maps", "tile_m", "metallic")}
+        whole = o
+        o = {k: v for k, v in o.items() if k not in ("maps", "tile_m", "metallic", "on", "repeat", "solid")}
         if "albedo" in maps:
             o.setdefault("color", "ffffff")
-        pos = vec(o.get("position", (0, 0, 0)))
-        yaw = number(o.get("yaw", 0), -3600, 3600, "yaw")
         roughness = number(o.get("roughness", 1 if "orm" in maps else .55), 0, 1, "roughness")
         local = count(o.get("seed", seed), 0, 2**32 - 1, "seed")
         try:
+            spots = spots_of(whole, ground)
+            solid = " body kind=0 shape=6" if flag(whole, "solid") else ""
             m = build(o, int(sha(f"{local}:{name}".encode())[:16], 16))
             data = m.glb(roughness, maps, tile, metallic)
         except (ValueError, KeyError, TypeError, IndexError) as e:
@@ -181,28 +286,38 @@ def generate(root, apply=False, before_commit=None, live_checks=False):
                 raise ValueError(f"{filename} was edited. Move custom assets out of generated before applying")
         else:
             pending[path] = data
-        location = ",".join(format(n, ".8g") for n in pos)
-        line = f'add {name} place position={location} rotation={yaw:.8g} model shape="{filename}"'
         surface = o.get("surface", "stone" if o["kind"] == "wall" else "standard")
         if not isinstance(surface, str) or surface not in SURFACES:
             raise ValueError(f"{name}: surface must be one of " + ", ".join(SURFACES))
-        if SURFACES[surface]:
-            line += f" profile={SURFACES[surface]}"
-        lines.append(line)
-        status = "new" if name not in old_lines else "changed" if line != old_lines[name] or path in pending else "unchanged"
-        world = [transform(p, pos, yaw) for p in m.p]
+        more = (f" profile={SURFACES[surface]}" if SURFACES[surface] else "") + solid
+        # Turned once for each way that copies look, since they can be many and large.
+        turned, boxes = {}, []
+        for pos, yaw in spots:
+            if yaw not in turned:
+                axes = list(zip(*(transform(p, (0, 0, 0), yaw) for p in m.p)))
+                turned[yaw] = [min(a) for a in axes], [max(a) for a in axes]
+            boxes.append([[round(v, 6) for v in add(pos, end)] for end in turned[yaw]])
+        row = dict(id=name, asset=filename, surface=surface, triangles=len(m.indices)//3, bytes=len(data),
+                   material=material, roughness=roughness, maps=map_info, tile_m=tile if maps else None,
+                   metallic=metallic, position_m=list(spots[0][0]), yaw_deg=spots[0][1],
+                   min_m=[min(b[0][i] for b in boxes) for i in range(3)], max_m=[max(b[1][i] for b in boxes) for i in range(3)],
+                   is_new=path in pending)
+        called = finish(row, [lambda n, s=s: place(n, s[0], s[1], filename, more=more) for s in spots])
+        # Whoever stands on it can stand on any of the copies. Checks look at each by its own name.
+        for one, (pos, yaw), box in zip(called, spots, boxes):
+            table[one] = dict(row, id=one, position_m=list(pos), yaw_deg=yaw, min_m=box[0], max_m=box[1])
+            if one in targets and one != name:
+                meshes[one] = Surface([transform(p, pos, yaw) for p in m.p], m.indices)
         if name in targets:
-            meshes[name] = world, m.indices
-        bounds = list(zip(*world))
-        rows.append(dict(id=name, status=status, asset=filename, surface=surface, triangles=len(m.indices)//3, bytes=len(data),
-                         material=material, roughness=roughness, maps=map_info, tile_m=tile if maps else None,
-                         metallic=metallic, position_m=list(pos), yaw_deg=yaw,
-                         min_m=[round(min(a), 6) for a in bounds], max_m=[round(max(a), 6) for a in bounds]))
+            if len(m.p)*len(spots) > 2000000:
+                raise ValueError(f"{name} has too many triangles to put things on. Use a simpler object below them")
+            meshes[name] = Surface([transform(p, pos, yaw) for pos, yaw in spots for p in m.p],
+                                   [i + k*len(m.p) for k in range(len(spots)) for i in m.indices])
     body = "".join(line+"\n" for line in lines)
     result = (before + BEGIN + sha(body.encode()) + "\n" + body + END + "\n" + after).encode()
     removed = sorted(set(old_lines) - names)
     query = (lambda rays, points: survey(root, rays, points)) if live_checks else None
-    diagnostics = validate(checks, rows, meshes, transform, query)
+    diagnostics = validate(checks, list(table.values()), meshes, transform, query)
     ok = all(item["ok"] for item in diagnostics)
     if apply and ok:
         for path, data in pending.items():
@@ -218,6 +333,20 @@ def generate(root, apply=False, before_commit=None, live_checks=False):
             atomic_write(source, result)
     return dict(ok=ok, applied=apply and ok, checks=diagnostics, scene_changed=result != raw, writes=len(pending),
                 bytes_to_write=sum(map(len, pending.values())), removed=removed, objects=rows)
+
+
+def spots_of(o, ground):
+    """Where each copy goes and how it is turned. With `on`, its height counts from what is below."""
+    pos = vec(o.get("position", (0, 0, 0)))
+    yaw = number(o.get("yaw", 0), -3600, 3600, "yaw")
+    spots = [(transform(by, pos, yaw), yaw + turn) for by, turn in (copies(o) if "repeat" in o else [((0, 0, 0), 0)])]
+    if "on" not in o:
+        return spots
+    below = ground.under(o["on"], [(p[0], p[2]) for p, _ in spots])
+    for k, hit in enumerate(below):
+        if hit is None:
+            raise ValueError(f"nothing is below its place {k+1} at {spots[k][0][0]:g}, {spots[k][0][2]:g}")
+    return [(add(p, (0, hit[0], 0)), turn) for (p, turn), hit in zip(spots, below)]
 
 
 def main():
