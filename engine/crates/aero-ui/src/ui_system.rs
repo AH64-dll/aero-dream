@@ -784,7 +784,25 @@ impl System for UiSystem {
         self.pending_events.clear();
         self.agreed.clear();
         if bytes.is_empty() {
+            // A fresh game can start on the same named screen. set_screen
+            // normally preserves that screen, including its running transition.
+            // Rebuild from the document, keeping the loaded font and file watcher.
             self.scale_override = None;
+            self.active_screen.clear();
+            self.tree = UiTree::new();
+            self.motion = MotionState::new();
+            self.input = InputState::new();
+            self.binds = BindingState::default();
+            self.actions = ActionMap::default();
+            self.world_tags.clear();
+            self.world_damage.clear();
+            self.panels.clear();
+            self.wishes.clear();
+            self.quits = false;
+            self.poll_accum = 0.0;
+            self.fade_alpha = 1.0;
+            self.slide_y = 0.0;
+            self.dirty_tree = true;
             self.before.clear();
             if let Some(first) = self.doc.screens.first().map(|s| s.name.clone()) {
                 self.set_screen(&first);
@@ -814,5 +832,29 @@ impl System for UiSystem {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod restart_tests {
+    use super::*;
+    #[test]
+    fn a_fresh_restart_begins_the_same_transition_even_on_the_same_screen() {
+        let mut ui=UiSystem::from_text("screen title\n  button \"Start\" does=\"go play\"\nscreen play\n  text \"Playing\"\n");
+        let mut world=World::new();
+        let mut states=Vec::new();
+        for _ in 0..3 {
+            ui.load(&world,&[]).unwrap();
+            assert_eq!(ui.active_screen,"title");
+            assert!(ui.before.is_empty());
+            let mut sequence=Vec::new();
+            for _ in 0..18 {
+                ui.update(&mut world,1.0/60.0);
+                sequence.push((ui.fade_alpha,ui.slide_y));
+            }
+            assert_ne!(sequence[0],sequence[17]);
+            states.push(sequence);
+        }
+        assert!(states.windows(2).all(|v|v[0]==v[1]));
     }
 }

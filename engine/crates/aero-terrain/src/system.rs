@@ -280,6 +280,48 @@ impl TerrainSystem {
         self.at(at, pool).map_or(0.0, |k| k.tile.height_at_world(at.x, at.y))
     }
 
+    // Sample the same edited height field used by navigation. A margin on
+    // both sides of each tile keeps central differences valid at boundaries.
+    // Never retain distant tiles or schedule foliage for a diagnostic query.
+    fn survey(&self, world: &World, args: &[String], pool: &Pool) -> Result<Said, String> {
+        use aero_game::survey::{points, report, Hit};
+        let at = points(args)?;
+        let ground = self.ground.ok_or("no terrain component. Use support for collision surfaces")?;
+        let mut groups = BTreeMap::<GroundKey, Vec<usize>>::new();
+        for (i, &p) in at.iter().enumerate() {
+            groups.entry(self.key_at(p)).or_default().push(i);
+        }
+        let mut hits: Vec<Option<Hit>> = (0..at.len()).map(|_| None).collect();
+        for (key, indices) in groups {
+            let (mut generated, weights);
+            let (tile, looks) = if let Some(k) = self.kept.get(&key) {
+                (&k.wide, &k.looks)
+            } else {
+                generated = crate::system_jobs::based(&ground, key, pool);
+                for edit in self.edits.iter().filter(|e| e.affects_heights()) {
+                    crate::apply_edit_to_tile(&mut generated, edit);
+                }
+                weights = looks_for_kind(&generated, ground.height, TerrainKind::from_u32(ground.kind));
+                (&generated, &weights)
+            };
+            let from = tile.world_origin();
+            let width = ground.size as usize;
+            let near = |v: f32| ((v / tile.cell_size).round() as usize).saturating_sub(tile.margin).min(width-1);
+            for i in indices {
+                let (x, z) = (at[i].x - from.x, at[i].y - from.z);
+                let parts = looks[near(z)*width + near(x)];
+                let most = (0..parts.len()).max_by_key(|j| (parts[*j], usize::MAX - *j)).unwrap_or(0);
+                hits[i] = Some(Hit {
+                    height: tile.height_at_local(x, z),
+                    normal: tile.normal_at_local(x, z),
+                    entity: world.name(self.entity).to_string(),
+                    material: Some(material_name(most)),
+                });
+            }
+        }
+        report(world.tick, "terrain", &at, &hits).map(Said::Words)
+    }
+
     pub fn query_at(&mut self, at: Vec2, pool: &Pool) -> Result<(f32, f32, &'static str), String> {
         let (height, kind) = self.ground.map_or((1.0, TerrainKind::Hills), |g| (g.height, TerrainKind::from_u32(g.kind)));
         let kept = self.at(at, pool).ok_or("there is no terrain. Give an entity the component 'terrain'")?;
@@ -564,6 +606,9 @@ impl System for TerrainSystem {
         if verb != "ground" { return None; }
         self.read(world);
         self.sync_edits(world, pool);
+        if args.first().is_some_and(|s| s == "sample") {
+            return Some(self.survey(world, &args[1..], pool));
+        }
         Some(parse_ground_command(args).and_then(|command| match command {
             GroundCmd::Edit(edit) if self.ground.is_some() => {
                 let edit = with_heights(edit, |at| self.height(at, pool));

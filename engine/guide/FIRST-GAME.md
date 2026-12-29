@@ -31,6 +31,17 @@ Two files made that:
 | `start.aero` | the world as it begins, one thing in each line |
 | `code/lib.rs` | the rules, in Rust |
 
+### Preview a frame with the final shaders
+
+Run `aero preview my-game 90 720x720` for a PNG at tick 90. Aero builds the game code, starts a hidden
+game, restarts the simulation, advances it at fixed steps, saves the picture, prints the path and exits.
+Omit the size for 720 by 720 or omit both numbers for tick 1. Agents can use `aero do my-game -- "preview 90 720x720"`.
+If the game is already running, use `shot 720x720` in that session to keep its state.
+
+Use **aero review my-game --json** for named views and **aero studio my-game** for repeated changes to a paused frame.
+Use **aero shader-info my-game --init** to pin the engine shaders. Place changed files under **shader-overrides**.
+Complete game shader trees also work. See [Building environments](ENVIRONMENTS.md) for the recipe format, profiles, preflight checks, recording and export.
+
 ## 3. Change it while it runs
 
 Leave the window open, and say this in the terminal:

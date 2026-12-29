@@ -18,7 +18,11 @@ pub struct Answer {
 }
 
 /// Verbs that need no running game, with their help.
-const OWN: [(&str, &str); 6] = [
+const OWN: [(&str, &str); 10] = [
+    ("environment", "environment [--init] [--apply] [--live-checks] - plan procedural models from environment.json. --init adds example recipes and --apply publishes them. Requires Python 3.9+"),
+    ("survey", "survey [--tick=N] [--rays=TOP,BOTTOM] X,Z ... - JSON heights and slopes in an isolated player. Default terrain, rays for collision bodies"),
+    ("review", "review [VIEW ...] [--list] [--size=WxH] [--repeat=N] [--max-mae=N] [--max-peak=N] [--set=entity.component.field=value] [--json] [--fallback] - validates views.json and renders named shots in an isolated player. Edits are in memory"),
+    ("preview", "preview [TICK] [WIDTHxHEIGHT] - builds the game, takes a picture using the shipped shader selection and exits. Defaults to tick 1, 720x720. For an open game use shot"),
     ("open", "open [FOLDER] [window] [gpu=fast|integrated] - starts the game, builds its code first. Without window nobody sees it but you"),
     ("new", "new FOLDER - a small game to begin with"),
     ("code", "code - builds FOLDER/code/lib.rs and swaps it into the running game. help code: how to write it"),
@@ -94,7 +98,17 @@ impl Agent {
     /// Runs commands, and counts what they cost if the game's folder has a file `.aero/tally`.
     pub fn run(&mut self, role: &str, commands: &str) -> Result<Answer, String> {
         let started = Instant::now();
-        let done = self.run_all(role, &aero_live::quotes(commands));
+        let batch = if role == "builder" { crate::session::scoped(commands) } else { None };
+        let done = if let Some((gpu, body)) = batch {
+            let s = crate::session::Session::start(self.folder()?, gpu.as_deref(), false, false)?;
+            let answer = self.run_all(role, &body).map(|mut reply| {
+                reply.text = format!("running after {} ms\n{}\nbye", s.start_ms, reply.text);
+                reply
+            });
+            s.finish(answer)
+        } else {
+            self.run_all(role, &aero_live::quotes(commands))
+        };
         let file = self.game.as_ref().map(|g| g.join(".aero/tally")).filter(|f| f.is_file());
         if let Some(mut file) = file.and_then(|f| std::fs::OpenOptions::new().append(true).open(f).ok()) {
             let got = done.as_ref().map_or_else(|why| why.len(), |a| a.text.len());
@@ -151,7 +165,7 @@ impl Agent {
         }
         let text = said.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
         for line in text.lines() {
-            let path = line.split(".png").next().map(|p| format!("{p}.png")).filter(|p| line.contains(".png ") && p.contains("/.aero/shot-"));
+            let path = line.split(".png").next().map(|p| format!("{p}.png")).filter(|p| line.contains(".png ") && (p.contains("/.aero/shot-") || p.contains("/.aero/reviews/")));
             pictures.extend(path.map(PathBuf::from).filter(|p| p.is_file()));
         }
         Ok(Answer { text, pictures })
@@ -204,6 +218,10 @@ impl Agent {
 
     fn own(&mut self, verb: &str, words: &[&str]) -> Result<String, String> {
         match verb {
+            "preview" => self.preview(words),
+            "survey" => crate::survey::run(self.folder()?, words),
+            "review" => crate::review::run(self.folder()?, words),
+            "environment" => environment(self.folder()?,words),
             "open" => {
                 let window = words.contains(&"window");
                 let gpu = words.iter().find_map(|w| w.strip_prefix("gpu="));
@@ -211,7 +229,7 @@ impl Agent {
                 if !folder.is_empty() {
                     self.game = Some(code::whole(&folder).map_err(|e| format!("{folder}: {e}"))?);
                 }
-                self.open(window, gpu)
+                self.open(window, gpu).map(|started| started.unwrap_or_else(|| "it runs already".into()))
             }
             // `new lamp light power=5` means a thing in the game, not a game.
             "new" if words.iter().any(|w| w.contains('=')) => self.send("builder", &format!("add {}", words.join(" "))),
@@ -310,10 +328,35 @@ impl Agent {
         }
     }
 
-    fn open(&self, window: bool, gpu: Option<&str>) -> Result<String, String> {
+    pub fn preview(&self, words: &[&str]) -> Result<String, String> {
+        let json = words.contains(&"--json");
+        let args: Vec<_> = words.iter().copied().filter(|w| *w != "--json").collect();
+        let request = preview_request(&args)?;
+        let s = crate::session::Session::start(self.folder()?, None, false, false)?;
+        let text = if json {
+            (|| {
+                let (before, shot) = request.rsplit_once("; ").ok_or("invalid preview")?;
+                s.ask(before)?;
+                let response = s.ask(&format!("{shot} json=true"))?;
+                use aero_codec::{parse_json,write_json,JsonValue as J};
+                let J::Object(mut fields) = parse_json(response.trim(),16).map_err(|e|e.to_string())? else {return Err(response)};
+                fields.push(("session".into(),J::String(s.id.clone())));
+                fields.push(("startup_ms".into(),J::Number(s.start_ms as f64)));
+                fields.retain(|(k,_)|k!="shader_sha256");
+                fields.push(("shader_sha256".into(),J::String(code::shader_hash(&s.shaders)?)));
+                Ok(write_json(&J::Object(fields),false))
+            })()
+        } else {
+            s.ask(&request).map(|picture| format!("running after {} ms\nshaders {}\n{picture}", s.start_ms, code::slashes(&s.shaders)))
+        };
+        s.finish(text)
+    }
+
+    fn open(&self, window: bool, gpu: Option<&str>) -> Result<Option<String>, String> {
         let game = self.folder()?;
+        let _lock = crate::session::launch_lock(game)?;
         if self.is_running() {
-            return Ok("it runs already".into());
+            return Ok(None);
         }
         let mut notes = String::new();
         let own = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -323,7 +366,7 @@ impl Agent {
         }
         std::fs::create_dir_all(game.join(".aero")).map_err(|e| e.to_string())?;
         let mut command = Command::new(program);
-        command.arg(game).arg("--shaders").arg(code::engine().join("shaders"));
+        command.arg(game).arg("--shaders").arg(code::shader_root(game)?);
         if !window {
             command.arg("--hidden");
         }
@@ -349,8 +392,21 @@ impl Agent {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        Ok(format!("running after {} ms{notes}", started.elapsed().as_millis()))
+        Ok(Some(format!("running after {} ms{notes}", started.elapsed().as_millis())))
     }
+}
+
+fn preview_request(words: &[&str]) -> Result<String, String> {
+    let usage = "preview [TICK] [WIDTHxHEIGHT], for example preview 90 720x720";
+    let tick = words.first().copied().unwrap_or("1").parse::<u32>().map_err(|_| usage)?;
+    let size = words.get(1).copied().unwrap_or("720x720");
+    let (w, h) = size.split_once('x').ok_or(usage)?;
+    let valid = |s: &str| s.parse::<u32>().is_ok_and(|n| (64..=3840).contains(&n));
+    if words.len() > 2 || !valid(w) || !valid(h) {
+        return Err(usage.into());
+    }
+    let step = if tick == 0 { String::new() } else { format!("step {tick}t; ") };
+    Ok(format!("pace step; restart; {step}shot {size}"))
 }
 
 /// A file name that stays in the game's folder, on every system.
@@ -428,6 +484,19 @@ mod tests {
     use super::{is_inside, last_words, split_before_own};
 
     #[test]
+    fn preview_steps_to_the_requested_frame() {
+        use super::preview_request;
+        assert_eq!(preview_request(&[]).unwrap(), "pace step; restart; step 1t; shot 720x720");
+        assert_eq!(preview_request(&["0"]).unwrap(), "pace step; restart; shot 720x720");
+        assert_eq!(preview_request(&["270", "1080x1080"]).unwrap(), "pace step; restart; step 270t; shot 1080x1080");
+        assert!(preview_request(&["0", "800x600; quit"]).is_err());
+        assert!(preview_request(&["-1"]).is_err());
+        assert!(preview_request(&["1", "0x720"]).is_err());
+        assert!(preview_request(&["1", "4000x4000"]).is_err());
+        assert!(preview_request(&["1", "720x720", "extra"]).is_err());
+    }
+
+    #[test]
     fn imports_stay_in_the_game() {
         for good in ["a.png", "art/a.png", "a..b.png", "art\\a.png"] {
             assert!(is_inside(good), "{good}");
@@ -451,4 +520,16 @@ mod tests {
         assert_eq!(split_before_own("set l.label.text=\"x; code\"").1, "");
         assert_eq!(split_before_own("ls code").1, "");
     }
+}
+
+pub fn environment(game:&Path,args:&[&str])->Result<String,String>{
+    if args.iter().any(|a|!matches!(*a,"--init"|"--apply"|"--live-checks")) {
+        return Err("environment [--init] [--apply] [--live-checks]".into());
+    }
+    let python=std::env::var_os("AERO_PYTHON").unwrap_or_else(||if cfg!(windows){"python".into()}else{"python3".into()});
+    let output=Command::new(python).args(["-B","-I"]).arg(code::engine().join("tools/aero/environment/scene.py"))
+        .env("AERO_SURVEY_CLI",std::env::current_exe().map_err(|e|e.to_string())?)
+        .arg(game).args(args).output().map_err(|e|format!("environment needs Python 3.9 or later. Set AERO_PYTHON to the executable: {e}"))?;
+    let message=|data:&[u8]|String::from_utf8_lossy(data).trim().to_owned();
+    if output.status.success(){Ok(message(&output.stdout))}else{Err(message(&output.stderr))}
 }

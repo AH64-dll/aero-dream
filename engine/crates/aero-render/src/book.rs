@@ -37,6 +37,7 @@ pub struct Book {
     newest: Option<SystemTime>,
     /// What went wrong with the last change, for whoever made it.
     pub trouble: String,
+    pub(crate) ordered_probes: bool,
 }
 
 /// Left out on GPUs that can't trace rays.
@@ -64,6 +65,12 @@ fn newest(folder: &Path) -> Option<SystemTime> {
     last
 }
 
+// Legacy projects can ship their own single-pass probe shader.
+fn ordered_probes(folder: &Path) -> bool {
+    std::fs::read_to_string(folder.join("render/probe_pick.comp.glsl"))
+        .is_ok_and(|s| s.lines().any(|line| line.trim() == "#define AERO_ORDERED_PROBES 1"))
+}
+
 impl Book {
     pub(crate) fn destroy(self, gpu: &mut Gpu) {
         for (_, made) in self.pipelines {
@@ -82,6 +89,7 @@ impl Book {
             looked: Instant::now(),
             newest: newest(folder),
             trouble: String::new(),
+            ordered_probes: ordered_probes(folder),
         };
         let drawings = solid.iter().map(|d| (d, false)).chain(mixed.iter().map(|d| (d, true)));
         for ((name, shaders, colors), blend) in drawings {
@@ -168,6 +176,26 @@ impl Book {
             return None;
         }
         self.newest = time;
+        self.recompile(gpu)
+    }
+
+    /// Review may select a different, immutable override set between two shots.
+    /// Compile before drawing even when the filesystem timestamps have not advanced.
+    pub fn select(&mut self, gpu: &mut Gpu, root: &Path) -> Result<()> {
+        let old = std::mem::replace(&mut self.folder, root.to_owned());
+        self.newest = newest(root);
+        self.looked = Instant::now();
+        self.recompile(gpu);
+        if self.trouble.is_empty() {
+            Ok(())
+        } else {
+            self.folder = old;
+            self.newest = newest(&self.folder);
+            Err(format!("kept the last good shaders: {}", self.trouble))
+        }
+    }
+
+    fn recompile(&mut self, gpu: &mut Gpu) -> Option<String> {
         let started = Instant::now();
         let names: Vec<&'static str> = self.pipelines.keys().copied().collect();
         let mut made = Vec::new();
@@ -190,6 +218,7 @@ impl Book {
                 gpu.destroy_pipeline(old.pipeline);
             }
         }
+        self.ordered_probes = ordered_probes(&self.folder);
         self.trouble.clear();
         Some(format!("{count} shaders swapped in {} ms", started.elapsed().as_millis()))
     }

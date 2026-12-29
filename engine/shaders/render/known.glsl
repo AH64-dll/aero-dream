@@ -12,7 +12,8 @@ struct Ask {
     uint glow[2];
     uint slot;          // in Knowns, or KNOWN
     uint goal;          // a pixel of gathered light, or with IS_PROBE a ray of a probe
-    uint way;
+    uint way;           // folded direction for pixels, stable ray identity for probes
+    uint key;
 };
 layout(buffer_reference, scalar) buffer Asks { uvec3 groups; uint count; uint pad[4]; Ask at[]; };
 const uint IS_PROBE = 0x80000000u;
@@ -22,18 +23,27 @@ vec3 unfold_way(uint v) { return from_square(unpackUnorm2x16(v)); }
 
 uint known_age(Frame f, uint when) { return (f.number - (when >> 8)) & 0xffffffu; }
 
-// Where a cell is kept, or KNOWN if all its places are taken by others that somebody still needs.
-uint known_slot(Frame f, ivec3 cell, uint kind) {
+// Cache entries are immutable throughout tracing. All contenders for one
+// cell read the same previous estimate. A permutation of their distinct
+// destinations chooses one refresh independently of GPU execution order.
+layout(buffer_reference, scalar) buffer Winners { uint at[]; };
+Winners winners(Frame f) { return Winners(uint64_t(f.known) + uint64_t(32u*KNOWN)); }
+uint priority_of(uint goal, uint frame) {
+    // The odd multiplier is bijective mod 2^32. Zero is reserved for no winner.
+    return (goal + 1u) * (stir(frame + 739u) | 1u);
+}
+
+uint known_slot(Frame f, ivec3 cell, uint kind, out uint key) {
     uint a = stir(uint(cell.x) * 73856093u ^ uint(cell.y) * 19349663u ^ uint(cell.z) * 83492791u ^ kind * 2654435761u);
-    uint key = stir(uint(cell.x) + uint(cell.y) * 1597334677u + uint(cell.z) * 3812015801u + kind * 958689277u) | 1u;
-    for (uint i = 0u; i < 3u; i++) if (f.known.at[(a + i) % KNOWN].key == key) return (a + i) % KNOWN;
-    for (uint i = 0u; i < 3u; i++) {
-        uint slot = (a + i) % KNOWN, old = f.known.at[slot].key;
-        if (old != 0u && known_age(f, f.known.at[slot].when) < 120u) continue;
-        f.known.at[slot].when = 0u;
-        if (atomicCompSwap(f.known.at[slot].key, old, key) == old) return slot;
+    key = stir(uint(cell.x) + uint(cell.y) * 1597334677u + uint(cell.z) * 3812015801u + kind * 958689277u) | 1u;
+    uint free_slot = KNOWN;
+    for (uint i = 0u; i < 3u; ++i) {
+        uint slot = (a + i) % KNOWN;
+        Known old = f.known.at[slot];
+        if (old.key == key) return slot;
+        if (free_slot == KNOWN && (old.key == 0u || known_age(f,old.when) >= 120u)) free_slot = slot;
     }
-    return KNOWN;
+    return free_slot;
 }
 
 // The mean of a cell: the colour of what lamps and the air send, and how much of the sun gets there.
@@ -56,7 +66,7 @@ vec3 open_sun(Frame f, vec3 at, vec3 normal, float waxy, out bool through) {
 }
 
 // What light goes back along a ray from what it met, or false if that is on the list and comes later.
-bool known_light(Frame f, Found p, vec3 way, uint goal, inout uint seed, out vec3 light) {
+bool known_light(Frame f, Found p, vec3 way, uint goal, uint sample_id, inout uint seed, out vec3 light) {
     float away = distance(p.at, f.eye), waxy = p.waxy >= 0.5 ? 0.7 * p.waxy : 0.0;
     float level = floor(log2(max(away, 2.0))), size = exp2(level - 4.0);
     vec3 n = abs(p.normal), a, b;
@@ -65,15 +75,20 @@ bool known_light(Frame f, Found p, vec3 way, uint goal, inout uint seed, out vec
     // Neighbours are mixed by chance, so that nobody sees cubes.
     sides(p.face, a, b);
     vec3 where = p.at + (a * (chance(seed) - 0.5) + b * (chance(seed) - 0.5) + p.face * 0.25) * size;
-    uint slot = known_slot(f, ivec3(floor(where / size)), kind), count;
-    vec4 known = known_at(f, slot, count);
+    uint key;
+    uint slot = known_slot(f, ivec3(floor(where / size)), kind, key), count;
+    vec4 known = known_at(f, slot < KNOWN && f.known.at[slot].key == key ? slot : KNOWN, count);
     if (count < 4u || chance(seed) < 0.2) {
         Asks asks = Asks(f.asks);
         uint i = atomicAdd(asks.count, 1u);
         if (i < f.most_asks) {
             if (i % 64u == 0u) atomicAdd(asks.groups.x, 1u);
+            if (slot < KNOWN) {
+                Winners owners = winners(f);
+                atomicMax(owners.at[slot], priority_of(sample_id, f.number));
+            }
             asks.at[i] = Ask(p.at, fold_way(p.normal), fold_way(p.face), packUnorm4x8(vec4(sqrt(min(p.color, vec3(1))), waxy)),
-                uint[2](packHalf2x16(min(p.glow.rg, vec2(6e4))), packHalf2x16(vec2(min(p.glow.b, 6e4), 0))), slot, goal, fold_way(way));
+                uint[2](packHalf2x16(min(p.glow.rg, vec2(6e4))), packHalf2x16(vec2(min(p.glow.b, 6e4), 0))), slot, goal, (goal & IS_PROBE) != 0u ? sample_id : fold_way(way), key);
             light = vec3(0);
             return false;
         }

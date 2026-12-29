@@ -592,3 +592,45 @@ fn person_speed() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_look_continues_after_saving_and_old_headings_still_load() {
+    let (mut world, lib) = make_world(2);
+    let a = world.find("h0").unwrap();
+    let b = world.find("h1").unwrap();
+    world.set(a, "locomotion", "look_at", &Value::Entity(b)).unwrap();
+    world.set(a, "locomotion", "crouching", &Value::U32(1)).unwrap();
+    world.set(b, "place", "position", &Value::Vec3(Vec3::new(1.5, 1.6, -2.0))).unwrap();
+    let mut pb = Playback::new(lib.clone());
+    let pool = Pool::new(1);
+    for _ in 0..5 {
+        pb.step(&mut world, &Around::alone(&pool, 1.0 / 60.0));
+        world.end_tick();
+    }
+    let gaze = pb.last_yaw[&a.index].gaze;
+    assert!(gaze.head.z > 0.0 && gaze.head.z < 1.0);
+    let mut restored = Playback::new(lib);
+    restored.load(&world, &pb.save()).unwrap();
+    assert_eq!(restored.last_yaw[&a.index].gaze, gaze);
+    let crouch = restored.last_yaw[&a.index].crouch;
+    assert!(crouch > 0.0 && crouch < 1.0);
+    assert_eq!(crouch, pb.last_yaw[&a.index].crouch);
+    // Paused views after a restore should show the next pose without
+    // consuming a tick or resetting the gaze and crouch on that frame.
+    let around = Around::alone(&pool, 1.0 / 60.0);
+    let saved = restored.save();
+    restored.look(&world, &around);
+    let preview = restored.library.pose_of(a).unwrap();
+    assert_eq!(restored.save(), saved);
+    restored.look(&world, &around);
+    assert_eq!(restored.library.pose_of(a).unwrap(), preview);
+    pb.step(&mut world, &around);
+    assert_eq!(pb.library.pose_of(a).unwrap(), preview);
+    let mut old = Vec::from(*b"AAN8");
+    for n in [0, 1, a.index, a.generation, 0.5f32.to_bits(), 0, 0, 0, 0, 0, 0, 0, 0] {
+        old.extend(n.to_le_bytes());
+    }
+    restored.load(&world, &old).unwrap();
+    assert_eq!(restored.last_yaw[&a.index].yaw, 0.5);
+    assert_eq!(restored.last_yaw[&a.index].gaze, gaze::Gaze::default());
+}

@@ -41,7 +41,7 @@ impl Picture {
                 let mut c = gpu.begin()?;
                 let is_last = i == FRAMES - 1;
                 // Names belong where things are now.
-                let is_now = is_last || name.is_some();
+                let is_now = is_last || name.is_some() || eye.cuts_from(before);
                 let (from, part, seconds) = (if is_now { eye } else { before }, is_now as u32 as f32, if is_last { 1.0 / 60.0 } else { 1.0 });
                 renderer.draw(&mut c, &mut targets, scene, from, part, seconds)?;
                 let Some(name) = name.filter(|_| i == FRAMES - 2) else {
@@ -65,9 +65,14 @@ impl Picture {
 
     /// One more picture of a film: drawn once, on top of what `targets` remember, as in a game. The first one settles.
     pub fn next(gpu: &mut Gpu, renderer: &mut Renderer, scene: &Scene, targets: &mut Targets, eye: &Eye, before: &Eye) -> Result<()> {
+        // When seeking or cutting the new shot has no usable history. Settle
+        // exposure, GI and antialiasing on the incoming side of the cut.
+        let cut = targets.last_eye.as_ref().is_some_and(|prev|eye.cuts_from(prev)) || eye.cuts_from(before);
+        if cut {targets.cut();}
         for _ in 0..if targets.frames == 0 { FRAMES } else { 0 } {
             let mut c = gpu.begin()?;
-            renderer.draw(&mut c, targets, scene, before, 0.0, 1.0)?;
+            let (settle,part) = if cut {(eye,1.0)}else{(before,0.0)};
+            renderer.draw(&mut c, targets, scene, settle, part, 1.0)?;
             c.submit()?;
         }
         let mut c = gpu.begin()?;

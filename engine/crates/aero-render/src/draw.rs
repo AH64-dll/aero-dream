@@ -714,7 +714,7 @@ impl Renderer {
                 };
                 let material = kept.material(self, scene, source_of(scene, item.material, shape, own));
                 let size = [matrix.x, matrix.y, matrix.z].iter().map(|a| a.xyz().length()).fold(0.0, f32::max);
-                let new = Instance { rows: now, before: before.unwrap_or(now), mesh: mesh_number, material, entity: item.entity.index, size, flags: if item.is_still { STILL } else { 0 }, sway: kept.data_of(material).sway };
+                let new = Instance { rows: now, before: before.unwrap_or(now), mesh: mesh_number, material, entity: item.entity.index, size, flags: (kept.data_of(material).flags & crate::data::PROFILE) | if item.is_still { STILL } else { 0 }, sway: kept.data_of(material).sway };
                 let instance = kept.push(new, item.entity, clusters);
                 self.rays.add(&self.stocks[name].meshes[number as usize], bent, number, item.entity, now, instance, kept.data_of(material));
             }
@@ -730,6 +730,9 @@ impl Renderer {
         self.stock_up(c, scene)?;
         let size = Vec2::new(targets.size[0] as f32, targets.size[1] as f32);
         let output = Vec2::new(targets.output_size[0] as f32, targets.output_size[1] as f32);
+        if targets.last_eye.as_ref().is_some_and(|prev|eye.cuts_from(prev)) {
+            targets.cut();
+        }
         let shift = jitter(targets.frames);
         let steady = eye.matrix(size, Vec2::ZERO);
         let matrix = eye.matrix(size, shift);
@@ -1135,6 +1138,9 @@ impl Renderer {
                 Ok(())
             })?;
         }
+        if targets.frames == 0 && self.waits {
+            self.skies.seek();
+        }
         c.zone("sky", |c| self.skies.step(c, &self.book, frame, &sky, (sun, sun_above), eye.place.position, now))?;
         c.barrier(from, to);
         if rays == 0 {
@@ -1163,7 +1169,7 @@ impl Renderer {
             let is_slow = !c.gpu.is_fast && !self.waits;
             let probes = &targets.probes;
             c.zone("probes", |c| {
-                probes.choose(c, &pick, frame, self.spares, is_slow);
+                probes.choose(c, &pick, frame, self.spares, is_slow, self.book.ordered_probes);
                 c.dispatch_indirect(&trace, &probes.push(frame), &probes.picked, 0);
             });
             c.zone("gather", |c| c.dispatch(&gather, &To { frame, to: [a.storage, b.storage] }, raying(half)));
@@ -1360,6 +1366,7 @@ impl Renderer {
         }
         c.barrier(Commands::ALL, Commands::ALL);
         targets.frames += 1;
+        targets.last_eye = Some(*eye);
         targets.before = steady;
         targets.size_before = targets.size;
         Ok(())

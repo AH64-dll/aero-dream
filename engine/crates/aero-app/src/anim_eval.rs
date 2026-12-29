@@ -1,4 +1,5 @@
 //! Worker job types, clip cursor helpers, parallel pose evaluation, and animation state serialization.
+use super::gaze::Gaze;
 use crate::anim_rig::RigData;
 use aero_anim::hands::{lay_hand, lean_over, Hand, Touch};
 use aero_anim::worn::{Hang, Weather, Worn};
@@ -14,7 +15,7 @@ use std::sync::Arc;
 
 /// Tells `Figure::follow` that a pose comes from `blend`.
 const MIXED: u32 = 1 << 30;
-const STATE_MAGIC: &[u8; 4] = b"AAN8";
+const STATE_MAGIC: &[u8; 4] = b"AAN9";
 
 pub(crate) struct Job {
     pub entity: Entity,
@@ -38,6 +39,7 @@ pub(crate) struct Job {
     pub quad_gait: Option<QuadrupedGait>,
     pub foot_deltas: Option<(f32, f32)>,
     pub look_target: Option<Vec3>,
+    pub gaze: Gaze,
     pub spring: Option<SpringInput>,
     pub spring_prev: Option<(Vec<Vec3>, Vec<Vec3>)>,
     pub person: Option<Person>,
@@ -489,6 +491,9 @@ pub(crate) struct Heading {
     pub yaw: f32,
     /// How an animal goes, without jerks: forward, to the side, turning, and how much it is in the air.
     pub pace: [f32; 4],
+    pub gaze: Gaze,
+    /// Progress of the extra knee bend, independent of the recording.
+    pub crouch: f32,
 }
 
 pub(crate) fn encode_state(
@@ -511,6 +516,10 @@ pub(crate) fn encode_state(
         b.extend_from_slice(&idx.to_le_bytes());
         b.extend_from_slice(&h.generation.to_le_bytes());
         for v in [h.yaw, h.pace[0], h.pace[1], h.pace[2], h.pace[3]] { b.extend_from_slice(&v.to_le_bytes()); }
+        b.extend_from_slice(&h.crouch.to_le_bytes());
+        for v in [h.gaze.eyes, h.gaze.head] {
+            v.to_array().iter().for_each(|n| b.extend_from_slice(&n.to_le_bytes()));
+        }
     }
     b.extend_from_slice(&(springs.len() as u32).to_le_bytes());
     for (&idx, (gen, key, chain)) in springs {
@@ -560,7 +569,8 @@ pub(crate) fn decode_state(
     beasts: &mut BTreeMap<u32, (u32, Large)>,
 ) -> Result<(), String> {
     if bytes.is_empty() { return Ok(()); }
-    if bytes.len() < 4 || &bytes[..4] != STATE_MAGIC {
+    let legacy = bytes.starts_with(b"AAN8");
+    if !legacy && !bytes.starts_with(STATE_MAGIC) {
         return Err("bad animation state header".into());
     }
     let mut at = 4usize;
@@ -582,7 +592,16 @@ pub(crate) fn decode_state(
     for _ in 0..ny {
         let (idx, generation, yaw) = (r_u32(&mut at)?, r_u32(&mut at)?, r_f32(&mut at)?);
         let pace = [r_f32(&mut at)?, r_f32(&mut at)?, r_f32(&mut at)?, r_f32(&mut at)?];
-        last_yaw.insert(idx, Heading { generation, yaw, pace });
+        let crouch = if legacy { 0.0 } else { r_f32(&mut at)? };
+        if !(0.0..=1.0).contains(&crouch) { return Err("bad saved crouch".into()); }
+        let mut gaze = Gaze::default();
+        if !legacy {
+            for v in [&mut gaze.eyes, &mut gaze.head] {
+                *v = Vec3::new(r_f32(&mut at)?, r_f32(&mut at)?, r_f32(&mut at)?);
+                if !v.is_finite() || !(0.0..=1.0).contains(&v.z) { return Err("bad saved gaze".into()); }
+            }
+        }
+        last_yaw.insert(idx, Heading { generation, yaw, pace, gaze, crouch });
     }
     let ns = r_u32(&mut at)?;
     if ns > 100_000 { return Err("too many saved spring states".into()); }

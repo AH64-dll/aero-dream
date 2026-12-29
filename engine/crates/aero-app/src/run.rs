@@ -16,6 +16,15 @@ use std::time::{Duration, Instant};
 /// `prepare` adds what a certain game needs: systems, linked scripts, shapes.
 pub fn run(setup: &Setup, prepare: &dyn Fn(&mut Game) -> Result<()>) -> i32 {
     aero_host::begin();
+    // Only supervised, hidden commands pass a private stdin pipe. The server
+    // checks it even during a film, so cancelling its launcher leaves no player.
+    if setup.hidden && !setup.guard && std::env::var_os("AERO_OWNER_PIPE").is_some() {
+        std::thread::spawn(|| {
+            use std::io::Read;
+            let _ = std::io::stdin().read(&mut [0u8; 1]);
+            crate::film::OWNER_GONE.store(true, std::sync::atomic::Ordering::Release);
+        });
+    }
     let folder = match Folder::new(&setup.state, setup.guard) {
         Ok(folder) => folder,
         Err(why) => {
@@ -59,6 +68,7 @@ fn say(setup: &Setup, why: &str) {
 }
 
 struct Running {
+    benchmark: Option<crate::benchmark::Benchmark>,
     game: Game,
     show: Show,
     /// Finished games have none.
@@ -103,11 +113,11 @@ impl Running {
         game.add_system(Box::new(crate::marks::Marks { library: library.clone() }));
         game.add_system(Box::new(crate::trails::Trails { library: library.clone() }));
         game.add_system(Box::<Physics2D>::default());
-        game.add_system(Box::new(crate::agile::Agility::new(library.folder(), setup.shaders.with_file_name("motions"))));
+        game.add_system(Box::new(crate::agile::Agility::new(library.folder(), setup.motions.clone())));
         game.add_system(Box::<crate::seats::Carry>::default());
         game.add_system(Box::new(crate::mover::Follow));
         game.add_system(Box::<Creatures>::default());
-        game.add_system(Box::new(crate::animation::Playback::with_waits(library.clone(), setup.hidden, setup.shaders.with_file_name("motions")).with_figures(figures)));
+        game.add_system(Box::new(crate::animation::Playback::with_waits(library.clone(), setup.hidden, setup.motions.clone()).with_figures(figures)));
         let (sound, speaker) = crate::sound::open(setup, hits.clone())?;
         game.add_system(sound);
         let ui_path = interface::find_ui_file(&setup.folder);
@@ -145,8 +155,9 @@ impl Running {
         let server = setup.live.then(|| Server::open(&folder.join("live").to_string_lossy())).transpose()?;
         let show = Show::open(setup, library)?;
         crash::add(&crashes, &format!("graphics: {}, {}x{}", show.gpu.name, setup.size[0], setup.size[1]));
-        game.is_watched = show.window.is_some();
-        Ok(Running { game, show, server, hands: Hands::default(), folder, _speaker: speaker, is_full: false, views: Views::default(), ui, impacts, film_queue })
+        game.is_watched = show.window.is_some() || setup.benchmark.is_some();
+        let benchmark=setup.benchmark.map(crate::benchmark::Benchmark::new);
+        Ok(Running { benchmark, game, show, server, hands: Hands::default(), folder, _speaker: speaker, is_full: false, views: Views::default(), ui, impacts, film_queue })
     }
 
     fn go(mut self) -> Result<()> {
@@ -164,7 +175,7 @@ impl Running {
         let mut ticks = Vec::new();
         let mut turns = crate::turns::Turns::new();
         let mut looked = Instant::now();
-        while !self.game.quit {
+        while !self.game.quit && !crate::film::owner_gone() {
             // Nobody can reach a hidden game any more whose folder is gone.
             if self.show.window.is_none() && looked.elapsed().as_secs() >= 5 {
                 looked = Instant::now();
@@ -232,7 +243,7 @@ impl Running {
                 }
             }
             self.views.show(show, &mut self.game, if stepped { 1.0 } else { part }, seconds)?;
-            self.game.is_watched = self.show.window.is_some() || self.views.any();
+            self.game.is_watched = self.show.window.is_some() || self.views.any() || self.benchmark.is_some();
             for (reply, text) in self.game.take_answers() {
                 self.answer(reply, text);
             }
@@ -250,12 +261,15 @@ impl Running {
             turns.part("files", 0.0);
             // Without a window, or behind others, nobody looks, unless an agent plays.
             let is_seen = self.show.window.as_ref().is_some_and(|w| w.is_seen());
-            if !stepped && (is_seen || self.game.is_played()) {
+            if !stepped && (is_seen || self.game.is_played() || self.benchmark.is_some()) {
                 // People see for themselves.
                 self.show.paint_ui(&self.ui);
                 self.game.seen = self.show.draw(&self.game.world, part, seconds, self.game.is_played(), false)?;
                 turns.part("picture", self.show.waited);
                 self.game.pictures = self.show.costs() + &turns.words();
+                if let Some(bench) = &mut self.benchmark {
+                    if bench.frame(&self.show, self.game.world.tick as u64, &self.folder)? {break;}
+                }
             } else if self.game.pace == Pace::Step && ticks.is_empty() {
                 std::thread::sleep(Duration::from_millis(3));
             } else {
@@ -333,20 +347,22 @@ impl Running {
         let folder = self.show.next_path(&self.folder);
         let mut sheet: Vec<u8> = Vec::new();
         let (mut size, mut taken) = ([0, 0], 0);
-        if strip.is_film {
-            let _ = std::fs::remove_dir_all(folder.with_extension("film"));
-            std::fs::create_dir_all(folder.with_extension("film")).map_err(|e| e.to_string())?;
-        }
+        let mut take = if strip.is_film {
+            let spec = crate::film::Spec {
+                size: [shot.width, self.show.height(shot)], count: strip.count, ticks: strip.ticks,
+                first: self.game.world.tick, dt, mp4: strip.mp4, camera: shot.from.clone(),
+            };
+            Some(crate::film::Take::start(&folder, spec)?)
+        } else { None };
         for tick in 1..=strip.ticks {
+            if let Some(take) = &take { take.check_cancel()?; }
             self.game.tick();
             self.show.update(&self.game.world, dt);
             let is_taken = tick * strip.count / strip.ticks > taken;
             let Some(one) = self.show.frame(&self.game, shot, targets, is_taken)? else { continue };
             size = [one.width, one.height];
-            if strip.is_film {
-                let png = aero_codec::encode_png(one.width, one.height, aero_codec::PngColor::Rgba, &one.pixels).map_err(|e| e.to_string())?;
-                let path = folder.with_extension("film").join(format!("{:05}.png", taken + 1));
-                std::fs::write(&path, png).map_err(|e| format!("{}: {e}", path.display()))?;
+            if let Some(take) = &mut take {
+                take.frame(size, &one.pixels, self.game.world.tick)?;
             } else {
                 let (wide, row) = ((one.width * columns * 4) as usize, (one.width * 4) as usize);
                 sheet.resize(wide * (one.height * strip.count.div_ceil(columns)) as usize, 255);
@@ -358,8 +374,8 @@ impl Running {
             taken += 1;
         }
         let seconds = strip.ticks as f32 * dt;
-        if strip.is_film {
-            return Ok(format!("{}/00001.png to {taken:05}.png, {}x{}, {:.1} each second", folder.with_extension("film").display(), size[0], size[1], taken as f32 / seconds));
+        if let Some(take) = take {
+            return take.finish();
         }
         let (w, h) = (size[0] * columns, size[1] * strip.count.div_ceil(columns));
         let png = aero_codec::encode_png(w, h, aero_codec::PngColor::Rgba, &sheet).map_err(|e| e.to_string())?;

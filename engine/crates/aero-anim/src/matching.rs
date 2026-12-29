@@ -7,14 +7,17 @@ use crate::skeleton::{Pose, Skeleton};
 use crate::sway::Sway;
 use aero_math::{atan2, cos, exp, sin, Affine, Quat, Vec3};
 
-/// What is compared: feet (6), their speed (6), the hips' speed (3), and where the path (6) and the view (6) go. The
-/// rest is zero, to fill four times eight lanes.
+/// Feet (6), their speed (6), hips' speed (3), path (6), view (6), flight (1), travel (2), support (1) and lean (1).
 const WIDTH: usize = 32;
 const FEET: usize = 0;
 const FEET_SPEED: usize = 6;
 const HIPS_SPEED: usize = 12;
 const AHEAD: usize = 15;
 const VIEW: usize = 21;
+const FLIGHT: usize = 27;
+const TRAVEL: usize = 28;
+const SUPPORT: usize = 30;
+const LEAN: usize = 31;
 type Traits = [f32; WIDTH];
 /// How many moments ahead the path is compared.
 const LATER: [usize; 3] = [10, 20, 30];
@@ -113,12 +116,16 @@ impl Finder {
     pub fn new(motions: Motions) -> Finder {
         let (skeleton, _) = humanoid_skeleton();
         let mut feet = Vec::with_capacity(motions.len());
+        let mut lean = Vec::with_capacity(motions.len());
         for m in 0..motions.len() {
             let pelvis = Affine { position: motions.pelvis_at(m), rotation: motions.turn_at(m, H_PELVIS), scale: Vec3::ONE };
-            let foot = |bones: [usize; 3]| bones.iter().fold(pelvis, |above, bone| {
+            let end_of = |bones: [usize; 3]| bones.iter().fold(pelvis, |above, bone| {
                 above.child(&Affine { position: skeleton.bind_local[*bone].position, rotation: motions.turn_at(m, *bone), scale: Vec3::ONE })
             }).position;
-            feet.push([foot([H_THIGH_L, H_SHIN_L, H_FOOT_L]), foot([H_THIGH_R, H_SHIN_R, H_FOOT_R])]);
+            let neck = end_of([H_TORSO, H_CHEST, H_NECK]);
+            let offset = neck - pelvis.position;
+            lean.push(Vec3::new(offset.x, 0.0, offset.z).length());
+            feet.push([end_of([H_THIGH_L, H_SHIN_L, H_FOOT_L]), end_of([H_THIGH_R, H_SHIN_R, H_FOOT_R])]);
         }
         let mut traits = vec![[0.0; WIDTH]; motions.len()];
         for take in &motions.takes {
@@ -139,6 +146,24 @@ impl Finder {
                     put(t, FEET_SPEED + side * 3, (seen(b, feet[b][side]) - seen(a, feet[a][side])) * speed);
                 }
                 put(t, HIPS_SPEED, (seen(b, motions.pelvis_at(b)) - seen(a, motions.pelvis_at(a))) * speed);
+                // A sprint start and a walk can cover the same distance. Look at support
+                // throughout a step, including just before the candidate frame.
+                let (lo, hi) = (m.max(first + 10) - 10, (m + 14).min(end - 1));
+                let mut air = 0;
+                let mut both = 0;
+                for frame in lo..=hi {
+                    match motions.stands_at(frame) & 3 {
+                        0 => air += 1,
+                        3 => both += 1,
+                        _ => {}
+                    }
+                }
+                t[LEAN] = lean[m..=hi].iter().copied().fold(0.0, f32::max);
+                let count = (hi - lo + 1) as f32;
+                t[FLIGHT] = (air as f32 * 6.0 / count).min(1.0);
+                t[SUPPORT] = both as f32 / count;
+                let v = (seen(hi, Vec3::ZERO) - seen(lo, Vec3::ZERO)) * (RATE / (hi - lo).max(1) as f32);
+                (t[TRAVEL], t[TRAVEL + 1]) = (v.x, v.z);
                 for (k, later) in LATER.iter().enumerate() {
                     // Beyond the end it is taken to go on as it did there.
                     let l = (m + later).min(end - 1);
@@ -166,6 +191,10 @@ impl Finder {
             }
             scale[first..first + long].fill(weight / (spread / long as f32).max(1e-3));
         }
+        scale[LEAN] = 24.0;
+        scale[FLIGHT] = 4.0;
+        scale[SUPPORT] = 3.0;
+        scale[TRAVEL..TRAVEL + 2].fill(2.0);
         for t in &mut traits {
             for i in 0..WIDTH {
                 t[i] = (t[i] - middle[i]) * scale[i];
@@ -433,7 +462,7 @@ impl Figure {
         let speed = Vec3::new(want.velocity.x, 0.0, want.velocity.z).length();
         if was_recorded {
             let recorded = finder.speed_at(self.moment as usize).length() * legs;
-            let rate = if recorded > 0.3 && speed > 0.2 { (speed / recorded).clamp(0.8, 1.25 + (speed - 2.0).clamp(0.0, 3.0) * 0.05) } else { 1.0 };
+            let rate = if recorded > 0.3 && speed > 0.2 { (speed / recorded).clamp(0.8, 1.38) } else { 1.0 };
             self.rate += (rate - self.rate) * (want.dt * 8.0).min(1.0);
             self.part += want.dt * RATE * self.rate;
             while self.part >= 1.0 {
@@ -446,7 +475,10 @@ impl Figure {
         self.wait -= want.dt;
         let slant = if was_recorded { self.slant_for(finder, want) } else { 0.0 };
         self.slant += (slant - self.slant) * (want.dt * 8.0).min(1.0);
-        if !must && self.wait > 0.0 {
+        // Don't wait out the search interval with both feet locked behind a moving body.
+        let leaving = was_recorded && speed > 0.35 && self.feet.iter().all(|foot| foot.held.is_some())
+            && finder.speed_at(self.moment as usize).length() * legs < 0.15;
+        if !must && !leaving && self.wait > 0.0 {
             return true;
         }
         self.wait = PATIENCE;
@@ -465,6 +497,14 @@ impl Figure {
                 asked[i] = (v - finder.middle[i]) * finder.scale[i];
             }
         }
+        if leaving {
+            // Choose a frame already swinging one leg. Let inertia bring the other from idle.
+            let side = if (self.feet[0].ball - self.feet[1].ball).dot(want.velocity) < 0.0 { 0 } else { 1 };
+            for (axis, v) in [(0, now.x), (2, now.z)] {
+                let i = FEET_SPEED + side * 3 + axis;
+                asked[i] = (1.6 * v - finder.middle[i]) * finder.scale[i];
+            }
+        }
         if now.length().max(wish.length()) < 0.05 {
             // Recordings also stop in the middle of a stride. Whoever stays there stands at ease.
             for (side, bone) in [H_FOOT_L, H_FOOT_R].into_iter().enumerate() {
@@ -475,6 +515,14 @@ impl Figure {
                 }
             }
         }
+        // Up to a brisk walk there should always be a supporting foot. A faster
+        // recording has a flight phase. Smooth the preference across the change.
+        let pace = Vec3::new(now.x, 0.0, now.z).length();
+        let running = ((pace - 1.65) / 0.65).clamp(0.0, 1.0);
+        asked[LEAN] = 0.04 + 0.06 * running;
+        asked[FLIGHT] = running;
+        asked[SUPPORT] = (1.0 - pace * 2.0).max(0.13 * (1.0 - running));
+        (asked[TRAVEL], asked[TRAVEL + 1]) = (now.x, now.z);
         // Nobody was recorded who turns on the spot: `stand` makes the steps for it.
         let spot = (now.length().max(wish.length()) * 2.0).min(1.0);
         for (k, later) in LATER.iter().enumerate() {
@@ -487,7 +535,7 @@ impl Figure {
         }
         finder.scaled(&mut asked, AHEAD);
         // To go on as it is costs nothing, so something else has to be clearly better.
-        let limit = if must { f32::MAX } else { apart(&asked, &finder.traits[self.moment as usize]) * 0.9 - 0.15 };
+        let limit = if must { f32::MAX } else { apart(&asked, &finder.traits[self.moment as usize]) * 0.8 - 0.45 };
         let Some((moment, _)) = finder.nearest(&asked, style, limit) else { return !must };
         if !must && moment.abs_diff(self.moment as usize) < 6 {
             return true;
@@ -495,6 +543,19 @@ impl Figure {
         (self.moment, self.part) = (moment as u32, 0.0);
         self.source = u32::MAX;
         self.slant = self.slant_for(finder, want);
+        // On a cut, the old offsets are finished. Supply the incoming velocities
+        // for follow() so it doesn't add two swings together for the first tick.
+        if self.known > 0 {
+            let m = &finder.motions;
+            let next = m.next(moment);
+            let per = RATE * self.rate;
+            for bone in 0..MOVED {
+                let delta = m.turn_at(next, bone) * m.turn_at(moment, bone).conjugate();
+                self.off[bone].1 = log(delta) * per;
+            }
+            let travel = (m.pelvis_at(next) - m.pelvis_at(moment)) * (legs * per);
+            self.off_pelvis.1 = heading_turn(self.slant) * travel;
+        }
         true
     }
 
@@ -505,7 +566,8 @@ impl Figure {
             return 0.0;
         }
         let off = angle_to(atan2(-own.x, -own.z), atan2(-asked.x, -asked.z));
-        if off.abs() < 1.0 { off } else { 0.0 }
+        // Ease out on a near-reversal instead of snapping from a radian to zero.
+        off * (1.0 - aero_math::smoothstep(0.85, 1.35, off.abs()))
     }
 
     /// The first traits, from the last two poses.
@@ -566,14 +628,22 @@ impl Figure {
         if source != self.source && self.known > 0 {
             let along = if self.known > 1 && dt > 0.0 { 1.0 } else { 0.0 };
             let per = along / dt.max(1e-4);
+            let velocity = |step: Vec3, incoming: Vec3| {
+                if source == RECORDED && self.source == u32::MAX {
+                    (step * per - incoming) * 0.85
+                } else {
+                    step * (per * 0.5)
+                }
+            };
             for bone in 0..MOVED {
                 let (now, before) = (unpack_turn(self.was[0].0[bone]), unpack_turn(self.was[1].0[bone]));
-                // What it would be now, had it gone on. The speed is a bit less, because nobody knows what the new pose does.
+                // Extrapolate the old pose for this tick, then decay the difference.
                 let step = log(now * before.conjugate()) * along;
-                self.off[bone] = (log(turn_by(step) * now * turn(pose, bone).conjugate()), step * (per * 0.5));
+                let change = velocity(step, self.off[bone].1);
+                self.off[bone] = (log(turn_by(step) * now * turn(pose, bone).conjugate()), change);
             }
             let step = (self.was[0].1 - self.was[1].1) * along;
-            self.off_pelvis = (self.was[0].1 + step - pelvis, step * (per * 0.5));
+            self.off_pelvis = (self.was[0].1 + step - pelvis, velocity(step, self.off_pelvis.1));
             self.is_settled = false;
             self.half = if self.source == FALLEN { SLOW } else { HALF_LIFE };
         } else if !self.is_settled {
@@ -631,6 +701,13 @@ impl Figure {
         self.stretch += (stretch - self.stretch) * (dt * 10.0).min(1.0);
         let stretch = self.stretch;
         let (way, speed) = (velocity.normalize_or(Vec3::ZERO), velocity.length());
+        // An oblique stride or a turn loads the knee across its usual hinge.
+        // Keep the original sagittal and pure strafe fit for those gaits.
+        let cross = (2.0 * way.x * way.z).abs().max(want.turning.abs());
+        let flex = if recorded.is_some() {
+            aero_math::smoothstep(0.1, 0.85, cross) * aero_math::smoothstep(0.15, 0.75, speed)
+                * (1.0 - aero_math::smoothstep(2.1, 3.25, speed))
+        } else { 0.0 };
         let hips = (model[H_THIGH_L].position + model[H_THIGH_R].position) * 0.5;
         // Further than so from the hips a foot doesn't stay behind.
         let reach = (hips.y - model[H_FOOT_L].position.y.min(model[H_FOOT_R].position.y)).max(0.1) * 0.62;
@@ -669,7 +746,19 @@ impl Figure {
                 if foot.held.is_none() {
                     foot.way = own + foot.turned;
                 }
-                let at = foot.held.unwrap_or(free + foot.off);
+                let at = foot.held.unwrap_or_else(|| {
+                    // A contact tag can arrive a tick after the sole reaches
+                    // the floor. Keep a low toe in place through a turning stride,
+                    // but let an airborne one travel until it touches down.
+                    let end = free + foot.off;
+                    let moved = foot.ball - end;
+                    let gap = foot.ball.y - want.at.y - skeleton.bind_model[bones[3]].position.y;
+                    if self.known == 2 && moved.length_squared() < 0.10 * 0.10 {
+                        end + moved * (1.0 - aero_math::smoothstep(0.005, 0.060, gap))
+                    } else {
+                        end
+                    }
+                });
                 let off = Vec3::new(at.x - free.x, 0.0, at.z - free.z);
                 let turned = if point.length() > 0.05 { angle_to(own, foot.way) } else { foot.turned };
                 // Whoever is pushed or turns on the spot has to lift the foot at some point. Who walks does so anyway.
@@ -682,10 +771,27 @@ impl Figure {
                 if !is_near || turned.abs() > (0.55 + speed * 0.5) * most {
                     (foot.held, foot.step) = (None, 1e-3);
                 }
-            } else {
-                foot.held = None;
+            } else if let Some(at) = foot.held.take() {
+                // Ease out of contact. Let the heel roll up while the toe
+                // starts its swing from rest, especially on a turning stride.
+                let delta = at - (free + foot.off);
+                let drift = Vec3::new(delta.x, 0.0, delta.z);
+                if recorded.is_some() && drift.length_squared() < 0.10 * 0.10 {
+                    foot.off += drift * (0.5 - 0.1 * flex);
+                }
             }
             let hop = if foot.step > 0.0 { sin(foot.step * std::f32::consts::PI) * 0.055 } else { 0.0 };
+            // The recording's shoe and this body's shoe need not have the same
+            // depth. Roll from heel to ball without pinning the swinging leg.
+            let mut sole_adjust = 0.0;
+            if want.grounded && recorded.is_some() {
+                let sole = model[[H_SOLE_L, H_SOLE_R][side]].position;
+                let toe_depth = skeleton.bind_model[bones[3]].position.y + MIDDLE;
+                let gap = MIDDLE + sole.y.min(ball.y - toe_depth);
+                // Blend out above the ground, even when a contact tag lingers.
+                let t = ((gap - 0.008) / 0.028).clamp(0.0, 1.0);
+                sole_adjust = -gap.max(-0.08) * (1.0 - t * t * (3.0 - 2.0 * t));
+            }
             let (lift, slope) = want.ground.map_or((0.0, Vec3::Y), |g| g[side]);
             foot.lift += (lift.clamp(-0.4, 0.4) - foot.lift) * soon;
             let slope = facing.conjugate() * slope;
@@ -693,7 +799,7 @@ impl Figure {
             foot.ball = free + foot.off;
             // It turns around its ball.
             let arm = ankle - ball;
-            to[side] = ball + heading_turn(foot.turned) * arm + shift + facing.conjugate() * foot.off + Vec3::Y * (foot.lift + hop);
+            to[side] = ball + heading_turn(foot.turned) * arm + shift + facing.conjugate() * foot.off + Vec3::Y * (foot.lift + hop + sole_adjust);
             is_same &= (to[side] - ankle).length_squared() < 1e-6 && foot.slope.y > 0.9999 && foot.turned.abs() < 1e-3;
         }
         // A step lifts the body at once. What is seen of it rises like a person does.
@@ -703,7 +809,9 @@ impl Figure {
         // The body comes down as far as the lower foot needs it.
         let lower = self.feet[0].lift.min(self.feet[1].lift).min(0.0);
         let mut down = Vec3::Y * (if rise < 0.0 { rise.min(lower) } else { rise + lower } - want.dip - self.sway.sink);
-        if is_same && down.y.abs() < 1e-3 {
+        let unstrained = down.y;
+        // A planted leg must stay on the same IK solution as it settles.
+        if recorded.is_none() && is_same && down.y.abs() < 1e-3 {
             return;
         }
         for (side, [thigh, shin, foot, _]) in LEGS.into_iter().enumerate() {
@@ -712,11 +820,18 @@ impl Figure {
             let was = (model[foot].position - model[thigh].position).length();
             let flat = Vec3::new(to[side].x - hip.x, 0.0, to[side].z - hip.z).length_squared();
             // A leg is never more stretched than recorded, or nearly straight.
-            let most = was.max(long * 0.985);
+            // Leave enough flex for the knee when changing direction. This
+            // lets the hips absorb a long reach without loosening the toe.
+            let most = was.clamp(long * (0.985 - 0.011 * flex), long * (0.992 - 0.001 * flex));
             let high = hip.y - to[side].y;
             if flat + high * high > most * most && flat < most * most {
                 down.y -= (high - (most * most - flat).sqrt()).clamp(0.0, 0.05 + self.feet[side].lift.abs());
             }
+        }
+        // When a trailing leg releases, ease the hips back up just as on
+        // a step. Otherwise a long planted stride can pop them up in one tick.
+        if want.grounded && rise <= 0.0 {
+            self.high += down.y - unstrained;
         }
         pose.py[H_PELVIS] += down.y;
         for (side, bones) in LEGS.iter().enumerate() {
@@ -847,11 +962,30 @@ pub(crate) fn bend(skeleton: &Skeleton, pose: &mut Pose, model: &[Affine], [thig
         return;
     }
     let way = (to - hip).normalize_or(-Vec3::Y);
-    let far = (to - hip).length().clamp((upper - lower).abs() + 1e-3, upper + lower - 1e-4);
+    let mut far = (to - hip).length().max((upper - lower).abs() + 1e-3);
+    let leg = thigh == H_THIGH_L || thigh == H_THIGH_R;
+    let reach = upper + lower;
+    // Ease the last centimetre of extension. At a hard clamp the knee can
+    // jump several centimetres when the ankle moves only a few millimetres.
+    let soft = reach * 0.010;
+    if leg && far > reach - soft {
+        far = reach - soft * exp(-(far - (reach - soft)) / soft);
+    }
+    far = far.min(reach - 1e-4);
     // Which way the knee points. A straight leg doesn't say, so the shin's front does.
     let before = (ankle - hip).normalize_or(-Vec3::Y);
     let front = model[shin].rotation * -Vec3::Z;
-    let side = (knee - hip) - before * (knee - hip).dot(before) + front * 0.02;
+    let mut side = (knee - hip) - before * (knee - hip).dot(before);
+    if leg {
+        // Near full extension a few millimetres of mocap noise can reverse
+        // the bend plane. Keep it in the forward half of the knee's hinge.
+        let axis = (model[thigh].rotation * Vec3::X + model[shin].rotation * Vec3::X)
+            .normalize_or(Vec3::X);
+        let forward = axis.cross(before).normalize_or(front);
+        side += forward * (0.045 - side.dot(forward)).max(0.0);
+    } else {
+        side += front * 0.02;
+    }
     let side = (heading_turn(aside * 0.5) * (Quat::from_to(before, way) * side) + pole).normalize_or(-Vec3::Z);
     let side = (side - way * side.dot(way)).normalize_or(-Vec3::Z);
     let along = (upper * upper - lower * lower + far * far) / (2.0 * far);

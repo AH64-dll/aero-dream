@@ -487,3 +487,45 @@ fn who_is_far_away_sees_own_steps_at_once() {
     let last = seen.last().unwrap();
     assert!(last.0.distance(last.1) < 1e-3 && last.1.distance(from) > step * 40.0, "{last:?}");
 }
+
+#[test]
+fn film_rate_format_and_json_are_explicit() {
+    use aero_live::{Engine,Reply};
+    let mut g = game("film-config");
+    for bad in ["fps=0","fps=61","format=mpeg","format=mp4 format=png","fps=30 fps=24"] {
+        assert!(say(&mut g,&format!("film 1s {bad}")).contains("ERROR"));
+    }
+    let ok = |r| matches!(r,Some(Reply::Later(_)));
+    assert!(ok(g.command("ann","film",&["4.5s".into(),"fps=24".into(),"format=mp4".into(),"720x720".into()])));
+    let strip = g.shots.pop().unwrap().strip.unwrap();
+    assert!(strip.is_film && strip.mp4);
+    assert_eq!((strip.ticks,strip.count),(270,108));
+    assert!(ok(g.command("ann","film",&["4.5s".into()])));
+    let strip = g.shots.pop().unwrap().strip.unwrap();
+    assert_eq!(strip.count,135);
+    assert!(!strip.mp4);
+    assert!(ok(g.command("ann","shot",&["json=true".into()])));
+    assert!(g.shots.pop().unwrap().json);
+}
+
+#[test]
+fn schema_capture_check_and_fresh_restart() {
+    let path = std::env::temp_dir().join(format!("aero-game-inspect-{}",std::process::id()));
+    let mut g = Game::new(Folder::new(&path,false).unwrap(), Pool::new(1)).unwrap();
+    g.start=path.join("start.aero");
+    std::fs::write(&g.start,"add base place").unwrap();
+    let info = say(&mut g, "schema");
+    assert!(aero_codec::parse_json(&info,16).is_ok(), "schema truncated");
+    assert!(say(&mut g,"schema place").contains("position"));
+    assert!(say(&mut g,"check-shot film 4.5s 840x840 fps=24").contains("108 frame"));
+    assert!(say(&mut g,"check-shot film 1s 3841x720").contains("ERROR"));
+    assert!(g.shots.is_empty());
+    let mut desk=aero_live::Desk::new();
+    desk.take(1,"author",aero_live::Role::Builder,"add marsh place; restart; get marsh.place.position");
+    let a=desk.work(&mut g);
+    assert!(!a[0].1.contains("ERROR") && g.world.lookup("marsh").is_some(),"{a:?}");
+    desk.take(2,"author",aero_live::Role::Builder,"restart fresh");
+    let b=desk.work(&mut g);
+    assert!(!b[0].1.contains("ERROR") && g.world.lookup("marsh").is_none(),"{b:?}");
+    std::fs::remove_dir_all(path).unwrap();
+}

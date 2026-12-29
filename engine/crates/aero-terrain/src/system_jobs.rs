@@ -107,7 +107,7 @@ pub(crate) fn heights_of(ground: &Terrain, key: GroundKey, edits: &[TerrainEdit]
     SolidSquare { key, stamp: stamp_of(&tile), tile: Arc::new(tile) }
 }
 
-fn based(ground: &Terrain, key: GroundKey, pool: &Pool) -> TerrainTile {
+pub(crate) fn based(ground: &Terrain, key: GroundKey, pool: &Pool) -> TerrainTile {
     TerrainTile::generate_kind(
         key.x, key.z, ground.size as usize, cell(ground, key.level),
         MARGIN, TerrainKind::from_u32(ground.kind), ground.height, ground.seed, pool,

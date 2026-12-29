@@ -457,7 +457,7 @@ impl Kept {
             let source = source_of(scene, item.material, shape, part.own);
             let material = self.material(r, scene, source);
             let (i, mesh) = (first + k as u32, form.first_mesh + k as u32);
-            let new = Instance { rows, before, mesh, material, entity: entity.index, size: size_of(&at), flags: if item.is_still { STILL } else { 0 }, sway: self.materials.all[material as usize].sway };
+            let new = Instance { rows, before, mesh, material, entity: entity.index, size: size_of(&at), flags: (self.materials.all[material as usize].flags & crate::data::PROFILE) | if item.is_still { STILL } else { 0 }, sway: self.materials.all[material as usize].sway };
             let ray = ray_instance(self.structures[mesh as usize], &rows, i, &self.materials.all[material as usize]);
             if old.is_some() {
                 (self.instances.all[i as usize], self.owners[i as usize], self.rays.all[i as usize]) = (new, entity, ray);
@@ -518,7 +518,7 @@ impl Kept {
             let material = self.material(r, scene, source_of(scene, item.material, shape, part.own));
             let i = first + k;
             let instance = &mut self.instances.all[i];
-            (instance.material, instance.flags) = (material, if item.is_still { STILL } else { 0 });
+            (instance.material, instance.flags) = (material, (self.materials.all[material as usize].flags & crate::data::PROFILE) | if item.is_still { STILL } else { 0 });
             instance.sway = self.materials.all[material as usize].sway;
             self.instances.dirty.push(i as u32);
             self.see_through(i);

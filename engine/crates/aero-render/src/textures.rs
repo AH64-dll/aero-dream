@@ -369,9 +369,20 @@ impl Textures {
         }
 
         if waits {
-            // Offline/screenshot path: resolve requested mips synchronously in one call.
+            // The feedback ring describes a previous camera. For a synchronous
+            // picture, start with the materials used by this scene and refresh
+            // their requests every substep (each streamer update advances time).
+            let mut wanted: Vec<_> = self.known.values()
+                .filter(|k| k.seen == self.frame.wrapping_sub(1) as u32)
+                .filter_map(|k| k.handle).collect();
+            wanted.sort_unstable_by_key(|h| h.0);
+            let mut remaining = MOST_NEW_BYTES;
             for _ in 0..12 {
-                let step = self.streamer.update(64, usize::MAX);
+                for &h in &wanted {
+                    self.streamer.request(h, 0, 1.0);
+                }
+                let step = self.streamer.update(64, remaining);
+                remaining = remaining.saturating_sub(step.uploads.iter().map(|u| u.bytes.len()).sum::<usize>());
                 if step.uploads.is_empty() && step.evictions.is_empty() {
                     break;
                 }
@@ -384,6 +395,9 @@ impl Textures {
                     if let Some(path) = self.by_handle.get(&up.handle.0).cloned() {
                         self.rebuild_image(c, &path, up.mip, Some(up.bytes), false)?;
                     }
+                }
+                if remaining == 0 {
+                    break;
                 }
             }
         } else {
@@ -635,10 +649,18 @@ mod tests {
 
     #[test]
     fn engine_color_pictures_keep_consistent_mean_across_mips() {
-        let roots = [
-            PathBuf::from("../../fixtures/scenes/hills/.aero/cache/pa"),
-            PathBuf::from("../../fixtures/scenes/hills/.aero/cache/la"),
-        ];
+        // Exercise the real production cookers on a clean checkout. The old
+        // test depended on someone having played Hills on this machine.
+        let dir = std::env::temp_dir().join(format!("aero-mip-check-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&dir).unwrap();
+        let cache = aero_assets::DiskCache::new(&dir);
+        let pool = aero_jobs::Pool::new(2);
+        for (_,recipe,_) in aero_assets::paint_tex::DEFAULT_GROUND_RECIPES {
+            aero_assets::cook_painted_material(recipe,aero_assets::paint_tex::DEFAULT_PAINT_SIZE,&cache,&pool).unwrap();
+        }
+        crate::plant_atlas::ensure_plant_atlases(&dir).unwrap();
+        let roots = [dir.join("pa"),dir.join("la")];
         let mut checked = 0usize;
         for root in roots {
             let Ok(entries) = std::fs::read_dir(&root) else { continue };
@@ -669,6 +691,7 @@ mod tests {
                 checked += 1;
             }
         }
-        assert!(checked >= 9, "expected cached engine pictures to check, found {checked}");
+        assert!(checked >= 10, "expected eight ground looks and two plant atlases, found {checked}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

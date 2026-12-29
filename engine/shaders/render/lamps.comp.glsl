@@ -1,5 +1,5 @@
 #version 460
-// Whether the sun reaches each pixel, and which part of the lamps' light: one ray to one lamp, chosen by how much it matters. What it finds
+// Whether the sun reaches each pixel, and which part of the lamps' light: sample the strongest source separately. What it finds
 // and what would come without shadows go through the same filters, so that places without shadows have no noise.
 #include "render/frame.glsl"
 #include "render/bsdf.glsl"
@@ -18,10 +18,10 @@ Coming coming(Frame f, vec3 at, vec3 n, float off, vec3 way, float reach, bool i
 // How much of each gets there. There is one place in this program where a ray is followed, for all of its reasons: how thick
 // something is, whether something is in the way, and whether glass is. With a place for each, all of them took twice as long.
 const uint LOOKS = 0u, SOLIDS = 1u, PANES = 2u;
-void follow(Frame f, inout Coming all[2], float off, uint own, float waxy) {
-    for (uint step = 0u; step < 6u; step++) {
+void follow(Frame f, inout Coming all[3], float off, uint own, float waxy) {
+    for (uint step = 0u; step < 9u; step++) {
         uint i = step / 3u, why = step % 3u;
-        if (all[i].part <= 0.0 || (why == LOOKS && !all[i].looks) || (why == PANES && (f.flags & GLASS) == 0u)) continue;
+        if (all[i].reach <= 0.0 || all[i].part <= 0.0 || (why == LOOKS && !all[i].looks) || (why == PANES && (f.flags & GLASS) == 0u)) continue;
         rayQueryEXT ray;
         uint flags = why == LOOKS ? gl_RayFlagsNoneEXT : why == SOLIDS ? gl_RayFlagsTerminateOnFirstHitEXT : gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT;
         rayQueryInitializeEXT(ray, accelerationStructureEXT(f.rays), flags, why == PANES ? 2u : SOLID, all[i].from, 0.0, all[i].way, all[i].reach);
@@ -41,6 +41,22 @@ void follow(Frame f, inout Coming all[2], float off, uint own, float waxy) {
             all[i].part *= why == SOLIDS ? 0.0 : 0.72;
         }
     }
+}
+
+Coming sampleLamp(Frame f, Light light, vec3 at, vec3 from, vec3 n, float off, float waxy, vec2 even, uint own) {
+    // Some point of the lamp, so that shadows get softer with distance.
+    vec3 to = light.position - from;
+    if (dot(to,to)<1e-10) return Coming(from, n, 0.0, 1.0, false);
+    vec3 l = normalize(to), a, b;
+    sides(l, a, b);
+    float turn = even.x * 2.0 * PI, r = sqrt(even.y) * light.size;
+    to += (a * cos(turn) + b * sin(turn)) * r;
+    float far = length(to);
+    // Things right at the lamp, like its own bulb, don't hide it.
+    float reach = far - max(light.size * 1.5, 0.08);
+    bool is_far_side = dot(n, l) <= 0.0 && waxy > 0.0;
+    if (reach <= 0.0 && !is_far_side) return Coming(from, n, 0.0, 1.0, false);
+    return coming(f, at, n, off, to / far, max(reach, 0.0), is_far_side, own);
 }
 
 layout(local_size_x = 8, local_size_y = 8) in;
@@ -68,7 +84,7 @@ void main() {
         float off = texelFetch(textures[f.motion], pixel, 0).z;
         uint own = texelFetch(texture_ids[f.visible], pixel, 0).x - 1u;
         vec3 from = at + n * off;
-        Coming none = Coming(at, n, 0.0, 0.0, false), all[2] = Coming[2](none, none);
+        Coming none = Coming(at, n, 0.0, 0.0, false), all[3] = Coming[3](none, none, none);
         // Each pixel goes evenly over the face of a lamp or the sun, and its neighbours start elsewhere.
         vec2 even = fract(vec2(dither(uvec2(pixel), 0u), dither(uvec2(pixel.yx) + 71u, 0u)) + float(f.number & 4095u) * vec2(0.7548776662, 0.5698402910));
         float waxy = rich_at(f, pixel).waxy;
@@ -84,6 +100,12 @@ void main() {
         float sum = 0.0, weight = 0.0;
         vec3 power = vec3(0);
         uint chosen = 0u;
+        // Reserve one sample for the strongest light at this point. A bright
+        // outdoor source hidden by a roof must not starve an indoor light.
+        // Each displaced candidate enters the remaining reservoir exactly once.
+        uint primary = 0u;
+        float strongest = 0.0;
+        vec3 direct = vec3(0);
         for (uint i = 0u; i < near.y; i++) {
             uint number = f.cells.list.at[near.x + i];
             vec3 l;
@@ -91,27 +113,28 @@ void main() {
             vec3 one = lamp_at(f.lights.at[number], at, l, far) * ((waxy > 0.0 ? taken(dot(n, l), waxy) : max(dot(n, l), 0.0)) + 0.02);
             float w = luminance(one);
             if (w <= 0.0) continue;
+            if (w > strongest) {
+                float prior = strongest;
+                vec3 old = direct;
+                uint previous = primary;
+                strongest = w; direct = one; primary = number;
+                if (prior == 0.0) continue;
+                w = prior; one = old; number = previous;
+            }
             sum += w;
             if (chance(seed) * sum < w) { chosen = number; weight = w; power = one; }
         }
+        if (strongest > 0.0) {
+            all[2] = sampleLamp(f, f.lights.at[primary], at, from, n, off, waxy, even, own);
+        }
         if (weight > 0.0) {
             whole = power * (sum / weight);
-            Light light = f.lights.at[chosen];
-            // Some point of the lamp, so that shadows get softer with distance.
-            vec3 to = light.position - from, l = normalize(to), a, b;
-            sides(l, a, b);
-            float turn = even.x * 2.0 * PI, r = sqrt(even.y) * light.size;
-            to += (a * cos(turn) + b * sin(turn)) * r;
-            float far = length(to);
-            // Things right at the lamp, like its own bulb, don't hide it.
-            float reach = far - max(light.size * 1.5, 0.08);
-            bool is_far_side = dot(n, l) <= 0.0 && waxy > 0.0;
-            if (reach > 0.0 || is_far_side) all[1] = coming(f, at, n, off, to / far, max(reach, 0.0), is_far_side, own);
-            else came = whole;
+            all[1] = sampleLamp(f, f.lights.at[chosen], at, from, n, off, waxy, even.yx, own);
         }
         follow(f, all, off, own, waxy);
         sun = all[0].part;
-        came += whole * all[1].part;
+        came += whole * all[1].part + direct * all[2].part;
+        whole += direct;
     }
     // The distance goes along, to tell later whether a pixel shows the same thing.
     float far = depth > 0.0 ? 1.0 / depth : 0.0;

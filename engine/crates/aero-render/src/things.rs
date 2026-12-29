@@ -223,6 +223,7 @@ struct Key {
     own: u32,
     tint: [u32; 4],
     glow: u32,
+    profile: u32,
     is_floor: bool,
 }
 
@@ -348,6 +349,7 @@ impl Things {
                 own: if has_own { *index } else { NOBODY },
                 tint: model.tint.to_array().map(f32::to_bits),
                 glow: model.glow.to_bits(),
+                profile: model.profile,
                 is_floor: self.shapes[shape as usize] == "plane",
             };
             if named != 0 && !self.names.contains_key(&named) {
@@ -515,7 +517,7 @@ impl Things {
                 waxy: m.waxy,
                 repeat: m.repeat,
                 cutoff: 0.5,
-                flags: if key.is_floor && own.is_none() { GRID } else { 0 } | if t[3] < 0.999 { THIN } else { 0 } | if m.look.0 != 0 && plain.is_none() { METRIC } else { 0 },
+                flags: (key.profile << 8) | if key.is_floor && own.is_none() { GRID } else { 0 } | if t[3] < 0.999 { THIN } else { 0 } | if m.look.0 != 0 && plain.is_none() { METRIC } else { 0 },
                 ..Default::default()
             };
             let tint = own.is_none().then(|| Vec3::new(light(t[0]), light(t[1]), light(t[2])).extend(t[3]));

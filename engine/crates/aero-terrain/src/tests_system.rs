@@ -337,3 +337,28 @@ fn ground_is_solid_at_once_and_stays_the_same_when_workers_finish() {
     assert_eq!(system.whole_squares(), early.len());
     assert_eq!(early, system.solid().map(|s| (s.key, s.stamp)).collect::<Vec<_>>());
 }
+
+#[test]
+fn survey_reads_edits_preserves_order_and_leaves_distant_tiles_unloaded() {
+    let (mut w, mut system, pool) = (world(), TerrainSystem::new(), Pool::new(2));
+    let ground = w.find("ground").unwrap();
+    w.set(ground, Terrain::NAME, "kind", &Value::U32(5)).unwrap();
+    step(&mut system, &mut w, &pool);
+    system.finish_waiting();
+    let initial = (system.version(), system.whole_squares());
+    let request = "ground sample 10,10 -1200,300 10,10";
+    let Said::Words(base) = say(&mut system, &mut w, request).unwrap() else { panic!() };
+    assert_eq!(base.matches(r#""height_m":0"#).count(), 3, "{base}");
+    assert_eq!(base.matches(r#""normal":[0,1,0]"#).count(), 3, "{base}");
+    assert_eq!((system.version(), system.whole_squares()), initial);
+    let edit = run_edit(&mut system, &mut w, "ground raise 10,10 6 9");
+    let Said::Words(changed) = say(&mut system, &mut w, request).unwrap() else { panic!() };
+    assert_eq!(changed.matches(r#""height_m":9"#).count(), 2, "{changed}");
+    assert!(changed.find(r#""x_m":10"#).unwrap() < changed.find(r#""x_m":-1200"#).unwrap());
+    w.despawn(edit);
+    let Said::Words(restored) = say(&mut system, &mut w, request).unwrap() else { panic!() };
+    assert_eq!(base, restored);
+    for bad in ["ground sample", "ground sample 0,0 1,nan", "ground sample 1,2,3"] {
+        assert!(say(&mut system, &mut w, bad).is_err());
+    }
+}

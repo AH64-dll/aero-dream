@@ -19,7 +19,7 @@ pub const VERBS: [(&str, &str, &str); 22] = [
     ("rename", "rename OLD NEW", ""),
     ("undo", "undo", "your last edit"),
     ("keep", "keep", "writes everybody's edits into start.aero, so that they are there next time"),
-    ("restart", "restart", "the first world again, with the edits so far"),
+    ("restart", "restart [fresh]", "the first world again, with the edits so far. fresh discards your own unkept changes"),
     ("try", "try 2s { EDITS }", "on a copy: shows only what they would change"),
     ("claim", "claim NAME..", "others can't edit these. unclaim gives them back"),
     ("unclaim", "unclaim [NAME]..", ""),

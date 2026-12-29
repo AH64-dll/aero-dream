@@ -317,6 +317,21 @@ vec3 without_head(Frame f, Instance instance, Mesh mesh, uint corner, vec3 at) {
 }
 
 vec3 in_wind(Frame f, Instance instance, vec3 at, vec2 uv, float time) {
+    // A grass model defines its root and tip weights in UV.x. The same
+    // displacement is used for current vertices and their motion vectors.
+    if (((instance.flags >> 8u) & 255u) == 1u) {
+        float speedGrass = min(length(f.wind.xz),20.0);
+        if (speedGrass < 0.001) return at;
+        vec2 direction = f.wind.xz/speedGrass;
+        float flexible = clamp(uv.x,0.0,1.0);
+        vec2 across = vec2(-direction.y,direction.x);
+        float along = dot(at.xz,direction), side = dot(at.xz,across);
+        float gustGrass = sin(along*2.82+side*0.61-time*(1.12+0.51*speedGrass));
+        float rustle = sin(along*5.67-side*4.1-time*(2.67+0.71*speedGrass));
+        float bend = flexible*flexible*(0.023*speedGrass/(1.5+speedGrass));
+        vec2 travel = bend*(direction*(0.60+gustGrass*0.83+rustle*.22)+across*.28*rustle);
+        return at+vec3(travel.x,-8.0*dot(travel,travel),travel.y);
+    }
     if (instance.sway == 0.0) return at;
     float speed = min(length(f.wind.xz), 20.0);
     if (speed < 0.05) return at;

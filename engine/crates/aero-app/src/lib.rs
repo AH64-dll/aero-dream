@@ -1,9 +1,11 @@
 //! A whole game program: window, pictures, a person's hands, the live link, and a new start after a crash.
 mod agile;
+mod benchmark;
 mod anim_blend;
 mod anim_rig;
 mod animation;
 mod broken_looks;
+mod film;
 mod ground;
 mod habits;
 mod hands;

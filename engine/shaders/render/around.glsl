@@ -91,7 +91,7 @@ Around around_one(Frame f, uint grid, uint i, vec3 at, vec3 n, vec3 lifted, bool
     ivec3 base = ivec3(floor(where)), step = ivec3(i & 1u, (i >> 1) & 1u, (i >> 2) & 1u), cell = base + step;
     vec3 share = where - vec3(base);
     uint number = probe_number(grid, cell);
-    if (asks) f.wanted.at[number] = f.number;
+    if (asks) atomicExchange(f.wanted.at[number], f.number);
     Probe p = f.probes.at[number];
     if (p.key != probe_key(cell) || (p.place >> 24) == 0u || (p.place >> 24) == 255u) return Around(vec4(0), vec4(0), vec4(0), 0.0);
     vec3 from = probe_place(grid, cell, p.place), three = mix(1.0 - share, share, vec3(step));

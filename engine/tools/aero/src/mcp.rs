@@ -7,6 +7,7 @@ use std::io::{BufRead, Write};
 const ABOUT: &str = "\
 Builds and plays games in the Aero engine while they run. `do` holds commands, separated by ; or newlines.
 Begin: new FOLDER, open [FOLDER] [window]. World: ls, set crate*.model.tint=1,0,0,1, add lamp place position=0,3,0 light power=200, del, copy, undo, try 2s { EDITS }.
+Use schema COMPONENT for machine-readable fields, schema entity NAME for spelling. Render named shots with review --list, review VIEW or review VIEW --json. Use review VIEW --repeat=3 --json for full-resolution error maps. The project stores views.json. Use survey X,Z ... for terrain or survey --rays=TOP,BOTTOM X,Z ... for collision support. Use environment to plan geometry in environment.json and environment --apply to publish.\n\
 Look: look [CAMERA] in words, shot [WIDTH] [names] as a picture. Play as a person: play forward 2s, look left 30, jump, until see door.
 Code: edit FOLDER/code/lib.rs with your own tools, then: code. Files: import FILE. Keep the world: keep.
 Details only when needed: help, help code, help COMMAND, help COMPONENT.

@@ -2,6 +2,31 @@ use crate::*;
 use aero_math::{Affine, Vec3};
 
 #[test]
+fn jump_gathers_the_trailing_leg_and_opens_for_landing() {
+    let (skel, _) = humanoid_skeleton();
+    let mut pose = skel.rest_soa.clone();
+    let mut model = vec![Affine::IDENTITY; skel.joint_count()];
+    for (phase, lead, trail) in [(0.25, H_FOOT_L, H_FOOT_R), (0.75, H_FOOT_R, H_FOOT_L)] {
+        let mut feet = |climb: f32| {
+            let g = HumanoidGait {
+                forward_speed: 4.5, walk_speed: 1.6, run_speed: 4.5, phase,
+                grounded: false, climb, air_time: (4.5 - climb) / 9.81, ..Default::default()
+            };
+            evaluate_humanoid(&skel, &g, &mut pose);
+            skel.compute_model(&pose, &mut model);
+            (model[lead].position, model[trail].position)
+        };
+        let up = feet(4.5);
+        let apex = feet(0.0);
+        let down = feet(-4.5);
+        assert!(apex.1.z < up.1.z - 0.10);
+        assert!(apex.1.y > down.1.y + 0.06);
+        assert!(apex.0.y > down.0.y + 0.15);
+        assert!(down.0.z < down.1.z);
+    }
+}
+
+#[test]
 fn humanoid_walk_arms_down_knees_bend_back() {
     let (skel, anchors) = humanoid_skeleton();
     let mut pose = Pose::new(skel.joint_count(), 0);

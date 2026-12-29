@@ -287,13 +287,15 @@ pub fn blink_amount(time: f32, seed: u32) -> f32 {
     let period = 3.2 + ((seed.wrapping_mul(1103515245) & 0xFF) as f32 / 255.0) * 1.8;
     let offset = ((seed.wrapping_mul(2654435761) & 0xFFFF) as f32 / 65536.0) * period;
     let t = time + offset;
-    let cyc = t - (t / period).floor() * period;
-    let dur = 0.16;
-    if cyc >= dur {
-        return 0.0;
-    }
-    let u = cyc / dur;
-    if u < 0.38 { u / 0.38 } else { 1.0 - (u - 0.38) / 0.62 }
+    let cycle = (t / period).floor();
+    // Vary the interval without keeping a random generator in every saved game.
+    let hash = (cycle as i32 as u32 ^ seed).wrapping_mul(2654435761);
+    let start = 0.15 + (hash >> 16) as f32 * (1.2 / 65536.0);
+    let elapsed = t - cycle * period - start;
+    if !(0.0..0.19).contains(&elapsed) { return 0.0; }
+    // A fast close, one tick fully shut even at 30 Hz, a slower opening.
+    let u = (elapsed / 0.055).min((0.19 - elapsed) / 0.10).min(1.0);
+    u * u * (3.0 - 2.0 * u)
 }
 
 /// How firmly the hands are closed, each from 0 to 1.
@@ -510,7 +512,7 @@ pub fn evaluate_humanoid(skel: &Skeleton, g: &HumanoidGait, out: &mut Pose) {
     // Face life: blinking eyelids, eye gaze, speaking jaw (disabled beyond 25 m).
     if g.life_enabled {
         let blink = blink_amount(g.time, g.entity_seed);
-        let lid_x = -blink * 0.90;
+        let lid_x = -blink * 1.02;
         set_rot(out, H_EYELID_L, Quat::from_axis_angle(Vec3::X, lid_x));
         set_rot(out, H_EYELID_R, Quat::from_axis_angle(Vec3::X, lid_x));
 
@@ -543,7 +545,10 @@ pub fn evaluate_humanoid(skel: &Skeleton, g: &HumanoidGait, out: &mut Pose) {
 /// Somebody in the air: pushes off with one leg, draws both up, and reaches for the ground. The phase of the walk, which
 /// rests meanwhile, says with which leg.
 fn fly(g: &HumanoidGait, out: &mut Pose) {
-    let (rise, fall) = ((g.climb / 3.5).clamp(0.0, 1.0), (-g.climb / 4.5).clamp(0.0, 1.0));
+    // Follow vertical velocity so short hops and long falls share the same
+    // arc. Begin reaching down before the apex, as the last push wears off.
+    let rise = aero_math::smoothstep(0.0, 4.5, g.climb);
+    let fall = aero_math::smoothstep(-0.65, 4.3, -g.climb);
     let tuck = 1.0 - rise - fall;
     let run = (g.forward_speed / 4.0).clamp(-0.5, 1.0);
     let mix = |up: f32, top: f32, down: f32| up * rise + top * tuck + down * fall;
@@ -552,9 +557,11 @@ fn fly(g: &HumanoidGait, out: &mut Pose) {
     let wave = sin(g.time * 7.0 + g.entity_seed as f32) * long;
     let is_left = g.phase < 0.5;
     let turn_x = |angle: f32| Quat::from_axis_angle(Vec3::X, angle);
-    let lead = (mix(0.85 + 0.35 * run, 0.80 + 0.2 * run, 0.35 + 0.30 * run) + wave * 0.15, mix(1.25, 1.15, 0.45));
-    let trail = (mix(-0.20 - 0.40 * run, 0.15 - 0.45 * run, 0.12 - 0.15 * run) - wave * 0.15, mix(0.30, 0.85, 0.50));
-    let foot = [mix(-0.15, -0.10, 0.10), mix(-0.55, -0.40, -0.05)];
+    // Drive one knee, then let the trailing heel come up underneath the
+    // hips. The leading shin opens as the arms spread for the landing.
+    let lead = (mix(0.76 + 0.28 * run, 1.04 + 0.24 * run, 0.32 + 0.21 * run) + wave * 0.15, mix(1.20, 1.46, 0.43));
+    let trail = (mix(-0.20 - 0.40 * run, 0.46 - 0.24 * run, 0.14 - 0.14 * run) - wave * 0.15, mix(0.32, 1.20, 0.54));
+    let foot = [mix(-0.20, -0.08, 0.06), mix(-0.55, -0.32, -0.06)];
     let (left, right) = if is_left { ((lead, foot[0]), (trail, foot[1])) } else { ((trail, foot[1]), (lead, foot[0])) };
     for ([thigh, shin, ankle], ((hip, knee), foot), out_by) in [([H_THIGH_L, H_SHIN_L, H_FOOT_L], left, -0.06), ([H_THIGH_R, H_SHIN_R, H_FOOT_R], right, 0.06)] {
         set_rot(out, thigh, turn_x(hip) * Quat::from_axis_angle(Vec3::Z, out_by));
@@ -567,12 +574,14 @@ fn fly(g: &HumanoidGait, out: &mut Pose) {
     set_rot(out, H_TORSO, quat_yxz(twist * 1.6, lean, 0.0));
     set_rot(out, H_HEAD, quat_yxz(-twist, -lean * 0.6 - fall * 0.22, 0.0));
     // The arm across from the leading leg goes along with it.
-    let (across, beside) = (mix(1.0, 0.75, 0.45), mix(-0.55, -0.1, 0.25));
+    // The arms reverse a little earlier than the legs for balance.
+    let swing = aero_math::smoothstep(-3.0, 3.5, -g.climb);
+    let (across, beside) = (1.04 - swing * 0.94, -0.70 + swing * 1.12);
     let (arm_l, arm_r) = if is_left { (beside, across) } else { (across, beside) };
     let side = mix(0.28, 0.50, 0.85) + long * 0.35;
     set_rot(out, H_UPPER_ARM_L, arm_rot_apose(false, arm_l + wave * 0.4, side));
     set_rot(out, H_UPPER_ARM_R, arm_rot_apose(true, arm_r - wave * 0.4, side));
-    let elbow = mix(1.15, 0.95, 0.60);
+    let elbow = mix(1.20, 0.88, 0.55);
     set_rot(out, H_FOREARM_L, elbow_rot_apose(false, elbow));
     set_rot(out, H_FOREARM_R, elbow_rot_apose(true, elbow));
 }

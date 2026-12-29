@@ -19,9 +19,11 @@ pub struct Show {
     screen: Option<Swapchain>,
     pub gpu: Gpu,
     pub window: Option<Window>,
-    pixels: Pixels,
-    size: [u32; 2],
+    pub(crate) pixels: Pixels,
+    pub(crate) size: [u32; 2],
     shots: u32,
+    review_base: Option<std::path::PathBuf>,
+    pub(crate) shader_hash: String,
     /// Troubles that the log has.
     reported: Vec<String>,
     /// The state of the world that `scene` has.
@@ -89,6 +91,10 @@ impl Show {
             pixels: Pixels::new(setup.scale, setup.spare),
             size,
             shots: 0,
+            review_base: std::env::var_os("AERO_REVIEW_BASE").map(Into::into),
+            shader_hash: if setup.benchmark.is_some() || std::env::var_os("AERO_REVIEW_BASE").is_some() {
+                aero_assets::shader_tree::hash(&setup.shaders)?
+            } else { String::new() },
             reported: Vec::new(),
             known: 0,
             scene_cost: 0.0,
@@ -228,7 +234,7 @@ impl Show {
         }
     }
 
-    fn height(&self, shot: &Shot) -> u32 {
+    pub(crate) fn height(&self, shot: &Shot) -> u32 {
         shot.height.unwrap_or_else(|| (shot.width * self.size[1] / self.size[0]).clamp(64, 4096))
     }
 
@@ -260,6 +266,13 @@ impl Show {
 
     /// Writes a picture to a file and says where it is.
     pub fn shoot(&mut self, game: &Game, shot: &Shot, folder: &std::path::Path, ui: &crate::interface::SharedUi) -> Result<String> {
+        if let Some(base) = &self.review_base {
+            let set = aero_assets::shader_tree::resolve(game.start.parent().ok_or("missing project folder")?,base)?;
+            if set.digest != self.shader_hash || !self.renderer.book.trouble.is_empty() {
+                self.renderer.book.select(&mut self.gpu, &set.root)?;
+                self.shader_hash = set.digest;
+            }
+        }
         let from = if shot.from.is_empty() { None } else { Some(game.world.find(&shot.from)?) };
         let height = self.height(shot);
         let (eye, before) = (self.scene.eye(from, 1.0), self.scene.eye(from, 0.0));
@@ -294,6 +307,20 @@ impl Show {
         // With slashes on every system, so that agents and shells take it as it is.
         let path = path.display().to_string();
         let path = if cfg!(windows) { path.replace('\\', "/") } else { path };
+        if shot.json {
+            use aero_codec::JsonValue as Json;
+            let warnings = self.renderer.troubles.iter().map(|v| Json::String(v.to_string())).collect();
+            return Ok(aero_codec::write_json(&Json::Object(vec![
+                ("path".into(), Json::String(path)),
+                ("tick".into(), Json::Number(game.world.tick as f64)),
+                ("camera".into(), Json::String(shot.from.clone())),
+                ("width".into(), Json::Number(picture.width as f64)),
+                ("height".into(), Json::Number(picture.height as f64)),
+                ("gpu".into(), Json::String(self.gpu.name.to_string())),
+                ("shader_sha256".into(), if self.shader_hash.is_empty() {Json::Null} else {Json::String(self.shader_hash.clone())}),
+                ("warnings".into(), Json::Array(warnings)),
+            ]), false));
+        }
         let mut said = format!("{path} {}x{height}", shot.width);
         for trouble in self.renderer.troubles.iter().take(4) {
             said += &format!("\nnot shown as asked: {trouble}");
@@ -309,6 +336,8 @@ impl Show {
             self.reported.push(new.clone());
             return Some(format!("ERROR loading asset: {new}"));
         }
+        // Isolated sessions reload synchronously at the next shot.
+        if self.review_base.is_some() { return None; }
         self.renderer.book.refresh(&mut self.gpu)
     }
 

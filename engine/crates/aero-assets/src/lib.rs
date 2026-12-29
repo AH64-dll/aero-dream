@@ -56,6 +56,7 @@
 //!     let _r8 = font.page_r8(page); // upload dirty R8 page to GPU
 //! }
 //! ```
+pub mod shader_tree;
 pub mod amod;
 pub mod amod_build;
 mod amod_clip;

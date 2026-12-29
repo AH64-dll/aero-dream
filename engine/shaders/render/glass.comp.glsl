@@ -37,12 +37,18 @@ void main() {
     vec4 normal_rough = texelFetch(textures[f.normal], pixel, 0);
     vec3 n = normal_rough.xyz, seen, tint = sqrt(m.color.rgb);
     float nv = max(-dot(way, n), 0.0), keeps = 1.0 - (0.04 + 0.96 * pow(1.0 - nv, 5.0));
+    uint glassType = (m.flags >> 8u) & 255u;
+    bool sheet = glassType == 7u;
+    bool acrylic = glassType == 6u;
+    // Thin walls have nearly parallel faces. A ray emerges in its incident
+    // direction. A water-filled acrylic volume has a lower ratio than solid glass.
+    float ratio = acrylic ? 1.335 : BENDS;
     vec3 first_way = way;
 #ifdef RAYS
     uint seed = stir(uint(pixel.x) + uint(pixel.y) * 8192u) ^ stir(f.number * 9781u + 23u);
     float off = 0.001 + 0.0005 * far;
     vec3 from = at - n * off, take = tint;
-    way = refract(way, n, 1.0 / BENDS);
+    if (!sheet) way = refract(way, n, 1.0 / ratio);
     if (normal_rough.w > 0.08) {
         // Frosted glass spreads what comes through.
         vec3 a, b;
@@ -53,7 +59,7 @@ void main() {
         way = normalize(way + (a * cos(turn) + b * sin(turn)) * r);
     }
     vec3 added = vec3(0);
-    bool inside = true, is_met = false;
+    bool inside = !sheet, is_met = false;
     Found p;
     for (int i = 0; i < 8; i++) {
         Hit hit;
@@ -70,7 +76,14 @@ void main() {
         // A sheet without a back never lets go of the light, so whatever else comes first ends the inside too.
         if (inside && !same) { inside = false; way = first_way; }
         if (other.clear <= 0.0) break;
+        if (((other.flags >> 8u) & 255u) == 7u) {
+            take *= sqrt(other.color.rgb) * other.clear;
+            from = p.at + way * off;
+            inside = false;
+            continue;
+        }
         take *= sqrt(p.color);
+        ratio = ((other.flags >> 8u) & 255u) == 6u ? 1.335 : BENDS;
         // Its normal looks to where the light comes from.
         vec3 on = refract(way, p.normal, inside ? BENDS : 1.0 / BENDS), old = way;
         if (on == vec3(0)) {
@@ -88,6 +101,11 @@ void main() {
 #else
     seen = tint * tint * sky_look(f, way, 0.0).rgb * f.sky_light;
 #endif
+    // Filter reflected caustic spikes through the blue acrylic of the tunnel.
+    if (acrylic) {
+        float energy=max(0.0,luminance(seen));
+        seen *= (1.0 + 0.20*energy)/(1.0+0.46*energy);
+    }
     // One path stands for many, so a spark on it isn't believed as a whole.
     seen *= min(1.0, 12.0 / (eye_now(f) * luminance(seen) + 1e-6));
     if (f.flat_height <= 0.0) seen *= exp(-fog_sum(f, f.eye.y, at.y, far));

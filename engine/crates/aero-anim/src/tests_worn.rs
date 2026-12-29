@@ -70,6 +70,29 @@ fn legs_push_a_skirt_and_stay_inside() {
 }
 
 #[test]
+fn a_sharp_turn_keeps_the_hem_below_the_knees() {
+    let worn = skirt();
+    let (mut hang, mut room) = (Hang::default(), Vec::new());
+    let pivot = Vec3::new(4.0, 1.0, -8.0);
+    let dt = weather().dt;
+    worn.step(&bones(pivot, 0.0), &weather(), &mut hang, &mut room);
+    let original = hang.clone();
+    hang.turn_with_body(pivot, 1.5 * dt, dt);
+    assert_eq!(hang, original);
+    for tick in 1..60 {
+        let turn = aero_math::PI / 15.0;
+        let yaw = Quat::from_axis_angle(Vec3::Y, turn * tick.min(15) as f32);
+        if tick <= 15 {
+            hang.turn_with_body(pivot, turn, dt);
+        }
+        let mut now = bones(pivot, 0.0);
+        for bone in &mut now { bone.rotation = yaw * bone.rotation; }
+        worn.step(&now, &weather(), &mut hang, &mut room);
+        assert!(hang.at[60..].iter().all(|p| p.y < pivot.y - 0.33), "hem flipped at tick {tick}");
+    }
+}
+
+#[test]
 fn saved_cloth_goes_on_as_if_nothing_had_been() {
     let worn = skirt();
     let (mut hang, mut room) = (Hang::default(), Vec::new());

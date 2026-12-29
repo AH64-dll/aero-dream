@@ -202,6 +202,77 @@ void main() {
             normal = normalize(bumped - normalize(to_eye) * away * 1.01);
         }
     }
+    // Explicit model profiles with detail in metres and a screen-space
+    // footprint for filtering. Standard surfaces retain their original BRDF.
+    uint detailType = (m.flags >> 8u) & 255u;
+    if (detailType >= 1u && detailType <= 5u && m.clear < 0.01 && !is_ground && !is_broken) {
+        vec3 gx = share_x.x * world[0] + share_x.y * world[1] + share_x.z * world[2];
+        vec3 gy = share_y.x * world[0] + share_y.y * world[1] + share_y.z * world[2];
+        float footprint = max(0.0002, max(length(gx),length(gy)));
+        vec3 co = color.rgb;
+        vec3 perturb = vec3(0.0);
+        bool grassBlade = detailType == 1u;
+        if (grassBlade || detailType == 2u) {
+            vec2 patchAt = position.xz + vec2(0.43,0.19)*position.y;
+            vec3 tuft = grain_noise(patchAt * 5.8);
+            vec3 meadow = grain_noise(0.72*patchAt + 13.0);
+            vec3 root = grain_noise(17.0*patchAt+tuft.x*0.4);
+            vec3 blade = grain_noise(patchAt * vec2(77.0,38.0) + tuft.xx*1.7 + 0.5*root.x);
+            float nearGrass = 1.0-smoothstep(0.004,0.024,footprint);
+            float clumps = 1.0-smoothstep(0.026,0.081,footprint);
+            float furrow = 0.40*meadow.x+0.31*tuft.x+clumps*0.45*root.x+nearGrass*0.66*blade.x;
+            if (grassBlade) furrow*=0.47;
+            color.rgb *= vec3(0.89,0.90,0.79)*clamp(0.98+furrow,0.37,1.69);
+            color.r *= 1.03+0.34*tuft.x+0.28*meadow.x;
+            vec2 lean=tuft.yz*0.076+clumps*0.157*root.yz+nearGrass*blade.yz*0.19;
+            perturb=vec3(lean.x,0.0,lean.y);
+            rough=clamp(0.78+0.16*tuft.x,0.54,0.96);
+            if(grassBlade){
+              float spread=clamp(uv.x,0.0,1.0);
+              color.rgb*=mix(vec3(0.71,0.78,0.63),vec3(1.22,1.27,0.85),spread);
+              perturb*=0.53;
+              rough=0.58+0.14*tuft.x;
+            }
+            open *= 0.95-0.17*smoothstep(0.03,0.52,-furrow);
+        } else {
+            bool rock = detailType == 3u;
+            bool wood = detailType == 4u;
+            bool stoneware = detailType == 5u;
+            {
+                // Use the object axes for grain. A stone can turn or move without
+                // the veins sliding through it. Include instance scale in metres.
+                vec3 ax = vec3(r0.x, r1.x, r2.x), ay = vec3(r0.y, r1.y, r2.y), az = vec3(r0.z, r1.z, r2.z);
+                mat3 axes = mat3(ax/max(1e-6,length(ax)),ay/max(1e-6,length(ay)),az/max(1e-6,length(az)));
+                vec3 local = position-vec3(instance.rows[0].w,instance.rows[1].w,instance.rows[2].w);
+                vec3 an = abs(transpose(axes)*normal);
+                vec3 axis = an.y>max(an.x,an.z) ? vec3(0,1,0) : (an.z>an.x?vec3(0,0,1):vec3(1,0,0));
+                vec3 right = axis.x>0.5 ? vec3(0,0,1):vec3(1,0,0);
+                vec3 up = cross(axis,right);
+                right = axes*right;
+                up = axes*up;
+                vec2 uvM = vec2(dot(local,right),dot(local,up)) * m.repeat;
+                footprint *= max(abs(m.repeat.x),abs(m.repeat.y));
+                Grain stone = grain_of(wood?OF_WOOD:OF_MORTAR,co,rough,metal,uvM,footprint);
+                float power = stoneware?0.22:(wood?0.67:0.87);
+                color.rgb = mix(co,stone.color,power);
+                open *= mix(1.0,stone.open,power);
+                rough = mix(rough,stone.rough,power);
+                perturb = power*(right*stone.slope.x+up*stone.slope.y);
+                if(rock) {
+                    vec3 patches = grain_noise(uvM*11.0);
+                    vec3 grain = grain_noise(uvM*85.0);
+                    float pits = (1.0-smoothstep(0.005,0.023,footprint))*smoothstep(0.12,0.48,-grain.x);
+                    float moss = smoothstep(0.10,0.54,patches.x+0.15*normal.y+grain.x*0.31);
+                    color.rgb *= vec3(0.94,0.98,0.91)*(0.96+0.42*patches.x-0.43*pits);
+                    color.rgb=mix(color.rgb,color.rgb*vec3(0.52,0.79,0.27),moss*0.87);
+                    open*=1.0-0.21*pits;
+                }
+            }
+        }
+        vec3 profileNormal=normalize(normal+perturb-normal*dot(perturb,normal));
+        normal=normalize(profileNormal-normalize(to_eye)*min(0.0,dot(profileNormal,normalize(to_eye)))*1.01);
+    }
+
     vec3 glow = m.glow * color.rgb + m.shine;
     // What lets light through sends none of it back.
     color.rgb *= 1.0 - m.clear * (1.0 - metal);

@@ -2,7 +2,7 @@
 
 use std::env::consts::EXE_SUFFIX;
 use crate::model::parse::split_more;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 const MAX_IMG_BYTES: usize = 64 * 1024 * 1024;
@@ -97,19 +97,6 @@ pub fn locate_aero_run() -> Option<PathBuf> {
     ] {
         let p = PathBuf::from(format!("{rel}{EXE_SUFFIX}"));
         if p.is_file() { return Some(p); }
-    }
-    None
-}
-
-pub fn locate_shaders(folder: &Path) -> Option<PathBuf> {
-    for p in [
-        folder.join("shaders"),
-        folder.join("../shaders"),
-        folder.join("../../shaders"),
-        PathBuf::from("shaders"),
-        PathBuf::from("../shaders"),
-    ] {
-        if p.is_dir() { return Some(p); }
     }
     None
 }

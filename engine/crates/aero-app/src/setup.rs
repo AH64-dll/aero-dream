@@ -12,12 +12,14 @@ pub struct Setup {
     /// Agents can connect. Not to a finished game, unless it is started with `--live`.
     pub live: bool,
     pub shaders: PathBuf,
+    pub motions: PathBuf,
     pub title: String,
     pub size: [u32; 2],
     /// Asked for in words, so that a hidden game draws that many pixels too, for measuring.
     pub is_sized: bool,
     /// Without a window agents can still play it and look at it.
     pub hidden: bool,
+    pub benchmark: Option<u32>,
     /// No sound from the speakers.
     pub mute: bool,
     pub prefer: Prefer,
@@ -44,7 +46,7 @@ pub struct Setup {
 
 pub const USAGE: &str = "aero-run FOLDER [--hidden] [--size 1280x720] [--gpu fast|integrated|software] \
 [--module NAME=FILE] [--shaders FOLDER] [--scale 0.5] [--spare] [--no-vsync] [--no-rays] [--no-mesh] [--mute] [--no-guard] [--validate] [--live] \
-[--host PORT] [--join ADDRESS|any] [--lag MILLISECONDS]
+[--benchmark SECONDS] [--host PORT] [--join ADDRESS|any] [--lag MILLISECONDS]
 FOLDER/start.aero holds the commands that build the first world.";
 
 impl Setup {
@@ -54,10 +56,12 @@ impl Setup {
             state: PathBuf::new(),
             live: false,
             shaders: shaders(),
+            motions: shaders().with_file_name("motions"),
             title: String::new(),
             size: [1280, 720],
             is_sized: false,
             hidden: false,
+            benchmark: None,
             mute: false,
             prefer: Prefer::Fast,
             no_rays: false,
@@ -71,11 +75,21 @@ impl Setup {
             host: None,
             join: None, lag: 0.0,
         };
+        let mut review = None;
+        let mut explicit_shaders = false;
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value\n{USAGE}"));
             match arg.as_str() {
                 "--hidden" => out.hidden = true,
+                "--benchmark" => {
+                    out.benchmark=Some(value()?.parse::<u32>().ok().filter(|n| (1..=600).contains(n))
+                        .ok_or("benchmark needs 1 to 600 seconds")?);
+                    out.hidden=true;
+                    out.mute=true;
+                    out.guard=false;
+                    out.is_sized=true;
+                }
                 "--live" => out.live = true,
                 "--mute" => out.mute = true,
                 "--validate" => out.validate = true,
@@ -93,7 +107,15 @@ impl Setup {
                     out.lag = ms.parse::<f32>().map_err(|_| format!("'{ms}' isn't a number of milliseconds"))? / 1000.0;
                 }
                 "--no-guard" => out.guard = false,
-                "--shaders" => out.shaders = value()?.into(),
+                "--review-session" => {
+                    let id = value()?;
+                    if id.is_empty() || id.len() > 64 || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
+                        return Err("invalid review session ID".into());
+                    }
+                    review = Some(id.clone());
+                }
+                "--shaders" => {out.shaders = value()?.into(); explicit_shaders = true;}
+                "--motions" => out.motions = value()?.into(),
                 "--size" => {
                     let size = value()?;
                     out.is_sized = true;
@@ -134,6 +156,25 @@ impl Setup {
         } else {
             out.state = out.folder.join(".aero");
             out.live = true;
+            if !explicit_shaders {
+                let set = aero_assets::shader_tree::resolve(&out.folder, &out.shaders)?;
+                eprintln!("shaders {} {}",set.root.display(),set.digest);
+                out.shaders=set.root;
+            }
+        }
+        if out.benchmark.is_some() {
+            if out.host.is_some() || out.join.is_some() { return Err("benchmarks run locally".into()); }
+            out.live=false;
+            if review.is_none() {
+                let time=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+                out.state=out.state.join("benchmarks").join(format!("{time}-{}",std::process::id()));
+            }
+        }
+        if let Some(id) = review {
+            if !out.hidden || out.guard || out.state != out.folder.join(".aero") {
+                return Err("review needs a hidden, supervised development game".into());
+            }
+            out.state = out.state.join("reviews").join(id);
         }
         if !out.folder.is_dir() {
             return Err(format!("{} isn't a folder", out.folder.display()));
@@ -220,6 +261,8 @@ fn find_validation() {
 
 /// Next to the program in a finished game, else in the engine's folder above it, else where it was built.
 fn shaders() -> PathBuf {
+    if let Some(p)=above_program("shaders").filter(|p|p.with_file_name("data/.aero/shipped").is_file()){return p}
+    if let Some(set)=std::env::var_os("AERO_ENGINE"){return PathBuf::from(set).join("shaders")}
     let built = option_env!("CARGO_MANIFEST_DIR").map(|d| PathBuf::from(d).join("../../shaders"));
     above_program("shaders").into_iter().chain(built).find(|p| p.is_dir()).unwrap_or_else(|| "shaders".into())
 }

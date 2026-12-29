@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+aero-assets = { path = "../../crates/aero-assets" }
 aero-codec = { path = "../../crates/aero-codec" }
 aero-model = { path = "../../crates/aero-model" }
 aero-live = { path = "../../crates/aero-live" }

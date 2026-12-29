@@ -1,6 +1,6 @@
 //! Background thread managing `aero-run`, the live link, polling, and image decoding.
 
-use crate::link_io::{ask_paged, ask_timeout, decode_thumb, locate_aero_run, locate_shaders};
+use crate::link_io::{ask_paged, ask_timeout, decode_thumb, locate_aero_run};
 use crate::model::assets::AssetEntry;
 use crate::model::commands::AssetKind;
 use crate::model::parse::{
@@ -10,7 +10,7 @@ use crate::model::parse::{
 };
 use crate::model::terrain::{cmd_ground_at, parse_ground_at};
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::JoinHandle;
@@ -179,9 +179,7 @@ impl Worker {
         if let Ok((out, err)) = std::fs::File::create(output_file(folder)).and_then(|f| Ok((f.try_clone()?, f))) {
             cmd.stdout(out).stderr(err);
         }
-        if let Some(sh) = locate_shaders(Path::new(folder)) {
-            cmd.arg("--shaders").arg(sh);
-        }
+        // Let aero-run resolve the same game overrides and pinned base as the CLI.
         // The game would open a console, since the editor has none.
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);

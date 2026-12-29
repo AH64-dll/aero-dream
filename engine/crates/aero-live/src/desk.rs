@@ -32,6 +32,7 @@ pub struct Call {
     out: Vec<String>,
     waiting: Option<u64>,
     has_edited: bool,
+    structured: bool,
 }
 
 #[derive(Default)]
@@ -76,7 +77,11 @@ impl Desk {
             left.push("help".into());
         }
         left.reverse();
-        self.calls.push(Call { id, who, role, left, out, waiting: None, has_edited: false });
+        let structured = left.len() == 1 && left.first().is_some_and(|cmd| {
+            let v = words(cmd);
+            v.first().is_some_and(|s|s=="schema" || s=="shot" && v.iter().any(|t|t=="json=true"))
+        });
+        self.calls.push(Call { id, who, role, left, out, waiting: None, has_edited: false, structured });
     }
 
     /// Runs a whole file of commands at once, before the game begins, when nothing can finish later or be read page by page.
@@ -144,7 +149,8 @@ impl Desk {
                 if call.has_edited {
                     call.out.extend(engine.troubles().into_iter().take(8).map(|t| format!("BUT {t}")));
                 }
-                done.push((call.id, self.page(&call.who, call.out.join("\n"))));
+                let text = call.out.join("\n");
+                done.push((call.id, if call.structured { text } else { self.page(&call.who,text) }));
             }
             !finished
         });
@@ -221,8 +227,13 @@ impl Desk {
             "changes" => diff::changes(engine.world(), &mut agent.known, &args),
             "try" => diff::attempt(engine, &args),
             "keep" | "restart" => {
-                let edits: Vec<String> = self.edits.iter().map(|e| e.1.clone()).collect();
+                let fresh = verb == "restart" && args == ["fresh"];
+                let edits: Vec<String> = self.edits.iter().filter(|e| !fresh || e.0 != who).map(|e| e.1.clone()).collect();
                 let done = engine.start_again(&edits, verb == "keep");
+                if done.is_ok() && fresh {
+                    self.edits.retain(|e|e.0!=who);
+                    agent.undo.clear();
+                }
                 if done.is_ok() && verb == "keep" {
                     self.edits.clear();
                 }

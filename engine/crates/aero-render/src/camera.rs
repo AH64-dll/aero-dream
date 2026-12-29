@@ -17,6 +17,15 @@ impl Eye {
         Self { place: Affine { position: from, rotation, scale: Vec3::ONE }, camera: Camera::default() }
     }
 
+    /// A discontinuity between displayed views. Ordinary dolly motion and panning
+    /// keep their history. This also handles a seek spanning an entire scene.
+    pub(crate) fn cuts_from(&self, previous: &Eye) -> bool {
+        let facing = |e:&Eye| e.place.rotation * Vec3::Z;
+        (self.place.position-previous.place.position).length_squared() > 144.0
+            || facing(self).dot(facing(previous)) < 0.25
+            || (self.camera.flat > 0.0) != (previous.camera.flat > 0.0)
+    }
+
     fn project(&self, size: Vec2) -> Mat4 {
         let c = &self.camera;
         if c.flat > 0.0 {
@@ -163,4 +172,20 @@ impl SunSquares {
         }
         (std::array::from_fn(|i| self.0[i].map_or(new[i], |k| k.square)), is_due)
     }
+}
+
+#[test]
+fn cut_only_for_discontinuous_views() {
+    let a=Eye::default_view();
+    let mut b=a;
+    b.place.position+=Vec3::X * 0.13;
+    assert!(!b.cuts_from(&a));
+    b.place.position+=Vec3::X * 64.0;
+    assert!(b.cuts_from(&a));
+    b=a;
+    b.place.rotation=aero_math::Quat::from_axis_angle(Vec3::Y,std::f32::consts::PI)*b.place.rotation;
+    assert!(b.cuts_from(&a));
+    b=a;
+    b.camera.flat=3.0;
+    assert!(b.cuts_from(&a));
 }

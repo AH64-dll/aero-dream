@@ -20,7 +20,9 @@ void main() {
     vec3 normal = unfold_way(p.normal), face = unfold_way(p.face);
     vec4 color = unpackUnorm4x8(p.color);
     float waxy = color.a, away = distance(p.at, f.eye);
-    uint seed = stir(p.goal) ^ stir(f.number * 9781u + 31u);
+    // Packed ray offsets can move when another probe becomes visible.
+    uint sample_id = (p.goal & IS_PROBE) != 0u ? p.way : p.goal;
+    uint seed = stir(sample_id) ^ stir(f.number * 9781u + 31u);
     bool through;
     vec3 sun = open_sun(f, p.at, normal, waxy, through);
 
@@ -51,14 +53,17 @@ void main() {
     if (!is_sun && weight > 0.0) other += chosen * (sum / weight * gets_here / PI / (1.0 - suns));
 
     uint count;
-    vec4 known = known_at(f, p.slot, count);
+    vec4 known = known_at(f, p.slot < KNOWN && f.known.at[p.slot].key == p.key ? p.slot : KNOWN, count);
     float part = 1.0 / float(count + 1u);
     known.rgb = min(mix(known.rgb, other, part), vec3(6e4));
     if (is_sun) known.a = mix(known.a, gets_here, part);
-    if (p.slot < KNOWN) {
-        f.known.at[p.slot].light[0] = packHalf2x16(known.rg);
-        f.known.at[p.slot].light[1] = packHalf2x16(known.ba);
-        f.known.at[p.slot].when = (f.number & 0xffffffu) << 8 | min(count + 1u, uint(KNOWN_LONGEST));
+    Winners owners = winners(f);
+    if (p.slot < KNOWN && owners.at[p.slot] == priority_of(sample_id, f.number)) {
+        uint next = p.slot + KNOWN;
+        f.known.at[next].key = p.key;
+        f.known.at[next].light[0] = packHalf2x16(known.rg);
+        f.known.at[next].light[1] = packHalf2x16(known.ba);
+        f.known.at[next].when = (f.number & 0xffffffu) << 8 | min(count + 1u, uint(KNOWN_LONGEST));
     }
     vec3 glow = vec3(unpackHalf2x16(p.glow[0]), unpackHalf2x16(p.glow[1]).x);
     vec3 came = min(glow + color.rgb * color.rgb * (sun * known.a + known.rgb), vec3(6e4));

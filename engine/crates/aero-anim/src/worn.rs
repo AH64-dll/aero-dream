@@ -711,6 +711,23 @@ impl Worn {
 }
 
 impl Hang {
+    /// Carry the excess of a sharp turn with the body. Let ordinary turns
+    /// move the cloth through the pins, leaving it free to trail behind.
+    pub fn turn_with_body(&mut self, pivot: Vec3, yaw: f32, dt: f32) {
+        let free = 2.5 * dt.max(0.0);
+        if yaw.abs() <= free || dt <= 0.0 {
+            return;
+        }
+        let turn = Quat::from_axis_angle(Vec3::Y, yaw - yaw.clamp(-free, free));
+        // The old limb sweep and the knots must stay in the same frame.
+        for p in self.at.iter_mut().chain(self.limbs.iter_mut().flatten()).chain([&mut self.middle]) {
+            *p = pivot + turn * (*p - pivot);
+        }
+        for v in &mut self.speed {
+            *v = turn * *v;
+        }
+    }
+
     pub fn save(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&(self.at.len() as u16).to_le_bytes());
         out.extend_from_slice(&(self.limbs.len() as u16).to_le_bytes());

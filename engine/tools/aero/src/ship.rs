@@ -21,6 +21,13 @@ pub fn ship(game: &Path, out: Option<&str>) -> Result<String, String> {
     if out.exists() && !out.join(MARK).is_file() {
         return Err(format!("{} exists and isn't a finished game. Choose another folder", out.display()));
     }
+    let shaders = code::shader_root(&game)?;
+    let source_hash = code::shader_hash(&shaders)?;
+    let wanted = model_list(&game)?;
+    let out = std::path::absolute(out).map_err(|e|e.to_string())?;
+    if out.starts_with(&game) || game.starts_with(&out) {
+        return Err("choose a separate output folder outside the source game".into());
+    }
     let own = std::env::current_exe().map_err(|e| e.to_string())?;
     let program = own.with_file_name(format!("aero-run{EXE_SUFFIX}"));
     if !program.is_file() {
@@ -29,30 +36,56 @@ pub fn ship(game: &Path, out: Option<&str>) -> Result<String, String> {
     let module = if code::exists(&game) { Some(code::build(&game)?) } else { None };
 
     // Beside it first: a failure leaves the finished game that was there.
-    let new = out.with_file_name(format!("{}.part", out.file_name().map_or("game".into(), |n| n.to_string_lossy())));
-    if new.exists() {
-        std::fs::remove_dir_all(&new).map_err(|e| format!("{}: {e}", new.display()))?;
-    }
+    let token = format!("{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_micros());
+    let new = out.with_file_name(format!("export-{token}.part"));
+    above(&new)?;
+    std::fs::create_dir(&new).map_err(|e|format!("{}: {e}",new.display()))?;
+    let mut skipped = Vec::new();
+    let mut shipped_count = 0;
     let made = (|| {
         let data = new.join("data");
         let mut models = Vec::new();
         copy(&game, &data, &mut |path, file| {
-            let is_own = path.starts_with('.') || path.contains("/.") || path == "code" || file.is_some_and(|f| f.ends_with(".md") || f.ends_with(".part"));
+            let is_own = path.starts_with('.') || path.contains("/.") || matches!(path,"code"|"shaders"|"shader-overrides"|"views.json"|"ship.json"|"environment.json") || file.is_some_and(|f| f.ends_with(".md") || f.ends_with(".part"));
             if file.and_then(|f| f.rsplit_once('.')).is_some_and(|f| MODELS.contains(&f.1.to_ascii_lowercase().as_str())) {
+                if wanted.as_ref().is_some_and(|list| !list.contains(path)) {
+                    skipped.push(path.to_string());
+                    return false;
+                }
                 models.push(path.to_string());
             }
             !is_own
         })?;
-        // What is converted already needn't be converted again on the player's computer.
-        let cache = game.join(".aero/cache");
-        if cache.is_dir() {
-            copy(&cache, &data.join(".aero/cache"), &mut |_, _| true)?;
+        // Proof runs cook this export's assets from scratch. Development caches
+        // may include hundreds of superseded versions of a model.
+        if let Some(list) = &wanted {
+            for path in list {
+                if !models.contains(path) {return Err(format!("ship.json lists missing or excluded model {path}"))}
+            }
         }
+        models.sort();
+        skipped.sort();
+        shipped_count = models.len();
+        let licenses = code::engine().join("licenses");
+        if licenses.is_dir() {copy(&licenses,&new.join("licenses"),&mut |_,_|true)?;}
+        use aero_codec::{JsonValue as J,write_json};
+        let entries = models.iter().map(|path|J::Object(vec![
+            ("path".into(),J::String(path.clone())),
+            ("bytes".into(),J::Number(data.join(path).metadata().map_or(0,|f|f.len()) as f64))
+        ])).collect();
+        let manifest = J::Object(vec![
+            ("version".into(),J::Number(1.0)),
+            ("shader_sha256".into(),J::String(source_hash.clone())),
+            ("models".into(),J::Array(entries)),
+            ("excluded_models".into(),J::Array(skipped.iter().cloned().map(J::String).collect()))
+        ]);
+        write(&new.join("build.json"),write_json(&manifest,true).as_bytes())?;
         write(&data.join(".aero/shipped"), b"")?;
         if let Some(module) = &module {
             put(module, &data.join(".aero/code/game").with_extension(DLL_EXTENSION))?;
         }
-        copy(&code::engine().join("shaders"), &new.join("shaders"), &mut |path, _| !path.contains("check_"))?;
+        copy(&shaders, &new.join("shaders"), &mut |path, _| !path.contains("check_"))?;
+        if code::shader_hash(&new.join("shaders"))?!=source_hash { return Err("shader sources changed during export. Retry ship".into()); }
         copy(&code::engine().join("motions"), &new.join("motions"), &mut |_, _| true)?;
         let exe = new.join(format!("{name}{EXE_SUFFIX}"));
         put(&program, &exe)?;
@@ -74,11 +107,21 @@ pub fn ship(game: &Path, out: Option<&str>) -> Result<String, String> {
         Ok(said) => said,
         Err(why) => return Err(format!("{why}\nWhat was made so far is in {}", new.display())),
     };
-    if out.exists() {
-        std::fs::remove_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let old = out.with_file_name(format!("previous-{token}.part"));
+    let replace = out.exists();
+    if replace {
+        if !out.join(MARK).is_file(){return Err(format!("{} changed while exporting",out.display()))}
+        std::fs::rename(&out, &old).map_err(|e|format!("{}: {e}",out.display()))?;
     }
-    std::fs::rename(&new, &out).map_err(|e| format!("{}: {e}", out.display()))?;
-    Ok(format!("{} is the game, {:.1} MB with everything. {said}", out.join(format!("{name}{EXE_SUFFIX}")).display(), size(&out) as f64 / 1e6))
+    if let Err(e) = std::fs::rename(&new, &out) {
+        if replace {std::fs::rename(&old,&out).map_err(|why|format!("export failed ({e}), previous game in {}: {why}",old.display()))?;}
+        return Err(format!("{}: {e}",out.display()));
+    }
+    if replace && old.join(MARK).is_file() {
+        if let Err(e)=std::fs::remove_dir_all(&old){eprintln!("previous export remains in {}: {e}",old.display());}
+    }
+    let skipped = skipped.len();
+    Ok(format!("{} is the game, {:.1} MB with everything. {shipped_count} models, {skipped} excluded. Shaders {source_hash}. {said}", out.join(format!("{name}{EXE_SUFFIX}")).display(), size(&out) as f64 / 1e6))
 }
 
 /// What Windows games open their window with.
@@ -182,7 +225,8 @@ fn copy(from: &Path, to: &Path, wants: &mut dyn FnMut(&str, Option<&str>) -> boo
     let mut left = vec![String::new()];
     while let Some(folder) = left.pop() {
         let all = std::fs::read_dir(from.join(&folder)).map_err(|e| format!("{}: {e}", from.join(&folder).display()))?;
-        for one in all.flatten() {
+        for one in all {
+            let one=one.map_err(|e|e.to_string())?;
             let file = one.file_name().to_string_lossy().to_string();
             let path = if folder.is_empty() { file.clone() } else { format!("{folder}/{file}") };
             // A link to a file is followed; one to a folder could lead round in a circle.
@@ -218,4 +262,32 @@ fn above(to: &Path) -> Result<(), String> {
 fn size(folder: &Path) -> u64 {
     let all = std::fs::read_dir(folder).into_iter().flatten().flatten();
     all.map(|e| if e.path().is_dir() { size(&e.path()) } else { e.metadata().map_or(0, |m| m.len()) }).sum()
+}
+
+/// Opt-in allowlist for projects with generated models. Unlisted models may be
+/// needed by scripts in older projects, so no manifest keeps their existing behavior.
+fn model_list(game:&Path)->Result<Option<std::collections::BTreeSet<String>>,String>{
+    use aero_codec::{parse_json,JsonValue};
+    let path=game.join("ship.json");
+    if !path.exists(){return Ok(None)}
+    let src=std::fs::read_to_string(&path).map_err(|e|e.to_string())?;
+    let data=parse_json(src.trim_start_matches('\u{feff}'),16).map_err(|e|format!("ship.json: {e}"))?;
+    if data.get("version").and_then(JsonValue::as_usize)!=Some(1){return Err("ship.json needs version 1".into())}
+    let mut models=std::collections::BTreeSet::new();
+    for item in data.get("models").and_then(JsonValue::as_array).ok_or("ship.json needs a models array")?{
+        let name=item.as_str().ok_or("models should be relative paths")?;
+        if name.contains(['\\',':']) || name.split('/').any(|p|p.is_empty()||p.starts_with('.')) || !models.insert(name.to_owned()){
+            return Err(format!("duplicate or invalid model path in ship.json: {name}"));
+        }
+    }
+    // The active generated block is the dependency list for versioned recipe assets.
+    let source=std::fs::read_to_string(game.join("start.aero")).map_err(|e|e.to_string())?;
+    for line in aero_live::commands(&source) {
+        for word in aero_live::words(&line) {
+            if let Some(path)=word.strip_prefix("shape=").filter(|p|p.starts_with("generated/") && p.ends_with(".glb")) {
+                models.insert(path.to_string());
+            }
+        }
+    }
+    Ok(Some(models))
 }

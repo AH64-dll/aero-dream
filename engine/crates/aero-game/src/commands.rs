@@ -7,12 +7,15 @@ use aero_script::abi::RayAsk;
 use aero_live::{ticks, view::Feed, Engine, Expectation, Pilot, Reply};
 use aero_world::{Entity, Kind, Texts, Value, World};
 
-const COMMANDS: [(&str, bool, &str); 21] = [
+const COMMANDS: [(&str, bool, &str); 24] = [
+    ("schema", false, "schema [COMPONENT|entity NAME|entities [PREFIX]] - JSON command names, field types, limits, defaults and exact entity IDs"),
+    ("check-shot", false, "check-shot shot|film|strip OPTIONS - validate capture without rendering"),
     ("play", true, "play forward+sprint 2s, look left 30, face door 1s, jump, until see guard or hurt - acts as the player, then tells what is seen and heard"),
-    ("shot", true, "shot [CAMERA] [WIDTH|WIDTHxHEIGHT] [names] - a picture, 512 wide. names: writes on things what they are called"),
+    ("shot", true, "shot [CAMERA] [WIDTH|WIDTHxHEIGHT] [names] [json=true] - a picture, 512 wide. names: label entities. json=true: path, tick, size and warnings"),
     ("strip", false, "strip 3s [COUNT] [CAMERA] [WIDTH|WIDTHxHEIGHT] - lets time go on and puts 8 pictures of it into one: shows how things move"),
-    ("film", false, "film 5s [CAMERA] [WIDTH|WIDTHxHEIGHT] - the same, but 30 pictures for each second, in a folder"),
+    ("film", false, "film 5s [CAMERA] [WIDTH|WIDTHxHEIGHT] [fps=30] [format=png|mp4] - unique take with manifest. mp4 streams to ffmpeg. AERO_CAPTURE_DIR sets the root"),
     ("look", true, "look [CAMERA] - what is in view, in words. Cheaper than a picture"),
+    ("support", false, "support TOP,BOTTOM X,Z ... - JSON downward collision hits in metres for 1 to 128 locations"),
     ("ray", false, "ray FROM TO|along X,Y,Z [REACH] - what is hit first on the way, where, and how it faces. FROM and TO: X,Y,Z or a name"),
     ("view", false, "view - moving pictures for a program, in a file. See aero_live::view::Viewer"),
     ("pace", false, "pace step|slow|real|0.5 - step: time waits for you. real: full speed"),
@@ -110,12 +113,28 @@ impl Engine for Game {
     fn command(&mut self, _who: &str, verb: &str, args: &[String]) -> Option<Reply> {
         let first = args.first().map(String::as_str);
         Some(match verb {
+            "schema" => Reply::Now(crate::schema::describe(self, args)),
+            "check-shot" => {
+                let pace = self.pace;
+                let result = match first {
+                    Some("shot") => self.start_shot(&args[1..],None),
+                    Some("film"|"strip") => self.start_strip(&args[1..],first==Some("film")),
+                    _ => Err("expected shot, film or strip".into()),
+                };
+                self.pace = pace;
+                Reply::Now(result.map(|_| {
+                    let shot=self.shots.pop().unwrap();
+                    let frames=shot.strip.map_or(1,|s|s.count);
+                    format!("valid capture, {frames} frame(s)")
+                }))
+            }
             "play" => later(self.start_play(&args.join(" "))),
             "shot" => later(self.start_shot(args, None)),
             "strip" => later(self.start_strip(args, false)),
             "film" => later(self.start_strip(args, true)),
             "view" => Reply::Now(self.start_view()),
             "look" => later(self.start_look(first)),
+            "support" => Reply::Now(crate::survey::support(self, args)),
             "ray" => Reply::Now(self.cast(args)),
             "step" => later(self.start_steps(args)),
             "module" => later(self.start_swap(args)),
@@ -222,7 +241,7 @@ impl Game {
             self.world.find(from)?;
         }
         let reply = self.promise();
-        self.shots.push(Shot { reply, from: from.into(), width: 480, height: None, strip: None, names: false, in_words: true });
+        self.shots.push(Shot { reply, from: from.into(), width: 480, height: None, strip: None, names: false, in_words: true, json: false });
         Ok(reply)
     }
 
@@ -273,8 +292,27 @@ impl Game {
         let verb = if is_film { "film" } else { "strip" };
         let ticks = args.first().and_then(|a| ticks(a)).filter(|t| (1..=60 * TICKS_PER_SECOND).contains(t));
         let ticks = ticks.ok_or_else(|| format!("write how long, up to a minute: {verb} 3s"))?;
-        let mut rest = &args[1..];
-        let mut count = if is_film { ticks.div_ceil(TICKS_PER_SECOND / 30) } else { 8 };
+        let mut options = Vec::new();
+        let (mut fps, mut mp4) = (None, None);
+        for arg in &args[1..] {
+            match arg.split_once('=') {
+                Some(("format", value)) if is_film && mp4.is_none() => {
+                    mp4 = Some(match value {
+                        "mp4" => true,
+                        "png" => false,
+                        _ => return Err("write format=png or format=mp4".into()),
+                    });
+                }
+                Some(("fps", value)) if is_film && fps.is_none() => {
+                    fps = Some(value.parse::<u32>().ok().filter(|v| (1..=TICKS_PER_SECOND).contains(v))
+                        .ok_or_else(|| format!("choose fps from 1 to {TICKS_PER_SECOND}"))?);
+                }
+                Some(_) if is_film => return Err(format!("unexpected or repeated film option {arg}")),
+                _ => options.push(arg.clone()),
+            }
+        }
+        let mut rest = options.as_slice();
+        let mut count = if is_film { (ticks * fps.unwrap_or(30)).div_ceil(TICKS_PER_SECOND) } else { 8 };
         // The first small number is how many. Pictures are wider than that.
         if let Some(n) = rest.first().and_then(|a| a.parse::<u32>().ok()).filter(|n| !is_film && *n < 64) {
             count = n;
@@ -286,12 +324,12 @@ impl Game {
         if !self.is_watched {
             self.pace = Pace::Step;
         }
-        self.start_shot(rest, Some(Strip { ticks, count: count.min(ticks), is_film }))
+        self.start_shot(rest, Some(Strip { ticks, count: count.min(ticks), is_film, mp4: mp4.unwrap_or(false) }))
     }
 
     fn start_shot(&mut self, args: &[String], strip: Option<Strip>) -> Result<u64> {
         let width = if strip.is_some_and(|s| !s.is_film) { 320 } else { 512 };
-        let mut shot = Shot { reply: 0, from: String::new(), width, height: None, strip, names: false, in_words: false };
+        let mut shot = Shot { reply: 0, from: String::new(), width, height: None, strip, names: false, in_words: false, json: false };
         for word in args {
             if let Some((w, h)) = word.split_once('x').and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))) {
                 if !(64..=3840).contains(&w) || !(64..=3840).contains(&h) {
@@ -304,6 +342,7 @@ impl Game {
                 Ok(width) if (64..=3840).contains(&width) => shot.width = width,
                 Ok(width) => return Err(format!("a picture is 64 to 3840 wide, not {width}")),
                 Err(_) if word == "names" => shot.names = true,
+                Err(_) if word == "json=true" && strip.is_none() => shot.json = true,
                 Err(_) => {
                     self.world.find(word)?;
                     shot.from = word.clone();

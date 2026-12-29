@@ -1,0 +1,166 @@
+"""Inspect an Aero render against a reference using decoded frame timestamps."""
+import argparse
+from bisect import bisect_left
+import csv
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+import cv2 as cv
+import numpy as np
+
+
+def times(path):
+    output = subprocess.check_output([
+        "ffprobe","-v","error","-select_streams","v:0","-show_frames",
+        "-show_entries","frame=best_effort_timestamp_time","-of","json",str(path)])
+    data = [float(record["best_effort_timestamp_time"]) for record in json.loads(output)["frames"]]
+    if len(data) < 2 or any(i >= j for i, j in zip(data, data[1:])):
+        raise ValueError(f"need strictly increasing presentation timestamps in {path}")
+    return np.array(data) - data[0]
+
+
+def nearest(ts, t):
+    i = bisect_left(ts, t)
+    if i == 0:
+        return 0
+    if i == len(ts) or t - ts[i-1] <= ts[i] - t:
+        return i - 1
+    return i
+
+
+def square(frame):
+    h, w = frame.shape[:2]
+    scale = 540 / max(h, w)
+    a,b = max(1,round(w*scale)),max(1,round(h*scale))
+    canvas = np.zeros((540,540,3),np.uint8)
+    x,y = (540-a)//2,(540-b)//2
+    canvas[y:y+b,x:x+a] = cv.resize(frame,(a,b),interpolation=cv.INTER_AREA)
+    return canvas
+
+
+def analyze(path, ts, samples, cuts, tracks):
+    cap = cv.VideoCapture(str(path))
+    indices = {nearest(ts, t) for t in samples}
+    delta = []
+    frames = {}
+    previous = None
+    for i in range(len(ts)):
+        ok, raw = cap.read()
+        if not ok:
+            raise ValueError(f"frame {i} of {path} did not decode")
+        small = cv.resize(raw, (90,90), interpolation=cv.INTER_AREA)
+        delta.append(float(cv.absdiff(previous, small).mean()) if i else 0.)
+        previous = small
+        if i in indices:
+            frames[i] = square(raw)
+    cap.release()
+    detected = []
+    for t in cuts:
+        here = nearest(ts,t)
+        window = [i for i in range(max(1, here-8), min(len(ts), here+9))]
+        if not window:
+            raise ValueError("cut outside clip")
+        peak = max(window,key=lambda k:delta[k])
+        strong = delta[peak] > max(5., np.median([delta[i] for i in window])*4)
+        detected.append(dict(expected_s=t, expected_frame=here, frame=peak if strong else None,
+                             actual_s=float(ts[peak]) if strong else None, offset_frames=peak-here if strong else None))
+    summary = dict(file=path.name,frames=len(ts), duplicates=sum(x==0 for x in delta[1:]),
+                   duration_s=round(float(ts[-1]+np.median(np.diff(ts))),6),cuts=detected)
+    return summary, frames
+
+
+def frame_pair(a, b, cols, height=310):
+    def resize(im):
+        return cv.resize(im,(height,height),interpolation=cv.INTER_AREA)
+    out = np.zeros((height+43,height*2+3,3),np.uint8)
+    out[:] = (37,25,16)
+    out[43:,:height],out[43:,height+3:] = resize(a),resize(b)
+    for j,label in enumerate(cols):
+        cv.putText(out,label,(14+j*(height+3),28),cv.FONT_HERSHEY_SIMPLEX,.52,(245,237,224) if not j else (191,224,105),1,cv.LINE_AA)
+    return out
+
+
+def compare(a,b,dest,cuts,tracks=False,video=True):
+    ta,tb=times(a),times(b)
+    end=min(ta[-1],tb[-1])
+    if any(t<=0 or t>end for t in cuts) or sorted(set(cuts))!=cuts:
+        raise ValueError("cuts must be increasing and inside both videos")
+    samples=np.arange(0,end+.00001,.5).tolist()
+    if len(samples)>180:
+        raise ValueError("compare a shorter clip (up to 90 seconds)")
+    ra,frames_a=analyze(a,ta,samples,cuts,tracks)
+    rb,frames_b=analyze(b,tb,samples,cuts,tracks)
+    dest.mkdir(parents=True,exist_ok=False)
+    (dest/"pairs").mkdir()
+    sections=[0,*cuts,float(end)]
+    hero={min(samples,key=lambda s:abs(s-.5*(start+stop))) for start,stop in zip(sections,sections[1:])}
+    sheet=[]
+    measures=[]
+    if tracks:
+        import lagoon_tracks
+    for t in samples:
+        i,j=nearest(ta,t),nearest(tb,t)
+        u,v=frames_a[i],frames_b[j]
+        pair=frame_pair(u,v,[f"Reference   {ta[i]:.3f}s   #{i}",f"Aero   {tb[j]:.3f}s   #{j}"],480)
+        if t in hero:
+            sheet.append(pair)
+        name=f"pairs/{i:05}-{j:05}.jpg"
+        if not cv.imwrite(str(dest/name),pair,[cv.IMWRITE_JPEG_QUALITY,93]):
+            raise ValueError(f"could not save {name}")
+        row=dict(time_s=t,source_frame=i,render_frame=j,source_s=float(ta[i]),render_s=float(tb[j]),pair=name,
+                 source_luma=round(float(cv.cvtColor(u,cv.COLOR_BGR2GRAY).mean()),2),
+                 render_luma=round(float(cv.cvtColor(v,cv.COLOR_BGR2GRAY).mean()),2))
+        if tracks and (t<4.5 or 9<=t<13.5):
+            row["landmark"]="ball" if t<4.5 else "duck"
+            detect=getattr(lagoon_tracks,row["landmark"])
+            try:
+                ca,cb=np.asarray(detect(u)),np.asarray(detect(v))
+                row.update(reference=ca.tolist(),render=cb.tolist(),error_px=float(np.linalg.norm(ca[:2]-cb[:2])))
+            except (ValueError,IndexError,cv.error):
+                row["missing"]=True
+        measures.append(row)
+    stats={}
+    for key in ["ball","duck"]:
+        group=[m for m in measures if m.get("landmark")==key]
+        dist=[m["error_px"] for m in group if "error_px" in m]
+        if group:
+            stats[key]=dict(measured=len(dist),missing=len(group)-len(dist),mean_px=float(np.mean(dist)) if dist else None,
+                            max_px=max(dist,default=None))
+    if not cv.imwrite(str(dest/"contact.jpg"),np.vstack(sheet),[cv.IMWRITE_JPEG_QUALITY,95]):
+        raise ValueError("could not write the contact sheet")
+    with (dest/"tracks.csv").open("w",newline="",encoding="utf-8") as f:
+        writer=csv.DictWriter(f,fieldnames=list(dict.fromkeys(k for m in measures for k in m)))
+        writer.writeheader()
+        writer.writerows(measures)
+    ok=all(c["offset_frames"]==0 for r in [ra,rb] for c in r["cuts"])
+    report=dict(source=ra,render=rb,cuts_on_time=ok,tracking_grid="540x540",landmarks=stats,pairs=measures)
+    (dest/"report.json").write_text(json.dumps(report,indent=2,allow_nan=False),encoding="utf-8")
+    if video:
+        subprocess.run(["ffmpeg","-v","error","-n","-i",str(a),"-i",str(b),"-filter_complex",
+            "[0:v]setpts=PTS-STARTPTS,fps=60,scale=600:600:flags=lanczos:force_original_aspect_ratio=decrease,pad=600:600:(ow-iw)/2:(oh-ih)/2,setsar=1[left];"+
+            "[1:v]setpts=PTS-STARTPTS,fps=60,scale=600:600:flags=lanczos:force_original_aspect_ratio=decrease,pad=600:600:(ow-iw)/2:(oh-ih)/2,setsar=1[right];"+
+            "[left][right]hstack=inputs=2:shortest=1,drawbox=x=599:y=0:w=2:h=600:t=fill:color=0x101922",
+            "-an","-c:v","libx264","-preset","veryfast","-crf","16","-pix_fmt","yuv420p","-movflags","+faststart",
+            str(dest/"comparison.mp4")],check=True)
+    return dict(report=str(dest/"report.json"),cuts_on_time=ok,landmarks=stats)
+
+
+if __name__=="__main__":
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("reference",type=Path)
+    parser.add_argument("render",type=Path)
+    parser.add_argument("output",type=Path,help="new output folder")
+    parser.add_argument("--cuts",type=lambda x:[float(s) for s in x.split(",")],default=[])
+    parser.add_argument("--lagoon",action="store_true",help="track the ball and duck in the Lagoon framing")
+    parser.add_argument("--no-video",action="store_true")
+    args=parser.parse_args()
+    if args.lagoon and not args.cuts:
+        args.cuts=[4.5,9,13.5]
+    try:
+        result=compare(args.reference.resolve(),args.render.resolve(),args.output.resolve(),args.cuts,args.lagoon,not args.no_video)
+        print(json.dumps(result))
+        sys.exit(0 if result["cuts_on_time"] else 2)
+    except (OSError,ValueError,subprocess.CalledProcessError) as exc:
+        sys.exit(str(exc))

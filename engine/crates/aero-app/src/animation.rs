@@ -1,4 +1,6 @@
 //! Fixed-tick character animation: clips, procedural bodies, life (<25m), quadrupeds, grip, IK, sockets.
+#[path = "anim_gaze.rs"]
+mod gaze;
 #[path = "anim_eval.rs"]
 pub(crate) mod eval;
 #[path = "body_cache.rs"]
@@ -465,7 +467,7 @@ impl System for Playback {
             self.hangs.retain(|index, h| world.entity(*index).is_some_and(|e| e.generation == h.0));
             self.beasts.retain(|index, b| world.entity(*index).is_some_and(|e| e.generation == b.0));
         }
-        let (jobs, phases) = self.build_jobs(world, around, dt);
+        let (jobs, phases) = self.build_jobs(world, around, false);
         for (e, phase, air_time, land_time) in phases {
             for (field, value) in [("phase", phase), ("air_time", air_time), ("land_time", land_time)] {
                 let _ = world.set(e, "locomotion", field, &Value::F32(value));
@@ -481,13 +483,12 @@ impl System for Playback {
 
     fn look(&mut self, world: &World, around: &Around) {
         // As the next tick would see it, and then as if nobody had looked. Whoever was put somewhere else didn't run there.
-        let (pos, yaw) = (std::mem::take(&mut self.last_pos), std::mem::take(&mut self.last_yaw));
         let (sounds, springs, saved) = (self.sound_state.clone(), self.springs.clone(), self.saved_springs.clone());
         let (figures, hangs, beasts) = (self.figures.clone(), self.hangs.clone(), self.beasts.clone());
-        let (mut jobs, _) = self.build_jobs(world, around, around.dt);
+        let (mut jobs, _) = self.build_jobs(world, around, true);
         jobs.iter_mut().for_each(|j| j.0.lod_skip = false);
         self.eval_and_commit(world, around, around.dt, false, jobs);
-        (self.last_pos, self.last_yaw, self.sound_state, self.springs, self.saved_springs) = (pos, yaw, sounds, springs, saved);
+        (self.sound_state, self.springs, self.saved_springs) = (sounds, springs, saved);
         (self.figures, self.hangs, self.beasts) = (figures, hangs, beasts);
     }
 }
@@ -662,7 +663,8 @@ impl Playback {
         }
     }
 
-    fn build_jobs(&mut self, world: &World, around: &Around, dt: f32) -> (Vec<(Job, Option<String>)>, Vec<Phase>) {
+    fn build_jobs(&mut self, world: &World, around: &Around, preview: bool) -> (Vec<(Job, Option<String>)>, Vec<Phase>) {
+        let dt = around.dt;
         // Scan attachments once: record which parents need sockets and which hands grip a held prop.
         let mut grip_map: BTreeMap<u32, (f32, f32)> = BTreeMap::new();
         let mut socket_parents: BTreeSet<u32> = BTreeSet::new();
@@ -749,22 +751,22 @@ impl Playback {
             let right_w = place.rotation * Vec3::X;
             let yaw = aero_math::atan2(-forward_w.x, -forward_w.z);
             let before = self.last_yaw.get(&index).filter(|h| h.generation == entity.generation).copied();
-            let prev_yaw = before.map_or(yaw, |h| h.yaw);
+            // A preview needs the saved gaze, knee bend and gait, but an editor
+            // transform is not a turn or a step. Only ticks commit this history.
+            let prev_yaw = before.filter(|_| !preview).map_or(yaw, |h| h.yaw);
             let mut dyaw = yaw - prev_yaw;
             while dyaw > aero_math::PI { dyaw -= aero_math::TAU; }
             while dyaw < -aero_math::PI { dyaw += aero_math::TAU; }
             let turn_rate = if dt > 1e-6 { dyaw / dt } else { 0.0 };
-            let mut heading = Heading { generation: entity.generation, yaw, pace: before.map_or([0.0; 4], |h| h.pace) };
-            self.last_yaw.insert(index, heading);
+            let mut heading = Heading { generation: entity.generation, yaw, ..before.unwrap_or_default() };
 
             let walker = row_of::<Walker>(world, index);
             let body = row_of::<Body>(world, index);
             let vel = if let Some(w) = walker { w.velocity }
                 else if let Some(b) = body { b.velocity }
-                else if let Some(&(g, p)) = self.last_pos.get(&index) {
+                else if let Some(&(g, p)) = self.last_pos.get(&index).filter(|_| !preview) {
                     if g == entity.generation && dt > 1e-6 { (place.position - p) / dt } else { Vec3::ZERO }
                 } else { Vec3::ZERO };
-            self.last_pos.insert(index, (entity.generation, place.position));
 
             // Detect speech from `Sound` component (looping or recently triggered).
             let speaking = if life_enabled {
@@ -806,7 +808,6 @@ impl Playback {
                     }
                 }
             }
-            let mut look_is_near = false;
             if look_world.is_none() && life_enabled && !near_targets.is_empty() {
                 if let Some(l) = row_of::<Locomotion>(world, index) {
                     if l.look_near != 0 {
@@ -828,13 +829,17 @@ impl Playback {
                         }
                         if let Some(bp) = best_pos {
                             look_world = Some(bp);
-                            look_is_near = true;
                         }
                     }
                 }
             }
-            let _ = look_is_near;
             let look_target = look_world.map(|tp| place.rotation.conjugate() * (tp - place.position));
+            if rig.is_humanoid {
+                let eyes = (rig.humanoid_anchors[aero_anim::H_EYE_L] + rig.humanoid_anchors[aero_anim::H_EYE_R]) * 0.5;
+                heading.gaze.step(look_target, eyes, dt);
+            } else {
+                heading.gaze = gaze::Gaze::default();
+            }
             let (grip_left, grip_right) = grip_map.get(&index).map(|x| *x).unwrap_or((0.0, 0.0));
 
             let (mut loco_in, mut quad_gait, mut foot_deltas, mut person) = (None, None, None, None);
@@ -842,6 +847,11 @@ impl Playback {
             // Whoever is far away moves on by several ticks at once.
             let ticks = if dist >= lod_far * 2.0 { 4.0 } else if dist >= lod_far { 2.0 } else { 1.0 };
             if let Some(l) = row_of::<Locomotion>(world, index) {
+                if rig.is_humanoid {
+                    // Match the knee bend to the transition into and out of the crouch take.
+                    let step = dt / 0.20;
+                    heading.crouch = (heading.crouch + if l.crouching != 0 { step } else { -step }).clamp(0.0, 1.0);
+                }
                 let swims = walker.is_some_and(Walker::swims);
                 let grounded = walker.map_or(true, |w| w.grounded != 0 || w.flying == 2 || swims);
                 let fwd = Vec3::new(vel.x, 0.0, vel.z).dot(forward_w);
@@ -859,7 +869,6 @@ impl Playback {
                     soft(&mut gait[1], side, 0.12);
                     soft(&mut gait[2], turn_rate, 0.15);
                     soft(&mut gait[3], if air_time > 0.06 { 1.0 } else { 0.0 }, 0.08);
-                    self.last_yaw.insert(index, heading);
                     let [forward, side, turning, air] = heading.pace;
                     phase = l.phase + quad.strides(forward, side, turning) * dt * (1.0 - air);
                     phase -= phase.floor();
@@ -907,7 +916,7 @@ impl Playback {
                             grounded, air_time, climb: vel.y, land_time, crouching: l.crouching != 0,
                             time: world.tick as f32 * dt, life_enabled,
                             entity_seed: index.wrapping_add(1), speaking,
-                            eye_target: look_target, grip_left, grip_right,
+                            eye_target: None, grip_left, grip_right,
                         },
                         idle: pick(l.idle, rig.auto.idle), walk: pick(l.walk, rig.auto.walk),
                         run: pick(l.run, rig.auto.run), strafe_l: pick(l.strafe_left, rig.auto.strafe_left),
@@ -928,7 +937,8 @@ impl Playback {
                     if rig.is_humanoid && !lod_skip {
                         let mut want = Want {
                             at: place.position, velocity: vel, wish: walker.map_or(vel, |w| w.wish), heading: yaw, turning: turn_rate,
-                            ground: None, grounded: grounded && row_of::<Sits>(world, index).is_none(), dip: if l.crouching != 0 { 0.17 } else { 0.0 }, dt: dt * ticks,
+                            ground: None, grounded: grounded && row_of::<Sits>(world, index).is_none(),
+                            dip: 0.17 * aero_math::smoothstep(0.0, 1.0, heading.crouch), dt: dt * ticks,
                         };
                         let style = match world.texts.get(l.style) {
                             "" => USUAL,
@@ -1067,12 +1077,19 @@ impl Playback {
                 let ask = RayAsk { from: hips + Vec3::Y * 0.2, direction: -Vec3::Y, reach: 2.2, ignore: entity };
                 let ground = if is_near { around.ray(&ask).map(|hit| hit.point.y) } else { None };
                 let jolt = row_of::<Locomotion>(world, index).map_or(Vec3::ZERO, |l| l.jolt);
-                let hang = self.hangs.get(&index).filter(|h| h.0 == entity.generation && is_near).map(|h| h.1.clone());
+                let mut hang = self.hangs.get(&index).filter(|h| h.0 == entity.generation && is_near).map(|h| h.1.clone());
+                if let (Some(cloth), Some(&(_, pivot))) = (hang.as_mut().filter(|_| !is_limp), self.last_pos.get(&index)) {
+                    cloth.turn_with_body(pivot, dyaw, dt);
+                }
                 Wears { limp, hang, place, is_near, weather: Weather { wind: gust(sky_wind, hips, world.tick as f32 * dt), ground, jolt, dt, steps: if dist < 12.0 { STEPS } else if dist < 20.0 { 3 } else { 2 }, is_limp } }
             });
             let touches = if person.is_some() && !lod_skip { self.touches(world, around, entity, &rig, base_move.is_some()) } else { [None; 2] };
+            if !preview {
+                self.last_pos.insert(index, (entity.generation, place.position));
+                self.last_yaw.insert(index, heading);
+            }
             jobs.push((Job {
-                entity, rig, cooked, lod_skip, needs_sockets, base_clip, prev_clip, base_move, afloat, rungs, prev_move,
+                gaze: heading.gaze, entity, rig, cooked, lod_skip, needs_sockets, base_clip, prev_clip, base_move, afloat, rungs, prev_move,
                 layer, additive, mix, loco: loco_in, quad_gait, foot_deltas, look_target, spring, spring_prev, person, wears, touches,
             }, mask_name));
         }
@@ -1208,11 +1225,15 @@ impl Playback {
                     skel.compute_model(&ws.out, &mut ws.model);
                     worn.spread_arms(skel, &mut ws.out, &mut ws.model, job.touches.map(|t| t.is_none()));
                 }
+                if rig.is_humanoid {
+                    let near = job.loco.as_ref().is_some_and(|l| l.gait.life_enabled);
+                    job.gaze.apply(skel, &mut ws.out, &mut ws.model, near);
+                } else if let (Some(target), Some(head)) = (job.look_target, rig.head_bone) {
+                    apply_look_at_chain(skel, &mut ws.out, head, rig.torso_bone, target, 0.72, 0.42, &mut ws.model);
+                }
+                // Head tracking turns the torso. Resolve hand contacts after it.
                 if let (Some(p), Some(f)) = (&job.person, out.figure.as_mut()) {
                     lay_hands(job, p, &mut f.hands, &mut ws);
-                }
-                if let (Some(target), Some(head)) = (job.look_target, rig.head_bone) {
-                    apply_look_at_chain(skel, &mut ws.out, head, rig.torso_bone, target, 0.72, 0.42, &mut ws.model);
                 }
                 if let Some(sp) = &job.spring {
                     let chain = find_joint_chain(skel, &sp.joint_name, sp.count);

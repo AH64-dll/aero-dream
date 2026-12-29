@@ -43,7 +43,7 @@ void main() {
     if (trace(f, from, way, 300.0, hit)) {
         Found p = found(f, hit, from, way);
         came = vec3(0);
-        if (!p.is_back) known_light(f, p, way, uint(small.x) | uint(small.y) << 16, seed, came);
+        if (!p.is_back) known_light(f, p, way, uint(small.x) | uint(small.y) << 16, uint(small.x) | uint(small.y) << 16, seed, came);
     } else {
         came = sky_seen(f, way, 3.0);
     }

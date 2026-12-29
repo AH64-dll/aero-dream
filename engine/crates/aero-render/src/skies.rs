@@ -136,6 +136,15 @@ impl Skies {
         Ok(self.noise.texture)
     }
 
+    // A fresh exposure cannot depend on which fraction of a previous
+    // camera's environment map was last updated. Rebuild it at the seek time.
+    pub(crate) fn seek(&mut self) {
+        self.seconds = None;
+        self.made = None;
+        self.drift = Vec2::ZERO;
+        self.turn = 0;
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn step(&mut self, c: &mut Commands, book: &Book, frame: u64, sky: &Sky, sun: (Vec3, Vec3), eye: Vec3, seconds: f64) -> Result<()> {
         let passed = self.seconds.map_or(seconds, |s| seconds - s);

@@ -19,7 +19,7 @@ void main() {
         Found p = found(f, hit, from, way);
         far = p.is_back ? -hit.far : hit.far;
         came = vec3(0);
-        if (!p.is_back) known_light(f, p, way, ray | IS_PROBE, seed, came);
+        if (!p.is_back) known_light(f, p, way, ray | IS_PROBE, (number * COUNT + me) | IS_PROBE, seed, came);
     } else {
         came = sky_seen(f, way, 3.0);
     }

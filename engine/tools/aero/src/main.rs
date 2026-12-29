@@ -1,5 +1,10 @@
 //! `aero`: builds and tests engine crates with both compilers, Rust and Rattle.
 mod agent;
+mod session;
+mod review;
+mod survey;
+mod difference;
+mod preflight;
 mod code;
 mod mcp;
 mod pages;
@@ -17,6 +22,16 @@ use std::process::{Command, ExitCode};
 const HELP: &str = "\
 aero new GAME               a small game in a new folder
 aero play GAME              builds its code and plays it in a window
+aero preview GAME [TICK] [WIDTHxHEIGHT]   render one PNG with the same shaders as the finished game
+aero storage GAME [--quarantine]    inspect disk use and unused versioned meshes
+aero compare REFERENCE RENDER NEW_FOLDER [--cuts=4.5,9] [--lagoon]   video and frame comparisons
+aero environment GAME [--init] [--apply] [--live-checks]    plan or publish procedural architecture, props and planting
+aero preflight GAME -- COMMANDS    validate edits and capture options in an isolated session
+aero benchmark GAME [--seconds=60] [--size=840x840] [--fallback]   measure offscreen real-time frame costs
+aero survey GAME [--tick=N] [--rays=TOP,BOTTOM] X,Z ...   sample terrain or collision support as JSON
+aero studio GAME [--fallback]  warm, isolated JSON-lines previews on stdin and stdout
+aero shader-info GAME [--init]   resolved shaders, includes and base version, optionally initialize overrides
+aero review GAME [VIEW ...] [--list] [--size=WxH] [--repeat=N] [--max-mae=N] [--max-peak=N] [--json]    named shots in one isolated player
 aero mcp [GAME]             the tool for agents, on stdin and stdout
 aero do GAME [player] -- COMMANDS   the same from a shell: open, code, shot, play forward 2s ..
 aero edit GAME              the editor: see, build and play it with the mouse, while agents work on the same game
@@ -70,6 +85,65 @@ fn run(args: &[String], rest: &[String]) -> Result<(), String> {
             let mut agent = agent::Agent { game: None, who: "shell".into() };
             agent.run("builder", &format!("new {}", one()?))?;
             println!("{0} is a game now. Play it: aero play {0}\nstart.aero is its world, code/lib.rs its rules", one()?);
+            Ok(())
+        }
+        Some("storage") => {
+            let game = code::whole(one()?).map_err(|e|e.to_string())?;
+            let python=std::env::var_os("AERO_PYTHON").unwrap_or_else(||if cfg!(windows){"python".into()}else{"python3".into()});
+            let done=Command::new(python).args(["-I","-B"]).arg(code::engine().join("tools/aero/environment/storage.py")).arg(game).args(&args[2..]).status().map_err(|e|format!("storage needs Python: {e}"))?;
+            if done.success(){Ok(())}else{Err("could not inspect this project".into())}
+        }
+        Some("compare") => {
+            if args.len()<4{return Err(HELP.into())}
+            let python=std::env::var_os("AERO_PYTHON").unwrap_or_else(||if cfg!(windows){"python".into()}else{"python3".into()});
+            let done=Command::new(python).arg("-B").arg(code::engine().join("tools/aero/environment/compare.py")).args(&args[1..]).status().map_err(|e|format!("comparison requires Python, NumPy, OpenCV, ffmpeg and ffprobe: {e}"))?;
+            if done.success(){Ok(())}else{Err("comparison failed or a cut missed the requested time. Check the report".into())}
+        }
+        Some("environment") => {
+            let game = code::whole(one()?).map_err(|e|e.to_string())?;
+            let words: Vec<&str> = args[2..].iter().map(String::as_str).collect();
+            println!("{}",agent::environment(&game,&words)?);
+            Ok(())
+        }
+        Some("preflight") => {
+            let game = code::whole(one()?).map_err(|e|e.to_string())?;
+            println!("{}",preflight::run(&game,&rest.join(" "))?);
+            Ok(())
+        }
+        Some("benchmark") => {
+            let game = code::whole(one()?).map_err(|e|e.to_string())?;
+            println!("{}",session::benchmark(&game,&args[2..])?);
+            Ok(())
+        }
+        Some("studio") => {
+            let game = code::whole(one()?).map_err(|e| e.to_string())?;
+            let words: Vec<&str> = args[2..].iter().map(String::as_str).collect();
+            review::studio(&game,&words)
+        }
+        Some("shader-info") => {
+            let game = code::whole(one()?).map_err(|e| e.to_string())?;
+            println!("{}", code::shader_info(&game, args.iter().any(|w|w=="--init"))?);
+            Ok(())
+        }
+        Some("survey") => {
+            let game = code::whole(one()?).map_err(|e| e.to_string())?;
+            let words: Vec<&str> = args[2..].iter().map(String::as_str).collect();
+            println!("{}", survey::run(&game, &words)?);
+            Ok(())
+        }
+        Some("review") => {
+            let folder = args.get(1).ok_or(HELP)?;
+            let game = code::whole(folder).map_err(|e| format!("{folder}: {e}"))?;
+            let words: Vec<&str> = args[2..].iter().map(String::as_str).collect();
+            println!("{}", review::run(&game, &words)?);
+            Ok(())
+        }
+        Some("preview") => {
+            let folder = args.get(1).ok_or(HELP)?;
+            let game = code::whole(folder).map_err(|e| format!("{folder}: {e}"))?;
+            let agent = agent::Agent { game: Some(game), who: "preview".into() };
+            let words: Vec<&str> = args[2..].iter().map(String::as_str).collect();
+            println!("{}", agent.preview(&words)?);
             Ok(())
         }
         Some("play") => {

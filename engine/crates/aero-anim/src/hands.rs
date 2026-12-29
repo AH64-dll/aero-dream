@@ -75,14 +75,31 @@ impl Hand {
     }
 }
 
+// Fingers point up a wall or forward across a table. Both the trunk and
+// the wrist need the same direction when judging the reach.
+fn fingers_along(away: Vec3, normal: Vec3) -> Vec3 {
+    let along = away.normalize_or(-Vec3::Z) * 0.5
+        + if normal.y.abs() < 0.7 { Vec3::Y } else { -Vec3::Z };
+    (along - normal * along.dot(normal)).normalize_or(Vec3::Y)
+}
+
 /// Leans the trunk over to what the arms would hardly reach. `model` has to be that of the pose, and is again afterwards.
 pub fn lean_over(skeleton: &Skeleton, pose: &mut Pose, model: &mut [Affine], place: &Affine, hands: &[Hand; 2]) {
     let mut lean = Vec3::ZERO;
     for (hand, arm) in hands.iter().zip(ARMS).filter(|h| !h.0.is_idle()) {
         let away = place.inverse_point(hand.at + hand.off) - model[arm[0]].position;
         let bind = |bone: usize| skeleton.bind_model[bone].position;
-        let long = (bind(arm[1]) - bind(arm[0])).length() + (bind(arm[2]) - bind(arm[1])).length() + PALM;
-        let angle = ((away.length() / long - 0.85) * 2.4).clamp(0.0, 0.65) * smoothstep(0.0, 1.0, hand.holds);
+        let long = (bind(arm[1]) - bind(arm[0])).length() + (bind(arm[2]) - bind(arm[1])).length();
+        let normal = (place.rotation.conjugate() * hand.palm).normalize_or(Vec3::ZERO);
+        // A flat palm doesn't extend the arm by a palm length. For a low wall
+        // the wrist has to reach even farther down than the contact point.
+        let angle = if normal.length_squared() > 0.5 {
+            let wrist = away - fingers_along(away, normal) * PALM - normal * THICK;
+            (wrist.length() / long - 0.92) * 1.9
+        } else {
+            (away.length() / (long + PALM) - 0.85) * 2.4
+        };
+        let angle = angle.clamp(0.0, 0.65) * smoothstep(0.0, 1.0, hand.holds);
         if angle > lean.length() {
             lean = Vec3::new(away.x, 0.0, away.z).normalize_or(Vec3::ZERO) * angle;
         }
@@ -133,8 +150,7 @@ pub fn lay_hand(skeleton: &Skeleton, pose: &mut Pose, model: &mut [Affine], plac
     let look = (place.rotation.conjugate() * hand.palm).normalize_or(Vec3::ZERO);
     if look.length_squared() > 0.5 {
         // The fingers go on as the arm comes, but upwards on a wall and forwards on a table.
-        let along = (at - shoulder).normalize_or(-Vec3::Z) * 0.5 + if look.y.abs() < 0.7 { Vec3::Y } else { -Vec3::Z };
-        let along = (along - look * along.dot(look)).normalize_or(Vec3::Y);
+        let along = fingers_along(at - shoulder, look);
         let first = Quat::from_to(own * inside, look) * own;
         let now = first * ahead;
         let (c, s) = (now.dot(along), now.cross(along).dot(look));

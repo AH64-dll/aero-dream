@@ -59,6 +59,7 @@ pub struct Targets {
     /// Frames drawn so far.
     pub frames: u32,
     pub before: Mat4,
+    pub(crate) last_eye: Option<crate::Eye>,
     /// What this view draws.
     pub(crate) kept: Kept,
 }
@@ -157,6 +158,7 @@ impl Targets {
             picked,
             frames: 0,
             before: Mat4::IDENTITY,
+            last_eye: None,
             kept: Kept::default(),
         })
     }
@@ -184,7 +186,11 @@ impl Targets {
 
     /// Forgets earlier frames, for a cut to another view.
     pub fn cut(&mut self) {
+        self.probes.cut();
         self.frames = 0;
+        self.last_eye = None;
+        self.covers_known = false;
+        self.fog_known = false;
     }
 
     pub fn destroy(self, gpu: &mut Gpu) {

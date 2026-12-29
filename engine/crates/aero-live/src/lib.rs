@@ -21,6 +21,7 @@ mod words;
 
 pub use desk::{Call, Desk, Reply, Role};
 pub use edit::build_all;
+pub use help::VERBS;
 pub use expect::Expectation;
 pub use find::{entities, where_is};
 pub use words::{commands, quotes, ticks, words};

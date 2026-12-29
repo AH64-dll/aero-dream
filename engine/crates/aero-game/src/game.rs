@@ -170,6 +170,8 @@ pub struct Shot {
     pub names: bool,
     /// Says what is in view instead of writing a file.
     pub in_words: bool,
+    /// Return the actual path, simulation tick and any renderer warnings.
+    pub json: bool,
 }
 
 /// Pictures of what moves.
@@ -179,6 +181,8 @@ pub struct Strip {
     pub count: u32,
     /// Each in its own file, instead of all next to each other in one picture.
     pub is_film: bool,
+    /// Stream frames directly to an MP4 instead of storing a PNG sequence.
+    pub mp4: bool,
 }
 
 /// What a part of a tick costs, in microseconds.

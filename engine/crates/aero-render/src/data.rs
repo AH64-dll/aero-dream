@@ -61,6 +61,8 @@ pub struct Instance {
 
 /// Of an instance: it never moves by itself, so marks in the world are on it.
 pub const STILL: u32 = 1;
+/// Carry the explicit model profile in bits 8..15 of both the material and the instance.
+pub const PROFILE: u32 = 0xff00;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

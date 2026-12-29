@@ -16,6 +16,43 @@ pub fn engine() -> PathBuf {
     above.unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
 }
 
+pub use aero_assets::shader_tree::hash as shader_hash;
+
+pub fn shader_root(game: &Path) -> Result<PathBuf, String> {
+    Ok(aero_assets::shader_tree::resolve(game,&engine().join("shaders"))?.root)
+}
+
+pub fn shader_info(game:&Path,init:bool)->Result<String,String>{
+    use aero_codec::{write_json,JsonValue as J};
+    let base=engine().join("shaders");
+    if init {aero_assets::shader_tree::init(game,&base)?;}
+    let set=aero_assets::shader_tree::resolve(game,&base)?;
+    let list=|a:Vec<String>| J::Array(a.into_iter().map(J::String).collect());
+    let includes=set.includes.into_iter().map(|(k,v)|(k,list(v))).collect();
+    Ok(write_json(&J::Object(vec![
+        ("mode".into(),J::String(set.mode.into())),
+        ("root".into(),J::String(slashes(&set.root))),
+        ("base_sha256".into(),J::String(set.base)),
+        ("shader_sha256".into(),J::String(set.digest)),
+        ("changed".into(),list(set.changed)),
+        ("includes".into(),J::Object(includes)),
+    ]),true))
+}
+
+#[cfg(test)]
+#[test]
+fn project_shaders_are_used_instead_of_defaults() {
+    let temp = std::env::temp_dir().join(format!("aero-test-shaders-{}", std::process::id()));
+    std::fs::create_dir(&temp).unwrap();
+    assert_eq!(shader_root(&temp).unwrap(), engine().join("shaders"));
+    let local = temp.join("shaders");
+    std::fs::create_dir_all(local.join("render")).unwrap();
+    assert!(shader_root(&temp).is_err());
+    std::fs::write(local.join("render/frame.glsl"), b"// project").unwrap();
+    assert!(shader_root(&temp).unwrap_err().contains("missing stage"));
+    std::fs::remove_dir_all(temp).unwrap();
+}
+
 /// Without a compiler nothing of a game's code works, and most people don't know yet that they need one.
 fn no_compiler(name: &str, why: std::io::Error) -> String {
     if why.kind() != std::io::ErrorKind::NotFound {
