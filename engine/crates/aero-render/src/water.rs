@@ -109,7 +109,15 @@ impl Ripples {
             return Ok(());
         }
         self.made = Some((now, wind));
-        let waves = ripples(wind, now);
+        // What is the same for all pixels is worked out once.
+        let waves: Vec<[[f32; 4]; 2]> = ripples(wind, now)
+            .into_iter()
+            .map(|w| {
+                let square = w[0] * w[0] + w[1] * w[1];
+                let (slope, drag) = (w[2] / square.sqrt(), w[2] * 1.8 / square);
+                [w, [w[0] * slope, w[1] * slope, w[0] * drag, w[1] * drag]]
+            })
+            .collect();
         let push = RipplesPush { waves: c.data(&waves)?, to: self.image.storage, count: waves.len() as u32, side: SIDE, wide: WIDE };
         // Other pictures may still look at the last ones.
         c.barrier(Commands::COMPUTE, Commands::COMPUTE);
