@@ -1,0 +1,65 @@
+screen title pause=1 bg=#0b1020
+  column anchor=center gap=12
+    text "Reality" size=56 bold=1 align=center
+    text "Break it. Hold it. Throw it. Put it back." size=18 align=center
+    button "Play" does="go play"
+    button "Settings" does="go settings" variant=secondary
+    button "Leave" does=quit variant=secondary
+
+screen play
+  key escape does="go pause"
+  key tab does="go pause"
+  text "+" anchor=center size=22
+  column anchor=top_left gap=4 pad=16
+    text bind=hero.wielder.name size=30 bold=1
+    text bind=hero.wielder.help size=15
+    text bind=hero.wielder.rules as=whole prefix="In your power: " size=15
+    text bind=sky.sky.gravity prefix="Gravity " size=15
+  text "X Z power   left use   right throw   F bomb   Q slow time   R rewind all   C slide" anchor=bottom pad=14 size=14
+
+screen pause pause=1
+  key escape does="go play"
+  panel anchor=center gap=10
+    text "Paused" size=28 bold=1
+    button "Go on" does="go play"
+    button "Settings" does="go settings" variant=secondary
+    button "Leave" does=quit variant=danger
+
+# Everything here can be turned down for more pictures per second.
+screen settings pause=1
+  key escape does="go pause"
+  panel anchor=center gap=10
+    text "Graphics" size=28 bold=1
+    row gap=8
+      button "Auto" does="graphics.graphics.level=0"
+      button "Light" does="graphics.graphics.level=1"
+      button "Middle" does="graphics.graphics.level=2"
+      button "All" does="graphics.graphics.level=3"
+      button "Own" does="graphics.graphics.level=4"
+    text bind=graphics.graphics.level as=whole prefix="level " size=13
+    row gap=8
+      text "Picture size" size=15
+      slider bind=graphics.graphics.scale min=0.4 max=1
+    row gap=8
+      text "Grass" size=15
+      slider bind=graphics.graphics.grass min=0 max=1
+    column gap=8 if=graphics.graphics.level==4
+      row gap=8
+        text bind=graphics.graphics.rays prefix="Traced light " size=15
+        button "Off" does="graphics.graphics.rays=0"
+        button "Half" does="graphics.graphics.rays=1"
+        button "All" does="graphics.graphics.rays=2"
+      row gap=8
+        text bind=graphics.graphics.shadows prefix="Shadows " size=15
+        button "Off" does="graphics.graphics.shadows=0"
+        button "Simple" does="graphics.graphics.shadows=1"
+        button "Soft" does="graphics.graphics.shadows=2"
+      toggle "Dark corners" bind=graphics.graphics.corners
+      toggle "Motion blur" bind=graphics.graphics.blur
+    row gap=8
+      text "Volume" size=15
+      slider bind=prefs.loudness.all min=0 max=1
+    row gap=8
+      text "Mouse" size=15
+      slider bind=prefs.keys.mouse min=0.2 max=3
+    button "Back" does="go pause" variant=secondary

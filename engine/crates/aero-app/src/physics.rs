@@ -547,6 +547,8 @@ impl Physics {
         let shows: Vec<_> = entities.iter().zip(all).filter(|(_, e)| e.on != 0 && world.texts.get(e.kind) == "explosion").filter_map(|(i, e)| {
             Some(ShowBoom { entity: world.entity(*i)?, burst: e.burst, at: aero_script::placed(world, *i)?.position, size: e.size })
         }).collect();
+        let less = 1.0 - aero_script::own::<aero_script::Look>(world).map_or(1.0, |l| l.dust);
+        self.library.air(|air| air.less = less);
         self.library.air(|air| air.tick(&smokes, &shows, world.tick as f64 * dt as f64, booms.iter().copied(), |bounds| {
             if !self.is_on {
                 return Default::default();

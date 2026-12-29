@@ -759,6 +759,7 @@ impl Renderer {
         }
         self.spares |= chosen.spares;
         self.plants.grass.less = 1.0 - chosen.grass;
+        self.plants.nearer = if chosen.is_simple() { 0.5 } else { 0.0 };
         if kept.suit(chosen.traces) {
             targets.cut();
         }
@@ -870,7 +871,7 @@ impl Renderer {
                     s if s.starts_with("plant_bush") || s.starts_with("plant_simple_bush") => 96.0,
                     "plant_boulder" => 220.0,
                     _ if plant_simple => 240.0,
-                    _ => 94.0,
+                    _ => 94.0 * (1.0 - self.plants.nearer),
                 };
                 let lies = if fallen.is_empty() { None } else { fallen.get(&spot(item.position.x, item.position.z)) };
                 if lies.is_some_and(|f| f.is_broken) {
@@ -952,11 +953,16 @@ impl Renderer {
         let crate::scene::Sun { way: sun, color: sun_color, above: sun_above, size: sun_size, day: day_sun, night } = scene.sun(part);
         let (squares, is_due) = {
             let turn = (targets.frames > 0).then_some(targets.frames);
-            self.sun_squares.next(eye, sun, scene.seconds, self.side(targets), turn)
+            {
+                let (side, is_simple) = (self.side(targets), self.is_simple());
+                self.sun_squares.next(eye, sun, scene.seconds, side, turn, is_simple)
+            }
         };
         let hides = eye.camera.flat == 0.0;
+        // Shadows of weak cards get coarser triangles.
+        let finer = if self.is_simple() { 0.45 } else { 1.0 };
         let mut views = vec![view(matrix, steady_before, eye.place.position, hides, eye.detail(size))];
-        views.extend(squares.iter().map(|s| view(s.0, s.0, eye.place.position, false, 1.0 / s.2)));
+        views.extend(squares.iter().map(|s| view(s.0, s.0, eye.place.position, false, finer / s.2)));
         let mut lights = scene.lights(part);
         lights.extend(self.library.air(|air| air.flashes(scene.seconds + (part as f64 - 1.0) * scene.dt as f64)));
         let lists_at = kept.upload(c)?;

@@ -67,7 +67,8 @@ pub(crate) fn carried(one: &mut CharacterController, a: &Around, wish: Vec3, jum
     let (flow, part) = swims.map_or((Vec3::ZERO, 0.0), |s| (s.2, s.3));
     let blows = a.wind - v;
     let blown = blows * (blows.length().min(80.0) * 0.005 * m.wind * (1.0 - part));
-    let mut to = level(wish) * (1.0 - 0.45 * part) + level(flow) * (part * m.water);
+    // Already at the knees a stream pulls.
+    let mut to = level(wish) * (1.0 - 0.45 * part) + level(flow) * (part.max(0.0).sqrt() * m.water);
     let mut h = level(v);
     let mut out_y = v.y - gravity * dt + pulls.y * dt;
     let speed = h.length();

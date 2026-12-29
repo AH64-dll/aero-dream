@@ -19,7 +19,12 @@ impl<'a> Emitter<'a> {
             ExprKind::FloatLit(f, suf) => self.emit_float_lit(*f, *suf),
             ExprKind::Ident(name) => self.emit_ident(name, expr.span),
             ExprKind::NonUniform(inner) => {
-                let mut v = self.emit_expr(inner);
+                // The number itself is marked too, as a copy of its own: the same number may be used elsewhere without it.
+                let v = self.emit_rvalue(inner);
+                let ty = self.lower_type(&v.ty, None);
+                let id = self.emit_inst(spirv::OP_COPY_OBJECT, ty, vec![v.id]);
+                self.mark_non_uniform(id, spirv::SC_FUNCTION);
+                let mut v = Val::rvalue(v.ty, id);
                 v.non_uniform = true;
                 v
             }

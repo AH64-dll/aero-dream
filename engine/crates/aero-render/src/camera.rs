@@ -150,20 +150,23 @@ struct SunSquare {
 impl SunSquares {
     /// Which squares the picture uses, and which of them have to be drawn for it. `turn` counts pictures; one that
     /// stands alone has none and draws all.
-    pub fn next(&mut self, eye: &Eye, sun: Vec3, seconds: f64, side: u32, turn: Option<u32>) -> ([(Mat4, f32, f32); CASCADES], [bool; CASCADES]) {
+    pub fn next(&mut self, eye: &Eye, sun: Vec3, seconds: f64, side: u32, turn: Option<u32>, is_simple: bool) -> ([(Mat4, f32, f32); CASCADES], [bool; CASCADES]) {
         // After how many pictures it is a square's turn, and which of these it is. They never come together.
         const TURNS: [(u32, u32); CASCADES] = [(1, 0), (1, 0), (2, 0), (4, 1)];
+        // Weak cards draw one square for each picture. Whoever moves far makes them due by that.
+        const FEWER: [(u32, u32); CASCADES] = [(2, 0), (4, 1), (8, 3), (8, 7)];
         // More time than this can only pass between pictures that somebody asked for one by one.
         const LONG: f64 = 0.15;
+        let (turns, long) = if is_simple { (FEWER, LONG * 4.0) } else { (TURNS, LONG) };
         let (place, forward) = (eye.place.position, eye.place.rotation * -Vec3::Z);
         let new = cascades(eye, sun, side);
         let mut is_due = [true; CASCADES];
         for (i, kept) in self.0.iter_mut().enumerate() {
-            let (every, which) = TURNS[i];
+            let (every, which) = turns[i];
             let still_fits = kept.is_some_and(|k| {
                 let half = k.square.1 * 0.5;
                 let moved = (k.eye - place).length() + (k.forward - forward).length() * half;
-                (k.square.1, k.square.2) == (new[i].1, new[i].2) && moved < half * 0.15 && (k.sun - sun).length() < 0.002 && (seconds - k.seconds).abs() < LONG
+                (k.square.1, k.square.2) == (new[i].1, new[i].2) && moved < half * 0.15 && (k.sun - sun).length() < 0.002 && (seconds - k.seconds).abs() < long
             });
             is_due[i] = !still_fits || turn.is_none_or(|t| t % every == which);
             if is_due[i] {

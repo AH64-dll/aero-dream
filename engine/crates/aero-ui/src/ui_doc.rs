@@ -59,6 +59,8 @@ pub struct UiProps {
     pub only_if: String,
     /// Shows seconds as minutes and hours.
     pub is_time: bool,
+    /// `as=whole` leaves out the digits behind the point.
+    pub is_whole: bool,
     pub bind: String,
     pub value: String,
     pub max: String,
@@ -346,7 +348,7 @@ fn parse_props(tokens: &[String], line: usize) -> Result<UiProps, UiParseError> 
             "does" | "event" => p.does = v.into(),
             "key" => p.key = v.into(),
             "if" => p.only_if = v.into(),
-            "as" => p.is_time = v == "time",
+            "as" => (p.is_time, p.is_whole) = (v == "time", v == "whole"),
             "bind" => p.bind = v.into(),
             "value" | "val" => {
                 p.value = v.into();

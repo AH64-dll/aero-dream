@@ -79,6 +79,10 @@ impl Ruins {
     /// Finds what broke since the last call. `is_old` says that it broke long ago, as after a load.
     pub fn look(&mut self, world: &World, mechanics: &Mechanics, library: &Library, rubble: &[RubbleView], is_old: bool) -> Vec<ImpactDust> {
         let mut dust = Vec::new();
+        let much = aero_script::own::<aero_script::Look>(world).map_or(1.0, |l| l.dust);
+        // The same share of all puffs, spread over places and time.
+        let raises = |a: u32, b: u32| (a.wrapping_mul(0x9e37_79b9) ^ b.wrapping_mul(0x85eb_ca6b)) >> 16 < (much * 65536.0) as u32;
+        let ticks = self.ticks;
         self.ticks = self.ticks.wrapping_add(1);
         let count = self.sites.len();
         self.sites.retain(|_, s| rubble.iter().any(|v| v.entity == s.entity));
@@ -120,6 +124,9 @@ impl Ruins {
                             if dust.len() >= MOST_DUST {
                                 break;
                             }
+                            if !raises(index, (k * 100.0) as i32 as u32) {
+                                continue;
+                            }
                             let off = place.rotation * (along * k);
                             let puff_at = foot + Vec3::new(off.x, 0.28, off.z);
                             dust.push(ImpactDust { at: puff_at, speed: (6.0 + wide.clamp(0.5, 4.5) * 2.4).clamp(5.0, 15.0), color: rgb });
@@ -138,7 +145,7 @@ impl Ruins {
                 let Some((turn, base)) = view.cells.get(i) else { continue };
                 let now = *base + *turn * view.pattern.cells[i].at;
                 let speed = (now - was).length() * 60.0;
-                if speed > 3.6 && speed < 80.0 && now.is_finite() {
+                if speed > 3.6 && speed < 80.0 && now.is_finite() && raises(index ^ i as u32, ticks) {
                     let is_low = site.heaps[0].is_some_and(|h| now.y < h.1.y + 1.8);
                     let speed = if is_low { (speed * 0.65).clamp(3.6, 12.5) } else { (speed * 0.34).clamp(2.8, 7.0) };
                     dust.push(ImpactDust { at: now, speed, color: rgb });

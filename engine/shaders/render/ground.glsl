@@ -437,7 +437,11 @@ Ground ground_near(Frame f, uint first, vec4 a, vec4 b, vec3 p, vec3 normal, vec
     float fine = clamp(1.0 - wide * 3.2, 0.0, 1.0), middle = clamp(1.0 - wide * 0.65, 0.0, 1.0);
 
     vec3 sp = p;
+#ifdef SIMPLE
+    float p_fade = 0.0;
+#else
     float p_fade = smoothstep(14.0, 3.0, dist);
+#endif
     if (p_fade > 0.01) {
         vec3 vdir = normalize(f.eye - p);
         vec2 step_uv = vdir.xz / max(vdir.y, 0.32) * (0.042 * p_fade);
@@ -464,7 +468,15 @@ Ground ground_near(Frame f, uint first, vec4 a, vec4 b, vec3 p, vec3 normal, vec
 
     vec3 side = pow(abs(normal), vec3(6));
     side /= side.x + side.y + side.z;
+#ifdef SIMPLE
+    // Fewer images for each pixel. (Not one look at each instead of two: with that, AMD's driver mixes up the images of
+    // neighbours that share a block of 8 x 8 pixels.)
+    side = max(side - 0.2, 0.0);
+    part = max(part - 0.12, vec3(0));
+    part /= max(part.x + part.y + part.z, 1e-4);
+#else
     side = max(side - 0.04, 0.0);
+#endif
     side /= side.x + side.y + side.z;
     Ground g = Ground(vec3(0), 0.0, vec3(0), 1.0);
     vec3 orm = vec3(0), bump = vec3(0);

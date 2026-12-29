@@ -99,7 +99,8 @@ void main() {
     }
     seen = added + take * (is_met ? lit(f, p, way, seed, chance(seed) < 0.1) : fog_between(f, sky_seen(f, way, 0.0), from, way, 1e5, true));
 #else
-    seen = tint * tint * sky_look(f, way, 0.0).rgb * f.sky_light;
+    // Without rays nobody knows what is behind it. Most glass has a room behind, which is darker than the sky.
+    seen = tint * tint * sky_look(f, vec3(0, 1, 0), 6.0).rgb * f.sky_light * (sheet ? 0.12 : 0.3);
 #endif
     // One path stands for many, so a spark on it isn't believed as a whole.
     seen *= min(1.0, 12.0 / (eye_now(f) * luminance(seen) + 1e-6));

@@ -27,7 +27,7 @@ const COMMANDS: [(&str, bool, &str); 25] = [
     ("replay", false, "replay NAME - must end the same, or something isn't deterministic"),
     ("module", false, "module NAME FILE.so - tries new code on a copy, then swaps it"),
     ("log", false, "log [LINES] - what scripts wrote"),
-    ("perf", false, "perf - microseconds per tick, and the worst tick of the last ten seconds"),
+    ("perf", false, "perf [new] - microseconds per tick, and the worst part of a tick in the last ten seconds. new: tells it, then counts the worst from now on"),
     ("host", false, "host [PORT] - others can join this game from their computers. The entity with 'guests' is copied for each"),
     ("join", false, "join [ADDRESS[:PORT]] - plays in somebody's game. Without an address it looks in this network"),
     ("players", true, "players - who plays together, and how far they are behind"),
@@ -146,7 +146,13 @@ impl Engine for Game {
             "record" => Reply::Now(self.record(first)),
             "replay" => Reply::Now(self.replay_file(first)),
             "log" => Reply::Now(self.last_lines(first)),
-            "perf" => Reply::Now(Ok(self.costs())),
+            "perf" => {
+                let said = self.costs();
+                if first == Some("new") {
+                    self.costs.iter_mut().chain([&mut self.saves]).for_each(|c| c.forget());
+                }
+                Reply::Now(Ok(said))
+            }
             "host" => Reply::Now(match first.map_or(Ok(aero_net::PORT), str::parse) {
                 Ok(port) => self.host(port),
                 Err(_) => Err("write: host, or: host 6464".into()),

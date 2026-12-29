@@ -510,6 +510,8 @@ component! {
         flare: f32 = 0.0, 0.0..=4.0;
         /// Shows a dark room and the bright garden through its door at once, as eyes do: 0 is a plain camera, 0.6 much of it.
         even: f32 = 0.0, 0.0..=1.0;
+        /// How much dust and smoke breaking things and blasts raise. 0.2 keeps the view free when much breaks.
+        dust: f32 = 1.0, 0.0..=1.0;
         /// Pictures per second to aim for. Slow GPUs draw fewer pixels to reach it. 0 always draws all of them.
         rate: f32 = 60.0, 0.0..=1000.0;
         /// Game time against real time, for slow motion and hits that stop. Scripts slow down with it, so they

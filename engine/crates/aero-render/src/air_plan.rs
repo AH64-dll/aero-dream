@@ -169,6 +169,8 @@ pub struct AirPlan {
     last_boom: u64,
     /// What the GPU can do: 0 is usual, and 1 makes the smoke of explosions finer.
     pub power: f32,
+    /// How much less of it blasts leave, as `look.dust` says: 0 is all.
+    pub less: f32,
     /// Where the last picture was seen from.
     pub(crate) eye: Vec3,
 }
@@ -305,11 +307,11 @@ impl AirPlan {
         // The ground isn't far below an explosion, and smoke rises.
         let (bottom, top) = (low - (fire * 0.8).min(4.0), bounds.max.y + fire * 1.6);
         let half = Vec3::new((bounds.max.x - bounds.min.x) * 0.5, (top - bottom) * 0.5, (bounds.max.z - bounds.min.z) * 0.5);
-        let look = Smoke { half, color: Vec3::splat(0.55), lasts: 4.5, dusty: 0.6, detail: (1.0 + 3.0 * self.power) / (1 + others) as f32, ..Smoke::default() };
+        let look = Smoke { half, color: Vec3::splat(0.55), lasts: 0.4 + 4.1 * (1.0 - self.less), dusty: 0.6 * (1.0 - self.less), detail: (1.0 + 3.0 * self.power) / (1 + others) as f32, ..Smoke::default() };
         self.next += 1;
         let middle = Vec3::new(bounds.center().x, bottom + half.y, bounds.center().z);
         let mut new = AirBox::new(self.next, None, look, middle, now - 1.0 / 60.0);
-        new.until = now + BLAST_LASTS;
+        new.until = now + BLAST_LASTS * (1.0 - 0.7 * self.less as f64);
         self.boxes.push(new);
     }
 

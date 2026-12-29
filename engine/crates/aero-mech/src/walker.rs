@@ -176,9 +176,9 @@ impl Mechanics {
                         (wanted + shoved(&mut slot.shove, slot.ctrl.grounded, dt), jumps)
                     }
                 };
-                slot.ctrl.settings.filter.ignore_group = if self.has_carried { crate::sync::CARRIED | e_idx } else { 0 };
+                slot.ctrl.settings.filter.ignore_group = if self.has_carried { crate::sync::CARRIED | e_idx } else { crate::powers::HOMEWARD };
                 let res = slot.ctrl.move_character(&mut self.phys, desired, dt, swims.map(|s| s.1));
-                let hit_knock = check_body_impact(&self.phys, &slot.ctrl, entity);
+                let hit_knock = check_body_impact(&self.phys, &slot.ctrl, |at| forces.iter().any(|f| f.shields(entity, at)));
                 if let Some((knock_vel, hit_body, hit_speed, hit_mass, hit_pt, hit_nrm)) = hit_knock {
                     slot.shove += knock_vel;
                     let impact_imp = (hit_mass * hit_speed).min(5000.0);
@@ -447,7 +447,7 @@ fn desired(one: &CharacterController, wish: Vec3, jump: f32, flies: bool, swims:
 fn check_body_impact(
     phys: &aero_physics::World,
     ctrl: &CharacterController,
-    _walker_ent: Entity,
+    is_safe: impl Fn(Vec3) -> bool,
 ) -> Option<(Vec3, BodyId, f32, f32, Vec3, Vec3)> {
     let shape = aero_physics::Shape::Capsule {
         half_height: ctrl.settings.standing_half_height + 0.06,
@@ -465,6 +465,10 @@ fn check_body_impact(
     for bid in hits {
         let bi = bid.index as usize;
         if !phys.is_valid(bid) || phys.bodies.is_asleep(bi) || phys.bodies.is_sensor(bi) {
+            continue;
+        }
+        // What flies home goes through people, and nobody is hit by what they rule themselves.
+        if phys.bodies.ignore_group[bi] == crate::powers::HOMEWARD || is_safe(phys.bodies.pos(bi)) {
             continue;
         }
         let bvel = phys.bodies.vel(bi);

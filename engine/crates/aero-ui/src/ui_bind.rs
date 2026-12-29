@@ -90,6 +90,7 @@ fn collect_paths(nodes: &[UiNodeDoc], out: &mut Vec<String>) {
     for n in nodes {
         for p in [&n.props.bind, &n.props.value, &n.props.max, &n.props.only_if] {
             let p = p.trim_start_matches('!');
+            let p = p.split_once("==").map_or(p, |x| x.0);
             if p.contains('.') && !out.iter().any(|o| o == p) {
                 out.push(p.to_string());
             }
@@ -139,6 +140,14 @@ fn is_there(doc: &UiNodeDoc, binds: &BindingState) -> bool {
     let (what, turned) = what.strip_prefix('!').map_or((what, false), |w| (w, true));
     if what.is_empty() {
         return true;
+    }
+    // `if=graphics.graphics.level==4` asks for one number or word.
+    if let Some((of, is)) = what.split_once("==") {
+        let same = match (binds.raw_num.get(of), is.parse::<f64>()) {
+            (Some(n), Ok(is)) => (*n as f64 - is).abs() < 1e-4,
+            _ => binds.raw_text.get(of).is_some_and(|t| t == is),
+        };
+        return same != turned;
     }
     let text = || binds.raw_text.get(what).is_some_and(|t| !t.is_empty());
     let yes = binds.raw_num.get(what).map(|n| *n != 0.0).or_else(|| binds.raw_bool.get(what).copied());
@@ -304,7 +313,8 @@ fn add_doc_node(
         UiNodeKind::Text => {
             let body = if !p.bind.is_empty() {
                 let bound = binds.read_text(&p.bind).unwrap_or("0");
-                let time = p.is_time.then(|| time(binds.raw_num.get(&p.bind).copied().unwrap_or(0.0)));
+                let exact = binds.raw_num.get(&p.bind).copied().unwrap_or(0.0);
+                let time = if p.is_whole { Some(format!("{}", exact.round() as i64)) } else { p.is_time.then(|| time(exact)) };
                 format!("{}{}{}", p.prefix, time.as_deref().unwrap_or(bound), p.suffix)
             } else {
                 p.label.clone()

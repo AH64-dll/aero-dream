@@ -125,6 +125,8 @@ pub struct PlantPlan {
 
 #[derive(Default)]
 pub(crate) struct Plants {
+    /// How much nearer flat pictures take the place of trees, for weak cards: 0 is at 94 metres.
+    pub nearer: f32,
     pub grass: Grass,
     /// When this frame is, and when the one before was.
     times: [f32; 2],
@@ -296,14 +298,15 @@ impl Plants {
         let v_addr = self.vis_buf.as_ref().unwrap().address;
         let a_addr = self.args_buf.as_ref().unwrap().address;
         let f_addr = self.frame_buf.as_ref().unwrap().address;
+        let near = 1.0 - self.nearer;
         self.imp_cull_push = ImpostorCullPush {
             frame: frame_addr, trees: t_addr, vis: v_addr, args: a_addr,
-            tree_count: self.tree_count, near_fade: IMP_NEAR_START - 6.0, far_fade: IMP_FAR_END + 6.0, view: 0,
+            tree_count: self.tree_count, near_fade: IMP_NEAR_START * near - 6.0, far_fade: IMP_FAR_END + 6.0, view: 0,
         };
         self.imp_draw_push = ImpostorDrawPush {
             frame: frame_addr, trees: t_addr, vis: v_addr, args: a_addr, frames: f_addr,
             color_tex, normal_tex, time, time_before,
-            near_start: IMP_NEAR_START, near_end: IMP_NEAR_END,
+            near_start: IMP_NEAR_START * near, near_end: IMP_NEAR_END * near,
             far_start: IMP_FAR_START, far_end: IMP_FAR_END,
             wind: [wind.x, wind.z],
         };

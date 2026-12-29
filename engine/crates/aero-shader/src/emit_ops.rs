@@ -558,6 +558,10 @@ impl<'a> Emitter<'a> {
                 let smp = self.emit_rvalue(&args[1]);
                 let spv = self.lower_type(&ty, None);
                 let id = self.emit_inst(spirv::OP_SAMPLED_IMAGE, spv, vec![img.id, smp.id]);
+                // What is read from counts, not only where it came from. AMD's driver takes one image for all pixels without it.
+                if img.non_uniform || smp.non_uniform {
+                    self.mark_non_uniform(id, spirv::SC_UNIFORM_CONSTANT);
+                }
                 let mut out = Val::rvalue(ty, id);
                 out.non_uniform = img.non_uniform || smp.non_uniform;
                 return out;

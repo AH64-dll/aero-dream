@@ -129,13 +129,21 @@ float sun_seen(Frame f, ivec2 pixel, vec3 n, float depth) {
 #endif
 
 #ifndef RAYS
+// What is seen that way without rays: things stand on the ground all around, so low down there is lit land and no bright
+// line of sky.
+vec3 around(vec3 way, float level) {
+    Frame f = push.frame;
+    vec3 land = (sky_from(vec3(0, 1, 0), 6.0) * f.sky_light + f.sun_color * (max(f.sun.y, 0.0) / PI)) * vec3(0.13, 0.14, 0.08);
+    return mix(land, sky_from(way, level) * f.sky_light, smoothstep(-0.04, 0.22, way.y));
+}
+
 // Light from the whole half of the world that a surface faces: half of a wall's comes from the ground. A normal plus the
 // points of a ball gives ways that are as many as each counts.
 vec3 sky_around(vec3 n) {
     vec3 sum = vec3(0), own = n * 1.02;
     for (int i = 0; i < 3; i++) {
         vec3 s = vec3(i == 0, i == 1, i == 2);
-        sum += sky_from(normalize(own + s), 6.0) + sky_from(normalize(own - s), 6.0);
+        sum += around(normalize(own + s), 6.0) + around(normalize(own - s), 6.0);
     }
     return sum / 6.0;
 }
@@ -314,7 +322,10 @@ void main() {
             from_all = (sky_from(n, 5.0) * 0.6 + sky_from(normalize(n + vec3(0, 0.6, 0)), 5.0) * 0.4) * f.sky_light;
             mirror = sky_from(r, rough * 6.0) * f.sky_light;
 #ifndef RAYS
-            from_all = sky_around(n) * f.sky_light;
+            // Where the sun doesn't come, something hides a part of the sky as well.
+            float hidden = mix(0.68, 1.0, lit);
+            from_all = sky_around(n) * hidden;
+            mirror = around(r, rough * 6.0) * hidden;
             // Rough ones mirror all that is around, and not the bright line where the sky begins.
             mirror = mix(mirror, from_all, smoothstep(MIRROR_START, MIRROR_END, rough));
             // Bright surfaces send light into their own corners.
@@ -330,7 +341,7 @@ void main() {
 #ifdef RAYS
             on_coat = texelFetch(textures[f.mirror], pixel, 0).rgb;
 #else
-            on_coat = sky_from(r, rich.coat_rough * 6.0) * (f.sky_light * shine_open);
+            on_coat = around(r, rich.coat_rough * 6.0) * shine_open;
 #endif
         }
 #ifdef RAYS

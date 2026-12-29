@@ -277,7 +277,7 @@ component! {
     /// with `place parent=eye position=0,0,-5`, and switch `on` with a key. `throw` lets go of all at once.
     pub struct Force("force") {
         /// pull, push, hold (a ball of things in the air), orbit, lift, freeze, weight (`way` is the gravity in there), wind (`way` is
-        /// its speed), break (all that is `breakable`), or mend (broken things fly together again, others go back to where they began).
+        /// its speed), break (all that is `breakable`, and its pieces fly along `way`), or mend (broken things fly together again, others go back to where they began).
         does: Text = Text(0);
         on: u32 = 1, 0.0..=1.0;
         /// Metres around the place.

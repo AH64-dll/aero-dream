@@ -8,8 +8,10 @@ use aero_physics::{BodyId, QueryFilter};
 use aero_script::{rows, Component, Force};
 use aero_world::{Entity, Event, Value, World};
 
+/// So many walls become one piece again in a tick.
+const WHOLE_AT_ONCE: usize = 5;
 /// Bodies on their way home touch nothing of the same thing.
-const HOMEWARD: u32 = 0x2000_0000;
+pub(crate) const HOMEWARD: u32 = 0x2000_0000;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Does {
@@ -110,6 +112,11 @@ impl Acting {
             }
             Does::Break | Does::Mend => Vec3::ZERO,
         }
+    }
+
+    /// What it rules in this place doesn't hit the one it spares.
+    pub(crate) fn shields(&self, who: Entity, at: Vec3) -> bool {
+        self.own.on != 0 && self.own.spares == who && (at - self.at).length() <= self.own.reach + 1.0
     }
 
     /// The speed that a thing should have on its ring around the middle.
@@ -267,6 +274,17 @@ impl Mechanics {
             }
         }
         self.come_off(world, &broke);
+        // Pieces that are free fly out, or the wall would only have cracks.
+        let out = Acting { own: Force { takes: 1, ..a.own }, ..*a };
+        for (_, b) in self.ruled(&out) {
+            let i = b.index as usize;
+            let (away, v) = ((self.phys.bodies.pos(i) - a.at).normalize_or(Vec3::Y), self.phys.bodies.vel(i));
+            let speed = a.own.strength * (0.25 + 0.35 * die(b.index, 7));
+            let to = a.turn * a.own.way * (0.6 + 0.6 * die(b.index, 8)) + away * speed;
+            if v.length() < to.length() * 0.6 {
+                self.phys.set_velocity(b, to, Vec3::new(die(b.index, 3) - 0.5, die(b.index, 4) - 0.5, die(b.index, 5) - 0.5) * 9.0);
+            }
+        }
     }
 
     /// Broken things in reach of a force that mends fly together again, and whole ones go back to where they were made.
@@ -301,8 +319,11 @@ impl Mechanics {
             *left -= dt;
             let (left, whole_time) = (*left, *whole_time);
             if left <= 0.0 {
-                whole.push(*index);
-                continue;
+                // A whole street in one tick would be felt. The others hold still at home until it is their turn.
+                if whole.len() < WHOLE_AT_ONCE {
+                    whole.push(*index);
+                    continue;
+                }
             }
             let half = r.pattern.cut.half.y.max(0.01);
             for p in &r.pieces {

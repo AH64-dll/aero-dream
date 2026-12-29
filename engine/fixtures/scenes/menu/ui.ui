@@ -31,11 +31,15 @@ screen graphics pause=1
       slider bind=graphics.graphics.grass min=0 max=1
     column gap=8 if=graphics.graphics.level==4
       row gap=8
-        text "Traced light" size=15
-        slider bind=graphics.graphics.rays min=0 max=2 step=1
+        text bind=graphics.graphics.rays prefix="Traced light " size=15
+        button "Off" does="graphics.graphics.rays=0"
+        button "Half" does="graphics.graphics.rays=1"
+        button "All" does="graphics.graphics.rays=2"
       row gap=8
-        text "Shadows" size=15
-        slider bind=graphics.graphics.shadows min=0 max=2 step=1
+        text bind=graphics.graphics.shadows prefix="Shadows " size=15
+        button "Off" does="graphics.graphics.shadows=0"
+        button "Simple" does="graphics.graphics.shadows=1"
+        button "Soft" does="graphics.graphics.shadows=2"
       toggle "Dark corners" bind=graphics.graphics.corners
       toggle "Motion blur" bind=graphics.graphics.blur
     button "Back" does="go pause" variant=secondary

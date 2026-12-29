@@ -232,6 +232,11 @@ impl Cost {
         self.worst[1] = self.worst[1].max(time);
     }
 
+    /// What was worst so far no longer counts.
+    pub fn forget(&mut self) {
+        (self.worst, self.count) = ([0.0; 2], 0);
+    }
+
     pub fn worst(&self) -> f32 {
         self.worst[0].max(self.worst[1])
     }
