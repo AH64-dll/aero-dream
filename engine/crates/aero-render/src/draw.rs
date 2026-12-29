@@ -115,6 +115,13 @@ pub struct Renderer {
     pub waits: bool,
     /// Only half of the rays that look for light.
     pub spares: bool,
+    /// One of the things that make up a picture, shown alone: its number among `PART_` in frame.glsl, or 0 for all.
+    /// Pictures of windows and films have all of them.
+    pub(crate) part: u32,
+    /// What earlier frames showed was another part.
+    pub(crate) is_fresh: bool,
+    /// The pixel that somebody wants to know all about, and where the GPU writes that to.
+    pub(crate) asked: Option<([i32; 2], u64)>,
     weather: Weather,
     maps: crate::assets::Maps,
     textures: Textures,
@@ -355,7 +362,7 @@ impl Renderer {
             c.write_image(&dice, 0, 0, &thrown)
         })?;
         let (letters, effects) = (Letters::new(gpu)?, Effects::new(gpu)?);
-        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, dice, effects, airs: Default::default(), waters: Default::default(), weather: Default::default(), grounds: Default::default(), plants: Plants::default(), soft: Default::default(), plant_atlases: None, impostor_atlas: None, foliage_pixels: None, painting: Default::default(), baking: Default::default(), has_effects: false, library: Default::default(), waits: true, spares: false, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), poses: Default::default(), book, lists: None, skies, shadows, sun_squares: Default::default(), clusters: 0, drawn: Vec::new(), frame: 0, has_mesh_shader })
+        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, dice, effects, airs: Default::default(), waters: Default::default(), weather: Default::default(), grounds: Default::default(), plants: Plants::default(), soft: Default::default(), plant_atlases: None, impostor_atlas: None, foliage_pixels: None, painting: Default::default(), baking: Default::default(), has_effects: false, library: Default::default(), waits: true, spares: false, part: 0, is_fresh: false, asked: None, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), poses: Default::default(), book, lists: None, skies, shadows, sun_squares: Default::default(), clusters: 0, drawn: Vec::new(), frame: 0, has_mesh_shader })
     }
 
     /// What is left of broken trees.
@@ -951,7 +958,10 @@ impl Renderer {
         let look = &scene.look;
         let blurs = !self.spares && look.motion_blur > 0.0 && targets.frames > 0;
         let is_focused = eye.camera.focus > 0.0 && eye.camera.soft > 0.0 && eye.camera.flat <= 0.0;
-        let is_topped = blurs || is_focused || falls || !(scene.sprites.is_empty() && scene.words.is_empty() && self.tags.is_empty() && scene.effects.is_empty() && !self.has_effects && !has_splashes && self.library.trails(|t| t.is_empty()));
+        // A part is looked at as it is, without air, water and light things in front of it.
+        let is_alone = self.part > crate::told::BRIGHT;
+        let (blurs, is_focused, falls) = (blurs && !is_alone, is_focused && !is_alone, falls && !is_alone);
+        let is_topped = if is_alone { !self.tags.is_empty() } else { blurs || is_focused || falls || !(scene.sprites.is_empty() && scene.words.is_empty() && self.tags.is_empty() && scene.effects.is_empty() && !self.has_effects && !has_splashes && self.library.trails(|t| t.is_empty())) };
         self.has_effects = !scene.effects.is_empty() || has_splashes;
         let shown = if is_topped { targets.topped.texture } else { next.texture };
         let frame = FrameData {
@@ -977,7 +987,7 @@ impl Renderer {
             number: targets.frames,
             light_count: lights.len() as u32,
             chunk_count: lists_at.chunk_count,
-            flags: if targets.frames == 0 { FIRST_FRAME } else { 0 } | if kept.has_rich { RICH } else { 0 } | if kept.has_glass { GLASS } else { 0 } | if self.spares { SPARE } else { 0 },
+            flags: if targets.frames == 0 { FIRST_FRAME } else { 0 } | if kept.has_rich { RICH } else { 0 } | if kept.has_glass { GLASS } else { 0 } | if self.spares { SPARE } else { 0 } | if self.is_fresh { FRESH } else { 0 },
             most_clusters: lists.room,
             cascades: squares.map(|s| Vec4::new(s.1, s.2, s.1 / s.2 / SHADOW_SIZE as f32, 0.0)),
             meshes: lists_at.meshes,
@@ -1044,6 +1054,9 @@ impl Renderer {
             leaf_time: now as f32,
             leaf_time_before: kept.leaf_time.replace(now as f32).unwrap_or(now as f32),
             neck: neck.map_or(Vec4::ZERO, |n| n.0),
+            part: self.part,
+            asked: self.asked.map_or([-1; 2], |a| a.0),
+            told: self.asked.map_or(0, |a| a.1),
         };
         let frame = c.data(&[frame])?;
         self.frame = frame;
@@ -1225,10 +1238,12 @@ impl Renderer {
         }
         targets.fog_known = has_fog;
         let light = get("render/light.comp")?;
-        let lit_to = if water.count > 0 { targets.mirror[0].storage } else { targets.light.storage };
+        // Water mirrors, and lets light through. For all else a part shows what is under it.
+        let has_water = water.count > 0 && (!is_alone || matches!(self.part, crate::told::THROUGH | crate::told::MIRROR));
+        let lit_to = if has_water { targets.mirror[0].storage } else { targets.light.storage };
         c.zone("light", |c| c.dispatch(&light, &To { frame, to: [lit_to, 0] }, small));
         c.barrier(from, to);
-        if look.bands > 0.0 || look.line > 0.0 {
+        if (look.bands > 0.0 || look.line > 0.0) && !is_alone {
             let drawn = get("render/drawn.comp")?;
             let ink = {
                 let c = look.line_color;
@@ -1237,7 +1252,7 @@ impl Renderer {
             c.zone("drawn", |c| c.dispatch(&drawn, &DrawnPush { frame, to: lit_to, bands: look.bands, line: look.line, ink }, small));
             c.barrier(from, to);
         }
-        if has_glass {
+        if has_glass && !is_alone {
             let (glass, calm) = (get("render/glass.comp")?, get("render/glass_calm.comp")?);
             c.zone("glass", |c| {
                 // Nobody needs the lamps' raw light any more.
@@ -1248,9 +1263,9 @@ impl Renderer {
             });
             c.barrier(from, to);
         }
-        if water.count > 0 {
+        if has_water {
             // Nobody needs what things shine any more.
-            let spray = if water.drop_count > 0 { targets.glow.texture } else { 0 };
+            let spray = if water.drop_count > 0 && !is_alone { targets.glow.texture } else { 0 };
             if spray != 0 {
                 let draws = get("flying water")?;
                 c.barrier(Commands::COMPUTE, Commands::RASTER);
@@ -1276,7 +1291,7 @@ impl Renderer {
             c.zone("water", |c| c.dispatch(&shade, &push, small));
             c.barrier(from, to);
         }
-        if air.count > 0 {
+        if air.count > 0 && !is_alone {
             let (seen, over) = (get("render/air_seen.comp")?, get("render/air_over.comp")?);
             c.zone("air seen", |c| {
                 let half = groups(targets.size.map(|n| n.div_ceil(2)));
@@ -1355,13 +1370,19 @@ impl Renderer {
         let meter = get("render/meter.comp")?;
         let finish = get("render/finish.comp")?;
         c.zone("finish", |c| {
-            let push = FinishPush { frame, meter: targets.meter.address, to: targets.output.storage, seconds, rows: look.pixels, colors: look.colors, sparkle: look.sparkle, flare: look.flare, even: look.even };
-            c.dispatch(&meter, &push, [1, 1, 1]);
+            let push = FinishPush { frame, meter: targets.meter.address, to: targets.output.storage, seconds, rows: look.pixels, colors: look.colors, sparkle: look.sparkle, flare: look.flare, even: look.even, metered: eye.camera.metered, adapt: eye.camera.adapt };
+            // The light of one part says nothing about how bright the whole picture is.
+            if !is_alone {
+                c.dispatch(&meter, &push, [1, 1, 1]);
+            }
             c.barrier(Commands::COMPUTE, Commands::COMPUTE);
             c.dispatch(&finish, &push, full);
         });
-        self.draw_screen(c, targets)?;
-        if let Some(overlay) = &mut self.overlay {
+        // The words of the last whole picture aren't of this one.
+        if !is_alone || is_topped {
+            self.draw_screen(c, targets)?;
+        }
+        if let Some(overlay) = self.overlay.as_mut().filter(|_| self.part == 0) {
             overlay.draw(c, &self.book, targets)?;
         }
         c.barrier(Commands::ALL, Commands::ALL);

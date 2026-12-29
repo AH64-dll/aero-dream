@@ -1,5 +1,5 @@
 //! The live link's commands that need the running game.
-use crate::game::{Pace, Playing, Shot, Strip, Swapping, TICKS_PER_SECOND};
+use crate::game::{PARTS, Pace, Playing, Shot, Strip, Swapping, TICKS_PER_SECOND};
 use crate::{Game, Recording, Result, Said};
 use aero_host::Trial;
 use aero_math::Vec3;
@@ -7,11 +7,12 @@ use aero_script::abi::RayAsk;
 use aero_live::{ticks, view::Feed, Engine, Expectation, Pilot, Reply};
 use aero_world::{Entity, Kind, Texts, Value, World};
 
-const COMMANDS: [(&str, bool, &str); 24] = [
+const COMMANDS: [(&str, bool, &str); 25] = [
     ("schema", false, "schema [COMPONENT|entity NAME|entities [PREFIX]] - JSON command names, field types, limits, defaults and exact entity IDs"),
     ("check-shot", false, "check-shot shot|film|strip OPTIONS - validate capture without rendering"),
     ("play", true, "play forward+sprint 2s, look left 30, face door 1s, jump, until see guard or hurt - acts as the player, then tells what is seen and heard"),
-    ("shot", true, "shot [CAMERA] [WIDTH|WIDTHxHEIGHT] [names] [json=true] - a picture, 512 wide. names: label entities. json=true: path, tick, size and warnings"),
+    ("shot", true, "shot [CAMERA] [WIDTH|WIDTHxHEIGHT] [names] [json=true] [part=NAME] - a picture, 512 wide. names: label entities. json=true: path, tick, size, warnings and how bright it is. part: one of the things it is made of, to see what is wrong with its light: bright, color, normal, rough, metal, far, open, shadow, through, light, sun, lamps, around, mirror or glow"),
+    ("explain", false, "explain X,Y [CAMERA] [WIDTHxHEIGHT] - JSON about one place of a picture, 0,0 is its top left corner and 1,1 the other one: whose surface it is, its material, how much light comes from the sun, lamps, around and mirrors, what water does to it, and the exposure"),
     ("strip", false, "strip 3s [COUNT] [CAMERA] [WIDTH|WIDTHxHEIGHT] - lets time go on and puts 8 pictures of it into one: shows how things move"),
     ("film", false, "film 5s [CAMERA] [WIDTH|WIDTHxHEIGHT] [fps=30] [format=png|mp4] - unique take with manifest. mp4 streams to ffmpeg. AERO_CAPTURE_DIR sets the root"),
     ("look", true, "look [CAMERA] - what is in view, in words. Cheaper than a picture"),
@@ -130,6 +131,7 @@ impl Engine for Game {
             }
             "play" => later(self.start_play(&args.join(" "))),
             "shot" => later(self.start_shot(args, None)),
+            "explain" => later(self.start_explain(args)),
             "strip" => later(self.start_strip(args, false)),
             "film" => later(self.start_strip(args, true)),
             "view" => Reply::Now(self.start_view()),
@@ -241,7 +243,7 @@ impl Game {
             self.world.find(from)?;
         }
         let reply = self.promise();
-        self.shots.push(Shot { reply, from: from.into(), width: 480, height: None, strip: None, names: false, in_words: true, json: false });
+        self.shots.push(Shot { reply, from: from.into(), width: 480, height: None, strip: None, names: false, in_words: true, json: false, part: 0, about: None });
         Ok(reply)
     }
 
@@ -329,7 +331,7 @@ impl Game {
 
     fn start_shot(&mut self, args: &[String], strip: Option<Strip>) -> Result<u64> {
         let width = if strip.is_some_and(|s| !s.is_film) { 320 } else { 512 };
-        let mut shot = Shot { reply: 0, from: String::new(), width, height: None, strip, names: false, in_words: false, json: false };
+        let mut shot = Shot { reply: 0, from: String::new(), width, height: None, strip, names: false, in_words: false, json: false, part: 0, about: None };
         for word in args {
             if let Some((w, h)) = word.split_once('x').and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))) {
                 if !(64..=3840).contains(&w) || !(64..=3840).contains(&h) {
@@ -343,6 +345,11 @@ impl Game {
                 Ok(width) => return Err(format!("a picture is 64 to 3840 wide, not {width}")),
                 Err(_) if word == "names" => shot.names = true,
                 Err(_) if word == "json=true" && strip.is_none() => shot.json = true,
+                Err(_) if word.starts_with("part=") && strip.is_none() => {
+                    let name = &word[5..];
+                    let known = PARTS.iter().position(|p| p.0 == name);
+                    shot.part = known.ok_or_else(|| format!("no part '{name}'. There are: {}", PARTS.map(|p| p.0).join(", ")))? as u32 + 1;
+                }
                 Err(_) => {
                     self.world.find(word)?;
                     shot.from = word.clone();
@@ -352,6 +359,18 @@ impl Game {
         shot.reply = self.promise();
         self.shots.push(shot.clone());
         Ok(shot.reply)
+    }
+
+    fn start_explain(&mut self, args: &[String]) -> Result<u64> {
+        const HOW: &str = "write: explain X,Y [CAMERA] [WIDTHxHEIGHT], where 0,0 is the top left corner of the picture and 1,1 the other one";
+        let at = args.first().and_then(|a| a.split_once(',')).ok_or(HOW)?;
+        let part = |s: &str| s.parse::<f32>().ok().filter(|n| (0.0..=1.0).contains(n)).ok_or(HOW);
+        let about = [part(at.0)?, part(at.1)?];
+        let reply = self.start_shot(&args[1..], None)?;
+        if let Some(shot) = self.shots.last_mut() {
+            shot.about = Some(about);
+        }
+        Ok(reply)
     }
 
     fn start_steps(&mut self, args: &[String]) -> Result<u64> {

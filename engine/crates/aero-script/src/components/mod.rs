@@ -103,6 +103,11 @@ component! {
         flat: f32 = 0.0, 0.0..=10000.0;
         /// Stops of exposure, on top of the automatic one.
         exposure: f32 = 0.0, -10.0..=10.0;
+        /// How much the exposure follows the light in the picture. 1 does as eyes do. 0 leaves it to `exposure` alone,
+        /// where 0 is right for a sunny day and 6 for a lit room: nothing that comes into view makes the rest darker.
+        metered: f32 = 1.0, 0.0..=1.0;
+        /// How many times as fast as eyes it follows. 0 keeps what it was in the first picture.
+        adapt: f32 = 1.0, 0.0..=100.0;
         /// Metres to what is sharp. 0 keeps everything sharp.
         focus: f32 = 0.0, 0.0..=10000.0;
         /// How wide the lens is open, in metres: how much things blur before and behind the focus. An eye has 0.004.

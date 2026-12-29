@@ -2,7 +2,10 @@
 // One invocation updates exposure before the entire image reads it.
 #include "render/frame.glsl"
 layout(local_size_x = 1, local_size_y = 1) in;
-layout(push_constant, scalar) uniform Push { Frame frame; Meter meter; uint to; float seconds; } push;
+layout(push_constant, scalar) uniform Push { Frame frame; Meter meter; uint to; float seconds; float rows; float colors; float sparkle; float flare; float even; float metered; float adapt; } push;
+
+// What a sunny day measures. A camera that doesn't follow the light always sees this.
+const float SUNNY = 3.0;
 
 void main() {
     Frame f = push.frame;
@@ -15,11 +18,11 @@ void main() {
             weights += w;
         }
     }
-    float light = sum / weights;
+    float light = mix(SUNNY, sum / weights, push.metered);
     if ((f.flags & FIRST_FRAME) != 0u) {
         push.meter.light = light;
         return;
     }
     float old = push.meter.light;
-    push.meter.light = mix(old, light, 1.0 - exp(-push.seconds * (light > old ? 3.0 : 1.2)));
+    push.meter.light = mix(old, light, 1.0 - exp(-push.seconds * push.adapt * (light > old ? 3.0 : 1.2)));
 }

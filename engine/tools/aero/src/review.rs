@@ -39,6 +39,16 @@ struct Options {
     repeat: Option<usize>,
     max_mae: Option<f64>,
     max_peak: Option<u8>,
+    parts: Vec<String>,
+    asks: Vec<String>,
+}
+/// Two numbers from 0 to 1: a place in a picture.
+fn spot(s: &str) -> Result<String, String> {
+    let valid = |n: &str| n.parse::<f32>().is_ok_and(|n| (0.0..=1.0).contains(&n));
+    if !s.split_once(',').is_some_and(|(x, y)| valid(x) && valid(y)) {
+        return Err(format!("{s:?} is no place in a picture. 0,0 is its top left corner and 1,1 the other one"));
+    }
+    Ok(s.into())
 }
 pub(crate) fn size(s: &str) -> Result<String, String> {
     let valid = |n: &str| n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<u32>().is_ok_and(|n| (64..=3840).contains(&n));
@@ -83,9 +93,14 @@ impl Options {
                 _ if w.starts_with("--max-peak=") => o.max_peak=Some(w[11..].parse::<u8>().map_err(|_|"max-peak needs an integer from 0 to 255")?),
                 _ if w.starts_with("--size=") => o.size=Some(size(&w[7..])?),
                 _ if w.starts_with("--set=") => o.edits.push(assignment(&w[6..])?),
+                _ if w.starts_with("--part=") => for part in w[7..].split(',') {
+                    if !ident(part) || o.parts.iter().any(|p| p == part) { return Err(format!("{part:?} is no part of a picture, or comes twice. aero do GAME -- \"help shot\" lists them")); }
+                    o.parts.push(part.into());
+                },
+                _ if w.starts_with("--explain=") => o.asks.push(spot(&w[10..])?),
                 _ if w.starts_with("--gpu=") && w.len()>6 => o.gpu=Some(w[6..].into()),
                 _ if ident(w) => o.names.push(w.into()),
-                _ => return Err(format!("unknown review option {w:?}. Try review --list, --size=720x720, --gpu=fast, --fallback, --set=entity.component.field=value or --json")),
+                _ => return Err(format!("unknown review option {w:?}. Try review --list, --size=720x720, --gpu=fast, --fallback, --set=entity.component.field=value, --part=sun,lamps, --explain=0.5,0.5 or --json")),
             }
         }
         if o.repeat.is_none() && (o.max_mae.is_some() || o.max_peak.is_some()) {
@@ -180,6 +195,26 @@ impl View {
             ("set", J::Array(self.edits.iter().map(strval).collect())),
         ])
     }
+    /// Parts of the same moment, and what is known about places in it, added to what `render` gave.
+    fn look_closer(&self, s: &Session, row: &mut J, o: &Options, prefix: &str) -> Result<(), String> {
+        let J::Object(fields) = row else { return Ok(()) };
+        let mut parts = Vec::new();
+        for part in &o.parts {
+            let answer = s.ask(&format!("shot {} {} part={part} json=true", self.camera, self.size))?;
+            let made = parse_json(answer.trim(), 16).map_err(|e| format!("invalid shot response {e}: {answer}"))?;
+            let dest = s.state.join(format!("{prefix}view-{}-{part}.png", self.name));
+            fs::rename(text(&made, "path"), &dest).map_err(|e| format!("saving {}: {e}", dest.display()))?;
+            parts.push(obj(vec![("part", strval(part)), ("path", strval(code::slashes(&dest))), ("light", made.get("light").cloned().unwrap_or(J::Null))]));
+        }
+        let mut told = Vec::new();
+        for at in &o.asks {
+            let answer = s.ask(&format!("explain {at} {} {}", self.camera, self.size))?;
+            told.push(parse_json(answer.trim(), 16).map_err(|e| format!("invalid answer {e}: {answer}"))?);
+        }
+        if !parts.is_empty() { fields.push(("parts".into(), J::Array(parts))); }
+        if !told.is_empty() { fields.push(("explained".into(), J::Array(told))); }
+        Ok(())
+    }
     fn render(&self, s: &Session, prefix: &str, hold: bool) -> Result<J, String> {
         let time = Instant::now();
         if hold {
@@ -246,6 +281,7 @@ fn execute(game: &Path, words: &[&str]) -> Result<String, String> {
         let mut success = true;
         for v in &views {
             let row = match v.render(&s, "", false).and_then(|mut first| {
+                v.look_closer(&s, &mut first, &o, "")?;
                 if let Some(count) = o.repeat {
                     let mut checks=Vec::new();
                     for index in 2..=count {
@@ -277,6 +313,12 @@ fn execute(game: &Path, words: &[&str]) -> Result<String, String> {
                         text(&r, "gpu"),
                         r.get("capture_ms").and_then(J::as_usize).unwrap_or(0)
                     );
+                    for part in r.get("parts").and_then(J::as_array).unwrap_or_default() {
+                        pretty += &format!("\n{} {}", text(part, "path"), text(part, "part"));
+                    }
+                    for told in r.get("explained").and_then(J::as_array).unwrap_or_default() {
+                        pretty += &format!("\nexplained {}", quoted(told));
+                    }
                     if let Some(notes) = r.get("warnings").and_then(J::as_array).filter(|a| !a.is_empty()) {
                         pretty += &format!("\nwarnings {}", quoted(&J::Array(notes.to_vec())))
                     }
@@ -405,7 +447,7 @@ pub fn studio(game: &Path, words: &[&str]) -> Result<(), String> {
                     ]));
                 }
                 for (k, _) in req.as_object().ok_or("send a JSON object with a view name")? {
-                    if !matches!(k.as_str(), "view" | "size" | "set" | "hold") {
+                    if !matches!(k.as_str(), "view" | "size" | "set" | "hold" | "parts" | "explain") {
                         return Err(format!("unknown key {k:?}"));
                     }
                 }
@@ -437,8 +479,18 @@ pub fn studio(game: &Path, words: &[&str]) -> Result<(), String> {
                     v.edits.clear();
                 }
                 v.edits.extend(edits);
+                let mut closer = Options::default();
+                for (key, flag) in [("parts", "--part="), ("explain", "--explain=")] {
+                    for item in req.get(key).map_or(Ok(&[][..]), |v| v.as_array().ok_or_else(|| format!("{key} must be a list")))? {
+                        let one = Options::read(&[&format!("{flag}{}", item.as_str().ok_or_else(|| format!("expected a string in {key}"))?)])?;
+                        closer.parts.extend(one.parts);
+                        closer.asks.extend(one.asks);
+                    }
+                }
                 active = None;
-                let row = v.render(&s, &format!("{:04}-", i + 1), hold)?;
+                let prefix = format!("{:04}-", i + 1);
+                let mut row = v.render(&s, &prefix, hold)?;
+                v.look_closer(&s, &mut row, &closer, &prefix)?;
                 active = Some(fingerprint);
                 last = strval(text(&row, "path"));
                 Ok(obj(vec![

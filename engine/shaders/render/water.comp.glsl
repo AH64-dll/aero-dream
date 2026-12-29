@@ -363,6 +363,7 @@ void shade(Frame f, ivec2 pixel, View view) {
     int under_idx = view.under_idx, best_idx = view.best_idx;
     uint seed = stir(uint(pixel.x) + uint(pixel.y) * 8192u) ^ stir(f.number * 9781u + 13u);
 
+    vec3 through = vec3(1);
     Rest rest = Rest(vec3(0), vec3(0), from, way, 0.0);
     float reaches = 400.0, surface_t = reach;
     vec3 inside_absorb = vec3(0), inside_murk = vec3(0);
@@ -633,10 +634,18 @@ void shade(Frame f, ivec2 pixel, View view) {
     }
 
     float nv = max(dot(n, v), 0.0);
+    bool asked = is_asked(f, pixel);
+    if (asked) {
+        Told t = Told(f.told);
+        t.at[10] = vec4(tr, water_path);
+        t.at[11] = vec4(spec, best_t);
+        t.at[12] = vec4(refracted, sub_is_sky ? -1.0 : max(hs.x - sub_at.y, 0.0));
+    }
     float leans = sqrt(lost);
     float fresnel = 0.02 + 0.98 * pow(1.0 - nv, 5.0 * exp(-2.69 * leans)) / (1.0 + 22.7 * leans * sqrt(leans));
     fresnel *= w.mirror;
     vec3 water_col = refracted * (1.0 - fresnel) + spec;
+    through = tr * (1.0 - fresnel);
     float take = fresnel;
 
     // Whitewater foam from simulation wakes/splashes plus shoreline contact foam.
@@ -683,10 +692,15 @@ void shade(Frame f, ivec2 pixel, View view) {
     }
     }
 
-    vec3 seen = rest.base;
+    vec3 seen = rest.base, came = vec3(0);
     if (rest.take.x + rest.take.y + rest.take.z > 0.0) {
-        seen += rest.take * trace_reflection(f, rest.from, rest.way, reaches, rest.rough, inside_absorb, inside_murk, seed);
+        came = trace_reflection(f, rest.from, rest.way, reaches, rest.rough, inside_absorb, inside_murk, seed);
+        seen += rest.take * came;
     }
+    if (is_asked(f, pixel)) Told(f.told).at[13] = vec4(rest.take * came, luminance(rest.take));
+    // Of all parts, only these two have anything of water. The others look as if there was none.
+    if (f.part == PART_MIRROR) seen = rest.take * came;
+    if (f.part == PART_THROUGH) seen = through;
     put(f, pixel, seen, from, way, surface_t, seed);
 }
 

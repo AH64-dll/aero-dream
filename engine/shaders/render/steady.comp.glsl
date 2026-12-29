@@ -62,7 +62,7 @@ void main() {
     float count = 1.0;
     // How much of this pixel is something solid, and not sky.
     cover = nearest <= 0.0 ? 0.0 : least > 0.0 ? 1.0 : cover / max(weights, 1e-5);
-    if ((f.flags & FIRST_FRAME) == 0u && all(greaterThan(before, vec2(0))) && all(lessThan(before, vec2(1)))) {
+    if ((f.flags & (FIRST_FRAME | FRESH)) == 0u && all(greaterThan(before, vec2(0))) && all(lessThan(before, vec2(1)))) {
         vec3 history = to_y(calm(old(before, f.output_size), eye));
         float moved = length(motion * f.output_size);
         // What isn't near today's colours is old news. A still picture may keep more.

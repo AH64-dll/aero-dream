@@ -16,7 +16,7 @@ mod together;
 #[cfg(test)]
 mod tests;
 
-pub use game::{Around, Game, Pace, Said, Shot, Strip, System};
+pub use game::{Around, Game, Pace, Said, PARTS, Shot, Strip, System};
 pub use hits::{Hit, HitList, Hits, STUFF};
 pub use record::Recording;
 pub use report::sight;

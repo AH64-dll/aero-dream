@@ -299,7 +299,12 @@ impl Show {
             Picture::named(&mut self.gpu, &mut self.renderer, &self.scene, &eye, &before, [shot.width, height], Some(&note))?;
             return Ok(aero_game::sight(&all.borrow()));
         }
-        let picture = Picture::named(&mut self.gpu, &mut self.renderer, &self.scene, &eye, &before, [shot.width, height], name)?;
+        let asked = shot.about.map(|[x, y]| [((x * shot.width as f32) as u32).min(shot.width - 1), ((y * height as f32) as u32).min(height - 1)]);
+        let size = [shot.width, height];
+        let (picture, told) = Picture::explained(&mut self.gpu, &mut self.renderer, &self.scene, [&eye, &before], size, name, shot.part, asked)?;
+        if let Some((told, at)) = told.zip(shot.about) {
+            return Ok(aero_codec::write_json(&crate::explain::explain(&told, &game.world, at), false));
+        }
         let png = encode_png(picture.width, picture.height, PngColor::Rgba, &picture.pixels).map_err(|e| e.to_string())?;
         let path = self.next_path(folder);
         std::fs::write(&path, png).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -316,6 +321,8 @@ impl Show {
                 ("camera".into(), Json::String(shot.from.clone())),
                 ("width".into(), Json::Number(picture.width as f64)),
                 ("height".into(), Json::Number(picture.height as f64)),
+                ("part".into(), aero_game::PARTS.get((shot.part as usize).wrapping_sub(1)).map_or(Json::Null, |p| Json::String(p.0.into()))),
+                ("light".into(), crate::explain::light_of(&picture)),
                 ("gpu".into(), Json::String(self.gpu.name.to_string())),
                 ("shader_sha256".into(), if self.shader_hash.is_empty() {Json::Null} else {Json::String(self.shader_hash.clone())}),
                 ("warnings".into(), Json::Array(warnings)),

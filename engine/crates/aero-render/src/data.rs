@@ -216,6 +216,11 @@ pub struct FrameData {
     pub leaf_time_before: f32,
     /// Where the neck of `own` is drawn, and how high it is at rest.
     pub neck: Vec4,
+    /// What is shown instead of the whole picture, or 0. See `Renderer::part`.
+    pub part: u32,
+    /// The pixel that somebody wants to know all about, and where that is written to, or 0.
+    pub asked: [i32; 2],
+    pub told: u64,
 }
 
 /// Images that rays filled, by their numbers.
@@ -275,6 +280,8 @@ pub const RICH: u32 = 2;
 pub const GLASS: u32 = 4;
 /// Only half of the rays.
 pub const SPARE: u32 = 8;
+/// What earlier frames showed was something else.
+pub const FRESH: u32 = 16;
 
 pub fn rows(m: &Mat4) -> Rows {
     let t = m.transpose();
@@ -294,6 +301,9 @@ pub(crate) struct FinishPush {
     pub sparkle: f32,
     pub flare: f32,
     pub even: f32,
+    /// How much the exposure follows the light in the picture, and how many times as fast as eyes do.
+    pub metered: f32,
+    pub adapt: f32,
 }
 
 #[repr(C)]

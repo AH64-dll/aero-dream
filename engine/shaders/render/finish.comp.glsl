@@ -87,10 +87,32 @@ float evened(Frame f, vec2 uv, float own, float middle) {
     return exp2(clamp((middle - base) * push.even, -4.0, 4.0));
 }
 
+vec3 for_screens(vec3 c) { return mix(c * 12.92, 1.055 * pow(max(c, vec3(0)), vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c)); }
+
+// How bright a place comes out on the screen, as a colour: what is lost in black is blue and what burns out is red.
+// Grey is where eyes see most.
+vec3 zone(float shown) {
+    const float ends[6] = float[6](0.002, 0.015, 0.08, 0.4, 0.75, 0.93);
+    const vec3 colors[7] = vec3[7](vec3(0.05, 0.05, 0.75), vec3(0.1, 0.45, 0.9), vec3(0.15, 0.6, 0.35), vec3(0.5), vec3(0.95, 0.85, 0.25), vec3(1.0, 0.5, 0.05), vec3(0.95, 0.05, 0.1));
+    int i = 0;
+    while (i < 6 && shown > ends[i]) i++;
+    // Its own steps stay to be seen, so that one knows what is what.
+    float low = i == 0 ? 0.0 : ends[i - 1], high = i == 6 ? 1.0 : ends[i];
+    return colors[i] * (0.75 + 0.25 * clamp((shown - low) / (high - low), 0.0, 1.0));
+}
+
 void main() {
     Frame f = push.frame;
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(pixel, ivec2(f.output_size)))) return;
+    if (is_alone(f)) {
+        // Numbers come out as they are, and light as bright as in the whole picture.
+        vec3 c = texelFetch(textures[f.resolved], pixel, 0).rgb;
+        if (f.part > PART_THROUGH) c = for_screens(tones(c * exposed(push.meter.light, f.exposure)));
+        else if (f.part == PART_COLOR) c = for_screens(c);
+        imageStore(images[push.to], pixel, vec4(clamp(c, 0.0, 1.0), 1));
+        return;
+    }
     ivec2 own = pixel;
     float large = 1.0;
     if (push.rows > 0.0) {
@@ -122,7 +144,16 @@ void main() {
     c = tones(c);
     c = pow(c / 0.18, vec3(f.contrast)) * 0.18;
     c = max(mix(vec3(luminance(c)), c, f.saturation), vec3(0));
-    c = mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
+    if (is_asked(f, own)) {
+        Told t = Told(f.told);
+        t.at[14] = vec4(clamp(for_screens(c), 0.0, 1.0) * f.fade, eye);
+        t.at[15] = vec4(push.meter.light, texelFetch(textures[f.resolved], pixel, 0).rgb);
+    }
+    if (f.part == PART_BRIGHT) {
+        imageStore(images[push.to], own, vec4(zone(luminance(c)), 1));
+        return;
+    }
+    c = for_screens(c);
     float n = dither(uvec2(pixel), f.number) - 0.5;
     c += n * f.grain * 0.12 + n / 255.0;
     if (push.colors > 1.0) {

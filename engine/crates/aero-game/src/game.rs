@@ -172,7 +172,30 @@ pub struct Shot {
     pub in_words: bool,
     /// Return the actual path, simulation tick and any renderer warnings.
     pub json: bool,
+    /// Shows one of `PARTS` instead of the whole picture: its place in that list, counted from 1.
+    pub part: u32,
+    /// Tells all about this place in the picture instead: 0,0 is the top left corner and 1,1 the other one.
+    pub about: Option<[f32; 2]>,
 }
+
+/// What a picture can show instead of all light together. The order is that of `PART_` in frame.glsl.
+pub const PARTS: [(&str, &str); 15] = [
+    ("bright", "how bright each place comes out: blue is lost in black, grey is right, yellow is bright, red burns out"),
+    ("color", "the materials' own colours, without any light"),
+    ("normal", "which way surfaces face"),
+    ("rough", "roughness: black mirrors, white is matt"),
+    ("metal", "white is metal"),
+    ("far", "how far away it is: half white is 20 metres"),
+    ("open", "corners and cracks that little light from around gets into"),
+    ("shadow", "how much of the sun gets there, through clouds and smoke too"),
+    ("through", "how much is seen through glass and water. Solid things are black"),
+    ("light", "all light on grey, without the materials' colours and mirrors: for setting up lamps"),
+    ("sun", "only what comes straight from the sun"),
+    ("lamps", "only what comes straight from lamps"),
+    ("around", "only matt light from the sky and from other things"),
+    ("mirror", "only what is mirrored, in water too"),
+    ("glow", "only what shines by itself"),
+];
 
 /// Pictures of what moves.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -239,7 +239,20 @@ layout(buffer_reference, scalar) readonly buffer Frame {
     float leaf_time;        // of this picture, and of the last one
     float leaf_time_before;
     vec4 neck;              // where the neck of `own` is drawn, and how high it is at rest
+    uint part;              // what is shown instead of the whole picture, or 0. See PART_BRIGHT
+    ivec2 asked;            // the pixel that somebody wants to know all about,
+    uint64_t told;          // and where that is written to, or 0
 };
+
+// All about one pixel. Matches told.rs.
+layout(buffer_reference, scalar) writeonly buffer Told { vec4 at[]; };
+bool is_asked(Frame f, ivec2 pixel) { return f.told != 0ul && pixel == f.asked; }
+
+// Parts of a picture, in the order of aero_game::PARTS. The first is the whole picture in other colours, and the light
+// pass draws the others alone. Up to PART_THROUGH they are numbers from 0 to 1, and light after that.
+const uint PART_BRIGHT = 1, PART_COLOR = 2, PART_NORMAL = 3, PART_ROUGH = 4, PART_METAL = 5, PART_FAR = 6, PART_OPEN = 7, PART_SHADOW = 8,
+    PART_THROUGH = 9, PART_LIGHT = 10, PART_SUN = 11, PART_LAMPS = 12, PART_AROUND = 13, PART_MIRROR = 14, PART_GLOW = 15;
+bool is_alone(Frame f) { return f.part > PART_BRIGHT; }
 
 layout(buffer_reference, scalar) buffer StreamFeedback { uint at[]; };
 layout(buffer_reference, scalar) readonly buffer LodClamps { float at[]; };
@@ -295,7 +308,8 @@ void write_feedback(Frame f, ivec2 pixel, uint fb_entry) {
     }
 }
 
-const uint FIRST_FRAME = 1, RICH = 2, GLASS = 4, SPARE = 8;
+// FRESH: what earlier frames showed was something else, though all that they found out about light is still true.
+const uint FIRST_FRAME = 1, RICH = 2, GLASS = 4, SPARE = 8, FRESH = 16;
 // Smoother surfaces than the first mirror with rays of their own, rougher ones than the last guess from gathered light.
 const float MIRROR_START = 0.32, MIRROR_END = 0.42;
 

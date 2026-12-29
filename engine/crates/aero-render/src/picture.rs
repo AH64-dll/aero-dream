@@ -1,4 +1,5 @@
-use crate::{Eye, Renderer, Result, Scene, Sight, Sights, Tag, Targets};
+use crate::told::{Asked, BRIGHT};
+use crate::{Eye, Renderer, Result, Scene, Sight, Sights, Tag, Targets, Told};
 use aero_gpu::{Commands, Gpu, Memory};
 
 /// A finished picture in the CPU's memory: 4 bytes for each pixel.
@@ -11,6 +12,8 @@ pub struct Picture {
 
 /// Enough for smooth edges, and for light to get round a few corners.
 const FRAMES: u32 = 24;
+/// The first of them that show only a part, if one is asked for. Those before find out about light and exposure.
+const PART_FROM: u32 = 10;
 
 impl Picture {
     /// Draws a scene that stands still a few times, so that its edges and shadows are as smooth as in a game.
@@ -35,11 +38,37 @@ impl Picture {
         size: [u32; 2],
         name: Option<&dyn Fn(&Sight) -> Option<String>>,
     ) -> Result<Picture> {
+        Self::explained(gpu, renderer, scene, [eye, before], size, name, 0, None).map(|both| both.0)
+    }
+
+    /// The same. `part` shows one of the things that make up the picture instead, by its number among `PART_` in frame.glsl.
+    /// And tells all about the pixel that is `asked`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn explained(
+        gpu: &mut Gpu,
+        renderer: &mut Renderer,
+        scene: &Scene,
+        [eye, before]: [&Eye; 2],
+        size: [u32; 2],
+        name: Option<&dyn Fn(&Sight) -> Option<String>>,
+        part_shown: u32,
+        asked: Option<[u32; 2]>,
+    ) -> Result<(Picture, Option<Told>)> {
         let mut targets = Targets::new(gpu, size, 1.0)?;
+        let told = match asked.map(|_| Asked::new(gpu)).transpose() {
+            Ok(told) => told,
+            Err(why) => {
+                targets.destroy(gpu);
+                return Err(why);
+            }
+        };
         let picture = (|| {
             for i in 0..FRAMES {
                 let mut c = gpu.begin()?;
                 let is_last = i == FRAMES - 1;
+                renderer.part = if part_shown <= BRIGHT || i >= PART_FROM { part_shown } else { 0 };
+                renderer.is_fresh = part_shown > BRIGHT && i == PART_FROM;
+                renderer.asked = told.as_ref().zip(asked).filter(|_| is_last).map(|(t, [x, y])| ([x as i32, y as i32], t.address()));
                 // Names belong where things are now.
                 let is_now = is_last || name.is_some() || eye.cuts_from(before);
                 let (from, part, seconds) = (if is_now { eye } else { before }, is_now as u32 as f32, if is_last { 1.0 / 60.0 } else { 1.0 });
@@ -56,9 +85,16 @@ impl Picture {
                 let tag = |s: &Sight| Some(Tag { text: name(s)?, at: s.at });
                 renderer.tags = seen?.iter().filter_map(tag).collect();
             }
-            Self::copy(gpu, &targets)
+            let picture = Self::copy(gpu, &targets)?;
+            Ok((picture, told.as_ref().map(|t| t.read(renderer))))
         })();
         renderer.tags.clear();
+        (renderer.part, renderer.is_fresh, renderer.asked) = (0, false, None);
+        // A frame that failed may leave others that still run and write to it.
+        let _ = gpu.wait();
+        if let Some(told) = told {
+            told.destroy(gpu);
+        }
         targets.destroy(gpu);
         picture
     }

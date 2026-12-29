@@ -158,6 +158,38 @@ bool gathered(Frame f, ivec2 pixel, vec3 at, vec3 n, vec3 r, out vec3 from_all, 
 #endif
 }
 
+// One of the things that make up a surface's looks, instead of all of it.
+vec3 part_of(Frame f, ivec2 pixel, vec4 color, vec3 n, float rough, vec3 at, float nv, vec4 glow, float lit, vec3 by_sun, vec3 lamps, vec3 by_all, vec3 by_mirror) {
+    switch (f.part) {
+        case PART_COLOR: return color.rgb;
+        case PART_NORMAL: return n * 0.5 + 0.5;
+        case PART_ROUGH: return vec3(rough);
+        case PART_METAL: return vec3(color.a);
+        // Half white at 20 metres, so that near things and hills both have steps between them.
+        case PART_FAR: { float far = distance(at, f.eye); return vec3(far / (far + 20.0)); }
+        case PART_OPEN: {
+            float open = glow.a;
+#ifndef RAYS
+            open *= texelFetch(textures[f.dark], pixel, 0).r;
+#endif
+            return vec3(open);
+        }
+        case PART_SHADOW: return vec3(lit);
+        case PART_THROUGH: {
+            uint owner = texelFetch(texture_ids[f.visible], pixel, 0).x;
+            float clear = owner == 0u ? 0.0 : f.materials.at[f.instances.at[owner - 1u].material].clear;
+            return vec3(clear * (1.0 - (0.04 + 0.96 * pow(1.0 - nv, 5.0))));
+        }
+        case PART_LIGHT: return by_sun + lamps + by_all;
+        case PART_SUN: return by_sun;
+        case PART_LAMPS: return lamps;
+        case PART_AROUND: return by_all;
+        case PART_MIRROR: return by_mirror;
+        case PART_GLOW: return glow.rgb;
+        default: return vec3(0);
+    }
+}
+
 void main() {
     Frame f = push.frame;
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
@@ -171,7 +203,10 @@ void main() {
         vec4 behind = f.inverse_matrix * vec4(ndc, max(depth, 1e-7) + 0.1, 1);
         v = normalize(behind.xyz / behind.w - at);
     }
-    vec3 result;
+    // Each kind of light by itself, for who wants to know why a picture looks as it does.
+    bool asked = is_asked(f, pixel), alone = is_alone(f);
+    vec3 result, by_sun = vec3(0), lamps = vec3(0), by_all = vec3(0), by_mirror = vec3(0);
+    float lit = 0.0;
     if (depth <= 0.0) {
         vec4 sky = sky_look(f, -v, 0.0);
         result = sky.rgb * f.sky_light + sun_look(f, -v, sky.a);
@@ -182,27 +217,29 @@ void main() {
         vec4 glow = texelFetch(textures[f.glow], pixel, 0);
         vec3 n = normal_rough.xyz;
         float rough = normal_rough.w, metal = color.a;
+        if (f.part == PART_LIGHT) color = vec4(vec3(0.18), 0.0);
         vec3 matt = color.rgb * (1.0 - metal), shine = mix(vec3(0.04), color.rgb, metal);
-        result = glow.rgb;
         // The normals of leaves follow the crown, so some are seen from behind. Those mirror nothing.
         float faces = smoothstep(-0.25, 0.1, dot(n, v));
         shine *= faces;
         Rich rich = rich_at(f, pixel);
+        if (f.part == PART_LIGHT) { shine = vec3(0); rich = Rich(0.0, 0.0, 0.0, 0.0, false); }
         // Other leaves are in the way of most of what a leaf would mirror.
         if (rich.is_leaf) shine *= 0.3;
         bool is_rich = rich.coat + rich.fuzz + rich.waxy > 0.0;
 
         if ((dot(n, f.sun) > 0.0 || rich.waxy > 0.0) && f.sun.y > -0.05) {
             #ifdef RAYS
-            float lit = sun_seen(f, pixel, n, depth);
+            lit = sun_seen(f, pixel, n, depth);
 #else
-            float lit = dot(n, f.sun) > 0.0 ? sun_shadow(at, n, uvec2(pixel)) : sun_through(at, n, uvec2(pixel), rich.waxy);
+            lit = dot(n, f.sun) > 0.0 ? sun_shadow(at, n, uvec2(pixel)) : sun_through(at, n, uvec2(pixel), rich.waxy);
 #endif
             if (f.air_count > 0u && lit > 0.0) lit *= through_smoke(at, uvec2(pixel));
-            result += lit * (is_rich ? surface_rich(n, v, f.sun, matt, shine, rough, rich) : surface(n, v, f.sun, matt, shine, rough)) * f.sun_color * (smoothstep(-0.05, 0.02, f.sun.y) * cloud_shade(f, at));
+            float clouded = cloud_shade(f, at);
+            by_sun = lit * (is_rich ? surface_rich(n, v, f.sun, matt, shine, rough, rich) : surface(n, v, f.sun, matt, shine, rough)) * f.sun_color * (smoothstep(-0.05, 0.02, f.sun.y) * clouded);
+            lit *= clouded;
         }
         uvec2 near = lamps_near(f, at);
-        vec3 lamps = vec3(0);
         for (uint i = 0u; i < near.y; i++) {
             vec3 l;
             float far;
@@ -216,7 +253,6 @@ void main() {
             lamps *= clamp(came / max(whole, vec3(1e-6)), vec3(0), vec3(1));
         }
 #endif
-        result += lamps;
 
         // Light from everywhere else.
         float nv = max(dot(n, v), 1e-3);
@@ -254,16 +290,34 @@ void main() {
         }
 #endif
         // Its own image knows of corners that are too small for rays.
-        vec3 all = matt * from_all * glow.a;
+        by_all = matt * from_all * glow.a;
         if (rich.fuzz > 0.0) {
-            all += sqrt(matt) * from_all * (glow.a * rich.fuzz * 0.7 * pow(1.0 - nv, 3.0));
+            by_all += sqrt(matt) * from_all * (glow.a * rich.fuzz * 0.7 * pow(1.0 - nv, 3.0));
             shine *= 1.0 - 0.7 * rich.fuzz;
         }
         shine_open *= clamp(pow(nv + glow.a, exp2(-16.0 * rough - 1.0)) - 1.0 + glow.a, 0.0, 1.0);
-        all += mirrored(shine, rough, nv) * mirror * (shine_open * faces);
-        result += all * (1.0 - kept) + on_coat * kept;
+        by_all *= 1.0 - kept;
+        by_mirror = mirrored(shine, rough, nv) * mirror * (shine_open * faces * (1.0 - kept)) + on_coat * kept;
+        result = glow.rgb + by_sun + lamps + by_all + by_mirror;
+        if (asked) {
+            Told t = Told(f.told);
+            uint owner = texelFetch(texture_ids[f.visible], pixel, 0).x;
+            t.at[0] = vec4(at, distance(at, f.eye));
+            t.at[1] = vec4(n, rough);
+            t.at[2] = vec4(color.rgb, metal);
+            t.at[3] = vec4(by_sun, lit);
+            t.at[4] = vec4(lamps, float(near.y));
+            t.at[5] = vec4(by_all, glow.a);
+            t.at[6] = vec4(by_mirror, nv);
+            t.at[7] = vec4(glow.rgb, uintBitsToFloat(owner));
+            t.at[8] = vec4(result, 1);
+            float clear = owner == 0u ? 0.0 : f.materials.at[f.instances.at[owner - 1u].material].clear;
+            t.at[9] = vec4(clear, rich.coat, rich.fuzz, rich.waxy);
+        }
+        if (alone) result = part_of(f, pixel, color, n, rough, at, nv, glow, lit, by_sun, lamps, by_all, by_mirror);
     }
-    if (f.fog > 0.0) {
+    if (alone && depth <= 0.0) result = vec3(f.part == PART_FAR ? 1.0 : 0.0);
+    if (f.fog > 0.0 && !alone) {
         float far = depth > 0.0 ? distance(at, f.eye) : 1e5;
         // Flat pictures have no fog in front of what is empty.
         if (depth > 0.0 || f.flat_height <= 0.0) result = fog_over(f, result, (vec2(pixel) + 0.5 + f.jitter) / f.size, -v, far, dither(uvec2(pixel), f.number));
