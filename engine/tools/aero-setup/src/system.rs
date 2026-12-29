@@ -18,6 +18,8 @@ unsafe extern "system" {
 unsafe extern "system" {
     fn AllocConsole() -> i32;
     fn SetConsoleTitleW(title: *const u16) -> i32;
+    fn GetStdHandle(which: u32) -> *mut c_void;
+    fn SetConsoleMode(handle: *mut c_void, mode: u32) -> i32;
 }
 
 #[link(name = "user32")]
@@ -147,6 +149,10 @@ pub fn console(title: &str) {
     unsafe {
         AllocConsole();
         SetConsoleTitleW(title.as_ptr());
+        // Without this a click into the window stops everything until a key is pressed, which looks like a crash.
+        const INPUT: u32 = -10_i32 as u32;
+        const NO_SELECTING_BY_MOUSE: u32 = 0x80 | 0x1;
+        SetConsoleMode(GetStdHandle(INPUT), NO_SELECTING_BY_MOUSE);
     }
 }
 
