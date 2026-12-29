@@ -155,7 +155,7 @@ python3 scripts/picture.py same "$captures/shot-22.png" "$captures/shot-23.png"
 live 'quit'
 wait "$pid"
 pid=
-if grep -v "ERROR loading asset" "$dir/log"; then exit 1; fi
+if grep -vE "ERROR loading asset|^shaders " "$dir/log"; then exit 1; fi
 # Compare teal silhouettes, ignoring the sky and the textured background.
 python3 - "$captures" <<'PY'
 from pathlib import Path

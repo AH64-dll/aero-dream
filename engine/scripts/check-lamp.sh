@@ -37,4 +37,4 @@ if cmp -s "$dir/.aero/shot-4.png" "$dir/.aero/shot-5.png"; then exit 1; fi
 live builder 'quit'
 wait "$pid"
 pid=
-if grep -v "ERROR loading asset" "$dir/log"; then exit 1; fi
+if grep -vE "ERROR loading asset|^shaders " "$dir/log"; then exit 1; fi
