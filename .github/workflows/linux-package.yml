@@ -9,23 +9,57 @@ on:
         default: ""
 permissions:
   contents: write
+env:
+  DEBIAN_FRONTEND: noninteractive
+  NEEDRESTART_MODE: a
 jobs:
-  package:
+  compile:
     # An older system, so that what it makes runs on newer ones, too.
     runs-on: ubuntu-22.04
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: What it is built with
+        timeout-minutes: 6
         run: |
           sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 libsdl2-2.0-0 pkg-config libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libfreetype6-dev libwayland-dev libvulkan-dev python3-numpy python3-opencv
-          cd engine && rustc --version
+          sudo -E apt-get install -y pkg-config libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libfreetype6-dev libwayland-dev libvulkan-dev
+      - name: Compile
+        working-directory: engine
+        run: |
+          python3 scripts/package.py --only-build
+          echo "Needs at least:"; objdump -T target/release/aero target/release/aero-run target/editor/release/aero-editor | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1
+          tar -cf programs.tar target/release/aero target/release/aero-run target/editor/release/aero-editor
+      - uses: actions/upload-artifact@v4
+        with:
+          name: programs
+          path: engine/programs.tar
+          retention-days: 1
+  package:
+    needs: compile
+    # There is no graphics card here. The driver that draws on the processor takes 40 seconds for a picture on this
+    # system, and more than the 5 minutes that a game may take on the older one.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: programs
+          path: engine
+      - name: What it needs to run
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo -E apt-get install -y mesa-vulkan-drivers libvulkan1 libsdl2-2.0-0 python3-numpy python3-opencv
       - name: Package
         working-directory: engine
         run: |
-          python3 scripts/package.py
-          cd target/package && ls -la && cp AeroEngine-*-linux.tar.gz AeroEngine-linux.tar.gz && cp ../../scripts/install.sh .
+          tar -xf programs.tar && rm programs.tar
+          (cd editor && cargo fetch)
+          python3 scripts/package.py --no-build
+          cd target/package && cp AeroEngine-*-linux.tar.gz AeroEngine-linux.tar.gz && cp ../../scripts/install.sh .
+          sha256sum AeroEngine-linux.tar.gz install.sh | tee SHA256SUMS-linux.txt
       - name: Install it as a person would, and make a game
         working-directory: engine/target/package
         run: |
@@ -37,10 +71,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: linux
-          path: engine/target/package/*.tar.gz
+          path: |
+            engine/target/package/AeroEngine-linux.tar.gz
+            engine/target/package/install.sh
+            engine/target/package/SHA256SUMS-linux.txt
       - name: Put it into the release
         if: inputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
-        run: gh release upload "$TAG" engine/target/package/AeroEngine-linux.tar.gz engine/scripts/install.sh --clobber
+        run: cd engine/target/package && gh release upload "$TAG" AeroEngine-linux.tar.gz install.sh SHA256SUMS-linux.txt --clobber

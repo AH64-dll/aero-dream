@@ -53,7 +53,8 @@ target/release/aero play games/embers
 ```
 
 `python scripts/package.py` makes the downloads. `python scripts/test.py` runs all tests.
-On Windows it was built with the `gnullvm` toolchain, and `SDL2.dll` lies in the folder.
+On Windows it was built with the `gnullvm` toolchain, and `SDL2.dll` lies in the folder. On Linux it links to Vulkan and opens
+windows with SDL2: `sudo apt-get install gcc libvulkan-dev libsdl2-2.0-0`, or Fedora's `gcc vulkan-loader-devel SDL2`.
 
 | Folder | |
 |---|---|

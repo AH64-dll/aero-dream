@@ -133,6 +133,7 @@ def main():
     asks = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     asks.add_argument("--no-editor", action="store_true", help="leave it out; building it fetches Rune once")
     asks.add_argument("--no-build", action="store_true", help="take the programs that are there")
+    asks.add_argument("--only-build", action="store_true", help="make the programs and stop, to package them on another system")
     asks.add_argument("--out", type=Path, default=ENGINE / "target/package")
     asked = asks.parse_args()
     release, editor = ENGINE / "target/release", ENGINE / "target/editor/release"
@@ -147,6 +148,8 @@ def main():
         run(["cargo", "build", "--offline", "--release"] + [w for p in programs for w in ("-p", p)], env=small)
         if not asked.no_editor:
             run(["cargo", "build", "--release"], ENGINE / "editor", env={**small, "CARGO_TARGET_DIR": str(ENGINE / "target/editor")})
+    if asked.only_build:
+        return
 
     if WINDOWS:
         # The installer is alone when it starts, so it carries every library that Windows doesn't have.
