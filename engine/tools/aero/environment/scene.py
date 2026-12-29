@@ -133,6 +133,15 @@ class Ground:
         low, high = self.sizes[model]
         return 0 if -low[1] < .12*(high[1]-low[1]) else -low[1]
 
+    def deep(self, p, sink):
+        """How far one of many goes into the ground: a share of its height, and more on a slope, where it would stand on
+        one edge. What has roots below its origin is made for slopes."""
+        if not self.foot(p["model"]):
+            return 0
+        low, high = self.sizes[p["model"]]
+        wide = (high[0]-low[0] + high[2]-low[2]) / 4
+        return p["scale"] * min(sink*(high[1]-low[1]) + .4*wide*p["slope"], .6*(high[1]-low[1]))
+
     def box(self, spots):
         """Around models at (position, yaw, model, scale), or nothing where the game wasn't asked."""
         if any(s[2] not in self.sizes for s in spots):
@@ -275,7 +284,10 @@ def generate(root, apply=False, before_commit=None, live_checks=False):
                     found = spread(o, int(sha(f"{local}:{name}".encode())[:16], 16), table, lambda points: ground.under(o.get("on", 0), points))
                     if not found:
                         raise ValueError("no place fits. Check area, max_slope_deg, height_range and keep_off")
-                    spots = [(p["position"], p["yaw"], p["model"], (p["scale"],)*3) for p in found]
+                    sink = number(o.get("sink", 0), 0, 1, "sink")
+                    if sink and "on" not in o:
+                        raise ValueError("sink needs on, since it counts from what is below")
+                    spots = [(add(p["position"], (0, -ground.deep(p, sink), 0)) if "on" in o else p["position"], p["yaw"], p["model"], (p["scale"],)*3) for p in found]
                     row = dict(id=name, wanted=o["count"])
                 else:
                     extra = set(o) - {"id", "kind", "model", "position", "yaw", "scale", "look", "on", "repeat", "solid"}

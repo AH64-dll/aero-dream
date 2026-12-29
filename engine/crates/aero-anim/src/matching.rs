@@ -698,7 +698,7 @@ impl Figure {
             stands = finder.motions.stands_at(self.moment as usize);
         }
         // A foot in the air must not jump with it from one recording to another.
-        self.stretch += (stretch - self.stretch) * (dt * 10.0).min(1.0);
+        self.stretch += ((stretch - self.stretch) * (dt * 10.0).min(1.0)).clamp(-1.8 * dt, 1.8 * dt);
         let stretch = self.stretch;
         let (way, speed) = (velocity.normalize_or(Vec3::ZERO), velocity.length());
         // An oblique stride or a turn loads the knee across its usual hinge.
@@ -711,12 +711,24 @@ impl Figure {
         let hips = (model[H_THIGH_L].position + model[H_THIGH_R].position) * 0.5;
         // Further than so from the hips a foot doesn't stay behind.
         let reach = (hips.y - model[H_FOOT_L].position.y.min(model[H_FOOT_R].position.y)).max(0.1) * 0.62;
+        // How far each shoe is above the ground, by its heel or its ball.
+        let gap_of = |side: usize| {
+            let (sole, ball) = (model[[H_SOLE_L, H_SOLE_R][side]].position, model[LEGS[side][3]].position);
+            MIDDLE + sole.y.min(ball.y - skeleton.bind_model[LEGS[side][3]].position.y - MIDDLE)
+        };
+        // Between the end of a run and standing, the mixed pose can have both feet in the air. Only running lifts both.
+        let hovers = if want.grounded && recorded.is_some() {
+            // The faster, the higher somebody may fly between two steps.
+            let flies = 0.10 * aero_math::smoothstep(1.4, 4.0, speed) + (speed - 4.0).max(0.0);
+            (gap_of(0).min(gap_of(1)) - flies).clamp(0.0, 0.15)
+        } else { 0.0 };
         let mut to = [Vec3::ZERO; 2];
-        let mut is_same = true;
+        let mut is_same = hovers < 1e-3;
         // Whoever turns on the spot sets a foot down where it will be right in a moment.
         let lead = (want.turning * 0.25).clamp(-0.45, 0.45) * (1.0 - speed * 2.0).max(0.0);
         for (side, bones) in LEGS.iter().enumerate() {
-            let is_other_up = self.feet[1 - side].step > 0.0;
+            // Whoever stopped with a foot in the air waits for it before the other one steps, or both would hang there.
+            let is_other_up = self.feet[1 - side].step > 0.0 || speed < 0.3 && recorded.is_some() && gap_of(1 - side) > 0.03;
             let foot = &mut self.feet[side];
             let (ankle, ball) = (model[bones[2]].position, model[bones[3]].position);
             let shift = way * ((ankle - hips).dot(way) * stretch);
@@ -742,7 +754,9 @@ impl Figure {
                     foot.step = 0.0;
                 }
             }
-            if stands & (1 << side) != 0 && foot.step == 0.0 {
+            // While two movements mix, a foot can be told to stand that is still up there.
+            let is_down = foot.held.is_some() || gap_of(side) - hovers < 0.04;
+            if stands & (1 << side) != 0 && is_down && foot.step == 0.0 {
                 if foot.held.is_none() {
                     foot.way = own + foot.turned;
                 }
@@ -760,7 +774,14 @@ impl Figure {
                     }
                 });
                 let off = Vec3::new(at.x - free.x, 0.0, at.z - free.z);
-                let turned = if point.length() > 0.05 { angle_to(own, foot.way) } else { foot.turned };
+                // Seen from above, a foot on its toes points anywhere. It keeps its way until it is flat enough to tell.
+                let turned = if point.length() > 0.085 {
+                    let turned = angle_to(own, foot.way);
+                    foot.turned + (turned - foot.turned).clamp(-12.0 * dt, 12.0 * dt)
+                } else {
+                    foot.way = own + foot.turned;
+                    foot.turned
+                };
                 // Whoever is pushed or turns on the spot has to lift the foot at some point. Who walks does so anyway.
                 let from = |p: Vec3| Vec3::new(p.x - middle.x, 0.0, p.z - middle.z).length();
                 let most = if is_other_up { 2.0 } else { 1.0 };
@@ -785,9 +806,7 @@ impl Figure {
             // depth. Roll from heel to ball without pinning the swinging leg.
             let mut sole_adjust = 0.0;
             if want.grounded && recorded.is_some() {
-                let sole = model[[H_SOLE_L, H_SOLE_R][side]].position;
-                let toe_depth = skeleton.bind_model[bones[3]].position.y + MIDDLE;
-                let gap = MIDDLE + sole.y.min(ball.y - toe_depth);
+                let gap = gap_of(side) - hovers;
                 // Blend out above the ground, even when a contact tag lingers.
                 let t = ((gap - 0.008) / 0.028).clamp(0.0, 1.0);
                 sole_adjust = -gap.max(-0.08) * (1.0 - t * t * (3.0 - 2.0 * t));
@@ -799,7 +818,7 @@ impl Figure {
             foot.ball = free + foot.off;
             // It turns around its ball.
             let arm = ankle - ball;
-            to[side] = ball + heading_turn(foot.turned) * arm + shift + facing.conjugate() * foot.off + Vec3::Y * (foot.lift + hop + sole_adjust);
+            to[side] = ball + heading_turn(foot.turned) * arm + shift + facing.conjugate() * foot.off + Vec3::Y * (foot.lift + hop + sole_adjust - hovers);
             is_same &= (to[side] - ankle).length_squared() < 1e-6 && foot.slope.y > 0.9999 && foot.turned.abs() < 1e-3;
         }
         // A step lifts the body at once. What is seen of it rises like a person does.
@@ -808,7 +827,7 @@ impl Figure {
         let rise = (self.high - want.at.y).clamp(-0.35, 0.35);
         // The body comes down as far as the lower foot needs it.
         let lower = self.feet[0].lift.min(self.feet[1].lift).min(0.0);
-        let mut down = Vec3::Y * (if rise < 0.0 { rise.min(lower) } else { rise + lower } - want.dip - self.sway.sink);
+        let mut down = Vec3::Y * (if rise < 0.0 { rise.min(lower) } else { rise + lower } - want.dip - self.sway.sink - hovers);
         let unstrained = down.y;
         // A planted leg must stay on the same IK solution as it settles.
         if recorded.is_none() && is_same && down.y.abs() < 1e-3 {

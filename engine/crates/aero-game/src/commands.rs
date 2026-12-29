@@ -13,7 +13,7 @@ const COMMANDS: [(&str, bool, &str); 25] = [
     ("play", true, "play forward+sprint 2s, look left 30, face door 1s, jump, until see guard or hurt - acts as the player, then tells what is seen and heard"),
     ("shot", true, "shot [CAMERA] [WIDTH|WIDTHxHEIGHT] [names] [json=true] [part=NAME] - a picture, 512 wide. names: label entities. json=true: path, tick, size, warnings and how bright it is. part: one of the things it is made of, to see what is wrong with its light: bright, color, normal, rough, metal, far, open, shadow, through, light, sun, lamps, around, mirror or glow"),
     ("explain", false, "explain X,Y [CAMERA] [WIDTHxHEIGHT] - JSON about one place of a picture, a pixel such as 420,310 or parts such as 0.5,0.7 from the top left: whose surface it is, its material, how much light comes from the sun, lamps, around and mirrors, what water does to it, and the exposure"),
-    ("strip", false, "strip 3s [COUNT] [CAMERA] [WIDTH|WIDTHxHEIGHT] - lets time go on and puts 8 pictures of it into one: shows how things move"),
+    ("strip", false, "strip 3s [COUNT] [CAMERA] [WIDTH|WIDTHxHEIGHT] [part=sun] - lets time go on and puts 8 pictures of it into one: shows how things move, and with part= which light flickers"),
     ("film", false, "film 5s [CAMERA] [WIDTH|WIDTHxHEIGHT] [fps=30] [format=png|mp4] - unique take with manifest. mp4 streams to ffmpeg. AERO_CAPTURE_DIR sets the root"),
     ("look", true, "look [CAMERA] - what is in view, in words. Cheaper than a picture"),
     ("support", false, "support TOP,BOTTOM X,Z ... - JSON downward collision hits in metres for 1 to 128 locations"),
@@ -309,6 +309,7 @@ impl Game {
                     fps = Some(value.parse::<u32>().ok().filter(|v| (1..=TICKS_PER_SECOND).contains(v))
                         .ok_or_else(|| format!("choose fps from 1 to {TICKS_PER_SECOND}"))?);
                 }
+                Some(("part", _)) if !is_film => options.push(arg.clone()),
                 Some(_) if is_film => return Err(format!("unexpected or repeated film option {arg}")),
                 _ => options.push(arg.clone()),
             }
@@ -345,7 +346,7 @@ impl Game {
                 Ok(width) => return Err(format!("a picture is 64 to 3840 wide, not {width}")),
                 Err(_) if word == "names" => shot.names = true,
                 Err(_) if word == "json=true" && strip.is_none() => shot.json = true,
-                Err(_) if word.starts_with("part=") && strip.is_none() => {
+                Err(_) if word.starts_with("part=") => {
                     let name = &word[5..];
                     let known = PARTS.iter().position(|p| p.0 == name);
                     shot.part = known.ok_or_else(|| format!("no part '{name}'. There are: {}", PARTS.map(|p| p.0).join(", ")))? as u32 + 1;

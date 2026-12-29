@@ -117,7 +117,7 @@ pub struct Renderer {
     pub spares: bool,
     /// One of the things that make up a picture, shown alone: its number among `PART_` in frame.glsl, or 0 for all.
     /// Pictures of windows and films have all of them.
-    pub(crate) part: u32,
+    pub part: u32,
     /// What earlier frames showed was another part.
     pub(crate) is_fresh: bool,
     /// The pixel that somebody wants to know all about, and where the GPU writes that to.

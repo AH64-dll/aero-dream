@@ -65,8 +65,10 @@ void main() {
     // Fewer past frames, wider search.
     float radius = max(18.0 / (1.0 + count), 2.2) * clamp(f.size.y / 1080.0, 0.7, 2.0) + 0.8;
     float turned = dither(uvec2(pixel), f.number);
-    float weights = 1.0;
+    float weights = 1.0, sun_least = sun, sun_most = sun;
     if (spare_near(f, pixel) != pixel) {
+        sun_least = 1.0;
+        sun_most = 0.0;
         // It has no rays in this frame. The next pixel's stand in where no others are found.
         weights = 1e-3;
         ivec2 next = min(spare_near(f, pixel), ivec2(f.size) - 1);
@@ -87,14 +89,31 @@ void main() {
             came.rgb += c.rgb * w;
             whole.rgb += texelFetch(textures[push.whole], p, 0).rgb * w;
         }
-        sun += texelFetch(textures[push.sun], p, 0).r * w;
+        float there = texelFetch(textures[push.sun], p, 0).r;
+        sun += there * w;
         weights += w;
+        if (w > 0.3) { sun_least = min(sun_least, there); sun_most = max(sun_most, there); }
     }
     // What is hardly known changes little.
     float knows = min(weights, 1.0);
     came.rgb /= weights;
     whole.rgb /= weights;
     sun /= weights;
+    // Where all rays around agree and the past says something else, a shadow came or went. More of them make that sure,
+    // and then the past may only differ as much as so many could have missed. Else shadows would trail behind.
+    if (count > 0.0 && weights > 2.5 && sun_most - sun_least < 0.02 && abs(sun - old_sun) > 0.015) {
+        float all = weights;
+        bool agrees = true;
+        for (uint i = 0u; i < 16u && agrees; i++) {
+            ivec2 p = spare_near(f, pixel + ivec2(round(disc(i, 16u, turned + 0.37) * max(radius, 4.0))));
+            if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, ivec2(f.size)))) continue;
+            float gap = abs(texelFetch(textures[push.came], p, 0).a - far) / (0.01 * far);
+            if (gap > 1.5 || dot(texelFetch(textures[f.normal], p, 0).xyz, n) < 0.9) continue;
+            agrees = abs(texelFetch(textures[push.sun], p, 0).r - sun) < 0.02;
+            all += 1.0;
+        }
+        if (agrees) old_sun = mix(clamp(old_sun, sun - 3.0 / all, sun + 3.0 / all), sun, 0.5);
+    }
     // Something moved: the past is worth less.
     float now_lit = luminance(came.rgb) / max(luminance(whole.rgb), 1e-6), was_lit = luminance(old_came) / max(luminance(old_whole), 1e-6);
     float change = max(abs(now_lit - was_lit), abs(sun - old_sun)) - 1.2 / sqrt(weights);

@@ -254,7 +254,10 @@ impl Show {
         let (eye, before) = (self.scene.eye(from, 1.0), self.scene.eye(from, 0.0));
         self.renderer.waits = true;
         self.renderer.spares = self.pixels.always_spares;
-        Picture::next(&mut self.gpu, &mut self.renderer, &self.scene, targets, &eye, &before)?;
+        self.renderer.part = shot.part;
+        let drawn = Picture::next(&mut self.gpu, &mut self.renderer, &self.scene, targets, &eye, &before);
+        self.renderer.part = 0;
+        drawn?;
         if is_taken { Picture::copy(&mut self.gpu, targets).map(Some) } else { Ok(None) }
     }
 

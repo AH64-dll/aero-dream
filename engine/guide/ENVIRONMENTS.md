@@ -46,7 +46,7 @@ This example shows six recipe types. The table lists all of them. Each name is a
 | slab | `outline` as [x, z] corners, height, `bevel` and a `side` colour | Terraces, floors, paths and plinths of any shape. The outline must not cross itself. |
 | building | `outline`, wall height, thickness, `openings`, floor, `roof` none, flat or gable with `pitch` and `eaves`, inside and trim colours | Real walls with rooms behind the openings. A gable needs a rectangle. |
 | model | `model`: a file in the game or shape words, scale, `look` | Its size is only known in the running game: with `--live-checks` the plan has its bounds and `on` stands it on its foot. |
-| spread | `models`, `area`, count, spacing, scale range, `max_slope_deg`, `height_range`, `keep_off` | Trees, rocks and props that stand apart. The plan says how many of the wanted ones found a place. |
+| spread | `models`, `area`, count, spacing, scale range, `max_slope_deg`, `height_range`, `keep_off`, `sink` | Trees, rocks and props that stand apart. The plan says how many of the wanted ones found a place. `sink` is the share of the height that goes into the ground, such as 0.2 for boulders. |
 | wall | Path of local XYZ points, width, block length, rise per course, courses, cap height, variation, mortar colour and a palette in `colors` | Use at least two points with different horizontal positions. Set `cap` to 0 for no cap. Split sharp corners into separate walls. The first point is at the foot of the wall. |
 
 For example, this wall follows the elevation of a garden path. Add the object to the recipe's `objects` array.

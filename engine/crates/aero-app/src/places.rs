@@ -231,14 +231,14 @@ pub fn places(world: &World, library: &Library, land: Land, args: &[String]) -> 
             }
         } else {
             let in_air = nothing + gaps.iter().filter(|g| **g > near.max(high * 0.05).max(0.05)).count();
-            if in_air * 3 > feet.len() {
+            if in_air > 1 && in_air * 2 >= feet.len() {
                 wrong.push("partly_in_the_air");
                 row.push(("feet_in_the_air".into(), Json::String(format!("{in_air} of {}", feet.len()))));
             }
             if -gap > near.max(0.05) {
                 // Posts and trees are meant to be in the ground, so that is only said and not called wrong until it is much.
                 row.push(("sunk_m".into(), number(-gap)));
-                if -gap > high * 0.3 {
+                if -gap > high * 0.45 {
                     wrong.push("sunk");
                     row.push(("fix".into(), moved(-gap)));
                 }

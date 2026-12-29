@@ -62,7 +62,7 @@ def copies(o):
     return out
 
 
-SPREAD = {"id", "kind", "position", "models", "look", "area", "count", "spacing", "scale", "max_slope_deg", "height_range", "keep_off", "seed", "solid", "on"}
+SPREAD = {"id", "kind", "position", "models", "look", "area", "count", "spacing", "scale", "max_slope_deg", "height_range", "keep_off", "seed", "solid", "on", "sink"}
 
 
 def spread(o, seed, others, heights):
@@ -124,7 +124,7 @@ def spread(o, seed, others, heights):
         if any(math.hypot(x-p[0], z-p[1]) < spacing for p in near):
             continue
         taken.setdefault(key, []).append((x, z))
-        out.append(dict(model=models[which], position=(x, y+middle[1], z), yaw=yaw, scale=size))
+        out.append(dict(slope=math.sqrt(max(0, 1-normal[1]**2))/max(normal[1], .1), model=models[which], position=(x, y+middle[1], z), yaw=yaw, scale=size))
         if len(out) == wanted:
             break
     return out

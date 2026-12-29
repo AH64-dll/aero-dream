@@ -17,6 +17,8 @@ struct Tick {
     joints: Vec<Vec3>,
     /// Which feet stand, for people who walk by themselves.
     stands: Option<[bool; 2]>,
+    /// How far each foot is above where it is when somebody just stands there.
+    lifts: [f32; 2],
     body: Vec3,
 }
 
@@ -54,7 +56,12 @@ impl Motions {
             seen.ticks.drain(..MOST / 8);
         }
         let joints = skeleton.bind_model.iter().zip(moved).map(|(rest, by)| body.point(by.point(rest.position))).collect();
-        seen.ticks.push(Tick { tick, joints, stands, body: body.position });
+        let lift = |feet: [usize; 2]| feet.iter().map(|j| {
+            let (rest, by) = (skeleton.bind_model[*j].position, moved[*j]);
+            body.point(by.point(rest)).y - body.point(rest).y
+        }).fold(f32::MAX, f32::min);
+        let lifts = if seen.is_person && moved.len() > H_TOE_R { [lift([H_FOOT_L, H_TOE_L]), lift([H_FOOT_R, H_TOE_R])] } else { [0.0; 2] };
+        seen.ticks.push(Tick { tick, joints, stands, lifts, body: body.position });
     }
 
     /// The command `motion NAME [start|stop]`.
@@ -128,9 +135,12 @@ impl Seen {
         let mut all_jumps = Vec::new();
         let mut feet = [(0u32, 0.0f32, Peak::default()); 2];
         let mut in_air = 0u32;
+        let mut hover = Peak::default();
         let mut was: [Option<Vec3>; 2] = [None; 2];
         for (i, now) in self.ticks.iter().enumerate() {
-            in_air += (now.stands == Some([false; 2])) as u32;
+            let lowest = now.lifts[0].min(now.lifts[1]);
+            in_air += (lowest > 0.03) as u32;
+            hover.see(lowest, now.tick, usize::MAX);
             let before = i.checked_sub(1).map(|b| &self.ticks[b]).filter(|b| b.tick + 1 == now.tick);
             let older = i.checked_sub(2).map(|b| &self.ticks[b]).filter(|b| b.tick + 2 == now.tick);
             if self.is_person {
@@ -216,6 +226,7 @@ impl Seen {
                 row.push((side.into(), Json::Object(foot)));
             }
             row.push(("both_feet_off_ticks".into(), Json::Number(in_air as f64)));
+            row.push(("lowest_foot_at_most".into(), hover.row("metres_above_ground", &[])));
             if coverage < 20 {
                 notes.push("too few ticks with a foot on the ground to say if feet slide".into());
             }

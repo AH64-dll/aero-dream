@@ -41,6 +41,10 @@ pub(crate) struct GoalSlot {
 }
 
 /// How much of the speed that it wants somebody on foot gains in a second: who strolls sets off gently, who runs doesn't.
+/// Metres per second squared at which who walks slows down before a goal, and how fast the last step still is.
+const BRAKES: f32 = 5.0;
+const SLOWEST: f32 = 0.6;
+
 const GAINS: f32 = 1.4;
 
 impl Minds {
@@ -255,6 +259,11 @@ impl Minds {
                                     if dist > 1e-4 {
                                         let spd = match car {
                                             Some(_) => fast_enough(pos, &slot.waypoints[slot.wp_index..], speed),
+                                            // People slow down before they stand. Whoever is after somebody doesn't.
+                                            None if g.target.is_none() && slot.wp_index + 1 == slot.waypoints.len() => {
+                                                let left = (dist_to_dest - stop_d).max(0.0);
+                                                speed.min((BRAKES * 2.0 * left + SLOWEST * SLOWEST).sqrt()).min(dist / dt.max(0.01))
+                                            }
                                             None => speed.min(dist / dt.max(0.01)),
                                         };
                                         pref = (d / dist) * spd;
