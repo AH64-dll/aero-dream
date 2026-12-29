@@ -19,18 +19,22 @@ plays it.
 - `rename OLD NEW`
 - `undo`: your last edit
 - `keep`: writes everybody's edits into start.aero, so that they are there next time
-- `restart`: the first world again, with the edits so far
+- `restart [fresh]`: the first world again, with the edits so far. fresh discards your own unkept changes
 - `try 2s { EDITS }`: on a copy: shows only what they would change
 - `claim NAME..`: others can't edit these. unclaim gives them back
 - `unclaim [NAME]..`
 - `claims`: who has claimed what
 - `more`: the rest of a long reply
 - `help [COMMAND|COMPONENT]`
+- `schema [COMPONENT|entity NAME|entities [PREFIX]]`: JSON command names, field types, limits, defaults and exact entity IDs
+- `check-shot shot|film|strip OPTIONS`: validate capture without rendering
 - `play forward+sprint 2s, look left 30, face door 1s, jump, until see guard or hurt`: acts as the player, then tells what is seen and heard
-- `shot [CAMERA] [WIDTH|WIDTHxHEIGHT] [names]`: a picture, 512 wide. names: writes on things what they are called
-- `strip 3s [COUNT] [CAMERA] [WIDTH|WIDTHxHEIGHT]`: lets time go on and puts 8 pictures of it into one: shows how things move
-- `film 5s [CAMERA] [WIDTH|WIDTHxHEIGHT]`: the same, but 30 pictures for each second, in a folder
+- `shot [CAMERA] [WIDTH|WIDTHxHEIGHT] [names] [json=true] [part=NAME]`: a picture, 512 wide. names: label entities. json=true: path, tick, size, warnings and how bright it is. part: one of the things it is made of, to see what is wrong with its light: bright, color, normal, rough, metal, far, open, shadow, through, light, sun, lamps, around, mirror or glow
+- `explain X,Y [CAMERA] [WIDTHxHEIGHT]`: JSON about one place of a picture, a pixel such as 420,310 or parts such as 0.5,0.7 from the top left: whose surface it is, its material, how much light comes from the sun, lamps, around and mirrors, what water does to it, and the exposure
+- `strip 3s [COUNT] [CAMERA] [WIDTH|WIDTHxHEIGHT] [part=sun]`: lets time go on and puts 8 pictures of it into one: shows how things move, and with part= which light flickers
+- `film 5s [CAMERA] [WIDTH|WIDTHxHEIGHT] [fps=30] [format=png|mp4]`: unique take with manifest. mp4 streams to ffmpeg. AERO_CAPTURE_DIR sets the root
 - `look [CAMERA]`: what is in view, in words. Cheaper than a picture
+- `support TOP,BOTTOM X,Z ...`: JSON downward collision hits in metres for 1 to 128 locations
 - `ray FROM TO|along X,Y,Z [REACH]`: what is hit first on the way, where, and how it faces. FROM and TO: X,Y,Z or a name
 - `view`: moving pictures for a program, in a file. See aero_live::view::Viewer
 - `pace step|slow|real|0.5`: step: time waits for you. real: full speed
@@ -49,7 +53,8 @@ plays it.
 - `quit`
 - `pack FILE.aero NAME..`: writes things into a file that `group` brings in again anywhere. The first one's place is its middle
 - `scene play [NAME]         `: play NAME.scene (reloads automatically when saved)
-- `ground raise X,Z RADIUS METRES, flatten X,Z RADIUS HEIGHT, slope X,Y,Z X,Y,Z RADIUS (from one height to another, level before and after: beaches, ramps), smooth X,Z RADIUS, paint LOOK X,Z RADIUS, road|river X,Z X,Z.. [WIDTH], clear X,Z RADIUS, plant KIND X,Z RADIUS, at X,Z`
+- `ground raise X,Z RADIUS METRES, flatten X,Z RADIUS HEIGHT, slope X,Y,Z X,Y,Z RADIUS (from one height to another, level before and after: beaches, ramps), smooth X,Z RADIUS, paint LOOK X,Z RADIUS, road|river X,Z X,Z.. [WIDTH], clear X,Z RADIUS, plant KIND X,Z RADIUS, at X,Z, sample X,Z ... (JSON terrain heights, normals and material)`
+- `places [NAME|START* ...] [all] [near=0.02]`: JSON of what stands wrong: things that float, hang over, have sunk in or are inside of others, with the edit that puts them on what is below. Looks at what is seen, so no body is needed. all: tells of those that are fine too
 - `flag [NAME] [X,Y,Z] [W] [H] [COLOR] — pole and waving flag (uses sky.wind)`
 - `curtain [NAME] [X,Y,Z] [W] [H] [COLOR] — hanging curtain pushed aside by walkers`
 - `cape [NAME] PERSON [COLOR] — cape pinned to a person's shoulders`
@@ -66,4 +71,5 @@ plays it.
 - `soft cushion|jelly|tyre|balloon [NAME] [X,Y,Z] [SIZE] — deformable soft body`
 - `shape NAME|WORDS`: size, triangles and materials of a model. 'help shape' tells how to make models from words
 - `looks`: every name for model.material, material.look and `mat` in shapes. Pictures take more words: model.material="oak planks=4 wear=0.3 | wet 0.25"
+- `motion NAME start|stop`: watches how somebody moves from now on. After some steps, motion NAME gives JSON: how much each foot slides while it stands, and the tick and joint of the largest jump, knee turn and drop of the hips, with notes on what looks wrong
 - `ui [look|press NAME|screen NAME|scale F|auto|reload|screens|name ENT TXT|damage ENT NUM|panel ENT SCREEN]`: inspect, press or decorate UI

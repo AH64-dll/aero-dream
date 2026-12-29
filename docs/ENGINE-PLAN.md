@@ -2,12 +2,17 @@
 
 Written as a proposal on 25 December 2026. What has become of it is in the next section; the rest is the plan as it was, so where a table below says "today" it means that day.
 
-## 0. Where it stands, 28 December 2026
+## 0. Where it stands, 29 December 2026
 
 The Windows and the Linux version, which had gone separate ways on 25 December, are one again. New since the table below:
 the whole engine, its editor and finished games on Windows; a way to draw without mesh shaders; blended clips, states, bent
 sprites, screens in the world, a ray question and songs on the beat for games; reports of crashes; an installer, archives,
 and documents for people (`README.md`, `engine/guide`).
+
+Making environments with an agent became a part of the engine on 29 December (`engine/guide/ENVIRONMENTS.md`): a recipe
+of named objects, with buildings, slabs, copies and spreads that find their place on the ground; `places` for what floats
+or has sunk in; `explain` and `review --part` for why a pixel looks as it does; `motion` for how somebody moves, in
+numbers; pictures of a view that are the same each time; films straight to mp4 and a comparison with a reference.
 
 Steps 0 to 8 are built and run, in about 205,000 lines of our own in 35 crates. Step 9, kits and games, waits for a decision.
 

@@ -135,6 +135,8 @@ An eye. The one with the highest rank is what the screen shows.
 | `near` | f32 = 0.05 (0.001 to 10) |  |
 | `flat` | f32 = 0 (0 to 10000) | Above 0 there is no perspective, and this many metres fit in the height. For 2D and 2.5D. |
 | `exposure` | f32 = 0 (-10 to 10) | Stops of exposure, on top of the automatic one. |
+| `metered` | f32 = 1 (0 to 1) | How much the exposure follows the light in the picture. 1 does as eyes do. 0 leaves it to `exposure` alone, where 0 is right for a sunny day and 6 for a lit room: nothing that comes into view makes the rest darker. |
+| `adapt` | f32 = 1 (0 to 100) | How many times as fast as eyes it follows. 0 keeps what it was in the first picture. |
 | `focus` | f32 = 0 (0 to 10000) | Metres to what is sharp. 0 keeps everything sharp. |
 | `lens` | f32 = 0.03 (0 to 1) | How wide the lens is open, in metres: how much things blur before and behind the focus. An eye has 0.004. |
 | `rank` | i32 = 0 |  |
@@ -624,6 +626,7 @@ Something to see.
 | `material` | text = "" | A look such as brick, concrete or "oak planks=4" (`looks` lists them), or the name of an entity with a material. Empty uses this entity's own, or else the model's. |
 | `tint` | vec4 = 1,1,1,1 (0 to 4) | Multiplies the material's colour. The last number is opacity. |
 | `glow` | f32 = 0 (0 to 1000) | Light that it gives off, times its colour. |
+| `profile` | u32 = 0 (0 to 7) | Surface detail independent of tint and emission. 0 ordinary, 1 grass blades (UV.x root 0 to tip 1), 2 meadow, 3 stone, 4 wood, 5 ceramic, 6 water-filled acrylic, 7 thin glass. Set material.clear for glass. |
 | `visible` | u32 = 1 (0 to 1) |  |
 
 ## mover
@@ -882,6 +885,7 @@ Air, light from the sky, and gravity. Put one on an entity called `sky`.
 | `wet` | f32 = 0 (0 to 1) | How wet the ground always is, with puddles above 0.5, and how much snow always lies. |
 | `white` | f32 = 0 (0 to 1) |  |
 | `gravity` | f32 = 9.81 (-100 to 100) |  |
+| `turn` | f32 = 0 (-6.2832 to 6.2832) | Turns the way of the sun and the moon, in radians: where shadows fall at a given hour. 0 has noon at +Z. |
 
 ## smoke
 

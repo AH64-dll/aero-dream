@@ -198,7 +198,7 @@ aero review garden arrival --explain=420,310
 
 `--part` takes pictures of one part each: `bright`, `color`, `normal`, `rough`, `metal`, `far`, `open`, `shadow`, `through`, `light`, `sun`, `lamps`, `around`, `mirror` or `glow`. `--explain` gives JSON about one pixel: what is there, its material, how much light each source brings, what water or glass in front of it takes, and the exposure. Look at the part that is wrong before changing the light. In a running game use `shot part=sun` and `explain 420,310`.
 
-Exposure follows the picture as eyes do, so something bright that comes into view makes the rest darker. Set `camera.metered=0` to hold it and choose the brightness with `camera.exposure`. `camera.adapt` is how fast it follows. `sky.turn` turns the sun around the scene without changing the hour.
+Exposure follows the picture as eyes do, so something bright that comes into view makes the rest darker. Set `camera.metered=0` to hold it and choose the brightness with `camera.exposure`. `camera.adapt` is how fast it follows. The sky is a part of the thing called `sun` in a new game: `set sun.sky.turn=0.8` takes the sun around the scene without changing the hour. `strip 2s part=sun` shows whether a light flickers or a shadow trails while things move.
 
 ## Measure how somebody moves
 
