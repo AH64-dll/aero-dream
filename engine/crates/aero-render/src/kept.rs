@@ -598,6 +598,17 @@ impl Kept {
         self.materials.dirty.push(number);
         self.has_glass |= new.clear > 0.0;
         self.has_rich |= new.is_rich();
+        // Instances have copies of these. Leaves only sway once their picture is there.
+        let profile = new.flags & crate::data::PROFILE;
+        if old.sway != new.sway || old.flags & crate::data::PROFILE != profile {
+            for i in 0..self.instances.steady {
+                let instance = &mut self.instances.all[i];
+                if instance.material == number {
+                    (instance.sway, instance.flags) = (new.sway, instance.flags & !crate::data::PROFILE | profile);
+                    self.instances.dirty.push(i as u32);
+                }
+            }
+        }
         // The flags may be there before the picture with the holes is.
         if lets_rays_in(&old) != lets_rays_in(&new) || old.clear != new.clear {
             for i in 0..self.instances.steady {
