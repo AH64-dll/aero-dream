@@ -57,7 +57,7 @@ vec3 flares(Frame f, vec2 uv, float eye) {
         vec2 at = clamp(sun + (vec2(i % 3, i / 3) - 1.0) * 0.008, vec2(0.001), vec2(0.999));
         open += texelFetch(textures[f.depth], ivec2(at * f.size), 0).r <= 0.0 ? 1.0 / 9.0 : 0.0;
     }
-    open *= sky_look(f, f.sun, 0.0).a * smoothstep(0.35, 0.0, max(off.x, off.y)) * smoothstep(-0.01, 0.03, f.sun.y);
+    open *= sky_look(f, f.sun, 0.0).a * smoothstep(0.35, 0.0, max(off.x, off.y)) * smoothstep(-0.01, 0.03, f.sun.y) * (f.night > 0.0 ? 0.0 : 1.0);
     if (open <= 0.0) return vec3(0);
     float far = length((uv - sun) * tall);
     vec3 sum = vec3(1.0, 0.98, 0.94) * (0.9 * exp(-far * far * 700.0) * 6.0 + 0.012 / (far * far + 0.02));

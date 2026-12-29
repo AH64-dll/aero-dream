@@ -154,7 +154,8 @@ fn concrete(u: f32, v: f32, s: u32) -> Sample {
     // Bubbles of air that stayed at the mould: many tiny ones and a few as large as a pea.
     let (tiny, large) = (strewn(u, v, 74, 0.16, 0.7, s.wrapping_add(137)).0, strewn(u, v, 24, 0.12, 0.42, s.wrapping_add(139)).0);
     let hole = smoothstep(0.0, 0.5, tiny) * 0.6 + smoothstep(0.0, 0.4, large);
-    let tone = clamp01((cloud - 0.5) * 1.3 + (run - 0.5) * 0.45 + 0.5);
+    // Large floors show the same picture many times, so nothing in it may catch the eye.
+    let tone = clamp01((cloud - 0.5) * 0.65 + (run - 0.5) * 0.25 + 0.5);
     let albedo = scale3(mix3([0.300, 0.298, 0.288], [0.462, 0.456, 0.436], tone), lerp(0.93, 1.06, sand));
     Sample {
         albedo: mix3(albedo, [0.150, 0.148, 0.142], clamp01(hole) * 0.75),

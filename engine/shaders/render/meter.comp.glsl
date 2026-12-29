@@ -18,7 +18,10 @@ void main() {
             weights += w;
         }
     }
-    float light = mix(SUNNY, sum / weights, push.metered);
+    float seen = sum / weights;
+    // Eyes know that it is night: what only the moon lights stays dark, and lamps shine in it.
+    seen += f.night * 1.3 * smoothstep(-2.5, -6.5, seen);
+    float light = mix(SUNNY, seen, push.metered);
     if ((f.flags & FIRST_FRAME) != 0u) {
         push.meter.light = light;
         return;

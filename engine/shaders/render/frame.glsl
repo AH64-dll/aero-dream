@@ -236,6 +236,8 @@ layout(buffer_reference, scalar) readonly buffer Frame {
     uint own;               // the entity whose eyes these are, plus one: its head isn't drawn
     vec3 sun_above;         // the sun's light before air takes some of it
     uint water_count;
+    vec3 day_sun;           // towards the sun, also when `sun` is the moon
+    float night;            // 0 by day, 1 when the sun is far down
     uint64_t waters;        // see water.glsl
     uint64_t weather;       // see weather.glsl, or 0 when it is dry
     vec3 wind;
@@ -441,9 +443,10 @@ vec4 sky_look(Frame f, vec3 way, float level) {
     vec2 size = vec2(textureSize(sampler2D(textures[f.sky], samplers[SMOOTH_REPEAT]), int(ceil(lod))));
     return textureLod(sampler2D(textures[f.sky], samplers[SMOOTH_REPEAT]), sky_inside(sky_uv(way), size.y), lod);
 }
-// The sun itself, for eyes and mirrors.
+// The sun itself, for eyes and mirrors. The moon is in night.glsl.
 vec3 sun_look(Frame f, vec3 way, float open) {
     float edge = cos(max(f.sun_size, 0.004));
+    if (f.night > 0.0) return vec3(0);
     return f.sun_color * 12.0 * smoothstep(edge - 0.000004, edge + 0.000008, dot(way, f.sun)) * smoothstep(-0.01, 0.02, f.sun.y) * open;
 }
 // How much sunlight clouds let through to a place. Matches skies.rs.

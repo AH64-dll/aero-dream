@@ -16,7 +16,7 @@ const COMPONENTS: &str = "\
 
 Everything in a game is a thing with a name and some of these. `add crate place position=0,2,0 model shape=box body`
 makes one of three. `crate.place.position` is the address of a field. Units are metres, seconds, kilograms and radians;
-a rotation written as numbers is in degrees. Y is up, and -Z is forward.
+a rotation is written in degrees as yaw,pitch,roll: turned to the left, then up, then tilted. Y is up, and -Z is forward.
 
 Written by `aero pages`, from the same words that `help NAME` gives.
 

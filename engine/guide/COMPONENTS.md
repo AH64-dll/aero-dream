@@ -2,7 +2,7 @@
 
 Everything in a game is a thing with a name and some of these. `add crate place position=0,2,0 model shape=box body`
 makes one of three. `crate.place.position` is the address of a field. Units are metres, seconds, kilograms and radians;
-a rotation written as numbers is in degrees. Y is up, and -Z is forward.
+a rotation is written in degrees as yaw,pitch,roll: turned to the left, then up, then tilted. Y is up, and -Z is forward.
 
 Written by `aero pages`, from the same words that `help NAME` gives.
 
@@ -869,7 +869,7 @@ Air, light from the sky, and gravity. Put one on an entity called `sky`.
 
 | Field | Kind, usual value and range | |
 |---|---|---|
-| `hour` | f32 = 15 (0 to 24) | Hours, from 0 to 24. It turns the sun, unless a light of kind 2 exists. |
+| `hour` | f32 = 15 (0 to 24) | Hours, from 0 to 24. It turns the sun, and at night the moon and the stars shine, unless a light of kind 2 exists. |
 | `clouds` | f32 = 0.3 (0 to 1) | 0 is clear, 1 is covered. |
 | `shade` | f32 = 0.3 (0 to 1) | How dark the shadows of clouds are that move over the land. 0 is none. |
 | `towers` | f32 = 0 (0 to 1) | 0 is a layer of flat ones, 1 is single ones that grow to towers with much blue between them. |

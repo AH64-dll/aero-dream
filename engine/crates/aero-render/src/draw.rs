@@ -915,7 +915,7 @@ impl Renderer {
         self.troubles.append(&mut self.textures.troubles);
         c.zone("bend", |c| self.bends.run(c, &self.book))?;
         let lists = self.lists.as_ref().ok_or("no lists")?;
-        let crate::scene::Sun { way: sun, color: sun_color, above: sun_above, size: sun_size } = scene.sun(part);
+        let crate::scene::Sun { way: sun, color: sun_color, above: sun_above, size: sun_size, day: day_sun, night } = scene.sun(part);
         let (squares, is_due) = {
             let turn = (targets.frames > 0).then_some(targets.frames);
             self.sun_squares.next(eye, sun, scene.seconds, shadow_side(targets.size[1]), turn)
@@ -1050,6 +1050,8 @@ impl Renderer {
             own: scene.own.filter(|_| neck.is_some()).map_or(0, |e| e.index + 1),
             sun_above,
             water_count: water.count,
+            day_sun,
+            night,
             waters: water.list,
             weather,
             wind: scene.sky.wind,

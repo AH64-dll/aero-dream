@@ -349,7 +349,7 @@ impl Scene {
             if let Some(place) = self.place(*e, part) {
                 // One that a game made by hand has the colour it shall have down here.
                 let color = Vec3::new(light(l.color.x), light(l.color.y), light(l.color.z)) * (l.power * 0.2);
-                return Sun { way: place.rotation * Vec3::Z, color, above: color, size: (l.size * 0.1).max(0.004) };
+                return Sun { way: place.rotation * Vec3::Z, color, above: color, size: (l.size * 0.1).max(0.004), day: place.rotation * Vec3::Z, night: 0.0 };
             }
         }
         let a = (self.sky.hour - 6.0) / 12.0 * std::f32::consts::PI;
@@ -357,12 +357,15 @@ impl Scene {
         let day = Vec3::new(cos(a), sin(a) * 0.92, 0.38).normalize();
         let way = turn * day;
         if way.y > -0.06 {
-            return Sun { way, color: ABOVE * air_leaves(way.y), above: ABOVE, size: 0.012 };
+            return Sun { way, color: ABOVE * air_leaves(way.y), above: ABOVE, size: 0.012, day: way, night: 0.0 };
         }
-        // The moon stands across from the sun.
+        // The moon stands across from the sun. It takes over while the sky is still bright from below the horizon.
+        let down = ((-0.06 - way.y) / 0.14).clamp(0.0, 1.0);
+        let night = (down * down * (3.0 - 2.0 * down)).max(1e-3);
+        let gone = way;
         let way = turn * Vec3::new(-day.x, (-day.y).max(0.25), 0.45).normalize();
-        let color = Vec3::new(0.55, 0.7, 1.0) * 0.12;
-        Sun { way, color, above: color, size: 0.012 }
+        let color = Vec3::new(0.55, 0.7, 1.0) * (0.12 * night);
+        Sun { way, color, above: color, size: 0.012, day: gone, night }
     }
 
     pub fn lights(&self, part: f32) -> Vec<LightData> {
@@ -408,6 +411,9 @@ pub struct Sun {
     pub above: Vec3,
     /// Half of its width, in radians.
     pub size: f32,
+    /// Towards the sun even if this is the moon, and how much it is night.
+    pub day: Vec3,
+    pub night: f32,
 }
 
 /// Sunlight above the air, so that about (1, 0.96, 0.9) * 20 of it arrives when the sun is high.

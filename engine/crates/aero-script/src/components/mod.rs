@@ -374,7 +374,7 @@ component! {
 
     /// Air, light from the sky, and gravity. Put one on an entity called `sky`.
     pub struct Sky("sky") {
-        /// Hours, from 0 to 24. It turns the sun, unless a light of kind 2 exists.
+        /// Hours, from 0 to 24. It turns the sun, and at night the moon and the stars shine, unless a light of kind 2 exists.
         hour: f32 = 15.0, 0.0..=24.0;
         /// 0 is clear, 1 is covered.
         clouds: f32 = 0.3, 0.0..=1.0;

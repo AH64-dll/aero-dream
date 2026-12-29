@@ -8,6 +8,7 @@
 #include "render/fog.glsl"
 #include "render/air_noise.glsl"
 #include "render/weather.glsl"
+#include "render/night.glsl"
 #ifdef RAYS
 #include "render/trace.glsl"
 #endif
@@ -20,7 +21,7 @@ vec3 sky_at(Frame f, vec3 way, float level) {
 
 vec3 sky_with_sun(Frame f, vec3 way) {
     vec4 s = sky_look(f, way, 0.0);
-    return s.rgb * f.sky_light + sun_look(f, way, s.a);
+    return s.rgb * f.sky_light + sun_look(f, way, s.a) + night_look(f, way, s.a, 0.002);
 }
 
 float smoke_shadow(Frame f, vec3 at, uvec2 pixel) {

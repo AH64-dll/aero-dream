@@ -4,6 +4,7 @@
 #include "render/bsdf.glsl"
 #include "render/air.glsl"
 #include "render/fog.glsl"
+#include "render/night.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(push_constant, scalar) uniform Push { Frame frame; uint to; } push;
 
@@ -212,6 +213,10 @@ void main() {
     if (depth <= 0.0) {
         vec4 sky = sky_look(f, -v, 0.0);
         result = sky.rgb * f.sky_light + sun_look(f, -v, sky.a);
+        if (f.night > 0.0) {
+            vec4 beside = f.inverse_matrix * vec4(ndc + vec2(2.0 / f.size.x, 0), 1e-7, 1);
+            result += night_look(f, -v, sky.a, distance(normalize(beside.xyz / beside.w - f.eye), -v));
+        }
     } else {
         vec4 color = texelFetch(textures[f.color], pixel, 0);
         color.rgb *= color.rgb;

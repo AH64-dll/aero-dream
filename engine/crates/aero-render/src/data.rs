@@ -209,6 +209,9 @@ pub struct FrameData {
     pub own: u32,
     pub sun_above: Vec3,
     pub water_count: u32,
+    /// Towards the sun, also when the moon is what shines, and how much it is night: 0 by day, 1 when the sun is far down.
+    pub day_sun: Vec3,
+    pub night: f32,
     pub waters: u64,
     /// See weather.rs. 0 when it is dry.
     pub weather: u64,
