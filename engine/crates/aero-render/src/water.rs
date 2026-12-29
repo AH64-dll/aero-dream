@@ -1,5 +1,6 @@
 //! Water surfaces on the GPU. Each `Water` component uploads its height, depth, foam and flow textures only when
 //! they change; one compute pass shades refraction, depth colour, reflections, caustics and foam.
+use crate::book::Book;
 use crate::library::Library;
 use crate::scene::Scene;
 use crate::water_plan::{WaterState, MOST_WATERS};
@@ -33,6 +34,87 @@ struct WaterGpu {
     glints: f32,
     mirror: f32,
     edge: f32,
+    ripples_tex: u32,
+}
+
+/// Metres that the square of small waves covers, and its pixels along a side. Match `RIPPLES_WIDE` and `RIPPLES_SIDE` in water.glsl.
+const WIDE: f32 = 24.0;
+const SIDE: u32 = 512;
+
+/// The small waves that wind makes. All water shares them.
+struct Ripples {
+    image: Image,
+    /// The time and the wind that they are of.
+    made: Option<(f64, [f32; 2])>,
+}
+
+/// Push constants for `render/ripples.comp`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct RipplesPush {
+    waves: u64,
+    to: u32,
+    count: u32,
+    side: u32,
+    wide: f32,
+}
+
+/// Every wave that goes about where the wind goes: how many radians a metre has along X and Z, how steep it is, and where it is now.
+/// Each fits a whole number of times into the square. Many with sizes and ways of their own, because a few that cross draw squares.
+fn ripples(wind: [f32; 2], now: f64) -> Vec<[f32; 4]> {
+    const COUNT: usize = 240;
+    const LONG: f32 = 1.1;
+    const SHORT: f32 = 38.0;
+    /// The mean square of the slope of all together.
+    const ROUGH: f32 = 0.0115;
+    let speed = (wind[0] * wind[0] + wind[1] * wind[1]).sqrt();
+    let wind = if speed > 0.1 { [wind[0] / speed, wind[1] / speed] } else { [0.8, 0.6] };
+    let still = (1.0 - speed / 3.0).clamp(0.0, 1.0);
+    let base = std::f32::consts::TAU / WIDE;
+    let mut out = Vec::with_capacity(COUNT / 2);
+    let mut sum = 0.0;
+    for i in 0..COUNT {
+        let part = i as f32 / COUNT as f32;
+        let (size, turn) = (LONG * aero_math::powf(SHORT / LONG, part), i as f32 * 2.399_963);
+        let [x, z] = [aero_math::cos(turn), aero_math::sin(turn)].map(|v| (v * size / base).round() * base);
+        let long = (x * x + z * z).sqrt().max(base);
+        // They turn up slowly as the wind turns, and never jump.
+        let along = ((x * wind[0] + z * wind[1]) / long / 0.9).clamp(0.0, 1.0);
+        // Without wind there are only the ones that come back from all sides.
+        let steep = (still + (1.0 - still) * along * along * (3.0 - 2.0 * along)) * aero_math::powf(long / LONG, -0.25);
+        if steep <= 0.0 {
+            continue;
+        }
+        sum += steep * steep * 0.5;
+        let start = (i * i) as f64 * 0.7548 + i as f64 * 1.913;
+        let phase = (start - (9.81 * long as f64).sqrt() * now).rem_euclid(std::f64::consts::TAU);
+        out.push([x, z, steep, phase as f32]);
+    }
+    let all = (ROUGH / sum.max(1e-6)).sqrt();
+    out.iter_mut().for_each(|w| w[2] *= all);
+    out
+}
+
+impl Ripples {
+    fn new(gpu: &mut Gpu) -> Result<Ripples> {
+        let image = gpu.image(&ImageDesc { width: SIDE, height: SIDE, mips: 10, format: Format::Rgba16f, ..Default::default() })?;
+        Ok(Ripples { image, made: None })
+    }
+
+    fn step(&mut self, c: &mut Commands, book: &Book, wind: [f32; 2], now: f64) -> Result<()> {
+        if self.made == Some((now, wind)) {
+            return Ok(());
+        }
+        self.made = Some((now, wind));
+        let waves = ripples(wind, now);
+        let push = RipplesPush { waves: c.data(&waves)?, to: self.image.storage, count: waves.len() as u32, side: SIDE, wide: WIDE };
+        // Other pictures may still look at the last ones.
+        c.barrier(Commands::COMPUTE, Commands::COMPUTE);
+        c.dispatch(&book.get("render/ripples.comp")?, &push, [SIDE / 8, SIDE / 8, 1]);
+        crate::draw::smaller(c, &book.get("render/half.comp")?, &self.image, true, 3e4, (0, 0.0));
+        c.barrier(Commands::COMPUTE, Commands::COMPUTE);
+        Ok(())
+    }
 }
 
 /// Push constants for `render/water.comp`.
@@ -113,6 +195,7 @@ pub(crate) struct ReadyWater {
 #[derive(Default)]
 pub(crate) struct Waters {
     live: Vec<LiveWater>,
+    ripples: Option<Ripples>,
 }
 
 fn light(c: f32) -> f32 {
@@ -122,10 +205,11 @@ fn light(c: f32) -> f32 {
 impl Waters {
     pub fn destroy(self, gpu: &mut Gpu) {
         self.live.into_iter().for_each(|l| l.destroy(gpu));
+        self.ripples.iter().for_each(|r| gpu.destroy_image(&r.image));
     }
 
     /// Uploads any changed water grids and builds the GPU water list for this frame.
-    pub fn step(&mut self, c: &mut Commands, library: &Library, scene: &Scene, part: f32) -> Result<ReadyWater> {
+    pub fn step(&mut self, c: &mut Commands, book: &Book, library: &Library, scene: &Scene, part: f32) -> Result<ReadyWater> {
         let now = scene.seconds + (part as f64 - 1.0) * scene.dt as f64;
         let placed: Vec<_> = scene.waters.iter().filter_map(|(e, w)| Some((*e, *w, scene.place(*e, part)?.position))).collect();
         library.water(|plan| {
@@ -138,6 +222,15 @@ impl Waters {
                     live.destroy(c.gpu);
                 }
             }
+            let wind = [scene.sky.wind.x, scene.sky.wind.z];
+            let ripples_tex = if plan.states.iter().any(|s| s.has_water) {
+                if self.ripples.is_none() {
+                    self.ripples = Some(Ripples::new(c.gpu)?);
+                }
+                self.ripples.as_mut().map(|r| c.zone("ripples", |c| r.step(c, book, wind, now)).map(|()| r.image.texture)).transpose()?.unwrap_or(0)
+            } else {
+                0
+            };
             let mut gpu_list: Vec<WaterGpu> = Vec::with_capacity(plan.states.len().min(MOST_WATERS));
             let mut uploaded = false;
             for state in &plan.states {
@@ -178,11 +271,12 @@ impl Waters {
                     height_tex: live.height_foam.texture,
                     flow_tex: live.flow.texture,
                     open: water.open,
-                    wind: [scene.sky.wind.x, scene.sky.wind.z],
+                    wind,
                     net: water.net,
                     glints: water.glints,
                     mirror: water.mirror,
                     edge: state.edge,
+                    ripples_tex,
                 });
             }
             if uploaded {

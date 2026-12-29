@@ -22,6 +22,7 @@ struct Water {
     float glints;
     float mirror;
     float edge;     // where the ground is higher than the surface next to it by more, water falls and nothing is between them. 0: nowhere
+    uint ripples_tex;
 };
 layout(buffer_reference, scalar) readonly buffer Waters { Water at[]; };
 
@@ -107,34 +108,37 @@ float water_noise(vec2 p) {
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
-// Small waves that the grid is too coarse for. Each one drags the next along, which keeps them from looking regular.
-// Those smaller than a pixel aren't drawn: `lost` is the square of the slopes that they would have had.
+// Matches `WIDE` and `SIDE` in crates/aero-render/src/water.rs: metres that the square of small waves covers, and its pixels.
+const float RIPPLES_WIDE = 24.0, RIPPLES_SIDE = 512.0;
+
+// That square at `p`, whose pixels are smoothed over near by. In a straight line from one to the next they would show in mirrors.
+vec3 water_ripple_square(Water w, vec2 p, float px_size) {
+    vec2 uv = p / RIPPLES_WIDE;
+    float level = log2(px_size * RIPPLES_SIDE / RIPPLES_WIDE) + 0.5;
+    vec3 far = level > -1.0 ? look_level(w.ripples_tex, SMOOTH_REPEAT, uv, max(level, 0.0)).rgb : vec3(0);
+    if (level >= 0.0) return far;
+    vec2 at = uv * RIPPLES_SIDE - 0.5, low = floor(at), f = at - low, g = 1.0 - f;
+    vec2 a = g * g * g / 6.0, b = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0, d = f * f * f / 6.0, c = 1.0 - a - b - d;
+    vec2 first = (low - 0.5 + b / (a + b)) / RIPPLES_SIDE, next = (low + 1.5 + d / (c + d)) / RIPPLES_SIDE, ab = a + b, cd = c + d;
+    vec3 near = look_level(w.ripples_tex, SMOOTH_REPEAT, first, 0.0).rgb * (ab.x * ab.y)
+        + look_level(w.ripples_tex, SMOOTH_REPEAT, vec2(next.x, first.y), 0.0).rgb * (cd.x * ab.y)
+        + look_level(w.ripples_tex, SMOOTH_REPEAT, vec2(first.x, next.y), 0.0).rgb * (ab.x * cd.y)
+        + look_level(w.ripples_tex, SMOOTH_REPEAT, next, 0.0).rgb * (cd.x * cd.y);
+    // What smoothing takes away isn't rough: the eye sees each of these waves.
+    near.z = dot(near.xy, near.xy);
+    return mix(near, far, clamp(level + 1.0, 0.0, 1.0));
+}
+
+// Slope of the small waves that the grid is too coarse for. Two squares of another size, turned to each other, never repeat together.
+// Waves smaller than a pixel aren't drawn: `lost` is the square of the slopes that they would have had.
 vec2 water_ripples_once(Water w, vec2 p, float px_size, out float lost) {
-    vec2 wind = length(w.wind) > 0.1 ? normalize(w.wind) : vec2(0.8, 0.6), slope = vec2(0);
-    float k = 1.7, angle = 0.4, high = 0.075;
-    lost = 0.0;
     // No crest is straight for long.
-    vec2 q = p * 0.19 - wind * (w.time * 0.10);
-    p += (vec2(water_noise(q), water_noise(q + 31.7)) - 0.5) * 2.2;
-    for (int i = 0; i < 12; i++) {
-        vec2 own = vec2(cos(angle), sin(angle));
-        // Most go with the wind, and few against it.
-        float along = dot(own, wind), steep = high * (along > 0.0 ? 1.0 : 0.45);
-        float seen = 1.0 - smoothstep(0.25, 0.9, px_size * k * 0.3);
-        lost += steep * steep * 0.3 * (1.0 - seen * seen);
-        if (seen > 0.0) {
-            float x = dot(own, p) * k - w.time * sqrt(9.81 * k) + float(i) * 1.9;
-            // Waves run in groups, half as fast as each of them. The small ones ride on these anyway.
-            float group = i < 6 ? smoothstep(0.15, 0.85, water_noise(p * (k * 0.16) - own * (w.time * 0.08 * sqrt(9.81 * k)) + float(i) * 13.7)) * 1.5 + 0.2 : 1.0;
-            float d = exp(sin(x) - 1.0) * cos(x) * steep * group;
-            slope += own * (d * seen);
-            p -= own * (d * 4.0 / k);
-        }
-        angle += 2.39996;
-        k *= 1.27;
-        high *= 0.95;
-    }
-    return slope * 1.6;
+    p += (vec2(water_noise(p * 0.13), water_noise(p * 0.13 + 31.7)) - 0.5) * 1.2;
+    const float size = 1.618, c = 0.866, s = 0.5;
+    vec3 one = water_ripple_square(w, p, px_size);
+    vec3 two = water_ripple_square(w, vec2(c * p.x + s * p.y, c * p.y - s * p.x) * size + 7.3, px_size * size);
+    lost = 0.5 * (max(one.z - dot(one.xy, one.xy), 0.0) + max(two.z - dot(two.xy, two.xy), 0.0));
+    return 0.7071 * (one.xy + vec2(c * two.x - s * two.y, c * two.y + s * two.x));
 }
 
 // They go with the water. Where its speed differs from place to place they would be stretched, so they start again
@@ -211,8 +215,9 @@ float water_caustics(Water w, vec2 from, vec2 drift, float deep, float px_size) 
     vec2 curve = vec2(h[5] + h[3] - 2.0 * h[4], h[7] + h[1] - 2.0 * h[4]) / (cell * cell);
     vec2 local = drift - w.flow.xz;
     float rough = water_rough(w, from, local, here.g, here.a), swell = smoothstep(0.0, 0.18, here.g), lost;
-    // Farther down the light of many places mixes.
-    float pull = 0.25 * deep / (1.0 + 0.06 * deep), e = 0.02 + 0.01 * min(deep, 5.0), soft = 0.12 + 0.03 * deep;
+    // Farther down the light of many places mixes. The small waves here are flatter than real ones, whose crests are sharp, so they
+    // draw as much light together as if it were twice as deep.
+    float pull = 0.5 * deep / (1.0 + 0.12 * deep), e = 0.02 + 0.01 * min(deep, 5.0), soft = 0.1 + 0.04 * deep;
     float fine = max(px_size, 0.004 * deep);
     vec2 s[4], p = from;
     for (int i = 0; i < 4; i++) {

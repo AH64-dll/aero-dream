@@ -33,7 +33,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const COMPUTE: [&str; 58] = [
+const COMPUTE: [&str; 59] = [
     "render/weather.comp",
     "render/fall.comp",
     "render/above.comp",
@@ -81,6 +81,7 @@ const COMPUTE: [&str; 58] = [
     "render/clouds.comp",
     "render/cloud_noise.comp",
     "render/cloud_shade.comp",
+    "render/ripples.comp",
     "render/half.comp",
     "render/dark.comp",
     "render/light.comp",
@@ -945,7 +946,7 @@ impl Renderer {
         let lamps = if rays != 0 { targets.lamps_calm[targets.frames as usize % 2].map(|i| i.texture) } else { [0; 2] };
 
         let air = self.airs.step(c, &self.book, &self.library, scene, part, (self.waits, self.spares))?;
-        let water = self.waters.step(c, &self.library, scene, part)?;
+        let water = self.waters.step(c, &self.book, &self.library, scene, part)?;
         let has_glass = kept.has_glass;
         let (fog_color, fog, fog_thins) = fog(&scene.sky);
         // Flat pictures look along their fog, not through it.
