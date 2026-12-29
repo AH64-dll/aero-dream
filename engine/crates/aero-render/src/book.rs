@@ -5,6 +5,8 @@ use aero_gpu::{Compiler, ComputeDesc, Cull, Format, Gpu, Pipeline, RasterDesc, S
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Clone)]
@@ -35,6 +37,10 @@ pub struct Book {
     drawings: BTreeMap<&'static str, Drawing>,
     looked: Instant,
     newest: Option<SystemTime>,
+    /// Another thread looks at the files, as that may take longer than some pictures. It says here what it found.
+    looking: Option<Mutex<Receiver<Option<SystemTime>>>>,
+    /// Nobody changes the shaders of a finished game.
+    is_finished: bool,
     /// What went wrong with the last change, for whoever made it.
     pub trouble: String,
     pub(crate) ordered_probes: bool,
@@ -88,6 +94,8 @@ impl Book {
             has_rays: gpu.has_ray_query,
             looked: Instant::now(),
             newest: newest(folder),
+            looking: None,
+            is_finished: folder.with_file_name("data").join(".aero/shipped").is_file(),
             trouble: String::new(),
             ordered_probes: ordered_probes(folder),
         };
@@ -167,11 +175,29 @@ impl Book {
 
     /// Now and then: compiles everything again if a file has changed. Gives a line to log if so.
     pub fn refresh(&mut self, gpu: &mut Gpu) -> Option<String> {
-        if self.looked.elapsed() < Duration::from_millis(300) {
+        if self.is_finished {
             return None;
         }
+        let Some(looking) = &mut self.looking else {
+            if self.looked.elapsed() >= Duration::from_millis(300) {
+                let (say, hear) = sync_channel(1);
+                let folder = self.folder.clone();
+                let started = std::thread::Builder::new().name("shader files".into()).spawn(move || {
+                    // Nobody listens any more if other shaders were chosen meanwhile.
+                    let _ = say.send(newest(&folder));
+                });
+                self.looked = Instant::now();
+                self.looking = started.is_ok().then(|| Mutex::new(hear));
+            }
+            return None;
+        };
+        let time = match looking.get_mut().map_or(Err(TryRecvError::Disconnected), |l| l.try_recv()) {
+            Ok(time) => time,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => self.newest,
+        };
+        self.looking = None;
         self.looked = Instant::now();
-        let time = newest(&self.folder);
         if time == self.newest {
             return None;
         }
@@ -183,6 +209,8 @@ impl Book {
     /// Compile before drawing even when the filesystem timestamps have not advanced.
     pub fn select(&mut self, gpu: &mut Gpu, root: &Path) -> Result<()> {
         let old = std::mem::replace(&mut self.folder, root.to_owned());
+        // What it finds is about the old ones.
+        self.looking = None;
         self.newest = newest(root);
         self.looked = Instant::now();
         self.recompile(gpu);
