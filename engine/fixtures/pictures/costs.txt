@@ -140,59 +140,59 @@ drawn-rattle 230 gpu: surface
 drawn-rattle 548 picture
 drawn-rattle 547 picture: for the gpu
 drawn-rattle 55 tick
-embers-fast 2020 gpu
+embers-fast 2050 gpu
 embers-fast 60 gpu: asked
 embers-fast 50 gpu: direct
 embers-fast 50 gpu: direct calm
 embers-fast 50 gpu: fog
-embers-fast 70 gpu: gather calm
+embers-fast 80 gpu: gather calm
 embers-fast 70 gpu: gather smooth
 embers-fast 90 gpu: light
-embers-fast 60 gpu: probes
+embers-fast 70 gpu: probes
 embers-fast 110 gpu: probes join
 embers-fast 60 gpu: ray structures
 embers-fast 370 gpu: ripples
-embers-fast 530 gpu: sky
+embers-fast 560 gpu: sky
 embers-fast 70 gpu: surface
-embers-fast 426 picture
-embers-fast 418 picture: for the gpu
-embers-fast 533 tick
-embers-integrated 9690 gpu
-embers-integrated 270 gpu: asked
-embers-integrated 150 gpu: bloom
-embers-integrated 410 gpu: direct
-embers-integrated 520 gpu: direct calm
-embers-integrated 140 gpu: draw
-embers-integrated 120 gpu: finish
-embers-integrated 240 gpu: fog
-embers-integrated 150 gpu: gather
-embers-integrated 230 gpu: gather calm
-embers-integrated 470 gpu: gather smooth
-embers-integrated 390 gpu: light
-embers-integrated 190 gpu: mirror
-embers-integrated 180 gpu: mirror calm
+embers-fast 336 picture
+embers-fast 330 picture: for the gpu
+embers-fast 481 tick
+embers-integrated 7910 gpu
+embers-integrated 260 gpu: asked
+embers-integrated 90 gpu: bloom
+embers-integrated 280 gpu: direct
+embers-integrated 310 gpu: direct calm
+embers-integrated 120 gpu: draw
+embers-integrated 110 gpu: finish
+embers-integrated 210 gpu: fog
+embers-integrated 140 gpu: gather
+embers-integrated 220 gpu: gather calm
+embers-integrated 270 gpu: gather smooth
+embers-integrated 340 gpu: light
+embers-integrated 90 gpu: mirror
+embers-integrated 90 gpu: mirror calm
 embers-integrated 130 gpu: motion blur
-embers-integrated 550 gpu: probes
-embers-integrated 190 gpu: probes join
-embers-integrated 210 gpu: pyramid
+embers-integrated 460 gpu: probes
+embers-integrated 180 gpu: probes join
+embers-integrated 150 gpu: pyramid
 embers-integrated 100 gpu: ray structures
-embers-integrated 1860 gpu: ripples
-embers-integrated 1720 gpu: sky
-embers-integrated 370 gpu: steady
-embers-integrated 460 gpu: surface
-embers-integrated 170 gpu: water
-embers-integrated 312 picture
-embers-integrated 305 picture: for the gpu
-embers-integrated 537 tick
-embers-norays 1580 gpu
+embers-integrated 1720 gpu: ripples
+embers-integrated 1530 gpu: sky
+embers-integrated 290 gpu: steady
+embers-integrated 390 gpu: surface
+embers-integrated 160 gpu: water
+embers-integrated 250 picture
+embers-integrated 243 picture: for the gpu
+embers-integrated 483 tick
+embers-norays 1520 gpu
 embers-norays 90 gpu: dark
 embers-norays 60 gpu: light
 embers-norays 370 gpu: ripples
-embers-norays 590 gpu: sky
+embers-norays 550 gpu: sky
 embers-norays 70 gpu: surface
-embers-norays 330 picture
-embers-norays 323 picture: for the gpu
-embers-norays 496 tick
+embers-norays 336 picture
+embers-norays 330 picture: for the gpu
+embers-norays 498 tick
 figures-fast 1480 gpu
 figures-fast 60 gpu: asked
 figures-fast 100 gpu: direct
@@ -1050,64 +1050,64 @@ platformer-rattle 250 gpu: steady
 platformer-rattle 130 gpu: surface
 platformer-rattle 553 picture
 platformer-rattle 550 picture: for the gpu
-sea-fast 2590 gpu
+sea-fast 2350 gpu
 sea-fast 110 gpu: asked
 sea-fast 60 gpu: direct
-sea-fast 50 gpu: direct calm
-sea-fast 100 gpu: effects
+sea-fast 60 gpu: direct calm
+sea-fast 110 gpu: effects
 sea-fast 80 gpu: gather calm
 sea-fast 80 gpu: gather smooth
-sea-fast 80 gpu: light
+sea-fast 90 gpu: light
 sea-fast 70 gpu: probes
 sea-fast 110 gpu: probes join
-sea-fast 190 gpu: ripples
-sea-fast 800 gpu: sky
+sea-fast 200 gpu: ripples
+sea-fast 510 gpu: sky
 sea-fast 70 gpu: surface
-sea-fast 380 gpu: water
-sea-fast 474 picture
-sea-fast 469 picture: for the gpu
-sea-fast 461 tick
-sea-integrated 9210 gpu
-sea-integrated 500 gpu: asked
+sea-fast 390 gpu: water
+sea-fast 388 picture
+sea-fast 382 picture: for the gpu
+sea-fast 477 tick
+sea-fast 419 tick: physics
+sea-integrated 10660 gpu
+sea-integrated 580 gpu: asked
 sea-integrated 110 gpu: bloom
-sea-integrated 270 gpu: direct
-sea-integrated 310 gpu: direct calm
-sea-integrated 110 gpu: draw
-sea-integrated 500 gpu: effects
-sea-integrated 140 gpu: effects half
-sea-integrated 110 gpu: finish
-sea-integrated 110 gpu: gather
-sea-integrated 240 gpu: gather calm
-sea-integrated 420 gpu: gather smooth
+sea-integrated 250 gpu: direct
+sea-integrated 300 gpu: direct calm
+sea-integrated 90 gpu: draw
+sea-integrated 990 gpu: effects
+sea-integrated 120 gpu: effects half
+sea-integrated 100 gpu: finish
+sea-integrated 890 gpu: flying water
+sea-integrated 150 gpu: gather
+sea-integrated 220 gpu: gather calm
+sea-integrated 330 gpu: gather smooth
 sea-integrated 320 gpu: light
-sea-integrated 140 gpu: mirror
+sea-integrated 120 gpu: mirror
 sea-integrated 120 gpu: mirror calm
-sea-integrated 130 gpu: motion blur
-sea-integrated 450 gpu: probes
+sea-integrated 160 gpu: motion blur
+sea-integrated 460 gpu: probes
 sea-integrated 170 gpu: probes join
-sea-integrated 150 gpu: pyramid
-sea-integrated 60 gpu: ray structures
-sea-integrated 560 gpu: ripples
-sea-integrated 1620 gpu: sky
-sea-integrated 290 gpu: steady
-sea-integrated 410 gpu: surface
-sea-integrated 1660 gpu: water
-sea-integrated 320 picture
-sea-integrated 314 picture: for the gpu
-sea-integrated 486 tick
-sea-integrated 424 tick: physics
-sea-norays 1690 gpu
+sea-integrated 130 gpu: pyramid
+sea-integrated 530 gpu: ripples
+sea-integrated 1750 gpu: sky
+sea-integrated 330 gpu: steady
+sea-integrated 370 gpu: surface
+sea-integrated 1730 gpu: water
+sea-integrated 295 picture
+sea-integrated 288 picture: for the gpu
+sea-integrated 583 tick
+sea-integrated 505 tick: physics
+sea-norays 1730 gpu
 sea-norays 90 gpu: dark
-sea-norays 100 gpu: effects
+sea-norays 110 gpu: effects
 sea-norays 60 gpu: light
 sea-norays 200 gpu: ripples
-sea-norays 520 gpu: sky
+sea-norays 540 gpu: sky
 sea-norays 70 gpu: surface
 sea-norays 310 gpu: water
-sea-norays 307 picture
-sea-norays 302 picture: for the gpu
-sea-norays 456 tick
-sea-norays 394 tick: physics
+sea-norays 373 picture
+sea-norays 366 picture: for the gpu
+sea-norays 511 tick
 sea-rattle 10750 gpu
 sea-rattle 340 gpu: asked
 sea-rattle 120 gpu: bloom
@@ -1218,76 +1218,78 @@ shapes-rattle 400 gpu: surface
 shapes-rattle 701 picture
 shapes-rattle 698 picture: for the gpu
 shapes-rattle 241 tick
-showcase-fast 3850 gpu
-showcase-fast 270 gpu: asked
-showcase-fast 50 gpu: cull
-showcase-fast 440 gpu: direct
-showcase-fast 90 gpu: direct calm
-showcase-fast 550 gpu: draw
-showcase-fast 120 gpu: effects
-showcase-fast 100 gpu: flat
-showcase-fast 110 gpu: gather
-showcase-fast 90 gpu: gather calm
-showcase-fast 80 gpu: gather smooth
-showcase-fast 120 gpu: light
-showcase-fast 70 gpu: mirror
-showcase-fast 240 gpu: probes
-showcase-fast 90 gpu: probes join
-showcase-fast 180 gpu: ray structures
-showcase-fast 430 gpu: sky
-showcase-fast 100 gpu: soft
+showcase-fast 4370 gpu
+showcase-fast 330 gpu: asked
+showcase-fast 60 gpu: cull
+showcase-fast 550 gpu: direct
+showcase-fast 110 gpu: direct calm
+showcase-fast 350 gpu: draw
+showcase-fast 130 gpu: effects
+showcase-fast 120 gpu: flat
+showcase-fast 60 gpu: focus
+showcase-fast 140 gpu: gather
+showcase-fast 110 gpu: gather calm
+showcase-fast 100 gpu: gather smooth
+showcase-fast 60 gpu: impostors
+showcase-fast 140 gpu: light
+showcase-fast 100 gpu: mirror
+showcase-fast 280 gpu: probes
+showcase-fast 120 gpu: probes join
+showcase-fast 220 gpu: ray structures
+showcase-fast 560 gpu: sky
+showcase-fast 120 gpu: soft
 showcase-fast 60 gpu: steady
-showcase-fast 240 gpu: surface
-showcase-fast 4092 picture
-showcase-fast 4083 picture: for the gpu
-showcase-fast 4000 tick
-showcase-integrated 29080 gpu
-showcase-integrated 3180 gpu: asked
-showcase-integrated 160 gpu: bend
-showcase-integrated 140 gpu: bloom
-showcase-integrated 180 gpu: cull
-showcase-integrated 6260 gpu: direct
-showcase-integrated 610 gpu: direct calm
-showcase-integrated 1730 gpu: draw
-showcase-integrated 1080 gpu: effects
-showcase-integrated 120 gpu: finish
-showcase-integrated 280 gpu: flat
-showcase-integrated 330 gpu: focus
-showcase-integrated 2190 gpu: gather
-showcase-integrated 300 gpu: gather calm
-showcase-integrated 550 gpu: gather smooth
-showcase-integrated 180 gpu: impostors
-showcase-integrated 600 gpu: light
-showcase-integrated 600 gpu: mirror
-showcase-integrated 240 gpu: mirror calm
-showcase-integrated 140 gpu: motion blur
-showcase-integrated 180 gpu: panels
-showcase-integrated 5010 gpu: probes
+showcase-fast 290 gpu: surface
+showcase-fast 3332 picture
+showcase-fast 3325 picture: for the gpu
+showcase-fast 3313 tick
+showcase-integrated 28390 gpu
+showcase-integrated 3940 gpu: asked
+showcase-integrated 150 gpu: bend
+showcase-integrated 100 gpu: bloom
+showcase-integrated 150 gpu: cull
+showcase-integrated 6300 gpu: direct
+showcase-integrated 530 gpu: direct calm
+showcase-integrated 1650 gpu: draw
+showcase-integrated 550 gpu: effects
+showcase-integrated 90 gpu: finish
+showcase-integrated 230 gpu: flat
+showcase-integrated 230 gpu: focus
+showcase-integrated 2430 gpu: gather
+showcase-integrated 290 gpu: gather calm
+showcase-integrated 340 gpu: gather smooth
+showcase-integrated 160 gpu: impostors
+showcase-integrated 590 gpu: light
+showcase-integrated 500 gpu: mirror
+showcase-integrated 130 gpu: mirror calm
+showcase-integrated 130 gpu: motion blur
+showcase-integrated 150 gpu: panels
+showcase-integrated 5360 gpu: probes
 showcase-integrated 140 gpu: probes join
-showcase-integrated 180 gpu: pyramid
-showcase-integrated 810 gpu: ray structures
-showcase-integrated 1600 gpu: sky
+showcase-integrated 160 gpu: pyramid
+showcase-integrated 690 gpu: ray structures
+showcase-integrated 1310 gpu: sky
 showcase-integrated 180 gpu: soft
-showcase-integrated 420 gpu: steady
-showcase-integrated 1190 gpu: surface
-showcase-integrated 3359 picture
-showcase-integrated 3352 picture: for the gpu
-showcase-integrated 3087 tick
-showcase-norays 3500 gpu
-showcase-norays 110 gpu: cull
+showcase-integrated 270 gpu: steady
+showcase-integrated 1220 gpu: surface
+showcase-integrated 3573 picture
+showcase-integrated 3567 picture: for the gpu
+showcase-integrated 2880 tick
+showcase-norays 3530 gpu
+showcase-norays 100 gpu: cull
 showcase-norays 100 gpu: dark
-showcase-norays 280 gpu: draw
-showcase-norays 110 gpu: effects
+showcase-norays 290 gpu: draw
+showcase-norays 100 gpu: effects
 showcase-norays 100 gpu: flat
 showcase-norays 50 gpu: focus
 showcase-norays 90 gpu: light
-showcase-norays 1530 gpu: shadows
-showcase-norays 460 gpu: sky
-showcase-norays 60 gpu: steady
+showcase-norays 1570 gpu: shadows
+showcase-norays 480 gpu: sky
+showcase-norays 50 gpu: steady
 showcase-norays 250 gpu: surface
-showcase-norays 3665 picture
-showcase-norays 3659 picture: for the gpu
-showcase-norays 2865 tick
+showcase-norays 3210 picture
+showcase-norays 3201 picture: for the gpu
+showcase-norays 3173 tick
 street-fast 4780 gpu
 street-fast 960 gpu: air carries
 street-fast 1250 gpu: air flows
@@ -1396,50 +1398,50 @@ street-rattle 1976 picture
 street-rattle 1968 picture: for the gpu
 street-rattle 7232 tick
 street-rattle 7192 tick: physics
-tank-fast 2540 gpu
+tank-fast 2590 gpu
 tank-fast 90 gpu: asked
 tank-fast 70 gpu: direct
 tank-fast 60 gpu: direct calm
-tank-fast 80 gpu: gather calm
+tank-fast 90 gpu: gather calm
 tank-fast 80 gpu: gather smooth
 tank-fast 310 gpu: glass
 tank-fast 90 gpu: light
-tank-fast 120 gpu: mirror
+tank-fast 130 gpu: mirror
 tank-fast 50 gpu: mirror calm
 tank-fast 70 gpu: probes
 tank-fast 110 gpu: probes join
 tank-fast 370 gpu: ripples
-tank-fast 610 gpu: sky
+tank-fast 650 gpu: sky
 tank-fast 80 gpu: surface
-tank-fast 294 picture
-tank-fast 291 picture: for the gpu
-tank-fast 143 tick
-tank-integrated 9690 gpu
-tank-integrated 360 gpu: asked
-tank-integrated 80 gpu: bloom
-tank-integrated 270 gpu: direct
-tank-integrated 290 gpu: direct calm
-tank-integrated 110 gpu: draw
+tank-fast 322 picture
+tank-fast 318 picture: for the gpu
+tank-fast 144 tick
+tank-integrated 10410 gpu
+tank-integrated 400 gpu: asked
+tank-integrated 90 gpu: bloom
+tank-integrated 320 gpu: direct
+tank-integrated 360 gpu: direct calm
+tank-integrated 120 gpu: draw
 tank-integrated 90 gpu: finish
-tank-integrated 160 gpu: gather
-tank-integrated 190 gpu: gather calm
-tank-integrated 320 gpu: gather smooth
-tank-integrated 1410 gpu: glass
-tank-integrated 290 gpu: light
-tank-integrated 490 gpu: mirror
-tank-integrated 270 gpu: mirror calm
-tank-integrated 110 gpu: motion blur
-tank-integrated 410 gpu: probes
-tank-integrated 140 gpu: probes join
-tank-integrated 120 gpu: pyramid
-tank-integrated 1720 gpu: ripples
-tank-integrated 1840 gpu: sky
-tank-integrated 260 gpu: steady
-tank-integrated 350 gpu: surface
-tank-integrated 150 gpu: water
-tank-integrated 485 picture
-tank-integrated 481 picture: for the gpu
-tank-integrated 166 tick
+tank-integrated 180 gpu: gather
+tank-integrated 230 gpu: gather calm
+tank-integrated 350 gpu: gather smooth
+tank-integrated 1580 gpu: glass
+tank-integrated 350 gpu: light
+tank-integrated 570 gpu: mirror
+tank-integrated 300 gpu: mirror calm
+tank-integrated 120 gpu: motion blur
+tank-integrated 440 gpu: probes
+tank-integrated 150 gpu: probes join
+tank-integrated 140 gpu: pyramid
+tank-integrated 1700 gpu: ripples
+tank-integrated 1740 gpu: sky
+tank-integrated 300 gpu: steady
+tank-integrated 380 gpu: surface
+tank-integrated 170 gpu: water
+tank-integrated 236 picture
+tank-integrated 232 picture: for the gpu
+tank-integrated 136 tick
 tank-norays 1670 gpu
 tank-norays 100 gpu: dark
 tank-norays 60 gpu: light
@@ -1447,9 +1449,9 @@ tank-norays 370 gpu: ripples
 tank-norays 620 gpu: sky
 tank-norays 80 gpu: surface
 tank-norays 90 gpu: water
-tank-norays 296 picture
-tank-norays 293 picture: for the gpu
-tank-norays 150 tick
+tank-norays 268 picture
+tank-norays 264 picture: for the gpu
+tank-norays 139 tick
 tank-rattle 9200 gpu
 tank-rattle 250 gpu: asked
 tank-rattle 90 gpu: bloom
@@ -1579,83 +1581,88 @@ town-rattle 470 gpu: surface
 town-rattle 897 picture
 town-rattle 885 picture: for the gpu
 town-rattle 103 tick
-valley-fast 4060 gpu
-valley-fast 250 gpu: asked
-valley-fast 370 gpu: bend
-valley-fast 370 gpu: direct
-valley-fast 80 gpu: direct calm
-valley-fast 110 gpu: draw
-valley-fast 100 gpu: effects
-valley-fast 130 gpu: flat
-valley-fast 80 gpu: gather
-valley-fast 70 gpu: gather calm
-valley-fast 70 gpu: gather smooth
-valley-fast 60 gpu: glass
-valley-fast 100 gpu: light
-valley-fast 80 gpu: mirror
-valley-fast 210 gpu: probes
-valley-fast 90 gpu: probes join
-valley-fast 480 gpu: ray structures
-valley-fast 160 gpu: ripples
-valley-fast 470 gpu: sky
-valley-fast 200 gpu: surface
-valley-fast 18535 picture
-valley-fast 18433 picture: for the gpu
-valley-fast 103 picture: from the world
-valley-fast 9114 tick
-valley-integrated 58430 gpu
-valley-integrated 4840 gpu: asked
-valley-integrated 7860 gpu: bend
-valley-integrated 150 gpu: bloom
-valley-integrated 210 gpu: cull
-valley-integrated 9560 gpu: direct
-valley-integrated 630 gpu: direct calm
-valley-integrated 980 gpu: draw
-valley-integrated 1100 gpu: effects
-valley-integrated 120 gpu: finish
-valley-integrated 400 gpu: flat
-valley-integrated 2480 gpu: gather
-valley-integrated 330 gpu: gather calm
-valley-integrated 520 gpu: gather smooth
-valley-integrated 870 gpu: glass
-valley-integrated 210 gpu: impostors
-valley-integrated 680 gpu: light
-valley-integrated 950 gpu: mirror
-valley-integrated 280 gpu: mirror calm
-valley-integrated 140 gpu: motion blur
-valley-integrated 6960 gpu: probes
-valley-integrated 230 gpu: probes join
-valley-integrated 230 gpu: pyramid
-valley-integrated 11590 gpu: ray structures
-valley-integrated 860 gpu: ripples
-valley-integrated 2040 gpu: sky
-valley-integrated 170 gpu: soft
-valley-integrated 410 gpu: steady
-valley-integrated 1890 gpu: surface
-valley-integrated 220 gpu: water
-valley-integrated 13931 picture
-valley-integrated 13834 picture: for the gpu
-valley-integrated 97 picture: from the world
-valley-integrated 7892 tick
-valley-norays 5950 gpu
-valley-norays 700 gpu: bend
-valley-norays 130 gpu: cull
-valley-norays 140 gpu: dark
-valley-norays 180 gpu: draw
-valley-norays 130 gpu: effects
-valley-norays 180 gpu: flat
-valley-norays 120 gpu: light
-valley-norays 270 gpu: ripples
-valley-norays 2490 gpu: shadows
-valley-norays 800 gpu: sky
+valley-fast 4990 gpu
+valley-fast 320 gpu: asked
+valley-fast 410 gpu: bend
+valley-fast 50 gpu: cull
+valley-fast 480 gpu: direct
+valley-fast 100 gpu: direct calm
+valley-fast 140 gpu: draw
+valley-fast 120 gpu: effects
+valley-fast 150 gpu: flat
+valley-fast 100 gpu: gather
+valley-fast 90 gpu: gather calm
+valley-fast 80 gpu: gather smooth
+valley-fast 80 gpu: glass
+valley-fast 130 gpu: light
+valley-fast 120 gpu: mirror
+valley-fast 260 gpu: probes
+valley-fast 120 gpu: probes join
+valley-fast 550 gpu: ray structures
+valley-fast 210 gpu: ripples
+valley-fast 580 gpu: sky
+valley-fast 260 gpu: surface
+valley-fast 15624 picture
+valley-fast 15555 picture: for the gpu
+valley-fast 69 picture: from the world
+valley-fast 6632 tick
+valley-fast 295 tick: minds
+valley-integrated 49470 gpu
+valley-integrated 5450 gpu: asked
+valley-integrated 7460 gpu: bend
+valley-integrated 90 gpu: bloom
+valley-integrated 190 gpu: cull
+valley-integrated 6610 gpu: direct
+valley-integrated 540 gpu: direct calm
+valley-integrated 660 gpu: draw
+valley-integrated 620 gpu: effects
+valley-integrated 90 gpu: finish
+valley-integrated 300 gpu: flat
+valley-integrated 2030 gpu: gather
+valley-integrated 270 gpu: gather calm
+valley-integrated 300 gpu: gather smooth
+valley-integrated 660 gpu: glass
+valley-integrated 170 gpu: impostors
+valley-integrated 580 gpu: light
+valley-integrated 760 gpu: mirror
+valley-integrated 150 gpu: mirror calm
+valley-integrated 110 gpu: motion blur
+valley-integrated 5560 gpu: probes
+valley-integrated 160 gpu: probes join
+valley-integrated 140 gpu: pyramid
+valley-integrated 10490 gpu: ray structures
+valley-integrated 680 gpu: ripples
+valley-integrated 2050 gpu: sky
+valley-integrated 180 gpu: soft
+valley-integrated 260 gpu: steady
+valley-integrated 1320 gpu: surface
+valley-integrated 170 gpu: water
+valley-integrated 12951 picture
+valley-integrated 12886 picture: for the gpu
+valley-integrated 65 picture: from the world
+valley-integrated 6236 tick
+valley-norays 6240 gpu
+valley-norays 450 gpu: bend
+valley-norays 50 gpu: bloom
+valley-norays 150 gpu: cull
+valley-norays 150 gpu: dark
+valley-norays 190 gpu: draw
+valley-norays 140 gpu: effects
+valley-norays 200 gpu: flat
+valley-norays 60 gpu: impostors
+valley-norays 140 gpu: light
+valley-norays 50 gpu: motion blur
+valley-norays 300 gpu: ripples
+valley-norays 2740 gpu: shadows
+valley-norays 870 gpu: sky
 valley-norays 60 gpu: steady
-valley-norays 330 gpu: surface
-valley-norays 50 gpu: water
-valley-norays 13355 picture
-valley-norays 13293 picture: for the gpu
-valley-norays 62 picture: from the world
-valley-norays 7446 tick
-weather-fast 1660 gpu
+valley-norays 360 gpu: surface
+valley-norays 60 gpu: water
+valley-norays 14428 picture
+valley-norays 14356 picture: for the gpu
+valley-norays 72 picture: from the world
+valley-norays 10075 tick
+weather-fast 1680 gpu
 weather-fast 100 gpu: asked
 weather-fast 70 gpu: direct
 weather-fast 60 gpu: direct calm
@@ -1666,45 +1673,45 @@ weather-fast 70 gpu: mirror
 weather-fast 70 gpu: probes
 weather-fast 110 gpu: probes join
 weather-fast 70 gpu: rain and snow
-weather-fast 460 gpu: sky
+weather-fast 470 gpu: sky
 weather-fast 60 gpu: surface
-weather-fast 298 picture
-weather-fast 294 picture: for the gpu
-weather-fast 89 tick
-weather-integrated 8580 gpu
-weather-integrated 540 gpu: asked
-weather-integrated 160 gpu: bloom
-weather-integrated 430 gpu: direct
-weather-integrated 420 gpu: direct calm
-weather-integrated 90 gpu: draw
-weather-integrated 130 gpu: finish
-weather-integrated 170 gpu: gather
+weather-fast 335 picture
+weather-fast 332 picture: for the gpu
+weather-fast 58 tick
+weather-integrated 8270 gpu
+weather-integrated 560 gpu: asked
+weather-integrated 110 gpu: bloom
+weather-integrated 460 gpu: direct
+weather-integrated 370 gpu: direct calm
+weather-integrated 100 gpu: draw
+weather-integrated 120 gpu: finish
+weather-integrated 180 gpu: gather
 weather-integrated 200 gpu: gather calm
-weather-integrated 440 gpu: gather smooth
-weather-integrated 380 gpu: light
-weather-integrated 490 gpu: mirror
-weather-integrated 340 gpu: mirror calm
+weather-integrated 270 gpu: gather smooth
+weather-integrated 430 gpu: light
+weather-integrated 420 gpu: mirror
+weather-integrated 320 gpu: mirror calm
 weather-integrated 150 gpu: motion blur
-weather-integrated 580 gpu: probes
-weather-integrated 220 gpu: probes join
-weather-integrated 220 gpu: pyramid
-weather-integrated 280 gpu: rain and snow
-weather-integrated 1620 gpu: sky
-weather-integrated 380 gpu: steady
+weather-integrated 590 gpu: probes
+weather-integrated 230 gpu: probes join
+weather-integrated 160 gpu: pyramid
+weather-integrated 300 gpu: rain and snow
+weather-integrated 1760 gpu: sky
+weather-integrated 340 gpu: steady
 weather-integrated 640 gpu: surface
-weather-integrated 220 gpu: weather
-weather-integrated 214 picture
-weather-integrated 211 picture: for the gpu
-weather-integrated 69 tick
-weather-norays 1040 gpu
+weather-integrated 210 gpu: weather
+weather-integrated 195 picture
+weather-integrated 191 picture: for the gpu
+weather-integrated 65 tick
+weather-norays 1030 gpu
 weather-norays 80 gpu: dark
 weather-norays 60 gpu: light
 weather-norays 60 gpu: rain and snow
 weather-norays 480 gpu: sky
-weather-norays 60 gpu: surface
-weather-norays 306 picture
-weather-norays 304 picture: for the gpu
-weather-norays 67 tick
+weather-norays 70 gpu: surface
+weather-norays 284 picture
+weather-norays 282 picture: for the gpu
+weather-norays 59 tick
 weather-rattle 7420 gpu
 weather-rattle 310 gpu: asked
 weather-rattle 110 gpu: bloom

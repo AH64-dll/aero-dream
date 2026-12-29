@@ -19,9 +19,12 @@ vec3 sky_at(Frame f, vec3 way, float level) {
     return sky_look(f, way, level).rgb * f.sky_light;
 }
 
-vec3 sky_with_sun(Frame f, vec3 way) {
+// Ripples too small to see blur what a rough sea mirrors, or clouds would lie on it as if cut out of paper.
+float sky_blur(float rough) { return rough <= 0.0 ? 0.0 : clamp((log2(rough * 2.0 / 0.00307) - 0.6) * 0.25, 0.0, 1.5); }
+
+vec3 sky_with_sun(Frame f, vec3 way, float rough) {
     vec4 s = sky_look(f, way, 0.0);
-    return s.rgb * f.sky_light + sun_look(f, way, s.a) + night_look(f, way, s.a, 0.002);
+    return sky_look(f, way, sky_blur(rough)).rgb * f.sky_light + sun_look(f, way, s.a) + night_look(f, way, s.a, 0.002);
 }
 
 float smoke_shadow(Frame f, vec3 at, uvec2 pixel) {
@@ -180,11 +183,11 @@ vec3 trace_reflection(Frame f, vec3 from, vec3 way, float reach, float rough, ve
             }
             return came;
         }
-        return inside ? murk * 0.7 : fog_between(f, sky_with_sun(f, way), from, way, 1e5, true);
+        return inside ? murk * 0.7 : fog_between(f, sky_with_sun(f, way, rough), from, way, 1e5, true);
     }
 #endif
     if (inside) return murk * 0.7;
-    vec3 sky = sky_at(f, way, rough * 4.0);
+    vec3 sky = sky_at(f, way, sky_blur(rough));
     Around known = around(f, from, vec3(0, 1, 0), way, false, chance(seed));
     if (known.known > 0.0) {
         vec3 env = arrives(known.r, known.g, known.b, way);
@@ -614,7 +617,8 @@ void shade(Frame f, ivec2 pixel, View view) {
     }
     rest.from = at + n * 0.025;
     rest.way = refl_dir;
-    rest.rough = water_rough;
+    // Without wind it is a mirror.
+    rest.rough = max(water_rough * smoothstep(0.0, 0.25, w.wave_amp), sqrt(sqrt(2.0 * lost)));
 
     // Direct sun and nearby lamp specular highlights (including explosion flashes).
     vec3 spec = vec3(0.0);
