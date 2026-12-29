@@ -431,7 +431,8 @@ void shade(Frame f, ivec2 pixel, View view) {
                     }
                 }
             }
-            float dist = min(reach, w.clear * 6.0);
+            // The sea goes on beyond what is calculated of it.
+            float dist = is_sky && w.open != 0u ? 1e3 : min(reach, w.clear * 6.0);
             vec3 tr = exp(-absorb * dist);
             rest.base = col * tr + scatter * (1.0 - tr);
         }
