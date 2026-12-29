@@ -81,7 +81,7 @@ fn answer(agent: &mut Agent, message: &JsonValue) -> Option<JsonValue> {
 fn call(agent: &mut Agent, arguments: &JsonValue) -> JsonValue {
     let get = |key: &str| arguments.get(key).and_then(JsonValue::as_str);
     if let Some(folder) = get("game") {
-        agent.game = std::fs::canonicalize(folder).ok().or(agent.game.take());
+        agent.game = crate::code::whole(folder).ok().or(agent.game.take());
     }
     if let Some(who) = get("who").filter(|w| crate::agent::is_name(w)) {
         agent.who = who.into();

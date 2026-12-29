@@ -85,7 +85,7 @@ pub fn missing(folder: &Path, asks_computer: bool) -> Vec<Need> {
             return true;
         }
         asks_computer && match need {
-            Need::Rust => links(),
+            Need::Rust => links("rustc".as_ref()) && works(quiet("cargo").arg("--version")),
             Need::Python => works(quiet("python").args(["-c", "import sys, numpy, cv2; sys.exit(sys.version_info < (3, 9))"])),
             Need::Ffmpeg => {
                 let said = quiet("ffmpeg").args(["-hide_banner", "-encoders"]).stdout(Stdio::piped()).output();
@@ -97,15 +97,14 @@ pub fn missing(folder: &Path, asks_computer: bool) -> Vec<Need> {
 }
 
 /// Rust for Visual Studio needs a linker that it doesn't bring, so only a try tells.
-fn links() -> bool {
+fn links(compiler: &Path) -> bool {
     let place = std::env::temp_dir().join(format!("aero-setup-{}", std::process::id()));
     if std::fs::create_dir_all(&place).is_err() {
         return false;
     }
     let code = place.join("a.rs");
     let done = std::fs::write(&code, "#[no_mangle] pub extern \"C\" fn a() -> usize { vec![1; 3].len() }").is_ok()
-        && works(quiet("rustc").args(["--edition=2021", "--crate-type=cdylib", "-o"]).arg(place.join("a.dll")).arg(&code))
-        && works(quiet("cargo").arg("--version"));
+        && works(quiet(compiler).args(["--edition=2021", "--crate-type=cdylib", "-o"]).arg(place.join("a.dll")).arg(&code));
     let _ = std::fs::remove_dir_all(&place);
     done
 }
@@ -200,7 +199,7 @@ fn rust(place: &Path, is_quiet: bool) -> Result<(), String> {
     let _ = std::fs::remove_file(&program);
     let _ = std::fs::remove_dir_all(&home);
     let _ = std::fs::remove_dir_all(&cargo);
-    if works(quiet(bin.join("bin/rustc.exe")).arg("--version")) { Ok(()) } else { Err("the compiler doesn't start".into()) }
+    if links(&bin.join("bin/rustc.exe")) { Ok(()) } else { Err("the compiler doesn't work".into()) }
 }
 
 fn python(place: &Path, is_quiet: bool) -> Result<(), String> {

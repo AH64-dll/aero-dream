@@ -112,7 +112,8 @@ pub fn exists(game: &Path) -> bool {
 
 /// Gives the new file. The loader remembers paths, so each build has its own name.
 pub fn build(game: &Path) -> Result<PathBuf, String> {
-    let game = &std::fs::canonicalize(game).map_err(|e| format!("{}: {e}", game.display()))?;
+    // Some linkers can't write to a path with the prefix that Windows gives.
+    let game = &whole(game).map_err(|e| format!("{}: {e}", game.display()))?;
     let source = game.join("code/lib.rs");
     if !source.is_file() {
         return Err(format!("no code yet: write {}", source.display()));
@@ -192,6 +193,12 @@ fn mistakes(said: &str, game: &Path) -> String {
         }
         let message = text(&m, "message");
         let mut one = message.clone();
+        if message.starts_with("linking with") {
+            // Why is only in the linker's own words, behind its very long command.
+            let words = m.get("children").and_then(JsonValue::as_array).unwrap_or(&[]).iter().map(|c| text(c, "message"));
+            let last: Vec<String> = words.filter(|w| !w.contains("\"-o\"") && !w.contains("-Wl,")).flat_map(|w| w.lines().map(String::from).collect::<Vec<_>>()).collect();
+            one += &last.iter().rev().take(6).rev().map(|l| format!("\n  {}", l.chars().take(300).collect::<String>())).collect::<String>();
+        }
         let spans = m.get("spans").and_then(JsonValue::as_array).unwrap_or(&[]);
         if let Some(s) = spans.iter().find(|s| s.get("is_primary").and_then(JsonValue::as_bool) == Some(true)) {
             let number = |key: &str| s.get(key).and_then(JsonValue::as_f64).unwrap_or(0.0) as u32;
