@@ -8,77 +8,6 @@ use crate::noise::{
 pub fn eval(kind: MatKind, u: f32, v: f32, p: &MaterialParams) -> Sample {
     let s = p.seed.wrapping_mul(257).wrapping_add(31);
     match kind {
-        MatKind::Mud => {
-            let (wu, wv) = p_warp(u, v, 3, 0.075, s);
-            let macro_n = p_fbm(wu, wv, 2, 2, 4, s);
-            let damp_n = p_fbm(u, v, 3, 3, 3, s.wrapping_add(23));
-            let globs = p_worley(wu, wv, 6, 6, 0.85, s.wrapping_add(47));
-            let grit = p_fbm(u, v, 24, 24, 2, s.wrapping_add(131));
-            let cracks = p_ridged(wu, wv, 5, 5, 3, s.wrapping_add(97));
-            let pool = smoothstep(0.36, 0.16, macro_n * 0.65 + damp_n * 0.35);
-            let h = clamp01(lerp(0.34 + (1.0 - globs.f1) * 0.28 + grit * 0.18 - cracks * 0.12, 0.26, pool * 0.65));
-            let base = mix3([0.088, 0.056, 0.032], [0.168, 0.114, 0.068], macro_n * 0.6 + grit * 0.4);
-            let albedo = mix3(base, [0.052, 0.034, 0.020], pool * 0.48);
-            let rough = lerp(0.56 + grit * 0.12, 0.08, pool);
-            Sample { albedo, height: h, rough, metal: 0.0, emit: 0.0 }
-        }
-        MatKind::Dirt => {
-            let macro_n = p_fbm(u, v, 2, 2, 4, s);
-            let clods = p_worley(u, v, 10, 10, 0.9, s.wrapping_add(53));
-            let grit = p_fbm(u, v, 32, 32, 3, s.wrapping_add(131));
-            let pebbles = smoothstep(0.16, 0.05, p_worley(u, v, 18, 18, 0.92, s.wrapping_add(191)).f1);
-            let base = mix3([0.11, 0.072, 0.042], [0.24, 0.165, 0.102], macro_n * 0.55 + grit * 0.45);
-            let albedo = mix3(base, [0.28, 0.25, 0.21], pebbles * 0.45);
-            let h = clamp01(0.32 + (1.0 - clods.f1).max(0.0) * 0.30 + grit * 0.24 + pebbles * 0.14);
-            Sample { albedo, height: h, rough: clamp01(0.86 + grit * 0.12 - pebbles * 0.14), metal: 0.0, emit: 0.0 }
-        }
-        MatKind::Grass => {
-            // Fine anisotropic overlapping blades with organic dry/clover color shifts (no dimpled grid).
-            let patch = p_fbm(u, v, 2, 2, 3, s);
-            let (wu, wv) = p_warp(u, v, 4, 0.06, s.wrapping_add(17));
-            let blades_a = p_fbm(wu, wv, 36, 10, 3, s.wrapping_add(37));
-            let blades_b = p_fbm(wu * 0.7 + wv * 0.7, wv * 0.7 - wu * 0.7, 12, 42, 2, s.wrapping_add(89));
-            let tip = clamp01(blades_a * 0.58 + blades_b * 0.52);
-            let soil_m = smoothstep(0.32, 0.12, patch * 0.55 + tip * 0.55) * 0.55;
-            let lush = mix3([0.045, 0.088, 0.020], [0.150, 0.240, 0.048], tip);
-            let dry = mix3([0.120, 0.145, 0.038], [0.225, 0.215, 0.068], tip);
-            let grass_c = mix3(lush, dry, smoothstep(0.45, 0.85, patch));
-            let albedo = mix3(grass_c, [0.105, 0.075, 0.040], soil_m);
-            let h = clamp01(lerp(0.28 + tip * 0.62, 0.18, soil_m));
-            Sample { albedo, height: h, rough: lerp(0.74, 0.92, soil_m), metal: 0.0, emit: 0.0 }
-        }
-        MatKind::Moss => {
-            let mound = p_fbm(u, v, 4, 4, 4, s);
-            let clump = p_worley(u, v, 14, 14, 0.9, s.wrapping_add(73));
-            let velvet = p_fbm(u, v, 40, 40, 3, s.wrapping_add(163));
-            let fleck = smoothstep(0.78, 0.95, p_noise(u, v, 24, 24, s.wrapping_add(239)));
-            let h = clamp01(0.18 + mound * 0.42 + (1.0 - clump.f1).max(0.0) * 0.30 + velvet * 0.18);
-            let dark = [0.028, 0.056, 0.014];
-            let bright = [0.145, 0.230, 0.036];
-            let albedo = mix3(mix3(dark, bright, clamp01(h * 0.92)), [0.18, 0.13, 0.045], fleck * 0.32);
-            Sample { albedo, height: h, rough: 0.93, metal: 0.0, emit: 0.0 }
-        }
-        MatKind::Snow => {
-            // Diagonal warped wind sastrugi with subtle cool crevices and fine sparkle.
-            let (wu, wv) = p_warp(u, v, 2, 0.11, s);
-            let drift = (((wu + wv * 2.0) + p_fbm(wu, wv, 2, 2, 3, s) * 1.1) * std::f32::consts::TAU).sin() * 0.5 + 0.5;
-            let soft = p_fbm(wu, wv, 8, 8, 2, s.wrapping_add(61));
-            let sparkle = smoothstep(0.968, 1.0, p_noise(u, v, 200, 200, s.wrapping_add(271)));
-            let albedo = mix3([0.64, 0.72, 0.84], [0.89, 0.90, 0.92], clamp01(drift * 0.52 + soft * 0.48));
-            let rough = clamp01(lerp(0.66, 0.84, soft) - sparkle * 0.62);
-            Sample { albedo, height: clamp01(0.18 + drift * 0.50 + soft * 0.28), rough, metal: 0.0, emit: 0.0 }
-        }
-        MatKind::Ice => {
-            let (wu, wv) = p_warp(u, v, 3, 0.08, s);
-            let crack_a = p_ridged(wu, wv, 3, 3, 3, s.wrapping_add(19));
-            let crack_b = p_ridged(wu, wv, 5, 5, 2, s.wrapping_add(67));
-            let c_mask = smoothstep(0.89, 0.975, crack_a).max(smoothstep(0.92, 0.985, crack_b) * 0.65);
-            let frost = p_fbm(wu, wv, 5, 5, 3, s.wrapping_add(149));
-            let deep = mix3([0.16, 0.42, 0.62], [0.52, 0.72, 0.84], frost);
-            let albedo = mix3(deep, [0.90, 0.94, 0.97], clamp01(c_mask * 0.90));
-            let rough = clamp01(0.05 + frost * 0.14 + c_mask * 0.48);
-            Sample { albedo, height: clamp01(0.80 + frost * 0.08 - c_mask * 0.42), rough, metal: 0.0, emit: 0.0 }
-        }
         MatKind::Lava => {
             // Flowing molten fissure network through dark basalt crust (no single-spot dragon repeat).
             let (wu, wv) = p_warp(u, v, 2, 0.14, s);
@@ -100,20 +29,6 @@ pub fn eval(kind: MatKind, u: f32, v: f32, p: &MaterialParams) -> Sample {
         }
         MatKind::OldBrick => {
             eval_brick(u, v, p, s, true)
-        }
-        MatKind::Concrete => {
-            // Subtle architectural concrete with soft curing blotches, faint tie seams, and sand pores.
-            let macro_n = p_fbm(u, v, 2, 2, 4, s);
-            let fine = p_fbm(u, v, 20, 20, 3, s.wrapping_add(73));
-            let pores = smoothstep(0.84, 0.98, p_noise(u, v, 48, 48, s.wrapping_add(137)));
-            let tie_x = (u - 0.5).abs();
-            let tie_y = (v - 0.5).abs();
-            let tie = smoothstep(0.026, 0.012, (tie_x * tie_x + tie_y * tie_y).sqrt()) * 0.0;
-            let seam = smoothstep(0.492, 0.499, (u - 0.5).abs()).max(smoothstep(0.492, 0.499, (v - 0.5).abs())) * 0.25;
-            let base = mix3([0.30, 0.30, 0.29], [0.46, 0.455, 0.435], macro_n * 0.55 + fine * 0.45);
-            let albedo = mix3(base, [0.22, 0.22, 0.21], pores * 0.28 + seam + tie);
-            let h = clamp01(0.48 + macro_n * 0.16 + fine * 0.14 - pores * 0.22 - seam * 0.2);
-            Sample { albedo, height: h, rough: clamp01(0.72 + fine * 0.18 + pores * 0.08), metal: 0.0, emit: 0.0 }
         }
         MatKind::Plaster => {
             let (wu, wv) = p_warp(u, v, 2, 0.06, s);

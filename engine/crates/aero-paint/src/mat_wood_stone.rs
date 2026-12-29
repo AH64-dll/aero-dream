@@ -96,61 +96,15 @@ pub fn eval(kind: MatKind, u: f32, v: f32, p: &MaterialParams) -> Sample {
             let albedo = mix3(furrow, [0.21, 0.23, 0.14], lichen * 0.48);
             Sample { albedo, height: h, rough: lerp(0.95, 0.78, h), metal: 0.0, emit: 0.0 }
         }
-        MatKind::Granite => {
-            let macro_n = p_fbm(u, v, 3, 3, 3, s);
-            let crystal_a = p_worley(u, v, 20, 20, 0.95, s.wrapping_add(41));
-            let crystal_b = p_worley(u, v, 40, 40, 0.95, s.wrapping_add(97));
-            let t1 = (crystal_a.id & 0xff) as f32 / 255.0;
-            let t2 = (crystal_b.id & 0xff) as f32 / 255.0;
-            let mut col = mix3([0.24, 0.23, 0.22], [0.46, 0.43, 0.40], t1);
-            if t2 > 0.75 {
-                col = mix3(col, [0.060, 0.056, 0.056], 0.85);
-            } else if t2 < 0.22 {
-                col = mix3(col, [0.56, 0.53, 0.49], 0.65);
-            }
-            col = mix3(col, [col[0] * 0.84, col[1] * 0.85, col[2] * 0.87], macro_n * 0.42);
-            let rough = if t2 > 0.75 { 0.36 } else { lerp(0.54, 0.74, t1) };
-            let h = clamp01(0.45 + macro_n * 0.20 + (t1 - 0.5) * 0.25 + (t2 - 0.5) * 0.14);
-            Sample { albedo: col, height: h, rough, metal: 0.0, emit: 0.0 }
-        }
-        MatKind::Marble => {
-            // Soft cloudy Carrara base with delicate organic branching mineral veins (no repeating zig-zag).
-            let (wu, wv) = p_warp(u, v, 2, 0.18, s);
-            let (wu2, wv2) = p_warp(wu, wv, 4, 0.075, s.wrapping_add(59));
-            let cloud = p_fbm(wu, wv, 2, 2, 4, s.wrapping_add(211));
-            let drift = p_fbm(wu2, wv2, 3, 3, 4, s.wrapping_add(13));
-            let vein_f = (drift * 2.1 + wu2 * 0.9 - wv2 * 0.9).abs().fract();
-            let vein_d = (vein_f - 0.5).abs() * 2.0;
-            let vein_a = smoothstep(0.0, 0.18, vein_d).powf(0.55);
-            let ridge_v = 1.0 - p_ridged(wu2, wv2, 3, 3, 4, s.wrapping_add(163));
-            let fine_v = smoothstep(0.11, 0.0, ridge_v) * smoothstep(0.32, 0.78, cloud);
-            let base = mix3([0.66, 0.65, 0.63], [0.83, 0.82, 0.79], cloud);
-            let albedo = mix3(mix3([0.36, 0.37, 0.39], base, vein_a * 0.72 + 0.28), [0.30, 0.28, 0.25], fine_v * 0.58);
-            let rough = lerp(0.10, 0.25, (1.0 - vein_a) * 0.45 + fine_v * 0.55);
-            Sample { albedo, height: clamp01(0.65 - fine_v * 0.12 + cloud * 0.08), rough, metal: 0.0, emit: 0.0 }
-        }
         MatKind::Sandstone => {
             let warp = (p_fbm(u, v, 2, 3, 3, s) - 0.5) * 0.08;
             let strata = p_fbm(u, v + warp, 2, 12, 4, s.wrapping_add(71));
             let grit = p_fbm(u, v, 36, 36, 2, s.wrapping_add(139));
-            let pits = smoothstep(0.76, 0.95, p_noise(u, v, 28, 28, s.wrapping_add(223)));
+            let pits = smoothstep(0.0, 0.6, crate::mat_natural::strewn(u, v * 2.0, 26, 0.22, 0.6, s.wrapping_add(223)).0);
             let albedo = mix3([0.35, 0.23, 0.14], [0.58, 0.42, 0.265], strata * 0.72 + grit * 0.28);
             let albedo = mix3(albedo, [0.22, 0.14, 0.085], pits * 0.42);
             let h = clamp01(0.38 + strata * 0.38 + grit * 0.18 - pits * 0.26);
             Sample { albedo, height: h, rough: clamp01(0.78 + grit * 0.16), metal: 0.0, emit: 0.0 }
-        }
-        MatKind::Slate => {
-            // Softly beveled cleaved shale strata (no hard topographic contour rings).
-            let (wu, wv) = p_warp(u, v, 2, 0.055, s);
-            let shelves = p_fbm(wu, wv, 3, 5, 3, s.wrapping_add(19));
-            let bands = (shelves * 2.6 + wv * 1.5).fract();
-            let lip = smoothstep(0.0, 0.28, bands) * (1.0 - smoothstep(0.80, 1.0, bands) * 0.35);
-            let micro = p_fbm(u, v, 16, 24, 2, s.wrapping_add(167));
-            let streak = p_ridged(wu, wv, 4, 10, 2, s.wrapping_add(89));
-            let h = clamp01(0.28 + lip * 0.38 + micro * 0.20 + streak * 0.10);
-            let tint = p_fbm(wu, wv, 2, 3, 2, s.wrapping_add(311));
-            let albedo = mix3([0.075, 0.085, 0.102], [0.175, 0.190, 0.212], tint * 0.52 + h * 0.48);
-            Sample { albedo, height: h, rough: lerp(0.68, 0.38, micro * 0.5 + lip * 0.5), metal: 0.0, emit: 0.0 }
         }
         MatKind::Cobbles => {
             let n = if p.cols > 0 { p.cols } else { 6 };

@@ -16,6 +16,7 @@ pub mod mat;
 mod mat_cloth;
 mod mat_ground_arch;
 mod mat_metal_soft;
+mod mat_natural;
 mod mat_wood_stone;
 pub mod noise;
 

@@ -8,7 +8,7 @@ use aero_paint::{pack_bc, paint_with_mips};
 use std::path::PathBuf;
 
 /// Bump when `aero-paint` recipes or packing change so disk caches regenerate.
-pub const PAINT_CACHE_VERSION: u32 = 7;
+pub const PAINT_CACHE_VERSION: u32 = 11;
 /// Default resolution for procedural world/ground material tiles.
 pub const DEFAULT_PAINT_SIZE: u32 = 512;
 

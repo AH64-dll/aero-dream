@@ -263,6 +263,11 @@ pub(crate) struct Things {
     turn: u64,
 }
 
+/// An image that is a recipe, such as `oak` or `old brick | moss 0.4`, and no file is painted.
+fn picture_of(image: &str) -> String {
+    if !image.contains(['/', ':']) && aero_paint::parse_recipe(image).is_ok() { format!("paint:{image}") } else { image.to_string() }
+}
+
 impl Things {
     pub fn get(&self, index: u32) -> Option<&Item> {
         self.items.get((*self.item_of.get(index as usize)? as usize).wrapping_sub(1))
@@ -466,7 +471,7 @@ impl Things {
                 let image = if !look.is_empty() {
                     format!("paint:{look}")
                 } else {
-                    world.texts.get(m.image).to_string()
+                    picture_of(world.texts.get(m.image))
                 };
                 if self.images[i] != image {
                     self.images[i] = image.to_string();
@@ -526,7 +531,7 @@ impl Things {
             } else if !look.is_empty() {
                 format!("paint:{look}")
             } else {
-                world.texts.get(m.image).to_string()
+                picture_of(world.texts.get(m.image))
             };
             if self.materials[n] == new && self.tints[n] == tint && self.images[n] == image {
                 continue;

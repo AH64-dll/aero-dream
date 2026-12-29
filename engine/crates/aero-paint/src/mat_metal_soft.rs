@@ -121,24 +121,6 @@ pub fn eval(kind: MatKind, u: f32, v: f32, p: &MaterialParams) -> Sample {
             let albedo = mix3([0.46, 0.41, 0.34], [0.64, 0.59, 0.50], weave * 0.55 + slub * 0.45);
             Sample { albedo, height: clamp01(0.36 + weave * 0.42 + slub * 0.14), rough: 0.86 + (1.0 - weave) * 0.1, metal: 0.0, emit: 0.0 }
         }
-        MatKind::Wool => {
-            // Soft knitted wool loops without periodic blotch stains.
-            let freq = 14.0;
-            let (wu, wv) = p_warp(u, v, 6, 0.012, s);
-            let knot_x = ((wu * freq + (wv * freq * 0.5).sin() * 0.35) * std::f32::consts::TAU).sin() * 0.5 + 0.5;
-            let knot_y = (wv * freq * 2.0 * std::f32::consts::TAU).cos() * 0.5 + 0.5;
-            let fluff = p_fbm(u, v, 28, 28, 3, s.wrapping_add(79));
-            let knit = clamp01(knot_x * 0.48 + knot_y * 0.32 + fluff * 0.30);
-            let albedo = mix3([0.30, 0.31, 0.33], [0.50, 0.49, 0.46], knit);
-            Sample { albedo, height: clamp01(0.32 + knit * 0.48), rough: 0.94, metal: 0.0, emit: 0.0 }
-        }
-        MatKind::Carpet => {
-            let tuft = p_worley(u, v, 34, 34, 0.72, s);
-            let macro_n = p_fbm(u, v, 3, 3, 3, s.wrapping_add(113));
-            let pile = clamp01((1.0 - tuft.f1 * 1.4).max(0.0) * 0.65 + ((tuft.id & 0xff) as f32 / 255.0) * 0.35);
-            let albedo = mix3([0.15, 0.11, 0.095], [0.28, 0.21, 0.18], pile * 0.72 + macro_n * 0.28);
-            Sample { albedo, height: clamp01(0.24 + pile * 0.62), rough: 0.95, metal: 0.0, emit: 0.0 }
-        }
         MatKind::Cardboard => {
             let rib = ((u * 20.0) * std::f32::consts::TAU).sin() * 0.5 + 0.5;
             let pulp = p_fbm(u, v, 14, 14, 3, s);

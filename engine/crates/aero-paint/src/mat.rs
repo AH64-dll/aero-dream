@@ -153,18 +153,20 @@ impl MatKind {
     pub fn sample(self, u: f32, v: f32, p: &MaterialParams) -> Sample {
         let mut s = match self {
             Self::Oak | Self::Pine | Self::Planks | Self::Parquet | Self::Bark
-            | Self::Granite | Self::Marble | Self::Sandstone | Self::Slate
+            | Self::Sandstone
             | Self::Cobbles | Self::Pebbles | Self::Gravel | Self::Sand => {
                 crate::mat_wood_stone::eval(self, u, v, p)
             }
-            Self::Mud | Self::Dirt | Self::Grass | Self::Moss | Self::Snow | Self::Ice | Self::Lava
-            | Self::ClayBrick | Self::OldBrick | Self::Concrete | Self::Plaster | Self::PaintedWall
+            Self::Lava
+            | Self::ClayBrick | Self::OldBrick | Self::Plaster | Self::PaintedWall
             | Self::RoofTiles | Self::FloorTiles | Self::HexagonTiles | Self::Asphalt => {
                 crate::mat_ground_arch::eval(self, u, v, p)
             }
             Self::Siding | Self::PaintedPlanks | Self::OldPlanks | Self::Corrugated | Self::WoodPanel | Self::Stripes
             | Self::Checks | Self::Fur | Self::Feathers | Self::PalmBark | Self::OakBark
             | Self::Net | Self::ChainLink | Self::Screen => crate::mat_cloth::eval(self, u, v, p),
+            Self::Mud | Self::Dirt | Self::Snow | Self::Concrete | Self::Wool | Self::Carpet
+            | Self::Grass | Self::Moss | Self::Granite | Self::Marble | Self::Slate | Self::Ice => crate::mat_natural::eval(self, u, v, p),
             _ => crate::mat_metal_soft::eval(self, u, v, p),
         };
         if p.wear > 0.0 && !self.has_holes() {
@@ -257,14 +259,15 @@ impl Default for MaterialParams {
 pub fn default_normal_scale(kind: MatKind) -> f32 {
     match kind {
         MatKind::Bark | MatKind::Cobbles | MatKind::Pebbles | MatKind::RoofTiles => 3.8,
-        MatKind::ClayBrick | MatKind::OldBrick | MatKind::Slate | MatKind::Sandstone => 3.3,
-        MatKind::Gravel | MatKind::Mud | MatKind::Dirt | MatKind::Grass | MatKind::Lava => 2.8,
+        MatKind::ClayBrick | MatKind::OldBrick | MatKind::Sandstone => 3.3,
+        MatKind::Gravel | MatKind::Mud | MatKind::Dirt | MatKind::Grass | MatKind::Slate | MatKind::Lava => 2.8,
         MatKind::Moss | MatKind::Planks | MatKind::Parquet | MatKind::SheetMetal => 2.5,
         MatKind::PaintedMetal | MatKind::HexagonTiles | MatKind::FloorTiles | MatKind::Asphalt => 2.0,
         MatKind::RustyIron | MatKind::Leather | MatKind::Carpet => 1.8,
-        MatKind::Oak | MatKind::Pine | MatKind::Concrete | MatKind::Plaster | MatKind::Snow => 1.5,
+        MatKind::Oak | MatKind::Pine | MatKind::Plaster | MatKind::Snow | MatKind::Concrete => 1.5,
         MatKind::Linen | MatKind::Wool | MatKind::Cardboard => 1.3,
-        MatKind::Sand | MatKind::Ice | MatKind::Granite | MatKind::Rubber => 1.5,
+        MatKind::Sand | MatKind::Ice | MatKind::Rubber => 1.5,
+        MatKind::Granite => 0.7,
         MatKind::BrushedSteel | MatKind::Copper | MatKind::Gold | MatKind::PaintedWall => 0.7,
         MatKind::Marble | MatKind::Plastic => 0.4,
         MatKind::OakBark => 4.2,
