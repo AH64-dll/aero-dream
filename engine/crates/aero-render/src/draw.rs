@@ -630,6 +630,7 @@ impl Renderer {
 
     /// Adds what needs work in each picture: things that bend, play a clip or lie in pieces, and the ground.
     fn add_lively(&mut self, c: &mut Commands, kept: &mut Kept, scene: &Scene, part: f32, sight: &Sight, own_shift: Vec3) -> Result<()> {
+        (self.bends.is_exact, self.bends.hurries) = (self.waits, self.spares || !c.gpu.is_fast);
         for index in kept.lively() {
             let Some(item) = scene.things.get(index) else { continue };
             let broken = self.library.with_broken(item.entity, |b| (b.shape.clone(), b.pieces(part).collect::<Vec<_>>()));
@@ -715,7 +716,7 @@ impl Renderer {
                 let own = mesh.part.material_index;
                 let (mesh_number, bent) = if mesh.bends() {
                     let (data, is_new) = self.bends.add(c, &self.stocks[name], number, item.entity, &self.poses[0], &matrix, sight)?;
-                    (kept.push_mesh(data), Some(BentPart { vertices: data.vertices, is_new, is_loose: broken.is_some() }))
+                    (kept.push_mesh(data), Some(BentPart { vertices: data.hits, is_new, is_loose: broken.is_some() }))
                 } else {
                     (kept.mesh(shape, number), None)
                 };

@@ -21,7 +21,7 @@ bool is_solid(Frame f, uint number, uint triangle, vec2 where, bool sees_glass) 
     vec3 share = vec3(1.0 - where.x - where.y, where);
     vec2 uv = vec2(0);
     float alpha = m.color.a;
-    for (uint i = 0u; i < 3u; i++) uv += share[i] * mesh.vertices.at[mesh.rays.at[triangle * 3u + i]].uv;
+    for (uint i = 0u; i < 3u; i++) uv += share[i] * hit_vertices(mesh).at[mesh.rays.at[triangle * 3u + i]].uv;
     if (m.image != 0u) {
         float cur = tex_current_mip(f, m.image);
         alpha *= textureLod(sampler2D(textures[nonuniformEXT(m.image)], samplers[SMOOTH_REPEAT]), uv * m.repeat, max(1.0 - cur, 0.0)).a;
@@ -131,7 +131,7 @@ Found found(Frame f, Hit hit, vec3 from, vec3 way) {
     vec4 looks[2] = vec4[2](vec4(0), vec4(0));
     for (uint i = 0u; i < 3u; i++) {
         uint corner = mesh.rays.at[hit.triangle * 3u + i];
-        v[i] = mesh.vertices.at[corner];
+        v[i] = hit_vertices(mesh).at[corner];
         world[i] = place(instance.rows, v[i].position);
         tone[i] = uint64_t(mesh.colors) == 0 || is_ground ? vec4(1) : unpackUnorm4x8(mesh.colors.at[corner]);
         if (is_ground) {

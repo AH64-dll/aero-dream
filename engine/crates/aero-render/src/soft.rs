@@ -575,6 +575,7 @@ impl Softs {
                 cut: 0,
                 blocks: 0,
                 rest: 0,
+                hits: 0,
             };
             let mesh_id = kept.push_mesh(mesh_data);
             let inst = Instance {
@@ -1239,6 +1240,7 @@ fn build_chain_link_gpu(c: &mut Commands) -> Result<ChainLinkGpu> {
         cut: 0,
         blocks: 0,
         rest: 0,
+        hits: 0,
     };
     Ok(ChainLinkGpu { topo_buf, data, cluster_count: clusters.len() as u32, structure, past: BTreeMap::new() })
 }

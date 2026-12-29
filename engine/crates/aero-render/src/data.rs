@@ -30,6 +30,8 @@ pub struct MeshData {
     pub blocks: u64,
     /// The vertices of a mesh that bends as they are at rest, or 0.
     pub rest: u64,
+    /// The vertices that rays find when they hit a mesh that bends, or 0 if they are the same for all.
+    pub hits: u64,
 }
 
 /// What 64 clusters in a row have in common, so that most of them need no look.

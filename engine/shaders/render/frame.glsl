@@ -51,7 +51,10 @@ struct Mesh {
     Words cut;          // for pieces of leaves: the number of the triangle, and where in it they are
     Blocks blocks;      // one for every 64 clusters, or 0
     Vertices rest;      // the vertices of a mesh that bends as they are at rest, or 0
+    Vertices hits;      // those that rays hit of a mesh that bends, which may be a moment late, or 0
 };
+// Where rays find the corners of what they hit.
+Vertices hit_vertices(Mesh m) { return uint64_t(m.hits) != 0ul ? m.hits : m.vertices; }
 
 struct Instance {
     vec4 rows[3];       // the first three rows of its matrix
