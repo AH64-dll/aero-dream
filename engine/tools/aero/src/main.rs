@@ -6,6 +6,7 @@ mod survey;
 mod difference;
 mod preflight;
 mod code;
+mod make;
 mod mcp;
 mod pages;
 mod costs;
@@ -33,7 +34,7 @@ aero studio GAME [--fallback]  warm, isolated JSON-lines previews on stdin and s
 aero shader-info GAME [--init]   resolved shaders, includes and base version, optionally initialize overrides
 aero review GAME [VIEW ...] [--list] [--size=WxH] [--repeat=N] [--max-mae=N] [--max-peak=N] [--json]    named shots in one isolated player
 aero mcp [GAME]             the tool for agents, on stdin and stdout
-aero do GAME [player] -- COMMANDS   the same from a shell: open, code, shot, play forward 2s ..
+aero do GAME [player] [--who=NAME] -- COMMANDS   the same from a shell: open, code, shot, play forward 2s ..
 aero edit GAME              the editor: see, build and play it with the mouse, while agents work on the same game
 aero ship GAME [FOLDER]     a finished game that players can start, without the tools
 aero live FOLDER NAME builder|player -- COMMANDS
@@ -69,17 +70,22 @@ fn run(args: &[String], rest: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("mcp") => {
             let game = names.first().map(code::whole).transpose().map_err(|e| e.to_string())?;
-            let mut agent = agent::Agent { game, who: format!("agent-{}", std::process::id()), opened: None };
+            let mut agent = agent::Agent { game, who: Some(agent::name(args)).filter(|n| n != "shell").unwrap_or_else(|| format!("agent-{}", std::process::id())), opened: None };
             mcp::serve(&mut agent)
         }
         Some("do") => {
-            if let Some(odd) = args.iter().find(|a| a.starts_with("--")) {
+            if let Some(odd) = args.iter().find(|a| a.starts_with("--") && !a.starts_with("--who=")) {
                 return Err(format!("do has no {odd}. The graphics chip: open gpu=fast"));
             }
             let role = if names.get(1) == Some(&"player") { "player" } else { "builder" };
-            let mut agent = agent::Agent { game: code::whole(one()?).ok(), who: "shell".into(), opened: None };
+            let mut agent = agent::Agent { game: code::whole(one()?).ok(), who: agent::name(args), opened: None };
             println!("{}", agent.run(role, &rest.join(" "))?.text);
             Ok(())
+        }
+        // For `make`: waits for one thing in the background.
+        Some("making") => {
+            let [game, name] = names.as_slice() else { return Err(HELP.into()) };
+            make::wait(code::whole(game).map_err(|e| e.to_string())?, name)
         }
         Some("new") => {
             let mut agent = agent::Agent { game: None, who: "shell".into(), opened: None };

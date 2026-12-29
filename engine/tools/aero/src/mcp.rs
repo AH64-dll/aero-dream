@@ -27,6 +27,7 @@ fn tool() -> JsonValue {
     let properties = object(vec![
         ("do", property("commands")),
         ("as", role),
+        ("who", property("your name, such as modeler, if several agents work on one game: claims and undo are yours alone")),
         ("game", property("folder of the game, if it isn't the last one")),
     ]);
     let schema = object(vec![("type", text("object")), ("properties", properties), ("required", JsonValue::Array(vec![text("do")]))]);
@@ -82,6 +83,9 @@ fn call(agent: &mut Agent, arguments: &JsonValue) -> JsonValue {
     if let Some(folder) = get("game") {
         agent.game = std::fs::canonicalize(folder).ok().or(agent.game.take());
     }
+    if let Some(who) = get("who").filter(|w| crate::agent::is_name(w)) {
+        agent.who = who.into();
+    }
     let role = if get("as") == Some("player") { "player" } else { "builder" };
     let said = |s: String| object(vec![("type", text("text")), ("text", text(s))]);
     match agent.run(role, get("do").unwrap_or("help")) {
@@ -104,7 +108,7 @@ fn call(agent: &mut Agent, arguments: &JsonValue) -> JsonValue {
     }
 }
 
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for three in bytes.chunks(3) {

@@ -35,7 +35,8 @@ impl BindingState {
     }
 
     pub fn read_bool(&self, expr: &str, default: bool) -> bool {
-        self.raw_bool.get(expr).copied().unwrap_or(default)
+        // Most switches of the engine are numbers, 0 or 1.
+        self.raw_bool.get(expr).copied().or_else(|| self.raw_num.get(expr).map(|n| *n != 0.0)).unwrap_or(default)
     }
 
     /// Resolve every referenced binding path in `screen` against `world` and smooth numeric values.

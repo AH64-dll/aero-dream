@@ -20,7 +20,8 @@ pub struct Answer {
 }
 
 /// Verbs that need no running game, with their help.
-const OWN: [(&str, &str); 10] = [
+const OWN: [(&str, &str); 11] = [
+    ("make", crate::make::HELP),
     ("environment", "environment [--init] [--apply] [--live-checks] - plan procedural models from environment.json. --init adds example recipes and --apply publishes them. Requires Python 3.9+"),
     ("survey", "survey [--tick=N] [--rays=TOP,BOTTOM] X,Z ... | --points=FILE | --sizes=FILE - JSON heights and slopes in an isolated player. Default terrain, rays for collision bodies"),
     ("review", "review [VIEW ...] [--list] [--size=WxH] [--repeat=N] [--max-mae=N] [--max-peak=N] [--set=entity.component.field=value] [--part=sun,lamps] [--explain=X,Y] [--json] [--fallback] - validates views.json and renders named shots in an isolated player. Edits are in memory"),
@@ -32,6 +33,17 @@ const OWN: [(&str, &str); 10] = [
     ("ship", "ship [FOLDER] - makes the finished game: a program with everything it needs. Tries it, too"),
     ("close", "close - ends the game"),
 ];
+
+/// What an agent may be called.
+pub fn is_name(who: &str) -> bool {
+    !who.is_empty() && who.len() <= 32 && who.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// The name of whoever works from this shell: `--who=NAME`, or AERO_WHO for all that it starts.
+pub fn name(args: &[String]) -> String {
+    let said = args.iter().find_map(|a| a.strip_prefix("--who=").map(String::from)).or_else(|| std::env::var("AERO_WHO").ok());
+    said.filter(|w| is_name(w)).unwrap_or_else(|| "shell".into())
+}
 
 /// What somebody has to know of a model they brought.
 fn about(what: &aero_model::Inside, has_size: bool) -> String {
@@ -280,7 +292,7 @@ impl Agent {
         self.send("builder", "pace").is_ok()
     }
 
-    fn own(&mut self, verb: &str, words: &[&str]) -> Result<String, String> {
+    pub(crate) fn own(&mut self, verb: &str, words: &[&str]) -> Result<String, String> {
         match verb {
             "preview" => self.preview(words),
             "survey" => crate::survey::run(self.folder()?, words),
@@ -391,6 +403,10 @@ impl Agent {
                 std::fs::rename(&part, &to).map_err(|e| e.to_string())?;
                 Ok(format!("{name}, {} KB{said}", bytes.len().div_ceil(1024)))
             }
+            "make" => {
+                let game = self.folder()?.to_path_buf();
+                crate::make::make(self, &game, words)
+            }
             "ship" => crate::ship::ship(self.folder()?, words.first().copied()),
             _ => {
                 let said = self.send("builder", "quit")?;
@@ -484,7 +500,7 @@ fn preview_request(words: &[&str]) -> Result<String, String> {
 }
 
 /// A file name that stays in the game's folder, on every system.
-fn is_inside(name: &str) -> bool {
+pub(crate) fn is_inside(name: &str) -> bool {
     let is_whole = name.starts_with(['/', '\\']) || name.contains(':');
     !is_whole && !name.split(['/', '\\']).any(|p| p == ".." || p.eq_ignore_ascii_case(".aero"))
 }
