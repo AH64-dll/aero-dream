@@ -34,14 +34,17 @@ fn for_rays(m: &CookedModelData, part: &CookedPart, most: usize) -> (Vec<[u32; 3
     (out, error)
 }
 
-/// How much of a triangle with leaves on it is leaf for a ray, which sees thin needles less than eyes do: with this,
-/// forests are as bright as with exact leaves. See `leaves_cover_this_much`.
+/// How much of a triangle with leaves on it is leaf. See `leaves_cover_this_much`.
 pub(crate) const LEAF_COVER: f32 = 0.28;
+/// How much of that light from everywhere meets. Crowns that grow into each other hold many more leaves than real ones, and
+/// with all of them the ground of a wood had a few parts in 100,000 of the daylight, where real ones have about one in 100.
+/// Under a tree that stands alone it changes nothing that one sees.
+const LEAVES_IN_THE_WAY: f32 = 0.18;
 
-/// Corners of triangles without holes that hide as much as those with leaves on them, one for each of `rays`: rays that
+/// Corners of triangles without holes that stand for those with leaves on them, one for each of `rays`: rays that
 /// ask for light from everywhere needn't look at a picture for each leaf.
 fn leaves(all: &[Vertex], rays: &[[u32; 3]]) -> Vec<Vec3> {
-    let shrink = LEAF_COVER.sqrt();
+    let shrink = (LEAF_COVER * LEAVES_IN_THE_WAY).sqrt();
     rays.iter()
         .flat_map(|t| {
             let p = t.map(|i| all[i as usize].position);
