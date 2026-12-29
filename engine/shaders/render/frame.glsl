@@ -326,9 +326,87 @@ vec3 place(vec4 rows[3], vec3 p) {
     return vec3(dot(rows[0], v), dot(rows[1], v), dot(rows[2], v));
 }
 
+float high_noise(vec2 p) {
+    vec2 low = floor(p), t = p - low;
+    t = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+    uvec2 q = uvec2(ivec2(low));
+    vec4 h;
+    for (int i = 0; i < 4; i++) {
+        uvec2 c = q + uvec2(i & 1, i >> 1);
+        uint n = c.x * 0x27d4eb2du ^ c.y * 0x165667b1u;
+        n = (n ^ (n >> 15)) * 0x85ebca6bu;
+        h[i] = float((n ^ (n >> 13)) & 0xffffu) / 65535.0;
+    }
+    return mix(mix(h.x, h.y, t.x), mix(h.z, h.w, t.x), t.y);
+}
+// What `model.profile` says about a surface. The others only change how it looks close by.
+const uint GRASS_BLADES = 1, MEADOW = 2, PLANT = 8, FALLING = 9, LIGHT_NET = 10;
+
+// How much of a gust is over a place, from 0 to 1. Gusts are some metres wide and run over land with the wind. All plants bend
+// to the same ones, and far meadows shine where they pass.
+float gust_at(vec2 at, vec2 way, float speed, float time) {
+    float along = dot(at, way), over = dot(at, vec2(-way.y, way.x));
+    return smoothstep(0.32, 0.72, high_noise(vec2(along * 0.16 - time * (0.25 + 0.4 * speed), over * 0.10) + 40.0));
+}
+// Wind bends weak plants much sooner than it breaks strong ones.
+float wind_force(float speed) { return speed / (1.2 + speed); }
+
+// Where wind has moved a point of a blade, a flower or a leaf that is held at one end. uv.x is 0 where it is held and 1 at its
+// free end. uv.y is its length in centimetres, and behind the point a number of its own: 14.37 is 14 cm, number 0.37.
+vec3 plant_bends(Frame f, vec3 at, vec2 uv, float time) {
+    float speed = min(length(f.wind.xz), 20.0), free = clamp(uv.x, 0.0, 1.2);
+    if (speed < 0.001 || free <= 0.0) return vec3(0);
+    vec2 way = f.wind.xz / speed, across = vec2(-way.y, way.x);
+    float high = uv.y < 0.0 ? 0.14 : floor(uv.y) * 0.01, own = uv.y < 0.0 ? 0.5 : fract(uv.y);
+    float along = dot(at.xz, way), over = dot(at.xz, across), force = wind_force(speed);
+    // A gust leans on it, small eddies in the gust pull it to all sides, and then it swings back, again and again. Neighbours
+    // swing nearly together, and a wave of that runs through the meadow.
+    float gust = gust_at(at.xz, way, speed, time);
+    float eddy = high_noise(vec2(along * 1.1 - time * (0.8 + 0.6 * speed), over * 0.9) + 90.0) - 0.5;
+    float turn = time * 3.9 - along * 2.4 - over * 0.9 + eddy * 2.5 + own * 1.1;
+    float swing = sin(turn) * (0.25 + 0.9 * gust), quiver = sin(time * (6.0 + 1.5 * own) + own * 40.0 + along * 3.0);
+    vec2 lean = way * (0.05 + 0.50 * gust + 0.55 * eddy + 0.62 * swing + 0.09 * quiver)
+        + across * (0.50 * eddy + 0.36 * sin(turn * 0.5 + own * 2.0) * (0.3 + 0.7 * gust) + 0.07 * quiver);
+    lean *= force * free * (0.3 + 0.7 * free);
+    lean /= sqrt(1.0 + 0.6 * dot(lean, lean));
+    // It keeps its length, so what leans also sinks.
+    return vec3(lean.x, -0.5 * dot(lean, lean), lean.y) * high;
+}
+
+// Water that falls in front of a thing, which lets one see through it: threads that get faster and longer on their way down.
+// uv.x are metres to the side and uv.y metres below the edge that it falls from. x is how much of it hides what is behind,
+// y how white it is.
+const float FALL_START = 0.7;
+float fall_speed(float down) { return sqrt(FALL_START * FALL_START + 2.0 * 9.81 * max(down, 0.0)); }
+vec2 falling(vec2 uv, float time) {
+    // Each drop has been on its way for this long, so what is drawn by that falls as it does.
+    float since = (fall_speed(uv.y) - FALL_START) / 9.81 - time, down = max(uv.y, 0.0);
+    float ropes = high_noise(vec2(uv.x * 6.0 + 0.7 * high_noise(vec2(uv.x * 2.0, since * 1.5) + 7.0), since * 0.8));
+    float threads = high_noise(vec2(uv.x * 30.0, since * 3.2) + 20.0), drops = high_noise(vec2(uv.x * 62.0, since * 11.0) + 60.0);
+    // Below the edge it is a skin that breaks up more and more.
+    float torn = smoothstep(0.0, 1.6, down), much = mix(0.25 + 0.35 * threads, smoothstep(0.47, 0.68, 0.5 * ropes + 0.33 * threads + 0.17 * drops), torn);
+    return vec2(much * smoothstep(0.0, 0.05, down), clamp(0.25 + 0.5 * torn * drops + 0.6 * smoothstep(0.55, 0.85, ropes) * threads, 0.0, 1.0));
+}
+
+// The net of light that waves throw at a wall or a ceiling, for a sheet right in front of it. For places that no water of the
+// world shines at, and for pictures without rays. uv is in metres.
+float light_net(vec2 uv, float time) {
+    uv += 0.22 * vec2(high_noise(uv * 2.1 + vec2(time * 0.21, 3.0)), high_noise(uv * 2.1 + vec2(9.0, -time * 0.17)));
+    float sum = 0.0;
+    for (int i = 0; i < 2; i++) {
+        vec2 p = i == 0 ? uv * 2.3 : vec2(0.8 * uv.x + 0.6 * uv.y, 0.8 * uv.y - 0.6 * uv.x) * 3.1 + 17.0;
+        float away = high_noise(p + vec2(time * 0.33, 0)) - high_noise(p.yx + vec2(41.0 - time * 0.27, 23.0));
+        sum += (i == 0 ? 1.0 : 0.7) / (1.0 + away * away * 1500.0) + 0.06 / (1.0 + away * away * 60.0);
+    }
+    return sum * (0.35 + 0.9 * high_noise(uv * 0.9 + time * 0.12));
+}
+
 // Leaves never go further than this many metres in the wind.
 float sway_reach(Frame f, Instance instance) {
     float speed = min(length(f.wind.xz), 20.0);
+    uint profile = (instance.flags >> 8u) & 255u;
+    if (profile == GRASS_BLADES) return 0.2 * wind_force(speed);
+    if (profile == PLANT) return 0.35 * wind_force(speed);
     return abs(instance.sway) * (0.03 + 0.028 * speed);
 }
 // Where wind has moved a corner of a picture of leaves. Those are tied to their twig at the lower edge.
@@ -339,21 +417,8 @@ vec3 without_head(Frame f, Instance instance, Mesh mesh, uint corner, vec3 at) {
 }
 
 vec3 in_wind(Frame f, Instance instance, vec3 at, vec2 uv, float time) {
-    // A grass model defines its root and tip weights in UV.x. The same
-    // displacement is used for current vertices and their motion vectors.
-    if (((instance.flags >> 8u) & 255u) == 1u) {
-        float speedGrass = min(length(f.wind.xz),20.0);
-        if (speedGrass < 0.001) return at;
-        vec2 direction = f.wind.xz/speedGrass;
-        float flexible = clamp(uv.x,0.0,1.0);
-        vec2 across = vec2(-direction.y,direction.x);
-        float along = dot(at.xz,direction), side = dot(at.xz,across);
-        float gustGrass = sin(along*2.82+side*0.61-time*(1.12+0.51*speedGrass));
-        float rustle = sin(along*5.67-side*4.1-time*(2.67+0.71*speedGrass));
-        float bend = flexible*flexible*(0.023*speedGrass/(1.5+speedGrass));
-        vec2 travel = bend*(direction*(0.60+gustGrass*0.83+rustle*.22)+across*.28*rustle);
-        return at+vec3(travel.x,-8.0*dot(travel,travel),travel.y);
-    }
+    uint profile = (instance.flags >> 8u) & 255u;
+    if (profile == GRASS_BLADES || profile == PLANT) return at + plant_bends(f, at, uv, time);
     if (instance.sway == 0.0) return at;
     float speed = min(length(f.wind.xz), 20.0);
     if (speed < 0.05) return at;
@@ -374,6 +439,12 @@ vec3 turn(vec4 rows[3], vec3 d) {
     return vec3(dot(rows[0].xyz, d), dot(rows[1].xyz, d), dot(rows[2].xyz, d));
 }
 
+// As thin as paper: light that falls on one side comes out of the other.
+bool is_thin(Material m) {
+    uint profile = (m.flags >> 8u) & 255u;
+    return (m.flags & HOLES) != 0u || profile == GRASS_BLADES || profile == PLANT;
+}
+
 // What more than colour, normal and roughness a pixel's surface has. Only asked where some material has any of it.
 struct Rich { float coat; float coat_rough; float fuzz; float waxy; bool is_leaf; };
 Rich rich_at(Frame f, ivec2 pixel) {
@@ -381,7 +452,7 @@ Rich rich_at(Frame f, ivec2 pixel) {
     uint owner = texelFetch(texture_ids[f.visible], pixel, 0).x;
     if (owner == 0u) return Rich(0.0, 0.0, 0.0, 0.0, false);
     Material m = f.materials.at[f.instances.at[owner - 1u].material];
-    return Rich(m.coat, m.coat_rough, m.fuzz, m.waxy, m.waxy >= 0.5 && (m.flags & HOLES) != 0u);
+    return Rich(m.coat, m.coat_rough, m.fuzz, m.waxy, m.waxy >= 0.5 && is_thin(m));
 }
 // How rough the outermost layer is, which is the one that mirrors.
 float outer_rough(Rich rich, float rough) { return rich.coat > 0.0 ? rich.coat_rough : rough; }
@@ -440,19 +511,6 @@ vec2 sky_uv(vec3 d) {
 vec2 sky_inside(vec2 uv, float high) { return vec2(uv.x, clamp(uv.y, 0.5 / high, 1.0 - 0.5 / high)); }
 // Clouds of ice, thinner than anything that casts a shadow: how much of the sky they hide, and how bright they are. They are
 // drawn anew wherever somebody looks, so they stay sharp where the map of the sky has too few pixels.
-float high_noise(vec2 p) {
-    vec2 low = floor(p), t = p - low;
-    t = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
-    uvec2 q = uvec2(ivec2(low));
-    vec4 h;
-    for (int i = 0; i < 4; i++) {
-        uvec2 c = q + uvec2(i & 1, i >> 1);
-        uint n = c.x * 0x27d4eb2du ^ c.y * 0x165667b1u;
-        n = (n ^ (n >> 15)) * 0x85ebca6bu;
-        h[i] = float((n ^ (n >> 13)) & 0xffffu) / 65535.0;
-    }
-    return mix(mix(h.x, h.y, t.x), mix(h.z, h.w, t.x), t.y);
-}
 vec2 high_look(Frame f, vec3 way, int octaves) {
     // A flat layer that bends down behind the horizon.
     vec2 p = way.xz / (way.y + 0.07) + f.high_drift;

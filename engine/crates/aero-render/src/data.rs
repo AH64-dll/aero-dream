@@ -65,6 +65,8 @@ pub struct Instance {
 pub const STILL: u32 = 1;
 /// Carry the explicit model profile in bits 8..15 of both the material and the instance.
 pub const PROFILE: u32 = 0xff00;
+/// The profile of falling water. That and the one after it, a net of light, let one see through. Matches frame.glsl.
+pub const FALLING: u32 = 9;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

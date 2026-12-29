@@ -34,6 +34,8 @@ void main() {
     if (is_glass) alpha *= mix(0.3, 0.75, clamp(m.roughness * 1.5, 0.0, 1.0));
 #endif
     if (m.image != 0u) alpha *= texture(sampler2D(textures[nonuniformEXT(m.image)], samplers[HOW]), uv_alpha.xy * m.repeat).a;
+    if (((m.flags >> 8u) & 255u) == FALLING) alpha *= falling(uv_alpha.xy, push.frame.leaf_time).x;
+    if (((m.flags >> 8u) & 255u) == LIGHT_NET) alpha *= light_net(uv_alpha.xy, push.frame.leaf_time);
     float least = (m.flags & THIN) != 0u || is_glass ? dither(uvec2(gl_FragCoord.xy), push.frame.number) : m.cutoff;
     if (alpha <= least) discard;
 #ifndef ONLY_DEPTH

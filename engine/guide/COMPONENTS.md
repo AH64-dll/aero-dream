@@ -626,7 +626,7 @@ Something to see.
 | `material` | text = "" | A look such as brick, concrete or "oak planks=4" (`looks` lists them), or the name of an entity with a material. Empty uses this entity's own, or else the model's. |
 | `tint` | vec4 = 1,1,1,1 (0 to 4) | Multiplies the material's colour. The last number is opacity. |
 | `glow` | f32 = 0 (0 to 1000) | Light that it gives off, times its colour. |
-| `profile` | u32 = 0 (0 to 7) | Surface detail independent of tint and emission. 0 ordinary, 1 grass blades (UV.x root 0 to tip 1), 2 meadow, 3 stone, 4 wood, 5 ceramic, 6 water-filled acrylic, 7 thin glass. Set material.clear for glass. |
+| `profile` | u32 = 0 (0 to 10) | Surface detail independent of tint and emission. 0 ordinary, 1 grass blades (UV.x root 0 to tip 1), 2 meadow, 3 stone, 4 wood, 5 ceramic, 6 water-filled acrylic, 7 thin glass (set material.clear), 8 flowers and leaves that bend in the wind like grass, 9 falling water (UV.x metres to the side, UV.y metres below the edge; tint opacity is how much), 10 a sheet of the moving light that water throws at walls (UV in metres; give it glow and some tint opacity). For 1 and 8, UV.x is 0 where a blade is held and 1 at its free end, and UV.y its length in whole centimetres. |
 | `visible` | u32 = 1 (0 to 1) |  |
 
 ## mover

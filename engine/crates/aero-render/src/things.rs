@@ -1,7 +1,7 @@
 //! Where things are and what they look like, kept from tick to tick. Each update looks at the world's rows and does
 //! work only for those that are different, and it writes down what those were. So a view can follow without looking
 //! at everything either.
-use crate::data::{MaterialData, COAT_ROUGH, GRID, METRIC, THIN};
+use crate::data::{MaterialData, COAT_ROUGH, FALLING, GRID, METRIC, THIN};
 use crate::ground::{LAYERS, LOOKS};
 use crate::scene::light;
 use aero_math::{Affine, Vec3, Vec4};
@@ -522,7 +522,7 @@ impl Things {
                 waxy: m.waxy,
                 repeat: m.repeat,
                 cutoff: 0.5,
-                flags: (key.profile << 8) | if key.is_floor && own.is_none() { GRID } else { 0 } | if t[3] < 0.999 { THIN } else { 0 } | if m.look.0 != 0 && plain.is_none() { METRIC } else { 0 },
+                flags: (key.profile << 8) | if key.is_floor && own.is_none() { GRID } else { 0 } | if t[3] < 0.999 || key.profile >= FALLING { THIN } else { 0 } | if m.look.0 != 0 && plain.is_none() { METRIC } else { 0 },
                 ..Default::default()
             };
             let tint = own.is_none().then(|| Vec3::new(light(t[0]), light(t[1]), light(t[2])).extend(t[3]));

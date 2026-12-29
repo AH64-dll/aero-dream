@@ -133,6 +133,8 @@ void main() {
     }
     vec3 before = vec3(0);
     for (int i = 0; i < 3; i++) before += share[i] * without_head(f, instance, mesh, corner[i], in_wind(f, instance, place(instance.before, mesh.before.at[corner[i]].position), v[i].uv, f.leaf_time_before));
+    // What falls isn't where it was.
+    if (((m.flags >> 8u) & 255u) == FALLING) before.y += fall_speed(uv.y) * max(f.leaf_time - f.leaf_time_before, 0.0);
     vec4 now_clip = f.steady * vec4(position, 1), before_clip = f.steady_before * vec4(before, 1);
     vec2 motion = (now_clip.xy / now_clip.w - before_clip.xy / before_clip.w) * 0.5;
 
@@ -234,6 +236,9 @@ void main() {
               rough=0.58+0.14*tuft.x;
             }
             open *= 0.95-0.17*smoothstep(0.03,0.52,-furrow);
+            // Where a gust bends the blades one sees their bright sides.
+            float speed = min(length(f.wind.xz), 20.0);
+            if (speed > 0.05) color.rgb *= mix(1.0, mix(0.52, grassBlade ? 1.55 : 2.35, gust_at(position.xz, f.wind.xz / speed, speed, f.leaf_time)), wind_force(speed));
         } else {
             bool rock = detailType == 3u;
             bool wood = detailType == 4u;
@@ -261,16 +266,25 @@ void main() {
                 if(rock) {
                     vec3 patches = grain_noise(uvM*11.0);
                     vec3 grain = grain_noise(uvM*85.0);
-                    float pits = (1.0-smoothstep(0.005,0.023,footprint))*smoothstep(0.12,0.48,-grain.x);
+                    float pits = (1.0-smoothstep(0.005,0.023,footprint))*smoothstep(0.2,0.5,-grain.x)*smoothstep(-0.15,0.35,grain_noise(uvM*23.0).x);
                     float moss = smoothstep(0.10,0.54,patches.x+0.15*normal.y+grain.x*0.31);
                     color.rgb *= vec3(0.94,0.98,0.91)*(0.96+0.42*patches.x-0.43*pits);
-                    color.rgb=mix(color.rgb,color.rgb*vec3(0.52,0.79,0.27),moss*0.87);
+                    color.rgb=mix(color.rgb,color.rgb*vec3(0.52,0.79,0.27),moss*0.7);
                     open*=1.0-0.21*pits;
                 }
             }
         }
         vec3 profileNormal=normalize(normal+perturb-normal*dot(perturb,normal));
         normal=normalize(profileNormal-normalize(to_eye)*min(0.0,dot(profileNormal,normalize(to_eye)))*1.01);
+    }
+
+    if (detailType == FALLING) {
+        // Clear threads and white ones, with drops that shine in the sun.
+        vec2 here = falling(uv, f.leaf_time);
+        float beside = falling(uv + vec2(0.006, 0), f.leaf_time).x - here.x;
+        color.rgb *= mix(vec3(0.55, 0.80, 0.90), vec3(1), here.y);
+        normal = normalize(normal + (world[1] - world[0]) * (beside * 0.8 / max(length(world[1] - world[0]), 1e-4)));
+        rough = mix(0.12, 0.6, here.y);
     }
 
     vec3 glow = m.glow * color.rgb + m.shine;

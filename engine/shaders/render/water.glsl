@@ -201,6 +201,34 @@ vec2 water_slant(vec3 sun) {
     return bent / sqrt(1.0 - dot(bent, bent));
 }
 
+// The net of postcards: round meshes with thin bright lines between them, brighter knots where those meet, and no two alike. It
+// is 0 on average. Farther down it is softer.
+float water_net(vec2 at, float time, float deep, float px_size) {
+    const float many = 2.7;
+    vec2 p = at * many;
+    // Meshes are drawn out here and squeezed there, and lines are bright only for a part of their way.
+    p += 1.3 * (vec2(water_noise(p * 0.55 + vec2(time * 0.75, 0)), water_noise(p * 0.55 + vec2(31.7, -time * 0.66))) - 0.5);
+    vec3 d = water_nearest(p, time * 4.2);
+    float some = water_noise(p * 0.55 + vec2(time * 0.7, 11.0 - time * 0.5)), wide = 0.03 + 0.035 * some + 0.014 * min(deep, 4.0) + px_size * many * 0.7;
+    float line = (d.y - d.x) / wide, knot = (d.z - d.x) / (wide * 2.4);
+    return (2.6 / (1.0 + line * line) + 0.8 / (1.0 + 0.30 * line) + 1.6 / (1.0 + knot * knot)) * (0.08 + 1.75 * some * some * (1.6 - 0.6 * some)) * min(0.075 / wide, 1.0) - 0.48;
+}
+
+// How much light the true waves gather, see below.
+float water_caustics_true(Water w, vec2 from, vec2 local, vec2 slope, vec2 curve, float across, float pull, float e, float soft, float fine, float rough, float swell) {
+    vec2 s[4], p = from;
+    float lost;
+    for (int i = 0; i < 4; i++) {
+        vec2 at = p + (i == 2 ? vec2(e, 0) : i == 3 ? vec2(0, e) : vec2(0)), g;
+        water_swell(w, at, g);
+        s[i] = water_ripples(w, at, local, fine, lost) * rough + g * swell;
+        if (i == 0) p = from - pull * (s[0] + slope);
+    }
+    vec2 x = (s[2] - s[1]) / e + vec2(curve.x, across), y = (s[3] - s[1]) / e + vec2(across, curve.y);
+    float shared = abs((1.0 + pull * x.x) * (1.0 + pull * y.y) - pull * pull * x.y * y.x);
+    return clamp((1.0 + soft) / (shared + soft) - 1.0, -0.75, 5.0) * min(w.net, 1.0);
+}
+
 // How much more sunlight than under a flat surface waves gather on the ground, or less below 0. Light that came in at `from` would
 // get there if the surface were flat, `deep` metres below it. A slope sends light aside by a quarter of itself for each metre.
 // So this looks for the place whose light really gets here, and for how much of the surface shares the same ground there: crests
@@ -214,28 +242,23 @@ float water_caustics(Water w, vec2 from, vec2 drift, float deep, float px_size) 
     vec2 slope = vec2(h[5] - h[3], h[7] - h[1]) / (2.0 * cell);
     vec2 curve = vec2(h[5] + h[3] - 2.0 * h[4], h[7] + h[1] - 2.0 * h[4]) / (cell * cell);
     vec2 local = drift - w.flow.xz;
-    float rough = water_rough(w, from, local, here.g, here.a), swell = smoothstep(0.0, 0.18, here.g), lost;
+    float rough = water_rough(w, from, local, here.g, here.a), swell = smoothstep(0.0, 0.18, here.g);
     // Farther down the light of many places mixes. The small waves here are flatter than real ones, whose crests are sharp, so they
     // draw as much light together as if it were twice as deep.
     float pull = 0.5 * deep / (1.0 + 0.12 * deep), e = 0.02 + 0.01 * min(deep, 5.0), soft = 0.1 + 0.04 * deep;
     float fine = max(px_size, 0.004 * deep);
-    // A net that shall be stronger than in nature is that of deeper water with smoother waves: wider meshes with sharp, bright lines.
+    // A net that shall be stronger than in nature is drawn as one, which also takes less time than to find out where light goes.
     float more = max(w.net - 1.0, 0.0);
-    pull = max(pull, 0.5 * min(more, 1.0)) * (1.0 + more);
-    fine = max(fine, 0.028 * deep * min(more, 2.0));
-    e = max(e, 0.35 * fine);
-    // Such a net is there without wind, too.
-    rough = mix(rough, max(rough, 1.0), min(more, 1.0));
-    vec2 s[4], p = from;
-    for (int i = 0; i < 4; i++) {
-        vec2 at = p + (i == 2 ? vec2(e, 0) : i == 3 ? vec2(0, e) : vec2(0)), g;
-        water_swell(w, at, g);
-        s[i] = water_ripples(w, at, local, fine, lost) * rough + g * swell;
-        if (i == 0) p = from - pull * (s[0] + slope);
+    if (more > 0.0) {
+        vec2 lean, side = (slope + curve * 0.03) * min(deep, 2.0);
+        water_swell(w, from, lean);
+        float drawn = water_net(from + side + lean * (1.6 * deep), w.time, deep, px_size), rings = clamp(-0.5 * pull * (curve.x + curve.y), -0.4, 1.5);
+        drawn = (drawn * (1.0 + rings) + rings * 0.5) * min(0.35 + 0.35 * more, 2.5);
+        if (more >= 1.0) return max(drawn, -0.7);
+        w.net = 1.0;
+        return mix(water_caustics_true(w, from, local, slope, curve, across, pull, e, soft, fine, rough, swell), max(drawn, -0.7), more);
     }
-    vec2 x = (s[2] - s[1]) / e + vec2(curve.x, across), y = (s[3] - s[1]) / e + vec2(across, curve.y);
-    float shared = abs((1.0 + pull * x.x) * (1.0 + pull * y.y) - pull * pull * x.y * y.x);
-    return clamp((1.0 + soft) / (shared + soft) - 1.0, -0.75, 5.0) * min(w.net, 1.0);
+    return water_caustics_true(w, from, local, slope, curve, across, pull, e, soft, fine, rough, swell);
 }
 
 // Small mirrors on the waves that face the sun for a moment. As large in the picture near by as far away.

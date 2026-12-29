@@ -108,6 +108,13 @@ Set `model.profile` independently of glow and tint. Ordinary models use 0. This 
 | 5 | Subtle ceramic texture |
 | 6 | Water-filled acrylic with a refractive index of 1.335 |
 | 7 | Thin architectural glazing that passes straight rays |
+| 8 | Flowers, ferns and leaves that bend in the wind with the grass |
+| 9 | Water that falls in front of something. Give it a tint opacity such as 0.45 |
+| 10 | The moving net of light that water throws at walls. Give it glow and a tint opacity such as 0.4 |
+
+For 1 and 8, UV.x is 0 where a blade is held and 1 at its free end. UV.y is its length in whole centimetres, and what is behind the point is a number of its own that keeps neighbours from swinging as one: 14.37 is a blade of 14 cm. For 9, UV.x is metres to the side and UV.y metres below the edge that the water falls from. For 10, UV is in metres.
+
+Water throws light at walls and ceilings near it by itself, as strongly as its `net`. With `net=0` it doesn't, which is the fastest.
 
 Profiles 3 to 5 use metre-scale coordinates and material repeat. For 6 and 7 give the material a nonzero `clear` and an appropriate roughness. The fallback renderer approximates refraction. Keep a separate baseline for that rendering path.
 

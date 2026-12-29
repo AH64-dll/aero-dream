@@ -50,8 +50,11 @@ component! {
         /// Light that it gives off, times its colour.
         glow: f32 = 0.0, 0.0..=1000.0;
         /// Surface detail independent of tint and emission. 0 ordinary, 1 grass blades (UV.x root 0 to tip 1),
-        /// 2 meadow, 3 stone, 4 wood, 5 ceramic, 6 water-filled acrylic, 7 thin glass. Set material.clear for glass.
-        profile: u32 = 0, 0.0..=7.0;
+        /// 2 meadow, 3 stone, 4 wood, 5 ceramic, 6 water-filled acrylic, 7 thin glass (set material.clear), 8 flowers and leaves that
+        /// bend in the wind like grass, 9 falling water (UV.x metres to the side, UV.y metres below the edge; tint opacity is how much),
+        /// 10 a sheet of the moving light that water throws at walls (UV in metres; give it glow and some tint opacity).
+        /// For 1 and 8, UV.x is 0 where a blade is held and 1 at its free end, and UV.y its length in whole centimetres.
+        profile: u32 = 0, 0.0..=10.0;
         visible: u32 = 1, 0.0..=1.0;
     }
 

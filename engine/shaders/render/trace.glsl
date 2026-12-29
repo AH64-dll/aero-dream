@@ -18,6 +18,7 @@ bool is_solid(Frame f, uint number, uint triangle, vec2 where, bool sees_glass) 
     Mesh mesh = f.meshes.at[instance.mesh];
     Material m = f.materials.at[instance.material];
     if (m.clear > 0.5) return sees_glass;
+    if (((m.flags >> 8u) & 255u) >= FALLING) return false;
     vec3 share = vec3(1.0 - where.x - where.y, where);
     vec2 uv = vec2(0);
     float alpha = m.color.a;

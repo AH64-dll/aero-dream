@@ -5,6 +5,7 @@
 #include "render/air.glsl"
 #include "render/fog.glsl"
 #include "render/night.glsl"
+#include "render/water.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(push_constant, scalar) uniform Push { Frame frame; uint to; } push;
 
@@ -193,6 +194,8 @@ vec3 part_of(Frame f, ivec2 pixel, vec4 color, vec3 n, float rough, vec3 at, flo
     }
 }
 
+#include "render/water_light.glsl"
+
 void main() {
     Frame f = push.frame;
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
@@ -246,6 +249,7 @@ void main() {
             by_sun = lit * (is_rich ? surface_rich(n, v, f.sun, matt, shine, rough, rich) : surface(n, v, f.sun, matt, shine, rough)) * f.sun_color * (smoothstep(-0.05, 0.02, f.sun.y) * clouded);
             lit *= clouded;
         }
+        if (f.water_count > 0u && f.sun.y > 0.1) by_sun += matt * f.sun_color * (water_light(f, at, n, uvec2(pixel)) / PI);
         uvec2 near = lamps_near(f, at);
         for (uint i = 0u; i < near.y; i++) {
             vec3 l;

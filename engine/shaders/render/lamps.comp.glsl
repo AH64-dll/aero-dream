@@ -11,7 +11,7 @@ struct Coming { vec3 from; vec3 way; float reach; float part; bool looks; };
 
 Coming coming(Frame f, vec3 at, vec3 n, float off, vec3 way, float reach, bool is_far_side, uint own) {
     // A leaf is as thin as paper. For anything else a ray looks how thick it is.
-    bool is_leaf = is_far_side && (f.materials.at[f.instances.at[own].material].flags & HOLES) != 0u;
+    bool is_leaf = is_far_side && is_thin(f.materials.at[f.instances.at[own].material]);
     return Coming(is_far_side ? at - n * off : at + n * off, way, reach, is_leaf ? 0.8 : 1.0, is_far_side && !is_leaf);
 }
 
