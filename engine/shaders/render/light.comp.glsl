@@ -130,10 +130,10 @@ float sun_seen(Frame f, ivec2 pixel, vec3 n, float depth) {
 
 #ifndef RAYS
 // What is seen that way without rays: things stand on the ground all around, so low down there is lit land and no bright
-// line of sky.
+// line of sky. That land is nearly grey, as nobody knows here whether it is grass, stone or a floor.
 vec3 around(vec3 way, float level) {
     Frame f = push.frame;
-    vec3 land = (sky_from(vec3(0, 1, 0), 6.0) * f.sky_light + f.sun_color * (max(f.sun.y, 0.0) / PI)) * vec3(0.13, 0.14, 0.08);
+    vec3 land = (sky_from(vec3(0, 1, 0), 6.0) * f.sky_light + f.sun_color * (max(f.sun.y, 0.0) / PI)) * vec3(0.135, 0.135, 0.12);
     return mix(land, sky_from(way, level) * f.sky_light, smoothstep(-0.04, 0.22, way.y));
 }
 
