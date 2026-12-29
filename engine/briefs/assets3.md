@@ -1,6 +1,6 @@
 # Files: `aero-font`, `aero-model`, `aero-codec`, new `aero-assets`
 
-You wrote the first versions. The drive took some files with it. `aero-codec` and `aero-model` are whole again (`process.rs` was written anew by somebody else: check it against what you remember, and make it better). `aero-font` was rescued without `raster.rs`, `ucd_join.rs` and `ucd_lb_a.rs`: `/home/amrhares/engine-work/incomplete/aero-font` (read only).
+You wrote the first versions. The drive took some files with it. `aero-codec` and `aero-model` are whole again (`process.rs` was written anew by somebody else: check it against what you remember, and make it better). `aero-font` was rescued without `raster.rs`, `ucd_join.rs` and `ucd_lb_a.rs`: `~/engine-work/incomplete/aero-font` (read only).
 
 **A. `aero-font`.** Copy it into `crates/`, write the missing modules again, and test hard: Arabic joining, marks and mixed directions against HarfBuzz tools or Python's fontTools if the machine has them, line breaking against the rules' own examples, 40 tests or more, damaged fonts.
 

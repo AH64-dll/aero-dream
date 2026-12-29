@@ -13,7 +13,8 @@ aero ship my-game
   mistake never stops it: new code is tried on a copy first.
 - **Light that is traced**, on cards that can, with land, forests, water, weather, fog and glass. Cards without ray tracing or
   mesh shaders draw the same games in a simpler way.
-- **Houses that break.** Walls carry what is on them and fall when they can't any more.
+- **Houses that break.** Walls carry what is on them and fall when they can't any more. Powers lift, throw, freeze and rewind the
+  pieces, and players feel hills, wind, water and ice.
 - **People and animals that move by themselves**, from recordings: they walk, climb, swim, sit, ride and drive.
 - **Things from words.** `model shape="box 2 1 1 bevel 0.05 mat oak | minus cylinder 0.3 3"` or `shape=chair`, `horse`, `plant live_oak`.
 - **Playing together**, menus, sound, saved games, and `ship`, which makes a folder that players just start.
@@ -22,8 +23,19 @@ aero ship my-game
 
 ## Begin
 
-Unpack the archive or run the installer, get [Rust](https://rustup.rs) for games with code, and follow
-[the guide to your first game](engine/guide/FIRST-GAME.md) (in the download: `docs/FIRST-GAME.md`).
+**Windows:** run [AeroEngine-setup.exe](https://github.com/AH64-dll/aero-dream/releases/latest/download/AeroEngine-setup.exe).
+It installs the engine without an administrator, and downloads what the computer lacks: Rust for the code of games, Python for the
+environment tools, FFmpeg for films. They stay in the engine's folder and go with it. Windows may warn, since the program isn't
+signed: *More info*, *Run anyway*.
+
+**Linux:**
+
+```
+curl -fsSLO https://github.com/AH64-dll/aero-dream/releases/latest/download/install.sh && bash install.sh
+```
+
+Then follow [the guide to your first game](engine/guide/FIRST-GAME.md) (in the download: `docs/FIRST-GAME.md`).
+To see what it can do, play `reality` in its folder `games`: a street that you smash, lift, throw, freeze and rewind.
 
 | Needs | |
 |---|---|
@@ -47,7 +59,7 @@ On Windows it was built with the `gnullvm` toolchain, and `SDL2.dll` lies in the
 |---|---|
 | `engine/crates` | the engine in 35 parts |
 | `engine/editor` | the editor |
-| `engine/games` | five small games and scenes to learn from |
+| `engine/games` | seven small games and scenes to learn from |
 | `engine/guide` | the documents for people who make games |
 | `engine/notes` | how each part works, and what is still weak |
 | `docs/ENGINE-PLAN.md` | why it is as it is, and where it stands |

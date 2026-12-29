@@ -1,6 +1,6 @@
 # Sound, shapes, terrain: `aero-audio`, `aero-shape`, new `aero-sound`, new `aero-terrain`
 
-You wrote the first versions. The drive took some files with it. What was rescued is in `/home/amrhares/engine-work/incomplete/aero-audio` and `.../aero-shape` (read only). Copy it into `crates/`, write the missing modules again, as they were as far as you remember, and make it better where you can.
+You wrote the first versions. The drive took some files with it. What was rescued is in `~/engine-work/incomplete/aero-audio` and `.../aero-shape` (read only). Copy it into `crates/`, write the missing modules again, as they were as far as you remember, and make it better where you can.
 
 **A. `aero-audio`.** Missing: `bus_fx`, `dsp`, `effects`, `mixer_voice`, `music`, `reverb`, `ring`, `tests_edge`, `tests_hard`, `examples/bench.rs`. The first brief (`motion.md`) still says what it must do. At least 50 tests by measurement, and the benchmark: 256 voices with 3D and filters in under 10% of one core.
 

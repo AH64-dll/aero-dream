@@ -14,6 +14,12 @@ unsafe extern "system" {
     fn RegCloseKey(key: *mut c_void) -> i32;
 }
 
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn AllocConsole() -> i32;
+    fn SetConsoleTitleW(title: *const u16) -> i32;
+}
+
 #[link(name = "user32")]
 unsafe extern "system" {
     fn MessageBoxW(owner: *mut c_void, text: *const u16, title: *const u16, kind: u32) -> i32;
@@ -133,6 +139,15 @@ pub fn list(folder: &str, version: &str, bytes: u64) -> Result<(), String> {
 pub fn unlist() {
     let name = wide(LISTED);
     unsafe { RegDeleteTreeW(USER, name.as_ptr()) };
+}
+
+/// A window for text, where long downloads show how far they are.
+pub fn console(title: &str) {
+    let title = wide(title);
+    unsafe {
+        AllocConsole();
+        SetConsoleTitleW(title.as_ptr());
+    }
 }
 
 pub fn say(text: &str, is_bad: bool) {

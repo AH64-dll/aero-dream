@@ -263,6 +263,7 @@ fn find_validation() {
 fn shaders() -> PathBuf {
     if let Some(p)=above_program("shaders").filter(|p|p.with_file_name("data/.aero/shipped").is_file()){return p}
     if let Some(set)=std::env::var_os("AERO_ENGINE"){return PathBuf::from(set).join("shaders")}
-    let built = option_env!("CARGO_MANIFEST_DIR").map(|d| PathBuf::from(d).join("../../shaders"));
+    // A program for others doesn't tell where it was built.
+    let built = if option_env!("AERO_PACKAGED").is_some() { None } else { option_env!("CARGO_MANIFEST_DIR") }.map(|d| PathBuf::from(d).join("../../shaders"));
     above_program("shaders").into_iter().chain(built).find(|p| p.is_dir()).unwrap_or_else(|| "shaders".into())
 }

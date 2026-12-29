@@ -13,7 +13,33 @@ pub fn engine() -> PathBuf {
     let is_engine = |folder: &&Path| folder.join("shaders").is_dir() && folder.join("crates/aero-script").is_dir();
     let own = std::env::current_exe().unwrap_or_default();
     let above = own.ancestors().find(is_engine).map(Path::to_path_buf);
-    above.unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+    // A program for others doesn't tell where it was built.
+    above.unwrap_or_else(|| if option_env!("AERO_PACKAGED").is_some() { PathBuf::from(".") } else { Path::new(env!("CARGO_MANIFEST_DIR")).join("../..") })
+}
+
+/// What the setup fetched into the engine's folder comes first for this program and all that it starts.
+pub fn use_own_tools() {
+    let deps = engine().join("deps");
+    let has = |name: &str| deps.join(name).join("ready").is_file();
+    let mut first = Vec::new();
+    if has("rust") {
+        first.push(deps.join("rust/toolchain/bin"));
+        // Meant for the program that chooses compilers, which this one isn't.
+        std::env::remove_var("RUSTUP_TOOLCHAIN");
+    }
+    if has("ffmpeg") {
+        first.push(deps.join("ffmpeg/bin"));
+    }
+    if has("python") && std::env::var_os("AERO_PYTHON").is_none() {
+        std::env::set_var("AERO_PYTHON", deps.join("python").join(if cfg!(windows) { "python.exe" } else { "bin/python3" }));
+    }
+    if first.is_empty() {
+        return;
+    }
+    let old = std::env::var_os("PATH").unwrap_or_default();
+    if let Ok(all) = std::env::join_paths(first.into_iter().chain(std::env::split_paths(&old))) {
+        std::env::set_var("PATH", all);
+    }
 }
 
 pub use aero_assets::shader_tree::hash as shader_hash;
@@ -58,7 +84,7 @@ fn no_compiler(name: &str, why: std::io::Error) -> String {
     if why.kind() != std::io::ErrorKind::NotFound {
         return format!("{name}: {why}");
     }
-    let which = if cfg!(windows) { " On Windows choose the host x86_64-pc-windows-gnu there: it needs nothing else" } else { "" };
+    let which = if cfg!(windows) { " Or start the setup of Aero Engine again, which fetches it" } else { "" };
     format!("no {name}. A game's code is Rust, so get its free compiler from https://rustup.rs and open a new terminal.{which}")
 }
 

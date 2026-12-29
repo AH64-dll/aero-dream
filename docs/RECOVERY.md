@@ -1,7 +1,7 @@
 # Where the engine lives
 
 **Here**, in `engine/aero-dream` on the DATA drive, branch `engine`. On 25 December 2026 the drive dropped out and
-work went on in `/home/amrhares/engine-work`. That evening everything came back: commit "Bring the engine home" joins
+work went on in `~/engine-work`. That evening everything came back: commit "Bring the engine home" joins
 both histories. Files found half-written after the drop are kept on the branch `leftovers-20261225`.
 After each commit, `git push backup engine` keeps a copy on the internal drive. `engine/scripts/check-all.sh`
 passed here with nothing set up by hand. What follows is the older record of the rescue.
@@ -76,6 +76,6 @@ connected to components. See [the notes](../engine/notes/content.md) for what is
 ## December 2026: the DATA drive
 
 `/dev/sdb1` stopped answering reads on 2026-12-25 and again on 2026-12-26 (input/output errors, the file system went
-read-only by itself). No committed work was lost. Work goes on in `/home/amrhares/engine-work/now` (branch `lead`) and
-`now-agents` (branch `agents`), both pushed to the bare repository `/home/amrhares/engine-work/backup.git`. When the
+read-only by itself). No committed work was lost. Work goes on in `~/engine-work/now` (branch `lead`) and
+`now-agents` (branch `agents`), both pushed to the bare repository `~/engine-work/backup.git`. When the
 drive is reliable again: fetch both branches there, run `engine/scripts/check-all.sh`, and only then work there.

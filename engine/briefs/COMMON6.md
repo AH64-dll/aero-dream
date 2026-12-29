@@ -1,6 +1,6 @@
 # Sixth round: read first. It replaces the older COMMON files
 
-**The place.** The USB drive failed twice, so work goes on inside the computer: `/home/amrhares/engine-work/now-agents/engine` (branch `agents`), and nowhere else. Never write below `/run/media`. There are only 11 GB free for four of you: keep one target folder, only `--release` builds, `CARGO_INCREMENTAL=0`, and delete what you no longer need. The engine's programs are built in `target/release`; the lead builds there, you don't.
+**The place.** The USB drive failed twice, so work goes on inside the computer: `~/engine-work/now-agents/engine` (branch `agents`), and nowhere else. Never write below `/run/media`. There are only 11 GB free for four of you: keep one target folder, only `--release` builds, `CARGO_INCREMENTAL=0`, and delete what you no longer need. The engine's programs are built in `target/release`; the lead builds there, you don't.
 
 1. Read `.claude/skills/rattle-rust/SKILL.md`, `.claude/skills/engine-crate/SKILL.md`, your notes in `engine/notes/` and your brief. Read code only where you need it.
 2. In `engine/`: `export CARGO_TARGET_DIR=$PWD/target/AREA AERO_OUT=$PWD/.aero/AREA AERO_SDK=$PWD/.aero/sdk CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=4 CARGO_NET_OFFLINE=true CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_RELEASE_DEBUG=0`, with your area's name. Stay under 2.2 GB (`du -sh`).

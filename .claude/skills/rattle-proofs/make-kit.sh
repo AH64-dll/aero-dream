@@ -2,7 +2,7 @@
 # make-kit.sh: copies what proofs need out of the complete toolchain on the DATA drive, which it only reads.
 # 1.2 GB, or about half with the compression of btrfs. Everything must be of the version of ~/engine-work/sdk/rattle.
 set -euo pipefail
-fresh=${1:-/run/media/amrhares/DATA/engine/runs/3237c149/A/fresh}
+fresh=${1:-/media/DATA/engine/runs/3237c149/A/fresh}
 kit=${PROOF_KIT:-$HOME/engine-work/proof-kit}
 source=$fresh/aero-rattle-upstream; cache=$fresh/cache/067fe92e98347cc1b36b60e5748397ee
 made=bazel-out/k8-fastbuild/bin/external/rattle+; table=external/rattle++call_table+call_table

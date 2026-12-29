@@ -1,6 +1,6 @@
 # Fourth round: read first. It replaces COMMON.md, COMMON2.md and COMMON3.md
 
-**The place has changed.** The engine is back on its own drive. You work in `/run/media/amrhares/DATA/engine/aero-dream-agents/engine` (branch `agents`), and nowhere else. Everything under `/home/amrhares/engine-work` is old: don't read or change it. The orchestrator works in `../../aero-dream` and merges.
+**The place has changed.** The engine is back on its own drive. You work in `/media/DATA/engine/aero-dream-agents/engine` (branch `agents`), and nowhere else. Everything under `~/engine-work` is old: don't read or change it. The orchestrator works in `../../aero-dream` and merges.
 
 1. Read `.claude/skills/rattle-rust/SKILL.md`, `.claude/skills/engine-crate/SKILL.md`, your notes in `engine/notes/` and your brief. Read code only where you need it.
 2. In `engine/`: `export CARGO_TARGET_DIR=$PWD/target/AREA AERO_OUT=$PWD/.aero/AREA AERO_SDK=$PWD/.aero/sdk CARGO_BUILD_JOBS=4 CARGO_NET_OFFLINE=true CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_RELEASE_DEBUG=0`, with your area's name. Stay under 6 GB.

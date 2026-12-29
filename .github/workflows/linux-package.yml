@@ -1,0 +1,46 @@
+# Makes the Linux download. It only runs when somebody starts it: gh workflow run linux-package.yml -f tag=v0.1.0
+# The Windows one is made with `python scripts/package.py` on Windows.
+name: Linux package
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release that gets the files. Empty only builds them.
+        default: ""
+permissions:
+  contents: write
+jobs:
+  package:
+    # An older system, so that what it makes runs on newer ones, too.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: What it is built with
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 libsdl2-2.0-0 pkg-config libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libfreetype6-dev libwayland-dev libvulkan-dev python3-numpy python3-opencv
+          cd engine && rustc --version
+      - name: Package
+        working-directory: engine
+        run: |
+          python3 scripts/package.py
+          cd target/package && ls -la && cp AeroEngine-*-linux.tar.gz AeroEngine-linux.tar.gz && cp ../../scripts/install.sh .
+      - name: Install it as a person would, and make a game
+        working-directory: engine/target/package
+        run: |
+          bash install.sh "$PWD/AeroEngine-linux.tar.gz" --yes
+          export PATH="$HOME/.local/bin:$PATH"
+          cd "$RUNNER_TEMP" && aero new first && aero do first -- "open; add lamp place position=0,3,0 light power=100; step 1s; look; close"
+          aero environment first --init
+          bash "$GITHUB_WORKSPACE/engine/target/package/install.sh" --remove
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: engine/target/package/*.tar.gz
+      - name: Put it into the release
+        if: inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: gh release upload "$TAG" engine/target/package/AeroEngine-linux.tar.gz engine/scripts/install.sh --clobber

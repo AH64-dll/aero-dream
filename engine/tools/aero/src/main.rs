@@ -49,6 +49,7 @@ aero shaders [--validate]   compile all stages with aero-shader, optionally run 
 aero sdk                    copy the Rattle compiler and its library into .aero/sdk";
 
 fn main() -> ExitCode {
+    code::use_own_tools();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (own, rest) = match args.iter().position(|a| a == "--") {
         Some(i) => (args[..i].to_vec(), args[i + 1..].to_vec()),

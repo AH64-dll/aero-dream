@@ -138,7 +138,11 @@ def main():
     release, editor = ENGINE / "target/release", ENGINE / "target/editor/release"
     programs = ["aero", "aero-run"]
     # Without the notes for debuggers they are a tenth as large.
-    small = {**os.environ, "CARGO_PROFILE_RELEASE_STRIP": "symbols", "CARGO_PROFILE_RELEASE_DEBUG": "0"}
+    small = {**os.environ, "CARGO_PROFILE_RELEASE_STRIP": "symbols", "CARGO_PROFILE_RELEASE_DEBUG": "0", "AERO_PACKAGED": "1"}
+    # Nor do they tell the name and the folders of whoever built them. This replaces the flags in .cargo/config.toml.
+    cargo_home = os.environ.get("CARGO_HOME") or Path.home() / ".cargo"
+    hidden = {Path.home(): "home", ENGINE.parent: "aero", Path(cargo_home): "cargo"}
+    small["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(["-Ctarget-cpu=x86-64-v3"] + [f"--remap-path-prefix={Path(k)}={v}" for k, v in hidden.items()])
     if not asked.no_build:
         run(["cargo", "build", "--offline", "--release"] + [w for p in programs for w in ("-p", p)], env=small)
         if not asked.no_editor:
@@ -220,6 +224,8 @@ def main():
         packed = inner.read_bytes()
         setup.write_bytes(setup_program.read_bytes() + packed + struct.pack("<Q", len(packed)) + b"AEROZIP1")
         inner.unlink()
+        # The same under a name that stays, for links to the latest release.
+        shutil.copyfile(setup, asked.out / "AeroEngine-setup.exe")
         results = [made, setup]
     else:
         made = asked.out / f"{NAME}.tar.gz"

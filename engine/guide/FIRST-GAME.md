@@ -6,9 +6,9 @@ From an empty folder to a finished game that you can give to somebody. It takes 
 
 - A 64-bit computer with Windows 10 or 11, or Linux, whose processor knows AVX2 (nearly all since 2015).
 - A graphics card with Vulkan 1.3 and a driver from the last years.
-- For games with code of their own: Rust, which is free, from https://rustup.rs. On Windows choose *Customize installation*
-  there and write `x86_64-pc-windows-gnu` as the host: that one needs nothing else. If you have Visual Studio with its C++
-  tools, the usual choice works, too.
+- For games with code of their own: Rust. The setup for Windows and `install.sh` for Linux fetch it if you have none that works.
+  If you only unpacked the archive, get it from https://rustup.rs. On Windows choose *Customize installation* there and write
+  `x86_64-pc-windows-gnu` as the host: that one needs nothing else.
 
 The installer puts the command `aero` into your PATH, so open a new terminal after it. Without the installer, write the whole
 path to `bin/aero` instead.

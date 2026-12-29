@@ -123,8 +123,8 @@ fn main() {
         }
     }
 
-    let out_path = "/home/amrhares/engine-work/now-agents/engine/.aero/people-shots/silhouettes.ppm";
-    std::fs::create_dir_all("/home/amrhares/engine-work/now-agents/engine/.aero/people-shots").ok();
+    let out_path = ".aero/people-shots/silhouettes.ppm";
+    std::fs::create_dir_all(".aero/people-shots").ok();
     let mut f = std::fs::File::create(out_path).unwrap();
     write!(f, "P6\n{} {}\n255\n", img_w, H_IMG).unwrap();
     f.write_all(&buf).unwrap();

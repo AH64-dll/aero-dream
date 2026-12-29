@@ -1,6 +1,6 @@
 //! Installing and taking away.
 use crate::archive::Archive;
-use crate::system;
+use crate::{fetch, system};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -13,22 +13,27 @@ const UNINSTALL: &str = "uninstall.exe";
 struct Wish {
     quiet: bool,
     path: bool,
+    downloads: bool,
+    /// Fetches everything, also what this computer has already.
+    own: bool,
     folder: Option<PathBuf>,
     /// This is a copy outside of the folder, which a program can't remove while it runs from there.
     remove: Option<PathBuf>,
 }
 
 fn read(args: &[String]) -> Result<Wish, String> {
-    let mut wish = Wish { quiet: false, path: true, folder: None, remove: None };
+    let mut wish = Wish { quiet: false, path: true, downloads: true, own: false, folder: None, remove: None };
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let mut folder = || args.next().map(PathBuf::from).ok_or(format!("{arg} needs a folder"));
         match arg.as_str() {
             "--quiet" => wish.quiet = true,
             "--no-path" => wish.path = false,
+            "--no-downloads" => wish.downloads = false,
+            "--own" => wish.own = true,
             "--folder" => wish.folder = Some(folder()?),
             "--remove" => wish.remove = Some(folder()?),
-            other => return Err(format!("'{other}'? This knows --quiet, --no-path and --folder FOLDER")),
+            other => return Err(format!("'{other}'? This knows --quiet, --no-path, --no-downloads, --own and --folder FOLDER")),
         }
     }
     Ok(wish)
@@ -88,7 +93,12 @@ fn install(program: &[u8], archive: &[u8], wish: &Wish) -> Result<String, String
     }
     let path = if wish.path { "\n\nIt also puts the command `aero` into your PATH." } else { "" };
     let what = if is_there { "Replace" } else { "Install" };
-    let question = format!("{what} Aero Engine {} in\n{}\n({} MB)?{path}", env!("CARGO_PKG_VERSION"), folder.display(), size / 1_000_000);
+    let needs = if wish.downloads { fetch::missing(&folder, !wish.own) } else { Vec::new() };
+    let gets = match needs.as_slice() {
+        [] => String::new(),
+        some => format!("\n\nIt then downloads what this computer lacks, from those who make it:\n{}", some.iter().map(|n| format!("- {}", n.about())).collect::<Vec<_>>().join("\n")),
+    };
+    let question = format!("{what} Aero Engine {} in\n{}\n({} MB)?{path}{gets}", env!("CARGO_PKG_VERSION"), folder.display(), size / 1_000_000);
     if !wish.quiet && !system::ask(&question) {
         return Ok(String::new());
     }
@@ -103,13 +113,18 @@ fn install(program: &[u8], archive: &[u8], wish: &Wish) -> Result<String, String
         put(&folder.join(&file.path), &archive.unpack(file)?)?;
     }
     put(&folder.join(UNINSTALL), program)?;
+    let bad = fetch::fetch(&folder, &needs, wish.quiet);
     let place = folder.display().to_string();
     if wish.path {
         system::in_path(&format!("{place}\\bin"), true)?;
         system::list(&place, env!("CARGO_PKG_VERSION"), size)?;
     }
     let how = if wish.path { "Open a new terminal and write:" } else { "Its programs are in the folder bin. In a terminal there write:" };
-    Ok(format!("Aero Engine is in {place}.\n\n{how}\n\naero new my-game\naero play my-game\n\nThe guide is docs\\FIRST-GAME.md there."))
+    if !bad.is_empty() {
+        return Err(format!("Aero Engine is in {place}, but this is still missing:\n\n{}\n\nStart this setup again to fetch it.", bad.join("\n")));
+    }
+    let card = if fetch::has_vulkan() { "" } else { "\n\nThis computer has no Vulkan yet. Get the newest driver from the maker of the graphics card." };
+    Ok(format!("Aero Engine is in {place}.{card}\n\n{how}\n\naero new my-game\naero play my-game\n\nThe guide is docs\\FIRST-GAME.md there."))
 }
 
 fn put(to: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -151,6 +166,8 @@ fn remove(folder: &Path, wish: &Wish) -> Result<String, String> {
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
+    fetch::remove(folder)?;
+    let _ = std::fs::remove_dir(folder);
     system::in_path(&format!("{}\\bin", folder.display()), false)?;
     system::unlist();
     let is_left = folder.exists();
