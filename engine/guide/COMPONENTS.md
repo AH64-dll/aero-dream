@@ -873,6 +873,9 @@ Air, light from the sky, and gravity. Put one on an entity called `sky`.
 | `clouds` | f32 = 0.3 (0 to 1) | 0 is clear, 1 is covered. |
 | `shade` | f32 = 0.3 (0 to 1) | How dark the shadows of clouds are that move over the land. 0 is none. |
 | `towers` | f32 = 0 (0 to 1) | 0 is a layer of flat ones, 1 is single ones that grow to towers with much blue between them. |
+| `high` | f32 = 0 (0 to 1) | Thin white clouds of ice, far above the others. 0 is none, 0.5 a fine summer day, 1 nearly all of the sky. |
+| `high_torn` | f32 = 0.3 (0 to 1) | 0 draws them out to long threads, 1 leaves small torn patches. |
+| `high_way` | f32 = 0 (-360 to 360) | Degrees that the threads are turned. 0 lets them run from north to south. |
 | `seed` | u32 = 0 | Every number puts the clouds elsewhere. |
 | `tint` | vec3 = 1,1,1 (0 to 4) | Colours the air, not the clouds and hardly the light in the shade: 0.3,0.6,1.5 is the deep blue of postcards. |
 | `fog` | f32 = 0 (0 to 100000) | Metres until fog hides half of the light. 0 is none. |
@@ -1097,7 +1100,7 @@ Water in a box: it has a surface with waves, flows over what stands in it and th
 | `surf_gap` | f32 = 5 (0.5 to 60) | Seconds from one of these to the next. |
 | `color` | vec3 = 0.02,0.1,0.12 (0 to 1) |  |
 | `clear` | f32 = 4 (0.01 to 1000) | Metres that one can see through it. |
-| `net` | f32 = 1 (0 to 10) | How bright the net of sunlight is on the ground below. |
+| `net` | f32 = 1 (0 to 10) | How bright the net of sunlight is on the ground below. 1 is as in nature, 2 to 4 the wide, sharp net of postcards. |
 | `glints` | f32 = 0 (0 to 10) | Glints of the sun that flash up all over it, more towards the sun. 1 is a sea at noon. |
 | `mirror` | f32 = 1 (0 to 1) | How much it mirrors. Below 1 one sees more of the ground than in nature, as on postcards. |
 | `detail` | f32 = 1 (0.1 to 8) | 0.1 to 8 times as many cells as usual, for finer waves. |

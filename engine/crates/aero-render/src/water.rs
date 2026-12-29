@@ -40,6 +40,8 @@ struct WaterGpu {
 /// Metres that the square of small waves covers, and its pixels along a side. Match `RIPPLES_WIDE` and `RIPPLES_SIDE` in water.glsl.
 const WIDE: f32 = 24.0;
 const SIDE: u32 = 512;
+/// Seconds that they are good for: less than a tick.
+const FRESH: f64 = 1.0 / 75.0;
 
 /// The small waves that wind makes. All water shares them.
 struct Ripples {
@@ -102,7 +104,8 @@ impl Ripples {
     }
 
     fn step(&mut self, c: &mut Commands, book: &Book, wind: [f32; 2], now: f64) -> Result<()> {
-        if self.made == Some((now, wind)) {
+        // A picture every 240th of a second needs no new waves each time. Every tick still has its own.
+        if self.made.is_some_and(|(then, old)| old == wind && (0.0..FRESH).contains(&(now - then))) {
             return Ok(());
         }
         self.made = Some((now, wind));

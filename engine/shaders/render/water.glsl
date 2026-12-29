@@ -219,6 +219,13 @@ float water_caustics(Water w, vec2 from, vec2 drift, float deep, float px_size) 
     // draw as much light together as if it were twice as deep.
     float pull = 0.5 * deep / (1.0 + 0.12 * deep), e = 0.02 + 0.01 * min(deep, 5.0), soft = 0.1 + 0.04 * deep;
     float fine = max(px_size, 0.004 * deep);
+    // A net that shall be stronger than in nature is that of deeper water with smoother waves: wider meshes with sharp, bright lines.
+    float more = max(w.net - 1.0, 0.0);
+    pull = max(pull, 0.5 * min(more, 1.0)) * (1.0 + more);
+    fine = max(fine, 0.028 * deep * min(more, 2.0));
+    e = max(e, 0.35 * fine);
+    // Such a net is there without wind, too.
+    rough = mix(rough, max(rough, 1.0), min(more, 1.0));
     vec2 s[4], p = from;
     for (int i = 0; i < 4; i++) {
         vec2 at = p + (i == 2 ? vec2(e, 0) : i == 3 ? vec2(0, e) : vec2(0)), g;
@@ -228,7 +235,7 @@ float water_caustics(Water w, vec2 from, vec2 drift, float deep, float px_size) 
     }
     vec2 x = (s[2] - s[1]) / e + vec2(curve.x, across), y = (s[3] - s[1]) / e + vec2(across, curve.y);
     float shared = abs((1.0 + pull * x.x) * (1.0 + pull * y.y) - pull * pull * x.y * y.x);
-    return clamp((1.0 + soft) / (shared + soft) - 1.0, -0.75, 5.0) * w.net;
+    return clamp((1.0 + soft) / (shared + soft) - 1.0, -0.75, 5.0) * min(w.net, 1.0);
 }
 
 // Small mirrors on the waves that face the sun for a moment. As large in the picture near by as far away.

@@ -151,7 +151,7 @@ component! {
         color: Vec3 = Vec3::new(0.02, 0.1, 0.12), 0.0..=1.0;
         /// Metres that one can see through it.
         clear: f32 = 4.0, 0.01..=1000.0;
-        /// How bright the net of sunlight is on the ground below.
+        /// How bright the net of sunlight is on the ground below. 1 is as in nature, 2 to 4 the wide, sharp net of postcards.
         net: f32 = 1.0, 0.0..=10.0;
         /// Glints of the sun that flash up all over it, more towards the sun. 1 is a sea at noon.
         glints: f32 = 0.0, 0.0..=10.0;
