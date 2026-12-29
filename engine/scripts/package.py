@@ -173,6 +173,10 @@ def main():
         for path in kept(folder):
             if "check_" not in path.name and "tests" not in path.name and path.suffix != ".sh":
                 put(ENGINE / path, root / path)
+    # `aero environment`, `compare` and `storage` are Python, and run from here.
+    for path in kept("tools/aero/environment"):
+        if path.suffix == ".py" and not path.name.startswith("test_"):
+            put(ENGINE / path, root / path)
     members = ", ".join(f'"crates/{name}"' for name in crates)
     whole = (ENGINE / "Cargo.toml").read_text(encoding="utf8")
     whole = re.sub(r"members = .*\nexclude = .*\n", f"members = [{members}]\n", whole)
@@ -192,6 +196,9 @@ def main():
     # A finished game made by the finished engine: that shows that nothing is missing, and leaves compiled shaders.
     tried = asked.out / "tried"
     shutil.copytree(root / "games/showcase", tried, dirs_exist_ok=True)
+    os.environ["AERO_PYTHON"] = sys.executable
+    run([bin / f"aero{EXE}", "environment", tried, "--init"], asked.out)
+    run([bin / f"aero{EXE}", "environment", tried, "--apply"], asked.out)
     run([bin / f"aero{EXE}", "ship", tried, asked.out / "tried-finished"], asked.out)
     shutil.copytree(asked.out / "tried-finished/shaders/ready", root / "shaders/ready")
     for folder in (tried, asked.out / "tried-finished"):
