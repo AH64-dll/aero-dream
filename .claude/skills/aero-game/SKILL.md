@@ -6,7 +6,7 @@ description: Build, change, look at, test and play a game in the Aero engine whi
 
 One tool does everything: MCP `aero` with `do="COMMANDS"`, or from a shell `engine/target/release/aero do GAME -- "COMMANDS"` (`aero do GAME player -- ..` to play honestly). Commands are separated by `;`. A game is a folder: `start.aero` builds the first world, `code/lib.rs` is its Rust, other files are assets.
 
-1. `new FOLDER; open`. Add `window` to `open` if a person should see it.
+1. `new FOLDER; open`, once. Add `window` to `open` if a person should see it. Leave it open: the skill `aero-live` tells how each kind of change gets into the running game.
 2. Edit the running world. An address is `ENTITY.COMPONENT.FIELD`, names may hold `*`, and `.x` picks one number (`crate.place.position.y+=1`). `crate.position` is enough if only one component has such a field, and `set crate.place position=0,1,0 scale=2,2,2` names it once:
    `add crate place position=0,2,0 model shape=box body; set crate*.model.tint=1,0,0,1; copy crate 5 by 2,0,0; undo`
 3. Check with the cheapest thing that answers the question: `get`, then `look` (words), then `shot 512` (a picture costs as much as a page of text). `step 2s` lets time go on by exactly that much, and a game without a window then waits for the next step (`pace real` lets it run again). `expect player.position.z < -4 and no crate-1 within 5s` answers `yes` or what is different, stops there, and makes the shell command fail: put a few after your steps and a whole test is one call.

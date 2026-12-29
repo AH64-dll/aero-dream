@@ -69,7 +69,7 @@ fn run(args: &[String], rest: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("mcp") => {
             let game = names.first().map(code::whole).transpose().map_err(|e| e.to_string())?;
-            let mut agent = agent::Agent { game, who: format!("agent-{}", std::process::id()) };
+            let mut agent = agent::Agent { game, who: format!("agent-{}", std::process::id()), opened: None };
             mcp::serve(&mut agent)
         }
         Some("do") => {
@@ -77,12 +77,12 @@ fn run(args: &[String], rest: &[String]) -> Result<(), String> {
                 return Err(format!("do has no {odd}. The graphics chip: open gpu=fast"));
             }
             let role = if names.get(1) == Some(&"player") { "player" } else { "builder" };
-            let mut agent = agent::Agent { game: code::whole(one()?).ok(), who: "shell".into() };
+            let mut agent = agent::Agent { game: code::whole(one()?).ok(), who: "shell".into(), opened: None };
             println!("{}", agent.run(role, &rest.join(" "))?.text);
             Ok(())
         }
         Some("new") => {
-            let mut agent = agent::Agent { game: None, who: "shell".into() };
+            let mut agent = agent::Agent { game: None, who: "shell".into(), opened: None };
             agent.run("builder", &format!("new {}", one()?))?;
             println!("{0} is a game now. Play it: aero play {0}\nstart.aero is its world, code/lib.rs its rules", one()?);
             Ok(())
@@ -141,14 +141,14 @@ fn run(args: &[String], rest: &[String]) -> Result<(), String> {
         Some("preview") => {
             let folder = args.get(1).ok_or(HELP)?;
             let game = code::whole(folder).map_err(|e| format!("{folder}: {e}"))?;
-            let agent = agent::Agent { game: Some(game), who: "preview".into() };
+            let agent = agent::Agent { game: Some(game), who: "preview".into(), opened: None };
             let words: Vec<&str> = args[2..].iter().map(String::as_str).collect();
             println!("{}", agent.preview(&words)?);
             Ok(())
         }
         Some("play") => {
             let game = code::whole(one()?).map_err(|e| format!("{}: {e}", names[0]))?;
-            let mut agent = agent::Agent { game: Some(game), who: "shell".into() };
+            let mut agent = agent::Agent { game: Some(game), who: "shell".into(), opened: None };
             println!("{}", agent.run("builder", "open window")?.text);
             Ok(())
         }

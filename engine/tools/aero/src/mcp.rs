@@ -125,7 +125,7 @@ mod tests {
         assert_eq!(base64(b"Man"), "TWFu");
         assert_eq!(base64(b"Ma"), "TWE=");
         assert_eq!(base64(b"M"), "TQ==");
-        let mut agent = Agent { game: None, who: "test".into() };
+        let mut agent = Agent { game: None, who: "test".into(), opened: None };
         let mut ask = |line: &str| answer(&mut agent, &parse_json(line, 64).unwrap()).map(|a| write_json(&a, false));
         assert!(ask(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none());
         let hello = ask(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#).unwrap();

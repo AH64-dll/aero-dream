@@ -1,0 +1,3 @@
+interface:
+  display_name: "Aero Live"
+  short_description: "Change a running Aero game without rebuilding it"

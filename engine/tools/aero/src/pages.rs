@@ -26,7 +26,7 @@ pub fn write(folder: &Path) -> Result<(), String> {
     let game = std::env::temp_dir().join(format!("aero-pages-{}", std::process::id()));
     std::fs::create_dir_all(&game).map_err(|e| format!("{}: {e}", game.display()))?;
     std::fs::write(game.join("start.aero"), "add eye place camera\n").map_err(|e| e.to_string())?;
-    let mut agent = Agent { game: Some(code::whole(&game).map_err(|e| e.to_string())?), who: "pages".into() };
+    let mut agent = Agent { game: Some(code::whole(&game).map_err(|e| e.to_string())?), who: "pages".into(), opened: None };
     let made = agent.run("builder", "open").and_then(|_| ask(&mut agent));
     let _ = agent.run("builder", "close");
     let _ = std::fs::remove_dir_all(&game);

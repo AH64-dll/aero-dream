@@ -10,6 +10,8 @@ pub struct Agent {
     /// The game that commands go to.
     pub game: Option<PathBuf>,
     pub who: String,
+    /// How long opening the game took, in ms, if these commands did so.
+    pub opened: Option<u128>,
 }
 
 pub struct Answer {
@@ -47,6 +49,39 @@ fn about(what: &aero_model::Inside, has_size: bool) -> String {
     said
 }
 
+/// For whoever opens a game, looks once and ends it, as most of the time then goes into opening.
+fn left_open(ms: u128) -> String {
+    format!("Opening took {:.1} s. Leave the game open: values, start.aero, models and code all change in it while it runs (skill aero-live)", ms as f32 / 1000.0)
+}
+
+/// Which start.aero a running game shows, so that one saved by a script or an editor doesn't go unseen.
+struct Shown {
+    note: PathBuf,
+    now: String,
+}
+
+impl Shown {
+    fn of(game: &Path) -> Option<Shown> {
+        let saved = std::fs::metadata(game.join("start.aero")).and_then(|m| m.modified()).ok()?;
+        let now = saved.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos().to_string();
+        Some(Shown { note: game.join(".aero/shown"), now })
+    }
+
+    /// If this can't be written, only a hint is lost.
+    fn is_shown(&self) {
+        let _ = std::fs::write(&self.note, &self.now);
+    }
+
+    /// Whether it was saved since the game read it. Says so once for each time.
+    fn is_news(&self) -> bool {
+        let is_news = std::fs::read_to_string(&self.note).is_ok_and(|old| old != self.now);
+        if is_news {
+            self.is_shown();
+        }
+        is_news
+    }
+}
+
 /// How to write a script. Asked for with `help code`.
 const CODE: &str = include_str!("../../../crates/aero-script/CODE.md");
 
@@ -58,6 +93,21 @@ add coin place position=-2,1,-3 scale=0.4 model shape=sphere tint=gold coin
 add score place position=0.07,0.04,0 label text=\"0 coins\" screen=1
 add player place position=0,1,4 walker controls mover purse
 add eye place parent=player position=0,0.7,0 camera
+";
+
+/// What an agent finds that opens only the game's folder.
+const FOR_AGENTS: &str = "\
+# A game made with Aero
+
+Open it once with `aero do . -- \"open window\"` and leave it open. Everything changes while it runs:
+
+- A value: `aero do . -- \"set crate.place.position.y=2; shot 512\"`, then `keep` writes it into start.aero.
+- start.aero saved by a script or by hand: `restart`
+- code/lib.rs: `code`
+- Models, pictures, game.ui, group files: saving them is enough.
+
+`close` and `open` again only for a new version of the engine. `aero do . -- help` lists all commands.
+The engine's skills aero-live, aero-likeness and aero-game say more.
 ";
 
 const FIRST_CODE: &str = "\
@@ -102,7 +152,7 @@ impl Agent {
         let done = if let Some((gpu, body)) = batch {
             let s = crate::session::Session::start(self.folder()?, gpu.as_deref(), false, false)?;
             let answer = self.run_all(role, &body).map(|mut reply| {
-                reply.text = format!("running after {} ms\n{}\nbye", s.start_ms, reply.text);
+                reply.text = format!("running after {} ms\n{}\nbye. {}", s.start_ms, reply.text, left_open(s.start_ms));
                 reply
             });
             s.finish(answer)
@@ -144,7 +194,7 @@ impl Agent {
                 None => {
                     let here = left;
                     let (mine, later) = split_before_own(here);
-                    self.send(role, mine).map(|text| (text, later))
+                    self.send(role, mine).map(|text| (self.with_news(role, mine, text), later))
                 }
             };
             match done {
@@ -212,6 +262,20 @@ impl Agent {
         if said.lines().any(|line| line.starts_with("ERROR ")) { Err(said) } else { Ok(said) }
     }
 
+    /// Adds that start.aero was saved from outside, which a running game takes only with `restart`.
+    fn with_news(&self, role: &str, commands: &str, text: String) -> String {
+        let Some(shown) = self.game.as_deref().and_then(Shown::of).filter(|_| role == "builder") else { return text };
+        if aero_live::commands(commands).iter().any(|c| matches!(c.split_whitespace().next(), Some("restart" | "keep"))) {
+            shown.is_shown();
+            return text;
+        }
+        // Programs read JSON, which nothing may follow.
+        if text.trim_start().starts_with(['{', '[']) || !shown.is_news() {
+            return text;
+        }
+        format!("{text}\nstart.aero was saved since, and the game still shows the old one. This brings it in at once: restart")
+    }
+
     fn is_running(&self) -> bool {
         self.send("builder", "pace").is_ok()
     }
@@ -229,7 +293,10 @@ impl Agent {
                 if !folder.is_empty() {
                     self.game = Some(code::whole(&folder).map_err(|e| format!("{folder}: {e}"))?);
                 }
-                self.open(window, gpu).map(|started| started.unwrap_or_else(|| "it runs already".into()))
+                let started = Instant::now();
+                let said = self.open(window, gpu)?;
+                self.opened = said.as_ref().map(|_| started.elapsed().as_millis());
+                Ok(said.unwrap_or_else(|| "it runs already".into()))
             }
             // `new lamp light power=5` means a thing in the game, not a game.
             "new" if words.iter().any(|w| w.contains('=')) => self.send("builder", &format!("add {}", words.join(" "))),
@@ -247,6 +314,7 @@ impl Agent {
                 std::fs::create_dir_all(path.join("code")).map_err(failed)?;
                 std::fs::write(path.join("start.aero"), FIRST_WORLD).map_err(failed)?;
                 std::fs::write(path.join("code/lib.rs"), FIRST_CODE).map_err(failed)?;
+                std::fs::write(path.join("AGENTS.md"), FOR_AGENTS).map_err(failed)?;
                 self.game = Some(code::whole(path).map_err(failed)?);
                 Ok(format!("{folder}: start.aero builds the first world, code/lib.rs is the game's Rust. Now: open"))
             }
@@ -324,7 +392,10 @@ impl Agent {
                 Ok(format!("{name}, {} KB{said}", bytes.len().div_ceil(1024)))
             }
             "ship" => crate::ship::ship(self.folder()?, words.first().copied()),
-            _ => self.send("builder", "quit"),
+            _ => {
+                let said = self.send("builder", "quit")?;
+                Ok(self.opened.take().map_or(said.clone(), |ms| format!("{said}. {}", left_open(ms))))
+            }
         }
     }
 
@@ -381,6 +452,9 @@ impl Agent {
         let log = game.join(".aero/output");
         let output = std::fs::File::create(&log).map_err(|e| e.to_string())?;
         let errors = output.try_clone().map_err(|e| e.to_string())?;
+        if let Some(shown) = Shown::of(game) {
+            shown.is_shown();
+        }
         go_on_alone(&mut command);
         let mut child = command.stdin(Stdio::null()).stdout(output).stderr(errors).spawn().map_err(|e| e.to_string())?;
         let started = Instant::now();
