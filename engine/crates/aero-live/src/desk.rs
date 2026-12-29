@@ -239,7 +239,7 @@ impl Desk {
             "try" => diff::attempt(engine, &args),
             "keep" | "restart" => {
                 let fresh = verb == "restart" && args == ["fresh"];
-                let edits: Vec<String> = self.edits.iter().filter(|e| !fresh || e.0 != who).map(|e| e.1.clone()).collect();
+                let edits = shortened(self.edits.iter().filter(|e| !fresh || e.0 != who));
                 let done = engine.start_again(&edits, verb == "keep");
                 if done.is_ok() && fresh {
                     self.edits.retain(|e|e.0!=who);
@@ -260,6 +260,15 @@ impl Desk {
                     .collect();
                 Ok(if lines.is_empty() { "no claims".into() } else { lines.join("\n") })
             }
+            "edits" => Ok(unkept(&self.edits, args.first().map(String::as_str))),
+            "undo" if !args.is_empty() => {
+                engine.bring(command);
+                let done = self.undo_some(engine.world(), who, &args);
+                if done.is_ok() {
+                    engine.edited();
+                }
+                done
+            }
             _ if our_command(verb, &args).is_some() && !engine.commands().iter().any(|c| c.0 == verb) => {
                 return self.run(engine, who, role, &our_command(verb, &args).unwrap_or_default());
             }
@@ -272,7 +281,11 @@ impl Desk {
                 if done.is_ok() {
                     engine.edited();
                     if verb != "undo" {
-                        remember(&mut self.edits, who, command);
+                        self.edits.push((who.into(), command.trim().into()));
+                        if self.edits.len() > MOST_EDITS {
+                            let all = std::mem::take(&mut self.edits);
+                            all.iter().for_each(|e| remember(&mut self.edits, &e.0, &e.1));
+                        }
                     } else if let Some(last) = self.edits.iter().rposition(|e| e.0 == who) {
                         self.edits.remove(last);
                     }
@@ -320,6 +333,67 @@ fn other_word(verb: &str) -> Option<&'static str> {
         "assert" => "expect",
         _ => return None,
     })
+}
+
+impl Desk {
+    /// `undo 5`, `undo all`, `undo of=modeler all`: several at once, also those of somebody who isn't there any more.
+    fn undo_some(&mut self, world: &mut World, who: &str, args: &[String]) -> Result<String> {
+        let (mut of, mut times) = (who.to_string(), 1);
+        for word in args {
+            match (word.strip_prefix("of="), word.parse::<usize>()) {
+                (Some(name), _) => of = name.into(),
+                (_, Ok(n)) if n > 0 => times = n,
+                _ if word == "all" => times = usize::MAX,
+                _ => return Err("write: undo, undo 5, undo all, or undo of=NAME all".into()),
+            }
+        }
+        let mut done = 0;
+        let mut last = String::new();
+        // What was kept stays: only as many as are still unkept.
+        while done < times {
+            let Some(at) = self.edits.iter().rposition(|e| e.0 == of) else { break };
+            match edit::undo(self, world, &of) {
+                Ok(said) => last = said,
+                Err(_) => break,
+            }
+            self.edits.remove(at);
+            done += 1;
+        }
+        match done {
+            0 => Err(format!("{of} has no unkept edits to undo")),
+            1 => Ok(last),
+            _ => Ok(format!("took back {done} edits of {of}")),
+        }
+    }
+}
+
+/// So many are remembered as they were typed. More are shortened: a slider that is dragged makes thousands.
+const MOST_EDITS: usize = 4000;
+
+/// What `keep` writes. Until then all are there, as an `undo` brings back the value before the last.
+fn shortened<'a>(edits: impl Iterator<Item = &'a (String, String)>) -> Vec<String> {
+    let mut out = Vec::new();
+    edits.for_each(|e| remember(&mut out, &e.0, &e.1));
+    out.into_iter().map(|e| e.1).collect()
+}
+
+/// Who changed what since the last `keep`: how many for each, or those of one.
+fn unkept(edits: &[(String, String)], of: Option<&str>) -> String {
+    let mut whole: Vec<(String, String)> = Vec::new();
+    edits.iter().for_each(|e| remember(&mut whole, &e.0, &e.1));
+    if let Some(of) = of {
+        let lines: Vec<String> = whole.iter().filter(|e| e.0 == of).map(|e| e.1.chars().take(160).collect()).collect();
+        return if lines.is_empty() { format!("{of} has no unkept edits") } else { lines.join("\n") };
+    }
+    let mut counts: Vec<(&str, usize, &str)> = Vec::new();
+    for (who, what) in &whole {
+        match counts.iter_mut().find(|c| c.0 == who) {
+            Some(c) => (c.1, c.2) = (c.1 + 1, what),
+            None => counts.push((who, 1, what)),
+        }
+    }
+    let line = |c: &(&str, usize, &str)| format!("{}: {}, last: {}", c.0, c.1, c.2.chars().take(90).collect::<String>());
+    if counts.is_empty() { "all is kept".into() } else { counts.iter().map(line).collect::<Vec<_>>().join("\n") }
 }
 
 fn is_edit(verb: &str) -> bool {

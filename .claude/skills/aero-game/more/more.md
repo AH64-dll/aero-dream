@@ -1,0 +1,3 @@
+# Clips, states, panels, music, rays
+
+More without a script: `blend clips="idle=0 walk=1.6 run=4.5"` plays several clips at once, by speed or by what `follows` names; `states rules="idle; jump clip=jump once; idle>jump walker.grounded=0; jump>idle done"` says which clip follows on which (`fade=0.3` for one way); `panel screen=lift size=1.4,0.9` puts a screen of the `.ui` file on something in the world, and whoever looks at a button there and presses use presses it; `bones_2d bones="arm=0.2,0.6,0.4,0.1"` bends a flat picture with things that hang at it; `music bpm=110` changes songs on the bar and sends the event `beat`. `ray FROM TO` and `ray FROM along X,Y,Z` tell what is hit first, where, and how it faces.

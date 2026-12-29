@@ -119,7 +119,8 @@ Open it once with `aero do . -- \"open window\"` and leave it open. Everything c
 - Models, pictures, game.ui, group files: saving them is enough.
 
 `close` and `open` again only for a new version of the engine. `aero do . -- help` lists all commands.
-The engine's skills aero-live, aero-likeness and aero-game say more.
+Several agents: each adds --who=NAME, and `claim THING` keeps the others off it.
+The engine's skills aero-game, aero-live, aero-likeness and aero-team say more.
 ";
 
 const FIRST_CODE: &str = "\

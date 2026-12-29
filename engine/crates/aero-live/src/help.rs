@@ -3,7 +3,7 @@ use crate::{Engine, Result};
 use aero_world::closest;
 
 /// Name, how to write it, what it does.
-pub const VERBS: [(&str, &str, &str); 22] = [
+pub const VERBS: [(&str, &str, &str); 23] = [
     ("ls", "ls [NAME|COMPONENT|NAME.COMPONENT]..", "what there is, without default values"),
     ("get", "get NAME.COMPONENT.FIELD..", "exact values"),
     ("find", "find WORDS", "search names, components, fields and texts"),
@@ -17,7 +17,8 @@ pub const VERBS: [(&str, &str, &str); 22] = [
     ("build", "build house NAME at X,Z", "a house of pieces that break and fall: size=8,6 floors=2 of=brick|stone|concrete|plaster|wood roof=gable|flat|none windows=0 turn=90. Its door looks along -z. Also: build tower NAME at X,Z, build wall NAME from X,Z to X,Z high=3 doors=1 windows=2, build fence|bridge NAME from .. to ... X,Y,Z where the ground isn't flat. The parts are NAME-*, `del NAME` takes all of them away, and building NAME again replaces it"),
     ("wheels", "wheels CAR [SHAPE]", "gives something with `car` the wheels that one sees"),
     ("rename", "rename OLD NEW", ""),
-    ("undo", "undo", "your last edit"),
+    ("undo", "undo [5|all] [of=NAME]", "your last edit, or several, or those of another agent that aren't kept yet"),
+    ("edits", "edits [NAME]", "who changed what since the last keep"),
     ("keep", "keep", "writes everybody's edits into start.aero, so that they are there next time"),
     ("restart", "restart [fresh]", "the first world again, with the edits so far. fresh discards your own unkept changes"),
     ("try", "try 2s { EDITS }", "on a copy: shows only what they would change"),

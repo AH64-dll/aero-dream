@@ -1,0 +1,36 @@
+---
+name: aero-team
+description: Several agents on one Aero game at the same time, and making 3D models or pictures with Meshy. Use when work is shared between agents (world, code, models, pictures), or when a game needs a model or picture that words can't build.
+---
+# Several agents, one open game
+
+The game runs once. All talk to it, and each sees what the others do at once.
+
+- **Say who you are,** always the same: `aero do GAME --who=modeler -- "..."`, in MCP `who="modeler"`, or set `AERO_WHO`. Then `undo` and `changes` are your own.
+- **Take what you work on:** `claim tower*`, later `unclaim tower*`. `claims` shows who has what. Others can't change it meanwhile.
+- **Look over and take back:** `edits` says who changed what since the last `keep`, `edits modeler` lists it, `undo of=modeler all` takes only that back, without a restart.
+- **One writes `code/lib.rs`, one writes `start.aero`.** The others change the running world. `keep` saves everybody's edits, so say so first.
+- **Time is shared.** Don't use `pace step`, `restart` or `close` while others work. For your own trials use a copy of the folder.
+
+| Role | Does | Hands over |
+|---|---|---|
+| `builder` | places, light, land | names such as `shop-door` |
+| `coder` | `code/lib.rs`, `game.ui` | fields and events that others may set |
+| `modeler` | `.shape` words, `import`, `make model` | `chair.glb`, real size, looks along -Z |
+| `painter` | `make image`, textures, signs, sprites | `poster.png` |
+
+A file saved again under the same name shows at once. So builders put a box there first with the final name: `model shape=chair.glb` is empty until the file comes.
+
+## Models and pictures by Meshy
+```
+make model chair "an old oak chair, plain" pay=yes triangles=6000 high=0.95
+make image poster "a faded circus poster" pay=yes shape=3:4
+make model robot from=robot.png pay=yes high=1.8
+```
+- **They cost credits of the person** (about 30 a model, 4 a picture). Ask before each batch. Only then write `pay=yes`.
+- Both return at once and come into the running game after minutes. Go on with other work. `make` tells how far they are.
+- The best way to a model of a certain look: make an image, look at it, then `from=` that image.
+- Name one thing, its material and style. No scenes, no people in the background.
+- Triangles: 3000 for small props, 8000 for furniture, 25000 for something big that is seen up close.
+- The key comes from `MESHY_API_KEY` in the environment. Never ask for it, print it or write it into a file.
+- First look whether `shape` or `looks` has it already: that is free and takes no time.

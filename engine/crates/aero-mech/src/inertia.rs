@@ -95,8 +95,14 @@ pub(crate) fn carried(one: &mut CharacterController, a: &Around, wish: Vec3, jum
         let wished = to.length();
         let slides = m.slide != 0 && speed > 1.5;
         let pushed = down * (gravity * m.slope) + level(blown) + level(pulls);
-        // Shoes hold whoever stands, up to a point.
-        let stays = wished < 0.1 && speed < 0.6 && !slides && pushed.length() < 5.2 * grip;
+        // Shoes hold whoever stands, up to a point. Wind takes hold high up, so a storm needs less than a slope does.
+        let push = pushed + level(blown) * 0.6;
+        let over = push.length() - 5.2 * grip;
+        let stays = wished < 0.1 && speed < 0.6 && !slides && over < 0.0;
+        if wished < 0.1 && over > 0.0 {
+            // More than they hold makes it stagger along, as legs that only brake would always win.
+            to = push.normalize_or(Vec3::ZERO) * (over * 0.5);
+        }
         if !stays {
             h += pushed * dt;
         }

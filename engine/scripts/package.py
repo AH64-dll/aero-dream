@@ -185,7 +185,9 @@ def main():
     for path in kept("guide"):
         put(ENGINE / path, root / "docs" / path.name)
     put(ENGINE.parent / ".claude/skills/aero-game/SKILL.md", root / "docs/FOR-AGENTS.md")
-    for name in ("aero-live", "aero-likeness"):
+    for path in sorted((ENGINE.parent / ".claude/skills/aero-game/more").glob("*.md")):
+        put(path, root / "docs/more" / path.name)
+    for name in ("aero-live", "aero-likeness", "aero-team"):
         put(ENGINE.parent / f".claude/skills/{name}/SKILL.md", root / f"docs/{name}.md")
     put(ENGINE.parent / "README.md", root / "README.md")
     for path in kept("licenses"):

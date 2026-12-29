@@ -17,7 +17,8 @@ plays it.
 - `build house NAME at X,Z`: a house of pieces that break and fall: size=8,6 floors=2 of=brick|stone|concrete|plaster|wood roof=gable|flat|none windows=0 turn=90. Its door looks along -z. Also: build tower NAME at X,Z, build wall NAME from X,Z to X,Z high=3 doors=1 windows=2, build fence|bridge NAME from .. to ... X,Y,Z where the ground isn't flat. The parts are NAME-*, `del NAME` takes all of them away, and building NAME again replaces it
 - `wheels CAR [SHAPE]`: gives something with `car` the wheels that one sees
 - `rename OLD NEW`
-- `undo`: your last edit
+- `undo [5|all] [of=NAME]`: your last edit, or several, or those of another agent that aren't kept yet
+- `edits [NAME]`: who changed what since the last keep
 - `keep`: writes everybody's edits into start.aero, so that they are there next time
 - `restart [fresh]`: the first world again, with the edits so far. fresh discards your own unkept changes
 - `try 2s { EDITS }`: on a copy: shows only what they would change
@@ -45,7 +46,7 @@ plays it.
 - `replay NAME`: must end the same, or something isn't deterministic
 - `module NAME FILE.so`: tries new code on a copy, then swaps it
 - `log [LINES]`: what scripts wrote
-- `perf`: microseconds per tick, and the worst tick of the last ten seconds
+- `perf [new]`: microseconds per tick, and the worst part of a tick in the last ten seconds. new: tells it, then counts the worst from now on
 - `host [PORT]`: others can join this game from their computers. The entity with 'guests' is copied for each
 - `join [ADDRESS[:PORT]]`: plays in somebody's game. Without an address it looks in this network
 - `players`: who plays together, and how far they are behind

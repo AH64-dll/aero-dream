@@ -6,7 +6,7 @@ a rotation is written in degrees as yaw,pitch,roll: turned to the left, then up,
 
 Written by `aero pages`, from the same words that `help NAME` gives.
 
-[agile](#agile) · [animator](#animator) · [blast](#blast) · [blend](#blend) · [body](#body) · [bones_2d](#bones_2d) · [breakable](#breakable) · [camera](#camera) · [car](#car) · [cloth](#cloth) · [controls](#controls) · [conveyor_2d](#conveyor_2d) · [door](#door) · [ears](#ears) · [earth](#earth) · [effect](#effect) · [eyes](#eyes) · [filled](#filled) · [flat_world](#flat_world) · [goal](#goal) · [group](#group) · [guests](#guests) · [hit_sweep](#hit_sweep) · [joint_2d](#joint_2d) · [joint_link](#joint_link) · [keys](#keys) · [label](#label) · [ladder](#ladder) · [lasting](#lasting) · [lift](#lift) · [light](#light) · [locomotion](#locomotion) · [look](#look) · [loudness](#loudness) · [mark](#mark) · [material](#material) · [member](#member) · [mind](#mind) · [model](#model) · [mover](#mover) · [moving](#moving) · [music](#music) · [nav_door](#nav_door) · [nav_jump](#nav_jump) · [noise](#noise) · [one_way](#one_way) · [panel](#panel) · [place](#place) · [ragdoll](#ragdoll) · [reach](#reach) · [room](#room) · [rope](#rope) · [save](#save) · [screen](#screen) · [seat](#seat) · [sense_tag](#sense_tag) · [sits](#sits) · [sky](#sky) · [smoke](#smoke) · [sound](#sound) · [sound_meta](#sound_meta) · [spring_bone](#spring_bone) · [sprite](#sprite) · [states](#states) · [tempo](#tempo) · [terrain](#terrain) · [tile_map2d](#tile_map2d) · [timeline](#timeline) · [trail](#trail) · [tween](#tween) · [walker](#walker) · [walker_2d](#walker_2d) · [water](#water) · [wheel](#wheel)
+[agile](#agile) · [animator](#animator) · [blast](#blast) · [blend](#blend) · [body](#body) · [bones_2d](#bones_2d) · [breakable](#breakable) · [camera](#camera) · [car](#car) · [cloth](#cloth) · [controls](#controls) · [conveyor_2d](#conveyor_2d) · [door](#door) · [ears](#ears) · [earth](#earth) · [effect](#effect) · [eyes](#eyes) · [filled](#filled) · [flat_world](#flat_world) · [force](#force) · [goal](#goal) · [graphics](#graphics) · [group](#group) · [guests](#guests) · [hit_sweep](#hit_sweep) · [joint_2d](#joint_2d) · [joint_link](#joint_link) · [keys](#keys) · [label](#label) · [ladder](#ladder) · [lasting](#lasting) · [lift](#lift) · [light](#light) · [locomotion](#locomotion) · [look](#look) · [loudness](#loudness) · [mark](#mark) · [material](#material) · [member](#member) · [mind](#mind) · [model](#model) · [momentum](#momentum) · [mover](#mover) · [moving](#moving) · [music](#music) · [nav_door](#nav_door) · [nav_jump](#nav_jump) · [noise](#noise) · [one_way](#one_way) · [panel](#panel) · [place](#place) · [ragdoll](#ragdoll) · [reach](#reach) · [room](#room) · [rope](#rope) · [save](#save) · [screen](#screen) · [seat](#seat) · [sense_tag](#sense_tag) · [sits](#sits) · [sky](#sky) · [smoke](#smoke) · [sound](#sound) · [sound_meta](#sound_meta) · [spring_bone](#spring_bone) · [sprite](#sprite) · [states](#states) · [tempo](#tempo) · [terrain](#terrain) · [tile_map2d](#tile_map2d) · [timeline](#timeline) · [trail](#trail) · [tween](#tween) · [walker](#walker) · [walker_2d](#walker_2d) · [water](#water) · [wheel](#wheel)
 
 ## agile
 
@@ -259,6 +259,12 @@ Sends out particles.
 | `color` | vec3 = 1,1,1 (0 to 10) |  |
 | `on` | u32 = 1 (0 to 1) |  |
 | `burst` | u32 = 0 | Goes up for one burst. |
+| `life` | f32 = 1 (0.02 to 50) | The next ones make a kind of your own out of it, as times what is usual. How long a particle lives. |
+| `speed` | f32 = 1 (0 to 50) |  |
+| `weight` | f32 = 1 (-20 to 20) | How heavy they are: 0 floats, -1 falls up. |
+| `swirl` | f32 = 0 (0 to 100) | How much they swirl. Kinds that don't by themselves begin at 0. |
+| `around` | f32 = 0 (0 to 500) | Metres around the place in which they begin. 0 is as usual. |
+| `pull` | f32 = 0 (-500 to 500) | Pulls them to the place, or below 0 away from it. |
 
 ## eyes
 
@@ -297,6 +303,25 @@ Marks a world as flat (2D XY). Put on entity `"sky"` (or any entity) to activate
 | `enabled` | u32 = 1 (0 to 1) | 1 enables flat 2D simulation. |
 | `gravity` | f32 = 9.81 (-100 to 100) | Gravity magnitude along -Y (m/s^2). |
 
+## force
+
+Power over all that is loose around its place: `body` things, pieces of broken walls, and walkers. Hang it before a camera with `place parent=eye position=0,0,-5`, and switch `on` with a key. `throw` lets go of all at once.
+
+| Field | Kind, usual value and range | |
+|---|---|---|
+| `does` | text = "" | pull, push, hold (a ball of things in the air), orbit, lift, freeze, weight (`way` is the gravity in there), wind (`way` is its speed), break (all that is `breakable`, and its pieces fly along `way`), or mend (broken things fly together again, others go back to where they began). |
+| `on` | u32 = 1 (0 to 1) |  |
+| `reach` | f32 = 8 (0.1 to 1000) | Metres around the place. |
+| `strength` | f32 = 10 (0 to 1000) | Metres per second each second for pull and push, the speed for hold, orbit and lift. For mend 10 takes 2 seconds, 20 one. |
+| `way` | vec3 = 0,0,0 (-500 to 500) | For weight and wind, as its place is turned. |
+| `throw` | vec3 = 0,0,0 (-500 to 500) | Set it to a speed, such as 0,2,-25 for ahead: all that it rules flies off, and `on` becomes 0. Sends `thrown`. |
+| `most` | u32 = 400 (0 to 20000) | How many things at most, the nearest first. |
+| `heaviest` | f32 = 4000 (0 to 1000000) | Kilograms that are too heavy for it. |
+| `takes` | u32 = 0 (0 to 2) | 0 takes all, 1 only pieces of broken things, 2 only whole things. |
+| `walkers` | u32 = 1 (0 to 1) | 0 leaves walkers alone. |
+| `spares` | entity = none | Never moves this one: whoever uses it. |
+| `held` | u32 = 0 | The engine says how many it moves. |
+
 ## goal
 
 Navigation goal steering an entity's `Walker` along a path around others.
@@ -313,6 +338,21 @@ Navigation goal steering an entity's `Walker` along a path around others.
 | `state` | u32 = 0 (0 to 4) | 0 idle, 1 moving, 2 traversing link, 3 arrived, 4 stuck (engine-owned). |
 | `repath` | u32 = 0 (0 to 1) | Set to 1 to force a fresh path query (engine resets to 0). |
 | `jump_speed` | f32 = 5 (0 to 50) | Upward speed written to `Walker.jump` when crossing a jump link. |
+
+## graphics
+
+What the player chose in the game's settings, to get more pictures per second or a better one. Put it on an entity called `graphics` that is `lasting`, and let a menu bind `graphics.graphics.level` and the others. Without it all is drawn.
+
+| Field | Kind, usual value and range | |
+|---|---|---|
+| `level` | u32 = 0 (0 to 4) | 0 chooses by the graphics card, 1 is light for weak ones, 2 is between, 3 is all, and 4 goes by the fields below. |
+| `rays` | u32 = 2 (0 to 2) | 0 draws shadows as maps and light from around as sky, which any card can. 1 traces few rays, 2 all of them. |
+| `shadows` | u32 = 2 (0 to 2) | Without rays: 0 has no shadows, 1 simple ones, 2 soft ones. |
+| `corners` | u32 = 1 (0 to 1) | Without rays: 1 darkens corners. |
+| `blur` | u32 = 1 (0 to 1) | 1 lets fast things smear, as much as `look.motion_blur` says. |
+| `grass` | f32 = 1 (0 to 1) | How much of the grass there is, with any level. |
+| `scale` | f32 = 1 (0.4 to 1) | How much of the picture's width and height is drawn at most, with any level. The rest is worked out. |
+| `rate` | f32 = 0 (0 to 1000) | Pictures per second to aim for by drawing fewer pixels, with any level. 0 takes `look.rate`. |
 
 ## group
 
@@ -545,6 +585,7 @@ The last look of the picture.
 | `sparkle` | f32 = 0 (0 to 4) | Stars on everything that glints. |
 | `flare` | f32 = 0 (0 to 4) | Glow and coloured spots in the lens when the sun is in the picture. |
 | `even` | f32 = 0 (0 to 1) | Shows a dark room and the bright garden through its door at once, as eyes do: 0 is a plain camera, 0.6 much of it. |
+| `dust` | f32 = 1 (0 to 1) | How much dust and smoke breaking things and blasts raise. 0.2 keeps the view free when much breaks. |
 | `rate` | f32 = 60 (0 to 1000) | Pictures per second to aim for. Slow GPUs draw fewer pixels to reach it. 0 always draws all of them. |
 | `pace` | f32 = 1 (0.02 to 4) | Game time against real time, for slow motion and hits that stop. Scripts slow down with it, so they couldn't end a pace of 0: a menu that pauses the game stops its things instead. |
 
@@ -628,6 +669,20 @@ Something to see.
 | `glow` | f32 = 0 (0 to 1000) | Light that it gives off, times its colour. |
 | `profile` | u32 = 0 (0 to 10) | Surface detail independent of tint and emission. 0 ordinary, 1 grass blades (UV.x root 0 to tip 1), 2 meadow, 3 stone, 4 wood, 5 ceramic, 6 water-filled acrylic, 7 thin glass (set material.clear), 8 flowers and leaves that bend in the wind like grass, 9 falling water (UV.x metres to the side, UV.y metres below the edge; tint opacity is how much), 10 a sheet of the moving light that water throws at walls (UV in metres; give it glow and some tint opacity). For 1 and 8, UV.x is 0 where a blade is held and 1 at its free end, and UV.y its length in whole centimetres. |
 | `visible` | u32 = 1 (0 to 1) |  |
+
+## momentum
+
+Gives a `walker` weight: it speeds up downhill, tires uphill, flies off ramps, keeps its speed in jumps, and wind, currents, blasts and slippery ground (`body friction=0.05`) move it. Every number can be turned down to 0 or up.
+
+| Field | Kind, usual value and range | |
+|---|---|---|
+| `grip` | f32 = 1 (0 to 10) | How well shoes hold: less starts and stops later. |
+| `air` | f32 = 0.35 (0 to 2) | How much it steers in the air. |
+| `slope` | f32 = 1 (0 to 5) | How much hills speed it up and slow it down. |
+| `wind` | f32 = 1 (0 to 10) | How much `sky.wind` pushes it, less behind walls. A storm of 30 moves whoever stands. |
+| `water` | f32 = 1 (0 to 5) | How much a current takes it along. |
+| `most` | f32 = 30 (0.5 to 200) | The fastest it gets, in metres per second. |
+| `slide` | u32 = 0 (0 to 1) | 1 slides on its shoes: hardly any friction, and it only leans into curves. A `mover` sets it while crouch is held. |
 
 ## mover
 
