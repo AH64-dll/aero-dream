@@ -218,6 +218,8 @@ pub struct FrameData {
     pub neck: Vec4,
     /// What is shown instead of the whole picture, or 0. See `Renderer::part`.
     pub part: u32,
+    /// How far the ground goes, in metres, or 0 if there is none that ends.
+    pub land_ends: f32,
     /// The pixel that somebody wants to know all about, and where that is written to, or 0.
     pub asked: [i32; 2],
     pub told: u64,

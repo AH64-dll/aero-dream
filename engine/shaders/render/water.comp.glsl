@@ -673,6 +673,7 @@ void shade(Frame f, ivec2 pixel, View view) {
         take *= 1.0 - white;
     }
 
+    water_col = land_ends(f, water_col, way, at);
     // Scene distance fog.
     if (f.fog > 0.0) {
         water_col = fog_over(f, water_col, uv + f.jitter / f.size, way, best_t, dither(uvec2(pixel), f.number));

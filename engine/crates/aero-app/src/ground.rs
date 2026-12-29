@@ -89,13 +89,14 @@ impl Ground {
         solid.terrain = cfg;
         drop(solid);
         let kind = self.terrain.kind();
-        let max_height = self.terrain.max_height();
+        let (max_height, reach) = (self.terrain.max_height(), self.terrain.reach());
         let simple = self.terrain.style_simple();
         let entity = self.terrain.entity;
         self.library.ground(|plan| {
             plan.entity = entity;
             plan.kind = kind;
             plan.max_height = max_height;
+            plan.reach = reach;
             plan.squares = self.terrain.seen().collect();
         });
         let items: Vec<PlantDraw> = self.terrain.plants().map(|p| PlantDraw {

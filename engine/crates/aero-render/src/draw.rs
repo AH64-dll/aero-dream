@@ -755,8 +755,8 @@ impl Renderer {
         self.add_lively(c, kept, scene, part, &sight, neck.map_or(Vec3::ZERO, |n| n.1))?;
         let library = self.library.clone();
         self.letters.use_game_dir(c, library.folder().as_deref())?;
-        let (squares, whose, ground_kind, ground_height) = library.ground(|plan| {
-            Ok::<_, String>((self.grounds.step(c, plan)?, plan.entity, plan.kind, plan.max_height))
+        let (squares, whose, ground_kind, ground_height, reach) = library.ground(|plan| {
+            Ok::<_, String>((self.grounds.step(c, plan)?, plan.entity, plan.kind, plan.max_height, plan.reach))
         })?;
         let has_ground = !squares.is_empty();
         if has_ground {
@@ -1055,6 +1055,7 @@ impl Renderer {
             leaf_time_before: kept.leaf_time.replace(now as f32).unwrap_or(now as f32),
             neck: neck.map_or(Vec4::ZERO, |n| n.0),
             part: self.part,
+            land_ends: if has_ground { reach } else { 0.0 },
             asked: self.asked.map_or([-1; 2], |a| a.0),
             told: self.asked.map_or(0, |a| a.1),
         };

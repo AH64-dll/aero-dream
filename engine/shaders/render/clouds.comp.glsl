@@ -28,7 +28,10 @@ float leans(float g, float c) { return (1.0 - g * g) / (4.0 * PI * pow(1.0 + g *
 
 vec3 above_sea(vec3 p, vec3 eye) { return vec3(p.x + eye.x, length(vec3(p.x, p.y + GROUND, p.z)) - GROUND, p.z + eye.z); }
 
-vec4 clear_at(vec3 way) { return textureLod(sampler2D(textures[push.clear], samplers[SMOOTH_REPEAT]), sky_uv(way), 0.0); }
+vec4 clear_at(vec3 way) {
+    float high = float(textureSize(sampler2D(textures[push.clear], samplers[SMOOTH_REPEAT]), 0).y);
+    return textureLod(sampler2D(textures[push.clear], samplers[SMOOTH_REPEAT]), sky_inside(sky_uv(way), high), 0.0);
+}
 
 void main() {
     Frame f = push.frame;

@@ -41,6 +41,16 @@ vec3 fog_between(Frame f, vec3 light, vec3 from, vec3 way, float far, bool sunny
     return mix(own, light, exp(-fog_sum(f, from.y, from.y + way.y * far, far)));
 }
 
+// Ground ends somewhere, and air hides that: the last part of the way there turns into the sky behind it.
+vec3 land_ends(Frame f, vec3 light, vec3 way, vec3 at) {
+    if (f.land_ends <= 0.0 || f.flat_height > 0.0) return light;
+    float gone = smoothstep(0.5, 0.97, distance(at.xz, f.eye.xz) / f.land_ends);
+    if (gone <= 0.0) return light;
+    // First it takes the colour of the air in front of it, and only at the very end what is behind: clouds don't shine through hills.
+    vec3 air = sky_look(f, normalize(vec3(way.x, min(way.y, 0.03), way.z)), 4.0).rgb;
+    return mix(light, mix(air, sky_look(f, way, 0.0).rgb, smoothstep(0.75, 1.0, gone)), gone);
+}
+
 // Fog in front of what a pixel shows. `uv` is where it is on the steady screen, and the sky is `far` away too.
 vec3 fog_over(Frame f, vec3 light, vec2 uv, vec3 way, float far, float turned) {
     if (f.fog <= 0.0) return light;

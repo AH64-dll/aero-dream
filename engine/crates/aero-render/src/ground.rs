@@ -313,6 +313,8 @@ pub struct GroundPlan {
     pub entity: Entity,
     pub kind: u32,
     pub max_height: f32,
+    /// How far around the eye there is ground, in metres. It ends there, out in the haze.
+    pub reach: f32,
     pub squares: BTreeMap<GroundKey, Arc<GroundMesh>>,
 }
 

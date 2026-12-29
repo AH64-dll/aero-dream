@@ -134,6 +134,7 @@ bool gathered(Frame f, ivec2 pixel, vec3 at, vec3 n, vec3 r, out vec3 from_all, 
     vec2 share = where - vec2(base);
     float wide = f.flat_height > 0.0 ? f.flat_height : distance(at, f.eye), sum = 0.0;
     vec3 lean = vec3(0), normal = vec3(0);
+    bool soft = is_soft(f, pixel);
     for (int i = 0; i < 4; i++) {
         ivec2 step = ivec2(i & 1, i >> 1), p = clamp(base + step, ivec2(0), end - 1);
         vec4 c = texelFetch(textures[f.gathered], p, 0);
@@ -142,6 +143,7 @@ bool gathered(Frame f, ivec2 pixel, vec3 at, vec3 n, vec3 r, out vec3 from_all, 
         vec3 other = texelFetch(textures[f.normal], p * 2, 0).xyz;
         vec2 w2 = mix(1.0 - share, share, vec2(step));
         float w = (w2.x * w2.y + 0.02) * exp(-abs(dot(there.xyz / there.w - at, n)) / (wide * 0.004 + 0.004)) * pow(max(dot(other, n), 0.0), 8.0) + 1e-6;
+        if (soft) w = (w2.x * w2.y + 0.02) * (is_soft(f, p * 2) ? soft_joined(there.xyz / there.w - at, dot(other, n), wide) : 0.0) + 1e-6;
         from_all += c.rgb * w;
         lean += texelFetch(textures[f.gathered_lean], p, 0).xyz * w;
         normal += other * w;
@@ -317,6 +319,7 @@ void main() {
         if (alone) result = part_of(f, pixel, color, n, rough, at, nv, glow, lit, by_sun, lamps, by_all, by_mirror);
     }
     if (alone && depth <= 0.0) result = vec3(f.part == PART_FAR ? 1.0 : 0.0);
+    if (depth > 0.0 && !alone) result = land_ends(f, result, -v, at);
     if (f.fog > 0.0 && !alone) {
         float far = depth > 0.0 ? distance(at, f.eye) : 1e5;
         // Flat pictures have no fog in front of what is empty.

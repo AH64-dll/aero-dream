@@ -568,6 +568,17 @@ Ground ground_near(Frame f, uint first, vec4 a, vec4 b, vec3 p, vec3 normal, vec
         vec3 blade_mean = mix(vec3(0.044, 0.078, 0.017), vec3(0.072, 0.108, 0.024), meadow_n);
         blade_mean = mix(blade_mean, vec3(0.118, 0.096, 0.034), dry_fleck * 0.34);
         g.color = mix(g.color, blade_mean * (0.84 + 0.30 * turf_n), grass_k * 0.78);
+        // Where blades get few, tufts go on, as small as pixels can show. Otherwise a lawn would begin there.
+        float tufts = smoothstep(16.0, 60.0, dist) * smoothstep(3.0, 0.8, wide) * grass_k;
+        if (tufts > 0.0) {
+            float level = clamp(log2(1.0 / (sqrt(length(px) * length(py)) * 2.4)), -1.0, 3.0), whole = floor(level);
+            vec3 big = ground_noise(sp.xz * exp2(whole) + whole * 17.3), less = ground_noise(sp.xz * exp2(whole + 1.0) + (whole + 1.0) * 17.3);
+            vec3 tuft = mix(big, less, level - whole);
+            float deep = smoothstep(0.25, 0.75, tuft.x);
+            g.color *= mix(1.0, 0.86 + 0.26 * deep, tufts);
+            g.color = mix(g.color, g.color * vec3(1.16, 1.02, 0.88), smoothstep(0.62, 0.85, ground_noise(sp.xz * 0.45 + 9.1).x) * tufts * 0.6);
+            bump -= vec3(tuft.y, 0.0, tuft.z) * (0.07 * tufts);
+        }
     }
 
     // Silky wind-swept alpine snow.

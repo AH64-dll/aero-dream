@@ -240,6 +240,7 @@ layout(buffer_reference, scalar) readonly buffer Frame {
     float leaf_time_before;
     vec4 neck;              // where the neck of `own` is drawn, and how high it is at rest
     uint part;              // what is shown instead of the whole picture, or 0. See PART_BRIGHT
+    float land_ends;        // how far the ground goes, or 0 if there is none that ends
     ivec2 asked;            // the pixel that somebody wants to know all about,
     uint64_t told;          // and where that is written to, or 0
 };
@@ -403,6 +404,13 @@ vec3 excite(vec3 c, float eye) { return c / max(1.0 - luminance(c), 1e-3) / eye;
 // Glass that no rays go through: every picture leaves out other pixels of it, so that what is behind it shows.
 bool is_sieve(Frame f, Material m) { return m.clear > 0.5 && f.rays == 0ul; }
 
+// Grass has no surface that neighbours could share: each blade looks another way. What is near in the room gets the same
+// light there. The fourth number of the motion image says who is like that.
+bool is_soft(Frame f, ivec2 pixel) { return texelFetch(textures[f.motion], pixel, 0).w > 0.5; }
+float soft_joined(vec3 apart, float facing, float wide) {
+    return exp(-dot(apart, apart) / ((0.35 + wide * 0.02) * (0.35 + wide * 0.02))) * (0.5 + 0.5 * max(facing, 0.0));
+}
+
 // Different in each pixel and frame, and spread evenly among neighbours.
 float dither(uvec2 pixel, uint frame) {
     vec2 p = vec2(pixel) + 5.588238 * float(frame % 64u);
@@ -421,10 +429,14 @@ vec2 sky_uv(vec3 d) {
     float up = clamp(d.y, -1.0, 1.0);
     return vec2(atan(d.x, -d.z) / (2.0 * PI) + 0.5, 0.5 - 0.5 * sign(up) * sqrt(abs(up)));
 }
+// The map goes on at its sides, but not over its top: what is straight up must not mix with what is straight down.
+vec2 sky_inside(vec2 uv, float high) { return vec2(uv.x, clamp(uv.y, 0.5 / high, 1.0 - 0.5 / high)); }
 // What is seen of the sky in a direction, with clouds. In `a` how much of the sun gets through them.
 // Levels count from an image of 256 pixels all around; 0 is as sharp as it gets.
 vec4 sky_look(Frame f, vec3 way, float level) {
-    return textureLod(sampler2D(textures[f.sky], samplers[SMOOTH_REPEAT]), sky_uv(way), level < 1.0 ? level * 4.0 : level + 3.0);
+    float lod = level < 1.0 ? level * 4.0 : level + 3.0;
+    vec2 size = vec2(textureSize(sampler2D(textures[f.sky], samplers[SMOOTH_REPEAT]), int(ceil(lod))));
+    return textureLod(sampler2D(textures[f.sky], samplers[SMOOTH_REPEAT]), sky_inside(sky_uv(way), size.y), lod);
 }
 // The sun itself, for eyes and mirrors.
 vec3 sun_look(Frame f, vec3 way, float open) {

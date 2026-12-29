@@ -15,6 +15,7 @@ void main() {
         vec3 here = clip.xyz / clip.w;
         float wide = f.flat_height > 0.0 ? f.flat_height : distance(here, f.eye);
         const ivec2 AROUND[8] = ivec2[8](ivec2(-1, -1), ivec2(0, -1), ivec2(1, -1), ivec2(-1, 0), ivec2(1, 0), ivec2(-1, 1), ivec2(0, 1), ivec2(1, 1));
+        bool soft = is_soft(f, small * 2);
         vec3 colors[9], leans[9];
         float same[9];
         colors[8] = came.rgb;
@@ -28,6 +29,8 @@ void main() {
             float gap = abs(dot(there.xyz / there.w - here, n)) / (wide * 0.004 + 0.006);
             float facing = max(dot(texelFetch(textures[f.normal], p * 2, 0).xyz, n), 0.0);
             same[i] = c.a <= 0.0 ? 0.0 : (AROUND[i].x == 0 || AROUND[i].y == 0 ? 0.7 : 0.5) * exp(-gap) * pow(facing, 16.0);
+            if (c.a > 0.0 && is_soft(f, p * 2)) same[i] = max(soft ? 0.0 : same[i], soft_joined(there.xyz / there.w - here, facing, wide) * (soft ? 1.0 : 0.3 * smoothstep(0.3, 0.7, facing)));
+            else if (soft) same[i] = 0.0;
             colors[i] = c.rgb;
             leans[i] = texelFetch(textures[push.lean], p, 0).xyz;
             float l = luminance(c.rgb);

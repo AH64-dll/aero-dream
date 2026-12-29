@@ -21,6 +21,7 @@ void main() {
     vec2 at = ((vec2(pixel) + 0.5) / f.size - motion) * f.size_before * 0.5 - 0.25;
     ivec2 base = ivec2(floor(at));
     vec2 share = at - vec2(base);
+    bool soft = is_soft(f, pixel);
     vec4 old_came = vec4(0), old_lean = vec4(0);
     float sum = 0.0;
     if ((f.flags & FIRST_FRAME) == 0u) {
@@ -28,7 +29,7 @@ void main() {
             ivec2 step = ivec2(i & 1, i >> 1), p = base + step;
             if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, (ivec2(f.size_before) + 1) / 2))) continue;
             vec4 c = texelFetch(textures[push.old_came], p, 0);
-            if (abs(c.a - far) > 0.08 * far) continue;
+            if (abs(c.a - far) > (soft ? 0.25 : 0.08) * far) continue;
             vec2 w2 = mix(1.0 - share, share, vec2(step));
             float w = w2.x * w2.y;
             old_came += c * w;
@@ -47,7 +48,7 @@ void main() {
     vec4 clip = f.inverse_matrix * vec4((vec2(pixel) + 0.5) / f.size * 2.0 - 1.0, 1.0 / far, 1);
     vec3 here = clip.xyz / clip.w;
     float wide = f.flat_height > 0.0 ? f.flat_height : distance(here, f.eye);
-    float radius = max(34.0 / (1.0 + count * 0.35), 5.0) * clamp(f.size.y / 1080.0, 0.7, 2.0) + 1.0;
+    float radius = max(34.0 / (1.0 + count * 0.35), soft ? 12.0 : 5.0) * clamp(f.size.y / 1080.0, 0.7, 2.0) + 1.0;
     float turned = dither(uvec2(small), f.number + 11u);
     float weights = 1.0;
     if (spare_near(f, small) != small) {
@@ -67,6 +68,9 @@ void main() {
         float off = abs(dot(there.xyz / there.w - here, n)) / (wide * 0.006 + 0.01);
         float facing = dot(texelFetch(textures[f.normal], p * 2, 0).xyz, n);
         float w = exp(-off) * smoothstep(0.7, 0.95, facing);
+        // Bits of ground between blades have nobody else to ask.
+        if (is_soft(f, p * 2)) w = max(soft ? 0.0 : w, soft_joined(there.xyz / there.w - here, facing, wide) * (soft ? 1.0 : 0.3 * smoothstep(0.3, 0.7, facing)));
+        else if (soft) w = 0.0;
         sum_came += c * w;
         sum_lean += texelFetch(textures[push.lean], p, 0) * w;
         weights += w;

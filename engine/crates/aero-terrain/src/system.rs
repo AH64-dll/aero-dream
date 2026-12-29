@@ -120,6 +120,8 @@ impl TerrainSystem {
     pub fn version(&self) -> u64 { self.version }
     pub fn kind(&self) -> u32 { self.ground.map_or(0, |g| g.kind) }
     pub fn max_height(&self) -> f32 { self.ground.map_or(32.0, |g| g.height) }
+    /// How far around the eye there is land for sure, in metres. 0 without any.
+    pub fn reach(&self) -> f32 { self.ground.map_or(0.0, |g| g.view_dist.clamp(0.0, 6000.0)) }
     pub fn style_simple(&self) -> bool { self.simple }
 
     pub fn plants(&self) -> impl Iterator<Item = &PlantInstance> + '_ {

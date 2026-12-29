@@ -45,7 +45,8 @@ void main() {
         vec3 ground = vec3(0.16, 0.15, 0.13);
         vec3 sun = to_sun(from, f.sun) * f.sun_above * max(f.sun.y, 0.0);
         vec3 lit = ground / PI * sun + color * ground;
-        color = mix(color, lit, smoothstep(0.0, 0.12, -way.y));
+        // Ground that is far away lies behind so much air that one sees the air.
+        color = mix(color, lit, smoothstep(0.06, 0.55, -way.y));
     }
     imageStore(images[push.to], ivec2(p), vec4(min(color * SKY_SHINE, vec3(6e4)), 1));
 }
