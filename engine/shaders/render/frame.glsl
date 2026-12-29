@@ -248,6 +248,8 @@ layout(buffer_reference, scalar) readonly buffer Frame {
     float land_ends;        // how far the ground goes, or 0 if there is none that ends
     ivec2 asked;            // the pixel that somebody wants to know all about,
     uint64_t told;          // and where that is written to, or 0
+    vec4 high;              // clouds of ice: how much, how torn, and the way that their threads run
+    vec2 high_drift;        // how far the wind has moved them, and which ones they are
 };
 
 // All about one pixel. Matches told.rs.
@@ -436,12 +438,60 @@ vec2 sky_uv(vec3 d) {
 }
 // The map goes on at its sides, but not over its top: what is straight up must not mix with what is straight down.
 vec2 sky_inside(vec2 uv, float high) { return vec2(uv.x, clamp(uv.y, 0.5 / high, 1.0 - 0.5 / high)); }
+// Clouds of ice, thinner than anything that casts a shadow: how much of the sky they hide, and how bright they are. They are
+// drawn anew wherever somebody looks, so they stay sharp where the map of the sky has too few pixels.
+float high_noise(vec2 p) {
+    vec2 low = floor(p), t = p - low;
+    t = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+    uvec2 q = uvec2(ivec2(low));
+    vec4 h;
+    for (int i = 0; i < 4; i++) {
+        uvec2 c = q + uvec2(i & 1, i >> 1);
+        uint n = c.x * 0x27d4eb2du ^ c.y * 0x165667b1u;
+        n = (n ^ (n >> 15)) * 0x85ebca6bu;
+        h[i] = float((n ^ (n >> 13)) & 0xffffu) / 65535.0;
+    }
+    return mix(mix(h.x, h.y, t.x), mix(h.z, h.w, t.x), t.y);
+}
+vec2 high_look(Frame f, vec3 way, int octaves) {
+    // A flat layer that bends down behind the horizon.
+    vec2 p = way.xz / (way.y + 0.07) + f.high_drift;
+    float torn = f.high.y;
+    p = vec2(f.high.z * p.x + f.high.w * p.y, f.high.z * p.y - f.high.w * p.x);
+    // Winds at several heights pull the threads aside.
+    float wide = high_noise(p * vec2(0.55, 0.4) + 3.1), bend = high_noise(p * vec2(0.9, 0.7) + 11.7);
+    vec2 q = p + vec2(1.1, 0.6) * (vec2(wide, bend) - 0.5);
+    vec2 thin = mix(vec2(12.0, 0.9), vec2(2.8, 6.5), torn), at = q * thin;
+    float sum = 0.0, part = 0.5;
+    for (int i = 0; i < octaves; i++) {
+        sum += high_noise(at) * part;
+        // Each octave is turned a little, more where they are torn.
+        at = mat2(1.94, 0.16 + 0.8 * torn, -0.16 - 0.8 * torn, 1.94) * at + 5.3;
+        part *= 0.53;
+    }
+    // What the finer ones would have added on average.
+    sum += 0.5 * (part - 0.5 * pow(0.53, 6.0)) / 0.47;
+    float many = f.high.x, there = sum * 0.72 + wide * 0.32;
+    float hides = smoothstep(0.86 - 0.52 * many, 1.12 - 0.40 * many, there + 0.16 * (sum - 0.5));
+    // Mostly thin enough to see the blue through, and white only where they are thickest.
+    hides = mix(hides, hides * hides, 0.75);
+    hides = mix(hides * 0.8, hides * 0.95, torn) * smoothstep(0.0, 0.16, way.y);
+    return vec2(hides, 0.72 + 0.5 * sum);
+}
+
 // What is seen of the sky in a direction, with clouds. In `a` how much of the sun gets through them.
 // Levels count from an image of 256 pixels all around; 0 is as sharp as it gets.
 vec4 sky_look(Frame f, vec3 way, float level) {
     float lod = level < 1.0 ? level * 4.0 : level + 3.0;
     vec2 size = vec2(textureSize(sampler2D(textures[f.sky], samplers[SMOOTH_REPEAT]), int(ceil(lod))));
-    return textureLod(sampler2D(textures[f.sky], samplers[SMOOTH_REPEAT]), sky_inside(sky_uv(way), size.y), lod);
+    vec4 seen = textureLod(sampler2D(textures[f.sky], samplers[SMOOTH_REPEAT]), sky_inside(sky_uv(way), size.y), lod);
+    if (f.high.x > 0.0 && level < 3.0 && way.y > 0.0) {
+        vec2 ice = high_look(f, way, level < 0.3 ? 6 : 3);
+        // Sunlight goes through them, most of it straight on. Lower clouds are in front.
+        vec3 white = mix(f.sun_above, vec3(luminance(f.sun_above)) * vec3(0.97, 1.0, 1.04), 0.8) * (0.13 * ice.y * (1.0 + 1.5 * pow(max(dot(way, f.sun), 0.0), 12.0)) * smoothstep(-0.12, 0.1, f.day_sun.y));
+        seen.rgb = mix(seen.rgb, white, ice.x * seen.a * smoothstep(3.0, 1.0, level));
+    }
+    return seen;
 }
 // The sun itself, for eyes and mirrors. The moon is in night.glsl.
 vec3 sun_look(Frame f, vec3 way, float open) {

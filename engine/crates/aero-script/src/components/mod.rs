@@ -382,6 +382,12 @@ component! {
         shade: f32 = 0.3, 0.0..=1.0;
         /// 0 is a layer of flat ones, 1 is single ones that grow to towers with much blue between them.
         towers: f32 = 0.0, 0.0..=1.0;
+        /// Thin white clouds of ice, far above the others. 0 is none, 0.5 a fine summer day, 1 nearly all of the sky.
+        high: f32 = 0.0, 0.0..=1.0;
+        /// 0 draws them out to long threads, 1 leaves small torn patches.
+        high_torn: f32 = 0.3, 0.0..=1.0;
+        /// Degrees that the threads are turned. 0 lets them run from north to south.
+        high_way: f32 = 0.0, -360.0..=360.0;
         /// Every number puts the clouds elsewhere.
         seed: u32 = 0;
         /// Colours the air, not the clouds and hardly the light in the shade: 0.3,0.6,1.5 is the deep blue of postcards.

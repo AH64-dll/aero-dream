@@ -228,6 +228,10 @@ pub struct FrameData {
     /// The pixel that somebody wants to know all about, and where that is written to, or 0.
     pub asked: [i32; 2],
     pub told: u64,
+    /// Clouds of ice: how much, how torn, and the way that their threads run.
+    pub high: Vec4,
+    /// How far the wind has moved them, and which ones they are.
+    pub high_drift: Vec2,
 }
 
 /// Images that rays filled, by their numbers.

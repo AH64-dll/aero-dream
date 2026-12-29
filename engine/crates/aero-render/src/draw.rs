@@ -1062,6 +1062,8 @@ impl Renderer {
             land_ends: if has_ground { reach } else { 0.0 },
             asked: self.asked.map_or([-1; 2], |a| a.0),
             told: self.asked.map_or(0, |a| a.1),
+            high: Vec4::new(sky.high, sky.high_torn, aero_math::cos(sky.high_way.to_radians()), aero_math::sin(sky.high_way.to_radians())),
+            high_drift: Vec2::new(sky.wind.x, sky.wind.z) * (now as f32 * 0.003) + Vec2::new(17.3, -9.1) * (sky.seed % 1000) as f32,
         };
         let frame = c.data(&[frame])?;
         self.frame = frame;
