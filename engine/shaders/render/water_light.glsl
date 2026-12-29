@@ -1,14 +1,14 @@
 // Sunlight that waves throw up at walls and ceilings, where it runs about as a net of bright lines. Needs frame.glsl and water.glsl.
 // Whether anything is in its way is asked with two rays where there are any, and only where such light can be at all.
+// Weak cards leave it out (LEAN), as only having it in the shader costs them a millisecond: a sheet with profile 10 shows such light on a wall there for next to nothing.
 
 // How much of the sun's light gets to `at` over water, on a surface that faces `n`.
 float water_light(Frame f, vec3 at, vec3 n, uvec2 pixel) {
     // As if there were a second sun below, seen in the water.
     vec3 below = vec3(f.sun.x, -f.sun.y, f.sun.z);
     float faces = dot(n, below), sum = 0.0;
-    // From afar nobody sees the net, and things that face up only get it from the side. Cards that save rays stop nearer.
-    bool spares = (f.flags & SPARE) != 0u;
-    float seen = 1.0 - smoothstep(spares ? 9.0 : 18.0, spares ? 14.0 : 26.0, distance(at, f.eye));
+    // From afar nobody sees the net, and things that face up only get it from the side.
+    float seen = 1.0 - smoothstep(18.0, 26.0, distance(at, f.eye));
     if (faces < 0.04 || seen <= 0.0) return 0.0;
     for (uint i = 0u; i < f.water_count; i++) {
         Water w = Waters(f.waters).at[i];
@@ -22,9 +22,7 @@ float water_light(Frame f, vec3 at, vec3 n, uvec2 pixel) {
         vec3 leaves = vec3(from.x, there.x + 0.03, from.y);
 #ifdef RAYS
         bool is_hidden = false;
-        // Cards that save rays believe that the sun shines on the water there.
-        int rays = spares ? 1 : 2;
-        for (int j = 0; j < rays && !is_hidden; j++) {
+        for (int j = 0; j < 2 && !is_hidden; j++) {
             vec3 way = j == 0 ? below : f.sun;
             rayQueryEXT ray;
             rayQueryInitializeEXT(ray, accelerationStructureEXT(f.rays), gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullNoOpaqueEXT, 1u,

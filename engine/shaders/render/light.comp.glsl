@@ -194,7 +194,9 @@ vec3 part_of(Frame f, ivec2 pixel, vec4 color, vec3 n, float rough, vec3 at, flo
     }
 }
 
+#ifndef LEAN
 #include "render/water_light.glsl"
+#endif
 
 void main() {
     Frame f = push.frame;
@@ -249,7 +251,9 @@ void main() {
             by_sun = lit * (is_rich ? surface_rich(n, v, f.sun, matt, shine, rough, rich) : surface(n, v, f.sun, matt, shine, rough)) * f.sun_color * (smoothstep(-0.05, 0.02, f.sun.y) * clouded);
             lit *= clouded;
         }
-        if (f.water_count > 0u && f.sun.y > 0.1) by_sun += matt * f.sun_color * (water_light(f, at, n, uvec2(pixel)) / PI);
+#ifndef LEAN
+        if (f.water_count > 0u && f.sun.y > 0.1 && !rich.is_leaf) by_sun += matt * f.sun_color * (water_light(f, at, n, uvec2(pixel)) / PI);
+#endif
         uvec2 near = lamps_near(f, at);
         for (uint i = 0u; i < near.y; i++) {
             vec3 l;

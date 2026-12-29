@@ -238,7 +238,7 @@ void main() {
             open *= 0.95-0.17*smoothstep(0.03,0.52,-furrow);
             // Where a gust bends the blades one sees their bright sides.
             float speed = min(length(f.wind.xz), 20.0);
-            if (speed > 0.05) color.rgb *= mix(1.0, mix(0.52, grassBlade ? 1.55 : 2.35, gust_at(position.xz, f.wind.xz / speed, speed, f.leaf_time)), wind_force(speed));
+            if (speed > 0.05) color.rgb *= mix(1.0, mix(0.42, grassBlade ? 1.55 : 2.6, gust_at(position.xz, f.wind.xz / speed, speed, f.leaf_time)), wind_force(speed));
         } else {
             bool rock = detailType == 3u;
             bool wood = detailType == 4u;

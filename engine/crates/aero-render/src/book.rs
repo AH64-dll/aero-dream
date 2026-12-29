@@ -34,6 +34,8 @@ pub struct Book {
     folder: PathBuf,
     pipelines: BTreeMap<&'static str, Made>,
     has_rays: bool,
+    /// A weak card, which leaves out light that few would miss.
+    is_lean: bool,
     drawings: BTreeMap<&'static str, Drawing>,
     looked: Instant,
     newest: Option<SystemTime>,
@@ -92,6 +94,7 @@ impl Book {
             pipelines: BTreeMap::new(),
             drawings: BTreeMap::new(),
             has_rays: gpu.has_ray_query,
+            is_lean: !gpu.is_fast,
             looked: Instant::now(),
             newest: newest(folder),
             looking: None,
@@ -124,8 +127,15 @@ impl Book {
             }
             std::fs::read_to_string(self.folder.join(file)).map_err(|e| format!("{file}: {e}"))
         };
-        let defines: &[(&str, &str)] = if rays { &[("RAYS", "1")] } else { &[] };
-        let options = aero_shader::Options { defines, ..Default::default() };
+        let mut defines = Vec::new();
+        if rays {
+            defines.push(("RAYS", "1"));
+        }
+        // Only where it matters, as all others came along compiled in finished games.
+        if self.is_lean && name == "render/light.comp" {
+            defines.push(("LEAN", "1"));
+        }
+        let options = aero_shader::Options { defines: &defines, ..Default::default() };
         aero_shader::compile_kept(&source, name, stage(name)?.0, &options, &include)
     }
 
