@@ -88,6 +88,10 @@ pub(crate) struct Playback {
     limbs: Figures,
     builds: crate::anim_rig::AllLimbs,
     last_tick: Option<u64>,
+    /// Whose movements somebody measures.
+    motions: crate::motion_report::Motions,
+    /// Seconds of the last tick.
+    dt: f32,
     results: Vec<JobOut>,
 }
 
@@ -179,6 +183,8 @@ impl Playback {
             saved_springs: BTreeMap::new(),
             lod_cache: BTreeMap::new(),
             last_tick: None,
+            motions: Default::default(),
+            dt: 1.0 / 60.0,
             results: Vec::new(),
         }
     }
@@ -376,7 +382,11 @@ impl System for Playback {
     fn name(&self) -> &'static str { "animation" }
 
     fn commands(&self) -> &'static [(&'static str, &'static str)] {
-        &[("shape", crate::models::SHAPE_HELP), ("looks", crate::models::LOOKS_HELP)]
+        &[
+            ("shape", crate::models::SHAPE_HELP),
+            ("looks", crate::models::LOOKS_HELP),
+            ("motion", "motion NAME start|stop - watches how somebody moves from now on. After some steps, motion NAME gives JSON: how much each foot slides while it stands, and the tick and joint of the largest jump, knee turn and drop of the hips, with notes on what looks wrong"),
+        ]
     }
 
     fn troubles(&mut self, world: &World) -> Vec<String> {
@@ -410,7 +420,10 @@ impl System for Playback {
         wrong
     }
 
-    fn command(&mut self, _: &World, verb: &str, args: &[String], pool: &Pool) -> Option<Result<Said, String>> {
+    fn command(&mut self, world: &World, verb: &str, args: &[String], pool: &Pool) -> Option<Result<Said, String>> {
+        if verb == "motion" {
+            return Some(self.motions.command(world, args, self.dt).map(Said::Words));
+        }
         self.library.poll();
         if verb == "looks" {
             return Some(Ok(Said::Words(crate::models::looks())));
@@ -474,6 +487,10 @@ impl System for Playback {
             }
         }
         self.eval_and_commit(world, around, dt, follows, jobs);
+        self.dt = dt;
+        for e in self.motions.watched(world) {
+            self.note_motion(world, e);
+        }
         self.tell_limbs(world, dt);
         let felt: Vec<u32> = rows::<Locomotion>(world).0.iter().zip(rows::<Locomotion>(world).1).filter(|l| l.1.jolt != Vec3::ZERO).map(|l| *l.0).collect();
         for e in felt.into_iter().filter_map(|i| world.entity(i)).collect::<Vec<_>>() {
@@ -501,6 +518,18 @@ fn gust(wind: Vec3, at: Vec3, seconds: f32) -> Vec3 {
     let of = |fast: f32, wide: f32| aero_math::sin(seconds * fast + (at.x + at.z * 0.7) * wide);
     let aside = wind.cross(Vec3::Y) * (of(1.9, 0.6) * 0.22 + of(4.3, 1.7) * 0.10);
     wind * (0.85 + of(1.1, 0.35) * 0.30 + of(3.1, 0.9) * 0.22) + aside
+}
+
+impl Playback {
+    fn note_motion(&mut self, world: &World, e: Entity) {
+        let Some(shape) = row_of::<Model>(world, e.index).map(|m| m.shape) else { return };
+        let (Some((_, rig, _)), Some(moved), Some(body)) = (self.rig_by_text.get(&shape), self.library.pose_of(e), aero_render::whereabouts(world, e)) else { return };
+        if !(rig.is_humanoid || rig.quad.is_some()) {
+            return;
+        }
+        let stands = self.figures.get(&e.index).filter(|f| f.0 == e.generation).map(|f| f.2.planted());
+        self.motions.note(world.tick, e, &body, &rig.skeleton, &moved, stands);
+    }
 }
 
 /// How far a walk is, seconds in the air and since landing, of one figure after this tick.

@@ -101,11 +101,6 @@ void main() {
 #else
     seen = tint * tint * sky_look(f, way, 0.0).rgb * f.sky_light;
 #endif
-    // Filter reflected caustic spikes through the blue acrylic of the tunnel.
-    if (acrylic) {
-        float energy=max(0.0,luminance(seen));
-        seen *= (1.0 + 0.20*energy)/(1.0+0.46*energy);
-    }
     // One path stands for many, so a spark on it isn't believed as a whole.
     seen *= min(1.0, 12.0 / (eye_now(f) * luminance(seen) + 1e-6));
     if (f.flat_height <= 0.0) seen *= exp(-fog_sum(f, f.eye.y, at.y, far));

@@ -353,12 +353,14 @@ impl Scene {
             }
         }
         let a = (self.sky.hour - 6.0) / 12.0 * std::f32::consts::PI;
-        let way = Vec3::new(cos(a), sin(a) * 0.92, 0.38).normalize();
+        let turn = Quat::from_axis_angle(Vec3::Y, self.sky.turn);
+        let day = Vec3::new(cos(a), sin(a) * 0.92, 0.38).normalize();
+        let way = turn * day;
         if way.y > -0.06 {
             return Sun { way, color: ABOVE * air_leaves(way.y), above: ABOVE, size: 0.012 };
         }
         // The moon stands across from the sun.
-        let way = Vec3::new(-way.x, (-way.y).max(0.25), 0.45).normalize();
+        let way = turn * Vec3::new(-day.x, (-day.y).max(0.25), 0.45).normalize();
         let color = Vec3::new(0.55, 0.7, 1.0) * 0.12;
         Sun { way, color, above: color, size: 0.012 }
     }

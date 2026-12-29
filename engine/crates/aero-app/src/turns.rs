@@ -11,11 +11,22 @@ pub(crate) struct Turns {
     /// The worst turn of the ten seconds before, and the one since then.
     worst: [Parts; 2],
     since: Instant,
+    /// Milliseconds from reading keys and mouse until the picture that shows it is handed to the screen: a mean of the
+    /// last ones, and the worst of the ten seconds before and since then.
+    answer: [f32; 3],
 }
 
 impl Turns {
     pub fn new() -> Self {
-        Self { mark: Instant::now(), now: Vec::new(), worst: Default::default(), since: Instant::now() }
+        Self { mark: Instant::now(), now: Vec::new(), worst: Default::default(), since: Instant::now(), answer: [0.0; 3] }
+    }
+
+    /// Somebody pressed or moved something at that moment, and the picture that knows of it is on its way.
+    pub fn answered(&mut self, since: Instant) {
+        let time = since.elapsed().as_secs_f32() * 1e3;
+        let mean = &mut self.answer[0];
+        *mean = if *mean == 0.0 { time } else { *mean + (time - *mean) * 0.1 };
+        self.answer[2] = self.answer[2].max(time);
     }
 
     /// The time since the last call went into this. `waited` milliseconds of it were spent asleep.
@@ -33,6 +44,7 @@ impl Turns {
         if self.since.elapsed().as_secs_f32() > SPAN {
             self.worst.swap(0, 1);
             self.worst[1].clear();
+            self.answer = [self.answer[0], self.answer[2], 0.0];
             self.since = Instant::now();
         }
         if counts && sum(&self.now) > sum(&self.worst[1]) {
@@ -48,7 +60,13 @@ impl Turns {
         let mut parts: Parts = worst.iter().filter(|p| p.1 >= 0.1).copied().collect();
         parts.sort_by(|a, b| b.1.total_cmp(&a.1));
         let parts: Vec<String> = parts.iter().map(|p| format!("{} {:.1}", p.0, p.1)).collect();
-        if parts.is_empty() { String::new() } else { format!("\nworst turn in 10 s {:.1} ms: {}", sum(worst), parts.join(", ")) }
+        let mut out = if parts.is_empty() { String::new() } else { format!("\nworst turn in 10 s {:.1} ms: {}", sum(worst), parts.join(", ")) };
+        let [mean, old, new] = self.answer;
+        if old.max(new) > 0.0 {
+            // What the graphics card and the screen take comes on top, and only the card's part is known.
+            out += &format!("\nfrom keys and mouse to the picture handed over {mean:.1} ms, worst {:.1}", old.max(new));
+        }
+        out
     }
 }
 

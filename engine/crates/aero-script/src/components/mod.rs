@@ -402,6 +402,8 @@ component! {
         wet: f32 = 0.0, 0.0..=1.0;
         white: f32 = 0.0, 0.0..=1.0;
         gravity: f32 = 9.81, -100.0..=100.0;
+        /// Turns the way of the sun and the moon, in radians: where shadows fall at a given hour. 0 has noon at +Z.
+        turn: f32 = 0.0, -6.2832..=6.2832;
     }
 
     /// Something on the surfaces around it: soot, a crack, paint, a puddle or a picture. It lies on floors, walls and

@@ -19,7 +19,7 @@ Keep hand-authored entities outside the marked area of `start.aero`. Place manua
 
 ## Control the geometry
 
-This example shows six recipe types. Each name is a stable, lowercase entity ID. Models are Y-up, with their origin at `position`. The horizontal plane is XZ. The optional `yaw` is in degrees. Use a six-digit sRGB colour and a roughness from 0 to 1. A project seed combines with each ID, so changing one flower bed leaves neighbouring beds untouched.
+This example shows six recipe types. The table lists all of them. Each name is a stable, lowercase entity ID. Models are Y-up, with their origin at `position`. The horizontal plane is XZ. The optional `yaw` is in degrees. Use a six-digit sRGB colour and a roughness from 0 to 1. A project seed combines with each ID, so changing one flower bed leaves neighbouring beds untouched.
 
 ```json
 {
@@ -43,6 +43,10 @@ This example shows six recipe types. Each name is a stable, lowercase entity ID.
 | profile | Ordered pairs of height and radius, number of sides | A sequence moving up forms the outside. Reverse the direction for the inside. |
 | sweep | Path points, sides, one radius or a radius per point | Avoid coincident points and abrupt reversals. |
 | scatter | Width and depth in `area`, count, height, flower palette and four corner heights | Heights interpolate from the two low-Z corners to the two high-Z corners, X increasing within each pair. Ground on a complex surface needs smaller patches. |
+| slab | `outline` as [x, z] corners, height, `bevel` and a `side` colour | Terraces, floors, paths and plinths of any shape. The outline must not cross itself. |
+| building | `outline`, wall height, thickness, `openings`, floor, `roof` none, flat or gable with `pitch` and `eaves`, inside and trim colours | Real walls with rooms behind the openings. A gable needs a rectangle. |
+| model | `model`: a file in the game or shape words, scale, `look` | Its size is only known in the running game, so check it there with `places`. |
+| spread | `models`, `area`, count, spacing, scale range, `max_slope_deg`, `height_range`, `keep_off` | Trees, rocks and props that stand apart. The plan says how many of the wanted ones found a place. |
 | wall | Path of local XYZ points, width, block length, rise per course, courses, cap height, variation, mortar colour and a palette in `colors` | Use at least two points with different horizontal positions. Set `cap` to 0 for no cap. Split sharp corners into separate walls. The first point is at the foot of the wall. |
 
 For example, this wall follows the elevation of a garden path. Add the object to the recipe's `objects` array.
@@ -56,6 +60,40 @@ For example, this wall follows the elevation of a garden path. Add the object to
 Set `surface` to `standard`, `meadow`, `stone`, `timber` or `ceramic` on any recipe. Walls default to stone. Other recipes default to standard. Changing just the surface updates the generated entity and reuses its mesh. Stone, timber and ceramic grain follows the object's local axes as it moves or turns.
 
 For large scenes split structures by use. A wall, its glazing, the planted terraces and the light fixtures can have their own material and be regenerated independently.
+
+## Put things where they belong
+
+Each of these works on every recipe.
+
+- `solid: true` makes it something to walk on and bump into. Generated objects use every triangle, so stairs, openings and roofs work as they look.
+- `on` puts it on what is below its position: a height in metres, the ID of a generated object that comes earlier, or `"land"` for the terrain of the running game, which needs `--live-checks`. The height in `position` then counts from there, so `-0.1` sinks it in a little.
+- `repeat` makes copies that share one mesh: `{"row":[5,2],"step":[1.5,2]}`, `{"ring":8,"radius":3,"faces":"in"}` or `{"along":[[0,0],[6,0],[6,8]],"every":2}`. The first keeps the ID and the others are called `ID-2`, `ID-3` and so on. Offsets turn with the `yaw` of the object.
+
+```json
+{
+  "version": 1,
+  "objects": [
+    {"id":"terrace","kind":"slab","outline":[[-6,-5],[6,-5],[6,4],[2,6],[-6,6]],"height":0.3,"bevel":0.03,"surface":"stone","solid":true},
+    {"id":"house","kind":"building","position":[-1,0,-1],"on":"terrace","outline":[[-3,-2.5],[3,-2.5],[3,2.5],[-3,2.5]],
+     "height":2.8,"roof":"gable","color":"efe6d2","solid":true,"openings":[
+       {"side":2,"at":3,"width":1,"height":2.1},
+       {"side":2,"at":1.2,"width":1.1,"height":1.2,"sill":0.9},
+       {"side":1,"at":2.5,"width":1.6,"height":1.2,"sill":0.9}]},
+    {"id":"lamp","kind":"profile","position":[-5.5,0,5.5],"on":"terrace","rings":[[0,0],[0,0.08],[0.7,0.05],[0.75,0.12],[0.9,0.12],[0.9,0]],"repeat":{"row":[4,1],"step":[2.4,0]}},
+    {"id":"wood","kind":"spread","models":["plant_oak","plant_birch"],"position":[0,0,-30],"area":[60,40],"count":60,"spacing":3,"keep_off":["terrace",[8,-20,5]]}
+  ]
+}
+```
+
+A side of an outline runs from its corner to the next one, starting at 0. An opening's `at` is the metres from that first corner to its middle. Without a `sill` it is a door. With one it is a window and gets a pane, unless `pane` is false. An entry of `keep_off` is an ID or a circle as [x, z, radius].
+
+After publishing, let the game look for mistakes, among them those in what was placed by hand:
+
+```powershell
+aero do garden -- "open; step 2t; places; close"
+```
+
+`places` lists what floats, hangs over an edge, has sunk in or is inside of something else. Each finding says by how much, what is below, and which `set` command puts it right. Things held by a wall or a ceiling count as held. `places house*` looks at some, and `places all` also lists those that are fine. It looks at what is seen, so nothing needs a body. Overlaps can be intended, so read them before moving anything.
 
 ## Choose the surface deliberately
 
@@ -71,7 +109,7 @@ Set `model.profile` independently of glow and tint. Ordinary models use 0. This 
 | 6 | Water-filled acrylic with a refractive index of 1.335 |
 | 7 | Thin architectural glazing that passes straight rays |
 
-Profiles 3â€“5 use metre-scale coordinates and material repeat. For 6 and 7 give the material a nonzero `clear` and an appropriate roughness. The fallback renderer approximates refraction. Keep a separate baseline for that rendering path.
+Profiles 3 to 5 use metre-scale coordinates and material repeat. For 6 and 7 give the material a nonzero `clear` and an appropriate roughness. The fallback renderer approximates refraction. Keep a separate baseline for that rendering path.
 
 ## Set material scale and texture maps
 
@@ -151,6 +189,25 @@ aero preview garden 116 840x840 --json
 
 Each review has a unique folder below `.aero/reviews`. A review can run alongside a normal interactive player. Concurrent launches on one project are serialized by a lock. Retry if another review is busy. For an unsaved interactive edit use `shot 720x720 json=true` in that player.
 
+## Find out why a pixel looks as it does
+
+```powershell
+aero review garden arrival --part=sun,lamps,around,mirror
+aero review garden arrival --explain=420,310
+```
+
+`--part` takes pictures of one part each: `bright`, `color`, `normal`, `rough`, `metal`, `far`, `open`, `shadow`, `through`, `light`, `sun`, `lamps`, `around`, `mirror` or `glow`. `--explain` gives JSON about one pixel: what is there, its material, how much light each source brings, what water or glass in front of it takes, and the exposure. Look at the part that is wrong before changing the light. In a running game use `shot part=sun` and `explain 420,310`.
+
+Exposure follows the picture as eyes do, so something bright that comes into view makes the rest darker. Set `camera.metered=0` to hold it and choose the brightness with `camera.exposure`. `camera.adapt` is how fast it follows. `sky.turn` turns the sun around the scene without changing the hour.
+
+## Measure how somebody moves
+
+```powershell
+aero do garden -- "open; motion guard start; step 5s; motion guard; close"
+```
+
+The JSON has how much each foot slides while it stands, and the tick and the joint of the largest jump, knee turn and drop of the hips. Then look at that tick with `shot`. The notes say what is likely wrong, and also when too little was seen to tell.
+
 ## Iterate on one paused frame
 
 Run `aero studio garden --size=512x512`. Wait for the JSON readiness line, then send one request per line. Keep the process open for more changes.
@@ -187,7 +244,7 @@ aero compare original.mp4 movie.mp4 comparison --cuts=4.5,9,13.5
 
 An MP4 goes straight to FFmpeg with no audio. Supply an even width and height and set `AERO_FFMPEG` if needed. PNG is the default format. Set `AERO_CAPTURE_DIR` to a writable absolute folder on a suitable drive. Every take has a manifest. To stop early, create a file named `cancel` in the take. Check `status` and `written` before using a take. An interrupted MP4 may have no playable movie.
 
-The optional comparison tool needs NumPy, OpenCV, FFmpeg and FFprobe. Use clips up to 90 seconds and a new destination directory. The source is on the left. It compares at presentation times, checks for cuts around supplied times, and writes a contact sheet, a silent paired video, a CSV and a JSON report with links to frame pairs. `--lagoon` enables the four-scene timings and the two specific colour masks for Lagoon. Visually check every missed or ambiguous detection. Those masks are unsuitable for other scenes.
+The optional comparison tool needs NumPy, OpenCV, FFmpeg and FFprobe. Use clips up to 90 seconds and a new destination directory. The source is on the left. It compares at presentation times, checks for cuts around supplied times, and writes a contact sheet, a silent paired video, a CSV and a JSON report with links to frame pairs. The report also says for each ninth of the picture how much brighter, redder and yellower the render is, in CIELAB units, and how much fine detail it has against the reference, where 1 is the same.
 
 ## Measure frame times
 

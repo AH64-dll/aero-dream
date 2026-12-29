@@ -185,8 +185,10 @@ impl Running {
             }
             let seconds = last.elapsed().as_secs_f32();
             last = Instant::now();
+            let mut is_pressed = false;
             if let Some(window) = &mut self.show.window {
                 window.poll(&mut events);
+                is_pressed = !events.is_empty();
                 if window.closed() {
                     break;
                 }
@@ -266,6 +268,9 @@ impl Running {
                 self.show.paint_ui(&self.ui);
                 self.game.seen = self.show.draw(&self.game.world, part, seconds, self.game.is_played(), false)?;
                 turns.part("picture", self.show.waited);
+                if is_pressed {
+                    turns.answered(last);
+                }
                 self.game.pictures = self.show.costs() + &turns.words();
                 if let Some(bench) = &mut self.benchmark {
                     if bench.frame(&self.show, self.game.world.tick as u64, &self.folder)? {break;}

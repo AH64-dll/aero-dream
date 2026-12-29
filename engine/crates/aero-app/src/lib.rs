@@ -32,6 +32,7 @@ mod states;
 mod turns;
 mod tween;
 mod view;
+mod motion_report;
 mod pixels;
 mod places;
 mod sound;
