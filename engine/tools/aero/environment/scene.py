@@ -87,21 +87,22 @@ def unique(items):
     return out
 
 
-def survey(root, rays, points):
+def ask_game(root, options, lines, option):
+    """One answer of a private run of the game. The question goes into a file, since a command line has no room for thousands."""
     cli = os.environ.get("AERO_SURVEY_CLI")
     if not cli:
         raise ValueError("use aero environment GAME --live-checks for runtime targets")
-    cmd = [cli, "survey", str(root)]
-    if rays:
-        cmd.append(f"--rays={rays[0]},{rays[1]}")
-    # In a file, since a command line has no room for thousands.
     with tempfile.TemporaryDirectory() as folder:
-        file = Path(folder) / "points.txt"
-        file.write_text("".join(f"{x},{z}\n" for x, z in points))
-        result = subprocess.run(cmd + [f"--points={file}"], capture_output=True, encoding="utf-8", errors="replace")
+        file = Path(folder) / "asked.txt"
+        file.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+        result = subprocess.run([cli, "survey", str(root), *options, f"--{option}={file}"], capture_output=True, encoding="utf-8", errors="replace")
     if result.returncode:
         raise ValueError("survey failed: " + result.stderr.strip())
-    row = json.loads(result.stdout)
+    return json.loads(result.stdout)
+
+
+def survey(root, rays, points):
+    row = ask_game(root, [f"--rays={rays[0]},{rays[1]}"] if rays else [], [f"{x},{z}" for x, z in points], "points")
     if row["tick"] != 1 or len(row["samples"]) != len(points):
         raise ValueError("survey returned an unexpected tick or count")
     return row["samples"]
@@ -111,6 +112,39 @@ class Ground:
     """What objects can be put on: a height, an object that comes earlier, or the land of the running game."""
     def __init__(self, root, meshes, is_live):
         self.root, self.meshes, self.is_live = root, meshes, is_live
+        self.sizes = {}
+
+    def learn(self, objects):
+        """Asks the game once how large all the models are that it alone knows."""
+        names = set()
+        for o in objects:
+            if isinstance(o, dict) and o.get("kind") in ("model", "spread"):
+                some = o.get("models", []) if o["kind"] == "spread" else [o.get("model")]
+                names.update(n for n in (some if isinstance(some, list) else []) if isinstance(n, str))
+        names = sorted(game_model(self.root, n) for n in names)
+        if names and self.is_live:
+            for row in ask_game(self.root, [], names, "sizes")["sizes"]:
+                self.sizes[row["model"]] = row["min_m"], row["max_m"]
+
+    def foot(self, model):
+        """How far below its origin a model stands. Some have it at the foot, with roots below, and some in the middle."""
+        if model not in self.sizes:
+            raise ValueError("on needs --live-checks here, since only the running game knows how large models are")
+        low, high = self.sizes[model]
+        return 0 if -low[1] < .12*(high[1]-low[1]) else -low[1]
+
+    def box(self, spots):
+        """Around models at (position, yaw, model, scale), or nothing where the game wasn't asked."""
+        if any(s[2] not in self.sizes for s in spots):
+            return None, None
+        ends = []
+        for pos, yaw, model, size in spots:
+            low, high = self.sizes[model]
+            for k in range(8):
+                corner = [(high if k >> i & 1 else low)[i]*size[i] for i in range(3)]
+                ends.append(transform(corner, pos, yaw))
+        axes = list(zip(*ends))
+        return [round(min(a), 6) for a in axes], [round(max(a), 6) for a in axes]
 
     def under(self, on, points):
         """The height and the normal below each [x, z], or None where there is nothing."""
@@ -179,6 +213,7 @@ def generate(root, apply=False, before_commit=None, live_checks=False):
     targets |= {o["on"] for o in doc["objects"] if isinstance(o, dict) and isinstance(o.get("on"), str)}
     meshes, table = {}, {}
     ground = Ground(root, meshes, live_checks)
+    ground.learn(doc["objects"])
     textures = {}
     presets = doc.get("materials", {})
     if not isinstance(presets, dict):
@@ -249,9 +284,16 @@ def generate(root, apply=False, before_commit=None, live_checks=False):
                     model, size = game_model(root, o["model"]), sizes(o.get("scale", 1))
                     spots = [(p, turn, model, size) for p, turn in spots_of(o, ground)]
                     row = dict(id=name, model=model)
-                row.update(position_m=list(spots[0][0]), yaw_deg=spots[0][1], min_m=None, max_m=None)
+                if "on" in o:
+                    spots = [(add(p, (0, ground.foot(model)*size[1], 0)), turn, model, size) for p, turn, model, size in spots]
+                low, high = ground.box(spots)
+                row.update(position_m=list(spots[0][0]), yaw_deg=spots[0][1], min_m=low, max_m=high)
                 called = finish(row, [lambda n, s=s: place(n, s[0], s[1], s[2], s[3], look + solid) for s in spots])
-                table.update((n, dict(row, id=n)) for n in called)
+                for one, spot in zip(called, spots):
+                    low, high = ground.box([spot])
+                    table[one] = dict(row, id=one, position_m=list(spot[0]), yaw_deg=spot[1], min_m=low, max_m=high)
+                # The whole of it is what others keep away from.
+                table[name] = dict(row) if len(spots) > 1 and o["kind"] == "spread" else table[name]
             except (ValueError, KeyError, TypeError, IndexError) as e:
                 raise ValueError(f"{name}: {'it needs ' if isinstance(e, KeyError) else ''}{e}") from e
             continue

@@ -174,7 +174,7 @@ pub struct Shot {
     pub json: bool,
     /// Shows one of `PARTS` instead of the whole picture: its place in that list, counted from 1.
     pub part: u32,
-    /// Tells all about this place in the picture instead: 0,0 is the top left corner and 1,1 the other one.
+    /// Tells all about this place in the picture instead: a pixel, or parts from 0,0 at the top left to 1,1.
     pub about: Option<[f32; 2]>,
 }
 

@@ -299,10 +299,15 @@ impl Show {
             Picture::named(&mut self.gpu, &mut self.renderer, &self.scene, &eye, &before, [shot.width, height], Some(&note))?;
             return Ok(aero_game::sight(&all.borrow()));
         }
-        let asked = shot.about.map(|[x, y]| [((x * shot.width as f32) as u32).min(shot.width - 1), ((y * height as f32) as u32).min(height - 1)]);
+        // Whoever read a place off a picture has pixels, and those are more than 1.
+        let about = shot.about.map(|[x, y]| if x > 1.0 || y > 1.0 { [(x + 0.5) / shot.width as f32, (y + 0.5) / height as f32] } else { [x, y] });
+        if about.is_some_and(|[x, y]| x > 1.0 || y > 1.0) {
+            return Err(format!("that place is outside of the picture, which has {}x{height} pixels", shot.width));
+        }
+        let asked = about.map(|[x, y]| [((x * shot.width as f32) as u32).min(shot.width - 1), ((y * height as f32) as u32).min(height - 1)]);
         let size = [shot.width, height];
         let (picture, told) = Picture::explained(&mut self.gpu, &mut self.renderer, &self.scene, [&eye, &before], size, name, shot.part, asked)?;
-        if let Some((told, at)) = told.zip(shot.about) {
+        if let Some((told, at)) = told.zip(about) {
             return Ok(aero_codec::write_json(&crate::explain::explain(&told, &game.world, at), false));
         }
         let png = encode_png(picture.width, picture.height, PngColor::Rgba, &picture.pixels).map_err(|e| e.to_string())?;

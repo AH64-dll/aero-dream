@@ -100,7 +100,38 @@ pub fn held(session: &Session, words: &[&str]) -> Result<J, String> {
     query.ask(session)
 }
 
+/// How large models are, one name or shape in words on each line of a file. In the order of the file.
+fn sizes(game: &Path, file: &str) -> Result<String, String> {
+    let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+    let names: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    if names.is_empty() || names.len() > 1000 || names.iter().any(|n| n.contains([';', '"', '{', '}'])) {
+        return Err("expected 1 to 1000 models, one on each line, without quotes, braces and semicolons".into());
+    }
+    let s = Session::start(game, None, true, false)?;
+    let result = (|| {
+        let mut rows = Vec::new();
+        for name in names {
+            let said = s.ask(&format!("shape {name}")).map_err(|e| format!("model {name:?}: {e}"))?;
+            // "size 1,2,3 from -0.5,0,-1.5 to 0.5,2,1.5, 12 triangles"
+            let find = |from: &str| {
+                let part = said.split_once(from)?.1.split_whitespace().next()?;
+                let all: Vec<f64> = part.trim_end_matches(',').split(',').filter_map(|n| n.parse().ok()).collect();
+                (all.len() == 3).then(|| J::Array(all.into_iter().map(J::Number).collect()))
+            };
+            let (Some(least), Some(most)) = (find(" from "), find(" to ")) else { return Err(format!("model {name:?}: {said}")) };
+            rows.push(J::Object(vec![("model".into(), J::String(name.into())), ("min_m".into(), least), ("max_m".into(), most)]));
+        }
+        Ok(write_json(&J::Object(vec![("sizes".into(), J::Array(rows))]), false))
+    })();
+    s.finish(result)
+}
+
 pub fn run(game: &Path, words: &[&str]) -> Result<String, String> {
+    if let [word] = words {
+        if let Some(file) = word.strip_prefix("--sizes=") {
+            return sizes(game, file);
+        }
+    }
     let q = Query::read(words)?;
     let tick = q.tick.unwrap_or(1);
     let s = Session::start(game, None, true, false)?;

@@ -20,7 +20,7 @@ pub struct Answer {
 /// Verbs that need no running game, with their help.
 const OWN: [(&str, &str); 10] = [
     ("environment", "environment [--init] [--apply] [--live-checks] - plan procedural models from environment.json. --init adds example recipes and --apply publishes them. Requires Python 3.9+"),
-    ("survey", "survey [--tick=N] [--rays=TOP,BOTTOM] X,Z ... | --points=FILE - JSON heights and slopes in an isolated player. Default terrain, rays for collision bodies"),
+    ("survey", "survey [--tick=N] [--rays=TOP,BOTTOM] X,Z ... | --points=FILE | --sizes=FILE - JSON heights and slopes in an isolated player. Default terrain, rays for collision bodies"),
     ("review", "review [VIEW ...] [--list] [--size=WxH] [--repeat=N] [--max-mae=N] [--max-peak=N] [--set=entity.component.field=value] [--part=sun,lamps] [--explain=X,Y] [--json] [--fallback] - validates views.json and renders named shots in an isolated player. Edits are in memory"),
     ("preview", "preview [TICK] [WIDTHxHEIGHT] - builds the game, takes a picture using the shipped shader selection and exits. Defaults to tick 1, 720x720. For an open game use shot"),
     ("open", "open [FOLDER] [window] [gpu=fast|integrated] - starts the game, builds its code first. Without window nobody sees it but you"),

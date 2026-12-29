@@ -45,7 +45,7 @@ This example shows six recipe types. The table lists all of them. Each name is a
 | scatter | Width and depth in `area`, count, height, flower palette and four corner heights | Heights interpolate from the two low-Z corners to the two high-Z corners, X increasing within each pair. Ground on a complex surface needs smaller patches. |
 | slab | `outline` as [x, z] corners, height, `bevel` and a `side` colour | Terraces, floors, paths and plinths of any shape. The outline must not cross itself. |
 | building | `outline`, wall height, thickness, `openings`, floor, `roof` none, flat or gable with `pitch` and `eaves`, inside and trim colours | Real walls with rooms behind the openings. A gable needs a rectangle. |
-| model | `model`: a file in the game or shape words, scale, `look` | Its size is only known in the running game, so check it there with `places`. |
+| model | `model`: a file in the game or shape words, scale, `look` | Its size is only known in the running game: with `--live-checks` the plan has its bounds and `on` stands it on its foot. |
 | spread | `models`, `area`, count, spacing, scale range, `max_slope_deg`, `height_range`, `keep_off` | Trees, rocks and props that stand apart. The plan says how many of the wanted ones found a place. |
 | wall | Path of local XYZ points, width, block length, rise per course, courses, cap height, variation, mortar colour and a palette in `colors` | Use at least two points with different horizontal positions. Set `cap` to 0 for no cap. Split sharp corners into separate walls. The first point is at the foot of the wall. |
 
@@ -80,7 +80,7 @@ Each of these works on every recipe.
        {"side":2,"at":1.2,"width":1.1,"height":1.2,"sill":0.9},
        {"side":1,"at":2.5,"width":1.6,"height":1.2,"sill":0.9}]},
     {"id":"lamp","kind":"profile","position":[-5.5,0,5.5],"on":"terrace","rings":[[0,0],[0,0.08],[0.7,0.05],[0.75,0.12],[0.9,0.12],[0.9,0]],"repeat":{"row":[4,1],"step":[2.4,0]}},
-    {"id":"wood","kind":"spread","models":["plant_oak","plant_birch"],"position":[0,0,-30],"area":[60,40],"count":60,"spacing":3,"keep_off":["terrace",[8,-20,5]]}
+    {"id":"wood","kind":"spread","models":["plant_oak_0","plant_oak_1","plant_birch_0"],"on":0,"position":[0,0,-30],"area":[60,40],"count":60,"spacing":3,"keep_off":["terrace",[8,-20,5]]}
   ]
 }
 ```

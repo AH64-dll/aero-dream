@@ -170,7 +170,18 @@ impl Desk {
         while !text.is_char_boundary(end) {
             end -= 1;
         }
-        let end = text[..end].rfind('\n').filter(|n| *n > PAGE / 2).unwrap_or(end);
+        let line = text[..end].rfind('\n').map_or(0, |n| n + 1);
+        let whole = line + text[line..].find('\n').unwrap_or(text.len() - line);
+        // Half of a JSON object is of no use to anybody, so those come whole unless they are huge.
+        let end = if text[line..].starts_with('{') && whole - line <= PAGE * 40 {
+            whole
+        } else {
+            text[..end].rfind('\n').filter(|n| *n > PAGE / 2).unwrap_or(end)
+        };
+        if text[end..].trim().is_empty() {
+            agent.rest.clear();
+            return text;
+        }
         agent.rest = text[end..].trim_start_matches('\n').to_string();
         format!("{}\n+{} more lines: more", &text[..end], agent.rest.lines().count())
     }

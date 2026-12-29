@@ -12,7 +12,7 @@ const COMMANDS: [(&str, bool, &str); 25] = [
     ("check-shot", false, "check-shot shot|film|strip OPTIONS - validate capture without rendering"),
     ("play", true, "play forward+sprint 2s, look left 30, face door 1s, jump, until see guard or hurt - acts as the player, then tells what is seen and heard"),
     ("shot", true, "shot [CAMERA] [WIDTH|WIDTHxHEIGHT] [names] [json=true] [part=NAME] - a picture, 512 wide. names: label entities. json=true: path, tick, size, warnings and how bright it is. part: one of the things it is made of, to see what is wrong with its light: bright, color, normal, rough, metal, far, open, shadow, through, light, sun, lamps, around, mirror or glow"),
-    ("explain", false, "explain X,Y [CAMERA] [WIDTHxHEIGHT] - JSON about one place of a picture, 0,0 is its top left corner and 1,1 the other one: whose surface it is, its material, how much light comes from the sun, lamps, around and mirrors, what water does to it, and the exposure"),
+    ("explain", false, "explain X,Y [CAMERA] [WIDTHxHEIGHT] - JSON about one place of a picture, a pixel such as 420,310 or parts such as 0.5,0.7 from the top left: whose surface it is, its material, how much light comes from the sun, lamps, around and mirrors, what water does to it, and the exposure"),
     ("strip", false, "strip 3s [COUNT] [CAMERA] [WIDTH|WIDTHxHEIGHT] - lets time go on and puts 8 pictures of it into one: shows how things move"),
     ("film", false, "film 5s [CAMERA] [WIDTH|WIDTHxHEIGHT] [fps=30] [format=png|mp4] - unique take with manifest. mp4 streams to ffmpeg. AERO_CAPTURE_DIR sets the root"),
     ("look", true, "look [CAMERA] - what is in view, in words. Cheaper than a picture"),
@@ -362,9 +362,9 @@ impl Game {
     }
 
     fn start_explain(&mut self, args: &[String]) -> Result<u64> {
-        const HOW: &str = "write: explain X,Y [CAMERA] [WIDTHxHEIGHT], where 0,0 is the top left corner of the picture and 1,1 the other one";
+        const HOW: &str = "write: explain X,Y [CAMERA] [WIDTHxHEIGHT]. X,Y is a pixel such as 420,310, or parts of the picture from 0,0 at the top left to 1,1";
         let at = args.first().and_then(|a| a.split_once(',')).ok_or(HOW)?;
-        let part = |s: &str| s.parse::<f32>().ok().filter(|n| (0.0..=1.0).contains(n)).ok_or(HOW);
+        let part = |s: &str| s.parse::<f32>().ok().filter(|n| (0.0..16384.0).contains(n)).ok_or(HOW);
         let about = [part(at.0)?, part(at.1)?];
         let reply = self.start_shot(&args[1..], None)?;
         if let Some(shot) = self.shots.last_mut() {

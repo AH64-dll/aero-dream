@@ -42,11 +42,11 @@ struct Options {
     parts: Vec<String>,
     asks: Vec<String>,
 }
-/// Two numbers from 0 to 1: a place in a picture.
+/// A place in a picture: two numbers from 0 to 1, or a pixel.
 fn spot(s: &str) -> Result<String, String> {
-    let valid = |n: &str| n.parse::<f32>().is_ok_and(|n| (0.0..=1.0).contains(&n));
+    let valid = |n: &str| n.parse::<f32>().is_ok_and(|n| (0.0..=1.0).contains(&n) || n.fract() == 0.0 && (0.0..3840.0).contains(&n));
     if !s.split_once(',').is_some_and(|(x, y)| valid(x) && valid(y)) {
-        return Err(format!("{s:?} is no place in a picture. 0,0 is its top left corner and 1,1 the other one"));
+        return Err(format!("{s:?} is no place in a picture. Write a pixel such as 420,310, or parts from 0,0 at the top left to 1,1"));
     }
     Ok(s.into())
 }

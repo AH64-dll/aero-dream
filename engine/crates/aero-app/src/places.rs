@@ -15,7 +15,7 @@ pub type Land<'a> = &'a dyn Fn(f32, f32) -> Option<f32>;
 /// More things than that take longer than anybody waits, and so do finer ones.
 const MOST: usize = 4096;
 const MOST_TRIANGLES: usize = 400_000;
-/// Things that cover more square metres are ground themselves.
+/// Things that cover more square metres and have nothing below are ground themselves.
 const GROUND: f32 = 30.0;
 
 struct Known {
@@ -163,8 +163,7 @@ pub fn places(world: &World, library: &Library, land: Land, args: &[String]) -> 
                 (l.min(p), m.max(p))
             });
         }
-        let is_ground = shape == "plane" || (most.x - least.x) * (most.z - least.z) > GROUND;
-        let is_asked = !moves && !is_ground && place.parent.is_none() && is_named(&name);
+        let is_asked = !moves && place.parent.is_none() && is_named(&name);
         things.push(Thing { entity, known, at, least, most, is_asked });
     }
     if things.len() > MOST {
@@ -177,8 +176,8 @@ pub fn places(world: &World, library: &Library, land: Land, args: &[String]) -> 
         let mut row = vec![("name".to_string(), name(thing)), ("min_m".into(), vector(thing.least)), ("max_m".into(), vector(thing.most))];
         let mut wrong = Vec::new();
         let high = thing.most.y - thing.least.y;
-        // How far up it looks for what it has sunk into. Further up it could be the next shelf.
-        let lift = (high * 0.5).min(0.6);
+        // How far up it looks for what it has sunk into. Whatever is above its top isn't meant, nor are branches over a roof.
+        let lift = high.min(2.0);
         let (mut gaps, mut on, mut nothing) = (Vec::new(), None, 0);
         let feet = thing.feet();
         for foot in &feet {
@@ -222,7 +221,9 @@ pub fn places(world: &World, library: &Library, land: Land, args: &[String]) -> 
             if let Some((_, holder)) = holder {
                 row.push(("held_by".into(), name(holder)));
             } else if gaps.is_empty() {
-                wrong.push("nothing_below");
+                if (thing.most.x - thing.least.x) * (thing.most.z - thing.least.z) <= GROUND {
+                    wrong.push("nothing_below");
+                }
             } else {
                 wrong.push("floating");
                 row.push(("gap_m".into(), number(gap)));
@@ -269,7 +270,7 @@ pub fn places(world: &World, library: &Library, land: Land, args: &[String]) -> 
         }
     }
     // The first ones are enough to begin with, and a long answer costs whoever reads it.
-    const ROWS: usize = 200;
+    const ROWS: usize = 100;
     let left = rows.len().saturating_sub(ROWS);
     rows.truncate(ROWS);
     Ok(aero_codec::write_json(&Json::Object(vec![
