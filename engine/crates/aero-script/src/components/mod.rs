@@ -169,6 +169,25 @@ component! {
         depth: f32 = 0.0;
     }
 
+    /// Gives a `walker` weight: it speeds up downhill, tires uphill, flies off ramps, keeps its speed in jumps, and wind, currents,
+    /// blasts and slippery ground (`body friction=0.05`) move it. Every number can be turned down to 0 or up.
+    pub struct Momentum("momentum") {
+        /// How well shoes hold: less starts and stops later.
+        grip: f32 = 1.0, 0.0..=10.0;
+        /// How much it steers in the air.
+        air: f32 = 0.35, 0.0..=2.0;
+        /// How much hills speed it up and slow it down.
+        slope: f32 = 1.0, 0.0..=5.0;
+        /// How much `sky.wind` pushes it, less behind walls. A storm of 30 moves whoever stands.
+        wind: f32 = 1.0, 0.0..=10.0;
+        /// How much a current takes it along.
+        water: f32 = 1.0, 0.0..=5.0;
+        /// The fastest it gets, in metres per second.
+        most: f32 = 30.0, 0.5..=200.0;
+        /// 1 slides on its shoes: hardly any friction, and it only leans into curves. A `mover` sets it while crouch is held.
+        slide: u32 = 0, 0.0..=1.0;
+    }
+
     /// Moves by itself, without a script: it turns, swings, bobs, and goes along a path. A fan is `moving spin=0,200,0`, a swing at its
     /// branch `moving rock=0,0,9 every=2.6`, a float `moving rock=3,0,4 bob=0.1,0.03,0`, a bird `moving path=way speed=6 bank=1`.
     /// With `body kind=1` it pushes and carries others.
@@ -306,6 +325,17 @@ component! {
         on: u32 = 1, 0.0..=1.0;
         /// Goes up for one burst.
         burst: u32 = 0;
+        /// The next ones make a kind of your own out of it, as times what is usual. How long a particle lives.
+        life: f32 = 1.0, 0.02..=50.0;
+        speed: f32 = 1.0, 0.0..=50.0;
+        /// How heavy they are: 0 floats, -1 falls up.
+        weight: f32 = 1.0, -20.0..=20.0;
+        /// How much they swirl. Kinds that don't by themselves begin at 0.
+        swirl: f32 = 0.0, 0.0..=100.0;
+        /// Metres around the place in which they begin. 0 is as usual.
+        around: f32 = 0.0, 0.0..=500.0;
+        /// Pulls them to the place, or below 0 away from it.
+        pull: f32 = 0.0, -500.0..=500.0;
     }
 
     /// Words, in the world or on the screen. In the world they turn to the camera.
@@ -602,6 +632,8 @@ pub fn engine_components() -> Vec<crate::parts::Needed> {
         Needed::of::<Camera>(),
         Needed::of::<Body>(),
         Needed::of::<Walker>(),
+        Needed::of::<Momentum>(),
+        Needed::of::<Force>(),
         Needed::of::<Seat>(),
         Needed::of::<Sits>(),
         Needed::of::<Mover>(),
@@ -623,6 +655,7 @@ pub fn engine_components() -> Vec<crate::parts::Needed> {
         Needed::of::<Guests>(),
         Needed::of::<Sky>(),
         Needed::of::<Look>(),
+        Needed::of::<Graphics>(),
         Needed::of::<Trail>(),
         Needed::of::<JointLink>(),
         Needed::of::<Door>(),

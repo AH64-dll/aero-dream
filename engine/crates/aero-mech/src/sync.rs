@@ -441,6 +441,8 @@ impl Mechanics {
             self.body_to_entity[bid.index as usize] = cmd.entity;
             let wp_w = vec3_words(cmd.wp);
             let wq_w = quat_words(cmd.wq);
+            let old = &self.body_slots[ei];
+            let home = if old.entity_gen == cmd.entity.generation { old.home } else { (cmd.wp, cmd.wq) };
             self.body_slots[ei] = BodySlot {
                 active: true,
                 entity_gen: cmd.entity.generation,
@@ -465,6 +467,7 @@ impl Mechanics {
                 last_model_text: cmd.model_text,
                 kin_moved_by_place: false,
                 seen: stamp,
+                home,
             };
         }
         self.new_body_queue = new_cmds;

@@ -4,6 +4,13 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(push_constant, scalar) uniform Push { Frame frame; Meter meter; uint to; float seconds; float rows; float colors; float sparkle; float flare; float even; } push;
 
+// The largest level that the glow has.
+#ifdef SIMPLE
+const float FIRST = 1.0;
+#else
+const float FIRST = 0.0;
+#endif
+
 // Keeps colours in very bright light, and bends into white as film does.
 vec3 tones(vec3 c) {
     const mat3 into = mat3(0.842479062, 0.0423282423, 0.0423756950, 0.0784335999, 0.878468636, 0.0784336, 0.0792237451, 0.0791661274, 0.879142973);
@@ -132,7 +139,7 @@ void main() {
     float a = luminance(c), b = luminance(around);
     float more = clamp((a - b) / max(min(a, b), 1e-3) * 0.35, -0.12, 0.12);
     c *= 1.0 + more;
-    c = mix(c, look_level(f.bloom, SMOOTH_CLAMP, uv, 0.0).rgb, f.bloom_part * 0.35);
+    c = mix(c, look_level(f.bloom, SMOOTH_CLAMP, uv, FIRST).rgb, f.bloom_part * 0.35);
     float eye = exposed(push.meter.light, f.exposure);
     if (push.even > 0.0) eye *= evened(f, uv, luminance(c), push.meter.light);
     if (push.sparkle > 0.0) c += stars(f, pixel, large, eye) * push.sparkle;

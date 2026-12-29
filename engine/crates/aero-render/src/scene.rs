@@ -4,7 +4,7 @@ use crate::data::LightData;
 use crate::marks::MarkSeen;
 use crate::things::{Changes, Things, Tracks};
 use aero_math::{cos, exp, sin, Affine, Quat, Vec2, Vec3, Vec4};
-use aero_script::{row_of, rows, Bones2D, Camera, Component, Effect, Label, Light, Locomotion, Look, Mark, Mover, Panel, Place, Sky, Smoke, Sprite, TileMap2D, Tiles, Walker, Water};
+use aero_script::{row_of, rows, Bones2D, Camera, Component, Effect, Graphics, Label, Light, Locomotion, Look, Mark, Mover, Panel, Place, Sky, Smoke, Sprite, TileMap2D, Tiles, Walker, Water};
 use aero_world::{Entity, World};
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -79,6 +79,8 @@ pub struct Scene {
     changes: [Changes; KEEPS],
     pub sky: Sky,
     pub look: Look,
+    /// What the player chose, if the game lets them.
+    pub graphics: Option<Graphics>,
     pub seconds: f64,
     lights: Vec<(Entity, Light)>,
     cameras: Vec<(Entity, Camera)>,
@@ -189,6 +191,7 @@ impl Scene {
         self.waters = pairs(world);
         let with = |table: &str| world.table(table).is_ok_and(|t| !t.is_empty());
         self.sky = if with(Sky::NAME) { rows::<Sky>(world).1[0] } else { Sky::start() };
+        self.graphics = aero_script::own::<Graphics>(world);
         self.look = if with(Look::NAME) { rows::<Look>(world).1[0] } else { Look::start() };
         self.lights = pairs(world);
         self.cameras = pairs(world);

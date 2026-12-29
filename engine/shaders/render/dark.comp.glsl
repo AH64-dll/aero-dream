@@ -2,7 +2,14 @@
 // How much of the open sky each pixel sees past what is near it.
 #include "render/frame.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
-layout(push_constant, scalar) uniform Push { Frame frame; uint to; } push;
+layout(push_constant, scalar) uniform Push { Frame frame; uint to; uint none; } push;
+
+// The simple one works on every second pixel, and with fewer steps.
+#ifdef SIMPLE
+const int EACH = 2, WAYS = 2, STEPS = 3;
+#else
+const int EACH = 1, WAYS = 3, STEPS = 5;
+#endif
 
 vec3 where(vec2 uv, out float depth) {
     Frame f = push.frame;
@@ -14,15 +21,16 @@ vec3 where(vec2 uv, out float depth) {
 void main() {
     Frame f = push.frame;
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-    if (any(greaterThanEqual(pixel, ivec2(f.size)))) return;
-    vec2 uv = (vec2(pixel) + 0.5) / f.size;
+    ivec2 own = min(pixel * EACH, ivec2(f.size) - 1);
+    if (any(greaterThanEqual(pixel * EACH, ivec2(f.size)))) return;
+    vec2 uv = (vec2(own) + 0.5) / f.size;
     float depth;
     vec3 at = where(uv, depth);
-    if (depth <= 0.0) {
+    if (depth <= 0.0 || push.none != 0u) {
         imageStore(images[push.to], pixel, vec4(1));
         return;
     }
-    vec3 normal = texelFetch(textures[f.normal], pixel, 0).xyz;
+    vec3 normal = texelFetch(textures[f.normal], own, 0).xyz;
     vec3 to_eye = normalize(f.eye - at);
     float reach = 1.2;
     vec4 clip = f.matrix * vec4(at, 1);
@@ -33,7 +41,6 @@ void main() {
     float turned = dither(uvec2(pixel), f.number);
     float shift = dither(uvec2(pixel.yx) + 37u, f.number);
     float open = 0.0;
-    const int WAYS = 3, STEPS = 5;
     for (int i = 0; i < WAYS; i++) {
         float a = (float(i) + turned) * PI / float(WAYS);
         vec2 way = vec2(cos(a), sin(a));

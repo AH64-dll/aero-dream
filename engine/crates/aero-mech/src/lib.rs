@@ -22,10 +22,12 @@ mod deform;
 pub use deform::{Fallen, FigureNow};
 mod extras;
 mod ground;
+mod inertia;
 mod ground_props;
 mod joints;
 mod mesh;
 mod place_cache;
+mod powers;
 mod rising;
 mod rubble;
 mod rubble_blast;
@@ -108,6 +110,8 @@ pub(crate) struct BodySlot {
     pub last_model_text: u32,
     pub kin_moved_by_place: bool,
     pub seen: u32,
+    /// Where it was made, for a force that mends.
+    pub home: (Vec3, Quat),
 }
 
 impl Default for BodySlot {
@@ -136,6 +140,7 @@ impl Default for BodySlot {
             last_model_text: 0,
             kin_moved_by_place: false,
             seen: 0,
+            home: (Vec3::ZERO, Quat::IDENTITY),
         }
     }
 }
@@ -284,6 +289,8 @@ pub struct Mechanics {
     pub(crate) swims: Vec<(u32, aero_physics::SwimState, Vec3, f32)>,
     /// Some have no body yet.
     pub(crate) rubble_waits: bool,
+    /// Things that are whole again, until they are cut anew.
+    pub(crate) mended: Vec<u32>,
 }
 
 impl Default for Mechanics {
@@ -376,6 +383,7 @@ impl Mechanics {
             splashes: Vec::new(),
             swims: Vec::new(),
             rubble_waits: false,
+            mended: Vec::new(),
         }
     }
 
@@ -470,7 +478,7 @@ impl Mechanics {
             components::JointLink::NAME, components::Door::NAME, components::Lift::NAME,
             components::Car::NAME, components::Water::NAME, components::RagdollRig::NAME,
             components::Cloth::NAME, components::Rope::NAME, components::HitSweep::NAME,
-            components::Breakable::NAME, components::Blast::NAME,
+            components::Breakable::NAME, components::Blast::NAME, aero_script::Force::NAME,
         ];
         let any_extras = extra_tables.iter().any(|nm| {
             world.table(nm).map(|t| !t.is_empty()).unwrap_or(false)
@@ -521,6 +529,7 @@ impl Mechanics {
             self.step_vehicles(world, dt, st);
             self.spawn_new_ragdolls(world, st);
             self.step_blasts(world, pool);
+            self.step_forces(world, pool, dt, gravity);
             self.step_waters(world, dt, gravity);
         }
 

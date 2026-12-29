@@ -20,6 +20,8 @@ pub struct Show {
     pub gpu: Gpu,
     pub window: Option<Window>,
     pub(crate) pixels: Pixels,
+    /// What the command line allows of the picture's width and height.
+    most: f32,
     pub(crate) size: [u32; 2],
     shots: u32,
     review_base: Option<std::path::PathBuf>,
@@ -89,6 +91,7 @@ impl Show {
             gpu,
             window,
             pixels: Pixels::new(setup.scale, setup.spare),
+            most: setup.scale,
             size,
             shots: 0,
             review_base: std::env::var_os("AERO_REVIEW_BASE").map(Into::into),
@@ -179,7 +182,12 @@ impl Show {
         let eye = self.scene.eye(None, part);
         if self.window.is_some() {
             let cost = self.gpu.timings().total;
-            self.pixels.next(cost, self.scene.look.rate);
+            let own = self.scene.graphics;
+            self.pixels.most = own.map_or(self.most, |g| self.most.min(g.scale));
+            let rate = own.map(|g| g.rate).filter(|r| *r > 0.0).unwrap_or(self.scene.look.rate);
+            self.pixels.next(cost, rate);
+        } else {
+            self.pixels.scale = self.scene.graphics.map_or(self.most, |g| self.most.min(g.scale));
         }
         self.targets.set_scale(self.pixels.scale);
         self.renderer.spares = self.pixels.spares;

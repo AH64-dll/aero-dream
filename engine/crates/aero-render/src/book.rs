@@ -34,6 +34,8 @@ pub struct Book {
     folder: PathBuf,
     pipelines: BTreeMap<&'static str, Made>,
     has_rays: bool,
+    /// The cheap ways of the light level.
+    is_simple: bool,
     /// A weak card, which leaves out light that few would miss.
     is_lean: bool,
     drawings: BTreeMap<&'static str, Drawing>,
@@ -47,6 +49,9 @@ pub struct Book {
     pub trouble: String,
     pub(crate) ordered_probes: bool,
 }
+
+/// Has a cheap way, called SIMPLE.
+const SIMPLE: [&str; 5] = ["render/light.comp", "render/dark.comp", "render/steady.comp", "render/finish.comp", "render/surface.comp"];
 
 /// Left out on GPUs that can't trace rays.
 pub const NEEDS_RAYS: [&str; 6] = ["render/asked.comp", "render/above.comp", "render/mirror.comp", "render/gather.comp", "render/lamps.comp", "render/probe_trace.comp"];
@@ -93,7 +98,8 @@ impl Book {
             folder: folder.into(),
             pipelines: BTreeMap::new(),
             drawings: BTreeMap::new(),
-            has_rays: gpu.has_ray_query,
+            has_rays: gpu.traces,
+            is_simple: false,
             is_lean: !gpu.is_fast,
             looked: Instant::now(),
             newest: newest(folder),
@@ -128,11 +134,14 @@ impl Book {
             std::fs::read_to_string(self.folder.join(file)).map_err(|e| format!("{file}: {e}"))
         };
         let mut defines = Vec::new();
-        if rays {
+        if rays || NEEDS_RAYS.contains(&name) {
             defines.push(("RAYS", "1"));
         }
+        if self.is_simple && SIMPLE.contains(&name) {
+            defines.push(("SIMPLE", "1"));
+        }
         // Only where it matters, as all others came along compiled in finished games.
-        if self.is_lean && name == "render/light.comp" {
+        if (self.is_lean || self.is_simple) && name == "render/light.comp" {
             defines.push(("LEAN", "1"));
         }
         let options = aero_shader::Options { defines: &defines, ..Default::default() };
@@ -177,6 +186,21 @@ impl Book {
             Some(d) => compiler.raster(&RasterDesc { shaders: &shaders, colors: &d.colors, depth: !d.blend, blend: d.blend, add: d.add, cull: Cull::None, ..Default::default() })?,
         };
         Ok(Some(Made { pipeline, code }))
+    }
+
+    /// Follows the player's settings. What is the same either way stays.
+    pub(crate) fn choose(&mut self, gpu: &mut Gpu, rays: bool, simple: bool) -> Result<()> {
+        let old = (self.has_rays, self.is_simple);
+        if old == (rays, simple) {
+            return Ok(());
+        }
+        (self.has_rays, self.is_simple) = (rays, simple);
+        self.recompile(gpu);
+        if self.trouble.is_empty() {
+            return Ok(());
+        }
+        (self.has_rays, self.is_simple) = old;
+        Err(self.trouble.clone())
     }
 
     pub fn get(&self, name: &str) -> Result<Pipeline> {

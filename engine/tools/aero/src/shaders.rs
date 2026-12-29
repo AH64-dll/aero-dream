@@ -79,8 +79,8 @@ pub fn build(validate: bool) -> Result<(), String> {
             fs::create_dir_all(out.parent().unwrap()).map_err(|e| e.to_string())?;
             let part = out.with_extension(format!("{}.part", std::process::id()));
             let mut bytes = Vec::new();
-            // For GPUs that trace rays, which is what most run, and then for the others.
-            for defines in [&[("RAYS", "1")][..], &[][..]] {
+            // For GPUs that trace rays, which is what most run, then for the light level, and then for the others.
+            for defines in [&[("RAYS", "1")][..], &[("LEAN", "1"), ("SIMPLE", "1")][..], &[][..]] {
                 let options = aero_shader::Options { defines, ..Default::default() };
                 let compiled = aero_shader::compile(source, stem, stage, &options, Some(&include))
                     .map_err(|e| format!("{name} {defines:?}: {e}"))?;

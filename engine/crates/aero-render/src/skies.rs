@@ -92,6 +92,8 @@ pub struct Skies {
     made: Option<Made>,
     /// Frames since it was drawn as a whole.
     turn: u32,
+    /// Pictures since a part of it was drawn.
+    rested: u32,
     has_noise: bool,
 }
 
@@ -107,6 +109,7 @@ impl Skies {
             seconds: None,
             made: None,
             turn: 0,
+            rested: 0,
             has_noise: false,
         })
     }
@@ -146,7 +149,7 @@ impl Skies {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn step(&mut self, c: &mut Commands, book: &Book, frame: u64, sky: &Sky, sun: (Vec3, Vec3), eye: Vec3, seconds: f64) -> Result<()> {
+    pub fn step(&mut self, c: &mut Commands, book: &Book, frame: u64, sky: &Sky, sun: (Vec3, Vec3), eye: Vec3, seconds: f64, rests: bool) -> Result<()> {
         let passed = self.seconds.map_or(seconds, |s| seconds - s);
         // After a load or a jump the clouds stay where they are.
         if self.seconds.is_none() || (0.0..1.0).contains(&passed) {
@@ -157,6 +160,12 @@ impl Skies {
         // Another sky is drawn at once, but not in every frame if it goes on changing.
         let is_new = self.made.is_none_or(|m| made.is_far_from(&m));
         let whole = if is_new && (self.made.is_none() || self.turn >= 16) { 2 } else { 0 };
+        // On weak cards a part of it in every third picture.
+        self.rested += 1;
+        if rests && whole == 0 && self.rested < 3 {
+            return Ok(());
+        }
+        self.rested = 0;
         if whole > 0 {
             self.turn = 0;
         }

@@ -89,6 +89,8 @@ pub(crate) struct Kept {
     stocks: u64,
     /// Something went wrong or is too different. It is made again.
     is_stale: bool,
+    /// Whether what it knows is for rays.
+    traced: bool,
     turn: u64,
     things: Vec<Thing>,
     slots: Vec<u32>,
@@ -786,7 +788,7 @@ impl Kept {
 
     /// The structure that rays run through, with those of `lively` behind the ones that stay.
     pub fn build_rays(&mut self, c: &mut Commands, lively: &[RayInstance], eye: Vec3) -> Result<u64> {
-        if !c.gpu.has_ray_query {
+        if !c.gpu.traces {
             self.rays.dirty.clear();
             return Ok(0);
         }
@@ -805,6 +807,14 @@ impl Kept {
             c.barrier(Commands::RAYS, Commands::COMPUTE | Commands::RASTER);
         }
         Ok(self.ray_scene.map_or(0, |s| s.address))
+    }
+
+    /// Starts anew when rays come or go.
+    pub fn suit(&mut self, traces: bool) -> bool {
+        let is_other = self.traced != traces && self.ray_count + self.scene as usize > 0;
+        self.is_stale |= is_other;
+        self.traced = traces;
+        is_other
     }
 
     /// After something went wrong.

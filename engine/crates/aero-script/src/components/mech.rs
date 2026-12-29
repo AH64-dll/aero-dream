@@ -273,6 +273,35 @@ component! {
         detail: f32 = 1.0, 0.1..=4.0;
     }
 
+    /// Power over all that is loose around its place: `body` things, pieces of broken walls, and walkers. Hang it before a camera
+    /// with `place parent=eye position=0,0,-5`, and switch `on` with a key. `throw` lets go of all at once.
+    pub struct Force("force") {
+        /// pull, push, hold (a ball of things in the air), orbit, lift, freeze, weight (`way` is the gravity in there), wind (`way` is
+        /// its speed), break (all that is `breakable`), or mend (broken things fly together again, others go back to where they began).
+        does: Text = Text(0);
+        on: u32 = 1, 0.0..=1.0;
+        /// Metres around the place.
+        reach: f32 = 8.0, 0.1..=1000.0;
+        /// Metres per second each second for pull and push, the speed for hold, orbit and lift. For mend 10 takes 2 seconds, 20 one.
+        strength: f32 = 10.0, 0.0..=1000.0;
+        /// For weight and wind, as its place is turned.
+        way: Vec3 = Vec3::ZERO, -500.0..=500.0;
+        /// Set it to a speed, such as 0,2,-25 for ahead: all that it rules flies off, and `on` becomes 0. Sends `thrown`.
+        throw: Vec3 = Vec3::ZERO, -500.0..=500.0;
+        /// How many things at most, the nearest first.
+        most: u32 = 400, 0.0..=20000.0;
+        /// Kilograms that are too heavy for it.
+        heaviest: f32 = 4000.0, 0.0..=1000000.0;
+        /// 0 takes all, 1 only pieces of broken things, 2 only whole things.
+        takes: u32 = 0, 0.0..=2.0;
+        /// 0 leaves walkers alone.
+        walkers: u32 = 1, 0.0..=1.0;
+        /// Never moves this one: whoever uses it.
+        spares: Entity = Entity::NONE;
+        /// The engine says how many it moves.
+        held: u32 = 0;
+    }
+
     /// An explosion. It throws bodies and walkers, breaks what is `breakable`, and pushes smoke and water away.
     pub struct Blast("blast") {
         /// Kilograms of explosive: a grenade has 0.2, a car bomb 100.

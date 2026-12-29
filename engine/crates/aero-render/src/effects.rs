@@ -5,7 +5,7 @@ use crate::scene::{EffectSeen, Scene};
 use crate::water_plan::WaterSplash;
 use crate::{Eye, Result, Targets};
 use aero_fx::{
-    presets, slice_bounds, EmitShape, EmitterDesc, FxBody, FxLight, FxView, GpuPoolFx,
+    presets, slice_bounds, Attractor, EmitShape, EmitterDesc, FxBody, FxLight, FxView, GpuPoolFx,
     PoolEmitterHandle, RangeF32, DEPTH_SLICES, MAX_FX_BODIES,
 };
 use aero_gpu::{Commands, Format, Gpu};
@@ -536,6 +536,17 @@ fn aim(base: &EmitterDesc, seen: &EffectSeen, at: Vec3, turn: aero_math::Quat, s
         _ => 0.0,
     };
     desc.wind = base.wind + scene.sky.wind * feels;
+    // What makes a kind of its own.
+    desc.life = RangeF32::new(base.life.min * e.life, base.life.max * e.life);
+    desc.speed = RangeF32::new(desc.speed.min * e.speed, desc.speed.max * e.speed);
+    desc.gravity = base.gravity * e.weight;
+    desc.turbulence_strength = base.turbulence_strength + e.swirl;
+    if e.around > 0.0 {
+        desc.shape = EmitShape::Sphere { radius: e.around, shell: false };
+    }
+    if e.pull != 0.0 {
+        desc.attractors.push(Attractor { pos: at, strength: e.pull, radius: (e.around * 2.0).max(6.0 * k) });
+    }
     desc
 }
 

@@ -11,6 +11,35 @@ screen play
   key start does="go pause"
   text bind=crate.place.position prefix="crate " anchor=top_left pad=16
 
+# What the player can turn down for more pictures per second. Level 4 lets the switches below it decide.
+screen graphics pause=1
+  key escape does="go pause"
+  panel anchor=center gap=10
+    text "Graphics" size=28 bold=1
+    row gap=8
+      button "Auto" does="graphics.graphics.level=0"
+      button "Light" does="graphics.graphics.level=1"
+      button "Middle" does="graphics.graphics.level=2"
+      button "All" does="graphics.graphics.level=3"
+      button "Own" does="graphics.graphics.level=4"
+    text bind=graphics.graphics.level prefix="level " size=13
+    row gap=8
+      text "Picture size" size=15
+      slider bind=graphics.graphics.scale min=0.4 max=1
+    row gap=8
+      text "Grass" size=15
+      slider bind=graphics.graphics.grass min=0 max=1
+    column gap=8 if=graphics.graphics.level==4
+      row gap=8
+        text "Traced light" size=15
+        slider bind=graphics.graphics.rays min=0 max=2 step=1
+      row gap=8
+        text "Shadows" size=15
+        slider bind=graphics.graphics.shadows min=0 max=2 step=1
+      toggle "Dark corners" bind=graphics.graphics.corners
+      toggle "Motion blur" bind=graphics.graphics.blur
+    button "Back" does="go pause" variant=secondary
+
 screen pause pause=1
   key escape does=back
   panel anchor=center gap=10
@@ -21,4 +50,5 @@ screen pause pause=1
     row gap=8
       text "Volume" size=15
       slider bind=prefs.loudness.all min=0 max=1
+    button "Graphics" does="go graphics" variant=secondary
     button "Quit" does=quit variant=danger

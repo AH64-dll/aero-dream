@@ -22,6 +22,15 @@ vec3 old(vec2 uv, vec2 size) {
     return max(sum.rgb / sum.a, vec3(0));
 }
 
+vec3 known(vec2 uv, vec2 size) {
+#ifdef SIMPLE
+    // What didn't move comes from one pixel, where both are the same.
+    vec2 off = abs(fract(uv * size) - 0.5);
+    if (max(off.x, off.y) < 0.02) return look_level(push.frame.history, SMOOTH_CLAMP, uv, 0.0).rgb;
+#endif
+    return old(uv, size);
+}
+
 void main() {
     Frame f = push.frame;
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
@@ -36,8 +45,17 @@ void main() {
     float weights = 0.0, nearest = -1.0, closest = 0.0, cover = 0.0, least = 1.0;
     ivec2 front = middle;
     float narrow = f.output_size.x / f.size.x;
+#ifdef SIMPLE
+    const float COUNT = 5.0;
+    const ivec2 beside[5] = ivec2[5](ivec2(0), ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
+    {
+        for (int i = 0; i < 5; i++) {
+            int x = beside[i].x, y = beside[i].y;
+#else
+    const float COUNT = 9.0;
     for (int y = -1; y <= 1; y++) {
         for (int x = -1; x <= 1; x++) {
+#endif
             ivec2 p = clamp(middle + ivec2(x, y), ivec2(0), end);
             vec3 c = to_y(calm(texelFetch(textures[f.light], p, 0).rgb, eye));
             vec2 off = (vec2(middle + ivec2(x, y)) + 0.5 - at) * narrow;
@@ -53,8 +71,8 @@ void main() {
         }
     }
     vec3 now = sum / max(weights, 1e-5);
-    mean /= 9.0;
-    vec3 spread = sqrt(max(square / 9.0 - mean * mean, vec3(0)));
+    mean /= COUNT;
+    vec3 spread = sqrt(max(square / COUNT - mean * mean, vec3(0)));
     // The movement of what is in front, so that edges move with it.
     vec2 motion = texelFetch(textures[f.motion], front, 0).xy;
     vec2 before = uv - motion;
@@ -63,7 +81,7 @@ void main() {
     // How much of this pixel is something solid, and not sky.
     cover = nearest <= 0.0 ? 0.0 : least > 0.0 ? 1.0 : cover / max(weights, 1e-5);
     if ((f.flags & (FIRST_FRAME | FRESH)) == 0u && all(greaterThan(before, vec2(0))) && all(lessThan(before, vec2(1)))) {
-        vec3 history = to_y(calm(old(before, f.output_size), eye));
+        vec3 history = to_y(calm(known(before, f.output_size), eye));
         float moved = length(motion * f.output_size);
         // What isn't near today's colours is old news. A still picture may keep more.
         vec3 room = spread * mix(1.6, 1.0, clamp(moved * 0.5, 0.0, 1.0)) + 0.002;

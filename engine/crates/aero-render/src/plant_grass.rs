@@ -81,6 +81,8 @@ pub struct Grass {
     buffers: [Option<Buffer>; 3],
     pub groups: u32,
     pub push: GrassPush,
+    /// How much less of it the player wants: 0 is all.
+    pub less: f32,
 }
 
 fn frustum_planes(m: &Mat4) -> [Vec4; 5] {
@@ -95,7 +97,7 @@ fn is_in_view(planes: &[Vec4; 5], center: Vec3, radius: f32) -> bool {
 }
 
 /// The squares of one patch that are in view, each as the shader reads it.
-fn squares_of(out: &mut Vec<u32>, number: usize, p: &GrassPatchDraw, eye: Vec3, planes: &[Vec4; 5], farther: f32) {
+fn squares_of(out: &mut Vec<u32>, number: usize, p: &GrassPatchDraw, eye: Vec3, planes: &[Vec4; 5], farther: f32, part: f32) {
     let side = p.span / 8.0;
     let mut add = |x: usize, z: usize, size: usize| {
         let half = size / 2;
@@ -107,7 +109,7 @@ fn squares_of(out: &mut Vec<u32>, number: usize, p: &GrassPatchDraw, eye: Vec3, 
         if far > END || !is_in_view(planes, center, radius) {
             return;
         }
-        let blades = MOST * p.density * wide * wide * grass_share(far);
+        let blades = MOST * p.density * part * wide * wide * grass_share(far);
         let groups = (blades / if size > 1 { 64.0 } else { 32.0 }).ceil().min(63.0) as u32;
         let square = number as u32 | (x as u32) << 8 | (z as u32) << 11 | u32::from(size > 1) << 14;
         out.extend((0..groups).map(|group| square | group << 15));
@@ -158,7 +160,7 @@ impl Grass {
         visible.truncate(MAX_PATCHES);
         let mut squares = Vec::with_capacity(4096);
         for (number, &(_, i)) in visible.iter().enumerate() {
-            squares_of(&mut squares, number, &plan.grass[i], eye, &planes, farther);
+            squares_of(&mut squares, number, &plan.grass[i], eye, &planes, farther, 1.0 - self.less);
         }
         if squares.is_empty() {
             return Ok(false);

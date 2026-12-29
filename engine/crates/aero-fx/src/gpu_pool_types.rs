@@ -385,7 +385,7 @@ pub(crate) fn pack_row(
         size_rot: [d.size.min, d.size.max, d.rotation.min, d.rotation.max],
         spin_fric: [d.spin.min, d.spin.max, d.friction, 0.65],
         shape_a,
-        shape_b,
+        shape_b: [shape_b[0], shape_b[1], shape_b[2], d.attractors.first().map_or(0.0, |a| a.strength)],
         light_cfg: [d.light_chance, d.light_radius, d.light_intensity, add_mix],
         render_cfg: [stretch, fps, mode as f32, f32::from_bits(packed_vol)],
         tint,

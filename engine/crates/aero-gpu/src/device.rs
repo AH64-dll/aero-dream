@@ -51,6 +51,8 @@ pub struct Gpu {
     messenger: u64,
     pub name: String,
     pub has_ray_query: bool,
+    /// Whether rays are traced now: a player may turn them off.
+    pub traces: bool,
     /// A graphics card of its own, not a small chip beside the processor.
     pub is_fast: bool,
     pub has_mesh_shader: bool,
@@ -315,6 +317,7 @@ impl Gpu {
             messenger,
             name: best.name,
             has_ray_query: best.rays,
+            traces: best.rays,
             is_fast: best.is_fast,
             has_mesh_shader: best.mesh_shader,
             tick: best.tick,

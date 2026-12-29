@@ -105,7 +105,9 @@ impl Rays {
         });
         gone.into_iter().for_each(|s| c.gpu.destroy_structure(s));
         let mut list = std::mem::take(&mut self.list);
-        if !c.gpu.has_ray_query {
+        if !c.gpu.traces {
+            // They would be out of date when rays come back.
+            std::mem::take(&mut self.moving).into_values().filter_map(|m| m.structure).for_each(|s| c.gpu.destroy_structure(s));
             self.bent.clear();
             self.follow.clear();
             return Ok(Vec::new());

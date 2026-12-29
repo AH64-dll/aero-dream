@@ -106,6 +106,8 @@ pub(crate) struct Rubble {
     pub is_weighed: bool,
     /// Temporary support pivot set by `release_unstable` so a tipping slab pivots over its edge.
     pub tip_pivot: Option<Vec3>,
+    /// While it flies together again: the seconds left, and all of them.
+    pub mend: Option<[f32; 2]>,
 }
 
 /// The shift of what is no more.
@@ -458,18 +460,20 @@ impl Mechanics {
                 stress: Stress { is_calm: true, ..Stress::default() },
                 is_weighed: false,
                 tip_pivot: None,
+                mend: None,
                 pattern,
                 solid,
             });
             fresh.push(entity.index);
         }
         self.find_grounds(&fresh, pool);
+        self.stand_on_mended(&fresh, pool);
         if !fresh.is_empty() || unlinked {
             self.share_burdens();
         }
     }
 
-    fn clear_rubble(&mut self, old: &Rubble) {
+    pub(crate) fn clear_rubble(&mut self, old: &Rubble) {
         let bodies: Vec<BodyId> = old.posts.iter().map(|p| p.0)
             .chain(old.pieces.iter().map(|p| p.body)).collect();
         self.drop_bodies(&bodies);

@@ -19,6 +19,27 @@ component! {
         repeat: u32 = 0, 0.0..=2.0;
     }
 
+    /// What the player chose in the game's settings, to get more pictures per second or a better one. Put it on an entity
+    /// called `graphics` that is `lasting`, and let a menu bind `graphics.graphics.level` and the others. Without it all is drawn.
+    pub struct Graphics("graphics") {
+        /// 0 chooses by the graphics card, 1 is light for weak ones, 2 is between, 3 is all, and 4 goes by the fields below.
+        level: u32 = 0, 0.0..=4.0;
+        /// 0 draws shadows as maps and light from around as sky, which any card can. 1 traces few rays, 2 all of them.
+        rays: u32 = 2, 0.0..=2.0;
+        /// Without rays: 0 has no shadows, 1 simple ones, 2 soft ones.
+        shadows: u32 = 2, 0.0..=2.0;
+        /// Without rays: 1 darkens corners.
+        corners: u32 = 1, 0.0..=1.0;
+        /// 1 lets fast things smear, as much as `look.motion_blur` says.
+        blur: u32 = 1, 0.0..=1.0;
+        /// How much of the grass there is, with any level.
+        grass: f32 = 1.0, 0.0..=1.0;
+        /// How much of the picture's width and height is drawn at most, with any level. The rest is worked out.
+        scale: f32 = 1.0, 0.4..=1.0;
+        /// Pictures per second to aim for by drawing fewer pixels, with any level. 0 takes `look.rate`.
+        rate: f32 = 0.0, 0.0..=1000.0;
+    }
+
     /// The music of the game. Another song fades in while the last one fades out. With `bpm` it waits for the next bar, so
     /// that a fight never begins off the beat, and each beat sends the event `beat` from this entity.
     pub struct Music("music") {

@@ -9,7 +9,7 @@ use aero_world::{Entity, World};
 use std::collections::BTreeMap;
 
 const MAGIC: &[u8; 8] = b"AEROMECH";
-const VERSION: u32 = 16;
+const VERSION: u32 = 17;
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ITEMS: usize = 4_000_000;
 
@@ -157,6 +157,7 @@ pub(crate) fn save_mech(m: &Mechanics, out: &mut Vec<u8>) {
             w.u32(s.last_model_text);
             w.bool(s.kin_moved_by_place);
             w.u32(s.seen);
+            w.vec3(s.home.0); w.quat(s.home.1);
         }
     }
 
@@ -276,13 +277,14 @@ pub(crate) fn load_mech(m: &mut Mechanics, world: &World, data: &[u8]) -> Result
         let last_model_text = r.u32()?;
         let kin_moved_by_place = r.bool()?;
         let seen = r.u32()?;
+        let home = (r.vec3()?, r.quat()?);
         body_slots.push(BodySlot {
             active: true, entity_gen, body_id,
             last_pos_w, last_rot_w, last_world_pos_w, last_world_rot_w,
             last_scale_w, last_parent, last_kind, last_shape,
             last_half_w, last_vel_w, last_spin_w,
             last_density_w, last_friction_w, last_bounce_w, last_gravity_w,
-            last_sensor, last_upright, last_model_text, kin_moved_by_place, seen,
+            last_sensor, last_upright, last_model_text, kin_moved_by_place, seen, home,
         });
     }
 

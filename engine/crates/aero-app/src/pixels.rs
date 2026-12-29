@@ -7,7 +7,7 @@ pub struct Pixels {
     /// Only half of the rays.
     pub spares: bool,
     /// Never more than this.
-    most: f32,
+    pub most: f32,
     pub always_spares: bool,
     /// Smoothed milliseconds of the GPU.
     cost: f32,
@@ -35,6 +35,7 @@ impl Pixels {
         let budget = 1000.0 / rate * 0.85;
         self.cost = if self.cost == 0.0 { cost } else { self.cost + (cost - self.cost) * 0.12 };
         self.wait = self.wait.saturating_sub(1);
+        self.scale = self.scale.min(self.most);
         // Far too slow is worth a hurry.
         let is_urgent = self.wait < SETTLE / 2 && self.cost > budget * 1.6;
         if self.wait > 0 && !is_urgent {

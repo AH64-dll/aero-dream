@@ -222,6 +222,8 @@ fn write_rubble(m: &Mechanics, w: &mut W) {
         v.left.iter().for_each(|i| w.u32(*i));
     }
     w.bool(m.rubble_waits);
+    w.u32(m.mended.len() as u32);
+    m.mended.iter().for_each(|i| w.u32(*i));
     w.u32(m.rubble.len() as u32);
     for r in m.rubble.values() {
         write_entity(w, r.entity);
@@ -249,6 +251,8 @@ fn write_rubble(m: &Mechanics, w: &mut W) {
         if has_burden { w.f32_slice(&r.burden); }
         w.bool(r.tip_pivot.is_some());
         if let Some(tp) = r.tip_pivot { w.vec3(tp); }
+        w.bool(r.mend.is_some());
+        if let Some([left, all]) = r.mend { w.f32(left); w.f32(all); }
         w.u32(r.posts.len() as u32);
         for (b, s) in &r.posts { w.u32(b.index); w.u32(b.gen); w.u32(s.index); w.u32(s.gen); }
         w.u32(r.links.len() as u32);
@@ -414,7 +418,7 @@ fn read_waters(r: &mut R<'_>) -> Result<Vec<WaterSlot>, String> {
     Ok(all)
 }
 
-fn read_rubble(r: &mut R<'_>, before: &BTreeMap<u32, Rubble>) -> Result<(Vec<BlastSlot>, Vec<Wave>, bool, BTreeMap<u32, Rubble>, Vec<Arc<Pattern>>), String> {
+fn read_rubble(r: &mut R<'_>, before: &BTreeMap<u32, Rubble>) -> Result<(Vec<BlastSlot>, Vec<Wave>, bool, Vec<u32>, BTreeMap<u32, Rubble>, Vec<Arc<Pattern>>), String> {
     fn six(r: &mut R<'_>) -> Result<Vec<Six>, String> {
         (0..r.count()?).map(|_| Ok(Six(r.vec3()?, r.vec3()?))).collect()
     }
@@ -427,6 +431,7 @@ fn read_rubble(r: &mut R<'_>, before: &BTreeMap<u32, Rubble>) -> Result<(Vec<Bla
         waves.push(Wave::new(boom, age, left));
     }
     let waits = r.bool()?;
+    let mended = (0..r.count()?).map(|_| r.u32()).collect::<Result<Vec<_>, _>>()?;
     let mut patterns: Vec<Arc<Pattern>> = Vec::new();
     let mut all: BTreeMap<u32, Rubble> = BTreeMap::new();
     for _ in 0..r.count()? {
@@ -485,6 +490,7 @@ fn read_rubble(r: &mut R<'_>, before: &BTreeMap<u32, Rubble>) -> Result<(Vec<Bla
         let burden = if has_burden { r.f32_vec(count)? } else { vec![0.0; count] };
         let has_pivot = r.bool()?;
         let pivot = if has_pivot { r.vec3()? } else { Vec3::ZERO };
+        let mend = if r.bool()? { Some([r.f32()?, r.f32()?]) } else { None };
         let mut posts = Vec::new();
         for _ in 0..r.count()? {
             posts.push((BodyId { index: r.u32()?, gen: r.u32()? }, ShapeId { index: r.u32()?, gen: r.u32()? }));
@@ -519,9 +525,10 @@ fn read_rubble(r: &mut R<'_>, before: &BTreeMap<u32, Rubble>) -> Result<(Vec<Bla
             is_fixed, is_open, impact, health, bend, stands, posts, grounded, links, burden, pieces, stress,
             is_weighed: false,
             tip_pivot: has_pivot.then_some(pivot),
+            mend,
         });
     }
-    Ok((blasts, waves, waits, all, patterns))
+    Ok((blasts, waves, waits, mended, all, patterns))
 }
 
 
@@ -690,7 +697,7 @@ pub(crate) fn load_extras(m: &mut Mechanics, r: &mut R<'_>) -> Result<(), String
     let mut rope_slots = Vec::with_capacity(rpn);
     for _ in 0..rpn { rope_slots.push(read_pbd(r)?); }
 
-    let (blast_slots, waves, rubble_waits, rubble, patterns) = read_rubble(r, &m.rubble)?;
+    let (blast_slots, waves, rubble_waits, mended, rubble, patterns) = read_rubble(r, &m.rubble)?;
     let pbn = r.count()?;
     let mut pending_breaks = Vec::with_capacity(pbn);
     for _ in 0..pbn {
@@ -702,6 +709,7 @@ pub(crate) fn load_extras(m: &mut Mechanics, r: &mut R<'_>) -> Result<(), String
     m.waves = waves;
     m.pending_breaks = pending_breaks;
     m.rubble_waits = rubble_waits;
+    m.mended = mended;
     m.rubble = rubble;
     m.patterns = patterns;
     m.pattern_shapes.clear();

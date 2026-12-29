@@ -539,7 +539,7 @@ impl Softs {
         }
 
         // Refit all updated BLAS structures in a single barriered batch.
-        if c.gpu.has_ray_query && !blas_jobs.is_empty() {
+        if c.gpu.traces && !blas_jobs.is_empty() {
             c.barrier(Commands::COPY, Commands::RAYS);
             let mut jobs: Vec<(Geometry, Option<Structure>)> = blas_jobs.iter()
                 .map(|(_, g, s)| (*g, *s)).collect();

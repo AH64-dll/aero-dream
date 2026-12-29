@@ -2,6 +2,7 @@
 use crate::book::Book;
 use crate::cells::Cells;
 use crate::rays::{BentPart, Rays};
+use crate::chosen::Chosen;
 use crate::camera::{cascades, jitter, shadow_side, view, Eye, Sight, CASCADES, SHADOW_SIZE};
 use crate::data::*;
 use crate::weather::Weather;
@@ -121,6 +122,7 @@ pub struct Renderer {
     pub part: u32,
     /// What earlier frames showed was another part.
     pub(crate) is_fresh: bool,
+    chosen: Option<Chosen>,
     /// The pixel that somebody wants to know all about, and where the GPU writes that to.
     pub(crate) asked: Option<([i32; 2], u64)>,
     weather: Weather,
@@ -363,7 +365,7 @@ impl Renderer {
             c.write_image(&dice, 0, 0, &thrown)
         })?;
         let (letters, effects) = (Letters::new(gpu)?, Effects::new(gpu)?);
-        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, dice, effects, airs: Default::default(), waters: Default::default(), weather: Default::default(), grounds: Default::default(), plants: Plants::default(), soft: Default::default(), plant_atlases: None, impostor_atlas: None, foliage_pixels: None, painting: Default::default(), baking: Default::default(), has_effects: false, library: Default::default(), waits: true, spares: false, part: 0, is_fresh: false, asked: None, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), poses: Default::default(), book, lists: None, skies, shadows, sun_squares: Default::default(), clusters: 0, drawn: Vec::new(), frame: 0, has_mesh_shader })
+        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, dice, effects, airs: Default::default(), waters: Default::default(), weather: Default::default(), grounds: Default::default(), plants: Plants::default(), soft: Default::default(), plant_atlases: None, impostor_atlas: None, foliage_pixels: None, painting: Default::default(), baking: Default::default(), has_effects: false, library: Default::default(), waits: true, spares: false, part: 0, is_fresh: false, chosen: None, asked: None, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), poses: Default::default(), book, lists: None, skies, shadows, sun_squares: Default::default(), clusters: 0, drawn: Vec::new(), frame: 0, has_mesh_shader })
     }
 
     /// What is left of broken trees.
@@ -732,8 +734,40 @@ impl Renderer {
         Ok(())
     }
 
+    fn is_simple(&self) -> bool {
+        self.chosen.is_some_and(|k| k.is_simple())
+    }
+
+    /// Texels along one square of shadows.
+    fn side(&self, targets: &Targets) -> u32 {
+        let side = shadow_side(targets.size[1]);
+        if self.is_simple() { side.min(SHADOW_SIZE / 2) } else { side }
+    }
+
+    /// Follows the player's settings.
+    fn choose(&mut self, c: &mut Commands, targets: &mut Targets, kept: &mut Kept, scene: &Scene) -> Result<()> {
+        let chosen = Chosen::of(scene.graphics, c.gpu);
+        if self.chosen != Some(chosen) {
+            self.book.choose(c.gpu, chosen.traces, chosen.is_simple())?;
+            c.gpu.traces = chosen.traces;
+            self.chosen = Some(chosen);
+        }
+        if !chosen.traces && self.shadows.desc.width == 1 {
+            let new = c.gpu.image(&ImageDesc { width: SHADOW_SIZE * 2, height: SHADOW_SIZE * 2, format: Format::Depth, target: true, ..Default::default() })?;
+            c.gpu.destroy_image(&std::mem::replace(&mut self.shadows, new));
+            self.sun_squares = Default::default();
+        }
+        self.spares |= chosen.spares;
+        self.plants.grass.less = 1.0 - chosen.grass;
+        if kept.suit(chosen.traces) {
+            targets.cut();
+        }
+        Ok(())
+    }
+
     fn draw_kept(&mut self, c: &mut Commands, targets: &mut Targets, kept: &mut Kept, scene: &Scene, eye: &Eye, part: f32, seconds: f32) -> Result<()> {
         self.troubles = self.library.troubles();
+        self.choose(c, targets, kept, scene)?;
         self.flats = Flats::default();
         self.maps.forget_changed(c);
         self.stock_up(c, scene)?;
@@ -751,7 +785,7 @@ impl Renderer {
         kept.follow(self, scene, part, targets.frames == 0);
         let seen = view(matrix, matrix, eye.place.position, eye.camera.flat == 0.0, eye.detail(size));
         // With rays, no shadows are drawn.
-        let texel = (!c.gpu.has_ray_query).then(|| cascades(eye, Vec3::Y, shadow_side(targets.size[1]))[0].2);
+        let texel = (!c.gpu.traces).then(|| cascades(eye, Vec3::Y, self.side(targets))[0].2);
         let sight = Sight { eye: seen.eye, detail: seen.detail, is_flat: seen.is_flat != 0, near: eye.camera.near, planes: std::array::from_fn(|i| seen.planes[i]), texel };
         let neck = scene.own_neck(eye, part);
         self.add_lively(c, kept, scene, part, &sight, neck.map_or(Vec3::ZERO, |n| n.1))?;
@@ -918,7 +952,7 @@ impl Renderer {
         let crate::scene::Sun { way: sun, color: sun_color, above: sun_above, size: sun_size, day: day_sun, night } = scene.sun(part);
         let (squares, is_due) = {
             let turn = (targets.frames > 0).then_some(targets.frames);
-            self.sun_squares.next(eye, sun, scene.seconds, shadow_side(targets.size[1]), turn)
+            self.sun_squares.next(eye, sun, scene.seconds, self.side(targets), turn)
         };
         let hides = eye.camera.flat == 0.0;
         let mut views = vec![view(matrix, steady_before, eye.place.position, hides, eye.detail(size))];
@@ -958,7 +992,7 @@ impl Renderer {
         let weather = self.weather.data(c, &sky, eye.place.position, now, rays != 0)?;
         let falls = sky.rain.max(sky.snow) > 0.0 && eye.camera.flat <= 0.0;
         let look = &scene.look;
-        let blurs = !self.spares && look.motion_blur > 0.0 && targets.frames > 0;
+        let blurs = !self.spares && self.chosen.is_none_or(|k| k.blurs) && look.motion_blur > 0.0 && targets.frames > 0;
         let is_focused = eye.camera.focus > 0.0 && eye.camera.soft > 0.0 && eye.camera.flat <= 0.0;
         // A part is looked at as it is, without air, water and light things in front of it.
         let is_alone = self.part > crate::told::BRIGHT;
@@ -1073,6 +1107,7 @@ impl Renderer {
         c.barrier(Commands::RASTER, Commands::COMPUTE);
         let (from, to) = COMPUTE_TO_COMPUTE;
         let (small, full) = (groups(targets.size), groups(targets.output_size));
+        let is_simple = self.is_simple();
         // One lane for each pixel that has rays.
         let raying = |[w, h]: [u32; 2]| groups([if self.spares { w.div_ceil(2) } else { w }, h]);
 
@@ -1161,11 +1196,14 @@ impl Renderer {
         if targets.frames == 0 && self.waits {
             self.skies.seek();
         }
-        c.zone("sky", |c| self.skies.step(c, &self.book, frame, &sky, (sun, sun_above), eye.place.position, now))?;
+        c.zone("sky", |c| self.skies.step(c, &self.book, frame, &sky, (sun, sun_above), eye.place.position, now, is_simple && !self.waits))?;
         c.barrier(from, to);
         if rays == 0 {
             let dark = get("render/dark.comp")?;
-            c.zone("dark", |c| c.dispatch(&dark, &To { frame, to: [targets.dark.storage, 0] }, small));
+            let has_none = self.chosen.is_some_and(|k| !k.has_corners) as u32;
+            // Half the size does for the simple one.
+            let size = if is_simple { groups(targets.size.map(|n| n.div_ceil(2))) } else { small };
+            c.zone("dark", |c| c.dispatch(&dark, &To { frame, to: [targets.dark.storage, has_none] }, size));
         }
         if lamps[0] != 0 {
             let trace = get("render/lamps.comp")?;
@@ -1361,10 +1399,16 @@ impl Renderer {
         let get = |name: &str| self.book.get(name);
         let (bloom, bloom_size) = (get("render/bloom.comp")?, targets.bloom.size());
         c.zone("bloom", |c| {
-            let push = Level { from: shown, level: 0, to: targets.bloom.storage, size: bloom_size, wraps: 0, limit: 6e4, grey: 0.0 };
-            c.dispatch(&half, &push, groups(bloom_size));
-            smaller(c, &half, &targets.bloom, false, 6e4, (0, 0.0));
-            for level in (0..targets.bloom.desc.mips - 1).rev() {
+            // The simple one has no largest level.
+            let first = is_simple as u32;
+            let size = level_size(bloom_size, first);
+            let push = Level { from: shown, level: 0, to: targets.bloom.storage + first, size, wraps: 0, limit: 6e4, grey: 0.0 };
+            c.dispatch(&half, &push, groups(size));
+            for level in first + 1..targets.bloom.desc.mips {
+                c.barrier(from, to);
+                smaller_one(c, &half, &targets.bloom, level, false, 6e4, (0, 0.0));
+            }
+            for level in (first..targets.bloom.desc.mips - 1).rev() {
                 c.barrier(from, to);
                 let size = level_size(bloom_size, level);
                 // The eye measures light in level 4, so that one keeps more of its own.
@@ -1568,7 +1612,8 @@ impl Renderer {
         };
         let ready = Commands::INDIRECT | Commands::RASTER | Commands::COMPUTE;
         c.zone("cull", |c| {
-            let is_wanted = |view: usize| view == 0 || is_due.is_some_and(|due| due[view - 1]);
+            let has_shadows = self.chosen.is_none_or(|k| k.shadows > 0);
+            let is_wanted = |view: usize| view == 0 || has_shadows && is_due.is_some_and(|due| due[view - 1]);
             let all = [(0, 0), (2, 1), (3, 2), (4, 3), (5, 4)];
             for (list, view) in all.into_iter().filter(|a| is_wanted(a.1)) {
                 c.dispatch(&cull, &push(list, view, 0), [chunks.div_ceil(64).max(1), 1, 1]);
@@ -1600,15 +1645,18 @@ impl Renderer {
         c.zone("draw again", |c| draw(c, 1, false));
         // The next frame hides things behind all of this one's depth.
         c.barrier(Commands::RASTER, Commands::COMPUTE);
-        c.zone("pyramid", |c| depth_levels(c, &pyramid, targets));
+        // Without it, a bit less is hidden: what the second look has found.
+        if !self.is_simple() {
+            c.zone("pyramid", |c| depth_levels(c, &pyramid, targets));
+        }
         let Some(is_due) = is_due else { return Ok(()) };
         c.zone("shadows", |c| {
-            if self.shadows.desc.width == 1 {
+            if self.shadows.desc.width == 1 || self.chosen.is_some_and(|k| k.shadows == 0) {
                 c.begin(&Pass { depth: Some(Target::clear(&self.shadows, [0.0; 4])), ..Default::default() });
                 c.end();
                 return;
             }
-            let side = shadow_side(targets.size[1]);
+            let side = self.side(targets);
             for i in (0..CASCADES).filter(|i| is_due[*i]) {
                 let area = Some([(i as u32 & 1) * SHADOW_SIZE, (i as u32 >> 1) * SHADOW_SIZE, side, side]);
                 let depth = Some(Target::clear(&self.shadows, [0.0; 4]));

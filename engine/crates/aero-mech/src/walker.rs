@@ -4,6 +4,7 @@ use crate::schema_map::{
     read_f32_w, read_u32, read_vec3_bits, read_vec3_w, vec3_words, write_vec3_w, PlaceOffsets,
     WalkerOffsets,
 };
+use crate::inertia::carried;
 use crate::sync::clean_f;
 use crate::{Mechanics, WalkerSlot};
 use aero_math::{Quat, Vec3};
@@ -39,10 +40,22 @@ impl Mechanics {
         let swims = self.swims.iter().find(|s| s.0 == who.index && !flies).copied();
         let (mut one, mut shove) = (slot.ctrl.clone(), slot.shove);
         one.position = place.position;
+        let (forces, momentum) = (crate::powers::acting(world), aero_script::row_of::<aero_script::Momentum>(world, who.index).copied());
         Some((0..count).map(|_| {
             let (wish, jump) = asks(one.grounded);
             let swims = swims.map(|s| dives(s, one.position, wish));
-            let wish = desired(&one, wish, jump, flies, swims, self.last_gravity, dt).0 + shoved(&mut shove, one.grounded, dt);
+            let pulls = forces.iter().map(|f| f.on_walker(who, one.position, one.velocity, self.last_gravity)).fold(Vec3::ZERO, |a, b| a + b);
+            let wish = match momentum {
+                Some(m) => {
+                    one.velocity += std::mem::take(&mut shove);
+                    let around = self.around_walker(m, &one);
+                    carried(&mut one, &around, wish, jump, flies, swims, pulls, self.last_gravity, dt).0
+                }
+                None => {
+                    shove += pulls * dt;
+                    desired(&one, wish, jump, flies, swims, self.last_gravity, dt).0 + shoved(&mut shove, one.grounded, dt)
+                }
+            };
             one.foresee(&self.phys, wish, dt, swims.map(|s| s.1)).position
         }).collect())
     }
@@ -58,6 +71,7 @@ impl Mechanics {
         let stamp = self.scan_stamp;
         let len = world.tables()[wo.table].len();
         self.walker_step_queue.clear();
+        let forces = crate::powers::acting(world);
         let mut pending_ragdolls: Vec<(Entity, Vec3, Vec3)> = Vec::new();
         {
             let tables = world.tables();
@@ -97,7 +111,9 @@ impl Mechanics {
                 if ei >= self.walker_slots.len() {
                     self.walker_slots.resize_with(ei + 1, WalkerSlot::default);
                 }
-                let slot = &mut self.walker_slots[ei];
+                // Taken out for a moment, since what is around it is asked of all of physics.
+                let mut one = std::mem::take(&mut self.walker_slots[ei]);
+                let slot = &mut one;
                 let half_h = (height * 0.5 - radius).max(0.05);
                 if !slot.active || slot.entity_gen != entity.generation {
                     let mut cfg = CharacterSettings::sized(radius, half_h);
@@ -142,11 +158,24 @@ impl Mechanics {
                     (slot.was_grounded, slot.prev_vy, slot.step_last_pos) = (false, 0.0, pos);
                     (slot.last_pos_w, slot.last_vel_w) = (pos_bits, vel_bits);
                     self.walker_step_queue.push(WalkerWriteCmd { entity_idx: e_idx, pos, vel: slot.ctrl.velocity, grounded: 0, clear_jump: false, depth: 0.0 });
+                    self.walker_slots[ei] = one;
                     continue;
                 }
                 let swims = self.swims.iter().find(|s| s.0 == e_idx && !flying).map(|s| dives(*s, slot.ctrl.position, wish));
-                let (wanted, clear_jump) = desired(&slot.ctrl, wish, jump, flying, swims, gravity, dt);
-                let desired = wanted + shoved(&mut slot.shove, slot.ctrl.grounded, dt);
+                let pulls = forces.iter().map(|f| f.on_walker(entity, slot.ctrl.position, slot.ctrl.velocity, gravity)).fold(Vec3::ZERO, |a, b| a + b);
+                let (desired, clear_jump) = match aero_script::row_of::<aero_script::Momentum>(world, e_idx) {
+                    Some(m) => {
+                        // Here a blast is only a speed like any other.
+                        slot.ctrl.velocity += std::mem::take(&mut slot.shove);
+                        let around = self.around_walker(*m, &slot.ctrl);
+                        carried(&mut slot.ctrl, &around, wish, jump, flying, swims, pulls, gravity, dt)
+                    }
+                    None => {
+                        slot.shove += pulls * dt;
+                        let (wanted, jumps) = desired(&slot.ctrl, wish, jump, flying, swims, gravity, dt);
+                        (wanted + shoved(&mut slot.shove, slot.ctrl.grounded, dt), jumps)
+                    }
+                };
                 slot.ctrl.settings.filter.ignore_group = if self.has_carried { crate::sync::CARRIED | e_idx } else { 0 };
                 let res = slot.ctrl.move_character(&mut self.phys, desired, dt, swims.map(|s| s.1));
                 let hit_knock = check_body_impact(&self.phys, &slot.ctrl, entity);
@@ -233,6 +262,7 @@ impl Mechanics {
                     clear_jump,
                     depth: swims.map_or(0.0, |s| (s.1.surface_y - res.position.y + half_h + radius).max(0.0)),
                 });
+                self.walker_slots[ei] = one;
             }
         }
         let mut sensor_events: Vec<(Entity, Entity, bool, f32, Vec3)> = Vec::new();

@@ -46,6 +46,14 @@ float sun_shadow(vec3 at, vec3 normal, uvec2 pixel) {
         float border = 0.01 + 0.03 * turned;
         if (any(lessThan(p, vec3(border, border, 0))) || any(greaterThan(p, vec3(1.0 - border, 1.0 - border, 1)))) continue;
         float texel = cascade.y / cascade.x;
+#ifdef SIMPLE
+        float some = 0.0;
+        for (uint j = 0u; j < 4u; j++) {
+            vec2 uv = quarter(p.xy + disc(j, 4u, turned) * texel * 1.6, i);
+            some += textureLod(sampler2DShadow(textures[f.shadows], samplers_shadow[SHADOW]), vec3(uv, p.z), 0.0);
+        }
+        return some * 0.25;
+#else
         // Finds how far away the things are that cast the shadow. Far ones make it softer.
         float sum = 0.0, count = 0.0;
         // Metres per unit of depth: the matrix covers 2 * reach.
@@ -64,6 +72,7 @@ float sun_shadow(vec3 at, vec3 normal, uvec2 pixel) {
             lit += textureLod(sampler2DShadow(textures[f.shadows], samplers_shadow[SHADOW]), vec3(uv, p.z), 0.0);
         }
         return lit / 12.0;
+#endif
     }
     return 1.0;
 }
@@ -116,6 +125,30 @@ float sun_seen(Frame f, ivec2 pixel, vec3 n, float depth) {
         weights += w;
     }
     return sum / weights;
+}
+#endif
+
+#ifndef RAYS
+// Light from the whole half of the world that a surface faces: half of a wall's comes from the ground. A normal plus the
+// points of a ball gives ways that are as many as each counts.
+vec3 sky_around(vec3 n) {
+    vec3 sum = vec3(0), own = n * 1.02;
+    for (int i = 0; i < 3; i++) {
+        vec3 s = vec3(i == 0, i == 1, i == 2);
+        sum += sky_from(normalize(own + s), 6.0) + sky_from(normalize(own - s), 6.0);
+    }
+    return sum / 6.0;
+}
+
+// How much of the sky a pixel sees past what is near it.
+float dark_at(Frame f, ivec2 pixel) {
+#ifdef SIMPLE
+    // Half as large, and in a corner of its image if fewer pixels are drawn.
+    vec2 size = vec2(textureSize(textures[f.dark], 0)), end = floor((f.size + 1.0) * 0.5) - 0.5;
+    return look_level(f.dark, SMOOTH_CLAMP, min((vec2(pixel) + 0.5) * 0.5 + 0.25, end) / size, 0.0).r;
+#else
+    return texelFetch(textures[f.dark], pixel, 0).r;
+#endif
 }
 #endif
 
@@ -174,7 +207,7 @@ vec3 part_of(Frame f, ivec2 pixel, vec4 color, vec3 n, float rough, vec3 at, flo
         case PART_OPEN: {
             float open = glow.a;
 #ifndef RAYS
-            open *= texelFetch(textures[f.dark], pixel, 0).r;
+            open *= dark_at(f, pixel);
 #endif
             return vec3(open);
         }
@@ -281,8 +314,11 @@ void main() {
             from_all = (sky_from(n, 5.0) * 0.6 + sky_from(normalize(n + vec3(0, 0.6, 0)), 5.0) * 0.4) * f.sky_light;
             mirror = sky_from(r, rough * 6.0) * f.sky_light;
 #ifndef RAYS
+            from_all = sky_around(n) * f.sky_light;
+            // Rough ones mirror all that is around, and not the bright line where the sky begins.
+            mirror = mix(mirror, from_all, smoothstep(MIRROR_START, MIRROR_END, rough));
             // Bright surfaces send light into their own corners.
-            float open = texelFetch(textures[f.dark], pixel, 0).r;
+            float open = dark_at(f, pixel);
             vec3 albedo = matt + shine * 0.4;
             from_all *= max(vec3(open), ((open * (2.0404 * albedo - 0.3324) + (-4.7951 * albedo + 0.6417)) * open + (2.7552 * albedo + 0.6903)) * open);
             shine_open = clamp(pow(nv + open, exp2(-16.0 * rough - 1.0)) - 1.0 + open, 0.0, 1.0);

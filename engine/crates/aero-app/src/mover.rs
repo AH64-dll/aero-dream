@@ -273,6 +273,12 @@ impl System for Steer {
             if let Some(facing) = facing.filter(|f| *f != place.rotation) {
                 set(world, e, Place::NAME, "rotation", Value::Quat(facing));
             }
+            if let Some(slides) = row_of::<aero_script::Momentum>(world, e.index).map(|m| m.slide) {
+                let wants = controls.holds(Controls::CROUCH) as u32;
+                if slides != wants {
+                    set(world, e, aero_script::Momentum::NAME, "slide", Value::U32(wants));
+                }
+            }
             keep(world, e, &m);
         }
     }

@@ -7,3 +7,4 @@ add crate place position=0,3,-3 model shape=box tint=0.8,0.3,0.1,1 body density=
 add hud screen show=title
 add slot-1 save title="First room"
 add prefs loudness lasting
+add graphics graphics lasting

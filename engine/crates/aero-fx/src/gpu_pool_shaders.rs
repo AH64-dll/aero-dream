@@ -640,6 +640,10 @@ void main() {{
                     }}
 
                     vel += (grav + wind * 0.72) * pc.dt;
+                    if (row.shape_b.w != 0.0) {{
+                        vec3 way = row.origin_tscale.xyz - pos;
+                        vel += way / max(length(way), 0.3) * (row.shape_b.w * pc.dt);
+                    }}
                     if (turb_k > 0.001) {{
                         vec3 np = pos * max(row.origin_tscale.w, 0.05) + vec3(0.0, pc.time * 0.55, 0.0);
                         vec3 turb = vec3(
