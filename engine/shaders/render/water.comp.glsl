@@ -421,9 +421,9 @@ void shade(Frame f, ivec2 pixel, View view) {
                     if (f.sun_seen != 0u) sun_lit *= texelFetch(textures[f.sun_seen], pixel, 0).r;
 #endif
                     if (sun_lit > 0.001) {
-                        vec2 c_xz = scene_at.xz + f.sun.xz * (sub_d / max(f.sun.y, 0.2));
+                        vec2 c_xz = scene_at.xz + water_slant(f.sun) * sub_d;
                         vec2 drift = w.flow.xz + look_level(w.flow_tex, SMOOTH_CLAMP, water_uv(w, c_xz), 0.0).rg;
-                        float caust = water_caustics(w, c_xz, drift, sub_d, w.time);
+                        float caust = water_caustics(w, c_xz, drift, sub_d, max(reach * 2.0 / max(f.size.y, 1.0), 0.002));
                         vec3 alb = texelFetch(textures[f.color], pixel, 0).rgb;
                         alb *= alb;
                         float depth_fade = smoothstep(0.02, 0.25, sub_d) * exp(-sub_d * 0.5 / max(w.clear, 0.2));
@@ -577,9 +577,9 @@ void shade(Frame f, ivec2 pixel, View view) {
             if (f.sun_seen != 0u) sun_lit *= texelFetch(textures[f.sun_seen], sub_px, 0).r;
 #endif
             if (sun_lit > 0.001) {
-                vec2 c_xz = sub_at.xz + f.sun.xz * (sub_depth / max(f.sun.y, 0.2));
+                vec2 c_xz = sub_at.xz + water_slant(f.sun) * sub_depth;
                 vec2 c_drift = w.flow.xz + look_level(w.flow_tex, SMOOTH_CLAMP, water_uv(w, c_xz), 0.0).rg;
-                float caust = water_caustics(w, c_xz, c_drift, sub_depth, w.time);
+                float caust = water_caustics(w, c_xz, c_drift, sub_depth, px_size);
                 vec3 alb = texelFetch(textures[f.color], sub_px, 0).rgb;
                 alb *= alb;
                 float depth_fade = smoothstep(0.02, 0.22, sub_depth) * exp(-water_path * 0.5 / max(w.clear, 0.2));

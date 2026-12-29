@@ -182,37 +182,48 @@ float water_foam_pattern(vec2 xz, vec2 drift, float t) {
     return mix(n, water_lace(xz - drift * (p1 * period), t), abs(2.0 * p0 - 1.0));
 }
 
-// Sunlight that waves gather on the ground: a net of thin curved lines, bright knots where they meet, and dark meshes.
-// 1 is as bright as without water, on average.
-float water_caustic_net(vec2 p, float t, float soft) {
-    p += 0.22 * vec2(sin(p.y * 1.9 + t * 0.7) + sin(p.y * 4.3 - t * 0.9) * 0.35, sin(p.x * 2.1 - t * 0.6) + sin(p.x * 3.9 + t * 0.8) * 0.35);
-    vec3 d = water_nearest(p, t);
-    // No line is as bright all along: the waves that make it are gone a moment later.
-    float some = 0.5 + 0.5 * sin(p.x * 1.7 + t * 0.55 + 1.6 * sin(p.y * 1.3 - t * 0.4)) * sin(p.y * 1.9 - t * 0.7 + 1.4 * sin(p.x * 1.1 + t * 0.3));
-    some *= some * (3.0 - 2.0 * some);
-    float line = d.y - d.x, knot = d.z - d.x, wide = 0.035 + 0.05 * some + 0.12 * soft;
-    return 0.68 + (0.17 / (line / wide + 0.22) + 0.10 / (knot / wide + 0.3)) * mix(0.18 + 1.35 * some, 0.55, soft);
+// How rough the small waves are at a place where the water is `depth` metres deep.
+float water_rough(Water w, vec2 xz, vec2 local, float depth, float rise) {
+    float strength = clamp(0.3 + 0.3 * length(local + w.flow.xz) + 0.12 * length(w.wind) + 0.6 * w.wave_amp + 0.4 * abs(rise), 0.3, 1.8);
+    // Wind doesn't touch it everywhere at once: gusts leave dark, rough patches and calm ones between them.
+    strength *= mix(0.55, 1.2, smoothstep(0.25, 0.75, water_noise(xz * 0.045 - w.wind * (w.time * 0.03))));
+    // Shallow water has only small ones.
+    return strength * (smoothstep(0.0, 0.25, depth) * 0.8 + 0.2);
 }
 
-float water_caustics(Water w, vec2 c_xz, vec2 drift, float sub_depth, float t) {
-    vec2 uv = water_uv(w, c_xz);
-    vec2 step_uv = 1.0 / vec2(w.size);
-    float hc = look_level(w.height_tex, SMOOTH_CLAMP, uv, 0.0).r;
-    float hl = look_level(w.height_tex, SMOOTH_CLAMP, uv - vec2(step_uv.x, 0.0), 0.0).r;
-    float hr = look_level(w.height_tex, SMOOTH_CLAMP, uv + vec2(step_uv.x, 0.0), 0.0).r;
-    float hd = look_level(w.height_tex, SMOOTH_CLAMP, uv - vec2(0.0, step_uv.y), 0.0).r;
-    float hu = look_level(w.height_tex, SMOOTH_CLAMP, uv + vec2(0.0, step_uv.y), 0.0).r;
-    // Convex crests in the simulated grid focus sunlight onto the pool floor.
-    float lap = (hl + hr + hd + hu - 4.0 * hc) / max(w.cell * w.cell, 1e-4);
-    float wave_lens = clamp(-lap * min(sub_depth, 3.0) * 0.35, -0.35, 1.8);
-    float period = 4.0;
-    float p0 = fract(t / period), p1 = fract(p0 + 0.5);
-    float blend = abs(2.0 * p0 - 1.0);
-    // Deeper down the meshes are wider and softer.
-    float soft = clamp(sub_depth / 5.0, 0.0, 1.0), size = mix(2.5, 1.1, soft);
-    float net = water_caustic_net((c_xz - drift * (p0 * period)) * size, t, soft);
-    if (dot(drift, drift) > 1e-4) net = mix(net, water_caustic_net((c_xz - drift * (p1 * period)) * size, t, soft), blend);
-    return max((net - 1.0) * (1.0 + max(wave_lens, 0.0)) + wave_lens * 0.55, -0.75) * w.net;
+// Metres to the side that the sun's light goes for each metre down under water, against its way.
+vec2 water_slant(vec3 sun) {
+    vec2 bent = sun.xz / 1.33;
+    return bent / sqrt(1.0 - dot(bent, bent));
+}
+
+// How much more sunlight than under a flat surface waves gather on the ground, or less below 0. Light that came in at `from` would
+// get there if the surface were flat, `deep` metres below it. A slope sends light aside by a quarter of itself for each metre.
+// So this looks for the place whose light really gets here, and for how much of the surface shares the same ground there: crests
+// are lenses, and draw the net of bright lines. Rings and wakes do that as the wind's waves do.
+float water_caustics(Water w, vec2 from, vec2 drift, float deep, float px_size) {
+    vec2 uv = water_uv(w, from), one = 1.0 / vec2(w.size);
+    float h[9];
+    for (int i = 0; i < 9; i++) h[i] = look_level(w.height_tex, SMOOTH_CLAMP, uv + one * (vec2(i % 3, i / 3) - 1.0), 0.0).r;
+    vec4 here = look_level(w.height_tex, SMOOTH_CLAMP, uv, 0.0);
+    float cell = max(w.cell, 1e-3), across = (h[8] - h[6] - h[2] + h[0]) / (4.0 * cell * cell);
+    vec2 slope = vec2(h[5] - h[3], h[7] - h[1]) / (2.0 * cell);
+    vec2 curve = vec2(h[5] + h[3] - 2.0 * h[4], h[7] + h[1] - 2.0 * h[4]) / (cell * cell);
+    vec2 local = drift - w.flow.xz;
+    float rough = water_rough(w, from, local, here.g, here.a), swell = smoothstep(0.0, 0.18, here.g), lost;
+    // Farther down the light of many places mixes.
+    float pull = 0.25 * deep / (1.0 + 0.06 * deep), e = 0.02 + 0.01 * min(deep, 5.0), soft = 0.12 + 0.03 * deep;
+    float fine = max(px_size, 0.004 * deep);
+    vec2 s[4], p = from;
+    for (int i = 0; i < 4; i++) {
+        vec2 at = p + (i == 2 ? vec2(e, 0) : i == 3 ? vec2(0, e) : vec2(0)), g;
+        water_swell(w, at, g);
+        s[i] = water_ripples(w, at, local, fine, lost) * rough + g * swell;
+        if (i == 0) p = from - pull * (s[0] + slope);
+    }
+    vec2 x = (s[2] - s[1]) / e + vec2(curve.x, across), y = (s[3] - s[1]) / e + vec2(across, curve.y);
+    float shared = abs((1.0 + pull * x.x) * (1.0 + pull * y.y) - pull * pull * x.y * y.x);
+    return clamp((1.0 + soft) / (shared + soft) - 1.0, -0.75, 5.0) * w.net;
 }
 
 // Small mirrors on the waves that face the sun for a moment. As large in the picture near by as far away.
@@ -243,12 +254,7 @@ vec3 water_normal(Water w, vec2 xz, vec2 local, float rise, float px_size, out f
     vec2 swell_grad;
     water_swell(w, xz, swell_grad);
     swell_grad *= smoothstep(0.0, 0.18, depth);
-    float wind_speed = length(w.wind);
-    float strength = clamp(0.3 + 0.3 * length(local + w.flow.xz) + 0.12 * wind_speed + 0.6 * w.wave_amp + 0.4 * abs(rise), 0.3, 1.8);
-    // Wind doesn't touch it everywhere at once: gusts leave dark, rough patches and calm ones between them.
-    strength *= mix(0.55, 1.2, smoothstep(0.25, 0.75, water_noise(xz * 0.045 - w.wind.xy * (w.time * 0.03))));
-    // Shallow water has only small ones.
-    strength *= smoothstep(0.0, 0.25, depth) * 0.8 + 0.2;
+    float strength = water_rough(w, xz, local, depth, rise);
     vec2 rip_grad = water_ripples(w, xz, local, px_size, lost) * strength;
     lost *= strength * strength;
     vec2 total = clamp(sim_grad + swell_grad + rip_grad, vec2(-2.2), vec2(2.2));

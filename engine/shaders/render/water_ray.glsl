@@ -35,8 +35,8 @@ Wet waters_between(Frame f, vec3 from, vec3 way, float far, inout uint seed) {
         vec3 end = from + way * ends;
         if (sun > 0.0 && ends > far - 0.02 - far * 1e-4 && end.y < s.x) {
             float deep = s.x - end.y;
-            vec2 hit = end.xz + f.sun.xz * (deep / max(f.sun.y, 0.2));
-            stays *= 1.0 + 0.7 * sun * water_caustics(w, hit, w.flow.xz, deep, w.time) * smoothstep(0.02, 0.22, deep);
+            vec2 hit = end.xz + water_slant(f.sun) * deep;
+            stays *= 1.0 + 0.7 * sun * water_caustics(w, hit, w.flow.xz, deep, max(distance(end, f.eye) * 2.0 / f.size.y, 0.002)) * smoothstep(0.02, 0.22, deep);
         }
         if (is_above) {
             float lost;
