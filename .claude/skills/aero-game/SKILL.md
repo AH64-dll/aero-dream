@@ -20,6 +20,7 @@ Most games need no script for these. Pages in `more/` have examples: read only t
 
 | For | Words | Page |
 |---|---|---|
+| Characters, vehicles, props, acted moves | finished in Blender, then one command: skill `aero-blender` | |
 | Models | `model shape="box 2 1 1 bevel 0.05 mat oak"`, `shape` and `looks` list what is ready, `plant spruce height 18`, `import FILE high=1.2`, `material` | building |
 | Buildings | `build house\|tower\|wall\|fence\|bridge`: parts break and fall. `door ladder lift room`, `group file=gate.aero near=70` for repeated things and huge worlds | building |
 | Movement without a script | `moving` (spin, rock, bob, path), `tween timeline states blend` | building, more |
@@ -37,6 +38,6 @@ Most games need no script for these. Pages in `more/` have examples: read only t
 | Playing together | `guests`, `host`, `join` | menus |
 | Flat games | `flat_world sprite tile_map2d walker_2d joint_2d bones_2d one_way conveyor_2d filled` | more |
 
-A person sees and edits the same game with `aero edit GAME`. Making a scene look like a film or photo: skill `aero-likeness`. Several agents, or models and pictures by Meshy: skill `aero-team`.
+A whole game or a large part of one: skill `aero-production`. A person sees and edits the same game with `aero edit GAME`. Making a scene look like a film or photo: skill `aero-likeness`. Several agents, or models and pictures by Meshy: skill `aero-team`.
 
 `engine/games/reality` shows powers, settings and momentum in one small game, `engine/games/valley` nearly everything else.
