@@ -259,6 +259,7 @@ impl Renderer {
         let sight = Sight { eye: eye.place.position, detail: eye.detail(size), is_flat, near: eye.camera.near, planes, texel: None };
         plain.timed("lively", |_| self.add_lively(c, kept, scene, part, &sight, Vec3::ZERO))?;
         self.drawn.clone_from(&kept.owners);
+        self.troubles.extend(self.surfaces.follow(self.library.folder(), &plain.pool));
         if self.paints {
             self.pictures.load(self.waits);
             self.troubles.append(&mut self.pictures.troubles);

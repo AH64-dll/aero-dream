@@ -6,6 +6,7 @@ use crate::paint_pictures::Pictures;
 use crate::paint_setup::{Tri, Vert, GRID};
 use crate::paint_sky::spot;
 use crate::paint_tile::{Tile, APRON, STRIDE, TILE};
+use crate::surfaces::Slopes;
 use crate::wide::{Wide, LANES};
 use aero_math::{Vec2, Vec3};
 
@@ -28,6 +29,7 @@ struct Known {
     right: [f32; 3],
     down: [f32; 3],
     mean: Vec3,
+    sheet: u32,
 }
 
 #[inline(always)]
@@ -37,7 +39,7 @@ fn numbers(v: &Vert) -> [f32; NUMBERS] {
 }
 
 impl Known {
-    const NONE: Known = Known { id: 0, first: [0.0; NUMBERS], ways: [[0.0; NUMBERS]; 2], start: [0.0; 3], right: [0.0; 3], down: [0.0; 3], mean: Vec3::ZERO };
+    const NONE: Known = Known { id: 0, first: [0.0; NUMBERS], ways: [[0.0; NUMBERS]; 2], start: [0.0; 3], right: [0.0; 3], down: [0.0; 3], mean: Vec3::ZERO, sheet: 0 };
 
     #[inline(always)]
     fn new(id: u32, shard: &Shard, t: &Tri, origin: [i32; 2], eye: Vec3) -> Known {
@@ -62,7 +64,7 @@ impl Known {
             let at = e.a as i64 * (origin[0] * GRID + GRID / 2) as i64 + e.b as i64 * (origin[1] * GRID + GRID / 2) as i64 + e.c;
             (start[i], right[i], down[i]) = (at as f32 * over, (e.a * GRID) as f32 * over, (e.b * GRID) as f32 * over);
         }
-        Known { id, first: a, ways: [b, c], start, right, down, mean }
+        Known { id, first: a, ways: [b, c], start, right, down, mean, sheet: v[0].sheet }
     }
 
     /// How much the second and the third corner count at eight pixels.
@@ -77,6 +79,20 @@ impl Known {
     #[inline(always)]
     fn at<W: Wide>(&self, i: usize, (p, q): (W, W)) -> W {
         p.times_plus(W::all(self.ways[0][i]), q.times_plus(W::all(self.ways[1][i]), W::all(self.first[i])))
+    }
+
+    /// How its place on a picture changes from pixel to pixel around one of them: to the right, and down.
+    #[inline(always)]
+    fn slopes(&self, x: f32, y: f32, much: f32) -> Slopes {
+        let [a, b, c]: [f32; 3] = each_of!(i => self.start[i] + self.right[i] * x + self.down[i] * y);
+        let over = 1.0 / (a + b + c);
+        let (p, q) = (b * over, c * over);
+        let along = |way: &[f32; 3]| {
+            let sum = way[0] + way[1] + way[2];
+            let (p, q) = ((way[1] - p * sum) * over * much, (way[2] - q * sum) * over * much);
+            [p * self.ways[0][12] + q * self.ways[1][12], p * self.ways[0][13] + q * self.ways[1][13]]
+        };
+        [along(&self.right), along(&self.down)]
     }
 
     #[inline(always)]
@@ -141,6 +157,7 @@ impl Row {
     pub fn take<W: Wide>(&mut self, r: &Run, memory: &mut Memory, paint: &Paint, s: &Scenery, pictures: &Pictures, marks: &[&Marked], origin: [i32; 2], mut solid_at: impl FnMut(usize, W)) {
         let known = memory.of(r, origin, Vec3::from_array(s.lights.eye));
         let picture = if paint.image == 0 { None } else { pictures.get(&paint.image) };
+        let sheet = if known.sheet == 0 { None } else { s.surfaces.get(known.sheet as usize).and_then(|s| s.as_ref()) };
         let place = [origin[0] + r.at[0] as i32, origin[1] + r.at[1] as i32];
         let is_marked = |m: &&&Marked| m.is_on(paint, place, r.count);
         let has_marks = marks.iter().any(|m| is_marked(&m));
@@ -154,6 +171,12 @@ impl Row {
                 solid_at(off, a * W::all(paint.solid));
             } else if paint.solid < 1.0 {
                 solid_at(off, W::all(paint.solid));
+            }
+            if let Some(sheet) = sheet {
+                let middle = (r.count - off).min(LANES) as f32 * 0.5 - 0.5;
+                let look = sheet.look(known.slopes(x as f32 + middle, r.at[1] as f32, sheet.over));
+                let c = sheet.eight(known.at(12, at) * W::all(sheet.over), known.at(13, at) * W::all(sheet.over), &look);
+                surface.tone = each_of!(i => surface.tone[i] * c[i]);
             }
             if has_marks {
                 for m in marks.iter().filter(is_marked) {

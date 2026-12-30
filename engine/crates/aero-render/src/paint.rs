@@ -12,6 +12,7 @@ use crate::paint_setup::{cut, glare, on_screen, place, Tri, Vert};
 use crate::paint_sheets::Sheet;
 use crate::paint_sky::PaintSky;
 use crate::paint_tile::{APRON, TILE};
+use crate::surfaces::Surface;
 use crate::paint_tone::Tone;
 use crate::plain_turn::{Turned, View, NEAR, WIDE};
 use crate::plain_work::{Item, Kind, Things};
@@ -111,6 +112,8 @@ pub(crate) struct Scenery<'a> {
     pub glow: Option<&'a Glow>,
     /// Pages of letters by their numbers.
     pub pages: &'a Pictures,
+    /// The game's surfaces by their numbers, or none if they are switched off.
+    pub surfaces: &'a [Option<Surface>],
     /// From the middle of pixel 0,0 into the world, and from one pixel to the next: right and down.
     pub ways: [Vec3; 3],
     pub near: f32,

@@ -20,6 +20,8 @@ pub(crate) struct Vert {
     pub tone: [f32; 3],
     pub lamp: [f32; 3],
     pub uv: [f32; 2],
+    /// Which of the game's surfaces it has, or 0.
+    pub sheet: u32,
 }
 
 /// One corner for the processor's own painting.
@@ -45,6 +47,7 @@ pub(crate) fn glare(turned: &Turned, things: &Things, item: &Item, i: usize) -> 
         tone,
         lamp: lit.to_array(),
         uv: [uv.x * item.look.repeat.x, uv.y * item.look.repeat.y],
+        sheet: lean.tones.get(i).filter(|_| !item.is_raw).map_or(0, |t| crate::surfaces::number_of(t[3])),
     }
 }
 
@@ -58,6 +61,7 @@ impl Vert {
             tone: std::array::from_fn(|i| m(self.tone[i], other.tone[i])),
             lamp: std::array::from_fn(|i| m(self.lamp[i], other.lamp[i])),
             uv: std::array::from_fn(|i| m(self.uv[i], other.uv[i])),
+            sheet: self.sheet,
         }
     }
 }

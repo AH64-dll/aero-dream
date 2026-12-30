@@ -22,7 +22,7 @@ pub(crate) struct Sheet {
 const STEPS: usize = 2;
 
 fn corner(at: Vec3, uv: Vec2, color: Vec3, solid: f32, view: &View) -> Vert {
-    Vert { clip: (view.matrix * at.extend(1.0)).to_array(), at: at.to_array(), normal: [0.0; 3], tone: color.to_array(), lamp: [solid, 0.0, 0.0], uv: uv.to_array() }
+    Vert { clip: (view.matrix * at.extend(1.0)).to_array(), at: at.to_array(), normal: [0.0; 3], tone: color.to_array(), lamp: [solid, 0.0, 0.0], uv: uv.to_array(), sheet: 0 }
 }
 
 /// Colours above 1 shine: what is shown at most, and how many times as bright it is.

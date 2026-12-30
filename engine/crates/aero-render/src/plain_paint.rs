@@ -154,6 +154,7 @@ impl Renderer {
             air: (!plain.air.is_empty()).then_some(&plain.air),
             glow: last.is_seen([w as usize, h as usize]).then_some(&last),
             pages: &self.pages.known,
+            surfaces: self.surfaces.some().filter(|_| scene.graphics.is_none_or(|g| g.surfaces != 0)).unwrap_or_default(),
             ways: [from, (right - from) / size[0], (down - from) / size[1]],
             near: eye.camera.near,
             line: look.line * size[1] / 1000.0,

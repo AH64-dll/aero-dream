@@ -63,6 +63,7 @@ mod shelf;
 mod skies;
 mod sights;
 mod soft;
+mod surfaces;
 mod targets;
 mod textures;
 mod things;

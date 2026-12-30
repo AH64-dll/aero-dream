@@ -44,6 +44,7 @@ pub(crate) trait Wide: Copy + Add<Output = Self> + Sub<Output = Self> + Mul<Outp
     fn whole_add(a: Self::Whole, b: Self::Whole) -> Self::Whole;
     fn whole_mul(a: Self::Whole, b: Self::Whole) -> Self::Whole;
     fn whole_or(a: Self::Whole, b: Self::Whole) -> Self::Whole;
+    fn whole_and(a: Self::Whole, b: Self::Whole) -> Self::Whole;
     fn whole_shift<const BY: i32>(a: Self::Whole) -> Self::Whole;
     fn whole_array(a: Self::Whole) -> [i32; LANES];
     /// Where they aren't below 0.
@@ -61,6 +62,8 @@ pub(crate) trait Wide: Copy + Add<Output = Self> + Sub<Output = Self> + Mul<Outp
         }
         out.map(Self::from)
     }
+    /// The first three bytes of each of these pixels. A place beyond the list reads another.
+    fn texels(pixels: &[u32], at: Self::Whole) -> [Self; 3];
     /// The power of 2 in a number above 0, and the rest from 1 to 2.
     fn parts(self) -> (Self, Self);
 
@@ -239,6 +242,15 @@ impl Wide for Plain8 {
         each!(k => a[k] | b[k])
     }
     #[inline(always)]
+    fn whole_and(a: [i32; LANES], b: [i32; LANES]) -> [i32; LANES] {
+        each!(k => a[k] & b[k])
+    }
+    #[inline(always)]
+    fn texels(pixels: &[u32], at: [i32; LANES]) -> [Self; 3] {
+        let all: [u32; LANES] = each!(k => pixels[(at[k] as usize).min(pixels.len() - 1)]);
+        [Self(each!(k => (all[k] & 255) as f32)), Self(each!(k => (all[k] >> 8 & 255) as f32)), Self(each!(k => (all[k] >> 16 & 255) as f32))]
+    }
+    #[inline(always)]
     fn whole_shift<const BY: i32>(a: [i32; LANES]) -> [i32; LANES] {
         each!(k => a[k] << BY)
     }
@@ -372,6 +384,22 @@ pub(crate) mod avx {
             unsafe { _mm256_or_si256(a, b) }
         }
         #[inline(always)]
+        fn whole_and(a: __m256i, b: __m256i) -> __m256i {
+            unsafe { _mm256_and_si256(a, b) }
+        }
+        #[inline(always)]
+        fn texels(pixels: &[u32], at: __m256i) -> [Self; 3] {
+            assert!(!pixels.is_empty());
+            // SAFETY: this kind is used only where the processor knows AVX2, and no place is beyond the last pixel.
+            unsafe {
+                let last = _mm256_set1_epi32(pixels.len().min(1 << 30) as i32 - 1);
+                let all = _mm256_i32gather_epi32::<4>(pixels.as_ptr().cast(), _mm256_min_epu32(at, last));
+                let byte = _mm256_set1_epi32(255);
+                let get = |v: __m256i| Avx8(_mm256_cvtepi32_ps(_mm256_and_si256(v, byte)));
+                [get(all), get(_mm256_srli_epi32::<8>(all)), get(_mm256_srli_epi32::<16>(all))]
+            }
+        }
+        #[inline(always)]
         fn whole_shift<const BY: i32>(a: __m256i) -> __m256i {
             unsafe { _mm256_slli_epi32::<BY>(a) }
         }
@@ -467,6 +495,11 @@ mod tests {
                 let four = W::four(&pixels, W::whole_from([3, 0, 8, 1, 2, 7, 5, 99]));
                 assert_eq!(four.map(|v| v.array()[2]), [80.0, 81.0, 82.0, 83.0]);
                 assert_eq!(four[1].array(), [31.0, 1.0, 81.0, 11.0, 21.0, 71.0, 51.0, 81.0]);
+                let bytes: Vec<u32> = (0..9).map(|i| i * 0x0302_0a01).collect();
+                let three = W::texels(&bytes, W::whole_from([3, 0, 8, 1, 2, 7, 5, 99]));
+                assert_eq!(three.map(|v| v.array()[2]), [8.0, 80.0, 16.0]);
+                assert_eq!(three[1].array(), [30.0, 0.0, 80.0, 10.0, 20.0, 70.0, 50.0, 80.0]);
+                assert_eq!(W::whole_array(W::whole_and(W::whole_from([3, -1, 8, 17, -2, 7, 5, 99]), W::whole_all(15))), [3, 15, 8, 1, 14, 7, 5, 3]);
                 out.extend([up.array(), up.log2().array(), x.step(-3.0, 5.0).array(), x.size().root().array(), W::pick(x.above(-x), x, W::all(9.0)).array(), ids.map(|i| i as f32)]);
             }
             out
