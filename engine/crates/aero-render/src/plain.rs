@@ -163,6 +163,11 @@ fn bright_of(c: Vec3) -> f32 {
 const FOG_SUN: f32 = 0.09;
 
 impl Renderer {
+    /// How many triangles the last picture had, and its shadows, if it was drawn in the plain way.
+    pub fn plain_triangles(&self) -> [u32; 2] {
+        self.plain.as_ref().map_or([0; 2], |p| p.triangles)
+    }
+
     /// What the plain way leaves out of this scene, for whoever wonders where it is.
     fn lacks(&self, scene: &Scene) -> Option<String> {
         let library = &self.library;

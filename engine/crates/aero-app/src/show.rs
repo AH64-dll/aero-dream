@@ -371,6 +371,11 @@ impl Show {
         self.targets.frames > 5
     }
 
+    /// Microseconds for one picture: taking it from the world, and telling the GPU.
+    pub(crate) fn cpu_costs(&self) -> [f32; 2] {
+        [self.scene_cost, self.draw_cost]
+    }
+
     pub fn costs(&self) -> String {
         let t = self.gpu.timings();
         let zones: Vec<String> = t.zones.iter().filter(|z| z.1 >= 0.05).map(|z| format!("{} {:.2}", z.0, z.1)).collect();

@@ -11,7 +11,7 @@ libc = ctypes.CDLL(None, use_errno=True)
 CLOCK = [0]
 def attr(on_exec):
     # type cycles, size, config, freq, sample_type IP|TID, read_format, flags
-    flags = (1 << 0) | (1 << 1) | (1 << 5) | (1 << 6) | (1 << 10) | ((1 << 12) if on_exec else 0)
+    flags = (int(on_exec) << 0) | (1 << 1) | (1 << 5) | (1 << 6) | (1 << 10) | ((1 << 12) if on_exec else 0)
     b = struct.pack('IIQQQQQ', CLOCK[0], 128, 0, 1999, 1 | 2, 0, flags)
     return ctypes.create_string_buffer(b.ljust(128, b'\0'), 128)
 def opened(pid, on_exec):
@@ -54,7 +54,10 @@ def drain(rings):
             tail += size
         tails[fd] = tail; struct.pack_into('Q', m, 1032, tail)
 if a[0] == '-p':
-    pid = int(a[1]); rings = [r for t in os.listdir(f'/proc/{pid}/task') for r in opened(int(t), False)]
+    pid = int(a[1]); rings = []
+    for t in os.listdir(f'/proc/{pid}/task'):
+        try: rings += opened(int(t), False)
+        except ProcessLookupError: pass  # that thread has ended meanwhile
     end = time.time() + float(a[2])
     while time.time() < end: time.sleep(0.05); drain(rings)
     read_maps(pid)
