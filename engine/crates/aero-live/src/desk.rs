@@ -150,7 +150,7 @@ impl Desk {
                     call.out.extend(engine.troubles().into_iter().take(8).map(|t| format!("BUT {t}")));
                 }
                 let text = call.out.join("\n");
-                done.push((call.id, if call.structured { text } else { self.page(&call.who,text) }));
+                done.push((call.id, if call.structured { text } else { self.page(&call.who, counted(&text)) }));
             }
             !finished
         });
@@ -417,6 +417,29 @@ fn remember(edits: &mut Vec<(String, String)>, who: &str, command: &str) {
     edits.push((who.into(), command.trim().into()));
 }
 
+/// The same trouble in many lines is said once, with how often it was there.
+fn counted(text: &str) -> String {
+    let is_trouble = |l: &str| ["ERROR ", "BUT ", "not shown as asked: "].iter().any(|w| l.starts_with(w));
+    let mut times: BTreeMap<&str, usize> = BTreeMap::new();
+    text.lines().filter(|l| is_trouble(l)).for_each(|l| *times.entry(l).or_default() += 1);
+    if times.values().all(|n| *n < 2) {
+        return text.into();
+    }
+    let mut out = Vec::new();
+    for line in text.lines() {
+        match times.get(line).copied() {
+            None => out.push(line.to_string()),
+            Some(0) => {}
+            Some(1) => out.push(line.to_string()),
+            Some(n) => {
+                out.push(format!("{line} ({n} times)"));
+                times.insert(line, 0);
+            }
+        }
+    }
+    out.join("\n")
+}
+
 /// After a mistake the rest doesn't run, since it was probably meant to build on it.
 fn note(call: &mut Call, reply: Result<String>) {
     match reply {
@@ -429,5 +452,14 @@ fn note(call: &mut Call, reply: Result<String>) {
                 call.left.clear();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod counting {
+    #[test]
+    fn the_same_trouble_is_said_once() {
+        assert_eq!(super::counted("tick 1\nERROR a\ntick 1\nERROR a\nERROR b"), "tick 1\nERROR a (2 times)\ntick 1\nERROR b");
+        assert_eq!(super::counted("a\na"), "a\na");
     }
 }
