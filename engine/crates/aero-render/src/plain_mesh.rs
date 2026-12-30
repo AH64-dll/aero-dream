@@ -33,8 +33,6 @@ pub(crate) struct Lean {
     pub weights: Vec<[f32; 4]>,
     pub versions: Vec<Version>,
     pub sphere: Vec4,
-    /// Each side shows a picture exactly once, as on a box.
-    pub is_sided: bool,
 }
 
 /// Parts of the finest version's triangles that the coarser ones have, at most.
@@ -120,7 +118,6 @@ impl Lean {
             normal: std::array::from_fn(|k| list(&|i| axis(normals[i], k))),
             tones: of(m.colors()),
             uv: all.iter().map(|v| v.uv).collect(),
-            is_sided: all.iter().all(|v| [v.uv.x, v.uv.y].iter().all(|u| *u == 0.0 || *u == 1.0)),
             ..Lean::default()
         };
         if part.skin_index != aero_assets::NONE_U32 && !m.joints().is_empty() {

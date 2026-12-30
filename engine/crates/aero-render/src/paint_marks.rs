@@ -56,7 +56,7 @@ impl Marked {
 
     /// Changes eight places of a surface whose normal is about `normal`.
     #[inline(always)]
-    pub fn put_on<W: Wide>(&self, s: &mut Surface<W>, normal: Vec3, count: usize) {
+    pub fn put_on<W: Wide>(&self, s: &mut Surface<W>, normal: Vec3) {
         // Projected along the axis that the surface faces most, so that nobody has to turn it.
         let n = self.rows.map(|r| r.xyz().dot(normal));
         let side = n.map(f32::abs);
@@ -81,7 +81,7 @@ impl Marked {
             return;
         }
         let half = |v: W| v.times_plus(W::all(0.5), W::all(0.5));
-        let (c, a) = self.picture.eight(half(u), half(v), count);
+        let (c, a) = self.picture.eight(half(u), half(v));
         let fades = W::all(1.0) - off.step(self.deep * 0.8, self.deep);
         let a = W::pick(is_in, a * fades * W::all(self.strength), W::all(0.0));
         let own: [W; 3] = each_of!(i => c[i] * W::all(self.color[i]));

@@ -81,16 +81,17 @@ impl Shades {
         gpu.destroy_image(&self.moving);
     }
 
-    /// `steady` is how many of the first instances stay from picture to picture, `has_new` that some of them that never
-    /// move are others now.
+    /// `restless` says for each of the first instances, which stay from picture to picture, whether it moved lately,
+    /// `has_new` that what is still is another now.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&mut self, c: &mut Commands, book: &Book, pool: &Pool, work: &mut Work, things: &Things, steady: usize, eye: &Eye, sun: &Sun, has_new: bool) -> Result<Squares> {
+    pub fn draw(&mut self, c: &mut Commands, book: &Book, pool: &Pool, work: &mut Work, things: &Things, restless: &[u64], eye: &Eye, sun: &Sun, has_new: bool) -> Result<Squares> {
         let middle = ahead_of(eye, STILL_WIDE, 0.36);
         let fits = self.known.filter(|(s, way)| !has_new && (s.middle - middle).length() < STILL_WIDE * SLACK && (*way - sun.way).length() < 0.003);
         let moving = Square::new(ahead_of(eye, MOVING_WIDE, 0.3), sun.way, MOVING_WIDE, MOVING_SIDE);
         let first = things.instances.as_ptr();
         // Those behind the steady ones are new in each picture, whatever they say.
-        let stays = |i: &Instance| i.flags & STILL != 0 && ((i as *const Instance as usize - first as usize) / std::mem::size_of::<Instance>()) < steady;
+        let number = |i: &Instance| (i as *const Instance as usize - first as usize) / std::mem::size_of::<Instance>();
+        let stays = |i: &Instance| i.flags & STILL != 0 && restless.get(number(i)) == Some(&0);
         let pipeline = book.get("plain dark")?;
         let mut triangles = 0;
         let still = match fits {

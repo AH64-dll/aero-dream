@@ -1,7 +1,10 @@
 //! Turns vertices into the picture, many at a time, and finds the triangles that somebody could see there.
 //! What a graphics card does in thousands of lanes costs a processor most of its time, so nothing hidden goes on.
 use crate::data::Rows;
-use crate::plain_mesh::{Version, LANES};
+use crate::paint_light::{each_of, three};
+use crate::paint_setup::FAR_OUT;
+use crate::plain_mesh::Version;
+use crate::wide::{run, Job, Wide, LANES};
 use aero_math::{Mat4, Vec3};
 
 /// Where a vertex isn't seen: one bit for each border of the picture, and one for being in front of the glass.
@@ -33,26 +36,6 @@ pub(crate) struct View {
     pub size: [f32; 2],
 }
 
-type Lane = [f32; LANES];
-
-#[inline(always)]
-fn lane(all: &[f32], i: usize) -> Lane {
-    let mut out = [0.0; LANES];
-    out.copy_from_slice(&all[i..i + LANES]);
-    out
-}
-
-#[inline(always)]
-fn of(f: impl Fn(usize) -> f32) -> Lane {
-    let mut out = [0.0; LANES];
-    let mut k = 0;
-    while k < LANES {
-        out[k] = f(k);
-        k += 1;
-    }
-    out
-}
-
 impl Turned {
     fn fit(&mut self, count: usize) {
         let room = count.next_multiple_of(LANES);
@@ -66,66 +49,7 @@ impl Turned {
     /// Puts the first `count` vertices into the world and the picture. Without `normal`, only their places.
     pub fn turn(&mut self, at: &[Vec<f32>; 3], normal: Option<&[Vec<f32>; 3]>, count: usize, rows: &Rows, view: &View) {
         self.fit(count);
-        #[cfg(all(target_arch = "x86_64", not(feature = "rattle")))]
-        if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
-            // SAFETY: the processor has just said that it knows these.
-            unsafe { self.turn_wide(at, normal, count, rows, view) };
-            return;
-        }
-        self.turn_all(at, normal, count, rows, view);
-    }
-
-    #[cfg(all(target_arch = "x86_64", not(feature = "rattle")))]
-    #[target_feature(enable = "avx2,fma")]
-    unsafe fn turn_wide(&mut self, at: &[Vec<f32>; 3], normal: Option<&[Vec<f32>; 3]>, count: usize, rows: &Rows, view: &View) {
-        self.turn_all(at, normal, count, rows, view);
-    }
-
-    #[inline(always)]
-    fn turn_all(&mut self, at: &[Vec<f32>; 3], normal: Option<&[Vec<f32>; 3]>, count: usize, rows: &Rows, view: &View) {
-        let r = rows.map(|r| r.to_array());
-        let m = [view.matrix.x, view.matrix.y, view.matrix.z, view.matrix.w].map(|c| c.to_array());
-        let [w, h] = view.size.map(|n| n * 0.5);
-        for i in (0..count).step_by(LANES) {
-            let [x, y, z] = [lane(&at[0], i), lane(&at[1], i), lane(&at[2], i)];
-            let p = r.map(|r| of(|k| r[0] * x[k] + r[1] * y[k] + r[2] * z[k] + r[3]));
-            let c: [Lane; 4] = std::array::from_fn(|n| of(|k| m[0][n] * p[0][k] + m[1][n] * p[1][k] + m[2][n] * p[2][k] + m[3][n]));
-            for n in 0..3 {
-                self.at[n][i..i + LANES].copy_from_slice(&p[n]);
-            }
-            for n in 0..4 {
-                self.clip[n][i..i + LANES].copy_from_slice(&c[n]);
-            }
-            let over = of(|k| 1.0 / if c[3][k] > 1e-6 { c[3][k] } else { 1e-6 });
-            let sx = of(|k| (c[0][k] * over[k] + 1.0) * w);
-            let sy = of(|k| (c[1][k] * over[k] + 1.0) * h);
-            self.pixel[0][i..i + LANES].copy_from_slice(&sx);
-            self.pixel[1][i..i + LANES].copy_from_slice(&sy);
-            self.depth[i..i + LANES].copy_from_slice(&of(|k| c[2][k] * over[k]));
-            let outside = &mut self.outside[i..i + LANES];
-            for k in 0..LANES {
-                let far = sx[k].abs().max(sy[k].abs());
-                outside[k] = (c[0][k] < -c[3][k]) as u32 * LEFT
-                    | (c[0][k] > c[3][k]) as u32 * RIGHT
-                    | (c[1][k] < -c[3][k]) as u32 * LOW
-                    | (c[1][k] > c[3][k]) as u32 * HIGH
-                    | (c[2][k] > c[3][k]) as u32 * NEAR
-                    | (far > crate::paint_setup::FAR_OUT) as u32 * WIDE;
-            }
-        }
-        let Some(normal) = normal else { return };
-        // Right for any scale: normals turn with the cofactors.
-        let [a, b, c] = std::array::from_fn(|n| Vec3::new(r[0][n], r[1][n], r[2][n]));
-        let side = if a.dot(b.cross(c)) < 0.0 { -1.0 } else { 1.0 };
-        let turned = [b.cross(c) * side, c.cross(a) * side, a.cross(b) * side].map(|v| v.to_array());
-        for i in (0..count).step_by(LANES) {
-            let [x, y, z] = [lane(&normal[0], i), lane(&normal[1], i), lane(&normal[2], i)];
-            let v: [Lane; 3] = std::array::from_fn(|n| of(|k| turned[0][n] * x[k] + turned[1][n] * y[k] + turned[2][n] * z[k]));
-            let one = of(|k| 1.0 / (v[0][k] * v[0][k] + v[1][k] * v[1][k] + v[2][k] * v[2][k]).max(1e-30).sqrt());
-            for n in 0..3 {
-                self.normal[n][i..i + LANES].copy_from_slice(&of(|k| v[n][k] * one[k]));
-            }
-        }
+        run(Turning { to: self, at, normal, count, rows, view });
     }
 
     /// Writes the corners of all triangles that cover the middle of a pixel, `first` added to each, and gives their count.
@@ -159,6 +83,66 @@ impl Turned {
             count += 3;
         }
         count
+    }
+}
+
+struct Turning<'a> {
+    to: &'a mut Turned,
+    at: &'a [Vec<f32>; 3],
+    normal: Option<&'a [Vec<f32>; 3]>,
+    count: usize,
+    rows: &'a Rows,
+    view: &'a View,
+}
+
+impl Job for Turning<'_> {
+    type Out = ();
+    #[inline(always)]
+    fn run<W: Wide>(self) {
+        let Turning { to, at, normal, count, rows, view } = self;
+        let r = rows.map(|r| r.to_array());
+        let m = [view.matrix.x, view.matrix.y, view.matrix.z, view.matrix.w].map(|c| c.to_array());
+        let (one, none) = (W::all(1.0), W::all(0.0));
+        let [w, h] = [W::all(view.size[0] * 0.5), W::all(view.size[1] * 0.5)];
+        for i in (0..count).step_by(LANES) {
+            let get = |list: &[f32]| W::load(&list[i..i + LANES]);
+            let v = each_of!(n => get(&at[n]));
+            let p: [W; 3] = each_of!(n => W::dot(v, three([r[n][0], r[n][1], r[n][2]])) + W::all(r[n][3]));
+            let on = |n: usize| W::dot(p, three([m[0][n], m[1][n], m[2][n]])) + W::all(m[3][n]);
+            let (cx, cy, cz, cw) = (on(0), on(1), on(2), on(3));
+            for (list, v) in to.at.iter_mut().zip(p) {
+                v.store(&mut list[i..i + LANES]);
+            }
+            for (list, v) in to.clip.iter_mut().zip([cx, cy, cz, cw]) {
+                v.store(&mut list[i..i + LANES]);
+            }
+            let over = one / cw.more(W::all(1e-6));
+            let (sx, sy) = (cx.times_plus(over, one) * w, cy.times_plus(over, one) * h);
+            sx.store(&mut to.pixel[0][i..i + LANES]);
+            sy.store(&mut to.pixel[1][i..i + LANES]);
+            (cz * over).store(&mut to.depth[i..i + LANES]);
+            let far = sx.size().more(sy.size());
+            let bit = |is, bit: u32| W::pick(is, W::all(bit as f32), none);
+            let sides = bit((-cw).above(cx), LEFT) + bit(cx.above(cw), RIGHT) + bit((-cw).above(cy), LOW) + bit(cy.above(cw), HIGH);
+            let bits = W::whole_array((sides + bit(cz.above(cw), NEAR) + bit(far.above(W::all(FAR_OUT)), WIDE)).cut());
+            for (to, bits) in to.outside[i..i + LANES].iter_mut().zip(bits) {
+                *to = bits as u32;
+            }
+        }
+        let Some(normal) = normal else { return };
+        // Right for any scale: normals turn with the cofactors.
+        let of = |n: usize| Vec3::new(r[0][n], r[1][n], r[2][n]);
+        let (a, b, c) = (of(0), of(1), of(2));
+        let side = if a.dot(b.cross(c)) < 0.0 { -1.0 } else { 1.0 };
+        let turned = [b.cross(c) * side, c.cross(a) * side, a.cross(b) * side].map(|v| v.to_array());
+        for i in (0..count).step_by(LANES) {
+            let v = each_of!(n => W::load(&normal[n][i..i + LANES]));
+            let v: [W; 3] = each_of!(n => W::dot(v, three([turned[0][n], turned[1][n], turned[2][n]])));
+            let over = one / W::dot(v, v).more(W::all(1e-30)).root();
+            for (list, v) in to.normal.iter_mut().zip(v) {
+                (v * over).store(&mut list[i..i + LANES]);
+            }
+        }
     }
 }
 

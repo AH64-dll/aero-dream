@@ -20,6 +20,9 @@ pub(crate) struct Tone {
 const INTO: [[f32; 3]; 3] = [[0.842_479_1, 0.078_433_6, 0.079_223_745], [0.042_328_242, 0.878_468_6, 0.079_166_13], [0.042_375_695, 0.078_433_6, 0.879_142_97]];
 const OUT: [[f32; 3]; 3] = [[1.196_879, -0.098_020_88, -0.099_029_744], [-0.052_896_85, 1.151_903_1, -0.098_961_18], [-0.052_971_635, -0.098_043_45, 1.151_073_7]];
 
+/// The film's curve to the power of 1.18: from a part of 16.5 stops to what the screen shows, from the seventh sum on.
+const CURVE: [f32; 8] = [-9.717_053e-5, -9.095_761e-4, 0.908_078_06, -6.430_485_7, 18.408_624, -3.796_108, -20.193_464, 12.104_884];
+
 #[inline(always)]
 fn turned<W: Wide>(m: &[[f32; 3]; 3], c: [W; 3]) -> [W; 3] {
     each_of!(i => W::dot(three(m[i]), c))
@@ -80,25 +83,25 @@ impl Tone {
         let c = each_of!(i => {
             let t = (c[i].more(W::all(1e-10)).log2() + W::all(12.473_93)) * W::all(1.0 / 16.5);
             let t = t.more(none).less(one);
-            let sum = t.times_plus(W::all(15.5), W::all(-40.14)).times_plus(t, W::all(31.96)).times_plus(t, W::all(-6.868));
-            power(sum.times_plus(t, W::all(0.4298)).times_plus(t, W::all(0.1191)).times_plus(t, W::all(-0.00232)), 1.18)
+            let mut sum = W::all(CURVE[7]);
+            sum = sum.times_plus(t, W::all(CURVE[6])).times_plus(t, W::all(CURVE[5])).times_plus(t, W::all(CURVE[4]));
+            sum = sum.times_plus(t, W::all(CURVE[3])).times_plus(t, W::all(CURVE[2])).times_plus(t, W::all(CURVE[1]));
+            sum.times_plus(t, W::all(CURVE[0]))
         });
         let g = bright(c);
-        let c = each_of!(i => g.mix(c[i], W::all(1.12)).more(none));
-        // Contrast turns around middle grey, so both powers are one.
+        let c = each_of!(i => g.mix(c[i], W::all(1.12 * self.saturation)).more(none));
         let c = turned(&OUT, c);
-        let (by, much) = (2.2 * self.contrast, W::all(0.18f32.powf(1.0 - self.contrast)));
-        let c = each_of!(i => power(c[i], by) * much);
-        let g = bright(c);
-        let c = each_of!(i => g.mix(c[i], W::all(self.saturation)).more(none));
+        // Contrast turns around middle grey, and a screen's bytes are roots of light, so that all three powers are one.
+        let (by, much) = (2.2 / 2.4 * self.contrast, W::all(0.18f32.powf((1.0 - self.contrast) / 2.4)));
         // Another pattern of noise in each picture, which hides the steps between 256 tones.
         let turn = 5.588_238 * (self.number % 64) as f32;
         let part = |v: W| v - W::of_whole(v.cut());
         let p = (columns + W::all(turn)).times_plus(W::all(0.067_110_56), W::all((y as f32 + turn) * 0.005_837_15));
         let noise = (part(part(p) * W::all(52.982_92)) - W::all(0.5)) * W::all(self.grain * 0.12 + 1.0 / 255.0);
         let bytes = each_of!(i => {
-            let root = power(c[i], 1.0 / 2.4).times_plus(W::all(1.055), W::all(-0.055));
-            let v = W::pick(c[i].above(W::all(0.003_130_8)), root, c[i] * W::all(12.92));
+            let r = power(c[i], by) * much;
+            // The darkest are in proportion to light: `r` to the power of 2.4 times 12.92, nearly.
+            let v = W::pick(r.above(W::all(0.0904)), r.times_plus(W::all(1.055), W::all(-0.055)), r * r * r.times_plus(W::all(25.8), W::all(2.6)));
             ((v + noise).more(none).less(one).times_plus(W::all(self.fade * 255.0), W::all(0.5))).cut()
         });
         let green_blue = W::whole_or(W::whole_shift::<8>(bytes[1]), W::whole_shift::<16>(bytes[2]));

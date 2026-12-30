@@ -51,6 +51,16 @@ pub(crate) trait Wide: Copy + Add<Output = Self> + Sub<Output = Self> + Mul<Outp
     /// Puts `v` where `is` says so.
     fn store_whole(is: Self::Is, v: Self::Whole, to: &mut [u32]);
     fn exp2_whole(n: Self::Whole) -> Self;
+    /// The four numbers of each of these pixels: all reds, all greens and so on. A place beyond the list reads another.
+    #[inline(always)]
+    fn four(pixels: &[[f32; 4]], at: Self::Whole) -> [Self; 4] {
+        let mut out = [[0.0; LANES]; 4];
+        for (k, i) in Self::whole_array(at).into_iter().enumerate() {
+            let p = &pixels[(i as usize).min(pixels.len() - 1)];
+            (out[0][k], out[1][k], out[2][k], out[3][k]) = (p[0], p[1], p[2], p[3]);
+        }
+        out.map(Self::from)
+    }
     /// The power of 2 in a number above 0, and the rest from 1 to 2.
     fn parts(self) -> (Self, Self);
 
@@ -380,6 +390,27 @@ pub(crate) mod avx {
             unsafe { _mm256_maskstore_epi32(to[..LANES].as_mut_ptr().cast(), _mm256_castps_si256(is), v) }
         }
         #[inline(always)]
+        fn four(pixels: &[[f32; 4]], at: __m256i) -> [Self; 4] {
+            // SAFETY: this kind is used only where the processor knows AVX2, and no place is beyond the last pixel.
+            unsafe {
+                let last = _mm256_set1_epi32(pixels.len().clamp(1, 1 << 30) as i32 - 1);
+                assert!(!pixels.is_empty());
+                let mut all = [0u32; LANES];
+                _mm256_storeu_si256(all.as_mut_ptr().cast(), _mm256_min_epu32(at, last));
+                let get = |k: usize| _mm_loadu_ps(pixels.as_ptr().add(all[k] as usize).cast());
+                let pair = |k: usize| _mm256_insertf128_ps::<1>(_mm256_castps128_ps256(get(k)), get(k + 4));
+                let (a, b, c, d) = (pair(0), pair(1), pair(2), pair(3));
+                let (ab, cd) = (_mm256_unpacklo_ps(a, b), _mm256_unpacklo_ps(c, d));
+                let (ef, gh) = (_mm256_unpackhi_ps(a, b), _mm256_unpackhi_ps(c, d));
+                [
+                    Avx8(_mm256_shuffle_ps::<0x44>(ab, cd)),
+                    Avx8(_mm256_shuffle_ps::<0xee>(ab, cd)),
+                    Avx8(_mm256_shuffle_ps::<0x44>(ef, gh)),
+                    Avx8(_mm256_shuffle_ps::<0xee>(ef, gh)),
+                ]
+            }
+        }
+        #[inline(always)]
         fn exp2_whole(n: __m256i) -> Self {
             Self(unsafe { _mm256_castsi256_ps(_mm256_slli_epi32::<23>(n)) })
         }
@@ -432,6 +463,10 @@ mod tests {
                 let up = x.exp2();
                 let mut ids = [7u32; LANES];
                 W::store_whole(W::not_below((x * W::all(100.0)).cut()), W::whole_all(3), &mut ids);
+                let pixels: Vec<[f32; 4]> = (0..9).map(|i| [0.0, 1.0, 2.0, 3.0].map(|n| i as f32 * 10.0 + n)).collect();
+                let four = W::four(&pixels, W::whole_from([3, 0, 8, 1, 2, 7, 5, 99]));
+                assert_eq!(four.map(|v| v.array()[2]), [80.0, 81.0, 82.0, 83.0]);
+                assert_eq!(four[1].array(), [31.0, 1.0, 81.0, 11.0, 21.0, 71.0, 51.0, 81.0]);
                 out.extend([up.array(), up.log2().array(), x.step(-3.0, 5.0).array(), x.size().root().array(), W::pick(x.above(-x), x, W::all(9.0)).array(), ids.map(|i| i as f32)]);
             }
             out

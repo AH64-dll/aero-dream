@@ -148,9 +148,8 @@ impl Row {
             let x = r.at[0] + off;
             let at = known.shares::<W>(x, r.at[1]);
             let mut surface = Surface { at: known.three(0, at), normal: known.three(3, at), tone: known.three(6, at), lamp: known.three(9, at), smooth: W::all(paint.smooth), shine: W::all(paint.glow) };
-            let count = LANES.min(r.count - off);
             if let Some(picture) = &picture {
-                let (c, a) = picture.eight(known.at(12, at), known.at(13, at), count);
+                let (c, a) = picture.eight(known.at(12, at), known.at(13, at));
                 surface.tone = each_of!(i => surface.tone[i] * c[i]);
                 solid_at(off, a * W::all(paint.solid));
             } else if paint.solid < 1.0 {
@@ -158,7 +157,7 @@ impl Row {
             }
             if has_marks {
                 for m in marks.iter().filter(is_marked) {
-                    m.put_on(&mut surface, known.mean, count);
+                    m.put_on(&mut surface, known.mean);
                 }
             }
             for l in paint.lamps() {
@@ -193,14 +192,14 @@ pub(crate) fn sheet_row<W: Wide>(r: &Run, memory: &mut Memory, paint: &Paint, s:
     for off in (0..r.count).step_by(LANES) {
         let at = known.shares::<W>(r.at[0] + off, r.at[1]);
         let get = |i: usize| known.at(i, at);
-        let (uv, count) = ([get(12), get(13)], LANES.min(r.count - off));
+        let uv = [get(12), get(13)];
         let (mut c, mut solid, mut glow): ([W; 3], W, W) = (known.three(6, at), get(9), W::all(paint.glow));
         match (paint.how, picture) {
             (How::Letter, Some(page)) => {
-                let far = page.eight_at(uv[0], uv[1], 0, LANES).1;
+                let far = page.eight_at(uv[0], uv[1], 0).1;
                 // How fast it changes from pixel to pixel says how soft the border of a letter is.
                 let beside = known.shares::<W>(r.at[0] + off + 1, r.at[1]);
-                let next = page.eight_at(known.at(12, beside), known.at(13, beside), 0, LANES).1;
+                let next = page.eight_at(known.at(12, beside), known.at(13, beside), 0).1;
                 let blur = ((next - far).size() * W::all(1.2)).more(W::all(0.03));
                 let above = |from: f32| ((far - W::all(from)) / (blur + blur) + W::all(0.5)).more(none).less(one);
                 let inside = above(0.5);
@@ -217,7 +216,7 @@ pub(crate) fn sheet_row<W: Wide>(r: &Run, memory: &mut Memory, paint: &Paint, s:
                 glow = one.mix(glow, left * left);
             }
             (_, Some(picture)) => {
-                let (own, a) = picture.eight(uv[0], uv[1], count);
+                let (own, a) = picture.eight(uv[0], uv[1]);
                 c = each_of!(i => c[i] * own[i]);
                 solid = solid * a;
             }

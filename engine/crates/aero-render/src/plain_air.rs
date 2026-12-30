@@ -128,7 +128,8 @@ mod tests {
     fn the_sky_is_blue_above_and_the_evening_is_darker() {
         let noon = around(&sun(0.9), Vec3::ONE, 1.0, 0.0);
         assert!(noon.up.z > noon.up.x * 1.5, "{noon:?}");
-        assert!(noon.down.x > noon.down.z, "light from the ground is warm: {noon:?}");
+        let blue = |c: Vec3| c.z / c.x;
+        assert!(blue(noon.down) < blue(noon.side) * 0.5, "light from the ground is less blue: {noon:?}");
         let evening = around(&sun(0.05), Vec3::ONE, 1.0, 0.0);
         assert!(evening.open < noon.open * 0.3 && evening.open > 0.0, "{evening:?}");
         let cloudy = around(&sun(0.9), Vec3::ONE, 1.0, 1.0);

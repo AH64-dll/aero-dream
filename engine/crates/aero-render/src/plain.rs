@@ -89,8 +89,9 @@ impl Plain {
 /// What both ways to fill the triangles begin with.
 pub(crate) struct Given<'a> {
     pub things: &'a Things<'a>,
-    /// How many of the first things stay from picture to picture, and whether one of them that never moves is another now.
-    pub steady: usize,
+    /// For each of the first things, which stay from picture to picture, whether it moved lately, and whether what is
+    /// still is another now.
+    pub restless: &'a [u64],
     pub has_new: bool,
     pub sight: &'a Sight,
     pub matrix: aero_math::Mat4,
@@ -272,15 +273,15 @@ impl Renderer {
         let lights = scene.lights(part);
         let look = &scene.look;
 
-        let (instances, steady, materials) = kept.plain();
-        let things = Things { instances, leans: &kept.shapes, materials, lights: &lights };
         let has_new = kept.has_new_still();
+        let (instances, restless, materials, leans) = kept.plain();
+        let things = Things { instances, leans, materials, lights: &lights };
         if self.paints {
-            let given = Given { things: &things, steady, has_new, sight: &sight, matrix, sun: &sun, sky: &sky, around: &around, now, seconds };
+            let given = Given { things: &things, restless, has_new, sight: &sight, matrix, sun: &sun, sky: &sky, around: &around, now, seconds };
             return self.paint_picture(plain, c, targets, scene, eye, part, &given);
         }
         let images = targets.plain.as_mut().ok_or("no images")?;
-        let squares = images.shades.draw(c, &self.book, &plain.pool, &mut plain.work, &things, steady, eye, &sun, has_new)?;
+        let squares = images.shades.draw(c, &self.book, &plain.pool, &mut plain.work, &things, restless, eye, &sun, has_new)?;
         plain.triangles[1] = squares.triangles;
         let view = View { matrix, size: [size.x, size.y] };
         let seen = plain.work.see(c, &plain.pool, &things, &sight, &view)?;

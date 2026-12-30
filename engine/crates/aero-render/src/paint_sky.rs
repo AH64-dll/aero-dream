@@ -207,7 +207,9 @@ mod tests {
         for i in 0..200 {
             let (u, v) = ((i as f32 * 0.618).fract(), (i as f32 * 0.273).fract().clamp(0.02, 0.98));
             let at = spot(direction(u, v));
-            assert!((at.x - u).abs() < 1e-3 && (at.y - v).abs() < 1e-3, "{u} {v}: {at:?}");
+            // Both ends of the map are the same place.
+            let off = (at.x - u).abs();
+            assert!(off.min(1.0 - off) < 1e-3 && (at.y - v).abs() < 1e-3, "{u} {v}: {at:?}");
         }
     }
 }

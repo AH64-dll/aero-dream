@@ -2,7 +2,7 @@
 //! four pixels, and only where there is something.
 use crate::paint_fill::Told;
 use crate::paint_tile::{APRON, STRIDE, TILE};
-use crate::wide::{Wide, LANES};
+use crate::wide::Wide;
 
 /// Pixels along a side of a block.
 pub(crate) const BLOCK: usize = 4;

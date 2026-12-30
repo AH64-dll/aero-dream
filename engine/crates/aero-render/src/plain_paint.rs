@@ -85,7 +85,7 @@ impl Renderer {
         // One is written while the last one is looked at.
         let last = std::mem::take(&mut targets.painted.glow);
         let memory = &mut targets.painted;
-        plain.triangles[1] = plain.timed("shadows", |p| memory.shades.draw(&p.pool, &mut p.work, g.things, g.steady, eye, sun, g.has_new));
+        plain.triangles[1] = plain.timed("shadows", |p| memory.shades.draw(&p.pool, &mut p.work, g.things, g.restless, eye, sun, g.has_new));
         plain.timed("sky", |p| p.painter.sky.step(&p.pool, g.sky, sun, g.now, self.waits));
         let view = View { matrix: g.matrix, size };
 
@@ -116,7 +116,7 @@ impl Renderer {
         let mut marks = std::mem::take(&mut plain.marks);
         plain.timed("marks", |p| self.find_marks(&p.pool, scene, &view, part, &mut marks));
         plain.timed("particles", |p| {
-            p.air.step(scene, &self.library, eye, part);
+            p.air.step(&p.pool, scene, &self.library, eye, part);
             p.air.show(&view, eye, &lights, bright, tiles([w as usize, h as usize]));
         });
         let sheets = plain.timed("pictures", |_| self.find_sheets(c, scene, eye, part, &view, &lights, &g.things.lights))?;

@@ -156,14 +156,15 @@ impl Default for PaintShades {
 impl PaintShades {
     /// See `Shades::draw`. Gives the number of triangles.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&mut self, pool: &Pool, work: &mut Work, things: &Things, steady: usize, eye: &Eye, sun: &Sun, has_new: bool) -> u32 {
+    pub fn draw(&mut self, pool: &Pool, work: &mut Work, things: &Things, restless: &[u64], eye: &Eye, sun: &Sun, has_new: bool) -> u32 {
         if sun.way.y < -0.05 {
             (self.still.square, self.moving.square) = (None, None);
             return 0;
         }
         self.darks.resize_with(pool.threads(), Mutex::default);
         let first = things.instances.as_ptr() as usize;
-        let stays = |i: &Instance| i.flags & STILL != 0 && (i as *const Instance as usize - first) / std::mem::size_of::<Instance>() < steady;
+        let number = |i: &Instance| (i as *const Instance as usize - first) / std::mem::size_of::<Instance>();
+        let stays = |i: &Instance| i.flags & STILL != 0 && restless.get(number(i)) == Some(&0);
         let middle = ahead_of(eye, STILL_WIDE, 0.36);
         let fits = self.still.square.is_some_and(|(s, way)| !has_new && (s.middle - middle).length() < STILL_WIDE * SLACK && (way - sun.way).length() < 0.003);
         let planes = |square: &Square| Frustum::new(&square.matrix).planes.map(|p| p.normal.extend(-p.offset));

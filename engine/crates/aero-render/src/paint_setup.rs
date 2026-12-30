@@ -156,7 +156,7 @@ mod tests {
         let mut random = aero_math::Rng::new(5);
         for _ in 0..300 {
             let size = 24;
-            let mut at = |least: f32, most: f32| (least + (most - least) * random.f32());
+            let mut at = |least: f32, most: f32| least + (most - least) * random.f32();
             let middle = [at(6.0, 18.0).round() + 0.5, at(6.0, 18.0), 0.5];
             let ring = [[0.5, 0.5, 0.5], [at(8.0, 16.0), 0.5, 0.5], [23.5, 0.5, 0.5], [23.5, at(8.0, 16.0), 0.5], [23.5, 23.5, 0.5], [0.5, 23.5, 0.5]];
             let mut hits = vec![0; (size * size) as usize];

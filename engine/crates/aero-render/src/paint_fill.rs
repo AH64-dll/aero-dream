@@ -1,5 +1,6 @@
 //! One tile of the picture from the first triangle to its last byte.
 use crate::paint::{locked, tiles, How, Painter, Scenery, Shard};
+use crate::paint_air::Half;
 use crate::paint_glow::{Glow, BLOCK};
 use crate::paint_light::{bright, each_of};
 use crate::paint_marks::Marked;
@@ -20,6 +21,7 @@ struct Room {
     clear: Tile,
     memory: Memory,
     row: Row,
+    half: Half,
     /// Light. Rows end as in the tile, so that eight pixels can be written anywhere.
     color: [Vec<f32>; 3],
 }
@@ -102,7 +104,7 @@ impl Job for OneTile<'_> {
         let origin = [(at[0] * TILE) as i32, (at[1] * TILE) as i32];
         let corner = [origin[0] - APRON as i32, origin[1] - APRON as i32];
         let size = [(s.size[0] - at[0] * TILE).min(TILE), (s.size[1] - at[1] * TILE).min(TILE)];
-        let Room { tile, clear, memory, row, color } = room;
+        let Room { tile, clear, memory, row, half, color } = room;
         color.iter_mut().for_each(|c| c.resize(STRIDE * ROWS, 0.0));
         tile.depth.fill(0.0);
         tile.ids.fill(0);
@@ -135,7 +137,7 @@ impl Job for OneTile<'_> {
                 row.take::<W>(&run, memory, &whole.painter.paints[tri.paint as usize], s, whole.pictures, &marks, origin, |_, _| {});
                 last = from + count;
             }
-            for x in (0..last).step_by(LANES) {
+            for x in (0..last).step_by(LANES).filter(|x| !has_sky || tile.ids[start + x..start + x + LANES].iter().any(|id| *id != 0)) {
                 put(color, start + x, row.light::<W>(x, s));
             }
             let mut x = 0;
@@ -162,7 +164,7 @@ impl Job for OneTile<'_> {
             whole.see_through::<W>(id, tile, clear, (memory, row), color, origin, size);
         }
         if let Some(air) = s.air {
-            air.puffs::<W>(own, s, &tile.depth, color, origin, size);
+            air.puffs::<W>(own, s, half, &tile.depth, color, origin, size);
         }
         whole.write::<W>(tile, color, at, size, told);
     }

@@ -1,4 +1,5 @@
 //! Pictures on materials for the processor: unpacked once on a thread beside the game, and never larger than it can use.
+use crate::paint_light::each_of;
 use crate::wide::{Wide, LANES};
 use crate::Result;
 use aero_assets::{AtexHeader, BcFormat, PictureFile};
@@ -76,10 +77,6 @@ impl Seen {
         Seen { levels, has_holes: true }
     }
 
-    pub fn size(&self) -> [usize; 2] {
-        self.levels[0].size
-    }
-
     /// Which size to look at if places on it change by so much over seven pixels of the screen.
     #[inline(always)]
     pub fn level(&self, u: f32, v: f32) -> usize {
@@ -89,42 +86,35 @@ impl Seen {
         ((31 - bits.max(1).leading_zeros()) as usize).min(self.levels.len() - 1)
     }
 
-    /// Eight places in a row of the screen, of which the first `count` matter: colour, and how solid. Between four
-    /// pixels each. It goes on over its borders.
+    /// Eight places in a row of the screen: colour, and how solid. Between four pixels each. It goes on over its
+    /// borders.
     #[inline(always)]
-    pub fn eight<W: Wide>(&self, u: W, v: W, count: usize) -> ([W; 3], W) {
+    pub fn eight<W: Wide>(&self, u: W, v: W) -> ([W; 3], W) {
         let (us, vs) = (u.array(), v.array());
         let level = self.level(us[LANES - 1] - us[0], vs[LANES - 1] - vs[0]);
-        self.eight_at(u, v, level, count)
+        self.eight_at(u, v, level)
     }
 
     #[inline(always)]
-    pub fn eight_at<W: Wide>(&self, u: W, v: W, level: usize, count: usize) -> ([W; 3], W) {
+    pub fn eight_at<W: Wide>(&self, u: W, v: W, level: usize) -> ([W; 3], W) {
         let Level { size: [w, h], pixels } = &self.levels[level];
-        // Within the first round, and one more so that nothing is below 0.
+        // Within one round, and half a pixel off, as pixels are seen at their middles.
         let on = |v: W, size: usize| {
             let v = v.more(W::all(-1000.0)).less(W::all(1000.0)) + W::all(1024.0);
-            let v = (v - W::of_whole(v.cut())).times_plus(W::all(size as f32), W::all(size as f32 - 0.5));
-            let whole = v.cut();
-            (W::whole_array(whole), (v - W::of_whole(whole)).array())
+            let v = (v - W::of_whole(v.cut())).times_plus(W::all(size as f32), W::all(-0.5));
+            let v = W::pick(v.at_least(W::all(0.0)), v, v + W::all(size as f32));
+            let first = v.cut();
+            let next = W::of_whole(first) + W::all(1.0);
+            let next = W::pick(next.at_least(W::all(size as f32)), W::all(0.0), next).cut();
+            (first, next, v - W::of_whole(first))
         };
-        let ((xs, fx), (ys, fy)) = (on(u, *w), on(v, *h));
-        let mut out = [[0.0; LANES]; 4];
-        for k in 0..count {
-            let round = |v: i32, size: usize| {
-                let v = v as usize;
-                let a = if v >= size { v - size } else { v };
-                (a.min(size - 1), if a + 1 >= size { 0 } else { a + 1 })
-            };
-            let ((x0, x1), (y0, y1)) = (round(xs[k], *w), round(ys[k], *h));
-            let (above, below) = (&pixels[y0 * w..y0 * w + w], &pixels[y1 * w..y1 * w + w]);
-            let (a, b, c, d) = (&above[x0], &above[x1], &below[x0], &below[x1]);
-            for n in 0..4 {
-                let (up, low) = (a[n] + (b[n] - a[n]) * fx[k], c[n] + (d[n] - c[n]) * fx[k]);
-                out[n][k] = up + (low - up) * fy[k];
-            }
-        }
-        ([W::from(out[0]), W::from(out[1]), W::from(out[2])], W::from(out[3]))
+        let ((x0, x1, right), (y0, y1, down)) = (on(u, *w), on(v, *h));
+        let row = |y| W::whole_mul(y, W::whole_all(*w as i32));
+        let (above, below) = (row(y0), row(y1));
+        let get = |y, x| W::four(pixels, W::whole_add(y, x));
+        let (a, b, c, d) = (get(above, x0), get(above, x1), get(below, x0), get(below, x1));
+        let mixed = |n: usize| a[n].mix(b[n], right).mix(c[n].mix(d[n], right), down);
+        (each_of!(n => mixed(n)), mixed(3))
     }
 }
 
@@ -237,7 +227,7 @@ mod tests {
         assert_eq!(seen.level(14.0 / 8.0, 0.0), 1);
         assert_eq!(seen.level(1e9, 0.0), 2);
         // The middle of its third pixel, one round further.
-        let at = |u: f32| seen.eight_at(Plain8::all(u), Plain8::all(0.1), 0, LANES).0[0].array()[LANES - 1];
+        let at = |u: f32| seen.eight_at(Plain8::all(u), Plain8::all(0.1), 0).0[0].array()[LANES - 1];
         assert!((at(1.0 + 2.5 / 8.0) - 2.0).abs() < 1e-3 && (at(2.5 / 8.0 - 3.0) - 2.0).abs() < 1e-3);
         // Between the last pixel and the first.
         assert!((at(0.0) - 3.5).abs() < 1e-3);
