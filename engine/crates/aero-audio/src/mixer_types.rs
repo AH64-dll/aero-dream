@@ -73,7 +73,8 @@ impl SoundBuffer {
 
 /// Pull-callback stream evaluated on the audio thread with zero allocation.
 pub trait AudioStream: Send {
-    /// Writes up to `out.len()` mono samples into `out` and returns the number written.
+    /// Writes up to `out.len()` mono samples into `out` and returns the number written. They are played at the mixer's
+    /// own rate and pitch, from beginning to end: made for sounds that are worked out while they play, not for files.
     fn pull(&mut self, out: &mut [f32]) -> usize;
     fn sample_rate(&self) -> f32;
 }

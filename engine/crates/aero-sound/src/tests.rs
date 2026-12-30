@@ -480,11 +480,6 @@ fn door_coin_explosion_laser_birds_distinct() {
 }
 
 #[test]
-fn ogg_stream_adapter_rejects_corrupt_bytes_gracefully() {
-    assert!(file_loader::OggFileStream::from_bytes(b"not ogg data at all! 0123456789ab", 48_000.0).is_err());
-}
-
-#[test]
 fn auto_sounds_disabled_flag_suppresses_walker_steps() {
     let (mut sys, _) = create_audio_pair(48_000.0).unwrap();
     sys.set_auto_sounds(false);

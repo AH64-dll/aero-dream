@@ -357,17 +357,11 @@ impl System for SoundSystem {
                 tv.cursor_sec = start_sec; tv.active = true; tv.mixer_confirmed = false;
                 if let Some(h) = &mut self.handle {
                     if let Some(old) = tv.voice_id.take() { let _ = h.send(Command::Stop { id: old }); }
-                    let stream = if rising && start_frame == 0 {
-                        self.loader.as_ref().and_then(|l| l.try_open_stream(&source_name))
-                    } else { None };
                     let params = PlayParams {
                         bus, gain: volume, pitch: pitch * self.levels.slow_of(bus), pan: 0.0, priority,
                         looping, start_frame, hrtf, spatial: spatial.clone(),
                     };
-                    tv.voice_id = match stream {
-                        Some(st) => h.play_stream(st, params).ok(),
-                        None => h.play(sound_id, params).ok(),
-                    };
+                    tv.voice_id = h.play(sound_id, params).ok();
                 }
             } else if tv.active {
                 if let (Some(h), Some(vid)) = (&mut self.handle, tv.voice_id) {

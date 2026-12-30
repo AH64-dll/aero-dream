@@ -1,6 +1,6 @@
-//! Background WAV/Ogg file loading, hot-reload watching, missing-file dedup, and Ogg block streaming.
-use aero_audio::{AudioStream, SoundBuffer};
-use aero_codec::{decode_ogg_vorbis, decode_wav, OggVorbisStream};
+//! Background WAV/Ogg file loading, hot-reload watching and missing-file dedup.
+use aero_audio::SoundBuffer;
+use aero_codec::{decode_ogg_vorbis, decode_wav};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,8 +10,9 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
-const MAX_DECODE_BYTES: usize = 32 * 1024 * 1024;
-const STREAM_THRESHOLD_BYTES: u64 = 256 * 1024;
+/// Nearly six minutes in stereo at 48000 samples a second. Songs are whole in memory, so that they loop without a seam,
+/// have both sides, start anywhere and keep their pitch.
+const MAX_DECODE_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FileStamp {
@@ -34,50 +35,6 @@ pub enum LoadEvent {
 enum WorkerCmd {
     Load { name: String, path: PathBuf, is_reload: bool },
     Stop,
-}
-
-/// Incremental `AudioStream` adapter decoding Ogg Vorbis audio in blocks on the audio thread.
-pub struct OggFileStream {
-    stream: OggVorbisStream,
-    sr: f32,
-    channels: usize,
-    scratch: Vec<f32>,
-}
-
-impl OggFileStream {
-    pub fn from_bytes(bytes: &[u8], sample_rate_hint: f32) -> Result<Self, String> {
-        let mut stream = OggVorbisStream::new();
-        stream.push(bytes).map_err(|e| e.to_string())?;
-        let sr = stream.sample_rate().map_or(sample_rate_hint.max(8000.0), |r| (r as f32).max(8000.0));
-        let channels = stream.channels().map_or(1, |c| (c as usize).max(1));
-        Ok(Self { stream, sr, channels, scratch: vec![0.0f32; 1024] })
-    }
-}
-
-impl AudioStream for OggFileStream {
-    fn pull(&mut self, out: &mut [f32]) -> usize {
-        if let Some(c) = self.stream.channels() { self.channels = (c as usize).max(1); }
-        if let Some(r) = self.stream.sample_rate() { self.sr = (r as f32).max(8000.0); }
-        let ch = self.channels.max(1);
-        let max_frames = (self.scratch.len() / ch).min(out.len());
-        if max_frames == 0 { return 0; }
-        let want = max_frames * ch;
-        let Ok(n) = self.stream.read_samples(&mut self.scratch[..want]) else { return 0 };
-        if n == 0 { return 0; }
-        let frames = (n / ch).min(out.len());
-        let inv = 1.0 / ch as f32;
-        for f in 0..frames {
-            let base = f * ch;
-            let mut sum = 0.0f32;
-            for c in 0..ch { sum += self.scratch[base + c]; }
-            out[f] = sum * inv;
-        }
-        frames
-    }
-
-    fn sample_rate(&self) -> f32 {
-        self.sr
-    }
 }
 
 /// Non-blocking file loader decoding `.wav`/`.ogg` off-thread and watching for modifications.
@@ -123,21 +80,6 @@ impl AsyncAudioLoader {
     pub fn is_file_name(name: &str) -> bool {
         let low = name.to_ascii_lowercase();
         low.ends_with(".wav") || low.ends_with(".ogg")
-    }
-
-    /// Opens a long `.ogg` file as a streaming `AudioStream` if it exceeds the block-stream threshold.
-    pub fn try_open_stream(&self, name: &str) -> Option<Box<dyn AudioStream>> {
-        if !name.to_ascii_lowercase().ends_with(".ogg") {
-            return None;
-        }
-        let path = self.resolve_path(name);
-        let md = fs::metadata(&path).ok()?;
-        if md.len() < STREAM_THRESHOLD_BYTES {
-            return None;
-        }
-        let bytes = fs::read(&path).ok()?;
-        let s = OggFileStream::from_bytes(&bytes, 48_000.0).ok()?;
-        Some(Box::new(s))
     }
 
     fn resolve_path(&self, name: &str) -> PathBuf {
