@@ -221,6 +221,8 @@ pub(crate) struct Cost {
     /// The worst of the ten seconds before, and since then: a mean hides what makes a game stumble.
     worst: [f32; 2],
     count: u32,
+    /// Since somebody last took it.
+    turn: f32,
 }
 
 impl Cost {
@@ -232,6 +234,7 @@ impl Cost {
             (self.worst, self.count) = ([self.worst[1], 0.0], 0);
         }
         self.count += 1;
+        self.turn += time;
         self.mean = self.mean * 0.95 + time * 0.05;
         self.worst[1] = self.worst[1].max(time);
     }
@@ -324,6 +327,11 @@ const MOST_LOG: usize = 2000;
 const LONGEST: f32 = 0.03;
 
 impl Game {
+    /// Milliseconds that each part of the ticks took since the last call.
+    pub fn take_costs(&mut self) -> Vec<(String, f32)> {
+        self.costs.iter_mut().map(|c| (c.name.clone(), std::mem::take(&mut c.turn) * 1e-3)).collect()
+    }
+
     pub fn new(folder: Folder, pool: Pool) -> Result<Game> {
         let mut world = World::new();
         for schema in aero_script::engine_schemas() {

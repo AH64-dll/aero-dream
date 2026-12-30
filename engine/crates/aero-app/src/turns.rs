@@ -39,6 +39,11 @@ impl Turns {
         }
     }
 
+    /// What this turn was busy with so far.
+    pub fn busy(&self) -> &[(&'static str, f32)] {
+        &self.now
+    }
+
     /// A turn is over. One that nobody could have noticed doesn't count.
     pub fn end(&mut self, counts: bool) {
         if self.since.elapsed().as_secs_f32() > SPAN {

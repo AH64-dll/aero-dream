@@ -22,7 +22,12 @@ pub struct Benchmark {
     /// What each pass took in each picture.
     zones: BTreeMap<&'static str, Vec<f64>>,
     trace: String,
+    /// The worst pictures of all, and what they were busy with.
+    slow: Vec<(f64, String)>,
 }
+
+/// So many of the worst pictures are told about.
+const SLOW: usize = 12;
 
 fn stats(mut v: Vec<f64>) -> J {
     if v.is_empty() {
@@ -51,10 +56,11 @@ impl Benchmark {
             waits: Vec::new(),
             zones: BTreeMap::new(),
             trace: "elapsed_s,tick,frame_ms,completed_gpu_ms,wait_ms,things,clusters\n".into(),
+            slow: Vec::new(),
         }
     }
 
-    pub fn frame(&mut self, show: &Show, tick: u64, state: &Path) -> Result<bool> {
+    pub fn frame(&mut self, show: &Show, tick: u64, state: &Path, busy: &[(String, f32)]) -> Result<bool> {
         let now = Instant::now();
         let first = *self.start.get_or_insert(now);
         if now - first < WARM {
@@ -88,6 +94,15 @@ impl Benchmark {
             show.renderer.clusters
         )
         .unwrap();
+        if self.slow.len() < SLOW || ms > self.slow[SLOW - 1].0 {
+            let passes = show.renderer.plain_times().iter().map(|z| (z.0.to_string(), z.1));
+            let mut parts: Vec<(String, f32)> = busy.iter().cloned().chain(passes).filter(|p| p.1 >= 0.5).collect();
+            parts.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let words: Vec<String> = parts.iter().map(|p| format!("{} {:.1}", p.0, p.1)).collect();
+            self.slow.push((ms, format!("{ms:.1} ms at tick {tick}: {}", words.join(", "))));
+            self.slow.sort_by(|a, b| b.0.total_cmp(&a.0));
+            self.slow.truncate(SLOW);
+        }
         if elapsed < self.duration {
             return Ok(false);
         }
@@ -122,6 +137,7 @@ impl Benchmark {
             ("median_pass_ms".into(), list(|p| p.2)),
             ("cpu_us".into(), J::Array(show.cpu_costs().iter().map(|c| J::Number(*c as f64)).collect())),
             ("triangles".into(), J::Array(show.renderer.plain_triangles().iter().map(|c| J::Number(*c as f64)).collect())),
+            ("slowest".into(), J::Array(self.slow.iter().map(|s| J::String(s.1.clone())).collect())),
             (
                 "warnings".into(),
                 J::Array(
