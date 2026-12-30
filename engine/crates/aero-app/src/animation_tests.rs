@@ -30,11 +30,11 @@ fn reverse_keeps_both_cursors_and_complements_the_weight() {
     a.previous_time = 1.5;
     a.blend = 2.0;
     a.blend_elapsed = 0.5;
-    select_clip(&mut a, Text(10), 3.0);
+    select_clip(&mut a, Text(10), 3.0, true);
     assert_eq!((a.active, a.previous), (Text(2), Text(1)));
     assert_eq!((a.time, a.previous_time, a.blend_elapsed), (1.5, 0.25, 1.5));
     a.clip = Text(1);
-    select_clip(&mut a, Text(10), 0.75);
+    select_clip(&mut a, Text(10), 0.75, true);
     assert_eq!((a.time, a.previous_time, a.blend_elapsed), (0.25, 1.5, 0.5));
 }
 
@@ -48,16 +48,64 @@ fn pending_switch_can_be_replaced_cancelled_or_cut() {
     a.time = 0.75;
     for id in [3, 4, 1, 5] {
         a.clip = Text(id);
-        select_clip(&mut a, Text(10), 2.0);
+        select_clip(&mut a, Text(10), 2.0, true);
         assert_eq!((a.active, a.previous, a.time), (Text(1), Text(2), 0.75));
     }
     a.blend = 0.0;
-    select_clip(&mut a, Text(10), 2.0);
+    select_clip(&mut a, Text(10), 2.0, true);
     assert_eq!((a.active, a.time), (Text(5), 0.0));
     a.blend = 1.0;
     a.speed = -1.0;
-    select_clip(&mut a, Text(11), 3.5);
+    select_clip(&mut a, Text(11), 3.5, true);
     assert_eq!((a.previous, a.active_shape, a.time), (Text(0), Text(11), 3.5));
+}
+
+/// How much of each clip is seen: older, previous, active.
+fn seen(a: &Animator) -> [(Text, f32); 3] {
+    let share = if a.previous.0 != 0 { a.blend_elapsed / a.blend } else { 1.0 };
+    let below = if a.older.0 != 0 { a.older_share } else { 1.0 };
+    [(a.older, (1.0 - share) * (1.0 - below)), (a.previous, (1.0 - share) * below), (a.active, share)]
+}
+
+#[test]
+fn a_third_clip_begins_at_once_from_what_is_shown() {
+    let mut a = Animator::start();
+    (a.active_shape, a.blend) = (Text(10), 0.4);
+    (a.active, a.previous) = (Text(1), Text(2));
+    (a.time, a.previous_time, a.blend_elapsed) = (0.7, 1.9, 0.1);
+    a.clip = Text(3);
+    select_clip(&mut a, Text(10), 2.0, false);
+    assert_eq!((a.active, a.previous, a.older, a.time), (Text(3), Text(1), Text(2), 0.0));
+    assert_eq!((a.previous_time, a.older_time), (0.7, 1.9));
+    // Nothing jumps: the first two are seen as much as before.
+    let shown = seen(&a);
+    assert!((shown[0].1 - 0.75).abs() < 1e-5 && (shown[1].1 - 0.25).abs() < 1e-5 && shown[2].1 == 0.0, "{shown:?}");
+    // A fourth takes the place of the one that is seen least.
+    a.blend_elapsed = 0.2;
+    a.clip = Text(4);
+    select_clip(&mut a, Text(10), 2.0, false);
+    let shown = seen(&a);
+    assert_eq!((a.active, a.previous, a.older), (Text(4), Text(3), Text(2)));
+    assert!((shown[0].1 + shown[1].1 - 1.0).abs() < 1e-5 && (shown[1].1 / shown[0].1 - 0.5 / 0.375).abs() < 1e-3, "{shown:?}");
+}
+
+#[test]
+fn layers_fade_into_each_other() {
+    let mut a = Animator::start();
+    (a.layer_clip, a.layer_blend) = (Text(1), 0.2);
+    let dt = 0.05;
+    assert!(select_layer(&mut a, dt));
+    assert_eq!((a.layer_active, a.layer_previous, a.layer_elapsed), (Text(1), Text(0), dt));
+    (0..4).for_each(|_| drop(select_layer(&mut a, dt)));
+    a.layer_time = 0.6;
+    select_layer(&mut a, dt);
+    // The script changes clip and time together.
+    (a.layer_clip, a.layer_time) = (Text(2), 0.0);
+    select_layer(&mut a, dt);
+    assert_eq!((a.layer_active, a.layer_previous, a.layer_previous_time), (Text(2), Text(1), 0.6));
+    (0..4).for_each(|_| drop(select_layer(&mut a, dt)));
+    assert_eq!(a.layer_previous, Text(0));
+    assert!(!select_layer(&mut a, dt), "nothing left to do");
 }
 
 struct StepFloor(f32);
@@ -169,13 +217,12 @@ fn foot_ik_layers_springs_and_hand_attachment() {
     let wave = world.texts.put("wave");
     let mask = world.texts.put("upper_arm_r");
     let hit = world.texts.put("hit");
-    let tail = world.texts.put("upper_arm_l");
+    let tail = world.texts.put("upper_arm_l*3 head*1 thigh_r*2 nothing*2");
     world.set(hero, "animator", "layer_clip", &Value::Text(wave)).unwrap();
     world.set(hero, "animator", "layer_mask", &Value::Text(mask)).unwrap();
     world.set(hero, "animator", "additive_clip", &Value::Text(hit)).unwrap();
     world.set(hero, "animator", "additive_time", &Value::F32(0.1)).unwrap();
     world.set(hero, "spring_bone", "joint", &Value::Text(tail)).unwrap();
-    world.set(hero, "spring_bone", "count", &Value::U32(3)).unwrap();
 
     // Sword attached to hero's right hand.
     let sword = world.spawn(Some("sword"));
@@ -195,7 +242,12 @@ fn foot_ik_layers_springs_and_hand_attachment() {
     }
     let hand_world = lib.child_place(sword, 1.0).expect("hand socket resolved");
     assert!(hand_world.position.y > 0.5 && hand_world.position.is_finite(), "hand={:?}", hand_world.position);
-    assert!(!pb.springs.is_empty(), "spring chain not stepped");
+    let springs = pb.springs.get(&hero.index).expect("spring chains not stepped").clone();
+    assert_eq!(springs.chains.iter().map(|c| c[0].len()).collect::<Vec<_>>(), [3, 1, 2]);
+    let mut bytes = Vec::new();
+    springs.save(&mut bytes);
+    let mut words = bytes.chunks(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]));
+    assert_eq!(Springs::load(|| words.next().ok_or("too short".to_string())).unwrap(), springs);
     // Scripts, sounds and effects find it at the same place, and so does what hangs on the sword.
     let place = |e: Entity| aero_script::placed(&world, e.index).unwrap();
     assert!(place(sword).position.distance(hand_world.position) < 1e-4);
@@ -206,6 +258,36 @@ fn foot_ik_layers_springs_and_hand_attachment() {
     // A saved world still knows, so that scripts decide the same.
     let back = World::load(&world.save()).unwrap();
     assert_eq!(aero_script::placed(&back, sword.index).map(|p| p.position), Some(place(sword).position));
+}
+
+/// A chain feels that its figure starts, and forgets it while the figure goes on evenly.
+#[test]
+fn springs_feel_the_figure_move() {
+    let far = |speed: f32, feels: f32| {
+        let (mut world, lib) = make_world(1);
+        let hero = world.find("h0").unwrap();
+        world.add(hero, world.table_number("spring_bone").unwrap()).unwrap();
+        let joint = world.texts.put("upper_arm_l*3");
+        for (field, value) in [("joint", Value::Text(joint)), ("gravity", Value::F32(0.0)), ("wind", Value::F32(0.0)), ("feels", Value::F32(feels)), ("stiffness", Value::F32(120.0))] {
+            world.set(hero, "spring_bone", field, &value).unwrap();
+        }
+        let mut pb = Playback::new(lib);
+        let pool = Pool::new(1);
+        let mut out = Vec::new();
+        for tick in 0..240 {
+            // It starts after a second.
+            let along = (tick as f32 - 60.0).max(0.0) * speed / 60.0;
+            world.set(hero, "place", "position", &Value::Vec3(Vec3::new(0.0, 0.9, -along))).unwrap();
+            pb.step(&mut world, &Around::alone(&pool, 1.0 / 60.0));
+            world.end_tick();
+            out.push(world.joints.of(hero, "hand_l").unwrap().position.z);
+        }
+        out
+    };
+    let (still, moved, numb) = (far(0.0, 1.0), far(1.0, 1.0), far(1.0, 0.0));
+    let most = |a: &[f32]| a.iter().zip(&still).map(|(a, b)| a - b).fold(0.0, f32::max);
+    assert!(most(&moved[60..90]) > 0.01, "the hand stays behind: {}", most(&moved[60..90]));
+    assert!(most(&moved[60..90]) > most(&numb[60..90]) * 1.5);
 }
 
 #[test]

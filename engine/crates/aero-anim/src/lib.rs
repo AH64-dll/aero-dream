@@ -45,7 +45,7 @@ pub use character::{
     body_from_ragdoll, RAGDOLL_BONES, H_CHEST, H_COLLAR_L, H_COLLAR_R, H_NECK, H_TOE_L, H_TOE_R,
     apply_foot_ik_and_hip_drop, apply_look_at_chain, arm_rot_apose, blink_amount,
     bone_deltas_from_pose, elbow_rot_apose, close_hands, evaluate_humanoid, find_joint_by_name,
-    find_joint_chain, humanoid_skeleton, humanoid_skeleton_from_anchors, humanoid_stride,
+    find_joint_chain, humanoid_skeleton, joint_chain_from, humanoid_skeleton_from_anchors, humanoid_stride,
     match_locomotion_clips, measure_foot_slide_mm, AutoClips, HumanoidGait, APOSE_ARM_FROM_VERT,
     APOSE_ELBOW_BEND, HUMANOID_BONES, H_EYE_L, H_EYE_R, H_EYELID_L, H_EYELID_R, H_FINGERS_L,
     H_FINGERS_R, H_FOOT_L, H_FOOT_R, H_FOREARM_L, H_FOREARM_R, H_HAIR, H_HAND_L, H_HAND_R,

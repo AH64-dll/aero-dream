@@ -113,17 +113,21 @@ component! {
         on: Entity = Entity::NONE;
     }
 
-    /// Cheap Verlet spring chain for hair, tails, cloaks and antennas, moved by sky wind and gravity.
+    /// Chains of joints that hang loosely: hair, tails, shirts, cables, antennas. Gravity and wind of the world move them, and so
+    /// does it when the figure speeds up, brakes or turns.
     pub struct SpringBone("spring_bone") {
-        /// Root joint name of the chain (follows its first child repeatedly up to `count` joints).
+        /// Where a chain begins; it goes on with the first child of each joint. Several: `jacket_1*3 cable_1*4 hair_1`, each with
+        /// how many joints it has if that isn't `count`.
         joint: Text = Text(0);
         /// Joints in the chain, starting at `joint`.
         count: u32 = 3, 1.0..=16.0;
         stiffness: f32 = 18.0, 0.1..=200.0;
         damping: f32 = 0.18, 0.0..=1.0;
         gravity: f32 = 9.81, -50.0..=50.0;
-        /// Multiplier on `sky.wind`.
+        /// How much moves them: `sky.wind`, and the air that the figure goes through.
         wind: f32 = 1.0, 0.0..=10.0;
+        /// How much they feel the figure's own movement. 0 leaves only gravity and `sky.wind`.
+        feels: f32 = 1.0, 0.0..=4.0;
         /// Approximate body keep-out radius in metres (0 disables).
         radius: f32 = 0.0, 0.0..=2.0;
     }

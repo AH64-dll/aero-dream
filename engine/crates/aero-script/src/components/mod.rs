@@ -254,8 +254,8 @@ component! {
     /// While somebody walks: `layer_clip=wave layer_mask=upper_arm_r`, or `layer_mask=torso`. `motions/moves_salute.bvh` in the game is
     /// one more, `salute`, and with `_loop` at the end of the name it goes on.
     pub struct Animator("animator") {
-        /// Request a clip. Returning to the outgoing clip reverses the fade.
-        /// A third clip waits for the current fade to finish. Set blend to zero for a cut.
+        /// Request a clip. Returning to the outgoing clip reverses the fade. A third one begins at once, and fades from the mix
+        /// that is shown then; only the moves of people wait for the end of the fade. Set blend to zero for a cut.
         clip: Text = Text(0);
         speed: f32 = 1.0, -10.0..=10.0;
         /// Seconds to blend.
@@ -267,6 +267,10 @@ component! {
         previous: Text = Text(0);
         previous_time: f32 = 0.0;
         blend_elapsed: f32 = 0.0;
+        /// What `previous` was still fading from, and how far that was.
+        older: Text = Text(0);
+        older_time: f32 = 0.0;
+        older_share: f32 = 0.0;
         /// Seconds into the clip.
         time: f32 = 0.0;
         /// The engine says 1 when a clip that doesn't loop has ended.
@@ -279,12 +283,29 @@ component! {
         layer_time: f32 = 0.0;
         layer_speed: f32 = 1.0, -10.0..=10.0;
         layer_looping: u32 = 1, 0.0..=1.0;
+        /// Seconds to fade from one `layer_clip` to another, or in from none and out to none. Leave weight and mask as they are.
+        layer_blend: f32 = 0.0, 0.0..=5.0;
+        /// Kept by the engine for that fade.
+        layer_active: Text = Text(0);
+        layer_active_time: f32 = 0.0;
+        layer_previous: Text = Text(0);
+        layer_previous_time: f32 = 0.0;
+        layer_elapsed: f32 = 0.0;
         /// Optional additive clip (e.g. hit reaction) applied on top of base and layer poses.
         additive_clip: Text = Text(0);
         additive_weight: f32 = 1.0, 0.0..=1.0;
         additive_time: f32 = 0.0;
         additive_speed: f32 = 1.0, -10.0..=10.0;
         additive_looping: u32 = 0, 0.0..=1.0;
+        /// The second of that clip which adds nothing. What is added is how it differs from there.
+        additive_from: f32 = 0.0;
+        /// Another one on top, so that a recoil can come over an aim.
+        added_2_clip: Text = Text(0);
+        added_2_weight: f32 = 1.0, 0.0..=1.0;
+        added_2_time: f32 = 0.0;
+        added_2_speed: f32 = 1.0, -10.0..=10.0;
+        added_2_looping: u32 = 0, 0.0..=1.0;
+        added_2_from: f32 = 0.0;
     }
 
     /// The hands of a person with `locomotion` hold things or lie on them: a door handle, a wheel, the front of a gun that hangs at the

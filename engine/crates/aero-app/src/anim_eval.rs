@@ -1,11 +1,12 @@
 //! Worker job types, clip cursor helpers, parallel pose evaluation, and animation state serialization.
 use super::gaze::Gaze;
+use super::springs::{SpringInput, Springs};
 use crate::anim_rig::RigData;
 use aero_anim::hands::{lay_hand, lean_over, Hand, Touch};
 use aero_anim::worn::{Hang, Weather, Worn};
 use aero_anim::{
     blend_three, crossfade, evaluate_humanoid, Figure, Finder, HumanoidGait, Pose,
-    QuadrupedGait, SpringBoneChain, Want,
+    QuadrupedGait, Want,
 };
 use aero_math::{Affine, Quat, Vec3};
 use aero_script::Animator;
@@ -15,7 +16,7 @@ use std::sync::Arc;
 
 /// Tells `Figure::follow` that a pose comes from `blend`.
 const MIXED: u32 = 1 << 30;
-const STATE_MAGIC: &[u8; 4] = b"AAN9";
+const STATE_MAGIC: &[u8; 4] = b"AANA";
 
 pub(crate) struct Job {
     pub entity: Entity,
@@ -25,14 +26,17 @@ pub(crate) struct Job {
     pub needs_sockets: bool,
     pub base_clip: Option<(usize, f32, bool)>,
     pub prev_clip: Option<(usize, f32, bool, f32)>,
+    /// What that one was fading from when `base_clip` began: clip, time, and how far that fade was.
+    pub older_clip: Option<(usize, f32, f32)>,
     pub base_move: Option<Move>,
     /// Only if `base_move` is one for the water.
     pub afloat: Option<Afloat>,
     pub prev_move: Option<(Move, f32)>,
     /// A clip of the model or a move, then its time and weight, and whether it repeats.
     pub layer: Option<(Option<usize>, Option<Move>, f32, f32, bool)>,
-    /// The move comes with how it begins.
-    pub additive: Option<(Option<usize>, Option<(Move, Move)>, f32, f32, bool)>,
+    /// The layer before that one, which still fades: clip or move, its time, and how far the fade is.
+    pub layer_before: Option<(Option<usize>, Option<Move>, f32, f32, bool)>,
+    pub added: [Option<Added>; 2],
     /// Over what `animator` plays, or in its place.
     pub mix: Option<crate::anim_blend::Mix>,
     pub loco: Option<LocoInput>,
@@ -41,13 +45,23 @@ pub(crate) struct Job {
     pub look_target: Option<Vec3>,
     pub gaze: Gaze,
     pub spring: Option<SpringInput>,
-    pub spring_prev: Option<(Vec<Vec3>, Vec<Vec3>)>,
     pub person: Option<Person>,
     pub wears: Option<Wears>,
     /// Only for somebody on a ladder.
     pub rungs: Option<crate::ladders::Holds>,
     /// What each hand is on.
     pub touches: [Option<Grip>; 2],
+}
+
+/// A clip of the model, or a move together with how it is when it adds nothing.
+pub(crate) struct Added {
+    pub clip: Option<usize>,
+    pub shown: Option<(Move, Move)>,
+    pub time: f32,
+    /// The second of the clip that adds nothing.
+    pub from: f32,
+    pub weight: f32,
+    pub looping: bool,
 }
 
 /// Something that a hand is on.
@@ -228,15 +242,6 @@ pub(crate) struct LocoInput {
     pub crouch: Option<usize>,
 }
 
-pub(crate) struct SpringInput {
-    pub joint_name: String,
-    pub count: usize,
-    pub stiffness: f32,
-    pub damping: f32,
-    pub force_model: Vec3,
-    pub radius: f32,
-}
-
 #[derive(Default)]
 pub(crate) struct JobOut {
     pub entity: Entity,
@@ -248,7 +253,7 @@ pub(crate) struct JobOut {
     pub hang: Option<Hang>,
     /// Of cloth on a ragdoll, in the world.
     pub limp_knots: Vec<(aero_math::Quat, Vec3)>,
-    pub spring_state: Option<(Vec<usize>, Vec<Vec3>, Vec<Vec3>, f32, f32)>,
+    pub spring_state: Option<Springs>,
     /// Joint-index-keyed sockets (zero String allocations per tick!).
     /// All joints, seen from the figure.
     pub socket_joints: Vec<Affine>,
@@ -318,18 +323,34 @@ pub(crate) fn advance_time(time: f32, speed: f32, looping: bool, duration: f32, 
     }
 }
 
-pub(crate) fn select_clip(a: &mut Animator, shape: Text, duration: f32) {
+/// `waits` is for those who can only fade between two: a third clip has to wait then.
+pub(crate) fn select_clip(a: &mut Animator, shape: Text, duration: f32, waits: bool) {
     let same_model = a.active_shape == shape;
     if same_model && a.active == a.clip {
         return;
     }
-    if same_model && a.previous.0 != 0 && a.blend > 0.0 && a.blend_elapsed < a.blend {
-        if a.clip == a.previous {
-            std::mem::swap(&mut a.active, &mut a.previous);
-            std::mem::swap(&mut a.time, &mut a.previous_time);
-            a.blend_elapsed = a.blend - a.blend_elapsed;
-        }
+    let is_fading = same_model && a.previous.0 != 0 && a.blend > 0.0 && a.blend_elapsed < a.blend;
+    if is_fading && a.clip == a.previous && a.older.0 == 0 {
+        std::mem::swap(&mut a.active, &mut a.previous);
+        std::mem::swap(&mut a.time, &mut a.previous_time);
+        a.blend_elapsed = a.blend - a.blend_elapsed;
         return;
+    }
+    if is_fading && waits {
+        return;
+    }
+    // Three can be seen at once. A fourth takes the place of the one that is seen least.
+    let share = if is_fading { a.blend_elapsed / a.blend } else { 1.0 };
+    let has_older = is_fading && a.older.0 != 0;
+    let (of_older, of_previous) = if has_older { ((1.0 - share) * (1.0 - a.older_share), (1.0 - share) * a.older_share) } else { (0.0, 1.0 - share) };
+    if !is_fading {
+        (a.older, a.older_time, a.older_share) = (Text(0), 0.0, 0.0);
+    } else {
+        if of_older > of_previous {
+            (a.previous, a.previous_time) = (a.older, a.older_time);
+        }
+        let below = of_older.max(of_previous);
+        (a.older, a.older_time, a.older_share) = (a.previous, a.previous_time, share / (share + below).max(1e-6));
     }
     a.previous = if same_model { a.active } else { Text(0) };
     a.previous_time = a.time;
@@ -339,6 +360,31 @@ pub(crate) fn select_clip(a: &mut Animator, shape: Text, duration: f32) {
     }
     a.active = a.clip;
     a.active_shape = shape;
+}
+
+/// Goes on with the fade from one layer to the next. True if there is anything to write down.
+pub(crate) fn select_layer(a: &mut Animator, dt: f32) -> bool {
+    let before = *a;
+    if a.layer_active != a.layer_clip {
+        // Whoever changes the clip has often set its time already, so the old one comes from the last tick.
+        (a.layer_previous, a.layer_previous_time, a.layer_elapsed) = (a.layer_active, a.layer_active_time, 0.0);
+        a.layer_active = a.layer_clip;
+    }
+    if a.layer_elapsed < a.layer_blend {
+        a.layer_elapsed = (a.layer_elapsed + dt).min(a.layer_blend);
+    }
+    if a.layer_elapsed >= a.layer_blend {
+        (a.layer_previous, a.layer_previous_time) = (Text(0), 0.0);
+    }
+    a.layer_active_time = a.layer_time;
+    *a != before
+}
+
+/// Writes it if it is different.
+pub(crate) fn commit_layer(world: &mut World, entity: Entity, a: &Animator) {
+    if let Some(now) = world.table("animator").ok().and_then(|t| t.row_of(entity.index)).and_then(|row| aero_script::rows_mut::<Animator>(world).get_mut(row)) {
+        *now = *a;
+    }
 }
 
 /// `figure` is that of the job's person, and goes on.
@@ -414,7 +460,13 @@ pub(crate) fn eval_base_pose(job: &Job, figure: &mut Option<Figure>, ws: &mut Wo
         rig.clips[ci].sample_into(skel, time, looping, &mut ws.pose);
         if let Some((pi, pt, pl, blend)) = job.prev_clip {
             rig.clips[pi].sample_into(skel, pt, pl, &mut ws.other);
-            crossfade(&ws.other, &ws.pose, blend, &mut ws.out);
+            if let Some((oi, ot, share)) = job.older_clip {
+                rig.clips[oi].sample_into(skel, ot, pl, &mut ws.third);
+                crossfade(&ws.third, &ws.other, share, &mut ws.mixed);
+                crossfade(&ws.mixed, &ws.pose, blend, &mut ws.out);
+            } else {
+                crossfade(&ws.other, &ws.pose, blend, &mut ws.out);
+            }
         } else {
             ws.out.reset_from(&ws.pose);
         }
@@ -460,6 +512,7 @@ pub(crate) fn commit_animator(world: &mut World, entity: Entity, a: &Animator, n
         ("active", a.active, next.active),
         ("active_shape", a.active_shape, next.active_shape),
         ("previous", a.previous, next.previous),
+        ("older", a.older, next.older),
     ] {
         if before != after {
             let _ = world.set(entity, "animator", field, &Value::Text(after));
@@ -468,6 +521,8 @@ pub(crate) fn commit_animator(world: &mut World, entity: Entity, a: &Animator, n
     for (field, before, after) in [
         ("previous_time", a.previous_time, next.previous_time),
         ("blend_elapsed", a.blend_elapsed, next.blend_elapsed),
+        ("older_time", a.older_time, next.older_time),
+        ("older_share", a.older_share, next.older_share),
     ] {
         if before != after {
             let _ = world.set(entity, "animator", field, &Value::F32(after));
@@ -500,7 +555,7 @@ pub(crate) struct Heading {
 pub(crate) fn encode_state(
     last_pos: &BTreeMap<u32, (u32, Vec3)>,
     last_yaw: &BTreeMap<u32, Heading>,
-    springs: &BTreeMap<u32, (u32, String, SpringBoneChain)>,
+    springs: &BTreeMap<u32, Springs>,
     figures: &BTreeMap<u32, (u32, Text, Figure)>,
     hangs: &BTreeMap<u32, (u32, Hang)>,
     beasts: &BTreeMap<u32, (u32, Large)>,
@@ -523,19 +578,9 @@ pub(crate) fn encode_state(
         }
     }
     b.extend_from_slice(&(springs.len() as u32).to_le_bytes());
-    for (&idx, (gen, key, chain)) in springs {
+    for (&idx, one) in springs {
         b.extend_from_slice(&idx.to_le_bytes());
-        b.extend_from_slice(&gen.to_le_bytes());
-        let kb = key.as_bytes();
-        b.extend_from_slice(&(kb.len() as u32).to_le_bytes());
-        b.extend_from_slice(kb);
-        b.extend_from_slice(&(chain.positions.len() as u32).to_le_bytes());
-        for p in &chain.positions {
-            for v in [p.x, p.y, p.z] { b.extend_from_slice(&v.to_le_bytes()); }
-        }
-        for p in chain.previous_positions() {
-            for v in [p.x, p.y, p.z] { b.extend_from_slice(&v.to_le_bytes()); }
-        }
+        one.save(&mut b);
     }
     b.extend_from_slice(&(figures.len() as u32).to_le_bytes());
     for (&idx, (gen, style, figure)) in figures {
@@ -564,14 +609,16 @@ pub(crate) fn decode_state(
     bytes: &[u8],
     last_pos: &mut BTreeMap<u32, (u32, Vec3)>,
     last_yaw: &mut BTreeMap<u32, Heading>,
-    saved_springs: &mut BTreeMap<u32, (u32, Vec<Vec3>, Vec<Vec3>)>,
+    springs: &mut BTreeMap<u32, Springs>,
     figures: &mut BTreeMap<u32, (u32, Text, Figure)>,
     hangs: &mut BTreeMap<u32, (u32, Hang)>,
     beasts: &mut BTreeMap<u32, (u32, Large)>,
 ) -> Result<(), String> {
     if bytes.is_empty() { return Ok(()); }
+    // Saves from before heads turned, and from before there were several spring chains.
     let legacy = bytes.starts_with(b"AAN8");
-    if !legacy && !bytes.starts_with(STATE_MAGIC) {
+    let has_old_springs = legacy || bytes.starts_with(b"AAN9");
+    if !has_old_springs && !bytes.starts_with(STATE_MAGIC) {
         return Err("bad animation state header".into());
     }
     let mut at = 4usize;
@@ -607,19 +654,16 @@ pub(crate) fn decode_state(
     let ns = r_u32(&mut at)?;
     if ns > 100_000 { return Err("too many saved spring states".into()); }
     for _ in 0..ns {
-        let (idx, gen) = (r_u32(&mut at)?, r_u32(&mut at)?);
-        let klen = r_u32(&mut at)? as usize;
-        if klen > 256 || at.checked_add(klen).is_none_or(|end| end > bytes.len()) {
-            return Err("bad saved spring key".into());
+        let idx = r_u32(&mut at)?;
+        if has_old_springs {
+            // They swing in again.
+            let _generation = r_u32(&mut at)?;
+            at = at.saturating_add(r_u32(&mut at)? as usize);
+            let count = r_u32(&mut at)?;
+            (0..count.min(65) * 6).try_for_each(|_| r_u32(&mut at).map(drop))?;
+            continue;
         }
-        at += klen;
-        let count = r_u32(&mut at)? as usize;
-        if count > 64 { return Err("too many saved spring joints".into()); }
-        let mut pos = Vec::with_capacity(count);
-        for _ in 0..count { pos.push(Vec3::new(r_f32(&mut at)?, r_f32(&mut at)?, r_f32(&mut at)?)); }
-        let mut prev = Vec::with_capacity(count);
-        for _ in 0..count { prev.push(Vec3::new(r_f32(&mut at)?, r_f32(&mut at)?, r_f32(&mut at)?)); }
-        saved_springs.insert(idx, (gen, pos, prev));
+        springs.insert(idx, Springs::load(|| r_u32(&mut at))?);
     }
     let nf = r_u32(&mut at)?;
     if nf > 100_000 { return Err("too many saved figures".into()); }
