@@ -54,8 +54,8 @@ pub fn crossfade(a: &Pose, b: &Pose, t: f32, out: &mut Pose) {
 
 /// Blends `over` onto `base` scaled by `mask * weight`.
 pub fn blend_masked(base: &Pose, over: &Pose, mask: &BoneMask, weight: f32, out: &mut Pose) {
-    let cap = base.padded_len().min(over.padded_len()).min(out.padded_len());
-    assert!(mask.weights.len() >= cap, "short blend mask");
+    // A scratch pose may still be as long as a larger figure's. What the mask doesn't know belongs to no joint of this one.
+    let cap = base.padded_len().min(over.padded_len()).min(out.padded_len()).min(mask.weights.len());
     let global = F32x8::splat(weight.clamp(0.0, 1.0));
     let (zero, one, eps) = (F32x8::splat(0.0), F32x8::splat(1.0), F32x8::splat(1e-20));
     let mut i = 0;

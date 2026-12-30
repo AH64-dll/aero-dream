@@ -1277,6 +1277,7 @@ impl Playback {
                     if ok && lweight > 0.0 {
                         if let Some((clip, ref shown, time, part, looping)) = job.layer_before {
                             if write(clip, shown, time, looping, &ws.out, &mut ws.third) {
+                                ws.mixed.reset_from(&ws.other);
                                 aero_anim::crossfade(&ws.third, &ws.other, part, &mut ws.mixed);
                                 std::mem::swap(&mut ws.other, &mut ws.mixed);
                             }

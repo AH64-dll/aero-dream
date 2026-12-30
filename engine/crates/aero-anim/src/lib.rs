@@ -234,6 +234,10 @@ mod tests {
         blend_masked(&a, &b, &mask, 1.0, &mut out);
         assert!(out.px[0].abs() < 1e-5 && (out.py[4] - 1.0).abs() < 1e-5);
 
+        // Poses that served a larger figure before are longer than the mask.
+        let (long, mut long_out) = (Pose::new(48, 1), Pose::new(48, 1));
+        blend_masked(&long, &long, &mask, 1.0, &mut long_out);
+
         blend_additive(&a, &a, &a, None, 1.0, &mut out);
         assert!((out.py[4] - a.py[4]).abs() < 1e-5);
 
