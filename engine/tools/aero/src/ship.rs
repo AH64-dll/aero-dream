@@ -24,6 +24,7 @@ pub fn ship(game: &Path, out: Option<&str>) -> Result<String, String> {
     let shaders = code::shader_root(&game)?;
     let source_hash = code::shader_hash(&shaders)?;
     let wanted = model_list(&game)?;
+    let without = left_out(&game)?;
     let out = std::path::absolute(out).map_err(|e|e.to_string())?;
     if out.starts_with(&game) || game.starts_with(&out) {
         return Err("choose a separate output folder outside the source game".into());
@@ -46,7 +47,7 @@ pub fn ship(game: &Path, out: Option<&str>) -> Result<String, String> {
         let data = new.join("data");
         let mut models = Vec::new();
         copy(&game, &data, &mut |path, file| {
-            let is_own = path.starts_with('.') || path.contains("/.") || matches!(path,"code"|"shaders"|"shader-overrides"|"views.json"|"ship.json"|"environment.json") || file.is_some_and(|f| f.ends_with(".md") || f.ends_with(".part"));
+            let is_own = path.starts_with('.') || path.contains("/.") || matches!(path,"code"|"shaders"|"shader-overrides"|"views.json"|"ship.json"|"environment.json") || file.is_some_and(|f| f.ends_with(".md") || f.ends_with(".part")) || without.iter().any(|w| w == path);
             if file.and_then(|f| f.rsplit_once('.')).is_some_and(|f| MODELS.contains(&f.1.to_ascii_lowercase().as_str())) {
                 if wanted.as_ref().is_some_and(|list| !list.contains(path)) {
                     skipped.push(path.to_string());
@@ -273,6 +274,7 @@ fn model_list(game:&Path)->Result<Option<std::collections::BTreeSet<String>>,Str
     let src=std::fs::read_to_string(&path).map_err(|e|e.to_string())?;
     let data=parse_json(src.trim_start_matches('\u{feff}'),16).map_err(|e|format!("ship.json: {e}"))?;
     if data.get("version").and_then(JsonValue::as_usize)!=Some(1){return Err("ship.json needs version 1".into())}
+    if data.get("models").is_none() && data.get("without").is_some() {return Ok(None)}
     let mut models=std::collections::BTreeSet::new();
     for item in data.get("models").and_then(JsonValue::as_array).ok_or("ship.json needs a models array")?{
         let name=item.as_str().ok_or("models should be relative paths")?;
@@ -290,4 +292,13 @@ fn model_list(game:&Path)->Result<Option<std::collections::BTreeSet<String>>,Str
         }
     }
     Ok(Some(models))
+}
+
+/// Files and folders of the game's folder that players don't need: `{"version": 1, "without": ["docs", "tools"]}` in ship.json.
+fn left_out(game: &Path) -> Result<Vec<String>, String> {
+    let Ok(words) = std::fs::read_to_string(game.join("ship.json")) else { return Ok(Vec::new()) };
+    let data = aero_codec::parse_json(words.trim_start_matches('\u{feff}'), 16).map_err(|e| format!("ship.json: {e}"))?;
+    let Some(list) = data.get("without") else { return Ok(Vec::new()) };
+    let list = list.as_array().ok_or("ship.json: write without as a list of paths")?;
+    list.iter().map(|p| p.as_str().map(|p| p.trim_end_matches('/').to_string()).ok_or_else(|| "ship.json: paths in without are words".to_string())).collect()
 }
