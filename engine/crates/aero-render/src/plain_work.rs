@@ -10,6 +10,7 @@ use aero_jobs::Pool;
 use aero_math::{Vec2, Vec3, Vec4};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// A corner as the shaders get it. Matches `plain.glsl`.
 #[repr(C)]
@@ -120,7 +121,7 @@ pub(crate) struct Things<'a> {
 /// The vertices of a mesh: those of the model, or some that were bent for this picture.
 #[derive(Clone)]
 pub(crate) struct Shape {
-    pub lean: Rc<Lean>,
+    pub lean: Arc<Lean>,
     pub moved: Option<Rc<Moved>>,
     /// Around it where it is now, in its own space.
     pub sphere: Vec4,
@@ -129,7 +130,7 @@ pub(crate) struct Shape {
 }
 
 impl Shape {
-    pub fn still(lean: &Rc<Lean>) -> Shape {
+    pub fn still(lean: &Arc<Lean>) -> Shape {
         Shape { lean: lean.clone(), moved: None, sphere: lean.sphere, finest: 0 }
     }
     fn version(&self, error: f32) -> u32 {

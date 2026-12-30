@@ -1,12 +1,14 @@
 //! A file of commands, run once in a world of its own. Its things are then copied as often as needed.
-use crate::{all_of, number, one, Groups, Result};
+use crate::{all_of, number, one, Groups, Result, Soon};
 use aero_live::{Desk, Engine, Reply};
-use aero_math::Affine;
-use aero_script::{Component, Filled, Group, Member, Model, Place};
+use aero_math::{Affine, Vec3};
+use aero_script::{Body, Component, Filled, Group, Member, Model, Place};
 use aero_world::{Entity, Kind, Schema, World};
-use std::collections::BTreeMap;
+use aero_jobs::Early;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Marks a field that points to a thing of the same file.
@@ -109,6 +111,36 @@ impl Template {
         out.named.sort_unstable();
         out.named.dedup();
         out
+    }
+
+    fn part_row<T: Component>(&self, world: &World, part: usize) -> Option<T> {
+        let (number, start) = self.parts[part].rows.iter().copied().find(|r| world.tables()[r.0].schema().name == T::NAME)?;
+        has::<T>(&self.words[start..start + world.tables()[number].stride()])
+    }
+
+    fn text(&self, number: u32) -> &str {
+        if number == 0 { "" } else { &self.texts[number as usize - 1] }
+    }
+
+    /// The models in it, and which bodies they have, for a group of this size.
+    pub fn soon(&self, world: &World, scale: Vec3) -> Vec<Soon> {
+        let one = |part: usize| {
+            let model = self.part_row::<Model>(world, part)?;
+            let place = self.part_row::<Place>(world, part);
+            let body = self.part_row::<Body>(world, part).zip(place).filter(|(_, p)| p.parent.is_none()).map(|(b, p)| (b, scale * p.scale));
+            Some(Soon { model: self.text(model.shape.0).to_string(), body })
+        };
+        (0..self.parts.len()).filter_map(one).filter(|s| !s.model.is_empty()).collect()
+    }
+
+    /// Files of the groups in here that come with it, with their sizes.
+    pub fn always(&self, world: &World) -> Vec<(String, Vec3)> {
+        let one = |part: &usize| {
+            let group = self.part_row::<Group>(world, *part).filter(|g| g.on == 1 && g.near <= 0.0 && g.file.0 != 0)?;
+            let scale = self.part_row::<Place>(world, *part).map_or(Vec3::ONE, |p| p.scale);
+            Some((self.text(group.file.0).to_string(), scale))
+        };
+        self.groups.iter().filter_map(one).collect()
     }
 
     /// The part with this name that the file itself made.
@@ -238,8 +270,22 @@ fn put<T: Component>(words: &mut [u32], value: &T) {
     }
 }
 
+/// Files that another thread read, those that were asked for together with them, and with which components.
+type Done = Arc<Mutex<Vec<(u32, String, Vec<(String, Template)>)>>>;
+
+#[derive(Default)]
+struct Ahead {
+    thread: Option<Early>,
+    /// Goes up when the components change.
+    round: u32,
+    asked: BTreeSet<String>,
+    told: BTreeSet<String>,
+    done: Done,
+}
+
 #[derive(Default)]
 pub struct Files {
+    early: Ahead,
     folder: PathBuf,
     known: BTreeMap<String, Rc<Template>>,
     /// Files that couldn't be read, as they were then.
@@ -275,6 +321,8 @@ impl Files {
             self.schemas = tables.iter().map(|t| t.schema().clone()).collect();
             self.known.clear();
             self.broken.clear();
+            self.early.round += 1;
+            self.early.told.clear();
         }
     }
 
@@ -290,6 +338,52 @@ impl Files {
         let made = self.make(world, file).map_err(Some)?;
         self.known.insert(file.into(), made.clone());
         Ok(made)
+    }
+
+    pub fn known(&self, file: &str) -> Option<Rc<Template>> {
+        self.known.get(file).cloned()
+    }
+
+    /// Has another thread read a file, and those in it. True once nothing is left to do. Mistakes are for `get` to tell.
+    pub fn reads_early(&mut self, world: &World, file: &str) -> bool {
+        self.check(world);
+        let done = std::mem::take(&mut *self.early.done.lock().unwrap_or_else(|e| e.into_inner()));
+        for (round, asked, templates) in done {
+            self.early.asked.remove(&asked);
+            // Components may be others by now.
+            if round == self.early.round {
+                for (name, template) in templates {
+                    self.known.entry(name).or_insert_with(|| Rc::new(template));
+                }
+            }
+        }
+        if self.known.contains_key(file) || self.broken.contains_key(file) {
+            return true;
+        }
+        if !self.early.told.insert(file.into()) {
+            // It was asked for once. If it isn't known then, something is wrong with it.
+            return !self.early.asked.contains(file);
+        }
+        self.early.asked.insert(file.into());
+        let (folder, schemas, own) = (self.folder.clone(), self.schemas.clone(), file.to_string());
+        let (done, round) = (self.early.done.clone(), self.early.round);
+        self.early.thread.get_or_insert_with(Early::new).ask(move || {
+            let mut world = World::new();
+            let is_whole = schemas.into_iter().all(|s| world.define(s).is_ok());
+            let mut files = Files::new(folder);
+            if is_whole {
+                // With those that come along.
+                let mut left = vec![own.clone()];
+                while let Some(name) = left.pop().filter(|_| files.known.len() < 100) {
+                    if let Ok(made) = files.get(&world, &name) {
+                        left.extend(made.always(&world).into_iter().map(|a| a.0).filter(|a| !files.known.contains_key(a)));
+                    }
+                }
+            }
+            let all = files.known.into_iter().filter_map(|(name, t)| Some((name, Rc::try_unwrap(t).ok()?))).collect();
+            done.lock().unwrap_or_else(|e| e.into_inner()).push((round, own, all));
+        });
+        false
     }
 
     pub fn put(&mut self, file: &str, template: Rc<Template>) {

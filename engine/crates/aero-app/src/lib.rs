@@ -5,6 +5,7 @@ mod anim_blend;
 mod anim_rig;
 mod animation;
 mod broken_looks;
+mod early;
 mod explain;
 mod film;
 mod ground;

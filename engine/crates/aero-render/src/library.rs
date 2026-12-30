@@ -12,13 +12,14 @@ use crate::plants::PlantPlan;
 use crate::soft::SoftPlan;
 use crate::trails::TrailPlan;
 use crate::water_plan::WaterPlan;
-use aero_math::{Affine, Mat4, Quat, Vec2, Vec3};
+use aero_math::{Aabb, Affine, Mat4, Quat, Vec2, Vec3};
 use aero_world::Entity;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// Longer than any sane file takes to convert.
@@ -30,13 +31,17 @@ pub struct Loaded {
     pub(crate) rig: Rig,
     /// Goes up when the file has changed.
     pub version: u32,
+    /// What the plain way of drawing needs, made once, by whoever is first.
+    leans: OnceLock<Vec<Arc<crate::plain_mesh::Lean>>>,
+    is_asked: AtomicBool,
+    rest: OnceLock<(Aabb, Shape)>,
 }
 
 struct Known {
     /// It was made from words, which can make it again.
     is_words: bool,
     file: Option<Handle>,
-    model: Option<Rc<Loaded>>,
+    model: Option<Arc<Loaded>>,
     textures: Vec<[PictureFile; 4]>,
     trouble: Option<String>,
     /// The trouble, and what was said about it.
@@ -59,6 +64,16 @@ struct Inner {
     rough: BTreeSet<String>,
     /// Shapes made by code that may be needed soon.
     ahead: Vec<String>,
+    early: Option<aero_jobs::Early>,
+    /// Shapes of words that are being made on that thread, and the finished ones.
+    cooking: BTreeSet<String>,
+    cooked: Arc<Mutex<Vec<(String, Option<Result<Loaded>>)>>>,
+    /// Names with spaces that aren't words of shapes.
+    odd: BTreeSet<String>,
+    /// What to do with models as soon as they are loaded.
+    soon: Vec<(String, Box<dyn FnOnce(&Loaded) + Send>)>,
+    /// The processor draws.
+    paints: bool,
     /// The last one that something broken got.
     stamp: u64,
     air: AirPlan,
@@ -181,16 +196,58 @@ impl Library {
                 *changes += take(assets, known) as u32;
             }
         }
-        *changes
+        inner.take_cooked();
+        inner.start_early();
+        inner.changes
+    }
+
+    /// Whether the file of this model was loaded more than once. Whoever made something of it has to make it again.
+    pub fn version(&self, name: &str) -> u32 {
+        self.0.borrow().known.get(name).and_then(|k| k.model.as_ref()).map_or(0, |m| m.version)
+    }
+
+    /// Another number whenever a model changed.
+    pub fn changes(&self) -> u32 {
+        self.0.borrow().changes
+    }
+
+    /// Loads a model that will be needed soon. As soon as it is there, `work` gets it on a thread of its own.
+    pub fn early(&self, name: &str, work: impl FnOnce(&Loaded) + Send + 'static) {
+        // What isn't a file is made at once when it is needed.
+        let is_file = |i: &Inner| i.known.get(name).map_or(i.assets.as_ref().is_some_and(|a| a.has(name)), |k| k.model.is_some() || k.file.is_some());
+        if is_file(&self.0.borrow()) && self.get(name, false).is_ok() {
+            let mut inner = self.0.borrow_mut();
+            inner.soon.push((name.into(), Box::new(work)));
+            inner.start_early();
+        }
+    }
+
+    /// Whether the processor draws. Then models need other things.
+    pub(crate) fn set_paints(&self, paints: bool) {
+        self.0.borrow_mut().paints = paints;
+    }
+
+    /// Whether what the plain way needs of this model is made. If not, it will be.
+    pub(crate) fn has_leans(&self, model: &Arc<Loaded>) -> bool {
+        if model.leans.get().is_none() && !model.is_asked.swap(true, Ordering::Relaxed) {
+            let model = model.clone();
+            self.0.borrow_mut().early.get_or_insert_with(aero_jobs::Early::new).ask(move || {
+                model.leans();
+            });
+        }
+        model.leans.get().is_some()
     }
 
     /// A model under any name that finds it. `None` while it is still being loaded, which `waits` rules out.
-    pub fn get(&self, name: &str, waits: bool) -> Result<Option<Rc<Loaded>>> {
+    pub fn get(&self, name: &str, waits: bool) -> Result<Option<Arc<Loaded>>> {
         let mut inner = self.0.borrow_mut();
+        if !waits && !inner.known.contains_key(name) && inner.cook_words(name) {
+            return Ok(None);
+        }
         let Inner { assets, known, pool, changes, maker, rough, .. } = &mut *inner;
         if !known.contains_key(name) {
             let pool = pool.get_or_insert_with(|| Pool::new(1));
-            let ready = |model: Result<Loaded>| model.map(|m| Known { is_words: true, file: None, model: Some(Rc::new(m)), textures: Vec::new(), trouble: None, told: None });
+            let ready = |model: Result<Loaded>| model.map(|m| Known { is_words: true, file: None, model: Some(Arc::new(m)), textures: Vec::new(), trouble: None, told: None });
             let file = assets.as_mut().filter(|a| a.has(name)).map(|a| a.get(name));
             let somebody = maker.filter(|_| file.is_none()).and_then(|make| make(name));
             rough.extend(somebody.is_some().then(|| name.to_string()));
@@ -199,11 +256,9 @@ impl Library {
             let new = match (built_in.or(somebody), file) {
                 (Some(shape), _) => ready(loaded(&shape, 1, pool))?,
                 (None, Some(file)) => Known { is_words: false, file: Some(file), model: None, textures: Vec::new(), trouble: None, told: None },
-                (None, None) => match (aero_assets::cook_words(name, pool), &mut *assets) {
+                (None, None) => match (cook(name, pool), &mut *assets) {
                     // A mistake is remembered too, instead of trying it again for each picture.
-                    (Some(made), _) => ready(made.and_then(|cooked| {
-                        Ok(Loaded { rig: Rig::new(&cooked)?, cooked: Arc::new(cooked), version: 1 })
-                    })).unwrap_or_else(|why| Known { is_words: true, file: None, model: None, textures: Vec::new(), trouble: Some(why), told: None }),
+                    (Some(made), _) => of_words(made),
                     (None, Some(assets)) if !name.is_empty() => Known { is_words: false, file: Some(assets.get(name)), model: None, textures: Vec::new(), trouble: None, told: None },
                     _ => return Err(format!("no shape called '{name}'")),
                 },
@@ -259,7 +314,7 @@ impl Library {
         let mut inner = self.0.borrow_mut();
         let version = inner.known.get(name).and_then(|k| k.model.as_ref()).map_or(1, |m| m.version + 1);
         let pool = inner.pool.get_or_insert_with(|| Pool::new(1));
-        let model = Some(Rc::new(loaded(shape, version, pool)?));
+        let model = Some(Arc::new(loaded(shape, version, pool)?));
         inner.rough.remove(name);
         inner.known.insert(name.into(), Known { is_words: false, file: None, model, textures: Vec::new(), trouble: None, told: None });
         inner.ahead.push(name.into());
@@ -277,7 +332,7 @@ impl Library {
         let mut inner = self.0.borrow_mut();
         let version = inner.known.get(name).and_then(|k| k.model.as_ref()).map_or(1, |m| m.version + 1);
         let rig = Rig::new(&cooked)?;
-        let model = Some(Rc::new(Loaded { cooked: Arc::new(cooked), rig, version }));
+        let model = Some(Arc::new(Loaded::with(Arc::new(cooked), rig, version)));
         inner.rough.remove(name);
         // People are made again from their words. Pieces of walls go with `forget_pieces`.
         let is_words = !name.starts_with("broken ");
@@ -453,7 +508,7 @@ impl Library {
     pub(crate) fn forget(&self, names: &[String]) {
         let mut inner = self.0.borrow_mut();
         for name in names {
-            if inner.known.get(name).is_some_and(|k| k.is_words && k.model.as_ref().is_none_or(|m| Rc::strong_count(m) == 1)) {
+            if inner.known.get(name).is_some_and(|k| k.is_words && k.model.as_ref().is_none_or(|m| Arc::strong_count(m) == 1)) {
                 inner.known.remove(name);
             }
         }
@@ -464,7 +519,7 @@ impl Library {
         let inner = &mut *self.0.borrow_mut();
         let broken = &inner.broken;
         inner.known.retain(|name, k| {
-            let is_held = || k.model.as_ref().is_some_and(|m| Rc::strong_count(m) > 1) || broken.values().any(|b| b.shape == *name);
+            let is_held = || k.model.as_ref().is_some_and(|m| Arc::strong_count(m) > 1) || broken.values().any(|b| b.shape == *name);
             !name.starts_with("broken ") || keeps(name) || is_held()
         });
     }
@@ -524,8 +579,12 @@ impl Library {
 
     /// All its triangles in the rest pose, for physics. Waits until it is loaded.
     pub fn shape(&self, name: &str) -> Result<Shape> {
-        let model = self.get(name, true)?.ok_or("not loaded")?;
-        Ok(rest(&model))
+        Ok(self.rest(name)?.rest().1.clone())
+    }
+
+    /// The model, whose `rest` tells its triangles without copying them. Waits until it is loaded.
+    pub fn rest(&self, name: &str) -> Result<Arc<Loaded>> {
+        Ok(self.get(name, true)?.ok_or("not loaded")?)
     }
 
     /// Seconds that a clip takes. Waits until the model is loaded, so that every run is the same.
@@ -622,7 +681,7 @@ fn take(assets: &Assets, known: &mut Known) -> bool {
     };
     match Rig::new(&model.cooked) {
         Ok(rig) => {
-            known.model = Some(Rc::new(Loaded { cooked: model.cooked.clone(), rig, version }));
+            known.model = Some(Arc::new(Loaded::with(model.cooked.clone(), rig, version)));
             true
         }
         Err(why) => {
@@ -635,10 +694,103 @@ fn take(assets: &Assets, known: &mut Known) -> bool {
 fn loaded(shape: &Shape, version: u32, pool: &Pool) -> Result<Loaded> {
     let cooked = Arc::new(cook_shape(shape, pool).map_err(|e| e.to_string())?);
     let rig = Rig::new(&cooked)?;
-    Ok(Loaded { cooked, rig, version })
+    Ok(Loaded::with(cooked, rig, version))
+}
+
+/// What words say, whole or the mistake in them. `None` if this isn't words.
+fn cook(name: &str, pool: &Pool) -> Option<Result<Loaded>> {
+    let made = aero_assets::cook_words(name, pool)?;
+    Some(made.and_then(|cooked| {
+        let rig = Rig::new(&cooked)?;
+        Ok(Loaded::with(Arc::new(cooked), rig, 1))
+    }))
+}
+
+fn of_words(made: Result<Loaded>) -> Known {
+    let (model, trouble) = match made {
+        Ok(model) => (Some(Arc::new(model)), None),
+        Err(why) => (None, Some(why)),
+    };
+    Known { is_words: true, file: None, model, textures: Vec::new(), trouble, told: None }
+}
+
+impl Inner {
+    /// Shapes of many words take long. While pictures go on, another thread makes them. True if it does.
+    fn cook_words(&mut self, name: &str) -> bool {
+        if self.cooking.contains(name) {
+            return true;
+        }
+        // Only what surely is words, and nothing that a file or somebody else makes.
+        if !name.contains(' ') || self.odd.contains(name) || self.assets.as_ref().is_none_or(|a| a.has(name)) || aero_shape::people::is_body_shape(name) || self.maker.is_some_and(|make| make(name).is_some()) {
+            return false;
+        }
+        let (own, to, paints) = (name.to_string(), self.cooked.clone(), self.paints);
+        self.early.get_or_insert_with(aero_jobs::Early::new).ask(move || {
+            let made = cook(&own, &Pool::new(1));
+            if let Some(Ok(model)) = made.as_ref().filter(|_| paints) {
+                model.leans();
+            }
+            to.lock().unwrap_or_else(|e| e.into_inner()).push((own, made));
+        });
+        self.cooking.insert(name.into());
+        true
+    }
+
+    fn take_cooked(&mut self) {
+        if self.cooking.is_empty() {
+            return;
+        }
+        let all = std::mem::take(&mut *self.cooked.lock().unwrap_or_else(|e| e.into_inner()));
+        for (name, made) in all {
+            self.cooking.remove(&name);
+            let Some(made) = made else {
+                self.odd.insert(name);
+                continue;
+            };
+            // Somebody who couldn't wait may have made it.
+            if !self.known.contains_key(&name) {
+                self.known.insert(name, of_words(made));
+                self.changes += 1;
+            }
+        }
+    }
+
+    fn start_early(&mut self) {
+        let Inner { soon, known, early, paints, .. } = self;
+        soon.retain_mut(|(name, work)| {
+            let Some(known) = known.get(name) else { return false };
+            let Some(model) = &known.model else { return known.trouble.is_none() };
+            let (model, paints) = (model.clone(), *paints);
+            let work = std::mem::replace(work, Box::new(|_| ()));
+            early.get_or_insert_with(aero_jobs::Early::new).ask(move || {
+                work(&model);
+                if paints {
+                    model.leans();
+                }
+            });
+            false
+        });
+    }
 }
 
 impl Loaded {
+    fn with(cooked: Arc<CookedModelData>, rig: Rig, version: u32) -> Loaded {
+        Loaded { cooked, rig, version, leans: OnceLock::new(), is_asked: AtomicBool::new(false), rest: OnceLock::new() }
+    }
+
+    /// One for each part.
+    pub(crate) fn leans(&self) -> &[Arc<crate::plain_mesh::Lean>] {
+        self.leans.get_or_init(|| self.cooked.parts().iter().map(|part| Arc::new(crate::plain_mesh::Lean::new(self, part))).collect())
+    }
+
+    /// All its triangles in the rest pose, and the box around them.
+    pub fn rest(&self) -> &(Aabb, Shape) {
+        self.rest.get_or_init(|| {
+            let shape = rest(self);
+            (Aabb::of(&shape.positions), shape)
+        })
+    }
+
     /// Its size, triangles, materials and clips in a few words.
     pub fn describe(&self) -> String {
         let (least, most) = self.bounds();
@@ -727,6 +879,31 @@ mod tests {
             let why = library.get("box 1 1 1 | minus", true).err().unwrap();
             assert!(why.contains("letter 13"), "{why}");
         }
+    }
+
+    /// While pictures go on nobody waits for a shape of many words, and it is the same one that waiting gives.
+    #[test]
+    fn words_are_made_on_the_side() {
+        let folder = std::env::temp_dir().join(format!("aero-words-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (library, words) = (Library::open(&folder), "box 1 1 1 at 0 2 0 | join sphere 0.7");
+        let began = std::time::Instant::now();
+        let made = loop {
+            library.poll();
+            match library.get(words, false).unwrap() {
+                Some(made) => break made,
+                None => assert!(began.elapsed().as_secs() < 20, "it never comes"),
+            }
+        };
+        let own = Library::open(&folder).get(words, true).unwrap().unwrap();
+        assert_eq!(own.cooked.raw_bytes(), made.cooked.raw_bytes());
+        // A mistake is told as before.
+        let wrong = "box 1 1 1 | minus";
+        while matches!(library.get(wrong, false), Ok(None)) {
+            library.poll();
+        }
+        assert!(library.get(wrong, false).err().unwrap().contains("letter 13"));
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]

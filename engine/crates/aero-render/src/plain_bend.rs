@@ -6,6 +6,7 @@ use crate::pose::Pose;
 use aero_assets::NONE_U32;
 use aero_math::{Mat4, Quat, Vec3, Vec4};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// A bone that only turns and shifts, as two numbers of four parts each. Between two of these, joints keep their width.
 #[derive(Clone, Copy, Default)]
@@ -55,7 +56,7 @@ fn mixed(stock: &Stock, mesh: &Mesh, weights: &[f32], count: usize) -> Vec<[Vec3
 }
 
 /// The mesh as this pose has it: all vertices that a version no finer than `error` uses.
-pub(crate) fn bend(stock: &Stock, mesh: &Mesh, lean: &Rc<Lean>, pose: &Pose, palette: &mut Vec<Mat4>, error: f32) -> Shape {
+pub(crate) fn bend(stock: &Stock, mesh: &Mesh, lean: &Arc<Lean>, pose: &Pose, palette: &mut Vec<Mat4>, error: f32) -> Shape {
     let rig = &stock.model.rig;
     if mesh.part.skin_index == NONE_U32 || !rig.palette(&stock.model.cooked, &mesh.part, pose, palette) {
         palette.clear();

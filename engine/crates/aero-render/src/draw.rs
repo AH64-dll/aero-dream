@@ -33,7 +33,6 @@ use aero_math::{Affine, Mat4, Quat, Vec2, Vec3, Vec4};
 use aero_world::Entity;
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const COMPUTE: [&str; 59] = [
@@ -184,6 +183,8 @@ pub struct Renderer {
     pub(crate) has_effects: bool,
     /// The last frame's data, while its commands are recorded.
     pub(crate) frame: u64,
+    /// Milliseconds that new models took in the last picture.
+    pub(crate) stocking: f32,
 }
 
 #[repr(C)]
@@ -386,7 +387,7 @@ impl Renderer {
             c.write_image(&dice, 0, 0, &thrown)
         })?;
         let (letters, effects) = (Letters::new(gpu)?, Effects::new(gpu)?);
-        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, dice, effects, airs: Default::default(), waters: Default::default(), weather: Default::default(), grounds: Default::default(), plants: Plants::default(), soft: Default::default(), plant_atlases: None, impostor_atlas: None, foliage_pixels: None, painting: Default::default(), baking: Default::default(), has_effects: false, library: Default::default(), waits: true, spares: false, part: 0, tells_owners: false, is_fresh: false, chosen: None, asked: None, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), plain: None, paints: false, pictures: Default::default(), pages: Default::default(), palette: Vec::new(), poses: Default::default(), book, lists: None, skies, shadows, sun_squares: Default::default(), clusters: 0, drawn: Vec::new(), frame: 0, has_mesh_shader })
+        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, dice, effects, airs: Default::default(), waters: Default::default(), weather: Default::default(), grounds: Default::default(), plants: Plants::default(), soft: Default::default(), plant_atlases: None, impostor_atlas: None, foliage_pixels: None, painting: Default::default(), baking: Default::default(), has_effects: false, library: Default::default(), waits: true, spares: false, part: 0, tells_owners: false, is_fresh: false, chosen: None, asked: None, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, stocking: 0.0, bends: Default::default(), plain: None, paints: false, pictures: Default::default(), pages: Default::default(), palette: Vec::new(), poses: Default::default(), book, lists: None, skies, shadows, sun_squares: Default::default(), clusters: 0, drawn: Vec::new(), frame: 0, has_mesh_shader })
     }
 
     /// What is left of broken trees.
@@ -432,6 +433,7 @@ impl Renderer {
             }
         });
         let mut has_new = false;
+        self.library.set_paints(self.is_plain());
         for name in scene.things.shapes.iter().chain(&self.library.broken_shapes()).chain(&ahead).chain(&plant_names) {
             let model = match self.library.get(name, self.waits) {
                 Ok(Some(model)) => model,
@@ -443,7 +445,11 @@ impl Renderer {
                     continue;
                 }
             };
-            if self.stocks.get(name).is_some_and(|s| Rc::ptr_eq(&s.model, &model)) {
+            if self.stocks.get(name).is_some_and(|s| std::sync::Arc::ptr_eq(&s.model, &model)) {
+                continue;
+            }
+            // It shows up a few pictures later rather than holding this one up.
+            if self.is_plain() && !self.waits && !self.library.has_leans(&model) {
                 continue;
             }
             let is_tree = name.starts_with("plant_") && !name.starts_with("plant_simple") && !name.starts_with("plant_flower");
@@ -828,7 +834,9 @@ impl Renderer {
         self.choose(c, targets, kept, scene)?;
         self.flats = Flats::default();
         self.maps.forget_changed(c);
+        let start = Instant::now();
         self.stock_up(c, scene)?;
+        self.stocking = start.elapsed().as_secs_f32() * 1e3;
         if self.is_plain() {
             return self.draw_plain(c, targets, kept, scene, eye, part, seconds);
         }

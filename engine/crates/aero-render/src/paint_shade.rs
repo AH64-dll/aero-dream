@@ -145,18 +145,24 @@ pub(crate) struct PaintShades {
     still: One,
     moving: One,
     darks: Vec<Mutex<Darks>>,
+    /// Something still is new since the map was drawn, so many pictures ago.
+    owes: bool,
+    since: u32,
 }
+
+/// So many pictures a map of still things lasts at least.
+const REST: u32 = 8;
 
 impl Default for PaintShades {
     fn default() -> Self {
-        PaintShades { still: One::new(STILL_SIDE), moving: One::new(MOVING_SIDE), darks: Vec::new() }
+        PaintShades { still: One::new(STILL_SIDE), moving: One::new(MOVING_SIDE), darks: Vec::new(), owes: false, since: 0 }
     }
 }
 
 impl PaintShades {
     /// See `Shades::draw`. Gives the number of triangles.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&mut self, pool: &Pool, work: &mut Work, things: &Things, restless: &[u64], eye: &Eye, sun: &Sun, has_new: bool) -> u32 {
+    pub fn draw(&mut self, pool: &Pool, work: &mut Work, things: &Things, restless: &[u64], eye: &Eye, sun: &Sun, has_new: bool, is_shot: bool) -> u32 {
         if sun.way.y < -0.05 {
             (self.still.square, self.moving.square) = (None, None);
             return 0;
@@ -166,10 +172,15 @@ impl PaintShades {
         let number = |i: &Instance| (i as *const Instance as usize - first) / std::mem::size_of::<Instance>();
         let stays = |i: &Instance| i.flags & STILL != 0 && restless.get(number(i)) == Some(&0);
         let middle = ahead_of(eye, STILL_WIDE, 0.36);
+        // Something new nearly every picture is usual in a fight, so its shadow may come a moment later.
+        self.owes |= has_new;
+        self.since += 1;
+        let has_new = self.owes && (is_shot || self.since >= REST);
         let fits = self.still.square.is_some_and(|(s, way)| !has_new && (s.middle - middle).length() < STILL_WIDE * SLACK && (way - sun.way).length() < 0.003);
         let planes = |square: &Square| Frustum::new(&square.matrix).planes.map(|p| p.normal.extend(-p.offset));
         let mut count = 0;
         if !fits {
+            (self.owes, self.since) = (false, 0);
             let square = Square::new(middle, sun.way, STILL_WIDE, STILL_SIDE);
             let items = work.dark_items(things, &planes(&square)[..4], square.texel, &stays);
             count += self.still.draw(pool, &self.darks, things, items, square, sun.way);

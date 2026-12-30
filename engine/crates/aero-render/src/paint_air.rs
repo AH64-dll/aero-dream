@@ -14,7 +14,7 @@ use aero_fx::{classify_hit, generate_flipbook, presets, Burst, CurveColor, EmitS
 use aero_jobs::Pool;
 use aero_math::{Vec3, Vec4};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[path = "paint_puffs.rs"]
 mod puffs;
@@ -109,6 +109,7 @@ pub(crate) struct PaintAir {
     live: BTreeMap<u32, Source>,
     bursts: Vec<Source>,
     books: [Option<Arc<Seen>>; FlipbookKind::ALL.len()],
+    early: Option<aero_jobs::Early>,
     time: f64,
     last_boom: u64,
     last_splash: u64,
@@ -148,6 +149,11 @@ impl PaintAir {
 
     /// Moves everything to the time of this picture, and begins what is new.
     pub fn step(&mut self, pool: &Pool, scene: &Scene, library: &Library, eye: &Eye, part: f32) {
+        if self.early.is_none() {
+            let early = aero_jobs::Early::new();
+            FlipbookKind::ALL.into_iter().for_each(|kind| early.ask(move || drop(book(kind))));
+            self.early = Some(early);
+        }
         let now = scene.seconds + (part as f64 - 1.0) * scene.dt as f64;
         let from = eye.place.position;
         if now < self.time - 0.1 {
@@ -420,7 +426,14 @@ fn explosion(at: Vec3, reach: f32, wind: Vec3) -> [EmitterDesc; 3] {
     [smoke, fire, sparks]
 }
 
+/// Each takes long enough to hold up a picture, so all views share them, and `PaintAir::early` begins with them.
+static BOOKS: [OnceLock<Arc<Seen>>; FlipbookKind::ALL.len()] = [const { OnceLock::new() }; FlipbookKind::ALL.len()];
+
 fn book(kind: FlipbookKind) -> Arc<Seen> {
+    BOOKS[kind.index()].get_or_init(|| make_book(kind)).clone()
+}
+
+fn make_book(kind: FlipbookKind) -> Arc<Seen> {
     let made = generate_flipbook(kind, CELL);
     let pixels = made.pixels.chunks_exact(4).map(|p| {
         let [r, g, b, a] = [p[0], p[1], p[2], p[3]].map(|v| v as f32 / 255.0);

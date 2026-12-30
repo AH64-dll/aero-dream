@@ -3,7 +3,9 @@
 //! The order in which pieces run changes from run to run, so a piece must write only its own part of the output.
 //! Then the result is the same with any number of threads.
 mod cut;
+mod early;
 pub use cut::{Cut, Times};
+pub use early::Early;
 
 use std::cell::UnsafeCell;
 use std::ops::Range;

@@ -230,6 +230,7 @@ impl Renderer {
             None => Plain::new(c.gpu)?,
         };
         plain.times.clear();
+        plain.times.push(("models", self.stocking));
         let done = self.draw_plainly(&mut plain, c, targets, kept, scene, eye, part, seconds);
         self.plain = Some(plain);
         done

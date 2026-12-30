@@ -86,7 +86,7 @@ impl Renderer {
         // One is written while the last one is looked at.
         let last = std::mem::take(&mut targets.painted.glow);
         let memory = &mut targets.painted;
-        plain.triangles[1] = plain.timed("shadows", |p| memory.shades.draw(&p.pool, &mut p.work, g.things, g.restless, eye, sun, g.has_new));
+        plain.triangles[1] = plain.timed("shadows", |p| memory.shades.draw(&p.pool, &mut p.work, g.things, g.restless, eye, sun, g.has_new, self.waits));
         plain.timed("sky", |p| p.painter.sky.step(&p.pool, g.sky, sun, g.now, self.waits));
         let view = View { matrix: g.matrix, size };
 
@@ -205,10 +205,10 @@ impl Renderer {
             ..FrameData::default()
         };
         self.frame = c.data(&[frame])?;
-        self.draw_screen(c, targets)?;
-        if let Some(overlay) = self.overlay.as_mut() {
-            overlay.draw(c, &self.book, targets)?;
-        }
+        plain.timed("screen", |_| -> Result<()> {
+            self.draw_screen(c, targets)?;
+            self.overlay.as_mut().map_or(Ok(()), |overlay| overlay.draw(c, &self.book, targets))
+        })?;
         c.barrier(Commands::ALL, Commands::ALL);
         targets.frames += 1;
         targets.last_eye = Some(*eye);

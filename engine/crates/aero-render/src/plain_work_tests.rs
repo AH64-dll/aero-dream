@@ -3,14 +3,14 @@ use crate::data::STILL;
 use crate::plain_mesh::Version;
 
 /// A flat square of two triangles, and a coarser version that is wrong by a tenth of a metre.
-fn square() -> Rc<Lean> {
+fn square() -> Arc<Lean> {
     let pad = |v: [f32; 4]| {
         let mut out = v.to_vec();
         out.resize(crate::wide::LANES, 0.0);
         out
     };
     let version = |error: f32, corners: Vec<u32>| Version { error, vertices: 4, corners, closed: 0 };
-    Rc::new(Lean {
+    Arc::new(Lean {
         at: [pad([-1.0, 1.0, -1.0, 1.0]), pad([-1.0, -1.0, 1.0, 1.0]), pad([0.0; 4])],
         normal: [pad([0.0; 4]), pad([0.0; 4]), pad([1.0; 4])],
         uv: vec![Vec2::ZERO; 4],

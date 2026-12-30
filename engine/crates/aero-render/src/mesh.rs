@@ -7,7 +7,7 @@ use aero_assets::{CookedMaterial, CookedModelData, CookedPart, PictureFile, NONE
 use aero_cluster::{Cluster, Vertex};
 use aero_gpu::{Buffer, Commands, Geometry, Memory, Structure};
 use aero_math::{Vec3, Vec4};
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// Rays need fewer triangles than eyes.
 const MOST_RAY_TRIANGLES: usize = 20_000;
@@ -73,7 +73,7 @@ pub(crate) struct Mesh {
     pub weights: u64,
     pub sphere: Vec4,
     /// What the plain way of drawing needs instead of all that is on the GPU.
-    pub lean: Option<Rc<crate::plain_mesh::Lean>>,
+    pub lean: Option<Arc<crate::plain_mesh::Lean>>,
     /// Mistakes from large to small, and how many of the vertices are needed if none may be larger.
     needs: Vec<(f32, u32)>,
 }
@@ -131,7 +131,7 @@ impl Mesh {
 
 /// One version of a model.
 pub(crate) struct Stock {
-    pub model: Rc<Loaded>,
+    pub model: Arc<Loaded>,
     pub meshes: Vec<Mesh>,
     /// The pictures of each material, as soon as somebody asked.
     pub pictures: Vec<Option<[PictureFile; 4]>>,
@@ -140,18 +140,17 @@ pub(crate) struct Stock {
 
 impl Stock {
     /// For the plain way of drawing: nothing of it goes to the GPU.
-    pub fn lean(model: Rc<Loaded>) -> Stock {
+    pub fn lean(model: Arc<Loaded>) -> Stock {
         let m = &model.cooked;
-        let meshes = m.parts().iter().map(|part| {
-            let lean = Rc::new(crate::plain_mesh::Lean::new(&model, part));
+        let meshes = m.parts().iter().zip(model.leans()).map(|(part, lean)| {
             let sphere = lean.sphere;
-            Mesh { data: MeshData { whole: sphere, unit: 1.0, ..Default::default() }, part: *part, ray_count: 0, structure: None, leaves: None, cut: None, joints: lean.joints.len() as u64, weights: 0, sphere, lean: Some(lean), needs: Vec::new() }
+            Mesh { data: MeshData { whole: sphere, unit: 1.0, ..Default::default() }, part: *part, ray_count: 0, structure: None, leaves: None, cut: None, joints: lean.joints.len() as u64, weights: 0, sphere, lean: Some(lean.clone()), needs: Vec::new() }
         });
         Stock { meshes: meshes.collect(), pictures: vec![None; m.material_count()], buffer: None, model: model.clone() }
     }
 
     /// `has_leaves` says which materials are pictures of leaves, and `is_shared` that they are on the one of forests.
-    pub fn upload(c: &mut Commands, model: Rc<Loaded>, is_shared: bool, has_leaves: impl Fn(&CookedMaterial) -> bool) -> Result<Stock> {
+    pub fn upload(c: &mut Commands, model: Arc<Loaded>, is_shared: bool, has_leaves: impl Fn(&CookedMaterial) -> bool) -> Result<Stock> {
         fn bytes<T>(all: &[T]) -> u64 {
             (all.len() * std::mem::size_of::<T>()) as u64
         }

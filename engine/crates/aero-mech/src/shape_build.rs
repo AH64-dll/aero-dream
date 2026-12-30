@@ -2,20 +2,21 @@
 
 use crate::schema_map::norm_vec3_words;
 use crate::{MeshData, Mechanics, ShapeKey};
-use aero_math::{Quat, Vec3};
+use aero_math::{Aabb, Quat, Vec3};
 use aero_physics::{trimesh::TriMesh, CompoundChild, ConvexHull, PhysicsError, Shape, ShapeId};
 use aero_world::{Text, World};
 
-impl Mechanics {
-    pub(crate) fn get_or_build_shape(
-        &mut self,
-        world: &World,
-        shape_kind: u32,
-        model_text: u32,
-        is_dynamic: bool,
-        half: Vec3,
-        scale: Vec3,
-    ) -> ShapeId {
+/// All that decides the shape of a body, besides the model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Fit {
+    pub kind: u32,
+    pub is_dynamic: bool,
+    half: [u32; 3],
+    scale: [u32; 3],
+}
+
+impl Fit {
+    pub fn new(kind: u32, is_dynamic: bool, half: Vec3, scale: Vec3) -> Fit {
         let sx = if scale.x.is_finite() { scale.x.abs().clamp(1e-4, 1.0e4) } else { 1.0 };
         let sy = if scale.y.is_finite() { scale.y.abs().clamp(1e-4, 1.0e4) } else { 1.0 };
         let sz = if scale.z.is_finite() { scale.z.abs().clamp(1e-4, 1.0e4) } else { 1.0 };
@@ -25,23 +26,31 @@ impl Mechanics {
             if half.y.is_finite() { half.y.clamp(0.0, 1.0e4) } else { 0.0 },
             if half.z.is_finite() { half.z.clamp(0.0, 1.0e4) } else { 0.0 },
         );
-        let key = ShapeKey {
-            shape_kind,
-            model_text,
-            is_dynamic,
-            half_bits: norm_vec3_words(half),
-            scale_bits: norm_vec3_words(sc),
-        };
-        if let Some(&sid) = self.shape_cache.get(&key) {
-            return sid;
+        // Only shapes that follow the model's triangles can be the wrong way round.
+        let follows = kind >= 5 || kind == 0 && half.min_element() <= 0.0;
+        let way = |v: f32| if follows && v < 0.0 { -1.0 } else { 1.0 };
+        let sc = sc * Vec3::new(way(scale.x), way(scale.y), way(scale.z));
+        Fit { kind, is_dynamic, half: norm_vec3_words(half), scale: norm_vec3_words(sc) }
+    }
+
+    /// Whether the model has a say in it.
+    pub fn needs_model(&self) -> bool {
+        self.kind >= 5 || self.kind == 0 && self.half.contains(&0)
+    }
+
+    /// This takes long for large models, so whoever knows early what will be needed can call it on another thread.
+    pub fn make(&self, mesh_opt: Option<MeshData>) -> Shape {
+        let of = |words: [u32; 3]| Vec3::new(f32::from_bits(words[0]), f32::from_bits(words[1]), f32::from_bits(words[2]));
+        let (half, sc, is_dynamic) = (of(self.half), of(self.scale), self.is_dynamic);
+        if sc.min_element() < 0.0 {
+            let same = Fit { scale: norm_vec3_words(sc.abs()), ..*self };
+            let Some(mesh) = mesh_opt else { return same.make(None) };
+            let (vertices, indices, bounds) = mirrored(&mesh, sc);
+            return same.make(Some(MeshData { bounds, vertices: &vertices, indices: &indices }));
         }
-        let name = if model_text != 0 { world.texts.get(Text(model_text)) } else { "" };
+        let (sx, sy, sz) = (sc.x, sc.y, sc.z);
         let unit_half = Vec3::splat(0.5) * sc;
-        let mesh_opt = self
-            .meshes
-            .as_mut()
-            .and_then(|src| if name.is_empty() { None } else { src.mesh(name) });
-        let shape = match shape_kind {
+        match self.kind {
             // Someone who writes sizes down wants them.
             0 if half.x > 0.0 && half.y > 0.0 && half.z > 0.0 => {
                 Shape::cuboid(half.max(Vec3::splat(0.01))).unwrap_or(Shape::Box { half: unit_half })
@@ -111,11 +120,64 @@ impl Mechanics {
                 }
             }
             _ => Shape::Box { half: unit_half },
+        }
+    }
+}
+
+impl Mechanics {
+    /// Models whose files have changed: whatever has a body of one gets a new one in the next tick.
+    pub fn forget_models(&mut self, world: &World, changed: &dyn Fn(&str) -> bool) {
+        let mut texts: Vec<u32> = self.shape_cache.keys().map(|k| k.model_text).filter(|t| *t != 0).collect();
+        texts.dedup();
+        texts.retain(|t| changed(world.texts.get(Text(*t))));
+        if texts.is_empty() {
+            return;
+        }
+        self.shape_cache.retain(|k, _| !texts.contains(&k.model_text));
+        for slot in self.body_slots.iter_mut().filter(|s| s.active && texts.contains(&s.last_model_text)) {
+            slot.last_model_text = u32::MAX;
+        }
+        self.has_synced = false;
+    }
+
+    pub(crate) fn get_or_build_shape(
+        &mut self,
+        world: &World,
+        shape_kind: u32,
+        model_text: u32,
+        is_dynamic: bool,
+        half: Vec3,
+        scale: Vec3,
+    ) -> ShapeId {
+        let fit = Fit::new(shape_kind, is_dynamic, half, scale);
+        let key = ShapeKey { shape_kind, model_text, is_dynamic, half_bits: fit.half, scale_bits: fit.scale };
+        if let Some(&sid) = self.shape_cache.get(&key) {
+            return sid;
+        }
+        let name = if model_text != 0 { world.texts.get(Text(model_text)) } else { "" };
+        // A box that says how large it is needs no model, which may not even be loaded yet.
+        let source = self.meshes.as_mut().filter(|_| !name.is_empty() && fit.needs_model());
+        let shape = match source {
+            Some(source) => match source.ready(name, &fit) {
+                Some(shape) => shape,
+                None => fit.make(source.mesh(name)),
+            },
+            None => fit.make(None),
         };
         let sid = self.phys.add_shape(shape);
         self.shape_cache.insert(key, sid);
         sid
     }
+}
+
+/// The model on the other side of each mirror that a scale below zero stands for, with its faces still outside.
+fn mirrored(mesh: &MeshData, scale: Vec3) -> (Vec<Vec3>, Vec<[u32; 3]>, Aabb) {
+    let way = |v: f32| if v < 0.0 { -1.0 } else { 1.0 };
+    let ways = Vec3::new(way(scale.x), way(scale.y), way(scale.z));
+    let is_turned = ways.x * ways.y * ways.z < 0.0;
+    let indices = mesh.indices.iter().map(|t| if is_turned { [t[0], t[2], t[1]] } else { *t }).collect();
+    let (a, b) = (mesh.bounds.min * ways, mesh.bounds.max * ways);
+    (mesh.vertices.iter().map(|v| *v * ways).collect(), indices, Aabb { min: a.min(b), max: a.max(b) })
 }
 
 /// A box around `middle`. Many models stand on their origin instead of having it inside.
@@ -214,7 +276,6 @@ fn box_at(half: Vec3, middle: Vec3, is_dynamic: bool) -> Result<Shape, PhysicsEr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aero_math::Aabb;
 
     /// A wedge can be walked up and a box stays the quick box.
     #[test]
@@ -232,5 +293,21 @@ mod tests {
         assert!(matches!(fit(&wedge, false), Shape::TriMesh(_)));
         let Shape::ConvexHull(hull) = fit(&wedge, true) else { panic!("no hull") };
         assert!((hull.mass_props(1.0).mass - 4.0).abs() < 0.05);
+    }
+
+    /// A slope that goes up to the right goes up to the left in a mirror, and still pushes away from its inside.
+    #[test]
+    fn a_mirrored_model_has_a_mirrored_body() {
+        let vertices = [Vec3::new(-1.0, 0.0, -1.0), Vec3::new(-1.0, 0.0, 1.0), Vec3::new(1.0, 1.0, 1.0), Vec3::new(1.0, 1.0, -1.0)];
+        let indices = [[0, 1, 2], [0, 2, 3]];
+        let mesh = MeshData { bounds: Aabb::of(&vertices), vertices: &vertices, indices: &indices };
+        let up = |scale: Vec3| {
+            let Shape::TriMesh(m) = Fit::new(6, false, Vec3::ZERO, scale).make(Some(mesh)) else { panic!("no mesh") };
+            m.meta[0].normal
+        };
+        let (plain, turned) = (up(Vec3::ONE), up(Vec3::new(-1.0, 1.0, 1.0)));
+        assert!(plain.x < -0.1 && plain.y > 0.5, "{plain:?}");
+        assert!((turned - Vec3::new(-plain.x, plain.y, plain.z)).length() < 1e-5, "{turned:?}");
+        assert_eq!(Fit::new(1, false, Vec3::ZERO, Vec3::new(-1.0, 1.0, 1.0)), Fit::new(1, false, Vec3::ZERO, Vec3::ONE));
     }
 }

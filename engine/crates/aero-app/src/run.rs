@@ -96,7 +96,8 @@ impl Running {
         let mut game = Game::new(kept, Pool::new((cores / 2).clamp(1, 8)))?;
         let library = aero_render::Library::open(&setup.folder);
         let floor = Floor::default();
-        game.add_system(Box::new(aero_groups::Groups::new(&setup.folder)));
+        let coming = aero_groups::Coming::default();
+        game.add_system(Box::new(aero_groups::Groups::new(&setup.folder).telling(coming.clone())));
         let film_queue: crate::scenes::FilmQueue = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         game.add_system(Box::new(crate::scenes::Scenes::new(setup.folder.clone(), film_queue.clone())));
         game.add_system(Box::<crate::tween::Tweens>::default());
@@ -109,7 +110,7 @@ impl Running {
         let hits = aero_game::Hits::default();
         let impacts = interface::SharedImpacts::default();
         let figures = crate::physics::Figures::default();
-        game.add_system(Box::new(Physics::new(library.clone(), floor.clone(), hits.clone(), impacts.clone()).with_figures(figures.clone())));
+        game.add_system(Box::new(Physics::new(library.clone(), floor.clone(), hits.clone(), impacts.clone()).with_figures(figures.clone()).hearing(coming)));
         game.add_system(Box::new(crate::marks::Marks { library: library.clone() }));
         game.add_system(Box::new(crate::trails::Trails { library: library.clone() }));
         game.add_system(Box::<Physics2D>::default());
@@ -273,7 +274,9 @@ impl Running {
                 }
                 self.game.pictures = self.show.costs() + &turns.words();
                 if let Some(bench) = &mut self.benchmark {
-                    if bench.frame(&self.show, self.game.world.tick as u64, &self.folder)? {break;}
+                    let ticks = self.game.take_costs().into_iter().map(|c| (format!("tick:{}", c.0), c.1));
+                    let busy: Vec<(String, f32)> = turns.busy().iter().map(|p| (format!("turn:{}", p.0), p.1)).chain(ticks).collect();
+                    if bench.frame(&self.show, self.game.world.tick as u64, &self.folder, &busy)? {break;}
                 }
             } else if self.game.pace == Pace::Step && ticks.is_empty() {
                 std::thread::sleep(Duration::from_millis(3));

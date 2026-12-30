@@ -234,3 +234,25 @@ fn damaged_memory_is_refused() {
         }
     }
 }
+
+#[test]
+fn files_that_will_be_needed_are_read_long_before() {
+    let mut s = Small::new("soon");
+    let coming = crate::Coming::default();
+    s.groups = Groups::new(&s.folder).telling(coming.clone());
+    s.file("yard.aero", "add wall place position=1,0,0 scale=2 model shape=wall.glb body kind=0 shape=6\nadd gate group file=gate.aero");
+    s.say("add player place controls; add yard place position=90,0,0 group file=yard.aero near=20; add far place position=900,0,0 group file=gate.aero near=20");
+    let before = s.world.count();
+    let began = std::time::Instant::now();
+    while coming.borrow().is_empty() {
+        s.step(1);
+        assert!(began.elapsed().as_secs() < 20, "nobody reads it");
+    }
+    // Only what is near enough, with what is in it, and the world knows nothing of it.
+    let names: Vec<String> = coming.borrow().iter().map(|c| c.model.clone()).collect();
+    assert_eq!(names, ["wall.glb", "box", "sphere"]);
+    assert_eq!(coming.borrow()[0].body.map(|b| (b.0.shape, b.1)), Some((6, Vec3::splat(2.0))));
+    assert_eq!(s.world.count(), before);
+    s.step(20);
+    assert_eq!(coming.borrow().len(), 3, "once is enough");
+}
