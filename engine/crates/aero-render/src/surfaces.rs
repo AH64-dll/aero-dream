@@ -6,12 +6,12 @@ use crate::paint_light::each_of;
 use crate::wide::Wide;
 use aero_jobs::Pool;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 /// Numbers go from 1 to one less.
 pub(crate) const SHEETS: usize = 32;
-/// The files' dates are looked at each so many pictures.
-const LOOKS: u32 = 40;
+/// The files' dates are looked at no more often than this. Pictures don't count: an open game may take one a minute.
+const LOOKS: Duration = Duration::from_millis(400);
 /// Sheets are no larger than this, or a computer would spend its time on fetching them.
 const MOST: usize = 1024;
 
@@ -22,7 +22,6 @@ pub(crate) struct Level {
 }
 
 pub(crate) struct Surface {
-    pub name: String,
     /// Rounds for one metre.
     pub over: f32,
     /// How strong the bumps are, and how much smoother it is where it is low.
@@ -51,7 +50,7 @@ fn light_of(v: u8) -> f32 {
 
 impl Surface {
     /// `pixels` are four bytes each.
-    pub fn new(name: &str, metres: f32, side: usize, pixels: &[u8]) -> Surface {
+    pub fn new(metres: f32, side: usize, pixels: &[u8]) -> Surface {
         let whole = pixels.chunks_exact(4).map(|p| u32::from_le_bytes([p[0], p[1], p[2], p[3]])).collect();
         let mut levels = vec![Level { side, pixels: whole }];
         while let Some(Level { side, pixels }) = levels.last().filter(|l| l.side > 1) {
@@ -65,7 +64,7 @@ impl Surface {
             let pixels = (0..half * half).map(mean).collect();
             levels.push(Level { side: half, pixels });
         }
-        Surface { name: name.into(), over: 1.0 / metres.max(1e-3), bump: 0.0, shine: 0.0, levels, heights: None }
+        Surface { over: 1.0 / metres.max(1e-3), bump: 0.0, shine: 0.0, levels, heights: None }
     }
 
     /// Which sizes to look at. On the ground far away a pixel shows a long narrow piece: two looks along it keep it sharp.
@@ -81,8 +80,11 @@ impl Surface {
         let wide = if is_long { narrow.max(long * 0.4) } else { long };
         let size = (wide * side).clamp(1.0, side).log2();
         let level = (size as usize).min(self.levels.len() - 1);
+        // Near a whole number one size is enough, which nobody sees.
+        let part = ((size - level as f32) * 1.4 - 0.2).clamp(0.0, 1.0);
+        let (level, part) = if part >= 1.0 { ((level + 1).min(self.levels.len() - 1), 0.0) } else { (level, part) };
         let beside = (is_long && long * side > 1.0).then(|| if across > down { [ux * 0.25, vx * 0.25] } else { [uy * 0.25, vy * 0.25] });
-        Look { level, part: size - level as f32, beside }
+        Look { level, part, beside }
     }
 
     /// What to multiply eight colours with, by their places in rounds.
@@ -106,7 +108,7 @@ impl Surface {
     fn between<W: Wide>(&self, u: W, v: W, look: &Look) -> [W; 3] {
         let fine = self.levels[look.level].at(u, v);
         match self.levels.get(look.level + 1) {
-            Some(coarse) if look.part > 0.05 => {
+            Some(coarse) if look.part > 0.0 => {
                 let (coarse, part) = (coarse.at(u, v), W::all(look.part));
                 each_of!(i => fine[i].mix(coarse[i], part))
             }
@@ -145,7 +147,7 @@ pub(crate) struct Surfaces {
     pub changes: u32,
     folder: Option<PathBuf>,
     seen: Vec<(PathBuf, Option<SystemTime>)>,
-    waits: u32,
+    looked: Option<Instant>,
 }
 
 fn date(path: &Path) -> Option<SystemTime> {
@@ -184,7 +186,7 @@ fn read(folder: &Path, line: &Line) -> std::result::Result<Surface, String> {
     if image.width != image.height || !side.is_power_of_two() || side > MOST {
         return Err(format!("{} is {} by {}, and should be square: 64, 128, 256, 512 or 1024", path.display(), image.width, image.height));
     }
-    let mut out = Surface::new(&line.name, line.metres, side, &image.pixels);
+    let mut out = Surface::new(line.metres, side, &image.pixels);
     (out.bump, out.shine) = (line.bump, line.shine);
     let path = folder.join(format!("{}-h.png", line.name));
     if path.is_file() {
@@ -199,13 +201,12 @@ fn read(folder: &Path, line: &Line) -> std::result::Result<Surface, String> {
 
 impl Surfaces {
     /// Reads them when the game begins and when somebody has saved one. Gives what is wrong with them.
-    pub fn follow(&mut self, game: Option<PathBuf>, pool: &Pool) -> Vec<String> {
+    pub fn follow(&mut self, game: Option<PathBuf>) -> Vec<String> {
         let folder = game.map(|g| g.join("surfaces"));
-        if folder == self.folder && self.waits > 0 {
-            self.waits -= 1;
+        if folder == self.folder && self.looked.is_some_and(|t| t.elapsed() < LOOKS) {
             return Vec::new();
         }
-        self.waits = LOOKS;
+        self.looked = Some(Instant::now());
         if folder == self.folder && self.seen.iter().all(|(path, old)| date(path) == *old) {
             return Vec::new();
         }
@@ -229,6 +230,8 @@ impl Surfaces {
             self.seen.extend(lines.iter().map(|l| folder.join(format!("{}{end}.png", l.name))).map(|path| (path.clone(), date(&path))));
         }
         let mut made: Vec<_> = lines.iter().map(|l| (l, None)).collect();
+        // There are none most of the time, and then once.
+        let pool = Pool::for_this_machine();
         pool.slices(&mut made, 1, |_, some| some.iter_mut().for_each(|(line, out)| *out = Some(read(folder, line))));
         self.all.resize_with(SHEETS, || None);
         for (line, made) in made {
@@ -260,7 +263,7 @@ mod tests {
 
     fn checks(side: usize) -> Surface {
         let pixels: Vec<u8> = (0..side * side).flat_map(|i| if (i % side / 4 + i / side / 4) % 2 == 0 { [128, 128, 128, 255] } else { [255, 0, 64, 255] }).collect();
-        Surface::new("checks", 2.0, side, &pixels)
+        Surface::new(2.0, side, &pixels)
     }
 
     #[test]
@@ -285,6 +288,28 @@ mod tests {
         // Ground at a low angle: two looks at a finer size than for something round.
         let (round, long) = (s.look([[0.25, 0.0], [0.0, 0.25]]), s.look([[0.06, 0.0], [0.0, 0.25]]));
         assert!(long.level < round.level && long.beside.is_some() && round.beside.is_none());
+    }
+
+    #[test]
+    fn a_sheet_that_was_saved_again_is_read_again() {
+        let game = std::env::temp_dir().join(format!("aero-surfaces-{}", std::process::id()));
+        std::fs::create_dir_all(game.join("surfaces")).unwrap();
+        let mut all = Surfaces::default();
+        assert!(all.follow(Some(game.clone())).is_empty() && all.some().is_none(), "a game without any");
+        let list = game.join("surfaces/surfaces.txt");
+        std::fs::write(&list, "# the first\n4 gone 2 0 0\n").unwrap();
+        all.looked = None;
+        let troubles = all.follow(Some(game.clone()));
+        assert!(troubles.len() == 1 && troubles[0].contains("gone.png") && all.some().is_some(), "{troubles:?}");
+        let before = all.changes;
+        assert!(all.follow(Some(game.clone())).is_empty() && all.changes == before, "not at once again");
+        all.looked = None;
+        assert!(all.follow(Some(game.clone())).is_empty() && all.changes == before, "nothing is new");
+        std::fs::remove_file(&list).unwrap();
+        all.looked = None;
+        all.follow(Some(game.clone()));
+        assert!(all.some().is_none() && all.changes > before);
+        std::fs::remove_dir_all(game).unwrap();
     }
 
     #[test]

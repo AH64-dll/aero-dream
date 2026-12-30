@@ -6,10 +6,8 @@ layout(location = 2) out vec4 color;
 layout(location = 3) out vec3 lamps;
 layout(location = 4) out vec3 in_shade;
 layout(location = 5) out vec3 in_still;
-#ifdef PICTURED
 layout(location = 6) out vec2 uv;
 layout(location = 7) flat out uint image;
-#endif
 
 void main() {
     Corner c = push.corners.at[gl_VertexIndex];
@@ -25,8 +23,6 @@ void main() {
     vec4 off = vec4(c.at + n * l.shade_off, 1);
     in_shade = vec3(dot(l.shade_x, off), dot(l.shade_y, off), dot(l.shade_z, off));
     in_still = vec3(dot(l.still_x, off), dot(l.still_y, off), dot(l.still_z, off));
-#ifdef PICTURED
     uv = c.uv;
     image = c.image;
-#endif
 }

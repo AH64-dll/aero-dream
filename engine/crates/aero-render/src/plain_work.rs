@@ -4,6 +4,8 @@ use crate::camera::Sight;
 use crate::data::{Instance, LightData, MaterialData, Rows, HOLES, RAW, THIN};
 use crate::plain_mesh::Lean;
 use crate::plain_turn::{Turned, View};
+use crate::surfaces::number_of;
+use crate::surfaces_card::SheetData;
 use crate::Result;
 use aero_gpu::{Commands, Slice};
 use aero_jobs::Pool;
@@ -116,6 +118,8 @@ pub(crate) struct Things<'a> {
     pub leans: &'a [Shape],
     pub materials: &'a [MaterialData],
     pub lights: &'a [LightData],
+    /// The game's surfaces on a card. The painter has its own.
+    pub sheets: &'a [SheetData],
 }
 
 /// The vertices of a mesh: those of the model, or some that were bent for this picture.
@@ -365,6 +369,9 @@ fn draw_one(turned: &mut Turned, things: &Things, item: &Item, view: &View, to: 
             }
             lit[3] = smooth;
             let uv = shape.lean.uv[i];
+            // What has no picture may have one of the game's surfaces.
+            let sheet = tones.get(i).filter(|_| look.kind == Kind::Solid && !item.is_raw).and_then(|t| things.sheets.get(number_of(t[3]) as usize)).filter(|s| s.image != 0);
+            let (image, repeat) = sheet.map_or((look.image, look.repeat), |s| (s.image, Vec2::splat(s.over)));
             *out = Corner {
                 clip: [turned.clip[0][i], turned.clip[1][i], turned.clip[2][i], turned.clip[3][i]],
                 at,
@@ -372,9 +379,9 @@ fn draw_one(turned: &mut Turned, things: &Things, item: &Item, view: &View, to: 
                 glow,
                 tone: [tone[0], tone[1], tone[2], plain[3]],
                 lamp: lit,
-                uv: Vec2::new(uv.x * look.repeat.x, uv.y * look.repeat.y),
+                uv: Vec2::new(uv.x * repeat.x, uv.y * repeat.y),
                 owner: item.instance + 1,
-                image: look.image,
+                image,
             };
         }
         let size = std::mem::size_of::<Corner>();

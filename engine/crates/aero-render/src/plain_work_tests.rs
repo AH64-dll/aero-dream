@@ -41,7 +41,7 @@ fn stuff() -> Vec<MaterialData> {
 fn seen(instances: &[Instance], lights: &[LightData]) -> Vec<(u32, u32, Kind, u8)> {
     let (leans, materials) = ([Shape::still(&square())], stuff());
     let mut work = Work::default();
-    let items = work.seen_items(&Things { instances, leans: &leans, materials: &materials, lights }, &sight());
+    let items = work.seen_items(&Things { instances, leans: &leans, materials: &materials, lights, sheets: &[] }, &sight());
     items.iter().map(|i| (i.instance, i.version, i.look.kind, i.lamp_count)).collect()
 }
 
@@ -89,7 +89,7 @@ fn lamps_count_where_they_reach() {
 fn shadows_leave_out_glass_and_what_is_smaller_than_a_texel() {
     let (leans, materials) = ([Shape::still(&square())], stuff());
     let all = [at(Vec3::ZERO, 0), at(Vec3::X, 2), at(Vec3::Y, 1), at(Vec3::Z, 0)];
-    let things = Things { instances: &all, leans: &leans, materials: &materials, lights: &[] };
+    let things = Things { instances: &all, leans: &leans, materials: &materials, lights: &[], sheets: &[] };
     let mut work = Work::default();
     let first = &all[0] as *const Instance;
     let mut listed = |texel: f32| work.dark_items(&things, &[], texel, &|i| !std::ptr::eq(i, first)).iter().map(|i| i.instance).collect::<Vec<_>>();

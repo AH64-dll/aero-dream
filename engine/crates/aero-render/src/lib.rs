@@ -64,6 +64,7 @@ mod skies;
 mod sights;
 mod soft;
 mod surfaces;
+mod surfaces_card;
 mod targets;
 mod textures;
 mod things;

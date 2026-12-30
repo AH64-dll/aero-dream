@@ -234,6 +234,8 @@ pub struct FrameData {
     pub high: Vec4,
     /// How far the wind has moved them, and which ones they are.
     pub high_drift: Vec2,
+    /// The game's surfaces, or 0. See surfaces_card.rs.
+    pub sheets: u64,
 }
 
 /// Images that rays filled, by their numbers.

@@ -250,7 +250,15 @@ layout(buffer_reference, scalar) readonly buffer Frame {
     uint64_t told;          // and where that is written to, or 0
     vec4 high;              // clouds of ice: how much, how torn, and the way that their threads run
     vec2 high_drift;        // how far the wind has moved them, and which ones they are
+    uint64_t sheets;        // the game's surfaces, or 0
 };
+
+// One of the game's surfaces. Matches surfaces_card.rs. The image is multiplied onto the root of the colour, 128 is once.
+struct Sheet { uint image; uint lean; float over; float shine; };
+layout(buffer_reference, scalar) readonly buffer Sheets { Sheet at[32]; };
+vec4 on_sheet(uint image, vec2 uv, vec2 uv_x, vec2 uv_y) {
+    return textureGrad(sampler2D(textures[nonuniformEXT(image)], samplers[SMOOTH_REPEAT]), uv, uv_x, uv_y);
+}
 
 // All about one pixel. Matches told.rs.
 layout(buffer_reference, scalar) writeonly buffer Told { vec4 at[]; };

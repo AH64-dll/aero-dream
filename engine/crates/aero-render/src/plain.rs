@@ -259,7 +259,12 @@ impl Renderer {
         let sight = Sight { eye: eye.place.position, detail: eye.detail(size), is_flat, near: eye.camera.near, planes, texel: None };
         plain.timed("lively", |_| self.add_lively(c, kept, scene, part, &sight, Vec3::ZERO))?;
         self.drawn.clone_from(&kept.owners);
-        self.troubles.extend(self.surfaces.follow(self.library.folder(), &plain.pool));
+        let sheets = if self.paints {
+            self.troubles.extend(self.surfaces.follow(self.library.folder()));
+            Vec::new()
+        } else {
+            self.sheets_on_card(c, scene)?
+        };
         if self.paints {
             self.pictures.load(self.waits);
             self.troubles.append(&mut self.pictures.troubles);
@@ -282,7 +287,7 @@ impl Renderer {
 
         let has_new = kept.has_new_still();
         let (instances, restless, materials, leans) = kept.plain();
-        let things = Things { instances, leans, materials, lights: &lights };
+        let things = Things { instances, leans, materials, lights: &lights, sheets: &sheets };
         if self.paints {
             let given = Given { things: &things, restless, has_new, sight: &sight, matrix, sun: &sun, sky: &sky, around: &around, now, seconds };
             return self.paint_picture(plain, c, targets, scene, eye, part, &given);

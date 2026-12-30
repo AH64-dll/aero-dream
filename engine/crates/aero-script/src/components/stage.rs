@@ -33,7 +33,7 @@ component! {
         corners: u32 = 1, 0.0..=1.0;
         /// 1 lets fast things smear, as much as `look.motion_blur` says.
         blur: u32 = 1, 0.0..=1.0;
-        /// 0 leaves out the game's surfaces (see `find surfaces`), with any level.
+        /// 0 leaves out the game's surfaces, the sheets in `surfaces/` that faces take by number, with any level.
         surfaces: u32 = 1, 0.0..=1.0;
         /// How much of the grass there is, with any level.
         grass: f32 = 1.0, 0.0..=1.0;

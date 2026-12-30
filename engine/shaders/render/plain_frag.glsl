@@ -7,10 +7,8 @@ layout(location = 2) in vec4 color;
 layout(location = 3) in vec3 lamps;
 layout(location = 4) in vec3 in_shade;
 layout(location = 5) in vec3 in_still;
-#ifdef PICTURED
 layout(location = 6) in vec2 uv;
 layout(location = 7) flat in uint image;
-#endif
 layout(location = 0) out vec4 seen;
 
 float shadow(uint map, vec3 at) {
@@ -29,6 +27,12 @@ void main() {
 #else
         if (p.a < 0.5) discard;
 #endif
+    }
+#else
+    if (image != 0u) {
+        // One of the game's surfaces.
+        vec3 much = texture(sampler2D(textures[nonuniformEXT(image)], samplers[SMOOTH_REPEAT]), uv).rgb * (255.0 / 128.0);
+        tone.rgb *= much * much;
     }
 #endif
     vec3 n = normalize(normal_smooth.xyz), to_eye = l.eye - place_glow.xyz;
