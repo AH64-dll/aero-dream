@@ -46,7 +46,8 @@ pub(crate) fn of_flats(all: &[Flat], mut image: impl FnMut(&Flat) -> Option<u32>
             let n = (eye.place.position - middle).normalize();
             let at = middle.to_array().map(crate::wide::Plain8::all);
             use crate::wide::Wide;
-            let open = lights.still.open(at).less(lights.moving.open(at)).array()[0];
+            let (any, one) = ([Wide::all(0.0); 3], Wide::all(1.0));
+            let open = lights.still.open(at, any, one).less(lights.moving.open(at, any, one)).array()[0];
             let v = Vec3::from_array;
             let sum = v(lights.up) * 0.35 + v(lights.side) * 0.55 + v(lights.down) * 0.1 + v(lights.sun_color) * (open * 0.6);
             color = color * (sum + lamps.iter().fold(Vec3::ZERO, |sum, l| sum + lamp(l, middle, n))) * glow;

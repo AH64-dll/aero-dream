@@ -17,6 +17,12 @@ interface on top.
 | Edges are smoothed from where the triangles' borders really go through a pixel | `paint_smooth.rs` |
 | Marks lie on what is below them, from a sheet of baked kinds | `paint_marks.rs` |
 
+**Shadows** (`Map::open` in `paint_light.rs`): nine texels with weights, so borders are soft without steps, and each is compared
+with the depth that the surface has there by its normal, so that little distance is needed and shadows stay at feet. The map of
+still things has 5 cm a texel (1280 on 64 m), the other 3.5 cm (1024 on 36 m). For blocks of 8x8 texels the least and the most
+depth is known, told against level ground, so that places all in the sun or all in the dark need one look (`Ends`).
+Lamps light the side of a sheet that one sees, also when its normals point away (`glare`). On a card level 5 has neither yet.
+
 `look.line`, `look.bands`, glow, fog, warmth, contrast and exposure mean the same as on a card.
 
 ## What it costs

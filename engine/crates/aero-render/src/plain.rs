@@ -310,7 +310,7 @@ impl Renderer {
             sun: sun.way,
             open: around.open,
             sun_color: sun.color * (rises / std::f32::consts::PI),
-            shade_off: squares.still.texel * 1.1,
+            shade_off: squares.still.texel * 1.4,
             up: around.up,
             fog: if is_flat { 0.0 } else { fog },
             side: around.side,

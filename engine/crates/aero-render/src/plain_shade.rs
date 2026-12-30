@@ -12,10 +12,12 @@ use aero_jobs::Pool;
 use aero_math::{Frustum, Mat4, Quat, Vec3, Vec4};
 
 /// Texels along a side of each map, and the metres that it covers.
-pub(crate) const STILL_SIDE: u32 = 1024;
+pub(crate) const STILL_SIDE: u32 = 1280;
 pub(crate) const STILL_WIDE: f32 = 64.0;
-pub(crate) const MOVING_SIDE: u32 = 768;
-pub(crate) const MOVING_WIDE: f32 = 40.0;
+pub(crate) const MOVING_SIDE: u32 = 1024;
+pub(crate) const MOVING_WIDE: f32 = 36.0;
+/// Metres from the first depth of a map to its last.
+pub(crate) const DEEP: f32 = 600.0;
 /// How far the middle may be from where it should be, as a part of the width.
 pub(crate) const SLACK: f32 = 0.09;
 
@@ -37,7 +39,7 @@ impl Square {
         local.x = (local.x / texel).round() * texel;
         local.y = (local.y / texel).round() * texel;
         local.z = (local.z / 16.0).round() * 16.0;
-        let matrix = Mat4::orthographic(wide * 0.5, wide * 0.5, -300.0, 300.0) * Mat4::view(rotation * local, rotation);
+        let matrix = Mat4::orthographic(wide * 0.5, wide * 0.5, -DEEP * 0.5, DEEP * 0.5) * Mat4::view(rotation * local, rotation);
         Square { matrix, texel, middle }
     }
 
@@ -45,7 +47,7 @@ impl Square {
     pub fn to_map(&self) -> Rows {
         let m = self.matrix.transpose();
         let half = Vec4::new(0.0, 0.0, 0.0, 0.5);
-        [m.x * 0.5 + half, m.y * 0.5 + half, m.z + Vec4::new(0.0, 0.0, 0.0, self.texel * 0.6 / 600.0)]
+        [m.x * 0.5 + half, m.y * 0.5 + half, m.z + Vec4::new(0.0, 0.0, 0.0, self.texel * 0.6 / DEEP)]
     }
 }
 

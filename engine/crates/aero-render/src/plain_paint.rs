@@ -99,7 +99,7 @@ impl Renderer {
             sun: sun.way.to_array(),
             open: g.around.open,
             sun_color: (sun.color * (rises / std::f32::consts::PI)).to_array(),
-            shade_off: memory.shades.texel() * 1.1,
+            shade_off: memory.shades.texel() * 0.8,
             up: g.around.up.to_array(),
             side: g.around.side.to_array(),
             down: g.around.down.to_array(),

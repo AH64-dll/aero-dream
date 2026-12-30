@@ -351,7 +351,8 @@ impl PaintAir {
     /// The light that smoke at a place sends on.
     fn light(&self, lights: &Lights, at: Vec3) -> Vec3 {
         let at = at.to_array().map(Plain8::all);
-        let open = lights.still.open(at).less(lights.moving.open(at)).array()[0];
+        let (any, one) = ([Plain8::all(0.0); 3], Plain8::all(1.0));
+        let open = lights.still.open(at, any, one).less(lights.moving.open(at, any, one)).array()[0];
         let v = Vec3::from_array;
         v(lights.up) * 0.55 + v(lights.side) * 0.35 + v(lights.down) * 0.1 + v(lights.sun_color) * (open * 0.6)
     }

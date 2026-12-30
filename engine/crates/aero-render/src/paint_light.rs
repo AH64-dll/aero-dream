@@ -1,6 +1,11 @@
 //! What a surface looks like, eight pixels at a time, in the same words as plain_frag.glsl.
 use crate::wide::{Wide, LANES};
 
+/// Texels along a side of the blocks of which a map knows the least and the most depth.
+pub(crate) const BLOCK: usize = 8;
+/// How steep a surface is at most, seen from the sun, when its neighbours' depth is guessed from its normal.
+const STEEP: f32 = 4.0;
+
 /// A map of what the sun sees, for looking up shadows.
 #[derive(Clone, Copy)]
 pub(crate) struct Map<'a> {
@@ -10,29 +15,77 @@ pub(crate) struct Map<'a> {
     pub stride: usize,
     /// From the world to texels and depth.
     pub rows: [[f32; 4]; 3],
+    /// The least and the most depth in each block and one texel around it, so that most places need only one look. It is
+    /// told as a difference to level ground, whose depth changes by `lean` from texel to texel.
+    pub ends: &'a [[f32; 2]],
+    pub lean: [f32; 2],
+    /// Metres that a texel covers, and as depth.
+    pub texel: f32,
+    pub deep: f32,
 }
 
 impl Map<'_> {
-    /// How much sun reaches each of these places: the mean of the four texels around. Beyond the map all of it does.
+    /// How much sun reaches each of these places: of the nine texels around, near ones count more, so that borders are
+    /// soft without steps. Beyond the map all of it does. `normal` is the surface's, `faces` how much it faces the sun.
     #[inline(always)]
-    pub fn open<W: Wide>(&self, at: [W; 3]) -> W {
+    pub fn open<W: Wide>(&self, at: [W; 3], normal: [W; 3], faces: W) -> W {
         let on = |r: &[f32; 4]| at[0].times_plus(W::all(r[0]), at[1].times_plus(W::all(r[1]), at[2].times_plus(W::all(r[2]), W::all(r[3]))));
         let (u, v, d) = (on(&self.rows[0]), on(&self.rows[1]), on(&self.rows[2]));
-        let (none, most) = (W::all(0.0), W::all((self.side - 2) as f32));
-        let (cu, cv) = (u.more(none).less(most), v.more(none).less(most));
-        let (tx, ty) = (cu.cut(), cv.cut());
-        let (fx, fy) = (cu - W::of_whole(tx), cv - W::of_whole(ty));
-        let spots = W::whole_array(W::whole_add(W::whole_mul(ty, W::whole_all(self.stride as i32)), tx));
-        let mut four = [[0.0; LANES]; 4];
-        for k in 0..LANES {
-            let at = spots[k] as usize;
-            let (above, below) = (&self.depth[at..at + 2], &self.depth[at + self.stride..at + self.stride + 2]);
-            (four[0][k], four[1][k], four[2][k], four[3][k]) = (above[0], above[1], below[0], below[1]);
+        let (none, one, most) = (W::all(0.0), W::all(1.0), W::all(self.side as f32 - 2.0));
+        let inside = W::both(W::both(u.at_least(one), v.at_least(one)), W::both(most.at_least(u), most.at_least(v)));
+        if !W::any(inside) {
+            return one;
         }
-        let is = |t: [f32; LANES]| W::pick(d.at_least(W::from(t)), W::all(1.0), none);
-        let (above, below) = (is(four[0]).mix(is(four[1]), fx), is(four[2]).mix(is(four[3]), fx));
-        let inside = W::both(W::both(u.at_least(none), v.at_least(none)), W::both(most.at_least(u), most.at_least(v)));
-        W::pick(inside, above.mix(below, fy), W::all(1.0))
+        let half = W::all(0.5);
+        // The texel that a place is on. Its middle is where its number is.
+        let (tx, ty) = ((u.more(one).less(most) + half).cut(), (v.more(one).less(most) + half).cut());
+        let (xs, ys) = (W::whole_array(tx), W::whole_array(ty));
+        // How the surface's depth changes from texel to texel, so that it doesn't shade itself.
+        let much = W::all(-self.texel * self.deep) / faces.more(W::all(0.05));
+        let end = W::all(STEEP * self.deep);
+        let slope = |r: &[f32; 4]| (W::dot(normal, three([r[0], r[1], r[2]])) * much).more(-end).less(end);
+        let (su, sv) = (slope(&self.rows[0]), slope(&self.rows[1]));
+        let wide = self.side.div_ceil(BLOCK);
+        let mut ends = [[0.0; LANES]; 2];
+        for k in 0..LANES {
+            [ends[0][k], ends[1][k]] = self.ends[ys[k] as usize / BLOCK * wide + xs[k] as usize / BLOCK];
+        }
+        let (lu, lv) = (W::all(self.lean[0]), W::all(self.lean[1]));
+        let room = ((su - lu).size() + (sv - lv).size()) * W::all(1.5);
+        let above = d - lu * u - lv * v;
+        let (is_open, is_shut) = ((above - room).at_least(W::from(ends[1])), W::from(ends[0]).above(above + room));
+        let is_near = W::pick(is_open, none, W::pick(is_shut, none, one)).above(none);
+        let known = W::pick(inside, W::pick(is_open, one, none), one);
+        let is_asked = W::both(inside, is_near);
+        if !W::any(is_asked) {
+            return known;
+        }
+        let asked = W::pick(is_asked, one, none).array();
+        let (fx, fy) = (u - W::of_whole(tx), v - W::of_whole(ty));
+        let parts = |f: W| {
+            let (a, b) = (half - f, half + f);
+            [half * a * a, W::all(0.75) - f * f, half * b * b]
+        };
+        let (px, py) = (parts(fx), parts(fy));
+        let mut nine = [[0.0; LANES]; 9];
+        for k in (0..LANES).filter(|k| asked[*k] > 0.0) {
+            let first = (ys[k] as usize - 1) * self.stride + xs[k] as usize - 1;
+            for y in 0..3 {
+                let row = &self.depth[first + y * self.stride..first + y * self.stride + 3];
+                (nine[y * 3][k], nine[y * 3 + 1][k], nine[y * 3 + 2][k]) = (row[0], row[1], row[2]);
+            }
+        }
+        let mut sum = none;
+        for y in 0..3 {
+            let along = d + sv * (W::all(y as f32 - 1.0) - fy);
+            let mut row = none;
+            for x in 0..3 {
+                let is = (along + su * (W::all(x as f32 - 1.0) - fx)).at_least(W::from(nine[y * 3 + x]));
+                row = row + W::pick(is, px[x], none);
+            }
+            sum = row.times_plus(py[y], sum);
+        }
+        W::pick(is_asked, sum, known)
     }
 }
 
@@ -164,7 +217,7 @@ impl Lights<'_> {
             // A little away from the surface, or it would put shadows on itself.
             let off = W::all(self.shade_off);
             let at = each_of!(i => n[i].times_plus(off, s.at[i]));
-            open = W::pick(faces.above(none), self.still.open(at).less(self.moving.open(at)), none);
+            open = W::pick(faces.above(none), self.still.open(at, n, faces).less(self.moving.open(at, n, faces)), none);
         }
         let up = n[1].size();
         let is_high = n[1].above(none);
@@ -233,15 +286,17 @@ mod tests {
         // Something covers the left half of the map.
         let side = 16;
         let depth: Vec<f32> = (0..side * side).map(|i| if i % side < 8 { 0.9 } else { 0.0 }).collect();
-        let map = Map { depth: &depth, side, stride: side, rows: [[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 0.5]] };
-        let at = |x: f32| map.open([Plain8::all(x), Plain8::all(0.0), Plain8::all(5.0)]).array()[0];
+        let ends = [[0.0, 0.9]; 4];
+        let map = Map { depth: &depth, side, stride: side, rows: [[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 0.5]], ends: &ends, lean: [0.0; 2], texel: 1.0, deep: 0.01 };
+        let all = Plain8::all;
+        let at = |x: f32| map.open([all(x), all(0.0), all(5.0)], [all(0.0); 3], all(1.0)).array()[0];
         assert_eq!((at(3.0), at(12.0), at(40.0), at(-2.0)), (0.0, 1.0, 1.0, 1.0));
-        assert!((at(7.25) - 0.25).abs() < 1e-5);
+        assert!((at(7.5) - 0.5).abs() < 1e-5 && at(7.0) > 0.05 && at(7.0) < at(7.25) && at(8.0) < 0.95, "from dark to light over three texels");
     }
 
     #[test]
     fn far_things_fade_into_fog_and_more_so_low_down() {
-        let none = Map { depth: &[], side: 0, stride: 0, rows: [[0.0; 4]; 3] };
+        let none = Map { depth: &[], side: 0, stride: 0, rows: [[0.0; 4]; 3], ends: &[], lean: [0.0; 2], texel: 0.0, deep: 0.0 };
         let lights = Lights {
             eye: [0.0, 2.0, 0.0], bands: 0.0, sun: [0.0, 1.0, 0.0], open: 1.0, sun_color: [1.0; 3], shade_off: 0.0, up: [1.0; 3], side: [1.0; 3], down: [1.0; 3],
             fog: 0.01, fog_thins: 0.05, fog_own: [0.5; 3], fog_sun: [0.0; 3], still: none, moving: none,
