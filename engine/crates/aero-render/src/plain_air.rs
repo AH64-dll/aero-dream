@@ -109,7 +109,7 @@ pub(crate) fn around(sun: &Sun, tint: Vec3, much: f32, clouds: f32) -> Around {
     let part = 0.55 * clouds;
     let (top, middle, low) = (white(clear_sky(high, sun, tint), part) * much, white(ring(0.6), part) * much, white(ring(0.12), part) * much);
     let strong = ((sun.way.y + 0.05) / 0.07).clamp(0.0, 1.0);
-    let land = (top + sun.color * (sun.way.y.max(0.0) / PI * strong)) * Vec3::new(0.135, 0.135, 0.12);
+    let land = (top + sun.color * (sun.way.y.max(0.0) / PI * strong)) * Vec3::new(0.21, 0.20, 0.175);
     let up = top * 0.35 + middle * 0.5 + low * 0.15;
     let open = bright(sun.color) * strong * sun.way.y.max(0.1) / PI + bright(up) + 1e-6;
     Around { up, side: middle * 0.25 + low * 0.25 + land * 0.5, down: land, open }
