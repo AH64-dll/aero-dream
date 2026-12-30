@@ -33,7 +33,7 @@ pub(crate) const COMPUTE: [&str; 2] = ["render/plain_clouds.comp", "render/plain
 
 /// Whether the plain way uses this shader or drawing.
 pub(crate) fn needs(name: &str) -> bool {
-    const SHARED: [&str; 10] = ["render/cloud_noise.comp", "render/seen.comp", "render/seen_flat.comp", "render/seen_list.comp", "render/sky.comp", "render/half.comp", "flat in the world", "trails", "flames", "flat on the screen"];
+    const SHARED: [&str; 11] = ["render/cloud_noise.comp", "render/seen.comp", "render/seen_flat.comp", "render/seen_list.comp", "render/sky.comp", "render/half.comp", "flat in the world", "trails", "flames", "pictures on the screen", "words on the screen"];
     COMPUTE.contains(&name) || DRAWINGS.iter().any(|d| d.0 .0 == name) || SHARED.contains(&name)
 }
 

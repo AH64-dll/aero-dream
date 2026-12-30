@@ -273,6 +273,8 @@ impl Renderer {
         if let Some(overlay) = &mut self.overlay {
             overlay.draw_panels(c)?;
         }
+        self.letters.use_game_dir(c, self.library.folder().as_deref())?;
+        self.letters.learn(scene.words.iter().map(|w| w.font.as_str()), &self.library, &mut self.troubles);
         let mut images = Vec::with_capacity(scene.pictures.len());
         for name in &scene.pictures {
             let nothing = Loaded { texture: self.white.texture, size: [1, 1] };

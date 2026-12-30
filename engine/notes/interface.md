@@ -61,3 +61,16 @@ Updated: 2026-12-26 (Round 5).
 - **Half-res draw cost**: `2.216 ms` on 200k heavily overlapping volumetric particles (vs `1.180 ms` in Round 4) due to 6-way + motion-vector sampling; step+sort improved to `0.589 ms`.
 - **World panels**: since 2026-12-28 `panel` is a component. Each is painted into a picture of its own when it looks different, and drawn as a flat thing that leans, hides behind walls and stands in the fog (`aero-ui/src/panels.rs`, `aero-render/src/panels.rs`). `ui panel ENT SCREEN` adds one.
 - **Impact dust scene check**: physics `"hit"` wiring compiled and validated cleanly, though in `fx_demo` the crate dropped behind explosion smoke; a dedicated clean drop shot was skipped to save disk/time.
+
+## 30 December 2026: words and menus without a graphics card
+
+- `aero-render/src/letters.rs` holds the letters of labels for all ways of drawing. `gather` asks for the game's fonts first, so
+  the plain way has them too. `label.font` names a file; its font only stands in for itself.
+- A letter's square is cropped to its ink and three pixels more (`sdf_page.rs`). Lines are shaped once and kept.
+- `screen_word.frag` and `screen_picture.frag` draw what is on the screen. A driver on the processor goes through all branches of a
+  shader for every pixel, so one shader for everything was the waste, more than the empty parts of the squares.
+- In lines of joined letters all outlines are drawn before all insides.
+- `button` knows `focus_bg`, `focus_color`, `focus_border` and `focus_size`, and `radius=0` is square. `screen.chosen` tells scripts
+  where the player is.
+- The left stick counts once for each push (0.6, and again below 0.4), for `key` lines too, but only in menus.
+- Sound files are always whole in memory (up to 128 MB). The stream for large ones had no resampling, no loop and one channel.

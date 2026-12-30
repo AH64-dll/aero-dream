@@ -199,7 +199,7 @@ pub(crate) struct PaintPages {
 }
 
 impl PaintPages {
-    pub fn follow(&mut self, letters: &crate::flat::Letters) {
+    pub fn follow(&mut self, letters: &crate::letters::Letters) {
         if self.changes == letters.changes {
             return;
         }

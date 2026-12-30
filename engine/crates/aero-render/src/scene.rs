@@ -18,6 +18,8 @@ pub(crate) struct Words {
     pub entity: Entity,
     pub label: Label,
     pub text: String,
+    /// The file of its font, or nothing.
+    pub font: String,
 }
 
 #[derive(Clone, Copy)]
@@ -244,7 +246,8 @@ impl Scene {
             self.sprites.push(Picture2d { entity, sprite, image: self.pictures.len() as u32 - 1, map: 0, bend: 0, is_panel: true });
         }
         let words = pairs::<Label>(world).into_iter();
-        self.words = words.map(|(entity, label)| Words { entity, label, text: world.texts.get(label.text).to_string() }).collect();
+        let read = |t| world.texts.get(t).to_string();
+        self.words = words.map(|(entity, label)| Words { entity, label, text: read(label.text), font: read(label.font) }).collect();
     }
 
     fn collect_effects(&mut self, world: &World) {

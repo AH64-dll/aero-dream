@@ -59,6 +59,8 @@ pub(crate) struct RasterJob {
 pub(crate) struct RasterDone {
     pub key: (u16, u16),
     pub r8: Vec<u8>,
+    /// The part of the cell with the letter and its outline: left, top, right, bottom.
+    pub ink: [u32; 4],
     pub w_em: f32,
     pub h_em: f32,
     pub ox_em: f32,
@@ -73,7 +75,7 @@ pub(crate) fn rasterize_job(job: &RasterJob) -> RasterDone {
     let outline = job.font.outline(job.key.1, &[]).ok();
     let Some(ol) = outline.filter(|o| !o.cmds.is_empty() && o.max.x > o.min.x) else {
         return RasterDone {
-            key: job.key, r8: Vec::new(), w_em: 0.0, h_em: 0.0, ox_em: 0.0, oy_em: 0.0, adv_em,
+            key: job.key, r8: Vec::new(), ink: [0; 4], w_em: 0.0, h_em: 0.0, ox_em: 0.0, oy_em: 0.0, adv_em,
         };
     };
     let pad = 4.0f32;
@@ -96,15 +98,18 @@ pub(crate) fn rasterize_job(job: &RasterJob) -> RasterDone {
         let c = msdf.pixels[s + 2];
         r8.push(a.min(b).max(a.max(b).min(c)));
     }
-    let cell_top_y = ol.max.y + (pad + extra_y) / scale;
-    let cell_left_x = ol.min.x - (pad + extra_x) / scale;
+    // Three pixels around the letter: two that know how far it is, and one to be mixed with.
+    let around = |from: f32, long: f32| [(from - 3.0).floor().max(0.0), (from + long + 3.0).ceil().min(job.cell as f32)];
+    let ([left, right], [top, bottom]) = (around(pad + extra_x, bw * scale), around(pad + extra_y, bh * scale));
+    let em = 1.0 / (scale * upem);
     RasterDone {
         key: job.key,
         r8,
-        w_em: (job.cell as f32 / scale) / upem,
-        h_em: (job.cell as f32 / scale) / upem,
-        ox_em: cell_left_x / upem,
-        oy_em: -cell_top_y / upem,
+        ink: [left, top, right, bottom].map(|v| v as u32),
+        w_em: (right - left) * em,
+        h_em: (bottom - top) * em,
+        ox_em: ol.min.x / upem + (left - pad - extra_x) * em,
+        oy_em: -ol.max.y / upem + (top - pad - extra_y) * em,
         adv_em,
     }
 }

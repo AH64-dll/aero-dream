@@ -242,3 +242,51 @@ fn render_builtin_font_specimens() {
     }
     std::fs::write(format!("{out_dir}/aero_sans_small.png"), encode_png_rgba8(&small).unwrap()).unwrap();
 }
+
+/// A letter on its page: left, top, right and bottom in pixels.
+fn square(glyph: &aero_draw::sdf_font::SdfGlyph, page: (u32, u32, &[u8])) -> [usize; 4] {
+    let [w, h] = [page.0 as f32, page.1 as f32];
+    [glyph.uv[0] * w, glyph.uv[1] * h, glyph.uv[2] * w, glyph.uv[3] * h].map(|v| v.round() as usize)
+}
+
+#[test]
+fn letters_are_only_as_large_as_their_ink() {
+    let mut sdf = DynamicSdfFont::with_builtin(512, 512, 48);
+    let shaped = sdf.shape_text("l-M", 1.0, None);
+    for letter in &shaped {
+        let (w, h, pixels) = sdf.page_r8(letter.page as usize).unwrap();
+        let [left, top, right, bottom] = square(&letter.glyph, (w, h, pixels));
+        let (x, y) = (left / 48 * 48, top / 48 * 48);
+        let is_in = |px: usize, py: usize| (left..right).contains(&px) && (top..bottom).contains(&py);
+        for (px, py) in (y..y + 48).flat_map(|py| (x..x + 48).map(move |px| (px, py))) {
+            assert!(is_in(px, py) || pixels[py * w as usize + px] < 8, "a piece of its outline is cut off at {px} {py}");
+        }
+        // Pixels are as wide as high, or letters would be stretched.
+        let (a, b) = (letter.glyph.w / (right - left) as f32, letter.glyph.h / (bottom - top) as f32);
+        assert!((a / b - 1.0).abs() < 0.01, "{a} {b}");
+    }
+    let of = |n: usize| square(&shaped[n].glyph, sdf.page_r8(0).unwrap());
+    let ([left, _, right, _], [_, top, _, bottom]) = (of(0), of(1));
+    assert!(right - left < 24, "an l is thin: {left} {right}");
+    assert!(bottom - top < 24, "a dash is low: {top} {bottom}");
+}
+
+#[test]
+fn a_named_font_comes_first_and_stands_in_for_no_other() {
+    let mut sdf = DynamicSdfFont::with_builtin(512, 512, 48);
+    let number = sdf.add_named(Font::builtin()).unwrap();
+    let page_of = |sdf: &mut DynamicSdfFont, text: &str, first| {
+        let _ = sdf.shape_text_in(text, 1.0, None, first);
+        sdf.flush_all(Duration::from_secs(5));
+        sdf.cached_count()
+    };
+    let before = page_of(&mut sdf, "AB", None);
+    assert_eq!(page_of(&mut sdf, "AB", Some(number)), before + 2, "its own two letters were made");
+    let fallback = sdf.font_count();
+    assert_eq!(page_of(&mut sdf, "AB", Some(fallback)), before + 2, "a number that nobody has is the usual font");
+    // Nobody has this letter. It is a box of the usual font then, not of the named one.
+    let missing = sdf.shape_text("\u{10FFFD}", 1.0, None);
+    assert_eq!(missing.len(), 1);
+    sdf.flush_all(Duration::from_secs(5));
+    assert!(sdf.cached_count() <= before + 3);
+}

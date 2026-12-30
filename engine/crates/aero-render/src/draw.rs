@@ -13,7 +13,8 @@ use crate::beside::Beside;
 use crate::plant_atlas::{ensure_plant_atlases, FoliagePixels, PlantAtlasPaths};
 use crate::plant_impostor::{ensure_impostor_atlas, ImpostorAtlas, IMP_NAMES, IMP_SPECIES};
 use crate::plants::{is_forest_plant, plant_look, plant_parts, spot, wind_rows, Felled, PlantPart, Plants};
-use crate::flat::{Flat, Flats, Letters, Patch, Run, Tag};
+use crate::flat::{Flat, Flats, Patch, Run, Tag, LETTER};
+use crate::letters::Letters;
 use crate::bend::Bends;
 use crate::kept::{source_of, Kept};
 use crate::library::Library;
@@ -360,12 +361,13 @@ impl Renderer {
             ]
         };
         const LIGHT: &[Format] = &[Format::Rgba16f];
-        let mixed: [(Named, How); 5] = [
+        let mixed: [(Named, How); 6] = [
             (("flat in the world", &["render/flat.vert", "render/flat.frag"], LIGHT), How::Mixed),
             (("trails", &["render/trail.vert", "render/trail.frag"], LIGHT), How::Mixed),
             (("flames", &["render/flame.vert", "render/flame.frag"], LIGHT), How::Mixed),
             (("flying water", &["render/spray.vert", "render/spray.frag"], LIGHT), How::Added),
-            (("flat on the screen", &["render/flat.vert", "render/flat.frag"], &[Format::Rgba8]), How::Mixed),
+            (("pictures on the screen", &["render/screen.vert", "render/screen_picture.frag"], &[Format::Rgba8]), How::Mixed),
+            (("words on the screen", &["render/screen.vert", "render/screen_word.frag"], &[Format::Rgba8]), How::Mixed),
         ];
         let drawings: Vec<_> = solid.into_iter().map(|d| (d, How::Solid)).chain(mixed).chain(crate::plain::DRAWINGS).collect();
         let compute: Vec<_> = COMPUTE.into_iter().chain(crate::plain::COMPUTE).collect();
@@ -849,7 +851,6 @@ impl Renderer {
         let neck = scene.own_neck(eye, part);
         self.add_lively(c, kept, scene, part, &sight, neck.map_or(Vec3::ZERO, |n| n.1))?;
         let library = self.library.clone();
-        self.letters.use_game_dir(c, library.folder().as_deref())?;
         let (squares, whose, ground_kind, ground_height, reach) = library.ground(|plan| {
             Ok::<_, String>((self.grounds.step(c, plan)?, plan.entity, plan.kind, plan.max_height, plan.reach))
         })?;
@@ -1592,17 +1593,22 @@ impl Renderer {
         })
     }
 
-    /// Sprites and words on the finished picture.
+    /// Sprites and words on the finished picture. Each has a short shader of its own, because a processor that draws
+    /// works through all branches of a shader for every pixel.
     pub(crate) fn draw_screen(&mut self, c: &mut Commands, targets: &Targets) -> Result<()> {
-        let count = self.flats.all.len() as u32 - self.flats.screen;
-        if count == 0 {
+        let mut first = self.flats.screen as usize;
+        if first == self.flats.all.len() {
             return Ok(());
         }
-        let pipeline = self.book.get("flat on the screen")?;
-        let list = self.flat_list + self.flats.screen as u64 * std::mem::size_of::<Flat>() as u64;
+        let [pictures, words] = [self.book.get("pictures on the screen")?, self.book.get("words on the screen")?];
         c.barrier(Commands::COMPUTE, Commands::RASTER);
         c.begin(&Pass { colors: &[Target::keep(&targets.output)], ..Default::default() });
-        c.draw(&pipeline, &[self.frame, list], 6, count);
+        for run in self.flats.all[first..].chunk_by(|a, b| a.how & LETTER == b.how & LETTER) {
+            let list = self.flat_list + (first * std::mem::size_of::<Flat>()) as u64;
+            let how = if run[0].how & LETTER != 0 { &words } else { &pictures };
+            c.draw(how, &[self.frame, list], 6, run.len() as u32);
+            first += run.len();
+        }
         c.end();
         Ok(())
     }
