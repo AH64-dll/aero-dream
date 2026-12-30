@@ -1,6 +1,8 @@
 //! From turned vertices to triangles that a processor can fill: cut where they reach past the eye, on a grid of
 //! sixteenths of a pixel, so that neighbours share every edge exactly, and sorted into the tiles that they touch.
 use crate::plain_turn::{Turned, View};
+use crate::plain_work::{lamp, Item, Things};
+use aero_math::Vec3;
 
 /// Steps of the grid for one pixel.
 pub(crate) const GRID: i32 = 16;
@@ -18,6 +20,32 @@ pub(crate) struct Vert {
     pub tone: [f32; 3],
     pub lamp: [f32; 3],
     pub uv: [f32; 2],
+}
+
+/// One corner for the processor's own painting.
+#[inline(always)]
+pub(crate) fn glare(turned: &Turned, things: &Things, item: &Item, i: usize) -> Vert {
+    let instance = &things.instances[item.instance as usize];
+    let lean = &things.leans[instance.mesh as usize].lean;
+    let at = [turned.at[0][i], turned.at[1][i], turned.at[2][i]];
+    let normal = [turned.normal[0][i], turned.normal[1][i], turned.normal[2][i]];
+    let color = item.look.color.map(|c| c * c);
+    let tone = match lean.tones.get(i) {
+        Some(t) if item.is_raw && t[3] < 13 => [t[0], t[1], t[2]].map(|v| (v as f32 / 255.0) * (v as f32 / 255.0)),
+        Some(t) => std::array::from_fn(|k| (t[k] as f32 * (1.0 / 255.0)) * (t[k] as f32 * (1.0 / 255.0)) * color[k]),
+        None => color,
+    };
+    let lamps = &item.lamps[..if item.has_lit_pixels { 0 } else { item.lamp_count as usize }];
+    let lit = lamps.iter().fold(Vec3::ZERO, |sum, l| sum + lamp(&things.lights[*l as usize], Vec3::from_array(at), Vec3::from_array(normal)));
+    let uv = lean.uv[i];
+    Vert {
+        clip: [turned.clip[0][i], turned.clip[1][i], turned.clip[2][i], turned.clip[3][i]],
+        at,
+        normal,
+        tone,
+        lamp: lit.to_array(),
+        uv: [uv.x * item.look.repeat.x, uv.y * item.look.repeat.y],
+    }
 }
 
 impl Vert {

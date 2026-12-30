@@ -57,8 +57,21 @@ pub(crate) fn find(tile: &Tile, color: &[Vec<f32>; 3], shards: &[&Shard], origin
     // Each pixel with the one to its right and the one below, from the ones that belong to the tiles before.
     for y in -1..h as i32 {
         let row = (y + APRON as i32) as usize * STRIDE;
+        // Most of the picture lies inside of triangles, and eight pixels are asked as fast as one.
+        let (mut asked, mut same) = (-1, -1);
         for x in -1..w as i32 {
             let at = row + (x + APRON as i32) as usize;
+            if x == asked {
+                let near: &[u32; 9] = tile.ids[at..at + 9].try_into().unwrap();
+                let below: &[u32; 8] = tile.ids[at + STRIDE..at + STRIDE + 8].try_into().unwrap();
+                asked = x + 8;
+                if (0..8).fold(0, |all, i| all | (near[i] ^ near[i + 1]) | (near[i] ^ below[i])) == 0 {
+                    same = asked;
+                }
+            }
+            if x < same {
+                continue;
+            }
             let id = tile.ids[at];
             let (right, below) = (tile.ids[at + 1], tile.ids[at + STRIDE]);
             if id == right && id == below {

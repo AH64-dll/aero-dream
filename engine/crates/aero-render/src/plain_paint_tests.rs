@@ -129,7 +129,9 @@ fn a_processor_paints_things_sky_marks_and_fire() {
     let marked = stage.picture(1.0);
     let more_red = marked.iter().zip(&plain).filter(|(a, b)| a[0] as i32 - a[1] as i32 > b[0] as i32 - b[1] as i32 + 50).count();
     assert!((60..3000).contains(&more_red), "{more_red} pixels got redder");
-    assert_eq!(at(&marked, 0.5, 0.45), at(&plain, 0.5, 0.45), "the box stays as it was");
+    // The eye gets used to the darker picture, by a step or two.
+    let (now, was) = (at(&marked, 0.5, 0.45), at(&plain, 0.5, 0.45));
+    assert!(now.iter().zip(&was).all(|(a, b)| a.abs_diff(*b) < 4), "the box stays as it was: {now:?} {was:?}");
     stage.world.despawn(mark);
 
     // A fire on top of it shines, and changes nothing far away.

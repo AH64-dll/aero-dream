@@ -2,7 +2,6 @@
 //! work, and the graphics card, if there is one, gets only triangles that are in the picture.
 use crate::camera::Sight;
 use crate::data::{Instance, LightData, MaterialData, Rows, HOLES, RAW, THIN};
-use crate::paint_setup::Vert;
 use crate::plain_mesh::Lean;
 use crate::plain_turn::{Turned, View};
 use crate::Result;
@@ -53,12 +52,12 @@ pub(crate) enum Kind {
 pub(crate) struct Look {
     pub kind: Kind,
     /// Roots.
-    color: [f32; 3],
+    pub color: [f32; 3],
     pub solid: f32,
     pub glow: f32,
     pub smooth: f32,
     pub image: u32,
-    repeat: Vec2,
+    pub repeat: Vec2,
 }
 
 fn look_of(m: &MaterialData) -> Look {
@@ -107,7 +106,7 @@ pub(crate) struct Item {
     pub lamp_count: u8,
     /// Its corners are too far apart for the light of lamps.
     pub has_lit_pixels: bool,
-    is_raw: bool,
+    pub is_raw: bool,
 }
 
 /// What is drawn: instances, their meshes and what was bent for them.
@@ -381,32 +380,6 @@ fn draw_one(turned: &mut Turned, things: &Things, item: &Item, view: &View, to: 
         to.write((item.first as usize + first) as u64 * size as u64, &block[..some]);
     }
     corners
-}
-
-/// One corner for the processor's own painting.
-#[inline(always)]
-pub(crate) fn glare(turned: &Turned, things: &Things, item: &Item, i: usize) -> Vert {
-    let instance = &things.instances[item.instance as usize];
-    let lean = &things.leans[instance.mesh as usize].lean;
-    let at = [turned.at[0][i], turned.at[1][i], turned.at[2][i]];
-    let normal = [turned.normal[0][i], turned.normal[1][i], turned.normal[2][i]];
-    let color = item.look.color.map(|c| c * c);
-    let tone = match lean.tones.get(i) {
-        Some(t) if item.is_raw && t[3] < 13 => [t[0], t[1], t[2]].map(|v| (v as f32 / 255.0) * (v as f32 / 255.0)),
-        Some(t) => std::array::from_fn(|k| (t[k] as f32 * (1.0 / 255.0)) * (t[k] as f32 * (1.0 / 255.0)) * color[k]),
-        None => color,
-    };
-    let lamps = &item.lamps[..if item.has_lit_pixels { 0 } else { item.lamp_count as usize }];
-    let lit = lamps.iter().fold(Vec3::ZERO, |sum, l| sum + lamp(&things.lights[*l as usize], Vec3::from_array(at), Vec3::from_array(normal)));
-    let uv = lean.uv[i];
-    Vert {
-        clip: [turned.clip[0][i], turned.clip[1][i], turned.clip[2][i], turned.clip[3][i]],
-        at,
-        normal,
-        tone,
-        lamp: lit.to_array(),
-        uv: [uv.x * item.look.repeat.x, uv.y * item.look.repeat.y],
-    }
 }
 
 pub(crate) fn is_mirrored(rows: &Rows) -> bool {
