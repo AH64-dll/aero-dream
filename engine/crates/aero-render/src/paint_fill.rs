@@ -7,6 +7,7 @@ use crate::paint_marks::Marked;
 use crate::paint_pictures::Pictures;
 use crate::paint_row::{lines, sheet_row, sky_row, Memory, Row, Run};
 use crate::paint_setup::Tri;
+use crate::paint_smooth::find;
 use crate::paint_tile::{fill, Tile, APRON, ROWS, STRIDE, TILE};
 use crate::wide::{run, Job, Wide, LANES};
 use aero_gpu::Slice;
@@ -42,6 +43,8 @@ pub(crate) struct Told {
 /// Where the bytes go: the colours, and depth and owners if somebody wants them.
 pub(crate) struct Pages<'a> {
     pub colors: &'a Slice,
+    /// What `paint_smooth` has to do.
+    pub mixes: &'a Slice,
     pub depth: Option<&'a Slice>,
     pub owners: Option<&'a Slice>,
 }
@@ -148,6 +151,11 @@ impl Job for OneTile<'_> {
                     sky_row::<W>(s, place, count, |k, c| mix(color, start + from + k, c, W::all(1.0), count - k));
                 }
             }
+        }
+        let mut mixes = [0; TILE * TILE];
+        find(tile, color, shards, origin, size, s.size, &mut mixes);
+        for (y, row) in mixes.chunks_exact(TILE).enumerate().take(size[1]) {
+            whole.to.mixes.write(((origin[1] as usize + y) * s.size[0] + origin[0] as usize) as u64, &row[..size[0]]);
         }
         if s.line > 0.0 {
             lines::<W>(s, tile, color, size);

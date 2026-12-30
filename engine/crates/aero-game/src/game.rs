@@ -314,6 +314,8 @@ pub struct Game {
 
 pub const TICKS_PER_SECOND: u32 = 60;
 const MOST_LOG: usize = 2000;
+/// Seconds that ticks may take for one picture before time goes slower.
+const LONGEST: f32 = 0.03;
 
 impl Game {
     pub fn new(folder: Folder, pool: Pool) -> Result<Game> {
@@ -402,10 +404,18 @@ impl Game {
         let speed = speed * self.tempo();
         // After a long pause the game goes on from where it was, instead of racing to catch up.
         self.debt = (self.debt + seconds.max(0.0) * speed).min(dt * 4.0);
+        let started = Instant::now();
+        let mut ticks = 0;
         while self.debt >= dt {
             self.debt -= dt;
             self.tick();
             after(&self.world);
+            ticks += 1;
+            // Where ticks take longer than they last, each picture would wait for more of them than the one before.
+            // Then time itself goes a little slower.
+            if ticks > 1 && started.elapsed().as_secs_f32() > LONGEST {
+                self.debt = self.debt.min(dt * 0.5);
+            }
         }
         if self.is_paused || speed == 0.0 {
             self.look();

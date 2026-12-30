@@ -36,6 +36,7 @@ mod paint_pictures;
 mod paint_setup;
 mod paint_shade;
 mod paint_sky;
+mod paint_smooth;
 mod paint_tile;
 mod paint_tone;
 mod picture;

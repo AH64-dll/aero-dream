@@ -11,6 +11,7 @@ use crate::paint_light::{Lamp, Lights};
 use crate::paint_marks::PaintMarks;
 use crate::paint_shade::PaintShades;
 use crate::paint_sheets::{of_bands, of_flats, Sheet};
+use crate::paint_smooth::smooth;
 use crate::paint_tone::{exposed, Tone};
 use crate::plain::{bright_of, Given, Plain, FOG_SUN};
 use crate::plain_turn::View;
@@ -161,16 +162,19 @@ impl Renderer {
             sky_light: scene.sky.light,
         };
         let pixels = w as u64 * h as u64;
-        let colors = c.room(pixels * 4)?;
+        let (colors, mixes) = (c.room(pixels * 4)?, c.room(pixels)?);
         let more = if told.is_some() { Some([c.room(pixels * 8)?, c.room(pixels * 4)?]) } else { None };
         let start = std::time::Instant::now();
-        let pages = Pages { colors: &colors, owners: more.as_ref().map(|m| &m[0]), depth: more.as_ref().map(|m| &m[1]) };
+        let pages = Pages { colors: &colors, mixes: &mixes, owners: more.as_ref().map(|m| &m[0]), depth: more.as_ref().map(|m| &m[1]) };
         let seen = plain.painter.paint(&plain.pool, &scenery, &self.pictures.known, &marks.all, &pages, &mut glow);
         plain.times.push(("paint", start.elapsed().as_secs_f32() * 1e3));
         plain.marks = marks;
         targets.painted.glow = glow;
         targets.painted.adapt(seen, sun.night, eye, g.seconds);
 
+        let painted = colors;
+        let colors = c.room(pixels * 4)?;
+        plain.timed("smooth", |p| smooth(&p.pool, &painted, &mixes, &colors, [w as usize, h as usize]));
         if targets.size == targets.output_size {
             c.copy_to_image(&colors, &targets.output, targets.size);
         } else {
@@ -329,20 +333,12 @@ fn enlarge(pool: &Pool, from: &Slice, [w, h]: [u32; 2], to: &Slice, [wide, high]
 
 /// Four bytes at once, `part` of 256 from `a` to `b`.
 #[inline(always)]
-fn mixed(a: u32, b: u32, part: u32) -> u32 {
+pub(crate) fn mixed(a: u32, b: u32, part: u32) -> u32 {
     const HALF: u32 = 0x00ff_00ff;
     let one = |a: u32, b: u32| ((a * (256 - part) + b * part + 0x0080_0080) >> 8) & HALF;
     one(a & HALF, b & HALF) | one(a >> 8 & HALF, b >> 8 & HALF) << 8
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bytes_are_mixed_each_for_itself() {
-        assert_eq!(mixed(0xff00_10ff, 0x00ff_2000, 0), 0xff00_10ff);
-        assert_eq!(mixed(0xff00_10ff, 0x00ff_2000, 256), 0x00ff_2000);
-        assert_eq!(mixed(0xff00_10ff, 0x00ff_2000, 128), 0x8080_1880);
-    }
-}
+#[path = "plain_paint_tests.rs"]
+mod tests;

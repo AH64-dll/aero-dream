@@ -39,6 +39,8 @@ pub struct Show {
 
 /// Agents rarely need more to know what is where, and it is drawn in a millisecond.
 const HIDDEN_WIDTH: u32 = 640;
+/// Pictures per second to aim for where the processor paints them, unless a game asks for another number.
+const PAINTED_RATE: f32 = 30.0;
 
 impl Show {
     pub fn close(mut self) {
@@ -181,10 +183,16 @@ impl Show {
     pub fn draw(&mut self, world: &World, part: f32, seconds: f32, asks: bool, sync: bool) -> Result<Vec<Seen>> {
         let eye = self.scene.eye(None, part);
         if self.window.is_some() {
-            let cost = self.gpu.timings().total;
             let own = self.scene.graphics;
+            // A processor that paints does everything else as well, so that all of its time counts, and nobody expects
+            // as many pictures from it as from a graphics card.
+            let (cost, rate) = if self.renderer.paints() {
+                ((seconds * 1e3 - self.waited).max(0.1), self.scene.look.rate.min(PAINTED_RATE))
+            } else {
+                (self.gpu.timings().total, self.scene.look.rate)
+            };
             self.pixels.most = own.map_or(self.most, |g| self.most.min(g.scale));
-            let rate = own.map(|g| g.rate).filter(|r| *r > 0.0).unwrap_or(self.scene.look.rate);
+            let rate = own.map(|g| g.rate).filter(|r| *r > 0.0).unwrap_or(rate);
             self.pixels.next(cost, rate);
         } else {
             self.pixels.scale = self.scene.graphics.map_or(self.most, |g| self.most.min(g.scale));

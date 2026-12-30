@@ -199,6 +199,11 @@ impl Renderer {
         self.plain.as_ref().map_or([0; 2], |p| p.triangles)
     }
 
+    /// Whether the processor itself painted the last picture.
+    pub fn paints(&self) -> bool {
+        self.paints
+    }
+
     /// Milliseconds that the parts of the last picture took on the processor, if it painted it.
     pub fn plain_times(&self) -> &[(&'static str, f32)] {
         self.plain.as_ref().map_or(&[], |p| &p.times)
