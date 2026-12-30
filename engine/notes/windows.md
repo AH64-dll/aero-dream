@@ -50,8 +50,14 @@ validation layer. It isn't installed here, so they ran with `AERO_VALIDATE=` and
 
 ## Open
 
-- `aero ship` can't make a Windows game on Linux yet: the module has to be built for that target too, and the proof run needs
-  Windows or Wine.
+- `aero ship GAME FOLDER windows` makes the Windows game on Linux, beside the one for Linux. It is never started there.
+- **Without `vulkan-1.dll` a game doesn't start**, also where the processor paints everything, since the driver shows the
+  picture. Windows has that file only with the driver of a graphics card (Intel, AMD, NVIDIA since about 2016). Needed for all
+  others: a way to show the picture without Vulkan (GDI), or Mesa's lavapipe beside the game.
+- Scripts are compiled for processors with AVX2 (Intel since 2013, AMD since 2015).
+- On Linux a player needs `libvulkan.so.1`, a driver (Mesa has one for computers without a card), and a C library as new as
+  that of the computer that built the engine: 2.39 for one built here (`readelf -V`). The engine's own Linux download is compiled
+  on an older system for that reason.
 
 - `aero rattle` and `aero sdk` need Linux.
 - Vulkan's validation layer isn't installed here.

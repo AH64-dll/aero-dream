@@ -125,6 +125,39 @@ pub fn ship(game: &Path, out: Option<&str>) -> Result<String, String> {
     Ok(format!("{} is the game, {:.1} MB with everything. {shipped_count} models, {skipped} excluded. Shaders {source_hash}. {said}", out.join(format!("{name}{EXE_SUFFIX}")).display(), size(&out) as f64 / 1e6))
 }
 
+/// The same game for Windows, made on Linux out of the finished one here. It can't be started here, so what it needs from
+/// the system is all that is looked at.
+pub fn ship_windows(game: &Path, made: Option<&str>) -> Result<String, String> {
+    let game = code::whole(game).map_err(|e| format!("{}: {e}", game.display()))?;
+    let name = game.file_name().ok_or("the game needs a folder with a name")?.to_string_lossy().to_string();
+    let from = made.map_or_else(|| game.with_file_name(format!("{name}-finished")), PathBuf::from);
+    if !from.join(MARK).is_file() {
+        return Err(format!("{} isn't a finished game. First: aero ship", from.display()));
+    }
+    let program = code::engine().join("target").join(code::WINDOWS).join("release/aero-run.exe");
+    if !program.is_file() {
+        let linker = code::WINDOWS.to_uppercase().replace('-', "_");
+        return Err(format!("no {}. In the engine's folder: CARGO_TARGET_{linker}_LINKER={} cargo build --release --target {} -p aero-run", program.display(), code::WINDOWS_LINKER, code::WINDOWS));
+    }
+    let to = PathBuf::from(format!("{}-windows", from.display()));
+    if to.exists() {
+        if !to.join(MARK).is_file() {
+            return Err(format!("{} exists and isn't a finished game", to.display()));
+        }
+        std::fs::remove_dir_all(&to).map_err(|e| format!("{}: {e}", to.display()))?;
+    }
+    copy(&from, &to, &mut |path, _| path != name && !path.ends_with(".so"))?;
+    let exe = to.join(format!("{name}.exe"));
+    put(&program, &exe)?;
+    let _ = Command::new("x86_64-w64-mingw32-strip").arg(&exe).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    hide_console(&exe)?;
+    put(&window_library(&std::env::current_exe().map_err(|e| e.to_string())?)?, &to.join(WINDOWS_LIBRARY))?;
+    if code::exists(&game) {
+        put(&code::build_for(&game, true)?, &to.join("data/.aero/code/game.dll"))?;
+    }
+    Ok(format!("{} is the game for Windows, {:.1} MB with everything. It was not started: that takes Windows", exe.display(), size(&to) as f64 / 1e6))
+}
+
 /// What Windows games open their window with.
 const WINDOWS_LIBRARY: &str = "SDL2.dll";
 

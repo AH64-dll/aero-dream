@@ -56,6 +56,29 @@ goes slower where ticks take longer than they last. The processor has painted a 
 Level 2 traces rays on an integrated card that can, which is slow in 1920x1080: `rate` then takes pixels away. Read in the code
 only: there was no such card here, so **levels 1 to 3 are not measured on real cards**.
 
+## No stumbling when the world comes in
+
+Stage 1 of SARSAGA, whole ride at 640x360, two other programs at work on the same cores: worst picture 98 ms (the first
+second; 65 ms afterwards), 99% under 38 ms, median 19 ms. Before, on the same busy machine: 190 to 264 ms, 99% under 96 to 111.
+
+| What | Where |
+|---|---|
+| Files of groups that are nearer than twice their `near` and 60 m are read on another thread, and `coming` hears which models and bodies are in them | `aero-groups/src/file.rs` (`reads_early`), `lib.rs` (`look_ahead`) |
+| Those models are loaded, turned into what the painter needs, and into shapes for physics | `aero-app/src/early.rs`, `aero-render/src/library.rs` (`early`), `aero-mech/src/shape_build.rs` (`Fit`) |
+| Shapes of words (`box .. | join ..`) are made on that thread while pictures go on, and seen a few pictures later | `library.rs` (`cook_words`) |
+| Pictures of particles are painted by it in the first second | `paint_air.rs` |
+| The map of still shadows is drawn anew at most every 8 pictures because of something new | `paint_shade.rs` |
+
+The thread (`aero_jobs::Early`) gives way to all others. A tick that needs something that isn't done waits for it or makes
+it itself, so replays end the same: 1800 ticks of Stage 1 came out equal with the engine before and after.
+
+**Left:** what scripts make for the first time, such as `burnt.glb` with a fitted body, is still loaded and shaped in its tick
+(38 ms for the largest). A thing with the same `model`, `body` and `visible=0` in the group's file gets it done early. A body
+with `half` sizes needs no model any more.
+
+`aero benchmark` tells under `slowest` what the 12 worst pictures were busy with (`turn:` the main loop, `tick:` systems, and
+the painter's parts).
+
 ## Not done
 
 - Things hidden behind houses are still turned and sorted: a coarse depth would save a part of `triangles`, not measured how much.

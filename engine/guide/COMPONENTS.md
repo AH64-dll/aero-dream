@@ -754,6 +754,7 @@ The music of the game. Another song fades in while the last one fades out. With 
 | `bpm` | f32 = 0 (0 to 400) | Beats in a minute. 0 changes songs at once. |
 | `beats` | u32 = 4 (1 to 32) | Beats in a bar. |
 | `beat` | u32 = 0 | The engine says which beat of the song it is, from 1 on, and 0 in silence. |
+| `muffle` | f32 = 0 (0 to 1) | As if through a wall: 0 is open, 1 leaves only the bass. The engine glides there within 0.2 seconds. |
 
 ## nav_door
 
