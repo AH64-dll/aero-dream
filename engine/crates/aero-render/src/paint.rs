@@ -228,10 +228,12 @@ impl Shard {
         let mut turned = std::mem::take(&mut self.turned);
         turned.turn(shape.at(), Some(shape.normal()), count, &instance.rows, view);
         self.known.clear();
-        self.known.resize(count, u32::MAX);
+        // Corners of a sheet that lamps light are there twice, once for each side.
+        self.known.resize(count * 2, u32::MAX);
+        let has_sides = item.lamp_count > 0 && !item.has_lit_pixels;
         let (is_mirrored, is_clear) = (crate::plain_work::is_mirrored(&instance.rows), item.look.kind == Kind::Clear);
         let size = view.size.map(|n| n as i32);
-        let make = |i: usize| glare(&turned, things, item, i);
+        let make = |i: usize, is_back: bool| glare(&turned, things, item, i, is_back);
         for (n, t) in version.corners.chunks_exact(3).enumerate() {
             let t = [t[0] as usize, t[1] as usize, t[2] as usize];
             let o = t.map(|i| turned.outside[i]);
@@ -240,19 +242,23 @@ impl Shard {
             }
             let keeps_backs = is_clear || n * 3 >= version.closed as usize;
             if (o[0] | o[1] | o[2]) & (NEAR | WIDE) == 0 {
-                let Some(mut tri) = place(t.map(|i| turned.spot(i)), size, keeps_backs, is_mirrored) else { continue };
+                let spots = t.map(|i| turned.spot(i));
+                let Some(mut tri) = place(spots, size, keeps_backs, is_mirrored) else { continue };
+                let [a, b, c] = spots;
+                let is_back = has_sides && keeps_backs && ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) > 0.0) != is_mirrored;
+                let side = if is_back { count } else { 0 };
                 tri.corners = tri.corners.map(|k| {
                     let i = t[k as usize];
-                    if self.known[i] == u32::MAX {
-                        self.known[i] = self.verts.len() as u32;
-                        self.verts.push(make(i));
+                    if self.known[i + side] == u32::MAX {
+                        self.known[i + side] = self.verts.len() as u32;
+                        self.verts.push(make(i, is_back));
                     }
-                    self.known[i]
+                    self.known[i + side]
                 });
                 tri.paint = number;
                 self.sort_in(tri, across, is_clear);
             } else {
-                self.add_cut(t.map(make), number, view, across, [keeps_backs, is_mirrored, is_clear]);
+                self.add_cut(t.map(|i| make(i, false)), number, view, across, [keeps_backs, is_mirrored, is_clear]);
             }
         }
         self.turned = turned;

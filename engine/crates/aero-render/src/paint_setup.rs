@@ -24,9 +24,10 @@ pub(crate) struct Vert {
     pub sheet: u32,
 }
 
-/// One corner for the processor's own painting.
+/// One corner for the processor's own painting. Lamps light the side that one sees: from behind, `is_back`, it is the
+/// other one.
 #[inline(always)]
-pub(crate) fn glare(turned: &Turned, things: &Things, item: &Item, i: usize) -> Vert {
+pub(crate) fn glare(turned: &Turned, things: &Things, item: &Item, i: usize, is_back: bool) -> Vert {
     let instance = &things.instances[item.instance as usize];
     let lean = &things.leans[instance.mesh as usize].lean;
     let at = [turned.at[0][i], turned.at[1][i], turned.at[2][i]];
@@ -38,7 +39,8 @@ pub(crate) fn glare(turned: &Turned, things: &Things, item: &Item, i: usize) -> 
         None => color,
     };
     let lamps = &item.lamps[..if item.has_lit_pixels { 0 } else { item.lamp_count as usize }];
-    let lit = lamps.iter().fold(Vec3::ZERO, |sum, l| sum + lamp(&things.lights[*l as usize], Vec3::from_array(at), Vec3::from_array(normal)));
+    let side = Vec3::from_array(normal) * if is_back { -1.0 } else { 1.0 };
+    let lit = lamps.iter().fold(Vec3::ZERO, |sum, l| sum + lamp(&things.lights[*l as usize], Vec3::from_array(at), side));
     let uv = lean.uv[i];
     Vert {
         clip: [turned.clip[0][i], turned.clip[1][i], turned.clip[2][i], turned.clip[3][i]],
