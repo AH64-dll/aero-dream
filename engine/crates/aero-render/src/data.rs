@@ -146,7 +146,7 @@ pub struct ViewData {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct FrameData {
     pub matrix: Mat4,
     pub inverse_matrix: Mat4,

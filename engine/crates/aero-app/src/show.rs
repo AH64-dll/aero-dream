@@ -198,7 +198,9 @@ impl Show {
         let sights = if sync || !asks { Vec::new() } else { self.sights.hear(&self.scene) };
         // The first picture is complete, and later ones don't wait for anything new while time goes on.
         self.renderer.waits = sync || self.targets.frames == 0;
+        self.renderer.tells_owners = asks;
         self.renderer.draw(&mut c, &mut self.targets, &self.scene, &eye, part, seconds)?;
+        self.renderer.tells_owners = false;
         if asks {
             self.sights.ask(&mut c, &self.renderer, &self.targets, &eye)?;
         } else {

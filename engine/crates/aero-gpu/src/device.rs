@@ -55,6 +55,8 @@ pub struct Gpu {
     pub traces: bool,
     /// A graphics card of its own, not a small chip beside the processor.
     pub is_fast: bool,
+    /// No graphics card at all: the processor does its work, on the same cores as the game.
+    pub is_processor: bool,
     pub has_mesh_shader: bool,
     /// Nanoseconds for one step of a GPU timestamp.
     pub(crate) tick: f32,
@@ -147,6 +149,7 @@ struct Candidate {
     family: u32,
     rays: bool,
     is_fast: bool,
+    is_processor: bool,
     mesh_shader: bool,
     tick: f32,
     score: i32,
@@ -220,7 +223,8 @@ fn consider(it: &InstanceTable, physical: *mut c_void, prefer: Prefer) -> std::r
         };
     let rays = RAYS.iter().all(|r| has.iter().any(|h| h == r));
     let is_fast = kind == Prefer::Fast;
-    Ok(Candidate { physical, name, family, rays, is_fast, mesh_shader, tick: p.limits.timestamp_period, score })
+    let is_processor = p.device_type == vk::PHYSICAL_DEVICE_TYPE_CPU;
+    Ok(Candidate { physical, name, family, rays, is_fast, is_processor, mesh_shader, tick: p.limits.timestamp_period, score })
 }
 
 impl Gpu {
@@ -319,6 +323,7 @@ impl Gpu {
             has_ray_query: best.rays,
             traces: best.rays,
             is_fast: best.is_fast,
+            is_processor: best.is_processor,
             has_mesh_shader: best.mesh_shader,
             tick: best.tick,
         };

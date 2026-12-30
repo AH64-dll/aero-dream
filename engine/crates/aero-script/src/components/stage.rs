@@ -23,7 +23,8 @@ component! {
     /// called `graphics` that is `lasting`, and let a menu bind `graphics.graphics.level` and the others. Without it all is drawn.
     pub struct Graphics("graphics") {
         /// 0 chooses by the graphics card, 1 is light for weak ones, 2 is between, 3 is all, and 4 goes by the fields below.
-        level: u32 = 0, 0.0..=4.0;
+        /// 5 is plain, for computers without a graphics card: 0 takes it there.
+        level: u32 = 0, 0.0..=5.0;
         /// 0 draws shadows as maps and light from around as sky, which any card can. 1 traces few rays, 2 all of them.
         rays: u32 = 2, 0.0..=2.0;
         /// Without rays: 0 has no shadows, 1 simple ones, 2 soft ones.

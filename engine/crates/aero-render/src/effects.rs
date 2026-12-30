@@ -3,7 +3,8 @@
 use crate::library::Library;
 use crate::scene::{EffectSeen, Scene};
 use crate::water_plan::WaterSplash;
-use crate::{Eye, Result, Targets};
+use crate::targets::Onto;
+use crate::{Eye, Result};
 use aero_fx::{
     presets, slice_bounds, Attractor, EmitShape, EmitterDesc, FxBody, FxLight, FxView, GpuPoolFx,
     PoolEmitterHandle, RangeF32, DEPTH_SLICES, MAX_FX_BODIES,
@@ -143,7 +144,7 @@ impl Effects {
     pub fn step(
         &mut self,
         c: &mut Commands,
-        targets: &Targets,
+        onto: &Onto,
         scene: &Scene,
         eye: &Eye,
         matrix: Mat4,
@@ -191,8 +192,8 @@ impl Effects {
             camera_pos: eye.place.position.to_array(),
             camera_right: right.to_array(),
             camera_up: up.to_array(),
-            screen_size: targets.output_size,
-            depth_tex: targets.topped_depth.texture,
+            screen_size: onto.size,
+            depth_tex: onto.depth,
             light_dir: sun.to_array(),
             light_color: (sun_color * (1.0 / std::f32::consts::PI)).to_array(),
             gain: SHINES,
@@ -201,12 +202,12 @@ impl Effects {
             sun_seen_tex: sun_seen,
             airs: airs.now.0,
             air_count: airs.now.1,
-            meter: targets.meter.address,
+            meter: onto.meter,
             exposure: eye.camera.exposure,
             ..FxView::default()
         };
         self.pool.set_near_plane(eye.camera.near);
-        self.pool.set_scene_color(targets.color.texture);
+        self.pool.set_scene_color(onto.color);
         // What came since the last picture starts at its own time, not at that of the picture.
         let last = self.last_boom;
         let booms = library.air(|a| a.booms.iter().filter(|b| b.number > last).map(|b| b.since).fold(now, f64::min));
@@ -451,20 +452,20 @@ impl Effects {
         self.pool.draw_slice(c, slice, view)
     }
 
-    /// Draws all live particles at half resolution and depth-aware merges onto `targets.topped`.
-    pub fn draw_half(&mut self, c: &mut Commands, targets: &Targets, view: &FxView) -> Result<()> {
-        self.pool.draw_all_half(c, &targets.topped, targets.output_size, targets.topped_depth.texture, view)
+    /// Draws all live particles at half resolution and depth-aware merges onto the picture.
+    pub fn draw_half(&mut self, c: &mut Commands, onto: &Onto, view: &FxView) -> Result<()> {
+        self.pool.draw_all_half(c, &onto.image, onto.size, onto.depth, view)
     }
 
-    /// Draws a contiguous run of slices at half resolution and depth-aware merges onto `targets.topped`.
+    /// Draws a contiguous run of slices at half resolution and depth-aware merges onto the picture.
     pub fn draw_slices_half(
         &mut self,
         c: &mut Commands,
-        targets: &Targets,
+        onto: &Onto,
         slices: &[u32],
         view: &FxView,
     ) -> Result<()> {
-        self.pool.draw_slices_half(c, &targets.topped, targets.output_size, targets.topped_depth.texture, slices, view)
+        self.pool.draw_slices_half(c, &onto.image, onto.size, onto.depth, slices, view)
     }
 
     fn ready(&mut self, seen: &EffectSeen, now: f64) -> Result<bool> {

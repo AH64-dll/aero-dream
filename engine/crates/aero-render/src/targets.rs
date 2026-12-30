@@ -60,8 +60,24 @@ pub struct Targets {
     pub frames: u32,
     pub before: Mat4,
     pub(crate) last_eye: Option<crate::Eye>,
+    /// What the plain way draws into, from when it is used.
+    pub(crate) plain: Option<crate::plain::Images>,
+    /// Whether the images of the other ways have their real size.
+    has_all: bool,
     /// What this view draws.
     pub(crate) kept: Kept,
+}
+
+/// The picture that particles, sprites and trails are put on.
+#[derive(Clone, Copy)]
+pub(crate) struct Onto {
+    pub image: Image,
+    /// How much of it is the picture.
+    pub size: [u32; 2],
+    /// Numbers of images: how far everything is, and the colours of things.
+    pub depth: u32,
+    pub color: u32,
+    pub meter: u64,
 }
 
 const FOG_LAYERS: u32 = 64;
@@ -75,6 +91,25 @@ impl Targets {
     pub fn new(gpu: &mut Gpu, output_size: [u32; 2], scale: f32) -> Result<Targets> {
         let output_size = output_size.map(|n| n.clamp(16, 8192));
         let size = output_size.map(|n| ((n as f32 * scale.clamp(0.25, 1.0)).round() as u32).max(16));
+        // A processor draws most scenes in the plain way, which needs none of the thirty images here.
+        let is_plain = gpu.is_processor;
+        Self::with(gpu, output_size, size, if is_plain { [[16; 2]; 2] } else { [size, output_size] }, !is_plain)
+    }
+
+    /// Makes room for all the other ways of drawing if there was none.
+    pub(crate) fn complete(&mut self, gpu: &mut Gpu) -> Result<()> {
+        if !self.has_all {
+            let mut new = Self::with(gpu, self.output_size, self.room, [self.room, self.output_size], true)?;
+            // Its pictures go on being the same ones for whoever reads them.
+            new.size = self.size;
+            std::mem::replace(self, new).destroy(gpu);
+        }
+        Ok(())
+    }
+
+    /// `large` is the real size of the images, those that are drawn into and those of the output.
+    fn with(gpu: &mut Gpu, shown: [u32; 2], room: [u32; 2], large: [[u32; 2]; 2], has_all: bool) -> Result<Targets> {
+        let [size, output_size] = large;
         let [width, height] = size;
         let base = ImageDesc { width, height, ..Default::default() };
         let mut image = |format, target| gpu.image(&ImageDesc { format, target, ..base });
@@ -118,7 +153,7 @@ impl Targets {
             format: Format::Rgba16f,
             ..Default::default()
         })?;
-        let output = gpu.image(&ImageDesc { target: true, ..full })?;
+        let output = gpu.image(&ImageDesc { width: shown[0], height: shown[1], target: true, ..Default::default() })?;
         let meter = gpu.buffer(16, Memory::Gpu)?;
         let picked = gpu.buffer(16 + 4 * size[0] as u64 * size[1] as u64, Memory::Gpu)?;
         let probes = crate::probes::Probes::new(gpu, size[0].div_ceil(2) * size[1].div_ceil(2))?;
@@ -131,10 +166,10 @@ impl Targets {
             fog,
             fog_known: false,
             probes,
-            size,
-            room: size,
-            size_before: size,
-            output_size,
+            size: room,
+            room,
+            size_before: room,
+            output_size: shown,
             visible,
             depth,
             pyramid,
@@ -159,8 +194,20 @@ impl Targets {
             frames: 0,
             before: Mat4::IDENTITY,
             last_eye: None,
+            plain: None,
+            has_all,
             kept: Kept::default(),
         })
+    }
+
+    /// Whose each pixel was in the last picture, for which `Renderer::tells_owners` was set.
+    pub fn owners(&self) -> &Image {
+        self.plain.as_ref().and_then(|p| p.owners.as_ref()).filter(|_| !self.has_all).unwrap_or(&self.visible)
+    }
+
+    /// Where light things in front of all else are drawn, unless this is a plain picture.
+    pub(crate) fn top(&self) -> Onto {
+        Onto { image: self.topped, size: self.output_size, depth: self.topped_depth.texture, color: self.color.texture, meter: self.meter.address }
     }
 
     /// Starts with the light in the air that another view already knows.
@@ -198,6 +245,9 @@ impl Targets {
         self.lamps.iter().chain(self.lamps_calm.iter().flatten()).chain(&self.sun_seen).chain(&self.fog).chain(&self.mirror).chain(&self.moved).chain(self.unsharp.iter().flatten()).chain(self.gathered.iter().flatten()).for_each(|i| gpu.destroy_image(i));
         self.probes.destroy(gpu);
         self.kept.destroy(gpu);
+        if let Some(plain) = self.plain {
+            plain.destroy(gpu);
+        }
         for image in [
             self.visible, self.depth, self.pyramid, self.color, self.normal, self.motion, self.glow, self.dark,
             self.light, self.air, a, b, self.topped, self.topped_depth, self.covers[0], self.covers[1], self.bloom, self.output,

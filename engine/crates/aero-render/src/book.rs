@@ -13,14 +13,26 @@ use std::time::{Duration, Instant, SystemTime};
 struct Drawing {
     shaders: Vec<&'static str>,
     colors: Vec<Format>,
-    /// Mixed with what is there, and without depth.
-    blend: bool,
-    /// Added up instead.
-    add: bool,
+    how: How,
 }
 
 /// A drawing's name, its shaders, and the formats that it draws into.
 pub type Named<'a> = (&'static str, &'a [&'static str], &'a [Format]);
+
+/// What becomes of the pixels that were there.
+#[derive(Clone, Copy, PartialEq)]
+pub enum How {
+    /// The nearest one stays.
+    Solid,
+    /// They shine through, and depth counts for nothing.
+    Mixed,
+    /// They shine through, unless something solid is in front.
+    MixedInDepth,
+    /// Light is added to them.
+    Added,
+    /// They are gone.
+    Over,
+}
 
 /// A stage and its SPIR-V.
 type Code = (Stage, Vec<u32>);
@@ -39,6 +51,8 @@ pub struct Book {
     /// A weak card, which leaves out light that few would miss.
     is_lean: bool,
     drawings: BTreeMap<&'static str, Drawing>,
+    /// Those that nobody has needed yet.
+    later: Vec<&'static str>,
     looked: Instant,
     newest: Option<SystemTime>,
     /// Another thread looks at the files, as that may take longer than some pictures. It says here what it found.
@@ -93,11 +107,13 @@ impl Book {
 
     /// Compute shaders by their names, and drawings with a shader each for corners and pixels. `mixed` ones blend with
     /// what is there.
-    pub fn open(gpu: &Gpu, folder: &Path, compute: &[&'static str], solid: &[Named], mixed: &[Named]) -> Result<Book> {
+    /// `later` says which of them wait until `complete` is called, as they may never be needed.
+    pub fn open(gpu: &Gpu, folder: &Path, compute: &[&'static str], drawings: &[(Named, How)], later: &dyn Fn(&str) -> bool) -> Result<Book> {
         let mut book = Book {
             folder: folder.into(),
             pipelines: BTreeMap::new(),
             drawings: BTreeMap::new(),
+            later: Vec::new(),
             has_rays: gpu.traces,
             is_simple: false,
             is_lean: !gpu.is_fast,
@@ -108,19 +124,30 @@ impl Book {
             trouble: String::new(),
             ordered_probes: ordered_probes(folder),
         };
-        let drawings = solid.iter().map(|d| (d, false)).chain(mixed.iter().map(|d| (d, true)));
-        for ((name, shaders, colors), blend) in drawings {
-            let add = shaders[0] == "render/spray.vert";
-            book.drawings.insert(name, Drawing { shaders: shaders.to_vec(), colors: colors.to_vec(), blend, add });
+        for ((name, shaders, colors), how) in drawings {
+            book.drawings.insert(name, Drawing { shaders: shaders.to_vec(), colors: colors.to_vec(), how: *how });
         }
-        let names: Vec<&'static str> = compute.iter().copied().chain(solid.iter().chain(mixed).map(|d| d.0)).collect();
-        let names: Vec<_> = names.into_iter().filter(|n| gpu.has_ray_query || !NEEDS_RAYS.contains(n)).collect();
-        for (name, made) in names.iter().zip(book.make(gpu, &names)) {
+        let names = compute.iter().copied().chain(drawings.iter().map(|d| d.0 .0));
+        let names: Vec<_> = names.filter(|n| gpu.has_ray_query || !NEEDS_RAYS.contains(n)).collect();
+        let (later, now): (Vec<_>, Vec<_>) = names.into_iter().partition(|n| later(n));
+        book.later = later;
+        book.add(gpu, &now)?;
+        Ok(book)
+    }
+
+    fn add(&mut self, gpu: &Gpu, names: &[&'static str]) -> Result<()> {
+        for (name, made) in names.iter().zip(self.make(gpu, names)) {
             if let Some(made) = made? {
-                book.pipelines.insert(name, made);
+                self.pipelines.insert(name, made);
             }
         }
-        Ok(book)
+        Ok(())
+    }
+
+    /// Makes those that were put off.
+    pub(crate) fn complete(&mut self, gpu: &Gpu) -> Result<()> {
+        let names = std::mem::take(&mut self.later);
+        self.add(gpu, &names)
     }
 
     fn compile(&self, name: &str, rays: bool) -> Result<Vec<u32>> {
@@ -183,7 +210,7 @@ impl Book {
         let shaders: Vec<Shader> = code.iter().map(|(stage, code)| Shader { stage: *stage, code }).collect();
         let pipeline = match drawing {
             None => compiler.compute(&ComputeDesc { shader: Shader { stage: Stage::Compute, code: &code[0].1 }, constants: &[] })?,
-            Some(d) => compiler.raster(&RasterDesc { shaders: &shaders, colors: &d.colors, depth: !d.blend, blend: d.blend, add: d.add, cull: Cull::None, ..Default::default() })?,
+            Some(d) => compiler.raster(&RasterDesc { shaders: &shaders, colors: &d.colors, depth: matches!(d.how, How::Solid | How::MixedInDepth), blend: matches!(d.how, How::Mixed | How::MixedInDepth), add: d.how == How::Added, cull: Cull::None, ..Default::default() })?,
         };
         Ok(Some(Made { pipeline, code }))
     }

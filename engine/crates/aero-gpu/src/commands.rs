@@ -280,6 +280,14 @@ impl<'a> Commands<'a> {
         (self.dt().cmd_draw)(self.list, vertices, instances, 0, 0);
     }
 
+    /// Triangles whose corners are 32-bit numbers in `corners`: `count` of them from the one with the number `first` on.
+    pub fn draw_indexed<T: Copy>(&mut self, pipeline: &Pipeline, push: &T, corners: &Slice, first: u32, count: u32) {
+        assert!((first as u64 + count as u64) * 4 <= corners.size, "corners past the end of a GPU buffer");
+        self.ready(pipeline, push);
+        (self.dt().cmd_bind_index_buffer)(self.list, corners.buffer, corners.offset, vk::INDEX_TYPE_UINT32);
+        (self.dt().cmd_draw_indexed)(self.list, count, 1, first, 0, 0);
+    }
+
     pub fn draw_indirect<T: Copy>(&mut self, pipeline: &Pipeline, push: &T, arguments: &Buffer, at: u64, count: u32) {
         self.ready(pipeline, push);
         (self.dt().cmd_draw_indirect)(self.list, arguments.handle, at, count, 16);

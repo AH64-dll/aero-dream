@@ -115,7 +115,7 @@ impl Affine {
 
 /// Four columns.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Mat4 {
     pub x: Vec4,
     pub y: Vec4,

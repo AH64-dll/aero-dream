@@ -515,7 +515,8 @@ impl GpuPoolFx {
             full_size: [full_sz[0] as f32, full_sz[1] as f32],
             near_plane: self.near_plane, step_px,
         };
-        cmd.begin(&aero_gpu::Pass { colors: &[aero_gpu::Target::keep(target)], ..Default::default() });
+        // The picture may be smaller than its image.
+        cmd.begin(&aero_gpu::Pass { colors: &[aero_gpu::Target::keep(target)], area: Some([0, 0, full_sz[0], full_sz[1]]), ..Default::default() });
         cmd.draw(&self.merge_pipe, &mpush, 3, 1);
         cmd.end();
     }
