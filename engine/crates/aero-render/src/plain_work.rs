@@ -352,8 +352,8 @@ fn draw_one(turned: &mut Turned, things: &Things, item: &Item, view: &View, to: 
             let at = [turned.at[0][i], turned.at[1][i], turned.at[2][i]];
             let tone = match tones.get(i) {
                 // Its colour is all there is.
-                Some(t) if item.is_raw && t[3] < 13 => [root(t[0]), root(t[1]), root(t[2])].map(|v| byte(v)),
-                Some(t) => [byte((root(t[0]) * color[0]).min(1.0)), byte((root(t[1]) * color[1]).min(1.0)), byte((root(t[2]) * color[2]).min(1.0))],
+                Some(t) if item.is_raw && t[3] < 13 => [t[0], t[1], t[2]],
+                Some(t) => std::array::from_fn(|k| (t[k] as f32 * color[k]).min(255.0) as u8),
                 None => [plain[0], plain[1], plain[2]],
             };
             let mut lit = [0; 4];
@@ -392,8 +392,8 @@ pub(crate) fn glare(turned: &Turned, things: &Things, item: &Item, i: usize) -> 
     let normal = [turned.normal[0][i], turned.normal[1][i], turned.normal[2][i]];
     let color = item.look.color.map(|c| c * c);
     let tone = match lean.tones.get(i) {
-        Some(t) if item.is_raw && t[3] < 13 => [t[0], t[1], t[2]].map(|v| v as f32 / 255.0),
-        Some(t) => std::array::from_fn(|k| t[k] as f32 * (1.0 / 255.0) * color[k]),
+        Some(t) if item.is_raw && t[3] < 13 => [t[0], t[1], t[2]].map(|v| (v as f32 / 255.0) * (v as f32 / 255.0)),
+        Some(t) => std::array::from_fn(|k| (t[k] as f32 * (1.0 / 255.0)) * (t[k] as f32 * (1.0 / 255.0)) * color[k]),
         None => color,
     };
     let lamps = &item.lamps[..if item.has_lit_pixels { 0 } else { item.lamp_count as usize }];
@@ -407,28 +407,6 @@ pub(crate) fn glare(turned: &Turned, things: &Things, item: &Item, i: usize) -> 
         lamp: lit.to_array(),
         uv: [uv.x * item.look.repeat.x, uv.y * item.look.repeat.y],
     }
-}
-
-/// The root of a byte that stands for 0 to 1.
-#[inline(always)]
-fn root(byte: u8) -> f32 {
-    static ROOTS: [f32; 256] = roots();
-    ROOTS[byte as usize]
-}
-
-const fn roots() -> [f32; 256] {
-    let (mut out, mut i) = ([0.0; 256], 1);
-    while i < 256 {
-        // Heron's way, as there are no roots before the program runs.
-        let (v, mut r, mut k) = (i as f32 / 255.0, 1.0, 0);
-        while k < 12 {
-            r = 0.5 * (r + v / r);
-            k += 1;
-        }
-        out[i] = r;
-        i += 1;
-    }
-    out
 }
 
 pub(crate) fn is_mirrored(rows: &Rows) -> bool {

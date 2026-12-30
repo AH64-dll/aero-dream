@@ -121,6 +121,21 @@ impl Pilot {
         self.steps.iter().flat_map(|s| &s.acts).any(|a| !matches!(a, Act::Press(_)))
     }
 
+    /// Ticks that may pass before it has to look at the screen again. It is told at the end what was in view, and some look all
+    /// the time. A picture can take longer than a hundred ticks.
+    pub fn blind(&self) -> u32 {
+        const OFTEN: u32 = 4;
+        let looks = |u: &Until| matches!(u, Until::See(_) | Until::Lose(_) | Until::Near(..));
+        if self.until.iter().any(looks) || self.steps.iter().flat_map(|s| &s.acts).any(|a| matches!(a, Act::Face(_))) {
+            return OFTEN;
+        }
+        let all: u32 = self.steps.iter().map(|s| s.ticks).sum();
+        let left = all.saturating_sub(self.total);
+        // What it waits for may come at any time, and then it tells what it saw half a second ago.
+        let most = if self.until.is_empty() { u32::MAX } else { 30 };
+        if left > OFTEN { (left - OFTEN).min(most) } else { OFTEN }
+    }
+
     /// The controls for the next tick, or why it is over. Only `walk`, `look` and `held` are set.
     pub fn next(&mut self, ears: &Ears) -> std::result::Result<Controls, Ended> {
         let wants_to_walk = |s: &Step| s.acts.iter().any(|a| matches!(a, Act::Walk(_)));
@@ -313,4 +328,23 @@ fn direction(word: &str) -> Option<Vec2> {
 fn unknown(word: &str) -> String {
     let actions: Vec<&str> = Controls::ACTIONS.iter().map(|a| a.0).collect();
     format!("can't '{word}'. Use: forward back left right wait, look left 30, face NAME, press BUTTON, {}", actions.join(" "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Without a graphics card a picture takes as long as hundreds of ticks.
+    #[test]
+    fn looks_only_if_it_has_to() {
+        let mut p = Pilot::read("forward 3s").unwrap();
+        assert_eq!(p.blind(), 176);
+        let ears = Ears { seen: &[], heard: &[], speed: 5.0 };
+        (0..178).for_each(|_| drop(p.next(&ears)));
+        assert_eq!(p.blind(), 4, "at its end it tells what is in view");
+        for words in ["forward 3s until see door", "face door 2s"] {
+            assert_eq!(Pilot::read(words).unwrap().blind(), 4, "{words}");
+        }
+        assert_eq!(Pilot::read("forward 3s until hurt").unwrap().blind(), 30);
+    }
 }

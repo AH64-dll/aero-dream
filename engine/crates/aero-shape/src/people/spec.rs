@@ -673,6 +673,8 @@ fn parse_humanoid(toks: &[&str]) -> Result<HumanoidSpec, String> {
                 s.seed = v.parse::<u32>().map_err(|_| format!("invalid seed '{v}'"))?;
                 ex.has_seed = true;
             }
+            // Only bones, for whoever is built from other things. Whoever cooks bodies looks at the word itself.
+            "bare" => {}
             other => return Err(format!("unknown humanoid option '{other}'")),
         }
     }

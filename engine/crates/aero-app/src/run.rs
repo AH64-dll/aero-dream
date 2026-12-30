@@ -220,7 +220,7 @@ impl Running {
             let dt = self.game.clock.dt;
             let show = &mut self.show;
             let stepped = self.game.pace == Pace::Step && self.game.is_played();
-            if stepped {
+            if stepped && self.game.needs_eyes() {
                 self.game.catch_up();
                 show.update(&self.game.world, dt);
                 show.paint_ui(&self.ui);

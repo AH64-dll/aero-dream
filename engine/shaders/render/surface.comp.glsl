@@ -71,7 +71,11 @@ void main() {
     uint stuff = 0u;
     bool is_ground = (m.flags & GROUND) != 0u, is_box = mesh.is_sided == 1u, is_broken = (m.flags & RAW) != 0u, is_metric = (m.flags & METRIC) != 0u;
     if (uint64_t(mesh.colors) != 0 && !is_ground) {
-        for (int i = 0; i < 3; i++) tone[i] = unpackUnorm4x8(mesh.colors.at[corner[i]]);
+        for (int i = 0; i < 3; i++) {
+            // They are kept as roots, see `AMOD_VERSION`.
+            tone[i] = unpackUnorm4x8(mesh.colors.at[corner[i]]);
+            tone[i].rgb *= tone[i].rgb;
+        }
         vec4 mixed = share.x * tone[0] + share.y * tone[1] + share.z * tone[2];
         if (is_broken) {
             // The last part is 1 where the wall's own look goes on. Near 0 it says what a face is made of, and the rest is its

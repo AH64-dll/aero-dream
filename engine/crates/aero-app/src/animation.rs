@@ -21,7 +21,7 @@ use eval::{
 };
 use springs::{SpringInput, Springs};
 
-use crate::anim_rig::{ensure_body_registered, norm, RigData};
+use crate::anim_rig::{ensure_body_registered, is_bare, norm, RigData};
 use aero_anim::{
     apply_foot_ik_and_hip_drop, apply_look_at_chain, blend_additive, blend_masked,
     humanoid_stride, move_info, Figure, HumanoidGait, Pose,
@@ -108,6 +108,12 @@ fn cores() -> usize {
 /// A person or an animal of these words.
 pub(crate) fn cook_body(words: &str, lod: u8, cache_dir: &std::path::Path, pool: &Pool) -> Result<(CookedModelData, Vec<[PictureFile; 4]>), String> {
     let spec = parse_body_spec(words)?;
+    if is_bare(words) {
+        // A plain figure, the same for all, in case somebody looks after all.
+        static PLAIN: std::sync::OnceLock<Option<CookedModelData>> = std::sync::OnceLock::new();
+        let plain = PLAIN.get_or_init(|| aero_assets::cook_shape(&crate::anim_rig::body_to_shape("humanoid", 2).ok()?, pool).ok());
+        return Ok((plain.clone().ok_or("no plain figure")?, Vec::new()));
+    }
     if let Some(body) = body_cache::kept(cache_dir, words, lod) {
         return Ok(body);
     }
@@ -241,7 +247,7 @@ impl Playback {
         if self.library.has(shape) && !self.pending_cook.contains(shape) {
             return Ok(());
         }
-        if self.waits {
+        if self.waits || is_bare(shape) {
             let pool = Pool::new(2);
             return ensure_body_registered(&self.library, shape, 0, &self.cache_dir, &pool);
         }

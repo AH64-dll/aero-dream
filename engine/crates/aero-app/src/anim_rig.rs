@@ -60,6 +60,11 @@ pub(crate) fn ensure_body_registered(
     library.put_cooked(name, cooked, textures)
 }
 
+/// `humanoid bare seed=1` has the bones of `humanoid seed=1`, and nothing is made that could be seen of it.
+pub(crate) fn is_bare(words: &str) -> bool {
+    words.starts_with("humanoid") && words.split_whitespace().any(|w| w == "bare")
+}
+
 /// Either an SoA-cached compressed clip or a raw clip fallback when compression rejects an edge case.
 pub(crate) enum PreparedClip {
     Fast(CompressedClip),
@@ -265,7 +270,8 @@ impl RigData {
                     let m = aero_shape::people::measures_for(h);
                     let anchors = aero_shape::people::anchors_for(&m);
                     let anc = anchors.as_array();
-                    (aero_anim::humanoid_skeleton_from_anchors(anc), anc, h.height, worn_of(aero_shape::people::hanging_of(h, &m, &anchors)))
+                    let worn = if is_bare(shape_name) { None } else { worn_of(aero_shape::people::hanging_of(h, &m, &anchors)) };
+                    (aero_anim::humanoid_skeleton_from_anchors(anc), anc, h.height, worn)
                 }
                 _ => {
                     let (sk, anc) = humanoid_skeleton();

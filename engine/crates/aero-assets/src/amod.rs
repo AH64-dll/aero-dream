@@ -6,7 +6,7 @@ use aero_math::{Vec3, Vec4};
 use std::mem::size_of;
 
 pub const AMOD_MAGIC: &[u8; 4] = b"AMOD";
-pub const AMOD_VERSION: u32 = 2;
+pub const AMOD_VERSION: u32 = 3;
 pub const AMOD_FLAG_MORPH_LEVEL0_ONLY: u32 = 1;
 pub const AMOD_FLAG_FOLIAGE: u32 = 2;
 pub(crate) const HEADER_LEN: usize = 64;

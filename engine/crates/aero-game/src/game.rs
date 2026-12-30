@@ -271,6 +271,8 @@ pub struct Game {
     pub pace: Pace,
     /// Somebody sits at a window, so time should pass as it does for them.
     pub is_watched: bool,
+    /// Ticks that whoever plays goes on without looking.
+    blind: u32,
     /// Seconds that real time is ahead of the game.
     pub(crate) debt: f32,
     /// What a person does. The app sets it; `pressed` and `released` are worked out in `give`.
@@ -338,6 +340,7 @@ impl Game {
             debt: 0.0,
             person: Controls::default(),
             seen: Vec::new(),
+            blind: 0,
             log: Vec::new(),
             shots: Vec::new(),
             views: Vec::new(),
@@ -389,16 +392,15 @@ impl Game {
             self.debt = 0.0;
             // As many as fit into a frame, so that an agent doesn't wait for real time.
             let started = Instant::now();
+            // Who plays has to look at the screen now and then.
+            let most = self.playing.as_ref().map_or(u32::MAX, |p| p.pilot.blind());
             let mut ticks = 0;
-            while (self.steps.is_some() || self.playing.is_some()) && started.elapsed().as_millis() < 12 {
+            while (self.steps.is_some() || self.playing.is_some()) && started.elapsed().as_millis() < 12 && ticks < most {
                 self.tick();
                 after(&self.world);
                 ticks += 1;
-                // Who plays has to look at the screen now and then.
-                if self.playing.is_some() && ticks >= 4 {
-                    break;
-                }
             }
+            self.blind = most.saturating_sub(ticks);
             if self.is_watched {
                 self.look();
             }
@@ -661,6 +663,11 @@ impl Game {
     /// Whether an agent plays or time runs step by step, so that somebody wants to see it soon.
     pub fn is_played(&self) -> bool {
         self.playing.is_some()
+    }
+
+    /// Whether that somebody goes by what is on the screen now.
+    pub fn needs_eyes(&self) -> bool {
+        self.playing.is_some() && self.blind == 0
     }
 
     /// Later than the command that asked for it.

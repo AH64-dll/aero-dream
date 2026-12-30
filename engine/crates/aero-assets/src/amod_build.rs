@@ -198,7 +198,9 @@ fn cook(model: &Model, parts: &[DrawPart], missing_textures: &[String], is_exact
                 if any_colors {
                     for i in 0..nv {
                         let col = cut.colors.get(i).copied().unwrap_or(Vec4::ONE);
-                        colors.push([q8(col.x), q8(col.y), q8(col.z), q8(col.w)]);
+                        // As the root of the light, so that dark colours get their share of the 255 steps. Readers square it.
+                        let root = |v: f32| q8(v.max(0.0).sqrt());
+                        colors.push([root(col.x), root(col.y), root(col.z), q8(col.w)]);
                     }
                 }
                 if any_skin {

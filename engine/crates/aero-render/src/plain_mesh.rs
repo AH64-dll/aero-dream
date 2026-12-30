@@ -26,7 +26,7 @@ pub(crate) struct Version {
 pub(crate) struct Lean {
     pub at: [Vec<f32>; 3],
     pub normal: [Vec<f32>; 3],
-    /// Four bytes for each vertex, or nothing.
+    /// Four bytes for each vertex, or nothing. The first three are roots of light.
     pub tones: Vec<[u8; 4]>,
     pub uv: Vec<Vec2>,
     pub joints: Vec<[u16; 4]>,
