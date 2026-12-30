@@ -58,8 +58,8 @@ only: there was no such card here, so **levels 1 to 3 are not measured on real c
 
 ## No stumbling when the world comes in
 
-Stage 1 of SARSAGA, whole ride at 640x360, two other programs at work on the same cores: worst picture 98 ms (the first
-second; 65 ms afterwards), 99% under 38 ms, median 19 ms. Before, on the same busy machine: 190 to 264 ms, 99% under 96 to 111.
+Stage 1 of SARSAGA, whole ride at 640x360 on a quiet machine, two runs: median 16 ms, 95% under 26, 99% under 32, worst 90 (the
+first tick of the stage) and 55 to 60 after that. Before, also quiet: median 17.1, 95% under 29, worst 152.
 
 | What | Where |
 |---|---|
