@@ -75,6 +75,16 @@ impl Default for Transform2D {
     }
 }
 
+/// What is different while a node is chosen by keys or pad. With any of them there is no ring around it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Focus {
+    pub fill: Option<Color>,
+    pub text: Option<Color>,
+    pub border: Option<Color>,
+    /// Of the letters on a button.
+    pub size: Option<f32>,
+}
+
 /// Complete visual style attached to a UI node; optional token strings resolve via `Theme`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Style {
@@ -95,6 +105,7 @@ pub struct Style {
     pub transform: Transform2D,
     pub opacity: f32,
     pub blend: BlendMode,
+    pub focus: Focus,
 }
 
 impl Default for Style {
@@ -116,6 +127,7 @@ impl Default for Style {
             transform: Transform2D::default(),
             opacity: 1.0,
             blend: BlendMode::Normal,
+            focus: Focus::default(),
         }
     }
 }

@@ -59,6 +59,8 @@ pub struct UiSystem {
     pub(crate) agreed: Vec<(String, Did, u32)>,
     /// Which `NAME.COMPONENT.FIELD` gets the name of the next key that is pressed.
     pub listens: Option<String>,
+    /// Where the left stick was pushed to last: -1, 0 or 1 to the right and down.
+    pub stick: [i8; 2],
     /// `together host` and such, for the game.
     pub wishes: Vec<String>,
     /// A button with does=quit was pressed.
@@ -102,6 +104,7 @@ impl UiSystem {
             pending_events: Vec::new(),
             agreed: Vec::new(),
             listens: None,
+            stick: [0; 2],
             wishes: Vec::new(),
             quits: false,
             before: Vec::new(),
@@ -262,6 +265,12 @@ impl UiSystem {
         let Some((_, does)) = screen.and_then(|s| s.keys.iter().find(|k| k.0 == name)) else { return false };
         self.pending_events.push((does.clone(), Did::Pressed));
         true
+    }
+
+    /// What the button that keys and pads are on is called: by its `id`, or else by what it does.
+    pub fn chosen(&self) -> &str {
+        let name = |id| self.actions.ids.get(&id).or_else(|| self.actions.events.get(&id));
+        self.tree.focused.and_then(name).map_or("", String::as_str)
     }
 
     fn trigger_transition(&mut self) {

@@ -159,3 +159,38 @@ screen pause pause=1
     ui.go_back();
     assert!(!ui.quits);
 }
+
+#[test]
+fn a_chosen_button_can_have_a_look_of_its_own() {
+    let own = "radius=0 bg=#1e1428 border=#ffffff bw=1 size=20 focus_bg=#f7c52b focus_color=#1e1428 focus_border=#e8408f focus_size=30";
+    let src = format!("screen menu\n  column\n    button \"Go\" id=first does=start {own}\n    button \"Options\" does=options {own}\n");
+    let mut ui = UiSystem::from_text(&src);
+    assert!(ui.error.is_none(), "{:?}", ui.error);
+    let (mut world, pool) = (make_world(), Pool::new(1));
+    let mut draw = |ui: &mut UiSystem| {
+        let mut out = DrawList::default();
+        (0..30).for_each(|_| ui.step(&mut world, &Around::alone(&pool, 1.0 / 60.0)));
+        ui.tree.paint_dirty = true;
+        ui.paint_to(Vec2::new(1920.0, 1080.0), &BitmapTestFont, &mut out);
+        out
+    };
+    let is = |a: Color, hex: &str| assert_eq!(a, ui_doc::parse_color(hex, 0).unwrap());
+    let seen = draw(&mut ui);
+    assert_eq!(ui.chosen(), "first");
+    assert_eq!(seen.quads.len(), 2, "no ring besides the two buttons");
+    assert!(seen.quads.iter().all(|q| q.radii == [0.0; 4]), "square was asked for");
+    is(seen.quads[0].color, "#f7c52b");
+    is(seen.quads[0].border_color, "#e8408f");
+    is(seen.quads[1].color, "#1e1428");
+    let (g, o) = (&seen.glyphs[0], seen.glyphs.last().unwrap());
+    is(g.color, "#1e1428");
+    assert!(g.rect.h > o.rect.h * 1.3, "{} {}", g.rect.h, o.rect.h);
+    ui.handle_input(InputEvent::FocusMove(FocusDir::Down));
+    assert_eq!(ui.chosen(), "options", "without an id it is what it does");
+    is(draw(&mut ui).quads[1].color, "#f7c52b");
+    // Without any of it the ring stays, and usual buttons have round corners.
+    let mut ui = UiSystem::from_text("screen menu\n  button \"Go\" does=start\n");
+    let seen = draw(&mut ui);
+    assert_eq!(seen.quads.len(), 2);
+    assert!(seen.quads[0].radii[0] >= 10.0);
+}
