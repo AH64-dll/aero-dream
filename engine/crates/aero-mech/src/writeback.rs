@@ -98,7 +98,8 @@ impl Mechanics {
             }
             let is_asleep = self.phys.bodies.is_asleep(i);
             let need_dyn = s.last_kind == 2 && !is_asleep;
-            let need_kin = s.last_kind == 1 && !s.kin_moved_by_place;
+            // The place of something that hangs on another one is its own, and physics only knows where it is in the world.
+            let need_kin = s.last_kind == 1 && !s.kin_moved_by_place && s.last_parent.is_none();
             if !need_dyn && !need_kin { continue; }
             if need_dyn {
                 self.prev_awake.push(bi);
