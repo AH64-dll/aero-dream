@@ -9,26 +9,26 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const ON_SCREEN: u32 = 1;
-const LETTER: u32 = 2;
+pub(crate) const LETTER: u32 = 2;
 const SHARP: u32 = 4;
-const LIT: u32 = 8;
+pub(crate) const LIT: u32 = 8;
 /// The lower right corner is moved by `edge`.
 const BENT: u32 = 16;
 /// Its colours are those of the screen already, and multiplied by how solid they are.
-const PAINTED: u32 = 32;
+pub(crate) const PAINTED: u32 = 32;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Flat {
-    corner: Vec3,
-    image: u32,
-    across: Vec3,
-    how: u32,
-    down: Vec3,
-    soft: f32,
-    uv: Vec4,
-    color: Vec4,
-    edge: Vec4,
+    pub corner: Vec3,
+    pub image: u32,
+    pub across: Vec3,
+    pub how: u32,
+    pub down: Vec3,
+    pub soft: f32,
+    pub uv: Vec4,
+    pub color: Vec4,
+    pub edge: Vec4,
 }
 
 /// Where one whole sprite or label is, to find out how much of it a player sees.
@@ -54,6 +54,8 @@ pub(crate) struct Letters {
     font: DynamicSdfFont,
     pages: Vec<Image>,
     game_dir: Option<PathBuf>,
+    /// Goes up when letters are added.
+    pub changes: u64,
 }
 
 /// A loaded picture: its number for shaders, and its size in pixels.
@@ -79,7 +81,7 @@ impl Letters {
         let image = gpu.image(&ImageDesc { width, height, format: Format::R8, ..Default::default() })?;
         gpu.now(|c| c.write_image(&image, 0, 0, pixels))?;
         let _ = font.take_dirty_pages();
-        Ok(Letters { font, pages: vec![image], game_dir: game_dir.map(Path::to_path_buf) })
+        Ok(Letters { font, pages: vec![image], game_dir: game_dir.map(Path::to_path_buf), changes: 1 })
     }
 
     /// Reloads fonts inside an active command buffer if the game folder changed.
@@ -98,7 +100,7 @@ impl Letters {
         c.write_image(&image, 0, 0, pixels)?;
         c.barrier(aero_gpu::Commands::COPY, aero_gpu::Commands::RASTER);
         let _ = font.take_dirty_pages();
-        let next = Letters { font, pages: vec![image], game_dir: game_dir.map(Path::to_path_buf) };
+        let next = Letters { font, pages: vec![image], game_dir: game_dir.map(Path::to_path_buf), changes: self.changes + 1 };
         let old = std::mem::replace(self, next);
         old.destroy(c.gpu);
         Ok(())
@@ -129,7 +131,18 @@ impl Letters {
             c.write_image(&self.pages[pi], 0, 0, pixels)?;
         }
         c.barrier(aero_gpu::Commands::COPY, aero_gpu::Commands::RASTER);
+        self.changes += 1;
         Ok(true)
+    }
+
+    /// The page of letters that is this texture, counted from 1.
+    pub fn page_of(&self, texture: u32) -> Option<u32> {
+        self.pages.iter().position(|p| p.texture == texture).map(|n| n as u32 + 1)
+    }
+
+    /// Width, height and how far borders are, for each page.
+    pub fn sheets(&self) -> impl Iterator<Item = (u32, u32, &[u8])> {
+        (0..self.pages.len()).map_while(|n| self.font.page_r8(n))
     }
 
     #[allow(dead_code)]

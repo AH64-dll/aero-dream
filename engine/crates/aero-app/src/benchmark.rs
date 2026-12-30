@@ -73,7 +73,7 @@ impl Benchmark {
             self.gpu.push(t.total as f64);
             // One name may stand for several parts of a picture.
             let mut sums: BTreeMap<&'static str, f64> = BTreeMap::new();
-            for &(name, cost) in t.zones.iter().filter(|z| z.1.is_finite()) {
+            for &(name, cost) in t.zones.iter().chain(show.renderer.plain_times()).filter(|z| z.1.is_finite()) {
                 *sums.entry(name).or_default() += cost as f64;
             }
             sums.into_iter().for_each(|(name, cost)| self.zones.entry(name).or_default().push(cost));

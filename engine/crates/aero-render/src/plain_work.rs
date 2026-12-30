@@ -2,6 +2,7 @@
 //! work, and the graphics card, if there is one, gets only triangles that are in the picture.
 use crate::camera::Sight;
 use crate::data::{Instance, LightData, MaterialData, Rows, HOLES, RAW, THIN};
+use crate::paint_setup::Vert;
 use crate::plain_mesh::Lean;
 use crate::plain_turn::{Turned, View};
 use crate::Result;
@@ -34,6 +35,8 @@ pub(crate) struct Corner {
 type Dark = [f32; 3];
 
 pub(crate) const LAMP_MOST: f32 = 16.0;
+/// Metres between corners, about, from which on lamps are worked out for each pixel.
+const LAMP_GAP: f32 = 0.3;
 
 /// How things are drawn, in this order.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -47,14 +50,14 @@ pub(crate) enum Kind {
 
 /// What the material and the mesh make of a corner.
 #[derive(Clone, Copy, Debug)]
-struct Look {
-    kind: Kind,
+pub(crate) struct Look {
+    pub kind: Kind,
     /// Roots.
     color: [f32; 3],
-    solid: f32,
-    glow: f32,
-    smooth: f32,
-    image: u32,
+    pub solid: f32,
+    pub glow: f32,
+    pub smooth: f32,
+    pub image: u32,
     repeat: Vec2,
 }
 
@@ -75,6 +78,8 @@ fn look_of(m: &MaterialData) -> Look {
     let holed = m.flags & (HOLES | THIN) != 0;
     let kind = match () {
         _ if m.clear > 0.01 || m.flags & THIN != 0 || m.color.w < 0.99 && !holed => Kind::Clear,
+        // Holes need a look at each pixel, as glass does.
+        _ if holed && m.images[0] != 0 => Kind::Clear,
         _ if m.images[0] != 0 => Kind::Pictured,
         _ => Kind::Solid,
     };
@@ -90,16 +95,18 @@ pub(crate) struct Moved {
 }
 
 /// One mesh to draw.
-struct Item {
-    instance: u32,
-    version: u32,
-    look: Look,
+pub(crate) struct Item {
+    pub instance: u32,
+    pub version: u32,
+    pub look: Look,
     /// Metres from the eye.
-    far: f32,
+    pub far: f32,
     /// Where its corners begin, and its triangles.
     first: u32,
-    lamps: [u8; 4],
-    lamp_count: u8,
+    pub lamps: [u8; 4],
+    pub lamp_count: u8,
+    /// Its corners are too far apart for the light of lamps.
+    pub has_lit_pixels: bool,
     is_raw: bool,
 }
 
@@ -129,10 +136,10 @@ impl Shape {
     fn version(&self, error: f32) -> u32 {
         self.lean.version(error).max(self.finest) as u32
     }
-    fn at(&self) -> &[Vec<f32>; 3] {
+    pub fn at(&self) -> &[Vec<f32>; 3] {
         self.moved.as_ref().map_or(&self.lean.at, |m| &m.at)
     }
-    fn normal(&self) -> &[Vec<f32>; 3] {
+    pub fn normal(&self) -> &[Vec<f32>; 3] {
         self.moved.as_ref().map_or(&self.lean.normal, |m| &m.normal)
     }
 }
@@ -175,11 +182,11 @@ const WRONG: f32 = 0.7;
 const LEAST: f32 = 0.6;
 
 /// A mesh is shared by threads that only read it.
-struct Shared<'a, T>(&'a T);
+pub(crate) struct Shared<'a, T>(pub &'a T);
 // SAFETY: the threads only read numbers behind the counted pointers and never copy or drop one of those.
 unsafe impl<T> Sync for Shared<'_, T> {}
 impl<T> Shared<'_, T> {
-    fn get(&self) -> &T {
+    pub fn get(&self) -> &T {
         self.0
     }
 }
@@ -229,6 +236,18 @@ impl Work {
         Ok(Seen { vertices: to.address, corners, runs, triangles: at / 3 })
     }
 
+    /// Finds what the eye sees, near things first.
+    pub fn seen_items(&mut self, things: &Things, sight: &Sight) -> &[Item] {
+        self.choose(things, sight);
+        &self.items
+    }
+
+    /// The same for the sun, see `shade`.
+    pub fn dark_items(&mut self, things: &Things, planes: &[Vec4], texel: f32, wanted: &dyn Fn(&Instance) -> bool) -> &[Item] {
+        self.choose_dark(things, planes, texel, wanted);
+        &self.items
+    }
+
     fn choose(&mut self, things: &Things, sight: &Sight) {
         self.items.clear();
         for (number, instance) in things.instances.iter().enumerate() {
@@ -253,7 +272,9 @@ impl Work {
             let version = shape.version(WRONG / pixels / instance.size.max(1e-6));
             let (lamps, lamp_count) = nearest_lamps(things.lights, middle, radius);
             let is_raw = things.materials[instance.material as usize].flags & RAW != 0;
-            self.items.push(Item { instance: number as u32, version, look, far: far - radius * 0.5, first: 0, lamps, lamp_count, is_raw });
+            let corners = shape.lean.versions[version as usize].vertices as f32;
+            let has_lit_pixels = lamp_count > 0 && radius > LAMP_GAP * corners.sqrt();
+            self.items.push(Item { instance: number as u32, version, look, far: far - radius * 0.5, first: 0, lamps, lamp_count, has_lit_pixels, is_raw });
         }
         // Near ones first, so that what they hide costs little.
         self.items.sort_unstable_by(|a, b| {
@@ -285,7 +306,7 @@ fn nearest_lamps(all: &[LightData], middle: Vec3, radius: f32) -> ([u8; 4], u8) 
 }
 
 /// Light of a lamp on a matt surface. Matches `lamp_at` in bsdf.glsl.
-fn lamp(light: &LightData, at: Vec3, normal: Vec3) -> Vec3 {
+pub(crate) fn lamp(light: &LightData, at: Vec3, normal: Vec3) -> Vec3 {
     let to = light.position - at;
     let far2 = to.length_squared().max(1e-6);
     let part = far2 / (light.reach * light.reach);
@@ -362,6 +383,32 @@ fn draw_one(turned: &mut Turned, things: &Things, item: &Item, view: &View, to: 
     corners
 }
 
+/// One corner for the processor's own painting.
+#[inline(always)]
+pub(crate) fn glare(turned: &Turned, things: &Things, item: &Item, i: usize) -> Vert {
+    let instance = &things.instances[item.instance as usize];
+    let lean = &things.leans[instance.mesh as usize].lean;
+    let at = [turned.at[0][i], turned.at[1][i], turned.at[2][i]];
+    let normal = [turned.normal[0][i], turned.normal[1][i], turned.normal[2][i]];
+    let color = item.look.color.map(|c| c * c);
+    let tone = match lean.tones.get(i) {
+        Some(t) if item.is_raw && t[3] < 13 => [t[0], t[1], t[2]].map(|v| v as f32 / 255.0),
+        Some(t) => std::array::from_fn(|k| t[k] as f32 * (1.0 / 255.0) * color[k]),
+        None => color,
+    };
+    let lamps = &item.lamps[..if item.has_lit_pixels { 0 } else { item.lamp_count as usize }];
+    let lit = lamps.iter().fold(Vec3::ZERO, |sum, l| sum + lamp(&things.lights[*l as usize], Vec3::from_array(at), Vec3::from_array(normal)));
+    let uv = lean.uv[i];
+    Vert {
+        clip: [turned.clip[0][i], turned.clip[1][i], turned.clip[2][i], turned.clip[3][i]],
+        at,
+        normal,
+        tone,
+        lamp: lit.to_array(),
+        uv: [uv.x * item.look.repeat.x, uv.y * item.look.repeat.y],
+    }
+}
+
 /// The root of a byte that stands for 0 to 1.
 #[inline(always)]
 fn root(byte: u8) -> f32 {
@@ -384,7 +431,7 @@ const fn roots() -> [f32; 256] {
     out
 }
 
-fn is_mirrored(rows: &Rows) -> bool {
+pub(crate) fn is_mirrored(rows: &Rows) -> bool {
     let [a, b, c] = rows.map(|r| r.xyz());
     a.dot(b.cross(c)) < 0.0
 }
@@ -398,8 +445,8 @@ pub(crate) struct Darks {
 }
 
 impl Work {
-    /// Everything that throws a shadow into the square that the sun looks at. `wanted` says which instances count.
-    pub fn shade(&mut self, c: &mut Commands, pool: &Pool, things: &Things, view: &View, planes: &[Vec4], texel: f32, wanted: impl Fn(&Instance) -> bool) -> Result<Darks> {
+    /// Finds what throws a shadow. Gives the number of vertices and corners.
+    fn choose_dark(&mut self, things: &Things, planes: &[Vec4], texel: f32, wanted: &dyn Fn(&Instance) -> bool) -> (u32, usize) {
         self.items.clear();
         let (mut vertices, mut room) = (0, 0);
         for (number, instance) in things.instances.iter().enumerate().filter(|i| wanted(i.1)) {
@@ -415,10 +462,16 @@ impl Work {
             let version = shape.version(texel * 0.7 / instance.size.max(1e-6));
             let v = &shape.lean.versions[version as usize];
             let look = Look { kind: Kind::Solid, color: [0.0; 3], solid: 1.0, glow: 0.0, smooth: 0.0, image: 0, repeat: Vec2::ONE };
-            self.items.push(Item { instance: number as u32, version, look, far: 0.0, first: vertices, lamps: [0; 4], lamp_count: 0, is_raw: false });
+            self.items.push(Item { instance: number as u32, version, look, far: 0.0, first: vertices, lamps: [0; 4], lamp_count: 0, has_lit_pixels: false, is_raw: false });
             vertices += v.vertices;
             room += v.corners.len();
         }
+        (vertices, room)
+    }
+
+    /// Everything that throws a shadow into the square that the sun looks at. `wanted` says which instances count.
+    pub fn shade(&mut self, c: &mut Commands, pool: &Pool, things: &Things, view: &View, planes: &[Vec4], texel: f32, wanted: impl Fn(&Instance) -> bool) -> Result<Darks> {
+        let (vertices, room) = self.choose_dark(things, planes, texel, &wanted);
         let to = c.room((vertices as usize * std::mem::size_of::<Dark>()) as u64)?;
         self.corners.resize(room.max(self.corners.len()), 0);
         let mut rest = &mut self.corners[..];

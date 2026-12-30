@@ -75,10 +75,10 @@ impl TrailPlan {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Knot {
-    at: Vec3,
-    age: f32,
-    across: Vec3,
-    width: f32,
+    pub at: Vec3,
+    pub age: f32,
+    pub across: Vec3,
+    pub width: f32,
 }
 
 #[repr(C)]

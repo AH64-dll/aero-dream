@@ -39,6 +39,8 @@ struct Known {
     model: Option<Rc<Loaded>>,
     textures: Vec<[PictureFile; 4]>,
     trouble: Option<String>,
+    /// The trouble, and what was said about it.
+    told: Option<(String, String)>,
 }
 
 #[derive(Default)]
@@ -188,7 +190,7 @@ impl Library {
         let Inner { assets, known, pool, changes, maker, rough, .. } = &mut *inner;
         if !known.contains_key(name) {
             let pool = pool.get_or_insert_with(|| Pool::new(1));
-            let ready = |model: Result<Loaded>| model.map(|m| Known { is_words: true, file: None, model: Some(Rc::new(m)), textures: Vec::new(), trouble: None });
+            let ready = |model: Result<Loaded>| model.map(|m| Known { is_words: true, file: None, model: Some(Rc::new(m)), textures: Vec::new(), trouble: None, told: None });
             let file = assets.as_mut().filter(|a| a.has(name)).map(|a| a.get(name));
             let somebody = maker.filter(|_| file.is_none()).and_then(|make| make(name));
             rough.extend(somebody.is_some().then(|| name.to_string()));
@@ -196,13 +198,13 @@ impl Library {
             let built_in = aero_cluster::shapes::make(name).filter(|_| file.is_none() || crate::BUILT_IN.contains(&name));
             let new = match (built_in.or(somebody), file) {
                 (Some(shape), _) => ready(loaded(&shape, 1, pool))?,
-                (None, Some(file)) => Known { is_words: false, file: Some(file), model: None, textures: Vec::new(), trouble: None },
+                (None, Some(file)) => Known { is_words: false, file: Some(file), model: None, textures: Vec::new(), trouble: None, told: None },
                 (None, None) => match (aero_assets::cook_words(name, pool), &mut *assets) {
                     // A mistake is remembered too, instead of trying it again for each picture.
                     (Some(made), _) => ready(made.and_then(|cooked| {
                         Ok(Loaded { rig: Rig::new(&cooked)?, cooked: Arc::new(cooked), version: 1 })
-                    })).unwrap_or_else(|why| Known { is_words: true, file: None, model: None, textures: Vec::new(), trouble: Some(why) }),
-                    (None, Some(assets)) if !name.is_empty() => Known { is_words: false, file: Some(assets.get(name)), model: None, textures: Vec::new(), trouble: None },
+                    })).unwrap_or_else(|why| Known { is_words: true, file: None, model: None, textures: Vec::new(), trouble: Some(why), told: None }),
+                    (None, Some(assets)) if !name.is_empty() => Known { is_words: false, file: Some(assets.get(name)), model: None, textures: Vec::new(), trouble: None, told: None },
                     _ => return Err(format!("no shape called '{name}'")),
                 },
             };
@@ -218,9 +220,14 @@ impl Library {
         match (&found.model, &found.trouble) {
             (Some(model), _) => Ok(Some(model.clone())),
             (None, Some(why)) => {
-                let all = crate::BUILT_IN.into_iter().chain(aero_assets::ready_made());
-                let near = aero_world::closest(name, all).filter(|_| !name.contains(['.', ' ', '/']));
-                Err(format!("{name}: {why}{}", near.map(|n| format!(" Or the shape '{n}'?")).unwrap_or_default()))
+                // It is asked for in each picture, but looking for a name like it takes a while.
+                if found.told.as_ref().is_none_or(|t| t.0 != *why) {
+                    let all = crate::BUILT_IN.into_iter().chain(aero_assets::ready_made());
+                    let near = aero_world::closest(name, all).filter(|_| !name.contains(['.', ' ', '/']));
+                    let text = format!("{name}: {why}{}", near.map(|n| format!(" Or the shape '{n}'?")).unwrap_or_default());
+                    found.told = Some((why.clone(), text));
+                }
+                Err(found.told.as_ref().map(|t| t.1.clone()).unwrap_or_default())
             }
             (None, None) => Ok(None),
         }
@@ -254,7 +261,7 @@ impl Library {
         let pool = inner.pool.get_or_insert_with(|| Pool::new(1));
         let model = Some(Rc::new(loaded(shape, version, pool)?));
         inner.rough.remove(name);
-        inner.known.insert(name.into(), Known { is_words: false, file: None, model, textures: Vec::new(), trouble: None });
+        inner.known.insert(name.into(), Known { is_words: false, file: None, model, textures: Vec::new(), trouble: None, told: None });
         inner.ahead.push(name.into());
         inner.changes += 1;
         Ok(())
@@ -274,7 +281,7 @@ impl Library {
         inner.rough.remove(name);
         // People are made again from their words. Pieces of walls go with `forget_pieces`.
         let is_words = !name.starts_with("broken ");
-        inner.known.insert(name.into(), Known { is_words, file: None, model, textures, trouble: None });
+        inner.known.insert(name.into(), Known { is_words, file: None, model, textures, trouble: None, told: None });
         inner.ahead.push(name.into());
         inner.changes += 1;
         Ok(())

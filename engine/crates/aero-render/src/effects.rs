@@ -511,7 +511,7 @@ impl Effects {
     }
 }
 
-fn aim(base: &EmitterDesc, seen: &EffectSeen, at: Vec3, turn: aero_math::Quat, scene: &Scene) -> EmitterDesc {
+pub(crate) fn aim(base: &EmitterDesc, seen: &EffectSeen, at: Vec3, turn: aero_math::Quat, scene: &Scene) -> EmitterDesc {
     let e = &seen.effect;
     let mut desc = base.clone();
     let is_on = e.on != 0;

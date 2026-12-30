@@ -6,8 +6,8 @@ use aero_cluster::{unfold, Cluster};
 use aero_math::{Aabb, Vec2, Vec3, Vec4};
 use std::collections::HashMap;
 
-/// So many numbers are worked on at once. The lists have a whole number of them.
-pub(crate) const LANES: usize = 8;
+/// The lists have a whole number of these.
+pub(crate) use crate::wide::LANES;
 
 /// The triangles of one version.
 pub(crate) struct Version {

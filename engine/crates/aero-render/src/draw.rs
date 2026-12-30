@@ -13,7 +13,7 @@ use crate::beside::Beside;
 use crate::plant_atlas::{ensure_plant_atlases, FoliagePixels, PlantAtlasPaths};
 use crate::plant_impostor::{ensure_impostor_atlas, ImpostorAtlas, IMP_NAMES, IMP_SPECIES};
 use crate::plants::{is_forest_plant, plant_look, plant_parts, spot, wind_rows, Felled, PlantPart, Plants};
-use crate::flat::{collect, Flat, Flats, Letters, Loaded, Patch, Run, Tag};
+use crate::flat::{Flat, Flats, Letters, Patch, Run, Tag};
 use crate::bend::Bends;
 use crate::kept::{source_of, Kept};
 use crate::library::Library;
@@ -129,7 +129,7 @@ pub struct Renderer {
     /// The pixel that somebody wants to know all about, and where the GPU writes that to.
     pub(crate) asked: Option<([i32; 2], u64)>,
     weather: Weather,
-    maps: crate::assets::Maps,
+    pub(crate) maps: crate::assets::Maps,
     pub(crate) textures: Textures,
     /// What is wrong with files that are in use.
     pub troubles: Vec<String>,
@@ -140,6 +140,10 @@ pub struct Renderer {
     bends: Bends,
     /// Another way to draw, from when it is used.
     pub(crate) plain: Option<crate::plain::Plain>,
+    /// The plain way without a driver: the processor fills every pixel itself.
+    pub(crate) paints: bool,
+    pub(crate) pictures: crate::paint_pictures::PaintPictures,
+    pub(crate) pages: crate::paint_pictures::PaintPages,
     /// The bones of one thing.
     palette: Vec<Mat4>,
     poses: [Pose; 2],
@@ -156,13 +160,13 @@ pub struct Renderer {
     pub drawn: Vec<Entity>,
     /// Sprites and words of the last frame.
     pub(crate) flats: Flats,
-    flat_list: u64,
+    pub(crate) flat_list: u64,
     /// Words to put on top of the next pictures.
     pub tags: Vec<Tag>,
     /// Window-resolution UI overlay drawn after all post-processing passes.
     pub overlay: Option<crate::overlay::UiOverlay>,
-    letters: Letters,
-    white: Image,
+    pub(crate) letters: Letters,
+    pub(crate) white: Image,
     /// 512 by 512 random numbers, see ground.glsl.
     pub(crate) dice: Image,
     pub(crate) effects: Effects,
@@ -209,7 +213,7 @@ struct To<const N: usize> {
 }
 
 /// A number that looks like chance.
-fn stirred(i: u32) -> u32 {
+pub(crate) fn stirred(i: u32) -> u32 {
     let mut h = i.wrapping_add(1).wrapping_mul(0x9e37_79b1);
     h = (h ^ (h >> 15)).wrapping_mul(0x85eb_ca6b);
     h = (h ^ (h >> 13)).wrapping_mul(0xc2b2_ae35);
@@ -380,7 +384,7 @@ impl Renderer {
             c.write_image(&dice, 0, 0, &thrown)
         })?;
         let (letters, effects) = (Letters::new(gpu)?, Effects::new(gpu)?);
-        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, dice, effects, airs: Default::default(), waters: Default::default(), weather: Default::default(), grounds: Default::default(), plants: Plants::default(), soft: Default::default(), plant_atlases: None, impostor_atlas: None, foliage_pixels: None, painting: Default::default(), baking: Default::default(), has_effects: false, library: Default::default(), waits: true, spares: false, part: 0, tells_owners: false, is_fresh: false, chosen: None, asked: None, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), plain: None, palette: Vec::new(), poses: Default::default(), book, lists: None, skies, shadows, sun_squares: Default::default(), clusters: 0, drawn: Vec::new(), frame: 0, has_mesh_shader })
+        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, dice, effects, airs: Default::default(), waters: Default::default(), weather: Default::default(), grounds: Default::default(), plants: Plants::default(), soft: Default::default(), plant_atlases: None, impostor_atlas: None, foliage_pixels: None, painting: Default::default(), baking: Default::default(), has_effects: false, library: Default::default(), waits: true, spares: false, part: 0, tells_owners: false, is_fresh: false, chosen: None, asked: None, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, bends: Default::default(), plain: None, paints: false, pictures: Default::default(), pages: Default::default(), palette: Vec::new(), poses: Default::default(), book, lists: None, skies, shadows, sun_squares: Default::default(), clusters: 0, drawn: Vec::new(), frame: 0, has_mesh_shader })
     }
 
     /// What is left of broken trees.
@@ -484,7 +488,7 @@ impl Renderer {
 
     /// Another number whenever images of materials arrived, changed or went.
     pub(crate) fn image_changes(&self) -> u64 {
-        self.textures.changes
+        self.textures.changes + self.pictures.changes
     }
 
     /// Sets the GPU memory budget for streamed material textures in bytes.
@@ -573,14 +577,18 @@ impl Renderer {
             }
         };
         for (number, file) in out.images.iter_mut().zip(&files) {
-            *number = self.textures.number(file);
+            *number = if self.paints { 0 } else { self.textures.number(file) };
             if let PictureFile::Broken(why) = file {
                 if !self.troubles.contains(why) {
                     self.troubles.push(why.clone());
                 }
             }
         }
-        if self.textures.has_holes(&files[0]) {
+        if self.paints {
+            // Of all of them it takes only the colours.
+            out.images[0] = self.pictures.number(&files[0]);
+        }
+        if self.pictures.has_holes(&files[0]) || self.textures.has_holes(&files[0]) {
             out.flags |= HOLES;
         }
         (out, files.iter().any(|f| *f != PictureFile::None))
@@ -793,6 +801,7 @@ impl Renderer {
             c.gpu.traces = chosen.traces;
             self.chosen = Some(chosen);
         }
+        self.paints = chosen.is_plain && c.gpu.is_processor;
         if chosen.is_plain {
             kept.suit(false);
             return Ok(());
@@ -1501,12 +1510,18 @@ impl Renderer {
 
     /// Queues physics impact dust puffs for the next rendered frame.
     pub fn queue_impact_dust(&mut self, items: &[crate::effects::ImpactDust]) {
-        self.effects.queue_impacts(items);
+        match self.plain.as_mut().filter(|_| self.paints) {
+            Some(plain) => plain.air.queue_impacts(items),
+            None => self.effects.queue_impacts(items),
+        }
     }
 
     /// What flies off where two things hit each other. The materials are numbered as in `aero_game::STUFF`.
     pub fn hit(&mut self, at: Vec3, normal: Vec3, impulse: f32, of: u8, on: u8) {
-        self.effects.hit(at, normal, impulse, of, on);
+        match self.plain.as_mut().filter(|_| self.paints) {
+            Some(plain) => plain.air.hit(at, normal, impulse, of, on),
+            None => self.effects.hit(at, normal, impulse, of, on),
+        }
     }
 
     /// Sprites, words and particles on top of the joined frames.
@@ -1520,42 +1535,9 @@ impl Renderer {
         let flames = crate::flames::collect(scene, eye, part);
         effects.extend(flames.iter().zip(FLAMES..).map(|(t, n)| (t.far, n)));
         let noise = if flames.is_empty() { 0 } else { self.skies.noise(c, &self.book)? };
-        if let Some(overlay) = &mut self.overlay {
-            overlay.draw_panels(c)?;
-        }
-        let mut images = Vec::with_capacity(scene.pictures.len());
-        for name in &scene.pictures {
-            let nothing = Loaded { texture: self.white.texture, size: [1, 1] };
-            images.push(if name.is_empty() {
-                nothing
-            } else if let Some(entity) = name.strip_prefix(crate::scene::PANEL) {
-                let unpainted = Loaded { size: [0, 0], ..nothing };
-                self.overlay.as_ref().zip(entity.parse().ok()).and_then(|(o, e)| o.panel(e)).unwrap_or(unpainted)
-            } else {
-                self.maps.image(c, &self.library, name).unwrap_or_else(|e| {
-                    self.troubles.push(e);
-                    nothing
-                })
-            });
-        }
         let size = Vec2::new(onto.size[0] as f32, onto.size[1] as f32);
         let area = Some([0, 0, onto.size[0], onto.size[1]]);
-        if !self.waits {
-            // Drain finished background glyphs before collecting so they show one frame earlier.
-            self.letters.sync(c, false)?;
-            self.flats = collect(scene, &mut self.letters, &images, &effects, eye, part, size.x / size.y);
-            crate::flat::tags(&self.tags, &mut self.letters, &mut self.flats.all, size);
-        } else {
-            for is_again in [false, true] {
-                self.flats = collect(scene, &mut self.letters, &images, &effects, eye, part, size.x / size.y);
-                crate::flat::tags(&self.tags, &mut self.letters, &mut self.flats.all, size);
-                // Letters that were asked for just now get their places. A shot waits for them.
-                if is_again || !self.letters.sync(c, true)? {
-                    break;
-                }
-            }
-        }
-        self.flat_list = c.data(&self.flats.all)?;
+        self.gather(c, scene, eye, part, &effects, size)?;
         if self.flats.runs.is_empty() {
             return Ok(());
         }

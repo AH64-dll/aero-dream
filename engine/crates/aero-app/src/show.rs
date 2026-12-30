@@ -378,7 +378,7 @@ impl Show {
 
     pub fn costs(&self) -> String {
         let t = self.gpu.timings();
-        let zones: Vec<String> = t.zones.iter().filter(|z| z.1 >= 0.05).map(|z| format!("{} {:.2}", z.0, z.1)).collect();
+        let zones: Vec<String> = t.zones.iter().chain(self.renderer.plain_times()).filter(|z| z.1 >= 0.05).map(|z| format!("{} {:.2}", z.0, z.1)).collect();
         let [w, h] = self.targets.size;
         let things = self.scene.count();
         let cpu = format!("picture {:.0} us: from the world {:.0}, for the gpu {:.0}", self.scene_cost + self.draw_cost, self.scene_cost, self.draw_cost);

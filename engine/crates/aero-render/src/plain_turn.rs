@@ -9,9 +9,9 @@ const LEFT: u32 = 1;
 const RIGHT: u32 = 2;
 const LOW: u32 = 4;
 const HIGH: u32 = 8;
-const NEAR: u32 = 16;
+pub(crate) const NEAR: u32 = 16;
 /// On the border of what 32 bits can say about parts of a pixel. Such large triangles are always drawn.
-const WIDE: u32 = 32;
+pub(crate) const WIDE: u32 = 32;
 
 /// Room for one mesh, used again for the next.
 #[derive(Default)]
@@ -22,6 +22,7 @@ pub(crate) struct Turned {
     pub clip: [Vec<f32>; 4],
     /// In pixels.
     pub pixel: [Vec<f32>; 2],
+    pub depth: Vec<f32>,
     pub outside: Vec<u32>,
 }
 
@@ -56,7 +57,7 @@ impl Turned {
     fn fit(&mut self, count: usize) {
         let room = count.next_multiple_of(LANES);
         if self.outside.len() < room {
-            let lists = self.at.iter_mut().chain(&mut self.normal).chain(&mut self.clip).chain(&mut self.pixel);
+            let lists = self.at.iter_mut().chain(&mut self.normal).chain(&mut self.clip).chain(&mut self.pixel).chain([&mut self.depth]);
             lists.for_each(|l| l.resize(room, 0.0));
             self.outside.resize(room, 0);
         }
@@ -100,6 +101,7 @@ impl Turned {
             let sy = of(|k| (c[1][k] * over[k] + 1.0) * h);
             self.pixel[0][i..i + LANES].copy_from_slice(&sx);
             self.pixel[1][i..i + LANES].copy_from_slice(&sy);
+            self.depth[i..i + LANES].copy_from_slice(&of(|k| c[2][k] * over[k]));
             let outside = &mut self.outside[i..i + LANES];
             for k in 0..LANES {
                 let far = sx[k].abs().max(sy[k].abs());
@@ -108,7 +110,7 @@ impl Turned {
                     | (c[1][k] < -c[3][k]) as u32 * LOW
                     | (c[1][k] > c[3][k]) as u32 * HIGH
                     | (c[2][k] > c[3][k]) as u32 * NEAR
-                    | (far > 16000.0) as u32 * WIDE;
+                    | (far > crate::paint_setup::FAR_OUT) as u32 * WIDE;
             }
         }
         let Some(normal) = normal else { return };

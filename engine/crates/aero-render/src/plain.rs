@@ -63,12 +63,42 @@ impl Images {
 /// What all views share.
 pub(crate) struct Plain {
     pub pool: Pool,
-    work: Work,
+    pub work: Work,
+    pub painter: crate::paint::Painter,
+    pub air: crate::paint_air::PaintAir,
+    pub marks: crate::paint_marks::PaintMarks,
     sky: PlainSky,
     /// The light from everywhere, and what it was worked out from.
     around: Option<([f32; 9], Around)>,
     /// Triangles in the last picture, and in its shadows.
     pub triangles: [u32; 2],
+    /// Milliseconds that the parts of the last picture took on the processor.
+    pub times: Vec<(&'static str, f32)>,
+}
+
+impl Plain {
+    /// Measures what `work` does.
+    pub fn timed<T>(&mut self, name: &'static str, work: impl FnOnce(&mut Self) -> T) -> T {
+        let start = std::time::Instant::now();
+        let out = work(self);
+        self.times.push((name, start.elapsed().as_secs_f32() * 1e3));
+        out
+    }
+}
+
+/// What both ways to fill the triangles begin with.
+pub(crate) struct Given<'a> {
+    pub things: &'a Things<'a>,
+    /// How many of the first things stay from picture to picture, and whether one of them that never moves is another now.
+    pub steady: usize,
+    pub has_new: bool,
+    pub sight: &'a Sight,
+    pub matrix: aero_math::Mat4,
+    pub sun: &'a Sun,
+    pub sky: &'a aero_script::Sky,
+    pub around: &'a Around,
+    pub now: f64,
+    pub seconds: f32,
 }
 
 /// Matches `Lit` in plain.glsl.
@@ -134,7 +164,7 @@ struct FinishPush {
 
 impl Plain {
     pub fn new(gpu: &mut Gpu) -> Result<Plain> {
-        Ok(Plain { pool: Pool::for_this_machine(), work: Work::default(), sky: PlainSky::new(gpu)?, around: None, triangles: [0; 2] })
+        Ok(Plain { pool: Pool::for_this_machine(), work: Work::default(), painter: Default::default(), air: Default::default(), marks: Default::default(), sky: PlainSky::new(gpu)?, around: None, triangles: [0; 2], times: Vec::new() })
     }
 
     pub fn destroy(self, gpu: &mut Gpu) {
@@ -155,17 +185,22 @@ impl Plain {
     }
 }
 
-fn bright_of(c: Vec3) -> f32 {
+pub(crate) fn bright_of(c: Vec3) -> f32 {
     crate::plain_air::bright(c)
 }
 
 /// How light that air sends on leans forwards or not. Matches `fog_sunny` in fog.glsl, a little evened out.
-const FOG_SUN: f32 = 0.09;
+pub(crate) const FOG_SUN: f32 = 0.09;
 
 impl Renderer {
     /// How many triangles the last picture had, and its shadows, if it was drawn in the plain way.
     pub fn plain_triangles(&self) -> [u32; 2] {
         self.plain.as_ref().map_or([0; 2], |p| p.triangles)
+    }
+
+    /// Milliseconds that the parts of the last picture took on the processor, if it painted it.
+    pub fn plain_times(&self) -> &[(&'static str, f32)] {
+        self.plain.as_ref().map_or(&[], |p| &p.times)
     }
 
     /// What the plain way leaves out of this scene, for whoever wonders where it is.
@@ -188,6 +223,7 @@ impl Renderer {
             Some(plain) => plain,
             None => Plain::new(c.gpu)?,
         };
+        plain.times.clear();
         let done = self.draw_plainly(&mut plain, c, targets, kept, scene, eye, part, seconds);
         self.plain = Some(plain);
         done
@@ -198,7 +234,7 @@ impl Renderer {
         if targets.last_eye.as_ref().is_some_and(|prev| eye.cuts_from(prev)) {
             targets.cut();
         }
-        if targets.plain.is_none() {
+        if targets.plain.is_none() && !self.paints {
             targets.plain = Some(Images::new(c.gpu, targets.room)?);
         }
         if let Some(images) = targets.plain.as_mut().filter(|i| self.tells_owners && i.owners.is_none()) {
@@ -211,12 +247,17 @@ impl Renderer {
         let is_flat = eye.camera.flat > 0.0;
 
         // What there is to draw.
-        kept.follow(self, scene, part, targets.frames == 0);
+        plain.timed("follow", |_| kept.follow(self, scene, part, targets.frames == 0));
         let planes = Frustum::new(&matrix).planes.map(|p| p.normal.extend(-p.offset));
         let sight = Sight { eye: eye.place.position, detail: eye.detail(size), is_flat, near: eye.camera.near, planes, texel: None };
-        self.add_lively(c, kept, scene, part, &sight, Vec3::ZERO)?;
+        plain.timed("lively", |_| self.add_lively(c, kept, scene, part, &sight, Vec3::ZERO))?;
         self.drawn.clone_from(&kept.owners);
-        self.textures.load(c, self.waits)?;
+        if self.paints {
+            self.pictures.load(self.waits);
+            self.troubles.append(&mut self.pictures.troubles);
+        } else {
+            self.textures.load(c, self.waits)?;
+        }
         kept.refresh(self, scene);
         self.troubles.append(&mut self.textures.troubles);
 
@@ -234,6 +275,10 @@ impl Renderer {
         let (instances, steady, materials) = kept.plain();
         let things = Things { instances, leans: &kept.shapes, materials, lights: &lights };
         let has_new = kept.has_new_still();
+        if self.paints {
+            let given = Given { things: &things, steady, has_new, sight: &sight, matrix, sun: &sun, sky: &sky, around: &around, now, seconds };
+            return self.paint_picture(plain, c, targets, scene, eye, part, &given);
+        }
         let images = targets.plain.as_mut().ok_or("no images")?;
         let squares = images.shades.draw(c, &self.book, &plain.pool, &mut plain.work, &things, steady, eye, &sun, has_new)?;
         plain.triangles[1] = squares.triangles;

@@ -62,6 +62,8 @@ pub struct Targets {
     pub(crate) last_eye: Option<crate::Eye>,
     /// What the plain way draws into, from when it is used.
     pub(crate) plain: Option<crate::plain::Images>,
+    /// Shadows and light that the processor's own painting remembers for this view.
+    pub(crate) painted: crate::plain_paint::Remembered,
     /// Whether the images of the other ways have their real size.
     has_all: bool,
     /// What this view draws.
@@ -195,6 +197,7 @@ impl Targets {
             before: Mat4::IDENTITY,
             last_eye: None,
             plain: None,
+            painted: Default::default(),
             has_all,
             kept: Kept::default(),
         })
@@ -202,6 +205,9 @@ impl Targets {
 
     /// Whose each pixel was in the last picture, for which `Renderer::tells_owners` was set.
     pub fn owners(&self) -> &Image {
+        if let Some([owners, _]) = self.painted.pages.as_ref().filter(|_| !self.has_all) {
+            return owners;
+        }
         self.plain.as_ref().and_then(|p| p.owners.as_ref()).filter(|_| !self.has_all).unwrap_or(&self.visible)
     }
 
@@ -248,6 +254,7 @@ impl Targets {
         if let Some(plain) = self.plain {
             plain.destroy(gpu);
         }
+        self.painted.pages.iter().flatten().for_each(|i| gpu.destroy_image(i));
         for image in [
             self.visible, self.depth, self.pyramid, self.color, self.normal, self.motion, self.glow, self.dark,
             self.light, self.air, a, b, self.topped, self.topped_depth, self.covers[0], self.covers[1], self.bloom, self.output,

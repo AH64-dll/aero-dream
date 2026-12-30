@@ -195,6 +195,16 @@ impl<'a> Commands<'a> {
         Ok(())
     }
 
+    /// Fills the upper left `size` pixels of an image with tightly packed rows that were written to `from`.
+    pub fn copy_to_image(&mut self, from: &Slice, image: &Image, size: [u32; 2]) {
+        let [w, h] = [size[0].min(image.desc.width), size[1].min(image.desc.height)];
+        assert!(from.size >= image.desc.format.level_bytes(size[0], h), "fewer rows than the image needs");
+        self.settle();
+        let whole = Self::region(image, from.offset, 0, 0);
+        let region = vk::BufferImageCopy { buffer_row_length: size[0], image_extent: vk::Extent3D { width: w, height: h, depth: 1 }, ..whole };
+        (self.dt().cmd_copy_buffer_to_image)(self.list, from.buffer, image.handle, vk::IMAGE_LAYOUT_GENERAL, 1, &region);
+    }
+
     /// Copies mip 0 of layer 0 to a buffer, tightly packed.
     pub fn read_image(&mut self, image: &Image, to: &Buffer) {
         self.settle();

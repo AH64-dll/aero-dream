@@ -12,24 +12,24 @@ use aero_jobs::Pool;
 use aero_math::{Frustum, Mat4, Quat, Vec3, Vec4};
 
 /// Texels along a side of each map, and the metres that it covers.
-const STILL_SIDE: u32 = 1024;
-const STILL_WIDE: f32 = 64.0;
-const MOVING_SIDE: u32 = 768;
-const MOVING_WIDE: f32 = 40.0;
+pub(crate) const STILL_SIDE: u32 = 1024;
+pub(crate) const STILL_WIDE: f32 = 64.0;
+pub(crate) const MOVING_SIDE: u32 = 768;
+pub(crate) const MOVING_WIDE: f32 = 40.0;
 /// How far the middle may be from where it should be, as a part of the width.
-const SLACK: f32 = 0.09;
+pub(crate) const SLACK: f32 = 0.09;
 
 /// What the sun looks at.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Square {
     pub matrix: Mat4,
     pub texel: f32,
-    middle: Vec3,
+    pub middle: Vec3,
 }
 
 impl Square {
     /// `middle` is moved to a whole texel, or shadows of still things would crawl.
-    fn new(middle: Vec3, sun: Vec3, wide: f32, side: u32) -> Square {
+    pub fn new(middle: Vec3, sun: Vec3, wide: f32, side: u32) -> Square {
         let up = if sun.y.abs() > 0.99 { Vec3::X } else { Vec3::Y };
         let rotation = Quat::look(-sun, up);
         let texel = wide / side as f32;
@@ -47,6 +47,13 @@ impl Square {
         let half = Vec4::new(0.0, 0.0, 0.0, 0.5);
         [m.x * 0.5 + half, m.y * 0.5 + half, m.z + Vec4::new(0.0, 0.0, 0.0, self.texel * 0.6 / 600.0)]
     }
+}
+
+/// The middle of a square of this width: most of what a camera sees is in front of it.
+pub(crate) fn ahead_of(eye: &Eye, wide: f32, part: f32) -> Vec3 {
+    let ahead = eye.place.rotation * -Vec3::Z;
+    let ahead = Vec3::new(ahead.x, 0.0, ahead.z).normalize_or(Vec3::ZERO);
+    if eye.camera.flat > 0.0 { eye.place.position } else { eye.place.position + ahead * (wide * part) }
 }
 
 /// The maps that a picture uses.
@@ -78,13 +85,9 @@ impl Shades {
     /// move are others now.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(&mut self, c: &mut Commands, book: &Book, pool: &Pool, work: &mut Work, things: &Things, steady: usize, eye: &Eye, sun: &Sun, has_new: bool) -> Result<Squares> {
-        let mut ahead = eye.place.rotation * -Vec3::Z;
-        ahead.y = 0.0;
-        let ahead = ahead.normalize_or(Vec3::ZERO);
-        let at = |part: f32, wide: f32| if eye.camera.flat > 0.0 { eye.place.position } else { eye.place.position + ahead * (wide * part) };
-        let middle = at(0.36, STILL_WIDE);
+        let middle = ahead_of(eye, STILL_WIDE, 0.36);
         let fits = self.known.filter(|(s, way)| !has_new && (s.middle - middle).length() < STILL_WIDE * SLACK && (*way - sun.way).length() < 0.003);
-        let moving = Square::new(at(0.3, MOVING_WIDE), sun.way, MOVING_WIDE, MOVING_SIDE);
+        let moving = Square::new(ahead_of(eye, MOVING_WIDE, 0.3), sun.way, MOVING_WIDE, MOVING_SIDE);
         let first = things.instances.as_ptr();
         // Those behind the steady ones are new in each picture, whatever they say.
         let stays = |i: &Instance| i.flags & STILL != 0 && ((i as *const Instance as usize - first as usize) / std::mem::size_of::<Instance>()) < steady;
