@@ -59,5 +59,7 @@ component! {
         beats: u32 = 4, 1.0..=32.0;
         /// The engine says which beat of the song it is, from 1 on, and 0 in silence.
         beat: u32 = 0;
+        /// As if through a wall: 0 is open, 1 leaves only the bass. The engine glides there within 0.2 seconds.
+        muffle: f32 = 0.0, 0.0..=1.0;
     }
 }
