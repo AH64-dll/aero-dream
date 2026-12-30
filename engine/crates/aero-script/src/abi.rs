@@ -1,11 +1,11 @@
 //! The border between the engine and a script module. Both sides may come from different compilers and have
 //! different heaps, so only plain C values cross it, and each side frees what it made.
-use aero_math::Vec3;
+use aero_math::{Quat, Vec3};
 use aero_world::{Entity, Event};
 use std::ffi::c_void;
 
 /// Goes up when anything in this file changes. A module with another number is refused.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// Where a table is now. Valid until a component is added or removed.
 #[repr(C)]
@@ -62,6 +62,16 @@ pub struct Host {
     pub events: extern "C" fn(*mut c_void, *mut *const Event) -> usize,
     pub log: extern "C" fn(*mut c_void, Bytes),
     pub ray: extern "C" fn(*mut c_void, *const RayAsk, *mut RayHit) -> bool,
+    /// Where an entity is in the world, or one of its joints if there is a name.
+    pub placed: extern "C" fn(*mut c_void, Entity, Bytes, *mut Spot) -> bool,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Spot {
+    pub position: Vec3,
+    pub rotation: Quat,
+    pub scale: Vec3,
 }
 
 #[repr(C)]

@@ -196,6 +196,16 @@ fn foot_ik_layers_springs_and_hand_attachment() {
     let hand_world = lib.child_place(sword, 1.0).expect("hand socket resolved");
     assert!(hand_world.position.y > 0.5 && hand_world.position.is_finite(), "hand={:?}", hand_world.position);
     assert!(!pb.springs.is_empty(), "spring chain not stepped");
+    // Scripts, sounds and effects find it at the same place, and so does what hangs on the sword.
+    let place = |e: Entity| aero_script::placed(&world, e.index).unwrap();
+    assert!(place(sword).position.distance(hand_world.position) < 1e-4);
+    assert_eq!(pb.joint(&world, hero, "Hand.R").is_some(), world.joints.of(hero, "hand_r").is_some());
+    let tip = Place { position: Vec3::X, parent: sword, ..Place::start() };
+    assert!(aero_script::in_world(&world, &tip).position.distance(hand_world.point(Vec3::X)) < 1e-4);
+    assert!(aero_script::hangs_on_joint(&world, &tip) && !aero_script::hangs_on_joint(&world, &place(hero)));
+    // A saved world still knows, so that scripts decide the same.
+    let back = World::load(&world.save()).unwrap();
+    assert_eq!(aero_script::placed(&back, sword.index).map(|p| p.position), Some(place(sword).position));
 }
 
 #[test]
@@ -292,7 +302,8 @@ fn round7_async_worker_build_moves_and_help_words() {
 
     // Wait briefly for worker to finish building high-res textured multi-material model.
     let mut upgraded = false;
-    for _ in 0..200 {
+    // Others may use the processor too.
+    for _ in 0..2000 {
         pb.step(&mut world, &Around::alone(&pool, 1.0 / 60.0));
         world.end_tick();
         if let Ok(Some(m)) = lib.get(spec, false) {

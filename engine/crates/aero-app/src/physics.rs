@@ -13,7 +13,7 @@ use aero_render::{Felled, GroundMesh, Library, Log, Shape, ShowBoom, Solid, Wate
 use aero_script::abi::{RayAsk, RayHit};
 use aero_script::{row_of, rows, Body, Controls, Effect, Model, Mover, Place, Smoke, Terrain, Walker};
 use aero_terrain::{apply_edit_to_tile, SolidSquare, TerrainEdit, TerrainKind, TerrainTile};
-use aero_world::{Entity, Text, World};
+use aero_world::{Entity, World};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -382,13 +382,14 @@ pub(crate) struct Physics {
 /// How the figures of animation are right now, for physics, in case they fall.
 pub(crate) type Figures = std::rc::Rc<std::cell::RefCell<BTreeMap<u32, aero_mech::FigureNow>>>;
 
-/// Bodies that something else moves and that hang on a joint of a figure, such as a sword in a hand.
-fn held(world: &World, library: &Library) -> Vec<(Entity, Vec3, Quat, Vec3)> {
+/// Bodies that something else moves and that hang on a joint of a figure, such as a sword in a hand, or on something that
+/// does.
+fn held(world: &World) -> Vec<(Entity, Vec3, Quat, Vec3)> {
     let (entities, bodies) = rows::<Body>(world);
     let on_joint = |(index, body): (&u32, &Body)| {
-        let place = row_of::<Place>(world, *index).filter(|p| body.kind == 1 && p.joint != Text(0) && p.parent != Entity::NONE)?;
+        let place = row_of::<Place>(world, *index).filter(|p| body.kind == 1 && p.parent != Entity::NONE && aero_script::hangs_on_joint(world, p))?;
         let entity = world.entity(*index)?;
-        let at = library.child_place(entity, 1.0)?;
+        let at = aero_script::in_world(world, place);
         Some((entity, at.position, at.rotation, place.scale))
     };
     entities.iter().zip(bodies).filter_map(on_joint).collect()
@@ -623,7 +624,7 @@ impl System for Physics {
             }));
             self.mechanics.set_ground_props(floor.entity, floor.plants.iter().map(|(key, stamp, all)| (*key, *stamp, &all[..])));
             drop(floor);
-            self.mechanics.set_held(held(world, &self.library).into_iter());
+            self.mechanics.set_held(held(world).into_iter());
             if !self.pending_props.is_empty() {
                 crate::soft::flush_spawns(&mut self.pending_props, world, &mut self.mechanics);
             }

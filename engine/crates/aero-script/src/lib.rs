@@ -32,7 +32,7 @@ mod tiles;
 pub use aero_math::*;
 pub use aero_world::{Entity, Event, Field, Kind, Schema, Text, Value};
 pub use components::*;
-pub use declare::{placed, row_of, rows, rows_mut, Component, IsField};
+pub use declare::{hangs_on_joint, in_world, placed, row_of, rows, rows_mut, Component, IsField};
 pub use game::{Each, Game, Mut, Spawned};
 pub use tiles::Tiles;
 

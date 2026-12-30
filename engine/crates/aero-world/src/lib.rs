@@ -16,6 +16,7 @@
 pub mod bytes;
 mod copy;
 mod events;
+pub mod joints;
 mod schema;
 mod snapshot;
 mod table;
@@ -24,6 +25,7 @@ mod value;
 mod world;
 
 pub use events::{Event, Events};
+pub use joints::Joints;
 pub use schema::{Field, Kind, Schema};
 pub use table::Table;
 pub use text::{Text, Texts};

@@ -51,12 +51,54 @@ pub fn placed(world: &aero_world::World, index: u32) -> Option<crate::Place> {
     // Nobody nests deeper, but somebody may make a ring.
     for _ in 0..32 {
         let Some(up) = Some(at.parent).filter(|p| world.is_alive(*p)).and_then(|p| row_of::<crate::Place>(world, p.index)) else { break };
+        if let Some(joint) = joint_of(world, &at) {
+            at.position = joint.point(at.position);
+            at.rotation = joint.rotation * at.rotation;
+            at.scale = joint.scale * at.scale;
+        }
         at.position = up.position + up.rotation * (up.scale * at.position);
         at.rotation = up.rotation * at.rotation;
         at.scale = up.scale * at.scale;
-        at.parent = up.parent;
+        (at.parent, at.joint) = (up.parent, up.joint);
     }
     Some(at)
+}
+
+/// Where the joint is that a place hangs on, seen from its parent. `None` without one, or before its first pose.
+fn joint_of(world: &aero_world::World, place: &crate::Place) -> Option<aero_math::Affine> {
+    if place.joint.0 == 0 { None } else { world.joints.of(place.parent, world.texts.get(place.joint)) }
+}
+
+/// The same as `placed` for a place that isn't in the world like this yet, or for whoever goes on calculating.
+pub fn in_world(world: &aero_world::World, place: &crate::Place) -> aero_math::Affine {
+    let mut at = place.affine();
+    let mut below = place;
+    // The limit is for parents that go in a circle.
+    for _ in 0..64 {
+        if below.parent.is_none() || !world.is_alive(below.parent) {
+            break;
+        }
+        let Some(above) = row_of::<crate::Place>(world, below.parent.index) else { break };
+        if let Some(joint) = joint_of(world, below) {
+            at = joint.child(&at);
+        }
+        at = above.affine().child(&at);
+        below = above;
+    }
+    at
+}
+
+/// Whether it or something that it belongs to hangs on a joint, so that it moves although no `place` does.
+pub fn hangs_on_joint(world: &aero_world::World, place: &crate::Place) -> bool {
+    let mut below = place;
+    for _ in 0..64 {
+        if below.joint.0 != 0 && world.joints.has(below.parent) {
+            return true;
+        }
+        let Some(above) = Some(below.parent).filter(|p| world.is_alive(*p)).and_then(|p| row_of::<crate::Place>(world, p.index)) else { return false };
+        below = above;
+    }
+    false
 }
 
 /// Types that a component's field can have.

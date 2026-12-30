@@ -5,7 +5,7 @@ use crate::data::{MaterialData, COAT_ROUGH, FALLING, GRID, METRIC, THIN};
 use crate::ground::{LAYERS, LOOKS};
 use crate::scene::light;
 use aero_math::{Affine, Vec3, Vec4};
-use aero_script::{row_of, rows, Animator, Body, Component, Locomotion, Material, Model, Place, SpringBone, Walker};
+use aero_script::{in_world, row_of, rows, Animator, Body, Component, Locomotion, Material, Model, Place, SpringBone, Walker};
 use aero_world::{Entity, Text, World};
 use std::collections::BTreeMap;
 
@@ -52,6 +52,10 @@ pub(crate) struct Tracks {
     /// The numbers of the table when it had them.
     version: u64,
     who: u64,
+    /// Of `World::joints`, when it looked.
+    joints: u64,
+    /// Some of them hang on joints, which move without any `place`.
+    has_joints: bool,
     /// Those that aren't where they were a tick ago.
     moving: Vec<u32>,
     /// Rows that belong to something else, which may have moved.
@@ -89,8 +93,10 @@ impl Tracks {
                 t.before = t.now;
             }
         }
-        if self.version != version || !follows {
-            others |= self.go_through(world, entities, places, has_same_rows, others, is_new_tick, moved);
+        let have_joints_moved = self.has_joints && self.joints != world.joints.version;
+        self.joints = world.joints.version;
+        if self.version != version || !follows || have_joints_moved {
+            others |= self.go_through(world, entities, places, has_same_rows, others || have_joints_moved, is_new_tick, moved);
             (self.version, self.who) = (version, who);
         }
         let all = &self.all;
@@ -124,6 +130,7 @@ impl Tracks {
             self.family.clear();
             self.family.extend((0..places.len()).filter(|row| !places[*row].parent.is_none()));
         }
+        self.has_joints = self.family.iter().any(|row| places[*row].joint.0 != 0);
         for row in std::mem::take(&mut self.family) {
             let generation = world.entity(entities[row]).map_or(0, |e| e.generation);
             others |= self.put(entities[row], generation, in_world(world, &places[row]), is_new_tick, moved);
@@ -174,21 +181,6 @@ impl Tracks {
 /// Where it is with all its parents.
 pub fn whereabouts(world: &World, entity: Entity) -> Option<Affine> {
     Some(in_world(world, row_of::<Place>(world, entity.index)?))
-}
-
-fn in_world(world: &World, place: &Place) -> Affine {
-    let mut at = place.affine();
-    let mut parent = place.parent;
-    // The limit is for parents that go in a circle.
-    for _ in 0..64 {
-        if parent.is_none() || !world.is_alive(parent) {
-            break;
-        }
-        let Some(above) = row_of::<Place>(world, parent.index) else { break };
-        at = above.affine().child(&at);
-        parent = above.parent;
-    }
-    at
 }
 
 /// One thing to draw.

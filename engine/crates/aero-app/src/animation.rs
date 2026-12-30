@@ -3,6 +3,8 @@
 mod gaze;
 #[path = "anim_eval.rs"]
 pub(crate) mod eval;
+#[path = "anim_joints.rs"]
+mod joints;
 #[path = "body_cache.rs"]
 mod body_cache;
 #[path = "beast_cook.rs"]
@@ -51,7 +53,7 @@ const CLOTH_CUTOFF_M: f32 = 30.0;
 const IN: &str = "_in";
 const OUT: &str = "_out";
 
-type LodEntry = (u32, bool, Vec<Affine>, Vec<f32>, Vec<(usize, Affine)>);
+type LodEntry = (u32, bool, Vec<Affine>, Vec<f32>);
 type CookDone = (String, Result<(CookedModelData, Vec<[PictureFile; 4]>), String>);
 
 pub(crate) struct Playback {
@@ -66,6 +68,8 @@ pub(crate) struct Playback {
     checked_looks: BTreeSet<Text>,
     rigs: BTreeMap<String, Arc<RigData>>,
     rig_by_text: BTreeMap<Text, (u32, Arc<RigData>, Arc<aero_assets::CookedModelData>)>,
+    /// Rigs of figures that only the renderer moves and whose joints somebody asked for.
+    asked: std::cell::RefCell<BTreeMap<Text, Arc<RigData>>>,
     last_pos: BTreeMap<u32, (u32, Vec3)>,
     last_yaw: BTreeMap<u32, Heading>,
     sound_state: BTreeMap<u32, (u32, u32, f32)>,
@@ -176,6 +180,7 @@ impl Playback {
             checked_looks: BTreeSet::new(),
             rigs: BTreeMap::new(),
             rig_by_text: BTreeMap::new(),
+            asked: Default::default(),
             last_pos: BTreeMap::new(),
             last_yaw: BTreeMap::new(),
             sound_state: BTreeMap::new(),
@@ -200,6 +205,7 @@ impl Playback {
                 let _ = self.library.put_cooked(&name, cooked, textures);
                 self.rigs.remove(&name);
                 self.rig_by_text.clear();
+                self.asked.borrow_mut().clear();
             }
         }
     }
@@ -448,6 +454,7 @@ impl System for Playback {
         self.last_pos.clear();
         self.last_yaw.clear();
         self.rig_by_text.clear();
+        self.asked.borrow_mut().clear();
         self.sound_state.clear();
         self.springs.clear();
         self.saved_springs.clear();
@@ -486,7 +493,10 @@ impl System for Playback {
                 let _ = world.set(e, "locomotion", field, &Value::F32(value));
             }
         }
-        self.eval_and_commit(world, around, dt, follows, jobs);
+        let stays = jobs.iter().map(|j| j.0.entity.index).collect();
+        let posed = self.eval_and_commit(world, around, dt, follows, jobs);
+        Self::commit_joints(&mut world.joints, &posed, &stays);
+        self.attach(world, &world.joints, follows);
         self.dt = dt;
         for e in self.motions.watched(world) {
             self.note_motion(world, e);
@@ -498,13 +508,21 @@ impl System for Playback {
         }
     }
 
+    fn joint(&self, world: &World, figure: Entity, name: &str) -> Option<Affine> {
+        self.joint_now(world, figure, name)
+    }
+
     fn look(&mut self, world: &World, around: &Around) {
         // As the next tick would see it, and then as if nobody had looked. Whoever was put somewhere else didn't run there.
         let (sounds, springs, saved) = (self.sound_state.clone(), self.springs.clone(), self.saved_springs.clone());
         let (figures, hangs, beasts) = (self.figures.clone(), self.hangs.clone(), self.beasts.clone());
         let (mut jobs, _) = self.build_jobs(world, around, true);
         jobs.iter_mut().for_each(|j| j.0.lod_skip = false);
-        self.eval_and_commit(world, around, around.dt, false, jobs);
+        let stays = jobs.iter().map(|j| j.0.entity.index).collect();
+        let posed = self.eval_and_commit(world, around, around.dt, false, jobs);
+        let mut joints = world.joints.clone();
+        Self::commit_joints(&mut joints, &posed, &stays);
+        self.attach(world, &joints, false);
         (self.sound_state, self.springs, self.saved_springs) = (sounds, springs, saved);
         (self.figures, self.hangs, self.beasts) = (figures, hangs, beasts);
     }
@@ -1180,11 +1198,11 @@ impl Playback {
             let shift = own.rotation.conjugate() * (to + tilt * (own.position - ride.point) - own.position);
             let moved = Affine { position: shift, rotation: turn.normalize(), scale: Vec3::ONE };
             self.results[me].transforms.iter_mut().for_each(|t| *t = moved.child(t));
-            self.results[me].socket_joints.iter_mut().for_each(|j| j.1 = moved.child(&j.1));
+            self.results[me].socket_joints.iter_mut().for_each(|j| *j = moved.child(j));
         }
     }
 
-    fn eval_and_commit(&mut self, world: &World, around: &Around, dt: f32, follows: bool, jobs: Vec<(Job, Option<String>)>) {
+    fn eval_and_commit(&mut self, world: &World, around: &Around, dt: f32, follows: bool, jobs: Vec<(Job, Option<String>)>) -> Vec<joints::Posed> {
         self.results.resize_with(jobs.len(), JobOut::default);
         let grain = (jobs.len() / around.pool.threads().max(1)).max(4);
         around.pool.slices(&mut self.results[..jobs.len()], grain, |start, chunk| {
@@ -1275,13 +1293,12 @@ impl Playback {
                         out.spring_state = Some((chain, sb.positions.clone(), prev_out, sp.stiffness, sp.damping));
                     }
                 }
-                if job.needs_sockets {
-                    skel.compute_model(&ws.out, &mut ws.model);
-                    for j in 0..skel.joint_count() {
-                        out.socket_joints.push((j, ws.model[j]));
-                    }
-                }
                 rig.write_node_transforms(&ws.out, &job.cooked, &mut ws.model, &mut out.transforms, &mut out.weights);
+                // For people and animals that has just worked out the joints too.
+                if !rig.is_humanoid && rig.quad.is_none() {
+                    skel.compute_model(&ws.out, &mut ws.model);
+                }
+                out.socket_joints.extend_from_slice(&ws.model[..skel.joint_count()]);
                 if let (Some(w), Some(worn)) = (&job.wears, &rig.worn) {
                     w.hang_on(worn, &mut ws, out);
                 }
@@ -1292,9 +1309,15 @@ impl Playback {
 
         self.seat_riders(world, &jobs);
         let mut poses_out = Vec::with_capacity(jobs.len());
-        let mut sockets: BTreeMap<u32, (Entity, usize)> = BTreeMap::new();
+        let mut posed = Vec::with_capacity(jobs.len());
         for (idx, out) in self.results[..jobs.len()].iter_mut().enumerate() {
             let e = out.entity;
+            let rig = &jobs[idx].0.rig;
+            match joints::limp(&self.library, world, e, rig) {
+                Some(limp) => posed.push((e, rig.joint_names.clone(), limp)),
+                None if out.has_pose => posed.push((e, rig.joint_names.clone(), std::mem::take(&mut out.socket_joints))),
+                None => {}
+            }
             if let Some(figure) = out.figure.take() {
                 let style = row_of::<Locomotion>(world, e.index).map_or(Text(0), |l| l.style);
                 self.figures.insert(e.index, (e.generation, style, figure));
@@ -1318,19 +1341,16 @@ impl Playback {
                 if jobs[idx].0.rig.is_humanoid && row_of::<Mover>(world, e.index).is_some() {
                     self.library.set_neck(e, jobs[idx].0.rig.skeleton.bind_model[aero_anim::H_NECK].position);
                 }
-                if jobs[idx].0.needs_sockets {
-                    sockets.insert(e.index, (e, idx));
-                }
                 if let Some((chain, pos, prev, stiff, damp)) = &out.spring_state {
                     let mut sb = SpringBoneChain::new(&jobs[idx].0.rig.skeleton, chain.clone(), *stiff, *damp);
                     sb.restore_positions(pos, prev);
                     self.springs.insert(e.index, (e.generation, String::new(), sb));
                 }
                 if jobs[idx].0.needs_sockets {
-                    self.lod_cache.insert(e.index, (e.generation, out.is_world, out.transforms.clone(), out.weights.clone(), out.socket_joints.clone()));
+                    self.lod_cache.insert(e.index, (e.generation, out.is_world, out.transforms.clone(), out.weights.clone()));
                 }
                 poses_out.push((e, std::mem::take(&mut out.transforms), std::mem::take(&mut out.weights), out.is_world));
-            } else if let Some((gen, is_w, trs, wts, _)) = self.lod_cache.get(&e.index) {
+            } else if let Some((gen, is_w, trs, wts)) = self.lod_cache.get(&e.index) {
                 if *gen == e.generation {
                     poses_out.push((e, trs.clone(), wts.clone(), *is_w));
                 }
@@ -1339,25 +1359,7 @@ impl Playback {
             }
         }
         self.library.set_poses(poses_out.into_iter(), follows);
-
-        let mut attached_out = Vec::new();
-        let (pids, places) = rows::<Place>(world);
-        for (&idx, p) in pids.iter().zip(places) {
-            if p.parent.is_none() || p.joint.0 == 0 || !world.is_alive(p.parent) { continue; }
-            let Some(child) = world.entity(idx) else { continue };
-            let Some(parent_place) = row_of::<Place>(world, p.parent.index) else { continue };
-            let jname = norm(world.texts.get(p.joint));
-            let joint_model = sockets
-                .get(&p.parent.index)
-                .filter(|(pe, _)| *pe == p.parent)
-                .and_then(|(_, job_idx)| {
-                    let jidx = jobs[*job_idx].0.rig.joint_index(&jname)?;
-                    self.results[*job_idx].socket_joints.iter().find(|(j, _)| *j == jidx).map(|(_, a)| *a)
-                })
-                .unwrap_or(Affine::IDENTITY);
-            attached_out.push((child, parent_place.affine().child(&joint_model).child(&p.affine())));
-        }
-        self.library.set_attached(attached_out.into_iter(), follows);
+        posed
     }
 }
 

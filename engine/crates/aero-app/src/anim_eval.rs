@@ -250,7 +250,8 @@ pub(crate) struct JobOut {
     pub limp_knots: Vec<(aero_math::Quat, Vec3)>,
     pub spring_state: Option<(Vec<usize>, Vec<Vec3>, Vec<Vec3>, f32, f32)>,
     /// Joint-index-keyed sockets (zero String allocations per tick!).
-    pub socket_joints: Vec<(usize, Affine)>,
+    /// All joints, seen from the figure.
+    pub socket_joints: Vec<Affine>,
 }
 
 pub(crate) struct WorkerScratch {

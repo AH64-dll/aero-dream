@@ -4,7 +4,7 @@ use crate::Result;
 use aero_host::{Clock, Module, Scripts, Side, Trial, Verdict};
 use aero_jobs::Pool;
 use aero_live::{view::Feed, Ears, Pilot, Seen};
-use aero_math::{Vec2, Vec3};
+use aero_math::{Affine, Vec2, Vec3};
 use aero_script::abi::{RayAsk, RayHit};
 use aero_script::{Component, Controls};
 use aero_world::{Entity, World};
@@ -46,6 +46,10 @@ pub trait System {
     /// See `aero_live::Engine::bring`. `is_first` while the first world is being built beside the running one.
     fn bring(&mut self, _world: &mut World, _command: &str, _is_first: bool) {}
     fn ray(&self, _ask: &RayAsk) -> Option<RayHit> {
+        None
+    }
+    /// Where a joint is, seen from its figure, if `World::joints` doesn't know it because only the renderer moves it.
+    fn joint(&self, _world: &World, _figure: Entity, _name: &str) -> Option<Affine> {
         None
     }
     /// Where a figure will be after each of these ticks, if nothing comes in its way that isn't there now. `None` if
@@ -537,9 +541,10 @@ impl Game {
         let is_shared = self.is_shared();
         let Game { world, scripts, systems, clock, log, pool, costs, folder, .. } = self;
         let ray = |ask: &RayAsk| nearest(systems, ask);
+        let joint = |world: &World, figure: Entity, name: &str| systems.iter().find_map(|s| s.joint(world, figure, name));
         let began = Instant::now();
         folder.scripts_run(true);
-        scripts.run(world, *clock, &mut Side { ray: &ray, log });
+        scripts.run(world, *clock, &mut Side { ray: &ray, joint: &joint, log });
         folder.scripts_run(false);
         costs.resize(systems.len() + 1, Cost::default());
         costs[0].add("scripts", began.elapsed().as_secs_f32() * 1e6);

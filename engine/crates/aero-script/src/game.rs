@@ -1,4 +1,5 @@
-use crate::abi::{Bytes, Call, Host, RayAsk, RayHit, TableView};
+use crate::abi::{Bytes, Call, Host, RayAsk, RayHit, Spot, TableView};
+use crate::Place;
 use crate::Component;
 use aero_math::{Rng, Vec3};
 use aero_world::{Entity, Event, Text};
@@ -296,6 +297,21 @@ impl<'a> Game<'a> {
         let ask = RayAsk { from, direction: direction.normalize(), reach, ignore };
         let mut hit = RayHit::default();
         if (self.host.ray)(self.host.user, &ask, &mut hit) { Some(hit) } else { None }
+    }
+    /// Where something is in the world: with all its parents, and with the joint that it or one of them hangs on.
+    /// `get::<Place>` tells it as seen from the parent.
+    pub fn placed(&self, e: Entity) -> Option<Place> {
+        self.spot(e, "")
+    }
+    /// Where a joint of a figure is in the world, such as `hand_r` or `head`, as the last tick left it. What is there
+    /// moves on by up to one more tick before it is seen. `None` if the figure has no such joint, or no pose yet.
+    pub fn joint(&self, figure: Entity, name: &str) -> Option<Place> {
+        if name.is_empty() { None } else { self.spot(figure, name) }
+    }
+    fn spot(&self, e: Entity, joint: &str) -> Option<Place> {
+        let mut at = Spot::default();
+        let is_there = (self.host.placed)(self.host.user, e, Bytes::of(joint.as_bytes()), &mut at);
+        is_there.then(|| Place { position: at.position, rotation: at.rotation, scale: at.scale, ..Place::default() })
     }
 
     #[doc(hidden)]

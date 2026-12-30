@@ -213,6 +213,8 @@ pub(crate) struct RigData {
     pub torso_bone: Option<usize>,
     pub root_bone: usize,
     pub bone_names: BTreeMap<String, usize>,
+    /// Of each joint in order, for `World::joints`.
+    pub joint_names: Arc<Vec<String>>,
 }
 
 impl RigData {
@@ -246,6 +248,7 @@ impl RigData {
                 torso_bone: Some(aero_anim::Q_NECK),
                 root_bone: aero_anim::Q_PELVIS,
                 bone_names,
+                joint_names: Arc::new(skeleton.names.clone()),
                 skeleton,
                 worn: None,
             }));
@@ -296,6 +299,7 @@ impl RigData {
                 torso_bone: Some(H_TORSO),
                 root_bone: aero_anim::H_PELVIS,
                 bone_names,
+                joint_names: Arc::new(skeleton.names.clone()),
                 skeleton,
                 worn,
             }));
@@ -590,6 +594,7 @@ fn build_cooked(loaded: &Loaded) -> Option<Arc<RigData>> {
         height: 1.75,
         humanoid_anchors: [Vec3::ZERO; HUMANOID_BONES],
         quad: None,
+        joint_names: Arc::new(skeleton.names.clone()),
         skeleton,
         joint_to_node: order,
         clip_names,

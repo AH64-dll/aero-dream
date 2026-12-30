@@ -54,6 +54,10 @@ impl World {
                 put_words(out, &[e.kind.0, who[0], who[1], who[2], who[3], e.value.to_bits(), at[0], at[1], at[2]]);
             }
         }
+        // Worlds without figures, and those from before there were joints here, end above.
+        if !self.joints.is_empty() {
+            self.joints.save(out);
+        }
     }
 
     /// Refuses damaged data with a reason, and never panics on it.
@@ -126,6 +130,9 @@ impl World {
                 };
                 if list == 0 { world.events.last.push(event) } else { world.events.now.push(event) }
             }
+        }
+        if !r.is_done() {
+            world.joints = crate::Joints::load(&mut r, &world)?;
         }
         if r.is_done() { Ok(world) } else { Err("there is more data than there should be".into()) }
     }
