@@ -387,11 +387,17 @@ pub(crate) fn filter_events(
                 }
             }
             Event::Key { key, down: true, .. } => {
+                // A hand that has just steered with W A S D goes on with them in a menu, but not where somebody writes.
+                let writes = ui.tree.focused.is_some_and(|id| matches!(ui.tree.nodes.get(id.0 as usize).map(|n| &n.widget), Some(WidgetKind::TextField(_))));
                 let ui_ev = match key {
                     Key::Up => Some(InputEvent::FocusMove(FocusDir::Up)),
                     Key::Down => Some(InputEvent::FocusMove(FocusDir::Down)),
                     Key::Left => Some(InputEvent::FocusMove(FocusDir::Left)),
                     Key::Right => Some(InputEvent::FocusMove(FocusDir::Right)),
+                    Key::W if !writes => Some(InputEvent::FocusMove(FocusDir::Up)),
+                    Key::S if !writes => Some(InputEvent::FocusMove(FocusDir::Down)),
+                    Key::A if !writes => Some(InputEvent::FocusMove(FocusDir::Left)),
+                    Key::D if !writes => Some(InputEvent::FocusMove(FocusDir::Right)),
                     Key::Tab => Some(InputEvent::KeyDown(UiKey::Tab)),
                     Key::Backspace => Some(InputEvent::KeyDown(UiKey::Backspace)),
                     Key::Enter | Key::Space => Some(InputEvent::Confirm),
