@@ -1,9 +1,9 @@
 {
     "mcpServers": {
-        "aero-live": {
-            "command": "python3",
+        "aero": {
+            "command": "engine/target/release/aero",
             "args": [
-                "live/aero_mcp.py"
+                "mcp"
             ]
         }
     }

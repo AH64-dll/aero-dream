@@ -14,4 +14,4 @@ python3 blend2aero.py night.blend GAME/assets/night.glb --scene night.aero     (
 
 **Order in a stage:** sun direction and colour, then `sky light=` until the shade shows colour (1.3 to 2), then lamps, then `look` (contrast, saturation, bloom) a little. Look at it on level 5 and on level 3.
 
-**On level 5 (no graphics card), as of 31 Dec 2026:** shadow edges are stepped (5 cm), lamps shine through things, each thing takes its four strongest lamps. Work on that is on the branch `sarsaga/light`: read `engine/notes/plain.md` for how it stands.
+**On level 5 (no graphics card), as of 31 Dec 2026:** shadow edges are stepped (5 cm), lamps shine through things, each thing takes its four strongest lamps. How it works: `engine/notes/plain.md`.

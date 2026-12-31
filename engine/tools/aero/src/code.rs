@@ -351,3 +351,59 @@ fn mistakes(said: &str, game: &Path) -> String {
     }
     format!("the old code stays\n{}", out.join("\n"))
 }
+
+/// Whoever writes a game's code believes every word of CODE.md.
+#[cfg(test)]
+#[test]
+fn everything_in_the_notes_about_code_is_there() {
+    let notes = include_str!("../../../crates/aero-script/CODE.md");
+    let source = include_str!("../../../crates/aero-script/src/game.rs");
+    let own = source.split("impl<'a> Game<'a>").skip(1).flat_map(|part| part.split("\n}\n").next()).flat_map(str::lines);
+    let names = own.filter_map(|l| l.strip_prefix("    pub fn ")).map(|l| l.split(['(', '<']).next().unwrap_or(""));
+    // Those that the engine itself calls.
+    for name in names.filter(|n| !n.is_empty() && !["new", "finish"].contains(n)) {
+        assert!(notes.contains(&format!("{name}(")) || notes.contains(&format!("{name}::<")), "CODE.md doesn't tell of Game::{name}");
+    }
+    let game = std::env::temp_dir().join(format!("aero-test-notes-{}", std::process::id()));
+    std::fs::create_dir_all(game.join("code")).unwrap();
+    // The notes' own example, and all that they list, once each.
+    let example: String = notes.lines().skip_while(|l| !l.starts_with("use ")).take_while(|l| !l.is_empty()).filter(|l| !l.starts_with("script!")).map(|l| format!("{l}\n")).collect();
+    let rest = r#"
+component! { pub struct Purse("purse") { coins: u32 = 0; } }
+fn all(g: &Game) {
+    for (_, _) in g.each1::<Coin>() {}
+    for (_, _, _) in g.each2::<Coin, Place>() {}
+    for (_, _, _, _) in g.each3::<Coin, Place, Purse>() {}
+    for (_, _, _, _, _) in g.each4::<Coin, Place, Purse, Body>() {}
+    for (_, _, _, _, _, _) in g.each5::<Coin, Place, Purse, Body, Walker>() {}
+    for (_, _, _, _, _, _, mut c) in g.each6::<Coin, Place, Purse, Body, Walker, Controls>() { c.walk = Vec2::ZERO; }
+    for (_, _) in g.pairs::<Coin, Place>() {}
+    let Some(e) = g.find("name") else { return };
+    let (_, _, _) = (g.get::<Coin>(e), g.one::<Coin>(), g.holder::<Coin>());
+    let (_, _, _) = (g.has::<Coin>(e), g.count::<Coin>(), g.is_alive(e));
+    let made: Entity = g.spawn("name").with(Place { position: Vec3::ZERO, ..Default::default() }).with(Coin::default()).id();
+    g.add(e, Purse { coins: 1 });
+    g.remove::<Purse>(e);
+    g.despawn(made);
+    let _ = (g.dt() + g.time() + sin(1.0) + cos(1.0), g.tick(), g.every(0.5), g.random(0.0, 1.0), g.chance(0.1));
+    let words: Text = g.text("words");
+    let said: String = g.read(words);
+    g.log(&said);
+    let _: (Option<Place>, Option<Place>) = (g.placed(e), g.joint(e, "hand_r"));
+    if let Some(RayHit { entity, point, normal, distance, .. }) = g.ray(Vec3::ZERO, Vec3::Y, 5.0, e) {
+        g.send("kind", entity, e, distance, point + normal);
+    }
+    for one in g.heard("hit").iter().chain(&g.events()) {
+        let _ = (one.kind, one.source, one.target, one.value, one.at);
+    }
+    if let Some(c) = g.one::<Controls>() {
+        let _ = (c.walk, c.look, c.holds(Controls::SPRINT), c.presses(Controls::JUMP | Controls::ATTACK | Controls::USE));
+    }
+}
+script! { components: [Coin, Purse], systems: [turn, all] }
+"#;
+    std::fs::write(game.join("code/lib.rs"), example + rest).unwrap();
+    let built = build(&game);
+    std::fs::remove_dir_all(&game).unwrap();
+    built.unwrap();
+}

@@ -18,5 +18,5 @@ darker everywhere. BUMP 1 is 4 cm from black to white in the height sheet. Piece
 **Cost**, `games/surfaces` (make it with `make.py`), 640x360, two thirds of the picture with sheets, three runs in turns with and
 without on a machine with other work: the median picture is 0.8 to 2.3 ms longer (10.5 against 9.0).
 
-**Looked at:** plain, 1, 2 on Stage 1 of SARSAGA and 1, 2, 3 on `games/surfaces`, all with lavapipe. **Not looked at:** level 5 on a
+**Looked at:** plain, 1, 2 on the first stage of a large game and 1, 2, 3 on `games/surfaces`, all with lavapipe. **Not looked at:** level 5 on a
 real card (`plain_frag.glsl` compiles), any real card.
