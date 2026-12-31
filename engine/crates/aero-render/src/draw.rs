@@ -148,7 +148,8 @@ pub struct Renderer {
     pub(crate) surfaces: crate::surfaces::Surfaces,
     pub(crate) surfaces_on_card: crate::surfaces_card::SurfacesOnCard,
     /// The bones of one thing.
-    palette: Vec<Mat4>,
+    /// Figures that the processor turns.
+    figures: crate::plain_bend::Figures,
     poses: [Pose; 2],
     lists: Option<Lists>,
     rays: Rays,
@@ -391,7 +392,7 @@ impl Renderer {
             c.write_image(&dice, 0, 0, &thrown)
         })?;
         let (letters, effects) = (Letters::new(gpu)?, Effects::new(gpu)?);
-        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, dice, effects, airs: Default::default(), waters: Default::default(), weather: Default::default(), grounds: Default::default(), plants: Plants::default(), soft: Default::default(), plant_atlases: None, impostor_atlas: None, foliage_pixels: None, painting: Default::default(), baking: Default::default(), has_effects: false, library: Default::default(), waits: true, spares: false, part: 0, tells_owners: false, is_fresh: false, chosen: None, asked: None, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, stocking: 0.0, bends: Default::default(), plain: None, paints: false, pictures: Default::default(), pages: Default::default(), surfaces: Default::default(), surfaces_on_card: Default::default(), palette: Vec::new(), poses: Default::default(), book, lists: None, skies, shadows, sun_squares: Default::default(), clusters: 0, drawn: Vec::new(), frame: 0, has_mesh_shader })
+        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, dice, effects, airs: Default::default(), waters: Default::default(), weather: Default::default(), grounds: Default::default(), plants: Plants::default(), soft: Default::default(), plant_atlases: None, impostor_atlas: None, foliage_pixels: None, painting: Default::default(), baking: Default::default(), has_effects: false, library: Default::default(), waits: true, spares: false, part: 0, tells_owners: false, is_fresh: false, chosen: None, asked: None, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, stocking: 0.0, bends: Default::default(), plain: None, paints: false, pictures: Default::default(), pages: Default::default(), surfaces: Default::default(), surfaces_on_card: Default::default(), figures: Default::default(), poses: Default::default(), book, lists: None, skies, shadows, sun_squares: Default::default(), clusters: 0, drawn: Vec::new(), frame: 0, has_mesh_shader })
     }
 
     /// What is left of broken trees.
@@ -667,7 +668,7 @@ impl Renderer {
     }
 
     /// Adds what needs work in each picture: things that bend, play a clip or lie in pieces, and the ground.
-    pub(crate) fn add_lively(&mut self, c: &mut Commands, kept: &mut Kept, scene: &Scene, part: f32, sight: &Sight, own_shift: Vec3) -> Result<()> {
+    pub(crate) fn add_lively(&mut self, c: &mut Commands, kept: &mut Kept, scene: &Scene, part: f32, sight: &Sight, own_shift: Vec3, pool: Option<&aero_jobs::Pool>) -> Result<()> {
         (self.bends.is_exact, self.bends.hurries) = (self.waits, self.spares || !c.gpu.is_fast);
         for index in kept.lively() {
             let Some(item) = scene.things.get(index) else { continue };
@@ -754,10 +755,7 @@ impl Renderer {
                 let own = mesh.part.material_index;
                 let bends = mesh.bends() || mesh.part.skin_index != NONE_U32;
                 let (mesh_number, bent) = if let Some(lean) = mesh.lean.as_ref().filter(|_| bends) {
-                    let whole = crate::data::rows(&matrix).map(|r| r.dot(mesh.sphere.xyz().extend(1.0)));
-                    let far = (Vec3::from_array(whole) - sight.eye).length() - mesh.sphere.w;
-                    let error = if sight.is_flat { 1.0 } else { far.max(sight.near) } / sight.detail * 0.7;
-                    let shape = crate::plain_bend::bend(&self.stocks[name], mesh, lean, &self.poses[0], &mut self.palette, error);
+                    let shape = self.figures.add(kept.shapes.len(), &self.stocks[name], mesh, lean, &self.poses[0], &matrix, sight);
                     (kept.push_shape(shape), None)
                 } else if mesh.bends() {
                     let (data, is_new) = self.bends.add(c, &self.stocks[name], number, item.entity, &self.poses[0], &matrix, sight)?;
@@ -772,6 +770,11 @@ impl Renderer {
                 self.rays.add(&self.stocks[name].meshes[number as usize], bent, number, item.entity, now, instance, kept.data_of(material));
             }
             kept.remember(item.entity, &rows_now);
+        }
+        match pool {
+            Some(pool) => self.figures.turn(pool, &mut kept.shapes),
+            None if self.figures.has_work() => self.figures.turn(&aero_jobs::Pool::new(1), &mut kept.shapes),
+            None => {}
         }
         Ok(())
     }
@@ -872,7 +875,7 @@ impl Renderer {
         let texel = (!c.gpu.traces).then(|| cascades(eye, Vec3::Y, self.side(targets))[0].2);
         let sight = Sight { eye: seen.eye, detail: seen.detail, is_flat: seen.is_flat != 0, near: eye.camera.near, planes: std::array::from_fn(|i| seen.planes[i]), texel };
         let neck = scene.own_neck(eye, part);
-        self.add_lively(c, kept, scene, part, &sight, neck.map_or(Vec3::ZERO, |n| n.1))?;
+        self.add_lively(c, kept, scene, part, &sight, neck.map_or(Vec3::ZERO, |n| n.1), None)?;
         let library = self.library.clone();
         let (squares, whose, ground_kind, ground_height, reach) = library.ground(|plan| {
             Ok::<_, String>((self.grounds.step(c, plan)?, plan.entity, plan.kind, plan.max_height, plan.reach))

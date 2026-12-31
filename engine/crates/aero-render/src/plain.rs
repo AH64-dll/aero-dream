@@ -259,7 +259,7 @@ impl Renderer {
         plain.timed("follow", |_| kept.follow(self, scene, part, targets.frames == 0));
         let planes = Frustum::new(&matrix).planes.map(|p| p.normal.extend(-p.offset));
         let sight = Sight { eye: eye.place.position, detail: eye.detail(size), is_flat, near: eye.camera.near, planes, texel: None };
-        plain.timed("lively", |_| self.add_lively(c, kept, scene, part, &sight, Vec3::ZERO))?;
+        plain.timed("lively", |p| self.add_lively(c, kept, scene, part, &sight, Vec3::ZERO, Some(&p.pool)))?;
         self.drawn.clone_from(&kept.owners);
         let sheets = if self.paints {
             self.troubles.extend(self.surfaces.follow(self.library.folder()));
