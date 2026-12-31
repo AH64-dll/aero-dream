@@ -102,8 +102,9 @@ impl Session {
             cmd.args(["--gpu", &gpu]);
         }
         if code::exists(game) {
-            cmd.arg("--module")
-                .arg(format!("game={}", code::build(game)?.display()));
+            // What a benchmark measures is what players get.
+            let module = if bench.is_some() { code::build_to_ship(game, false)? } else { code::build(game)? };
+            cmd.arg("--module").arg(format!("game={}", module.display()));
         }
         let log = state.join("output");
         let output = File::create(&log).map_err(fail)?;

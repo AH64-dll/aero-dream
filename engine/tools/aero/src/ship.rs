@@ -34,7 +34,7 @@ pub fn ship(game: &Path, out: Option<&str>) -> Result<String, String> {
     if !program.is_file() {
         return Err(format!("no {}. Build it: cargo build --release -p aero-run", program.display()));
     }
-    let module = if code::exists(&game) { Some(code::build(&game)?) } else { None };
+    let module = if code::exists(&game) { Some(code::build_to_ship(&game, false)?) } else { None };
 
     // Beside it first: a failure leaves the finished game that was there.
     let token = format!("{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_micros());
@@ -153,7 +153,7 @@ pub fn ship_windows(game: &Path, made: Option<&str>) -> Result<String, String> {
     hide_console(&exe)?;
     put(&window_library(&std::env::current_exe().map_err(|e| e.to_string())?)?, &to.join(WINDOWS_LIBRARY))?;
     if code::exists(&game) {
-        put(&code::build_for(&game, true)?, &to.join("data/.aero/code/game.dll"))?;
+        put(&code::build_to_ship(&game, true)?, &to.join("data/.aero/code/game.dll"))?;
     }
     Ok(format!("{} is the game for Windows, {:.1} MB with everything. It was not started: that takes Windows", exe.display(), size(&to) as f64 / 1e6))
 }
