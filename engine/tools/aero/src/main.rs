@@ -16,6 +16,7 @@ mod plan;
 mod rattle;
 mod sdk;
 mod shaders;
+mod older;
 mod ship;
 
 use std::process::{Command, ExitCode};
