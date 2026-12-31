@@ -67,6 +67,7 @@ jobs:
           bash install.sh "$PWD/AeroEngine-linux.tar.gz" --yes
           export PATH="$HOME/.local/bin:$PATH"
           cd "$RUNNER_TEMP" && aero new first && aero do first -- "open; add lamp place position=0,3,0 light power=100; step 1s; look; shot 640; close"
+          python3 "$GITHUB_WORKSPACE/engine/scripts/check-picture.py" first/.aero/shot-1.png
           aero environment first --init
           aero ship first && "$GITHUB_WORKSPACE/engine/scripts/check-shipped.sh" first-finished/first
           bash "$GITHUB_WORKSPACE/engine/target/package/install.sh" --remove
@@ -140,6 +141,8 @@ jobs:
           aero do first -- "open; add lamp place position=0,3,0 light power=100; step 1s; look; shot 640; close"
           aero environment first --init
           aero ship first
+      - name: The picture shows the game
+        run: python scripts/check-picture.py "$RUNNER_TEMP/first/.aero/shot-1.png"
       - name: The finished game starts
         run: scripts/check-shipped.sh "$(cygpath -u "$RUNNER_TEMP")/first-finished/first.exe"
       - name: Take it away again
