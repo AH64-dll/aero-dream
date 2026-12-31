@@ -18,6 +18,9 @@ pub(crate) struct Around {
     pub up: Vec3,
     pub side: Vec3,
     pub down: Vec3,
+    /// What a side that looks along x, or along z, gets more than `side`. The other way it gets as much less.
+    pub along_x: Vec3,
+    pub along_z: Vec3,
     /// How bright a white floor under the open sky is. Steps of light count from there.
     pub open: f32,
 }
@@ -104,15 +107,21 @@ pub(crate) fn around(sun: &Sun, tint: Vec3, much: f32, clouds: f32) -> Around {
     let high = Vec3::new(0.0, 1.0, 0.0);
     let ring = |up: f32| {
         let flat = (1.0 - up * up).sqrt();
-        [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)].iter().fold(Vec3::ZERO, |sum, (x, z)| sum + clear_sky(Vec3::new(x * flat, up, z * flat), sun, tint) * 0.25)
+        [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)].map(|(x, z)| clear_sky(Vec3::new(x * flat, up, z * flat), sun, tint))
     };
+    let (rings, all) = ([ring(0.6), ring(0.12)], |r: &[Vec3; 4]| (r[0] + r[1] + r[2] + r[3]) * 0.25);
     let part = 0.55 * clouds;
-    let (top, middle, low) = (white(clear_sky(high, sun, tint), part) * much, white(ring(0.6), part) * much, white(ring(0.12), part) * much);
+    let (top, middle, low) = (white(clear_sky(high, sun, tint), part) * much, white(all(&rings[0]), part) * much, white(all(&rings[1]), part) * much);
     let strong = ((sun.way.y + 0.05) / 0.07).clamp(0.0, 1.0);
     let land = (top + sun.color * (sun.way.y.max(0.0) / PI * strong)) * Vec3::new(0.21, 0.20, 0.175);
     let up = top * 0.35 + middle * 0.5 + low * 0.15;
     let open = bright(sun.color) * strong * sun.way.y.max(0.1) / PI + bright(up) + 1e-6;
-    Around { up, side: middle * 0.25 + low * 0.25 + land * 0.5, down: land, open }
+    // A side sees most of what is straight ahead, a fifth each of what is left and right, and nothing of what is behind.
+    let along = |i: usize| {
+        let more = rings.iter().fold(Vec3::ZERO, |sum, r| sum + (r[i] - r[i + 1]) * (0.5 * 0.6 * 0.25));
+        (more + (Vec3::splat(bright(more)) - more) * part) * much
+    };
+    Around { up, side: middle * 0.25 + low * 0.25 + land * 0.5, down: land, along_x: along(0), along_z: along(2), open }
 }
 
 #[cfg(test)]
@@ -133,6 +142,8 @@ mod tests {
         let evening = around(&sun(0.05), Vec3::ONE, 1.0, 0.0);
         assert!(evening.open < noon.open * 0.3 && evening.open > 0.0, "{evening:?}");
         let cloudy = around(&sun(0.9), Vec3::ONE, 1.0, 1.0);
+        let (sunny, shady) = (evening.side + evening.along_x, evening.side - evening.along_x);
+        assert!(bright(sunny) > bright(shady) * 1.2 && shady.min_element() > 0.0 && evening.along_z.length() < evening.along_x.length() * 0.1, "the sun is at x: {evening:?}");
         assert!(cloudy.up.z / cloudy.up.x < noon.up.z / noon.up.x, "{cloudy:?}");
     }
 }

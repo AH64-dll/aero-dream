@@ -124,6 +124,8 @@ struct Lit {
     still_map: u32,
     fog_sun: Vec3,
     is_flat: f32,
+    along_x: Vec3,
+    along_z: Vec3,
 }
 
 #[repr(C)]
@@ -321,6 +323,8 @@ impl Renderer {
             still_map: images.shades.still.texture,
             fog_sun: fog_color * sun.color * (FOG_SUN * rises),
             is_flat: is_flat as u32 as f32,
+            along_x: around.along_x,
+            along_z: around.along_z,
         };
         let frame = FrameData {
             matrix,

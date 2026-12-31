@@ -103,6 +103,8 @@ impl Renderer {
             up: g.around.up.to_array(),
             side: g.around.side.to_array(),
             down: g.around.down.to_array(),
+            along_x: g.around.along_x.to_array(),
+            along_z: g.around.along_z.to_array(),
             fog: if is_flat { 0.0 } else { thick },
             fog_thins,
             fog_own: (fog_color * (bright_of(g.around.up) * 1.5)).to_array(),
