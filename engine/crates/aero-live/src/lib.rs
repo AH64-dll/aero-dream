@@ -47,6 +47,10 @@ pub trait Engine {
     fn troubles(&mut self) -> Vec<String> {
         Vec::new()
     }
+    /// What `get` adds about something, because no field says it.
+    fn remarks(&self, _entity: aero_world::Entity) -> Vec<String> {
+        Vec::new()
+    }
     /// Plays a copy of the world for some ticks, for `try`.
     fn simulate(&mut self, world: World, ticks: u32) -> Result<World>;
     /// Builds the first world again with these edits. It becomes the running one, or, for `keep`, the edits are

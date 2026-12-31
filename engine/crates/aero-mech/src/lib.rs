@@ -36,6 +36,7 @@ mod rubble_mesh;
 mod rubble_tip;
 mod schema_map;
 mod shape_build;
+mod simpler;
 mod soft;
 mod solids_near;
 mod snapshot;
@@ -218,6 +219,8 @@ pub struct Mechanics {
     pub(crate) walker_slots: Vec<WalkerSlot>,
     pub(crate) body_to_entity: Vec<Entity>,
     pub(crate) shape_cache: BTreeMap<ShapeKey, ShapeId>,
+    /// What became simpler than it was asked for, and why.
+    pub(crate) simpler: crate::simpler::Simpler,
     pub(crate) ground: BTreeMap<[i32; 2], ground::Known>,
     /// Metres that a square of `ground` is long.
     pub(crate) ground_side: f32,
@@ -329,6 +332,7 @@ impl Mechanics {
             walker_slots: Vec::new(),
             body_to_entity: Vec::new(),
             shape_cache: BTreeMap::new(),
+            simpler: Default::default(),
             ground: BTreeMap::new(),
             ground_side: 0.0,
             held: BTreeMap::new(),

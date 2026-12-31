@@ -743,6 +743,14 @@ impl System for Physics {
         Ok(())
     }
 
+    fn troubles(&mut self, _: &World) -> Vec<String> {
+        self.mechanics.take_simpler()
+    }
+
+    fn remarks(&self, entity: Entity) -> Vec<String> {
+        self.mechanics.simpler_of(entity)
+    }
+
     fn commands(&self) -> &'static [(&'static str, &'static str)] {
         crate::soft::COMMANDS
     }

@@ -428,7 +428,12 @@ impl Mechanics {
             let solid = Solid::of(shape).map(Arc::new);
             let made = solid.as_ref().and_then(|s| self.rubble.values().find(|r| r.pattern.cut == cut && r.solid.as_ref() == Some(s)));
             let made = made.map(|r| r.pattern.clone());
-            let (pattern, solid) = match made.or_else(|| solid.as_ref()?.pattern(cut)) {
+            let mut why = None;
+            let cut_up = |solid: &Arc<Solid>| solid.pattern(cut).map_err(|e| why = Some(e)).ok();
+            let made = made.or_else(|| solid.as_ref().and_then(cut_up));
+            let model = row_of::<aero_script::components::Model>(world, entity.index).map_or(aero_world::Text(0), |m| m.shape);
+            self.check_pieces(world, entity, model, why);
+            let (pattern, solid) = match made {
                 Some(p) => {
                     if !self.patterns.iter().any(|old| Arc::ptr_eq(old, &p)) {
                         self.patterns.push(p.clone());

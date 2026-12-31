@@ -285,6 +285,10 @@ impl Renderer {
         let rises = ((sun.way.y + 0.05) / 0.07).clamp(0.0, 1.0);
         let around = plain.light(&sun, sky.tint, scene.sky.light, sky.clouds);
         let lights = scene.lights(part);
+        // A thing notes its lamps' numbers in one byte each.
+        if lights.len() > 255 {
+            self.troubles.push(format!("{} lamps shine at once, and this way of drawing knows 255: the last {} are dark", lights.len(), lights.len() - 255));
+        }
         let look = &scene.look;
 
         let has_new = kept.has_new_still();

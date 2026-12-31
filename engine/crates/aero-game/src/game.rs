@@ -114,6 +114,10 @@ pub trait System {
     fn troubles(&mut self, _world: &World) -> Vec<String> {
         Vec::new()
     }
+    /// What `get` should add about something, because no field says it.
+    fn remarks(&self, _entity: Entity) -> Vec<String> {
+        Vec::new()
+    }
     /// Commands of its own, such as `ground`. `None` for those it doesn't know.
     fn command(&mut self, _world: &World, _verb: &str, _args: &[String], _pool: &Pool) -> Option<Result<Said>> {
         None

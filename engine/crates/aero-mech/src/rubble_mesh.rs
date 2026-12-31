@@ -28,14 +28,14 @@ impl Solid {
         }
     }
 
-    /// The same for the same `cut`, always. None if it isn't closed.
-    pub fn pattern(&self, cut: Cut) -> Option<Arc<Pattern>> {
+    /// The same for the same `cut`, always. Says why if it can't be cut, for example because it isn't closed.
+    pub fn pattern(&self, cut: Cut) -> Result<Arc<Pattern>, String> {
         let h = cut.half;
         let pieces = (h.x * h.y * h.z * 8.0 / cut.size.max(0.05).powi(3)).round().clamp(4.0, 48.0) as usize;
-        let mut pattern = fracture_closed_mesh(&self.vertices, &self.triangles, cut.kind, pieces, cut.seed, None).ok()?;
+        let mut pattern = fracture_closed_mesh(&self.vertices, &self.triangles, cut.kind, pieces, cut.seed, None).map_err(|e| e.to_string())?;
         // What was asked for, so that one can see later whether anything else is asked for.
         pattern.cut = cut;
-        Some(Arc::new(pattern))
+        Ok(Arc::new(pattern))
     }
 }
 

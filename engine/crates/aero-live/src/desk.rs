@@ -222,7 +222,11 @@ impl Desk {
             "more" => Ok(std::mem::take(&mut agent.rest)),
             "help" => help::help(engine, role, &args),
             "ls" => read::ls(engine.world(), &args),
-            "get" => read::get(engine.world(), &args),
+            "get" => read::get(engine.world(), &args).map(|said| {
+                // A field alone is often read by a program.
+                let whole = args.iter().filter(|a| !a.contains('.')).filter_map(|a| engine.world().find(a).ok()).collect::<Vec<_>>();
+                whole.into_iter().flat_map(|e| engine.remarks(e)).fold(said, |said, more| format!("{said}\n{more}"))
+            }),
             "find" => read::find(engine.world(), &args),
             "near" => read::near(engine.world(), &args),
             "expect" => match expect(engine.world(), &args) {
