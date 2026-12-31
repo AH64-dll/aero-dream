@@ -12,10 +12,12 @@ part() { local name=$1; shift; [ -n "${ONLY:-}" ] && [[ $name != *pictures ]] &&
 part build cargo build --offline --release --workspace
 part rustc python3 scripts/test.py
 # Rattle, the second compiler, works on Linux only.
-[ -n "$is_windows" ] || part rattle cargo aero rattle
+has_rattle=1; [ -z "$is_windows" ] && [ -e .aero/sdk ] || has_rattle=
+[ -n "$has_rattle" ] && part rattle cargo aero rattle
+[ -n "$has_rattle$is_windows" ] || echo "skipped rattle: no SDK. \`cargo aero sdk\` fetches it"
 part shaders cargo aero shaders $([ -n "$is_windows" ] || echo --validate)
 [ "${1:-}" = quick ] && exit $bad
-[ -n "$is_windows" ] || part rattle-build cargo aero build aero-run --release
+[ -z "$has_rattle" ] || part rattle-build cargo aero build aero-run --release
 part scripts scripts/check-scripts.sh
 part crashes python3 scripts/check-game.py
 part plays python3 scripts/check-play.py
@@ -26,9 +28,9 @@ for gpu in fast integrated; do
     part animation-$gpu scripts/check-animation.sh $gpu
     part window-$gpu scripts/check-window.sh $gpu
 done
-[ -n "$is_windows" ] || part window-rattle env RUN=.aero/bin/aero-run scripts/check-window.sh fast
+[ -z "$has_rattle" ] || part window-rattle env RUN=.aero/bin/aero-run scripts/check-window.sh fast
 # Two programs play one game: the host made by rustc, the guest by Rattle.
-second=.aero/bin/aero-run; [ -z "$is_windows" ] || second=target/release/aero-run
+second=.aero/bin/aero-run; [ -n "$has_rattle" ] || second=target/release/aero-run
 part together env RUN=target/release/aero-run RUN2=$second scripts/check-together.sh fast
 boom=$(for i in {0..11}; do echo "set b${i}_a.blast.go=1"; echo "set b${i}_b.blast.go=1"; done)
 for game in games/chase games/platformer fixtures/scenes/sea fixtures/scenes/mist fixtures/scenes/street fixtures/scenes/hills fixtures/scenes/fog fixtures/scenes/glass fixtures/scenes/tank fixtures/scenes/figures fixtures/scenes/people fixtures/scenes/shapes fixtures/scenes/marks fixtures/scenes/materials fixtures/scenes/lens fixtures/scenes/drawn fixtures/scenes/lamps2d fixtures/scenes/town fixtures/scenes/weather fixtures/scenes/menu games/embers games/showcase games/tiles games/valley games/reality; do
@@ -38,7 +40,7 @@ for game in games/chase games/platformer fixtures/scenes/sea fixtures/scenes/mis
     [[ "$name" = valley || "$name" = reality ]] && more="ui press Play"
     [ "$name" = drawn ] && more="set sun.look.bands=3 sun.look.line=2 sun.look.pixels=200 sun.look.shake=0.5"
     for gpu in fast integrated rattle norays old; do
-        [ $gpu = rattle ] && [ -n "$is_windows" ] && continue
+        [ $gpu = rattle ] && [ -z "$has_rattle" ] && continue
         run=target/release/aero-run; to=$gpu; extra=""
         if [ $gpu = rattle ]; then run=.aero/bin/aero-run; to=integrated; fi
         # An old program that reads new shaders hangs the graphics card.

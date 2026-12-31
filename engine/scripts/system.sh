@@ -12,6 +12,8 @@ MINGW* | MSYS*)
     ;;
 *)
     is_windows=
+    # Containers and services often start without it.
+    USER=${USER:-$(id -un)}
     temp() { mktemp -d "${TMPDIR:-/tmp}/aero-$1.XXXXXX"; }
     ;;
 esac
