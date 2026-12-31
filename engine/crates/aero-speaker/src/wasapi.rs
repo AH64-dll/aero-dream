@@ -62,7 +62,8 @@ impl Drop for Com {
 fn made(make: impl FnOnce(*mut Object) -> i32) -> Option<Com> {
     let mut out = null_mut();
     let failed = make(&mut out) < 0;
-    (!failed && !out.is_null()).then_some(Com(out))
+    // Made only if it is there: an empty `Com` would call nothing's `Release` as it goes.
+    (!failed && !out.is_null()).then(|| Com(out))
 }
 
 /// This thread uses COM as long as it lives.
