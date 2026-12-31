@@ -20,13 +20,22 @@ impl SoundSystem {
             let sr = buffer.sample_rate.max(1000.0);
             let dur = buffer.frames() as f64 / sr as f64;
             if let Some(h) = &mut self.handle {
-                if let Ok(id) = h.register_sound(buffer) {
-                    self.cache.insert(name.clone(), SoundEntry { id, sample_rate: sr, duration_sec: dur });
+                let known = self.cache.get(&name).map(|s| s.id);
+                let id = match known {
+                    Some(id) => h.replace_sound(id, buffer).map(|()| id),
+                    None => {
+                        self.make_room();
+                        let Some(h) = &mut self.handle else { continue };
+                        h.register_sound(buffer)
+                    }
+                };
+                if let Ok(id) = id {
+                    self.cache.insert(name.clone(), SoundEntry { id, sample_rate: sr, duration_sec: dur, used: self.stamp });
                     if is_reload { self.restart_reloaded_voices(&name, id); }
                 }
             } else {
                 let id = SoundId(self.cache.len() as u32);
-                self.cache.insert(name, SoundEntry { id, sample_rate: sr, duration_sec: dur });
+                self.cache.insert(name, SoundEntry { id, sample_rate: sr, duration_sec: dur, used: self.stamp });
             }
         }
     }

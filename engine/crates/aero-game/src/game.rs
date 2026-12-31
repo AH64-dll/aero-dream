@@ -21,6 +21,10 @@ pub enum Said {
 pub trait System {
     fn name(&self) -> &'static str;
     fn step(&mut self, world: &mut World, around: &Around);
+    /// A line for `perf` about what it had to leave out, or nothing.
+    fn counts(&self) -> String {
+        String::new()
+    }
     /// What it remembers besides the world, so that a loaded game goes on exactly as the saved one did.
     fn save(&self) -> Vec<u8> {
         Vec::new()

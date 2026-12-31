@@ -13,6 +13,8 @@ pub struct VoiceState {
     pub virtualized: bool,
     pub stopping: bool,
     pub fade_pos: usize,
+    /// Samples from silent to full: [`FADE_LEN`], or more for a voice that lost its place.
+    pub fade_len: usize,
     pub fade_dir: f32,
     pub gen: u32,
     pub sound: Option<SoundId>,
@@ -44,7 +46,7 @@ impl VoiceState {
             active: false,
             virtualized: false,
             stopping: false,
-            fade_pos: 0,
+            fade_pos: 0, fade_len: FADE_LEN,
             fade_dir: 1.0,
             gen: 0,
             sound: None,
@@ -75,13 +77,13 @@ impl VoiceState {
 #[inline(always)]
 pub fn step_fade(v: &mut VoiceState) -> f32 {
     if v.fade_dir > 0.0 {
-        if v.fade_pos < FADE_LEN {
+        if v.fade_pos < v.fade_len {
             v.fade_pos += 1;
         }
     } else if v.fade_pos > 0 {
         v.fade_pos -= 1;
     }
-    v.fade_pos as f32 / FADE_LEN as f32
+    v.fade_pos as f32 / v.fade_len as f32
 }
 
 #[inline(always)]

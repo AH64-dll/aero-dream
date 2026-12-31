@@ -16,6 +16,10 @@ use aero_math::{asin, atan2, Vec3};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
+/// Places for voices that fade out because another took theirs, and how many samples that takes: 5 ms.
+const LEAVING: usize = 16;
+const LEAVE_LEN: usize = 240;
+
 struct BusState {
     parent: usize,
     gain: f32,
@@ -43,6 +47,8 @@ pub struct Mixer {
     voices: Vec<VoiceState>,
     voice_cursors: Arc<[AtomicU64]>,
     voice_gens: Arc<[AtomicU32]>,
+    voice_begun: Arc<[AtomicU32]>,
+    voice_loud: Arc<[AtomicU32]>,
     buses: Vec<BusState>,
     music: Option<(usize, Box<MusicDirector>)>,
     listener: Listener,
@@ -101,22 +107,26 @@ impl Mixer {
         }
         let (tx, rx) = spsc_ring(1024);
         let (retired_tx, retired_rx) = spsc_ring(256);
-        let mut voices = Vec::with_capacity(active_cap);
+        let mut voices = Vec::with_capacity(active_cap + LEAVING);
         let mut vc = Vec::with_capacity(active_cap);
         let mut vg = Vec::with_capacity(active_cap);
+        // Behind the places that have an id, a few where a voice fades out that lost its own.
+        voices.extend((0..active_cap + LEAVING).map(|_| VoiceState::empty()));
         for _ in 0..active_cap {
-            voices.push(VoiceState::empty());
             vc.push(AtomicU64::new(0));
             vg.push(AtomicU32::new(0));
         }
         let voice_cursors: Arc<[AtomicU64]> = vc.into();
         let voice_gens: Arc<[AtomicU32]> = vg.into();
+        let zeros = || -> Arc<[AtomicU32]> { (0..active_cap).map(|_| AtomicU32::new(0)).collect() };
+        let (voice_begun, voice_loud) = (zeros(), zeros());
         let mixer = Self {
             sample_rate: sr, layout, block_size: blk, max_active: active_cap,
             virtual_threshold: 0.0005, sinc: SincTable::default(),
             hrtf: SphericalHrtf::new(32, sr), rx, retired_tx,
             sounds: vec![None; MAX_SOUNDS], voices,
             voice_cursors: Arc::clone(&voice_cursors), voice_gens: Arc::clone(&voice_gens),
+            voice_begun: Arc::clone(&voice_begun), voice_loud: Arc::clone(&voice_loud),
             buses, music: None,
             listener: Listener::default(), held: 0, stream_scratch: vec![0.0; blk],
             fx_dry_scratch: vec![0.0; blk * ch], sc_scratch: vec![0.0; blk * ch],
@@ -124,6 +134,8 @@ impl Mixer {
         let handle = MixerHandle {
             tx, retired_rx, meters, voice_cursors, voice_gens, block_size: blk,
             slot_gens: vec![0; active_cap], next_slot: 0, next_sound: 0, sample_rate: sr,
+            voice_begun, voice_loud, asked: vec![(0, 0.0); active_cap], listener: Listener::default(),
+            free_sounds: Default::default(), stolen: 0, dropped: 0,
         };
         Ok((mixer, handle))
     }
@@ -247,14 +259,28 @@ impl Mixer {
         &mut self, id: VoiceId, sound: Option<SoundId>,
         stream: Option<Box<dyn AudioStream>>, params: PlayParams,
     ) {
-        let v = &mut self.voices[(id.slot as usize) % self.max_active];
-        if v.active && v.params.priority > params.priority && !v.stopping && !v.virtualized {
-            if let Some(st) = stream { let _ = self.retired_tx.push(Retired::Stream(st)); }
-            return;
+        let slot = (id.slot as usize) % self.max_active;
+        // The handle chose this place. Whoever still sounds here leaves it slowly enough to make no click.
+        if self.voices[slot].active && !self.voices[slot].virtualized {
+            let (places, leaving) = self.voices.split_at_mut(self.max_active);
+            if let Some(to) = leaving.iter_mut().find(|v| !v.active) {
+                std::mem::swap(&mut places[slot], to);
+                if !to.stopping {
+                    to.fade_pos = to.fade_pos * LEAVE_LEN / to.fade_len;
+                    to.fade_len = LEAVE_LEN;
+                }
+                to.stopping = true;
+                to.fade_dir = -1.0;
+                // Nobody's any more.
+                to.gen = 0;
+            }
         }
+        self.voice_gens[slot].store(id.gen, Ordering::Release);
+        self.voice_begun[slot].store(id.gen, Ordering::Release);
+        let v = &mut self.voices[slot];
         if let Some(old_st) = v.stream.take() { let _ = self.retired_tx.push(Retired::Stream(old_st)); }
         v.active = true; v.virtualized = false; v.stopping = false;
-        v.fade_pos = 0; v.fade_dir = 1.0; v.gen = id.gen;
+        v.fade_pos = 0; v.fade_len = FADE_LEN; v.fade_dir = 1.0; v.gen = id.gen;
         v.sound = sound; v.stream = stream; v.cursor = params.start_frame as f64;
         v.curr_pitch = params.pitch.clamp(0.05, 8.0);
         v.curr_gains = [0.0; MAX_CHANNELS]; v.target_gains = [0.0; MAX_CHANNELS];
@@ -293,12 +319,15 @@ impl Mixer {
         }
 
         for vi in 0..self.voices.len() {
+            let is_place = vi < self.max_active;
             if !self.voices[vi].active {
-                self.voice_gens[vi].store(0, Ordering::Release);
+                if is_place { self.voice_gens[vi].store(0, Ordering::Release); }
                 continue;
             }
-            self.voice_cursors[vi].store(self.voices[vi].cursor.max(0.0) as u64, Ordering::Relaxed);
-            self.voice_gens[vi].store(self.voices[vi].gen, Ordering::Release);
+            if is_place {
+                self.voice_cursors[vi].store(self.voices[vi].cursor.max(0.0) as u64, Ordering::Relaxed);
+                self.voice_gens[vi].store(self.voices[vi].gen, Ordering::Release);
+            }
             let (target_gains, pitch, lpf_hz, itd_l, itd_r, sh_l, sh_r, az, el, is_hrtf) = {
                 let v = &self.voices[vi];
                 if let Some(sp) = &v.params.spatial {
@@ -324,6 +353,7 @@ impl Mixer {
             let is_held = self.held >> self.voices[vi].params.bus.min(self.buses.len() - 1) & 1 != 0;
             let target_gains = if is_held { [0.0; MAX_CHANNELS] } else { target_gains };
             let max_g = target_gains.iter().copied().fold(0.0f32, f32::max);
+            if is_place { self.voice_loud[vi].store(max_g.to_bits(), Ordering::Relaxed); }
             let v = &mut self.voices[vi];
             let max_curr_g = v.curr_gains.iter().copied().fold(0.0f32, f32::max);
             v.target_gains = target_gains; v.itd_l = itd_l; v.itd_r = itd_r;

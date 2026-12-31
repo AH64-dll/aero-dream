@@ -170,7 +170,8 @@ impl SoundSystem {
     }
 
     fn resolve_sound(&mut self, name: &str) -> Option<(SoundId, f32, f64)> {
-        if let Some(entry) = self.cache.get(name) {
+        if let Some(entry) = self.cache.get_mut(name) {
+            entry.used = self.stamp;
             return Some((entry.id, entry.sample_rate, entry.duration_sec));
         }
         if let Some(buf) = self.sources.as_ref().and_then(|s| s.load(name)) {
@@ -194,13 +195,33 @@ impl SoundSystem {
     fn register_cached(&mut self, name: &str, buf: SoundBuffer) -> Option<(SoundId, f32, f64)> {
         let sr = buf.sample_rate.max(1000.0);
         let dur = buf.frames() as f64 / sr as f64;
-        let id = if let Some(h) = &mut self.handle {
-            h.register_sound(buf).ok()?
+        let id = if self.handle.is_some() {
+            self.make_room();
+            self.handle.as_mut()?.register_sound(buf).ok()?
         } else {
             SoundId(self.cache.len() as u32)
         };
-        self.cache.insert(name.to_string(), SoundEntry { id, sample_rate: sr, duration_sec: dur });
+        self.cache.insert(name.to_string(), SoundEntry { id, sample_rate: sr, duration_sec: dur, used: self.stamp });
         Some((id, sr, dur))
+    }
+
+    /// The mixer holds a thousand sounds. Before that, those go that nothing has asked for since they ended.
+    pub(crate) fn make_room(&mut self) {
+        const MOST: usize = aero_audio::MAX_SOUNDS - 64;
+        if self.cache.len() < MOST {
+            return;
+        }
+        let Some(h) = &mut self.handle else { return };
+        let mut old: Vec<(u32, String)> = self.cache.iter().map(|(name, s)| (self.stamp.wrapping_sub(s.used), name, s))
+            // Slowed down it takes longer, but not ten times.
+            .filter(|(ago, _, s)| *ago as f64 > 120.0 + s.duration_sec * 600.0)
+            .map(|(ago, name, _)| (ago, name.clone())).collect();
+        old.sort_unstable_by(|a, b| b.cmp(a));
+        for (_, name) in old.into_iter().take(MOST / 4) {
+            if let Some(s) = self.cache.remove(&name) {
+                let _ = h.unregister_sound(s.id);
+            }
+        }
     }
 
     fn reset_all(&mut self) {
@@ -243,6 +264,15 @@ impl System for SoundSystem {
         }
         self.drain_loader();
         std::mem::take(&mut self.log_lines)
+    }
+
+    fn counts(&self) -> String {
+        match self.handle.as_ref().map(|h| h.stolen_and_dropped()) {
+            Some((stolen, dropped)) if stolen + dropped > 0 => {
+                format!("sound: too many at once, {stolen} ended early for others and {dropped} found no place")
+            }
+            _ => String::new(),
+        }
     }
 
     fn waits(&mut self, world: &World) {
@@ -361,13 +391,17 @@ impl System for SoundSystem {
                         bus, gain: volume, pitch: pitch * self.levels.slow_of(bus), pan: 0.0, priority,
                         looping, start_frame, hrtf, spatial: spatial.clone(),
                     };
-                    tv.voice_id = h.play(sound_id, params).ok();
+                    // One that lost its place goes on where it is by now, when there is room for it.
+                    tv.voice_id = if rising { h.play(sound_id, params) } else { h.play_again(sound_id, params) }.ok();
                 }
             } else if tv.active {
                 if let (Some(h), Some(vid)) = (&mut self.handle, tv.voice_id) {
                     if let Some(cur) = h.voice_cursor(vid) {
                         tv.mixer_confirmed = true;
                         tv.cursor_sec = cur as f64 / buf_sr as f64;
+                    } else if tv.mixer_confirmed && tv.looping {
+                        // Another took its place. It goes on unheard until there is one for it.
+                        tv.voice_id = None;
                     } else if tv.mixer_confirmed {
                         tv.active = false;
                         tv.voice_id = None;

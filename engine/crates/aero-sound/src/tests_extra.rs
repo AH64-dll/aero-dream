@@ -196,3 +196,60 @@ fn a_long_song_has_its_pitch_both_sides_and_its_whole_length() {
     assert!((pitch - 440.0).abs() < 6.0, "{pitch} Hz");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Any name gives a short sound, except that `motor` is long.
+struct Many;
+impl SoundSource for Many {
+    fn load(&self, name: &str) -> Option<SoundBuffer> {
+        let count = if name == "motor" { 48_000 } else { 480 };
+        Some(SoundBuffer::mono((0..count).map(|i| aero_math::sin(i as f32 * 0.05) * 0.3).collect(), 48_000.0))
+    }
+}
+
+#[test]
+fn a_motor_goes_on_after_a_crowd_took_its_place_and_thousands_of_sounds_fit() {
+    let (mut sys, mut fill) = create_audio_pair(48_000.0).unwrap();
+    sys.set_source_loader(Box::new(Many));
+    let mut w = setup_world();
+    spawn_cam(&mut w);
+    let add = |w: &mut World, name: &str, looping: u32, volume: f32| {
+        let e = w.spawn(None);
+        w.add(e, w.table_number(Sound::NAME).unwrap()).unwrap();
+        let source = w.texts.put(name);
+        w.set(e, Sound::NAME, "source", &Value::Text(source)).unwrap();
+        w.set(e, Sound::NAME, "looping", &Value::U32(looping)).unwrap();
+        w.set(e, Sound::NAME, "volume", &Value::F32(volume)).unwrap();
+        w.set(e, Sound::NAME, "reach", &Value::F32(0.0)).unwrap();
+        w.set(e, Sound::NAME, "play", &Value::U32(1)).unwrap();
+        e
+    };
+    let motor = add(&mut w, "motor", 1, 0.2);
+    let pool = Pool::new(1);
+    let mut buf = vec![0.0f32; 800 * 2];
+    let mut tick = |sys: &mut SoundSystem, w: &mut World| {
+        w.end_tick();
+        sys.step(w, &Around::alone(&pool, 1.0 / 60.0));
+        fill(&mut buf);
+        buf.iter().fold(0.0f32, |m, &s| m.max(s.abs()))
+    };
+    for _ in 0..5 { tick(&mut sys, &mut w); }
+    // Louder ones than there are places.
+    let crowd: Vec<_> = (0..300).map(|_| add(&mut w, "motor", 1, 0.8)).collect();
+    for _ in 0..5 { tick(&mut sys, &mut w); }
+    let (stolen, _) = sys.handle.as_ref().unwrap().stolen_and_dropped();
+    assert!(stolen >= 45, "{stolen}");
+    assert!(sys.counts().contains("ended early"), "{}", sys.counts());
+    assert!(sys.voices[&motor.index].voice_id.is_none() && sys.voices[&motor.index].active);
+    tick(&mut sys, &mut w);
+    assert_eq!(stolen, sys.handle.as_ref().unwrap().stolen_and_dropped().0, "they push each other out");
+    for e in crowd { assert!(w.despawn(e)); }
+    for _ in 0..30 { tick(&mut sys, &mut w); }
+    assert!(tick(&mut sys, &mut w) > 0.02, "silent for good");
+    // Never more than a few at a time, but three thousand in all.
+    for i in 0..3000 {
+        sys.stamp += 10;
+        assert!(sys.resolve_sound(&format!("one-{i}")).is_some(), "sound {i}");
+        tick(&mut sys, &mut w);
+    }
+    assert!(tick(&mut sys, &mut w) > 0.02 && sys.cache.contains_key("motor"));
+}
