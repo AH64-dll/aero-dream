@@ -1,5 +1,5 @@
-# Makes both downloads from one commit, installs each as a person would, and opens a game and the editor with it. It only runs when somebody
-# starts it: gh workflow run linux-package.yml --ref BRANCH -f tag=v0.2.0
+# Makes both downloads from one commit, installs each as a person would, and opens a game and the editor with it.
+# It only runs when somebody starts it: gh workflow run linux-package.yml --ref BRANCH -f tag=v0.2.0
 # The release may still be a draft. The file has its name from when it made the Linux download alone.
 name: Packages
 on:
@@ -142,9 +142,14 @@ jobs:
           aero new first
           aero do first -- "open; add lamp place position=0,3,0 light power=100; step 1s; look; shot 640; close"
           aero do first -- "open"
-          aero-editor first --connect --size 1280x720 --scale 1 --settle --snap first/.aero/shot-editor.png
+          # PowerShell waits for a program with windows only when told to.
+          $editor = Start-Process aero-editor -PassThru -RedirectStandardError editor.txt -ArgumentList 'first --connect --size 1280x720 --scale 1 --settle --snap first/.aero/shot-editor.png'
+          $null = $editor.Handle
+          if (-not $editor.WaitForExit(120000)) { $editor.Kill() }
+          Get-Content editor.txt; "the editor ended with $($editor.ExitCode)"
           aero do first -- "close"
-          if ((Get-Item -Force first/.aero/shot-editor.png).Length -lt 100000) { throw "FAILED: the editor's picture is empty" }
+          $picture = Get-Item -Force first/.aero/shot-editor.png -ErrorAction SilentlyContinue
+          if (-not $picture -or $picture.Length -lt 100000) { throw "FAILED: the editor's picture is missing or empty" }
           aero environment first --init
           aero ship first
       - name: The picture shows the game
