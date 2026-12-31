@@ -142,6 +142,8 @@ pub struct ModelAsset {
     pub model: Option<Arc<Model>>,
     pub parts: Option<Arc<Vec<DrawPart>>>,
     pub missing_textures: Vec<String>,
+    /// What the file has and the model lacks. Only known right after it was converted, not from the cache.
+    pub left_out: Vec<String>,
     pub triangles: usize,
     pub bone_count: usize,
 }

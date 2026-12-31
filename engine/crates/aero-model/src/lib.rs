@@ -13,6 +13,7 @@ pub mod gltf;
 mod gltf_accessor;
 mod gltf_meta;
 pub mod import;
+mod left_out;
 mod meshopt;
 pub mod obj;
 pub mod path;
@@ -30,6 +31,7 @@ pub use bones::{give_bones, KINDS as BONE_KINDS};
 pub use cook::{cook_texture, CookedTexture};
 pub use fit::{bounds, fit_glb, inside, Fit, Inside};
 pub use gltf::load_gltf;
+pub use left_out::left_out;
 pub use import::{
     fs_asset_loader, load_gltf_path, load_image_bytes, load_obj_path, read_safe_relative, DrawPart,
     MaterialImages,

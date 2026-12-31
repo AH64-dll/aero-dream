@@ -14,6 +14,42 @@ fn temp_dir(tag: &str) -> PathBuf {
     p
 }
 
+#[test]
+fn what_a_file_loses_is_told() {
+    let told = |json: &str| crate::left_out(json.as_bytes());
+    let one = |json: &str, word: &str| {
+        let all = told(json);
+        assert!(all.len() == 1 && all[0].contains(word), "{word}: {all:?}");
+    };
+    let material = |inner: &str| format!(r#"{{"asset":{{"version":"2.0"}},"materials":[{{"name":"clay",{inner}}}]}}"#);
+    let picture = |inner: &str| material(&format!(r#""pbrMetallicRoughness":{{"baseColorTexture":{{"index":0,{inner}}}}}"#));
+    one(&picture(r#""texCoord":1"#), "second UV map");
+    one(&picture(r#""extensions":{"KHR_texture_transform":{"scale":[4,4]}}"#), "offset, scale");
+    one(&material(r#""extensions":{"KHR_materials_ior":{"ior":1.33}}"#), "ior of materials (clay)");
+    one(&material(r#""extensions":{"KHR_materials_specular":{"specularColorFactor":[1,0.5,0.5]}}"#), "specular");
+    one(&material(r#""extensions":{"KHR_materials_volume":{"thicknessFactor":0.2}}"#), "volume");
+    let node = |inner: &str| format!(r#"{{"asset":{{"version":"2.0"}},"nodes":[{{"name":"post",{inner}}}]}}"#);
+    one(&node(r#""camera":0"#), "cameras: add them in the scene, as entities with camera (post)");
+    one(&node(r#""extensions":{"KHR_lights_punctual":{"light":0}}"#), "lights");
+    one(&node(r#""extensions":{"EXT_mesh_gpu_instancing":{"attributes":{}}}"#), "copies");
+    one(&node(r#""extras":{"health":5}"#), "custom properties");
+    let mesh = |inner: &str| format!(r#"{{"asset":{{"version":"2.0"}},"meshes":[{{"name":"face","extras":{{"targetNames":["smile"]}},"primitives":[{{{inner}}}]}}]}}"#);
+    one(&mesh(r#""attributes":{"JOINTS_1":3}"#), "beyond four");
+    one(&mesh(r#""attributes":{},"targets":[{"POSITION":1}]"#), "shape keys");
+    // What changes nothing isn't worth a word.
+    let plain = material(r#""extensions":{"KHR_materials_ior":{"ior":1.5},"KHR_materials_specular":{"specularFactor":1}},"normalTexture":{"index":0,"texCoord":0,"extensions":{"KHR_texture_transform":{"offset":[0,0]}}}"#);
+    assert!(told(&plain).is_empty(), "{:?}", told(&plain));
+    assert!(told("not a file").is_empty());
+}
+
+#[test]
+fn a_file_that_needs_what_nobody_reads_is_refused_by_name() {
+    let load = |name: &str| load_gltf(format!(r#"{{"asset":{{"version":"2.0"}},"extensionsRequired":["{name}"]}}"#).as_bytes(), &mut |_| Err(ModelError::new("none"))).map(|_| ()).map_err(|e| e.message);
+    let why = load("KHR_draco_mesh_compression").unwrap_err();
+    assert!(why.contains("KHR_draco_mesh_compression") && why.contains("Compression"), "{why}");
+    assert_eq!(load("KHR_mesh_quantization"), Ok(()));
+}
+
 fn push_f32s(bin: &mut Vec<u8>, vals: &[f32]) -> (usize, usize) {
     while bin.len() % 4 != 0 { bin.push(0); }
     let off = bin.len();
