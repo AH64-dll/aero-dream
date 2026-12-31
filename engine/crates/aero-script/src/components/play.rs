@@ -8,6 +8,8 @@ component! {
     pub struct Screen("screen") {
         /// Such as menu or game-over. none hides the interface.
         show: Text = Text(0);
+        /// The engine writes the button here that keys and pads are on: its `id`, or else its `does`.
+        chosen: Text = Text(0);
     }
 
     /// A screen of the game's .ui file on something in the world, such as a computer, a sign or the buttons of a lift:

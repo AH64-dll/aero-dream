@@ -718,8 +718,11 @@ void main() {{
         float fres = pow(max(1.0 - max(dot(n, vdir), 0.0), 1e-4), 3.0);
         vec3 h = normalize(ldir + vdir);
         float spec = pow(max(dot(n, h), 1e-4), 36.0);
-        rgb = mix(vec3(0.28, 0.58, 0.80), rgb, 0.45) * (amb + lcol * 0.62)
-            + lcol * (spec * 1.4 + fres * 0.5);
+        vec3 water = mix(vec3(0.28, 0.58, 0.80), rgb, 0.45) * (amb + lcol * 0.62) + lcol * (spec * 1.4 + fres * 0.5);
+        // With a strong or dark colour of its own it is paint or blood, which mirrors little.
+        float most = max(max(rgb.r, rgb.g), rgb.b), least = min(min(rgb.r, rgb.g), rgb.b);
+        float own = smoothstep(0.15, 0.6, max(1.0 - least / max(most, 1e-3), 1.0 - most));
+        rgb = mix(water, rgb * (amb + lcol * 0.62) + lcol * (spec * 0.2 + fres * 0.03), own);
     }} else {{
         rgb *= (amb + lcol * 0.75);
     }}

@@ -163,6 +163,31 @@ fn ray_without_world_and_ignore_entity() {
 }
 
 #[test]
+fn a_moved_body_on_a_parent_keeps_its_own_place_when_the_parent_jumps() {
+    let pool = Pool::new(1);
+    let mut w = new_world();
+    let mut m = Mechanics::new();
+    let parent = w.spawn(Some("train"));
+    w.add(parent, w.table_number("place").unwrap()).unwrap();
+    w.set(parent, "place", "position", &Value::Vec3(Vec3::new(-40.0, -109.0, -780.0))).unwrap();
+    let own = Vec3::new(1.0, 2.0, 0.0);
+    let car = add_place_body(&mut w, own, 1, 1, Vec3::ZERO);
+    w.set(car, "place", "parent", &Value::Entity(parent)).unwrap();
+    for _ in 0..5 {
+        m.step(&mut w, &pool, 1.0 / 60.0);
+    }
+    for x in [0.0, 0.1, 300.0, 300.2] {
+        w.set(parent, "place", "position", &Value::Vec3(Vec3::new(x, 5.0, 0.0))).unwrap();
+        for _ in 0..3 {
+            m.step(&mut w, &pool, 1.0 / 60.0);
+            assert_eq!(get_pos(&w, car), own, "the parent went to {x}");
+        }
+        let hit = m.ray(&RayAsk { from: Vec3::new(x + 1.0, 20.0, 0.0), direction: -Vec3::Y, reach: 30.0, ignore: Entity::NONE });
+        assert_eq!(hit.map(|h| h.entity), Some(car), "its body is with it at {x}");
+    }
+}
+
+#[test]
 fn parent_detach_for_dynamic_and_scale_applies_to_shapes() {
     let pool = Pool::new(1);
     let mut w = new_world();

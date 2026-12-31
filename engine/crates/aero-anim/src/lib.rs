@@ -45,7 +45,7 @@ pub use character::{
     body_from_ragdoll, RAGDOLL_BONES, H_CHEST, H_COLLAR_L, H_COLLAR_R, H_NECK, H_TOE_L, H_TOE_R,
     apply_foot_ik_and_hip_drop, apply_look_at_chain, arm_rot_apose, blink_amount,
     bone_deltas_from_pose, elbow_rot_apose, close_hands, evaluate_humanoid, find_joint_by_name,
-    find_joint_chain, humanoid_skeleton, humanoid_skeleton_from_anchors, humanoid_stride,
+    find_joint_chain, humanoid_skeleton, joint_chain_from, humanoid_skeleton_from_anchors, humanoid_stride,
     match_locomotion_clips, measure_foot_slide_mm, AutoClips, HumanoidGait, APOSE_ARM_FROM_VERT,
     APOSE_ELBOW_BEND, HUMANOID_BONES, H_EYE_L, H_EYE_R, H_EYELID_L, H_EYELID_R, H_FINGERS_L,
     H_FINGERS_R, H_FOOT_L, H_FOOT_R, H_FOREARM_L, H_FOREARM_R, H_HAIR, H_HAND_L, H_HAND_R,
@@ -233,6 +233,10 @@ mod tests {
         let mask = BoneMask::from_subtree(&skel, 4, 1.0).unwrap();
         blend_masked(&a, &b, &mask, 1.0, &mut out);
         assert!(out.px[0].abs() < 1e-5 && (out.py[4] - 1.0).abs() < 1e-5);
+
+        // Poses that served a larger figure before are longer than the mask.
+        let (long, mut long_out) = (Pose::new(48, 1), Pose::new(48, 1));
+        blend_masked(&long, &long, &mask, 1.0, &mut long_out);
 
         blend_additive(&a, &a, &a, None, 1.0, &mut out);
         assert!((out.py[4] - a.py[4]).abs() < 1e-5);

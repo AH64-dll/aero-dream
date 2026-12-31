@@ -36,6 +36,8 @@ pub struct World {
     pub tick: u64,
     /// The number of the player at this computer. It isn't saved, and nothing that decides the game may ask for it.
     pub me: u32,
+    /// Of all figures that have a pose, as the last tick left them.
+    pub joints: crate::Joints,
 }
 
 impl World {

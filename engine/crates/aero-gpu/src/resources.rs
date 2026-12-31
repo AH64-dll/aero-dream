@@ -45,6 +45,16 @@ impl Slice {
     }
 }
 
+impl Slice {
+    /// What was written there. Slow on graphics cards, where this memory is made for writing.
+    pub fn read<T: Copy + Default>(&self, at: u64, to: &mut [T]) {
+        let bytes = std::mem::size_of_val(to) as u64;
+        assert!(at.checked_add(bytes).is_some_and(|end| end <= self.size), "a read past the end of a GPU buffer");
+        // Sound because the range was just checked, and any bytes are plain values.
+        unsafe { std::ptr::copy_nonoverlapping((self.mapped + at as usize) as *const u8, to.as_mut_ptr() as *mut u8, bytes as usize) };
+    }
+}
+
 impl Buffer {
     pub fn whole(&self) -> Slice {
         Slice { address: self.address, buffer: self.handle, offset: 0, mapped: self.piece.mapped, size: self.size }

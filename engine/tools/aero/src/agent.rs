@@ -289,6 +289,14 @@ impl Agent {
         format!("{text}\nstart.aero was saved since, and the game still shows the old one. This brings it in at once: restart")
     }
 
+    /// The engine was updated while the game was open.
+    fn is_outdated(&self) -> bool {
+        let when = |p: PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        let engine = std::env::current_exe().ok().and_then(|own| when(own.with_file_name(format!("aero-run{EXE_SUFFIX}"))));
+        let begun = self.folder().ok().and_then(|game| when(game.join(".aero/live")));
+        engine.zip(begun).is_some_and(|(engine, begun)| engine > begun)
+    }
+
     fn is_running(&self) -> bool {
         self.send("builder", "pace").is_ok()
     }
@@ -339,8 +347,19 @@ impl Agent {
                 if !self.is_running() {
                     return Ok(format!("builds in {built} ms. The game isn't running"));
                 }
-                let said = self.send("builder", &format!("module game \"{}\"", code::slashes(&file)))?;
-                Ok(format!("built in {built} ms. {said}"))
+                match self.send("builder", &format!("module game \"{}\"", code::slashes(&file))) {
+                    // New code doesn't always fit into an old engine.
+                    Err(_) if self.is_outdated() => {
+                        self.send("builder", "quit")?;
+                        let asked = Instant::now();
+                        while self.is_running() && asked.elapsed() < Duration::from_secs(5) {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        let said = self.open(false, None)?.unwrap_or_default();
+                        Ok(format!("the engine is newer than the open game, so that was started again: {said}"))
+                    }
+                    said => Ok(format!("built in {built} ms. {}", said?)),
+                }
             }
             "import" => {
                 let game = self.folder()?;

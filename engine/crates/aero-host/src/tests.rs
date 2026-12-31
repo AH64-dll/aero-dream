@@ -105,7 +105,7 @@ fn give(w: &mut World, name: &str, components: &[&str]) -> aero_world::Entity {
 
 fn tick(scripts: &mut Scripts, w: &mut World) -> Vec<String> {
     let mut log = Vec::new();
-    scripts.run(w, CLOCK, &mut Side { ray: &|_| None, log: &mut log });
+    scripts.run(w, CLOCK, &mut Side { ray: &|_| None, joint: &|_, _, _| None, log: &mut log });
     w.end_tick();
     log
 }

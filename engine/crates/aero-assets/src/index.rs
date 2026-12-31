@@ -94,13 +94,21 @@ impl FolderIndex {
                 "include the subfolder or file extension to pick one file",
             ));
         }
-        let near = self.suggest(&lower, 3);
+        // Whole recipes of shapes come here too. Nobody meant a file by those, and comparing them takes long.
+        let near = if lower.len() > 200 { Vec::new() } else { self.suggest(&lower, 3) };
         let hint = if near.is_empty() {
             "check that the file exists under the asset folder".to_string()
         } else {
             format!("did you mean: {}?", near.join(", "))
         };
         Err(AssetError::new(format!("asset '{query}' not found"), hint))
+    }
+
+    /// Whether `resolve` finds a file, without looking for names like it.
+    pub fn has(&self, query: &str) -> bool {
+        let lower = normalize_query(query).to_ascii_lowercase();
+        let hits = [self.by_rel_lower.get(&lower), self.by_rel_stem.get(&lower), self.by_file.get(&lower), self.by_stem.get(&lower)];
+        !lower.is_empty() && hits.iter().any(|h| h.is_some()) && self.resolve(query).is_ok()
     }
 
     /// Lists up to `limit` nearest asset paths/stems using Levenshtein edit distance.

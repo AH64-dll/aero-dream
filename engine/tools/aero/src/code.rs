@@ -111,7 +111,17 @@ pub fn exists(game: &Path) -> bool {
 }
 
 /// Gives the new file. The loader remembers paths, so each build has its own name.
+/// Windows on this kind of processor, for programs made on Linux.
+pub const WINDOWS: &str = "x86_64-pc-windows-gnu";
+pub const WINDOWS_LINKER: &str = "x86_64-w64-mingw32-gcc";
+
 pub fn build(game: &Path) -> Result<PathBuf, String> {
+    build_for(game, false)
+}
+
+/// For Windows, or for the system that this runs on.
+pub fn build_for(game: &Path, is_windows: bool) -> Result<PathBuf, String> {
+    let extension = if is_windows { "dll" } else { DLL_EXTENSION };
     // Some linkers can't write to a path with the prefix that Windows gives.
     let game = &whole(game).map_err(|e| format!("{}: {e}", game.display()))?;
     let source = game.join("code/lib.rs");
@@ -120,16 +130,19 @@ pub fn build(game: &Path) -> Result<PathBuf, String> {
     }
     let out = game.join(".aero/code");
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-    let (script, below) = library()?;
+    let (script, below) = library(is_windows)?;
     let number = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
-    let file = out.join(format!("game-{number}.{DLL_EXTENSION}"));
+    let file = out.join(format!("game-{number}.{extension}"));
     // From the engine's folder, whose `rust-toolchain.toml` says which compiler made `aero_script`.
     let mut command = Command::new("rustc");
     command.current_dir(engine());
     command.args(["--edition=2021", "--crate-type=cdylib", "--crate-name=game", "--error-format=json"]);
     command.args(["-Copt-level=2", "-Ctarget-cpu=x86-64-v3", "-Cpanic=abort", "-Ccodegen-units=16", "-Cdebuginfo=0", "-Cstrip=debuginfo"]);
     command.args(["--cfg", "feature=\"module\"", "--check-cfg", "cfg(feature, values(any()))"]);
-    command.arg(format!("-Cincremental={}", out.join("kept").display()));
+    if is_windows {
+        command.args(["--target", WINDOWS]).arg(format!("-Clinker={WINDOWS_LINKER}"));
+    }
+    command.arg(format!("-Cincremental={}", out.join(if is_windows { "kept-windows" } else { "kept" }).display()));
     command.arg("--extern").arg(format!("aero_script={}", script.display()));
     command.args(below.iter().map(|b| format!("-Ldependency={}", b.display()))).arg("-o").arg(&file).arg(&source);
     let done = command.output().map_err(|e| no_compiler("rustc", e))?;
@@ -139,7 +152,7 @@ pub fn build(game: &Path) -> Result<PathBuf, String> {
     }
     // Older builds may still be mapped, but their names aren't needed. The last few stay for crashes.
     let mut old: Vec<PathBuf> = std::fs::read_dir(&out).into_iter().flatten().flatten().map(|e| e.path()).collect();
-    old.retain(|p| p.extension().is_some_and(|e| e == DLL_EXTENSION));
+    old.retain(|p| p.extension().is_some_and(|e| e == extension));
     old.sort();
     for path in old.iter().rev().skip(4) {
         let _ = std::fs::remove_file(path);
@@ -149,9 +162,12 @@ pub fn build(game: &Path) -> Result<PathBuf, String> {
 
 /// `aero_script` as a library for rustc, and the folders of what it needs itself. Cargo finds out within a moment that it is
 /// up to date. Where it puts things changes with its version, so only what it says itself counts.
-fn library() -> Result<(PathBuf, Vec<PathBuf>), String> {
+fn library(is_windows: bool) -> Result<(PathBuf, Vec<PathBuf>), String> {
     let mut command = Command::new("cargo");
     command.current_dir(engine()).args(["build", "--offline", "--release", "-p", "aero-script", "--message-format=json"]);
+    if is_windows {
+        command.args(["--target", WINDOWS]);
+    }
     let done = command.output().map_err(|e| no_compiler("cargo", e))?;
     if !done.status.success() {
         return Err(format!("the engine's own script crate fails:\n{}", String::from_utf8_lossy(&done.stderr)));

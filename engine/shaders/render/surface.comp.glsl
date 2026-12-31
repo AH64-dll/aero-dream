@@ -6,6 +6,21 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(push_constant, scalar) uniform Push { Frame frame; uint color; uint normal; uint motion; uint glow; } push;
 
+// The normal on bumps that lean it to the right and up in their image: `lean` goes from -1 to 1.
+vec3 leaning(vec3 normal, vec3 e1, vec3 e2, vec2 u1, vec2 u2, vec2 lean, vec3 to_eye) {
+    // The directions on the surface in which the image goes right and up.
+    float side = sign(u1.x * u2.y - u2.x * u1.y);
+    vec3 right = (e1 * u2.y - e2 * u1.y) * side, up = (e1 * u2.x - e2 * u1.x) * side;
+    right -= normal * dot(normal, right);
+    up -= normal * dot(normal, up);
+    float a = dot(right, right), b = dot(up, up);
+    if (a <= 0.0 || b <= 0.0) return normal;
+    vec3 bumped = right * (lean.x * inversesqrt(a)) + up * (lean.y * inversesqrt(b)) + normal * sqrt(max(1.0 - dot(lean, lean), 0.0));
+    // Never away from the eye: such a point would be hidden by the bump itself.
+    float away = min(dot(bumped, to_eye), 0.0);
+    return normalize(bumped - to_eye * away * 1.01);
+}
+
 void main() {
     Frame f = push.frame;
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
@@ -69,9 +84,14 @@ void main() {
     Material m = f.materials.at[instance.material];
     vec4 color = m.color, raw = vec4(0);
     uint stuff = 0u;
+    Sheet sheet = Sheet(0u, 0u, 1.0, 0.0);
     bool is_ground = (m.flags & GROUND) != 0u, is_box = mesh.is_sided == 1u, is_broken = (m.flags & RAW) != 0u, is_metric = (m.flags & METRIC) != 0u;
     if (uint64_t(mesh.colors) != 0 && !is_ground) {
-        for (int i = 0; i < 3; i++) tone[i] = unpackUnorm4x8(mesh.colors.at[corner[i]]);
+        for (int i = 0; i < 3; i++) {
+            // They are kept as roots, see `AMOD_VERSION`.
+            tone[i] = unpackUnorm4x8(mesh.colors.at[corner[i]]);
+            tone[i].rgb *= tone[i].rgb;
+        }
         vec4 mixed = share.x * tone[0] + share.y * tone[1] + share.z * tone[2];
         if (is_broken) {
             // The last part is 1 where the wall's own look goes on. Near 0 it says what a face is made of, and the rest is its
@@ -87,6 +107,17 @@ void main() {
             mixed.a = 1.0;
         }
         color *= mixed;
+        uint number = uint(tone[0].a * 255.0 + 0.5);
+        if (f.sheets != 0ul && !is_broken && number > 0u && number < 32u) {
+            // The number of one of the game's surfaces, which has its place in metres.
+            sheet = Sheets(f.sheets).at[number];
+            if (sheet.image != 0u) {
+                vec3 much = on_sheet(sheet.image, uv * sheet.over, uv_x * sheet.over, uv_y * sheet.over).rgb * (255.0 / 128.0);
+                color.rgb *= much * much;
+                // Nothing sends back more than arrives, and it keeps its hue.
+                color.rgb /= max(1.0, max(color.r, max(color.g, color.b)));
+            }
+        }
     }
     if (is_metric && is_box) {
         // Bricks stay as large as bricks on a wall of any size.
@@ -186,23 +217,15 @@ void main() {
     }
     rough = clamp(sqrt(rough * rough + min(2.0 * dot(bend, bend), 0.18)), 0.045, 1.0);
     if (m.bumps != 0u && stuff == 0u) {
-        // The directions on the surface in which the image goes right and up.
-        vec3 e1 = world[1] - world[0], e2 = world[2] - world[0];
-        vec2 u1 = v[1].uv - v[0].uv, u2 = v[2].uv - v[0].uv;
-        float side = sign(u1.x * u2.y - u2.x * u1.y);
-        vec3 right = (e1 * u2.y - e2 * u1.y) * side, up = (e1 * u2.x - e2 * u1.x) * side;
-        right -= normal * dot(normal, right);
-        up -= normal * dot(normal, up);
-        float a = dot(right, right), b = dot(up, up);
-        if (a > 0.0 && b > 0.0) {
-            uint rel;
-            vec2 lean = sample_streamed(f, m.bumps, uv * m.repeat, uv_x * m.repeat, uv_y * m.repeat, rel).rg * 2.0 - 1.0;
-            fb_cands[fb_count++] = (m.bumps << 8u) | rel;
-            vec3 bumped = right * (lean.x * inversesqrt(a)) + up * (lean.y * inversesqrt(b)) + normal * sqrt(max(1.0 - dot(lean, lean), 0.0));
-            // Never away from the eye: such a point would be hidden by the bump itself.
-            float away = min(dot(bumped, normalize(to_eye)), 0.0);
-            normal = normalize(bumped - normalize(to_eye) * away * 1.01);
-        }
+        uint rel;
+        vec2 lean = sample_streamed(f, m.bumps, uv * m.repeat, uv_x * m.repeat, uv_y * m.repeat, rel).rg * 2.0 - 1.0;
+        fb_cands[fb_count++] = (m.bumps << 8u) | rel;
+        normal = leaning(normal, world[1] - world[0], world[2] - world[0], v[1].uv - v[0].uv, v[2].uv - v[0].uv, lean, normalize(to_eye));
+    }
+    if (sheet.lean != 0u) {
+        vec3 lean = on_sheet(sheet.lean, uv * sheet.over, uv_x * sheet.over, uv_y * sheet.over).rgb;
+        rough = clamp(rough * (1.0 - sheet.shine * (1.0 - lean.b)), 0.045, 1.0);
+        normal = leaning(normal, world[1] - world[0], world[2] - world[0], v[1].uv - v[0].uv, v[2].uv - v[0].uv, lean.rg * (255.0 / 127.5) - 1.0, normalize(to_eye));
     }
     // Explicit model profiles with detail in metres and a screen-space
     // footprint for filtering. Standard surfaces retain their original BRDF.

@@ -1,46 +1,43 @@
 //! Pictures and words, in the world and on the screen. Matches `shaders/render/flat.glsl`.
+use crate::letters::Letters;
 use crate::scene::{Scene, Words};
-use crate::{Eye, Result};
-use aero_assets::{load_font_chain, DynamicSdfFont};
-use aero_gpu::{Format, Gpu, Image, ImageDesc};
+use crate::Eye;
 use aero_math::{Vec2, Vec3, Vec4};
 use aero_world::Entity;
-use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 const ON_SCREEN: u32 = 1;
-const LETTER: u32 = 2;
+pub(crate) const LETTER: u32 = 2;
 const SHARP: u32 = 4;
-const LIT: u32 = 8;
+pub(crate) const LIT: u32 = 8;
 /// The lower right corner is moved by `edge`.
 const BENT: u32 = 16;
 /// Its colours are those of the screen already, and multiplied by how solid they are.
-const PAINTED: u32 = 32;
+pub(crate) const PAINTED: u32 = 32;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Flat {
-    corner: Vec3,
-    image: u32,
-    across: Vec3,
-    how: u32,
-    down: Vec3,
-    soft: f32,
-    uv: Vec4,
-    color: Vec4,
-    edge: Vec4,
+    pub corner: Vec3,
+    pub image: u32,
+    pub across: Vec3,
+    pub how: u32,
+    pub down: Vec3,
+    pub soft: f32,
+    pub uv: Vec4,
+    pub color: Vec4,
+    pub edge: Vec4,
 }
 
 /// Where one whole sprite or label is, to find out how much of it a player sees.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Patch {
-    corner: Vec3,
-    how: u32,
-    across: Vec3,
+    pub corner: Vec3,
+    pub how: u32,
+    pub across: Vec3,
     pub number: u32,
-    down: Vec3,
-    pad: u32,
+    pub down: Vec3,
+    pub pad: u32,
 }
 
 /// Words that are put on top of a picture for an agent, with their place on it from 0 to 1.
@@ -50,135 +47,11 @@ pub struct Tag {
     pub at: Vec2,
 }
 
-pub(crate) struct Letters {
-    font: DynamicSdfFont,
-    pages: Vec<Image>,
-    game_dir: Option<PathBuf>,
-}
-
 /// A loaded picture: its number for shaders, and its size in pixels.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Loaded {
     pub texture: u32,
     pub size: [u32; 2],
-}
-
-impl Letters {
-    pub fn new(gpu: &mut Gpu) -> Result<Letters> {
-        Self::for_game(gpu, None)
-    }
-
-    /// Loads game fonts first, then built-in Aero Sans, then fontconfig system fallbacks.
-    pub fn for_game(gpu: &mut Gpu, game_dir: Option<&Path>) -> Result<Letters> {
-        let (primary, fallbacks) = load_font_chain(game_dir);
-        let mut font = DynamicSdfFont::new(primary, 512, 512, 48);
-        for fb in fallbacks {
-            font.add_fallback(fb);
-        }
-        let (width, height, pixels) = font.page_r8(0).ok_or("no font page 0")?;
-        let image = gpu.image(&ImageDesc { width, height, format: Format::R8, ..Default::default() })?;
-        gpu.now(|c| c.write_image(&image, 0, 0, pixels))?;
-        let _ = font.take_dirty_pages();
-        Ok(Letters { font, pages: vec![image], game_dir: game_dir.map(Path::to_path_buf) })
-    }
-
-    /// Reloads fonts inside an active command buffer if the game folder changed.
-    /// Old page images retire safely once in-flight frames finish.
-    pub fn use_game_dir(&mut self, c: &mut aero_gpu::Commands, game_dir: Option<&Path>) -> Result<()> {
-        if self.game_dir.as_deref() == game_dir {
-            return Ok(());
-        }
-        let (primary, fallbacks) = load_font_chain(game_dir);
-        let mut font = DynamicSdfFont::new(primary, 512, 512, 48);
-        for fb in fallbacks {
-            font.add_fallback(fb);
-        }
-        let (width, height, pixels) = font.page_r8(0).ok_or("no font page 0")?;
-        let image = c.gpu.image(&ImageDesc { width, height, format: Format::R8, ..Default::default() })?;
-        c.write_image(&image, 0, 0, pixels)?;
-        c.barrier(aero_gpu::Commands::COPY, aero_gpu::Commands::RASTER);
-        let _ = font.take_dirty_pages();
-        let next = Letters { font, pages: vec![image], game_dir: game_dir.map(Path::to_path_buf) };
-        let old = std::mem::replace(self, next);
-        old.destroy(c.gpu);
-        Ok(())
-    }
-
-    /// Uploads finished SDF glyph pages. Returns `true` if any page changed.
-    pub fn sync(&mut self, c: &mut aero_gpu::Commands, waits: bool) -> Result<bool> {
-        self.font.begin_frame();
-        if waits && self.font.pending_count() > 0 {
-            self.font.flush_all(Duration::from_secs(5));
-        } else {
-            let _ = self.font.poll_uploads(400);
-        }
-        let dirty = self.font.take_dirty_pages();
-        if dirty.is_empty() {
-            return Ok(false);
-        }
-        // Prevent overwriting an atlas page while an earlier frame's fragment shader reads it.
-        if dirty.iter().any(|&pi| pi < self.pages.len()) {
-            c.barrier(aero_gpu::Commands::RASTER, aero_gpu::Commands::COPY);
-        }
-        for pi in dirty {
-            let Some((width, height, pixels)) = self.font.page_r8(pi) else { continue };
-            while self.pages.len() <= pi {
-                let desc = ImageDesc { width, height, format: Format::R8, ..Default::default() };
-                self.pages.push(c.gpu.image(&desc)?);
-            }
-            c.write_image(&self.pages[pi], 0, 0, pixels)?;
-        }
-        c.barrier(aero_gpu::Commands::COPY, aero_gpu::Commands::RASTER);
-        Ok(true)
-    }
-
-    #[allow(dead_code)]
-    pub fn has_pending(&self) -> bool {
-        self.font.pending_count() > 0
-    }
-
-    pub fn destroy(self, gpu: &mut Gpu) {
-        self.pages.iter().for_each(|img| gpu.destroy_image(img));
-    }
-
-    fn width(&mut self, line: &str) -> f32 {
-        self.font.shape_text(line, 1.0, None).iter().map(|pg| pg.glyph.advance).sum()
-    }
-
-    /// Lines of words with kerning, Arabic shaping, RTL visual ordering, and fallback pages.
-    fn put(&mut self, out: &mut Vec<Flat>, text: &str, align: f32, start: Vec3, right: Vec3, down: Vec3, base: Flat) -> Patch {
-        let mut widest = 0.0f32;
-        let mut rows = 0;
-        for line in text.lines() {
-            let shaped = self.font.shape_text(line, 1.0, None);
-            let w: f32 = shaped.iter().map(|pg| pg.glyph.advance).sum();
-            widest = widest.max(w);
-            let x0 = -align * w;
-            let row_y = rows as f32 * 1.25 + 0.85;
-            for pg in shaped {
-                let g = pg.glyph;
-                if g.w <= 0.0 {
-                    continue;
-                }
-                let Some(img) = self.pages.get(pg.page as usize) else {
-                    continue;
-                };
-                // `gpos` y_offset is Y-up while `down` points Y-down.
-                out.push(Flat {
-                    corner: start + right * (x0 + pg.x + g.offset_x) + down * (row_y - pg.y + g.offset_y),
-                    across: right * g.w,
-                    down: down * g.h,
-                    uv: Vec4::from_array(g.uv),
-                    image: img.texture,
-                    how: base.how | LETTER,
-                    ..base
-                });
-            }
-            rows += 1;
-        }
-        let across = right * widest;
-        Patch { corner: start - across * align, across, down: down * (rows as f32 * 1.25), how: base.how, ..Default::default() }
-    }
 }
 
 fn outline(color: Vec4) -> Vec4 {
@@ -321,13 +194,13 @@ pub(crate) fn collect(
         let patch = if l.screen != 0 {
             let start = place.position - Vec3::new(0.0, l.size * 0.5, 0.0);
             let base = Flat { how: ON_SCREEN, ..base };
-            letters.put(out, &w.text, l.align, start, Vec3::X * (l.size / wide), Vec3::Y * l.size, base)
+            letters.put(out, &w.text, &w.font, l.align, start, Vec3::X * (l.size / wide), Vec3::Y * l.size, base)
         } else {
             if (place.position - from).dot(forward) < 0.0 && eye.camera.flat == 0.0 {
                 return;
             }
             let (right, down) = (turn * Vec3::X * l.size, turn * Vec3::Y * -l.size);
-            letters.put(out, &w.text, l.align, place.position - down * 0.5, right, down, base)
+            letters.put(out, &w.text, &w.font, l.align, place.position - down * 0.5, right, down, base)
         };
         if l.screen == 0 {
             patches.push((w.entity, patch));
@@ -387,6 +260,6 @@ pub(crate) fn tags(tags: &[Tag], letters: &mut Letters, out: &mut Vec<Flat>, siz
         }
         taken.push([x - wide * 0.5, y, x + wide * 0.5, y + height]);
         let base = Flat { color: Vec4::new(1.0, 0.93, 0.4, 1.0), edge: Vec4::new(0.0, 0.0, 0.0, 1.0), soft: 0.2, how: ON_SCREEN, ..Default::default() };
-        letters.put(out, &tag.text, 0.5, Vec3::new(x, y, 0.0), right, Vec3::Y * height, base);
+        letters.put(out, &tag.text, "", 0.5, Vec3::new(x, y, 0.0), right, Vec3::Y * height, base);
     }
 }

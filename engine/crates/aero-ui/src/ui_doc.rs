@@ -1,6 +1,6 @@
 //! Compact declarative `ui` text format parser for screens, layouts, widgets, and data bindings.
 use crate::layout::{Anchor, Edges};
-use crate::theme::{srgb, Color};
+use crate::theme::{srgb, Color, Focus};
 
 /// Parsed `ui` file holding one or more named screens.
 #[derive(Clone, Debug, Default)]
@@ -76,8 +76,11 @@ pub struct UiProps {
     pub height: Option<UiSize>,
     pub gap: f32,
     pub pad: Option<Edges>,
-    pub radius: f32,
+    /// 0 is square. Without it each kind has its usual corners.
+    pub radius: Option<f32>,
     pub size: f32,
+    /// How it looks while it is chosen, in place of a ring around it.
+    pub focus: Focus,
     pub border_w: f32,
     pub bg: Option<Color>,
     pub color: Option<Color>,
@@ -378,7 +381,11 @@ fn parse_props(tokens: &[String], line: usize) -> Result<UiProps, UiParseError> 
             "h" | "height" => p.height = Some(parse_size(v, line)?),
             "gap" => p.gap = parse_f32(v, k, line)?.max(0.0),
             "pad" | "padding" => p.pad = Some(parse_edges(v, line)?),
-            "radius" | "r" => p.radius = parse_f32(v, k, line)?.max(0.0),
+            "radius" | "r" => p.radius = Some(parse_f32(v, k, line)?.max(0.0)),
+            "focus_bg" => p.focus.fill = Some(parse_color(v, line)?),
+            "focus_color" => p.focus.text = Some(parse_color(v, line)?),
+            "focus_border" => p.focus.border = Some(parse_color(v, line)?),
+            "focus_size" => p.focus.size = Some(parse_f32(v, k, line)?.clamp(6.0, 160.0)),
             "size" => p.size = parse_f32(v, k, line)?.clamp(6.0, 160.0),
             "bw" | "border_w" => p.border_w = parse_f32(v, k, line)?.max(0.0),
             "bg" => p.bg = Some(parse_color(v, line)?),

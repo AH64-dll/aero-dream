@@ -81,7 +81,7 @@ fn attempt(mut world: World, others: Vec<Module>, name: &str, path: &str, clock:
     let was_finite = is_finite(&world);
     for _ in 0..ticks {
         let mut log = Vec::new();
-        scripts.run(&mut world, clock, &mut Side { ray: &|_| None, log: &mut log });
+        scripts.run(&mut world, clock, &mut Side { ray: &|_| None, joint: &|_, _, _| None, log: &mut log });
         world.end_tick();
     }
     if was_finite && !is_finite(&world) { NOT_FINITE } else { 0 }

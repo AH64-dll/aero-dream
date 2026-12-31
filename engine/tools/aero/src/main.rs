@@ -37,6 +37,7 @@ aero mcp [GAME]             the tool for agents, on stdin and stdout
 aero do GAME [player] [--who=NAME] -- COMMANDS   the same from a shell: open, code, shot, play forward 2s ..
 aero edit GAME              the editor: see, build and play it with the mouse, while agents work on the same game
 aero ship GAME [FOLDER]     a finished game that players can start, without the tools
+aero ship GAME FOLDER windows   on Linux: another one for Windows as well, in FOLDER-windows
 aero live FOLDER NAME builder|player -- COMMANDS
 aero check [CRATE..]        cargo tests, then the same tests compiled by Rattle (default: all)
 aero rattle [CRATE..]       only the Rattle half of check
@@ -177,7 +178,11 @@ fn run(args: &[String], rest: &[String]) -> Result<(), String> {
         }
         Some("edit") => edit::open(std::path::Path::new(one()?), rest),
         Some("ship") => {
-            println!("{}", ship::ship(std::path::Path::new(one()?), names.get(1).copied())?);
+            let (game, to) = (std::path::Path::new(one()?), names.get(1).copied());
+            println!("{}", ship::ship(game, to)?);
+            if names.get(2).is_some_and(|n| *n == "windows") {
+                println!("{}", ship::ship_windows(game, to)?);
+            }
             Ok(())
         }
         Some("rattle" | "build" | "module" | "run" | "sdk") if cfg!(windows) => {

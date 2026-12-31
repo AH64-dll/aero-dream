@@ -23,7 +23,8 @@ component! {
     /// called `graphics` that is `lasting`, and let a menu bind `graphics.graphics.level` and the others. Without it all is drawn.
     pub struct Graphics("graphics") {
         /// 0 chooses by the graphics card, 1 is light for weak ones, 2 is between, 3 is all, and 4 goes by the fields below.
-        level: u32 = 0, 0.0..=4.0;
+        /// 5 is plain, for computers without a graphics card: 0 takes it there.
+        level: u32 = 0, 0.0..=5.0;
         /// 0 draws shadows as maps and light from around as sky, which any card can. 1 traces few rays, 2 all of them.
         rays: u32 = 2, 0.0..=2.0;
         /// Without rays: 0 has no shadows, 1 simple ones, 2 soft ones.
@@ -32,6 +33,8 @@ component! {
         corners: u32 = 1, 0.0..=1.0;
         /// 1 lets fast things smear, as much as `look.motion_blur` says.
         blur: u32 = 1, 0.0..=1.0;
+        /// 0 leaves out the game's surfaces, the sheets in `surfaces/` that faces take by number, with any level.
+        surfaces: u32 = 1, 0.0..=1.0;
         /// How much of the grass there is, with any level.
         grass: f32 = 1.0, 0.0..=1.0;
         /// How much of the picture's width and height is drawn at most, with any level. The rest is worked out.
@@ -58,5 +61,7 @@ component! {
         beats: u32 = 4, 1.0..=32.0;
         /// The engine says which beat of the song it is, from 1 on, and 0 in silence.
         beat: u32 = 0;
+        /// As if through a wall: 0 is open, 1 leaves only the bass. The engine glides there within 0.2 seconds.
+        muffle: f32 = 0.0, 0.0..=1.0;
     }
 }

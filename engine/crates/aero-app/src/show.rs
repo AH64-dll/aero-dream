@@ -39,6 +39,8 @@ pub struct Show {
 
 /// Agents rarely need more to know what is where, and it is drawn in a millisecond.
 const HIDDEN_WIDTH: u32 = 640;
+/// Pictures per second to aim for where the processor paints them, unless a game asks for another number.
+const PAINTED_RATE: f32 = 30.0;
 
 impl Show {
     pub fn close(mut self) {
@@ -181,10 +183,16 @@ impl Show {
     pub fn draw(&mut self, world: &World, part: f32, seconds: f32, asks: bool, sync: bool) -> Result<Vec<Seen>> {
         let eye = self.scene.eye(None, part);
         if self.window.is_some() {
-            let cost = self.gpu.timings().total;
             let own = self.scene.graphics;
+            // A processor that paints does everything else as well, so that all of its time counts, and nobody expects
+            // as many pictures from it as from a graphics card.
+            let (cost, rate) = if self.renderer.paints() {
+                ((seconds * 1e3 - self.waited).max(0.1), self.scene.look.rate.min(PAINTED_RATE))
+            } else {
+                (self.gpu.timings().total, self.scene.look.rate)
+            };
             self.pixels.most = own.map_or(self.most, |g| self.most.min(g.scale));
-            let rate = own.map(|g| g.rate).filter(|r| *r > 0.0).unwrap_or(self.scene.look.rate);
+            let rate = own.map(|g| g.rate).filter(|r| *r > 0.0).unwrap_or(rate);
             self.pixels.next(cost, rate);
         } else {
             self.pixels.scale = self.scene.graphics.map_or(self.most, |g| self.most.min(g.scale));
@@ -198,7 +206,9 @@ impl Show {
         let sights = if sync || !asks { Vec::new() } else { self.sights.hear(&self.scene) };
         // The first picture is complete, and later ones don't wait for anything new while time goes on.
         self.renderer.waits = sync || self.targets.frames == 0;
+        self.renderer.tells_owners = asks;
         self.renderer.draw(&mut c, &mut self.targets, &self.scene, &eye, part, seconds)?;
+        self.renderer.tells_owners = false;
         if asks {
             self.sights.ask(&mut c, &self.renderer, &self.targets, &eye)?;
         } else {
@@ -369,9 +379,14 @@ impl Show {
         self.targets.frames > 5
     }
 
+    /// Microseconds for one picture: taking it from the world, and telling the GPU.
+    pub(crate) fn cpu_costs(&self) -> [f32; 2] {
+        [self.scene_cost, self.draw_cost]
+    }
+
     pub fn costs(&self) -> String {
         let t = self.gpu.timings();
-        let zones: Vec<String> = t.zones.iter().filter(|z| z.1 >= 0.05).map(|z| format!("{} {:.2}", z.0, z.1)).collect();
+        let zones: Vec<String> = t.zones.iter().chain(self.renderer.plain_times()).filter(|z| z.1 >= 0.05).map(|z| format!("{} {:.2}", z.0, z.1)).collect();
         let [w, h] = self.targets.size;
         let things = self.scene.count();
         let cpu = format!("picture {:.0} us: from the world {:.0}, for the gpu {:.0}", self.scene_cost + self.draw_cost, self.scene_cost, self.draw_cost);

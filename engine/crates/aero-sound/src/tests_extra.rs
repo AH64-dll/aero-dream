@@ -150,3 +150,49 @@ fn menus_hold_the_world_and_settings_change_how_loud_it_is() {
     let less = loud(&mut fill) / usual;
     assert!(less > 0.17 && less < 0.33, "{less}");
 }
+
+#[test]
+fn a_long_song_has_its_pitch_both_sides_and_its_whole_length() {
+    // 100 s in stereo at 44100: a second of 440 Hz on the left, and then nothing.
+    let dir = std::env::temp_dir().join(format!("aero-long-song-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("song.ogg"), include_bytes!("long_song.ogg")).unwrap();
+    std::fs::write(dir.join("broken.ogg"), b"not ogg data at all! 0123456789ab").unwrap();
+    let (mut sys, mut fill) = create_audio_pair(48_000.0).unwrap();
+    sys.set_asset_folder(&dir);
+    let mut w = setup_world();
+    spawn_cam(&mut w);
+    let mut spawn = |source: &str| {
+        let e = w.spawn(Some(source));
+        w.add(e, w.table_number(Place::NAME).unwrap()).unwrap();
+        w.add(e, w.table_number(Sound::NAME).unwrap()).unwrap();
+        let source = w.texts.put(source);
+        for (field, value) in [("source", Value::Text(source)), ("looping", Value::U32(1)), ("reach", Value::F32(0.0)), ("play", Value::U32(1))] {
+            w.set(e, Sound::NAME, field, &value).unwrap();
+        }
+        e
+    };
+    let (song, _) = (spawn("song.ogg"), spawn("broken.ogg"));
+    let pool = Pool::new(1);
+    let mut told = Vec::new();
+    for _ in 0..1000 {
+        sys.step(&mut w, &Around::alone(&pool, 0.0));
+        told.extend(sys.troubles(&w));
+        if sys.voices.contains_key(&song.index) && !told.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(told.len() == 1 && told[0].starts_with("sound broken.ogg:"), "{told:?}");
+    assert!((sys.voices[&song.index].duration_sec - 100.0).abs() < 0.01);
+    let mut heard = vec![0.0f32; 48_000];
+    heard.chunks_mut(1024).for_each(|part| fill(part));
+    let side = |n: usize| heard[9600..].chunks(2).map(|f| f[n]).collect::<Vec<f32>>();
+    let (left, right) = (side(0), side(1));
+    let loud = |s: &[f32]| s.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+    assert!(loud(&left) > 0.1 && loud(&right) < loud(&left) * 0.05, "{} {}", loud(&left), loud(&right));
+    let turns = left.windows(2).filter(|p| p[0] < 0.0 && p[1] >= 0.0).count() as f32;
+    let pitch = turns / (left.len() as f32 / 48_000.0);
+    assert!((pitch - 440.0).abs() < 6.0, "{pitch} Hz");
+    let _ = std::fs::remove_dir_all(dir);
+}

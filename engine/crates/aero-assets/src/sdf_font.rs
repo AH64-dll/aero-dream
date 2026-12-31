@@ -37,6 +37,8 @@ pub struct PositionedGlyph {
 /// Paged, growing runtime SDF font atlas with fallback chain and non-stalling background worker.
 pub struct DynamicSdfFont {
     fonts: Vec<Arc<Font>>,
+    /// Those that are only used where somebody names them.
+    named: BTreeSet<usize>,
     page_w: u32,
     page_h: u32,
     cell: u32,
@@ -107,6 +109,7 @@ impl DynamicSdfFont {
 
         let mut s = Self {
             fonts: vec![Arc::new(font)],
+            named: BTreeSet::new(),
             page_w: pw,
             page_h: ph,
             cell: c,
@@ -151,6 +154,23 @@ impl DynamicSdfFont {
     pub fn add_fallback(&mut self, font: Font) {
         if self.fonts.len() < u16::MAX as usize {
             self.fonts.push(Arc::new(font));
+        }
+    }
+
+    /// Adds a font that never stands in for others. Its number is for `shape_text_in`.
+    pub fn add_named(&mut self, font: Font) -> Option<usize> {
+        let number = self.fonts.len();
+        (number < u16::MAX as usize).then(|| {
+            self.fonts.push(Arc::new(font));
+            self.named.insert(number);
+            number
+        })
+    }
+
+    /// Whoever shows letters again without asking for them keeps their pages alive.
+    pub fn keep_page(&mut self, page: u16) {
+        if let Some(page) = self.pages.get_mut(page as usize) {
+            page.last_used = self.frame;
         }
     }
 
@@ -219,6 +239,11 @@ impl DynamicSdfFont {
 
     /// Shapes `text` across the fallback chain with BiDi and Arabic joining; never stalls on MSDF.
     pub fn shape_text(&mut self, text: &str, size: f32, base_dir: Option<u8>) -> Vec<PositionedGlyph> {
+        self.shape_text_in(text, size, base_dir, None)
+    }
+
+    /// The same with one font before all others.
+    pub fn shape_text_in(&mut self, text: &str, size: f32, base_dir: Option<u8>, first: Option<usize>) -> Vec<PositionedGlyph> {
         if text.is_empty() {
             return Vec::new();
         }
@@ -241,9 +266,9 @@ impl DynamicSdfFont {
                         .last()
                         .map(|&(_, _, prev)| prev)
                         .filter(|&prev| self.fonts[prev].glyph_id(' ') != 0)
-                        .unwrap_or_else(|| self.pick_font(ch0))
+                        .unwrap_or_else(|| self.pick_font(ch0, first))
                 } else {
-                    self.pick_font(ch0)
+                    self.pick_font(ch0, first)
                 };
                 let mut sub_end = sub_start + 1;
                 while sub_end < run_chars.len() {
@@ -251,7 +276,7 @@ impl DynamicSdfFont {
                     let same = if ch == ' ' && self.fonts[fi].glyph_id(' ') != 0 {
                         true
                     } else {
-                        self.pick_font(ch) == fi
+                        self.pick_font(ch, first) == fi
                     };
                     if !same {
                         break;
@@ -333,13 +358,9 @@ impl DynamicSdfFont {
         }
     }
 
-    fn pick_font(&self, ch: char) -> usize {
-        for (i, f) in self.fonts.iter().enumerate() {
-            if f.glyph_id(ch) != 0 {
-                return i;
-            }
-        }
-        0
+    fn pick_font(&self, ch: char, first: Option<usize>) -> usize {
+        let has = |i: &usize| self.fonts.get(*i).is_some_and(|f| f.glyph_id(ch) != 0);
+        first.filter(has).or_else(|| (0..self.fonts.len()).filter(|i| !self.named.contains(i)).find(has)).unwrap_or(0)
     }
 
     fn queue_glyph(&mut self, font_idx: u16, gid: u16) {
@@ -360,7 +381,7 @@ impl DynamicSdfFont {
         }
         if done.r8.is_empty() {
             self.total_uploaded += 1;
-        self.glyphs.insert(
+            self.glyphs.insert(
                 done.key,
                 CachedGlyph {
                     page: 0, uv: [0.0; 4], w_em: 0.0, h_em: 0.0,
@@ -383,7 +404,9 @@ impl DynamicSdfFont {
         page.keys.push(done.key);
         let fw = page.width as f32;
         let fh = page.height as f32;
-        let uv = [dx as f32 / fw, dy as f32 / fh, (dx + self.cell) as f32 / fw, (dy + self.cell) as f32 / fh];
+        // Only the part with ink is shown: joined Arabic letters are much wider than high.
+        let [left, top, right, bottom] = done.ink;
+        let uv = [(dx + left) as f32 / fw, (dy + top) as f32 / fh, (dx + right) as f32 / fw, (dy + bottom) as f32 / fh];
         self.total_uploaded += 1;
         self.glyphs.insert(
             done.key,
@@ -441,7 +464,7 @@ impl Drop for DynamicSdfFont {
 
 impl SdfFont for DynamicSdfFont {
     fn glyph_sdf(&self, ch: char, size: f32) -> SdfGlyph {
-        let fi = self.pick_font(ch);
+        let fi = self.pick_font(ch, None);
         let gid = self.fonts[fi].glyph_id(ch);
         if let Some(cg) = self.glyphs.get(&(fi as u16, gid)) {
             SdfGlyph {
@@ -472,10 +495,6 @@ pub fn bake_font_atlas(bytes: &[u8], atlas_w: u32, atlas_h: u32, cell: u32) -> O
     Some((sdf.page_w, sdf.page_h, sdf.pages[0].pixels.clone()))
 }
 
-#[inline]
 fn is_cjk_simple(ch: char) -> bool {
-    let c = ch as u32;
-    (0x4E00..=0x9FFF).contains(&c)
-        || (0x3400..=0x4DBF).contains(&c)
-        || (0xF900..=0xFAFF).contains(&c)
+    matches!(ch as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0xF900..=0xFAFF)
 }

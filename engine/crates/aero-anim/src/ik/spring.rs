@@ -45,6 +45,9 @@ impl SpringBoneChain {
             damping,
         }
     }
+    pub fn joints(&self) -> &[usize] {
+        &self.joints
+    }
     /// Returns the previous Verlet particle positions for deterministic save/load.
     pub fn previous_positions(&self) -> &[Vec3] {
         &self.previous

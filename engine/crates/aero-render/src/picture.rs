@@ -12,6 +12,8 @@ pub struct Picture {
 
 /// Enough for smooth edges, and for light to get round a few corners.
 const FRAMES: u32 = 24;
+/// The plain way knows no earlier pictures: one asks what is seen, and one is for looking at.
+const PLAIN_FRAMES: u32 = 2;
 /// The first of them that show only a part, if one is asked for. Those before find out about light and exposure.
 const PART_FROM: u32 = 10;
 
@@ -63,9 +65,12 @@ impl Picture {
             }
         };
         let picture = (|| {
-            for i in 0..FRAMES {
+            let is_quick = part_shown <= BRIGHT && asked.is_none() && renderer.is_quick(gpu, scene);
+            let frames = if is_quick { PLAIN_FRAMES } else { FRAMES };
+            for i in 0..frames {
                 let mut c = gpu.begin()?;
-                let is_last = i == FRAMES - 1;
+                let is_last = i == frames - 1;
+                renderer.tells_owners = name.is_some();
                 renderer.part = if part_shown <= BRIGHT || i >= PART_FROM { part_shown } else { 0 };
                 renderer.is_fresh = part_shown > BRIGHT && i == PART_FROM;
                 renderer.asked = told.as_ref().zip(asked).filter(|_| is_last).map(|(t, [x, y])| ([x as i32, y as i32], t.address()));
@@ -73,7 +78,7 @@ impl Picture {
                 let is_now = is_last || name.is_some() || eye.cuts_from(before);
                 let (from, part, seconds) = (if is_now { eye } else { before }, is_now as u32 as f32, if is_last { 1.0 / 60.0 } else { 1.0 });
                 renderer.draw(&mut c, &mut targets, scene, from, part, seconds)?;
-                let Some(name) = name.filter(|_| i == FRAMES - 2) else {
+                let Some(name) = name.filter(|_| i == frames - 2) else {
                     c.submit()?;
                     continue;
                 };
@@ -89,6 +94,7 @@ impl Picture {
             Ok((picture, told.as_ref().map(|t| t.read(renderer))))
         })();
         renderer.tags.clear();
+        renderer.tells_owners = false;
         (renderer.part, renderer.is_fresh, renderer.asked) = (0, false, None);
         // A frame that failed may leave others that still run and write to it.
         let _ = gpu.wait();
@@ -105,7 +111,8 @@ impl Picture {
         // exposure, GI and antialiasing on the incoming side of the cut.
         let cut = targets.last_eye.as_ref().is_some_and(|prev|eye.cuts_from(prev)) || eye.cuts_from(before);
         if cut {targets.cut();}
-        for _ in 0..if targets.frames == 0 { FRAMES } else { 0 } {
+        let settles = if renderer.is_quick(gpu, scene) { 1 } else { FRAMES };
+        for _ in 0..if targets.frames == 0 { settles } else { 0 } {
             let mut c = gpu.begin()?;
             let (settle,part) = if cut {(eye,1.0)}else{(before,0.0)};
             renderer.draw(&mut c, targets, scene, settle, part, 1.0)?;

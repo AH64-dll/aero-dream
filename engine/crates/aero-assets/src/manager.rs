@@ -166,7 +166,7 @@ impl Assets {
 
     /// Whether a name finds a file, without loading it.
     pub fn has(&self, name: &str) -> bool {
-        self.index.resolve(name).is_ok()
+        self.index.has(name)
     }
 
     /// Where the file behind a name is.

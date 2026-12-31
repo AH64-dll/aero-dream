@@ -321,7 +321,7 @@ pub(crate) fn eval_edge_cost(
         // The wrong part of a picture on a few triangles is as bad as something of half their size.
         let has_uv = attr_uv(vf, base, attrs, nv) != attr_uv(vt, base, attrs, nv);
         let uv = if is_along || !has_uv { 0.0 } else { 0.25 };
-        let color = if attrs.colors.is_empty() { 0.0 } else { (attr_col(vf, base, attrs, nv) - attr_col(vt, base, attrs, nv)).length_squared() as f64 };
+        let color = if attrs.colors.is_empty() { 0.0 } else { unlike(attr_col(vf, base, attrs, nv), attr_col(vt, base, attrs, nv)) };
         let skin = if attrs.joints.is_empty() {
             0.0
         } else {
@@ -361,6 +361,13 @@ pub(crate) fn eval_edge_cost(
     let vol_err = ((dv / pf.area.max(area_scale * 0.01)) as f64 * 1.2).powi(2);
     let cost = geo + worst? * elen * elen + vol_err;
     cost.is_finite().then_some(cost)
+}
+
+/// How bad it is that a corner takes another one's colour. Low numbers in the last part are names of surfaces: nothing lies
+/// between two of them.
+fn unlike(a: Vec4, b: Vec4) -> f64 {
+    let sheet = |v: f32| Some((v * 255.0).round()).filter(|n| *n < 32.0).unwrap_or(0.0);
+    if sheet(a.w) != sheet(b.w) { 1e12 } else { (a - b).length_squared() as f64 }
 }
 
 /// What a normal that turns by 90 degrees along an edge is as bad as, in lengths of the edge.

@@ -9,11 +9,13 @@ mod tests;
 use aero_game::{Around, Said, System};
 use aero_jobs::Pool;
 use aero_math::{Affine, Vec3};
-use aero_script::{rows, Camera, Component, Controls, Filled, Group, Member, Place};
+use aero_script::{rows, Body, Camera, Component, Controls, Filled, Group, Member, Place};
 use aero_world::{Entity, Event, Texts, World};
 use memory::Memory;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -21,8 +23,20 @@ pub type Result<T> = std::result::Result<T, String>;
 const DEEPEST: usize = 16;
 /// Entities that far groups may bring in during one tick, so that walking never makes the game stumble.
 const MOST_IN_A_TICK: usize = 500;
+/// Metres beyond twice its `near` from which on a group's file is read.
+const AHEAD: f32 = 60.0;
 /// Far groups are looked at one part each tick.
 const PARTS: u64 = 8;
+
+/// Bodies and models that a group will need soon.
+pub struct Soon {
+    pub model: String,
+    /// With its size in the world.
+    pub body: Option<(Body, Vec3)>,
+}
+
+/// Whoever makes models and bodies takes these and begins with them, so that nothing has to wait when they are there.
+pub type Coming = Rc<RefCell<Vec<Soon>>>;
 
 /// What each group brought in: the name in the file, and the entity.
 type Members = BTreeMap<Entity, Vec<(aero_world::Text, Entity)>>;
@@ -39,6 +53,9 @@ pub struct Groups {
     troubles: Vec<String>,
     /// Each is said once, until a file changes.
     told: BTreeSet<String>,
+    coming: Coming,
+    /// Groups of which `coming` knows.
+    announced: BTreeSet<Entity>,
 }
 
 impl Groups {
@@ -51,6 +68,52 @@ impl Groups {
             tidied: [0; 3],
             troubles: Vec::new(),
             told: BTreeSet::new(),
+            coming: Coming::default(),
+            announced: BTreeSet::new(),
+        }
+    }
+
+    /// Tells there what will be needed soon.
+    pub fn telling(mut self, coming: Coming) -> Groups {
+        self.coming = coming;
+        self
+    }
+
+    /// Files of groups that come near are read long before, and `coming` hears what is in them.
+    /// The world is the same with and without this.
+    fn look_ahead(&mut self, world: &World) {
+        let (ids, groups) = rows::<Group>(world);
+        let places = Places::new(world);
+        let eyes = places.eyes(world);
+        let filled = world.table(Filled::NAME).ok();
+        let mut next: Option<(f32, Entity)> = None;
+        for (row, (index, group)) in ids.iter().zip(groups).enumerate() {
+            if row as u64 % PARTS != world.tick % PARTS || group.on == 0 || group.near <= 0.0 || group.file.0 == 0 {
+                continue;
+            }
+            let Some(e) = world.entity(*index).filter(|e| !self.announced.contains(e)) else { continue };
+            let far = distance(&eyes, places.of(world, *index).position);
+            let is_there = filled.is_some_and(|t| t.row_of(*index).is_some());
+            if !is_there && far < group.near * 2.0 + AHEAD && next.is_none_or(|n| far < n.0) {
+                next = Some((far, e));
+            }
+        }
+        let Some((_, e)) = next else { return };
+        let Some(group) = one::<Group>(world, e) else { return };
+        // It takes a few ticks until another thread has read it.
+        let file = world.texts.get(group.file);
+        if self.files.reads_early(world, file) {
+            self.announced.insert(e);
+            self.announce(world, file, places.of(world, e.index).scale, 0);
+        }
+    }
+
+    fn announce(&mut self, world: &World, file: &str, scale: Vec3, depth: usize) {
+        // Whoever fills it tells of mistakes.
+        let Some(template) = self.files.known(file).filter(|_| depth < DEEPEST) else { return };
+        self.coming.borrow_mut().extend(template.soon(world, scale));
+        for (file, own) in template.always(world) {
+            self.announce(world, &file, own * scale, depth + 1);
         }
     }
 
@@ -325,6 +388,7 @@ impl System for Groups {
 
     fn step(&mut self, world: &mut World, _: &Around) {
         self.pass(world, false);
+        self.look_ahead(world);
     }
 
     fn edited(&mut self, world: &mut World) {
@@ -377,6 +441,7 @@ impl System for Groups {
         self.away = memory::load(bytes)?;
         self.bytes = bytes.to_vec();
         self.tidied = [0; 3];
+        self.announced.clear();
         Ok(())
     }
 

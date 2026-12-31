@@ -138,6 +138,10 @@ impl Interface {
             let _ = world.set(entity, "screen", "show", &Value::Text(shown));
             self.asked = Some(shown);
         }
+        if world.texts.get(screen.chosen) != ui.chosen() {
+            let chosen = world.texts.put(ui.chosen());
+            let _ = world.set(entity, "screen", "chosen", &Value::Text(chosen));
+        }
     }
 }
 
@@ -278,6 +282,25 @@ fn is_interactive_node(ui: &UiSystem, id: aero_ui::NodeId) -> bool {
     })
 }
 
+/// Which way the left stick was pushed just now. It counts once for each push, as a button does: from 0.6 on, and again
+/// when it was back below 0.4. A stick tells its way many times on each journey.
+fn pushed(stick: &mut [i8; 2], axis: Axis, value: f32) -> Option<(&'static str, FocusDir)> {
+    let across = match axis {
+        Axis::LeftX => 0,
+        Axis::LeftY => 1,
+        _ => return None,
+    };
+    let way = if value.abs() > 0.6 { value.signum() as i8 } else { 0 };
+    if way == stick[across] || way == 0 && value.abs() >= 0.4 {
+        return None;
+    }
+    stick[across] = way;
+    [("left", FocusDir::Left), ("right", FocusDir::Right), ("up", FocusDir::Up), ("down", FocusDir::Down)]
+        .into_iter()
+        .nth(across * 2 + (way > 0) as usize)
+        .filter(|_| way != 0)
+}
+
 /// Feeds window events to `UiSystem` before the game; returns only the events the UI did not consume.
 pub(crate) fn filter_events(
     shared: &SharedUi,
@@ -300,7 +323,13 @@ pub(crate) fn filter_events(
                 continue;
             }
         }
+        let push = match ev {
+            Event::PadAxis { axis, value, .. } => pushed(&mut ui.stick, *axis, *value),
+            _ => None,
+        };
         let key = match ev {
+            // Without a menu the stick is there to walk.
+            Event::PadAxis { .. } if interactive || ui.pauses() => push.map_or(String::new(), |p| p.0.into()),
             Event::Key { key, down: true, repeat: false } if !writes || *key == Key::Escape => format!("{key:?}"),
             Event::PadButton { button, down: true, .. } => format!("{button:?}"),
             _ => String::new(),
@@ -358,11 +387,17 @@ pub(crate) fn filter_events(
                 }
             }
             Event::Key { key, down: true, .. } => {
+                // A hand that has just steered with W A S D goes on with them in a menu, but not where somebody writes.
+                let writes = ui.tree.focused.is_some_and(|id| matches!(ui.tree.nodes.get(id.0 as usize).map(|n| &n.widget), Some(WidgetKind::TextField(_))));
                 let ui_ev = match key {
                     Key::Up => Some(InputEvent::FocusMove(FocusDir::Up)),
                     Key::Down => Some(InputEvent::FocusMove(FocusDir::Down)),
                     Key::Left => Some(InputEvent::FocusMove(FocusDir::Left)),
                     Key::Right => Some(InputEvent::FocusMove(FocusDir::Right)),
+                    Key::W if !writes => Some(InputEvent::FocusMove(FocusDir::Up)),
+                    Key::S if !writes => Some(InputEvent::FocusMove(FocusDir::Down)),
+                    Key::A if !writes => Some(InputEvent::FocusMove(FocusDir::Left)),
+                    Key::D if !writes => Some(InputEvent::FocusMove(FocusDir::Right)),
                     Key::Tab => Some(InputEvent::KeyDown(UiKey::Tab)),
                     Key::Backspace => Some(InputEvent::KeyDown(UiKey::Backspace)),
                     Key::Enter | Key::Space => Some(InputEvent::Confirm),
@@ -390,20 +425,11 @@ pub(crate) fn filter_events(
                     used = true;
                 }
             }
-            Event::PadAxis { axis, value, .. } => {
-                if value.abs() > 0.6 {
-                    let dir = match axis {
-                        Axis::LeftX if *value > 0.0 => Some(FocusDir::Right),
-                        Axis::LeftX => Some(FocusDir::Left),
-                        Axis::LeftY if *value > 0.0 => Some(FocusDir::Down),
-                        Axis::LeftY => Some(FocusDir::Up),
-                        _ => None,
-                    };
-                    if let Some(d) = dir {
-                        ui.handle_input(InputEvent::FocusMove(d));
-                        used = true;
-                    }
+            Event::PadAxis { axis: Axis::LeftX | Axis::LeftY, value, .. } => {
+                if let Some((_, way)) = push {
+                    ui.handle_input(InputEvent::FocusMove(way));
                 }
+                used = value.abs() > 0.6;
             }
             _ => {}
         }
@@ -451,3 +477,7 @@ pub(crate) fn paint_panels(shared: &SharedUi, overlay: &mut UiOverlay, gpu: &mut
 pub(crate) fn pressable_summary(shared: &SharedUi) -> String {
     shared.borrow().pressable_summary()
 }
+
+#[cfg(test)]
+#[path = "interface_tests.rs"]
+mod tests;

@@ -33,7 +33,7 @@ fn tick(s: &mut Scripts, w: &mut World) {
         w,
         CLOCK,
         &mut Side {
-            ray: &|_| None,
+            ray: &|_| None, joint: &|_, _, _| None,
             log: &mut log,
         },
     );

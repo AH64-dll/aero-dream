@@ -4,7 +4,7 @@ use crate::Result;
 use aero_host::{Clock, Module, Scripts, Side, Trial, Verdict};
 use aero_jobs::Pool;
 use aero_live::{view::Feed, Ears, Pilot, Seen};
-use aero_math::{Vec2, Vec3};
+use aero_math::{Affine, Vec2, Vec3};
 use aero_script::abi::{RayAsk, RayHit};
 use aero_script::{Component, Controls};
 use aero_world::{Entity, World};
@@ -46,6 +46,10 @@ pub trait System {
     /// See `aero_live::Engine::bring`. `is_first` while the first world is being built beside the running one.
     fn bring(&mut self, _world: &mut World, _command: &str, _is_first: bool) {}
     fn ray(&self, _ask: &RayAsk) -> Option<RayHit> {
+        None
+    }
+    /// Where a joint is, seen from its figure, if `World::joints` doesn't know it because only the renderer moves it.
+    fn joint(&self, _world: &World, _figure: Entity, _name: &str) -> Option<Affine> {
         None
     }
     /// Where a figure will be after each of these ticks, if nothing comes in its way that isn't there now. `None` if
@@ -217,6 +221,8 @@ pub(crate) struct Cost {
     /// The worst of the ten seconds before, and since then: a mean hides what makes a game stumble.
     worst: [f32; 2],
     count: u32,
+    /// Since somebody last took it.
+    turn: f32,
 }
 
 impl Cost {
@@ -228,6 +234,7 @@ impl Cost {
             (self.worst, self.count) = ([self.worst[1], 0.0], 0);
         }
         self.count += 1;
+        self.turn += time;
         self.mean = self.mean * 0.95 + time * 0.05;
         self.worst[1] = self.worst[1].max(time);
     }
@@ -267,6 +274,8 @@ pub struct Game {
     pub pace: Pace,
     /// Somebody sits at a window, so time should pass as it does for them.
     pub is_watched: bool,
+    /// Ticks that whoever plays goes on without looking.
+    blind: u32,
     /// Seconds that real time is ahead of the game.
     pub(crate) debt: f32,
     /// What a person does. The app sets it; `pressed` and `released` are worked out in `give`.
@@ -314,8 +323,15 @@ pub struct Game {
 
 pub const TICKS_PER_SECOND: u32 = 60;
 const MOST_LOG: usize = 2000;
+/// Seconds that ticks may take for one picture before time goes slower.
+const LONGEST: f32 = 0.03;
 
 impl Game {
+    /// Milliseconds that each part of the ticks took since the last call.
+    pub fn take_costs(&mut self) -> Vec<(String, f32)> {
+        self.costs.iter_mut().map(|c| (c.name.clone(), std::mem::take(&mut c.turn) * 1e-3)).collect()
+    }
+
     pub fn new(folder: Folder, pool: Pool) -> Result<Game> {
         let mut world = World::new();
         for schema in aero_script::engine_schemas() {
@@ -332,6 +348,7 @@ impl Game {
             debt: 0.0,
             person: Controls::default(),
             seen: Vec::new(),
+            blind: 0,
             log: Vec::new(),
             shots: Vec::new(),
             views: Vec::new(),
@@ -383,16 +400,15 @@ impl Game {
             self.debt = 0.0;
             // As many as fit into a frame, so that an agent doesn't wait for real time.
             let started = Instant::now();
+            // Who plays has to look at the screen now and then.
+            let most = self.playing.as_ref().map_or(u32::MAX, |p| p.pilot.blind());
             let mut ticks = 0;
-            while (self.steps.is_some() || self.playing.is_some()) && started.elapsed().as_millis() < 12 {
+            while (self.steps.is_some() || self.playing.is_some()) && started.elapsed().as_millis() < 12 && ticks < most {
                 self.tick();
                 after(&self.world);
                 ticks += 1;
-                // Who plays has to look at the screen now and then.
-                if self.playing.is_some() && ticks >= 4 {
-                    break;
-                }
             }
+            self.blind = most.saturating_sub(ticks);
             if self.is_watched {
                 self.look();
             }
@@ -402,10 +418,18 @@ impl Game {
         let speed = speed * self.tempo();
         // After a long pause the game goes on from where it was, instead of racing to catch up.
         self.debt = (self.debt + seconds.max(0.0) * speed).min(dt * 4.0);
+        let started = Instant::now();
+        let mut ticks = 0;
         while self.debt >= dt {
             self.debt -= dt;
             self.tick();
             after(&self.world);
+            ticks += 1;
+            // Where ticks take longer than they last, each picture would wait for more of them than the one before.
+            // Then time itself goes a little slower.
+            if ticks > 1 && started.elapsed().as_secs_f32() > LONGEST {
+                self.debt = self.debt.min(dt * 0.5);
+            }
         }
         if self.is_paused || speed == 0.0 {
             self.look();
@@ -527,9 +551,10 @@ impl Game {
         let is_shared = self.is_shared();
         let Game { world, scripts, systems, clock, log, pool, costs, folder, .. } = self;
         let ray = |ask: &RayAsk| nearest(systems, ask);
+        let joint = |world: &World, figure: Entity, name: &str| systems.iter().find_map(|s| s.joint(world, figure, name));
         let began = Instant::now();
         folder.scripts_run(true);
-        scripts.run(world, *clock, &mut Side { ray: &ray, log });
+        scripts.run(world, *clock, &mut Side { ray: &ray, joint: &joint, log });
         folder.scripts_run(false);
         costs.resize(systems.len() + 1, Cost::default());
         costs[0].add("scripts", began.elapsed().as_secs_f32() * 1e6);
@@ -646,6 +671,11 @@ impl Game {
     /// Whether an agent plays or time runs step by step, so that somebody wants to see it soon.
     pub fn is_played(&self) -> bool {
         self.playing.is_some()
+    }
+
+    /// Whether that somebody goes by what is on the screen now.
+    pub fn needs_eyes(&self) -> bool {
+        self.playing.is_some() && self.blind == 0
     }
 
     /// Later than the command that asked for it.

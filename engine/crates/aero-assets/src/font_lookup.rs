@@ -218,7 +218,8 @@ fn is_font_file(path: &Path) -> bool {
     ext == "ttf" || ext == "otf"
 }
 
-fn read_font_file(path: &Path) -> Option<Font> {
+/// `None` if it can't be read, or is no font.
+pub fn read_font_file(path: &Path) -> Option<Font> {
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_FONT_BYTES {
         return None;

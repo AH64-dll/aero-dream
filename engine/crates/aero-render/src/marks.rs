@@ -9,8 +9,9 @@ use aero_world::Entity;
 
 /// In the order of the numbers in marks.comp.glsl.
 pub const MARKS: [&str; 7] = ["soot", "crack", "splat", "puddle", "hole", "scratch", "dirt"];
-const DIRT: u32 = 6;
-const IMAGE: u32 = MARKS.len() as u32;
+pub(crate) const SOOT: u32 = 0;
+pub(crate) const DIRT: u32 = 6;
+pub(crate) const IMAGE: u32 = MARKS.len() as u32;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -137,6 +138,6 @@ impl Marks {
 }
 
 /// How much of it is still there. It fades in the last third of its time.
-fn left(m: &Mark) -> f32 {
+pub(crate) fn left(m: &Mark) -> f32 {
     if m.seconds <= 0.0 { 1.0 } else { ((1.0 - m.age / m.seconds) * 3.0).clamp(0.0, 1.0) }
 }

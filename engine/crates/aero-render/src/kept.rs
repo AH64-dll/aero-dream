@@ -4,6 +4,7 @@
 use crate::data::{Chunk, Instance, MaterialData, MeshData, Rows, HOLES, STILL, THIN};
 use crate::draw::Renderer;
 use crate::library::Broken;
+use crate::plain_work::Shape;
 use crate::pose::Pose;
 use crate::scene::Scene;
 use crate::shelf::Shelf;
@@ -49,6 +50,8 @@ struct Form {
     bends: bool,
 }
 
+/// Pictures after which something that moved counts as still again.
+const REST: u64 = 40;
 /// In `Kept::slots`: nothing, one that is new in each picture, or else the number of the thing plus 2.
 const EMPTY: u32 = 0;
 const LIVELY: u32 = 1;
@@ -92,6 +95,8 @@ pub(crate) struct Kept {
     /// Whether what it knows is for rays.
     traced: bool,
     turn: u64,
+    /// The picture in which everything was taken in.
+    first_turn: u64,
     things: Vec<Thing>,
     slots: Vec<u32>,
     /// Free numbers in `things` by their shape.
@@ -117,6 +122,12 @@ pub(crate) struct Kept {
     steady_clusters: u32,
     pub clusters: u32,
     meshes: Shelf<MeshData>,
+    /// The same for the processor, if it draws them.
+    pub shapes: Vec<Shape>,
+    /// Something that never moves by itself came, went or was moved.
+    has_new_still: std::cell::Cell<bool>,
+    /// For each steady instance the picture in which it moved last, or 0 if it has been still for a while.
+    restless: Vec<u64>,
     /// What rays hit of each of the steady meshes, or 0.
     structures: Vec<u64>,
     /// The same for rays that needn't be exact, if it has leaves, or 0.
@@ -199,6 +210,7 @@ impl Kept {
         self.instances.all.truncate(self.instances.steady);
         self.chunks.all.truncate(self.chunks.steady);
         self.meshes.all.truncate(self.meshes.steady);
+        self.shapes.truncate(self.meshes.steady);
         self.rays.all.truncate(self.rays.steady);
         self.owners.truncate(self.instances.steady);
         self.clusters = self.steady_clusters;
@@ -261,6 +273,15 @@ impl Kept {
             }
         }
         self.settle(r, scene, part);
+        // Things come to rest one after the other, and each time all shadows are drawn again.
+        if self.turn % REST == 0 {
+            let old = self.turn.saturating_sub(REST);
+            for (i, t) in self.restless.iter_mut().enumerate().filter(|(_, t)| **t != 0 && **t <= old) {
+                *t = 0;
+                let is_seen = self.instances.all.get(i).is_some_and(|i| i.flags & STILL != 0 && i.size > 0.0);
+                self.has_new_still.set(self.has_new_still.get() || is_seen);
+            }
+        }
     }
 
     fn is_scattered(&self, index: u32) -> bool {
@@ -312,6 +333,13 @@ impl Kept {
         }
         let has_moved = old.rows != rows;
         if has_moved {
+            if self.restless.len() <= i {
+                self.restless.resize(i + 1, 0);
+            }
+            // Only the first move takes it away from what is still.
+            let was_still = old.flags & STILL != 0 && self.restless[i] == 0;
+            self.has_new_still.set(self.has_new_still.get() || was_still);
+            self.restless[i] = self.turn;
             self.rays.all[i] = ray_instance(self.structures[old.mesh as usize], &rows, i as u32, &self.materials.all[old.material as usize]);
             self.rays.dirty.push(i as u32);
         }
@@ -332,13 +360,24 @@ impl Kept {
         }
         (self.scene, self.stocks, self.is_stale, self.gone) = (scene.number, stocks, false, 0);
         (self.things.clear(), self.slots.clear(), self.free.clear(), self.forms.clear(), self.warm.clear(), self.lively.clear(), self.scattered.clear());
+        self.shapes.clear();
         (self.instances.clear(), self.chunks.clear(), self.meshes.clear(), self.materials.clear(), self.rays.clear());
         (self.owners.clear(), self.structures.clear(), self.rough.clear(), self.cuts.clear(), self.leaves.clear(), self.sources.clear(), self.known.clear(), self.plants.clear(), self.pictured.clear(), self.others.clear());
         (self.steady_clusters, self.clusters, self.first_look, self.ray_count) = (0, 0, None, usize::MAX);
+        (self.first_turn, self.restless) = (self.turn, Vec::new());
         (self.has_glass, self.has_rich, self.is_replanted) = (false, false, true);
         for item in &scene.things.items {
             self.enlist(item.entity.index);
         }
+    }
+
+    fn is_leafy(&self, form: &Form) -> bool {
+        self.rough[form.first_mesh as usize..][..form.parts.len()].iter().any(|r| *r != 0)
+    }
+
+    /// Whether something that never moves by itself is other than when this was last asked.
+    pub fn has_new_still(&self) -> bool {
+        self.has_new_still.replace(false)
     }
 
     fn slot(&self, index: u32) -> u32 {
@@ -368,7 +407,7 @@ impl Kept {
                 let thing = &mut self.things[n as usize - 2];
                 let shape = std::mem::replace(&mut thing.shape, NONE_U32);
                 let (mut chunk, first, entity) = (thing.first_chunk, thing.first, thing.entity);
-                let Some(form) = self.forms.get(&shape) else { return };
+                let Some(form) = self.forms.get(&shape).cloned() else { return };
                 self.past.put(entity, self.instances.all[first as usize..][..form.parts.len()].iter().map(|i| i.rows));
                 for (k, part) in form.parts.iter().enumerate() {
                     for _ in 0..part.clusters.div_ceil(64) {
@@ -379,9 +418,15 @@ impl Kept {
                     self.steady_clusters -= part.clusters;
                     self.clusters -= part.clusters;
                     self.rays.all[first as usize + k].structure = 0;
+                    // Where no list of clusters says that it is gone, its size does.
+                    self.instances.all[first as usize + k].size = 0.0;
+                    self.instances.dirty.push(first + k as u32);
                     self.rays.dirty.push(first + k as u32);
                 }
-                self.is_replanted |= self.rough[form.first_mesh as usize..][..form.parts.len()].iter().any(|r| *r != 0);
+                self.is_replanted |= self.is_leafy(&form);
+                let was_still = |i: usize| self.restless.get(i).is_none_or(|t| *t == 0) && self.instances.all[i].flags & STILL != 0;
+                let is_missed = (first as usize..first as usize + form.parts.len()).any(was_still);
+                self.has_new_still.set(self.has_new_still.get() || is_missed);
                 self.gone += 1;
                 self.free.entry(shape).or_default().push(n - 2);
             }
@@ -402,6 +447,7 @@ impl Kept {
         self.rough.extend(stock.meshes.iter().map(|m| m.leaves.map_or(0, |s| s.address)));
         self.cuts.extend(stock.meshes.iter().map(|m| m.cut.map_or(0, |s| s.address)));
         self.meshes.all.extend(stock.meshes.iter().map(|m| m.data));
+        self.shapes.extend(stock.meshes.iter().filter_map(|m| m.lean.as_ref()).map(Shape::still));
         self.meshes.steady = self.meshes.all.len();
         self.forms.insert(shape, form.clone());
         Some(form)
@@ -449,7 +495,12 @@ impl Kept {
         };
         self.slots[entity.index as usize] = number + 2;
         let count = form.parts.len() as u32;
-        self.is_replanted |= self.rough[form.first_mesh as usize..][..form.parts.len()].iter().any(|r| *r != 0);
+        self.is_replanted |= self.is_leafy(form);
+        // What comes while a game runs often moves at once, or is gone soon. At the start all is new anyway.
+        let (is_start, end) = (self.first_turn == self.turn, (first + count) as usize);
+        self.has_new_still.set(self.has_new_still.get() || item.is_still && is_start);
+        self.restless.resize(self.restless.len().max(end), 0);
+        self.restless[first as usize..end].fill(if is_start { 0 } else { self.turn });
         let mut is_warm = false;
         for (k, part) in form.parts.iter().enumerate() {
             let at = place(part.node) * part.at;
@@ -708,6 +759,12 @@ impl Kept {
         self.meshes.all.len() as u32 - 1
     }
 
+    /// The same for the processor.
+    pub fn push_shape(&mut self, shape: Shape) -> u32 {
+        self.shapes.push(shape);
+        self.push_mesh(MeshData::default())
+    }
+
     /// Something for this picture only. Gives its number.
     pub fn push(&mut self, instance: Instance, owner: Entity, clusters: u32) -> u32 {
         let number = self.instances.all.len() as u32;
@@ -716,6 +773,13 @@ impl Kept {
         self.instances.all.push(instance);
         self.owners.push(owner);
         number
+    }
+
+    /// The lists for the plain way of drawing: instances, for each that stays from picture to picture whether it moved
+    /// lately, and materials.
+    pub fn plain(&mut self) -> (&[Instance], &[u64], &[MaterialData], &[crate::plain_work::Shape]) {
+        self.restless.resize(self.instances.steady, 0);
+        (&self.instances.all, &self.restless, &self.materials.all, &self.shapes)
     }
 
     pub fn data_of(&self, material: u32) -> &MaterialData {

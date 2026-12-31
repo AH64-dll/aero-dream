@@ -3,6 +3,10 @@
 mod gaze;
 #[path = "anim_eval.rs"]
 pub(crate) mod eval;
+#[path = "anim_joints.rs"]
+mod joints;
+#[path = "anim_springs.rs"]
+mod springs;
 #[path = "body_cache.rs"]
 mod body_cache;
 #[path = "beast_cook.rs"]
@@ -13,13 +17,14 @@ use aero_anim::hands::Touch;
 use aero_anim::worn::{Hang, Weather, STEPS};
 use eval::{
     Afloat, advance, advance_time, commit_animator, lay_hands, Grip, decode_state, encode_state, eval_base_pose, Heading, Large,
-    select_clip, Job, JobOut, Grasp, LocoInput, Move, Person, SpringInput, Wears, WorkerScratch,
+    commit_layer, select_clip, select_layer, Added, Job, JobOut, Grasp, LocoInput, Move, Person, Wears, WorkerScratch,
 };
+use springs::{SpringInput, Springs};
 
-use crate::anim_rig::{ensure_body_registered, norm, RigData};
+use crate::anim_rig::{ensure_body_registered, is_bare, norm, RigData};
 use aero_anim::{
     apply_foot_ik_and_hip_drop, apply_look_at_chain, blend_additive, blend_masked,
-    find_joint_chain, humanoid_stride, move_info, Figure, HumanoidGait, Pose,
+    humanoid_stride, move_info, Figure, HumanoidGait, Pose,
     QuadrupedGait, SpringBoneChain, Want, HUMANOID_BONES,
 };
 use aero_assets::{CookedModelData, PictureFile};
@@ -51,7 +56,7 @@ const CLOTH_CUTOFF_M: f32 = 30.0;
 const IN: &str = "_in";
 const OUT: &str = "_out";
 
-type LodEntry = (u32, bool, Vec<Affine>, Vec<f32>, Vec<(usize, Affine)>);
+type LodEntry = (u32, bool, Vec<Affine>, Vec<f32>);
 type CookDone = (String, Result<(CookedModelData, Vec<[PictureFile; 4]>), String>);
 
 pub(crate) struct Playback {
@@ -66,11 +71,12 @@ pub(crate) struct Playback {
     checked_looks: BTreeSet<Text>,
     rigs: BTreeMap<String, Arc<RigData>>,
     rig_by_text: BTreeMap<Text, (u32, Arc<RigData>, Arc<aero_assets::CookedModelData>)>,
+    /// Rigs of figures that only the renderer moves and whose joints somebody asked for.
+    asked: std::cell::RefCell<BTreeMap<Text, Arc<RigData>>>,
     last_pos: BTreeMap<u32, (u32, Vec3)>,
     last_yaw: BTreeMap<u32, Heading>,
     sound_state: BTreeMap<u32, (u32, u32, f32)>,
-    springs: BTreeMap<u32, (u32, String, SpringBoneChain)>,
-    saved_springs: BTreeMap<u32, (u32, Vec<Vec3>, Vec<Vec3>)>,
+    springs: BTreeMap<u32, Springs>,
     lod_cache: BTreeMap<u32, LodEntry>,
     recordings: Recordings,
     /// Clips that nobody has, and that were already complained about.
@@ -102,6 +108,12 @@ fn cores() -> usize {
 /// A person or an animal of these words.
 pub(crate) fn cook_body(words: &str, lod: u8, cache_dir: &std::path::Path, pool: &Pool) -> Result<(CookedModelData, Vec<[PictureFile; 4]>), String> {
     let spec = parse_body_spec(words)?;
+    if is_bare(words) {
+        // A plain figure, the same for all, in case somebody looks after all.
+        static PLAIN: std::sync::OnceLock<Option<CookedModelData>> = std::sync::OnceLock::new();
+        let plain = PLAIN.get_or_init(|| aero_assets::cook_shape(&crate::anim_rig::body_to_shape("humanoid", 2).ok()?, pool).ok());
+        return Ok((plain.clone().ok_or("no plain figure")?, Vec::new()));
+    }
     if let Some(body) = body_cache::kept(cache_dir, words, lod) {
         return Ok(body);
     }
@@ -176,11 +188,11 @@ impl Playback {
             checked_looks: BTreeSet::new(),
             rigs: BTreeMap::new(),
             rig_by_text: BTreeMap::new(),
+            asked: Default::default(),
             last_pos: BTreeMap::new(),
             last_yaw: BTreeMap::new(),
             sound_state: BTreeMap::new(),
             springs: BTreeMap::new(),
-            saved_springs: BTreeMap::new(),
             lod_cache: BTreeMap::new(),
             last_tick: None,
             motions: Default::default(),
@@ -200,6 +212,7 @@ impl Playback {
                 let _ = self.library.put_cooked(&name, cooked, textures);
                 self.rigs.remove(&name);
                 self.rig_by_text.clear();
+                self.asked.borrow_mut().clear();
             }
         }
     }
@@ -234,7 +247,7 @@ impl Playback {
         if self.library.has(shape) && !self.pending_cook.contains(shape) {
             return Ok(());
         }
-        if self.waits {
+        if self.waits || is_bare(shape) {
             let pool = Pool::new(2);
             return ensure_body_registered(&self.library, shape, 0, &self.cache_dir, &pool);
         }
@@ -448,15 +461,15 @@ impl System for Playback {
         self.last_pos.clear();
         self.last_yaw.clear();
         self.rig_by_text.clear();
+        self.asked.borrow_mut().clear();
         self.sound_state.clear();
         self.springs.clear();
-        self.saved_springs.clear();
         self.figures.clear();
         self.hangs.clear();
         self.beasts.clear();
         self.lod_cache.clear();
         self.last_tick = None;
-        decode_state(bytes, &mut self.last_pos, &mut self.last_yaw, &mut self.saved_springs, &mut self.figures, &mut self.hangs, &mut self.beasts)?;
+        decode_state(bytes, &mut self.last_pos, &mut self.last_yaw, &mut self.springs, &mut self.figures, &mut self.hangs, &mut self.beasts)?;
         self.tell_limbs(world, 1.0 / 60.0);
         Ok(())
     }
@@ -479,6 +492,7 @@ impl System for Playback {
         if world.tick % 128 == 0 {
             self.hangs.retain(|index, h| world.entity(*index).is_some_and(|e| e.generation == h.0));
             self.beasts.retain(|index, b| world.entity(*index).is_some_and(|e| e.generation == b.0));
+            self.springs.retain(|index, s| world.entity(*index).is_some_and(|e| e.generation == s.generation));
         }
         let (jobs, phases) = self.build_jobs(world, around, false);
         for (e, phase, air_time, land_time) in phases {
@@ -486,7 +500,10 @@ impl System for Playback {
                 let _ = world.set(e, "locomotion", field, &Value::F32(value));
             }
         }
-        self.eval_and_commit(world, around, dt, follows, jobs);
+        let stays = jobs.iter().map(|j| j.0.entity.index).collect();
+        let posed = self.eval_and_commit(world, around, dt, follows, jobs);
+        Self::commit_joints(&mut world.joints, &posed, &stays);
+        self.attach(world, &world.joints, follows);
         self.dt = dt;
         for e in self.motions.watched(world) {
             self.note_motion(world, e);
@@ -498,14 +515,22 @@ impl System for Playback {
         }
     }
 
+    fn joint(&self, world: &World, figure: Entity, name: &str) -> Option<Affine> {
+        self.joint_now(world, figure, name)
+    }
+
     fn look(&mut self, world: &World, around: &Around) {
         // As the next tick would see it, and then as if nobody had looked. Whoever was put somewhere else didn't run there.
-        let (sounds, springs, saved) = (self.sound_state.clone(), self.springs.clone(), self.saved_springs.clone());
+        let (sounds, springs) = (self.sound_state.clone(), self.springs.clone());
         let (figures, hangs, beasts) = (self.figures.clone(), self.hangs.clone(), self.beasts.clone());
         let (mut jobs, _) = self.build_jobs(world, around, true);
         jobs.iter_mut().for_each(|j| j.0.lod_skip = false);
-        self.eval_and_commit(world, around, around.dt, false, jobs);
-        (self.sound_state, self.springs, self.saved_springs) = (sounds, springs, saved);
+        let stays = jobs.iter().map(|j| j.0.entity.index).collect();
+        let posed = self.eval_and_commit(world, around, around.dt, false, jobs);
+        let mut joints = world.joints.clone();
+        Self::commit_joints(&mut joints, &posed, &stays);
+        self.attach(world, &joints, false);
+        (self.sound_state, self.springs) = (sounds, springs);
         (self.figures, self.hangs, self.beasts) = (figures, hangs, beasts);
     }
 }
@@ -627,7 +652,7 @@ impl Playback {
                 if is_on_way {
                     next.active_shape = shape;
                 } else {
-                    select_clip(&mut next, shape, req_dur);
+                    select_clip(&mut next, shape, req_dur, is_body_shape(&shape_name) || shape_name == "humanoid");
                 }
                 let dur = if is_on_way || next.active == a.clip {
                     req_dur
@@ -655,8 +680,14 @@ impl Playback {
                     } else {
                         next.previous = Text(0);
                     }
+                    if next.older.0 != 0 {
+                        let old = Animator { time: next.older_time, ..a };
+                        let long = self.clip_duration(&shape_name, world.texts.get(next.older)).unwrap_or(0.0);
+                        next.older_time = advance(&old, long, dt).0;
+                    }
                 }
                 if next.previous.0 == 0 {
+                    (next.older, next.older_time, next.older_share) = (Text(0), 0.0, 0.0);
                     next.previous_time = 0.0;
                     next.blend_elapsed = 0.0;
                 }
@@ -673,21 +704,33 @@ impl Playback {
                     }
                 }
             }
-            if a.layer_clip.0 != 0 {
-                let dur = self.clip_duration(&shape_name, world.texts.get(a.layer_clip)).unwrap_or(0.0);
-                let is_looping = a.layer_looping != 0 && !self.is_done_once(world.texts.get(a.layer_clip));
-                let nt = advance_time(a.layer_time, a.layer_speed, is_looping, dur, dt);
-                if nt != a.layer_time {
-                    let _ = world.set(entity, "animator", "layer_time", &Value::F32(nt));
+            let mut long = |clip: Text| {
+                let name = world.texts.get(clip);
+                (self.clip_duration(&shape_name, name).unwrap_or(0.0), !self.is_done_once(name))
+            };
+            let mut on = |clip: Text, time: f32, speed: f32, looping: u32| {
+                if clip.0 == 0 {
+                    return time;
                 }
+                let (dur, may_loop) = long(clip);
+                advance_time(time, speed, looping != 0 && may_loop, dur, dt)
+            };
+            let Some(mut now) = row_of::<Animator>(world, index).copied() else { continue };
+            let mut has_news = select_layer(&mut now, dt);
+            for (time, next) in [
+                (&mut now.layer_time, on(a.layer_clip, a.layer_time, a.layer_speed, a.layer_looping)),
+                (&mut now.additive_time, on(a.additive_clip, a.additive_time, a.additive_speed, a.additive_looping)),
+                (&mut now.added_2_time, on(a.added_2_clip, a.added_2_time, a.added_2_speed, a.added_2_looping)),
+            ] {
+                has_news |= *time != next;
+                *time = next;
             }
-            if a.additive_clip.0 != 0 {
-                let dur = self.clip_duration(&shape_name, world.texts.get(a.additive_clip)).unwrap_or(0.0);
-                let is_looping = a.additive_looping != 0 && !self.is_done_once(world.texts.get(a.additive_clip));
-                let nt = advance_time(a.additive_time, a.additive_speed, is_looping, dur, dt);
-                if nt != a.additive_time {
-                    let _ = world.set(entity, "animator", "additive_time", &Value::F32(nt));
-                }
+            if now.layer_previous.0 != 0 {
+                now.layer_previous_time = on(now.layer_previous, now.layer_previous_time, now.layer_speed, now.layer_looping);
+            }
+            now.layer_active_time = now.layer_time;
+            if has_news {
+                commit_layer(world, entity, &now);
             }
         }
     }
@@ -721,7 +764,8 @@ impl Playback {
         for (&i, a) in rows::<Animator>(world).0.iter().zip(rows::<Animator>(world).1) {
             // The clips of a file are played by the renderer from the time in `animator`: only our own moves need joints.
             let mut moves = |clip: Text| clip.0 != 0 && (move_info(world.texts.get(clip)).is_some() || self.recorded_seconds(world.texts.get(clip)).is_some());
-            if moves(a.clip) || moves(a.active) || a.layer_clip.0 != 0 || a.additive_clip.0 != 0 {
+            let has_more = [a.layer_clip, a.layer_previous, a.additive_clip, a.added_2_clip, a.older].iter().any(|t| t.0 != 0);
+            if moves(a.clip) || moves(a.active) || has_more {
                 wanted.insert(i);
             }
         }
@@ -1003,8 +1047,8 @@ impl Playback {
                 }
             }
 
-            let (mut base_clip, mut prev_clip, mut base_move, mut prev_move, mut layer, mut additive, mut mask_name) =
-                (None, None, None, None, None, None, None);
+            let (mut base_clip, mut prev_clip, mut older_clip, mut base_move, mut prev_move, mut layer, mut layer_before, mut added, mut mask_name) =
+                (None, None, None, None, None, None, None, [None, None], None);
             if let Some(a) = row_of::<Animator>(world, index) {
                 let active_t = if a.active.0 != 0 { a.active } else { a.clip };
                 // Who has done something goes on standing and walking.
@@ -1016,6 +1060,7 @@ impl Playback {
                         if a.previous.0 != 0 && a.blend > 0.0 {
                             if let Some(pi) = rig.clip_index(world.texts.get(a.previous)) {
                                 prev_clip = Some((pi, a.previous_time, a.looping != 0, (a.blend_elapsed / a.blend).clamp(0.0, 1.0)));
+                                older_clip = rig.clip_index(world.texts.get(a.older)).map(|oi| (oi, a.older_time, a.older_share));
                             }
                         }
                     } else if rig.is_humanoid {
@@ -1026,26 +1071,49 @@ impl Playback {
                         }
                     }
                 }
-                if a.layer_clip.0 != 0 && a.layer_weight > 0.0 {
-                    let cname = world.texts.get(a.layer_clip).to_string();
-                    mask_name = (a.layer_mask.0 != 0).then(|| world.texts.get(a.layer_mask).to_string());
-                    let index = rig.clip_index(&cname);
-                    let shown = if index.is_none() && rig.is_humanoid { self.move_at(&cname, a.layer_time) } else { None };
+                let mut layer_of = |clip: Text, time: f32| {
+                    let cname = world.texts.get(clip);
+                    let index = rig.clip_index(cname);
+                    let shown = if index.is_none() && rig.is_humanoid { self.move_at(cname, time) } else { None };
                     let mut weight = a.layer_weight;
-                    if shown.is_some() && self.is_done_once(&cname) {
+                    if shown.is_some() && self.is_done_once(cname) {
                         // It comes and goes by itself.
-                        let long = self.recorded_seconds(&cname).unwrap_or(0.0);
-                        let part = (a.layer_time.min(long - a.layer_time) / 0.25).clamp(0.0, 1.0);
+                        let long = self.recorded_seconds(cname).unwrap_or(0.0);
+                        let part = (time.min(long - time) / 0.25).clamp(0.0, 1.0);
                         weight *= part * part * (3.0 - 2.0 * part);
                     }
-                    layer = Some((index, shown, a.layer_time, weight, a.layer_looping != 0));
+                    (index, shown, time, weight, a.layer_looping != 0)
+                };
+                if a.layer_weight > 0.0 {
+                    mask_name = (a.layer_mask.0 != 0).then(|| world.texts.get(a.layer_mask).to_string());
+                    // From and to nothing only the weight changes.
+                    let part = if a.layer_blend > 0.0 { (a.layer_elapsed / a.layer_blend).clamp(0.0, 1.0) } else { 1.0 };
+                    let part = part * part * (3.0 - 2.0 * part);
+                    layer = (a.layer_clip.0 != 0).then(|| layer_of(a.layer_clip, a.layer_time));
+                    layer_before = (a.layer_previous.0 != 0 && part < 1.0).then(|| layer_of(a.layer_previous, a.layer_previous_time));
+                    match (&mut layer, &mut layer_before) {
+                        (Some(l), Some(b)) => (l.3, b.3) = (b.3 + (l.3 - b.3) * part, part),
+                        (Some(l), None) => l.3 *= part,
+                        (None, Some(b)) => {
+                            b.3 *= 1.0 - part;
+                            layer = layer_before.take();
+                        }
+                        (None, None) => {}
+                    }
                 }
-                if a.additive_clip.0 != 0 && a.additive_weight > 0.0 {
-                    let cname = world.texts.get(a.additive_clip).to_string();
-                    let index = rig.clip_index(&cname);
-                    let shown = if index.is_none() && rig.is_humanoid { self.move_at(&cname, a.additive_time).zip(self.move_at(&cname, 0.0)) } else { None };
-                    additive = Some((index, shown, a.additive_time, a.additive_weight, a.additive_looping != 0));
-                }
+                let mut add = |clip: Text, time: f32, from: f32, weight: f32, looping: u32| {
+                    if clip.0 == 0 || weight <= 0.0 {
+                        return None;
+                    }
+                    let cname = world.texts.get(clip);
+                    let index = rig.clip_index(cname);
+                    let shown = if index.is_none() && rig.is_humanoid { self.move_at(cname, time).zip(self.move_at(cname, from)) } else { None };
+                    Some(Added { clip: index, shown, time, from, weight, looping: looping != 0 })
+                };
+                added = [
+                    add(a.additive_clip, a.additive_time, a.additive_from, a.additive_weight, a.additive_looping),
+                    add(a.added_2_clip, a.added_2_time, a.added_2_from, a.added_2_weight, a.added_2_looping),
+                ];
             }
 
             let (mut afloat, mut rungs) = (None, None);
@@ -1086,18 +1154,9 @@ impl Playback {
             let mix = if acts || lod_skip { None } else { self.mix_of(world, entity, &rig) };
 
             let spring = row_of::<SpringBone>(world, index).and_then(|s| {
-                let jname = world.texts.get(s.joint);
-                if jname.is_empty() { return None; }
-                let force_w = Vec3::new(0.0, -s.gravity, 0.0) + sky_wind * s.wind;
-                Some(SpringInput {
-                    joint_name: jname.to_string(), count: s.count as usize,
-                    stiffness: s.stiffness, damping: s.damping,
-                    force_model: place.rotation.conjugate() * force_w, radius: s.radius,
-                })
+                let before = self.springs.get(&index).filter(|s| s.generation == entity.generation).cloned();
+                SpringInput::new(world, s, &rig, place_c, before, sky_wind, dt)
             });
-            let spring_prev = self.springs.get(&index).filter(|s| s.0 == entity.generation)
-                .map(|s| (s.2.positions.clone(), s.2.previous_positions().to_vec()))
-                .or_else(|| self.saved_springs.remove(&index).filter(|s| s.0 == entity.generation).map(|s| (s.1, s.2)));
             let needs_sockets = socket_parents.contains(&index);
             let wears = rig.worn.is_some().then(|| {
                 let limp = self.library.ragdoll_bones(entity);
@@ -1118,8 +1177,8 @@ impl Playback {
                 self.last_yaw.insert(index, heading);
             }
             jobs.push((Job {
-                gaze: heading.gaze, entity, rig, cooked, lod_skip, needs_sockets, base_clip, prev_clip, base_move, afloat, rungs, prev_move,
-                layer, additive, mix, loco: loco_in, quad_gait, foot_deltas, look_target, spring, spring_prev, person, wears, touches,
+                gaze: heading.gaze, entity, rig, cooked, lod_skip, needs_sockets, base_clip, prev_clip, older_clip, base_move, afloat, rungs, prev_move,
+                layer, layer_before, added, mix, loco: loco_in, quad_gait, foot_deltas, look_target, spring, person, wears, touches,
             }, mask_name));
         }
 
@@ -1180,11 +1239,11 @@ impl Playback {
             let shift = own.rotation.conjugate() * (to + tilt * (own.position - ride.point) - own.position);
             let moved = Affine { position: shift, rotation: turn.normalize(), scale: Vec3::ONE };
             self.results[me].transforms.iter_mut().for_each(|t| *t = moved.child(t));
-            self.results[me].socket_joints.iter_mut().for_each(|j| j.1 = moved.child(&j.1));
+            self.results[me].socket_joints.iter_mut().for_each(|j| *j = moved.child(j));
         }
     }
 
-    fn eval_and_commit(&mut self, world: &World, around: &Around, dt: f32, follows: bool, jobs: Vec<(Job, Option<String>)>) {
+    fn eval_and_commit(&mut self, world: &World, around: &Around, dt: f32, follows: bool, jobs: Vec<(Job, Option<String>)>) -> Vec<joints::Posed> {
         self.results.resize_with(jobs.len(), JobOut::default);
         let grain = (jobs.len() / around.pool.threads().max(1)).max(4);
         around.pool.slices(&mut self.results[..jobs.len()], grain, |start, chunk| {
@@ -1207,12 +1266,22 @@ impl Playback {
                 eval_base_pose(job, &mut out.figure, &mut ws);
                 let (rig, skel) = (&job.rig, &job.rig.skeleton);
                 if let Some((clip_opt, ref shown, ltime, lweight, lloop)) = job.layer {
-                    ws.other.reset_from(if matches!(shown, Some(Move::Recorded { .. })) { &ws.out } else { &skel.rest_soa });
-                    let ok = match clip_opt {
-                        Some(ci) => { rig.clips[ci].sample_into(skel, ltime, lloop, &mut ws.other); true }
-                        None => shown.as_ref().is_some_and(|m| m.write(skel, &mut ws.other)),
+                    let write = |clip: Option<usize>, shown: &Option<Move>, time: f32, looping: bool, below: &Pose, to: &mut Pose| {
+                        to.reset_from(if matches!(shown, Some(Move::Recorded { .. })) { below } else { &skel.rest_soa });
+                        match clip {
+                            Some(ci) => { rig.clips[ci].sample_into(skel, time, looping, to); true }
+                            None => shown.as_ref().is_some_and(|m| m.write(skel, to)),
+                        }
                     };
+                    let ok = write(clip_opt, shown, ltime, lloop, &ws.out, &mut ws.other);
                     if ok && lweight > 0.0 {
+                        if let Some((clip, ref shown, time, part, looping)) = job.layer_before {
+                            if write(clip, shown, time, looping, &ws.out, &mut ws.third) {
+                                ws.mixed.reset_from(&ws.other);
+                                aero_anim::crossfade(&ws.third, &ws.other, part, &mut ws.mixed);
+                                std::mem::swap(&mut ws.other, &mut ws.mixed);
+                            }
+                        }
                         let mask = mask_name.as_deref().map_or_else(
                             || aero_anim::BoneMask::filled(skel.joint_count(), 1.0),
                             |m| rig.mask_for(m),
@@ -1221,21 +1290,21 @@ impl Playback {
                         blend_masked(&ws.pose, &ws.other, &mask, lweight, &mut ws.out);
                     }
                 }
-                if let Some((clip_opt, ref shown, atime, aweight, aloop)) = job.additive {
+                for add in job.added.iter().flatten() {
                     ws.other.reset_from(&skel.rest_soa);
                     ws.third.reset_from(&skel.rest_soa);
-                    let ok = match clip_opt {
+                    let ok = match add.clip {
                         Some(ci) => {
-                            rig.clips[ci].sample_into(skel, atime, aloop, &mut ws.other);
-                            rig.clips[ci].sample_into(skel, 0.0, false, &mut ws.third);
+                            rig.clips[ci].sample_into(skel, add.time, add.looping, &mut ws.other);
+                            rig.clips[ci].sample_into(skel, add.from, false, &mut ws.third);
                             true
                         }
                         // A recording is seen from how it begins.
-                        None => shown.as_ref().is_some_and(|(now, begun)| now.write(skel, &mut ws.other) && (matches!(begun, Move::Code(..)) || begun.write(skel, &mut ws.third))),
+                        None => add.shown.as_ref().is_some_and(|(now, begun)| now.write(skel, &mut ws.other) && (matches!(begun, Move::Code(..)) || begun.write(skel, &mut ws.third))),
                     };
-                    if ok && aweight > 0.0 {
+                    if ok {
                         ws.pose.reset_from(&ws.out);
-                        blend_additive(&ws.pose, &ws.other, &ws.third, None, aweight, &mut ws.out);
+                        blend_additive(&ws.pose, &ws.other, &ws.third, None, add.weight, &mut ws.out);
                     }
                 }
                 if let (Some(p), Some(f)) = (&job.person, &out.figure) {
@@ -1265,23 +1334,14 @@ impl Playback {
                     lay_hands(job, p, &mut f.hands, &mut ws);
                 }
                 if let Some(sp) = &job.spring {
-                    let chain = find_joint_chain(skel, &sp.joint_name, sp.count);
-                    if chain.len() >= 2 {
-                        let mut sb = SpringBoneChain::new(skel, chain.clone(), sp.stiffness, sp.damping);
-                        if let Some((prev_pos, prev_old)) = &job.spring_prev { sb.restore_positions(prev_pos, prev_old); }
-                        let spheres = [aero_anim::SphereCollider { center: Vec3::new(0.0, 0.35, 0.0), radius: sp.radius }];
-                        sb.step(skel, &mut ws.out, dt, sp.force_model, if sp.radius > 0.0 { &spheres } else { &[] }, &mut ws.model);
-                        let prev_out = sb.previous_positions().to_vec();
-                        out.spring_state = Some((chain, sb.positions.clone(), prev_out, sp.stiffness, sp.damping));
-                    }
-                }
-                if job.needs_sockets {
-                    skel.compute_model(&ws.out, &mut ws.model);
-                    for j in 0..skel.joint_count() {
-                        out.socket_joints.push((j, ws.model[j]));
-                    }
+                    out.spring_state = Some(sp.step(job.entity.generation, skel, &mut ws.out, &mut ws.model, dt));
                 }
                 rig.write_node_transforms(&ws.out, &job.cooked, &mut ws.model, &mut out.transforms, &mut out.weights);
+                // For people and animals that has just worked out the joints too.
+                if !rig.is_humanoid && rig.quad.is_none() {
+                    skel.compute_model(&ws.out, &mut ws.model);
+                }
+                out.socket_joints.extend_from_slice(&ws.model[..skel.joint_count()]);
                 if let (Some(w), Some(worn)) = (&job.wears, &rig.worn) {
                     w.hang_on(worn, &mut ws, out);
                 }
@@ -1292,9 +1352,15 @@ impl Playback {
 
         self.seat_riders(world, &jobs);
         let mut poses_out = Vec::with_capacity(jobs.len());
-        let mut sockets: BTreeMap<u32, (Entity, usize)> = BTreeMap::new();
+        let mut posed = Vec::with_capacity(jobs.len());
         for (idx, out) in self.results[..jobs.len()].iter_mut().enumerate() {
             let e = out.entity;
+            let rig = &jobs[idx].0.rig;
+            match joints::limp(&self.library, world, e, rig) {
+                Some(limp) => posed.push((e, rig.joint_names.clone(), limp)),
+                None if out.has_pose => posed.push((e, rig.joint_names.clone(), std::mem::take(&mut out.socket_joints))),
+                None => {}
+            }
             if let Some(figure) = out.figure.take() {
                 let style = row_of::<Locomotion>(world, e.index).map_or(Text(0), |l| l.style);
                 self.figures.insert(e.index, (e.generation, style, figure));
@@ -1318,19 +1384,14 @@ impl Playback {
                 if jobs[idx].0.rig.is_humanoid && row_of::<Mover>(world, e.index).is_some() {
                     self.library.set_neck(e, jobs[idx].0.rig.skeleton.bind_model[aero_anim::H_NECK].position);
                 }
-                if jobs[idx].0.needs_sockets {
-                    sockets.insert(e.index, (e, idx));
-                }
-                if let Some((chain, pos, prev, stiff, damp)) = &out.spring_state {
-                    let mut sb = SpringBoneChain::new(&jobs[idx].0.rig.skeleton, chain.clone(), *stiff, *damp);
-                    sb.restore_positions(pos, prev);
-                    self.springs.insert(e.index, (e.generation, String::new(), sb));
+                if let Some(now) = out.spring_state.take() {
+                    self.springs.insert(e.index, now);
                 }
                 if jobs[idx].0.needs_sockets {
-                    self.lod_cache.insert(e.index, (e.generation, out.is_world, out.transforms.clone(), out.weights.clone(), out.socket_joints.clone()));
+                    self.lod_cache.insert(e.index, (e.generation, out.is_world, out.transforms.clone(), out.weights.clone()));
                 }
                 poses_out.push((e, std::mem::take(&mut out.transforms), std::mem::take(&mut out.weights), out.is_world));
-            } else if let Some((gen, is_w, trs, wts, _)) = self.lod_cache.get(&e.index) {
+            } else if let Some((gen, is_w, trs, wts)) = self.lod_cache.get(&e.index) {
                 if *gen == e.generation {
                     poses_out.push((e, trs.clone(), wts.clone(), *is_w));
                 }
@@ -1339,25 +1400,7 @@ impl Playback {
             }
         }
         self.library.set_poses(poses_out.into_iter(), follows);
-
-        let mut attached_out = Vec::new();
-        let (pids, places) = rows::<Place>(world);
-        for (&idx, p) in pids.iter().zip(places) {
-            if p.parent.is_none() || p.joint.0 == 0 || !world.is_alive(p.parent) { continue; }
-            let Some(child) = world.entity(idx) else { continue };
-            let Some(parent_place) = row_of::<Place>(world, p.parent.index) else { continue };
-            let jname = norm(world.texts.get(p.joint));
-            let joint_model = sockets
-                .get(&p.parent.index)
-                .filter(|(pe, _)| *pe == p.parent)
-                .and_then(|(_, job_idx)| {
-                    let jidx = jobs[*job_idx].0.rig.joint_index(&jname)?;
-                    self.results[*job_idx].socket_joints.iter().find(|(j, _)| *j == jidx).map(|(_, a)| *a)
-                })
-                .unwrap_or(Affine::IDENTITY);
-            attached_out.push((child, parent_place.affine().child(&joint_model).child(&p.affine())));
-        }
-        self.library.set_attached(attached_out.into_iter(), follows);
+        posed
     }
 }
 

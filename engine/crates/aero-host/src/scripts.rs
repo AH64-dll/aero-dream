@@ -1,5 +1,6 @@
 use crate::{Module, Result};
-use aero_script::abi::{Bytes, Call, Host, RayAsk, RayHit, TableView};
+use aero_math::Affine;
+use aero_script::abi::{Bytes, Call, Host, RayAsk, RayHit, Spot, TableView};
 use aero_world::{Entity, Event, Schema, Text, World};
 use std::ffi::c_void;
 use std::time::Instant;
@@ -29,6 +30,8 @@ pub struct Clock {
 /// What scripts can reach besides the world.
 pub struct Side<'a> {
     pub ray: &'a dyn Fn(&RayAsk) -> Option<RayHit>,
+    /// Where a joint is, seen from its figure, for those that only the renderer moves. The world knows all others.
+    pub joint: &'a dyn Fn(&World, Entity, &str) -> Option<Affine>,
     /// Lines from `log`, for the developer.
     pub log: &'a mut Vec<String>,
 }
@@ -175,6 +178,7 @@ impl Inner<'_, '_, '_> {
             events,
             log,
             ray,
+            placed,
         }
     }
 }
@@ -256,14 +260,15 @@ extern "C" fn events(user: *mut c_void, out: *mut *const Event) -> usize {
     last.len()
 }
 
-/// A script that logs in every tick mustn't use up all memory.
-const MOST_LINES: usize = 1000;
+/// A script that logs in every tick mustn't use up all memory. Above that the older half goes.
+const MOST_LINES: usize = 4000;
 
 extern "C" fn log(user: *mut c_void, line: Bytes) {
     let log = &mut unsafe { inner(user) }.side.log;
-    if log.len() < MOST_LINES {
-        log.push(words(line));
+    if log.len() >= MOST_LINES {
+        log.drain(..MOST_LINES / 2);
     }
+    log.push(words(line));
 }
 
 extern "C" fn ray(user: *mut c_void, ask: *const RayAsk, out: *mut RayHit) -> bool {
@@ -275,4 +280,21 @@ extern "C" fn ray(user: *mut c_void, ask: *const RayAsk, out: *mut RayHit) -> bo
         }
         None => false,
     }
+}
+
+extern "C" fn placed(user: *mut c_void, e: Entity, joint: Bytes, out: *mut Spot) -> bool {
+    let inner = unsafe { inner(user) };
+    let world = &*inner.world;
+    if !world.is_alive(e) {
+        return false;
+    }
+    let name = String::from_utf8_lossy(unsafe { joint.get() });
+    let Some(place) = aero_script::row_of::<aero_script::Place>(world, e.index) else { return false };
+    let mut at = aero_script::in_world(world, place);
+    if !name.is_empty() {
+        let Some(joint) = world.joints.of(e, &name).or_else(|| (inner.side.joint)(world, e, &name)) else { return false };
+        at = at.child(&joint);
+    }
+    unsafe { out.write(Spot { position: at.position, rotation: at.rotation, scale: at.scale }) };
+    true
 }

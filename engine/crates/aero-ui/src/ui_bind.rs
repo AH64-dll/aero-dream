@@ -116,6 +116,7 @@ fn lookup_world(world: &World, path: &str) -> Option<Value> {
 pub struct ActionMap {
     pub events: BTreeMap<NodeId, String>,
     pub labels: BTreeMap<NodeId, String>,
+    pub ids: BTreeMap<NodeId, String>,
     /// Image asset paths referenced by `image=` / `src=`, indexed by `image_id` (`>= 1`).
     pub images: Vec<String>,
 }
@@ -250,8 +251,9 @@ fn add_doc_node(
         fill: p.bg,
         border_color: p.border.unwrap_or(Vec4::ZERO),
         border_width: if p.border.is_some() { p.border_w.max(1.0) } else { p.border_w },
-        radii: [p.radius; 4],
+        radii: [p.radius.unwrap_or(0.0); 4],
         backdrop_blur: p.blur,
+        focus: p.focus,
         text_color: text_col,
         ..Style::default()
     };
@@ -285,7 +287,7 @@ fn add_doc_node(
             style.border_color = srgb(148, 163, 184, 58);
             style.border_width = 1.0;
         }
-        if p.radius == 0.0 {
+        if p.radius.is_none() {
             style.radii = [14.0; 4];
         }
         style.shadow = Some(Shadow {
@@ -353,7 +355,7 @@ fn add_doc_node(
                 style.fill = Some(srgb(30, 41, 59, 225));
             }
             style.text_color = p.accent.or(p.color).unwrap_or_else(|| srgb(239, 68, 68, 255));
-            style.radii = [p.radius.max(6.0); 4];
+            style.radii = [p.radius.unwrap_or(6.0); 4];
             WidgetKind::HealthBar { value: val, max, trail: val }
         }
         UiNodeKind::Button => {
@@ -381,9 +383,7 @@ fn add_doc_node(
                 style.border_color = srgb(255, 255, 255, 36);
                 style.border_width = 1.0;
             }
-            if style.radii[0] == 0.0 {
-                style.radii = [p.radius.max(10.0); 4];
-            }
+            style.radii = [p.radius.unwrap_or(10.0); 4];
             // What it is called may change while the game runs, such as a saved game.
             let bound = binds.read_text(&p.bind).filter(|t| !t.is_empty());
             let label = bound.map_or(p.label.clone(), |t| format!("{}{t}{}", p.prefix, p.suffix));
@@ -440,7 +440,7 @@ fn add_doc_node(
             }
             style.border_color = srgb(100, 116, 139, 95);
             style.border_width = 1.0;
-            style.radii = [p.radius.max(10.0); 4];
+            style.radii = [p.radius.unwrap_or(10.0); 4];
             WidgetKind::VirtualList {
                 item_count: p.items.len(),
                 row_height: p.row_h,
@@ -464,6 +464,9 @@ fn add_doc_node(
     } else if is_moved && crate::acts::is_path(&p.bind) {
         // What shows a value also changes it.
         actions.events.insert(id, p.bind.clone());
+    }
+    if !p.id.is_empty() {
+        actions.ids.insert(id, p.id.clone());
     }
     if !p.label.is_empty() {
         actions.labels.insert(id, p.label.clone());

@@ -230,7 +230,14 @@ impl Default for BusFxSlot {
 
 impl BusFxSlot {
     /// Queues a click-free swap or clear (`None`). Returns any superseded pending instance.
-    pub fn queue_replace(&mut self, next: Option<Box<BusFxInstance>>) -> Option<Box<BusFxInstance>> {
+    pub fn queue_replace(&mut self, mut next: Option<Box<BusFxInstance>>) -> Option<Box<BusFxInstance>> {
+        // A filter after a filter goes on with what it heard, so that a cutoff can glide in steps without clicks.
+        if let (Some(FxKind::Filter(l, r)), Some(FxKind::Filter(next_l, next_r))) = (self.active.as_ref().map(|a| &a.kind), next.as_mut().map(|n| &mut n.kind)) {
+            let (_, _, _, _, _, a, b) = l.coeffs();
+            next_l.set_state(a, b);
+            let (_, _, _, _, _, a, b) = r.coeffs();
+            next_r.set_state(a, b);
+        }
         let prev = self.pending.take();
         match next {
             Some(fx) => {

@@ -151,11 +151,13 @@ impl View {
         // With a window the person there must not wait for things to load.
         show.renderer.waits = show.window.is_none();
         let mut c = show.gpu.begin()?;
+        show.renderer.tells_owners = at.is_some();
         show.renderer.draw(&mut c, &mut self.targets, &show.scene, &eye, part, seconds)?;
+        show.renderer.tells_owners = false;
         c.barrier(Commands::ALL, Commands::COPY);
         c.read_image(&self.targets.output, &buffer);
         if let Some((ids, _, who)) = &mut owners {
-            c.read_image(&self.targets.visible, ids);
+            c.read_image(self.targets.owners(), ids);
             who.clone_from(&show.renderer.drawn);
         }
         c.submit()?;

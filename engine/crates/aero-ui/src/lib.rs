@@ -36,7 +36,7 @@ pub use motion::{AnimProp, Easing, MotionState, Spring, TextEffect, Transition, 
 pub use paint::{build_a11y_tree, paint};
 pub use raster::{rasterize, rasterize_with_images, sample_rgba8_bilinear, Canvas, ImageSampler};
 pub use text::{layout_rich_text, BitmapTestFont, FontProvider, ShapedGlyph, TextAlign, TextLayout, TextSpan};
-pub use theme::{srgb, to_srgb8, BlendMode, Color, Gradient, NineSlice, Shadow, Style, Theme, Transform2D};
+pub use theme::{srgb, to_srgb8, BlendMode, Color, Focus, Gradient, NineSlice, Shadow, Style, Theme, Transform2D};
 pub use ui_bind::{ActionMap, BindingState};
 pub use ui_doc::{parse_ui, UiDoc, UiNodeDoc, UiNodeKind, UiParseError, UiProps, UiScreenDoc, UiSize};
 pub use ui_system::UiSystem;

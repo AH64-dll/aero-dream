@@ -61,6 +61,8 @@ pub use soft::{ClothView, RopeView, SoftView};
 pub use rubble::{RubbleView, GONE};
 pub use water::{Splash, WaterView};
 pub use mesh::{MeshData, MeshSource, NoMeshes};
+pub use shape_build::Fit;
+pub use aero_physics::Shape as SolidShape;
 
 use aero_jobs::Pool;
 use aero_math::{Quat, Ray, Vec3};

@@ -13,7 +13,7 @@ use aero_render::{Felled, GroundMesh, Library, Log, Shape, ShowBoom, Solid, Wate
 use aero_script::abi::{RayAsk, RayHit};
 use aero_script::{row_of, rows, Body, Controls, Effect, Model, Mover, Place, Smoke, Terrain, Walker};
 use aero_terrain::{apply_edit_to_tile, SolidSquare, TerrainEdit, TerrainKind, TerrainTile};
-use aero_world::{Entity, Text, World};
+use aero_world::{Entity, World};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -333,23 +333,55 @@ fn push_solid_tris(s: &SolidNear, verts: &mut Vec<Vec3>, indices: &mut Vec<u32>,
 /// The triangles that things look like, for bodies that take their shape from them.
 struct Shapes {
     library: Library,
-    known: BTreeMap<String, Option<(Aabb, Shape)>>,
+    /// Of files, and of people, whom animation makes.
+    known: BTreeMap<String, Known>,
+    used: std::rc::Rc<std::cell::RefCell<BTreeMap<String, u32>>>,
+    made: crate::early::Made,
+}
+
+enum Known {
+    None,
+    File(Arc<aero_render::Loaded>),
+    Person(Box<(Aabb, Shape)>),
 }
 
 impl MeshSource for Shapes {
     fn mesh(&mut self, name: &str) -> Option<MeshData<'_>> {
+        let version = self.note(name);
+        if matches!(self.known.get(name), Some(Known::File(m)) if m.version != version) || matches!(self.known.get(name), Some(Known::None) if version > 0) {
+            self.known.remove(name);
+        }
         let kept = self.known.entry(name.into()).or_insert_with(|| {
             // People and animals are made by who moves them, later in the tick.
-            let shape = if aero_shape::people::is_body_shape(name) {
-                crate::anim_rig::body_to_shape(name, 2).ok()?
-            } else {
-                // The renderer tells about files that don't work.
-                self.library.shape(name).ok()?
-            };
-            Some((Aabb::of(&shape.positions), shape))
+            if aero_shape::people::is_body_shape(name) {
+                return crate::anim_rig::body_to_shape(name, 2).map_or(Known::None, |s| Known::Person(Box::new((Aabb::of(&s.positions), s))));
+            }
+            // The renderer tells about files that don't work.
+            self.library.rest(name).map_or(Known::None, Known::File)
         });
-        let (bounds, shape) = kept.as_ref()?;
-        Some(MeshData { bounds: *bounds, vertices: &shape.positions, indices: &shape.triangles })
+        match kept {
+            Known::None => None,
+            Known::File(model) => Some(crate::early::data(model.rest())),
+            Known::Person(all) => Some(crate::early::data(all)),
+        }
+    }
+
+    fn ready(&mut self, name: &str, fit: &aero_mech::Fit) -> Option<aero_mech::SolidShape> {
+        let version = self.note(name);
+        self.made.take(name, fit, version)
+    }
+}
+
+impl Shapes {
+    /// The version of a file, now that something is made of it.
+    fn note(&self, name: &str) -> u32 {
+        if aero_shape::people::is_body_shape(name) {
+            return 0;
+        }
+        let _ = self.library.rest(name);
+        let version = self.library.version(name);
+        self.used.borrow_mut().insert(name.into(), version);
+        version
     }
 }
 
@@ -374,6 +406,10 @@ pub(crate) struct Physics {
     last_felled_ver: u64,
     felled_quiet: u32,
     pending_props: Vec<crate::soft::PendingProp>,
+    early: crate::early::Early,
+    /// How many changes of models the bodies know, and which version of each file they were made from, if not the first.
+    seen_changes: u32,
+    newer: crate::early::Newer,
     figures: Figures,
     hands_over: bool,
     habits: crate::habits::Habits,
@@ -382,13 +418,14 @@ pub(crate) struct Physics {
 /// How the figures of animation are right now, for physics, in case they fall.
 pub(crate) type Figures = std::rc::Rc<std::cell::RefCell<BTreeMap<u32, aero_mech::FigureNow>>>;
 
-/// Bodies that something else moves and that hang on a joint of a figure, such as a sword in a hand.
-fn held(world: &World, library: &Library) -> Vec<(Entity, Vec3, Quat, Vec3)> {
+/// Bodies that something else moves and that hang on a joint of a figure, such as a sword in a hand, or on something that
+/// does.
+fn held(world: &World) -> Vec<(Entity, Vec3, Quat, Vec3)> {
     let (entities, bodies) = rows::<Body>(world);
     let on_joint = |(index, body): (&u32, &Body)| {
-        let place = row_of::<Place>(world, *index).filter(|p| body.kind == 1 && p.joint != Text(0) && p.parent != Entity::NONE)?;
+        let place = row_of::<Place>(world, *index).filter(|p| body.kind == 1 && p.parent != Entity::NONE && aero_script::hangs_on_joint(world, p))?;
         let entity = world.entity(*index)?;
-        let at = library.child_place(entity, 1.0)?;
+        let at = aero_script::in_world(world, place);
         Some((entity, at.position, at.rotation, place.scale))
     };
     entities.iter().zip(bodies).filter_map(on_joint).collect()
@@ -414,6 +451,9 @@ impl Physics {
             last_felled_ver: u64::MAX,
             felled_quiet: 0,
             pending_props: Vec::new(),
+            early: crate::early::Early::new(Default::default()),
+            seen_changes: 0,
+            newer: Default::default(),
             figures: Figures::default(),
             hands_over: false,
             habits: Default::default(),
@@ -428,13 +468,28 @@ impl Physics {
         self
     }
 
+    /// Begins early with what will be needed soon.
+    pub fn hearing(mut self, coming: aero_groups::Coming) -> Physics {
+        self.early.coming = coming;
+        self
+    }
+
+    /// Bodies follow the files of their models. `is_old`: the bodies are from before, so all that ever changed counts.
+    fn renew_models(&mut self, world: &World, is_old: bool) {
+        let changed = self.newer.look(&self.library, is_old);
+        if !changed.is_empty() {
+            self.mechanics.forget_models(world, &|name| changed.contains(name));
+        }
+    }
+
     /// Those who begin to get up in this tick.
     pub fn fallen(&self) -> &[aero_mech::Fallen] {
         self.mechanics.fallen()
     }
 
     fn clear(&mut self) {
-        let shapes = Shapes { library: self.library.clone(), known: BTreeMap::new() };
+        self.early.clear();
+        let shapes = Shapes { library: self.library.clone(), known: BTreeMap::new(), used: self.newer.used.clone(), made: self.early.made.clone() };
         self.mechanics = Mechanics::with_meshes(Box::new(shapes));
         self.show_felled(false);
         self.library.set_broken(std::iter::empty(), false);
@@ -610,6 +665,11 @@ impl System for Physics {
 
     fn step(&mut self, world: &mut World, around: &Around) {
         self.is_on = !is_flat_world(world);
+        self.early.look(&self.library);
+        if self.seen_changes != self.library.changes() {
+            self.seen_changes = self.library.changes();
+            self.renew_models(world, false);
+        }
         if self.is_on {
             self.habits.watch(world);
             let floor = self.floor.borrow();
@@ -623,7 +683,7 @@ impl System for Physics {
             }));
             self.mechanics.set_ground_props(floor.entity, floor.plants.iter().map(|(key, stamp, all)| (*key, *stamp, &all[..])));
             drop(floor);
-            self.mechanics.set_held(held(world, &self.library).into_iter());
+            self.mechanics.set_held(held(world).into_iter());
             if !self.pending_props.is_empty() {
                 crate::soft::flush_spawns(&mut self.pending_props, world, &mut self.mechanics);
             }
@@ -666,6 +726,7 @@ impl System for Physics {
         let bytes = crate::soft::load_pending(&mut self.pending_props, bytes);
         let bytes = self.ways.load(bytes);
         self.mechanics.load(world, bytes)?;
+        self.renew_models(world, true);
         if self.ways.is_on {
             self.ways.still.look(&self.mechanics, world);
         }

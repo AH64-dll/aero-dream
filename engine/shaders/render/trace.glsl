@@ -135,6 +135,7 @@ Found found(Frame f, Hit hit, vec3 from, vec3 way) {
         v[i] = hit_vertices(mesh).at[corner];
         world[i] = place(instance.rows, v[i].position);
         tone[i] = uint64_t(mesh.colors) == 0 || is_ground ? vec4(1) : unpackUnorm4x8(mesh.colors.at[corner]);
+        tone[i].rgb *= tone[i].rgb;
         if (is_ground) {
             looks[0] += share[i] * unpackUnorm4x8(mesh.colors.at[corner * 2u]);
             looks[1] += share[i] * unpackUnorm4x8(mesh.colors.at[corner * 2u + 1u]);

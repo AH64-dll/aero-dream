@@ -44,7 +44,20 @@ validation layer. It isn't installed here, so they ran with `AERO_VALIDATE=` and
 - A finished game that ends with an error says so in a window, and `crash.txt` beside its saves tells more.
 - `scripts/system.sh` holds what differs for the other scripts.
 
+- From Linux: `apt install gcc-mingw-w64-x86-64`, `rustup target add x86_64-pc-windows-gnu`, then
+  `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc cargo build --release --target x86_64-pc-windows-gnu -p aero-run`
+  makes `aero-run.exe`, which needs only what Windows has (30 December 2026). It was not started on Windows.
+
 ## Open
+
+- `aero ship GAME FOLDER windows` makes the Windows game on Linux, beside the one for Linux. It is never started there.
+- **Without `vulkan-1.dll` a game doesn't start**, also where the processor paints everything, since the driver shows the
+  picture. Windows has that file only with the driver of a graphics card (Intel, AMD, NVIDIA since about 2016). Needed for all
+  others: a way to show the picture without Vulkan (GDI), or Mesa's lavapipe beside the game.
+- Scripts are compiled for processors with AVX2 (Intel since 2013, AMD since 2015).
+- On Linux a player needs `libvulkan.so.1`, a driver (Mesa has one for computers without a card), and a C library as new as
+  that of the computer that built the engine: 2.39 for one built here (`readelf -V`). The engine's own Linux download is compiled
+  on an older system for that reason.
 
 - `aero rattle` and `aero sdk` need Linux.
 - Vulkan's validation layer isn't installed here.

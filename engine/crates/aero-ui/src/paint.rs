@@ -5,7 +5,7 @@ use crate::icons::build_icon;
 use crate::layout::{NodeId, UiTree};
 use crate::motion::{AnimProp, MotionState};
 use crate::text::{layout_rich_text, FontProvider, TextAlign};
-use crate::theme::{Color, Theme, Transform2D};
+use crate::theme::{Color, Focus, Theme, Transform2D};
 use crate::widgets::WidgetKind;
 use aero_math::{cos, sin, Vec2, Vec4};
 
@@ -193,6 +193,12 @@ fn paint_node(
         border_col = theme.color("border.focus", Vec4::new(0.49, 0.75, 1.0, 0.9));
         border_w = border_w.max(1.25 * scale);
     }
+    let chosen = if focused { n.style.focus } else { Focus::default() };
+    let has_own_look = chosen != Focus::default();
+    fill = chosen.fill.or(fill);
+    if let Some(color) = chosen.border {
+        (border_col, border_w) = (color, border_w.max(2.0 * scale));
+    }
     let scaled_ns = n.style.nine_slice.map(|mut ns| {
         ns.left *= scale;
         ns.right *= scale;
@@ -206,7 +212,7 @@ fn paint_node(
         || n.style.image.is_some()
         || scaled_ns.is_some()
     {
-        let grad = if is_btn && (hovered || active) { None } else { n.style.gradient };
+        let grad = if is_btn && (hovered || active) || chosen.fill.is_some() { None } else { n.style.gradient };
         out.quads.push(DrawQuad {
             rect,
             clip,
@@ -225,13 +231,13 @@ fn paint_node(
         });
     }
     let text_col = if n.enabled {
-        theme.resolve_text(&n.style)
+        chosen.text.unwrap_or_else(|| theme.resolve_text(&n.style))
     } else {
         theme.color("text.disabled", Vec4::new(0.44, 0.49, 0.57, 0.8))
     };
     let accent = theme.color("accent", Vec4::new(0.23, 0.51, 0.96, 1.0));
     let surface = theme.color("surface", Vec4::new(0.10, 0.13, 0.19, 0.95));
-    if focused {
+    if focused && !has_own_look {
         let pad = 2.0 * scale;
         let fcol = theme.color("border.focus", accent);
         out.quads.push(DrawQuad {
@@ -251,7 +257,7 @@ fn paint_node(
             blend: n.style.blend,
         });
     }
-    paint_widget(n, rect, next_clip, opacity, scale, text_col, accent, surface, font, out);
+    paint_widget(n, rect, next_clip, opacity, scale, text_col, chosen.size, accent, surface, font, out);
     for &cid in &n.children {
         paint_node(tree, cid, next_clip, opacity, theme, font, motion, out);
     }
@@ -287,6 +293,7 @@ fn paint_widget(
     opacity: f32,
     scale: f32,
     text_col: Color,
+    letters: Option<f32>,
     accent: Color,
     surface: Color,
     font: &dyn FontProvider,
@@ -369,6 +376,7 @@ fn paint_widget(
             }
         }
         WidgetKind::Button { label, font_size, .. } => {
+            let font_size = &letters.unwrap_or(*font_size);
             let tl = font.layout_text(label, *font_size * scale, None, rtl);
             let icon_sz = if n.icon.is_some() { (*font_size * 1.15 * scale).min(rect.h * 0.58) } else { 0.0 };
             let gap = if n.icon.is_some() && !label.is_empty() { 8.0 * scale } else { 0.0 };

@@ -34,7 +34,7 @@ Plays animations of its model. People have recorded moves. Those that go on unti
 
 | Field | Kind, usual value and range | |
 |---|---|---|
-| `clip` | text = "" | Request a clip. Returning to the outgoing clip reverses the fade. A third clip waits for the current fade to finish. Set blend to zero for a cut. |
+| `clip` | text = "" | Request a clip. Returning to the outgoing clip reverses the fade. A third one begins at once, and fades from the mix that is shown then; only the moves of people wait for the end of the fade. Set blend to zero for a cut. |
 | `speed` | f32 = 1 (-10 to 10) |  |
 | `blend` | f32 = 0.2 (0 to 5) | Seconds to blend. |
 | `looping` | u32 = 1 (0 to 1) |  |
@@ -43,6 +43,9 @@ Plays animations of its model. People have recorded moves. Those that go on unti
 | `previous` | text = "" |  |
 | `previous_time` | f32 = 0 |  |
 | `blend_elapsed` | f32 = 0 |  |
+| `older` | text = "" | What `previous` was still fading from, and how far that was. |
+| `older_time` | f32 = 0 |  |
+| `older_share` | f32 = 0 |  |
 | `time` | f32 = 0 | Seconds into the clip. |
 | `ended` | u32 = 0 (0 to 1) | The engine says 1 when a clip that doesn't loop has ended. |
 | `layer_clip` | text = "" | Optional second clip blended over `layer_mask` (e.g. wave or aim while legs walk). |
@@ -51,11 +54,24 @@ Plays animations of its model. People have recorded moves. Those that go on unti
 | `layer_time` | f32 = 0 |  |
 | `layer_speed` | f32 = 1 (-10 to 10) |  |
 | `layer_looping` | u32 = 1 (0 to 1) |  |
+| `layer_blend` | f32 = 0 (0 to 5) | Seconds to fade from one `layer_clip` to another, or in from none and out to none. Leave weight and mask as they are. |
+| `layer_active` | text = "" | Kept by the engine for that fade. |
+| `layer_active_time` | f32 = 0 |  |
+| `layer_previous` | text = "" |  |
+| `layer_previous_time` | f32 = 0 |  |
+| `layer_elapsed` | f32 = 0 |  |
 | `additive_clip` | text = "" | Optional additive clip (e.g. hit reaction) applied on top of base and layer poses. |
 | `additive_weight` | f32 = 1 (0 to 1) |  |
 | `additive_time` | f32 = 0 |  |
 | `additive_speed` | f32 = 1 (-10 to 10) |  |
 | `additive_looping` | u32 = 0 (0 to 1) |  |
+| `additive_from` | f32 = 0 | The second of that clip which adds nothing. What is added is how it differs from there. |
+| `added_2_clip` | text = "" | Another one on top, so that a recoil can come over an aim. |
+| `added_2_weight` | f32 = 1 (0 to 1) |  |
+| `added_2_time` | f32 = 0 |  |
+| `added_2_speed` | f32 = 1 (-10 to 10) |  |
+| `added_2_looping` | u32 = 0 (0 to 1) |  |
+| `added_2_from` | f32 = 0 |  |
 
 ## blast
 
@@ -345,7 +361,7 @@ What the player chose in the game's settings, to get more pictures per second or
 
 | Field | Kind, usual value and range | |
 |---|---|---|
-| `level` | u32 = 0 (0 to 4) | 0 chooses by the graphics card, 1 is light for weak ones, 2 is between, 3 is all, and 4 goes by the fields below. |
+| `level` | u32 = 0 (0 to 5) | 0 chooses by the graphics card, 1 is light for weak ones, 2 is between, 3 is all, and 4 goes by the fields below. 5 is plain, for computers without a graphics card: 0 takes it there. |
 | `rays` | u32 = 2 (0 to 2) | 0 draws shadows as maps and light from around as sky, which any card can. 1 traces few rays, 2 all of them. |
 | `shadows` | u32 = 2 (0 to 2) | Without rays: 0 has no shadows, 1 simple ones, 2 soft ones. |
 | `corners` | u32 = 1 (0 to 1) | Without rays: 1 darkens corners. |
@@ -738,6 +754,7 @@ The music of the game. Another song fades in while the last one fades out. With 
 | `bpm` | f32 = 0 (0 to 400) | Beats in a minute. 0 changes songs at once. |
 | `beats` | u32 = 4 (1 to 32) | Beats in a bar. |
 | `beat` | u32 = 0 | The engine says which beat of the song it is, from 1 on, and 0 in silence. |
+| `muffle` | f32 = 0 (0 to 1) | As if through a wall: 0 is open, 1 leaves only the bass. The engine glides there within 0.2 seconds. |
 
 ## nav_door
 
@@ -882,6 +899,7 @@ Which screen of the game's .ui file is shown. The engine writes the new one here
 | Field | Kind, usual value and range | |
 |---|---|---|
 | `show` | text = "" | Such as menu or game-over. none hides the interface. |
+| `chosen` | text = "" | The engine writes the button here that keys and pads are on: its `id`, or else its `does`. |
 
 ## seat
 
@@ -990,16 +1008,17 @@ Optional per-entity routing metadata layered onto `aero_script::components::Soun
 
 ## spring_bone
 
-Cheap Verlet spring chain for hair, tails, cloaks and antennas, moved by sky wind and gravity.
+Chains of joints that hang loosely: hair, tails, shirts, cables, antennas. Gravity and wind of the world move them, and so does it when the figure speeds up, brakes or turns.
 
 | Field | Kind, usual value and range | |
 |---|---|---|
-| `joint` | text = "" | Root joint name of the chain (follows its first child repeatedly up to `count` joints). |
+| `joint` | text = "" | Where a chain begins; it goes on with the first child of each joint. Several: `jacket_1*3 cable_1*4 hair_1`, each with how many joints it has if that isn't `count`. |
 | `count` | u32 = 3 (1 to 16) | Joints in the chain, starting at `joint`. |
 | `stiffness` | f32 = 18 (0.1 to 200) |  |
 | `damping` | f32 = 0.18 (0 to 1) |  |
 | `gravity` | f32 = 9.81 (-50 to 50) |  |
-| `wind` | f32 = 1 (0 to 10) | Multiplier on `sky.wind`. |
+| `wind` | f32 = 1 (0 to 10) | How much moves them: `sky.wind`, and the air that the figure goes through. |
+| `feels` | f32 = 1 (0 to 4) | How much they feel the figure's own movement. 0 leaves only gravity and `sky.wind`. |
 | `radius` | f32 = 0 (0 to 2) | Approximate body keep-out radius in metres (0 disables). |
 
 ## sprite

@@ -766,6 +766,11 @@ pub fn find_joint_chain(skel: &Skeleton, root_name: &str, count: usize) -> Vec<u
     let Some(start) = skel.names.iter().position(|n| norm_name(n) == want) else {
         return Vec::new();
     };
+    joint_chain_from(skel, start, count)
+}
+
+/// A joint, its first child, the first child of that, and so on.
+pub fn joint_chain_from(skel: &Skeleton, start: usize, count: usize) -> Vec<usize> {
     let mut chain = vec![start];
     let mut cur = start;
     while chain.len() < count {
