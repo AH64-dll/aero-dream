@@ -101,6 +101,7 @@ impl Shown {
 const CODE: &str = include_str!("../../../crates/aero-script/CODE.md");
 
 const FIRST_WORLD: &str = "\
+add prefs graphics lasting
 add floor place position=0,-0.5,0 scale=60,1,60 model shape=box material=concrete body kind=still
 add wall place position=0,1,-6 scale=8,2,0.4 model shape=box material=brick body kind=still
 add crate place position=2,3,-3 model shape=box material=wood body

@@ -41,7 +41,7 @@ To see what it can do, play `reality` in its folder `games`: a street that you s
 |---|---|
 | System | Windows 10 or 11, or Linux, 64 bits |
 | Processor | AVX2 |
-| Graphics | Vulkan 1.3. Traced light: from RTX 20, RX 6000 or Radeon 680M on |
+| Graphics | Vulkan 1.3. Traced light: from RTX 20, RX 6000 or Radeon 680M on. On Linux games also run without a card, in a plain look that the processor draws |
 
 ## Build it yourself
 
@@ -71,6 +71,9 @@ Everything outside of `engine` and `docs` is Aero Dream, the older project that 
 ## Known limits
 
 - It hasn't been tried on real cards without mesh shaders (GTX 10, RX 5000). That way of drawing was tried on newer ones only.
+- The plain look for computers without a graphics card leaves out terrain, water, plants of a terrain, cloth and ropes. `reality`
+  has no ground there. It needs a Vulkan driver to show its picture. Linux has one (Mesa), Windows has none of its own.
+- `aero ship GAME FOLDER windows`, which makes the Windows game on Linux, needs the engine built from source.
 - Mac, phones and consoles aren't supported.
 - On a small graphics chip, forests and other rich places are drawn with fewer pixels to stay smooth.
 

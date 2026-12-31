@@ -5,7 +5,9 @@ From an empty folder to a finished game that you can give to somebody. It takes 
 ## 1. What you need
 
 - A 64-bit computer with Windows 10 or 11, or Linux, whose processor knows AVX2 (nearly all since 2015).
-- A graphics card with Vulkan 1.3 and a driver from the last years.
+- A driver for Vulkan 1.3. A graphics card brings one. Without a card, the processor draws games in a plain look. On Linux
+  that takes the package `mesa-vulkan-drivers`, which `install.sh` offers. Windows has no such driver of its own, so there a
+  card, or the graphics part of the processor, is needed.
 - For games with code of their own: Rust. The setup for Windows and `install.sh` for Linux fetch it if you have none that works.
   If you only unpacked the archive, get it from https://rustup.rs. On Windows choose *Customize installation* there and write
   `x86_64-pc-windows-gnu` as the host: that one needs nothing else.
@@ -19,6 +21,9 @@ path to `bin/aero` instead.
 aero new my-game
 aero play my-game
 ```
+
+The first line of `start.aero`, `add prefs graphics lasting`, lets each computer choose how rich the picture is. Without it every
+computer gets the full look, which takes seconds for a picture where there is no graphics card.
 
 The first start compiles the engine's script library, once, for about half a minute. Then a window opens: a floor, a wall, a
 crate that falls, and a gold ball. Click into it, walk with W A S D, look with the mouse, jump with space. Walk into the ball, and the text in
