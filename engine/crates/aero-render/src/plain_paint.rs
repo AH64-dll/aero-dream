@@ -86,6 +86,9 @@ impl Renderer {
         // One is written while the last one is looked at.
         let last = std::mem::take(&mut targets.painted.glow);
         let memory = &mut targets.painted;
+        let less = self.steps_down(scene);
+        memory.shades.is_coarse = less > 0;
+        plain.air.is_fewer = less > 1;
         plain.triangles[1] = plain.timed("shadows", |p| memory.shades.draw(&p.pool, &mut p.work, g.things, g.restless, eye, sun, g.has_new, self.waits));
         plain.timed("sky", |p| p.painter.sky.step(&p.pool, g.sky, sun, g.now, self.waits));
         let view = View { matrix: g.matrix, size };

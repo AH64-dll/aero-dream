@@ -198,6 +198,8 @@ impl Darks {
 pub(crate) struct PaintShades {
     still: One,
     moving: One,
+    /// For a computer that is too slow for the fine one.
+    pub is_coarse: bool,
     darks: Vec<Mutex<Darks>>,
     /// Something still is new since the map was drawn, so many pictures ago.
     owes: bool,
@@ -209,7 +211,7 @@ const REST: u32 = 8;
 
 impl Default for PaintShades {
     fn default() -> Self {
-        PaintShades { still: One::new(STILL_SIDE), moving: One::new(MOVING_SIDE), darks: Vec::new(), owes: false, since: 0 }
+        PaintShades { still: One::new(STILL_SIDE), moving: One::new(MOVING_SIDE), is_coarse: false, darks: Vec::new(), owes: false, since: 0 }
     }
 }
 
@@ -239,7 +241,11 @@ impl PaintShades {
             let items = work.dark_items(things, &planes(&square)[..4], FINE[0], &stays);
             count += self.still.draw(pool, &self.darks, things, items, square, sun.way);
         }
-        let square = Square::new(ahead_of(eye, MOVING_WIDE, 0.3), sun.way, MOVING_WIDE, MOVING_SIDE);
+        let side = if self.is_coarse { MOVING_SIDE * 3 / 4 } else { MOVING_SIDE };
+        if self.moving.side != side as usize {
+            self.moving = One::new(side);
+        }
+        let square = Square::new(ahead_of(eye, MOVING_WIDE, 0.3), sun.way, MOVING_WIDE, side);
         let items = work.dark_items(things, &planes(&square)[..4], FINE[1], &|i| !stays(i));
         count + self.moving.draw(pool, &self.darks, things, items, square, sun.way)
     }

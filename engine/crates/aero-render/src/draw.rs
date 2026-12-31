@@ -119,6 +119,9 @@ pub struct Renderer {
     pub waits: bool,
     /// Only half of the rays that look for light.
     pub spares: bool,
+    /// Steps down from what this computer should manage, because it doesn't: a lower level on a graphics card, simpler shapes,
+    /// shadows and smoke where the processor paints. Only where the player left the choice to the game.
+    pub less: u32,
     /// One of the things that make up a picture, shown alone: its number among `PART_` in frame.glsl, or 0 for all.
     /// Pictures of windows and films have all of them.
     pub part: u32,
@@ -392,7 +395,7 @@ impl Renderer {
             c.write_image(&dice, 0, 0, &thrown)
         })?;
         let (letters, effects) = (Letters::new(gpu)?, Effects::new(gpu)?);
-        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, dice, effects, airs: Default::default(), waters: Default::default(), weather: Default::default(), grounds: Default::default(), plants: Plants::default(), soft: Default::default(), plant_atlases: None, impostor_atlas: None, foliage_pixels: None, painting: Default::default(), baking: Default::default(), has_effects: false, library: Default::default(), waits: true, spares: false, part: 0, tells_owners: false, is_fresh: false, chosen: None, asked: None, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, stocking: 0.0, bends: Default::default(), plain: None, paints: false, pictures: Default::default(), pages: Default::default(), surfaces: Default::default(), surfaces_on_card: Default::default(), figures: Default::default(), poses: Default::default(), book, lists: None, skies, shadows, sun_squares: Default::default(), clusters: 0, drawn: Vec::new(), frame: 0, has_mesh_shader })
+        Ok(Renderer { rays: Rays::default(), cells: Cells::default(), marks: Default::default(), flats: Flats::default(), flat_list: 0, tags: Vec::new(), overlay: None, letters, white, dice, effects, airs: Default::default(), waters: Default::default(), weather: Default::default(), grounds: Default::default(), plants: Plants::default(), soft: Default::default(), plant_atlases: None, impostor_atlas: None, foliage_pixels: None, painting: Default::default(), baking: Default::default(), has_effects: false, library: Default::default(), waits: true, spares: false, less: 0, part: 0, tells_owners: false, is_fresh: false, chosen: None, asked: None, maps: Default::default(), textures: Default::default(), troubles: Vec::new(), stocks: BTreeMap::new(), stock_changes: 0, stocking: 0.0, bends: Default::default(), plain: None, paints: false, pictures: Default::default(), pages: Default::default(), surfaces: Default::default(), surfaces_on_card: Default::default(), figures: Default::default(), poses: Default::default(), book, lists: None, skies, shadows, sun_squares: Default::default(), clusters: 0, drawn: Vec::new(), frame: 0, has_mesh_shader })
     }
 
     /// What is left of broken trees.
@@ -792,7 +795,7 @@ impl Renderer {
 
     /// Whether the next picture of this scene will be drawn in the plain way, which needs no other pictures before it.
     pub(crate) fn is_quick(&self, gpu: &Gpu, scene: &Scene) -> bool {
-        Chosen::of(scene.graphics, gpu).is_plain && self.part <= crate::told::BRIGHT && self.asked.is_none()
+        Chosen::of(scene.graphics, gpu, self.less).is_plain && self.part <= crate::told::BRIGHT && self.asked.is_none()
     }
 
     pub(crate) fn is_plain(&self) -> bool {
@@ -812,7 +815,7 @@ impl Renderer {
     /// Follows the player's settings.
     fn choose(&mut self, c: &mut Commands, targets: &mut Targets, kept: &mut Kept, scene: &Scene) -> Result<()> {
         // Who asks for one of the things that make up a picture gets it from a way that has them.
-        let chosen = Chosen { is_plain: self.is_quick(c.gpu, scene), ..Chosen::of(scene.graphics, c.gpu) };
+        let chosen = Chosen { is_plain: self.is_quick(c.gpu, scene), ..Chosen::of(scene.graphics, c.gpu, self.less) };
         if self.chosen != Some(chosen) {
             if self.is_plain() != chosen.is_plain {
                 // Each has the models as it needs them.

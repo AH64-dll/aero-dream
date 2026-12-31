@@ -258,7 +258,7 @@ impl Renderer {
         // What there is to draw.
         plain.timed("follow", |_| kept.follow(self, scene, part, targets.frames == 0));
         let planes = Frustum::new(&matrix).planes.map(|p| p.normal.extend(-p.offset));
-        let sight = Sight { eye: eye.place.position, detail: eye.detail(size), is_flat, near: eye.camera.near, planes, texel: None };
+        let sight = Sight { eye: eye.place.position, detail: eye.detail(size) * if self.steps_down(scene) > 0 { 0.5 } else { 1.0 }, is_flat, near: eye.camera.near, planes, texel: None };
         plain.timed("lively", |p| self.add_lively(c, kept, scene, part, &sight, Vec3::ZERO, Some(&p.pool)))?;
         self.drawn.clone_from(&kept.owners);
         let sheets = if self.paints {
@@ -287,7 +287,7 @@ impl Renderer {
         let lights = scene.lights(part);
         // A thing notes its lamps' numbers in one byte each.
         if lights.len() > 255 {
-            self.troubles.push(format!("{} lamps shine at once, and this way of drawing knows 255: the last {} are dark", lights.len(), lights.len() - 255));
+            self.troubles.push(format!("NOTE {} lamps shine at once, and this way of drawing knows 255: the last {} are dark", lights.len(), lights.len() - 255));
         }
         let look = &scene.look;
 
