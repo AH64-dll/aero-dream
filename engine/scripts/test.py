@@ -58,6 +58,11 @@ def main():
             failed += 1
             print(f"FAILED  {name:18} {count:4} passed, exit {code}")
             at = said.find("failures:")
+            if at < 0:
+                # It ended in the middle. One after the other shows in which test.
+                exe = next(p for p in programs if p[0] == name)
+                again = subprocess.run([exe[1], "--test-threads=1", "--nocapture"], cwd=exe[2], capture_output=True, timeout=LIMIT)
+                said = f"alone, exit {again.returncode}: " + (again.stdout + again.stderr).decode("utf8", "replace")
             print("    " + "\n    ".join((said[at:] if at >= 0 else said[-2000:]).splitlines()[:60]))
     print(f"{passed} tests passed in {len(programs)} programs, {failed} programs failed")
     sys.exit(1 if failed else 0)

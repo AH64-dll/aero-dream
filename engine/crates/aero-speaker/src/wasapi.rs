@@ -151,6 +151,9 @@ impl WasapiPcm {
         unsafe { method::<Period>(client.0, 9)(client.0, &mut period, null_mut()) };
         let frames = |hundred_ns: i64| (hundred_ns.max(0) as u64 * rate as u64 / 10_000_000) as u32;
         let level = (frames(period) * 3 / 2).max(frames(hundred_ns)).clamp(1, room.max(1));
+        // Before `out`, which ends this thread's use of COM if one of the last steps fails. Given back after that, they would
+        // call into a library that may be gone.
+        drop((device, all));
         let mut out = Self { render, client, event, _com: com, room, level, is_dry: false };
         // The first moments are silent, so that the mixer has time for its first block.
         let quiet = vec![0.0f32; level as usize * 2];
