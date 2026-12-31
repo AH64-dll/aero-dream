@@ -180,6 +180,8 @@ fn sphere_of(shape: &Shape, instance: &Instance) -> (Vec3, f32) {
     (Vec3::new(instance.rows[0].dot(p), instance.rows[1].dot(p), instance.rows[2].dot(p)), s.w * instance.size)
 }
 
+/// From this much glow on, a thing throws no shadow.
+const SHINES: f32 = 4.0;
 /// Pixels that a triangle may be off before anybody looks for a finer one.
 const WRONG: f32 = 0.7;
 /// What is smaller than this many pixels isn't drawn.
@@ -411,7 +413,8 @@ impl Work {
         for (number, instance) in things.instances.iter().enumerate().filter(|i| wanted(i.1)) {
             let shape = &things.leans[instance.mesh as usize];
             let m = &things.materials[instance.material as usize];
-            if shape.lean.versions.is_empty() || m.clear > 0.3 || m.color.w < 0.5 {
+            // What shines this much is a light and not a thing in one: shots, flashes, sparks.
+            if shape.lean.versions.is_empty() || m.clear > 0.3 || m.color.w < 0.5 || m.glow >= SHINES {
                 continue;
             }
             let (middle, radius) = sphere_of(shape, instance);

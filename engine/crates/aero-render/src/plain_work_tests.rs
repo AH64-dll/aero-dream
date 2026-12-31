@@ -96,3 +96,14 @@ fn shadows_leave_out_glass_and_what_is_smaller_than_a_texel() {
     assert_eq!(listed(0.05), [1, 2, 3], "half solid things throw one too");
     assert!(listed(4.0).is_empty());
 }
+
+#[test]
+fn what_shines_throws_no_shadow() {
+    let (leans, mut materials) = ([Shape::still(&square())], stuff());
+    let all = [at(Vec3::ZERO, 0)];
+    for (glow, count) in [(0.0, 1), (5.0, 0)] {
+        materials[0].glow = glow;
+        let things = Things { instances: &all, leans: &leans, materials: &materials, lights: &[], sheets: &[] };
+        assert_eq!(Work::default().dark_items(&things, &[], 0.05, &|_| true).len(), count);
+    }
+}
