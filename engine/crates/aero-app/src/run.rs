@@ -91,6 +91,7 @@ impl Running {
         prepare: &dyn Fn(&mut Game) -> Result<()>,
         after: Option<After>,
     ) -> Result<Running> {
+        let began = Instant::now();
         let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
         let crashes = kept.clone();
         let mut game = Game::new(kept, Pool::new((cores / 2).clamp(1, 8)))?;
@@ -154,7 +155,12 @@ impl Running {
         }
         let folder = setup.state.clone();
         let server = setup.live.then(|| Server::open(&folder.join("live").to_string_lossy())).transpose()?;
+        let (world, drawing) = (began.elapsed(), Instant::now());
         let show = Show::open(setup, library)?;
+        if setup.live {
+            // For `open`, which tells where its time went.
+            let _ = std::fs::write(folder.join("opened"), format!("the world {} ms, drawing {} ms", world.as_millis(), drawing.elapsed().as_millis()));
+        }
         crash::add(&crashes, &format!("graphics: {}, {}x{}", show.gpu.name, setup.size[0], setup.size[1]));
         game.is_watched = show.window.is_some() || setup.benchmark.is_some();
         let benchmark=setup.benchmark.map(crate::benchmark::Benchmark::new);
