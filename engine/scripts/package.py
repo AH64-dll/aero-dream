@@ -194,8 +194,11 @@ def main():
     put(ENGINE.parent / ".claude/skills/aero-game/SKILL.md", root / "docs/FOR-AGENTS.md")
     for path in sorted((ENGINE.parent / ".claude/skills/aero-game/more").glob("*.md")):
         put(path, root / "docs/more" / path.name)
-    for name in ("aero-live", "aero-likeness", "aero-team"):
+    for name in ("aero-live", "aero-likeness", "aero-team", "aero-production"):
         put(ENGINE.parent / f".claude/skills/{name}/SKILL.md", root / f"docs/{name}.md")
+    # This one has programs and pages of its own.
+    for path in kept("../.claude/skills/aero-blender"):
+        put(ENGINE / path, root / "docs/aero-blender" / str(path.as_posix()).split("aero-blender/", 1)[1])
     put(ENGINE.parent / "README.md", root / "README.md")
     for path in kept("licenses"):
         put(ENGINE / path, root / "licenses" / path.name)

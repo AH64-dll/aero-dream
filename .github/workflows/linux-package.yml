@@ -1,11 +1,12 @@
-# Makes the Linux download. It only runs when somebody starts it: gh workflow run linux-package.yml -f tag=v0.1.0
-# The Windows one is made with `python scripts/package.py` on Windows.
-name: Linux package
+# Makes both downloads from one commit, installs each as a person would, and opens a game with it. It only runs when somebody
+# starts it: gh workflow run linux-package.yml --ref BRANCH -f tag=v0.2.0
+# The release may still be a draft. The file has its name from when it made the Linux download alone.
+name: Packages
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release that gets the files. Empty only builds them.
+        description: Release that gets the files, also a draft. Empty only builds them.
         default: ""
 permissions:
   contents: write
@@ -65,12 +66,17 @@ jobs:
         run: |
           bash install.sh "$PWD/AeroEngine-linux.tar.gz" --yes
           export PATH="$HOME/.local/bin:$PATH"
-          cd "$RUNNER_TEMP" && aero new first && aero do first -- "open; add lamp place position=0,3,0 light power=100; step 1s; look; close"
+          cd "$RUNNER_TEMP" && aero new first && aero do first -- "open; add lamp place position=0,3,0 light power=100; step 1s; look; shot 640; close"
           aero environment first --init
+          aero ship first && "$GITHUB_WORKSPACE/engine/scripts/check-shipped.sh" first-finished/first
           bash "$GITHUB_WORKSPACE/engine/target/package/install.sh" --remove
       - uses: actions/upload-artifact@v4
+        with: { name: picture-linux, path: "${{ runner.temp }}/first/.aero/shot-*.png", include-hidden-files: true, retention-days: 3 }
+      - uses: actions/upload-artifact@v4
+        if: inputs.tag == ''
         with:
           name: linux
+          retention-days: 3
           path: |
             engine/target/package/AeroEngine-linux.tar.gz
             engine/target/package/install.sh
@@ -81,3 +87,81 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: cd engine/target/package && gh release upload "$TAG" AeroEngine-linux.tar.gz install.sh SHA256SUMS-linux.txt --clobber
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    defaults:
+      run: { shell: bash, working-directory: engine }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - name: The compiler that the setup gives people, too
+        run: |
+          rustup set default-host x86_64-pc-windows-gnu
+          rustc -vV && cd editor && rustc -vV
+      # The same files that tools/aero-setup fetches.
+      - name: Python's packages
+        run: |
+          printf '%s\n' \
+            "numpy==2.6.0 --hash=sha256:7fb5108428ca11eee17d8323ffaa75a9e3b27dcf5a24d59195eaecbbc7a7a6a3" \
+            "opencv-python-headless==5.1.0.95 --hash=sha256:2fd11ce2e88feb28869ad5762a31546ce0062e7c55c130c425ccd3918a19e4fa" >"$RUNNER_TEMP/packages.txt"
+          python -m pip install --quiet --only-binary :all: --no-deps --require-hashes -r "$RUNNER_TEMP/packages.txt"
+      # There is no graphics card here. Mesa's driver draws on the processor, and stands where a card's driver would.
+      - name: A driver for Vulkan
+        run: |
+          /c/msys64/usr/bin/pacman -Sy --noconfirm --needed mingw-w64-x86_64-mesa mingw-w64-x86_64-vulkan-loader >/dev/null
+          cp /c/msys64/mingw64/bin/libvulkan-1.dll /c/Windows/System32/vulkan-1.dll
+          json=$(ls /c/msys64/mingw64/share/vulkan/icd.d/lvp_icd*.json) && cat "$json"
+          MSYS2_ARG_CONV_EXCL='*' reg add 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' /v "$(cygpath -w "$json")" /t REG_DWORD /d 0 /f
+      - name: Compile
+        run: python scripts/package.py --only-build
+      - name: Package
+        run: |
+          python scripts/package.py --no-build
+          cd target/package && cp AeroEngine-*-windows.zip AeroEngine-windows.zip
+          ls AeroEngine-*-windows/bin
+          sha256sum AeroEngine-setup.exe AeroEngine-windows.zip | tee SHA256SUMS-windows.txt
+      # With --own it fetches all that a new computer lacks, though this one has some of it.
+      - name: Install it as a person would
+        run: |
+          target/package/AeroEngine-setup.exe --quiet --own
+          ls "$LOCALAPPDATA/Programs/Aero Engine" "$LOCALAPPDATA/Programs/Aero Engine/deps"
+      - name: Make a game, in a new terminal
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'User') + ';C:\Windows\System32;C:\Windows'
+          (Get-Command aero).Source
+          aero new first
+          aero do first -- "open; add lamp place position=0,3,0 light power=100; step 1s; look; shot 640; close"
+          aero environment first --init
+          aero ship first
+      - name: The finished game starts
+        run: scripts/check-shipped.sh "$(cygpath -u "$RUNNER_TEMP")/first-finished/first.exe"
+      - name: Take it away again
+        run: |
+          home="$LOCALAPPDATA/Programs/Aero Engine"
+          "$home/uninstall.exe" --quiet
+          for i in $(seq 60); do [ -e "$home" ] || break; sleep 1; done
+          [ ! -e "$home" ] || { echo "FAILED: still there"; ls "$home"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: picture-windows, path: "${{ runner.temp }}/first/.aero/shot-*.png", include-hidden-files: true, retention-days: 3 }
+      - uses: actions/upload-artifact@v4
+        if: inputs.tag == ''
+        with:
+          name: windows
+          retention-days: 3
+          path: |
+            engine/target/package/AeroEngine-setup.exe
+            engine/target/package/AeroEngine-windows.zip
+            engine/target/package/SHA256SUMS-windows.txt
+      - name: Put it into the release
+        if: inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: cd target/package && gh release upload "$TAG" AeroEngine-setup.exe AeroEngine-windows.zip SHA256SUMS-windows.txt --clobber
