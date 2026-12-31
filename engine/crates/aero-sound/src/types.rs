@@ -25,6 +25,8 @@ pub(crate) struct SoundEntry {
     pub(crate) id: SoundId,
     pub(crate) sample_rate: f32,
     pub(crate) duration_sec: f64,
+    /// When something last asked for it.
+    pub(crate) used: u32,
 }
 
 pub(crate) struct TrackedVoice {

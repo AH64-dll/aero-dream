@@ -19,6 +19,12 @@ fn fail(e: std::io::Error) -> String {
     e.to_string()
 }
 
+/// Long enough for whoever builds a large game's code for the first time.
+const PATIENCE: Duration = Duration::from_secs(90);
+/// How `Session::start` says that it isn't alone.
+pub const RUNS: &str = "the game is running";
+
+/// One at a time opens a game or looks at a copy of it. Others wait.
 pub fn launch_lock(game: &Path) -> Result<File, String> {
     let state = game.join(".aero");
     fs::create_dir_all(&state).map_err(fail)?;
@@ -28,8 +34,18 @@ pub fn launch_lock(game: &Path) -> Result<File, String> {
         .truncate(false)
         .open(state.join("launch.lock"))
         .map_err(fail)?;
-    f.try_lock()
-        .map_err(|_| "another preview or launch is busy. Retry when it finishes".to_string())?;
+    let started = Instant::now();
+    let mut is_told = false;
+    while f.try_lock().is_err() {
+        if started.elapsed() > PATIENCE {
+            return Err(format!("another open or preview of this game has been busy for {} s. If nobody works on it: aero close GAME", PATIENCE.as_secs()));
+        }
+        if !is_told && started.elapsed() > Duration::from_secs(1) {
+            is_told = true;
+            eprintln!("somebody else is opening this game or looking at it. Waiting for up to {} s", PATIENCE.as_secs());
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
     Ok(f)
 }
 
@@ -53,10 +69,7 @@ impl Session {
         let lock = launch_lock(game)?;
         let root = game.join(".aero");
         if !isolated && aero_live::connect(&root.join("live").to_string_lossy()).is_ok() {
-            return Err(
-                "the game is running. Use shot to keep its state, or review for an isolated view"
-                    .into(),
-            );
+            return Err(format!("{RUNS}. Use shot to keep its state, or review for an isolated view"));
         }
         let id = format!(
             "{}-{}",
@@ -102,8 +115,9 @@ impl Session {
             cmd.args(["--gpu", &gpu]);
         }
         if code::exists(game) {
-            cmd.arg("--module")
-                .arg(format!("game={}", code::build(game)?.display()));
+            // What a benchmark measures is what players get.
+            let module = if bench.is_some() { code::build_to_ship(game, false)? } else { code::build(game)? };
+            cmd.arg("--module").arg(format!("game={}", module.display()));
         }
         let log = state.join("output");
         let output = File::create(&log).map_err(fail)?;

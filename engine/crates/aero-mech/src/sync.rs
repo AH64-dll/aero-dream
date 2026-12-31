@@ -418,6 +418,7 @@ impl Mechanics {
             let sid = self.get_or_build_shape(
                 world, cmd.shape_kind, cmd.model_text, is_dyn, cmd.half, cmd.ws,
             );
+            self.check_body(world, cmd.entity, cmd.shape_kind, aero_world::Text(cmd.model_text), sid);
             let mut desc = match cmd.kind {
                 0 => BodyDesc::static_body(sid, cmd.wp),
                 1 => BodyDesc::kinematic(sid, cmd.wp),

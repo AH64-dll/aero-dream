@@ -102,6 +102,9 @@ pub(crate) struct Lights<'a> {
     pub up: [f32; 3],
     pub side: [f32; 3],
     pub down: [f32; 3],
+    /// What the side that looks along x gets more than the middle of all sides, and along z.
+    pub along_x: [f32; 3],
+    pub along_z: [f32; 3],
     pub fog: f32,
     pub fog_thins: f32,
     pub fog_own: [f32; 3],
@@ -135,7 +138,7 @@ pub(crate) struct Lamp {
 
 impl Lamp {
     #[inline(always)]
-    pub fn add<W: Wide>(&self, s: &mut Surface<W>) {
+    pub fn add<W: Wide>(&self, s: &mut Surface<W>, eye: &[f32; 3], is_drawn: bool) {
         let (one, none) = (W::all(1.0), W::all(0.0));
         let to = each_of!(i => W::all(self.at[i]) - s.at[i]);
         let square = W::dot(to, to) + W::all(1e-6);
@@ -154,7 +157,34 @@ impl Lamp {
             much = much * k * k * (W::all(3.0) - k - k);
         }
         s.lamp = each_of!(i => much.times_plus(W::all(self.color[i]), s.lamp[i]));
+        let gloss = s.smooth * s.smooth;
+        if is_drawn || !W::any(gloss.above(W::all(DULL))) {
+            return;
+        }
+        let v = each_of!(i => W::all(eye[i]) - s.at[i]);
+        let near = one / (W::dot(v, v) + W::all(1e-6)).root();
+        let h = each_of!(i => v[i].times_plus(near, to[i] * over));
+        let cos = W::dot(s.normal, h) / (W::dot(h, h) + W::all(1e-6)).root();
+        // Its colour is the lamp's, not the surface's, which the light is multiplied by later.
+        let spot = much * spot(cos, s.smooth, gloss);
+        s.lamp = each_of!(i => (spot * W::all(self.color[i]) / s.tone[i].more(W::all(0.02))) + s.lamp[i]);
     }
+}
+
+/// Below this square of smoothness nothing has a spot that anybody would see.
+const DULL: f32 = 0.02;
+
+/// How much brighter than a white matt surface something is where it mirrors a light: 4% of it, in a spot that is as bright
+/// as it is small, for any roughness. `cos` is between the normal and the middle of the ways to eye and light. Matches
+/// `mirrored` in plain_frag.glsl.
+#[inline(always)]
+fn spot<W: Wide>(cos: W, smooth: W, gloss: W) -> W {
+    let rough = W::all(1.0) - smooth;
+    let rough = rough * rough;
+    let tight = W::all(2.0) / (rough * rough).more(W::all(0.002));
+    let part = (cos.more(W::all(1e-6)).log2() * (tight - W::all(2.0))).exp2();
+    let fades_in = ((gloss - W::all(DULL)) * W::all(20.0)).more(W::all(0.0)).less(W::all(1.0));
+    part * tight * W::all(0.04 / 8.0) * fades_in
 }
 
 /// Numbers that `Lights` leads to.
@@ -225,7 +255,8 @@ impl Lights<'_> {
         let straight = faces * open;
         let mut light = each_of!(i => {
             let end = W::pick(is_high, W::all(self.up[i]), W::all(self.down[i]));
-            straight.times_plus(W::all(self.sun_color[i]), W::all(self.side[i]).mix(end, up).times_plus(hidden, s.lamp[i]))
+            let around = n[0].times_plus(W::all(self.along_x[i]), n[2].times_plus(W::all(self.along_z[i]), W::all(self.side[i]).mix(end, up)));
+            straight.times_plus(W::all(self.sun_color[i]), around.times_plus(hidden, s.lamp[i]))
         });
         if self.bands > 0.0 {
             // As the eye counts: each step is so many times as bright as the next.
@@ -240,12 +271,16 @@ impl Lights<'_> {
         let rim = rim * rim;
         let rim = rim * rim * gloss.times_plus(W::all(0.35), W::all(0.05));
         let mut c = each_of!(i => (light[i] + s.shine).times_plus(s.tone[i], rim * W::all(self.up[i])));
-        if W::any(gloss.above(W::all(0.02))) {
+        if W::any(gloss.above(W::all(DULL))) {
             let h = each_of!(i => v[i] + sun[i]);
             let cos = (W::dot(n, h) / (W::dot(h, h) + tiny).root()).more(W::all(1e-6));
-            let p = (cos.log2() * s.smooth.times_plus(W::all(7.0), W::all(3.0)).exp2()).exp2();
-            let p = if self.bands > 0.0 { p.step(0.35, 0.5) } else { p };
-            let spot = p * open * gloss * gloss.times_plus(W::all(0.5), W::all(0.03));
+            // On a drawn picture it is a plain white shape, else it ends softly where the surface turns from the sun.
+            let spot = if self.bands > 0.0 {
+                let p = (cos.log2() * s.smooth.times_plus(W::all(7.0), W::all(3.0)).exp2()).exp2();
+                p.step(0.35, 0.5) * open * gloss * gloss.times_plus(W::all(0.5), W::all(0.03))
+            } else {
+                spot(cos, s.smooth, gloss) * open * (faces * W::all(3.0)).less(one)
+            };
             c = each_of!(i => spot.times_plus(W::all(self.sun_color[i]), c[i]));
         }
         (c, far, each_of!(i => -v[i]))
@@ -295,10 +330,27 @@ mod tests {
     }
 
     #[test]
+    fn a_spot_is_as_bright_as_it_is_small() {
+        // All that a small light sends back, over the half of all directions, for rough things and smooth ones.
+        let sent = |smooth: f32| -> f32 {
+            let count = 4000;
+            (0..count).map(|i| {
+                let cos = (i as f32 + 0.5) / count as f32;
+                let p = spot(Plain8::all(cos), Plain8::all(smooth), Plain8::all(smooth * smooth)).array()[0];
+                p * cos / count as f32
+            }).sum()
+        };
+        let (rough, middle, fine) = (sent(0.4), sent(0.6), sent(0.75));
+        assert!((middle / rough - 1.0).abs() < 0.05 && (fine / middle - 1.0).abs() < 0.05, "{rough} {middle} {fine}");
+        // Seen from the surface, light that comes from a small part around the normal comes from one four times as large.
+        assert!((middle * 8.0 - 0.04).abs() < 0.002, "{middle}");
+    }
+
+    #[test]
     fn far_things_fade_into_fog_and_more_so_low_down() {
         let none = Map { depth: &[], side: 0, stride: 0, rows: [[0.0; 4]; 3], ends: &[], lean: [0.0; 2], texel: 0.0, deep: 0.0 };
         let lights = Lights {
-            eye: [0.0, 2.0, 0.0], bands: 0.0, sun: [0.0, 1.0, 0.0], open: 1.0, sun_color: [1.0; 3], shade_off: 0.0, up: [1.0; 3], side: [1.0; 3], down: [1.0; 3],
+            eye: [0.0, 2.0, 0.0], bands: 0.0, sun: [0.0, 1.0, 0.0], open: 1.0, sun_color: [1.0; 3], shade_off: 0.0, up: [1.0; 3], side: [1.0; 3], down: [1.0; 3], along_x: [0.0; 3], along_z: [0.0; 3],
             fog: 0.01, fog_thins: 0.05, fog_own: [0.5; 3], fog_sun: [0.0; 3], still: none, moving: none,
         };
         let seen = |far: f32, height: f32| lights.in_fog([Plain8::all(0.0); 3], Plain8::all(height), [Plain8::all(0.0); 3], Plain8::all(far))[0].array()[3];

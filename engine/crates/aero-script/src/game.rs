@@ -111,9 +111,12 @@ macro_rules! each {
 }
 
 each!(each Each);
+each!(each1 Each1);
 each!(each2 Each2 B 0);
 each!(each3 Each3 B 0 C 1);
 each!(each4 Each4 B 0 C 1 D 2);
+each!(each5 Each5 B 0 C 1 D 2 E 3);
+each!(each6 Each6 B 0 C 1 D 2 E 3 F 4);
 
 /// A new entity, to give components to.
 pub struct Spawned<'a> {

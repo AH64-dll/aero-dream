@@ -28,4 +28,4 @@ slider bind=graphics.graphics.scale min=0.4 max=1
 column if=graphics.graphics.level==4
   toggle "Motion blur" bind=graphics.graphics.blur
 ```
-Levels: 0 by the card, 1 light, 2 middle, 3 all, 4 by its own fields (`rays shadows corners blur`). `grass` and `scale` count with each level. In a window the picture's inner size goes down by itself to hold `rate` or `look.rate` (60). Copy the whole screen from `engine/games/reality/ui.ui`. Try a game on level 1 before you add much: `perf` tells the time.
+Levels: 0 by the card, 1 light, 2 middle, 3 all, 4 by its own fields (`rays shadows corners blur`), 5 painted by the processor, for computers without a graphics card, which 0 chooses there by itself. Look at every game on 5 too: `set graphics.graphics.level=5; shot 640`. Not on 5: terrain, plants, water, cloth, ropes. `grass` and `scale` count with each level. In a window the picture's inner size goes down by itself to hold `rate` or `look.rate` (60). Copy the whole screen from `engine/games/reality/ui.ui`. Try a game on level 1 before you add much: `perf` tells the time.

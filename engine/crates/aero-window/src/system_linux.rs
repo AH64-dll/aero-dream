@@ -43,9 +43,14 @@ pub fn take_shared(file: c_int, size: usize) -> Option<Vec<u8>> {
     }
 }
 
-/// Whoever starts it from a menu finds the same words in the report.
+/// In a box of its own, for whoever starts a game from a menu. Without a desktop only the terminal and the report tell it.
 pub fn say(title: &str, text: &str) {
-    eprintln!("{title}: {text}");
+    const WARNING: u32 = 0x20;
+    let Ok(at) = Library::open(crate::sdl::LIBRARY).and_then(|sdl| sdl.find("SDL_ShowSimpleMessageBox")) else { return };
+    let (Ok(title), Ok(text)) = (c_text(&title.replace('\0', " ")), c_text(&text.replace('\0', " "))) else { return };
+    // Sound because SDL's header gives this name that type.
+    let show = unsafe { std::mem::transmute::<*mut c_void, extern "C" fn(u32, *const c_char, *const c_char, *mut c_void) -> c_int>(at) };
+    show(WARNING, title.as_ptr(), text.as_ptr(), std::ptr::null_mut());
 }
 
 /// Never unloaded: a driver may use the same one.

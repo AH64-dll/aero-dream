@@ -1,0 +1,88 @@
+# Builds and tests the engine for each pull request, and starts finished games on Linux and Windows.
+name: check
+on:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+    working-directory: engine
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: What it needs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mesa-vulkan-drivers libvulkan-dev glslang-tools spirv-tools libasound2-dev gcc-mingw-w64-x86-64
+          rustup target add x86_64-pc-windows-gnu
+      - name: Build, tests, shaders
+        run: scripts/check-all.sh quick || { for f in /tmp/aero-check.*/{build,rustc,shaders}; do echo "== $f"; tail -60 "$f"; done; exit 1; }
+      - name: A small game, painted by the processor
+        run: |
+          cp -r games/plainstreet /tmp/street
+          target/release/aero do /tmp/street -- "open"
+          target/release/aero do /tmp/street -- "step 60t; shot 640; perf"
+          target/release/aero do /tmp/street -- "close"
+      - name: Finished games for Linux and Windows
+        run: |
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc cargo build --offline --release --target x86_64-pc-windows-gnu -p aero-run
+          cp -r games/chase /tmp/chase
+          target/release/aero ship /tmp/chase /tmp/finished/chase
+          target/release/aero ship /tmp/chase /tmp/finished/chase windows
+          scripts/check-shipped.sh /tmp/finished/chase/chase
+          VK_DRIVER_FILES=/none VK_ICD_FILENAMES=/none scripts/check-shipped.sh /tmp/finished/chase/chase bare
+          tar -C /tmp/finished -czf /tmp/finished.tar.gz .
+      - uses: actions/upload-artifact@v4
+        with: { name: finished, path: /tmp/finished.tar.gz, retention-days: 3 }
+
+  older-linux:
+    needs: linux
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { name: finished, path: /tmp/got }
+      - name: Starts without a driver, and with one
+        run: |
+          mkdir /tmp/finished && tar -C /tmp/finished -xzf /tmp/got/finished.tar.gz
+          VK_DRIVER_FILES=/none VK_ICD_FILENAMES=/none scripts/check-shipped.sh /tmp/finished/chase/chase bare
+          sudo apt-get update -qq && sudo apt-get install -y -qq mesa-vulkan-drivers
+          scripts/check-shipped.sh /tmp/finished/chase/chase
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Build
+        run: cargo build --offline --release --workspace
+      - name: Says what it needs without a driver
+        run: scripts/check-shipped.sh "target/release/aero-run.exe games/plainstreet --shaders shaders" bare
+      - name: Tests
+        run: python scripts/test.py
+
+  windows-from-linux:
+    needs: linux
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { name: finished, path: got }
+      - name: The finished game says what it needs
+        run: |
+          mkdir finished && tar -C finished -xzf ../got/finished.tar.gz
+          scripts/check-shipped.sh finished/chase-windows/chase.exe bare

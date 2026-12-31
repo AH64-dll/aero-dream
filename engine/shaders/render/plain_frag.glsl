@@ -15,6 +15,12 @@ float shadow(uint map, vec3 at) {
     return textureLod(sampler2DShadow(textures[map], samplers_shadow[SHADOW]), at, 0.0);
 }
 
+// Matches `spot` in paint_light.rs.
+float mirrored(float cos_, float smooth_, float gloss) {
+    float rough = (1.0 - smooth_) * (1.0 - smooth_), tight = 2.0 / max(rough * rough, 0.002);
+    return pow(max(cos_, 1e-6), tight - 2.0) * tight * (0.04 / 8.0) * clamp((gloss - 0.02) * 20.0, 0.0, 1.0);
+}
+
 void main() {
     Lit l = push.lit;
     vec4 tone = color;
@@ -46,7 +52,7 @@ void main() {
         open = max(b.x, b.y) < 0.498 ? shadow(l.still, in_still) : 1.0;
         if (max(a.x, a.y) < 0.498) open = min(open, shadow(l.shade, in_shade));
     }
-    vec3 around = mix(l.side, n.y > 0.0 ? l.up : l.down, abs(n.y)) * mix(0.72, 1.0, open);
+    vec3 around = (mix(l.side, n.y > 0.0 ? l.up : l.down, abs(n.y)) + l.along_x * n.x + l.along_z * n.z) * mix(0.72, 1.0, open);
     vec3 light = l.sun_color * (max(faces, 0.0) * open) + around + lamps;
     if (l.bands > 0.0) {
         // As the eye counts: each step is so many times as bright as the next. Matches drawn.comp.
@@ -58,9 +64,9 @@ void main() {
     // What is smooth mirrors the sun as one spot, and the sky along its rim.
     float gloss = smooth_ * smooth_;
     float spot = max(dot(n, normalize(l.sun + v)), 0.0), rim = 1.0 - max(dot(n, v), 0.0);
-    float tight = exp2(3.0 + 7.0 * smooth_);
-    spot = l.bands > 0.0 ? smoothstep(0.35, 0.5, pow(spot, tight)) : pow(spot, tight);
-    c += l.sun_color * (spot * gloss * open * (0.03 + 0.5 * gloss));
+    if (l.bands > 0.0) spot = smoothstep(0.35, 0.5, pow(spot, exp2(3.0 + 7.0 * smooth_))) * gloss * (0.03 + 0.5 * gloss);
+    else spot = mirrored(spot, smooth_, gloss) * min(faces * 3.0, 1.0);
+    c += l.sun_color * (spot * open);
     rim *= rim;
     c += l.up * (rim * rim * (0.05 + 0.35 * gloss));
 #ifdef CLEAR

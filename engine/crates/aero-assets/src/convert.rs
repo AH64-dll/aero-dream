@@ -89,6 +89,7 @@ pub(crate) fn load_and_convert(
                     model: None,
                     parts: None,
                     missing_textures,
+                    left_out: Vec::new(),
                     triangles,
                     bone_count,
                 });
@@ -275,6 +276,7 @@ pub(crate) fn load_and_convert(
                     model: None,
                     parts: None,
                     missing_textures,
+                    left_out: Vec::new(),
                     triangles,
                     bone_count,
                 });
@@ -314,6 +316,7 @@ pub(crate) fn load_and_convert(
                 model: Some(Arc::new(model)),
                 parts: Some(Arc::new(parts)),
                 missing_textures,
+                left_out: if matches!(kind, AssetKind::Glb | AssetKind::Gltf) { aero_model::left_out(&bytes) } else { Vec::new() },
                 triangles,
                 bone_count,
             });

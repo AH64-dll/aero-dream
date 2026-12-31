@@ -18,17 +18,19 @@ pub(crate) struct Chosen {
 }
 
 impl Chosen {
-    pub fn of(graphics: Option<Graphics>, gpu: &Gpu) -> Chosen {
-        Chosen::on(graphics, gpu.has_ray_query, gpu.is_fast, gpu.is_processor)
+    /// `less` is how many steps down this computer needs, which counts only where the player left the choice to the game.
+    pub fn of(graphics: Option<Graphics>, gpu: &Gpu, less: u32) -> Chosen {
+        Chosen::on(graphics, gpu.has_ray_query, gpu.is_fast, gpu.is_processor, less)
     }
 
-    fn on(graphics: Option<Graphics>, can_trace: bool, is_fast: bool, is_processor: bool) -> Chosen {
+    fn on(graphics: Option<Graphics>, can_trace: bool, is_fast: bool, is_processor: bool, less: u32) -> Chosen {
         let all = Chosen { traces: can_trace, spares: false, shadows: 2, has_corners: true, blurs: true, grass: 1.0, is_plain: false };
         let Some(g) = graphics else { return all };
         let level = match g.level {
             0 if is_processor => 5,
-            0 if is_fast && can_trace => 3,
-            0 if is_fast => 2,
+            // Never down to 5 while somebody plays: all models would have to be made again.
+            0 if is_fast && can_trace => 3u32.saturating_sub(less).max(1),
+            0 if is_fast => 2u32.saturating_sub(less).max(1),
             0 => 1,
             level => level,
         };
@@ -48,6 +50,13 @@ impl Chosen {
     }
 }
 
+impl crate::Renderer {
+    /// How many steps the plain way goes down.
+    pub(crate) fn steps_down(&self, scene: &crate::Scene) -> u32 {
+        if scene.graphics.is_some_and(|g| g.level == 0) { self.less } else { 0 }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -56,12 +65,17 @@ mod tests {
     #[test]
     fn a_processor_draws_plainly_only_where_the_game_lets_players_choose() {
         let level = |level| Some(Graphics { level, ..Graphics::start() });
-        assert!(!Chosen::on(None, true, false, true).is_plain, "pictures of older scenes stay as they are");
-        assert!(Chosen::on(level(0), true, false, true).is_plain);
-        assert!(!Chosen::on(level(1), true, false, true).is_plain, "whoever asks for another gets it");
-        assert!(!Chosen::on(level(0), true, true, false).is_plain && Chosen::on(level(0), true, true, false).traces);
-        assert!(!Chosen::on(level(0), false, false, false).is_plain, "a small graphics chip has the light level");
-        let asked = Chosen::on(level(5), true, true, false);
+        assert!(!Chosen::on(None, true, false, true, 0).is_plain, "pictures of older scenes stay as they are");
+        assert!(Chosen::on(level(0), true, false, true, 0).is_plain);
+        assert!(!Chosen::on(level(1), true, false, true, 0).is_plain, "whoever asks for another gets it");
+        assert!(!Chosen::on(level(0), true, true, false, 0).is_plain && Chosen::on(level(0), true, true, false, 0).traces);
+        assert!(!Chosen::on(level(0), false, false, false, 0).is_plain, "a small graphics chip has the light level");
+        let asked = Chosen::on(level(5), true, true, false, 0);
         assert!(asked.is_plain && !asked.traces, "anybody may ask for it");
+        // Steps down, and never into another way of drawing.
+        let steps = [0, 1, 2, 9].map(|less| Chosen::on(level(0), true, true, false, less));
+        assert_eq!(steps, [level(3), level(2), level(1), level(1)].map(|l| Chosen::on(l, true, true, false, 0)));
+        assert_eq!(Chosen::on(level(3), true, true, false, 2), Chosen::on(level(3), true, true, false, 0), "who chose keeps it");
+        assert!(Chosen::on(level(0), true, false, true, 2).is_plain);
     }
 }

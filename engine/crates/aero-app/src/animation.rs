@@ -429,6 +429,7 @@ impl System for Playback {
             self.rigs.retain(|name, _| names.contains(name.as_str()));
         }
         self.checked = all;
+        wrong.extend(self.library.left_out());
         wrong.extend(crate::models::unknown_looks(world, &mut self.checked_looks));
         wrong
     }

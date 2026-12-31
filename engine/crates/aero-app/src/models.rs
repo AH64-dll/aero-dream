@@ -55,5 +55,8 @@ pub(crate) fn shape(library: &Library, words: &str) -> Result<String, String> {
     }
     let model = library.get(words, true)?.ok_or("not loaded")?;
     let newer = library.trouble(words).map(|why| format!("\nBUT this is the version before. Now: {why}"));
-    Ok(model.describe() + &newer.unwrap_or_default())
+    // From the file itself, since nothing keeps it.
+    let file = library.find(words).and_then(|path| std::fs::read(path).ok()).unwrap_or_default();
+    let left_out: String = aero_assets::left_out(&file).iter().map(|l| format!("\nwithout {l}")).collect();
+    Ok(model.describe() + &left_out + &newer.unwrap_or_default())
 }

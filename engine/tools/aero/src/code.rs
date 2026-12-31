@@ -110,17 +110,32 @@ pub fn exists(game: &Path) -> bool {
     game.join("code/lib.rs").is_file()
 }
 
-/// Gives the new file. The loader remembers paths, so each build has its own name.
 /// Windows on this kind of processor, for programs made on Linux.
 pub const WINDOWS: &str = "x86_64-pc-windows-gnu";
 pub const WINDOWS_LINKER: &str = "x86_64-w64-mingw32-gcc";
 
-pub fn build(game: &Path) -> Result<PathBuf, String> {
-    build_for(game, false)
+/// What the code is built for. Each keeps its own half-done work, or they would throw away each other's.
+#[derive(Clone, Copy, PartialEq)]
+enum For {
+    Play,
+    Ship,
+    Windows,
 }
 
-/// For Windows, or for the system that this runs on.
-pub fn build_for(game: &Path, is_windows: bool) -> Result<PathBuf, String> {
+/// For the running game: quick to build again after an edit.
+pub fn build(game: &Path) -> Result<PathBuf, String> {
+    build_for(game, For::Play)
+}
+
+/// For a finished game: slower to build, a little faster to run. For Windows, or for the system that this runs on.
+pub fn build_to_ship(game: &Path, is_windows: bool) -> Result<PathBuf, String> {
+    build_for(game, if is_windows { For::Windows } else { For::Ship })
+}
+
+/// Gives the new file. The loader remembers paths, so each build has its own name. rustc gets the same name every time,
+/// because with another one it begins from nothing, whatever `-Cincremental` kept.
+fn build_for(game: &Path, what: For) -> Result<PathBuf, String> {
+    let is_windows = what == For::Windows;
     let extension = if is_windows { "dll" } else { DLL_EXTENSION };
     // Some linkers can't write to a path with the prefix that Windows gives.
     let game = &whole(game).map_err(|e| format!("{}: {e}", game.display()))?;
@@ -129,27 +144,66 @@ pub fn build_for(game: &Path, is_windows: bool) -> Result<PathBuf, String> {
         return Err(format!("no code yet: write {}", source.display()));
     }
     let out = game.join(".aero/code");
-    std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    let name = match what {
+        For::Play => "play",
+        For::Ship => "ship",
+        For::Windows => "windows",
+    };
+    let kept = out.join(format!("kept-{name}"));
+    std::fs::create_dir_all(&kept).map_err(|e| e.to_string())?;
+    // Two at once would write to the same file. The lock ends with this function, or with the program.
+    let lock = std::fs::File::create(kept.join("lock")).map_err(|e| e.to_string())?;
+    lock.lock().map_err(|e| e.to_string())?;
     let (script, below) = library(is_windows)?;
-    let number = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
-    let file = out.join(format!("game-{number}.{extension}"));
     // From the engine's folder, whose `rust-toolchain.toml` says which compiler made `aero_script`.
     let mut command = Command::new("rustc");
     command.current_dir(engine());
     command.args(["--edition=2021", "--crate-type=cdylib", "--crate-name=game", "--error-format=json"]);
-    command.args(["-Copt-level=2", "-Ctarget-cpu=x86-64-v3", "-Cpanic=abort", "-Ccodegen-units=16", "-Cdebuginfo=0", "-Cstrip=debuginfo"]);
+    command.args(["-Copt-level=2", "-Ctarget-cpu=x86-64-v3", "-Cpanic=abort", "-Cdebuginfo=0", "-Cstrip=debuginfo"]);
+    // Many small parts: an edit builds only its own. `-Clto=off` would save 0.2 s more, but cost a big game 2 ms a picture.
+    command.arg(if what == For::Play { "-Ccodegen-units=256" } else { "-Ccodegen-units=16" });
     command.args(["--cfg", "feature=\"module\"", "--check-cfg", "cfg(feature, values(any()))"]);
     if is_windows {
         command.args(["--target", WINDOWS]).arg(format!("-Clinker={WINDOWS_LINKER}"));
     }
-    command.arg(format!("-Cincremental={}", out.join(if is_windows { "kept-windows" } else { "kept" }).display()));
+    command.arg(format!("-Cincremental={}", kept.join("rustc").display()));
     command.arg("--extern").arg(format!("aero_script={}", script.display()));
-    command.args(below.iter().map(|b| format!("-Ldependency={}", b.display()))).arg("-o").arg(&file).arg(&source);
-    let done = command.output().map_err(|e| no_compiler("rustc", e))?;
-    let said = String::from_utf8_lossy(&done.stderr);
-    if !done.status.success() {
-        return Err(mistakes(&said, game));
+    command.args(below.iter().map(|b| format!("-Ldependency={}", b.display())));
+    let (built, needs, seal) = (kept.join(format!("game.{extension}")), kept.join("needs.d"), kept.join("seal"));
+    command.arg(format!("--emit=link={},dep-info={}", built.display(), needs.display())).arg(&source);
+    // The seal says what the last build was made from: this command, `aero_script` and every file that rustc read.
+    let asked = format!("{command:?}\n{}", stamp(&script));
+    let sealed = |needs: &str| {
+        let mut all = asked.clone().into_bytes();
+        for file in read_files(needs) {
+            all.extend_from_slice(file.as_bytes());
+            all.extend_from_slice(&std::fs::read(&file).ok()?);
+        }
+        Some(aero_codec::sha256(&all).iter().map(|b| format!("{b:02x}")).collect::<String>())
+    };
+    let last = std::fs::read_to_string(&seal).ok().filter(|_| built.is_file());
+    let is_same = last.is_some_and(|last| std::fs::read_to_string(&needs).ok().and_then(|n| sealed(&n)) == Some(last));
+    if !is_same {
+        let _ = std::fs::remove_file(&seal);
+        // Taken before, so that an edit while rustc works isn't missed.
+        let started = SystemTime::now();
+        let done = command.output().map_err(|e| no_compiler("rustc", e))?;
+        let said = String::from_utf8_lossy(&done.stderr);
+        if !done.status.success() {
+            return Err(mistakes(&said, game));
+        }
+        let read = std::fs::read_to_string(&needs).unwrap_or_default();
+        let is_newer = |f: &String| std::fs::metadata(f).and_then(|m| m.modified()).map_or(true, |at| at >= started);
+        if !read_files(&read).iter().any(is_newer) {
+            if let Some(new) = sealed(&read) {
+                let _ = std::fs::write(&seal, new);
+            }
+        }
     }
+    let number = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let file = out.join(format!("game-{number}.{extension}"));
+    // A copy, not a link: rustc writes into the old file, which a game may be running.
+    std::fs::copy(&built, &file).map_err(|e| format!("{}: {e}", file.display()))?;
     // Older builds may still be mapped, but their names aren't needed. The last few stay for crashes.
     let mut old: Vec<PathBuf> = std::fs::read_dir(&out).into_iter().flatten().flatten().map(|e| e.path()).collect();
     old.retain(|p| p.extension().is_some_and(|e| e == extension));
@@ -158,6 +212,51 @@ pub fn build_for(game: &Path, is_windows: bool) -> Result<PathBuf, String> {
         let _ = std::fs::remove_file(path);
     }
     whole(&file).map_err(|e| e.to_string())
+}
+
+/// Size and time of a file, which change when cargo builds it again.
+fn stamp(file: &Path) -> String {
+    let about = std::fs::metadata(file).ok();
+    format!("{:?} {:?}", about.as_ref().map(|m| m.len()), about.and_then(|m| m.modified().ok()))
+}
+
+/// The files that rustc's list of needs names. Each stands on its own line too, as `FILE:`, with `\ ` for a space.
+fn read_files(needs: &str) -> Vec<String> {
+    let alone = needs.lines().filter_map(|l| l.strip_suffix(':')).filter(|l| !l.starts_with('#'));
+    alone.map(|l| l.replace("\\ ", " ")).collect()
+}
+
+#[cfg(test)]
+#[test]
+fn code_is_built_again_only_after_a_change() {
+    let game = std::env::temp_dir().join(format!("aero test code {}", std::process::id()));
+    std::fs::create_dir_all(game.join("code")).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(game.join("code").join(name), text).unwrap();
+    write("lib.rs", "mod part; pub fn all() -> usize { part::ONE + include_str!(\"words.txt\").len() }");
+    write("part.rs", "pub const ONE: usize = 1;");
+    write("words.txt", "one");
+    // A moment, so that the files are older than the build.
+    let wait = || std::thread::sleep(std::time::Duration::from_millis(30));
+    let built = || std::fs::metadata(game.join(".aero/code/kept-play").join(format!("game.{DLL_EXTENSION}"))).unwrap().modified().unwrap();
+    wait();
+    let first = build(&game).unwrap();
+    let time = built();
+    let second = build(&game).unwrap();
+    assert_ne!(first, second, "the loader needs another name");
+    assert_eq!(time, built(), "nothing changed");
+    for (name, text) in [("part.rs", "pub const ONE: usize = 2;"), ("words.txt", "two!")] {
+        let time = built();
+        write(name, text);
+        wait();
+        build(&game).unwrap();
+        assert_ne!(time, built(), "{name} changed");
+    }
+    write("part.rs", "pub const ONE: usize = ;");
+    assert!(build(&game).unwrap_err().contains("part.rs:1:24"));
+    assert!(build(&game).is_err(), "a mistake stays one");
+    write("part.rs", "pub const ONE: usize = 2;");
+    build(&game).unwrap();
+    std::fs::remove_dir_all(game).unwrap();
 }
 
 /// `aero_script` as a library for rustc, and the folders of what it needs itself. Cargo finds out within a moment that it is
@@ -251,4 +350,60 @@ fn mistakes(said: &str, game: &Path) -> String {
         out.push(format!("and {} more", count - out.len()));
     }
     format!("the old code stays\n{}", out.join("\n"))
+}
+
+/// Whoever writes a game's code believes every word of CODE.md.
+#[cfg(test)]
+#[test]
+fn everything_in_the_notes_about_code_is_there() {
+    let notes = include_str!("../../../crates/aero-script/CODE.md");
+    let source = include_str!("../../../crates/aero-script/src/game.rs");
+    let own = source.split("impl<'a> Game<'a>").skip(1).flat_map(|part| part.split("\n}\n").next()).flat_map(str::lines);
+    let names = own.filter_map(|l| l.strip_prefix("    pub fn ")).map(|l| l.split(['(', '<']).next().unwrap_or(""));
+    // Those that the engine itself calls.
+    for name in names.filter(|n| !n.is_empty() && !["new", "finish"].contains(n)) {
+        assert!(notes.contains(&format!("{name}(")) || notes.contains(&format!("{name}::<")), "CODE.md doesn't tell of Game::{name}");
+    }
+    let game = std::env::temp_dir().join(format!("aero-test-notes-{}", std::process::id()));
+    std::fs::create_dir_all(game.join("code")).unwrap();
+    // The notes' own example, and all that they list, once each.
+    let example: String = notes.lines().skip_while(|l| !l.starts_with("use ")).take_while(|l| !l.is_empty()).filter(|l| !l.starts_with("script!")).map(|l| format!("{l}\n")).collect();
+    let rest = r#"
+component! { pub struct Purse("purse") { coins: u32 = 0; } }
+fn all(g: &Game) {
+    for (_, _) in g.each1::<Coin>() {}
+    for (_, _, _) in g.each2::<Coin, Place>() {}
+    for (_, _, _, _) in g.each3::<Coin, Place, Purse>() {}
+    for (_, _, _, _, _) in g.each4::<Coin, Place, Purse, Body>() {}
+    for (_, _, _, _, _, _) in g.each5::<Coin, Place, Purse, Body, Walker>() {}
+    for (_, _, _, _, _, _, mut c) in g.each6::<Coin, Place, Purse, Body, Walker, Controls>() { c.walk = Vec2::ZERO; }
+    for (_, _) in g.pairs::<Coin, Place>() {}
+    let Some(e) = g.find("name") else { return };
+    let (_, _, _) = (g.get::<Coin>(e), g.one::<Coin>(), g.holder::<Coin>());
+    let (_, _, _) = (g.has::<Coin>(e), g.count::<Coin>(), g.is_alive(e));
+    let made: Entity = g.spawn("name").with(Place { position: Vec3::ZERO, ..Default::default() }).with(Coin::default()).id();
+    g.add(e, Purse { coins: 1 });
+    g.remove::<Purse>(e);
+    g.despawn(made);
+    let _ = (g.dt() + g.time() + sin(1.0) + cos(1.0), g.tick(), g.every(0.5), g.random(0.0, 1.0), g.chance(0.1));
+    let words: Text = g.text("words");
+    let said: String = g.read(words);
+    g.log(&said);
+    let _: (Option<Place>, Option<Place>) = (g.placed(e), g.joint(e, "hand_r"));
+    if let Some(RayHit { entity, point, normal, distance, .. }) = g.ray(Vec3::ZERO, Vec3::Y, 5.0, e) {
+        g.send("kind", entity, e, distance, point + normal);
+    }
+    for one in g.heard("hit").iter().chain(&g.events()) {
+        let _ = (one.kind, one.source, one.target, one.value, one.at);
+    }
+    if let Some(c) = g.one::<Controls>() {
+        let _ = (c.walk, c.look, c.holds(Controls::SPRINT), c.presses(Controls::JUMP | Controls::ATTACK | Controls::USE));
+    }
+}
+script! { components: [Coin, Purse], systems: [turn, all] }
+"#;
+    std::fs::write(game.join("code/lib.rs"), example + rest).unwrap();
+    let built = build(&game);
+    std::fs::remove_dir_all(&game).unwrap();
+    built.unwrap();
 }

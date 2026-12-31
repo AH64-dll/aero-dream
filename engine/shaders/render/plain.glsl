@@ -25,6 +25,7 @@ layout(buffer_reference, scalar) readonly buffer Lit {
     vec3 down; uint shade;
     vec3 fog_own; uint still;
     vec3 fog_sun; float is_flat;
+    vec3 along_x, along_z;              // what sides that look there get more than `side`
 };
 layout(push_constant, scalar) uniform Push { Frame frame; Lit lit; Corners corners; } push;
 

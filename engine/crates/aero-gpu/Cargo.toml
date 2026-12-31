@@ -3,9 +3,6 @@ name = "aero-gpu"
 version.workspace = true
 edition.workspace = true
 
-[package.metadata.aero]
-link = ["vulkan"]
-
 [features]
 rattle = []
 

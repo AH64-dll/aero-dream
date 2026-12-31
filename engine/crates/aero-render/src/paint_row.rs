@@ -184,7 +184,7 @@ impl Row {
                 }
             }
             for l in paint.lamps() {
-                s.lamps[l as usize].add(&mut surface);
+                s.lamps[l as usize].add(&mut surface, &s.lights.eye, s.lights.bands > 0.0);
             }
             let Surface { at: [a, b, c], normal: [d, e, f], tone: [g, h, i], lamp: [j, k, l], smooth, shine } = surface;
             for (plane, v) in self.planes.iter_mut().zip([a, b, c, d, e, f, g, h, i, j, k, l, smooth, shine]) {

@@ -14,6 +14,12 @@ const MAX_EMBEDDED: usize = 256 * 1024 * 1024;
 ///
 /// External URIs are strictly validated with `safe_asset_path` before calling `load_external`.
 pub fn load_gltf(bytes: &[u8], load_external: &mut dyn FnMut(&str) -> Result<Vec<u8>>) -> Result<Model> {
+    let (text, bin) = document(bytes)?;
+    parse_gltf_doc(text, bin, load_external)
+}
+
+/// The JSON of a `.glb` or `.gltf`, and the numbers behind it in a `.glb`.
+pub(crate) fn document(bytes: &[u8]) -> Result<(&str, Option<&[u8]>)> {
     if bytes.len() >= 12 && u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) == GLB_MAGIC {
         let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
         if version != 2 {
@@ -44,10 +50,10 @@ pub fn load_gltf(bytes: &[u8], load_external: &mut dyn FnMut(&str) -> Result<Vec
         }
         let jbytes = json_slice.ok_or_else(|| ModelError::new("GLB missing JSON chunk"))?;
         let text = std::str::from_utf8(jbytes).map_err(|_| ModelError::new("GLB JSON not UTF-8"))?;
-        parse_gltf_doc(text, bin_slice, load_external)
+        Ok((text, bin_slice))
     } else {
         let text = std::str::from_utf8(bytes).map_err(|_| ModelError::new("glTF JSON not UTF-8"))?;
-        parse_gltf_doc(text, None, load_external)
+        Ok((text, None))
     }
 }
 
@@ -57,6 +63,7 @@ fn parse_gltf_doc(
     load_external: &mut dyn FnMut(&str) -> Result<Vec<u8>>,
 ) -> Result<Model> {
     let root = parse_json(text, 64).map_err(|e| ModelError::new(format!("glTF JSON: {e}")))?;
+    crate::left_out::check_required(&root)?;
     let mut buffers = load_buffers(&root, glb_bin, load_external)?;
     let views = parse_buffer_views(&root, &mut buffers)?;
 

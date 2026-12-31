@@ -20,6 +20,10 @@ pub struct Show {
     pub gpu: Gpu,
     pub window: Option<Window>,
     pub(crate) pixels: Pixels,
+    last_settings: Option<(u32, u32, u32)>,
+    last_tick: u64,
+    /// For the log: that it went down a step.
+    pub(crate) left_out: Option<String>,
     /// What the command line allows of the picture's width and height.
     most: f32,
     pub(crate) size: [u32; 2],
@@ -55,7 +59,15 @@ impl Show {
     /// The integrated GPU takes over if the fast one can't, for example because another program has all its memory.
     pub fn open(setup: &Setup, library: aero_render::Library) -> Result<Show> {
         match Show::open_on(setup, setup.prefer, library.clone()) {
-            Err(why) if setup.prefer == Prefer::Fast => {
+            Err(why) if why.starts_with(aero_gpu::NEEDS) => Err(why),
+            Err(why) => {
+                // Opening a window fails too where the driver isn't there, with words that help nobody.
+                if let Some(lack) = aero_gpu::is_there().err().filter(|e| e.starts_with(aero_gpu::NEEDS)) {
+                    return Err(lack);
+                }
+                if setup.prefer != Prefer::Fast {
+                    return Err(why);
+                }
                 eprintln!("the fast GPU can't: {why}");
                 Show::open_on(setup, Prefer::Integrated, library).map_err(|_| why)
             }
@@ -94,6 +106,9 @@ impl Show {
             window,
             pixels: Pixels::new(setup.scale, setup.spare),
             most: setup.scale,
+            last_settings: None,
+            last_tick: 0,
+            left_out: None,
             size,
             shots: 0,
             review_base: std::env::var_os("AERO_REVIEW_BASE").map(Into::into),
@@ -197,6 +212,18 @@ impl Show {
         } else {
             self.pixels.scale = self.scene.graphics.map_or(self.most, |g| self.most.min(g.scale));
         }
+        // Another stage or other settings may be quicker.
+        let settings = (self.scene.graphics.map(|g| (g.level, g.scale.to_bits(), g.rate.to_bits())), world.tick < self.last_tick);
+        // Who chose a level keeps it.
+        let is_free = self.scene.graphics.is_some_and(|g| g.level == 0);
+        if settings.1 || settings.0 != self.last_settings || !is_free {
+            self.pixels.forget();
+        }
+        (self.last_settings, self.last_tick) = (settings.0, world.tick);
+        if self.pixels.less > self.renderer.less {
+            self.left_out = Some(format!("graphics: too slow with the fewest pixels, so it goes down a step ({} of 2). A chosen graphics.level stays as it is", self.pixels.less));
+        }
+        self.renderer.less = self.pixels.less;
         self.targets.set_scale(self.pixels.scale);
         self.renderer.spares = self.pixels.spares;
         let asleep = Instant::now();
@@ -363,11 +390,15 @@ impl Show {
 
     /// A line for the log if shaders have changed.
     pub fn refresh(&mut self) -> Option<String> {
+        if let Some(left_out) = self.left_out.take() {
+            return Some(left_out);
+        }
         // Each trouble once, and again if it comes back later.
         self.reported.retain(|r| self.renderer.troubles.contains(r));
         if let Some(new) = self.renderer.troubles.iter().find(|t| !self.reported.contains(t)) {
             self.reported.push(new.clone());
-            return Some(format!("ERROR loading asset: {new}"));
+            // Nothing is broken by what is only simpler than asked for.
+            return Some(if new.starts_with("NOTE ") { new.clone() } else { format!("ERROR loading asset: {new}") });
         }
         // Isolated sessions reload synchronously at the next shot.
         if self.review_base.is_some() { return None; }
@@ -391,7 +422,8 @@ impl Show {
         let things = self.scene.count();
         let cpu = format!("picture {:.0} us: from the world {:.0}, for the gpu {:.0}", self.scene_cost + self.draw_cost, self.scene_cost, self.draw_cost);
         let spares = if self.pixels.spares { " with half of the rays" } else { "" };
-        format!("{cpu}\ngpu {:.2} ms at {w}x{h}{spares}, {things} things, {} clusters: {}", t.total, self.renderer.clusters, zones.join(", "))
+        let less = if self.renderer.less > 0 { format!(", {} of 2 steps down", self.renderer.less) } else { String::new() };
+        format!("{cpu}\ngpu {:.2} ms at {w}x{h}{spares}{less}, {things} things, {} clusters: {}", t.total, self.renderer.clusters, zones.join(", "))
     }
 }
 

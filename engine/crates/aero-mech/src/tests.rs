@@ -484,3 +484,46 @@ fn hostile_nan_inf_inputs_refused_and_upright_sleeps() {
         m.phys.position(bid), m.phys.linear_velocity(bid), m.phys.angular_velocity(bid),
     );
 }
+
+/// `cup.glb` is a cube, and `line.glb` has triangles without any area, which no hull can be made of.
+struct Odd(Vec<Vec3>, Vec<Vec3>, Vec<[u32; 3]>);
+
+impl MeshSource for Odd {
+    fn mesh(&mut self, name: &str) -> Option<MeshData<'_>> {
+        let vertices = if name == "cup.glb" { &self.0 } else { &self.1 };
+        Some(MeshData { bounds: Aabb { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }, vertices, indices: &self.2 })
+    }
+}
+
+#[test]
+fn what_became_simpler_is_told_once_for_each_model_and_asked_for_each_thing() {
+    let cube = TestMeshes::prism();
+    let line = (0..8).map(|i| Vec3::new(i as f32 * 0.1, 0.0, 0.0)).collect();
+    let mut m = Mechanics::new();
+    m.set_meshes(Some(Box::new(Odd(cube.verts, line, cube.tris))));
+    let mut w = new_world();
+    let mut add = |w: &mut World, model: &str, kind: u32, breaks: bool| {
+        let e = add_place_body(w, Vec3::new(0.0, 5.0, 0.0), kind, 6, Vec3::ZERO);
+        w.add(e, w.table_number("model").unwrap()).unwrap();
+        let name = w.texts.put(model);
+        w.set(e, "model", "shape", &Value::Text(name)).unwrap();
+        if breaks {
+            w.add(e, w.table_number("breakable").unwrap()).unwrap();
+        }
+        e
+    };
+    let (still, flies, other) = (add(&mut w, "cup.glb", 0, false), add(&mut w, "cup.glb", 2, false), add(&mut w, "cup.glb", 2, false));
+    let line = add(&mut w, "line.glb", 0, true);
+    m.step(&mut w, &Pool::new(1), 1.0 / 60.0);
+    let told = m.take_simpler();
+    assert!(told.iter().filter(|t| t.contains("solid as its hull")).count() == 1, "{told:?}");
+    assert!(m.simpler_of(still).is_empty() && m.simpler_of(flies).len() == 1 && m.simpler_of(other).len() == 1);
+    assert!(told.iter().any(|t| t.contains("line.glb") && t.contains("solid as a box")), "{told:?}");
+    assert!(m.simpler_of(line).len() == 1 && m.take_simpler().is_empty());
+    // A body that is right can still break in the wrong way.
+    let sliver = crate::rubble_mesh::Solid { vertices: vec![Vec3::ZERO; 4], triangles: vec![[0, 1, 2]; 4] };
+    let cut = aero_physics::Cut { kind: aero_physics::PatternKind::Glass, half: Vec3::ONE, size: 0.5, seed: 1 };
+    let name = w.texts.put("cup.glb");
+    m.check_pieces(&w, still, name, sliver.pattern(cut).err());
+    assert!(m.simpler_of(still)[0].contains("pieces of a box") && m.take_simpler().len() == 1);
+}

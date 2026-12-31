@@ -124,6 +124,8 @@ struct Lit {
     still_map: u32,
     fog_sun: Vec3,
     is_flat: f32,
+    along_x: Vec3,
+    along_z: Vec3,
 }
 
 #[repr(C)]
@@ -256,8 +258,8 @@ impl Renderer {
         // What there is to draw.
         plain.timed("follow", |_| kept.follow(self, scene, part, targets.frames == 0));
         let planes = Frustum::new(&matrix).planes.map(|p| p.normal.extend(-p.offset));
-        let sight = Sight { eye: eye.place.position, detail: eye.detail(size), is_flat, near: eye.camera.near, planes, texel: None };
-        plain.timed("lively", |_| self.add_lively(c, kept, scene, part, &sight, Vec3::ZERO))?;
+        let sight = Sight { eye: eye.place.position, detail: eye.detail(size) * if self.steps_down(scene) > 0 { 0.5 } else { 1.0 }, is_flat, near: eye.camera.near, planes, texel: None };
+        plain.timed("lively", |p| self.add_lively(c, kept, scene, part, &sight, Vec3::ZERO, Some(&p.pool)))?;
         self.drawn.clone_from(&kept.owners);
         let sheets = if self.paints {
             self.troubles.extend(self.surfaces.follow(self.library.folder()));
@@ -283,6 +285,10 @@ impl Renderer {
         let rises = ((sun.way.y + 0.05) / 0.07).clamp(0.0, 1.0);
         let around = plain.light(&sun, sky.tint, scene.sky.light, sky.clouds);
         let lights = scene.lights(part);
+        // A thing notes its lamps' numbers in one byte each.
+        if lights.len() > 255 {
+            self.troubles.push(format!("NOTE {} lamps shine at once, and this way of drawing knows 255: the last {} are dark", lights.len(), lights.len() - 255));
+        }
         let look = &scene.look;
 
         let has_new = kept.has_new_still();
@@ -321,6 +327,8 @@ impl Renderer {
             still_map: images.shades.still.texture,
             fog_sun: fog_color * sun.color * (FOG_SUN * rises),
             is_flat: is_flat as u32 as f32,
+            along_x: around.along_x,
+            along_z: around.along_z,
         };
         let frame = FrameData {
             matrix,

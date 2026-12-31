@@ -99,6 +99,7 @@ mod tests_pictures;
 #[cfg(test)]
 mod tests_visuals;
 
+pub use aero_model::left_out;
 pub use amod::{
     CookedChannel, CookedClip, CookedMaterial, CookedModelData, CookedMorph, CookedMorphDelta,
     CookedNode, CookedPart, CookedSkin, StrRef, AMOD_FLAG_MORPH_LEVEL0_ONLY, AMOD_VERSION,

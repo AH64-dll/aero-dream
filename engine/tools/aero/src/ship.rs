@@ -34,7 +34,7 @@ pub fn ship(game: &Path, out: Option<&str>) -> Result<String, String> {
     if !program.is_file() {
         return Err(format!("no {}. Build it: cargo build --release -p aero-run", program.display()));
     }
-    let module = if code::exists(&game) { Some(code::build(&game)?) } else { None };
+    let module = if code::exists(&game) { Some(code::build_to_ship(&game, false)?) } else { None };
 
     // Beside it first: a failure leaves the finished game that was there.
     let token = format!("{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_micros());
@@ -42,6 +42,7 @@ pub fn ship(game: &Path, out: Option<&str>) -> Result<String, String> {
     above(&new)?;
     std::fs::create_dir(&new).map_err(|e|format!("{}: {e}",new.display()))?;
     let mut skipped = Vec::new();
+    let mut oldest = (0, 0);
     let mut shipped_count = 0;
     let made = (|| {
         let data = new.join("data");
@@ -92,6 +93,13 @@ pub fn ship(game: &Path, out: Option<&str>) -> Result<String, String> {
         put(&program, &exe)?;
         // Smaller, if the tool is there.
         let _ = Command::new("strip").arg(&exe).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        if cfg!(target_os = "linux") {
+            let code = data.join(".aero/code/game").with_extension(DLL_EXTENSION);
+            oldest = crate::older::loosen(&exe)?;
+            if module.is_some() {
+                oldest = oldest.max(crate::older::loosen(&code)?);
+            }
+        }
         if cfg!(windows) {
             hide_console(&exe)?;
             put(&window_library(&own)?, &new.join(WINDOWS_LIBRARY))?;
@@ -122,7 +130,8 @@ pub fn ship(game: &Path, out: Option<&str>) -> Result<String, String> {
         if let Err(e)=std::fs::remove_dir_all(&old){eprintln!("previous export remains in {}: {e}",old.display());}
     }
     let skipped = skipped.len();
-    Ok(format!("{} is the game, {:.1} MB with everything. {shipped_count} models, {skipped} excluded. Shaders {source_hash}. {said}", out.join(format!("{name}{EXE_SUFFIX}")).display(), size(&out) as f64 / 1e6))
+    let needs = if oldest.0 > 0 { format!(" It needs a Linux with glibc {}.{} or newer and a driver for Vulkan 1.3.", oldest.0, oldest.1) } else { String::new() };
+    Ok(format!("{} is the game, {:.1} MB with everything.{needs} {shipped_count} models, {skipped} excluded. Shaders {source_hash}. {said}", out.join(format!("{name}{EXE_SUFFIX}")).display(), size(&out) as f64 / 1e6))
 }
 
 /// The same game for Windows, made on Linux out of the finished one here. It can't be started here, so what it needs from
@@ -153,7 +162,7 @@ pub fn ship_windows(game: &Path, made: Option<&str>) -> Result<String, String> {
     hide_console(&exe)?;
     put(&window_library(&std::env::current_exe().map_err(|e| e.to_string())?)?, &to.join(WINDOWS_LIBRARY))?;
     if code::exists(&game) {
-        put(&code::build_for(&game, true)?, &to.join("data/.aero/code/game.dll"))?;
+        put(&code::build_to_ship(&game, true)?, &to.join("data/.aero/code/game.dll"))?;
     }
     Ok(format!("{} is the game for Windows, {:.1} MB with everything. It was not started: that takes Windows", exe.display(), size(&to) as f64 / 1e6))
 }

@@ -10,7 +10,7 @@ The game runs once. All talk to it, and each sees what the others do at once.
 - **Take what you work on:** `claim tower*`, later `unclaim tower*`. `claims` shows who has what. Others can't change it meanwhile.
 - **Look over and take back:** `edits` says who changed what since the last `keep`, `edits modeler` lists it, `undo of=modeler all` takes only that back, without a restart.
 - **One writes `code/lib.rs`, one writes `start.aero`.** The others change the running world. `keep` saves everybody's edits, so say so first.
-- **Time is shared.** Don't use `pace step`, `restart` or `close` while others work. For your own trials use a copy of the folder.
+- **Time is shared.** Don't use `pace step`, `restart` or `close` while others work. The open game is for placing and tuning things. Who writes code, or tries something that restarts or measures, works in a copy of the folder, and brings over what is finished.
 
 | Role | Does | Hands over |
 |---|---|---|

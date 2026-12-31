@@ -106,6 +106,10 @@ impl Engine for Game {
         systems.iter_mut().flat_map(|s| s.troubles(world)).collect()
     }
 
+    fn remarks(&self, entity: aero_world::Entity) -> Vec<String> {
+        self.systems.iter().flat_map(|s| s.remarks(entity)).collect()
+    }
+
     fn commands(&self) -> Vec<(&'static str, bool, &'static str)> {
         let others = self.systems.iter().flat_map(|s| s.commands()).map(|c| (c.0, false, c.1));
         COMMANDS.iter().copied().chain(others).collect()
@@ -475,6 +479,7 @@ impl Game {
             if *worst > mean * 4.0 + 50.0 { format!("{name} {mean:.0} (worst {worst:.0})") } else { format!("{name} {mean:.0}") }
         });
         let tick = format!("tick {:.0} us of {}, worst part in 10 s {worst:.0}: {}", sum.max(0.0), 1_000_000 / TICKS_PER_SECOND, part.collect::<Vec<_>>().join(", "));
-        if self.pictures.is_empty() { tick } else { format!("{tick}\n{}", self.pictures) }
+        let left_out = self.systems.iter().map(|s| s.counts());
+        [tick].into_iter().chain(left_out).chain([self.pictures.clone()]).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
     }
 }

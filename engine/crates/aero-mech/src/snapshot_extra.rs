@@ -461,7 +461,7 @@ fn read_rubble(r: &mut R<'_>, before: &BTreeMap<u32, Rubble>) -> Result<(Vec<Bla
         let known = known.or_else(|| before.get(&entity.index).filter(same).map(|r| r.pattern.clone()));
         let pattern = match (known, &solid, impact) {
             (Some(known), ..) => known,
-            (None, Some(solid), _) => solid.pattern(cut).ok_or("rubble of a solid that isn't closed")?,
+            (None, Some(solid), _) => solid.pattern(cut).map_err(|_| "rubble of a solid that isn't closed")?,
             (None, None, Some(hit)) => crate::rubble_mesh::glass_box_impact_pattern(cut, hit).ok_or("glass that can't be hit there")?,
             (None, None, None) => Arc::new(Pattern::new(cut)),
         };

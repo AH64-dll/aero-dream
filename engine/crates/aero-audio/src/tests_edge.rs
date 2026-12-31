@@ -125,7 +125,7 @@ fn mixer_priority_blocks_low_priority_steal() {
     h.play(loud, PlayParams { priority: 200, looping: true, ..PlayParams::default() }).unwrap();
     let mut out = vec![0.0f32; 256 * 2];
     m.render(&mut out);
-    h.play(quiet, PlayParams { priority: 10, looping: true, ..PlayParams::default() }).unwrap();
+    h.play(quiet, PlayParams { priority: 10, looping: true, ..PlayParams::default() }).expect_err("no place for it");
     m.render(&mut out);
     let avg: f32 = out[100..].iter().sum::<f32>() / (out.len() - 100) as f32;
     assert!(avg > 0.1, "low priority stole high priority voice: avg={avg}");
@@ -476,4 +476,47 @@ fn held_buses_wait_and_go_on_where_they_were() {
     h.send(Command::SetBusGain { bus: 2, gain: 0.0 }).ok().unwrap();
     let (quiet, jump) = run(&mut m, 2);
     assert!(quiet.abs() < 1e-4 && jump < 0.05, "{quiet} {jump}");
+}
+
+/// A second of silence would hide a click, so how far the sound jumps from one sample to the next is looked at too.
+#[test]
+fn a_long_sound_outlives_hundreds_of_short_ones() {
+    let sr = 48_000.0;
+    let (mut m, mut h) = Mixer::new(sr, ChannelLayout::Stereo, 256, 256, &[]).unwrap();
+    let motor = h.register_sound(sine_buf(sr, 220.0, 48_000, 0.4).with_loop(0, 48_000)).unwrap();
+    let knock = h.register_sound(sine_buf(sr, 900.0, 960, 0.0)).unwrap();
+    let motor = h.play(motor, PlayParams { looping: true, ..PlayParams::default() }).unwrap();
+    let mut out = vec![0.0f32; 256 * 2];
+    for i in 0..600 {
+        h.play(knock, PlayParams::default()).unwrap();
+        m.render(&mut out);
+        assert!(i == 0 || h.voice_cursor(motor).is_some(), "gone after {i} others");
+    }
+    assert!(out.iter().any(|s| s.abs() > 0.1));
+    assert_eq!(h.stolen_and_dropped(), (0, 0));
+}
+
+#[test]
+fn the_quietest_makes_room_without_a_click() {
+    let sr = 48_000.0;
+    let (mut m, mut h) = Mixer::new(sr, ChannelLayout::Stereo, 8, 64, &[]).unwrap();
+    let wave = h.register_sound(sine_buf(sr, 100.0, 48_000, 0.5).with_loop(0, 48_000)).unwrap();
+    let gains = [0.1, 0.1, 0.02, 0.1, 0.1, 0.1, 0.1, 0.1];
+    let play = |gain: f32, priority: u8| PlayParams { gain, priority, looping: true, ..PlayParams::default() };
+    let voices: Vec<_> = gains.iter().map(|&g| h.play(wave, play(g, 128)).unwrap()).collect();
+    let mut out = vec![0.0f32; 1000 * 2];
+    m.render(&mut out);
+    let mut last = out[1998];
+    assert!(h.play(wave, play(1.0, 1)).is_err(), "less important");
+    assert!(h.play_again(wave, play(0.02, 128)).is_err(), "no louder than the quietest");
+    h.play(wave, play(0.0, 128)).unwrap();
+    m.render(&mut out);
+    for (i, &v) in voices.iter().enumerate() {
+        assert_eq!(h.voice_cursor(v).is_some(), i != 2, "voice {i}");
+    }
+    for s in out.chunks(2) {
+        assert!((s[0] - last).abs() < 0.01, "a click of {}", (s[0] - last).abs());
+        last = s[0];
+    }
+    assert_eq!(h.stolen_and_dropped(), (1, 1));
 }

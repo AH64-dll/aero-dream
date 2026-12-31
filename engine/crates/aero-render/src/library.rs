@@ -46,6 +46,8 @@ struct Known {
     trouble: Option<String>,
     /// The trouble, and what was said about it.
     told: Option<(String, String)>,
+    /// What its file has and the model lacks, until somebody tells it.
+    left_out: Vec<String>,
 }
 
 #[derive(Default)]
@@ -247,7 +249,7 @@ impl Library {
         let Inner { assets, known, pool, changes, maker, rough, .. } = &mut *inner;
         if !known.contains_key(name) {
             let pool = pool.get_or_insert_with(|| Pool::new(1));
-            let ready = |model: Result<Loaded>| model.map(|m| Known { is_words: true, file: None, model: Some(Arc::new(m)), textures: Vec::new(), trouble: None, told: None });
+            let ready = |model: Result<Loaded>| model.map(|m| Known { is_words: true, file: None, model: Some(Arc::new(m)), textures: Vec::new(), trouble: None, told: None, left_out: Vec::new() });
             let file = assets.as_mut().filter(|a| a.has(name)).map(|a| a.get(name));
             let somebody = maker.filter(|_| file.is_none()).and_then(|make| make(name));
             rough.extend(somebody.is_some().then(|| name.to_string()));
@@ -255,11 +257,11 @@ impl Library {
             let built_in = aero_cluster::shapes::make(name).filter(|_| file.is_none() || crate::BUILT_IN.contains(&name));
             let new = match (built_in.or(somebody), file) {
                 (Some(shape), _) => ready(loaded(&shape, 1, pool))?,
-                (None, Some(file)) => Known { is_words: false, file: Some(file), model: None, textures: Vec::new(), trouble: None, told: None },
+                (None, Some(file)) => Known { is_words: false, file: Some(file), model: None, textures: Vec::new(), trouble: None, told: None, left_out: Vec::new() },
                 (None, None) => match (cook(name, pool), &mut *assets) {
                     // A mistake is remembered too, instead of trying it again for each picture.
                     (Some(made), _) => of_words(made),
-                    (None, Some(assets)) if !name.is_empty() => Known { is_words: false, file: Some(assets.get(name)), model: None, textures: Vec::new(), trouble: None, told: None },
+                    (None, Some(assets)) if !name.is_empty() => Known { is_words: false, file: Some(assets.get(name)), model: None, textures: Vec::new(), trouble: None, told: None, left_out: Vec::new() },
                     _ => return Err(format!("no shape called '{name}'")),
                 },
             };
@@ -304,6 +306,12 @@ impl Library {
         inner.known.iter().filter_map(|(name, k)| Some(format!("{name}: {}", k.trouble.as_ref()?))).collect()
     }
 
+    /// What models that were just converted lack of their files. Each is told once.
+    pub fn left_out(&self) -> Vec<String> {
+        let mut inner = self.0.borrow_mut();
+        inner.known.iter_mut().flat_map(|(name, k)| std::mem::take(&mut k.left_out).into_iter().map(move |l| format!("{name} without {l}"))).collect()
+    }
+
     /// What is wrong with the newest version of a file, while an older one is still shown.
     pub fn trouble(&self, name: &str) -> Option<String> {
         self.0.borrow().known.get(name)?.trouble.clone()
@@ -316,7 +324,7 @@ impl Library {
         let pool = inner.pool.get_or_insert_with(|| Pool::new(1));
         let model = Some(Arc::new(loaded(shape, version, pool)?));
         inner.rough.remove(name);
-        inner.known.insert(name.into(), Known { is_words: false, file: None, model, textures: Vec::new(), trouble: None, told: None });
+        inner.known.insert(name.into(), Known { is_words: false, file: None, model, textures: Vec::new(), trouble: None, told: None, left_out: Vec::new() });
         inner.ahead.push(name.into());
         inner.changes += 1;
         Ok(())
@@ -336,7 +344,7 @@ impl Library {
         inner.rough.remove(name);
         // People are made again from their words. Pieces of walls go with `forget_pieces`.
         let is_words = !name.starts_with("broken ");
-        inner.known.insert(name.into(), Known { is_words, file: None, model, textures, trouble: None, told: None });
+        inner.known.insert(name.into(), Known { is_words, file: None, model, textures, trouble: None, told: None, left_out: Vec::new() });
         inner.ahead.push(name.into());
         inner.changes += 1;
         Ok(())
@@ -679,6 +687,7 @@ fn take(assets: &Assets, known: &mut Known) -> bool {
         }
         return false;
     };
+    known.left_out.clone_from(&model.left_out);
     match Rig::new(&model.cooked) {
         Ok(rig) => {
             known.model = Some(Arc::new(Loaded::with(model.cooked.clone(), rig, version)));
@@ -711,7 +720,7 @@ fn of_words(made: Result<Loaded>) -> Known {
         Ok(model) => (Some(Arc::new(model)), None),
         Err(why) => (None, Some(why)),
     };
-    Known { is_words: true, file: None, model, textures: Vec::new(), trouble, told: None }
+    Known { is_words: true, file: None, model, textures: Vec::new(), trouble, told: None, left_out: Vec::new() }
 }
 
 impl Inner {

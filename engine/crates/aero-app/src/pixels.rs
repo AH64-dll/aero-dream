@@ -9,6 +9,10 @@ pub struct Pixels {
     /// Never more than this.
     pub most: f32,
     pub always_spares: bool,
+    /// Steps down in what is drawn at all, once fewer pixels didn't help.
+    pub less: u32,
+    /// Milliseconds that it was too slow with the fewest pixels.
+    slow: f32,
     /// Smoothed milliseconds of the GPU.
     cost: f32,
     wait: u32,
@@ -17,12 +21,20 @@ pub struct Pixels {
 const LEAST: f32 = 0.45;
 /// With fewer pixels than this, fewer rays look better than still fewer pixels.
 const FEW: f32 = 0.65;
+/// Milliseconds of being too slow before something is left out, and how many steps there are.
+const PATIENCE: f32 = 3000.0;
+const STEPS: u32 = 2;
 /// Frames until a change shows in the timings, and until they are smooth again.
 const SETTLE: u32 = 24;
 
 impl Pixels {
     pub fn new(most: f32, always_spares: bool) -> Pixels {
-        Pixels { scale: most, spares: always_spares, most, always_spares, cost: 0.0, wait: SETTLE }
+        Pixels { scale: most, spares: always_spares, most, always_spares, less: 0, slow: 0.0, cost: 0.0, wait: SETTLE }
+    }
+
+    /// Another stage, or other settings: worth another try.
+    pub fn forget(&mut self) {
+        (self.less, self.slow) = (0, 0.0);
     }
 
     /// After each frame, with what a recent one cost. Sets what the next one draws.
@@ -36,6 +48,15 @@ impl Pixels {
         self.cost = if self.cost == 0.0 { cost } else { self.cost + (cost - self.cost) * 0.12 };
         self.wait = self.wait.saturating_sub(1);
         self.scale = self.scale.min(self.most);
+        // At the end of what fewer pixels can do. It never steps up again by itself, or it would go to and fro: a level that was
+        // too slow for three seconds will be again.
+        let is_at_end = self.scale <= LEAST.min(self.most) + 1e-3 && self.spares;
+        self.slow = if is_at_end && self.cost > budget { self.slow + cost } else { 0.0 };
+        if self.slow > PATIENCE && self.less < STEPS {
+            self.less += 1;
+            (self.slow, self.cost, self.wait) = (0.0, 0.0, SETTLE);
+            return;
+        }
         // Far too slow is worth a hurry.
         let is_urgent = self.wait < SETTLE / 2 && self.cost > budget * 1.6;
         if self.wait > 0 && !is_urgent {
@@ -94,8 +115,35 @@ mod tests {
             assert!(cost < 14.5 && changes == 0, "{whole}: {cost} ms at {} {}, {changes} changes", pixels.scale, pixels.spares);
             assert!(whole > 12.0 || pixels.scale == 1.0);
             assert_eq!(pixels.spares, whole > 30.0, "{whole}: {}", pixels.scale);
+            assert_eq!(pixels.less, 0, "fewer pixels were enough");
             settle(&mut pixels, 5.0);
             assert_eq!((pixels.scale, pixels.spares), (1.0, false), "comes back when there is time again");
         }
+    }
+
+    #[test]
+    fn what_pixels_cannot_mend_goes_down_a_step_and_stays_there() {
+        // Most of its time doesn't depend on pixels. Each step down takes a third off.
+        let mut pixels = Pixels::new(1.0, false);
+        let mut steps = Vec::new();
+        for i in 0..6000 {
+            let old = pixels.less;
+            let cost = [21.0, 14.0, 9.0][pixels.less as usize] + 5.0 * pixels.scale * pixels.scale;
+            pixels.next(cost + (i % 7) as f32 * 0.1, 60.0);
+            if pixels.less != old {
+                steps.push(i);
+            }
+        }
+        assert_eq!((steps.len(), pixels.less), (2, 2), "{steps:?}");
+        assert!(steps[0] > 130, "not at the first stumble: {steps:?}");
+        // One slow moment changes nothing.
+        let mut pixels = Pixels::new(1.0, false);
+        for i in 0..2000 {
+            pixels.next(if (400..460).contains(&i) { 60.0 } else { 6.0 }, 60.0);
+        }
+        assert_eq!((pixels.less, pixels.scale), (0, 1.0));
+        pixels.less = 2;
+        pixels.forget();
+        assert_eq!(pixels.less, 0);
     }
 }

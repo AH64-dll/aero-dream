@@ -16,6 +16,8 @@ mod plan;
 mod rattle;
 mod sdk;
 mod shaders;
+mod older;
+mod open_games;
 mod ship;
 
 use std::process::{Command, ExitCode};
@@ -35,6 +37,8 @@ aero shader-info GAME [--init]   resolved shaders, includes and base version, op
 aero review GAME [VIEW ...] [--list] [--size=WxH] [--repeat=N] [--max-mae=N] [--max-peak=N] [--json]    named shots in one isolated player
 aero mcp [GAME]             the tool for agents, on stdin and stdout
 aero do GAME [player] [--who=NAME] -- COMMANDS   the same from a shell: open, code, shot, play forward 2s ..
+aero list                   the games that are open on this computer
+aero close GAME|all         ends one of them, or all
 aero edit GAME              the editor: see, build and play it with the mouse, while agents work on the same game
 aero ship GAME [FOLDER]     a finished game that players can start, without the tools
 aero ship GAME FOLDER windows   on Linux: another one for Windows as well, in FOLDER-windows
@@ -82,6 +86,16 @@ fn run(args: &[String], rest: &[String]) -> Result<(), String> {
             let role = if names.get(1) == Some(&"player") { "player" } else { "builder" };
             let mut agent = agent::Agent { game: code::whole(one()?).ok(), who: agent::name(args), opened: None };
             println!("{}", agent.run(role, &rest.join(" "))?.text);
+            Ok(())
+        }
+        Some("list") => {
+            println!("{}", open_games::list());
+            Ok(())
+        }
+        Some("close") => {
+            let game = one()?;
+            let which = if game == "all" { None } else { Some(code::whole(game).map_err(|e| format!("{game}: {e}"))?) };
+            println!("{}", open_games::close(which.as_deref())?);
             Ok(())
         }
         // For `make`: waits for one thing in the background.

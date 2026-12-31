@@ -117,6 +117,8 @@ pub(crate) struct PaintAir {
     impacts: Vec<ImpactDust>,
     hits: Vec<(Vec3, Vec3, f32, u8, u8)>,
     puffs: Vec<Puff>,
+    /// For a computer that is too slow for all of them: the nearest third.
+    pub is_fewer: bool,
     bins: Vec<Vec<u32>>,
 }
 
@@ -337,7 +339,7 @@ impl PaintAir {
             }
         }
         self.puffs.sort_by(|a, b| b.far.total_cmp(&a.far));
-        self.puffs.drain(..self.puffs.len().saturating_sub(MOST));
+        self.puffs.drain(..self.puffs.len().saturating_sub(if self.is_fewer { MOST / 3 } else { MOST }));
         for (n, p) in self.puffs.iter().enumerate() {
             let of = |i: usize, off: f32| ((p.at[i] + off).max(0.0) as usize / TILE).min(across[i] - 1);
             for y in of(1, -p.half[1])..=of(1, p.half[1]) {

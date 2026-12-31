@@ -6,4 +6,6 @@
 - **Making a character, vehicle, prop or animation:** read `.claude/skills/aero-blender/SKILL.md`. They are finished in Blender, then imported once.
 - **Making a whole game:** read `.claude/skills/aero-production/SKILL.md`: the order, the checks, the team.
 - **Several agents at once, or models and pictures by Meshy:** read `.claude/skills/aero-team/SKILL.md`.
-- **Working on the engine itself:** read `CLAUDE.md`.
+- **Working on the engine itself,** in `engine/`: read `.claude/skills/engine-crate/SKILL.md`, and `rattle-rust` beside it for the Rust that the second compiler takes. `engine/scripts/check-all.sh quick` has to pass.
+
+The folders `live`, `source`, `walk`, `aero_explore` and the scripts in the front belong to an older project and not to the engine.

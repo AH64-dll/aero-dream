@@ -21,6 +21,10 @@ pub enum Said {
 pub trait System {
     fn name(&self) -> &'static str;
     fn step(&mut self, world: &mut World, around: &Around);
+    /// A line for `perf` about what it had to leave out, or nothing.
+    fn counts(&self) -> String {
+        String::new()
+    }
     /// What it remembers besides the world, so that a loaded game goes on exactly as the saved one did.
     fn save(&self) -> Vec<u8> {
         Vec::new()
@@ -108,6 +112,10 @@ pub trait System {
     }
     /// What agents' edits made wrong that only this system can know. Each once.
     fn troubles(&mut self, _world: &World) -> Vec<String> {
+        Vec::new()
+    }
+    /// What `get` should add about something, because no field says it.
+    fn remarks(&self, _entity: Entity) -> Vec<String> {
         Vec::new()
     }
     /// Commands of its own, such as `ground`. `None` for those it doesn't know.

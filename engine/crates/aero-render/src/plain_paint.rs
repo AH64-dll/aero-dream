@@ -86,6 +86,9 @@ impl Renderer {
         // One is written while the last one is looked at.
         let last = std::mem::take(&mut targets.painted.glow);
         let memory = &mut targets.painted;
+        let less = self.steps_down(scene);
+        memory.shades.is_coarse = less > 0;
+        plain.air.is_fewer = less > 1;
         plain.triangles[1] = plain.timed("shadows", |p| memory.shades.draw(&p.pool, &mut p.work, g.things, g.restless, eye, sun, g.has_new, self.waits));
         plain.timed("sky", |p| p.painter.sky.step(&p.pool, g.sky, sun, g.now, self.waits));
         let view = View { matrix: g.matrix, size };
@@ -103,6 +106,8 @@ impl Renderer {
             up: g.around.up.to_array(),
             side: g.around.side.to_array(),
             down: g.around.down.to_array(),
+            along_x: g.around.along_x.to_array(),
+            along_z: g.around.along_z.to_array(),
             fog: if is_flat { 0.0 } else { thick },
             fog_thins,
             fog_own: (fog_color * (bright_of(g.around.up) * 1.5)).to_array(),

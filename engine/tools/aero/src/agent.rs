@@ -61,6 +61,9 @@ fn about(what: &aero_model::Inside, has_size: bool) -> String {
     said
 }
 
+/// A world that takes longer than this to build never will.
+const LONGEST: Duration = Duration::from_secs(180);
+
 /// For whoever opens a game, looks once and ends it, as most of the time then goes into opening.
 fn left_open(ms: u128) -> String {
     format!("Opening took {:.1} s. Leave the game open: values, start.aero, models and code all change in it while it runs (skill aero-live)", ms as f32 / 1000.0)
@@ -163,12 +166,26 @@ impl Agent {
         let started = Instant::now();
         let batch = if role == "builder" { crate::session::scoped(commands) } else { None };
         let done = if let Some((gpu, body)) = batch {
-            let s = crate::session::Session::start(self.folder()?, gpu.as_deref(), false, false)?;
-            let answer = self.run_all(role, &body).map(|mut reply| {
-                reply.text = format!("running after {} ms\n{}\nbye. {}", s.start_ms, reply.text, left_open(s.start_ms));
-                reply
-            });
-            s.finish(answer)
+            // Whoever has it open wants to keep it. Somebody may open it while this waits.
+            let own = if self.is_running() { None } else {
+                match crate::session::Session::start(self.folder()?, gpu.as_deref(), false, false) {
+                    Err(why) if why.starts_with(crate::session::RUNS) => None,
+                    other => Some(other?),
+                }
+            };
+            match own {
+                Some(s) => {
+                    let answer = self.run_all(role, &body).map(|mut reply| {
+                        reply.text = format!("running after {} ms\n{}\nbye. {}", s.start_ms, reply.text, left_open(s.start_ms));
+                        reply
+                    });
+                    s.finish(answer)
+                }
+                None => self.run_all(role, &body).map(|mut reply| {
+                    reply.text = format!("this used the game that is open already, as it stands now\n{}\nit stays open. To end it: close, in a call of its own", reply.text);
+                    reply
+                }),
+            }
         } else {
             self.run_all(role, &aero_live::quotes(commands))
         };
@@ -488,21 +505,32 @@ impl Agent {
         let log = game.join(".aero/output");
         let output = std::fs::File::create(&log).map_err(|e| e.to_string())?;
         let errors = output.try_clone().map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_file(game.join(".aero/opened"));
         if let Some(shown) = Shown::of(game) {
             shown.is_shown();
         }
         go_on_alone(&mut command);
         let mut child = command.stdin(Stdio::null()).stdout(output).stderr(errors).spawn().map_err(|e| e.to_string())?;
         let started = Instant::now();
+        let mut is_told = false;
         while !self.is_running() {
             let ended = child.try_wait().map_err(|e| e.to_string())?.is_some();
-            if ended || started.elapsed() > Duration::from_secs(30) {
+            if !is_told && started.elapsed() > Duration::from_secs(30) {
+                is_told = true;
+                eprintln!("the game is still building its world, for example converting new models. Waiting for up to {} s", LONGEST.as_secs());
+            }
+            if ended || started.elapsed() > LONGEST {
+                // Left alone it would open later, beside the next one.
+                let _ = child.kill();
+                let _ = child.wait();
                 let said = std::fs::read_to_string(&log).unwrap_or_default();
                 return Err(format!("it didn't start: {}", said.trim().chars().take(1500).collect::<String>()));
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        Ok(Some(format!("running after {} ms{notes}", started.elapsed().as_millis())))
+        crate::open_games::remember(game);
+        let parts = std::fs::read_to_string(game.join(".aero/opened")).map(|p| format!(" ({})", p.trim())).unwrap_or_default();
+        Ok(Some(format!("running after {} ms{parts}{notes}", started.elapsed().as_millis())))
     }
 }
 
