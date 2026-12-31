@@ -112,7 +112,8 @@ jobs:
       - name: A driver for Vulkan
         run: |
           /c/msys64/usr/bin/pacman -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-mesa mingw-w64-ucrt-x86_64-vulkan-loader >/dev/null
-          cp /c/msys64/ucrt64/bin/libvulkan-1.dll /c/Windows/System32/vulkan-1.dll
+          ls /c/msys64/ucrt64/bin/*vulkan* /c/msys64/ucrt64/share/vulkan/icd.d
+          cp /c/msys64/ucrt64/bin/*vulkan-1.dll /c/Windows/System32/vulkan-1.dll
           json=$(ls /c/msys64/ucrt64/share/vulkan/icd.d/lvp_icd*.json) && cat "$json"
           MSYS2_ARG_CONV_EXCL='*' reg add 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' /v "$(cygpath -w "$json")" /t REG_DWORD /d 0 /f
       - name: Compile

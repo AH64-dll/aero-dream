@@ -71,8 +71,8 @@ Everything outside of `engine` and `docs` is Aero Dream, the older project that 
 ## Known limits
 
 - It hasn't been tried on real cards without mesh shaders (GTX 10, RX 5000). That way of drawing was tried on newer ones only.
-- The plain look for computers without a graphics card needs a Vulkan driver to show its picture. Linux has one (Mesa). Windows
-  has none of its own.
+- The plain look for computers without a graphics card leaves out terrain, water, plants of a terrain, cloth and ropes. `reality`
+  has no ground there. It needs a Vulkan driver to show its picture. Linux has one (Mesa), Windows has none of its own.
 - `aero ship GAME FOLDER windows`, which makes the Windows game on Linux, needs the engine built from source.
 - Mac, phones and consoles aren't supported.
 - On a small graphics chip, forests and other rich places are drawn with fewer pixels to stay smooth.
