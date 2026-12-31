@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "aero-codec"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-jobs",
  "aero-math",
@@ -12,7 +12,7 @@ dependencies = [
 
 [[package]]
 name = "aero-editor"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-codec",
  "aero-live",
@@ -21,11 +21,11 @@ dependencies = [
 
 [[package]]
 name = "aero-jobs"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "aero-live"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-math",
  "aero-script",
@@ -34,11 +34,11 @@ dependencies = [
 
 [[package]]
 name = "aero-math"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "aero-script"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-math",
  "aero-world",
@@ -46,7 +46,7 @@ dependencies = [
 
 [[package]]
 name = "aero-world"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-math",
 ]

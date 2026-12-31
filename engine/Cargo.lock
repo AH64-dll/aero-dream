@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "aero"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-assets",
  "aero-codec",
@@ -15,7 +15,7 @@ dependencies = [
 
 [[package]]
 name = "aero-anim"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-jobs",
  "aero-math",
@@ -23,7 +23,7 @@ dependencies = [
 
 [[package]]
 name = "aero-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-anim",
  "aero-assets",
@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "aero-assets"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-cluster",
  "aero-codec",
@@ -69,7 +69,7 @@ dependencies = [
 
 [[package]]
 name = "aero-audio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-jobs",
  "aero-math",
@@ -77,7 +77,7 @@ dependencies = [
 
 [[package]]
 name = "aero-cluster"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-jobs",
  "aero-math",
@@ -85,7 +85,7 @@ dependencies = [
 
 [[package]]
 name = "aero-codec"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-jobs",
  "aero-math",
@@ -93,7 +93,7 @@ dependencies = [
 
 [[package]]
 name = "aero-draw"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-codec",
  "aero-font",
@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "aero-font"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-jobs",
  "aero-math",
@@ -113,7 +113,7 @@ dependencies = [
 
 [[package]]
 name = "aero-fx"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-codec",
  "aero-gpu",
@@ -124,7 +124,7 @@ dependencies = [
 
 [[package]]
 name = "aero-game"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-codec",
  "aero-host",
@@ -138,14 +138,14 @@ dependencies = [
 
 [[package]]
 name = "aero-gpu"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-math",
 ]
 
 [[package]]
 name = "aero-groups"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-game",
  "aero-jobs",
@@ -157,7 +157,7 @@ dependencies = [
 
 [[package]]
 name = "aero-host"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-math",
  "aero-script",
@@ -166,11 +166,11 @@ dependencies = [
 
 [[package]]
 name = "aero-jobs"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "aero-live"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-math",
  "aero-script",
@@ -179,11 +179,11 @@ dependencies = [
 
 [[package]]
 name = "aero-math"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "aero-mech"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-jobs",
  "aero-math",
@@ -194,7 +194,7 @@ dependencies = [
 
 [[package]]
 name = "aero-mech2d"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-jobs",
  "aero-math",
@@ -205,7 +205,7 @@ dependencies = [
 
 [[package]]
 name = "aero-minds"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-jobs",
  "aero-math",
@@ -216,7 +216,7 @@ dependencies = [
 
 [[package]]
 name = "aero-model"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-codec",
  "aero-jobs",
@@ -225,7 +225,7 @@ dependencies = [
 
 [[package]]
 name = "aero-nav"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-jobs",
  "aero-math",
@@ -233,7 +233,7 @@ dependencies = [
 
 [[package]]
 name = "aero-net"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-codec",
  "aero-math",
@@ -242,7 +242,7 @@ dependencies = [
 
 [[package]]
 name = "aero-paint"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-codec",
  "aero-jobs",
@@ -251,7 +251,7 @@ dependencies = [
 
 [[package]]
 name = "aero-physics"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-jobs",
  "aero-math",
@@ -259,7 +259,7 @@ dependencies = [
 
 [[package]]
 name = "aero-physics2d"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-jobs",
  "aero-math",
@@ -267,7 +267,7 @@ dependencies = [
 
 [[package]]
 name = "aero-render"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-anim",
  "aero-assets",
@@ -289,14 +289,14 @@ dependencies = [
 
 [[package]]
 name = "aero-run"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-app",
 ]
 
 [[package]]
 name = "aero-script"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-math",
  "aero-world",
@@ -304,18 +304,18 @@ dependencies = [
 
 [[package]]
 name = "aero-setup"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-codec",
 ]
 
 [[package]]
 name = "aero-shader"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "aero-shape"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-jobs",
  "aero-math",
@@ -323,7 +323,7 @@ dependencies = [
 
 [[package]]
 name = "aero-sound"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-audio",
  "aero-codec",
@@ -336,11 +336,11 @@ dependencies = [
 
 [[package]]
 name = "aero-speaker"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "aero-terrain"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-game",
  "aero-jobs",
@@ -353,7 +353,7 @@ dependencies = [
 
 [[package]]
 name = "aero-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-codec",
  "aero-font",
@@ -366,18 +366,18 @@ dependencies = [
 
 [[package]]
 name = "aero-window"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "aero-world"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-math",
 ]
 
 [[package]]
 name = "gpu-check"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-gpu",
  "aero-math",
@@ -385,7 +385,7 @@ dependencies = [
 
 [[package]]
 name = "render-check"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-codec",
  "aero-gpu",
@@ -398,7 +398,7 @@ dependencies = [
 
 [[package]]
 name = "script-check"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-game",
  "aero-host",
@@ -409,7 +409,7 @@ dependencies = [
 
 [[package]]
 name = "script-demo"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aero-script",
 ]
