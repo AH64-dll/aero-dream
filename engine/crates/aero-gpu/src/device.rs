@@ -3,6 +3,7 @@ use crate::frame::Frames;
 use crate::memory::Allocator;
 use crate::resources::Bindless;
 use crate::vk::{self, DeviceTable, InstanceTable};
+use crate::load::{loader, NEEDS};
 use crate::{check, Result};
 use std::ffi::{c_char, c_void, CString};
 use std::ptr::{null, null_mut};
@@ -122,16 +123,17 @@ impl Names {
 
 fn find_instance(instance: *mut c_void, name: &str) -> *const c_void {
     match CString::new(name) {
-        Ok(name) => unsafe { vk::vkGetInstanceProcAddr(instance, name.as_c_str().as_ptr()) },
+        Ok(name) => loader().map_or(null(), |l| (l.get_instance_proc_addr)(instance, name.as_c_str().as_ptr())),
         Err(_) => null(),
     }
 }
 
 fn layers() -> Vec<String> {
+    let Ok(loader) = loader() else { return Vec::new() };
     let mut count = 0u32;
-    unsafe { vk::vkEnumerateInstanceLayerProperties(&mut count, null_mut()) };
+    (loader.enumerate_layers)(&mut count, null_mut());
     let mut all = vec![vk::LayerProperties::default(); count as usize];
-    unsafe { vk::vkEnumerateInstanceLayerProperties(&mut count, all.as_mut_ptr()) };
+    (loader.enumerate_layers)(&mut count, all.as_mut_ptr());
     all.iter().map(|l| fixed(&l.layer_name)).collect()
 }
 
@@ -227,8 +229,14 @@ fn consider(it: &InstanceTable, physical: *mut c_void, prefer: Prefer) -> std::r
     Ok(Candidate { physical, name, family, rays, is_fast, is_processor, mesh_shader, tick: p.limits.timestamp_period, score })
 }
 
+/// Whether there is a card that can draw a game, else what to do about it. Slow, so ask when something went wrong.
+pub fn is_there() -> Result<()> {
+    Gpu::new(&Options::default()).map(drop)
+}
+
 impl Gpu {
     pub fn new(options: &Options) -> Result<Self> {
+        let loader = loader()?;
         let app = vk::ApplicationInfo { api_version: 1 << 22 | 3 << 12, ..Default::default() };
         let mut wanted = options.extensions.clone();
         let mut layer = Vec::new();
@@ -249,7 +257,11 @@ impl Gpu {
             ..Default::default()
         };
         let mut instance = null_mut();
-        check(unsafe { vk::vkCreateInstance(&info, null(), &mut instance) }, "starting Vulkan")?;
+        let code = (loader.create_instance)(&info, null(), &mut instance);
+        if code == vk::ERROR_INCOMPATIBLE_DRIVER {
+            return Err(format!("{NEEDS} (There is none.)"));
+        }
+        check(code, "starting Vulkan")?;
         let it = InstanceTable::load(|name| find_instance(instance, name));
         match Self::open(instance, it, options) {
             Ok(gpu) => Ok(gpu),
@@ -287,9 +299,9 @@ impl Gpu {
             }
         }
         let mut best = best.ok_or_else(|| if refused.is_empty() {
-            "no graphics card with Vulkan: its driver may be missing".to_string()
+            format!("{NEEDS} (There is none.)")
         } else {
-            format!("no usable graphics card: {}", refused.join("; "))
+            format!("{NEEDS} ({}.)", refused.join("; "))
         })?;
         best.rays &= !options.no_rays;
         best.mesh_shader &= !options.no_mesh;

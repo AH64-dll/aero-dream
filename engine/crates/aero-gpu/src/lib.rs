@@ -13,6 +13,7 @@
 mod commands;
 mod device;
 mod frame;
+mod load;
 mod memory;
 mod pipeline;
 mod rays;
@@ -22,7 +23,8 @@ mod timing;
 pub mod vk;
 
 pub use commands::{Commands, Pass, Target};
-pub use device::{Gpu, Options, Prefer};
+pub use device::{is_there, Gpu, Options, Prefer};
+pub use load::NEEDS;
 pub use pipeline::{Compiler, ComputeDesc, Cull, Pipeline, RasterDesc, Shader, Stage};
 pub use rays::{Build, Geometry, Instance, Structure};
 pub use resources::{Buffer, Format, Image, ImageDesc, Memory, Slice};

@@ -55,7 +55,15 @@ impl Show {
     /// The integrated GPU takes over if the fast one can't, for example because another program has all its memory.
     pub fn open(setup: &Setup, library: aero_render::Library) -> Result<Show> {
         match Show::open_on(setup, setup.prefer, library.clone()) {
-            Err(why) if setup.prefer == Prefer::Fast => {
+            Err(why) if why.starts_with(aero_gpu::NEEDS) => Err(why),
+            Err(why) => {
+                // Opening a window fails too where the driver isn't there, with words that help nobody.
+                if let Some(lack) = aero_gpu::is_there().err().filter(|e| e.starts_with(aero_gpu::NEEDS)) {
+                    return Err(lack);
+                }
+                if setup.prefer != Prefer::Fast {
+                    return Err(why);
+                }
                 eprintln!("the fast GPU can't: {why}");
                 Show::open_on(setup, Prefer::Integrated, library).map_err(|_| why)
             }
