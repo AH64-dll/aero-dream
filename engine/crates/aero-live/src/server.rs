@@ -4,7 +4,7 @@
 use crate::desk::{Desk, Role};
 use crate::{Engine, Result};
 use std::io::{ErrorKind, Read, Write};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg_attr(unix, path = "socket_unix.rs")]
 #[cfg_attr(windows, path = "socket_windows.rs")]
@@ -30,6 +30,8 @@ pub struct Server {
     clients: Vec<Client>,
     next: u64,
     pub desk: Desk,
+    /// When the last call came or was answered.
+    heard: Instant,
 }
 
 const MOST_BYTES: usize = 1 << 20;
@@ -46,7 +48,17 @@ impl Server {
             return Err(format!("another game already answers at {path}"));
         }
         let listener = socket::Listener::open(path)?;
-        Ok(Server { path: path.into(), listener, clients: Vec::new(), next: 1, desk: Desk::new() })
+        Ok(Server { path: path.into(), listener, clients: Vec::new(), next: 1, desk: Desk::new(), heard: Instant::now() })
+    }
+
+    /// How long nobody has wanted anything. 0 while somebody waits for an answer.
+    pub fn quiet(&self) -> Duration {
+        if self.desk.is_waiting() { Duration::ZERO } else { self.heard.elapsed() }
+    }
+
+    /// Sleeps until somebody calls, but not longer than this.
+    pub fn rest(&self, longest: Duration) {
+        socket::rest(&self.listener, self.clients.iter().filter(|c| !c.gone).map(|c| (&c.stream, !c.unsent.is_empty())), longest);
     }
 
     /// Once per frame. It never waits.
@@ -79,9 +91,11 @@ impl Server {
                 }
                 let role = if role == "player" { Role::Player } else { Role::Builder };
                 self.desk.take(client.id, who, role, commands);
+                self.heard = Instant::now();
             }
         }
         for (id, reply) in self.desk.work(engine) {
+            self.heard = Instant::now();
             // Whoever has hung up meanwhile gets nothing, but the commands did run.
             if let Some(client) = self.clients.iter_mut().find(|c| c.id == id) {
                 client.unsent.extend_from_slice(&(reply.len() as u32).to_le_bytes());

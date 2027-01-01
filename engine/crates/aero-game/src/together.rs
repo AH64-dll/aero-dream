@@ -258,7 +258,7 @@ impl Game {
     }
 
     /// Whether what one person does is seen by others, so that a menu can't stop time.
-    pub(crate) fn is_shared(&self) -> bool {
+    pub fn is_shared(&self) -> bool {
         match &self.together {
             Some(Together { side: Side::Host(host, _), .. }) => !host.is_alone(),
             other => other.is_some(),

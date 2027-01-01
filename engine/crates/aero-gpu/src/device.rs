@@ -229,40 +229,76 @@ fn consider(it: &InstanceTable, physical: *mut c_void, prefer: Prefer) -> std::r
     Ok(Candidate { physical, name, family, rays, is_fast, is_processor, mesh_shader, tick: p.limits.timestamp_period, score })
 }
 
+/// Whether the computer has Vulkan and a card for it, else what it needs. It opens none, so this takes nothing from the card.
+pub fn has_vulkan() -> Result<()> {
+    let (instance, it) = start(&Options::default())?;
+    let found = choose(&it, instance, Prefer::Fast).map(drop);
+    (it.destroy_instance)(instance, null());
+    found
+}
+
 /// Whether there is a card that can draw a game, else what to do about it. Slow, so ask when something went wrong.
 pub fn is_there() -> Result<()> {
     Gpu::new(&Options::default()).map(drop)
 }
 
+/// Vulkan itself, before any card.
+fn start(options: &Options) -> Result<(*mut c_void, InstanceTable)> {
+    let loader = loader()?;
+    let app = vk::ApplicationInfo { api_version: 1 << 22 | 3 << 12, ..Default::default() };
+    let mut wanted = options.extensions.clone();
+    let mut layer = Vec::new();
+    if options.validate {
+        if !layers().iter().any(|l| l == VALIDATION) {
+            return Err("the Vulkan validation layer isn't installed (set VK_LAYER_PATH to its folder)".into());
+        }
+        layer.push(VALIDATION.to_string());
+        wanted.push("VK_EXT_debug_utils".into());
+    }
+    let (layer, wanted) = (Names::new(&layer)?, Names::new(&wanted)?);
+    let info = vk::InstanceCreateInfo {
+        application_info: &app,
+        enabled_layer_count: layer.pointers.len() as u32,
+        enabled_layer_names: layer.pointers.as_ptr(),
+        enabled_extension_count: wanted.pointers.len() as u32,
+        enabled_extension_names: wanted.pointers.as_ptr(),
+        ..Default::default()
+    };
+    let mut instance = null_mut();
+    let code = (loader.create_instance)(&info, null(), &mut instance);
+    if code == vk::ERROR_INCOMPATIBLE_DRIVER {
+        return Err(format!("{NEEDS} (There is none.)"));
+    }
+    check(code, "starting Vulkan")?;
+    let it = InstanceTable::load(|name| find_instance(instance, name));
+    Ok((instance, it))
+}
+
+/// The best card that can draw a game.
+fn choose(it: &InstanceTable, instance: *mut c_void, prefer: Prefer) -> Result<Candidate> {
+    let mut count = 0u32;
+    check((it.enumerate_physical_devices)(instance, &mut count, null_mut()), "listing GPUs")?;
+    let mut all = vec![null_mut(); count as usize];
+    check((it.enumerate_physical_devices)(instance, &mut count, all.as_mut_ptr()), "listing GPUs")?;
+    let mut best: Option<Candidate> = None;
+    let mut refused = Vec::new();
+    for physical in all {
+        match consider(it, physical, prefer) {
+            Ok(one) if best.as_ref().map_or(true, |b| one.score > b.score) => best = Some(one),
+            Ok(_) => {}
+            Err(why) => refused.push(why),
+        }
+    }
+    best.ok_or_else(|| if refused.is_empty() {
+        format!("{NEEDS} (There is none.)")
+    } else {
+        format!("{NEEDS} ({}.)", refused.join("; "))
+    })
+}
+
 impl Gpu {
     pub fn new(options: &Options) -> Result<Self> {
-        let loader = loader()?;
-        let app = vk::ApplicationInfo { api_version: 1 << 22 | 3 << 12, ..Default::default() };
-        let mut wanted = options.extensions.clone();
-        let mut layer = Vec::new();
-        if options.validate {
-            if !layers().iter().any(|l| l == VALIDATION) {
-                return Err("the Vulkan validation layer isn't installed (set VK_LAYER_PATH to its folder)".into());
-            }
-            layer.push(VALIDATION.to_string());
-            wanted.push("VK_EXT_debug_utils".into());
-        }
-        let (layer, wanted) = (Names::new(&layer)?, Names::new(&wanted)?);
-        let info = vk::InstanceCreateInfo {
-            application_info: &app,
-            enabled_layer_count: layer.pointers.len() as u32,
-            enabled_layer_names: layer.pointers.as_ptr(),
-            enabled_extension_count: wanted.pointers.len() as u32,
-            enabled_extension_names: wanted.pointers.as_ptr(),
-            ..Default::default()
-        };
-        let mut instance = null_mut();
-        let code = (loader.create_instance)(&info, null(), &mut instance);
-        if code == vk::ERROR_INCOMPATIBLE_DRIVER {
-            return Err(format!("{NEEDS} (There is none.)"));
-        }
-        check(code, "starting Vulkan")?;
-        let it = InstanceTable::load(|name| find_instance(instance, name));
+        let (instance, it) = start(options)?;
         match Self::open(instance, it, options) {
             Ok(gpu) => Ok(gpu),
             Err(why) => {
@@ -285,24 +321,7 @@ impl Gpu {
             };
             check((it.create_debug_utils_messenger_ext)(instance, &info, null(), &mut messenger), "listening to the layer")?;
         }
-        let mut count = 0u32;
-        check((it.enumerate_physical_devices)(instance, &mut count, null_mut()), "listing GPUs")?;
-        let mut all = vec![null_mut(); count as usize];
-        check((it.enumerate_physical_devices)(instance, &mut count, all.as_mut_ptr()), "listing GPUs")?;
-        let mut best: Option<Candidate> = None;
-        let mut refused = Vec::new();
-        for physical in all {
-            match consider(&it, physical, options.prefer) {
-                Ok(one) if best.as_ref().map_or(true, |b| one.score > b.score) => best = Some(one),
-                Ok(_) => {}
-                Err(why) => refused.push(why),
-            }
-        }
-        let mut best = best.ok_or_else(|| if refused.is_empty() {
-            format!("{NEEDS} (There is none.)")
-        } else {
-            format!("{NEEDS} ({}.)", refused.join("; "))
-        })?;
+        let mut best = choose(&it, instance, options.prefer)?;
         best.rays &= !options.no_rays;
         best.mesh_shader &= !options.no_mesh;
         let device = create_device(&it, &best, !options.extensions.is_empty())?;

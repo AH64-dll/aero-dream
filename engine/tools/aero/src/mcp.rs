@@ -6,7 +6,9 @@ use std::io::{BufRead, Write};
 /// Read by every agent in every session, so each word has to earn its place.
 const ABOUT: &str = "\
 Builds and plays games in the Aero engine while they run. `do` holds commands, separated by ; or newlines.
-Begin: new FOLDER, open [FOLDER] [window]. World: ls, set crate*.model.tint=1,0,0,1, add lamp place position=0,3,0 light power=200, del, copy, undo, try 2s { EDITS }.
+Begin: new FOLDER, open [FOLDER]. It opens no window, and you need none: the window is for the person, and only they ask for it.
+Several agents share one running game. Always give who. Your own screen: screen at=crate, screen behind=player, screen turn=30, then shot and look show it, and nobody else notices. To step, restart, play or test without the others: open own, and close when done.
+World: ls, set crate*.model.tint=1,0,0,1, add lamp place position=0,3,0 light power=200, del, copy, undo, try 2s { EDITS }.
 Use schema COMPONENT for machine-readable fields, schema entity NAME for spelling. Render named shots with review --list, review VIEW or review VIEW --json. Use review VIEW --repeat=3 --json for full-resolution error maps. The project stores views.json. Use survey X,Z ... for terrain or survey --rays=TOP,BOTTOM X,Z ... for collision support. Use environment to plan geometry in environment.json and environment --apply to publish.\n\
 Look: look [CAMERA] in words, shot [WIDTH] [names] as a picture. Play as a person: play forward 2s, look left 30, jump, until see door.
 Code: edit FOLDER/code/lib.rs with your own tools, then: code. Files: import FILE. Keep the world: keep.
@@ -27,7 +29,7 @@ fn tool() -> JsonValue {
     let properties = object(vec![
         ("do", property("commands")),
         ("as", role),
-        ("who", property("your name, such as modeler, if several agents work on one game: claims and undo are yours alone")),
+        ("who", property("your name, such as modeler, always the same: your screen, your own copy, claims and undo belong to it")),
         ("game", property("folder of the game, if it isn't the last one")),
     ]);
     let schema = object(vec![("type", text("object")), ("properties", properties), ("required", JsonValue::Array(vec![text("do")]))]);

@@ -27,7 +27,7 @@ impl Fit {
             if half.z.is_finite() { half.z.clamp(0.0, 1.0e4) } else { 0.0 },
         );
         // Only shapes that follow the model's triangles can be the wrong way round.
-        let follows = kind >= 5 || kind == 0 && half.min_element() <= 0.0;
+        let follows = kind >= 5 || kind <= 1 && half.min_element() <= 0.0;
         let way = |v: f32| if follows && v < 0.0 { -1.0 } else { 1.0 };
         let sc = sc * Vec3::new(way(scale.x), way(scale.y), way(scale.z));
         Fit { kind, is_dynamic, half: norm_vec3_words(half), scale: norm_vec3_words(sc) }
@@ -35,7 +35,12 @@ impl Fit {
 
     /// Whether the model has a say in it.
     pub fn needs_model(&self) -> bool {
-        self.kind >= 5 || self.kind == 0 && self.half.contains(&0)
+        let asks = match self.kind {
+            2 => 1,
+            3 | 4 => 2,
+            _ => 3,
+        };
+        self.kind >= 5 || self.half[..asks].contains(&0)
     }
 
     /// This takes long for large models, so whoever knows early what will be needed can call it on another thread.
@@ -48,34 +53,34 @@ impl Fit {
             let (vertices, indices, bounds) = mirrored(&mesh, sc);
             return same.make(Some(MeshData { bounds, vertices: &vertices, indices: &indices }));
         }
-        let (sx, sy, sz) = (sc.x, sc.y, sc.z);
-        let unit_half = Vec3::splat(0.5) * sc;
+        // Without a model it counts as one metre large.
+        let own = mesh_opt.as_ref().map(|m| m.bounds).filter(|b| b.min.is_finite() && b.max.is_finite() && (b.max - b.min).min_element() >= 0.0);
+        let unit_half = own.map_or(Vec3::splat(0.5), |b| b.half()) * sc;
+        let (sx, sy, sz) = (unit_half.x, unit_half.y, unit_half.z);
         match self.kind {
             // Someone who writes sizes down wants them.
             0 if half.x > 0.0 && half.y > 0.0 && half.z > 0.0 => {
                 Shape::cuboid(half.max(Vec3::splat(0.01))).unwrap_or(Shape::Box { half: unit_half })
             }
             0 => mesh_opt.and_then(|m| fitting(&m, sc, is_dynamic)).unwrap_or(Shape::Box { half: unit_half }),
+            1 if half.min_element() > 0.0 => Shape::cuboid(half.max(Vec3::splat(0.01))).unwrap_or(Shape::Box { half: unit_half }),
             1 => {
-                let h = if half.x > 0.0 && half.y > 0.0 && half.z > 0.0 {
-                    half
-                } else {
-                    unit_half
-                };
-                Shape::cuboid(h.max(Vec3::splat(0.01))).unwrap_or(Shape::Box { half: unit_half })
+                let middle = own.map_or(Vec3::ZERO, |b| b.center() * sc);
+                box_at(unit_half.max(Vec3::splat(0.01)), middle, is_dynamic).unwrap_or(Shape::Box { half: unit_half })
             }
             2 => {
-                let r = if half.x > 0.0 { half.x } else { 0.5 * sx.max(sy).max(sz) }.max(0.01);
+                let r = if half.x > 0.0 { half.x } else { sx.max(sy).max(sz) }.max(0.01);
                 Shape::Sphere { radius: r }
             }
             3 => {
-                let r = if half.x > 0.0 { half.x } else { 0.5 * sx.max(sz) }.max(0.01);
-                let hh = if half.y > 0.0 { half.y } else { 0.5 * sy }.max(0.0);
+                let r = if half.x > 0.0 { half.x } else { sx.max(sz) }.max(0.01);
+                // Its round ends are within the model's height too.
+                let hh = if half.y > 0.0 { half.y } else if own.is_some() { sy - r } else { sy }.max(0.0);
                 Shape::Capsule { half_height: hh, radius: r }
             }
             4 => {
-                let r = if half.x > 0.0 { half.x } else { 0.5 * sx.max(sz) }.max(0.01);
-                let hh = if half.y > 0.0 { half.y } else { 0.5 * sy }.max(0.01);
+                let r = if half.x > 0.0 { half.x } else { sx.max(sz) }.max(0.01);
+                let hh = if half.y > 0.0 { half.y } else { sy }.max(0.01);
                 Shape::Cylinder { half_height: hh, radius: r }
             }
             5 => {
@@ -277,6 +282,26 @@ fn box_at(half: Vec3, middle: Vec3, is_dynamic: bool) -> Result<Shape, PhysicsEr
 mod tests {
     use super::*;
 
+    /// Whoever asks for a box and doesn't say how large gets one that is as large as the model, and where the model is.
+    #[test]
+    fn a_shape_without_a_size_takes_the_models() {
+        let (min, max) = (Vec3::new(-2.0, 0.0, -0.5), Vec3::new(2.0, 3.0, 0.5));
+        let vertices = [min, max, Vec3::new(2.0, 0.0, 0.5)];
+        let of = |kind, half, model: bool| {
+            let fit = Fit::new(kind, false, half, Vec3::ONE);
+            assert_eq!(fit.needs_model(), half == Vec3::ZERO);
+            fit.make(model.then_some(MeshData { bounds: Aabb { min, max }, vertices: &vertices, indices: &[[0, 1, 2]] }))
+        };
+        let Shape::Compound(own) = of(1, Vec3::ZERO, true) else { panic!("it stands on its origin") };
+        let child = &own[0];
+        assert!(matches!(child.shape, Shape::Box { half } if half == Vec3::new(2.0, 1.5, 0.5)) && child.offset == Vec3::Y * 1.5);
+        assert!(matches!(of(1, Vec3::ZERO, false), Shape::Box { half } if half == Vec3::splat(0.5)), "nothing to go by");
+        assert!(matches!(of(1, Vec3::splat(0.2), true), Shape::Box { half } if half == Vec3::splat(0.2)), "who says it gets it");
+        assert!(matches!(of(4, Vec3::ZERO, true), Shape::Cylinder { half_height, radius } if half_height == 1.5 && radius == 2.0));
+        assert!(matches!(of(3, Vec3::ZERO, true), Shape::Capsule { half_height, radius } if half_height == 0.0 && radius == 2.0));
+        assert!(matches!(of(2, Vec3::ZERO, false), Shape::Sphere { radius } if radius == 0.5));
+    }
+
     /// A wedge can be walked up and a box stays the quick box.
     #[test]
     fn bodies_fit_their_models() {
@@ -308,6 +333,6 @@ mod tests {
         let (plain, turned) = (up(Vec3::ONE), up(Vec3::new(-1.0, 1.0, 1.0)));
         assert!(plain.x < -0.1 && plain.y > 0.5, "{plain:?}");
         assert!((turned - Vec3::new(-plain.x, plain.y, plain.z)).length() < 1e-5, "{turned:?}");
-        assert_eq!(Fit::new(1, false, Vec3::ZERO, Vec3::new(-1.0, 1.0, 1.0)), Fit::new(1, false, Vec3::ZERO, Vec3::ONE));
+        assert_eq!(Fit::new(1, false, Vec3::ONE, Vec3::new(-1.0, 1.0, 1.0)), Fit::new(1, false, Vec3::ONE, Vec3::ONE), "a box with a size has no other side");
     }
 }

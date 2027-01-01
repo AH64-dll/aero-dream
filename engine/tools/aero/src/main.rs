@@ -24,19 +24,20 @@ use std::process::{Command, ExitCode};
 
 const HELP: &str = "\
 aero new GAME               a small game in a new folder
-aero play GAME              builds its code and plays it in a window
+aero play GAME              builds its code and plays it in a window. If agents have it open already, the window opens there
 aero preview GAME [TICK] [WIDTHxHEIGHT]   render one PNG with the same shaders as the finished game
 aero storage GAME [--quarantine]    inspect disk use and unused versioned meshes
 aero compare REFERENCE RENDER NEW_FOLDER [--cuts=4.5,9]   video and frame comparisons
 aero environment GAME [--init] [--apply] [--live-checks]    plan or publish procedural architecture, props and planting
 aero preflight GAME -- COMMANDS    validate edits and capture options in an isolated session
-aero benchmark GAME [--seconds=60] [--size=840x840] [--fallback]   measure offscreen real-time frame costs
+aero benchmark GAME [--seconds=60] [--size=840x840] [--level=0-5] [--fallback]   measure offscreen real-time frame costs
 aero survey GAME [--tick=N] [--rays=TOP,BOTTOM] X,Z ...   sample terrain or collision support as JSON
 aero studio GAME [--fallback]  warm, isolated JSON-lines previews on stdin and stdout
 aero shader-info GAME [--init]   resolved shaders, includes and base version, optionally initialize overrides
 aero review GAME [VIEW ...] [--list] [--size=WxH] [--repeat=N] [--max-mae=N] [--max-peak=N] [--json]    named shots in one isolated player
 aero mcp [GAME]             the tool for agents, on stdin and stdout
-aero do GAME [player] [--who=NAME] -- COMMANDS   the same from a shell: open, code, shot, play forward 2s ..
+aero do GAME [player] [--who=NAME] -- COMMANDS   the same from a shell: open, code, screen at=door, shot, play forward 2s ..
+aero watch GAME [NAME]      shows you a game that agents work on, or the screen of one of them. In its window F8 goes through all
 aero list                   the games that are open on this computer
 aero close GAME|all         ends one of them, or all
 aero edit GAME              the editor: see, build and play it with the mouse, while agents work on the same game
@@ -84,8 +85,14 @@ fn run(args: &[String], rest: &[String]) -> Result<(), String> {
                 return Err(format!("do has no {odd}. The graphics chip: open gpu=fast"));
             }
             let role = if names.get(1) == Some(&"player") { "player" } else { "builder" };
+            // The -- before the commands is easily forgotten.
+            let loose = names.get(if role == "player" { 2 } else { 1 }..).unwrap_or_default().join(" ");
+            let text = if rest.is_empty() { loose } else { rest.join(" ") };
+            if text.trim().is_empty() {
+                return Err("write what to do, such as: aero do GAME -- 'ls hero; shot'. All commands: aero do GAME -- help".into());
+            }
             let mut agent = agent::Agent { game: code::whole(one()?).ok(), who: agent::name(args), opened: None };
-            println!("{}", agent.run(role, &rest.join(" "))?.text);
+            println!("{}", agent.run(role, &text)?.text);
             Ok(())
         }
         Some("list") => {
@@ -172,6 +179,11 @@ fn run(args: &[String], rest: &[String]) -> Result<(), String> {
             let game = code::whole(one()?).map_err(|e| format!("{}: {e}", names[0]))?;
             let mut agent = agent::Agent { game: Some(game), who: "shell".into(), opened: None };
             println!("{}", agent.run("builder", "open window")?.text);
+            Ok(())
+        }
+        Some("watch") => {
+            let game = code::whole(one()?).map_err(|e| format!("{}: {e}", names[0]))?;
+            println!("{}", open_games::watch(&game, names.get(1).copied())?);
             Ok(())
         }
         Some("pages") => pages::write(std::path::Path::new(one()?)),

@@ -153,9 +153,8 @@ impl System for Interface {
     fn step(&mut self, world: &mut World, around: &Around) {
         self.collect(world);
         self.show_asked(world);
-        if self.ui.borrow().font.is_none() && !aero_script::rows::<aero_script::Panel>(world).0.is_empty() {
-            let (first, others) = aero_assets::load_font_chain(Some(&self.folder));
-            self.ui.borrow_mut().font = Some(aero_ui::AeroFont::from_chain(first, others));
+        if !aero_script::rows::<aero_script::Panel>(world).0.is_empty() {
+            give_font(&mut self.ui.borrow_mut(), &self.folder);
         }
         // Looking for a new file asks the disk, so not in each tick.
         if world.tick % 30 == 0 && !self.ui.borrow().has_file() {
@@ -299,6 +298,26 @@ fn pushed(stick: &mut [i8; 2], axis: Axis, value: f32) -> Option<(&'static str, 
         .into_iter()
         .nth(across * 2 + (way > 0) as usize)
         .filter(|_| way != 0)
+}
+
+fn give_font(ui: &mut UiSystem, folder: &Path) {
+    if ui.font.is_none() {
+        let (first, others) = aero_assets::load_font_chain(Some(folder));
+        ui.font = Some(aero_ui::AeroFont::from_chain(first, others));
+    }
+}
+
+/// In a hidden game nobody paints the menu, and without that a key wouldn't know which button is below another.
+pub(crate) fn lay_out(shared: &SharedUi, folder: &Path, size: [u32; 2]) {
+    let mut ui = shared.borrow_mut();
+    if !ui.has_visible_content() {
+        return;
+    }
+    give_font(&mut ui, folder);
+    if let Some(font) = ui.font.take() {
+        ui.lay_out(Vec2::new(size[0].max(1) as f32, size[1].max(1) as f32), &font);
+        ui.font = Some(font);
+    }
 }
 
 /// Feeds window events to `UiSystem` before the game; returns only the events the UI did not consume.

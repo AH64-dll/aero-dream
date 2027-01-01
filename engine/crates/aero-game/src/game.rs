@@ -173,6 +173,8 @@ pub struct Shot {
     pub reply: u64,
     /// An entity to look from, or empty for the player's view.
     pub from: String,
+    /// Or the screen of whoever asks.
+    pub screen: Option<crate::Screen>,
     pub width: u32,
     /// Or as high as the window's shape says.
     pub height: Option<u32>,
@@ -293,7 +295,20 @@ pub struct Game {
     pub log: Vec<String>,
     pub shots: Vec<Shot>,
     /// Moving pictures for other programs. The app draws them, and drops those that nobody watches.
-    pub views: Vec<Feed>,
+    pub views: Vec<(Feed, String)>,
+    /// Those of agents, by name.
+    pub screens: std::collections::BTreeMap<String, crate::Screen>,
+    /// Whose screen the window shows instead of the game.
+    pub watched: Option<String>,
+    pub has_window: bool,
+    /// When the person at the window last pressed something.
+    pub touched: Option<Instant>,
+    /// What an agent wants to press, and the number of its answer. The app does it.
+    pub input_asked: Option<(u64, String)>,
+    /// One tick in each frame, as the app presses something in each. Nobody waits for real time then, unless they watch.
+    pub hurries: bool,
+    /// Who asked for the window to open or close while the game runs. The app does it and answers.
+    pub window_asked: Option<(u64, bool)>,
     pub(crate) playing: Option<Playing>,
     pub(crate) swapping: Option<Swapping>,
     /// Ticks that a `step` still has to run, and whom to tell.
@@ -360,6 +375,13 @@ impl Game {
             log: Vec::new(),
             shots: Vec::new(),
             views: Vec::new(),
+            screens: Default::default(),
+            watched: None,
+            has_window: false,
+            touched: None,
+            input_asked: None,
+            hurries: false,
+            window_asked: None,
             playing: None,
             swapping: None,
             steps: None,
@@ -385,6 +407,11 @@ impl Game {
         })
     }
 
+    /// Other helpers from the next tick on. A game that somebody plays wants more of them than one that nobody sees.
+    pub fn set_pool(&mut self, pool: Pool) {
+        self.pool = pool;
+    }
+
     pub fn add_system(&mut self, system: Box<dyn System>) {
         self.systems.push(system);
     }
@@ -404,14 +431,14 @@ impl Game {
         }
         let dt = self.clock.dt;
         // Without anybody at a window, only an agent waits for its steps: they need no real time.
-        if self.pace == Pace::Step || (self.steps.is_some() && !self.is_watched) {
+        if self.pace == Pace::Step || (self.steps.is_some() || self.hurries) && !self.is_watched {
             self.debt = 0.0;
             // As many as fit into a frame, so that an agent doesn't wait for real time.
             let started = Instant::now();
             // Who plays has to look at the screen now and then.
-            let most = self.playing.as_ref().map_or(u32::MAX, |p| p.pilot.blind());
+            let most = if self.hurries { 1 } else { self.playing.as_ref().map_or(u32::MAX, |p| p.pilot.blind()) };
             let mut ticks = 0;
-            while (self.steps.is_some() || self.playing.is_some()) && started.elapsed().as_millis() < 12 && ticks < most {
+            while (self.steps.is_some() || self.playing.is_some() || self.hurries) && started.elapsed().as_millis() < 12 && ticks < most {
                 self.tick();
                 after(&self.world);
                 ticks += 1;
@@ -674,6 +701,12 @@ impl Game {
                 None => playing.all_heard.push(what.clone()),
             }
         }
+    }
+
+    /// Whether anything goes on that nobody has to ask for again: steps, a new build on trial, a recording, or others who
+    /// play along.
+    pub fn is_busy(&self) -> bool {
+        self.playing.is_some() || self.hurries || self.input_asked.is_some() || self.steps.is_some() || self.swapping.is_some() || self.recorder.is_some() || self.together.is_some()
     }
 
     /// Whether an agent plays or time runs step by step, so that somebody wants to see it soon.

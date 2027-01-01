@@ -516,6 +516,8 @@ component! {
         fade: f32 = 1.0, 0.0..=1.0;
         /// Shakes the camera: 0.3 is a step of a giant, 1 a bomb nearby. It dies away by itself.
         shake: f32 = 0.0, 0.0..=1.0;
+        /// Shakes only the pad in the player's hands, such as for a shot or a landing. It dies away by itself too.
+        rumble: f32 = 0.0, 0.0..=1.0;
         /// Light in so many steps, as in drawings: 3 is a cartoon, 0 is real light.
         bands: f32 = 0.0, 0.0..=16.0;
         /// Width of lines around things and along their edges, for a picture 1000 lines high.
@@ -573,9 +575,21 @@ impl Controls {
     pub const A: u32 = 8192;
     pub const B: u32 = 16384;
     pub const C: u32 = 32768;
+    pub const D: u32 = 1 << 16;
+    pub const E: u32 = 1 << 17;
+    pub const F: u32 = 1 << 18;
+    pub const G: u32 = 1 << 19;
+    pub const H: u32 = 1 << 20;
+    pub const I: u32 = 1 << 21;
+    /// No action: the player used a pad last, and not keyboard or mouse. Hints should show its buttons.
+    pub const PAD: u32 = 1 << 31;
+    /// No action: the pad that the player used has gone, and nothing was pressed since. A good moment to open the menu.
+    pub const PAD_LOST: u32 = 1 << 30;
+    /// The actions without what only tells about the pad.
+    pub const DOES: u32 = (1 << 22) - 1;
 
     /// Every action and its name, for settings and for agents.
-    pub const ACTIONS: [(&'static str, u32); 16] = [
+    pub const ACTIONS: [(&'static str, u32); 22] = [
         ("jump", Self::JUMP),
         ("attack", Self::ATTACK),
         ("heavy", Self::HEAVY),
@@ -592,6 +606,12 @@ impl Controls {
         ("a", Self::A),
         ("b", Self::B),
         ("c", Self::C),
+        ("d", Self::D),
+        ("e", Self::E),
+        ("f", Self::F),
+        ("g", Self::G),
+        ("h", Self::H),
+        ("i", Self::I),
     ];
 
     pub fn holds(&self, action: u32) -> bool {

@@ -1,13 +1,17 @@
-use std::time::Instant;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+use crate::flow::Flow;
 use crate::pixels::Pixels;
 use crate::{Result, Setup};
 use aero_codec::{encode_png, PngColor};
-use aero_game::{Game, Shot};
+use aero_game::{Game, Screen, Shot, Stand};
 use aero_gpu::{Gpu, Options, Prefer, Swapchain};
 use aero_live::Seen;
-use aero_render::{Picture, Renderer, Scene, Sight, Sights, Targets};
+use aero_math::{Affine, Vec3};
+use aero_render::{Eye, Picture, Renderer, Scene, Sight, Sights, Targets};
+use aero_script::{Camera, Component, Graphics};
 use aero_window::Window;
-use aero_world::World;
+use aero_world::{Entity, World};
 
 /// Everything that makes pictures.
 pub struct Show {
@@ -22,12 +26,13 @@ pub struct Show {
     pub(crate) pixels: Pixels,
     last_settings: Option<(u32, u32, u32)>,
     last_tick: u64,
-    /// For the log: that it went down a step.
-    pub(crate) left_out: Option<String>,
+    /// For the log: that it went down a step, or keeps the pace in another way.
+    pub(crate) said: Option<String>,
     /// What the command line allows of the picture's width and height.
     most: f32,
+    /// This one, whatever the game says.
+    level: Option<u32>,
     pub(crate) size: [u32; 2],
-    shots: u32,
     review_base: Option<std::path::PathBuf>,
     pub(crate) shader_hash: String,
     /// Troubles that the log has.
@@ -39,6 +44,15 @@ pub struct Show {
     draw_cost: f32,
     /// Milliseconds that the last picture slept until the GPU or the screen was ready.
     pub waited: f32,
+    flow: Flow,
+    /// An agent's screen that the window shows instead of the game.
+    pub(crate) watched: Option<Screen>,
+    /// When the last picture was handed over.
+    shown: Option<Instant>,
+    /// When the last picture began.
+    started: Instant,
+    /// Milliseconds that `rest` took before the last picture.
+    pub(crate) rested: f32,
 }
 
 /// Agents rarely need more to know what is where, and it is drawn in a millisecond.
@@ -58,7 +72,13 @@ impl Show {
 
     /// The integrated GPU takes over if the fast one can't, for example because another program has all its memory.
     pub fn open(setup: &Setup, library: aero_render::Library) -> Result<Show> {
-        match Show::open_on(setup, setup.prefer, library.clone()) {
+        let mut first = Show::open_on(setup, setup.prefer, library.clone());
+        // Drivers fail at this now and then when the same program has just given the card back.
+        if first.as_ref().is_err_and(|why| why.contains(aero_gpu::LOST)) {
+            std::thread::sleep(Duration::from_millis(100));
+            first = Show::open_on(setup, setup.prefer, library.clone());
+        }
+        match first {
             Err(why) if why.starts_with(aero_gpu::NEEDS) => Err(why),
             Err(why) => {
                 // Opening a window fails too where the driver isn't there, with words that help nobody.
@@ -106,11 +126,11 @@ impl Show {
             window,
             pixels: Pixels::new(setup.scale, setup.spare),
             most: setup.scale,
+            level: setup.level,
             last_settings: None,
             last_tick: 0,
-            left_out: None,
+            said: None,
             size,
-            shots: 0,
             review_base: std::env::var_os("AERO_REVIEW_BASE").map(Into::into),
             shader_hash: if setup.benchmark.is_some() || std::env::var_os("AERO_REVIEW_BASE").is_some() {
                 aero_assets::shader_tree::hash(&setup.shaders)?
@@ -120,6 +140,11 @@ impl Show {
             scene_cost: 0.0,
             draw_cost: 0.0,
             waited: 0.0,
+            flow: Flow::default(),
+            watched: None,
+            shown: None,
+            started: Instant::now(),
+            rested: 0.0,
         })
     }
 
@@ -166,6 +191,9 @@ impl Show {
             self.known = now;
             let start = Instant::now();
             self.scene.update(world, dt);
+            if let Some(level) = self.level {
+                self.scene.graphics.get_or_insert_with(Graphics::start).level = level;
+            }
             let library = &self.renderer.library;
             self.scene.neck = self.scene.own.and_then(|own| Some((library.neck(own)?, library.moved_bone(own, aero_anim::H_NECK)?)));
             self.scene.head = self.scene.own.and_then(|own| {
@@ -176,6 +204,30 @@ impl Show {
                 Some((self.renderer.library.moved_bone(own, aero_anim::H_HEAD)?, much)).filter(|_| through_eyes)
             });
             follow(&mut self.scene_cost, start);
+        }
+    }
+
+    /// Until the screen is ready for another picture, if the driver doesn't wait for it. Gives the milliseconds that it took.
+    pub(crate) fn rest(&mut self) -> f32 {
+        let began = Instant::now();
+        self.rested = 0.0;
+        if let Some(window) = self.window.as_mut().filter(|w| self.flow.is_own && w.is_seen()) {
+            window.rest(self.started + Duration::from_secs_f32(1.0 / window.refresh().max(30.0)));
+            self.rested = began.elapsed().as_secs_f32() * 1e3;
+        }
+        self.started = Instant::now();
+        self.rested
+    }
+
+    /// After a picture: whether the driver holds them back for no reason.
+    fn follow_pace(&mut self) {
+        let gap = self.shown.replace(Instant::now()).map_or(0.0, |last| last.elapsed().as_secs_f32() * 1e3);
+        let (Some(window), Some(screen)) = (&mut self.window, &mut self.screen) else { return };
+        let work = (gap - self.waited).max(self.gpu.timings().total);
+        // Only where the desktop tells when it is ready. Elsewhere pictures would come without end.
+        if screen.vsync && self.flow.next(gap, work, window.refresh()) && window.ask_beat() {
+            screen.set_vsync(false);
+            self.said = Some(self.flow.words(window.refresh()));
         }
     }
 
@@ -196,7 +248,9 @@ impl Show {
 
     /// One picture on the screen. If somebody `asks`, it gives what earlier ones showed, or this one with `sync`.
     pub fn draw(&mut self, world: &World, part: f32, seconds: f32, asks: bool, sync: bool) -> Result<Vec<Seen>> {
-        let eye = self.scene.eye(None, part);
+        // An agent that plays goes by what the player sees.
+        let watched = self.watched.as_ref().filter(|_| !asks).and_then(|screen| self.eye_on(world, screen, part).ok());
+        let eye = watched.unwrap_or_else(|| self.scene.eye(None, part));
         if self.window.is_some() {
             let own = self.scene.graphics;
             // A processor that paints does everything else as well, so that all of its time counts, and nobody expects
@@ -221,7 +275,10 @@ impl Show {
         }
         (self.last_settings, self.last_tick) = (settings.0, world.tick);
         if self.pixels.less > self.renderer.less {
-            self.left_out = Some(format!("graphics: too slow with the fewest pixels, so it goes down a step ({} of 2). A chosen graphics.level stays as it is", self.pixels.less));
+            self.said = Some(format!("graphics: too slow with the fewest pixels, so it goes down a step ({} of 2). A chosen graphics.level stays as it is", self.pixels.less));
+        }
+        if self.pixels.less < self.renderer.less && is_free {
+            self.said = Some("graphics: there is time to spare, so it goes up a step again".into());
         }
         self.renderer.less = self.pixels.less;
         self.targets.set_scale(self.pixels.scale);
@@ -245,10 +302,16 @@ impl Show {
         let asleep = Instant::now();
         match &mut self.screen {
             // A desktop may let a picture wait until somebody can see the window again.
-            Some(screen) if self.window.as_ref().is_none_or(|w| w.is_seen()) => c.present(&self.targets.output, screen)?,
+            Some(screen) if self.window.as_ref().is_none_or(|w| w.is_seen()) => {
+                if let Some(window) = self.window.as_mut().filter(|_| self.flow.is_own) {
+                    window.ask_beat();
+                }
+                c.present(&self.targets.output, screen)?
+            }
             _ => c.submit()?,
         }
         self.waited += asleep.elapsed().as_secs_f32() * 1e3;
+        self.follow_pace();
         let sights = if sync { self.sights.latest(&self.gpu, &self.scene)? } else { sights };
         let own = self.player_in_view(world, &eye);
         Ok(sights.iter().filter_map(|s| seen(world, s, own)).collect())
@@ -266,6 +329,12 @@ impl Show {
     }
 
     pub(crate) fn paint_ui(&mut self, ui: &crate::interface::SharedUi) {
+        if let Some(overlay) = self.renderer.overlay.as_mut().filter(|_| self.watched.is_some()) {
+            // What a player reads belongs to the player's screen. Another size than before paints all of it again later.
+            overlay.list.clear();
+            overlay.last_viewport = [0; 2];
+            return;
+        }
         if let Some(overlay) = &mut self.renderer.overlay {
             let sz = self.targets.output_size;
             let eye = self.scene.eye(None, 1.0);
@@ -277,6 +346,29 @@ impl Show {
             }
             crate::interface::paint_panels(ui, overlay, &mut self.gpu, &self.renderer.library);
         }
+    }
+
+    /// Where a screen of an agent looks from.
+    pub(crate) fn eye_on(&self, world: &World, screen: &Screen, part: f32) -> Result<Eye> {
+        if let Stand::Eye(name) = &screen.stand {
+            return Ok(self.scene.eye(Some(world.find(name)?), part));
+        }
+        let places = |e: Entity| {
+            let seen = self.scene.place(e, part).map(|a| (a.position, a.rotation));
+            seen.or_else(|| aero_script::placed(world, e.index).map(|p| (p.position, p.rotation)))
+        };
+        let v = screen.view(world, &places)?;
+        let place = Affine { position: v.position, rotation: v.rotation, scale: Vec3::ONE };
+        Ok(Eye { place, camera: Camera { angle: v.angle, flat: v.flat, ..Camera::default() } })
+    }
+
+    /// Where a picture is seen from, now and a tick before. And whether that isn't what the player sees.
+    fn eyes_for(&self, world: &World, shot: &Shot) -> Result<(Eye, Eye, bool)> {
+        if let Some(screen) = &shot.screen {
+            return Ok((self.eye_on(world, screen, 1.0)?, self.eye_on(world, screen, 0.0)?, true));
+        }
+        let from = if shot.from.is_empty() { None } else { Some(world.find(&shot.from)?) };
+        Ok((self.scene.eye(from, 1.0), self.scene.eye(from, 0.0), from.is_some()))
     }
 
     pub(crate) fn height(&self, shot: &Shot) -> u32 {
@@ -295,8 +387,7 @@ impl Show {
 
     /// Draws one tick of a strip or a film, and gives the picture if it `is_taken`.
     pub fn frame(&mut self, game: &Game, shot: &Shot, targets: &mut Targets, is_taken: bool) -> Result<Option<Picture>> {
-        let from = if shot.from.is_empty() { None } else { Some(game.world.find(&shot.from)?) };
-        let (eye, before) = (self.scene.eye(from, 1.0), self.scene.eye(from, 0.0));
+        let (eye, before, _) = self.eyes_for(&game.world, shot)?;
         self.renderer.waits = true;
         self.renderer.spares = self.pixels.always_spares;
         self.renderer.part = shot.part;
@@ -308,8 +399,9 @@ impl Show {
 
     /// The path for the next picture. Old ones are written over, so that a long session doesn't fill the disk.
     pub fn next_path(&mut self, folder: &std::path::Path) -> std::path::PathBuf {
-        self.shots = self.shots % 64 + 1;
-        folder.join(format!("shot-{}.png", self.shots))
+        // It goes on counting when the graphics card was given back meanwhile.
+        static SHOTS: AtomicU32 = AtomicU32::new(0);
+        folder.join(format!("shot-{}.png", SHOTS.fetch_add(1, Ordering::Relaxed) % 64 + 1))
     }
 
     /// Writes a picture to a file and says where it is.
@@ -321,9 +413,8 @@ impl Show {
                 self.shader_hash = set.digest;
             }
         }
-        let from = if shot.from.is_empty() { None } else { Some(game.world.find(&shot.from)?) };
         let height = self.height(shot);
-        let (eye, before) = (self.scene.eye(from, 1.0), self.scene.eye(from, 0.0));
+        let (eye, before, is_other) = self.eyes_for(&game.world, shot)?;
         if let Some(overlay) = &mut self.renderer.overlay {
             let vp = eye.matrix(aero_math::Vec2::new(shot.width.max(1) as f32, height.max(1) as f32), aero_math::Vec2::ZERO);
             crate::interface::paint_overlay(ui, overlay, [shot.width, height], Some(&vp));
@@ -338,7 +429,7 @@ impl Show {
         self.renderer.waits = true;
         self.renderer.spares = self.pixels.always_spares;
         if shot.in_words {
-            let own = self.player_in_view(&game.world, &eye).filter(|_| from.is_none());
+            let own = self.player_in_view(&game.world, &eye).filter(|_| !is_other);
             let all = std::cell::RefCell::new(Vec::new());
             let note = |s: &Sight| {
                 all.borrow_mut().extend(seen(&game.world, s, own));
@@ -390,8 +481,8 @@ impl Show {
 
     /// A line for the log if shaders have changed.
     pub fn refresh(&mut self) -> Option<String> {
-        if let Some(left_out) = self.left_out.take() {
-            return Some(left_out);
+        if let Some(said) = self.said.take() {
+            return Some(said);
         }
         // Each trouble once, and again if it comes back later.
         self.reported.retain(|r| self.renderer.troubles.contains(r));

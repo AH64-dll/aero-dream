@@ -5,16 +5,22 @@ use aero_host::Trial;
 use aero_math::Vec3;
 use aero_script::abi::RayAsk;
 use aero_live::{ticks, view::Feed, Engine, Expectation, Pilot, Reply};
-use aero_world::{Entity, Kind, Texts, Value, World};
+use aero_world::{Entity, Event, Kind, Texts, Value, World};
+use std::time::Duration;
 
-const COMMANDS: [(&str, bool, &str); 25] = [
+const COMMANDS: [(&str, bool, &str); 30] = [
     ("schema", false, "schema [COMPONENT|entity NAME|entities [PREFIX]] - JSON command names, field types, limits, defaults and exact entity IDs"),
     ("check-shot", false, "check-shot shot|film|strip OPTIONS - validate capture without rendering"),
     ("play", true, "play forward+sprint 2s, look left 30, face door 1s, jump, until see guard or hurt - acts as the player, then tells what is seen and heard"),
+    ("input", false, "input pad_south, pad_leftx=1 0.5s, pad_leftshoulder+pad_rightx=0.7 0.3s, key_enter, w+space 1s, mouse=200:-30, mouse_left, wheel=-1, text=abc, wait 0.5s, down key_q, up key_q, unplug, plug - presses keys, mouse and a pad as a person does, one step after the other: menus and the player's own keys take them. pad_lefty=-1 is up. To act in the game without caring for keys: play"),
     ("shot", true, "shot [CAMERA] [WIDTH|WIDTHxHEIGHT] [names] [json=true] [part=NAME] - a picture, 512 wide. names: label entities. json=true: path, tick, size, warnings and how bright it is. part: one of the things it is made of, to see what is wrong with its light: bright, color, normal, rough, metal, far, open, shadow, through, light, sun, lamps, around, mirror or glow"),
+    ("send", false, "send EVENT [from=NAME] [to=NAME] [value=1] [at=X,Y,Z] - what scripts hear in the next tick, as if the game had sent it: to try what hit, door-open or a button of a menu does without playing up to it. at: where 'from' is, unless told"),
+    ("screen", false, "screen at=THING | from=X,Y,Z at=X,Y,Z | behind=THING [back=6] [up=2] | CAMERA | move=RIGHT,UP,FORWARD | turn=LEFT,UP | off, with wide=DEGREES size=640x360 - a screen of your own: your shot, look, strip, film and explain show it, and nobody else notices. Alone: what yours shows, and those of others. shot main: what the player sees"),
+    ("watch", false, "watch NAME | off - the window shows the screen of that agent. Only when the person at the window asks for it. F8 there goes through all"),
+    ("window", false, "window on | off - shows this running game to the person, or hides it again. Only when they ask to see it. Your own pictures need no window"),
     ("explain", false, "explain X,Y [CAMERA] [WIDTHxHEIGHT] - JSON about one place of a picture, a pixel such as 420,310 or parts such as 0.5,0.7 from the top left: whose surface it is, its material, how much light comes from the sun, lamps, around and mirrors, what water does to it, and the exposure"),
     ("strip", false, "strip 3s [COUNT] [CAMERA] [WIDTH|WIDTHxHEIGHT] [part=sun] - lets time go on and puts 8 pictures of it into one: shows how things move, and with part= which light flickers"),
-    ("film", false, "film 5s [CAMERA] [WIDTH|WIDTHxHEIGHT] [fps=30] [format=png|mp4] - unique take with manifest. mp4 streams to ffmpeg. AERO_CAPTURE_DIR sets the root"),
+    ("film", false, "film 5s [CAMERA] [WIDTH|WIDTHxHEIGHT] [fps=30] [format=png|mp4] - unique take with manifest, and what is heard in it: in the mp4, or beside the pictures as sound.wav. It says how loud that is. mp4 streams to ffmpeg. AERO_CAPTURE_DIR sets the root"),
     ("look", true, "look [CAMERA] - what is in view, in words. Cheaper than a picture"),
     ("support", false, "support TOP,BOTTOM X,Z ... - JSON downward collision hits in metres for 1 to 128 locations"),
     ("ray", false, "ray FROM TO|along X,Y,Z [REACH] - what is hit first on the way, where, and how it faces. FROM and TO: X,Y,Z or a name"),
@@ -40,8 +46,9 @@ impl Engine for Game {
         &mut self.world
     }
 
-    fn allows(&self, verb: &str) -> Result<()> {
-        self.guest_may(verb)
+    fn allows(&self, who: &str, verb: &str) -> Result<()> {
+        self.guest_may(verb)?;
+        self.leaves_alone(who, verb)
     }
 
     fn edited(&mut self) {
@@ -115,15 +122,15 @@ impl Engine for Game {
         COMMANDS.iter().copied().chain(others).collect()
     }
 
-    fn command(&mut self, _who: &str, verb: &str, args: &[String]) -> Option<Reply> {
+    fn command(&mut self, who: &str, verb: &str, args: &[String]) -> Option<Reply> {
         let first = args.first().map(String::as_str);
         Some(match verb {
             "schema" => Reply::Now(crate::schema::describe(self, args)),
             "check-shot" => {
                 let pace = self.pace;
                 let result = match first {
-                    Some("shot") => self.start_shot(&args[1..],None),
-                    Some("film"|"strip") => self.start_strip(&args[1..],first==Some("film")),
+                    Some("shot") => self.start_shot(who, &args[1..],None),
+                    Some("film"|"strip") => self.start_strip(who, &args[1..],first==Some("film")),
                     _ => Err("expected shot, film or strip".into()),
                 };
                 self.pace = pace;
@@ -134,12 +141,17 @@ impl Engine for Game {
                 }))
             }
             "play" => later(self.start_play(&args.join(" "))),
-            "shot" => later(self.start_shot(args, None)),
-            "explain" => later(self.start_explain(args)),
-            "strip" => later(self.start_strip(args, false)),
-            "film" => later(self.start_strip(args, true)),
-            "view" => Reply::Now(self.start_view()),
-            "look" => later(self.start_look(first)),
+            "shot" => later(self.start_shot(who, args, None)),
+            "send" => Reply::Now(self.send_event(args)),
+            "screen" => Reply::Now(self.change_screen(who, args)),
+            "watch" => Reply::Now(self.change_watched(first)),
+            "window" => self.ask_window(first),
+            "input" => later(self.start_input(args)),
+            "explain" => later(self.start_explain(who, args)),
+            "strip" => later(self.start_strip(who, args, false)),
+            "film" => later(self.start_strip(who, args, true)),
+            "view" => Reply::Now(self.start_view(first.unwrap_or(""))),
+            "look" => later(self.start_look(who, first)),
             "support" => Reply::Now(crate::survey::support(self, args)),
             "ray" => Reply::Now(self.cast(args)),
             "step" => later(self.start_steps(args)),
@@ -233,7 +245,71 @@ fn later(number: Result<u64>) -> Reply {
     }
 }
 
+/// What the player sees, for whoever has a screen of their own.
+const MAIN: &str = "main";
+
+/// How long after the last key somebody still plays, and how long they still want the game.
+const PLAYS: Duration = Duration::from_secs(60);
+const WANTS: Duration = Duration::from_secs(600);
+
 impl Game {
+    /// The window is the person's. Agents don't move time in it while they play, or close it.
+    fn leaves_alone(&self, who: &str, verb: &str) -> Result<()> {
+        let quiet = self.touched.filter(|_| self.has_window).map_or(Duration::MAX, |t| t.elapsed());
+        let moves_time = matches!(verb, "restart" | "load" | "replay" | "pace" | "step" | "play" | "strip" | "film" | "input" | "watch" | "window");
+        if aero_live::is_person(who) || !(moves_time && quiet < PLAYS || verb == "quit" && quiet < WANTS) {
+            return Ok(());
+        }
+        Err(format!("the person plays this game in its window now, so time and the window are theirs. For a copy only for you, in which {verb} works: open own. To see your screen they press F8"))
+    }
+
+    /// Nobody can tell it from one that the game sends itself.
+    fn send_event(&mut self, args: &[String]) -> Result<String> {
+        const USE: &str = "write: send EVENT [from=NAME] [to=NAME] [value=1] [at=X,Y,Z]";
+        let (name, options) = args.split_first().filter(|a| !a.0.contains('=')).ok_or(USE)?;
+        let (mut source, mut target, mut value, mut at) = (Entity::NONE, Entity::NONE, 0.0, None);
+        for option in options {
+            match option.split_once('=') {
+                Some(("from", who)) => source = self.world.find(who)?,
+                Some(("to", who)) => target = self.world.find(who)?,
+                Some(("value", v)) => value = v.parse().ok().filter(|v: &f32| v.is_finite()).ok_or_else(|| format!("'{v}' isn't a number"))?,
+                Some(("at", place)) => at = Some(self.spot(place)?.0),
+                _ => return Err(format!("unexpected {option}. {USE}")),
+            }
+        }
+        let at = at.or_else(|| Some(aero_script::placed(&self.world, source.index)?.position).filter(|_| source != Entity::NONE));
+        let kind = self.world.texts.put(name);
+        self.world.events.tell(Event { kind, source, target, value, at: at.unwrap_or(Vec3::ZERO) });
+        self.stop_recording("an event was sent from outside");
+        Ok(format!("{name} is heard in the next tick"))
+    }
+
+    fn start_input(&mut self, args: &[String]) -> Result<u64> {
+        if self.playing.is_some() || self.input_asked.is_some() || self.hurries {
+            return Err("somebody else is playing. Wait until they stop".into());
+        }
+        let reply = self.promise();
+        self.input_asked = Some((reply, args.join(" ")));
+        Ok(reply)
+    }
+
+    fn ask_window(&mut self, word: Option<&str>) -> Reply {
+        let wants = match word {
+            Some("on") => true,
+            Some("off") => false,
+            _ => return Reply::Now(Err("write: window on, or: window off".into())),
+        };
+        if wants == self.has_window {
+            return Reply::Now(Ok(if wants { "it has a window" } else { "it has no window" }.into()));
+        }
+        if self.window_asked.is_some() {
+            return Reply::Now(Err("somebody else has just asked for that".into()));
+        }
+        let reply = self.promise();
+        self.window_asked = Some((reply, wants));
+        Reply::Later(reply)
+    }
+
     fn start_play(&mut self, words: &str) -> Result<u64> {
         let pilot = Pilot::read(words)?;
         if pilot.needs_a_figure() && self.player().is_none() {
@@ -247,13 +323,20 @@ impl Game {
         Ok(reply)
     }
 
-    fn start_look(&mut self, from: Option<&str>) -> Result<u64> {
+    /// The screen that somebody's pictures show, unless they say what else.
+    fn screen_of(&self, who: &str, from: &str) -> Option<crate::Screen> {
+        if from.is_empty() { self.screens.get(who).cloned() } else { None }
+    }
+
+    fn start_look(&mut self, who: &str, from: Option<&str>) -> Result<u64> {
         let from = from.unwrap_or("");
+        let screen = self.screen_of(who, from);
+        let from = if from == MAIN { "" } else { from };
         if !from.is_empty() {
             self.world.find(from)?;
         }
         let reply = self.promise();
-        self.shots.push(Shot { reply, from: from.into(), width: 480, height: None, strip: None, names: false, in_words: true, json: false, part: 0, about: None });
+        self.shots.push(Shot { reply, from: from.into(), screen, width: 480, height: None, strip: None, names: false, in_words: true, json: false, part: 0, about: None });
         Ok(reply)
     }
 
@@ -290,17 +373,20 @@ impl Game {
         Ok(format!("{} at={point} normal={normal} distance={far}", self.world.name(hit.entity)))
     }
 
-    fn start_view(&mut self) -> Result<String> {
+    fn start_view(&mut self, of: &str) -> Result<String> {
+        if !of.is_empty() && !self.screens.contains_key(of) {
+            return self.change_watched(Some(of)).and(Err(format!("{of} has no screen")));
+        }
         if self.views.len() >= 4 {
             return Err("four programs watch already".into());
         }
         let feed = Feed::new(self.folder.path())?;
         let path = feed.path.display().to_string();
-        self.views.push(feed);
+        self.views.push((feed, of.into()));
         Ok(path)
     }
 
-    fn start_strip(&mut self, args: &[String], is_film: bool) -> Result<u64> {
+    fn start_strip(&mut self, who: &str, args: &[String], is_film: bool) -> Result<u64> {
         let verb = if is_film { "film" } else { "strip" };
         let ticks = args.first().and_then(|a| ticks(a)).filter(|t| (1..=60 * TICKS_PER_SECOND).contains(t));
         let ticks = ticks.ok_or_else(|| format!("write how long, up to a minute: {verb} 3s"))?;
@@ -337,13 +423,15 @@ impl Game {
         if !self.is_watched {
             self.pace = Pace::Step;
         }
-        self.start_shot(rest, Some(Strip { ticks, count: count.min(ticks), is_film, mp4: mp4.unwrap_or(false) }))
+        self.start_shot(who, rest, Some(Strip { ticks, count: count.min(ticks), is_film, mp4: mp4.unwrap_or(false) }))
     }
 
-    fn start_shot(&mut self, args: &[String], strip: Option<Strip>) -> Result<u64> {
+    fn start_shot(&mut self, who: &str, args: &[String], strip: Option<Strip>) -> Result<u64> {
         let width = if strip.is_some_and(|s| !s.is_film) { 320 } else { 512 };
-        let mut shot = Shot { reply: 0, from: String::new(), width, height: None, strip, names: false, in_words: false, json: false, part: 0, about: None };
+        let mut shot = Shot { reply: 0, from: String::new(), screen: None, width, height: None, strip, names: false, in_words: false, json: false, part: 0, about: None };
+        let (mut is_sized, mut is_main) = (false, false);
         for word in args {
+            is_sized |= word.starts_with(|c: char| c.is_ascii_digit());
             if let Some((w, h)) = word.split_once('x').and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))) {
                 if !(64..=3840).contains(&w) || !(64..=3840).contains(&h) {
                     return Err(format!("a picture is 64 to 3840 wide and high, not {word}"));
@@ -355,6 +443,7 @@ impl Game {
                 Ok(width) if (64..=3840).contains(&width) => shot.width = width,
                 Ok(width) => return Err(format!("a picture is 64 to 3840 wide, not {width}")),
                 Err(_) if word == "names" => shot.names = true,
+                Err(_) if word == MAIN => is_main = true,
                 Err(_) if word == "json=true" && strip.is_none() => shot.json = true,
                 Err(_) if word.starts_with("part=") => {
                     let name = &word[5..];
@@ -367,17 +456,25 @@ impl Game {
                 }
             }
         }
+        shot.screen = self.screen_of(who, if is_main { MAIN } else { &shot.from });
+        if let Some(screen) = &shot.screen {
+            let [w, h] = screen.size;
+            if !is_sized && strip.is_none() {
+                shot.width = w;
+            }
+            shot.height = shot.height.or(Some((shot.width * h / w).clamp(64, 3840)));
+        }
         shot.reply = self.promise();
         self.shots.push(shot.clone());
         Ok(shot.reply)
     }
 
-    fn start_explain(&mut self, args: &[String]) -> Result<u64> {
+    fn start_explain(&mut self, who: &str, args: &[String]) -> Result<u64> {
         const HOW: &str = "write: explain X,Y [CAMERA] [WIDTHxHEIGHT]. X,Y is a pixel such as 420,310, or parts of the picture from 0,0 at the top left to 1,1";
         let at = args.first().and_then(|a| a.split_once(',')).ok_or(HOW)?;
         let part = |s: &str| s.parse::<f32>().ok().filter(|n| (0.0..16384.0).contains(n)).ok_or(HOW);
         let about = [part(at.0)?, part(at.1)?];
-        let reply = self.start_shot(&args[1..], None)?;
+        let reply = self.start_shot(who, &args[1..], None)?;
         if let Some(shot) = self.shots.last_mut() {
             shot.about = Some(about);
         }

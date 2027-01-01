@@ -152,6 +152,43 @@ fn menus_hold_the_world_and_settings_change_how_loud_it_is() {
 }
 
 #[test]
+fn sounds_move_to_another_mixer_and_back_into_silence() {
+    let (mut sound, mut fill) = crate::create_audio_pair(48_000.0).unwrap();
+    let mut w = World::new();
+    for s in aero_script::engine_schemas() {
+        w.define(s).unwrap();
+    }
+    let e = w.spawn(Some("fan"));
+    w.add(e, w.table_number(Place::NAME).unwrap()).unwrap();
+    w.add(e, w.table_number(Sound::NAME).unwrap()).unwrap();
+    let name = w.texts.put("engine");
+    w.set(e, "sound", "source", &Value::Text(name)).unwrap();
+    w.set(e, "sound", "looping", &Value::U32(1)).unwrap();
+    w.set(e, "sound", "play", &Value::U32(1)).unwrap();
+    w.set(e, "sound", "reach", &Value::F32(0.0)).unwrap();
+    let pool = Pool::new(1);
+    let around = Around::alone(&pool, 1.0 / 60.0);
+    let mut out = vec![0.0f32; 1600];
+    let mut play = |sound: &mut SoundSystem, fill: &mut dyn FnMut(&mut [f32])| {
+        let mut sum = 0.0;
+        for _ in 0..30 {
+            sound.step(&mut w, &around);
+            fill(&mut out);
+            sum += out.iter().map(|x| x * x).sum::<f32>();
+        }
+        sum
+    };
+    assert!(play(&mut sound, &mut fill) > 0.1);
+    let next = sound.next_mixer();
+    *next.borrow_mut() = Some(None);
+    play(&mut sound, &mut fill);
+    assert!(sound.handle.is_none());
+    let (handle, mut other) = crate::create_mixer(48_000.0).unwrap();
+    *next.borrow_mut() = Some(Some(handle));
+    assert!(play(&mut sound, &mut other) > 0.1);
+}
+
+#[test]
 fn a_long_song_has_its_pitch_both_sides_and_its_whole_length() {
     // 100 s in stereo at 44100: a second of 440 Hz on the left, and then nothing.
     let dir = std::env::temp_dir().join(format!("aero-long-song-{}", std::process::id()));

@@ -33,10 +33,10 @@ component! {
 
     /// Which keys the player chose. An empty field takes the usual one, which is what the comment says. Several with
     /// spaces: `jump="space pad_south"`. Others are q, digit1, leftshift, up, mouse_left, mouse_middle, mouse_right,
-    /// pad_east, pad_leftshoulder, pad_righttrigger.. In a menu, `button "Jump" bind=prefs.keys.jump prefix="Jump: "
+    /// wheel_up, wheel_down, pad_east, pad_leftshoulder, pad_righttrigger.. In a menu, `button "Jump" bind=prefs.keys.jump prefix="Jump: "
     /// does="listen prefs.keys.jump"` takes the next key that is pressed.
     pub struct Keys("keys") {
-        /// How strongly a pad shakes with `look.shake`.
+        /// How strongly a pad shakes with `look.shake` and `look.rumble`.
         rumble: f32 = 1.0, 0.0..=1.0;
         /// w up
         forward: Text = Text(0);
@@ -78,6 +78,18 @@ component! {
         b: Text = Text(0);
         /// digit3
         c: Text = Text(0);
+        /// digit4
+        d: Text = Text(0);
+        /// digit5
+        e: Text = Text(0);
+        /// digit6
+        f: Text = Text(0);
+        /// digit7
+        g: Text = Text(0);
+        /// digit8
+        h: Text = Text(0);
+        /// digit9
+        i: Text = Text(0);
         /// How fast the mouse turns the view.
         mouse: f32 = 1.0, 0.05..=20.0;
         /// How fast the stick does.

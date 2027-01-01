@@ -63,7 +63,12 @@ pub struct SoundSystem {
     pub log_lines: Vec<String>,
     /// Names that are neither files nor built in. Each is told once.
     unknown: std::collections::BTreeSet<String>,
+    next: NextMixer,
 }
+
+/// A mixer that the sounds move to with the next tick, or `None` in it for silence. So a game can get a window and lose
+/// it again while it runs, and what plays goes on from where it is.
+pub type NextMixer = std::rc::Rc<std::cell::RefCell<Option<Option<MixerHandle>>>>;
 
 impl SoundSystem {
     pub fn headless(sample_rate: f32) -> Self {
@@ -76,7 +81,24 @@ impl SoundSystem {
             cam_pos: Vec3::ZERO, listener: Entity::NONE, cam_rot: Quat::IDENTITY, seed: 1, auto_sounds: true, levels: Default::default(), hits: None, recent: Vec::new(),
             log_lines: Vec::new(),
             unknown: Default::default(),
+            next: Default::default(),
         }
+    }
+
+    /// Where the program puts another mixer, from `create_mixer`.
+    pub fn next_mixer(&self) -> NextMixer { self.next.clone() }
+
+    fn move_to_next(&mut self) {
+        let Some(handle) = self.next.borrow_mut().take() else { return };
+        self.handle = handle;
+        // The new one knows none of the sounds yet. Voices without an ID begin again at their place.
+        self.cache.clear();
+        for voice in self.voices.values_mut() {
+            (voice.voice_id, voice.mixer_confirmed) = (None, false);
+        }
+        self.levels = Default::default();
+        self.last_room = (1.0, 1.2, 0.0);
+        let _ = self.install_speech_ducking();
     }
 
     pub fn with_handle(handle: MixerHandle, sample_rate: f32) -> Self {
@@ -255,6 +277,7 @@ impl System for SoundSystem {
     }
 
     fn troubles(&mut self, world: &World) -> Vec<String> {
+        self.move_to_next();
         // Asks for new ones now, not when they are first heard.
         let mut names: Vec<&str> = aero_script::rows::<Sound>(world).1.iter().map(|s| world.texts.get(s.source)).collect();
         names.sort_unstable();
@@ -276,11 +299,13 @@ impl System for SoundSystem {
     }
 
     fn waits(&mut self, world: &World) {
+        self.move_to_next();
         self.hold(world);
     }
 
     fn step(&mut self, world: &mut World, around: &Around) {
         let dt = around.dt;
+        self.move_to_next();
         self.go_on(world);
         self.stamp = self.stamp.wrapping_add(1).max(1);
         self.drain_loader();

@@ -4,7 +4,13 @@ use crate::habits::{our_command, with_hint};
 use crate::words::{commands, words};
 use crate::{diff, edit, help, read, Engine, Expectation, Result};
 use aero_world::World;
+use std::time::{Duration, Instant};
 use std::collections::BTreeMap;
+
+/// Whether the person themselves says it, from a shell without a name or from the editor, and not an agent.
+pub fn is_person(who: &str) -> bool {
+    matches!(who, "shell" | "user" | "editor" | "list")
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Role {
@@ -43,6 +49,8 @@ pub(crate) struct Agent {
     /// The world at this agent's last `changes`.
     pub known: Option<World>,
     pub claims: Vec<String>,
+    /// Its last command.
+    last: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -56,10 +64,38 @@ pub struct Desk {
 /// Letters in a reply before `more` is needed: roughly 400 tokens.
 const PAGE: usize = 1400;
 const MOST_COMMANDS: usize = 1000;
+/// Whoever said something within this time is still at work in the game.
+const AT_WORK: Duration = Duration::from_secs(120);
+/// What takes the world away from everybody.
+const ENDS: [&str; 4] = ["quit", "restart", "load", "replay"];
 
 impl Desk {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Whether somebody changed what no `keep` has written down.
+    pub fn has_edits(&self) -> bool {
+        !self.edits.is_empty()
+    }
+
+    /// One agent doesn't end the game, or begin it again, under the hands of another.
+    /// A shell that gave no name is most often the same agent, so it holds nobody back.
+    fn leaves_others(&self, who: &str, verb: &str) -> Result<()> {
+        if is_person(who) || !ENDS.contains(&verb) {
+            return Ok(());
+        }
+        let quiet = |a: &Agent| a.last.map(|t| t.elapsed()).filter(|t| *t < AT_WORK);
+        let others = self.agents.iter().filter(|a| a.0 != who && !matches!(a.0.as_str(), "list" | "shell")).filter_map(|(name, a)| Some((name, quiet(a)?)));
+        let Some((name, ago)) = others.min_by_key(|o| o.1) else { return Ok(()) };
+        let name = name.rsplit('\0').next().unwrap_or_default();
+        let way = if verb == "quit" {
+            "Leave it running: it rests by itself and costs next to nothing. For a newer engine, or to break things: open own"
+        } else {
+            "For a copy only for you, in which that works: open own"
+        };
+        let word = if verb == "quit" { "close" } else { verb };
+        Err(format!("{name} works in this game too, {} s ago. {way}. If that is you as well: {word} anyway", ago.as_secs()))
     }
 
     pub fn take(&mut self, id: u64, who: &str, role: Role, text: &str) {
@@ -115,6 +151,11 @@ impl Desk {
             }
             left = early;
         }
+    }
+
+    /// Whether somebody waits for an answer.
+    pub fn is_waiting(&self) -> bool {
+        !self.calls.is_empty()
     }
 
     /// The reply that a `Reply::Later` promised.
@@ -214,10 +255,17 @@ impl Desk {
                 return Reply::Now(Err(format!("a player can't '{verb}'. You have: {}", all.join(" "))));
             }
         }
-        if let Err(why) = engine.allows(verb) {
+        if let Err(why) = engine.allows(who, verb) {
+            return Reply::Now(Err(why));
+        }
+        let is_sure = ENDS.contains(&verb) && args.last().is_some_and(|a| a == "anyway");
+        if is_sure {
+            args.pop();
+        } else if let Err(why) = self.leaves_others(who, verb) {
             return Reply::Now(Err(why));
         }
         let agent = self.agents.entry(who.into()).or_default();
+        agent.last = Some(Instant::now());
         Reply::Now(match verb {
             "more" => Ok(std::mem::take(&mut agent.rest)),
             "help" => help::help(engine, role, &args),

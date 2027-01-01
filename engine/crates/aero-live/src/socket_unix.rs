@@ -47,6 +47,28 @@ impl Listener {
     }
 }
 
+#[repr(C)]
+struct Poll {
+    file: i32,
+    wanted: i16,
+    got: i16,
+}
+
+unsafe extern "C" {
+    fn poll(files: *mut Poll, count: u64, ms: i32) -> i32;
+}
+
+/// Until somebody calls, says something or can be told something, but not longer than this.
+pub fn rest<'a>(listener: &Listener, streams: impl Iterator<Item = (&'a Stream, bool)>, longest: Duration) {
+    use std::os::fd::AsRawFd;
+    const IN: i16 = 1;
+    const OUT: i16 = 4;
+    let mut all = vec![Poll { file: listener.listener.as_raw_fd(), wanted: IN, got: 0 }];
+    all.extend(streams.map(|(s, has_more)| Poll { file: s.as_raw_fd(), wanted: if has_more { IN | OUT } else { IN }, got: 0 }));
+    // Sound: the list is ours, and the count is its length.
+    unsafe { poll(all.as_mut_ptr(), all.len() as u64, longest.as_millis() as i32) };
+}
+
 pub fn connect(path: &str, _patience: Duration) -> Result<Stream> {
     short(path, |p| UnixStream::connect(p)).map_err(|_| format!("no game is running at {path}"))
 }

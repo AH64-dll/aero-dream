@@ -19,7 +19,7 @@ pub mod view;
 mod tests;
 mod words;
 
-pub use desk::{Call, Desk, Reply, Role};
+pub use desk::{is_person, Call, Desk, Reply, Role};
 pub use edit::build_all;
 pub use help::VERBS;
 pub use expect::Expectation;
@@ -36,7 +36,7 @@ pub type Result<T> = std::result::Result<T, String>;
 pub trait Engine {
     fn world(&mut self) -> &mut World;
     /// Whether this can be done now, or else why not.
-    fn allows(&self, _verb: &str) -> Result<()> {
+    fn allows(&self, _who: &str, _verb: &str) -> Result<()> {
         Ok(())
     }
     /// Called after each edit from outside.

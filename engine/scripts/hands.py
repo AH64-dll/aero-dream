@@ -3,7 +3,7 @@
 It talks to the KWin at $WAYLAND_DISPLAY, which must run with KWIN_WAYLAND_NO_PERMISSION_CHECKS=1: see hidden-desktop.sh."""
 import os, socket, struct, sys, time
 if os.environ.get("AERO_HIDDEN") != "1": sys.exit("only for a hidden desktop: see hidden-desktop.sh")
-KEYS = {"escape": 1, "enter": 28, "space": 57, "shift": 42, "tab": 15, "backspace": 14, "f11": 87, "up": 103, "down": 108, "left": 105, "right": 106, "ctrl": 29, "altgr": 100}
+KEYS = {"escape": 1, "enter": 28, "space": 57, "shift": 42, "tab": 15, "backspace": 14, "f8": 66, "f11": 87, "up": 103, "down": 108, "left": 105, "right": 106, "ctrl": 29, "altgr": 100}
 for row, first in (("1234567890", 2), ("qwertyuiop", 16), ("asdfghjkl;'", 30), ("zxcvbnm,./", 44)):
     KEYS.update({c: first + i for i, c in enumerate(row)})
 s = socket.socket(socket.AF_UNIX); s.connect(os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ["WAYLAND_DISPLAY"]))

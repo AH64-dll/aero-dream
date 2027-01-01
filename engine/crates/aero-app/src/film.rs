@@ -1,5 +1,6 @@
 //! A take owns a new directory. Readers may publish only a complete manifest.
 //! The first unused legacy name is retained for scripts which capture once.
+use crate::sound::Tape;
 use crate::Result;
 use aero_codec::{write_json, JsonValue};
 use std::fs;
@@ -26,6 +27,9 @@ pub struct Take {
     spec: Spec,
     dir: PathBuf,
     child: Option<Child>,
+    tape: Option<Tape>,
+    /// What the manifest says about it.
+    sound: String,
     written: u32,
     tick: u64,
     bytes: u64,
@@ -61,6 +65,14 @@ fn available(root: &Path) -> io::Result<u64> {
         .and_then(|pct| l.split_once(pct)?.0.split_whitespace().last()?.parse::<u64>().ok()))
         .map(|n| n.saturating_mul(1024)).filter(|_| output.status.success())
         .ok_or_else(|| io::Error::other("cannot read free space with df -Pk"))
+}
+
+fn encoder() -> Command {
+    let mut cmd = Command::new(std::env::var_os("AERO_FFMPEG").unwrap_or_else(|| "ffmpeg".into()));
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+    cmd.args(["-nostdin", "-loglevel", "error", "-n"]);
+    cmd
 }
 
 fn reserve(first: &Path) -> io::Result<PathBuf> {
@@ -104,17 +116,13 @@ impl Take {
             return Err("MP4 needs even width and height. Use an explicit size such as 840x840".into());
         }
         let dir = reserve(target).map_err(|e| format!("{}: {e}", target.display()))?;
-        let mut take = Self { tick: spec.first, spec, dir, child: None, written: 0, bytes: 0,
+        let mut take = Self { tick: spec.first, spec, dir, child: None, tape: None, sound: String::new(), written: 0, bytes: 0,
             last_check: Instant::now(), complete: false };
         take.manifest("incomplete").map_err(|e| take.error(e))?;
         take.preflight(0)?;
         if take.spec.mp4 {
-            let encoder = std::env::var_os("AERO_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
             let log = fs::File::create(take.dir.join("encoder.log")).map_err(|e| take.error(e))?;
-            let mut cmd = Command::new(encoder);
-            #[cfg(windows)]
-            std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
-            let child = cmd.args(["-nostdin","-loglevel","error","-n","-f","rawvideo","-pix_fmt","rgba",
+            let child = encoder().args(["-f","rawvideo","-pix_fmt","rgba",
                 "-video_size",&format!("{w}x{h}"),"-framerate",&format!("{:.9}",take.rate()),
                 "-i","pipe:0","-an","-c:v","libx264","-preset","veryfast","-crf","15","-pix_fmt","yuv420p",
                 "-movflags","+faststart","-f","mp4"]).arg(take.dir.join("movie.mp4.part"))
@@ -123,6 +131,30 @@ impl Take {
             take.child = Some(child);
         }
         Ok(take)
+    }
+
+    /// What is heard goes into the film too. `open` makes the file that it is given.
+    pub fn with_sound(&mut self, open: impl FnOnce(&Path) -> Result<Tape>) -> Result<()> {
+        self.tape = Some(open(&self.dir.join("sound.wav")).map_err(|e| self.error(e))?);
+        Ok(())
+    }
+
+    /// After each tick, whether it has a picture or not.
+    pub fn hear(&mut self) -> Result<()> {
+        let Some(tape) = &mut self.tape else { return Ok(()) };
+        tape.go_on(self.spec.dt).map_err(|e| self.error(e))
+    }
+
+    /// Without this only the sound in the movie is missing, and the file beside it has that.
+    fn join_sound(&mut self, movie: &Path, wav: &Path) -> bool {
+        let out = self.dir.join("sounding.mp4.part");
+        let Ok(log) = fs::File::options().append(true).open(self.dir.join("encoder.log")) else { return false };
+        let done = encoder().arg("-i").arg(movie).arg("-i").arg(wav)
+            .args(["-map","0:v","-map","1:a","-c:v","copy","-c:a","aac","-b:a","192k","-movflags","+faststart","-f","mp4"]).arg(&out)
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(log).status();
+        let is_done = done.is_ok_and(|s| s.success()) && fs::rename(&out, movie).is_ok();
+        let _ = fs::remove_file(if is_done { wav } else { &out });
+        is_done
     }
 
     fn rate(&self) -> f64 {
@@ -138,9 +170,9 @@ impl Take {
         let text = format!(concat!(
             "{{\"version\":1,\"status\":\"{}\",\"format\":\"{}\",\"file\":\"{}\",",
             "\"camera\":{},\"width\":{},\"height\":{},\"start_tick\":{},\"last_tick\":{},",
-            "\"ticks\":{},\"frames\":{},\"written\":{},\"fps\":{:.9},\"bytes\":{}}}\n"),
+            "\"ticks\":{},\"frames\":{},\"written\":{},\"fps\":{:.9},\"bytes\":{},\"sound\":{}}}\n"),
             status, kind, name, camera, w, h, self.spec.first, self.tick, self.spec.ticks,
-            self.spec.count, self.written, self.rate(), self.bytes);
+            self.spec.count, self.written, self.rate(), self.bytes, write_json(&JsonValue::String(self.sound.clone()), false));
         atomic(&self.dir.join("manifest.json"), text.as_bytes())
     }
 
@@ -202,17 +234,26 @@ impl Take {
             let status = child.wait().map_err(|e| self.error(e))?;
             if !status.success() { return Err(self.error(format!("ffmpeg exited with {status}, see encoder.log"))); }
             let part = self.dir.join("movie.mp4.part");
+            if let Some(tape) = self.tape.take() {
+                let wav = tape.path.clone();
+                self.sound = tape.finish().map_err(|e| self.error(e))?;
+                if !self.join_sound(&part, &wav) { self.sound += ", only in sound.wav, see encoder.log"; }
+            }
             self.bytes = fs::metadata(&part).map_err(|e| self.error(e))?.len();
             if self.bytes < 32 { return Err(self.error("encoder produced no movie")); }
             let out = self.dir.join("movie.mp4");
             fs::rename(part, &out).map_err(|e| self.error(e))?;
             out.display().to_string()
         } else {
+            if let Some(tape) = self.tape.take() {
+                self.sound = tape.finish().map_err(|e| self.error(e))? + ", in sound.wav";
+            }
             format!("{}/00001.png to {:05}.png", self.dir.display(),self.written)
         };
         self.manifest("complete").map_err(|e| self.error(e))?;
         self.complete = true;
-        Ok(format!("{path}, {}x{}, {:.3} each second\nmanifest {}", self.spec.size[0], self.spec.size[1],
+        let sound = if self.sound.is_empty() { String::new() } else { format!("\n{}", self.sound) };
+        Ok(format!("{path}, {}x{}, {:.3} each second{sound}\nmanifest {}", self.spec.size[0], self.spec.size[1],
             self.rate(), self.dir.join("manifest.json").display()))
     }
 }

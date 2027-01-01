@@ -9,6 +9,7 @@ use crate::text::FontProvider;
 use crate::theme::{srgb, Theme, Transform2D};
 use crate::ui_bind::{apply_screen_transition, build_screen_tree, ActionMap, BindingState};
 use crate::ui_doc::{parse_ui, UiDoc};
+use std::collections::BTreeMap;
 use crate::widgets::WidgetKind;
 use aero_game::{Around, Said, System};
 use aero_math::{Mat4, Vec2, Vec3, Vec4};
@@ -67,6 +68,9 @@ pub struct UiSystem {
     pub quits: bool,
     /// The screens before this one, for does=back.
     before: Vec<String>,
+    /// The button that led away from each of them, and the one to begin on after going back.
+    left_by: BTreeMap<String, String>,
+    returns_to: Option<String>,
     pub world_tags: Vec<WorldTag>,
     pub world_damage: Vec<WorldDamage>,
     /// Screens on things in the world. See `panel`.
@@ -108,6 +112,8 @@ impl UiSystem {
             wishes: Vec::new(),
             quits: false,
             before: Vec::new(),
+            left_by: BTreeMap::new(),
+            returns_to: None,
             world_tags: Vec::new(),
             world_damage: Vec::new(),
             panels: Vec::new(),
@@ -213,7 +219,10 @@ impl UiSystem {
             // Going to one that was there before is going back, so that menus don't pile up.
             if let Some(at) = self.before.iter().position(|b| b == name) {
                 self.before.truncate(at);
+                self.returns_to = self.left_by.remove(name);
             } else if !self.active_screen.is_empty() {
+                let by = self.chosen().to_string();
+                self.left_by.insert(self.active_screen.clone(), by);
                 self.before.push(std::mem::take(&mut self.active_screen));
             }
             self.active_screen = name.to_string();
@@ -424,11 +433,18 @@ impl UiSystem {
             self.slide_y,
             1.0,
         );
-        if let Some(lbl) = focused_lbl {
-            tree.focused = actions.labels.iter().find(|(_, l)| **l == lbl).map(|(id, _)| *id);
-        }
+        // A heading on the next screen may be called like the button that led there.
+        let can = |id: &NodeId| tree.nodes.get(id.0 as usize).is_some_and(|n| n.focusable && n.enabled && n.visible);
+        let called = |names: &BTreeMap<NodeId, String>, name: &str| names.iter().find(|(id, n)| *n == name && can(id)).map(|(id, _)| *id);
+        let back = self.returns_to.take().and_then(|by| called(&actions.ids, &by).or_else(|| called(&actions.events, &by)));
+        tree.focused = back.or_else(|| called(&actions.labels, &focused_lbl?));
         if tree.focused.is_none() {
             tree.focused = tree.nodes.iter().find(|n| n.focusable && n.enabled && n.visible).map(|n| n.id);
+        }
+        for id in actions.events.iter().filter(|(_, does)| does.starts_with("listen ")).map(|b| *b.0) {
+            if let Some(WidgetKind::Button { label, .. }) = tree.get_mut(id).map(|n| &mut n.widget) {
+                *label = crate::key_names::readable(label);
+            }
         }
         if let Some(path) = &self.listens {
             let button = actions.events.iter().find(|(_, does)| does.strip_prefix("listen ").is_some_and(|p| p.trim() == path)).map(|b| *b.0);
@@ -439,6 +455,15 @@ impl UiSystem {
         self.tree = tree;
         self.actions = actions;
         self.dirty_tree = false;
+    }
+
+    /// Puts everything in its place without a picture, so that keys and mouse find the buttons of a menu that nobody looks at.
+    pub fn lay_out(&mut self, viewport: Vec2, font: &dyn FontProvider) {
+        if self.dirty_tree {
+            self.rebuild_tree();
+        }
+        let scale = self.effective_scale(viewport);
+        self.tree.layout(viewport, Edges::all(0.0), scale, font);
     }
 
     /// Lay out and paint the active screen into `out` at `viewport` pixels (auto-scaled if unset).
@@ -454,11 +479,8 @@ impl UiSystem {
         view_proj: Option<&Mat4>,
         out: &mut DrawList,
     ) -> bool {
-        if self.dirty_tree {
-            self.rebuild_tree();
-        }
+        self.lay_out(viewport, font);
         let scale = self.effective_scale(viewport);
-        self.tree.layout(viewport, Edges::all(0.0), scale, font);
         let has_world = view_proj.is_some()
             && (!self.world_tags.is_empty() || !self.world_damage.is_empty());
         if has_world {
@@ -650,7 +672,9 @@ impl System for UiSystem {
                 } else if self.press(&rest) {
                     Ok(Said::Words(format!("pressed {rest}")))
                 } else {
-                    Err(format!("no button called '{rest}'"))
+                    let key = rest.trim().to_ascii_lowercase();
+                    let way = if crate::key_names::is_key(&key) { format!(". For a key: input key_{key}") } else { String::new() };
+                    Err(format!("no button called '{rest}'{way}"))
                 }
             }
             "screen" | "show" => {

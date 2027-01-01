@@ -122,10 +122,14 @@ impl std::fmt::Display for UiParseError {
     }
 }
 
+/// Menus of real games with two languages and pictures of every key have needed more than a quarter of this.
+const MOST_TEXT: usize = 1024 * 1024;
+
 /// Parse a `ui` text file into a `UiDoc` (never panics; reports clear errors with line numbers).
 pub fn parse_ui(src: &str) -> Result<UiDoc, UiParseError> {
-    if src.len() > 256 * 1024 {
-        return Err(UiParseError { line: 1, message: "ui file exceeds 256 KiB limit".into() });
+    if src.len() > MOST_TEXT {
+        let message = format!("a ui file may have {} KB, and this one has {} KB", MOST_TEXT / 1024, src.len() / 1024);
+        return Err(UiParseError { line: 1, message });
     }
     let mut screens: Vec<UiScreenDoc> = Vec::new();
     // Stack of (indent_level, index path from current screen's children).

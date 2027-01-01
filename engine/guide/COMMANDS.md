@@ -30,7 +30,12 @@ plays it.
 - `schema [COMPONENT|entity NAME|entities [PREFIX]]`: JSON command names, field types, limits, defaults and exact entity IDs
 - `check-shot shot|film|strip OPTIONS`: validate capture without rendering
 - `play forward+sprint 2s, look left 30, face door 1s, jump, until see guard or hurt`: acts as the player, then tells what is seen and heard
+- `input pad_south, pad_leftx=1 0.5s, pad_leftshoulder+pad_rightx=0.7 0.3s, key_enter, w+space 1s, mouse=200:-30, mouse_left, wheel=-1, text=abc, wait 0.5s, down key_q, up key_q, unplug, plug`: presses keys, mouse and a pad as a person does, one step after the other: menus and the player's own keys take them. pad_lefty=-1 is up. To act in the game without caring for keys: play
 - `shot [CAMERA] [WIDTH|WIDTHxHEIGHT] [names] [json=true] [part=NAME]`: a picture, 512 wide. names: label entities. json=true: path, tick, size, warnings and how bright it is. part: one of the things it is made of, to see what is wrong with its light: bright, color, normal, rough, metal, far, open, shadow, through, light, sun, lamps, around, mirror or glow
+- `send EVENT [from=NAME] [to=NAME] [value=1] [at=X,Y,Z]`: what scripts hear in the next tick, as if the game had sent it: to try what hit, door-open or a button of a menu does without playing up to it. at: where 'from' is, unless told
+- `screen at=THING | from=X,Y,Z at=X,Y,Z | behind=THING [back=6] [up=2] | CAMERA | move=RIGHT,UP,FORWARD | turn=LEFT,UP | off, with wide=DEGREES size=640x360`: a screen of your own: your shot, look, strip, film and explain show it, and nobody else notices. Alone: what yours shows, and those of others. shot main: what the player sees
+- `watch NAME | off`: the window shows the screen of that agent. Only when the person at the window asks for it. F8 there goes through all
+- `window on | off`: shows this running game to the person, or hides it again. Only when they ask to see it. Your own pictures need no window
 - `explain X,Y [CAMERA] [WIDTHxHEIGHT]`: JSON about one place of a picture, a pixel such as 420,310 or parts such as 0.5,0.7 from the top left: whose surface it is, its material, how much light comes from the sun, lamps, around and mirrors, what water does to it, and the exposure
 - `strip 3s [COUNT] [CAMERA] [WIDTH|WIDTHxHEIGHT] [part=sun]`: lets time go on and puts 8 pictures of it into one: shows how things move, and with part= which light flickers
 - `film 5s [CAMERA] [WIDTH|WIDTHxHEIGHT] [fps=30] [format=png|mp4]`: unique take with manifest. mp4 streams to ffmpeg. AERO_CAPTURE_DIR sets the root

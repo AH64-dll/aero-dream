@@ -21,6 +21,15 @@ const ABS: u16 = 3;
 const FF: u16 = 0x15;
 const DROPPED: u16 = 3;
 const SOUTH: u16 = 0x130;
+/// Older and cheap pads only number their buttons, from here on.
+const FIRST: u16 = 0x120;
+/// The most common order is that of the first pads for consoles: triangle, circle, cross, square.
+const NUMBERED: [Button; 12] = [
+    Button::North, Button::East, Button::South, Button::West, Button::LeftShoulder, Button::RightShoulder, Button::LeftShoulder,
+    Button::RightShoulder, Button::Back, Button::Start, Button::LeftStick, Button::RightStick,
+];
+/// Logitech begins with its blue X on the left.
+const LOGITECH: [Button; 4] = [Button::West, Button::South, Button::East, Button::North];
 
 /// `struct input_event`.
 #[repr(C)]
@@ -54,6 +63,18 @@ struct Shape {
     swapped: bool,
     /// Its triggers are buttons only.
     flat_triggers: bool,
+    /// Its buttons have numbers instead of places. Logitech's have an order of their own.
+    numbered: Option<bool>,
+}
+
+/// Whether X and Y come the other way round: Linux calls them north and west, and drivers that copy the letters of an Xbox pad
+/// mean west and north. Those for pads of Sony and Nintendo go by the place.
+fn is_swapped(driver: &str, maker: &str, name: &str, has_gas: bool) -> bool {
+    let name = name.to_ascii_lowercase();
+    let is_placed = ["054c", "057e"].contains(&maker) && !driver.is_empty() && driver != "hid-generic";
+    let is_xbox = driver == "xpad" || ["045e", "28de"].contains(&maker) || ["x-box", "xbox", "x360", "xinput"].iter().any(|n| name.contains(n));
+    // With a pedal for gas it is one for phones, which have the letters of an Xbox pad too.
+    !is_placed && (is_xbox || has_gas)
 }
 
 const Z: usize = 2;
@@ -69,7 +90,7 @@ impl Shape {
     }
 
     fn new(ranges: [Range; 18], swapped: bool) -> Shape {
-        let mut s = Shape { ranges, z_is_stick: false, swapped, flat_triggers: false };
+        let mut s = Shape { ranges, z_is_stick: false, swapped, flat_triggers: false, numbered: None };
         s.z_is_stick = !s.has(RIGHT_X) && s.has(Z) && s.has(RZ);
         s.flat_triggers = if s.z_is_stick { !s.has(GAS) || !s.has(BRAKE) } else { !s.has(Z) || !s.has(RZ) };
         s
@@ -79,6 +100,10 @@ impl Shape {
         Some(match code {
             0 => Axis::LeftX,
             1 => Axis::LeftY,
+            // Cheap ones have a third axis that is the first once more, and then the right stick.
+            Z if self.numbered.is_some() && self.has(RIGHT_X) => return None,
+            RZ if self.numbered.is_some() && self.has(4) => return None,
+            RZ if self.numbered.is_some() => Axis::RightY,
             Z if self.z_is_stick => Axis::RightX,
             RZ if self.z_is_stick => Axis::RightY,
             Z | BRAKE => Axis::LeftTrigger,
@@ -90,6 +115,11 @@ impl Shape {
     }
 
     fn button(&self, code: u16) -> Option<Button> {
+        if let Some(is_logitech) = self.numbered {
+            // Buttons 6 and 7 are the triggers.
+            let number = code.checked_sub(FIRST).filter(|n| ![6, 7].contains(n))? as usize;
+            return if is_logitech { LOGITECH.get(number) } else { None }.or(NUMBERED.get(number)).copied();
+        }
         Some(match code {
             SOUTH => Button::South,
             0x131 => Button::East,
@@ -125,8 +155,8 @@ impl Shape {
                 let down = raw.value == 1;
                 match (self.button(code), code) {
                     (Some(button), _) => press(button, down),
-                    (None, 0x138 | 0x139) if self.flat_triggers => {
-                        let axis = if code == 0x138 { Axis::LeftTrigger } else { Axis::RightTrigger };
+                    (None, 0x138 | 0x139 | 0x126 | 0x127) if self.flat_triggers => {
+                        let axis = if code & 1 == 0 { Axis::LeftTrigger } else { Axis::RightTrigger };
                         out.push(Event::PadAxis { pad, axis, value: down as u32 as f32 });
                     }
                     _ => {}
@@ -261,7 +291,10 @@ impl Pad {
         }
         let mut keys = [0u8; 96];
         let got = unsafe { ioctl(file, ask(0x20 + KEY as c_ulong, keys.len()), keys.as_mut_ptr() as *mut c_void) };
-        if got < 0 || keys[SOUTH as usize / 8] >> (SOUTH % 8) & 1 == 0 {
+        let has_key = |code: u16| got >= 0 && keys[code as usize / 8] >> (code % 8) & 1 == 1;
+        // A joystick has fewer buttons than these.
+        let is_numbered = !has_key(SOUTH) && (FIRST..FIRST + 10).all(has_key);
+        if !has_key(SOUTH) && !is_numbered {
             unsafe { close(file) };
             return Tried::Other;
         }
@@ -273,9 +306,13 @@ impl Pad {
         }
         let driver = std::fs::read_link(format!("/sys/class/input/{name}/device/device/driver")).ok();
         let driver = driver.as_ref().and_then(|d| d.file_name()).and_then(|d| d.to_str()).unwrap_or("").to_string();
-        let maker = std::fs::read_to_string(format!("/sys/class/input/{name}/device/id/vendor")).unwrap_or_default();
-        let swapped = driver == "xpad" || maker.trim() == "045e";
-        let shape = Shape::new(ranges, swapped);
+        let about = |what: &str| std::fs::read_to_string(format!("/sys/class/input/{name}/device/{what}")).unwrap_or_default().trim().to_string();
+        let maker = about("id/vendor");
+        let has_gas = [GAS, BRAKE].iter().all(|i| ranges[*i].most > ranges[*i].least);
+        let mut shape = Shape::new(ranges, is_swapped(&driver, &maker, &about("name"), has_gas));
+        if is_numbered {
+            (shape.numbered, shape.flat_triggers) = (Some(maker == "046d"), true);
+        }
         Tried::Pad(Pad { id, file, name: name.into(), shape, held: 0, effect: -1 })
     }
 
@@ -294,7 +331,7 @@ impl Pad {
         let mut keys = [0u8; 96];
         if unsafe { ioctl(self.file, ask(0x18, keys.len()), keys.as_mut_ptr() as *mut c_void) } >= 0 {
             let has_hat = self.shape.has(HAT_X);
-            for code in (SOUTH..0x13f).chain(0x220..if has_hat { 0x220 } else { 0x224 }) {
+            for code in (FIRST..0x13f).chain(0x220..if has_hat { 0x220 } else { 0x224 }) {
                 let value = (keys[code as usize / 8] >> (code % 8) & 1) as i32;
                 self.shape.decode(self.id, &Raw { kind: KEY, code, value, ..Raw::default() }, &mut self.held, out);
             }
@@ -376,5 +413,36 @@ mod tests {
         pads.poll(&mut out);
         assert_eq!(size_of::<Raw>(), 24);
         assert!(out.len() >= pads.pads.len());
+    }
+
+    #[test]
+    fn letters_and_places() {
+        // The driver, who made it, its name, and whether it has a pedal for gas.
+        for (driver, maker, name, has_gas, swapped) in [
+            ("xpad", "045e", "Microsoft X-Box 360 pad", false, true),
+            ("xpad", "2dc8", "8BitDo Ultimate", false, true),
+            ("", "28de", "Microsoft X-Box 360 pad 0", false, true),
+            ("microsoft", "045e", "Xbox Wireless Controller", true, true),
+            ("playstation", "054c", "DualSense Wireless Controller", false, false),
+            ("nintendo", "057e", "Nintendo Switch Pro Controller", false, false),
+            ("hid-generic", "18d1", "Google LLC Stadia Controller", true, true),
+            ("hid-generic", "0f0d", "HORIPAD", false, false),
+        ] {
+            assert_eq!(is_swapped(driver, maker, name, has_gas), swapped, "{name}");
+        }
+    }
+
+    #[test]
+    fn cheap_pads_that_only_number_their_buttons() {
+        let all = [(0, 0, 255), (1, 0, 255), (2, 0, 255), (3, 0, 255), (5, 0, 255), (16, -1, 1), (17, -1, 1)];
+        let mut s = shape(&all, false);
+        (s.numbered, s.flat_triggers) = (Some(false), true);
+        let press = |button| Event::PadButton { pad: 3, button, down: true };
+        let axis = |axis, value| Event::PadAxis { pad: 3, axis, value };
+        assert_eq!(says(&s, &[(KEY, 0x122, 1), (KEY, 0x120, 1), (KEY, 0x129, 1)]), [press(Button::South), press(Button::North), press(Button::Start)]);
+        assert_eq!(says(&s, &[(KEY, 0x126, 1), (KEY, 0x127, 1)]), [axis(Axis::LeftTrigger, 1.0), axis(Axis::RightTrigger, 1.0)]);
+        assert_eq!(says(&s, &[(ABS, 2, 0), (ABS, 3, 255), (ABS, 5, 0)]), [axis(Axis::RightX, 1.0), axis(Axis::RightY, -1.0)]);
+        s.numbered = Some(true);
+        assert_eq!(says(&s, &[(KEY, 0x120, 1), (KEY, 0x121, 1), (KEY, 0x124, 1)]), [press(Button::West), press(Button::South), press(Button::LeftShoulder)]);
     }
 }

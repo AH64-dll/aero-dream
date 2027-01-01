@@ -376,3 +376,23 @@ fn strangers_and_leftovers() {
     drop(server);
     assert!(!path.exists());
 }
+
+#[test]
+fn nobody_ends_a_game_that_others_work_in() {
+    let (mut d, mut e) = (Desk::new(), fake());
+    let mut say = |who: &str, text: &str| {
+        d.take(1, who, Role::Builder, text);
+        d.work(&mut e).pop().unwrap().1
+    };
+    // Alone, or after nobody but the list of games, all is allowed. This engine only doesn't know how.
+    say("list", "ls");
+    assert!(!say("ann", "quit").contains("open own"));
+    say("bob", "ls");
+    for verb in ["quit", "restart", "load there", "replay that"] {
+        let said = say("ann", verb);
+        assert!(said.contains("bob works in this game too") && said.contains("open own"), "{verb}: {said}");
+    }
+    assert!(!say("ann", "ls").contains("ERROR"));
+    assert!(!say("user", "quit").contains("open own"), "the person may");
+    assert!(!say("ann", "quit anyway").contains("open own"), "and whoever has two names");
+}

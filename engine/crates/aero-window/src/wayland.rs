@@ -53,6 +53,7 @@ functions! { Client {
     wl_proxy_marshal_array_flags(Proxy, u32, *const Interface, u32, u32, *mut u64) -> Proxy;
     wl_proxy_add_dispatcher(Proxy, Dispatch, *const c_void, *mut c_void) -> c_int;
     wl_proxy_get_version(Proxy) -> u32;
+    wl_proxy_destroy(Proxy);
 } }
 
 const DESTROY: u32 = 1;
@@ -122,6 +123,8 @@ enum From {
     Keyboard,
     Relative,
     Scale,
+    Screen,
+    Beat,
 }
 
 struct State {
@@ -153,6 +156,14 @@ struct State {
     shape: Proxy,
     /// Keeps the screen on while it is there.
     awake: Proxy,
+    /// The screens, with how many thousandths of a picture each shows in a second.
+    screens: Vec<(Proxy, u32)>,
+    /// Those that the window is on.
+    on: Vec<Proxy>,
+    /// Hears when the desktop has shown a picture and is ready for the next one.
+    beat: Option<Box<Ear>>,
+    /// Since when that is waited for.
+    due: Option<Instant>,
     /// The number of the seat among all that the desktop offers.
     seat_name: u32,
     events: Vec<Event>,
@@ -263,6 +274,17 @@ impl State {
                 self.is_closed = true;
                 self.events.push(Event::Close);
             }
+            (From::Surface, 0) => self.on.push(a[0] as usize as Proxy),
+            (From::Surface, 1) => self.on.retain(|on| *on != a[0] as usize as Proxy),
+            (From::Screen, 1) if a[0] & 1 != 0 => {
+                if let Some(screen) = self.screens.iter_mut().find(|s| s.0 == object) {
+                    screen.1 = a[3] as u32;
+                }
+            }
+            (From::Beat, 0) => {
+                self.due = None;
+                (self.c.wl_proxy_destroy)(object);
+            }
             // Only for desktops that know no parts of points.
             (From::Surface, 2) if self.scales.is_null() => self.scaled(a[0] as u32 * 120),
             (From::Scale, 0) => self.scaled(a[0] as u32),
@@ -289,6 +311,11 @@ impl State {
                 self.seat = self.bind(name, interface, version, 8);
                 self.seat_name = name;
                 self.listen(self.seat, From::Seat);
+            }
+            "wl_output" => {
+                let screen = self.bind(name, interface, version, 1);
+                self.listen(screen, From::Screen);
+                self.screens.push((screen, 0));
             }
             "wp_viewporter" => self.viewporter = self.bind(name, interface, version, 1),
             "zxdg_decoration_manager_v1" => self.decorator = self.bind(name, interface, version, 1),
@@ -552,6 +579,7 @@ impl Desktop {
             registry: no, compositor: no, shell: no, seat: no, viewporter: no, decorator: no, relatives: no, constraints: no,
             scales: no, shapes: no, idlers: no, pixels: no, surface: no, frame: no, top: no, viewport: no, pointer: no, keyboard: no,
             relative: no, locked: no, shape: no, awake: no,
+            screens: Vec::new(), on: Vec::new(), beat: None, due: None,
             seat_name: 0, events: Vec::new(), size, asked: [0; 2], own: size, scale: 120,
             is_open: false, is_closed: false, is_full: false, is_suspended: false, is_captured: false, is_typing: false,
             typing: Typing::new().ok(), mouse: [0.0; 2], entered: 0, wheel: Default::default(), repeats: None,
@@ -585,7 +613,8 @@ impl Desktop {
         if (c.wl_display_roundtrip)(display) < 0 { Err("the desktop ended the connection".into()) } else { Ok(()) }
     }
 
-    fn hear(&mut self) {
+    /// Takes what the desktop said, and waits up to `ms` milliseconds until it says something.
+    fn hear(&mut self, ms: c_int) {
         let (c, display) = unsafe { ((*self.state).c, (*self.state).display) };
         while (c.wl_display_prepare_read)(display) != 0 {
             if (c.wl_display_dispatch_pending)(display) < 0 {
@@ -593,7 +622,7 @@ impl Desktop {
             }
         }
         (c.wl_display_flush)(display);
-        if is_ready((c.wl_display_get_fd)(display), 0) {
+        if is_ready((c.wl_display_get_fd)(display), ms) {
             (c.wl_display_read_events)(display);
         } else {
             (c.wl_display_cancel_read)(display);
@@ -616,10 +645,46 @@ impl Desktop {
 
     pub fn poll(&mut self, events: &mut Vec<Event>) {
         if !self.look().is_closed {
-            self.hear();
+            self.hear(0);
             self.state().repeat();
         }
         events.append(&mut self.state().events);
+    }
+
+    /// Asks the desktop to say when it has shown the next picture that goes to it, and is ready for another one.
+    pub fn ask_beat(&mut self) -> bool {
+        let address = self.state;
+        let state = self.state();
+        if state.due.is_none() {
+            let beat = state.send(state.surface, 3, Some("wl_callback"), &[0], 0);
+            if beat.is_null() {
+                return false;
+            }
+            let ear = &**state.beat.get_or_insert_with(|| Box::new(Ear { from: From::Beat, state: address })) as *const Ear;
+            (state.c.wl_proxy_add_dispatcher)(beat, dispatch, ear as *const c_void, null_mut());
+            state.due = Some(Instant::now());
+        }
+        true
+    }
+
+    /// Until then, but not longer than to this moment.
+    pub fn rest(&mut self, end: Instant) {
+        while self.look().due.is_some() && !self.look().is_closed {
+            let left = end.saturating_duration_since(Instant::now());
+            // The system counts whole milliseconds here, which is much for a screen that shows 144 pictures.
+            if left < Duration::from_millis(1) {
+                std::thread::sleep(left);
+                return self.hear(0);
+            }
+            self.hear(left.as_millis() as c_int);
+        }
+    }
+
+    /// Pictures in a second that the window's screen shows, or 0 if nobody knows.
+    pub fn refresh(&self) -> f32 {
+        let state = self.look();
+        let on = state.screens.iter().filter(|s| state.on.is_empty() || state.on.contains(&s.0));
+        on.map(|s| s.1).max().unwrap_or(0) as f32 / 1000.0
     }
 
     pub fn surface(&self, instance: *mut c_void) -> Result<u64, String> {

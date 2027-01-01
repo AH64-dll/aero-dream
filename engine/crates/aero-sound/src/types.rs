@@ -66,8 +66,14 @@ pub fn audio_fill_callback(mut mixer: Mixer) -> Box<dyn FnMut(&mut [f32]) + Send
 pub fn create_audio_pair(
     sample_rate: f32,
 ) -> Result<(SoundSystem, Box<dyn FnMut(&mut [f32]) + Send>), AudioError> {
-    let (mixer, handle) = Mixer::new(sample_rate, ChannelLayout::Stereo, 256, 256, &default_buses())?;
+    let (handle, fill) = create_mixer(sample_rate)?;
     let mut sys = SoundSystem::with_handle(handle, sample_rate);
     sys.install_speech_ducking()?;
-    Ok((sys, audio_fill_callback(mixer)))
+    Ok((sys, fill))
+}
+
+/// For `SoundSystem::next_mixer`, and what fills the speaker's buffers from it.
+pub fn create_mixer(sample_rate: f32) -> Result<(aero_audio::MixerHandle, Box<dyn FnMut(&mut [f32]) + Send>), AudioError> {
+    let (mixer, handle) = Mixer::new(sample_rate, ChannelLayout::Stereo, 256, 256, &default_buses())?;
+    Ok((handle, audio_fill_callback(mixer)))
 }

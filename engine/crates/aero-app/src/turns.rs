@@ -14,11 +14,53 @@ pub(crate) struct Turns {
     /// Milliseconds from reading keys and mouse until the picture that shows it is handed to the screen: a mean of the
     /// last ones, and the worst of the ten seconds before and since then.
     answer: [f32; 3],
+    /// Milliseconds from one picture to the next, for the last ones, and how much of it was spent asleep.
+    gaps: std::collections::VecDeque<[f32; 2]>,
+    shown: Option<Instant>,
+    /// What one picture's turns were busy with, as a mean that follows slowly.
+    usual: Parts,
+    sum: Parts,
 }
+
+/// Pictures that `gaps` remembers: some seconds.
+const GAPS: usize = 512;
 
 impl Turns {
     pub fn new() -> Self {
-        Self { mark: Instant::now(), now: Vec::new(), worst: Default::default(), since: Instant::now(), answer: [0.0; 3] }
+        Self { mark: Instant::now(), now: Vec::new(), worst: Default::default(), since: Instant::now(), answer: [0.0; 3], gaps: Default::default(), shown: None, usual: Vec::new(), sum: Vec::new() }
+    }
+
+    /// A picture went to the screen, and this turn slept `waited` milliseconds for the graphics card or the screen.
+    pub fn shown(&mut self, waited: f32) {
+        let now = Instant::now();
+        // After a while without any, the time since the last one says nothing about how fast they come.
+        if let Some(gap) = self.shown.replace(now).map(|last| (now - last).as_secs_f32() * 1e3).filter(|gap| *gap < 1000.0) {
+            if self.gaps.len() == GAPS {
+                self.gaps.pop_front();
+            }
+            self.gaps.push_back([gap, waited.min(gap)]);
+            for &(name, time) in &self.sum {
+                match self.usual.iter_mut().find(|p| p.0 == name) {
+                    Some(part) => part.1 += (time - part.1) * 0.02,
+                    None => self.usual.push((name, time)),
+                }
+            }
+        }
+        self.sum.clear();
+    }
+
+    /// What the player sees of it all: how many pictures come each second, and how evenly.
+    fn pace(&self) -> String {
+        if self.gaps.len() < 30 {
+            return String::new();
+        }
+        let count = self.gaps.len();
+        let [whole, asleep] = self.gaps.iter().fold([0.0; 2], |sum, g| [sum[0] + g[0], sum[1] + g[1]]);
+        let mut gaps: Vec<f32> = self.gaps.iter().map(|g| g[0]).collect();
+        gaps.sort_by(|a, b| b.total_cmp(a));
+        let worst = gaps.iter().take(count.div_ceil(100));
+        let low = 1000.0 * count.div_ceil(100) as f32 / worst.sum::<f32>();
+        format!("\n{:.0} pictures a second, {low:.0} in the slowest hundredth, longest gap {:.1} ms. Each waits {:.1} ms and takes the processor {:.1}: {}", 1000.0 * count as f32 / whole, gaps[0], asleep / count as f32, (whole - asleep) / count as f32, list(&self.usual, 0.05))
     }
 
     /// Somebody pressed or moved something at that moment, and the picture that knows of it is on its way.
@@ -52,6 +94,12 @@ impl Turns {
             self.answer = [self.answer[0], self.answer[2], 0.0];
             self.since = Instant::now();
         }
+        for &(name, time) in &self.now {
+            match self.sum.iter_mut().find(|p| p.0 == name) {
+                Some(part) => part.1 += time,
+                None => self.sum.push((name, time)),
+            }
+        }
         if counts && sum(&self.now) > sum(&self.worst[1]) {
             std::mem::swap(&mut self.worst[1], &mut self.now);
         }
@@ -62,10 +110,9 @@ impl Turns {
     pub fn words(&self) -> String {
         let [old, new] = &self.worst;
         let worst = if sum(old) > sum(new) { old } else { new };
-        let mut parts: Parts = worst.iter().filter(|p| p.1 >= 0.1).copied().collect();
-        parts.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let parts: Vec<String> = parts.iter().map(|p| format!("{} {:.1}", p.0, p.1)).collect();
-        let mut out = if parts.is_empty() { String::new() } else { format!("\nworst turn in 10 s {:.1} ms: {}", sum(worst), parts.join(", ")) };
+        let parts = list(worst, 0.1);
+        let mut out = if parts.is_empty() { String::new() } else { format!("\nworst turn in 10 s {:.1} ms: {parts}", sum(worst)) };
+        out.insert_str(0, &self.pace());
         let [mean, old, new] = self.answer;
         if old.max(new) > 0.0 {
             // What the graphics card and the screen take comes on top, and only the card's part is known.
@@ -77,6 +124,13 @@ impl Turns {
 
 fn sum(parts: &Parts) -> f32 {
     parts.iter().map(|p| p.1).sum()
+}
+
+/// Those that took at least so many milliseconds, the longest first.
+fn list(parts: &Parts, least: f32) -> String {
+    let mut parts: Parts = parts.iter().filter(|p| p.1 >= least).copied().collect();
+    parts.sort_by(|a, b| b.1.total_cmp(&a.1));
+    parts.iter().map(|p| format!("{} {:.1}", p.0, p.1)).collect::<Vec<_>>().join(", ")
 }
 
 #[cfg(test)]
@@ -97,5 +151,14 @@ mod tests {
         t.end(false);
         let ms = sum(&t.worst[1]);
         assert!((12.0..30.0).contains(&ms) && t.words().contains("ms: ticks "), "{}", t.words());
+    }
+
+    #[test]
+    fn tells_how_evenly_pictures_come() {
+        let mut t = Turns::new();
+        assert!(!t.words().contains("pictures a second"), "nothing to tell yet");
+        t.gaps.extend((0..200).map(|i| if i % 100 == 0 { [50.0, 10.0] } else { [10.0, 6.0] }));
+        let words = t.words();
+        assert!(words.contains("96 pictures a second, 20 in the slowest hundredth, longest gap 50.0 ms"), "{words}");
     }
 }

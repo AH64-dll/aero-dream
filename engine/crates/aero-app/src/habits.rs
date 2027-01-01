@@ -34,10 +34,11 @@ fn around(angle: f32) -> f32 {
 impl Habit {
     fn watch(&mut self, controls: &Controls, walker: &Walker) {
         self.turned = around(self.turned - controls.look.x);
-        if walker.jump > 0.0 && controls.pressed != 0 {
+        let pressed = controls.pressed & Controls::DOES;
+        if walker.jump > 0.0 && pressed != 0 {
             // A key that was pressed in both jumps, so that one pressed by chance is soon forgotten.
-            let both = self.jump.0 & controls.pressed;
-            self.jump = (if both != 0 { both } else { controls.pressed }, walker.jump);
+            let both = self.jump.0 & pressed;
+            self.jump = (if both != 0 { both } else { pressed }, walker.jump);
         }
         let stick = Vec3::new(controls.walk.x, 0.0, -controls.walk.y);
         let wish = Vec3::new(walker.wish.x, 0.0, walker.wish.z);

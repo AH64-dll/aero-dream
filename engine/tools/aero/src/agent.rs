@@ -26,12 +26,12 @@ const OWN: [(&str, &str); 11] = [
     ("survey", "survey [--tick=N] [--rays=TOP,BOTTOM] X,Z ... | --points=FILE | --sizes=FILE - JSON heights and slopes in an isolated player. Default terrain, rays for collision bodies"),
     ("review", "review [VIEW ...] [--list] [--size=WxH] [--repeat=N] [--max-mae=N] [--max-peak=N] [--set=entity.component.field=value] [--part=sun,lamps] [--explain=X,Y] [--json] [--fallback] - validates views.json and renders named shots in an isolated player. Edits are in memory"),
     ("preview", "preview [TICK] [WIDTHxHEIGHT] - builds the game, takes a picture using the shipped shader selection and exits. Defaults to tick 1, 720x720. For an open game use shot"),
-    ("open", "open [FOLDER] [window] [gpu=fast|integrated] - starts the game, builds its code first. Without window nobody sees it but you"),
+    ("open", "open [FOLDER] [own] [window] [gpu=fast|integrated] - starts the game, builds its code first. Nobody sees it: each agent looks through a screen of its own, see help screen. own: a copy only for you, in which you may step, restart and break things; your commands go there until close. window: the person wants to see it, also if it runs already"),
     ("new", "new FOLDER - a small game to begin with"),
     ("code", "code - builds FOLDER/code/lib.rs and swaps it into the running game. help code: how to write it"),
     ("import", "import FILE [NAME] [high=1.2 | long=4.8] [turn=180] [bones=bird|fish|sitter] - copies a file into the game's folder. high, long: a .glb gets that size in metres and stands on its place. turn: degrees, so that it looks along -z. bones: gives an animal without any a skeleton and animations; it has to look along -z (bird: flap, glide; fish: swim, dart; sitter: idle, look, eat). Tells its size and animations. Files that change there are loaded again"),
     ("ship", "ship [FOLDER] - makes the finished game: a program with everything it needs. Tries it, too"),
-    ("close", "close - ends the game"),
+    ("close", "close - ends your own copy if you have one, and otherwise the game, unless others work in it. Nobody needs to: a game without a window rests by itself"),
 ];
 
 /// What an agent may be called.
@@ -61,6 +61,9 @@ fn about(what: &aero_model::Inside, has_size: bool) -> String {
     said
 }
 
+/// A file that says that an agent works in a copy of its own.
+const OWN_COPY: &str = "open";
+
 /// A world that takes longer than this to build never will.
 const LONGEST: Duration = Duration::from_secs(180);
 
@@ -76,10 +79,10 @@ struct Shown {
 }
 
 impl Shown {
-    fn of(game: &Path) -> Option<Shown> {
+    fn of(game: &Path, state: &Path) -> Option<Shown> {
         let saved = std::fs::metadata(game.join("start.aero")).and_then(|m| m.modified()).ok()?;
         let now = saved.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos().to_string();
-        Some(Shown { note: game.join(".aero/shown"), now })
+        Some(Shown { note: state.join("shown"), now })
     }
 
     /// If this can't be written, only a hint is lost.
@@ -115,7 +118,9 @@ add eye place parent=player position=0,0.7,0 camera
 const FOR_AGENTS: &str = "\
 # A game made with Aero
 
-Open it once with `aero do . -- \"open window\"` and leave it open. Everything changes while it runs:
+Open it once with `aero do . --who=NAME -- open` and leave it open. It has no window, and needs none: agents look with
+`shot` and `look`. The window is for the person, who opens one with `aero play .` at any time. Everything changes while
+it runs:
 
 - A value: `aero do . -- \"set crate.place.position.y=2; shot 512\"`, then `keep` writes it into start.aero.
 - start.aero saved by a script or by hand: `restart`
@@ -123,7 +128,15 @@ Open it once with `aero do . -- \"open window\"` and leave it open. Everything c
 - Models, pictures, game.ui, group files: saving them is enough.
 
 `close` and `open` again only for a new version of the engine. `aero do . -- help` lists all commands.
-Several agents: each adds --who=NAME, and `claim THING` keeps the others off it.
+
+Several agents work in this one game, which is much lighter than a game for each:
+
+- Each says who it is: --who=NAME, or AERO_WHO. `claim THING` keeps the others off it.
+- Each has a screen of its own: `screen at=crate`, `screen behind=player`, then `shot`. Nobody else sees or notices it.
+- `step`, `restart` and `play` change time for everybody. Who needs that, or tests something: `open own` makes a copy
+  only for you, `close` ends it.
+- The person looks over your shoulder, if they like, with `aero watch . NAME`.
+
 The engine's skills aero-game, aero-live, aero-likeness and aero-team say more.
 ";
 
@@ -246,7 +259,7 @@ impl Agent {
         }
         let text = said.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
         for line in text.lines() {
-            let path = line.split(".png").next().map(|p| format!("{p}.png")).filter(|p| line.contains(".png ") && (p.contains("/.aero/shot-") || p.contains("/.aero/reviews/")));
+            let path = line.split(".png").next().map(|p| format!("{p}.png")).filter(|p| line.contains(".png ") && ["/.aero/shot-", "/.aero/reviews/", "/.aero/own/"].iter().any(|f| p.contains(f)));
             pictures.extend(path.map(PathBuf::from).filter(|p| p.is_file()));
         }
         Ok(Answer { text, pictures })
@@ -260,13 +273,38 @@ impl Agent {
         }
     }
 
+    /// Where a copy of the game would be that only this agent uses.
+    fn own_state(&self) -> Result<PathBuf, String> {
+        Ok(self.folder()?.join(".aero/own").join(&self.who))
+    }
+
+    /// Since `open own`, and until `close`.
+    fn has_own(&self) -> bool {
+        self.own_state().is_ok_and(|own| own.join(OWN_COPY).is_file())
+    }
+
+    /// Where the game keeps its socket and words that this agent's commands go to. Nobody lands in the game that all share
+    /// only because their own copy has crashed.
+    fn state(&self) -> Result<PathBuf, String> {
+        if self.has_own() { self.own_state() } else { Ok(self.folder()?.join(".aero")) }
+    }
+
+    fn not_running(&self) -> String {
+        if !self.has_own() {
+            return "the game isn't running. Use: open".into();
+        }
+        let output = self.state().ok().and_then(|s| std::fs::read_to_string(s.join("output")).ok()).unwrap_or_default();
+        format!("your own copy isn't running any more. Another one: open own. Back to the game that all share: close\n{}", last_words(&output)).trim_end().into()
+    }
+
     fn send(&self, role: &str, commands: &str) -> Result<String, String> {
-        let live = self.folder()?.join(".aero/live");
-        let output = || std::fs::read_to_string(self.folder().unwrap_or(Path::new("")).join(".aero/output")).unwrap_or_default();
+        let state = self.state()?;
+        let live = state.join("live");
+        let output = || std::fs::read_to_string(state.join("output")).unwrap_or_default();
         let before = output().len();
         let said = match aero_live::ask(&live.to_string_lossy(), &self.who, role, commands) {
             Ok(said) => said,
-            Err(why) if why.starts_with("no game is running") => return Err("the game isn't running. Use: open".into()),
+            Err(why) if why.starts_with("no game is running") => return Err(self.not_running()),
             Err(why) if !why.contains("ended before") => return Err(why),
             // It crashed. Its last words say more than that it is gone.
             Err(_) => {
@@ -281,7 +319,7 @@ impl Agent {
                 let words = words();
                 // Asked while it was closing.
                 if words.is_empty() && ask().is_err() {
-                    return Err("the game isn't running. Use: open".into());
+                    return Err(self.not_running());
                 }
                 return Err(format!("the game crashed:\n{words}"));
             }
@@ -295,7 +333,8 @@ impl Agent {
 
     /// Adds that start.aero was saved from outside, which a running game takes only with `restart`.
     fn with_news(&self, role: &str, commands: &str, text: String) -> String {
-        let Some(shown) = self.game.as_deref().and_then(Shown::of).filter(|_| role == "builder") else { return text };
+        let shown = self.game.as_deref().zip(self.state().ok()).and_then(|(game, state)| Shown::of(game, &state));
+        let Some(shown) = shown.filter(|_| role == "builder") else { return text };
         if aero_live::commands(commands).iter().any(|c| matches!(c.split_whitespace().next(), Some("restart" | "keep"))) {
             shown.is_shown();
             return text;
@@ -311,7 +350,7 @@ impl Agent {
     fn is_outdated(&self) -> bool {
         let when = |p: PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
         let engine = std::env::current_exe().ok().and_then(|own| when(own.with_file_name(format!("aero-run{EXE_SUFFIX}"))));
-        let begun = self.folder().ok().and_then(|game| when(game.join(".aero/live")));
+        let begun = self.state().ok().and_then(|state| when(state.join("live")));
         engine.zip(begun).is_some_and(|(engine, begun)| engine > begun)
     }
 
@@ -326,16 +365,25 @@ impl Agent {
             "review" => crate::review::run(self.folder()?, words),
             "environment" => environment(self.folder()?,words),
             "open" => {
-                let window = words.contains(&"window");
+                let (window, own) = (words.contains(&"window"), words.contains(&"own"));
                 let gpu = words.iter().find_map(|w| w.strip_prefix("gpu="));
-                let folder = words.iter().filter(|w| **w != "window" && !w.starts_with("gpu=")).copied().collect::<Vec<_>>().join(" ");
+                let folder = words.iter().filter(|w| !matches!(**w, "window" | "own") && !w.starts_with("gpu=")).copied().collect::<Vec<_>>().join(" ");
                 if !folder.is_empty() {
                     self.game = Some(code::whole(&folder).map_err(|e| format!("{folder}: {e}"))?);
                 }
+                if own && aero_live::is_person(&self.who) {
+                    return Err("say whose copy it is: --who=NAME, or who in MCP".into());
+                }
                 let started = Instant::now();
-                let said = self.open(window, gpu)?;
+                let said = self.open(window, own, gpu)?;
                 self.opened = said.as_ref().map(|_| started.elapsed().as_millis());
-                Ok(said.unwrap_or_else(|| "it runs already".into()))
+                let whose = if self.has_own() { "your own copy is " } else { "" };
+                match said {
+                    Some(said) => Ok(format!("{whose}{said}")),
+                    None if window => self.send("builder", "pace real; window on").map(|said| said.lines().last().unwrap_or("").into()),
+                    None if whose.is_empty() => Ok("it runs already".into()),
+                    None => Ok("your own copy runs already".into()),
+                }
             }
             // `new lamp light power=5` means a thing in the game, not a game.
             "new" if words.iter().any(|w| w.contains('=')) => self.send("builder", &format!("add {}", words.join(" "))),
@@ -368,12 +416,13 @@ impl Agent {
                 match self.send("builder", &format!("module game \"{}\"", code::slashes(&file))) {
                     // New code doesn't always fit into an old engine.
                     Err(_) if self.is_outdated() => {
+                        let window = self.send("builder", "watch").is_ok_and(|said| said.starts_with("the window"));
                         self.send("builder", "quit")?;
                         let asked = Instant::now();
                         while self.is_running() && asked.elapsed() < Duration::from_secs(5) {
                             std::thread::sleep(Duration::from_millis(20));
                         }
-                        let said = self.open(false, None)?.unwrap_or_default();
+                        let said = self.open(window, false, None)?.unwrap_or_default();
                         Ok(format!("the engine is newer than the open game, so that was started again: {said}"))
                     }
                     said => Ok(format!("built in {built} ms. {}", said?)),
@@ -447,7 +496,13 @@ impl Agent {
             }
             "ship" => crate::ship::ship(self.folder()?, words.first().copied()),
             _ => {
-                let said = self.send("builder", "quit")?;
+                if self.has_own() {
+                    let done = self.send("builder", "quit");
+                    std::fs::remove_file(self.own_state()?.join(OWN_COPY)).map_err(|e| e.to_string())?;
+                    self.opened = None;
+                    return Ok(if done.is_ok() { "your own copy is closed" } else { "your own copy had ended before" }.to_string() + ". Your commands go to the game that all share again");
+                }
+                let said = self.send("builder", if words.contains(&"anyway") { "quit anyway" } else { "quit" })?;
                 Ok(self.opened.take().map_or(said.clone(), |ms| format!("{said}. {}", left_open(ms))))
             }
         }
@@ -477,23 +532,31 @@ impl Agent {
         s.finish(text)
     }
 
-    fn open(&self, window: bool, gpu: Option<&str>) -> Result<Option<String>, String> {
+    fn open(&self, window: bool, own: bool, gpu: Option<&str>) -> Result<Option<String>, String> {
         let game = self.folder()?;
         let _lock = crate::session::launch_lock(game)?;
+        if own {
+            let state = self.own_state()?;
+            std::fs::create_dir_all(&state).and_then(|_| std::fs::write(state.join(OWN_COPY), "")).map_err(|e| format!("{}: {e}", state.display()))?;
+        }
+        let state = self.state()?;
         if self.is_running() {
             return Ok(None);
         }
         let mut notes = String::new();
-        let own = std::env::current_exe().map_err(|e| e.to_string())?;
-        let program = own.with_file_name(format!("aero-run{EXE_SUFFIX}"));
+        let tool = std::env::current_exe().map_err(|e| e.to_string())?;
+        let program = tool.with_file_name(format!("aero-run{EXE_SUFFIX}"));
         if !program.is_file() {
             return Err(format!("no {}. Build it: cargo build --release -p aero-run", program.display()));
         }
-        std::fs::create_dir_all(game.join(".aero")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&state).map_err(|e| e.to_string())?;
         let mut command = Command::new(program);
         command.arg(game).arg("--shaders").arg(code::shader_root(game)?);
         if !window {
             command.arg("--hidden");
+        }
+        if self.has_own() {
+            command.args(["--own", &self.who]);
         }
         if let Some(gpu) = gpu.map(str::to_string).or_else(|| std::env::var("AERO_GPU").ok()) {
             command.args(["--gpu", &gpu]);
@@ -503,11 +566,11 @@ impl Agent {
             command.arg("--module").arg(format!("game={}", code::build(game)?.display()));
             notes = format!(", code built in {} ms", started.elapsed().as_millis());
         }
-        let log = game.join(".aero/output");
+        let log = state.join("output");
         let output = std::fs::File::create(&log).map_err(|e| e.to_string())?;
         let errors = output.try_clone().map_err(|e| e.to_string())?;
-        let _ = std::fs::remove_file(game.join(".aero/opened"));
-        if let Some(shown) = Shown::of(game) {
+        let _ = std::fs::remove_file(state.join("opened"));
+        if let Some(shown) = Shown::of(game, &state) {
             shown.is_shown();
         }
         go_on_alone(&mut command);
@@ -529,8 +592,8 @@ impl Agent {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        crate::open_games::remember(game);
-        let parts = std::fs::read_to_string(game.join(".aero/opened")).map(|p| format!(" ({})", p.trim())).unwrap_or_default();
+        crate::open_games::remember(&state);
+        let parts = std::fs::read_to_string(state.join("opened")).map(|p| format!(" ({})", p.trim())).unwrap_or_default();
         Ok(Some(format!("running after {} ms{parts}{notes}", started.elapsed().as_millis())))
     }
 }
