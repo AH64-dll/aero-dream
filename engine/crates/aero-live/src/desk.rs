@@ -80,12 +80,13 @@ impl Desk {
     }
 
     /// One agent doesn't end the game, or begin it again, under the hands of another.
+    /// A shell that gave no name is most often the same agent, so it holds nobody back.
     fn leaves_others(&self, who: &str, verb: &str) -> Result<()> {
         if is_person(who) || !ENDS.contains(&verb) {
             return Ok(());
         }
         let quiet = |a: &Agent| a.last.map(|t| t.elapsed()).filter(|t| *t < AT_WORK);
-        let others = self.agents.iter().filter(|a| a.0 != who && a.0 != "list").filter_map(|(name, a)| Some((name, quiet(a)?)));
+        let others = self.agents.iter().filter(|a| a.0 != who && !matches!(a.0.as_str(), "list" | "shell")).filter_map(|(name, a)| Some((name, quiet(a)?)));
         let Some((name, ago)) = others.min_by_key(|o| o.1) else { return Ok(()) };
         let name = name.rsplit('\0').next().unwrap_or_default();
         let way = if verb == "quit" {
