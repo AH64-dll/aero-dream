@@ -74,12 +74,12 @@ fn parse(text: &str) -> Option<(SocketAddr, &str)> {
     (address.ip().is_loopback() && secret.len() == SECRET).then_some((address, secret))
 }
 
-/// Windows tries a closed port again for two seconds. A game on this machine answers at once.
 /// Until somebody may have called. Here that is a short sleep.
 pub fn rest<'a>(_listener: &Listener, _streams: impl Iterator<Item = (&'a Stream, bool)>, longest: Duration) {
     std::thread::sleep(longest.min(Duration::from_millis(5)));
 }
 
+/// Windows tries a closed port again for two seconds. A game on this machine answers at once.
 pub fn connect(path: &str, patience: Duration) -> Result<Stream> {
     let none = || format!("no game is running at {path}");
     let text = std::fs::read_to_string(path).map_err(|_| none())?;

@@ -94,6 +94,8 @@ struct Running {
     game: Game,
     /// A hidden game has it only while somebody wants pictures: the driver takes hundreds of megabytes on the card for it.
     show: Option<Show>,
+    /// Finds out whether there is a card at all.
+    lacks: Option<std::thread::JoinHandle<Result<()>>>,
     /// When the last picture was wanted.
     wanted: Instant,
     /// Finished games have none.
@@ -185,10 +187,8 @@ impl Running {
         let (world, drawing) = (began.elapsed(), Instant::now());
         // Without a window nobody may ever want a picture. Who checks shaders or measures does.
         let is_later = setup.hidden && setup.benchmark.is_none() && !setup.validate && server.is_some();
-        // But what will never show a picture says so at once.
-        if is_later {
-            aero_gpu::has_vulkan()?;
-        }
+        // But what will never show a picture says so soon. Drivers take a while to answer, and nobody waits for that.
+        let lacks = is_later.then(|| std::thread::spawn(aero_gpu::has_vulkan));
         let show = if is_later { None } else { Some(Show::open(setup, library.clone())?) };
         if setup.live {
             // For `open`, which tells where its time went.
@@ -200,7 +200,7 @@ impl Running {
         game.has_window = show.as_ref().is_some_and(|s| s.window.is_some());
         game.is_watched = game.has_window || setup.benchmark.is_some();
         let benchmark=setup.benchmark.map(crate::benchmark::Benchmark::new);
-        Ok(Running { setup: setup.clone(), library, benchmark, game, show, wanted: Instant::now(), server, hands: Hands::default(), fingers: None, folder, ears, began_hidden: setup.hidden, is_full: false, views: Views::default(), ui, impacts, film_queue })
+        Ok(Running { setup: setup.clone(), library, benchmark, game, show, lacks, wanted: Instant::now(), server, hands: Hands::default(), fingers: None, folder, ears, began_hidden: setup.hidden, is_full: false, views: Views::default(), ui, impacts, film_queue })
     }
 
     fn go(mut self) -> Result<()> {
@@ -321,6 +321,11 @@ impl Running {
                 }
             }
             self.change_window();
+            if self.lacks.as_ref().is_some_and(|l| l.is_finished()) {
+                if let Some(Ok(answer)) = self.lacks.take().map(|l| l.join()) {
+                    answer?;
+                }
+            }
             if self.is_forgotten() {
                 eprintln!("it ended by itself, since nobody had said a word for long");
                 break;
