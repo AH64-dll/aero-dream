@@ -194,3 +194,25 @@ fn a_chosen_button_can_have_a_look_of_its_own() {
     assert_eq!(seen.quads.len(), 2);
     assert!(seen.quads[0].radii[0] >= 10.0);
 }
+
+#[test]
+fn going_back_begins_on_the_button_that_led_away() {
+    let src = "screen title\n  column\n    button \"Play\" does=play\n    button \"Options\" id=more does=\"screen options\"\n    button \"Quit\" does=quit\nscreen options\n  column\n    button \"Sound\" does=sound\n    button \"Back\" does=back\n";
+    let mut ui = UiSystem::from_text(src);
+    assert!(ui.error.is_none(), "{:?}", ui.error);
+    let size = Vec2::new(1280.0, 720.0);
+    ui.lay_out(size, &BitmapTestFont);
+    ui.handle_input(InputEvent::FocusMove(FocusDir::Down));
+    assert_eq!(ui.chosen(), "more");
+    ui.set_screen("options");
+    ui.lay_out(size, &BitmapTestFont);
+    assert_eq!(ui.chosen(), "sound");
+    ui.go_back();
+    ui.lay_out(size, &BitmapTestFont);
+    assert_eq!(ui.chosen(), "more");
+    // Only once: whoever comes there anew begins at the top.
+    ui.set_screen("none");
+    ui.set_screen("title");
+    ui.lay_out(size, &BitmapTestFont);
+    assert_eq!(ui.chosen(), "play");
+}

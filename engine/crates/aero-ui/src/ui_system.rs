@@ -9,6 +9,7 @@ use crate::text::FontProvider;
 use crate::theme::{srgb, Theme, Transform2D};
 use crate::ui_bind::{apply_screen_transition, build_screen_tree, ActionMap, BindingState};
 use crate::ui_doc::{parse_ui, UiDoc};
+use std::collections::BTreeMap;
 use crate::widgets::WidgetKind;
 use aero_game::{Around, Said, System};
 use aero_math::{Mat4, Vec2, Vec3, Vec4};
@@ -67,6 +68,9 @@ pub struct UiSystem {
     pub quits: bool,
     /// The screens before this one, for does=back.
     before: Vec<String>,
+    /// The button that led away from each of them, and the one to begin on after going back.
+    left_by: BTreeMap<String, String>,
+    returns_to: Option<String>,
     pub world_tags: Vec<WorldTag>,
     pub world_damage: Vec<WorldDamage>,
     /// Screens on things in the world. See `panel`.
@@ -108,6 +112,8 @@ impl UiSystem {
             wishes: Vec::new(),
             quits: false,
             before: Vec::new(),
+            left_by: BTreeMap::new(),
+            returns_to: None,
             world_tags: Vec::new(),
             world_damage: Vec::new(),
             panels: Vec::new(),
@@ -213,7 +219,10 @@ impl UiSystem {
             // Going to one that was there before is going back, so that menus don't pile up.
             if let Some(at) = self.before.iter().position(|b| b == name) {
                 self.before.truncate(at);
+                self.returns_to = self.left_by.remove(name);
             } else if !self.active_screen.is_empty() {
+                let by = self.chosen().to_string();
+                self.left_by.insert(self.active_screen.clone(), by);
                 self.before.push(std::mem::take(&mut self.active_screen));
             }
             self.active_screen = name.to_string();
@@ -424,11 +433,11 @@ impl UiSystem {
             self.slide_y,
             1.0,
         );
-        if let Some(lbl) = focused_lbl {
-            // A heading on the next screen may be called like the button that led there.
-            let can = |id: &NodeId| tree.nodes.get(id.0 as usize).is_some_and(|n| n.focusable && n.enabled && n.visible);
-            tree.focused = actions.labels.iter().find(|(id, l)| **l == lbl && can(id)).map(|(id, _)| *id);
-        }
+        // A heading on the next screen may be called like the button that led there.
+        let can = |id: &NodeId| tree.nodes.get(id.0 as usize).is_some_and(|n| n.focusable && n.enabled && n.visible);
+        let called = |names: &BTreeMap<NodeId, String>, name: &str| names.iter().find(|(id, n)| *n == name && can(id)).map(|(id, _)| *id);
+        let back = self.returns_to.take().and_then(|by| called(&actions.ids, &by).or_else(|| called(&actions.events, &by)));
+        tree.focused = back.or_else(|| called(&actions.labels, &focused_lbl?));
         if tree.focused.is_none() {
             tree.focused = tree.nodes.iter().find(|n| n.focusable && n.enabled && n.visible).map(|n| n.id);
         }
