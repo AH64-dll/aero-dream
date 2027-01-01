@@ -9,7 +9,7 @@ use aero_gpu::{Gpu, Options, Prefer, Swapchain};
 use aero_live::Seen;
 use aero_math::{Affine, Vec3};
 use aero_render::{Eye, Picture, Renderer, Scene, Sight, Sights, Targets};
-use aero_script::Camera;
+use aero_script::{Camera, Component, Graphics};
 use aero_window::Window;
 use aero_world::{Entity, World};
 
@@ -30,6 +30,8 @@ pub struct Show {
     pub(crate) said: Option<String>,
     /// What the command line allows of the picture's width and height.
     most: f32,
+    /// This one, whatever the game says.
+    level: Option<u32>,
     pub(crate) size: [u32; 2],
     review_base: Option<std::path::PathBuf>,
     pub(crate) shader_hash: String,
@@ -124,6 +126,7 @@ impl Show {
             window,
             pixels: Pixels::new(setup.scale, setup.spare),
             most: setup.scale,
+            level: setup.level,
             last_settings: None,
             last_tick: 0,
             said: None,
@@ -188,6 +191,9 @@ impl Show {
             self.known = now;
             let start = Instant::now();
             self.scene.update(world, dt);
+            if let Some(level) = self.level {
+                self.scene.graphics.get_or_insert_with(Graphics::start).level = level;
+            }
             let library = &self.renderer.library;
             self.scene.neck = self.scene.own.and_then(|own| Some((library.neck(own)?, library.moved_bone(own, aero_anim::H_NECK)?)));
             self.scene.head = self.scene.own.and_then(|own| {
@@ -270,6 +276,9 @@ impl Show {
         (self.last_settings, self.last_tick) = (settings.0, world.tick);
         if self.pixels.less > self.renderer.less {
             self.said = Some(format!("graphics: too slow with the fewest pixels, so it goes down a step ({} of 2). A chosen graphics.level stays as it is", self.pixels.less));
+        }
+        if self.pixels.less < self.renderer.less && is_free {
+            self.said = Some("graphics: there is time to spare, so it goes up a step again".into());
         }
         self.renderer.less = self.pixels.less;
         self.targets.set_scale(self.pixels.scale);

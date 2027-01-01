@@ -13,7 +13,7 @@ a game for each agent.
 - **One writes `code/lib.rs`, one writes `start.aero`.** The others change the running world. `keep` saves everybody's edits, so say so first.
 - **Your own screen:** `screen at=tower`, `screen behind=player back=8`, `screen from=0,20,0 at=tower`, then `screen turn=30` or `move=0,0,2`. From then on `shot`, `look`, `strip`, `film` and `explain` show your screen. Nobody else notices. `shot main` is what the player sees, and `screen off` ends yours.
 - **Time is shared.** Who steps, restarts, plays or tests says `open own` first: a copy of the game only for you, open in 0.1 s. Your commands go there until `close`. It takes the same `start.aero` and code, so `keep` what others should find there.
-- **The window belongs to the person.** They open it with `aero play GAME`, and close it again, while you work on. While they play, time is theirs: `step`, `restart`, `play` and `close` are refused, and `open own` works. Your screen they see with F8 or `aero watch GAME NAME`, if they want to.
+- **The window belongs to the person.** They open it with `aero play GAME`, and close it again, while you work on. While they play, time is theirs: `step`, `restart`, `play` and `close` are refused, and `open own` works. In the same way `restart`, `load` and `close` are refused while another agent has used the game within two minutes. Your screen they see with F8 or `aero watch GAME NAME`, if they want to.
 - **Another version of the code** needs another folder, such as a git worktree: all copies of one folder share `code/lib.rs`.
 
 | Role | Does | Hands over |

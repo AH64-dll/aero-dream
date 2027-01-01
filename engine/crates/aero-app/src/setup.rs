@@ -23,6 +23,8 @@ pub struct Setup {
     /// Without a window agents can still play it and look at it.
     pub hidden: bool,
     pub benchmark: Option<u32>,
+    /// This graphics.level, whatever the game and its player chose.
+    pub level: Option<u32>,
     /// No sound from the speakers.
     pub mute: bool,
     pub prefer: Prefer,
@@ -48,7 +50,7 @@ pub struct Setup {
 }
 
 pub const USAGE: &str = "aero-run FOLDER [--hidden] [--size 1280x720] [--gpu fast|integrated|software] \
-[--own NAME] [--module NAME=FILE] [--shaders FOLDER] [--scale 0.5] [--spare] [--no-vsync] [--no-rays] [--no-mesh] [--mute] [--no-guard] [--validate] [--live] \
+[--own NAME] [--module NAME=FILE] [--shaders FOLDER] [--level 0-5] [--scale 0.5] [--spare] [--no-vsync] [--no-rays] [--no-mesh] [--mute] [--no-guard] [--validate] [--live] \
 [--benchmark SECONDS] [--host PORT] [--join ADDRESS|any] [--lag MILLISECONDS]
 FOLDER/start.aero holds the commands that build the first world.";
 
@@ -66,6 +68,7 @@ impl Setup {
             is_sized: false,
             hidden: false,
             benchmark: None,
+            level: None,
             mute: false,
             prefer: Prefer::Fast,
             no_rays: false,
@@ -93,6 +96,10 @@ impl Setup {
                     out.mute=true;
                     out.guard=false;
                     out.is_sized=true;
+                }
+                "--level" => {
+                    let level = value()?.parse::<u32>().ok().filter(|l| *l <= 5);
+                    out.level = Some(level.ok_or("--level is 0 to 5, as graphics.level in COMPONENTS.md")?);
                 }
                 "--live" => out.live = true,
                 "--mute" => out.mute = true,

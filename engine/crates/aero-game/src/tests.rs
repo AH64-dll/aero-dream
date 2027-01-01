@@ -529,3 +529,18 @@ fn schema_capture_check_and_fresh_restart() {
     assert!(!b[0].1.contains("ERROR") && g.world.lookup("marsh").is_none(),"{b:?}");
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn an_agent_sends_what_the_game_would() {
+    let mut g = game("send");
+    say(&mut g, "add door place position=3,1,0");
+    assert!(say(&mut g, "send opened from=door to=hero value=2").contains("next tick"));
+    let heard = *g.world.events.last().last().unwrap();
+    assert_eq!((g.world.texts.get(heard.kind), heard.value, heard.at), ("opened", 2.0, Vec3::new(3.0, 1.0, 0.0)));
+    assert!(heard.target == g.world.find("hero").unwrap() && heard.source == g.world.find("door").unwrap());
+    for bad in ["send", "send opened from=nobody", "send opened value=much", "send opened by=door", "send from=door"] {
+        assert!(say(&mut g, bad).contains("ERROR"), "{bad}");
+    }
+    g.play(&[]);
+    assert!(g.world.events.last().iter().all(|e| *e != heard), "only once");
+}

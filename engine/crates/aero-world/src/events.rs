@@ -31,6 +31,10 @@ impl Events {
         }
         room
     }
+    /// From outside of a tick, such as an agent's command: the next one hears it, as if it had been sent in the last.
+    pub fn tell(&mut self, event: Event) {
+        self.last.push(event);
+    }
     /// Those of the last finished tick, in the order they were sent.
     pub fn last(&self) -> &[Event] {
         &self.last

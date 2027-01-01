@@ -5,15 +5,16 @@ use aero_host::Trial;
 use aero_math::Vec3;
 use aero_script::abi::RayAsk;
 use aero_live::{ticks, view::Feed, Engine, Expectation, Pilot, Reply};
-use aero_world::{Entity, Kind, Texts, Value, World};
+use aero_world::{Entity, Event, Kind, Texts, Value, World};
 use std::time::Duration;
 
-const COMMANDS: [(&str, bool, &str); 29] = [
+const COMMANDS: [(&str, bool, &str); 30] = [
     ("schema", false, "schema [COMPONENT|entity NAME|entities [PREFIX]] - JSON command names, field types, limits, defaults and exact entity IDs"),
     ("check-shot", false, "check-shot shot|film|strip OPTIONS - validate capture without rendering"),
     ("play", true, "play forward+sprint 2s, look left 30, face door 1s, jump, until see guard or hurt - acts as the player, then tells what is seen and heard"),
     ("input", false, "input pad_south, pad_leftx=1 0.5s, pad_leftshoulder+pad_rightx=0.7 0.3s, key_enter, w+space 1s, mouse=200:-30, mouse_left, wheel=-1, text=abc, wait 0.5s, down key_q, up key_q, unplug, plug - presses keys, mouse and a pad as a person does, one step after the other: menus and the player's own keys take them. pad_lefty=-1 is up. To act in the game without caring for keys: play"),
     ("shot", true, "shot [CAMERA] [WIDTH|WIDTHxHEIGHT] [names] [json=true] [part=NAME] - a picture, 512 wide. names: label entities. json=true: path, tick, size, warnings and how bright it is. part: one of the things it is made of, to see what is wrong with its light: bright, color, normal, rough, metal, far, open, shadow, through, light, sun, lamps, around, mirror or glow"),
+    ("send", false, "send EVENT [from=NAME] [to=NAME] [value=1] [at=X,Y,Z] - what scripts hear in the next tick, as if the game had sent it: to try what hit, door-open or a button of a menu does without playing up to it. at: where 'from' is, unless told"),
     ("screen", false, "screen at=THING | from=X,Y,Z at=X,Y,Z | behind=THING [back=6] [up=2] | CAMERA | move=RIGHT,UP,FORWARD | turn=LEFT,UP | off, with wide=DEGREES size=640x360 - a screen of your own: your shot, look, strip, film and explain show it, and nobody else notices. Alone: what yours shows, and those of others. shot main: what the player sees"),
     ("watch", false, "watch NAME | off - the window shows the screen of that agent. Only when the person at the window asks for it. F8 there goes through all"),
     ("window", false, "window on | off - shows this running game to the person, or hides it again. Only when they ask to see it. Your own pictures need no window"),
@@ -141,6 +142,7 @@ impl Engine for Game {
             }
             "play" => later(self.start_play(&args.join(" "))),
             "shot" => later(self.start_shot(who, args, None)),
+            "send" => Reply::Now(self.send_event(args)),
             "screen" => Reply::Now(self.change_screen(who, args)),
             "watch" => Reply::Now(self.change_watched(first)),
             "window" => self.ask_window(first),
@@ -259,6 +261,27 @@ impl Game {
             return Ok(());
         }
         Err(format!("the person plays this game in its window now, so time and the window are theirs. For a copy only for you, in which {verb} works: open own. To see your screen they press F8"))
+    }
+
+    /// Nobody can tell it from one that the game sends itself.
+    fn send_event(&mut self, args: &[String]) -> Result<String> {
+        const USE: &str = "write: send EVENT [from=NAME] [to=NAME] [value=1] [at=X,Y,Z]";
+        let (name, options) = args.split_first().filter(|a| !a.0.contains('=')).ok_or(USE)?;
+        let (mut source, mut target, mut value, mut at) = (Entity::NONE, Entity::NONE, 0.0, None);
+        for option in options {
+            match option.split_once('=') {
+                Some(("from", who)) => source = self.world.find(who)?,
+                Some(("to", who)) => target = self.world.find(who)?,
+                Some(("value", v)) => value = v.parse().ok().filter(|v: &f32| v.is_finite()).ok_or_else(|| format!("'{v}' isn't a number"))?,
+                Some(("at", place)) => at = Some(self.spot(place)?.0),
+                _ => return Err(format!("unexpected {option}. {USE}")),
+            }
+        }
+        let at = at.or_else(|| Some(aero_script::placed(&self.world, source.index)?.position).filter(|_| source != Entity::NONE));
+        let kind = self.world.texts.put(name);
+        self.world.events.tell(Event { kind, source, target, value, at: at.unwrap_or(Vec3::ZERO) });
+        self.stop_recording("an event was sent from outside");
+        Ok(format!("{name} is heard in the next tick"))
     }
 
     fn start_input(&mut self, args: &[String]) -> Result<u64> {

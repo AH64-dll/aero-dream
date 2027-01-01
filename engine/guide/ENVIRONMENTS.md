@@ -258,11 +258,12 @@ The optional comparison tool needs NumPy, OpenCV, FFmpeg and FFprobe. Use clips 
 ```powershell
 aero benchmark garden --seconds=60 --size=840x840
 aero benchmark garden --seconds=60 --size=840x840 --fallback
+aero benchmark garden --seconds=10 --size=1280x720 --level=1
 ```
 
 This starts a separate player with its own state directory. It runs the live simulation at its normal speed, warms up for three seconds and samples every frame for 1 to 600 seconds. The JSON report includes the GPU, renderer capabilities, shader digest, median, p95 and p99 frame intervals, GPU times and average pass costs. The trace contains elapsed time, world tick, wait time, visible scene counts and GPU timings from the last completed command buffer. Times are in milliseconds except where marked. Missing timer results are null. Check that ticks advance and compare equivalent hardware and settings.
 
-A packaged game also accepts `--benchmark 60 --size 840x840` and prints the report path to stderr. For fallback add `--no-rays --no-mesh`. Runs are offscreen at a fixed internal scale with sound muted. They exclude window presentation and display synchronization. Check interactive playback separately.
+`--level` is a `graphics.level`, whatever the game says, since a benchmark doesn't know what the player chose. A packaged game also accepts `--benchmark 60 --size 840x840` and prints the report path to stderr. For fallback add `--no-rays --no-mesh`. Runs are offscreen at a fixed internal scale with sound muted. They exclude window presentation and display synchronization. Check interactive playback separately.
 
 ## Ship a project
 

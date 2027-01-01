@@ -30,7 +30,7 @@ aero storage GAME [--quarantine]    inspect disk use and unused versioned meshes
 aero compare REFERENCE RENDER NEW_FOLDER [--cuts=4.5,9]   video and frame comparisons
 aero environment GAME [--init] [--apply] [--live-checks]    plan or publish procedural architecture, props and planting
 aero preflight GAME -- COMMANDS    validate edits and capture options in an isolated session
-aero benchmark GAME [--seconds=60] [--size=840x840] [--fallback]   measure offscreen real-time frame costs
+aero benchmark GAME [--seconds=60] [--size=840x840] [--level=0-5] [--fallback]   measure offscreen real-time frame costs
 aero survey GAME [--tick=N] [--rays=TOP,BOTTOM] X,Z ...   sample terrain or collision support as JSON
 aero studio GAME [--fallback]  warm, isolated JSON-lines previews on stdin and stdout
 aero shader-info GAME [--init]   resolved shaders, includes and base version, optionally initialize overrides

@@ -63,7 +63,7 @@ impl Session {
         gpu: Option<&str>,
         isolated: bool,
         fallback: bool,
-        bench: Option<(u32, &str)>,
+        bench: Option<(u32, &str, Option<&str>)>,
     ) -> Result<Self, String> {
         let started = Instant::now();
         let lock = launch_lock(game)?;
@@ -102,8 +102,9 @@ impl Session {
             cmd.args(["--review-session", &id])
                 .env("AERO_REVIEW_BASE", code::engine().join("shaders"));
         }
-        if let Some((seconds, size)) = bench {
+        if let Some((seconds, size, level)) = bench {
             cmd.args(["--benchmark", &seconds.to_string(), "--size", size]);
+            cmd.args(level.iter().flat_map(|l| ["--level", *l]));
         }
         if fallback {
             cmd.args(["--no-rays", "--no-mesh"]);
@@ -138,7 +139,7 @@ impl Session {
             _lock: lock,
         };
         let wait = Instant::now();
-        if let Some((seconds, _)) = bench {
+        if let Some((seconds, ..)) = bench {
             loop {
                 if let Some(status) = s.child.try_wait().map_err(fail)? {
                     if status.success() && s.state.join("benchmark.json").is_file() {
@@ -237,6 +238,7 @@ pub fn benchmark(game: &Path, args: &[String]) -> Result<String, String> {
     let mut seconds = 60;
     let mut size = "840x840".to_string();
     let mut fallback = false;
+    let mut level = None;
     for s in args {
         if s == "--fallback" {
             fallback = true;
@@ -248,13 +250,15 @@ pub fn benchmark(game: &Path, args: &[String]) -> Result<String, String> {
                 .ok_or("benchmark needs --seconds=1 to 600")?;
         } else if let Some(v) = s.strip_prefix("--size=") {
             size = crate::review::size(v)?;
+        } else if let Some(v) = s.strip_prefix("--level=") {
+            level = Some(v.to_owned());
         } else {
             return Err(format!(
-                "unknown benchmark option {s}. Use --seconds=60 --size=840x840 --fallback"
+                "unknown benchmark option {s}. Use --seconds=60 --size=840x840 --level=0 to 5 --fallback"
             ));
         }
     }
-    let s = Session::launch(game, None, true, fallback, Some((seconds, &size)))?;
+    let s = Session::launch(game, None, true, fallback, Some((seconds, &size, level.as_deref())))?;
     let result = fs::read_to_string(s.state.join("benchmark.json")).map_err(fail);
     s.finish(result)
 }

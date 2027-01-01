@@ -31,7 +31,7 @@ const OWN: [(&str, &str); 11] = [
     ("code", "code - builds FOLDER/code/lib.rs and swaps it into the running game. help code: how to write it"),
     ("import", "import FILE [NAME] [high=1.2 | long=4.8] [turn=180] [bones=bird|fish|sitter] - copies a file into the game's folder. high, long: a .glb gets that size in metres and stands on its place. turn: degrees, so that it looks along -z. bones: gives an animal without any a skeleton and animations; it has to look along -z (bird: flap, glide; fish: swim, dart; sitter: idle, look, eat). Tells its size and animations. Files that change there are loaded again"),
     ("ship", "ship [FOLDER] - makes the finished game: a program with everything it needs. Tries it, too"),
-    ("close", "close - ends your own copy if you have one, and otherwise the game, for everybody"),
+    ("close", "close - ends your own copy if you have one, and otherwise the game, unless others work in it. Nobody needs to: a game without a window rests by itself"),
 ];
 
 /// What an agent may be called.

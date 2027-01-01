@@ -67,6 +67,8 @@ const DARK: Duration = Duration::from_secs(60);
 const DOZE: Duration = Duration::from_secs(30);
 /// An agent's own copy ends when it was forgotten for so long.
 const FORGOTTEN: Duration = Duration::from_secs(30 * 60);
+/// And so does the one that all share, unless it holds edits that nobody kept.
+const ABANDONED: Duration = Duration::from_secs(3 * 60 * 60);
 
 /// Several hidden games may run at once, one for each agent, and a tick is hardly quicker with more helpers.
 fn helpers(setup: &Setup) -> Pool {
@@ -239,6 +241,12 @@ impl Running {
         self.answer(reply, said);
     }
 
+    /// Whoever opens games and goes away leaves nothing behind that runs for ever.
+    fn is_forgotten(&self) -> bool {
+        let Some(server) = self.server.as_ref().filter(|_| !self.game.has_window && self.began_hidden) else { return false };
+        if self.setup.is_copy { server.quiet() > FORGOTTEN } else { server.quiet() > ABANDONED && !server.desk.has_edits() && !self.game.is_shared() }
+    }
+
     /// Adds what an agent presses to what the person does.
     fn lend_fingers(&mut self, seconds: f32, events: &mut Vec<Event>) {
         if let Some((reply, text)) = self.game.input_asked.take() {
@@ -309,8 +317,8 @@ impl Running {
                 }
             }
             self.change_window();
-            if self.setup.is_copy && self.server.as_ref().is_some_and(|s| s.quiet() > FORGOTTEN) && !self.game.has_window {
-                eprintln!("it ended by itself, {} minutes after the last word", FORGOTTEN.as_secs() / 60);
+            if self.is_forgotten() {
+                eprintln!("it ended by itself, since nobody had said a word for long");
                 break;
             }
             if self.dozes() {
