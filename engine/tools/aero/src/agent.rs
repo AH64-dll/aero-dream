@@ -502,7 +502,7 @@ impl Agent {
                     self.opened = None;
                     return Ok(if done.is_ok() { "your own copy is closed" } else { "your own copy had ended before" }.to_string() + ". Your commands go to the game that all share again");
                 }
-                let said = self.send("builder", "quit")?;
+                let said = self.send("builder", if words.contains(&"anyway") { "quit anyway" } else { "quit" })?;
                 Ok(self.opened.take().map_or(said.clone(), |ms| format!("{said}. {}", left_open(ms))))
             }
         }

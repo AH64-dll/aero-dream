@@ -394,4 +394,5 @@ fn nobody_ends_a_game_that_others_work_in() {
     }
     assert!(!say("ann", "ls").contains("ERROR"));
     assert!(!say("user", "quit").contains("open own"), "the person may");
+    assert!(!say("ann", "quit anyway").contains("open own"), "and whoever has two names");
 }

@@ -66,6 +66,8 @@ const PAGE: usize = 1400;
 const MOST_COMMANDS: usize = 1000;
 /// Whoever said something within this time is still at work in the game.
 const AT_WORK: Duration = Duration::from_secs(120);
+/// What takes the world away from everybody.
+const ENDS: [&str; 4] = ["quit", "restart", "load", "replay"];
 
 impl Desk {
     pub fn new() -> Self {
@@ -79,7 +81,7 @@ impl Desk {
 
     /// One agent doesn't end the game, or begin it again, under the hands of another.
     fn leaves_others(&self, who: &str, verb: &str) -> Result<()> {
-        if is_person(who) || !matches!(verb, "quit" | "restart" | "load" | "replay") {
+        if is_person(who) || !ENDS.contains(&verb) {
             return Ok(());
         }
         let quiet = |a: &Agent| a.last.map(|t| t.elapsed()).filter(|t| *t < AT_WORK);
@@ -91,7 +93,8 @@ impl Desk {
         } else {
             "For a copy only for you, in which that works: open own"
         };
-        Err(format!("{name} works in this game too, {} s ago. {way}", ago.as_secs()))
+        let word = if verb == "quit" { "close" } else { verb };
+        Err(format!("{name} works in this game too, {} s ago. {way}. If that is you as well: {word} anyway", ago.as_secs()))
     }
 
     pub fn take(&mut self, id: u64, who: &str, role: Role, text: &str) {
@@ -254,7 +257,10 @@ impl Desk {
         if let Err(why) = engine.allows(who, verb) {
             return Reply::Now(Err(why));
         }
-        if let Err(why) = self.leaves_others(who, verb) {
+        let is_sure = ENDS.contains(&verb) && args.last().is_some_and(|a| a == "anyway");
+        if is_sure {
+            args.pop();
+        } else if let Err(why) = self.leaves_others(who, verb) {
             return Reply::Now(Err(why));
         }
         let agent = self.agents.entry(who.into()).or_default();

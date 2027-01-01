@@ -42,7 +42,7 @@ mouse_left, wheel=-1, text=abc, wait 0.5s, down key_q, up key_q, unplug, plug";
 
 const AXES: [Axis; 6] = [Axis::LeftX, Axis::LeftY, Axis::RightX, Axis::RightY, Axis::LeftTrigger, Axis::RightTrigger];
 
-fn part(word: &str) -> Result<Part> {
+fn part(word: &str, ends_only: bool) -> Result<Part> {
     let unknown = || format!("'{word}' is no key, button or stick. {HOW}");
     let number = |v: &str| v.parse::<f32>().ok().filter(|n| n.is_finite()).ok_or_else(unknown);
     if let Some((name, value)) = word.split_once('=') {
@@ -58,6 +58,10 @@ fn part(word: &str) -> Result<Part> {
                 Ok(Part::Push(axis, number(value)?.clamp(-1.0, 1.0)))
             }
         };
+    }
+    // `up pad_rightx` lets go of a stick.
+    if let Some(axis) = AXES.into_iter().take(4).find(|a| format!("pad_{a:?}").eq_ignore_ascii_case(word)) {
+        return if ends_only { Ok(Part::Push(axis, 0.0)) } else { Err(format!("how far? For example {word}=1 or {word}=-0.5")) };
     }
     match Input::named(word.strip_prefix("key_").unwrap_or(word)).ok_or_else(unknown)? {
         Input::Trigger(axis) => Ok(Part::Push(axis, 1.0)),
@@ -75,7 +79,7 @@ fn step(text: &str) -> Result<Step> {
         "up" | "down" => (Some(*rest.first().ok_or(HOW)?), &rest[1..]),
         word => (Some(word), rest),
     };
-    let mut parts = named.map_or(Ok(Vec::new()), |n| n.split('+').map(part).collect::<Result<Vec<Part>>>())?;
+    let mut parts = named.map_or(Ok(Vec::new()), |n| n.split('+').map(|w| part(w, !begins)).collect::<Result<Vec<Part>>>())?;
     if let "unplug" | "plug" = *first {
         parts.push(Part::Plug(*first == "plug"));
     }
@@ -166,10 +170,10 @@ mod tests {
 
     #[test]
     fn says_what_it_does_not_understand() {
-        for wrong in ["", "pad_moon", "pad_south pad_north", "wait", "pad_leftx=much", "mouse=3", "key_w 900s", "down", "w 2x"] {
+        for wrong in ["", "pad_moon", "pad_south pad_north", "wait", "pad_leftx=much", "pad_leftx", "mouse=3", "key_w 900s", "down", "w 2x"] {
             assert!(Fingers::read(1, wrong).is_err(), "{wrong}");
         }
-        for right in ["key_w+space 1s", "4", "mouse_left", "wheel_up", "wheel=-2, wait 1s, text=ab", "unplug, plug", "pad_lefttrigger 10t"] {
+        for right in ["key_w+space 1s", "4", "mouse_left", "wheel_up", "wheel=-2, wait 1s, text=ab", "unplug, plug", "pad_lefttrigger 10t", "down pad_leftx=1, up pad_leftx"] {
             assert!(Fingers::read(1, right).is_ok(), "{right}");
         }
     }

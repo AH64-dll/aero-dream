@@ -425,10 +425,17 @@ impl UiSystem {
             1.0,
         );
         if let Some(lbl) = focused_lbl {
-            tree.focused = actions.labels.iter().find(|(_, l)| **l == lbl).map(|(id, _)| *id);
+            // A heading on the next screen may be called like the button that led there.
+            let can = |id: &NodeId| tree.nodes.get(id.0 as usize).is_some_and(|n| n.focusable && n.enabled && n.visible);
+            tree.focused = actions.labels.iter().find(|(id, l)| **l == lbl && can(id)).map(|(id, _)| *id);
         }
         if tree.focused.is_none() {
             tree.focused = tree.nodes.iter().find(|n| n.focusable && n.enabled && n.visible).map(|n| n.id);
+        }
+        for id in actions.events.iter().filter(|(_, does)| does.starts_with("listen ")).map(|b| *b.0) {
+            if let Some(WidgetKind::Button { label, .. }) = tree.get_mut(id).map(|n| &mut n.widget) {
+                *label = crate::key_names::readable(label);
+            }
         }
         if let Some(path) = &self.listens {
             let button = actions.events.iter().find(|(_, does)| does.strip_prefix("listen ").is_some_and(|p| p.trim() == path)).map(|b| *b.0);
