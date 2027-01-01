@@ -24,7 +24,7 @@ use std::process::{Command, ExitCode};
 
 const HELP: &str = "\
 aero new GAME               a small game in a new folder
-aero play GAME              builds its code and plays it in a window
+aero play GAME              builds its code and plays it in a window. If agents have it open already, the window opens there
 aero preview GAME [TICK] [WIDTHxHEIGHT]   render one PNG with the same shaders as the finished game
 aero storage GAME [--quarantine]    inspect disk use and unused versioned meshes
 aero compare REFERENCE RENDER NEW_FOLDER [--cuts=4.5,9]   video and frame comparisons
@@ -36,7 +36,8 @@ aero studio GAME [--fallback]  warm, isolated JSON-lines previews on stdin and s
 aero shader-info GAME [--init]   resolved shaders, includes and base version, optionally initialize overrides
 aero review GAME [VIEW ...] [--list] [--size=WxH] [--repeat=N] [--max-mae=N] [--max-peak=N] [--json]    named shots in one isolated player
 aero mcp [GAME]             the tool for agents, on stdin and stdout
-aero do GAME [player] [--who=NAME] -- COMMANDS   the same from a shell: open, code, shot, play forward 2s ..
+aero do GAME [player] [--who=NAME] -- COMMANDS   the same from a shell: open, code, screen at=door, shot, play forward 2s ..
+aero watch GAME [NAME]      shows you a game that agents work on, or the screen of one of them. In its window F8 goes through all
 aero list                   the games that are open on this computer
 aero close GAME|all         ends one of them, or all
 aero edit GAME              the editor: see, build and play it with the mouse, while agents work on the same game
@@ -172,6 +173,11 @@ fn run(args: &[String], rest: &[String]) -> Result<(), String> {
             let game = code::whole(one()?).map_err(|e| format!("{}: {e}", names[0]))?;
             let mut agent = agent::Agent { game: Some(game), who: "shell".into(), opened: None };
             println!("{}", agent.run("builder", "open window")?.text);
+            Ok(())
+        }
+        Some("watch") => {
+            let game = code::whole(one()?).map_err(|e| format!("{}: {e}", names[0]))?;
+            println!("{}", open_games::watch(&game, names.get(1).copied())?);
             Ok(())
         }
         Some("pages") => pages::write(std::path::Path::new(one()?)),

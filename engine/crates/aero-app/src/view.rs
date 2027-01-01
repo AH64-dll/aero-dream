@@ -107,8 +107,9 @@ impl Views {
         Ok(())
     }
 
-    pub fn close(&mut self, gpu: &mut Gpu) {
-        self.all.drain(..).for_each(|v| v.close(gpu));
+    /// Gives back who watches, so that another `Show` can go on for them.
+    pub fn close(&mut self, gpu: &mut Gpu) -> Vec<(Feed, String)> {
+        self.all.drain(..).map(|v| v.close(gpu)).collect()
     }
 }
 
@@ -188,7 +189,7 @@ impl View {
         Ok(())
     }
 
-    fn close(self, gpu: &mut Gpu) {
+    fn close(self, gpu: &mut Gpu) -> (Feed, String) {
         for sent in self.sent {
             gpu.destroy_buffer(&sent.buffer);
             if let Some((ids, ..)) = sent.owners {
@@ -197,5 +198,6 @@ impl View {
         }
         self.spare.iter().for_each(|b| gpu.destroy_buffer(b));
         self.targets.destroy(gpu);
+        (self.feed, self.of)
     }
 }

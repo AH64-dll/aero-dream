@@ -6,6 +6,11 @@ use crate::{diff, edit, help, read, Engine, Expectation, Result};
 use aero_world::World;
 use std::collections::BTreeMap;
 
+/// Whether the person themselves says it, from a shell without a name or from the editor, and not an agent.
+pub fn is_person(who: &str) -> bool {
+    matches!(who, "shell" | "user" | "editor" | "list")
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Role {
     /// Sees and changes everything.
@@ -219,7 +224,7 @@ impl Desk {
                 return Reply::Now(Err(format!("a player can't '{verb}'. You have: {}", all.join(" "))));
             }
         }
-        if let Err(why) = engine.allows(verb) {
+        if let Err(why) = engine.allows(who, verb) {
             return Reply::Now(Err(why));
         }
         let agent = self.agents.entry(who.into()).or_default();

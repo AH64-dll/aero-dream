@@ -6,14 +6,16 @@ use aero_math::Vec3;
 use aero_script::abi::RayAsk;
 use aero_live::{ticks, view::Feed, Engine, Expectation, Pilot, Reply};
 use aero_world::{Entity, Kind, Texts, Value, World};
+use std::time::Duration;
 
-const COMMANDS: [(&str, bool, &str); 27] = [
+const COMMANDS: [(&str, bool, &str); 28] = [
     ("schema", false, "schema [COMPONENT|entity NAME|entities [PREFIX]] - JSON command names, field types, limits, defaults and exact entity IDs"),
     ("check-shot", false, "check-shot shot|film|strip OPTIONS - validate capture without rendering"),
     ("play", true, "play forward+sprint 2s, look left 30, face door 1s, jump, until see guard or hurt - acts as the player, then tells what is seen and heard"),
     ("shot", true, "shot [CAMERA] [WIDTH|WIDTHxHEIGHT] [names] [json=true] [part=NAME] - a picture, 512 wide. names: label entities. json=true: path, tick, size, warnings and how bright it is. part: one of the things it is made of, to see what is wrong with its light: bright, color, normal, rough, metal, far, open, shadow, through, light, sun, lamps, around, mirror or glow"),
     ("screen", false, "screen at=THING | from=X,Y,Z at=X,Y,Z | behind=THING [back=6] [up=2] | CAMERA | move=RIGHT,UP,FORWARD | turn=LEFT,UP | off, with wide=DEGREES size=640x360 - a screen of your own: your shot, look, strip, film and explain show it, and nobody else notices. Alone: what yours shows, and those of others. shot main: what the player sees"),
     ("watch", false, "watch NAME | off - the window shows the screen of that agent. Only when the person at the window asks for it. F8 there goes through all"),
+    ("window", false, "window on | off - shows this running game to the person, or hides it again. Only when they ask to see it. Your own pictures need no window"),
     ("explain", false, "explain X,Y [CAMERA] [WIDTHxHEIGHT] - JSON about one place of a picture, a pixel such as 420,310 or parts such as 0.5,0.7 from the top left: whose surface it is, its material, how much light comes from the sun, lamps, around and mirrors, what water does to it, and the exposure"),
     ("strip", false, "strip 3s [COUNT] [CAMERA] [WIDTH|WIDTHxHEIGHT] [part=sun] - lets time go on and puts 8 pictures of it into one: shows how things move, and with part= which light flickers"),
     ("film", false, "film 5s [CAMERA] [WIDTH|WIDTHxHEIGHT] [fps=30] [format=png|mp4] - unique take with manifest. mp4 streams to ffmpeg. AERO_CAPTURE_DIR sets the root"),
@@ -42,8 +44,9 @@ impl Engine for Game {
         &mut self.world
     }
 
-    fn allows(&self, verb: &str) -> Result<()> {
-        self.guest_may(verb)
+    fn allows(&self, who: &str, verb: &str) -> Result<()> {
+        self.guest_may(verb)?;
+        self.leaves_alone(who, verb)
     }
 
     fn edited(&mut self) {
@@ -139,6 +142,7 @@ impl Engine for Game {
             "shot" => later(self.start_shot(who, args, None)),
             "screen" => Reply::Now(self.change_screen(who, args)),
             "watch" => Reply::Now(self.change_watched(first)),
+            "window" => self.ask_window(first),
             "explain" => later(self.start_explain(who, args)),
             "strip" => later(self.start_strip(who, args, false)),
             "film" => later(self.start_strip(who, args, true)),
@@ -240,7 +244,38 @@ fn later(number: Result<u64>) -> Reply {
 /// What the player sees, for whoever has a screen of their own.
 const MAIN: &str = "main";
 
+/// How long after the last key somebody still plays, and how long they still want the game.
+const PLAYS: Duration = Duration::from_secs(60);
+const WANTS: Duration = Duration::from_secs(600);
+
 impl Game {
+    /// The window is the person's. Agents don't move time in it while they play, or close it.
+    fn leaves_alone(&self, who: &str, verb: &str) -> Result<()> {
+        let quiet = self.touched.filter(|_| self.has_window).map_or(Duration::MAX, |t| t.elapsed());
+        let moves_time = matches!(verb, "restart" | "load" | "replay" | "pace" | "step" | "play" | "strip" | "film" | "watch" | "window");
+        if aero_live::is_person(who) || !(moves_time && quiet < PLAYS || verb == "quit" && quiet < WANTS) {
+            return Ok(());
+        }
+        Err(format!("the person plays this game in its window now, so time and the window are theirs. For a copy only for you, in which {verb} works: open own. To see your screen they press F8"))
+    }
+
+    fn ask_window(&mut self, word: Option<&str>) -> Reply {
+        let wants = match word {
+            Some("on") => true,
+            Some("off") => false,
+            _ => return Reply::Now(Err("write: window on, or: window off".into())),
+        };
+        if wants == self.has_window {
+            return Reply::Now(Ok(if wants { "it has a window" } else { "it has no window" }.into()));
+        }
+        if self.window_asked.is_some() {
+            return Reply::Now(Err("somebody else has just asked for that".into()));
+        }
+        let reply = self.promise();
+        self.window_asked = Some((reply, wants));
+        Reply::Later(reply)
+    }
+
     fn start_play(&mut self, words: &str) -> Result<u64> {
         let pilot = Pilot::read(words)?;
         if pilot.needs_a_figure() && self.player().is_none() {

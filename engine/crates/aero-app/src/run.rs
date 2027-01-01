@@ -8,7 +8,6 @@ use crate::{Result, Setup};
 use aero_game::{crash, guard, After, Folder, Game, Pace};
 use aero_jobs::Pool;
 use aero_live::Server;
-use aero_speaker::Speaker;
 use aero_window::{Event, Key};
 use std::time::{Duration, Instant};
 
@@ -25,8 +24,8 @@ pub fn run(setup: &Setup, prepare: &dyn Fn(&mut Game) -> Result<()>) -> i32 {
             crate::film::OWNER_GONE.store(true, std::sync::atomic::Ordering::Release);
         });
     }
-    // Whoever sits at this computer comes first, also for a test that takes minutes.
-    if setup.hidden && setup.benchmark.is_none() {
+    // Whoever sits at this computer comes first, and there is no way back. So not the game itself, which they may want to play.
+    if setup.is_copy && setup.benchmark.is_none() {
         aero_jobs::give_way(5);
     }
     let folder = match Folder::new(&setup.state, setup.guard) {
@@ -65,6 +64,15 @@ pub fn run(setup: &Setup, prepare: &dyn Fn(&mut Game) -> Result<()>) -> i32 {
 const DARK: Duration = Duration::from_secs(60);
 /// And its time stands still when nobody wanted anything.
 const DOZE: Duration = Duration::from_secs(30);
+/// An agent's own copy ends when it was forgotten for so long.
+const FORGOTTEN: Duration = Duration::from_secs(30 * 60);
+
+/// Several hidden games may run at once, one for each agent, and a tick is hardly quicker with more helpers.
+fn helpers(setup: &Setup) -> Pool {
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let most = if setup.hidden && setup.benchmark.is_none() { 3 } else { 8 };
+    Pool::new((cores / 2).clamp(1, most))
+}
 
 /// Tells the player of a finished game why it ends. Nobody sees what it prints.
 fn say(setup: &Setup, why: &str) {
@@ -89,8 +97,9 @@ struct Running {
     server: Option<Server>,
     hands: Hands,
     folder: std::path::PathBuf,
-    /// Sounds stop when it goes.
-    _speaker: Option<Speaker>,
+    ears: crate::sound::Ears,
+    /// Nobody saw it when it began, so closing its window doesn't end it.
+    began_hidden: bool,
     is_full: bool,
     views: Views,
     ui: SharedUi,
@@ -106,11 +115,8 @@ impl Running {
         after: Option<After>,
     ) -> Result<Running> {
         let began = Instant::now();
-        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
         let crashes = kept.clone();
-        // Several hidden games may run at once, one for each agent, and a tick is hardly quicker with more.
-        let most = if setup.hidden && setup.benchmark.is_none() { 3 } else { 8 };
-        let mut game = Game::new(kept, Pool::new((cores / 2).clamp(1, most)))?;
+        let mut game = Game::new(kept, helpers(setup))?;
         let library = aero_render::Library::open(&setup.folder);
         let floor = Floor::default();
         let coming = aero_groups::Coming::default();
@@ -136,7 +142,7 @@ impl Running {
         game.add_system(Box::new(crate::mover::Follow));
         game.add_system(Box::<Creatures>::default());
         game.add_system(Box::new(crate::animation::Playback::with_waits(library.clone(), setup.hidden, setup.motions.clone()).with_figures(figures)));
-        let (sound, speaker) = crate::sound::open(setup, hits.clone())?;
+        let (sound, ears) = crate::sound::open(setup, hits.clone())?;
         game.add_system(sound);
         let ui_path = interface::find_ui_file(&setup.folder);
         let ui = std::rc::Rc::new(std::cell::RefCell::new(aero_ui::UiSystem::new(ui_path)));
@@ -185,16 +191,13 @@ impl Running {
         game.has_window = show.as_ref().is_some_and(|s| s.window.is_some());
         game.is_watched = game.has_window || setup.benchmark.is_some();
         let benchmark=setup.benchmark.map(crate::benchmark::Benchmark::new);
-        Ok(Running { setup: setup.clone(), library, benchmark, game, show, wanted: Instant::now(), server, hands: Hands::default(), folder, _speaker: speaker, is_full: false, views: Views::default(), ui, impacts, film_queue })
+        Ok(Running { setup: setup.clone(), library, benchmark, game, show, wanted: Instant::now(), server, hands: Hands::default(), folder, ears, began_hidden: setup.hidden, is_full: false, views: Views::default(), ui, impacts, film_queue })
     }
 
     fn go(mut self) -> Result<()> {
         let result = self.frames();
         self.game.keep_lasting(true);
-        if let Some(mut show) = self.show.take() {
-            self.views.close(&mut show.gpu);
-            show.close();
-        }
+        self.close_show();
         result
     }
 
@@ -226,6 +229,42 @@ impl Running {
         }
     }
 
+    /// Opens or closes the window while the game goes on, as somebody asked.
+    fn change_window(&mut self) {
+        let Some((reply, wants)) = self.game.window_asked.take() else { return };
+        let said = self.show_or_hide(wants);
+        self.answer(reply, said);
+    }
+
+    fn show_or_hide(&mut self, wants: bool) -> Result<String> {
+        let setup = Setup { hidden: !wants, ..self.setup.clone() };
+        // The card's memory for two of them at once isn't there on every computer.
+        self.close_show();
+        if wants {
+            match Show::open(&setup, self.library.clone()) {
+                Ok(show) => self.show = Some(show),
+                Err(why) => return Err(format!("no window: {why}")),
+            }
+        }
+        self.setup = setup;
+        (self.hands, self.is_full) = (Hands::default(), false);
+        self.game.person = Default::default();
+        (self.game.has_window, self.game.watched, self.wanted) = (wants, None, Instant::now());
+        self.game.set_pool(helpers(&self.setup));
+        if let Err(why) = self.ears.listen(wants && !self.setup.mute) {
+            self.game.log.push(why);
+        }
+        Ok(if wants { "the window is open. Closing it doesn't end the game" } else { "the window is closed, and the game goes on" }.into())
+    }
+
+    fn close_show(&mut self) {
+        if let Some(mut show) = self.show.take() {
+            let watching = self.views.close(&mut show.gpu);
+            self.game.views.extend(watching);
+            show.close();
+        }
+    }
+
     /// Nobody sees this game or wants anything of it, and nothing goes on that somebody waits for.
     fn dozes(&self) -> bool {
         let is_quiet = self.server.as_ref().is_some_and(|s| s.quiet() > DOZE);
@@ -247,6 +286,11 @@ impl Running {
                     break;
                 }
             }
+            self.change_window();
+            if self.setup.is_copy && self.server.as_ref().is_some_and(|s| s.quiet() > FORGOTTEN) && !self.game.has_window {
+                eprintln!("it ended by itself, {} minutes after the last word", FORGOTTEN.as_secs() / 60);
+                break;
+            }
             if self.dozes() {
                 self.look_after_show();
                 if let Some(server) = &mut self.server {
@@ -265,7 +309,19 @@ impl Running {
                 window.poll(&mut events);
                 is_pressed = !events.is_empty();
                 if window.closed() {
-                    break;
+                    if !self.began_hidden {
+                        break;
+                    }
+                    self.show_or_hide(false)?;
+                    continue;
+                }
+                let is_used = |e: &Event| match e {
+                    Event::Key { .. } | Event::MouseButton { .. } | Event::PadButton { .. } | Event::Wheel { .. } => true,
+                    Event::PadAxis { value, .. } => value.abs() > 0.3,
+                    _ => false,
+                };
+                if events.iter().any(is_used) {
+                    self.game.touched = Some(last);
                 }
                 let (px, pt) = (window.pixels(), window.points());
                 let pscale = [px[0] as f32 / pt[0].max(1) as f32, px[1] as f32 / pt[1].max(1) as f32];

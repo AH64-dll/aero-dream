@@ -223,6 +223,7 @@ impl Game {
     /// `watch`: whose screen the window shows.
     pub(crate) fn change_watched(&mut self, words: Option<&str>) -> Result<String> {
         match words {
+            None | Some("") if !self.has_window => Ok(format!("this game has no window{}", self.have_screens())),
             None | Some("") => Ok(match &self.watched {
                 Some(who) => format!("the window shows the screen of {who}"),
                 None => "the window shows the game".into(),
@@ -242,7 +243,7 @@ impl Game {
 
     fn have_screens(&self) -> String {
         let all: Vec<&str> = self.screens.keys().map(|k| plain(k)).collect();
-        if all.is_empty() { ". Nobody has one of their own".into() } else { format!(". There are: {}", all.join(", ")) }
+        if all.is_empty() { ". No agent has a screen of its own".into() } else { format!(". Agents' screens: {}", all.join(", ")) }
     }
 
     /// The next one after the one that is shown, and after the last one the game itself. Gives whose it is.
@@ -328,5 +329,27 @@ mod tests {
         assert_eq!(g.watch_next(), Some("bob"));
         assert_eq!(g.watch_next(), None);
         assert_eq!(g.watch_next(), Some("ann"));
+    }
+
+    #[test]
+    fn agents_leave_the_window_to_whoever_plays_in_it() {
+        let mut g = game();
+        let mut desk = aero_live::Desk::new();
+        let mut say = |g: &mut Game, who: &str, what: &str| {
+            desk.take(1, who, aero_live::Role::Builder, what);
+            desk.work(g).into_iter().map(|said| said.1).collect::<String>()
+        };
+        g.has_window = true;
+        assert!(!say(&mut g, "ann", "pace step").contains("ERROR"));
+        g.touched = Some(std::time::Instant::now());
+        for what in ["pace step", "restart", "quit", "window off", "watch ann"] {
+            let said = say(&mut g, "ann", what);
+            assert!(said.contains("open own"), "{what}: {said}");
+        }
+        assert!(!say(&mut g, "ann", "ls").contains("ERROR"));
+        assert!(!say(&mut g, "shell", "pace real").contains("ERROR"));
+        // Without a window nobody is there.
+        g.has_window = false;
+        assert!(!say(&mut g, "ann", "pace step").contains("ERROR"));
     }
 }

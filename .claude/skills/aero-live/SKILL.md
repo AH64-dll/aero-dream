@@ -4,7 +4,9 @@ description: Change an Aero game while it runs, and see each change in half a se
 ---
 # Work on the open game
 
-Open it once and leave it open. `open window` if the person wants to watch.
+Open it once and leave it open. **It opens no window, and you need none:** `shot` and `look` show you everything. The
+window is the person's, who opens it with `aero play GAME` at any time, also while you work. Use `open window` only if they
+ask you to. A hidden game costs nearly nothing: it sleeps when nobody calls, and has the graphics card only for pictures.
 
 ```
 aero do GAME -- "open; pace step; step 116t; shot 900x900"

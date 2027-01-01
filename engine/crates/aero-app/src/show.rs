@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use crate::flow::Flow;
 use crate::pixels::Pixels;
@@ -30,7 +31,6 @@ pub struct Show {
     /// What the command line allows of the picture's width and height.
     most: f32,
     pub(crate) size: [u32; 2],
-    shots: u32,
     review_base: Option<std::path::PathBuf>,
     pub(crate) shader_hash: String,
     /// Troubles that the log has.
@@ -70,7 +70,13 @@ impl Show {
 
     /// The integrated GPU takes over if the fast one can't, for example because another program has all its memory.
     pub fn open(setup: &Setup, library: aero_render::Library) -> Result<Show> {
-        match Show::open_on(setup, setup.prefer, library.clone()) {
+        let mut first = Show::open_on(setup, setup.prefer, library.clone());
+        // Drivers fail at this now and then when the same program has just given the card back.
+        if first.as_ref().is_err_and(|why| why.contains(aero_gpu::LOST)) {
+            std::thread::sleep(Duration::from_millis(100));
+            first = Show::open_on(setup, setup.prefer, library.clone());
+        }
+        match first {
             Err(why) if why.starts_with(aero_gpu::NEEDS) => Err(why),
             Err(why) => {
                 // Opening a window fails too where the driver isn't there, with words that help nobody.
@@ -122,7 +128,6 @@ impl Show {
             last_tick: 0,
             said: None,
             size,
-            shots: 0,
             review_base: std::env::var_os("AERO_REVIEW_BASE").map(Into::into),
             shader_hash: if setup.benchmark.is_some() || std::env::var_os("AERO_REVIEW_BASE").is_some() {
                 aero_assets::shader_tree::hash(&setup.shaders)?
@@ -385,8 +390,9 @@ impl Show {
 
     /// The path for the next picture. Old ones are written over, so that a long session doesn't fill the disk.
     pub fn next_path(&mut self, folder: &std::path::Path) -> std::path::PathBuf {
-        self.shots = self.shots % 64 + 1;
-        folder.join(format!("shot-{}.png", self.shots))
+        // It goes on counting when the graphics card was given back meanwhile.
+        static SHOTS: AtomicU32 = AtomicU32::new(0);
+        folder.join(format!("shot-{}.png", SHOTS.fetch_add(1, Ordering::Relaxed) % 64 + 1))
     }
 
     /// Writes a picture to a file and says where it is.

@@ -37,6 +37,9 @@ pub type Result<T> = std::result::Result<T, String>;
 /// How many frames the CPU may be ahead of the GPU.
 pub const FRAMES: usize = 2;
 
+/// What errors say after which only a new `Gpu` works.
+pub const LOST: &str = "the GPU stopped responding";
+
 pub(crate) fn check(code: i32, what: &str) -> Result<()> {
     if code >= 0 {
         return Ok(());
@@ -44,7 +47,7 @@ pub(crate) fn check(code: i32, what: &str) -> Result<()> {
     let name = match code {
         vk::ERROR_OUT_OF_HOST_MEMORY => "out of memory",
         vk::ERROR_OUT_OF_DEVICE_MEMORY => "out of GPU memory",
-        vk::ERROR_DEVICE_LOST => "the GPU stopped responding",
+        vk::ERROR_DEVICE_LOST => LOST,
         vk::ERROR_INITIALIZATION_FAILED => "initialization failed",
         vk::ERROR_LAYER_NOT_PRESENT => "a layer is missing",
         vk::ERROR_EXTENSION_NOT_PRESENT => "an extension is missing",

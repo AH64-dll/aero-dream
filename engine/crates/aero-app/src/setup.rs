@@ -9,6 +9,9 @@ pub struct Setup {
     pub folder: PathBuf,
     /// Where saves and pictures of this machine go: `.aero` in the folder, or the player's own place.
     pub state: PathBuf,
+    /// One agent's own copy of the game, or one that only takes a picture. The game itself and the person's other programs
+    /// come first.
+    pub is_copy: bool,
     /// Agents can connect. Not to a finished game, unless it is started with `--live`.
     pub live: bool,
     pub shaders: PathBuf,
@@ -45,7 +48,7 @@ pub struct Setup {
 }
 
 pub const USAGE: &str = "aero-run FOLDER [--hidden] [--size 1280x720] [--gpu fast|integrated|software] \
-[--module NAME=FILE] [--shaders FOLDER] [--scale 0.5] [--spare] [--no-vsync] [--no-rays] [--no-mesh] [--mute] [--no-guard] [--validate] [--live] \
+[--own NAME] [--module NAME=FILE] [--shaders FOLDER] [--scale 0.5] [--spare] [--no-vsync] [--no-rays] [--no-mesh] [--mute] [--no-guard] [--validate] [--live] \
 [--benchmark SECONDS] [--host PORT] [--join ADDRESS|any] [--lag MILLISECONDS]
 FOLDER/start.aero holds the commands that build the first world.";
 
@@ -54,6 +57,7 @@ impl Setup {
         let mut out = Setup {
             folder: PathBuf::new(),
             state: PathBuf::new(),
+            is_copy: false,
             live: false,
             shaders: shaders(),
             motions: shaders().with_file_name("motions"),
@@ -75,7 +79,7 @@ impl Setup {
             host: None,
             join: None, lag: 0.0,
         };
-        let mut review = None;
+        let (mut review, mut own) = (None, None);
         let mut explicit_shaders = false;
         let mut args = args.iter();
         while let Some(arg) = args.next() {
@@ -113,6 +117,13 @@ impl Setup {
                         return Err("invalid review session ID".into());
                     }
                     review = Some(id.clone());
+                }
+                "--own" => {
+                    let who = value()?;
+                    if who.is_empty() || who.len() > 32 || !who.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) {
+                        return Err(format!("'{who}' isn't a name"));
+                    }
+                    own = Some(who.clone());
                 }
                 "--shaders" => {out.shaders = value()?.into(); explicit_shaders = true;}
                 "--motions" => out.motions = value()?.into(),
@@ -175,6 +186,16 @@ impl Setup {
                 return Err("review needs a hidden, supervised development game".into());
             }
             out.state = out.state.join("reviews").join(id);
+            out.is_copy = true;
+        }
+        if let Some(who) = own {
+            if out.is_copy || !out.live {
+                return Err("--own is for a game that agents work on".into());
+            }
+            out.state = out.state.join("own").join(&who);
+            out.is_copy = true;
+            let name = std::fs::canonicalize(&out.folder).ok().and_then(|f| Some(f.file_name()?.to_string_lossy().to_string()));
+            out.title = format!("{}: the copy of {who}", name.unwrap_or_else(|| "game".into()));
         }
         if !out.folder.is_dir() {
             return Err(format!("{} isn't a folder", out.folder.display()));

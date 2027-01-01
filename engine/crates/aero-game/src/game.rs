@@ -301,6 +301,10 @@ pub struct Game {
     /// Whose screen the window shows instead of the game.
     pub watched: Option<String>,
     pub has_window: bool,
+    /// When the person at the window last pressed something.
+    pub touched: Option<Instant>,
+    /// Who asked for the window to open or close while the game runs. The app does it and answers.
+    pub window_asked: Option<(u64, bool)>,
     pub(crate) playing: Option<Playing>,
     pub(crate) swapping: Option<Swapping>,
     /// Ticks that a `step` still has to run, and whom to tell.
@@ -370,6 +374,8 @@ impl Game {
             screens: Default::default(),
             watched: None,
             has_window: false,
+            touched: None,
+            window_asked: None,
             playing: None,
             swapping: None,
             steps: None,
@@ -393,6 +399,11 @@ impl Game {
             together: None,
             start: std::path::PathBuf::new(),
         })
+    }
+
+    /// Other helpers from the next tick on. A game that somebody plays wants more of them than one that nobody sees.
+    pub fn set_pool(&mut self, pool: Pool) {
+        self.pool = pool;
     }
 
     pub fn add_system(&mut self, system: Box<dyn System>) {

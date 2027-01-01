@@ -366,6 +366,7 @@ What the player chose in the game's settings, to get more pictures per second or
 | `shadows` | u32 = 2 (0 to 2) | Without rays: 0 has no shadows, 1 simple ones, 2 soft ones. |
 | `corners` | u32 = 1 (0 to 1) | Without rays: 1 darkens corners. |
 | `blur` | u32 = 1 (0 to 1) | 1 lets fast things smear, as much as `look.motion_blur` says. |
+| `surfaces` | u32 = 1 (0 to 1) | 0 leaves out the game's surfaces, the sheets in `surfaces/` that faces take by number, with any level. |
 | `grass` | f32 = 1 (0 to 1) | How much of the grass there is, with any level. |
 | `scale` | f32 = 1 (0.4 to 1) | How much of the picture's width and height is drawn at most, with any level. The rest is worked out. |
 | `rate` | f32 = 0 (0 to 1000) | Pictures per second to aim for by drawing fewer pixels, with any level. 0 takes `look.rate`. |
