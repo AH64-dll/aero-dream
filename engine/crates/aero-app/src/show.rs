@@ -3,12 +3,14 @@ use crate::flow::Flow;
 use crate::pixels::Pixels;
 use crate::{Result, Setup};
 use aero_codec::{encode_png, PngColor};
-use aero_game::{Game, Shot};
+use aero_game::{Game, Screen, Shot, Stand};
 use aero_gpu::{Gpu, Options, Prefer, Swapchain};
 use aero_live::Seen;
-use aero_render::{Picture, Renderer, Scene, Sight, Sights, Targets};
+use aero_math::{Affine, Vec3};
+use aero_render::{Eye, Picture, Renderer, Scene, Sight, Sights, Targets};
+use aero_script::Camera;
 use aero_window::Window;
-use aero_world::World;
+use aero_world::{Entity, World};
 
 /// Everything that makes pictures.
 pub struct Show {
@@ -41,6 +43,8 @@ pub struct Show {
     /// Milliseconds that the last picture slept until the GPU or the screen was ready.
     pub waited: f32,
     flow: Flow,
+    /// An agent's screen that the window shows instead of the game.
+    pub(crate) watched: Option<Screen>,
     /// When the last picture was handed over.
     shown: Option<Instant>,
     /// When the last picture began.
@@ -129,6 +133,7 @@ impl Show {
             draw_cost: 0.0,
             waited: 0.0,
             flow: Flow::default(),
+            watched: None,
             shown: None,
             started: Instant::now(),
             rested: 0.0,
@@ -232,7 +237,9 @@ impl Show {
 
     /// One picture on the screen. If somebody `asks`, it gives what earlier ones showed, or this one with `sync`.
     pub fn draw(&mut self, world: &World, part: f32, seconds: f32, asks: bool, sync: bool) -> Result<Vec<Seen>> {
-        let eye = self.scene.eye(None, part);
+        // An agent that plays goes by what the player sees.
+        let watched = self.watched.as_ref().filter(|_| !asks).and_then(|screen| self.eye_on(world, screen, part).ok());
+        let eye = watched.unwrap_or_else(|| self.scene.eye(None, part));
         if self.window.is_some() {
             let own = self.scene.graphics;
             // A processor that paints does everything else as well, so that all of its time counts, and nobody expects
@@ -308,6 +315,12 @@ impl Show {
     }
 
     pub(crate) fn paint_ui(&mut self, ui: &crate::interface::SharedUi) {
+        if let Some(overlay) = self.renderer.overlay.as_mut().filter(|_| self.watched.is_some()) {
+            // What a player reads belongs to the player's screen. Another size than before paints all of it again later.
+            overlay.list.clear();
+            overlay.last_viewport = [0; 2];
+            return;
+        }
         if let Some(overlay) = &mut self.renderer.overlay {
             let sz = self.targets.output_size;
             let eye = self.scene.eye(None, 1.0);
@@ -319,6 +332,29 @@ impl Show {
             }
             crate::interface::paint_panels(ui, overlay, &mut self.gpu, &self.renderer.library);
         }
+    }
+
+    /// Where a screen of an agent looks from.
+    pub(crate) fn eye_on(&self, world: &World, screen: &Screen, part: f32) -> Result<Eye> {
+        if let Stand::Eye(name) = &screen.stand {
+            return Ok(self.scene.eye(Some(world.find(name)?), part));
+        }
+        let places = |e: Entity| {
+            let seen = self.scene.place(e, part).map(|a| (a.position, a.rotation));
+            seen.or_else(|| aero_script::placed(world, e.index).map(|p| (p.position, p.rotation)))
+        };
+        let v = screen.view(world, &places)?;
+        let place = Affine { position: v.position, rotation: v.rotation, scale: Vec3::ONE };
+        Ok(Eye { place, camera: Camera { angle: v.angle, flat: v.flat, ..Camera::default() } })
+    }
+
+    /// Where a picture is seen from, now and a tick before. And whether that isn't what the player sees.
+    fn eyes_for(&self, world: &World, shot: &Shot) -> Result<(Eye, Eye, bool)> {
+        if let Some(screen) = &shot.screen {
+            return Ok((self.eye_on(world, screen, 1.0)?, self.eye_on(world, screen, 0.0)?, true));
+        }
+        let from = if shot.from.is_empty() { None } else { Some(world.find(&shot.from)?) };
+        Ok((self.scene.eye(from, 1.0), self.scene.eye(from, 0.0), from.is_some()))
     }
 
     pub(crate) fn height(&self, shot: &Shot) -> u32 {
@@ -337,8 +373,7 @@ impl Show {
 
     /// Draws one tick of a strip or a film, and gives the picture if it `is_taken`.
     pub fn frame(&mut self, game: &Game, shot: &Shot, targets: &mut Targets, is_taken: bool) -> Result<Option<Picture>> {
-        let from = if shot.from.is_empty() { None } else { Some(game.world.find(&shot.from)?) };
-        let (eye, before) = (self.scene.eye(from, 1.0), self.scene.eye(from, 0.0));
+        let (eye, before, _) = self.eyes_for(&game.world, shot)?;
         self.renderer.waits = true;
         self.renderer.spares = self.pixels.always_spares;
         self.renderer.part = shot.part;
@@ -363,9 +398,8 @@ impl Show {
                 self.shader_hash = set.digest;
             }
         }
-        let from = if shot.from.is_empty() { None } else { Some(game.world.find(&shot.from)?) };
         let height = self.height(shot);
-        let (eye, before) = (self.scene.eye(from, 1.0), self.scene.eye(from, 0.0));
+        let (eye, before, is_other) = self.eyes_for(&game.world, shot)?;
         if let Some(overlay) = &mut self.renderer.overlay {
             let vp = eye.matrix(aero_math::Vec2::new(shot.width.max(1) as f32, height.max(1) as f32), aero_math::Vec2::ZERO);
             crate::interface::paint_overlay(ui, overlay, [shot.width, height], Some(&vp));
@@ -380,7 +414,7 @@ impl Show {
         self.renderer.waits = true;
         self.renderer.spares = self.pixels.always_spares;
         if shot.in_words {
-            let own = self.player_in_view(&game.world, &eye).filter(|_| from.is_none());
+            let own = self.player_in_view(&game.world, &eye).filter(|_| !is_other);
             let all = std::cell::RefCell::new(Vec::new());
             let note = |s: &Sight| {
                 all.borrow_mut().extend(seen(&game.world, s, own));

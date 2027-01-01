@@ -29,6 +29,8 @@ struct Sent {
 
 struct View {
     feed: Feed,
+    /// Whose screen it shows, or empty for the game's own.
+    of: String,
     targets: Targets,
     /// What the GPU still works on, oldest first.
     sent: Vec<Sent>,
@@ -87,11 +89,11 @@ impl Views {
     }
 
     pub fn show(&mut self, show: &mut Show, game: &mut Game, part: f32, seconds: f32) -> Result<()> {
-        for feed in std::mem::take(&mut game.views) {
+        for (feed, of) in std::mem::take(&mut game.views) {
             let long_ago = Instant::now() - NOW_AND_THEN;
             let targets = Targets::new(&mut show.gpu, [640, 360], 1.0)?;
             let known = (u64::MAX, Wish { size: [640, 360], eyes: None });
-            self.all.push(View { feed, targets, sent: Vec::new(), spare: Vec::new(), drawn: long_ago, known, calm: 0, input_active: false });
+            self.all.push(View { feed, of, targets, sent: Vec::new(), spare: Vec::new(), drawn: long_ago, known, calm: 0, input_active: false });
         }
         let mut i = 0;
         while i < self.all.len() {
@@ -137,7 +139,8 @@ impl View {
     }
 
     fn draw(&mut self, show: &mut Show, game: &Game, wish: Wish, part: f32, seconds: f32, at: Option<[f32; 2]>) -> Result<()> {
-        let eye = wish.eyes.as_ref().map_or_else(|| show.scene.eye(None, part), eye_of);
+        let own = game.screens.get(&self.of).and_then(|screen| show.eye_on(&game.world, screen, part).ok());
+        let eye = wish.eyes.as_ref().map(eye_of).or(own).unwrap_or_else(|| show.scene.eye(None, part));
         let [w, h] = wish.size;
         let buffer = match self.spare.pop() {
             Some(old) => old,

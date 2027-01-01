@@ -173,6 +173,8 @@ pub struct Shot {
     pub reply: u64,
     /// An entity to look from, or empty for the player's view.
     pub from: String,
+    /// Or the screen of whoever asks.
+    pub screen: Option<crate::Screen>,
     pub width: u32,
     /// Or as high as the window's shape says.
     pub height: Option<u32>,
@@ -293,7 +295,12 @@ pub struct Game {
     pub log: Vec<String>,
     pub shots: Vec<Shot>,
     /// Moving pictures for other programs. The app draws them, and drops those that nobody watches.
-    pub views: Vec<Feed>,
+    pub views: Vec<(Feed, String)>,
+    /// Those of agents, by name.
+    pub screens: std::collections::BTreeMap<String, crate::Screen>,
+    /// Whose screen the window shows instead of the game.
+    pub watched: Option<String>,
+    pub has_window: bool,
     pub(crate) playing: Option<Playing>,
     pub(crate) swapping: Option<Swapping>,
     /// Ticks that a `step` still has to run, and whom to tell.
@@ -360,6 +367,9 @@ impl Game {
             log: Vec::new(),
             shots: Vec::new(),
             views: Vec::new(),
+            screens: Default::default(),
+            watched: None,
+            has_window: false,
             playing: None,
             swapping: None,
             steps: None,
@@ -674,6 +684,12 @@ impl Game {
                 None => playing.all_heard.push(what.clone()),
             }
         }
+    }
+
+    /// Whether anything goes on that nobody has to ask for again: steps, a new build on trial, a recording, or others who
+    /// play along.
+    pub fn is_busy(&self) -> bool {
+        self.playing.is_some() || self.steps.is_some() || self.swapping.is_some() || self.recorder.is_some() || self.together.is_some()
     }
 
     /// Whether an agent plays or time runs step by step, so that somebody wants to see it soon.

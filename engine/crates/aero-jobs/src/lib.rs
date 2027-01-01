@@ -6,7 +6,7 @@ mod bed;
 mod cut;
 mod early;
 pub use cut::{Cut, Times};
-pub use early::Early;
+pub use early::{give_way, Early};
 
 use bed::Bed;
 use std::cell::UnsafeCell;

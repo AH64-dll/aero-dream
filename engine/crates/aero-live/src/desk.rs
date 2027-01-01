@@ -117,6 +117,11 @@ impl Desk {
         }
     }
 
+    /// Whether somebody waits for an answer.
+    pub fn is_waiting(&self) -> bool {
+        !self.calls.is_empty()
+    }
+
     /// The reply that a `Reply::Later` promised.
     pub fn answer(&mut self, number: u64, reply: Result<String>) {
         for call in &mut self.calls {
