@@ -20,7 +20,7 @@ const COMMANDS: [(&str, bool, &str); 30] = [
     ("window", false, "window on | off - shows this running game to the person, or hides it again. Only when they ask to see it. Your own pictures need no window"),
     ("explain", false, "explain X,Y [CAMERA] [WIDTHxHEIGHT] - JSON about one place of a picture, a pixel such as 420,310 or parts such as 0.5,0.7 from the top left: whose surface it is, its material, how much light comes from the sun, lamps, around and mirrors, what water does to it, and the exposure"),
     ("strip", false, "strip 3s [COUNT] [CAMERA] [WIDTH|WIDTHxHEIGHT] [part=sun] - lets time go on and puts 8 pictures of it into one: shows how things move, and with part= which light flickers"),
-    ("film", false, "film 5s [CAMERA] [WIDTH|WIDTHxHEIGHT] [fps=30] [format=png|mp4] - unique take with manifest. mp4 streams to ffmpeg. AERO_CAPTURE_DIR sets the root"),
+    ("film", false, "film 5s [CAMERA] [WIDTH|WIDTHxHEIGHT] [fps=30] [format=png|mp4] - unique take with manifest, and what is heard in it: in the mp4, or beside the pictures as sound.wav. It says how loud that is. mp4 streams to ffmpeg. AERO_CAPTURE_DIR sets the root"),
     ("look", true, "look [CAMERA] - what is in view, in words. Cheaper than a picture"),
     ("support", false, "support TOP,BOTTOM X,Z ... - JSON downward collision hits in metres for 1 to 128 locations"),
     ("ray", false, "ray FROM TO|along X,Y,Z [REACH] - what is hit first on the way, where, and how it faces. FROM and TO: X,Y,Z or a name"),

@@ -540,9 +540,14 @@ impl Running {
     fn strip(&mut self, shot: &aero_game::Shot, strip: aero_game::Strip) -> Result<String> {
         let Some(show) = &mut self.show else { return Err("no pictures".into()) };
         let mut targets = show.film(shot)?;
+        let is_film = strip.is_film;
         let done = self.strip_to(shot, strip, &mut targets);
         if let Some(show) = &mut self.show {
             show.end_film(targets);
+        }
+        if is_film {
+            // It had the sounds for itself.
+            self.ears.listen_again(self.game.has_window && !self.setup.mute).unwrap_or_else(|why| self.game.log.push(why));
         }
         done
     }
@@ -559,11 +564,14 @@ impl Running {
                 size: [shot.width, show.height(shot)], count: strip.count, ticks: strip.ticks,
                 first: self.game.world.tick, dt, mp4: strip.mp4, camera: shot.from.clone(),
             };
-            Some(crate::film::Take::start(&folder, spec)?)
+            let mut take = crate::film::Take::start(&folder, spec)?;
+            take.with_sound(|path| self.ears.record(path))?;
+            Some(take)
         } else { None };
         for tick in 1..=strip.ticks {
             if let Some(take) = &take { take.check_cancel()?; }
             self.game.tick();
+            if let Some(take) = &mut take { take.hear()?; }
             show.update(&self.game.world, dt);
             let is_taken = tick * strip.count / strip.ticks > taken;
             let Some(one) = show.frame(&self.game, shot, targets, is_taken)? else { continue };

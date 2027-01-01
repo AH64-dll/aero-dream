@@ -85,8 +85,14 @@ fn run(args: &[String], rest: &[String]) -> Result<(), String> {
                 return Err(format!("do has no {odd}. The graphics chip: open gpu=fast"));
             }
             let role = if names.get(1) == Some(&"player") { "player" } else { "builder" };
+            // The -- before the commands is easily forgotten.
+            let loose = names.get(if role == "player" { 2 } else { 1 }..).unwrap_or_default().join(" ");
+            let text = if rest.is_empty() { loose } else { rest.join(" ") };
+            if text.trim().is_empty() {
+                return Err("write what to do, such as: aero do GAME -- 'ls hero; shot'. All commands: aero do GAME -- help".into());
+            }
             let mut agent = agent::Agent { game: code::whole(one()?).ok(), who: agent::name(args), opened: None };
-            println!("{}", agent.run(role, &rest.join(" "))?.text);
+            println!("{}", agent.run(role, &text)?.text);
             Ok(())
         }
         Some("list") => {
