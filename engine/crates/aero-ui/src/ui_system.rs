@@ -441,6 +441,15 @@ impl UiSystem {
         self.dirty_tree = false;
     }
 
+    /// Puts everything in its place without a picture, so that keys and mouse find the buttons of a menu that nobody looks at.
+    pub fn lay_out(&mut self, viewport: Vec2, font: &dyn FontProvider) {
+        if self.dirty_tree {
+            self.rebuild_tree();
+        }
+        let scale = self.effective_scale(viewport);
+        self.tree.layout(viewport, Edges::all(0.0), scale, font);
+    }
+
     /// Lay out and paint the active screen into `out` at `viewport` pixels (auto-scaled if unset).
     pub fn paint_to(&mut self, viewport: Vec2, font: &dyn FontProvider, out: &mut DrawList) -> bool {
         self.paint_to_with_view(viewport, font, None, out)
@@ -454,11 +463,8 @@ impl UiSystem {
         view_proj: Option<&Mat4>,
         out: &mut DrawList,
     ) -> bool {
-        if self.dirty_tree {
-            self.rebuild_tree();
-        }
+        self.lay_out(viewport, font);
         let scale = self.effective_scale(viewport);
-        self.tree.layout(viewport, Edges::all(0.0), scale, font);
         let has_world = view_proj.is_some()
             && (!self.world_tags.is_empty() || !self.world_damage.is_empty());
         if has_world {

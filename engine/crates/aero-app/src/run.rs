@@ -360,6 +360,9 @@ impl Running {
             self.lend_fingers(seconds, &mut events);
             let has_window = self.show.as_ref().is_some_and(|s| s.window.is_some());
             if has_window || !events.is_empty() {
+                if !has_window {
+                    interface::lay_out(&self.ui, &self.setup.folder, self.setup.size);
+                }
                 interface::filter_events(&self.ui, &events, &mut game_events, pscale);
                 let free_mouse = interface::wants_free_mouse(&self.ui);
                 if free_mouse && self.hands.is_captured {
