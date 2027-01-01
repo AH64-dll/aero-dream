@@ -1,3 +1,4 @@
+use crate::fingers::Fingers;
 use crate::hands::Hands;
 use crate::ground::{Floor, Ground};
 use crate::interface::{self, Interface, SharedUi};
@@ -96,6 +97,8 @@ struct Running {
     /// Finished games have none.
     server: Option<Server>,
     hands: Hands,
+    /// What an agent presses.
+    fingers: Option<Fingers>,
     folder: std::path::PathBuf,
     ears: crate::sound::Ears,
     /// Nobody saw it when it began, so closing its window doesn't end it.
@@ -191,7 +194,7 @@ impl Running {
         game.has_window = show.as_ref().is_some_and(|s| s.window.is_some());
         game.is_watched = game.has_window || setup.benchmark.is_some();
         let benchmark=setup.benchmark.map(crate::benchmark::Benchmark::new);
-        Ok(Running { setup: setup.clone(), library, benchmark, game, show, wanted: Instant::now(), server, hands: Hands::default(), folder, ears, began_hidden: setup.hidden, is_full: false, views: Views::default(), ui, impacts, film_queue })
+        Ok(Running { setup: setup.clone(), library, benchmark, game, show, wanted: Instant::now(), server, hands: Hands::default(), fingers: None, folder, ears, began_hidden: setup.hidden, is_full: false, views: Views::default(), ui, impacts, film_queue })
     }
 
     fn go(mut self) -> Result<()> {
@@ -234,6 +237,25 @@ impl Running {
         let Some((reply, wants)) = self.game.window_asked.take() else { return };
         let said = self.show_or_hide(wants);
         self.answer(reply, said);
+    }
+
+    /// Adds what an agent presses to what the person does.
+    fn lend_fingers(&mut self, seconds: f32, events: &mut Vec<Event>) {
+        if let Some((reply, text)) = self.game.input_asked.take() {
+            match Fingers::read(reply, &text) {
+                Ok(fingers) => (self.fingers, self.game.hurries) = (Some(fingers), true),
+                Err(why) => self.answer(reply, Err(why)),
+            }
+        }
+        let Some(fingers) = &mut self.fingers else { return };
+        let is_quick = self.game.pace == Pace::Step || !self.game.is_watched;
+        if fingers.go_on(if is_quick { 1.0 } else { (seconds * 60.0).min(4.0) }, events) {
+            return;
+        }
+        let reply = fingers.reply;
+        (self.fingers, self.game.hurries) = (None, false);
+        let text = format!("tick {}", self.game.world.tick);
+        self.answer(reply, Ok(text));
     }
 
     fn show_or_hide(&mut self, wants: bool) -> Result<String> {
@@ -304,7 +326,8 @@ impl Running {
             let rested = self.show.as_mut().map_or(0.0, Show::rest);
             let seconds = last.elapsed().as_secs_f32();
             last = Instant::now();
-            let mut is_pressed = false;
+            let (mut is_pressed, mut pscale) = (false, [1.0, 1.0]);
+            events.clear();
             if let Some(window) = self.show.as_mut().and_then(|s| s.window.as_mut()) {
                 window.poll(&mut events);
                 is_pressed = !events.is_empty();
@@ -324,13 +347,21 @@ impl Running {
                     self.game.touched = Some(last);
                 }
                 let (px, pt) = (window.pixels(), window.points());
-                let pscale = [px[0] as f32 / pt[0].max(1) as f32, px[1] as f32 / pt[1].max(1) as f32];
+                pscale = [px[0] as f32 / pt[0].max(1) as f32, px[1] as f32 / pt[1].max(1) as f32];
+            }
+            self.lend_fingers(seconds, &mut events);
+            let has_window = self.show.as_ref().is_some_and(|s| s.window.is_some());
+            if has_window || !events.is_empty() {
                 interface::filter_events(&self.ui, &events, &mut game_events, pscale);
                 let free_mouse = interface::wants_free_mouse(&self.ui);
                 if free_mouse && self.hands.is_captured {
                     self.hands.is_captured = false;
-                    window.capture_mouse(false);
+                    if let Some(window) = self.show.as_mut().and_then(|s| s.window.as_mut()) {
+                        window.capture_mouse(false);
+                    }
                 }
+                // An agent's mouse belongs to the game without a click.
+                self.hands.is_captured |= self.fingers.is_some() && !has_window && !free_mouse;
                 game_events.iter().for_each(|e| self.hands.take(e));
                 self.window_keys(&game_events);
                 if let Some(show) = &mut self.show {
@@ -343,7 +374,7 @@ impl Running {
                 self.hands.controls(&mut self.game.person, seconds);
             }
             if let Some(Show { window: Some(window), scene, .. }) = &mut self.show {
-                self.hands.feel(window, scene.look.shake);
+                self.hands.feel(window, &scene.look);
             }
             turns.part("window", rested);
             if let Some(server) = &mut self.server {

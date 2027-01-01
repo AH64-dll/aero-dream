@@ -303,6 +303,10 @@ pub struct Game {
     pub has_window: bool,
     /// When the person at the window last pressed something.
     pub touched: Option<Instant>,
+    /// What an agent wants to press, and the number of its answer. The app does it.
+    pub input_asked: Option<(u64, String)>,
+    /// One tick in each frame, as the app presses something in each. Nobody waits for real time then, unless they watch.
+    pub hurries: bool,
     /// Who asked for the window to open or close while the game runs. The app does it and answers.
     pub window_asked: Option<(u64, bool)>,
     pub(crate) playing: Option<Playing>,
@@ -375,6 +379,8 @@ impl Game {
             watched: None,
             has_window: false,
             touched: None,
+            input_asked: None,
+            hurries: false,
             window_asked: None,
             playing: None,
             swapping: None,
@@ -425,14 +431,14 @@ impl Game {
         }
         let dt = self.clock.dt;
         // Without anybody at a window, only an agent waits for its steps: they need no real time.
-        if self.pace == Pace::Step || (self.steps.is_some() && !self.is_watched) {
+        if self.pace == Pace::Step || (self.steps.is_some() || self.hurries) && !self.is_watched {
             self.debt = 0.0;
             // As many as fit into a frame, so that an agent doesn't wait for real time.
             let started = Instant::now();
             // Who plays has to look at the screen now and then.
-            let most = self.playing.as_ref().map_or(u32::MAX, |p| p.pilot.blind());
+            let most = if self.hurries { 1 } else { self.playing.as_ref().map_or(u32::MAX, |p| p.pilot.blind()) };
             let mut ticks = 0;
-            while (self.steps.is_some() || self.playing.is_some()) && started.elapsed().as_millis() < 12 && ticks < most {
+            while (self.steps.is_some() || self.playing.is_some() || self.hurries) && started.elapsed().as_millis() < 12 && ticks < most {
                 self.tick();
                 after(&self.world);
                 ticks += 1;
@@ -700,7 +706,7 @@ impl Game {
     /// Whether anything goes on that nobody has to ask for again: steps, a new build on trial, a recording, or others who
     /// play along.
     pub fn is_busy(&self) -> bool {
-        self.playing.is_some() || self.steps.is_some() || self.swapping.is_some() || self.recorder.is_some() || self.together.is_some()
+        self.playing.is_some() || self.hurries || self.input_asked.is_some() || self.steps.is_some() || self.swapping.is_some() || self.recorder.is_some() || self.together.is_some()
     }
 
     /// Whether an agent plays or time runs step by step, so that somebody wants to see it soon.

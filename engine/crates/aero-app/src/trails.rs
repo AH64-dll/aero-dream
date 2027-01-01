@@ -19,8 +19,10 @@ impl System for Trails {
 
     fn step(&mut self, world: &mut World, around: &Around) {
         let (ids, looks) = rows::<Look>(world);
-        if let Some((entity, shake)) = ids.first().zip(looks.first()).filter(|l| l.1.shake > 0.0).and_then(|(i, l)| Some((world.entity(*i)?, l.shake))) {
-            let _ = world.set(entity, Look::NAME, "shake", &Value::F32((shake - CALMS * around.dt).max(0.0)));
+        if let Some((entity, look)) = ids.first().zip(looks.first()).and_then(|(i, l)| Some((world.entity(*i)?, *l))) {
+            for (name, much) in [("shake", look.shake), ("rumble", look.rumble)].into_iter().filter(|s| s.1 > 0.0) {
+                let _ = world.set(entity, Look::NAME, name, &Value::F32((much - CALMS * around.dt).max(0.0)));
+            }
         }
         let (ids, trails) = rows::<Trail>(world);
         if ids.is_empty() && self.library.trails(|t| t.is_empty()) {

@@ -458,11 +458,11 @@ Connects this entity's `Body` to `target`'s `Body` with a physics joint.
 
 ## keys
 
-Which keys the player chose. An empty field takes the usual one, which is what the comment says. Several with spaces: `jump="space pad_south"`. Others are q, digit1, leftshift, up, mouse_left, mouse_middle, mouse_right, pad_east, pad_leftshoulder, pad_righttrigger.. In a menu, `button "Jump" bind=prefs.keys.jump prefix="Jump: " does="listen prefs.keys.jump"` takes the next key that is pressed.
+Which keys the player chose. An empty field takes the usual one, which is what the comment says. Several with spaces: `jump="space pad_south"`. Others are q, digit1, leftshift, up, mouse_left, mouse_middle, mouse_right, wheel_up, wheel_down, pad_east, pad_leftshoulder, pad_righttrigger.. In a menu, `button "Jump" bind=prefs.keys.jump prefix="Jump: " does="listen prefs.keys.jump"` takes the next key that is pressed.
 
 | Field | Kind, usual value and range | |
 |---|---|---|
-| `rumble` | f32 = 1 (0 to 1) | How strongly a pad shakes with `look.shake`. |
+| `rumble` | f32 = 1 (0 to 1) | How strongly a pad shakes with `look.shake` and `look.rumble`. |
 | `forward` | text = "" | w up |
 | `back` | text = "" | s down |
 | `left` | text = "" | a left |
@@ -483,6 +483,12 @@ Which keys the player chose. An empty field takes the usual one, which is what t
 | `a` | text = "" | digit1 pad_up |
 | `b` | text = "" | digit2 pad_down |
 | `c` | text = "" | digit3 |
+| `d` | text = "" | digit4 |
+| `e` | text = "" | digit5 |
+| `f` | text = "" | digit6 |
+| `g` | text = "" | digit7 |
+| `h` | text = "" | digit8 |
+| `i` | text = "" | digit9 |
 | `mouse` | f32 = 1 (0.05 to 20) | How fast the mouse turns the view. |
 | `stick` | f32 = 1 (0.05 to 5) | How fast the stick does. |
 | `inverted` | u32 = 0 (0 to 1) | Up is down when looking. |
@@ -594,6 +600,7 @@ The last look of the picture.
 | `motion_blur` | f32 = 0.3 (0 to 1) | How long the shutter is open: 0 never smears, 0.5 is what films do, 1 smears all of the way. |
 | `fade` | f32 = 1 (0 to 1) | 0 is black, 1 is the whole picture. |
 | `shake` | f32 = 0 (0 to 1) | Shakes the camera: 0.3 is a step of a giant, 1 a bomb nearby. It dies away by itself. |
+| `rumble` | f32 = 0 (0 to 1) | Shakes only the pad in the player's hands, such as for a shot or a landing. It dies away by itself too. |
 | `bands` | f32 = 0 (0 to 16) | Light in so many steps, as in drawings: 3 is a cartoon, 0 is real light. |
 | `line` | f32 = 0 (0 to 10) | Width of lines around things and along their edges, for a picture 1000 lines high. |
 | `line_color` | vec3 = 0,0,0 (0 to 1) |  |

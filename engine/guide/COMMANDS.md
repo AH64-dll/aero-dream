@@ -30,6 +30,7 @@ plays it.
 - `schema [COMPONENT|entity NAME|entities [PREFIX]]`: JSON command names, field types, limits, defaults and exact entity IDs
 - `check-shot shot|film|strip OPTIONS`: validate capture without rendering
 - `play forward+sprint 2s, look left 30, face door 1s, jump, until see guard or hurt`: acts as the player, then tells what is seen and heard
+- `input pad_south, pad_leftx=1 0.5s, pad_leftshoulder+pad_rightx=0.7 0.3s, key_enter, w+space 1s, mouse=200:-30, mouse_left, wheel=-1, text=abc, wait 0.5s, down key_q, up key_q, unplug, plug`: presses keys, mouse and a pad as a person does, one step after the other: menus and the player's own keys take them. pad_lefty=-1 is up. To act in the game without caring for keys: play
 - `shot [CAMERA] [WIDTH|WIDTHxHEIGHT] [names] [json=true] [part=NAME]`: a picture, 512 wide. names: label entities. json=true: path, tick, size, warnings and how bright it is. part: one of the things it is made of, to see what is wrong with its light: bright, color, normal, rough, metal, far, open, shadow, through, light, sun, lamps, around, mirror or glow
 - `screen at=THING | from=X,Y,Z at=X,Y,Z | behind=THING [back=6] [up=2] | CAMERA | move=RIGHT,UP,FORWARD | turn=LEFT,UP | off, with wide=DEGREES size=640x360`: a screen of your own: your shot, look, strip, film and explain show it, and nobody else notices. Alone: what yours shows, and those of others. shot main: what the player sees
 - `watch NAME | off`: the window shows the screen of that agent. Only when the person at the window asks for it. F8 there goes through all
