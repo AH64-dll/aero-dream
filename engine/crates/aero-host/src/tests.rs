@@ -184,3 +184,34 @@ fn handle_free_join_matches_sparse_entities_after_row_reordering() {
     assert_eq!(w.get(b, "place", "position"), Ok(Value::Vec3(Vec3::X * 0.5)));
     assert_eq!(w.get(c, "place", "position"), Ok(Value::Vec3(Vec3::ZERO)));
 }
+
+#[test]
+fn batch_swap_moves_shared_component_schema_atomically() {
+    let (mut w, mut s) = (world(), Scripts::new());
+    let combat_v1 = Module::linked("combat", &first::describe(), first::SYSTEMS, first::run).unwrap();
+    let stage_v1 = Module::linked("stage", &first::describe(), first::SYSTEMS, first::run).unwrap();
+    s.put_batch(&mut w, vec![combat_v1, stage_v1]).unwrap();
+    let hero = give(&mut w, "hero", &["health", "drifter"]);
+    w.set(hero, "drifter", "speed", &Value::Vec3(Vec3::Y)).unwrap();
+
+    // Swapping only one module with a changed shared component must fail safely.
+    let combat_v2_only = Module::linked("combat", &second::describe(), second::SYSTEMS, second::run).unwrap();
+    let err = s.put(&mut w, combat_v2_only).unwrap_err();
+    assert!(err.contains("Rebuild both"), "unexpected error: {err}");
+
+    // Swapping two modules that disagree with each other must also fail without mutating anything.
+    let combat_v2_bad = Module::linked("combat", &second::describe(), second::SYSTEMS, second::run).unwrap();
+    let stage_v1_bad = Module::linked("stage", &first::describe(), first::SYSTEMS, first::run).unwrap();
+    let err = s.put_batch(&mut w, vec![combat_v2_bad, stage_v1_bad]).unwrap_err();
+    assert!(err.contains("Rebuild both"), "unexpected error: {err}");
+
+    // Swapping both modules together with the new shared schema succeeds and keeps untouched fields.
+    let combat_v2 = Module::linked("combat", &second::describe(), second::SYSTEMS, second::run).unwrap();
+    let stage_v2 = Module::linked("stage", &second::describe(), second::SYSTEMS, second::run).unwrap();
+    let swaps = s.put_batch(&mut w, vec![combat_v2, stage_v2]).unwrap();
+    assert_eq!(swaps.len(), 2);
+    assert_eq!(swaps[0], ("combat".into(), Swap { is_new: false, changed: vec!["health".into()] }));
+    assert_eq!(swaps[1], ("stage".into(), Swap { is_new: false, changed: Vec::new() }));
+    assert_eq!(w.get(hero, "health", "armor"), Ok(Value::F32(5.0)));
+    assert_eq!(w.get(hero, "drifter", "speed"), Ok(Value::Vec3(Vec3::Y)));
+}

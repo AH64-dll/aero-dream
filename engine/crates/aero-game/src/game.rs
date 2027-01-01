@@ -270,9 +270,13 @@ pub(crate) struct Playing {
 
 pub(crate) struct Swapping {
     pub reply: u64,
-    pub name: String,
-    pub path: String,
+    pub modules: Vec<(String, String)>,
     pub trial: Trial,
+}
+
+pub(crate) struct QueuedSwap {
+    pub reply: u64,
+    pub modules: Vec<(String, String)>,
 }
 
 pub struct Game {
@@ -311,6 +315,7 @@ pub struct Game {
     pub window_asked: Option<(u64, bool)>,
     pub(crate) playing: Option<Playing>,
     pub(crate) swapping: Option<Swapping>,
+    pub(crate) swap_queue: std::collections::VecDeque<QueuedSwap>,
     /// Ticks that a `step` still has to run, and whom to tell.
     pub(crate) steps: Option<(u32, u64)>,
     /// What the steps are for: they end when it is true. With the tick of their beginning.
@@ -384,6 +389,7 @@ impl Game {
             window_asked: None,
             playing: None,
             swapping: None,
+            swap_queue: std::collections::VecDeque::new(),
             steps: None,
             goal: None,
             answers: Vec::new(),
@@ -706,7 +712,14 @@ impl Game {
     /// Whether anything goes on that nobody has to ask for again: steps, a new build on trial, a recording, or others who
     /// play along.
     pub fn is_busy(&self) -> bool {
-        self.playing.is_some() || self.hurries || self.input_asked.is_some() || self.steps.is_some() || self.swapping.is_some() || self.recorder.is_some() || self.together.is_some()
+        self.playing.is_some()
+            || self.hurries
+            || self.input_asked.is_some()
+            || self.steps.is_some()
+            || self.swapping.is_some()
+            || !self.swap_queue.is_empty()
+            || self.recorder.is_some()
+            || self.together.is_some()
     }
 
     /// Whether an agent plays or time runs step by step, so that somebody wants to see it soon.
@@ -734,45 +747,76 @@ impl Game {
         self.next_reply
     }
 
-    /// Swaps the code if its trial has ended well.
+    /// Swaps the code if its trial has ended well, then starts the next queued swap if any.
     fn finish_swap(&mut self) {
-        let Some(swapping) = &mut self.swapping else { return };
-        let verdict = swapping.trial.verdict();
-        if verdict == Verdict::Running {
-            return;
+        if let Some(swapping) = &mut self.swapping {
+            let verdict = swapping.trial.verdict();
+            if verdict == Verdict::Running {
+                return;
+            }
+            let Some(Swapping { reply, modules, .. }) = self.swapping.take() else { return };
+            let names: Vec<&str> = modules.iter().map(|(n, _)| n.as_str()).collect();
+            let done = match verdict {
+                Verdict::Bad(why) => Err(format!("{} was not swapped: {why}. The old code still runs", names.join(", "))),
+                _ => self.open_modules(&modules),
+            };
+            self.answer(reply, done);
         }
-        let Some(Swapping { reply, name, path, .. }) = self.swapping.take() else { return };
-        let done = match verdict {
-            Verdict::Bad(why) => Err(format!("{name} was not swapped: {why}. The old code still runs")),
-            _ => self.open_module(&name, &path),
-        };
-        self.answer(reply, done);
+        while self.swapping.is_none() {
+            let Some(QueuedSwap { reply, modules }) = self.swap_queue.pop_front() else { break };
+            if let Some((_, path)) = modules.iter().find(|(_, p)| self.paths.iter().any(|old| old.1 == *p)) {
+                self.answer(reply, Err(format!("{path} runs already. A new build needs a new file name")));
+                continue;
+            }
+            match Trial::start_batch(&self.world, &self.scripts.modules(), &modules, self.clock, 2 * TICKS_PER_SECOND) {
+                Ok(trial) => self.swapping = Some(Swapping { reply, modules, trial }),
+                Err(why) => self.answer(reply, Err(why)),
+            }
+        }
     }
 
     /// The modules that a game begins with, also after a crash. Gives a line for each.
     pub fn begin_modules(&mut self, modules: &[(String, String)]) -> Result<Vec<String>> {
-        let said = modules.iter().map(|(name, path)| self.put_module(name, path)).collect::<Result<_>>()?;
+        let said = self.put_modules(modules)?;
         self.folder.began(&self.paths);
         Ok(said)
     }
 
     /// Loads a shared object without a trial.
     pub fn open_module(&mut self, name: &str, path: &str) -> Result<String> {
-        let said = self.put_module(name, path)?;
-        self.folder.swapped(&self.paths);
-        Ok(said)
+        self.open_modules(&[(name.into(), path.into())])
     }
 
-    fn put_module(&mut self, name: &str, path: &str) -> Result<String> {
-        let swap = self.scripts.put(&mut self.world, Module::open(name, path)?)?;
-        self.paths.retain(|p| p.0 != name);
-        self.paths.push((name.into(), path.into()));
+    /// Loads one or more shared objects together without a trial.
+    pub fn open_modules(&mut self, modules: &[(String, String)]) -> Result<String> {
+        let said = self.put_modules(modules)?;
+        self.folder.swapped(&self.paths);
+        Ok(said.join("; "))
+    }
+
+    fn put_modules(&mut self, modules: &[(String, String)]) -> Result<Vec<String>> {
+        let mut opened = Vec::with_capacity(modules.len());
+        for (name, path) in modules {
+            opened.push(Module::open(name, path)?);
+        }
+        let swaps = self.scripts.put_batch(&mut self.world, opened)?;
+        for (name, path) in modules {
+            if let Some(slot) = self.paths.iter_mut().find(|p| p.0 == *name) {
+                slot.1 = path.clone();
+            } else {
+                self.paths.push((name.clone(), path.clone()));
+            }
+        }
         self.folder.invalidate();
         self.stop_recording("the code changed");
-        let mut text = format!("{name} {}", if swap.is_new { "runs" } else { "swapped" });
-        if !swap.changed.is_empty() {
-            text += &format!(", new fields in {}", swap.changed.join(" "));
+        let mut lines = Vec::with_capacity(swaps.len());
+        for (name, swap) in swaps {
+            let mut text = format!("{name} {}", if swap.is_new { "runs" } else { "swapped" });
+            if !swap.changed.is_empty() {
+                text += &format!(", new fields in {}", swap.changed.join(" "));
+            }
+            lines.push(text);
         }
-        Ok(text)
+        Ok(lines)
     }
 }

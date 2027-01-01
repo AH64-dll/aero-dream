@@ -52,30 +52,70 @@ impl Scripts {
     /// Adds a module, or swaps the one of the same name. Values of components stay where field names match.
     /// If it fails, nothing has changed.
     pub fn put(&mut self, world: &mut World, module: Module) -> Result<Swap> {
-        let slot = self.loaded.iter().position(|l| l.module.name == module.name);
-        let mut swap = Swap { is_new: slot.is_none(), changed: Vec::new() };
-        for schema in &module.schemas {
-            self.may_define(world, &module.name, schema)?;
+        let mut done = self.put_batch(world, vec![module])?;
+        Ok(done.pop().map_or_else(Swap::default, |(_, swap)| swap))
+    }
+
+    /// Adds or swaps several modules together, so a shared component whose fields changed can move cleanly
+    /// without leaving another module reading the old layout. If any check fails, nothing has changed.
+    pub fn put_batch(&mut self, world: &mut World, modules: Vec<Module>) -> Result<Vec<(String, Swap)>> {
+        if modules.is_empty() {
+            return Ok(Vec::new());
         }
-        let mut tables = Vec::new();
-        for schema in &module.schemas {
-            if world.table(&schema.name).is_ok_and(|t| !t.schema().same_layout(schema)) {
-                swap.changed.push(schema.name.clone());
+        let incoming: Vec<&str> = modules.iter().map(|m| m.name.as_str()).collect();
+        for (i, module) in modules.iter().enumerate() {
+            if incoming[..i].contains(&module.name.as_str()) {
+                return Err(format!("'{}' was given twice in one swap", module.name));
             }
-            tables.push(world.define(schema.clone())? as u32);
         }
-        let cost = vec![0.0; module.systems.len()];
-        let loaded = Loaded { module, tables, cost };
-        match slot {
-            Some(i) => self.loaded[i] = loaded,
-            None => self.loaded.push(loaded),
+        // Check all schemas against the engine, untouched loaded modules, and each other before mutating anything.
+        for (i, module) in modules.iter().enumerate() {
+            for schema in &module.schemas {
+                self.may_define_except(world, &module.name, schema, &incoming)?;
+                for other in &modules[..i] {
+                    if let Some(prev) = other.schemas.iter().find(|s| s.name == schema.name) {
+                        if !prev.same_layout(schema) {
+                            return Err(format!(
+                                "{} has other fields for '{}' than {}. Rebuild both",
+                                module.name, schema.name, other.name
+                            ));
+                        }
+                    }
+                }
+            }
         }
-        Ok(swap)
+        let mut swaps = Vec::with_capacity(modules.len());
+        let mut defined: Vec<String> = Vec::new();
+        for module in modules {
+            let slot = self.loaded.iter().position(|l| l.module.name == module.name);
+            let mut swap = Swap { is_new: slot.is_none(), changed: Vec::new() };
+            let mut tables = Vec::new();
+            for schema in &module.schemas {
+                if !defined.contains(&schema.name)
+                    && world.table(&schema.name).is_ok_and(|t| !t.schema().same_layout(schema))
+                {
+                    swap.changed.push(schema.name.clone());
+                }
+                if !defined.contains(&schema.name) {
+                    defined.push(schema.name.clone());
+                }
+                tables.push(world.define(schema.clone())? as u32);
+            }
+            let name = module.name.clone();
+            let cost = vec![0.0; module.systems.len()];
+            let loaded = Loaded { module, tables, cost };
+            match slot {
+                Some(i) => self.loaded[i] = loaded,
+                None => self.loaded.push(loaded),
+            }
+            swaps.push((name, swap));
+        }
+        Ok(swaps)
     }
 
     /// The engine and other modules read their components with fields that were fixed when they were compiled.
     /// Changing such a component under them would make them read nonsense.
-    fn may_define(&self, world: &World, name: &str, schema: &Schema) -> Result<()> {
+    fn may_define_except(&self, world: &World, name: &str, schema: &Schema, replacing: &[&str]) -> Result<()> {
         let Ok(table) = world.table(&schema.name) else { return Ok(()) };
         if table.schema().same_layout(schema) {
             return Ok(());
@@ -84,7 +124,7 @@ impl Scripts {
         if aero_script::engine_schemas().iter().any(|s| s.name == *what) {
             return Err(format!("{name} has other fields for '{what}' than the engine. Rebuild it, or rename it"));
         }
-        let has = |l: &&Loaded| l.module.name != name && l.module.components().any(|c| c == *what);
+        let has = |l: &&Loaded| !replacing.contains(&l.module.name.as_str()) && l.module.components().any(|c| c == *what);
         match self.loaded.iter().find(has) {
             Some(l) => Err(format!("{name} has other fields for '{what}' than {}. Rebuild both", l.module.name)),
             None => Ok(()),

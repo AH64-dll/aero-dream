@@ -25,11 +25,17 @@ const SECONDS: u32 = 5;
 impl Trial {
     /// The copy shares memory with the game until one of them writes, so even a large world starts in about a
     /// millisecond. It runs only scripts, no physics: the copy has no worker threads.
-    #[cfg(unix)]
     pub fn start(world: &World, modules: &[Module], name: &str, path: &str, clock: Clock, ticks: u32) -> Result<Trial> {
+        Self::start_batch(world, modules, &[(name.into(), path.into())], clock, ticks)
+    }
+
+    /// Tries one or more new modules together in a copy of the program.
+    #[cfg(unix)]
+    pub fn start_batch(world: &World, modules: &[Module], incoming: &[(String, String)], clock: Clock, ticks: u32) -> Result<Trial> {
+        let incoming = incoming.to_vec();
         let child = Child::start(SECONDS, || {
-            let others: Vec<Module> = modules.iter().filter(|m| m.name != name).cloned().collect();
-            attempt(world.clone(), others, name, path, clock, ticks)
+            let others: Vec<Module> = modules.iter().filter(|m| !incoming.iter().any(|(n, _)| n == &m.name)).cloned().collect();
+            attempt(world.clone(), others, &incoming, clock, ticks)
         })?;
         Ok(Trial { child, seconds: SECONDS })
     }
@@ -37,11 +43,11 @@ impl Trial {
     /// The copy gets the world through a pipe, and loads the other shared objects again. Modules that are linked
     /// into the program don't take part: the copy ends before the program could add them.
     #[cfg(windows)]
-    pub fn start(world: &World, modules: &[Module], name: &str, path: &str, clock: Clock, ticks: u32) -> Result<Trial> {
+    pub fn start_batch(world: &World, modules: &[Module], incoming: &[(String, String)], clock: Clock, ticks: u32) -> Result<Trial> {
         if !remote::is_ready() {
             return Err("this program can't try scripts: its main must call aero_host::begin() first".into());
         }
-        let child = remote::start(world, modules, name, path, clock, ticks)?;
+        let child = remote::start(world, modules, incoming, clock, ticks)?;
         Ok(Trial { child, seconds: SECONDS })
     }
 
@@ -70,13 +76,20 @@ pub fn begin() {
 }
 
 /// The part that runs in the copy. Gives its exit code.
-fn attempt(mut world: World, others: Vec<Module>, name: &str, path: &str, clock: Clock, ticks: u32) -> i32 {
+fn attempt(mut world: World, others: Vec<Module>, incoming: &[(String, String)], clock: Clock, ticks: u32) -> i32 {
     let mut scripts = Scripts::new();
-    let Ok(module) = Module::open(name, path) else { return NOT_LOADED };
-    for module in others.into_iter().chain([module]) {
+    for module in others {
         if scripts.put(&mut world, module).is_err() {
             return NOT_LOADED;
         }
+    }
+    let mut opened = Vec::with_capacity(incoming.len());
+    for (name, path) in incoming {
+        let Ok(module) = Module::open(name, path) else { return NOT_LOADED };
+        opened.push(module);
+    }
+    if scripts.put_batch(&mut world, opened).is_err() {
+        return NOT_LOADED;
     }
     let was_finite = is_finite(&world);
     for _ in 0..ticks {
@@ -130,15 +143,20 @@ mod remote {
         READY.store(true, Ordering::Relaxed);
     }
 
-    pub fn start(world: &World, modules: &[Module], name: &str, path: &str, clock: Clock, ticks: u32) -> Result<Child> {
-        let mut head = format!("{ticks}\n{}\n{}\n{name}\n{path}\n", clock.dt.to_bits(), clock.seed);
-        for module in modules.iter().filter(|m| m.name != name) {
+    pub fn start(world: &World, modules: &[Module], incoming: &[(String, String)], clock: Clock, ticks: u32) -> Result<Child> {
+        let mut head = format!("{ticks}\n{}\n{}\n{}\n", clock.dt.to_bits(), clock.seed, incoming.len());
+        for (name, path) in incoming {
+            head += &format!("{name}\n{path}\n");
+        }
+        let mut kept = 0;
+        for module in modules.iter().filter(|m| !incoming.iter().any(|(n, _)| n == &m.name)) {
             if let Some(path) = &module.path {
                 head += &format!("{}\n{path}\n", module.name);
+                kept += 1;
             }
         }
         // An empty line ends the head, so no name or path may break a line.
-        let lines = 5 + 2 * modules.iter().filter(|m| m.name != name && m.path.is_some()).count();
+        let lines = 4 + 2 * (incoming.len() + kept);
         if head.lines().count() != lines || head.lines().any(str::is_empty) {
             return Err("a module's name or path is empty or has a line break".into());
         }
@@ -159,12 +177,16 @@ mod remote {
         let ticks = lines.next()?.parse().ok()?;
         let dt = f32::from_bits(lines.next()?.parse().ok()?);
         let seed = lines.next()?.parse().ok()?;
-        let (name, path) = (lines.next()?, lines.next()?);
+        let count: usize = lines.next()?.parse().ok()?;
+        let mut incoming = Vec::with_capacity(count);
+        for _ in 0..count {
+            incoming.push((lines.next()?.to_string(), lines.next()?.to_string()));
+        }
         let mut others = Vec::new();
         while let Some(other) = lines.next() {
             others.push(Module::open(other, lines.next()?).ok()?);
         }
         let world = World::load(&bytes[end + 2..]).ok()?;
-        Some(attempt(world, others, name, path, Clock { dt, seed }, ticks))
+        Some(attempt(world, others, &incoming, Clock { dt, seed }, ticks))
     }
 }

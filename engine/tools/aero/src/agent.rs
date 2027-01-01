@@ -28,7 +28,7 @@ const OWN: [(&str, &str); 11] = [
     ("preview", "preview [TICK] [WIDTHxHEIGHT] - builds the game, takes a picture using the shipped shader selection and exits. Defaults to tick 1, 720x720. For an open game use shot"),
     ("open", "open [FOLDER] [own] [window] [gpu=fast|integrated] - starts the game, builds its code first. Nobody sees it: each agent looks through a screen of its own, see help screen. own: a copy only for you, in which you may step, restart and break things; your commands go there until close. window: the person wants to see it, also if it runs already"),
     ("new", "new FOLDER - a small game to begin with"),
-    ("code", "code - builds FOLDER/code/lib.rs and swaps it into the running game. help code: how to write it"),
+    ("code", "code [NAME ...] - builds FOLDER/code/lib.rs (or code/NAME/lib.rs modules) and swaps them into the running game. help code: how to write it"),
     ("import", "import FILE [NAME] [high=1.2 | long=4.8] [turn=180] [bones=bird|fish|sitter] - copies a file into the game's folder. high, long: a .glb gets that size in metres and stands on its place. turn: degrees, so that it looks along -z. bones: gives an animal without any a skeleton and animations; it has to look along -z (bird: flap, glide; fish: swim, dart; sitter: idle, look, eat). Tells its size and animations. Files that change there are loaded again"),
     ("ship", "ship [FOLDER] - makes the finished game: a program with everything it needs. Tries it, too"),
     ("close", "close - ends your own copy if you have one, and otherwise the game, unless others work in it. Nobody needs to: a game without a window rests by itself"),
@@ -408,12 +408,20 @@ impl Agent {
             "code" => {
                 let game = self.folder()?;
                 let started = Instant::now();
-                let file = code::build(game)?;
+                let res = code::build_selected(game, words)?;
                 let built = started.elapsed().as_millis();
+                let note = if res.shared_changed { " (shared changed, rebuilt all modules)" } else { "" };
                 if !self.is_running() {
-                    return Ok(format!("builds in {built} ms. The game isn't running"));
+                    return Ok(format!("builds in {built} ms{note}. The game isn't running"));
                 }
-                match self.send("builder", &format!("module game \"{}\"", code::slashes(&file))) {
+                let format_swap = |list: &[(String, PathBuf)]| {
+                    let mut cmd = String::from("module");
+                    for (name, file) in list {
+                        cmd.push_str(&format!(" {name} \"{}\"", code::slashes(file)));
+                    }
+                    cmd
+                };
+                match self.send("builder", &format_swap(&res.modules)) {
                     // New code doesn't always fit into an old engine.
                     Err(_) if self.is_outdated() => {
                         let window = self.send("builder", "watch").is_ok_and(|said| said.starts_with("the window"));
@@ -424,6 +432,13 @@ impl Agent {
                         }
                         let said = self.open(window, false, None)?.unwrap_or_default();
                         Ok(format!("the engine is newer than the open game, so that was started again: {said}"))
+                    }
+                    // A shared component layout changed in an earlier partial build: rebuild all modules and swap atomically.
+                    Err(why) if !words.is_empty() && why.contains("Rebuild both") => {
+                        let all = code::build_all(game)?;
+                        let total = started.elapsed().as_millis();
+                        let said = self.send("builder", &format_swap(&all))?;
+                        Ok(format!("built all modules in {total} ms after shared schema change. {said}"))
                     }
                     said => Ok(format!("built in {built} ms. {}", said?)),
                 }
@@ -563,7 +578,9 @@ impl Agent {
         }
         if code::exists(game) {
             let started = Instant::now();
-            command.arg("--module").arg(format!("game={}", code::build(game)?.display()));
+            for (name, file) in code::build_all(game)? {
+                command.arg("--module").arg(format!("{name}={}", file.display()));
+            }
             notes = format!(", code built in {} ms", started.elapsed().as_millis());
         }
         let log = state.join("output");

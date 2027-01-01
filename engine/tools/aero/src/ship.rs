@@ -34,7 +34,7 @@ pub fn ship(game: &Path, out: Option<&str>) -> Result<String, String> {
     if !program.is_file() {
         return Err(format!("no {}. Build it: cargo build --release -p aero-run", program.display()));
     }
-    let module = if code::exists(&game) { Some(code::build_to_ship(&game, false)?) } else { None };
+    let modules = if code::exists(&game) { code::build_all_to_ship(&game, false)? } else { Vec::new() };
 
     // Beside it first: a failure leaves the finished game that was there.
     let token = format!("{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_micros());
@@ -83,8 +83,12 @@ pub fn ship(game: &Path, out: Option<&str>) -> Result<String, String> {
         ]);
         write(&new.join("build.json"),write_json(&manifest,true).as_bytes())?;
         write(&data.join(".aero/shipped"), b"")?;
-        if let Some(module) = &module {
-            put(module, &data.join(".aero/code/game").with_extension(DLL_EXTENSION))?;
+        for (mod_name, module) in &modules {
+            put(module, &data.join(".aero/code").join(mod_name).with_extension(DLL_EXTENSION))?;
+        }
+        if modules.len() > 1 {
+            let order: String = modules.iter().map(|(n, _)| format!("{n}\n")).collect();
+            write(&data.join(".aero/code/order.txt"), order.as_bytes())?;
         }
         copy(&shaders, &new.join("shaders"), &mut |path, _| !path.contains("check_"))?;
         if code::shader_hash(&new.join("shaders"))?!=source_hash { return Err("shader sources changed during export. Retry ship".into()); }
@@ -94,9 +98,9 @@ pub fn ship(game: &Path, out: Option<&str>) -> Result<String, String> {
         // Smaller, if the tool is there.
         let _ = Command::new("strip").arg(&exe).stdout(Stdio::null()).stderr(Stdio::null()).status();
         if cfg!(target_os = "linux") {
-            let code = data.join(".aero/code/game").with_extension(DLL_EXTENSION);
             oldest = crate::older::loosen(&exe)?;
-            if module.is_some() {
+            for (mod_name, _) in &modules {
+                let code = data.join(".aero/code").join(mod_name).with_extension(DLL_EXTENSION);
                 oldest = oldest.max(crate::older::loosen(&code)?);
             }
         }
@@ -162,7 +166,14 @@ pub fn ship_windows(game: &Path, made: Option<&str>) -> Result<String, String> {
     hide_console(&exe)?;
     put(&window_library(&std::env::current_exe().map_err(|e| e.to_string())?)?, &to.join(WINDOWS_LIBRARY))?;
     if code::exists(&game) {
-        put(&code::build_to_ship(&game, true)?, &to.join("data/.aero/code/game.dll"))?;
+        let win_modules = code::build_all_to_ship(&game, true)?;
+        for (mod_name, module) in &win_modules {
+            put(module, &to.join("data/.aero/code").join(mod_name).with_extension("dll"))?;
+        }
+        if win_modules.len() > 1 {
+            let order: String = win_modules.iter().map(|(n, _)| format!("{n}\n")).collect();
+            write(&to.join("data/.aero/code/order.txt"), order.as_bytes())?;
+        }
     }
     Ok(format!("{} is the game for Windows, {:.1} MB with everything. It was not started: that takes Windows", exe.display(), size(&to) as f64 / 1e6))
 }

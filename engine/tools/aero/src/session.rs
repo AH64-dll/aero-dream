@@ -117,8 +117,10 @@ impl Session {
         }
         if code::exists(game) {
             // What a benchmark measures is what players get.
-            let module = if bench.is_some() { code::build_to_ship(game, false)? } else { code::build(game)? };
-            cmd.arg("--module").arg(format!("game={}", module.display()));
+            let modules = if bench.is_some() { code::build_all_to_ship(game, false)? } else { code::build_all(game)? };
+            for (name, file) in modules {
+                cmd.arg("--module").arg(format!("{name}={}", file.display()));
+            }
         }
         let log = state.join("output");
         let output = File::create(&log).map_err(fail)?;

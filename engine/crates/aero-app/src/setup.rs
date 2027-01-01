@@ -169,7 +169,7 @@ impl Setup {
         if out.folder.as_os_str().is_empty() {
             let (folder, name) = finished.ok_or(USAGE)?;
             out.state = own_place(&name)?;
-            out.modules.extend(newest_code(&folder).map(|code| ("game".into(), code)));
+            out.modules.extend(newest_codes(&folder));
             (out.folder, out.title) = (folder, name);
         } else {
             out.state = out.folder.join(".aero");
@@ -209,12 +209,13 @@ impl Setup {
         }
         // Whatever the folder is called when written as `.`.
         let whole = std::fs::canonicalize(&out.folder).map_err(|e| e.to_string())?;
-        if out.modules.is_empty() && out.folder.join("code/lib.rs").is_file() {
-            let built = newest_code(&out.folder).ok_or_else(|| {
+        if out.modules.is_empty() && has_code_sources(&out.folder) {
+            let built = newest_codes(&out.folder);
+            if built.is_empty() {
                 let folder = out.folder.display();
-                format!("{folder} has code that isn't built. `aero do {folder} -- code` builds it, `-- open` also starts it")
-            })?;
-            out.modules.push(("game".into(), built));
+                return Err(format!("{folder} has code that isn't built. `aero do {folder} -- code` builds it, `-- open` also starts it"));
+            }
+            out.modules.extend(built);
         }
         if out.validate {
             find_validation();
@@ -245,11 +246,62 @@ fn own_place(name: &str) -> Result<PathBuf> {
     Ok(shared.ok_or("neither HOME nor XDG_DATA_HOME says where to keep saved games")?.join(name))
 }
 
-/// What `aero` built last. The names hold the time.
-fn newest_code(folder: &Path) -> Option<String> {
-    let files = std::fs::read_dir(folder.join(".aero/code")).ok()?.flatten().map(|e| e.path());
-    let newest = files.filter(|p| p.extension().is_some_and(|e| e == std::env::consts::DLL_EXTENSION)).max()?;
-    Some(std::fs::canonicalize(newest).ok()?.to_string_lossy().to_string())
+/// Whether a game folder has either `code/lib.rs` or any `code/<module>/lib.rs`.
+fn has_code_sources(folder: &Path) -> bool {
+    if folder.join("code/lib.rs").is_file() {
+        return true;
+    }
+    let Ok(entries) = std::fs::read_dir(folder.join("code")) else { return false };
+    entries.flatten().any(|e| {
+        let name = e.file_name();
+        name != "shared" && e.path().join("lib.rs").is_file()
+    })
+}
+
+/// What `aero` built last for each module, in deterministic order.
+fn newest_codes(folder: &Path) -> Vec<(String, String)> {
+    let dir = folder.join(".aero/code");
+    let ext = std::env::consts::DLL_EXTENSION;
+    let Ok(entries) = std::fs::read_dir(&dir) else { return Vec::new() };
+    let mut by_name: std::collections::BTreeMap<String, PathBuf> = std::collections::BTreeMap::new();
+    for path in entries.flatten().map(|e| e.path()) {
+        if !path.extension().is_some_and(|e| e == ext) {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+        // `<name>-<nanos>.<ext>` (dev builds) or `<name>.<ext>` (shipped builds).
+        let name = match stem.rsplit_once('-') {
+            Some((prefix, digits)) if !prefix.is_empty() && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) => prefix,
+            _ => stem,
+        };
+        let replace = by_name.get(name).is_none_or(|prev| path > *prev);
+        if replace {
+            by_name.insert(name.to_string(), path);
+        }
+    }
+    // Respect explicit order from shipped `order.txt` or dev `code/modules.txt` if present.
+    let mut ordered = Vec::new();
+    for order_file in [dir.join("order.txt"), folder.join("code/modules.txt")] {
+        if let Ok(text) = std::fs::read_to_string(order_file) {
+            for line in text.lines() {
+                let name = line.split('#').next().unwrap_or("").trim();
+                if !name.is_empty() {
+                    if let Some(path) = by_name.remove(name) {
+                        if let Ok(full) = std::fs::canonicalize(path) {
+                            ordered.push((name.to_string(), full.to_string_lossy().to_string()));
+                        }
+                    }
+                }
+            }
+            break;
+        }
+    }
+    for (name, path) in by_name {
+        if let Ok(full) = std::fs::canonicalize(path) {
+            ordered.push((name, full.to_string_lossy().to_string()));
+        }
+    }
+    ordered
 }
 
 /// The first folder with this in it, from where the program is upwards.

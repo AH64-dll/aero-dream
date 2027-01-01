@@ -107,7 +107,65 @@ pub fn slashes(path: &Path) -> String {
 }
 
 pub fn exists(game: &Path) -> bool {
-    game.join("code/lib.rs").is_file()
+    modules(game).is_ok_and(|list| !list.is_empty())
+}
+
+/// Discovers all game code modules in deterministic order.
+/// Supports either legacy single-module `code/lib.rs` (named `"game"`), or multi-module `code/<name>/lib.rs`
+/// (with optional `code/shared/lib.rs` rlib and optional `code/modules.txt` ordering).
+pub fn modules(game: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+    let code_dir = game.join("code");
+    let mut found: std::collections::BTreeMap<String, PathBuf> = std::collections::BTreeMap::new();
+    let legacy = code_dir.join("lib.rs");
+    if legacy.is_file() {
+        found.insert("game".into(), legacy);
+    }
+    if let Ok(entries) = std::fs::read_dir(&code_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let entry_file = path.join("lib.rs");
+            if !entry_file.is_file() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
+            if name == "shared" || name.starts_with('.') {
+                continue;
+            }
+            if !is_valid_module_name(&name) {
+                return Err(format!("code/{name}: module names may only use letters, digits, '_' and '-'"));
+            }
+            found.insert(name, entry_file);
+        }
+    }
+    if found.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut ordered = Vec::with_capacity(found.len());
+    let order_file = code_dir.join("modules.txt");
+    if let Ok(text) = std::fs::read_to_string(&order_file) {
+        for line in text.lines() {
+            let name = line.split('#').next().unwrap_or("").trim();
+            if name.is_empty() {
+                continue;
+            }
+            let Some(path) = found.remove(name) else {
+                return Err(format!("code/modules.txt lists '{name}', but code/{name}/lib.rs doesn't exist"));
+            };
+            ordered.push((name.to_string(), path));
+        }
+    }
+    if let Some(legacy_path) = found.remove("game") {
+        ordered.push(("game".into(), legacy_path));
+    }
+    ordered.extend(found);
+    Ok(ordered)
+}
+
+fn is_valid_module_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 48
+        && name.bytes().next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 /// Windows on this kind of processor, for programs made on Linux.
@@ -122,43 +180,212 @@ enum For {
     Windows,
 }
 
-/// For the running game: quick to build again after an edit.
-pub fn build(game: &Path) -> Result<PathBuf, String> {
-    build_for(game, For::Play)
-}
-
-/// For a finished game: slower to build, a little faster to run. For Windows, or for the system that this runs on.
-pub fn build_to_ship(game: &Path, is_windows: bool) -> Result<PathBuf, String> {
-    build_for(game, if is_windows { For::Windows } else { For::Ship })
-}
-
-/// Gives the new file. The loader remembers paths, so each build has its own name. rustc gets the same name every time,
-/// because with another one it begins from nothing, whatever `-Cincremental` kept.
-fn build_for(game: &Path, what: For) -> Result<PathBuf, String> {
-    let is_windows = what == For::Windows;
-    let extension = if is_windows { "dll" } else { DLL_EXTENSION };
-    // Some linkers can't write to a path with the prefix that Windows gives.
-    let game = &whole(game).map_err(|e| format!("{}: {e}", game.display()))?;
-    let source = game.join("code/lib.rs");
-    if !source.is_file() {
-        return Err(format!("no code yet: write {}", source.display()));
+impl For {
+    fn label(self) -> &'static str {
+        match self {
+            For::Play => "play",
+            For::Ship => "ship",
+            For::Windows => "windows",
+        }
     }
-    let out = game.join(".aero/code");
-    let name = match what {
-        For::Play => "play",
-        For::Ship => "ship",
-        For::Windows => "windows",
+}
+
+/// Result of building one or more modules for live play.
+pub struct Built {
+    pub modules: Vec<(String, PathBuf)>,
+    pub shared_changed: bool,
+}
+
+/// For the running game: quick to build again after an edit (legacy single-module helper).
+pub fn build(game: &Path) -> Result<PathBuf, String> {
+    let list = build_all(game)?;
+    list.into_iter()
+        .find(|(n, _)| n == "game")
+        .map(|(_, p)| p)
+        .ok_or_else(|| format!("no code yet: write {}", game.join("code/lib.rs").display()))
+}
+
+/// Builds all modules of a game in parallel for live play.
+pub fn build_all(game: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+    build_many(game, &[], For::Play).map(|b| b.modules)
+}
+
+/// Builds selected modules (or all changed modules when `names` is empty) in parallel for live play.
+/// If `code/shared/lib.rs` changed, automatically builds all modules so they can swap atomically.
+pub fn build_selected(game: &Path, names: &[&str]) -> Result<Built, String> {
+    build_many(game, names, For::Play)
+}
+
+/// Builds all modules of a game in parallel for shipping (Linux/native or Windows).
+pub fn build_all_to_ship(game: &Path, is_windows: bool) -> Result<Vec<(String, PathBuf)>, String> {
+    build_many(game, &[], if is_windows { For::Windows } else { For::Ship }).map(|b| b.modules)
+}
+
+fn build_many(game: &Path, names: &[&str], what: For) -> Result<Built, String> {
+    let is_windows = what == For::Windows;
+    let game = &whole(game).map_err(|e| format!("{}: {e}", game.display()))?;
+    let all = modules(game)?;
+    if all.is_empty() {
+        return Err(format!("no code yet: write {}", game.join("code/lib.rs").display()));
+    }
+    if !names.is_empty() {
+        for wanted in names {
+            if !all.iter().any(|(n, _)| n == wanted) {
+                let known: Vec<&str> = all.iter().map(|(n, _)| n.as_str()).collect();
+                return Err(format!("no module '{wanted}'. Available: {}", known.join(", ")));
+            }
+        }
+    }
+    let (script, below) = library(is_windows)?;
+    let shared = build_shared(game, what, &script, &below)?;
+    let shared_changed = shared.as_ref().is_some_and(|s| s.rebuilt);
+
+    // If shared changed, rebuild every module so shared component layouts move atomically.
+    let targets: Vec<(String, PathBuf)> = if names.is_empty() || shared_changed {
+        all
+    } else {
+        all.into_iter().filter(|(n, _)| names.contains(&n.as_str())).collect()
     };
-    let kept = out.join(format!("kept-{name}"));
+
+    let shared_ref = shared.as_ref();
+    let results: Vec<Result<(String, PathBuf, bool), String>> = if targets.len() <= 1 {
+        targets
+            .iter()
+            .map(|(name, source)| build_one(game, name, source, what, &script, &below, shared_ref))
+            .collect()
+    } else {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = targets
+                .iter()
+                .map(|(name, source)| {
+                    let below = &below;
+                    let script = &script;
+                    scope.spawn(move || build_one(game, name, source, what, script, below, shared_ref))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_else(|_| Err("module build thread panicked".into())))
+                .collect()
+        })
+    };
+
+    let mut built = Vec::with_capacity(results.len());
+    for res in results {
+        let (name, path, changed) = res?;
+        built.push((name, path, changed));
+    }
+
+    // When `aero code` is called with no names on a multi-module game and `shared` didn't change,
+    // return only modules that actually rebuilt (unless none changed, in which case return all).
+    let modules = if what == For::Play && names.is_empty() && !shared_changed && built.len() > 1 && built.iter().any(|b| b.2) {
+        built.into_iter().filter(|b| b.2).map(|(n, p, _)| (n, p)).collect()
+    } else {
+        built.into_iter().map(|(n, p, _)| (n, p)).collect()
+    };
+    Ok(Built { modules, shared_changed })
+}
+
+struct SharedLib {
+    rlib: PathBuf,
+    dir: PathBuf,
+    seal: String,
+    rebuilt: bool,
+}
+
+/// Compiles optional `code/shared/lib.rs` into an rlib that all modules can `extern crate shared;` / `use shared::...;`.
+fn build_shared(game: &Path, what: For, script: &Path, below: &[PathBuf]) -> Result<Option<SharedLib>, String> {
+    let source = game.join("code/shared/lib.rs");
+    if !source.is_file() {
+        return Ok(None);
+    }
+    let is_windows = what == For::Windows;
+    let out = game.join(".aero/code");
+    let kept = out.join(format!("kept-{}", what.label())).join("shared");
     std::fs::create_dir_all(&kept).map_err(|e| e.to_string())?;
-    // Two at once would write to the same file. The lock ends with this function, or with the program.
     let lock = std::fs::File::create(kept.join("lock")).map_err(|e| e.to_string())?;
     lock.lock().map_err(|e| e.to_string())?;
-    let (script, below) = library(is_windows)?;
-    // From the engine's folder, whose `rust-toolchain.toml` says which compiler made `aero_script`.
+
     let mut command = Command::new("rustc");
     command.current_dir(engine());
-    command.args(["--edition=2021", "--crate-type=cdylib", "--crate-name=game", "--error-format=json"]);
+    command.args(["--edition=2021", "--crate-type=rlib", "--crate-name=shared", "--error-format=json"]);
+    command.args(["-Copt-level=2", "-Ctarget-cpu=x86-64-v3", "-Cpanic=abort", "-Cdebuginfo=0"]);
+    command.arg(if what == For::Play { "-Ccodegen-units=64" } else { "-Ccodegen-units=16" });
+    command.args(["--cfg", "feature=\"module\"", "--check-cfg", "cfg(feature, values(any()))"]);
+    if is_windows {
+        command.args(["--target", WINDOWS]).arg(format!("-Clinker={WINDOWS_LINKER}"));
+    }
+    command.arg(format!("-Cincremental={}", kept.join("rustc").display()));
+    command.arg("--extern").arg(format!("aero_script={}", script.display()));
+    command.args(below.iter().map(|b| format!("-Ldependency={}", b.display())));
+    let (built, needs, seal_path) = (kept.join("libshared.rlib"), kept.join("needs.d"), kept.join("seal"));
+    command.arg(format!("--emit=link={},dep-info={}", built.display(), needs.display())).arg(&source);
+
+    let asked = format!("{command:?}\n{}", stamp(script));
+    let sealed = |needs: &str| {
+        let mut all = asked.clone().into_bytes();
+        for file in read_files(needs) {
+            all.extend_from_slice(file.as_bytes());
+            all.extend_from_slice(&std::fs::read(&file).ok()?);
+        }
+        Some(aero_codec::sha256(&all).iter().map(|b| format!("{b:02x}")).collect::<String>())
+    };
+    let last = std::fs::read_to_string(&seal_path).ok().filter(|_| built.is_file());
+    let current = last.as_ref().and_then(|_| std::fs::read_to_string(&needs).ok().and_then(|n| sealed(&n)));
+    let is_same = last.is_some() && current == last;
+    let mut rebuilt = false;
+    let seal_value = if is_same {
+        last.unwrap()
+    } else {
+        let _ = std::fs::remove_file(&seal_path);
+        let started = SystemTime::now();
+        let done = command.output().map_err(|e| no_compiler("rustc", e))?;
+        let said = String::from_utf8_lossy(&done.stderr);
+        if !done.status.success() {
+            return Err(mistakes(&said, game));
+        }
+        rebuilt = true;
+        let read = std::fs::read_to_string(&needs).unwrap_or_default();
+        let is_newer = |f: &String| std::fs::metadata(f).and_then(|m| m.modified()).map_or(true, |at| at >= started);
+        let new_seal = sealed(&read).unwrap_or_else(|| stamp(&built));
+        if !read_files(&read).iter().any(is_newer) {
+            let _ = std::fs::write(&seal_path, &new_seal);
+        }
+        new_seal
+    };
+    Ok(Some(SharedLib { rlib: built, dir: kept, seal: seal_value, rebuilt }))
+}
+
+/// Compiles a single module into its own cache directory with its own lock.
+/// Returns `(module_name, output_dll_path, rebuilt)`.
+fn build_one(
+    game: &Path,
+    module_name: &str,
+    source: &Path,
+    what: For,
+    script: &Path,
+    below: &[PathBuf],
+    shared: Option<&SharedLib>,
+) -> Result<(String, PathBuf, bool), String> {
+    let is_windows = what == For::Windows;
+    let extension = if is_windows { "dll" } else { DLL_EXTENSION };
+    let out = game.join(".aero/code");
+    let is_legacy = module_name == "game" && source == game.join("code/lib.rs");
+    let kept = if is_legacy {
+        out.join(format!("kept-{}", what.label()))
+    } else {
+        out.join(format!("kept-{}", what.label())).join(module_name)
+    };
+    std::fs::create_dir_all(&kept).map_err(|e| e.to_string())?;
+    // Per-module lock: two different modules compile in parallel without waiting on each other.
+    let lock = std::fs::File::create(kept.join("lock")).map_err(|e| e.to_string())?;
+    lock.lock().map_err(|e| e.to_string())?;
+
+    let crate_name = module_name.replace('-', "_");
+    let mut command = Command::new("rustc");
+    command.current_dir(engine());
+    command.args(["--edition=2021", "--crate-type=cdylib", "--error-format=json"]);
+    command.arg(format!("--crate-name={crate_name}"));
     command.args(["-Copt-level=2", "-Ctarget-cpu=x86-64-v3", "-Cpanic=abort", "-Cdebuginfo=0", "-Cstrip=debuginfo"]);
     // Many small parts: an edit builds only its own. `-Clto=off` would save 0.2 s more, but cost a big game 2 ms a picture.
     command.arg(if what == For::Play { "-Ccodegen-units=256" } else { "-Ccodegen-units=16" });
@@ -168,11 +395,16 @@ fn build_for(game: &Path, what: For) -> Result<PathBuf, String> {
     }
     command.arg(format!("-Cincremental={}", kept.join("rustc").display()));
     command.arg("--extern").arg(format!("aero_script={}", script.display()));
+    if let Some(shared) = shared {
+        command.arg("--extern").arg(format!("shared={}", shared.rlib.display()));
+        command.arg(format!("-Ldependency={}", shared.dir.display()));
+    }
     command.args(below.iter().map(|b| format!("-Ldependency={}", b.display())));
-    let (built, needs, seal) = (kept.join(format!("game.{extension}")), kept.join("needs.d"), kept.join("seal"));
-    command.arg(format!("--emit=link={},dep-info={}", built.display(), needs.display())).arg(&source);
-    // The seal says what the last build was made from: this command, `aero_script` and every file that rustc read.
-    let asked = format!("{command:?}\n{}", stamp(&script));
+    let (built, needs, seal) = (kept.join(format!("{module_name}.{extension}")), kept.join("needs.d"), kept.join("seal"));
+    command.arg(format!("--emit=link={},dep-info={}", built.display(), needs.display())).arg(source);
+    // The seal says what the last build was made from: this command, `aero_script`, optional `shared`, and every file rustc read.
+    let shared_stamp = shared.map_or("", |s| s.seal.as_str());
+    let asked = format!("{command:?}\n{}\n{shared_stamp}", stamp(script));
     let sealed = |needs: &str| {
         let mut all = asked.clone().into_bytes();
         for file in read_files(needs) {
@@ -183,6 +415,7 @@ fn build_for(game: &Path, what: For) -> Result<PathBuf, String> {
     };
     let last = std::fs::read_to_string(&seal).ok().filter(|_| built.is_file());
     let is_same = last.is_some_and(|last| std::fs::read_to_string(&needs).ok().and_then(|n| sealed(&n)) == Some(last));
+    let mut rebuilt = false;
     if !is_same {
         let _ = std::fs::remove_file(&seal);
         // Taken before, so that an edit while rustc works isn't missed.
@@ -192,6 +425,7 @@ fn build_for(game: &Path, what: For) -> Result<PathBuf, String> {
         if !done.status.success() {
             return Err(mistakes(&said, game));
         }
+        rebuilt = true;
         let read = std::fs::read_to_string(&needs).unwrap_or_default();
         let is_newer = |f: &String| std::fs::metadata(f).and_then(|m| m.modified()).map_or(true, |at| at >= started);
         if !read_files(&read).iter().any(is_newer) {
@@ -201,17 +435,25 @@ fn build_for(game: &Path, what: For) -> Result<PathBuf, String> {
         }
     }
     let number = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let file = out.join(format!("game-{number}.{extension}"));
+    let file = out.join(format!("{module_name}-{number}.{extension}"));
     // A copy, not a link: rustc writes into the old file, which a game may be running.
     std::fs::copy(&built, &file).map_err(|e| format!("{}: {e}", file.display()))?;
-    // Older builds may still be mapped, but their names aren't needed. The last few stay for crashes.
+    // Older builds may still be mapped, but their names aren't needed. Keep the last few per module for crashes.
+    let prefix = format!("{module_name}-");
     let mut old: Vec<PathBuf> = std::fs::read_dir(&out).into_iter().flatten().flatten().map(|e| e.path()).collect();
-    old.retain(|p| p.extension().is_some_and(|e| e == extension));
+    old.retain(|p| {
+        p.extension().is_some_and(|e| e == extension)
+            && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                n.strip_prefix(&prefix)
+                    .and_then(|rest| rest.strip_suffix(&format!(".{extension}")))
+                    .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+            })
+    });
     old.sort();
     for path in old.iter().rev().skip(4) {
         let _ = std::fs::remove_file(path);
     }
-    whole(&file).map_err(|e| e.to_string())
+    Ok((module_name.to_string(), whole(&file).map_err(|e| e.to_string())?, rebuilt))
 }
 
 /// Size and time of a file, which change when cargo builds it again.
@@ -257,6 +499,100 @@ fn code_is_built_again_only_after_a_change() {
     write("part.rs", "pub const ONE: usize = 2;");
     build(&game).unwrap();
     std::fs::remove_dir_all(game).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn multi_module_parallel_isolation_and_shared_schema() {
+    let game = std::env::temp_dir().join(format!("aero-test-multimod-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&game);
+    std::fs::create_dir_all(game.join("code/shared")).unwrap();
+    std::fs::create_dir_all(game.join("code/combat")).unwrap();
+    std::fs::create_dir_all(game.join("code/stage")).unwrap();
+    let write = |rel: &str, text: &str| std::fs::write(game.join("code").join(rel), text).unwrap();
+    let wait = || std::thread::sleep(std::time::Duration::from_millis(30));
+
+    write("modules.txt", "# explicit order\nstage\ncombat\n");
+    write(
+        "shared/lib.rs",
+        r#"use aero_script::*;
+component! { pub struct SharedHp("shared_hp") { hp: f32 = 100.0; } }
+pub const BASE_DMG: f32 = 10.0;
+"#,
+    );
+    write(
+        "combat/lib.rs",
+        r#"use aero_script::*;
+use shared::{SharedHp, BASE_DMG};
+fn hit(g: &Game) { for (_, mut h) in g.each1::<SharedHp>() { h.hp -= BASE_DMG * g.dt(); } }
+script! { components: [SharedHp], systems: [hit] }
+"#,
+    );
+    write(
+        "stage/lib.rs",
+        r#"use aero_script::*;
+use shared::SharedHp;
+fn heal(g: &Game) { for (_, mut h) in g.each1::<SharedHp>() { h.hp += 1.0 * g.dt(); } }
+script! { components: [SharedHp], systems: [heal] }
+"#,
+    );
+
+    // 1. Deterministic order from modules.txt and parallel build_all.
+    wait();
+    let all = build_all(&game).unwrap();
+    let names: Vec<&str> = all.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, vec!["stage", "combat"]);
+
+    // 2. Fault isolation: breaking `stage` must NOT block building `combat`.
+    write("stage/lib.rs", "this is not valid rust {{{");
+    write(
+        "combat/lib.rs",
+        r#"use aero_script::*;
+use shared::{SharedHp, BASE_DMG};
+fn hit(g: &Game) { for (_, mut h) in g.each1::<SharedHp>() { h.hp -= (BASE_DMG + 5.0) * g.dt(); } }
+script! { components: [SharedHp], systems: [hit] }
+"#,
+    );
+    wait();
+    let only_combat = build_selected(&game, &["combat"]).unwrap();
+    assert!(!only_combat.shared_changed);
+    assert_eq!(only_combat.modules.len(), 1);
+    assert_eq!(only_combat.modules[0].0, "combat");
+
+    // 3. Parallel compiles of `combat` and `stage` from two threads simultaneously.
+    write(
+        "stage/lib.rs",
+        r#"use aero_script::*;
+use shared::SharedHp;
+fn heal(g: &Game) { for (_, mut h) in g.each1::<SharedHp>() { h.hp += 2.0 * g.dt(); } }
+script! { components: [SharedHp], systems: [heal] }
+"#,
+    );
+    wait();
+    let (res_a, res_b) = std::thread::scope(|s| {
+        let a = s.spawn(|| build_selected(&game, &["combat"]));
+        let b = s.spawn(|| build_selected(&game, &["stage"]));
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    let (res_a, res_b) = (res_a.unwrap(), res_b.unwrap());
+    assert!(res_a.modules[0].1.is_file());
+    assert!(res_b.modules[0].1.is_file());
+
+    // 4. Shared schema edit: even when asking only for `combat`, both modules rebuild together for atomic swap.
+    write(
+        "shared/lib.rs",
+        r#"use aero_script::*;
+component! { pub struct SharedHp("shared_hp") { hp: f32 = 100.0; shield: f32 = 25.0; } }
+pub const BASE_DMG: f32 = 15.0;
+"#,
+    );
+    wait();
+    let after_shared = build_selected(&game, &["combat"]).unwrap();
+    assert!(after_shared.shared_changed);
+    let rebuilt_names: Vec<&str> = after_shared.modules.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(rebuilt_names, vec!["stage", "combat"]);
+
+    std::fs::remove_dir_all(&game).unwrap();
 }
 
 /// `aero_script` as a library for rustc, and the folders of what it needs itself. Cargo finds out within a moment that it is

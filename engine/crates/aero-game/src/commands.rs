@@ -1,5 +1,5 @@
 //! The live link's commands that need the running game.
-use crate::game::{PARTS, Pace, Playing, Shot, Strip, Swapping, TICKS_PER_SECOND};
+use crate::game::{PARTS, Pace, Playing, QueuedSwap, Shot, Strip, Swapping, TICKS_PER_SECOND};
 use crate::{Game, Recording, Result, Said};
 use aero_host::Trial;
 use aero_math::Vec3;
@@ -31,7 +31,7 @@ const COMMANDS: [(&str, bool, &str); 30] = [
     ("load", false, "load NAME"),
     ("record", false, "record NAME, record stop - controls of every tick"),
     ("replay", false, "replay NAME - must end the same, or something isn't deterministic"),
-    ("module", false, "module NAME FILE.so - tries new code on a copy, then swaps it"),
+    ("module", false, "module NAME FILE.so [NAME2 FILE2.so ...] - tries new code on a copy, then swaps it"),
     ("log", false, "log [LINES] - what scripts wrote"),
     ("perf", false, "perf [new] - microseconds per tick, and the worst part of a tick in the last ten seconds. new: tells it, then counts the worst from now on"),
     ("host", false, "host [PORT] - others can join this game from their computers. The entity with 'guests' is copied for each"),
@@ -501,17 +501,26 @@ impl Game {
     }
 
     fn start_swap(&mut self, args: &[String]) -> Result<u64> {
-        let [name, path] = args else { return Err("write: module NAME FILE.so".into()) };
-        if self.swapping.is_some() {
-            return Err("another swap is being tried. Try again".into());
+        if args.len() < 2 || args.len() % 2 != 0 {
+            return Err("write: module NAME FILE.so [NAME2 FILE2.so ...]".into());
+        }
+        let mut modules = Vec::with_capacity(args.len() / 2);
+        for pair in args.chunks_exact(2) {
+            modules.push((pair[0].clone(), pair[1].clone()));
         }
         // Loading a file again under the same path gives the old code.
-        if self.paths.iter().any(|p| p.1 == *path) {
-            return Err(format!("{path} runs already. A new build needs a new file name"));
+        for (_, path) in &modules {
+            if self.paths.iter().any(|p| p.1 == *path) {
+                return Err(format!("{path} runs already. A new build needs a new file name"));
+            }
         }
-        let trial = Trial::start(&self.world, &self.scripts.modules(), name, path, self.clock, 2 * TICKS_PER_SECOND)?;
         let reply = self.promise();
-        self.swapping = Some(Swapping { reply, name: name.clone(), path: path.clone(), trial });
+        if self.swapping.is_some() {
+            self.swap_queue.push_back(QueuedSwap { reply, modules });
+            return Ok(reply);
+        }
+        let trial = Trial::start_batch(&self.world, &self.scripts.modules(), &modules, self.clock, 2 * TICKS_PER_SECOND)?;
+        self.swapping = Some(Swapping { reply, modules, trial });
         Ok(reply)
     }
 
