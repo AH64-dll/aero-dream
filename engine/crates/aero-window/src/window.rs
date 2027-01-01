@@ -101,6 +101,7 @@ impl Window {
     }
 
     /// Waits for what `ask_beat` asked, but not longer than to this moment. Keys and mouse that come meanwhile aren't lost.
+    #[cfg_attr(not(unix), allow(unused_variables))]
     pub fn rest(&mut self, end: std::time::Instant) {
         match &mut self.on {
             #[cfg(unix)]
